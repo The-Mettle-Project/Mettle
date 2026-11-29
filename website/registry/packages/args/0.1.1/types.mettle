@@ -1,0 +1,124 @@
+// Fixed tables for options, positionals and commands, so nothing allocates.
+export const ARGS_MAX_OPTS = 256;
+export const ARGS_MAX_POS = 64;
+export const ARGS_MAX_CMDS = 64;
+export const ARGS_MSG_CAP = 512;
+
+export const ARGS_FLAG = 1;     // bool: set to true when given
+export const ARGS_COUNT = 2;    // int64: one more each time (-vvv is 3)
+export const ARGS_INT = 3;      // int64
+export const ARGS_UINT = 4;     // uint64
+export const ARGS_FLOAT = 5;    // float64
+export const ARGS_STR = 6;      // string
+export const ARGS_CHOICE = 7;   // int32: index into a list of names
+export const ARGS_LIST = 8;     // string, repeated: each value is stored
+export const ARGS_CUSTOM = 9;
+export const ARGS_HELP = 10;
+export const ARGS_VERSION = 11;
+
+export const ARGS_OK = 0;
+export const ARGS_SHOW_HELP = 1;
+export const ARGS_SHOW_VERSION = 2;
+export const ARGS_E_UNKNOWN = 10;
+export const ARGS_E_NO_VALUE = 11;
+export const ARGS_E_BAD_VALUE = 12;
+export const ARGS_E_EXTRA_VALUE = 13;
+export const ARGS_E_MISSING = 14;
+export const ARGS_E_MISSING_POS = 15;
+export const ARGS_E_TOO_MANY = 16;
+export const ARGS_E_FULL = 17;
+export const ARGS_E_UNKNOWN_CMD = 18;
+export const ARGS_E_NEED_CMD = 19;
+export const ARGS_E_AMBIGUOUS = 20;
+export const ARGS_E_SPEC = 21;
+
+// Returns 0 when the text is good.
+export struct ArgsParseFn { call: fn(string, rawptr) -> int32; }
+
+export struct ArgsOpt {
+  kind: int32;
+  cmd: int32;
+  short_name: uint8;   // 0 for none
+  long_name: string;   // empty for none
+  help: string;
+  metavar: string;     // VALUE name in help; empty means the default for the kind
+  env: string;         // environment variable to fall back on; empty for none
+  dest: rawptr;
+  count_out: int32*;   // ARGS_LIST: number of values stored
+  cap: int32;          // ARGS_LIST: room in dest
+  choices: string*;    // ARGS_CHOICE: the names
+  nchoices: int32;
+  parse_fn: fn(string, rawptr) -> int32;
+  def_int: int64;      // defaults, kept for help text
+  def_float: float64;
+  def_str: string;
+  has_def: bool;
+  required: bool;
+  hidden: bool;
+  global: bool;
+  seen: int32;
+  from_env: bool;
+}
+
+export struct ArgsPos {
+  cmd: int32;
+  name: string;
+  help: string;
+  dest: string*;
+  count_out: int32*;   // rest positionals: number stored
+  cap: int32;          // 1 for a single value, more for a rest list
+  rest: bool;
+  required: bool;
+  seen: int32;
+}
+
+export struct ArgsCmd {
+  parent: int32;       // -1 for the root
+  name: string;
+  help: string;
+  about: string;
+  aliases: string;     // other names, separated by spaces
+  need_sub: bool;
+  hidden: bool;
+}
+
+export struct Args {
+  name: string;
+  version: string;
+  opts: ArgsOpt[256];
+  nopts: int32;
+  pos: ArgsPos[64];
+  npos: int32;
+  cmds: ArgsCmd[64];
+  ncmds: int32;
+  cur: int32;
+  last_opt: int32;
+  last_pos: int32;
+  last_kind: int32;    // 1 = option, 2 = positional, 3 = command
+  abbrev: bool;
+  posix: bool;
+  width: int32;        // help text width; 0 = COLUMNS or 80
+  comp_cmd: int32;
+  comp_shell: string;
+  cmd: int32;
+  err: int32;
+  err_opt: int32;      // the option the error is about, or -1
+  err_pos: int32;      // the positional the error is about, or -1
+  err_token: string;
+  err_detail: string;
+  short_tok: uint8[4]; // "-x" for an unknown short option
+  msg: uint8[512];
+  msg_len: int32;
+  spec_err: string;
+}
+
+// Fills a caller's buffer or flushes to a stream. len counts every byte asked for,
+// so a too-small buffer still reports the size it needs.
+export struct ArgsOut {
+  buf: uint8*;
+  cap: int64;
+  len: int64;
+  used: int64;
+  fp: cstring;         // stream to flush to, or 0
+  tmp: uint8[1024];
+}

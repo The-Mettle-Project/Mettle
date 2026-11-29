@@ -1,0 +1,464 @@
+// raize/middleware/auth: a hook, not a user database.
+
+import "std/mem";
+import "std/thread";
+import "../str/str";
+import "../context/context";
+import "headers";
+import "auth_token";
+
+export const RZ_AUTH_REALM_MAX: int64 = 64;
+export const RZ_AUTH_BODY_UNAUTHORIZED: string = "unauthorized\n";
+export const RZ_AUTH_BODY_FORBIDDEN: string = "forbidden\n";
+export const RZ_AUTH_BODY_VERIFIER: string = "auth verifier error\n";
+
+export const RZ_AUTH_ALLOW: int32 = 200;
+export const RZ_AUTH_DENY: int32 = 401;
+export const RZ_AUTH_FORBIDDEN: int32 = 403;
+
+export struct RzAuthStats {
+  entered: int32;
+  allowed: int32;
+  unauthorized: int32;
+  forbidden: int32;
+  verifier_missing: int32;
+  verifier_bug: int32;
+  duplicate_credentials: int32;
+  header_rejected: int32;
+}
+
+export struct RzAuth {
+  verify: fn(RzContext*, string*, rawptr*) -> int32;
+  extract: fn(RzRequest*, string*) -> int32;
+  realm: string;
+  scheme: string;
+  challenge: bool;
+  stats: RzAuthStats;
+}
+
+var g_rz_auth: RzAuth* = 0;
+
+export fn rz_auth_deny_all(ctx: RzContext*, token: string*, principal: rawptr*) -> int32 {
+  return RZ_AUTH_DENY;
+}
+
+export fn rz_auth_new() -> RzAuth* {
+  var a: RzAuth* = (RzAuth*)calloc(1, sizeof(RzAuth));
+  if (a == 0) { return 0; }
+  a->verify = &rz_auth_deny_all;
+  a->extract = &rz_auth_bearer_token;
+  a->realm = "raize";
+  a->scheme = RZ_AUTH_SCHEME_BEARER;
+  a->challenge = true;
+  return a;
+}
+
+export fn rz_auth_free(a: RzAuth*) {
+  if (a == 0) { return; }
+  if (g_rz_auth == a) { g_rz_auth = 0; }
+  free((rawptr)a);
+}
+
+export fn rz_auth_stats(a: RzAuth*) -> RzAuthStats {
+  var s: RzAuthStats;
+  if (a == 0) { return s; }
+  s = a->stats;
+  return s;
+}
+
+export fn rz_auth_set_verifier(a: RzAuth*, v: fn(RzContext*, string*, rawptr*) -> int32) -> int32 {
+  if (a == 0 || v == 0) { return -1; }
+  a->verify = v;
+  return 0;
+}
+
+export fn rz_auth_set_extractor(a: RzAuth*, e: fn(RzRequest*, string*) -> int32) -> int32 {
+  if (a == 0 || e == 0) { return -1; }
+  a->extract = e;
+  return 0;
+}
+
+export fn rz_auth_set_realm(a: RzAuth*, realm: string) -> int32 {
+  if (a == 0 || realm.length == 0) { return -1; }
+  if ((int64)realm.length > RZ_AUTH_REALM_MAX) { return -2; }
+  if (!rz_hdr_crlf_ok(realm)) { return -1; }
+  var i: int64 = 0;
+  while (i < (int64)realm.length) {
+    var c: int32 = (int32)realm.chars[i];
+    if (c == 34 || c == 92) { return -1; }
+    i = i + 1;
+  }
+  a->realm = realm;
+  return 0;
+}
+
+export fn rz_auth_set_scheme(a: RzAuth*, scheme: string) -> int32 {
+  if (a == 0 || scheme.length == 0) { return -1; }
+  if (!rz_header_name_ok(scheme)) { return -1; }
+  a->scheme = scheme;
+  return 0;
+}
+
+export fn rz_auth_set_challenge(a: RzAuth*, on: bool) -> int32 {
+  if (a == 0) { return -1; }
+  a->challenge = on;
+  return 0;
+}
+
+export fn rz_auth_validate(a: RzAuth*) -> int32 {
+  if (a == 0) { return -1; }
+  if (a->verify == 0) { return -2; }
+  if (a->extract == 0) { return -3; }
+  if (a->realm.length == 0) { return -4; }
+  if (!rz_hdr_crlf_ok(a->realm)) { return -4; }
+  var i: int64 = 0;
+  while (i < (int64)a->realm.length) {
+    var c: int32 = (int32)a->realm.chars[i];
+    if (c == 34 || c == 92) { return -4; }
+    i = i + 1;
+  }
+  if (!rz_header_name_ok(a->scheme)) { return -5; }
+  return 0;
+}
+
+export fn rz_auth_use(a: RzAuth*) -> int32 {
+  var rc: int32 = rz_auth_validate(a);
+  if (rc != 0) { return rc; }
+  g_rz_auth = a;
+  return 0;
+}
+
+fn rz_auth_cfg() -> RzAuth* {
+  return g_rz_auth;
+}
+
+export fn rz_auth_status(verdict: int32) -> int32 {
+  if (verdict == 0 || verdict == 200) { return 200; }
+  if (verdict == 401) { return 401; }
+  if (verdict == 403) { return 403; }
+  return 500;
+}
+
+// Bounded append into a stack buffer; returns the new length or -1 when it
+// does not fit (never a partial write).
+fn rz_auth_put(out: uint8*, cap: int64, at: int64, s: string) -> int64 {
+  var n: int64 = (int64)s.length;
+  if (at < 0) { return -1; }
+  if (at + n + 1 > cap) { return -1; }
+  var i: int64 = 0;
+  while (i < n) {
+    out[at + i] = s.chars[i];
+    i = i + 1;
+  }
+  return at + n;
+}
+
+export fn rz_auth_challenge(a: RzAuth*, has_token: bool, forbidden: bool, out: uint8*, cap: int64) -> int64 {
+  if (a == 0 || out == 0 || cap <= 0) { return 0; }
+  var at: int64 = 0;
+  at = rz_auth_put(out, cap, at, a->scheme);
+  at = rz_auth_put(out, cap, at, " realm=\"");
+  at = rz_auth_put(out, cap, at, a->realm);
+  at = rz_auth_put(out, cap, at, "\"");
+  if (forbidden) {
+    at = rz_auth_put(out, cap, at, ", error=\"insufficient_scope\"");
+  } else if (has_token) {
+    at = rz_auth_put(out, cap, at, ", error=\"invalid_token\"");
+  }
+  if (at < 0) { return 0; }
+  return at;
+}
+
+fn rz_auth_deny(ctx: RzContext*, a: RzAuth*, status: int32, has_token: bool) -> int32 {
+  var forbidden: bool = status == 403;
+  if (ctx->resp != 0 && a->challenge) {
+    var ch: uint8[128];
+    var cn: int64 = rz_auth_challenge(a, has_token, forbidden, &ch[0], 128);
+    if (cn > 0) {
+      var v: string = rz_str_view(&ch[0], cn);
+      var rc: int32 = rz_hdr_set(ctx->resp, "WWW-Authenticate", v);
+      if (rc != RZ_HDR_OK) { atomic_inc_i32(&a->stats.header_rejected); }
+    } else {
+      atomic_inc_i32(&a->stats.header_rejected);
+    }
+  }
+  if (forbidden) {
+    rz_ctx_text(ctx, 403, RZ_AUTH_BODY_FORBIDDEN);
+  } else {
+    rz_ctx_text(ctx, 401, RZ_AUTH_BODY_UNAUTHORIZED);
+  }
+  ctx->aborted = true;
+  return 0;
+}
+
+export fn rz_mw_auth(ctx: RzContext*, next: fn(RzContext*) -> int32) -> int32 {
+  var a: RzAuth* = rz_auth_cfg();
+  if (a == 0) { return next(ctx); }
+  if (ctx == 0 || ctx->req == 0) { return next(ctx); }
+  atomic_inc_i32(&a->stats.entered);
+  var req: RzRequest* = ctx->req;
+  if (rz_hdr_in_count(req, "Authorization") > 1) {
+    atomic_inc_i32(&a->stats.duplicate_credentials);
+    return rz_auth_deny(ctx, a, 401, false);
+  }
+  var token: string = rz_str_empty();
+  if (a->extract != 0) {
+    var found: int32 = a->extract(req, &token);
+    if (found != 1) { token = rz_str_empty(); }
+  }
+  var principal: rawptr = 0;
+  var verdict: int32 = RZ_AUTH_DENY;
+  if (a->verify != 0) {
+    verdict = a->verify(ctx, &token, &principal);
+  } else {
+    atomic_inc_i32(&a->stats.verifier_missing);
+  }
+  var status: int32 = rz_auth_status(verdict);
+  if (status == 200) {
+    ctx->user = principal;
+    atomic_inc_i32(&a->stats.allowed);
+    return next(ctx);
+  }
+  if (status == 500) {
+    atomic_inc_i32(&a->stats.verifier_bug);
+    if (ctx->resp != 0) { rz_resp_text(ctx->resp, 500, RZ_AUTH_BODY_VERIFIER); }
+    ctx->status = 500;
+    return 500;
+  }
+  if (status == 403) {
+    atomic_inc_i32(&a->stats.forbidden);
+  } else {
+    atomic_inc_i32(&a->stats.unauthorized);
+  }
+  return rz_auth_deny(ctx, a, status, token.length > 0);
+}
+
+fn t_auth_add_header(req: RzRequest*, name: string, value: string) {
+  var at: int32 = req->header_count;
+  req->headers[at].name = name;
+  req->headers[at].value = value;
+  req->header_count = at + 1;
+}
+
+fn t_auth_term(ctx: RzContext*) -> int32 {
+  if (ctx->resp != 0) {
+    rz_resp_write(ctx->resp, "T");
+    ctx->resp->status = 200;
+  }
+  ctx->status = 200;
+  return 200;
+}
+
+fn t_auth_ok_verify(ctx: RzContext*, token: string*, principal: rawptr*) -> int32 {
+  if (token == 0) { return 401; }
+  if (!rz_str_eq(*token, "good")) { return 401; }
+  if (principal != 0) { *principal = (rawptr)ctx; }
+  return 200;
+}
+
+fn t_auth_403_verify(ctx: RzContext*, token: string*, principal: rawptr*) -> int32 {
+  return 403;
+}
+
+fn t_auth_bug_verify(ctx: RzContext*, token: string*, principal: rawptr*) -> int32 {
+  return 999;
+}
+
+fn t_auth_key_extract(req: RzRequest*, out: string*) -> int32 {
+  var v: string = rz_hdr_in_get(req, "X-Api-Key");
+  out->chars = v.chars;
+  out->length = v.length;
+  if (v.length == 0) { return 0; }
+  return 1;
+}
+
+@test fn t_rz_auth_challenge_strings() -> int32 {
+  var a: RzAuth* = rz_auth_new();
+  if (a == 0) { return 1; }
+  defer rz_auth_free(a);
+  var out: uint8[128];
+  var n: int64 = rz_auth_challenge(a, false, false, &out[0], 128);
+  if (!rz_str_eq(rz_str_view(&out[0], n), "Bearer realm=\"raize\"")) { return 2; }
+  n = rz_auth_challenge(a, true, false, &out[0], 128);
+  if (!rz_str_eq(rz_str_view(&out[0], n), "Bearer realm=\"raize\", error=\"invalid_token\"")) { return 3; }
+  n = rz_auth_challenge(a, true, true, &out[0], 128);
+  if (!rz_str_eq(rz_str_view(&out[0], n), "Bearer realm=\"raize\", error=\"insufficient_scope\"")) { return 4; }
+  if (rz_auth_challenge(a, false, false, &out[0], 8) != 0) { return 5; }
+  return 0;
+}
+
+@test fn t_rz_auth_realm_is_not_escapable() -> int32 {
+  var a: RzAuth* = rz_auth_new();
+  if (a == 0) { return 1; }
+  defer rz_auth_free(a);
+  if (rz_auth_set_realm(a, "api") != 0) { return 2; }
+  if (rz_auth_set_realm(a, "") != -1) { return 3; }
+  if (rz_auth_set_realm(a, "a\"b") != -1) { return 4; }
+  if (rz_auth_set_realm(a, "a\\b") != -1) { return 5; }
+  if (rz_auth_set_realm(a, "a\r\nb") != -1) { return 6; }
+  var long: uint8[80];
+  var i: int64 = 0;
+  while (i < 80) { long[i] = 65; i = i + 1; }
+  if (rz_auth_set_realm(a, rz_str_view(&long[0], 80)) != -2) { return 7; }
+  if (rz_auth_validate(a) != 0) { return 8; }
+  if (rz_auth_set_scheme(a, "Bearer 2") != -1) { return 9; }
+  return 0;
+}
+
+@test fn t_rz_auth_status_mapping() -> int32 {
+  if (rz_auth_status(0) != 200) { return 1; }
+  if (rz_auth_status(200) != 200) { return 2; }
+  if (rz_auth_status(401) != 401) { return 3; }
+  if (rz_auth_status(403) != 403) { return 4; }
+  if (rz_auth_status(1) != 500) { return 5; }
+  if (rz_auth_status(304) != 500) { return 6; }
+  return 0;
+}
+
+@test fn t_rz_auth_denies_without_token() -> int32 {
+  var arena: RzArena* = rz_arena_new();
+  if (arena == 0) { return 1; }
+  defer rz_arena_free(arena);
+  var req: RzRequest;
+  if (!rz_request_init(&req, arena)) { return 2; }
+  var resp: RzResponse* = rz_response_new();
+  if (resp == 0) { return 3; }
+  defer rz_response_free(resp);
+  var ctx: RzContext;
+  rz_ctx_init(&ctx, &req, resp, arena);
+  var a: RzAuth* = rz_auth_new();
+  if (a == 0) { return 4; }
+  defer rz_auth_free(a);
+  if (rz_auth_use(a) != 0) { return 5; }
+  if (rz_mw_auth(&ctx, &t_auth_term) != 0) { return 6; }
+  if (!ctx.aborted) { return 7; }
+  if (resp->status != 401) { return 8; }
+  if (!rz_str_eq(rz_buf_str(resp->body), RZ_AUTH_BODY_UNAUTHORIZED)) { return 9; }
+  if (!rz_str_eq(rz_hdr_get(resp, "WWW-Authenticate"), "Bearer realm=\"raize\"")) { return 10; }
+  var st: RzAuthStats = rz_auth_stats(a);
+  if (st.entered != 1) { return 11; }
+  if (st.unauthorized != 1) { return 12; }
+  return 0;
+}
+
+@test fn t_rz_auth_allows_with_verifier() -> int32 {
+  var arena: RzArena* = rz_arena_new();
+  if (arena == 0) { return 1; }
+  defer rz_arena_free(arena);
+  var req: RzRequest;
+  if (!rz_request_init(&req, arena)) { return 2; }
+  var resp: RzResponse* = rz_response_new();
+  if (resp == 0) { return 3; }
+  defer rz_response_free(resp);
+  var ctx: RzContext;
+  rz_ctx_init(&ctx, &req, resp, arena);
+  var a: RzAuth* = rz_auth_new();
+  if (a == 0) { return 4; }
+  defer rz_auth_free(a);
+  if (rz_auth_set_verifier(a, &t_auth_ok_verify) != 0) { return 5; }
+  if (rz_auth_use(a) != 0) { return 6; }
+  t_auth_add_header(&req, "Authorization", "Bearer good");
+  if (rz_mw_auth(&ctx, &t_auth_term) != 200) { return 7; }
+  if (ctx.aborted) { return 8; }
+  if (!rz_str_eq(rz_buf_str(resp->body), "T")) { return 9; }
+  if (ctx.user != (rawptr)&ctx) { return 10; }
+  if (rz_hdr_get(resp, "WWW-Authenticate").length != 0) { return 11; }
+  var st: RzAuthStats = rz_auth_stats(a);
+  if (st.allowed != 1) { return 12; }
+  resp->header_count = 0;
+  req.headers[0].value = "Bearer bad";
+  if (rz_mw_auth(&ctx, &t_auth_term) != 0) { return 13; }
+  if (resp->status != 401) { return 14; }
+  if (!rz_str_eq(rz_hdr_get(resp, "WWW-Authenticate"), "Bearer realm=\"raize\", error=\"invalid_token\"")) { return 15; }
+  return 0;
+}
+
+@test fn t_rz_auth_403_and_duplicates() -> int32 {
+  var arena: RzArena* = rz_arena_new();
+  if (arena == 0) { return 1; }
+  defer rz_arena_free(arena);
+  var req: RzRequest;
+  if (!rz_request_init(&req, arena)) { return 2; }
+  var resp: RzResponse* = rz_response_new();
+  if (resp == 0) { return 3; }
+  defer rz_response_free(resp);
+  var ctx: RzContext;
+  rz_ctx_init(&ctx, &req, resp, arena);
+  var a: RzAuth* = rz_auth_new();
+  if (a == 0) { return 4; }
+  defer rz_auth_free(a);
+  if (rz_auth_set_verifier(a, &t_auth_403_verify) != 0) { return 5; }
+  if (rz_auth_use(a) != 0) { return 6; }
+  t_auth_add_header(&req, "Authorization", "Bearer good");
+  if (rz_mw_auth(&ctx, &t_auth_term) != 0) { return 7; }
+  if (resp->status != 403) { return 8; }
+  if (!rz_str_eq(rz_hdr_get(resp, "WWW-Authenticate"), "Bearer realm=\"raize\", error=\"insufficient_scope\"")) { return 9; }
+  if (!rz_str_eq(rz_buf_str(resp->body), RZ_AUTH_BODY_FORBIDDEN)) { return 10; }
+  resp->header_count = 0;
+  ctx.aborted = false;
+  t_auth_add_header(&req, "Authorization", "Bearer other");
+  if (rz_mw_auth(&ctx, &t_auth_term) != 0) { return 11; }
+  if (resp->status != 401) { return 12; }
+  var st: RzAuthStats = rz_auth_stats(a);
+  if (st.duplicate_credentials != 1) { return 13; }
+  return 0;
+}
+
+@test fn t_rz_auth_verifier_bug_is_500() -> int32 {
+  var arena: RzArena* = rz_arena_new();
+  if (arena == 0) { return 1; }
+  defer rz_arena_free(arena);
+  var req: RzRequest;
+  if (!rz_request_init(&req, arena)) { return 2; }
+  var resp: RzResponse* = rz_response_new();
+  if (resp == 0) { return 3; }
+  defer rz_response_free(resp);
+  var ctx: RzContext;
+  rz_ctx_init(&ctx, &req, resp, arena);
+  var a: RzAuth* = rz_auth_new();
+  if (a == 0) { return 4; }
+  defer rz_auth_free(a);
+  if (rz_auth_set_verifier(a, &t_auth_bug_verify) != 0) { return 5; }
+  if (rz_auth_use(a) != 0) { return 6; }
+  t_auth_add_header(&req, "Authorization", "Bearer good");
+  if (rz_mw_auth(&ctx, &t_auth_term) != 500) { return 7; }
+  if (ctx.aborted) { return 8; }
+  if (resp->status != 500) { return 9; }
+  if (rz_hdr_get(resp, "WWW-Authenticate").length != 0) { return 10; }
+  if (!rz_str_eq(rz_buf_str(resp->body), RZ_AUTH_BODY_VERIFIER)) { return 11; }
+  var st: RzAuthStats = rz_auth_stats(a);
+  if (st.verifier_bug != 1) { return 12; }
+  return 0;
+}
+
+@test fn t_rz_auth_custom_extractor_and_unpublished() -> int32 {
+  var arena: RzArena* = rz_arena_new();
+  if (arena == 0) { return 1; }
+  defer rz_arena_free(arena);
+  var req: RzRequest;
+  if (!rz_request_init(&req, arena)) { return 2; }
+  var resp: RzResponse* = rz_response_new();
+  if (resp == 0) { return 3; }
+  defer rz_response_free(resp);
+  var ctx: RzContext;
+  rz_ctx_init(&ctx, &req, resp, arena);
+  var a: RzAuth* = rz_auth_new();
+  if (a == 0) { return 4; }
+  defer rz_auth_free(a);
+  if (rz_auth_set_extractor(a, &t_auth_key_extract) != 0) { return 5; }
+  if (rz_auth_set_verifier(a, &t_auth_ok_verify) != 0) { return 6; }
+  if (rz_auth_use(a) != 0) { return 7; }
+  t_auth_add_header(&req, "X-Api-Key", "good");
+  if (rz_mw_auth(&ctx, &t_auth_term) != 200) { return 8; }
+  if (rz_auth_set_extractor(a, (fn(RzRequest*, string*) -> int32)0) != -1) { return 9; }
+  if (rz_auth_set_verifier(a, (fn(RzContext*, string*, rawptr*) -> int32)0) != -1) { return 10; }
+  var b: RzAuth* = rz_auth_new();
+  if (b == 0) { return 11; }
+  if (rz_auth_use(b) != 0) { return 12; }
+  rz_auth_free(b);
+  resp->header_count = 0;
+  ctx.aborted = false;
+  if (rz_mw_auth(&ctx, &t_auth_term) != 200) { return 13; }
+  if (ctx.aborted) { return 14; }
+  return 0;
+}

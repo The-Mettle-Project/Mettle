@@ -1,0 +1,160 @@
+// raize/resource/def: what a resource is: its fields (from the compiler) and its actions.
+
+import "raize_core/str/str";
+import "raize_core/core/status";
+
+export const RZ_KIND_INT32: int32 = 1;
+export const RZ_KIND_INT64: int32 = 2;
+export const RZ_KIND_BOOL: int32 = 3;
+/// Field kind: a string the data layer copies and owns.
+export const RZ_KIND_STRING: int32 = 4;
+
+export const RZ_FIELD_PK: int32 = 1;
+/// Field flag: `@required`, a string that must be non-empty after trimming.
+export const RZ_FIELD_REQUIRED: int32 = 2;
+
+export const RZ_RESOURCE_MAX_FIELDS: int32 = 16;
+export const RZ_RESOURCE_MAX_ACTIONS: int32 = 8;
+
+export const RZ__ACTION_CREATE: int32 = 1;
+export const RZ__ACTION_READ: int32 = 2;
+export const RZ__ACTION_DESTROY: int32 = 3;
+export const RZ__ACTION_CUSTOM: int32 = 4;
+export const RZ__ACTION_UPDATE: int32 = 5;
+
+export struct RzField {
+  name: string;
+  kind: int32;  // RZ_KIND_*, 0 for a type resources do not support
+  offset: int32;
+  size: int32;
+  flags: int32;
+  min_len: int32;  // @min_length in bytes after trimming, -1 when unset
+  max_len: int32;  // @max_length in bytes after trimming, -1 when unset
+}
+
+export struct RzAction {
+  name: string;
+  kind: int32;
+  accept: int64;
+  change: fn(rawptr) -> void;
+}
+
+export struct RzResourceDef {
+  name: string;
+  type_name: string;
+  size: int64;
+  fields: RzField[16];
+  nfields: int32;
+  actions: RzAction[8];
+  nactions: int32;
+  ready: bool;
+  status: int32;
+}
+
+/// returns: true when rz__resource_end has run
+export fn rz__resource_ready(def: RzResourceDef*) -> bool {
+  return def != 0 && def->ready;
+}
+
+/// owns:    keeps `name` and `type_name` (static literals)
+export fn rz__resource_begin(def: RzResourceDef*, name: string, type_name: string, size: int64) {
+  def->name = name;
+  def->type_name = type_name;
+  def->size = size;
+  def->nfields = 0;
+  def->nactions = 0;
+  def->status = RZ_OK;
+}
+
+fn rz__kind_of(k: Kind) -> int32 {
+  if (k == Kind.Int32) { return RZ_KIND_INT32; }
+  if (k == Kind.Int64) { return RZ_KIND_INT64; }
+  if (k == Kind.Bool) { return RZ_KIND_BOOL; }
+  if (k == Kind.String) { return RZ_KIND_STRING; }
+  return 0;
+}
+
+/// offset  f.offset in bytes
+/// owns:    keeps `name` (a compile-time name)
+export fn rz__resource_field(def: RzResourceDef*, name: string, kind: Kind, offset: int64, size: int64) {
+  var i: int32 = def->nfields;
+  if (i >= RZ_RESOURCE_MAX_FIELDS) { def->status = RZ_E_FULL; return; }
+  def->fields[i].name = name;
+  def->fields[i].kind = rz__kind_of(kind);
+  def->fields[i].offset = (int32)offset;
+  def->fields[i].size = (int32)size;
+  def->fields[i].flags = 0;
+  def->fields[i].min_len = -1;
+  def->fields[i].max_len = -1;
+  if (i == 0) { def->fields[i].flags = RZ_FIELD_PK; }
+  if (def->fields[i].kind == 0) { def->status = RZ_E_UNSUPPORTED; }
+  def->nfields = i + 1;
+}
+
+export fn rz__attr_required(def: RzResourceDef*, i: int32) {
+  if (i < 0 || i >= def->nfields) { def->status = RZ_E_USAGE; return; }
+  def->fields[i].flags = def->fields[i].flags | RZ_FIELD_REQUIRED;
+}
+
+/// n    most bytes after trimming, >= 0
+export fn rz__attr_max_length(def: RzResourceDef*, i: int32, n: int32) {
+  if (i < 0 || i >= def->nfields || n < 0) { def->status = RZ_E_USAGE; return; }
+  def->fields[i].max_len = n;
+}
+
+/// n    fewest bytes after trimming, >= 0 (an empty value is left to @required)
+export fn rz__attr_min_length(def: RzResourceDef*, i: int32, n: int32) {
+  if (i < 0 || i >= def->nfields || n < 0) { def->status = RZ_E_USAGE; return; }
+  def->fields[i].min_len = n;
+}
+
+fn rz__action_add(def: RzResourceDef*, name: string, kind: int32, accept: int64, change: fn(rawptr) -> void) {
+  var i: int32 = def->nactions;
+  if (i >= RZ_RESOURCE_MAX_ACTIONS) { def->status = RZ_E_FULL; return; }
+  def->actions[i].name = name;
+  def->actions[i].kind = kind;
+  def->actions[i].accept = accept;
+  def->actions[i].change = change;
+  def->nactions = i + 1;
+}
+
+fn rz__no_change(rec: rawptr) { }
+
+export fn rz__action_create(def: RzResourceDef*, accept: int64) {
+  rz__action_add(def, "create", RZ__ACTION_CREATE, accept, &rz__no_change);
+}
+
+/// accept  bit i set = field i is accepted (never bit 0, the id)
+export fn rz__action_update(def: RzResourceDef*, accept: int64) {
+  rz__action_add(def, "update", RZ__ACTION_UPDATE, accept, &rz__no_change);
+}
+
+export fn rz__action_read(def: RzResourceDef*) {
+  rz__action_add(def, "read", RZ__ACTION_READ, 0, &rz__no_change);
+}
+
+export fn rz__action_destroy(def: RzResourceDef*) {
+  rz__action_add(def, "destroy", RZ__ACTION_DESTROY, 0, &rz__no_change);
+}
+
+/// owns:    keeps `name` (a static literal)
+export fn rz__action_custom(def: RzResourceDef*, name: string, change: fn(rawptr) -> void) {
+  rz__action_add(def, name, RZ__ACTION_CUSTOM, 0, change);
+}
+
+export fn rz__resource_end(def: RzResourceDef*) {
+  if (def->nactions == 0) { def->status = RZ_E_INVALID; }
+  if (def->nfields == 0 || def->fields[0].kind != RZ_KIND_INT64) { def->status = RZ_E_INVALID; }
+  def->ready = true;
+}
+
+/// returns: the index, or -1
+export fn rz__resource_action(def: RzResourceDef*, kind: int32, name: string) -> int32 {
+  if (def == 0) { return -1; }
+  for i in 0..def->nactions {
+    if (def->actions[i].kind == kind) {
+      if (kind != RZ__ACTION_CUSTOM || rz_str_eq(def->actions[i].name, name)) { return (int32)i; }
+    }
+  }
+  return -1;
+}

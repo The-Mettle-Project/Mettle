@@ -1,0 +1,8 @@
+// Facade: re-exports every log/ module.
+
+import "log/level";
+import "log/field";
+import "log/filter";
+import "log/format";
+import "log/sink";
+import "log/logger";

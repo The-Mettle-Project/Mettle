@@ -1,0 +1,495 @@
+//! MpChart, the one chart object for static and live charts: it owns copies of every
+//! string, a sample column per series, the style, the cached scene and SVG and all frame
+//! scratch.
+
+import "std/math";
+import "mistplot/core/error";
+import "mistplot/core/mem";
+import "mistplot/core/str";
+import "mistplot/core/format";
+import "mistplot/core/buf";
+import "mistplot/core/color";
+import "mistplot/core/geom";
+import "mistplot/core/scale";
+import "mistplot/data/col";
+import "mistplot/data/summary";
+import "mistplot/scene/scene";
+
+/// Chart kind: one line per series through its samples in x order.
+export const MP_LINE: int32 = 0;
+/// Chart kind: lines with a gradient fill down to the zero line (or the plot bottom).
+export const MP_AREA: int32 = 1;
+/// Chart kind: bars; sample i of every series sits in band i (see mp_chart_set_value).
+export const MP_BAR: int32 = 2;
+/// Chart kind: one marker per sample.
+export const MP_SCATTER: int32 = 3;
+
+/// Legend placement: none for one series, MP_LEGEND_TOP for two or more.
+export const MP_LEGEND_AUTO: int32 = 0;
+/// Legend placement: no legend.
+export const MP_LEGEND_NONE: int32 = 1;
+/// Legend placement: rows under the title, wrapping to at most three rows.
+export const MP_LEGEND_TOP: int32 = 2;
+/// Legend placement: one column right of the plot.
+export const MP_LEGEND_RIGHT: int32 = 3;
+/// Legend placement: rows under the x axis, wrapping to at most three rows.
+export const MP_LEGEND_BOTTOM: int32 = 4;
+
+/// Grid: horizontal lines at the y ticks (the default).
+export const MP_GRID_Y: int32 = 0;
+/// Grid: none.
+export const MP_GRID_NONE: int32 = 1;
+/// Grid: vertical lines at the x ticks.
+export const MP_GRID_X: int32 = 2;
+/// Grid: both.
+export const MP_GRID_XY: int32 = 3;
+
+/// Most series in one chart.
+export const MP_MAX_SERIES: int32 = 32;
+/// Most categories (bands) in one bar chart.
+export const MP_MAX_CATEGORIES: int32 = 65536;
+/// Longest accepted text (title, labels, names, categories). Units: bytes.
+export const MP_MAX_TEXT: int64 = 1024;
+
+const CHART_SERIES_MIN: int32 = 4;
+
+/// One series: its samples, its style and the view drawn by the last frame.
+///
+/// @mem Owned by its chart; mp_chart_free frees name, col, sum and the view arrays.
+/// @internal
+export struct MpSeriesData {
+  name: string;       /// owned; "" = none
+  col: MpCol;
+  sum: MpSummary;     /// large sorted series only
+  color: MpColor;     /// alpha 0 = the theme palette
+  width: float64;     /// px
+  dash: int32;
+  marker: int32;
+  marker_r: float64;  /// px
+  smooth: bool;
+  fill: bool;
+  vx: float64*;       /// data units
+  vy: float64*;       /// data units
+  vn: int64;
+  vcap: int64;        /// grows only
+}
+
+/// Counters for benchmarks and tests.
+export struct MpChartStats {
+  scene_builds: int64;
+  svg_renders: int64;
+  pushes: int64;
+  summary_rebuilds: int64;
+}
+
+/// Geometry of the last frame, for hover and hit testing.
+export struct MpChartInfo {
+  valid: bool;
+  kind: int32;
+  plot: MpRect;     /// logical px
+  x: MpScale;
+  y: MpScale;
+  x0: float64;      /// bars: 0
+  x1: float64;      /// bars: band count
+  y0: float64;
+  y1: float64;
+  n_bands: int32;   /// bars: band count, else 0
+  x_fmt: int32;
+  y_fmt: int32;
+  width: float64;   /// logical px
+  height: float64;  /// logical px
+  scale: float64;
+}
+
+/// The chart. Read and change it only through the mp_chart_* and mp_series_* functions.
+///
+/// @mem Heap object from mp_chart_new, released with mp_chart_free, which frees every field
+///   below.
+export struct MpChart {
+  kind: int32;
+  series: MpSeriesData*;
+  n_series: int32;
+  cap_series: int32;
+  cats: string*;               /// owned, first-seen order
+  n_cats: int32;
+  cap_cats: int32;
+  title: string;               /// owned
+  subtitle: string;            /// owned
+  x_label: string;             /// owned
+  y_label: string;             /// owned
+  font: string;                /// owned; "" = MP_FONT_STACK
+  theme: MpTheme;
+  theme_explicit: bool;
+  legend: int32;
+  grid: int32;
+  x_fmt: int32;
+  y_fmt: int32;
+  x_log: bool;
+  y_log: bool;
+  y_zero: bool;
+  hover: bool;
+  x_fixed: bool;
+  x_lo: float64;
+  x_hi: float64;
+  y_fixed: bool;
+  y_lo: float64;
+  y_hi: float64;
+  bar_gap: float64;            /// fraction of a band
+  margins: MpInsets;           /// px
+  margins_auto: bool;
+  keep: int64;                 /// 0 = unbounded
+  span: float64;               /// 0 = everything
+  latest_x: float64;
+  has_latest: bool;
+  has_now: bool;
+  now: float64;                /// x units
+  y_ease: bool;                /// default on
+  ease_ok: bool;
+  ease_t: float64;
+  ease_lo: float64;
+  ease_hi: float64;
+  seq: int64;
+  generation: int64;
+  err: int32;
+  stats: MpChartStats;
+  lock_cb: fn(rawptr, int32) -> void with alloc, syscall, asm;
+  unlock_cb: fn(rawptr, int32) -> void with alloc, syscall, asm;
+  lock_ctx: rawptr;
+  sync_word: int32;
+  sync_owner: uint32;          /// thread holding a batch lock, or 0
+  sync_depth: int32;
+  scene: MpScene*;
+  scene_seq: int64;
+  scene_key: uint64;
+  scene_ok: bool;
+  info: MpChartInfo;
+  svg: MpBuf*;
+  svg_seq: int64;
+  svg_w: float64;
+  svg_h: float64;
+  svg_ok: bool;
+  scratch: uint8*;             /// grows only
+  scratch_cap: int64;
+}
+
+fn chart_nolock(ctx: rawptr, batch: int32) {
+}
+
+/// Takes the chart's lock hook for one exported call.
+///
+/// @thread Pairs with mp_chart_leave on the same thread.
+/// @internal
+export fn mp_chart_enter(c: MpChart*) {
+  c->lock_cb(c->lock_ctx, 0);
+}
+
+/// Releases the lock taken by mp_chart_enter.
+///
+/// @thread The thread that called mp_chart_enter.
+/// @internal
+export fn mp_chart_leave(c: MpChart*) {
+  c->unlock_cb(c->lock_ctx, 0);
+}
+
+/// Records rc as the sticky error when none is recorded yet; returns rc.
+///
+/// @internal
+export fn mp_chart_fail(c: MpChart*, rc: int32) -> int32 {
+  if (rc != MP_OK && c->err == MP_OK) { c->err = rc; }
+  return rc;
+}
+
+/// Marks a change that can alter the next frame.
+///
+/// @internal
+export fn mp_chart_touch(c: MpChart*) {
+  c->seq = c->seq + 1;
+}
+
+fn chart_kind_ok(kind: int32) -> bool {
+  return kind >= MP_LINE && kind <= MP_SCATTER;
+}
+
+/// Creates an empty chart: light theme, auto legend, y grid, auto formats, y axis from
+/// zero, margins from the layout, bar gap 0.2, unbounded series, no window.
+///
+/// @param kind MP_LINE, MP_AREA, MP_BAR or MP_SCATTER.
+/// @return The chart, or 0 for an unknown kind or a failed allocation. Release it with
+///   mp_chart_free.
+export fn mp_chart_new(kind: int32) -> MpChart* {
+  if (!chart_kind_ok(kind)) { return 0; }
+  var c: MpChart* = (MpChart*)mp_alloc_zero((int64)sizeof(MpChart));
+  if (c == 0) { return 0; }
+  c->scene = mp_scene_new();
+  if (c->scene == 0) {
+    mp_free((rawptr)c);
+    return 0;
+  }
+  c->kind = kind;
+  c->title = "";
+  c->subtitle = "";
+  c->x_label = "";
+  c->y_label = "";
+  c->font = "";
+  var th: MpTheme = mp_theme_light();
+  c->theme = th;
+  c->legend = MP_LEGEND_AUTO;
+  c->grid = MP_GRID_Y;
+  c->y_zero = true;
+  c->y_ease = true;
+  c->hover = true;
+  c->bar_gap = 0.2;
+  c->margins_auto = true;
+  c->err = MP_OK;
+  c->lock_cb = &chart_nolock;
+  c->unlock_cb = &chart_nolock;
+  c->lock_ctx = 0;
+  return c;
+}
+
+fn chart_series_free(d: MpSeriesData*) {
+  mp_str_free(d->name);
+  d->name = "";
+  mp_col_free(&d->col);
+  mp_summary_free(&d->sum);
+  if (d->vx != 0) { mp_free((rawptr)d->vx); }
+  if (d->vy != 0) { mp_free((rawptr)d->vy); }
+  d->vx = 0;
+  d->vy = 0;
+  d->vn = 0;
+  d->vcap = 0;
+}
+
+/// Releases a chart and everything it owns; 0 is ignored.
+///
+/// @mem c and every pointer obtained from it are invalid afterwards. Unregister the chart
+///   from integrations first.
+/// @thread No other thread may use c during or after the call.
+export fn mp_chart_free(c: MpChart*) {
+  if (c == 0) { return; }
+  var i: int32 = 0;
+  while (i < c->n_series) {
+    chart_series_free(&c->series[(int64)i]);
+    i = i + 1;
+  }
+  if (c->series != 0) { mp_free((rawptr)c->series); }
+  var j: int32 = 0;
+  while (j < c->n_cats) {
+    mp_str_free(c->cats[(int64)j]);
+    j = j + 1;
+  }
+  if (c->cats != 0) { mp_free((rawptr)c->cats); }
+  mp_str_free(c->title);
+  mp_str_free(c->subtitle);
+  mp_str_free(c->x_label);
+  mp_str_free(c->y_label);
+  mp_str_free(c->font);
+  mp_scene_free(c->scene);
+  if (c->svg != 0) { mp_buf_free(c->svg); }
+  if (c->scratch != 0) { mp_free((rawptr)c->scratch); }
+  mp_free((rawptr)c);
+}
+
+/// The chart's kind, or -1 when c is 0.
+export fn mp_chart_kind(c: MpChart*) -> int32 {
+  if (c == 0) { return -1; }
+  return c->kind;
+}
+
+fn chart_grow_series(c: MpChart*) -> int32 {
+  if (c->n_series < c->cap_series) { return MP_OK; }
+  var cap: int32 = c->cap_series * 2;
+  if (cap < CHART_SERIES_MIN) { cap = CHART_SERIES_MIN; }
+  if (cap > MP_MAX_SERIES) { cap = MP_MAX_SERIES; }
+  var bytes: int64 = (int64)cap * (int64)sizeof(MpSeriesData);
+  var p: MpSeriesData* = (MpSeriesData*)mp_alloc_zero(bytes);
+  if (p == 0) { return MP_ERR_ALLOC; }
+  var i: int32 = 0;
+  while (i < c->n_series) {
+    p[(int64)i] = c->series[(int64)i];
+    i = i + 1;
+  }
+  if (c->series != 0) { mp_free((rawptr)c->series); }
+  c->series = p;
+  c->cap_series = cap;
+  return MP_OK;
+}
+
+fn chart_series_add(c: MpChart*, name: string) -> int32 {
+  if ((int64)name.length > MP_MAX_TEXT) { return -MP_ERR_LIMIT; }
+  if (c->n_series >= MP_MAX_SERIES) { return -MP_ERR_LIMIT; }
+  var rc: int32 = chart_grow_series(c);
+  if (rc != MP_OK) { return -rc; }
+  var copy: string = mp_str_dup(name);
+  if ((int64)copy.length == 0 && (int64)name.length > 0) { return -MP_ERR_ALLOC; }
+  var d: MpSeriesData* = &c->series[(int64)c->n_series];
+  d->name = copy;
+  mp_col_init(&d->col);
+  mp_col_set_keep(&d->col, c->keep);
+  mp_summary_init(&d->sum);
+  d->color = mp_rgba(0, 0, 0, 0);
+  d->width = 2.0;
+  d->dash = MP_DASH_SOLID;
+  d->marker = MP_MARK_NONE;
+  d->marker_r = 3.5;
+  d->smooth = false;
+  d->fill = c->kind == MP_AREA;
+  d->vx = 0;
+  d->vy = 0;
+  d->vn = 0;
+  d->vcap = 0;
+  var idx: int32 = c->n_series;
+  c->n_series = c->n_series + 1;
+  mp_chart_touch(c);
+  return idx;
+}
+
+/// Adds a series and returns its index, or -1 on failure.
+///
+/// @error MP_ERR_LIMIT already MP_MAX_SERIES series, or name is longer than MP_MAX_TEXT.
+/// @error MP_ERR_ALLOC the series or the name copy could not be allocated.
+export fn mp_chart_series(c: MpChart*, name: string) -> int32 {
+  if (c == 0) { return -1; }
+  mp_chart_enter(c);
+  var r: int32 = chart_series_add(c, name);
+  if (r < 0) {
+    mp_chart_fail(c, -r);
+    r = -1;
+  }
+  mp_chart_leave(c);
+  return r;
+}
+
+/// Number of series.
+export fn mp_chart_series_count(c: MpChart*) -> int32 {
+  if (c == 0) { return 0; }
+  mp_chart_enter(c);
+  var n: int32 = c->n_series;
+  mp_chart_leave(c);
+  return n;
+}
+
+/// The change counter: it grows by one on every call that can change the next frame and
+/// stays put otherwise.
+export fn mp_chart_seq(c: MpChart*) -> int64 {
+  if (c == 0) { return 0; }
+  mp_chart_enter(c);
+  var v: int64 = c->seq;
+  mp_chart_leave(c);
+  return v;
+}
+
+/// The caller-chosen generation, so "generation-seq" names a frame across restarts; 0 until
+/// set.
+export fn mp_chart_generation(c: MpChart*) -> int64 {
+  if (c == 0) { return 0; }
+  mp_chart_enter(c);
+  var v: int64 = c->generation;
+  mp_chart_leave(c);
+  return v;
+}
+
+/// Sets the generation; seq does not move.
+///
+/// @param g For example the process start time in microseconds.
+export fn mp_chart_set_generation(c: MpChart*, g: int64) {
+  if (c == 0) { return; }
+  mp_chart_enter(c);
+  c->generation = g;
+  mp_chart_leave(c);
+}
+
+/// The first error recorded since creation or mp_chart_error_clear, as an MP_ERR_* code
+/// (text from mp_error_str).
+export fn mp_chart_error(c: MpChart*) -> int32 {
+  if (c == 0) { return MP_ERR_ARG; }
+  mp_chart_enter(c);
+  var v: int32 = c->err;
+  mp_chart_leave(c);
+  return v;
+}
+
+/// Forgets the sticky error.
+export fn mp_chart_error_clear(c: MpChart*) {
+  if (c == 0) { return; }
+  mp_chart_enter(c);
+  c->err = MP_OK;
+  mp_chart_leave(c);
+}
+
+/// Copies the chart's counters.
+export fn mp_chart_stats(c: MpChart*, out: MpChartStats*) -> int32 {
+  if (c == 0 || out == 0) { return MP_ERR_ARG; }
+  mp_chart_enter(c);
+  var st: MpChartStats = c->stats;
+  var r: int64 = 0;
+  var i: int32 = 0;
+  while (i < c->n_series) {
+    r = r + c->series[(int64)i].sum.rebuilds;
+    i = i + 1;
+  }
+  st.summary_rebuilds = r;
+  *out = st;
+  mp_chart_leave(c);
+  return MP_OK;
+}
+
+/// Takes the chart's lock so several calls act as one (e.g. clear and refill without a
+/// half-drawn frame). Recursive on the same thread; a no-op until mp_chart_share(c).
+///
+/// @mem Pointers borrowed from the chart (mp_chart_scene, mp_chart_svg_view) stay valid
+///   until mp_chart_unlock.
+/// @thread Pair every call with mp_chart_unlock on the same thread.
+export fn mp_chart_lock(c: MpChart*) {
+  if (c == 0) { return; }
+  c->lock_cb(c->lock_ctx, 1);
+}
+
+/// Releases one mp_chart_lock.
+///
+/// @mem Borrowed pointers may go stale once the lock is released.
+export fn mp_chart_unlock(c: MpChart*) {
+  if (c == 0) { return; }
+  c->unlock_cb(c->lock_ctx, 1);
+}
+
+/// Installs lock hooks, called with batch = 1 for mp_chart_lock/unlock and 0 around every
+/// other exported call. mp_chart_share installs a recursive spin lock through this.
+///
+/// @param mp_chart_lock_cb Acquires; must allow re-entry by the thread holding a batch
+///   lock.
+/// @param ctx Passed to both hooks; must outlive the chart.
+/// @thread Call before any other thread can reach c.
+/// @internal
+export fn mp_chart_set_lock_hooks(c: MpChart*,
+                                  mp_chart_lock_cb: fn(rawptr, int32) -> void with alloc,
+                                    syscall, asm,
+                                  mp_chart_unlock_cb: fn(rawptr, int32) -> void with alloc,
+                                    syscall, asm,
+                                  ctx: rawptr) -> int32 {
+  if (c == 0) { return MP_ERR_ARG; }
+  c->lock_cb = mp_chart_lock_cb;
+  c->unlock_cb = mp_chart_unlock_cb;
+  c->lock_ctx = ctx;
+  return MP_OK;
+}
+
+/// Chart-owned byte scratch of at least bytes bytes; grows only, so steady frames reuse it.
+///
+/// @param bytes Valid: 0 .. MP_MAX_COUNT * 8.
+/// @return The scratch, or 0 when c is 0, bytes is out of range or the growth failed.
+/// @mem Valid until the next call that may grow it or mp_chart_free.
+/// @thread Call with the chart entered or locked.
+/// @internal
+export fn mp_chart_scratch(c: MpChart*, bytes: int64) -> uint8* {
+  if (c == 0 || bytes < 0 || bytes > MP_MAX_COUNT * 8) { return 0; }
+  if (bytes <= c->scratch_cap && c->scratch != 0) { return c->scratch; }
+  var want: int64 = bytes;
+  if (want < 1024) { want = 1024; }
+  var p: uint8* = (uint8*)mp_alloc(want);
+  if (p == 0) { return 0; }
+  if (c->scratch != 0) { mp_free((rawptr)c->scratch); }
+  c->scratch = p;
+  c->scratch_cap = want;
+  return p;
+}

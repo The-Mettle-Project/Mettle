@@ -1,0 +1,339 @@
+//! Sample input of a chart: pushes, values by category, overwrite by x, clearing, ring
+//! size, window and current time, with getters.
+
+import "std/math";
+import "mistplot/core/error";
+import "mistplot/core/mem";
+import "mistplot/core/str";
+import "mistplot/data/col";
+import "mistplot/chart/chart";
+
+const SAMPLES_CATS_MIN: int32 = 8;
+
+fn samples_push(c: MpChart*, s: int32, x: float64, y: float64) -> int32 {
+  var rc: int32 = mp_col_push(&c->series[(int64)s].col, x, y);
+  if (rc != MP_OK) { return rc; }
+  if (is_finite(x) != 0 && (!c->has_latest || x > c->latest_x)) {
+    c->latest_x = x;
+    c->has_latest = true;
+  }
+  c->stats.pushes = c->stats.pushes + 1;
+  return MP_OK;
+}
+
+/// Appends one sample to series s. Non-finite samples are stored but never drawn; in a live
+/// chart (mp_chart_keep > 0) a full series overwrites its oldest sample.
+///
+/// @param x Data units (seconds when the x format is MP_FMT_TIME). Keep x nondecreasing per
+///   series for O(width) frames, otherwise frames cost O(n).
+/// @error MP_ERR_ALLOC an unbounded series could not grow; the series is unchanged.
+/// @error MP_ERR_LIMIT an unbounded series already holds MP_MAX_COUNT samples.
+export fn mp_chart_push(c: MpChart*, s: int32, x: float64, y: float64) -> int32 {
+  if (c == 0) { return MP_ERR_ARG; }
+  mp_chart_enter(c);
+  var rc: int32 = MP_ERR_ARG;
+  if (s >= 0 && s < c->n_series) { rc = samples_push(c, s, x, y); }
+  if (rc == MP_OK) { mp_chart_touch(c); }
+  mp_chart_fail(c, rc);
+  mp_chart_leave(c);
+  return rc;
+}
+
+/// Appends n samples to series s, as n calls of mp_chart_push under one lock.
+///
+/// @param n Valid: 0 .. MP_MAX_COUNT.
+/// @error MP_ERR_ALLOC or MP_ERR_LIMIT a push failed; the samples before it were appended.
+export fn mp_chart_push_n(c: MpChart*, s: int32, xs: float64*, ys: float64*,
+                          n: int64) -> int32 {
+  if (c == 0) { return MP_ERR_ARG; }
+  mp_chart_enter(c);
+  var rc: int32 = MP_OK;
+  if (s < 0 || s >= c->n_series || n < 0 || (n > 0 && (xs == 0 || ys == 0))) {
+    rc = MP_ERR_ARG;
+  } else if (n > MP_MAX_COUNT) {
+    rc = MP_ERR_LIMIT;
+  }
+  var i: int64 = 0;
+  while (rc == MP_OK && i < n) {
+    rc = samples_push(c, s, xs[i], ys[i]);
+    i = i + 1;
+  }
+  if (i > 0) { mp_chart_touch(c); }
+  mp_chart_fail(c, rc);
+  mp_chart_leave(c);
+  return rc;
+}
+
+/// Number of samples series s holds, after any ring overwrite.
+export fn mp_chart_len(c: MpChart*, s: int32) -> int64 {
+  if (c == 0) { return 0; }
+  mp_chart_enter(c);
+  var n: int64 = 0;
+  if (s >= 0 && s < c->n_series) { n = mp_col_len(&c->series[(int64)s].col); }
+  mp_chart_leave(c);
+  return n;
+}
+
+fn samples_clear(c: MpChart*) {
+  var i: int32 = 0;
+  while (i < c->n_series) {
+    mp_col_clear(&c->series[(int64)i].col);
+    i = i + 1;
+  }
+  var j: int32 = 0;
+  while (j < c->n_cats) {
+    mp_str_free(c->cats[(int64)j]);
+    j = j + 1;
+  }
+  c->n_cats = 0;
+  c->latest_x = 0.0;
+  c->has_latest = false;
+  c->ease_ok = false;
+}
+
+/// Removes every sample and category; series, names, style and window stay.
+export fn mp_chart_clear(c: MpChart*) {
+  if (c == 0) { return; }
+  mp_chart_enter(c);
+  samples_clear(c);
+  mp_chart_touch(c);
+  mp_chart_leave(c);
+}
+
+/// Removes every sample of series s.
+export fn mp_chart_clear_series(c: MpChart*, s: int32) -> int32 {
+  if (c == 0) { return MP_ERR_ARG; }
+  mp_chart_enter(c);
+  var rc: int32 = MP_ERR_ARG;
+  if (s >= 0 && s < c->n_series) {
+    mp_col_clear(&c->series[(int64)s].col);
+    mp_chart_touch(c);
+    rc = MP_OK;
+  }
+  mp_chart_fail(c, rc);
+  mp_chart_leave(c);
+  return rc;
+}
+
+fn samples_cat_index(c: MpChart*, category: string) -> int32 {
+  var j: int32 = 0;
+  while (j < c->n_cats) {
+    if (c->cats[(int64)j] == category) { return j; }
+    j = j + 1;
+  }
+  return -1;
+}
+
+fn samples_cat_add(c: MpChart*, category: string) -> int32 {
+  if ((int64)category.length > MP_MAX_TEXT) { return -MP_ERR_LIMIT; }
+  if (c->n_cats >= MP_MAX_CATEGORIES) { return -MP_ERR_LIMIT; }
+  if (c->n_cats == c->cap_cats) {
+    var cap: int32 = c->cap_cats * 2;
+    if (cap < SAMPLES_CATS_MIN) { cap = SAMPLES_CATS_MIN; }
+    var p: string* = (string*)mp_alloc((int64)cap * (int64)sizeof(string));
+    if (p == 0) { return -MP_ERR_ALLOC; }
+    var i: int32 = 0;
+    while (i < c->n_cats) {
+      p[(int64)i] = c->cats[(int64)i];
+      i = i + 1;
+    }
+    if (c->cats != 0) { mp_free((rawptr)c->cats); }
+    c->cats = p;
+    c->cap_cats = cap;
+  }
+  var copy: string = mp_str_dup(category);
+  if ((int64)copy.length == 0 && (int64)category.length > 0) { return -MP_ERR_ALLOC; }
+  c->cats[(int64)c->n_cats] = copy;
+  c->n_cats = c->n_cats + 1;
+  return c->n_cats - 1;
+}
+
+// Sample j of the column becomes (j, y); missing samples before it are NaN.
+fn samples_set_at(c: MpChart*, s: int32, j: int32, y: float64) -> int32 {
+  var col: MpCol* = &c->series[(int64)s].col;
+  var zero: float64 = 0.0;
+  while (mp_col_len(col) < (int64)j) {
+    var rc: int32 = samples_push(c, s, (float64)mp_col_len(col), zero / zero);
+    if (rc != MP_OK) { return rc; }
+  }
+  if (mp_col_len(col) == (int64)j) { return samples_push(c, s, (float64)j, y); }
+  return mp_col_set(col, (int64)j, (float64)j, y);
+}
+
+/// Sets series s at a category, for bar charts. Categories are added in first-seen order
+/// and category k is band k; missing samples before it are NaN.
+///
+/// @param category Up to MP_MAX_TEXT bytes; "" is a category too.
+/// @param y Non-finite draws no bar.
+/// @error MP_ERR_LIMIT MP_MAX_CATEGORIES reached or the name is too long.
+/// @error MP_ERR_ALLOC a copy or the series could not grow; the category may have been
+///   added.
+export fn mp_chart_set_value(c: MpChart*, s: int32, category: string, y: float64) -> int32 {
+  if (c == 0) { return MP_ERR_ARG; }
+  mp_chart_enter(c);
+  var rc: int32 = MP_ERR_ARG;
+  if (s >= 0 && s < c->n_series) {
+    var j: int32 = samples_cat_index(c, category);
+    rc = MP_OK;
+    if (j < 0) {
+      j = samples_cat_add(c, category);
+      if (j < 0) { rc = -j; } else { mp_chart_touch(c); }
+    }
+    var col: MpCol* = &c->series[(int64)s].col;
+    var same: bool = rc == MP_OK && (int64)j < mp_col_len(col) &&
+                     mp_col_y(col, (int64)j) == y && mp_col_x(col, (int64)j) == (float64)j;
+    if (rc == MP_OK && !same) {
+      rc = samples_set_at(c, s, j, y);
+      mp_chart_touch(c);
+    }
+  }
+  mp_chart_fail(c, rc);
+  mp_chart_leave(c);
+  return rc;
+}
+
+/// Makes every series a ring of n samples (keeping the newest), or unbounded with 0. Series
+/// added later get the same ring size.
+///
+/// @param n Valid: 0 .. MP_MAX_COUNT.
+export fn mp_chart_keep(c: MpChart*, n: int64) -> int32 {
+  if (c == 0) { return MP_ERR_ARG; }
+  mp_chart_enter(c);
+  var rc: int32 = MP_OK;
+  if (n < 0) { rc = MP_ERR_ARG; } else if (n > MP_MAX_COUNT) { rc = MP_ERR_LIMIT; }
+  if (rc == MP_OK && n != c->keep) {
+    c->keep = n;
+    var i: int32 = 0;
+    while (i < c->n_series) {
+      mp_col_set_keep(&c->series[(int64)i].col, n);
+      i = i + 1;
+    }
+    mp_chart_touch(c);
+  }
+  mp_chart_fail(c, rc);
+  mp_chart_leave(c);
+  return rc;
+}
+
+/// Shows only the newest span of x: [latest x minus span, latest x], with the start clamped up
+/// to the oldest retained sample. 0 shows everything. With mp_chart_set_now the window is
+/// [now minus span, now] instead.
+///
+/// @param span Data units. Valid: finite and >= 0.
+export fn mp_chart_window(c: MpChart*, span: float64) -> int32 {
+  if (c == 0) { return MP_ERR_ARG; }
+  mp_chart_enter(c);
+  var rc: int32 = MP_OK;
+  if (is_finite(span) == 0 || span < 0.0) { rc = MP_ERR_ARG; }
+  if (rc == MP_OK && span != c->span) {
+    c->span = span;
+    mp_chart_touch(c);
+  }
+  mp_chart_fail(c, rc);
+  mp_chart_leave(c);
+  return rc;
+}
+
+/// Sets the current time for a live chart so it scrolls continuously. While a window span
+/// is set, every frame's x domain is exactly [t minus span, t]. Also turns on the eased y
+/// domain (mp_chart_set_y_ease). Call it once per frame with the host's clock; the chart
+/// never reads a clock.
+///
+/// @param t Data units (seconds when the x format is MP_FMT_TIME). Valid: finite.
+export fn mp_chart_set_now(c: MpChart*, t: float64) -> int32 {
+  if (c == 0) { return MP_ERR_ARG; }
+  mp_chart_enter(c);
+  var rc: int32 = MP_OK;
+  if (is_finite(t) == 0) { rc = MP_ERR_ARG; }
+  if (rc == MP_OK && (!c->has_now || t != c->now)) {
+    c->has_now = true;
+    c->now = t;
+    mp_chart_touch(c);
+  }
+  mp_chart_fail(c, rc);
+  mp_chart_leave(c);
+  return rc;
+}
+
+/// Forgets the time set by mp_chart_set_now: the window follows the newest sample again and
+/// the y domain is the plain automatic one.
+export fn mp_chart_clear_now(c: MpChart*) -> int32 {
+  if (c == 0) { return MP_ERR_ARG; }
+  mp_chart_enter(c);
+  if (c->has_now) {
+    c->has_now = false;
+    c->now = 0.0;
+    c->ease_ok = false;
+    mp_chart_touch(c);
+  }
+  mp_chart_leave(c);
+  return MP_OK;
+}
+
+/// The ring size set by mp_chart_keep; 0 means unbounded.
+export fn mp_chart_keep_count(c: MpChart*) -> int64 {
+  if (c == 0) { return 0; }
+  mp_chart_enter(c);
+  var n: int64 = c->keep;
+  mp_chart_leave(c);
+  return n;
+}
+
+/// The window span set by mp_chart_window, in data units; 0 means everything is shown.
+export fn mp_chart_window_span(c: MpChart*) -> float64 {
+  if (c == 0) { return 0.0; }
+  mp_chart_enter(c);
+  var span: float64 = c->span;
+  mp_chart_leave(c);
+  return span;
+}
+
+/// Whether the chart is live: it has a ring or a window. Hosts use it to decide whether to
+/// keep redrawing.
+export fn mp_chart_is_live(c: MpChart*) -> bool {
+  if (c == 0) { return false; }
+  mp_chart_enter(c);
+  var live: bool = c->keep > 0 || c->span > 0.0;
+  mp_chart_leave(c);
+  return live;
+}
+
+/// The x of the newest sample of series s that has a finite x.
+///
+/// @return NaN when the series is empty, holds no finite x or the arguments are bad.
+export fn mp_chart_last_x(c: MpChart*, s: int32) -> float64 {
+  if (c == 0) { return NAN(); }
+  mp_chart_enter(c);
+  var x: float64 = NAN();
+  if (s >= 0 && s < c->n_series && c->series[(int64)s].col.has_last) {
+    x = c->series[(int64)s].col.last_x;
+  }
+  mp_chart_leave(c);
+  return x;
+}
+
+/// Overwrites the sample of series s whose x equals x, keeping its x. Does nothing when the
+/// series is not sorted by x or holds no sample at x; the caller then reloads instead.
+///
+/// @param x Finite; compared for exact equality.
+/// @error MP_ERR_STATE the series is not sorted by x, or no sample has this x. The sticky
+///   error is left alone.
+export fn mp_chart_set_at_x(c: MpChart*, s: int32, x: float64, y: float64) -> int32 {
+  if (c == 0) { return MP_ERR_ARG; }
+  mp_chart_enter(c);
+  var rc: int32 = MP_ERR_ARG;
+  if (s >= 0 && s < c->n_series) {
+    rc = MP_ERR_STATE;
+    var col: MpCol* = &c->series[(int64)s].col;
+    if (mp_col_sorted(col)) {
+      var i: int64 = mp_col_lower_bound(col, x);
+      if (i < mp_col_len(col) && mp_col_x(col, i) == x) {
+        rc = mp_col_set(col, i, x, y);
+        if (rc == MP_OK) { mp_chart_touch(c); }
+      }
+    }
+  }
+  if (rc != MP_ERR_STATE) { mp_chart_fail(c, rc); }
+  mp_chart_leave(c);
+  return rc;
+}

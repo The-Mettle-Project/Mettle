@@ -1,0 +1,25 @@
+// raize_session/conn: reading the session from a socket's RzConn (a Signal mount,
+
+import "std/mem";
+import "ses/session";
+import "raize_core/str/str";
+import "raize_core/context/conn";
+import "state";
+
+/// returns: the value, or "" when there is no session, no such key, or no
+/// rz_use_session
+export fn rz_conn_session_get(c: RzConn*, key: string) -> string {
+  var g: Rz_SesGlobal* = rz__ses_global();
+  if (g == 0 || c == 0 || c->state == 0) { return rz_str_empty(); }
+  var tok: string = rz_str_empty();
+  if (ses_cookie_find(c->state->cookie, g->cookie, &tok) != SES_OK) { return rz_str_empty(); }
+  var s: SesSession* = (SesSession*)calloc(1, sizeof(SesSession));
+  if (s == 0) { return rz_str_empty(); }
+  var out: string = rz_str_empty();
+  if (ses_peek(&g->m, tok, rz__ses_now(), s) == SES_OK) {
+    var v: string = rz_str_empty();
+    if (ses_data_get(s, key, &v) == SES_OK) { out = rz_str_dup(v); }
+  }
+  free((rawptr)s);
+  return out;
+}

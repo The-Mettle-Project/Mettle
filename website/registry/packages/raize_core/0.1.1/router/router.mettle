@@ -1,0 +1,15 @@
+// raize/router: the facade the framework imports.
+
+import "trie";
+import "match";
+import "group";
+
+export fn rz_router_strerror(code: int32) -> string {
+  if (code == RZ_OK) { return "ok"; }
+  if (code == RZ_ROUTER_E_CAPACITY) { return "router capacity exceeded"; }
+  if (code == RZ_ROUTER_E_DUPLICATE) { return "duplicate route"; }
+  if (code == RZ_ROUTER_E_NAME_CONFLICT) { return "conflicting param/wildcard name"; }
+  if (code == RZ_ROUTER_E_PATTERN) { return "malformed route pattern"; }
+  if (code == RZ_ROUTER_E_METHOD) { return "unknown HTTP method"; }
+  return "unknown router error";
+}

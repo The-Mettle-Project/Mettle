@@ -1,0 +1,194 @@
+// raize/app/types: what an app declared, recorded before anything runs.
+
+import "std/mem";
+import "raize_core/str/str";
+import "raize_core/context/context";
+import "raize_core/config/config";
+import "raize_core/router/router";
+import "raize_core/server/server";
+import "raize_core/middleware/chain";
+import "raize_core/middleware/cors";
+import "raize_core/middleware/auth";
+import "raize_core/static/static";
+import "raize_realtime/hub/hub";
+import "raize_realtime/channel/channel";
+import "raize_signal/html";
+import "raize_resource/resource";
+
+export const RZ__APP_MAX_ROUTES: int32 = 64;
+export const RZ__APP_MAX_DEFAULTS: int32 = 32;
+export const RZ__APP_MAX_SIGNALS: int32 = 16;
+export const RZ__APP_MAX_LAYERS: int32 = 16;
+
+export struct Rz_Route {
+  verb: string;
+  path: string;
+  handler: fn(RzContext*) -> int32;
+}
+
+export struct Rz_Default {
+  key: string;
+  value: string;
+}
+
+export struct Rz_SignalMount {
+  name: string;
+  path: string;
+  head: string;
+  size: int64;
+  mount: fn(rawptr, RzConn*) -> int32;
+  handle: fn(rawptr, string, string) -> int32;
+  view: fn(rawptr) -> RzHtml*;
+  leave: fn(rawptr) -> void;
+}
+
+export const RZ__APP_MAX_STATICS: int32 = 8;
+export const RZ__APP_MAX_GUARDS: int32 = 16;
+export const RZ__APP_MAX_CHANNELS: int32 = 16;
+export const RZ__APP_MAX_TIMERS: int32 = 16;
+export const RZ__APP_MAX_MIDDLEWARE: int32 = 7;
+export const RZ__APP_MAX_HEADERS: int32 = 8;
+
+export struct Rz_StaticMount {
+  prefix: string;
+  dir: string;
+  files: RzStatic*;
+}
+
+export struct Rz_Guard {
+  prefix: string;
+  check: fn(RzContext*) -> int32;
+}
+
+export struct Rz_ChannelDecl {
+  pattern: string;
+  join: fn(RzChanCtx*, string) -> int32;
+  handle_in: fn(RzChanCtx*, string, string) -> int32;
+  leave: fn(RzChanCtx*) -> void;
+}
+
+export struct Rz_Timer {
+  every_ms: int64;
+  tick: fn(int64) -> void;
+  next_ms: int64;
+  n: int64;
+}
+
+export struct Rz_Timers {
+  items: Rz_Timer[16];
+  count: int32;
+  stop: int32;
+}
+
+export struct Rz_Middleware {
+  name: string;
+  step: fn(RzContext*, fn(RzContext*) -> int32) -> int32;
+}
+
+export struct Rz_AppState {
+  name: string;
+  errors: RzStrList*;
+  routes: Rz_Route[64];
+  nroutes: int32;
+  defaults: Rz_Default[32];
+  ndefaults: int32;
+  signals: Rz_SignalMount[16];
+  nsignals: int32;
+  layers: rawptr[16];
+  nlayers: int32;
+  apis: rawptr[16];
+  napis: int32;
+  statics: Rz_StaticMount[8];
+  nstatics: int32;
+  guards: Rz_Guard[16];
+  nguards: int32;
+  channels: Rz_ChannelDecl[16];
+  nchannels: int32;
+  timers: Rz_Timers;
+  mws: Rz_Middleware[7];
+  nmws: int32;
+  headers: Rz_Default[8];
+  nheaders: int32;
+  cors: RzCors*;
+  auth: RzAuth*;
+  config: RzConfig;
+  router: RzRouter*;
+  chain: RzChain*;
+  hub: RzHub*;
+  chans: RzChanRouter*;
+  server: RzServer*;
+}
+
+export struct RzApp {
+  state: Rz_AppState*;
+}
+
+/// owns:    copies `text`
+export fn rz__app_error(app: RzApp*, text: string) {
+  rz_strlist_push(app->state->errors, rz_str_dup(text));
+}
+
+/// returns: the app, or 0 when out of memory
+/// owns:    the caller frees it with rz__app_free
+export fn rz__app_new(name: string) -> RzApp* {
+  var app: RzApp* = (RzApp*)calloc(1, sizeof(RzApp));
+  if (app == 0) { return 0; }
+  var st: Rz_AppState* = (Rz_AppState*)calloc(1, sizeof(Rz_AppState));
+  if (st == 0) { free((rawptr)app); return 0; }
+  app->state = st;
+  st->name = name;
+  st->errors = rz_strlist_new();
+  st->config = rz_config_default();
+  return app;
+}
+
+fn rz__app_free_lists(st: Rz_AppState*) {
+  for i in 0..st->nroutes {
+    rz_str_free(st->routes[i].verb);
+    rz_str_free(st->routes[i].path);
+  }
+  for i in 0..st->ndefaults {
+    rz_str_free(st->defaults[i].key);
+    rz_str_free(st->defaults[i].value);
+  }
+  for i in 0..st->nsignals {
+    rz_str_free(st->signals[i].name);
+    rz_str_free(st->signals[i].path);
+    rz_str_free(st->signals[i].head);
+  }
+  for i in 0..st->nstatics {
+    if (st->statics[i].files != 0) { rz_static_free(st->statics[i].files); }
+    rz_str_free(st->statics[i].prefix);
+    rz_str_free(st->statics[i].dir);
+  }
+  for i in 0..st->nguards { rz_str_free(st->guards[i].prefix); }
+  for i in 0..st->nchannels { rz_str_free(st->channels[i].pattern); }
+  for i in 0..st->nmws { rz_str_free(st->mws[i].name); }
+  for i in 0..st->nheaders {
+    rz_str_free(st->headers[i].key);
+    rz_str_free(st->headers[i].value);
+  }
+  for i in 0..st->errors->len { rz_str_free(st->errors->items[i]); }
+  rz_strlist_free(st->errors);
+}
+
+/// owns:    takes `app`
+export fn rz__app_free(app: RzApp*) {
+  if (app == 0) { return; }
+  var st: Rz_AppState* = app->state;
+  if (st->server != 0) { rz_server_free(st->server); }
+  if (st->chain != 0) { rz_chain_free(st->chain); }
+  if (st->hub != 0) { rz_hub_stop(st->hub); }
+  if (st->chans != 0) { rz_chan_router_free(st->chans); }
+  if (st->hub != 0) { rz_hub_free(st->hub); }
+  if (st->router != 0) { rz_router_free(st->router); }
+  if (st->auth != 0) { rz_auth_free(st->auth); }
+  if (st->cors != 0) {
+    rz_str_free(st->cors->origin);
+    rz_cors_free(st->cors);
+  }
+  for i in 0..st->nlayers { rz_data_layer_free((RzDataLayer*)st->layers[i]); }
+  rz__app_free_lists(st);
+  free((rawptr)st);
+  free((rawptr)app);
+}

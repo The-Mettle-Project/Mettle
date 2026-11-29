@@ -1,0 +1,501 @@
+// up-only migrations, one transaction each.
+
+import "std/mem";
+
+import "../core/status";
+import "../core/value";
+import "../core/meta";
+import "../core/buf";
+import "../adapter/adapter";
+import "../adapter/stmt";
+import "ddl";
+
+export const RC_MIG_LEDGER: string = "_flux_orm_migrations";
+
+// `down` / `down_sql` undo it the same way (`down` wins); a migration with neither cannot
+// be rolled back. Strings are borrowed and are normally literals.
+export struct RcMigration {
+  version: int64;
+  name: string;
+  up_sql: string;
+  up: fn(RcAdapter*) -> int32 with alloc, syscall;
+  down_sql: string;
+  down: fn(RcAdapter*) -> int32 with alloc, syscall;
+}
+
+export struct RcMigrationSet {
+  items: RcMigration*;  // borrowed array, sorted by version
+  n: int32;
+}
+
+export struct RcMigrationReport {
+  applied: int32;
+  up_to: int64;
+  failed_version: int64;
+  code: int32;
+}
+
+// applied_at is unix micros, carried as RcTime.
+var RC_MIG_CLOCK: int64 = 0;
+
+// Process-wide; call once before rc_migration_run.
+export fn rc_migration_set_clock(us: int64) { RC_MIG_CLOCK = us; }
+
+// Returns the injected clock value in unix micros, or 0 when none was set.
+export fn rc_migration_now_micros() -> int64 {
+  if (RC_MIG_CLOCK != 0) { return RC_MIG_CLOCK; }
+  return 0;
+}
+
+// items: the migrations, sorted by ascending version; borrowed, must outlive the set (a
+// static array is usual). May be 0 when n is 0.
+export fn rc_migration_set(items: RcMigration*, n: int32) -> RcMigrationSet {
+  var s: RcMigrationSet;
+  s.items = items;
+  s.n = n;
+  return s;
+}
+
+export fn rc_migration_check(s: RcMigrationSet) -> int32 {
+  if (s.n < 0) { return RC_ERR_USAGE; }
+  if (s.n > 0 && s.items == 0) { return RC_ERR_USAGE; }
+  var i: int32 = 0;
+  while (i < s.n) {
+    var m: RcMigration = s.items[i];
+    if (m.version <= 0) { return RC_ERR_USAGE; }
+    if (m.name.length == (uint64)0) { return RC_ERR_USAGE; }
+    if (m.up_sql.length == (uint64)0 && m.up == 0) { return RC_ERR_USAGE; }
+    if (i > 0) {
+      if (m.version <= s.items[i - 1].version) { return RC_ERR_USAGE; }
+    }
+    i = i + 1;
+  }
+  return RC_OK;
+}
+
+export fn rc_migration_ledger_ddl(b: RcBuf*) -> int32 {
+  if (b == 0) { return RC_ERR_USAGE; }
+  var rc: int32 = rc_buf_put(b, "CREATE TABLE IF NOT EXISTS ");
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_ident(b, RC_MIG_LEDGER);
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_put(b, " (");
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_ident(b, "version");
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_put(b, " INTEGER PRIMARY KEY, ");
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_ident(b, "name");
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_put(b, " TEXT NOT NULL, ");
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_ident(b, "applied_at");
+  if (rc != RC_OK) { return rc; }
+  return rc_buf_put(b, " INTEGER NOT NULL)");
+}
+
+export fn rc_migration_ledger_select(b: RcBuf*) -> int32 {
+  if (b == 0) { return RC_ERR_USAGE; }
+  var rc: int32 = rc_buf_put(b, "SELECT ");
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_ident(b, "version");
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_put(b, " FROM ");
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_ident(b, RC_MIG_LEDGER);
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_put(b, " ORDER BY ");
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_ident(b, "version");
+  if (rc != RC_OK) { return rc; }
+  return rc_buf_put(b, " ASC");
+}
+
+export fn rc_migration_ledger_insert(b: RcBuf*) -> int32 {
+  if (b == 0) { return RC_ERR_USAGE; }
+  var rc: int32 = rc_buf_put(b, "INSERT INTO ");
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_ident(b, RC_MIG_LEDGER);
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_put(b, " (");
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_ident(b, "version");
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_put(b, ", ");
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_ident(b, "name");
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_put(b, ", ");
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_ident(b, "applied_at");
+  if (rc != RC_OK) { return rc; }
+  return rc_buf_put(b, ") VALUES (?, ?, ?)");
+}
+
+export fn rc_migration_ledger_ddl_stmt(out: RcStmt*) -> int32 {
+  if (out == 0) { return RC_ERR_USAGE; }
+  *out = rc_stmt_new(RC_OP_CREATE, RC_MIG_LEDGER);
+  out->if_not_exists = true;
+  var rc: int32 = rc_stmt_col(out, "version", RC_T_I64, RC_F_PK | RC_F_NOT_NULL);
+  if (rc == RC_OK) { rc = rc_stmt_col(out, "name", RC_T_TEXT, RC_F_NOT_NULL); }
+  if (rc == RC_OK) { rc = rc_stmt_col(out, "applied_at", RC_T_TIME, RC_F_NOT_NULL); }
+  return rc;
+}
+
+export fn rc_migration_ledger_select_stmt(out: RcStmt*) -> int32 {
+  if (out == 0) { return RC_ERR_USAGE; }
+  *out = rc_stmt_new(RC_OP_SELECT, RC_MIG_LEDGER);
+  var rc: int32 = rc_stmt_col(out, "version", RC_T_I64, 0);
+  if (rc == RC_OK) { rc = rc_stmt_order(out, "version", false); }
+  return rc;
+}
+
+export fn rc_migration_ledger_insert_stmt(out: RcStmt*) -> int32 {
+  if (out == 0) { return RC_ERR_USAGE; }
+  *out = rc_stmt_new(RC_OP_INSERT, RC_MIG_LEDGER);
+  out->n_rows = 1;
+  var rc: int32 = rc_stmt_col(out, "version", RC_T_I64, 0);
+  if (rc == RC_OK) { rc = rc_stmt_col(out, "name", RC_T_TEXT, 0); }
+  if (rc == RC_OK) { rc = rc_stmt_col(out, "applied_at", RC_T_TIME, 0); }
+  return rc;
+}
+
+export fn rc_migration_ledger_delete(b: RcBuf*) -> int32 {
+  if (b == 0) { return RC_ERR_USAGE; }
+  var rc: int32 = rc_buf_put(b, "DELETE FROM ");
+  if (rc == RC_OK) { rc = rc_buf_ident(b, RC_MIG_LEDGER); }
+  if (rc == RC_OK) { rc = rc_buf_put(b, " WHERE "); }
+  if (rc == RC_OK) { rc = rc_buf_ident(b, "version"); }
+  if (rc == RC_OK) { rc = rc_buf_put(b, " = ?"); }
+  return rc;
+}
+
+export fn rc_migration_ledger_delete_stmt(out: RcStmt*) -> int32 {
+  if (out == 0) { return RC_ERR_USAGE; }
+  *out = rc_stmt_new(RC_OP_DELETE, RC_MIG_LEDGER);
+  return rc_stmt_term(out, "version", RC_W_EQ, 0, 1);
+}
+
+export fn rc_migration_create(a: RcAdapter*, m: RcMeta) -> int32 {
+  if (a == 0) { return RC_ERR_USAGE; }
+  var buf: RcBuf = rc_buf_new(256);
+  if (buf.data == 0) { return RC_ERR_NOMEM; }
+  defer rc_buf_free(&buf);
+  var rc: int32 = rc_migration_create_table(m, &buf);
+  if (rc != RC_OK) { return rc; }
+  var st: RcStmt;
+  rc = rc_migration_create_stmt(m, &st);
+  defer rc_stmt_free(&st);
+  if (rc != RC_OK) { return rc; }
+  var res: RcResult;
+  rc = rc_adapter_run(a, rc_buf_text(&buf), &st, (RcValue*)0, 0, &res);
+  if (rc != RC_OK) { return rc; }
+  rc_result_free(&res);
+  return RC_OK;
+}
+
+fn rc_mig_index_of(s: RcMigrationSet, version: int64) -> int32 {
+  var i: int32 = 0;
+  while (i < s.n) {
+    if (s.items[i].version == version) { return i; }
+    i = i + 1;
+  }
+  return -1;
+}
+
+fn rc_mig_has(applied: int64*, n: int32, version: int64) -> bool {
+  var i: int32 = 0;
+  while (i < n) {
+    if (applied[i] == version) { return true; }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn rc_mig_apply(a: RcAdapter*, m: RcMigration, at: int64, buf: RcBuf*) -> int32 {
+  var rc: int32 = rc_adapter_begin(a, RC_TX_IMMEDIATE);
+  if (rc != RC_OK) { return rc; }
+
+  var res: RcResult;
+  if (m.up != 0) {
+    rc_result_init(&res);
+    rc = m.up(a);
+  } else {
+    rc = rc_adapter_exec(a, m.up_sql, (RcValue*)0, 0, &res);
+  }
+  if (rc != RC_OK) {
+    rc_result_free(&res);
+    rc_adapter_rollback(a);
+    return rc;
+  }
+  rc_result_free(&res);
+
+  rc_buf_clear(buf);
+  rc = rc_migration_ledger_insert(buf);
+  if (rc != RC_OK) {
+    rc_adapter_rollback(a);
+    return rc;
+  }
+  var args: RcValue[3];
+  args[0] = RcInt(m.version);
+  args[1] = RcText(m.name);
+  args[2] = RcTime(at);
+  var st: RcStmt;
+  rc = rc_migration_ledger_insert_stmt(&st);
+  defer rc_stmt_free(&st);
+  if (rc != RC_OK) {
+    rc_adapter_rollback(a);
+    return rc;
+  }
+  rc = rc_adapter_run(a, rc_buf_text(buf), &st, &args[0], 3, &res);
+  if (rc != RC_OK) {
+    rc_result_free(&res);
+    rc_adapter_rollback(a);
+    return rc;
+  }
+  rc_result_free(&res);
+
+  rc = rc_adapter_commit(a);
+  if (rc != RC_OK) {
+    rc_adapter_rollback(a);
+    return rc;
+  }
+  return RC_OK;
+}
+
+fn rc_mig_read_ledger(a: RcAdapter*, buf: RcBuf*, cap_hint: int32, applied: int64**,
+                      n: int32*, max: int64*) -> int32 {
+  *applied = 0;
+  *n = 0;
+  *max = 0;
+  var res: RcResult;
+  rc_buf_clear(buf);
+  var rc: int32 = rc_migration_ledger_ddl(buf);
+  if (rc != RC_OK) { return rc; }
+  var dst: RcStmt;
+  rc = rc_migration_ledger_ddl_stmt(&dst);
+  defer rc_stmt_free(&dst);
+  if (rc != RC_OK) { return rc; }
+  rc = rc_adapter_run(a, rc_buf_text(buf), &dst, (RcValue*)0, 0, &res);
+  if (rc != RC_OK) { return rc; }
+  rc_result_free(&res);
+
+  rc_buf_clear(buf);
+  rc = rc_migration_ledger_select(buf);
+  if (rc != RC_OK) { return rc; }
+  var sst: RcStmt;
+  rc = rc_migration_ledger_select_stmt(&sst);
+  defer rc_stmt_free(&sst);
+  if (rc != RC_OK) { return rc; }
+  rc = rc_adapter_run(a, rc_buf_text(buf), &sst, (RcValue*)0, 0, &res);
+  if (rc != RC_OK) { return rc; }
+  if (res.n_rows > 0 && res.n_cols != 1) {
+    rc_result_free(&res);
+    return RC_ERR_ADAPTER;
+  }
+  var cap: int32 = cap_hint;
+  if (res.n_rows > cap) { cap = res.n_rows; }
+  if (cap < 1) { cap = 1; }
+  var arr: int64* = malloc((int64)cap * (int64)sizeof(int64));
+  if (arr == 0) {
+    rc_result_free(&res);
+    return RC_ERR_NOMEM;
+  }
+  var i: int32 = 0;
+  while (i < res.n_rows) {
+    var v: int64 = 0;
+    rc = rc_result_i64(&res, i, 0, &v);
+    if (rc != RC_OK) {
+      rc_result_free(&res);
+      free(arr);
+      return RC_ERR_ADAPTER;
+    }
+    arr[i] = v;
+    if (v > *max) { *max = v; }
+    i = i + 1;
+  }
+  *n = res.n_rows;
+  rc_result_free(&res);
+  *applied = arr;
+  return RC_OK;
+}
+
+// RC_ERR_USAGE: out is 0 (nothing filled), a or s is 0, or the set fails rc_migration_check
+// (no statement runs). RC_ERR_NOMEM: an allocation failed.
+export fn rc_migration_run(a: RcAdapter*, s: RcMigrationSet*,
+                           out: RcMigrationReport*) -> int32 {
+  if (out == 0) { return RC_ERR_USAGE; }
+  out->applied = 0;
+  out->up_to = 0;
+  out->failed_version = 0;
+  out->code = RC_OK;
+  if (a == 0 || s == 0) {
+    out->code = RC_ERR_USAGE;
+    return RC_ERR_USAGE;
+  }
+
+  var rc: int32 = rc_migration_check(*s);
+  if (rc != RC_OK) {
+    out->code = rc;
+    return rc;
+  }
+
+  var buf: RcBuf = rc_buf_new(256);
+  if (buf.data == 0) {
+    out->code = RC_ERR_NOMEM;
+    return RC_ERR_NOMEM;
+  }
+  defer rc_buf_free(&buf);
+  var applied: int64* = 0;
+  var n_applied: int32 = 0;
+  var ledger_max: int64 = 0;
+  rc = rc_mig_read_ledger(a, &buf, s->n, &applied, &n_applied, &ledger_max);
+  if (rc != RC_OK) { out->code = rc; return rc; }
+  defer free(applied);
+  out->up_to = ledger_max;
+  var i: int32 = 0;
+
+  while (i < n_applied) {
+    if (rc_mig_index_of(*s, applied[i]) < 0) {
+      out->code = RC_ERR_CONFLICT;
+      out->failed_version = applied[i];
+      return RC_ERR_CONFLICT;
+    }
+    i = i + 1;
+  }
+
+  i = 0;
+  while (i < s->n) {
+    var m: RcMigration = s->items[i];
+    if (!rc_mig_has(applied, n_applied, m.version)) {
+      rc = rc_mig_apply(a, m, rc_migration_now_micros(), &buf);
+      if (rc != RC_OK) {
+        out->code = rc;
+        out->failed_version = m.version;
+        return rc;
+      }
+      out->applied = out->applied + 1;
+      if (m.version > out->up_to) { out->up_to = m.version; }
+    }
+    i = i + 1;
+  }
+
+  out->code = RC_OK;
+  out->failed_version = 0;
+  return RC_OK;
+}
+
+fn rc_mig_has_down(m: RcMigration) -> bool {
+  if (m.down != 0) { return true; }
+  if (m.down_sql.length > (uint64)0) { return true; }
+  return false;
+}
+
+fn rc_mig_revert(a: RcAdapter*, m: RcMigration, buf: RcBuf*) -> int32 {
+  var rc: int32 = rc_adapter_begin(a, RC_TX_IMMEDIATE);
+  if (rc != RC_OK) { return rc; }
+  var res: RcResult;
+  if (m.down != 0) {
+    rc_result_init(&res);
+    rc = m.down(a);
+  } else {
+    rc = rc_adapter_exec(a, m.down_sql, (RcValue*)0, 0, &res);
+  }
+  rc_result_free(&res);
+  if (rc != RC_OK) {
+    rc_adapter_rollback(a);
+    return rc;
+  }
+  rc_buf_clear(buf);
+  var st: RcStmt = rc_stmt_new(RC_OP_DELETE, RC_MIG_LEDGER);
+  defer rc_stmt_free(&st);
+  rc = rc_migration_ledger_delete(buf);
+  if (rc == RC_OK) { rc = rc_migration_ledger_delete_stmt(&st); }
+  if (rc != RC_OK) {
+    rc_adapter_rollback(a);
+    return rc;
+  }
+  var args: RcValue[1];
+  args[0] = RcInt(m.version);
+  rc = rc_adapter_run(a, rc_buf_text(buf), &st, &args[0], 1, &res);
+  rc_result_free(&res);
+  if (rc != RC_OK) {
+    rc_adapter_rollback(a);
+    return rc;
+  }
+  rc = rc_adapter_commit(a);
+  if (rc != RC_OK) { rc_adapter_rollback(a); }
+  return rc;
+}
+
+// to: keep versions <= to; 0 rolls back everything; must be >= 0. RC_ERR_USAGE: out is 0
+// (nothing filled), a or s is 0, to < 0, or the set fails rc_migration_check.
+export fn rc_migration_down(a: RcAdapter*, s: RcMigrationSet*, to: int64,
+                            out: RcMigrationReport*) -> int32 {
+  if (out == 0) { return RC_ERR_USAGE; }
+  out->applied = 0;
+  out->up_to = 0;
+  out->failed_version = 0;
+  out->code = RC_OK;
+  if (a == 0 || s == 0 || to < 0) {
+    out->code = RC_ERR_USAGE;
+    return RC_ERR_USAGE;
+  }
+  var rc: int32 = rc_migration_check(*s);
+  if (rc != RC_OK) {
+    out->code = rc;
+    return rc;
+  }
+  var buf: RcBuf = rc_buf_new(256);
+  if (buf.data == 0) {
+    out->code = RC_ERR_NOMEM;
+    return RC_ERR_NOMEM;
+  }
+  defer rc_buf_free(&buf);
+  var applied: int64* = 0;
+  var n_applied: int32 = 0;
+  var ledger_max: int64 = 0;
+  rc = rc_mig_read_ledger(a, &buf, s->n, &applied, &n_applied, &ledger_max);
+  if (rc != RC_OK) { out->code = rc; return rc; }
+  defer free(applied);
+  out->up_to = ledger_max;
+
+  var i: int32 = n_applied - 1;
+  while (i >= 0) {
+    if (applied[i] > to) {
+      var at: int32 = rc_mig_index_of(*s, applied[i]);
+      if (at < 0) { rc = RC_ERR_CONFLICT; }
+      if (at >= 0 && !rc_mig_has_down(s->items[at])) { rc = RC_ERR_UNSUPPORTED; }
+      if (rc != RC_OK) {
+        out->code = rc;
+        out->failed_version = applied[i];
+        return rc;
+      }
+    }
+    i = i - 1;
+  }
+
+  i = s->n - 1;
+  while (i >= 0) {
+    var m: RcMigration = s->items[i];
+    if (m.version > to && rc_mig_has(applied, n_applied, m.version)) {
+      rc = rc_mig_revert(a, m, &buf);
+      if (rc != RC_OK) {
+        out->code = rc;
+        out->failed_version = m.version;
+        out->up_to = m.version;
+        return rc;
+      }
+      out->applied = out->applied + 1;
+    }
+    i = i - 1;
+  }
+  var highest: int64 = 0;
+  i = 0;
+  while (i < n_applied) {
+    if (applied[i] <= to && applied[i] > highest) { highest = applied[i]; }
+    i = i + 1;
+  }
+  out->up_to = highest;
+  return RC_OK;
+}

@@ -1,0 +1,58 @@
+// raize/server/types: the server's own values.
+
+import "std/mem";
+import "../context/context";
+
+export const RZ_MAX_WORKERS: int32 = 64;
+
+export const RZ_MAX_CONN_BUF: int64 = 65536;
+
+// The knobs the example app sets. There are no others: limits are the exported
+export struct RzServerOpts {
+  port: int32;
+  workers: int32;
+  read_timeout_ms: int32;
+  keepalive_max: int32;
+  buf_cap: int64;
+  backlog: int32;
+}
+
+export fn rz_server_opts_default() -> RzServerOpts {
+  var o: RzServerOpts;
+  o.port = 8080;
+  o.workers = 4;
+  o.read_timeout_ms = 5000;
+  o.keepalive_max = 100;
+  o.buf_cap = 16384;
+  o.backlog = 64;
+  return o;
+}
+
+export struct RzServerStats {
+  requests: int32;
+  conns: int32;
+  active: int32;
+  peak_active: int32;
+  bad_requests: int32;
+  too_large_headers: int32;
+  too_large_body: int32;
+  too_long_target: int32;
+  timeouts: int32;
+  handler_errors: int32;
+  write_errors: int32;
+}
+
+export struct RzServer {
+  listen_fd: int64;
+  opts: RzServerOpts;
+  handler: fn(RzContext*) -> int32;
+  stop: int32;
+  stats: RzServerStats;
+  start_ms: int64;
+  last_error: int32;
+}
+
+export fn rz_server_stats_reset(s: RzServerStats*) {
+  if (s == 0) { return; }
+  memset((rawptr)s, 0, sizeof(RzServerStats));
+}

@@ -1,0 +1,175 @@
+// AES-128 and AES-256 GCM (SP 800-38D, 96-bit IV) in constant time, ported from BearSSL, with an AES-NI path of identical output.
+
+import "cryptex/core/status";
+import "cryptex/core/types";
+import "cryptex/core/util";
+import "cryptex/cipher/aes";
+import "cryptex/cipher/ghash";
+import "cryptex/cipher/aes_hw_x86_64" if x86_64;
+import "cryptex/cipher/aes_hw_aarch64" if aarch64;
+
+/// An AES-GCM key: expanded round keys and the GHASH key; zero it when declared, set it up with cr_aes_gcm_init, wipe it with cr_aes_gcm_wipe.
+export struct CrAesGcm {
+  skey: uint64[120];
+  h: uint8[16];
+  rounds: uint32;
+  ready: uint32;
+  hw: uint32;
+  rk: uint8[240];
+}
+
+// SP 800-38D limits: message 68719476704 bytes, associated data 2305843009213693951 bytes.
+const CR_AES_GCM_MAX_MSG: int64 = 68719476704;
+const CR_AES_GCM_MAX_AD: int64 = 2305843009213693951;
+const CR_AES_GCM_TAG_BYTES: int64 = 16;
+
+var g_cr_aes_gcm_empty: uint8[1];
+
+fn cr_aes_gcm_ptr(p: uint8*, n: int64) -> uint8* {
+  if (p == 0 || n == 0) { return &g_cr_aes_gcm_empty[0]; }
+  return p;
+}
+
+// Tag of (ad, ct) under the IV: GHASH over both and their lengths, xor AES_K(J0) (SP 800-38D).
+fn cr_aes_gcm_tag(tag: uint8*, ctx: CrAesGcm*, iv: uint8*, ad: uint8*, adlen: int64, ct: uint8*, clen: int64) {
+  var y: uint8[16];
+  var lens: uint8[16];
+  var i: int32 = 0;
+  while (i < 16) {
+    y[i] = 0;
+    i = i + 1;
+  }
+  crx_st64be(&lens[0], (uint64)adlen << 3);
+  crx_st64be(&lens[8], (uint64)clen << 3);
+  if (ctx->hw == 1) {
+    crx_ghash_hw(&y[0], &ctx->h[0], ad, adlen);
+    crx_ghash_hw(&y[0], &ctx->h[0], ct, clen);
+    crx_ghash_hw(&y[0], &ctx->h[0], &lens[0], 16);
+    crx_aes_hw_ctr_xor(&ctx->rk[0], ctx->rounds, iv, 1, &y[0], tag, 16);
+  } else {
+    crx_ghash_ctmul64(&y[0], &ctx->h[0], ad, adlen);
+    crx_ghash_ctmul64(&y[0], &ctx->h[0], ct, clen);
+    crx_ghash_ctmul64(&y[0], &ctx->h[0], &lens[0], 16);
+    crx_aes_ctr_xor(&ctx->skey[0], ctx->rounds, iv, 1, tag, &y[0], 16);
+  }
+  cr_wipe(&y[0], 16);
+  cr_wipe(&lens[0], 16);
+}
+
+/// Prepares an AES-128 or AES-256 GCM key (keylen 16 or 32), replacing any previous contents of ctx.
+/// The caller also wipes its own copy of the key.
+/// returns: CR_OK; CR_E_ARG (null ctx or key, bad keylen; ctx is left zeroed)
+export fn cr_aes_gcm_init(ctx: CrAesGcm*, key: uint8*, keylen: int64) -> int32 {
+  if (ctx == 0) { return CR_E_ARG; }
+  cr_aes_gcm_wipe(ctx);
+  if (key == 0) { return CR_E_ARG; }
+  if (keylen != 16 && keylen != 32) { return CR_E_ARG; }
+  var comp: uint64[30];
+  var zero: uint8[16];
+  var i: int32 = 0;
+  while (i < 30) {
+    comp[i] = 0;
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 16) {
+    zero[i] = 0;
+    i = i + 1;
+  }
+  var rounds: uint32 = crx_aes_keysched(&comp[0], key, keylen);
+  crx_aes_skey_expand(&ctx->skey[0], rounds, &comp[0]);
+  ctx->rounds = rounds;
+  crx_aes_encrypt_block(&ctx->skey[0], rounds, &ctx->h[0], &zero[0]);
+  cr_wipe((uint8*)&comp[0], 240);
+  ctx->hw = crx_aes_hw_available();
+  if (ctx->hw == 1) {
+    crx_aes_hw_expand(&ctx->rk[0], key, keylen);
+  }
+  ctx->ready = 1;
+  return CR_OK;
+}
+
+/// Encrypts msg and authenticates ad with AES-GCM (96-bit IV, never reused with a key); output is ciphertext || 16-byte tag, ct may equal msg.
+/// ct and msg must not overlap except when equal. With random IVs stop well before 2^32 messages per key. The caller wipes msg when done.
+/// returns: CR_OK with *ct_len = mlen + 16; CR_E_ARG (null, negative length, uninitialized ctx, mlen above 68719476704); CR_E_SPACE (ct_cap too small)
+export fn cr_aes_gcm_encrypt(ctx: CrAesGcm*, ct: uint8*, ct_cap: int64, ct_len: int64*, msg: uint8*, mlen: int64, ad: uint8*, adlen: int64, nonce: CrNonce12*) -> int32 {
+  if (ct_len == 0) { return CR_E_ARG; }
+  *ct_len = 0;
+  if (ctx == 0 || ct == 0 || nonce == 0) { return CR_E_ARG; }
+  if (ctx->ready != 1) { return CR_E_ARG; }
+  if (mlen < 0 || adlen < 0 || ct_cap < 0) { return CR_E_ARG; }
+  if (mlen > CR_AES_GCM_MAX_MSG || adlen > CR_AES_GCM_MAX_AD) { return CR_E_ARG; }
+  if ((msg == 0 && mlen > 0) || (ad == 0 && adlen > 0)) { return CR_E_ARG; }
+  if (ct_cap - CR_AES_GCM_TAG_BYTES < mlen) { return CR_E_SPACE; }
+  // Counter blocks start at 2 (SP 800-38D, inc32 of J0).
+  if (ctx->hw == 1) {
+    crx_aes_hw_ctr_xor(&ctx->rk[0], ctx->rounds, &nonce->b[0], 2, cr_aes_gcm_ptr(msg, mlen), ct, mlen);
+  } else {
+    crx_aes_ctr_xor(&ctx->skey[0], ctx->rounds, &nonce->b[0], 2, ct, cr_aes_gcm_ptr(msg, mlen), mlen);
+  }
+  cr_aes_gcm_tag(&ct[mlen], ctx, &nonce->b[0], cr_aes_gcm_ptr(ad, adlen), adlen, ct, mlen);
+  *ct_len = mlen + CR_AES_GCM_TAG_BYTES;
+  return CR_OK;
+}
+
+/// Verifies and decrypts ct (ciphertext || tag) from cr_aes_gcm_encrypt; on any failure *pt_len is 0 and pt is wiped. pt may equal ct.
+/// pt and ct must not overlap except when equal. The caller wipes the plaintext when done.
+/// returns: CR_OK; CR_E_VERIFY (bad tag or clen under 16); CR_E_ARG (null, negative length, uninitialized ctx, message above 68719476704 bytes); CR_E_SPACE (pt_cap too small)
+export fn cr_aes_gcm_decrypt(ctx: CrAesGcm*, pt: uint8*, pt_cap: int64, pt_len: int64*, ct: uint8*, clen: int64, ad: uint8*, adlen: int64, nonce: CrNonce12*) -> int32 {
+  if (pt_len == 0) { return CR_E_ARG; }
+  *pt_len = 0;
+  if (pt == 0 || pt_cap < 0) { return CR_E_ARG; }
+  if (ctx == 0 || ct == 0 || nonce == 0 || clen < 0 || adlen < 0 || (ad == 0 && adlen > 0)) {
+    cr_wipe(pt, pt_cap);
+    return CR_E_ARG;
+  }
+  if (ctx->ready != 1 || adlen > CR_AES_GCM_MAX_AD) {
+    cr_wipe(pt, pt_cap);
+    return CR_E_ARG;
+  }
+  if (clen < CR_AES_GCM_TAG_BYTES) {
+    cr_wipe(pt, pt_cap);
+    return CR_E_VERIFY;
+  }
+  if (clen - CR_AES_GCM_TAG_BYTES > CR_AES_GCM_MAX_MSG) {
+    cr_wipe(pt, pt_cap);
+    return CR_E_ARG;
+  }
+  if (pt_cap < clen - CR_AES_GCM_TAG_BYTES) {
+    cr_wipe(pt, pt_cap);
+    return CR_E_SPACE;
+  }
+  var mlen: int64 = clen - CR_AES_GCM_TAG_BYTES;
+  var tag: uint8[16];
+  cr_aes_gcm_tag(&tag[0], ctx, &nonce->b[0], cr_aes_gcm_ptr(ad, adlen), adlen, ct, mlen);
+  var ok: bool = cr_equal(&tag[0], &ct[mlen], 16);
+  cr_wipe(&tag[0], 16);
+  if (!ok) {
+    cr_wipe(pt, pt_cap);
+    return CR_E_VERIFY;
+  }
+  if (ctx->hw == 1) {
+    crx_aes_hw_ctr_xor(&ctx->rk[0], ctx->rounds, &nonce->b[0], 2, ct, pt, mlen);
+  } else {
+    crx_aes_ctr_xor(&ctx->skey[0], ctx->rounds, &nonce->b[0], 2, pt, ct, mlen);
+  }
+  *pt_len = mlen;
+  return CR_OK;
+}
+
+/// Erases ctx (round keys and GHASH key) and marks it uninitialized; ctx may be null.
+export fn cr_aes_gcm_wipe(ctx: CrAesGcm*) {
+  if (ctx == 0) { return; }
+  cr_wipe((uint8*)&ctx->skey[0], 960);
+  cr_wipe(&ctx->rk[0], 240);
+  cr_wipe(&ctx->h[0], 16);
+  ctx->rounds = 0;
+  ctx->ready = 0;
+  ctx->hw = 0;
+}
+
+/// internal: makes ctx use the portable constant-time code even on a CPU with AES-NI; for tests that compare the two paths.
+export fn crx_aes_gcm_force_portable(ctx: CrAesGcm*) {
+  if (ctx == 0) { return; }
+  ctx->hw = 0;
+}

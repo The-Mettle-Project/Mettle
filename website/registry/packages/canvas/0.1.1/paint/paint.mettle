@@ -1,0 +1,40 @@
+// CanvasPaint: the gradient if set, else the pattern if set, else the solid color.
+
+import "../core/color";
+import "gradient";
+import "pattern";
+import "blend";
+
+export struct CanvasPaint {
+  color: CanvasColor;
+  gradient: CanvasGradient*;
+  pattern: CanvasPattern*;
+  blend: int32;          // a CANVAS_* blend mode; source-over by default
+  opacity: float32;      // 0 to 1, multiplies the source alpha
+  anti_alias: bool;
+}
+
+export fn canvas_paint(c: CanvasColor) -> CanvasPaint {
+  var p: CanvasPaint;
+  p.color = c;
+  p.gradient = (CanvasGradient*)0;
+  p.pattern = (CanvasPattern*)0;
+  p.blend = CANVAS_SRC_OVER;
+  p.opacity = 1.0;
+  p.anti_alias = true;
+  return p;
+}
+
+export fn canvas_paint_hex(v: uint32) -> CanvasPaint { return canvas_paint(canvas_hex(v)); }
+
+export fn canvas_paint_gradient(g: CanvasGradient*) -> CanvasPaint {
+  var p: CanvasPaint = canvas_paint(canvas_rgba(0.0, 0.0, 0.0, 1.0));
+  p.gradient = g;
+  return p;
+}
+
+export fn canvas_paint_pattern(pt: CanvasPattern*) -> CanvasPaint {
+  var p: CanvasPaint = canvas_paint(canvas_rgba(0.0, 0.0, 0.0, 1.0));
+  p.pattern = pt;
+  return p;
+}

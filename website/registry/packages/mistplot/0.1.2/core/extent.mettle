@@ -1,0 +1,56 @@
+//! Bounding box of (x, y) samples. Non-finite samples are skipped so one NaN cannot poison a domain.
+
+/// Bounding box of the finite samples seen so far.
+export struct MpExtent {
+  min_x: float64;   /// smallest finite x, data units (0 while invalid)
+  max_x: float64;   /// largest finite x, data units (0 while invalid)
+  min_y: float64;   /// smallest finite y, data units (0 while invalid)
+  max_y: float64;   /// largest finite y, data units (0 while invalid)
+  valid: bool;      /// true once at least one finite sample was added
+}
+
+/// An extent with no samples.
+export fn mp_extent_empty() -> MpExtent {
+  var e: MpExtent;
+  e.min_x = 0.0;
+  e.max_x = 0.0;
+  e.min_y = 0.0;
+  e.max_y = 0.0;
+  e.valid = false;
+  return e;
+}
+
+fn extent_finite(v: float64) -> bool {
+  if (v != v) { return false; }
+  return v <= 1e308 && v >= 0.0 - 1e308;
+}
+
+/// Grows an extent to include one sample; a NaN or infinite x or y is skipped.
+export fn mp_extent_add(e: MpExtent*, x: float64, y: float64) {
+  if (e == 0) { return; }
+  if (!extent_finite(x) || !extent_finite(y)) { return; }
+  if (!e->valid) {
+    e->min_x = x;
+    e->max_x = x;
+    e->min_y = y;
+    e->max_y = y;
+    e->valid = true;
+    return;
+  }
+  if (x < e->min_x) { e->min_x = x; }
+  if (x > e->max_x) { e->max_x = x; }
+  if (y < e->min_y) { e->min_y = y; }
+  if (y > e->max_y) { e->max_y = y; }
+}
+
+/// The smallest extent covering a and b; an invalid input contributes nothing.
+export fn mp_extent_union(a: MpExtent, b: MpExtent) -> MpExtent {
+  if (!a.valid) { return b; }
+  if (!b.valid) { return a; }
+  var e: MpExtent = a;
+  if (b.min_x < e.min_x) { e.min_x = b.min_x; }
+  if (b.max_x > e.max_x) { e.max_x = b.max_x; }
+  if (b.min_y < e.min_y) { e.min_y = b.min_y; }
+  if (b.max_y > e.max_y) { e.max_y = b.max_y; }
+  return e;
+}

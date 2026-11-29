@@ -1,0 +1,256 @@
+// Machine tokens (SHA-256, FIPS 180-4) and human codes (HMAC-SHA256, RFC 2104) drawn from an alphabet; output is nul terminated.
+
+import "cryptex/core/status";
+import "cryptex/core/types";
+import "cryptex/core/util";
+import "cryptex/hash/hash";
+import "cryptex/mac/mac";
+
+const CR_TOK_A62: string = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+const CR_TOK_A32: string = "0123456789abcdefghjkmnpqrstvwxyz";
+const CR_CODE_CONTEXT: string = "cryptex/code/v1";
+
+/// Alphabet selector: base62, 0-9 A-Z a-z (5.954 bits per character).
+export const CR_TOKEN_BASE62: int32 = 1;
+/// Alphabet selector: Crockford base32, lowercase, without i l o u (5 bits per character).
+export const CR_TOKEN_BASE32: int32 = 2;
+/// Fewest bits of entropy a token may have.
+export const CR_TOKEN_MIN_BITS: int64 = 128;
+/// Most random characters a token may have.
+export const CR_TOKEN_MAX_CHARS: int64 = 256;
+/// Longest prefix in bytes.
+export const CR_TOKEN_MAX_PREFIX: int64 = 32;
+/// Fewest random characters a code may have.
+export const CR_CODE_MIN_CHARS: int64 = 8;
+/// Most random characters a code may have.
+export const CR_CODE_MAX_CHARS: int64 = 32;
+
+// The alphabet text for a selector, or "" if unknown.
+fn cr_tok_alpha(a: int32) -> string {
+  if (a == CR_TOKEN_BASE62) { return CR_TOK_A62; }
+  if (a == CR_TOKEN_BASE32) { return CR_TOK_A32; }
+  return "";
+}
+
+// A prefix is at most 32 bytes of [A-Za-z0-9_-].
+fn cr_tok_prefix_ok(p: string) -> bool {
+  if ((int64)p.length > CR_TOKEN_MAX_PREFIX) { return false; }
+  var i: int64 = 0;
+  while (i < (int64)p.length) {
+    var c: uint8 = p.chars[i];
+    var ok: bool = false;
+    if (c >= 48 && c <= 57) { ok = true; }
+    if (c >= 65 && c <= 90) { ok = true; }
+    if (c >= 97 && c <= 122) { ok = true; }
+    if (c == 95 || c == 45) { ok = true; }
+    if (!ok) { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn cr_tok_in_alpha(c: uint8, a: string) -> bool {
+  var i: int64 = 0;
+  while (i < (int64)a.length) {
+    if (a.chars[i] == c) { return true; }
+    i = i + 1;
+  }
+  return false;
+}
+
+// Valid random-part length: at most 256 characters and at least 128 bits.
+fn cr_tok_nchars_ok(alphabet: int32, nchars: int64) -> bool {
+  if (nchars > CR_TOKEN_MAX_CHARS) { return false; }
+  return cr_token_bits(alphabet, nchars) >= CR_TOKEN_MIN_BITS;
+}
+
+/// Generates a token: prefix, then nchars characters drawn uniformly from the alphabet, then a nul.
+/// returns: CR_OK with *out_len = prefix.length + nchars (nul not counted); CR_E_ARG (bad prefix, alphabet, or fewer than 128 bits or more than 256 chars); CR_E_SPACE; CR_E_INTERNAL (out is wiped). On error *out_len = 0.
+export fn cr_token_new(out: uint8*, out_cap: int64, out_len: int64*, prefix: string, alphabet: int32, nchars: int64) -> int32 {
+  if (out_len == 0) { return CR_E_ARG; }
+  *out_len = 0;
+  if (out == 0) { return CR_E_ARG; }
+  var alpha: string = cr_tok_alpha(alphabet);
+  if (alpha.length == 0) { return CR_E_ARG; }
+  if (!cr_tok_nchars_ok(alphabet, nchars)) { return CR_E_ARG; }
+  if (!cr_tok_prefix_ok(prefix)) { return CR_E_ARG; }
+  var plen: int64 = (int64)prefix.length;
+  if (out_cap < plen + nchars + 1) { return CR_E_SPACE; }
+  var i: int64 = 0;
+  while (i < plen) {
+    out[i] = prefix.chars[i];
+    i = i + 1;
+  }
+  var k: int64 = 0;
+  while (k < nchars) {
+    var idx: uint32 = 0;
+    var rc: int32 = cr_random_u32_below((uint32)alpha.length, &idx);
+    if (rc != CR_OK) {
+      cr_wipe(out, out_cap);
+      return rc;
+    }
+    out[plen + k] = alpha.chars[(int64)idx];
+    k = k + 1;
+  }
+  out[plen + nchars] = 0;
+  *out_len = plen + nchars;
+  return CR_OK;
+}
+
+/// Checks that tok is prefix plus nchars characters from the alphabet; a format check, not a secret comparison.
+/// returns: true if the token has the format, false otherwise (including arguments cr_token_new would refuse).
+export fn cr_token_check(tok: string, prefix: string, alphabet: int32, nchars: int64) -> bool {
+  var alpha: string = cr_tok_alpha(alphabet);
+  if (alpha.length == 0) { return false; }
+  if (!cr_tok_nchars_ok(alphabet, nchars)) { return false; }
+  var plen: int64 = (int64)prefix.length;
+  if ((int64)tok.length != plen + nchars) { return false; }
+  var i: int64 = 0;
+  while (i < plen) {
+    if (tok.chars[i] != prefix.chars[i]) { return false; }
+    i = i + 1;
+  }
+  while (i < plen + nchars) {
+    if (!cr_tok_in_alpha(tok.chars[i], alpha)) { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+
+/// Entropy of a random part in whole bits, rounded down (base62 5.954 bits per character, base32 5).
+/// returns: the bits, or -1 for an unknown alphabet or nchars outside 1..256.
+export fn cr_token_bits(alphabet: int32, nchars: int64) -> int64 {
+  if (nchars < 1 || nchars > CR_TOKEN_MAX_CHARS) { return -1; }
+  if (alphabet == CR_TOKEN_BASE62) { return nchars * 5954 / 1000; }
+  if (alphabet == CR_TOKEN_BASE32) { return 5 * nchars; }
+  return -1;
+}
+
+/// SHA-256 of the token text, for storing tokens of at least 128 bits only; store codes with cr_code_hash, since a short code is brute-forceable.
+/// returns: CR_OK; CR_E_ARG for a null out.
+export fn cr_token_hash(out: CrSha256*, tok: string) -> int32 {
+  if (out == 0) { return CR_E_ARG; }
+  return cr_sha256(out, tok.chars, (int64)tok.length);
+}
+
+/// Generates a random code of nchars (8..32) Crockford base32 characters with a '-' every group characters (0 for none), then a nul.
+/// The code is a secret until used: show it once and store only cr_code_hash of it. Use 10 or more characters (50 bits).
+/// returns: CR_OK with *out_len = total length without the nul; CR_E_ARG (group 1 or above 16); CR_E_SPACE; CR_E_INTERNAL (out is wiped). On error *out_len = 0.
+export fn cr_code_new(out: uint8*, out_cap: int64, out_len: int64*, nchars: int64, group: int64) -> int32 {
+  if (out_len == 0) { return CR_E_ARG; }
+  *out_len = 0;
+  if (out == 0) { return CR_E_ARG; }
+  if (nchars < CR_CODE_MIN_CHARS || nchars > CR_CODE_MAX_CHARS) { return CR_E_ARG; }
+  if (group < 0 || group == 1 || group > 16) { return CR_E_ARG; }
+  var dashes: int64 = 0;
+  if (group > 0) { dashes = (nchars - 1) / group; }
+  var total: int64 = nchars + dashes;
+  if (out_cap < total + 1) { return CR_E_SPACE; }
+  var pos: int64 = 0;
+  var k: int64 = 0;
+  while (k < nchars) {
+    if (group > 0 && k > 0 && k % group == 0) {
+      out[pos] = 45;
+      pos = pos + 1;
+    }
+    var idx: uint32 = 0;
+    var rc: int32 = cr_random_u32_below((uint32)CR_TOK_A32.length, &idx);
+    if (rc != CR_OK) {
+      cr_wipe(out, out_cap);
+      return rc;
+    }
+    out[pos] = CR_TOK_A32.chars[(int64)idx];
+    pos = pos + 1;
+    k = k + 1;
+  }
+  out[pos] = 0;
+  *out_len = total;
+  return CR_OK;
+}
+
+// Maps a typed byte to its code character: -1 to skip, -2 if it cannot be part of a code.
+fn cr_code_canon(c0: uint8) -> int32 {
+  var c: int32 = (int32)c0;
+  if (c == 45 || c == 32) { return -1; }
+  if (c >= 65 && c <= 90) { c = c + 32; }
+  if (c == 105 || c == 108) { c = 49; }
+  if (c == 111) { c = 48; }
+  if (!cr_tok_in_alpha((uint8)c, CR_TOK_A32)) { return -2; }
+  return c;
+}
+
+/// Normalizes typed text into the canonical code: skips '-' and ' ', lowercases, reads i and l as 1 and o as 0 (Crockford).
+/// out holds a secret code: the caller wipes it when done.
+/// returns: CR_OK with *out_len the normalized length (8..32, nul not counted); CR_E_DECODE for a bad byte or length; CR_E_SPACE; CR_E_ARG. On error out is wiped and *out_len = 0.
+export fn cr_code_normalize(out: uint8*, out_cap: int64, out_len: int64*, input: string) -> int32 {
+  if (out_len == 0) { return CR_E_ARG; }
+  *out_len = 0;
+  if (out == 0) { return CR_E_ARG; }
+  // First pass validates and counts so nothing is written for bad input.
+  var n: int64 = 0;
+  var i: int64 = 0;
+  while (i < (int64)input.length) {
+    var m: int32 = cr_code_canon(input.chars[i]);
+    if (m == -2) {
+      cr_wipe(out, out_cap);
+      return CR_E_DECODE;
+    }
+    if (m >= 0) { n = n + 1; }
+    i = i + 1;
+  }
+  if (n < CR_CODE_MIN_CHARS || n > CR_CODE_MAX_CHARS) {
+    cr_wipe(out, out_cap);
+    return CR_E_DECODE;
+  }
+  if (n + 1 > out_cap) {
+    cr_wipe(out, out_cap);
+    return CR_E_SPACE;
+  }
+  var pos: int64 = 0;
+  i = 0;
+  while (i < (int64)input.length) {
+    var m: int32 = cr_code_canon(input.chars[i]);
+    if (m >= 0) {
+      out[pos] = (uint8)m;
+      pos = pos + 1;
+    }
+    i = i + 1;
+  }
+  out[pos] = 0;
+  *out_len = n;
+  return CR_OK;
+}
+
+/// Hashes a code for storage: HMAC-SHA256(pepper, "cryptex/code/v1" || normalized code); the pepper is a 32-byte secret kept outside the database.
+/// A plain SHA-256 of a code is brute-forceable from a leaked database. Keep the pepper outside the database, never beside the tags.
+/// returns: CR_OK; CR_E_ARG; CR_E_DECODE if cr_code_normalize refuses the code. On error out is wiped.
+export fn cr_code_hash(out: CrHmacSha256*, pepper: CrKey32*, code: string) -> int32 {
+  if (out == 0 || pepper == 0) { return CR_E_ARG; }
+  var buf: uint8[33];
+  var n: int64 = 0;
+  var rc: int32 = cr_code_normalize(&buf[0], 33, &n, code);
+  if (rc != CR_OK) {
+    cr_wipe(&buf[0], 33);
+    cr_wipe(&out->b[0], 32);
+    return rc;
+  }
+  var st: CrHmacSha256State;
+  rc = cr_hmac_sha256_init(&st, &pepper->b[0], 32);
+  if (rc != CR_OK) {
+    cr_wipe(&buf[0], 33);
+    cr_wipe(&out->b[0], 32);
+    return rc;
+  }
+  rc = cr_hmac_sha256_update(&st, CR_CODE_CONTEXT.chars, (int64)CR_CODE_CONTEXT.length);
+  if (rc == CR_OK) { rc = cr_hmac_sha256_update(&st, &buf[0], n); }
+  if (rc != CR_OK) {
+    cr_wipe(cr_hmac_sha256_state_bytes(&st), 256);
+    cr_wipe(&buf[0], 33);
+    cr_wipe(&out->b[0], 32);
+    return rc;
+  }
+  rc = cr_hmac_sha256_final(&st, out);
+  cr_wipe(&buf[0], 33);
+  if (rc != CR_OK) { cr_wipe(&out->b[0], 32); }
+  return rc;
+}

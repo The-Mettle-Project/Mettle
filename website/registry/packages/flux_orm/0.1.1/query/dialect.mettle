@@ -1,0 +1,61 @@
+// The SQL text flavour, as a value.
+
+import "../core/status";
+import "../core/buf";
+
+// Get one from rc_dialect_default; the strings are borrowed (static literals there).
+export struct RcDialect {
+  name: string;
+  quote: string;
+  placeholder: string;
+  has_limit: bool;
+}
+
+// Every query starts with it.
+export fn rc_dialect_default() -> RcDialect {
+  var d: RcDialect;
+  d.name = "meodb";
+  d.quote = "\"";
+  d.placeholder = "?";
+  d.has_limit = true;
+  return d;
+}
+
+// Returns d.name, a borrowed view with d's lifetime.
+export fn rc_dialect_name(d: RcDialect) -> string { return d.name; }
+
+fn rc_dialect_quote_char(d: RcDialect) -> uint8 {
+  if (d.quote.length == (uint64)0) { return (uint8)34; }
+  if (d.quote.chars == 0) { return (uint8)34; }
+  return d.quote.chars[0];
+}
+
+// RC_ERR_NOMEM when b cannot grow; b then holds a partial identifier, so the caller rolls
+// back its length (the builder does).
+export fn rc_dialect_ident(d: RcDialect, b: RcBuf*, name: string) -> int32 {
+  if (b == 0) { return RC_ERR_USAGE; }
+  if (name.length > (uint64)0 && name.chars == 0) { return RC_ERR_USAGE; }
+  var q: uint8 = rc_dialect_quote_char(d);
+  var rc: int32 = rc_buf_putc(b, q);
+  if (rc != RC_OK) { return rc; }
+  var i: int64 = 0;
+  var n: int64 = (int64)name.length;
+  while (i < n) {
+    var c: uint8 = name.chars[i];
+    if (c == q) {
+      rc = rc_buf_putc(b, q);
+      if (rc != RC_OK) { return rc; }
+    }
+    rc = rc_buf_putc(b, c);
+    if (rc != RC_OK) { return rc; }
+    i = i + 1;
+  }
+  return rc_buf_putc(b, q);
+}
+
+// RC_ERR_NOMEM when b cannot grow.
+export fn rc_dialect_placeholder(d: RcDialect, b: RcBuf*) -> int32 {
+  if (b == 0) { return RC_ERR_USAGE; }
+  if (d.placeholder.length == (uint64)0) { return RC_ERR_USAGE; }
+  return rc_buf_put(b, d.placeholder);
+}

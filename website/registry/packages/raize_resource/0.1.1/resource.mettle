@@ -1,0 +1,8 @@
+// raize/resource: Ash-style resources: declared on a struct, stored in a data layer.
+
+import "def";
+import "errors";
+import "layer";
+import "mem";
+import "action";
+import "api";

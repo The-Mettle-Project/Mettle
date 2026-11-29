@@ -1,0 +1,55 @@
+//! Test expectations that print one FAIL line each, and a summary that gives the exit code.
+//! The counters are process-wide and not thread-safe.
+
+import "std/io";
+
+/// Expectations evaluated so far in this process.
+export var mp_checks: int32 = 0;
+/// Expectations that failed so far in this process.
+export var mp_fails: int32 = 0;
+
+/// Expects a condition to hold; prints "FAIL <name>" when it does not.
+export fn mp_expect(name: string, cond: bool) {
+  mp_checks = mp_checks + 1;
+  if (!cond) {
+    mp_fails = mp_fails + 1;
+    println("FAIL {name}");
+  }
+}
+
+/// Expects two integers to be equal; prints both on failure.
+export fn mp_expect_i64(name: string, got: int64, want: int64) {
+  mp_checks = mp_checks + 1;
+  if (got != want) {
+    mp_fails = mp_fails + 1;
+    println("FAIL {name}: got {got} want {want}");
+  }
+}
+
+/// Expects two strings to be byte-for-byte equal; prints both in brackets on failure.
+export fn mp_expect_str(name: string, got: string, want: string) {
+  mp_checks = mp_checks + 1;
+  if (got != want) {
+    mp_fails = mp_fails + 1;
+    println("FAIL {name}: got [{got}] want [{want}]");
+  }
+}
+
+/// Expects two floats to differ by at most eps; prints both on failure.
+/// A NaN difference never exceeds eps in this comparison, so check NaN separately.
+export fn mp_expect_near(name: string, got: float64, want: float64, eps: float64) {
+  mp_checks = mp_checks + 1;
+  var d: float64 = got - want;
+  if (d < 0.0) { d = -d; }
+  if (d > eps) {
+    mp_fails = mp_fails + 1;
+    println("FAIL {name}: got {got} want {want} eps {eps}");
+  }
+}
+
+/// Prints "<checks> checks, <fails> failed" and gives the process exit code.
+export fn mp_summary() -> int32 {
+  println("{mp_checks} checks, {mp_fails} failed");
+  if (mp_fails != 0) { return 1; }
+  return 0;
+}

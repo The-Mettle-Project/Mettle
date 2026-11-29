@@ -1,0 +1,40 @@
+// Status codes shared by every session module. 0 is success; every error is negative.
+// Functions that count (prune, revoke all) return a count >= 0 or one of these.
+
+export const SES_OK: int32 = 0;
+export const SES_E_ARG: int32 = -1;
+/// SES_E_SPACE: the caller's output buffer is too small. Nothing usable is
+/// written.
+export const SES_E_SPACE: int32 = -2;
+export const SES_E_NOT_FOUND: int32 = -3;
+export const SES_E_EXPIRED: int32 = -4;
+export const SES_E_REVOKED: int32 = -5;
+export const SES_E_INVALID: int32 = -6;
+export const SES_E_LIMIT: int32 = -7;
+/// SES_E_STORE: the store backend failed (I/O, database error).
+export const SES_E_STORE: int32 = -8;
+export const SES_E_CRYPTO: int32 = -9;
+/// SES_E_PARSE: a Cookie header is not valid RFC 6265 cookie-string syntax.
+export const SES_E_PARSE: int32 = -10;
+/// SES_E_DUPLICATE: a Cookie header carries the requested name more than
+/// once (cookie tossing). The value is not returned.
+export const SES_E_DUPLICATE: int32 = -11;
+export const SES_E_CONFIG: int32 = -12;
+
+/// returns: a static string such as "SES_E_ARG" ("SES_E_UNKNOWN" otherwise)
+export fn ses_status_name(code: int32) -> string {
+  if (code == SES_OK) { return "SES_OK"; }
+  if (code == SES_E_ARG) { return "SES_E_ARG"; }
+  if (code == SES_E_SPACE) { return "SES_E_SPACE"; }
+  if (code == SES_E_NOT_FOUND) { return "SES_E_NOT_FOUND"; }
+  if (code == SES_E_EXPIRED) { return "SES_E_EXPIRED"; }
+  if (code == SES_E_REVOKED) { return "SES_E_REVOKED"; }
+  if (code == SES_E_INVALID) { return "SES_E_INVALID"; }
+  if (code == SES_E_LIMIT) { return "SES_E_LIMIT"; }
+  if (code == SES_E_STORE) { return "SES_E_STORE"; }
+  if (code == SES_E_CRYPTO) { return "SES_E_CRYPTO"; }
+  if (code == SES_E_PARSE) { return "SES_E_PARSE"; }
+  if (code == SES_E_DUPLICATE) { return "SES_E_DUPLICATE"; }
+  if (code == SES_E_CONFIG) { return "SES_E_CONFIG"; }
+  return "SES_E_UNKNOWN";
+}

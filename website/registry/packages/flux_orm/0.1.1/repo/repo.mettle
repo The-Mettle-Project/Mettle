@@ -1,0 +1,327 @@
+// One place to read and write models, after Ecto's Repo.
+
+import "std/mem";
+
+import "../core/status";
+import "../core/value";
+import "../core/meta";
+import "../core/entity";
+import "../core/session";
+import "../core/clock";
+import "../core/persist";
+import "../adapter/adapter";
+import "../query/builder";
+import "../changeset/changeset";
+import "../relation/relation";
+import "../relation/load";
+
+export struct RcRows {
+  meta: RcMeta;
+  res: RcResult*;
+  n: int32;
+}
+
+// Inserts a NEW entity, applying the changeset cs to its model first (cs may be 0). Its model is written in place.
+// Returns RC_OK with e CLEAN, or an RC_ERR_* code with e still NEW.
+export fn rc_repo_insert(s: RcSession*, cs: RcChangeset*, e: RcEntity*) -> int32 {
+  if (s == 0 || e == 0) { return RC_ERR_USAGE; }
+  if (e->state != RC_ST_NEW) { return RC_ERR_USAGE; }
+  if (cs != 0) {
+    var rc: int32 = rc_changeset_apply(cs, e);
+    if (rc != RC_OK) { return rc; }
+  }
+  var out: int32 = rc_persist_insert(rc_session_adapter(s), e);
+  if (out == RC_ERR_CONFLICT && cs != 0) { rc_changeset_conflict(cs); }
+  return out;
+}
+
+// Only the changed columns are written; a versioned table refuses a stale write. cs: the
+// changes; must not be 0. RC_ERR_CONFLICT for a stale row or a duplicate key.
+export fn rc_repo_update(s: RcSession*, cs: RcChangeset*, e: RcEntity*) -> int32 {
+  if (s == 0) { return RC_ERR_USAGE; }
+  return rc_changeset_save(rc_session_adapter(s), cs, e);
+}
+
+// RC_ERR_USAGE: s or e is 0, e is DELETED, or e has no primary key RC_ERR_NOT_FOUND
+// unversioned table, and no row had that key; e keeps its state.
+export fn rc_repo_delete(s: RcSession*, e: RcEntity*) -> int32 {
+  if (s == 0) { return RC_ERR_USAGE; }
+  return rc_persist_delete(rc_session_adapter(s), e);
+}
+
+// RC_ERR_USAGE: a pointer is 0, n < 1, every column is RC_F_AUTO, or a timestamp is needed
+// and no clock is set.
+export fn rc_repo_insert_all(s: RcSession*, m: RcMeta, models: rawptr, n: int32,
+                             count: int32*) -> int32 {
+  if (count == 0) { return RC_ERR_USAGE; }
+  *count = 0;
+  if (s == 0 || models == 0 || n < 1) { return RC_ERR_USAGE; }
+  var q: RcQuery = rc_query_insert_batch(m, n);
+  defer rc_query_free(&q);
+  if (q.err != RC_OK) { return q.err; }
+  var now: int64 = 0;
+  var stamps: bool = rc_meta_any(m, RC_F_CREATED | RC_F_UPDATED);
+  if (stamps) {
+    var rc0: int32 = rc_clock_now(&now);
+    if (rc0 != RC_OK) { return rc0; }
+  }
+  var vf: int32 = rc_meta_version(m);
+  var r: int32 = 0;
+  while (r < n) {
+    var model: rawptr = (rawptr)((uint8*)models + (int64)r * (int64)m.size);
+    var nulls: uint64 = 0;
+    var i: int32 = 0;
+    while (i < m.n_fields) {
+      var flags: int32 = m.fields[i].flags;
+      var rc: int32 = RC_OK;
+      if ((flags & (RC_F_CREATED | RC_F_UPDATED)) != 0) {
+        rc = rc_meta_set(m, model, &nulls, i, RcTime(now));
+      } else if (i == vf) {
+        rc = rc_meta_set(m, model, &nulls, i, RcInt(1));
+      }
+      if (rc == RC_OK && (flags & RC_F_AUTO) == 0) {
+        var v: RcValue = RcNull;
+        rc = rc_meta_get(m, model, 0, i, &v);
+        if (rc == RC_OK) { rc = rc_query_push_arg(&q, v); }
+      }
+      if (rc != RC_OK) { return rc; }
+      i = i + 1;
+    }
+    r = r + 1;
+  }
+  var res: RcResult;
+  var rc: int32 = rc_query_exec(&q, rc_session_adapter(s), &res);
+  if (rc != RC_OK) { return rc; }
+  *count = res.affected;
+  rc_result_free(&res);
+  return RC_OK;
+}
+
+// m: the table; must have a primary key. RC_ERR_USAGE: s, model or e is 0, or m has no
+// primary key. RC_ERR_NOT_FOUND: no row has that key.
+export fn rc_repo_get(s: RcSession*, m: RcMeta, pk: RcValue, model: rawptr,
+                      e: RcEntity*) -> int32 {
+  if (s == 0 || model == 0 || e == 0) { return RC_ERR_USAGE; }
+  memset(model, 0, (int64)m.size);
+  var nulls: uint64 = 0;
+  var res: RcResult;
+  var rc: int32 = rc_persist_load(rc_session_adapter(s), m, pk, model, &nulls, &res);
+  if (rc != RC_OK) { return rc; }
+  var kept: RcResult* = 0;
+  rc = rc_session_keep(s, &res, &kept);
+  if (rc != RC_OK) {
+    rc_result_free(&res);
+    memset(model, 0, (int64)m.size);
+    return rc;
+  }
+  *e = rc_entity_loaded(m, model, nulls);
+  return RC_OK;
+}
+
+fn rc_repo_run(s: RcSession*, q: RcQuery*, out: RcResult**) -> int32 {
+  var res: RcResult;
+  var rc: int32 = rc_query_exec(q, rc_session_adapter(s), &res);
+  if (rc != RC_OK) { return rc; }
+  rc = rc_session_keep(s, &res, out);
+  if (rc != RC_OK) { rc_result_free(&res); }
+  return rc;
+}
+
+// q: borrowed, from rc_query_select; the caller still frees it.
+export fn rc_repo_all(s: RcSession*, q: RcQuery*, rows: RcRows*) -> int32 {
+  if (s == 0 || q == 0 || rows == 0) { return RC_ERR_USAGE; }
+  rows->meta = q->meta;
+  rows->res = 0;
+  rows->n = 0;
+  var res: RcResult* = 0;
+  var rc: int32 = rc_repo_run(s, q, &res);
+  if (rc != RC_OK) { return rc; }
+  rows->res = res;
+  rows->n = res->n_rows;
+  return RC_OK;
+}
+
+// Runs a select that must match exactly one row and loads it, like Ecto's Repo.one.
+export fn rc_repo_one(s: RcSession*, q: RcQuery*, model: rawptr, e: RcEntity*) -> int32 {
+  if (s == 0 || q == 0 || model == 0 || e == 0) { return RC_ERR_USAGE; }
+  var rows: RcRows;
+  var rc: int32 = rc_repo_all(s, q, &rows);
+  if (rc != RC_OK) { return rc; }
+  if (rows.n == 0) { return RC_ERR_NOT_FOUND; }
+  if (rows.n > 1) { return RC_ERR_USAGE; }
+  return rc_rows_get(&rows, 0, model, e);
+}
+
+// RC_ERR_USAGE: a pointer is 0, column is unknown, or more than one row matched (use a
+// unique column) RC_ERR_NOT_FOUND: no row matched any code of rc_repo_one.
+export fn rc_repo_get_by(s: RcSession*, m: RcMeta, column: string, v: RcValue,
+                         model: rawptr, e: RcEntity*) -> int32 {
+  var field: int32 = rc_meta_find(m, column);
+  if (field < 0) { return RC_ERR_USAGE; }
+  return rc_repo_get_by_field(s, m, field, v, model, e);
+}
+
+export fn rc_repo_get_by_field(s: RcSession*, m: RcMeta, field: int32, v: RcValue,
+                               model: rawptr, e: RcEntity*) -> int32 {
+  if (s == 0 || model == 0 || e == 0) { return RC_ERR_USAGE; }
+  var q: RcQuery = rc_query_select(m);
+  defer rc_query_free(&q);
+  var rc: int32 = rc_query_where_field(&q, field, RC_CMP_EQ, v);
+  if (rc != RC_OK) { return rc; }
+  rc = rc_query_limit(&q, 2);
+  if (rc != RC_OK) { return rc; }
+  return rc_repo_one(s, &q, model, e);
+}
+
+export fn rc_repo_exists(s: RcSession*, q: RcQuery*, found: bool*) -> int32 {
+  if (found == 0) { return RC_ERR_USAGE; }
+  *found = false;
+  var n: int64 = 0;
+  var rc: int32 = rc_repo_count(s, q, &n);
+  if (rc == RC_OK) { *found = n > 0; }
+  return rc;
+}
+
+// RC_ERR_USAGE: a pointer is 0, rows holds no result, or i is out of range. RC_ERR_RANGE,
+// RC_ERR_CAST: a column value does not fit its model field.
+export fn rc_rows_get(rows: RcRows*, i: int32, model: rawptr, e: RcEntity*) -> int32 {
+  if (rows == 0 || rows->res == 0 || model == 0 || e == 0) { return RC_ERR_USAGE; }
+  memset(model, 0, (int64)rows->meta.size);
+  var nulls: uint64 = 0;
+  var rc: int32 = rc_persist_hydrate(rows->meta, rows->res, i, model, &nulls);
+  if (rc != RC_OK) { return rc; }
+  *e = rc_entity_loaded(rows->meta, model, nulls);
+  return RC_OK;
+}
+
+fn rc_repo_write_all(s: RcSession*, q: RcQuery*, n: int32*) -> int32 {
+  if (s == 0 || q == 0 || n == 0) { return RC_ERR_USAGE; }
+  *n = 0;
+  var res: RcResult;
+  var rc: int32 = rc_query_exec(q, rc_session_adapter(s), &res);
+  if (rc != RC_OK) { return rc; }
+  *n = res.affected;
+  rc_result_free(&res);
+  return RC_OK;
+}
+
+export fn rc_repo_update_all(s: RcSession*, q: RcQuery*, n: int32*) -> int32 {
+  return rc_repo_write_all(s, q, n);
+}
+
+export fn rc_repo_delete_all(s: RcSession*, q: RcQuery*, n: int32*) -> int32 {
+  return rc_repo_write_all(s, q, n);
+}
+
+// RC_ERR_CAST or RC_ERR_RANGE when that value is not an int64; the query's own error; or
+// the adapter's code (RC_ERR_UNSUPPORTED when it cannot count).
+export fn rc_repo_count(s: RcSession*, q: RcQuery*, n: int64*) -> int32 {
+  if (s == 0 || q == 0 || n == 0) { return RC_ERR_USAGE; }
+  *n = 0;
+  var res: RcResult;
+  var rc: int32 = rc_query_exec(q, rc_session_adapter(s), &res);
+  if (rc != RC_OK) { return rc; }
+  if (res.n_rows != 1 || res.n_cols != 1) {
+    rc_result_free(&res);
+    return RC_ERR_ADAPTER;
+  }
+  rc = rc_result_i64(&res, 0, 0, n);
+  rc_result_free(&res);
+  return rc;
+}
+
+// After Ecto's Repo.preload: one statement loads a relation for every owner (two for
+// has_many_through), never one per owner.
+
+export struct RcPreload {
+  rel: RcRelationResult*;
+  local: int32;
+  meta: RcMeta;
+}
+
+fn rc_repo_release_relation(p: rawptr) {
+  rc_relation_free((RcRelationResult*)p);
+  free(p);
+}
+
+fn rc_repo_preload_keys(s: RcSession*, rel: RcRelation*, owner: RcMeta, keys: RcValue*,
+                        n: int32, out: RcPreload*) -> int32 {
+  if (rel->target.n_fields == 0) { return RC_ERR_USAGE; }
+  var through: RcMeta* = 0;
+  if (rel->kind == RC_REL_HAS_MANY_THROUGH) { through = &rel->through; }
+  var rr: RcRelationResult* = malloc(sizeof(RcRelationResult));
+  if (rr == 0) { return RC_ERR_NOMEM; }
+  memset((rawptr)rr, 0, (int64)sizeof(RcRelationResult));
+  var a: RcAdapter* = rc_session_adapter(s);
+  var rc: int32 = rc_relation_load(a, rel, owner, rel->target, through, keys, n, rr);
+  if (rc == RC_OK) { rc = rc_session_hold(s, (rawptr)rr, &rc_repo_release_relation); }
+  if (rc != RC_OK) {
+    rc_repo_release_relation((rawptr)rr);
+    return rc;
+  }
+  out->rel = rr;
+  out->local = rel->local_field;
+  out->meta = rel->target;
+  return RC_OK;
+}
+
+export fn rc_repo_preload(s: RcSession*, rows: RcRows*, rel: RcRelation*,
+                          out: RcPreload*) -> int32 {
+  if (s == 0 || rows == 0 || rel == 0 || out == 0) { return RC_ERR_USAGE; }
+  if (rel->local_field < 0 || rel->local_field >= rows->meta.n_fields) {
+    return RC_ERR_USAGE;
+  }
+  var n: int32 = rows->n;
+  var keys: RcValue* = 0;
+  if (n > 0) {
+    keys = malloc((int64)n * (int64)sizeof(RcValue));
+    if (keys == 0) { return RC_ERR_NOMEM; }
+  }
+  var i: int32 = 0;
+  while (i < n) {
+    keys[i] = rc_result_borrow(rows->res, i, rel->local_field);
+    i = i + 1;
+  }
+  var rc: int32 = rc_repo_preload_keys(s, rel, rows->meta, keys, n, out);
+  if (keys != 0) { free((rawptr)keys); }
+  return rc;
+}
+
+export fn rc_repo_preload_one(s: RcSession*, owner: RcEntity*, rel: RcRelation*,
+                              out: RcPreload*) -> int32 {
+  if (s == 0 || owner == 0 || rel == 0 || out == 0) { return RC_ERR_USAGE; }
+  var key: RcValue = RcNull;
+  var rc: int32 = rc_entity_get_field(owner, rel->local_field, &key);
+  if (rc != RC_OK) { return rc; }
+  return rc_repo_preload_keys(s, rel, owner->meta, &key, 1, out);
+}
+
+fn rc_preload_group(p: RcPreload*, owner: RcEntity*) -> int32 {
+  if (p == 0 || p->rel == 0 || owner == 0) { return -1; }
+  var key: RcValue = RcNull;
+  if (rc_entity_get_field(owner, p->local, &key) != RC_OK) { return -1; }
+  var k: int64 = 0;
+  if (rc_value_as_i64(key, &k) != RC_OK) { return -1; }
+  return rc_relation_group(p->rel, k);
+}
+
+export fn rc_preload_count(p: RcPreload*, owner: RcEntity*) -> int32 {
+  var g: int32 = rc_preload_group(p, owner);
+  if (g < 0) { return 0; }
+  var n: int32 = rc_relation_count(p->rel, g);
+  if (n < 0) { return 0; }
+  return n;
+}
+
+export fn rc_preload_get(p: RcPreload*, owner: RcEntity*, i: int32, model: rawptr,
+                         e: RcEntity*) -> int32 {
+  if (p == 0 || owner == 0 || model == 0 || e == 0) { return RC_ERR_USAGE; }
+  var g: int32 = rc_preload_group(p, owner);
+  if (g < 0) { return RC_ERR_USAGE; }
+  memset(model, 0, (int64)p->meta.size);
+  var nulls: uint64 = 0;
+  var rc: int32 = rc_relation_hydrate(p->rel, g, i, model, &nulls);
+  if (rc != RC_OK) { return rc; }
+  *e = rc_entity_loaded(p->meta, model, nulls);
+  return RC_OK;
+}

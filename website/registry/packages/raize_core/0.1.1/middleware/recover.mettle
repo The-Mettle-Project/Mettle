@@ -1,0 +1,276 @@
+// raize/middleware/recover: what "recovery" means in Mettle, and what it
+
+import "std/mem";
+import "std/thread";
+import "../str/str";
+import "../context/context";
+import "chain";
+import "logging";
+
+export const RZ_RECOVER_GENERIC_BODY: string = "internal server error\n";
+export const RZ_RECOVER_DETAIL_MAX: int64 = 192;
+export const RZ_RECOVER_GENERIC_CT: string = "text/plain; charset=utf-8";
+
+export struct RzRecoverStats {
+  entered: int32;
+  handled: int32;
+  arena_failed: int32;
+  no_arena: int32;
+}
+
+export struct RzRecover {
+  stats: RzRecoverStats;
+}
+
+var g_rz_recover: RzRecover* = 0;
+var g_rz_recover_default: RzRecover;
+
+export fn rz_recover_new() -> RzRecover* {
+  var r: RzRecover* = (RzRecover*)calloc(1, sizeof(RzRecover));
+  return r;
+}
+
+export fn rz_recover_free(r: RzRecover*) {
+  if (r == 0) { return; }
+  if (g_rz_recover == r) { g_rz_recover = 0; }
+  free((rawptr)r);
+}
+
+export fn rz_recover_use(r: RzRecover*) -> int32 {
+  if (r == 0) { return -1; }
+  g_rz_recover = r;
+  return 0;
+}
+
+export fn rz_recover_stats(r: RzRecover*) -> RzRecoverStats {
+  var s: RzRecoverStats;
+  if (r == 0) { return s; }
+  s = r->stats;
+  return s;
+}
+
+fn rz_recover_cfg() -> RzRecover* {
+  if (g_rz_recover != 0) { return g_rz_recover; }
+  return &g_rz_recover_default;
+}
+
+// Returns 500 always: this is the status the caller must report.
+export fn rz_recover_fail(ctx: RzContext*, status: int32) -> int32 {
+  var cfg: RzRecover* = rz_recover_cfg();
+  var detail: uint8[RZ_RECOVER_DETAIL_MAX];
+  var dn: int64 = 0;
+  var resp: RzResponse* = 0;
+  if (ctx != 0) { resp = ctx->resp; }
+  if (resp != 0 && resp->body != 0) {
+    dn = resp->body->len;
+    if (dn > RZ_RECOVER_DETAIL_MAX) { dn = RZ_RECOVER_DETAIL_MAX; }
+    var k: int64 = 0;
+    while (k < dn) {
+      detail[k] = resp->body->data[k];
+      k = k + 1;
+    }
+  }
+  var arena_note: string = "no detail";
+  if (dn > 0) {
+    arena_note = rz_str_view(&detail[0], dn);
+  } else if (ctx != 0) {
+    if (ctx->arena == 0) {
+      atomic_inc_i32(&cfg->stats.no_arena);
+      arena_note = "no request arena";
+    } else if (!rz_arena_ok(ctx->arena)) {
+      atomic_inc_i32(&cfg->stats.arena_failed);
+      arena_note = "request arena exhausted";
+    }
+  }
+  atomic_inc_i32(&cfg->stats.handled);
+  if (resp != 0) {
+    rz_resp_text(resp, 500, RZ_RECOVER_GENERIC_BODY);
+    rz_resp_set_content_type(resp, RZ_RECOVER_GENERIC_CT);
+  }
+  var final_bytes: int64 = 0;
+  if (resp != 0) { final_bytes = rz_resp_body_len(resp); }
+  rz_log_recovery(ctx, 500, final_bytes, arena_note);
+  if (ctx != 0) {
+    ctx->status = 500;
+    if (ctx->resp != 0) { ctx->resp->status = 500; }
+  }
+  return 500;
+}
+
+export fn rz_mw_recover(ctx: RzContext*, next: fn(RzContext*) -> int32) -> int32 {
+  var cfg: RzRecover* = rz_recover_cfg();
+  atomic_inc_i32(&cfg->stats.entered);
+  var st: int32 = next(ctx);
+  if (ctx != 0 && ctx->aborted) {
+    return st;
+  }
+  var status: int32 = rz_chain_status(ctx, st);
+  if (status < 500) { return st; }
+  return rz_recover_fail(ctx, status);
+}
+
+fn t_rec_term_secret(ctx: RzContext*) -> int32 {
+  if (ctx->resp == 0) { return 500; }
+  rz_resp_write(ctx->resp, "db password=hunter2 at handlers/x.mettle:42\n");
+  rz_resp_header_set(ctx->resp, "X-Request-Id", "abc123");
+  ctx->resp->status = 500;
+  ctx->status = 500;
+  return 500;
+}
+
+fn t_rec_term_404(ctx: RzContext*) -> int32 {
+  return rz_ctx_text(ctx, 404, "no such page\n");
+}
+
+fn t_rec_term_abort(ctx: RzContext*) -> int32 {
+  rz_ctx_text(ctx, 401, "unauthorized\n");
+  rz_ctx_abort(ctx, 401);
+  return 0;
+}
+
+fn t_rec_term_bogus(ctx: RzContext*) -> int32 {
+  return 99;  // not a status and not 0: a handler bug
+}
+
+fn t_rec_term_empty_500(ctx: RzContext*) -> int32 {
+  ctx->status = 500;
+  if (ctx->resp != 0) { ctx->resp->status = 500; }
+  return 500;
+}
+
+@test fn t_rz_recover_500_gets_generic_body() -> int32 {
+  var arena: RzArena* = rz_arena_new();
+  if (arena == 0) { return 1; }
+  defer rz_arena_free(arena);
+  var req: RzRequest;
+  if (!rz_request_init(&req, arena)) { return 2; }
+  var resp: RzResponse* = rz_response_new();
+  if (resp == 0) { return 3; }
+  defer rz_response_free(resp);
+  var ctx: RzContext;
+  rz_ctx_init(&ctx, &req, resp, arena);
+  var r: RzRecover* = rz_recover_new();
+  if (r == 0) { return 4; }
+  defer rz_recover_free(r);
+  if (rz_recover_use(r) != 0) { return 5; }
+  if (rz_mw_recover(&ctx, &t_rec_term_secret) != 500) { return 6; }
+  if (!rz_str_eq(rz_buf_str(resp->body), RZ_RECOVER_GENERIC_BODY)) { return 7; }
+  if (rz_str_contains(rz_buf_str(resp->body), "hunter2")) { return 8; }
+  if (resp->status != 500) { return 9; }
+  if (ctx.status != 500) { return 10; }
+  if (!rz_str_eq(rz_resp_header_get(resp, "Content-Type"), RZ_RECOVER_GENERIC_CT)) { return 11; }
+  if (!rz_str_eq(rz_resp_header_get(resp, "X-Request-Id"), "abc123")) { return 12; }
+  var st: RzRecoverStats = rz_recover_stats(r);
+  if (st.entered != 1) { return 13; }
+  if (st.handled != 1) { return 14; }
+  return 0;
+}
+
+@test fn t_rz_recover_leaves_4xx_alone() -> int32 {
+  var arena: RzArena* = rz_arena_new();
+  if (arena == 0) { return 1; }
+  defer rz_arena_free(arena);
+  var req: RzRequest;
+  if (!rz_request_init(&req, arena)) { return 2; }
+  var resp: RzResponse* = rz_response_new();
+  if (resp == 0) { return 3; }
+  defer rz_response_free(resp);
+  var ctx: RzContext;
+  rz_ctx_init(&ctx, &req, resp, arena);
+  var r: RzRecover* = rz_recover_new();
+  if (r == 0) { return 4; }
+  defer rz_recover_free(r);
+  if (rz_recover_use(r) != 0) { return 5; }
+  if (rz_mw_recover(&ctx, &t_rec_term_404) != 404) { return 6; }
+  if (resp->status != 404) { return 7; }
+  if (!rz_str_eq(rz_buf_str(resp->body), "no such page\n")) { return 8; }
+  if (rz_mw_recover(&ctx, &t_rec_term_abort) != 0) { return 9; }
+  if (resp->status != 401) { return 10; }
+  if (!rz_str_eq(rz_buf_str(resp->body), "unauthorized\n")) { return 11; }
+  var st: RzRecoverStats = rz_recover_stats(r);
+  if (st.handled != 0) { return 12; }
+  return 0;
+}
+
+@test fn t_rz_recover_non_status_return() -> int32 {
+  var arena: RzArena* = rz_arena_new();
+  if (arena == 0) { return 1; }
+  defer rz_arena_free(arena);
+  var req: RzRequest;
+  if (!rz_request_init(&req, arena)) { return 2; }
+  var resp: RzResponse* = rz_response_new();
+  if (resp == 0) { return 3; }
+  defer rz_response_free(resp);
+  var ctx: RzContext;
+  rz_ctx_init(&ctx, &req, resp, arena);
+  var r: RzRecover* = rz_recover_new();
+  if (r == 0) { return 4; }
+  defer rz_recover_free(r);
+  if (rz_recover_use(r) != 0) { return 5; }
+  resp->status = 0;
+  ctx.status = 0;
+  if (rz_mw_recover(&ctx, &t_rec_term_bogus) != 500) { return 6; }
+  if (!rz_str_eq(rz_buf_str(resp->body), RZ_RECOVER_GENERIC_BODY)) { return 7; }
+  if (resp->status != 500) { return 8; }
+  var st: RzRecoverStats = rz_recover_stats(r);
+  if (st.handled != 1) { return 9; }
+  return 0;
+}
+
+@test fn t_rz_recover_body_is_bounded() -> int32 {
+  var arena: RzArena* = rz_arena_new();
+  if (arena == 0) { return 1; }
+  defer rz_arena_free(arena);
+  var req: RzRequest;
+  if (!rz_request_init(&req, arena)) { return 2; }
+  var resp: RzResponse* = rz_response_new();
+  if (resp == 0) { return 3; }
+  defer rz_response_free(resp);
+  var ctx: RzContext;
+  rz_ctx_init(&ctx, &req, resp, arena);
+  var r: RzRecover* = rz_recover_new();
+  if (r == 0) { return 4; }
+  defer rz_recover_free(r);
+  if (rz_recover_use(r) != 0) { return 5; }
+  var i: int32 = 0;
+  while (i < 64) {
+    rz_resp_write(resp, "0123456789abcdef");
+    i = i + 1;
+  }
+  ctx.status = 500;
+  resp->status = 500;
+  if (rz_mw_recover(&ctx, &t_rec_term_empty_500) != 500) { return 6; }
+  if (rz_resp_body_len(resp) != (int64)RZ_RECOVER_GENERIC_BODY.length) { return 7; }
+  if (RZ_RECOVER_DETAIL_MAX > 1024) { return 8; }
+  return 0;
+}
+
+@test fn t_rz_recover_arena_notes() -> int32 {
+  var arena: RzArena* = rz_arena_new();
+  if (arena == 0) { return 1; }
+  defer rz_arena_free(arena);
+  var req: RzRequest;
+  if (!rz_request_init(&req, arena)) { return 2; }
+  var resp: RzResponse* = rz_response_new();
+  if (resp == 0) { return 3; }
+  defer rz_response_free(resp);
+  var ctx: RzContext;
+  rz_ctx_init(&ctx, &req, resp, arena);
+  var r: RzRecover* = rz_recover_new();
+  if (r == 0) { return 4; }
+  defer rz_recover_free(r);
+  if (rz_recover_use(r) != 0) { return 5; }
+  var p: uint8* = rz_arena_alloc(arena, RZ_ARENA_MAX_BYTES);
+  if (p != 0) { return 6; }
+  if (rz_arena_ok(arena)) { return 7; }
+  if (rz_mw_recover(&ctx, &t_rec_term_empty_500) != 500) { return 8; }
+  var st: RzRecoverStats = rz_recover_stats(r);
+  if (st.arena_failed != 1) { return 9; }
+  ctx.arena = 0;
+  resp->body->len = 0;
+  ctx.aborted = false;
+  if (rz_mw_recover(&ctx, &t_rec_term_empty_500) != 500) { return 10; }
+  st = rz_recover_stats(r);
+  if (st.no_arena != 1) { return 11; }
+  return 0;
+}

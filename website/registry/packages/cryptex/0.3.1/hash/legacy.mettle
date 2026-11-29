@@ -1,0 +1,113 @@
+// Legacy hashes MD5 and SHA-1, one-shot and streaming. Not for security: use them only where a standard requires them, such as RFC 9562 UUIDs.
+
+import "cryptex/core/status";
+import "cryptex/core/util";
+import "cryptex/hash/md5";
+import "cryptex/hash/sha1";
+
+var g_cr_legacy_empty: uint8[1];
+
+fn cr_legacy_in(p: uint8*, n: int64) -> uint8* {
+  if (p == 0 || n == 0) { return &g_cr_legacy_empty[0]; }
+  return p;
+}
+
+/// An MD5 digest (16 bytes). Not for security.
+export struct CrMd5 {
+  b: uint8[16];
+}
+
+/// Streaming MD5 state. Treat as opaque; the caller provides the memory.
+/// _final wipes it; to abandon a hash early use cr_wipe((uint8*)st, (int64)sizeof(CrMd5State)).
+export struct CrMd5State {
+  s: CrxMd5;
+}
+
+/// Computes MD5 of n bytes (RFC 1321).
+/// returns: CR_OK; CR_E_ARG (null out, null msg with n > 0, n < 0); out is not written on error
+export fn cr_md5(out: CrMd5*, msg: uint8*, n: int64) -> int32 {
+  if (out == 0 || n < 0 || (msg == 0 && n > 0)) { return CR_E_ARG; }
+  var s: CrxMd5;
+  crx_md5_init(&s);
+  crx_md5_update(&s, cr_legacy_in(msg, n), n);
+  crx_md5_final(&s, &out->b[0]);
+  return CR_OK;
+}
+
+/// Starts a streaming MD5 hash (RFC 1321).
+/// returns: CR_OK; CR_E_ARG (null st)
+export fn cr_md5_init(st: CrMd5State*) -> int32 {
+  if (st == 0) { return CR_E_ARG; }
+  crx_md5_init(&st->s);
+  return CR_OK;
+}
+
+/// Feeds n bytes into a streaming MD5 hash.
+/// returns: CR_OK; CR_E_ARG (null st, null msg with n > 0, n < 0); the state is unchanged on error
+export fn cr_md5_update(st: CrMd5State*, msg: uint8*, n: int64) -> int32 {
+  if (st == 0 || n < 0 || (msg == 0 && n > 0)) { return CR_E_ARG; }
+  crx_md5_update(&st->s, cr_legacy_in(msg, n), n);
+  return CR_OK;
+}
+
+/// Finishes a streaming MD5 hash and writes the digest. Always wipes st, also on error.
+/// returns: CR_OK; CR_E_ARG (null st or out); with a null out the state is wiped and nothing is written
+export fn cr_md5_final(st: CrMd5State*, out: CrMd5*) -> int32 {
+  if (st == 0) { return CR_E_ARG; }
+  if (out == 0) {
+    cr_wipe((uint8*)st, (int64)sizeof(CrMd5State));
+    return CR_E_ARG;
+  }
+  crx_md5_final(&st->s, &out->b[0]);
+  return CR_OK;
+}
+
+/// An SHA-1 digest (20 bytes). Not for security.
+export struct CrSha1 {
+  b: uint8[20];
+}
+
+/// Streaming SHA-1 state. Treat as opaque; the caller provides the memory.
+/// _final wipes it; to abandon a hash early use cr_wipe((uint8*)st, (int64)sizeof(CrSha1State)).
+export struct CrSha1State {
+  s: CrxSha1;
+}
+
+/// Computes SHA-1 of n bytes (FIPS 180-4).
+/// returns: CR_OK; CR_E_ARG (null out, null msg with n > 0, n < 0); out is not written on error
+export fn cr_sha1(out: CrSha1*, msg: uint8*, n: int64) -> int32 {
+  if (out == 0 || n < 0 || (msg == 0 && n > 0)) { return CR_E_ARG; }
+  var s: CrxSha1;
+  crx_sha1_init(&s);
+  crx_sha1_update(&s, cr_legacy_in(msg, n), n);
+  crx_sha1_final(&s, &out->b[0]);
+  return CR_OK;
+}
+
+/// Starts a streaming SHA-1 hash (FIPS 180-4).
+/// returns: CR_OK; CR_E_ARG (null st)
+export fn cr_sha1_init(st: CrSha1State*) -> int32 {
+  if (st == 0) { return CR_E_ARG; }
+  crx_sha1_init(&st->s);
+  return CR_OK;
+}
+
+/// Feeds n bytes into a streaming SHA-1 hash.
+/// returns: CR_OK; CR_E_ARG (null st, null msg with n > 0, n < 0); the state is unchanged on error
+export fn cr_sha1_update(st: CrSha1State*, msg: uint8*, n: int64) -> int32 {
+  if (st == 0 || n < 0 || (msg == 0 && n > 0)) { return CR_E_ARG; }
+  crx_sha1_update(&st->s, cr_legacy_in(msg, n), n);
+  return CR_OK;
+}
+
+/// Finishes a streaming SHA-1 hash and writes the digest. Always wipes st, also on error.
+/// returns: CR_OK; CR_E_ARG (null st or out); with a null out the state is wiped and nothing is written
+export fn cr_sha1_final(st: CrSha1State*, out: CrSha1*) -> int32 {
+  if (st == 0) { return CR_E_ARG; }
+  if (out == 0) {
+    cr_wipe((uint8*)st, (int64)sizeof(CrSha1State));
+    return CR_E_ARG;
+  }
+  crx_sha1_final(&st->s, &out->b[0]);
+  return CR_OK;
+}

@@ -1,0 +1,18 @@
+// AArch64 stand-ins for the x86-64 SIMD ChaCha20 path; crx_chacha_hw_level says 0.
+
+/// internal: 0, always: no SIMD ChaCha20 on this target yet.
+export fn crx_chacha_hw_level() -> uint32 {
+  return 0;
+}
+
+/// internal: never called.
+export fn crx_chacha_avx2x8_blocks(st: uint32*, src: uint8*, dst: uint8*, nblocks: int64) {
+}
+
+/// internal: never called.
+export fn crx_chacha_avx2_blocks(st: uint32*, src: uint8*, dst: uint8*, nblocks: int64) {
+}
+
+/// internal: never called.
+export fn crx_chacha_ssse3_blocks(st: uint32*, src: uint8*, dst: uint8*, nblocks: int64) {
+}

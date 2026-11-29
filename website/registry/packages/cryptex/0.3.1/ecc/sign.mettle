@@ -1,0 +1,50 @@
+// Ed25519 signatures (RFC 8032 section 5.1), detached; the secret key is seed then public key.
+
+import "cryptex/core/status";
+import "cryptex/core/types";
+import "cryptex/core/util";
+import "cryptex/ecc/curve25519";
+
+var g_cr_sign_empty: uint8[1];
+
+fn cr_sign_ptr(p: uint8*, n: int64) -> uint8* {
+  if (p == 0 || n == 0) { return &g_cr_sign_empty[0]; }
+  return p;
+}
+
+/// Generates a random Ed25519 key pair. Returns CR_E_INTERNAL if the random source fails; wipe sk when done.
+export fn cr_ed25519_keypair(pk: CrEd25519Public*, sk: CrEd25519Secret*) -> int32 {
+  if (pk == 0 || sk == 0) { return CR_E_ARG; }
+  var seed: uint8[32];
+  if (cr_random_bytes(&seed[0], 32) != CR_OK) {
+    cr_wipe(&seed[0], 32);
+    return CR_E_INTERNAL;
+  }
+  crx_ed25519_seed_keypair(&pk->b[0], &sk->b[0], &seed[0]);
+  cr_wipe(&seed[0], 32);
+  return CR_OK;
+}
+
+/// Derives the Ed25519 key pair of a 32-byte seed. Returns CR_E_ARG on a null pointer; wipe seed and sk when done.
+export fn cr_ed25519_seed_keypair(pk: CrEd25519Public*, sk: CrEd25519Secret*, seed: CrSeed32*) -> int32 {
+  if (pk == 0 || sk == 0 || seed == 0) { return CR_E_ARG; }
+  crx_ed25519_seed_keypair(&pk->b[0], &sk->b[0], &seed->b[0]);
+  return CR_OK;
+}
+
+/// Signs n bytes of msg (msg may be null when n is 0) into a detached 64-byte signature.
+/// Returns CR_E_ARG on bad arguments and zeroes sig.
+export fn cr_ed25519_sign(sig: CrEd25519Sig*, msg: uint8*, n: int64, sk: CrEd25519Secret*) -> int32 {
+  if (sig == 0) { return CR_E_ARG; }
+  cr_wipe(&sig->b[0], 64);
+  if (sk == 0 || n < 0 || (msg == 0 && n > 0)) { return CR_E_ARG; }
+  crx_ed25519_sign(&sig->b[0], cr_sign_ptr(msg, n), n, &sk->b[0]);
+  return CR_OK;
+}
+
+/// Verifies a detached Ed25519 signature, rejecting a non-canonical S and non-canonical or small-order keys and R.
+/// Returns false on any argument error.
+export fn cr_ed25519_verify(sig: CrEd25519Sig*, msg: uint8*, n: int64, pk: CrEd25519Public*) -> bool {
+  if (sig == 0 || pk == 0 || n < 0 || (msg == 0 && n > 0)) { return false; }
+  return crx_ed25519_verify(&sig->b[0], cr_sign_ptr(msg, n), n, &pk->b[0]);
+}

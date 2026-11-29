@@ -1,0 +1,89 @@
+// raize/server/listener: the listening socket, and the two socket options the framework depends on.
+// Nothing here knows about HTTP. The sockaddr blob from std/net is freed on every path, including bind failure.
+
+import "std/mem";
+import "std/net";
+
+export const RZ_SOL_SOCKET: int32 = 1;
+export const RZ_SO_RCVTIMEO: int32 = 20;
+export const RZ_SO_SNDTIMEO: int32 = 21;
+
+struct RzTimeval {
+  sec: int64;
+  usec: int64;
+}
+
+fn rz_timeval_fill(tv: RzTimeval*, ms: int32) {
+  var v: int32 = ms;
+  if (v <= 0) { v = 1; }
+  tv->sec = (int64)(v / 1000);
+  tv->usec = (int64)(v % 1000) * 1000;
+}
+
+export fn rz_set_socket_timeout(fd: int64, opt: int32, ms: int32) -> int32 {
+  var tv: RzTimeval;
+  rz_timeval_fill(&tv, ms);
+  return setsockopt(fd, RZ_SOL_SOCKET, opt, (cstring)&tv, 16);
+}
+
+export fn rz_set_recv_timeout(fd: int64, ms: int32) -> int32 {
+  return rz_set_socket_timeout(fd, RZ_SO_RCVTIMEO, ms);
+}
+
+export fn rz_set_send_timeout(fd: int64, ms: int32) -> int32 {
+  return rz_set_socket_timeout(fd, RZ_SO_SNDTIMEO, ms);
+}
+
+export fn rz_listen(port: int32, backlog: int32, out_err: int32*) -> int64 {
+  if (out_err != 0) { *out_err = 0; }
+  match (net_init()) {
+    case Ok(ready): { }
+    case Err(code): {
+      if (out_err != 0) { *out_err = code; }
+      return -1;
+    }
+  }
+  var server: int64 = 0;
+  match (socket_tcp()) {
+    case Ok(s): { server = s; }
+    case Err(code): {
+      if (out_err != 0) { *out_err = code; }
+      net_cleanup();
+      return -1;
+    }
+  }
+  // SO_REUSEADDR: a restart must not wait out TIME_WAIT.
+  set_reuseaddr(server, 1);
+  var addr: cstring = 0;
+  match (sockaddr_in_any(port)) {
+    case Ok(a): { addr = a; }
+    case Err(code): {
+      if (out_err != 0) { *out_err = code; }
+      closesocket(server);
+      net_cleanup();
+      return -1;
+    }
+  }
+  var rc: int32 = bind(server, addr, 16);
+  free((rawptr)addr);
+  if (rc != 0) {
+    if (out_err != 0) { *out_err = net_last_error(); }
+    closesocket(server);
+    net_cleanup();
+    return -1;
+  }
+  if (listen(server, backlog) != 0) {
+    if (out_err != 0) { *out_err = net_last_error(); }
+    closesocket(server);
+    net_cleanup();
+    return -1;
+  }
+  return server;
+}
+
+export fn rz_listener_close(fd: int64) {
+  if (fd < 0) { return; }
+  shutdown(fd, SD_RECEIVE());
+  closesocket(fd);
+  net_cleanup();
+}

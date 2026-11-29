@@ -1,0 +1,72 @@
+//! Rectangles, insets and clamps for layout, in logical px with a top-left origin and +y down.
+
+/// An axis-aligned rectangle.
+export struct MpRect {
+  x: float64;   /// left edge, px
+  y: float64;   /// top edge, px
+  w: float64;   /// width, px (may be negative after mp_rect_shrink)
+  h: float64;   /// height, px (may be negative after mp_rect_shrink)
+}
+
+/// Distances inward from each side of a rectangle.
+export struct MpInsets {
+  top: float64;      /// px
+  right: float64;    /// px
+  bottom: float64;   /// px
+  left: float64;     /// px
+}
+
+/// A rectangle from its top-left corner and size.
+export fn mp_rect(x: float64, y: float64, w: float64, h: float64) -> MpRect {
+  var r: MpRect;
+  r.x = x;
+  r.y = y;
+  r.w = w;
+  r.h = h;
+  return r;
+}
+
+/// Insets from four side distances, in CSS order.
+export fn mp_insets(top: float64, right: float64, bottom: float64,
+                    left: float64) -> MpInsets {
+  var i: MpInsets;
+  i.top = top;
+  i.right = right;
+  i.bottom = bottom;
+  i.left = left;
+  return i;
+}
+
+/// A rectangle moved inward by insets; w or h goes negative when the insets exceed the size.
+export fn mp_rect_shrink(r: MpRect, ins: MpInsets) -> MpRect {
+  return mp_rect(r.x + ins.left, r.y + ins.top,
+                 r.w - ins.left - ins.right, r.h - ins.top - ins.bottom);
+}
+
+/// Whether a point lies in a rectangle, edges included; NaN is outside.
+export fn mp_rect_contains(r: MpRect, px: float64, py: float64) -> bool {
+  if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) { return true; }
+  return false;
+}
+
+/// A rectangle moved inward by the same distance on every side.
+export fn mp_rect_inside(r: MpRect, inset: float64) -> MpRect {
+  return mp_rect_shrink(r, mp_insets(inset, inset, inset, inset));
+}
+
+/// Sum of the left and right insets.
+export fn mp_insets_h(ins: MpInsets) -> float64 {
+  return ins.left + ins.right;
+}
+
+/// Sum of the top and bottom insets.
+export fn mp_insets_v(ins: MpInsets) -> float64 {
+  return ins.top + ins.bottom;
+}
+
+/// A value limited to [lo, hi]; NaN gives lo, and lo wins when lo > hi.
+export fn mp_clamp(v: float64, lo: float64, hi: float64) -> float64 {
+  if (v >= lo && v <= hi) { return v; }
+  if (v > hi && hi >= lo) { return hi; }
+  return lo;
+}

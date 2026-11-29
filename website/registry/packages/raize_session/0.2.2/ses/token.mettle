@@ -1,0 +1,47 @@
+// Opaque tokens: generation, validation and hashing. A session token is base64url (no padding) of token_bytes random bytes
+// from the crypto library (cryptex); the store only ever receives the SHA-256 of the token text.
+
+import "cryptex/cryptex";
+import "status";
+import "types";
+
+export fn ses_token_wipe(t: SesToken*) {
+  if (t == 0) { return; }
+  cr_wipe(&t->b[0], (int64)SES_TOKEN_CAP);
+  t->len = 0;
+}
+
+/// returns: SES_OK; SES_E_ARG (null pointer, nbytes outside 32..64);
+/// owns: writes out and hash; the raw random bytes are wiped before return
+export fn ses_token_new(nbytes: int64, out: SesToken*, hash: CrSha256*) -> int32 {
+  if (out == 0 || hash == 0 || nbytes < 32 || nbytes > 64) { return SES_E_ARG; }
+  var raw: uint8[64];
+  if (cr_random_bytes(&raw[0], nbytes) != CR_OK) { return SES_E_CRYPTO; }
+  var n: int64 = 0;
+  var rc: int32 = cr_base64url_encode(&out->b[0], (int64)SES_TOKEN_CAP, &n, &raw[0], nbytes);
+  cr_wipe(&raw[0], 64);
+  if (rc != CR_OK) {
+    ses_token_wipe(out);
+    return SES_E_CRYPTO;
+  }
+  out->len = n;
+  if (cr_sha256(hash, &out->b[0], n) != CR_OK) {
+    ses_token_wipe(out);
+    return SES_E_CRYPTO;
+  }
+  return SES_OK;
+}
+
+/// owns: tok is borrowed; the decoded bytes are wiped
+export fn ses_token_hash(tok: string, hash: CrSha256*) -> int32 {
+  if (hash == 0) { return SES_E_ARG; }
+  if (tok.length < 43 || tok.length > 86) { return SES_E_NOT_FOUND; }
+  var raw: uint8[96];
+  var n: int64 = 0;
+  var rc: int32 = cr_base64url_decode(&raw[0], 96, &n, tok.chars, (int64)tok.length);
+  cr_wipe(&raw[0], 96);
+  if (rc != CR_OK) { return SES_E_NOT_FOUND; }
+  if (n < 32 || n > 64) { return SES_E_NOT_FOUND; }
+  if (cr_sha256(hash, tok.chars, (int64)tok.length) != CR_OK) { return SES_E_CRYPTO; }
+  return SES_OK;
+}

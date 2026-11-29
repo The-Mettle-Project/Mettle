@@ -1,0 +1,326 @@
+// Policy text: one directive per line, parsed by sandbox_policy_parse. The directive list is in docs/guide.md.
+// A bad line stops parsing and the policy is unusable. The text must live as long as the policy.
+
+import "sys.mettle";
+import "rlimit.mettle";
+import "seccomp.mettle";
+import "landlock.mettle";
+import "mount.mettle";
+import "policy.mettle";
+import "presets.mettle";
+import "std/mem";
+import "std/conv";
+
+const SBX_MAX_TOKENS = 32;
+
+struct SbxLine { tok: string[32]; n: int64; }
+
+// Parses a number with an optional K/M/G suffix, or "unlimited". Returns 0 or -SANDBOX_EINVAL.
+fn sbx_parse_num(t: string, out: uint64*) -> int64 {
+  if (t == "unlimited" || t == "infinity") { *out = SANDBOX_RLIM_INFINITY; return 0; }
+  var n: int64 = (int64)t.length;
+  if (n == 0 || n > 20) { return -SANDBOX_EINVAL; }
+  var v: uint64 = 0;
+  var shift: uint64 = 0;
+  for i in 0..n {
+    var c: uint8 = t.chars[i];
+    if (c >= '0' && c <= '9') {
+      if (shift != 0) { return -SANDBOX_EINVAL; }
+      var d: uint64 = (uint64)(c - 48);
+      if (v > (SANDBOX_RLIM_INFINITY - d) / 10) { return -SANDBOX_EINVAL; }
+      v = v * 10 + d;
+    } else if (i == n - 1 && i > 0 && (c == 'K' || c == 'k')) {
+      shift = 10;
+    } else if (i == n - 1 && i > 0 && (c == 'M' || c == 'm')) {
+      shift = 20;
+    } else if (i == n - 1 && i > 0 && (c == 'G' || c == 'g')) {
+      shift = 30;
+    } else {
+      return -SANDBOX_EINVAL;
+    }
+  }
+  if (shift != 0) {
+    if (v > (SANDBOX_RLIM_INFINITY >> shift)) { return -SANDBOX_EINVAL; }
+    v = v << shift;
+  }
+  *out = v;
+  return 0;
+}
+
+fn sbx_parse_small(t: string, max: uint64, out: int64*) -> int64 {
+  var v: uint64 = 0;
+  if (sbx_parse_num(t, &v) != 0 || v > max) { return -SANDBOX_EINVAL; }
+  *out = (int64)v;
+  return 0;
+}
+
+fn sbx_ns_flag(t: string) -> int64 {
+  if (t == "net") { return SANDBOX_NS_NET; }
+  if (t == "ipc") { return SANDBOX_NS_IPC; }
+  if (t == "uts") { return SANDBOX_NS_UTS; }
+  if (t == "pid") { return SANDBOX_NS_PID; }
+  if (t == "user") { return SANDBOX_NS_USER; }
+  if (t == "mount") { return SANDBOX_NS_MOUNT; }
+  if (t == "cgroup") { return SANDBOX_NS_CGROUP; }
+  return 0;
+}
+
+fn sbx_rlimit_name(t: string) -> int32 {
+  if (t == "cpu") { return SANDBOX_RLIMIT_CPU; }
+  if (t == "fsize") { return SANDBOX_RLIMIT_FSIZE; }
+  if (t == "data") { return SANDBOX_RLIMIT_DATA; }
+  if (t == "stack") { return SANDBOX_RLIMIT_STACK; }
+  if (t == "core") { return SANDBOX_RLIMIT_CORE; }
+  if (t == "nproc") { return SANDBOX_RLIMIT_NPROC; }
+  if (t == "nofile") { return SANDBOX_RLIMIT_NOFILE; }
+  if (t == "memlock") { return SANDBOX_RLIMIT_MEMLOCK; }
+  if (t == "as") { return SANDBOX_RLIMIT_AS; }
+  return -1;
+}
+
+// Splits t at ',' and ORs the named Landlock file rights. 0 means bad.
+fn sbx_ll_rights(t: string) -> uint64 {
+  var n: int64 = (int64)t.length;
+  var acc: uint64 = 0;
+  var start: int64 = 0;
+  for i in 0..=n {
+    if (i == n || t.chars[i] == ',') {
+      var w: string = str_from_bytes((cstring)(t.chars + start), i - start);
+      var bit: uint64 = 0;
+      if (w == "read") { bit = SANDBOX_LL_READ; }
+      if (w == "exec") { bit = SANDBOX_LL_EXECUTE; }
+      if (w == "write") { bit = SANDBOX_LL_WRITE; }
+      if (w == "all") { bit = SANDBOX_LL_ALL; }
+      if (bit == 0) { return 0; }
+      acc = acc | bit;
+      start = i + 1;
+    }
+  }
+  return acc;
+}
+
+fn sbx_ll_port_rights(t: string) -> uint64 {
+  if (t == "connect") { return SANDBOX_LL_CONNECT_TCP; }
+  if (t == "bind") { return SANDBOX_LL_BIND_TCP; }
+  if (t == "connect,bind" || t == "bind,connect") { return SANDBOX_LL_CONNECT_TCP | SANDBOX_LL_BIND_TCP; }
+  return 0;
+}
+
+fn sbx_cfg_mount(p: SandboxPolicy*, l: SbxLine*) -> int64 {
+  if (l->n < 2) { return -SANDBOX_EINVAL; }
+  var k: string = l->tok[1];
+  var m: SandboxMounts* = &p->mounts;
+  if (k == "system" && l->n == 2) { return sandbox_mount_system(m); }
+  if ((k == "ro" || k == "rw") && (l->n == 3 || l->n == 4)) {
+    var dest: string = l->tok[2];
+    if (l->n == 4) { dest = l->tok[3]; }
+    if (k == "ro") { return sandbox_mount_ro(m, l->tok[2], dest); }
+    return sandbox_mount_rw(m, l->tok[2], dest);
+  }
+  if (k == "tmpfs" && (l->n == 3 || l->n == 4)) {
+    var size: uint64 = 0;
+    if (l->n == 4 && sbx_parse_num(l->tok[3], &size) != 0) { return -SANDBOX_EINVAL; }
+    if (size == SANDBOX_RLIM_INFINITY) { return -SANDBOX_EINVAL; }
+    return sandbox_mount_tmpfs(m, l->tok[2], size);
+  }
+  if (k == "proc" && l->n == 3) { return sandbox_mount_proc(m, l->tok[2]); }
+  if (k == "dev" && l->n == 3) { return sandbox_mount_dev(m, l->tok[2]); }
+  if (k == "dir" && l->n == 3) { return sandbox_mount_dir(m, l->tok[2]); }
+  if (k == "symlink" && l->n == 4) { return sandbox_mount_symlink(m, l->tok[2], l->tok[3]); }
+  return -SANDBOX_EINVAL;
+}
+
+fn sbx_cfg_seccomp_names(f: SandboxSeccomp*, l: SbxLine*, from: int64, action: uint32) -> int64 {
+  if (from >= l->n) { return -SANDBOX_EINVAL; }
+  for i in from..l->n {
+    var t: string = l->tok[i];
+    var r: int64 = 0;
+    if (action == SANDBOX_SC_ALLOW && t == "@basic") {
+      r = sandbox_seccomp_allow_basic(f);
+    } else if (action == SANDBOX_SC_ALLOW && t == "@process") {
+      r = sandbox_seccomp_allow_process(f);
+    } else if (action == SANDBOX_SC_ALLOW && t == "@network-client") {
+      r = sandbox_seccomp_allow_net_client(f);
+    } else {
+      r = sandbox_seccomp_rule_name(f, t, action);
+      if (r == 1) {
+        // Not on this CPU: fine when the name is real elsewhere, so only
+        // reject names that look wrong.
+        for c in t {
+          var ok: bool = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+          if (!ok) { return -SANDBOX_EINVAL; }
+        }
+        r = 0;
+      }
+    }
+    if (r < 0) { return r; }
+  }
+  return 0;
+}
+
+fn sbx_cfg_seccomp(p: SandboxPolicy*, l: SbxLine*) -> int64 {
+  if (l->n < 3) { return -SANDBOX_EINVAL; }
+  var f: SandboxSeccomp* = sandbox_policy_own_seccomp(p, SANDBOX_SC_ERRNO(SANDBOX_EPERM));
+  var k: string = l->tok[1];
+  if (k == "default") {
+    var a: string = l->tok[2];
+    if (l->n == 3 && a == "allow") { f->default_action = SANDBOX_SC_ALLOW; return 0; }
+    if (l->n == 3 && a == "kill") { f->default_action = SANDBOX_SC_KILL; return 0; }
+    if (l->n == 3 && a == "trap") { f->default_action = SANDBOX_SC_TRAP; return 0; }
+    if (l->n == 3 && a == "log") { f->default_action = SANDBOX_SC_LOG; return 0; }
+    if (l->n == 4 && a == "errno") {
+      var e: int64 = 0;
+      if (sbx_parse_small(l->tok[3], 4095, &e) != 0 || e == 0) { return -SANDBOX_EINVAL; }
+      f->default_action = SANDBOX_SC_ERRNO((int32)e);
+      return 0;
+    }
+    return -SANDBOX_EINVAL;
+  }
+  if (k == "allow") { return sbx_cfg_seccomp_names(f, l, 2, SANDBOX_SC_ALLOW); }
+  if (k == "kill") { return sbx_cfg_seccomp_names(f, l, 2, SANDBOX_SC_KILL); }
+  if (k == "errno") {
+    var e2: int64 = 0;
+    if (sbx_parse_small(l->tok[2], 4095, &e2) != 0 || e2 == 0) { return -SANDBOX_EINVAL; }
+    return sbx_cfg_seccomp_names(f, l, 3, SANDBOX_SC_ERRNO((int32)e2));
+  }
+  return -SANDBOX_EINVAL;
+}
+
+fn sbx_cfg_landlock(p: SandboxPolicy*, l: SbxLine*) -> int64 {
+  if (l->n < 2) { return -SANDBOX_EINVAL; }
+  var ll: SandboxLandlock* = sandbox_policy_own_landlock(p);
+  var k: string = l->tok[1];
+  if (k == "system" && l->n == 2) { return sandbox_landlock_allow_system(ll); }
+  if (k == "strict" && l->n == 2) { ll->strict = 1; return 0; }
+  if (k == "path" && l->n == 4) {
+    var r: uint64 = sbx_ll_rights(l->tok[3]);
+    if (r == 0) { return -SANDBOX_EINVAL; }
+    return sandbox_landlock_allow_path(ll, l->tok[2], r);
+  }
+  if (k == "port" && l->n == 4) {
+    var port: int64 = 0;
+    if (sbx_parse_small(l->tok[2], 65535, &port) != 0) { return -SANDBOX_EINVAL; }
+    var pr: uint64 = sbx_ll_port_rights(l->tok[3]);
+    if (pr == 0) { return -SANDBOX_EINVAL; }
+    return sandbox_landlock_allow_port(ll, port, pr);
+  }
+  return -SANDBOX_EINVAL;
+}
+
+fn sbx_cfg_line(p: SandboxPolicy*, l: SbxLine*) -> int64 {
+  var d: string = l->tok[0];
+  var n: int64 = l->n;
+  if (d == "preset") {
+    if (n == 2 && l->tok[1] == "strict") { sandbox_policy_free(p); return sandbox_preset_strict(p); }
+    if (n == 2 && l->tok[1] == "network-client") { sandbox_policy_free(p); return sandbox_preset_network_client(p); }
+    if (n == 3 && l->tok[1] == "build") { sandbox_policy_free(p); return sandbox_preset_build(p, l->tok[2]); }
+    return -SANDBOX_EINVAL;
+  }
+  if (d == "share") {
+    if (n < 2) { return -SANDBOX_EINVAL; }
+    for i in 1..n {
+      var f: int64 = sbx_ns_flag(l->tok[i]);
+      if (f == 0) { return -SANDBOX_EINVAL; }
+      sandbox_policy_share(p, f);
+    }
+    return 0;
+  }
+  if (d == "ids" && n == 3) {
+    var u: int64 = 0;
+    var g: int64 = 0;
+    if (sbx_parse_small(l->tok[1], 0xfffffffe, &u) != 0 || sbx_parse_small(l->tok[2], 0xfffffffe, &g) != 0) { return -SANDBOX_EINVAL; }
+    sandbox_policy_ids(p, u, g);
+    return 0;
+  }
+  if (d == "hostname" && n == 2) {
+    if (l->tok[1].length > 64) { return -SANDBOX_EINVAL; }
+    sandbox_policy_hostname(p, l->tok[1]);
+    return 0;
+  }
+  if (d == "env" && n == 2) {
+    var has_eq: bool = false;
+    for c in l->tok[1] { if (c == '=') { has_eq = true; } }
+    if (!has_eq || l->tok[1][0] == '=') { return -SANDBOX_EINVAL; }
+    return sandbox_policy_env(p, l->tok[1]);
+  }
+  if (d == "cwd" && n == 2) {
+    if (l->tok[1][0] != '/') { return -SANDBOX_EINVAL; }
+    sandbox_policy_cwd(p, l->tok[1]);
+    return 0;
+  }
+  if (d == "rlimit" && (n == 3 || n == 4)) {
+    var res: int32 = sbx_rlimit_name(l->tok[1]);
+    var soft: uint64 = 0;
+    var hard: uint64 = 0;
+    if (res < 0 || sbx_parse_num(l->tok[2], &soft) != 0) { return -SANDBOX_EINVAL; }
+    hard = soft;
+    if (n == 4 && sbx_parse_num(l->tok[3], &hard) != 0) { return -SANDBOX_EINVAL; }
+    return sandbox_policy_rlimit(p, res, soft, hard);
+  }
+  if (d == "keep-cap" && n >= 2) {
+    var mask: uint64 = p->caps_keep;
+    for i in 1..n {
+      var c: int64 = 0;
+      if (sbx_parse_small(l->tok[i], 63, &c) != 0) { return -SANDBOX_EINVAL; }
+      mask = mask | ((uint64)1 << (uint64)c);
+    }
+    sandbox_policy_keep_caps(p, mask);
+    return 0;
+  }
+  if (d == "mount") { return sbx_cfg_mount(p, l); }
+  if (d == "seccomp") { return sbx_cfg_seccomp(p, l); }
+  if (d == "landlock") { return sbx_cfg_landlock(p, l); }
+  return -SANDBOX_EINVAL;
+}
+
+// Applies every directive in text to p (which should come from
+// sandbox_policy_init). Returns 0, or -errno with *bad_line set to the
+// 1-based line that failed.
+export fn sandbox_policy_parse(p: SandboxPolicy*, text: string, bad_line: int64*) -> int64 {
+  *bad_line = 0;
+  var n: int64 = (int64)text.length;
+  var line_no: int64 = 0;
+  var i: int64 = 0;
+  while (i < n) {
+    line_no = line_no + 1;
+    var end: int64 = i;
+    while (end < n && text.chars[end] != '\n') { end = end + 1; }
+    var stop: int64 = end;
+    for k in i..end {
+      if (text.chars[k] == '#') { stop = k; break; }
+    }
+    var l: SbxLine;
+    l.n = 0;
+    var j: int64 = i;
+    var bad: bool = false;
+    while (j < stop) {
+      var c: uint8 = text.chars[j];
+      if (c == ' ' || c == '\t' || c == '\r') { j = j + 1; continue; }
+      if (c == 0) { bad = true; break; }
+      var s: int64 = j;
+      while (j < stop && text.chars[j] != ' ' && text.chars[j] != '\t' && text.chars[j] != '\r' && text.chars[j] != 0) { j = j + 1; }
+      if (l.n == SBX_MAX_TOKENS) { bad = true; break; }
+      l.tok[l.n] = str_from_bytes((cstring)(text.chars + s), j - s);
+      l.n = l.n + 1;
+    }
+    if (bad) {
+      *bad_line = line_no;
+      if (p->err == 0) { p->err = -SANDBOX_EINVAL; }
+      return -SANDBOX_EINVAL;
+    }
+    if (l.n > 0) {
+      var r: int64 = sbx_cfg_line(p, &l);
+      if (r == 0 && p->err != 0) { r = p->err; }
+      if (r == 0 && p->mounts.err != 0) { r = p->mounts.err; }
+      if (r == 0 && p->own_sc_on != 0 && p->own_sc.failed != 0) { r = p->own_sc.failed; }
+      if (r == 0 && p->own_ll_on != 0 && p->own_ll.err != 0) { r = p->own_ll.err; }
+      if (r < 0) {
+        *bad_line = line_no;
+        if (p->err == 0) { p->err = r; }
+        return r;
+      }
+    }
+    i = end + 1;
+  }
+  return 0;
+}

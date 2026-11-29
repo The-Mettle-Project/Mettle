@@ -1,0 +1,91 @@
+// CREATE TABLE from metadata.
+
+import "../core/status";
+import "../core/value";
+import "../core/meta";
+import "../core/buf";
+import "../adapter/stmt";
+
+export fn rc_migration_affinity(ty: int32) -> string {
+  if (ty == RC_T_I64 || ty == RC_T_BOOL || ty == RC_T_TIME || ty == RC_T_U64) {
+    return "INTEGER";
+  }
+  if (ty == RC_T_F64) { return "REAL"; }
+  if (ty == RC_T_TEXT) { return "TEXT"; }
+  if (ty == RC_T_BLOB) { return "BLOB"; }
+  return "";
+}
+
+// b: the caller's buffer; appended to, not cleared. RC_ERR_USAGE: b is 0, or rc_meta_check
+// finds m malformed.
+export fn rc_migration_create_table(m: RcMeta, b: RcBuf*) -> int32 {
+  if (b == 0) { return RC_ERR_USAGE; }
+  var rc: int32 = rc_meta_check(m, 0);
+  if (rc != RC_OK) { return rc; }
+
+  var i: int32 = 0;
+  while (i < m.n_fields) {
+    if (rc_migration_affinity(m.fields[i].ty).length == (uint64)0) {
+      return RC_ERR_UNSUPPORTED;
+    }
+    i = i + 1;
+  }
+
+  rc = rc_buf_put(b, "CREATE TABLE IF NOT EXISTS ");
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_ident(b, m.table);
+  if (rc != RC_OK) { return rc; }
+  rc = rc_buf_put(b, " (");
+  if (rc != RC_OK) { return rc; }
+
+  i = 0;
+  while (i < m.n_fields) {
+    var f: RcField = m.fields[i];
+    if (i > 0) {
+      rc = rc_buf_put(b, ", ");
+      if (rc != RC_OK) { return rc; }
+    }
+    rc = rc_buf_ident(b, f.column);
+    if (rc != RC_OK) { return rc; }
+    rc = rc_buf_put(b, " ");
+    if (rc != RC_OK) { return rc; }
+    rc = rc_buf_put(b, rc_migration_affinity(f.ty));
+    if (rc != RC_OK) { return rc; }
+
+    var is_pk: bool = false;
+    if (i == m.pk) {
+      is_pk = true;
+      rc = rc_buf_put(b, " PRIMARY KEY");
+      if (rc != RC_OK) { return rc; }
+    }
+    if ((f.flags & RC_F_NOT_NULL) != 0 && !is_pk) {
+      rc = rc_buf_put(b, " NOT NULL");
+      if (rc != RC_OK) { return rc; }
+    }
+    if ((f.flags & RC_F_UNIQUE) != 0) {
+      rc = rc_buf_put(b, " UNIQUE");
+      if (rc != RC_OK) { return rc; }
+    }
+    i = i + 1;
+  }
+  return rc_buf_put(b, ")");
+}
+
+// out: receives the statement; overwritten, not freed.
+export fn rc_migration_create_stmt(m: RcMeta, out: RcStmt*) -> int32 {
+  if (out == 0) { return RC_ERR_USAGE; }
+  *out = rc_stmt_new(RC_OP_CREATE, m.table);
+  var rc: int32 = rc_meta_check(m, 0);
+  if (rc != RC_OK) { return rc; }
+  out->if_not_exists = true;
+  var i: int32 = 0;
+  while (i < m.n_fields) {
+    var f: RcField = m.fields[i];
+    if (rc_migration_affinity(f.ty).length == (uint64)0) { return RC_ERR_UNSUPPORTED; }
+    var keep: int32 = RC_F_PK | RC_F_NOT_NULL | RC_F_UNIQUE;
+    rc = rc_stmt_col(out, f.column, f.ty, f.flags & keep);
+    if (rc != RC_OK) { return rc; }
+    i = i + 1;
+  }
+  return RC_OK;
+}

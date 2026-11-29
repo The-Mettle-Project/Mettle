@@ -1,0 +1,60 @@
+//! Counted heap allocation, so tests can assert mp_alloc_live() == 0 after freeing.
+//! The counters are plain globals, exact only while one thread allocates at a time.
+
+import "std/mem";
+
+var mpmem_count: int64 = 0;
+var mpmem_live: int64 = 0;
+
+/// Allocates n uninitialised bytes; n <= 0 gives 0.
+///
+/// @mem The caller releases the block with mp_free or mp_realloc.
+export fn mp_alloc(n: int64) -> rawptr {
+  if (n <= 0) { return 0; }
+  var p: rawptr = malloc(n);
+  if (p == 0) { return 0; }
+  mpmem_count = mpmem_count + 1;
+  mpmem_live = mpmem_live + 1;
+  return p;
+}
+
+/// Allocates n zeroed bytes; n <= 0 gives 0.
+///
+/// @mem The caller releases the block with mp_free or mp_realloc.
+export fn mp_alloc_zero(n: int64) -> rawptr {
+  if (n <= 0) { return 0; }
+  var p: rawptr = calloc(n, 1);
+  if (p == 0) { return 0; }
+  mpmem_count = mpmem_count + 1;
+  mpmem_live = mpmem_live + 1;
+  return p;
+}
+
+/// Resizes a block, keeping its first min(old, n) bytes; p may be 0.
+///
+/// @mem On success p is invalid and the caller owns the result. On failure or n <= 0 p stays valid.
+export fn mp_realloc(p: rawptr, n: int64) -> rawptr {
+  if (n <= 0) { return 0; }
+  var q: rawptr = realloc(p, n);
+  if (q == 0) { return 0; }
+  mpmem_count = mpmem_count + 1;
+  if (p == 0) { mpmem_live = mpmem_live + 1; }
+  return q;
+}
+
+/// Releases a block from mp_alloc, mp_alloc_zero or mp_realloc; 0 is ignored.
+export fn mp_free(p: rawptr) {
+  if (p == 0) { return; }
+  free(p);
+  mpmem_live = mpmem_live - 1;
+}
+
+/// Number of successful allocations, resizes included, since the program started.
+export fn mp_alloc_count() -> int64 {
+  return mpmem_count;
+}
+
+/// Number of blocks allocated and not yet freed.
+export fn mp_alloc_live() -> int64 {
+  return mpmem_live;
+}

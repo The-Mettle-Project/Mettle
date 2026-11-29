@@ -1,0 +1,3 @@
+// canvas/image: canvas/canvas plus image file loading and saving with Etch.
+import "canvas/canvas";
+import "canvas/io/image";

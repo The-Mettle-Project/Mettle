@@ -1,0 +1,65 @@
+// Ready-made policies on top of sandbox_policy_init: strict, build and network_client.
+// Strings given to a preset are kept by the policy and must live as long as it.
+
+import "sys.mettle";
+import "rlimit.mettle";
+import "seccomp.mettle";
+import "landlock.mettle";
+import "mount.mettle";
+import "policy.mettle";
+import "std/mem";
+
+fn sbx_preset_base(p: SandboxPolicy*) -> int64 {
+  sandbox_policy_init(p);
+  var r: int64 = sandbox_mount_system(&p->mounts);
+  if (r == 0) { r = sandbox_policy_rlimit(p, SANDBOX_RLIMIT_CORE, 0, 0); }
+  if (r == 0) { r = sandbox_policy_rlimit(p, SANDBOX_RLIMIT_NOFILE, 1024, 1024); }
+  var f: SandboxSeccomp* = sandbox_policy_own_seccomp(p, SANDBOX_SC_ERRNO(SANDBOX_EPERM));
+  if (r == 0) { r = sandbox_seccomp_allow_basic(f); }
+  var l: SandboxLandlock* = sandbox_policy_own_landlock(p);
+  if (r == 0) { r = sandbox_landlock_allow_system(l); }
+  if (r == 0) { r = sandbox_landlock_allow_path(l, "/tmp", SANDBOX_LL_READ | SANDBOX_LL_WRITE); }
+  if (r == 0) { r = sandbox_landlock_allow_path(l, "/proc", SANDBOX_LL_READ); }
+  if (r == 0) { r = sandbox_landlock_allow_path(l, "/dev/tty", SANDBOX_LL_READ_FILE | SANDBOX_LL_WRITE_FILE); }
+  return r;
+}
+
+// Computation only. Returns 0 or -errno.
+export fn sandbox_preset_strict(p: SandboxPolicy*) -> int64 {
+  var r: int64 = sbx_preset_base(p);
+  if (r != 0) { return r; }
+  // The /tmp from sandbox_mount_system is replaced by a 64 MiB one.
+  return sandbox_mount_tmpfs(&p->mounts, "/tmp", (uint64)64 << 20);
+}
+
+// A build step with dir writable. Returns 0 or -errno.
+export fn sandbox_preset_build(p: SandboxPolicy*, dir: string) -> int64 {
+  var r: int64 = sbx_preset_base(p);
+  if (r == 0) { r = sandbox_mount_rw(&p->mounts, dir, dir); }
+  if (r == 0) { r = sandbox_seccomp_allow_process(&p->own_sc); }
+  if (r == 0) { r = sandbox_landlock_allow_path(&p->own_ll, dir, SANDBOX_LL_READ_EXEC | SANDBOX_LL_WRITE); }
+  if (r == 0 && dir.length > 0) { sandbox_policy_cwd(p, dir); }
+  return r;
+}
+
+// Outgoing network connections. Returns 0 or -errno.
+export fn sandbox_preset_network_client(p: SandboxPolicy*) -> int64 {
+  var r: int64 = sbx_preset_base(p);
+  if (r != 0) { return r; }
+  sandbox_policy_share(p, SANDBOX_NS_NET);
+  r = sandbox_seccomp_allow_net_client(&p->own_sc);
+  // Landlock TCP rules are left unhandled so any port can be reached;
+  // listening needs bind, which the filter does not allow.
+  p->own_ll.handled_net = 0;
+  // With systemd-resolved, /etc/resolv.conf points into /run.
+  var resolve: string = "/run/systemd/resolve";
+  var c: uint8* = sbx_cstr(resolve);
+  if (c == (uint8*)0) { return -SANDBOX_ENOMEM; }
+  var there: int64 = sbx_is_dir(c);
+  free(c);
+  if (r == 0 && there == 1) {
+    r = sandbox_mount_ro(&p->mounts, resolve, resolve);
+    if (r == 0) { r = sandbox_landlock_allow_path(&p->own_ll, resolve, SANDBOX_LL_READ); }
+  }
+  return r;
+}

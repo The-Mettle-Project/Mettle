@@ -1,0 +1,97 @@
+// Configuration and the manager handle. Times are unix seconds and every
+
+import "cryptex/cryptex";
+import "status";
+import "types";
+import "store";
+
+/// idle_timeout       seconds without a touch before a session expires (> 0)
+/// absolute_lifetime  seconds after creation before it expires (>= idle_timeout)
+export struct SesConfig {
+  idle_timeout: int64;
+  absolute_lifetime: int64;
+  touch_interval: int64;
+  rotate_interval: int64;
+  token_bytes: int64;
+  key: CrKey32;
+  prev_key: CrKey32;
+  has_prev_key: bool;
+}
+
+/// owns: holds a copy of the secret keys (ses_close wipes them) and borrows
+/// the store: the store must outlive the manager
+export struct SesManager {
+  cfg: SesConfig;
+  store: SesStore*;
+  ready: bool;
+}
+
+/// Fills a config with the safe defaults listed at the top of config.mettle.
+/// returns: SES_OK; SES_E_ARG for a null c
+export fn ses_config_defaults(c: SesConfig*) -> int32 {
+  if (c == 0) { return SES_E_ARG; }
+  c->idle_timeout = 1800;
+  c->absolute_lifetime = 28800;
+  c->touch_interval = 60;
+  c->rotate_interval = 3600;
+  c->token_bytes = 32;
+  for i in 0..32 {
+    c->key.b[i] = 0;
+    c->prev_key.b[i] = 0;
+  }
+  c->has_prev_key = false;
+  return SES_OK;
+}
+
+fn ses_cfg_key_zero(k: CrKey32*) -> bool {
+  var acc: int32 = 0;
+  for i in 0..32 {
+    acc = acc | (int32)k->b[i];
+  }
+  return acc == 0;
+}
+
+/// Checks a config for unsafe or inconsistent values.
+export fn ses_config_check(c: SesConfig*) -> int32 {
+  if (c == 0) { return SES_E_ARG; }
+  if (c->idle_timeout <= 0) { return SES_E_CONFIG; }
+  if (c->absolute_lifetime < c->idle_timeout) { return SES_E_CONFIG; }
+  if (c->touch_interval < 0 || c->touch_interval >= c->idle_timeout) { return SES_E_CONFIG; }
+  if (c->rotate_interval < 0) { return SES_E_CONFIG; }
+  if (c->token_bytes < 32 || c->token_bytes > 64) { return SES_E_CONFIG; }
+  if (ses_cfg_key_zero(&c->key)) { return SES_E_CONFIG; }
+  if (c->has_prev_key) {
+    if (ses_cfg_key_zero(&c->prev_key)) { return SES_E_CONFIG; }
+    var same: int32 = 0;
+    for i in 0..32 {
+      same = same | ((int32)c->key.b[i] ^ (int32)c->prev_key.b[i]);
+    }
+    if (same == 0) { return SES_E_CONFIG; }
+  }
+  return SES_OK;
+}
+
+/// returns: SES_OK; SES_E_ARG (null pointer, incomplete store);
+/// owns: m copies *c (including the keys); m borrows st, which must outlive m
+export fn ses_init(m: SesManager*, c: SesConfig*, st: SesStore*) -> int32 {
+  if (m == 0 || c == 0) { return SES_E_ARG; }
+  m->ready = false;
+  if (!ses_store_complete(st)) { return SES_E_ARG; }
+  var rc: int32 = ses_config_check(c);
+  if (rc != SES_OK) { return rc; }
+  if (cr_init() != CR_OK) { return SES_E_CRYPTO; }
+  m->cfg = *c;
+  m->store = st;
+  m->ready = true;
+  return SES_OK;
+}
+
+/// owns: the store is not touched (it stays the application's)
+export fn ses_close(m: SesManager*) {
+  if (m == 0) { return; }
+  cr_wipe(&m->cfg.key.b[0], 32);
+  cr_wipe(&m->cfg.prev_key.b[0], 32);
+  m->cfg.has_prev_key = false;
+  m->store = 0;
+  m->ready = false;
+}

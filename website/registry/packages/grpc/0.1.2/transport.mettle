@@ -1,0 +1,53 @@
+// The transport a call runs on: one HTTP/2 connection, seen as streams.
+
+import "std/hpack";
+
+export const GRPC_TEV_NONE = 0;
+export const GRPC_TEV_HEADERS = 1;
+export const GRPC_TEV_DATA = 2;
+export const GRPC_TEV_RESET = 3;
+export const GRPC_TEV_GOAWAY = 4;
+export const GRPC_TEV_PING_ACK = 5;
+export const GRPC_TEV_PING = 6;
+export const GRPC_TEV_WRITABLE = 7;
+export const GRPC_TEV_SLOT = 8;
+export const GRPC_TEV_CLOSED = 9;
+
+// HTTP/2 error codes grpc uses (RFC 9113 section 7).
+export const GRPC_H2_NO_ERROR = 0;
+export const GRPC_H2_PROTOCOL_ERROR = 1;
+export const GRPC_H2_INTERNAL_ERROR = 2;
+export const GRPC_H2_FLOW_CONTROL_ERROR = 3;
+export const GRPC_H2_REFUSED_STREAM = 7;
+export const GRPC_H2_CANCEL = 8;
+export const GRPC_H2_ENHANCE_YOUR_CALM = 11;
+export const GRPC_H2_INADEQUATE_SECURITY = 12;
+
+export const GRPC_T_NO_SLOT: int64 = -2;
+export const GRPC_T_CLOSED: int64 = -3;
+
+export struct GrpcTEvent {
+  kind: int32;
+  stream: int64;
+  headers: HpackHeader*;
+  nheaders: int64;
+  end_stream: bool;
+  data: uint8*;
+  len: int64;
+  code: int64;
+  last_stream: int64;  // GOAWAY: streams above this were never processed
+  rtt_ns: int64;
+}
+
+export struct GrpcTransport {
+  user: rawptr;
+  open_stream: fn(rawptr, HpackHeader*, int64, bool) -> int64;
+  send_headers: fn(rawptr, int64, HpackHeader*, int64, bool) -> int32;
+  send_data: fn(rawptr, int64, uint8*, int64, bool) -> int64;
+  reset: fn(rawptr, int64, int64) -> void;
+  consumed: fn(rawptr, int64, int64) -> void;
+  ping: fn(rawptr) -> int32;
+  goaway: fn(rawptr, int64, string) -> void;
+  poll: fn(rawptr, GrpcTEvent*, int64) -> int32;
+  close: fn(rawptr) -> void;
+}

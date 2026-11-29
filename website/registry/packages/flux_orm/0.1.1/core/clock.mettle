@@ -1,0 +1,20 @@
+// Where the ORM gets the time.
+
+import "status";
+
+var RC_CLOCK: fn() -> int64 with alloc, syscall = 0;
+
+export fn rc_clock_set(now: fn() -> int64 with alloc, syscall) { RC_CLOCK = now; }
+
+// Writes that need a timestamp then fail with RC_ERR_USAGE until a clock is set again.
+export fn rc_clock_clear() { RC_CLOCK = 0; }
+
+// out: receives Unix microseconds; untouched on failure.
+export fn rc_clock_now(out: int64*) -> int32 {
+  if (out == 0) { return RC_ERR_USAGE; }
+  if (RC_CLOCK == 0) { return RC_ERR_USAGE; }
+  var us: int64 = RC_CLOCK();
+  if (us <= 0) { return RC_ERR_USAGE; }
+  *out = us;
+  return RC_OK;
+}

@@ -1,0 +1,170 @@
+// Association metadata, checked at startup.
+
+import "../core/status";
+import "../core/value";
+import "../core/meta";
+
+export const RC_REL_HAS_MANY: int32 = 0;
+export const RC_REL_BELONGS_TO: int32 = 1;
+export const RC_REL_HAS_MANY_THROUGH: int32 = 2;
+
+export struct RcRelation {
+  name: string;
+  kind: int32;
+  local_field: int32;
+  foreign_table: string;  // target table name, must equal target_meta.table
+  foreign_field: int32;
+  through_table: string;
+  through_local: string;
+  through_foreign: string;
+  target: RcMeta;
+  through: RcMeta;
+}
+
+fn rc_relation_no_meta() -> RcMeta {
+  var m: RcMeta;
+  m.table = "";
+  m.name = "";
+  m.size = 0;
+  m.fields = 0;
+  m.n_fields = 0;
+  m.pk = -1;
+  return m;
+}
+
+// name: relation name, e.g. "posts"; borrowed, must be non-empty. foreign_table: target
+// table name; borrowed, must equal target_meta.table.
+export fn rc_relation(name: string, kind: int32, local_field: int32,
+                      foreign_table: string, foreign_field: int32) -> RcRelation {
+  var r: RcRelation;
+  r.name = name;
+  r.kind = kind;
+  r.local_field = local_field;
+  r.foreign_table = foreign_table;
+  r.foreign_field = foreign_field;
+  r.through_table = "";
+  r.through_local = "";
+  r.through_foreign = "";
+  r.target = rc_relation_no_meta();
+  r.through = rc_relation_no_meta();
+  return r;
+}
+
+// name: relation name; borrowed, must be non-empty. foreign_table: target table name; must
+// equal target_meta.table. All strings are borrowed.
+export fn rc_relation_through(name: string, local_field: int32,
+                              foreign_table: string, foreign_field: int32,
+                              through_table: string, through_local: string,
+                              through_foreign: string) -> RcRelation {
+  var r: RcRelation;
+  r.name = name;
+  r.kind = RC_REL_HAS_MANY_THROUGH;
+  r.local_field = local_field;
+  r.foreign_table = foreign_table;
+  r.foreign_field = foreign_field;
+  r.through_table = through_table;
+  r.through_local = through_local;
+  r.through_foreign = through_foreign;
+  r.target = rc_relation_no_meta();
+  r.through = rc_relation_no_meta();
+  return r;
+}
+
+fn rc_relation_kind_known(kind: int32) -> bool {
+  if (kind == RC_REL_HAS_MANY) { return true; }
+  if (kind == RC_REL_BELONGS_TO) { return true; }
+  if (kind == RC_REL_HAS_MANY_THROUGH) { return true; }
+  return false;
+}
+
+// name: relation name; borrowed, must be non-empty.
+export fn rc_relation_has_many(name: string, owner: RcMeta, owner_col: string,
+                               target: RcMeta, target_col: string) -> RcRelation {
+  var r: RcRelation = rc_relation(name, RC_REL_HAS_MANY, rc_meta_find(owner, owner_col),
+                                  target.table, rc_meta_find(target, target_col));
+  r.target = target;
+  return r;
+}
+
+// name: relation name; borrowed, must be non-empty.
+export fn rc_relation_belongs_to(name: string, owner: RcMeta, owner_col: string,
+                                 target: RcMeta, target_col: string) -> RcRelation {
+  var r: RcRelation = rc_relation(name, RC_REL_BELONGS_TO, rc_meta_find(owner, owner_col),
+                                  target.table, rc_meta_find(target, target_col));
+  r.target = target;
+  return r;
+}
+
+// name: relation name; borrowed, must be non-empty. through: the join table's meta; must
+// have exactly 2 RC_T_I64 fields, owner column first. Its names are kept (borrowed)
+export fn rc_relation_has_many_through(name: string, owner: RcMeta, owner_col: string,
+                                       target: RcMeta, target_col: string,
+                                       through: RcMeta) -> RcRelation {
+  var tl: string = "";
+  var tf: string = "";
+  if (through.n_fields == 2) {
+    tl = through.fields[0].name;
+    tf = through.fields[1].name;
+  }
+  var r: RcRelation = rc_relation_through(name, rc_meta_find(owner, owner_col),
+                                          target.table, rc_meta_find(target, target_col),
+                                          through.table, tl, tf);
+  r.target = target;
+  r.through = through;
+  return r;
+}
+
+// Checks a relation against its models. rc_relation_load calls it on every load; call it
+// yourself at startup to fail early. rel: the relation; borrowed, may not be 0.
+export fn rc_relation_check(rel: RcRelation*, owner_meta: RcMeta,
+                            target_meta: RcMeta, through_meta: RcMeta*) -> int32 {
+  if (rel == 0) { return RC_ERR_USAGE; }
+  if (!rc_relation_kind_known(rel->kind)) { return RC_ERR_UNSUPPORTED; }
+  if (rel->name.length == (uint64)0) { return RC_ERR_USAGE; }
+
+  if (owner_meta.fields == 0 || owner_meta.n_fields <= 0) { return RC_ERR_USAGE; }
+  if (rel->local_field < 0) { return RC_ERR_USAGE; }
+  if (rel->local_field >= owner_meta.n_fields) { return RC_ERR_USAGE; }
+  if (owner_meta.fields[rel->local_field].ty != RC_T_I64) { return RC_ERR_CAST; }
+
+  if (rel->foreign_table != target_meta.table) { return RC_ERR_USAGE; }
+  if (target_meta.fields == 0 || target_meta.n_fields <= 0) { return RC_ERR_USAGE; }
+  if (rel->foreign_field < 0) { return RC_ERR_USAGE; }
+  if (rel->foreign_field >= target_meta.n_fields) { return RC_ERR_USAGE; }
+  if (target_meta.fields[rel->foreign_field].ty != RC_T_I64) { return RC_ERR_CAST; }
+
+  if (rel->kind == RC_REL_HAS_MANY) {
+    // The owner's grouping key must exist as a value.
+    if ((owner_meta.fields[rel->local_field].flags & RC_F_NOT_NULL) == 0) {
+      return RC_ERR_USAGE;
+    }
+  } else {
+    if (target_meta.pk < 0) { return RC_ERR_USAGE; }
+    if (rel->foreign_field != target_meta.pk) { return RC_ERR_USAGE; }
+    // rc_meta_check already guarantees this for a finalized meta; assert it here too so a
+    // hand-built table cannot slip a nullable key past us.
+    if ((target_meta.fields[target_meta.pk].flags & RC_F_NOT_NULL) == 0) {
+      return RC_ERR_USAGE;
+    }
+  }
+
+  if (rel->kind != RC_REL_HAS_MANY_THROUGH) {
+    if (rel->through_table.length != (uint64)0) { return RC_ERR_USAGE; }
+    if (rel->through_local.length != (uint64)0) { return RC_ERR_USAGE; }
+    if (rel->through_foreign.length != (uint64)0) { return RC_ERR_USAGE; }
+    return RC_OK;
+  }
+
+  if (through_meta == 0) { return RC_ERR_USAGE; }
+  var tm: RcMeta = *through_meta;
+  if (tm.fields == 0 || tm.n_fields != 2) { return RC_ERR_USAGE; }
+  if (rel->through_table.length == (uint64)0) { return RC_ERR_USAGE; }
+  if (rel->through_local.length == (uint64)0) { return RC_ERR_USAGE; }
+  if (rel->through_foreign.length == (uint64)0) { return RC_ERR_USAGE; }
+  if (tm.table != rel->through_table) { return RC_ERR_USAGE; }
+  if (tm.fields[0].name != rel->through_local) { return RC_ERR_USAGE; }
+  if (tm.fields[1].name != rel->through_foreign) { return RC_ERR_USAGE; }
+  if (tm.fields[0].ty != RC_T_I64) { return RC_ERR_CAST; }
+  if (tm.fields[1].ty != RC_T_I64) { return RC_ERR_CAST; }
+  return RC_OK;
+}

@@ -1,0 +1,18 @@
+// raize_telemetry/sys/atomic: pointer atomics on x86-64 (Linux, System V ABI).
+
+// Reads *p with acquire order. Thread: any.
+@naked export fn tm__load_ptr(p: rawptr*) -> rawptr {
+  asm {
+    mov rax, [rdi]
+    ret
+  }
+}
+
+// Writes v to *p, sequentially consistent: every earlier write is visible to
+// a thread that loads v. Thread: any.
+@naked export fn tm__store_ptr_sc(p: rawptr*, v: rawptr) {
+  asm {
+    xchg [rdi], rsi
+    ret
+  }
+}

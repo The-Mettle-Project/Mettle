@@ -1,0 +1,13 @@
+// Re-exports every erasure module. Exported names start with erasure_, Erasure or ERASURE_.
+
+import "erasure/core/status";
+import "erasure/gf8/field";
+import "erasure/gf8/matrix";
+import "erasure/gf8/cpu";
+import "erasure/gf8/kernels";
+import "erasure/gf8/plan";
+import "erasure/rs/codec";
+import "erasure/xor/parity";
+import "erasure/rs/stream";
+import "erasure/gf16/field";
+import "erasure/gf16/codec";

@@ -1,0 +1,146 @@
+//! Hit testing and hover readouts over the last built frame.
+
+import "std/conv";
+import "std/math";
+import "mistplot/core/error";
+import "mistplot/core/geom";
+import "mistplot/core/scale";
+import "mistplot/core/format";
+import "mistplot/chart/chart";
+
+/// One sample of a series under the pointer, as drawn in the last frame.
+export struct MpPickPoint {
+  x: float64;    /// bars: the band index
+  y: float64;    /// sample y, data units
+  px: float64;   /// scene px
+  py: float64;   /// scene px, clamped into the plot rect
+}
+
+fn pick_ok(v: float64) -> bool {
+  return v - v == 0.0;
+}
+
+fn pick_bar(c: MpChart*, d: MpSeriesData*, px: float64, out: MpPickPoint*) -> bool {
+  var info: MpChartInfo* = &c->info;
+  var j: float64 = floor(mp_scale_invert(info->x, px));
+  if (!(j >= 0.0) || j >= (float64)d->vn) { return false; }
+  var y: float64 = d->vy[(int64)j];
+  if (!pick_ok(y)) { return false; }
+  var p: MpRect = info->plot;
+  out->x = j;
+  out->y = y;
+  out->px = mp_scale_band_center(info->x, (int32)j);
+  out->py = mp_clamp(mp_scale_map(info->y, y), p.y, p.y + p.h);
+  return true;
+}
+
+fn pick_near(c: MpChart*, d: MpSeriesData*, px: float64, out: MpPickPoint*) -> bool {
+  var info: MpChartInfo* = &c->info;
+  var xm: float64 = mp_scale_invert(info->x, px);
+  var found: bool = false;
+  var best: float64 = 0.0;
+  var i: int64 = 0;
+  while (i < d->vn) {
+    var x: float64 = d->vx[i];
+    var y: float64 = d->vy[i];
+    if (pick_ok(x) && pick_ok(y) && x >= info->x0 && x <= info->x1) {
+      var dist: float64 = fabs(x - xm);
+      if (!found || dist < best) {
+        best = dist;
+        out->x = x;
+        out->y = y;
+        found = true;
+      }
+    }
+    i = i + 1;
+  }
+  if (!found) { return false; }
+  var p: MpRect = info->plot;
+  out->px = mp_clamp(mp_scale_map(info->x, out->x), p.x, p.x + p.w);
+  out->py = mp_clamp(mp_scale_map(info->y, out->y), p.y, p.y + p.h);
+  return true;
+}
+
+/// The sample of series s nearest to pointer x px in the last built frame (bars: the value
+/// in the band under px).
+///
+/// @param px Pointer x in scene px, from the chart's top-left.
+/// @return false when there is no frame or no finite sample in the x domain; out is then
+///   unchanged.
+export fn mp_chart_pick(c: MpChart*, s: int32, px: float64, out: MpPickPoint*) -> bool {
+  if (c == 0 || out == 0) { return false; }
+  mp_chart_enter(c);
+  var r: bool = false;
+  if (c->info.valid && s >= 0 && s < c->n_series && pick_ok(px)) {
+    var tmp: MpPickPoint;
+    var d: MpSeriesData* = &c->series[(int64)s];
+    if (c->kind == MP_BAR) {
+      r = pick_bar(c, d, px, &tmp);
+    } else {
+      r = pick_near(c, d, px, &tmp);
+    }
+    if (r) { *out = tmp; }
+  }
+  mp_chart_leave(c);
+  return r;
+}
+
+// Copies at most cap minus 1 bytes of s into out.
+fn pick_copy(s: string, out: uint8*, cap: int64) -> string {
+  var n: int64 = (int64)s.length;
+  if (n > cap - 1) { n = cap - 1; }
+  var i: int64 = 0;
+  while (i < n) {
+    out[i] = s.chars[i];
+    i = i + 1;
+  }
+  return str_from_bytes((cstring)out, n);
+}
+
+fn pick_x(c: MpChart*, v: float64, out: uint8*, cap: int64) -> string {
+  var info: MpChartInfo* = &c->info;
+  if (c->kind == MP_BAR && pick_ok(v)) {
+    var j: int64 = (int64)floor(v + 0.5);
+    if (j >= 0 && j < (int64)c->n_cats) { return pick_copy(c->cats[j], out, cap); }
+  }
+  var fmt: int32 = info->x_fmt;
+  if (!info->valid) { fmt = c->x_fmt; }
+  if (fmt == MP_FMT_TIME || fmt == MP_FMT_TIME_TENTHS) {
+    if (info->x1 - info->x0 < 60.0) { return mp_fmt_clock_tenths(v, out, cap); }
+    if (pick_ok(v) && fabs(v) < 1e15) { return mp_fmt_clock(round(v), out, cap); }
+    return mp_fmt_clock(v, out, cap);
+  }
+  return mp_fmt_value(v, fmt, out, cap);
+}
+
+/// Hover text for an x value of the last frame: a category name on bar charts, a clock on
+/// time axes, else the axis label format.
+///
+/// @param cap Size of out in bytes; below 32 gives "".
+export fn mp_chart_readout_x(c: MpChart*, v: float64, out: uint8*, cap: int64) -> string {
+  if (c == 0 || out == 0 || cap < 32) { return ""; }
+  mp_chart_enter(c);
+  var s: string = pick_x(c, v, out, cap);
+  var n: int64 = (int64)s.length;
+  mp_chart_leave(c);
+  return str_from_bytes((cstring)out, n);
+}
+
+/// Hover text for a y value of the last frame, with fixed decimals one digit finer than the
+/// axis labels so the rows of a readout line up.
+///
+/// @param cap Size of out in bytes; below 32 gives "".
+export fn mp_chart_readout_y(c: MpChart*, v: float64, out: uint8*, cap: int64) -> string {
+  if (c == 0 || out == 0 || cap < 32) { return ""; }
+  mp_chart_enter(c);
+  var info: MpChartInfo = c->info;
+  mp_chart_leave(c);
+  var span: float64 = info.y1 - info.y0;
+  if (!info.valid || !pick_ok(span) || !(span > 0.0) || !pick_ok(v) || fabs(v) >= 1e15) {
+    return mp_fmt_auto(v, out, cap);
+  }
+  var d: float64 = 2.0 - floor(log10(span / 5.0));
+  if (d < 0.0) { d = 0.0; }
+  if (d > 6.0) { d = 6.0; }
+  return mp_fmt_fixed(v, (int32)d, out, cap);
+}

@@ -1,0 +1,207 @@
+// XChaCha20-Poly1305 and RFC 8439 ChaCha20-Poly1305 AEAD; decryption fails closed.
+
+import "cryptex/core/status";
+import "cryptex/core/types";
+import "cryptex/core/util";
+import "cryptex/cipher/chacha";
+import "cryptex/cipher/poly1305";
+
+/// Bytes the authentication tag adds to every ciphertext.
+export const CR_AEAD_TAG_BYTES: int64 = 16;
+
+var g_cr_aead_empty: uint8[1];
+
+fn cr_aead_ptr(p: uint8*, n: int64) -> uint8* {
+  if (p == 0 || n == 0) { return &g_cr_aead_empty[0]; }
+  return p;
+}
+
+// XChaCha20 subkey (HChaCha20 of key and nonce[0..16]) and 12-byte nonce (4 zero bytes, nonce[16..24]); the caller wipes sub.
+fn cr_aead_derive(key: uint8*, nonce: uint8*, sub: uint8*, n12: uint8*) {
+  crx_hchacha20(sub, key, nonce);
+  var i: int32 = 0;
+  while (i < 4) {
+    n12[i] = 0;
+    i = i + 1;
+  }
+  while (i < 12) {
+    n12[i] = nonce[12 + i];
+    i = i + 1;
+  }
+}
+
+// Poly1305 one-time key: first 32 bytes of ChaCha20 block 0 (RFC 8439 2.6); the caller wipes otk.
+fn cr_aead12_otk(otk: uint8*, key: uint8*, n12: uint8*) {
+  var blk: uint8[64];
+  crx_chacha20_block(key, 0, n12, &blk[0]);
+  var i: int32 = 0;
+  while (i < 32) {
+    otk[i] = blk[i];
+    i = i + 1;
+  }
+  cr_wipe(&blk[0], 64);
+}
+
+// Poly1305 over ad, ct and their padded lengths (RFC 8439 2.8).
+fn cr_aead_mac(tag: uint8*, otk: uint8*, ad: uint8*, adlen: int64, ct: uint8*, clen: int64) {
+  var st: CrxPoly1305;
+  var zero: uint8[16];
+  var lens: uint8[16];
+  var i: int32 = 0;
+  while (i < 16) {
+    zero[i] = 0;
+    lens[i] = 0;
+    i = i + 1;
+  }
+  crx_poly1305_init(&st, otk);
+  crx_poly1305_update(&st, ad, adlen);
+  crx_poly1305_update(&st, &zero[0], (16 - adlen % 16) % 16);
+  crx_poly1305_update(&st, ct, clen);
+  crx_poly1305_update(&st, &zero[0], (16 - clen % 16) % 16);
+  var a: uint64 = (uint64)adlen;
+  var c: uint64 = (uint64)clen;
+  i = 0;
+  while (i < 8) {
+    lens[i] = (uint8)((a >> (i * 8)) & (uint64)0xff);
+    lens[8 + i] = (uint8)((c >> (i * 8)) & (uint64)0xff);
+    i = i + 1;
+  }
+  crx_poly1305_update(&st, &lens[0], 16);
+  crx_poly1305_final(&st, tag);
+}
+
+// RFC 8439 2.8 seal: ct gets mlen ciphertext bytes then the 16-byte tag; ct may equal msg.
+fn cr_aead12_seal(ct: uint8*, msg: uint8*, mlen: int64, ad: uint8*, adlen: int64, key: uint8*, n12: uint8*) {
+  var otk: uint8[32];
+  cr_aead12_otk(&otk[0], key, n12);
+  crx_chacha20_xor(ct, cr_aead_ptr(msg, mlen), mlen, key, n12, 1);
+  cr_aead_mac(&ct[mlen], &otk[0], cr_aead_ptr(ad, adlen), adlen, ct, mlen);
+  cr_wipe(&otk[0], 32);
+}
+
+// RFC 8439 2.8 open: writes mlen plaintext bytes to pt; on a tag mismatch wipes pt_cap bytes of pt and returns CR_E_VERIFY.
+fn cr_aead12_open(pt: uint8*, pt_cap: int64, ct: uint8*, mlen: int64, ad: uint8*, adlen: int64, key: uint8*, n12: uint8*) -> int32 {
+  var otk: uint8[32];
+  var tag: uint8[16];
+  cr_aead12_otk(&otk[0], key, n12);
+  cr_aead_mac(&tag[0], &otk[0], cr_aead_ptr(ad, adlen), adlen, ct, mlen);
+  var ok: bool = cr_equal(&tag[0], &ct[mlen], 16);
+  cr_wipe(&tag[0], 16);
+  cr_wipe(&otk[0], 32);
+  if (!ok) {
+    cr_wipe(pt, pt_cap);
+    return CR_E_VERIFY;
+  }
+  crx_chacha20_xor(pt, ct, mlen, key, n12, 1);
+  return CR_OK;
+}
+
+/// Generates a random XChaCha20-Poly1305 key.
+/// The caller wipes k with cr_wipe(&k.b[0], 32) when done.
+/// returns: CR_OK; CR_E_ARG (null k); CR_E_INTERNAL if the kernel random source fails
+export fn cr_aead_keygen(k: CrKey32*) -> int32 {
+  if (k == 0) { return CR_E_ARG; }
+  return cr_random_bytes(&k->b[0], 32);
+}
+
+/// Generates a random 24-byte nonce for one message.
+/// returns: CR_OK; CR_E_ARG (null n); CR_E_INTERNAL if the kernel random source fails
+export fn cr_aead_nonce(n: CrNonce24*) -> int32 {
+  if (n == 0) { return CR_E_ARG; }
+  return cr_random_bytes(&n->b[0], 24);
+}
+
+/// Seals msg and authenticates ad; output is ciphertext || 16-byte tag, ct may equal msg. The nonce must be unique per key.
+/// ct and msg must not overlap except when equal. The caller wipes key and msg when done.
+/// returns: CR_OK with *ct_len = mlen + 16; CR_E_ARG (null pointer with non-zero length, negative length); CR_E_SPACE (ct_cap too small)
+export fn cr_aead_encrypt(ct: uint8*, ct_cap: int64, ct_len: int64*, msg: uint8*, mlen: int64, ad: uint8*, adlen: int64, nonce: CrNonce24*, key: CrKey32*) -> int32 {
+  if (ct_len == 0) { return CR_E_ARG; }
+  *ct_len = 0;
+  if (ct == 0 || nonce == 0 || key == 0) { return CR_E_ARG; }
+  if (mlen < 0 || adlen < 0 || ct_cap < 0) { return CR_E_ARG; }
+  if ((msg == 0 && mlen > 0) || (ad == 0 && adlen > 0)) { return CR_E_ARG; }
+  if (ct_cap - CR_AEAD_TAG_BYTES < mlen) { return CR_E_SPACE; }
+  var sub: uint8[32];
+  var n12: uint8[12];
+  cr_aead_derive(&key->b[0], &nonce->b[0], &sub[0], &n12[0]);
+  cr_aead12_seal(ct, msg, mlen, ad, adlen, &sub[0], &n12[0]);
+  cr_wipe(&sub[0], 32);
+  *ct_len = mlen + CR_AEAD_TAG_BYTES;
+  return CR_OK;
+}
+
+/// Verifies and decrypts ct (ciphertext || tag) from cr_aead_encrypt; on any failure *pt_len is 0 and pt is wiped. pt may equal ct.
+/// pt and ct must not overlap except when equal. The caller wipes the plaintext when done.
+/// returns: CR_OK; CR_E_VERIFY (bad tag or clen under 16); CR_E_ARG (null or negative length); CR_E_SPACE (pt_cap too small)
+export fn cr_aead_decrypt(pt: uint8*, pt_cap: int64, pt_len: int64*, ct: uint8*, clen: int64, ad: uint8*, adlen: int64, nonce: CrNonce24*, key: CrKey32*) -> int32 {
+  if (pt_len == 0) { return CR_E_ARG; }
+  *pt_len = 0;
+  if (pt == 0 || pt_cap < 0) { return CR_E_ARG; }
+  if (ct == 0 || nonce == 0 || key == 0 || clen < 0 || adlen < 0 || (ad == 0 && adlen > 0)) {
+    cr_wipe(pt, pt_cap);
+    return CR_E_ARG;
+  }
+  if (clen < CR_AEAD_TAG_BYTES) {
+    cr_wipe(pt, pt_cap);
+    return CR_E_VERIFY;
+  }
+  if (pt_cap < clen - CR_AEAD_TAG_BYTES) {
+    cr_wipe(pt, pt_cap);
+    return CR_E_SPACE;
+  }
+  var mlen: int64 = clen - CR_AEAD_TAG_BYTES;
+  var sub: uint8[32];
+  var n12: uint8[12];
+  cr_aead_derive(&key->b[0], &nonce->b[0], &sub[0], &n12[0]);
+  var rc: int32 = cr_aead12_open(pt, pt_cap, ct, mlen, ad, adlen, &sub[0], &n12[0]);
+  cr_wipe(&sub[0], 32);
+  if (rc != CR_OK) { return rc; }
+  *pt_len = mlen;
+  return CR_OK;
+}
+
+/// Seals msg with RFC 8439 2.8 ChaCha20-Poly1305 (12-byte nonce, never reused with a key); output is ciphertext || 16-byte tag, ct may equal msg.
+/// ct and msg must not overlap except when equal. The caller wipes key and msg when done.
+/// returns: CR_OK with *ct_len = mlen + 16; CR_E_ARG (null, negative length, mlen above 274877906816); CR_E_SPACE (ct_cap too small)
+export fn cr_chacha20poly1305_encrypt(ct: uint8*, ct_cap: int64, ct_len: int64*, msg: uint8*, mlen: int64, ad: uint8*, adlen: int64, nonce: CrNonce12*, key: CrKey32*) -> int32 {
+  if (ct_len == 0) { return CR_E_ARG; }
+  *ct_len = 0;
+  if (ct == 0 || nonce == 0 || key == 0) { return CR_E_ARG; }
+  if (mlen < 0 || adlen < 0 || ct_cap < 0) { return CR_E_ARG; }
+  if (mlen > 274877906816) { return CR_E_ARG; }
+  if ((msg == 0 && mlen > 0) || (ad == 0 && adlen > 0)) { return CR_E_ARG; }
+  if (ct_cap - CR_AEAD_TAG_BYTES < mlen) { return CR_E_SPACE; }
+  cr_aead12_seal(ct, msg, mlen, ad, adlen, &key->b[0], &nonce->b[0]);
+  *ct_len = mlen + CR_AEAD_TAG_BYTES;
+  return CR_OK;
+}
+
+/// Verifies and decrypts ct (ciphertext || tag) from cr_chacha20poly1305_encrypt (RFC 8439 2.8); on any failure *pt_len is 0 and pt is wiped. pt may equal ct.
+/// pt and ct must not overlap except when equal. The caller wipes the plaintext when done.
+/// returns: CR_OK; CR_E_VERIFY (bad tag or clen under 16); CR_E_ARG (null, negative length, message above 274877906816 bytes); CR_E_SPACE (pt_cap too small)
+export fn cr_chacha20poly1305_decrypt(pt: uint8*, pt_cap: int64, pt_len: int64*, ct: uint8*, clen: int64, ad: uint8*, adlen: int64, nonce: CrNonce12*, key: CrKey32*) -> int32 {
+  if (pt_len == 0) { return CR_E_ARG; }
+  *pt_len = 0;
+  if (pt == 0 || pt_cap < 0) { return CR_E_ARG; }
+  if (ct == 0 || nonce == 0 || key == 0 || clen < 0 || adlen < 0 || (ad == 0 && adlen > 0)) {
+    cr_wipe(pt, pt_cap);
+    return CR_E_ARG;
+  }
+  if (clen < CR_AEAD_TAG_BYTES) {
+    cr_wipe(pt, pt_cap);
+    return CR_E_VERIFY;
+  }
+  if (clen - CR_AEAD_TAG_BYTES > 274877906816) {
+    cr_wipe(pt, pt_cap);
+    return CR_E_ARG;
+  }
+  if (pt_cap < clen - CR_AEAD_TAG_BYTES) {
+    cr_wipe(pt, pt_cap);
+    return CR_E_SPACE;
+  }
+  var mlen: int64 = clen - CR_AEAD_TAG_BYTES;
+  var rc: int32 = cr_aead12_open(pt, pt_cap, ct, mlen, ad, adlen, &key->b[0], &nonce->b[0]);
+  if (rc != CR_OK) { return rc; }
+  *pt_len = mlen;
+  return CR_OK;
+}

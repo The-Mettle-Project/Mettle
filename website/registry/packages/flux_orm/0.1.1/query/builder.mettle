@@ -1,0 +1,863 @@
+// Statement text plus bound arguments.
+
+import "std/mem";
+
+import "../core/status";
+import "../core/value";
+import "../core/meta";
+import "../core/buf";
+import "../core/clock";
+import "../adapter/adapter";
+import "../adapter/stmt";
+import "dialect";
+
+export const RC_JOIN_INNER: int32 = 0;
+export const RC_JOIN_LEFT: int32 = 1;
+
+export const RC_CMP_EQ: int32 = 0;
+export const RC_CMP_NE: int32 = 1;
+export const RC_CMP_LT: int32 = 2;
+export const RC_CMP_LE: int32 = 3;
+export const RC_CMP_GT: int32 = 4;
+export const RC_CMP_GE: int32 = 5;
+
+export const RC_ASC: int32 = 0;
+export const RC_DESC: int32 = 1;
+
+const Q_KIND_SELECT: int32 = 0;
+const Q_KIND_INSERT: int32 = 1;
+const Q_KIND_UPDATE: int32 = 2;
+const Q_KIND_DELETE: int32 = 3;
+const Q_KIND_COUNT: int32 = 4;
+
+const Q_PHASE_FROM: int32 = 0;
+const Q_PHASE_WHERE: int32 = 1;
+const Q_PHASE_ORDER: int32 = 2;
+const Q_PHASE_LIMIT: int32 = 3;
+const Q_PHASE_OFFSET: int32 = 4;
+
+const Q_ARG_CAP: int32 = 8;
+const Q_TEXT_CAP: int64 = 256;
+
+// One statement being built: text, borrowed argv and the RcStmt twin.
+export struct RcQuery {
+  meta: RcMeta;
+  dial: RcDialect;
+  buf: RcBuf;
+  args: RcValue*;  // borrowed cells, ownership stays with the caller
+  n_args: int32;
+  n_cap: int32;
+  kind: int32;
+  phase: int32;
+  tail: int64;
+  n_order: int32;
+  n_rows: int32;
+  n_cols: int32;
+  err: int32;
+  st: RcStmt;
+  open_set: bool;
+  set_mask: uint64;
+}
+
+fn rc_query_put(q: RcQuery*, s: string) -> int32 {
+  if (q == 0) { return RC_ERR_USAGE; }
+  return rc_buf_put(&q->buf, s);
+}
+
+fn rc_query_put_ident(q: RcQuery*, s: string) -> int32 {
+  if (q == 0) { return RC_ERR_USAGE; }
+  return rc_dialect_ident(q->dial, &q->buf, s);
+}
+
+fn rc_query_put_question(q: RcQuery*) -> int32 {
+  if (q == 0) { return RC_ERR_USAGE; }
+  return rc_dialect_placeholder(q->dial, &q->buf);
+}
+
+// The cells are borrowed, so a grow is a realloc of the array only, never a value copy of
+// the text behind a cell.
+fn rc_query_args_reserve(q: RcQuery*, need: int32) -> int32 {
+  if (q == 0) { return RC_ERR_USAGE; }
+  if (need < 0) { return RC_ERR_USAGE; }
+  if (need == 0) { return RC_OK; }
+  if (q->n_args > 2147483647 - need) { return RC_ERR_RANGE; }
+  var want: int32 = q->n_args + need;
+  if (want <= q->n_cap) { return RC_OK; }
+  var cap: int32 = q->n_cap;
+  if (cap < Q_ARG_CAP) { cap = Q_ARG_CAP; }
+  while (cap < want) {
+    if (cap > 1073741823) { return RC_ERR_RANGE; }
+    cap = cap * 2;
+  }
+  var p: rawptr = realloc((rawptr)q->args, (int64)cap * (int64)sizeof(RcValue));
+  if (p == 0) { return RC_ERR_NOMEM; }
+  q->args = (RcValue*)p;
+  q->n_cap = cap;
+  return RC_OK;
+}
+
+// Reserves + appends one borrowed cell.
+fn rc_query_take_arg(q: RcQuery*, v: RcValue) -> int32 {
+  if (q == 0) { return RC_ERR_USAGE; }
+  var rc: int32 = rc_query_args_reserve(q, 1);
+  if (rc != RC_OK) { return rc; }
+  q->args[q->n_args] = v;
+  q->n_args = q->n_args + 1;
+  return RC_OK;
+}
+
+fn rc_query_fail(q: RcQuery*, code: int32) -> RcQuery {
+  rc_query_free(q);
+  q->err = code;
+  return *q;
+}
+
+fn rc_query_init(m: RcMeta, kind: int32) -> RcQuery {
+  var q: RcQuery;
+  q.meta = m;
+  q.dial = rc_dialect_default();
+  q.buf = rc_buf_new(Q_TEXT_CAP);
+  q.args = 0;
+  q.n_args = 0;
+  q.n_cap = 0;
+  q.kind = kind;
+  q.phase = Q_PHASE_FROM;
+  q.tail = 0;
+  q.n_order = 0;
+  q.n_rows = 0;
+  q.n_cols = 0;
+  q.err = RC_OK;
+  q.open_set = false;
+  q.set_mask = (uint64)0;
+  var op: int32 = RC_OP_SELECT;
+  if (kind == Q_KIND_INSERT) { op = RC_OP_INSERT; }
+  if (kind == Q_KIND_UPDATE) { op = RC_OP_UPDATE; }
+  if (kind == Q_KIND_DELETE) { op = RC_OP_DELETE; }
+  if (kind == Q_KIND_COUNT) { op = RC_OP_COUNT; }
+  q.st = rc_stmt_new(op, m.table);
+  if (q.buf.data == 0) {
+    q.err = RC_ERR_NOMEM;
+    return q;
+  }
+  var rc: int32 = rc_query_args_reserve(&q, Q_ARG_CAP);
+  if (rc != RC_OK) {
+    rc_buf_free(&q.buf);
+    q.err = rc;
+  }
+  return q;
+}
+
+fn rc_query_ready_select(q: RcQuery*) -> int32 {
+  if (q == 0) { return RC_ERR_USAGE; }
+  if (q->err != RC_OK) { return q->err; }
+  if (q->kind != Q_KIND_SELECT) { return RC_ERR_USAGE; }
+  return RC_OK;
+}
+
+fn rc_query_ready_where(q: RcQuery*) -> int32 {
+  if (q == 0) { return RC_ERR_USAGE; }
+  if (q->err != RC_OK) { return q->err; }
+  if (q->kind == Q_KIND_SELECT) { return RC_OK; }
+  if (q->kind == Q_KIND_UPDATE) {
+    if (q->open_set) { return RC_OK; }
+    if (q->n_args < q->n_cols) { return RC_ERR_USAGE; }
+    return RC_OK;
+  }
+  if (q->kind == Q_KIND_DELETE || q->kind == Q_KIND_COUNT) { return RC_OK; }
+  return RC_ERR_USAGE;
+}
+
+fn rc_query_put_columns(q: RcQuery*, m: RcMeta) -> int32 {
+  var i: int32 = 0;
+  while (i < m.n_fields) {
+    if (i > 0) {
+      var sep: int32 = rc_query_put(q, ", ");
+      if (sep != RC_OK) { return sep; }
+    }
+    var rc: int32 = rc_query_put_ident(q, m.fields[i].column);
+    if (rc != RC_OK) { return rc; }
+    i = i + 1;
+  }
+  return RC_OK;
+}
+
+fn rc_query_is_auto_col(m: RcMeta, i: int32) -> bool {
+  if ((m.fields[i].flags & RC_F_AUTO) != 0) { return true; }
+  return false;
+}
+
+fn rc_query_count_insert_cols(m: RcMeta) -> int32 {
+  var n: int32 = 0;
+  var i: int32 = 0;
+  while (i < m.n_fields) {
+    if (!rc_query_is_auto_col(m, i)) { n = n + 1; }
+    i = i + 1;
+  }
+  return n;
+}
+
+fn rc_query_begin_where(q: RcQuery*) -> int32 {
+  if (q->phase > Q_PHASE_WHERE) { return RC_ERR_USAGE; }
+  var rc: int32 = RC_OK;
+  if (q->phase == Q_PHASE_FROM) {
+    rc = rc_query_put(q, " WHERE ");
+  } else {
+    rc = rc_query_put(q, " AND ");
+  }
+  if (rc != RC_OK) { return rc; }
+  q->phase = Q_PHASE_WHERE;
+  return RC_OK;
+}
+
+fn rc_query_reverse(p: uint8*, n: int64) {
+  if (n <= 1) { return; }
+  var i: int64 = 0;
+  var j: int64 = n - 1;
+  while (i < j) {
+    var t: uint8 = p[i];
+    p[i] = p[j];
+    p[j] = t;
+    i = i + 1;
+    j = j - 1;
+  }
+}
+
+fn rc_query_rotate_left(p: uint8*, n: int64, k: int64) {
+  if (n <= 1 || k <= 0 || k >= n) { return; }
+  rc_query_reverse(p, k);
+  rc_query_reverse(p + k, n - k);
+  rc_query_reverse(p, n);
+}
+
+// Failure is reported in q.err: rc_query_exec returns it and rc_query_sql is empty. m:
+// borrowed, must outlive the query.
+export fn rc_query_select(m: RcMeta) -> RcQuery {
+  var q: RcQuery = rc_query_init(m, Q_KIND_SELECT);
+  if (q.err != RC_OK) { return q; }
+  var rc: int32 = rc_meta_check(m, 0);
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  rc = rc_query_put(&q, "SELECT ");
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  rc = rc_query_put_columns(&q, m);
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  rc = rc_query_put(&q, " FROM ");
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  rc = rc_query_put_ident(&q, m.table);
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  var c: int32 = 0;
+  while (c < m.n_fields) {
+    rc = rc_stmt_field(&q.st, m.fields[c]);
+    if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+    c = c + 1;
+  }
+  q.tail = q.buf.len;
+  return q;
+}
+
+// Skips every RC_F_AUTO column. Then push n_rows * columns values with rc_query_push_arg,
+// row by row. Failure is reported in q.err.
+export fn rc_query_insert_batch(m: RcMeta, n_rows: int32) -> RcQuery {
+  var q: RcQuery = rc_query_init(m, Q_KIND_INSERT);
+  if (q.err != RC_OK) { return q; }
+  var rc: int32 = rc_meta_check(m, 0);
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  if (n_rows <= 0) { return rc_query_fail(&q, RC_ERR_USAGE); }
+  var n_cols: int32 = rc_query_count_insert_cols(m);
+  if (n_cols <= 0) { return rc_query_fail(&q, RC_ERR_USAGE); }
+  if (n_rows > 2147483647 / n_cols) { return rc_query_fail(&q, RC_ERR_USAGE); }
+
+  rc = rc_query_put(&q, "INSERT INTO ");
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  rc = rc_query_put_ident(&q, m.table);
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  rc = rc_query_put(&q, " (");
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  var first: bool = true;
+  var i: int32 = 0;
+  while (i < m.n_fields) {
+    if (!rc_query_is_auto_col(m, i)) {
+      if (!first) {
+        rc = rc_query_put(&q, ", ");
+        if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+      }
+      rc = rc_query_put_ident(&q, m.fields[i].column);
+      if (rc == RC_OK) { rc = rc_stmt_field(&q.st, m.fields[i]); }
+      if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+      first = false;
+    }
+    i = i + 1;
+  }
+  rc = rc_query_put(&q, ") VALUES ");
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  var r: int32 = 0;
+  while (r < n_rows) {
+    if (r > 0) {
+      rc = rc_query_put(&q, ", ");
+      if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+    }
+    rc = rc_query_put(&q, "(");
+    if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+    var c: int32 = 0;
+    while (c < n_cols) {
+      if (c > 0) {
+        rc = rc_query_put(&q, ", ");
+        if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+      }
+      rc = rc_query_put_question(&q);
+      if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+      c = c + 1;
+    }
+    rc = rc_query_put(&q, ")");
+    if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+    r = r + 1;
+  }
+  q.n_rows = n_rows;
+  q.n_cols = n_cols;
+  q.st.n_rows = n_rows;
+  q.tail = q.buf.len;
+  return q;
+}
+
+// Then push the dirty values in field order, the time for each RC_F_UPDATED column and the
+// new version, and add a WHERE term: rc_query_exec refuses an UPDATE without one.
+export fn rc_query_update(m: RcMeta, mask: uint64) -> RcQuery {
+  return rc_query_update_build(m, mask);
+}
+
+// Add columns with rc_query_set, then WHERE terms. The first WHERE term closes the SET list
+// and stamps every RC_F_UPDATED column (RC_ERR_USAGE if no clock is installed).
+export fn rc_query_update_all(m: RcMeta) -> RcQuery {
+  var q: RcQuery = rc_query_init(m, Q_KIND_UPDATE);
+  if (q.err != RC_OK) { return q; }
+  var rc: int32 = rc_meta_check(m, 0);
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  if (rc_meta_version(m) >= 0) { return rc_query_fail(&q, RC_ERR_UNSUPPORTED); }
+  rc = rc_query_put(&q, "UPDATE ");
+  if (rc == RC_OK) { rc = rc_query_put_ident(&q, m.table); }
+  if (rc == RC_OK) { rc = rc_query_put(&q, " SET "); }
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  q.n_rows = 1;
+  q.n_cols = 0;
+  q.open_set = true;
+  q.tail = q.buf.len;
+  return q;
+}
+
+fn rc_query_settable(m: RcMeta, i: int32) -> bool {
+  if (i == m.pk) { return false; }
+  var owned: int32 = RC_F_READ_ONLY | RC_F_VERSION | RC_F_CREATED | RC_F_UPDATED;
+  if ((m.fields[i].flags & owned) != 0) { return false; }
+  return true;
+}
+
+fn rc_query_put_set(q: RcQuery*, i: int32, v: RcValue) -> int32 {
+  var rc: int32 = rc_query_args_reserve(q, 1);
+  if (rc != RC_OK) { return rc; }
+  var mark: int64 = q->buf.len;
+  if (q->n_cols > 0) { rc = rc_query_put(q, ", "); }
+  if (rc == RC_OK) { rc = rc_query_put_ident(q, q->meta.fields[i].column); }
+  if (rc == RC_OK) { rc = rc_query_put(q, " = "); }
+  if (rc == RC_OK) { rc = rc_query_put_question(q); }
+  if (rc == RC_OK) {
+    rc = rc_stmt_field(&q->st, q->meta.fields[i]);
+  }
+  if (rc != RC_OK) {
+    q->buf.len = mark;
+    return rc;
+  }
+  q->n_cols = q->n_cols + 1;
+  q->tail = q->buf.len;
+  return rc_query_take_arg(q, v);  // reserved above, so it cannot fail
+}
+
+// v: borrowed; it must stay valid until the query has run.
+export fn rc_query_set(q: RcQuery*, column: string, v: RcValue) -> int32 {
+  if (q == 0) { return RC_ERR_USAGE; }
+  return rc_query_set_field(q, rc_meta_find(q->meta, column), v);
+}
+
+export fn rc_query_set_field(q: RcQuery*, field: int32, v: RcValue) -> int32 {
+  if (q == 0) { return RC_ERR_USAGE; }
+  if (q->err != RC_OK) { return q->err; }
+  if (q->kind != Q_KIND_UPDATE || !q->open_set) { return RC_ERR_USAGE; }
+  if (field < 0 || field >= q->meta.n_fields) { return RC_ERR_USAGE; }
+  if (!rc_query_settable(q->meta, field)) { return RC_ERR_USAGE; }
+  if (rc_nulls_has(q->set_mask, field)) { return RC_ERR_USAGE; }
+  var rc: int32 = rc_query_put_set(q, field, v);
+  if (rc == RC_OK) { q->set_mask = rc_nulls_set(q->set_mask, field); }
+  return rc;
+}
+
+fn rc_query_close_set(q: RcQuery*) -> int32 {
+  if (!q->open_set) { return RC_OK; }
+  if (q->n_cols == 0) { return RC_ERR_USAGE; }
+  if (rc_meta_any(q->meta, RC_F_UPDATED)) {
+    var now: int64 = 0;
+    var rc: int32 = rc_clock_now(&now);
+    if (rc != RC_OK) { return rc; }
+    var i: int32 = 0;
+    while (i < q->meta.n_fields) {
+      if ((q->meta.fields[i].flags & RC_F_UPDATED) != 0) {
+        rc = rc_query_put_set(q, i, RcTime(now));
+        if (rc != RC_OK) { return rc; }
+      }
+      i = i + 1;
+    }
+  }
+  q->open_set = false;
+  return RC_OK;
+}
+
+// m: borrowed, must outlive the query. rc_query_exec refuses a DELETE without a WHERE term.
+// Failure is reported in q.err.
+export fn rc_query_delete(m: RcMeta) -> RcQuery {
+  var q: RcQuery = rc_query_init(m, Q_KIND_DELETE);
+  if (q.err != RC_OK) { return q; }
+  var rc: int32 = rc_meta_check(m, 0);
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  rc = rc_query_put(&q, "DELETE FROM ");
+  if (rc == RC_OK) { rc = rc_query_put_ident(&q, m.table); }
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  q.tail = q.buf.len;
+  return q;
+}
+
+// m: borrowed, must outlive the query. Failure is reported in q.err, which rc_query_exec
+// returns.
+export fn rc_query_count(m: RcMeta) -> RcQuery {
+  var q: RcQuery = rc_query_init(m, Q_KIND_COUNT);
+  if (q.err != RC_OK) { return q; }
+  var rc: int32 = rc_meta_check(m, 0);
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  rc = rc_query_put(&q, "SELECT COUNT(*) FROM ");
+  if (rc == RC_OK) { rc = rc_query_put_ident(&q, m.table); }
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  q.tail = q.buf.len;
+  return q;
+}
+
+fn rc_query_update_build(m: RcMeta, mask: uint64) -> RcQuery {
+  var q: RcQuery = rc_query_init(m, Q_KIND_UPDATE);
+  if (q.err != RC_OK) { return q; }
+  var rc: int32 = rc_meta_check(m, 0);
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  if (mask == (uint64)0) { return rc_query_fail(&q, RC_ERR_USAGE); }
+  var i: int32 = m.n_fields;
+  while (i < RC_MAX_FIELDS) {
+    if (rc_nulls_has(mask, i)) { return rc_query_fail(&q, RC_ERR_USAGE); }
+    i = i + 1;
+  }
+
+  rc = rc_query_put(&q, "UPDATE ");
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  rc = rc_query_put_ident(&q, m.table);
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  rc = rc_query_put(&q, " SET ");
+  if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+  var n_cols: int32 = 0;
+  i = 0;
+  while (i < m.n_fields) {
+    if (rc_nulls_has(mask, i)) {
+      if (i == m.pk) { return rc_query_fail(&q, RC_ERR_USAGE); }
+      if ((m.fields[i].flags & RC_F_READ_ONLY) != 0) {
+        return rc_query_fail(&q, RC_ERR_USAGE);
+      }
+      if ((m.fields[i].flags & (RC_F_VERSION | RC_F_CREATED | RC_F_UPDATED)) != 0) {
+        return rc_query_fail(&q, RC_ERR_USAGE);
+      }
+      if (n_cols > 0) {
+        rc = rc_query_put(&q, ", ");
+        if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+      }
+      rc = rc_query_put_ident(&q, m.fields[i].column);
+      if (rc == RC_OK) { rc = rc_query_put(&q, " = "); }
+      if (rc == RC_OK) { rc = rc_query_put_question(&q); }
+      if (rc == RC_OK) { rc = rc_stmt_field(&q.st, m.fields[i]); }
+      if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+      n_cols = n_cols + 1;
+    }
+    i = i + 1;
+  }
+  i = 0;
+  while (i < m.n_fields) {
+    if ((m.fields[i].flags & RC_F_UPDATED) != 0) {
+      rc = rc_query_put(&q, ", ");
+      if (rc == RC_OK) { rc = rc_query_put_ident(&q, m.fields[i].column); }
+      if (rc == RC_OK) { rc = rc_query_put(&q, " = "); }
+      if (rc == RC_OK) { rc = rc_query_put_question(&q); }
+      if (rc == RC_OK) { rc = rc_stmt_field(&q.st, m.fields[i]); }
+      if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+      n_cols = n_cols + 1;
+    }
+    i = i + 1;
+  }
+  var vf: int32 = rc_meta_version(m);
+  if (vf >= 0) {
+    rc = rc_query_put(&q, ", ");
+    if (rc == RC_OK) { rc = rc_query_put_ident(&q, m.fields[vf].column); }
+    if (rc == RC_OK) { rc = rc_query_put(&q, " = "); }
+    if (rc == RC_OK) { rc = rc_query_put_question(&q); }
+    if (rc == RC_OK) { rc = rc_stmt_field(&q.st, m.fields[vf]); }
+    if (rc != RC_OK) { return rc_query_fail(&q, rc); }
+    n_cols = n_cols + 1;
+  }
+  q.n_rows = 1;
+  q.n_cols = n_cols;
+  q.tail = q.buf.len;
+  return q;
+}
+
+// Appends the next value: a batch INSERT cell (row major) or the next SET value. v is borrowed and must stay valid until the query has run.
+// Returns RC_OK, RC_ERR_USAGE if q takes no more values, or RC_ERR_NOMEM or RC_ERR_RANGE when the argv cannot grow.
+export fn rc_query_push_arg(q: RcQuery*, v: RcValue) -> int32 {
+  if (q == 0) { return RC_ERR_USAGE; }
+  if (q->err != RC_OK) { return q->err; }
+  if (q->kind != Q_KIND_INSERT && q->kind != Q_KIND_UPDATE) { return RC_ERR_USAGE; }
+  if (q->open_set) { return RC_ERR_USAGE; }
+  if (q->n_rows <= 0 || q->n_cols <= 0) { return RC_ERR_USAGE; }
+  var want: int32 = q->n_rows * q->n_cols;
+  if (q->n_args >= want) { return RC_ERR_USAGE; }
+  return rc_query_take_arg(q, v);
+}
+
+fn rc_query_cmp_text(op: int32) -> string {
+  if (op == RC_CMP_EQ) { return " = "; }
+  if (op == RC_CMP_NE) { return " <> "; }
+  if (op == RC_CMP_LT) { return " < "; }
+  if (op == RC_CMP_LE) { return " <= "; }
+  if (op == RC_CMP_GT) { return " > "; }
+  if (op == RC_CMP_GE) { return " >= "; }
+  return "";
+}
+
+export fn rc_query_where_field(q: RcQuery*, field: int32, op: int32,
+                               v: RcValue) -> int32 {
+  var rc: int32 = rc_query_ready_where(q);
+  if (rc != RC_OK) { return rc; }
+  if (field < 0 || field >= q->meta.n_fields) { return RC_ERR_USAGE; }
+  var text: string = rc_query_cmp_text(op);
+  if (text == "") { return RC_ERR_USAGE; }
+  if (rc_value_is_null(v)) {
+    if (op == RC_CMP_EQ) { return rc_query_where_null_field(q, field); }
+    if (op == RC_CMP_NE) { return rc_query_where_not_null_field(q, field); }
+    return RC_ERR_USAGE;
+  }
+  rc = rc_query_close_set(q);
+  if (rc != RC_OK) { return rc; }
+
+  rc = rc_query_args_reserve(q, 1);
+  if (rc != RC_OK) { return rc; }
+  rc = rc_stmt_term(&q->st, q->meta.fields[field].column, op, q->n_args, 1);
+  if (rc != RC_OK) { return rc; }
+  var mark: int64 = q->buf.len;
+  rc = rc_query_begin_where(q);
+  if (rc == RC_OK) { rc = rc_query_put_ident(q, q->meta.fields[field].column); }
+  if (rc == RC_OK) { rc = rc_query_put(q, text); }
+  if (rc == RC_OK) { rc = rc_query_put_question(q); }
+  if (rc != RC_OK) {
+    q->buf.len = mark;
+    q->st.n_terms = q->st.n_terms - 1;
+    return rc;
+  }
+  return rc_query_take_arg(q, v);  // reserved above, so it cannot fail
+}
+
+export fn rc_query_where_null_field(q: RcQuery*, field: int32) -> int32 {
+  var rc: int32 = rc_query_ready_where(q);
+  if (rc != RC_OK) { return rc; }
+  if (field < 0 || field >= q->meta.n_fields) { return RC_ERR_USAGE; }
+  rc = rc_query_close_set(q);
+  if (rc != RC_OK) { return rc; }
+  rc = rc_stmt_term(&q->st, q->meta.fields[field].column, RC_W_NULL, q->n_args, 0);
+  if (rc != RC_OK) { return rc; }
+  var mark: int64 = q->buf.len;
+  rc = rc_query_begin_where(q);
+  if (rc == RC_OK) { rc = rc_query_put_ident(q, q->meta.fields[field].column); }
+  if (rc == RC_OK) { rc = rc_query_put(q, " IS NULL"); }
+  if (rc != RC_OK) {
+    q->buf.len = mark;
+    q->st.n_terms = q->st.n_terms - 1;
+    return rc;
+  }
+  return RC_OK;
+}
+
+export fn rc_query_where_not_null_field(q: RcQuery*, field: int32) -> int32 {
+  var rc: int32 = rc_query_ready_where(q);
+  if (rc != RC_OK) { return rc; }
+  if (field < 0 || field >= q->meta.n_fields) { return RC_ERR_USAGE; }
+  rc = rc_query_close_set(q);
+  if (rc != RC_OK) { return rc; }
+  rc = rc_stmt_term(&q->st, q->meta.fields[field].column, RC_W_NOT_NULL, q->n_args, 0);
+  if (rc != RC_OK) { return rc; }
+  var mark: int64 = q->buf.len;
+  rc = rc_query_begin_where(q);
+  if (rc == RC_OK) { rc = rc_query_put_ident(q, q->meta.fields[field].column); }
+  if (rc == RC_OK) { rc = rc_query_put(q, " IS NOT NULL"); }
+  if (rc != RC_OK) {
+    q->buf.len = mark;
+    q->st.n_terms = q->st.n_terms - 1;
+    return rc;
+  }
+  return RC_OK;
+}
+
+export fn rc_query_where_in_field(q: RcQuery*, field: int32, vals: RcValue*,
+                                  n: int32) -> int32 {
+  var rc: int32 = rc_query_ready_where(q);
+  if (rc != RC_OK) { return rc; }
+  if (field < 0 || field >= q->meta.n_fields) { return RC_ERR_USAGE; }
+  if (n <= 0) { return RC_ERR_USAGE; }
+  if (vals == 0) { return RC_ERR_USAGE; }
+
+  rc = rc_query_close_set(q);
+  if (rc != RC_OK) { return rc; }
+  rc = rc_query_args_reserve(q, n);
+  if (rc != RC_OK) { return rc; }
+  rc = rc_stmt_term(&q->st, q->meta.fields[field].column, RC_W_IN, q->n_args, n);
+  if (rc != RC_OK) { return rc; }
+  var mark: int64 = q->buf.len;
+  rc = rc_query_begin_where(q);
+  if (rc == RC_OK) { rc = rc_query_put_ident(q, q->meta.fields[field].column); }
+  if (rc == RC_OK) { rc = rc_query_put(q, " IN ("); }
+  var i: int32 = 0;
+  while (rc == RC_OK && i < n) {
+    if (i > 0) { rc = rc_query_put(q, ", "); }
+    if (rc == RC_OK) { rc = rc_query_put_question(q); }
+    i = i + 1;
+  }
+  if (rc == RC_OK) { rc = rc_query_put(q, ")"); }
+  if (rc != RC_OK) {
+    q->buf.len = mark;
+    q->st.n_terms = q->st.n_terms - 1;
+    return rc;
+  }
+  i = 0;
+  while (i < n) {
+    q->args[q->n_args] = vals[i];
+    q->n_args = q->n_args + 1;
+    i = i + 1;
+  }
+  return RC_OK;
+}
+
+export fn rc_query_order_by_field(q: RcQuery*, field: int32, dir: int32) -> int32 {
+  var rc: int32 = rc_query_ready_select(q);
+  if (rc != RC_OK) { return rc; }
+  if (field < 0 || field >= q->meta.n_fields) { return RC_ERR_USAGE; }
+  if (dir != RC_ASC && dir != RC_DESC) { return RC_ERR_USAGE; }
+  var asc: bool = dir == RC_ASC;
+  if (q->phase > Q_PHASE_ORDER) { return RC_ERR_USAGE; }
+  var mark: int64 = q->buf.len;
+  if (q->n_order == 0) {
+    rc = rc_query_put(q, " ORDER BY ");
+  } else {
+    rc = rc_query_put(q, ", ");
+  }
+  if (rc == RC_OK) { rc = rc_query_put_ident(q, q->meta.fields[field].column); }
+  if (rc == RC_OK) {
+    if (asc) {
+      rc = rc_query_put(q, " ASC");
+    } else {
+      rc = rc_query_put(q, " DESC");
+    }
+  }
+  if (rc != RC_OK) {
+    q->buf.len = mark;
+    return rc;
+  }
+  rc = rc_stmt_order(&q->st, q->meta.fields[field].column, !asc);
+  if (rc != RC_OK) {
+    q->buf.len = mark;
+    return rc;
+  }
+  q->n_order = q->n_order + 1;
+  q->phase = Q_PHASE_ORDER;
+  return RC_OK;
+}
+
+// RC_ERR_NOMEM when the text cannot grow.
+export fn rc_query_limit(q: RcQuery*, n: int64) -> int32 {
+  var rc: int32 = rc_query_ready_select(q);
+  if (rc != RC_OK) { return rc; }
+  if (n < 0) { return RC_ERR_USAGE; }
+  if (!q->dial.has_limit) { return RC_ERR_UNSUPPORTED; }
+  if (q->phase > Q_PHASE_ORDER) { return RC_ERR_USAGE; }
+  var mark: int64 = q->buf.len;
+  rc = rc_query_put(q, " LIMIT ");
+  if (rc == RC_OK) { rc = rc_buf_put_i64(&q->buf, n); }
+  if (rc != RC_OK) {
+    q->buf.len = mark;
+    return rc;
+  }
+  q->phase = Q_PHASE_LIMIT;
+  q->st.limit = n;
+  return RC_OK;
+}
+
+// RC_ERR_NOMEM when the text cannot grow.
+export fn rc_query_offset(q: RcQuery*, n: int64) -> int32 {
+  var rc: int32 = rc_query_ready_select(q);
+  if (rc != RC_OK) { return rc; }
+  if (n < 0) { return RC_ERR_USAGE; }
+  if (q->phase > Q_PHASE_LIMIT) { return RC_ERR_USAGE; }
+  var mark: int64 = q->buf.len;
+  rc = rc_query_put(q, " OFFSET ");
+  if (rc == RC_OK) { rc = rc_buf_put_i64(&q->buf, n); }
+  if (rc != RC_OK) {
+    q->buf.len = mark;
+    return rc;
+  }
+  q->phase = Q_PHASE_OFFSET;
+  q->st.offset = n;
+  return RC_OK;
+}
+
+export fn rc_query_join_field(q: RcQuery*, target: RcMeta, local_field: int32,
+                              foreign_field: int32, kind: int32) -> int32 {
+  var rc: int32 = rc_query_ready_select(q);
+  if (rc != RC_OK) { return rc; }
+  if (kind != RC_JOIN_INNER && kind != RC_JOIN_LEFT) { return RC_ERR_USAGE; }
+  if (local_field < 0 || local_field >= q->meta.n_fields) { return RC_ERR_USAGE; }
+  if (foreign_field < 0 || foreign_field >= target.n_fields) {
+    return RC_ERR_USAGE;
+  }
+  if (q->phase > Q_PHASE_ORDER) { return RC_ERR_USAGE; }
+
+  var mark: int64 = q->buf.len;
+  if (kind == RC_JOIN_LEFT) {
+    rc = rc_query_put(q, " LEFT JOIN ");
+  } else {
+    rc = rc_query_put(q, " JOIN ");
+  }
+  if (rc == RC_OK) { rc = rc_query_put_ident(q, target.table); }
+  if (rc == RC_OK) { rc = rc_query_put(q, " ON "); }
+  if (rc == RC_OK) { rc = rc_query_put_ident(q, q->meta.table); }
+  if (rc == RC_OK) { rc = rc_query_put(q, "."); }
+  if (rc == RC_OK) {
+    rc = rc_query_put_ident(q, q->meta.fields[local_field].column);
+  }
+  if (rc == RC_OK) { rc = rc_query_put(q, " = "); }
+  if (rc == RC_OK) { rc = rc_query_put_ident(q, target.table); }
+  if (rc == RC_OK) { rc = rc_query_put(q, "."); }
+  if (rc == RC_OK) {
+    rc = rc_query_put_ident(q, target.fields[foreign_field].column);
+  }
+  if (rc != RC_OK) {
+    q->buf.len = mark;
+    return rc;
+  }
+
+  var at: int64 = q->tail;
+  var jlen: int64 = q->buf.len - mark;
+  var la: int64 = mark - at;
+  if (la > 0) {
+    rc_query_rotate_left(q->buf.data + at, la + jlen, la);
+  }
+  q->tail = at + jlen;
+  q->st.n_joins = q->st.n_joins + 1;
+  return RC_OK;
+}
+
+// RC_ERR_NOMEM: the text, argv or RcStmt cannot grow. RC_ERR_RANGE: the argv would need
+// more than 2^31-1 cells.
+
+fn rc_query_find(q: RcQuery*, column: string) -> int32 {
+  if (q == 0) { return -1; }
+  return rc_meta_find(q->meta, column);
+}
+
+// v: borrowed; it must stay valid until the query has run.
+export fn rc_query_where(q: RcQuery*, column: string, op: int32, v: RcValue) -> int32 {
+  if (q == 0) { return RC_ERR_USAGE; }
+  return rc_query_where_field(q, rc_query_find(q, column), op, v);
+}
+
+// vals: n values; the array is copied, the cells are borrowed and must stay valid until the
+// query has run.
+export fn rc_query_where_in(q: RcQuery*, column: string, vals: RcValue*,
+                            n: int32) -> int32 {
+  if (q == 0) { return RC_ERR_USAGE; }
+  return rc_query_where_in_field(q, rc_query_find(q, column), vals, n);
+}
+
+export fn rc_query_where_null(q: RcQuery*, column: string) -> int32 {
+  if (q == 0) { return RC_ERR_USAGE; }
+  return rc_query_where_null_field(q, rc_query_find(q, column));
+}
+
+export fn rc_query_where_not_null(q: RcQuery*, column: string) -> int32 {
+  if (q == 0) { return RC_ERR_USAGE; }
+  return rc_query_where_not_null_field(q, rc_query_find(q, column));
+}
+
+// RC_ERR_NOMEM when the text or RcStmt cannot grow.
+export fn rc_query_order_by(q: RcQuery*, column: string, dir: int32) -> int32 {
+  if (q == 0) { return RC_ERR_USAGE; }
+  return rc_query_order_by_field(q, rc_query_find(q, column), dir);
+}
+
+// target: the joined table; read during the call only. RC_ERR_NOMEM when the text cannot
+// grow.
+export fn rc_query_join(q: RcQuery*, target: RcMeta, local: string, foreign: string,
+                        kind: int32) -> int32 {
+  if (q == 0) { return RC_ERR_USAGE; }
+  return rc_query_join_field(q, target, rc_query_find(q, local),
+                             rc_meta_find(target, foreign), kind);
+}
+
+// Returns a borrowed view into q's buffer, valid until the next call that changes q or
+// rc_query_free; "" when q is 0 or construction failed.
+export fn rc_query_sql(q: RcQuery*) -> string {
+  if (q == 0) { return ""; }
+  return rc_buf_text(&q->buf);
+}
+
+export fn rc_query_args(q: RcQuery*) -> RcValue* {
+  if (q == 0) { return 0; }
+  return q->args;
+}
+
+export fn rc_query_n_args(q: RcQuery*) -> int32 {
+  if (q == 0) { return 0; }
+  return q->n_args;
+}
+
+// out: receives the result; it is overwritten, not freed, so pass an empty or already freed
+// RcResult. Free it with rc_result_free.
+export fn rc_query_exec(q: RcQuery*, a: RcAdapter*, out: RcResult*) -> int32 {
+  if (q == 0 || a == 0 || out == 0) { return RC_ERR_USAGE; }
+  if (q->err != RC_OK) { return q->err; }
+  if (q->kind == Q_KIND_INSERT) {
+    if (q->n_rows <= 0 || q->n_cols <= 0) { return RC_ERR_USAGE; }
+    if (q->n_args != q->n_rows * q->n_cols) { return RC_ERR_USAGE; }
+  }
+  if (q->kind == Q_KIND_UPDATE) {
+    if (q->open_set) { return RC_ERR_USAGE; }
+    if (q->n_args < q->n_cols) { return RC_ERR_USAGE; }
+    if (q->phase != Q_PHASE_WHERE) { return RC_ERR_USAGE; }
+  }
+  if (q->kind == Q_KIND_DELETE && q->phase != Q_PHASE_WHERE) { return RC_ERR_USAGE; }
+  return rc_adapter_run(a, rc_buf_text(&q->buf), &q->st, q->args, q->n_args, out);
+}
+
+export fn rc_query_stmt(q: RcQuery*) -> RcStmt* {
+  if (q == 0) { return 0; }
+  q->st.args = q->args;
+  q->st.n_args = q->n_args;
+  return &q->st;
+}
+
+// It does not release the cells: they are borrowed, and releasing them here would
+// double-free the caller's text.
+export fn rc_query_free(q: RcQuery*) {
+  if (q == 0) { return; }
+  rc_buf_free(&q->buf);
+  rc_stmt_free(&q->st);
+  if (q->args != 0) {
+    free(q->args);
+    q->args = 0;
+  }
+  q->n_args = 0;
+  q->n_cap = 0;
+}

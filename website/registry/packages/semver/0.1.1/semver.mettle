@@ -1,0 +1,7 @@
+// Semantic Versioning 2.0.0: re-exports every module.
+
+import "semver/version";
+import "semver/compare";
+import "semver/range";
+import "semver/npm";
+import "semver/cargo";

@@ -1,0 +1,257 @@
+// raize_api/types: descriptions of the values an API reads and writes.
+import "std/mem";
+import "raize_core/str/str";
+
+export const RAPI_T_ANY: int32 = 0;
+export const RAPI_T_STRING: int32 = 1;
+export const RAPI_T_INT: int32 = 2;
+export const RAPI_T_NUMBER: int32 = 3;
+export const RAPI_T_BOOL: int32 = 4;
+export const RAPI_T_OBJECT: int32 = 5;
+export const RAPI_T_ARRAY: int32 = 6;
+
+export const RAPI_FIELDS_MAX: int32 = 32;
+export const RAPI_ENUM_MAX: int32 = 16;
+export const RAPI_UNSET: int64 = -9223372036854775807;
+
+export struct RapiField {
+  name: string;
+  type: RapiType*;
+  offset: int64;
+  required: bool;  // must be present in a request body
+  read_only: bool;
+  desc: string;
+}
+
+export struct RapiType {
+  kind: int32;
+  name: string;
+  format: string;
+  desc: string;
+  size: int64;
+  nullable: bool;
+  min_len: int64;  // strings: least UTF-8 code points, RAPI_UNSET when free
+  max_len: int64;
+  minimum: int64;  // ints: least value, RAPI_UNSET when free
+  maximum: int64;
+  min_items: int64;
+  max_items: int64;
+  enum_vals: string[16];
+  nenum: int32;
+  items: RapiType*;
+  fields: RapiField[32];
+  nfields: int32;
+  closed: bool;
+  example: string;
+}
+
+var g_rapi_track: bool = false;
+var g_rapi_track_ptrs: rawptr[1024];
+var g_rapi_track_np: int32 = 0;
+var g_rapi_track_slots: (RapiType**)[128];
+var g_rapi_track_ns: int32 = 0;
+
+fn rapi__remember(p: rawptr) {
+  if (g_rapi_track && g_rapi_track_np < 1024) {
+    g_rapi_track_ptrs[g_rapi_track_np] = p;
+    g_rapi_track_np = g_rapi_track_np + 1;
+  }
+}
+
+export fn rapi__track_begin() {
+  g_rapi_track = true;
+  g_rapi_track_np = 0;
+  g_rapi_track_ns = 0;
+}
+
+export fn rapi__type_cached(slot: RapiType**) {
+  if (g_rapi_track && g_rapi_track_ns < 128) {
+    g_rapi_track_slots[g_rapi_track_ns] = slot;
+    g_rapi_track_ns = g_rapi_track_ns + 1;
+  }
+}
+
+export fn rapi__track_end() {
+  for i in 0..g_rapi_track_ns { *g_rapi_track_slots[i] = (RapiType*)0; }
+  for i in 0..g_rapi_track_np { free(g_rapi_track_ptrs[i]); }
+  g_rapi_track = false;
+  g_rapi_track_np = 0;
+  g_rapi_track_ns = 0;
+}
+
+fn rapi__dup(s: string) -> string {
+  if (s.length == 0) { return ""; }
+  var p: uint8* = (uint8*)malloc((int64)s.length);
+  memcpy((rawptr)p, (rawptr)s.chars, (int64)s.length);
+  rapi__remember((rawptr)p);
+  return rz_str_view(p, (int64)s.length);
+}
+
+fn rapi__type_new(kind: int32, size: int64) -> RapiType* {
+  var t: RapiType* = (RapiType*)calloc(1, sizeof(RapiType));
+  rapi__remember((rawptr)t);
+  t->kind = kind;
+  t->size = size;
+  t->name = "";
+  t->format = "";
+  t->desc = "";
+  t->example = "";
+  t->min_len = RAPI_UNSET;
+  t->max_len = RAPI_UNSET;
+  t->minimum = RAPI_UNSET;
+  t->maximum = RAPI_UNSET;
+  t->min_items = RAPI_UNSET;
+  t->max_items = RAPI_UNSET;
+  return t;
+}
+
+export fn rapi_string_t() -> RapiType* { return rapi__type_new(RAPI_T_STRING, (int64)sizeof(string)); }
+
+export fn rapi_int64_t() -> RapiType* {
+  var t: RapiType* = rapi__type_new(RAPI_T_INT, 8);
+  t->format = "int64";
+  return t;
+}
+
+export fn rapi_int32_t() -> RapiType* {
+  var t: RapiType* = rapi__type_new(RAPI_T_INT, 4);
+  t->format = "int32";
+  t->minimum = -2147483648;
+  t->maximum = 2147483647;
+  return t;
+}
+
+export fn rapi_number_t() -> RapiType* {
+  var t: RapiType* = rapi__type_new(RAPI_T_NUMBER, 8);
+  t->format = "double";
+  return t;
+}
+
+export fn rapi_bool_t() -> RapiType* { return rapi__type_new(RAPI_T_BOOL, 1); }
+
+export fn rapi_any_t() -> RapiType* { return rapi__type_new(RAPI_T_ANY, (int64)sizeof(string)); }
+
+export fn rapi_array_t(items: RapiType*) -> RapiType* {
+  var t: RapiType* = rapi__type_new(RAPI_T_ARRAY, 24);
+  t->items = items;
+  return t;
+}
+
+export fn rapi_object_t(name: string, size: int64) -> RapiType* {
+  var t: RapiType* = rapi__type_new(RAPI_T_OBJECT, size);
+  t->name = rapi__dup(name);
+  return t;
+}
+
+export fn rapi_field(t: RapiType*, name: string, ft: RapiType*, offset: int64, required: bool) -> RapiField* {
+  if (t == 0 || t->kind != RAPI_T_OBJECT || t->nfields >= RAPI_FIELDS_MAX) { return (RapiField*)0; }
+  var f: RapiField* = &t->fields[t->nfields];
+  f->name = rapi__dup(name);
+  f->type = ft;
+  f->offset = offset;
+  f->required = required;
+  f->read_only = false;
+  f->desc = "";
+  t->nfields = t->nfields + 1;
+  return f;
+}
+
+/// The field named `name`, or 0.
+export fn rapi_field_get(t: RapiType*, name: string) -> RapiField* {
+  if (t == 0) { return (RapiField*)0; }
+  for i in 0..t->nfields {
+    if (rz_str_eq(t->fields[i].name, name)) { return &t->fields[i]; }
+  }
+  return (RapiField*)0;
+}
+
+/// Index of field `name`, or -1.
+export fn rapi_field_index(t: RapiType*, name: string) -> int32 {
+  if (t == 0) { return -1; }
+  for i in 0..t->nfields {
+    if (rz_str_eq(t->fields[i].name, name)) { return (int32)i; }
+  }
+  return -1;
+}
+
+// Constraints. Each returns its type so calls can be chained into a field.
+
+/// Strings: length limits in code points (RAPI_UNSET for no limit).
+export fn rapi_len(t: RapiType*, min: int64, max: int64) -> RapiType* {
+  t->min_len = min;
+  t->max_len = max;
+  return t;
+}
+
+/// Integers: value limits (RAPI_UNSET for no limit).
+export fn rapi_range(t: RapiType*, min: int64, max: int64) -> RapiType* {
+  t->minimum = min;
+  t->maximum = max;
+  return t;
+}
+
+/// Arrays: item count limits.
+export fn rapi_items(t: RapiType*, min: int64, max: int64) -> RapiType* {
+  t->min_items = min;
+  t->max_items = max;
+  return t;
+}
+
+export fn rapi_enum(t: RapiType*, value: string) -> RapiType* {
+  if (t->nenum < RAPI_ENUM_MAX) {
+    t->enum_vals[t->nenum] = rapi__dup(value);
+    t->nenum = t->nenum + 1;
+  }
+  return t;
+}
+
+export fn rapi_format(t: RapiType*, format: string) -> RapiType* {
+  t->format = rapi__dup(format);
+  return t;
+}
+
+export fn rapi_desc(t: RapiType*, desc: string) -> RapiType* {
+  t->desc = rapi__dup(desc);
+  return t;
+}
+
+export fn rapi_example(t: RapiType*, json: string) -> RapiType* {
+  t->example = rapi__dup(json);
+  return t;
+}
+
+export fn rapi_nullable(t: RapiType*) -> RapiType* {
+  t->nullable = true;
+  return t;
+}
+
+/// Objects: unknown members are an error instead of being ignored.
+export fn rapi_closed(t: RapiType*) -> RapiType* {
+  t->closed = true;
+  return t;
+}
+
+export fn rapi_require(t: RapiType*, name: string, required: bool) -> RapiType* {
+  var f: RapiField* = rapi_field_get(t, name);
+  if (f != 0) { f->required = required; }
+  return t;
+}
+
+export fn rapi_read_only(t: RapiType*, name: string) -> RapiType* {
+  var f: RapiField* = rapi_field_get(t, name);
+  if (f != 0) { f->read_only = true; f->required = false; }
+  return t;
+}
+
+export fn rapi_retype(t: RapiType*, name: string, ft: RapiType*) -> RapiType* {
+  var f: RapiField* = rapi_field_get(t, name);
+  if (f != 0 && ft != 0) { f->type = ft; }
+  return t;
+}
+
+/// The type of field `name` (to add constraints in place), or 0.
+export fn rapi_field_type(t: RapiType*, name: string) -> RapiType* {
+  var f: RapiField* = rapi_field_get(t, name);
+  if (f == 0) { return (RapiType*)0; }
+  return f->type;
+}

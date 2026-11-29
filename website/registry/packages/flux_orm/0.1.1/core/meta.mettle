@@ -1,0 +1,505 @@
+// Model metadata, generated from the compiler.
+
+import "std/mem";
+
+import "status";
+import "value";
+
+// RC_F_PK marks the primary key (at most one, and it must be NOT NULL)
+export const RC_F_PK: int32 = 1;
+export const RC_F_AUTO: int32 = 2;
+export const RC_F_NOT_NULL: int32 = 4;
+export const RC_F_UNIQUE: int32 = 8;
+export const RC_F_READ_ONLY: int32 = 16;  // never written after insert
+export const RC_F_TIMESTAMP: int32 = 32;
+// At most one per table, RC_T_I64 and NOT NULL, never the primary key.
+export const RC_F_VERSION: int32 = 64;
+// CREATED is set on insert and never written again.
+export const RC_F_CREATED: int32 = 128;
+export const RC_F_UPDATED: int32 = 256;
+
+export const RC_MAX_FIELDS: int32 = 64;
+
+export struct RcField {
+  name: string;
+  column: string;
+  kind: Kind;
+  ty: int32;
+  offset: int32;
+  size: int32;
+  flags: int32;
+}
+
+// `fields` is borrowed from the schema that built it (core/schema) and must outlive every
+// copy.
+export struct RcMeta {
+  table: string;
+  name: string;
+  size: int32;
+  // the field array, in struct order; borrowed.
+  fields: RcField*;
+  n_fields: int32;
+  pk: int32;
+}
+
+export struct RcColumn {
+  index: int32;
+  column: string;
+  ty: int32;
+  // RC_F_* flags to add; existing flags are never cleared.
+  flags: int32;
+}
+
+// Everything else stores RC_T_* and never looks at Kind again.
+
+// Never returns RC_T_TIME: that needs an override.
+export fn rc_kind_type(k: Kind) -> int32 {
+  if (k == Kind.Bool) { return RC_T_BOOL; }
+  if (k == Kind.Int8 || k == Kind.Int16 || k == Kind.Int32 || k == Kind.Int64) {
+    return RC_T_I64;
+  }
+  if (k == Kind.Uint8 || k == Kind.Uint16 || k == Kind.Uint32) { return RC_T_I64; }
+  if (k == Kind.Uint64) { return RC_T_U64; }
+  if (k == Kind.Float32 || k == Kind.Float64) { return RC_T_F64; }
+  if (k == Kind.String) { return RC_T_TEXT; }
+  if (k == Kind.Enum) { return RC_T_I64; }
+  return RC_T_UNSUPPORTED;
+}
+
+export fn rc_nulls_has(mask: uint64, i: int32) -> bool {
+  if (i < 0 || i >= RC_MAX_FIELDS) { return false; }
+  var bit: uint64 = (uint64)1 << (uint64)i;
+  if ((mask & bit) != (uint64)0) { return true; }
+  return false;
+}
+
+export fn rc_nulls_set(mask: uint64, i: int32) -> uint64 {
+  if (i < 0 || i >= RC_MAX_FIELDS) { return mask; }
+  return mask | ((uint64)1 << (uint64)i);
+}
+
+export fn rc_nulls_clear(mask: uint64, i: int32) -> uint64 {
+  if (i < 0 || i >= RC_MAX_FIELDS) { return mask; }
+  return mask & ~((uint64)1 << (uint64)i);
+}
+
+export fn rc_meta_field(m: RcMeta, i: int32) -> RcField {
+  if (i < 0 || i >= m.n_fields) {
+    var bad: RcField;
+    bad.name = "";
+    bad.column = "";
+    bad.kind = Kind.Void;
+    bad.ty = RC_T_UNSUPPORTED;
+    bad.offset = 0;
+    bad.size = 0;
+    bad.flags = 0;
+    return bad;
+  }
+  return m.fields[i];
+}
+
+export fn rc_meta_find(m: RcMeta, name: string) -> int32 {
+  var i: int32 = 0;
+  while (i < m.n_fields) {
+    if (m.fields[i].name == name) { return i; }
+    i = i + 1;
+  }
+  i = 0;
+  while (i < m.n_fields) {
+    if (m.fields[i].column == name) { return i; }
+    i = i + 1;
+  }
+  return -1;
+}
+
+export fn rc_meta_pk(m: RcMeta) -> int32 { return m.pk; }
+
+export fn rc_meta_any(m: RcMeta, flags: int32) -> bool {
+  var i: int32 = 0;
+  while (i < m.n_fields) {
+    if ((m.fields[i].flags & flags) != 0) { return true; }
+    i = i + 1;
+  }
+  return false;
+}
+
+export fn rc_meta_version(m: RcMeta) -> int32 {
+  var i: int32 = 0;
+  while (i < m.n_fields) {
+    if ((m.fields[i].flags & RC_F_VERSION) != 0) { return i; }
+    i = i + 1;
+  }
+  return -1;
+}
+
+export fn rc_meta_is_auto(m: RcMeta) -> bool {
+  if (m.pk < 0 || m.pk >= m.n_fields) { return false; }
+  if ((m.fields[m.pk].flags & RC_F_AUTO) != 0) { return true; }
+  return false;
+}
+
+export fn rc_meta_apply(m: RcMeta*, c: RcColumn) -> int32 {
+  if (m == 0) { return RC_ERR_USAGE; }
+  if (c.index < 0 || c.index >= m->n_fields) { return RC_ERR_USAGE; }
+  if (c.column.length > (uint64)0) { m->fields[c.index].column = c.column; }
+  if (c.ty != RC_T_NULL) { m->fields[c.index].ty = c.ty; }
+  m->fields[c.index].flags = m->fields[c.index].flags | c.flags;
+  return RC_OK;
+}
+
+// Takes a pointer because it writes m->pk. cols: overrides, applied in order; may be 0 when
+// `n_cols` is 0.
+export fn rc_meta_finalize(m: RcMeta*, cols: RcColumn*, n_cols: int32) -> int32 {
+  if (m == 0) { return RC_ERR_USAGE; }
+  if (n_cols > 0 && cols == 0) { return RC_ERR_USAGE; }
+  var i: int32 = 0;
+  while (i < n_cols) {
+    var rc: int32 = rc_meta_apply(m, cols[i]);
+    if (rc != RC_OK) { return rc; }
+    i = i + 1;
+  }
+  m->pk = -1;
+  i = 0;
+  while (i < m->n_fields) {
+    if ((m->fields[i].flags & RC_F_PK) != 0) {
+      if (m->pk >= 0) { return RC_ERR_USAGE; }
+      m->pk = i;
+    }
+    i = i + 1;
+  }
+  return rc_meta_check(*m, 0);
+}
+
+// bad: may be 0; receives the offending field index for a per-field failure and -1 on
+// success. For the table-wide checks it is -1, or the last field for the PK checks.
+export fn rc_meta_check(m: RcMeta, bad: int32*) -> int32 {
+  if (bad != 0) { *bad = -1; }
+  if (m.fields == 0 || m.n_fields <= 0) { return RC_ERR_USAGE; }
+  if (m.n_fields > RC_MAX_FIELDS) { return RC_ERR_UNSUPPORTED; }
+  if (m.size <= 0) { return RC_ERR_USAGE; }
+  if (m.table.length == (uint64)0) { return RC_ERR_USAGE; }
+
+  var i: int32 = 0;
+  while (i < m.n_fields) {
+    if (bad != 0) { *bad = i; }
+    if (m.fields[i].name.length == (uint64)0) { return RC_ERR_USAGE; }
+    if (m.fields[i].column.length == (uint64)0) { return RC_ERR_USAGE; }
+    if (m.fields[i].ty == RC_T_UNSUPPORTED) { return RC_ERR_UNSUPPORTED; }
+    if (m.fields[i].offset < 0) { return RC_ERR_USAGE; }
+    if (m.fields[i].size <= 0) { return RC_ERR_USAGE; }
+    if (m.fields[i].offset + m.fields[i].size > m.size) { return RC_ERR_USAGE; }
+    if ((m.fields[i].flags & RC_F_AUTO) != 0 && m.fields[i].ty != RC_T_I64) {
+      return RC_ERR_UNSUPPORTED;
+    }
+    if ((m.fields[i].flags & RC_F_AUTO) != 0 && (m.fields[i].flags & RC_F_PK) == 0) {
+      return RC_ERR_USAGE;
+    }
+    var stamp: int32 = m.fields[i].flags & (RC_F_CREATED | RC_F_UPDATED);
+    if (stamp != 0) {
+      if (m.fields[i].ty != RC_T_TIME) { return RC_ERR_UNSUPPORTED; }
+      if (stamp == (RC_F_CREATED | RC_F_UPDATED)) { return RC_ERR_USAGE; }
+      if ((m.fields[i].flags & (RC_F_PK | RC_F_VERSION)) != 0) { return RC_ERR_USAGE; }
+    }
+    if ((m.fields[i].flags & RC_F_VERSION) != 0) {
+      if (m.fields[i].ty != RC_T_I64) { return RC_ERR_UNSUPPORTED; }
+      if ((m.fields[i].flags & RC_F_NOT_NULL) == 0) { return RC_ERR_USAGE; }
+      if ((m.fields[i].flags & RC_F_PK) != 0) { return RC_ERR_USAGE; }
+    }
+    var j: int32 = i + 1;
+    while (j < m.n_fields) {
+      if (m.fields[i].column == m.fields[j].column) { return RC_ERR_USAGE; }
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+  // Exactly one PK flag, and pk must point at it.
+  var pk_count: int32 = 0;
+  var pk_at: int32 = -1;
+  i = 0;
+  while (i < m.n_fields) {
+    if ((m.fields[i].flags & RC_F_PK) != 0) {
+      pk_count = pk_count + 1;
+      pk_at = i;
+      if ((m.fields[i].flags & RC_F_NOT_NULL) == 0) { return RC_ERR_USAGE; }
+    }
+    i = i + 1;
+  }
+  if (pk_count > 1) { return RC_ERR_USAGE; }
+  var n_version: int32 = 0;
+  i = 0;
+  while (i < m.n_fields) {
+    if ((m.fields[i].flags & RC_F_VERSION) != 0) {
+      n_version = n_version + 1;
+      if (n_version > 1) {
+        if (bad != 0) { *bad = i; }
+        return RC_ERR_USAGE;
+      }
+    }
+    i = i + 1;
+  }
+  if (pk_count == 1 && m.pk != pk_at) { return RC_ERR_USAGE; }
+  if (pk_count == 0 && m.pk != -1) { return RC_ERR_USAGE; }
+  if (bad != 0) { *bad = -1; }
+  return RC_OK;
+}
+
+export fn rc_meta_get(m: RcMeta, model: rawptr, nulls: uint64, i: int32,
+                     out: RcValue*) -> int32 {
+  if (out == 0 || model == 0) { return RC_ERR_USAGE; }
+  if (i < 0 || i >= m.n_fields) { return RC_ERR_USAGE; }
+  if (rc_nulls_has(nulls, i)) { *out = RcNull; return RC_OK; }
+  var at: uint8* = (uint8*)model + (int64)m.fields[i].offset;
+  switch (m.fields[i].kind) {
+    case Kind.Bool: {
+      var p: bool* = (bool*)at;
+      *out = RcBool(*p);
+      return RC_OK;
+    }
+    case Kind.Int8: {
+      var p: int8* = (int8*)at;
+      *out = RcInt((int64)*p);
+      return RC_OK;
+    }
+    case Kind.Int16: {
+      var p: int16* = (int16*)at;
+      *out = RcInt((int64)*p);
+      return RC_OK;
+    }
+    case Kind.Int32: {
+      var p: int32* = (int32*)at;
+      *out = RcInt((int64)*p);
+      return RC_OK;
+    }
+    case Kind.Int64: {
+      var p: int64* = (int64*)at;
+      if (m.fields[i].ty == RC_T_TIME) {
+        *out = RcTime(*p);
+        return RC_OK;
+      }
+      *out = RcInt(*p);
+      return RC_OK;
+    }
+    case Kind.Uint8: {
+      var p: uint8* = (uint8*)at;
+      *out = RcInt((int64)*p);
+      return RC_OK;
+    }
+    case Kind.Uint16: {
+      var p: uint16* = (uint16*)at;
+      *out = RcInt((int64)*p);
+      return RC_OK;
+    }
+    case Kind.Uint32: {
+      var p: uint32* = (uint32*)at;
+      *out = RcInt((int64)*p);
+      return RC_OK;
+    }
+    case Kind.Uint64: {
+      var p: uint64* = (uint64*)at;
+      *out = RcUint(*p);
+      return RC_OK;
+    }
+    case Kind.Float32: {
+      var p: float32* = (float32*)at;
+      *out = RcFloat((float64)*p);
+      return RC_OK;
+    }
+    case Kind.Float64: {
+      var p: float64* = (float64*)at;
+      *out = RcFloat(*p);
+      return RC_OK;
+    }
+    case Kind.String: {
+      var p: string* = (string*)at;
+      *out = RcText(*p);
+      return RC_OK;
+    }
+    case Kind.Enum: {
+      if (m.fields[i].size == 1) {
+        var p: int8* = (int8*)at;
+        *out = RcInt((int64)*p);
+        return RC_OK;
+      }
+      if (m.fields[i].size == 2) {
+        var p: int16* = (int16*)at;
+        *out = RcInt((int64)*p);
+        return RC_OK;
+      }
+      if (m.fields[i].size == 4) {
+        var p: int32* = (int32*)at;
+        *out = RcInt((int64)*p);
+        return RC_OK;
+      }
+      var p: int64* = (int64*)at;
+      *out = RcInt(*p);
+      return RC_OK;
+    }
+    default: { return RC_ERR_UNSUPPORTED; }
+  }
+}
+
+fn rc_range_ok(v: int64, lo: int64, hi: int64) -> bool {
+  if (v < lo) { return false; }
+  if (v > hi) { return false; }
+  return true;
+}
+
+// RC_ERR_RANGE when the number does not fit the field (enums must be >= 0)
+export fn rc_meta_set(m: RcMeta, model: rawptr, nulls: uint64*, i: int32,
+                      v: RcValue) -> int32 {
+  if (model == 0 || nulls == 0) { return RC_ERR_USAGE; }
+  if (i < 0 || i >= m.n_fields) { return RC_ERR_USAGE; }
+  var f: RcField = m.fields[i];
+  var at: uint8* = (uint8*)model + (int64)f.offset;
+
+  if (rc_value_is_null(v)) {
+    if ((f.flags & RC_F_NOT_NULL) != 0) { return RC_ERR_CONSTRAINT; }
+    memset((rawptr)at, 0, (int64)f.size);
+    *nulls = rc_nulls_set(*nulls, i);
+    return RC_OK;
+  }
+
+  switch (f.kind) {
+    case Kind.Bool: {
+      var b: bool = false;
+      var rc: int32 = RC_OK;
+      match (v) {
+        case RcInt(x): {
+          if (x != (int64)0 && x != (int64)1) { return RC_ERR_RANGE; }
+          b = x == (int64)1;
+        }
+        case RcNull: { rc = rc_value_as_bool(v, &b); }
+        case RcBool(_x): { rc = rc_value_as_bool(v, &b); }
+        case RcUint(_x): { rc = rc_value_as_bool(v, &b); }
+        case RcFloat(_x): { rc = rc_value_as_bool(v, &b); }
+        case RcTime(_x): { rc = rc_value_as_bool(v, &b); }
+        case RcText(_x): { rc = rc_value_as_bool(v, &b); }
+        case RcBlob(_x): { rc = rc_value_as_bool(v, &b); }
+      }
+      if (rc != RC_OK) { return rc; }
+      var p: bool* = (bool*)at;
+      *p = b;
+      break;
+    }
+    case Kind.Int8: {
+      var x: int64 = 0;
+      var rc: int32 = rc_value_as_i64(v, &x);
+      if (rc != RC_OK) { return rc; }
+      if (!rc_range_ok(x, -128, 127)) { return RC_ERR_RANGE; }
+      var p: int8* = (int8*)at;
+      *p = (int8)x;
+      break;
+    }
+    case Kind.Int16: {
+      var x: int64 = 0;
+      var rc: int32 = rc_value_as_i64(v, &x);
+      if (rc != RC_OK) { return rc; }
+      if (!rc_range_ok(x, -32768, 32767)) { return RC_ERR_RANGE; }
+      var p: int16* = (int16*)at;
+      *p = (int16)x;
+      break;
+    }
+    case Kind.Int32: {
+      var x: int64 = 0;
+      var rc: int32 = rc_value_as_i64(v, &x);
+      if (rc != RC_OK) { return rc; }
+      if (!rc_range_ok(x, -2147483648, 2147483647)) { return RC_ERR_RANGE; }
+      var p: int32* = (int32*)at;
+      *p = (int32)x;
+      break;
+    }
+    case Kind.Int64: {
+      var x: int64 = 0;
+      var rc: int32 = rc_value_as_i64(v, &x);
+      if (rc != RC_OK) { return rc; }
+      var p: int64* = (int64*)at;
+      *p = x;
+      break;
+    }
+    case Kind.Uint8: {
+      var x: uint64 = 0;
+      var rc: int32 = rc_value_as_u64(v, &x);
+      if (rc != RC_OK) { return rc; }
+      if (x > (uint64)255) { return RC_ERR_RANGE; }
+      var p: uint8* = (uint8*)at;
+      *p = (uint8)x;
+      break;
+    }
+    case Kind.Uint16: {
+      var x: uint64 = 0;
+      var rc: int32 = rc_value_as_u64(v, &x);
+      if (rc != RC_OK) { return rc; }
+      if (x > (uint64)65535) { return RC_ERR_RANGE; }
+      var p: uint16* = (uint16*)at;
+      *p = (uint16)x;
+      break;
+    }
+    case Kind.Uint32: {
+      var x: uint64 = 0;
+      var rc: int32 = rc_value_as_u64(v, &x);
+      if (rc != RC_OK) { return rc; }
+      if (x > (uint64)4294967295) { return RC_ERR_RANGE; }
+      var p: uint32* = (uint32*)at;
+      *p = (uint32)x;
+      break;
+    }
+    case Kind.Uint64: {
+      var x: uint64 = 0;
+      var rc: int32 = rc_value_as_u64(v, &x);
+      if (rc != RC_OK) { return rc; }
+      var p: uint64* = (uint64*)at;
+      *p = x;
+      break;
+    }
+    case Kind.Float32: {
+      var x: float64 = 0.0;
+      var rc: int32 = rc_value_as_f64(v, &x);
+      if (rc != RC_OK) { return rc; }
+      if (x > 3.402823466e38 || x < -3.402823466e38) { return RC_ERR_RANGE; }
+      var p: float32* = (float32*)at;
+      *p = (float32)x;
+      break;
+    }
+    case Kind.Float64: {
+      var x: float64 = 0.0;
+      var rc: int32 = rc_value_as_f64(v, &x);
+      if (rc != RC_OK) { return rc; }
+      var p: float64* = (float64*)at;
+      *p = x;
+      break;
+    }
+    case Kind.String: {
+      var s: string;
+      var rc: int32 = rc_value_as_text(v, &s);
+      if (rc != RC_OK) { return rc; }
+      var p: string* = (string*)at;
+      *p = s;
+      break;
+    }
+    case Kind.Enum: {
+      var x: int64 = 0;
+      var rc: int32 = rc_value_as_i64(v, &x);
+      if (rc != RC_OK) { return rc; }
+      if (f.size == 1) {
+        if (!rc_range_ok(x, 0, 127)) { return RC_ERR_RANGE; }
+        var p: int8* = (int8*)at;
+        *p = (int8)x;
+      } else if (f.size == 2) {
+        if (!rc_range_ok(x, 0, 32767)) { return RC_ERR_RANGE; }
+        var p: int16* = (int16*)at;
+        *p = (int16)x;
+      } else if (f.size == 4) {
+        if (!rc_range_ok(x, 0, 2147483647)) { return RC_ERR_RANGE; }
+        var p: int32* = (int32*)at;
+        *p = (int32)x;
+      } else {
+        var p: int64* = (int64*)at;
+        *p = x;
+      }
+      break;
+    }
+    default: { return RC_ERR_UNSUPPORTED; }
+  }
+  *nulls = rc_nulls_clear(*nulls, i);
+  return RC_OK;
+}

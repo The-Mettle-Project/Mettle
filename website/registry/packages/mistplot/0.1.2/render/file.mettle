@@ -1,0 +1,54 @@
+//! File output: writes a buffer, or a chart's SVG, to a path.
+
+import "std/io";
+import "mistplot/core/error";
+import "mistplot/core/mem";
+import "mistplot/core/buf";
+import "mistplot/chart/chart";
+import "mistplot/render/svg";
+
+/// Writes the bytes of b to path, replacing the file.
+///
+/// @error MP_ERR_IO the open, write or close failed; a failed write leaves a truncated file.
+export fn mp_buf_save(b: MpBuf*, path: string) -> int32 {
+  var n: int64 = (int64)path.length;
+  if (b == 0 || n == 0 || n > 4096) { return MP_ERR_ARG; }
+  var p: uint8* = (uint8*)mp_alloc(n + 1);
+  if (p == 0) { return MP_ERR_ALLOC; }
+  var i: int64 = 0;
+  var bad: bool = false;
+  while (i < n) {
+    p[i] = path.chars[i];
+    if (p[i] == 0) { bad = true; }
+    i = i + 1;
+  }
+  p[n] = 0;
+  var rc: int32 = MP_ERR_ARG;
+  if (!bad) {
+    var mode: string = "wb";
+    var fp: cstring = fopen((cstring)p, mode.chars);
+    rc = MP_ERR_IO;
+    if (fp != 0) {
+      var len: int64 = mp_buf_len(b);
+      var wrote: int64 = 0;
+      if (len > 0) { wrote = fwrite((cstring)b->data, 1, len, fp); }
+      var closed: int32 = fclose(fp);
+      if (wrote == len && closed == 0) { rc = MP_OK; }
+    }
+  }
+  mp_free((rawptr)p);
+  return rc;
+}
+
+/// Renders a chart as SVG at w x h px and writes it to path.
+///
+/// @error MP_ERR_IO the file could not be written.
+export fn mp_chart_save_svg(c: MpChart*, w: float64, h: float64, path: string) -> int32 {
+  if (c == 0) { return MP_ERR_ARG; }
+  var b: MpBuf* = mp_buf_new(8192);
+  if (b == 0) { return MP_ERR_ALLOC; }
+  var rc: int32 = mp_chart_svg(c, w, h, b);
+  if (rc == MP_OK) { rc = mp_buf_save(b, path); }
+  mp_buf_free(b);
+  return rc;
+}

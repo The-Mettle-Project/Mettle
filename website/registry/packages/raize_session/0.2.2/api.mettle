@@ -1,0 +1,111 @@
+// raize_session/api: what handlers and guards call: session values, rotation,
+
+import "ses/session";
+import "raize_core/str/str";
+import "raize_core/core/status";
+import "raize_core/context/arena";
+import "raize_core/context/context";
+import "state";
+
+/// returns: the value, or "" when there is no session or no such key
+/// owns:    a copy in the request arena; valid until the handler returns
+export fn rz_session_get(ctx: RzContext*, key: string) -> string {
+  var r: Rz_SesReq* = rz__ses_req(ctx);
+  if (r == 0 || !ses_is_live(&r->s)) { return rz_str_empty(); }
+  var v: string = rz_str_empty();
+  if (ses_data_get(&r->s, key, &v) != SES_OK) { return rz_str_empty(); }
+  return rz_arena_str(ctx->arena, v);
+}
+
+/// returns: RZ_OK; RZ_E_INVALID (key or value too long, session full);
+/// owns:    copies key and value
+export fn rz_session_put(ctx: RzContext*, key: string, value: string) -> int32 {
+  if (rz__ses_req(ctx) == 0) { return RZ_E_USAGE; }
+  var r: Rz_SesReq* = rz__ses_ensure(ctx);
+  if (r == 0) { return RZ_E_IO; }
+  return rz__ses_status(ses_data_set(&r->s, key, value));
+}
+
+export fn rz_session_delete(ctx: RzContext*, key: string) {
+  var r: Rz_SesReq* = rz__ses_req(ctx);
+  if (r == 0 || !ses_is_live(&r->s)) { return; }
+  ses_data_del(&r->s, key);
+}
+
+/// returns: RZ_OK; RZ_E_USAGE (no rz_use_session); RZ_E_IO (the store refused; the
+/// old id still works)
+export fn rz_session_rotate(ctx: RzContext*) -> int32 {
+  var r: Rz_SesReq* = rz__ses_req(ctx);
+  if (r == 0) { return RZ_E_USAGE; }
+  if (!ses_is_live(&r->s)) {
+    if (rz__ses_ensure(ctx) == 0) { return RZ_E_IO; }
+    return RZ_OK;
+  }
+  var rc: int32 = ses_rotate(&rz__ses_global()->m, &r->s, r->now, &r->tok);
+  if (rc != SES_OK) { return rz__ses_status(rc); }
+  r->set_cookie = true;
+  return RZ_OK;
+}
+
+/// owns:    copies subject
+export fn rz_session_login(ctx: RzContext*, subject: string) -> int32 {
+  if (rz__ses_req(ctx) == 0) { return RZ_E_USAGE; }
+  var r: Rz_SesReq* = rz__ses_ensure(ctx);
+  if (r == 0) { return RZ_E_IO; }
+  var rc: int32 = ses_set_subject(&rz__ses_global()->m, &r->s, subject);
+  if (rc != SES_OK) { return rz__ses_status(rc); }
+  return rz_session_rotate(ctx);
+}
+
+export fn rz_session_drop(ctx: RzContext*) {
+  var r: Rz_SesReq* = rz__ses_req(ctx);
+  if (r == 0) { return; }
+  if (ses_is_live(&r->s)) { ses_revoke(&rz__ses_global()->m, &r->s); }
+  r->s.live = false;
+  ses_token_wipe(&r->tok);
+  r->set_cookie = false;
+  r->clear = true;
+}
+
+/// returns: true when there is one
+export fn rz_session_id_present(ctx: RzContext*) -> bool {
+  var r: Rz_SesReq* = rz__ses_req(ctx);
+  if (r == 0) { return false; }
+  return ses_is_live(&r->s);
+}
+
+/// returns: the token (43 characters), or "" outside the middleware or when the
+/// store refused a new session
+export fn rz_csrf_token(ctx: RzContext*) -> string {
+  var r: Rz_SesReq* = rz__ses_ensure(ctx);
+  if (r == 0) { return rz_str_empty(); }
+  var t: SesToken;
+  if (ses_csrf_token(&r->s, &t) != SES_OK) { return rz_str_empty(); }
+  return rz_arena_str(ctx->arena, ses_token_str(&t));
+}
+
+/// owns:    copies kind and msg
+export fn rz_flash_put(ctx: RzContext*, kind: string, msg: string) -> int32 {
+  if (rz__ses_req(ctx) == 0) { return RZ_E_USAGE; }
+  var r: Rz_SesReq* = rz__ses_ensure(ctx);
+  if (r == 0) { return RZ_E_IO; }
+  return rz__ses_status(ses_flash_add(&r->s, kind, msg));
+}
+
+/// returns: the message, or "" when there is none (left)
+/// owns:    a copy in the request arena; valid until the handler returns
+export fn rz_flash_take(ctx: RzContext*, kind: string) -> string {
+  var r: Rz_SesReq* = rz__ses_req(ctx);
+  if (r == 0 || !ses_is_live(&r->s)) { return rz_str_empty(); }
+  var n: int32 = ses_flash_count(&r->s);
+  for i in 0..n {
+    var k: string = rz_str_empty();
+    var t: string = rz_str_empty();
+    var bit: int32 = 1 << i;
+    if ((r->taken & bit) == 0 && ses_flash_at(&r->s, i, &k, &t) == SES_OK && rz_str_eq(k, kind)) {
+      r->taken = r->taken | bit;
+      return rz_arena_str(ctx->arena, t);
+    }
+  }
+  return rz_str_empty();
+}

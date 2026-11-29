@@ -1,0 +1,58 @@
+//! Monotone cubic tangents (Steffen's method) for smoothing a polyline without overshoot.
+//! Callers split their points into runs of strictly increasing finite x first.
+//! @internal
+
+import "std/math";
+import "mistplot/core/error";
+
+fn smooth_sign(v: float64) -> float64 {
+  if (v > 0.0) { return 1.0; }
+  if (v < 0.0) { return -1.0; }
+  return 0.0;
+}
+
+fn smooth_mid(s0: float64, s1: float64, h0: float64, h1: float64) -> float64 {
+  var p: float64 = (s0 * h1 + s1 * h0) / (h0 + h1);
+  var a: float64 = fabs(s0);
+  var b: float64 = fabs(s1);
+  var c: float64 = 0.5 * fabs(p);
+  var m: float64 = a;
+  if (b < m) { m = b; }
+  if (c < m) { m = c; }
+  return (smooth_sign(s0) + smooth_sign(s1)) * m;
+}
+
+/// Computes the tangent dy/dx at every point of a run for monotone cubic smoothing.
+/// Interior tangents follow Steffen; each end uses its one-sided secant.
+///
+/// @param out Receives n tangents; may not alias xs or ys.
+/// @error MP_ERR_ARG a pointer is 0 (with n > 0), n < 0, or x is not finite and strictly increasing; out is not written.
+export fn mp_smooth_slopes(xs: float64*, ys: float64*, n: int64, out: float64*) -> int32 {
+  if (n < 0) { return MP_ERR_ARG; }
+  if (n == 0) { return MP_OK; }
+  if (xs == 0 || ys == 0 || out == 0) { return MP_ERR_ARG; }
+  var i: int64 = 0;
+  while (i < n) {
+    if (is_finite(xs[i]) == 0 || is_finite(ys[i]) == 0) { return MP_ERR_ARG; }
+    if (i > 0 && !(xs[i] > xs[i - 1])) { return MP_ERR_ARG; }
+    i = i + 1;
+  }
+  if (n == 1) {
+    out[0] = 0.0;
+    return MP_OK;
+  }
+  var h0: float64 = xs[1] - xs[0];
+  var s0: float64 = (ys[1] - ys[0]) / h0;
+  out[0] = s0;
+  i = 1;
+  while (i < n - 1) {
+    var h1: float64 = xs[i + 1] - xs[i];
+    var s1: float64 = (ys[i + 1] - ys[i]) / h1;
+    out[i] = smooth_mid(s0, s1, h0, h1);
+    h0 = h1;
+    s0 = s1;
+    i = i + 1;
+  }
+  out[n - 1] = s0;
+  return MP_OK;
+}

@@ -1,0 +1,68 @@
+// Value types and size limits. Every struct here is fixed size and holds no pointers, so it can be copied by value,
+// kept on the stack, and persisted byte for byte by a store.
+
+import "std/conv";
+
+/// SES_SUBJECT_CAP: longest subject (user id or other opaque owner id), bytes.
+export const SES_SUBJECT_CAP: int32 = 256;
+/// SES_DATA_CAP: bytes of encoded session data (each entry costs
+/// 3 + key length + value length).
+export const SES_DATA_CAP: int32 = 4096;
+/// SES_DATA_KEY_MAX: longest data key, bytes (keys are 1..64 bytes).
+export const SES_DATA_KEY_MAX: int32 = 64;
+/// SES_DATA_VALUE_MAX: longest data value, bytes (0..1024).
+export const SES_DATA_VALUE_MAX: int32 = 1024;
+export const SES_DATA_ENTRIES_MAX: int32 = 32;
+/// SES_FLASH_CAP: bytes of encoded flash messages per session (each costs
+/// 3 + kind length + text length).
+export const SES_FLASH_CAP: int32 = 1024;
+/// SES_FLASH_KIND_MAX: longest flash kind ("notice", "error"), bytes (1..32).
+export const SES_FLASH_KIND_MAX: int32 = 32;
+/// SES_FLASH_TEXT_MAX: longest flash text, bytes (0..512).
+export const SES_FLASH_TEXT_MAX: int32 = 512;
+export const SES_FLASH_MAX: int32 = 8;
+/// SES_TOKEN_CAP: capacity of a SesToken's text, bytes (a 64-byte token is
+/// 86 base64url characters).
+export const SES_TOKEN_CAP: int32 = 128;
+export const SES_RECORD_VERSION: int32 = 1;
+
+export struct SesToken {
+  b: uint8[128];
+  len: int64;
+}
+
+/// csrf         32 random bytes behind ses_csrf_token
+/// created      unix seconds at ses_create
+export struct SesRecord {
+  hash: uint8[32];
+  csrf: uint8[32];
+  created: int64;
+  last_seen: int64;
+  expires: int64;
+  abs_expires: int64;
+  rotated: int64;
+  revoked: int64;
+  subject_len: int64;
+  data_len: int64;
+  flash_len: int64;
+  subject: uint8[256];
+  data: uint8[4096];
+  flash: uint8[1024];
+}
+
+export struct SesSession {
+  rec: SesRecord;
+  flash_in: uint8[1024];
+  flash_in_len: int64;
+  saved_seen: int64;
+  dirty: bool;
+  live: bool;
+  readonly: bool;
+}
+
+/// returns: the base64url text ("" for an empty token)
+/// owns: the view borrows t; never free it; copy it before wiping t
+export fn ses_token_str(t: SesToken*) -> string {
+  if (t == 0) { return ""; }
+  return str_from_bytes((cstring)&t->b[0], t->len);
+}

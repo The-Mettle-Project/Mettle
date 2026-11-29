@@ -1,0 +1,109 @@
+// raize_session/state: the settings rz_use_session publishes and the per-request
+
+import "std/mem";
+import "ses/session";
+import "raize_core/str/str";
+import "raize_core/core/status";
+import "raize_core/context/arena";
+import "raize_core/context/header";
+import "raize_core/context/response";
+import "raize_core/context/context";
+import "raize_core/context/date";
+
+export const RZ__SES_MAX_EXEMPT: int32 = 8;
+
+export const RZ__SES_SUBJECT: string = "raize";
+
+export struct Rz_SesGlobal {
+  m: SesManager;
+  cookie: string;
+  secure: bool;
+  same_site: int32;
+  exempt: string[8];
+  nexempt: int32;
+}
+
+export struct Rz_SesReq {
+  s: SesSession;
+  tok: SesToken;
+  now: int64;  // unix seconds when the request started
+  set_cookie: bool;
+  clear: bool;
+  taken: int32;
+}
+
+var g_rz_ses: Rz_SesGlobal* = 0;
+
+/// returns: the settings
+export fn rz__ses_global() -> Rz_SesGlobal* {
+  return g_rz_ses;
+}
+
+/// owns:    takes `g`
+export fn rz__ses_publish(g: Rz_SesGlobal*) {
+  g_rz_ses = g;
+}
+
+/// returns: the state
+export fn rz__ses_req(ctx: RzContext*) -> Rz_SesReq* {
+  if (ctx == 0 || g_rz_ses == 0) { return 0; }
+  return (Rz_SesReq*)ctx->session;
+}
+
+/// returns: the state, or 0 outside the middleware or when the store refused
+export fn rz__ses_ensure(ctx: RzContext*) -> Rz_SesReq* {
+  var r: Rz_SesReq* = rz__ses_req(ctx);
+  if (r == 0) { return 0; }
+  if (ses_is_live(&r->s)) { return r; }
+  if (ses_create(&g_rz_ses->m, RZ__SES_SUBJECT, r->now, &r->tok, &r->s) != SES_OK) { return 0; }
+  r->set_cookie = true;
+  r->clear = false;
+  r->taken = 0;
+  return r;
+}
+
+export fn rz__ses_status(rc: int32) -> int32 {
+  if (rc == SES_OK) { return RZ_OK; }
+  if (rc == SES_E_NOT_FOUND || rc == SES_E_EXPIRED || rc == SES_E_REVOKED) { return RZ_E_NOT_FOUND; }
+  if (rc == SES_E_LIMIT) { return RZ_E_INVALID; }
+  if (rc == SES_E_ARG || rc == SES_E_INVALID || rc == SES_E_SPACE) { return RZ_E_INVALID; }
+  return RZ_E_IO;
+}
+
+fn rz__ses_add_line(ctx: RzContext*, line: string) -> int32 {
+  var resp: RzResponse* = ctx->resp;
+  if (resp == 0) { return RZ_E_USAGE; }
+  if (resp->header_count >= RZ_MAX_RESP_HEADERS) { return RZ_E_FULL; }
+  var v: string = rz_arena_str(ctx->arena, line);
+  if (v.chars == 0) { return RZ_E_NOMEM; }
+  var at: int32 = resp->header_count;
+  resp->headers[at].name = "Set-Cookie";
+  resp->headers[at].value = v;
+  resp->header_count = at + 1;
+  return RZ_OK;
+}
+
+/// returns: RZ_OK, or RZ_E_FULL / RZ_E_INVALID / RZ_E_NOMEM (no cookie set)
+export fn rz__ses_write_cookie(ctx: RzContext*, r: Rz_SesReq*, clear: bool) -> int32 {
+  var g: Rz_SesGlobal* = g_rz_ses;
+  var o: SesCookieOpts;
+  ses_cookie_defaults(&o);
+  o.secure = g->secure;
+  o.same_site = g->same_site;
+  var b: uint8[512];
+  var n: int64 = 0;
+  var rc: int32 = SES_OK;
+  if (clear) {
+    rc = ses_cookie_clear(&b[0], 512, &n, g->cookie, &o);
+  } else {
+    o.max_age = ses_max_age(&g->m, &r->s, r->now);
+    rc = ses_cookie_format(&b[0], 512, &n, g->cookie, ses_token_str(&r->tok), &o);
+  }
+  if (rc != SES_OK) { return rz__ses_status(rc); }
+  return rz__ses_add_line(ctx, rz_str_view(&b[0], n));
+}
+
+/// returns: unix seconds
+export fn rz__ses_now() -> int64 {
+  return rz_time_epoch();
+}

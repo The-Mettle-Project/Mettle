@@ -1,0 +1,224 @@
+// raize_auth/store: the storage contracts a backend implements. raize_auth
+
+import "std/mem";
+import "std/conv";
+import "cryptex/cryptex";
+import "status";
+
+/// Longest token scope, in bytes (space-separated scope names).
+export const RA_SCOPE_CAP: int32 = 128;
+/// Longest token label, in bytes (a name the user gave the token).
+export const RA_LABEL_CAP: int32 = 64;
+
+/// owns:    plain value; key is SHA-256 of the token text, never the token
+export struct RaToken {
+  key: uint8[32];
+  owner: int64;
+  created: int64;
+  expires: int64;
+  last_used: int64;
+  revoked: int32;
+  scope_len: int32;
+  scope: uint8[128];
+  label_len: int32;
+  label: uint8[64];
+}
+
+/// owns:    plain value; key is SHA-256 of the lockout key text
+export struct RaCounter {
+  key: uint8[32];
+  failures: int32;
+  window_start: int64;
+  locked_until: int64;
+}
+
+/// owns:    plain value; hash is an Argon2id string (ra_password_text form)
+export struct RaCredential {
+  owner: int64;
+  disabled: int32;
+  hash: CrPwHash;
+}
+
+/// owns:    the app owns ctx and the backend
+export struct RaCredStore {
+  ctx: rawptr;
+  get: fn(rawptr, string, RaCredential*) -> int32 with alloc, syscall;
+  set_hash: fn(rawptr, int64, CrPwHash*) -> int32 with alloc, syscall;
+}
+
+/// Lockout counters, keyed by 32 bytes.
+/// owns:    the app owns ctx and the backend
+export struct RaCounterStore {
+  ctx: rawptr;
+  get: fn(rawptr, uint8*, RaCounter*) -> int32 with alloc, syscall;
+  put: fn(rawptr, RaCounter*) -> int32 with alloc, syscall;
+  del: fn(rawptr, uint8*) -> int32 with alloc, syscall;
+  prune: fn(rawptr, int64, int64) -> int32 with alloc, syscall;
+}
+
+/// API tokens, keyed by 32 bytes, listable by owner.
+/// owns:    the app owns ctx and the backend
+export struct RaTokenStore {
+  ctx: rawptr;
+  put: fn(rawptr, RaToken*) -> int32 with alloc, syscall;
+  get: fn(rawptr, uint8*, RaToken*) -> int32 with alloc, syscall;
+  del: fn(rawptr, uint8*) -> int32 with alloc, syscall;
+  list: fn(rawptr, int64, int64, RaToken*, int32) -> int32 with alloc, syscall;
+  prune: fn(rawptr, int64) -> int32 with alloc, syscall;
+}
+
+/// owns:    borrows each store; the app keeps them alive while RaAuth is used
+export struct RaStores {
+  creds: RaCredStore*;
+  counters: RaCounterStore*;
+  tokens: RaTokenStore*;
+}
+
+/// returns: true when s is non-null and get and set_hash are set
+export fn ra_store_cred_complete(s: RaCredStore*) -> bool {
+  if (s == 0) { return false; }
+  return s->get != 0 && s->set_hash != 0;
+}
+
+/// returns: true when s is non-null and get, put, del and prune are set
+export fn ra_store_ctr_complete(s: RaCounterStore*) -> bool {
+  if (s == 0) { return false; }
+  return s->get != 0 && s->put != 0 && s->del != 0 && s->prune != 0;
+}
+
+/// returns: true when s is non-null and put, get, del, list and prune are set
+export fn ra_store_tok_complete(s: RaTokenStore*) -> bool {
+  if (s == 0) { return false; }
+  if (s->put == 0 || s->get == 0 || s->del == 0) { return false; }
+  return s->list != 0 && s->prune != 0;
+}
+
+/// returns: the scope ("" for none)
+/// owns:    borrows t; copy it before t changes
+export fn ra_token_scope(t: RaToken*) -> string {
+  return str_from_bytes((cstring)&t->scope[0], (int64)t->scope_len);
+}
+
+/// returns: RA_OK, RA_E_USAGE (null t), or RA_E_INVALID (too long)
+/// owns:    copies scope into t
+export fn ra_token_set_scope(t: RaToken*, scope: string) -> int32 {
+  if (t == 0) { return RA_E_USAGE; }
+  if (scope.length > (uint64)RA_SCOPE_CAP) { return RA_E_INVALID; }
+  if (scope.length > 0) { memcpy(&t->scope[0], scope.chars, (int64)scope.length); }
+  t->scope_len = (int32)scope.length;
+  return RA_OK;
+}
+
+/// returns: the label ("" for none)
+/// owns:    borrows t; copy it before t changes
+export fn ra_token_label(t: RaToken*) -> string {
+  return str_from_bytes((cstring)&t->label[0], (int64)t->label_len);
+}
+
+/// returns: RA_OK, RA_E_USAGE (null t), or RA_E_INVALID (too long)
+/// owns:    copies label into t
+export fn ra_token_set_label(t: RaToken*, label: string) -> int32 {
+  if (t == 0) { return RA_E_USAGE; }
+  if (label.length > (uint64)RA_LABEL_CAP) { return RA_E_INVALID; }
+  if (label.length > 0) { memcpy(&t->label[0], label.chars, (int64)label.length); }
+  t->label_len = (int32)label.length;
+  return RA_OK;
+}
+
+/// returns: RA_OK, RA_E_NOT_FOUND (no such user), RA_E_USAGE, or the backend's error
+/// owns:    the backend copies into *out
+export fn ra_store_cred_get(s: RaCredStore*, login: string, out: RaCredential*) -> int32 {
+  if (!ra_store_cred_complete(s) || out == 0 || login.length == 0) { return RA_E_USAGE; }
+  return s->get(s->ctx, login, out);
+}
+
+/// returns: RA_OK, RA_E_NOT_FOUND (no such user), RA_E_USAGE, or the backend's error
+/// owns:    the backend copies *h
+export fn ra_store_cred_set_hash(s: RaCredStore*, owner: int64, h: CrPwHash*) -> int32 {
+  if (!ra_store_cred_complete(s) || h == 0) { return RA_E_USAGE; }
+  return s->set_hash(s->ctx, owner, h);
+}
+
+/// returns: RA_OK, RA_E_NOT_FOUND, RA_E_USAGE, or the backend's error
+/// owns:    the backend copies into *out
+export fn ra_store_ctr_get(s: RaCounterStore*, key: uint8*, out: RaCounter*) -> int32 {
+  if (!ra_store_ctr_complete(s) || key == 0 || out == 0) { return RA_E_USAGE; }
+  return s->get(s->ctx, key, out);
+}
+
+/// returns: RA_OK, RA_E_USAGE, or the backend's error
+/// owns:    the backend copies *c
+export fn ra_store_ctr_put(s: RaCounterStore*, c: RaCounter*) -> int32 {
+  if (!ra_store_ctr_complete(s) || c == 0) { return RA_E_USAGE; }
+  return s->put(s->ctx, c);
+}
+
+/// returns: RA_OK, RA_E_NOT_FOUND, RA_E_USAGE, or the backend's error
+export fn ra_store_ctr_del(s: RaCounterStore*, key: uint8*) -> int32 {
+  if (!ra_store_ctr_complete(s) || key == 0) { return RA_E_USAGE; }
+  return s->del(s->ctx, key);
+}
+
+/// returns: the number of rows removed, or an error (< 0)
+export fn ra_store_ctr_prune(s: RaCounterStore*, now: int64, before: int64) -> int32 {
+  if (!ra_store_ctr_complete(s)) { return RA_E_USAGE; }
+  return s->prune(s->ctx, now, before);
+}
+
+/// returns: RA_OK, RA_E_USAGE (null or incomplete store, null t), or the backend's error
+/// owns:    the backend copies *t
+export fn ra_store_tok_put(s: RaTokenStore*, t: RaToken*) -> int32 {
+  if (!ra_store_tok_complete(s) || t == 0) { return RA_E_USAGE; }
+  return s->put(s->ctx, t);
+}
+
+/// returns: RA_OK, RA_E_NOT_FOUND, RA_E_USAGE, or the backend's error
+/// owns:    the backend copies into *out
+export fn ra_store_tok_get(s: RaTokenStore*, key: uint8*, out: RaToken*) -> int32 {
+  if (!ra_store_tok_complete(s) || key == 0 || out == 0) { return RA_E_USAGE; }
+  return s->get(s->ctx, key, out);
+}
+
+/// returns: RA_OK, RA_E_NOT_FOUND, RA_E_USAGE, or the backend's error
+export fn ra_store_tok_del(s: RaTokenStore*, key: uint8*) -> int32 {
+  if (!ra_store_tok_complete(s) || key == 0) { return RA_E_USAGE; }
+  return s->del(s->ctx, key);
+}
+
+/// returns: the count written (0 = no more), or an error (< 0)
+/// owns:    the backend copies into out[0..count]
+export fn ra_store_tok_list(s: RaTokenStore*, owner: int64, skip: int64, out: RaToken*, cap: int32) -> int32 {
+  if (!ra_store_tok_complete(s) || out == 0 || cap < 1 || skip < 0) { return RA_E_USAGE; }
+  return s->list(s->ctx, owner, skip, out, cap);
+}
+
+/// returns: the number of rows removed, or an error (< 0)
+export fn ra_store_tok_prune(s: RaTokenStore*, now: int64) -> int32 {
+  if (!ra_store_tok_complete(s)) { return RA_E_USAGE; }
+  return s->prune(s->ctx, now);
+}
+
+@test fn t_ra_store_incomplete() -> int32 {
+  var cs: RaCredStore;
+  var ks: RaCounterStore;
+  var ts: RaTokenStore;
+  if (ra_store_cred_complete(&cs) || ra_store_ctr_complete(&ks) || ra_store_tok_complete(&ts)) { return 1; }
+  if (ra_store_cred_complete((RaCredStore*)0)) { return 2; }
+  var t: RaToken;
+  if (ra_store_tok_put(&ts, &t) != RA_E_USAGE) { return 3; }
+  if (ra_store_tok_prune((RaTokenStore*)0, 0) != RA_E_USAGE) { return 4; }
+  return 0;
+}
+
+@test fn t_ra_token_fields() -> int32 {
+  var t: RaToken;
+  if (ra_token_set_scope(&t, "publish yank") != RA_OK) { return 1; }
+  if (ra_token_scope(&t) != "publish yank") { return 2; }
+  if (ra_token_set_label(&t, "CI") != RA_OK) { return 3; }
+  if (ra_token_label(&t) != "CI") { return 4; }
+  var long: uint8[200];
+  memset((rawptr)&long[0], 97, 200);
+  if (ra_token_set_label(&t, str_from_bytes((cstring)&long[0], 65)) != RA_E_INVALID) { return 5; }
+  if (ra_token_label(&t) != "CI") { return 6; }
+  return 0;
+}

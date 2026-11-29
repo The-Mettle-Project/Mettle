@@ -1,0 +1,353 @@
+// The only representation a value has at a seam.
+
+import "std/mem";
+import "std/conv";
+
+import "status";
+
+export const RC_T_NULL: int32 = 0;
+export const RC_T_I64: int32 = 1;
+export const RC_T_F64: int32 = 2;
+export const RC_T_BOOL: int32 = 3;
+export const RC_T_TEXT: int32 = 4;
+export const RC_T_BLOB: int32 = 5;
+export const RC_T_TIME: int32 = 6;
+export const RC_T_U64: int32 = 7;
+export const RC_T_UNSUPPORTED: int32 = -1;
+
+export struct RcBytes { data: uint8*; len: int64; }
+
+// Text and blob arms are borrowed views (see the ownership rule above).
+export enum RcValue {
+  RcNull,
+  RcInt(int64),
+  RcFloat(float64),
+  RcBool(bool),
+  RcText(string),
+  RcBlob(RcBytes),
+  RcTime(int64),
+  RcUint(uint64),
+}
+
+export fn rc_value_type_name(ty: int32) -> string {
+  if (ty == RC_T_NULL) { return "null"; }
+  if (ty == RC_T_I64) { return "i64"; }
+  if (ty == RC_T_F64) { return "f64"; }
+  if (ty == RC_T_BOOL) { return "bool"; }
+  if (ty == RC_T_TEXT) { return "text"; }
+  if (ty == RC_T_BLOB) { return "blob"; }
+  if (ty == RC_T_TIME) { return "time"; }
+  if (ty == RC_T_U64) { return "u64"; }
+  return "unsupported";
+}
+
+export fn rc_value_type(v: RcValue) -> int32 {
+  match (v) {
+    case RcNull: { return RC_T_NULL; }
+    case RcInt(_i): { return RC_T_I64; }
+    case RcFloat(_f): { return RC_T_F64; }
+    case RcBool(_b): { return RC_T_BOOL; }
+    case RcText(s): {
+      return RC_T_TEXT;
+    }
+    case RcBlob(_b): { return RC_T_BLOB; }
+    case RcTime(_t): { return RC_T_TIME; }
+    case RcUint(_u): { return RC_T_U64; }
+  }
+  return RC_T_UNSUPPORTED;
+}
+
+export fn rc_value_is_null(v: RcValue) -> bool {
+  match (v) {
+    case RcNull: { return true; }
+    case RcInt(_i): { return false; }
+    case RcFloat(_f): { return false; }
+    case RcBool(_b): { return false; }
+    case RcText(_s): { return false; }
+    case RcBlob(_b): { return false; }
+    case RcTime(_t): { return false; }
+    case RcUint(_u): { return false; }
+  }
+  return false;
+}
+
+// Returns an owned copy the caller frees with rc_text_free.
+export fn rc_text_dup(s: string) -> string {
+  var n: int64 = (int64)s.length;
+  if (n <= 0) {
+    return str_from_bytes((cstring)0, 0);
+  }
+  if (s.chars == 0) {
+    return str_from_bytes((cstring)0, 0);
+  }
+  var p: uint8* = malloc(n);
+  if (p == 0) {
+    return str_from_bytes((cstring)0, 0);
+  }
+  memcpy((rawptr)p, (rawptr)s.chars, n);
+  return str_from_bytes((cstring)p, n);
+}
+
+// s: owned text; an empty string is a no-op. Never pass a literal or any other borrowed
+// view, and never free the same text twice.
+export fn rc_text_free(s: string) {
+  if (s.length > (uint64)0 && s.chars != 0) {
+    free(s.chars);
+  }
+}
+
+// a, alen: first range; `a` may be 0 when `alen` is 0. b, blen: second range; same rule. A
+// non-empty range with a 0 pointer is never equal to anything.
+export fn rc_bytes_equal(a: uint8*, alen: int64, b: uint8*, blen: int64) -> bool {
+  if (alen != blen) { return false; }
+  if (alen <= 0) { return true; }
+  if (a == 0 || b == 0) { return false; }
+  if (memcmp((rawptr)a, (rawptr)b, alen) == 0) { return true; }
+  return false;
+}
+
+// Returns an owned copy; free its `data` with free(), or wrap it in RcBlob and use
+// rc_value_release.
+export fn rc_blob_dup(b: RcBytes) -> RcBytes {
+  var out: RcBytes;
+  out.data = 0;
+  out.len = 0;
+  if (b.len <= 0) { return out; }
+  if (b.data == 0) { return out; }
+  var p: uint8* = malloc(b.len);
+  if (p == 0) { return out; }
+  memcpy((rawptr)p, (rawptr)b.data, b.len);
+  out.data = p;
+  out.len = b.len;
+  return out;
+}
+
+// v: RcInt, RcUint, RcBool (1/0) or RcTime (Unix micros)
+export fn rc_value_as_i64(v: RcValue, out: int64*) -> int32 {
+  if (out == 0) { return RC_ERR_USAGE; }
+  match (v) {
+    case RcInt(x): { *out = x; return RC_OK; }
+    case RcUint(x): {
+      if (x > (uint64)9223372036854775807) { return RC_ERR_RANGE; }
+      *out = (int64)x;
+      return RC_OK;
+    }
+    case RcBool(b): {
+      if (b) { *out = 1; } else { *out = 0; }
+      return RC_OK;
+    }
+    case RcTime(t): { *out = t; return RC_OK; }
+    case RcNull: { return RC_ERR_CAST; }
+    case RcFloat(_f): { return RC_ERR_CAST; }
+    case RcText(_s): { return RC_ERR_CAST; }
+    case RcBlob(_b): { return RC_ERR_CAST; }
+  }
+  return RC_ERR_CAST;
+}
+
+export fn rc_value_as_u64(v: RcValue, out: uint64*) -> int32 {
+  if (out == 0) { return RC_ERR_USAGE; }
+  match (v) {
+    case RcUint(x): { *out = x; return RC_OK; }
+    case RcInt(x): {
+      if (x < 0) { return RC_ERR_RANGE; }
+      *out = (uint64)x;
+      return RC_OK;
+    }
+    case RcBool(b): {
+      if (b) { *out = (uint64)1; } else { *out = (uint64)0; }
+      return RC_OK;
+    }
+    case RcTime(t): {
+      if (t < 0) { return RC_ERR_RANGE; }
+      *out = (uint64)t;
+      return RC_OK;
+    }
+    case RcNull: { return RC_ERR_CAST; }
+    case RcFloat(_f): { return RC_ERR_CAST; }
+    case RcText(_s): { return RC_ERR_CAST; }
+    case RcBlob(_b): { return RC_ERR_CAST; }
+  }
+  return RC_ERR_CAST;
+}
+
+export fn rc_value_as_f64(v: RcValue, out: float64*) -> int32 {
+  if (out == 0) { return RC_ERR_USAGE; }
+  match (v) {
+    case RcFloat(f): { *out = f; return RC_OK; }
+    case RcInt(x): {
+      if (x > (int64)9007199254740992) { return RC_ERR_RANGE; }
+      if (x < (int64)-9007199254740992) { return RC_ERR_RANGE; }
+      *out = (float64)x;
+      return RC_OK;
+    }
+    case RcUint(x): {
+      if (x > (uint64)9007199254740992) { return RC_ERR_RANGE; }
+      *out = (float64)x;
+      return RC_OK;
+    }
+    case RcNull: { return RC_ERR_CAST; }
+    case RcBool(_b): { return RC_ERR_CAST; }
+    case RcTime(_t): { return RC_ERR_CAST; }
+    case RcText(_s): { return RC_ERR_CAST; }
+    case RcBlob(_b): { return RC_ERR_CAST; }
+  }
+  return RC_ERR_CAST;
+}
+
+export fn rc_value_as_bool(v: RcValue, out: bool*) -> int32 {
+  if (out == 0) { return RC_ERR_USAGE; }
+  match (v) {
+    case RcBool(b): { *out = b; return RC_OK; }
+    case RcNull: { return RC_ERR_CAST; }
+    case RcInt(_i): { return RC_ERR_CAST; }
+    case RcUint(_u): { return RC_ERR_CAST; }
+    case RcFloat(_f): { return RC_ERR_CAST; }
+    case RcTime(_t): { return RC_ERR_CAST; }
+    case RcText(_s): { return RC_ERR_CAST; }
+    case RcBlob(_b): { return RC_ERR_CAST; }
+  }
+  return RC_ERR_CAST;
+}
+
+// out: receives a view that borrows `v`'s bytes; do not free it.
+export fn rc_value_as_text(v: RcValue, out: string*) -> int32 {
+  if (out == 0) { return RC_ERR_USAGE; }
+  match (v) {
+    case RcText(s): { *out = s; return RC_OK; }
+    case RcNull: { return RC_ERR_CAST; }
+    case RcBool(_b): { return RC_ERR_CAST; }
+    case RcInt(_i): { return RC_ERR_CAST; }
+    case RcUint(_u): { return RC_ERR_CAST; }
+    case RcFloat(_f): { return RC_ERR_CAST; }
+    case RcTime(_t): { return RC_ERR_CAST; }
+    case RcBlob(_b): { return RC_ERR_CAST; }
+  }
+  return RC_ERR_CAST;
+}
+
+// out: receives a range that borrows `v`'s bytes; do not free it.
+export fn rc_value_as_blob(v: RcValue, out: RcBytes*) -> int32 {
+  if (out == 0) { return RC_ERR_USAGE; }
+  match (v) {
+    case RcBlob(b): { *out = b; return RC_OK; }
+    case RcNull: { return RC_ERR_CAST; }
+    case RcBool(_b): { return RC_ERR_CAST; }
+    case RcInt(_i): { return RC_ERR_CAST; }
+    case RcUint(_u): { return RC_ERR_CAST; }
+    case RcFloat(_f): { return RC_ERR_CAST; }
+    case RcTime(_t): { return RC_ERR_CAST; }
+    case RcText(_s): { return RC_ERR_CAST; }
+  }
+  return RC_ERR_CAST;
+}
+
+// out: receives the copy. Scalars are copied as is; text and blob get a new heap buffer the
+// caller frees with rc_value_release.
+export fn rc_value_clone(v: RcValue, out: RcValue*) -> int32 {
+  if (out == 0) { return RC_ERR_USAGE; }
+  match (v) {
+    case RcNull: { *out = RcNull; return RC_OK; }
+    case RcInt(x): { *out = RcInt(x); return RC_OK; }
+    case RcUint(x): { *out = RcUint(x); return RC_OK; }
+    case RcFloat(x): { *out = RcFloat(x); return RC_OK; }
+    case RcBool(x): { *out = RcBool(x); return RC_OK; }
+    case RcTime(x): { *out = RcTime(x); return RC_OK; }
+    case RcText(s): {
+      var c: string = rc_text_dup(s);
+      if (c.chars == 0 && s.length > (uint64)0) { return RC_ERR_NOMEM; }
+      *out = RcText(c);
+      return RC_OK;
+    }
+    case RcBlob(b): {
+      var c: RcBytes = rc_blob_dup(b);
+      if (c.data == 0 && b.len > 0) { return RC_ERR_NOMEM; }
+      *out = RcBlob(c);
+      return RC_OK;
+    }
+  }
+  return RC_ERR_CAST;
+}
+
+// Never pass a borrowed value, such as one from rc_result_borrow or a model field.
+export fn rc_value_release(v: RcValue) {
+  match (v) {
+    case RcText(s): { rc_text_free(s); }
+    case RcBlob(b): {
+      if (b.len > 0 && b.data != 0) { free(b.data); }
+    }
+    case RcNull: {}
+    case RcInt(_i): {}
+    case RcUint(_u): {}
+    case RcFloat(_f): {}
+    case RcBool(_b): {}
+    case RcTime(_t): {}
+  }
+}
+
+// Text and blobs compare bytes; floats compare with ==, so NaN is never the same as itself.
+export fn rc_value_same(a: RcValue, b: RcValue) -> bool {
+  var ta: int32 = rc_value_type(a);
+  if (ta != rc_value_type(b)) { return false; }
+  if (ta == RC_T_NULL) { return true; }
+  if (ta == RC_T_TEXT) {
+    var sa: string;
+    var sb: string;
+    if (rc_value_as_text(a, &sa) != RC_OK) { return false; }
+    if (rc_value_as_text(b, &sb) != RC_OK) { return false; }
+    if (sa == sb) { return true; }
+    return false;
+  }
+  if (ta == RC_T_BLOB) {
+    var ba: RcBytes;
+    var bb: RcBytes;
+    if (rc_value_as_blob(a, &ba) != RC_OK) { return false; }
+    if (rc_value_as_blob(b, &bb) != RC_OK) { return false; }
+    return rc_bytes_equal(ba.data, ba.len, bb.data, bb.len);
+  }
+  if (ta == RC_T_F64) {
+    var fa: float64 = 0.0;
+    var fb: float64 = 0.0;
+    if (rc_value_as_f64(a, &fa) != RC_OK) { return false; }
+    if (rc_value_as_f64(b, &fb) != RC_OK) { return false; }
+    return fa == fb;
+  }
+  if (ta == RC_T_BOOL) {
+    var x: bool = false;
+    var y: bool = false;
+    if (rc_value_as_bool(a, &x) != RC_OK) { return false; }
+    if (rc_value_as_bool(b, &y) != RC_OK) { return false; }
+    return x == y;
+  }
+  if (ta == RC_T_U64) {
+    var ua: uint64 = 0;
+    var ub: uint64 = 0;
+    if (rc_value_as_u64(a, &ua) != RC_OK) { return false; }
+    if (rc_value_as_u64(b, &ub) != RC_OK) { return false; }
+    return ua == ub;
+  }
+  var ia: int64 = 0;
+  var ib: int64 = 0;
+  if (rc_value_as_i64(a, &ia) != RC_OK) { return false; }
+  if (rc_value_as_i64(b, &ib) != RC_OK) { return false; }
+  return ia == ib;
+}
+
+// Each wraps its argument in one RcValue arm and cannot fail.
+
+export fn rc_value_null() -> RcValue { return RcNull; }
+export fn rc_value_int(v: int64) -> RcValue { return RcInt(v); }
+export fn rc_value_uint(v: uint64) -> RcValue { return RcUint(v); }
+export fn rc_value_float(v: float64) -> RcValue { return RcFloat(v); }
+export fn rc_value_bool(v: bool) -> RcValue { return RcBool(v); }
+// Borrows `v`: its bytes must outlive the value.
+export fn rc_value_text(v: string) -> RcValue { return RcText(v); }
+// RcTime(v), `v` in Unix microseconds (UTC).
+export fn rc_value_time(v: int64) -> RcValue { return RcTime(v); }
+// Borrows: the bytes must outlive the value.
+export fn rc_value_blob(data: uint8*, len: int64) -> RcValue {
+  var b: RcBytes;
+  b.data = data;
+  b.len = len;
+  return RcBlob(b);
+}

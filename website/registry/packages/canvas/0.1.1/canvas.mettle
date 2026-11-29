@@ -1,0 +1,17 @@
+// canvas/canvas: 2D vector drawing into RGBA pixmaps. See docs/api.md.
+import "canvas/core/base";
+import "canvas/core/color";
+import "canvas/core/pixmap";
+import "canvas/geom/transform";
+import "canvas/geom/path";
+import "canvas/geom/flatten";
+import "canvas/geom/stroke";
+import "canvas/geom/dash";
+import "canvas/geom/svg_path";
+import "canvas/raster/coverage";
+import "canvas/paint/gradient";
+import "canvas/paint/pattern";
+import "canvas/paint/blend";
+import "canvas/paint/paint";
+import "canvas/draw/blit";
+import "canvas/draw/context";

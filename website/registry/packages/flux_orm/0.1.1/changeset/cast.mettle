@@ -1,0 +1,232 @@
+// User text to RcValue, the one place that may coerce.
+
+import "std/conv";
+
+import "../core/status";
+import "../core/value";
+import "../core/meta";
+
+export const RC_CS_MAX_TEXT: int64 = 1048576;
+
+fn rc_cast_family(f: RcField) -> int32 {
+  if (f.ty == RC_T_I64) { return RC_T_I64; }
+  if (f.ty == RC_T_U64) { return RC_T_U64; }
+  if (f.ty == RC_T_F64) { return RC_T_F64; }
+  if (f.ty == RC_T_BOOL) { return RC_T_BOOL; }
+  if (f.ty == RC_T_TEXT) { return RC_T_TEXT; }
+  if (f.ty == RC_T_TIME) { return RC_T_TIME; }
+  if (f.ty == RC_T_BLOB) { return RC_T_BLOB; }
+  return RC_T_UNSUPPORTED;
+}
+
+// Hand-rolled because std/conv's str_to_i64 collapses "not a number" and "out of range"
+// into one Err(string), and the caller must be able to tell CAST from RANGE.
+
+fn rc_cast_parse_i64(s: string, out: int64*, why: string*) -> int32 {
+  *out = 0;
+  var n: int64 = (int64)s.length;
+  if (n <= 0 || s.chars == 0) {
+    *why = "empty text is not an integer";
+    return RC_ERR_CAST;
+  }
+  var i: int64 = 0;
+  var negative: bool = false;
+  if (s[0] == '-') {
+    negative = true;
+    i = 1;
+  } else if (s[0] == '+') {
+    i = 1;
+  }
+  if (i >= n) {
+    *why = "sign with no digits";
+    return RC_ERR_CAST;
+  }
+  var limit: uint64 = (uint64)9223372036854775807;
+  if (negative) { limit = ((uint64)9223372036854775807) + (uint64)1; }
+  var value: uint64 = 0;
+  while (i < n) {
+    var c: char = s[i];
+    if (!is_digit(c)) {
+      *why = "not a decimal integer";
+      return RC_ERR_CAST;
+    }
+    var digit: uint64 = (uint64)char_to_digit(c);
+    if (value > (limit - digit) / (uint64)10) {
+      *why = "integer out of range";
+      return RC_ERR_RANGE;
+    }
+    value = value * 10 + digit;
+    i = i + 1;
+  }
+  if (negative) {
+    if (value == limit) {
+      *out = -9223372036854775808;
+    } else {
+      *out = 0 - (int64)value;
+    }
+    return RC_OK;
+  }
+  *out = (int64)value;
+  return RC_OK;
+}
+
+fn rc_cast_parse_f64(s: string, out: float64*, why: string*) -> int32 {
+  *out = 0.0;
+  var n: int64 = (int64)s.length;
+  if (n <= 0 || s.chars == 0) {
+    *why = "empty text is not a number";
+    return RC_ERR_CAST;
+  }
+  var i: int64 = 0;
+  var negative: bool = false;
+  if (s[0] == '-') {
+    negative = true;
+    i = 1;
+  } else if (s[0] == '+') {
+    i = 1;
+  }
+  if (i >= n) {
+    *why = "sign with no digits";
+    return RC_ERR_CAST;
+  }
+  var mant: uint64 = 0;
+  var frac: int32 = 0;
+  var digits: int32 = 0;
+  var seen_dot: bool = false;
+  var mant_max: uint64 = 1000000000000000000;
+  while (i < n) {
+    var c: char = s[i];
+    if (c == '.') {
+      if (seen_dot) {
+        *why = "more than one decimal point";
+        return RC_ERR_CAST;
+      }
+      seen_dot = true;
+    } else if (!is_digit(c)) {
+      *why = "not a decimal number";
+      return RC_ERR_CAST;
+    } else {
+      if (mant > (mant_max - (uint64)9) / (uint64)10) {
+        *why = "number out of range";
+        return RC_ERR_RANGE;
+      }
+      mant = mant * 10 + (uint64)char_to_digit(c);
+      digits = digits + 1;
+      if (seen_dot) { frac = frac + 1; }
+    }
+    i = i + 1;
+  }
+  if (digits == 0) {
+    *why = "no digits";
+    return RC_ERR_CAST;
+  }
+  var v: float64 = (float64)mant;
+  var k: int32 = 0;
+  while (k < frac) {
+    v = v / 10.0;
+    k = k + 1;
+  }
+  if (negative) { v = 0.0 - v; }
+  *out = v;
+  return RC_OK;
+}
+
+fn rc_cast_parse_bool(s: string, out: bool*, why: string*) -> int32 {
+  *out = false;
+  if (s == "1" || s == "true") {
+    *out = true;
+    return RC_OK;
+  }
+  if (s == "0" || s == "false") { return RC_OK; }
+  *why = "not a boolean";
+  return RC_ERR_CAST;
+}
+
+// RC_ERR_UNSUPPORTED when the field's type cannot be written.
+export fn rc_cast_fits(f: RcField, v: RcValue) -> int32 {
+  var fam: int32 = rc_cast_family(f);
+  if (fam == RC_T_UNSUPPORTED) { return RC_ERR_UNSUPPORTED; }
+  var vt: int32 = rc_value_type(v);
+  if (vt == RC_T_NULL) { return RC_OK; }
+  if (fam == vt) { return RC_OK; }
+  if (fam == RC_T_I64 && vt == RC_T_U64) { return RC_OK; }
+  if (fam == RC_T_U64 && vt == RC_T_I64) { return RC_OK; }
+  return RC_ERR_CAST;
+}
+
+// why: optional (may be 0); on failure receives a static reason such as "not a decimal
+// integer", and is untouched on success. RC_ERR_USAGE: out is 0.
+export fn rc_cast_text(f: RcField, s: string, out: RcValue*, why: string*) -> int32 {
+  if (out == 0) { return RC_ERR_USAGE; }
+  *out = RcNull;
+  var fam: int32 = rc_cast_family(f);
+  if (fam == RC_T_UNSUPPORTED) {
+    if (why != 0) { *why = "field type is not supported"; }
+    return RC_ERR_UNSUPPORTED;
+  }
+  if ((int64)s.length > RC_CS_MAX_TEXT) {
+    if (why != 0) { *why = "text longer than RC_CS_MAX_TEXT"; }
+    return RC_ERR_RANGE;
+  }
+  var empty: bool = false;
+  if (s.length == (uint64)0 || s.chars == 0) { empty = true; }
+  if (empty) {
+    if ((f.flags & RC_F_NOT_NULL) != 0) {
+      if (why != 0) { *why = "not null"; }
+      return RC_ERR_CONSTRAINT;
+    }
+    *out = RcNull;
+    return RC_OK;
+  }
+  if (fam == RC_T_TEXT) {
+    // Borrowed, not copied: `s` belongs to the caller.
+    *out = RcText(s);
+    return RC_OK;
+  }
+  var reason: string = "";
+  if (fam == RC_T_I64 || fam == RC_T_U64 || fam == RC_T_TIME) {
+    var x: int64 = 0;
+    var rc: int32 = rc_cast_parse_i64(s, &x, &reason);
+    if (rc != RC_OK) {
+      if (why != 0) { *why = reason; }
+      return rc;
+    }
+    if (fam == RC_T_TIME) {
+      // unix micros, UTC, the same int64 the wire carries.
+      *out = RcTime(x);
+      return RC_OK;
+    }
+    if (fam == RC_T_U64) {
+      if (x < 0) {
+        if (why != 0) { *why = "negative number for an unsigned field"; }
+        return RC_ERR_RANGE;
+      }
+      *out = RcUint((uint64)x);
+      return RC_OK;
+    }
+    *out = RcInt(x);
+    return RC_OK;
+  }
+  if (fam == RC_T_F64) {
+    var d: float64 = 0.0;
+    var rc: int32 = rc_cast_parse_f64(s, &d, &reason);
+    if (rc != RC_OK) {
+      if (why != 0) { *why = reason; }
+      return rc;
+    }
+    *out = RcFloat(d);
+    return RC_OK;
+  }
+  if (fam == RC_T_BOOL) {
+    var b: bool = false;
+    var rc: int32 = rc_cast_parse_bool(s, &b, &reason);
+    if (rc != RC_OK) {
+      if (why != 0) { *why = reason; }
+      return rc;
+    }
+    *out = RcBool(b);
+    return RC_OK;
+  }
+  if (why != 0) { *why = "no text cast for this field type"; }
+  return RC_ERR_CAST;
+}

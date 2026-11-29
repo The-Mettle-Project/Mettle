@@ -1,0 +1,181 @@
+// Session lifecycle for one request: create (login), lookup (each request),
+
+import "std/mem";
+import "std/conv";
+import "cryptex/cryptex";
+import "status";
+import "types";
+import "store";
+import "config";
+import "token";
+
+fn ses_lc_min(a: int64, b: int64) -> int64 {
+  if (a < b) { return a; }
+  return b;
+}
+
+/// returns: unix seconds; 0 for a null argument
+export fn ses_record_deadline(m: SesManager*, r: SesRecord*) -> int64 {
+  if (m == 0 || r == 0) { return 0; }
+  return ses_lc_min(r->last_seen + m->cfg.idle_timeout, r->abs_expires);
+}
+
+/// Creates a session for a subject (on login) and returns its token once.
+export fn ses_create(m: SesManager*, subject: string, now: int64, tok: SesToken*, out: SesSession*) -> int32 {
+  if (m == 0 || tok == 0 || out == 0 || !m->ready) { return SES_E_ARG; }
+  memset((rawptr)out, 0, sizeof(SesSession));
+  if (subject.length == 0 || subject.length > (uint64)SES_SUBJECT_CAP) { return SES_E_ARG; }
+  var h: CrSha256;
+  var rc: int32 = ses_token_new(m->cfg.token_bytes, tok, &h);
+  if (rc != SES_OK) { return rc; }
+  var r: SesRecord* = &out->rec;
+  memcpy(&r->hash[0], &h.b[0], 32);
+  if (cr_random_bytes(&r->csrf[0], 32) != CR_OK) {
+    ses_token_wipe(tok);
+    return SES_E_CRYPTO;
+  }
+  ses_record_set_subject(r, subject);
+  r->created = now;
+  r->last_seen = now;
+  r->abs_expires = now + m->cfg.absolute_lifetime;
+  r->rotated = now;
+  r->revoked = 0;
+  r->expires = ses_record_deadline(m, r);
+  rc = ses_store_put(m->store, r);
+  if (rc != SES_OK) {
+    ses_token_wipe(tok);
+    memset((rawptr)out, 0, sizeof(SesSession));
+    return rc;
+  }
+  out->saved_seen = now;
+  out->dirty = false;
+  out->live = true;
+  return SES_OK;
+}
+
+/// returns: true when expired (and for a null argument)
+export fn ses_record_expired(m: SesManager*, r: SesRecord*, now: int64) -> bool {
+  if (m == 0 || r == 0) { return true; }
+  if (now >= r->abs_expires) { return true; }
+  if (now >= r->last_seen + m->cfg.idle_timeout) { return true; }
+  return false;
+}
+
+fn ses_lc_load(m: SesManager*, tok: string, now: int64, out: SesSession*, delete_expired: bool) -> int32 {
+  memset((rawptr)out, 0, sizeof(SesSession));
+  var h: CrSha256;
+  var rc: int32 = ses_token_hash(tok, &h);
+  if (rc != SES_OK) { return rc; }
+  var r: SesRecord* = &out->rec;
+  rc = ses_store_get(m->store, &h.b[0], r);
+  if (rc != SES_OK) {
+    memset((rawptr)out, 0, sizeof(SesSession));
+    return rc;
+  }
+  if (!cr_equal(&r->hash[0], &h.b[0], 32)) {
+    memset((rawptr)out, 0, sizeof(SesSession));
+    return SES_E_NOT_FOUND;
+  }
+  if (r->revoked != 0) {
+    memset((rawptr)out, 0, sizeof(SesSession));
+    return SES_E_REVOKED;
+  }
+  if (ses_record_expired(m, r, now)) {
+    if (delete_expired) { ses_store_del(m->store, &h.b[0]); }
+    memset((rawptr)out, 0, sizeof(SesSession));
+    return SES_E_EXPIRED;
+  }
+  out->saved_seen = r->last_seen;
+  return SES_OK;
+}
+
+/// SES_E_REVOKED; SES_E_ARG; SES_E_CRYPTO; or the store's error. Only
+/// owns: tok is borrowed; out is the caller's
+export fn ses_lookup(m: SesManager*, tok: string, now: int64, out: SesSession*) -> int32 {
+  if (m == 0 || out == 0 || !m->ready) { return SES_E_ARG; }
+  var rc: int32 = ses_lc_load(m, tok, now, out, true);
+  if (rc != SES_OK) { return rc; }
+  var r: SesRecord* = &out->rec;
+  if (r->flash_len > 0 && r->flash_len <= (int64)SES_FLASH_CAP) {
+    memcpy(&out->flash_in[0], &r->flash[0], r->flash_len);
+    out->flash_in_len = r->flash_len;
+    memset((rawptr)&r->flash[0], 0, (int64)SES_FLASH_CAP);
+    r->flash_len = 0;
+    rc = ses_store_put(m->store, r);
+    if (rc != SES_OK) {
+      memset((rawptr)out, 0, sizeof(SesSession));
+      return rc;
+    }
+  }
+  out->live = true;
+  return SES_OK;
+}
+
+/// owns: tok is borrowed; out is the caller's
+export fn ses_peek(m: SesManager*, tok: string, now: int64, out: SesSession*) -> int32 {
+  if (m == 0 || out == 0 || !m->ready) { return SES_E_ARG; }
+  var rc: int32 = ses_lc_load(m, tok, now, out, false);
+  if (rc != SES_OK) { return rc; }
+  out->readonly = true;
+  out->live = true;
+  return SES_OK;
+}
+
+/// returns: the subject ("" when s is not live)
+/// owns: the view borrows s; copy it to keep it
+export fn ses_subject(s: SesSession*) -> string {
+  if (s == 0 || !s->live) { return ""; }
+  return ses_record_subject(&s->rec);
+}
+
+/// owns: subject is borrowed; it is copied into s
+export fn ses_set_subject(m: SesManager*, s: SesSession*, subject: string) -> int32 {
+  if (m == 0 || s == 0 || !m->ready) { return SES_E_ARG; }
+  if (!s->live) { return SES_E_INVALID; }
+  if (s->readonly) { return SES_E_ARG; }
+  if (subject.length == 0 || subject.length > (uint64)SES_SUBJECT_CAP) { return SES_E_ARG; }
+  ses_record_set_subject(&s->rec, subject);
+  s->dirty = true;
+  return SES_OK;
+}
+
+/// returns: true when live
+export fn ses_is_live(s: SesSession*) -> bool {
+  if (s == 0) { return false; }
+  return s->live;
+}
+
+/// owns: the store copies s->rec
+export fn ses_save(m: SesManager*, s: SesSession*) -> int32 {
+  if (m == 0 || s == 0 || !m->ready) { return SES_E_ARG; }
+  if (!s->live) { return SES_E_INVALID; }
+  if (s->readonly) { return SES_E_ARG; }
+  if (!s->dirty) { return SES_OK; }
+  s->rec.expires = ses_record_deadline(m, &s->rec);
+  var rc: int32 = ses_store_put(m->store, &s->rec);
+  if (rc != SES_OK) { return rc; }
+  s->dirty = false;
+  s->saved_seen = s->rec.last_seen;
+  return SES_OK;
+}
+
+/// returns: as ses_save
+/// owns: as ses_save
+export fn ses_touch(m: SesManager*, s: SesSession*, now: int64) -> int32 {
+  if (m == 0 || s == 0 || !m->ready) { return SES_E_ARG; }
+  if (!s->live) { return SES_E_INVALID; }
+  if (s->readonly) { return SES_E_ARG; }
+  if (now - s->saved_seen >= m->cfg.touch_interval && now > s->rec.last_seen) {
+    s->rec.last_seen = now;
+    s->dirty = true;
+  }
+  return ses_save(m, s);
+}
+
+/// returns: seconds (>= 0; 0 when s is not live)
+export fn ses_max_age(m: SesManager*, s: SesSession*, now: int64) -> int64 {
+  if (m == 0 || s == 0 || !s->live) { return 0; }
+  var left: int64 = s->rec.abs_expires - now;
+  if (left < 0) { return 0; }
+  return left;
+}

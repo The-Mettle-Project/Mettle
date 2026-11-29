@@ -1,0 +1,19 @@
+// Codec: import "codec/codec" for every format, or one part such as "codec/msgpack/msgpack".
+import "codec/core/status";
+import "codec/core/list";
+import "codec/core/varint";
+import "codec/core/buf";
+import "codec/core/rev";
+import "codec/core/reader";
+import "codec/core/utf8";
+import "codec/cbor/cbor";
+import "codec/msgpack/write";
+import "codec/msgpack/read";
+import "codec/json/float";
+import "codec/json/write";
+import "codec/proto/wire";
+import "codec/proto/grpc";
+import "codec/core/utf8";
+import "codec/cbor/cbor";
+
+export const CODEC_VERSION: string = "0.1.0";

@@ -1,0 +1,100 @@
+// A model row's persistence state.
+
+import "status";
+import "value";
+import "meta";
+
+export const RC_ST_NEW: int32 = 0;
+export const RC_ST_CLEAN: int32 = 1;
+export const RC_ST_DIRTY: int32 = 2;
+export const RC_ST_DELETED: int32 = 3;
+
+export struct RcEntity {
+  meta: RcMeta;
+  // the application's model struct; borrowed, must outlive the entity.
+  model: rawptr;
+  nulls: uint64;
+  state: int32;
+}
+
+export fn rc_entity_state_name(s: int32) -> string {
+  if (s == RC_ST_NEW) { return "new"; }
+  if (s == RC_ST_CLEAN) { return "clean"; }
+  if (s == RC_ST_DIRTY) { return "dirty"; }
+  if (s == RC_ST_DELETED) { return "deleted"; }
+  return "unknown";
+}
+
+// model: pointer to the model struct; borrowed, must outlive the entity. Never fails;
+// allocates nothing.
+export fn rc_entity_new(m: RcMeta, model: rawptr) -> RcEntity {
+  var e: RcEntity;
+  e.meta = m;
+  e.model = model;
+  e.nulls = 0;
+  e.state = RC_ST_NEW;
+  var pk: int32 = rc_meta_pk(m);
+  if (pk >= 0) {
+    if ((m.fields[pk].flags & RC_F_AUTO) != 0) {
+      e.nulls = rc_nulls_set(e.nulls, pk);
+    }
+  }
+  return e;
+}
+
+// model: pointer to the filled model; borrowed, must outlive the entity. Never fails;
+// allocates nothing.
+export fn rc_entity_loaded(m: RcMeta, model: rawptr, nulls: uint64) -> RcEntity {
+  var e: RcEntity;
+  e.meta = m;
+  e.model = model;
+  e.nulls = nulls;
+  e.state = RC_ST_CLEAN;
+  return e;
+}
+
+export fn rc_entity_get_field(e: RcEntity*, i: int32, out: RcValue*) -> int32 {
+  if (e == 0) { return RC_ERR_USAGE; }
+  return rc_meta_get(e.meta, e.model, e.nulls, i, out);
+}
+
+export fn rc_entity_set_field(e: RcEntity*, i: int32, v: RcValue) -> int32 {
+  if (e == 0) { return RC_ERR_USAGE; }
+  if (e.state == RC_ST_DELETED) { return RC_ERR_USAGE; }
+  var rc: int32 = rc_meta_set(e.meta, e.model, &e.nulls, i, v);
+  if (rc != RC_OK) { return rc; }
+  if (e.state == RC_ST_CLEAN) { e.state = RC_ST_DIRTY; }
+  return RC_OK;
+}
+
+// Returns the key, or RcNull when the table has no key, the key is NULL (an auto key before
+// insert), or it cannot be read. A text key borrows the model's string.
+export fn rc_entity_pk(e: RcEntity*) -> RcValue {
+  if (e == 0) { return RcNull; }
+  var pk: int32 = rc_meta_pk(e->meta);
+  if (pk < 0) { return RcNull; }
+  var v: RcValue = RcNull;
+  if (rc_meta_get(e->meta, e->model, e->nulls, pk, &v) != RC_OK) { return RcNull; }
+  return v;
+}
+
+// True when rc_entity_pk would return a non-NULL key; false otherwise, including for `e` of
+// 0.
+export fn rc_entity_has_pk(e: RcEntity*) -> bool {
+  var v: RcValue = rc_entity_pk(e);
+  if (rc_value_is_null(v)) { return false; }
+  return true;
+}
+
+// RC_ERR_UNSUPPORTED when the field's kind cannot be read.
+export fn rc_entity_get(e: RcEntity*, name: string, out: RcValue*) -> int32 {
+  if (e == 0) { return RC_ERR_USAGE; }
+  return rc_entity_get_field(e, rc_meta_find(e->meta, name), out);
+}
+
+// e: the entity; must not be DELETED. v: the new value; RcNull sets the field NULL. Text is
+// stored as a view, so its bytes must outlive the model.
+export fn rc_entity_set(e: RcEntity*, name: string, v: RcValue) -> int32 {
+  if (e == 0) { return RC_ERR_USAGE; }
+  return rc_entity_set_field(e, rc_meta_find(e->meta, name), v);
+}

@@ -1,0 +1,66 @@
+// Sealed messages: XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha, RFC 8439) with the nonce inside the output.
+
+import "cryptex/core/status";
+import "cryptex/core/types";
+import "cryptex/core/util";
+import "cryptex/cipher/aead";
+
+/// Bytes a sealed message adds to the plaintext: 24-byte nonce + 16-byte tag.
+export const CR_SEAL_OVERHEAD: int64 = 40;
+
+/// The format version in the first nonce byte; cr_open accepts only this one.
+export const CR_SEAL_VERSION: int32 = 1;
+
+/// Encrypts msg under key with a fresh nonce and authenticates ad; output is nonce || ciphertext || tag.
+/// out must not overlap msg. The caller wipes key and msg when done.
+/// returns: CR_OK with *out_len = mlen + 40; CR_E_SPACE if out_cap is too small; CR_E_ARG; CR_E_INTERNAL.
+export fn cr_seal(out: uint8*, out_cap: int64, out_len: int64*, msg: uint8*, mlen: int64, ad: uint8*, adlen: int64, key: CrKey32*) -> int32 {
+  if (out_len == 0) { return CR_E_ARG; }
+  *out_len = 0;
+  if (out == 0 || key == 0) { return CR_E_ARG; }
+  if (mlen < 0 || adlen < 0 || out_cap < 0) { return CR_E_ARG; }
+  if ((msg == 0 && mlen > 0) || (ad == 0 && adlen > 0)) { return CR_E_ARG; }
+  if (out_cap - CR_SEAL_OVERHEAD < mlen) { return CR_E_SPACE; }
+  var nonce: CrNonce24;
+  var rc: int32 = cr_aead_nonce(&nonce);
+  if (rc != CR_OK) { return rc; }
+  nonce.b[0] = (uint8)CR_SEAL_VERSION;
+  var i: int64 = 0;
+  while (i < 24) {
+    out[i] = nonce.b[i];
+    i = i + 1;
+  }
+  var clen: int64 = 0;
+  rc = cr_aead_encrypt(&out[24], out_cap - 24, &clen, msg, mlen, ad, adlen, &nonce, key);
+  if (rc != CR_OK) {
+    cr_wipe(out, out_cap);
+    *out_len = 0;
+    return rc;
+  }
+  *out_len = mlen + CR_SEAL_OVERHEAD;
+  return CR_OK;
+}
+
+/// Verifies and decrypts a cr_seal message; on any failure *out_len = 0 and out is wiped.
+/// out must not overlap sealed. The caller wipes key and the plaintext when done.
+/// returns: CR_OK; CR_E_VERIFY (bad tag, slen < 40, wrong version); CR_E_SPACE; CR_E_ARG.
+export fn cr_open(out: uint8*, out_cap: int64, out_len: int64*, sealed: uint8*, slen: int64, ad: uint8*, adlen: int64, key: CrKey32*) -> int32 {
+  if (out_len == 0) { return CR_E_ARG; }
+  *out_len = 0;
+  if (out == 0 || out_cap < 0) { return CR_E_ARG; }
+  if (sealed == 0 || key == 0 || slen < 0 || adlen < 0 || (ad == 0 && adlen > 0)) {
+    cr_wipe(out, out_cap);
+    return CR_E_ARG;
+  }
+  if (slen < CR_SEAL_OVERHEAD || sealed[0] != (uint8)CR_SEAL_VERSION) {
+    cr_wipe(out, out_cap);
+    return CR_E_VERIFY;
+  }
+  var nonce: CrNonce24;
+  var i: int64 = 0;
+  while (i < 24) {
+    nonce.b[i] = sealed[i];
+    i = i + 1;
+  }
+  return cr_aead_decrypt(out, out_cap, out_len, &sealed[24], slen - 24, ad, adlen, &nonce, key);
+}

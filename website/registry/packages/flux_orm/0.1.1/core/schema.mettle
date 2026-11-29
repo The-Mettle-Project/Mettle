@@ -1,0 +1,73 @@
+// The short way to declare a model.
+
+import "status";
+import "meta";
+
+// One model's metadata, built once. Declare it as a zeroed global (`var NOTE: RcSchema;`)
+// and never copy it: `meta.fields` points into it.
+export struct RcSchema {
+  fields: RcField[64];
+  meta: RcMeta;
+  n_seen: int32;
+  ready: bool;
+  status: int32;
+}
+
+// Call it only from the model's field function. name: f.name; borrowed, must outlive the
+// schema (a compile-time name does)
+export fn rc_schema_field(s: RcSchema*, name: string, kind: Kind, offset: int64,
+                          size: int64) {
+  if (s == 0) { return; }
+  var i: int32 = s->n_seen;
+  s->n_seen = s->n_seen + 1;
+  if (i >= RC_MAX_FIELDS) { return; }
+  s->fields[i].name = name;
+  s->fields[i].column = name;
+  s->fields[i].kind = kind;
+  s->fields[i].ty = rc_kind_type(kind);
+  s->fields[i].offset = (int32)offset;
+  s->fields[i].size = (int32)size;
+  s->fields[i].flags = 0;
+}
+
+// The first call builds the metadata. It is returned even when invalid, so check
+// rc_schema_status once at startup. table: borrowed, must outlive the schema.
+export fn rc_schema_meta(s: RcSchema*, fill: fn(RcSchema*) -> void with alloc, syscall,
+                         table: string,
+                         name: string, size: int64, cols: RcColumn*,
+                         n_cols: int32) -> RcMeta {
+  if (s == 0) {
+    var none: RcMeta;
+    none.table = table;
+    none.name = name;
+    none.size = 0;
+    none.fields = 0;
+    none.n_fields = 0;
+    none.pk = -1;
+    return none;
+  }
+  if (!s->ready) {
+    s->n_seen = 0;
+    fill(s);
+    s->meta.table = table;
+    s->meta.name = name;
+    s->meta.size = (int32)size;
+    s->meta.fields = &s->fields[0];
+    s->meta.n_fields = s->n_seen;
+    s->meta.pk = -1;
+    if (s->n_seen > RC_MAX_FIELDS) {
+      s->status = RC_ERR_UNSUPPORTED;
+      s->meta.n_fields = 0;
+    } else {
+      s->status = rc_meta_finalize(&s->meta, cols, n_cols);
+    }
+    s->ready = true;
+  }
+  return s->meta;
+}
+
+// Call after the first *_meta().
+export fn rc_schema_status(s: RcSchema*) -> int32 {
+  if (s == 0 || !s->ready) { return RC_ERR_USAGE; }
+  return s->status;
+}

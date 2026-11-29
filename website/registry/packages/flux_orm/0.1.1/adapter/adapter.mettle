@@ -1,0 +1,262 @@
+// The driver bridge contract.
+
+import "std/mem";
+
+import "../core/status";
+import "../core/value";
+import "stmt";
+
+export const RC_TX_DEFAULT: int32 = 0;
+export const RC_TX_DEFERRED: int32 = 1;
+export const RC_TX_IMMEDIATE: int32 = 2;
+
+// One result row: `values` is an owned array of `n` owned cells, column order.
+export struct RcRow { values: RcValue*; n: int32; }
+
+export struct RcResult {
+  rows: RcRow*;  // n_rows owned rows, or 0
+  n_rows: int32;
+  n_cols: int32;
+  affected: int32;
+  last_id: int64;
+}
+
+export struct RcAdapter {
+  name: string;
+  ud: rawptr;
+  open: fn(rawptr, string) -> int32 with alloc, syscall;
+  close: fn(rawptr) -> int32 with alloc, syscall;
+  exec: fn(rawptr, string, RcValue*, int32, RcResult*) -> int32 with alloc, syscall;
+  begin: fn(rawptr, int32) -> int32 with alloc, syscall;
+  commit: fn(rawptr) -> int32 with alloc, syscall;
+  rollback: fn(rawptr) -> int32 with alloc, syscall;
+  ping: fn(rawptr) -> int32 with alloc, syscall;
+  query: fn(rawptr, RcStmt*, RcResult*) -> int32 with alloc, syscall;
+}
+
+// @noinline is required: with --release the compiler folds a local aggregate whose function
+// pointer fields are 0 and then fails to lower the indirect call.
+@noinline export fn rc_adapter_empty() -> RcAdapter {
+  var a: RcAdapter;
+  a.name = "none";
+  a.ud = 0;
+  a.open = 0;
+  a.close = 0;
+  a.exec = 0;
+  a.begin = 0;
+  a.commit = 0;
+  a.rollback = 0;
+  a.ping = 0;
+  a.query = 0;
+  return a;
+}
+
+// r: may be 0 (then nothing happens). It does not free: a result that holds rows leaks
+// them, so use rc_result_free for that.
+export fn rc_result_init(r: RcResult*) {
+  if (r == 0) { return; }
+  r.rows = 0;
+  r.n_rows = 0;
+  r.n_cols = 0;
+  r.affected = 0;
+  r.last_id = 0;
+}
+
+// r: the result; reset first with rc_result_init, so it must not hold rows (they would
+// leak) RC_ERR_NOMEM when an allocation fails; r is then empty and safe to free.
+export fn rc_result_alloc(r: RcResult*, n_rows: int32, n_cols: int32) -> int32 {
+  if (r == 0) { return RC_ERR_USAGE; }
+  rc_result_init(r);
+  if (n_rows <= 0 || n_cols <= 0) { return RC_OK; }
+  var rows: RcRow* = malloc((int64)n_rows * (int64)sizeof(RcRow));
+  if (rows == 0) { return RC_ERR_NOMEM; }
+  r.rows = rows;
+  r.n_rows = n_rows;
+  r.n_cols = n_cols;
+  var i: int32 = 0;
+  while (i < n_rows) {
+    rows[i].values = malloc((int64)n_cols * (int64)sizeof(RcValue));
+    if (rows[i].values == 0) {
+      var k: int32 = 0;
+      while (k < i) {
+        free(rows[k].values);
+        rows[k].values = 0;
+        k = k + 1;
+      }
+      free(rows);
+      r.rows = 0;
+      r.n_rows = 0;
+      r.n_cols = 0;
+      return RC_ERR_NOMEM;
+    }
+    rows[i].n = n_cols;
+    var j: int32 = 0;
+    while (j < n_cols) {
+      rows[i].values[j] = RcNull;
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+  return RC_OK;
+}
+
+// r: the result; may be 0. Safe to call twice. Any view taken with rc_result_borrow or
+// rc_result_text is invalid after.
+export fn rc_result_free(r: RcResult*) {
+  if (r == 0) { return; }
+  if (r.rows != 0) {
+    var i: int32 = 0;
+    while (i < r.n_rows) {
+      if (r.rows[i].values != 0) {
+        var j: int32 = 0;
+        while (j < r.rows[i].n) {
+          rc_value_release(r.rows[i].values[j]);
+          j = j + 1;
+        }
+        free(r.rows[i].values);
+      }
+      i = i + 1;
+    }
+    free(r.rows);
+  }
+  rc_result_init(r);
+}
+
+// out: the result; reset first, so it must not hold rows. Returns RC_OK; out then owns the
+// copies (free with rc_result_free).
+export fn rc_result_copy(out: RcResult*, src: RcValue*, n_rows: int32,
+                         n_cols: int32, affected: int32, last_id: int64) -> int32 {
+  if (n_rows > 0 && n_cols > 0 && src == 0) { return RC_ERR_USAGE; }
+  var rc: int32 = rc_result_alloc(out, n_rows, n_cols);
+  if (rc != RC_OK) { return rc; }
+  out.affected = affected;
+  out.last_id = last_id;
+  var i: int32 = 0;
+  while (i < n_rows) {
+    var j: int32 = 0;
+    while (j < n_cols) {
+      var v: RcValue = RcNull;
+      rc = rc_value_clone(src[i * n_cols + j], &v);
+      if (rc != RC_OK) {
+        rc_result_free(out);
+        return rc;
+      }
+      out.rows[i].values[j] = v;
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+  return RC_OK;
+}
+
+// out: receives an owned clone; release it with rc_value_release.
+export fn rc_result_get(r: RcResult*, row: int32, col: int32,
+                        out: RcValue*) -> int32 {
+  if (r == 0 || out == 0) { return RC_ERR_USAGE; }
+  if (row < 0 || row >= r.n_rows) { return RC_ERR_USAGE; }
+  if (col < 0 || col >= r.n_cols) { return RC_ERR_USAGE; }
+  if (r.rows == 0 || r.rows[row].values == 0) { return RC_ERR_USAGE; }
+  return rc_value_clone(r.rows[row].values[col], out);
+}
+
+// One cell, borrowed, no clone. The returned text/blob is valid exactly as long as the
+// result is; do not pass it to rc_value_release.
+export fn rc_result_borrow(r: RcResult*, row: int32, col: int32) -> RcValue {
+  if (r == 0) { return RcNull; }
+  if (row < 0 || row >= r.n_rows) { return RcNull; }
+  if (col < 0 || col >= r.n_cols) { return RcNull; }
+  if (r.rows == 0 || r.rows[row].values == 0) { return RcNull; }
+  return r.rows[row].values[col];
+}
+
+// out: receives a borrowed view, valid until rc_result_free.
+export fn rc_result_text(r: RcResult*, row: int32, col: int32,
+                         out: string*) -> int32 {
+  if (r == 0 || out == 0) { return RC_ERR_USAGE; }
+  if (row < 0 || row >= r.n_rows) { return RC_ERR_USAGE; }
+  if (col < 0 || col >= r.n_cols) { return RC_ERR_USAGE; }
+  if (r.rows == 0 || r.rows[row].values == 0) { return RC_ERR_USAGE; }
+  return rc_value_as_text(r.rows[row].values[col], out);
+}
+
+export fn rc_result_i64(r: RcResult*, row: int32, col: int32,
+                        out: int64*) -> int32 {
+  if (r == 0 || out == 0) { return RC_ERR_USAGE; }
+  if (row < 0 || row >= r.n_rows) { return RC_ERR_USAGE; }
+  if (col < 0 || col >= r.n_cols) { return RC_ERR_USAGE; }
+  if (r.rows == 0 || r.rows[row].values == 0) { return RC_ERR_USAGE; }
+  return rc_value_as_i64(r.rows[row].values[col], out);
+}
+
+export fn rc_adapter_open(a: RcAdapter*, dsn: string) -> int32 {
+  if (a == 0) { return RC_ERR_USAGE; }
+  if (a.open == 0) { return RC_ERR_UNSUPPORTED; }
+  return a.open(a.ud, dsn);
+}
+
+// Closes the store through the driver's `close` slot.
+export fn rc_adapter_close(a: RcAdapter*) -> int32 {
+  if (a == 0) { return RC_ERR_USAGE; }
+  if (a.close == 0) { return RC_ERR_UNSUPPORTED; }
+  return a.close(a.ud);
+}
+
+// args: n_args values, bound in order; borrowed, may be 0 when n_args is 0.
+export fn rc_adapter_exec(a: RcAdapter*, sql: string, args: RcValue*,
+                          n_args: int32, out: RcResult*) -> int32 {
+  if (a == 0 || out == 0) { return RC_ERR_USAGE; }
+  rc_result_init(out);
+  if (a.exec == 0) { return RC_ERR_UNSUPPORTED; }
+  if (n_args < 0) { return RC_ERR_USAGE; }
+  if (n_args > 0 && args == 0) { return RC_ERR_USAGE; }
+  return a.exec(a.ud, sql, args, n_args, out);
+}
+
+// RC_ERR_TX is the usual answer to a nested begin; RC_ERR_UNSUPPORTED when the driver has
+// no `begin` slot.
+export fn rc_adapter_begin(a: RcAdapter*, mode: int32) -> int32 {
+  if (a == 0) { return RC_ERR_USAGE; }
+  if (a.begin == 0) { return RC_ERR_UNSUPPORTED; }
+  return a.begin(a.ud, mode);
+}
+
+export fn rc_adapter_commit(a: RcAdapter*) -> int32 {
+  if (a == 0) { return RC_ERR_USAGE; }
+  if (a.commit == 0) { return RC_ERR_UNSUPPORTED; }
+  return a.commit(a.ud);
+}
+
+export fn rc_adapter_rollback(a: RcAdapter*) -> int32 {
+  if (a == 0) { return RC_ERR_USAGE; }
+  if (a.rollback == 0) { return RC_ERR_UNSUPPORTED; }
+  return a.rollback(a.ud);
+}
+
+export fn rc_adapter_ping(a: RcAdapter*) -> int32 {
+  if (a == 0) { return RC_ERR_USAGE; }
+  if (a.ping == 0) { return RC_ERR_UNSUPPORTED; }
+  return a.ping(a.ud);
+}
+
+// out: reset to empty first (not freed, so it must not hold rows); on RC_OK the caller owns
+// it and frees it with rc_result_free.
+export fn rc_adapter_query(a: RcAdapter*, st: RcStmt*, out: RcResult*) -> int32 {
+  if (a == 0 || st == 0 || out == 0) { return RC_ERR_USAGE; }
+  rc_result_init(out);
+  if (a.query == 0) { return RC_ERR_UNSUPPORTED; }
+  if (st->n_args < 0) { return RC_ERR_USAGE; }
+  if (st->n_args > 0 && st->args == 0) { return RC_ERR_USAGE; }
+  return a.query(a.ud, st, out);
+}
+
+// out: as for rc_adapter_exec; free it with rc_result_free.
+export fn rc_adapter_run(a: RcAdapter*, sql: string, st: RcStmt*, args: RcValue*,
+                         n_args: int32, out: RcResult*) -> int32 {
+  if (a == 0 || out == 0) { return RC_ERR_USAGE; }
+  if (a.query != 0 && st != 0) {
+    st->args = args;
+    st->n_args = n_args;
+    return rc_adapter_query(a, st, out);
+  }
+  return rc_adapter_exec(a, sql, args, n_args, out);
+}

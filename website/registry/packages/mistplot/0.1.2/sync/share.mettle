@@ -1,0 +1,47 @@
+//! Installs a recursive spin lock as the chart's lock hooks so a chart can be shared between threads.
+
+import "std/thread";
+import "mistplot/core/error";
+import "mistplot/chart/chart";
+
+fn share_lock(ctx: rawptr, batch: int32) {
+  var c: MpChart* = (MpChart*)ctx;
+  if (InterlockedCompareExchange(&c->sync_word, 1, 0) == 0) {
+    c->sync_depth = 0;
+    c->sync_owner = 0;
+    if (batch != 0) { c->sync_owner = GetCurrentThreadId(); }
+    return;
+  }
+  var me: uint32 = GetCurrentThreadId();
+  if (c->sync_owner == me) {
+    c->sync_depth = c->sync_depth + 1;
+    return;
+  }
+  while (InterlockedCompareExchange(&c->sync_word, 1, 0) != 0) { Sleep(0); }
+  c->sync_depth = 0;
+  c->sync_owner = 0;
+  if (batch != 0) { c->sync_owner = me; }
+}
+
+fn share_unlock(ctx: rawptr, batch: int32) {
+  var c: MpChart* = (MpChart*)ctx;
+  if (c->sync_depth > 0) {
+    c->sync_depth = c->sync_depth - 1;
+    return;
+  }
+  c->sync_owner = 0;
+  InterlockedExchange(&c->sync_word, 0);
+}
+
+/// Makes every mp_chart_* call on c take a recursive spin lock.
+/// A thread holding mp_chart_lock may call any chart function; calling twice is harmless.
+///
+/// @thread Call before starting the threads that share c.
+export fn mp_chart_share(c: MpChart*) -> int32 {
+  if (c == 0) { return MP_ERR_ARG; }
+  if (c->lock_ctx == (rawptr)c) { return MP_OK; }
+  c->sync_word = 0;
+  c->sync_owner = 0;
+  c->sync_depth = 0;
+  return mp_chart_set_lock_hooks(c, &share_lock, &share_unlock, (rawptr)c);
+}

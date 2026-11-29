@@ -1,0 +1,94 @@
+// raize/context/conn: RzConn: what a long-lived connection (a Signal or channel
+
+import "std/mem";
+import "../str/str";
+import "arena";
+import "request";
+import "context";
+import "cookie";
+import "peer";
+
+export struct Rz_Conn {
+  cookie: string;
+  peer: string;
+  user: rawptr;
+  path: string;
+}
+
+export struct RzConn {
+  state: Rz_Conn*;
+}
+
+/// returns: the connection, or 0 when out of memory
+/// owns:    the caller frees it with rz__conn_free
+export fn rz__conn_from_ctx(ctx: RzContext*) -> RzConn* {
+  if (ctx == 0) { return 0; }
+  var c: RzConn* = (RzConn*)calloc(1, sizeof(RzConn));
+  if (c == 0) { return 0; }
+  var d: Rz_Conn* = (Rz_Conn*)calloc(1, sizeof(Rz_Conn));
+  if (d == 0) { free((rawptr)c); return 0; }
+  c->state = d;
+  var b: RzBuf* = rz_buf_new();
+  if (ctx->req != 0) {
+    for i in 0..ctx->req->header_count {
+      if (rz_str_eq_ci(ctx->req->headers[i].name, "cookie")) {
+        if (b->len > 0) { rz_buf_add(b, "; "); }
+        rz_buf_add(b, ctx->req->headers[i].value);
+      }
+    }
+  }
+  d->cookie = rz_str_dup(rz_buf_str(b));
+  rz_buf_free(b);
+  d->peer = rz_str_dup(rz_ctx_peer(ctx));
+  d->user = ctx->user;
+  d->path = rz_str_empty();
+  return c;
+}
+
+/// owns:    copies `path`; replaces (and frees) any earlier one
+export fn rz__conn_set_path(c: RzConn*, path: string) {
+  if (c == 0 || c->state == 0) { return; }
+  rz_str_free(c->state->path);
+  c->state->path = rz_str_dup(path);
+}
+
+/// owns:    takes `c`; the user pointer is the app's and is not freed
+export fn rz__conn_free(c: RzConn*) {
+  if (c == 0) { return; }
+  if (c->state != 0) {
+    rz_str_free(c->state->cookie);
+    rz_str_free(c->state->peer);
+    rz_str_free(c->state->path);
+    free((rawptr)c->state);
+  }
+  free((rawptr)c);
+}
+
+/// returns: the value, or "" when absent
+/// owns:    a view into `c`; valid while the socket is open (copy to keep longer)
+export fn rz_conn_cookie(c: RzConn*, name: string) -> string {
+  if (c == 0 || c->state == 0) { return rz_str_empty(); }
+  var v: string = rz_str_empty();
+  rz__cookie_find(c->state->cookie, name, &v);
+  return v;
+}
+
+/// returns: the pointer, or 0 when no guard set one
+export fn rz_conn_user(c: RzConn*) -> rawptr {
+  if (c == 0 || c->state == 0) { return 0; }
+  return c->state->user;
+}
+
+/// returns: "a.b.c.d", or "" when unknown
+/// owns:    a view into `c`; valid while the socket is open
+export fn rz_conn_peer(c: RzConn*) -> string {
+  if (c == 0 || c->state == 0) { return rz_str_empty(); }
+  return c->state->peer;
+}
+
+/// returns: the path ("/admin"), or "" for a channel socket
+/// owns:    a view into `c`; valid while the socket is open
+export fn rz_conn_path(c: RzConn*) -> string {
+  if (c == 0 || c->state == 0) { return rz_str_empty(); }
+  return c->state->path;
+}

@@ -1,0 +1,98 @@
+// raize/hub/types: the hub's values: options, the handler contract, slots.
+
+import "../ws/conn";
+import "../poll/poll";
+
+export const RZ_HUB_MAX_CONNS: int32 = 4096;
+export const RZ_HUB_DEFAULT_CONNS: int32 = 1024;
+export const RZ_HUB_MAILBOX: int32 = 4096;
+
+export const RZ_HUB_MSG_ADOPT: int32 = 1;
+export const RZ_HUB_MSG_SEND: int32 = 2;
+export const RZ_HUB_MSG_BROADCAST: int32 = 3;
+export const RZ_HUB_MSG_CLOSE: int32 = 4;
+export const RZ_HUB_MSG_STOP: int32 = 5;
+export const RZ_HUB_MSG_CALL: int32 = 6;
+
+export struct RzHubHandler {
+  on_open: fn(RzHub*, int64, rawptr) -> rawptr;
+  on_message: fn(RzHub*, int64, rawptr, int32, string) -> int32;
+  on_close: fn(RzHub*, int64, rawptr) -> void;
+}
+
+export struct RzHubOpts {
+  max_conns: int32;
+  max_message: int64;
+  idle_ms: int32;  // close a socket silent this long (0 = never)
+}
+
+export struct RzHubSlot {
+  used: bool;
+  fd: int64;
+  gen: int64;
+  id: int64;
+  ws: RzWsConn*;
+  handler: RzHubHandler*;
+  state: rawptr;
+  want_out: bool;
+  last_ms: int64;
+  hub: RzHub*;
+}
+
+// A socket handed over by a worker (owned by the mailbox until adopted).
+export struct RzHubAdopt {
+  fd: int64;
+  handler: RzHubHandler*;
+  arg: rawptr;
+  early: uint8*;
+  early_len: int64;
+  drop: fn(rawptr) -> void;  // frees `arg` when the socket never opens (0 = nothing to free)
+}
+
+export struct Rz_HubUp {
+  handler: RzHubHandler*;
+  arg: rawptr;
+  drop: fn(rawptr) -> void;  // frees `arg` on every path where on_open never runs
+}
+
+export struct RzHubCall {
+  fn_: fn(RzHub*, rawptr) -> void;
+  arg: rawptr;
+}
+
+// An owned byte copy that crosses threads.
+export struct RzHubBytes {
+  len: int64;
+  data: uint8*;
+}
+
+export struct RzHub {
+  opts: RzHubOpts;
+  poll: RzPoll*;
+  slots: RzHubSlot*;
+  open: int32;
+  reserved: int32;
+  thread: int64;
+  running: int32;
+  next_gen: int64;
+  stats_opened: int32;
+  stats_closed: int32;
+  stats_refused: int32;
+}
+
+export fn rz_hub_opts_default() -> RzHubOpts {
+  var o: RzHubOpts;
+  o.max_conns = RZ_HUB_DEFAULT_CONNS;
+  o.max_message = RZ_WS_DEFAULT_MAX_MSG;
+  o.idle_ms = 0;
+  return o;
+}
+
+export fn rz_hub_sock_slot(sock: int64) -> int32 {
+  return (int32)(sock & 0xFFFF);
+}
+
+/// owns:    takes `arg` when drop is set
+export fn rz__hub_drop(drop: fn(rawptr) -> void, arg: rawptr) {
+  if (drop != 0) { drop(arg); }
+}

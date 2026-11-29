@@ -1,0 +1,535 @@
+// windows, input, clipboard and monitors for Mettle
+import "std/mem";
+import "core/keys.mettle";
+import "core/types.mettle";
+import "gamepad/gamepad.mettle";
+import "plat_linux.mettle" if linux;
+import "plat_windows.mettle" if windows;
+
+/// fills cfg with the defaults, 800x600, centred, resizable, decorated and visible
+export fn window_config_default(cfg: WindowConfig*) {
+  var c: WindowConfig;
+  c.title = "Mettle";
+  c.w = 800;
+  c.h = 600;
+  c.x = WINDOW_POS_CENTER;
+  c.y = WINDOW_POS_CENTER;
+  c.resizable = true;
+  c.decorated = true;
+  c.visible = true;
+  c.focused = true;
+  c.hidpi = true;
+  c.app_id = "mettle";
+  *cfg = c;
+}
+
+/// starts the library with a chosen backend, false when none can start
+/// window_create calls it with WINDOW_BACKEND_AUTO
+export fn window_init_backend(backend: int32) -> bool {
+  if (g_window.ready) {
+    return true;
+  }
+  g_window.double_click_us = 400000;
+  g_window.wake_fd = -1;
+  if (!window_plat_init(backend)) {
+    return false;
+  }
+  g_window.ready = true;
+  window_plat_refresh_monitors();
+  window_gamepad_init();
+  return true;
+}
+
+/// the X11 display (":1") or Wayland socket ("wayland-1") to use in place of
+/// DISPLAY and WAYLAND_DISPLAY, set before the first window_create
+export fn window_set_display(name: string) {
+  var n: int64 = (int64)name.length;
+  if (n > 127) {
+    n = 127;
+  }
+  for i: int64 in 0..n {
+    g_window.display_name[i] = name.chars[i];
+  }
+  g_window.display_name[n] = (uint8)0;
+  g_window.display_len = n;
+}
+
+export fn window_init() -> bool {
+  return window_init_backend(WINDOW_BACKEND_AUTO);
+}
+
+/// the running backend, or WINDOW_BACKEND_AUTO before window_init
+export fn window_backend() -> int32 {
+  return g_window.backend;
+}
+
+/// closes every window and the display connection
+export fn window_shutdown() {
+  if (!g_window.ready) {
+    return;
+  }
+  while (g_window.windows != 0) {
+    window_destroy(g_window.windows);
+  }
+  window_gamepad_shutdown();
+  window_plat_shutdown();
+  if (g_window.q != 0) {
+    free(g_window.q);
+    g_window.q = (WindowEvent*)0;
+  }
+  g_window.q_cap = 0;
+  g_window.q_head = 0;
+  g_window.q_tail = 0;
+  if (g_window.drop_data != 0) {
+    free(g_window.drop_data);
+    g_window.drop_data = (uint8*)0;
+  }
+  window_set_monitors((WindowMonitor*)0, 0);
+  g_window.ready = false;
+  g_window.backend = WINDOW_BACKEND_AUTO;
+}
+
+/// opens a window, 0 on failure with the reason in window_error
+export fn window_create(cfg: WindowConfig*) -> Window* {
+  if (!window_init()) {
+    return (Window*)0;
+  }
+  var c: WindowConfig;
+  if (cfg == 0) {
+    window_config_default(&c);
+  } else {
+    c = *cfg;
+  }
+  if (c.w <= 0) {
+    c.w = 800;
+  }
+  if (c.h <= 0) {
+    c.h = 600;
+  }
+  if (c.w > 32767) {
+    c.w = 32767;
+  }
+  if (c.h > 32767) {
+    c.h = 32767;
+  }
+  var w: Window* = new Window;
+  w->scale = 1.0;
+  w->cursor_mode = WINDOW_CURSOR_NORMAL;
+  w->fullscreen = WINDOW_WINDOWED;
+  window_link(w);
+  if (!window_plat_create(w, &c)) {
+    window_unlink(w);
+    free(w);
+    return (Window*)0;
+  }
+  return w;
+}
+
+/// closes and frees a window, dropping its events still in the queue
+export fn window_destroy(w: Window*) {
+  if (w == 0) {
+    return;
+  }
+  window_plat_destroy(w);
+  window_queue_forget(w);
+  window_unlink(w);
+  free(w);
+}
+
+fn take(ev: WindowEvent*) -> bool {
+  while (window_queue_pop(ev)) {
+    if (ev->kind != WINDOW_EV_NONE) {
+      return true;
+    }
+  }
+  return false;
+}
+
+fn flush_redraws() {
+  var w: Window* = g_window.windows;
+  while (w != 0) {
+    if (w->redraw) {
+      w->redraw = false;
+      var ev: WindowEvent;
+      ev.kind = WINDOW_EV_REDRAW;
+      ev.win = w;
+      window_push_event(&ev);
+    }
+    w = w->next;
+  }
+}
+
+fn free_drop() {
+  if (g_window.drop_data != 0) {
+    free(g_window.drop_data);
+    g_window.drop_data = (uint8*)0;
+  }
+}
+
+/// takes the next event without waiting, false when there is none
+/// games call it in a loop each frame, apps use window_wait
+export fn window_poll(ev: WindowEvent*) -> bool {
+  if (!g_window.ready) {
+    return false;
+  }
+  if (take(ev)) {
+    return true;
+  }
+  free_drop();
+  window_plat_pump(0);
+  window_gamepad_pump();
+  flush_redraws();
+  return take(ev);
+}
+
+/// waits up to timeout_ms (-1 for ever) for an event, false on timeout
+export fn window_wait(ev: WindowEvent*, timeout_ms: int32) -> bool {
+  if (!g_window.ready) {
+    return false;
+  }
+  if (take(ev)) {
+    return true;
+  }
+  free_drop();
+  var deadline: int64 = 0;
+  if (timeout_ms >= 0) {
+    deadline = window_now_us() + (int64)timeout_ms * 1000;
+  }
+  while (true) {
+    window_plat_pump(0);
+    window_gamepad_pump();
+    flush_redraws();
+    if (take(ev)) {
+      return true;
+    }
+    var left: int32 = -1;
+    if (timeout_ms >= 0) {
+      var now: int64 = window_now_us();
+      if (now >= deadline) {
+        return false;
+      }
+      left = (int32)((deadline - now + 999) / 1000);
+    }
+    // not every backend can wait on the gamepad files, so poll them every 16 ms
+    if (window_gamepad_count() > 0 && (left < 0 || left > 16)) {
+      left = 16;
+    }
+    window_plat_pump(left);
+    window_gamepad_pump();
+    flush_redraws();
+    if (take(ev)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// wakes a window_wait from any thread with a WINDOW_EV_WAKE event
+export fn window_wake() {
+  window_plat_wake();
+}
+
+/// asks for one WINDOW_EV_REDRAW on the next loop turn
+export fn window_request_redraw(w: Window*) {
+  if (w != 0) {
+    w->redraw = true;
+  }
+}
+
+/// queues an event as if the platform had sent it
+export fn window_inject(ev: WindowEvent*) {
+  var e: WindowEvent = *ev;
+  window_push_event(&e);
+}
+
+export fn window_should_close(w: Window*) -> bool {
+  return w == 0 || w->should_close;
+}
+
+export fn window_set_should_close(w: Window*, v: bool) {
+  if (w != 0) {
+    w->should_close = v;
+  }
+}
+
+export fn window_size(w: Window*, out_w: int32*, out_h: int32*) {
+  *out_w = w->w;
+  *out_h = w->h;
+}
+
+/// the size in pixels, for glViewport
+export fn window_framebuffer_size(w: Window*, out_w: int32*, out_h: int32*) {
+  *out_w = w->fb_w;
+  *out_h = w->fb_h;
+}
+
+export fn window_position(w: Window*, out_x: int32*, out_y: int32*) {
+  *out_x = w->x;
+  *out_y = w->y;
+}
+
+/// 1.0 at 96 DPI, 2.0 on a typical HiDPI screen
+export fn window_scale(w: Window*) -> float32 {
+  return w->scale;
+}
+
+export fn window_focused(w: Window*) -> bool {
+  return w->focused;
+}
+
+export fn window_visible(w: Window*) -> bool {
+  return w->visible;
+}
+
+export fn window_minimized(w: Window*) -> bool {
+  return w->minimized;
+}
+
+export fn window_maximized(w: Window*) -> bool {
+  return w->maximized;
+}
+
+export fn window_hovered(w: Window*) -> bool {
+  return w->hovered;
+}
+
+export fn window_is_fullscreen(w: Window*) -> bool {
+  return w->fullscreen != WINDOW_WINDOWED;
+}
+
+export fn window_set_user(w: Window*, p: rawptr) {
+  w->user = p;
+}
+
+export fn window_user(w: Window*) -> rawptr {
+  return w->user;
+}
+
+export fn window_set_title(w: Window*, title: string) {
+  window_plat_set_title(w, title);
+}
+
+export fn window_set_size(w: Window*, width: int32, height: int32) {
+  if (width <= 0 || height <= 0 || width > 32767 || height > 32767) {
+    return;
+  }
+  window_plat_set_size(w, width, height);
+}
+
+export fn window_set_position(w: Window*, x: int32, y: int32) {
+  window_plat_set_position(w, x, y);
+}
+
+/// limits the size the user can drag the window to, 0 for no limit
+export fn window_set_size_limits(w: Window*, min_w: int32, min_h: int32, max_w: int32, max_h: int32) {
+  window_plat_set_size_limits(w, min_w, min_h, max_w, max_h);
+}
+
+export fn window_show(w: Window*) {
+  window_plat_set_visible(w, true);
+}
+
+export fn window_hide(w: Window*) {
+  window_plat_set_visible(w, false);
+}
+
+export fn window_minimize(w: Window*) {
+  window_plat_minimize(w);
+}
+
+export fn window_maximize(w: Window*) {
+  window_plat_maximize(w);
+}
+
+export fn window_restore(w: Window*) {
+  window_plat_restore(w);
+}
+
+export fn window_focus(w: Window*) {
+  window_plat_focus(w);
+}
+
+/// flashes the taskbar entry or sets the urgency hint until the window gets focus
+export fn window_request_attention(w: Window*) {
+  window_plat_attention(w);
+}
+
+/// WINDOW_FULLSCREEN covers a monitor (-1 for the one the window is on)
+/// WINDOW_WINDOWED goes back to the old size and place
+export fn window_set_fullscreen(w: Window*, mode: int32, monitor: int32) {
+  if (mode == w->fullscreen) {
+    return;
+  }
+  window_plat_set_fullscreen(w, mode, monitor);
+}
+
+/// sets the icon from RGBA pixels, top row first
+export fn window_set_icon(w: Window*, rgba: uint8*, width: int32, height: int32) {
+  if (rgba == 0 || width <= 0 || height <= 0 || width > 1024 || height > 1024) {
+    return;
+  }
+  window_plat_set_icon(w, rgba, width, height);
+}
+
+/// shows RGBA pixels, top row first, stride bytes a row
+export fn window_blit(w: Window*, rgba: uint8*, width: int32, height: int32, stride: int32) -> bool {
+  if (rgba == 0 || width <= 0 || height <= 0 || stride < width * 4) {
+    return false;
+  }
+  return window_plat_blit(w, rgba, width, height, stride);
+}
+
+/// native handles for a GL or Vulkan context
+export fn window_native(w: Window*, out: WindowNative*) -> bool {
+  var n: WindowNative;
+  *out = n;
+  out->backend = g_window.backend;
+  return window_plat_native(w, out);
+}
+
+/// true while the physical key (WINDOW_KEY_*) is held
+export fn window_key_down(w: Window*, scancode: int32) -> bool {
+  if (w == 0 || scancode <= 0 || scancode >= 256) {
+    return false;
+  }
+  return w->keys[scancode];
+}
+
+/// true while a key the layout calls `key` is held
+export fn window_key_down_layout(w: Window*, key: int32) -> bool {
+  if (w == 0 || key <= 0 || key >= 256) {
+    return false;
+  }
+  return w->key_layout[key];
+}
+
+export fn window_mods(w: Window*) -> int32 {
+  return w->mods;
+}
+
+/// with text input on, TEXT and PREEDIT events arrive and the IME is active
+/// it starts on
+export fn window_text_input(w: Window*, on: bool) {
+  w->text_input = on;
+  w->dead_key = 0;
+  window_plat_text_input(w, on);
+}
+
+/// where the text cursor is, so the IME window sits beside it
+export fn window_text_input_rect(w: Window*, x: int32, y: int32, width: int32, height: int32) {
+  window_plat_text_rect(w, x, y, width, height);
+}
+
+export fn window_mouse_position(w: Window*, x: float64*, y: float64*) {
+  *x = w->mouse_x;
+  *y = w->mouse_y;
+}
+
+export fn window_mouse_down(w: Window*, button: int32) -> bool {
+  if (button <= 0 || button >= 31) {
+    return false;
+  }
+  return (w->buttons & (1 << button)) != 0;
+}
+
+/// moves the pointer to x, y in logical pixels
+export fn window_warp_mouse(w: Window*, x: float64, y: float64) {
+  window_plat_warp(w, x, y);
+}
+
+/// one of the WINDOW_CURSOR_ shapes
+export fn window_set_cursor(w: Window*, shape: int32) {
+  if (shape < 0 || shape >= WINDOW_CURSOR_COUNT) {
+    return;
+  }
+  w->cursor_shape = shape;
+  window_plat_set_cursor(w, shape);
+}
+
+/// RGBA pixels as the cursor, top row first, hot spot at hx, hy
+export fn window_set_cursor_image(w: Window*, rgba: uint8*, width: int32, height: int32, hx: int32, hy: int32) -> bool {
+  if (rgba == 0 || width <= 0 || height <= 0 || width > 256 || height > 256) {
+    return false;
+  }
+  return window_plat_set_cursor_image(w, rgba, width, height, hx, hy);
+}
+
+/// WINDOW_CURSOR_NORMAL, _HIDDEN, _LOCKED for mouse look, or _CONFINED
+export fn window_set_cursor_mode(w: Window*, mode: int32) {
+  if (mode < 0 || mode > 3 || mode == w->cursor_mode) {
+    return;
+  }
+  var old: int32 = w->cursor_mode;
+  w->cursor_mode = mode;
+  window_plat_set_cursor_mode(w, mode, old);
+}
+
+export fn window_cursor_mode(w: Window*) -> int32 {
+  return w->cursor_mode;
+}
+
+/// microseconds within which a second click is a double click
+export fn window_set_double_click_time(us: int64) {
+  g_window.double_click_us = us;
+}
+
+/// puts UTF-8 text on the clipboard, owned by w
+export fn window_clipboard_set(w: Window*, text: string) {
+  window_plat_clipboard_set(w, text.chars, (int64)text.length);
+}
+
+/// the clipboard as UTF-8, "" when empty or not text
+/// free the result with free(s.chars)
+export fn window_clipboard_get(w: Window*) -> string {
+  return window_plat_clipboard_get(w);
+}
+
+export fn window_monitor_count() -> int32 {
+  if (!window_init()) {
+    return 0;
+  }
+  return g_window.monitor_count;
+}
+
+/// copies monitor i into out, false when there is no monitor i
+export fn window_monitor(i: int32, out: WindowMonitor*) -> bool {
+  if (i < 0 || i >= g_window.monitor_count) {
+    return false;
+  }
+  *out = g_window.monitors[i];
+  return true;
+}
+
+/// the monitor holding most of the window, 0 when unknown
+export fn window_monitor_of(w: Window*) -> int32 {
+  var best: int32 = 0;
+  var best_area: int64 = -1;
+  for i in 0..g_window.monitor_count {
+    var m: WindowMonitor* = &g_window.monitors[i];
+    var x0: int64 = (int64)w->x;
+    var y0: int64 = (int64)w->y;
+    var x1: int64 = x0 + (int64)w->fb_w;
+    var y1: int64 = y0 + (int64)w->fb_h;
+    if (x0 < (int64)m->x) {
+      x0 = (int64)m->x;
+    }
+    if (y0 < (int64)m->y) {
+      y0 = (int64)m->y;
+    }
+    if (x1 > (int64)(m->x + m->w)) {
+      x1 = (int64)(m->x + m->w);
+    }
+    if (y1 > (int64)(m->y + m->h)) {
+      y1 = (int64)(m->y + m->h);
+    }
+    var area: int64 = 0;
+    if (x1 > x0 && y1 > y0) {
+      area = (x1 - x0) * (y1 - y0);
+    }
+    if (area > best_area) {
+      best_area = area;
+      best = (int32)i;
+    }
+  }
+  return best;
+}

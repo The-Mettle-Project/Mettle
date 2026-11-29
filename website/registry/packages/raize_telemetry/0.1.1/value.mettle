@@ -1,0 +1,58 @@
+// raize_telemetry/value: measurement and metadata values.
+
+export const TM_INT = 0;
+export const TM_F64 = 1;
+export const TM_BOOL = 2;
+export const TM_STR = 3;
+
+export struct TmValue {
+  kind: int32;
+  i: int64;
+  f: float64;
+  s: string;
+}
+
+export struct TmKV {
+  key: string;
+  val: TmValue;
+}
+
+export fn tm_int(key: string, v: int64) -> TmKV {
+  var kv: TmKV;
+  kv.key = key;
+  kv.val.kind = TM_INT;
+  kv.val.i = v;
+  return kv;
+}
+
+export fn tm_f64(key: string, v: float64) -> TmKV {
+  var kv: TmKV;
+  kv.key = key;
+  kv.val.kind = TM_F64;
+  kv.val.f = v;
+  return kv;
+}
+
+export fn tm_bool(key: string, v: bool) -> TmKV {
+  var kv: TmKV;
+  kv.key = key;
+  kv.val.kind = TM_BOOL;
+  if (v) { kv.val.i = 1; }
+  return kv;
+}
+
+export fn tm_str(key: string, v: string) -> TmKV {
+  var kv: TmKV;
+  kv.key = key;
+  kv.val.kind = TM_STR;
+  kv.val.s = v;
+  return kv;
+}
+
+// The first entry with this key, or 0 if there is none. Linear scan.
+export fn tm_kv_find(kvs: TmKV*, n: int32, key: string) -> TmKV* {
+  for i in 0..n {
+    if (kvs[i].key == key) { return &kvs[i]; }
+  }
+  return (TmKV*)0;
+}

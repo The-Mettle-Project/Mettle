@@ -1,0 +1,61 @@
+// Public API of sysinfo: open, refresh, close and signal.
+import "std/mem";
+import "sysinfo/types.mettle";
+import "sysinfo/os/linux/backend.mettle" if linux;
+import "sysinfo/os/none.mettle" if windows;
+import "sysinfo/os/none.mettle" if macos;
+import "sysinfo/procs.mettle";
+
+export const SYSINFO_VERSION: string = "0.1.1";
+
+// Rates and percentages read 0 until the next refresh.
+export fn sysinfo_open(s: Sysinfo*, what: uint32) -> int32 {
+  return sysinfo_open_at(s, what, "");
+}
+
+// Reads the file trees under root instead of /; with a root set, statfs, netlink and nvidia-smi are skipped.
+export fn sysinfo_open_at(s: Sysinfo*, what: uint32, root: string) -> int32 {
+  if (s == 0) { return SYSINFO_E_INVALID; }
+  var blank: Sysinfo;
+  *s = blank;
+  s->what = what;
+  var r: int32 = sysinfo_os_open(s, what, root);
+  if (r != SYSINFO_OK) { return r; }
+  return sysinfo_os_refresh(s, what);
+}
+
+// Returns the first error met; every section still refreshes and sets its own status.
+export fn sysinfo_refresh(s: Sysinfo*, what: uint32) -> int32 {
+  if (s == 0) { return SYSINFO_E_INVALID; }
+  if (s->os == 0) { return SYSINFO_E_NOTOPEN; }
+  s->what = s->what | what;
+  return sysinfo_os_refresh(s, what);
+}
+
+// Frees everything; the Sysinfo can be opened again.
+export fn sysinfo_close(s: Sysinfo*) {
+  if (s == 0 || s->os == 0) { return; }
+  sysinfo_os_close(s);
+  var blank: Sysinfo;
+  *s = blank;
+}
+
+// SIGTERM is 15, SIGKILL is 9; 0 only checks that the process exists.
+export fn sysinfo_signal(pid: int32, sig: int32) -> int32 {
+  if (pid <= 0 || sig < 0) { return SYSINFO_E_INVALID; }
+  return sysinfo_os_signal((int64)pid, sig);
+}
+
+export fn sysinfo_strerror(code: int32) -> string {
+  switch (code) {
+    case 0: { return "ok"; }
+    case -1: { return "not supported on this platform"; }
+    case -2: { return "invalid argument"; }
+    case -3: { return "out of memory"; }
+    case -4: { return "could not read the source"; }
+    case -5: { return "not found"; }
+    case -6: { return "permission denied"; }
+    case -7: { return "not open"; }
+    default: { return "unknown error"; }
+  }
+}

@@ -1,0 +1,98 @@
+//! Owned string copies and strict UTF-8 walking; an invalid byte counts as one code point.
+
+import "std/conv";
+import "mistplot/core/error";
+import "mistplot/core/mem";
+
+/// Heap copy of a string; "" when s is empty, too long or the allocation failed.
+///
+/// @mem The caller frees a non-empty result with mp_str_free.
+export fn mp_str_dup(s: string) -> string {
+  var n: int64 = (int64)s.length;
+  if (n <= 0 || n > MP_MAX_COUNT * 8) { return ""; }
+  var p: uint8* = (uint8*)mp_alloc(n);
+  if (p == 0) { return ""; }
+  var i: int64 = 0;
+  while (i < n) {
+    p[i] = s.chars[i];
+    i = i + 1;
+  }
+  return str_from_bytes((cstring)p, n);
+}
+
+/// Releases a string from mp_str_dup or mp_str_assign; "" is ignored.
+export fn mp_str_free(s: string) {
+  if ((int64)s.length <= 0) { return; }
+  mp_free((rawptr)s.chars);
+}
+
+/// Replaces an owned string with a copy of s; s may be a view of *dst.
+///
+/// @error MP_ERR_ALLOC s is non-empty and the copy failed; *dst is unchanged.
+export fn mp_str_assign(dst: string*, s: string) -> int32 {
+  if (dst == 0) { return MP_ERR_ARG; }
+  var copy: string = mp_str_dup(s);
+  if ((int64)copy.length == 0 && (int64)s.length > 0) { return MP_ERR_ALLOC; }
+  var old: string = *dst;
+  *dst = copy;
+  mp_str_free(old);
+  return MP_OK;
+}
+
+fn ustr_cont(s: string, i: int64, lo: int32, hi: int32) -> bool {
+  if (i >= (int64)s.length) { return false; }
+  var c: int32 = (int32)s.chars[i];
+  return c >= lo && c <= hi;
+}
+
+// Sequence length at i, or 1 for an invalid byte. The second byte's range depends on the
+// lead so overlong forms and surrogates are rejected.
+fn ustr_seq(s: string, i: int64) -> int64 {
+  var c: int32 = (int32)s.chars[i];
+  if (c < 0x80) { return 1; }
+  if (c >= 0xC2 && c <= 0xDF) {
+    if (ustr_cont(s, i + 1, 0x80, 0xBF)) { return 2; }
+    return 1;
+  }
+  var lo: int32 = 0x80;
+  var hi: int32 = 0xBF;
+  var n: int64 = 0;
+  if (c >= 0xE0 && c <= 0xEF) {
+    n = 3;
+    if (c == 0xE0) { lo = 0xA0; }
+    if (c == 0xED) { hi = 0x9F; }
+  } else if (c >= 0xF0 && c <= 0xF4) {
+    n = 4;
+    if (c == 0xF0) { lo = 0x90; }
+    if (c == 0xF4) { hi = 0x8F; }
+  } else {
+    return 1;
+  }
+  if (!ustr_cont(s, i + 1, lo, hi)) { return 1; }
+  var k: int64 = 2;
+  while (k < n) {
+    if (!ustr_cont(s, i + k, 0x80, 0xBF)) { return 1; }
+    k = k + 1;
+  }
+  return n;
+}
+
+/// Number of code points in a UTF-8 string; each invalid byte counts as one.
+export fn mp_utf8_len(s: string) -> int64 {
+  var n: int64 = (int64)s.length;
+  var i: int64 = 0;
+  var count: int64 = 0;
+  while (i < n) {
+    i = i + ustr_seq(s, i);
+    count = count + 1;
+  }
+  return count;
+}
+
+/// Byte index after the code point that starts at byte i, clamped to 0 .. len.
+export fn mp_utf8_next(s: string, i: int64) -> int64 {
+  var n: int64 = (int64)s.length;
+  if (i < 0) { return 0; }
+  if (i >= n) { return n; }
+  return i + ustr_seq(s, i);
+}

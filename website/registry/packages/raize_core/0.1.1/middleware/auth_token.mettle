@@ -1,0 +1,98 @@
+// raize/middleware/auth_token: reading the credential off the request.
+
+import "../str/str";
+import "../context/context";
+import "headers";
+
+export const RZ_AUTH_SCHEME_BEARER: string = "Bearer";
+
+export fn rz_auth_bearer_token(req: RzRequest*, out: string*) -> int32 {
+  if (out == 0) { return 0; }
+  out->chars = 0;
+  out->length = 0;
+  if (req == 0) { return 0; }
+  var v: string = rz_hdr_in_get(req, "Authorization");
+  if (v.length == 0) { return 0; }
+  var t: string = rz_header_trim(v);
+  if ((int64)t.length <= 6) { return 0; }
+  var scheme: string = rz_str_sub(t, 0, 6);
+  if (!rz_str_eq_ci(scheme, RZ_AUTH_SCHEME_BEARER)) { return 0; }
+  var c: int32 = (int32)t.chars[6];
+  if (c != 32 && c != 9) { return 0; }
+  var tok: string = rz_header_trim(rz_str_sub(t, 6, (int64)t.length));
+  out->chars = tok.chars;
+  out->length = tok.length;
+  if ((int64)tok.length == 0) { return 0; }
+  return 1;
+}
+
+fn t_tok_hdr(req: RzRequest*, name: string, value: string) {
+  var at: int32 = req->header_count;
+  req->headers[at].name = name;
+  req->headers[at].value = value;
+  req->header_count = at + 1;
+}
+
+@test fn t_rz_auth_bearer_extractor() -> int32 {
+  var arena: RzArena* = rz_arena_new();
+  if (arena == 0) { return 1; }
+  defer rz_arena_free(arena);
+  var req: RzRequest;
+  if (!rz_request_init(&req, arena)) { return 2; }
+  var tok: string = rz_str_empty();
+  if (rz_auth_bearer_token(&req, &tok) != 0) { return 3; }
+  if (tok.length != 0) { return 4; }
+  t_tok_hdr(&req, "Authorization", "Bearer abc123");
+  if (rz_auth_bearer_token(&req, &tok) != 1) { return 5; }
+  if (!rz_str_eq(tok, "abc123")) { return 6; }
+  req.headers[0].value = "bearer abc123";
+  if (rz_auth_bearer_token(&req, &tok) != 1) { return 7; }
+  if (!rz_str_eq(tok, "abc123")) { return 8; }
+  req.headers[0].value = "BEARER abc123";
+  if (rz_auth_bearer_token(&req, &tok) != 1) { return 9; }
+  req.headers[0].value = "Bearer\tabc123";
+  if (rz_auth_bearer_token(&req, &tok) != 1) { return 10; }
+  req.headers[0].value = "Bearer    abc123";
+  if (rz_auth_bearer_token(&req, &tok) != 1) { return 11; }
+  if (!rz_str_eq(tok, "abc123")) { return 12; }
+  req.headers[0].value = "Basic dXNlcjpwdw==";
+  if (rz_auth_bearer_token(&req, &tok) != 0) { return 13; }
+  req.headers[0].value = "BearerX abc";
+  if (rz_auth_bearer_token(&req, &tok) != 0) { return 14; }
+  req.headers[0].value = "Bearer";
+  if (rz_auth_bearer_token(&req, &tok) != 0) { return 15; }
+  req.headers[0].value = "Bearer    ";
+  if (rz_auth_bearer_token(&req, &tok) != 0) { return 16; }
+  req.headers[0].value = "  Bearer   tok  ";
+  if (rz_auth_bearer_token(&req, &tok) != 1) { return 17; }
+  if (!rz_str_eq(tok, "tok")) { return 18; }
+  req.headers[0].value = "Basic x";
+  if (rz_auth_bearer_token(&req, &tok) != 0) { return 19; }
+  if (tok.length != 0) { return 20; }
+  return 0;
+}
+
+@test fn t_rz_auth_bearer_edges() -> int32 {
+  var arena: RzArena* = rz_arena_new();
+  if (arena == 0) { return 1; }
+  defer rz_arena_free(arena);
+  var req: RzRequest;
+  if (!rz_request_init(&req, arena)) { return 2; }
+  var tok: string = rz_str_empty();
+  if (rz_auth_bearer_token(0, &tok) != 0) { return 3; }
+  if (rz_auth_bearer_token(&req, 0) != 0) { return 4; }
+  t_tok_hdr(&req, "authorization", "Bearer lower-name");
+  if (rz_auth_bearer_token(&req, &tok) != 1) { return 5; }
+  if (!rz_str_eq(tok, "lower-name")) { return 6; }
+  req.headers[0].value = "Bearer eyJhbGciOi.eyJzdWIi-9_ok";
+  if (rz_auth_bearer_token(&req, &tok) != 1) { return 7; }
+  if (!rz_str_eq(tok, "eyJhbGciOi.eyJzdWIi-9_ok")) { return 8; }
+  req.headers[0].value = "Bearer two words";
+  if (rz_auth_bearer_token(&req, &tok) != 1) { return 9; }
+  if (!rz_str_eq(tok, "two words")) { return 10; }
+  // RFC 7235 makes two of them malformed rather than "pick one"
+  t_tok_hdr(&req, "Authorization", "Bearer second");
+  if (rz_auth_bearer_token(&req, &tok) != 1) { return 11; }
+  if (!rz_str_eq(tok, "two words")) { return 12; }
+  return 0;
+}

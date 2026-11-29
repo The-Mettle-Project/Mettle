@@ -1,0 +1,9 @@
+// Glint: OpenGL 4.6 for Mettle. Import "glint/glint" for core GL, extensions, contexts, headless contexts and helpers;
+// glint_math (vectors and matrices) is separate: import "glint/glint_math".
+import "glint_types";
+import "glint_gl";
+import "glint_ext";
+import "glint_common";
+import "glint_shader";
+import "glint_linux.mettle" if linux;
+import "glint_windows.mettle" if windows;

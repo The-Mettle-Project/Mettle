@@ -1,0 +1,67 @@
+// raize/resource/errors: validation errors, per field, with their messages inline.
+
+import "raize_core/str/str";
+import "raize_core/core/status";
+
+/// Most field errors one RzErrors holds; later ones are dropped.
+export const RZ_ERRORS_MAX: int32 = 8;
+/// Longest message kept per field, in bytes (longer ones are cut).
+export const RZ_ERROR_TEXT_MAX: int32 = 63;
+
+export struct RzFieldError {
+  field: string;
+  text: uint8[64];
+  len: int32;
+}
+
+export struct RzErrors {
+  code: int32;
+  count: int32;
+  items: RzFieldError[8];
+}
+
+/// Resets `e` to "no errors" (RZ_OK, count 0). Every action does this on entry.
+export fn rz_errors_clear(e: RzErrors*) {
+  if (e == 0) { return; }
+  e->code = RZ_OK;
+  e->count = 0;
+}
+
+/// Number of field errors recorded in `e`.
+/// returns: 0..RZ_ERRORS_MAX
+export fn rz_errors_count(e: RzErrors*) -> int32 {
+  if (e == 0) { return 0; }
+  return e->count;
+}
+
+/// returns: a view into `e`, valid until `e` is cleared or reused
+export fn rz_error_text(e: RzErrors*, field: string) -> string {
+  if (e == 0) { return rz_str_empty(); }
+  for i in 0..e->count {
+    if (rz_str_eq(e->items[i].field, field)) {
+      return rz_str_view(&e->items[i].text[0], (int64)e->items[i].len);
+    }
+  }
+  return rz_str_empty();
+}
+
+/// text   the message; copied (cut at RZ_ERROR_TEXT_MAX bytes)
+/// owns:    keeps `field` (static); copies `text`
+export fn rz__errors_add(e: RzErrors*, field: string, text: string) {
+  if (e == 0) { return; }
+  e->code = RZ_E_INVALID;
+  if (e->count >= RZ_ERRORS_MAX || rz_error_text(e, field).length > 0) { return; }
+  var it: RzFieldError* = &e->items[e->count];
+  it->field = field;
+  var n: int64 = (int64)text.length;
+  if (n > (int64)RZ_ERROR_TEXT_MAX) { n = (int64)RZ_ERROR_TEXT_MAX; }
+  for k in 0..n { it->text[k] = text.chars[k]; }
+  it->len = (int32)n;
+  e->count = e->count + 1;
+}
+
+/// returns: `code`, so callers can `return rz__errors_code(errs, rc);`
+export fn rz__errors_code(e: RzErrors*, code: int32) -> int32 {
+  if (e != 0 && (e->count == 0 || code != RZ_OK)) { e->code = code; }
+  return code;
+}

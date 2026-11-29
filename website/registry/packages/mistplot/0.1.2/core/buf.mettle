@@ -1,0 +1,282 @@
+//! The growable byte buffer behind every emitted string. A put appends fully or changes nothing.
+//! Invariant: cap >= len + 1, so mp_buf_cstr can write a NUL at data[len] without advancing len.
+
+import "std/conv";
+import "mistplot/core/error";
+import "mistplot/core/mem";
+import "mistplot/core/color";
+import "mistplot/core/format";
+
+/// A growable byte buffer owned by whoever created it.
+///
+/// @mem Read the bytes through mp_buf_str; mp_buf_free releases them.
+export struct MpBuf {
+  data: uint8*;   /// the bytes; reallocated when the buffer grows
+  len: int64;
+  cap: int64;     /// bytes allocated; always >= len + 1
+}
+
+/// Creates an empty buffer; cap below 64 uses 64, and a cap above MP_MAX_COUNT * 8 returns 0.
+///
+/// @mem The caller releases the buffer with mp_buf_free.
+export fn mp_buf_new(cap: int64) -> MpBuf* {
+  if (cap > MP_MAX_COUNT * 8) { return 0; }
+  var b: MpBuf* = (MpBuf*)mp_alloc(sizeof(MpBuf));
+  if (b == 0) { return 0; }
+  var c: int64 = cap;
+  if (c < 64) { c = 64; }
+  var d: uint8* = (uint8*)mp_alloc(c);
+  if (d == 0) {
+    mp_free((rawptr)b);
+    return 0;
+  }
+  b->data = d;
+  b->len = 0;
+  b->cap = c;
+  return b;
+}
+
+/// Releases a buffer and its bytes; 0 is ignored.
+///
+/// @mem Views from mp_buf_str and mp_buf_cstr are invalid afterwards.
+export fn mp_buf_free(b: MpBuf*) {
+  if (b == 0) { return; }
+  if (b->data != 0) { mp_free((rawptr)b->data); }
+  mp_free((rawptr)b);
+}
+
+/// Empties a buffer, keeping its capacity.
+export fn mp_buf_clear(b: MpBuf*) {
+  if (b == 0) { return; }
+  b->len = 0;
+}
+
+/// Number of bytes in a buffer; 0 for a null buffer.
+export fn mp_buf_len(b: MpBuf*) -> int64 {
+  if (b == 0) { return 0; }
+  return b->len;
+}
+
+/// Whether a buffer pointer is usable: not 0 and with bytes allocated.
+export fn mp_buf_ok(b: MpBuf*) -> bool {
+  if (b == 0) { return false; }
+  if (b->data == 0) { return false; }
+  return true;
+}
+
+/// Makes room for extra more bytes plus the NUL slot, without writing any.
+///
+/// @error MP_ERR_ALLOC The total would pass MP_MAX_COUNT * 8 or growth failed; nothing changes.
+/// @mem May move data, so earlier views are invalid afterwards.
+export fn mp_buf_reserve(b: MpBuf*, extra: int64) -> int32 {
+  if (b == 0) { return MP_ERR_ARG; }
+  if (extra < 0) { return MP_ERR_ARG; }
+  if (extra > MP_MAX_COUNT * 8 - b->len - 1) { return MP_ERR_ALLOC; }
+  var need: int64 = b->len + extra + 1;
+  if (need <= b->cap) { return MP_OK; }
+  var ncap: int64 = b->cap;
+  if (ncap < 64) { ncap = 64; }
+  while (ncap < need) { ncap = ncap * 2; }
+  var p: uint8* = (uint8*)mp_realloc((rawptr)b->data, ncap);
+  if (p == 0) { return MP_ERR_ALLOC; }
+  b->data = p;
+  b->cap = ncap;
+  return MP_OK;
+}
+
+/// Appends n raw bytes; p may be 0 when n is 0.
+export fn mp_buf_put(b: MpBuf*, p: uint8*, n: int64) -> int32 {
+  if (b == 0) { return MP_ERR_ARG; }
+  if (n < 0) { return MP_ERR_ARG; }
+  if (n == 0) { return MP_OK; }
+  if (p == 0) { return MP_ERR_ARG; }
+  var rc: int32 = mp_buf_reserve(b, n);
+  if (rc != MP_OK) { return rc; }
+  var i: int64 = 0;
+  while (i < n) {
+    b->data[b->len + i] = p[i];
+    i = i + 1;
+  }
+  b->len = b->len + n;
+  return MP_OK;
+}
+
+/// Appends one byte, the low 8 bits of c.
+export fn mp_buf_putc(b: MpBuf*, c: int32) -> int32 {
+  if (b == 0) { return MP_ERR_ARG; }
+  var rc: int32 = mp_buf_reserve(b, 1);
+  if (rc != MP_OK) { return rc; }
+  b->data[b->len] = (uint8)(c & 0xFF);
+  b->len = b->len + 1;
+  return MP_OK;
+}
+
+/// Appends a string's bytes.
+export fn mp_buf_puts(b: MpBuf*, s: string) -> int32 {
+  if (b == 0) { return MP_ERR_ARG; }
+  var n: int64 = (int64)s.length;
+  if (n == 0) { return MP_OK; }
+  return mp_buf_put(b, s.chars, n);
+}
+
+/// Appends a decimal integer.
+export fn mp_buf_put_i64(b: MpBuf*, v: int64) -> int32 {
+  if (b == 0) { return MP_ERR_ARG; }
+  var tmp: uint8[40];
+  var s: string = mp_fmt_int(v, &tmp[0], 40);
+  if (s.length == 0) { return MP_ERR_STATE; }
+  return mp_buf_put(b, s.chars, (int64)s.length);
+}
+
+/// Appends a number with a fixed count of decimals, as mp_fmt_fixed.
+export fn mp_buf_put_f64(b: MpBuf*, v: float64, decimals: int32) -> int32 {
+  if (b == 0) { return MP_ERR_ARG; }
+  var tmp: uint8[64];
+  var s: string = mp_fmt_fixed(v, decimals, &tmp[0], 64);
+  if (s.length == 0) { return MP_ERR_STATE; }
+  return mp_buf_put(b, s.chars, (int64)s.length);
+}
+
+// Writes the digits of a non-negative v at the end of b; room must be reserved.
+fn buf_digits(b: MpBuf*, v: int64) {
+  var tmp: uint8[24];
+  var n: int64 = 0;
+  var u: int64 = v;
+  if (u == 0) {
+    tmp[0] = 48;
+    n = 1;
+  }
+  while (u > 0) {
+    tmp[n] = (uint8)(48 + u % 10);
+    n = n + 1;
+    u = u / 10;
+  }
+  while (n > 0) {
+    n = n - 1;
+    b->data[b->len] = tmp[n];
+    b->len = b->len + 1;
+  }
+}
+
+/// Appends a coordinate rounded to 0.01 with trailing zeros trimmed and no exponent.
+/// Non-finite values and |v| >= 1e9 write "0".
+export fn mp_buf_put_num(b: MpBuf*, v: float64) -> int32 {
+  if (b == 0) { return MP_ERR_ARG; }
+  var rc: int32 = mp_buf_reserve(b, 16);
+  if (rc != MP_OK) { return rc; }
+  if (v != v || v >= 1e9 || v <= -1e9) {
+    buf_digits(b, 0);
+    return MP_OK;
+  }
+  var neg: bool = v < 0.0;
+  var a: float64 = v;
+  if (neg) { a = 0.0 - v; }
+  var iv: int64 = (int64)a;
+  var r: int64 = iv * 100;
+  if ((float64)iv != a) { r = (int64)(a * 100.0 + 0.5); }
+  if (r == 0) {
+    buf_digits(b, 0);
+    return MP_OK;
+  }
+  if (neg) {
+    b->data[b->len] = 45;
+    b->len = b->len + 1;
+  }
+  buf_digits(b, r / 100);
+  var frac: int64 = r % 100;
+  if (frac == 0) { return MP_OK; }
+  b->data[b->len] = 46;
+  b->data[b->len + 1] = (uint8)(48 + frac / 10);
+  b->len = b->len + 2;
+  if (frac % 10 != 0) {
+    b->data[b->len] = (uint8)(48 + frac % 10);
+    b->len = b->len + 1;
+  }
+  return MP_OK;
+}
+
+/// Appends a code point as UTF-8 (1 to 4 bytes); surrogates and values above 0x10FFFF give MP_ERR_ARG.
+export fn mp_buf_put_utf8(b: MpBuf*, cp: int32) -> int32 {
+  if (b == 0) { return MP_ERR_ARG; }
+  if (cp < 0 || cp > 0x10FFFF) { return MP_ERR_ARG; }
+  if (cp >= 0xD800 && cp <= 0xDFFF) { return MP_ERR_ARG; }
+  var rc: int32 = mp_buf_reserve(b, 4);
+  if (rc != MP_OK) { return rc; }
+  var d: uint8* = b->data;
+  var at: int64 = b->len;
+  if (cp < 0x80) {
+    d[at] = (uint8)cp;
+    b->len = at + 1;
+  } else if (cp < 0x800) {
+    d[at] = (uint8)(0xC0 | (cp >> 6));
+    d[at + 1] = (uint8)(0x80 | (cp & 0x3F));
+    b->len = at + 2;
+  } else if (cp < 0x10000) {
+    d[at] = (uint8)(0xE0 | (cp >> 12));
+    d[at + 1] = (uint8)(0x80 | ((cp >> 6) & 0x3F));
+    d[at + 2] = (uint8)(0x80 | (cp & 0x3F));
+    b->len = at + 3;
+  } else {
+    d[at] = (uint8)(0xF0 | (cp >> 18));
+    d[at + 1] = (uint8)(0x80 | ((cp >> 12) & 0x3F));
+    d[at + 2] = (uint8)(0x80 | ((cp >> 6) & 0x3F));
+    d[at + 3] = (uint8)(0x80 | (cp & 0x3F));
+    b->len = at + 4;
+  }
+  return MP_OK;
+}
+
+/// Appends text with & < > " ' escaped as XML entities.
+///
+/// @error MP_ERR_ALLOC Growth failed; the bytes escaped so far stay appended.
+export fn mp_buf_put_esc(b: MpBuf*, s: string) -> int32 {
+  if (b == 0) { return MP_ERR_ARG; }
+  var i: int64 = 0;
+  var n: int64 = (int64)s.length;
+  while (i < n) {
+    var c: uint8 = s.chars[i];
+    var rc: int32 = MP_OK;
+    var ch: int32 = (int32)c;
+    switch (ch) {
+      case 38: { rc = mp_buf_puts(b, "&amp;"); }
+      case 60: { rc = mp_buf_puts(b, "&lt;"); }
+      case 62: { rc = mp_buf_puts(b, "&gt;"); }
+      case 34: { rc = mp_buf_puts(b, "&quot;"); }
+      case 39: { rc = mp_buf_puts(b, "&#39;"); }
+      default: { rc = mp_buf_putc(b, (int32)c); }
+    }
+    if (rc != MP_OK) { return rc; }
+    i = i + 1;
+  }
+  return MP_OK;
+}
+
+/// View of a buffer's bytes as a string, not NUL-terminated; "" for a null buffer.
+///
+/// @mem Valid until the next write to or free of b.
+export fn mp_buf_str(b: MpBuf*) -> string {
+  if (b == 0) { return ""; }
+  if (b->data == 0) { return ""; }
+  return str_from_bytes((cstring)b->data, b->len);
+}
+
+/// NUL-terminated view of a buffer's bytes; 0 when b is 0 or the one-byte reserve fails.
+///
+/// @mem Valid until the next write to or free of b.
+export fn mp_buf_cstr(b: MpBuf*) -> cstring {
+  if (b == 0) { return 0; }
+  if (b->data == 0) { return 0; }
+  var rc: int32 = mp_buf_reserve(b, 0);
+  if (rc != MP_OK) { return 0; }
+  b->data[b->len] = 0;
+  return (cstring)b->data;
+}
+
+/// Appends a colour as CSS, as mp_color_css.
+export fn mp_buf_put_color(b: MpBuf*, c: MpColor) -> int32 {
+  if (b == 0) { return MP_ERR_ARG; }
+  var tmp: uint8[48];
+  var s: string = mp_color_css(c, &tmp[0], 48);
+  if (s.length == 0) { return MP_ERR_STATE; }
+  return mp_buf_put(b, s.chars, (int64)s.length);
+}
