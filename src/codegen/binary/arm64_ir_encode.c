@@ -1953,6 +1953,21 @@ static int fn_aggregate_return_size(const IRProgram *prog, const char *name) {
   return size > 8 && size <= INT_MAX ? (int)size : 0;
 }
 
+static int call_aggregate_return_size(const IRProgram *prog,
+                                      const IRInstruction *call) {
+  if (call->op != IR_OP_CALL && call->op != IR_OP_CALL_INDIRECT) {
+    return 0;
+  }
+  if (call->op == IR_OP_CALL_INDIRECT) {
+    if (!call->value_type || !type_is_aggregate(call->value_type)) {
+      return 0;
+    }
+    size_t size = mtlc_type_size(call->value_type);
+    return size > 8 && size <= INT_MAX ? (int)size : 0;
+  }
+  return fn_aggregate_return_size(prog, call->text);
+}
+
 static const char SRET_SAVE_SLOT[] = "..sret.save";
 static const char SRET_BUFFER_SLOT[] = "..sret.buf";
 static const char CONCAT_A_SLOT[] = "..concat.a";
@@ -2869,11 +2884,24 @@ static int encode_runtime_instruction(const Arm64Scope *scope,
   switch (in->op) {
   case IR_OP_CALL_INDIRECT: {
     if (!emit_call_arguments(e, slots, prog, fs, in)) break;
+    int callee_sret = call_aggregate_return_size(prog, in);
+    if (callee_sret) {
+      emit_lea_local(e, ARM64_X8, slot_off(slots, SRET_BUFFER_SLOT));
+    }
     load_into(e, slots, &in->lhs, ARM64_X16);
     arm64_emit_word(e, arm64_blr(ARM64_X16));
     if (in->dest.kind == IR_OPERAND_TEMP ||
         in->dest.kind == IR_OPERAND_SYMBOL) {
-      if (call_returns_float(prog, in, retf) || set_has(fs, in->dest.name)) {
+      int dest_agg = in->dest.kind == IR_OPERAND_SYMBOL
+                         ? agg_size_of(ag, in->dest.name)
+                         : 0;
+      if (callee_sret && dest_agg > 8) {
+        emit_lea_local(e, R_RHS, slot_off(slots, in->dest.name));
+        arm64_emit_mov(e, 1, R_LHS, ARM64_X0);
+        emit_fixed_copy(e, R_RHS, R_LHS,
+                        callee_sret < dest_agg ? callee_sret : dest_agg);
+      } else if (call_returns_float(prog, in, retf) ||
+                 set_has(fs, in->dest.name)) {
         int d = call_return_float_bits(prog, in) != 32;
         arm64_emit_word(e, arm64_fmov_to_gp(d, R_RES, 0));
         store_dest(e, slots, &in->dest, R_RES);
@@ -3868,11 +3896,9 @@ static int encode_function(Arm64Emit *e, const IRFunction *fn, LblMap *fns,
   int sret_buffer = 0;
   for (size_t i = 0; i < fn->instruction_count; i++) {
     const IRInstruction *in = &fn->instructions[i];
-    if (in->op == IR_OP_CALL) {
-      int ret = fn_aggregate_return_size(prog, in->text);
-      if (ret > sret_buffer) {
-        sret_buffer = ret;
-      }
+    int ret = call_aggregate_return_size(prog, in);
+    if (ret > sret_buffer) {
+      sret_buffer = ret;
     }
   }
   if (sret_buffer) {
@@ -4597,17 +4623,9 @@ static int build_data_image(Arm64Data *d, const IRProgram *prog, Arm64Emit *e) {
           memcpy(d->bytes + chars, reloc->string ? reloc->string : "",
                  length + 1);
           address = (uint64_t)ELF_DATA_VADDR + (uint64_t)chars;
-          if (reloc->string_wants_record) {
-            size_t record = data_reserve(d, 16, 8);
-            if (record == (size_t)-1) {
-              arm64_fail(e, "out of memory storing a string record in '%s'",
-                         s->name);
-              return 0;
-            }
+          if (reloc->string_wants_record && reloc->offset + 16 <= size) {
             uint64_t encoded_length = (uint64_t)length;
-            memcpy(d->bytes + record, &address, 8);
-            memcpy(d->bytes + record + 8, &encoded_length, 8);
-            address = (uint64_t)ELF_DATA_VADDR + (uint64_t)record;
+            memcpy(d->bytes + base + reloc->offset + 8, &encoded_length, 8);
           }
         }
         if (reloc->offset + 8 > size) continue;
@@ -4923,7 +4941,6 @@ static int arm64_object_emit_aggregate(Arm64ObjectContext *object,
     const IRInitReloc *reloc = &symbol->init_relocs[i];
     const char *target = reloc->symbol;
     char chars_symbol[64];
-    char record_symbol[64];
 
     if (!target) {
       size_t chars_offset = 0;
@@ -4942,32 +4959,13 @@ static int arm64_object_emit_aggregate(Arm64ObjectContext *object,
       target = chars_symbol;
 
       if (reloc->string_wants_record) {
-        size_t record_offset = 0;
+        BinarySection *image = binary_emitter_get_section(emitter, data_section);
         uint64_t encoded_length = (uint64_t)length;
-        BinarySection *rodata = NULL;
-        snprintf(record_symbol, sizeof(record_symbol), ".Lmtlc.gstr.%u",
-                 object->string_id++);
-        if (!binary_emitter_align_section(emitter, object->rodata_section, 8,
-                                          0) ||
-            !binary_emitter_append_zeros(emitter, object->rodata_section, 16,
-                                         &record_offset) ||
-            !binary_emitter_define_symbol(emitter, record_symbol,
-                                          BINARY_SYMBOL_LOCAL,
-                                          object->rodata_section,
-                                          record_offset, 16) ||
-            !binary_emitter_add_relocation(emitter, object->rodata_section,
-                                           record_offset,
-                                           BINARY_RELOCATION_ADDR64,
-                                           chars_symbol, 0)) {
+        size_t length_at = offset + reloc->offset + 8;
+        if (!image || !image->data || length_at + 8 > image->size) {
           return 0;
         }
-        rodata = binary_emitter_get_section(emitter, object->rodata_section);
-        if (!rodata || !rodata->data ||
-            record_offset + 16 > rodata->size) {
-          return 0;
-        }
-        memcpy(rodata->data + record_offset + 8, &encoded_length, 8);
-        target = record_symbol;
+        memcpy(image->data + length_at, &encoded_length, 8);
       }
     } else {
       const IRModuleSymbol *referenced =
