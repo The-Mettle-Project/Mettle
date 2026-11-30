@@ -8303,6 +8303,27 @@ catch {
   Write-CaseResult -Name "volatile_torture" -Passed $false -Reason $_.Exception.Message
 }
 
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  foreach ($mode in @(@(), @("-O"), @("--release"))) {
+    $mcExe = Join-Path $tmpDir "memcpy_local_compare.exe"
+    $mcBuild = & $CompilerPath --build @mode "tests/test_memcpy_local_compare.mettle" -o $mcExe 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+      throw "build failed ($($mode -join ' ')): $mcBuild"
+    }
+    $mcOut = (& $mcExe 2>&1 | Out-String).Trim()
+    if ($mcOut -ne "1 1 1 1 1 1") {
+      throw "a memcpy-filled local compared wrong ($($mode -join ' ')): $mcOut"
+    }
+  }
+  Write-CaseResult -Name "memcpy_local_compare" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "memcpy_local_compare" -Passed $false -Reason $_.Exception.Message
+}
+
 # A C string interpolated into a Mettle string. `cstring` is what the C-facing
 # surface hands back, so it is the first thing anybody interpolates after
 # calling into C, and it used to be the one thing interpolation refused. The

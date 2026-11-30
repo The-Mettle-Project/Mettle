@@ -273,8 +273,7 @@ static int vr_symbol_is_private(IRValueRangeCtx *ctx, const char *symbol) {
 }
 
 static int vr_clobbers_memory(const IRInstruction *in) {
-  return in->op == IR_OP_CALL || in->op == IR_OP_CALL_INDIRECT ||
-         in->op == IR_OP_STORE || in->op == IR_OP_INLINE_ASM;
+  return in->op != IR_OP_RETURN && ir_instruction_has_side_effect(in);
 }
 
 static void vr_operand_range(IRValueRangeCtx *ctx, size_t at,

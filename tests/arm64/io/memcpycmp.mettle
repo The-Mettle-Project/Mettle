@@ -1,0 +1,57 @@
+import "std/io";
+import "std/mem";
+
+fn u8_eq(bytes: uint8*) -> int64 {
+  var v: uint8 = 0;
+  memcpy(&v, bytes, 1);
+  if (v == 81) { return 1; }
+  return 0;
+}
+
+fn u16_eq(bytes: uint8*) -> int64 {
+  var v: uint16 = 0;
+  memcpy(&v, bytes, 2);
+  if (v == 337) { return 1; }
+  return 0;
+}
+
+fn u32_eq(bytes: uint8*) -> int64 {
+  var v: uint32 = 0;
+  memcpy(&v, bytes, 4);
+  if (v == 337) { return 1; }
+  return 0;
+}
+
+fn i32_lt(bytes: uint8*) -> int64 {
+  var v: int32 = 0;
+  memcpy(&v, bytes, 4);
+  if (v > 0 && v < 1000 && v != 0) { return 1; }
+  return 0;
+}
+
+fn f32_gt(bytes: uint8*) -> int64 {
+  var v: float32 = 0.0;
+  memcpy(&v, bytes, 4);
+  if (v > 1.0) { return 1; }
+  return 0;
+}
+
+fn u32_chain(bytes: uint8*, n: int64) -> int64 {
+  var tag: uint32 = 0;
+  memcpy(&tag, bytes, 4);
+  if (n > 0 && tag == 337 && n < 100 && tag != 0) { return 1; }
+  return 0;
+}
+
+fn main() -> int32 {
+  var bytes: uint8* = malloc(16);
+  var direct: uint32 = 337;
+  memcpy(bytes, &direct, 4);
+  var f: float32 = 337.5;
+  var fb: uint8* = malloc(4);
+  memcpy(fb, &f, 4);
+  println("{u8_eq(bytes)} {u16_eq(bytes)} {u32_eq(bytes)} {i32_lt(bytes)} {f32_gt(fb)} {u32_chain(bytes, 5)}");
+  free(fb);
+  free(bytes);
+  return 0;
+}
