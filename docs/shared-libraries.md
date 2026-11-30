@@ -154,7 +154,8 @@ no `.reloc` is emitted yet, so the loader must place it at its preferred base.
   called from any thread (errno, malloc, `getrandom` and the stack canary all
   work). A program with no shared library keeps the runtime's own clone
   threads. Test: `tests/test_threads_glibc.mettle`.
-- **x86-64 only.** The ELF image writer emits `EM_X86_64`.
+- The image takes the machine of its objects, x86-64 or AArch64, and an
+  object or library built for the other machine is refused by name.
 
 ## The ownership audit
 

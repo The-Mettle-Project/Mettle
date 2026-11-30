@@ -16,7 +16,6 @@
 #define ELF_SHARED_VERDAUX_SIZE 8u
 
 #define ELF_SHARED_ET_DYN 3u
-#define ELF_SHARED_EM_X86_64 62u
 
 #define ELF_SHARED_PT_LOAD 1u
 #define ELF_SHARED_PT_DYNAMIC 2u
@@ -50,6 +49,7 @@ typedef struct {
   uint64_t shoff;
   uint16_t shentsize;
   uint64_t shnum;
+  uint16_t machine;
 } ElfSharedImage;
 
 typedef struct {
@@ -150,11 +150,13 @@ static int elf_shared_open_image(const unsigned char *data, size_t size,
                      origin, (unsigned)linker_read_u16(data + 16));
     return 0;
   }
-  if (linker_read_u16(data + 18) != ELF_SHARED_EM_X86_64) {
+  image->machine = linker_read_u16(data + 18);
+  if (image->machine != LINK_MACHINE_X86_64 &&
+      image->machine != LINK_MACHINE_AARCH64) {
     mettle_set_error(error_message_out,
                      "Shared object '%s' is built for machine %u; this linker "
-                     "emits x86-64 images",
-                     origin, (unsigned)linker_read_u16(data + 18));
+                     "emits x86-64 and AArch64 images",
+                     origin, (unsigned)image->machine);
     return 0;
   }
 
@@ -776,6 +778,7 @@ int elf_shared_library_read(const char *path, ElfSharedLibrary **library_out,
                      "Out of memory while loading shared library '%s'", path);
     return 0;
   }
+  library->machine = image.machine;
   library->path = mettle_strdup(path);
   if (!library->path) {
     free(data);
@@ -846,14 +849,20 @@ const ElfSharedSymbol *elf_shared_library_find(const ElfSharedLibrary *library,
   return NULL;
 }
 
+#if defined(__aarch64__)
+#define ELF_SHARED_MULTIARCH "aarch64-linux-gnu"
+#else
+#define ELF_SHARED_MULTIARCH "x86_64-linux-gnu"
+#endif
+
 static const char *const ELF_SHARED_DEFAULT_DIRECTORIES[] = {
-    "/usr/local/lib/x86_64-linux-gnu",
+    "/usr/local/lib/" ELF_SHARED_MULTIARCH,
     "/usr/local/lib64",
     "/usr/local/lib",
-    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib/" ELF_SHARED_MULTIARCH,
     "/usr/lib64",
     "/usr/lib",
-    "/lib/x86_64-linux-gnu",
+    "/lib/" ELF_SHARED_MULTIARCH,
     "/lib64",
     "/lib",
 };

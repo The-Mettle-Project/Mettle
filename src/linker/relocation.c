@@ -1,4 +1,5 @@
 #include "linker/relocation.h"
+#include "linker/aarch64_reloc.h"
 #include "linker/linker_common.h"
 #include "../common.h"
 #include "linker/symbol_resolve.h"
@@ -176,11 +177,44 @@ static int relocation_relax_gotpcrelx(LinkedSection *merged,
   return 1;
 }
 
+static size_t relocation_width(const LinkReloc *relocation) {
+  switch (relocation->kind) {
+  case LINK_RELOC_ABS64:
+    return 8u;
+  case LINK_RELOC_PC32:
+  case LINK_RELOC_ABS32:
+  case LINK_RELOC_IMAGE_REL32:
+  case LINK_RELOC_SECREL32:
+  case LINK_RELOC_TPOFF32:
+  case LINK_RELOC_GOTPCRELX32:
+    return 4u;
+  case LINK_RELOC_AARCH64:
+    return link_aarch64_reloc_width(relocation->format_type);
+  default:
+    return 0u;
+  }
+}
+
+static int relocation_apply_aarch64(const LinkReloc *relocation,
+                                    const RelocationTarget *target,
+                                    unsigned char *patch,
+                                    uint64_t patch_address,
+                                    uint64_t tls_block_offset,
+                                    char **error_message_out) {
+  uint32_t type = relocation->format_type;
+  int64_t value = link_aarch64_reloc_is_tls(type)
+                      ? (int64_t)(tls_block_offset + target->merged_offset)
+                      : (int64_t)target->virtual_address;
+  return link_aarch64_reloc_apply(patch, type, value + relocation->addend,
+                                  patch_address, target->name,
+                                  error_message_out);
+}
+
 static int link_apply_section_relocations(
     LinkResolution *resolution, const LinkedInputObject *input,
     const LinkSection *source_section, size_t section_index,
     size_t merged_section_index, uint64_t image_base, size_t tls_size,
-    char **error_message_out) {
+    uint64_t tls_block_offset, char **error_message_out) {
   size_t relocation_index = 0;
 
   for (relocation_index = 0;
@@ -204,19 +238,8 @@ static int link_apply_section_relocations(
       return 0;
     }
 
-    switch (relocation->kind) {
-    case LINK_RELOC_ABS64:
-      width = 8u;
-      break;
-    case LINK_RELOC_PC32:
-    case LINK_RELOC_ABS32:
-    case LINK_RELOC_IMAGE_REL32:
-    case LINK_RELOC_SECREL32:
-    case LINK_RELOC_TPOFF32:
-    case LINK_RELOC_GOTPCRELX32:
-      width = 4u;
-      break;
-    default:
+    width = relocation_width(relocation);
+    if (!width && relocation->kind != LINK_RELOC_AARCH64) {
       mettle_set_error(error_message_out,
                            "Unsupported relocation kind %s for symbol '%s'",
                            link_reloc_kind_name(relocation->kind),
@@ -232,6 +255,14 @@ static int link_apply_section_relocations(
       return 0;
     }
 
+    if (relocation->kind == LINK_RELOC_AARCH64) {
+      if (!relocation_apply_aarch64(relocation, &target,
+                                    merged->data + patch_offset, patch_address,
+                                    tls_block_offset, error_message_out)) {
+        return 0;
+      }
+      continue;
+    }
     if (relocation->addend_is_explicit) {
       addend = relocation->addend;
     } else if (width == 8u) {
@@ -340,6 +371,7 @@ int link_apply_relocations(LinkResolution *resolution,
                            char **error_message_out) {
   uint64_t image_base = 0;
   size_t tls_size = 0;
+  uint64_t tls_block_offset = LINK_AARCH64_TCB_SIZE;
   size_t object_index = 0;
 
   if (error_message_out) {
@@ -359,6 +391,10 @@ int link_apply_relocations(LinkResolution *resolution,
         link_resolution_find_section(resolution, LINK_SECTION_KIND_TLS);
     if (tls) {
       tls_size = tls->virtual_size > tls->size ? tls->virtual_size : tls->size;
+      if (tls->alignment > 1u) {
+        tls_block_offset = linker_align_up((size_t)tls_block_offset,
+                                           tls->alignment);
+      }
     }
   }
   for (object_index = 0; object_index < resolution->object_count;
@@ -396,7 +432,8 @@ int link_apply_relocations(LinkResolution *resolution,
       if (!link_apply_section_relocations(resolution, input, source_section,
                                           section_index,
                                           merged_section_index, image_base,
-                                          tls_size, error_message_out)) {
+                                          tls_size, tls_block_offset,
+                                          error_message_out)) {
         return 0;
       }
     }

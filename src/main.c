@@ -1142,7 +1142,13 @@ static int object_needs_tracy_helpers(const char *object_path) {
 
 #define MTLC_ELF_LINK_REPORTED 2
 
+#if defined(__aarch64__)
+#define METTLE_DEFAULT_ELF_INTERPRETER "/lib/ld-linux-aarch64.so.1"
+#define METTLE_ELF_PAGE_SIZE 0x10000u
+#else
 #define METTLE_DEFAULT_ELF_INTERPRETER "/lib64/ld-linux-x86-64.so.2"
+#define METTLE_ELF_PAGE_SIZE 0x1000u
+#endif
 
 static int mettle_elf_dynamic_link_requested(const CompilerOptions *options) {
   return options && (options->shared_library_count > 0u ||
@@ -1292,7 +1298,7 @@ static int mettle_link_elf_native(const char *startup_object,
   resolution_options.section_alignment = 16u;
   resolution_options.keep_all_sections = options && options->live;
   emission_options.image_base = 0x400000u;
-  emission_options.page_size = 0x1000u;
+  emission_options.page_size = METTLE_ELF_PAGE_SIZE;
   emission_options.interpreter = METTLE_DEFAULT_ELF_INTERPRETER;
 
   if (options) {
@@ -1321,11 +1327,12 @@ static int mettle_link_elf_native(const char *startup_object,
   }
 
   if (mtlc_target()->image_base_set) {
-    if (mtlc_target()->image_base % 0x1000u) {
+    if (mtlc_target()->image_base % METTLE_ELF_PAGE_SIZE) {
       fprintf(stderr,
               "Error: --image-base 0x%llx is not page-aligned; an ELF image "
-              "must load on a 0x1000 boundary\n",
-              (unsigned long long)mtlc_target()->image_base);
+              "must load on a 0x%x boundary\n",
+              (unsigned long long)mtlc_target()->image_base,
+              (unsigned)METTLE_ELF_PAGE_SIZE);
       mettle_free_shared_libraries(library_paths, library_count);
       return 1;
     }

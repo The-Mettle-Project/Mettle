@@ -30,7 +30,11 @@ typedef enum {
   LINK_RELOC_TPOFF32,
   LINK_RELOC_GOTPCREL32,
   LINK_RELOC_GOTPCRELX32,
+  LINK_RELOC_AARCH64,
 } LinkRelocKind;
+
+#define LINK_MACHINE_X86_64 62u
+#define LINK_MACHINE_AARCH64 183u
 
 typedef struct {
   uint64_t offset;
@@ -73,6 +77,7 @@ typedef struct {
 
 typedef struct {
   LinkObjectFormat format;
+  uint16_t machine;
   LinkSection *sections;
   size_t section_count;
   LinkSymbol *symbols;

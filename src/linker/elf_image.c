@@ -1401,7 +1401,9 @@ int elf_image_emit_executable(LinkResolution *resolution,
   ehdr[5] = 1u;
   ehdr[6] = 1u;
   elf_image_put_u16(ehdr + 16, produce_shared_library ? ET_DYN : ET_EXEC);
-  elf_image_put_u16(ehdr + 18, 62u);
+  elf_image_put_u16(ehdr + 18, resolution->machine
+                                  ? resolution->machine
+                                  : (uint16_t)LINK_MACHINE_X86_64);
   linker_write_u32(ehdr + 20, 1u);
   linker_write_u64(ehdr + 24, resolution->entry_symbol
                                   ? resolution->entry_symbol->virtual_address

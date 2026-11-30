@@ -29,6 +29,20 @@ fallback: `ld` and `gcc` would produce an image whose runtime this compiler
 does not own, so the internal linker's failure is reported instead. See
 [Shared libraries](shared-libraries.md).
 
+The internal ELF linker links x86-64 and AArch64 objects, and the image
+carries the machine its objects were built for. An AArch64 image loads at
+0x400000 with its segments on 64 KB boundaries, which runs under 4 KB, 16 KB
+and 64 KB kernel pages, and asks for `/lib/ld-linux-aarch64.so.1` when it
+links a shared library. The linker applies the relocations a compiler emits
+for the default code model: calls and branches, page and page offset pairs for
+`adrp`, absolute and PC-relative data, and the `movz`/`movk` groups. A GOT load
+becomes an address add, because every symbol the program reaches resolves
+inside the image or to a PLT stub or copy. Thread-locals take the local-exec
+form, and an initial-exec sequence is rewritten to it. The TLS block sits past
+the 16-byte thread control block, rounded up to the block's alignment, which
+is where glibc and the owned runtime both put it. A PLT entry is `adrp`, `ldr`,
+`br` through its GOT slot, bound at load (`DF_BIND_NOW`).
+
 An executable that `cc` links, hosted or through the `--link-arg` fallback,
 exports none of its own symbols: the link passes a version script of
 `{ local: *; };` unless `--export-dynamic` or `--shared` asks for exports. The

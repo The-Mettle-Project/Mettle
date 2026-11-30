@@ -1,4 +1,5 @@
 #include "linker/elf_reader.h"
+#include "linker/aarch64_reloc.h"
 #include "linker/linker_common.h"
 #include "../common.h"
 
@@ -12,7 +13,6 @@
 #define ELF_REL_SIZE 16u
 
 #define ET_REL 1
-#define EM_X86_64 62
 
 #define SHT_PROGBITS 1u
 #define SHT_SYMTAB 2u
@@ -48,6 +48,10 @@
 #define R_X86_64_GOTPCRELX 41u
 #define R_X86_64_REX_GOTPCRELX 42u
 
+#define R_AARCH64_NONE 256u
+#define R_AARCH64_ABS64 257u
+#define R_AARCH64_ABS32 258u
+
 typedef struct {
     const unsigned char *data;
     size_t size;
@@ -56,6 +60,7 @@ typedef struct {
     uint16_t shentsize;
     uint64_t shnum;
     uint32_t shstrndx;
+    uint16_t machine;
 } ElfImage;
 
 static const unsigned char *elf_shdr(const ElfImage *image, uint64_t index) {
@@ -121,7 +126,20 @@ static LinkSectionKind elf_section_kind(uint64_t flags, uint32_t type) {
     return LINK_SECTION_KIND_RDATA;
 }
 
-static LinkRelocKind elf_reloc_kind(uint32_t type) {
+static LinkRelocKind elf_reloc_kind(uint16_t machine, uint32_t type) {
+    if (machine == LINK_MACHINE_AARCH64) {
+        if (type == R_AARCH64_ABS64) {
+            return LINK_RELOC_ABS64;
+        }
+        if (type == R_AARCH64_ABS32) {
+            return LINK_RELOC_ABS32;
+        }
+        if (type == 0u || type == R_AARCH64_NONE) {
+            return LINK_RELOC_NONE;
+        }
+        return link_aarch64_reloc_width(type) ? LINK_RELOC_AARCH64
+                                              : LINK_RELOC_NONE;
+    }
     switch (type) {
         case R_X86_64_64:
             return LINK_RELOC_ABS64;
@@ -163,8 +181,10 @@ static int elf_parse_header(ElfImage *image, char **error_message_out) {
         mettle_set_error(error_message_out, "ELF file '%s' is not a relocatable object (ET_REL)", image->origin);
         return 0;
     }
-    if (linker_read_u16(data + 18) != EM_X86_64) {
-        mettle_set_error(error_message_out, "Unsupported ELF machine '%u' in '%s' (expected x86-64)", (unsigned)linker_read_u16(data + 18), image->origin);
+    image->machine = linker_read_u16(data + 18);
+    if (image->machine != LINK_MACHINE_X86_64 &&
+        image->machine != LINK_MACHINE_AARCH64) {
+        mettle_set_error(error_message_out, "Unsupported ELF machine '%u' in '%s' (expected x86-64 or AArch64)", (unsigned)image->machine, image->origin);
         return 0;
     }
 
@@ -454,12 +474,14 @@ static int elf_parse_relocations(const ElfImage *image, LinkObject *object, char
 
       out->offset = linker_read_u64(entry);
       out->symbol_index = symbol_index;
-      out->kind = elf_reloc_kind(reloc_type);
+      out->kind = elf_reloc_kind(image->machine, reloc_type);
       out->addend = (int64_t)linker_read_u64(entry + 16);
       out->addend_is_explicit = 1;
       out->format_type = reloc_type;
 
-      if (out->kind == LINK_RELOC_NONE && reloc_type != 0u) {
+      if (out->kind == LINK_RELOC_NONE && reloc_type != 0u &&
+          !(image->machine == LINK_MACHINE_AARCH64 &&
+            reloc_type == R_AARCH64_NONE)) {
         mettle_set_error(error_message_out,
                          "Unsupported ELF relocation type %u in '%s' against "
                          "symbol '%s'",
@@ -472,7 +494,9 @@ static int elf_parse_relocations(const ElfImage *image, LinkObject *object, char
 
       width = out->kind == LINK_RELOC_ABS64 ? 8u
               : out->kind == LINK_RELOC_NONE ? 0u
-                                             : 4u;
+              : out->kind == LINK_RELOC_AARCH64
+                  ? link_aarch64_reloc_width(reloc_type)
+                  : 4u;
       if (width != 0u && (out->offset > target->virtual_size ||
                           target->virtual_size - out->offset < width)) {
         mettle_set_error(error_message_out,
@@ -516,6 +540,7 @@ int elf_object_read_memory(const unsigned char *data, size_t size, const char *o
     return 0;
   }
   object->format = LINK_FORMAT_ELF;
+  object->machine = image.machine;
 
   if (!elf_parse_sections(&image, object, error_message_out) ||
       !elf_parse_symbols(&image, object, error_message_out) ||

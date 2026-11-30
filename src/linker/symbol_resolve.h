@@ -110,6 +110,7 @@ typedef struct {
 typedef struct {
   LinkedInputObject *objects;
   size_t object_count;
+  uint16_t machine;
   LinkedSection sections[LINKED_SECTION_COUNT];
   LinkedSymbol *symbols;
   size_t symbol_count;
