@@ -16592,6 +16592,40 @@ catch {
 $total++
 try {
   if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $arm64AsmExe = "bin/arm64_asm_test.exe"
+  & gcc -Wall -Wextra -std=c99 -g -O0 -Isrc -Iinclude tests/arm64_asm_test.c src/codegen/asm/arm64_asm.c src/codegen/binary/arm64_encode.c -o $arm64AsmExe
+  if ($LASTEXITCODE -ne 0) {
+    throw "Failed to compile AArch64 assembler test"
+  }
+  $arm64AsmOutput = & $arm64AsmExe 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0 -or $arm64AsmOutput -notmatch "RESULT: PASS") {
+    throw "AArch64 assembler test failed:`n$arm64AsmOutput"
+  }
+  Write-CaseResult -Name "arm64_assembler" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "arm64_assembler" -Passed $false -Reason $_.Exception.Message
+}
+
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $asmObject = Join-Path $tmpDir "test_asm_aarch64.o"
+  $asmOut = & $CompilerPath --target aarch64-linux --emit-obj "tests/test_asm_aarch64.mettle" -o $asmObject 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) {
+    throw "AArch64 asm blocks did not lower: $asmOut"
+  }
+  Write-CaseResult -Name "arm64_asm_blocks_lower" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "arm64_asm_blocks_lower" -Passed $false -Reason $_.Exception.Message
+}
+
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
   $structureExe = "bin/gpu_structure_test.exe"
   & gcc -Wall -Wextra -std=c99 -O2 -Isrc tests/gpu_structure_test.c src/codegen/gpu_structure.c -o $structureExe
   if ($LASTEXITCODE -ne 0) {

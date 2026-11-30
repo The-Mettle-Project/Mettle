@@ -513,6 +513,22 @@ static int mach_arm64_reloc(MachWriter *w, MachSlot *slot, int slot_index,
     return mach_arm64_got_reloc(w, slot, address, reloc, symbol);
   }
   switch (reloc->kind) {
+  case BINARY_RELOCATION_ARM64_LDST8_ABS_LO12_NC:
+  case BINARY_RELOCATION_ARM64_LDST16_ABS_LO12_NC:
+  case BINARY_RELOCATION_ARM64_LDST32_ABS_LO12_NC:
+  case BINARY_RELOCATION_ARM64_LDST64_ABS_LO12_NC:
+  case BINARY_RELOCATION_ARM64_LDST128_ABS_LO12_NC:
+    if (undefined) {
+      mach_fail(w, "arm64 Mach-O reaches a symbol from another image through "
+                   "the GOT; load through its address from adrp and add");
+      return 0;
+    }
+    insn = mach_get32(p) & 0xFFC003FFu;
+    mach_put32(p, insn);
+    return mach_arm64_addend(w, slot, address, reloc->addend) &&
+           mach_add_reloc(slot, (uint32_t)address, symbol, 0, 2, 1,
+                          MACHO_ARM64_RELOC_PAGEOFF12);
+  case BINARY_RELOCATION_ARM64_JUMP26:
   case BINARY_RELOCATION_ARM64_CALL26:
     insn = mach_get32(p) & 0xFC000000u;
     mach_put32(p, insn);

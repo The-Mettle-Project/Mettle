@@ -129,6 +129,18 @@ The `-4` addend reproduces the field-end bias COFF `REL32` applies implicitly.
 `ADDR32NB` and `SECTION_REL32` are COFF debug-table relocations with no ELF
 counterpart, and the writer rejects them.
 
+An AArch64 object maps its kinds to AArch64 types, each with an explicit
+addend. The internal linker and `ld` both resolve them.
+
+| Kind | ELF AArch64 type |
+|------|------------------|
+| `BINARY_RELOCATION_ARM64_CALL26` | `R_AARCH64_CALL26` |
+| `BINARY_RELOCATION_ARM64_JUMP26` | `R_AARCH64_JUMP26` |
+| `BINARY_RELOCATION_ARM64_ADR_PREL_PG_HI21` | `R_AARCH64_ADR_PREL_PG_HI21` |
+| `BINARY_RELOCATION_ARM64_ADD_ABS_LO12_NC` | `R_AARCH64_ADD_ABS_LO12_NC` |
+| `BINARY_RELOCATION_ARM64_LDST8_ABS_LO12_NC` to `LDST128` | `R_AARCH64_LDST8_ABS_LO12_NC` to `R_AARCH64_LDST128_ABS_LO12_NC` |
+| `BINARY_RELOCATION_ADDR64` | `R_AARCH64_ABS64` |
+
 ## See also
 
 - [Runtime model](runtime-model.md)

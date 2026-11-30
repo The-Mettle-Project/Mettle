@@ -1,0 +1,86 @@
+import "std/io";
+
+var g_count: int64 = 40;
+var g_small: int32 = 0;
+
+fn twice(x: int64) -> int64 {
+  return x * 2;
+}
+
+fn count_set_bits(value: uint64) -> int64 {
+  var total: int64 = 0;
+  asm {
+    ldr x9, {value}
+    mov x10, #0
+  next:
+    cbz x9, done
+    and x11, x9, #1
+    add x10, x10, x11
+    lsr x9, x9, #1
+    b next
+  done:
+    str x10, {total}
+  }
+  return total;
+}
+
+fn bump_global() {
+  asm {
+    ldr x9, {g_count}
+    add x9, x9, #2
+    str x9, {g_count}
+  }
+}
+
+fn negative_small() -> int64 {
+  var narrow: int32 = 7;
+  asm {
+    mov w9, #-5
+    str w9, {narrow}
+  }
+  return (int64)narrow;
+}
+
+fn call_twice(v: int64) -> int64 {
+  var out: int64 = 0;
+  asm {
+    stp x29, x30, [sp, #-16]!
+    ldr x0, {v}
+    bl twice
+    ldp x29, x30, [sp], #16
+    str x0, {out}
+  }
+  return out;
+}
+
+fn address_of_local() -> int64 {
+  var cell: int64 = 11;
+  var copy: int64 = 0;
+  asm {
+    adr x9, {cell}
+    ldr x10, [x9]
+    add x10, x10, #31
+    str x10, {copy}
+  }
+  return copy;
+}
+
+@naked fn add3(a: int64, b: int64, c: int64) -> int64 {
+  asm {
+    add x0, x0, x1
+    add x0, x0, x2
+    ret
+  }
+}
+
+fn main() -> int32 {
+  if (count_set_bits((uint64)0xF0F0) != 8) { println("FAIL bits"); return 1; }
+  bump_global();
+  if (g_count != 42) { println("FAIL global"); return 2; }
+  if (negative_small() != -5) { println("FAIL narrow"); return 3; }
+  if (call_twice(21) != 42) { println("FAIL call"); return 4; }
+  if (address_of_local() != 42) { println("FAIL address"); return 5; }
+  if (add3(10, 20, 12) != 42) { println("FAIL naked"); return 6; }
+  println("ASM AARCH64 OK");
+  return 0;
+}

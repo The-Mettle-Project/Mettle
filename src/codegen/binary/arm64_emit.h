@@ -14,13 +14,18 @@ typedef struct {
 typedef enum {
   ARM64_FIX_B26 = 0,
   ARM64_FIX_IMM19 = 1,
-  ARM64_FIX_ABS64_MOV = 2
+  ARM64_FIX_ABS64_MOV = 2,
+  ARM64_FIX_PAGE21 = 3,
+  ARM64_FIX_LO12 = 4,
+  ARM64_FIX_ABS64 = 5
 } Arm64FixKind;
 
 typedef struct {
   size_t at;
   int label;
   Arm64FixKind kind;
+  int64_t addend;
+  int shift;
 } Arm64Fixup;
 
 typedef struct {
@@ -58,6 +63,10 @@ int arm64_emit_cbz(Arm64Emit *e, int is64, Arm64Reg rt, int label);
 int arm64_emit_cbnz(Arm64Emit *e, int is64, Arm64Reg rt, int label);
 
 int arm64_emit_label_address(Arm64Emit *e, Arm64Reg rd, int label);
+int arm64_emit_label_fixup(Arm64Emit *e, size_t at, int label,
+                           Arm64FixKind kind, int64_t addend, int shift);
+int arm64_patch_address(Arm64Emit *e, size_t at, Arm64FixKind kind, int shift,
+                        uint64_t target);
 
 int arm64_emit_finalize(Arm64Emit *e);
 
