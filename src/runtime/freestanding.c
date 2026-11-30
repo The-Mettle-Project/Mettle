@@ -2780,6 +2780,7 @@ mt_ssize readlink(const char *path, char *buffer, mt_size size);
 int unlink(const char *path);
 mt_i64 lseek(int fd, mt_i64 offset, int origin);
 int nanosleep(const void *request, void *remaining);
+int gettimeofday(void *time_value, void *timezone_value);
 MT_NORETURN void exit(int status);
 MT_NORETURN void _Exit(int status);
 
@@ -8901,6 +8902,14 @@ mt_wchar *wmemchr(const mt_wchar *s, mt_wchar c, mt_size n) {
   return MT_NULL;
 }
 
+#if defined(__APPLE__)
+#define MT_ASM_SYM(name) "_" name
+#define MT_ASM_FUNCTION(name)
+#else
+#define MT_ASM_SYM(name) name
+#define MT_ASM_FUNCTION(name) ".type " name ",@function\n"
+#endif
+
 #if defined(__x86_64__) && defined(_WIN32)
 __asm__(".text\n"
         ".globl mettle_setjmp\n"
@@ -8960,9 +8969,9 @@ __asm__(".text\n"
         "  jmpq *72(%rcx)\n");
 #elif defined(__x86_64__)
 __asm__(".text\n"
-        ".globl mettle_setjmp\n"
-        ".type mettle_setjmp,@function\n"
-        "mettle_setjmp:\n"
+        ".globl " MT_ASM_SYM("mettle_setjmp") "\n"
+        MT_ASM_FUNCTION(MT_ASM_SYM("mettle_setjmp"))
+        MT_ASM_SYM("mettle_setjmp") ":\n"
         "  movq %rbx, 0(%rdi)\n"
         "  movq %rbp, 8(%rdi)\n"
         "  movq %r12, 16(%rdi)\n"
@@ -8975,9 +8984,9 @@ __asm__(".text\n"
         "  movq %rdx, 56(%rdi)\n"
         "  xorl %eax, %eax\n"
         "  ret\n"
-        ".globl mettle_longjmp\n"
-        ".type mettle_longjmp,@function\n"
-        "mettle_longjmp:\n"
+        ".globl " MT_ASM_SYM("mettle_longjmp") "\n"
+        MT_ASM_FUNCTION(MT_ASM_SYM("mettle_longjmp"))
+        MT_ASM_SYM("mettle_longjmp") ":\n"
         "  movl %esi, %eax\n"
         "  testl %eax, %eax\n"
         "  jnz 1f\n"
@@ -8992,11 +9001,6 @@ __asm__(".text\n"
         "  movq 48(%rdi), %rsp\n"
         "  jmpq *56(%rdi)\n");
 #elif defined(__aarch64__)
-#if defined(__APPLE__)
-#define MT_ASM_SYM(name) "_" name
-#else
-#define MT_ASM_SYM(name) name
-#endif
 __asm__(".text\n"
         ".globl " MT_ASM_SYM("mettle_setjmp") "\n"
         ".p2align 2\n"
