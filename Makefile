@@ -50,9 +50,15 @@ endif
 endif
 LD_RELOCATABLE = $(LD) -r
 HOSTED_LINK_FLAGS =
+OBJCOPY ?= objcopy
+NM ?= nm
+RUNTIME_DEFAULTS = sh tools/runtime_defaults.sh "$(NM)" "$(OBJCOPY)"
+RUNTIME_DEFAULTS_TOOL =
 ifeq ($(UNAME_S),Darwin)
 LD_RELOCATABLE = $(LD) -r -keep_private_externs
 HOSTED_LINK_FLAGS = -Wl,-stack_size,0x4000000
+RUNTIME_DEFAULTS_TOOL = $(OBJDIR)/macho_weaken
+RUNTIME_DEFAULTS = $(RUNTIME_DEFAULTS_TOOL)
 endif
 STDLIBDIR = stdlib
 RUNTIMEDIR = src/runtime
@@ -212,15 +218,17 @@ $(HOST_STARTUP_OBJECT): $(RUNTIMEDIR)/host_startup.c | $(OBJDIR)
 	$(CC) $(FREESTANDING_CFLAGS) -c $< -o $@
 
 ifeq ($(HOSTED),1)
-bundle-runtime: $(TARGET) | $(BINDIR)
+bundle-runtime: $(TARGET) $(RUNTIME_DEFAULTS_TOOL) | $(BINDIR)
 	rm -rf $(BINDIR)/runtime
 	cp -r $(RUNTIMEDIR) $(BINDIR)/runtime
 	$(CC) $(FREESTANDING_CFLAGS) -Os -c $(RUNTIMEDIR)/freestanding.c -o $(OBJDIR)/runtime/freestanding_core.o
 	$(CC) $(RUNTIME_OBJ_CFLAGS) -Os -c $(RUNTIMEDIR)/hosted_posix.c -o $(OBJDIR)/runtime/hosted_posix_rt.o
 	$(LD_RELOCATABLE) $(OBJDIR)/runtime/freestanding_core.o $(OBJDIR)/runtime/hosted_posix_rt.o -o $(BINDIR)/runtime/freestanding.o
+	$(RUNTIME_DEFAULTS) $(BINDIR)/runtime/freestanding.o
 	$(CC) $(FREESTANDING_CFLAGS) -Os -fPIC -DMT_SHARED_RUNTIME -c $(RUNTIMEDIR)/freestanding.c -o $(OBJDIR)/runtime/freestanding_shared_core.o
 	$(CC) $(RUNTIME_OBJ_CFLAGS) -Os -fPIC -c $(RUNTIMEDIR)/hosted_posix.c -o $(OBJDIR)/runtime/hosted_posix_shared.o
 	$(LD_RELOCATABLE) $(OBJDIR)/runtime/freestanding_shared_core.o $(OBJDIR)/runtime/hosted_posix_shared.o -o $(BINDIR)/runtime/freestanding_shared.o
+	$(RUNTIME_DEFAULTS) $(BINDIR)/runtime/freestanding_shared.o
 	$(CC) $(RUNTIME_OBJ_CFLAGS) -c $(STDLIBDIR)/tracy_helpers.c -o $(BINDIR)/runtime/tracy_helpers.o
 	cp $(BINDIR)/runtime/tracy_helpers.o $(BINDIR)/runtime/tracy_helpers.obj
 	$(CC) $(RUNTIME_OBJ_CFLAGS) -DMETTLE_ATOMICS_IN_FREESTANDING \
@@ -278,6 +286,9 @@ endif
 	cp $(OBJDIR)/runtime/trace.o         $(BINDIR)/runtime/trace.o
 	cp $(OBJDIR)/runtime/trace.o         $(BINDIR)/runtime/trace.obj
 endif
+
+$(OBJDIR)/macho_weaken: tools/macho_weaken.c | $(OBJDIR)
+	$(CC) -O2 -o $@ tools/macho_weaken.c
 
 $(OBJDIR)/%.o: $(SRCDIR)/%.c | $(OBJDIR)
 	@mkdir -p $(dir $@)

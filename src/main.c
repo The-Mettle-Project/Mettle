@@ -1557,6 +1557,44 @@ static int elf_append_runtime_helpers(int stack_trace, int profile_runtime,
   return 1;
 }
 
+static char *mettle_link_flag(const char *prefix, const char *value) {
+  size_t prefix_length = strlen(prefix);
+  size_t value_length = strlen(value);
+  char *flag = malloc(prefix_length + value_length + 1u);
+  if (flag) {
+    memcpy(flag, prefix, prefix_length);
+    memcpy(flag + prefix_length, value, value_length + 1u);
+  }
+  return flag;
+}
+
+static char *mettle_write_no_export_map(const char *executable_filename,
+                                        const CompilerOptions *options) {
+  char *path;
+  FILE *file;
+
+  if (options && (options->shared_output || options->export_dynamic)) {
+    return NULL;
+  }
+  path = replace_extension(executable_filename, ".exports.map");
+  if (!path) {
+    return NULL;
+  }
+  file = fopen(path, "wb");
+  if (!file) {
+    free(path);
+    return NULL;
+  }
+  if (fputs("{ local: *; };\n", file) < 0) {
+    fclose(file);
+    remove(path);
+    free(path);
+    return NULL;
+  }
+  fclose(file);
+  return path;
+}
+
 static size_t elf_cc_fixed_flags(char **argv_list, size_t used,
                                  const CompilerOptions *options,
                                  const char *cc) {
@@ -1583,8 +1621,10 @@ static int elf_link_with_cc(const CompilerOptions *options, const char *cc,
                             const char *executable_filename,
                             char **extra_objects, size_t extra_object_count) {
   size_t max_args =
-      20u + 8u + 6u + 1u + (options ? options->link_argument_count : 0u);
+      20u + 8u + 6u + 2u + (options ? options->link_argument_count : 0u);
   char **argv_list = malloc(sizeof(*argv_list) * max_args);
+  char *no_export_map = NULL;
+  char *no_export_flag = NULL;
   size_t used = 0u;
   int linked;
 
@@ -1612,11 +1652,23 @@ static int elf_link_with_cc(const CompilerOptions *options, const char *cc,
       argv_list[used++] = (char *)arg;
     }
   }
+  no_export_map = mettle_write_no_export_map(executable_filename, options);
+  if (no_export_map) {
+    no_export_flag = mettle_link_flag("-Wl,--version-script=", no_export_map);
+    if (no_export_flag) {
+      argv_list[used++] = no_export_flag;
+    }
+  }
   argv_list[used] = NULL;
   linked = mettle_run_process(cc, (const char *const *)argv_list) == 0;
   if (!linked) {
     fprintf(stderr, "Error: %s failed to produce an ELF executable\n", cc);
   }
+  if (no_export_map) {
+    remove(no_export_map);
+    free(no_export_map);
+  }
+  free(no_export_flag);
   free(argv_list);
   return linked ? 0 : 1;
 }
@@ -1665,21 +1717,10 @@ static int mettle_hosted_runtime_requested(void) {
 #endif
 }
 
-static char *mettle_hosted_flag(const char *prefix, const char *value) {
-  size_t prefix_length = strlen(prefix);
-  size_t value_length = strlen(value);
-  char *flag = malloc(prefix_length + value_length + 1u);
-  if (flag) {
-    memcpy(flag, prefix, prefix_length);
-    memcpy(flag + prefix_length, value, value_length + 1u);
-  }
-  return flag;
-}
-
 static int mettle_hosted_add_flag(const char **argv_list, size_t *used,
                                   char **owned, size_t *owned_count,
                                   const char *prefix, const char *value) {
-  char *flag = mettle_hosted_flag(prefix, value);
+  char *flag = mettle_link_flag(prefix, value);
   if (!flag) {
     return 0;
   }
@@ -1776,6 +1817,7 @@ static int mettle_link_elf_hosted(const char *object_filename,
   const char *cc = getenv("METTLE_HOSTED_CC");
   const char **argv_list = NULL;
   char **owned = NULL;
+  char *no_export_map = NULL;
   size_t owned_count = 0u;
   size_t used = 0u;
   size_t capacity;
@@ -1813,7 +1855,7 @@ static int mettle_link_elf_hosted(const char *object_filename,
     goto cleanup;
   }
 
-  capacity = 24u + extra_object_count +
+  capacity = 25u + extra_object_count +
              (options ? options->link_argument_count +
                             options->shared_library_count +
                             options->library_search_path_count +
@@ -1846,6 +1888,13 @@ static int mettle_link_elf_hosted(const char *object_filename,
   }
   argv_list[used++] = "-pthread";
   argv_list[used++] = "-ldl";
+  no_export_map =
+      mettle_write_no_export_map(executable_filename, options);
+  if (no_export_map &&
+      !mettle_hosted_add_flag(argv_list, &used, owned, &owned_count,
+                              "-Wl,--version-script=", no_export_map)) {
+    goto cleanup;
+  }
   argv_list[used] = NULL;
 
   if (mettle_run_process(cc, argv_list) != 0) {
@@ -1864,6 +1913,10 @@ static int mettle_link_elf_hosted(const char *object_filename,
   result = 0;
 
 cleanup:
+  if (no_export_map) {
+    remove(no_export_map);
+    free(no_export_map);
+  }
   for (i = 0u; i < owned_count; i++) {
     free(owned[i]);
   }

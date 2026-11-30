@@ -10,6 +10,7 @@ right subsystem.
 | `--build` on Linux | ELF `.o` | Internal ELF linker in `src/linker`, falling back to `ld` and then `gcc` | Yes |
 | `--build` on Linux with `-l`, `--shared`, or `--export-dynamic` | ELF `.o` | Internal ELF linker only, no fallback | Yes |
 | `--build` on Linux with `--link-arg` | ELF `.o` | `gcc -nostartfiles`, because the arguments need driver parsing | No |
+| `--build` with the hosted build on Linux (`make HOSTED=1`) | ELF `.o` | `cc` against glibc, `-l`, `-L` and `--link-arg` passed through | No |
 | `--build --linker internal` on Windows | COFF `.obj` | Internal PE linker in `src/linker` | Yes |
 | `--build --linker gcc` on Windows | COFF `.obj` | `gcc -nostartfiles` | No |
 | `--build --linker msvc` on Windows | COFF `.obj` | `link.exe` | No |
@@ -27,6 +28,16 @@ A link that names a shared library, emits one, or exports its symbols has no
 fallback: `ld` and `gcc` would produce an image whose runtime this compiler
 does not own, so the internal linker's failure is reported instead. See
 [Shared libraries](shared-libraries.md).
+
+An executable that `cc` links, hosted or through the `--link-arg` fallback,
+exports none of its own symbols: the link passes a version script of
+`{ local: *; };` unless `--export-dynamic` or `--shared` asks for exports. The
+system linker otherwise exports any definition a linked library also names,
+and the library binds to it in place of the C library's: a program's helper
+named `dup` received `libcuda`'s file descriptor in `cuCtxCreate`, and the
+default runtime's `pthread_self` gave `libcuda` a thread id where it expected
+a `pthread_t`. The internal linker never exports a program symbol, so both
+paths now behave alike.
 
 ## Triage
 
@@ -62,9 +73,16 @@ object also defines the symbol binds locally, before the global table is
 consulted, so `freestanding.o` keeps calling its own `strlen` when the program
 supplies another.
 
-This is an internal-linker property. Under `--linker gcc` the system linker
-sees two strong definitions and rejects the link, which is why the standard
-library avoids the C names: `std/conv` exports `cstr_len`.
+The internal linker applies this rule itself. The hosted Linux build and the
+macOS build carry it to the system linker: `tools/runtime_defaults.sh` (with
+`objcopy`) on Linux and `tools/macho_weaken.c` on macOS make every definition
+in the bundled `freestanding.o` and `freestanding_shared.o` weak, and leave
+their undefined references strong. Without it, a program importing `std/math` or
+`std/io`, which export `sqrt`, `abs`, `printf` and others under their C names,
+fails under `cc` with "multiple definition". Under `--linker gcc` on Windows
+the system linker still sees two strong definitions and rejects the link,
+which is why new standard library names avoid the C ones: `std/conv` exports
+`cstr_len`.
 
 ## Relocations to the internal linker
 
