@@ -317,12 +317,20 @@ test: $(TARGET) bundle-runtime
 	$(TARGET) --build -s tests/test_runtime_null_deref_check.mettle \
 		-o $(BINDIR)/owned-crash-test
 	@$(BINDIR)/owned-crash-test >/dev/null 2>&1; test $$? -eq 1
+ifneq ($(UNAME_S),Darwin)
 	$(TARGET) --build -l:libc.so.6 tests/test_threads_glibc.mettle \
 		-o $(BINDIR)/glibc-threads-test
 	@$(BINDIR)/glibc-threads-test
+endif
 	$(TARGET) --build -s tests/concurrent_crash_recovery.mettle \
 		-o $(BINDIR)/owned-concurrent-crash-test
 	@$(BINDIR)/owned-concurrent-crash-test 2>/dev/null
+ifneq ($(HOST_IS_AARCH64),)
+	$(TARGET) --build tests/test_asm_aarch64.mettle \
+		-o $(BINDIR)/asm-aarch64-test
+	@$(BINDIR)/asm-aarch64-test
+endif
+ifneq ($(HOSTED),1)
 	@for product in $(TARGET) $(BINDIR)/owned-threads-test \
 		$(BINDIR)/owned-pthread-test $(BINDIR)/owned-dir-test \
 		$(BINDIR)/owned-crash-test $(BINDIR)/owned-concurrent-crash-test; do \
@@ -333,6 +341,7 @@ test: $(TARGET) bundle-runtime
 		if test -n "$$($(NM) -u $$product)"; then \
 			echo "error: $$product has unresolved symbols"; exit 1; fi; \
 	done
+endif
 
 # The same suite the Windows build gates on, run through PowerShell Core.
 # `test` above stays the quick owned-runtime check; this is the full gate.
