@@ -2527,9 +2527,14 @@ static int ii_callee_param_is_cstring(IRInterpMachine *machine,
   return ii_type_is_cstring(sym->param_types[index]);
 }
 
+typedef struct {
+  size_t index[32];
+  size_t count;
+} IIArgCopies;
+
 static int ii_copy_aggregate_args(IRInterpMachine *machine, IIFrame *frame,
                                   const char *callee, IRInterpValue *args,
-                                  size_t arg_count) {
+                                  size_t arg_count, IIArgCopies *copies) {
   const IRModuleSymbol *sym = ii_symbol(machine, callee);
   if (!sym || !sym->param_types) {
     return 1;
@@ -2557,11 +2562,14 @@ static int ii_copy_aggregate_args(IRInterpMachine *machine, IIFrame *frame,
       }
     }
     unsigned long long copy = ii_add_buffer_ex(machine, NULL, size, 1);
-    if (!copy ||
-        !ii_frame_own(frame,
-                      (size_t)((copy - II_ADDR_BASE) / II_ADDR_STRIDE))) {
+    size_t copy_index = (size_t)((copy - II_ADDR_BASE) / II_ADDR_STRIDE);
+    if (!copy || (copies && copies->count >= 32) ||
+        (!copies && !ii_frame_own(frame, copy_index))) {
       ii_fail(machine, IR_INTERP_TRAP, "aggregate argument copy");
       return 0;
+    }
+    if (copies) {
+      copies->index[copies->count++] = copy_index;
     }
     long long dst_off = 0;
     IIBuffer *dbuf = ii_addr_to_buffer(machine, copy, size, &dst_off);
@@ -2586,6 +2594,48 @@ static int ii_copy_aggregate_args(IRInterpMachine *machine, IIFrame *frame,
     args[i] = ii_int_value((long long)copy);
   }
   return 1;
+}
+
+static int ii_release_arg_copies(IRInterpMachine *machine, IIFrame *frame,
+                                 const IIArgCopies *copies,
+                                 const IRInterpValue *result) {
+  for (size_t i = 0; i < copies->count; i++) {
+    size_t index = copies->index[i];
+    IIBuffer *buf = &machine->buffers[index];
+    if (buf->freed) {
+      continue;
+    }
+    if (result && !result->is_float &&
+        buf->base == (unsigned long long)result->i) {
+      if (!ii_frame_own(frame, index)) {
+        ii_fail(machine, IR_INTERP_TRAP, "out of memory");
+        return 0;
+      }
+      continue;
+    }
+    ii_reclaim_buffer(machine, index);
+  }
+  return 1;
+}
+
+static int ii_exec_with_arg_copies(IRInterpMachine *machine, IIFrame *frame,
+                                   IRFunction *callee,
+                                   const IRInterpValue *args, size_t arg_count,
+                                   const IIArgCopies *copies,
+                                   IRInterpValue *result) {
+  int ran = ii_exec_function(machine, callee, args, arg_count, result);
+  return ii_release_arg_copies(machine, frame, copies, ran ? result : NULL) &&
+         ran;
+}
+
+static int ii_prepare_call(IRInterpMachine *machine, IIFrame *frame,
+                           const char *name, IRInterpValue *args,
+                           size_t arg_count, IRFunction **callee,
+                           IIArgCopies *copies) {
+  *callee = ii_find_function(machine, name);
+  int runs = *callee && (*callee)->instruction_count > 0;
+  return ii_copy_aggregate_args(machine, frame, name, args, arg_count,
+                                runs ? copies : NULL);
 }
 
 static long long ii_buffer_size_at(IRInterpMachine *machine,
@@ -5759,11 +5809,12 @@ static int ii_op_call(IRInterpMachine *machine, IIFrame *frame,
     return ii_syscall(machine, call_args, call_arg_count, &sys_result) &&
            ii_store_dest(machine, frame, &insn->dest, &sys_result);
   }
-  if (!ii_copy_aggregate_args(machine, frame, insn->text, call_args,
-                              call_arg_count)) {
+  IRFunction *callee = NULL;
+  IIArgCopies copies = {{0}, 0};
+  if (!ii_prepare_call(machine, frame, insn->text, call_args, call_arg_count,
+                       &callee, &copies)) {
     return 0;
   }
-  IRFunction *callee = ii_find_function(machine, insn->text);
   IRInterpValue call_result = ii_int_value(0);
   if (!callee && machine->gpu.active &&
       ii_gpu_index_intrinsic(machine, insn->intrinsic, &call_result)) {
@@ -5794,8 +5845,8 @@ static int ii_op_call(IRInterpMachine *machine, IIFrame *frame,
     }
   }
   if (callee && callee->instruction_count > 0) {
-    if (!ii_exec_function(machine, callee, call_args, call_arg_count,
-                          &call_result)) {
+    if (!ii_exec_with_arg_copies(machine, frame, callee, call_args,
+                                 call_arg_count, &copies, &call_result)) {
       return 0;
     }
   } else {
@@ -5937,17 +5988,19 @@ static int ii_op_call_indirect(IRInterpMachine *machine, IIFrame *frame,
   IRInterpValue call_result = ii_int_value(0);
   if (callee && callee->instruction_count > 0) {
     size_t lead = call_arg_count == callee->parameter_count + 1 ? 1 : 0;
+    IIArgCopies copies = {{0}, 0};
     if (callee->name &&
         !ii_copy_aggregate_args(machine, frame, callee->name, call_args + lead,
-                                call_arg_count - lead)) {
+                                call_arg_count - lead, &copies)) {
       return 0;
     }
-    if (!ii_exec_function(machine, callee, call_args + lead,
-                          call_arg_count - lead, &call_result)) {
-      return 0;
-    }
-    if (lead && !ii_store_hidden_return(machine, callee, &call_args[0],
-                                        &call_result)) {
+    int ran = ii_exec_function(machine, callee, call_args + lead,
+                               call_arg_count - lead, &call_result) &&
+              (!lead || ii_store_hidden_return(machine, callee, &call_args[0],
+                                               &call_result));
+    if (!ii_release_arg_copies(machine, frame, &copies,
+                               ran ? &call_result : NULL) ||
+        !ran) {
       return 0;
     }
   } else if (extern_name) {
