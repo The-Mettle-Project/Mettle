@@ -5,6 +5,7 @@
 #include "codegen/binary_emitter_internal.h"
 #include "codegen/target.h"
 #include "ir/ir_optimize.h"
+#include "runtime/crash_handler.h"
 
 #include <ctype.h>
 #include <limits.h>
@@ -1622,9 +1623,13 @@ static void lower_binary(Arm64Emit *e, SlotMap *s, const StrSet *fs,
   } else if (strcmp(op, "*") == 0) {
     arm64_emit_word(e, arm64_mul(1, rd, a, b));
   } else if (strcmp(op, "/") == 0) {
+    arm64_emit_word(e, arm64_cbnz(1, b, 8));
+    arm64_emit_word(e, 0xD4200000u | (METTLE_CRASH_BRK_DIVIDE_BY_ZERO << 5));
     arm64_emit_word(e, uns ? arm64_udiv(1, rd, a, b)
                            : arm64_sdiv(1, rd, a, b));
   } else if (strcmp(op, "%") == 0) {
+    arm64_emit_word(e, arm64_cbnz(1, b, 8));
+    arm64_emit_word(e, 0xD4200000u | (METTLE_CRASH_BRK_DIVIDE_BY_ZERO << 5));
     arm64_emit_word(e, uns ? arm64_udiv(1, R_AUX, a, b)
                            : arm64_sdiv(1, R_AUX, a, b));
     arm64_emit_word(e, arm64_msub(1, rd, R_AUX, b, a));

@@ -1,4 +1,5 @@
 #include "codegen/binary/arm64_mir.h"
+#include "runtime/crash_handler.h"
 
 #include <string.h>
 
@@ -217,6 +218,8 @@ int arm64_mir_encode_seq(Arm64Emit *e, const MirInst *insns, size_t count) {
       int uns = (in->op == MIR_DIV) || in->is_unsigned;
       Arm64Reg ar = op_reg(e, &in->a, SCRATCH0);
       Arm64Reg br = op_reg(e, &in->b, SCRATCH1);
+      arm64_emit_word(e, arm64_cbnz(1, br, 8));
+      arm64_emit_word(e, 0xD4200000u | (METTLE_CRASH_BRK_DIVIDE_BY_ZERO << 5));
       if (in->cc) {
         arm64_emit_word(e, uns ? arm64_udiv(1, SCRATCH0, ar, br)
                                : arm64_sdiv(1, SCRATCH0, ar, br));
