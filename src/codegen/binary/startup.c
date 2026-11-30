@@ -218,7 +218,7 @@ static int binary_write_elf_arm64_start_object(const char *path,
 
   if (!append_arm64_word(&code,
                          arm64_mov_reg(0, ARM64_X0, ARM64_X20)) ||
-      !append_arm64_word(&code, arm64_movz(1, ARM64_X8, 93, 0)) ||
+      !append_arm64_word(&code, arm64_movz(1, ARM64_X8, 94, 0)) ||
       !append_arm64_word(&code, 0xD4000001u)) {
     goto cleanup;
   }

@@ -1139,6 +1139,10 @@ void mettle_crash_install(void) {
 #endif
 }
 
+#if !defined(_WIN32) && !defined(_WIN64)
+__attribute__((weak)) void mettle_crash_startup(void) { mettle_crash_install(); }
+#endif
+
 static void mettle_crash_trap_impl(uint32_t kind, const char *message,
                                    const void *program_counter,
                                    const void *frame_pointer, uint64_t arg0,

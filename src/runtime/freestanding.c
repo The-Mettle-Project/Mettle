@@ -2456,7 +2456,13 @@ static char *mt_read_environment_value(const char *name, mt_size name_length);
 
 int atexit(void (*function)(void));
 
-__attribute__((weak)) void mettle_crash_startup(void) {}
+extern void mettle_crash_install(void) __attribute__((weak));
+
+__attribute__((weak)) void mettle_crash_startup(void) {
+  if (mettle_crash_install) {
+    mettle_crash_install();
+  }
+}
 
 __attribute__((weak)) void mettle_profile_report(void) {}
 
@@ -2852,8 +2858,8 @@ static int mt_prepare_thread_pointer(void *mapping, mt_size mapping_size,
   *thread_pointer_out = thread_pointer;
   return 1;
 #elif defined(__aarch64__)
-  mt_u8 *tls = (mt_u8 *)mt_align_up_u64(base + 16, alignment);
-  mt_u8 *thread_pointer = tls - 16;
+  mt_u8 *thread_pointer = (mt_u8 *)mt_align_up_u64(base, alignment);
+  mt_u8 *tls = thread_pointer + mt_align_up_u64(16, alignment);
   if ((mt_u64)(tls + mt_tls_memory_size) > base + mapping_size) return 0;
   if (mt_tls_file_size) memcpy(tls, mt_tls_template, mt_tls_file_size);
   if (mt_tls_memory_size > mt_tls_file_size) {
@@ -5006,11 +5012,16 @@ static int mt_glibc_thread_start(MtThread *thread, mt_size stack_size,
   return 1;
 }
 
+#if defined(__clang__)
+#define MT_NAKED_CALL __attribute__((naked, noinline))
+#else
+#define MT_NAKED_CALL __attribute__((naked, noipa))
+#endif
+
 #if defined(__x86_64__)
-__attribute__((naked)) static mt_i64 mt_clone_start(void *stack_top,
-                                                     mt_i64 flags,
-                                                     MtThread *thread,
-                                                     void *thread_pointer) {
+MT_NAKED_CALL static mt_i64 mt_clone_start(void *stack_top, mt_i64 flags,
+                                            MtThread *thread,
+                                            void *thread_pointer) {
   __asm__("sub $16, %rdi\n\t"
           "mov %rdx, (%rdi)\n\t"
           "mov %rcx, %r8\n\t"
@@ -5028,23 +5039,29 @@ __attribute__((naked)) static mt_i64 mt_clone_start(void *stack_top,
           "1: ret\n\t");
 }
 #else
-__attribute__((naked)) static mt_i64 mt_clone_start(void *stack_top,
-                                                     mt_i64 flags,
-                                                     MtThread *thread,
-                                                     void *thread_pointer) {
-  __asm__("sub x5, x0, #16\n\t"
-          "str x2, [x5]\n\t"
-          "mov x0, x1\n\t"
-          "mov x1, x5\n\t"
-          "mov x4, x2\n\t"
-          "mov x2, x4\n\t"
-          "mov x8, #220\n\t"
-          "svc #0\n\t"
-          "cbnz x0, 1f\n\t"
-          "ldr x0, [sp]\n\t"
-          "bl mt_thread_child\n\t"
-          "1: ret\n\t");
-}
+__asm__(".text\n"
+        ".p2align 2\n"
+        ".globl mt_clone_start\n"
+        ".hidden mt_clone_start\n"
+        ".type mt_clone_start, %function\n"
+        "mt_clone_start:\n"
+        "  sub x5, x0, #16\n"
+        "  str x2, [x5]\n"
+        "  mov x0, x1\n"
+        "  mov x1, x5\n"
+        "  mov x4, x2\n"
+        "  mov x2, x4\n"
+        "  mov x8, #220\n"
+        "  svc #0\n"
+        "  cbnz x0, 1f\n"
+        "  ldr x0, [sp]\n"
+        "  bl mt_thread_child\n"
+        "1:\n"
+        "  ret\n"
+        ".size mt_clone_start, .-mt_clone_start\n");
+mt_i64 mt_clone_start(void *stack_top, mt_i64 flags, MtThread *thread,
+                      void *thread_pointer)
+    __attribute__((visibility("hidden")));
 #endif
 
 mt_i64 mettle_thread_create(void *attributes, mt_u64 stack_size,
@@ -6182,6 +6199,13 @@ mt_i64 _ftelli64(void *stream) {
   }
   return position;
 }
+
+#if !defined(_WIN32) && !defined(_WIN64)
+int fseeko(void *stream, mt_i64 offset, int origin) { return _fseeki64(stream, offset, origin); }
+mt_i64 ftello(void *stream) { return _ftelli64(stream); }
+int fseeko64(void *stream, mt_i64 offset, int origin) { return _fseeki64(stream, offset, origin); }
+mt_i64 ftello64(void *stream) { return _ftelli64(stream); }
+#endif
 
 void rewind(void *stream) {
   if (stream) {

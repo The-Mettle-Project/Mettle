@@ -22,7 +22,7 @@
 #define DATA_RESERVED 16u
 
 #define SYS_WRITE 64
-#define SYS_EXIT 93
+#define SYS_EXIT_GROUP 94
 #define SYS_MMAP 222
 #define ARM64_SVC0 0xD4000001u
 #define HEAP_ARENA_BYTES 0x4000000u
@@ -2751,7 +2751,7 @@ static int encode_call_instruction(const Arm64Scope *scope,
       } else {
         arm64_emit_bl(e, label_for(e, fns, RUNTIME_STUBS[STUB_PUTS].name));
         emit_imm(e, ARM64_X0, 1);
-        arm64_emit_word(e, arm64_movz(1, ARM64_X8, SYS_EXIT, 0));
+        arm64_emit_word(e, arm64_movz(1, ARM64_X8, SYS_EXIT_GROUP, 0));
         arm64_emit_word(e, ARM64_SVC0);
       }
       break;
@@ -4419,7 +4419,7 @@ static void emit_stub_exit(Arm64Emit *e, int fixed_status) {
   if (fixed_status >= 0) {
     arm64_emit_word(e, arm64_movz(1, ARM64_X0, (uint16_t)fixed_status, 0));
   }
-  arm64_emit_word(e, arm64_movz(1, ARM64_X8, SYS_EXIT, 0));
+  arm64_emit_word(e, arm64_movz(1, ARM64_X8, SYS_EXIT_GROUP, 0));
   arm64_emit_word(e, ARM64_SVC0);
 }
 
@@ -4837,7 +4837,7 @@ int arm64_ir_encode_program(Arm64Emit *e, const IRProgram *prog,
   arm64_emit_word(e, arm64_ldr_imm(1, ARM64_X0, ARM64_SP, 0));
   arm64_emit_word(e, arm64_add_imm(1, ARM64_X1, ARM64_SP, 8, 0));
   arm64_emit_bl(e, label_for(e, &fns, entry));
-  arm64_emit_word(e, arm64_movz(1, ARM64_X8, SYS_EXIT, 0));
+  arm64_emit_word(e, arm64_movz(1, ARM64_X8, SYS_EXIT_GROUP, 0));
   arm64_emit_word(e, ARM64_SVC0);
 
   for (size_t i = 0; i < n && !e->error; i++) {
