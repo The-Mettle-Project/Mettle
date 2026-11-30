@@ -4654,6 +4654,30 @@ static int ir_tensor_region_call_allowed(const IRProgram *program,
   return 1;
 }
 
+int ir_tensor_barrier_publishes(const IRProgram *program,
+                                const IRFunction *function,
+                                const IRInstruction *barrier,
+                                const IROperand *output) {
+  if (!barrier || barrier->op != IR_OP_BARRIER) return 0;
+  unsigned regions = barrier->memory_regions ? barrier->memory_regions
+                                             : MTLC_MEMORY_REGION_WORKGROUP;
+  MtlcAddressSpace space =
+      program && function && output
+          ? ir_gpu_operand_address_space(program, function, output)
+          : MTLC_ADDRESS_SPACE_DEFAULT;
+  switch (space) {
+  case MTLC_ADDRESS_SPACE_GLOBAL:
+    return (regions & MTLC_MEMORY_REGION_GLOBAL) != 0;
+  case MTLC_ADDRESS_SPACE_WORKGROUP:
+    return (regions & MTLC_MEMORY_REGION_WORKGROUP) != 0;
+  case MTLC_ADDRESS_SPACE_CONSTANT:
+  case MTLC_ADDRESS_SPACE_PRIVATE:
+    return 0;
+  default:
+    return 1;
+  }
+}
+
 // Whether `instruction` may sit between a region-resident accumulator's
 // start and commit: it neither names D nor reaches D's memory, and it
 // leaves control inside the function (no call, return or launch).
@@ -4681,12 +4705,14 @@ int ir_tensor_region_instruction_allowed(const IRProgram *program,
   case IR_OP_CAST:
   case IR_OP_SELECT:
   case IR_OP_PHI:
-  case IR_OP_BARRIER:
   case IR_OP_ASYNC_COMMIT:
   case IR_OP_ASYNC_WAIT:
   case IR_OP_PREFETCH:
   case IR_OP_SAFETY_CHECK:
     return 1;
+  case IR_OP_BARRIER:
+    return !ir_tensor_barrier_publishes(program, function, instruction,
+                                        output);
   case IR_OP_LOAD:
     return ir_tensor_region_access_disjoint(program, function,
                                             &instruction->lhs, output, 0);
@@ -5243,9 +5269,13 @@ static int ir_gpu_tensor_pipeline_scalar_instruction(
   }
 }
 
-static int ir_gpu_tensor_pipeline_barrier(
-    const IRInstruction *instruction) {
+static int ir_gpu_tensor_pipeline_barrier(const IRProgram *program,
+                                          const IRFunction *function,
+                                          const IRInstruction *instruction,
+                                          const IROperand *output) {
   return instruction && instruction->op == IR_OP_BARRIER &&
+         !ir_tensor_barrier_publishes(program, function, instruction,
+                                      output) &&
          instruction->memory_scope == MTLC_MEMORY_SCOPE_WORKGROUP &&
          (instruction->memory_regions & MTLC_MEMORY_REGION_WORKGROUP) != 0 &&
          (instruction->memory_order == MTLC_MEMORY_ORDER_ACQ_REL ||
@@ -5526,7 +5556,8 @@ static int ir_gpu_tensor_residency_groups_valid(const IRProgram *program,
             continue;
           }
           if (handoff_state == 1 &&
-              ir_gpu_tensor_pipeline_barrier(middle)) {
+              ir_gpu_tensor_pipeline_barrier(program, function, middle,
+                                             &start->arguments[3])) {
             handoff_state = 2;
             continue;
           }

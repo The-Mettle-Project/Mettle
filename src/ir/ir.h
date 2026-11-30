@@ -670,6 +670,10 @@ int ir_tensor_region_instruction_allowed(const IRProgram *program,
                                          const IRFunction *function,
                                          const IRInstruction *instruction,
                                          const IROperand *output);
+int ir_tensor_barrier_publishes(const IRProgram *program,
+                                const IRFunction *function,
+                                const IRInstruction *barrier,
+                                const IROperand *output);
 int ir_tensor_scale_rows_joins(const IRProgram *program,
                                const IRFunction *function,
                                const IRInstruction *start,

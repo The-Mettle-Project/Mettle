@@ -87,8 +87,12 @@ static int tensor_loop_scalar_instruction(const IRInstruction *instruction) {
   }
 }
 
-static int tensor_pipeline_barrier(const IRInstruction *instruction) {
+static int tensor_pipeline_barrier(const IRFunction *function,
+                                   const IRInstruction *instruction,
+                                   const IROperand *output) {
   return instruction && instruction->op == IR_OP_BARRIER &&
+         !ir_tensor_barrier_publishes(ir_optimize_get_program(), function,
+                                      instruction, output) &&
          instruction->memory_scope == MTLC_MEMORY_SCOPE_WORKGROUP &&
          (instruction->memory_regions & MTLC_MEMORY_REGION_WORKGROUP) != 0 &&
          (instruction->memory_order == MTLC_MEMORY_ORDER_ACQ_REL ||
@@ -139,7 +143,8 @@ static int tensor_try_form_pipeline_residency(IRFunction *function,
       handoff_state = 1;
       continue;
     }
-    if (handoff_state == 1 && tensor_pipeline_barrier(instruction)) {
+    if (handoff_state == 1 &&
+        tensor_pipeline_barrier(function, instruction, output)) {
       handoff_state = 2;
       continue;
     }

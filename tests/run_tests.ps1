@@ -22424,6 +22424,49 @@ else {
   }
 }
 
+if (-not $calcGcc) {
+  Write-Host "[SKIP] tensor_residency_barrier (gcc not found)"
+}
+elseif (-not (Test-Path $script:BackendArchive)) {
+  Write-Host "[SKIP] tensor_residency_barrier ($script:BackendArchive not present)"
+}
+else {
+  $total++
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+    $residencyExe = Join-Path $tmpDir "tensor_residency_barrier_test.exe"
+    $residencyArgs = @("-Wall", "-Wextra", "-std=c99", "-Isrc", "-Iinclude",
+                       "-include", "src/runtime/host_redirect.h",
+                       "tests/tensor_residency_barrier_test.c",
+                       $script:BackendArchive,
+                       "-o", $residencyExe) + $script:HostSymbolizerLibs
+    $buildOut = & $calcGcc.Source @residencyArgs 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+      throw "building tensor_residency_barrier_test failed: $buildOut"
+    }
+    $runOut = & $residencyExe 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+      throw "tensor_residency_barrier_test failed: $runOut"
+    }
+    $residencyMetal = Join-Path $tmpDir "tensor_region_barrier.metal"
+    $emitOut = & $CompilerPath -O --emit-metal tests/gpu/tensor_region_barrier.mettle -o $residencyMetal 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+      throw "Metal emit failed: $emitOut"
+    }
+    $metalText = Get-Content -Raw $residencyMetal
+    $lastStore = $metalText.LastIndexOf("simdgroup_store(mtl_res_")
+    $deviceBarrier = $metalText.LastIndexOf("threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device)")
+    if ($lastStore -lt 0 -or $deviceBarrier -lt 0 -or $deviceBarrier -lt $lastStore) {
+      throw "the region commit does not precede the device barrier"
+    }
+    Write-CaseResult -Name "tensor_residency_barrier" -Passed $true
+  }
+  catch {
+    $failed++
+    Write-CaseResult -Name "tensor_residency_barrier" -Passed $false -Reason $_.Exception.Message
+  }
+}
+
 # Full public API surface gate. Compiles tests/public_api_test.c against the
 # owned host ABI, links it with no startup or default libraries, and runs it.
 # It builds six module families through the public IR builder: globals, extern

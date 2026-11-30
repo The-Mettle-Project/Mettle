@@ -1,0 +1,19 @@
+kernel(block = 64) region_barrier(a: uint16*, b: uint16*, c: float32*, d: float32*,
+                                  out: float32*, k: int32) {
+  var lane: int32 = thread.x;
+  tensor_mma(a, b, c, d,
+             shape: m16n16k16, input_type: f16, output_type: f32,
+             a_layout: row, b_layout: col, c_layout: row, d_layout: row,
+             lda: 64, ldb: 64, ldc: 16, ldd: 16);
+  var inner: int32 = 16;
+  while (inner < k) {
+    barrier(workgroup, acq_rel);
+    tensor_mma(a + inner, b + inner, d, d,
+               shape: m16n16k16, input_type: f16, output_type: f32,
+               a_layout: row, b_layout: col, c_layout: row, d_layout: row,
+               lda: 64, ldb: 64, ldc: 16, ldd: 16);
+    inner = inner + 16;
+  }
+  barrier(workgroup, global, acq_rel);
+  out[lane] = d[255 - lane];
+}
