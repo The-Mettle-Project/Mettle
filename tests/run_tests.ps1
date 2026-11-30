@@ -1639,6 +1639,7 @@ $cases = @(
   @{ Name = "var_inferred_interp"; Path = "tests/test_var_inferred_interp.mettle"; ShouldSucceed = $true; Args = @("test"); SkipBinaryCheck = $true; OutputMustMatch = @("1 passed"); OutputMustNotMatch = @("failed", "LEAKED") },
   @{ Name = "warn_var_inferred_borrow"; Path = "tests/warn_var_inferred_borrow.mettle"; ShouldSucceed = $true; OutputMustMatch = @('Use of `held` after the scope of `storage` ended') },
   @{ Name = "local_const_array_size"; Path = "tests/test_local_const_array_size.mettle"; ShouldSucceed = $true },
+  @{ Name = "struct_const_array_size"; Path = "tests/test_struct_const_array_size.mettle"; ShouldSucceed = $true },
   @{ Name = "fn_pointer_string_argument"; Path = "tests/test_fn_pointer_string_argument.mettle"; ShouldSucceed = $true },
   @{ Name = "closure_capture_scope"; Path = "tests/test_closure_capture_scope.mettle"; ShouldSucceed = $true },
   @{ Name = "closure_capture"; Path = "tests/test_closure_capture.mettle"; ShouldSucceed = $true },
