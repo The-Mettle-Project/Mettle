@@ -136,6 +136,7 @@ Parser *parser_create_with_error_reporter(Lexer *lexer,
   parser->comptime_depth = 0;
   parser->pending_composed_count = 0;
   parser->expression_depth = 0;
+  parser->type_depth = 0;
   memset(parser->extra_declarations, 0, sizeof(parser->extra_declarations));
   parser->extra_declaration_count = 0;
   parser->next_value_scope = 0;
@@ -3362,6 +3363,14 @@ void parser_report_block_too_deep(Parser *parser) {
       "lift the inner blocks into functions of their own");
 }
 
+static void parser_report_type_too_deep(Parser *parser) {
+  char message[PARSER_ERROR_BUF_SIZE];
+  snprintf(message, sizeof(message), "Type nests more than %d levels deep",
+           PARSER_MAX_EXPRESSION_DEPTH);
+  parser_set_error_with_suggestion(
+      parser, message, "name the inner part with a `type` declaration");
+}
+
 ASTNode *parser_parse_expression(Parser *parser) {
   if (!parser)
     return NULL;
@@ -4323,12 +4332,9 @@ static char *parser_parse_array_suffix(Parser *parser, char *type_name) {
   return parser_parse_array_suffix(parser, full_type);
 }
 
-static char *parser_parse_type_annotation_ex(Parser *parser, int allow_array) {
+static char *parser_parse_type_layers(Parser *parser, int allow_array) {
   char *type_name = NULL;
   int is_closure_fn;
-
-  if (!parser)
-    return NULL;
 
   if (parser_at_volatile_type(parser)) {
     return parser_parse_volatile_type(parser);
@@ -4401,6 +4407,21 @@ static char *parser_parse_type_annotation_ex(Parser *parser, int allow_array) {
     return NULL;
   }
   return allow_array ? parser_parse_array_suffix(parser, type_name) : type_name;
+}
+
+static char *parser_parse_type_annotation_ex(Parser *parser, int allow_array) {
+  if (!parser)
+    return NULL;
+
+  if (parser->type_depth >= PARSER_MAX_EXPRESSION_DEPTH) {
+    parser_report_type_too_deep(parser);
+    return NULL;
+  }
+
+  parser->type_depth++;
+  char *type_name = parser_parse_type_layers(parser, allow_array);
+  parser->type_depth--;
+  return type_name;
 }
 
 static char *parser_parse_type_annotation(Parser *parser) {

@@ -10785,6 +10785,16 @@ try {
   if ($blockCode -lt 0 -or $blockCode -eq 139) { throw "blocks: crashed (status $blockCode) rather than reporting" }
   if ($blockOut -notmatch "Blocks nest more than") { throw "blocks: expected a depth diagnostic, got: $blockOut" }
 
+  $typeSrc = Join-Path $deepDir "deep_type.mettle"
+  [System.IO.File]::WriteAllText($typeSrc,
+    "fn main() -> int32 {`n  var x: " + ("(" * $deep) + "int32" + (")" * $deep) +
+    " = 1;`n  return x;`n}`n")
+  $typeOut = & $compilerFullPath $typeSrc -o (Join-Path $deepDir "deep.obj") 2>&1 | Out-String
+  $typeCode = $LASTEXITCODE
+  if ($typeCode -eq 0) { throw "type: nesting $deep deep was accepted" }
+  if ($typeCode -lt 0 -or $typeCode -eq 139) { throw "type: crashed (status $typeCode) rather than reporting" }
+  if ($typeOut -notmatch "Type nests more than") { throw "type: expected a depth diagnostic, got: $typeOut" }
+
   # Deep but legal: well past anything hand-written, comfortably inside the
   # ceiling, and it has to still compile.
   $okSrc = Join-Path $deepDir "deep_ok.mettle"
