@@ -556,6 +556,7 @@ $cases = @(
   # rotating on that one drops the other disjunct: int_to_dec rendered 42
   # as "0Z". Validated against a compiler built without that rule.
   @{ Name = "loop_rotation_conditions"; Path = "tests/test_loop_rotation_conditions.mettle"; ShouldSucceed = $true },
+  @{ Name = "float_store_spilled_index"; Path = "tests/test_float_store_spilled_index.mettle"; ShouldSucceed = $true },
   @{ Name = "kernighan_popcount"; Path = "tests/test_kernighan_popcount.mettle"; ShouldSucceed = $true },
   @{ Name = "signed_mod_pow2"; Path = "tests/test_signed_mod_pow2.mettle"; ShouldSucceed = $true },
   @{ Name = "int32_negative_compare"; Path = "tests/test_int32_negative_compare.mettle"; ShouldSucceed = $true },

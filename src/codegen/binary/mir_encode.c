@@ -1431,16 +1431,13 @@ static int encode_mov_float_indexed(MirFunction *fn, const MirInst *in,
   int disp = 0;
   int direct = 1;
   int ok = 1;
-  if (!mir_indexed_mem_regs(fn, in, mem, &base, &index, &disp)) {
-    return 0;
-  }
   if (load) {
     direct = dst_is_xmm_reg(fn, &in->dst, &x);
     x = direct ? x : FSCRATCH_A;
   } else {
     x = xmm_value(fn, &in->a, FSCRATCH_A, in->width, &ok);
   }
-  if (!ok) {
+  if (!ok || !mir_indexed_mem_regs(fn, in, mem, &base, &index, &disp)) {
     return 0;
   }
   if (!binary_code_buffer_append_u8(&ctx->code, prefix) ||
