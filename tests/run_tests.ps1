@@ -2207,6 +2207,7 @@ $cases = @(
   @{ Name = "extern_cstring"; Path = "tests/test_extern_cstring.mettle"; ShouldSucceed = $true },
   @{ Name = "extern_string_auto_cstring"; Path = "tests/test_extern_string_auto_cstring.mettle"; ShouldSucceed = $true },
   @{ Name = "string_cstring_coercions"; Path = "tests/test_string_cstring_coercions.mettle"; ShouldSucceed = $true },
+  @{ Name = "cstring_param_assign"; Path = "tests/test_cstring_param_assign.mettle"; ShouldSucceed = $true },
   @{ Name = "std_conv_format_i64"; Path = "tests/test_std_conv_format_i64.mettle"; ShouldSucceed = $true },
   @{ Name = "file_seek64"; Path = "tests/test_file_seek64.mettle"; ShouldSucceed = $true },
   @{ Name = "file_delete_on_close"; Path = "tests/test_file_delete_on_close.mettle"; ShouldSucceed = $true },
@@ -9550,7 +9551,8 @@ foreach ($mathMode in @("debug", "release")) {
 # between the two builds, not a particular exit code: these programs return a
 # computed value.
 foreach ($coercionProgram in @("tests/test_string_cstring_coercions.mettle",
-                               "tests/test_extern_string_auto_cstring.mettle")) {
+                               "tests/test_extern_string_auto_cstring.mettle",
+                               "tests/test_cstring_param_assign.mettle")) {
   $total++
   $coercionName = "release_parity_" + [System.IO.Path]::GetFileNameWithoutExtension($coercionProgram)
   try {
