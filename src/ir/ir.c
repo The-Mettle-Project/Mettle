@@ -3910,6 +3910,72 @@ static int ir_gpu_launch_append_local(IRFunction *out, const char *name,
   return ok;
 }
 
+static int ir_gpu_launch_type_is_narrow_integer(const MtlcType *type) {
+  if (!type) {
+    return 0;
+  }
+  switch (type->kind) {
+  case MTLC_TYPE_INT8:
+  case MTLC_TYPE_INT16:
+  case MTLC_TYPE_INT32:
+  case MTLC_TYPE_UINT8:
+  case MTLC_TYPE_UINT16:
+  case MTLC_TYPE_UINT32:
+  case MTLC_TYPE_BOOL:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+static int ir_gpu_launch_type_is_unsigned(const MtlcType *type) {
+  return type->kind == MTLC_TYPE_UINT8 || type->kind == MTLC_TYPE_UINT16 ||
+         type->kind == MTLC_TYPE_UINT32 || type->kind == MTLC_TYPE_BOOL;
+}
+
+static int ir_gpu_launch_append_argument(IRProgram *program, IRFunction *out,
+                                         const char *name, MtlcType *type,
+                                         const IROperand *value,
+                                         SourceLocation location) {
+  char wide_name[96];
+  const char *wide_type_name;
+  MtlcType *wide_type;
+  IRInstruction cast = {0};
+  IROperand widened;
+  int ok;
+  if (!ir_gpu_launch_type_is_narrow_integer(type)) {
+    return ir_gpu_launch_append_local(out, name, type, value, location);
+  }
+  wide_type_name = ir_gpu_launch_type_is_unsigned(type) ? "uint64" : "int64";
+  wide_type = ir_program_lookup_type(program, wide_type_name);
+  if (!wide_type) {
+    return 0;
+  }
+  snprintf(wide_name, sizeof(wide_name), "%s_wide", name);
+  cast.op = IR_OP_CAST;
+  cast.location = location;
+  cast.dest = ir_operand_temp(wide_name);
+  cast.lhs = *value;
+  cast.text = (char *)wide_type_name;
+  cast.value_type = wide_type;
+  cast.is_unsigned = ir_gpu_launch_type_is_unsigned(type);
+  if (!cast.dest.name) {
+    return 0;
+  }
+  ok = ir_function_append_instruction(out, &cast);
+  ir_operand_destroy(&cast.dest);
+  if (!ok) {
+    return 0;
+  }
+  widened = ir_operand_temp(wide_name);
+  if (!widened.name) {
+    return 0;
+  }
+  ok = ir_gpu_launch_append_local(out, name, wide_type, &widened, location);
+  ir_operand_destroy(&widened);
+  return ok;
+}
+
 static int ir_gpu_launch_append_arg_slot(IRFunction *out,
                                          const IRInstruction *launch,
                                          size_t launch_id, size_t i,
@@ -4086,8 +4152,8 @@ static int ir_gpu_launch_append_expansion(IRProgram *program, IRFunction *out,
     char arg_name[80];
     snprintf(arg_name, sizeof(arg_name), ".__mtlc_gpu%zu_arg%zu", launch_id,
              i);
-    if (!ir_gpu_launch_append_local(
-            out, arg_name, launch->argument_types[controls + i],
+    if (!ir_gpu_launch_append_argument(
+            program, out, arg_name, launch->argument_types[controls + i],
             &launch->arguments[controls + i], launch->location)) {
       return 0;
     }
