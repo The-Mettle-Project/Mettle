@@ -1,10 +1,13 @@
 #include "codegen/binary/arm64_ir.h"
+#include "codegen/asm/arm64_asm.h"
 #include "codegen/binary/strength_rules.h"
 #include "codegen/binary_emitter.h"
 #include "codegen/binary_emitter_internal.h"
 #include "codegen/target.h"
 #include "ir/ir_optimize.h"
+#include "runtime/crash_handler.h"
 
+#include <ctype.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -22,7 +25,7 @@
 #define DATA_RESERVED 16u
 
 #define SYS_WRITE 64
-#define SYS_EXIT 93
+#define SYS_EXIT_GROUP 94
 #define SYS_MMAP 222
 #define ARM64_SVC0 0xD4000001u
 #define HEAP_ARENA_BYTES 0x4000000u
@@ -57,6 +60,7 @@ typedef struct {
 typedef struct {
   const char **names;
   int *offs;
+  int *sizes;
   int count;
   int cap;
   int frame;
@@ -402,9 +406,11 @@ static int slot_alloc(SlotMap *s, const char *name, int size_bytes) {
     int cap = s->cap ? s->cap * 2 : 32;
     const char **n = realloc(s->names, (size_t)cap * sizeof(*n));
     int *o = realloc(s->offs, (size_t)cap * sizeof(*o));
+    int *z = realloc(s->sizes, (size_t)cap * sizeof(*z));
     if (n) s->names = n;
     if (o) s->offs = o;
-    if (!n || !o) {
+    if (z) s->sizes = z;
+    if (!n || !o || !z) {
       return -1;
     }
     s->cap = cap;
@@ -414,6 +420,7 @@ static int slot_alloc(SlotMap *s, const char *name, int size_bytes) {
   s->frame += sz;
   s->names[s->count] = name;
   s->offs[s->count] = off;
+  s->sizes[s->count] = size_bytes <= 0 ? 8 : size_bytes;
   s->count++;
   return off;
 }
@@ -1616,9 +1623,13 @@ static void lower_binary(Arm64Emit *e, SlotMap *s, const StrSet *fs,
   } else if (strcmp(op, "*") == 0) {
     arm64_emit_word(e, arm64_mul(1, rd, a, b));
   } else if (strcmp(op, "/") == 0) {
+    arm64_emit_word(e, arm64_cbnz(1, b, 8));
+    arm64_emit_word(e, 0xD4200000u | (METTLE_CRASH_BRK_DIVIDE_BY_ZERO << 5));
     arm64_emit_word(e, uns ? arm64_udiv(1, rd, a, b)
                            : arm64_sdiv(1, rd, a, b));
   } else if (strcmp(op, "%") == 0) {
+    arm64_emit_word(e, arm64_cbnz(1, b, 8));
+    arm64_emit_word(e, 0xD4200000u | (METTLE_CRASH_BRK_DIVIDE_BY_ZERO << 5));
     arm64_emit_word(e, uns ? arm64_udiv(1, R_AUX, a, b)
                            : arm64_sdiv(1, R_AUX, a, b));
     arm64_emit_word(e, arm64_msub(1, rd, R_AUX, b, a));
@@ -1953,6 +1964,21 @@ static int fn_aggregate_return_size(const IRProgram *prog, const char *name) {
   return size > 8 && size <= INT_MAX ? (int)size : 0;
 }
 
+static int call_aggregate_return_size(const IRProgram *prog,
+                                      const IRInstruction *call) {
+  if (call->op != IR_OP_CALL && call->op != IR_OP_CALL_INDIRECT) {
+    return 0;
+  }
+  if (call->op == IR_OP_CALL_INDIRECT) {
+    if (!call->value_type || !type_is_aggregate(call->value_type)) {
+      return 0;
+    }
+    size_t size = mtlc_type_size(call->value_type);
+    return size > 8 && size <= INT_MAX ? (int)size : 0;
+  }
+  return fn_aggregate_return_size(prog, call->text);
+}
+
 static const char SRET_SAVE_SLOT[] = "..sret.save";
 static const char SRET_BUFFER_SLOT[] = "..sret.buf";
 static const char CONCAT_A_SLOT[] = "..concat.a";
@@ -2143,6 +2169,7 @@ typedef struct {
   StrSet *wide_params;
   int frame;
   int sret_size;
+  size_t fn_start;
 } Arm64Scope;
 
 static int encode_control_instruction(const Arm64Scope *scope,
@@ -2751,7 +2778,7 @@ static int encode_call_instruction(const Arm64Scope *scope,
       } else {
         arm64_emit_bl(e, label_for(e, fns, RUNTIME_STUBS[STUB_PUTS].name));
         emit_imm(e, ARM64_X0, 1);
-        arm64_emit_word(e, arm64_movz(1, ARM64_X8, SYS_EXIT, 0));
+        arm64_emit_word(e, arm64_movz(1, ARM64_X8, SYS_EXIT_GROUP, 0));
         arm64_emit_word(e, ARM64_SVC0);
       }
       break;
@@ -2869,11 +2896,24 @@ static int encode_runtime_instruction(const Arm64Scope *scope,
   switch (in->op) {
   case IR_OP_CALL_INDIRECT: {
     if (!emit_call_arguments(e, slots, prog, fs, in)) break;
+    int callee_sret = call_aggregate_return_size(prog, in);
+    if (callee_sret) {
+      emit_lea_local(e, ARM64_X8, slot_off(slots, SRET_BUFFER_SLOT));
+    }
     load_into(e, slots, &in->lhs, ARM64_X16);
     arm64_emit_word(e, arm64_blr(ARM64_X16));
     if (in->dest.kind == IR_OPERAND_TEMP ||
         in->dest.kind == IR_OPERAND_SYMBOL) {
-      if (call_returns_float(prog, in, retf) || set_has(fs, in->dest.name)) {
+      int dest_agg = in->dest.kind == IR_OPERAND_SYMBOL
+                         ? agg_size_of(ag, in->dest.name)
+                         : 0;
+      if (callee_sret && dest_agg > 8) {
+        emit_lea_local(e, R_RHS, slot_off(slots, in->dest.name));
+        arm64_emit_mov(e, 1, R_LHS, ARM64_X0);
+        emit_fixed_copy(e, R_RHS, R_LHS,
+                        callee_sret < dest_agg ? callee_sret : dest_agg);
+      } else if (call_returns_float(prog, in, retf) ||
+                 set_has(fs, in->dest.name)) {
         int d = call_return_float_bits(prog, in) != 32;
         arm64_emit_word(e, arm64_fmov_to_gp(d, R_RES, 0));
         store_dest(e, slots, &in->dest, R_RES);
@@ -2944,6 +2984,402 @@ static int encode_runtime_instruction(const Arm64Scope *scope,
   return 1;
 }
 
+
+typedef struct {
+  const IRFunction *fn;
+  const IRProgram *prog;
+  const SlotMap *slots;
+  int naked;
+  int frame;
+} Arm64AsmContext;
+
+static int asm_type_shape(const MtlcType *type, const char *text, int *bytes,
+                          int *is_signed, int *is_integer) {
+  *is_signed = 0;
+  *is_integer = 0;
+  if (type) {
+    size_t size = mtlc_type_size(type);
+    *bytes = size > 0 && size < (size_t)1 << 24 ? (int)size : 8;
+    switch (type->kind) {
+    case MTLC_TYPE_INT8:
+    case MTLC_TYPE_INT16:
+    case MTLC_TYPE_INT32:
+    case MTLC_TYPE_INT64:
+      *is_signed = 1;
+      *is_integer = 1;
+      break;
+    case MTLC_TYPE_UINT8:
+    case MTLC_TYPE_UINT16:
+    case MTLC_TYPE_UINT32:
+    case MTLC_TYPE_UINT64:
+    case MTLC_TYPE_BOOL:
+      *is_integer = 1;
+      break;
+    default:
+      break;
+    }
+    return 1;
+  }
+  *bytes = text && strchr(text, '[') ? local_size_bytes(text) : type_elem_size(text);
+  if (text && !strchr(text, '*') && !strchr(text, '[')) {
+    *is_signed = type_text_base_is(text, "int8") || type_text_base_is(text, "int16") ||
+                 type_text_base_is(text, "int32") || type_text_base_is(text, "int64");
+    *is_integer = *is_signed || type_text_base_is(text, "uint8") ||
+                  type_text_base_is(text, "uint16") ||
+                  type_text_base_is(text, "uint32") ||
+                  type_text_base_is(text, "uint64") ||
+                  type_text_base_is(text, "bool") || type_text_base_is(text, "char");
+  }
+  return 1;
+}
+
+static void asm_value_shape(const Arm64AsmContext *c, const char *name,
+                            int *bytes, int *is_signed, int *is_integer) {
+  const IRFunction *fn = c->fn;
+  *bytes = 8;
+  *is_signed = 0;
+  *is_integer = 0;
+  for (size_t i = 0; i < fn->parameter_count; i++) {
+    if (fn->parameter_names[i] && strcmp(fn->parameter_names[i], name) == 0) {
+      const IRModuleSymbol *self =
+          c->prog ? module_function(c->prog, fn->name) : NULL;
+      const MtlcType *type = self && i < self->param_count && self->param_types
+                                 ? self->param_types[i]
+                                 : NULL;
+      asm_type_shape(type, fn->parameter_types ? fn->parameter_types[i] : NULL,
+                     bytes, is_signed, is_integer);
+      return;
+    }
+  }
+  for (size_t i = 0; i < fn->instruction_count; i++) {
+    const IRInstruction *in = &fn->instructions[i];
+    if (in->op == IR_OP_DECLARE_LOCAL && in->dest.name &&
+        strcmp(in->dest.name, name) == 0) {
+      asm_type_shape(declared_type(c->prog, in), in->text, bytes, is_signed,
+                     is_integer);
+      *bytes = declare_local_size(c->prog, in);
+      return;
+    }
+  }
+}
+
+static int asm_names_register(const char *name) {
+  static const char *const fixed[] = {"sp", "wsp", "xzr", "wzr", "lr", "fp",
+                                      "ip0", "ip1"};
+  size_t i;
+  for (i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) {
+    if (strcmp(name, fixed[i]) == 0) return 1;
+  }
+  if (strchr("xwbhsdqv", name[0]) && name[1]) {
+    for (i = 1; name[i]; i++) {
+      if (name[i] < '0' || name[i] > '9') return 0;
+    }
+    return atoi(name + 1) <= 31;
+  }
+  return 0;
+}
+
+static int asm_resolve_binding(void *context, const char *name,
+                               Arm64AsmBinding *out, char *error,
+                               size_t error_size) {
+  const Arm64AsmContext *c = (const Arm64AsmContext *)context;
+  int is_signed = 0;
+  int is_integer = 0;
+  int off;
+  if (asm_names_register(name)) {
+    snprintf(error, error_size, "`{%s}` names a machine register; write `%s` "
+                                "directly", name, name);
+    return 0;
+  }
+  if (c->naked) {
+    snprintf(error, error_size,
+             "'%s' is `@naked`, so it has no frame for `{%s}` to bind to; "
+             "read the argument registers directly",
+             c->fn->name, name);
+    return 0;
+  }
+  off = c->slots ? slot_find(c->slots, name) : -1;
+  if (off >= 0) {
+    out->kind = ARM64_ASM_BINDING_STACK;
+    out->base = ARM64_X29;
+    out->offset = (int64_t)off - (int64_t)c->frame;
+    asm_value_shape(c, name, &out->bytes, &is_signed, &is_integer);
+    for (int i = 0; i < c->slots->count; i++) {
+      if (strcmp(c->slots->names[i], name) == 0 &&
+          c->slots->sizes[i] < out->bytes) {
+        out->bytes = c->slots->sizes[i];
+      }
+    }
+    return 1;
+  }
+  {
+    const IRModuleSymbol *global = module_variable(c->slots, name);
+    const char *link = global ? module_link_name(global) : NULL;
+    if (global && link) {
+      size_t size = mtlc_type_size(global->type);
+      out->kind = ARM64_ASM_BINDING_SYMBOL;
+      out->bytes = size > 0 && size < (size_t)1 << 24 ? (int)size : 8;
+      out->symbol = malloc(strlen(link) + 1);
+      if (!out->symbol) {
+        snprintf(error, error_size, "out of memory naming global `%s`", name);
+        return 0;
+      }
+      strcpy(out->symbol, link);
+      return 1;
+    }
+  }
+  snprintf(error, error_size, "`{%s}` names no local, parameter or global in "
+                              "scope", name);
+  return 0;
+}
+
+static BinaryRelocationKind asm_relocation_kind(const Arm64AsmFixup *f) {
+  switch (f->kind) {
+  case ARM64_ASM_FIXUP_CALL26: return BINARY_RELOCATION_ARM64_CALL26;
+  case ARM64_ASM_FIXUP_JUMP26: return BINARY_RELOCATION_ARM64_JUMP26;
+  case ARM64_ASM_FIXUP_PAGE21: return BINARY_RELOCATION_ARM64_ADR_PREL_PG_HI21;
+  case ARM64_ASM_FIXUP_ADD_LO12: return BINARY_RELOCATION_ARM64_ADD_ABS_LO12_NC;
+  case ARM64_ASM_FIXUP_ABS64: return BINARY_RELOCATION_ADDR64;
+  default:
+    switch (f->ldst_shift) {
+    case 0: return BINARY_RELOCATION_ARM64_LDST8_ABS_LO12_NC;
+    case 1: return BINARY_RELOCATION_ARM64_LDST16_ABS_LO12_NC;
+    case 2: return BINARY_RELOCATION_ARM64_LDST32_ABS_LO12_NC;
+    case 3: return BINARY_RELOCATION_ARM64_LDST64_ABS_LO12_NC;
+    default: return BINARY_RELOCATION_ARM64_LDST128_ABS_LO12_NC;
+    }
+  }
+}
+
+static Arm64FixKind asm_fix_kind(const Arm64AsmFixup *f) {
+  switch (f->kind) {
+  case ARM64_ASM_FIXUP_CALL26:
+  case ARM64_ASM_FIXUP_JUMP26:
+    return ARM64_FIX_B26;
+  case ARM64_ASM_FIXUP_PAGE21:
+    return ARM64_FIX_PAGE21;
+  case ARM64_ASM_FIXUP_ABS64:
+    return ARM64_FIX_ABS64;
+  default:
+    return ARM64_FIX_LO12;
+  }
+}
+
+static int asm_fixup_shift(const Arm64AsmFixup *f) {
+  return f->kind == ARM64_ASM_FIXUP_LDST_LO12 ? f->ldst_shift : 0;
+}
+
+static int asm_object_fixup(Arm64Emit *e, Arm64ObjectContext *object,
+                            const IRProgram *prog, LblMap *fns,
+                            const IRFunction *fn, size_t fn_start, size_t base,
+                            const Arm64AsmFixup *f) {
+  size_t at = base + f->offset;
+  const char *link;
+  int64_t addend = f->addend;
+  if (!f->symbol) {
+    const IRModuleSymbol *self = prog ? module_function(prog, fn->name) : NULL;
+    link = self ? module_link_name(self) : fn->name;
+    addend = (int64_t)(base - fn_start) + f->addend;
+  } else {
+    const IRModuleSymbol *symbol =
+        prog ? ir_program_lookup_symbol(prog, f->symbol) : NULL;
+    int local_function = symbol && symbol->kind == IR_MODSYM_FUNCTION &&
+                         !symbol->is_extern && symbol->has_body &&
+                         prog_fn_index(prog, f->symbol) >= 0;
+    if (local_function && fns &&
+        (f->kind == ARM64_ASM_FIXUP_CALL26 || f->kind == ARM64_ASM_FIXUP_JUMP26) &&
+        f->addend == 0) {
+      return arm64_emit_label_fixup(e, at, label_for(e, fns, f->symbol),
+                                    ARM64_FIX_B26, 0, 0);
+    }
+    link = symbol ? module_link_name(symbol) : f->symbol;
+    if (!link) link = f->symbol;
+    if (!local_function &&
+        !binary_emitter_find_symbol(object->emitter, link) &&
+        !binary_emitter_declare_external(object->emitter, link)) {
+      arm64_fail(e, "could not declare external symbol '%s'", link);
+      return 0;
+    }
+  }
+  if (addend < INT32_MIN || addend > INT32_MAX) {
+    arm64_fail(e, "an asm reference to '%s' carries an offset out of range",
+               link);
+    return 0;
+  }
+  if (!binary_emitter_add_relocation(object->emitter, object->text_section, at,
+                                     asm_relocation_kind(f), link,
+                                     (int32_t)addend)) {
+    arm64_fail(e, "could not relocate an asm reference to '%s'", link);
+    return 0;
+  }
+  return 1;
+}
+
+static int asm_image_fixup(Arm64Emit *e, const SlotMap *slots,
+                           const IRProgram *prog, LblMap *fns, size_t base,
+                           const Arm64AsmFixup *f) {
+  size_t at = base + f->offset;
+  Arm64FixKind kind = asm_fix_kind(f);
+  if (!f->symbol) {
+    return arm64_patch_address(e, at, kind, asm_fixup_shift(f),
+                               e->code_vaddr + (uint64_t)base +
+                                   (uint64_t)f->addend);
+  }
+  if (prog && prog_fn_index(prog, f->symbol) >= 0 && fns) {
+    return arm64_emit_label_fixup(e, at, label_for(e, fns, f->symbol), kind,
+                                  f->addend, asm_fixup_shift(f));
+  }
+  {
+    const IRModuleSymbol *global = module_variable(slots, f->symbol);
+    const char *link = global ? module_link_name(global) : f->symbol;
+    long off = slots && slots->data ? data_offset_of(slots->data, link) : -1;
+    if (off < 0 && global && slots && slots->data) {
+      off = data_offset_of(slots->data, global->name);
+    }
+    if (off < 0) {
+      arm64_fail(e, "asm references '%s', which is outside this program; the "
+                    "self-contained executable links nothing",
+                 f->symbol);
+      return 0;
+    }
+    return arm64_patch_address(e, at, kind, asm_fixup_shift(f),
+                               (uint64_t)ELF_DATA_VADDR + (uint64_t)off +
+                                   (uint64_t)f->addend);
+  }
+}
+
+static void asm_reextend_written(Arm64Emit *e, const Arm64AsmContext *c,
+                                 const char *text) {
+  IRAsmBinding *bindings = NULL;
+  size_t count = 0;
+  if (!ir_inline_asm_bindings(text, &bindings, &count)) return;
+  for (size_t i = 0; i < count && !e->error; i++) {
+    int bytes = 8, is_signed = 0, is_integer = 0;
+    int off;
+    if (!bindings[i].writes) continue;
+    off = slot_find(c->slots, bindings[i].name);
+    if (off < 0) continue;
+    asm_value_shape(c, bindings[i].name, &bytes, &is_signed, &is_integer);
+    if (!is_integer || bytes >= 8) continue;
+    emit_lea_local(e, ARM64_X17, off);
+    if (bytes == 1) {
+      arm64_emit_word(e, arm64_ldrb_imm(ARM64_X16, ARM64_X17, 0));
+      if (is_signed) arm64_emit_word(e, arm64_sxtb(ARM64_X16, ARM64_X16));
+    } else if (bytes == 2) {
+      arm64_emit_word(e, arm64_ldrh_imm(ARM64_X16, ARM64_X17, 0));
+      if (is_signed) arm64_emit_word(e, arm64_sxth(ARM64_X16, ARM64_X16));
+    } else {
+      arm64_emit_word(e, arm64_ldr_imm(0, ARM64_X16, ARM64_X17, 0));
+      if (is_signed) arm64_emit_word(e, arm64_sxtw(ARM64_X16, ARM64_X16));
+    }
+    arm64_emit_word(e, arm64_str_imm(1, ARM64_X16, ARM64_X17, 0));
+  }
+  free(bindings);
+}
+
+static int emit_asm_block(Arm64Emit *e, const IRFunction *fn,
+                          const IRProgram *prog, const SlotMap *slots,
+                          Arm64ObjectContext *object, LblMap *fns,
+                          size_t fn_start, int frame, const char *text,
+                          int naked) {
+  Arm64AsmContext context;
+  Arm64AsmConfig config;
+  Arm64AsmResult result;
+  char error[192];
+  int line = 0;
+  size_t base;
+  context.fn = fn;
+  context.prog = prog;
+  context.slots = slots;
+  context.naked = naked;
+  context.frame = frame;
+  config.resolve_binding = asm_resolve_binding;
+  config.binding_context = &context;
+  if (!arm64_asm_assemble(text, &config, &result, error, sizeof(error), &line)) {
+    arm64_fail(e, "asm block in '%s' (line %d of the block): %s", fn->name,
+               line, error);
+    return 0;
+  }
+  base = arm64_here(e);
+  if (result.size && !arm64_emit_bytes(e, result.code, result.size)) {
+    arm64_asm_result_destroy(&result);
+    return 0;
+  }
+  while (arm64_here(e) % 4) {
+    unsigned char zero = 0;
+    arm64_emit_bytes(e, &zero, 1);
+  }
+  for (size_t i = 0; i < result.fixup_count && !e->error; i++) {
+    if (object) {
+      asm_object_fixup(e, object, prog, fns, fn, fn_start, base,
+                       &result.fixups[i]);
+    } else {
+      asm_image_fixup(e, slots, prog, fns, base, &result.fixups[i]);
+    }
+  }
+  arm64_asm_result_destroy(&result);
+  if (!naked && !e->error) asm_reextend_written(e, &context, text);
+  return e->error ? 0 : 1;
+}
+
+static int encode_asm_instruction(const Arm64Scope *scope,
+                                  const IRInstruction *in) {
+  if (in->op != IR_OP_INLINE_ASM) return 0;
+  if (in->text && in->text[0]) {
+    emit_asm_block(scope->e, scope->fn, scope->prog, scope->slots,
+                   scope->object, scope->fns, scope->fn_start, scope->frame,
+                   in->text, 0);
+  }
+  return 1;
+}
+
+static int encode_naked_function(Arm64Emit *e, const IRFunction *fn,
+                                 LblMap *fns, const IRProgram *prog,
+                                 Arm64ObjectContext *object, Arm64Data *data) {
+  SlotMap slots = {0};
+  size_t fn_start = arm64_here(e);
+  int saw_asm = 0;
+  slots.object = object;
+  slots.program = prog;
+  slots.data = data;
+  slots.fns = fns;
+  for (size_t i = 0; i < fn->instruction_count && !e->error; i++) {
+    const IRInstruction *in = &fn->instructions[i];
+    switch (in->op) {
+    case IR_OP_NOP:
+    case IR_OP_LABEL:
+    case IR_OP_DECLARE_LOCAL:
+      break;
+    case IR_OP_RETURN:
+      if (in->lhs.kind != IR_OPERAND_NONE) {
+        arm64_fail(e, "'%s' is `@naked`, so it has no frame to return a value "
+                      "from; the asm block must leave the result in the "
+                      "return register itself",
+                   fn->name);
+      }
+      break;
+    case IR_OP_INLINE_ASM:
+      if (in->text && in->text[0]) {
+        emit_asm_block(e, fn, prog, &slots, object, fns, fn_start, 0, in->text,
+                       1);
+        saw_asm = 1;
+      }
+      break;
+    default:
+      arm64_fail(e, "'%s' is `@naked`: its body may hold only `asm` blocks, "
+                    "because a naked function has no prologue, no frame and "
+                    "no epilogue for compiled code to stand on (found `%s`)",
+                 fn->name, ir_opcode_name(in->op));
+      break;
+    }
+  }
+  if (!e->error && !saw_asm) {
+    arm64_fail(e, "'%s' is `@naked` but its body holds no `asm` block",
+               fn->name);
+  }
+  return e->error ? 0 : 1;
+}
+
 static void encode_instruction(const Arm64Scope *scope,
                                const IRInstruction *in) {
   if (encode_control_instruction(scope, in) ||
@@ -2953,7 +3389,8 @@ static void encode_instruction(const Arm64Scope *scope,
       encode_arithmetic_instruction(scope, in) ||
       encode_string_concat_instruction(scope, in) ||
       encode_call_instruction(scope, in) ||
-      encode_runtime_instruction(scope, in)) {
+      encode_runtime_instruction(scope, in) ||
+      encode_asm_instruction(scope, in)) {
     return;
   }
   arm64_fail(scope->e, "'%s' uses %s, which has no AArch64 lowering",
@@ -3786,6 +4223,10 @@ static void homes_restore(Arm64Emit *e, SlotMap *slots) {
 static int encode_function(Arm64Emit *e, const IRFunction *fn, LblMap *fns,
                            const IRProgram *prog, const int *retf,
                            Arm64ObjectContext *object, Arm64Data *data) {
+  if (fn->is_naked) {
+    return encode_naked_function(e, fn, fns, prog, object, data);
+  }
+  size_t fn_start = arm64_here(e);
   SlotMap slots = {0};
   LblMap labels = {0};
   StrSet fs = {0};
@@ -3868,11 +4309,9 @@ static int encode_function(Arm64Emit *e, const IRFunction *fn, LblMap *fns,
   int sret_buffer = 0;
   for (size_t i = 0; i < fn->instruction_count; i++) {
     const IRInstruction *in = &fn->instructions[i];
-    if (in->op == IR_OP_CALL) {
-      int ret = fn_aggregate_return_size(prog, in->text);
-      if (ret > sret_buffer) {
-        sret_buffer = ret;
-      }
+    int ret = call_aggregate_return_size(prog, in);
+    if (ret > sret_buffer) {
+      sret_buffer = ret;
     }
   }
   if (sret_buffer) {
@@ -4016,6 +4455,7 @@ static int encode_function(Arm64Emit *e, const IRFunction *fn, LblMap *fns,
     scope.wide_params = &wide_params;
     scope.frame = frame;
     scope.sret_size = sret_size;
+    scope.fn_start = fn_start;
     NameIndex read_index = {0};
     int *reads = prog ? count_temp_reads(fn, &read_index) : NULL;
     for (size_t i = 0; i < fn->instruction_count && !e->error; i++) {
@@ -4048,6 +4488,7 @@ static int encode_function(Arm64Emit *e, const IRFunction *fn, LblMap *fns,
 done:
   free(slots.names);
   free(slots.offs);
+  free(slots.sizes);
   free(slots.home_names);
   free(slots.home_regs);
   free(param_copy);
@@ -4419,7 +4860,7 @@ static void emit_stub_exit(Arm64Emit *e, int fixed_status) {
   if (fixed_status >= 0) {
     arm64_emit_word(e, arm64_movz(1, ARM64_X0, (uint16_t)fixed_status, 0));
   }
-  arm64_emit_word(e, arm64_movz(1, ARM64_X8, SYS_EXIT, 0));
+  arm64_emit_word(e, arm64_movz(1, ARM64_X8, SYS_EXIT_GROUP, 0));
   arm64_emit_word(e, ARM64_SVC0);
 }
 
@@ -4597,17 +5038,9 @@ static int build_data_image(Arm64Data *d, const IRProgram *prog, Arm64Emit *e) {
           memcpy(d->bytes + chars, reloc->string ? reloc->string : "",
                  length + 1);
           address = (uint64_t)ELF_DATA_VADDR + (uint64_t)chars;
-          if (reloc->string_wants_record) {
-            size_t record = data_reserve(d, 16, 8);
-            if (record == (size_t)-1) {
-              arm64_fail(e, "out of memory storing a string record in '%s'",
-                         s->name);
-              return 0;
-            }
+          if (reloc->string_wants_record && reloc->offset + 16 <= size) {
             uint64_t encoded_length = (uint64_t)length;
-            memcpy(d->bytes + record, &address, 8);
-            memcpy(d->bytes + record + 8, &encoded_length, 8);
-            address = (uint64_t)ELF_DATA_VADDR + (uint64_t)record;
+            memcpy(d->bytes + base + reloc->offset + 8, &encoded_length, 8);
           }
         }
         if (reloc->offset + 8 > size) continue;
@@ -4686,6 +5119,37 @@ static int find_fn(const IRProgram *prog, const char *name) {
     }
   }
   return -1;
+}
+
+static void reach_asm_functions(const IRProgram *prog, const IRInstruction *in,
+                                char *reach, int *queue, int *qt) {
+  const char *p;
+  if (in->op != IR_OP_INLINE_ASM || !in->text) {
+    return;
+  }
+  p = in->text;
+  while (*p) {
+    char word[128];
+    size_t length = 0;
+    if (!(isalpha((unsigned char)*p) || *p == '_')) {
+      p++;
+      continue;
+    }
+    while (isalnum((unsigned char)p[length]) || p[length] == '_' ||
+           p[length] == '.' || p[length] == '$') {
+      length++;
+    }
+    if (length < sizeof(word)) {
+      memcpy(word, p, length);
+      word[length] = '\0';
+      int ci = find_fn(prog, word);
+      if (ci >= 0 && !reach[ci]) {
+        reach[ci] = 1;
+        queue[(*qt)++] = ci;
+      }
+    }
+    p += length;
+  }
 }
 
 int arm64_ir_encode_program(Arm64Emit *e, const IRProgram *prog,
@@ -4772,6 +5236,7 @@ int arm64_ir_encode_program(Arm64Emit *e, const IRProgram *prog,
           queue[qt++] = ci;
         }
       }
+      reach_asm_functions(prog, in, reach, queue, &qt);
     }
   }
 
@@ -4837,7 +5302,7 @@ int arm64_ir_encode_program(Arm64Emit *e, const IRProgram *prog,
   arm64_emit_word(e, arm64_ldr_imm(1, ARM64_X0, ARM64_SP, 0));
   arm64_emit_word(e, arm64_add_imm(1, ARM64_X1, ARM64_SP, 8, 0));
   arm64_emit_bl(e, label_for(e, &fns, entry));
-  arm64_emit_word(e, arm64_movz(1, ARM64_X8, SYS_EXIT, 0));
+  arm64_emit_word(e, arm64_movz(1, ARM64_X8, SYS_EXIT_GROUP, 0));
   arm64_emit_word(e, ARM64_SVC0);
 
   for (size_t i = 0; i < n && !e->error; i++) {
@@ -4923,7 +5388,6 @@ static int arm64_object_emit_aggregate(Arm64ObjectContext *object,
     const IRInitReloc *reloc = &symbol->init_relocs[i];
     const char *target = reloc->symbol;
     char chars_symbol[64];
-    char record_symbol[64];
 
     if (!target) {
       size_t chars_offset = 0;
@@ -4942,32 +5406,13 @@ static int arm64_object_emit_aggregate(Arm64ObjectContext *object,
       target = chars_symbol;
 
       if (reloc->string_wants_record) {
-        size_t record_offset = 0;
+        BinarySection *image = binary_emitter_get_section(emitter, data_section);
         uint64_t encoded_length = (uint64_t)length;
-        BinarySection *rodata = NULL;
-        snprintf(record_symbol, sizeof(record_symbol), ".Lmtlc.gstr.%u",
-                 object->string_id++);
-        if (!binary_emitter_align_section(emitter, object->rodata_section, 8,
-                                          0) ||
-            !binary_emitter_append_zeros(emitter, object->rodata_section, 16,
-                                         &record_offset) ||
-            !binary_emitter_define_symbol(emitter, record_symbol,
-                                          BINARY_SYMBOL_LOCAL,
-                                          object->rodata_section,
-                                          record_offset, 16) ||
-            !binary_emitter_add_relocation(emitter, object->rodata_section,
-                                           record_offset,
-                                           BINARY_RELOCATION_ADDR64,
-                                           chars_symbol, 0)) {
+        size_t length_at = offset + reloc->offset + 8;
+        if (!image || !image->data || length_at + 8 > image->size) {
           return 0;
         }
-        rodata = binary_emitter_get_section(emitter, object->rodata_section);
-        if (!rodata || !rodata->data ||
-            record_offset + 16 > rodata->size) {
-          return 0;
-        }
-        memcpy(rodata->data + record_offset + 8, &encoded_length, 8);
-        target = record_symbol;
+        memcpy(image->data + length_at, &encoded_length, 8);
       }
     } else {
       const IRModuleSymbol *referenced =

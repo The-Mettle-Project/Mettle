@@ -124,7 +124,63 @@ static int add_fixup(Arm64Emit *e, size_t at, int label, Arm64FixKind kind) {
   e->fixups[e->fixup_count].at = at;
   e->fixups[e->fixup_count].label = label;
   e->fixups[e->fixup_count].kind = kind;
+  e->fixups[e->fixup_count].addend = 0;
+  e->fixups[e->fixup_count].shift = 0;
   e->fixup_count++;
+  return 1;
+}
+
+int arm64_emit_label_fixup(Arm64Emit *e, size_t at, int label,
+                           Arm64FixKind kind, int64_t addend, int shift) {
+  if (!add_fixup(e, at, label, kind)) return 0;
+  e->fixups[e->fixup_count - 1].addend = addend;
+  e->fixups[e->fixup_count - 1].shift = shift;
+  return 1;
+}
+
+int arm64_patch_address(Arm64Emit *e, size_t at, Arm64FixKind kind, int shift,
+                        uint64_t target) {
+  uint64_t place = e->code_vaddr + (uint64_t)at;
+  uint32_t word;
+  if (!e->code_vaddr) {
+    arm64_fail(e, "an address in this code needs a fixed load address, which "
+                  "only the self-contained executable has");
+    return 0;
+  }
+  if (kind == ARM64_FIX_ABS64) {
+    memcpy(e->code.data + at, &target, 8);
+    return 1;
+  }
+  memcpy(&word, e->code.data + at, 4);
+  if (kind == ARM64_FIX_PAGE21) {
+    int64_t pages = (int64_t)((target & ~(uint64_t)0xFFF) -
+                              (place & ~(uint64_t)0xFFF)) >> 12;
+    if (pages < -(1LL << 20) || pages >= (1LL << 20)) {
+      arm64_fail(e, "ADRP at +0x%lx cannot reach 0x%llx", (unsigned long)at,
+                 (unsigned long long)target);
+      return 0;
+    }
+    word = (word & 0x9F00001Fu) | (((uint32_t)pages & 3u) << 29) |
+           ((((uint32_t)(pages >> 2)) & 0x7FFFFu) << 5);
+  } else if (kind == ARM64_FIX_LO12) {
+    uint64_t low = target & 0xFFFu;
+    if (low & ((1u << shift) - 1u)) {
+      arm64_fail(e, "page offset of 0x%llx is not aligned to %d bytes",
+                 (unsigned long long)target, 1 << shift);
+      return 0;
+    }
+    word = (word & ~(0xFFFu << 10)) | ((uint32_t)(low >> shift) << 10);
+  } else {
+    int64_t disp = (int64_t)target - (int64_t)place;
+    int64_t words = disp >> 2;
+    if (disp & 3 || words < -(1LL << 25) || words >= (1LL << 25)) {
+      arm64_fail(e, "branch at +0x%lx cannot reach 0x%llx", (unsigned long)at,
+                 (unsigned long long)target);
+      return 0;
+    }
+    word = (word & ~0x03FFFFFFu) | ((uint32_t)words & 0x03FFFFFFu);
+  }
+  memcpy(e->code.data + at, &word, 4);
   return 1;
 }
 
@@ -178,6 +234,16 @@ int arm64_emit_finalize(Arm64Emit *e) {
                  (unsigned long)f->at);
       return 0;
     }
+    if (f->kind == ARM64_FIX_PAGE21 || f->kind == ARM64_FIX_LO12 ||
+        f->kind == ARM64_FIX_ABS64) {
+      if (!arm64_patch_address(e, f->at, f->kind, f->shift,
+                               e->code_vaddr +
+                                   (uint64_t)e->label_off[f->label] +
+                                   (uint64_t)f->addend)) {
+        return 0;
+      }
+      continue;
+    }
     if (f->kind == ARM64_FIX_ABS64_MOV) {
       uint64_t address = e->code_vaddr + (uint64_t)e->label_off[f->label];
       for (int part = 0; part < 4; part++) {
@@ -189,7 +255,7 @@ int arm64_emit_finalize(Arm64Emit *e) {
       }
       continue;
     }
-    long disp = (long)e->label_off[f->label] - (long)f->at;
+    long disp = (long)e->label_off[f->label] + (long)f->addend - (long)f->at;
     long words = disp >> 2;
     uint32_t word;
     memcpy(&word, e->code.data + f->at, 4);

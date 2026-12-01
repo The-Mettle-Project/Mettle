@@ -241,6 +241,8 @@ static const char *mettle_crash_signal_name(int signo) {
     return "illegal instruction";
   case SIGABRT:
     return "aborted";
+  case SIGTRAP:
+    return "trace or breakpoint trap";
   default:
     return "fatal signal";
   }
@@ -998,12 +1000,120 @@ static int mettle_crash_posix_try_resume(void *ucontext_raw) {
   }
   return 0;
 }
+#elif defined(__linux__) && defined(__aarch64__)
+static void mettle_crash_aarch64_restore_d8_d15(ucontext_t *uc,
+                                                const int64_t *slot) {
+  unsigned char *record = (unsigned char *)uc->uc_mcontext.__reserved;
+  unsigned char *end = record + sizeof(uc->uc_mcontext.__reserved);
+  while (record + 8 <= end) {
+    uint32_t magic;
+    uint32_t size;
+    memcpy(&magic, record, 4);
+    memcpy(&size, record + 4, 4);
+    if (magic == 0u || size < 8u || record + size > end) {
+      return;
+    }
+    if (magic == 0x46508001u && size >= 16u + 32u * 16u) {
+      for (int i = 0; i < 8; i++) {
+        memcpy(record + 16 + (size_t)(8 + i) * 16u, &slot[13 + i], 8);
+      }
+      return;
+    }
+    record += size;
+  }
+}
+
+static int mettle_crash_posix_try_resume(void *ucontext_raw) {
+  if (ucontext_raw) {
+    ucontext_t *uc = (ucontext_t *)ucontext_raw;
+    int64_t *slot = mettle_crash_live_resume_slot((uintptr_t)uc->uc_mcontext.sp);
+    if (slot && g_live_recover_wait((int64_t)(uintptr_t)slot)) {
+      for (int i = 0; i < 10; i++) {
+        uc->uc_mcontext.regs[19 + i] = (uint64_t)slot[i];
+      }
+      uc->uc_mcontext.regs[29] = (uint64_t)slot[10];
+      uc->uc_mcontext.sp = (uint64_t)slot[11];
+      uc->uc_mcontext.pc = (uint64_t)slot[12];
+      uc->uc_mcontext.regs[0] = 1u;
+      mettle_crash_aarch64_restore_d8_d15(uc, slot);
+      return 1;
+    }
+  }
+  return 0;
+}
+#elif defined(__APPLE__) && defined(__aarch64__)
+static int mettle_crash_posix_try_resume(void *ucontext_raw) {
+  if (ucontext_raw && ((ucontext_t *)ucontext_raw)->uc_mcontext) {
+    ucontext_t *uc = (ucontext_t *)ucontext_raw;
+    uintptr_t sp = (uintptr_t)__darwin_arm_thread_state64_get_sp(uc->uc_mcontext->__ss);
+    int64_t *slot = mettle_crash_live_resume_slot(sp);
+    if (slot && g_live_recover_wait((int64_t)(uintptr_t)slot)) {
+      for (int i = 0; i < 10; i++) {
+        uc->uc_mcontext->__ss.__x[19 + i] = (uint64_t)slot[i];
+      }
+      __darwin_arm_thread_state64_set_fp(uc->uc_mcontext->__ss,
+                                         (void *)(uintptr_t)slot[10]);
+      __darwin_arm_thread_state64_set_sp(uc->uc_mcontext->__ss,
+                                         (void *)(uintptr_t)slot[11]);
+      __darwin_arm_thread_state64_set_pc_fptr(uc->uc_mcontext->__ss,
+                                              (void *)(uintptr_t)slot[12]);
+      uc->uc_mcontext->__ss.__x[0] = 1u;
+      for (int i = 0; i < 8; i++) {
+        memcpy(&uc->uc_mcontext->__ns.__v[8 + i], &slot[13 + i], 8);
+      }
+      return 1;
+    }
+  }
+  return 0;
+}
+#elif defined(__APPLE__) && defined(__x86_64__)
+static int mettle_crash_posix_try_resume(void *ucontext_raw) {
+  if (ucontext_raw && ((ucontext_t *)ucontext_raw)->uc_mcontext) {
+    ucontext_t *uc = (ucontext_t *)ucontext_raw;
+    int64_t *slot = mettle_crash_live_resume_slot(
+        (uintptr_t)uc->uc_mcontext->__ss.__rsp);
+    if (slot && g_live_recover_wait((int64_t)(uintptr_t)slot)) {
+      uc->uc_mcontext->__ss.__rbx = (uint64_t)slot[0];
+      uc->uc_mcontext->__ss.__rbp = (uint64_t)slot[1];
+      uc->uc_mcontext->__ss.__r12 = (uint64_t)slot[4];
+      uc->uc_mcontext->__ss.__r13 = (uint64_t)slot[5];
+      uc->uc_mcontext->__ss.__r14 = (uint64_t)slot[6];
+      uc->uc_mcontext->__ss.__r15 = (uint64_t)slot[7];
+      uc->uc_mcontext->__ss.__rsp = (uint64_t)slot[8];
+      uc->uc_mcontext->__ss.__rip = (uint64_t)slot[9];
+      uc->uc_mcontext->__ss.__rax = 1u;
+      return 1;
+    }
+  }
+  return 0;
+}
 #else
 static int mettle_crash_posix_try_resume(void *ucontext_raw) {
   (void)ucontext_raw;
   return 0;
 }
 #endif
+
+static int mettle_crash_is_divide_trap(int signo, void *ucontext_raw) {
+#if defined(__aarch64__)
+  uintptr_t pc = 0;
+  uintptr_t fp = 0;
+  uint32_t word = 0;
+  if (signo != SIGTRAP) {
+    return 0;
+  }
+  mettle_crash_extract_fault_context(ucontext_raw, &pc, &fp);
+  if (!pc || !mettle_crash_address_is_readable((const void *)pc, 4)) {
+    return 0;
+  }
+  memcpy(&word, (const void *)pc, 4);
+  return word == (0xD4200000u | (METTLE_CRASH_BRK_DIVIDE_BY_ZERO << 5));
+#else
+  (void)signo;
+  (void)ucontext_raw;
+  return 0;
+#endif
+}
 
 static void mettle_crash_crash_signal_handler(int signo, siginfo_t *info,
                                               void *ucontext_raw) {
@@ -1023,7 +1133,9 @@ static void mettle_crash_crash_signal_handler(int signo, siginfo_t *info,
   mettle_crash_write_stderr("Unhandled runtime signal ");
   mettle_crash_write_decimal_uintptr((uintptr_t)signo);
   mettle_crash_write_stderr(" (");
-  mettle_crash_write_stderr(mettle_crash_signal_name(signo));
+  mettle_crash_write_stderr(mettle_crash_is_divide_trap(signo, ucontext_raw)
+                                ? "arithmetic exception: integer divide by zero"
+                                : mettle_crash_signal_name(signo));
   mettle_crash_write_stderr(")\n");
 
   if (info && (signo == SIGSEGV || signo == SIGBUS)) {
@@ -1136,8 +1248,13 @@ void mettle_crash_install(void) {
   (void)mettle_install_signal_handler(SIGFPE, handler);
   (void)mettle_install_signal_handler(SIGILL, handler);
   (void)mettle_install_signal_handler(SIGABRT, handler);
+  (void)mettle_install_signal_handler(SIGTRAP, handler);
 #endif
 }
+
+#if !defined(_WIN32) && !defined(_WIN64)
+__attribute__((weak)) void mettle_crash_startup(void) { mettle_crash_install(); }
+#endif
 
 static void mettle_crash_trap_impl(uint32_t kind, const char *message,
                                    const void *program_counter,

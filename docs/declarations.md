@@ -87,6 +87,13 @@ importer can use it wherever a constant goes -- an array size included:
 export const MAX_CARGO = 24;
 ```
 
+A typed integer constant also sizes a struct field, in either order:
+
+```mettle
+struct Hold { cargo: int64[HOLD_SLOTS]; }
+const HOLD_SLOTS: int64 = 24;
+```
+
 A `const` may hold an aggregate, which is how you write a table:
 
 ```mettle

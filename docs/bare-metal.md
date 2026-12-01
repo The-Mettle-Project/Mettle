@@ -12,9 +12,10 @@ address, and 16-bit code generation.
 
 ## Inline assembly
 
-An `asm` block holds Intel-syntax assembly. It is assembled by the compiler
-itself into the function it appears in: there is no external assembler, no
-text handed to a tool, and no separate object to link.
+An `asm` block holds the target's assembly: Intel syntax for x86, GNU syntax
+for AArch64 (see [AArch64 blocks](#aarch64-blocks)). It is assembled by the
+compiler itself into the function it appears in: there is no external
+assembler, no text handed to a tool, and no separate object to link.
 
 ```mettle
 fn count_set_bits(value: uint64) -> int64 {
@@ -109,6 +110,56 @@ rather than the register allocator, and nothing is promoted to a register
 across it. That is the price of letting the block clobber registers freely and
 of `{x}` resolving to a stack home that actually exists.
 
+### AArch64 blocks
+
+On an AArch64 target the block is GNU-syntax assembly, one instruction per
+line, with `//`, `;` and `/* */` comments. The assembler takes the integer
+instruction set (add, subtract, logic, moves, shifts, bitfields, multiply and
+divide, conditional select and compare, bit and byte reversal), loads and
+stores in every addressing mode with pairs, exclusive, acquire and release
+forms and the LSE atomics, `prfm`, branches, `adr` and `adrp`, barriers,
+exceptions, `mrs`/`msr` with named and `s3_3_c13_c0_2`-style registers, `dc`,
+`ic` and `tlbi`, and scalar floating point. Directives are `.byte`, `.hword`,
+`.word`, `.quad`, `.align`, `.p2align`, `.balign`, `.zero`, `.ascii` and
+`.asciz`. Every encoding is checked against GNU `as` in
+`tests/arm64_asm_test.c`.
+
+```mettle
+fn count_set_bits(value: uint64) -> int64 {
+    var total: int64 = 0
+    asm {
+        ldr x9, {value}
+        mov x10, #0
+    next:
+        cbz x9, done
+        and x11, x9, #1
+        add x10, x10, x11
+        lsr x9, x9, #1
+        b next
+    done:
+        str x10, {total}
+    }
+    return total
+}
+```
+
+`{name}` is a memory operand, as on x86. A local or parameter is addressed
+from the frame pointer `x29`, so a block that moves `sp` still reaches it. A
+global becomes `adrp`, `add` and the access through a scratch register: the
+loaded register itself for a load, `x16` for a store (`x17` when the stored
+register is `x16`). `adr xN, {name}` puts the variable's address in `xN`. An
+access wider than the variable is refused, and after the block a narrow
+integer the block wrote is widened again, so compiled code reads the value the
+block stored.
+
+Labels are local to the block, `1:` labels take `1f` and `1b`, and a name the
+block does not define is a symbol. `bl` and `b` reach a Mettle or C function
+anywhere, `adrp` and `add xN, xN, :lo12:sym` (or `sym@PAGE` and `sym@PAGEOFF`)
+reach any symbol, and a load or store takes `[xN, :lo12:sym]`. A conditional
+branch, `cbz`, `tbz`, `adr` and a literal load reach labels in the block. The
+assembler keeps no literal pool, so `ldr x0, =value` is refused: build a
+constant with `mov`, or `movz` and `movk`.
+
 ### No runtime under a freestanding target
 
 A debug build normally checks a pointer before dereferencing it and calls into
@@ -182,6 +233,19 @@ hold only `asm` blocks, and the block returns by itself.
 `@naked` is where `bits 16` and `bits 32` are allowed, because a naked function
 is the only one whose bytes the compiler contributes nothing to. It is how a
 boot sector's entry point is written.
+
+On AArch64 a naked function reads its arguments from `x0` to `x7` and returns
+with `ret`:
+
+```mettle
+@naked fn add3(a: int64, b: int64, c: int64) -> int64 {
+    asm {
+        add x0, x0, x1
+        add x0, x0, x2
+        ret
+    }
+}
+```
 
 ### `@interrupt`
 

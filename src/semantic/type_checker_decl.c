@@ -1895,8 +1895,15 @@ if (var_decl->is_const) {
     folded_integer_value = const_value;
     folded_float_value = float_value;
     if (current_scope && current_scope->type == SCOPE_GLOBAL && !is_float) {
-      if (symbol_table_lookup_current_scope(checker->symbol_table,
-                                            var_decl->name)) {
+      Symbol *existing = symbol_table_lookup_current_scope(
+          checker->symbol_table, var_decl->name);
+      if (existing && declaration->type_registered &&
+          existing->kind == SYMBOL_CONSTANT && existing->has_constant_value &&
+          existing->constant_integer_value == const_value &&
+          existing->type == var_type) {
+        return 2;
+      }
+      if (existing) {
         type_checker_report_duplicate_declaration(
             checker, declaration->location, var_decl->name);
         return 0;

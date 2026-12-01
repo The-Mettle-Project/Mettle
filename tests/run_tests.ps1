@@ -1639,6 +1639,7 @@ $cases = @(
   @{ Name = "var_inferred_interp"; Path = "tests/test_var_inferred_interp.mettle"; ShouldSucceed = $true; Args = @("test"); SkipBinaryCheck = $true; OutputMustMatch = @("1 passed"); OutputMustNotMatch = @("failed", "LEAKED") },
   @{ Name = "warn_var_inferred_borrow"; Path = "tests/warn_var_inferred_borrow.mettle"; ShouldSucceed = $true; OutputMustMatch = @('Use of `held` after the scope of `storage` ended') },
   @{ Name = "local_const_array_size"; Path = "tests/test_local_const_array_size.mettle"; ShouldSucceed = $true },
+  @{ Name = "struct_const_array_size"; Path = "tests/test_struct_const_array_size.mettle"; ShouldSucceed = $true },
   @{ Name = "fn_pointer_string_argument"; Path = "tests/test_fn_pointer_string_argument.mettle"; ShouldSucceed = $true },
   @{ Name = "closure_capture_scope"; Path = "tests/test_closure_capture_scope.mettle"; ShouldSucceed = $true },
   @{ Name = "closure_capture"; Path = "tests/test_closure_capture.mettle"; ShouldSucceed = $true },
@@ -2206,6 +2207,7 @@ $cases = @(
   @{ Name = "extern_cstring"; Path = "tests/test_extern_cstring.mettle"; ShouldSucceed = $true },
   @{ Name = "extern_string_auto_cstring"; Path = "tests/test_extern_string_auto_cstring.mettle"; ShouldSucceed = $true },
   @{ Name = "string_cstring_coercions"; Path = "tests/test_string_cstring_coercions.mettle"; ShouldSucceed = $true },
+  @{ Name = "cstring_param_assign"; Path = "tests/test_cstring_param_assign.mettle"; ShouldSucceed = $true },
   @{ Name = "std_conv_format_i64"; Path = "tests/test_std_conv_format_i64.mettle"; ShouldSucceed = $true },
   @{ Name = "file_seek64"; Path = "tests/test_file_seek64.mettle"; ShouldSucceed = $true },
   @{ Name = "file_delete_on_close"; Path = "tests/test_file_delete_on_close.mettle"; ShouldSucceed = $true },
@@ -9549,7 +9551,8 @@ foreach ($mathMode in @("debug", "release")) {
 # between the two builds, not a particular exit code: these programs return a
 # computed value.
 foreach ($coercionProgram in @("tests/test_string_cstring_coercions.mettle",
-                               "tests/test_extern_string_auto_cstring.mettle")) {
+                               "tests/test_extern_string_auto_cstring.mettle",
+                               "tests/test_cstring_param_assign.mettle")) {
   $total++
   $coercionName = "release_parity_" + [System.IO.Path]::GetFileNameWithoutExtension($coercionProgram)
   try {
@@ -12797,7 +12800,7 @@ try {
   $dupBObj = Join-Path $tmpDir "linker_duplicate_b.obj"
   $unresolvedObj = Join-Path $tmpDir "linker_unresolved_entry.obj"
 
-  $compileHarness = & gcc -Wall -Wextra -std=c99 -g -O0 -D_GNU_SOURCE tests/symbol_resolve_test.c src/common.c src/lexer/lexer.c src/error/error_reporter.c src/error/diag_style.c src/linker/coff_reader.c src/linker/link_object.c src/linker/elf_reader.c src/linker/symbol_resolve.c src/linker/unresolved_hint.c src/linker/elf_shared.c src/codegen/binary_emitter.c src/codegen/elf_emitter.c src/codegen/macho_emitter.c -Isrc -Isrc/codegen -o $symbolResolveExe 2>&1 | Out-String
+  $compileHarness = & gcc -Wall -Wextra -std=c99 -g -O0 -D_GNU_SOURCE tests/symbol_resolve_test.c src/common.c src/lexer/lexer.c src/error/error_reporter.c src/error/diag_style.c src/linker/coff_reader.c src/linker/link_object.c src/linker/elf_reader.c src/linker/aarch64_reloc.c src/linker/symbol_resolve.c src/linker/unresolved_hint.c src/linker/elf_shared.c src/codegen/binary_emitter.c src/codegen/elf_emitter.c src/codegen/macho_emitter.c -Isrc -Isrc/codegen -o $symbolResolveExe 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) {
     throw "Symbol-resolve harness compile failed: $compileHarness"
   }
@@ -12843,7 +12846,7 @@ try {
   if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
   $relocationExe = Join-Path $tmpDir "relocation_test.exe"
 
-  $compileHarness = & gcc -Wall -Wextra -std=c99 -g -O0 -D_GNU_SOURCE tests/relocation_test.c src/common.c src/lexer/lexer.c src/error/error_reporter.c src/error/diag_style.c src/linker/coff_reader.c src/linker/link_object.c src/linker/elf_reader.c src/linker/symbol_resolve.c src/linker/unresolved_hint.c src/linker/elf_shared.c src/linker/relocation.c src/codegen/binary_emitter.c src/codegen/elf_emitter.c src/codegen/macho_emitter.c -Isrc -Isrc/codegen -o $relocationExe 2>&1 | Out-String
+  $compileHarness = & gcc -Wall -Wextra -std=c99 -g -O0 -D_GNU_SOURCE tests/relocation_test.c src/common.c src/lexer/lexer.c src/error/error_reporter.c src/error/diag_style.c src/linker/coff_reader.c src/linker/link_object.c src/linker/elf_reader.c src/linker/aarch64_reloc.c src/linker/symbol_resolve.c src/linker/unresolved_hint.c src/linker/elf_shared.c src/linker/relocation.c src/codegen/binary_emitter.c src/codegen/elf_emitter.c src/codegen/macho_emitter.c -Isrc -Isrc/codegen -o $relocationExe 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) {
     throw "Relocation harness compile failed: $compileHarness"
   }
@@ -12867,7 +12870,7 @@ try {
   if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
   $peEmitterExe = Join-Path $tmpDir "pe_emitter_test.exe"
 
-  $compileHarness = & gcc -Wall -Wextra -std=c99 -g -O0 -D_GNU_SOURCE tests/pe_emitter_test.c src/common.c src/lexer/lexer.c src/error/error_reporter.c src/error/diag_style.c src/linker/coff_reader.c src/linker/link_object.c src/linker/elf_reader.c src/linker/symbol_resolve.c src/linker/unresolved_hint.c src/linker/elf_shared.c src/linker/relocation.c src/linker/pe_emitter.c src/linker/import_lib.c src/runtime/verify_owned.c src/codegen/binary_emitter.c src/codegen/elf_emitter.c src/codegen/macho_emitter.c -Isrc -Isrc/codegen -o $peEmitterExe 2>&1 | Out-String
+  $compileHarness = & gcc -Wall -Wextra -std=c99 -g -O0 -D_GNU_SOURCE tests/pe_emitter_test.c src/common.c src/lexer/lexer.c src/error/error_reporter.c src/error/diag_style.c src/linker/coff_reader.c src/linker/link_object.c src/linker/elf_reader.c src/linker/aarch64_reloc.c src/linker/symbol_resolve.c src/linker/unresolved_hint.c src/linker/elf_shared.c src/linker/relocation.c src/linker/pe_emitter.c src/linker/import_lib.c src/runtime/verify_owned.c src/codegen/binary_emitter.c src/codegen/elf_emitter.c src/codegen/macho_emitter.c -Isrc -Isrc/codegen -o $peEmitterExe 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) {
     throw "PE-emitter harness compile failed: $compileHarness"
   }
@@ -16587,6 +16590,40 @@ try {
 catch {
   $failed++
   Write-CaseResult -Name "arm64_encoder" -Passed $false -Reason $_.Exception.Message
+}
+
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $arm64AsmExe = "bin/arm64_asm_test.exe"
+  & gcc -Wall -Wextra -std=c99 -g -O0 -Isrc -Iinclude tests/arm64_asm_test.c src/codegen/asm/arm64_asm.c src/codegen/binary/arm64_encode.c -o $arm64AsmExe
+  if ($LASTEXITCODE -ne 0) {
+    throw "Failed to compile AArch64 assembler test"
+  }
+  $arm64AsmOutput = & $arm64AsmExe 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0 -or $arm64AsmOutput -notmatch "RESULT: PASS") {
+    throw "AArch64 assembler test failed:`n$arm64AsmOutput"
+  }
+  Write-CaseResult -Name "arm64_assembler" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "arm64_assembler" -Passed $false -Reason $_.Exception.Message
+}
+
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $asmObject = Join-Path $tmpDir "test_asm_aarch64.o"
+  $asmOut = & $CompilerPath --target aarch64-linux --emit-obj "tests/test_asm_aarch64.mettle" -o $asmObject 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) {
+    throw "AArch64 asm blocks did not lower: $asmOut"
+  }
+  Write-CaseResult -Name "arm64_asm_blocks_lower" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "arm64_asm_blocks_lower" -Passed $false -Reason $_.Exception.Message
 }
 
 $total++

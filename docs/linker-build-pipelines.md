@@ -10,6 +10,7 @@ right subsystem.
 | `--build` on Linux | ELF `.o` | Internal ELF linker in `src/linker`, falling back to `ld` and then `gcc` | Yes |
 | `--build` on Linux with `-l`, `--shared`, or `--export-dynamic` | ELF `.o` | Internal ELF linker only, no fallback | Yes |
 | `--build` on Linux with `--link-arg` | ELF `.o` | `gcc -nostartfiles`, because the arguments need driver parsing | No |
+| `--build` with the hosted build on Linux (`make HOSTED=1`) | ELF `.o` | `cc` against glibc, `-l`, `-L` and `--link-arg` passed through | No |
 | `--build --linker internal` on Windows | COFF `.obj` | Internal PE linker in `src/linker` | Yes |
 | `--build --linker gcc` on Windows | COFF `.obj` | `gcc -nostartfiles` | No |
 | `--build --linker msvc` on Windows | COFF `.obj` | `link.exe` | No |
@@ -27,6 +28,30 @@ A link that names a shared library, emits one, or exports its symbols has no
 fallback: `ld` and `gcc` would produce an image whose runtime this compiler
 does not own, so the internal linker's failure is reported instead. See
 [Shared libraries](shared-libraries.md).
+
+The internal ELF linker links x86-64 and AArch64 objects, and the image
+carries the machine its objects were built for. An AArch64 image loads at
+0x400000 with its segments on 64 KB boundaries, which runs under 4 KB, 16 KB
+and 64 KB kernel pages, and asks for `/lib/ld-linux-aarch64.so.1` when it
+links a shared library. The linker applies the relocations a compiler emits
+for the default code model: calls and branches, page and page offset pairs for
+`adrp`, absolute and PC-relative data, and the `movz`/`movk` groups. A GOT load
+becomes an address add, because every symbol the program reaches resolves
+inside the image or to a PLT stub or copy. Thread-locals take the local-exec
+form, and an initial-exec sequence is rewritten to it. The TLS block sits past
+the 16-byte thread control block, rounded up to the block's alignment, which
+is where glibc and the owned runtime both put it. A PLT entry is `adrp`, `ldr`,
+`br` through its GOT slot, bound at load (`DF_BIND_NOW`).
+
+An executable that `cc` links, hosted or through the `--link-arg` fallback,
+exports none of its own symbols: the link passes a version script of
+`{ local: *; };` unless `--export-dynamic` or `--shared` asks for exports. The
+system linker otherwise exports any definition a linked library also names,
+and the library binds to it in place of the C library's: a program's helper
+named `dup` received `libcuda`'s file descriptor in `cuCtxCreate`, and the
+default runtime's `pthread_self` gave `libcuda` a thread id where it expected
+a `pthread_t`. The internal linker never exports a program symbol, so both
+paths now behave alike.
 
 ## Triage
 
@@ -62,9 +87,16 @@ object also defines the symbol binds locally, before the global table is
 consulted, so `freestanding.o` keeps calling its own `strlen` when the program
 supplies another.
 
-This is an internal-linker property. Under `--linker gcc` the system linker
-sees two strong definitions and rejects the link, which is why the standard
-library avoids the C names: `std/conv` exports `cstr_len`.
+The internal linker applies this rule itself. The hosted Linux build and the
+macOS build carry it to the system linker: `tools/runtime_defaults.sh` (with
+`objcopy`) on Linux and `tools/macho_weaken.c` on macOS make every definition
+in the bundled `freestanding.o` and `freestanding_shared.o` weak, and leave
+their undefined references strong. Without it, a program importing `std/math` or
+`std/io`, which export `sqrt`, `abs`, `printf` and others under their C names,
+fails under `cc` with "multiple definition". Under `--linker gcc` on Windows
+the system linker still sees two strong definitions and rejects the link,
+which is why new standard library names avoid the C ones: `std/conv` exports
+`cstr_len`.
 
 ## Relocations to the internal linker
 
@@ -96,6 +128,18 @@ kinds to ELF x86-64 types and leaves resolution to `ld`.
 The `-4` addend reproduces the field-end bias COFF `REL32` applies implicitly.
 `ADDR32NB` and `SECTION_REL32` are COFF debug-table relocations with no ELF
 counterpart, and the writer rejects them.
+
+An AArch64 object maps its kinds to AArch64 types, each with an explicit
+addend. The internal linker and `ld` both resolve them.
+
+| Kind | ELF AArch64 type |
+|------|------------------|
+| `BINARY_RELOCATION_ARM64_CALL26` | `R_AARCH64_CALL26` |
+| `BINARY_RELOCATION_ARM64_JUMP26` | `R_AARCH64_JUMP26` |
+| `BINARY_RELOCATION_ARM64_ADR_PREL_PG_HI21` | `R_AARCH64_ADR_PREL_PG_HI21` |
+| `BINARY_RELOCATION_ARM64_ADD_ABS_LO12_NC` | `R_AARCH64_ADD_ABS_LO12_NC` |
+| `BINARY_RELOCATION_ARM64_LDST8_ABS_LO12_NC` to `LDST128` | `R_AARCH64_LDST8_ABS_LO12_NC` to `R_AARCH64_LDST128_ABS_LO12_NC` |
+| `BINARY_RELOCATION_ADDR64` | `R_AARCH64_ABS64` |
 
 ## See also
 

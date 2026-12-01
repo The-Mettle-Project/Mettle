@@ -266,6 +266,19 @@ static int link_resolution_load_objects(LinkResolution *resolution,
     if (!link_object_read(object_paths[i], &input->object, error_message_out)) {
       return 0;
     }
+    if (input->object->format != LINK_FORMAT_ELF) {
+      continue;
+    }
+    if (resolution->machine == 0u) {
+      resolution->machine = input->object->machine;
+    } else if (resolution->machine != input->object->machine) {
+      mettle_set_error(error_message_out,
+                       "'%s' is built for ELF machine %u and the objects "
+                       "before it for %u; one program links one architecture",
+                       object_paths[i], (unsigned)input->object->machine,
+                       (unsigned)resolution->machine);
+      return 0;
+    }
   }
 
   return 1;
@@ -1100,6 +1113,16 @@ static int link_resolution_bind_shared_libraries(
         return 0;
       }
       resolution->shared_library_count++;
+      if (resolution->machine != 0u &&
+          resolution->shared_libraries[i]->machine != resolution->machine) {
+        mettle_set_error(error_message_out,
+                         "Shared library '%s' is built for ELF machine %u and "
+                         "the program for %u",
+                         options->shared_library_paths[i],
+                         (unsigned)resolution->shared_libraries[i]->machine,
+                         (unsigned)resolution->machine);
+        return 0;
+      }
     }
   }
 

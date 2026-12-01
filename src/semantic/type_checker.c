@@ -798,6 +798,46 @@ int type_checker_register_generated_types(TypeChecker *checker,
   return type_checker_register_types(checker, prog, 1);
 }
 
+static void type_checker_predeclare_integer_constants(TypeChecker *checker,
+                                                     Program *prog) {
+  for (size_t i = 0; i < prog->declaration_count; i++) {
+    ASTNode *decl = prog->declarations[i];
+    VarDeclaration *var_decl;
+    Type *type;
+    Symbol *symbol;
+    long long value = 0;
+    if (!decl || decl->type != AST_VAR_DECLARATION || !decl->data) {
+      continue;
+    }
+    var_decl = (VarDeclaration *)decl->data;
+    if (!var_decl->is_const || var_decl->is_extern || !var_decl->name ||
+        !var_decl->type_name || !var_decl->initializer) {
+      continue;
+    }
+    type = type_checker_get_type_by_name(checker, var_decl->type_name);
+    if (!type || !type_checker_is_integer_type(type) ||
+        symbol_table_lookup_current_scope(checker->symbol_table,
+                                          var_decl->name) ||
+        !type_checker_eval_integer_constant_with_checker(
+            checker, var_decl->initializer, &value)) {
+      continue;
+    }
+    symbol = symbol_create(var_decl->name, SYMBOL_CONSTANT, type);
+    if (!symbol) {
+      continue;
+    }
+    symbol->data.constant.value = value;
+    symbol->has_constant_value = 1;
+    symbol->constant_integer_value = value;
+    symbol->is_initialized = 1;
+    if (!symbol_table_declare(checker->symbol_table, symbol)) {
+      symbol_destroy(symbol);
+      continue;
+    }
+    decl->type_registered = 1;
+  }
+}
+
 int type_checker_prepare_directives(TypeChecker *checker, ASTNode *program) {
   Program *prog = (Program *)program->data;
   int ok = 1;
@@ -825,6 +865,7 @@ int type_checker_prepare_directives(TypeChecker *checker, ASTNode *program) {
   if (!type_checker_register_effects(checker, program)) {
     ok = 0;
   }
+  type_checker_predeclare_integer_constants(checker, prog);
   if (!type_checker_register_types(checker, prog, 0)) {
     ok = 0;
   }

@@ -20,18 +20,20 @@ fn main() -> int32 {
   var dc: int64 = 33;
   var n: int32 = 1024;
   var scale: float32 = 2.5;
-  dispatch handle[(n + 255) / 256, 256](da, db, dc, n, scale);
+  var neg: int32 = -7;
+  var big: uint32 = (uint32)0xFFFFFFF0;
+  dispatch handle[(n + 255) / 256, 256](da, db, dc, n, scale, 0, neg, big);
 
   var shared_bytes: int32 = 4096;
   var stream: int64 = 99;
   dispatch handle[shared: shared_bytes,
                   grid: (7, 3, 2),
                   stream: stream,
-                  block: (32, 4, 1)](da, db, dc, n, scale);
+                  block: (32, 4, 1)](da, db, dc, n, scale, 0, neg, big);
 
   var counts: int64 = 4096;
   dispatch handle[grid_indirect: counts + 16,
                   block: (64, 2, 1),
-                  shared: 128](da, db, dc, n, scale) on stream;
+                  shared: 128](da, db, dc, n, scale, 0, neg, big) on stream;
   return gpu_stub_finish();
 }

@@ -508,6 +508,11 @@ loop still runs more instructions than the same loop from clang `-O2`.
 Signed division by a constant does not use range facts, so `i / 8` on a
 counter that never goes negative still costs four instructions.
 
+An integer division whose divisor is not a constant tests the divisor first
+and stops at a `brk` when it is zero. The crash handler reports that as an
+integer divide by zero, the fault x86 raises in hardware, and live recovery
+resumes from it the same way.
+
 The backend report lists each function and whether its values got registers.
 It has no per-loop machine cost, because the AArch64 backend has no cycle
 model; the x86-64 report has one.

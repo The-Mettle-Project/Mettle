@@ -46,6 +46,12 @@
 #define R_AARCH64_ADR_PREL_PG_HI21 275
 #define R_AARCH64_ADD_ABS_LO12_NC 277
 #define R_AARCH64_CALL26 283
+#define R_AARCH64_JUMP26 282
+#define R_AARCH64_LDST8_ABS_LO12_NC 278
+#define R_AARCH64_LDST16_ABS_LO12_NC 284
+#define R_AARCH64_LDST32_ABS_LO12_NC 285
+#define R_AARCH64_LDST64_ABS_LO12_NC 286
+#define R_AARCH64_LDST128_ABS_LO12_NC 299
 
 #define ELF64_ST_INFO(bind, type) (((bind) << 4) + ((type) & 0xf))
 #define ELF64_R_INFO(sym, type) (((uint64_t)(sym) << 32) | ((uint32_t)(type)))
@@ -158,6 +164,24 @@ static int elf_map_relocation(BinaryTargetFormat target,
       return 1;
     case BINARY_RELOCATION_ARM64_ADD_ABS_LO12_NC:
       *type_out = R_AARCH64_ADD_ABS_LO12_NC;
+      return 1;
+    case BINARY_RELOCATION_ARM64_JUMP26:
+      *type_out = R_AARCH64_JUMP26;
+      return 1;
+    case BINARY_RELOCATION_ARM64_LDST8_ABS_LO12_NC:
+      *type_out = R_AARCH64_LDST8_ABS_LO12_NC;
+      return 1;
+    case BINARY_RELOCATION_ARM64_LDST16_ABS_LO12_NC:
+      *type_out = R_AARCH64_LDST16_ABS_LO12_NC;
+      return 1;
+    case BINARY_RELOCATION_ARM64_LDST32_ABS_LO12_NC:
+      *type_out = R_AARCH64_LDST32_ABS_LO12_NC;
+      return 1;
+    case BINARY_RELOCATION_ARM64_LDST64_ABS_LO12_NC:
+      *type_out = R_AARCH64_LDST64_ABS_LO12_NC;
+      return 1;
+    case BINARY_RELOCATION_ARM64_LDST128_ABS_LO12_NC:
+      *type_out = R_AARCH64_LDST128_ABS_LO12_NC;
       return 1;
     default:
       return 0;

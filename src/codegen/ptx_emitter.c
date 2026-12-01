@@ -25,6 +25,7 @@ typedef struct {
   size_t mem_size;
   size_t mem_align;
   size_t ptr_align;
+  int reg_home;
 } PtxVal;
 
 typedef struct {
@@ -835,6 +836,52 @@ static int ptx_touches_name(const IRInstruction *in, const char *name) {
     if (ptx_operand_names(&in->arguments[a], name)) return 1;
   }
   return 0;
+}
+
+static int ptx_half_access_through(const IRInstruction *in,
+                                   const char *pointer) {
+  if (in->rhs.kind != IR_OPERAND_INT || in->rhs.int_value != 2 ||
+      in->argument_count != 0 || in->is_volatile) {
+    return 0;
+  }
+  if (in->op == IR_OP_LOAD) {
+    return ptx_operand_names(&in->lhs, pointer) &&
+           !ptx_operand_names(&in->dest, pointer);
+  }
+  if (in->op == IR_OP_STORE) {
+    return ptx_operand_names(&in->dest, pointer) &&
+           !ptx_operand_names(&in->lhs, pointer);
+  }
+  return 0;
+}
+
+static int ptx_half_local_in_register(const IRFunction *func,
+                                      const IRInstruction *declaration) {
+  const MtlcType *type = declaration->value_type;
+  const char *name = declaration->dest.name;
+  if (!type || !name ||
+      (type->kind != MTLC_TYPE_FLOAT16 && type->kind != MTLC_TYPE_BFLOAT16)) {
+    return 0;
+  }
+  for (size_t i = 0; i < func->instruction_count; i++) {
+    const IRInstruction *in = &func->instructions[i];
+    if (in == declaration || !ptx_touches_name(in, name)) continue;
+    if (in->op == IR_OP_DECLARE_LOCAL && in->value_type &&
+        in->value_type->kind == type->kind) {
+      continue;
+    }
+    if (in->op != IR_OP_ADDRESS_OF || !ptx_operand_names(&in->lhs, name) ||
+        in->dest.kind != IR_OPERAND_TEMP || !in->dest.name ||
+        ptx_operand_names(&in->dest, name)) {
+      return 0;
+    }
+    for (size_t j = 0; j < func->instruction_count; j++) {
+      const IRInstruction *use = &func->instructions[j];
+      if (j == i || !ptx_touches_name(use, in->dest.name)) continue;
+      if (!ptx_half_access_through(use, in->dest.name)) return 0;
+    }
+  }
+  return 1;
 }
 
 static int ptx_member_can_move(const IRFunction *func, size_t head,
@@ -9051,6 +9098,48 @@ static void ptx_report_access(PtxFn *fn, const IRFunction *func, size_t index,
       "generic-access");
 }
 
+static void ptx_emit_half_home(IRProgram *program, IRFunction *func, PtxFn *fn,
+                               const IRInstruction *in, size_t *ii, char **error,
+                               int target_arch, int returns_void, const char *ename,
+                               int *handled) {
+  (void)program;
+  (void)func;
+  (void)ii;
+  (void)error;
+  (void)target_arch;
+  (void)returns_void;
+  (void)ename;
+  int load = in->op == IR_OP_LOAD && in->lhs.kind != IR_OPERAND_STRING;
+  PtxVal addr = {0};
+  char home[24];
+  if (load) {
+    addr = operand_desc(fn, &in->lhs);
+  } else if (in->op == IR_OP_STORE) {
+    addr = operand_desc(fn, &in->dest);
+  }
+  if (!addr.reg_home) {
+    *handled = 0;
+    return;
+  }
+  const char *format = addr.elem == MTLC_TYPE_BFLOAT16 ? "bf16" : "f16";
+  reg_name(PC_B16, addr.idx, home);
+  if (load) {
+    PtxVal dv = {0};
+    char dn[24];
+    dv.cls = PC_F32;
+    dv = destination_value(fn, &in->dest, dv);
+    reg_name(PC_F32, dv.idx, dn);
+    sb_printf(&fn->body, "\tcvt.f32.%s %s, %s;\n", format, dn, home);
+    if (in->dest.name) {
+      bind_value(fn, in->dest.name, dv);
+    }
+    return;
+  }
+  char value[24];
+  use_as(fn, &in->lhs, PC_F32, value);
+  sb_printf(&fn->body, "\tcvt.rn.%s.f32 %s, %s;\n", format, home, value);
+}
+
 static void ptx_emit_memory(IRProgram *program, IRFunction *func, PtxFn *fn,
                         const IRInstruction *in, size_t *ii, char **error,
                         int target_arch, int returns_void, const char *ename,
@@ -10926,6 +11015,14 @@ static void ptx_emit_result(IRProgram *program, IRFunction *func, PtxFn *fn,
     break;
   case IR_OP_ADDRESS_OF: {
     PtxBinding *home = named_binding(fn, &in->lhs);
+    if (home && home->val.reg_home) {
+      PtxVal a = home->val;
+      a.is_ptr = 1;
+      if (in->dest.name) {
+        bind_value(fn, in->dest.name, a);
+      }
+      break;
+    }
     if (!home || !home->val.mem_local) {
       fn_error(fn, "PTX: cannot take the address of '%s' in device code",
                in->lhs.name ? in->lhs.name : "?");
@@ -10963,8 +11060,8 @@ typedef void (*PtxHandler)(IRProgram *program, IRFunction *func, PtxFn *fn,
                            const char *ename, int *handled);
 
 static const PtxHandler PTX_HANDLERS[] = {
-    ptx_emit_device, ptx_emit_control, ptx_emit_assign, ptx_emit_memory,
-    ptx_emit_arith,  ptx_emit_call,    ptx_emit_result,
+    ptx_emit_device, ptx_emit_control, ptx_emit_assign, ptx_emit_half_home,
+    ptx_emit_memory, ptx_emit_arith,   ptx_emit_call,    ptx_emit_result,
 };
 
 typedef struct {
@@ -11393,6 +11490,16 @@ static void ptx_emit_locals(PtxEmit *e) {
     if (in->op != IR_OP_DECLARE_LOCAL || !in->dest.name) continue;
     if (find_binding(&e->fn, in->dest.name)) continue;
     aggregate = ptx_type_is_aggregate(in->value_type);
+    if (!aggregate && ptx_half_local_in_register(func, in)) {
+      v = descriptor_from_type(in->value_type);
+      v.cls = PC_B16;
+      v.idx = new_reg(&e->fn, PC_B16);
+      v.reg_home = 1;
+      bind_value(&e->fn, in->dest.name, v);
+      if (e->fn.reported && !ptx_local_declared_before(func, i))
+        ir_explain_device_add(func->name, IR_DEVICE_VALUES_IN_REGISTERS, 1);
+      continue;
+    }
     if (!aggregate && !ptx_local_address_taken(func, in->dest.name)) {
       if (e->fn.reported && !ptx_local_declared_before(func, i))
         ir_explain_device_add(func->name, IR_DEVICE_VALUES_IN_REGISTERS, 1);

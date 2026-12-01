@@ -821,6 +821,20 @@ static int ir_lower_var_declaration(IRLoweringContext *context, IRFunction *func
   return 1;
 }
 
+static Type *ir_parameter_type(IRLoweringContext *context,
+                               const IRFunction *function, const char *name) {
+  if (!function || !function->parameter_types || !name) {
+    return NULL;
+  }
+  for (size_t i = 0; i < function->parameter_count; i++) {
+    if (function->parameter_names[i] && function->parameter_types[i] &&
+        strcmp(function->parameter_names[i], name) == 0) {
+      return ir_resolve_named_type(context, function->parameter_types[i]);
+    }
+  }
+  return NULL;
+}
+
 static int ir_lower_named_assignment(IRLoweringContext *context,
                                      IRFunction *function, ASTNode *statement,
                                      Assignment *assignment, IROperand *value) {
@@ -830,6 +844,9 @@ static int ir_lower_named_assignment(IRLoweringContext *context,
       binding ? binding->ir_name : assignment->variable_name;
   Type *assign_type =
       ir_lookup_symbol_type(context, assignment->variable_name);
+  if (!assign_type) {
+    assign_type = ir_parameter_type(context, function, target_name);
+  }
   if (!assign_type && assignment->value) {
     assign_type = assignment->value->resolved_type;
   }

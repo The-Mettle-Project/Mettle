@@ -22,6 +22,7 @@ typedef struct {
 typedef struct {
   char *path;
   char *soname;
+  uint16_t machine;
   ElfSharedSymbol *symbols;
   size_t symbol_count;
   size_t symbol_capacity;

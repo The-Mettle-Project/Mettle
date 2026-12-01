@@ -1,4 +1,5 @@
 #include "linker/elf_dynamic.h"
+#include "linker/aarch64_reloc.h"
 #include "linker/linker_common.h"
 #include "../common.h"
 
@@ -505,21 +506,26 @@ static int elf_dynamic_visit_absolute_sites(ElfDynamicPlan *plan,
         const LinkedSymbol *global = NULL;
         size_t patch_offset = 0u;
 
+        uint32_t a64_type = relocation->kind == LINK_RELOC_AARCH64
+                                ? relocation->format_type
+                                : 0u;
         if (relocation->kind == LINK_RELOC_ABS32 ||
-            relocation->kind == LINK_RELOC_IMAGE_REL32) {
+            relocation->kind == LINK_RELOC_IMAGE_REL32 ||
+            a64_type == 259u || (a64_type >= 263u && a64_type <= 269u)) {
           if (relocation->symbol_index < input->symbol_count) {
             object_symbol = &input->symbols[relocation->symbol_index];
           }
           mettle_set_error(
               error_message_out,
-              "Shared object output cannot use the 32-bit absolute address of "
+              "Shared object output cannot use the narrow absolute address of "
               "'%s' in '%s'; the code must be position independent",
               object_symbol && object_symbol->name ? object_symbol->name
                                                    : "<unnamed>",
               input->path ? input->path : "<unknown>");
           return 0;
         }
-        if (relocation->kind == LINK_RELOC_TPOFF32) {
+        if (relocation->kind == LINK_RELOC_TPOFF32 ||
+            (a64_type && link_aarch64_reloc_is_tls(a64_type))) {
           if (relocation->symbol_index < input->symbol_count) {
             object_symbol = &input->symbols[relocation->symbol_index];
           }
@@ -1117,6 +1123,24 @@ static void elf_dynamic_write_verneed(ElfDynamicPlan *plan) {
   }
 }
 
+static int elf_dynamic_is_aarch64(const ElfDynamicPlan *plan) {
+  return plan->resolution->machine == LINK_MACHINE_AARCH64;
+}
+
+static uint32_t elf_dynamic_reloc_type(const ElfDynamicPlan *plan,
+                                       uint32_t x86_type) {
+  if (!elf_dynamic_is_aarch64(plan)) {
+    return x86_type;
+  }
+  switch (x86_type) {
+  case R_X86_64_64: return R_AARCH64_ABS64;
+  case R_X86_64_COPY: return R_AARCH64_COPY;
+  case R_X86_64_GLOB_DAT: return R_AARCH64_GLOB_DAT;
+  case R_X86_64_JUMP_SLOT: return R_AARCH64_JUMP_SLOT;
+  default: return R_AARCH64_RELATIVE;
+  }
+}
+
 static void elf_dynamic_write_plt(ElfDynamicPlan *plan) {
   LinkResolution *resolution = plan->resolution;
   unsigned char *plt = elf_dynamic_blob_data(plan, ELF_DYNAMIC_BLOB_PLT);
@@ -1149,6 +1173,15 @@ static void elf_dynamic_write_plt(ElfDynamicPlan *plan) {
                        .virtual_address +
                    import->got_offset;
     code = plt + (import->plt_offset - plan->blobs[ELF_DYNAMIC_BLOB_PLT].offset);
+    if (elf_dynamic_is_aarch64(plan)) {
+      link_aarch64_write_plt_entry(code, entry_address, slot_address);
+      if (got) {
+        linker_write_u64(got + (import->got_offset -
+                                plan->blobs[ELF_DYNAMIC_BLOB_GOT].offset),
+                         0u);
+      }
+      continue;
+    }
     displacement = (int64_t)slot_address - (int64_t)(entry_address + 6);
     code[0] = 0xFFu;
     code[1] = 0x25u;
@@ -1192,10 +1225,13 @@ static int elf_dynamic_emit_site(ElfDynamicPlan *plan, LinkedSection *merged,
   if (global && global->is_shared_import) {
     const LinkedSharedImport *import =
         &plan->resolution->shared_imports[global->shared_import_index];
-    elf_dynamic_write_rela(entry, address, R_X86_64_64,
+    elf_dynamic_write_rela(entry, address,
+                           elf_dynamic_reloc_type(plan, R_X86_64_64),
                            import->dynamic_symbol_index, 0);
   } else {
-    elf_dynamic_write_rela(entry, address, R_X86_64_RELATIVE, 0u, stored);
+    elf_dynamic_write_rela(entry, address,
+                           elf_dynamic_reloc_type(plan, R_X86_64_RELATIVE), 0u,
+                           stored);
   }
   cursor->count++;
   return 1;
@@ -1221,7 +1257,8 @@ static int elf_dynamic_write_relocations(ElfDynamicPlan *plan,
 
     if (import->needs_copy && rela_dyn) {
       elf_dynamic_write_rela(rela_dyn + cursor.count * ELF_DYN_RELA_SIZE,
-                             symbol->virtual_address, R_X86_64_COPY,
+                             symbol->virtual_address,
+                             elf_dynamic_reloc_type(plan, R_X86_64_COPY),
                              import->dynamic_symbol_index, 0);
       cursor.count++;
     }
@@ -1232,8 +1269,8 @@ static int elf_dynamic_write_relocations(ElfDynamicPlan *plan,
               .virtual_address +
           import->got_offset;
       elf_dynamic_write_rela(rela_plt + plt_written * ELF_DYN_RELA_SIZE, slot,
-                             R_X86_64_JUMP_SLOT, import->dynamic_symbol_index,
-                             0);
+                             elf_dynamic_reloc_type(plan, R_X86_64_JUMP_SLOT),
+                             import->dynamic_symbol_index, 0);
       plt_written++;
     }
   }

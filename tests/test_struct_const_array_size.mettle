@@ -1,0 +1,22 @@
+import "std/io";
+
+struct Ring {
+  slots: int64[SLOTS];
+  head: int64;
+}
+
+const BASE: int64 = 3;
+const SLOTS: int64 = BASE * 2;
+
+fn main() -> int32 {
+  var ring: Ring;
+  for i: int64 in 0..SLOTS {
+    ring.slots[i] = i * i;
+  }
+  ring.head = SLOTS - 1;
+  if (ring.slots[ring.head] != 25) {
+    return 1;
+  }
+  println("STRUCT CONST ARRAY OK");
+  return 0;
+}

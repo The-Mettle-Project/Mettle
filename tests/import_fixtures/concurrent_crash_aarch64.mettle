@@ -1,0 +1,39 @@
+export const SLOT_WORDS: int64 = 21;
+
+@naked export fn save_point(regs: int64*) -> int64 {
+  asm {
+    stp x19, x20, [x0]
+    stp x21, x22, [x0, #16]
+    stp x23, x24, [x0, #32]
+    stp x25, x26, [x0, #48]
+    stp x27, x28, [x0, #64]
+    mov x9, sp
+    stp x29, x9, [x0, #80]
+    str x30, [x0, #96]
+    stp d8, d9, [x0, #104]
+    stp d10, d11, [x0, #120]
+    stp d12, d13, [x0, #136]
+    stp d14, d15, [x0, #152]
+    mov x0, #0
+    ret
+  }
+}
+
+@naked export fn resume_point(regs: int64) {
+  asm {
+    ldp x19, x20, [x0]
+    ldp x21, x22, [x0, #16]
+    ldp x23, x24, [x0, #32]
+    ldp x25, x26, [x0, #48]
+    ldp x27, x28, [x0, #64]
+    ldp x29, x9, [x0, #80]
+    mov sp, x9
+    ldr x30, [x0, #96]
+    ldp d8, d9, [x0, #104]
+    ldp d10, d11, [x0, #120]
+    ldp d12, d13, [x0, #136]
+    ldp d14, d15, [x0, #152]
+    mov x0, #1
+    ret
+  }
+}

@@ -6,18 +6,24 @@ static int launch_failed;
 
 static int params_valid(int64_t function, int64_t *kernel_params,
                         int32_t nargs) {
-  int valid = function == 0 && kernel_params != 0 && nargs == 5;
+  int valid = function == 0 && kernel_params != 0 && nargs == 8;
   if (valid) {
     valid = *(int64_t *)(uintptr_t)kernel_params[0] == 11 &&
             *(int64_t *)(uintptr_t)kernel_params[1] == 22 &&
             *(int64_t *)(uintptr_t)kernel_params[2] == 33 &&
-            *(int32_t *)(uintptr_t)kernel_params[3] == 1024 &&
+            *(int64_t *)(uintptr_t)kernel_params[3] == 1024 &&
             *(float *)(uintptr_t)kernel_params[4] == 2.5f &&
-            kernel_params[5] == ((8 << 24) | 8) &&
-            kernel_params[6] == ((8 << 24) | 8) &&
-            kernel_params[7] == ((8 << 24) | 8) &&
-            kernel_params[8] == ((4 << 24) | 4) &&
-            kernel_params[9] == ((4 << 24) | 4);
+            *(int64_t *)(uintptr_t)kernel_params[5] == 0 &&
+            *(int64_t *)(uintptr_t)kernel_params[6] == -7 &&
+            *(uint64_t *)(uintptr_t)kernel_params[7] == 0xFFFFFFF0u &&
+            kernel_params[8] == ((8 << 24) | 8) &&
+            kernel_params[9] == ((8 << 24) | 8) &&
+            kernel_params[10] == ((8 << 24) | 8) &&
+            kernel_params[11] == ((4 << 24) | 4) &&
+            kernel_params[12] == ((4 << 24) | 4) &&
+            kernel_params[13] == ((4 << 24) | 4) &&
+            kernel_params[14] == ((4 << 24) | 4) &&
+            kernel_params[15] == ((4 << 24) | 4);
   }
   return valid;
 }

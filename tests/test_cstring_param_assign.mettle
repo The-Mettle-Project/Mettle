@@ -1,0 +1,40 @@
+import "std/io";
+import "std/mem";
+
+struct Pair {
+  a: int64;
+  b: int64;
+}
+
+var g_on: int32 = 1;
+
+fn reassigned(why: cstring) -> int32 {
+  why = "tool_calls";
+  return memcmp(why, "tool_calls", 11);
+}
+
+fn reassigned_under_if(why: cstring) -> int32 {
+  if (g_on > 0 && memcmp(why, "stop", 5) == 0) { why = "tool_calls"; }
+  print_cstr(why);
+  print_cstr("\n");
+  return memcmp(why, "tool_calls", 11);
+}
+
+fn pair_reassigned(p: Pair) -> int64 {
+  var q: Pair;
+  q.a = 40;
+  q.b = 2;
+  p = q;
+  return p.a + p.b;
+}
+
+fn main() -> int32 {
+  if (reassigned("stop") != 0) { return 1; }
+  if (reassigned_under_if("stop") != 0) { return 2; }
+  var p: Pair;
+  p.a = 1;
+  p.b = 1;
+  if (pair_reassigned(p) != 42) { return 3; }
+  println("cstring params take literals as pointers");
+  return 0;
+}

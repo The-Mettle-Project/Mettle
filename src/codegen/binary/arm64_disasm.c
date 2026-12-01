@@ -6,6 +6,24 @@ static long long sign_extend(uint32_t value, int bits) {
   return (long long)((v ^ m) - m);
 }
 
+static int arm64_decode_system(uint32_t w, Arm64Inst *i) {
+  if (w == 0xD503201Fu) {
+    i->op = ARM64_DIS_NOP;
+  } else if ((w & 0xFFFFFC1Fu) == 0xD61F0000u) {
+    i->op = ARM64_DIS_BR;
+  } else if ((w & 0xFFFFFC1Fu) == 0xD63F0000u) {
+    i->op = ARM64_DIS_BLR;
+  } else if ((w & 0xFFFFFC1Fu) == 0xD65F0000u) {
+    i->op = ARM64_DIS_RET;
+  } else if ((w & 0xFFE0001Fu) == 0xD4200000u) {
+    i->op = ARM64_DIS_BRK;
+    i->imm = (long long)((w >> 5) & 0xFFFF);
+  } else {
+    return 0;
+  }
+  return 1;
+}
+
 Arm64Inst arm64_decode(uint32_t w) {
   Arm64Inst i;
   i.op = ARM64_DIS_UNKNOWN;
@@ -22,13 +40,9 @@ Arm64Inst arm64_decode(uint32_t w) {
   i.immr = (int)((w >> 16) & 0x3F);
   i.imms = (int)((w >> 10) & 0x3F);
 
-  if (w == 0xD503201Fu) {
-    i.op = ARM64_DIS_NOP;
+  if (arm64_decode_system(w, &i)) {
     return i;
   }
-  if ((w & 0xFFFFFC1Fu) == 0xD61F0000u) { i.op = ARM64_DIS_BR; return i; }
-  if ((w & 0xFFFFFC1Fu) == 0xD63F0000u) { i.op = ARM64_DIS_BLR; return i; }
-  if ((w & 0xFFFFFC1Fu) == 0xD65F0000u) { i.op = ARM64_DIS_RET; return i; }
 
   if (((w >> 23) & 0x3F) == 0x25) {
     int opc = (int)((w >> 29) & 3);

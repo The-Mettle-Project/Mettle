@@ -1,0 +1,34 @@
+export const SLOT_WORDS: int64 = 10;
+
+@naked export fn save_point(regs: int64*) -> int64 {
+  asm {
+    mov [rdi], rbx
+    mov [rdi + 8], rbp
+    mov [rdi + 32], r12
+    mov [rdi + 40], r13
+    mov [rdi + 48], r14
+    mov [rdi + 56], r15
+    lea r10, [rsp + 8]
+    mov [rdi + 64], r10
+    mov r10, [rsp]
+    mov [rdi + 72], r10
+    xor eax, eax
+    ret
+  }
+}
+
+@naked export fn resume_point(regs: int64) {
+  asm {
+    mov rax, rdi
+    mov rbx, [rax]
+    mov rbp, [rax + 8]
+    mov r12, [rax + 32]
+    mov r13, [rax + 40]
+    mov r14, [rax + 48]
+    mov r15, [rax + 56]
+    mov rsp, [rax + 64]
+    mov r10, [rax + 72]
+    mov rax, 1
+    jmp r10
+  }
+}
