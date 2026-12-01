@@ -1241,7 +1241,7 @@ static int ir_lower_for_statement(IRLoweringContext *context, IRFunction *functi
     return 0;
   }
 
-  if (for_data->unroll_factor > 1 &&
+  if ((for_data->unroll_factor > 1 || for_data->unroll_factor < 0) &&
       !ir_emit_unroll_marker(context, function, for_data->unroll_factor,
                              statement->location)) {
     ir_local_scope_leave(context);
@@ -1392,7 +1392,7 @@ static int ir_lower_while_statement(IRLoweringContext *context, IRFunction *func
     return 0;
   }
 
-  if (while_data->unroll_factor > 1 &&
+  if ((while_data->unroll_factor > 1 || while_data->unroll_factor < 0) &&
       !ir_emit_unroll_marker(context, function, while_data->unroll_factor,
                              statement->location)) {
     free(loop_start);

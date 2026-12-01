@@ -81,8 +81,35 @@ static const char *mtlc_address_space_name(MtlcAddressSpace address_space) {
   return NULL;
 }
 
+static char *mtlc_pointer_name(const MtlcType *base,
+                                MtlcAddressSpace address_space,
+                                MtlcCachePolicy policy) {
+  const char *bn = base->name ? base->name : mtlc_type_kind_name(base->kind);
+  const char *asn = mtlc_address_space_name(address_space);
+  const char *stream = policy == MTLC_CACHE_POLICY_STREAM ? " stream" : "";
+  int explicit_space = address_space != MTLC_ADDRESS_SPACE_GENERIC;
+  size_t n = strlen(bn) + strlen(asn) + strlen(stream) + 4;
+  char *nm = (char *)malloc(n);
+  if (!nm) {
+    return NULL;
+  }
+  if (explicit_space || *stream) {
+    snprintf(nm, n, "%s%s:%s*", asn, stream, bn);
+  } else {
+    snprintf(nm, n, "%s*", bn);
+  }
+  return nm;
+}
+
 const MtlcType *mtlc_type_pointer_in(const MtlcType *base,
                                      MtlcAddressSpace address_space) {
+  return mtlc_type_pointer_cached(base, address_space,
+                                  MTLC_CACHE_POLICY_DEFAULT);
+}
+
+const MtlcType *mtlc_type_pointer_cached(const MtlcType *base,
+                                         MtlcAddressSpace address_space,
+                                         MtlcCachePolicy policy) {
   if (!base) {
     return NULL;
   }
@@ -92,9 +119,16 @@ const MtlcType *mtlc_type_pointer_in(const MtlcType *base,
   if (address_space == MTLC_ADDRESS_SPACE_DEFAULT) {
     address_space = MTLC_ADDRESS_SPACE_GENERIC;
   }
+  if (policy != MTLC_CACHE_POLICY_DEFAULT &&
+      (policy != MTLC_CACHE_POLICY_STREAM ||
+       address_space == MTLC_ADDRESS_SPACE_WORKGROUP ||
+       address_space == MTLC_ADDRESS_SPACE_PRIVATE)) {
+    return NULL;
+  }
   for (size_t i = 0; i < g_ptr_cache_count; i++) {
     if (g_ptr_cache[i]->base_type == (MtlcType *)base &&
-        g_ptr_cache[i]->address_space == address_space) {
+        g_ptr_cache[i]->address_space == address_space &&
+        g_ptr_cache[i]->cache_policy == policy) {
       return g_ptr_cache[i];
     }
   }
@@ -107,22 +141,11 @@ const MtlcType *mtlc_type_pointer_in(const MtlcType *base,
   p->alignment = 8;
   p->base_type = (MtlcType *)base;
   p->address_space = address_space;
-  {
-    const char *bn = base->name ? base->name : mtlc_type_kind_name(base->kind);
-    const char *asn = mtlc_address_space_name(address_space);
-    int explicit_space = address_space != MTLC_ADDRESS_SPACE_GENERIC;
-    size_t n = strlen(bn) + 2 + (explicit_space ? strlen(asn) + 2 : 0);
-    char *nm = (char *)malloc(n);
-    if (!nm) {
-      free(p);
-      return NULL;
-    }
-    if (explicit_space) {
-      snprintf(nm, n, "%s:%s*", asn, bn);
-    } else {
-      snprintf(nm, n, "%s*", bn);
-    }
-    p->name = nm;
+  p->cache_policy = policy;
+  p->name = mtlc_pointer_name(base, address_space, policy);
+  if (!p->name) {
+    free(p);
+    return NULL;
   }
   if (g_ptr_cache_count == g_ptr_cache_cap) {
     size_t next = g_ptr_cache_cap ? g_ptr_cache_cap * 2 : 8;

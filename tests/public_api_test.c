@@ -679,8 +679,11 @@ static MtlcModule *build_gpu_module(void) {
   mtlc_load(k, dynamic_values, f32);
   mtlc_load(k, dynamic_metadata, u32);
   mtlc_load(k, dynamic_counters, u64);
-  mtlc_store(k, scratch, mtlc_const_int(k, u32, 7), u32);
-  mtlc_load(k, scratch, u32);
+  MtlcValue scratch_slot = mtlc_element_address(
+      k, scratch, mtlc_type_pointer_in(u32, MTLC_ADDRESS_SPACE_PRIVATE),
+      mtlc_binary(k, "&", subgroup_lane, mtlc_const_int(k, u32, 3), u32));
+  mtlc_store(k, scratch_slot, mtlc_const_int(k, u32, 7), u32);
+  mtlc_load(k, scratch_slot, u32);
   MtlcValue store_args[] = {a, tile_value};
   mtlc_call(k, "store_value", store_args, 2, voidt);
   MtlcValue i8_arg = mtlc_const_int(k, i8, -1);
@@ -851,6 +854,37 @@ static MtlcModule *build_subgroup_shuffle_module(void) {
                  integer_args, 2, u32);
   mtlc_intrinsic(kernel, MTLC_INTRINSIC_GPU_SUBGROUP_SHUFFLE_F32,
                  float_args, 2, f32);
+  mtlc_return(kernel, MTLC_NO_VALUE);
+  return mtlc_builder_finish(builder);
+}
+
+static MtlcModule *build_streaming_module(void) {
+  const MtlcType *f32 = mtlc_type_scalar(MTLC_TYPE_FLOAT32);
+  const MtlcType *i32 = mtlc_type_scalar(MTLC_TYPE_INT32);
+  const MtlcType *stream = mtlc_type_pointer_cached(
+      f32, MTLC_ADDRESS_SPACE_GLOBAL, MTLC_CACHE_POLICY_STREAM);
+  const MtlcType *read_once = mtlc_type_pointer_cached(
+      f32, MTLC_ADDRESS_SPACE_CONSTANT, MTLC_CACHE_POLICY_STREAM);
+  if (!stream || !read_once ||
+      stream != mtlc_type_pointer_cached(f32, MTLC_ADDRESS_SPACE_GLOBAL,
+                                         MTLC_CACHE_POLICY_STREAM) ||
+      stream == mtlc_type_pointer_in(f32, MTLC_ADDRESS_SPACE_GLOBAL) ||
+      mtlc_type_pointer_cached(f32, MTLC_ADDRESS_SPACE_WORKGROUP,
+                               MTLC_CACHE_POLICY_STREAM) != NULL) {
+    return NULL;
+  }
+  MtlcBuilder *builder = mtlc_builder_create();
+  const char *names[] = {"src", "table", "dst", "i"};
+  const MtlcType *types[] = {stream, read_once, stream, i32};
+  MtlcFn *kernel =
+      mtlc_builder_kernel(builder, "copy_once", names, types, 4);
+  MtlcValue index = mtlc_fn_param(kernel, 3);
+  MtlcValue value = mtlc_load_element(kernel, mtlc_fn_param(kernel, 0),
+                                      stream, index);
+  MtlcValue scale = mtlc_load_element(kernel, mtlc_fn_param(kernel, 1),
+                                      read_once, index);
+  mtlc_store_element(kernel, mtlc_fn_param(kernel, 2), stream, index,
+                     mtlc_binary(kernel, "*", value, scale, f32));
   mtlc_return(kernel, MTLC_NO_VALUE);
   return mtlc_builder_finish(builder);
 }
@@ -2962,6 +2996,22 @@ int main(int argc, char **argv) {
     printf("tensor transfer: %s, %s\n", portable, gb10);
     free(portable);
     free(gb10);
+    mtlc_module_destroy(m);
+  }
+
+  {
+    MtlcModule *m = build_streaming_module();
+    char *streamed = path_join(outdir, "pubapi_streaming.ptx");
+    if (!m) return fail("streaming pointer construction");
+    if (!mtlc_context_set_ptx_target(ctx, "compute_75", 6, 4) ||
+        !mtlc_emit(ctx, m, MTLC_ARCH_PTX, streamed) ||
+        !file_contains(streamed, "ld.global.cs.f32") ||
+        !file_contains(streamed, "ld.global.cs.nc.f32") ||
+        !file_contains(streamed, "st.global.cs.f32")) {
+      return fail("streaming pointer lowering");
+    }
+    printf("streaming: %s\n", streamed);
+    free(streamed);
     mtlc_module_destroy(m);
   }
 

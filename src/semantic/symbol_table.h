@@ -93,6 +93,7 @@ typedef struct Type {
   size_t array_size;
   size_t view_rank;
   unsigned char device_space;
+  unsigned char cache_policy;
   size_t declared_align;
   unsigned char view_layout;
   unsigned short view_layout_param;

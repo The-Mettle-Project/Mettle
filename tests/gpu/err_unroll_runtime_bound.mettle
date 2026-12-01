@@ -1,0 +1,5 @@
+kernel(block = 64) rows(src: float32 global*, out: float32 global*, n: int32) {
+  var total: float32 = 0.0;
+  @unroll for e in 0..n { total = total + src[e]; }
+  out[thread.x] = total;
+}

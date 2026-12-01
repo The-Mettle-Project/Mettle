@@ -209,6 +209,8 @@ MtlcType *mtlc_type_from_frontend(const Type *type) {
     out->address_space = MTLC_ADDRESS_SPACE_PRIVATE;
   }
   out->pointee_align = type->declared_align;
+  out->cache_policy = type->cache_policy ? MTLC_CACHE_POLICY_STREAM
+                                         : MTLC_CACHE_POLICY_DEFAULT;
   out->view_layout = translate_layout(type->view_layout);
   out->view_layout_param = type->view_layout_param;
   for (size_t e = 0; e < 4; e++) {

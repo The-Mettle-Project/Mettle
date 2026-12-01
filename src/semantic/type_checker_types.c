@@ -437,6 +437,7 @@ Type *type_checker_device_slice_of(TypeChecker *checker, Type *element,
   }
   slice->base_type = element;
   slice->device_space = space;
+  slice->cache_policy = data->cache_policy;
   slice->declared_align = align;
   slice->size = 16;
   slice->alignment = 8;
@@ -504,6 +505,7 @@ Type *type_checker_device_view_of(TypeChecker *checker, Type *element,
   view->base_type = element;
   view->view_rank = rank;
   view->device_space = space;
+  view->cache_policy = data->cache_policy;
   view->declared_align = align;
   view->size = 16 * rank;
   view->alignment = 8;
@@ -573,6 +575,10 @@ Type *type_checker_element_ref_to(TypeChecker *checker, Type *base) {
   return type_checker_canon_type(checker, ref);
 }
 
+static unsigned char type_checker_qualifiers_stream(const char *qualifiers) {
+  return qualifiers && strstr(qualifiers, " stream") != NULL;
+}
+
 Type *type_checker_device_pointer_to(TypeChecker *checker, Type *base,
                                      unsigned char space, size_t align,
                                      const char *qualifiers) {
@@ -605,6 +611,7 @@ Type *type_checker_device_pointer_to(TypeChecker *checker, Type *base,
   }
   pointer_type->base_type = base;
   pointer_type->device_space = space;
+  pointer_type->cache_policy = type_checker_qualifiers_stream(qualifiers);
   pointer_type->declared_align = align;
   if (!type_compute_layout(pointer_type)) {
     type_destroy(pointer_type);
@@ -787,6 +794,9 @@ size_t type_checker_split_device_qualifiers(const char *name, size_t length,
       length = open - 6;
     }
   }
+  if (length > 7 && strncmp(name + length - 7, " stream", 7) == 0) {
+    length -= 7;
+  }
   for (i = 0; i < sizeof(spaces) / sizeof(spaces[0]); i++) {
     size_t word_length = strlen(spaces[i].word);
     if (length > word_length &&
@@ -893,6 +903,7 @@ Type *type_checker_parse_pointer_type(TypeChecker *checker,
     pointer_type->base_type = current;
     if (i == 0) {
       pointer_type->device_space = space;
+      pointer_type->cache_policy = type_checker_qualifiers_stream(qualifiers);
       pointer_type->declared_align = align;
     }
     if (!type_compute_layout(pointer_type)) {
@@ -1178,6 +1189,7 @@ int type_checker_types_equal(const Type *lhs, const Type *rhs) {
   switch (lhs->kind) {
   case TYPE_POINTER:
     return lhs->device_space == rhs->device_space &&
+           lhs->cache_policy == rhs->cache_policy &&
            lhs->declared_align == rhs->declared_align &&
            type_checker_types_equal(lhs->base_type, rhs->base_type);
   case TYPE_SLICE:
@@ -2142,6 +2154,10 @@ static int type_checker_pointer_conversion_allowed(Type *dest_type,
   return 0;
 }
 
+static int type_pointer_is_qualified(const Type *type) {
+  return type->device_space || type->cache_policy || type->declared_align;
+}
+
 int type_checker_is_assignable(TypeChecker *checker, Type *dest_type,
                                Type *src_type) {
   if (type_is_comptime_only(dest_type) || type_is_comptime_only(src_type)) {
@@ -2182,8 +2198,8 @@ int type_checker_is_assignable(TypeChecker *checker, Type *dest_type,
   }
 
   if (dest_type->kind == TYPE_POINTER && src_type->kind == TYPE_POINTER &&
-      (dest_type->device_space || src_type->device_space ||
-       dest_type->declared_align || src_type->declared_align) &&
+      (type_pointer_is_qualified(dest_type) ||
+       type_pointer_is_qualified(src_type)) &&
       type_checker_types_equal(dest_type->base_type, src_type->base_type)) {
     int space_ok = dest_type->device_space == src_type->device_space ||
                    dest_type->device_space == DEVICE_SPACE_NONE ||

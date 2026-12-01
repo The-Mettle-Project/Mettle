@@ -6,7 +6,7 @@ kernel(block = 256) shadow_acc(src: uint32*, out: float32*, n: int32) {
     return;
   }
   private var acc: float32[2];
-  acc[0] = (float32)1.0;
-  acc[1] = (float32)2.0;
+  acc[thread.x & 1] = (float32)1.0;
+  acc[(thread.x + 1) & 1] = (float32)2.0;
   out[thread.x] = acc[0] + acc[1];
 }

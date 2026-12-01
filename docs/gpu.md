@@ -231,6 +231,58 @@ A frontend driving libmtlc directly reaches all four through
 `mtlc_fn_set_inline`, `mtlc_fn_set_inline_required`, `mtlc_fn_set_noinline`,
 and `mtlc_fn_set_pure`.
 
+### Loops with a constant trip count
+
+Under `-O`, a device loop whose counter starts, steps and stops at constants is
+unrolled fully, and each copy sees its counter as a constant. An array the loop
+indexes then has a constant offset at every access, and scalar replacement
+splits it into registers:
+
+```mettle
+kernel(block = 128) rows16(src: float32 global*, w: float32 global*,
+                           out: float32 global*, rows: int32) {
+  var t: int32 = block.x * block_dim.x + thread.x;
+  var acc: float32[16];
+  for e in 0..16 { acc[e] = 0.0; }
+  for r in 0..rows {
+    var x: float32 = src[r * 65536 + t];
+    for e in 0..16 { acc[e] = acc[e] + x * w[r * 16 + e]; }
+  }
+  var total: float32 = 0.0;
+  for e in 0..16 { total = total + acc[e] * acc[e]; }
+  out[t] = total;
+}
+```
+
+The three `e` loops unroll and `acc` becomes sixteen registers; the `r` loop
+stays a loop. Before this, `acc` lived in a 64-byte local frame and the kernel
+took 2.45 ms over 512 rows on an RTX 5060 Ti; it now takes 0.43 ms with no
+stack frame.
+
+The compiler unrolls a loop on its own in two cases. The first is a body that
+touches an array registers can hold: at most 64 elements, declared once, with
+every index built from constants and the counters of such loops. Those loops
+unroll up to 64 trips and 8192 copied instructions. The second is a body with
+no inner loop, up to 32 trips and 512 copied instructions; the qwen3 example's
+`attn_tile_plain`, a 32-step dot product per thread, went from 0.41 ms to
+0.18 ms on the same card with its loads issued together. An array declared
+inside an unrolled loop gets its own copy per trip only when registers can
+hold it. A `while` loop with a constant start, step and bound counts the same,
+descending or by a stride. A `break` or an early `return` stays in each copy,
+and the counter holds its right value after the loop.
+
+`@unroll` with no count asks for the full unroll regardless of size and fails
+the build when the compiler cannot give it, naming the reason: a bound only
+known at run time, a counter the body writes, a body that jumps back to the
+test, or an `asm` block that defines a label. `@unroll(n)` with `n` at least
+the trip count does the same without the failure, and with a smaller `n` it
+copies the body `n` times per trip as before. `comptime for` remains the way
+to make each copy a different declaration.
+
+A `private var` array follows the same path. When every access goes through
+the array itself or a fixed offset from it, the compiler treats it as an
+ordinary local array, so the same constant offsets put it in registers.
+
 ### Address spaces and alignment in the pointer type
 
 A device pointer says where its data lives, and the type carries it:
@@ -307,6 +359,44 @@ GPU type report: 5 of 5 device accesses named their space, 0 stayed generic
   1 vector groups formed from a declared alignment, 3 separate loads removed
   the analyses took 0.041 ms
 ```
+
+### Streaming loads and stores
+
+`stream` after the space marks memory a kernel touches once. Every load and
+store through the pointer asks the caches to evict its lines first, so a large
+array passing through does not push out the data the kernel reuses:
+
+```mettle
+kernel gather(big: float32 global stream*, table: float32 global*,
+              out: float32 global stream*, n: int32) {
+  var i: int32 = block.x * block_dim.x + thread.x;
+  if (i < n) {
+    out[i] = big[i] * table[hash(i)];
+  }
+}
+```
+
+PTX gets `ld.global.cs` and `st.global.cs`; a `constant stream*` pointer gets
+`ld.global.cs.nc`, a plain `T stream*` gets the generic `ld.cs`, and a vector
+group through a `stream align(16)*` pointer becomes `ld.global.cs.v4.f32`.
+SPIR-V gets the `Nontemporal` memory access on each `OpLoad` and `OpStore`.
+Metal has no cache hint for device memory, so its loads and stores stay plain.
+`stream` goes with `global`, `constant` or no space at all; on `shared` or
+`local` it is an error, since that memory never passes through the caches the
+hint names. The qualifier changes no value a program computes, so a pointer
+converts to and from its `stream` form without a cast, and slices and views
+take it the same way: `float32 global stream[]`. `--report-gpu-types` counts
+the streamed accesses:
+
+```
+  3 accesses marked stream evict their lines first
+```
+
+On an RTX 5060 Ti with 32 MB of L2, the kernel above read and wrote 512 MB
+arrays while it gathered from a table. With a 20 MB table it ran in 13.4 ms
+plain and 8.5 ms streamed; with 24 MB, 31.7 ms and 28.0 ms; with 32 MB, 43.7 ms
+and 37.4 ms. A table of 16 MB or less stayed in L2 either way, and one of
+48 MB missed either way, so both ran at the same speed.
 
 ### Layouts as types
 
@@ -561,6 +651,10 @@ scalar numeric element type, cannot have declaration initializers, and cannot be
 rebound (their elements remain mutable). PTX maps them to `.shared` / `.local`;
 SPIR-V maps them to real `Workgroup` / `Private` `OpVariable` arrays. They enter
 both emitters as one target-neutral address-space allocation IR operation.
+Under `-O`, a `private` array whose address never leaves its own loads and
+stores becomes an ordinary local array before scalar replacement runs, so
+constant indices put it in registers, and what stays in memory is a `.local`
+array in PTX and a `Function` variable in SPIR-V.
 
 A pointer-shaped workgroup binding is an unbounded typed view of the dynamic
 arena whose byte size is supplied by the host launch:
@@ -2490,6 +2584,9 @@ every emitted file with it.
   a call would convert it, so `-0.5` reaches a `float32` parameter as -0.5.
 - A record kernel parameter is passed by value. The OpenCL 2.0 SPIR-V profile
   rejects by-value record parameters and results; pass a pointer there.
+- `stream` reaches PTX and SPIR-V only. Metal kernels and host code, the CPU
+  grid runner included, read and write through a `stream` pointer the same as
+  through a plain one.
 
 See `examples/gpu_vadd/` for the complete x86-64 CUDA host example and
 `tests/gpu/compute_kernels.mettle` for the assembler/validator kernel matrix.

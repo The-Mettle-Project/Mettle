@@ -1,0 +1,8 @@
+kernel(block = 64) copy(src: float32 global*, out: float32 global*) {
+  workgroup var tile: float32[64];
+  var t: int32 = thread.x;
+  var view: float32 shared stream* = &tile[0];
+  view[t] = src[t];
+  barrier(workgroup, acq_rel);
+  out[t] = view[63 - t];
+}

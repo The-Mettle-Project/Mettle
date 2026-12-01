@@ -314,7 +314,9 @@ typedef struct {
   X(FUSE_ROTATE_ADD, "fuse_rotate_add")                                      \
   X(STRENGTH_REDUCE_ROTATE_LOOPS, "strength_reduce_rotate_loops")            \
   X(UNROLL_SMALL_CONST_BOUND_LOOPS, "unroll_small_const_bound_loops")         \
+  X(UNROLL_CONSTANT_TRIP_LOOPS, "unroll_constant_trip_loops")                 \
   X(UNROLL_ANNOTATED_LOOPS, "unroll_annotated_loops")                         \
+  X(LOCALIZE_PRIVATE_ARRAYS, "localize_private_arrays")                       \
   X(FOLD_POPCOUNT_BYTE_LOOP, "fold_popcount_byte_loop")                      \
   X(FUSE_POPCOUNT_BUFFER_LOOP, "fuse_popcount_buffer_loop")                  \
   X(FOLD_KERNIGHAN_POPCOUNT, "fold_kernighan_popcount")                      \
@@ -620,6 +622,10 @@ int ir_range_has_safety_call(const IRFunction *function, size_t start,
 int ir_loop_body_opcode_is_unroll_safe(IROpcode op);
 int ir_lower_bound_i32_pass(IRFunction *function, int *changed);
 int ir_unroll_annotated_loops_pass(IRFunction *function, int *changed);
+int ir_unroll_constant_trip_loops_pass(IRFunction *function, int *changed);
+int ir_localize_private_arrays_pass(IRFunction *function, int *changed);
+int ir_verify_full_unroll_contracts(IRFunction *function);
+void ir_optimize_set_device_code(int enabled);
 
 char *ir_make_inline_name(const char *prefix, const char *kind,
                                  const char *base);

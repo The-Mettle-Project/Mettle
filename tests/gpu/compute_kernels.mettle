@@ -131,13 +131,13 @@ kernel staged_copy(x: float32*, out: float32*, n: int32) {
   private var scratch: int32[4];
   var lane: int32 = gpu_tid_x();
   var i: int32 = gpu_ctaid_x() * gpu_ntid_x() + lane;
-  scratch[0] = lane;
+  scratch[lane & 3] = lane;
   if (lane < 32 && i < n) {
     tile[lane] = x[i];
   }
   gpu_barrier();
   if (lane < 32 && i < n) {
-    out[i] = tile[lane] + (float32)(scratch[0] - lane);
+    out[i] = tile[lane] + (float32)(scratch[lane & 3] - lane);
   }
 }
 

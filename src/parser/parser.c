@@ -924,10 +924,11 @@ static int parser_parse_unroll_decorator(Parser *parser,
     return 0;
   }
   parser_advance(parser);
-  if (!parser_expect(parser, TOKEN_LPAREN)) {
-    parser_set_error(parser, "Expected '(factor)' after '@unroll'");
-    return 0;
+  if (parser->current_token.type != TOKEN_LPAREN) {
+    out->unroll_factor = -1;
+    return 1;
   }
+  parser_advance(parser);
   if (parser->current_token.type != TOKEN_NUMBER ||
       strchr(parser->current_token.value, '.')) {
     parser_set_error(parser,
@@ -935,8 +936,8 @@ static int parser_parse_unroll_decorator(Parser *parser,
     return 0;
   }
   long long factor = strtoll(parser->current_token.value, NULL, 0);
-  if (factor < 2 || factor > 16) {
-    parser_set_error(parser, "'@unroll' factor must be between 2 and 16");
+  if (factor < 2 || factor > 64) {
+    parser_set_error(parser, "'@unroll' factor must be between 2 and 64");
     return 0;
   }
   out->unroll_factor = (int)factor;
@@ -4020,21 +4021,59 @@ static char *parser_append_qualifier(char *type_name, const char *word) {
   return next;
 }
 
+static int parser_peek_is_word(Parser *parser, const char *word) {
+  return parser_is_identifier_like(parser->peek_token.type) &&
+         parser->peek_token.value &&
+         strcmp(parser->peek_token.value, word) == 0;
+}
+
+static int parser_qualifier_follows(Parser *parser) {
+  return parser_token_starts_pointer_suffix(parser->peek_token.type) ||
+         parser_peek_is_word(parser, "align") ||
+         parser_peek_is_word(parser, "stream");
+}
+
+static char *parser_parse_stream_qualifier(Parser *parser, char *type_name,
+                                           const char *space) {
+  if (!parser_is_identifier_like(parser->current_token.type) ||
+      !parser->current_token.value ||
+      strcmp(parser->current_token.value, "stream") != 0 ||
+      !(parser_token_starts_pointer_suffix(parser->peek_token.type) ||
+        parser_peek_is_word(parser, "align"))) {
+    return type_name;
+  }
+  if (space && (strcmp(space, "shared") == 0 || strcmp(space, "local") == 0)) {
+    parser_set_error(parser,
+                     strcmp(space, "shared") == 0
+                         ? "'stream' asks the global caches to evict this data "
+                           "first; 'shared' memory does not pass through them"
+                         : "'stream' asks the global caches to evict this data "
+                           "first; 'local' memory does not pass through them");
+    free(type_name);
+    return NULL;
+  }
+  parser_advance(parser);
+  return parser_append_qualifier(type_name, "stream");
+}
+
 static char *parser_parse_space_qualifiers(Parser *parser, char *type_name) {
   const char *word;
   if (!type_name) {
     return NULL;
   }
   word = parser_device_space_word(parser);
-  if (word && (parser_token_starts_pointer_suffix(parser->peek_token.type) ||
-               (parser_is_identifier_like(parser->peek_token.type) &&
-                parser->peek_token.value &&
-                strcmp(parser->peek_token.value, "align") == 0))) {
+  if (word && parser_qualifier_follows(parser)) {
     parser_advance(parser);
     type_name = parser_append_qualifier(type_name, word);
     if (!type_name) {
       return NULL;
     }
+  } else {
+    word = NULL;
+  }
+  type_name = parser_parse_stream_qualifier(parser, type_name, word);
+  if (!type_name) {
+    return NULL;
   }
   if (parser_at_contextual_keyword(parser, "align", TOKEN_LPAREN)) {
     char written[32];

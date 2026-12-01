@@ -268,6 +268,9 @@ static const IROptScheduledPass g_ir_fixpoint_passes[] = {
     IR_OPT_PASS_WHEN_ALL(UNROLL_SMALL_CONST_BOUND_LOOPS,
                          ir_unroll_small_const_bound_loops_pass,
                          IR_OPT_LABEL_JUMP),
+    IR_OPT_PASS_WHEN_ALL(UNROLL_CONSTANT_TRIP_LOOPS,
+                         ir_unroll_constant_trip_loops_pass,
+                         IR_OPT_LABEL_JUMP),
     IR_OPT_PASS_WHEN_ALL(UNROLL_ANNOTATED_LOOPS,
                          ir_unroll_annotated_loops_pass,
                          IR_OPT_LABEL_JUMP),
@@ -363,9 +366,14 @@ static const IROptFixpointStage g_ir_fixpoint_stage = {
 
 static const IROptScheduledPass g_ir_portable_fixpoint_passes[] = {
     IR_OPT_PASS_ALWAYS(DROP_DEAD_NARROWING, ir_drop_dead_narrowing_pass),
+    IR_OPT_PASS_WHEN_ALL(UNROLL_CONSTANT_TRIP_LOOPS,
+                         ir_unroll_constant_trip_loops_pass,
+                         IR_OPT_LABEL_JUMP),
     IR_OPT_PASS_WHEN_ALL(UNROLL_ANNOTATED_LOOPS,
                          ir_unroll_annotated_loops_pass,
                          IR_OPT_LABEL_JUMP),
+    IR_OPT_PASS_ALWAYS(LOCALIZE_PRIVATE_ARRAYS,
+                       ir_localize_private_arrays_pass),
     IR_OPT_PASS_ALWAYS(COPY_AND_CONSTANT_PROPAGATION,
                        ir_copy_and_constant_propagation_pass),
     IR_OPT_PASS_ALWAYS(FUSE_TENSOR_MMA_CHAINS,
@@ -707,7 +715,8 @@ int ir_optimize_function_pipeline(IRFunction *function) {
   ir_loop_fp_destroy(fp_entries, fp_count);
 
   double t0 = ir_pass_time_begin();
-  if (!ir_verify_simd_contracts(function)) {
+  if (!ir_verify_simd_contracts(function) ||
+      !ir_verify_full_unroll_contracts(function)) {
     return 0;
   }
   ir_pass_time_end("verify_simd_contracts [stage]", t0);
@@ -905,7 +914,9 @@ static int ir_optimize_portable_program_pipeline(
     if (gpu_only && (!graph.reachable || !graph.reachable[i])) continue;
     IRFunction *function = program->functions[i];
     ir_set_current_function_context(function);
+    ir_optimize_set_device_code(gpu_only);
     if (!ir_run_fixpoint_stage(function, &g_ir_portable_fixpoint_stage) ||
+        !ir_verify_full_unroll_contracts(function) ||
         !ir_function_rebuild_cfg(function)) {
       ok = 0;
       break;
@@ -1077,6 +1088,7 @@ int ir_optimize_program_pipeline(IRProgram *program,
   ir_optimize_set_program(program);
   ir_devirtualize_set_program(program);
   ir_optimize_set_scalar_target(options && options->scalar_target);
+  ir_optimize_set_device_code(0);
   if (options && options->target_neutral_only) {
     return ir_optimize_portable_program_pipeline(program, options);
   }

@@ -1,0 +1,54 @@
+fn squares(n: int32) -> int64 {
+  var table: int64[12];
+  @unroll for i in 0..12 { table[i] = (int64)(i * i + n); }
+  var total: int64 = 0;
+  @unroll(16) for i in 0..12 { total = total + table[i] * (int64)(i + 1); }
+  return total;
+}
+
+fn grid(seed: int32) -> int32 {
+  var cells: int32[16];
+  @unroll for r in 0..4 {
+    @unroll for c in 0..4 {
+      cells[r * 4 + c] = (r + 1) * (c + seed);
+    }
+  }
+  var k: int32 = 15;
+  var sum: int32 = 0;
+  @unroll while (k >= 0) {
+    if (cells[k] % 3 == 0) { sum = sum + cells[k]; } else { sum = sum - 1; }
+    k = k - 1;
+  }
+  return sum + k;
+}
+
+fn first_negative(xs: int32*) -> int32 {
+  var found: int32 = -1;
+  var e: int32 = 0;
+  @unroll while (e < 8) {
+    if (xs[e] < 0) {
+      found = e;
+      break;
+    }
+    e = e + 1;
+  }
+  return found * 10 + e;
+}
+
+fn main() -> int32 {
+  var probe: int32[8];
+  for i in 0..8 { probe[i] = 5 - i * 2; }
+  if (first_negative(&probe[0]) != 33) { return 3; }
+  for i in 0..8 { probe[i] = i; }
+  if (first_negative(&probe[0]) != -2) { return 4; }
+  var want_squares: int64 = 0;
+  for i in 0..12 { want_squares = want_squares + (int64)(i * i + 5) * (int64)(i + 1); }
+  if (squares(5) != want_squares) { return 1; }
+  var want_grid: int32 = 0;
+  for k in 0..16 {
+    var cell: int32 = (k / 4 + 1) * (k % 4 + 2);
+    if (cell % 3 == 0) { want_grid = want_grid + cell; } else { want_grid = want_grid - 1; }
+  }
+  if (grid(2) != want_grid - 1) { return 2; }
+  return 0;
+}

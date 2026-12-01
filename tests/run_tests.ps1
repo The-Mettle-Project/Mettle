@@ -3138,6 +3138,9 @@ $cases = @(
   @{ Name = "gpu_u16_typed_loads"; Path = "tests/gpu/u16_typed_loads.mettle"; ShouldSucceed = $true; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10") },
   @{ Name = "gpu_u16_typed_loads_spirv"; Path = "tests/gpu/u16_typed_loads.mettle"; ShouldSucceed = $true; Args = @("-O", "--emit-spirv") },
   @{ Name = "gpu_unroll_annotated"; Path = "tests/gpu/unroll_annotated.mettle"; ShouldSucceed = $true; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10") },
+  @{ Name = "err_gpu_unroll_runtime_bound"; Path = "tests/gpu/err_unroll_runtime_bound.mettle"; ShouldSucceed = $false; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10"); Pattern = "cannot fully unroll this loop: its trip count is not known while compiling" },
+  @{ Name = "err_unroll_full_counter"; Path = "tests/err_unroll_full_counter.mettle"; ShouldSucceed = $false; Args = @("-O"); Pattern = "cannot fully unroll this loop: its body writes the counter" },
+  @{ Name = "err_gpu_stream_shared"; Path = "tests/gpu/err_stream_shared.mettle"; ShouldSucceed = $false; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10"); Pattern = "'shared' memory does not pass through them" },
   @{ Name = "err_gpu_subgroup_varying_guard"; Path = "tests/err_gpu_subgroup_varying_guard.mettle"; ShouldSucceed = $false; Args = @("-O", "--emit-ptx"); Pattern = "subgroup collective is control-dependent on a work-item-varying condition" },
   @{ Name = "err_gpu_subgroup_wrong_divisor"; Path = "tests/err_gpu_subgroup_wrong_divisor.mettle"; ShouldSucceed = $false; Args = @("--emit-ptx"); Pattern = "subgroup collective is control-dependent on a work-item-varying condition" },
   @{ Name = "err_gpu_kernel_block_range"; Path = "tests/err_gpu_kernel_block_range.mettle"; ShouldSucceed = $false; Pattern = "Kernel block dimension must be between 1 and 1024" },
@@ -13506,7 +13509,8 @@ try {
   Assert-Report $ptx @(
       "device report, PTX 8.8 for sm_121a",
       "window_sum (kernel @ line 5, block 64)",
-      "lines 9 and 11 index it with values that are not constants",
+      "line 11 indexes it with a value that is not a constant",
+      "window_sum (loop @ line 9): fully unrolled (9 iterations, counter folded to constants)",
       "1 vector load in place of 4 separate loads",
       "quad_sum (4 adjacent loads from ``rows`` @ line 19): one ld.global.v4.f32",
       "pair_sum (2 adjacent loads from ``rows`` @ line 23): kept as separate loads  [vector-load-alignment]",
@@ -18699,6 +18703,81 @@ try {
 catch {
   $failed++
   Write-CaseResult -Name "gpu_private_array_registers" -Passed $false -Reason $_.Exception.Message
+}
+
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  foreach ($arch in @("portable", "sm_89")) {
+    $streamPtx = Join-Path $tmpDir "gpu_unroll_stream_$arch.ptx"
+    $streamOut = & $CompilerPath -O --emit-ptx "--gpu-arch=$arch" `
+      tests/gpu/unroll_stream_device.mettle -o $streamPtx 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "$arch emit failed: $streamOut" }
+    $streamText = (Get-Content -Raw $streamPtx) -replace "`r`n", "`n"
+    if ($streamText -match "\.local") {
+      throw "$arch kept an array indexed by a constant-trip loop in local memory"
+    }
+    foreach ($entry in @("auto_rows", "counted_rows", "nested_full", "private_rows",
+                         "branchy_rows", "descending", "paired", "scratch_inside",
+                         "early_exit")) {
+      $body = [regex]::Match($streamText, "(?s)\.entry $entry\(.*?\n}").Value
+      if (-not $body) { throw "$arch lost kernel $entry" }
+    }
+    $scaleBody = [regex]::Match($streamText, "(?s)\.entry stream_scale\(.*?\n}").Value
+    $quadBody = [regex]::Match($streamText, "(?s)\.entry stream_quads\(.*?\n}").Value
+    if ($scaleBody -notmatch "ld\.global\.cs\.nc\.f32" -or $scaleBody -notmatch "st\.global\.cs\.f32") {
+      throw "$arch did not stream the constant loads and global stores"
+    }
+    if ($quadBody -notmatch "ld\.global\.cs\.v4\.f32" -or $quadBody -match "st\.global\.cs") {
+      throw "$arch lost the streaming vector load or streamed a plain store"
+    }
+    if ($ptxas) {
+      $target = if ($arch -eq "portable") { "compute_75" } else { "sm_89" }
+      $asmOut = & $ptxas.Source "-arch=$target" $streamPtx -o (Join-Path $tmpDir "gpu_unroll_stream_$arch.cubin") 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { throw "ptxas rejected the $arch module: $asmOut" }
+    }
+  }
+  $hostExe = Join-Path $tmpDir ("unroll_full_host" + $(if ($script:OnWindows) { ".exe" } else { "" }))
+  $hostOut = & $CompilerPath -O --build tests/test_unroll_full_host.mettle -o $hostExe 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "host build failed: $hostOut" }
+  & $hostExe
+  if ($LASTEXITCODE -ne 0) { throw "fully unrolled host loops computed a wrong value (exit $LASTEXITCODE)" }
+  $hostIrBase = Join-Path $tmpDir "unroll_full_host_ir"
+  $irOut = & $CompilerPath -O --dump-ir tests/test_unroll_full_host.mettle -o $hostIrBase 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "host IR dump failed: $irOut" }
+  $hostIr = (Get-Content -Raw "$hostIrBase.ir") -replace "`r`n", "`n"
+  foreach ($fn in @("squares", "grid", "first_negative")) {
+    $fnIr = [regex]::Match($hostIr, "(?ms)^function $fn \{.*?^}").Value
+    if (-not $fnIr) { throw "the IR dump has no function $fn" }
+    if ($fnIr -match "jump ir_(for|while)_cond") { throw "an @unroll loop in $fn is still a loop" }
+  }
+  $reportPtx = Join-Path $tmpDir "gpu_stream_report.ptx"
+  $report = & $CompilerPath -O --emit-ptx --gpu-arch=gb10 --report-gpu-types `
+    tests/gpu/stream_spirv.mettle -o $reportPtx 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0 -or $report -notmatch "2 accesses marked stream evict their lines first") {
+    throw "the type report did not count the streamed accesses: $report"
+  }
+  $spv = Join-Path $tmpDir "gpu_stream_spirv.spv"
+  $spvOut = & $CompilerPath -O --emit-spirv tests/gpu/stream_spirv.mettle -o $spv 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "SPIR-V emit failed: $spvOut" }
+  $spvBytes = [System.IO.File]::ReadAllBytes($spv)
+  $nontemporal = 0
+  for ($w = 0; $w + 16 -le $spvBytes.Length; $w += 4) {
+    $word = [System.BitConverter]::ToUInt32($spvBytes, $w)
+    if ($word -eq 0x0006003D -and [System.BitConverter]::ToUInt32($spvBytes, $w + 16) -eq 6) { $nontemporal++ }
+    if ($word -eq 0x0005003E -and [System.BitConverter]::ToUInt32($spvBytes, $w + 12) -eq 6) { $nontemporal++ }
+  }
+  if ($nontemporal -ne 2) { throw "expected one Nontemporal load and one Nontemporal store, found $nontemporal" }
+  $spirvVal = Get-Command spirv-val -ErrorAction SilentlyContinue
+  if ($spirvVal) {
+    $valOut = & $spirvVal.Source --target-env opencl2.0 $spv 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "spirv-val rejected the streaming module: $valOut" }
+  }
+  Write-CaseResult -Name "gpu_unroll_and_stream" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "gpu_unroll_and_stream" -Passed $false -Reason $_.Exception.Message
 }
 
 $total++

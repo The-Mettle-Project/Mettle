@@ -136,7 +136,7 @@ enum {
 
 enum { AddrModel_Physical64 = 2, MemModel_OpenCL = 2, ExecModel_Kernel = 6 };
 enum { Decoration_BuiltIn = 11 };
-enum { MemAccess_Aligned = 2 };
+enum { MemAccess_Aligned = 2, MemAccess_Nontemporal = 4 };
 enum {
   Scope_CrossDevice = 0,
   Scope_Device = 1,
@@ -510,6 +510,7 @@ typedef struct {
   int is_ptr;
   MtlcTypeKind elem;
   MtlcAddressSpace address_space;
+  MtlcCachePolicy cache_policy;
 } SpvDesc;
 
 typedef struct {
@@ -623,6 +624,7 @@ static SpvDesc desc_from_type(const MtlcType *type) {
     v.address_space = type->address_space == MTLC_ADDRESS_SPACE_DEFAULT
                           ? MTLC_ADDRESS_SPACE_GLOBAL
                           : type->address_space;
+    v.cache_policy = type->cache_policy;
   } else {
     v.kind = type->kind;
     v.is_unsigned = kind_is_unsigned(type->kind);
@@ -928,6 +930,7 @@ static SpvDesc binary_result_desc(SpvFn *fn, const IRInstruction *in) {
     dv.is_unsigned = 1;
     dv.elem = la.is_ptr ? la.elem : ra.elem;
     dv.address_space = la.is_ptr ? la.address_space : ra.address_space;
+    dv.cache_policy = la.is_ptr ? la.cache_policy : ra.cache_policy;
   } else if (kind_is_float(la.kind) || kind_is_float(ra.kind)) {
     dv.kind = (la.kind == MTLC_TYPE_FLOAT64 || ra.kind == MTLC_TYPE_FLOAT64)
                   ? MTLC_TYPE_FLOAT64
@@ -1235,6 +1238,14 @@ static void emit_unary(SpvFn *fn, const IRInstruction *in) {
   if (in->dest.name) store_name(fn, in->dest.name, res);
 }
 
+static unsigned spv_memory_access(const SpvDesc *address) {
+  unsigned access = (unsigned)MemAccess_Aligned;
+  if (address->cache_policy == MTLC_CACHE_POLICY_STREAM) {
+    access |= (unsigned)MemAccess_Nontemporal;
+  }
+  return access;
+}
+
 static void emit_load(SpvFn *fn, const IRInstruction *in) {
   SpvMod *m = fn->m;
   MtlcTypeKind elem = load_store_elem(fn, &in->lhs, in);
@@ -1244,7 +1255,7 @@ static void emit_load(SpvFn *fn, const IRInstruction *in) {
   uint32_t et = kind_type(m, elem);
   uint32_t v = new_id(m);
   int align = kind_bits(elem) / 8;
-  emitv(&m->functions, Op_Load, 5, et, v, p, (unsigned)MemAccess_Aligned,
+  emitv(&m->functions, Op_Load, 5, et, v, p, spv_memory_access(&ad),
         (unsigned)align);
   if (in->dest.name) store_name(fn, in->dest.name, v);
 }
@@ -1261,7 +1272,7 @@ static void emit_store(SpvFn *fn, const IRInstruction *in) {
   }
   uint32_t p = typed_memory_ptr(fn, addr, elem, ad.address_space);
   int align = kind_bits(elem) / 8;
-  emitv(&m->functions, Op_Store, 4, p, val, (unsigned)MemAccess_Aligned,
+  emitv(&m->functions, Op_Store, 4, p, val, spv_memory_access(&ad),
         (unsigned)align);
 }
 

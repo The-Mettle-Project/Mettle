@@ -311,7 +311,8 @@ A decorator sits before a declaration and asks the compiler for something.
 | `@pure` | A contract: the build fails if the function writes anything |
 | `@noreturn` | Calls to this function never come back, so an arm that ends in one needs no value; the only decorator an `extern` takes |
 | `@simd` | Report whether this loop vectorized |
-| `@unroll(n)` | Unroll this loop n times |
+| `@unroll(n)` | Copy the body n times per trip, n from 2 to 64; when n covers the trip count the loop is unrolled fully |
+| `@unroll` | Unroll this loop fully, with the counter a constant in each copy; the build fails if the compiler cannot |
 | `@parallel` | Run this loop's iterations across the machine's cores |
 | `@test` | A compile-time test, run by `mettle test` |
 | `@rule` | A property the program requires of itself, checked on every build; see [Rules](rules.md) |
@@ -332,13 +333,24 @@ wrote `@pure` on it. What the decorator does is make the claim checkable: write
 it down and the build fails with `F0004` the day the body starts writing. A
 program compiles to the same instructions with the decorator and without it.
 
-`@simd`, `@inline!`, `@pure` and `@noalloc` are contracts. The build fails when
-the compiler cannot deliver what they ask, and the message names the site that
-defeated it. Vectorization contracts are only checked when optimization is on:
+`@simd`, `@inline!`, `@pure`, `@noalloc` and a bare `@unroll` are contracts. The
+build fails when the compiler cannot deliver what they ask, and the message
+names the site that defeated it. Vectorization and unrolling contracts are only
+checked when optimization is on:
 
 ```text
 note: 1 `@simd` loop present but not verified; vectorization contracts are
 only checked with -O/--release
+```
+
+A bare `@unroll` needs a counter that starts at a constant, steps by a constant
+and stops at a constant, with nothing in the body writing it. A `break`, an
+early `return` and a bounds check that traps stay in each copy. The message
+says what stood in the way:
+
+```text
+rows.mettle:3:11: error: '@unroll' cannot fully unroll this loop: its trip
+count is not known while compiling
 ```
 
 `@parallel` goes on a `for` or `while` loop, the `for i in lo..hi` form included.

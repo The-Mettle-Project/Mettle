@@ -752,7 +752,11 @@ int ir_emit_unroll_marker(IRLoweringContext *context, IRFunction *function,
     return 0;
   }
   char buffer[32];
-  snprintf(buffer, sizeof(buffer), IR_UNROLL_MARKER_PREFIX "%d", factor);
+  if (factor < 0) {
+    snprintf(buffer, sizeof(buffer), IR_UNROLL_MARKER_PREFIX "full");
+  } else {
+    snprintf(buffer, sizeof(buffer), IR_UNROLL_MARKER_PREFIX "%d", factor);
+  }
   IRInstruction instruction = {0};
   instruction.op = IR_OP_NOP;
   instruction.location = location;

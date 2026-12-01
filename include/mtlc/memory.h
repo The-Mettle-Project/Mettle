@@ -53,6 +53,11 @@ typedef enum {
 } MtlcMemoryRegion;
 
 typedef enum {
+  MTLC_CACHE_POLICY_DEFAULT = 0,
+  MTLC_CACHE_POLICY_STREAM
+} MtlcCachePolicy;
+
+typedef enum {
   MTLC_ASYNC_CACHE_DEFAULT = 0,
   MTLC_ASYNC_CACHE_ALL,
   MTLC_ASYNC_CACHE_GLOBAL

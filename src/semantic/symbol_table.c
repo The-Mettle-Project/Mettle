@@ -409,6 +409,7 @@ Type *type_create(TypeKind kind, const char *name) {
   type->array_size = 0;
   type->view_rank = 0;
   type->device_space = DEVICE_SPACE_NONE;
+  type->cache_policy = 0;
   type->declared_align = 0;
   type->view_layout = 0;
   type->view_layout_param = 0;

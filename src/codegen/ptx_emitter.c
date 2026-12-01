@@ -19,6 +19,7 @@ typedef struct {
   int is_ptr;
   MtlcTypeKind elem;
   MtlcAddressSpace address_space;
+  MtlcCachePolicy cache_policy;
   int mem_local;
   int mem_aggregate;
   int mem_addr;
@@ -491,6 +492,7 @@ static PtxVal descriptor_from_type(const MtlcType *type) {
     v.address_space = type->address_space == MTLC_ADDRESS_SPACE_DEFAULT
                           ? MTLC_ADDRESS_SPACE_GLOBAL
                           : type->address_space;
+    v.cache_policy = type->cache_policy;
   } else {
     int u = 0;
     v.cls = class_of_kind(type->kind, &u);
@@ -1146,6 +1148,47 @@ static const char *ptx_load_space(MtlcAddressSpace address_space) {
     return ".global.nc";
   }
   return ptx_memory_space(address_space);
+}
+
+static long long g_ptx_streamed_accesses = 0;
+
+static const char *ptx_streamed_space(MtlcAddressSpace address_space,
+                                      int is_load) {
+  switch (address_space) {
+  case MTLC_ADDRESS_SPACE_GLOBAL:
+    return ".global.cs";
+  case MTLC_ADDRESS_SPACE_CONSTANT:
+    return is_load ? ".global.cs.nc" : ".global.cs";
+  case MTLC_ADDRESS_SPACE_DEFAULT:
+  case MTLC_ADDRESS_SPACE_GENERIC:
+    return ".cs";
+  default:
+    return NULL;
+  }
+}
+
+static const char *ptx_access_space(MtlcAddressSpace address_space,
+                                    MtlcCachePolicy policy, int is_load) {
+  const char *streamed = policy == MTLC_CACHE_POLICY_STREAM
+                             ? ptx_streamed_space(address_space, is_load)
+                             : NULL;
+  if (streamed) {
+    g_ptx_streamed_accesses++;
+    return streamed;
+  }
+  return is_load ? ptx_load_space(address_space)
+                 : ptx_memory_space(address_space);
+}
+
+static const char *ptx_wide_space(PtxVal desc, int is_load) {
+  if (desc.cache_policy == MTLC_CACHE_POLICY_STREAM) {
+    return ptx_access_space(desc.address_space, desc.cache_policy, is_load);
+  }
+  return ptx_memory_space(desc.address_space);
+}
+
+static MtlcCachePolicy ptx_pointer_policy(const PtxVal *lhs, const PtxVal *rhs) {
+  return lhs->is_ptr ? lhs->cache_policy : rhs->cache_policy;
 }
 
 static PtxClass elem_class(MtlcTypeKind elem, int *is_unsigned) {
@@ -8541,6 +8584,24 @@ static char ptx_target_variant(const char *target) {
   return (*tail == 'a' || *tail == 'f') ? *tail : '\0';
 }
 
+static void ptx_print_type_report(void) {
+  long long total = g_ptx_spaced_accesses + g_ptx_generic_accesses;
+  fprintf(stderr,
+          "GPU type report: %lld of %lld device accesses named their space, "
+          "%lld stayed generic\n",
+          g_ptx_spaced_accesses, total, g_ptx_generic_accesses);
+  fprintf(stderr,
+          "  %lld vector groups formed from a declared alignment, "
+          "%lld separate loads removed\n",
+          g_ptx_vector_groups, g_ptx_vector_loads_saved);
+  if (g_ptx_streamed_accesses) {
+    fprintf(stderr, "  %lld accesses marked stream evict their lines first\n",
+            g_ptx_streamed_accesses);
+  }
+  fprintf(stderr, "  the analyses took %.3f ms\n",
+          g_ptx_analysis_seconds * 1000.0);
+}
+
 int ptx_emit_program(IRProgram *program, CodeGenerator *generator, FILE *out,
                      const PtxEmitOptions *options, char **error) {
   if (error) {
@@ -8562,6 +8623,7 @@ int ptx_emit_program(IRProgram *program, CodeGenerator *generator, FILE *out,
   g_ptx_generic_accesses = 0;
   g_ptx_vector_groups = 0;
   g_ptx_vector_loads_saved = 0;
+  g_ptx_streamed_accesses = 0;
   g_ptx_analysis_seconds = 0.0;
   if (!ptx_target_valid(target) || isa_major < 1 || isa_major > 99 ||
       isa_minor < 0 || isa_minor > 9 || tensor_tuple_budget < 0 ||
@@ -8683,17 +8745,7 @@ int ptx_emit_program(IRProgram *program, CodeGenerator *generator, FILE *out,
   }
   ir_gpu_call_graph_destroy(&graph);
   if (g_ptx_report_types) {
-    long long total = g_ptx_spaced_accesses + g_ptx_generic_accesses;
-    fprintf(stderr,
-            "GPU type report: %lld of %lld device accesses named their space, "
-            "%lld stayed generic\n",
-            g_ptx_spaced_accesses, total, g_ptx_generic_accesses);
-    fprintf(stderr,
-            "  %lld vector groups formed from a declared alignment, "
-            "%lld separate loads removed\n",
-            g_ptx_vector_groups, g_ptx_vector_loads_saved);
-    fprintf(stderr, "  the analyses took %.3f ms\n",
-            g_ptx_analysis_seconds * 1000.0);
+    ptx_print_type_report();
   }
   return 1;
 }
@@ -9183,7 +9235,8 @@ static void ptx_emit_memory(IRProgram *program, IRFunction *func, PtxFn *fn,
     dv = destination_value(fn, &in->dest, dv);
     char dn[24];
     reg_name(dc, dv.idx, dn);
-    const char *space = ptx_load_space(addr.address_space);
+    const char *space =
+        ptx_access_space(addr.address_space, addr.cache_policy, 1);
     if (addr.address_space == MTLC_ADDRESS_SPACE_DEFAULT ||
         addr.address_space == MTLC_ADDRESS_SPACE_GENERIC) {
       g_ptx_generic_accesses++;
@@ -9280,7 +9333,8 @@ static void ptx_emit_memory(IRProgram *program, IRFunction *func, PtxFn *fn,
     if (vc == PC_B64) {
       ptx_generic_address(fn, &in->lhs, valreg);
     }
-    const char *space = ptx_memory_space(addr.address_space);
+    const char *space =
+        ptx_access_space(addr.address_space, addr.cache_policy, 0);
     if (addr.address_space == MTLC_ADDRESS_SPACE_DEFAULT ||
         addr.address_space == MTLC_ADDRESS_SPACE_GENERIC) {
       g_ptx_generic_accesses++;
@@ -9988,8 +10042,8 @@ static void ptx_emit_wide_intrinsic(IRProgram *program, IRFunction *func,
       const IROperand *scalar_operand = &in->arguments[1];
       PtxVal vector_desc = operand_desc(fn, vector_operand);
       PtxVal scalar_desc = operand_desc(fn, scalar_operand);
-      const char *vector_space = ptx_memory_space(vector_desc.address_space);
-      const char *scalar_space = ptx_memory_space(scalar_desc.address_space);
+      const char *vector_space = ptx_wide_space(vector_desc, is_load);
+      const char *scalar_space = ptx_wide_space(scalar_desc, !is_load);
       char vector_address[24];
       char scalar_address[24];
       use_as(fn, vector_operand, PC_B64, vector_address);
@@ -11556,8 +11610,9 @@ static void ptx_emit_vector_load(PtxEmit *e, size_t ii,
   elem = pointer_type && pointer_type->base_type ? pointer_type->base_type->kind
                                                  : MTLC_TYPE_VOID;
   cls = elem_class(elem, &is_unsigned);
-  space = ptx_load_space(pointer_type ? pointer_type->address_space
-                                      : MTLC_ADDRESS_SPACE_GENERIC);
+  space = ptx_access_space(
+      pointer_type ? pointer_type->address_space : MTLC_ADDRESS_SPACE_GENERIC,
+      operand_desc(&e->fn, base).cache_policy, 1);
   use_as(&e->fn, base, PC_B64, addrreg);
   list[0] = '\0';
   for (unsigned char k = 0; k < width; k++) {
@@ -11946,6 +12001,7 @@ static void emit_binary(PtxFn *fn, const IRInstruction *in) {
     dv.elem = la.is_ptr ? la.elem : ra.elem;
     dv.address_space =
         la.is_ptr ? la.address_space : ra.address_space;
+    dv.cache_policy = ptx_pointer_policy(&la, &ra);
     dv.ptr_align = ptx_offset_alignment(in, &la, &ra);
   } else {
     dv.cls = ptx_integer_result_class(in, &la, &ra);

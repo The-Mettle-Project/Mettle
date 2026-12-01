@@ -1,0 +1,7 @@
+kernel(block = 64) scale(src: float32 global stream*, table: float32 global*,
+                         out: float32 global stream*, n: int32) {
+  var i: int32 = block.x * block_dim.x + thread.x;
+  if (i < n) {
+    out[i] = src[i] * table[i & 15];
+  }
+}

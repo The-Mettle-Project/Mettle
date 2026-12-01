@@ -53,6 +53,7 @@ typedef struct MtlcType {
   const char *name;            /* canonical, parseable name; may be NULL */
   size_t size, alignment;      /* bytes */
   MtlcAddressSpace address_space; /* POINTER only */
+  size_t pointee_align;        /* declared alignment of the pointee, or 0 */
 
   struct MtlcType *base_type;  /* pointee (POINTER) / element (ARRAY) */
   size_t array_size;           /* element count (ARRAY) */
@@ -75,8 +76,13 @@ typedef struct MtlcType {
   struct MtlcType **tagged_variant_payloads;
   size_t tagged_variant_count;
   size_t tagged_data_offset, tagged_data_size;
+
+  MtlcCachePolicy cache_policy; /* POINTER only: DEFAULT or STREAM */
 } MtlcType;
 ```
+
+The descriptor above leaves out the view fields; `include/mtlc/type.h` has the
+whole struct.
 
 Descriptors are immutable after construction as far as the backend is
 concerned; nothing in libmtlc writes to one.
@@ -93,6 +99,9 @@ const MtlcType *mtlc_type_scalar(MtlcTypeKind kind);
 const MtlcType *mtlc_type_pointer(const MtlcType *base);
 const MtlcType *mtlc_type_pointer_in(const MtlcType *base,
                                      MtlcAddressSpace address_space);
+const MtlcType *mtlc_type_pointer_cached(const MtlcType *base,
+                                         MtlcAddressSpace address_space,
+                                         MtlcCachePolicy policy);
 const MtlcType *mtlc_type_array(const MtlcType *element, size_t count);
 const MtlcType *mtlc_type_struct(const char *name,
                                  const char *const *field_names,
@@ -116,6 +125,12 @@ const MtlcType *mtlc_type_function_pointer(const MtlcType *return_type,
   is thread-local, upholding the backend's no-shared-mutable-globals rule;
   descriptors created on different threads for the same pointee are distinct
   pointers but interchangeable in meaning.
+- `mtlc_type_pointer_cached` adds a cache policy and interns by
+  `(base, address_space, policy)`. `MTLC_CACHE_POLICY_STREAM` marks data the
+  kernel touches once: PTX loads and stores through the pointer carry `.cs`
+  and SPIR-V accesses carry `Nontemporal`. It returns NULL for a streaming
+  pointer into workgroup or private memory. `mtlc_type_pointer_in` is this
+  call with `MTLC_CACHE_POLICY_DEFAULT`.
 
 - `mtlc_type_array` interns by `(element, count)` and takes its alignment from
   the element. Its canonical name is `"<element>[<count>]"`.

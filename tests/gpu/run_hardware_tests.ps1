@@ -521,7 +521,8 @@ try {
   & $graphHost $graphPtx
   if ($LASTEXITCODE -ne 0) { throw "CUDA graph handles or the indirect-dispatch fallback failed on the GPU" }
 
-  $numericsPrograms = @("tensor_regions_device", "tensor_scaled_device", "tensor_tiles_device")
+  $numericsPrograms = @("tensor_regions_device", "tensor_scaled_device", "tensor_tiles_device",
+                        "unroll_stream_device")
   foreach ($numerics in $numericsPrograms) {
     $numericsExe = Join-Path $temp "$numerics.exe"
     & $compiler -O --build "--gpu-arch=$tileArch" (Join-Path $root "tests/gpu/$numerics.mettle") -o $numericsExe

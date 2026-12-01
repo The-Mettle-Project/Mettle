@@ -1549,11 +1549,25 @@ static int ir_unroll_annotated_append_clone(IRInstructionVector *vector,
   return 1;
 }
 
+static size_t ir_unroll_annotated_header_after(const IRFunction *function,
+                                               size_t marker_index) {
+  size_t index = marker_index + 1;
+  while (index < function->instruction_count) {
+    const IRInstruction *in = &function->instructions[index];
+    if (!ir_unroll_annotated_body_op_safe(in) || in->op == IR_OP_CALL ||
+        in->op == IR_OP_STORE) {
+      break;
+    }
+    index++;
+  }
+  return index;
+}
+
 static int ir_unroll_annotated_try_marker(IRFunction *function,
                                           size_t marker_index, int factor,
                                           int *changed) {
-  size_t header_index = 0;
-  if (!ir_find_next_non_nop(function, marker_index + 1, &header_index)) {
+  size_t header_index = ir_unroll_annotated_header_after(function, marker_index);
+  if (header_index >= function->instruction_count) {
     return 1;
   }
   const IRInstruction *header = &function->instructions[header_index];
@@ -1734,7 +1748,7 @@ static int ir_unroll_annotated_try_marker(IRFunction *function,
         if (!ir_clone_instruction_plain(in, &cloned) ||
             !ir_unroll_rename_copy_temps(
                 &cloned, &private_temps,
-                (long long)marker_index * 16 + copy) ||
+                (long long)marker_index * 64 + copy) ||
             !ir_instruction_vector_append_move(&vector, &cloned)) {
           ir_instruction_destroy_storage(&cloned);
           ir_unroll_temp_set_destroy(&private_temps);
@@ -1784,7 +1798,7 @@ int ir_unroll_annotated_loops_pass(IRFunction *function, int *changed) {
       continue;
     }
     int factor = atoi(in->text + prefix_len);
-    if (factor < 2 || factor > 16) {
+    if (factor < 2 || factor > 64) {
       continue;
     }
     int fired = 0;

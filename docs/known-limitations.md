@@ -399,8 +399,8 @@ register outside its first operand does not fit this rule: bind such a value
 through a `mov` into the first operand of its own instruction.
 
 A device function whose `asm` defines a label is not inlined, and a loop
-holding such a block must not be unrolled with `@unroll`: each copy would
-define the label again.
+holding such a block is never copied, since each copy would define the label
+again. The unrollers leave it a loop, and a bare `@unroll` on it is an error.
 
 The intrinsics' types are fixed: `h2f` takes and `f2h` returns an `int32`
 holding the half's bits. A declaration that spelled them with `uint16` is now

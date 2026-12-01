@@ -1,0 +1,347 @@
+import "std/io";
+import "std/mem";
+import "std/gpu";
+
+const LANES: int32 = 8;
+const ROWS: int32 = 5;
+const KERNELS: int32 = 12;
+
+kernel(block = 64) auto_rows(src: float32 global*, out: float32 global*) {
+  var t: int32 = block.x * block_dim.x + thread.x;
+  var acc: float32[8];
+  for e in 0..8 { acc[e] = 0.0; }
+  for r in 0..ROWS {
+    var row: float32 global* = src + (t * ROWS + r) * LANES;
+    for e in 0..LANES { acc[e] = acc[e] + row[e] * row[e]; }
+  }
+  var total: float32 = 0.0;
+  for e in 0..8 { total = total + acc[e] * (float32)(e + 1); }
+  out[t] = total;
+}
+
+kernel(block = 64) counted_rows(src: float32 global*, out: float32 global*) {
+  var t: int32 = block.x * block_dim.x + thread.x;
+  var acc: float32[8];
+  @unroll(8) for e in 0..8 { acc[e] = 1.0; }
+  for r in 0..ROWS {
+    var row: float32 global* = src + (t * ROWS + r) * LANES;
+    @unroll(8) for e in 0..8 { acc[e] = acc[e] * 0.5 + row[e]; }
+  }
+  var total: float32 = 0.0;
+  @unroll(8) for e in 0..8 { total = total + acc[e] * (float32)(e + 1); }
+  out[t] = total;
+}
+
+kernel(block = 64) nested_full(src: float32 global*, out: float32 global*) {
+  var t: int32 = block.x * block_dim.x + thread.x;
+  var grid: float32[16];
+  var base: float32 global* = src + t * ROWS * LANES;
+  @unroll for i in 0..4 {
+    @unroll for j in 0..4 {
+      grid[i * 4 + j] = base[i * 8 + j] - base[i * 8 + j + 4];
+    }
+  }
+  var total: float32 = 0.0;
+  @unroll for k in 0..16 { total = total + grid[k] * (float32)(k % 5 + 1); }
+  out[t] = total;
+}
+
+kernel(block = 64) private_rows(src: float32 global*, out: float32 global*) {
+  var t: int32 = block.x * block_dim.x + thread.x;
+  private var acc: float32[8];
+  for e in 0..8 { acc[e] = (float32)e; }
+  for r in 0..ROWS {
+    var row: float32 global* = src + (t * ROWS + r) * LANES;
+    for e in 0..8 { acc[e] = acc[e] + row[e]; }
+  }
+  out[t] = acc[0] - acc[1] + acc[2] - acc[3] + acc[4] - acc[5] + acc[6] - acc[7];
+}
+
+kernel(block = 64) branchy_rows(src: float32 global*, out: float32 global*) {
+  var t: int32 = block.x * block_dim.x + thread.x;
+  var acc: float32[8];
+  for e in 0..8 { acc[e] = 0.0; }
+  for r in 0..ROWS {
+    var row: float32 global* = src + (t * ROWS + r) * LANES;
+    for e in 0..8 {
+      if (row[e] > 0.5) {
+        acc[e] = acc[e] + row[e];
+      } else {
+        acc[e] = acc[e] - 1.0;
+      }
+    }
+  }
+  var total: float32 = 0.0;
+  for e in 0..8 { total = total + acc[e] * (float32)(e + 3); }
+  out[t] = total;
+}
+
+kernel(block = 64) descending(src: float32 global*, out: float32 global*) {
+  var t: int32 = block.x * block_dim.x + thread.x;
+  var acc: float32[8];
+  var base: float32 global* = src + t * ROWS * LANES;
+  var k: int32 = 7;
+  while (k >= 0) {
+    acc[k] = base[7 - k] * (float32)(k + 1);
+    k = k - 1;
+  }
+  out[t] = acc[0] + acc[3] * 2.0 + acc[7] * 3.0 + (float32)k;
+}
+
+kernel(block = 64) paired(src: float32 global*, out: float32 global*) {
+  var t: int32 = block.x * block_dim.x + thread.x;
+  var acc: float32[8];
+  var base: float32 global* = src + t * ROWS * LANES + 8;
+  var k: int32 = 0;
+  while (k < 8) {
+    acc[k] = base[k] + base[k + 1];
+    acc[k + 1] = base[k] - base[k + 1];
+    k = k + 2;
+  }
+  var total: float32 = 0.0;
+  for e in 0..8 { total = total + acc[e] * (float32)(e + 1); }
+  out[t] = total + (float32)k;
+}
+
+kernel(block = 64) counter_after(src: float32 global*, out: float32 global*) {
+  var t: int32 = block.x * block_dim.x + thread.x;
+  var base: float32 global* = src + t * ROWS * LANES;
+  var sum: float32 = 0.0;
+  var e: int32 = 2;
+  while (e < 7) {
+    sum = sum + base[e];
+    e = e + 1;
+  }
+  out[t] = sum + (float32)e;
+}
+
+kernel(block = 64) scratch_inside(src: float32 global*, out: float32 global*) {
+  var t: int32 = block.x * block_dim.x + thread.x;
+  var base: float32 global* = src + t * ROWS * LANES;
+  var total: float32 = 0.0;
+  for r in 0..4 {
+    var pair: float32[2];
+    pair[0] = base[r * 2];
+    pair[1] = base[r * 2 + 1];
+    total = total + pair[0] * pair[1] - (float32)r;
+  }
+  out[t] = total;
+}
+
+kernel(block = 64) stream_scale(src: float32 constant stream*,
+                                out: float32 global stream*) {
+  var t: int32 = block.x * block_dim.x + thread.x;
+  var row: float32 constant stream* = src + t * ROWS * LANES;
+  var total: float32 = 0.0;
+  for e in 0..LANES { total = total + row[e] * (float32)(e - 3); }
+  out[t] = total;
+}
+
+kernel(block = 64) stream_quads(src: float32 global stream align(16)*,
+                                out: float32 global*) {
+  var t: int32 = block.x * block_dim.x + thread.x;
+  var lead: float32 = src[0] + src[1] * 2.0 + src[2] * 3.0 + src[3] * 4.0;
+  out[t] = lead + src[t * 4] - src[t * 4 + 3];
+}
+
+kernel(block = 64) early_exit(src: float32 global*, out: float32 global*) {
+  var t: int32 = block.x * block_dim.x + thread.x;
+  var base: float32 global* = src + t * ROWS * LANES;
+  var hit: int32 = -1;
+  var e: int32 = 0;
+  while (e < 16) {
+    if (base[e] > 0.8) {
+      hit = e;
+      break;
+    }
+    e = e + 1;
+  }
+  out[t] = (float32)(hit * 100 + e);
+}
+
+fn oracle_early_exit(src: float32*, t: int32) -> float32 {
+  var b: int32 = t * ROWS * LANES;
+  for e in 0..16 {
+    if (src[b + e] > 0.8) { return (float32)(e * 100 + e); }
+  }
+  return (float32)(-100 + 16);
+}
+
+fn oracle_auto(src: float32*, t: int32) -> float32 {
+  var acc: float32[8];
+  for e in 0..8 { acc[e] = 0.0; }
+  for r in 0..ROWS {
+    for e in 0..8 {
+      var v: float32 = src[(t * ROWS + r) * LANES + e];
+      acc[e] = acc[e] + v * v;
+    }
+  }
+  var total: float32 = 0.0;
+  for e in 0..8 { total = total + acc[e] * (float32)(e + 1); }
+  return total;
+}
+
+fn oracle_counted(src: float32*, t: int32) -> float32 {
+  var acc: float32[8];
+  @unroll for e in 0..8 { acc[e] = 1.0; }
+  for r in 0..ROWS {
+    for e in 0..8 { acc[e] = acc[e] * 0.5 + src[(t * ROWS + r) * LANES + e]; }
+  }
+  var total: float32 = 0.0;
+  for e in 0..8 { total = total + acc[e] * (float32)(e + 1); }
+  return total;
+}
+
+fn oracle_nested(src: float32*, t: int32) -> float32 {
+  var total: float32 = 0.0;
+  for i in 0..4 {
+    for j in 0..4 {
+      var b: int32 = t * ROWS * LANES + i * 8 + j;
+      total = total + (src[b] - src[b + 4]) * (float32)((i * 4 + j) % 5 + 1);
+    }
+  }
+  return total;
+}
+
+fn oracle_private(src: float32*, t: int32) -> float32 {
+  var acc: float32[8];
+  for e in 0..8 { acc[e] = (float32)e; }
+  for r in 0..ROWS {
+    for e in 0..8 { acc[e] = acc[e] + src[(t * ROWS + r) * LANES + e]; }
+  }
+  return acc[0] - acc[1] + acc[2] - acc[3] + acc[4] - acc[5] + acc[6] - acc[7];
+}
+
+fn oracle_branchy(src: float32*, t: int32) -> float32 {
+  var acc: float32[8];
+  for e in 0..8 { acc[e] = 0.0; }
+  for r in 0..ROWS {
+    for e in 0..8 {
+      var v: float32 = src[(t * ROWS + r) * LANES + e];
+      if (v > 0.5) { acc[e] = acc[e] + v; } else { acc[e] = acc[e] - 1.0; }
+    }
+  }
+  var total: float32 = 0.0;
+  for e in 0..8 { total = total + acc[e] * (float32)(e + 3); }
+  return total;
+}
+
+fn oracle_descending(src: float32*, t: int32) -> float32 {
+  var b: int32 = t * ROWS * LANES;
+  return src[b + 7] * 1.0 + src[b + 4] * 4.0 * 2.0 + src[b] * 8.0 * 3.0 - 1.0;
+}
+
+fn oracle_paired(src: float32*, t: int32) -> float32 {
+  var b: int32 = t * ROWS * LANES + 8;
+  var total: float32 = 0.0;
+  var k: int32 = 0;
+  while (k < 8) {
+    total = total + (src[b + k] + src[b + k + 1]) * (float32)(k + 1);
+    total = total + (src[b + k] - src[b + k + 1]) * (float32)(k + 2);
+    k = k + 2;
+  }
+  return total + 8.0;
+}
+
+fn oracle_counter_after(src: float32*, t: int32) -> float32 {
+  var b: int32 = t * ROWS * LANES;
+  var sum: float32 = 0.0;
+  for e in 2..7 { sum = sum + src[b + e]; }
+  return sum + 7.0;
+}
+
+fn oracle_scratch(src: float32*, t: int32) -> float32 {
+  var b: int32 = t * ROWS * LANES;
+  var total: float32 = 0.0;
+  for r in 0..4 {
+    total = total + src[b + r * 2] * src[b + r * 2 + 1] - (float32)r;
+  }
+  return total;
+}
+
+fn oracle_stream_scale(src: float32*, t: int32) -> float32 {
+  var b: int32 = t * ROWS * LANES;
+  var total: float32 = 0.0;
+  for e in 0..LANES { total = total + src[b + e] * (float32)(e - 3); }
+  return total;
+}
+
+fn oracle_stream_quads(src: float32*, t: int32) -> float32 {
+  var lead: float32 = src[0] + src[1] * 2.0 + src[2] * 3.0 + src[3] * 4.0;
+  return lead + src[t * 4] - src[t * 4 + 3];
+}
+
+fn oracle(which: int32, src: float32*, t: int32) -> float32 {
+  if (which == 9) { return oracle_stream_scale(src, t); }
+  if (which == 10) { return oracle_stream_quads(src, t); }
+  if (which == 11) { return oracle_early_exit(src, t); }
+  if (which == 0) { return oracle_auto(src, t); }
+  if (which == 1) { return oracle_counted(src, t); }
+  if (which == 2) { return oracle_nested(src, t); }
+  if (which == 3) { return oracle_private(src, t); }
+  if (which == 4) { return oracle_branchy(src, t); }
+  if (which == 5) { return oracle_descending(src, t); }
+  if (which == 6) { return oracle_paired(src, t); }
+  if (which == 7) { return oracle_counter_after(src, t); }
+  return oracle_scratch(src, t);
+}
+
+fn launch(which: int32, src: int64, out: int64, threads: int32) {
+  if (which == 0) { dispatch auto_rows[work: threads](src, out); }
+  if (which == 1) { dispatch counted_rows[work: threads](src, out); }
+  if (which == 2) { dispatch nested_full[work: threads](src, out); }
+  if (which == 3) { dispatch private_rows[work: threads](src, out); }
+  if (which == 4) { dispatch branchy_rows[work: threads](src, out); }
+  if (which == 5) { dispatch descending[work: threads](src, out); }
+  if (which == 6) { dispatch paired[work: threads](src, out); }
+  if (which == 7) { dispatch counter_after[work: threads](src, out); }
+  if (which == 8) { dispatch scratch_inside[work: threads](src, out); }
+  if (which == 9) { dispatch stream_scale[work: threads](src, out); }
+  if (which == 10) { dispatch stream_quads[work: threads](src, out); }
+  if (which == 11) { dispatch early_exit[work: threads](src, out); }
+}
+
+fn close_enough(got: float32, want: float32) -> bool {
+  var diff: float32 = got - want;
+  if (diff < 0.0) { diff = -diff; }
+  var scale: float32 = want;
+  if (scale < 0.0) { scale = -scale; }
+  return diff <= 0.0001 * (scale + 1.0);
+}
+
+fn main() -> int32 {
+  if (gpu_init() == 0) { return 99; }
+  var threads: int32 = 256;
+  var count: int64 = (int64)threads * (int64)(ROWS * LANES);
+  var host: float32* = (float32*)malloc(count * 4);
+  var got: float32* = (float32*)malloc((int64)threads * 4);
+  var seed: uint32 = 12345;
+  for i: int64 in 0..count {
+    seed = seed * 1664525 + 1013904223;
+    host[i] = (float32)(seed >> 8) / 16777216.0;
+  }
+  var src: int64 = gpu_malloc(count * 4);
+  var out: int64 = gpu_malloc((int64)threads * 4);
+  gpu_to_device(src, (uint8*)host, count * 4);
+  var wrong: int32 = 0;
+  for which in 0..KERNELS {
+    gpu_memset_u32(out, (uint32)0x7FC00000, (int64)threads);
+    launch(which, src, out, threads);
+    gpu_to_host((uint8*)got, out, (int64)threads * 4);
+    var bad: int32 = 0;
+    for t in 0..threads {
+      if (!close_enough(got[t], oracle(which, host, t))) { bad = bad + 1; }
+    }
+    if (bad != 0) {
+      println("kernel {which}: {bad} of {threads} threads wrong, first {got[0]} want {oracle(which, host, 0)}");
+    }
+    wrong = wrong + bad;
+  }
+  gpu_free(src);
+  gpu_free(out);
+  free((uint8*)host);
+  free((uint8*)got);
+  println("unrolled and streaming kernels: {wrong} wrong");
+  if (wrong != 0) { return 1; }
+  return 0;
+}

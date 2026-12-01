@@ -72,6 +72,8 @@ typedef struct MtlcType {
 
   const void *frontend_layout_type;
   const uint32_t *field_bit_widths;
+
+  MtlcCachePolicy cache_policy;
 } MtlcType;
 
 const MtlcType *mtlc_type_scalar(MtlcTypeKind kind);
@@ -80,6 +82,10 @@ const MtlcType *mtlc_type_pointer(const MtlcType *base);
 
 const MtlcType *mtlc_type_pointer_in(const MtlcType *base,
                                      MtlcAddressSpace address_space);
+
+const MtlcType *mtlc_type_pointer_cached(const MtlcType *base,
+                                         MtlcAddressSpace address_space,
+                                         MtlcCachePolicy policy);
 
 const MtlcType *mtlc_type_array(const MtlcType *element, size_t count);
 

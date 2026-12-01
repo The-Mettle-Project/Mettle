@@ -972,6 +972,7 @@ Type *type_checker_instantiate_declared_type(TypeChecker *checker,
   refined->view_rank = base->view_rank;
   refined->is_volatile = base->is_volatile;
   refined->device_space = base->device_space;
+  refined->cache_policy = base->cache_policy;
   refined->declared_align = base->declared_align;
   refined->refined_base = base;
   refined->field_names = base->field_names;
