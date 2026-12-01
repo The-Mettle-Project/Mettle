@@ -1,0 +1,15 @@
+@noinline fn sum4(p: float32 global align(16)*) -> float32 {
+  return p[0] + p[1] + p[2] + p[3];
+}
+
+@noinline fn sum2(p: float32 global align(8)*) -> float32 {
+  return p[0] + p[1];
+}
+
+kernel(block = 64) rows(src: float32 global align(16)*, out: float32 global*) {
+  var lane: int32 = thread.x;
+  var quad: float32 global align(16)* = src + lane * 4;
+  var pair: float32 global align(8)* = src + lane * 2 + 2;
+  var any: float32 global* = src + lane + 1;
+  out[lane] = sum4(quad) + sum4(src + 8) + sum2(pair) + any[0];
+}

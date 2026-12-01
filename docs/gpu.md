@@ -345,6 +345,13 @@ var offset: Quad = (Quad)(lane * 4);
 row = (float32 global align(16)*)&rows[offset];
 ```
 
+Pointer arithmetic keeps the claim only as far as the offset proves it. With
+`rows: float32 global align(16)*`, `rows + lane * 4` is still `align(16)`,
+`rows + lane * 2 + 2` is `align(8)`, and `rows + 1` is a plain
+`float32 global*`, so handing `rows + 1` to a helper that takes an
+`align(16)` pointer is an error where it was once a 16-byte load from a 4-byte
+address.
+
 A declared alignment is what licenses a vector access: four adjacent `f32`
 loads through a `float32 global align(16)*` become one `ld.global.v4.f32`, and
 two through an `align(8)` pointer become one `ld.global.v2.f32`. Without the

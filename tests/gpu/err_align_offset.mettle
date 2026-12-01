@@ -1,0 +1,7 @@
+@noinline fn sum4(p: float32 global align(16)*) -> float32 {
+  return p[0] + p[1] + p[2] + p[3];
+}
+
+kernel(block = 64) skew(src: float32 global align(16)*, out: float32 global*) {
+  out[thread.x] = sum4(src + 1);
+}

@@ -3141,6 +3141,8 @@ $cases = @(
   @{ Name = "err_gpu_unroll_runtime_bound"; Path = "tests/gpu/err_unroll_runtime_bound.mettle"; ShouldSucceed = $false; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10"); Pattern = "cannot fully unroll this loop: its trip count is not known while compiling" },
   @{ Name = "err_unroll_full_counter"; Path = "tests/err_unroll_full_counter.mettle"; ShouldSucceed = $false; Args = @("-O"); Pattern = "cannot fully unroll this loop: its body writes the counter" },
   @{ Name = "err_gpu_stream_shared"; Path = "tests/gpu/err_stream_shared.mettle"; ShouldSucceed = $false; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10"); Pattern = "'shared' memory does not pass through them" },
+  @{ Name = "err_gpu_align_offset"; Path = "tests/gpu/err_align_offset.mettle"; ShouldSucceed = $false; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10"); Pattern = "float32 global\*" },
+  @{ Name = "gpu_align_offset"; Path = "tests/gpu/align_offset.mettle"; ShouldSucceed = $true; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10") },
   @{ Name = "err_gpu_subgroup_varying_guard"; Path = "tests/err_gpu_subgroup_varying_guard.mettle"; ShouldSucceed = $false; Args = @("-O", "--emit-ptx"); Pattern = "subgroup collective is control-dependent on a work-item-varying condition" },
   @{ Name = "err_gpu_subgroup_wrong_divisor"; Path = "tests/err_gpu_subgroup_wrong_divisor.mettle"; ShouldSucceed = $false; Args = @("--emit-ptx"); Pattern = "subgroup collective is control-dependent on a work-item-varying condition" },
   @{ Name = "err_gpu_kernel_block_range"; Path = "tests/err_gpu_kernel_block_range.mettle"; ShouldSucceed = $false; Pattern = "Kernel block dimension must be between 1 and 1024" },

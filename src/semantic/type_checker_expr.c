@@ -5311,6 +5311,44 @@ static int binary_operand_types(TypeChecker *checker, BinaryExpression *binop,
                                           *left_type) >= 0;
 }
 
+static const char *type_checker_space_word(unsigned char space) {
+  switch (space) {
+  case DEVICE_SPACE_GLOBAL: return " global";
+  case DEVICE_SPACE_SHARED: return " shared";
+  case DEVICE_SPACE_CONSTANT: return " constant";
+  case DEVICE_SPACE_LOCAL: return " local";
+  default: return "";
+  }
+}
+
+static Type *type_checker_offset_pointer(TypeChecker *checker, Type *pointer,
+                                         ASTNode *offset) {
+  Type *element = pointer->base_type;
+  if (pointer->kind != TYPE_POINTER || !pointer->declared_align || !element ||
+      element->size == 0) {
+    return pointer;
+  }
+  size_t stride = element->size;
+  size_t multiple = type_checker_expression_multiple_of(checker, offset, 0);
+  size_t reached = multiple > 4096 / stride ? 4096 : multiple * stride;
+  reached &= ~reached + 1;
+  if (reached >= pointer->declared_align) {
+    return pointer;
+  }
+  size_t natural = element->alignment ? element->alignment : stride;
+  size_t align = reached > natural ? reached : 0;
+  char qualifiers[64];
+  int used = snprintf(qualifiers, sizeof(qualifiers), "%s%s",
+                      type_checker_space_word(pointer->device_space),
+                      pointer->cache_policy ? " stream" : "");
+  if (align) {
+    snprintf(qualifiers + used, sizeof(qualifiers) - (size_t)used,
+             " align(%zu)", align);
+  }
+  return type_checker_device_pointer_to(checker, element, pointer->device_space,
+                                        align, qualifiers);
+}
+
 Type *type_checker_check_binary_expression(TypeChecker *checker,
                                            BinaryExpression *binop,
                                            SourceLocation location) {
@@ -5373,14 +5411,14 @@ Type *type_checker_check_binary_expression(TypeChecker *checker,
       }
       if (strcmp(op, "+") == 0) {
         if (left_is_pointer && right_is_integer) {
-          return left_type;
+          return type_checker_offset_pointer(checker, left_type, binop->right);
         }
         if (right_is_pointer && left_is_integer) {
-          return right_type;
+          return type_checker_offset_pointer(checker, right_type, binop->left);
         }
       } else {
         if (left_is_pointer && right_is_integer) {
-          return left_type;
+          return type_checker_offset_pointer(checker, left_type, binop->right);
         }
         if (left_is_pointer && right_is_pointer &&
             type_checker_types_equal(left_type, right_type)) {
