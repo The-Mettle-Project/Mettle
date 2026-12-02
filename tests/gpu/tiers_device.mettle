@@ -1,0 +1,87 @@
+import "std/io";
+import "std/mem";
+import "std/gpu";
+
+kernel(block = 64) plain(x: uint32 global*, out: uint32 global*) {
+  var i: int32 = block.x * 64 + thread.x;
+  out[i] = x[i] + (uint32)1;
+}
+
+kernel(block = 64) staged(x: uint32 global*, out: uint32 global*) {
+  workgroup var tile: uint32[256];
+  var base: int32 = thread.x * 4;
+  async_copy_workgroup(&tile[base], x + block.x * 256 + base, 4, transaction: 16, cache: global);
+  async_copy_commit();
+  async_copy_wait(0);
+  barrier(workgroup, acq_rel);
+  out[block.x * 256 + base] = tile[252 - base];
+}
+
+kernel(block = 64) counted(x: uint32 global*, out: uint32 global*) {
+  workgroup var bar: uint64[1];
+  var done: uint64 shared* = (uint64 shared*)&bar[0];
+  if (thread.x == 0) {
+    mbarrier_init(done, 64);
+    fence_mbarrier_init();
+  }
+  barrier(workgroup, acq_rel);
+  mbarrier_arrive(done);
+  mbarrier_wait_parity(done, 0);
+  out[block.x * 64 + thread.x] = x[block.x * 64 + thread.x] + (uint32)2;
+}
+
+kernel(block = 64, needs = sm_80) packed(x: uint32 global*, out: uint32 global*) {
+  var a: uint32 = x[block.x * 64 + thread.x];
+  var r: uint32 = 0;
+  asm {
+    popc.b32 {r}, {a};
+  }
+  out[block.x * 64 + thread.x] = r;
+}
+
+kernel(block = 64, needs = sm_999a) nowhere(x: uint32 global*, out: uint32 global*) {
+  out[thread.x] = x[thread.x];
+}
+
+fn main() -> int32 {
+  if (gpu_init() == 0) { return 99; }
+  var capability: int32 = gpu_compute_capability(0);
+  var tier: int32 = gpu_kernel_tier();
+  var n: int32 = 1024;
+  var host: uint32* = (uint32*)malloc((int64)n * 4);
+  var got: uint32* = (uint32*)malloc((int64)n * 4);
+  for i in 0..n { host[i] = (uint32)(i * 7); }
+  var src: int64 = gpu_malloc((int64)n * 4);
+  var out: int64 = gpu_malloc((int64)n * 4);
+  gpu_to_device(src, (uint8*)host, (int64)n * 4);
+  var wrong: int32 = 0;
+  var ran: int32 = 0;
+
+  dispatch plain[grid: (4, 1, 1), block: (64, 1, 1)](src, out);
+  gpu_to_host((uint8*)got, out, 256 * 4);
+  for i in 0..256 { if (got[i] != host[i] + (uint32)1) { wrong = wrong + 1; } }
+  ran = ran + 1;
+
+  if (gpu_has_kernel("staged")) {
+    dispatch staged[grid: (2, 1, 1), block: (64, 1, 1)](src, out);
+    gpu_to_host((uint8*)got, out, 512 * 4);
+    for i in 0..128 {
+      var blk: int32 = (i / 64) * 256;
+      var t: int32 = (i % 64) * 4;
+      if (got[blk + t] != host[blk + 252 - t]) { wrong = wrong + 1; }
+    }
+    ran = ran + 1;
+  }
+  if (gpu_has_kernel("counted")) {
+    dispatch counted[grid: (2, 1, 1), block: (64, 1, 1)](src, out);
+    gpu_to_host((uint8*)got, out, 128 * 4);
+    for i in 0..128 { if (got[i] != host[i] + (uint32)2) { wrong = wrong + 1; } }
+    ran = ran + 1;
+  }
+  if (gpu_has_kernel("nowhere")) { wrong = wrong + 1000; }
+  println("tier {tier} on compute capability {capability}: {ran} kernels ran, {wrong} wrong");
+  gpu_free(src);
+  gpu_free(out);
+  if (wrong != 0) { return 1; }
+  return 0;
+}

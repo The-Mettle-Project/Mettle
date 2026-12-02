@@ -170,6 +170,8 @@ typedef struct {
   ASTNode *kernel_block_expression;
   int kernel_threads_per_item;
   AstKernelRoles kernel_roles;
+  int kernel_needs;
+  char kernel_needs_variant;
   char *link_name;
   char **type_params;
   char **type_param_traits;

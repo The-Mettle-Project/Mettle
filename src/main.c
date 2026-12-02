@@ -3603,6 +3603,58 @@ static int confirm_tile_residency(const IRProgram *program,
   return ok;
 }
 
+static int confirm_tier_assembles(const char *ptx_path, const char *arch,
+                                  const char *source) {
+  char cubin[512];
+  char command[1200];
+  char line[512];
+  char real_arch[64];
+  int status;
+  if (!gpu_detect_ptxas_version()) {
+    fprintf(stderr,
+            "note: tier %s of '%s' is unproven: ptxas is not on PATH, so "
+            "nothing assembled it for that target\n",
+            arch ? arch : "?", source ? source : "?");
+    return 1;
+  }
+  snprintf(real_arch, sizeof(real_arch), "%s", arch ? arch : "sm_121a");
+  if (strncmp(real_arch, "compute_", 8) == 0) {
+    snprintf(real_arch, sizeof(real_arch), "sm_%s", (arch ? arch : "") + 8);
+  }
+  snprintf(cubin, sizeof(cubin), "%s.tier.cubin", ptx_path);
+  snprintf(command, sizeof(command), "ptxas -arch=%s \"%s\" -o \"%s\" 2>&1",
+           real_arch, ptx_path, cubin);
+#ifdef _WIN32
+  FILE *pipe = _popen(command, "r");
+#else
+  FILE *pipe = popen(command, "r");
+#endif
+  if (!pipe) {
+    fprintf(stderr, "note: tier %s of '%s' is unproven: ptxas could not be "
+                    "started\n",
+            arch ? arch : "?", source ? source : "?");
+    return 1;
+  }
+  while (fgets(line, sizeof(line), pipe)) {
+    fputs(line, stderr);
+  }
+#ifdef _WIN32
+  status = _pclose(pipe);
+#else
+  status = pclose(pipe);
+#endif
+  remove(cubin);
+  if (status != 0) {
+    fprintf(stderr,
+            "error: ptxas refuses tier %s of '%s'. A kernel whose inline PTX "
+            "that target cannot assemble states its floor in its header, "
+            "kernel(block = N, needs = sm_NN), and the tier leaves it out\n",
+            arch ? arch : "?", source ? source : "?");
+    return 0;
+  }
+  return 1;
+}
+
 typedef struct {
   char entry[256];
   int registers;
@@ -4506,6 +4558,11 @@ static DriverFlagResult parse_flag_gpu(CompilerOptions *options,
     options->gpu_checks = 1;
   } else if (strcmp(argv[i], "--no-gpu-line-tables") == 0) {
     options->gpu_no_line_tables = 1;
+  } else if (strcmp(argv[i], "--gpu-tier") == 0) {
+    options->gpu_tier = 1;
+  } else if (strncmp(argv[i], "--gpu-tiers=", 12) == 0) {
+    options->gpu_tiers = argv[i] + 12;
+    options->gpu_tier = 1;
   } else if (strcmp(argv[i], "--device-image") == 0) {
     options->device_image = 1;
   } else if (strncmp(argv[i], "--explain-fragment=", 19) == 0) {
@@ -5083,6 +5140,15 @@ static int mettle_check_target_options(CompilerOptions *options,
 
   if (options->tracy && !flags->build_executable) {
     fprintf(stderr, "Error: --tracy requires --build\n");
+    free((void *)options->import_directories);
+    free((void *)options->link_arguments);
+    return 1;
+  }
+
+  if (options->gpu_tiers && flags->gpu_arch_explicit) {
+    fprintf(stderr,
+            "Error: --gpu-tiers names every target the build is for, so it "
+            "does not go with --gpu-arch\n");
     free((void *)options->import_directories);
     free((void *)options->link_arguments);
     return 1;
@@ -6937,7 +7003,8 @@ static int compile_emit_ptx(IRProgram *ir_program, ASTNode *program,
                                 options->ptx_tensor_tuple_budget,
                                 options->gpu_checks,
                                 options->report_gpu_types,
-                                options->gpu_no_line_tables};
+                                options->gpu_no_line_tables,
+                                options->gpu_tier};
   int ok;
 
   if (!ir_program_bind_device_asm(ir_program, &ptx_err)) {
@@ -6981,6 +7048,12 @@ static int compile_emit_ptx(IRProgram *ir_program, ASTNode *program,
     ir_explain_target_flush("PTX");
   }
   if (!confirm_tile_residency(ir_program, output_filename, options->ptx_target,
+                              input_filename)) {
+    remove(output_filename);
+    return 1;
+  }
+  if (options->gpu_tier &&
+      !confirm_tier_assembles(output_filename, options->ptx_target,
                               input_filename)) {
     remove(output_filename);
     return 1;
@@ -8042,7 +8115,7 @@ static int compile_stage_lower_ir(CompileContext *ctx) {
 static int compile_device_flag(const char *argument) {
   static const char *const exact[] = {"-O",        "-O1",          "-O2",
                                       "-O3",       "--release",    "--gpu-checks",
-                                      NULL};
+                                      "--no-gpu-line-tables",      NULL};
   static const char *const prefixes[] = {"--gpu-arch=", "--ptx-version=",
                                          "--gpu-tensor-tuple-budget=",
                                          "--stdlib=", NULL};
@@ -8123,6 +8196,20 @@ static void compile_device_failure(const char *stem, char *message,
   remove(path);
 }
 
+static const char *g_device_child_tier = NULL;
+
+static int compile_next_tier(const char **cursor, char *tier, size_t size) {
+  const char *start = *cursor;
+  size_t length = 0;
+  while (start && *start == ',') start++;
+  if (!start || !*start) return 0;
+  while (start[length] && start[length] != ',') length++;
+  snprintf(tier, size, "--gpu-arch=%.*s", (int)(length < 48 ? length : 48),
+           start);
+  *cursor = start + length;
+  return 1;
+}
+
 static char *compile_device_child(CompileContext *ctx, int metal, int report,
                                   int report_only) {
   const CompilerOptions *options = ctx->options;
@@ -8153,8 +8240,11 @@ static char *compile_device_child(CompileContext *ctx, int metal, int report,
   if (options->release && !compile_argv_has_prefix("--release")) {
     argv_list[used++] = "--release";
   }
-  if (!metal && !compile_target_is_build_host() &&
-      !compile_argv_has_prefix("--gpu-arch=")) {
+  if (!metal && g_device_child_tier) {
+    argv_list[used++] = g_device_child_tier;
+    argv_list[used++] = "--gpu-tier";
+  } else if (!metal && !compile_target_is_build_host() &&
+             !compile_argv_has_prefix("--gpu-arch=")) {
     argv_list[used++] = "--gpu-arch=gb10";
   }
   if (report) {
@@ -8253,6 +8343,54 @@ static int compile_stage_embed_kernels(CompileContext *ctx) {
                                          register_name)
                ? COMPILE_CONTINUE
                : 1;
+  }
+  if (!metal) {
+    const char *cursor = options->gpu_tiers;
+    char tier[64];
+    size_t size = 0;
+    int built = 0;
+    for (;;) {
+      char *one = NULL;
+      char *grown = NULL;
+      size_t length = 0;
+      if (options->gpu_tiers
+              ? !compile_next_tier(&cursor, tier, sizeof(tier))
+              : built) {
+        break;
+      }
+      g_device_child_tier = options->gpu_tiers ? tier : NULL;
+      one = compile_device_child(ctx, 0, report && !built, 0);
+      g_device_child_tier = NULL;
+      built++;
+      length = one ? strlen(one) : 0;
+      grown = one ? realloc(image, size + length + 2) : NULL;
+      if (!grown) {
+        free(one);
+        free(image);
+        image = NULL;
+        break;
+      }
+      image = grown;
+      memcpy(image + size, one, length + 1);
+      size += length + 1;
+      image[size] = '\0';
+      free(one);
+    }
+    if (!image) {
+      fprintf(stderr, "error: the kernels in %s did not compile for the GPU\n",
+              ctx->input_filename);
+      return 1;
+    }
+    embedded = ir_program_embed_device_image(
+        ctx->ir_program, image, size,
+        mtlc_type_array(mtlc_type_scalar(MTLC_TYPE_UINT8), size + 1),
+        register_name);
+    free(image);
+    if (!embedded) {
+      fprintf(stderr, "Error: could not build the kernels into the program\n");
+      return 1;
+    }
+    return COMPILE_CONTINUE;
   }
   image = compile_device_child(ctx, metal, report, 0);
   if (!image) {
@@ -8517,7 +8655,61 @@ static int backend_ptx_selected(const CompilerOptions *options) {
   return options->emit_ptx;
 }
 
+static int compile_emit_ptx_tiers(CompileContext *ctx) {
+  const char *cursor = ctx->options->gpu_tiers;
+  const char *dot = strrchr(ctx->output_filename, '.');
+  char *self = get_executable_path(g_compiler_argc ? g_compiler_argv[0] : NULL);
+  const char **argv_list = calloc((size_t)g_compiler_argc + 12u, sizeof(*argv_list));
+  char tier[64];
+  char path[4200];
+  int built = 0;
+  int status = 0;
+  if (!self || !argv_list) {
+    free(self);
+    free(argv_list);
+    return 1;
+  }
+  if (dot && (strchr(dot, '/') || strchr(dot, '\\'))) {
+    dot = NULL;
+  }
+  while (status == 0 && compile_next_tier(&cursor, tier, sizeof(tier))) {
+    size_t used = 0;
+    if (built) {
+      size_t stem = dot ? (size_t)(dot - ctx->output_filename)
+                        : strlen(ctx->output_filename);
+      snprintf(path, sizeof(path), "%.*s.%s%s", (int)stem,
+               ctx->output_filename, tier + 11, dot ? dot : "");
+    } else {
+      snprintf(path, sizeof(path), "%s", ctx->output_filename);
+    }
+    argv_list[used++] = self;
+    argv_list[used++] = "--emit-ptx";
+    argv_list[used++] = "--gpu-tier";
+    used = compile_device_flags(argv_list, used);
+    argv_list[used++] = tier;
+    if (ctx->options->report_occupancy) {
+      argv_list[used++] = "--report-occupancy";
+    }
+    argv_list[used++] = ctx->input_filename;
+    argv_list[used++] = "-o";
+    argv_list[used++] = path;
+    argv_list[used] = NULL;
+    status = mettle_run_process(self, argv_list);
+    built++;
+  }
+  free(self);
+  free(argv_list);
+  if (!built) {
+    fprintf(stderr, "Error: --gpu-tiers names no tier\n");
+    return 1;
+  }
+  return status != 0;
+}
+
 static int backend_ptx_run(CompileContext *ctx) {
+  if (ctx->options->gpu_tiers) {
+    return compile_emit_ptx_tiers(ctx);
+  }
   return compile_emit_ptx(ctx->ir_program, ctx->program, ctx->code_generator,
                           ctx->options, ctx->input_filename,
                           ctx->output_filename, &ctx->profile);
@@ -9186,6 +9378,14 @@ void print_usage(const char *program_name) {
          "                      there is none), gb10, portable (compute_75),\n"
          "                      sm_NN, or compute_NN\n");
   printf("  --ptx-version=M.m   Override the emitted PTX ISA version\n");
+  printf("  --gpu-tier          Build one tier: leave out each kernel the target\n"
+         "                      cannot run (its `needs`, or a construct the\n"
+         "                      target lacks) and assemble the rest with ptxas\n");
+  printf("  --gpu-tiers=A,B,..  Build every named tier, highest first. With\n"
+         "                      --emit-ptx: one module a tier (out.ptx, then\n"
+         "                      out.<tier>.ptx). With --build: all of them in\n"
+         "                      the executable, which loads the first its GPU\n"
+         "                      runs\n");
   printf("  --no-gpu-line-tables\n"
          "                      Leave the .file and .loc line table out of the\n"
          "                      emitted PTX\n");

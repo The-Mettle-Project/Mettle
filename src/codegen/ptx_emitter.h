@@ -13,6 +13,7 @@ typedef struct {
   int checks;
   int report_types;
   int no_line_tables;
+  int tier;
 } PtxEmitOptions;
 
 int ptx_emit_program(IRProgram *program, CodeGenerator *generator, FILE *out,

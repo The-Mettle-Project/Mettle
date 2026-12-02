@@ -371,6 +371,8 @@ typedef struct {
   int is_exported;
   int kernel_block[3];
   int kernel_threads_per_item;
+  int kernel_needs;
+  char kernel_needs_variant;
 } IRFunction;
 
 typedef struct {

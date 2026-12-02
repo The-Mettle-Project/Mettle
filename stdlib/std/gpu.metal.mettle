@@ -376,6 +376,18 @@ export fn mtlc_gpu_register_module(source: uint8*) {
   g_gpu_embedded_source = source;
 }
 
+export fn gpu_kernel_tier() -> int32 { return 0; }
+
+export fn gpu_has_kernel(name: cstring) -> bool {
+  if (g_gpu_bound_module == 0 && g_gpu_embedded_source != (uint8*)0) {
+    if (gpu_init() == 0 || gpu_module(g_gpu_embedded_source) == 0) {
+      return false;
+    }
+  }
+  if (g_gpu_bound_module == 0) { return false; }
+  return __mtlc_metal_kernel(name) != 0;
+}
+
 export fn mtlc_gpu_kernel_handle(name: cstring) -> int64 {
   if (g_gpu_bound_module == 0 && g_gpu_embedded_source != (uint8*)0) {
     if (gpu_init() == 0 || gpu_module(g_gpu_embedded_source) == 0) {

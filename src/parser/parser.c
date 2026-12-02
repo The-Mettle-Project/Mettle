@@ -7496,7 +7496,9 @@ static int parser_parse_kernel_attributes(Parser *parser,
                                           int *kernel_block,
                                           ASTNode **block_expression,
                                           int *kernel_threads_per_item,
-                                          AstKernelRoles *roles) {
+                                          AstKernelRoles *roles,
+                                          int *kernel_needs,
+                                          char *kernel_needs_variant) {
   parser_advance(parser);
   if (parser->current_token.type != TOKEN_IDENTIFIER ||
       strcmp(parser->current_token.value, "block") != 0) {
@@ -7570,13 +7572,40 @@ static int parser_parse_kernel_attributes(Parser *parser,
       if (!parser_parse_kernel_roles(parser, roles)) return 0;
       continue;
     }
+    if (parser->current_token.type == TOKEN_IDENTIFIER &&
+        strcmp(parser->current_token.value, "needs") == 0 && !*kernel_needs) {
+      const char *target;
+      char *end = NULL;
+      long arch;
+      parser_advance(parser);
+      if (!parser_expect(parser, TOKEN_EQUALS)) return 0;
+      target = parser->current_token.type == TOKEN_IDENTIFIER
+                   ? parser->current_token.value
+                   : NULL;
+      arch = target && strncmp(target, "sm_", 3) == 0
+                 ? strtol(target + 3, &end, 10)
+                 : 0;
+      if (arch < 30 || arch > 999 || !end ||
+          (end[0] != '\0' && (end[0] != 'a' || end[1] != '\0'))) {
+        parser_set_error(parser,
+                         "Expected the lowest target the kernel runs on "
+                         "(needs = sm_90, or needs = sm_90a for one "
+                         "architecture only)");
+        return 0;
+      }
+      *kernel_needs = (int)arch;
+      *kernel_needs_variant = end[0];
+      parser_advance(parser);
+      continue;
+    }
     if (parser->current_token.type != TOKEN_IDENTIFIER ||
         strcmp(parser->current_token.value, "per") != 0 ||
         *kernel_threads_per_item) {
       parser_set_error(parser,
-                       "Expected 'per' or 'roles' after the kernel block shape "
-                       "(kernel(block = N, per = warp), "
-                       "kernel(block = N, roles = (compute: 8, loader: 1)))");
+                       "Expected 'per', 'roles' or 'needs' after the kernel "
+                       "block shape (kernel(block = N, per = warp), "
+                       "kernel(block = N, roles = (compute: 8, loader: 1)), "
+                       "kernel(block = N, needs = sm_90))");
       return 0;
     }
     parser_advance(parser);
@@ -7628,12 +7657,15 @@ ASTNode *parser_parse_function_declaration(Parser *parser) {
   ASTNode *kernel_block_expression = NULL;
   int kernel_threads_per_item = 0;
   AstKernelRoles kernel_roles;
+  int kernel_needs = 0;
+  char kernel_needs_variant = 0;
   memset(&kernel_roles, 0, sizeof(kernel_roles));
   if (is_kernel && parser->current_token.type == TOKEN_LPAREN &&
       !parser_parse_kernel_attributes(parser, kernel_block,
                                       &kernel_block_expression,
                                       &kernel_threads_per_item,
-                                      &kernel_roles)) {
+                                      &kernel_roles, &kernel_needs,
+                                      &kernel_needs_variant)) {
     ast_destroy_node(kernel_block_expression);
     return NULL;
   }
@@ -8009,6 +8041,8 @@ ASTNode *parser_parse_function_declaration(Parser *parser) {
     kernel_block_expression = NULL;
     func_data->kernel_threads_per_item = kernel_threads_per_item;
     func_data->kernel_roles = kernel_roles;
+    func_data->kernel_needs = kernel_needs;
+    func_data->kernel_needs_variant = kernel_needs_variant;
     if (link_name) {
       func_data->link_name = strdup(link_name);
       if (!func_data->link_name) {

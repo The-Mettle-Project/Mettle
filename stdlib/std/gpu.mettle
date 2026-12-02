@@ -511,6 +511,8 @@ fn __mtlc_gpu_report(what: string, status: int32) {
   __mtlc_gpu_fputs(__mtlc_gpu_cstr(")\n"), err);
 }
 
+var g_gpu_ordinal: int32 = 0;
+
 export fn gpu_init() -> int64 { return gpu_init_on(0); }
 
 export fn gpu_init_on(ordinal: int32) -> int64 {
@@ -534,6 +536,7 @@ export fn gpu_init_on(ordinal: int32) -> int64 {
     __mtlc_gpu_report("mettle: no such GPU", status);
     return 0;
   }
+  g_gpu_ordinal = ordinal;
   var ctx: int64 = 0;
   status = cuCtxCreate_v2(&ctx, 8, dev);
   if (status != 0) {
@@ -986,14 +989,67 @@ export fn mtlc_gpu_register_module(image: uint8*) {
   g_gpu_embedded_image = image;
 }
 
+var g_gpu_embedded_tier: int32 = 0;
+
+fn __mtlc_gpu_image_target(image: uint8*, exact: int32*) -> int32 {
+  var i: int32 = 0;
+  exact[0] = 0;
+  while (i < 512 && image[i] != 0) {
+    if (image[i] == 46 && image[i + 1] == 116 && image[i + 2] == 97 &&
+        image[i + 3] == 114 && image[i + 4] == 103 && image[i + 5] == 101 &&
+        image[i + 6] == 116 && image[i + 7] == 32) {
+      var at: int32 = i + 8;
+      var arch: int32 = 0;
+      while (image[at] != 0 && image[at] != 95) { at = at + 1; }
+      if (image[at] == 95) { at = at + 1; }
+      while (image[at] >= 48 && image[at] <= 57) {
+        arch = arch * 10 + ((int32)image[at] - 48);
+        at = at + 1;
+      }
+      if (image[at] == 97) { exact[0] = 1; }
+      return arch;
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+
+fn __mtlc_gpu_pick_image(images: uint8*) -> uint8* {
+  var capability: int32 = gpu_compute_capability(g_gpu_ordinal);
+  var image: uint8* = images;
+  if (capability <= 0) {
+    var only: int32 = 0;
+    g_gpu_embedded_tier = __mtlc_gpu_image_target(images, &only);
+    return images;
+  }
+  while (image[0] != 0) {
+    var exact: int32 = 0;
+    var arch: int32 = __mtlc_gpu_image_target(image, &exact);
+    if (arch == 0 || (exact != 0 && arch == capability) ||
+        (exact == 0 && arch <= capability)) {
+      g_gpu_embedded_tier = arch;
+      return image;
+    }
+    while (image[0] != 0) { image = image + 1; }
+    image = image + 1;
+  }
+  return (uint8*)0;
+}
+
 fn __mtlc_gpu_embedded_module() -> int64 {
   if (g_gpu_embedded_module != 0 || g_gpu_embedded_image == (uint8*)0) {
     return g_gpu_embedded_module;
   }
   var status: int32 = 0;
-  var mod: int64 = __mtlc_gpu_load_image(g_gpu_embedded_image, &status);
+  var image: uint8* = __mtlc_gpu_pick_image(g_gpu_embedded_image);
+  if (image == (uint8*)0) {
+    __mtlc_gpu_note("mettle: none of the kernel tiers built into this program runs on this GPU (compute capability {gpu_compute_capability(g_gpu_ordinal)})\n");
+    __mtlc_gpu_process_exit(1);
+  }
+  var mod: int64 = __mtlc_gpu_load_image(image, &status);
   if (mod == 0 && status == 201 && gpu_init() != 0) {
-    mod = __mtlc_gpu_load_image(g_gpu_embedded_image, &status);
+    image = __mtlc_gpu_pick_image(g_gpu_embedded_image);
+    mod = __mtlc_gpu_load_image(image, &status);
   }
   if (mod == 0) {
     __mtlc_gpu_report("mettle: the kernels built into this program would not load", status);
@@ -1006,6 +1062,27 @@ fn __mtlc_gpu_embedded_module() -> int64 {
   }
   g_gpu_embedded_module = mod;
   return mod;
+}
+
+export fn gpu_kernel_tier() -> int32 {
+  if (__mtlc_gpu_embedded_module() == 0) { return 0; }
+  return g_gpu_embedded_tier;
+}
+
+export fn gpu_has_kernel(name: cstring) -> bool {
+  var handle: int64 = 0;
+  var embedded: int64 = __mtlc_gpu_embedded_module();
+  if (embedded != 0 && cuModuleGetFunction(&handle, embedded, name) == 0 &&
+      handle != 0) {
+    return true;
+  }
+  handle = 0;
+  if (g_gpu_bound_module != 0 &&
+      cuModuleGetFunction(&handle, g_gpu_bound_module, name) == 0 &&
+      handle != 0) {
+    return true;
+  }
+  return false;
 }
 
 export fn mtlc_gpu_kernel_handle(name: cstring) -> int64 {

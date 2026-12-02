@@ -511,6 +511,8 @@ IRFunction *ir_lower_function(IRLoweringContext *context,
   function->kernel_block[1] = function_data->kernel_block[1];
   function->kernel_block[2] = function_data->kernel_block[2];
   function->kernel_threads_per_item = function_data->kernel_threads_per_item;
+  function->kernel_needs = function_data->kernel_needs;
+  function->kernel_needs_variant = function_data->kernel_needs_variant;
   context->current_function_simd_default = function_data->simd_mode;
   ir_local_bindings_reset(context);
   if (!ir_function_set_parameters(function,

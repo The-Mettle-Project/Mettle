@@ -42,6 +42,8 @@ typedef struct {
   int report_sms;
   int gpu_checks;
   int gpu_no_line_tables;
+  int gpu_tier;
+  const char *gpu_tiers;
   int device_image;
   const char *explain_fragment;
   int device_report_only;

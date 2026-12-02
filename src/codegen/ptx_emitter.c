@@ -8647,6 +8647,51 @@ static char ptx_target_variant(const char *target) {
   return (*tail == 'a' || *tail == 'f') ? *tail : '\0';
 }
 
+static int ptx_kernel_fits(const IRFunction *function, int arch, char variant) {
+  if (!function || !function->is_kernel || !function->kernel_needs) return 1;
+  if (function->kernel_needs_variant == 'a') {
+    return arch == function->kernel_needs && variant == 'a';
+  }
+  return arch >= function->kernel_needs;
+}
+
+static char *ptx_needs_message(const IRFunction *function, const char *target,
+                               int tier) {
+  char text[384];
+  const char *variant = function->kernel_needs_variant == 'a' ? "a" : "";
+  if (tier) {
+    snprintf(text, sizeof(text), "it needs sm_%d%s", function->kernel_needs,
+             variant);
+  } else {
+    snprintf(text, sizeof(text),
+             "PTX: kernel '%s' needs sm_%d%s and this build targets %s; "
+             "--gpu-tier leaves it out of a lower tier",
+             function->name ? function->name : "?", function->kernel_needs,
+             variant, target);
+  }
+  return strdup(text);
+}
+
+static const char *ptx_left_out_callee(const IRProgram *program,
+                                       const IRFunction *function,
+                                       const unsigned char *left_out) {
+  for (size_t i = 0; function && i < function->instruction_count; i++) {
+    const IRInstruction *in = &function->instructions[i];
+    if (in->op != IR_OP_CALL || in->intrinsic != MTLC_INTRINSIC_NONE ||
+        !in->text) {
+      continue;
+    }
+    for (size_t f = 0; f < program->function_count; f++) {
+      const IRFunction *callee = program->functions[f];
+      if (left_out[f] && callee && callee->name &&
+          strcmp(callee->name, in->text) == 0) {
+        return callee->name;
+      }
+    }
+  }
+  return NULL;
+}
+
 static void ptx_print_type_report(void) {
   long long total = g_ptx_spaced_accesses + g_ptx_generic_accesses;
   fprintf(stderr,
@@ -8804,22 +8849,48 @@ int ptx_emit_program(IRProgram *program, CodeGenerator *generator, FILE *out,
     }
   }
   fputc('\n', out);
-  for (size_t oi = 0; oi < graph.count; oi++) {
+  int tier = options && options->tier;
+  unsigned char *left_out = calloc(program->function_count + 1, 1);
+  for (size_t oi = 0; left_out && oi < graph.count; oi++) {
     size_t i = graph.order[oi];
+    IRFunction *function = program->functions[i];
     char *ferr = NULL;
-    emit_function(program, i, generator, out, ptx_target_arch(target),
-                  ptx_target_variant(target), isa_major, isa_minor,
-                  tensor_tuple_budget, &ferr);
+    const char *callee = ptx_left_out_callee(program, function, left_out);
+    if (!ptx_kernel_fits(function, ptx_target_arch(target),
+                         ptx_target_variant(target))) {
+      ferr = ptx_needs_message(function, target, tier);
+    } else if (callee) {
+      size_t length = strlen(callee) + 64;
+      ferr = malloc(length);
+      if (ferr) snprintf(ferr, length, "it calls '%s', which is left out", callee);
+    } else {
+      emit_function(program, i, generator, out, ptx_target_arch(target),
+                    ptx_target_variant(target), isa_major, isa_minor,
+                    tensor_tuple_budget, &ferr);
+    }
+    if (ferr && tier) {
+      left_out[i] = 1;
+      if (function->is_kernel) {
+        fprintf(out, "// left out of the %s tier: %s (%s)\n\n", target,
+                function->name ? function->name : "?", ferr);
+        fprintf(stderr, "tier %s leaves out %s: %s\n", target,
+                function->name ? function->name : "?", ferr);
+      }
+      free(ferr);
+      continue;
+    }
     if (ferr) {
       if (error) {
         *error = ferr;
       } else {
         free(ferr);
       }
+      free(left_out);
       ir_gpu_call_graph_destroy(&graph);
       return 0;
     }
   }
+  free(left_out);
   ir_gpu_call_graph_destroy(&graph);
   if (g_ptx_report_types) {
     ptx_print_type_report();

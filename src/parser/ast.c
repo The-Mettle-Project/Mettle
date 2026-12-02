@@ -178,6 +178,8 @@ static ASTNode *ast_clone_method_declaration(ASTNode *clone, const ASTNode *node
           : NULL;
   dst->kernel_threads_per_item = src->kernel_threads_per_item;
   dst->kernel_roles = src->kernel_roles;
+  dst->kernel_needs = src->kernel_needs;
+  dst->kernel_needs_variant = src->kernel_needs_variant;
   dst->link_name = ast_copy_string(src->link_name);
   dst->type_param_count = src->type_param_count;
   dst->type_params = ast_copy_string_array(src->type_params, src->type_param_count);
@@ -2092,6 +2094,8 @@ ASTNode *ast_create_function_declaration(const char *name, char **param_names,
   func_decl->kernel_block_expression = NULL;
   func_decl->kernel_threads_per_item = 0;
   memset(&func_decl->kernel_roles, 0, sizeof(func_decl->kernel_roles));
+  func_decl->kernel_needs = 0;
+  func_decl->kernel_needs_variant = 0;
   func_decl->link_name = NULL;
   func_decl->type_params = NULL;
   func_decl->type_param_traits = NULL;
