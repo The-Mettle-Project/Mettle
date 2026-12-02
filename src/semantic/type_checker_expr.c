@@ -817,6 +817,48 @@ static Type *type_checker_layout_copy_builtin(TypeChecker *checker,
   return checker->builtin_void;
 }
 
+static Type *type_checker_uniform_mark_builtin(TypeChecker *checker,
+                                               ASTNode *expression,
+                                               CallExpression *call,
+                                               int *handled) {
+  Type *value_type;
+  *handled = 0;
+  if (!call || !call->function_name || call->object ||
+      (strcmp(call->function_name, "workgroup_uniform") != 0 &&
+       strcmp(call->function_name, "subgroup_uniform") != 0) ||
+      !type_checker_module_has_kernel(checker)) {
+    return NULL;
+  }
+  *handled = 1;
+  if (call->argument_count != 1) {
+    type_checker_set_error_at_location(
+        checker, expression->location, "'%s' takes one value, got %llu",
+        call->function_name, (unsigned long long)call->argument_count);
+    return NULL;
+  }
+  value_type = type_checker_infer_type(checker, call->arguments[0]);
+  if (!value_type) return NULL;
+  if (value_type != checker->builtin_bool &&
+      !type_checker_is_integer_type(value_type) &&
+      !type_checker_is_floating_type(value_type) &&
+      value_type->kind != TYPE_POINTER) {
+    type_checker_set_error_at_location(
+        checker, call->arguments[0]->location,
+        "'%s' marks a bool, an integer, a float or a pointer, and this is "
+        "'%s'",
+        call->function_name, value_type->name ? value_type->name : "unknown");
+    return NULL;
+  }
+  if (!type_checker_declare_gpu_intrinsic(checker, call->function_name) &&
+      !symbol_table_lookup(checker->symbol_table, call->function_name)) {
+    type_checker_set_error_at_location(
+        checker, expression->location, "Out of memory declaring '%s'",
+        call->function_name);
+    return NULL;
+  }
+  return value_type;
+}
+
 static Type *type_checker_subgroup_builtin(TypeChecker *checker,
                                            ASTNode *expression,
                                            CallExpression *call,
@@ -4397,6 +4439,13 @@ static Type *type_checker_infer_call(TypeChecker *checker,
       Type *subgroup_type = type_checker_subgroup_builtin(
           checker, expression, call, &handled);
       if (handled) return subgroup_type;
+    }
+
+    {
+      int handled = 0;
+      Type *marked_type = type_checker_uniform_mark_builtin(
+          checker, expression, call, &handled);
+      if (handled) return marked_type;
     }
 
     if (call && call->object && call->object->type == AST_IDENTIFIER &&

@@ -193,6 +193,7 @@ typedef struct {
   unsigned memory_regions;
   unsigned char uniform_branch;
   unsigned char uniform_value;
+  unsigned char uniform_mark;
   unsigned char divergent_call;
   uint32_t async_copy_element_count;
   uint32_t async_copy_transaction_bytes;
@@ -230,6 +231,12 @@ typedef struct {
   const char *effect_signature;
   int c_variadic_fixed;
 } IRInstruction;
+
+enum {
+  IR_UNIFORM_MARK_NONE = 0,
+  IR_UNIFORM_MARK_SUBGROUP = 1,
+  IR_UNIFORM_MARK_WORKGROUP = 2
+};
 
 enum {
   IR_DIVERGENT_NONE = 0,
@@ -645,6 +652,7 @@ int ir_gpu_launch_is_indirect(const IRInstruction *instruction);
 int ir_program_build_gpu_call_graph(const IRProgram *program,
                                     IRGpuCallGraph *graph, char **error);
 void ir_gpu_call_graph_destroy(IRGpuCallGraph *graph);
+void ir_program_lower_uniform_marks(IRProgram *program);
 int ir_program_bind_device_asm(IRProgram *program, char **error);
 
 size_t ir_function_drop_dead_nops(IRFunction *function);

@@ -1,0 +1,31 @@
+export type Uniform<T> = T where uniform(value);
+
+kernel(block = 64) marked_types(count: uint32*, scale: float32*, wide: uint64*,
+                                table: float32**, x: float32*) {
+  workgroup var stage: float32[64];
+  var n: Uniform<uint32> = workgroup_uniform(count[0]);
+  var s: float32 = workgroup_uniform(scale[0]);
+  var w: uint64 = workgroup_uniform(wide[0]);
+  var row: float32* = workgroup_uniform(table[block.x]);
+  var on: bool = workgroup_uniform(count[1] != 0);
+  if ((uint32)block.x >= n) { return; }
+  stage[thread.x] = x[block.x * 64 + thread.x] * s;
+  barrier(workgroup, acq_rel);
+  if (on) {
+    barrier(workgroup, acq_rel);
+  }
+  if (w > (uint64)4) {
+    barrier(workgroup, acq_rel);
+  }
+  x[block.x * 64 + thread.x] = stage[63 - thread.x] + row[0];
+}
+
+kernel(block = 64) marked_subgroup(len: uint32*, x: float32*) {
+  var warp: int32 = thread.x >> 5;
+  var mine: uint32 = subgroup_uniform(len[warp]);
+  var sum: float32 = 0.0;
+  if (mine > (uint32)0) {
+    sum = subgroup_reduce_add(x[thread.x]);
+  }
+  x[thread.x] = sum;
+}

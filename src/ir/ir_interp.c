@@ -101,7 +101,6 @@ typedef struct {
   size_t line;
   IRInterpValue value;
   long long lane;
-  long long last_lane;
 } IIGpuUniform;
 
 typedef struct {
@@ -154,6 +153,7 @@ typedef struct IIGpuThread {
   int pure_declared;
   void *effects;
   size_t effect_count;
+  unsigned long long uniform_seen;
 } IIGpuThread;
 
 typedef struct {
@@ -5770,12 +5770,11 @@ static const char *ii_gpu_value_name(const IRFunction *fn, size_t index,
   return temp;
 }
 
-static int ii_gpu_check_uniform_value(IRInterpMachine *machine,
-                                      const IRFunction *fn, size_t index,
-                                      const IRInstruction *insn,
-                                      const IRInterpValue *value) {
+static int ii_gpu_check_uniform(IRInterpMachine *machine, const char *name,
+                                const IRInstruction *insn,
+                                const IRInterpValue *value,
+                                const char *claim, int whole_block) {
   IIGpuGrid *gpu = &machine->gpu;
-  const char *name = ii_gpu_value_name(fn, index, insn);
   long long warp = gpu->lane / II_GPU_SUBGROUP;
   if (!gpu->active) {
     return 1;
@@ -5783,21 +5782,22 @@ static int ii_gpu_check_uniform_value(IRInterpMachine *machine,
   for (size_t i = 0; i < gpu->uniform_count; i++) {
     IIGpuUniform *slot = &gpu->uniforms[i];
     if (slot->name != name || slot->line != insn->location.line ||
-        slot->lane / II_GPU_SUBGROUP != warp) {
+        (!whole_block && slot->lane / II_GPU_SUBGROUP != warp)) {
       continue;
     }
-    if (slot->last_lane == gpu->lane) {
+    if (!machine->gpu_current ||
+        (machine->gpu_current->uniform_seen >> i) & 1ull) {
       return 1;
     }
-    slot->last_lane = gpu->lane;
+    machine->gpu_current->uniform_seen |= 1ull << i;
     if (slot->value.is_float != value->is_float ||
         slot->value.term != value->term ||
         (value->is_float ? slot->value.f != value->f
                          : slot->value.i != value->i)) {
       snprintf(machine->detail, sizeof(machine->detail),
-               "'%s' at line %llu is typed uniform and work item %lld holds a "
+               "'%s' at line %llu is %s and work item %lld holds a "
                "different value from work item %lld",
-               name, (unsigned long long)insn->location.line, gpu->lane,
+               name, (unsigned long long)insn->location.line, claim, gpu->lane,
                slot->lane);
       machine->status = IR_INTERP_TRAP;
       return 0;
@@ -5810,9 +5810,19 @@ static int ii_gpu_check_uniform_value(IRInterpMachine *machine,
     slot->line = insn->location.line;
     slot->value = *value;
     slot->lane = gpu->lane;
-    slot->last_lane = gpu->lane;
+    if (machine->gpu_current) {
+      machine->gpu_current->uniform_seen |= 1ull << (gpu->uniform_count - 1);
+    }
   }
   return 1;
+}
+
+static int ii_gpu_check_uniform_value(IRInterpMachine *machine,
+                                      const IRFunction *fn, size_t index,
+                                      const IRInstruction *insn,
+                                      const IRInterpValue *value) {
+  return ii_gpu_check_uniform(machine, ii_gpu_value_name(fn, index, insn),
+                              insn, value, "typed uniform", 0);
 }
 
 static const char *ii_gpu_space_word(unsigned char space) {
@@ -6094,6 +6104,20 @@ static int ii_op_call(IRInterpMachine *machine, IIFrame *frame,
     if (!ii_gpu_device_call(machine, intrinsic, call_args, call_arg_count,
                             &call_result, &handled)) {
       return 0;
+    }
+    if (handled && (intrinsic == MTLC_INTRINSIC_GPU_UNIFORM_WORKGROUP ||
+                    intrinsic == MTLC_INTRINSIC_GPU_UNIFORM_SUBGROUP)) {
+      int whole = intrinsic == MTLC_INTRINSIC_GPU_UNIFORM_WORKGROUP;
+      if (!ii_gpu_check_uniform(machine, whole ? "workgroup_uniform"
+                                               : "subgroup_uniform",
+                                insn, &call_result,
+                                whole ? "marked the same in every work item "
+                                        "of the workgroup"
+                                      : "marked the same in every work item "
+                                        "of the subgroup",
+                                whole)) {
+        return 0;
+      }
     }
     if (handled) {
       return ii_store_dest(machine, frame, &insn->dest, &call_result);

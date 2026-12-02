@@ -1105,7 +1105,56 @@ static int ir_lower_ordinary_call(IRLoweringContext *context, IRFunction *functi
   return ir_lower_call_arguments(context, function, expression, out_value, call, is_func_ptr_var, destination, arguments, call_param_types, call_param_count);
 }
 
+static int ir_lower_uniform_mark_call(IRLoweringContext *context,
+                                      IRFunction *function,
+                                      ASTNode *expression,
+                                      IROperand *out_value,
+                                      CallExpression *call,
+                                      MtlcIntrinsic intrinsic) {
+  IROperand destination = ir_operand_none();
+  IROperand argument = ir_operand_none();
+  MtlcType *argument_type = NULL;
+  Type *marked = expression->resolved_type ? expression->resolved_type
+                                           : call->arguments[0]->resolved_type;
+  IRInstruction instruction = {0};
+  int ok;
+  if (!ir_lower_expression(context, function, call->arguments[0], &argument)) {
+    return 0;
+  }
+  if (!ir_make_temp_operand(context, &destination)) {
+    ir_operand_destroy(&argument);
+    return 0;
+  }
+  argument_type = marked ? mtlc_type_from_frontend(marked) : NULL;
+  instruction.op = IR_OP_CALL;
+  instruction.location = expression->location;
+  instruction.dest = destination;
+  instruction.arguments = &argument;
+  instruction.argument_types = &argument_type;
+  instruction.argument_count = 1;
+  instruction.text = call->function_name;
+  instruction.intrinsic = intrinsic;
+  instruction.value_type = argument_type;
+  ok = ir_emit(context, function, &instruction);
+  ir_operand_destroy(&argument);
+  if (!ok) {
+    ir_operand_destroy(&destination);
+    return 0;
+  }
+  *out_value = destination;
+  return 1;
+}
+
 static int ir_lower_tensor_mma_call(IRLoweringContext *context, IRFunction *function, ASTNode *expression, IROperand *out_value, CallExpression *call, Symbol *callee_symbol) {
+
+  if (call->function_name && !call->object && call->argument_count == 1) {
+    MtlcIntrinsic marked = ir_intrinsic_from_name(call->function_name);
+    if (marked == MTLC_INTRINSIC_GPU_UNIFORM_WORKGROUP ||
+        marked == MTLC_INTRINSIC_GPU_UNIFORM_SUBGROUP) {
+      return ir_lower_uniform_mark_call(context, function, expression,
+                                        out_value, call, marked);
+    }
+  }
 
   if (call->is_gpu_atomic) {
     MtlcIntrinsic intrinsic = ir_intrinsic_from_name(call->function_name);

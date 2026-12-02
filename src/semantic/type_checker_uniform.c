@@ -197,6 +197,16 @@ static int uniform_call(UniformContext *context, ASTNode *expression) {
   if (strcmp(call->function_name, "subgroup_size") == 0) {
     return 1;
   }
+  if (strcmp(call->function_name, "workgroup_uniform") == 0) {
+    return 1;
+  }
+  if (strcmp(call->function_name, "subgroup_uniform") == 0) {
+    if (context->per_warp) {
+      return 1;
+    }
+    context->why = "a subgroup_uniform() value";
+    return 0;
+  }
   for (size_t i = 0; i < call->argument_count; i++) {
     if (!uniform_expression(context, call->arguments[i])) {
       return 0;

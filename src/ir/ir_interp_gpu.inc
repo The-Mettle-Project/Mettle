@@ -431,6 +431,11 @@ static int ii_gpu_device_call(IRInterpMachine *machine,
     if (count < 1) break;
     *out = ii_int_value((long long)(uint32_t)ii_as_int(&args[0]));
     return 1;
+  case MTLC_INTRINSIC_GPU_UNIFORM_WORKGROUP:
+  case MTLC_INTRINSIC_GPU_UNIFORM_SUBGROUP:
+    if (count < 1) break;
+    *out = args[0];
+    return 1;
   case MTLC_INTRINSIC_GPU_F32_TO_BITS: {
     float value;
     uint32_t bits;

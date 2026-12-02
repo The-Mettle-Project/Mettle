@@ -89,7 +89,9 @@ static const IRIntrinsicName g_ir_intrinsics[] = {
     {"f2h2", MTLC_INTRINSIC_GPU_F2H2, 2},
     {"bf2f", MTLC_INTRINSIC_GPU_BF2F, 1},
     {"f2bf", MTLC_INTRINSIC_GPU_F2BF, 1},
-    {"workgroup_uniform", MTLC_INTRINSIC_GPU_WORKGROUP_UNIFORM_U32, 1},
+    {"workgroup_uniform", MTLC_INTRINSIC_GPU_UNIFORM_WORKGROUP, 1},
+    {"subgroup_uniform", MTLC_INTRINSIC_GPU_UNIFORM_SUBGROUP, 1},
+    {"workgroup_uniform_u32", MTLC_INTRINSIC_GPU_WORKGROUP_UNIFORM_U32, 1},
     {"gpu_print", MTLC_INTRINSIC_GPU_PRINT, 1},
     {"gpu_print_i32", MTLC_INTRINSIC_GPU_PRINT_I32, 2},
     {"gpu_print_f32", MTLC_INTRINSIC_GPU_PRINT_F32, 2},
@@ -5956,9 +5958,14 @@ static unsigned char ir_gpu_intrinsic_result_uniformity(
   case MTLC_INTRINSIC_GPU_F2BF:
     return ir_gpu_uniform_arguments(map, instruction);
   case MTLC_INTRINSIC_GPU_WORKGROUP_UNIFORM_U32:
+  case MTLC_INTRINSIC_GPU_UNIFORM_WORKGROUP:
     /* The programmer's assertion: e.g. a count every thread loads from one
        address that nothing writes during the launch. */
     return IR_GPU_UNIFORM_WORKGROUP;
+  case MTLC_INTRINSIC_GPU_UNIFORM_SUBGROUP: {
+    unsigned char rank = ir_gpu_uniform_arguments(map, instruction);
+    return rank < IR_GPU_UNIFORM_SUBGROUP ? rank : IR_GPU_UNIFORM_SUBGROUP;
+  }
   default:
     break;
   }
@@ -6031,6 +6038,11 @@ static unsigned char ir_gpu_instruction_result_uniformity(
                ? IR_GPU_UNIFORM_WORKGROUP
                : IR_GPU_UNIFORM_VARYING;
   case IR_OP_ASSIGN:
+    if (instruction->uniform_mark == IR_UNIFORM_MARK_WORKGROUP)
+      return IR_GPU_UNIFORM_WORKGROUP;
+    if (instruction->uniform_mark == IR_UNIFORM_MARK_SUBGROUP)
+      return lhs < IR_GPU_UNIFORM_SUBGROUP ? lhs : IR_GPU_UNIFORM_SUBGROUP;
+    return lhs;
   case IR_OP_UNARY:
   case IR_OP_CAST:
     return lhs;
@@ -6758,6 +6770,45 @@ void ir_gpu_call_graph_destroy(IRGpuCallGraph *graph) {
   free(graph->order);
   free(graph->reachable);
   memset(graph, 0, sizeof(*graph));
+}
+
+void ir_program_lower_uniform_marks(IRProgram *program) {
+  if (!program) return;
+  for (size_t f = 0; f < program->function_count; f++) {
+    IRFunction *function = program->functions[f];
+    if (!function) continue;
+    for (size_t i = 0; i < function->instruction_count; i++) {
+      IRInstruction *instruction = &function->instructions[i];
+      if (instruction->op != IR_OP_CALL || instruction->argument_count != 1 ||
+          (instruction->intrinsic != MTLC_INTRINSIC_GPU_UNIFORM_WORKGROUP &&
+           instruction->intrinsic != MTLC_INTRINSIC_GPU_UNIFORM_SUBGROUP)) {
+        continue;
+      }
+      instruction->uniform_mark =
+          instruction->intrinsic == MTLC_INTRINSIC_GPU_UNIFORM_WORKGROUP
+              ? IR_UNIFORM_MARK_WORKGROUP
+              : IR_UNIFORM_MARK_SUBGROUP;
+      ir_operand_destroy(&instruction->lhs);
+      ir_operand_destroy(&instruction->rhs);
+      instruction->lhs = instruction->arguments[0];
+      instruction->rhs = ir_operand_none();
+      free(instruction->arguments);
+      free(instruction->argument_types);
+      instruction->arguments = NULL;
+      instruction->argument_types = NULL;
+      instruction->argument_count = 0;
+      mettle_free_string(instruction->text);
+      instruction->text = NULL;
+      instruction->op = IR_OP_ASSIGN;
+      instruction->intrinsic = MTLC_INTRINSIC_NONE;
+      instruction->is_float = instruction->value_type &&
+                              mtlc_type_is_float(instruction->value_type);
+      instruction->float_bits =
+          instruction->is_float
+              ? (int)mtlc_type_size(instruction->value_type) * 8
+              : 0;
+    }
+  }
 }
 
 typedef struct {

@@ -2830,6 +2830,7 @@ int spirv_emit_program(IRProgram *program, CodeGenerator *generator, FILE *out,
     }
     return 0;
   }
+  ir_program_lower_uniform_marks(program);
 
   SpvMod m = {0};
   m.next_id = 1;

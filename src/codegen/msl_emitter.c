@@ -5212,6 +5212,7 @@ int msl_emit_program(IRProgram *program, FILE *out,
     }
     return 0;
   }
+  ir_program_lower_uniform_marks(program);
   coherence = coherence_by_function(&m);
   for (size_t f = 0; f < program->function_count && coherence && !m.error;
        f++) {
