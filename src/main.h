@@ -45,6 +45,7 @@ typedef struct {
   const char *explain_fragment;
   int device_report_only;
   int report_launches;
+  int allow_faults;
   int report_gpu_types;
   int emit_spirv;
   int emit_metal;

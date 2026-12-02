@@ -1,0 +1,1 @@
+fn helper() -> int32 { return 0; }

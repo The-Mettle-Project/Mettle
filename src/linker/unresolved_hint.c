@@ -194,6 +194,23 @@ static void unresolved_format_impl(const LinkResolution *resolution,
     suggestion = unresolved_suggest(resolution, name);
   }
 
+  if (strcmp(name, "main") == 0 && other_count == 0) {
+    unresolved_append(buffer, sizeof(buffer), &used,
+                      "The program has no 'main' function, so it has nowhere "
+                      "to start\nhelp: add `fn main() -> int32 { ... return 0; "
+                      "}`; to build a library, drop --build or add --shared");
+    if (suggestion) {
+      snprintf(line, sizeof(line),
+               "\nhelp: '%s' is defined; did you mean to name it 'main'?",
+               suggestion);
+      unresolved_append(buffer, sizeof(buffer), &used, line);
+    }
+    if (error_message_out) {
+      *error_message_out = mettle_strdup(buffer);
+    }
+    return;
+  }
+
   if (referrer_count == 1) {
     snprintf(head, sizeof(head), "Unresolved external symbol '%s' (referenced by '%s')",
              name, referrers[0]);
@@ -254,6 +271,11 @@ static void unresolved_format_impl(const LinkResolution *resolution,
   if (error_message_out) {
     *error_message_out = mettle_strdup(buffer);
   }
+}
+
+int link_error_is_unresolved_report(const char *message) {
+  return message && (strstr(message, "Unresolved external symbol") != NULL ||
+                     strstr(message, "has no 'main' function") != NULL);
 }
 
 void link_unresolved_format(const LinkResolution *resolution,

@@ -632,6 +632,84 @@ char *symbol_table_suggest_similar(SymbolTable *table, const char *name,
   return suggestion;
 }
 
+typedef struct {
+  char *mangled;
+  char *written;
+} TypeDisplayName;
+
+static TypeDisplayName *g_type_display_slots;
+static size_t g_type_display_count;
+static size_t g_type_display_capacity;
+
+static size_t type_display_hash(const char *name) {
+  size_t hash = 1469598103934665603ull;
+  for (const unsigned char *c = (const unsigned char *)name; *c; c++) {
+    hash = (hash ^ *c) * 1099511628211ull;
+  }
+  return hash;
+}
+
+static TypeDisplayName *type_display_slot(TypeDisplayName *slots,
+                                          size_t capacity, const char *name) {
+  size_t at = type_display_hash(name) & (capacity - 1);
+  while (slots[at].mangled && strcmp(slots[at].mangled, name) != 0) {
+    at = (at + 1) & (capacity - 1);
+  }
+  return &slots[at];
+}
+
+static int type_display_grow(void) {
+  size_t capacity = g_type_display_capacity ? g_type_display_capacity * 2 : 256;
+  TypeDisplayName *slots = calloc(capacity, sizeof(*slots));
+  if (!slots) {
+    return 0;
+  }
+  for (size_t i = 0; i < g_type_display_capacity; i++) {
+    if (g_type_display_slots[i].mangled) {
+      *type_display_slot(slots, capacity, g_type_display_slots[i].mangled) =
+          g_type_display_slots[i];
+    }
+  }
+  free(g_type_display_slots);
+  g_type_display_slots = slots;
+  g_type_display_capacity = capacity;
+  return 1;
+}
+
+void type_written_name_register(const char *mangled, const char *written) {
+  if (!mangled || !written || strcmp(mangled, written) == 0) {
+    return;
+  }
+  if ((g_type_display_count + 1) * 2 > g_type_display_capacity &&
+      !type_display_grow()) {
+    return;
+  }
+  TypeDisplayName *slot =
+      type_display_slot(g_type_display_slots, g_type_display_capacity, mangled);
+  if (slot->mangled) {
+    return;
+  }
+  char *mangled_copy = strdup(mangled);
+  char *written_copy = strdup(written);
+  if (!mangled_copy || !written_copy) {
+    free(mangled_copy);
+    free(written_copy);
+    return;
+  }
+  slot->mangled = mangled_copy;
+  slot->written = written_copy;
+  g_type_display_count++;
+}
+
+const char *type_written_name(const char *name) {
+  if (!name || !g_type_display_capacity) {
+    return name;
+  }
+  TypeDisplayName *slot =
+      type_display_slot(g_type_display_slots, g_type_display_capacity, name);
+  return slot->mangled ? slot->written : name;
+}
+
 Symbol *symbol_create(const char *name, SymbolKind kind, Type *type) {
   if (!name)
     return NULL;

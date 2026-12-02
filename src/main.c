@@ -1373,8 +1373,7 @@ static int mettle_link_elf_native(const char *startup_object,
 
   if (!link_resolution_build(object_paths, count, &resolution_options,
                              &resolution, &error_message)) {
-    int unresolved = error_message &&
-                     strstr(error_message, "Unresolved external symbol") != NULL;
+    int unresolved = link_error_is_unresolved_report(error_message);
     if (unresolved) {
       fprintf(stderr, "Error: %s\n", error_message);
     } else {
@@ -1388,8 +1387,7 @@ static int mettle_link_elf_native(const char *startup_object,
 
   if (!elf_image_emit_executable(resolution, executable_filename,
                                  &emission_options, &error_message)) {
-    int unresolved = error_message &&
-                     strstr(error_message, "Unresolved external symbol") != NULL;
+    int unresolved = link_error_is_unresolved_report(error_message);
     if (unresolved) {
       fprintf(stderr, "Error: %s\n", error_message);
     } else {
@@ -2719,8 +2717,7 @@ static int mettle_link_internal(const char **object_paths,
 
   if (!link_resolution_build(object_paths, object_count, &resolution_options,
                              &resolution, &error_message)) {
-    if (error_message &&
-        strstr(error_message, "Unresolved external symbol") != NULL) {
+    if (link_error_is_unresolved_report(error_message)) {
       fprintf(stderr, "Error: %s\n", error_message);
     } else {
       fprintf(stderr, "Error: Internal linker symbol resolution failed: %s\n",
@@ -2754,8 +2751,7 @@ static int mettle_link_internal(const char **object_paths,
   }
   if (!pe_emit_executable(resolution, executable_filename, &emission_options,
                           &error_message)) {
-    if (error_message &&
-        strstr(error_message, "Unresolved external symbol") != NULL) {
+    if (link_error_is_unresolved_report(error_message)) {
       fprintf(stderr, "Error: %s\n", error_message);
     } else {
       fprintf(stderr, "Error: Internal linker PE emission failed: %s\n",
@@ -4518,6 +4514,8 @@ static DriverFlagResult parse_flag_gpu(CompilerOptions *options,
     options->device_report_only = 1;
   } else if (strcmp(argv[i], "--report-launches") == 0) {
     options->report_launches = 1;
+  } else if (strcmp(argv[i], "--allow-faults") == 0) {
+    options->allow_faults = 1;
   } else if (strcmp(argv[i], "--report-gpu-types") == 0) {
     options->report_gpu_types = 1;
   } else {
@@ -7433,6 +7431,11 @@ static const char *compile_session_open(CompileContext *ctx) {
   ctx->type_checker = type_checker_create_with_error_reporter(
       ctx->symbol_table, ctx->error_reporter);
   type_checker_set_launch_report(ctx->options->report_launches);
+  type_checker_set_allow_faults(ctx->options->allow_faults);
+  type_checker_set_stdlib_directory(
+      ctx->options->stdlib_directory && ctx->options->stdlib_directory[0]
+          ? ctx->options->stdlib_directory
+          : "stdlib");
   type_checker_set_gpu_type_report(ctx->options->report_gpu_types ||
                                    ctx->options->explain ||
                                    ctx->options->explain_all);
@@ -9132,6 +9135,10 @@ void print_usage(const char *program_name) {
          "                      before each optimizer stage, by SMT with a checked\n"
          "                      refutation, falling back to execution on generated\n"
          "                      inputs when the proof is out of reach.\n");
+  printf("  --allow-faults      Build a program the compiler proves will fault,\n"
+         "                      such as a use after free, reporting each proof\n"
+         "                      as a warning. For testing a crash handler or a\n"
+         "                      --safe check.\n");
   printf("  -i <file>           Input file\n");
   printf("  -o <file>           Output file (default: output.obj/output.o, or "
          "executable path with --build)\n");

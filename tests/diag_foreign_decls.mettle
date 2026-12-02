@@ -1,0 +1,36 @@
+use std::io;
+
+struct Point { x: int32; y: int32; }
+
+class Shape { w: int32; }
+
+impl Point {
+  fn sum(self) -> int32 { return 0; }
+}
+
+fn locals() -> int32 {
+  let total = 5;
+  int count = 3;
+  return 0;
+}
+
+fn rust_literal() -> int32 {
+  var p = Point { x: 1, y: 2 };
+  return 0;
+}
+
+fn rust_path() -> int32 {
+  var v = Vec::new();
+  return 0;
+}
+
+fn rust_match(x: int32) -> int32 {
+  match x {
+    1 => return 1,
+  }
+  return 0;
+}
+
+func main() -> int32 {
+  return 0;
+}

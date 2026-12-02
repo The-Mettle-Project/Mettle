@@ -1,0 +1,25 @@
+import "std/mem";
+
+fn read_after_free() -> int32 {
+  var p: int32* = (int32*)malloc(16);
+  p[0] = 1;
+  free(p);
+  return p[0];
+}
+
+fn free_twice() -> int32 {
+  var d: int32* = (int32*)malloc(16);
+  free(d);
+  free(d);
+  return 0;
+}
+
+fn write_through_null() -> int32 {
+  var n: int32* = 0;
+  n[0] = 1;
+  return 0;
+}
+
+fn main() -> int32 {
+  return 0;
+}

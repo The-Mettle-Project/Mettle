@@ -44,14 +44,47 @@ help: for more about this error, run `mettle explain M0118`
 ```
 
 The parser resyncs at block boundaries, so one missing brace does not cascade
-into a page of nonsense.
+into a page of nonsense. A file that ends inside a block, or a `fn` that starts
+while a block is still open, gets a note on the `{` that was never closed. The
+compiler finds it by indentation: the first `}` that sits left of the line
+holding its `{` closed the wrong block.
+
+## Habits from other languages
+
+Code written with another language's habits gets a diagnostic that names the
+Mettle spelling, using the names from the line that failed:
+
+```text
+error[E0002]: ':=' declares nothing in Mettle
+  help: declare with 'var': `var count = ...;` (the type comes from the value),
+  or `var count: int32 = ...;`
+```
+
+The parser recognises `let`, `int x`, `func`, `def`, `class`, `use`, `:=`,
+`as` casts, `and`/`or`/`not`, `elif`, `::` paths, a C `for` header, a C array
+initializer in braces, `name type` and `type name` parameters, a struct
+literal with its type in front, `impl` without a trait, Rust match arms,
+`'text'` in single quotes, `? :`, and `#include`. The type checker names the
+spelling for `null`, `nil`, `NULL`, `True`, `len`, `printf`, `self`, `i32`,
+`usize`, `String`, `Vec` and their kin, and suggests the `import` for any name
+the standard library exports:
+
+```text
+error[E0003]: Undefined function 'malloc'
+  help: 'malloc' comes from std/mem: add `import "std/mem";` at the top of the
+  file
+```
+
+The import suggestion comes from reading the standard library on disk, so it
+stays right as the library changes.
 
 ## Severities
 
-`error` fails the build. `warning` does not. Most of the
-[memory diagnostics](memory-safety.md) are warnings, because the code they
-describe is legal and wrong. The ones that cannot possibly be meant, such as
-returning the address of a local, are errors.
+`error` fails the build. `warning` does not. A
+[memory diagnostic](memory-safety.md) is an error when the bug happens on every
+path to the line, such as a use after free or returning the address of a
+local, and a warning when it happens on only some paths or when a later line
+may still put it right, such as a leak.
 
 ## Explaining a code
 
@@ -116,6 +149,7 @@ Memory and range diagnostics:
 | M0123 | A signed operation left its type |
 | M0124 | A constant signed operation does not fit its type |
 | M0125 | A signed value compared with an unsigned one |
+| M0126 | Freeing memory that `malloc` did not return |
 
 [Memory safety](memory-safety.md) and [Borrow checker](borrow-checker.md)
 cover the M codes in context.

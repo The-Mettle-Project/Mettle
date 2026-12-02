@@ -34,6 +34,7 @@ def main():
         stem = pathlib.Path(source).stem
         executable = output / (stem + ".exe")
         result = command([compiler, "--build", "--release", "--safe",
+                          "--allow-faults",
                           "--explain-json", "--stdlib", ROOT / "stdlib",
                           ROOT / source, "-o", executable])
         (output / (stem + ".compile.txt")).write_text(result.stdout + result.stderr)

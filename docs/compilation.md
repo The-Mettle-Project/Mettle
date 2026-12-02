@@ -251,6 +251,11 @@ emitted by the baseline one and run slower.
 JSON object per diagnostic on stderr for tooling.
 [Diagnostics](diagnostics.md) documents both.
 
+`--allow-faults` builds a program the compiler proves will fault, such as a
+use after free, and reports each proof as a warning. It is for testing a crash
+handler or a `--safe` check; [Memory safety](memory-safety.md) lists the
+proofs it covers.
+
 ## Subcommands
 
 ```bash

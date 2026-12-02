@@ -138,5 +138,6 @@ const LinkedSymbol *link_resolution_find_symbol(const LinkResolution *resolution
                                                 const char *name);
 LinkedSymbol *link_resolution_find_symbol_mutable(LinkResolution *resolution,
                                                   const char *name);
+int link_error_is_unresolved_report(const char *message);
 
 #endif

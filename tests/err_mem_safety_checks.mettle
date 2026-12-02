@@ -1,0 +1,87 @@
+import "std/mem";
+
+struct Holder { p: int32*; }
+
+fn free_stack() -> int32 {
+  var x: int32 = 5;
+  free(&x);
+  return 0;
+}
+
+fn free_literal() -> int32 {
+  var s: string = "hi";
+  free(s);
+  return 0;
+}
+
+fn free_interior() -> int32 {
+  var p: int32* = malloc(16);
+  var q: int32* = p + 1;
+  free(q);
+  return 0;
+}
+
+fn slice_of_frame() -> int32[] {
+  var xs: int32[4] = [1, 2, 3, 4];
+  return xs;
+}
+
+fn holder_of_frame() -> Holder {
+  var x: int32 = 5;
+  var h: Holder = { p: &x };
+  return h;
+}
+
+fn closure_of_frame() -> Fn(int32) -> int32 {
+  var k: int32 = 3;
+  var p: int32* = &k;
+  return fn(v: int32) -> int32 { return v + *p; };
+}
+
+fn heap_too_small() -> int32 {
+  var p: int32* = malloc(4);
+  p[3] = 1;
+  free(p);
+  return 0;
+}
+
+fn slice_past_end() -> int32 {
+  var xs: int32[4] = [1, 2, 3, 4];
+  var s: int32[] = xs;
+  return s[4];
+}
+
+fn null_branch() -> int32 {
+  var p: int32* = malloc(16);
+  if (p == 0) { p[0] = 1; }
+  free(p);
+  return 0;
+}
+
+fn freed_each_pass() -> int32 {
+  var p: int32* = malloc(16);
+  for i in 0..3 {
+    free(p);
+  }
+  return 0;
+}
+
+fn dangling_after_block() -> int32 {
+  var p: int32*;
+  if (true) {
+    var xs: int32[4] = [1, 2, 3, 4];
+    p = &xs[0];
+  }
+  return p[0];
+}
+
+fn constant_index() -> int32 {
+  var xs: int32[4];
+  var i: int32 = 7;
+  xs[i] = 1;
+  return 0;
+}
+
+fn main() -> int32 {
+  return 0;
+}

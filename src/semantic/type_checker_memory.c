@@ -73,6 +73,18 @@ typedef struct {
   const char *borrow_killed_via;
   int alias_group;
   const char *freed_alias;
+  int freed_realloc;
+  int maybe_reported;
+  int leak_reported;
+  int null_tested;
+  int tested_in_condition;
+  int is_literal_text;
+  const char *interior_of;
+  long long interior_offset;
+  long long heap_bytes;
+  const char *slice_of_stack;
+  long long slice_length;
+  const char *holds_stack_address;
   int is_null;
   SourceLocation null_loc;
   int is_wild;
@@ -87,6 +99,12 @@ typedef struct {
   const FunctionDeclaration *handover_fn;
   unsigned param_alias_mask;
 } MemLocal;
+
+typedef struct {
+  size_t slot;
+  size_t arm;
+  SourceLocation loc;
+} MemArmNull;
 
 typedef struct {
   TypeChecker *checker;
@@ -105,6 +123,8 @@ typedef struct {
   int saw_value_return;
   int returns_all_fresh;
   int had_error;
+  int guarded;
+  MemArmNull arm_null;
   MemLocal locals[MEM_MAX_LOCALS];
 } MemCtx;
 
@@ -344,6 +364,58 @@ static void mem_error(MemCtx *ctx, const char *code, SourceLocation loc,
   ctx->had_error = 1;
 }
 
+static int g_mem_allow_faults;
+
+void type_checker_set_allow_faults(int enabled) {
+  g_mem_allow_faults = enabled;
+}
+
+static void mem_report(MemCtx *ctx, int fatal, const char *code,
+                       SourceLocation loc, const char *label,
+                       SourceLocation note_loc, const char *note,
+                       const char *suggestion, const char *message) {
+  ErrorReporter *reporter = ctx->checker->error_reporter;
+  SourceSpan span = source_span_from_location(loc, 1);
+  if (fatal && !g_mem_allow_faults) {
+    error_reporter_add_error_with_span_and_suggestion(
+        reporter, ERROR_SEMANTIC, span, message, suggestion);
+  } else {
+    error_reporter_add_warning_span_suggestion(reporter, ERROR_SEMANTIC, span,
+                                               message, suggestion);
+  }
+  error_reporter_set_last_code(reporter, code);
+  if (label) {
+    error_reporter_set_last_label(reporter, label);
+  }
+  if (note && note_loc.line > 0) {
+    error_reporter_add_note_of_span(reporter,
+                                    source_span_from_location(note_loc, 1),
+                                    note);
+  }
+  ir_explain_memory_note(error_reporter_current_filename(reporter),
+                         fatal && !g_mem_allow_faults, loc.line, code, message,
+                         suggestion);
+  if (fatal && !g_mem_allow_faults) {
+    ctx->checker->has_error = 1;
+    ctx->had_error = 1;
+  }
+}
+
+static void mem_fail(MemCtx *ctx, MemMode mode, const char *code,
+                     SourceLocation loc, const char *label,
+                     SourceLocation note_loc, const char *note,
+                     const char *suggestion, const char *fmt, ...) {
+  char message[512];
+  va_list args;
+  if (ctx->mode != mode) {
+    return;
+  }
+  va_start(args, fmt);
+  vsnprintf(message, sizeof(message), fmt, args);
+  va_end(args);
+  mem_report(ctx, 1, code, loc, label, note_loc, note, suggestion, message);
+}
+
 static void mem_error_late(MemCtx *ctx, const char *code, SourceLocation loc,
                            const char *suggestion, const char *fmt, ...) {
   char message[512];
@@ -576,6 +648,7 @@ static MemLocal *mem_addr_root_local(MemCtx *ctx, ASTNode *expr) {
 
 static void mem_walk_expr(MemCtx *ctx, ASTNode *expr);
 static void mem_walk_statement(MemCtx *ctx, ASTNode *statement);
+static long long mem_pointee_size(MemCtx *ctx, const char *pointer_type);
 
 static void mem_check_null_deref(MemCtx *ctx, ASTNode *pointer_expr,
                                  SourceLocation loc) {
@@ -597,19 +670,35 @@ static void mem_check_null_deref(MemCtx *ctx, ASTNode *pointer_expr,
              "Assign a valid address first, or guard the access with "
              "`if (%s != 0)`",
              local->name);
-    mem_warn_suggest(ctx, "M0113", loc, suggestion,
-                     "`%s` is null here (assigned at line %zu and never "
-                     "reassigned); this dereference will trap at runtime",
-                     local->name, local->null_loc.line);
+    if (local->null_tested) {
+      mem_fail(ctx, MEM_MODE_LOCAL, "M0113", loc, "null on this path",
+               local->null_loc, "the test that makes it null here",
+               suggestion,
+               "`%s` is null here: this code runs only when the test at line "
+               "%zu found it null, so this dereference will trap",
+               local->name, local->null_loc.line);
+    } else {
+      mem_fail(ctx, MEM_MODE_LOCAL, "M0113", loc, "dereferences null",
+               local->null_loc, "set to null here", suggestion,
+               "`%s` is null here (assigned at line %zu and never "
+               "reassigned); this dereference will trap at runtime",
+               local->name, local->null_loc.line);
+    }
     local->is_null = 0;
     return;
   }
   if (local->is_wild) {
-    mem_warn(ctx, "M0114", loc,
+    char message[320];
+    snprintf(message, sizeof(message),
              "`%s` points at the constant address %lld (assigned at line "
              "%zu); the low 64K of the address space is never mapped, so "
              "this dereference will fault",
              local->name, local->wild_value, local->wild_loc.line);
+    mem_report(ctx, 0, "M0114", loc, "unmapped address", local->wild_loc,
+               "set to a constant address here",
+               "point it at real storage: a variable's address, or memory "
+               "from `malloc`",
+               message);
     local->is_wild = 0;
   }
 }
@@ -630,31 +719,34 @@ static void mem_check_borrow_use(MemCtx *ctx, MemLocal *local,
              "Copy the value out before the block ends, or widen `%s`'s scope "
              "so it outlives `%s`",
              via, local->name);
-    mem_warn_suggest(ctx, "M0110", loc, suggestion,
-                     "Use of `%s` after the scope of `%s` ended at line %zu; "
-                     "`%s` borrows into `%s`, whose storage is reclaimed when "
-                     "its block exits, so this pointer is dangling",
-                     local->name, via, at, local->name, via);
+    mem_fail(ctx, MEM_MODE_LOCAL, "M0110", loc, "dangling pointer",
+             local->borrow_killed_loc, "the storage it points into", suggestion,
+             "Use of `%s` after the scope of `%s` ended; `%s` borrows "
+             "into `%s`, declared at line %zu in a block that has exited, "
+             "so this pointer is dangling",
+             local->name, via, local->name, via, at);
   } else if (why == BORROW_REALLOC) {
     char suggestion[200];
     snprintf(suggestion, sizeof(suggestion),
              "Re-derive `%s` from `%s` after the `realloc`", local->name, via);
-    mem_warn_suggest(ctx, "M0111", loc, suggestion,
-                     "Use of `%s` after `%s` was reallocated at line %zu; "
-                     "`realloc` may move the block, so this pointer is "
-                     "dangling",
-                     local->name, via, at);
+    mem_fail(ctx, MEM_MODE_LOCAL, "M0111", loc, "dangling pointer",
+             local->borrow_killed_loc, "the block may move here", suggestion,
+             "Use of `%s` after `%s` was reallocated at line %zu; "
+             "`realloc` may move the block, so this pointer is "
+             "dangling",
+             local->name, via, at);
   } else {
     char suggestion[200];
     snprintf(suggestion, sizeof(suggestion),
              "Take the borrow after the last `free`, or copy the value out "
              "before freeing `%s`",
              via);
-    mem_warn_suggest(ctx, "M0112", loc, suggestion,
-                     "Use of `%s` after `%s` was freed at line %zu; `%s` "
-                     "borrows into `%s`'s block, so this is use-after-free "
-                     "through an interior pointer",
-                     local->name, via, at, local->name, via);
+    mem_fail(ctx, MEM_MODE_LOCAL, "M0112", loc, "use after free",
+             local->borrow_killed_loc, "the block is freed here", suggestion,
+             "Use of `%s` after `%s` was freed at line %zu; `%s` "
+             "borrows into `%s`'s block, so this is use-after-free "
+             "through an interior pointer",
+             local->name, via, at, local->name, via);
   }
 }
 
@@ -725,9 +817,45 @@ static void mem_alias_invalidate(MemCtx *ctx, MemLocal *victim, BorrowKill why,
   }
 }
 
+static void mem_check_maybe_use(MemCtx *ctx, MemLocal *local,
+                                SourceLocation loc) {
+  if (ctx->mode != MEM_MODE_LOCAL || ctx->depth != 0 || ctx->in_condition ||
+      local->freed_via || local->freed_realloc || local->maybe_reported ||
+      !local->is_pointer) {
+    return;
+  }
+  char suggestion[240];
+  snprintf(suggestion, sizeof(suggestion),
+           "free `%s` after its last use on every path, or set it to 0 where "
+           "it is freed and test it before this use",
+           local->name);
+  char message[320];
+  snprintf(message, sizeof(message),
+           "`%s` may already be freed here: a path to this line frees it at "
+           "line %zu and nothing reassigns it after",
+           local->name, local->freed_loc.line);
+  error_reporter_add_warning_span_suggestion(
+      ctx->checker->error_reporter, ERROR_SEMANTIC,
+      source_span_from_location(loc, 1), message, suggestion);
+  error_reporter_set_last_code(ctx->checker->error_reporter, "M0101");
+  error_reporter_set_last_label(ctx->checker->error_reporter,
+                                "possibly freed");
+  error_reporter_add_note_of_span(ctx->checker->error_reporter,
+                                  source_span_from_location(local->freed_loc, 1),
+                                  "freed here on one path");
+  local->maybe_reported = 1;
+}
+
 static void mem_check_use(MemCtx *ctx, MemLocal *local, SourceLocation loc) {
   mem_check_borrow_use(ctx, local, loc);
-  if (!local || ctx->in_defer || local->freed != MEM_FREED_DEFINITE) {
+  if (!local || ctx->in_defer) {
+    return;
+  }
+  if (local->freed == MEM_FREED_MAYBE) {
+    mem_check_maybe_use(ctx, local, loc);
+    return;
+  }
+  if (local->freed != MEM_FREED_DEFINITE) {
     return;
   }
   if (ctx->mode == MEM_MODE_LOCAL && local->freed_via == NULL) {
@@ -737,24 +865,39 @@ static void mem_check_use(MemCtx *ctx, MemLocal *local, SourceLocation loc) {
                "`%s` and `%s` name the same block; free it once, after the "
                "last use of either",
                local->name, local->freed_alias);
-      mem_warn_suggest(ctx, "M0101", loc, suggestion,
-                       "Use of `%s` after the block it shares with `%s` was "
-                       "freed at line %zu; freeing one alias frees the block "
-                       "both names point to, so this is use-after-free",
-                       local->name, local->freed_alias, local->freed_loc.line);
+      mem_fail(ctx, MEM_MODE_LOCAL, "M0101", loc, "use after free",
+               local->freed_loc, "the shared block is freed here", suggestion,
+               "Use of `%s` after the block it shares with `%s` was "
+               "freed at line %zu; freeing one alias frees the block "
+               "both names point to, so this is use-after-free",
+               local->name, local->freed_alias, local->freed_loc.line);
     } else {
-      mem_warn(ctx, "M0101", loc,
+      char suggestion[200];
+      snprintf(suggestion, sizeof(suggestion),
+               "move the `free(%s)` below this line, or use `defer free(%s);` "
+               "right after the allocation",
+               local->name, local->name);
+      mem_fail(ctx, MEM_MODE_LOCAL, "M0101", loc, "use after free",
+               local->freed_loc, "freed here", suggestion,
                "Use of `%s` after it was freed (freed at line %zu); this is "
                "use-after-free",
                local->name, local->freed_loc.line);
     }
     local->freed = MEM_FREED_MAYBE;
+    local->maybe_reported = 1;
   } else if (ctx->mode == MEM_MODE_INTERPROC && local->freed_via != NULL) {
-    mem_warn(ctx, "M0108", loc,
+    char suggestion[200];
+    snprintf(suggestion, sizeof(suggestion),
+             "`%s` frees its argument; read `%s` before the call, or stop "
+             "freeing it inside `%s`",
+             local->freed_via, local->name, local->freed_via);
+    mem_fail(ctx, MEM_MODE_INTERPROC, "M0108", loc, "use after free",
+             local->freed_loc, "this call frees it", suggestion,
              "Use of `%s` after the call to `%s` at line %zu freed it; this "
              "is use-after-free",
              local->name, local->freed_via, local->freed_loc.line);
     local->freed = MEM_FREED_MAYBE;
+    local->maybe_reported = 1;
   }
 }
 
@@ -778,29 +921,37 @@ static void mem_free_event(MemCtx *ctx, MemLocal *local, SourceLocation loc,
   }
   if (local->freed == MEM_FREED_DEFINITE) {
     int involves_call = local->freed_via != NULL || via != NULL;
+    const char *once = "free each block exactly once, after its last use";
     if (ctx->mode == MEM_MODE_LOCAL && !involves_call) {
       if (local->freed_alias) {
-        mem_warn(ctx, "M0102", loc,
+        mem_fail(ctx, MEM_MODE_LOCAL, "M0102", loc, "second free",
+                 local->freed_loc, "the shared block is first freed here",
+                 once,
                  "Double free of `%s`: it aliases `%s`, already freed at line "
                  "%zu",
                  local->name, local->freed_alias, local->freed_loc.line);
       } else {
-        mem_warn(ctx, "M0102", loc, "Double free of `%s` (already freed at line %zu)",
+        mem_fail(ctx, MEM_MODE_LOCAL, "M0102", loc, "second free",
+                 local->freed_loc, "first freed here", once,
+                 "Double free of `%s` (already freed at line %zu)",
                  local->name, local->freed_loc.line);
       }
     } else if (ctx->mode == MEM_MODE_INTERPROC && involves_call) {
       if (via && local->freed_via) {
-        mem_warn(ctx, "M0109", loc,
+        mem_fail(ctx, MEM_MODE_INTERPROC, "M0109", loc, "second free",
+                 local->freed_loc, "first freed by this call", once,
                  "Double free of `%s`: the call to `%s` frees it, but the "
                  "call to `%s` at line %zu already did",
                  local->name, via, local->freed_via, local->freed_loc.line);
       } else if (via) {
-        mem_warn(ctx, "M0109", loc,
+        mem_fail(ctx, MEM_MODE_INTERPROC, "M0109", loc, "second free",
+                 local->freed_loc, "first freed here", once,
                  "Double free of `%s`: the call to `%s` frees it, but it was "
                  "already freed at line %zu",
                  local->name, via, local->freed_loc.line);
       } else {
-        mem_warn(ctx, "M0109", loc,
+        mem_fail(ctx, MEM_MODE_INTERPROC, "M0109", loc, "second free",
+                 local->freed_loc, "this call already freed it", once,
                  "Double free of `%s`: already freed by the call to `%s` at "
                  "line %zu",
                  local->name, local->freed_via, local->freed_loc.line);
@@ -808,9 +959,181 @@ static void mem_free_event(MemCtx *ctx, MemLocal *local, SourceLocation loc,
     }
     return;
   }
+  if (local->freed == MEM_FREED_MAYBE && ctx->mode == MEM_MODE_LOCAL &&
+      ctx->depth == 0 && !via && !local->freed_via && !local->freed_realloc &&
+      !local->maybe_reported) {
+    char message[320];
+    snprintf(message, sizeof(message),
+             "`%s` may already be freed here: a path to this line frees it at "
+             "line %zu and nothing reassigns it after",
+             local->name, local->freed_loc.line);
+    error_reporter_add_warning_span_suggestion(
+        ctx->checker->error_reporter, ERROR_SEMANTIC,
+        source_span_from_location(loc, 1), message,
+        "free it in one place that every path reaches, or set it to 0 where "
+        "it is freed and test it here");
+    error_reporter_set_last_code(ctx->checker->error_reporter, "M0102");
+    error_reporter_set_last_label(ctx->checker->error_reporter,
+                                  "possible second free");
+    error_reporter_add_note_of_span(
+        ctx->checker->error_reporter,
+        source_span_from_location(local->freed_loc, 1),
+        "freed here on one path");
+  }
   local->freed = ctx->depth == 0 ? MEM_FREED_DEFINITE : MEM_FREED_MAYBE;
   local->freed_loc = loc;
   local->freed_via = via;
+  local->freed_realloc = 0;
+  local->maybe_reported = 0;
+}
+
+static MemLocal *mem_pointer_offset_base(MemCtx *ctx, ASTNode *expr,
+                                         long long *offset_out) {
+  expr = mem_unwrap_cast(expr);
+  *offset_out = 0;
+  if (!expr) {
+    return NULL;
+  }
+  if (expr->type == AST_IDENTIFIER) {
+    MemLocal *local = mem_expr_as_local(ctx, expr);
+    if (local && local->is_pointer && local->interior_of) {
+      MemLocal *base = mem_find_local(ctx, local->interior_of);
+      *offset_out = local->interior_offset;
+      return base;
+    }
+    return local && local->is_pointer && local->holds_alloc ? local : NULL;
+  }
+  if (expr->type != AST_BINARY_EXPRESSION) {
+    return NULL;
+  }
+  BinaryExpression *binary = (BinaryExpression *)expr->data;
+  if (!binary || !binary->operator ||
+      (strcmp(binary->operator, "+") != 0 &&
+       strcmp(binary->operator, "-") != 0)) {
+    return NULL;
+  }
+  long long step = 0;
+  if (!mem_eval_constant(ctx, binary->right, &step)) {
+    return NULL;
+  }
+  long long inner = 0;
+  MemLocal *base = mem_pointer_offset_base(ctx, binary->left, &inner);
+  if (!base) {
+    return NULL;
+  }
+  *offset_out = strcmp(binary->operator, "+") == 0 ? inner + step : inner - step;
+  return base;
+}
+
+static int mem_type_is_fixed_array(const char *type_name) {
+  const char *bracket = type_name ? strchr(type_name, '[') : NULL;
+  return bracket && bracket[1] >= '0' && bracket[1] <= '9';
+}
+
+static void mem_free_target_error(MemCtx *ctx, const char *callee,
+                                  SourceLocation loc, const char *label,
+                                  SourceLocation note_loc, const char *note,
+                                  const char *suggestion, const char *what) {
+  mem_fail(ctx, MEM_MODE_LOCAL, "M0126", loc, label, note_loc, note,
+           suggestion,
+           "`%s` releases only memory that `malloc`, `calloc` or `realloc` "
+           "returned, and %s",
+           callee, what);
+}
+
+static void mem_check_free_target(MemCtx *ctx, const char *callee,
+                                  ASTNode *argument, SourceLocation loc) {
+  if (ctx->mode != MEM_MODE_LOCAL) {
+    return;
+  }
+  ASTNode *bare = mem_unwrap_cast(argument);
+  char what[256];
+  char help[256];
+  if (!bare) {
+    return;
+  }
+  if (bare->type == AST_STRING_LITERAL) {
+    mem_free_target_error(
+        ctx, callee, loc, "not from malloc", loc, NULL,
+        "a string literal needs no freeing; free only what you allocated",
+        "a string literal lives in the program image");
+    return;
+  }
+  MemLocal *stack = mem_addr_of_stack(ctx, bare);
+  if (stack) {
+    snprintf(what, sizeof(what), "`%s` lives on the stack", stack->name);
+    snprintf(help, sizeof(help),
+             "remove the `%s`: `%s` is reclaimed when its block ends",
+             callee, stack->name);
+    mem_free_target_error(ctx, callee, loc, "stack memory", stack->decl_loc,
+                          "declared here, on the stack", help, what);
+    return;
+  }
+  MemLocal *local = mem_expr_as_local(ctx, bare);
+  if (local && local->param_index < 0 && !local->is_pointer &&
+      mem_type_is_fixed_array(local->type_name)) {
+    snprintf(what, sizeof(what), "`%s` is an array on the stack", local->name);
+    snprintf(help, sizeof(help),
+             "remove the `%s`: `%s` is reclaimed when its block ends",
+             callee, local->name);
+    mem_free_target_error(ctx, callee, loc, "stack memory", local->decl_loc,
+                          "declared here, on the stack", help, what);
+    return;
+  }
+  if (local && local->points_to_stack) {
+    MemLocal *target = mem_referent(ctx, local);
+    snprintf(what, sizeof(what), "`%s` points at stack local `%s`",
+             local->name, target ? target->name : local->points_to_stack);
+    snprintf(help, sizeof(help),
+             "remove the `%s`; a stack local is reclaimed when its block ends",
+             callee);
+    mem_free_target_error(ctx, callee, loc, "stack memory",
+                          target ? target->decl_loc : local->decl_loc,
+                          "declared here, on the stack", help, what);
+    return;
+  }
+  if (local && local->is_literal_text) {
+    snprintf(what, sizeof(what),
+             "`%s` holds a string literal, which lives in the program image",
+             local->name);
+    mem_free_target_error(
+        ctx, callee, loc, "not from malloc", local->decl_loc,
+        "assigned a literal here",
+        "a string literal needs no freeing; free only what you allocated",
+        what);
+    return;
+  }
+  if (local && local->interior_of && local->interior_offset != 0) {
+    snprintf(what, sizeof(what),
+             "`%s` points %lld element%s %s the start of the block `%s` "
+             "holds",
+             local->name,
+             local->interior_offset < 0 ? -local->interior_offset
+                                        : local->interior_offset,
+             (local->interior_offset == 1 || local->interior_offset == -1)
+                 ? ""
+                 : "s",
+             local->interior_offset > 0 ? "past" : "before",
+             local->interior_of);
+    snprintf(help, sizeof(help), "free the start of the block: `%s(%s)`",
+             callee, local->interior_of);
+    mem_free_target_error(ctx, callee, loc, "not the start of a block",
+                          local->decl_loc, "derived here", help, what);
+    return;
+  }
+  long long offset = 0;
+  MemLocal *base = mem_pointer_offset_base(ctx, bare, &offset);
+  if (base && offset != 0) {
+    snprintf(what, sizeof(what),
+             "this address is %lld element%s from the start of the block "
+             "`%s` holds",
+             offset < 0 ? -offset : offset,
+             (offset == 1 || offset == -1) ? "" : "s", base->name);
+    snprintf(help, sizeof(help), "free the start of the block: `%s(%s)`",
+             callee, base->name);
+    mem_free_target_error(ctx, callee, loc, "not the start of a block", loc,
+                          NULL, help, what);
+  }
 }
 
 static const struct {
@@ -912,6 +1235,51 @@ static void mem_check_mem_op(MemCtx *ctx, CallExpression *call,
   }
 }
 
+static int mem_check_sized_index(MemCtx *ctx, MemLocal *local,
+                                 long long value, SourceLocation loc) {
+  if (local->is_pointer && local->heap_bytes > 0 && !local->interior_of) {
+    long long element = mem_pointee_size(ctx, local->type_name);
+    if (element <= 0) {
+      return 0;
+    }
+    long long fits = local->heap_bytes / element;
+    if (value >= 0 && (value + 1) * element <= local->heap_bytes) {
+      return 1;
+    }
+    char suggestion[256];
+    char what[96];
+    snprintf(what, sizeof(what), "%lld", fits);
+    snprintf(suggestion, sizeof(suggestion),
+             "`malloc` counts bytes: `malloc(%lld * %lld)` holds %lld "
+             "elements of this type",
+             value + 1, element, value + 1);
+    mem_fail(ctx, MEM_MODE_LOCAL, "M0105", loc, "past the end of the block",
+             local->alloc_loc, "allocated here", suggestion,
+             "Index %lld is past the end of the block `%s` points to: %lld "
+             "bytes hold %s element%s of %lld bytes",
+             value, local->name, local->heap_bytes, what,
+             fits == 1 ? "" : "s", element);
+    return 1;
+  }
+  if (!local->is_pointer && local->slice_length > 0) {
+    if (value >= 0 && value < local->slice_length) {
+      return 1;
+    }
+    char suggestion[160];
+    snprintf(suggestion, sizeof(suggestion),
+             "Valid indexes for `%s` are 0..%lld", local->name,
+             local->slice_length - 1);
+    mem_fail(ctx, MEM_MODE_LOCAL, "M0105", loc, "out of bounds",
+             local->decl_loc, "the slice takes its length here", suggestion,
+             "Index %lld is out of bounds for `%s`, which holds %lld "
+             "element%s",
+             value, local->name, local->slice_length,
+             local->slice_length == 1 ? "" : "s");
+    return 1;
+  }
+  return 0;
+}
+
 static void mem_check_const_index(MemCtx *ctx, ASTNode *expr) {
   if (ctx->mode != MEM_MODE_LOCAL) {
     return;
@@ -924,8 +1292,18 @@ static void mem_check_const_index(MemCtx *ctx, ASTNode *expr) {
   Identifier *id = (Identifier *)array->data;
   MemLocal *local = id ? mem_find_local(ctx, id->name) : NULL;
   long long count = 0, elem_size = 0, value = 0;
-  if (!local ||
-      !mem_eval_constant(ctx, index->index, &value)) {
+  MemLocal *index_local = mem_expr_as_local(ctx, index->index);
+  int index_known = mem_eval_constant(ctx, index->index, &value);
+  if (!index_known && index_local && !index_local->is_pointer &&
+      !index_local->escaped && index_local->has_const_value &&
+      ctx->guarded == 0) {
+    value = index_local->const_value;
+    index_known = 1;
+  }
+  if (!local || !index_known) {
+    return;
+  }
+  if (mem_check_sized_index(ctx, local, value, expr->location)) {
     return;
   }
   if (local->is_stack &&
@@ -1722,6 +2100,128 @@ static void mem_check_loop_bounds(MemCtx *ctx, ASTNode *condition,
   mem_find_oob_iv_indexes(ctx, body, iv, max_iv, &reported);
 }
 
+static long long mem_loop_trip_count(MemCtx *ctx, ASTNode *condition,
+                                     ASTNode *body, ASTNode *increment) {
+  if (!condition || condition->type != AST_BINARY_EXPRESSION || !body) {
+    return 0;
+  }
+  BinaryExpression *cmp = (BinaryExpression *)condition->data;
+  if (!cmp || !cmp->operator ||
+      (strcmp(cmp->operator, "<") != 0 && strcmp(cmp->operator, "<=") != 0)) {
+    return 0;
+  }
+  ASTNode *left = mem_unwrap_cast(cmp->left);
+  Identifier *iv = left && left->type == AST_IDENTIFIER
+                       ? (Identifier *)left->data
+                       : NULL;
+  long long bound = 0;
+  if (!iv || !iv->name || !mem_eval_constant(ctx, cmp->right, &bound)) {
+    return 0;
+  }
+  MemLocal *counter = mem_find_local(ctx, iv->name);
+  if (!counter || counter->is_pointer || !counter->has_const_value) {
+    return 0;
+  }
+  int writes = 0;
+  int clean = 1;
+  mem_count_iv_writes(body, iv->name, &writes, &clean);
+  if (increment) {
+    mem_count_iv_writes(increment, iv->name, &writes, &clean);
+  }
+  if (writes != 1 || !clean || mem_ast_contains_exit(body)) {
+    return 0;
+  }
+  long long last = strcmp(cmp->operator, "<=") == 0 ? bound : bound - 1;
+  return last - counter->const_value + 1;
+}
+
+static int mem_ast_declares(const ASTNode *node, const char *name) {
+  if (!node) {
+    return 0;
+  }
+  if (node->type == AST_VAR_DECLARATION && node->data) {
+    const VarDeclaration *decl = (const VarDeclaration *)node->data;
+    if (decl->name && strcmp(decl->name, name) == 0) {
+      return 1;
+    }
+  }
+  for (size_t i = 0; i < node->child_count; i++) {
+    if (mem_ast_declares(node->children[i], name)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void mem_check_loop_frees(MemCtx *ctx, ASTNode *condition,
+                                 ASTNode *body, ASTNode *increment) {
+  if (ctx->mode != MEM_MODE_LOCAL || ctx->depth != 0 || ctx->in_defer ||
+      !body || body->type != AST_PROGRAM) {
+    return;
+  }
+  long long trips = mem_loop_trip_count(ctx, condition, body, increment);
+  if (trips < 2) {
+    return;
+  }
+  for (size_t i = 0; i < body->child_count; i++) {
+    ASTNode *statement = body->children[i];
+    if (!statement || statement->type != AST_FUNCTION_CALL) {
+      continue;
+    }
+    CallExpression *call = (CallExpression *)statement->data;
+    if (!call || !call->function_name || call->object ||
+        strcmp(call->function_name, "free") != 0 ||
+        call->argument_count != 1) {
+      continue;
+    }
+    MemLocal *local = mem_expr_as_local(ctx, call->arguments[0]);
+    if (!local || !local->is_pointer || local->freed != MEM_FREED_NO ||
+        type_checker_body_assigns(body, local->name) ||
+        mem_ast_declares(body, local->name)) {
+      continue;
+    }
+    char suggestion[200];
+    snprintf(suggestion, sizeof(suggestion),
+             "free `%s` once after the loop, or allocate a fresh block at "
+             "the top of each pass",
+             local->name);
+    mem_fail(ctx, MEM_MODE_LOCAL, "M0102", statement->location,
+             "freed on every pass", condition->location,
+             "this loop runs more than once", suggestion,
+             "`%s` is freed on every pass of a loop that runs %lld times, "
+             "and nothing gives it a new block in between, so the second "
+             "pass frees it again",
+             local->name, trips);
+    return;
+  }
+}
+
+static int mem_walk_release_call(MemCtx *ctx, CallExpression *call,
+                                 SourceLocation loc) {
+  if (!call->function_name || call->object || call->argument_count < 1 ||
+      (strcmp(call->function_name, "free") != 0 &&
+       strcmp(call->function_name, "realloc") != 0)) {
+    return 0;
+  }
+  int is_realloc = strcmp(call->function_name, "realloc") == 0;
+  BorrowKill why = is_realloc ? BORROW_REALLOC : BORROW_FREE;
+  MemLocal *consumed = mem_expr_as_local(ctx, call->arguments[0]);
+  mem_check_free_target(ctx, call->function_name, call->arguments[0], loc);
+  mem_free_event(ctx, consumed, loc, NULL);
+  if (consumed) {
+    if (is_realloc && consumed->freed == MEM_FREED_DEFINITE) {
+      consumed->freed = MEM_FREED_MAYBE;
+    }
+    consumed->freed_realloc = is_realloc;
+    mem_invalidate_heap_borrows(ctx, consumed->name, why, loc);
+    mem_alias_invalidate(ctx, consumed, why, loc);
+  }
+  for (size_t i = 1; i < call->argument_count; i++) {
+    mem_walk_expr(ctx, call->arguments[i]);
+  }
+  return 1;
+}
+
 static void mem_walk_expr(MemCtx *ctx, ASTNode *expr) {
   if (!expr) {
     return;
@@ -1734,6 +2234,7 @@ static void mem_walk_expr(MemCtx *ctx, ASTNode *expr) {
     if (local && local->is_pointer && ctx->in_condition) {
       local->is_null = 0;
       local->is_wild = 0;
+      local->tested_in_condition = 1;
     }
     return;
   }
@@ -1823,24 +2324,7 @@ static void mem_walk_expr(MemCtx *ctx, ASTNode *expr) {
     if (call->object) {
       mem_walk_expr(ctx, call->object);
     }
-    if (call->function_name && !call->object &&
-        (strcmp(call->function_name, "free") == 0 ||
-         strcmp(call->function_name, "realloc") == 0) &&
-        call->argument_count >= 1) {
-      int is_realloc = strcmp(call->function_name, "realloc") == 0;
-      BorrowKill why = is_realloc ? BORROW_REALLOC : BORROW_FREE;
-      MemLocal *consumed = mem_expr_as_local(ctx, call->arguments[0]);
-      mem_free_event(ctx, consumed, expr->location, NULL);
-      if (consumed && is_realloc && consumed->freed == MEM_FREED_DEFINITE) {
-        consumed->freed = MEM_FREED_MAYBE;
-      }
-      if (consumed) {
-        mem_invalidate_heap_borrows(ctx, consumed->name, why, expr->location);
-        mem_alias_invalidate(ctx, consumed, why, expr->location);
-      }
-      for (size_t i = 1; i < call->argument_count; i++) {
-        mem_walk_expr(ctx, call->arguments[i]);
-      }
+    if (mem_walk_release_call(ctx, call, expr->location)) {
       return;
     }
     if (call->function_name && !call->object) {
@@ -1889,6 +2373,147 @@ static void mem_walk_expr(MemCtx *ctx, ASTNode *expr) {
   }
 }
 
+static long long mem_pointee_size(MemCtx *ctx, const char *pointer_type) {
+  size_t length = pointer_type ? strlen(pointer_type) : 0;
+  char element[96];
+  if (length < 2 || pointer_type[length - 1] != '*' ||
+      length - 1 >= sizeof(element)) {
+    return 0;
+  }
+  memcpy(element, pointer_type, length - 1);
+  element[length - 1] = '\0';
+  return mem_scalar_size(ctx, element);
+}
+
+static long long mem_allocation_bytes(MemCtx *ctx, ASTNode *value) {
+  value = mem_unwrap_cast(value);
+  if (!value || value->type != AST_FUNCTION_CALL) {
+    return 0;
+  }
+  CallExpression *call = (CallExpression *)value->data;
+  long long a = 0;
+  long long b = 0;
+  if (!call || !call->function_name || call->object) {
+    return 0;
+  }
+  if (strcmp(call->function_name, "malloc") == 0 &&
+      call->argument_count == 1 &&
+      mem_eval_constant(ctx, call->arguments[0], &a) && a > 0) {
+    return a;
+  }
+  if (strcmp(call->function_name, "calloc") == 0 &&
+      call->argument_count == 2 &&
+      mem_eval_constant(ctx, call->arguments[0], &a) &&
+      mem_eval_constant(ctx, call->arguments[1], &b) && a > 0 && b > 0) {
+    return a * b;
+  }
+  if (strcmp(call->function_name, "realloc") == 0 &&
+      call->argument_count == 2 &&
+      mem_eval_constant(ctx, call->arguments[1], &a) && a > 0) {
+    return a;
+  }
+  return 0;
+}
+
+static void mem_note_pointer_origin(MemCtx *ctx, MemLocal *local,
+                                    ASTNode *value) {
+  ASTNode *bare = mem_unwrap_cast(value);
+  if (bare && bare->type == AST_STRING_LITERAL) {
+    local->is_literal_text = 1;
+    return;
+  }
+  long long bytes = mem_allocation_bytes(ctx, value);
+  if (bytes > 0 && mem_pointee_size(ctx, local->type_name) > 0) {
+    local->heap_bytes = bytes;
+  }
+  long long offset = 0;
+  MemLocal *base = mem_pointer_offset_base(ctx, value, &offset);
+  if (base && base != local && offset != 0) {
+    local->interior_of = base->name;
+    local->interior_offset = offset;
+    return;
+  }
+  long long index = -1;
+  MemLocal *heap = mem_addr_of_heap_at(ctx, value, &index);
+  if (heap && heap != local && heap->holds_alloc && index > 0) {
+    local->interior_of = heap->name;
+    local->interior_offset = index;
+  }
+}
+
+static const char *mem_stack_address_in(MemCtx *ctx, ASTNode *value) {
+  value = mem_unwrap_cast(value);
+  if (!value) {
+    return NULL;
+  }
+  MemLocal *stack = mem_addr_of_stack(ctx, value);
+  if (stack) {
+    return stack->name;
+  }
+  MemLocal *local = mem_expr_as_local(ctx, value);
+  if (local && local->is_pointer && local->points_to_stack) {
+    MemLocal *target = mem_referent(ctx, local);
+    return target ? target->name : local->points_to_stack;
+  }
+  if (local && !local->is_pointer && local->holds_stack_address) {
+    return local->holds_stack_address;
+  }
+  if (value->type == AST_AGGREGATE_LITERAL) {
+    AggregateLiteral *literal = (AggregateLiteral *)value->data;
+    for (size_t i = 0; literal && i < literal->element_count; i++) {
+      const char *inner =
+          mem_stack_address_in(ctx, literal->elements ? literal->elements[i]
+                                                      : NULL);
+      if (inner) {
+        return inner;
+      }
+    }
+    return NULL;
+  }
+  if (value->type == AST_LAMBDA_EXPRESSION) {
+    FunctionDeclaration *lambda = (FunctionDeclaration *)value->data;
+    for (size_t i = 0; lambda && lambda->captured_names &&
+                       i < lambda->captured_count;
+         i++) {
+      MemLocal *captured = mem_find_local(ctx, lambda->captured_names[i]);
+      if (captured && captured->is_pointer && captured->points_to_stack) {
+        MemLocal *target = mem_referent(ctx, captured);
+        return target ? target->name : captured->points_to_stack;
+      }
+    }
+    return NULL;
+  }
+  if (value->type == AST_FUNCTION_CALL) {
+    CallExpression *call = (CallExpression *)value->data;
+    if (call && call->function_name && !call->object &&
+        (strncmp(call->function_name, "__make_lam_", 11) == 0 ||
+         strncmp(call->function_name, "__amake_", 8) == 0)) {
+      for (size_t i = 0; i < call->argument_count; i++) {
+        const char *inner = mem_stack_address_in(ctx, call->arguments[i]);
+        if (inner) {
+          return inner;
+        }
+      }
+    }
+  }
+  return NULL;
+}
+
+static void mem_note_value_origin(MemCtx *ctx, MemLocal *local,
+                                  ASTNode *value) {
+  size_t length = strlen(local->type_name);
+  MemLocal *source = mem_expr_as_local(ctx, value);
+  long long count = 0;
+  long long element = 0;
+  if (length > 2 && strcmp(local->type_name + length - 2, "[]") == 0 &&
+      source && mem_array_extent(ctx, source->type_name, &count, &element)) {
+    local->slice_of_stack = source->param_index < 0 ? source->name : NULL;
+    local->slice_length = count;
+    return;
+  }
+  local->holds_stack_address = mem_stack_address_in(ctx, value);
+}
+
 static void mem_apply_assignment(MemCtx *ctx, const char *name, ASTNode *value,
                                  SourceLocation loc) {
   MemLocal *local = mem_find_local(ctx, name);
@@ -1910,7 +2535,17 @@ static void mem_apply_assignment(MemCtx *ctx, const char *name, ASTNode *value,
       local->borrow_dangling = BORROW_OK;
       local->alias_group = 0;
       local->is_null = 0;
+      local->null_tested = 0;
       local->is_wild = 0;
+      local->freed_realloc = 0;
+      local->maybe_reported = 0;
+      local->is_literal_text = 0;
+      local->interior_of = NULL;
+      local->interior_offset = 0;
+      local->heap_bytes = 0;
+      if (!ctx->in_defer && ctx->depth == 0) {
+        mem_note_pointer_origin(ctx, local, value);
+      }
       if (!ctx->in_defer && ctx->depth == 0 &&
           type_checker_is_null_pointer_constant(value)) {
         local->is_null = 1;
@@ -1966,6 +2601,12 @@ static void mem_apply_assignment(MemCtx *ctx, const char *name, ASTNode *value,
           mem_eval_constant(ctx, value, &value_const)) {
         local->has_const_value = 1;
         local->const_value = value_const;
+      }
+      local->slice_of_stack = NULL;
+      local->slice_length = 0;
+      local->holds_stack_address = NULL;
+      if (!ctx->in_defer && ctx->depth == 0) {
+        mem_note_value_origin(ctx, local, value);
       }
     }
     return;
@@ -2051,6 +2692,9 @@ static void mem_path_restore(MemCtx *ctx, const MemPath *path) {
     memcpy(ctx->locals, path->locals, path->count * sizeof(MemLocal));
   }
 }
+
+static void mem_local_join_origins(MemLocal *into, const MemLocal *a,
+                                   const MemLocal *b);
 
 static void mem_local_join(MemLocal *into, const MemLocal *a,
                            const MemLocal *b) {
@@ -2143,6 +2787,44 @@ static void mem_local_join(MemLocal *into, const MemLocal *a,
   }
 
   into->alias_group = a->alias_group == b->alias_group ? a->alias_group : 0;
+  mem_local_join_origins(into, a, b);
+}
+
+static void mem_local_join_origins(MemLocal *into, const MemLocal *a,
+                                   const MemLocal *b) {
+  into->freed_realloc = a->freed_realloc || b->freed_realloc;
+  into->maybe_reported = a->maybe_reported || b->maybe_reported;
+  into->leak_reported = a->leak_reported || b->leak_reported;
+  into->null_tested = into->is_null && a->null_tested && b->null_tested;
+  into->tested_in_condition =
+      a->tested_in_condition || b->tested_in_condition;
+  into->is_literal_text = a->is_literal_text && b->is_literal_text;
+  if (a->interior_of && b->interior_of &&
+      strcmp(a->interior_of, b->interior_of) == 0 &&
+      a->interior_offset == b->interior_offset) {
+    into->interior_of = a->interior_of;
+    into->interior_offset = a->interior_offset;
+  } else {
+    into->interior_of = NULL;
+    into->interior_offset = 0;
+  }
+  into->heap_bytes = a->heap_bytes == b->heap_bytes ? a->heap_bytes : 0;
+  if (a->slice_length == b->slice_length) {
+    into->slice_length = a->slice_length;
+    into->slice_of_stack =
+        a->slice_of_stack && b->slice_of_stack &&
+                strcmp(a->slice_of_stack, b->slice_of_stack) == 0
+            ? a->slice_of_stack
+            : NULL;
+  } else {
+    into->slice_length = 0;
+    into->slice_of_stack = NULL;
+  }
+  into->holds_stack_address =
+      a->holds_stack_address && b->holds_stack_address &&
+              strcmp(a->holds_stack_address, b->holds_stack_address) == 0
+          ? a->holds_stack_address
+          : NULL;
 }
 
 static void mem_path_join(MemCtx *ctx, const MemPath *a, const MemPath *b) {
@@ -2153,12 +2835,28 @@ static void mem_path_join(MemCtx *ctx, const MemPath *a, const MemPath *b) {
   }
 }
 
+static void mem_apply_arm_fact(MemCtx *ctx, const MemArmNull *fact,
+                               size_t arm_index) {
+  if (!fact || fact->slot == 0 || fact->slot > ctx->local_count ||
+      arm_index != fact->arm) {
+    return;
+  }
+  MemLocal *local = &ctx->locals[fact->slot - 1];
+  local->is_null = 1;
+  local->null_tested = 1;
+  local->null_loc = fact->loc;
+}
+
 static int mem_walk_path(MemCtx *ctx, ASTNode *body, const MemPath *entry,
-                         MemPath *out) {
+                         MemPath *out, const MemArmNull *fact,
+                         size_t arm_index) {
   int level;
   mem_path_restore(ctx, entry);
+  mem_apply_arm_fact(ctx, fact, arm_index);
   level = ++ctx->scope_level;
+  ctx->guarded++;
   mem_walk_block(ctx, body);
+  ctx->guarded--;
   mem_scope_exit_check(ctx, level);
   ctx->scope_level--;
   return mem_path_save(ctx, out);
@@ -2171,6 +2869,8 @@ static void mem_walk_arms(MemCtx *ctx, ASTNode **arms, size_t arm_count,
   MemPath arm = {NULL, 0};
   size_t i;
   int have_merged = 0;
+  MemArmNull fact = ctx->arm_null;
+  memset(&ctx->arm_null, 0, sizeof(ctx->arm_null));
 
   if (ctx->depth > 0 || !mem_path_save(ctx, &entry)) {
     for (i = 0; i < arm_count; i++) {
@@ -2180,7 +2880,9 @@ static void mem_walk_arms(MemCtx *ctx, ASTNode **arms, size_t arm_count,
       {
         int level = ++ctx->scope_level;
         ctx->depth++;
+        ctx->guarded++;
         mem_walk_block(ctx, arms[i]);
+        ctx->guarded--;
         ctx->depth--;
         mem_scope_exit_check(ctx, level);
         ctx->scope_level--;
@@ -2194,11 +2896,15 @@ static void mem_walk_arms(MemCtx *ctx, ASTNode **arms, size_t arm_count,
     if (!arms[i]) {
       continue;
     }
-    if (!mem_walk_path(ctx, arms[i], &entry, &arm)) {
+    if (!mem_walk_path(ctx, arms[i], &entry, &arm, &fact, i)) {
       mem_path_free(&arm);
       mem_path_free(&merged);
       mem_path_free(&entry);
       return;
+    }
+    if (type_checker_statement_guarantees_termination(arms[i])) {
+      mem_path_free(&arm);
+      continue;
     }
     if (!have_merged) {
       merged = arm;
@@ -2233,15 +2939,235 @@ static void mem_walk_arms(MemCtx *ctx, ASTNode **arms, size_t arm_count,
   mem_path_free(&entry);
 }
 
+static int mem_condition_always_true(const ASTNode *condition) {
+  if (!condition || !condition->data) {
+    return 0;
+  }
+  if (condition->type == AST_NUMBER_LITERAL) {
+    const NumberLiteral *literal = (const NumberLiteral *)condition->data;
+    return !literal->is_float && literal->int_value != 0;
+  }
+  if (condition->type == AST_IDENTIFIER) {
+    const Identifier *id = (const Identifier *)condition->data;
+    return id->name && strcmp(id->name, "true") == 0;
+  }
+  return 0;
+}
+
+static void mem_set_null_test(MemCtx *ctx, ASTNode *condition,
+                              size_t else_if_count, int has_else,
+                              size_t arm_count) {
+  memset(&ctx->arm_null, 0, sizeof(ctx->arm_null));
+  ASTNode *bare = mem_unwrap_cast(condition);
+  if (!bare || ctx->depth > 0 || mtlc_target()->freestanding) {
+    return;
+  }
+  MemLocal *local = NULL;
+  int null_when_true = 0;
+  if (bare->type == AST_UNARY_EXPRESSION) {
+    UnaryExpression *unary = (UnaryExpression *)bare->data;
+    if (unary && unary->operator && strcmp(unary->operator, "!") == 0) {
+      local = mem_expr_as_local(ctx, unary->operand);
+      null_when_true = 1;
+    }
+  } else if (bare->type == AST_BINARY_EXPRESSION) {
+    BinaryExpression *binary = (BinaryExpression *)bare->data;
+    int equal = binary && binary->operator &&
+                strcmp(binary->operator, "==") == 0;
+    int differ = binary && binary->operator &&
+                 strcmp(binary->operator, "!=") == 0;
+    if (equal || differ) {
+      if (type_checker_is_null_pointer_constant(binary->right)) {
+        local = mem_expr_as_local(ctx, binary->left);
+      } else if (type_checker_is_null_pointer_constant(binary->left)) {
+        local = mem_expr_as_local(ctx, binary->right);
+      }
+      null_when_true = equal;
+    }
+  }
+  if (!local || !local->is_pointer) {
+    return;
+  }
+  if (null_when_true) {
+    ctx->arm_null.arm = 0;
+  } else if (has_else && else_if_count == 0) {
+    ctx->arm_null.arm = arm_count - 1;
+  } else {
+    return;
+  }
+  ctx->arm_null.slot = (size_t)(local - ctx->locals) + 1;
+  ctx->arm_null.loc = condition->location;
+}
+
 static void mem_walk_branch(MemCtx *ctx, ASTNode *body) {
   ASTNode *arms[1];
   arms[0] = body;
   mem_walk_arms(ctx, arms, 1, 0);
 }
 
+static void mem_walk_if(MemCtx *ctx, IfStatement *if_stmt) {
+  size_t i;
+  if (!if_stmt) {
+    return;
+  }
+  ctx->in_condition++;
+  mem_walk_expr(ctx, if_stmt->condition);
+  for (i = 0; i < if_stmt->else_if_count; i++) {
+    mem_walk_expr(ctx, if_stmt->else_ifs[i].condition);
+  }
+  ctx->in_condition--;
+
+  if (if_stmt->else_if_count == 0 &&
+      mem_condition_always_true(if_stmt->condition)) {
+    int level = ++ctx->scope_level;
+    mem_walk_block(ctx, if_stmt->then_branch);
+    mem_scope_exit_check(ctx, level);
+    ctx->scope_level--;
+    return;
+  }
+  size_t arm_count =
+      1 + if_stmt->else_if_count + (if_stmt->else_branch ? 1 : 0);
+  mem_set_null_test(ctx, if_stmt->condition, if_stmt->else_if_count,
+                    if_stmt->else_branch != NULL, arm_count);
+  ASTNode **arms = malloc(arm_count * sizeof(ASTNode *));
+  if (!arms) {
+    memset(&ctx->arm_null, 0, sizeof(ctx->arm_null));
+    mem_walk_branch(ctx, if_stmt->then_branch);
+    for (i = 0; i < if_stmt->else_if_count; i++) {
+      mem_walk_branch(ctx, if_stmt->else_ifs[i].body);
+    }
+    if (if_stmt->else_branch) {
+      mem_walk_branch(ctx, if_stmt->else_branch);
+    }
+    return;
+  }
+  arms[0] = if_stmt->then_branch;
+  for (i = 0; i < if_stmt->else_if_count; i++) {
+    arms[1 + i] = if_stmt->else_ifs[i].body;
+  }
+  if (if_stmt->else_branch) {
+    arms[arm_count - 1] = if_stmt->else_branch;
+  }
+  mem_walk_arms(ctx, arms, arm_count, if_stmt->else_branch != NULL);
+  free(arms);
+}
+
+static void mem_note_field_store(MemCtx *ctx, ASTNode *target,
+                                 ASTNode *value) {
+  if (ctx->depth != 0 || ctx->in_defer) {
+    return;
+  }
+  ASTNode *node = mem_unwrap_cast(target);
+  while (node && node->type == AST_MEMBER_ACCESS && node->data) {
+    node = mem_unwrap_cast(((MemberAccess *)node->data)->object);
+  }
+  MemLocal *holder = mem_expr_as_local(ctx, node);
+  if (!holder || holder->is_pointer || node == mem_unwrap_cast(target)) {
+    return;
+  }
+  holder->holds_stack_address = mem_stack_address_in(ctx, value);
+}
+
+static void mem_check_returned_storage(MemCtx *ctx, ASTNode *value) {
+  if (ctx->mode != MEM_MODE_LOCAL || !ctx->fn || !ctx->fn->return_type) {
+    return;
+  }
+  const char *return_type = ctx->fn->return_type;
+  size_t length = strlen(return_type);
+  MemLocal *local = mem_expr_as_local(ctx, value);
+  const char *help = "Allocate the memory (`new` / `malloc`) or have the "
+                     "caller pass a buffer in";
+  if (length > 2 && strcmp(return_type + length - 2, "[]") == 0 && local) {
+    const char *array = NULL;
+    SourceLocation array_loc = local->decl_loc;
+    if (local->param_index < 0 && !local->is_pointer &&
+        mem_type_is_fixed_array(local->type_name)) {
+      array = local->name;
+    } else if (local->slice_of_stack) {
+      MemLocal *source = mem_find_local(ctx, local->slice_of_stack);
+      array = local->slice_of_stack;
+      array_loc = source ? source->decl_loc : local->decl_loc;
+    }
+    if (array) {
+      mem_fail(ctx, MEM_MODE_LOCAL, "M0103", value->location,
+               "a view of this frame", array_loc,
+               "the array lives in this function's frame",
+               "allocate the elements with `new T[n]` and return that slice, "
+               "or have the caller pass the array in",
+               "Returning a slice of stack array `%s`; the frame is destroyed "
+               "when this function returns, so the caller's slice points at "
+               "dead storage",
+               array);
+      return;
+    }
+  }
+  const char *target = mem_stack_address_in(ctx, value);
+  if (!target) {
+    return;
+  }
+  MemLocal *stack = mem_find_local(ctx, target);
+  SourceLocation stack_loc = stack ? stack->decl_loc : value->location;
+  if (local) {
+    mem_fail(ctx, MEM_MODE_LOCAL, "M0103", value->location,
+             "carries a stack address", stack_loc,
+             "the stack local it points at", help,
+             "Returning `%s`, which holds the address of stack local `%s`; "
+             "the frame is destroyed when this function returns, so the "
+             "caller receives a dangling pointer",
+             local->name, target);
+  } else {
+    mem_fail(ctx, MEM_MODE_LOCAL, "M0103", value->location,
+             "carries a stack address", stack_loc,
+             "the stack local it points at", help,
+             "This return value holds the address of stack local `%s`; the "
+             "frame is destroyed when this function returns, so the caller "
+             "receives a dangling pointer",
+             target);
+  }
+}
+
+static void mem_check_return_leaks(MemCtx *ctx, MemLocal *returned,
+                                   SourceLocation loc) {
+  if (ctx->mode != MEM_MODE_INTERPROC || ctx->in_defer || ctx->guarded == 0 ||
+      !ctx->fn || !ctx->fn->name || strcmp(ctx->fn->name, "main") == 0) {
+    return;
+  }
+  for (size_t i = 0; i < ctx->local_count; i++) {
+    MemLocal *local = &ctx->locals[i];
+    if (local == returned || !local->holds_alloc || local->ever_freed ||
+        local->escaped || local->leak_reported || local->out_of_scope ||
+        local->is_null || local->tested_in_condition) {
+      continue;
+    }
+    char suggestion[200];
+    snprintf(suggestion, sizeof(suggestion),
+             "free it before this return, or add `defer free(%s);` right "
+             "after the allocation so every path frees it",
+             local->name);
+    char message[320];
+    snprintf(message, sizeof(message),
+             "`%s` leaks on this return: it holds an allocation that is not "
+             "freed, returned, stored, or passed on before here",
+             local->name);
+    error_reporter_add_warning_span_suggestion(
+        ctx->checker->error_reporter, ERROR_SEMANTIC,
+        source_span_from_location(loc, 1), message, suggestion);
+    error_reporter_set_last_code(ctx->checker->error_reporter, "M0107");
+    error_reporter_set_last_label(ctx->checker->error_reporter,
+                                  "returns without freeing");
+    error_reporter_add_note_of_span(
+        ctx->checker->error_reporter,
+        source_span_from_location(local->alloc_loc, 1), "allocated here");
+    local->leak_reported = 1;
+  }
+}
+
 static void mem_walk_return(MemCtx *ctx, ASTNode *statement) {
   ReturnStatement *ret = (ReturnStatement *)statement->data;
   if (!ret || !ret->value) {
+    if (ret && ret->value_count == 0) {
+      mem_check_return_leaks(ctx, NULL, statement->location);
+    }
     return;
   }
   mem_walk_expr(ctx, ret->value);
@@ -2310,6 +3236,10 @@ static void mem_walk_return(MemCtx *ctx, ASTNode *statement) {
       ctx->collect->stores_elsewhere = elsewhere;
     }
   }
+  if (!ctx->fn_returns_pointer) {
+    mem_check_returned_storage(ctx, ret->value);
+  }
+  mem_check_return_leaks(ctx, returned, ret->value->location);
   return;
 }
 
@@ -2382,6 +3312,7 @@ static void mem_walk_statement(MemCtx *ctx, ASTNode *statement) {
     if (assign->target) {
       mem_walk_expr(ctx, assign->target);
       mem_check_handover_write(ctx, assign->target, statement->location);
+      mem_note_field_store(ctx, assign->target, assign->value);
       MemLocal *source = mem_expr_view_source(ctx, assign->value);
       if (source && source->is_pointer) {
         source->escaped = 1;
@@ -2413,50 +3344,16 @@ static void mem_walk_statement(MemCtx *ctx, ASTNode *statement) {
   case AST_VALUE_SCOPE:
     mem_walk_expr(ctx, statement);
     return;
-  case AST_IF_STATEMENT: {
-    IfStatement *if_stmt = (IfStatement *)statement->data;
-    ASTNode **arms = NULL;
-    size_t arm_count = 0;
-    size_t i;
-    if (!if_stmt) {
-      return;
-    }
-    ctx->in_condition++;
-    mem_walk_expr(ctx, if_stmt->condition);
-    for (i = 0; i < if_stmt->else_if_count; i++) {
-      mem_walk_expr(ctx, if_stmt->else_ifs[i].condition);
-    }
-    ctx->in_condition--;
-
-    arm_count = 1 + if_stmt->else_if_count + (if_stmt->else_branch ? 1 : 0);
-    arms = malloc(arm_count * sizeof(ASTNode *));
-    if (!arms) {
-      mem_walk_branch(ctx, if_stmt->then_branch);
-      for (i = 0; i < if_stmt->else_if_count; i++) {
-        mem_walk_branch(ctx, if_stmt->else_ifs[i].body);
-      }
-      if (if_stmt->else_branch) {
-        mem_walk_branch(ctx, if_stmt->else_branch);
-      }
-      return;
-    }
-    arms[0] = if_stmt->then_branch;
-    for (i = 0; i < if_stmt->else_if_count; i++) {
-      arms[1 + i] = if_stmt->else_ifs[i].body;
-    }
-    if (if_stmt->else_branch) {
-      arms[arm_count - 1] = if_stmt->else_branch;
-    }
-    mem_walk_arms(ctx, arms, arm_count, if_stmt->else_branch != NULL);
-    free(arms);
+  case AST_IF_STATEMENT:
+    mem_walk_if(ctx, (IfStatement *)statement->data);
     return;
-  }
   case AST_WHILE_STATEMENT: {
     WhileStatement *while_stmt = (WhileStatement *)statement->data;
     if (!while_stmt) {
       return;
     }
     mem_check_loop_bounds(ctx, while_stmt->condition, while_stmt->body, NULL);
+    mem_check_loop_frees(ctx, while_stmt->condition, while_stmt->body, NULL);
     ctx->in_condition++;
     mem_walk_expr(ctx, while_stmt->condition);
     ctx->in_condition--;
@@ -2473,6 +3370,8 @@ static void mem_walk_statement(MemCtx *ctx, ASTNode *statement) {
     }
     mem_check_loop_bounds(ctx, for_stmt->condition, for_stmt->body,
                           for_stmt->increment);
+    mem_check_loop_frees(ctx, for_stmt->condition, for_stmt->body,
+                         for_stmt->increment);
     ctx->in_condition++;
     mem_walk_expr(ctx, for_stmt->condition);
     ctx->in_condition--;
@@ -2913,7 +3812,8 @@ int type_checker_check_program_memory(TypeChecker *checker, ASTNode *program) {
     if (strcmp(fn->name, "main") != 0) {
       for (size_t j = 0; j < ctx.local_count; j++) {
         MemLocal *local = &ctx.locals[j];
-        if (!local->holds_alloc || local->ever_freed || local->escaped) {
+        if (!local->holds_alloc || local->ever_freed || local->escaped ||
+            local->leak_reported) {
           continue;
         }
         char suggestion[160];

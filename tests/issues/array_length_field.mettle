@@ -1,0 +1,12 @@
+import "std/io";
+
+fn main() -> int32 {
+  var xs: int32[5] = [1, 2, 3, 4, 5];
+  var total: int64 = 0;
+  for i in 0..xs.length {
+    total = total + (int64)xs[i];
+  }
+  var n = xs.length;
+  println("{total} {n} {xs.length * 2}");
+  return 0;
+}

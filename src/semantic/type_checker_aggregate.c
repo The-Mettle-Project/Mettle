@@ -584,9 +584,13 @@ static int aggregate_fold_struct(TypeChecker *checker, ASTNode *expression,
       }
     }
     if (field == type->field_count) {
-      type_checker_set_error_at_location(
-          checker, literal->elements[i]->location,
-          "struct '%s' has no field '%s'", type->name ? type->name : "?", name);
+      char message[512];
+      char help[512];
+      snprintf(message, sizeof(message), "struct '%s' has no field '%s'",
+               type->name ? type->name : "?", name);
+      type_checker_describe_fields(type, name, help, sizeof(help));
+      type_checker_error_help(checker, literal->elements[i]->location, name,
+                              message, "no such field", help);
       return 0;
     }
     for (size_t earlier = 0; earlier < i; earlier++) {

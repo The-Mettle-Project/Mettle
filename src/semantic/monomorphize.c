@@ -73,6 +73,9 @@ static int mono_is_type_query(const char *name) {
   return name && (strcmp(name, "sizeof") == 0 || strcmp(name, "typeof") == 0);
 }
 
+static char *written_generic_name(const char *base, char **type_args,
+                                  size_t type_arg_count);
+
 static char *mangle_name(const char *base, char **type_args,
                            size_t type_arg_count) {
   size_t len = strlen(base);
@@ -105,6 +108,11 @@ static char *mangle_name(const char *base, char **type_args,
   }
   result[pos] = '\0';
 
+  if (type_arg_count > 0) {
+    char *written = written_generic_name(base, type_args, type_arg_count);
+    type_written_name_register(result, written);
+    free(written);
+  }
   return result;
 }
 

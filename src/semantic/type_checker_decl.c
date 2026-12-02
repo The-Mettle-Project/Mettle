@@ -643,6 +643,21 @@ static char *type_checker_mangle_generic_enum_name(const char *base,
     }
   }
   result[pos] = '\0';
+  if (count > 0) {
+    size_t written_length = strlen(base) + 3;
+    for (size_t i = 0; i < count; i++) written_length += strlen(args[i]) + 2;
+    char *written = malloc(written_length);
+    if (written) {
+      size_t at = (size_t)snprintf(written, written_length, "%s<", base);
+      for (size_t i = 0; i < count; i++) {
+        at += (size_t)snprintf(written + at, written_length - at, "%s%s",
+                               i ? ", " : "", args[i]);
+      }
+      snprintf(written + at, written_length - at, ">");
+      type_written_name_register(result, written);
+      free(written);
+    }
+  }
   return result;
 }
 
@@ -1575,6 +1590,27 @@ static void type_checker_note_failed_binding(TypeChecker *checker,
   }
 }
 
+static void type_checker_report_undeclared_assignment(TypeChecker *checker,
+                                                      ASTNode *declaration,
+                                                      const char *name) {
+  char *closest =
+      symbol_table_suggest_similar(checker->symbol_table, name, NULL, 0);
+  if (closest) {
+    free(closest);
+    type_checker_report_undefined_symbol(checker, declaration->location, name,
+                                         "variable");
+    return;
+  }
+  char message[256];
+  char help[256];
+  snprintf(message, sizeof(message),
+           "'%s' is assigned here but was never declared", name);
+  snprintf(help, sizeof(help),
+           "declare it with its first value: `var %s = ...;`", name);
+  type_checker_error_help(checker, declaration->location, name, message,
+                          "not declared", help);
+}
+
 static int type_checker_settle_inferred_binding(
     TypeChecker *checker, ASTNode *declaration, VarDeclaration *var_decl,
     Scope *current_scope, Type *init_type, Type **var_type_io,
@@ -2391,11 +2427,18 @@ static int type_checker_function_result_missing(
   returns = type_checker_ast_contains_node_type(func_decl->body,
                                                 AST_RETURN_STATEMENT);
   if (returns && type_checker_flow_completes(checker, func_decl->body)) {
-    type_checker_set_error_at_location(
-        checker, declaration->location,
-        "Function '%s' can reach its end without returning a '%s'; end the "
-        "last path with 'return' or with an expression and no ';'",
-        func_decl->name, return_type->name);
+    char message[512];
+    char help[256];
+    snprintf(message, sizeof(message),
+             "Function '%s' can reach its end without returning a '%s'; end "
+             "the last path with 'return' or with an expression and no ';'",
+             func_decl->name, return_type->name);
+    snprintf(help, sizeof(help),
+             "an `if` with no `else` lets control fall past it; add a final "
+             "`return ...;` before the closing '}' of '%s'",
+             func_decl->name);
+    type_checker_error_help(checker, declaration->location, func_decl->name,
+                            message, "some path ends without a return", help);
     return 1;
   }
   if (!returns) {
@@ -3100,12 +3143,9 @@ static int type_checker_check_target_assignment(
           if (constant_index < 0 ||
               (unsigned long long)constant_index >=
                   (unsigned long long)target_array_type->array_size) {
-            type_checker_set_error_at_location(
-                checker, target_index->index->location,
-                "Array index %lld is out of bounds for '%s' (size %zu)",
-                constant_index,
-                target_array_type->name ? target_array_type->name : "array",
-                target_array_type->array_size);
+            type_checker_report_index_out_of_bounds(
+                checker, target_index->index->location, constant_index,
+                target_array_type);
             return 0;
           }
         }
@@ -3228,9 +3268,9 @@ static int type_checker_process_assignment(TypeChecker *checker,
     Symbol *var_symbol =
         symbol_table_lookup(checker->symbol_table, assignment->variable_name);
     if (!var_symbol) {
-      type_checker_report_undefined_symbol(checker, declaration->location,
-                                           assignment->variable_name,
-                                           "variable");
+      type_checker_report_undeclared_assignment(checker, declaration,
+                                                assignment->variable_name);
+      type_checker_note_failed_binding(checker, assignment->variable_name);
       return 0;
     }
 
@@ -3245,16 +3285,28 @@ static int type_checker_process_assignment(TypeChecker *checker,
       snprintf(error_msg, sizeof(error_msg),
                "'%s' is a %s and cannot be assigned to",
                assignment->variable_name, symbol_type);
-      type_checker_set_error_at_location(checker, declaration->location,
-                                         error_msg);
+      type_checker_error_help(
+          checker, declaration->location, assignment->variable_name,
+          error_msg, "assigned here",
+          var_symbol->kind == SYMBOL_CONSTANT
+              ? "declare it with `var` if it needs to change, or keep a "
+                "separate `var` for the changing value"
+              : "only a `var` or a parameter takes a new value");
+      type_checker_note_declared_here(checker, var_symbol, symbol_type);
       return 0;
     }
 
     if (var_symbol->is_immutable) {
-      type_checker_set_error_at_location(
-          checker, declaration->location,
-          "'%s' is a constant and cannot be assigned to",
-          assignment->variable_name);
+      char message[512];
+      snprintf(message, sizeof(message),
+               "'%s' is a constant and cannot be assigned to",
+               assignment->variable_name);
+      type_checker_error_help(
+          checker, declaration->location, assignment->variable_name, message,
+          "assigned here",
+          "declare it with `var` where it is defined if it needs to change, "
+          "or keep a separate `var` for the changing value");
+      type_checker_note_declared_here(checker, var_symbol, "constant");
       return 0;
     }
     if (var_symbol->is_address_space_binding) {

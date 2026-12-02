@@ -1,0 +1,10 @@
+fn main() -> int32 {
+  var a: int32 = 1;
+  if (a == 1) {
+    a = 2;
+  return a;
+}
+
+fn other() -> int32 {
+  return 0;
+}

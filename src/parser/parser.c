@@ -65,6 +65,68 @@ static void parser_promote_kernel_keyword(Parser *parser) {
   }
 }
 
+static const char *parser_source_at(const Parser *parser, size_t line,
+                                    size_t column) {
+  const char *source = parser->lexer ? parser->lexer->source : NULL;
+  if (!source || line == 0 || column == 0)
+    return NULL;
+  size_t current = 1;
+  const char *at = source;
+  while (*at && current < line) {
+    if (*at == '\n')
+      current++;
+    at++;
+  }
+  for (size_t i = 1; i < column && *at && *at != '\n'; i++)
+    at++;
+  return at;
+}
+
+static const char *parser_lexical_help(const Parser *parser,
+                                       const Token *token,
+                                       const char **label) {
+  const char *text = token->value ? token->value : "";
+  const char *at = parser_source_at(parser, token->line, token->column);
+  if (strncmp(text, "Unknown character: #", 20) == 0) {
+    if (at && strncmp(at, "#include", 8) == 0) {
+      *label = "C preprocessor line";
+      return "Mettle has no preprocessor: bring in a module with `import "
+             "\"std/io\";`, and declare a C function with `extern fn "
+             "name(arg: int32) -> int32;`";
+    }
+    if (at && at[1] == '[') {
+      *label = "not a Mettle attribute";
+      return "decorators start with '@' and go before the declaration, as in "
+             "`@inline fn f() { ... }`";
+    }
+    *label = "not a comment";
+    return "comments start with '//'";
+  }
+  if (strncmp(text, "Unknown character: ?", 20) == 0) {
+    *label = "no '?' operator";
+    return "a conditional value is written `if (condition) a else b`";
+  }
+  if (strncmp(text, "Unknown character: $", 20) == 0 ||
+      strncmp(text, "Unknown character: `", 20) == 0) {
+    *label = "not a Mettle character";
+    return "to put a value in a string, write it in braces: \"x = {x}\"";
+  }
+  if (strncmp(text, "Character literal must contain", 30) == 0) {
+    *label = "single quotes hold one character";
+    return "a string uses double quotes: \"hello\"; single quotes hold one "
+           "character, as in 'a'";
+  }
+  if (strncmp(text, "Unterminated string", 19) == 0) {
+    *label = "this string never ends";
+    return "add the closing '\"' before the end of the line";
+  }
+  if (strncmp(text, "Unterminated character", 22) == 0) {
+    *label = "this character literal never ends";
+    return "close it with a single quote, as in 'a'; text uses double quotes";
+  }
+  return NULL;
+}
+
 static void parser_report_lexer_token_error(Parser *parser,
                                             const Token *token) {
   if (!parser || !token || token->type != TOKEN_ERROR) {
@@ -77,19 +139,27 @@ static void parser_report_lexer_token_error(Parser *parser,
   char error_msg[PARSER_ERROR_BUF_SIZE];
   snprintf(error_msg, sizeof(error_msg), "Lexical error: %s", message);
 
+  int repeat_on_line = parser->saw_lexical_error &&
+                       parser->last_lexical_error_line == token->line;
   parser->has_error = 1;
   parser->had_error = 1;
   parser->saw_lexical_error = 1;
+  parser->last_lexical_error_line = token->line;
   parser->error_count++;
   free(parser->error_message);
   parser->error_message = strdup(error_msg);
 
-  if (parser->error_reporter) {
+  if (parser->error_reporter && !repeat_on_line) {
     SourceLocation location =
         source_location_create(token->line, token->column);
     location.filename = parser->source_filename;
-    error_reporter_add_error(parser->error_reporter, ERROR_LEXICAL, location,
-                             error_msg);
+    const char *label = NULL;
+    const char *help = parser_lexical_help(parser, token, &label);
+    SourceSpan span = source_span_from_location(location, 1);
+    error_reporter_add_error_with_span_and_suggestion(
+        parser->error_reporter, ERROR_LEXICAL, span, error_msg, help);
+    if (label)
+      error_reporter_set_last_label(parser->error_reporter, label);
   }
 }
 
@@ -130,6 +200,9 @@ Parser *parser_create_with_error_reporter(Lexer *lexer,
   parser->group_context = NULL;
   parser->recover_at_body_brace = 0;
   parser->saw_lexical_error = 0;
+  parser->last_lexical_error_line = 0;
+  parser->unclosed_reported = 0;
+  parser->field_context = NULL;
   parser->source_filename = error_reporter_current_filename(error_reporter);
   parser->gpu_mode = 0;
   parser->in_kernel_body = 0;
@@ -395,6 +468,99 @@ int parser_expect_statement_end(Parser *parser) {
   return 0;
 }
 
+typedef struct {
+  size_t line;
+  size_t column;
+  size_t indent;
+} ParserBraceOpen;
+
+static size_t parser_line_indent(const char *line_start) {
+  size_t indent = 0;
+  while (line_start[indent] == ' ' || line_start[indent] == '\t')
+    indent++;
+  return indent;
+}
+
+static const char *parser_skip_comment_or_literal(const char *at,
+                                                  size_t *line) {
+  if (at[0] == '/' && at[1] == '/') {
+    while (*at && *at != '\n')
+      at++;
+    return at;
+  }
+  if (at[0] == '/' && at[1] == '*') {
+    at += 2;
+    while (*at && !(at[0] == '*' && at[1] == '/')) {
+      if (*at == '\n')
+        (*line)++;
+      at++;
+    }
+    return *at ? at + 2 : at;
+  }
+  char quote = *at;
+  if (quote != '"' && quote != '\'')
+    return NULL;
+  at++;
+  while (*at && *at != quote && *at != '\n') {
+    if (*at == '\\' && at[1])
+      at++;
+    at++;
+  }
+  return *at == quote ? at + 1 : at;
+}
+
+static int parser_find_unclosed_brace(const char *source, size_t *out_line,
+                                      size_t *out_column) {
+  ParserBraceOpen stack[256];
+  size_t depth = 0;
+  size_t line = 1;
+  const char *line_start = source;
+  for (const char *at = source; at && *at;) {
+    const char *skipped = parser_skip_comment_or_literal(at, &line);
+    if (skipped) {
+      at = skipped;
+      continue;
+    }
+    if (*at == '\n') {
+      line++;
+      line_start = at + 1;
+    } else if (*at == '{' && depth < 256) {
+      stack[depth].line = line;
+      stack[depth].column = (size_t)(at - line_start) + 1;
+      stack[depth].indent = parser_line_indent(line_start);
+      depth++;
+    } else if (*at == '}' && depth > 0) {
+      depth--;
+      size_t indent = parser_line_indent(line_start);
+      int leads_line = line_start + indent == at;
+      if (leads_line && indent < stack[depth].indent) {
+        *out_line = stack[depth].line;
+        *out_column = stack[depth].column;
+        return 1;
+      }
+    }
+    at++;
+  }
+  if (depth == 0)
+    return 0;
+  *out_line = stack[depth - 1].line;
+  *out_column = stack[depth - 1].column;
+  return 1;
+}
+
+static void parser_note_unclosed_brace(Parser *parser) {
+  size_t line = 0;
+  size_t column = 0;
+  if (!parser->error_reporter || !parser->lexer ||
+      !parser_find_unclosed_brace(parser->lexer->source, &line, &column))
+    return;
+  SourceLocation location = source_location_create(line, column);
+  location.filename = parser->source_filename;
+  error_reporter_add_note_of_span(parser->error_reporter,
+                                  source_span_from_location(location, 1),
+                                  "this '{' is never closed");
+}
+
 int parser_expect(Parser *parser, TokenType type) {
   if (!parser)
     return 0;
@@ -433,8 +599,17 @@ int parser_expect(Parser *parser, TokenType type) {
                "the ',' and everything after it");
     }
     suggestion = help_buf;
+  } else if (type == TOKEN_RBRACE && parser->current_token.type == TOKEN_EOF &&
+             parser->unclosed_reported) {
+    parser->has_error = 1;
+    return 0;
   } else if (type == TOKEN_RBRACE && parser->current_token.type == TOKEN_EOF) {
-    suggestion = "add a closing brace '}' to match the opening brace";
+    parser_set_error_with_suggestion(
+        parser, "The file ends inside a block: a '{' has no matching '}'",
+        "add the missing '}' where that block should end");
+    if (!parser->saw_lexical_error)
+      parser_note_unclosed_brace(parser);
+    return 0;
   } else if (type == TOKEN_COLON &&
              parser->current_token.type == TOKEN_EQUALS) {
     suggestion = "use ':' for type annotations, '=' for assignments";
@@ -448,10 +623,142 @@ void parser_set_error(Parser *parser, const char *message) {
   parser_set_error_with_suggestion(parser, message, NULL);
 }
 
+static int parser_word_is(const Token *token, const char *word) {
+  return token->value && strcmp(token->value, word) == 0 &&
+         (token->type == TOKEN_IDENTIFIER || token->lexeme.length == strlen(word));
+}
+
+static char parser_char_after(const Token *token) {
+  if (!token->lexeme.data || token->lexeme.length == 0)
+    return '\0';
+  return token->lexeme.data[token->lexeme.length];
+}
+
+static int parser_token_followed_by_field_colon(const Token *token) {
+  if (!token->lexeme.data || token->lexeme.length == 0)
+    return 0;
+  const char *at = token->lexeme.data + token->lexeme.length;
+  while (*at == ' ' || *at == '\t')
+    at++;
+  return at[0] == ':' && at[1] != ':' && at[1] != '=';
+}
+
+static int parser_field_hint(const Parser *parser, char *message, size_t mcap,
+                             char *help, size_t hcap) {
+  const char *field = parser->field_context;
+  TokenType found = parser->current_token.type;
+  if (!field) {
+    return 0;
+  }
+  if (found == TOKEN_COMMA &&
+      parser->previous_token_type != TOKEN_COLON) {
+    snprintf(message, mcap, "A struct field ends with ';'");
+    snprintf(help, hcap,
+             "write each field as a name, a type and a ';': `%s: int32; "
+             "next: int32;`",
+             field);
+    return 1;
+  }
+  if (parser->previous_token_type == TOKEN_IDENTIFIER &&
+      (found == TOKEN_SEMICOLON || found == TOKEN_RBRACE ||
+       found == TOKEN_COMMA || found == TOKEN_NEWLINE)) {
+    snprintf(message, mcap, "Field '%s' needs a type", field);
+    snprintf(help, hcap, "write `%s: int32;`, naming the field's type", field);
+    return 1;
+  }
+  return 0;
+}
+
+static int parser_foreign_hint(Parser *parser, char *message, size_t mcap,
+                               char *help, size_t hcap) {
+  if (parser_field_hint(parser, message, mcap, help, hcap))
+    return 1;
+  const Token *current = &parser->current_token;
+  const Token *peek = &parser->peek_token;
+  const char *previous = parser->previous_token_text;
+  int after_value = parser->previous_token_type == TOKEN_IDENTIFIER ||
+                    parser->previous_token_type == TOKEN_NUMBER ||
+                    parser->previous_token_type == TOKEN_RPAREN ||
+                    parser->previous_token_type == TOKEN_RBRACKET;
+  if (current->type == TOKEN_COLON && parser_char_after(current) == '=' &&
+      parser->previous_token_type == TOKEN_IDENTIFIER) {
+    snprintf(message, mcap, "':=' declares nothing in Mettle");
+    snprintf(help, hcap,
+             "declare with 'var': `var %s = ...;` (the type comes from the "
+             "value), or `var %s: int32 = ...;`",
+             previous, previous);
+    return 1;
+  }
+  if (current->type == TOKEN_COLON && parser_char_after(current) == ':') {
+    snprintf(message, mcap, "Mettle has no '::' paths");
+    snprintf(help, hcap,
+             "call a function by its name: a function that belongs to a "
+             "type is named `Type_name`, as in `%s_new()`, and a module's "
+             "functions come in with `import \"std/...\";`",
+             previous[0] ? previous : "Type");
+    return 1;
+  }
+  if (after_value && (parser_word_is(current, "as"))) {
+    snprintf(message, mcap, "Mettle writes a cast before the value; 'as' "
+                            "means nothing here");
+    snprintf(help, hcap, "write `(%s)%s`",
+             peek->value && peek->type != TOKEN_EOF ? peek->value : "int32",
+             previous[0] ? previous : "value");
+    return 1;
+  }
+  if (after_value &&
+      (parser_word_is(current, "and") || parser_word_is(current, "or") ||
+       parser_word_is(current, "not") || parser_word_is(current, "xor"))) {
+    snprintf(message, mcap, "Mettle spells '%s' with symbols", current->value);
+    snprintf(help, hcap,
+             "write '&&' for and, '||' for or, '!' for not, '^' for xor");
+    return 1;
+  }
+  if (current->type == TOKEN_LBRACE &&
+      parser->previous_token_type == TOKEN_IDENTIFIER && previous[0] >= 'A' &&
+      previous[0] <= 'Z' && peek->type == TOKEN_IDENTIFIER &&
+      parser_token_followed_by_field_colon(peek)) {
+    snprintf(message, mcap,
+             "A struct literal takes its type from the declaration");
+    snprintf(help, hcap,
+             "name the type on the variable and drop it from the literal: "
+             "`var v: %s = { ... };`",
+             previous);
+    return 1;
+  }
+  if (current->type == TOKEN_RBRACE && parser->brace_depth == 0) {
+    snprintf(message, mcap, "This '}' closes nothing: no block is open here");
+    snprintf(help, hcap,
+             "remove it; if a block above ends too early, the '}' that "
+             "closes it is one line too soon");
+    return 1;
+  }
+  if (current->type == TOKEN_EQUALS && parser->group_context &&
+      strncmp(parser->group_context, "condition", 9) == 0) {
+    snprintf(message, mcap, "'=' assigns a value inside a condition");
+    snprintf(help, hcap, "compare with '==': `%s == %s`",
+             previous[0] ? previous : "x",
+             peek->value && (peek->type == TOKEN_NUMBER ||
+                             peek->type == TOKEN_IDENTIFIER)
+                 ? peek->value
+                 : "...");
+    return 1;
+  }
+  return 0;
+}
+
 void parser_set_error_with_suggestion(Parser *parser, const char *message,
                                       const char *suggestion) {
   if (!parser || !message)
     return;
+
+  char foreign_message[PARSER_ERROR_BUF_SIZE];
+  char foreign_help[PARSER_ERROR_BUF_SIZE];
+  if (parser_foreign_hint(parser, foreign_message, sizeof(foreign_message),
+                          foreign_help, sizeof(foreign_help))) {
+    message = foreign_message;
+    suggestion = foreign_help;
+  }
 
   parser->has_error = 1;
   parser->had_error = 1;
@@ -3006,60 +3313,172 @@ static ASTNode *parser_parse_comptime_for(Parser *parser, int declarations) {
 static const struct {
   const char *word;
   const char *message;
-  const char *help;
+  const char *fix;
 } kForeignDeclarators[] = {
     {"let", "'let' declares nothing in Mettle",
-     "locals start with 'var': var x: int64 = 0;"},
+     "locals start with 'var': `var %s = ...;` takes its type from the "
+     "value, and `var %s: int32 = ...;` names it"},
     {"mut", "'mut' declares nothing in Mettle",
-     "every 'var' is already mutable: var x: int64 = 0;"},
-    {"auto", "Mettle infers no types, so 'auto' declares nothing",
-     "name the type: var x: int64 = 0;"},
+     "every 'var' can be reassigned: `var %s = ...;`"},
+    {"auto", "'auto' declares nothing in Mettle",
+     "write `var %s = ...;`; the type comes from the value"},
     {"def", "'def' declares nothing in Mettle",
-     "functions start with 'fn': fn name() -> int64 { ... }"},
+     "functions start with 'fn': `fn %s(a: int32) -> int32 { ... }`"},
     {"func", "'func' declares nothing in Mettle",
-     "functions start with 'fn': fn name() -> int64 { ... }"},
-    {"int", "'int' is not a Mettle type",
-     "the integer types carry their width: int8, int16, int32, int64"},
+     "functions start with 'fn': `fn %s(a: int32) -> int32 { ... }`"},
+    {"int","'int' is not a Mettle type",
+     "the integer types carry their width: `var %s: int32 = ...;`"},
     {"uint", "'uint' is not a Mettle type",
-     "the unsigned types carry their width: uint8, uint16, uint32, uint64"},
+     "the unsigned types carry their width: `var %s: uint32 = ...;`"},
     {"unsigned", "'unsigned' is not a Mettle type",
-     "the unsigned types carry their width: uint8, uint16, uint32, uint64"},
+     "the unsigned types carry their width: `var %s: uint32 = ...;`"},
     {"signed", "'signed' is not a Mettle type",
-     "the signed types carry their width: int8, int16, int32, int64"},
-    {"long", "'long' is not a Mettle type", "write 'int64'"},
-    {"short", "'short' is not a Mettle type", "write 'int16'"},
-    {"char", "'char' is not a Mettle type",
-     "a byte is 'uint8'; text is 'string'"},
-    {"double", "'double' is not a Mettle type", "write 'float64'"},
+     "the signed types carry their width: `var %s: int32 = ...;`"},
+    {"long", "'long' is not a Mettle type", "write `var %s: int64 = ...;`"},
+    {"short", "'short' is not a Mettle type", "write `var %s: int16 = ...;`"},
+    {"char", "Mettle declares a variable with 'var'",
+     "write `var %s: char = ...;`, or `uint8` for a byte"},
+    {"double", "'double' is not a Mettle type",
+     "write `var %s: float64 = ...;`"},
     {"float", "'float' is not a Mettle type",
-     "the float types carry their width: float32, float64"},
+     "the float types carry their width: `var %s: float32 = ...;` or "
+     "float64"},
     {"void", "'void' is not a Mettle type",
-     "a function that returns nothing leaves the '-> type' off"},
+     "a function that returns nothing leaves the '-> type' off: `fn %s() { "
+     "... }`"},
+    {"use", "'use' imports nothing in Mettle",
+     "import a module by its path: `import \"std/io\";`"},
+    {"using", "'using' imports nothing in Mettle",
+     "import a module by its path: `import \"std/io\";`"},
+    {"include", "'include' imports nothing in Mettle",
+     "import a module by its path: `import \"std/io\";`"},
+    {"require", "'require' imports nothing in Mettle",
+     "import a module by its path: `import \"std/io\";`"},
+    {"from", "'from' imports nothing in Mettle",
+     "import a module by its path: `import \"std/io\";`"},
+    {"package", "Mettle has no packages declared in source",
+     "a file is a module; other files bring it in with `import \"path\";`"},
+    {"namespace", "Mettle has no namespaces",
+     "a file is a module; other files bring it in with `import \"path\";`"},
+    {"class", "Mettle has no classes",
+     "declare the data with `struct %s { x: int32; }` and each method as a "
+     "function named for the type: `fn %s_area(self: %s) -> int32 { ... }`"},
+    {"interface", "Mettle has no interfaces",
+     "a struct holds the data and functions named `Type_method` act on it; "
+     "to bound a generic, declare `trait %s;`, mark types with `impl %s for "
+     "Point;`, and require it with `<T: %s>`"},
+    {"pub", "'pub' means nothing in Mettle",
+     "every top-level name is visible in its file; `export` makes a name "
+     "visible to importers"},
+    {"public", "'public' means nothing in Mettle",
+     "every top-level name is visible in its file; `export` makes a name "
+     "visible to importers"},
+    {"private", "'private' means nothing in Mettle",
+     "a name without `export` stays in its file"},
+    {"static", "'static' means nothing in Mettle",
+     "a top-level `var` already lives for the whole program"},
+    {"typedef", "'typedef' declares nothing in Mettle",
+     "write `type Name = int32;`"},
 };
 
+static const char *parser_mettle_type_for(const char *word) {
+  static const char *const pairs[][2] = {
+      {"int", "int32"},     {"long", "int64"},   {"short", "int16"},
+      {"unsigned", "uint32"}, {"uint", "uint32"}, {"double", "float64"},
+      {"float", "float32"}, {"i8", "int8"},     {"i16", "int16"},
+      {"i32", "int32"},     {"i64", "int64"},    {"u8", "uint8"},
+      {"u16", "uint16"},    {"u32", "uint32"},   {"u64", "uint64"},
+      {"f32", "float32"},   {"f64", "float64"},  {"usize", "uint64"},
+      {"isize", "int64"},   {"size_t", "uint64"}, {"String", "string"},
+      {"str", "string"},    {"boolean", "bool"}, {NULL, NULL}};
+  for (size_t i = 0; word && pairs[i][0]; i++) {
+    if (strcmp(pairs[i][0], word) == 0)
+      return pairs[i][1];
+  }
+  return word ? word : "int32";
+}
+
+static int parser_count_format_names(const char *format) {
+  int count = 0;
+  for (const char *at = format; (at = strstr(at, "%s")) != NULL; at += 2)
+    count++;
+  return count;
+}
+
+static int parser_foreign_peek_ok(const Parser *parser) {
+  TokenType peek = parser->peek_token.type;
+  return peek == TOKEN_IDENTIFIER || parser_is_type_keyword(peek) ||
+         peek == TOKEN_FN || peek == TOKEN_STRUCT || peek == TOKEN_VAR ||
+         peek == TOKEN_CONST || peek == TOKEN_ENUM ||
+         peek == TOKEN_STRING;
+}
+
+static int parser_reject_function_in_open_block(Parser *parser) {
+  if (parser->current_token.type != TOKEN_FN ||
+      parser->peek_token.type != TOKEN_IDENTIFIER || parser->brace_depth <= 0)
+    return 0;
+  char message[PARSER_ERROR_BUF_SIZE];
+  snprintf(message, sizeof(message),
+           "'fn %s' starts a function, but the block above it is still open",
+           parser->peek_token.value ? parser->peek_token.value : "name");
+  parser_set_error_with_suggestion(
+      parser, message,
+      "a block above is missing its closing '}'; add it before this line");
+  if (!parser->saw_lexical_error)
+    parser_note_unclosed_brace(parser);
+  parser->unclosed_reported = 1;
+  return 1;
+}
+
 static int parser_reject_foreign_declaration(Parser *parser) {
+  if (parser_reject_function_in_open_block(parser))
+    return 1;
   if (parser->current_token.type != TOKEN_IDENTIFIER &&
       !(parser->current_token.type >= TOKEN_MOV &&
         parser->current_token.type <= TOKEN_SYSCALL))
     return 0;
-  if (parser->peek_token.type != TOKEN_IDENTIFIER &&
-      !parser_is_type_keyword(parser->peek_token.type))
+  if (!parser_foreign_peek_ok(parser))
     return 0;
   const char *word = parser->current_token.value;
   if (!word)
     return 0;
 
+  const char *name =
+      parser->peek_token.value && parser->peek_token.type == TOKEN_IDENTIFIER
+          ? parser->peek_token.value
+          : "name";
+  if (strcmp(word, "let") == 0 && strcmp(name, "mut") == 0)
+    name = "name";
   for (size_t i = 0; i < sizeof(kForeignDeclarators) / sizeof(*kForeignDeclarators);
        i++) {
     if (strcmp(word, kForeignDeclarators[i].word) != 0)
       continue;
+    char help[PARSER_ERROR_BUF_SIZE];
+    const char *fix = kForeignDeclarators[i].fix;
+    switch (parser_count_format_names(fix)) {
+    case 0:
+      snprintf(help, sizeof(help), "%s", fix);
+      break;
+    case 1:
+      snprintf(help, sizeof(help), fix, name);
+      break;
+    case 2:
+      snprintf(help, sizeof(help), fix, name, name);
+      break;
+    default:
+      snprintf(help, sizeof(help), fix, name, name, name);
+      break;
+    }
     parser_set_error_with_suggestion(parser, kForeignDeclarators[i].message,
-                                     kForeignDeclarators[i].help);
+                                     help);
     if (parser->error_reporter)
       error_reporter_set_last_label(parser->error_reporter,
                                     "not a Mettle declaration");
     return 1;
   }
+  if (parser->peek_token.type != TOKEN_IDENTIFIER &&
+      !parser_is_type_keyword(parser->peek_token.type))
+    return 0;
 
   char message[PARSER_ERROR_BUF_SIZE];
   char help[PARSER_ERROR_BUF_SIZE];
@@ -5011,6 +5430,17 @@ static int parser_token_starts_statement(TokenType type) {
   }
 }
 
+static void parser_label_expected_expression(Parser *parser) {
+  char foreign_message[PARSER_ERROR_BUF_SIZE];
+  char foreign_help[PARSER_ERROR_BUF_SIZE];
+  if (!parser->error_reporter || parser->saw_lexical_error ||
+      parser_foreign_hint(parser, foreign_message, sizeof(foreign_message),
+                          foreign_help, sizeof(foreign_help)))
+    return;
+  error_reporter_set_last_label(parser->error_reporter,
+                                "expected an expression here");
+}
+
 static void parser_error_expected_expression(Parser *parser) {
   char found[PARSER_PREV_TEXT_MAX + 24];
   parser_describe_token(&parser->current_token, found, sizeof(found));
@@ -5098,9 +5528,7 @@ static void parser_error_expected_expression(Parser *parser) {
   }
 
   parser_set_error_with_suggestion(parser, message, suggestion);
-  if (parser->error_reporter)
-    error_reporter_set_last_label(parser->error_reporter,
-                                  "expected an expression here");
+  parser_label_expected_expression(parser);
 }
 
 static void parser_interp_patch_locations(ASTNode *node,
@@ -6458,6 +6886,38 @@ static ASTNode *parser_parse_extern_var_declaration(Parser *parser) {
   return var_decl;
 }
 
+static int parser_brace_holds_bare_list(const Parser *parser) {
+  const Token *open = &parser->current_token;
+  if (open->type != TOKEN_LBRACE || !open->lexeme.data)
+    return 0;
+  int depth = 0;
+  int commas = 0;
+  int in_string = 0;
+  for (const char *at = open->lexeme.data; *at; at++) {
+    char c = *at;
+    if (in_string) {
+      if (c == '\\' && at[1])
+        at++;
+      else if (c == '"')
+        in_string = 0;
+      continue;
+    }
+    if (c == '"') {
+      in_string = 1;
+    } else if (c == '{' || c == '(' || c == '[') {
+      depth++;
+    } else if (c == '}' || c == ')' || c == ']') {
+      if (--depth == 0)
+        return commas > 0;
+    } else if (depth == 1 && (c == ':' || c == ';')) {
+      return 0;
+    } else if (depth == 1 && c == ',') {
+      commas++;
+    }
+  }
+  return 0;
+}
+
 ASTNode *parser_parse_var_declaration(Parser *parser) {
   if (!parser)
     return NULL;
@@ -6512,6 +6972,28 @@ ASTNode *parser_parse_var_declaration(Parser *parser) {
   if (parser->current_token.type == TOKEN_EQUALS) {
     parser_advance(parser);
 
+    if (type_name && strchr(type_name, '[') &&
+        parser_brace_holds_bare_list(parser)) {
+      parser_set_error_with_suggestion(
+          parser, "An array literal uses square brackets",
+          "write the elements in brackets: `[1, 2, 3]`; braces hold a "
+          "struct's named fields");
+      if (parser->error_reporter)
+        error_reporter_set_last_label(parser->error_reporter,
+                                      "C-style array initializer");
+      int open = parser->brace_depth;
+      parser_advance(parser);
+      while (parser->current_token.type != TOKEN_EOF &&
+             parser->brace_depth > open) {
+        parser_advance(parser);
+      }
+      if (parser->current_token.type == TOKEN_SEMICOLON) {
+        parser_advance(parser);
+      }
+      free(var_name);
+      free(type_name);
+      return NULL;
+    }
     initializer = parser_parse_expression(parser);
     if (!initializer) {
       free(var_name);
@@ -6672,12 +7154,22 @@ static int parser_parse_parameter_list(Parser *parser, char ***out_names,
         break;
       }
       if (!parser_is_identifier_like(parser->current_token.type)) {
-        if (parser->current_token.type == TOKEN_RPAREN && param_count > 0)
+        if (parser->current_token.type == TOKEN_RPAREN && param_count > 0) {
           parser_set_error_with_suggestion(
               parser, "Expected a parameter name, found ')'",
               "the parameter list ends with a ','; remove it");
-        else
+        } else if (parser_is_type_keyword(parser->current_token.type) &&
+                   parser->peek_token.type == TOKEN_IDENTIFIER &&
+                   parser->current_token.value && parser->peek_token.value) {
+          char help[PARSER_ERROR_BUF_SIZE];
+          snprintf(help, sizeof(help),
+                   "the name comes first, then a colon and the type: `%s: %s`",
+                   parser->peek_token.value, parser->current_token.value);
+          parser_set_error_with_suggestion(
+              parser, "Expected a parameter name before its type", help);
+        } else {
           parser_set_error(parser, "Expected a parameter name");
+        }
         goto fail;
       }
 
@@ -6687,6 +7179,32 @@ static int parser_parse_parameter_list(Parser *parser, char ***out_names,
       param_names[param_count] = strdup(parser->current_token.value);
       parser_advance(parser);
 
+      if (parser->current_token.type != TOKEN_COLON &&
+          (parser->current_token.type == TOKEN_IDENTIFIER ||
+           parser_is_type_keyword(parser->current_token.type)) &&
+          parser->current_token.value) {
+        char help[PARSER_ERROR_BUF_SIZE];
+        const char *first = param_names[param_count];
+        const char *second = parser->current_token.value;
+        int first_is_type = parser_mettle_type_for(first) != first ||
+                            (first[0] >= 'A' && first[0] <= 'Z');
+        int second_is_type = parser_mettle_type_for(second) != second ||
+                             parser_is_type_keyword(parser->current_token.type);
+        int c_order = first_is_type && !second_is_type;
+        const char *name =
+            c_order ? parser->current_token.value : param_names[param_count];
+        const char *type =
+            c_order ? parser_mettle_type_for(param_names[param_count])
+                    : parser_mettle_type_for(parser->current_token.value);
+        snprintf(help, sizeof(help),
+                 "a parameter is its name, a colon, then its type: `%s: %s`",
+                 name, type);
+        parser_set_error_with_suggestion(
+            parser, "Expected ':' between the parameter name and its type",
+            help);
+        free(param_names[param_count]);
+        goto fail;
+      }
       if (!parser_expect(parser, TOKEN_COLON)) {
         free(param_names[param_count]);
         goto fail;
@@ -7399,9 +7917,21 @@ ASTNode *parser_parse_impl_declaration(Parser *parser) {
     return NULL;
   }
 
+  if (parser->current_token.type == TOKEN_LBRACE) {
+    char help[PARSER_ERROR_BUF_SIZE];
+    snprintf(help, sizeof(help),
+             "a method is a top-level function named for its type, `fn "
+             "%s_area(self: %s) -> int32 { ... }`, called as `v.area()`; "
+             "`impl Trait for %s` marks a type with a trait",
+             trait_name, trait_name, trait_name);
+    parser_set_error_with_suggestion(
+        parser, "'impl' needs a trait: Mettle has no impl blocks for methods",
+        help);
+    free(trait_name);
+    return NULL;
+  }
   if (!parser_expect(parser, TOKEN_FOR)) {
     free(trait_name);
-    parser_set_error(parser, "Expected 'for' after trait name in impl");
     return NULL;
   }
 
@@ -7769,9 +8299,11 @@ ASTNode *parser_parse_struct_declaration(Parser *parser) {
       field_types = realloc(field_types, (field_count + 1) * sizeof(char *));
 
       field_names[field_count] = strdup(parser->current_token.value);
+      parser->field_context = field_names[field_count];
       parser_advance(parser);
 
       if (!parser_expect(parser, TOKEN_COLON)) {
+        parser->field_context = NULL;
         for (size_t i = 0; i <= field_count; i++) {
           free(field_names[i]);
           if (i < field_count)
@@ -7794,6 +8326,7 @@ ASTNode *parser_parse_struct_declaration(Parser *parser) {
         if (!parser->has_error) {
           parser_set_error(parser, "Expected field type");
         }
+        parser->field_context = NULL;
         for (size_t i = 0; i <= field_count; i++) {
           free(field_names[i]);
           if (i < field_count)
@@ -7813,6 +8346,7 @@ ASTNode *parser_parse_struct_declaration(Parser *parser) {
       field_count++;
 
       parser_expect_statement_end(parser);
+      parser->field_context = NULL;
     }
   }
 
@@ -8584,6 +9118,17 @@ static ASTNode *parser_parse_if_core(Parser *parser, int as_value) {
   ElseIfClause *else_ifs = NULL;
   size_t else_if_count = 0;
   ASTNode *else_branch = NULL;
+
+  if (parser_word_is(&parser->current_token, "elif") ||
+      parser_word_is(&parser->current_token, "elsif") ||
+      parser_word_is(&parser->current_token, "elseif")) {
+    char message[PARSER_ERROR_BUF_SIZE];
+    snprintf(message, sizeof(message), "'%s' is spelled 'else if' in Mettle",
+             parser->current_token.value);
+    parser_set_error_with_suggestion(parser, message,
+                                     "write `else if (condition) { ... }`");
+    goto cleanup;
+  }
 
   while (parser->current_token.type == TOKEN_ELSE) {
     if (parser->peek_token.type == TOKEN_IF) {
@@ -9575,6 +10120,25 @@ ASTNode *parser_parse_for_statement(Parser *parser) {
     return NULL;
   }
 
+  if ((parser_is_identifier_like(parser->current_token.type) ||
+       parser_is_type_keyword(parser->current_token.type)) &&
+      parser->current_token.type != TOKEN_VAR &&
+      parser->peek_token.type == TOKEN_IDENTIFIER) {
+    char help[PARSER_ERROR_BUF_SIZE];
+    const char *name = parser->peek_token.value ? parser->peek_token.value : "i";
+    snprintf(help, sizeof(help),
+             "declare the counter with 'var': `for (var %s: int32 = 0; %s < n; "
+             "%s++)`, or count over a range: `for %s in 0..n { ... }`",
+             name, name, name, name);
+    parser_set_error_with_suggestion(
+        parser, "A loop counter is declared with 'var'", help);
+    if (parser->error_reporter)
+      error_reporter_set_last_label(parser->error_reporter,
+                                    "C-style declaration");
+    parser->recover_at_body_brace = 1;
+    return NULL;
+  }
+
   ASTNode *initializer = parser_parse_for_initializer(parser);
   if (parser->has_error) {
     if (initializer)
@@ -9946,7 +10510,11 @@ static ASTNode *parser_parse_match_core(Parser *parser, int is_expression) {
     } else if (parser->current_token.type == TOKEN_CASE) {
       parser_advance(parser);
       if (!parser_is_identifier_like(parser->current_token.type)) {
-        parser_set_error(parser, "Expected variant name after 'case' in match");
+        parser_set_error_with_suggestion(
+            parser, "Expected variant name after 'case' in match",
+            "'match' takes the variants of an enum, as in `case Circle(r):`; "
+            "to branch on a number, use `switch (x) { case 1: { ... } "
+            "default: { ... } }`");
         break;
       }
       arm.variant_name = strdup(parser->current_token.value);
@@ -9968,7 +10536,11 @@ static ASTNode *parser_parse_match_core(Parser *parser, int is_expression) {
         }
       }
     } else {
-      parser_set_error(parser, "Expected 'case' or 'default' in match");
+      parser_set_error_with_suggestion(
+          parser, "Expected 'case' or 'default' in match",
+          "each arm is `case Variant(binding): { ... }`, and `default: { "
+          "... }` takes the rest; to branch on a number, use `switch (x) { "
+          "case 1: { ... } default: { ... } }`");
       break;
     }
 

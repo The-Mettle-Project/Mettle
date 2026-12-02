@@ -5,6 +5,81 @@
 #include "monomorphize.h"
 #include "string_intern.h"
 
+static void type_checker_report_not_function(TypeChecker *checker,
+                                             ASTNode *expression,
+                                             CallExpression *call,
+                                             Symbol *func_symbol);
+
+static void type_checker_report_arithmetic_operand(TypeChecker *checker,
+                                                   const char *op,
+                                                   ASTNode *bad, Type *bad_type,
+                                                   ASTNode *other,
+                                                   Type *other_type) {
+  int bad_text = bad_type && bad_type->kind == TYPE_STRING;
+  int other_text = other_type && other_type->kind == TYPE_STRING;
+  if (strcmp(op, "+") == 0 && (bad_text || other_text)) {
+    ASTNode *value = bad_text ? other : bad;
+    const char *name = value && value->type == AST_IDENTIFIER && value->data
+                           ? ((Identifier *)value->data)->name
+                           : "value";
+    char message[256];
+    char help[256];
+    snprintf(message, sizeof(message),
+             "'+' cannot join a 'string' with a value of type '%s'",
+             bad_text ? (other_type && other_type->name ? other_type->name
+                                                         : "?")
+                      : (bad_type && bad_type->name ? bad_type->name : "?"));
+    snprintf(help, sizeof(help),
+             "put the value inside the string with braces: \"text {%s}\"",
+             name);
+    type_checker_error_help(checker, bad->location, NULL, message,
+                            "not text", help);
+    return;
+  }
+  type_checker_report_type_mismatch(checker, bad->location, "numeric type",
+                                    bad_type ? bad_type->name : "?");
+}
+
+static void type_checker_report_uncallable(TypeChecker *checker,
+                                           ASTNode *expression,
+                                           ASTNode *callee, Type *callee_type) {
+  if (callee && callee->type == AST_NEW_EXPRESSION) {
+    const char *name = callee_type && callee_type->kind == TYPE_POINTER &&
+                               callee_type->base_type &&
+                               callee_type->base_type->name
+                           ? callee_type->base_type->name
+                           : "T";
+    char help[256];
+    snprintf(help, sizeof(help),
+             "`new %s` takes no arguments and returns a zeroed %s; set the "
+             "fields after: `var p: %s* = new %s; p->x = 1;`",
+             name, name, name, name);
+    type_checker_error_help(checker, expression->location, NULL,
+                            "'new' allocates a zeroed value; it calls no "
+                            "constructor",
+                            "no constructor here", help);
+    return;
+  }
+  type_checker_set_error_at_location(
+      checker, expression->location,
+      "Cannot call non-function-pointer expression");
+}
+
+static void type_checker_report_incomparable(TypeChecker *checker,
+                                             SourceLocation location,
+                                             Type *left, Type *right) {
+  char message[512];
+  snprintf(message, sizeof(message), "Cannot compare '%s' with '%s'",
+           left->name, right->name);
+  int char_and_text = (left->kind == TYPE_CHAR && right->kind == TYPE_STRING) ||
+                      (left->kind == TYPE_STRING && right->kind == TYPE_CHAR);
+  type_checker_error_help(
+      checker, location, NULL, message, "different types",
+      char_and_text ? "a character literal uses single quotes: 'a'; double "
+                      "quotes make a string"
+                    : NULL);
+}
+
 size_t type_checker_expression_multiple_of(TypeChecker *checker,
                                            ASTNode *expression, int depth) {
   long long folded = 0;
@@ -339,6 +414,53 @@ static ASTNode *type_checker_pointer_receiver(TypeChecker *checker,
   return unary->operand;
 }
 
+static const char *type_checker_simple_name(const ASTNode *node) {
+  if (node && node->type == AST_IDENTIFIER && node->data) {
+    return ((const Identifier *)node->data)->name;
+  }
+  return NULL;
+}
+
+static void type_checker_describe_methods(TypeChecker *checker,
+                                          const char *struct_name,
+                                          const char *method,
+                                          const char *mangled_name, char *out,
+                                          size_t out_size) {
+  const char *names[64];
+  size_t count = 0;
+  size_t prefix = strlen(struct_name);
+  Scope *global = checker->symbol_table ? checker->symbol_table->global_scope
+                                        : NULL;
+  for (size_t i = 0; global && i < global->symbol_count && count < 64; i++) {
+    Symbol *symbol = global->symbols[i];
+    if (!symbol || symbol->kind != SYMBOL_FUNCTION || !symbol->name ||
+        strncmp(symbol->name, struct_name, prefix) != 0 ||
+        symbol->name[prefix] != '_' || !symbol->name[prefix + 1]) {
+      continue;
+    }
+    names[count++] = symbol->name + prefix + 1;
+  }
+  char *closest = error_reporter_closest_candidate(method, names, count);
+  if (closest) {
+    size_t length = strlen(closest);
+    const char *suffix = MONO_PTR_RECEIVER_SUFFIX;
+    size_t suffix_length = strlen(suffix);
+    if (length > suffix_length &&
+        strcmp(closest + length - suffix_length, suffix) == 0) {
+      closest[length - suffix_length] = '\0';
+    }
+    snprintf(out, out_size, "did you mean '%s'?", closest);
+    free(closest);
+    return;
+  }
+  snprintf(out, out_size,
+           "a method is a function named for its type; define it as `fn "
+           "%s(self: %s) -> ...`, or `fn %s%s(self: %s*)` to change the "
+           "receiver",
+           mangled_name, struct_name, mangled_name, MONO_PTR_RECEIVER_SUFFIX,
+           struct_name);
+}
+
 static void type_checker_report_undefined_method(TypeChecker *checker,
                                                  ASTNode *expression,
                                                  CallExpression *call,
@@ -358,10 +480,14 @@ static void type_checker_report_undefined_method(TypeChecker *checker,
                                        message);
     return;
   }
-  type_checker_set_error_at_location(
-      checker, expression->location,
-      "Undefined method '%s.%s' (expected function '%s')", struct_name,
-      call->function_name, mangled_name);
+  snprintf(message, sizeof(message),
+           "Undefined method '%s.%s' (expected function '%s')", struct_name,
+           call->function_name, mangled_name);
+  char help[768];
+  type_checker_describe_methods(checker, struct_name, call->function_name,
+                                mangled_name, help, sizeof(help));
+  type_checker_error_help(checker, expression->location, call->function_name,
+                          message, "no such method", help);
 }
 
 Type *type_checker_method_receiver_struct_type(Type *receiver_type) {
@@ -460,10 +586,25 @@ int type_checker_desugar_struct_method_call(TypeChecker *checker,
   if (!struct_type || !struct_type->name) {
     const char *receiver_name =
         (receiver_type && receiver_type->name) ? receiver_type->name : "unknown";
-    type_checker_set_error_at_location(
-        checker, expression->location,
-        "Method call receiver must be a struct or pointer-to-struct, got '%s'",
-        receiver_name);
+    int is_sequence = receiver_type && (receiver_type->kind == TYPE_ARRAY ||
+                                        receiver_type->kind == TYPE_SLICE ||
+                                        receiver_type->kind == TYPE_STRING);
+    int asks_length = strcmp(call->function_name, "len") == 0 ||
+                      strcmp(call->function_name, "length") == 0 ||
+                      strcmp(call->function_name, "size") == 0 ||
+                      strcmp(call->function_name, "count") == 0;
+    char message[512];
+    snprintf(message, sizeof(message),
+             "'.%s()' calls a method, and methods belong to structs; this "
+             "value has type '%s'",
+             call->function_name, receiver_name);
+    type_checker_error_help(
+        checker, expression->location, call->function_name, message,
+        "no methods here",
+        is_sequence && asks_length
+            ? "the length is a field: write `.length` with no parentheses"
+            : "call a function with the value as its argument: "
+              "`name(value)`");
     return 0;
   }
 
@@ -2758,9 +2899,25 @@ static Type *type_checker_infer_identifier(TypeChecker *checker,
       int initialized =
           type_checker_init_tracker_is_initialized(checker, id->name, &known);
       if (!skip_uninit_check && known && !initialized) {
-        type_checker_set_error_at_location(
-            checker, expression->location,
-            "Variable '%s' may be used before initialization", id->name);
+        char message[512];
+        char help[512];
+        char spelled[256];
+        const char *type_text =
+            type_checker_spell_type(symbol->type, spelled, sizeof(spelled));
+        int pointer = symbol->type && symbol->type->kind == TYPE_POINTER;
+        snprintf(message, sizeof(message),
+                 "Variable '%s' may be used before initialization", id->name);
+        snprintf(help, sizeof(help),
+                 pointer ? "give it an address before reading through it, as "
+                           "in `var %s: %s = &value;` or `= malloc(...)`"
+                         : "give it a value where it is declared, as in `var "
+                           "%s: %s = 0;`, or assign it on every path before "
+                           "this line",
+                 id->name, type_text);
+        type_checker_error_help(checker, expression->location, id->name,
+                                message, "read before any value is stored",
+                                help);
+        type_checker_note_declared_here(checker, symbol, "variable");
         return NULL;
       }
     }
@@ -3011,9 +3168,13 @@ static Type *type_checker_infer_address_of(TypeChecker *checker,
   }
 
   if (!type_checker_is_lvalue_expression(unop->operand)) {
-    type_checker_set_error_at_location(
-        checker, unop->operand->location,
-        "Address-of operator requires an assignable expression");
+    type_checker_error_help(
+        checker, unop->operand->location, NULL,
+        "'&' takes the address of a variable, field or element, and this "
+        "value has no storage",
+        "no address",
+        "store it in a variable first: `var v: int32 = ...; var p: int32* = "
+        "&v;`");
     return NULL;
   }
 
@@ -3111,9 +3272,18 @@ static Type *type_checker_infer_unary(TypeChecker *checker,
         return operand_type->base_type;
       }
       if (operand_type->kind != TYPE_POINTER || !operand_type->base_type) {
-        type_checker_set_error_at_location(
-            checker, expression->location,
-            "Dereference operator requires a pointer operand");
+        const char *name = type_checker_simple_name(unop->operand);
+        char message[512];
+        snprintf(message, sizeof(message),
+                 "'*' reads through a pointer, but %s%s%s has type '%s'",
+                 name ? "'" : "", name ? name : "this value",
+                 name ? "'" : "",
+                 operand_type->name ? operand_type->name : "?");
+        type_checker_error_help(
+            checker, expression->location, "*", message, "not a pointer",
+            name ? "use the value directly, or declare it as a pointer type "
+                   "such as 'int32*' and give it an address with '&'"
+                 : "only a pointer can be dereferenced");
         return NULL;
       }
       if (type_checker_is_rawptr_type(operand_type) &&
@@ -4070,16 +4240,7 @@ static Type *type_checker_infer_user_call(TypeChecker *checker,
   }
 
   if (func_symbol->kind != SYMBOL_FUNCTION) {
-    const char *symbol_type =
-        (func_symbol->kind == SYMBOL_VARIABLE ||
-         func_symbol->kind == SYMBOL_PARAMETER) ? "variable"
-        : (func_symbol->kind == SYMBOL_STRUCT) ? "struct"
-                                               : "symbol";
-    char error_msg[512];
-    snprintf(error_msg, sizeof(error_msg), "'%s' is a %s, not a function",
-             call->function_name, symbol_type);
-    type_checker_set_error_at_location(checker, expression->location,
-                                       error_msg);
+    type_checker_report_not_function(checker, expression, call, func_symbol);
     return NULL;
   }
 
@@ -4320,9 +4481,8 @@ static Type *type_checker_infer_indirect_call(TypeChecker *checker,
     }
 
     if (func_type->kind != TYPE_FUNCTION_POINTER) {
-      type_checker_set_error_at_location(
-          checker, expression->location,
-          "Cannot call non-function-pointer expression");
+      type_checker_report_uncallable(checker, expression, fp_call->function,
+                                     func_type);
       return NULL;
     }
     fp_call->effect_signature = func_type->fn_effect_signature;
@@ -4485,6 +4645,181 @@ static Type *type_checker_infer_type_query(TypeChecker *checker,
   return NULL;
 }
 
+static int type_checker_reject_arrow_on_value(TypeChecker *checker,
+                                              ASTNode *expression,
+                                              MemberAccess *member) {
+  ASTNode *object = member->object;
+  if (!object || object->type != AST_UNARY_EXPRESSION || !object->data ||
+      object->location.line != expression->location.line ||
+      object->location.column != expression->location.column) {
+    return 0;
+  }
+  UnaryExpression *deref = (UnaryExpression *)object->data;
+  if (!deref->operator || strcmp(deref->operator, "*") != 0 ||
+      !deref->operand) {
+    return 0;
+  }
+  Type *operand_type = type_checker_infer_type(checker, deref->operand);
+  if (!operand_type || operand_type->kind == TYPE_POINTER ||
+      type_is_element_ref(operand_type)) {
+    return 0;
+  }
+  const char *name = type_checker_simple_name(deref->operand);
+  char message[512];
+  char help[512];
+  snprintf(message, sizeof(message),
+           "'->' reads through a pointer, but %s%s%s is a value of type '%s'",
+           name ? "'" : "", name ? name : "this", name ? "'" : "",
+           operand_type->name ? operand_type->name : "?");
+  snprintf(help, sizeof(help), "use '.' on a value: %s.%s",
+           name ? name : "value", member->member ? member->member : "field");
+  type_checker_error_help(checker, expression->location, "->", message,
+                          "not a pointer", help);
+  return 1;
+}
+
+static void type_checker_report_not_function(TypeChecker *checker,
+                                             ASTNode *expression,
+                                             CallExpression *call,
+                                             Symbol *func_symbol) {
+  int is_struct = func_symbol->kind == SYMBOL_STRUCT;
+  const char *symbol_type = (func_symbol->kind == SYMBOL_VARIABLE ||
+                             func_symbol->kind == SYMBOL_PARAMETER)
+                                ? "variable"
+                            : is_struct ? "struct"
+                                        : "symbol";
+  char error_msg[512];
+  char help[768];
+  help[0] = '\0';
+  snprintf(error_msg, sizeof(error_msg), "'%s' is a %s, not a function",
+           call->function_name, symbol_type);
+  if (is_struct) {
+    type_checker_struct_literal_example(func_symbol->type, call->function_name,
+                                        help, sizeof(help));
+  }
+  type_checker_error_help(checker, expression->location, call->function_name,
+                          error_msg,
+                          is_struct ? "a struct is built with a literal"
+                                    : "not callable",
+                          help[0] ? help : NULL);
+}
+
+static Type *type_checker_infer_row_member(TypeChecker *checker,
+                                           ASTNode *expression,
+                                           MemberAccess *member) {
+  ComptimeValue row = comptime_none();
+  ComptimeValue answered = comptime_none();
+  if (!type_checker_eval_comptime(checker, member->object, &row) ||
+      row.kind != COMPTIME_ROW) {
+    type_checker_set_error_at_location(
+        checker, expression->location,
+        "'.%s' needs a compile-time table row on its left", member->member);
+    return NULL;
+  }
+  if (!type_checker_row_member_exists(checker, row, member->member)) {
+    type_checker_set_error_at_location(
+        checker, expression->location,
+        "this table's rows have no column '%s'", member->member);
+    return NULL;
+  }
+  if (!type_checker_eval_row_member(checker, row, member->member,
+                                    &answered)) {
+    type_checker_set_error_at_location(
+        checker, expression->location,
+        "column '%s' of this row is not a compile-time constant",
+        member->member);
+    return NULL;
+  }
+  Type *row_type = type_checker_type_from_index(checker, row.as.row.type_index);
+  Type *column_type = row_type && strcmp(member->member, "index") != 0
+                          ? type_get_field_type(row_type, member->member)
+                          : NULL;
+  Type *folded = type_checker_comptime_result(checker, answered, expression);
+  if (folded && answered.kind == COMPTIME_INT && column_type &&
+      type_checker_is_integer_type(column_type)) {
+    return column_type;
+  }
+  return folded;
+}
+
+static void type_checker_report_missing_field(TypeChecker *checker,
+                                              ASTNode *expression,
+                                              MemberAccess *member,
+                                              Type *object_type) {
+  char error_msg[512];
+  char help[512];
+  char method[256];
+  snprintf(method, sizeof(method), "%s_%s",
+           object_type->name ? object_type->name : "", member->member);
+  Symbol *as_method = object_type->kind == TYPE_STRUCT
+                          ? symbol_table_lookup(checker->symbol_table, method)
+                          : NULL;
+  snprintf(error_msg, sizeof(error_msg), "'%s' has no field '%s'",
+           object_type->name, member->member);
+  if (as_method && as_method->kind == SYMBOL_FUNCTION) {
+    snprintf(help, sizeof(help),
+             "'%s' is a method; call it with parentheses: .%s()",
+             member->member, member->member);
+  } else {
+    type_checker_describe_fields(object_type, member->member, help,
+                                 sizeof(help));
+  }
+  type_checker_error_help(checker, expression->location, member->member,
+                          error_msg, "no such field", help);
+}
+
+static Type *type_checker_fold_array_length(TypeChecker *checker,
+                                            ASTNode *expression,
+                                            Type *array_type) {
+  ASTNode *count = ast_create_number_literal(
+      (long long)array_type->array_size, expression->location, 10);
+  ASTNode *cast = count ? ast_create_cast_expression("int64", count,
+                                                     expression->location)
+                        : NULL;
+  if (!cast) {
+    type_checker_set_error_at_location(checker, expression->location,
+                                       "Out of memory");
+    return NULL;
+  }
+  expression->type = cast->type;
+  expression->data = cast->data;
+  expression->children = cast->children;
+  expression->child_count = cast->child_count;
+  expression->child_capacity = cast->child_capacity;
+  expression->child_capacity_owner = cast->child_capacity_owner;
+  expression->resolved_type = NULL;
+  return type_checker_infer_type(checker, expression);
+}
+
+static Type *type_checker_member_of_non_struct(TypeChecker *checker,
+                                               ASTNode *expression,
+                                               MemberAccess *member,
+                                               Type *object_type) {
+  int is_array = object_type->kind == TYPE_ARRAY;
+  const char *name = member->member ? member->member : "";
+  if (is_array && strcmp(name, "length") == 0 && object_type->array_size > 0) {
+    return type_checker_fold_array_length(checker, expression, object_type);
+  }
+  char error_msg[512];
+  if (is_array && (strcmp(name, "len") == 0 || strcmp(name, "size") == 0 ||
+                   strcmp(name, "count") == 0)) {
+    snprintf(error_msg, sizeof(error_msg),
+             "'%s' has no field '%s'; its length is `.length`",
+             object_type->name, name);
+  } else if (is_array) {
+    snprintf(error_msg, sizeof(error_msg),
+             "'%s' is an array; it answers `.length` and indexing, and has no "
+             "field '%s'",
+             object_type->name, name);
+  } else {
+    snprintf(error_msg, sizeof(error_msg),
+             "'%s' has no fields, so '.%s' cannot be read from it",
+             object_type->name, name);
+  }
+  type_checker_set_error_at_location(checker, expression->location, error_msg);
+  return NULL;
+}
+
 static Type *type_checker_infer_member(TypeChecker *checker,
                                   ASTNode *expression,
                                   int *handled) {
@@ -4502,6 +4837,9 @@ static Type *type_checker_infer_member(TypeChecker *checker,
       }
     }
 
+    if (type_checker_reject_arrow_on_value(checker, expression, member)) {
+      return NULL;
+    }
     Type *object_type = type_checker_infer_type(checker, member->object);
     if (object_type && object_type->kind == TYPE_POINTER &&
         object_type->base_type) {
@@ -4531,42 +4869,7 @@ static Type *type_checker_infer_member(TypeChecker *checker,
       return type_checker_comptime_result(checker, answered, expression);
     }
     if (object_type && object_type == checker->builtin_row) {
-      ComptimeValue row = comptime_none();
-      ComptimeValue answered = comptime_none();
-      if (!type_checker_eval_comptime(checker, member->object, &row) ||
-          row.kind != COMPTIME_ROW) {
-        type_checker_set_error_at_location(
-            checker, expression->location,
-            "'.%s' needs a compile-time table row on its left",
-            member->member);
-        return NULL;
-      }
-      if (!type_checker_row_member_exists(checker, row, member->member)) {
-        type_checker_set_error_at_location(
-            checker, expression->location,
-            "this table's rows have no column '%s'", member->member);
-        return NULL;
-      }
-      if (!type_checker_eval_row_member(checker, row, member->member,
-                                        &answered)) {
-        type_checker_set_error_at_location(
-            checker, expression->location,
-            "column '%s' of this row is not a compile-time constant",
-            member->member);
-        return NULL;
-      }
-      Type *row_type =
-          type_checker_type_from_index(checker, row.as.row.type_index);
-      Type *column_type =
-          row_type && strcmp(member->member, "index") != 0
-              ? type_get_field_type(row_type, member->member)
-              : NULL;
-      Type *folded = type_checker_comptime_result(checker, answered, expression);
-      if (folded && answered.kind == COMPTIME_INT && column_type &&
-          type_checker_is_integer_type(column_type)) {
-        return column_type;
-      }
-      return folded;
+      return type_checker_infer_row_member(checker, expression, member);
     }
     if (object_type && object_type->kind == TYPE_FIELD) {
       if (!type_checker_field_member_exists(member->member)) {
@@ -4596,25 +4899,15 @@ static Type *type_checker_infer_member(TypeChecker *checker,
                         object_type->kind == TYPE_STRING ||
                         object_type->kind == TYPE_SLICE)) {
       Type *field_type = type_get_field_type(object_type, member->member);
-      if (field_type) {
-        return field_type;
-      } else {
-        SourceLocation location = expression->location;
-        char error_msg[512];
-        snprintf(error_msg, sizeof(error_msg),
-                 "Field '%s' not found in type '%s'", member->member,
-                 object_type->name);
-        type_checker_set_error_at_location(checker, location, error_msg);
-        return NULL;
+      if (!field_type) {
+        type_checker_report_missing_field(checker, expression, member,
+                                          object_type);
       }
-    } else if (object_type) {
-      SourceLocation location = expression->location;
-      char error_msg[512];
-      snprintf(error_msg, sizeof(error_msg),
-               "Cannot access field on non-struct type '%s'",
-               object_type->name);
-      type_checker_set_error_at_location(checker, location, error_msg);
-      return NULL;
+      return field_type;
+    }
+    if (object_type) {
+      return type_checker_member_of_non_struct(checker, expression, member,
+                                               object_type);
     }
     return NULL;
   }
@@ -4753,11 +5046,8 @@ static Type *type_checker_infer_index(TypeChecker *checker,
           if (constant_index < 0 ||
               (unsigned long long)constant_index >=
                   (unsigned long long)array_type->array_size) {
-            type_checker_set_error_at_location(
-                checker, idx->index->location,
-                "Array index %lld is out of bounds for '%s' (size %zu)",
-                constant_index, array_type->name ? array_type->name : "array",
-                array_type->array_size);
+            type_checker_report_index_out_of_bounds(
+                checker, idx->index->location, constant_index, array_type);
             return NULL;
           }
         }
@@ -5438,14 +5728,16 @@ Type *type_checker_check_binary_expression(TypeChecker *checker,
       strcmp(op, "/") == 0 || strcmp(op, "%") == 0) {
 
     if (!type_checker_is_numeric_type(left_type)) {
-      type_checker_report_type_mismatch(checker, binop->left->location,
-                                        "numeric type", left_type->name);
+      type_checker_report_arithmetic_operand(checker, op, binop->left,
+                                             left_type, binop->right,
+                                             right_type);
       return NULL;
     }
 
     if (!type_checker_is_numeric_type(right_type)) {
-      type_checker_report_type_mismatch(checker, binop->right->location,
-                                        "numeric type", right_type->name);
+      type_checker_report_arithmetic_operand(checker, op, binop->right,
+                                             right_type, binop->left,
+                                             left_type);
       return NULL;
     }
 
@@ -5517,10 +5809,8 @@ Type *type_checker_check_binary_expression(TypeChecker *checker,
     }
 
     if (!type_checker_are_compatible(left_type, right_type)) {
-      char error_msg[512];
-      snprintf(error_msg, sizeof(error_msg), "Cannot compare '%s' with '%s'",
-               left_type->name, right_type->name);
-      type_checker_set_error_at_location(checker, location, error_msg);
+      type_checker_report_incomparable(checker, location, left_type,
+                                       right_type);
       return NULL;
     }
 

@@ -86,20 +86,27 @@ static const ErrorCodeDoc DOCS[] = {
      "Re-run with --debug-compiler for a detailed report, and please file\n"
      "the reproducing source at the Mettle issue tracker.\n"},
     {"M0101", "Use after free",
-     "A heap pointer is dereferenced after `free(p)` on the same path.\n"
-     "The memory may already be reused; reads are garbage and writes\n"
-     "corrupt other data.\n"
+     "A heap pointer is used after `free(p)`. The memory may already be\n"
+     "reused; reads are garbage and writes corrupt other data.\n"
      "\n"
-     "Fix: free last, or set the pointer aside until every use is done.\n"
-     "This analysis is conservative: it only warns when the freed pointer\n"
-     "and the use are provably the same allocation on the same path.\n"},
+     "When every path to the use frees the block first, it is an error.\n"
+     "When only some paths free it, as in\n"
+     "    if (done) { free(p); }\n"
+     "    total = p[0];        // M0101 warning\n"
+     "it is a warning, because the freeing path may never run.\n"
+     "\n"
+     "Fix: free last, after every use on every path. `defer free(p);` right\n"
+     "after the allocation does that for you.\n"},
     {"M0102", "Double free",
-     "`free` is called twice on the same allocation along one path, which\n"
-     "corrupts the allocator's bookkeeping.\n"
+     "`free` runs twice on the same allocation, which corrupts the\n"
+     "allocator's bookkeeping. It is an error when both frees are on one\n"
+     "path, and when a loop that runs more than once frees the same block\n"
+     "on every pass. It is a warning when only some paths free it first.\n"
      "\n"
      "Fix: free exactly once, typically at the single owner of the\n"
-     "allocation. If two branches both free, hoist the free after the\n"
-     "branches.\n"},
+     "allocation. If two branches both free, move the free after the\n"
+     "branches. A loop that frees each pass must give the pointer a new\n"
+     "block each pass.\n"},
     {"M0103", "Returning the address of a stack local",
      "A function returns a pointer into its own stack frame. The frame is\n"
      "reclaimed on return, so the caller receives a dangling pointer.\n"
@@ -175,8 +182,25 @@ static const ErrorCodeDoc DOCS[] = {
      "Fix: assign a real address first, or guard the access:\n"
      "    if (p != 0) { ... }\n"
      "\n"
-     "Only reported when the null assignment and the use are provably on\n"
-     "the same path, so this is a fact rather than a suspicion.\n"},
+     "The same holds inside a branch that runs only when a test found the\n"
+     "pointer null:\n"
+     "    if (p == 0) { p[0] = 1; }     // M0113\n"
+     "\n"
+     "Only reported when the null value and the use are provably on the\n"
+     "same path, so this is a fact rather than a suspicion.\n"},
+    {"M0126", "Freeing memory that malloc did not return",
+     "`free` and `realloc` take only the start of a block that `malloc`,\n"
+     "`calloc` or `realloc` returned. Handing them anything else corrupts\n"
+     "the allocator: a stack variable, a stack array, a string literal, or\n"
+     "a pointer into the middle of a block.\n"
+     "\n"
+     "Example:\n"
+     "    var p: int32* = malloc(16);\n"
+     "    var q: int32* = p + 1;\n"
+     "    free(q);                // M0126: q is not the start\n"
+     "\n"
+     "Fix: free the pointer the allocator returned, and leave stack memory\n"
+     "and literals alone: they are reclaimed without help.\n"},
     {"M0114", "Dereference of an unmapped constant address",
      "The pointer holds a small integer constant. The low 64K of the\n"
      "address space is never mapped on any supported platform, so this\n"

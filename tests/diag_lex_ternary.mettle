@@ -1,0 +1,5 @@
+fn main() -> int32 {
+  var a: int32 = 1;
+  var b: int32 = a > 0 ? 1 : 2;
+  return b;
+}

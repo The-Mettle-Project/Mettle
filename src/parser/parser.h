@@ -24,6 +24,9 @@ typedef struct {
   int params_c_variadic;
   int recover_at_body_brace;
   int saw_lexical_error;
+  size_t last_lexical_error_line;
+  int unclosed_reported;
+  const char *field_context;
   const char *source_filename;
   int gpu_mode;
   int in_kernel_body;

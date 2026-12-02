@@ -55,8 +55,9 @@ def main():
                 label = f"{name} release={release} native={native}"
                 executable = output / (name + (".exe" if sys.platform == "win32" else ""))
                 source = root / "tests" / f"test_safe_identity_{name}.mettle"
+                faults = ["--allow-faults"] if name in INVALID else []
                 build = subprocess.run(
-                    [str(compiler), *flags, "--stdlib", str(root / "stdlib"),
+                    [str(compiler), *flags, *faults, "--stdlib", str(root / "stdlib"),
                      "--build", str(source), "-o", str(executable)],
                     cwd=root, capture_output=True, text=True, timeout=120,
                 )

@@ -1,0 +1,5 @@
+import "std/io";
+fn main() -> int32 {
+  println('hello');
+  return 0;
+}

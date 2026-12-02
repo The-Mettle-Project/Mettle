@@ -30,8 +30,22 @@ damage, with the line that set it up named in the message.
 | M0113 | Dereference of a null pointer |
 | M0114 | Dereference of an unmapped constant address |
 | M0117 | A loop index running past the end of an array |
+| M0126 | Freeing memory that `malloc` did not return |
 
 `mettle explain M0101` prints the reasoning and the fix for any of them.
+
+A bug that happens on every path to the line that does it is an error, and the
+build stops. Use after free, double free, a null dereference, a pointer used
+after its target died, a constant index past the end, and a `free` of memory
+the allocator never handed out are all errors. A dereference of a small
+constant address stays a warning, because freestanding code reads real
+hardware there. A bug that
+happens on only some paths is a warning, and so are leaks and a stack address
+stored in a global, since a later line may still put either right.
+
+A program that faults on purpose, to test a crash handler or a `--safe` check,
+builds with `--allow-faults`. Each proof is then reported as a warning, and
+the program compiles to the same code it would have without the analysis.
 
 ### Use after free and double free
 
@@ -42,18 +56,60 @@ free(p);
 ```
 
 ```text
-warning[M0102]: Double free of `p` (already freed at line 6)
+error[M0102]: Double free of `p` (already freed at line 6)
 ```
 
 Reading through the pointer instead gives:
 
 ```text
-warning[M0101]: Use of `p` after it was freed (freed at line 6); this is
+error[M0101]: Use of `p` after it was freed (freed at line 6); this is
 use-after-free
 ```
 
-Both are conservative. They fire when the freed pointer and the second use are
-provably the same allocation on the same path.
+Both fire when the freed pointer and the second use are provably the same
+allocation on the same path. A free on one path followed by a use on the line
+every path reaches is the same finding as a warning:
+
+```mettle
+if (flag > 0) { free(p); }
+var v: int32 = p[0];
+```
+
+```text
+warning[M0101]: `p` may already be freed here: a path to this line frees it at
+line 5 and nothing reassigns it after
+```
+
+A loop that runs at least twice and frees a block on every pass, with nothing
+giving the pointer a new block in between, frees it again on the second pass:
+
+```mettle
+for i in 0..3 {
+  free(p);
+}
+```
+
+```text
+error[M0102]: `p` is freed on every pass of a loop that runs 3 times, and
+nothing gives it a new block in between, so the second pass frees it again
+```
+
+### Freeing what the allocator did not hand out
+
+`free` takes only the start of a block from `malloc`, `calloc` or `realloc`:
+
+```mettle
+var x: int32 = 5;
+free(&x);
+```
+
+```text
+error[M0126]: `free` releases only memory that `malloc`, `calloc` or `realloc`
+returned, and `x` lives on the stack
+```
+
+The same error covers a stack array, a string literal, and a pointer into the
+middle of a block, such as `p + 1`.
 
 ### Escaping stack addresses
 
@@ -74,11 +130,43 @@ when this function returns, so the caller receives a dangling pointer
 Storing one in a global is the same mistake with a longer fuse, and it draws
 M0104.
 
+M0103 also follows the address when it travels inside something else: a slice
+of a stack array, a struct whose field holds a stack address, and a closure
+that captured a pointer to a local.
+
+```mettle
+fn view() -> int32[] {
+  var xs: int32[4] = [1, 2, 3, 4];
+  return xs;
+}
+```
+
+```text
+error[M0103]: Returning a slice of stack array `xs`; the frame is destroyed
+when this function returns, so the caller's slice points at dead storage
+```
+
 ### Leaks
 
 M0107 fires when an allocation never escapes the function, is never returned,
 stored, or passed on, and is never freed. It stays quiet when ownership leaves
 the function, because then the leak is somebody else's to prove.
+
+An early `return` that leaves an allocation behind is a leak on that path, and
+the warning points at the `return`:
+
+```mettle
+var p: int32* = malloc(64);
+if (n < 0) { return -1; }
+```
+
+```text
+warning[M0107]: `p` leaks on this return: it holds an allocation that is not
+freed, returned, stored, or passed on before here
+```
+
+A return guarded by a test of the pointer itself, as in `if (p == 0) { return
+-1; }`, is the failed-allocation path and is left alone.
 
 ### Constant out-of-bounds
 
@@ -110,6 +198,20 @@ The same three spellings are covered: `for i in 0..9`, `for i in 0..=8`, and
 the `while` loop they desugar to. The check needs a constant start, a constant
 bound, one `i = i + 1`, and no way out of the loop early, so anything it cannot
 prove it leaves alone.
+
+M0105 also checks a constant index against a block whose size `malloc` was
+given as a constant, and against a slice taken from an array of known length.
+The first catches the size passed in elements where `malloc` counts bytes:
+
+```mettle
+var p: int32* = malloc(4);
+p[3] = 1;
+```
+
+```text
+error[M0105]: Index 3 is past the end of the block `p` points to: 4 bytes hold
+1 element of 4 bytes
+```
 
 ## Runtime checks with `--safe`
 

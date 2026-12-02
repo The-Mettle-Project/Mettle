@@ -1,0 +1,60 @@
+import "std/core";
+
+struct Point { x: int32; y: int32; }
+
+const LIMIT: int32 = 5;
+
+fn half(n: int32) -> Result<int32, string> {
+  if (n % 2 != 0) { return Err("odd"); }
+  return Ok(n / 2);
+}
+
+fn needs_import() -> int32 {
+  var p: int32* = malloc(16);
+  return 0;
+}
+
+fn null_spelling() -> int32 {
+  var p: int32* = nil;
+  return 0;
+}
+
+fn field_typo(p: Point) -> int32 {
+  return p.z;
+}
+
+fn method_typo(p: Point) -> int32 {
+  return p.norm();
+}
+
+fn arrow_on_value(p: Point) -> int32 {
+  return p->x;
+}
+
+fn unwrap_needed() -> int32 {
+  var h: int32 = half(4);
+  return h;
+}
+
+fn struct_as_call() -> int32 {
+  var p: Point = Point(1, 2);
+  return p.x;
+}
+
+fn void_returns_value() {
+  return 5;
+}
+
+fn assign_constant() -> int32 {
+  LIMIT = 6;
+  return LIMIT;
+}
+
+fn array_length() -> int32 {
+  var xs: int32[3] = [1, 2, 3];
+  return (int32)xs.len();
+}
+
+fn main() -> int32 {
+  return 0;
+}

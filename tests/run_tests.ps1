@@ -905,6 +905,7 @@ $cases = @(
     # diagnostics of its own.
     Name          = "warn_mem_diagnostics"
     Path          = "tests/warn_mem_diagnostics.mettle"
+    Args          = @("--allow-faults")
     ShouldSucceed = $true
     OutputMustMatch = @(
       # each finding reports under its own M-code, not the generic E0003, so
@@ -932,11 +933,12 @@ $cases = @(
     # controls must produce no diagnostic at all.
     Name          = "warn_mem_paths"
     Path          = "tests/warn_mem_paths.mettle"
+    Args          = @("--allow-faults")
     ShouldSucceed = $true
     OutputMustMatch = @(
       'warning\[M0101\]: Use of `p` after it was freed',
       'warning\[M0102\]: Double free of `d`',
-      'warning\[M0107\]: `buffer` is allocated here but never freed',
+      'warning\[M0107\]: `buffer` leaks on this return',
       'warning\[M0107\]: `each` is allocated here but never freed',
       'warning\[M0101\]: Use of `both` after it was freed'
     )
@@ -958,6 +960,7 @@ $cases = @(
     # functions must produce NO diagnostics.
     Name          = "warn_mem_interproc"
     Path          = "tests/warn_mem_interproc.mettle"
+    Args          = @("--allow-faults")
     ShouldSucceed = $true
     OutputMustMatch = @(
       'Use of `p` after the call to `consume` at line \d+ freed it',
@@ -979,9 +982,10 @@ $cases = @(
     # control keeps the borrow inside the referent's scope and stays silent.
     Name          = "warn_borrow_scope"
     Path          = "tests/warn_borrow_scope.mettle"
+    Args          = @("--allow-faults")
     ShouldSucceed = $true
     OutputMustMatch = @(
-      'Use of `p` after the scope of `x` ended at line \d+'
+      'Use of `p` after the scope of `x` ended; `p` borrows into `x`, declared at line \d+'
     )
     OutputMustNotMatch = @(
       'scope of `y` ended'
@@ -993,6 +997,7 @@ $cases = @(
     # control re-derives the pointer after the realloc and stays silent.
     Name          = "warn_borrow_realloc"
     Path          = "tests/warn_borrow_realloc.mettle"
+    Args          = @("--allow-faults")
     ShouldSucceed = $true
     OutputMustMatch = @(
       'Use of `p` after `buf` was reallocated at line \d+'
@@ -1007,6 +1012,7 @@ $cases = @(
     # clean control reads the borrow before the free and stays silent.
     Name          = "warn_borrow_free"
     Path          = "tests/warn_borrow_free.mettle"
+    Args          = @("--allow-faults")
     ShouldSucceed = $true
     OutputMustMatch = @(
       'Use of `p` after `buf` was freed at line \d+'
@@ -1023,6 +1029,7 @@ $cases = @(
     # silent.
     Name          = "warn_use_after_move"
     Path          = "tests/warn_use_after_move.mettle"
+    Args          = @("--allow-faults")
     ShouldSucceed = $true
     OutputMustMatch = @(
       'Use of `buf` after the block it shares with `q` was freed at line \d+',
@@ -1638,7 +1645,7 @@ $cases = @(
   @{ Name = "var_inferred_meta"; Path = "tests/test_var_inferred_meta.mettle"; ShouldSucceed = $true },
   @{ Name = "var_inferred_kernel"; Path = "tests/test_var_inferred_kernel.mettle"; ShouldSucceed = $true; Args = @("--emit-ptx") },
   @{ Name = "var_inferred_interp"; Path = "tests/test_var_inferred_interp.mettle"; ShouldSucceed = $true; Args = @("test"); SkipBinaryCheck = $true; OutputMustMatch = @("1 passed"); OutputMustNotMatch = @("failed", "LEAKED") },
-  @{ Name = "warn_var_inferred_borrow"; Path = "tests/warn_var_inferred_borrow.mettle"; ShouldSucceed = $true; OutputMustMatch = @('Use of `held` after the scope of `storage` ended') },
+  @{ Name = "warn_var_inferred_borrow"; Path = "tests/warn_var_inferred_borrow.mettle"; ShouldSucceed = $false; OutputMustMatch = @('error\[M0110\]: Use of `held` after the scope of `storage` ended') },
   @{ Name = "local_const_array_size"; Path = "tests/test_local_const_array_size.mettle"; ShouldSucceed = $true },
   @{ Name = "struct_const_array_size"; Path = "tests/test_struct_const_array_size.mettle"; ShouldSucceed = $true },
   @{ Name = "fn_pointer_string_argument"; Path = "tests/test_fn_pointer_string_argument.mettle"; ShouldSucceed = $true },
@@ -2844,8 +2851,8 @@ $cases = @(
   @{ Name = "err_extern_var_missing_type"; Path = "tests/err_extern_var_missing_type.mettle"; ShouldSucceed = $false; Pattern = "Extern variable declarations require an explicit type" },
   @{ Name = "err_nonextern_link_name"; Path = "tests/err_nonextern_link_name.mettle"; ShouldSucceed = $false; Pattern = "Link-name suffix is only allowed on extern declarations" },
   @{ Name = "err_extern_link_name_conflict"; Path = "tests/err_extern_link_name_conflict.mettle"; ShouldSucceed = $false; Pattern = "conflicting link name" },
-  @{ Name = "err_deref_non_pointer"; Path = "tests/err_deref_non_pointer.mettle"; ShouldSucceed = $false; Pattern = "Dereference operator requires a pointer operand" },
-  @{ Name = "err_address_of_non_lvalue"; Path = "tests/err_address_of_non_lvalue.mettle"; ShouldSucceed = $false; Pattern = "Address-of operator requires an assignable expression" },
+  @{ Name = "err_deref_non_pointer"; Path = "tests/err_deref_non_pointer.mettle"; ShouldSucceed = $false; Pattern = "'\*' reads through a pointer, but 'x' has type" },
+  @{ Name = "err_address_of_non_lvalue"; Path = "tests/err_address_of_non_lvalue.mettle"; ShouldSucceed = $false; Pattern = "'&' takes the address of a variable, field or element" },
   @{ Name = "err_pointer_type_mismatch"; Path = "tests/err_pointer_type_mismatch.mettle"; ShouldSucceed = $false; Pattern = "Type mismatch" },
   @{
     # A type mismatch names two types; the help line has to say what to type
@@ -2856,7 +2863,7 @@ $cases = @(
     ShouldSucceed = $false
     OutputMustMatch = @(
       'help: cast explicitly: \(int32\)value\. The fraction is discarded, not rounded',
-      'help: quote it: a string literal is "42", not 42',
+      'help: turn the value into text with braces inside a string: "\{value\}"',
       'help: drop the quotes: a numeric literal is 42, not "42"',
       'help: take the address: `&value`',
       'help: read through the pointer: `\*value` or `value\[0\]`'
@@ -3176,10 +3183,113 @@ $cases = @(
   @{ Name = "diag_multi_error"; Path = "tests/diag_multi_error.mettle"; ShouldSucceed = $false
      OutputMustMatch = @("due to 4 previous errors", "Undefined variable 'missing1'", "Undefined variable 'missing2'") },
   @{ Name = "diag_parser_no_cascade"; Path = "tests/diag_parser_no_cascade.mettle"; ShouldSucceed = $false
-     Pattern = "Expected '}', found end of file"
+     Pattern = "The file ends inside a block"
      OutputMustNotMatch = @("Expected '\(', found identifier", "due to [4-9] previous") },
+  # Habits from other languages: each mistake gets one error naming the Mettle
+  # spelling, built from the names on the failing line, and no cascade.
+  @{ Name = "diag_foreign_syntax"; Path = "tests/diag_foreign_syntax.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @(
+       "':=' declares nothing in Mettle",
+       'declare with ''var'': `var count = \.\.\.;`',
+       'write `\(int32\)a`',
+       "Mettle spells 'and' with symbols",
+       "'elif' is spelled 'else if' in Mettle",
+       'An array literal uses square brackets',
+       "A loop counter is declared with 'var'",
+       'compare with ''=='': `a == 2`',
+       'a parameter is its name, a colon, then its type: `a: int32`',
+       'the name comes first, then a colon and the type: `a: int32`',
+       'due to 9 previous errors')
+     OutputMustNotMatch = @("Expected an expression", "expected an expression here") },
+  @{ Name = "diag_foreign_decls"; Path = "tests/diag_foreign_decls.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @(
+       "'use' imports nothing in Mettle",
+       "Mettle has no classes",
+       "'impl' needs a trait",
+       'locals start with ''var'': `var total = \.\.\.;`',
+       'the integer types carry their width: `var count: int32 = \.\.\.;`',
+       "A struct literal takes its type from the declaration",
+       "Mettle has no '::' paths",
+       "to branch on a number, use ``switch",
+       "'func' declares nothing in Mettle",
+       'due to 9 previous errors') },
+  @{ Name = "diag_semantic_help"; Path = "tests/diag_semantic_help.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @(
+       '''malloc'' comes from std/mem: add `import "std/mem";`',
+       'a null pointer is written `0`',
+       "did you mean 'x'\? 'Point' has fields 'x' and 'y'",
+       "Undefined method 'Point.norm'",
+       "'->' reads through a pointer, but 'p' is a value of type 'Point'",
+       "found 'Result<int32, string>'",
+       'take the value out with `match \(result\)',
+       'build it with a literal that names each field: `var v: Point = \{ x: \.\.\., y: \.\.\. \};`',
+       "Function 'void_returns_value' has no return type",
+       "'LIMIT' is a constant and cannot be assigned to",
+       'the length is a field: write `\.length`')
+     OutputMustNotMatch = @("Result__int32__string", "declare 'malloc' before using it") },
+  @{ Name = "diag_semantic_help2"; Path = "tests/diag_semantic_help2.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @(
+       "'\+' cannot join a 'string' with a value of type 'int32'",
+       'put the value inside the string with braces: "text \{n\}"',
+       'turn the value into text with braces inside a string',
+       "'total' is assigned here but was never declared",
+       "did you mean 'int32'\?",
+       "did you mean 'Point'\?",
+       "a character literal uses single quotes",
+       "'text_plus_number' is a function; call it with its arguments in parentheses",
+       "'new' allocates a zeroed value; it calls no constructor",
+       "'==' compares; to assign, write a single '='",
+       'a range is written with `\.\.`',
+       'due to 10 previous errors')
+     OutputMustNotMatch = @("Undefined variable 'total'") },
+  @{ Name = "diag_lex_single_quote"; Path = "tests/diag_lex_single_quote.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @('a string uses double quotes: "hello"', "due to 1 previous error") },
+  @{ Name = "diag_lex_include"; Path = "tests/diag_lex_include.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @("Mettle has no preprocessor", 'import "std/io";') },
+  @{ Name = "diag_lex_ternary"; Path = "tests/diag_lex_ternary.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @('a conditional value is written `if \(condition\) a else b`') },
+  @{ Name = "diag_unclosed_brace"; Path = "tests/diag_unclosed_brace.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @("'fn other' starts a function, but the block above it is still open",
+                         "this '\{' is never closed", "if \(a == 1\) \{", "due to 1 previous error")
+     OutputMustNotMatch = @("Expected '\(', found identifier") },
+  @{ Name = "diag_extra_brace"; Path = "tests/diag_extra_brace.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @("This '\}' closes nothing: no block is open here") },
+  # Memory errors the checker proves on every path, one per function, and the
+  # warnings for bugs on some paths with controls that must stay silent.
+  @{ Name = "err_mem_safety_checks"; Path = "tests/err_mem_safety_checks.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @(
+       'error\[M0126\]: .*`x` lives on the stack',
+       'error\[M0126\]: .*`s` holds a string literal',
+       'error\[M0126\]: .*`q` points 1 element past the start of the block `p` holds',
+       'error\[M0103\]: Returning a slice of stack array `xs`',
+       'error\[M0103\]: Returning `h`, which holds the address of stack local `x`',
+       'error\[M0103\]: This return value holds the address of stack local `k`',
+       'error\[M0105\]: Index 3 is past the end of the block `p` points to',
+       'error\[M0105\]: Index 4 is out of bounds for `s`, which holds 4 elements',
+       'error\[M0113\]: `p` is null here: this code runs only when the test',
+       'error\[M0102\]: `p` is freed on every pass of a loop that runs 3 times',
+       'error\[M0110\]: Use of `p` after the scope of `xs` ended',
+       'error\[M0105\]: Index 7 is out of bounds for `xs`') },
+  @{ Name = "err_mem_definite"; Path = "tests/err_mem_definite.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @(
+       'error\[M0101\]: Use of `p` after it was freed',
+       'note  freed here',
+       'error\[M0102\]: Double free of `d`',
+       'note  first freed here',
+       'error\[M0113\]: `n` is null here',
+       'due to 3 previous errors') },
+  @{ Name = "err_mem_definite_allowed"; Path = "tests/err_mem_definite.mettle"; ShouldSucceed = $true
+     Args = @("--allow-faults")
+     OutputMustMatch = @('warning\[M0101\]', 'warning\[M0102\]', 'warning\[M0113\]')
+     OutputMustNotMatch = @('error\[') },
+  @{ Name = "warn_mem_maybe"; Path = "tests/warn_mem_maybe.mettle"; ShouldSucceed = $true
+     OutputMustMatch = @(
+       'warning\[M0101\]: `p` may already be freed here',
+       'warning\[M0102\]: `d` may already be freed here',
+       'warning\[M0107\]: `lost` leaks on this return')
+     OutputMustNotMatch = @('`a`', '`b`', '`c`', '`e`', '`f`', '`g`', 'error\[') },
   @{ Name = "diag_for_step_undeclared"; Path = "tests/diag_for_step_undeclared.mettle"; ShouldSucceed = $false
-     Pattern = "Undefined variable 'nosuch'"
+     Pattern = "'nosuch' is assigned here but was never declared"
      OutputMustNotMatch = @("internal compiler error") },
   @{ Name = "diag_wide_column"; Path = "tests/diag_wide_column.mettle"; ShouldSucceed = $false
      OutputMustMatch = @("Expected an expression after '='") },
@@ -3369,7 +3479,7 @@ $cases = @(
      OutputMustNotMatch = @("Expected array size after", "error\[E0002\]") },
   @{ Name = "generic_call_lt_ambiguity_build"; Path = "tests/generic_call_lt_ambiguity.mettle"; ShouldSucceed = $true
      OutputMustNotMatch = @("Expected array size after", "error\[E0002\]") },
-  @{ Name = "err_member_on_non_struct"; Path = "tests/err_member_on_non_struct.mettle"; ShouldSucceed = $false; Pattern = "Cannot access field on non-struct type" },
+  @{ Name = "err_member_on_non_struct"; Path = "tests/err_member_on_non_struct.mettle"; ShouldSucceed = $false; Pattern = "has no fields, so '.y' cannot be read from it" },
   @{ Name = "err_switch_multiple_default"; Path = "tests/err_switch_multiple_default.mettle"; ShouldSucceed = $false; Pattern = "Only one default case is allowed|only contain one default clause" },
   @{ Name = "err_return_type_mismatch"; Path = "tests/err_return_type_mismatch.mettle"; ShouldSucceed = $false; Pattern = "Type mismatch" },
   @{ Name = "err_static_assert_sizeof"; Path = "tests/err_static_assert_sizeof.mettle"; ShouldSucceed = $false; Pattern = "static_assert failed" },
@@ -4155,7 +4265,7 @@ foreach ($refCase in @(
     @{ Name = "element_ref_past_count"; Path = "tests/err_element_ref_past_count.mettle"; Flags = @(); Pattern = "element reference index out of bounds" },
     @{ Name = "element_ref_past_count_safe"; Path = "tests/err_element_ref_past_count.mettle"; Flags = @("--safe"); Pattern = "element reference index out of bounds" },
     @{ Name = "element_ref_past_count_release_safe"; Path = "tests/err_element_ref_past_count.mettle"; Flags = @("--release", "--safe"); Pattern = "element reference index out of bounds" },
-    @{ Name = "element_ref_after_free_safe"; Path = "tests/err_element_ref_after_free.mettle"; Flags = @("--safe"); Pattern = "after it was freed" },
+    @{ Name = "element_ref_after_free_safe"; Path = "tests/err_element_ref_after_free.mettle"; Flags = @("--safe", "--allow-faults"); Pattern = "after it was freed" },
     @{ Name = "column_past_count_safe"; Path = "tests/err_layout_column_past_count.mettle"; Flags = @("--safe"); Pattern = "out of bounds" },
     @{ Name = "column_past_count_release_safe"; Path = "tests/err_layout_column_past_count.mettle"; Flags = @("--release", "--safe"); Pattern = "out of bounds" })) {
   $total++
@@ -8035,7 +8145,7 @@ try {
     }
     foreach ($case in $bad.Keys) {
       $exe = Join-Path $tmpDir "$case.$allocator.exe"
-      & $CompilerPath --build --safe --release @extra "tests/$case.mettle" -o $exe 2>&1 | Out-Null
+      & $CompilerPath --build --safe --release --allow-faults @extra "tests/$case.mettle" -o $exe 2>&1 | Out-Null
       if ($LASTEXITCODE -ne 0) {
         throw "--safe build of $case failed on $allocator"
       }
@@ -10079,7 +10189,7 @@ $total++
 try {
   if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
   $exePath = Join-Path $tmpDir "crash_null_offset.exe"
-  $buildOut = & $CompilerPath --build "tests/debug_crash.mettle" -o $exePath -s 2>&1 | Out-String
+  $buildOut = & $CompilerPath --build "tests/debug_crash.mettle" -o $exePath -s --allow-faults 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) { throw "Build failed: $buildOut" }
   $runOut = & $exePath 2>&1 | Out-String
   if ($LASTEXITCODE -eq 0) { throw "Expected the program to crash" }
@@ -10127,7 +10237,7 @@ $total++
 try {
   if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
   $exePath = Join-Path $tmpDir "crash_uaf_large.exe"
-  $buildOut = & $CompilerPath --build "tests/crash_uaf_large.mettle" -o $exePath -s --native-heap 2>&1 | Out-String
+  $buildOut = & $CompilerPath --build "tests/crash_uaf_large.mettle" -o $exePath -s --native-heap --allow-faults 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) { throw "Build failed: $buildOut" }
   $runOut = & $exePath 2>&1 | Out-String
   if ($LASTEXITCODE -eq 0) { throw "Expected the program to crash" }
@@ -10147,7 +10257,7 @@ $total++
 try {
   if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
   $exePath = Join-Path $tmpDir "crash_waf_small.exe"
-  $buildOut = & $CompilerPath --build "tests/crash_waf_small.mettle" -o $exePath --native-heap 2>&1 | Out-String
+  $buildOut = & $CompilerPath --build "tests/crash_waf_small.mettle" -o $exePath --native-heap --allow-faults 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) { throw "Build failed: $buildOut" }
   $runOut = & $exePath 2>&1 | Out-String
   if ($LASTEXITCODE -ne 134) { throw "Expected exit 134, got $LASTEXITCODE" }
@@ -10407,7 +10517,7 @@ try {
   New-Item -ItemType Directory $exDir -Force | Out-Null
   $exOut = Join-Path $exDir "borrow.obj"
   $env:METTLE_EXPLAIN_REPORT_LINES = "0"
-  $memRun = & $CompilerPath -i "tests/warn_borrow_scope.mettle" -o $exOut --release --explain --explain-json 2>&1 | Out-String
+  $memRun = & $CompilerPath -i "tests/warn_borrow_scope.mettle" -o $exOut --release --explain --explain-json --allow-faults 2>&1 | Out-String
   if ($memRun -notmatch '-- memory report:') {
     throw "Prose memory report section missing. Output: $($memRun.Substring(0, [Math]::Min(600, $memRun.Length)))"
   }
@@ -22892,8 +23002,8 @@ $issueRegressions = @(
   @{ Name = "issue_module_imported_as_same_alias_twice_is_one_module"; Entry = "tests/issues/alias_twice/main.mettle"; Args = @(); Expect = @("counter=2") },
   @{ Name = "issue_selective_and_plain_import_share_globals"; Entry = "tests/issues/selective_plain/main.mettle"; Args = @(); Expect = @("len=6 count=2") },
   @{ Name = "issue_string_index_is_bounds_checked"; Entry = "tests/issues/string_index_oob.mettle"; Args = @(); Expect = @("Slice index out of bounds") },
-  @{ Name = "issue_safe_uaf_msg"; Entry = "tests/issues/safe_use_after_free.mettle"; Args = @("--safe"); Expect = @("it was freed: 4 bytes at offset 0 (line 9)") },
-  @{ Name = "issue_safe_dbl_msg"; Entry = "tests/issues/safe_double_free.mettle"; Args = @("--safe"); Expect = @("free of memory after it was freed: a 16 byte") },
+  @{ Name = "issue_safe_uaf_msg"; Entry = "tests/issues/safe_use_after_free.mettle"; Args = @("--safe", "--allow-faults"); Expect = @("it was freed: 4 bytes at offset 0 (line 9)") },
+  @{ Name = "issue_safe_dbl_msg"; Entry = "tests/issues/safe_double_free.mettle"; Args = @("--safe", "--allow-faults"); Expect = @("free of memory after it was freed: a 16 byte") },
   @{ Name = "issue_int_min_divided_by_minus_one_wraps"; Entry = "tests/issues/int_min_division.mettle"; Args = @(); Expect = @("-2147483648 -2147483648 -2147483648 -2147483648 2147483647", "neg") },
   @{ Name = "issue_int_min_divided_by_minus_one_wraps_release"; Entry = "tests/issues/int_min_division.mettle"; Args = @("--release"); Expect = @("-2147483648 -2147483648 -2147483648 -2147483648 2147483647", "neg") },
   @{ Name = "issue_array_negative_index_traps"; Entry = "tests/issues/array_negative_index.mettle"; Args = @(); Expect = @("array index out of bounds") },
@@ -22954,6 +23064,8 @@ $issueRegressions = @(
   @{ Name = "asm_binds_locals_and_params_release"; Entry = "tests/issues/asm_binds_locals.mettle"; Args = @("--release"); Expect = @("42", "7", "2 100 5 50 6 209 5 3.0") },
   @{ Name = "issue_asm_operand_under_safe"; Command = @("--safe", "--build", "tests/issues/issue_208.mettle", "-o", ".tmp/issue_208.exe"); Expect = @("Built executable") },
   @{ Name = "issue_asm_read_is_no_leak"; Command = @("--build", "tests/issues/issue_207.mettle", "-o", ".tmp/issue_207.exe"); Expect = @("Built executable"); Refuse = @("M0107") },
+  @{ Name = "missing_main_says_so"; Command = @("--build", "tests/diag_missing_main.mettle", "-o", ".tmp/diag_missing_main.exe"); Expect = @("The program has no 'main' function", 'add `fn main() -> int32'); Refuse = @("startup.obj") },
+  @{ Name = "array_length_field"; Entry = "tests/issues/array_length_field.mettle"; Args = @(); Expect = @("15 5 10") },
   @{ Name = "unset_scalar_starts_zeroed"; Entry = "tests/issues/unset_scalar_starts_zeroed.mettle"; Args = @(); Expect = @("0 0 0 0 0 false 0 0.0 0.0 0 0", "A 0", "0") },
   @{ Name = "unset_scalar_starts_zeroed_release"; Entry = "tests/issues/unset_scalar_starts_zeroed.mettle"; Args = @("--release"); Expect = @("0 0 0 0 0 false 0 0.0 0.0 0 0", "A 0", "0") },
   @{ Name = "issue_shift_in_an_index_wraps"; Entry = "tests/issues/issue_195.mettle"; Args = @(); Expect = @("1 1") },

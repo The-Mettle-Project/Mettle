@@ -1,5 +1,6 @@
 #include "type_checker_internal.h"
 #include "ownership.h"
+#include "../runtime/owned.h"
 
 void type_checker_set_error(TypeChecker *checker, const char *format, ...) {
   if (!checker || !format)
@@ -64,6 +65,116 @@ void type_checker_set_error_at_location(TypeChecker *checker,
   va_end(args);
 }
 
+void type_checker_error_help(TypeChecker *checker, SourceLocation location,
+                             const char *token, const char *message,
+                             const char *label, const char *help) {
+  if (!checker || !message)
+    return;
+  checker->has_error = 1;
+  free(checker->error_message);
+  checker->error_message = strdup(message);
+  if (!checker->error_reporter)
+    return;
+  size_t length = token && token[0] ? strlen(token) : 1;
+  SourceSpan span = source_span_from_location(location, length);
+  if (token && token[0]) {
+    span = error_reporter_span_snap_to_token(checker->error_reporter, span,
+                                             token);
+  }
+  error_reporter_add_error_with_span_and_suggestion(
+      checker->error_reporter, ERROR_SEMANTIC, span, message, help);
+  if (label) {
+    error_reporter_set_last_label(checker->error_reporter, label);
+  }
+}
+
+void type_checker_describe_fields(const Type *type, const char *missing,
+                                  char *out, size_t out_size) {
+  if (!out || out_size == 0)
+    return;
+  out[0] = '\0';
+  if (!type || !type->field_names || type->field_count == 0) {
+    snprintf(out, out_size, "'%s' has no fields",
+             type && type->name ? type->name : "this type");
+    return;
+  }
+  char *closest = missing ? error_reporter_closest_candidate(
+                                missing,
+                                (const char *const *)type->field_names,
+                                type->field_count)
+                          : NULL;
+  size_t used = 0;
+  if (closest) {
+    used += (size_t)snprintf(out + used, out_size - used,
+                             "did you mean '%s'? ", closest);
+    free(closest);
+  }
+  if (used < out_size) {
+    used += (size_t)snprintf(out + used, out_size - used, "'%s' has %s ",
+                             type->name ? type->name : "it",
+                             type->field_count == 1 ? "field" : "fields");
+  }
+  for (size_t i = 0; i < type->field_count && used < out_size; i++) {
+    const char *name = type->field_names[i] ? type->field_names[i] : "?";
+    const char *separator =
+        i == 0 ? "" : (i + 1 == type->field_count ? " and " : ", ");
+    if (i >= 12) {
+      snprintf(out + used, out_size - used, " and %zu more",
+               type->field_count - i);
+      break;
+    }
+    used += (size_t)snprintf(out + used, out_size - used, "%s'%s'", separator,
+                             name);
+  }
+}
+
+void type_checker_report_index_out_of_bounds(TypeChecker *checker,
+                                             SourceLocation location,
+                                             long long index,
+                                             const Type *array_type) {
+  char message[256];
+  char help[256];
+  char label[64];
+  size_t size = array_type ? array_type->array_size : 0;
+  snprintf(message, sizeof(message),
+           "Array index %lld is out of bounds for '%s' (size %zu)", index,
+           array_type && array_type->name ? array_type->name : "array", size);
+  if (size > 0) {
+    snprintf(help, sizeof(help),
+             "indexes start at 0, so the valid ones are 0..%zu and the last "
+             "element is [%zu]",
+             size - 1, size - 1);
+  } else {
+    snprintf(help, sizeof(help), "this array has no elements");
+  }
+  snprintf(label, sizeof(label), "past the end of %zu element%s", size,
+           size == 1 ? "" : "s");
+  type_checker_error_help(checker, location, NULL, message,
+                          index < 0 ? "negative index" : label, help);
+}
+
+void type_checker_struct_literal_example(const Type *type, const char *name,
+                                         char *out, size_t out_size) {
+  if (!out || out_size == 0)
+    return;
+  out[0] = '\0';
+  if (!type || type->kind != TYPE_STRUCT || !name)
+    return;
+  size_t used = (size_t)snprintf(out, out_size,
+                                 "build it with a literal that names each "
+                                 "field: `var v: %s = {",
+                                 name);
+  for (size_t i = 0; i < type->field_count && i < 8 && used < out_size; i++) {
+    used += (size_t)snprintf(out + used, out_size - used, "%s %s: ...",
+                             i ? "," : "",
+                             type->field_names[i] ? type->field_names[i] : "?");
+  }
+  if (used < out_size) {
+    snprintf(out + used, out_size - used, "%s };`",
+             type->field_count > 8 ? ", ..." : "");
+  }
+}
+
 size_t type_checker_node_span_length(const ASTNode *node) {
   if (!node || !node->data)
     return 1;
@@ -102,6 +213,8 @@ static void type_checker_report_type_mismatch_span(TypeChecker *checker,
                                                    const char *actual) {
   if (!checker || !expected || !actual)
     return;
+  expected = type_written_name(expected);
+  actual = type_written_name(actual);
 
   char error_msg[512];
   snprintf(error_msg, sizeof(error_msg),
@@ -238,7 +351,7 @@ const char *type_checker_spell_type(const Type *type, char *room,
     type_checker_spell_function(type, room, room_size, 0);
     return room;
   }
-  return name;
+  return type_written_name(name);
 }
 
 static const char *type_checker_spell_ref(const Type *type, const char *name,
@@ -248,7 +361,7 @@ static const char *type_checker_spell_ref(const Type *type, const char *name,
     return room;
   }
   if (!type_is_element_ref(type)) {
-    return name;
+    return type_written_name(name);
   }
   snprintf(room, room_size, "%s*", type->base_type->name);
   return room;
@@ -483,6 +596,310 @@ void type_checker_note_declared_here(TypeChecker *checker,
   error_reporter_add_note_of_span(checker->error_reporter, span, note);
 }
 
+#define STDLIB_LIST_BYTES (256 * 1024)
+#define STDLIB_MODULE_MAX 48
+
+typedef struct {
+  char *name;
+  char module[STDLIB_MODULE_MAX];
+} StdlibExport;
+
+static char *g_stdlib_directory;
+static StdlibExport *g_stdlib_exports;
+static size_t g_stdlib_export_count;
+static size_t g_stdlib_export_capacity;
+static int g_stdlib_exports_loaded;
+
+static void stdlib_exports_clear(void) {
+  for (size_t i = 0; i < g_stdlib_export_count; i++) {
+    free(g_stdlib_exports[i].name);
+  }
+  free(g_stdlib_exports);
+  g_stdlib_exports = NULL;
+  g_stdlib_export_count = 0;
+  g_stdlib_export_capacity = 0;
+  g_stdlib_exports_loaded = 0;
+}
+
+void type_checker_set_stdlib_directory(const char *directory) {
+  stdlib_exports_clear();
+  free(g_stdlib_directory);
+  g_stdlib_directory = directory ? strdup(directory) : NULL;
+}
+
+static int stdlib_ident_char(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+         (c >= '0' && c <= '9') || c == '_';
+}
+
+static int stdlib_export_keyword(const char *word, size_t length) {
+  static const char *const keywords[] = {
+      "extern", "fn",     "const", "var",    "struct", "enum",
+      "type",   "union",  "inline", "comptime", "pure", "kernel",
+      "macro",  "trait",  "rule",  "packed", "theorem", NULL};
+  for (size_t i = 0; keywords[i]; i++) {
+    if (strlen(keywords[i]) == length &&
+        strncmp(keywords[i], word, length) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void stdlib_export_add(const char *name, size_t length,
+                              const char *module) {
+  for (size_t i = 0; i < g_stdlib_export_count; i++) {
+    StdlibExport *seen = &g_stdlib_exports[i];
+    if (strlen(seen->name) == length && strncmp(seen->name, name, length) == 0 &&
+        strcmp(seen->module, module) == 0) {
+      return;
+    }
+  }
+  if (g_stdlib_export_count == g_stdlib_export_capacity) {
+    size_t capacity = g_stdlib_export_capacity ? g_stdlib_export_capacity * 2 : 512;
+    StdlibExport *grown =
+        realloc(g_stdlib_exports, capacity * sizeof(*grown));
+    if (!grown) {
+      return;
+    }
+    g_stdlib_exports = grown;
+    g_stdlib_export_capacity = capacity;
+  }
+  char *copy = malloc(length + 1);
+  if (!copy) {
+    return;
+  }
+  memcpy(copy, name, length);
+  copy[length] = '\0';
+  StdlibExport *entry = &g_stdlib_exports[g_stdlib_export_count++];
+  entry->name = copy;
+  snprintf(entry->module, sizeof(entry->module), "%s", module);
+}
+
+static void stdlib_scan_line(const char *at, const char *end,
+                             const char *module) {
+  while (at < end && (*at == ' ' || *at == '\t' || *at == '@')) {
+    if (*at == '@') {
+      while (at < end && *at != ' ' && *at != '\t') {
+        at++;
+      }
+      continue;
+    }
+    at++;
+  }
+  if (end - at < 7 || strncmp(at, "export", 6) != 0 ||
+      (at[6] != ' ' && at[6] != '\t')) {
+    return;
+  }
+  at += 6;
+  for (;;) {
+    while (at < end && (*at == ' ' || *at == '\t')) {
+      at++;
+    }
+    if (at < end && *at == '@') {
+      while (at < end && *at != ' ' && *at != '\t') {
+        at++;
+      }
+      continue;
+    }
+    const char *word = at;
+    while (at < end && stdlib_ident_char(*at)) {
+      at++;
+    }
+    size_t length = (size_t)(at - word);
+    if (!length) {
+      return;
+    }
+    if (!stdlib_export_keyword(word, length)) {
+      stdlib_export_add(word, length, module);
+      return;
+    }
+  }
+}
+
+static void stdlib_scan_file(const char *path, const char *module) {
+  FILE *file = fopen(path, "rb");
+  if (!file) {
+    return;
+  }
+  char line[1024];
+  while (fgets(line, sizeof(line), file)) {
+    stdlib_scan_line(line, line + strlen(line), module);
+  }
+  fclose(file);
+}
+
+static void stdlib_exports_load(void) {
+  if (g_stdlib_exports_loaded || !g_stdlib_directory) {
+    return;
+  }
+  g_stdlib_exports_loaded = 1;
+  char directory[1024];
+  snprintf(directory, sizeof(directory), "%s/std", g_stdlib_directory);
+  char *names = malloc(STDLIB_LIST_BYTES);
+  if (!names) {
+    return;
+  }
+  int count = mettle_dir_list(directory, names, STDLIB_LIST_BYTES);
+  const char *entry = names;
+  for (int i = 0; i < count; i++) {
+    const char *file_name = entry + 1;
+    size_t length = strlen(file_name);
+    if (entry[0] == 'f' && length > 7 &&
+        strcmp(file_name + length - 7, ".mettle") == 0) {
+      size_t stem = strcspn(file_name, ".");
+      char module[STDLIB_MODULE_MAX];
+      char path[1200];
+      snprintf(module, sizeof(module), "std/%.*s", (int)stem, file_name);
+      snprintf(path, sizeof(path), "%s/%s", directory, file_name);
+      stdlib_scan_file(path, module);
+    }
+    entry += length + 2;
+  }
+  free(names);
+}
+
+static int stdlib_module_rank(const char *module) {
+  static const char *const preferred[] = {
+      "std/io",   "std/mem",  "std/core", "std/math", "std/string",
+      "std/collections", "std/c", NULL};
+  for (int i = 0; preferred[i]; i++) {
+    if (strcmp(preferred[i], module) == 0) {
+      return i;
+    }
+  }
+  return 100;
+}
+
+static const char *stdlib_module_for(const char *name, size_t *also) {
+  stdlib_exports_load();
+  const char *best = NULL;
+  size_t matches = 0;
+  for (size_t i = 0; i < g_stdlib_export_count; i++) {
+    const StdlibExport *entry = &g_stdlib_exports[i];
+    if (strcmp(entry->name, name) != 0) {
+      continue;
+    }
+    matches++;
+    if (!best || stdlib_module_rank(entry->module) < stdlib_module_rank(best) ||
+        (stdlib_module_rank(entry->module) == stdlib_module_rank(best) &&
+         strcmp(entry->module, best) < 0)) {
+      best = entry->module;
+    }
+  }
+  if (also) {
+    *also = matches ? matches - 1 : 0;
+  }
+  return best;
+}
+
+int type_checker_stdlib_import_hint(const char *name, char *out,
+                                    size_t out_size) {
+  if (!name || !out || out_size == 0) {
+    return 0;
+  }
+  size_t base = strcspn(name, "<");
+  char bare[128];
+  if (base == 0 || base >= sizeof(bare)) {
+    return 0;
+  }
+  memcpy(bare, name, base);
+  bare[base] = '\0';
+  size_t also = 0;
+  const char *module = stdlib_module_for(bare, &also);
+  if (!module) {
+    return 0;
+  }
+  snprintf(out, out_size,
+           "'%s' comes from %s: add `import \"%s\";` at the top of the file",
+           bare, module, module);
+  return 1;
+}
+
+typedef struct {
+  const char *name;
+  const char *help;
+} ForeignSpelling;
+
+static const ForeignSpelling g_foreign_values[] = {
+    {"null", "a null pointer is written `0`, as in `var p: int32* = 0;`"},
+    {"nil", "a null pointer is written `0`, as in `var p: int32* = 0;`"},
+    {"NULL", "a null pointer is written `0`, as in `var p: int32* = 0;`"},
+    {"nullptr", "a null pointer is written `0`, as in `var p: int32* = 0;`"},
+    {"Nil", "a null pointer is written `0`, as in `var p: int32* = 0;`"},
+    {"True", "booleans are lowercase: `true`"},
+    {"TRUE", "booleans are lowercase: `true`"},
+    {"False", "booleans are lowercase: `false`"},
+    {"FALSE", "booleans are lowercase: `false`"},
+    {"elif", "write `else if (condition) { ... }`"},
+    {"elsif", "write `else if (condition) { ... }`"},
+    {"elseif", "write `else if (condition) { ... }`"},
+    {"len", "arrays, slices and strings carry their length: write `xs.length`"},
+    {"length", "arrays, slices and strings carry their length: write `xs.length`"},
+    {"self", "a method is a function named `Type_name` whose first parameter "
+             "is the receiver: `fn Point_sum(p: Point) -> int32 { return p.x; }`"},
+    {"printf", "`println(\"x = {x}\");` prints any value through "
+               "interpolation; it comes from std/io: add `import \"std/io\";`"},
+    {"puts", "`println(\"text\");` prints a line; it comes from std/io: add "
+             "`import \"std/io\";`"},
+    {"console", "`println(\"x = {x}\");` prints a line; it comes from std/io: "
+                "add `import \"std/io\";`"},
+    {"cout", "`println(\"x = {x}\");` prints a line; it comes from std/io: add "
+             "`import \"std/io\";`"},
+    {"fmt", "`println(\"x = {x}\");` prints a line; it comes from std/io: add "
+            "`import \"std/io\";`"},
+    {"range", "a range is written with `..`: `for i in 0..10 { ... }`, and "
+              "`0..=10` includes the end"},
+    {"and", "the logical operators are `&&`, `||` and `!`"},
+    {"or", "the logical operators are `&&`, `||` and `!`"},
+    {"not", "the logical operators are `&&`, `||` and `!`"},
+    {NULL, NULL}};
+
+static const ForeignSpelling g_foreign_types[] = {
+    {"i8", "write `int8`"},      {"i16", "write `int16`"},
+    {"i32", "write `int32`"},    {"i64", "write `int64`"},
+    {"u8", "write `uint8`"},     {"u16", "write `uint16`"},
+    {"u32", "write `uint32`"},   {"u64", "write `uint64`"},
+    {"isize", "write `int64`"},  {"usize", "write `uint64`"},
+    {"f32", "write `float32`"},  {"f64", "write `float64`"},
+    {"int", "the integer types carry their width: `int32` or `int64`"},
+    {"uint", "the integer types carry their width: `uint32` or `uint64`"},
+    {"long", "write `int64`"},   {"short", "write `int16`"},
+    {"float", "write `float32`, or `float64` for double precision"},
+    {"double", "write `float64`"},
+    {"byte", "write `uint8`"},   {"size_t", "write `uint64`"},
+    {"boolean", "write `bool`"}, {"Boolean", "write `bool`"},
+    {"Bool", "write `bool`"},
+    {"String", "write `string`"}, {"str", "write `string`"},
+    {"Integer", "write `int32` or `int64`"},
+    {"Vec", "a growable list is `List<T>` from std/collections "
+            "(`list_init`, `list_push`); add `import \"std/collections\";`"},
+    {"vector", "a growable list is `List<T>` from std/collections "
+               "(`list_init`, `list_push`); add `import \"std/collections\";`"},
+    {"ArrayList", "a growable list is `List<T>` from std/collections "
+                  "(`list_init`, `list_push`); add `import \"std/collections\";`"},
+    {"Map", "a hash map is `HashMap<K, V>` from std/collections; add "
+            "`import \"std/collections\";`"},
+    {"Dict", "a hash map is `HashMap<K, V>` from std/collections; add "
+             "`import \"std/collections\";`"},
+    {"dict", "a hash map is `HashMap<K, V>` from std/collections; add "
+             "`import \"std/collections\";`"},
+    {NULL, NULL}};
+
+static const char *foreign_spelling_help(const char *name,
+                                         const char *symbol_type) {
+  const ForeignSpelling *table =
+      strcmp(symbol_type, "type") == 0 ? g_foreign_types : g_foreign_values;
+  size_t base = strcspn(name, "<");
+  for (size_t i = 0; table[i].name; i++) {
+    if (strlen(table[i].name) == base &&
+        strncmp(table[i].name, name, base) == 0) {
+      return table[i].help;
+    }
+  }
+  return NULL;
+}
+
 void type_checker_report_undefined_symbol(TypeChecker *checker,
                                           SourceLocation location,
                                           const char *symbol_name,
@@ -522,6 +939,15 @@ void type_checker_report_undefined_symbol(TypeChecker *checker,
     char suggestion[256];
     char *closest = symbol_table_suggest_similar(checker->symbol_table,
                                                  symbol_name, NULL, 0);
+    if (!closest && strcmp(symbol_type, "type") == 0) {
+      static const char *const builtin_types[] = {
+          "int8",    "int16",   "int32",  "int64",   "uint8",  "uint16",
+          "uint32",  "uint64",  "float32", "float64", "bool",   "char",
+          "string",  "cstring", "rawptr"};
+      closest = error_reporter_closest_candidate(
+          symbol_name, builtin_types,
+          sizeof(builtin_types) / sizeof(builtin_types[0]));
+    }
     int from_core = strncmp(symbol_name, "Result<", 7) == 0 ||
                     strncmp(symbol_name, "Option<", 7) == 0 ||
                     strcmp(symbol_name, "Result") == 0 ||
@@ -530,11 +956,31 @@ void type_checker_report_undefined_symbol(TypeChecker *checker,
                     strcmp(symbol_name, "Err") == 0 ||
                     strcmp(symbol_name, "Some") == 0 ||
                     strcmp(symbol_name, "None") == 0;
-    if (from_core) {
+    const char *foreign = foreign_spelling_help(symbol_name, symbol_type);
+    int commas = 0;
+    for (const char *c = symbol_name; *c; c++) {
+      commas += *c == ',';
+    }
+    if (strncmp(symbol_name, "Result<", 7) == 0 && commas != 1) {
+      free(closest);
+      snprintf(suggestion, sizeof(suggestion),
+               "Result takes two type arguments, the value and the error: "
+               "`Result<int32, string>`");
+    } else if (strncmp(symbol_name, "Option<", 7) == 0 && commas != 0) {
+      free(closest);
+      snprintf(suggestion, sizeof(suggestion),
+               "Option takes one type argument: `Option<int32>`");
+    } else if (from_core) {
       free(closest);
       snprintf(suggestion, sizeof(suggestion),
                "'%s' comes from std/core: add `import \"std/core\";`",
                symbol_name);
+    } else if (foreign) {
+      free(closest);
+      snprintf(suggestion, sizeof(suggestion), "%s", foreign);
+    } else if (type_checker_stdlib_import_hint(symbol_name, suggestion,
+                                               sizeof(suggestion))) {
+      free(closest);
     } else if (closest) {
       snprintf(suggestion, sizeof(suggestion),
                "did you mean '%s'? (or declare '%s' before using it)", closest,

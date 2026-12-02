@@ -497,15 +497,31 @@ SourceSpan error_reporter_span_snap_to_token(ErrorReporter *reporter,
   if (start > line_len)
     start = 0;
   const char *p = line + start;
+  const char *before = NULL;
+  int found = 0;
   while ((p = strstr(p, token)) != NULL) {
     int left_ok = (p == line) || !er_ident_char(p[-1]);
     int right_ok = !er_ident_char(p[token_len]);
     if (left_ok && right_ok) {
       span.column = (size_t)(p - line) + 1;
       span.length = token_len;
+      found = 1;
       break;
     }
     p += 1;
+  }
+  for (p = line; !found && (p = strstr(p, token)) != NULL &&
+                 p < line + start;
+       p++) {
+    int left_ok = (p == line) || !er_ident_char(p[-1]);
+    int right_ok = !er_ident_char(p[token_len]);
+    if (left_ok && right_ok) {
+      before = p;
+    }
+  }
+  if (!found && before) {
+    span.column = (size_t)(before - line) + 1;
+    span.length = token_len;
   }
   free(line);
   return span;
@@ -1190,32 +1206,41 @@ size_t error_reporter_edit_distance(const char *a, const char *b) {
   if (lb == 0)
     return la;
 
-  size_t *row = malloc((lb + 1) * sizeof(size_t));
-  if (!row)
+  size_t width = lb + 1;
+  size_t *cells = malloc(3 * width * sizeof(size_t));
+  if (!cells)
     return (size_t)-1;
+  size_t *before = cells;
+  size_t *previous = cells + width;
+  size_t *row = cells + 2 * width;
 
   for (size_t j = 0; j <= lb; j++)
-    row[j] = j;
+    previous[j] = j;
 
   for (size_t i = 1; i <= la; i++) {
-    size_t prev_diag = row[0];
     row[0] = i;
     for (size_t j = 1; j <= lb; j++) {
-      size_t prev = row[j];
       size_t cost = (er_lower(a[i - 1]) == er_lower(b[j - 1])) ? 0 : 1;
-      size_t del = row[j] + 1;
+      size_t del = previous[j] + 1;
       size_t ins = row[j - 1] + 1;
-      size_t sub = prev_diag + cost;
+      size_t sub = previous[j - 1] + cost;
       size_t best = del < ins ? del : ins;
       if (sub < best)
         best = sub;
+      if (i > 1 && j > 1 && er_lower(a[i - 1]) == er_lower(b[j - 2]) &&
+          er_lower(a[i - 2]) == er_lower(b[j - 1]) &&
+          before[j - 2] + 1 < best)
+        best = before[j - 2] + 1;
       row[j] = best;
-      prev_diag = prev;
     }
+    size_t *recycled = before;
+    before = previous;
+    previous = row;
+    row = recycled;
   }
 
-  size_t result = row[lb];
-  free(row);
+  size_t result = previous[lb];
+  free(cells);
   return result;
 }
 
@@ -1295,7 +1320,42 @@ static char *hint_literal_quoting(const char *expected, const char *actual) {
                          "\"42\"");
   }
   if (strcmp(expected, "string") == 0 && type_name_is_numeric(actual)) {
-    return mettle_strdup("quote it: a string literal is \"42\", not 42");
+    return mettle_strdup("turn the value into text with braces inside a "
+                         "string: \"{value}\"");
+  }
+  return NULL;
+}
+
+static int generic_first_arg_is(const char *generic, const char *head,
+                                 const char *arg) {
+  size_t head_length = strlen(head);
+  size_t arg_length = strlen(arg);
+  if (strncmp(generic, head, head_length) != 0 ||
+      strncmp(generic + head_length, arg, arg_length) != 0) {
+    return 0;
+  }
+  char after = generic[head_length + arg_length];
+  return after == ',' || after == '>';
+}
+
+static char *hint_generic_payload(const char *expected, const char *actual) {
+  if (generic_first_arg_is(actual, "Result<", expected)) {
+    return mettle_strdup(
+        "this is a Result that may hold an error; take the value out with "
+        "`match (result) { case Ok(v): { ... } case Err(e): { ... } }`");
+  }
+  if (generic_first_arg_is(actual, "Option<", expected)) {
+    return mettle_strdup(
+        "this is an Option that may be empty; take the value out with "
+        "`match (option) { case Some(v): { ... } case None: { ... } }`");
+  }
+  if (generic_first_arg_is(expected, "Result<", actual)) {
+    return mettle_strdup("wrap the value: `Ok(value)`, or `Err(error)` for "
+                         "the failure case");
+  }
+  if (generic_first_arg_is(expected, "Option<", actual)) {
+    return mettle_strdup("wrap the value: `Some(value)`, or `None` for no "
+                         "value");
   }
   return NULL;
 }
@@ -1439,7 +1499,8 @@ static char *hint_pointer_targets(const char *expected, const char *actual) {
 typedef char *(*TypeMismatchHint)(const char *expected, const char *actual);
 
 static const TypeMismatchHint TYPE_MISMATCH_HINTS[] = {
-    hint_literal_quoting, hint_string_representation, hint_numeric_cast,
+    hint_generic_payload, hint_literal_quoting, hint_string_representation,
+    hint_numeric_cast,
     hint_boolean,         hint_address_or_value,      hint_element_layout,
     hint_device_space,    hint_pointer_targets};
 

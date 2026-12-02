@@ -357,8 +357,21 @@ void type_checker_report_parameter_shadow(TypeChecker *checker,
                                           const char *symbol_name,
                                           const Symbol *parameter);
 void type_checker_set_launch_report(int enabled);
-
-void type_checker_set_launch_report(int enabled);
+void type_checker_set_stdlib_directory(const char *directory);
+void type_checker_set_allow_faults(int enabled);
+void type_checker_error_help(TypeChecker *checker, SourceLocation location,
+                             const char *token, const char *message,
+                             const char *label, const char *help);
+void type_checker_describe_fields(const Type *type, const char *missing,
+                                  char *out, size_t out_size);
+void type_checker_struct_literal_example(const Type *type, const char *name,
+                                         char *out, size_t out_size);
+void type_checker_report_index_out_of_bounds(TypeChecker *checker,
+                                             SourceLocation location,
+                                             long long index,
+                                             const Type *array_type);
+int type_checker_stdlib_import_hint(const char *name, char *out,
+                                    size_t out_size);
 
 void type_checker_report_type_mismatch_node(TypeChecker *checker,
                                             const ASTNode *node,

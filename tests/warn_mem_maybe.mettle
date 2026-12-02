@@ -1,0 +1,102 @@
+// A block freed on one path and then used on the line every path reaches is a
+// possible use after free. Each finding is a warning, since the freeing path
+// may never run. The clean_ functions are controls and must stay silent.
+
+import "std/mem";
+
+fn maybe_use(flag: int32) -> int32 {
+  var p: int32* = (int32*)malloc(16);
+  p[0] = 1;
+  if (flag > 0) { free(p); }
+  var v: int32 = p[0];
+  free(p);
+  return v;
+}
+
+fn maybe_double(flag: int32) -> int32 {
+  var d: int32* = (int32*)malloc(16);
+  if (flag > 0) { free(d); }
+  free(d);
+  return 0;
+}
+
+fn early_leak(n: int32) -> int32 {
+  var lost: int32* = (int32*)malloc(64);
+  if (n < 0) { return -1; }
+  lost[0] = n;
+  var r: int32 = lost[0];
+  free(lost);
+  return r;
+}
+
+fn clean_freed_then_left(flag: int32) -> int32 {
+  var a: int32* = (int32*)malloc(16);
+  a[0] = 2;
+  if (flag > 0) {
+    free(a);
+    return 1;
+  }
+  var v: int32 = a[0];
+  free(a);
+  return v;
+}
+
+fn clean_failed_allocation() -> int32 {
+  var b: int32* = (int32*)malloc(16);
+  if (b == 0) { return -1; }
+  b[0] = 3;
+  var v: int32 = b[0];
+  free(b);
+  return v;
+}
+
+fn clean_realloc_kept(flag: int32) -> int32 {
+  var c: int32* = (int32*)malloc(16);
+  var grown: int32* = (int32*)realloc(c, 64);
+  if (grown != 0) { c = grown; }
+  c[0] = 4;
+  var v: int32 = c[0];
+  free(c);
+  return v;
+}
+
+fn clean_reassigned(flag: int32) -> int32 {
+  var e: int32* = (int32*)malloc(16);
+  if (flag > 0) {
+    free(e);
+    e = (int32*)malloc(16);
+  }
+  e[0] = 5;
+  var v: int32 = e[0];
+  free(e);
+  return v;
+}
+
+fn clean_defer(n: int32) -> int32 {
+  var f: int32* = (int32*)malloc(16);
+  defer free(f);
+  if (n < 0) { return -1; }
+  f[0] = n;
+  return f[0];
+}
+
+fn clean_loop_fresh() -> int32 {
+  var total: int32 = 0;
+  var g: int32* = (int32*)malloc(16);
+  for i in 0..3 {
+    free(g);
+    g = (int32*)malloc(16);
+    g[0] = (int32)i;
+    total = total + g[0];
+  }
+  free(g);
+  return total;
+}
+
+fn main() -> int32 {
+  var total: int32 = maybe_use(0) + maybe_double(0) + early_leak(1);
+  total = total + clean_freed_then_left(0) + clean_failed_allocation();
+  total = total + clean_realloc_kept(0) + clean_reassigned(0);
+  total = total + clean_defer(1) + clean_loop_fresh();
+  return total * 0;
+}

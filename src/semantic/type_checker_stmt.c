@@ -420,6 +420,59 @@ static int type_checker_check_gpu_launch(TypeChecker *checker,
   return 1;
 }
 
+static void type_checker_report_return_mismatch(
+    TypeChecker *checker, const FunctionDeclaration *function_decl,
+    ASTNode *value, Type *return_type, Type *value_type) {
+  if (!return_type || return_type->kind != TYPE_VOID || !function_decl ||
+      !value_type || value_type->kind == TYPE_VOID) {
+    type_checker_report_assign_mismatch(checker, value, value->location,
+                                        return_type, value_type);
+    return;
+  }
+  char message[512];
+  char help[512];
+  char spelled[256];
+  const char *name = function_decl->name ? function_decl->name : "name";
+  snprintf(message, sizeof(message),
+           "Function '%s' has no return type, so it cannot return a value",
+           name);
+  snprintf(help, sizeof(help),
+           "declare what it returns: `fn %s(...) -> %s`, or write `return;` "
+           "to leave without a value",
+           name, type_checker_spell_type(value_type, spelled, sizeof(spelled)));
+  type_checker_error_help(checker, value->location, NULL, message,
+                          "this function returns nothing", help);
+}
+
+static int type_checker_warn_unreachable(TypeChecker *checker, ASTNode *child,
+                                         int reached, int block_ok) {
+  if (reached != 1 || !block_ok || !checker->error_reporter || !child) {
+    return reached;
+  }
+  error_reporter_add_warning_span_suggestion(
+      checker->error_reporter, ERROR_SEMANTIC,
+      source_span_from_location(child->location, 1),
+      "Unreachable code: statement will never execute",
+      "the statement before it always leaves the block; remove this code or "
+      "move it above that statement");
+  return 2;
+}
+
+static int type_checker_condition_is_constant_true(const ASTNode *condition) {
+  if (!condition || !condition->data) {
+    return 0;
+  }
+  if (condition->type == AST_NUMBER_LITERAL) {
+    const NumberLiteral *literal = (const NumberLiteral *)condition->data;
+    return !literal->is_float && literal->int_value != 0;
+  }
+  if (condition->type == AST_IDENTIFIER) {
+    const Identifier *id = (const Identifier *)condition->data;
+    return id->name && strcmp(id->name, "true") == 0;
+  }
+  return 0;
+}
+
 static void type_checker_if_join_arm(TypeChecker *checker,
                                      unsigned char *joined, size_t joined_count,
                                      ASTNode *arm) {
@@ -645,9 +698,12 @@ int type_checker_check_if_statement(TypeChecker *checker,
     }
   }
   free(chain);
-  type_checker_if_join_arm(checker, joined, init_snapshot_count,
-                           if_stmt->else_branch ? if_stmt->else_branch
-                                                : statement);
+  if (if_stmt->else_branch || if_stmt->else_if_count > 0 ||
+      !type_checker_condition_is_constant_true(if_stmt->condition)) {
+    type_checker_if_join_arm(checker, joined, init_snapshot_count,
+                             if_stmt->else_branch ? if_stmt->else_branch
+                                                  : statement);
+  }
   type_checker_init_tracker_restore(checker, init_snapshot,
                                     init_snapshot_count);
   if (joined) {
@@ -1558,18 +1614,15 @@ static int type_checker_check_block(TypeChecker *checker, ASTNode *statement) {
         if (!child || child->type == AST_COMPTIME_FOR) {
           continue;
         }
-        if (reached_terminator && checker->error_reporter && child) {
-          error_reporter_add_warning(
-              checker->error_reporter, ERROR_SEMANTIC, child->location,
-              "Unreachable code: statement will never execute");
-        }
+        reached_terminator =
+            type_checker_warn_unreachable(checker, child, reached_terminator,
+                                          block_ok);
         checker->block_statement = statement->children[i];
         if (!type_checker_check_statement(checker, statement->children[i])) {
           block_ok = 0;
         }
-        if (type_checker_statement_guarantees_termination(child)) {
-          reached_terminator = 1;
-        }
+        reached_terminator |=
+            type_checker_statement_guarantees_termination(child);
         if (type_checker_never_falls_through(checker, child)) {
           ends_here = 1;
         }
@@ -1769,7 +1822,7 @@ static int type_checker_check_return(TypeChecker *checker, ASTNode *statement) {
         if (!type_checker_takes_null(func_return_type, value) &&
             !type_checker_is_assignable_from(checker, func_return_type,
                                              value_type, value)) {
-          type_checker_report_assign_mismatch(checker, value, value->location,
+          type_checker_report_return_mismatch(checker, function_decl, value,
                                               func_return_type, value_type);
           return 0;
         }
@@ -2060,6 +2113,45 @@ static int type_checker_check_statement_body(TypeChecker *checker,
   }
 }
 
+static size_t g_named_call_line;
+static const char *g_named_call_file;
+
+static int type_checker_follows_named_call(const ASTNode *statement) {
+  return g_named_call_line != 0 &&
+         statement->location.line == g_named_call_line &&
+         statement->location.filename == g_named_call_file &&
+         statement->type != AST_IDENTIFIER;
+}
+
+static const char *type_checker_no_effect_help(TypeChecker *checker,
+                                               const ASTNode *statement,
+                                               char *help, size_t size) {
+  g_named_call_line = 0;
+  if (statement->type == AST_IDENTIFIER && statement->data) {
+    const char *name = ((const Identifier *)statement->data)->name;
+    Symbol *symbol = name ? symbol_table_lookup(checker->symbol_table, name)
+                          : NULL;
+    if (symbol && symbol->kind == SYMBOL_FUNCTION) {
+      g_named_call_line = statement->location.line;
+      g_named_call_file = statement->location.filename;
+      snprintf(help, size,
+               "'%s' is a function; call it with its arguments in "
+               "parentheses: `%s(...)`",
+               name, name);
+      return help;
+    }
+    return NULL;
+  }
+  if (statement->type == AST_BINARY_EXPRESSION && statement->data) {
+    const BinaryExpression *binary = (const BinaryExpression *)statement->data;
+    if (binary->operator && strcmp(binary->operator, "==") == 0) {
+      snprintf(help, size, "'==' compares; to assign, write a single '='");
+      return help;
+    }
+  }
+  return NULL;
+}
+
 static int type_checker_report_no_effect(TypeChecker *checker,
                                          ASTNode *statement) {
   const char *shape = "expression";
@@ -2107,15 +2199,20 @@ static int type_checker_report_no_effect(TypeChecker *checker,
     break;
   }
   char message[256];
+  char help[256];
   snprintf(message, sizeof(message), "This %s is not a statement: %s%s", shape,
            why,
            checker->value_frame_count > 0
                ? "; to make it the value here, write it last with no ';'"
                : "");
-  type_checker_set_error_at_location(checker, statement->location, message);
-  if (checker->error_reporter)
-    error_reporter_set_last_label(checker->error_reporter,
-                                  "this line has no effect");
+  if (type_checker_follows_named_call(statement)) {
+    checker->has_error = 1;
+    return 0;
+  }
+  type_checker_error_help(checker, statement->location, NULL, message,
+                          "this line has no effect",
+                          type_checker_no_effect_help(checker, statement, help,
+                                                      sizeof(help)));
   return 0;
 }
 

@@ -5,7 +5,9 @@ pure inference: there is no ownership syntax to write, no lifetime to name, and
 nothing to annotate.
 
 It never rejects a program to protect itself. It reports only what it can
-prove, which is why there is no escape hatch and no way to silence it.
+prove, which is why there is no escape hatch and no way to silence it. A use
+of a dead pointer on every path to it is an error; a use that is dead on only
+some paths is a warning.
 
 ## What it tracks
 
@@ -33,9 +35,8 @@ return *outer;
 ```
 
 ```text
-warning[M0110]: Use of `outer` after the scope of `p` ended at line 5; `outer`
-borrows into `p`, whose storage is reclaimed when its block exits, so this
-pointer is dangling
+error[M0110]: Use of `outer` after the scope of `p` ended; `outer` borrows into
+`p`, declared at line 5 in a block that has exited, so this pointer is dangling
 ```
 
 The fix is to shorten the pointer's life to the value's scope, or to move the
@@ -51,7 +52,7 @@ return inner[0];
 ```
 
 ```text
-warning[M0111]: Use of `inner` after `base` was reallocated at line 6;
+error[M0111]: Use of `inner` after `base` was reallocated at line 6;
 `realloc` may move the block, so this pointer is dangling
 ```
 
@@ -68,7 +69,7 @@ return inner[0];
 ```
 
 ```text
-warning[M0112]: Use of `inner` after `base` was freed at line 5; `inner`
+error[M0112]: Use of `inner` after `base` was freed at line 5; `inner`
 borrows into `base`'s block, so this is use-after-free through an interior
 pointer
 ```
@@ -88,15 +89,31 @@ if (flag > 0) {
 ```
 
 ```text
-warning[M0101]: Use of `p` after it was freed (freed at line 4); this is
+error[M0101]: Use of `p` after it was freed (freed at line 4); this is
 use-after-free
 ```
 
-What the arms disagree about is where it goes quiet. After an `if`, a pointer
-counts as freed only when every arm freed it; freed on one path and read on
-another is two paths that disagree, and nothing is said. A loop body is one
-path and not entering the loop is another, so an allocation freed in the body
-is accounted for, and one the body never frees is a leak.
+An arm that always leaves, through `return`, `break` or `continue`, takes its
+facts with it: the code after the `if` sees only the arms that fall through.
+After an `if`, a pointer counts as freed only when every arm that falls
+through freed it. Freed in one arm and read inside another arm is two paths,
+and nothing is said. Freed in one arm and read on the line after the `if`,
+which every path reaches, draws a warning:
+
+```mettle
+if (flag > 0) { free(p); }
+var v: int32 = p[0];
+```
+
+```text
+warning[M0101]: `p` may already be freed here: a path to this line frees it at
+line 3 and nothing reassigns it after
+```
+
+A loop body is one path and not entering the loop is another, so an
+allocation freed in the body is accounted for, and one the body never frees is
+a leak. A loop that runs at least twice and frees the same block on every pass
+is a double free on its second pass.
 
 ## Across a task boundary
 

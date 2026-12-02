@@ -1,0 +1,62 @@
+import "std/io";
+
+struct Point { x: int32; y: int32; }
+
+fn text_plus_number() -> int32 {
+  var n: int32 = 5;
+  var s: string = "n = " + n;
+  return 0;
+}
+
+fn print_number() -> int32 {
+  var n: int32 = 5;
+  println(n);
+  return 0;
+}
+
+fn undeclared_target() -> int32 {
+  total = 5;
+  return total;
+}
+
+fn capital_type() -> int32 {
+  var x: Int32 = 5;
+  return 0;
+}
+
+fn swapped_letters() -> int32 {
+  var p: Piont;
+  return 0;
+}
+
+fn char_versus_text() -> int32 {
+  var s: string = "abc";
+  if (s[0] == "a") { return 1; }
+  return 0;
+}
+
+fn call_without_parens() -> int32 {
+  text_plus_number;
+  return 0;
+}
+
+fn constructor_call() -> int32 {
+  var p: Point* = new Point(1, 2);
+  return 0;
+}
+
+fn compare_as_statement() -> int32 {
+  var a: int32 = 0;
+  a == 5;
+  return a;
+}
+
+fn python_range() -> int32 {
+  var t: int32 = 0;
+  for i in range(10) { t = t + 1; }
+  return t;
+}
+
+fn main() -> int32 {
+  return 0;
+}

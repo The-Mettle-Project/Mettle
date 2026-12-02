@@ -273,6 +273,8 @@ char *symbol_table_suggest_similar(SymbolTable *table, const char *name,
                                    const SymbolKind *kinds, size_t kind_count);
 
 Symbol *symbol_create(const char *name, SymbolKind kind, Type *type);
+void type_written_name_register(const char *mangled, const char *written);
+const char *type_written_name(const char *name);
 void symbol_destroy(Symbol *symbol);
 Type *type_create(TypeKind kind, const char *name);
 Type *type_create_function_pointer(Type **param_types, size_t param_count,

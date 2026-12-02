@@ -324,6 +324,12 @@ var scratch: uint8[1024];
 
 An array declared without an initializer starts zeroed.
 
+`xs.length` is N, as an `int64` constant, the same field a slice carries:
+
+```mettle
+for i in 0..xs.length { xs[i] = 0; }
+```
+
 Indexing is unchecked by default. Build with [`--safe`](memory-safety.md) to
 have the compiler insert bounds checks and prove away the ones it can.
 
