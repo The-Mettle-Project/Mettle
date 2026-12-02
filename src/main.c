@@ -4504,6 +4504,8 @@ static DriverFlagResult parse_flag_gpu(CompilerOptions *options,
     options->report_occupancy = 1;
   } else if (strcmp(argv[i], "--gpu-checks") == 0) {
     options->gpu_checks = 1;
+  } else if (strcmp(argv[i], "--no-gpu-line-tables") == 0) {
+    options->gpu_no_line_tables = 1;
   } else if (strcmp(argv[i], "--device-image") == 0) {
     options->device_image = 1;
   } else if (strncmp(argv[i], "--explain-fragment=", 19) == 0) {
@@ -6934,7 +6936,8 @@ static int compile_emit_ptx(IRProgram *ir_program, ASTNode *program,
                                 options->ptx_isa_minor,
                                 options->ptx_tensor_tuple_budget,
                                 options->gpu_checks,
-                                options->report_gpu_types};
+                                options->report_gpu_types,
+                                options->gpu_no_line_tables};
   int ok;
 
   if (!ir_program_bind_device_asm(ir_program, &ptx_err)) {
@@ -9183,6 +9186,9 @@ void print_usage(const char *program_name) {
          "                      there is none), gb10, portable (compute_75),\n"
          "                      sm_NN, or compute_NN\n");
   printf("  --ptx-version=M.m   Override the emitted PTX ISA version\n");
+  printf("  --no-gpu-line-tables\n"
+         "                      Leave the .file and .loc line table out of the\n"
+         "                      emitted PTX\n");
   printf("  --report-occupancy  With --emit-ptx: run ptxas -v on the emitted\n"
          "                      module and print each kernel's registers per\n"
          "                      thread plus the occupancy ceiling they imply,\n"

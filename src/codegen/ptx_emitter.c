@@ -112,6 +112,8 @@ typedef struct {
   int reported;
   size_t *line_marks;
   size_t line_mark_count, line_mark_capacity;
+  int loc_file;
+  size_t loc_line;
   char *error;
 } PtxFn;
 
@@ -1364,6 +1366,43 @@ static long long g_ptx_generic_accesses = 0;
 static long long g_ptx_vector_groups = 0;
 static long long g_ptx_vector_loads_saved = 0;
 static double g_ptx_analysis_seconds = 0.0;
+static const char **g_ptx_files = NULL;
+static size_t g_ptx_file_count = 0;
+static size_t g_ptx_file_capacity = 0;
+static int g_ptx_line_tables = 0;
+
+static int ptx_file_index(const char *filename) {
+  if (!filename || !filename[0]) return 0;
+  for (size_t i = 0; i < g_ptx_file_count; i++) {
+    if (g_ptx_files[i] == filename || strcmp(g_ptx_files[i], filename) == 0)
+      return (int)i + 1;
+  }
+  return 0;
+}
+
+static int ptx_file_add(const char *filename) {
+  if (!filename || !filename[0] || ptx_file_index(filename)) return 1;
+  if (g_ptx_file_count == g_ptx_file_capacity) {
+    size_t capacity = g_ptx_file_capacity ? g_ptx_file_capacity * 2 : 8;
+    const char **grown = realloc(g_ptx_files, capacity * sizeof(*grown));
+    if (!grown) return 0;
+    g_ptx_files = grown;
+    g_ptx_file_capacity = capacity;
+  }
+  g_ptx_files[g_ptx_file_count++] = filename;
+  return 1;
+}
+
+static void ptx_emit_file_table(FILE *out) {
+  for (size_t i = 0; i < g_ptx_file_count; i++) {
+    const char *name = g_ptx_files[i];
+    fprintf(out, ".file %zu \"", i + 1);
+    for (size_t c = 0; name[c]; c++)
+      fputc(name[c] == '\\' ? '/' : name[c], out);
+    fputs("\"\n", out);
+  }
+  if (g_ptx_file_count) fputc('\n', out);
+}
 
 static void ptx_emit_uniform_check(PtxFn *fn, const IRInstruction *in,
                                    PtxVal value, int target_arch) {
@@ -8655,6 +8694,19 @@ int ptx_emit_program(IRProgram *program, CodeGenerator *generator, FILE *out,
   fprintf(out, ".version %d.%d\n.target %s\n.address_size 64\n\n",
           isa_major, isa_minor, target);
 
+  g_ptx_file_count = 0;
+  g_ptx_line_tables = !(options && options->no_line_tables);
+  for (size_t oi = 0; g_ptx_line_tables && oi < graph.count; oi++) {
+    IRFunction *function = program->functions[graph.order[oi]];
+    if (!function) continue;
+    ptx_file_add(function->location.filename);
+    for (size_t ii = 0; ii < function->instruction_count; ii++) {
+      if (function->instructions[ii].location.line)
+        ptx_file_add(function->instructions[ii].location.filename);
+    }
+  }
+  ptx_emit_file_table(out);
+
   ptx_string_pool_reset();
   for (size_t oi = 0; oi < graph.count; oi++) {
     IRFunction *function = program->functions[graph.order[oi]];
@@ -11304,6 +11356,18 @@ static int ptx_allocation_is_valid(PtxEmit *e, const IRInstruction *in,
   return 1;
 }
 
+static void ptx_mark_loc(PtxFn *fn, const SourceLocation *location) {
+  int file;
+  if (!g_ptx_line_tables || !location || !location->line) return;
+  file = ptx_file_index(location->filename);
+  if (!file || (file == fn->loc_file && location->line == fn->loc_line))
+    return;
+  fn->loc_file = file;
+  fn->loc_line = location->line;
+  sb_printf(&fn->body, "\t.loc %d %zu %zu\n", file, location->line,
+            location->column);
+}
+
 static void ptx_mark_line(PtxFn *fn, size_t line) {
   if (!fn->reported) return;
   if (fn->line_mark_count >= 2 &&
@@ -11675,6 +11739,7 @@ static void ptx_emit_body(PtxEmit *e, char **error, int target_arch) {
       continue;
     }
     ptx_mark_line(&e->fn, ir_device_report_code_line(e->func, in));
+    ptx_mark_loc(&e->fn, &in->location);
     if (plan && in->op == IR_OP_LOAD && plan[ii].width) {
       ptx_emit_vector_load(e, ii, plan);
       continue;
@@ -11710,7 +11775,8 @@ static void ptx_report_code(PtxEmit *e) {
     if (length >= sizeof(row)) length = sizeof(row) - 1;
     memcpy(row, text + start, length);
     row[length] = '\0';
-    if (length) ir_explain_device_code(e->func->name, line, row);
+    if (length && strncmp(row, ".loc ", 5) != 0)
+      ir_explain_device_code(e->func->name, line, row);
     at = text[end] ? end + 1 : end;
   }
 }

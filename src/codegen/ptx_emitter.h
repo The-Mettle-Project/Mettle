@@ -12,6 +12,7 @@ typedef struct {
   int tensor_tuple_budget;
   int checks;
   int report_types;
+  int no_line_tables;
 } PtxEmitOptions;
 
 int ptx_emit_program(IRProgram *program, CodeGenerator *generator, FILE *out,

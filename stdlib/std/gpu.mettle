@@ -653,15 +653,17 @@ export fn gpu_module(ptx_image: uint8*) -> int64 {
 }
 
 fn __mtlc_gpu_load_image(ptx_image: uint8*, status_out: int32*) -> int64 {
-  var options: int32[2];
-  var values: int64[2];
+  var options: int32[3];
+  var values: int64[3];
   options[0] = 5;
   values[0] = (int64)&g_gpu_jit_log[0];
   options[1] = 6;
   values[1] = 8192;
+  options[2] = 13;
+  values[2] = 1;
   g_gpu_jit_log[0] = 0;
   var mod: int64 = 0;
-  var status: int32 = cuModuleLoadDataEx(&mod, ptx_image, 2, &options[0],
+  var status: int32 = cuModuleLoadDataEx(&mod, ptx_image, 3, &options[0],
                                          &values[0]);
   status_out[0] = status;
   if (status != 0) { return 0; }
