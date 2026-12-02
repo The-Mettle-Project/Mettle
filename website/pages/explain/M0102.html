@@ -21,8 +21,8 @@
 <p class="lede">Reported by the compiler as an error or warning.</p>
 <pre><code>mettle explain M0102</code></pre>
 
-<p><code>free</code> is called twice on the same allocation along one path, which corrupts the allocator&#x27;s bookkeeping.</p>
-<p>Fix: free exactly once, typically at the single owner of the allocation. If two branches both free, hoist the free after the branches.</p>
+<p><code>free</code> runs twice on the same allocation, which corrupts the allocator&#x27;s bookkeeping. It is an error when both frees are on one path, and when a loop that runs more than once frees the same block on every pass. It is a warning when only some paths free it first.</p>
+<p>Fix: free exactly once, typically at the single owner of the allocation. If two branches both free, move the free after the branches. A loop that frees each pass must give the pointer a new block each pass.</p>
 
 <h2>Related</h2>
 <ul class="codelist"><li><a href="E0001.html"><span class="c">E0001</span><span class="t">Lexical error</span></a></li><li><a href="E0002.html"><span class="c">E0002</span><span class="t">Syntax error</span></a></li><li><a href="E0003.html"><span class="c">E0003</span><span class="t">Semantic error</span></a></li><li><a href="E0004.html"><span class="c">E0004</span><span class="t">Type mismatch</span></a></li><li><a href="E0005.html"><span class="c">E0005</span><span class="t">Scope error</span></a></li><li><a href="E0006.html"><span class="c">E0006</span><span class="t">I/O error</span></a></li><li><a href="E0007.html"><span class="c">E0007</span><span class="t">Internal compiler error</span></a></li><li><a href="M0101.html"><span class="c">M0101</span><span class="t">Use after free</span></a></li></ul>

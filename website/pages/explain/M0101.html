@@ -21,8 +21,12 @@
 <p class="lede">Reported by the compiler as an error or warning.</p>
 <pre><code>mettle explain M0101</code></pre>
 
-<p>A heap pointer is dereferenced after <code>free(p)</code> on the same path. The memory may already be reused; reads are garbage and writes corrupt other data.</p>
-<p>Fix: free last, or set the pointer aside until every use is done. This analysis is conservative: it only warns when the freed pointer and the use are provably the same allocation on the same path.</p>
+<p>A heap pointer is used after <code>free(p)</code>. The memory may already be reused; reads are garbage and writes corrupt other data.</p>
+<p>When every path to the use frees the block first, it is an error. When only some paths free it, as in</p>
+<pre><code>if (done) { free(p); }
+total = p[0];        // M0101 warning</code></pre>
+<p>it is a warning, because the freeing path may never run.</p>
+<p>Fix: free last, after every use on every path. <code>defer free(p);</code> right after the allocation does that for you.</p>
 
 <h2>Related</h2>
 <ul class="codelist"><li><a href="E0001.html"><span class="c">E0001</span><span class="t">Lexical error</span></a></li><li><a href="E0002.html"><span class="c">E0002</span><span class="t">Syntax error</span></a></li><li><a href="E0003.html"><span class="c">E0003</span><span class="t">Semantic error</span></a></li><li><a href="E0004.html"><span class="c">E0004</span><span class="t">Type mismatch</span></a></li><li><a href="E0005.html"><span class="c">E0005</span><span class="t">Scope error</span></a></li><li><a href="E0006.html"><span class="c">E0006</span><span class="t">I/O error</span></a></li><li><a href="E0007.html"><span class="c">E0007</span><span class="t">Internal compiler error</span></a></li><li><a href="M0102.html"><span class="c">M0102</span><span class="t">Double free</span></a></li></ul>

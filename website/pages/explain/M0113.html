@@ -24,7 +24,9 @@
 <p>The pointer was assigned null and never reassigned before this use, so the dereference traps the moment it runs.</p>
 <p>Fix: assign a real address first, or guard the access:</p>
 <pre><code>if (p != 0) { ... }</code></pre>
-<p>Only reported when the null assignment and the use are provably on the same path, so this is a fact rather than a suspicion.</p>
+<p>The same holds inside a branch that runs only when a test found the pointer null:</p>
+<pre><code>if (p == 0) { p[0] = 1; }     // M0113</code></pre>
+<p>Only reported when the null value and the use are provably on the same path, so this is a fact rather than a suspicion.</p>
 
 <h2>Related</h2>
 <ul class="codelist"><li><a href="E0001.html"><span class="c">E0001</span><span class="t">Lexical error</span></a></li><li><a href="E0002.html"><span class="c">E0002</span><span class="t">Syntax error</span></a></li><li><a href="E0003.html"><span class="c">E0003</span><span class="t">Semantic error</span></a></li><li><a href="E0004.html"><span class="c">E0004</span><span class="t">Type mismatch</span></a></li><li><a href="E0005.html"><span class="c">E0005</span><span class="t">Scope error</span></a></li><li><a href="E0006.html"><span class="c">E0006</span><span class="t">I/O error</span></a></li><li><a href="E0007.html"><span class="c">E0007</span><span class="t">Internal compiler error</span></a></li><li><a href="M0101.html"><span class="c">M0101</span><span class="t">Use after free</span></a></li></ul>
