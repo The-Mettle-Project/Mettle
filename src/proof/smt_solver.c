@@ -322,24 +322,35 @@ typedef struct {
 
 static void collect_conjuncts(SmtCtx *ctx, SmtTerm t, SmtTerm *out,
                               uint32_t *n, uint32_t cap) {
-  if (*n >= cap) {
-    return;
+  size_t room = 64;
+  size_t depth = 0;
+  uint32_t stamp = smt_mark_begin(ctx);
+  SmtTerm *stack = malloc(room * sizeof(SmtTerm));
+  stack[depth++] = t;
+  while (depth && *n < cap) {
+    t = stack[--depth];
+    if (smt_mark_test_set(ctx, t, stamp)) {
+      continue;
+    }
+    if (depth + 2 > room) {
+      room *= 2;
+      stack = realloc(stack, room * sizeof(SmtTerm));
+    }
+    if (ctx->nodes[t].kind == SMT_K_AND) {
+      stack[depth++] = smt_arg(ctx, t, 1);
+      stack[depth++] = smt_arg(ctx, t, 0);
+    } else if (ctx->nodes[t].kind == SMT_K_NOT &&
+               ctx->nodes[smt_arg(ctx, t, 0)].kind == SMT_K_OR) {
+      SmtTerm inner = smt_arg(ctx, t, 0);
+      SmtTerm left = smt_not(ctx, smt_arg(ctx, inner, 0));
+      SmtTerm right = smt_not(ctx, smt_arg(ctx, inner, 1));
+      stack[depth++] = right;
+      stack[depth++] = left;
+    } else {
+      out[(*n)++] = t;
+    }
   }
-  if (ctx->nodes[t].kind == SMT_K_AND) {
-    collect_conjuncts(ctx, smt_arg(ctx, t, 0), out, n, cap);
-    collect_conjuncts(ctx, smt_arg(ctx, t, 1), out, n, cap);
-    return;
-  }
-  if (ctx->nodes[t].kind == SMT_K_NOT &&
-      ctx->nodes[smt_arg(ctx, t, 0)].kind == SMT_K_OR) {
-    SmtTerm inner = smt_arg(ctx, t, 0);
-    SmtTerm left = smt_not(ctx, smt_arg(ctx, inner, 0));
-    SmtTerm right = smt_not(ctx, smt_arg(ctx, inner, 1));
-    collect_conjuncts(ctx, left, out, n, cap);
-    collect_conjuncts(ctx, right, out, n, cap);
-    return;
-  }
-  out[(*n)++] = t;
+  free(stack);
 }
 
 static int bound_pair(SmtCtx *ctx, SmtTerm c, int *is_signed, SmtTerm *lo,

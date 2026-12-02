@@ -228,7 +228,9 @@ static void v_add(Blaster *b, SatLit *r, const SatLit *x, const SatLit *y,
   for (unsigned i = 0; i < w; i++) {
     SatLit p = g_xor(b, x[i], y[i]);
     SatLit s = g_xor(b, p, carry);
-    SatLit c = g_or(b, g_and(b, x[i], y[i]), g_and(b, p, carry));
+    SatLit kept = g_and(b, p, carry);
+    SatLit made = g_and(b, x[i], y[i]);
+    SatLit c = g_or(b, made, kept);
     r[i] = s;
     carry = c;
   }

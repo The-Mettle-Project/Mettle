@@ -94,6 +94,7 @@ char *mtlc_host_strncpy(char *d, const char *s, size_t n) {
 char *mtlc_host_strcpy(char *d, const char *s) { return strcpy(d, s); }
 char *mtlc_host_strcat(char *d, const char *s) { return strcat(d, s); }
 char *mtlc_host_strstr(const char *s, const char *p) { return strstr(s, p); }
+size_t mtlc_host_strcspn(const char *s, const char *r) { return strcspn(s, r); }
 char *mtlc_host_strpbrk(const char *s, const char *a) {
   return strpbrk(s, a);
 }
@@ -223,6 +224,9 @@ long mtlc_host_atol(const char *s) { return atol(s); }
 long long mtlc_host_atoll(const char *s) { return atoll(s); }
 double mtlc_host_atof(const char *s) { return atof(s); }
 double mtlc_host_strtod(const char *s, char **e) { return strtod(s, e); }
+long mtlc_host_strtol(const char *s, char **e, int b) {
+  return strtol(s, e, b);
+}
 unsigned long mtlc_host_strtoul(const char *s, char **e, int b) {
   return strtoul(s, e, b);
 }
