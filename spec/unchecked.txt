@@ -1,0 +1,7 @@
+conf.reject quantifies over every static rule; each rule's own reject example is the evidence
+conf.accept the listed limits are constants in the mettle source, and no single module shows the absence of others
+conf.observable defines a term
+conf.as-if quantifies over every execution
+conf.extensions permission
+conf.options permission
+conf.warning permission
