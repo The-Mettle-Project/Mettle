@@ -580,6 +580,10 @@ static int ii_syscall(IRInterpMachine *machine, const IRInterpValue *args,
     raw[i] = ii_as_int(&args[i]);
   }
   long long number = raw[0];
+  if (machine->host_denied) {
+    ii_fail(machine, IR_INTERP_UNSUPPORTED, "a system call that reaches the host");
+    return 0;
+  }
   if (number == II_SYS_MMAP || number == II_SYS_MUNMAP ||
       number == II_SYS_MSYNC) {
     return ii_syscall_mapping(machine, raw + 1, number, result);

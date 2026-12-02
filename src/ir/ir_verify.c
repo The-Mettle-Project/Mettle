@@ -1406,6 +1406,7 @@ static int irv_guard_admits(IRProgram *program, IRFunction *guard,
   if (!machine) {
     return 0;
   }
+  ir_interp_deny_host(machine);
   if (irv_setup_machine(machine, guard, program, params, param_count,
                         shape_run, args, boundary, probe_ordinal) &&
       ir_interp_run(machine, guard, args, param_count, &verdict,
@@ -1487,6 +1488,8 @@ static IRVCheckOutcome irv_check_function_ex(IRProgram *program,
       ir_interp_destroy(machine_after);
       break;
     }
+    ir_interp_deny_host(machine_before);
+    ir_interp_deny_host(machine_after);
     ir_interp_set_override(machine_before, function->name, &before_fn);
     ir_interp_detect_cycles(machine_before, 1);
     ir_interp_detect_cycles(machine_after, 1);

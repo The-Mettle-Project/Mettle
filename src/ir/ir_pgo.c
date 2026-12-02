@@ -367,6 +367,7 @@ int ir_pgo_profile_program(IRProgram *program) {
   if (!machine) {
     return 0;
   }
+  ir_interp_deny_host(machine);
   ir_interp_enable_counting(machine);
   IRInterpValue result = {0};
   IRInterpStatus status =

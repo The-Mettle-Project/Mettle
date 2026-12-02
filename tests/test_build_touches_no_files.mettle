@@ -1,0 +1,17 @@
+import "std/io";
+
+@noinline fn dump(path: cstring, data: uint8*, m: int32) -> int32 {
+  var f: cstring = fopen(path, "wb");
+  if (f == 0) { return 1; }
+  var sum: int32 = 0;
+  for i in 0..m { sum = sum + i * 3; }
+  fwrite((rawptr)data, 1, 64, f);
+  fclose(f);
+  return sum;
+}
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  var bytes: uint8[64];
+  if (argc > 5) { return dump("build_wrote_this.bin", &bytes[0], argc); }
+  return 0;
+}

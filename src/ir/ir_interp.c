@@ -400,6 +400,7 @@ struct IRInterpMachine {
   size_t count_table_capacity;
 
   int touched_host;
+  int host_denied;
   unsigned long long clock_reads;
 
   struct {
@@ -4046,11 +4047,14 @@ static int ii_extern_call(IRInterpMachine *machine, const char *name,
   for (size_t h = 0;
        h < sizeof(II_EXTERN_HANDLERS) / sizeof(II_EXTERN_HANDLERS[0]);
        h++) {
-    int handled =
-        II_EXTERN_HANDLERS[h](machine, name, args, arg_count, result);
+    int reaches_host = II_EXTERN_HANDLERS[h] == ii_extern_file_stream ||
+                       II_EXTERN_HANDLERS[h] == ii_extern_files;
+    int handled = reaches_host && machine->host_denied
+                      ? II_EXTERN_UNHANDLED
+                      : II_EXTERN_HANDLERS[h](machine, name, args, arg_count,
+                                              result);
     if (handled != II_EXTERN_UNHANDLED) {
-      machine->touched_host |= II_EXTERN_HANDLERS[h] == ii_extern_file_stream ||
-                               II_EXTERN_HANDLERS[h] == ii_extern_files;
+      machine->touched_host |= reaches_host;
       return handled;
     }
   }
@@ -7796,6 +7800,12 @@ void ir_interp_detect_cycles(IRInterpMachine *machine, int on) {
     machine->cycle.enabled = on;
     machine->cycle.interval = 8;
     machine->cycle.countdown = 8;
+  }
+}
+
+void ir_interp_deny_host(IRInterpMachine *machine) {
+  if (machine) {
+    machine->host_denied = 1;
   }
 }
 
