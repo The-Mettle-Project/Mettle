@@ -177,7 +177,8 @@ static int ii_gpu_async_copy(IRInterpMachine *machine, IIFrame *frame,
   return 1;
 }
 
-static int ii_gpu_async_wait(IRInterpMachine *machine, unsigned pending) {
+static int ii_gpu_async_land(IRInterpMachine *machine, unsigned pending,
+                             int open_group) {
   IIGpuThread *thread = machine->gpu_current;
   size_t kept = 0;
   if (!machine->gpu.active || !thread) {
@@ -187,8 +188,9 @@ static int ii_gpu_async_wait(IRInterpMachine *machine, unsigned pending) {
   }
   for (size_t i = 0; i < thread->copy_count; i++) {
     IIAsyncCopy *copy = &thread->copies[i];
-    if ((unsigned long long)copy->group + pending <
-        (unsigned long long)thread->committed) {
+    if (open_group ? copy->group == thread->committed
+                   : (unsigned long long)copy->group + pending <
+                         (unsigned long long)thread->committed) {
       long long offset = 0;
       IIBuffer *buf =
           ii_addr_to_buffer(machine, copy->destination, copy->bytes, &offset);
@@ -208,6 +210,10 @@ static int ii_gpu_async_wait(IRInterpMachine *machine, unsigned pending) {
   }
   thread->copy_count = kept;
   return 1;
+}
+
+static int ii_gpu_async_wait(IRInterpMachine *machine, unsigned pending) {
+  return ii_gpu_async_land(machine, pending, 0);
 }
 
 static IIMbarrier *ii_mbarrier_find(IRInterpMachine *machine,
@@ -246,6 +252,9 @@ typedef struct {
   unsigned box_width;
   unsigned box_height;
   unsigned swizzle;
+  unsigned box_depth;
+  unsigned long long depth;
+  unsigned long long plane_bytes;
 } IITensorMap;
 
 static unsigned long long ii_swizzled(unsigned long long address,
@@ -258,12 +267,15 @@ static unsigned long long ii_swizzled(unsigned long long address,
   return address ^ (((address >> 7) & mask) << 4);
 }
 
-static int ii_gpu_tma_load(IRInterpMachine *machine, const IRInterpValue *args) {
+static int ii_gpu_tma_load(IRInterpMachine *machine, const IRInterpValue *args,
+                           int rank) {
   unsigned long long to = (unsigned long long)ii_as_int(&args[0]);
   unsigned long long map_address = (unsigned long long)ii_as_int(&args[1]);
   long long x = ii_as_int(&args[2]);
-  long long y = ii_as_int(&args[3]);
-  unsigned long long bar_address = (unsigned long long)ii_as_int(&args[4]);
+  long long y = rank > 1 ? ii_as_int(&args[3]) : 0;
+  long long z = rank > 2 ? ii_as_int(&args[4]) : 0;
+  unsigned long long bar_address =
+      (unsigned long long)ii_as_int(&args[rank + 2]);
   IITensorMap map;
   IIMbarrier *bar;
   unsigned char element[16];
@@ -278,27 +290,43 @@ static int ii_gpu_tma_load(IRInterpMachine *machine, const IRInterpValue *args) 
             "build; describe it with numerics_tensor_map_2d");
     return 0;
   }
-  for (unsigned row = 0; row < map.box_height; row++) {
-    for (unsigned column = 0; column < map.box_width; column++) {
-      long long gx = x + (long long)column;
-      long long gy = y + (long long)row;
-      unsigned long long local =
-          ((unsigned long long)row * map.box_width + column) *
-          map.element_bytes;
-      unsigned long long target = ii_swizzled(to + local, map.swizzle);
-      if (gx < 0 || gy < 0 || (unsigned long long)gx >= map.width ||
-          (unsigned long long)gy >= map.height) {
-        memset(element, 0, map.element_bytes);
-        if (!ii_gpu_write(machine, target, map.element_bytes, element)) {
+  if (!map.depth) map.depth = 1;
+  if (!map.box_depth) map.box_depth = 1;
+  if ((rank == 1 && (map.height != 1 || map.box_height != 1)) ||
+      (rank < 3 && (map.depth != 1 || map.box_depth != 1))) {
+    ii_fail(machine, IR_INTERP_TRAP,
+            "a tensor-map load of lower rank than its map");
+    return 0;
+  }
+  for (unsigned plane = 0; plane < map.box_depth; plane++) {
+    for (unsigned row = 0; row < map.box_height; row++) {
+      for (unsigned column = 0; column < map.box_width; column++) {
+        long long gx = x + (long long)column;
+        long long gy = y + (long long)row;
+        long long gz = z + (long long)plane;
+        unsigned long long local =
+            (((unsigned long long)plane * map.box_height + row) *
+                 map.box_width +
+             column) *
+            map.element_bytes;
+        unsigned long long target = ii_swizzled(to + local, map.swizzle);
+        if (gx < 0 || gy < 0 || gz < 0 ||
+            (unsigned long long)gx >= map.width ||
+            (unsigned long long)gy >= map.height ||
+            (unsigned long long)gz >= map.depth) {
+          memset(element, 0, map.element_bytes);
+          if (!ii_gpu_write(machine, target, map.element_bytes, element)) {
+            return 0;
+          }
+          continue;
+        }
+        if (!ii_gpu_copy(machine, target,
+                         map.base + (unsigned long long)gz * map.plane_bytes +
+                             (unsigned long long)gy * map.row_bytes +
+                             (unsigned long long)gx * map.element_bytes,
+                         map.element_bytes)) {
           return 0;
         }
-        continue;
-      }
-      if (!ii_gpu_copy(machine, target,
-                       map.base + (unsigned long long)gy * map.row_bytes +
-                           (unsigned long long)gx * map.element_bytes,
-                       map.element_bytes)) {
-        return 0;
       }
     }
   }
@@ -308,6 +336,7 @@ static int ii_gpu_tma_load(IRInterpMachine *machine, const IRInterpValue *args) 
     return 0;
   }
   bar->transaction -= (long long)map.box_width * map.box_height *
+                      (long long)map.box_depth *
                       (long long)map.element_bytes;
   ii_mbarrier_settle(bar);
   return 1;
@@ -384,7 +413,41 @@ static int ii_gpu_device_call(IRInterpMachine *machine,
     return 1;
   case MTLC_INTRINSIC_GPU_TMA_LOAD_2D:
     if (count < 5) break;
-    return ii_gpu_tma_load(machine, args);
+    return ii_gpu_tma_load(machine, args, 2);
+  case MTLC_INTRINSIC_GPU_TMA_LOAD_1D:
+    if (count < 4) break;
+    return ii_gpu_tma_load(machine, args, 1);
+  case MTLC_INTRINSIC_GPU_TMA_LOAD_3D:
+    if (count < 6) break;
+    return ii_gpu_tma_load(machine, args, 3);
+  case MTLC_INTRINSIC_GPU_TENSORMAP_RELEASE:
+  case MTLC_INTRINSIC_GPU_MBARRIER_TRY_WAIT_PARITY:
+    return 1;
+  case MTLC_INTRINSIC_GPU_MBARRIER_INVALIDATE:
+    if (count < 1) break;
+    bar = ii_mbarrier_find(machine, (unsigned long long)ii_as_int(&args[0]), 0);
+    if (bar) {
+      unsigned long long address = bar->address;
+      memset(bar, 0, sizeof(*bar));
+      bar->address = address;
+    }
+    return 1;
+  case MTLC_INTRINSIC_GPU_MBARRIER_ARRIVE:
+  case MTLC_INTRINSIC_GPU_ASYNC_COPY_ARRIVE:
+    if (count < 1) break;
+    bar = ii_mbarrier_find(machine, (unsigned long long)ii_as_int(&args[0]), 0);
+    if (!bar || bar->expected <= 0) {
+      ii_fail(machine, IR_INTERP_TRAP,
+              "an arrival at a transaction barrier nobody initialized");
+      return 0;
+    }
+    if (intrinsic == MTLC_INTRINSIC_GPU_ASYNC_COPY_ARRIVE &&
+        !ii_gpu_async_land(machine, 0, 1)) {
+      return 0;
+    }
+    bar->arrived++;
+    ii_mbarrier_settle(bar);
+    return 1;
   case MTLC_INTRINSIC_GPU_F16_BITS_TO_F32:
   case MTLC_INTRINSIC_GPU_H2F_LO:
   case MTLC_INTRINSIC_GPU_H2F_HI: {
@@ -1470,7 +1533,7 @@ static int ii_gpu_run_warp(IRInterpMachine *machine, IIGpuThread *threads,
           thread->stop == II_STOP_ROLE) {
         continue;
       }
-      if (thread->stop == II_STOP_WAIT) {
+      if (thread->stop == II_STOP_WAIT || thread->stop == II_STOP_POLL) {
         int ready = 0;
         ii_gpu_set_thread(machine, first + l);
         if (!ii_gpu_wait_ready(machine, (IIFrame *)thread->frame,
@@ -1603,6 +1666,7 @@ static int ii_gpu_run_block(IRInterpMachine *machine, IRFunction *kernel,
   gpu->tile_traces = (IITileTrace *)calloc(gpu->tile_trace_warps,
                                            sizeof(IITileTrace));
   ii_gpu_new_phase(gpu, threads, count);
+  int poll_rounds = 0;
 
   while (ok) {
     int progress = 0;
@@ -1618,6 +1682,15 @@ static int ii_gpu_run_block(IRInterpMachine *machine, IRFunction *kernel,
     }
     if (ok && !progress) {
       ok = ii_gpu_release_roles(machine, threads, count, &progress);
+    }
+    if (ok && !progress && poll_rounds < 4096) {
+      for (long long t = 0; t < count; t++) {
+        if (!threads[t].finished && threads[t].stop == II_STOP_POLL) {
+          threads[t].stop = II_STOP_NONE;
+          progress = 1;
+        }
+      }
+      poll_rounds += progress;
     }
     if (!ok) {
       break;
@@ -1648,7 +1721,8 @@ static int ii_gpu_run_block(IRInterpMachine *machine, IRFunction *kernel,
       } else if (thread->stop == II_STOP_COLLECTIVE) {
         at_collective++;
         other_line = thread->barrier_line;
-      } else if (thread->stop == II_STOP_WAIT) {
+      } else if (thread->stop == II_STOP_WAIT ||
+                 thread->stop == II_STOP_POLL) {
         waiting++;
         other_line = thread->barrier_line;
       }
@@ -1747,12 +1821,14 @@ static int ii_extern_numerics(IRInterpMachine *machine, const char *name,
   if (strncmp(name, "numerics_", 9) != 0) {
     return II_EXTERN_UNHANDLED;
   }
-  if (strcmp(name, "numerics_tensor_map_2d") != 0) {
+  if (strcmp(name, "numerics_tensor_map_2d") != 0 &&
+      strcmp(name, "numerics_tensor_map_3d") != 0) {
     return ii_extern_numerics_harness(machine, name, args, arg_count, result);
   }
   {
     IITensorMap map;
-    if (arg_count < 9) {
+    int cube = strcmp(name, "numerics_tensor_map_3d") == 0;
+    if (arg_count < (cube ? 12u : 9u)) {
       return -1;
     }
     memset(&map, 0, sizeof(map));
@@ -1761,14 +1837,26 @@ static int ii_extern_numerics(IRInterpMachine *machine, const char *name,
     map.element_bytes = (unsigned)ii_as_int(&args[2]);
     map.width = (unsigned long long)ii_as_int(&args[3]);
     map.height = (unsigned long long)ii_as_int(&args[4]);
-    map.row_bytes = (unsigned long long)ii_as_int(&args[5]);
-    map.box_width = (unsigned)ii_as_int(&args[6]);
-    map.box_height = (unsigned)ii_as_int(&args[7]);
-    map.swizzle = (unsigned)ii_as_int(&args[8]);
+    map.depth = 1;
+    map.box_depth = 1;
+    if (cube) {
+      map.depth = (unsigned long long)ii_as_int(&args[5]);
+      map.row_bytes = (unsigned long long)ii_as_int(&args[6]);
+      map.plane_bytes = (unsigned long long)ii_as_int(&args[7]);
+      map.box_width = (unsigned)ii_as_int(&args[8]);
+      map.box_height = (unsigned)ii_as_int(&args[9]);
+      map.box_depth = (unsigned)ii_as_int(&args[10]);
+      map.swizzle = (unsigned)ii_as_int(&args[11]);
+    } else {
+      map.row_bytes = (unsigned long long)ii_as_int(&args[5]);
+      map.box_width = (unsigned)ii_as_int(&args[6]);
+      map.box_height = (unsigned)ii_as_int(&args[7]);
+      map.swizzle = (unsigned)ii_as_int(&args[8]);
+    }
     if (map.swizzle != 0 && map.swizzle != 32 && map.swizzle != 64 &&
         map.swizzle != 128) {
       ii_fail(machine, IR_INTERP_TRAP,
-              "numerics_tensor_map_2d: swizzle is 0, 32, 64 or 128 bytes");
+              "a tensor map's swizzle is 0, 32, 64 or 128 bytes");
       return -1;
     }
     if (!ii_gpu_write(machine, (unsigned long long)ii_as_int(&args[0]),

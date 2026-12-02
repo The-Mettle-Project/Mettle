@@ -133,6 +133,14 @@ static const IRIntrinsicName g_ir_intrinsics[] = {
     {"fence_proxy_async", MTLC_INTRINSIC_GPU_FENCE_PROXY_ASYNC, 0},
     {"tma_load_2d", MTLC_INTRINSIC_GPU_TMA_LOAD_2D, 5},
     {"tensormap_acquire", MTLC_INTRINSIC_GPU_TENSORMAP_ACQUIRE, 1},
+    {"mbarrier_arrive", MTLC_INTRINSIC_GPU_MBARRIER_ARRIVE, 1},
+    {"mbarrier_try_wait_parity", MTLC_INTRINSIC_GPU_MBARRIER_TRY_WAIT_PARITY,
+     2},
+    {"mbarrier_invalidate", MTLC_INTRINSIC_GPU_MBARRIER_INVALIDATE, 1},
+    {"async_copy_arrive", MTLC_INTRINSIC_GPU_ASYNC_COPY_ARRIVE, 1},
+    {"tma_load_1d", MTLC_INTRINSIC_GPU_TMA_LOAD_1D, 4},
+    {"tma_load_3d", MTLC_INTRINSIC_GPU_TMA_LOAD_3D, 6},
+    {"tensormap_release", MTLC_INTRINSIC_GPU_TENSORMAP_RELEASE, 1},
 };
 
 MtlcIntrinsic ir_intrinsic_from_name(const char *name) {
@@ -4709,15 +4717,26 @@ static int ir_tensor_region_call_allowed(const IRProgram *program,
                program, function, &instruction->arguments[1], output, 1);
   // A tile load writes its workgroup destination (and its barrier); the
   // barrier operations write only the barrier object.
-  if (instruction->intrinsic == MTLC_INTRINSIC_GPU_TMA_LOAD_2D)
-    return instruction->argument_count >= 5 &&
+  if (instruction->intrinsic == MTLC_INTRINSIC_GPU_TMA_LOAD_2D ||
+      instruction->intrinsic == MTLC_INTRINSIC_GPU_TMA_LOAD_1D ||
+      instruction->intrinsic == MTLC_INTRINSIC_GPU_TMA_LOAD_3D) {
+    size_t barrier =
+        instruction->intrinsic == MTLC_INTRINSIC_GPU_TMA_LOAD_1D   ? 3u
+        : instruction->intrinsic == MTLC_INTRINSIC_GPU_TMA_LOAD_3D ? 5u
+                                                                   : 4u;
+    return instruction->argument_count > barrier &&
            ir_tensor_region_access_disjoint(
                program, function, &instruction->arguments[0], output, 1) &&
            ir_tensor_region_access_disjoint(
-               program, function, &instruction->arguments[4], output, 1);
+               program, function, &instruction->arguments[barrier], output, 1);
+  }
   if (instruction->intrinsic == MTLC_INTRINSIC_GPU_MBARRIER_INIT ||
       instruction->intrinsic == MTLC_INTRINSIC_GPU_MBARRIER_ARRIVE_EXPECT_TX ||
-      instruction->intrinsic == MTLC_INTRINSIC_GPU_MBARRIER_WAIT_PARITY)
+      instruction->intrinsic == MTLC_INTRINSIC_GPU_MBARRIER_WAIT_PARITY ||
+      instruction->intrinsic == MTLC_INTRINSIC_GPU_MBARRIER_ARRIVE ||
+      instruction->intrinsic == MTLC_INTRINSIC_GPU_MBARRIER_TRY_WAIT_PARITY ||
+      instruction->intrinsic == MTLC_INTRINSIC_GPU_MBARRIER_INVALIDATE ||
+      instruction->intrinsic == MTLC_INTRINSIC_GPU_ASYNC_COPY_ARRIVE)
     return instruction->argument_count >= 1 &&
            ir_tensor_region_access_disjoint(
                program, function, &instruction->arguments[0], output, 1);
@@ -5003,9 +5022,12 @@ static int ir_gpu_async_copy_groups_valid(const IRProgram *program,
       if (!states) continue;
       for (size_t offset = 0; offset < block->instruction_count; offset++) {
         const IRInstruction *instruction = &block->instructions[offset];
+        int arrives =
+            instruction->op == IR_OP_CALL &&
+            instruction->intrinsic == MTLC_INTRINSIC_GPU_ASYNC_COPY_ARRIVE;
         if (instruction->op != IR_OP_ASYNC_COPY &&
             instruction->op != IR_OP_ASYNC_COMMIT &&
-            instruction->op != IR_OP_ASYNC_WAIT)
+            instruction->op != IR_OP_ASYNC_WAIT && !arrives)
           continue;
         uint32_t next = 0;
         for (unsigned pending = 0; pending <= 8; pending++) {
@@ -5016,6 +5038,8 @@ static int ir_gpu_async_copy_groups_valid(const IRProgram *program,
             unsigned next_uncommitted = uncommitted;
             if (instruction->op == IR_OP_ASYNC_COPY) {
               next_uncommitted = 1;
+            } else if (arrives) {
+              next_uncommitted = 0;
             } else if (instruction->op == IR_OP_ASYNC_COMMIT) {
               if (pending == 8) {
                 free(inputs);
@@ -5928,6 +5952,13 @@ static const unsigned char IR_GPU_INTRINSIC_UNIFORMITY[MTLC_INTRINSIC_KIND_COUNT
     [MTLC_INTRINSIC_GPU_FENCE_PROXY_ASYNC] = IR_GPU_UNIFORM_VARYING,
     [MTLC_INTRINSIC_GPU_TMA_LOAD_2D] = IR_GPU_UNIFORM_VARYING,
     [MTLC_INTRINSIC_GPU_TENSORMAP_ACQUIRE] = IR_GPU_UNIFORM_VARYING,
+    [MTLC_INTRINSIC_GPU_MBARRIER_ARRIVE] = IR_GPU_UNIFORM_VARYING,
+    [MTLC_INTRINSIC_GPU_MBARRIER_TRY_WAIT_PARITY] = IR_GPU_UNIFORM_VARYING,
+    [MTLC_INTRINSIC_GPU_MBARRIER_INVALIDATE] = IR_GPU_UNIFORM_VARYING,
+    [MTLC_INTRINSIC_GPU_ASYNC_COPY_ARRIVE] = IR_GPU_UNIFORM_VARYING,
+    [MTLC_INTRINSIC_GPU_TMA_LOAD_1D] = IR_GPU_UNIFORM_VARYING,
+    [MTLC_INTRINSIC_GPU_TMA_LOAD_3D] = IR_GPU_UNIFORM_VARYING,
+    [MTLC_INTRINSIC_GPU_TENSORMAP_RELEASE] = IR_GPU_UNIFORM_VARYING,
 };
 
 static unsigned char ir_gpu_intrinsic_result_uniformity(

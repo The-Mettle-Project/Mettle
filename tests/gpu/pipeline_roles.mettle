@@ -1,0 +1,109 @@
+import "std/pipeline";
+
+const STAGES = 2;
+
+kernel(block = 96, roles = (compute: 2, loader: 1)) staged_sum(
+    x: float32 global*, out: float32 global*, chunks: int32) {
+  workgroup var stage: float32[128];
+  workgroup var bars: uint64[4];
+  var p: uint64 shared* = (uint64 shared*)&bars[0];
+  var lane: int32 = thread.x & 31;
+  var k: int32 = 0;
+  if (thread.x == 0) {
+    pipeline_init(p, STAGES, 1, 2);
+  }
+  barrier(workgroup, acq_rel);
+  if (role.loader) {
+    var fill: uint32 = pipeline_producer_start();
+    while (k < chunks) {
+      var slot: int32 = pipeline_stage(fill) * 64;
+      pipeline_acquire(p, STAGES, fill);
+      stage[slot + lane] = x[block.x * 4096 + k * 64 + lane];
+      stage[slot + 32 + lane] = x[block.x * 4096 + k * 64 + 32 + lane];
+      barrier(subgroup, acq_rel);
+      if (lane == 0) {
+        pipeline_fill(p, fill);
+      }
+      fill = pipeline_advance(STAGES, fill);
+      k = k + 1;
+    }
+    return;
+  }
+  var take: uint32 = pipeline_consumer_start();
+  var sum: float32 = 0.0;
+  while (k < chunks) {
+    pipeline_wait(p, take);
+    sum = sum + stage[pipeline_stage(take) * 64 + thread.x];
+    barrier(subgroup, acq_rel);
+    if (lane == 0) {
+      pipeline_release(p, STAGES, take);
+    }
+    take = pipeline_advance(STAGES, take);
+    k = k + 1;
+  }
+  out[block.x * 64 + thread.x] = sum;
+}
+
+kernel(block = 64) copies_arrive(x: uint32 global*, out: uint32 global*) {
+  workgroup var tile: uint32[256];
+  workgroup var bar: uint64[1];
+  var done: uint64 shared* = (uint64 shared*)&bar[0];
+  var base: int32 = thread.x * 4;
+  if (thread.x == 0) {
+    mbarrier_init(done, 64);
+    fence_mbarrier_init();
+  }
+  barrier(workgroup, acq_rel);
+  async_copy_workgroup(&tile[base], x + base, 4, transaction: 16, cache: global);
+  async_copy_arrive(done);
+  while (!mbarrier_try_wait_parity(done, 0)) {
+  }
+  out[base] = tile[252 - base] + tile[253 - base];
+  barrier(workgroup, acq_rel);
+  if (thread.x == 0) {
+    mbarrier_invalidate(done);
+  }
+}
+
+@test fn a_loader_warp_feeds_two_compute_warps() -> int32 {
+  var x: float32[8192];
+  var out: float32[128];
+  var i: int32 = 0;
+  while (i < 8192) {
+    x[i] = (float32)(i % 97);
+    i = i + 1;
+  }
+  dispatch staged_sum[grid: (2, 1, 1), block: (96, 1, 1)](
+      (float32 global*)&x[0], (float32 global*)&out[0], 7);
+  i = 0;
+  while (i < 128) {
+    var want: float32 = 0.0;
+    var k: int32 = 0;
+    while (k < 7) {
+      want = want + x[(i / 64) * 4096 + k * 64 + (i % 64)];
+      k = k + 1;
+    }
+    if (out[i] != want) { return 1 + i; }
+    i = i + 1;
+  }
+  return 0;
+}
+
+@test fn copies_arrive_at_a_transaction_barrier() -> int32 {
+  var x: uint32[256];
+  var out: uint32[256];
+  var i: int32 = 0;
+  while (i < 256) {
+    x[i] = (uint32)(i * 3);
+    out[i] = 0;
+    i = i + 1;
+  }
+  dispatch copies_arrive[grid: (1, 1, 1), block: (64, 1, 1)](
+      (uint32 global*)&x[0], (uint32 global*)&out[0]);
+  i = 0;
+  while (i < 64) {
+    if (out[i * 4] != x[252 - i * 4] + x[253 - i * 4]) { return 1 + i; }
+    i = i + 1;
+  }
+  return 0;
+}

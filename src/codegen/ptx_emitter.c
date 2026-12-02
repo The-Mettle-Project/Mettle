@@ -114,6 +114,7 @@ typedef struct {
   size_t line_mark_count, line_mark_capacity;
   int loc_file;
   size_t loc_line;
+  const IRInstruction *barrier_call;
   char *error;
 } PtxFn;
 
@@ -9873,7 +9874,11 @@ static void ptx_emit_atomic_intrinsic(IRProgram *program, IRFunction *func,
 static int ptx_shared_address_u32(PtxFn *fn, const IROperand *operand,
                                   const char *what, char out[24]) {
   PtxVal desc = operand_desc(fn, operand);
-  if (!desc.is_ptr || desc.address_space != MTLC_ADDRESS_SPACE_WORKGROUP) {
+  int declared_shared =
+      fn->barrier_call &&
+      (!desc.is_ptr || desc.address_space == MTLC_ADDRESS_SPACE_DEFAULT);
+  if (!declared_shared &&
+      (!desc.is_ptr || desc.address_space != MTLC_ADDRESS_SPACE_WORKGROUP)) {
     fn_error(fn, "PTX: %s must be a workgroup (shared) pointer", what);
     return 0;
   }
@@ -9970,6 +9975,75 @@ static void ptx_emit_async_barrier_intrinsic(PtxFn *fn,
     sb_printf(&fn->body,
               "\tfence.proxy.tensormap::generic.acquire.gpu [%s], 128;\n", map);
     return;
+  case MTLC_INTRINSIC_GPU_TENSORMAP_RELEASE:
+    if (in->argument_count < 1) return;
+    use_as(fn, &in->arguments[0], PC_B64, map);
+    sb_printf(&fn->body,
+              "\tfence.proxy.tensormap::generic.release.gpu [%s], 128;\n", map);
+    return;
+  case MTLC_INTRINSIC_GPU_MBARRIER_ARRIVE:
+    if (in->argument_count < 1 ||
+        !ptx_shared_address_u32(fn, &in->arguments[0], "mbarrier_arrive's barrier", bar))
+      return;
+    sb_printf(&fn->body,
+              "\tmbarrier.arrive.release.cta.shared::cta.b64 _, [%s];\n", bar);
+    return;
+  case MTLC_INTRINSIC_GPU_MBARRIER_INVALIDATE:
+    if (in->argument_count < 1 ||
+        !ptx_shared_address_u32(fn, &in->arguments[0], "mbarrier_invalidate's barrier", bar))
+      return;
+    sb_printf(&fn->body, "\tmbarrier.inval.shared::cta.b64 [%s];\n", bar);
+    return;
+  case MTLC_INTRINSIC_GPU_ASYNC_COPY_ARRIVE:
+    if (in->argument_count < 1 ||
+        !ptx_shared_address_u32(fn, &in->arguments[0], "async_copy_arrive's barrier", bar))
+      return;
+    sb_printf(&fn->body,
+              "\tcp.async.mbarrier.arrive.noinc.shared::cta.b64 [%s];\n", bar);
+    return;
+  case MTLC_INTRINSIC_GPU_MBARRIER_TRY_WAIT_PARITY: {
+    char done[24], result[24];
+    PtxVal dv = {0};
+    if (in->argument_count < 2 ||
+        !ptx_shared_address_u32(fn, &in->arguments[0], "mbarrier_try_wait_parity's barrier", bar))
+      return;
+    use_as(fn, &in->arguments[1], PC_B32, value);
+    reg_name(PC_PRED, new_reg(fn, PC_PRED), done);
+    dv.cls = PC_B32;
+    dv.idx = new_reg(fn, PC_B32);
+    reg_name(PC_B32, dv.idx, result);
+    sb_printf(&fn->body,
+              "\tmbarrier.try_wait.parity.acquire.cta.shared::cta.b64 %s, [%s], %s;\n"
+              "\tselp.u32 %s, 1, 0, %s;\n",
+              done, bar, value, result, done);
+    if (in->dest.name) bind_value(fn, in->dest.name, dv);
+    return;
+  }
+  case MTLC_INTRINSIC_GPU_TMA_LOAD_1D:
+  case MTLC_INTRINSIC_GPU_TMA_LOAD_3D: {
+    int rank = intrinsic == MTLC_INTRINSIC_GPU_TMA_LOAD_1D ? 1 : 3;
+    char c2[24];
+    if (in->argument_count < (size_t)rank + 3 ||
+        !ptx_shared_address_u32(fn, &in->arguments[0], "a tensor-map load's destination", dst) ||
+        !ptx_shared_address_u32(fn, &in->arguments[rank + 2], "a tensor-map load's barrier", bar))
+      return;
+    use_as(fn, &in->arguments[1], PC_B64, map);
+    use_as(fn, &in->arguments[2], PC_B32, c0);
+    if (rank == 1) {
+      sb_printf(&fn->body,
+                "\tcp.async.bulk.tensor.1d.%s.global.tile.mbarrier::complete_tx::bytes [%s], [%s, {%s}], [%s];\n",
+                ptx_version_at_least(fn, 8, 6) ? "shared::cta" : "shared::cluster",
+                dst, map, c0, bar);
+      return;
+    }
+    use_as(fn, &in->arguments[3], PC_B32, c1);
+    use_as(fn, &in->arguments[4], PC_B32, c2);
+    sb_printf(&fn->body,
+              "\tcp.async.bulk.tensor.3d.%s.global.tile.mbarrier::complete_tx::bytes [%s], [%s, {%s, %s, %s}], [%s];\n",
+              ptx_version_at_least(fn, 8, 6) ? "shared::cta" : "shared::cluster",
+              dst, map, c0, c1, c2, bar);
+    return;
+  }
   default:
     fn_error(fn, "PTX: unknown transaction-barrier intrinsic");
     return;
@@ -10102,9 +10176,13 @@ static void ptx_emit_wide_intrinsic(IRProgram *program, IRFunction *func,
       sb_printf(&fn->body, "\tprmt.b32 %s, %s, %s, %s;\n", dn, a, b, sel);
       if (in->dest.name)
         bind_value(fn, in->dest.name, dv);
-    } else if (intrinsic >= MTLC_INTRINSIC_GPU_MBARRIER_INIT &&
-               intrinsic <= MTLC_INTRINSIC_GPU_TENSORMAP_ACQUIRE) {
+    } else if ((intrinsic >= MTLC_INTRINSIC_GPU_MBARRIER_INIT &&
+                intrinsic <= MTLC_INTRINSIC_GPU_TENSORMAP_ACQUIRE) ||
+               (intrinsic >= MTLC_INTRINSIC_GPU_MBARRIER_ARRIVE &&
+                intrinsic <= MTLC_INTRINSIC_GPU_TENSORMAP_RELEASE)) {
+      fn->barrier_call = in;
       ptx_emit_async_barrier_intrinsic(fn, in, intrinsic);
+      fn->barrier_call = NULL;
     } else if ((intrinsic == MTLC_INTRINSIC_GPU_LOAD4_F32 ||
                 intrinsic == MTLC_INTRINSIC_GPU_LOAD4_U32 ||
                 intrinsic == MTLC_INTRINSIC_GPU_STORE4_F32 ||

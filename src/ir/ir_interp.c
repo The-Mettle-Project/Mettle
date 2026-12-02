@@ -120,7 +120,8 @@ typedef enum {
   II_STOP_BARRIER,
   II_STOP_COLLECTIVE,
   II_STOP_WAIT,
-  II_STOP_ROLE
+  II_STOP_ROLE,
+  II_STOP_POLL
 } IIStopKind;
 
 typedef struct {
@@ -7340,6 +7341,24 @@ static int ii_exec_function(IRInterpMachine *machine, IRFunction *fn,
           goto done;
         }
       }
+    }
+    if (machine->gpu.active && insn->op == IR_OP_CALL &&
+        insn->intrinsic == MTLC_INTRINSIC_GPU_MBARRIER_TRY_WAIT_PARITY) {
+      int ready = 0;
+      IRInterpValue polled;
+      if (!ii_gpu_wait_ready(machine, &frame, insn, &ready)) {
+        goto done;
+      }
+      if (!ready && (!ii_gpu_stop(machine, &frame, pc, insn, II_STOP_POLL) ||
+                     !ii_gpu_wait_ready(machine, &frame, insn, &ready))) {
+        goto done;
+      }
+      polled = ii_int_value(ready);
+      if (!ii_store_dest(machine, &frame, &insn->dest, &polled)) {
+        goto done;
+      }
+      pc++;
+      continue;
     }
 
     switch (insn->op) {

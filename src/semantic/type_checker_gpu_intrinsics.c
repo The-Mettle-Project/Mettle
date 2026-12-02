@@ -7,8 +7,8 @@ typedef struct {
   const char *name;
   const char *return_type;
   size_t parameter_count;
-  const char *parameter_names[5];
-  const char *parameter_types[5];
+  const char *parameter_names[6];
+  const char *parameter_types[6];
 } GpuIntrinsicSignature;
 
 static const GpuIntrinsicSignature g_gpu_intrinsic_signatures[] = {
@@ -90,6 +90,15 @@ static const GpuIntrinsicSignature g_gpu_intrinsic_signatures[] = {
     {"tma_load_2d", NULL, 5, {"dst", "map", "c0", "c1", "bar"},
      {"uint8 shared*", "uint8*", "int32", "int32", "uint64 shared*"}},
     {"tensormap_acquire", NULL, 1, {"map"}, {"uint8*"}},
+    {"mbarrier_arrive", NULL, 1, {"bar"}, {"uint64 shared*"}},
+    {"mbarrier_try_wait_parity", "bool", 2, {"bar", "parity"}, {"uint64 shared*", "uint32"}},
+    {"mbarrier_invalidate", NULL, 1, {"bar"}, {"uint64 shared*"}},
+    {"async_copy_arrive", NULL, 1, {"bar"}, {"uint64 shared*"}},
+    {"tma_load_1d", NULL, 4, {"dst", "map", "c0", "bar"},
+     {"uint8 shared*", "uint8*", "int32", "uint64 shared*"}},
+    {"tma_load_3d", NULL, 6, {"dst", "map", "c0", "c1", "c2", "bar"},
+     {"uint8 shared*", "uint8*", "int32", "int32", "int32", "uint64 shared*"}},
+    {"tensormap_release", NULL, 1, {"map"}, {"uint8*"}},
 };
 
 static const GpuIntrinsicSignature *gpu_intrinsic_find(const char *name) {

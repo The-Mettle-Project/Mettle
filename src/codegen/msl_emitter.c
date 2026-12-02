@@ -3445,6 +3445,13 @@ static void emit_call(MslFn *fn, const IRInstruction *in, size_t index) {
     case MTLC_INTRINSIC_GPU_FENCE_PROXY_ASYNC:
     case MTLC_INTRINSIC_GPU_TMA_LOAD_2D:
     case MTLC_INTRINSIC_GPU_TENSORMAP_ACQUIRE:
+    case MTLC_INTRINSIC_GPU_MBARRIER_ARRIVE:
+    case MTLC_INTRINSIC_GPU_MBARRIER_TRY_WAIT_PARITY:
+    case MTLC_INTRINSIC_GPU_MBARRIER_INVALIDATE:
+    case MTLC_INTRINSIC_GPU_ASYNC_COPY_ARRIVE:
+    case MTLC_INTRINSIC_GPU_TMA_LOAD_1D:
+    case MTLC_INTRINSIC_GPU_TMA_LOAD_3D:
+    case MTLC_INTRINSIC_GPU_TENSORMAP_RELEASE:
       mod_error(fn->m,
                 "Metal: '%s' calls %s, an NVIDIA transaction-barrier or "
                 "tensor-map operation; Apple GPUs have no such hardware. Use "

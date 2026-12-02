@@ -13,3 +13,9 @@ export extern fn numerics_tensor_map_2d(map: uint8*, base: uint8*, element_bytes
                                  width: int64, height: int64, row_bytes: int64,
                                  box_width: int32, box_height: int32,
                                  swizzle: int32) = "numerics_tensor_map_2d";
+export extern fn numerics_tensor_map_3d(map: uint8*, base: uint8*, element_bytes: int32,
+                                 width: int64, height: int64, depth: int64,
+                                 row_bytes: int64, plane_bytes: int64,
+                                 box_width: int32, box_height: int32,
+                                 box_depth: int32,
+                                 swizzle: int32) = "numerics_tensor_map_3d";

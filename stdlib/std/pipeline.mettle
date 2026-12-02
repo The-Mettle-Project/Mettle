@@ -1,0 +1,76 @@
+export const PIPELINE_BYTES_PER_STAGE = 16;
+
+@inline export fn pipeline_full(bars: uint64 shared*, stage: int32) -> uint64 shared* {
+  return bars + stage;
+}
+
+@inline export fn pipeline_empty(bars: uint64 shared*, stages: int32,
+                                 stage: int32) -> uint64 shared* {
+  return bars + stages + stage;
+}
+
+@inline export fn pipeline_init(bars: uint64 shared*, stages: int32, fills: uint32,
+                                releases: uint32) {
+  var stage: int32 = 0;
+  while (stage < stages) {
+    mbarrier_init(pipeline_full(bars, stage), fills);
+    mbarrier_init(pipeline_empty(bars, stages, stage), releases);
+    stage = stage + 1;
+  }
+  fence_mbarrier_init();
+}
+
+@inline export fn pipeline_producer_start() -> uint32 {
+  return (uint32)0x10000;
+}
+
+@inline export fn pipeline_consumer_start() -> uint32 {
+  return (uint32)0;
+}
+
+@inline export fn pipeline_stage(cursor: uint32) -> int32 {
+  return (int32)(cursor & (uint32)0xFFFF);
+}
+
+@inline export fn pipeline_phase(cursor: uint32) -> uint32 {
+  return cursor >> 16;
+}
+
+@inline export fn pipeline_advance(stages: int32, cursor: uint32) -> uint32 {
+  var next: uint32 = cursor + (uint32)1;
+  if (pipeline_stage(next) == stages) {
+    next = (cursor & (uint32)0x10000) ^ (uint32)0x10000;
+  }
+  return next;
+}
+
+@inline export fn pipeline_acquire(bars: uint64 shared*, stages: int32, cursor: uint32) {
+  mbarrier_wait_parity(pipeline_empty(bars, stages, pipeline_stage(cursor)),
+                       pipeline_phase(cursor));
+}
+
+@inline export fn pipeline_expect(bars: uint64 shared*, cursor: uint32, bytes: uint32) {
+  mbarrier_arrive_expect_tx(pipeline_full(bars, pipeline_stage(cursor)), bytes);
+}
+
+@inline export fn pipeline_fill(bars: uint64 shared*, cursor: uint32) {
+  mbarrier_arrive(pipeline_full(bars, pipeline_stage(cursor)));
+}
+
+@inline export fn pipeline_fill_after_copies(bars: uint64 shared*, cursor: uint32) {
+  async_copy_arrive(pipeline_full(bars, pipeline_stage(cursor)));
+}
+
+@inline export fn pipeline_wait(bars: uint64 shared*, cursor: uint32) {
+  mbarrier_wait_parity(pipeline_full(bars, pipeline_stage(cursor)),
+                       pipeline_phase(cursor));
+}
+
+@inline export fn pipeline_ready(bars: uint64 shared*, cursor: uint32) -> bool {
+  return mbarrier_try_wait_parity(pipeline_full(bars, pipeline_stage(cursor)),
+                                  pipeline_phase(cursor));
+}
+
+@inline export fn pipeline_release(bars: uint64 shared*, stages: int32, cursor: uint32) {
+  mbarrier_arrive(pipeline_empty(bars, stages, pipeline_stage(cursor)));
+}
