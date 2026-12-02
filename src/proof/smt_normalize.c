@@ -573,12 +573,11 @@ static SmtTerm zero_test(Norm *nm, Poly *p, int split, unsigned depth) {
   }
   SmtBits rhs;
   smt_bits_neg(&rhs, &constant, w);
-  SmtTerm right = neg ? neg : smt_bv_words(ctx, w, rhs.w);
-  SmtTerm left = pos;
   if (neg && !smt_bits_is_zero(&constant)) {
-    left = smt_mk2(ctx, SMT_K_BVADD, pos, smt_bv_words(ctx, w, constant.w));
+    return smt_eq(ctx, smt_mk2(ctx, SMT_K_BVSUB, pos, neg),
+                  smt_bv_words(ctx, w, rhs.w));
   }
-  return smt_eq(ctx, left, right);
+  return smt_eq(ctx, pos, neg ? neg : smt_bv_words(ctx, w, rhs.w));
 }
 
 static SmtTerm normalize_eq(Norm *nm, SmtTerm a, SmtTerm b, int split) {

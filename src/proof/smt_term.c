@@ -486,8 +486,8 @@ static const SmtBits *smt_bits_of(const SmtCtx *ctx, SmtTerm t) {
 static int smt_const_is_zero(const SmtCtx *ctx, SmtTerm t) {
   return smt_is_bvconst(ctx, t) && smt_bits_is_zero(smt_bits_of(ctx, t));
 }
-static void smt_split_offset(const SmtCtx *ctx, SmtTerm t, SmtTerm *base,
-                             uint64_t *offset) {
+void smt_split_offset(const SmtCtx *ctx, SmtTerm t, SmtTerm *base,
+                      uint64_t *offset) {
   *base = t;
   *offset = 0;
   const SmtNode *n = &ctx->nodes[t];

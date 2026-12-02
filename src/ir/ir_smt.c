@@ -397,7 +397,8 @@ typedef struct {
 } IrsMemo;
 
 static SmtTerm irs_strip_dead_stores(const IRSmtFrame *f, SmtCtx *ctx,
-                                     SmtTerm mem, IrsMemo *memo) {
+                                     SmtTerm mem, IrsMemo *memo,
+                                     int only_private) {
   for (size_t i = 0; i < memo->count; i++) {
     if (memo->from[i] == mem) {
       return memo->to[i];
@@ -406,18 +407,20 @@ static SmtTerm irs_strip_dead_stores(const IRSmtFrame *f, SmtCtx *ctx,
   SmtTerm out = mem;
   SmtKind kind = smt_term_kind(ctx, mem);
   if (kind == SMT_K_STORE) {
-    SmtTerm inner =
-        irs_strip_dead_stores(f, ctx, smt_term_arg(ctx, mem, 0), memo);
+    SmtTerm inner = irs_strip_dead_stores(f, ctx, smt_term_arg(ctx, mem, 0),
+                                          memo, only_private);
     SmtTerm addr = smt_term_arg(ctx, mem, 1);
     size_t region = irs_region_of(f, ctx, addr, 1);
-    out = region != (size_t)-1 && !f->region_global[region]
-              ? inner
-              : smt_store(ctx, inner, addr, smt_term_arg(ctx, mem, 2));
+    int dead = region != (size_t)-1 && (only_private
+                                            ? f->region_private[region]
+                                            : !f->region_global[region]);
+    out = dead ? inner : smt_store(ctx, inner, addr, smt_term_arg(ctx, mem, 2));
   } else if (kind == SMT_K_ITE) {
-    out =
-        smt_ite(ctx, smt_term_arg(ctx, mem, 0),
-                irs_strip_dead_stores(f, ctx, smt_term_arg(ctx, mem, 1), memo),
-                irs_strip_dead_stores(f, ctx, smt_term_arg(ctx, mem, 2), memo));
+    out = smt_ite(ctx, smt_term_arg(ctx, mem, 0),
+                  irs_strip_dead_stores(f, ctx, smt_term_arg(ctx, mem, 1),
+                                        memo, only_private),
+                  irs_strip_dead_stores(f, ctx, smt_term_arg(ctx, mem, 2),
+                                        memo, only_private));
   }
   if (memo->count == memo->cap) {
     memo->cap = memo->cap ? memo->cap * 2u : 64u;
@@ -2925,11 +2928,17 @@ static SmtTerm irs_event_obligations(IRSmtFrame *f) {
       same = smt_and(ctx, same, smt_eq(ctx, args[0][a], args[1][a]));
     }
     if (mem[0] != mem[1]) {
+      IrsMemo memo;
+      memset(&memo, 0, sizeof(memo));
+      SmtTerm outer0 = irs_strip_dead_stores(f, ctx, mem[0], &memo, 1);
+      SmtTerm outer1 = irs_strip_dead_stores(f, ctx, mem[1], &memo, 1);
+      free(memo.from);
+      free(memo.to);
       SmtTerm k = smt_fresh(ctx, "address", smt_bv_sort(ctx, 64));
       same = smt_and(ctx, same,
                      smt_implies(ctx, irs_outside_private(f, k),
-                                 smt_eq(ctx, smt_select(ctx, mem[0], k),
-                                        smt_select(ctx, mem[1], k))));
+                                 smt_eq(ctx, smt_select(ctx, outer0, k),
+                                        smt_select(ctx, outer1, k))));
     }
     all = smt_and(ctx, all,
                   smt_and(ctx, smt_iff(ctx, reach[0], reach[1]),
@@ -3238,8 +3247,8 @@ void ir_smt_check_equivalence(const IRProgram *program, const IRFunction *a,
   if (oa.memory != ob.memory && frame.region_count && frames_dead) {
     IrsMemo memo;
     memset(&memo, 0, sizeof(memo));
-    oa.memory = irs_strip_dead_stores(&frame, ctx, oa.memory, &memo);
-    ob.memory = irs_strip_dead_stores(&frame, ctx, ob.memory, &memo);
+    oa.memory = irs_strip_dead_stores(&frame, ctx, oa.memory, &memo, 0);
+    ob.memory = irs_strip_dead_stores(&frame, ctx, ob.memory, &memo, 0);
     free(memo.from);
     free(memo.to);
   }

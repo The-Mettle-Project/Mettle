@@ -193,6 +193,8 @@ int smt_eval(SmtEval *e, SmtTerm t, SmtBits *out);
 
 uint64_t smt_circuit_size(SmtCtx *ctx, SmtTerm root);
 int smt_offsets_differ(const SmtCtx *ctx, SmtTerm a, SmtTerm b);
+void smt_split_offset(const SmtCtx *ctx, SmtTerm t, SmtTerm *base,
+                      uint64_t *offset);
 
 uint32_t smt_mark_begin(SmtCtx *ctx);
 int smt_mark_test_set(SmtCtx *ctx, SmtTerm t, uint32_t stamp);

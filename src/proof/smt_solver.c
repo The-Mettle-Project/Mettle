@@ -26,8 +26,37 @@ typedef struct {
 #define PROPAGATIONS_PER_CONFLICT 20000u
 
 typedef struct {
+  SmtTerm base;
+  uint64_t lo;
+  uint64_t hi;
+  uint32_t next;
+} Span;
+
+typedef struct {
+  SmtTerm p;
+  SmtTerm q;
+  uint64_t p_lo;
+  uint64_t p_hi;
+  uint64_t q_lo;
+  uint64_t q_hi;
+  uint32_t next;
+} Apart;
+
+typedef struct {
+  Span *spans;
+  uint32_t span_count;
+  uint32_t span_cap;
+  SmtMap span_head;
+  Apart *aparts;
+  uint32_t apart_count;
+  uint32_t apart_cap;
+  PairMap apart_head;
+} Separation;
+
+typedef struct {
   SmtCtx *ctx;
   SmtMap memo;
+  Separation sep;
   PairMap read_memo;
   uint32_t expansions;
   ReadEntry *reads;
@@ -112,6 +141,194 @@ static void pair_put(PairMap *m, SmtTerm a, SmtTerm b, SmtTerm value) {
   m->vals[slot] = value;
 }
 
+static int split_var_offset(SmtCtx *ctx, SmtTerm t, SmtTerm *base,
+                            uint64_t *offset) {
+  if (!smt_sort_is_bv(ctx, ctx->nodes[t].sort) || smt_width(ctx, t) != 64u) {
+    return 0;
+  }
+  smt_split_offset(ctx, t, base, offset);
+  return ctx->nodes[*base].kind == SMT_K_VAR;
+}
+
+static int as_less(SmtCtx *ctx, SmtTerm t, int strict, SmtTerm *x,
+                   SmtTerm *y) {
+  const SmtNode *n = &ctx->nodes[t];
+  SmtKind direct = strict ? SMT_K_BVULT : SMT_K_BVULE;
+  SmtKind negated = strict ? SMT_K_BVULE : SMT_K_BVULT;
+  if (n->kind == direct) {
+    *x = smt_arg(ctx, t, 0);
+    *y = smt_arg(ctx, t, 1);
+    return 1;
+  }
+  if (n->kind == SMT_K_NOT && ctx->nodes[smt_arg(ctx, t, 0)].kind == negated) {
+    SmtTerm inner = smt_arg(ctx, t, 0);
+    *x = smt_arg(ctx, inner, 1);
+    *y = smt_arg(ctx, inner, 0);
+    return 1;
+  }
+  return 0;
+}
+
+static void sep_note_span(SmtCtx *ctx, Separation *s, SmtTerm fact) {
+  SmtTerm x, y, bx, by;
+  uint64_t ox, oy;
+  if (!as_less(ctx, fact, 0, &x, &y) || !split_var_offset(ctx, x, &bx, &ox) ||
+      !split_var_offset(ctx, y, &by, &oy) || bx != by || ox > oy) {
+    return;
+  }
+  if (s->span_count == s->span_cap) {
+    s->span_cap = s->span_cap ? s->span_cap * 2u : 64u;
+    s->spans = realloc(s->spans, s->span_cap * sizeof(Span));
+  }
+  Span *sp = &s->spans[s->span_count];
+  sp->base = bx;
+  sp->lo = ox;
+  sp->hi = oy;
+  sp->next = smt_map_get(&s->span_head, bx);
+  smt_map_put(&s->span_head, bx, ++s->span_count);
+}
+
+static int sep_unwrapped(const Separation *s, SmtTerm base, uint64_t lo,
+                         uint64_t hi) {
+  if (lo == hi) {
+    return 1;
+  }
+  for (uint32_t k = smt_map_get(&s->span_head, base); k;
+       k = s->spans[k - 1u].next) {
+    const Span *sp = &s->spans[k - 1u];
+    if (sp->lo <= lo && hi <= sp->hi) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void sep_note_apart(SmtCtx *ctx, Separation *s, SmtTerm fact) {
+  if (ctx->nodes[fact].kind != SMT_K_OR) {
+    return;
+  }
+  SmtTerm x1, y1, x2, y2, p, q, p2, q2;
+  uint64_t p_hi, q_lo, q_hi, p_lo;
+  if (!as_less(ctx, smt_arg(ctx, fact, 0), 1, &x1, &y1) ||
+      !as_less(ctx, smt_arg(ctx, fact, 1), 1, &x2, &y2) ||
+      !split_var_offset(ctx, x1, &p, &p_hi) ||
+      !split_var_offset(ctx, y1, &q, &q_lo) ||
+      !split_var_offset(ctx, x2, &q2, &q_hi) ||
+      !split_var_offset(ctx, y2, &p2, &p_lo) || p == q || p2 != p ||
+      q2 != q || p_lo > p_hi || q_lo > q_hi) {
+    return;
+  }
+  if (s->apart_count == s->apart_cap) {
+    s->apart_cap = s->apart_cap ? s->apart_cap * 2u : 64u;
+    s->aparts = realloc(s->aparts, s->apart_cap * sizeof(Apart));
+  }
+  Apart *a = &s->aparts[s->apart_count++];
+  a->p = p;
+  a->q = q;
+  a->p_lo = p_lo;
+  a->p_hi = p_hi;
+  a->q_lo = q_lo;
+  a->q_hi = q_hi;
+  a->next = 0;
+}
+
+static void sep_index(Separation *s) {
+  uint32_t kept = 0;
+  for (uint32_t i = 0; i < s->apart_count; i++) {
+    Apart a = s->aparts[i];
+    if (!sep_unwrapped(s, a.p, a.p_lo, a.p_hi) ||
+        !sep_unwrapped(s, a.q, a.q_lo, a.q_hi)) {
+      continue;
+    }
+    SmtTerm lo = a.p < a.q ? a.p : a.q, hi = a.p < a.q ? a.q : a.p;
+    a.next = pair_get(&s->apart_head, lo, hi);
+    s->aparts[kept++] = a;
+    pair_put(&s->apart_head, lo, hi, kept);
+  }
+  s->apart_count = kept;
+}
+
+static void sep_build(SmtCtx *ctx, Separation *s, SmtTerm formula) {
+  memset(s, 0, sizeof(*s));
+  smt_map_init(&s->span_head);
+  SmtTerm *stack = malloc(64u * sizeof(SmtTerm));
+  SmtTerm *facts = malloc(64u * sizeof(SmtTerm));
+  size_t depth = 0, stack_cap = 64u, nfacts = 0, facts_cap = 64u;
+  uint32_t stamp = smt_mark_begin(ctx);
+  stack[depth++] = formula;
+  while (depth) {
+    SmtTerm t = stack[--depth];
+    if (smt_mark_test_set(ctx, t, stamp)) {
+      continue;
+    }
+    const SmtNode *n = &ctx->nodes[t];
+    SmtTerm parts[2];
+    unsigned nparts = 0;
+    if (n->kind == SMT_K_AND) {
+      parts[0] = smt_arg(ctx, t, 0);
+      parts[1] = smt_arg(ctx, t, 1);
+      nparts = 2;
+    } else if (n->kind == SMT_K_NOT &&
+               ctx->nodes[smt_arg(ctx, t, 0)].kind == SMT_K_OR) {
+      SmtTerm inner = smt_arg(ctx, t, 0);
+      parts[0] = smt_not(ctx, smt_arg(ctx, inner, 0));
+      parts[1] = smt_not(ctx, smt_arg(ctx, inner, 1));
+      nparts = 2;
+    }
+    if (nparts) {
+      if (depth + 2u > stack_cap) {
+        stack_cap *= 2u;
+        stack = realloc(stack, stack_cap * sizeof(SmtTerm));
+      }
+      stack[depth++] = parts[0];
+      stack[depth++] = parts[1];
+      continue;
+    }
+    if (nfacts == facts_cap) {
+      facts_cap *= 2u;
+      facts = realloc(facts, facts_cap * sizeof(SmtTerm));
+    }
+    facts[nfacts++] = t;
+  }
+  for (size_t i = 0; i < nfacts; i++) {
+    sep_note_span(ctx, s, facts[i]);
+    sep_note_apart(ctx, s, facts[i]);
+  }
+  free(stack);
+  free(facts);
+  sep_index(s);
+}
+
+static void sep_free(Separation *s) {
+  free(s->spans);
+  free(s->aparts);
+  smt_map_free(&s->span_head);
+  free(s->apart_head.keys);
+  free(s->apart_head.vals);
+}
+
+static int sep_apart(SmtCtx *ctx, const Separation *s, SmtTerm i, SmtTerm j) {
+  if (!s->apart_count) {
+    return 0;
+  }
+  SmtTerm p, q;
+  uint64_t c, d;
+  if (!split_var_offset(ctx, i, &p, &c) || !split_var_offset(ctx, j, &q, &d) ||
+      p == q) {
+    return 0;
+  }
+  SmtTerm lo = p < q ? p : q, hi = p < q ? q : p;
+  for (uint32_t k = pair_get(&s->apart_head, lo, hi); k;
+       k = s->aparts[k - 1u].next) {
+    const Apart *a = &s->aparts[k - 1u];
+    uint64_t cp = a->p == p ? c : d, cq = a->p == p ? d : c;
+    if (a->p_lo <= cp && cp <= a->p_hi && a->q_lo <= cq && cq <= a->q_hi) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static SmtTerm lower_read_once(Lower *l, SmtTerm array, SmtTerm index);
 
 static SmtTerm abandoned_read(Lower *l, SmtTerm array) {
@@ -149,7 +366,7 @@ static SmtTerm lower_read_once(Lower *l, SmtTerm array, SmtTerm index) {
   switch (n->kind) {
   case SMT_K_STORE: {
     SmtTerm j = lower(l, smt_arg(ctx, array, 1));
-    if (smt_offsets_differ(ctx, index, j)) {
+    if (smt_offsets_differ(ctx, index, j) || sep_apart(ctx, &l->sep, index, j)) {
       return lower_read(l, smt_arg(ctx, array, 0), index);
     }
     SmtTerm v = lower(l, smt_arg(ctx, array, 2));
@@ -585,11 +802,13 @@ SmtResult smt_solver_check(SmtSolver *s) {
   SmtTerm lowered = formula;
   SmtTerm constraints = ctx->bool_true;
   if (needs_lowering_rec(ctx, formula, stamp)) {
+    sep_build(ctx, &l.sep, formula);
     lowered = lower(&l, formula);
     for (uint32_t i = 0; i < l.read_count; i++) {
       for (uint32_t j = i + 1u; j < l.read_count; j++) {
         if (l.reads[i].array != l.reads[j].array ||
-            smt_offsets_differ(ctx, l.reads[i].index, l.reads[j].index)) {
+            smt_offsets_differ(ctx, l.reads[i].index, l.reads[j].index) ||
+            sep_apart(ctx, &l.sep, l.reads[i].index, l.reads[j].index)) {
           continue;
         }
         SmtTerm same = smt_eq(ctx, l.reads[i].index, l.reads[j].index);
@@ -701,6 +920,7 @@ out:
   s->stats.terms = ctx->node_count;
   s->stats.reads_expanded = l.expansions;
   smt_map_free(&l.memo);
+  sep_free(&l.sep);
   free(l.read_memo.keys);
   free(l.read_memo.vals);
   free(l.reads);

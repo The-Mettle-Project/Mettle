@@ -8,6 +8,7 @@
 
 typedef struct {
   int neg;
+  uint32_t len;
   uint32_t d[LIA_LIMBS];
 } LiaBig;
 
