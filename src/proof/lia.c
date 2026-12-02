@@ -55,6 +55,51 @@ static void set_mag64(LiaBig *a, uint64_t v) {
   a->len = v >> 32 ? 2u : v ? 1u : 0u;
 }
 
+static int fits128(const LiaBig *a) { return a->len <= 4u; }
+
+static unsigned __int128 low128(const LiaBig *a) {
+  unsigned __int128 v = 0;
+  for (unsigned i = a->len; i-- > 0;) {
+    v = (v << 32) | a->d[i];
+  }
+  return v;
+}
+
+static void set_mag128(LiaBig *a, unsigned __int128 v) {
+  a->len = 0;
+  while (v) {
+    a->d[a->len++] = (uint32_t)v;
+    v >>= 32;
+  }
+}
+
+static unsigned ctz128(unsigned __int128 v) {
+  uint64_t lo = (uint64_t)v;
+  return lo ? (unsigned)__builtin_ctzll(lo)
+            : 64u + (unsigned)__builtin_ctzll((uint64_t)(v >> 64));
+}
+
+static unsigned __int128 gcd128(unsigned __int128 x, unsigned __int128 y) {
+  if (!x) {
+    return y;
+  }
+  if (!y) {
+    return x;
+  }
+  unsigned shift = ctz128(x | y);
+  x >>= ctz128(x);
+  while (y) {
+    y >>= ctz128(y);
+    if (x > y) {
+      unsigned __int128 t = x;
+      x = y;
+      y = t;
+    }
+    y -= x;
+  }
+  return x << shift;
+}
+
 static void mag_add(LiaBig *out, const LiaBig *a, const LiaBig *b) {
   unsigned n = a->len > b->len ? a->len : b->len;
   uint64_t carry = 0;
@@ -233,10 +278,9 @@ int lia_big_mul(LiaBig *r, const LiaBig *a, const LiaBig *b) {
   }
   LiaBig out;
   out.neg = (a->neg != b->neg) && a->len && b->len;
-  if (a->len <= 1u && b->len <= 1u) {
-    uint64_t p = (uint64_t)(a->len ? a->d[0] : 0u) * (b->len ? b->d[0] : 0u);
-    set_mag64(&out, p);
-    big_trim(&out);
+  if (fits64(a) && fits64(b)) {
+    set_mag128(&out, (unsigned __int128)low64(a) * low64(b));
+    out.neg = (a->neg != b->neg) && out.len;
     big_put(r, &out);
     return 1;
   }
@@ -346,6 +390,11 @@ void lia_big_gcd(LiaBig *r, const LiaBig *a, const LiaBig *b) {
     lia_big_from_u64(r, gcd64(low64(&x), low64(&y)));
     return;
   }
+  if (fits128(&x) && fits128(&y)) {
+    r->neg = 0;
+    set_mag128(r, gcd128(low128(&x), low128(&y)));
+    return;
+  }
   if (!x.len) {
     big_put(r, &y);
     return;
@@ -448,7 +497,10 @@ static LiaRow *push_row(LiaSystem *s) {
     s->rows = realloc(s->rows, s->cap * sizeof(LiaRow));
   }
   LiaRow *r = &s->rows[s->nrows++];
-  r->c = calloc(s->var_cap, sizeof(LiaBig));
+  r->c = malloc(s->var_cap * sizeof(LiaBig));
+  for (unsigned k = 0; k < s->var_cap; k++) {
+    lia_big_zero(&r->c[k]);
+  }
   lia_big_zero(&r->b);
   return r;
 }
@@ -550,25 +602,32 @@ static LiaVerdict normalize_rows(LiaSystem *s) {
   return verdict;
 }
 
+static int big_is_negation(const LiaBig *a, const LiaBig *b) {
+  if (a->len != b->len) {
+    return 0;
+  }
+  if (a->len && (a->neg != 0) == (b->neg != 0)) {
+    return 0;
+  }
+  return memcmp(a->d, b->d, a->len * sizeof(uint32_t)) == 0;
+}
+
 static unsigned equality_unit(const LiaSystem *s, const LiaRow *ra,
                               const LiaRow *rb) {
   unsigned n = s->nvars;
-  LiaBig nb;
-  lia_big_neg(&nb, &rb->b);
-  if (lia_big_cmp(&ra->b, &nb) != 0) {
+  if (!big_is_negation(&ra->b, &rb->b)) {
     return n;
   }
-  int negated = 1;
   unsigned unit = n;
-  for (unsigned k = 0; k < n && negated; k++) {
-    LiaBig nk;
-    lia_big_neg(&nk, &rb->c[k]);
-    negated = lia_big_cmp(&ra->c[k], &nk) == 0;
+  for (unsigned k = 0; k < n; k++) {
+    if (!big_is_negation(&ra->c[k], &rb->c[k])) {
+      return n;
+    }
     if (unit == n && ra->c[k].len == 1u && ra->c[k].d[0] == 1u) {
       unit = k;
     }
   }
-  return negated ? unit : n;
+  return unit;
 }
 
 static int substitute_row(LiaRow *r, const LiaRow *eq, unsigned unit,
@@ -580,6 +639,9 @@ static int substitute_row(LiaRow *r, const LiaRow *eq, unsigned unit,
   }
   int ok = 1;
   for (unsigned v = 0; v < n && ok; v++) {
+    if (!eq->c[v].len) {
+      continue;
+    }
     LiaBig prod;
     ok = lia_big_mul(&prod, &eq->c[v], &f) &&
          lia_big_add(&r->c[v], &r->c[v], &prod);
@@ -628,24 +690,53 @@ static LiaVerdict substitute_equality(LiaSystem *s, size_t a, size_t b,
   return verdict;
 }
 
+static uint64_t big_hash(uint64_t h, const LiaBig *a, int flip) {
+  int neg = a->len && ((a->neg != 0) != flip);
+  h = (h ^ (uint64_t)(neg + 2u * a->len)) * 0x100000001B3ull;
+  for (unsigned i = 0; i < a->len; i++) {
+    h = (h ^ a->d[i]) * 0x100000001B3ull;
+  }
+  return h;
+}
+
+static uint64_t row_hash(const LiaSystem *s, const LiaRow *r, int flip) {
+  uint64_t h = big_hash(0xCBF29CE484222325ull, &r->b, flip);
+  for (unsigned k = 0; k < s->nvars; k++) {
+    h = big_hash(h, &r->c[k], flip);
+  }
+  return h;
+}
+
 static LiaVerdict substitute_equalities(LiaSystem *s) {
-  for (int changed = 1; changed;) {
+  uint64_t *keys = NULL;
+  size_t key_cap = 0;
+  LiaVerdict verdict = LIA_FEASIBLE_OR_UNKNOWN;
+  for (int changed = 1; changed && verdict == LIA_FEASIBLE_OR_UNKNOWN;) {
     changed = 0;
+    if (s->nrows > key_cap) {
+      key_cap = s->nrows * 2u;
+      keys = realloc(keys, key_cap * 2u * sizeof(uint64_t));
+    }
+    for (size_t i = 0; i < s->nrows; i++) {
+      keys[2u * i] = row_hash(s, &s->rows[i], 0);
+      keys[2u * i + 1u] = row_hash(s, &s->rows[i], 1);
+    }
     for (size_t a = 0; a < s->nrows && !changed; a++) {
       for (size_t b = a + 1; b < s->nrows && !changed; b++) {
+        if (keys[2u * a] != keys[2u * b + 1u]) {
+          continue;
+        }
         unsigned unit = equality_unit(s, &s->rows[a], &s->rows[b]);
         if (unit == s->nvars) {
           continue;
         }
-        LiaVerdict verdict = substitute_equality(s, a, b, unit);
-        if (verdict != LIA_FEASIBLE_OR_UNKNOWN) {
-          return verdict;
-        }
+        verdict = substitute_equality(s, a, b, unit);
         changed = 1;
       }
     }
   }
-  return LIA_FEASIBLE_OR_UNKNOWN;
+  free(keys);
+  return verdict;
 }
 
 static int pick_variable(const LiaSystem *s, unsigned char *gone,
@@ -685,6 +776,9 @@ static int combine_rows(LiaRow *r, const LiaRow *rp, const LiaRow *rq,
   fp.neg = 0;
   int ok = 1;
   for (unsigned k = 0; k < n && ok; k++) {
+    if (!rp->c[k].len && !rq->c[k].len) {
+      continue;
+    }
     LiaBig x, y;
     ok = lia_big_mul(&x, &rp->c[k], &fp) && lia_big_mul(&y, &rq->c[k], &fq) &&
          lia_big_add(&r->c[k], &x, &y);
@@ -720,19 +814,20 @@ static LiaVerdict eliminate_variable(LiaSystem *s, unsigned v) {
   s->cap = 0;
   for (size_t i = 0; i < old; i++) {
     if (lia_big_is_zero(&rows[i].c[v])) {
-      LiaRow *r = push_row(s);
-      for (unsigned k = 0; k < n; k++) {
-        big_put(&r->c[k], &rows[i].c[k]);
+      if (s->nrows == s->cap) {
+        s->cap = s->cap ? s->cap * 2 : 32;
+        s->rows = realloc(s->rows, s->cap * sizeof(LiaRow));
       }
-      big_put(&r->b, &rows[i].b);
+      s->rows[s->nrows++] = rows[i];
+      rows[i].c = NULL;
     }
   }
   for (size_t p = 0; p < old && verdict == LIA_FEASIBLE_OR_UNKNOWN; p++) {
-    if (lia_big_is_zero(&rows[p].c[v]) || rows[p].c[v].neg) {
+    if (!rows[p].c || lia_big_is_zero(&rows[p].c[v]) || rows[p].c[v].neg) {
       continue;
     }
     for (size_t q = 0; q < old; q++) {
-      if (lia_big_is_zero(&rows[q].c[v]) || !rows[q].c[v].neg) {
+      if (!rows[q].c || lia_big_is_zero(&rows[q].c[v]) || !rows[q].c[v].neg) {
         continue;
       }
       if (s->nrows >= LIA_MAX_ROWS) {

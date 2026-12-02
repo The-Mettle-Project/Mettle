@@ -37,6 +37,7 @@ struct SatSolver {
   uint8_t *polarity;
   uint8_t *seen;
   uint32_t *heap;
+  double *heap_key;
   int32_t *heap_index;
   uint32_t heap_size;
   WatchList *watches;
@@ -81,6 +82,8 @@ struct SatSolver {
   U32Vec hints;
   U32Vec resolved;
   U32Vec removed;
+  uint64_t *sort_buf;
+  size_t sort_cap;
   uint32_t *trail_pos;
   SatChecker *checker;
   uint32_t next_id;
@@ -164,6 +167,7 @@ void sat_free(SatSolver *s) {
   free(s->elim_stack.items);
   free(s->seen);
   free(s->heap);
+  free(s->heap_key);
   free(s->heap_index);
   free(s->arena);
   free(s->clauses.items);
@@ -177,6 +181,7 @@ void sat_free(SatSolver *s) {
   free(s->hints.items);
   free(s->resolved.items);
   free(s->removed.items);
+  free(s->sort_buf);
   free(s->trail_pos);
   free(s->proof.items);
   sat_checker_free(s->checker);
@@ -187,52 +192,51 @@ void sat_enable_proof(SatSolver *s) { s->proof_enabled = 1; }
 
 uint32_t sat_var_count(const SatSolver *s) { return s->vars; }
 
-static int heap_less(const SatSolver *s, uint32_t a, uint32_t b) {
-  return s->activity[a] > s->activity[b];
+static void heap_put(SatSolver *s, uint32_t i, uint32_t v, double key) {
+  s->heap[i] = v;
+  s->heap_key[i] = key;
+  s->heap_index[v] = (int32_t)i;
 }
 
 static void heap_up(SatSolver *s, uint32_t i) {
   uint32_t v = s->heap[i];
+  double key = s->heap_key[i];
   while (i > 0) {
     uint32_t p = (i - 1u) >> 1;
-    if (!heap_less(s, v, s->heap[p])) {
+    if (!(key > s->heap_key[p])) {
       break;
     }
-    s->heap[i] = s->heap[p];
-    s->heap_index[s->heap[i]] = (int32_t)i;
+    heap_put(s, i, s->heap[p], s->heap_key[p]);
     i = p;
   }
-  s->heap[i] = v;
-  s->heap_index[v] = (int32_t)i;
+  heap_put(s, i, v, key);
 }
 
 static void heap_down(SatSolver *s, uint32_t i) {
   uint32_t v = s->heap[i];
+  double key = s->heap_key[i];
   for (;;) {
     uint32_t c = 2u * i + 1u;
     if (c >= s->heap_size) {
       break;
     }
-    if (c + 1u < s->heap_size && heap_less(s, s->heap[c + 1u], s->heap[c])) {
+    if (c + 1u < s->heap_size && s->heap_key[c + 1u] > s->heap_key[c]) {
       c++;
     }
-    if (!heap_less(s, s->heap[c], v)) {
+    if (!(s->heap_key[c] > key)) {
       break;
     }
-    s->heap[i] = s->heap[c];
-    s->heap_index[s->heap[i]] = (int32_t)i;
+    heap_put(s, i, s->heap[c], s->heap_key[c]);
     i = c;
   }
-  s->heap[i] = v;
-  s->heap_index[v] = (int32_t)i;
+  heap_put(s, i, v, key);
 }
 
 static void heap_insert(SatSolver *s, uint32_t v) {
   if (s->heap_index[v] >= 0) {
     return;
   }
-  s->heap[s->heap_size] = v;
-  s->heap_index[v] = (int32_t)s->heap_size;
+  heap_put(s, s->heap_size, v, s->activity[v]);
   s->heap_size++;
   heap_up(s, s->heap_size - 1u);
 }
@@ -242,8 +246,7 @@ static uint32_t heap_pop(SatSolver *s) {
   s->heap_size--;
   s->heap_index[v] = -1;
   if (s->heap_size) {
-    s->heap[0] = s->heap[s->heap_size];
-    s->heap_index[s->heap[0]] = 0;
+    heap_put(s, 0, s->heap[s->heap_size], s->heap_key[s->heap_size]);
     heap_down(s, 0);
   }
   return v;
@@ -263,6 +266,7 @@ uint32_t sat_new_var(SatSolver *s) {
     s->frozen = sat_grow(s->frozen, cap);
     s->seen = sat_grow(s->seen, cap);
     s->heap = sat_grow(s->heap, cap * sizeof(uint32_t));
+    s->heap_key = sat_grow(s->heap_key, cap * sizeof(double));
     s->heap_index = sat_grow(s->heap_index, cap * sizeof(int32_t));
     s->watches = sat_grow(s->watches, (size_t)cap * 2u * sizeof(WatchList));
     s->trail = sat_grow(s->trail, cap * sizeof(SatLit));
@@ -583,9 +587,13 @@ static void var_bump(SatSolver *s, uint32_t v) {
     for (uint32_t i = 0; i < s->vars; i++) {
       s->activity[i] *= 1e-100;
     }
+    for (uint32_t i = 0; i < s->heap_size; i++) {
+      s->heap_key[i] *= 1e-100;
+    }
     s->var_inc *= 1e-100;
   }
   if (s->heap_index[v] >= 0) {
+    s->heap_key[s->heap_index[v]] = s->activity[v];
     heap_up(s, (uint32_t)s->heap_index[v]);
   }
 }
@@ -662,9 +670,40 @@ static int lit_redundant(SatSolver *s, SatLit p, uint32_t abstract_levels) {
   return 1;
 }
 
-static int removed_compare(const void *a, const void *b) {
-  uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-  return x < y ? -1 : x > y;
+static void sort_removed(SatSolver *s, uint32_t *at, size_t pairs) {
+  if (s->sort_cap < 2u * pairs) {
+    s->sort_cap = 4u * pairs;
+    s->sort_buf = sat_grow(s->sort_buf, s->sort_cap * sizeof(uint64_t));
+  }
+  uint64_t *a = s->sort_buf, *b = s->sort_buf + pairs;
+  uint32_t high = 0;
+  for (size_t i = 0; i < pairs; i++) {
+    a[i] = ((uint64_t)at[2u * i] << 32) | at[2u * i + 1u];
+    high |= at[2u * i];
+  }
+  for (unsigned shift = 32; shift < 64u && (high >> (shift - 32u)); shift += 8u) {
+    size_t count[256];
+    memset(count, 0, sizeof(count));
+    for (size_t i = 0; i < pairs; i++) {
+      count[(a[i] >> shift) & 255u]++;
+    }
+    size_t sum = 0;
+    for (unsigned d = 0; d < 256u; d++) {
+      size_t c = count[d];
+      count[d] = sum;
+      sum += c;
+    }
+    for (size_t i = 0; i < pairs; i++) {
+      b[count[(a[i] >> shift) & 255u]++] = a[i];
+    }
+    uint64_t *t = a;
+    a = b;
+    b = t;
+  }
+  for (size_t i = 0; i < pairs; i++) {
+    at[2u * i] = (uint32_t)(a[i] >> 32);
+    at[2u * i + 1u] = (uint32_t)a[i];
+  }
 }
 
 static void order_hints(SatSolver *s) {
@@ -675,7 +714,7 @@ static void order_hints(SatSolver *s) {
   size_t pairs = s->removed.count / 2u;
   uint32_t *at = s->removed.items;
   if (pairs > 48u) {
-    qsort(at, pairs, 2u * sizeof(uint32_t), removed_compare);
+    sort_removed(s, at, pairs);
   } else {
     for (size_t i = 1; i < pairs; i++) {
       uint32_t position = at[2u * i], id = at[2u * i + 1u];
@@ -993,6 +1032,10 @@ typedef struct {
   U32Vec *occ;
   uint32_t lits;
   uint64_t budget;
+  U32Vec kept;
+  U32Vec base;
+  uint8_t *touched;
+  uint64_t units;
 } Occ;
 
 static int clause_live(SatSolver *s, uint32_t c) {
@@ -1053,72 +1096,168 @@ static int resolve(SatSolver *s, uint32_t pc, uint32_t nc, uint32_t v,
   return !tautology;
 }
 
+static void occ_touch_clause(Occ *o, SatSolver *s, uint32_t c) {
+  SatLit *lits = clause_lits(s, c);
+  for (uint32_t i = 0; i < clause_size(s, c); i++) {
+    o->touched[SAT_VAR(lits[i])] = 1;
+  }
+}
+
+static void kept_push(U32Vec *kept, const U32Vec *tmp, uint32_t pc,
+                      uint32_t nc) {
+  size_t need = kept->count + tmp->count + 3u;
+  if (need > kept->cap) {
+    while (kept->cap < need) {
+      kept->cap = kept->cap ? kept->cap * 2u : 256u;
+    }
+    kept->items = sat_grow(kept->items, kept->cap * sizeof(uint32_t));
+  }
+  kept->items[kept->count++] = pc;
+  kept->items[kept->count++] = nc;
+  kept->items[kept->count++] = (uint32_t)tmp->count;
+  memcpy(kept->items + kept->count, tmp->items, tmp->count * sizeof(uint32_t));
+  kept->count += tmp->count;
+}
+
+static int add_resolvent(SatSolver *s, Occ *o, const SatLit *lits,
+                         uint32_t n, uint32_t pc, uint32_t nc) {
+  uint32_t parents[2] = {clause_id(s, pc), clause_id(s, nc)};
+  uint32_t id = proof_lemma(s, lits, n, parents, 2);
+  if (n == 0) {
+    s->unsat = 1;
+    return 0;
+  }
+  if (n == 1) {
+    if (lit_value(s, lits[0]) == 0) {
+      enqueue(s, lits[0], CREF_NONE);
+      o->units++;
+    }
+    return 1;
+  }
+  s->alloc_id = id;
+  uint32_t c = clause_alloc(s, lits, n, 0);
+  vec_push(&s->clauses, c);
+  occ_add(o, s, c);
+  occ_touch_clause(o, s, c);
+  return 1;
+}
+
+static uint32_t live_unsatisfied(SatSolver *s, const U32Vec *occ,
+                                 uint32_t *out) {
+  uint32_t n = 0;
+  for (size_t i = 0; i < occ->count; i++) {
+    uint32_t c = occ->items[i];
+    if (clause_live(s, c) && !clause_satisfied_l0(s, c)) {
+      if (n == 12u) {
+        return 13u;
+      }
+      out[n++] = c;
+    }
+  }
+  return n;
+}
+
+static void vec_reserve(U32Vec *v, size_t need) {
+  if (need > v->cap) {
+    while (v->cap < need) {
+      v->cap = v->cap ? v->cap * 2u : 64u;
+    }
+    v->items = sat_grow(v->items, v->cap * sizeof(uint32_t));
+  }
+}
+
+static void unmark(SatSolver *s, const U32Vec *base) {
+  for (size_t k = 0; k < base->count; k++) {
+    s->seen[SAT_VAR(base->items[k])] = 0;
+  }
+}
+
 static int try_eliminate(SatSolver *s, Occ *o, uint32_t v, U32Vec *tmp) {
   SatLit pos = SAT_LIT(v, 0), neg = SAT_LIT(v, 1);
-  U32Vec *P = &o->occ[pos], *N = &o->occ[neg];
-  uint32_t np = 0, nn = 0;
-  for (size_t i = 0; i < P->count; i++) {
-    np += clause_live(s, P->items[i]) && !clause_satisfied_l0(s, P->items[i]);
+  uint32_t pl[12], nl[12];
+  uint32_t np = live_unsatisfied(s, &o->occ[pos], pl);
+  if (np > 12u) {
+    return 0;
   }
-  for (size_t i = 0; i < N->count; i++) {
-    nn += clause_live(s, N->items[i]) && !clause_satisfied_l0(s, N->items[i]);
-  }
-  if (np > 12 || nn > 12) {
+  uint32_t nn = live_unsatisfied(s, &o->occ[neg], nl);
+  if (nn > 12u) {
     return 0;
   }
   uint32_t limit = np + nn, produced = 0;
-  for (size_t i = 0; i < P->count; i++) {
-    uint32_t pc = P->items[i];
-    if (!clause_live(s, pc) || clause_satisfied_l0(s, pc)) {
-      continue;
-    }
-    for (size_t j = 0; j < N->count; j++) {
-      uint32_t nc = N->items[j];
-      if (!clause_live(s, nc) || clause_satisfied_l0(s, nc)) {
+  U32Vec *kept = &o->kept;
+  U32Vec *base = &o->base;
+  kept->count = 0;
+  for (uint32_t i = 0; i < np; i++) {
+    uint32_t pc = pl[i];
+    const SatLit *a = clause_lits(s, pc);
+    uint32_t na = clause_size(s, pc);
+    base->count = 0;
+    vec_reserve(base, na);
+    for (uint32_t k = 0; k < na; k++) {
+      if (SAT_VAR(a[k]) == v || lit_value(s, a[k]) == -1) {
         continue;
       }
+      s->seen[SAT_VAR(a[k])] = (uint8_t)(1 + SAT_SIGN(a[k]));
+      base->items[base->count++] = a[k];
+    }
+    for (uint32_t j = 0; j < nn; j++) {
+      uint32_t nc = nl[j];
       if (o->budget == 0) {
+        unmark(s, base);
         return 0;
       }
       o->budget--;
-      if (!resolve(s, pc, nc, v, tmp)) {
+      const SatLit *b = clause_lits(s, nc);
+      uint32_t nb = clause_size(s, nc);
+      vec_reserve(tmp, base->count + nb);
+      memcpy(tmp->items, base->items, base->count * sizeof(uint32_t));
+      tmp->count = base->count;
+      int tautology = 0;
+      for (uint32_t k = 0; k < nb && !tautology; k++) {
+        SatLit l = b[k];
+        if (SAT_VAR(l) == v || lit_value(s, l) == -1) {
+          continue;
+        }
+        if (lit_value(s, l) == 1) {
+          tautology = 1;
+          break;
+        }
+        uint8_t mark = s->seen[SAT_VAR(l)];
+        if (mark == 0) {
+          tmp->items[tmp->count++] = l;
+        } else if (mark != 1 + SAT_SIGN(l)) {
+          tautology = 1;
+        }
+      }
+      if (tautology) {
         continue;
       }
       if (++produced > limit || tmp->count > 24) {
+        unmark(s, base);
         return 0;
       }
+      kept_push(kept, tmp, pc, nc);
     }
+    unmark(s, base);
   }
-  for (size_t i = 0; i < P->count; i++) {
-    uint32_t pc = P->items[i];
-    if (!clause_live(s, pc) || clause_satisfied_l0(s, pc)) {
-      continue;
-    }
-    for (size_t j = 0; j < N->count; j++) {
-      uint32_t nc = N->items[j];
-      if (!clause_live(s, nc) || clause_satisfied_l0(s, nc) ||
+  uint64_t units = o->units;
+  size_t at = 0;
+  while (at < kept->count) {
+    uint32_t pc = kept->items[at], nc = kept->items[at + 1u];
+    uint32_t n = kept->items[at + 2u];
+    const SatLit *lits = kept->items + at + 3u;
+    at += 3u + n;
+    if (o->units != units) {
+      if (!clause_live(s, pc) || clause_satisfied_l0(s, pc) ||
+          !clause_live(s, nc) || clause_satisfied_l0(s, nc) ||
           !resolve(s, pc, nc, v, tmp)) {
         continue;
       }
-      uint32_t parents[2] = {clause_id(s, pc), clause_id(s, nc)};
-      uint32_t id =
-          proof_lemma(s, tmp->items, (uint32_t)tmp->count, parents, 2);
-      if (tmp->count == 0) {
-        s->unsat = 1;
-        return 1;
-      }
-      if (tmp->count == 1) {
-        if (lit_value(s, tmp->items[0]) == 0) {
-          enqueue(s, tmp->items[0], CREF_NONE);
-        }
-        continue;
-      }
-      s->alloc_id = id;
-      uint32_t c = clause_alloc(s, tmp->items, (uint32_t)tmp->count, 0);
-      vec_push(&s->clauses, c);
-      occ_add(o, s, c);
-      P = &o->occ[pos];
-      N = &o->occ[neg];
+      lits = tmp->items;
+      n = (uint32_t)tmp->count;
+    }
+    if (!add_resolvent(s, o, lits, n, pc, nc)) {
+      return 1;
     }
   }
   U32Vec *both[2] = {&o->occ[pos], &o->occ[neg]};
@@ -1135,6 +1274,7 @@ static int try_eliminate(SatSolver *s, Occ *o, uint32_t v, U32Vec *tmp) {
       for (uint32_t q = 0; q < size; q++) {
         vec_push(&s->elim_stack, lits[q]);
       }
+      occ_touch_clause(o, s, c);
       clause_delete(s, c);
     }
   }
@@ -1147,9 +1287,12 @@ static void eliminate_variables(SatSolver *s) {
     return;
   }
   Occ o;
+  memset(&o, 0, sizeof(o));
   o.lits = s->vars * 2u;
   o.occ = sat_grow(NULL, o.lits * sizeof(U32Vec));
   memset(o.occ, 0, o.lits * sizeof(U32Vec));
+  o.touched = sat_grow(NULL, s->vars);
+  memset(o.touched, 1, s->vars);
   o.budget = 4000000;
   for (size_t i = 0; i < s->clauses.count; i++) {
     if (clause_live(s, s->clauses.items[i])) {
@@ -1158,16 +1301,25 @@ static void eliminate_variables(SatSolver *s) {
   }
   U32Vec tmp = {NULL, 0, 0};
   for (int round = 0; round < 2 && !s->unsat; round++) {
+    uint64_t units = o.units;
     for (uint32_t v = 0; v < s->vars && !s->unsat; v++) {
-      if (s->eliminated[v] || s->lit_val[2u * v] != 0 || s->frozen[v]) {
+      if (!o.touched[v] || s->eliminated[v] || s->lit_val[2u * v] != 0 ||
+          s->frozen[v]) {
         continue;
       }
+      o.touched[v] = 0;
       if (try_eliminate(s, &o, v, &tmp)) {
         s->stats.eliminated++;
       }
     }
+    if (o.units != units) {
+      memset(o.touched, 1, s->vars);
+    }
   }
   free(tmp.items);
+  free(o.kept.items);
+  free(o.base.items);
+  free(o.touched);
   for (uint32_t i = 0; i < o.lits; i++) {
     free(o.occ[i].items);
   }

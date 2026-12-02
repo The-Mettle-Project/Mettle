@@ -23,10 +23,7 @@ typedef struct {
   SmtMap memo[3];
   unsigned case_budget;
   unsigned low;
-  unsigned depth;
 } Norm;
-
-#define NORM_MAX_DEPTH 4096u
 
 enum { POL_BOTH = 0, POL_POS = 1, POL_NEG = 2 };
 
@@ -657,36 +654,32 @@ static SmtTerm low_bits(Norm *nm, SmtTerm t) {
   return out;
 }
 
-static SmtTerm normalize(Norm *nm, SmtTerm t, int pol) {
+static int normalize_skips(SmtCtx *ctx, SmtTerm t) {
+  SmtKind k = (SmtKind)ctx->nodes[t].kind;
+  return k == SMT_K_FORALL || k == SMT_K_EXISTS || k == SMT_K_APPLY ||
+         k == SMT_K_SELECT || k == SMT_K_STORE || ctx->nodes[t].nargs > 3u;
+}
+
+static SmtTerm normalize_known(Norm *nm, SmtTerm t, int pol) {
+  if (nm->ctx->nodes[t].nargs == 0) {
+    return t;
+  }
+  return smt_map_get(&nm->memo[pol], t);
+}
+
+static SmtTerm normalize_node(Norm *nm, SmtTerm t, int pol) {
   SmtCtx *ctx = nm->ctx;
-  if (ctx->nodes[t].nargs == 0) {
-    return t;
-  }
-  SmtTerm cached = smt_map_get(&nm->memo[pol], t);
-  if (cached) {
-    return cached;
-  }
-  if (nm->depth >= NORM_MAX_DEPTH) {
-    return t;
-  }
   SmtKind k = (SmtKind)ctx->nodes[t].kind;
   unsigned nargs = ctx->nodes[t].nargs;
   uint32_t p0 = ctx->nodes[t].p0, p1 = ctx->nodes[t].p1;
   SmtTerm out = t;
-  if (k == SMT_K_FORALL || k == SMT_K_EXISTS || k == SMT_K_APPLY ||
-      k == SMT_K_SELECT || k == SMT_K_STORE || nargs > 3u) {
-    smt_map_put(&nm->memo[pol], t, t);
-    return t;
-  }
   SmtTerm args[3];
   int changed = 0;
-  nm->depth++;
   for (unsigned i = 0; i < nargs; i++) {
     SmtTerm a = smt_arg(ctx, t, i);
-    args[i] = normalize(nm, a, child_polarity(ctx, k, t, i, pol));
+    args[i] = normalize_known(nm, a, child_polarity(ctx, k, t, i, pol));
     changed |= args[i] != a;
   }
-  nm->depth--;
   if (changed) {
     if (k == SMT_K_EXTRACT) {
       out = smt_extract(ctx, args[0], p0, p1);
@@ -718,8 +711,56 @@ static SmtTerm normalize(Norm *nm, SmtTerm t, int pol) {
     }
     free(p);
   }
-  smt_map_put(&nm->memo[pol], t, out);
   return out;
+}
+
+typedef struct {
+  SmtTerm term;
+  int pol;
+} NormItem;
+
+static SmtTerm normalize(Norm *nm, SmtTerm root, int root_pol) {
+  SmtCtx *ctx = nm->ctx;
+  SmtTerm known = normalize_known(nm, root, root_pol);
+  if (known) {
+    return known;
+  }
+  size_t depth = 0, cap = 256u;
+  NormItem *stack = malloc(cap * sizeof(NormItem));
+  stack[depth++] = (NormItem){root, root_pol};
+  while (depth) {
+    NormItem item = stack[depth - 1u];
+    if (normalize_known(nm, item.term, item.pol)) {
+      depth--;
+      continue;
+    }
+    if (normalize_skips(ctx, item.term)) {
+      smt_map_put(&nm->memo[item.pol], item.term, item.term);
+      depth--;
+      continue;
+    }
+    SmtKind k = (SmtKind)ctx->nodes[item.term].kind;
+    int ready = 1;
+    for (unsigned i = ctx->nodes[item.term].nargs; i-- > 0;) {
+      SmtTerm a = smt_arg(ctx, item.term, i);
+      int cpol = child_polarity(ctx, k, item.term, i, item.pol);
+      if (!normalize_known(nm, a, cpol)) {
+        if (depth == cap) {
+          cap *= 2u;
+          stack = realloc(stack, cap * sizeof(NormItem));
+        }
+        stack[depth++] = (NormItem){a, cpol};
+        ready = 0;
+      }
+    }
+    if (ready) {
+      smt_map_put(&nm->memo[item.pol], item.term,
+                  normalize_node(nm, item.term, item.pol));
+      depth--;
+    }
+  }
+  free(stack);
+  return normalize_known(nm, root, root_pol);
 }
 
 static uint64_t node_circuit_size(const SmtCtx *ctx, SmtTerm t) {
@@ -802,7 +843,6 @@ SmtTerm smt_normalize(SmtCtx *ctx, SmtTerm t) {
   nm.ctx = ctx;
   nm.case_budget = 0;
   nm.low = 0;
-  nm.depth = 0;
   for (int i = 0; i < 3; i++) {
     smt_map_init(&nm.memo[i]);
   }

@@ -287,7 +287,7 @@ static SatLit v_slt(Blaster *b, const SatLit *x, const SatLit *y, unsigned w) {
 
 static SatLit v_eq(Blaster *b, const SatLit *x, const SatLit *y, unsigned w) {
   SatLit acc = b->lit_true;
-  for (unsigned i = 0; i < w; i++) {
+  for (unsigned i = w; i-- > 0;) {
     acc = g_and(b, acc, SAT_NEG(g_xor(b, x[i], y[i])));
   }
   return acc;

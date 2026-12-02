@@ -1417,6 +1417,15 @@ static int irv_guard_admits(IRProgram *program, IRFunction *guard,
   return admits;
 }
 
+static int irv_runs_left(int runs, int run, size_t param_count,
+                         const IRFunction *guard,
+                         const IRInterpMachine *before,
+                         const IRInterpMachine *after) {
+  int repeats = param_count == 0 && !guard && !ir_interp_touched_host(before) &&
+                !ir_interp_touched_host(after);
+  return repeats ? run + 1 : runs;
+}
+
 static IRVCheckOutcome irv_check_function_ex(IRProgram *program,
                                           IRFunction *function,
                                           const IRVerifySnapshot *snapshot,
@@ -1468,7 +1477,8 @@ static IRVCheckOutcome irv_check_function_ex(IRProgram *program,
   int stats = irv_stats_enabled();
   const int harvested = irv_harvest_extra_runs(harvest);
   char last_unusable[128] = "";
-  for (int run = 0; run < IRV_INPUT_RUNS + harvested; run++) {
+  int runs = IRV_INPUT_RUNS + harvested;
+  for (int run = 0; run < runs; run++) {
     double t0 = stats ? irv_now_ms() : 0.0;
     IRInterpMachine *machine_before = ir_interp_create(program);
     IRInterpMachine *machine_after = ir_interp_create(program);
@@ -1523,6 +1533,8 @@ static IRVCheckOutcome irv_check_function_ex(IRProgram *program,
     IRVRunOutcome outcome_after =
         irv_run_one(machine_after, function, args_after, param_count,
                     &ret_after, detail_after, sizeof(detail_after));
+    runs = irv_runs_left(runs, run, param_count, guard, machine_before,
+                         machine_after);
     if (stats) {
       double t3 = irv_now_ms();
       g_ms_setup += t1 - t0;

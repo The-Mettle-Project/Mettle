@@ -376,7 +376,28 @@ struct IRInterpMachine {
   } *count_tables;
   size_t count_table_count;
   size_t count_table_capacity;
+
+  int touched_host;
+
+  struct {
+    size_t *slots;
+    size_t mask;
+    IRFunction **functions;
+    size_t function_count;
+    const IRModuleSymbol *symbols;
+    size_t symbol_count;
+    struct IINameSlot *names;
+  } fn_index;
 };
+
+typedef struct IINameSlot {
+  const char *name;
+  size_t entry[2];
+  const IRModuleSymbol *symbol;
+  unsigned known;
+} IINameSlot;
+
+#define II_NAME_SLOTS 256u
 
 static size_t ii_hash(const char *s) {
   size_t h = 1469598103934665603ull;
@@ -385,6 +406,106 @@ static size_t ii_hash(const char *s) {
     h *= 1099511628211ull;
   }
   return h;
+}
+
+static const char *ii_fn_index_name(const IRInterpMachine *machine,
+                                    size_t entry) {
+  if (entry <= machine->fn_index.function_count) {
+    IRFunction *fn = machine->fn_index.functions[entry - 1];
+    return fn ? fn->name : NULL;
+  }
+  const IRModuleSymbol *sym =
+      &machine->fn_index.symbols[entry - 1 - machine->fn_index.function_count];
+  return sym->kind == IR_MODSYM_FUNCTION ? sym->name : NULL;
+}
+
+static size_t *ii_fn_index_probe(IRInterpMachine *machine, const char *name,
+                                 size_t h, int symbols) {
+  size_t i = h & machine->fn_index.mask;
+  size_t split = machine->fn_index.function_count;
+  while (machine->fn_index.slots[i]) {
+    size_t entry = machine->fn_index.slots[i];
+    if ((entry > split) == symbols) {
+      const char *other = ii_fn_index_name(machine, entry);
+      if (other == name || strcmp(other, name) == 0) {
+        return &machine->fn_index.slots[i];
+      }
+    }
+    i = (i + 1) & machine->fn_index.mask;
+  }
+  return &machine->fn_index.slots[i];
+}
+
+static int ii_fn_index_ensure(IRInterpMachine *machine) {
+  IRProgram *program = machine->program;
+  if (machine->fn_index.slots &&
+      machine->fn_index.functions == program->functions &&
+      machine->fn_index.function_count == program->function_count &&
+      machine->fn_index.symbols == program->module_symbols &&
+      machine->fn_index.symbol_count == program->module_symbol_count) {
+    return 1;
+  }
+  free(machine->fn_index.slots);
+  if (!machine->fn_index.names) {
+    machine->fn_index.names =
+        (IINameSlot *)malloc(II_NAME_SLOTS * sizeof(IINameSlot));
+    if (!machine->fn_index.names) {
+      return 0;
+    }
+  }
+  memset(machine->fn_index.names, 0, II_NAME_SLOTS * sizeof(IINameSlot));
+  size_t total = program->function_count + program->module_symbol_count;
+  size_t cap = 16;
+  while (cap < total * 2 + 2) {
+    cap *= 2;
+  }
+  machine->fn_index.slots = (size_t *)calloc(cap, sizeof(size_t));
+  if (!machine->fn_index.slots) {
+    return 0;
+  }
+  machine->fn_index.mask = cap - 1;
+  machine->fn_index.functions = program->functions;
+  machine->fn_index.function_count = program->function_count;
+  machine->fn_index.symbols = program->module_symbols;
+  machine->fn_index.symbol_count = program->module_symbol_count;
+  for (size_t entry = 1; entry <= total; entry++) {
+    const char *name = ii_fn_index_name(machine, entry);
+    if (!name) {
+      continue;
+    }
+    size_t *slot = ii_fn_index_probe(machine, name, ii_hash(name),
+                                     entry > program->function_count);
+    if (!*slot) {
+      *slot = entry;
+    }
+  }
+  return 1;
+}
+
+static IINameSlot *ii_name_slot(IRInterpMachine *machine, const char *name) {
+  unsigned long long key = (unsigned long long)(uintptr_t)name;
+  key = (key >> 3) * 0x9E3779B97F4A7C15ull;
+  IINameSlot *slot = &machine->fn_index.names[key >> 56];
+  if (slot->name != name) {
+    slot->name = name;
+    slot->known = 0;
+  }
+  return slot;
+}
+
+static size_t ii_fn_index_find(IRInterpMachine *machine, const char *name,
+                               int symbols) {
+  if (!ii_fn_index_ensure(machine)) {
+    return 0;
+  }
+  IINameSlot *slot = ii_name_slot(machine, name);
+  unsigned bit = 1u << symbols;
+  if (!(slot->known & bit)) {
+    slot->entry[symbols] =
+        *ii_fn_index_probe(machine, name, ii_hash(name), symbols);
+    slot->known |= bit;
+  }
+  return slot->entry[symbols];
 }
 
 static void ii_env_free(IIEnv *env) {
@@ -496,6 +617,8 @@ void ir_interp_destroy(IRInterpMachine *machine) {
     free(machine->jump_tables[i].target);
   }
   free(machine->jump_tables);
+  free(machine->fn_index.slots);
+  free(machine->fn_index.names);
   ii_env_free(&machine->globals);
   free(machine);
 }
@@ -863,18 +986,14 @@ static unsigned long long ii_function_token(IRInterpMachine *machine,
   if (!machine->program || !name) {
     return 0;
   }
-  for (size_t i = 0; i < machine->program->function_count; i++) {
-    IRFunction *fn = machine->program->functions[i];
-    if (fn && fn->name && strcmp(fn->name, name) == 0) {
-      return II_FN_ADDR_BASE + (unsigned long long)i * II_FN_ADDR_STRIDE;
-    }
+  size_t entry = ii_fn_index_find(machine, name, 0);
+  if (entry) {
+    return II_FN_ADDR_BASE + (unsigned long long)(entry - 1) * II_FN_ADDR_STRIDE;
   }
-  for (size_t i = 0; i < machine->program->module_symbol_count; i++) {
-    const IRModuleSymbol *sym = &machine->program->module_symbols[i];
-    if (sym->kind == IR_MODSYM_FUNCTION && sym->name &&
-        strcmp(sym->name, name) == 0) {
-      return II_XFN_ADDR_BASE + (unsigned long long)i * II_FN_ADDR_STRIDE;
-    }
+  entry = ii_fn_index_find(machine, name, 1);
+  if (entry) {
+    size_t i = entry - 1 - machine->fn_index.function_count;
+    return II_XFN_ADDR_BASE + (unsigned long long)i * II_FN_ADDR_STRIDE;
   }
   return 0;
 }
@@ -1653,8 +1772,18 @@ static int ii_scalar_from_mtlc(const MtlcType *type, int *size, int *is_float,
 
 static const IRModuleSymbol *ii_symbol(IRInterpMachine *machine,
                                        const char *name) {
-  return machine->program ? ir_program_lookup_symbol(machine->program, name)
-                          : NULL;
+  if (!machine->program) {
+    return NULL;
+  }
+  if (!name || !ii_fn_index_ensure(machine)) {
+    return ir_program_lookup_symbol(machine->program, name);
+  }
+  IINameSlot *slot = ii_name_slot(machine, name);
+  if (!(slot->known & 4u)) {
+    slot->symbol = ir_program_lookup_symbol(machine->program, name);
+    slot->known |= 4u;
+  }
+  return slot->symbol;
 }
 
 static unsigned long long ii_global_storage(IRInterpMachine *machine,
@@ -2006,42 +2135,105 @@ static int ii_sym_binary(IRInterpMachine *machine, const IRInstruction *insn,
                          const IRInterpValue *a, const IRInterpValue *b,
                          IRInterpValue *out);
 
+typedef enum {
+  II_BIN_NONE,
+  II_BIN_ADD,
+  II_BIN_SUB,
+  II_BIN_MUL,
+  II_BIN_DIV,
+  II_BIN_REM,
+  II_BIN_AND,
+  II_BIN_OR,
+  II_BIN_XOR,
+  II_BIN_SHL,
+  II_BIN_SHR,
+  II_BIN_EQ,
+  II_BIN_NE,
+  II_BIN_LT,
+  II_BIN_LE,
+  II_BIN_GT,
+  II_BIN_GE,
+  II_BIN_LAND,
+  II_BIN_LOR
+} IIBinOp;
+
+static IIBinOp ii_binop_of(const char *op) {
+  char c0 = op[0];
+  char c1 = c0 ? op[1] : '\0';
+  char c2 = c1 ? op[2] : '\0';
+  if (c1 == '\0') {
+    switch (c0) {
+    case '+': return II_BIN_ADD;
+    case '-': return II_BIN_SUB;
+    case '*': return II_BIN_MUL;
+    case '/': return II_BIN_DIV;
+    case '%': return II_BIN_REM;
+    case '&': return II_BIN_AND;
+    case '|': return II_BIN_OR;
+    case '^': return II_BIN_XOR;
+    case '<': return II_BIN_LT;
+    case '>': return II_BIN_GT;
+    default: return II_BIN_NONE;
+    }
+  }
+  if (c2 != '\0') {
+    return II_BIN_NONE;
+  }
+  if (c0 == '<' && c1 == '<') return II_BIN_SHL;
+  if (c0 == '>' && c1 == '>') return II_BIN_SHR;
+  if (c0 == '=' && c1 == '=') return II_BIN_EQ;
+  if (c0 == '!' && c1 == '=') return II_BIN_NE;
+  if (c0 == '<' && c1 == '=') return II_BIN_LE;
+  if (c0 == '>' && c1 == '=') return II_BIN_GE;
+  if (c0 == '&' && c1 == '&') return II_BIN_LAND;
+  if (c0 == '|' && c1 == '|') return II_BIN_LOR;
+  return II_BIN_NONE;
+}
+
 static int ii_binary(IRInterpMachine *machine, const IRInstruction *insn,
                      const IRInterpValue *a, const IRInterpValue *b,
                      IRInterpValue *out) {
-  const char *op = insn->text ? insn->text : "?";
   if (g_ii_symbolic && machine->num && (a->term || b->term)) {
     return ii_sym_binary(machine, insn, a, b, out);
   }
+  IIBinOp code = ii_binop_of(insn->text ? insn->text : "?");
 
   if (insn->is_float) {
     double x = ii_as_float(a);
     double y = ii_as_float(b);
     int narrow = insn->float_bits == 32;
-    if (strcmp(op, "+") == 0 || strcmp(op, "-") == 0 || strcmp(op, "*") == 0 ||
-        strcmp(op, "/") == 0) {
+    switch (code) {
+    case II_BIN_ADD:
+    case II_BIN_SUB:
+    case II_BIN_MUL:
+    case II_BIN_DIV: {
       double r;
       if (narrow) {
         float fx = (float)x, fy = (float)y;
-        float fr = op[0] == '+' ? fx + fy
-                   : op[0] == '-' ? fx - fy
-                   : op[0] == '*' ? fx * fy
-                                  : fx / fy;
+        float fr = code == II_BIN_ADD   ? fx + fy
+                   : code == II_BIN_SUB ? fx - fy
+                   : code == II_BIN_MUL ? fx * fy
+                                        : fx / fy;
         r = (double)fr;
       } else {
-        r = op[0] == '+' ? x + y : op[0] == '-' ? x - y : op[0] == '*' ? x * y : x / y;
+        r = code == II_BIN_ADD   ? x + y
+            : code == II_BIN_SUB ? x - y
+            : code == II_BIN_MUL ? x * y
+                                 : x / y;
       }
       *out = ii_float_value(r);
       return 1;
     }
-    if (strcmp(op, "==") == 0) { *out = ii_int_value(x == y); return 1; }
-    if (strcmp(op, "!=") == 0) { *out = ii_int_value(x != y); return 1; }
-    if (strcmp(op, "<") == 0)  { *out = ii_int_value(x < y);  return 1; }
-    if (strcmp(op, "<=") == 0) { *out = ii_int_value(x <= y); return 1; }
-    if (strcmp(op, ">") == 0)  { *out = ii_int_value(x > y);  return 1; }
-    if (strcmp(op, ">=") == 0) { *out = ii_int_value(x >= y); return 1; }
-    ii_fail(machine, IR_INTERP_UNSUPPORTED, "float binary op");
-    return 0;
+    case II_BIN_EQ: *out = ii_int_value(x == y); return 1;
+    case II_BIN_NE: *out = ii_int_value(x != y); return 1;
+    case II_BIN_LT: *out = ii_int_value(x < y); return 1;
+    case II_BIN_LE: *out = ii_int_value(x <= y); return 1;
+    case II_BIN_GT: *out = ii_int_value(x > y); return 1;
+    case II_BIN_GE: *out = ii_int_value(x >= y); return 1;
+    default:
+      ii_fail(machine, IR_INTERP_UNSUPPORTED, "float binary op");
+      return 0;
+    }
   }
 
   long long sx = ii_as_int(a);
@@ -2050,66 +2242,64 @@ static int ii_binary(IRInterpMachine *machine, const IRInstruction *insn,
   unsigned long long uy = (unsigned long long)sy;
   int is_unsigned = insn->is_unsigned;
 
-  if (strcmp(op, "+") == 0) { *out = ii_int_value((long long)(ux + uy)); return 1; }
-  if (strcmp(op, "-") == 0) { *out = ii_int_value((long long)(ux - uy)); return 1; }
-  if (strcmp(op, "*") == 0) { *out = ii_int_value((long long)(ux * uy)); return 1; }
-  if (strcmp(op, "&") == 0) { *out = ii_int_value((long long)(ux & uy)); return 1; }
-  if (strcmp(op, "|") == 0) { *out = ii_int_value((long long)(ux | uy)); return 1; }
-  if (strcmp(op, "^") == 0) { *out = ii_int_value((long long)(ux ^ uy)); return 1; }
-  if (strcmp(op, "<<") == 0) {
+  switch (code) {
+  case II_BIN_ADD: *out = ii_int_value((long long)(ux + uy)); return 1;
+  case II_BIN_SUB: *out = ii_int_value((long long)(ux - uy)); return 1;
+  case II_BIN_MUL: *out = ii_int_value((long long)(ux * uy)); return 1;
+  case II_BIN_AND: *out = ii_int_value((long long)(ux & uy)); return 1;
+  case II_BIN_OR: *out = ii_int_value((long long)(ux | uy)); return 1;
+  case II_BIN_XOR: *out = ii_int_value((long long)(ux ^ uy)); return 1;
+  case II_BIN_SHL:
     *out = ii_int_value((long long)(ux << (uy & 63)));
     return 1;
-  }
-  if (strcmp(op, ">>") == 0) {
+  case II_BIN_SHR:
     if (is_unsigned) {
       *out = ii_int_value((long long)(ux >> (uy & 63)));
     } else {
       *out = ii_int_value(sx >> (uy & 63));
     }
     return 1;
-  }
-  if (strcmp(op, "/") == 0 || strcmp(op, "%") == 0) {
+  case II_BIN_DIV:
+  case II_BIN_REM: {
     if (sy == 0) {
       ii_fail(machine, IR_INTERP_TRAP, "integer divide trap");
       return 0;
     }
     if (!is_unsigned && sy == -1) {
-      *out = ii_int_value(op[0] == '/'
+      *out = ii_int_value(code == II_BIN_DIV
                               ? (long long)(0ULL - (unsigned long long)sx)
                               : 0);
       return 1;
     }
     long long q;
     if (is_unsigned) {
-      q = op[0] == '/' ? (long long)(ux / uy) : (long long)(ux % uy);
+      q = code == II_BIN_DIV ? (long long)(ux / uy) : (long long)(ux % uy);
     } else {
-      q = op[0] == '/' ? sx / sy : sx % sy;
+      q = code == II_BIN_DIV ? sx / sy : sx % sy;
     }
     *out = ii_int_value(q);
     return 1;
   }
-  if (strcmp(op, "==") == 0) { *out = ii_int_value(sx == sy); return 1; }
-  if (strcmp(op, "!=") == 0) { *out = ii_int_value(sx != sy); return 1; }
-  if (strcmp(op, "<") == 0) {
+  case II_BIN_EQ: *out = ii_int_value(sx == sy); return 1;
+  case II_BIN_NE: *out = ii_int_value(sx != sy); return 1;
+  case II_BIN_LT:
     *out = ii_int_value(is_unsigned ? ux < uy : sx < sy);
     return 1;
-  }
-  if (strcmp(op, "<=") == 0) {
+  case II_BIN_LE:
     *out = ii_int_value(is_unsigned ? ux <= uy : sx <= sy);
     return 1;
-  }
-  if (strcmp(op, ">") == 0) {
+  case II_BIN_GT:
     *out = ii_int_value(is_unsigned ? ux > uy : sx > sy);
     return 1;
-  }
-  if (strcmp(op, ">=") == 0) {
+  case II_BIN_GE:
     *out = ii_int_value(is_unsigned ? ux >= uy : sx >= sy);
     return 1;
+  case II_BIN_LAND: *out = ii_int_value(sx != 0 && sy != 0); return 1;
+  case II_BIN_LOR: *out = ii_int_value(sx != 0 || sy != 0); return 1;
+  default:
+    ii_fail(machine, IR_INTERP_UNSUPPORTED, "binary op");
+    return 0;
   }
-  if (strcmp(op, "&&") == 0) { *out = ii_int_value(sx != 0 && sy != 0); return 1; }
-  if (strcmp(op, "||") == 0) { *out = ii_int_value(sx != 0 || sy != 0); return 1; }
-  ii_fail(machine, IR_INTERP_UNSUPPORTED, "binary op");
-  return 0;
 }
 
 static int ii_integer_cast_width(const char *type, int *size_out,
@@ -2531,19 +2721,15 @@ static void ii_trace_extern(IRInterpMachine *machine, const char *name,
 
 static IRFunction *ii_find_function(IRInterpMachine *machine,
                                     const char *name) {
-  if (machine->override_name && strcmp(machine->override_name, name) == 0) {
+  if (machine->override_name && (machine->override_name == name ||
+                                 strcmp(machine->override_name, name) == 0)) {
     return machine->override_fn;
   }
   if (!machine->program) {
     return NULL;
   }
-  for (size_t i = 0; i < machine->program->function_count; i++) {
-    IRFunction *fn = machine->program->functions[i];
-    if (fn && fn->name && strcmp(fn->name, name) == 0) {
-      return fn;
-    }
-  }
-  return NULL;
+  size_t entry = ii_fn_index_find(machine, name, 0);
+  return entry ? machine->program->functions[entry - 1] : NULL;
 }
 
 static int ii_type_is_cstring(const MtlcType *type) {
@@ -3835,6 +4021,8 @@ static int ii_extern_call(IRInterpMachine *machine, const char *name,
     int handled =
         II_EXTERN_HANDLERS[h](machine, name, args, arg_count, result);
     if (handled != II_EXTERN_UNHANDLED) {
+      machine->touched_host |= II_EXTERN_HANDLERS[h] == ii_extern_file_stream ||
+                               II_EXTERN_HANDLERS[h] == ii_extern_files;
       return handled;
     }
   }
@@ -7336,6 +7524,10 @@ IRInterpStatus ir_interp_run(IRInterpMachine *machine, IRFunction *function,
     return IR_INTERP_OK;
   }
   return machine->status == IR_INTERP_OK ? IR_INTERP_TRAP : machine->status;
+}
+
+int ir_interp_touched_host(const IRInterpMachine *machine) {
+  return machine && machine->touched_host;
 }
 
 size_t ir_interp_buffer_count(const IRInterpMachine *machine) {
