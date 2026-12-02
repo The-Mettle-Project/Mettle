@@ -1596,6 +1596,29 @@ static int ptx_workgroup_barrier_contract(const IRInstruction *instruction) {
          (instruction->memory_regions & ~supported) == 0;
 }
 
+static void ptx_emit_role_barrier(PtxFn *fn, const IRInstruction *in) {
+  unsigned threads = (unsigned)in->role_size * 32u;
+  char group[24], size[24];
+  if (in->role_instances <= 1) {
+    sb_printf(&fn->body, "\tbar.sync %u, %u;\n", (unsigned)in->role_id,
+              threads);
+    return;
+  }
+  reg_name(PC_B32, new_reg(fn, PC_B32), group);
+  reg_name(PC_B32, new_reg(fn, PC_B32), size);
+  sb_printf(&fn->body,
+            "\tmov.u32 %s, %%tid.x;\n"
+            "\tshr.u32 %s, %s, 5;\n"
+            "\tsub.u32 %s, %s, %u;\n"
+            "\tmov.u32 %s, %u;\n"
+            "\tdiv.u32 %s, %s, %s;\n"
+            "\tadd.u32 %s, %s, %u;\n"
+            "\tbar.sync %s, %u;\n",
+            group, group, group, group, group, (unsigned)in->role_first, size,
+            (unsigned)in->role_size, group, group, size, group, group,
+            (unsigned)in->role_id, group, threads);
+}
+
 static int is_compare_op(const char *t) {
   return !strcmp(t, "<") || !strcmp(t, ">") || !strcmp(t, "<=") ||
          !strcmp(t, ">=") || !strcmp(t, "==") || !strcmp(t, "!=");
@@ -8920,6 +8943,8 @@ static void ptx_emit_device(IRProgram *program, IRFunction *func, PtxFn *fn,
   case IR_OP_BARRIER:
     if (!ptx_workgroup_barrier_contract(in)) {
       fn_error(fn, "PTX: invalid workgroup barrier memory contract");
+    } else if (in->role_size) {
+      ptx_emit_role_barrier(fn, in);
     } else if (in->memory_scope == MTLC_MEMORY_SCOPE_SUBGROUP) {
       // The whole warp; bar.warp.sync also orders the participating
       // threads' memory accesses.

@@ -2659,6 +2659,28 @@ static Type *type_checker_function_return_type(
     func_decl->kernel_block[1] = 1;
     func_decl->kernel_block[2] = 1;
   }
+  if (func_decl->is_kernel && func_decl->kernel_roles.count) {
+    const AstKernelRoles *roles = &func_decl->kernel_roles;
+    const AstKernelRole *last = &roles->roles[roles->count - 1];
+    int subgroups = last->first + last->size * last->instances;
+    if (func_decl->kernel_block[1] > 1 || func_decl->kernel_block[2] > 1) {
+      type_checker_set_error_at_location(
+          checker, declaration->location,
+          "kernel '%s' declares roles, which split a one-dimensional block "
+          "(block = N) by subgroup",
+          func_decl->name);
+      return 0;
+    }
+    if (func_decl->kernel_block[0] != subgroups * 32) {
+      type_checker_set_error_at_location(
+          checker, declaration->location,
+          "kernel '%s' has roles for %d subgroups, %d work items, and a "
+          "block of %d",
+          func_decl->name, subgroups, subgroups * 32,
+          func_decl->kernel_block[0]);
+      return 0;
+    }
+  }
   if (func_decl->numerics_contract) {
     Symbol *contract = symbol_table_lookup(checker->symbol_table,
                                            func_decl->numerics_contract);

@@ -2013,6 +2013,11 @@ static int late_same_instruction(const IRInstruction *a, const IRInstruction *b)
 static void late_copy_kept_fields(IRInstruction *to, const IRInstruction *from) {
   to->uniform_branch = from->uniform_branch;
   to->uniform_value = from->uniform_value;
+  to->uniform_mark = from->uniform_mark;
+  to->role_first = from->role_first;
+  to->role_size = from->role_size;
+  to->role_instances = from->role_instances;
+  to->role_id = from->role_id;
   to->divergent_call = from->divergent_call;
   to->gpu_launch_indirect = from->gpu_launch_indirect;
   to->column_base = from->column_base;

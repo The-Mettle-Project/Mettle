@@ -119,7 +119,8 @@ typedef enum {
   II_STOP_NONE = 0,
   II_STOP_BARRIER,
   II_STOP_COLLECTIVE,
-  II_STOP_WAIT
+  II_STOP_WAIT,
+  II_STOP_ROLE
 } IIStopKind;
 
 typedef struct {
@@ -7609,7 +7610,8 @@ static int ii_exec_function(IRInterpMachine *machine, IRFunction *fn,
                 "barrier outside a dispatched grid");
         goto done;
       }
-      if (!ii_gpu_stop(machine, &frame, pc, insn, II_STOP_BARRIER)) {
+      if (!ii_gpu_stop(machine, &frame, pc, insn,
+                       insn->role_size ? II_STOP_ROLE : II_STOP_BARRIER)) {
         goto done;
       }
       pc++;

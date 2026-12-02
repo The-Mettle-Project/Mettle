@@ -11,7 +11,7 @@ static int ii_gpu_is_collective(const IRInstruction *insn) {
   if (insn->op == IR_OP_TENSOR_MMA || insn->op == IR_OP_TENSOR_SCALE_ROWS) {
     return 1;
   }
-  if (insn->op == IR_OP_BARRIER &&
+  if (insn->op == IR_OP_BARRIER && !insn->role_size &&
       insn->memory_scope == MTLC_MEMORY_SCOPE_SUBGROUP) {
     return 1;
   }
@@ -433,6 +433,7 @@ static int ii_gpu_device_call(IRInterpMachine *machine,
     return 1;
   case MTLC_INTRINSIC_GPU_UNIFORM_WORKGROUP:
   case MTLC_INTRINSIC_GPU_UNIFORM_SUBGROUP:
+  case MTLC_INTRINSIC_GPU_ROLE_TEST:
     if (count < 1) break;
     *out = args[0];
     return 1;
@@ -1465,7 +1466,8 @@ static int ii_gpu_run_warp(IRInterpMachine *machine, IIGpuThread *threads,
     for (long long l = 0; l < lanes; l++) {
       IIGpuThread *thread = &threads[first + l];
       if (thread->finished || thread->stop == II_STOP_BARRIER ||
-          thread->stop == II_STOP_COLLECTIVE) {
+          thread->stop == II_STOP_COLLECTIVE ||
+          thread->stop == II_STOP_ROLE) {
         continue;
       }
       if (thread->stop == II_STOP_WAIT) {
@@ -1509,6 +1511,64 @@ static int ii_gpu_run_warp(IRInterpMachine *machine, IIGpuThread *threads,
   return 1;
 }
 
+static int ii_gpu_role_range(IRInterpMachine *machine, long long t,
+                             const IRInstruction *site, long long count,
+                             long long *lo, long long *hi) {
+  long long warp = t / II_GPU_SUBGROUP;
+  long long offset = warp - (long long)site->role_first;
+  long long span = (long long)site->role_size * (long long)site->role_instances;
+  if (offset < 0 || offset >= span) {
+    snprintf(machine->detail, sizeof(machine->detail),
+             "work item %lld reached the role barrier at line %llu and its "
+             "subgroup %lld is outside that role's subgroups %u to %lld",
+             t, (unsigned long long)site->location.line, warp,
+             (unsigned)site->role_first,
+             (long long)site->role_first + span - 1);
+    machine->status = IR_INTERP_TRAP;
+    return 0;
+  }
+  *lo = ((long long)site->role_first +
+         offset / site->role_size * site->role_size) *
+        II_GPU_SUBGROUP;
+  *hi = *lo + (long long)site->role_size * II_GPU_SUBGROUP;
+  if (*hi > count) {
+    snprintf(machine->detail, sizeof(machine->detail),
+             "the role barrier at line %llu waits for work items %lld to %lld "
+             "and this block has %lld",
+             (unsigned long long)site->location.line, *lo, *hi - 1, count);
+    machine->status = IR_INTERP_TRAP;
+    return 0;
+  }
+  return 1;
+}
+
+static int ii_gpu_release_roles(IRInterpMachine *machine, IIGpuThread *threads,
+                                long long count, int *progress) {
+  for (long long t = 0; t < count; t++) {
+    const IRInstruction *site = threads[t].site;
+    long long lo = 0, hi = 0;
+    int all = 1;
+    if (threads[t].finished || threads[t].stop != II_STOP_ROLE) {
+      continue;
+    }
+    if (!ii_gpu_role_range(machine, t, site, count, &lo, &hi)) {
+      return 0;
+    }
+    for (long long m = lo; m < hi && all; m++) {
+      all = !threads[m].finished && threads[m].stop == II_STOP_ROLE &&
+            threads[m].site->role_id == site->role_id;
+    }
+    if (!all) {
+      continue;
+    }
+    for (long long m = lo; m < hi; m++) {
+      threads[m].stop = II_STOP_NONE;
+    }
+    *progress = 1;
+  }
+  return 1;
+}
+
 static int ii_gpu_run_block(IRInterpMachine *machine, IRFunction *kernel,
                             const IRInterpValue *args, size_t nargs) {
   IIGpuGrid *gpu = &machine->gpu;
@@ -1547,13 +1607,17 @@ static int ii_gpu_run_block(IRInterpMachine *machine, IRFunction *kernel,
   while (ok) {
     int progress = 0;
     long long live = 0, at_barrier = 0, at_collective = 0, waiting = 0;
+    long long at_role = 0;
     const IRInstruction *barrier_site = NULL;
-    size_t barrier_line = 0, other_line = 0;
+    size_t barrier_line = 0, other_line = 0, role_line = 0;
     int mixed_barriers = 0;
     for (long long first = 0; first < count && ok; first += II_GPU_SUBGROUP) {
       long long lanes = count - first < II_GPU_SUBGROUP ? count - first
                                                         : II_GPU_SUBGROUP;
       ok = ii_gpu_run_warp(machine, threads, first, lanes, &progress);
+    }
+    if (ok && !progress) {
+      ok = ii_gpu_release_roles(machine, threads, count, &progress);
     }
     if (!ok) {
       break;
@@ -1567,6 +1631,11 @@ static int ii_gpu_run_block(IRInterpMachine *machine, IRFunction *kernel,
         continue;
       }
       live++;
+      if (thread->stop == II_STOP_ROLE) {
+        at_role++;
+        role_line = thread->barrier_line;
+        continue;
+      }
       if (thread->stop == II_STOP_BARRIER) {
         at_barrier++;
         if (!barrier_site) {
@@ -1592,6 +1661,15 @@ static int ii_gpu_run_block(IRInterpMachine *machine, IRFunction *kernel,
                "the subgroup operation at line %llu was reached by part of its "
                "subgroup; the rest stopped elsewhere or returned",
                (unsigned long long)other_line);
+      machine->status = IR_INTERP_TRAP;
+      ok = 0;
+      break;
+    }
+    if (at_role && !waiting) {
+      snprintf(machine->detail, sizeof(machine->detail),
+               "the role barrier at line %llu was reached by %lld work items "
+               "and the rest of the role returned or stopped elsewhere",
+               (unsigned long long)role_line, at_role);
       machine->status = IR_INTERP_TRAP;
       ok = 0;
       break;

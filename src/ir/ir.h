@@ -194,6 +194,10 @@ typedef struct {
   unsigned char uniform_branch;
   unsigned char uniform_value;
   unsigned char uniform_mark;
+  unsigned short role_first;
+  unsigned short role_size;
+  unsigned short role_instances;
+  unsigned short role_id;
   unsigned char divergent_call;
   uint32_t async_copy_element_count;
   uint32_t async_copy_transaction_bytes;
@@ -235,7 +239,8 @@ typedef struct {
 enum {
   IR_UNIFORM_MARK_NONE = 0,
   IR_UNIFORM_MARK_SUBGROUP = 1,
-  IR_UNIFORM_MARK_WORKGROUP = 2
+  IR_UNIFORM_MARK_WORKGROUP = 2,
+  IR_UNIFORM_MARK_ROLE = 3
 };
 
 enum {

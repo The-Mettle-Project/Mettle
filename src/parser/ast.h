@@ -105,6 +105,22 @@ typedef enum {
 
 struct TypeMetaLayout;
 
+#define AST_KERNEL_ROLES_MAX 8
+#define AST_KERNEL_ROLE_BARRIERS_MAX 15
+
+typedef struct {
+  char name[32];
+  int first;
+  int size;
+  int instances;
+  int barrier_id;
+} AstKernelRole;
+
+typedef struct {
+  AstKernelRole roles[AST_KERNEL_ROLES_MAX];
+  int count;
+} AstKernelRoles;
+
 typedef struct {
   char *module_name;
   char *namespace_alias;
@@ -153,6 +169,7 @@ typedef struct {
   int kernel_block[3];
   ASTNode *kernel_block_expression;
   int kernel_threads_per_item;
+  AstKernelRoles kernel_roles;
   char *link_name;
   char **type_params;
   char **type_param_traits;
@@ -358,6 +375,7 @@ typedef struct {
   struct Type *callee_closure_env;
   const char *effect_signature;
   int is_gpu_index;
+  int is_role_test;
   int is_gpu_atomic;
   MtlcAddressSpace atomic_address_space;
   MtlcMemoryOrder atomic_memory_order;
@@ -439,6 +457,10 @@ typedef struct {
   AstMemoryOrder memory_order;
   /* Execution scope: 0 for the whole workgroup, 1 for the subgroup. */
   int subgroup;
+  int role_first;
+  int role_size;
+  int role_instances;
+  int role_id;
 } BarrierStatement;
 
 typedef struct {

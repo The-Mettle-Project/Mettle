@@ -177,6 +177,7 @@ static ASTNode *ast_clone_method_declaration(ASTNode *clone, const ASTNode *node
           ? ast_clone_node(src->kernel_block_expression)
           : NULL;
   dst->kernel_threads_per_item = src->kernel_threads_per_item;
+  dst->kernel_roles = src->kernel_roles;
   dst->link_name = ast_copy_string(src->link_name);
   dst->type_param_count = src->type_param_count;
   dst->type_params = ast_copy_string_array(src->type_params, src->type_param_count);
@@ -337,6 +338,7 @@ static ASTNode *ast_clone_function_call(ASTNode *clone, const ASTNode *node) {
   dst->function_name = ast_intern_string(src->function_name);
   dst->argument_count = src->argument_count;
   dst->is_gpu_index = src->is_gpu_index;
+  dst->is_role_test = src->is_role_test;
   dst->is_gpu_atomic = src->is_gpu_atomic;
   dst->atomic_address_space = src->atomic_address_space;
   dst->atomic_memory_order = src->atomic_memory_order;
@@ -586,8 +588,14 @@ static ASTNode *ast_clone_barrier_statement(ASTNode *clone, const ASTNode *node)
                              src->memory_regions, src->memory_order,
                              node->location)
                        : NULL;
-  if (built && built->data)
-    ((BarrierStatement *)built->data)->subgroup = src->subgroup;
+  if (built && built->data) {
+    BarrierStatement *dst = (BarrierStatement *)built->data;
+    dst->subgroup = src->subgroup;
+    dst->role_first = src->role_first;
+    dst->role_size = src->role_size;
+    dst->role_instances = src->role_instances;
+    dst->role_id = src->role_id;
+  }
   free(clone);
   return built;
 }
@@ -2083,6 +2091,7 @@ ASTNode *ast_create_function_declaration(const char *name, char **param_names,
   func_decl->kernel_block[2] = 0;
   func_decl->kernel_block_expression = NULL;
   func_decl->kernel_threads_per_item = 0;
+  memset(&func_decl->kernel_roles, 0, sizeof(func_decl->kernel_roles));
   func_decl->link_name = NULL;
   func_decl->type_params = NULL;
   func_decl->type_param_traits = NULL;
@@ -2469,6 +2478,7 @@ ASTNode *ast_create_call_expression(const char *function_name,
   call_expr->callee_closure_env = NULL;
   call_expr->effect_signature = NULL;
   call_expr->is_gpu_index = 0;
+  call_expr->is_role_test = 0;
   call_expr->is_gpu_atomic = 0;
   call_expr->atomic_address_space = MTLC_ADDRESS_SPACE_DEFAULT;
   call_expr->atomic_memory_order = MTLC_MEMORY_ORDER_DEFAULT;
@@ -2624,6 +2634,10 @@ ASTNode *ast_create_barrier_statement(unsigned memory_regions,
   barrier->memory_regions = memory_regions;
   barrier->memory_order = memory_order;
   barrier->subgroup = 0;
+  barrier->role_first = 0;
+  barrier->role_size = 0;
+  barrier->role_instances = 0;
+  barrier->role_id = 0;
   node->data = barrier;
   return node;
 }
@@ -2966,6 +2980,7 @@ ASTNode *ast_create_method_call(ASTNode *object, const char *method_name,
   call_expr->callee_closure_env = NULL;
   call_expr->effect_signature = NULL;
   call_expr->is_gpu_index = 0;
+  call_expr->is_role_test = 0;
   call_expr->is_gpu_atomic = 0;
   call_expr->atomic_address_space = MTLC_ADDRESS_SPACE_DEFAULT;
   call_expr->atomic_memory_order = MTLC_MEMORY_ORDER_DEFAULT;

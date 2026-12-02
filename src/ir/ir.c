@@ -91,6 +91,7 @@ static const IRIntrinsicName g_ir_intrinsics[] = {
     {"f2bf", MTLC_INTRINSIC_GPU_F2BF, 1},
     {"workgroup_uniform", MTLC_INTRINSIC_GPU_UNIFORM_WORKGROUP, 1},
     {"subgroup_uniform", MTLC_INTRINSIC_GPU_UNIFORM_SUBGROUP, 1},
+    {"gpu_role_test", MTLC_INTRINSIC_GPU_ROLE_TEST, 1},
     {"workgroup_uniform_u32", MTLC_INTRINSIC_GPU_WORKGROUP_UNIFORM_U32, 1},
     {"gpu_print", MTLC_INTRINSIC_GPU_PRINT, 1},
     {"gpu_print_i32", MTLC_INTRINSIC_GPU_PRINT_I32, 2},
@@ -3133,7 +3134,8 @@ static int ir_format_gpu_line(const IRInstruction *instruction,
             ? "global"
             : "none";
     written = snprintf(buffer, buffer_size, "barrier.%s %s %s",
-                       instruction->memory_scope == MTLC_MEMORY_SCOPE_SUBGROUP
+                       instruction->role_size ? "role"
+                       : instruction->memory_scope == MTLC_MEMORY_SCOPE_SUBGROUP
                            ? "subgroup"
                            : "workgroup",
                        ir_memory_order_name(instruction->memory_order), regions);
@@ -5675,6 +5677,7 @@ typedef struct {
   unsigned char rank;
   unsigned char lane_affine;
   unsigned char subgroup_width;
+  unsigned char role_test;
 } IRGpuUniformSlot;
 
 typedef struct {
@@ -5956,6 +5959,7 @@ static unsigned char ir_gpu_intrinsic_result_uniformity(
   case MTLC_INTRINSIC_GPU_F2H2:
   case MTLC_INTRINSIC_GPU_BF2F:
   case MTLC_INTRINSIC_GPU_F2BF:
+  case MTLC_INTRINSIC_GPU_ROLE_TEST:
     return ir_gpu_uniform_arguments(map, instruction);
   case MTLC_INTRINSIC_GPU_WORKGROUP_UNIFORM_U32:
   case MTLC_INTRINSIC_GPU_UNIFORM_WORKGROUP:
@@ -6080,6 +6084,67 @@ static unsigned char ir_gpu_instruction_result_uniformity(
   }
 }
 
+static int ir_gpu_operand_is_role_test(const IRGpuUniformMap *map,
+                                       const IROperand *operand) {
+  const IRGpuUniformSlot *slot = ir_gpu_uniform_operand_slot(map, operand);
+  return slot && slot->role_test;
+}
+
+static int ir_gpu_operand_is_constant(const IROperand *operand) {
+  return operand->kind == IR_OPERAND_INT || operand->kind == IR_OPERAND_NONE;
+}
+
+static int ir_gpu_instruction_is_role_test(const IRGpuUniformMap *map,
+                                           const IRInstruction *instruction) {
+  int lhs_role = ir_gpu_operand_is_role_test(map, &instruction->lhs);
+  int rhs_role = ir_gpu_operand_is_role_test(map, &instruction->rhs);
+  switch (instruction->op) {
+  case IR_OP_CALL:
+    return instruction->intrinsic == MTLC_INTRINSIC_GPU_ROLE_TEST;
+  case IR_OP_ASSIGN:
+    return instruction->uniform_mark == IR_UNIFORM_MARK_ROLE || lhs_role;
+  case IR_OP_CAST:
+  case IR_OP_UNARY:
+    return lhs_role;
+  case IR_OP_BINARY:
+  case IR_OP_SELECT:
+    return (lhs_role || rhs_role) &&
+           (lhs_role || ir_gpu_operand_is_constant(&instruction->lhs)) &&
+           (rhs_role || ir_gpu_operand_is_constant(&instruction->rhs));
+  default:
+    return 0;
+  }
+}
+
+static void ir_gpu_uniform_map_mark_role_tests(const IRFunction *function,
+                                               IRGpuUniformMap *map) {
+  for (size_t i = 0; i < function->instruction_count; i++) {
+    const IRInstruction *instruction = &function->instructions[i];
+    IRGpuUniformSlot *slot =
+        ir_gpu_instruction_defines_dest(instruction)
+            ? ir_gpu_uniform_slot(map, instruction->dest.name, 0)
+            : NULL;
+    if (slot && instruction->op != IR_OP_DECLARE_LOCAL) slot->role_test = 1;
+  }
+  for (size_t round = 0; round <= function->instruction_count; round++) {
+    int changed = 0;
+    for (size_t i = 0; i < function->instruction_count; i++) {
+      const IRInstruction *instruction = &function->instructions[i];
+      IRGpuUniformSlot *slot =
+          ir_gpu_instruction_defines_dest(instruction) &&
+                  instruction->op != IR_OP_DECLARE_LOCAL
+              ? ir_gpu_uniform_slot(map, instruction->dest.name, 0)
+              : NULL;
+      if (slot && slot->role_test &&
+          !ir_gpu_instruction_is_role_test(map, instruction)) {
+        slot->role_test = 0;
+        changed = 1;
+      }
+    }
+    if (!changed) return;
+  }
+}
+
 static int ir_gpu_uniform_map_build(const IRProgram *program,
                                     const IRFunction *function,
                                     const unsigned char *parameter_ranks,
@@ -6114,6 +6179,7 @@ static int ir_gpu_uniform_map_build(const IRProgram *program,
     }
   }
   ir_gpu_uniform_map_mark_lane_shapes(function, map);
+  ir_gpu_uniform_map_mark_role_tests(function, map);
 
   for (size_t round = 0; round <= function->instruction_count; round++) {
     int changed = 0;
@@ -6281,6 +6347,7 @@ static int ir_gpu_validate_function_uniformity(
   unsigned char *from_first = NULL;
   unsigned char *from_second = NULL;
   unsigned char *block_divergence = NULL;
+  unsigned char *role_divergence = NULL;
   size_t *queue = NULL;
   int ok = 0;
   if (!function || !out_requirement ||
@@ -6301,9 +6368,10 @@ static int ir_gpu_validate_function_uniformity(
   from_first = calloc(storage, 1);
   from_second = calloc(storage, 1);
   block_divergence = calloc(storage, 1);
+  role_divergence = calloc(storage, 1);
   queue = malloc(storage * sizeof(*queue));
   if (!entry_reachable || !from_first || !from_second ||
-      !block_divergence || !queue) {
+      !block_divergence || !role_divergence || !queue) {
     ir_gpu_graph_fail(builder,
                       "out of memory analyzing GPU collective control flow");
     goto done;
@@ -6334,13 +6402,22 @@ static int ir_gpu_validate_function_uniformity(
       if (rhs_rank > branch_rank) branch_rank = rhs_rank;
     }
     if (branch_rank == IR_GPU_UNIFORM_WORKGROUP) continue;
+    int role_branch =
+        ir_gpu_operand_is_role_test(&uniformity, &branch->lhs) &&
+        (branch->op == IR_OP_BRANCH_ZERO ||
+         ir_gpu_operand_is_constant(&branch->rhs));
     ir_gpu_cfg_reachable(function, block->successors[0], from_first, queue);
     ir_gpu_cfg_reachable(function, block->successors[1], from_second, queue);
     for (size_t controlled = 0; controlled < blocks; controlled++) {
-      if (entry_reachable[controlled] &&
-          (from_first[controlled] != from_second[controlled]) &&
-          branch_rank > block_divergence[controlled]) {
+      if (!entry_reachable[controlled] ||
+          from_first[controlled] == from_second[controlled]) {
+        continue;
+      }
+      if (branch_rank > block_divergence[controlled]) {
         block_divergence[controlled] = branch_rank;
+      }
+      if (!role_branch && branch_rank > role_divergence[controlled]) {
+        role_divergence[controlled] = branch_rank;
       }
     }
   }
@@ -6362,6 +6439,19 @@ static int ir_gpu_validate_function_uniformity(
       unsigned char allowed = needed == IR_GPU_COLLECTIVE_WORKGROUP
                                   ? IR_GPU_UNIFORM_WORKGROUP
                                   : IR_GPU_UNIFORM_SUBGROUP;
+      if (instruction->op == IR_OP_BARRIER && instruction->role_size) {
+        if (role_divergence[b] > IR_GPU_UNIFORM_WORKGROUP) {
+          ir_gpu_graph_fail(
+              builder,
+              "GPU collective uniformity violation in '%s'%s: a role barrier "
+              "is control-dependent on a %s condition that is not a role "
+              "test, so part of the role can miss it",
+              function->name ? function->name : "?", location,
+              ir_gpu_uniformity_rank_name(role_divergence[b]));
+          goto done;
+        }
+        continue;
+      }
       if (block_divergence[b] > allowed) {
         ir_gpu_graph_fail(
             builder,
@@ -6496,6 +6586,7 @@ done:
   free(from_first);
   free(from_second);
   free(block_divergence);
+  free(role_divergence);
   free(queue);
   ir_gpu_uniform_map_destroy(&uniformity);
   return ok;
@@ -6781,13 +6872,16 @@ void ir_program_lower_uniform_marks(IRProgram *program) {
       IRInstruction *instruction = &function->instructions[i];
       if (instruction->op != IR_OP_CALL || instruction->argument_count != 1 ||
           (instruction->intrinsic != MTLC_INTRINSIC_GPU_UNIFORM_WORKGROUP &&
-           instruction->intrinsic != MTLC_INTRINSIC_GPU_UNIFORM_SUBGROUP)) {
+           instruction->intrinsic != MTLC_INTRINSIC_GPU_UNIFORM_SUBGROUP &&
+           instruction->intrinsic != MTLC_INTRINSIC_GPU_ROLE_TEST)) {
         continue;
       }
       instruction->uniform_mark =
           instruction->intrinsic == MTLC_INTRINSIC_GPU_UNIFORM_WORKGROUP
               ? IR_UNIFORM_MARK_WORKGROUP
-              : IR_UNIFORM_MARK_SUBGROUP;
+          : instruction->intrinsic == MTLC_INTRINSIC_GPU_UNIFORM_SUBGROUP
+              ? IR_UNIFORM_MARK_SUBGROUP
+              : IR_UNIFORM_MARK_ROLE;
       ir_operand_destroy(&instruction->lhs);
       ir_operand_destroy(&instruction->rhs);
       instruction->lhs = instruction->arguments[0];

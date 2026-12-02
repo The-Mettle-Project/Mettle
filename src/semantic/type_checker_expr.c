@@ -823,6 +823,15 @@ static Type *type_checker_uniform_mark_builtin(TypeChecker *checker,
                                                int *handled) {
   Type *value_type;
   *handled = 0;
+  if (call && call->function_name && !call->object && !call->is_role_test &&
+      strcmp(call->function_name, "gpu_role_test") == 0) {
+    *handled = 1;
+    type_checker_set_error_at_location(
+        checker, expression->location,
+        "'gpu_role_test' is what 'role.NAME' becomes in a kernel that "
+        "declares roles; write the role");
+    return NULL;
+  }
   if (!call || !call->function_name || call->object ||
       (strcmp(call->function_name, "workgroup_uniform") != 0 &&
        strcmp(call->function_name, "subgroup_uniform") != 0) ||

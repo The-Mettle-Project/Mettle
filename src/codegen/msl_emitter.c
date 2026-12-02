@@ -3509,7 +3509,12 @@ static void emit_barrier(MslFn *fn, const IRInstruction *in) {
     }
     strcat(flags, "mem_flags::mem_device");
   }
-  if (in->memory_scope == MTLC_MEMORY_SCOPE_SUBGROUP) {
+  if (in->role_size) {
+    mod_error(fn->m,
+              "Metal: '%s' has a role barrier, and Metal has no barrier "
+              "between a SIMD group and the whole threadgroup",
+              fn_name(fn));
+  } else if (in->memory_scope == MTLC_MEMORY_SCOPE_SUBGROUP) {
     line(fn, "simdgroup_barrier(%s);", flags);
   } else if (in->memory_scope == MTLC_MEMORY_SCOPE_WORKGROUP ||
              in->memory_scope == MTLC_MEMORY_SCOPE_DEFAULT) {

@@ -698,6 +698,7 @@ static int ii_sym_device_call(IRInterpMachine *machine,
   case MTLC_INTRINSIC_GPU_WORKGROUP_UNIFORM_U32:
   case MTLC_INTRINSIC_GPU_UNIFORM_WORKGROUP:
   case MTLC_INTRINSIC_GPU_UNIFORM_SUBGROUP:
+  case MTLC_INTRINSIC_GPU_ROLE_TEST:
     *out = args[0];
     return 1;
   case MTLC_INTRINSIC_GPU_F32_TO_BITS:

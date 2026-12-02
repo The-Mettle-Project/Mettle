@@ -1,0 +1,73 @@
+kernel(block = 160, roles = (compute: 4, loader: 1)) split(
+    x: float32 global*, out: float32 global*, rounds: int32) {
+  workgroup var stage: float32[128];
+  workgroup var ready: uint32[1];
+  var lane: int32 = thread.x;
+  if (role.loader) {
+    if (lane == 128) { ready[0] = (uint32)rounds; }
+    return;
+  }
+  var r: int32 = 0;
+  var sum: float32 = 0.0;
+  while (r < rounds) {
+    stage[lane] = x[block.x * 128 + lane] + (float32)r;
+    barrier(role: compute, acq_rel);
+    sum = sum + stage[127 - lane];
+    barrier(role: compute, acq_rel);
+    r = r + 1;
+  }
+  out[block.x * 128 + lane] = sum;
+}
+
+kernel(block = 256, roles = (pair[4]: 2)) pairs(
+    x: float32 global*, out: float32 global*) {
+  workgroup var stage: float32[256];
+  var lane: int32 = thread.x;
+  var group: uint32 = role.pair.instance;
+  var within: uint32 = role.pair.subgroup;
+  stage[lane] = x[lane];
+  barrier(role: pair, acq_rel);
+  var other: int32 = (int32)(group * (uint32)64 + ((uint32)1 - within) * (uint32)32) + (lane & 31);
+  out[lane] = stage[other];
+}
+
+@test fn compute_warps_meet_without_the_loader() -> int32 {
+  var x: float32[256];
+  var out: float32[256];
+  var i: int32 = 0;
+  while (i < 256) {
+    x[i] = (float32)i;
+    out[i] = 0.0;
+    i = i + 1;
+  }
+  dispatch split[grid: (2, 1, 1), block: (160, 1, 1)](
+      (float32 global*)&x[0], (float32 global*)&out[0], 3);
+  i = 0;
+  while (i < 256) {
+    var mirror: int32 = (i / 128) * 128 + 127 - (i % 128);
+    if (out[i] != (float32)(mirror * 3 + 3)) { return 1 + i; }
+    i = i + 1;
+  }
+  return 0;
+}
+
+@test fn each_pair_meets_on_its_own_barrier() -> int32 {
+  var x: float32[256];
+  var out: float32[256];
+  var i: int32 = 0;
+  while (i < 256) {
+    x[i] = (float32)i;
+    out[i] = 0.0;
+    i = i + 1;
+  }
+  dispatch pairs[grid: (1, 1, 1), block: (256, 1, 1)](
+      (float32 global*)&x[0], (float32 global*)&out[0]);
+  i = 0;
+  while (i < 256) {
+    var partner: int32 = i + 32;
+    if ((i / 32) % 2 == 1) { partner = i - 32; }
+    if (out[i] != (float32)partner) { return 1 + i; }
+    i = i + 1;
+  }
+  return 0;
+}

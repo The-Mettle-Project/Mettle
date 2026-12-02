@@ -30,6 +30,7 @@ typedef struct {
   const char *source_filename;
   int gpu_mode;
   int in_kernel_body;
+  const AstKernelRoles *kernel_roles;
   int comptime_depth;
   ASTNode *pending_composed_names[32];
   size_t pending_composed_count;

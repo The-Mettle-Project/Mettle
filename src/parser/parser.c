@@ -26,6 +26,17 @@ static ASTNode *parser_finish_loop(Parser *parser, ASTNode *loop,
 static int parser_brace_opens_aggregate(Parser *parser,
                                         int empty_is_aggregate);
 static ASTNode *parser_parse_postfix_from(Parser *parser, ASTNode *expr);
+static const AstKernelRole *parser_find_kernel_role(Parser *parser,
+                                                    const char *name);
+static ASTNode *parser_role_expression(Parser *parser, const AstKernelRole *role,
+                                       SourceLocation location);
+
+static void parser_set_role_error(Parser *parser, const char *format,
+                                  const char *name) {
+  char message[192];
+  snprintf(message, sizeof(message), format, name);
+  parser_set_error(parser, message);
+}
 static ASTNode *parser_parse_binary_from(Parser *parser, ASTNode *left,
                                          int min_precedence);
 static void parser_sink_function_body(Parser *parser, ASTNode *body,
@@ -206,6 +217,7 @@ Parser *parser_create_with_error_reporter(Lexer *lexer,
   parser->source_filename = error_reporter_current_filename(error_reporter);
   parser->gpu_mode = 0;
   parser->in_kernel_body = 0;
+  parser->kernel_roles = NULL;
   parser->comptime_depth = 0;
   parser->pending_composed_count = 0;
   parser->expression_depth = 0;
@@ -6483,12 +6495,33 @@ static ASTNode *parser_parse_postfix_from(Parser *parser, ASTNode *expr) {
       parser_advance(parser);
 
       const char *gpu_intr = NULL;
+      const AstKernelRole *role = NULL;
       if ((parser->gpu_mode || parser->in_kernel_body) &&
           expr->type == AST_IDENTIFIER && expr->data) {
         gpu_intr =
             parser_gpu_index_intrinsic(((Identifier *)expr->data)->name, member);
+        if (parser->in_kernel_body && parser->kernel_roles &&
+            parser->kernel_roles->count &&
+            strcmp(((Identifier *)expr->data)->name, "role") == 0) {
+          role = parser_find_kernel_role(parser, member);
+          if (!role) {
+            parser_set_role_error(parser, "This kernel declares no role '%s'",
+                                  member);
+            free(member);
+            ast_destroy_node(expr);
+            return NULL;
+          }
+        }
       }
-      if (gpu_intr) {
+      if (role) {
+        ASTNode *test = parser_role_expression(parser, role, location);
+        ast_destroy_node(expr);
+        free(member);
+        if (!test) {
+          return NULL;
+        }
+        expr = test;
+      } else if (gpu_intr) {
         ASTNode *call = ast_create_call_expression(gpu_intr, NULL, 0, location);
         ast_destroy_node(expr);
         free(member);
@@ -7044,6 +7077,7 @@ ASTNode *parser_parse_barrier_statement(Parser *parser) {
   AstMemoryOrder order = AST_MEMORY_ORDER_SEQ_CST;
   int saw_order = 0;
   int subgroup = 0;
+  const AstKernelRole *role = NULL;
   parser_advance(parser);
   if (!parser_expect(parser, TOKEN_LPAREN)) return NULL;
   while (parser->current_token.type != TOKEN_RPAREN &&
@@ -7056,9 +7090,39 @@ ASTNode *parser_parse_barrier_statement(Parser *parser) {
     unsigned region = 0;
     AstMemoryOrder parsed_order = AST_MEMORY_ORDER_SEQ_CST;
     int is_order = 0;
+    if (strcmp(item, "role") == 0 && parser->peek_token.type == TOKEN_COLON) {
+      if (role || subgroup) {
+        parser_set_error(parser, "Duplicate barrier execution scope");
+        return NULL;
+      }
+      parser_advance(parser);
+      parser_advance(parser);
+      role = parser->current_token.value
+                 ? parser_find_kernel_role(parser, parser->current_token.value)
+                 : NULL;
+      if (!role) {
+        parser_set_role_error(parser, "This kernel declares no role '%s'",
+                              parser->current_token.value
+                                  ? parser->current_token.value
+                                  : "");
+        return NULL;
+      }
+      parser_advance(parser);
+      if (parser->current_token.type == TOKEN_COMMA) {
+        parser_advance(parser);
+        if (parser->current_token.type == TOKEN_RPAREN) {
+          parser_set_error(parser, "Trailing comma in barrier contract");
+          return NULL;
+        }
+      } else if (parser->current_token.type != TOKEN_RPAREN) {
+        parser_set_error(parser, "Expected ',' or ')' in barrier contract");
+        return NULL;
+      }
+      continue;
+    }
     if (strcmp(item, "subgroup") == 0) {
       // Execution scope, not a memory region: only the subgroup waits.
-      if (subgroup) {
+      if (subgroup || role) {
         parser_set_error(parser, "Duplicate barrier execution scope");
         return NULL;
       }
@@ -7129,7 +7193,16 @@ ASTNode *parser_parse_barrier_statement(Parser *parser) {
   if (regions == 0) regions = AST_MEMORY_REGION_WORKGROUP;
   parser_expect_statement_end(parser);
   ASTNode *node = ast_create_barrier_statement(regions, order, location);
-  if (node && node->data) ((BarrierStatement *)node->data)->subgroup = subgroup;
+  if (node && node->data) {
+    BarrierStatement *barrier = (BarrierStatement *)node->data;
+    barrier->subgroup = subgroup;
+    if (role) {
+      barrier->role_first = role->first;
+      barrier->role_size = role->size;
+      barrier->role_instances = role->instances;
+      barrier->role_id = role->barrier_id;
+    }
+  }
   return node;
 }
 
@@ -7260,10 +7333,170 @@ fail:
   return 0;
 }
 
+static const AstKernelRole *parser_find_kernel_role(Parser *parser,
+                                                    const char *name) {
+  const AstKernelRoles *roles = parser->kernel_roles;
+  for (int i = 0; roles && name && i < roles->count; i++) {
+    if (strcmp(roles->roles[i].name, name) == 0) return &roles->roles[i];
+  }
+  return NULL;
+}
+
+static ASTNode *parser_role_subgroup_offset(const AstKernelRole *role,
+                                            SourceLocation location) {
+  ASTNode *thread = ast_create_call_expression("gpu_tid_x", NULL, 0, location);
+  ASTNode *warp;
+  ASTNode *index;
+  if (!thread) return NULL;
+  ((CallExpression *)thread->data)->is_gpu_index = 1;
+  warp = ast_create_binary_expression(
+      thread, ">>", ast_create_number_literal(5, location, 10), location);
+  index = warp ? ast_create_cast_expression("uint32", warp, location) : NULL;
+  if (!index) return NULL;
+  return ast_create_binary_expression(
+      index, "-",
+      ast_create_cast_expression(
+          "uint32", ast_create_number_literal(role->first, location, 10),
+          location),
+      location);
+}
+
+static ASTNode *parser_role_expression(Parser *parser, const AstKernelRole *role,
+                                       SourceLocation location) {
+  ASTNode *offset = parser_role_subgroup_offset(role, location);
+  const char *part = NULL;
+  if (!offset) return NULL;
+  if (parser->current_token.type == TOKEN_DOT &&
+      parser->peek_token.value &&
+      (strcmp(parser->peek_token.value, "instance") == 0 ||
+       strcmp(parser->peek_token.value, "subgroup") == 0)) {
+    parser_advance(parser);
+    part = strcmp(parser->current_token.value, "instance") == 0 ? "/" : "%";
+    parser_advance(parser);
+    return ast_create_binary_expression(
+        offset, part,
+        ast_create_cast_expression(
+            "uint32", ast_create_number_literal(role->size, location, 10),
+            location),
+        location);
+  }
+  {
+    ASTNode *inside = ast_create_binary_expression(
+        offset, "<",
+        ast_create_cast_expression(
+            "uint32",
+            ast_create_number_literal((long long)role->size * role->instances,
+                                      location, 10),
+            location),
+        location);
+    ASTNode *call;
+    if (!inside) return NULL;
+    call = ast_create_call_expression("gpu_role_test", &inside, 1, location);
+    if (!call) {
+      ast_destroy_node(inside);
+      return NULL;
+    }
+    ((CallExpression *)call->data)->is_role_test = 1;
+    return call;
+  }
+}
+
+static int parser_parse_kernel_roles(Parser *parser, AstKernelRoles *roles) {
+  int next_subgroup = 0;
+  int next_barrier = 1;
+  if (!parser_expect(parser, TOKEN_EQUALS) ||
+      !parser_expect(parser, TOKEN_LPAREN)) {
+    return 0;
+  }
+  while (parser->current_token.type != TOKEN_RPAREN) {
+    AstKernelRole *role;
+    long long value;
+    if (roles->count) {
+      if (!parser_expect(parser, TOKEN_COMMA)) return 0;
+    }
+    if (parser->current_token.type != TOKEN_IDENTIFIER ||
+        !parser->current_token.value) {
+      parser_set_error(parser,
+                       "Expected a role name (roles = (compute: 8, loader: 1))");
+      return 0;
+    }
+    if (roles->count >= AST_KERNEL_ROLES_MAX) {
+      parser_set_error(parser, "A kernel has at most 8 roles");
+      return 0;
+    }
+    if (strlen(parser->current_token.value) >= sizeof(roles->roles[0].name)) {
+      parser_set_error(parser, "A role name is at most 31 characters");
+      return 0;
+    }
+    for (int i = 0; i < roles->count; i++) {
+      if (strcmp(roles->roles[i].name, parser->current_token.value) == 0) {
+        parser_set_role_error(parser, "Role '%s' is declared twice",
+                              roles->roles[i].name);
+        return 0;
+      }
+    }
+    role = &roles->roles[roles->count];
+    memset(role, 0, sizeof(*role));
+    strcpy(role->name, parser->current_token.value);
+    role->instances = 1;
+    parser_advance(parser);
+    if (parser->current_token.type == TOKEN_LBRACKET) {
+      parser_advance(parser);
+      if (parser->current_token.type != TOKEN_NUMBER) {
+        parser_set_role_error(
+            parser, "Expected how many groups role '%s' has (pair[4]: 2)",
+            role->name);
+        return 0;
+      }
+      value = strtoll(parser->current_token.value, NULL, 0);
+      if (value < 1 || value > AST_KERNEL_ROLE_BARRIERS_MAX) {
+        parser_set_role_error(parser, "Role '%s' has between 1 and 15 groups",
+                              role->name);
+        return 0;
+      }
+      role->instances = (int)value;
+      parser_advance(parser);
+      if (!parser_expect(parser, TOKEN_RBRACKET)) return 0;
+    }
+    if (!parser_expect(parser, TOKEN_COLON)) return 0;
+    if (parser->current_token.type != TOKEN_NUMBER) {
+      parser_set_role_error(
+          parser, "Expected how many subgroups role '%s' takes", role->name);
+      return 0;
+    }
+    value = strtoll(parser->current_token.value, NULL, 0);
+    if (value < 1 || value > 32) {
+      parser_set_role_error(parser,
+                            "Role '%s' takes between 1 and 32 subgroups",
+                            role->name);
+      return 0;
+    }
+    role->size = (int)value;
+    role->first = next_subgroup;
+    role->barrier_id = next_barrier;
+    next_subgroup += role->size * role->instances;
+    next_barrier += role->instances;
+    if (next_barrier > AST_KERNEL_ROLE_BARRIERS_MAX + 1) {
+      parser_set_error(parser,
+                       "A kernel's roles have at most 15 groups between them, "
+                       "one barrier each");
+      return 0;
+    }
+    parser_advance(parser);
+    roles->count++;
+  }
+  if (!roles->count) {
+    parser_set_error(parser, "A kernel's role list names at least one role");
+    return 0;
+  }
+  return parser_expect(parser, TOKEN_RPAREN);
+}
+
 static int parser_parse_kernel_attributes(Parser *parser,
                                           int *kernel_block,
                                           ASTNode **block_expression,
-                                          int *kernel_threads_per_item) {
+                                          int *kernel_threads_per_item,
+                                          AstKernelRoles *roles) {
   parser_advance(parser);
   if (parser->current_token.type != TOKEN_IDENTIFIER ||
       strcmp(parser->current_token.value, "block") != 0) {
@@ -7329,13 +7562,21 @@ static int parser_parse_kernel_attributes(Parser *parser,
                      "Kernel block volume must not exceed 1024 work-items");
     return 0;
   }
-  if (parser->current_token.type == TOKEN_COMMA) {
+  while (parser->current_token.type == TOKEN_COMMA) {
     parser_advance(parser);
+    if (parser->current_token.type == TOKEN_IDENTIFIER &&
+        strcmp(parser->current_token.value, "roles") == 0 && !roles->count) {
+      parser_advance(parser);
+      if (!parser_parse_kernel_roles(parser, roles)) return 0;
+      continue;
+    }
     if (parser->current_token.type != TOKEN_IDENTIFIER ||
-        strcmp(parser->current_token.value, "per") != 0) {
+        strcmp(parser->current_token.value, "per") != 0 ||
+        *kernel_threads_per_item) {
       parser_set_error(parser,
-                       "Expected 'per' after the kernel block shape "
-                       "(kernel(block = N, per = warp))");
+                       "Expected 'per' or 'roles' after the kernel block shape "
+                       "(kernel(block = N, per = warp), "
+                       "kernel(block = N, roles = (compute: 8, loader: 1)))");
       return 0;
     }
     parser_advance(parser);
@@ -7386,10 +7627,13 @@ ASTNode *parser_parse_function_declaration(Parser *parser) {
   int kernel_block[3] = {0, 0, 0};
   ASTNode *kernel_block_expression = NULL;
   int kernel_threads_per_item = 0;
+  AstKernelRoles kernel_roles;
+  memset(&kernel_roles, 0, sizeof(kernel_roles));
   if (is_kernel && parser->current_token.type == TOKEN_LPAREN &&
       !parser_parse_kernel_attributes(parser, kernel_block,
                                       &kernel_block_expression,
-                                      &kernel_threads_per_item)) {
+                                      &kernel_threads_per_item,
+                                      &kernel_roles)) {
     ast_destroy_node(kernel_block_expression);
     return NULL;
   }
@@ -7654,9 +7898,12 @@ ASTNode *parser_parse_function_declaration(Parser *parser) {
   }
   if (expression_body) {
     int outer_kernel_body = parser->in_kernel_body;
+    const AstKernelRoles *outer_roles = parser->kernel_roles;
     parser->in_kernel_body = is_kernel;
+    parser->kernel_roles = &kernel_roles;
     body = parser_parse_expression_body(parser);
     parser->in_kernel_body = outer_kernel_body;
+    parser->kernel_roles = outer_roles;
     if (!body) {
       for (size_t i = 0; i < param_count; i++) {
         free(param_names[i]);
@@ -7678,9 +7925,12 @@ ASTNode *parser_parse_function_declaration(Parser *parser) {
     }
   } else if (parser->current_token.type == TOKEN_LBRACE) {
     int outer_kernel_body = parser->in_kernel_body;
+    const AstKernelRoles *outer_roles = parser->kernel_roles;
     parser->in_kernel_body = is_kernel;
+    parser->kernel_roles = &kernel_roles;
     body = parser_parse_block(parser);
     parser->in_kernel_body = outer_kernel_body;
+    parser->kernel_roles = outer_roles;
     if (!body && parser->has_error) {
       for (size_t i = 0; i < param_count; i++) {
         free(param_names[i]);
@@ -7758,6 +8008,7 @@ ASTNode *parser_parse_function_declaration(Parser *parser) {
     func_data->kernel_block_expression = kernel_block_expression;
     kernel_block_expression = NULL;
     func_data->kernel_threads_per_item = kernel_threads_per_item;
+    func_data->kernel_roles = kernel_roles;
     if (link_name) {
       func_data->link_name = strdup(link_name);
       if (!func_data->link_name) {

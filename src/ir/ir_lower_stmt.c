@@ -1885,8 +1885,13 @@ static int ir_lower_statement_unmarked(IRLoweringContext *context,
     IRInstruction barrier = {0};
     barrier.op = IR_OP_BARRIER;
     barrier.location = statement->location;
-    barrier.memory_scope = source->subgroup ? MTLC_MEMORY_SCOPE_SUBGROUP
-                                            : MTLC_MEMORY_SCOPE_WORKGROUP;
+    barrier.memory_scope = source->subgroup || source->role_size
+                               ? MTLC_MEMORY_SCOPE_SUBGROUP
+                               : MTLC_MEMORY_SCOPE_WORKGROUP;
+    barrier.role_first = (unsigned short)source->role_first;
+    barrier.role_size = (unsigned short)source->role_size;
+    barrier.role_instances = (unsigned short)source->role_instances;
+    barrier.role_id = (unsigned short)source->role_id;
     if (source->memory_regions & AST_MEMORY_REGION_WORKGROUP)
       barrier.memory_regions |= MTLC_MEMORY_REGION_WORKGROUP;
     if (source->memory_regions & AST_MEMORY_REGION_GLOBAL)

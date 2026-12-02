@@ -72,6 +72,7 @@ static const GpuIntrinsicSignature g_gpu_intrinsic_signatures[] = {
     {"f2bf", "uint32", 1, {"x"}, {"float32"}},
     {"workgroup_uniform", "uint32", 1, {"value"}, {"uint32"}},
     {"subgroup_uniform", "uint32", 1, {"value"}, {"uint32"}},
+    {"gpu_role_test", "bool", 1, {"inside"}, {"bool"}},
     {"gpu_print", NULL, 1, {"fmt"}, {"cstring"}},
     {"gpu_print_i32", NULL, 2, {"fmt", "v"}, {"cstring", "int32"}},
     {"gpu_print_f32", NULL, 2, {"fmt", "v"}, {"cstring", "float32"}},
