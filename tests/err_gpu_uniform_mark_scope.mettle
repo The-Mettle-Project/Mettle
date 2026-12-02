@@ -1,0 +1,6 @@
+export type Uniform<T> = T where uniform(value);
+
+kernel(block = 64) bad(len: uint32*, x: float32*) {
+  var n: Uniform<uint32> = subgroup_uniform(len[thread.x >> 5]);
+  x[thread.x] = (float32)n;
+}

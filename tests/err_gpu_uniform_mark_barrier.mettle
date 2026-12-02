@@ -1,0 +1,5 @@
+kernel(block = 64) bad(len: uint32*, x: float32*) {
+  var n: uint32 = subgroup_uniform(len[thread.x >> 5]);
+  if (n > (uint32)0) { barrier(workgroup, acq_rel); }
+  x[thread.x] = (float32)n;
+}

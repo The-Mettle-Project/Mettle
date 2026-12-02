@@ -30,6 +30,9 @@ static const AstKernelRole *parser_find_kernel_role(Parser *parser,
                                                     const char *name);
 static ASTNode *parser_role_expression(Parser *parser, const AstKernelRole *role,
                                        SourceLocation location);
+static int parser_device_member(Parser *parser, ASTNode *expr,
+                                const char *member, SourceLocation location,
+                                ASTNode **out);
 
 static void parser_set_role_error(Parser *parser, const char *format,
                                   const char *name) {
@@ -6189,6 +6192,40 @@ static const char *parser_gpu_index_intrinsic(const char *obj,
   return buf;
 }
 
+static int parser_device_member(Parser *parser, ASTNode *expr,
+                                const char *member, SourceLocation location,
+                                ASTNode **out) {
+  const char *object;
+  const char *index;
+  *out = NULL;
+  if (!(parser->gpu_mode || parser->in_kernel_body) ||
+      expr->type != AST_IDENTIFIER || !expr->data) {
+    return 1;
+  }
+  object = ((Identifier *)expr->data)->name;
+  if (parser->in_kernel_body && parser->kernel_roles &&
+      parser->kernel_roles->count && strcmp(object, "role") == 0) {
+    const AstKernelRole *role = parser_find_kernel_role(parser, member);
+    if (!role) {
+      parser_set_role_error(parser, "This kernel declares no role '%s'",
+                            member);
+      return 0;
+    }
+    *out = parser_role_expression(parser, role, location);
+    return *out != NULL;
+  }
+  index = parser_gpu_index_intrinsic(object, member);
+  if (!index) {
+    return 1;
+  }
+  *out = ast_create_call_expression(index, NULL, 0, location);
+  if (!*out) {
+    return 0;
+  }
+  ((CallExpression *)(*out)->data)->is_gpu_index = 1;
+  return 1;
+}
+
 static int parser_is_tensor_named_call(ASTNode *expr) {
   static const char *const names[] = {
       "tensor_mma",        "tensor_matmul", "tensor_epilogue",
@@ -6494,46 +6531,19 @@ static ASTNode *parser_parse_postfix_from(Parser *parser, ASTNode *expr) {
       char *member = strdup(parser->current_token.value);
       parser_advance(parser);
 
-      const char *gpu_intr = NULL;
-      const AstKernelRole *role = NULL;
-      if ((parser->gpu_mode || parser->in_kernel_body) &&
-          expr->type == AST_IDENTIFIER && expr->data) {
-        gpu_intr =
-            parser_gpu_index_intrinsic(((Identifier *)expr->data)->name, member);
-        if (parser->in_kernel_body && parser->kernel_roles &&
-            parser->kernel_roles->count &&
-            strcmp(((Identifier *)expr->data)->name, "role") == 0) {
-          role = parser_find_kernel_role(parser, member);
-          if (!role) {
-            parser_set_role_error(parser, "This kernel declares no role '%s'",
-                                  member);
-            free(member);
-            ast_destroy_node(expr);
-            return NULL;
-          }
-        }
+      ASTNode *device = NULL;
+      if (!parser_device_member(parser, expr, member, location, &device)) {
+        free(member);
+        ast_destroy_node(expr);
+        return NULL;
       }
-      if (role) {
-        ASTNode *test = parser_role_expression(parser, role, location);
+      if (device) {
         ast_destroy_node(expr);
-        free(member);
-        if (!test) {
-          return NULL;
-        }
-        expr = test;
-      } else if (gpu_intr) {
-        ASTNode *call = ast_create_call_expression(gpu_intr, NULL, 0, location);
-        ast_destroy_node(expr);
-        free(member);
-        if (!call) {
-          return NULL;
-        }
-        ((CallExpression *)call->data)->is_gpu_index = 1;
-        expr = call;
+        expr = device;
       } else {
         expr = ast_create_member_access(expr, member, location);
-        free(member);
       }
+      free(member);
 
     } else if (parser->current_token.type == TOKEN_ARROW) {
       parser_advance(parser);
@@ -7492,6 +7502,61 @@ static int parser_parse_kernel_roles(Parser *parser, AstKernelRoles *roles) {
   return parser_expect(parser, TOKEN_RPAREN);
 }
 
+static int parser_parse_kernel_needs(Parser *parser, int *kernel_needs,
+                                     char *kernel_needs_variant) {
+  const char *target;
+  char *end = NULL;
+  long arch;
+  parser_advance(parser);
+  if (!parser_expect(parser, TOKEN_EQUALS)) return 0;
+  target = parser->current_token.type == TOKEN_IDENTIFIER
+               ? parser->current_token.value
+               : NULL;
+  arch = target && strncmp(target, "sm_", 3) == 0
+             ? strtol(target + 3, &end, 10)
+             : 0;
+  if (arch < 30 || arch > 999 || !end ||
+      (end[0] != '\0' && (end[0] != 'a' || end[1] != '\0'))) {
+    parser_set_error(parser,
+                     "Expected the lowest target the kernel runs on "
+                     "(needs = sm_90, or needs = sm_90a for one "
+                     "architecture only)");
+    return 0;
+  }
+  *kernel_needs = (int)arch;
+  *kernel_needs_variant = end[0];
+  parser_advance(parser);
+  return 1;
+}
+
+static int parser_parse_kernel_per(Parser *parser, long long product,
+                                   int *kernel_threads_per_item) {
+  parser_advance(parser);
+  if (!parser_expect(parser, TOKEN_EQUALS)) {
+    return 0;
+  }
+  if (parser->current_token.type != TOKEN_IDENTIFIER) {
+    parser_set_error(parser, "Expected 'thread' or 'warp' after 'per ='");
+    return 0;
+  }
+  if (strcmp(parser->current_token.value, "warp") == 0) {
+    (*kernel_threads_per_item) = 32;
+  } else if (strcmp(parser->current_token.value, "thread") == 0) {
+    (*kernel_threads_per_item) = 1;
+  } else {
+    parser_set_error(parser, "Kernel 'per' must be 'thread' or 'warp'");
+    return 0;
+  }
+  if (product % (*kernel_threads_per_item) != 0) {
+    parser_set_error(parser,
+                     "A 'per = warp' kernel needs a block volume that is a "
+                     "whole number of 32-lane warps");
+    return 0;
+  }
+  parser_advance(parser);
+  return 1;
+}
+
 static int parser_parse_kernel_attributes(Parser *parser,
                                           int *kernel_block,
                                           ASTNode **block_expression,
@@ -7565,42 +7630,24 @@ static int parser_parse_kernel_attributes(Parser *parser,
     return 0;
   }
   while (parser->current_token.type == TOKEN_COMMA) {
+    const char *option;
     parser_advance(parser);
-    if (parser->current_token.type == TOKEN_IDENTIFIER &&
-        strcmp(parser->current_token.value, "roles") == 0 && !roles->count) {
+    option = parser->current_token.type == TOKEN_IDENTIFIER
+                 ? parser->current_token.value
+                 : "";
+    if (strcmp(option, "roles") == 0 && !roles->count) {
       parser_advance(parser);
       if (!parser_parse_kernel_roles(parser, roles)) return 0;
-      continue;
-    }
-    if (parser->current_token.type == TOKEN_IDENTIFIER &&
-        strcmp(parser->current_token.value, "needs") == 0 && !*kernel_needs) {
-      const char *target;
-      char *end = NULL;
-      long arch;
-      parser_advance(parser);
-      if (!parser_expect(parser, TOKEN_EQUALS)) return 0;
-      target = parser->current_token.type == TOKEN_IDENTIFIER
-                   ? parser->current_token.value
-                   : NULL;
-      arch = target && strncmp(target, "sm_", 3) == 0
-                 ? strtol(target + 3, &end, 10)
-                 : 0;
-      if (arch < 30 || arch > 999 || !end ||
-          (end[0] != '\0' && (end[0] != 'a' || end[1] != '\0'))) {
-        parser_set_error(parser,
-                         "Expected the lowest target the kernel runs on "
-                         "(needs = sm_90, or needs = sm_90a for one "
-                         "architecture only)");
+    } else if (strcmp(option, "needs") == 0 && !*kernel_needs) {
+      if (!parser_parse_kernel_needs(parser, kernel_needs,
+                                     kernel_needs_variant)) {
         return 0;
       }
-      *kernel_needs = (int)arch;
-      *kernel_needs_variant = end[0];
-      parser_advance(parser);
-      continue;
-    }
-    if (parser->current_token.type != TOKEN_IDENTIFIER ||
-        strcmp(parser->current_token.value, "per") != 0 ||
-        *kernel_threads_per_item) {
+    } else if (strcmp(option, "per") == 0 && !*kernel_threads_per_item) {
+      if (!parser_parse_kernel_per(parser, product, kernel_threads_per_item)) {
+        return 0;
+      }
+    } else {
       parser_set_error(parser,
                        "Expected 'per', 'roles' or 'needs' after the kernel "
                        "block shape (kernel(block = N, per = warp), "
@@ -7608,30 +7655,6 @@ static int parser_parse_kernel_attributes(Parser *parser,
                        "kernel(block = N, needs = sm_90))");
       return 0;
     }
-    parser_advance(parser);
-    if (!parser_expect(parser, TOKEN_EQUALS)) {
-      return 0;
-    }
-    if (parser->current_token.type != TOKEN_IDENTIFIER) {
-      parser_set_error(parser, "Expected 'thread' or 'warp' after 'per ='");
-      return 0;
-    }
-    if (strcmp(parser->current_token.value, "warp") == 0) {
-      (*kernel_threads_per_item) = 32;
-    } else if (strcmp(parser->current_token.value, "thread") == 0) {
-      (*kernel_threads_per_item) = 1;
-    } else {
-      parser_set_error(parser, "Kernel 'per' must be 'thread' or 'warp'");
-      return 0;
-    }
-    if (product % ((*kernel_threads_per_item) > 0 ? (*kernel_threads_per_item) : 1)
-        != 0) {
-      parser_set_error(parser,
-                       "A 'per = warp' kernel needs a block volume that is a "
-                       "whole number of 32-lane warps");
-      return 0;
-    }
-    parser_advance(parser);
   }
   if (!parser_expect(parser, TOKEN_RPAREN)) {
     return 0;

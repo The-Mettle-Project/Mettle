@@ -1,0 +1,15 @@
+kernel(block = 64) false_claim(x: float32 global*) {
+  var s: float32 = workgroup_uniform(x[thread.x]);
+  x[thread.x] = s;
+}
+
+@test fn a_false_workgroup_claim_is_reported() -> int32 {
+  var x: float32[64];
+  var i: int32 = 0;
+  while (i < 64) {
+    x[i] = (float32)(i / 40);
+    i = i + 1;
+  }
+  dispatch false_claim[grid: (1, 1, 1), block: (64, 1, 1)]((float32 global*)&x[0]);
+  return 0;
+}

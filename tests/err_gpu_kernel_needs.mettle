@@ -1,0 +1,3 @@
+kernel(block = 64, needs = sm_90) high(x: uint32 global*) {
+  x[thread.x] = 1;
+}

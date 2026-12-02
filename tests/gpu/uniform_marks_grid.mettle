@@ -17,16 +17,6 @@ kernel(block = 64) per_warp(len: uint32 global*, x: float32 global*) {
   x[thread.x] = sum;
 }
 
-kernel(block = 64) false_claim(x: float32 global*) {
-  var s: float32 = workgroup_uniform(x[thread.x]);
-  x[thread.x] = s;
-}
-
-kernel(block = 64) false_subgroup_claim(len: uint32 global*, x: float32 global*) {
-  var mine: uint32 = subgroup_uniform(len[thread.x]);
-  x[thread.x] = (float32)mine;
-}
-
 @test fn a_marked_value_guards_a_barrier() -> int32 {
   var scale: float32[2];
   var x: float32[128];
@@ -62,30 +52,5 @@ kernel(block = 64) false_subgroup_claim(len: uint32 global*, x: float32 global*)
       (uint32 global*)&len[0], (float32 global*)&x[0]);
   if (x[0] != 32.0 || x[31] != 32.0) { return 1; }
   if (x[32] != 0.0 || x[63] != 0.0) { return 2; }
-  return 0;
-}
-
-@test fn a_false_workgroup_claim_is_reported() -> int32 {
-  var x: float32[64];
-  var i: int32 = 0;
-  while (i < 64) {
-    x[i] = (float32)(i / 40);
-    i = i + 1;
-  }
-  dispatch false_claim[grid: (1, 1, 1), block: (64, 1, 1)]((float32 global*)&x[0]);
-  return 0;
-}
-
-@test fn a_false_subgroup_claim_is_reported() -> int32 {
-  var len: uint32[64];
-  var x: float32[64];
-  var i: int32 = 0;
-  while (i < 64) {
-    len[i] = (uint32)(i / 50);
-    x[i] = 0.0;
-    i = i + 1;
-  }
-  dispatch false_subgroup_claim[grid: (1, 1, 1), block: (64, 1, 1)](
-      (uint32 global*)&len[0], (float32 global*)&x[0]);
   return 0;
 }

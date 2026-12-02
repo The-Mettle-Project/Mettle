@@ -88,6 +88,19 @@ either matches bit for bit or is wrong:
 Each is built with `mettle -O --build`, kernels and host in one step, and runs
 under compute-sanitizer memcheck when `-Sanitizer` is set.
 
+Three more single-build programs run from the Windows script:
+
+- `pipeline_device.mettle`: role barriers with a fixed and a computed barrier
+  number, a two-stage `std/pipeline` ring fed by a loader warp, copies that
+  arrive at a transaction barrier with `mbarrier_try_wait_parity` and
+  `mbarrier_invalidate`, and both uniform marks guarding a barrier and a
+  subgroup reduction. It needs sm_90.
+- `tensor_block_scaled_tile.mettle`: a block-scaled int8 MMA accumulating into
+  a register tile over four K blocks, against the memory form bit for bit and
+  against a host oracle.
+- `tiers_device.mettle`: built with `--gpu-tiers`, it reports the tier the
+  device loaded and runs the kernels that tier holds.
+
 The harness includes no CUDA headers and dynamically loads the Driver API, so
 the same C source builds on Windows x86-64 and Linux AArch64. This is deliberate:
 host architecture is a test dimension, not a frontend/backend fork.

@@ -8696,6 +8696,74 @@ static const char *ptx_left_out_callee(const IRProgram *program,
   return NULL;
 }
 
+static void ptx_hand_error(char **error, char *message) {
+  if (error) {
+    *error = message;
+  } else {
+    free(message);
+  }
+}
+
+static void ptx_emit_line_files(const IRProgram *program,
+                                const IRGpuCallGraph *graph, FILE *out,
+                                int enabled) {
+  g_ptx_file_count = 0;
+  g_ptx_line_tables = enabled;
+  for (size_t oi = 0; enabled && oi < graph->count; oi++) {
+    const IRFunction *function = program->functions[graph->order[oi]];
+    if (!function) continue;
+    ptx_file_add(function->location.filename);
+    for (size_t ii = 0; ii < function->instruction_count; ii++) {
+      if (function->instructions[ii].location.line)
+        ptx_file_add(function->instructions[ii].location.filename);
+    }
+  }
+  ptx_emit_file_table(out);
+}
+
+static char *ptx_emit_functions(IRProgram *program,
+                                const IRGpuCallGraph *graph,
+                                CodeGenerator *generator, FILE *out,
+                                const char *target, int isa_major,
+                                int isa_minor, int tensor_tuple_budget,
+                                int tier) {
+  unsigned char *left_out = calloc(program->function_count + 1, 1);
+  for (size_t oi = 0; left_out && oi < graph->count; oi++) {
+    size_t i = graph->order[oi];
+    IRFunction *function = program->functions[i];
+    char *ferr = NULL;
+    const char *callee = ptx_left_out_callee(program, function, left_out);
+    if (!ptx_kernel_fits(function, ptx_target_arch(target),
+                         ptx_target_variant(target))) {
+      ferr = ptx_needs_message(function, target, tier);
+    } else if (callee) {
+      size_t length = strlen(callee) + 64;
+      ferr = malloc(length);
+      if (ferr) snprintf(ferr, length, "it calls '%s', which is left out", callee);
+    } else {
+      emit_function(program, i, generator, out, ptx_target_arch(target),
+                    ptx_target_variant(target), isa_major, isa_minor,
+                    tensor_tuple_budget, &ferr);
+    }
+    if (ferr && !tier) {
+      free(left_out);
+      return ferr;
+    }
+    if (ferr) {
+      left_out[i] = 1;
+      if (function->is_kernel) {
+        fprintf(out, "// left out of the %s tier: %s (%s)\n\n", target,
+                function->name ? function->name : "?", ferr);
+        fprintf(stderr, "tier %s leaves out %s: %s\n", target,
+                function->name ? function->name : "?", ferr);
+      }
+      free(ferr);
+    }
+  }
+  free(left_out);
+  return NULL;
+}
+
 static void ptx_print_type_report(void) {
   long long total = g_ptx_spaced_accesses + g_ptx_generic_accesses;
   fprintf(stderr,
@@ -8768,18 +8836,8 @@ int ptx_emit_program(IRProgram *program, CodeGenerator *generator, FILE *out,
   fprintf(out, ".version %d.%d\n.target %s\n.address_size 64\n\n",
           isa_major, isa_minor, target);
 
-  g_ptx_file_count = 0;
-  g_ptx_line_tables = !(options && options->no_line_tables);
-  for (size_t oi = 0; g_ptx_line_tables && oi < graph.count; oi++) {
-    IRFunction *function = program->functions[graph.order[oi]];
-    if (!function) continue;
-    ptx_file_add(function->location.filename);
-    for (size_t ii = 0; ii < function->instruction_count; ii++) {
-      if (function->instructions[ii].location.line)
-        ptx_file_add(function->instructions[ii].location.filename);
-    }
-  }
-  ptx_emit_file_table(out);
+  ptx_emit_line_files(program, &graph, out,
+                      !(options && options->no_line_tables));
 
   ptx_string_pool_reset();
   for (size_t oi = 0; oi < graph.count; oi++) {
@@ -8853,49 +8911,14 @@ int ptx_emit_program(IRProgram *program, CodeGenerator *generator, FILE *out,
     }
   }
   fputc('\n', out);
-  int tier = options && options->tier;
-  unsigned char *left_out = calloc(program->function_count + 1, 1);
-  for (size_t oi = 0; left_out && oi < graph.count; oi++) {
-    size_t i = graph.order[oi];
-    IRFunction *function = program->functions[i];
-    char *ferr = NULL;
-    const char *callee = ptx_left_out_callee(program, function, left_out);
-    if (!ptx_kernel_fits(function, ptx_target_arch(target),
-                         ptx_target_variant(target))) {
-      ferr = ptx_needs_message(function, target, tier);
-    } else if (callee) {
-      size_t length = strlen(callee) + 64;
-      ferr = malloc(length);
-      if (ferr) snprintf(ferr, length, "it calls '%s', which is left out", callee);
-    } else {
-      emit_function(program, i, generator, out, ptx_target_arch(target),
-                    ptx_target_variant(target), isa_major, isa_minor,
-                    tensor_tuple_budget, &ferr);
-    }
-    if (ferr && tier) {
-      left_out[i] = 1;
-      if (function->is_kernel) {
-        fprintf(out, "// left out of the %s tier: %s (%s)\n\n", target,
-                function->name ? function->name : "?", ferr);
-        fprintf(stderr, "tier %s leaves out %s: %s\n", target,
-                function->name ? function->name : "?", ferr);
-      }
-      free(ferr);
-      continue;
-    }
-    if (ferr) {
-      if (error) {
-        *error = ferr;
-      } else {
-        free(ferr);
-      }
-      free(left_out);
-      ir_gpu_call_graph_destroy(&graph);
-      return 0;
-    }
-  }
-  free(left_out);
+  char *function_error = ptx_emit_functions(
+      program, &graph, generator, out, target, isa_major, isa_minor,
+      tensor_tuple_budget, options ? options->tier : 0);
   ir_gpu_call_graph_destroy(&graph);
+  if (function_error) {
+    ptx_hand_error(error, function_error);
+    return 0;
+  }
   if (g_ptx_report_types) {
     ptx_print_type_report();
   }
@@ -10050,6 +10073,20 @@ static void ptx_emit_async_barrier_intrinsic(PtxFn *fn,
     sb_printf(&fn->body,
               "\tfence.proxy.tensormap::generic.acquire.gpu [%s], 128;\n", map);
     return;
+  default:
+    fn_error(fn, "PTX: unknown transaction-barrier intrinsic");
+    return;
+  }
+}
+
+static void ptx_emit_pipeline_intrinsic(PtxFn *fn, const IRInstruction *in,
+                                        MtlcIntrinsic intrinsic) {
+  char bar[24], value[24], map[24], dst[24], c0[24], c1[24];
+  if (fn->target_arch < 90 || !ptx_version_at_least(fn, 8, 0)) {
+    fn_error(fn, "PTX: transaction barriers and tensor-map loads require sm_90 and PTX 8.0 or newer");
+    return;
+  }
+  switch (intrinsic) {
   case MTLC_INTRINSIC_GPU_TENSORMAP_RELEASE:
     if (in->argument_count < 1) return;
     use_as(fn, &in->arguments[0], PC_B64, map);
@@ -10123,6 +10160,24 @@ static void ptx_emit_async_barrier_intrinsic(PtxFn *fn,
     fn_error(fn, "PTX: unknown transaction-barrier intrinsic");
     return;
   }
+}
+
+static int ptx_intrinsic_is_async_barrier(MtlcIntrinsic intrinsic) {
+  return (intrinsic >= MTLC_INTRINSIC_GPU_MBARRIER_INIT &&
+          intrinsic <= MTLC_INTRINSIC_GPU_TENSORMAP_ACQUIRE) ||
+         (intrinsic >= MTLC_INTRINSIC_GPU_MBARRIER_ARRIVE &&
+          intrinsic <= MTLC_INTRINSIC_GPU_TENSORMAP_RELEASE);
+}
+
+static void ptx_emit_async_barrier_call(PtxFn *fn, const IRInstruction *in,
+                                        MtlcIntrinsic intrinsic) {
+  fn->barrier_call = in;
+  if (intrinsic >= MTLC_INTRINSIC_GPU_MBARRIER_ARRIVE) {
+    ptx_emit_pipeline_intrinsic(fn, in, intrinsic);
+  } else {
+    ptx_emit_async_barrier_intrinsic(fn, in, intrinsic);
+  }
+  fn->barrier_call = NULL;
 }
 
 static void ptx_emit_wide_intrinsic(IRProgram *program, IRFunction *func,
@@ -10251,13 +10306,8 @@ static void ptx_emit_wide_intrinsic(IRProgram *program, IRFunction *func,
       sb_printf(&fn->body, "\tprmt.b32 %s, %s, %s, %s;\n", dn, a, b, sel);
       if (in->dest.name)
         bind_value(fn, in->dest.name, dv);
-    } else if ((intrinsic >= MTLC_INTRINSIC_GPU_MBARRIER_INIT &&
-                intrinsic <= MTLC_INTRINSIC_GPU_TENSORMAP_ACQUIRE) ||
-               (intrinsic >= MTLC_INTRINSIC_GPU_MBARRIER_ARRIVE &&
-                intrinsic <= MTLC_INTRINSIC_GPU_TENSORMAP_RELEASE)) {
-      fn->barrier_call = in;
-      ptx_emit_async_barrier_intrinsic(fn, in, intrinsic);
-      fn->barrier_call = NULL;
+    } else if (ptx_intrinsic_is_async_barrier(intrinsic)) {
+      ptx_emit_async_barrier_call(fn, in, intrinsic);
     } else if ((intrinsic == MTLC_INTRINSIC_GPU_LOAD4_F32 ||
                 intrinsic == MTLC_INTRINSIC_GPU_LOAD4_U32 ||
                 intrinsic == MTLC_INTRINSIC_GPU_STORE4_F32 ||

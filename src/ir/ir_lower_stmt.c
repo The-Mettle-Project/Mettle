@@ -1799,6 +1799,47 @@ static int ir_lower_fallthrough_statement(IRLoweringContext *context, IRFunction
                                   statement->location);
 }
 
+static int ir_lower_barrier(IRLoweringContext *context, IRFunction *function,
+                            ASTNode *statement) {
+  BarrierStatement *source = (BarrierStatement *)statement->data;
+  IRInstruction barrier = {0};
+  if (!source) {
+    ir_set_error(context, "Malformed barrier statement");
+    return 0;
+  }
+  barrier.op = IR_OP_BARRIER;
+  barrier.location = statement->location;
+  barrier.memory_scope = source->subgroup || source->role_size
+                             ? MTLC_MEMORY_SCOPE_SUBGROUP
+                             : MTLC_MEMORY_SCOPE_WORKGROUP;
+  barrier.role_first = (unsigned short)source->role_first;
+  barrier.role_size = (unsigned short)source->role_size;
+  barrier.role_instances = (unsigned short)source->role_instances;
+  barrier.role_id = (unsigned short)source->role_id;
+  if (source->memory_regions & AST_MEMORY_REGION_WORKGROUP)
+    barrier.memory_regions |= MTLC_MEMORY_REGION_WORKGROUP;
+  if (source->memory_regions & AST_MEMORY_REGION_GLOBAL)
+    barrier.memory_regions |= MTLC_MEMORY_REGION_GLOBAL;
+  switch (source->memory_order) {
+  case AST_MEMORY_ORDER_ACQUIRE:
+    barrier.memory_order = MTLC_MEMORY_ORDER_ACQUIRE;
+    break;
+  case AST_MEMORY_ORDER_RELEASE:
+    barrier.memory_order = MTLC_MEMORY_ORDER_RELEASE;
+    break;
+  case AST_MEMORY_ORDER_ACQ_REL:
+    barrier.memory_order = MTLC_MEMORY_ORDER_ACQ_REL;
+    break;
+  case AST_MEMORY_ORDER_SEQ_CST:
+    barrier.memory_order = MTLC_MEMORY_ORDER_SEQ_CST;
+    break;
+  default:
+    ir_set_error(context, "Invalid barrier memory order");
+    return 0;
+  }
+  return ir_emit(context, function, &barrier);
+}
+
 static int ir_lower_statement_unmarked(IRLoweringContext *context,
                                        IRFunction *function,
                                        ASTNode *statement,
@@ -1876,45 +1917,8 @@ static int ir_lower_statement_unmarked(IRLoweringContext *context,
     return ok;
   }
 
-  case AST_BARRIER_STATEMENT: {
-    BarrierStatement *source = (BarrierStatement *)statement->data;
-    if (!source) {
-      ir_set_error(context, "Malformed barrier statement");
-      return 0;
-    }
-    IRInstruction barrier = {0};
-    barrier.op = IR_OP_BARRIER;
-    barrier.location = statement->location;
-    barrier.memory_scope = source->subgroup || source->role_size
-                               ? MTLC_MEMORY_SCOPE_SUBGROUP
-                               : MTLC_MEMORY_SCOPE_WORKGROUP;
-    barrier.role_first = (unsigned short)source->role_first;
-    barrier.role_size = (unsigned short)source->role_size;
-    barrier.role_instances = (unsigned short)source->role_instances;
-    barrier.role_id = (unsigned short)source->role_id;
-    if (source->memory_regions & AST_MEMORY_REGION_WORKGROUP)
-      barrier.memory_regions |= MTLC_MEMORY_REGION_WORKGROUP;
-    if (source->memory_regions & AST_MEMORY_REGION_GLOBAL)
-      barrier.memory_regions |= MTLC_MEMORY_REGION_GLOBAL;
-    switch (source->memory_order) {
-    case AST_MEMORY_ORDER_ACQUIRE:
-      barrier.memory_order = MTLC_MEMORY_ORDER_ACQUIRE;
-      break;
-    case AST_MEMORY_ORDER_RELEASE:
-      barrier.memory_order = MTLC_MEMORY_ORDER_RELEASE;
-      break;
-    case AST_MEMORY_ORDER_ACQ_REL:
-      barrier.memory_order = MTLC_MEMORY_ORDER_ACQ_REL;
-      break;
-    case AST_MEMORY_ORDER_SEQ_CST:
-      barrier.memory_order = MTLC_MEMORY_ORDER_SEQ_CST;
-      break;
-    default:
-      ir_set_error(context, "Invalid barrier memory order");
-      return 0;
-    }
-    return ir_emit(context, function, &barrier);
-  }
+  case AST_BARRIER_STATEMENT:
+    return ir_lower_barrier(context, function, statement);
 
   case AST_GPU_LAUNCH:
     return ir_lower_gpu_launch(context, function, statement);

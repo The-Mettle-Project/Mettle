@@ -456,7 +456,14 @@ shuffle: no subgroup exchange is generated for a layout change.
 A value is uniform when the compiler can follow every input to it. It follows
 arithmetic, casts, direct calls and a local's writes; it does not follow a
 value through memory, so a `constant` table read at a uniform index is refused
-even though it is in fact the same in every work item.
+even though it is in fact the same in every work item. `workgroup_uniform(x)`
+and `subgroup_uniform(x)` mark such a value; the device takes the mark on
+trust and `mettle test` checks it.
+
+A kernel with roles has a one-dimensional block, and role barriers are PTX
+only. A block-scaled int8 `tensor_mma` into a tile reads A from memory; an
+int8 `fragment_a` tile does not exist. The numerics prover does not model the
+tile form of the block-scaled MMA and reports it as unsupported.
 
 `Warp` and `Block` reach a call site through the branches and loops that
 enclose it syntactically. A helper that is itself called from both a uniform

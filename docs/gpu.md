@@ -100,8 +100,8 @@ the expected signature.
 | integer dot | `dp4a_u32`, `dp2a_lo_u32`, `dp2a_hi_u32`: `(a: uint32, b: uint32, c: uint32) -> uint32`; `dp4a_s32`, `dp2a_lo_s32`, `dp2a_hi_s32`: `(a: int32, b: int32, c: int32) -> int32` |
 | byte permute | `prmt_b32(a: uint32, b: uint32, sel: uint32) -> uint32` |
 | 128-bit access | `load4_f32(src: float32*, dst: float32*)`, `load4_u32(src: uint32*, dst: uint32*)`, `store4_f32(dst: float32*, src: float32*)`, `store4_u32(dst: uint32*, src: uint32*)` |
-| transaction barriers | `mbarrier_init(bar: uint64 shared*, count: uint32)`, `mbarrier_arrive_expect_tx(bar: uint64 shared*, bytes: uint32)`, `mbarrier_wait_parity(bar: uint64 shared*, parity: uint32)`, `fence_mbarrier_init()`, `fence_proxy_async()` |
-| tensor maps | `tma_load_2d(dst: uint8 shared*, map: uint8*, c0: int32, c1: int32, bar: uint64 shared*)`, `tensormap_acquire(map: uint8*)` |
+| transaction barriers | `mbarrier_init(bar: uint64 shared*, count: uint32)`, `mbarrier_arrive(bar: uint64 shared*)`, `mbarrier_arrive_expect_tx(bar: uint64 shared*, bytes: uint32)`, `async_copy_arrive(bar: uint64 shared*)`, `mbarrier_wait_parity(bar: uint64 shared*, parity: uint32)`, `mbarrier_try_wait_parity(bar: uint64 shared*, parity: uint32) -> bool`, `mbarrier_invalidate(bar: uint64 shared*)`, `fence_mbarrier_init()`, `fence_proxy_async()` |
+| tensor maps | `tma_load_1d(dst: uint8 shared*, map: uint8*, c0: int32, bar: uint64 shared*)`, `tma_load_2d(dst: uint8 shared*, map: uint8*, c0: int32, c1: int32, bar: uint64 shared*)`, `tma_load_3d(dst: uint8 shared*, map: uint8*, c0: int32, c1: int32, c2: int32, bar: uint64 shared*)`, `tensormap_acquire(map: uint8*)`, `tensormap_release(map: uint8*)` |
 | printing | `gpu_print(fmt: cstring)`, `gpu_print_i32(fmt: cstring, v: int32)`, `gpu_print_f32(fmt: cstring, v: float32)`, `gpu_print_2i32(fmt: cstring, a: int32, b: int32)`, `gpu_assert(cond: int32)` |
 | subgroup, typed | `subgroup_local_id()`, `subgroup_size()` `-> uint32`; `subgroup_broadcast_u32`, `subgroup_shuffle_u32`: `(value: uint32, lane: uint32) -> uint32`; the `_f32` forms take and return `float32` with a `uint32` lane; `subgroup_reduce_{add,min,max}_u32`, `subgroup_scan_{inclusive,exclusive}_add_u32`: `(value: uint32) -> uint32`, and the `_f32` forms on `float32`; `subgroup_ballot_word(predicate: bool, word: uint32) -> uint32`; `subgroup_any`, `subgroup_all`: `(predicate: bool) -> bool` |
 
@@ -497,14 +497,13 @@ A value is uniform when every work item of the group holds the same one.
 export type Uniform<T> = T where uniform(value);
 ```
 
-`uniform(value)` is a predicate the compiler discharges, so nothing is uniform
-by assertion. A value is uniform when it depends on no work-item index, on no
-load from memory, and on nothing that is not itself uniform, computed through
-the calls in the kernel's own call graph. A kernel's parameters are uniform,
-because the launch handed every work item the same ones; `block.x`,
-`block_dim.x` and `grid_dim.x` are uniform; `thread.x` and
-`subgroup_local_id()` are not. What it cannot prove it refuses, naming the term
-that varies:
+`uniform(value)` is a predicate the compiler discharges. A value is uniform
+when it depends on no work-item index, on no load from memory, and on nothing
+that is not itself uniform, computed through the calls in the kernel's own call
+graph. A kernel's parameters are uniform, because the launch handed every work
+item the same ones; `block.x`, `block_dim.x` and `grid_dim.x` are uniform;
+`thread.x` and `subgroup_local_id()` are not. What it cannot prove it refuses,
+naming the term that varies:
 
 ```text
 error[P0001]: cannot prove `gpu_tid_x()` is the same in every work item, which
@@ -526,6 +525,36 @@ a `Uniform` value across the work items of a warp and reports the value and the
 two work items when they differ. Under `--gpu-checks` the device asks the same
 question with a warp vote: lane 0's value is broadcast, every lane compares, and
 a vote that is not unanimous traps.
+
+#### Marking a value uniform
+
+A value the compiler cannot follow, such as one every work item loads from the
+same address, is marked by the program:
+
+```mettle
+var n: Uniform<uint32> = workgroup_uniform(count[0]);
+var scale: float32 = workgroup_uniform(scales[block.x]);
+var row: float32* = workgroup_uniform(table[block.x]);
+var mine: uint32 = subgroup_uniform(lengths[thread.x >> 5]);
+```
+
+`workgroup_uniform(x)` says every work item of the block holds the same `x`,
+and `subgroup_uniform(x)` says every work item of the subgroup does. Both take
+a bool, an integer of any width, a float or a pointer, return it unchanged and
+emit no instruction. A `workgroup_uniform` value satisfies `Uniform<T>`, guards
+a workgroup barrier and may be a tensor operand. A `subgroup_uniform` value
+guards subgroup collectives and tile operations only: `Uniform<T>` refuses it
+and so does a workgroup barrier under it.
+
+The device does not check a mark. If the work items disagree, a barrier under
+the value hangs. `mettle test` checks every mark on the CPU: the first work
+item of the block, or of the subgroup, records the value at each marked site
+and the others compare on their first visit.
+
+```text
+'workgroup_uniform' at line 21 is marked the same in every work item of the
+workgroup and work item 40 holds a different value from work item 0
+```
 
 ### Collective effects
 
@@ -772,7 +801,13 @@ Memory Accelerator instead of per-thread copies. The built-in intrinsics
 | `tensormap_acquire(map)` | `fence.proxy.tensormap::generic.acquire.gpu` | before the first load through a map the host wrote |
 | `mbarrier_arrive_expect_tx(bar, bytes)` | `mbarrier.arrive.expect_tx.release.cta.shared::cta.b64` | the issuing thread arrives and says how many bytes the phase waits for |
 | `tma_load_2d(dst, map, c0, c1, bar)` | `cp.async.bulk.tensor.2d...mbarrier::complete_tx::bytes` | copies the box at (c0, c1) to `dst`, counting its bytes against `bar` |
+| `tma_load_1d(dst, map, c0, bar)`, `tma_load_3d(dst, map, c0, c1, c2, bar)` | `cp.async.bulk.tensor.1d...`, `...3d...` | the same copy through a map of rank 1 or 3 |
+| `mbarrier_arrive(bar)` | `mbarrier.arrive.release.cta.shared::cta.b64` | one arrival with no bytes to wait for |
+| `async_copy_arrive(bar)` | `cp.async.mbarrier.arrive.noinc.shared::cta.b64` | the thread arrives when the `async_copy_workgroup` copies it has issued land; the arrival is one of `count`, and those copies need no commit or wait |
 | `mbarrier_wait_parity(bar, parity)` | a `mbarrier.try_wait.parity` loop | every thread waits for the phase with that parity |
+| `mbarrier_try_wait_parity(bar, parity)` | one `mbarrier.try_wait.parity` | true when that phase is complete; the thread goes on either way |
+| `mbarrier_invalidate(bar)` | `mbarrier.inval.shared::cta.b64` | one thread, after the last use, before the memory holds anything else |
+| `tensormap_release(map)` | `fence.proxy.tensormap::generic.release.gpu` | after a kernel rewrites a map, before another block loads through it |
 | `fence_proxy_async()` | `fence.proxy.async.shared::cta` | before a TMA overwrites a stage the threads wrote or read with ordinary instructions |
 
 A barrier is a `uint64` in workgroup memory, and a map is a `CUtensorMap` (128
@@ -803,6 +838,129 @@ only `shared::cluster` exists, and ptxas guards every such load with a check
 of the address's CTA rank and a called slow path. That costs a GEMM's K loop
 its register allocation. `tensor_transfer`'s native tensor-map path chooses
 its destination form by version the same way.
+
+Under `mettle test` a transaction barrier is a counter the grid runner keeps
+by address. A wait stops its work item until the phase completes, a failed
+`mbarrier_try_wait_parity` lets the other work items run before it answers,
+and a wait nobody can complete is reported with its line. A map the runner
+loads through is built by `numerics_tensor_map_2d` or
+`numerics_tensor_map_3d` from `std/numerics`.
+
+### Warp roles
+
+A kernel that gives its subgroups different jobs declares them in its header.
+The roles take the block's subgroups in the order written, and their sizes
+must add up to the block:
+
+```mettle
+kernel(block = 288, roles = (compute: 8, loader: 1)) gemm(...) {
+  if (role.loader) {
+    /* subgroup 8 */
+    return;
+  }
+  /* subgroups 0 to 7 */
+  barrier(role: compute, acq_rel);
+}
+```
+
+| Form | Meaning |
+|---|---|
+| `roles = (name: n, ...)` | role `name` is the next `n` subgroups of the block |
+| `roles = (pair[4]: 2)` | four groups of two subgroups each, one role |
+| `role.name` | `bool`: this work item's subgroup has the role |
+| `role.name.instance` | `uint32`: which of the role's groups this subgroup is in |
+| `role.name.subgroup` | `uint32`: this subgroup's index inside its group |
+| `barrier(role: name, regions..., order)` | the work items of this group of the role meet; nobody else waits |
+
+A kernel with roles has a one-dimensional block, at most 8 roles and at most
+15 groups between them. A role test is a subgroup-uniform value, so tile
+operations and subgroup collectives sit under it.
+
+A role barrier is a named barrier. On PTX it is `bar.sync id, threads`: the
+compiler numbers the groups from 1, a role of one group uses its number as a
+constant, and a role of several computes `id` from the subgroup's index.
+Barrier 0 stays the workgroup's. The verifier accepts a role barrier under
+role tests and under conditions the whole workgroup agrees on, and refuses it
+under any other condition, since part of the group could then miss it:
+
+```text
+GPU collective uniformity violation in 'bad' at line 3: a role barrier is
+control-dependent on a subgroup-uniform but not workgroup-uniform condition
+that is not a role test, so part of the role can miss it
+```
+
+`mettle test` releases a role barrier when every work item of the group has
+reached it, and reports a work item that reaches the barrier of a role it is
+outside, or a group that can no longer fill. Metal has no barrier between a
+SIMD group and the threadgroup and refuses a role barrier; SPIR-V refuses it
+too. The role tests themselves compile everywhere.
+
+### Staged pipelines
+
+`std/pipeline` is the producer and consumer protocol over transaction
+barriers: a ring of stages, each with a barrier that says the stage is full
+and one that says it is empty. It is ordinary Mettle over the intrinsics
+above, every function `@inline`, and a kernel that uses it keeps a stack
+frame of zero.
+
+```mettle
+import "std/pipeline";
+
+kernel(block = 96, roles = (compute: 2, loader: 1)) staged_sum(
+    x: float32 global*, out: float32 global*, chunks: int32) {
+  workgroup var stage: float32[128];
+  workgroup var bars: uint64[4];
+  var p: uint64 shared* = (uint64 shared*)&bars[0];
+  var lane: int32 = thread.x & 31;
+  var k: int32 = 0;
+  if (thread.x == 0) { pipeline_init(p, 2, 1, 2); }
+  barrier(workgroup, acq_rel);
+  if (role.loader) {
+    var fill: uint32 = pipeline_producer_start();
+    while (k < chunks) {
+      var slot: int32 = pipeline_stage(fill) * 64;
+      pipeline_acquire(p, 2, fill);
+      stage[slot + lane] = x[k * 64 + lane];
+      stage[slot + 32 + lane] = x[k * 64 + 32 + lane];
+      barrier(subgroup, acq_rel);
+      if (lane == 0) { pipeline_fill(p, fill); }
+      fill = pipeline_advance(2, fill);
+      k = k + 1;
+    }
+    return;
+  }
+  var take: uint32 = pipeline_consumer_start();
+  var sum: float32 = 0.0;
+  while (k < chunks) {
+    pipeline_wait(p, take);
+    sum = sum + stage[pipeline_stage(take) * 64 + thread.x];
+    barrier(subgroup, acq_rel);
+    if (lane == 0) { pipeline_release(p, 2, take); }
+    take = pipeline_advance(2, take);
+    k = k + 1;
+  }
+  out[thread.x] = sum;
+}
+```
+
+| Function | Who calls it | What it does |
+|---|---|---|
+| `pipeline_init(bars, stages, fills, releases)` | one work item, before the publishing barrier | initializes `2 * stages` barriers at `bars`: a stage is full after `fills` arrivals and empty after `releases` |
+| `pipeline_producer_start()`, `pipeline_consumer_start()` | each side once | the cursor each side starts from |
+| `pipeline_stage(cursor)` | either | the stage the cursor is on |
+| `pipeline_advance(stages, cursor)` | either, once a chunk | the next stage, with the phase flipped when the ring wraps |
+| `pipeline_acquire(bars, stages, cursor)` | producer | waits until the consumers released the stage; the first lap passes at once |
+| `pipeline_expect(bars, cursor, bytes)` | producer | arrives at the full barrier expecting `bytes` from tensor-map loads |
+| `pipeline_fill(bars, cursor)` | producer | arrives at the full barrier |
+| `pipeline_fill_after_copies(bars, cursor)` | producer | arrives when its `async_copy_workgroup` copies land |
+| `pipeline_wait(bars, cursor)` | consumer | waits until the stage is full |
+| `pipeline_ready(bars, cursor)` | consumer | whether the stage is full, without waiting |
+| `pipeline_release(bars, stages, cursor)` | consumer | arrives at the empty barrier |
+
+`bars` holds `PIPELINE_BYTES_PER_STAGE` bytes a stage. A cursor is a `uint32`,
+the stage in its low 16 bits and the phase above them. The example runs under
+`mettle test` and on the device as `tests/gpu/pipeline_device.mettle`, where
+`ptxas` gives `staged_sum` 16 registers and no stack frame.
 
 ### Scoped atomics
 
@@ -849,7 +1007,8 @@ not as a CUDA warp. The initial portable collective surface is:
 | `subgroup_local_id() -> uint32` | caller's zero-based lane within its subgroup |
 | `subgroup_size() -> uint32` | number of lanes in the current subgroup |
 | `subgroup_broadcast(value, source_lane)` | u32/f32 value from one uniform, valid source lane, returned to every lane |
-| `workgroup_uniform(value: uint32) -> uint32` | returns `value` and asserts it is the same in every thread of the workgroup, so a barrier may sit under control flow on it |
+| `workgroup_uniform(value)` | returns `value`, a bool, integer, float or pointer, marked the same in every work item of the workgroup, so a barrier may sit under control flow on it |
+| `subgroup_uniform(value)` | returns `value` marked the same in every work item of the subgroup, so a subgroup collective may sit under control flow on it |
 | `subgroup_reduce_add(value)` | u32/f32 subgroup sum, returned to every lane |
 | `subgroup_reduce_min(value)` / `subgroup_reduce_max(value)` | u32/f32 subgroup extrema, returned to every lane |
 | `subgroup_scan_inclusive_add(value)` | u32/f32 prefix sum including the caller's value |
@@ -1550,6 +1709,17 @@ in all of them; `thread.x` is not).
   memory, a pointer or a shaped view whose layout the MMA honors; from
   workgroup memory the backend reads it with `ldmatrix`. The descriptor must
   agree with the tiles' types, and a mismatch names both.
+- A block-scaled int8 `tensor_mma` accumulates into a tile too. A and B stay
+  in memory with their block32 scales, exactly as in the memory form (i8 or u8
+  A, i8, u8 or halves-packed 4-bit B, `a_swizzle` and `b_swizzle`, `ldmatrix`
+  from workgroup memory), and C and D are `float32[M, N] layout fragment_c`
+  tiles, or C is `0.0`. The descriptor names no `ldc` or `ldd`. The tile's
+  registers are the accumulator the block dots add into, so a K loop with
+  waits, barriers and copies between its MMAs keeps the accumulator in
+  registers with no residency proof, and the element-wise tile operations and
+  `tile_store` take it from there. The result is the memory form's, bit for
+  bit: `tests/gpu/tensor_block_scaled_tile.mettle` runs both on the CPU and on
+  the device, at 96 registers and no stack frame each.
 - `tile_load(t, src, ld: e, rows: r)` and `tile_store(dst, t, ld: e, rows: r)`
   move tiles through memory. Rows at or past `r` are not touched, and load as
   zero. An element type that differs from the tile's converts as a cast
@@ -2209,6 +2379,12 @@ mettle -O --build --gpu-arch=portable app.mettle -o app.exe
 
 # a module on its own, for a host that opens it at run time
 mettle -O --emit-ptx kernels.mettle -o kernels.ptx
+
+# one tier of the kernels: what sm_80 runs, the rest left out
+mettle -O --emit-ptx --gpu-arch=sm_80 --gpu-tier kernels.mettle -o kernels_80.ptx
+
+# every tier, in one program that loads the highest its GPU runs
+mettle -O --build --gpu-tiers=sm_90,sm_80,portable app.mettle -o app.exe
 ```
 
 Nothing from CUDA is linked. `std/gpu` loads the driver the first time a
@@ -2217,6 +2393,76 @@ build needs no CUDA toolkit and a machine without the driver gets an error from
 `gpu_init` naming the library that would not load. On Linux the build links
 `libc.so.6` for the loader, the only shared library the executable needs. At
 run time the driver JITs the PTX to SASS for the installed GPU.
+
+### Tiers
+
+A program for several GPU generations builds its kernels once a tier. A tier
+is a target, and a kernel is in every tier whose target runs it. A kernel
+states its floor in its header when the compiler cannot see it, which is the
+case for inline PTX:
+
+```mettle
+kernel(block = 256, needs = sm_90) gemm_tma(...) { /* asm with tensor maps */ }
+kernel(block = 256, needs = sm_90a) moe_maps(...) { /* tensormap.replace */ }
+```
+
+`needs = sm_NN` puts the kernel in tiers at `sm_NN` and above. `needs =
+sm_NNa` puts it in the tier for exactly that architecture. The compiler finds
+the rest: a kernel that uses a construct the target lacks, such as a
+transaction barrier below sm_90 or an int8 `mma.sync` below sm_80, is left
+out of that tier, and so is a kernel that calls a helper left out.
+
+`--gpu-tier` builds one tier for `--gpu-arch`. It writes a line for each
+kernel it leaves out, into the build output and as a comment in the module,
+and with `ptxas` on `PATH` it assembles the module for that target, so a
+kernel whose inline PTX the target cannot assemble fails the build until it
+states its `needs`. Without `ptxas` the build says the tier is unproven.
+
+```text
+tier sm_80 leaves out counted: PTX: transaction barriers and tensor-map loads require sm_90 and PTX 8.0 or newer
+tier compute_75 leaves out packed: it needs sm_80
+```
+
+Without `--gpu-tier`, a kernel the target cannot run fails the build as
+before.
+
+`--gpu-tiers=A,B,...` builds every tier named, highest first, and takes the
+names `--gpu-arch` takes. With `--emit-ptx` it writes `out.ptx` for the first
+and `out.<tier>.ptx` for each of the others. With `--build` every tier goes
+into the executable, and the first dispatch loads the first tier the device
+runs: an `sm_NN` or `compute_NN` tier runs on compute capability NN and
+above, an `sm_NNa` tier on NN alone. If none runs, the program says so and
+exits.
+
+```mettle
+if (gpu_has_kernel("gemm_tma")) {
+  dispatch gemm_tma[...](...);
+} else {
+  dispatch gemm_dp4a[...](...);
+}
+```
+
+`gpu_has_kernel(name)` says whether the loaded tier holds a kernel, and
+`gpu_kernel_tier()` returns the loaded tier's number: 90, 80, 75. A dispatch
+of a kernel the tier left out ends the program naming the kernel.
+`tests/gpu/tiers_device.mettle` built with
+`--gpu-tiers=sm_121a,sm_80,portable` loads the sm_80 tier on an RTX 5060 Ti,
+and the portable tier when sm_80 is not listed.
+
+### Line tables
+
+Every PTX module carries a line table: a `.file` entry for each source file
+and a `.loc` at each change of source line, in kernels and device helpers,
+with and without `-O`. `ptxas` and the driver's JIT keep it in the machine
+code, so Nsight Compute and `nvdisasm -g` show the Mettle line beside each
+instruction of a release build. The table costs nothing on the device: over
+the 83 modules of `tests/gpu` and the Qwen3 kernels, the SASS `ptxas` emits is
+byte for byte the SASS of the same module built with `--no-gpu-line-tables`.
+`std/gpu` asks the JIT to keep the table when it loads a module.
+
+The file names are written as the compiler was given them, so a shipped
+executable holds source paths relative to the build directory.
+`--no-gpu-line-tables` leaves the table out.
 
 ### Reporting and check flags
 
@@ -2228,6 +2474,9 @@ run time the driver JITs the PTX to SASS for the installed GPU.
 | `--report-occupancy` | With `--emit-ptx`, runs `ptxas -v` on the emitted module and prints each kernel's registers per thread and the occupancy ceiling they imply |
 | `--sms=N` | SM count used for the whole-card fill thresholds in that report. Defaults to asking the local driver, and the thresholds are omitted when no driver answers |
 | `--gpu-checks` | Emits the trap for each kernel-side `gpu_assert`. Without it those assertions cost nothing |
+| `--gpu-tier` | Builds one tier: kernels the target cannot run are left out and named, and `ptxas` assembles the rest |
+| `--gpu-tiers=A,B,...` | Builds every named tier. `--emit-ptx` writes one module a tier, `--build` embeds them all |
+| `--no-gpu-line-tables` | Leaves the `.file` and `.loc` line table out of the PTX |
 | `--explain` | With `--emit-ptx` or `--emit-metal`, prints the device report: one line per kernel with the registers, stack frame and occupancy `ptxas -v` measured on PTX, then the values that stayed in memory, the accesses through the generic path, and what its tensor operations and staged copies became |
 
 `--report-occupancy` needs `ptxas` on `PATH`, since it reads that tool's own
@@ -2585,8 +2834,9 @@ every emitted file with it.
   Status-returning `gpu_launch_3d` remains available when recovery is required.
   Provider-neutral launch attributes beyond geometry, dynamic shared bytes, and
   stream are not represented yet.
-- A single build embeds one module, compiled for one `--gpu-arch`. An
-  executable meant for several GPU generations needs `--gpu-arch=portable`.
+- A single build embeds one module for one `--gpu-arch`, or one module a tier
+  with `--gpu-tiers`. Tiers are a PTX feature and a Metal build ignores the
+  list.
 - A scalar `dispatch` argument is converted to the kernel parameter's type, as
   a call would convert it, so `-0.5` reaches a `float32` parameter as -0.5.
 - A record kernel parameter is passed by value. The OpenCL 2.0 SPIR-V profile

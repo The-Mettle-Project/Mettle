@@ -1,0 +1,4 @@
+kernel(block = 64, roles = (compute: 2)) bad(x: float32 global*) {
+  if (role.loader) { return; }
+  x[thread.x] = 1.0;
+}

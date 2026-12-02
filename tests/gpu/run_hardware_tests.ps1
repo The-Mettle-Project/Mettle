@@ -522,7 +522,8 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "CUDA graph handles or the indirect-dispatch fallback failed on the GPU" }
 
   $numericsPrograms = @("tensor_regions_device", "tensor_scaled_device", "tensor_tiles_device",
-                        "unroll_stream_device")
+                        "unroll_stream_device", "pipeline_device",
+                        "tensor_block_scaled_tile")
   foreach ($numerics in $numericsPrograms) {
     $numericsExe = Join-Path $temp "$numerics.exe"
     & $compiler -O --build "--gpu-arch=$tileArch" (Join-Path $root "tests/gpu/$numerics.mettle") -o $numericsExe
@@ -530,6 +531,12 @@ try {
     & $numericsExe
     if ($LASTEXITCODE -ne 0) { throw "$numerics differs from its host oracle on the GPU" }
   }
+
+  $tiersExe = Join-Path $temp "tiers_device.exe"
+  & $compiler -O --build "--gpu-tiers=$tileArch,sm_90,sm_80,portable" (Join-Path $root "tests/gpu/tiers_device.mettle") -o $tiersExe
+  if ($LASTEXITCODE -ne 0) { throw "the tiered single build failed" }
+  & $tiersExe
+  if ($LASTEXITCODE -ne 0) { throw "the tier this GPU loaded gave a wrong result" }
 
   if ($Sanitizer) {
     $computeSanitizer = Get-Command compute-sanitizer -ErrorAction SilentlyContinue

@@ -3136,6 +3136,31 @@ $cases = @(
   @{ Name = "gpu_workgroup_uniform_ptx"; Path = "tests/gpu/workgroup_uniform.mettle"; ShouldSucceed = $true; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10"); OutputMustNotMatch = @("eligibility failed") },
   @{ Name = "gpu_workgroup_uniform_spirv"; Path = "tests/gpu/workgroup_uniform.mettle"; ShouldSucceed = $true; Args = @("-O", "--emit-spirv"); OutputMustNotMatch = @("eligibility failed") },
   @{ Name = "gpu_workgroup_uniform_metal"; Path = "tests/gpu/workgroup_uniform.mettle"; ShouldSucceed = $true; Args = @("-O", "--emit-metal"); OutputMustNotMatch = @("eligibility failed") },
+  @{ Name = "gpu_uniform_marks_ptx"; Path = "tests/gpu/uniform_marks.mettle"; ShouldSucceed = $true; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10"); OutputMustNotMatch = @("eligibility failed") },
+  @{ Name = "gpu_uniform_marks_ptx_debug"; Path = "tests/gpu/uniform_marks.mettle"; ShouldSucceed = $true; Args = @("--emit-ptx", "--gpu-arch=gb10"); OutputMustNotMatch = @("eligibility failed") },
+  @{ Name = "gpu_uniform_marks_spirv"; Path = "tests/gpu/uniform_marks.mettle"; ShouldSucceed = $true; Args = @("-O", "--emit-spirv"); OutputMustNotMatch = @("eligibility failed") },
+  @{ Name = "gpu_uniform_marks_metal"; Path = "tests/gpu/uniform_marks.mettle"; ShouldSucceed = $true; Args = @("-O", "--emit-metal"); OutputMustNotMatch = @("eligibility failed") },
+  @{ Name = "gpu_uniform_marks_cpu"; Path = "tests/gpu/uniform_marks_grid.mettle"; ShouldSucceed = $true; Args = @("test"); SkipBinaryCheck = $true; OutputMustMatch = @("2 passed"); OutputMustNotMatch = @("failed", "skipped") },
+  @{ Name = "err_gpu_uniform_mark_workgroup"; Path = "tests/err_gpu_uniform_mark_workgroup.mettle"; ShouldSucceed = $false; Args = @("test"); SkipBinaryCheck = $true; Pattern = "marked the same in every work item of the workgroup and work item 40 holds a different value from work item 0" },
+  @{ Name = "err_gpu_uniform_mark_subgroup"; Path = "tests/err_gpu_uniform_mark_subgroup.mettle"; ShouldSucceed = $false; Args = @("test"); SkipBinaryCheck = $true; Pattern = "marked the same in every work item of the subgroup and work item 50 holds a different value from work item 32" },
+  @{ Name = "err_gpu_uniform_mark_scope"; Path = "tests/err_gpu_uniform_mark_scope.mettle"; ShouldSucceed = $false; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10"); Pattern = "a subgroup_uniform\(\) value varies by work item" },
+  @{ Name = "err_gpu_uniform_mark_barrier"; Path = "tests/err_gpu_uniform_mark_barrier.mettle"; ShouldSucceed = $false; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10"); Pattern = "workgroup barrier is control-dependent on a subgroup-uniform" },
+  @{ Name = "gpu_warp_roles_cpu"; Path = "tests/gpu/warp_roles.mettle"; ShouldSucceed = $true; Args = @("test"); SkipBinaryCheck = $true; OutputMustMatch = @("2 passed"); OutputMustNotMatch = @("failed", "skipped") },
+  @{ Name = "gpu_warp_roles_ptx"; Path = "tests/gpu/warp_roles.mettle"; ShouldSucceed = $true; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10"); OutputMustNotMatch = @("eligibility failed") },
+  @{ Name = "gpu_warp_roles_ptx_portable"; Path = "tests/gpu/warp_roles.mettle"; ShouldSucceed = $true; Args = @("-O", "--emit-ptx", "--gpu-arch=portable"); OutputMustNotMatch = @("eligibility failed") },
+  @{ Name = "err_gpu_warp_roles_metal"; Path = "tests/gpu/warp_roles.mettle"; ShouldSucceed = $false; Args = @("-O", "--emit-metal"); Pattern = "has a role barrier, and Metal has no barrier between a SIMD group and the whole threadgroup" },
+  @{ Name = "err_gpu_role_barrier_divergent"; Path = "tests/err_gpu_role_barrier_divergent.mettle"; ShouldSucceed = $false; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10"); Pattern = "a role barrier is control-dependent on a subgroup-uniform but not workgroup-uniform condition that is not a role test" },
+  @{ Name = "err_gpu_role_barrier_outside"; Path = "tests/err_gpu_role_barrier_outside.mettle"; ShouldSucceed = $false; Args = @("test"); SkipBinaryCheck = $true; Pattern = "work item 128 reached the role barrier at line 2 and its subgroup 4 is outside that role's subgroups 0 to 3" },
+  @{ Name = "err_gpu_role_coverage"; Path = "tests/err_gpu_role_coverage.mettle"; ShouldSucceed = $false; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10"); Pattern = "has roles for 5 subgroups, 160 work items, and a block of 128" },
+  @{ Name = "err_gpu_role_unknown"; Path = "tests/err_gpu_role_unknown.mettle"; ShouldSucceed = $false; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10"); Pattern = "This kernel declares no role 'loader'" },
+  @{ Name = "gpu_pipeline_roles_cpu"; Path = "tests/gpu/pipeline_roles.mettle"; ShouldSucceed = $true; Args = @("test"); SkipBinaryCheck = $true; OutputMustMatch = @("2 passed"); OutputMustNotMatch = @("failed", "skipped") },
+  @{ Name = "gpu_pipeline_roles_ptx"; Path = "tests/gpu/pipeline_roles.mettle"; ShouldSucceed = $true; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10"); OutputMustNotMatch = @("eligibility failed") },
+  @{ Name = "err_gpu_pipeline_roles_sm80"; Path = "tests/gpu/pipeline_roles.mettle"; ShouldSucceed = $false; Args = @("-O", "--emit-ptx", "--gpu-arch=sm_80"); Pattern = "transaction barriers and tensor-map loads require sm_90" },
+  @{ Name = "gpu_tensor_block_scaled_tile_cpu"; Path = "tests/gpu/tensor_block_scaled_tile.mettle"; ShouldSucceed = $true; Args = @("test"); SkipBinaryCheck = $true; OutputMustMatch = @("2 passed"); OutputMustNotMatch = @("failed", "skipped") },
+  @{ Name = "gpu_tensor_block_scaled_tile_ptx"; Path = "tests/gpu/tensor_block_scaled_tile.mettle"; ShouldSucceed = $true; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10"); OutputMustNotMatch = @("eligibility failed") },
+  @{ Name = "err_gpu_tile_scaled_a_tile"; Path = "tests/err_gpu_tile_scaled_a_tile.mettle"; ShouldSucceed = $false; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10"); Pattern = "a block-scaled int8 MMA reads A from memory, a K32 block at a time; only its accumulator is a tile" },
+  @{ Name = "err_gpu_kernel_needs"; Path = "tests/err_gpu_kernel_needs.mettle"; ShouldSucceed = $false; Args = @("-O", "--emit-ptx", "--gpu-arch=sm_80"); Pattern = "kernel 'high' needs sm_90 and this build targets sm_80" },
+  @{ Name = "gpu_kernel_needs_tier"; Path = "tests/err_gpu_kernel_needs.mettle"; ShouldSucceed = $true; Args = @("-O", "--emit-ptx", "--gpu-arch=sm_80", "--gpu-tier"); OutputMustMatch = @("tier sm_80 leaves out high: it needs sm_90") },
   @{ Name = "gpu_graph_handles_ptx"; Path = "tests/gpu/graph_handles.mettle"; ShouldSucceed = $true; Args = @("-O", "--emit-ptx", "--gpu-arch=gb10") },
   @{ Name = "gpu_graph_handles_host"; Path = "tests/gpu/graph_handles_host.mettle"; ShouldSucceed = $true; Args = @("--emit-obj") },
   @{ Name = "gpu_tensor_scale_rows_cpu"; Path = "tests/gpu/tensor_scale_rows.mettle"; ShouldSucceed = $true; Args = @("test"); SkipBinaryCheck = $true; OutputMustMatch = @("2 passed"); OutputMustNotMatch = @("failed", "skipped") },
@@ -18661,7 +18686,7 @@ try {
   }
 
   $genericPtx = Join-Path $tmpDir "gpu_address_spaces_generic.ptx"
-  $genericOut = & $CompilerPath -O --emit-ptx --gpu-arch=portable `
+  $genericOut = & $CompilerPath -O --emit-ptx --gpu-arch=portable --no-gpu-line-tables `
     tests/gpu/address_spaces_generic.mettle -o $genericPtx 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) { throw "generic emit failed: $genericOut" }
   $goldenPath = "tests/gpu/address_spaces_generic.ptx.golden"
@@ -18901,6 +18926,86 @@ try {
 catch {
   $failed++
   Write-CaseResult -Name "gpu_unroll_and_stream" -Passed $false -Reason $_.Exception.Message
+}
+
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $linePtx = Join-Path $tmpDir "gpu_line_tables.ptx"
+  $plainPtx = Join-Path $tmpDir "gpu_line_tables_off.ptx"
+  $lineOut = & $CompilerPath -O --emit-ptx --gpu-arch=gb10 tests/gpu/warp_roles.mettle -o $linePtx 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "emit failed: $lineOut" }
+  $lineOut = & $CompilerPath -O --emit-ptx --gpu-arch=gb10 --no-gpu-line-tables tests/gpu/warp_roles.mettle -o $plainPtx 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "emit without line tables failed: $lineOut" }
+  $lineText = (Get-Content -Raw $linePtx) -replace "`r`n", "`n"
+  $plainText = (Get-Content -Raw $plainPtx) -replace "`r`n", "`n"
+  if ($lineText -notmatch '(?m)^\.file 1 "tests/gpu/warp_roles\.mettle"') { throw "the module names no source file" }
+  if ($lineText -notmatch "(?m)^\t\.loc 1 16 ") { throw "the role barrier's line has no .loc" }
+  if ($plainText -match "\.loc |\.file ") { throw "--no-gpu-line-tables left a line table in" }
+  $stripped = (($lineText -split "`n") | Where-Object { $_ -notmatch '^\t\.loc |^\.file ' }) -join "`n"
+  if (($stripped -replace "`n+", "`n") -ne ($plainText -replace "`n+", "`n")) {
+    throw "the line table changed the instructions"
+  }
+  if ($lineText -notmatch "bar\.sync 1, 128;" -or $lineText -notmatch "bar\.sync %r\d+, 64;") {
+    throw "the role barriers are not named barriers of the role's size"
+  }
+  if ($ptxas) {
+    $lineCubin = Join-Path $tmpDir "gpu_line_tables.cubin"
+    $plainCubin = Join-Path $tmpDir "gpu_line_tables_off.cubin"
+    $asmOut = & $ptxas.Source "-arch=sm_121a" $linePtx -o $lineCubin 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "ptxas rejected the module with a line table: $asmOut" }
+    $asmOut = & $ptxas.Source "-arch=sm_121a" $plainPtx -o $plainCubin 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "ptxas rejected the module: $asmOut" }
+    $nvdisasm = Get-Command nvdisasm -ErrorAction SilentlyContinue
+    if ($nvdisasm) {
+      $withLines = (& $nvdisasm.Source -c $lineCubin 2>&1 | Where-Object { $_ -match '/\*' }) -join "`n"
+      $without = (& $nvdisasm.Source -c $plainCubin 2>&1 | Where-Object { $_ -match '/\*' }) -join "`n"
+      if ($withLines -ne $without) { throw "the line table changed the machine code" }
+      $listing = & $nvdisasm.Source -g -c $lineCubin 2>&1 | Out-String
+      if ($listing -notmatch 'File "tests/gpu/warp_roles\.mettle", line 16') {
+        throw "the assembled module lost the line table"
+      }
+    }
+  }
+  Write-CaseResult -Name "gpu_line_tables" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "gpu_line_tables" -Passed $false -Reason $_.Exception.Message
+}
+
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $tierPtx = Join-Path $tmpDir "gpu_tiers.ptx"
+  $tierOut = & $CompilerPath -O --emit-ptx "--gpu-tiers=sm_90,sm_80,portable" tests/gpu/tiers_device.mettle -o $tierPtx 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "the tier build failed: $tierOut" }
+  $want = @{
+    "gpu_tiers.ptx" = @("plain", "staged", "counted", "packed")
+    "gpu_tiers.sm_80.ptx" = @("plain", "staged", "packed")
+    "gpu_tiers.portable.ptx" = @("plain", "staged")
+  }
+  foreach ($name in $want.Keys) {
+    $text = Get-Content -Raw (Join-Path $tmpDir $name)
+    $entries = @([regex]::Matches($text, "(?m)^\.visible \.entry (\w+)") | ForEach-Object { $_.Groups[1].Value })
+    if (($entries -join ",") -ne ($want[$name] -join ",")) {
+      throw "$name holds '$($entries -join ",")', expected '$($want[$name] -join ",")'"
+    }
+  }
+  foreach ($line in @("tier sm_90 leaves out nowhere: it needs sm_999a",
+                      "tier sm_80 leaves out counted: PTX: transaction barriers",
+                      "tier compute_75 leaves out packed: it needs sm_80")) {
+    if (-not $tierOut.Contains($line)) { throw "the build did not say '$line': $tierOut" }
+  }
+  $bothOut = & $CompilerPath -O --emit-ptx --gpu-arch=sm_80 "--gpu-tiers=sm_90,sm_80" tests/gpu/tiers_device.mettle -o $tierPtx 2>&1 | Out-String
+  if ($LASTEXITCODE -eq 0 -or $bothOut -notmatch "does not go with --gpu-arch") {
+    throw "--gpu-tiers with --gpu-arch was not refused: $bothOut"
+  }
+  Write-CaseResult -Name "gpu_tiers" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "gpu_tiers" -Passed $false -Reason $_.Exception.Message
 }
 
 $total++
@@ -19518,7 +19623,7 @@ try {
   $gbiDeclared = Join-Path $tmpDir "intrinsics_redeclared.ptx"
   foreach ($pair in @(@("tests/gpu/intrinsics_builtin.mettle", $gbiBuiltin),
                       @("tests/gpu/intrinsics_redeclared.mettle", $gbiDeclared))) {
-    $gbiOut = & $CompilerPath -O --emit-ptx --gpu-arch=gb10 $pair[0] -o $pair[1] 2>&1 | Out-String
+    $gbiOut = & $CompilerPath -O --emit-ptx --gpu-arch=gb10 --no-gpu-line-tables $pair[0] -o $pair[1] 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) { throw "$($pair[0]) did not compile: $gbiOut" }
   }
   $gbiA = Get-Content -Raw $gbiBuiltin
@@ -19540,7 +19645,7 @@ $total++
 try {
   if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
   $papPtx = Join-Path $tmpDir "ptx_async_predicate.ptx"
-  $papOut = & $CompilerPath -O --emit-ptx --gpu-arch=gb10 `
+  $papOut = & $CompilerPath -O --emit-ptx --gpu-arch=gb10 --no-gpu-line-tables `
     tests/gpu/ptx_async_predicate.mettle -o $papPtx 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) { throw "async predicate PTX emission failed: $papOut" }
   $papText = Get-Content -Raw $papPtx

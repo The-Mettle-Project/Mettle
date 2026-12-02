@@ -337,7 +337,7 @@ int type_checker_refuse_tile_argument(TypeChecker *checker, ASTNode *argument,
                                       Type *type, const char *callee);
 int type_checker_tile_mma_operands(TypeChecker *checker, ASTNode *expression,
                                    CallExpression *call,
-                                   const MtlcTensorMmaDesc *desc,
+                                   MtlcTensorMmaDesc *desc,
                                    Type **operand_types);
 Type *type_checker_tensor_epilogue_builtin(TypeChecker *checker,
                                            ASTNode *expression,

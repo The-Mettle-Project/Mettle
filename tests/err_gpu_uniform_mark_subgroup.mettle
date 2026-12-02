@@ -1,0 +1,18 @@
+kernel(block = 64) false_subgroup_claim(len: uint32 global*, x: float32 global*) {
+  var mine: uint32 = subgroup_uniform(len[thread.x]);
+  x[thread.x] = (float32)mine;
+}
+
+@test fn a_false_subgroup_claim_is_reported() -> int32 {
+  var len: uint32[64];
+  var x: float32[64];
+  var i: int32 = 0;
+  while (i < 64) {
+    len[i] = (uint32)(i / 50);
+    x[i] = 0.0;
+    i = i + 1;
+  }
+  dispatch false_subgroup_claim[grid: (1, 1, 1), block: (64, 1, 1)](
+      (uint32 global*)&len[0], (float32 global*)&x[0]);
+  return 0;
+}

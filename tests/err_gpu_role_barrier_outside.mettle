@@ -1,0 +1,9 @@
+kernel(block = 160, roles = (compute: 4, loader: 1)) stray(x: float32 global*) {
+  barrier(role: compute, acq_rel);
+  x[thread.x] = 1.0;
+}
+@test fn the_loader_reaches_the_compute_barrier() -> int32 {
+  var x: float32[160];
+  dispatch stray[grid: (1, 1, 1), block: (160, 1, 1)]((float32 global*)&x[0]);
+  return 0;
+}

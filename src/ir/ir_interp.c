@@ -6035,6 +6035,59 @@ static int ii_op_gpu_launch(IRInterpMachine *machine, IIFrame *frame,
   return ok;
 }
 
+static int ii_gpu_checked_device_call(IRInterpMachine *machine,
+                                      const IRInstruction *insn,
+                                      MtlcIntrinsic intrinsic,
+                                      const IRInterpValue *args, size_t count,
+                                      IRInterpValue *out, int *handled) {
+  int whole = intrinsic == MTLC_INTRINSIC_GPU_UNIFORM_WORKGROUP;
+  if (!ii_gpu_device_call(machine, intrinsic, args, count, out, handled)) {
+    return 0;
+  }
+  if (!*handled || (!whole && intrinsic != MTLC_INTRINSIC_GPU_UNIFORM_SUBGROUP)) {
+    return 1;
+  }
+  return ii_gpu_check_uniform(
+      machine, whole ? "workgroup_uniform" : "subgroup_uniform", insn, out,
+      whole ? "marked the same in every work item of the workgroup"
+            : "marked the same in every work item of the subgroup",
+      whole);
+}
+
+static int ii_gpu_barrier_wait(IRInterpMachine *machine, IIFrame *frame,
+                               size_t pc, const IRInstruction *insn,
+                               int *handled) {
+  int ready = 0;
+  IRInterpValue polled;
+  *handled = 0;
+  if (insn->intrinsic == MTLC_INTRINSIC_GPU_MBARRIER_WAIT_PARITY) {
+    for (;;) {
+      if (!ii_gpu_wait_ready(machine, frame, insn, &ready)) {
+        return 0;
+      }
+      if (ready) {
+        return 1;
+      }
+      if (!ii_gpu_stop(machine, frame, pc, insn, II_STOP_WAIT)) {
+        return 0;
+      }
+    }
+  }
+  if (insn->intrinsic != MTLC_INTRINSIC_GPU_MBARRIER_TRY_WAIT_PARITY) {
+    return 1;
+  }
+  if (!ii_gpu_wait_ready(machine, frame, insn, &ready)) {
+    return 0;
+  }
+  if (!ready && (!ii_gpu_stop(machine, frame, pc, insn, II_STOP_POLL) ||
+                 !ii_gpu_wait_ready(machine, frame, insn, &ready))) {
+    return 0;
+  }
+  polled = ii_int_value(ready);
+  *handled = 1;
+  return ii_store_dest(machine, frame, &insn->dest, &polled);
+}
+
 static int ii_op_call(IRInterpMachine *machine, IIFrame *frame,
                        const IRInstruction *insn) {
   if (!insn->text) {
@@ -6103,23 +6156,9 @@ static int ii_op_call(IRInterpMachine *machine, IIFrame *frame,
           : ir_intrinsic_from_name(insn->text);
   if (!callee && machine->gpu.active && intrinsic != MTLC_INTRINSIC_NONE) {
     int handled = 0;
-    if (!ii_gpu_device_call(machine, intrinsic, call_args, call_arg_count,
-                            &call_result, &handled)) {
+    if (!ii_gpu_checked_device_call(machine, insn, intrinsic, call_args,
+                                    call_arg_count, &call_result, &handled)) {
       return 0;
-    }
-    if (handled && (intrinsic == MTLC_INTRINSIC_GPU_UNIFORM_WORKGROUP ||
-                    intrinsic == MTLC_INTRINSIC_GPU_UNIFORM_SUBGROUP)) {
-      int whole = intrinsic == MTLC_INTRINSIC_GPU_UNIFORM_WORKGROUP;
-      if (!ii_gpu_check_uniform(machine, whole ? "workgroup_uniform"
-                                               : "subgroup_uniform",
-                                insn, &call_result,
-                                whole ? "marked the same in every work item "
-                                        "of the workgroup"
-                                      : "marked the same in every work item "
-                                        "of the subgroup",
-                                whole)) {
-        return 0;
-      }
     }
     if (handled) {
       return ii_store_dest(machine, frame, &insn->dest, &call_result);
@@ -7327,38 +7366,15 @@ static int ii_exec_function(IRInterpMachine *machine, IRFunction *fn,
       pc++;
       continue;
     }
-    if (machine->gpu.active && insn->op == IR_OP_CALL &&
-        insn->intrinsic == MTLC_INTRINSIC_GPU_MBARRIER_WAIT_PARITY) {
-      int ready = 0;
-      for (;;) {
-        if (!ii_gpu_wait_ready(machine, &frame, insn, &ready)) {
-          goto done;
-        }
-        if (ready) {
-          break;
-        }
-        if (!ii_gpu_stop(machine, &frame, pc, insn, II_STOP_WAIT)) {
-          goto done;
-        }
-      }
-    }
-    if (machine->gpu.active && insn->op == IR_OP_CALL &&
-        insn->intrinsic == MTLC_INTRINSIC_GPU_MBARRIER_TRY_WAIT_PARITY) {
-      int ready = 0;
-      IRInterpValue polled;
-      if (!ii_gpu_wait_ready(machine, &frame, insn, &ready)) {
+    if (machine->gpu.active && insn->op == IR_OP_CALL) {
+      int polled = 0;
+      if (!ii_gpu_barrier_wait(machine, &frame, pc, insn, &polled)) {
         goto done;
       }
-      if (!ready && (!ii_gpu_stop(machine, &frame, pc, insn, II_STOP_POLL) ||
-                     !ii_gpu_wait_ready(machine, &frame, insn, &ready))) {
-        goto done;
+      if (polled) {
+        pc++;
+        continue;
       }
-      polled = ii_int_value(ready);
-      if (!ii_store_dest(machine, &frame, &insn->dest, &polled)) {
-        goto done;
-      }
-      pc++;
-      continue;
     }
 
     switch (insn->op) {

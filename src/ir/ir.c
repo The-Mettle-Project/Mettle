@@ -6388,6 +6388,57 @@ static int ir_gpu_tensor_operands_uniform(IRGpuGraphBuilder *builder,
   return 1;
 }
 
+typedef struct {
+  unsigned char *entry_reachable;
+  unsigned char *from_first;
+  unsigned char *from_second;
+  unsigned char *block_divergence;
+  unsigned char *role_divergence;
+  size_t *queue;
+} IRGpuDivergence;
+
+static void ir_gpu_block_divergence(IRFunction *function,
+                                    const IRGpuUniformMap *uniformity,
+                                    IRGpuDivergence *d) {
+  size_t blocks = function->block_count;
+  for (size_t b = 0; b < blocks; b++) {
+    IRBasicBlock *block = &function->blocks[b];
+    size_t last_offset = 0;
+    if (!d->entry_reachable[b] || block->successor_count != 2 ||
+        !ir_cfg_block_last_non_nop(block, &last_offset)) {
+      continue;
+    }
+    const IRInstruction *branch = &block->instructions[last_offset];
+    if (branch->op != IR_OP_BRANCH_ZERO && branch->op != IR_OP_BRANCH_EQ)
+      continue;
+    unsigned char branch_rank = ir_gpu_uniform_operand(uniformity, &branch->lhs);
+    if (branch->op == IR_OP_BRANCH_EQ) {
+      unsigned char rhs_rank = ir_gpu_uniform_operand(uniformity, &branch->rhs);
+      if (rhs_rank > branch_rank) branch_rank = rhs_rank;
+    }
+    if (branch_rank == IR_GPU_UNIFORM_WORKGROUP) continue;
+    int role_branch = ir_gpu_operand_is_role_test(uniformity, &branch->lhs) &&
+                      (branch->op == IR_OP_BRANCH_ZERO ||
+                       ir_gpu_operand_is_constant(&branch->rhs));
+    ir_gpu_cfg_reachable(function, block->successors[0], d->from_first,
+                         d->queue);
+    ir_gpu_cfg_reachable(function, block->successors[1], d->from_second,
+                         d->queue);
+    for (size_t controlled = 0; controlled < blocks; controlled++) {
+      if (!d->entry_reachable[controlled] ||
+          d->from_first[controlled] == d->from_second[controlled]) {
+        continue;
+      }
+      if (branch_rank > d->block_divergence[controlled]) {
+        d->block_divergence[controlled] = branch_rank;
+      }
+      if (!role_branch && branch_rank > d->role_divergence[controlled]) {
+        d->role_divergence[controlled] = branch_rank;
+      }
+    }
+  }
+}
+
 static int ir_gpu_validate_function_uniformity(
     IRGpuGraphBuilder *builder, size_t function_index,
     const unsigned char *parameter_ranks,
@@ -6437,43 +6488,9 @@ static int ir_gpu_validate_function_uniformity(
     goto done;
   }
 
-  for (size_t b = 0; b < blocks; b++) {
-    IRBasicBlock *block = &function->blocks[b];
-    size_t last_offset = 0;
-    if (!entry_reachable[b] || block->successor_count != 2 ||
-        !ir_cfg_block_last_non_nop(block, &last_offset)) {
-      continue;
-    }
-    const IRInstruction *branch = &block->instructions[last_offset];
-    if (branch->op != IR_OP_BRANCH_ZERO && branch->op != IR_OP_BRANCH_EQ)
-      continue;
-    unsigned char branch_rank =
-        ir_gpu_uniform_operand(&uniformity, &branch->lhs);
-    if (branch->op == IR_OP_BRANCH_EQ) {
-      unsigned char rhs_rank =
-          ir_gpu_uniform_operand(&uniformity, &branch->rhs);
-      if (rhs_rank > branch_rank) branch_rank = rhs_rank;
-    }
-    if (branch_rank == IR_GPU_UNIFORM_WORKGROUP) continue;
-    int role_branch =
-        ir_gpu_operand_is_role_test(&uniformity, &branch->lhs) &&
-        (branch->op == IR_OP_BRANCH_ZERO ||
-         ir_gpu_operand_is_constant(&branch->rhs));
-    ir_gpu_cfg_reachable(function, block->successors[0], from_first, queue);
-    ir_gpu_cfg_reachable(function, block->successors[1], from_second, queue);
-    for (size_t controlled = 0; controlled < blocks; controlled++) {
-      if (!entry_reachable[controlled] ||
-          from_first[controlled] == from_second[controlled]) {
-        continue;
-      }
-      if (branch_rank > block_divergence[controlled]) {
-        block_divergence[controlled] = branch_rank;
-      }
-      if (!role_branch && branch_rank > role_divergence[controlled]) {
-        role_divergence[controlled] = branch_rank;
-      }
-    }
-  }
+  IRGpuDivergence divergence = {entry_reachable, from_first,     from_second,
+                                block_divergence, role_divergence, queue};
+  ir_gpu_block_divergence(function, &uniformity, &divergence);
 
   for (size_t b = 0; b < blocks; b++) {
     if (!entry_reachable[b]) continue;
@@ -6948,12 +6965,6 @@ void ir_program_lower_uniform_marks(IRProgram *program) {
       instruction->text = NULL;
       instruction->op = IR_OP_ASSIGN;
       instruction->intrinsic = MTLC_INTRINSIC_NONE;
-      instruction->is_float = instruction->value_type &&
-                              mtlc_type_is_float(instruction->value_type);
-      instruction->float_bits =
-          instruction->is_float
-              ? (int)mtlc_type_size(instruction->value_type) * 8
-              : 0;
     }
   }
 }

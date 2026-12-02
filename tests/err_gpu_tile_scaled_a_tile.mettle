@@ -1,0 +1,10 @@
+kernel(block = 32) bad_a(b: int8 global*, d: float32 global*, sa: float32 global*, sb: uint16 global*) {
+  var q: float16[32, 32] layout fragment_a;
+  var acc: float32[32, 32] layout fragment_c = 0.0;
+  tensor_mma(q, b, acc, acc, shape: m32n32k32,
+             a_type: i8, b_type: i8, accumulator_type: f32, result_type: f32,
+             a_scale_mode: block32, b_scale_mode: block32,
+             a_scale_type: f32, b_scale_type: f16, a_scale: sa, b_scale: sb,
+             a_layout: row, b_layout: col, ldb: 128, a_scale_ld: 4, b_scale_ld: 4);
+  tile_store(d, acc, ld: 32, rows: 32);
+}

@@ -1135,6 +1135,11 @@ static int ir_lower_uniform_mark_call(IRLoweringContext *context,
   instruction.text = call->function_name;
   instruction.intrinsic = intrinsic;
   instruction.value_type = argument_type;
+  instruction.is_float = ir_expression_is_floating(context, call->arguments[0]);
+  instruction.float_bits =
+      instruction.is_float
+          ? ir_expression_float_bits(context, call->arguments[0])
+          : 0;
   ok = ir_emit(context, function, &instruction);
   ir_operand_destroy(&argument);
   if (!ok) {

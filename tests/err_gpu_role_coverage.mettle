@@ -1,0 +1,3 @@
+kernel(block = 128, roles = (compute: 4, loader: 1)) short(x: float32 global*) {
+  x[thread.x] = 1.0;
+}

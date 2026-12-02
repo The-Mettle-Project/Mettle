@@ -2008,7 +2008,7 @@ Most calls return a status, 0 on success. `gpu_error_name(status)` and
 
 | Group | Functions |
 |-------|-----------|
-| Device | `gpu_init() -> int64`, `gpu_init_on(ordinal)`, `gpu_device_count`, `gpu_device_name(ordinal, buffer, capacity) -> string`, `gpu_sm_count`, `gpu_warp_size`, `gpu_total_memory`, `gpu_compute_capability`, `gpu_device_attribute`, `gpu_driver_version`, `gpu_provider_name` |
+| Device | `gpu_init() -> int64`, `gpu_init_on(ordinal)`, `gpu_device_count`, `gpu_device_name(ordinal, buffer, capacity) -> string`, `gpu_sm_count`, `gpu_warp_size`, `gpu_total_memory`, `gpu_compute_capability`, `gpu_device_attribute`, `gpu_driver_version`, `gpu_provider_name`, `gpu_kernel_tier() -> int32`, `gpu_has_kernel(name: cstring) -> bool` |
 | Kernels | `gpu_open(path: cstring) -> int32`, `gpu_open_on`, `gpu_open_kernels(stem)`, `gpu_module(image: uint8*) -> int64`, `gpu_module_file`, `gpu_func(mod, name: cstring) -> int64`, `gpu_jit_log` |
 | Memory | `gpu_malloc(bytes) -> int64`, `gpu_free`, `gpu_managed_malloc`, `gpu_host_mapped_malloc`, `gpu_to_device(dst, src, bytes)`, `gpu_to_host(dst, src, bytes)`, `gpu_memset(dst, value: uint8, bytes)`, `gpu_memset_u16(dst, value, count)`, `gpu_memset_u32(dst, value, count)`, and `_async` forms of each that take a stream |
 | Launch | `gpu_launch(f, grid, block, params: int64*, nargs) -> int32`, `gpu_launch_3d`, `gpu_launch_on`, `gpu_launch_indirect`, `gpu_launch_sync`, `gpu_sync` |
@@ -2052,6 +2052,16 @@ Numerics contracts for kernels, covered in
 | `numerics_input(bytes: int64) -> uint8*` | Memory whose every byte is an input of the proof |
 | `numerics_same(a: float32*, b: float32*, rows: int32, cols: int32, ld: int32) -> int32` | Claim two matrices are the same bits |
 | `numerics_tensor_map_2d(map, base, element_bytes, width, height, row_bytes, box_width, box_height, swizzle)` | Describe a tensor map to the interpreter |
+| `numerics_tensor_map_3d(map, base, element_bytes, width, height, depth, row_bytes, plane_bytes, box_width, box_height, box_depth, swizzle)` | The same for a map of rank 3 |
+
+## std/pipeline
+
+The producer and consumer protocol over transaction barriers, for kernels:
+`pipeline_init`, `pipeline_producer_start`, `pipeline_consumer_start`,
+`pipeline_stage`, `pipeline_phase`, `pipeline_advance`, `pipeline_acquire`,
+`pipeline_expect`, `pipeline_fill`, `pipeline_fill_after_copies`,
+`pipeline_wait`, `pipeline_ready`, `pipeline_release`, and
+`PIPELINE_BYTES_PER_STAGE`. See [staged pipelines](gpu.md#staged-pipelines).
 
 ## std/tune
 

@@ -1,0 +1,5 @@
+kernel(block = 160, roles = (compute: 4, loader: 1)) bad(x: float32 global*) {
+  if ((thread.x >> 5) == 2) { return; }
+  barrier(role: compute, acq_rel);
+  x[thread.x] = 1.0;
+}
