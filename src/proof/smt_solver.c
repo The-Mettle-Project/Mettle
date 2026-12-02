@@ -15,49 +15,14 @@ typedef struct {
   SmtTerm value;
 } AppEntry;
 
-typedef struct {
-  uint64_t *keys;
-  SmtTerm *vals;
-  uint32_t cap;
-  uint32_t count;
-} PairMap;
-
 #define READ_EXPANSION_LIMIT 400000u
 #define PROPAGATIONS_PER_CONFLICT 20000u
 
 typedef struct {
-  SmtTerm base;
-  uint64_t lo;
-  uint64_t hi;
-  uint32_t next;
-} Span;
-
-typedef struct {
-  SmtTerm p;
-  SmtTerm q;
-  uint64_t p_lo;
-  uint64_t p_hi;
-  uint64_t q_lo;
-  uint64_t q_hi;
-  uint32_t next;
-} Apart;
-
-typedef struct {
-  Span *spans;
-  uint32_t span_count;
-  uint32_t span_cap;
-  SmtMap span_head;
-  Apart *aparts;
-  uint32_t apart_count;
-  uint32_t apart_cap;
-  PairMap apart_head;
-} Separation;
-
-typedef struct {
   SmtCtx *ctx;
   SmtMap memo;
-  Separation sep;
-  PairMap read_memo;
+  SmtLayout *layout;
+  SmtPairMap read_memo;
   uint32_t expansions;
   ReadEntry *reads;
   uint32_t read_count;
@@ -97,238 +62,6 @@ static void lower_fail(Lower *l, const char *why) {
 
 static SmtTerm lower(Lower *l, SmtTerm t);
 
-static uint32_t pair_slot(const PairMap *m, uint64_t key) {
-  uint32_t slot = (uint32_t)((key * 0x9E3779B97F4A7C15ULL) >> 32) & (m->cap - 1u);
-  while (m->keys[slot] && m->keys[slot] != key) {
-    slot = (slot + 1u) & (m->cap - 1u);
-  }
-  return slot;
-}
-
-static SmtTerm pair_get(const PairMap *m, SmtTerm a, SmtTerm b) {
-  if (!m->cap) {
-    return 0;
-  }
-  uint64_t key = ((uint64_t)a << 32) | b;
-  uint32_t slot = pair_slot(m, key);
-  return m->keys[slot] ? m->vals[slot] : 0;
-}
-
-static void pair_put(PairMap *m, SmtTerm a, SmtTerm b, SmtTerm value) {
-  if ((m->count + 1u) * 2u > m->cap) {
-    PairMap grown;
-    grown.cap = m->cap ? m->cap * 2u : 1024u;
-    grown.count = m->count;
-    grown.keys = calloc(grown.cap, sizeof(uint64_t));
-    grown.vals = calloc(grown.cap, sizeof(SmtTerm));
-    for (uint32_t i = 0; i < m->cap; i++) {
-      if (m->keys[i]) {
-        uint32_t slot = pair_slot(&grown, m->keys[i]);
-        grown.keys[slot] = m->keys[i];
-        grown.vals[slot] = m->vals[i];
-      }
-    }
-    free(m->keys);
-    free(m->vals);
-    *m = grown;
-  }
-  uint64_t key = ((uint64_t)a << 32) | b;
-  uint32_t slot = pair_slot(m, key);
-  if (!m->keys[slot]) {
-    m->keys[slot] = key;
-    m->count++;
-  }
-  m->vals[slot] = value;
-}
-
-static int split_var_offset(SmtCtx *ctx, SmtTerm t, SmtTerm *base,
-                            uint64_t *offset) {
-  if (!smt_sort_is_bv(ctx, ctx->nodes[t].sort) || smt_width(ctx, t) != 64u) {
-    return 0;
-  }
-  smt_split_offset(ctx, t, base, offset);
-  return ctx->nodes[*base].kind == SMT_K_VAR;
-}
-
-static int as_less(SmtCtx *ctx, SmtTerm t, int strict, SmtTerm *x,
-                   SmtTerm *y) {
-  const SmtNode *n = &ctx->nodes[t];
-  SmtKind direct = strict ? SMT_K_BVULT : SMT_K_BVULE;
-  SmtKind negated = strict ? SMT_K_BVULE : SMT_K_BVULT;
-  if (n->kind == direct) {
-    *x = smt_arg(ctx, t, 0);
-    *y = smt_arg(ctx, t, 1);
-    return 1;
-  }
-  if (n->kind == SMT_K_NOT && ctx->nodes[smt_arg(ctx, t, 0)].kind == negated) {
-    SmtTerm inner = smt_arg(ctx, t, 0);
-    *x = smt_arg(ctx, inner, 1);
-    *y = smt_arg(ctx, inner, 0);
-    return 1;
-  }
-  return 0;
-}
-
-static void sep_note_span(SmtCtx *ctx, Separation *s, SmtTerm fact) {
-  SmtTerm x, y, bx, by;
-  uint64_t ox, oy;
-  if (!as_less(ctx, fact, 0, &x, &y) || !split_var_offset(ctx, x, &bx, &ox) ||
-      !split_var_offset(ctx, y, &by, &oy) || bx != by || ox > oy) {
-    return;
-  }
-  if (s->span_count == s->span_cap) {
-    s->span_cap = s->span_cap ? s->span_cap * 2u : 64u;
-    s->spans = realloc(s->spans, s->span_cap * sizeof(Span));
-  }
-  Span *sp = &s->spans[s->span_count];
-  sp->base = bx;
-  sp->lo = ox;
-  sp->hi = oy;
-  sp->next = smt_map_get(&s->span_head, bx);
-  smt_map_put(&s->span_head, bx, ++s->span_count);
-}
-
-static int sep_unwrapped(const Separation *s, SmtTerm base, uint64_t lo,
-                         uint64_t hi) {
-  if (lo == hi) {
-    return 1;
-  }
-  for (uint32_t k = smt_map_get(&s->span_head, base); k;
-       k = s->spans[k - 1u].next) {
-    const Span *sp = &s->spans[k - 1u];
-    if (sp->lo <= lo && hi <= sp->hi) {
-      return 1;
-    }
-  }
-  return 0;
-}
-
-static void sep_note_apart(SmtCtx *ctx, Separation *s, SmtTerm fact) {
-  if (ctx->nodes[fact].kind != SMT_K_OR) {
-    return;
-  }
-  SmtTerm x1, y1, x2, y2, p, q, p2, q2;
-  uint64_t p_hi, q_lo, q_hi, p_lo;
-  if (!as_less(ctx, smt_arg(ctx, fact, 0), 1, &x1, &y1) ||
-      !as_less(ctx, smt_arg(ctx, fact, 1), 1, &x2, &y2) ||
-      !split_var_offset(ctx, x1, &p, &p_hi) ||
-      !split_var_offset(ctx, y1, &q, &q_lo) ||
-      !split_var_offset(ctx, x2, &q2, &q_hi) ||
-      !split_var_offset(ctx, y2, &p2, &p_lo) || p == q || p2 != p ||
-      q2 != q || p_lo > p_hi || q_lo > q_hi) {
-    return;
-  }
-  if (s->apart_count == s->apart_cap) {
-    s->apart_cap = s->apart_cap ? s->apart_cap * 2u : 64u;
-    s->aparts = realloc(s->aparts, s->apart_cap * sizeof(Apart));
-  }
-  Apart *a = &s->aparts[s->apart_count++];
-  a->p = p;
-  a->q = q;
-  a->p_lo = p_lo;
-  a->p_hi = p_hi;
-  a->q_lo = q_lo;
-  a->q_hi = q_hi;
-  a->next = 0;
-}
-
-static void sep_index(Separation *s) {
-  uint32_t kept = 0;
-  for (uint32_t i = 0; i < s->apart_count; i++) {
-    Apart a = s->aparts[i];
-    if (!sep_unwrapped(s, a.p, a.p_lo, a.p_hi) ||
-        !sep_unwrapped(s, a.q, a.q_lo, a.q_hi)) {
-      continue;
-    }
-    SmtTerm lo = a.p < a.q ? a.p : a.q, hi = a.p < a.q ? a.q : a.p;
-    a.next = pair_get(&s->apart_head, lo, hi);
-    s->aparts[kept++] = a;
-    pair_put(&s->apart_head, lo, hi, kept);
-  }
-  s->apart_count = kept;
-}
-
-static void sep_build(SmtCtx *ctx, Separation *s, SmtTerm formula) {
-  memset(s, 0, sizeof(*s));
-  smt_map_init(&s->span_head);
-  SmtTerm *stack = malloc(64u * sizeof(SmtTerm));
-  SmtTerm *facts = malloc(64u * sizeof(SmtTerm));
-  size_t depth = 0, stack_cap = 64u, nfacts = 0, facts_cap = 64u;
-  uint32_t stamp = smt_mark_begin(ctx);
-  stack[depth++] = formula;
-  while (depth) {
-    SmtTerm t = stack[--depth];
-    if (smt_mark_test_set(ctx, t, stamp)) {
-      continue;
-    }
-    const SmtNode *n = &ctx->nodes[t];
-    SmtTerm parts[2];
-    unsigned nparts = 0;
-    if (n->kind == SMT_K_AND) {
-      parts[0] = smt_arg(ctx, t, 0);
-      parts[1] = smt_arg(ctx, t, 1);
-      nparts = 2;
-    } else if (n->kind == SMT_K_NOT &&
-               ctx->nodes[smt_arg(ctx, t, 0)].kind == SMT_K_OR) {
-      SmtTerm inner = smt_arg(ctx, t, 0);
-      parts[0] = smt_not(ctx, smt_arg(ctx, inner, 0));
-      parts[1] = smt_not(ctx, smt_arg(ctx, inner, 1));
-      nparts = 2;
-    }
-    if (nparts) {
-      if (depth + 2u > stack_cap) {
-        stack_cap *= 2u;
-        stack = realloc(stack, stack_cap * sizeof(SmtTerm));
-      }
-      stack[depth++] = parts[0];
-      stack[depth++] = parts[1];
-      continue;
-    }
-    if (nfacts == facts_cap) {
-      facts_cap *= 2u;
-      facts = realloc(facts, facts_cap * sizeof(SmtTerm));
-    }
-    facts[nfacts++] = t;
-  }
-  for (size_t i = 0; i < nfacts; i++) {
-    sep_note_span(ctx, s, facts[i]);
-    sep_note_apart(ctx, s, facts[i]);
-  }
-  free(stack);
-  free(facts);
-  sep_index(s);
-}
-
-static void sep_free(Separation *s) {
-  free(s->spans);
-  free(s->aparts);
-  smt_map_free(&s->span_head);
-  free(s->apart_head.keys);
-  free(s->apart_head.vals);
-}
-
-static int sep_apart(SmtCtx *ctx, const Separation *s, SmtTerm i, SmtTerm j) {
-  if (!s->apart_count) {
-    return 0;
-  }
-  SmtTerm p, q;
-  uint64_t c, d;
-  if (!split_var_offset(ctx, i, &p, &c) || !split_var_offset(ctx, j, &q, &d) ||
-      p == q) {
-    return 0;
-  }
-  SmtTerm lo = p < q ? p : q, hi = p < q ? q : p;
-  for (uint32_t k = pair_get(&s->apart_head, lo, hi); k;
-       k = s->aparts[k - 1u].next) {
-    const Apart *a = &s->aparts[k - 1u];
-    uint64_t cp = a->p == p ? c : d, cq = a->p == p ? d : c;
-    if (a->p_lo <= cp && cp <= a->p_hi && a->q_lo <= cq && cq <= a->q_hi) {
-      return 1;
-    }
-  }
-  return 0;
-}
-
 static SmtTerm lower_read_once(Lower *l, SmtTerm array, SmtTerm index);
 
 static SmtTerm abandoned_read(Lower *l, SmtTerm array) {
@@ -341,7 +74,7 @@ static SmtTerm abandoned_read(Lower *l, SmtTerm array) {
 }
 
 static SmtTerm lower_read(Lower *l, SmtTerm array, SmtTerm index) {
-  SmtTerm known = pair_get(&l->read_memo, array, index);
+  SmtTerm known = smt_pair_get(&l->read_memo, array, index);
   if (known) {
     return known;
   }
@@ -355,7 +88,7 @@ static SmtTerm lower_read(Lower *l, SmtTerm array, SmtTerm index) {
   }
   SmtTerm out = lower_read_once(l, array, index);
   if (!l->failed) {
-    pair_put(&l->read_memo, array, index, out);
+    smt_pair_put(&l->read_memo, array, index, out);
   }
   return out;
 }
@@ -366,7 +99,7 @@ static SmtTerm lower_read_once(Lower *l, SmtTerm array, SmtTerm index) {
   switch (n->kind) {
   case SMT_K_STORE: {
     SmtTerm j = lower(l, smt_arg(ctx, array, 1));
-    if (smt_offsets_differ(ctx, index, j) || sep_apart(ctx, &l->sep, index, j)) {
+    if (smt_offsets_differ(ctx, index, j) || smt_layout_apart(ctx, l->layout, index, j)) {
       return lower_read(l, smt_arg(ctx, array, 0), index);
     }
     SmtTerm v = lower(l, smt_arg(ctx, array, 2));
@@ -710,7 +443,7 @@ static SmtTerm eliminate_equalities(SmtCtx *ctx, SmtTerm formula,
 }
 
 static void build_model(SmtSolver *s, Blaster *b, SatSolver *sat, Lower *l,
-                        const Substitutions *subs) {
+                        const Substitutions *subs, const SmtLayout *place) {
   SmtCtx *ctx = s->ctx;
   smt_model_free(&s->model);
   smt_model_init(&s->model);
@@ -732,6 +465,7 @@ static void build_model(SmtSolver *s, Blaster *b, SatSolver *sat, Lower *l,
     }
     smt_model_set(&s->model, t, &v);
   }
+  smt_layout_place(ctx, place, &s->model);
   for (uint32_t i = subs->count; i-- > 0;) {
     SmtEval sub;
     smt_eval_init(&sub, ctx, &s->model);
@@ -778,6 +512,160 @@ static int validate_model(SmtSolver *s) {
   return ok;
 }
 
+static SmtTerm read_constraints(Lower *l) {
+  SmtCtx *ctx = l->ctx;
+  SmtTerm constraints = ctx->bool_true;
+  for (uint32_t i = 0; i < l->read_count; i++) {
+    for (uint32_t j = i + 1u; j < l->read_count; j++) {
+      ReadEntry *x = &l->reads[i], *y = &l->reads[j];
+      if (x->array != y->array || smt_offsets_differ(ctx, x->index, y->index) ||
+          smt_layout_apart(ctx, l->layout, x->index, y->index)) {
+        continue;
+      }
+      SmtTerm same = smt_eq(ctx, x->index, y->index);
+      if (same == ctx->bool_false) {
+        continue;
+      }
+      constraints = smt_and(
+          ctx, constraints,
+          smt_implies(ctx, same, smt_eq(ctx, x->value, y->value)));
+    }
+  }
+  return constraints;
+}
+
+static SmtTerm app_constraints(Lower *l) {
+  SmtCtx *ctx = l->ctx;
+  SmtTerm constraints = ctx->bool_true;
+  for (uint32_t i = 0; i < l->app_count; i++) {
+    for (uint32_t j = i + 1u; j < l->app_count; j++) {
+      AppEntry *a = &l->apps[i], *c = &l->apps[j];
+      if (a->func != c->func) {
+        continue;
+      }
+      SmtTerm same = ctx->bool_true;
+      unsigned na = smt_func_arity(ctx, a->func);
+      for (unsigned k = 0; k < na; k++) {
+        same = smt_and(
+            ctx, same,
+            smt_eq(ctx, l->app_args[a->args + k], l->app_args[c->args + k]));
+      }
+      if (same == ctx->bool_false) {
+        continue;
+      }
+      constraints = smt_and(
+          ctx, constraints,
+          smt_implies(ctx, same, smt_eq(ctx, a->value, c->value)));
+    }
+  }
+  return constraints;
+}
+
+static SmtResult refutation_result(SmtSolver *s, SatSolver *sat) {
+  if (!s->certify) {
+    return SMT_UNSAT;
+  }
+  uint64_t checked = 0;
+  int ok = sat_refutation_checked(sat, &checked);
+  s->stats.lemmas_checked = checked;
+  if (!ok) {
+    s->reason = "internal error: the refutation failed proof checking";
+    return SMT_UNKNOWN;
+  }
+  return SMT_UNSAT;
+}
+
+static SmtResult model_result(SmtSolver *s, Lower *l, int *rejected) {
+  if (l->abstracted) {
+    s->reason = "the formula holds quantifiers, which the solver treats as "
+                "opaque atoms";
+    return SMT_UNKNOWN;
+  }
+  if (!validate_model(s)) {
+    s->reason = "internal error: the model does not satisfy the assertions";
+    s->has_model = 0;
+    *rejected = 1;
+    return SMT_UNKNOWN;
+  }
+  return SMT_SAT;
+}
+
+static void note_sat_stats(SmtSolver *s, SatSolver *sat) {
+  SatStats ss;
+  sat_get_stats(sat, &ss);
+  s->stats.variables = sat_var_count(sat);
+  s->stats.clauses = ss.original_clauses;
+  s->stats.conflicts = ss.conflicts;
+  s->stats.decisions = ss.decisions;
+  s->stats.propagations = ss.propagations;
+  s->stats.restarts = ss.restarts;
+}
+
+static SmtTerm simplify_rounds(SmtSolver *s, SmtTerm whole,
+                               Substitutions *subs) {
+  SmtCtx *ctx = s->ctx;
+  whole = eliminate_equalities(ctx, whole, subs);
+  for (unsigned round = 0; s->normalize && round < 4u; round++) {
+    SmtTerm normal = smt_normalize(ctx, whole);
+    uint64_t plain_size = smt_circuit_size(ctx, whole);
+    if (normal == whole ||
+        smt_circuit_size(ctx, normal) > plain_size + plain_size / 2u + 4096u) {
+      break;
+    }
+    uint32_t before = subs->count;
+    whole = eliminate_equalities(ctx, normal, subs);
+    if (subs->count == before) {
+      break;
+    }
+  }
+  return whole;
+}
+
+static SmtResult solve_lowered(SmtSolver *s, Lower *l, SmtTerm whole,
+                               const SmtLayout *place, double t0,
+                               int *rejected) {
+  SmtCtx *ctx = s->ctx;
+  SmtResult result = SMT_UNKNOWN;
+  Substitutions subs = {NULL, NULL, 0, 0};
+  SatSolver *sat = sat_new();
+  if (s->certify) {
+    sat_enable_proof(sat);
+  }
+  Blaster b;
+  blast_init(&b, ctx, sat);
+  whole = simplify_rounds(s, whole, &subs);
+  blast_assert(&b, whole);
+  double t1 = smt_now_seconds();
+  s->stats.blast_seconds = t1 - t0;
+  s->stats.gates = b.gate_count;
+  if (b.failed) {
+    s->reason = b.fail_reason;
+  } else {
+    sat_set_propagation_limit(sat,
+                              s->conflict_limit * PROPAGATIONS_PER_CONFLICT);
+    int r = sat_solve(sat, s->conflict_limit);
+    double t2 = smt_now_seconds();
+    s->stats.sat_seconds = t2 - t1;
+    note_sat_stats(s, sat);
+    if (r == SAT_RESULT_SAT) {
+      build_model(s, &b, sat, l, &subs, place);
+      result = model_result(s, l, rejected);
+    } else if (r == SAT_RESULT_UNSAT) {
+      result = refutation_result(s, sat);
+      s->stats.check_seconds = smt_now_seconds() - t2;
+    } else {
+      s->reason = sat_propagation_limit_reached(sat)
+                      ? "propagation limit reached"
+                      : "conflict limit reached";
+    }
+  }
+  blast_free(&b);
+  sat_free(sat);
+  free(subs.vars);
+  free(subs.values);
+  return result;
+}
+
 SmtResult smt_solver_check(SmtSolver *s) {
   SmtCtx *ctx = s->ctx;
   s->reason = NULL;
@@ -793,7 +681,6 @@ SmtResult smt_solver_check(SmtSolver *s) {
   for (uint32_t i = 0; i < s->count; i++) {
     formula = smt_and(ctx, formula, s->asserts[i]);
   }
-  Substitutions subs = {NULL, NULL, 0, 0};
   Lower l;
   memset(&l, 0, sizeof(l));
   l.ctx = ctx;
@@ -802,132 +689,35 @@ SmtResult smt_solver_check(SmtSolver *s) {
   SmtTerm lowered = formula;
   SmtTerm constraints = ctx->bool_true;
   if (needs_lowering_rec(ctx, formula, stamp)) {
-    sep_build(ctx, &l.sep, formula);
+    l.layout = smt_layout_build(ctx, formula);
     lowered = lower(&l, formula);
-    for (uint32_t i = 0; i < l.read_count; i++) {
-      for (uint32_t j = i + 1u; j < l.read_count; j++) {
-        if (l.reads[i].array != l.reads[j].array ||
-            smt_offsets_differ(ctx, l.reads[i].index, l.reads[j].index) ||
-            sep_apart(ctx, &l.sep, l.reads[i].index, l.reads[j].index)) {
-          continue;
-        }
-        SmtTerm same = smt_eq(ctx, l.reads[i].index, l.reads[j].index);
-        if (same == ctx->bool_false) {
-          continue;
-        }
-        constraints = smt_and(
-            ctx, constraints,
-            smt_implies(ctx, same,
-                        smt_eq(ctx, l.reads[i].value, l.reads[j].value)));
-      }
-    }
-    for (uint32_t i = 0; i < l.app_count; i++) {
-      for (uint32_t j = i + 1u; j < l.app_count; j++) {
-        AppEntry *a = &l.apps[i], *c = &l.apps[j];
-        if (a->func != c->func) {
-          continue;
-        }
-        SmtTerm same = ctx->bool_true;
-        unsigned na = smt_func_arity(ctx, a->func);
-        for (unsigned k = 0; k < na; k++) {
-          same = smt_and(ctx, same,
-                         smt_eq(ctx, l.app_args[a->args + k],
-                                l.app_args[c->args + k]));
-        }
-        if (same == ctx->bool_false) {
-          continue;
-        }
-        constraints = smt_and(
-            ctx, constraints,
-            smt_implies(ctx, same, smt_eq(ctx, a->value, c->value)));
-      }
-    }
+    constraints = smt_and(ctx, read_constraints(&l), app_constraints(&l));
   }
   SmtResult result = SMT_UNKNOWN;
+  int rejected = 0;
   if (l.failed) {
     s->reason = l.why;
-    goto out;
-  }
-  SatSolver *sat = sat_new();
-  if (s->certify) {
-    sat_enable_proof(sat);
-  }
-  Blaster b;
-  blast_init(&b, ctx, sat);
-  SmtTerm whole = smt_and(ctx, lowered, constraints);
-  whole = eliminate_equalities(ctx, whole, &subs);
-  if (s->normalize) {
-    SmtTerm normal = smt_normalize(ctx, whole);
-    uint64_t plain_size = smt_circuit_size(ctx, whole);
-    if (smt_circuit_size(ctx, normal) <= plain_size + plain_size / 2u + 4096u) {
-      whole = normal;
-    }
-  }
-  blast_assert(&b, whole);
-  double t1 = smt_now_seconds();
-  s->stats.blast_seconds = t1 - t0;
-  s->stats.gates = b.gate_count;
-  if (b.failed) {
-    s->reason = b.fail_reason;
-    blast_free(&b);
-    sat_free(sat);
-    goto out;
-  }
-  sat_set_propagation_limit(sat, s->conflict_limit * PROPAGATIONS_PER_CONFLICT);
-  int r = sat_solve(sat, s->conflict_limit);
-  double t2 = smt_now_seconds();
-  s->stats.sat_seconds = t2 - t1;
-  SatStats ss;
-  sat_get_stats(sat, &ss);
-  s->stats.variables = sat_var_count(sat);
-  s->stats.clauses = ss.original_clauses;
-  s->stats.conflicts = ss.conflicts;
-  s->stats.decisions = ss.decisions;
-  s->stats.propagations = ss.propagations;
-  s->stats.restarts = ss.restarts;
-  if (r == SAT_RESULT_SAT) {
-    build_model(s, &b, sat, &l, &subs);
-    if (l.abstracted) {
-      s->reason = "the formula holds quantifiers, which the solver treats as "
-                  "opaque atoms";
-      result = SMT_UNKNOWN;
-    } else if (!validate_model(s)) {
-      s->reason = "internal error: the model does not satisfy the assertions";
-      result = SMT_UNKNOWN;
-    } else {
-      result = SMT_SAT;
-    }
-  } else if (r == SAT_RESULT_UNSAT) {
-    result = SMT_UNSAT;
-    if (s->certify) {
-      uint64_t checked = 0;
-      int ok = sat_refutation_checked(sat, &checked);
-      s->stats.lemmas_checked = checked;
-      if (!ok) {
-        s->reason = "internal error: the refutation failed proof checking";
-        result = SMT_UNKNOWN;
-      }
-    }
-    s->stats.check_seconds = smt_now_seconds() - t2;
   } else {
-    s->reason = sat_propagation_limit_reached(sat)
-                    ? "propagation limit reached"
-                    : "conflict limit reached";
+    SmtTerm core =
+        l.layout ? smt_layout_prune(ctx, l.layout, lowered, constraints) : 0;
+    if (smt_layout_pruned(l.layout)) {
+      result = solve_lowered(s, &l, smt_and(ctx, core, constraints), l.layout,
+                             t0, &rejected);
+    }
+    if (!smt_layout_pruned(l.layout) || rejected) {
+      s->reason = NULL;
+      result = solve_lowered(s, &l, smt_and(ctx, lowered, constraints), NULL,
+                             t0, &rejected);
+    }
   }
-  blast_free(&b);
-  sat_free(sat);
-out:
   s->stats.terms = ctx->node_count;
   s->stats.reads_expanded = l.expansions;
   smt_map_free(&l.memo);
-  sep_free(&l.sep);
-  free(l.read_memo.keys);
-  free(l.read_memo.vals);
+  smt_layout_free(l.layout);
+  smt_pair_free(&l.read_memo);
   free(l.reads);
   free(l.apps);
   free(l.app_args);
-  free(subs.vars);
-  free(subs.values);
   return s->last = result;
 }
 

@@ -138,7 +138,7 @@ SatSolver *sat_new(void) {
   SatSolver *s = sat_grow(NULL, sizeof(SatSolver));
   memset(s, 0, sizeof(SatSolver));
   s->var_inc = 1.0;
-  s->var_decay = 0.95;
+  s->var_decay = 0.8;
   s->cla_inc = 1.0f;
   s->next_reduce = 2000;
   s->reduce_increment = 300;
@@ -1278,6 +1278,9 @@ int sat_solve(SatSolver *s, uint64_t conflict_limit) {
         enqueue(s, lits[0], c);
       }
       s->var_inc /= s->var_decay;
+      if (s->stats.conflicts % 5000u == 0 && s->var_decay < 0.95) {
+        s->var_decay += 0.01;
+      }
       s->cla_inc /= 0.999f;
       double l = (double)lbd;
       if (s->stats.conflicts == 1) {

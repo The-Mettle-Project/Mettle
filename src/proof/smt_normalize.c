@@ -22,6 +22,7 @@ typedef struct {
   SmtCtx *ctx;
   SmtMap memo[3];
   unsigned case_budget;
+  unsigned low;
 } Norm;
 
 enum { POL_BOTH = 0, POL_POS = 1, POL_NEG = 2 };
@@ -156,11 +157,31 @@ static int is_arith(SmtKind k) {
          k == SMT_K_CONST;
 }
 
+static int low_alias(const Norm *nm, SmtTerm t, unsigned w, SmtTerm *inner) {
+  SmtCtx *ctx = nm->ctx;
+  SmtKind k = (SmtKind)ctx->nodes[t].kind;
+  if (!nm->low || (k != SMT_K_SEXT && k != SMT_K_ZEXT)) {
+    return 0;
+  }
+  SmtTerm e = smt_arg(ctx, t, 0);
+  const SmtNode *en = &ctx->nodes[e];
+  if (en->kind != SMT_K_EXTRACT || en->p1 != 0 || en->p0 + 1u < nm->low) {
+    return 0;
+  }
+  *inner = smt_arg(ctx, e, 0);
+  return ctx->sorts[ctx->nodes[*inner].sort].width == w;
+}
+
 static void poly_of(Norm *nm, SmtTerm t, Poly *p, unsigned budget) {
   SmtCtx *ctx = nm->ctx;
   const SmtNode *n = &ctx->nodes[t];
   unsigned w = ctx->sorts[n->sort].width;
   SmtKind k = (SmtKind)n->kind;
+  SmtTerm inner;
+  if (budget && low_alias(nm, t, w, &inner)) {
+    poly_of(nm, inner, p, budget - 1u);
+    return;
+  }
   if (budget == 0 || !is_arith(k)) {
     poly_atom(p, w, t);
     return;
@@ -616,6 +637,23 @@ static int child_polarity(SmtCtx *ctx, SmtKind k, SmtTerm t, unsigned i,
   }
 }
 
+static SmtTerm low_bits(Norm *nm, SmtTerm t) {
+  SmtCtx *ctx = nm->ctx;
+  unsigned hi = ctx->nodes[t].p0;
+  SmtTerm arg = smt_arg(ctx, t, 0);
+  Poly *p = malloc(sizeof(Poly));
+  unsigned saved = nm->low;
+  nm->low = hi + 1u;
+  poly_of(nm, arg, p, 64);
+  nm->low = saved;
+  SmtTerm out = t;
+  if (p->ok) {
+    out = smt_extract(ctx, poly_build(ctx, p), hi, 0);
+  }
+  free(p);
+  return out;
+}
+
 static SmtTerm normalize(Norm *nm, SmtTerm t, int pol) {
   SmtCtx *ctx = nm->ctx;
   if (ctx->nodes[t].nargs == 0) {
@@ -653,6 +691,12 @@ static SmtTerm normalize(Norm *nm, SmtTerm t, int pol) {
     }
   }
   SmtKind ok = (SmtKind)ctx->nodes[out].kind;
+  if (ok == SMT_K_EXTRACT && ctx->nodes[out].p1 == 0 &&
+      is_arith(smt_term_kind(ctx, smt_arg(ctx, out, 0))) &&
+      smt_term_kind(ctx, smt_arg(ctx, out, 0)) != SMT_K_CONST) {
+    out = low_bits(nm, out);
+    ok = (SmtKind)ctx->nodes[out].kind;
+  }
   if (ok == SMT_K_EQ &&
       smt_sort_is_bv(ctx, ctx->nodes[smt_arg(ctx, out, 0)].sort)) {
     out = normalize_eq(nm, smt_arg(ctx, out, 0), smt_arg(ctx, out, 1),
@@ -749,6 +793,7 @@ SmtTerm smt_normalize(SmtCtx *ctx, SmtTerm t) {
   Norm nm;
   nm.ctx = ctx;
   nm.case_budget = 0;
+  nm.low = 0;
   for (int i = 0; i < 3; i++) {
     smt_map_init(&nm.memo[i]);
   }

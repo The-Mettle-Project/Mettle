@@ -133,6 +133,17 @@ void smt_map_free(SmtMap *m);
 SmtTerm smt_map_get(const SmtMap *m, SmtTerm k);
 void smt_map_put(SmtMap *m, SmtTerm k, SmtTerm v);
 
+typedef struct {
+  uint64_t *keys;
+  SmtTerm *vals;
+  uint32_t cap;
+  uint32_t count;
+} SmtPairMap;
+
+SmtTerm smt_pair_get(const SmtPairMap *m, SmtTerm a, SmtTerm b);
+void smt_pair_put(SmtPairMap *m, SmtTerm a, SmtTerm b, SmtTerm value);
+void smt_pair_free(SmtPairMap *m);
+
 static inline const SmtNode *smt_node(const SmtCtx *ctx, SmtTerm t) {
   return &ctx->nodes[t];
 }
@@ -195,6 +206,16 @@ uint64_t smt_circuit_size(SmtCtx *ctx, SmtTerm root);
 int smt_offsets_differ(const SmtCtx *ctx, SmtTerm a, SmtTerm b);
 void smt_split_offset(const SmtCtx *ctx, SmtTerm t, SmtTerm *base,
                       uint64_t *offset);
+
+typedef struct SmtLayout SmtLayout;
+
+SmtLayout *smt_layout_build(SmtCtx *ctx, SmtTerm formula);
+int smt_layout_apart(SmtCtx *ctx, const SmtLayout *l, SmtTerm i, SmtTerm j);
+SmtTerm smt_layout_prune(SmtCtx *ctx, SmtLayout *l, SmtTerm lowered,
+                         SmtTerm extra);
+int smt_layout_pruned(const SmtLayout *l);
+void smt_layout_place(SmtCtx *ctx, const SmtLayout *l, SmtModel *model);
+void smt_layout_free(SmtLayout *l);
 
 uint32_t smt_mark_begin(SmtCtx *ctx);
 int smt_mark_test_set(SmtCtx *ctx, SmtTerm t, uint32_t stamp);

@@ -1372,6 +1372,57 @@ void smt_map_put(SmtMap *m, SmtTerm k, SmtTerm v) {
   m->vals[slot] = v;
 }
 
+static uint32_t smt_pair_slot(const SmtPairMap *m, uint64_t key) {
+  uint32_t slot =
+      (uint32_t)((key * 0x9E3779B97F4A7C15ULL) >> 32) & (m->cap - 1u);
+  while (m->keys[slot] && m->keys[slot] != key) {
+    slot = (slot + 1u) & (m->cap - 1u);
+  }
+  return slot;
+}
+
+SmtTerm smt_pair_get(const SmtPairMap *m, SmtTerm a, SmtTerm b) {
+  if (!m->cap) {
+    return 0;
+  }
+  uint64_t key = ((uint64_t)a << 32) | b;
+  uint32_t slot = smt_pair_slot(m, key);
+  return m->keys[slot] ? m->vals[slot] : 0;
+}
+
+void smt_pair_put(SmtPairMap *m, SmtTerm a, SmtTerm b, SmtTerm value) {
+  if ((m->count + 1u) * 2u > m->cap) {
+    SmtPairMap grown;
+    grown.cap = m->cap ? m->cap * 2u : 1024u;
+    grown.count = m->count;
+    grown.keys = calloc(grown.cap, sizeof(uint64_t));
+    grown.vals = calloc(grown.cap, sizeof(SmtTerm));
+    for (uint32_t i = 0; i < m->cap; i++) {
+      if (m->keys[i]) {
+        uint32_t slot = smt_pair_slot(&grown, m->keys[i]);
+        grown.keys[slot] = m->keys[i];
+        grown.vals[slot] = m->vals[i];
+      }
+    }
+    free(m->keys);
+    free(m->vals);
+    *m = grown;
+  }
+  uint64_t key = ((uint64_t)a << 32) | b;
+  uint32_t slot = smt_pair_slot(m, key);
+  if (!m->keys[slot]) {
+    m->keys[slot] = key;
+    m->count++;
+  }
+  m->vals[slot] = value;
+}
+
+void smt_pair_free(SmtPairMap *m) {
+  free(m->keys);
+  free(m->vals);
+  memset(m, 0, sizeof(*m));
+}
+
 static int smt_contains_rec(SmtCtx *ctx, SmtTerm t, SmtTerm sub,
                             uint32_t stamp) {
   if (t == sub) {
