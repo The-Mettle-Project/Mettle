@@ -75,6 +75,7 @@ IRInterpStatus ir_interp_run(IRInterpMachine *machine, IRFunction *function,
                              const IRInterpValue *args, size_t arg_count,
                              IRInterpValue *result, long long fuel);
 
+void ir_interp_detect_cycles(IRInterpMachine *machine, int on);
 int ir_interp_touched_host(const IRInterpMachine *machine);
 size_t ir_interp_buffer_count(const IRInterpMachine *machine);
 const unsigned char *ir_interp_buffer_data(const IRInterpMachine *machine,

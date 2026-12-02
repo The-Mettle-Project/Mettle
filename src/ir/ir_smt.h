@@ -105,6 +105,8 @@ typedef struct IRSmtEvent {
 typedef struct IRSmtLoop {
   const char *label;
   const char **names;
+  const char **renamed;
+  unsigned char *sides;
   size_t name_count;
   int memory;
   SmtTerm *head;
@@ -156,7 +158,7 @@ typedef struct {
 } IRSmtReport;
 
 void ir_smt_set_effort(uint64_t conflict_limit, uint64_t propagation_cap,
-                       int use_proof_cache);
+                       int use_proof_cache, int pair_renamed);
 
 void ir_smt_check_equivalence(const IRProgram *program, const IRFunction *a,
                               const IRInstruction *a_insns, size_t a_count,

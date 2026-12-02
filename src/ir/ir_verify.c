@@ -1488,6 +1488,8 @@ static IRVCheckOutcome irv_check_function_ex(IRProgram *program,
       break;
     }
     ir_interp_set_override(machine_before, function->name, &before_fn);
+    ir_interp_detect_cycles(machine_before, 1);
+    ir_interp_detect_cycles(machine_after, 1);
 
     IRInterpValue args_before[IRV_MAX_PARAMS] = {{0}};
     IRInterpValue args_after[IRV_MAX_PARAMS] = {{0}};
@@ -1674,12 +1676,12 @@ static void irv_check_smt(IRFunction *function,
                           IRSmtReport *smt) {
   ir_smt_set_effort(g_default_mode ? IRV_DEFAULT_CONFLICTS : IRV_FULL_CONFLICTS,
                     g_default_mode ? IRV_DEFAULT_PROPAGATIONS : 0u,
-                    g_default_mode ? 2 : 1);
+                    g_default_mode ? 2 : 1, g_default_mode);
   ir_smt_check_equivalence(g_program, function, snapshot->instructions,
                            snapshot->instruction_count, function,
                            function->instructions,
                            function->instruction_count, NULL, smt);
-  ir_smt_set_effort(IRV_FULL_CONFLICTS, 0u, 0);
+  ir_smt_set_effort(IRV_FULL_CONFLICTS, 0u, 0, 0);
 }
 
 static IRVCheckOutcome irv_confirm_refutation(IRFunction *function,

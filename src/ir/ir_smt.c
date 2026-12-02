@@ -86,11 +86,14 @@ static uint64_t g_irs_conflict_limit = 10000;
 static uint64_t g_irs_propagation_cap = 0;
 static int g_irs_proof_cache = 0;
 
+static int g_irs_pair_renamed;
+
 void ir_smt_set_effort(uint64_t conflict_limit, uint64_t propagation_cap,
-                       int use_proof_cache) {
+                       int use_proof_cache, int pair_renamed) {
   g_irs_conflict_limit = conflict_limit;
   g_irs_propagation_cap = propagation_cap;
   g_irs_proof_cache = use_proof_cache;
+  g_irs_pair_renamed = pair_renamed;
 }
 
 static uint32_t irs_hash(const char *s) {
@@ -1755,6 +1758,11 @@ static size_t irs_lockstep_find(IrsEnc *e, const char *label) {
   return (size_t)-1;
 }
 
+static const char *irs_loop_name(const IRSmtLoop *l, size_t i, unsigned side) {
+  return side == 1u && l->renamed && l->renamed[i] ? l->renamed[i]
+                                                   : l->names[i];
+}
+
 static void irs_lockstep_visit(IrsEnc *e, size_t loop, int back,
                                SmtTerm reach) {
   IRSmtFrame *f = e->frame;
@@ -1771,7 +1779,7 @@ static void irs_lockstep_visit(IrsEnc *e, size_t loop, int back,
   v->memory = e->env[e->mem_id];
   v->values = calloc(l->name_count ? l->name_count : 1u, sizeof(SmtTerm));
   for (size_t i = 0; i < l->name_count; i++) {
-    size_t id = irs_var_lookup(e, l->names[i], 0);
+    size_t id = irs_var_lookup(e, irs_loop_name(l, i, e->side), 0);
     if (id == (size_t)-1 || e->vars[id].slot || !e->vars[id].mentioned) {
       continue;
     }
@@ -1789,7 +1797,7 @@ static void irs_lockstep_havoc(IrsEnc *e, size_t loop) {
         irs_shared_sorted(e, kind, "\x01memory", irs_memory_sort(ctx));
   }
   for (size_t i = 0; i < l->name_count; i++) {
-    size_t id = irs_var_lookup(e, l->names[i], 0);
+    size_t id = irs_var_lookup(e, irs_loop_name(l, i, e->side), 0);
     if (id == (size_t)-1 || e->vars[id].slot || !e->vars[id].mentioned) {
       continue;
     }
@@ -2637,6 +2645,8 @@ void ir_smt_frame_free(IRSmtFrame *frame) {
   free(frame->foreign);
   for (size_t i = 0; i < frame->loop_count; i++) {
     free(frame->loops[i].names);
+    free(frame->loops[i].renamed);
+    free(frame->loops[i].sides);
     free(frame->loops[i].head);
   }
   free(frame->loops);
@@ -2693,14 +2703,73 @@ static size_t irs_label_in(const IRInstruction *insns, size_t count,
   return (size_t)-1;
 }
 
-static void irs_loop_add_name(IRSmtLoop *l, const char *name) {
+static void irs_loop_add_name(IRSmtLoop *l, const char *name, unsigned side) {
   for (size_t i = 0; i < l->name_count; i++) {
     if (strcmp(l->names[i], name) == 0) {
+      l->sides[i] |= (unsigned char)(1u << side);
       return;
     }
   }
   l->names = realloc(l->names, (l->name_count + 1u) * sizeof(char *));
+  l->sides = realloc(l->sides, l->name_count + 1u);
+  l->sides[l->name_count] = (unsigned char)(1u << side);
   l->names[l->name_count++] = name;
+}
+
+static size_t irs_ssa_stem(const char *name) {
+  size_t n = strlen(name);
+  size_t d = n;
+  while (d > 0 && name[d - 1u] >= '0' && name[d - 1u] <= '9') {
+    d--;
+  }
+  if (d == n || d < 6u || strncmp(name + d - 5u, "__ssa", 5) != 0) {
+    return n;
+  }
+  return d - 5u;
+}
+
+static int irs_same_stem(const char *a, const char *b) {
+  size_t na = irs_ssa_stem(a), nb = irs_ssa_stem(b);
+  return na == nb && strncmp(a, b, na) == 0;
+}
+
+static size_t irs_unique_stem(const IRSmtLoop *l, const char *name,
+                              unsigned char sides) {
+  size_t found = (size_t)-1;
+  for (size_t i = 0; i < l->name_count; i++) {
+    if (l->sides[i] == sides && irs_same_stem(l->names[i], name)) {
+      if (found != (size_t)-1) {
+        return (size_t)-2;
+      }
+      found = i;
+    }
+  }
+  return found;
+}
+
+static int irs_pair_renamed(IRSmtLoop *l) {
+  int paired = 0;
+  for (size_t j = 0; j < l->name_count; j++) {
+    if (l->sides[j] != 2u) {
+      continue;
+    }
+    size_t i = irs_unique_stem(l, l->names[j], 1u);
+    if (i >= (size_t)-2 || irs_unique_stem(l, l->names[i], 2u) != j) {
+      continue;
+    }
+    if (!l->renamed) {
+      l->renamed = calloc(l->name_count, sizeof(char *));
+    }
+    l->renamed[i] = l->names[j];
+    l->sides[i] = 3u;
+    l->name_count--;
+    l->names[j] = l->names[l->name_count];
+    l->sides[j] = l->sides[l->name_count];
+    l->renamed[j] = l->renamed[l->name_count];
+    paired++;
+    j--;
+  }
+  return paired;
 }
 
 typedef struct {
@@ -2859,7 +2928,7 @@ static int irs_touches_memory(const IRInstruction *insn) {
 
 static void irs_loop_scan(IRSmtLoop *l, IrsNames *names,
                           const IRInstruction *insns, size_t header,
-                          size_t end) {
+                          size_t end, unsigned side) {
   for (size_t i = header; i <= end; i++) {
     const IRInstruction *insn = &insns[i];
     if (irs_touches_memory(insn)) {
@@ -2879,13 +2948,13 @@ static void irs_loop_scan(IRSmtLoop *l, IrsNames *names,
     }
     if (info && (irs_read_between(info, header, i) ||
                  irs_read_after(info, end))) {
-      irs_loop_add_name(l, d->name);
+      irs_loop_add_name(l, d->name, side);
     }
   }
 }
 
 static int irs_collect_loops(IRSmtFrame *f, const IRInstruction *insns,
-                             size_t count) {
+                             size_t count, unsigned side) {
   IrsNames names, labels;
   irs_index_function(&names, &labels, insns, count);
   int any = 0;
@@ -2901,7 +2970,7 @@ static int irs_collect_loops(IRSmtFrame *f, const IRInstruction *insns,
     }
     any = 1;
     IRSmtLoop *l = irs_loop_for(f, jump->text);
-    irs_loop_scan(l, &names, insns, header, target->last_jump);
+    irs_loop_scan(l, &names, insns, header, target->last_jump, side);
   }
   irs_names_free(&names);
   irs_names_free(&labels);
@@ -3383,7 +3452,7 @@ static SmtTerm irs_event_obligations(IRSmtFrame *f) {
 }
 
 void ir_smt_prepare_inference(IRSmtFrame *frame, const IRFunction *fn) {
-  if (irs_collect_loops(frame, fn->instructions, fn->instruction_count)) {
+  if (irs_collect_loops(frame, fn->instructions, fn->instruction_count, 0)) {
     frame->infer = 1;
   }
 }
@@ -3621,25 +3690,30 @@ SmtTerm ir_smt_inferred_invariants(IRSmtFrame *frame, const IRFunction *fn,
   return all;
 }
 
-void ir_smt_check_equivalence(const IRProgram *program, const IRFunction *a,
-                              const IRInstruction *a_insns, size_t a_count,
-                              const IRFunction *b, const IRInstruction *b_insns,
-                              size_t b_count, const IRFunction *guard,
-                              IRSmtReport *report) {
+static int irs_check_equivalence(const IRProgram *program, const IRFunction *a,
+                                 const IRInstruction *a_insns, size_t a_count,
+                                 const IRFunction *b,
+                                 const IRInstruction *b_insns, size_t b_count,
+                                 const IRFunction *guard, int pair,
+                                 IRSmtReport *report) {
+  int paired = 0;
   memset(report, 0, sizeof(*report));
   report->verdict = IR_SMT_UNKNOWN;
   if (a->parameter_count != b->parameter_count ||
       (guard && guard->parameter_count != a->parameter_count)) {
     snprintf(report->why, sizeof(report->why),
              "the two sides take different parameters");
-    return;
+    return 0;
   }
   double t0 = mettle_now_ms();
   SmtCtx *ctx = smt_ctx_new();
   IRSmtFrame frame;
   ir_smt_frame_init(&frame, ctx, a, program);
-  int loops = irs_collect_loops(&frame, a_insns, a_count);
-  loops |= irs_collect_loops(&frame, b_insns, b_count);
+  int loops = irs_collect_loops(&frame, a_insns, a_count, 0);
+  loops |= irs_collect_loops(&frame, b_insns, b_count, 1);
+  for (size_t li = 0; pair && li < frame.loop_count; li++) {
+    paired += irs_pair_renamed(&frame.loops[li]);
+  }
   if (loops) {
     frame.lockstep = 1;
     frame.havoc_loops = 1;
@@ -3746,6 +3820,24 @@ done:
   report->seconds = (mettle_now_ms() - t0) / 1000.0;
   ir_smt_frame_free(&frame);
   smt_ctx_free(ctx);
+  return paired;
+}
+
+void ir_smt_check_equivalence(const IRProgram *program, const IRFunction *a,
+                              const IRInstruction *a_insns, size_t a_count,
+                              const IRFunction *b, const IRInstruction *b_insns,
+                              size_t b_count, const IRFunction *guard,
+                              IRSmtReport *report) {
+  int paired =
+      irs_check_equivalence(program, a, a_insns, a_count, b, b_insns, b_count,
+                            guard, g_irs_pair_renamed, report);
+  if (g_irs_pair_renamed && paired && report->verdict == IR_SMT_UNKNOWN &&
+      strcmp(report->why, "the loops do not stay in step") == 0) {
+    double spent = report->seconds;
+    irs_check_equivalence(program, a, a_insns, a_count, b, b_insns, b_count,
+                          guard, 0, report);
+    report->seconds += spent;
+  }
 }
 
 static const char *irs_pattern_text(int kind, long long value, char *buf,

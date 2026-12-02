@@ -10,7 +10,7 @@ static int ii_cpu_me(const IRInterpMachine *machine) {
   return machine->cpu.current ? machine->cpu.current->id : 0;
 }
 
-static long long ii_cpu_now_ns(IRInterpMachine *machine) {
+static long long ii_cpu_clock(IRInterpMachine *machine) {
   if (!machine->cpu.clock_started) {
     machine->cpu.clock_started = 1;
     machine->cpu.fuel_start = machine->fuel;
@@ -19,7 +19,7 @@ static long long ii_cpu_now_ns(IRInterpMachine *machine) {
 }
 
 static void ii_cpu_pass_time(IRInterpMachine *machine, long long ns) {
-  ii_cpu_now_ns(machine);
+  ii_cpu_clock(machine);
   machine->cpu.clock_ns += ns > 0 ? ns : 0;
 }
 
@@ -650,12 +650,12 @@ static long long ii_cpu_sleep_ns(IRInterpMachine *machine, const char *name,
   return 0;
 }
 
-static int ii_extern_clock(IRInterpMachine *machine, const char *name,
-                           const IRInterpValue *args, size_t arg_count,
-                           IRInterpValue *result) {
+static int ii_extern_clock_read(IRInterpMachine *machine, const char *name,
+                                const IRInterpValue *args, size_t arg_count,
+                                IRInterpValue *result) {
   unsigned long long out =
       arg_count ? (unsigned long long)ii_as_int(&args[arg_count - 1]) : 0;
-  long long now = ii_cpu_now_ns(machine);
+  long long now = ii_cpu_clock(machine);
   if (strcmp(name, "QueryPerformanceFrequency") == 0) {
     *result = ii_int_value(1);
     return out && ii_mem_write(machine, out, 8, 1000000000ull) ? 1 : -1;
@@ -679,6 +679,16 @@ static int ii_extern_clock(IRInterpMachine *machine, const char *name,
                : -1;
   }
   return II_EXTERN_UNHANDLED;
+}
+
+static int ii_extern_clock(IRInterpMachine *machine, const char *name,
+                           const IRInterpValue *args, size_t arg_count,
+                           IRInterpValue *result) {
+  int handled = ii_extern_clock_read(machine, name, args, arg_count, result);
+  if (handled != II_EXTERN_UNHANDLED) {
+    machine->clock_reads++;
+  }
+  return handled;
 }
 
 #if defined(__aarch64__)

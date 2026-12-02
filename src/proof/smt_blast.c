@@ -682,8 +682,38 @@ int blast_term(Blaster *b, SmtTerm root) {
   return !b->failed;
 }
 
+static int blast_assert_or_eq(Blaster *b, SmtTerm formula) {
+  SmtCtx *ctx = b->ctx;
+  for (unsigned side = 0; side < 2u; side++) {
+    SmtTerm eq = smt_arg(ctx, formula, side);
+    SmtTerm other = smt_arg(ctx, formula, 1u - side);
+    if (ctx->nodes[eq].kind != SMT_K_EQ) {
+      continue;
+    }
+    SmtTerm x = smt_arg(ctx, eq, 0), y = smt_arg(ctx, eq, 1);
+    if (!smt_sort_is_bv(ctx, ctx->nodes[x].sort)) {
+      continue;
+    }
+    if (blast_term(b, other) && blast_term(b, x) && blast_term(b, y)) {
+      SatLit guard = b->pool[b->offset[other]];
+      unsigned w = term_bits(ctx, x);
+      for (unsigned k = 0; k < w; k++) {
+        SatLit xk = b->pool[b->offset[x] + k];
+        SatLit yk = b->pool[b->offset[y] + k];
+        clause3(b, guard, SAT_NEG(xk), yk);
+        clause3(b, guard, xk, SAT_NEG(yk));
+      }
+    }
+    return 1;
+  }
+  return 0;
+}
+
 void blast_assert(Blaster *b, SmtTerm formula) {
   SmtCtx *ctx = b->ctx;
+  if (ctx->nodes[formula].kind == SMT_K_OR && blast_assert_or_eq(b, formula)) {
+    return;
+  }
   if (ctx->nodes[formula].kind == SMT_K_AND) {
     blast_assert(b, smt_arg(ctx, formula, 0));
     blast_assert(b, smt_arg(ctx, formula, 1));

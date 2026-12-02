@@ -651,45 +651,6 @@ static int substitute_row(LiaRow *r, const LiaRow *eq, unsigned unit,
   return ok ? row_normalize(r, n) : ROW_OVERFLOW;
 }
 
-static LiaVerdict substitute_equality(LiaSystem *s, size_t a, size_t b,
-                                      unsigned unit) {
-  unsigned n = s->nvars;
-  LiaVerdict verdict = LIA_FEASIBLE_OR_UNKNOWN;
-  LiaRow eq;
-  eq.c = malloc(s->var_cap * sizeof(LiaBig));
-  for (unsigned k = 0; k < n; k++) {
-    big_put(&eq.c[k], &s->rows[a].c[k]);
-  }
-  big_put(&eq.b, &s->rows[a].b);
-  row_free(&s->rows[b]);
-  row_free(&s->rows[a]);
-  s->rows[b] = s->rows[--s->nrows];
-  s->rows[a] = s->rows[--s->nrows];
-  size_t keep = 0;
-  size_t k = 0;
-  for (; k < s->nrows; k++) {
-    LiaRow *r = &s->rows[k];
-    if (!lia_big_is_zero(&r->c[unit])) {
-      int st = substitute_row(r, &eq, unit, n);
-      if (st == ROW_CONTRADICTION || st == ROW_OVERFLOW) {
-        verdict = row_verdict(st);
-        break;
-      }
-      if (st == ROW_TRIVIAL) {
-        row_free(r);
-        continue;
-      }
-    }
-    s->rows[keep++] = *r;
-  }
-  for (; k < s->nrows; k++) {
-    s->rows[keep++] = s->rows[k];
-  }
-  s->nrows = keep;
-  free(eq.c);
-  return verdict;
-}
-
 static uint64_t big_hash(uint64_t h, const LiaBig *a, int flip) {
   int neg = a->len && ((a->neg != 0) != flip);
   h = (h ^ (uint64_t)(neg + 2u * a->len)) * 0x100000001B3ull;
@@ -707,20 +668,65 @@ static uint64_t row_hash(const LiaSystem *s, const LiaRow *r, int flip) {
   return h;
 }
 
-static LiaVerdict substitute_equalities(LiaSystem *s) {
-  uint64_t *keys = NULL;
-  size_t key_cap = 0;
+static void row_keys(const LiaSystem *s, size_t i, uint64_t *keys) {
+  keys[2u * i] = row_hash(s, &s->rows[i], 0);
+  keys[2u * i + 1u] = row_hash(s, &s->rows[i], 1);
+}
+
+static void move_row(LiaSystem *s, uint64_t *keys, size_t to, size_t from) {
+  s->rows[to] = s->rows[from];
+  keys[2u * to] = keys[2u * from];
+  keys[2u * to + 1u] = keys[2u * from + 1u];
+}
+
+static LiaVerdict substitute_equality(LiaSystem *s, uint64_t *keys, size_t a,
+                                      size_t b, unsigned unit) {
+  unsigned n = s->nvars;
   LiaVerdict verdict = LIA_FEASIBLE_OR_UNKNOWN;
+  LiaRow eq;
+  eq.c = malloc(s->var_cap * sizeof(LiaBig));
+  for (unsigned k = 0; k < n; k++) {
+    big_put(&eq.c[k], &s->rows[a].c[k]);
+  }
+  big_put(&eq.b, &s->rows[a].b);
+  row_free(&s->rows[b]);
+  row_free(&s->rows[a]);
+  move_row(s, keys, b, --s->nrows);
+  move_row(s, keys, a, --s->nrows);
+  size_t keep = 0;
+  size_t k = 0;
+  for (; k < s->nrows; k++) {
+    LiaRow *r = &s->rows[k];
+    if (!lia_big_is_zero(&r->c[unit])) {
+      int st = substitute_row(r, &eq, unit, n);
+      if (st == ROW_CONTRADICTION || st == ROW_OVERFLOW) {
+        verdict = row_verdict(st);
+        break;
+      }
+      if (st == ROW_TRIVIAL) {
+        row_free(r);
+        continue;
+      }
+      row_keys(s, k, keys);
+    }
+    move_row(s, keys, keep++, k);
+  }
+  for (; k < s->nrows; k++) {
+    move_row(s, keys, keep++, k);
+  }
+  s->nrows = keep;
+  free(eq.c);
+  return verdict;
+}
+
+static LiaVerdict substitute_equalities(LiaSystem *s) {
+  LiaVerdict verdict = LIA_FEASIBLE_OR_UNKNOWN;
+  uint64_t *keys = malloc((s->nrows ? s->nrows : 1u) * 2u * sizeof(uint64_t));
+  for (size_t i = 0; i < s->nrows; i++) {
+    row_keys(s, i, keys);
+  }
   for (int changed = 1; changed && verdict == LIA_FEASIBLE_OR_UNKNOWN;) {
     changed = 0;
-    if (s->nrows > key_cap) {
-      key_cap = s->nrows * 2u;
-      keys = realloc(keys, key_cap * 2u * sizeof(uint64_t));
-    }
-    for (size_t i = 0; i < s->nrows; i++) {
-      keys[2u * i] = row_hash(s, &s->rows[i], 0);
-      keys[2u * i + 1u] = row_hash(s, &s->rows[i], 1);
-    }
     for (size_t a = 0; a < s->nrows && !changed; a++) {
       for (size_t b = a + 1; b < s->nrows && !changed; b++) {
         if (keys[2u * a] != keys[2u * b + 1u]) {
@@ -730,7 +736,7 @@ static LiaVerdict substitute_equalities(LiaSystem *s) {
         if (unit == s->nvars) {
           continue;
         }
-        verdict = substitute_equality(s, a, b, unit);
+        verdict = substitute_equality(s, keys, a, b, unit);
         changed = 1;
       }
     }

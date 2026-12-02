@@ -285,6 +285,26 @@ typedef struct {
   unsigned last_error;
 } IIFiles;
 
+typedef struct {
+  unsigned char *bytes;
+  size_t count;
+  size_t cap;
+  int full;
+} IICycleBytes;
+
+typedef struct {
+  IICycleBytes seen;
+  IICycleBytes now;
+  unsigned long long frames;
+  unsigned long long frame;
+  size_t pc;
+  long long fuel;
+  unsigned long long countdown;
+  unsigned long long interval;
+  int pending;
+  int enabled;
+} IICycle;
+
 struct IRInterpMachine {
   IRProgram *program;
   const char *override_name;
@@ -378,6 +398,7 @@ struct IRInterpMachine {
   size_t count_table_capacity;
 
   int touched_host;
+  unsigned long long clock_reads;
 
   struct {
     size_t *slots;
@@ -388,6 +409,8 @@ struct IRInterpMachine {
     size_t symbol_count;
     struct IINameSlot *names;
   } fn_index;
+
+  IICycle cycle;
 };
 
 typedef struct IINameSlot {
@@ -619,6 +642,8 @@ void ir_interp_destroy(IRInterpMachine *machine) {
   free(machine->jump_tables);
   free(machine->fn_index.slots);
   free(machine->fn_index.names);
+  free(machine->cycle.seen.bytes);
+  free(machine->cycle.now.bytes);
   ii_env_free(&machine->globals);
   free(machine);
 }
@@ -1159,6 +1184,7 @@ typedef struct {
   size_t *owned;
   size_t owned_count;
   size_t owned_capacity;
+  unsigned long long serial;
 } IIFrame;
 
 static int ii_frame_own(IIFrame *frame, size_t index) {
@@ -7034,6 +7060,181 @@ static unsigned long long ii_late_local_token(IRInterpMachine *machine,
   return 0;
 }
 
+#define II_CYCLE_STATE_LIMIT (1u << 18)
+
+static void ii_cycle_put(IICycleBytes *b, const void *data, size_t n) {
+  if (b->full) {
+    return;
+  }
+  if (b->count + n > II_CYCLE_STATE_LIMIT) {
+    b->full = 1;
+    return;
+  }
+  if (b->count + n > b->cap) {
+    size_t cap = b->cap ? b->cap : 4096u;
+    while (cap < b->count + n) {
+      cap *= 2u;
+    }
+    unsigned char *grown = (unsigned char *)realloc(b->bytes, cap);
+    if (!grown) {
+      b->full = 1;
+      return;
+    }
+    b->bytes = grown;
+    b->cap = cap;
+  }
+  memcpy(b->bytes + b->count, data, n);
+  b->count += n;
+}
+
+#define II_CYCLE_FIELD(b, x) ii_cycle_put((b), &(x), sizeof(x))
+
+static void ii_cycle_put_value(IICycleBytes *b, const IRInterpValue *v) {
+  II_CYCLE_FIELD(b, v->i);
+  II_CYCLE_FIELD(b, v->f);
+  II_CYCLE_FIELD(b, v->is_float);
+  II_CYCLE_FIELD(b, v->undefined);
+  II_CYCLE_FIELD(b, v->term);
+}
+
+static void ii_cycle_put_env(IICycleBytes *b, const IIEnv *env) {
+  II_CYCLE_FIELD(b, env->vars);
+  II_CYCLE_FIELD(b, env->count);
+  II_CYCLE_FIELD(b, env->capacity);
+  II_CYCLE_FIELD(b, env->grows);
+  for (size_t i = 0; i < env->capacity; i++) {
+    const IIVar *v = &env->vars[i];
+    if (!v->key) {
+      continue;
+    }
+    II_CYCLE_FIELD(b, i);
+    II_CYCLE_FIELD(b, v->key);
+    ii_cycle_put_value(b, &v->value);
+    II_CYCLE_FIELD(b, v->slotted);
+    II_CYCLE_FIELD(b, v->slot_size);
+    II_CYCLE_FIELD(b, v->slot_is_float);
+    II_CYCLE_FIELD(b, v->slot_is_unsigned);
+    II_CYCLE_FIELD(b, v->slot_alias);
+    II_CYCLE_FIELD(b, v->agg_size);
+    II_CYCLE_FIELD(b, v->has_local_storage);
+    II_CYCLE_FIELD(b, v->global_inited);
+    II_CYCLE_FIELD(b, v->value_size);
+    II_CYCLE_FIELD(b, v->value_is_unsigned);
+    II_CYCLE_FIELD(b, v->string_record);
+    II_CYCLE_FIELD(b, v->is_cstring);
+  }
+}
+
+static void ii_cycle_put_buffer(IICycleBytes *b, const IIBuffer *buf) {
+  II_CYCLE_FIELD(b, buf->base);
+  II_CYCLE_FIELD(b, buf->data);
+  II_CYCLE_FIELD(b, buf->size);
+  II_CYCLE_FIELD(b, buf->freed);
+  II_CYCLE_FIELD(b, buf->escaped_local);
+  II_CYCLE_FIELD(b, buf->alloc_line);
+  II_CYCLE_FIELD(b, buf->alloc_column);
+  II_CYCLE_FIELD(b, buf->alloc_file);
+  II_CYCLE_FIELD(b, buf->init_map);
+  II_CYCLE_FIELD(b, buf->device_space);
+  II_CYCLE_FIELD(b, buf->pending);
+  II_CYCLE_FIELD(b, buf->shadow);
+  II_CYCLE_FIELD(b, buf->head);
+  II_CYCLE_FIELD(b, buf->continuation);
+  size_t size = buf->size > 0 ? (size_t)buf->size : 0u;
+  if (buf->data) {
+    ii_cycle_put(b, buf->data, size);
+  }
+  if (buf->init_map) {
+    ii_cycle_put(b, buf->init_map, size);
+  }
+  if (buf->pending) {
+    ii_cycle_put(b, buf->pending, size * sizeof(uint32_t));
+  }
+  if (buf->shadow) {
+    ii_cycle_put(b, buf->shadow, size * sizeof(uint32_t));
+  }
+}
+
+static void ii_cycle_capture(const IRInterpMachine *m, const IIFrame *f,
+                             IICycleBytes *b) {
+  b->count = 0;
+  b->full = 0;
+  size_t start = b->count;
+  ii_cycle_put(b, m, offsetof(IRInterpMachine, cycle));
+  if (b->full) {
+    return;
+  }
+  memset(b->bytes + start + offsetof(IRInterpMachine, fuel), 0,
+         sizeof(m->fuel));
+  for (size_t i = 0; i < m->buffer_count; i++) {
+    ii_cycle_put_buffer(b, &m->buffers[i]);
+  }
+  ii_cycle_put(b, m->free_slots, m->free_slot_count * sizeof(size_t));
+  ii_cycle_put_env(b, &m->globals);
+  for (size_t i = 0; i < m->cpu.object_count; i++) {
+    const IISyncObject *o = &m->cpu.objects[i];
+    II_CYCLE_FIELD(b, o->key);
+    II_CYCLE_FIELD(b, o->owner);
+    II_CYCLE_FIELD(b, o->depth);
+    II_CYCLE_FIELD(b, o->waiters);
+    II_CYCLE_FIELD(b, o->generation);
+  }
+  for (size_t i = 0; i < m->effect_frame_count; i++) {
+    II_CYCLE_FIELD(b, m->effect_frames[i].name);
+    II_CYCLE_FIELD(b, m->effect_frames[i].forbids);
+    II_CYCLE_FIELD(b, m->effect_frames[i].provides);
+  }
+  II_CYCLE_FIELD(b, f->serial);
+  II_CYCLE_FIELD(b, f->fn);
+  II_CYCLE_FIELD(b, f->targets);
+  ii_cycle_put(b, f->owned, f->owned_count * sizeof(size_t));
+  ii_cycle_put_env(b, &f->env);
+}
+
+static int ii_cycle_eligible(const IRInterpMachine *m) {
+  return m->status == IR_INTERP_OK && !m->num && !m->value_hook &&
+         !m->claim_hook && !m->launch_hook && !m->gpu.active &&
+         !m->gpu_current && m->cpu.count == 0 && !m->cpu.live &&
+         !m->touched_host && m->files.count == 0 && !m->count_enabled &&
+         !g_ii_symbolic && !ir_trace_collecting();
+}
+
+static void ii_cycle_back_edge(IRInterpMachine *m, const IIFrame *f,
+                               size_t pc, size_t from) {
+  IICycle *c = &m->cycle;
+  if (!c->enabled || pc > from || !ii_cycle_eligible(m)) {
+    return;
+  }
+  if (c->pending && c->frame == f->serial && c->pc == pc) {
+    c->pending = 0;
+    ii_cycle_capture(m, f, &c->now);
+    long long steps = c->fuel - m->fuel;
+    if (!c->now.full && steps > 0 && m->fuel >= 0 &&
+        c->now.count == c->seen.count &&
+        memcmp(c->now.bytes, c->seen.bytes, c->now.count) == 0) {
+      m->fuel %= steps;
+      return;
+    }
+    c->interval = c->interval < (1ull << 20) ? c->interval * 2u : c->interval;
+    c->countdown = c->interval;
+    return;
+  }
+  if (c->countdown > 1u) {
+    c->countdown--;
+    return;
+  }
+  c->countdown = c->interval;
+  ii_cycle_capture(m, f, &c->seen);
+  if (c->seen.full) {
+    c->enabled = 0;
+    return;
+  }
+  c->pending = 1;
+  c->frame = f->serial;
+  c->pc = pc;
+  c->fuel = m->fuel;
+}
+
 static int ii_may_step(IRInterpMachine *machine, const IRFunction *fn) {
   if (--machine->fuel < 0) {
     ii_fail(machine, IR_INTERP_FUEL, fn->name ? fn->name : "?");
@@ -7064,6 +7265,7 @@ static int ii_exec_function(IRInterpMachine *machine, IRFunction *fn,
   IIFrame frame;
   memset(&frame, 0, sizeof(frame));
   frame.fn = fn;
+  frame.serial = ++machine->cycle.frames;
 
   int ok = 0;
 
@@ -7492,6 +7694,8 @@ static int ii_exec_function(IRInterpMachine *machine, IRFunction *fn,
     }
 
     ii_report_value(machine, &frame, insn);
+
+    ii_cycle_back_edge(machine, &frame, pc, executed_pc);
   }
 
   *result = ii_int_value(0);
@@ -7524,6 +7728,14 @@ IRInterpStatus ir_interp_run(IRInterpMachine *machine, IRFunction *function,
     return IR_INTERP_OK;
   }
   return machine->status == IR_INTERP_OK ? IR_INTERP_TRAP : machine->status;
+}
+
+void ir_interp_detect_cycles(IRInterpMachine *machine, int on) {
+  if (machine) {
+    machine->cycle.enabled = on;
+    machine->cycle.interval = 8;
+    machine->cycle.countdown = 8;
+  }
 }
 
 int ir_interp_touched_host(const IRInterpMachine *machine) {
