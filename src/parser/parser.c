@@ -2793,6 +2793,16 @@ int parser_is_assignment_token(TokenType type) {
          parser_increment_op(type) != NULL;
 }
 
+static ASTNode *parser_make_place_assignment(ASTNode *target, ASTNode *value,
+                                             int compound) {
+  ASTNode *assign =
+      ast_create_field_assignment(target, value, target->location);
+  if (assign && assign->data) {
+    ((Assignment *)assign->data)->compound = compound;
+  }
+  return assign;
+}
+
 static ASTNode *parser_parse_assignment_from_target(Parser *parser,
                                                     ASTNode *target) {
   if (!parser || !target) {
@@ -2859,7 +2869,7 @@ static ASTNode *parser_parse_assignment_from_target(Parser *parser,
     return assign;
   }
 
-  return ast_create_field_assignment(target, value, target->location);
+  return parser_make_place_assignment(target, value, compound_op != NULL);
 }
 
 static ASTNode *parser_parse_prefix_increment(Parser *parser) {
@@ -2921,7 +2931,7 @@ static ASTNode *parser_parse_prefix_increment(Parser *parser) {
     return assign;
   }
 
-  return ast_create_field_assignment(target, value, target->location);
+  return parser_make_place_assignment(target, value, 1);
 }
 
 static ASTNode *parser_parse_dispatch_statement(Parser *parser);
@@ -10128,6 +10138,7 @@ static ASTNode *parser_parse_range_for(Parser *parser, SourceLocation location) 
                                            body, location);
   if (loop && loop->data) {
     ((ForStatement *)loop->data)->range_inclusive = inclusive;
+    ((ForStatement *)loop->data)->is_range = 1;
   }
   return loop;
 }

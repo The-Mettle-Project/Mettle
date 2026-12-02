@@ -624,6 +624,14 @@ static void print_assignment_text(AstPrinter *printer,
     fputs(assign->variable_name ? assign->variable_name : "<target>",
           printer->out);
   }
+  if (assign->place_once && assign->value &&
+      assign->value->type == AST_BINARY_EXPRESSION && assign->value->data) {
+    const BinaryExpression *binary =
+        (const BinaryExpression *)assign->value->data;
+    fprintf(printer->out, " %s= ", binary->operator);
+    print_expression(printer, binary->right);
+    return;
+  }
   fputs(" = ", printer->out);
   print_expression(printer, assign->value);
 }

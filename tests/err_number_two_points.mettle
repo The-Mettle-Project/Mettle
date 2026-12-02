@@ -1,0 +1,4 @@
+fn main() -> int32 {
+  var odd: float64 = 1.2.3;
+  return (int32)odd;
+}

@@ -3312,7 +3312,7 @@ static char *mono_field_type_text(MonoContext *ctx, const char *owner,
   }
   if (strcmp(field, "length") == 0 &&
       (strcmp(base, "string") == 0 ||
-       (base_len > 2 && strcmp(base + base_len - 2, "[]") == 0))) {
+       (base_len > 2 && base[base_len - 1] == ']'))) {
     found = mettle_strdup(strcmp(base, "string") == 0 ? "uint64" : "int64");
     free(base);
     return found;

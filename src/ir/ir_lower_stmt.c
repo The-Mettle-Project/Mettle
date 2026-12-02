@@ -64,6 +64,8 @@ static int ir_lower_multi_return_value(IRLoweringContext *context,
     }
     if (!field_type ||
         !ir_lower_expression(context, function, source, &component) ||
+        !ir_convert_to_target(context, function, field_type, source, &component,
+                              location) ||
         !ir_emit_address_of_symbol(context, function, tuple_name, location,
                                    &base) ||
         !ir_make_temp_operand(context, &field_address)) {
@@ -529,7 +531,7 @@ static int ir_lower_var_initializer(IRLoweringContext *context,
                            &value)) {
     return 0;
   }
-  if (!ir_normalize_to_bool(context, function, decl_type,
+  if (!ir_convert_to_target(context, function, decl_type,
                             declaration->initializer, &value,
                             declaration->initializer->location)) {
     ir_operand_destroy(&value);
@@ -835,6 +837,20 @@ static Type *ir_parameter_type(IRLoweringContext *context,
   return NULL;
 }
 
+static Type *ir_named_target_type(IRLoweringContext *context,
+                                  const IRFunction *function,
+                                  const IRLocalBinding *binding,
+                                  const char *target_name, Type *fallback) {
+  Type *parameter = NULL;
+  if (binding) {
+    return binding->type_text
+               ? ir_resolve_named_type(context, binding->type_text)
+               : fallback;
+  }
+  parameter = ir_parameter_type(context, function, target_name);
+  return parameter ? parameter : fallback;
+}
+
 static int ir_lower_named_assignment(IRLoweringContext *context,
                                      IRFunction *function, ASTNode *statement,
                                      Assignment *assignment, IROperand *value) {
@@ -855,8 +871,11 @@ static int ir_lower_named_assignment(IRLoweringContext *context,
   if (!decay_target && binding) {
     decay_target = ir_resolve_named_type(context, binding->type_text);
   }
-  if (!ir_normalize_to_bool(context, function, decay_target, assignment->value,
-                            value, assignment->value->location)) {
+  if (!ir_convert_to_target(context, function,
+                            ir_named_target_type(context, function, binding,
+                                                 target_name, assign_type),
+                            assignment->value, value,
+                            assignment->value->location)) {
     ir_operand_destroy(value);
     return 0;
   }
@@ -934,6 +953,10 @@ static int ir_lower_named_assignment(IRLoweringContext *context,
   return -1;
 }
 
+static int ir_lower_value_assignment(IRLoweringContext *context,
+                                     IRFunction *function, ASTNode *statement,
+                                     Assignment *assignment);
+
 static int ir_lower_assignment(IRLoweringContext *context, IRFunction *function,
                                    ASTNode *statement) {
   Assignment *assignment = (Assignment *)statement->data;
@@ -1001,6 +1024,19 @@ static int ir_lower_assignment(IRLoweringContext *context, IRFunction *function,
     }
   }
 
+  IRHeldPlace held;
+  if (ir_held_place_begin(context, assignment, &held)) {
+    int stored = ir_lower_value_assignment(context, function, statement,
+                                           assignment);
+    ir_held_place_end(context, &held);
+    return stored;
+  }
+  return ir_lower_value_assignment(context, function, statement, assignment);
+}
+
+static int ir_lower_value_assignment(IRLoweringContext *context,
+                                     IRFunction *function, ASTNode *statement,
+                                     Assignment *assignment) {
   IROperand value = ir_operand_none();
   if (!ir_lower_expression(context, function, assignment->value, &value)) {
     return 0;
@@ -1042,7 +1078,7 @@ static int ir_lower_assignment(IRLoweringContext *context, IRFunction *function,
     return 0;
   }
 
-  if (!ir_normalize_to_bool(context, function, target_type, assignment->value,
+  if (!ir_convert_to_target(context, function, target_type, assignment->value,
                             &value, assignment->value->location)) {
     ir_operand_destroy(&address);
     ir_operand_destroy(&value);
@@ -1602,7 +1638,7 @@ static int ir_lower_return_statement(IRLoweringContext *context, IRFunction *fun
       ir_operand_destroy(&value);
       return 0;
     }
-    if (!ir_normalize_to_bool(context, function, return_type, ret->value, &value,
+    if (!ir_convert_to_target(context, function, return_type, ret->value, &value,
                               ret->value->location)) {
       ir_operand_destroy(&value);
       return 0;

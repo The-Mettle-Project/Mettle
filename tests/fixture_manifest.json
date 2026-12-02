@@ -145,6 +145,21 @@
       "source": "tests/test_many_live_values.mettle",
       "run": true,
       "exit": 0
+    },
+    {
+      "source": "tests/test_evaluated_once.mettle",
+      "run": true,
+      "exit": 0
+    },
+    {
+      "source": "tests/test_int_to_float_implicit.mettle",
+      "run": true,
+      "exit": 0
+    },
+    {
+      "source": "tests/test_generic_infer_length.mettle",
+      "run": true,
+      "exit": 0
     }
   ]
 }

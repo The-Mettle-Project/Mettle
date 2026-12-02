@@ -278,6 +278,12 @@ void *type_checker_facts_suspend(TypeChecker *checker);
 void type_checker_facts_resume(TypeChecker *checker, void *kept);
 void type_checker_facts_reset(TypeChecker *checker);
 void type_checker_forget_effects_since(TypeChecker *checker, size_t count);
+int type_checker_value_changes_under(TypeChecker *checker,
+                                     struct ASTNode *value,
+                                     struct ASTNode *body);
+int type_checker_place_changes_under(TypeChecker *checker,
+                                     struct ASTNode *place,
+                                     struct ASTNode *value);
 void type_checker_summary_begin(TypeChecker *checker);
 void type_checker_summary_end(TypeChecker *checker);
 void type_checker_note_return_facts(TypeChecker *checker,

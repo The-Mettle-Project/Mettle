@@ -471,6 +471,8 @@ typedef struct {
   ASTNode *target;
   ASTNode **targets;
   size_t target_count;
+  int compound;
+  int place_once;
 } Assignment;
 
 typedef struct {
@@ -594,6 +596,8 @@ typedef struct {
   int warp_uniform;
   int parallel_mode;
   int range_inclusive;
+  int is_range;
+  int bounds_held;
 } ForStatement;
 
 typedef struct {

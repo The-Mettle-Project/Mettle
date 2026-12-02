@@ -1,0 +1,142 @@
+struct Box { n: int32; xs: int32*; }
+struct Row { cells: int32[3]; }
+
+var calls: int32 = 0;
+var shared_bound: int32 = 4;
+
+fn next(at: int32*) -> int32 {
+  *at = *at + 1;
+  return *at - 1;
+}
+
+fn bound(n: int32) -> int32 {
+  calls = calls + 1;
+  return n;
+}
+
+fn shrink() { shared_bound = shared_bound - 1; }
+
+fn bump(at: int32*) -> int32 {
+  *at = *at + 1;
+  return 100;
+}
+
+fn box_of(b: Box*) -> Box* {
+  calls = calls + 1;
+  return b;
+}
+
+fn range_bounds() -> int32 {
+  var turns: int32 = 0;
+  calls = 0;
+  for i in bound(0)..bound(3) { turns = turns + 1; }
+  if (turns != 3 || calls != 2) { return 1; }
+
+  calls = 0;
+  turns = 0;
+  for i in 1..=bound(3) { turns = turns + 1; }
+  if (turns != 3 || calls != 1) { return 2; }
+
+  var n: int32 = 4;
+  turns = 0;
+  for i in 0..n { n = n - 1; turns = turns + 1; }
+  if (turns != 4) { return 3; }
+
+  turns = 0;
+  for i in 0..shared_bound { shrink(); turns = turns + 1; }
+  if (turns != 4) { return 4; }
+
+  var b: Box;
+  b.n = 4;
+  turns = 0;
+  for i in 0..b.n { b.n = b.n - 1; turns = turns + 1; }
+  if (turns != 4) { return 5; }
+
+  var m: int32 = 3;
+  var p: int32* = &m;
+  turns = 0;
+  for i in 0..m { *p = 1; turns = turns + 1; }
+  if (turns != 3) { return 6; }
+
+  turns = 0;
+  outer: for i in 0..bound(3) {
+    for j in 0..bound(3) {
+      if (j == 1) { continue outer; }
+      turns = turns + 1;
+    }
+  }
+  if (turns != 3) { return 7; }
+
+  var found: int32 = for i in 0..bound(5) {
+    if (i == 2) { break i; }
+  } else { -1 };
+  if (found != 2) { return 8; }
+
+  var xs: int32[3] = [1, 2, 3];
+  var s: int32[] = xs;
+  var one: int32[] = { data: &xs[0], length: 1 };
+  turns = 0;
+  for x in s { s = one; turns = turns + x; }
+  if (turns != 6) { return 9; }
+  return 0;
+}
+
+fn compound_places() -> int32 {
+  var xs: int32[4] = [10, 20, 30, 40];
+  var at: int32 = 0;
+  xs[next(&at)] += 5;
+  if (at != 1 || xs[0] != 15 || xs[1] != 20) { return 1; }
+
+  xs[next(&at)]++;
+  if (at != 2 || xs[1] != 21) { return 2; }
+
+  var i: int32 = 0;
+  xs[i] += bump(&i);
+  if (i != 1 || xs[0] != 115 || xs[1] != 21) { return 3; }
+
+  var b: Box = { n: 7, xs: &xs[0] };
+  calls = 0;
+  box_of(&b)->n += 3;
+  if (calls != 1 || b.n != 10) { return 4; }
+
+  calls = 0;
+  box_of(&b)->xs[2] -= 1;
+  if (calls != 1 || xs[2] != 29) { return 5; }
+
+  var rows: Row[2];
+  at = 0;
+  rows[next(&at)].cells[next(&at)] += 9;
+  if (at != 2 || rows[0].cells[1] != 9) { return 6; }
+
+  var p: int32* = &xs[0];
+  *p += next(&at);
+  if (xs[0] != 117) { return 7; }
+
+  var bytes: uint8[2];
+  at = 0;
+  bytes[next(&at)] -= 1;
+  if (at != 1 || bytes[0] != 255) { return 8; }
+
+  var reals: float64[2];
+  at = 0;
+  reals[next(&at)] += 1.5;
+  if (at != 1 || reals[0] != 1.5) { return 9; }
+
+  var wide: int64[300];
+  var small: uint8 = 250;
+  at = 10;
+  wide[next(&at) + small] += 4;
+  if (at != 11 || wide[260] != 4) { return 10; }
+  return 0;
+}
+
+@test fn ranges() -> int32 { shared_bound = 4; return range_bounds(); }
+@test fn places() -> int32 { return compound_places(); }
+
+fn main() -> int32 {
+  var ranges: int32 = range_bounds();
+  if (ranges != 0) { return ranges; }
+  var places: int32 = compound_places();
+  if (places != 0) { return 20 + places; }
+  return 0;
+}

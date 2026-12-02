@@ -142,7 +142,7 @@ static int ir_emit_aggregate_runtime_stores(IRLoweringContext *context,
       ir_operand_destroy(&value);
       return 0;
     }
-    if (!ir_normalize_to_bool(context, function, element_type, entry->element,
+    if (!ir_convert_to_target(context, function, element_type, entry->element,
                               &value, entry->element->location)) {
       ir_operand_destroy(&value);
       return 0;
@@ -864,13 +864,129 @@ int ir_emit_scaled_index_offset(IRLoweringContext *context,
   return 1;
 }
 
+static void ir_held_place_pair(IRHeldPlace *place, const ASTNode *read,
+                               const ASTNode *write, int is_index) {
+  if (read && write && place->count < IR_HELD_PLACE_PARTS &&
+      (is_index || read->type != AST_IDENTIFIER)) {
+    IRHeldPart *part = &place->parts[place->count++];
+    part->read = read;
+    part->write = write;
+    part->is_index = is_index;
+  }
+}
+
+static int ir_held_place_collect(IRHeldPlace *place, const ASTNode *read,
+                                 const ASTNode *write) {
+  while (read && write && read->type == write->type && read->data &&
+         write->data) {
+    ir_held_place_pair(place, read, write, 0);
+    if (read->type == AST_INDEX_EXPRESSION) {
+      const ArrayIndexExpression *from =
+          (const ArrayIndexExpression *)read->data;
+      const ArrayIndexExpression *to =
+          (const ArrayIndexExpression *)write->data;
+      ir_held_place_pair(place, from->index, to->index, 1);
+      read = from->array;
+      write = to->array;
+    } else if (read->type == AST_MEMBER_ACCESS) {
+      read = ((const MemberAccess *)read->data)->object;
+      write = ((const MemberAccess *)write->data)->object;
+    } else {
+      break;
+    }
+  }
+  return place->count > 0;
+}
+
+int ir_held_place_begin(IRLoweringContext *context, const Assignment *assignment,
+                        IRHeldPlace *place) {
+  const ASTNode *value = assignment->value;
+  memset(place, 0, sizeof(*place));
+  while (value && value->type == AST_CAST_EXPRESSION && value->data) {
+    value = ((const CastExpression *)value->data)->operand;
+  }
+  if (!assignment->place_once || !assignment->target || !value ||
+      value->type != AST_BINARY_EXPRESSION || !value->data ||
+      !ir_held_place_collect(place,
+                             ((const BinaryExpression *)value->data)->left,
+                             assignment->target)) {
+    return 0;
+  }
+  place->outer = context->held_place;
+  context->held_place = place;
+  return 1;
+}
+
+void ir_held_place_end(IRLoweringContext *context, IRHeldPlace *place) {
+  context->held_place = place->outer;
+  for (size_t i = 0; i < place->count; i++) {
+    if (place->parts[i].held) {
+      ir_operand_destroy(&place->parts[i].operand);
+    }
+  }
+}
+
+static IRHeldPart *ir_held_part_written(IRLoweringContext *context,
+                                        const ASTNode *node, int is_index) {
+  for (IRHeldPlace *place = context->held_place; place; place = place->outer) {
+    for (size_t i = 0; i < place->count; i++) {
+      if (place->parts[i].held && place->parts[i].write == node &&
+          place->parts[i].is_index == is_index) {
+        return &place->parts[i];
+      }
+    }
+  }
+  return NULL;
+}
+
+static int ir_hold_part_read(IRLoweringContext *context, IRFunction *function,
+                             const ASTNode *node, IROperand *operand,
+                             Type *type, int is_index) {
+  for (IRHeldPlace *place = context->held_place; place; place = place->outer) {
+    for (size_t i = 0; i < place->count; i++) {
+      IRHeldPart *part = &place->parts[i];
+      if (part->held || part->read != node || part->is_index != is_index) {
+        continue;
+      }
+      if (operand->kind == IR_OPERAND_SYMBOL) {
+        IROperand fixed = ir_operand_none();
+        IRInstruction copy = {0};
+        if (!ir_make_temp_operand(context, &fixed)) {
+          return 0;
+        }
+        copy.op = IR_OP_ASSIGN;
+        copy.location = node->location;
+        copy.dest = fixed;
+        copy.lhs = *operand;
+        if (!ir_emit(context, function, &copy)) {
+          ir_operand_destroy(&fixed);
+          return 0;
+        }
+        ir_operand_destroy(operand);
+        *operand = fixed;
+      }
+      part->operand = ir_clone_operand_local(operand);
+      part->type = type;
+      part->held = 1;
+      return 1;
+    }
+  }
+  return 1;
+}
+
 int ir_lower_index_expression(IRLoweringContext *context, IRFunction *function,
                               ASTNode *expression, IROperand *out_value) {
   int ok;
+  const IRHeldPart *part = ir_held_part_written(context, expression, 1);
+  if (part) {
+    *out_value = ir_clone_operand_local(&part->operand);
+    return 1;
+  }
   context->address_width_depth++;
   ok = ir_lower_expression(context, function, expression, out_value);
   context->address_width_depth--;
-  return ok;
+  return ok && ir_hold_part_read(context, function, expression, out_value,
+                                 NULL, 1);
 }
 
 int ir_try_lower_pointer_arithmetic(IRLoweringContext *context,
@@ -1338,9 +1454,43 @@ done:
   return ok;
 }
 
-int ir_lower_lvalue_address(IRLoweringContext *context,
-                                   IRFunction *function, ASTNode *expression,
-                                   IROperand *out_address, Type **out_type) {
+static int ir_compute_lvalue_address(IRLoweringContext *context,
+                                     IRFunction *function, ASTNode *expression,
+                                     IROperand *out_address, Type **out_type);
+
+int ir_lower_lvalue_address(IRLoweringContext *context, IRFunction *function,
+                            ASTNode *expression, IROperand *out_address,
+                            Type **out_type) {
+  const IRHeldPart *part =
+      context && expression && out_address
+          ? ir_held_part_written(context, expression, 0)
+          : NULL;
+  Type *type = NULL;
+  if (!context || !context->held_place) {
+    return ir_compute_lvalue_address(context, function, expression,
+                                     out_address, out_type);
+  }
+  if (part) {
+    *out_address = ir_clone_operand_local(&part->operand);
+    if (out_type) {
+      *out_type = part->type;
+    }
+    return 1;
+  }
+  if (!ir_compute_lvalue_address(context, function, expression, out_address,
+                                 &type)) {
+    return 0;
+  }
+  if (out_type) {
+    *out_type = type;
+  }
+  return ir_hold_part_read(context, function, expression, out_address, type,
+                           0);
+}
+
+static int ir_compute_lvalue_address(IRLoweringContext *context,
+                                     IRFunction *function, ASTNode *expression,
+                                     IROperand *out_address, Type **out_type) {
   if (!context || !function || !expression || !out_address) {
     return 0;
   }

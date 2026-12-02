@@ -950,7 +950,7 @@ static int ir_lower_call_arguments(IRLoweringContext *context, IRFunction *funct
     size_t typed = call_param_count;
     for (size_t i = 0; i < call->argument_count && i < typed; i++) {
       Type *ptype = call_param_types[i];
-      if (!ir_normalize_to_bool(context, function, ptype, call->arguments[i],
+      if (!ir_convert_to_target(context, function, ptype, call->arguments[i],
                                 &arguments[i], call->arguments[i]->location)) {
         for (size_t j = 0; j < call->argument_count; j++) {
           ir_operand_destroy(&arguments[j]);
@@ -3468,7 +3468,7 @@ static int ir_lower_closure_call(IRLoweringContext *context,
 static int ir_coerce_func_ptr_argument(IRLoweringContext *context,
                                        IRFunction *function, Type *param_type,
                                        ASTNode *argument, IROperand *value) {
-  if (!ir_normalize_to_bool(context, function, param_type, argument, value,
+  if (!ir_convert_to_target(context, function, param_type, argument, value,
                             argument->location)) {
     return 0;
   }

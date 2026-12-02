@@ -614,6 +614,8 @@ static ASTNode *ast_clone_assignment(ASTNode *clone, const ASTNode *node) {
   dst->target = src->target ? ast_clone_node(src->target) : NULL;
   dst->targets = NULL;
   dst->target_count = src->target_count;
+  dst->compound = src->compound;
+  dst->place_once = src->place_once;
   if (src->target_count > 0) {
     dst->targets = calloc(src->target_count, sizeof(ASTNode *));
     if (!dst->targets) {
@@ -969,6 +971,8 @@ static ASTNode *ast_clone_for_statement(ASTNode *clone, const ASTNode *node) {
   dst->warp_uniform = src->warp_uniform;
   dst->parallel_mode = src->parallel_mode;
   dst->range_inclusive = src->range_inclusive;
+  dst->is_range = src->is_range;
+  dst->bounds_held = src->bounds_held;
   if (dst->initializer)
     ast_add_child(clone, dst->initializer);
   if (dst->condition)
@@ -2652,7 +2656,7 @@ ASTNode *ast_create_assignment(const char *variable_name, ASTNode *value,
   if (!node)
     return NULL;
 
-  Assignment *assignment = malloc(sizeof(Assignment));
+  Assignment *assignment = calloc(1, sizeof(Assignment));
   if (!assignment) {
     free(node);
     return NULL;
@@ -2679,7 +2683,7 @@ ASTNode *ast_create_multi_assignment(ASTNode **targets, size_t target_count,
   }
 
   ASTNode *node = ast_create_node(AST_ASSIGNMENT, location);
-  Assignment *assignment = node ? malloc(sizeof(Assignment)) : NULL;
+  Assignment *assignment = node ? calloc(1, sizeof(Assignment)) : NULL;
   if (!node || !assignment) {
     free(assignment);
     free(node);
@@ -3114,7 +3118,7 @@ ASTNode *ast_create_field_assignment(ASTNode *target, ASTNode *value,
   if (!node)
     return NULL;
 
-  Assignment *assignment = malloc(sizeof(Assignment));
+  Assignment *assignment = calloc(1, sizeof(Assignment));
   if (!assignment) {
     free(node);
     return NULL;
@@ -3161,6 +3165,8 @@ ASTNode *ast_create_for_statement(ASTNode *initializer, ASTNode *condition,
   for_stmt->warp_uniform = 0;
   for_stmt->parallel_mode = 0;
   for_stmt->range_inclusive = 0;
+  for_stmt->is_range = 0;
+  for_stmt->bounds_held = 0;
   node->data = for_stmt;
 
   if (initializer)

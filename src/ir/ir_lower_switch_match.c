@@ -771,7 +771,7 @@ static int ir_store_yield_value(IRLoweringContext *context, IRFunction *function
                                          value->location)) {
     goto done;
   }
-  if (!ir_normalize_to_bool(context, function, target, value, &operand,
+  if (!ir_convert_to_target(context, function, target, value, &operand,
                             value->location)) {
     goto done;
   }
@@ -921,7 +921,10 @@ int ir_emit_tagged_enum_construct(IRLoweringContext *context,
       payload_value = ir_operand_symbol(home);
       free(home);
     } else if (!ir_lower_expression(context, function, payload_arg,
-                                    &payload_value)) {
+                                    &payload_value) ||
+               !ir_convert_to_target(context, function, payload_type,
+                                     payload_arg, &payload_value, location)) {
+      ir_operand_destroy(&payload_value);
       ir_operand_destroy(&enum_address);
       free(local_name);
       return 0;

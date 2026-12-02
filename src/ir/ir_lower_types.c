@@ -1,4 +1,5 @@
 #include "ir_lowering_internal.h"
+#include "frontend/mtlc_frontend.h"
 #include <limits.h>
 
 int ir_type_is_cstring(Type *type) {
@@ -80,6 +81,71 @@ int ir_normalize_to_bool(IRLoweringContext *context, IRFunction *function,
   ir_operand_destroy(value);
   *value = destination;
   return 1;
+}
+
+static int ir_convert_integer_to_float(IRLoweringContext *context,
+                                       IRFunction *function, Type *target_type,
+                                       Type *source, IROperand *value,
+                                       SourceLocation location) {
+  int bits = ir_type_float_bits(target_type);
+  int is_unsigned = ir_type_is_unsigned_integer(source);
+  IROperand converted = ir_operand_none();
+  IRInstruction cast = {0};
+  if (value->kind == IR_OPERAND_INT) {
+    double exact = is_unsigned ? (double)(unsigned long long)value->int_value
+                               : (double)value->int_value;
+    ir_operand_destroy(value);
+    *value = ir_operand_float_sized(
+        bits == 32 ? (double)(float)exact : exact, bits);
+    return 1;
+  }
+  if (!ir_make_temp_operand(context, &converted)) {
+    return 0;
+  }
+  converted.float_bits = bits;
+  cast.op = IR_OP_CAST;
+  cast.location = location;
+  cast.dest = converted;
+  cast.lhs = *value;
+  cast.text = (char *)ir_backend_type_name(target_type->name);
+  cast.value_type = mtlc_type_from_frontend(target_type);
+  cast.is_unsigned = is_unsigned;
+  if (!ir_emit(context, function, &cast)) {
+    ir_operand_destroy(&converted);
+    return 0;
+  }
+  ir_operand_destroy(value);
+  *value = converted;
+  return 1;
+}
+
+int ir_convert_to_target(IRLoweringContext *context, IRFunction *function,
+                         Type *target_type, ASTNode *value_expression,
+                         IROperand *value, SourceLocation location) {
+  Type *source;
+  if (!target_type || !value_expression) {
+    return 1;
+  }
+  while (target_type->refined_base) {
+    target_type = target_type->refined_base;
+  }
+  if (target_type->kind != TYPE_FLOAT32 && target_type->kind != TYPE_FLOAT64 &&
+      target_type->kind != TYPE_FLOAT16 && target_type->kind != TYPE_BFLOAT16) {
+    return ir_normalize_to_bool(context, function, target_type,
+                                value_expression, value, location);
+  }
+  source = value_expression->resolved_type
+               ? value_expression->resolved_type
+               : ir_infer_expression_type(context, value_expression);
+  while (source && source->refined_base) {
+    source = source->refined_base;
+  }
+  if (!source || !type_checker_is_integer_type(source) ||
+      value->kind == IR_OPERAND_FLOAT) {
+    return 1;
+  }
+  return ir_convert_integer_to_float(context, function, target_type, source,
+                                     value, location);
 }
 
 int ir_should_decay_array_to_address(Type *target_type,

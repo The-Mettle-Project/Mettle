@@ -964,6 +964,63 @@ void type_checker_note_effects(TypeChecker *checker, ASTNode *node) {
   }
 }
 
+static int place_operands_change(TypeChecker *checker, const ASTNode *place,
+                                 size_t guard, int memory) {
+  const char *op = NULL;
+  ASTNode *operand = NULL;
+  if (!place || identifier_name(place)) {
+    return 0;
+  }
+  if (place->type == AST_INDEX_EXPRESSION && place->data) {
+    const ArrayIndexExpression *index =
+        (const ArrayIndexExpression *)place->data;
+    const Type *held = type_before_checking(checker, index->array);
+    int base = held && held->kind == TYPE_ARRAY
+                   ? place_operands_change(checker, index->array, guard, memory)
+                   : expr_killed_in(checker, guard, index->array, memory);
+    return base || expr_killed_in(checker, guard, index->index, memory);
+  }
+  if (place->type == AST_MEMBER_ACCESS && place->data) {
+    const MemberAccess *member = (const MemberAccess *)place->data;
+    return place_is_a_pointer(checker, member->object, 0)
+               ? expr_killed_in(checker, guard, member->object, memory)
+               : place_operands_change(checker, member->object, guard, memory);
+  }
+  if (unary_parts(place, &op, &operand) && strcmp(op, "*") == 0) {
+    return expr_killed_in(checker, guard, operand, memory);
+  }
+  return 1;
+}
+
+static int change_probe(TypeChecker *checker, ASTNode *read, ASTNode *effects,
+                        int is_place) {
+  size_t depth = type_checker_guard_depth(checker);
+  size_t kills = checker->kill_count;
+  int changes;
+  if (condition_taint(checker, read) != 0 ||
+      !type_checker_push_guard(checker, read, 0)) {
+    return 1;
+  }
+  type_checker_note_effects(checker, effects);
+  changes = is_place ? place_operands_change(checker, read, depth,
+                                             memory_killed(checker, depth))
+                     : expr_killed_in(checker, depth, read,
+                                      memory_killed(checker, depth));
+  type_checker_forget_effects_since(checker, kills);
+  type_checker_pop_guards(checker, depth);
+  return changes;
+}
+
+int type_checker_value_changes_under(TypeChecker *checker, ASTNode *value,
+                                     ASTNode *body) {
+  return change_probe(checker, value, body, 0);
+}
+
+int type_checker_place_changes_under(TypeChecker *checker, ASTNode *place,
+                                     ASTNode *value) {
+  return change_probe(checker, place, value, 1);
+}
+
 typedef struct {
   ASTNode *node;
   int negated;

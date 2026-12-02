@@ -82,7 +82,29 @@ typedef struct {
   const char *drop_root_name;
   long drop_root_index;
   ASTNode *current_function_node;
+  struct IRHeldPlace *held_place;
 } IRLoweringContext;
+
+#define IR_HELD_PLACE_PARTS 16
+
+typedef struct {
+  const ASTNode *read;
+  const ASTNode *write;
+  IROperand operand;
+  Type *type;
+  int is_index;
+  int held;
+} IRHeldPart;
+
+typedef struct IRHeldPlace {
+  IRHeldPart parts[IR_HELD_PLACE_PARTS];
+  size_t count;
+  struct IRHeldPlace *outer;
+} IRHeldPlace;
+
+int ir_held_place_begin(IRLoweringContext *context, const Assignment *assignment,
+                        IRHeldPlace *place);
+void ir_held_place_end(IRLoweringContext *context, IRHeldPlace *place);
 
 int ir_lower_index_expression(IRLoweringContext *context, IRFunction *function,
                               ASTNode *expression, IROperand *out_value);
@@ -497,6 +519,9 @@ int ir_binary_expression_operation_float_bits(IRLoweringContext *context,
                                                     BinaryExpression *binary);
 
 int ir_normalize_to_bool(IRLoweringContext *context, IRFunction *function,
+                         Type *target_type, ASTNode *value_expression,
+                         IROperand *value, SourceLocation location);
+int ir_convert_to_target(IRLoweringContext *context, IRFunction *function,
                          Type *target_type, ASTNode *value_expression,
                          IROperand *value, SourceLocation location);
 

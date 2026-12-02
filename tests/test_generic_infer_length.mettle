@@ -1,0 +1,16 @@
+fn size_of<T>(x: T) -> int64 { return sizeof(T); }
+
+fn main() -> int32 {
+  var xs: int32[3] = [1, 2, 3];
+  var grid: int32[2][4];
+  var row: int32[] = xs;
+  var view: int32[,] = grid;
+  var a = xs.length;
+  var b = grid.length;
+  var c = row.length;
+  var d = view.length;
+  if (size_of(a) != 8 || size_of(b) != 8) { return 1; }
+  if (size_of(c) != 8 || size_of(d) != 8) { return 2; }
+  if (a != 3 || b != 2 || c != 3 || d != 2) { return 3; }
+  return 0;
+}

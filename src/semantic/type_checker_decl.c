@@ -257,6 +257,23 @@ int type_checker_declare_struct_placeholder(TypeChecker *checker,
   return 1;
 }
 
+static int type_checker_struct_fields_are_distinct(
+    TypeChecker *checker, ASTNode *struct_decl, const StructDeclaration *decl) {
+  for (size_t i = 1; i < decl->field_count; i++) {
+    for (size_t j = 0; j < i; j++) {
+      if (decl->field_names[i] && decl->field_names[j] &&
+          strcmp(decl->field_names[i], decl->field_names[j]) == 0) {
+        type_checker_set_error_at_location(
+            checker, struct_decl->location,
+            "Struct '%s' declares the field '%s' twice", decl->name,
+            decl->field_names[i]);
+        return 0;
+      }
+    }
+  }
+  return 1;
+}
+
 int type_checker_process_struct_declaration(TypeChecker *checker,
                                             ASTNode *struct_decl) {
   if (!checker || !struct_decl || struct_decl->type != AST_STRUCT_DECLARATION) {
@@ -306,6 +323,10 @@ int type_checker_process_struct_declaration(TypeChecker *checker,
       symbol_destroy(struct_symbol);
       return 0;
     }
+  }
+
+  if (!type_checker_struct_fields_are_distinct(checker, struct_decl, decl)) {
+    return 0;
   }
 
   Type **field_types = malloc(decl->field_count * sizeof(Type *));
@@ -3250,6 +3271,18 @@ static int type_checker_check_target_assignment(
   return 1;
 }
 
+static void type_checker_hold_compound_place(TypeChecker *checker,
+                                             Assignment *assignment,
+                                             int checked) {
+  ASTNode *value = assignment->value;
+  if (!checked || !assignment->compound || !assignment->target || !value ||
+      value->type != AST_BINARY_EXPRESSION || !value->data) {
+    return;
+  }
+  assignment->place_once = type_checker_place_changes_under(
+      checker, assignment->target, ((BinaryExpression *)value->data)->right);
+}
+
 static int type_checker_process_assignment(TypeChecker *checker,
                                    ASTNode *declaration,
                                    int *handled) {
@@ -3277,6 +3310,7 @@ static int type_checker_process_assignment(TypeChecker *checker,
       int checked = type_checker_check_target_assignment(
           checker, assignment, &target_handled);
       if (target_handled) {
+        type_checker_hold_compound_place(checker, assignment, checked);
         return checked;
       }
     }

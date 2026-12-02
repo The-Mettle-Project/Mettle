@@ -1,0 +1,113 @@
+struct Pair { a: float64; b: float32; }
+
+enum Shape { Circle(float64), Empty }
+
+type Metres = float64;
+
+var g: float64 = 0.0;
+var shadowed: float64 = 0.0;
+
+fn three() -> int32 { return 3; }
+fn wide() -> int64 { return 10000000000; }
+fn big() -> uint64 { return 18446744073709551615; }
+fn takes(d: float64) -> float64 { return d; }
+fn takes32(f: float32) -> float32 { return f; }
+fn gives(n: int32) -> float64 { return n; }
+fn gives32(n: int64) -> float32 { return n; }
+fn both(n: int32) -> (float64, float32) { return (n, n); }
+fn literal() -> float64 { return 3; }
+
+var fixed: float64 = 3;
+var table: float64[2] = [1, 2];
+const LIMIT: float64 = 9;
+
+fn sum(xs: float64[..]) -> float64 {
+  var total: float64 = 0.0;
+  for x in xs { total = total + x; }
+  return total;
+}
+
+fn Pair_scaled(p: Pair, k: float64) -> float64 { return p.a * k; }
+fn Pair_set__ptr(p: Pair*, v: float64) { p->a = v; }
+
+fn shadow(n: int32) -> int32 {
+  var shadowed: int32 = 0;
+  shadowed = n;
+  return shadowed;
+}
+
+fn check() -> int32 {
+  var n: int32 = three();
+  var d: float64 = n;
+  if (d != 3.0) { return 1; }
+  var f: float32 = n;
+  if (f != 3.0) { return 2; }
+  d = 0.0;
+  d = n;
+  if (d != 3.0) { return 3; }
+  g = n;
+  if (g != 3.0) { return 4; }
+  if (takes(n) != 3.0 || takes32(n) != 3.0) { return 5; }
+  if (gives(n) != 3.0 || gives32(wide()) != 10000000000.0) { return 6; }
+  if (takes(4) != 4.0 || literal() != 3.0) { return 7; }
+  var w: float64 = wide();
+  if (w != 10000000000.0) { return 8; }
+  var u: float64 = big();
+  if (u != 18446744073709551615.0) { return 9; }
+  var p: Pair = { a: n, b: n };
+  if (p.a != 3.0 || p.b != 3.0) { return 10; }
+  p.a = 5;
+  p.b = n + 4;
+  if (p.a != 5.0 || p.b != 7.0) { return 11; }
+  var xs: float64[2] = [n, 2];
+  xs[1] = n;
+  if (xs[0] != 3.0 || xs[1] != 3.0) { return 12; }
+  var q: float64* = &d;
+  *q = n + 1;
+  if (d != 4.0) { return 13; }
+  var fp: fn(float64) -> float64 = takes;
+  if (fp(n) != 3.0) { return 14; }
+  if (sum(n, 4, 0.5) != 7.5 || sum(n) != 3.0) { return 15; }
+  var a: float64 = 0.0;
+  var b: float32 = 0.0;
+  (a, b) = both(n);
+  if (a != 3.0 || b != 3.0) { return 16; }
+  var pick: float64 = if (n > 0) { n } else { 0 };
+  if (pick != 3.0) { return 17; }
+  var byte: uint8 = 200;
+  var fromByte: float64 = byte;
+  if (fromByte != 200.0) { return 18; }
+  var minus: int8 = -5;
+  var fromMinus: float32 = minus;
+  if (fromMinus != -5.0) { return 19; }
+  var m: Metres = (Metres)(float64)n;
+  if ((float64)m != 3.0) { return 20; }
+  match (Circle(n)) {
+    case Circle(r): { if (r != 3.0) { return 21; } }
+    case Empty: { return 22; }
+  }
+  if (shadow(n) != 3) { return 23; }
+  d += n;
+  if (d != 7.0) { return 24; }
+  if (p.scaled(n) != 15.0) { return 25; }
+  Pair_set__ptr(&p, n);
+  if (p.a != 3.0) { return 26; }
+  if (fixed != 3.0 || table[1] != 2.0 || LIMIT != 9.0) { return 27; }
+  return 0;
+}
+
+fn check_closure() -> int32 {
+  var k: float64 = 1.0;
+  var n: int32 = three();
+  var add: Fn(float64) -> float64 = fn(x: float64) -> float64 { return x + k; };
+  if (add(n) != 4.0) { return 30; }
+  return 0;
+}
+
+@test fn converts() -> int32 { return check(); }
+
+fn main() -> int32 {
+  var failed: int32 = check();
+  if (failed != 0) { return failed; }
+  return check_closure();
+}

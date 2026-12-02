@@ -76,7 +76,7 @@
     "src/ir/ir_interp.c::ii_exec_function": 139,
     "src/ir/ir_interp.c::ii_extern_memory": 44,
     "src/ir/ir_interp.c::ii_op_call": 41,
-    "src/ir/ir_lower_address.c::ir_lower_lvalue_address": 132,
+    "src/ir/ir_lower_address.c::ir_compute_lvalue_address": 132,
     "src/ir/ir_lower_address.c::ir_try_lower_pointer_arithmetic": 46,
     "src/ir/ir_lower_expr.c::ir_lower_binary_expression": 44,
     "src/ir/ir_lower_expr.c::ir_lower_func_ptr_call": 43,

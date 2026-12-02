@@ -546,13 +546,21 @@ static Token lexer_lex_number(Lexer *lexer) {
               lexer->source[lexer->position + 1] == 'O')) {
     return lexer_lex_octal_number(lexer);
   } else {
+    int points = 0;
     while (lexer->position < lexer->length &&
            (isdigit(lexer->source[lexer->position]) ||
             (lexer->source[lexer->position] == '.' &&
              !(lexer->position + 1 < lexer->length &&
                lexer->source[lexer->position + 1] == '.')))) {
+      points += lexer->source[lexer->position] == '.';
       lexer->position++;
       lexer->column++;
+    }
+    if (points > 1) {
+      token.type = TOKEN_ERROR;
+      token.value = strdup("A number has at most one '.'");
+      lexer_set_error(lexer, token.value);
+      return token;
     }
 
     if (lexer->position < lexer->length &&

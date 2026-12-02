@@ -854,6 +854,210 @@ static int type_checker_narrow_loop_step(TypeChecker *checker,
   return 1;
 }
 
+static VarDeclaration *for_counter(const ForStatement *for_stmt) {
+  VarDeclaration *counter =
+      for_stmt->initializer &&
+              for_stmt->initializer->type == AST_VAR_DECLARATION
+          ? (VarDeclaration *)for_stmt->initializer->data
+          : NULL;
+  return counter && counter->name &&
+                 (counter->structural_type || for_stmt->is_range)
+             ? counter
+             : NULL;
+}
+
+static ASTNode *for_hold_value(TypeChecker *checker, ASTNode *value,
+                               const char *prefix, const char *type_name) {
+  static int serial = 0;
+  char name[32];
+  ASTNode *declaration;
+  Type *type = type_checker_infer_type(checker, value);
+  if (!type || !type->name) {
+    return NULL;
+  }
+  snprintf(name, sizeof(name), "%s%d", prefix, ++serial);
+  declaration = ast_create_var_declaration(
+      name, type_name ? type_name : type->name, value, value->location);
+  return declaration;
+}
+
+static ASTNode *for_held_name(const ASTNode *declaration) {
+  return ast_create_identifier(((VarDeclaration *)declaration->data)->name,
+                               declaration->location);
+}
+
+static int for_wrap_in_block(ASTNode *statement, ASTNode **held, size_t count) {
+  ForStatement *from = (ForStatement *)statement->data;
+  ASTNode *loop =
+      ast_create_for_statement(from->initializer, from->condition,
+                               from->increment, from->body,
+                               statement->location);
+  ASTNode *block = ast_create_program();
+  Program *program = block ? (Program *)block->data : NULL;
+  ASTNode **items = calloc(count + 1, sizeof(ASTNode *));
+  if (!loop || !program || !items) {
+    free(items);
+    return 0;
+  }
+  *(ForStatement *)loop->data = *from;
+  ((ForStatement *)loop->data)->bounds_held = 1;
+  loop->expansion_origin = statement->expansion_origin;
+  loop->conflict_free_mode = statement->conflict_free_mode;
+  for (size_t i = 0; i < count; i++) {
+    items[i] = held[i];
+    ast_add_child(block, held[i]);
+  }
+  items[count] = loop;
+  ast_add_child(block, loop);
+  program->declarations = items;
+  program->declaration_count = count + 1;
+  free(from);
+  statement->type = AST_PROGRAM;
+  statement->data = program;
+  statement->children = block->children;
+  statement->child_count = block->child_count;
+  statement->child_capacity = block->child_capacity;
+  statement->child_capacity_owner = block->child_capacity_owner;
+  free(block);
+  return 1;
+}
+
+static int for_start_needs_holding(TypeChecker *checker, const ASTNode *start) {
+  long long value = 0;
+  return start &&
+         !type_checker_eval_integer_constant_with_checker(
+             checker, (ASTNode *)start, &value);
+}
+
+static int for_hold_range(TypeChecker *checker, ASTNode *statement,
+                          VarDeclaration *counter, int *failed) {
+  ForStatement *for_stmt = (ForStatement *)statement->data;
+  BinaryExpression *range = (BinaryExpression *)for_stmt->condition->data;
+  ASTNode *end = range->right;
+  ASTNode *held[2] = {NULL, NULL};
+  size_t count = 0;
+  long long value = 0;
+  if (end->type == AST_NUMBER_LITERAL ||
+      type_checker_eval_integer_constant_with_checker(checker, end, &value) ||
+      !type_checker_value_changes_under(checker, end, for_stmt->body)) {
+    return 0;
+  }
+  if (for_start_needs_holding(checker, counter->initializer)) {
+    held[count] = for_hold_value(checker, counter->initializer, "__from",
+                                 counter->type_name);
+    if (!held[count]) {
+      *failed = 1;
+      return 0;
+    }
+    ASTNode *start = counter->initializer;
+    counter->initializer = for_held_name(held[count]);
+    ast_replace_child(for_stmt->initializer, start, counter->initializer);
+    count++;
+  }
+  held[count] = for_hold_value(checker, end, "__range", NULL);
+  if (!held[count]) {
+    *failed = 1;
+    return 0;
+  }
+  range->right = for_held_name(held[count]);
+  ast_replace_child(for_stmt->condition, end, range->right);
+  count++;
+  return for_wrap_in_block(statement, held, count);
+}
+
+static ASTNode *for_each_length(const ForStatement *for_stmt) {
+  const BinaryExpression *range =
+      for_stmt->condition && for_stmt->condition->type == AST_BINARY_EXPRESSION
+          ? (const BinaryExpression *)for_stmt->condition->data
+          : NULL;
+  const CastExpression *cast =
+      range && range->right && range->right->type == AST_CAST_EXPRESSION
+          ? (const CastExpression *)range->right->data
+          : NULL;
+  return cast && cast->operand && cast->operand->type == AST_MEMBER_ACCESS
+             ? cast->operand
+             : NULL;
+}
+
+static ASTNode *for_each_element(const ForStatement *for_stmt) {
+  const Program *body = for_stmt->body && for_stmt->body->type == AST_PROGRAM
+                            ? (const Program *)for_stmt->body->data
+                            : NULL;
+  const VarDeclaration *element =
+      body && body->declaration_count > 0 &&
+              body->declarations[0]->type == AST_VAR_DECLARATION
+          ? (const VarDeclaration *)body->declarations[0]->data
+          : NULL;
+  return element && element->initializer &&
+                 element->initializer->type == AST_INDEX_EXPRESSION
+             ? element->initializer
+             : NULL;
+}
+
+static int for_hold_slice(TypeChecker *checker, ASTNode *statement,
+                          int *failed) {
+  ForStatement *for_stmt = (ForStatement *)statement->data;
+  ASTNode *length = for_each_length(for_stmt);
+  ASTNode *element = for_each_element(for_stmt);
+  MemberAccess *member = length ? (MemberAccess *)length->data : NULL;
+  ArrayIndexExpression *index =
+      element ? (ArrayIndexExpression *)element->data : NULL;
+  ASTNode *subject = member ? member->object : NULL;
+  ASTNode *held = NULL;
+  Symbol *symbol;
+  if (!index || !subject || subject->type != AST_IDENTIFIER ||
+      !index->array || index->array->type != AST_IDENTIFIER) {
+    return 0;
+  }
+  symbol = symbol_table_lookup(checker->symbol_table,
+                               ((Identifier *)subject->data)->name);
+  if (!symbol || !symbol->type || symbol->type->kind != TYPE_SLICE ||
+      !type_checker_value_changes_under(checker, subject, for_stmt->body)) {
+    return 0;
+  }
+  held = for_hold_value(checker, subject, "__each", NULL);
+  if (!held) {
+    *failed = 1;
+    return 0;
+  }
+  member->object = for_held_name(held);
+  ast_replace_child(length, subject, member->object);
+  ASTNode *indexed = index->array;
+  index->array = for_held_name(held);
+  ast_replace_child(element, indexed, index->array);
+  ast_destroy_node(indexed);
+  return for_wrap_in_block(statement, &held, 1);
+}
+
+static int for_hold_bounds(TypeChecker *checker, ASTNode *statement,
+                           int *failed) {
+  ForStatement *for_stmt = (ForStatement *)statement->data;
+  VarDeclaration *counter = for_counter(for_stmt);
+  if (for_stmt->bounds_held) {
+    return 0;
+  }
+  if (counter && strncmp(counter->name, ".fori", 5) == 0) {
+    return for_hold_slice(checker, statement, failed);
+  }
+  const BinaryExpression *range =
+      for_stmt->condition && for_stmt->condition->type == AST_BINARY_EXPRESSION
+          ? (const BinaryExpression *)for_stmt->condition->data
+          : NULL;
+  if (!counter || !for_stmt->is_range || !range || !range->right) {
+    return 0;
+  }
+  return for_hold_range(checker, statement, counter, failed);
+}
+
+static int type_checker_check_for_held(TypeChecker *checker,
+                                       ASTNode *statement) {
+  int failed = 0;
+  if (statement->data && for_hold_bounds(checker, statement, &failed)) {
+    return type_checker_check_statement(checker, statement);
+  }
+  return !failed && type_checker_check_for_statement(checker, statement);
+}
+
 int type_checker_check_for_statement(TypeChecker *checker,
                                             ASTNode *statement) {
   ForStatement *for_stmt = (ForStatement *)statement->data;
@@ -2064,9 +2268,9 @@ static int type_checker_check_statement_body(TypeChecker *checker,
     return type_checker_check_while(checker, statement);
 
   case AST_FOR_STATEMENT:
-    return type_checker_check_for_statement(checker, statement);
+    return type_checker_check_for_held(checker, statement);
 
-  case AST_SWITCH_STATEMENT:
+case AST_SWITCH_STATEMENT:
     return type_checker_check_switch_statement(checker, statement);
 
   case AST_MATCH_STATEMENT:
