@@ -36,6 +36,7 @@ typedef struct {
 } IRLibraryPass;
 
 void ir_library_passes_set(const IRLibraryPass *passes, size_t count);
+int ir_check_rewrite_rules(IRProgram *program);
 int ir_optimizer_point_known(const char *point);
 
 typedef int (*IRBuiltinLibraryRun)(const char *name, IRFunction *function,

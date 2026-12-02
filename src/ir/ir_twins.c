@@ -5,6 +5,23 @@
 #include <stdlib.h>
 #include <string.h>
 
+static const long long TWIN_INT_PROBES[] = {
+    -1LL,          -2LL,       -7LL,          -128LL,        -129LL,
+    -32768LL,      127LL,      128LL,         255LL,         256LL,
+    32767LL,       65535LL,    2147483647LL,  -2147483648LL, 4294967295LL};
+
+static IRVerifyRewriteVerdict twins_compare(IRProgram *program,
+                                            IRFunction *fast,
+                                            const IRVerifySnapshot *reference,
+                                            char *why, size_t why_capacity,
+                                            char *cex, size_t cex_capacity,
+                                            char *skip, size_t skip_capacity) {
+  return ir_verify_check_rewrite_probed(
+      program, fast, reference, NULL, NULL, TWIN_INT_PROBES,
+      (int)(sizeof(TWIN_INT_PROBES) / sizeof(TWIN_INT_PROBES[0])), why,
+      why_capacity, cex, cex_capacity, skip, skip_capacity);
+}
+
 static IRFunction *twins_find(IRProgram *program, const char *name) {
   if (!program || !name) {
     return NULL;
@@ -175,7 +192,7 @@ int ir_twins_recheck(IRProgram *program, const IRTwinSnapshots *snapshots,
     why[0] = '\0';
     counterexample[0] = '\0';
     skip_reason[0] = '\0';
-    verdict = ir_verify_check_rewrite(
+    verdict = twins_compare(
         program, fast, snapshots->pairs[i].reference, why, sizeof(why),
         counterexample, sizeof(counterexample), skip_reason,
         sizeof(skip_reason));
@@ -281,10 +298,9 @@ int ir_twins_check(IRProgram *program, ErrorReporter *reporter, FILE *report,
     why[0] = '\0';
     counterexample[0] = '\0';
     skip_reason[0] = '\0';
-    verdict = ir_verify_check_rewrite(program, fast, reference, why,
-                                      sizeof(why), counterexample,
-                                      sizeof(counterexample), skip_reason,
-                                      sizeof(skip_reason));
+    verdict = twins_compare(program, fast, reference, why, sizeof(why),
+                            counterexample, sizeof(counterexample),
+                            skip_reason, sizeof(skip_reason));
     ir_verify_snapshot_free(reference);
     switch (verdict) {
     case IR_VERIFY_REWRITE_VALIDATED:

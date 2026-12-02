@@ -1195,6 +1195,13 @@ int ir_user_rewrite_pass(IRFunction *function, int *changed) {
   return 1;
 }
 
+int ir_check_rewrite_rules(IRProgram *program) {
+  int ok = ir_user_rewrite_begin(program) && !g_failed;
+  g_rule_count = 0;
+  g_program = NULL;
+  return ok;
+}
+
 int ir_user_rewrite_end(IRProgram *program) {
   (void)program;
   if (ir_explain_enabled()) {

@@ -160,6 +160,16 @@
       "source": "tests/test_generic_infer_length.mettle",
       "run": true,
       "exit": 0
+    },
+    {
+      "source": "tests/test_generic_sizeof_only.mettle",
+      "run": true,
+      "exit": 0
+    },
+    {
+      "source": "tests/test_range_counter_type.mettle",
+      "run": true,
+      "exit": 0
     }
   ]
 }

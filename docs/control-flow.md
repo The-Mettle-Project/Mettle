@@ -201,8 +201,8 @@ and otherwise a value.
 ## for over a range
 
 `for i in lo..hi` counts from `lo` up to but not including `hi`. The counter
-is the only binding in the language that takes its type from its surroundings,
-and it takes it from the bound:
+is the only binding in the language that takes its type from its surroundings.
+`0..n` takes the type of `n`, or `int32` when `n` is narrower than that:
 
 ```mettle
 for i in 0..5 {

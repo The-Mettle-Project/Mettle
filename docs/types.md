@@ -64,8 +64,8 @@ you to write the type.
 
 An inferred binding behaves exactly like a written one from then on: the same
 checks, the same code. `mettle expand` prints the type the compiler chose. The
-counter of a range loop, `for i in 0..n`, keeps its own rule and takes the type
-from the loop.
+counter of a range loop, `for i in 0..n`, takes its type from the bounds; the
+[standard](../spec/07-statements.md) has the rule.
 
 ## Sizes and alignment
 

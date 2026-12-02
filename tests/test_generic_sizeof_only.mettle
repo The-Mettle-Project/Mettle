@@ -1,0 +1,13 @@
+struct Box<T> { value: T; }
+struct Pair<T, U> { a: T; b: U; }
+
+fn sized<T>(x: T) -> int64 { return sizeof(Pair<T, int8>); }
+
+fn main() -> int32 {
+  if (sizeof(Box<int8>) != 1) { return 1; }
+  if (sizeof(Box<int64>[3]) != 24) { return 2; }
+  if (sizeof(Pair<int8, int64>) != 16) { return 3; }
+  var n: int64 = 1;
+  if (sized(n) != 16) { return 4; }
+  return 0;
+}

@@ -8864,6 +8864,8 @@ static int compile_stage_optimize(CompileContext *ctx) {
     if (ctx->options->report_meta) {
       meta_stage_print_pass_report(&ctx->meta_report, stdout);
     }
+  } else if (!ir_check_rewrite_rules(ctx->ir_program)) {
+    return 1;
   } else {
     ir_note_simd_contracts_unverified(ctx->ir_program);
     ir_note_parallel_loops_unverified(ctx->ir_program);

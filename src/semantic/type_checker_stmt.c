@@ -1011,7 +1011,9 @@ static int for_hold_slice(TypeChecker *checker, ASTNode *statement,
   }
   symbol = symbol_table_lookup(checker->symbol_table,
                                ((Identifier *)subject->data)->name);
-  if (!symbol || !symbol->type || symbol->type->kind != TYPE_SLICE ||
+  if (!symbol || !symbol->type ||
+      (symbol->type->kind != TYPE_SLICE &&
+       symbol->type->kind != TYPE_STRING) ||
       !type_checker_value_changes_under(checker, subject, for_stmt->body)) {
     return 0;
   }
@@ -1049,9 +1051,73 @@ static int for_hold_bounds(TypeChecker *checker, ASTNode *statement,
   return for_hold_range(checker, statement, counter, failed);
 }
 
+static int for_is_plain_integer(const Type *type) {
+  return type && type->kind != TYPE_BOOL && type->kind != TYPE_CHAR &&
+         type->kind != TYPE_ENUM && type_checker_is_integer_type((Type *)type);
+}
+
+static int for_literal(const ASTNode *node, int *negative) {
+  *negative = 0;
+  if (node->type == AST_UNARY_EXPRESSION && node->data) {
+    const UnaryExpression *unary = (const UnaryExpression *)node->data;
+    if (unary->operator && strcmp(unary->operator, "-") == 0 &&
+        unary->operand) {
+      *negative = 1;
+      node = unary->operand;
+    }
+  }
+  return node->type == AST_NUMBER_LITERAL && node->data &&
+         !((const NumberLiteral *)node->data)->is_char;
+}
+
+static void for_type_counter(TypeChecker *checker, ASTNode *statement) {
+  ForStatement *for_stmt = (ForStatement *)statement->data;
+  VarDeclaration *counter = for_counter(for_stmt);
+  const BinaryExpression *range =
+      for_stmt->condition && for_stmt->condition->type == AST_BINARY_EXPRESSION
+          ? (const BinaryExpression *)for_stmt->condition->data
+          : NULL;
+  Type *low;
+  Type *high;
+  int negative = 0;
+  int takes_high;
+  if (!counter || !for_stmt->is_range || counter->type_name || !range ||
+      !range->right || !counter->initializer ||
+      for_literal(range->right, &negative)) {
+    return;
+  }
+  low = type_checker_infer_type(checker, counter->initializer);
+  high = type_checker_infer_type(checker, range->right);
+  while (high && high->refined_base) {
+    high = high->refined_base;
+  }
+  while (low && low->refined_base) {
+    low = low->refined_base;
+  }
+  if (!for_is_plain_integer(low) || !for_is_plain_integer(high) ||
+      low->kind == high->kind) {
+    return;
+  }
+  if (for_literal(counter->initializer, &negative)) {
+    long long least = 0;
+    unsigned long long most = 0;
+    takes_high = high->size >= 4 &&
+                 type_checker_integer_bounds(high, &least, &most) &&
+                 !(negative && least == 0);
+  } else {
+    takes_high = type_checker_int_conversion_is_value_preserving(low, high);
+  }
+  if (takes_high) {
+    counter->type_name = strdup(high->name);
+  }
+}
+
 static int type_checker_check_for_held(TypeChecker *checker,
                                        ASTNode *statement) {
   int failed = 0;
+  if (statement->data) {
+    for_type_counter(checker, statement);
+  }
   if (statement->data && for_hold_bounds(checker, statement, &failed)) {
     return type_checker_check_statement(checker, statement);
   }

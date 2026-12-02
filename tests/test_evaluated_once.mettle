@@ -78,6 +78,11 @@ fn range_bounds() -> int32 {
   turns = 0;
   for x in s { s = one; turns = turns + x; }
   if (turns != 6) { return 9; }
+
+  var text: string = "abc";
+  turns = 0;
+  for c in text { text = "x"; turns = turns * 10 + (c - 'a'); }
+  if (turns != 12) { return 10; }
   return 0;
 }
 

@@ -22,8 +22,8 @@ A rule has parameters, a result type, and two expressions over the parameters.
 `from` is the shape to look for. `to` is what replaces it. An optional `where`
 narrows the rule to the arguments on which it holds.
 
-Rules run under `-O` and `--release`. Without optimization they are checked
-and ignored.
+Rules run under `-O` and `--release`. Every build checks them, and a build
+without optimization then ignores them.
 
 ## What a rule can say
 

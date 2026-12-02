@@ -4295,6 +4295,18 @@ static Type *type_checker_infer_user_call(TypeChecker *checker,
     return NULL;
   }
 
+  if (func_symbol->is_kernel) {
+    type_checker_set_error_at_location(
+        checker, expression->location,
+        "'%s' directly calls kernel '%s'; a kernel is launched with "
+        "'dispatch'",
+        checker->current_function && checker->current_function->name
+            ? checker->current_function->name
+            : "this module",
+        func_symbol->name);
+    return NULL;
+  }
+
   if (func_symbol->is_rule) {
     FunctionDeclaration *caller =
         checker->current_function_decl && checker->current_function_decl->data

@@ -1434,6 +1434,18 @@ static void collect_function_instantiations(ASTNode *node, MonoContext *ctx) {
   }
 }
 
+static void record_queried_type(MonoContext *ctx, const CallExpression *call,
+                                SourceLocation location) {
+  const Identifier *named =
+      mono_is_type_query(call->function_name) && call->argument_count >= 1 &&
+              call->arguments[0] && call->arguments[0]->type == AST_IDENTIFIER
+          ? (const Identifier *)call->arguments[0]->data
+          : NULL;
+  if (named && named->name && strchr(named->name, '<')) {
+    record_generic_type_use(ctx, named->name, location);
+  }
+}
+
 static void collect_type_instantiations(ASTNode *node, MonoContext *ctx) {
   if (!node)
     return;
@@ -1462,6 +1474,7 @@ static void collect_type_instantiations(ASTNode *node, MonoContext *ctx) {
                              ce->type_arg_count, node->location);
     }
     if (ce) {
+      record_queried_type(ctx, ce, node->location);
       for (size_t i = 0; i < ce->argument_count; i++)
         collect_type_instantiations(ce->arguments[i], ctx);
       if (ce->object)
@@ -3934,11 +3947,85 @@ static void mono_state_binding_type(MonoContext *ctx, VarDeclaration *decl,
 }
 
 static int mono_infer_type_args_in_node(MonoContext *ctx, ASTNode *node,
+                                        MonoVarEnv *env);
+
+static int mono_number_preserves(const char *from, const char *to) {
+  int from_unsigned = from[0] == 'u';
+  int to_unsigned = to[0] == 'u';
+  int from_rank = mono_number_rank(from);
+  int to_rank = mono_number_rank(to);
+  return from_unsigned == to_unsigned ? to_rank >= from_rank
+                                      : from_unsigned && to_rank > from_rank;
+}
+
+static int mono_counter_takes_high(const ASTNode *start, const char *low,
+                                   const char *high) {
+  if (!mono_is_integer_text(low) || !mono_is_integer_text(high) ||
+      strcmp(low, high) == 0) {
+    return 0;
+  }
+  if (mono_is_int_literal(start)) {
+    return mono_number_rank(high) >= 3 &&
+           !(start->type == AST_UNARY_EXPRESSION && high[0] == 'u');
+  }
+  return mono_number_preserves(low, high);
+}
+
+static VarDeclaration *mono_range_counter(const ASTNode *node) {
+  const ForStatement *loop = node->type == AST_FOR_STATEMENT
+                                 ? (const ForStatement *)node->data
+                                 : NULL;
+  VarDeclaration *counter =
+      loop && loop->is_range && loop->initializer && loop->condition &&
+              loop->initializer->type == AST_VAR_DECLARATION &&
+              loop->condition->type == AST_BINARY_EXPRESSION
+          ? (VarDeclaration *)loop->initializer->data
+          : NULL;
+  return counter && counter->name && counter->initializer &&
+                 !counter->type_name
+             ? counter
+             : NULL;
+}
+
+static int mono_infer_range_loop(MonoContext *ctx, ASTNode *node,
+                                 VarDeclaration *counter, MonoVarEnv *env) {
+  ForStatement *loop = (ForStatement *)node->data;
+  ASTNode *end = ((BinaryExpression *)loop->condition->data)->right;
+  size_t scope = env->count;
+  char *low = NULL;
+  char *high = NULL;
+  int ok;
+  if (!mono_infer_type_args_in_node(ctx, counter->initializer, env) ||
+      !mono_infer_type_args_in_node(ctx, end, env)) {
+    return 0;
+  }
+  low = mono_static_type_of(ctx, counter->initializer, env);
+  high = mono_is_int_literal(end) ? NULL : mono_static_type_of(ctx, end, env);
+  if (low) {
+    counter->capture_type = (char *)string_intern(
+        high && mono_counter_takes_high(counter->initializer, low, high)
+            ? high
+            : low);
+  }
+  free(low);
+  free(high);
+  ok = mono_env_add(env, counter->name, counter->capture_type) &&
+       mono_infer_type_args_in_node(ctx, loop->body, env);
+  env->count = scope;
+  return ok;
+}
+
+static int mono_infer_type_args_in_node(MonoContext *ctx, ASTNode *node,
                                         MonoVarEnv *env) {
   size_t i;
+  VarDeclaration *range_counter;
 
   if (!node) {
     return 1;
+  }
+  range_counter = mono_range_counter(node);
+  if (range_counter) {
+    return mono_infer_range_loop(ctx, node, range_counter, env);
   }
 
   if (node->type == AST_FUNCTION_CALL) {

@@ -1,0 +1,38 @@
+fn size_of<T>(x: T) -> int64 { return sizeof(T); }
+
+fn passes_2_31(lo: int64, n: int64) -> int64 {
+  var last: int64 = 0;
+  for i in lo..n { last = i; }
+  return last;
+}
+
+fn capture(n: int64) -> int64 {
+  var total: int64 = 0;
+  for i in 0..n {
+    var add: Fn(int64) -> int64 = fn(x: int64) -> int64 { return x + i; };
+    total = add(total);
+  }
+  return total;
+}
+
+fn main() -> int32 {
+  var wide: int64 = 1;
+  var narrow: uint8 = 1;
+  var word: uint32 = 1;
+  var small: int32 = 0;
+  for i in 0..wide { if (size_of(i) != 8) { return 1; } }
+  for i in 0..narrow { if (size_of(i) != 4) { return 2; } }
+  for i in 0..word { if (size_of(i) != 4) { return 3; } }
+  for i in small..wide { if (size_of(i) != 8) { return 4; } }
+  for i in 0..1 { if (size_of(i) != 4) { return 5; } }
+  for i: int32 in 0..1 { if (size_of(i) != 4) { return 6; } }
+  for i in 0..="ab".length { if (size_of(i) != 8) { return 7; } }
+  for i in -1..wide { if (size_of(i) != 8) { return 8; } }
+  if (passes_2_31(2147483646, 2147483650) != 2147483649) { return 9; }
+  if (capture(4) != 6) { return 10; }
+  var xs: int32[3] = [1, 2, 3];
+  var sum: int32 = 0;
+  for i in 0..xs.length { sum = sum + xs[i]; }
+  if (sum != 6) { return 11; }
+  return 0;
+}
