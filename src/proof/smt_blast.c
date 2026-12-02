@@ -43,7 +43,12 @@ static uint32_t gate_hash(uint32_t kind, SatLit a, SatLit x, SatLit y) {
   h ^= (uint64_t)a * 0xC2B2AE3D27D4EB4FULL;
   h ^= (uint64_t)x * 0x165667B19E3779F9ULL;
   h ^= (uint64_t)y * 0x27D4EB2F165667C5ULL;
-  return (uint32_t)(h ^ (h >> 29));
+  h ^= h >> 33;
+  h *= 0xFF51AFD7ED558CCDULL;
+  h ^= h >> 33;
+  h *= 0xC4CEB9FE1A85EC53ULL;
+  h ^= h >> 33;
+  return (uint32_t)h;
 }
 
 static SatLit gate_lookup(Blaster *b, uint32_t kind, SatLit a, SatLit x,

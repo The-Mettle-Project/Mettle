@@ -53,6 +53,9 @@ struct SmtSolver {
   SmtResult last;
 };
 
+static uint64_t solver_propagation_limit(const SmtSolver *s);
+static int circuit_too_large(SmtSolver *s, SmtTerm whole);
+
 static void lower_fail(Lower *l, const char *why) {
   if (!l->failed) {
     l->failed = 1;
@@ -634,15 +637,19 @@ static SmtResult solve_lowered(SmtSolver *s, Lower *l, SmtTerm whole,
   Blaster b;
   blast_init(&b, ctx, sat);
   whole = simplify_rounds(s, whole, &subs);
-  blast_assert(&b, whole);
+  if (circuit_too_large(s, whole)) {
+    b.failed = 1;
+    b.fail_reason = "the formula is larger than this effort allows";
+  } else {
+    blast_assert(&b, whole);
+  }
   double t1 = smt_now_seconds();
   s->stats.blast_seconds = t1 - t0;
   s->stats.gates = b.gate_count;
   if (b.failed) {
     s->reason = b.fail_reason;
   } else {
-    sat_set_propagation_limit(sat,
-                              s->conflict_limit * PROPAGATIONS_PER_CONFLICT);
+    sat_set_propagation_limit(sat, solver_propagation_limit(s));
     int r = sat_solve(sat, s->conflict_limit);
     double t2 = smt_now_seconds();
     s->stats.sat_seconds = t2 - t1;
@@ -800,13 +807,66 @@ void smt_solver_print_model(SmtSolver *s, FILE *out) {
   fputs(")\n", out);
 }
 
+static uint64_t g_propagation_cap;
+
+void smt_set_propagation_cap(uint64_t cap) { g_propagation_cap = cap; }
+
+static int circuit_too_large(SmtSolver *s, SmtTerm whole) {
+  return g_propagation_cap &&
+         smt_circuit_size(s->ctx, whole) > g_propagation_cap / 4u;
+}
+
+static uint64_t solver_propagation_limit(const SmtSolver *s) {
+  uint64_t limit = s->conflict_limit * PROPAGATIONS_PER_CONFLICT;
+  return g_propagation_cap && (!limit || limit > g_propagation_cap)
+             ? g_propagation_cap
+             : limit;
+}
+
+static int undecided_by_effort(const SmtSolver *s) {
+  return s->reason &&
+         (strcmp(s->reason, "conflict limit reached") == 0 ||
+          strcmp(s->reason, "propagation limit reached") == 0 ||
+          strcmp(s->reason, "the formula is larger than this effort allows") ==
+              0);
+}
+
 SmtResult smt_prove(SmtCtx *ctx, SmtTerm formula, int certify,
                     uint64_t conflict_limit, SmtSolver **keep) {
   SmtSolver *s = smt_solver_new(ctx);
   smt_solver_set_certify(s, certify);
   smt_solver_set_conflict_limit(s, conflict_limit);
   smt_solver_assert(s, smt_not(ctx, formula));
-  SmtResult r = smt_solver_check(s);
+  SmtCacheKey key, undecided, satisfied;
+  int cacheable = certify && smt_cache_active() && !smt_ctx_error(ctx, NULL) &&
+                  smt_cache_key(ctx, formula, &key);
+  int verdicts = cacheable && smt_cache_active() > 1;
+  if (cacheable) {
+    smt_cache_undecided_key(&key, conflict_limit, g_propagation_cap,
+                            &undecided);
+    smt_cache_undecided_key(&key, 0, UINT64_MAX, &satisfied);
+  }
+  SmtResult r;
+  if (cacheable && smt_cache_known(&key)) {
+    s->stats.cached = 1;
+    r = s->last = SMT_UNSAT;
+  } else if (cacheable && smt_cache_known(&undecided)) {
+    s->stats.cached = 1;
+    s->reason = "conflict limit reached";
+    r = s->last = SMT_UNKNOWN;
+  } else if (verdicts && smt_cache_known(&satisfied)) {
+    s->stats.cached = 1;
+    r = s->last = SMT_SAT;
+  } else {
+    r = smt_solver_check(s);
+    if (r == SMT_UNSAT && cacheable) {
+      smt_cache_add(&key);
+    } else if (r == SMT_UNKNOWN && cacheable && undecided_by_effort(s)) {
+      smt_cache_add(&undecided);
+    } else if (r == SMT_SAT && cacheable) {
+      smt_cache_add(&satisfied);
+    }
+  }
   if (keep) {
     *keep = s;
   } else {

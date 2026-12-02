@@ -4,7 +4,9 @@
 #include "ir.h"
 
 void ir_verify_set_enabled(int enabled);
+void ir_verify_set_default(int enabled);
 int ir_verify_enabled(void);
+int ir_verify_default_mode(void);
 
 void ir_verify_begin_program(IRProgram *program);
 void ir_verify_end_program(void);
@@ -22,6 +24,10 @@ void ir_verify_maybe_sabotage(IRFunction *function, const char *pass_name,
 
 int ir_verify_check_pass(IRFunction *function, IRVerifySnapshot *snapshot,
                          const char *pass_name, int *changed);
+
+IRVerifySnapshot *ir_verify_stage_begin(IRFunction *function);
+int ir_verify_stage_end(IRFunction *function, IRVerifySnapshot *snapshot,
+                        const char *stage, int (*run)(IRFunction *function));
 
 int ir_verify_divergence_count(void);
 

@@ -23,7 +23,10 @@ typedef struct {
   SmtMap memo[3];
   unsigned case_budget;
   unsigned low;
+  unsigned depth;
 } Norm;
+
+#define NORM_MAX_DEPTH 4096u
 
 enum { POL_BOTH = 0, POL_POS = 1, POL_NEG = 2 };
 
@@ -663,6 +666,9 @@ static SmtTerm normalize(Norm *nm, SmtTerm t, int pol) {
   if (cached) {
     return cached;
   }
+  if (nm->depth >= NORM_MAX_DEPTH) {
+    return t;
+  }
   SmtKind k = (SmtKind)ctx->nodes[t].kind;
   unsigned nargs = ctx->nodes[t].nargs;
   uint32_t p0 = ctx->nodes[t].p0, p1 = ctx->nodes[t].p1;
@@ -674,11 +680,13 @@ static SmtTerm normalize(Norm *nm, SmtTerm t, int pol) {
   }
   SmtTerm args[3];
   int changed = 0;
+  nm->depth++;
   for (unsigned i = 0; i < nargs; i++) {
     SmtTerm a = smt_arg(ctx, t, i);
     args[i] = normalize(nm, a, child_polarity(ctx, k, t, i, pol));
     changed |= args[i] != a;
   }
+  nm->depth--;
   if (changed) {
     if (k == SMT_K_EXTRACT) {
       out = smt_extract(ctx, args[0], p0, p1);
@@ -794,6 +802,7 @@ SmtTerm smt_normalize(SmtCtx *ctx, SmtTerm t) {
   nm.ctx = ctx;
   nm.case_budget = 0;
   nm.low = 0;
+  nm.depth = 0;
   for (int i = 0; i < 3; i++) {
     smt_map_init(&nm.memo[i]);
   }

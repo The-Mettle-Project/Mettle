@@ -169,6 +169,7 @@ typedef struct {
   int image_base_set;
   const char *flat_output;
   LinkerMode linker_mode;
+  int no_verify;
 } CompilerOptions;
 
 int compile_file(const char *input_filename, const char *output_filename,

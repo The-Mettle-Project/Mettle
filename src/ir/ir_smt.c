@@ -82,6 +82,17 @@ static void irs_lockstep_visit(IrsEnc *e, size_t loop, int back, SmtTerm reach);
 static void irs_record_site(IrsEnc *e, SmtTerm reach, SmtTerm cond,
                             const SourceLocation *at, int kind);
 
+static uint64_t g_irs_conflict_limit = 10000;
+static uint64_t g_irs_propagation_cap = 0;
+static int g_irs_proof_cache = 0;
+
+void ir_smt_set_effort(uint64_t conflict_limit, uint64_t propagation_cap,
+                       int use_proof_cache) {
+  g_irs_conflict_limit = conflict_limit;
+  g_irs_propagation_cap = propagation_cap;
+  g_irs_proof_cache = use_proof_cache;
+}
+
 static uint32_t irs_hash(const char *s) {
   uint32_t h = 2166136261u;
   while (*s) {
@@ -902,8 +913,8 @@ static SmtTerm irs_read(IrsEnc *e, const IROperand *op) {
       f->literal_count++;
     }
     char name[32];
-    snprintf(name, sizeof(name), "%zu", index);
-    return irs_shared_global(e, "string", name, irs_word(ctx));
+    snprintf(name, sizeof(name), "string#%zu", index);
+    return irs_global_base(e, name, 16);
   }
   default:
     irs_fail(e, "it uses an operand the encoder does not model", NULL);
@@ -2682,27 +2693,6 @@ static size_t irs_label_in(const IRInstruction *insns, size_t count,
   return (size_t)-1;
 }
 
-static int irs_names_operand(const IROperand *op, const char *name) {
-  return (op->kind == IR_OPERAND_TEMP || op->kind == IR_OPERAND_SYMBOL) &&
-         op->name && strcmp(op->name, name) == 0;
-}
-
-static int irs_insn_reads(const IRInstruction *insn, const char *name) {
-  if (irs_names_operand(&insn->lhs, name) ||
-      irs_names_operand(&insn->rhs, name)) {
-    return 1;
-  }
-  if (insn->op == IR_OP_STORE && irs_names_operand(&insn->dest, name)) {
-    return 1;
-  }
-  for (size_t a = 0; a < insn->argument_count; a++) {
-    if (irs_names_operand(&insn->arguments[a], name)) {
-      return 1;
-    }
-  }
-  return 0;
-}
-
 static void irs_loop_add_name(IRSmtLoop *l, const char *name) {
   for (size_t i = 0; i < l->name_count; i++) {
     if (strcmp(l->names[i], name) == 0) {
@@ -2713,81 +2703,548 @@ static void irs_loop_add_name(IRSmtLoop *l, const char *name) {
   l->names[l->name_count++] = name;
 }
 
+typedef struct {
+  const char *key;
+  int taken;
+  int declared;
+  size_t label;
+  size_t last_jump;
+  size_t *reads;
+  size_t read_count;
+  size_t read_cap;
+} IrsNameInfo;
+
+typedef struct {
+  IrsNameInfo *items;
+  size_t cap;
+} IrsNames;
+
+static void irs_names_init(IrsNames *t, size_t expected) {
+  t->cap = 16;
+  while (t->cap < expected * 2u + 16u) {
+    t->cap *= 2u;
+  }
+  t->items = calloc(t->cap, sizeof(IrsNameInfo));
+}
+
+static void irs_names_free(IrsNames *t) {
+  for (size_t i = 0; i < t->cap; i++) {
+    free(t->items[i].reads);
+  }
+  free(t->items);
+}
+
+static IrsNameInfo *irs_names_find(IrsNames *t, const char *key, int add) {
+  size_t slot = mettle_fnv1a_hash(key) & (t->cap - 1u);
+  while (t->items[slot].key) {
+    if (strcmp(t->items[slot].key, key) == 0) {
+      return &t->items[slot];
+    }
+    slot = (slot + 1u) & (t->cap - 1u);
+  }
+  if (!add) {
+    return NULL;
+  }
+  t->items[slot].key = key;
+  t->items[slot].label = (size_t)-1;
+  return &t->items[slot];
+}
+
+static IrsNameInfo *irs_names_operand_info(IrsNames *t, const IROperand *op) {
+  if ((op->kind != IR_OPERAND_TEMP && op->kind != IR_OPERAND_SYMBOL) ||
+      !op->name) {
+    return NULL;
+  }
+  return irs_names_find(t, op->name, 1);
+}
+
+static void irs_note_read(IrsNames *t, const IROperand *op, size_t pc) {
+  IrsNameInfo *info = irs_names_operand_info(t, op);
+  if (!info || (info->read_count && info->reads[info->read_count - 1u] == pc)) {
+    return;
+  }
+  if (info->read_count == info->read_cap) {
+    info->read_cap = info->read_cap ? info->read_cap * 2u : 8u;
+    info->reads = realloc(info->reads, info->read_cap * sizeof(size_t));
+  }
+  info->reads[info->read_count++] = pc;
+}
+
+static int irs_is_jump(const IRInstruction *insn) {
+  return (insn->op == IR_OP_JUMP || insn->op == IR_OP_BRANCH_ZERO ||
+          insn->op == IR_OP_BRANCH_EQ) &&
+         insn->text;
+}
+
+static void irs_index_function(IrsNames *names, IrsNames *labels,
+                               const IRInstruction *insns, size_t count) {
+  size_t operands = 0;
+  for (size_t pc = 0; pc < count; pc++) {
+    operands += 3u + insns[pc].argument_count;
+  }
+  irs_names_init(names, operands);
+  irs_names_init(labels, count);
+  for (size_t pc = 0; pc < count; pc++) {
+    const IRInstruction *insn = &insns[pc];
+    irs_note_read(names, &insn->lhs, pc);
+    irs_note_read(names, &insn->rhs, pc);
+    if (insn->op == IR_OP_STORE) {
+      irs_note_read(names, &insn->dest, pc);
+    }
+    for (size_t a = 0; a < insn->argument_count; a++) {
+      irs_note_read(names, &insn->arguments[a], pc);
+    }
+    if (insn->op == IR_OP_ADDRESS_OF) {
+      IrsNameInfo *info = irs_names_operand_info(names, &insn->lhs);
+      if (info) {
+        info->taken = 1;
+      }
+    }
+    if (insn->op == IR_OP_DECLARE_LOCAL) {
+      IrsNameInfo *info = irs_names_operand_info(names, &insn->dest);
+      if (info) {
+        info->declared = 1;
+      }
+    }
+    if (insn->op == IR_OP_LABEL && insn->text) {
+      IrsNameInfo *info = irs_names_find(labels, insn->text, 1);
+      if (info->label == (size_t)-1) {
+        info->label = pc;
+      }
+    }
+    if (irs_is_jump(insn)) {
+      irs_names_find(labels, insn->text, 1)->last_jump = pc;
+    }
+  }
+}
+
+static int irs_read_between(const IrsNameInfo *info, size_t lo, size_t hi) {
+  size_t a = 0, b = info->read_count;
+  while (a < b) {
+    size_t mid = (a + b) / 2u;
+    if (info->reads[mid] < lo) {
+      a = mid + 1u;
+    } else {
+      b = mid;
+    }
+  }
+  return a < info->read_count && info->reads[a] <= hi;
+}
+
+static int irs_read_after(const IrsNameInfo *info, size_t pc) {
+  return info->read_count && info->reads[info->read_count - 1u] > pc;
+}
+
+static IRSmtLoop *irs_loop_for(IRSmtFrame *f, const char *label) {
+  size_t li = 0;
+  while (li < f->loop_count && strcmp(f->loops[li].label, label) != 0) {
+    li++;
+  }
+  if (li == f->loop_count) {
+    f->loops = realloc(f->loops, (f->loop_count + 1u) * sizeof(IRSmtLoop));
+    memset(&f->loops[li], 0, sizeof(IRSmtLoop));
+    f->loops[li].label = label;
+    f->loop_count++;
+  }
+  return &f->loops[li];
+}
+
+static int irs_touches_memory(const IRInstruction *insn) {
+  return insn->op == IR_OP_STORE ||
+         (insn->op == IR_OP_CALL && insn->text &&
+          strcmp(insn->text, IR_SMT_PROVE_CALL) != 0 &&
+          strcmp(insn->text, IR_SMT_INVARIANT_CALL) != 0 &&
+          !irs_is_trap_call(insn->text));
+}
+
+static void irs_loop_scan(IRSmtLoop *l, IrsNames *names,
+                          const IRInstruction *insns, size_t header,
+                          size_t end) {
+  for (size_t i = header; i <= end; i++) {
+    const IRInstruction *insn = &insns[i];
+    if (irs_touches_memory(insn)) {
+      l->memory = 1;
+    }
+    const IROperand *d = &insn->dest;
+    if (insn->op == IR_OP_STORE ||
+        (d->kind != IR_OPERAND_TEMP && d->kind != IR_OPERAND_SYMBOL) ||
+        !d->name) {
+      continue;
+    }
+    IrsNameInfo *info = irs_names_find(names, d->name, 0);
+    int taken = info && info->taken;
+    int declared = d->kind == IR_OPERAND_TEMP || (info && info->declared);
+    if (taken || !declared) {
+      l->memory = 1;
+    }
+    if (info && (irs_read_between(info, header, i) ||
+                 irs_read_after(info, end))) {
+      irs_loop_add_name(l, d->name);
+    }
+  }
+}
+
 static int irs_collect_loops(IRSmtFrame *f, const IRInstruction *insns,
                              size_t count) {
+  IrsNames names, labels;
+  irs_index_function(&names, &labels, insns, count);
   int any = 0;
   for (size_t pc = 0; pc < count; pc++) {
     const IRInstruction *jump = &insns[pc];
-    if ((jump->op != IR_OP_JUMP && jump->op != IR_OP_BRANCH_ZERO &&
-         jump->op != IR_OP_BRANCH_EQ) ||
-        !jump->text) {
+    if (!irs_is_jump(jump)) {
       continue;
     }
-    size_t header = irs_label_in(insns, count, jump->text);
+    IrsNameInfo *target = irs_names_find(&labels, jump->text, 0);
+    size_t header = target ? target->label : (size_t)-1;
     if (header == (size_t)-1 || header > pc) {
       continue;
     }
     any = 1;
-    size_t end = pc;
-    for (size_t k = pc + 1u; k < count; k++) {
-      const IRInstruction *later = &insns[k];
-      if ((later->op == IR_OP_JUMP || later->op == IR_OP_BRANCH_ZERO ||
-           later->op == IR_OP_BRANCH_EQ) &&
-          later->text && strcmp(later->text, jump->text) == 0) {
-        end = k;
+    IRSmtLoop *l = irs_loop_for(f, jump->text);
+    irs_loop_scan(l, &names, insns, header, target->last_jump);
+  }
+  irs_names_free(&names);
+  irs_names_free(&labels);
+  return any;
+}
+
+enum { IRS_GUARD_NONE, IRS_GUARD_PRIVATE, IRS_GUARD_FRAMES };
+
+#define IRS_AGREE_LIMIT 1024u
+
+typedef struct {
+  SmtTerm *keys;
+  SmtTerm *vals;
+  size_t cap;
+  size_t count;
+} IrsTermMap;
+
+static size_t irs_map_slot(const IrsTermMap *m, SmtTerm key) {
+  size_t slot = ((size_t)key * 2654435761u) & (m->cap - 1u);
+  while (m->keys[slot] && m->keys[slot] != key) {
+    slot = (slot + 1u) & (m->cap - 1u);
+  }
+  return slot;
+}
+
+static SmtTerm irs_map_get(const IrsTermMap *m, SmtTerm key) {
+  if (!m->cap) {
+    return 0;
+  }
+  size_t slot = irs_map_slot(m, key);
+  return m->keys[slot] ? m->vals[slot] : 0;
+}
+
+static void irs_map_put(IrsTermMap *m, SmtTerm key, SmtTerm value) {
+  if ((m->count + 1u) * 2u > m->cap) {
+    IrsTermMap grown = {NULL, NULL, m->cap ? m->cap * 2u : 64u, m->count};
+    grown.keys = calloc(grown.cap, sizeof(SmtTerm));
+    grown.vals = calloc(grown.cap, sizeof(SmtTerm));
+    for (size_t i = 0; i < m->cap; i++) {
+      if (m->keys[i]) {
+        size_t slot = irs_map_slot(&grown, m->keys[i]);
+        grown.keys[slot] = m->keys[i];
+        grown.vals[slot] = m->vals[i];
       }
     }
-    size_t li = 0;
-    while (li < f->loop_count && strcmp(f->loops[li].label, jump->text) != 0) {
-      li++;
+    free(m->keys);
+    free(m->vals);
+    *m = grown;
+  }
+  size_t slot = irs_map_slot(m, key);
+  if (!m->keys[slot]) {
+    m->keys[slot] = key;
+    m->count++;
+  }
+  m->vals[slot] = value;
+}
+
+static void irs_map_clear(IrsTermMap *m) {
+  free(m->keys);
+  free(m->vals);
+  memset(m, 0, sizeof(*m));
+}
+
+static void irs_split_address(SmtCtx *ctx, SmtTerm addr, SmtTerm *base,
+                              uint64_t *offset) {
+  *base = addr;
+  *offset = 0;
+  if (smt_term_kind(ctx, addr) != SMT_K_BVADD ||
+      smt_term_nargs(ctx, addr) != 2) {
+    return;
+  }
+  SmtTerm x = smt_term_arg(ctx, addr, 0), y = smt_term_arg(ctx, addr, 1);
+  uint64_t w[4];
+  if (smt_term_is_const(ctx, y) && smt_term_const_words(ctx, y, w)) {
+    *base = x;
+    *offset = w[0];
+  } else if (smt_term_is_const(ctx, x) && smt_term_const_words(ctx, x, w)) {
+    *base = y;
+    *offset = w[0];
+  }
+}
+
+static int irs_addresses_apart(const IRSmtFrame *f, SmtCtx *ctx, SmtTerm a,
+                               SmtTerm b) {
+  SmtTerm ba, bb;
+  uint64_t oa, ob;
+  irs_split_address(ctx, a, &ba, &oa);
+  irs_split_address(ctx, b, &bb, &ob);
+  if (ba == bb) {
+    return oa != ob;
+  }
+  size_t ra = irs_region_of(f, ctx, a, 1), rb = irs_region_of(f, ctx, b, 1);
+  if (ra != (size_t)-1 && rb != (size_t)-1) {
+    return ra != rb;
+  }
+  if (ra != (size_t)-1 && f->region_private[ra] && irs_is_foreign(f, b)) {
+    return 1;
+  }
+  return rb != (size_t)-1 && f->region_private[rb] && irs_is_foreign(f, a);
+}
+
+typedef struct {
+  const IRSmtFrame *f;
+  SmtCtx *ctx;
+  SmtTerm *addrs;
+  size_t count;
+  size_t cap;
+  IrsTermMap seen;
+  IrsTermMap known;
+  int failed;
+} IrsDomain;
+
+static void irs_domain_walk(IrsDomain *d, SmtTerm mem) {
+  SmtCtx *ctx = d->ctx;
+  while (!d->failed && !irs_map_get(&d->seen, mem)) {
+    irs_map_put(&d->seen, mem, mem);
+    SmtKind kind = smt_term_kind(ctx, mem);
+    if (kind == SMT_K_ITE) {
+      irs_domain_walk(d, smt_term_arg(ctx, mem, 1));
+      mem = smt_term_arg(ctx, mem, 2);
+      continue;
     }
-    if (li == f->loop_count) {
-      f->loops = realloc(f->loops, (f->loop_count + 1u) * sizeof(IRSmtLoop));
-      memset(&f->loops[li], 0, sizeof(IRSmtLoop));
-      f->loops[li].label = jump->text;
-      f->loop_count++;
+    if (kind != SMT_K_STORE) {
+      d->failed = kind != SMT_K_VAR;
+      return;
     }
-    IRSmtLoop *l = &f->loops[li];
-    for (size_t i = header; i <= end; i++) {
-      const IRInstruction *insn = &insns[i];
-      if (insn->op == IR_OP_STORE ||
-          (insn->op == IR_OP_CALL && insn->text &&
-           strcmp(insn->text, IR_SMT_PROVE_CALL) != 0 &&
-           strcmp(insn->text, IR_SMT_INVARIANT_CALL) != 0 &&
-           !irs_is_trap_call(insn->text))) {
-        l->memory = 1;
+    SmtTerm addr = smt_term_arg(ctx, mem, 1);
+    if (!irs_map_get(&d->known, addr)) {
+      if (d->count == IRS_AGREE_LIMIT) {
+        d->failed = 1;
+        return;
       }
-      const IROperand *d = &insn->dest;
-      if (insn->op == IR_OP_STORE ||
-          (d->kind != IR_OPERAND_TEMP && d->kind != IR_OPERAND_SYMBOL) ||
-          !d->name) {
-        continue;
+      if (d->count == d->cap) {
+        d->cap = d->cap ? d->cap * 2u : 64u;
+        d->addrs = realloc(d->addrs, d->cap * sizeof(SmtTerm));
       }
-      int declared = d->kind == IR_OPERAND_TEMP;
-      for (size_t k = 0; k < count; k++) {
-        if (insns[k].op == IR_OP_ADDRESS_OF &&
-            irs_names_operand(&insns[k].lhs, d->name)) {
-          l->memory = 1;
-        }
-        declared |= insns[k].op == IR_OP_DECLARE_LOCAL &&
-                    irs_names_operand(&insns[k].dest, d->name);
-      }
-      if (!declared) {
-        l->memory = 1;
-      }
-      int live = 0;
-      for (size_t k = header; k <= i && !live; k++) {
-        live = irs_insn_reads(&insns[k], d->name);
-      }
-      for (size_t k = end + 1u; k < count && !live; k++) {
-        live = irs_insn_reads(&insns[k], d->name);
-      }
-      if (live) {
-        irs_loop_add_name(l, d->name);
-      }
+      d->addrs[d->count++] = addr;
+      irs_map_put(&d->known, addr, addr);
+    }
+    mem = smt_term_arg(ctx, mem, 0);
+  }
+}
+
+static SmtTerm irs_skeleton(SmtCtx *ctx, IrsTermMap *memo, SmtTerm mem) {
+  SmtTerm known = irs_map_get(memo, mem);
+  if (known) {
+    return known;
+  }
+  SmtTerm out = mem;
+  SmtKind kind = smt_term_kind(ctx, mem);
+  if (kind == SMT_K_STORE) {
+    out = irs_skeleton(ctx, memo, smt_term_arg(ctx, mem, 0));
+  } else if (kind == SMT_K_ITE) {
+    out = smt_ite(ctx, smt_term_arg(ctx, mem, 0),
+                  irs_skeleton(ctx, memo, smt_term_arg(ctx, mem, 1)),
+                  irs_skeleton(ctx, memo, smt_term_arg(ctx, mem, 2)));
+  }
+  irs_map_put(memo, mem, out);
+  return out;
+}
+
+static SmtTerm irs_value_at(IrsDomain *d, IrsTermMap *memo, SmtTerm mem,
+                            SmtTerm addr) {
+  SmtCtx *ctx = d->ctx;
+  SmtTerm known = irs_map_get(memo, mem);
+  if (known) {
+    return known;
+  }
+  SmtTerm out;
+  SmtKind kind = smt_term_kind(ctx, mem);
+  if (kind == SMT_K_STORE) {
+    SmtTerm at = smt_term_arg(ctx, mem, 1);
+    SmtTerm value = smt_term_arg(ctx, mem, 2);
+    SmtTerm rest = smt_term_arg(ctx, mem, 0);
+    if (at == addr) {
+      out = value;
+    } else if (irs_addresses_apart(d->f, ctx, addr, at)) {
+      out = irs_value_at(d, memo, rest, addr);
+    } else {
+      out = smt_ite(ctx, smt_eq(ctx, addr, at), value,
+                    irs_value_at(d, memo, rest, addr));
+    }
+  } else if (kind == SMT_K_ITE) {
+    out = smt_ite(ctx, smt_term_arg(ctx, mem, 0),
+                  irs_value_at(d, memo, smt_term_arg(ctx, mem, 1), addr),
+                  irs_value_at(d, memo, smt_term_arg(ctx, mem, 2), addr));
+  } else {
+    out = smt_select(ctx, mem, addr);
+  }
+  irs_map_put(memo, mem, out);
+  return out;
+}
+
+static SmtTerm irs_outside_regions(const IRSmtFrame *f, SmtTerm k, int guard) {
+  SmtCtx *ctx = f->ctx;
+  SmtTerm outside = smt_true(ctx);
+  for (size_t i = 0; i < f->region_count; i++) {
+    int skip = guard == IRS_GUARD_PRIVATE ? !f->region_private[i]
+                                          : f->region_global[i];
+    if (skip) {
+      continue;
+    }
+    SmtTerm base = f->region_base[i];
+    SmtTerm last = smt_mk2(ctx, SMT_K_BVADD, base,
+                           smt_bv_u64(ctx, 64, f->region_size[i] - 1u));
+    outside = smt_and(ctx, outside,
+                      smt_or(ctx, smt_mk2(ctx, SMT_K_BVULT, k, base),
+                             smt_mk2(ctx, SMT_K_BVULT, last, k)));
+  }
+  return outside;
+}
+
+static SmtTerm irs_guard_at(const IRSmtFrame *f, SmtTerm addr, int guard) {
+  SmtCtx *ctx = f->ctx;
+  if (guard == IRS_GUARD_NONE) {
+    return smt_true(ctx);
+  }
+  size_t r = irs_region_of(f, ctx, addr, 1);
+  if (r == (size_t)-1) {
+    return irs_outside_regions(f, addr, guard);
+  }
+  int inside = guard == IRS_GUARD_PRIVATE ? f->region_private[r]
+                                          : !f->region_global[r];
+  return inside ? smt_false(ctx) : smt_true(ctx);
+}
+
+#define IRS_LEAF_LIMIT 64u
+
+static int irs_collect_leaves(SmtCtx *ctx, IrsTermMap *seen, SmtTerm skel,
+                              SmtTerm *leaves, size_t *count) {
+  if (irs_map_get(seen, skel)) {
+    return 1;
+  }
+  irs_map_put(seen, skel, skel);
+  SmtKind kind = smt_term_kind(ctx, skel);
+  if (kind == SMT_K_ITE) {
+    return irs_collect_leaves(ctx, seen, smt_term_arg(ctx, skel, 1), leaves,
+                              count) &&
+           irs_collect_leaves(ctx, seen, smt_term_arg(ctx, skel, 2), leaves,
+                              count);
+  }
+  for (size_t i = 0; i < *count; i++) {
+    if (leaves[i] == skel) {
+      return 1;
     }
   }
-  return any;
+  if (*count == IRS_LEAF_LIMIT) {
+    return 0;
+  }
+  leaves[(*count)++] = skel;
+  return 1;
+}
+
+static SmtTerm irs_selects_leaf(SmtCtx *ctx, IrsTermMap *memo, SmtTerm skel,
+                                SmtTerm leaf) {
+  if (smt_term_kind(ctx, skel) != SMT_K_ITE) {
+    return skel == leaf ? smt_true(ctx) : smt_false(ctx);
+  }
+  SmtTerm known = irs_map_get(memo, skel);
+  if (known) {
+    return known;
+  }
+  SmtTerm c = smt_term_arg(ctx, skel, 0);
+  SmtTerm out = smt_ite(ctx, c,
+                        irs_selects_leaf(ctx, memo, smt_term_arg(ctx, skel, 1), leaf),
+                        irs_selects_leaf(ctx, memo, smt_term_arg(ctx, skel, 2), leaf));
+  irs_map_put(memo, skel, out);
+  return out;
+}
+
+static SmtTerm irs_same_leaf(SmtCtx *ctx, SmtTerm s0, SmtTerm s1) {
+  SmtTerm leaves[IRS_LEAF_LIMIT];
+  size_t count = 0;
+  IrsTermMap seen;
+  memset(&seen, 0, sizeof(seen));
+  int fits = irs_collect_leaves(ctx, &seen, s0, leaves, &count) &&
+             irs_collect_leaves(ctx, &seen, s1, leaves, &count);
+  irs_map_clear(&seen);
+  if (!fits) {
+    return 0;
+  }
+  SmtTerm same = smt_true(ctx);
+  for (size_t i = 0; i < count; i++) {
+    IrsTermMap memo;
+    memset(&memo, 0, sizeof(memo));
+    SmtTerm c0 = irs_selects_leaf(ctx, &memo, s0, leaves[i]);
+    irs_map_clear(&memo);
+    SmtTerm c1 = irs_selects_leaf(ctx, &memo, s1, leaves[i]);
+    irs_map_clear(&memo);
+    same = smt_and(ctx, same, smt_iff(ctx, c0, c1));
+  }
+  return same;
+}
+
+static SmtTerm irs_memories_agree(const IRSmtFrame *f, SmtTerm m0, SmtTerm m1,
+                                  int guard) {
+  SmtCtx *ctx = f->ctx;
+  IrsDomain d;
+  memset(&d, 0, sizeof(d));
+  d.f = f;
+  d.ctx = ctx;
+  irs_domain_walk(&d, m0);
+  irs_domain_walk(&d, m1);
+  SmtTerm out = 0;
+  IrsTermMap skel;
+  memset(&skel, 0, sizeof(skel));
+  SmtTerm s0 = d.failed ? 0 : irs_skeleton(ctx, &skel, m0);
+  SmtTerm s1 = d.failed ? 0 : irs_skeleton(ctx, &skel, m1);
+  SmtTerm same = d.failed ? 0
+                 : s0 == s1 ? smt_true(ctx)
+                            : irs_same_leaf(ctx, s0, s1);
+  if (same) {
+    out = same;
+    for (size_t i = 0; i < d.count; i++) {
+      IrsTermMap memo;
+      memset(&memo, 0, sizeof(memo));
+      SmtTerm v0 = irs_value_at(&d, &memo, m0, d.addrs[i]);
+      SmtTerm v1 = irs_value_at(&d, &memo, m1, d.addrs[i]);
+      irs_map_clear(&memo);
+      out = smt_and(ctx, out,
+                    smt_implies(ctx, irs_guard_at(f, d.addrs[i], guard),
+                                smt_eq(ctx, v0, v1)));
+    }
+  }
+  irs_map_clear(&skel);
+  free(d.addrs);
+  irs_map_clear(&d.seen);
+  irs_map_clear(&d.known);
+  return out;
+}
+
+static SmtTerm irs_memory_claim(const IRSmtFrame *f, SmtTerm m0, SmtTerm m1,
+                                int guard) {
+  SmtCtx *ctx = f->ctx;
+  SmtTerm agree = irs_memories_agree(f, m0, m1, guard);
+  if (agree) {
+    return agree;
+  }
+  SmtTerm k = smt_fresh(ctx, "address", smt_bv_sort(ctx, 64));
+  SmtTerm same = smt_eq(ctx, smt_select(ctx, m0, k), smt_select(ctx, m1, k));
+  return guard == IRS_GUARD_NONE
+             ? same
+             : smt_implies(ctx, irs_outside_regions(f, k, guard), same);
 }
 
 static SmtTerm irs_lockstep_obligations(IRSmtFrame *f) {
@@ -2827,10 +3284,8 @@ static SmtTerm irs_lockstep_obligations(IRSmtFrame *f) {
         }
       }
       if (mem[0] && mem[1] && mem[0] != mem[1]) {
-        SmtTerm k = smt_fresh(ctx, "address", smt_bv_sort(ctx, 64));
         same = smt_and(ctx, same,
-                       smt_eq(ctx, smt_select(ctx, mem[0], k),
-                              smt_select(ctx, mem[1], k)));
+                       irs_memory_claim(f, mem[0], mem[1], IRS_GUARD_NONE));
       }
       all = smt_and(ctx, all,
                     smt_and(ctx, smt_iff(ctx, reach[0], reach[1]),
@@ -2840,23 +3295,6 @@ static SmtTerm irs_lockstep_obligations(IRSmtFrame *f) {
     }
   }
   return all;
-}
-
-static SmtTerm irs_outside_private(IRSmtFrame *f, SmtTerm k) {
-  SmtCtx *ctx = f->ctx;
-  SmtTerm outside = smt_true(ctx);
-  for (size_t i = 0; i < f->region_count; i++) {
-    if (!f->region_private[i]) {
-      continue;
-    }
-    SmtTerm base = f->region_base[i];
-    SmtTerm last = smt_mk2(ctx, SMT_K_BVADD, base,
-                           smt_bv_u64(ctx, 64, f->region_size[i] - 1u));
-    outside = smt_and(ctx, outside,
-                      smt_or(ctx, smt_mk2(ctx, SMT_K_BVULT, k, base),
-                             smt_mk2(ctx, SMT_K_BVULT, last, k)));
-  }
-  return outside;
 }
 
 static SmtTerm irs_event_obligations(IRSmtFrame *f) {
@@ -2934,11 +3372,8 @@ static SmtTerm irs_event_obligations(IRSmtFrame *f) {
       SmtTerm outer1 = irs_strip_dead_stores(f, ctx, mem[1], &memo, 1);
       free(memo.from);
       free(memo.to);
-      SmtTerm k = smt_fresh(ctx, "address", smt_bv_sort(ctx, 64));
       same = smt_and(ctx, same,
-                     smt_implies(ctx, irs_outside_private(f, k),
-                                 smt_eq(ctx, smt_select(ctx, outer0, k),
-                                        smt_select(ctx, outer1, k))));
+                     irs_memory_claim(f, outer0, outer1, IRS_GUARD_PRIVATE));
     }
     all = smt_and(ctx, all,
                   smt_and(ctx, smt_iff(ctx, reach[0], reach[1]),
@@ -3253,23 +3688,10 @@ void ir_smt_check_equivalence(const IRProgram *program, const IRFunction *a,
     free(memo.to);
   }
   if (oa.memory != ob.memory) {
-    SmtTerm k = smt_fresh(ctx, "address", smt_bv_sort(ctx, 64));
-    SmtTerm live = smt_true(ctx);
-    for (size_t i = 0; frames_dead && i < frame.region_count; i++) {
-      if (frame.region_global[i]) {
-        continue;
-      }
-      SmtTerm base = frame.region_base[i];
-      SmtTerm last = smt_mk2(ctx, SMT_K_BVADD, base,
-                             smt_bv_u64(ctx, 64, frame.region_size[i] - 1u));
-      live = smt_and(ctx, live,
-                     smt_or(ctx, smt_mk2(ctx, SMT_K_BVULT, k, base),
-                            smt_mk2(ctx, SMT_K_BVULT, last, k)));
-    }
-    same_result = smt_and(ctx, same_result,
-                          smt_implies(ctx, live,
-                                      smt_eq(ctx, smt_select(ctx, oa.memory, k),
-                                             smt_select(ctx, ob.memory, k))));
+    same_result = smt_and(
+        ctx, same_result,
+        irs_memory_claim(&frame, oa.memory, ob.memory,
+                         frames_dead ? IRS_GUARD_FRAMES : IRS_GUARD_NONE));
   }
   SmtTerm same_value = smt_implies(ctx, smt_not(ctx, oa.trap), same_result);
   SmtTerm claim = smt_and(ctx, same_trap, same_value);
@@ -3284,9 +3706,18 @@ void ir_smt_check_equivalence(const IRProgram *program, const IRFunction *a,
   }
   claim = smt_implies(ctx, assume, claim);
   SmtSolver *solver = NULL;
-  SmtResult r = smt_prove(ctx, claim, 1, 10000, &solver);
+  smt_cache_use(g_irs_proof_cache);
+  smt_set_propagation_cap(g_irs_propagation_cap);
+  SmtResult r = smt_prove(ctx, claim, 1, g_irs_conflict_limit, &solver);
+  smt_cache_use(0);
   SmtStats st;
   smt_solver_stats(solver, &st);
+  if (r == SMT_SAT && st.cached && !frame.lockstep && !frame.chose_nan) {
+    smt_solver_free(solver);
+    r = smt_prove(ctx, claim, 1, g_irs_conflict_limit, &solver);
+    smt_solver_stats(solver, &st);
+  }
+  smt_set_propagation_cap(0);
   report->clauses = st.clauses;
   report->conflicts = st.conflicts;
   report->lemmas = st.lemmas_checked;

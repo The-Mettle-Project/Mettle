@@ -423,7 +423,19 @@ void sat_add_clause(SatSolver *s, const SatLit *in, unsigned n) {
   SatLit stack_buf[64];
   SatLit *lits = n <= 64u ? stack_buf : sat_grow(NULL, n * sizeof(SatLit));
   memcpy(lits, in, n * sizeof(SatLit));
-  qsort(lits, n, sizeof(SatLit), lit_compare);
+  if (n > 16u) {
+    qsort(lits, n, sizeof(SatLit), lit_compare);
+  } else {
+    for (unsigned i = 1; i < n; i++) {
+      SatLit x = lits[i];
+      unsigned k = i;
+      while (k > 0 && lits[k - 1u] > x) {
+        lits[k] = lits[k - 1u];
+        k--;
+      }
+      lits[k] = x;
+    }
+  }
   unsigned m = 0;
   for (unsigned i = 0; i < n; i++) {
     if (m && lits[m - 1u] == lits[i]) {

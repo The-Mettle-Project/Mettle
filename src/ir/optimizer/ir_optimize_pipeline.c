@@ -797,7 +797,9 @@ static int ir_run_program_stage_for_each_function(
       continue;
     }
     ir_set_current_function_context(function);
-    if (!run(function)) {
+    IRVerifySnapshot *stage = ir_verify_stage_begin(function);
+    int ok = run(function);
+    if (!ir_verify_stage_end(function, stage, "optimizer stage", run) || !ok) {
       return 0;
     }
     if (report) {

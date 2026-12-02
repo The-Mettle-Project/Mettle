@@ -1546,9 +1546,8 @@ static SmtTerm smt_rebuild(SmtCtx *ctx, SmtTerm t, const SmtTerm *args) {
   return smt_mk_param(ctx, kind, n->nargs, args, n->p0, n->p1);
 }
 
-static SmtTerm smt_subst_rec(SmtSubst *s, SmtTerm t) {
-  SmtCtx *ctx = s->ctx;
-  const SmtNode *n = &ctx->nodes[t];
+static SmtTerm smt_subst_known(SmtSubst *s, SmtTerm t) {
+  const SmtNode *n = &s->ctx->nodes[t];
   if (n->kind == SMT_K_VAR) {
     for (unsigned i = 0; i < s->n; i++) {
       if (s->vars[i] == t) {
@@ -1560,62 +1559,100 @@ static SmtTerm smt_subst_rec(SmtSubst *s, SmtTerm t) {
   if (n->nargs == 0) {
     return t;
   }
-  SmtTerm cached = smt_map_get(&s->memo, t);
-  if (cached) {
-    return cached;
+  return smt_map_get(&s->memo, t);
+}
+
+static SmtTerm smt_subst_quantifier(SmtSubst *s, SmtTerm t) {
+  SmtCtx *ctx = s->ctx;
+  SmtTerm var = smt_arg(ctx, t, 0);
+  SmtTerm body = smt_arg(ctx, t, 1);
+  SmtTerm vars[64], values[64];
+  unsigned m = 0;
+  int capture = 0;
+  for (unsigned i = 0; i < s->n && m < 64u; i++) {
+    if (s->vars[i] == var || !smt_term_contains(ctx, body, s->vars[i])) {
+      continue;
+    }
+    vars[m] = s->vars[i];
+    values[m] = s->values[i];
+    if (smt_term_contains(ctx, s->values[i], var)) {
+      capture = 1;
+    }
+    m++;
   }
-  SmtTerm out;
-  if (n->kind == SMT_K_FORALL || n->kind == SMT_K_EXISTS) {
-    SmtTerm var = smt_arg(ctx, t, 0);
-    SmtTerm body = smt_arg(ctx, t, 1);
-    SmtTerm vars[64], values[64];
-    unsigned m = 0;
-    int capture = 0;
-    for (unsigned i = 0; i < s->n && m < 64u; i++) {
-      if (s->vars[i] == var) {
-        continue;
-      }
-      if (!smt_term_contains(ctx, body, s->vars[i])) {
-        continue;
-      }
-      vars[m] = s->vars[i];
-      values[m] = s->values[i];
-      if (smt_term_contains(ctx, s->values[i], var)) {
-        capture = 1;
-      }
-      m++;
-    }
-    if (m == 0) {
-      out = t;
-    } else {
-      SmtTerm bound = var;
-      if (capture) {
-        bound = smt_fresh(ctx, smt_term_name(ctx, var), ctx->nodes[var].sort);
-        vars[m] = var;
-        values[m] = bound;
-        m++;
-      }
-      int is_forall = ctx->nodes[t].kind == SMT_K_FORALL;
-      SmtTerm nb = smt_subst(ctx, body, m, vars, values);
-      out = is_forall ? smt_forall(ctx, bound, nb) : smt_exists(ctx, bound, nb);
-    }
-  } else {
-    SmtTerm args[64];
-    unsigned na = n->nargs;
-    int changed = 0;
-    SmtTerm *buf = na <= 64u ? args : malloc(na * sizeof(SmtTerm));
-    for (unsigned i = 0; i < na; i++) {
-      SmtTerm a = smt_arg(ctx, t, i);
-      buf[i] = smt_subst_rec(s, a);
-      changed |= buf[i] != a;
-    }
-    out = changed ? smt_rebuild(ctx, t, buf) : t;
-    if (buf != args) {
-      free(buf);
-    }
+  if (m == 0) {
+    return t;
   }
-  smt_map_put(&s->memo, t, out);
+  SmtTerm bound = var;
+  if (capture) {
+    bound = smt_fresh(ctx, smt_term_name(ctx, var), ctx->nodes[var].sort);
+    vars[m] = var;
+    values[m] = bound;
+    m++;
+  }
+  int is_forall = ctx->nodes[t].kind == SMT_K_FORALL;
+  SmtTerm nb = smt_subst(ctx, body, m, vars, values);
+  return is_forall ? smt_forall(ctx, bound, nb) : smt_exists(ctx, bound, nb);
+}
+
+static SmtTerm smt_subst_node(SmtSubst *s, SmtTerm t) {
+  SmtCtx *ctx = s->ctx;
+  unsigned na = ctx->nodes[t].nargs;
+  SmtTerm args[64];
+  SmtTerm *buf = na <= 64u ? args : malloc(na * sizeof(SmtTerm));
+  int changed = 0;
+  for (unsigned i = 0; i < na; i++) {
+    SmtTerm a = smt_arg(ctx, t, i);
+    buf[i] = smt_subst_known(s, a);
+    changed |= buf[i] != a;
+  }
+  SmtTerm out = changed ? smt_rebuild(ctx, t, buf) : t;
+  if (buf != args) {
+    free(buf);
+  }
   return out;
+}
+
+static SmtTerm smt_subst_rec(SmtSubst *s, SmtTerm root) {
+  SmtCtx *ctx = s->ctx;
+  SmtTerm known = smt_subst_known(s, root);
+  if (known) {
+    return known;
+  }
+  size_t depth = 0, cap = 256u;
+  SmtTerm *stack = malloc(cap * sizeof(SmtTerm));
+  stack[depth++] = root;
+  while (depth) {
+    SmtTerm t = stack[depth - 1u];
+    if (smt_subst_known(s, t)) {
+      depth--;
+      continue;
+    }
+    SmtKind kind = (SmtKind)ctx->nodes[t].kind;
+    if (kind == SMT_K_FORALL || kind == SMT_K_EXISTS) {
+      smt_map_put(&s->memo, t, smt_subst_quantifier(s, t));
+      depth--;
+      continue;
+    }
+    int ready = 1;
+    for (unsigned i = ctx->nodes[t].nargs; i-- > 0;) {
+      SmtTerm a = smt_arg(ctx, t, i);
+      if (!smt_subst_known(s, a)) {
+        if (depth == cap) {
+          cap *= 2u;
+          stack = realloc(stack, cap * sizeof(SmtTerm));
+        }
+        stack[depth++] = a;
+        ready = 0;
+      }
+    }
+    if (ready) {
+      smt_map_put(&s->memo, t, smt_subst_node(s, t));
+      depth--;
+    }
+  }
+  free(stack);
+  return smt_subst_known(s, root);
 }
 
 typedef struct {

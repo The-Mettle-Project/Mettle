@@ -207,6 +207,19 @@ int smt_offsets_differ(const SmtCtx *ctx, SmtTerm a, SmtTerm b);
 void smt_split_offset(const SmtCtx *ctx, SmtTerm t, SmtTerm *base,
                       uint64_t *offset);
 
+typedef struct {
+  uint64_t a;
+  uint64_t b;
+  uint64_t length;
+} SmtCacheKey;
+
+int smt_cache_active(void);
+int smt_cache_key(SmtCtx *ctx, SmtTerm root, SmtCacheKey *key);
+int smt_cache_known(const SmtCacheKey *key);
+void smt_cache_add(const SmtCacheKey *key);
+void smt_cache_undecided_key(const SmtCacheKey *key, uint64_t conflicts,
+                             uint64_t propagations, SmtCacheKey *out);
+
 typedef struct SmtLayout SmtLayout;
 
 SmtLayout *smt_layout_build(SmtCtx *ctx, SmtTerm formula);

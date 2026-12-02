@@ -37,6 +37,8 @@ typedef struct {
 } IRVSkipNote;
 
 static int g_enabled = 0;
+static int g_default_mode = 0;
+static int g_in_stage = 0;
 static IRProgram *g_program = NULL;
 static int g_active = 0;
 
@@ -89,7 +91,17 @@ static size_t g_skip_note_count = 0;
 static int g_sabotage_fired = 0;
 static int g_sabotage_pending = 0;
 
-void ir_verify_set_enabled(int enabled) { g_enabled = enabled; }
+void ir_verify_set_enabled(int enabled) {
+  g_enabled = enabled;
+  g_default_mode = 0;
+}
+
+void ir_verify_set_default(int enabled) {
+  g_enabled = enabled;
+  g_default_mode = enabled;
+}
+
+int ir_verify_default_mode(void) { return g_enabled && g_default_mode; }
 int ir_verify_enabled(void) { return g_enabled; }
 int ir_verify_divergence_count(void) { return (int)g_divergences; }
 
@@ -332,7 +344,7 @@ static void irv_take_cache_clear(void) {
 }
 
 IRVerifySnapshot *ir_verify_snapshot_take(IRFunction *function) {
-  if (!g_active) {
+  if (!g_active || g_in_stage) {
     return NULL;
   }
   if (g_take_cache.fn == function) {
@@ -1628,10 +1640,66 @@ static void irv_report_divergence(IRFunction *function, const char *pass_name,
   fprintf(stderr, "  %scounterexample%s (input set %d): %s\n", cyan, reset,
           result->run, result->cex);
   fprintf(stderr, "  %sdivergence%s: %s\n", cyan, reset, result->why);
+  if (g_default_mode) {
+    fprintf(stderr,
+            "  %saction%s: the IR from before the stage restored; the stage "
+            "runs again with every pass checked\n",
+            cyan, reset);
+    return;
+  }
   fprintf(stderr,
           "  %saction%s: pre-pass IR restored; '%s' quarantined for '%s'; "
           "compilation continues from validated IR\n",
           cyan, reset, pass_name, function->name ? function->name : "?");
+}
+
+#define IRV_DEFAULT_CONFLICTS 2000u
+#define IRV_DEFAULT_PROPAGATIONS 4000000u
+#define IRV_FULL_CONFLICTS 10000u
+
+static void irv_check_smt(IRFunction *function,
+                          const IRVerifySnapshot *snapshot,
+                          IRSmtReport *smt) {
+  ir_smt_set_effort(g_default_mode ? IRV_DEFAULT_CONFLICTS : IRV_FULL_CONFLICTS,
+                    g_default_mode ? IRV_DEFAULT_PROPAGATIONS : 0u,
+                    g_default_mode ? 2 : 1);
+  ir_smt_check_equivalence(g_program, function, snapshot->instructions,
+                           snapshot->instruction_count, function,
+                           function->instructions,
+                           function->instruction_count, NULL, smt);
+  ir_smt_set_effort(IRV_FULL_CONFLICTS, 0u, 0);
+}
+
+static IRVCheckOutcome irv_confirm_refutation(IRFunction *function,
+                                              IRVerifySnapshot *snapshot,
+                                              const IRSmtReport *smt,
+                                              const char *pass_name,
+                                              IRVCheckResult *result) {
+  IRVHarvest harvest;
+  memset(&harvest, 0, sizeof(harvest));
+  int distinct = 0;
+  irv_harvest_stream(function->instructions, function->instruction_count,
+                     &harvest, &distinct);
+  irv_harvest_stream(snapshot->instructions, snapshot->instruction_count,
+                     &harvest, &distinct);
+  harvest.probe_start = harvest.count;
+  for (size_t i = 0; i < smt->input_count; i++) {
+    if (harvest.count < IRV_MAX_HARVEST_VALUES) {
+      harvest.values[harvest.count++] = smt->inputs[i];
+    }
+  }
+  if (function->parameter_count <= IRV_MAX_PARAMS) {
+    IRVParamInfo params[IRV_MAX_PARAMS];
+    for (size_t i = 0; i < function->parameter_count; i++) {
+      params[i] = irv_classify_param(
+          g_program,
+          function->parameter_types ? function->parameter_types[i] : NULL);
+    }
+    harvest.cross_base = 12;
+    irv_harvest_plan_cross(&harvest, params, function->parameter_count);
+  }
+  return irv_check_function_ex(g_program, function, snapshot, result, &harvest,
+                               irv_pass_elem_bytes(pass_name), NULL, NULL);
 }
 
 int ir_verify_check_pass(IRFunction *function, IRVerifySnapshot *snapshot,
@@ -1648,10 +1716,7 @@ int ir_verify_check_pass(IRFunction *function, IRVerifySnapshot *snapshot,
   IRVCheckResult result;
   IRVCheckOutcome outcome;
   IRSmtReport smt;
-  ir_smt_check_equivalence(g_program, function, snapshot->instructions,
-                           snapshot->instruction_count, function,
-                           function->instructions,
-                           function->instruction_count, NULL, &smt);
+  irv_check_smt(function, snapshot, &smt);
   int sabotaged = g_sabotage_pending;
   g_sabotage_pending = 0;
   if (smt.verdict == IR_SMT_PROVED) {
@@ -1668,38 +1733,20 @@ int ir_verify_check_pass(IRFunction *function, IRVerifySnapshot *snapshot,
   if (smt.verdict == IR_SMT_UNKNOWN && irv_stats_enabled()) {
     irv_note_smt_reason(smt.why);
   }
+  if (smt.verdict == IR_SMT_UNKNOWN && g_default_mode) {
+    return 1;
+  }
   if (smt.verdict == IR_SMT_REFUTED) {
-    IRVHarvest harvest;
-    memset(&harvest, 0, sizeof(harvest));
-    int distinct = 0;
-    irv_harvest_stream(function->instructions, function->instruction_count,
-                       &harvest, &distinct);
-    irv_harvest_stream(snapshot->instructions, snapshot->instruction_count,
-                       &harvest, &distinct);
-    harvest.probe_start = harvest.count;
-    for (size_t i = 0; i < smt.input_count; i++) {
-      if (harvest.count < IRV_MAX_HARVEST_VALUES) {
-        harvest.values[harvest.count++] = smt.inputs[i];
-      }
-    }
-    if (function->parameter_count <= IRV_MAX_PARAMS) {
-      IRVParamInfo params[IRV_MAX_PARAMS];
-      for (size_t i = 0; i < function->parameter_count; i++) {
-        params[i] = irv_classify_param(
-            g_program,
-            function->parameter_types ? function->parameter_types[i] : NULL);
-      }
-      harvest.cross_base = 12;
-      irv_harvest_plan_cross(&harvest, params, function->parameter_count);
-    }
-    outcome = irv_check_function_ex(g_program, function, snapshot, &result,
-                                    &harvest, irv_pass_elem_bytes(pass_name),
-                                    NULL, NULL);
+    outcome = irv_confirm_refutation(function, snapshot, &smt, pass_name,
+                                     &result);
     if (outcome != IRV_CHECK_DIVERGED) {
       g_apps_smt_unconfirmed++;
       if (irv_stats_enabled()) {
         fprintf(stderr, "  smt refuted %s in %s, not reproduced\n", pass_name,
                 function->name ? function->name : "?");
+      }
+      if (g_default_mode) {
+        return 1;
       }
       outcome = irv_check_function(g_program, function, snapshot, &result,
                                    irv_pass_elem_bytes(pass_name));
@@ -1824,8 +1871,79 @@ IRVerifyRewriteVerdict ir_verify_check_rewrite_probed(
   }
 }
 
+IRVerifySnapshot *ir_verify_stage_begin(IRFunction *function) {
+  if (!g_active || !g_default_mode || g_in_stage) {
+    return NULL;
+  }
+  IRVerifySnapshot *snap = ir_verify_snapshot_capture(function);
+  g_in_stage = snap != NULL;
+  return snap;
+}
+
+int ir_verify_stage_end(IRFunction *function, IRVerifySnapshot *snapshot,
+                        const char *stage, int (*run)(IRFunction *function)) {
+  if (!snapshot) {
+    return 1;
+  }
+  g_in_stage = 0;
+  g_sabotage_pending = 0;
+  int ok = 1;
+  if (function->instruction_count != snapshot->instruction_count ||
+      !irv_snapshot_matches(function, snapshot)) {
+    g_apps_checked++;
+    IRSmtReport smt;
+    irv_check_smt(function, snapshot, &smt);
+    if (smt.verdict == IR_SMT_UNKNOWN && irv_stats_enabled()) {
+      irv_note_smt_reason(smt.why);
+    }
+    IRVCheckResult result;
+    IRVCheckOutcome outcome = IRV_CHECK_VALIDATED;
+    if (smt.verdict == IR_SMT_PROVED) {
+      g_apps_proved++;
+    } else {
+      if (smt.verdict == IR_SMT_REFUTED) {
+        outcome = irv_confirm_refutation(function, snapshot, &smt, stage,
+                                         &result);
+        g_apps_smt_unconfirmed += outcome != IRV_CHECK_DIVERGED;
+      }
+      if (outcome != IRV_CHECK_DIVERGED) {
+        outcome = irv_check_function(g_program, function, snapshot, &result,
+                                     0);
+      }
+    }
+    if (outcome == IRV_CHECK_DIVERGED && irv_restore(function, snapshot)) {
+      irv_report_divergence(function, stage, &result);
+      g_divergences++;
+      g_default_mode = 0;
+      ok = run(function);
+      g_default_mode = 1;
+    } else {
+      g_apps_validated++;
+    }
+  }
+  ir_verify_snapshot_free(snapshot);
+  return ok;
+}
+
 void ir_verify_end_program(void) {
   if (!g_active) {
+    return;
+  }
+  if (g_default_mode && g_divergences == 0) {
+    if (irv_stats_enabled()) {
+      fprintf(stderr,
+              "verify: %lld stage checks, %lld proved, %lld refuted and not "
+              "reproduced\n",
+              g_apps_checked, g_apps_proved, g_apps_smt_unconfirmed);
+      for (size_t i = 0; i < g_smt_reason_count; i++) {
+        fprintf(stderr, "  smt skipped %lld: %s\n", g_smt_reason_counts[i],
+                g_smt_reasons[i]);
+      }
+      g_smt_reason_count = 0;
+    }
+    irv_take_cache_clear();
+    g_active = 0;
+    g_program = NULL;
     return;
   }
   const char *bold = irv_color() ? "\x1b[1m" : "";

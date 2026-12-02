@@ -460,8 +460,8 @@ static int ir_run_named_pass(IRFunction *function, const IROptNamedPass *pass,
     mettle_compiler_ice(message);
   }
 
+  ir_verify_maybe_sabotage(function, pass->name, &changed);
   if (verify_snapshot) {
-    ir_verify_maybe_sabotage(function, pass->name, &changed);
     ir_verify_check_pass(function, verify_snapshot, pass->name, &changed);
     ir_verify_snapshot_free(verify_snapshot);
   }
@@ -685,8 +685,8 @@ int ir_run_fixpoint_pass(IRFunction *function, IROptPassId pass_id,
   }
   ir_explain_pass_end(function, pass_name, pass_changed);
 
+  ir_verify_maybe_sabotage(function, pass_name, &pass_changed);
   if (verify_snapshot) {
-    ir_verify_maybe_sabotage(function, pass_name, &pass_changed);
     if (!ir_verify_check_pass(function, verify_snapshot, pass_name,
                               &pass_changed)) {
       clean_version[pass_id] = *version;

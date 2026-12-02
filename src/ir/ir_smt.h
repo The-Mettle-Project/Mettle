@@ -155,6 +155,9 @@ typedef struct {
   char why[192];
 } IRSmtReport;
 
+void ir_smt_set_effort(uint64_t conflict_limit, uint64_t propagation_cap,
+                       int use_proof_cache);
+
 void ir_smt_check_equivalence(const IRProgram *program, const IRFunction *a,
                               const IRInstruction *a_insns, size_t a_count,
                               const IRFunction *b, const IRInstruction *b_insns,

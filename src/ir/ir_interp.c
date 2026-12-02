@@ -1104,6 +1104,46 @@ static size_t ii_label_probe(const IRFunction *fn, const size_t *slots,
   return at;
 }
 
+#define II_ADDRESS_TAKEN (-2)
+
+static void ii_mark_address_taken(const IRFunction *fn, int *target) {
+  size_t taken = 0;
+  for (size_t i = 0; i < fn->instruction_count; i++) {
+    const IRInstruction *insn = &fn->instructions[i];
+    taken += insn->op == IR_OP_ADDRESS_OF && insn->lhs.kind == IR_OPERAND_SYMBOL &&
+             insn->lhs.name;
+  }
+  if (!taken) {
+    return;
+  }
+  const char **names = (const char **)malloc(taken * sizeof(*names));
+  if (!names) {
+    return;
+  }
+  size_t n = 0;
+  for (size_t i = 0; i < fn->instruction_count; i++) {
+    const IRInstruction *insn = &fn->instructions[i];
+    if (insn->op == IR_OP_ADDRESS_OF && insn->lhs.kind == IR_OPERAND_SYMBOL &&
+        insn->lhs.name) {
+      names[n++] = insn->lhs.name;
+    }
+  }
+  for (size_t i = 0; i < fn->instruction_count; i++) {
+    const IRInstruction *insn = &fn->instructions[i];
+    if (insn->op != IR_OP_DECLARE_LOCAL || insn->dest.kind != IR_OPERAND_SYMBOL ||
+        !insn->dest.name) {
+      continue;
+    }
+    for (size_t k = 0; k < n; k++) {
+      if (strcmp(names[k], insn->dest.name) == 0) {
+        target[i] = II_ADDRESS_TAKEN;
+        break;
+      }
+    }
+  }
+  free(names);
+}
+
 static int *ii_build_jump_targets(const IRFunction *fn) {
   size_t labels = 0;
   for (size_t i = 0; i < fn->instruction_count; i++) {
@@ -1138,6 +1178,7 @@ static int *ii_build_jump_targets(const IRFunction *fn) {
     }
   }
   free(slots);
+  ii_mark_address_taken(fn, target);
   return target;
 }
 
@@ -6431,6 +6472,15 @@ static int ii_local_address_is_taken(const IRFunction *fn, const char *name) {
   return 0;
 }
 
+static int ii_declared_address_taken(const IIFrame *frame, const IRFunction *fn,
+                                     const IRInstruction *insn) {
+  if (frame->targets && insn >= fn->instructions &&
+      insn < fn->instructions + fn->instruction_count) {
+    return frame->targets[insn - fn->instructions] == II_ADDRESS_TAKEN;
+  }
+  return ii_local_address_is_taken(fn, insn->dest.name);
+}
+
 static int ii_local_alias_class(const char *text, const MtlcType *vt) {
   if (text && strncmp(text, "bfloat16", 8) == 0) {
     return IR_ALIAS_CLASS_BF16;
@@ -6518,7 +6568,7 @@ static int ii_op_declare_local(IRInterpMachine *machine, IIFrame *frame,
     return ii_declare_aggregate_local(machine, frame, var,
                                       (long long)vt->size);
   }
-  if (count > 1 || ii_local_address_is_taken(fn, insn->dest.name)) {
+  if (count > 1 || ii_declared_address_taken(frame, fn, insn)) {
     if (!ii_give_local_storage(machine, frame, var, count, elem_size, is_float,
                                is_unsigned)) {
       return 0;

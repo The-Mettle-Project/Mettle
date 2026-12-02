@@ -552,6 +552,12 @@ static int print_help_topic(const char *program_name, const char *argv0,
     printf("  concrete counterexample, quarantined for that function, and the build\n");
     printf("  continues from the validated pre-pass IR - the binary is always built\n");
     printf("  from IR that passed validation.\n\n");
+    printf("  Every optimized build checks each optimizer stage the same way without\n");
+    printf("  --verify: one SMT query per function and stage, the execution check when\n");
+    printf("  the query is out of reach, and the stage rerun pass by pass when either\n");
+    printf("  finds a difference. Proofs are kept in proofs.bin in the Mettle cache\n");
+    printf("  directory (METTLE_PROOF_CACHE names another file, 0 keeps none), so an\n");
+    printf("  unchanged function costs nothing on the next build. --no-verify skips it.\n\n");
     printf("  METTLE_VERIFY_BREAK=pass[:fn]  sabotage self-test (corrupts one\n");
     printf("                                 constant after the named pass; --verify\n");
     printf("                                 must catch and heal it)\n\n");
@@ -4330,6 +4336,8 @@ static DriverFlagResult parse_flag_diagnostics(CompilerOptions *options,
   } else if (strncmp(argv[i], "--pgo-use=", 10) == 0) {
     options->pgo_use = argv[i] + 10;
     options->optimize = 1;
+  } else if (strcmp(argv[i], "--no-verify") == 0) {
+    options->no_verify = 1;
   } else if (strcmp(argv[i], "--verify") == 0) {
     const char *trusted = NULL;
     if (mettle_trust_mode_active(&trusted)) {
@@ -6523,10 +6531,18 @@ static void compile_explain_target(const CompilerOptions *options) {
   }
 }
 
+static void compile_default_verification(const CompilerOptions *options) {
+  if (!options->no_verify && !ir_verify_enabled() &&
+      !mettle_trust_mode_active(NULL)) {
+    ir_verify_set_default(1);
+  }
+}
+
 static int compile_optimize_ir(IRProgram *ir_program, ASTNode *ast_program,
                                const CompilerOptions *options) {
   IROptimizeOptions ir_optimize_options = {0};
   compile_publish_optimizer_costs();
+  compile_default_verification(options);
   int target_neutral = options->emit_arm64 || options->emit_ptx ||
                        options->emit_spirv || options->emit_metal ||
                        compile_targets_arm64_object(options);
@@ -9111,6 +9127,11 @@ void print_usage(const char *program_name) {
          "                      is reported with a concrete counterexample, quarantined\n"
          "                      for that function, and the build continues from the\n"
          "                      validated IR. Implies -O.\n");
+  printf("  --no-verify         Skip the check every optimized build runs by default:\n"
+         "                      each function's optimized IR proved equal to its IR\n"
+         "                      before each optimizer stage, by SMT with a checked\n"
+         "                      refutation, falling back to execution on generated\n"
+         "                      inputs when the proof is out of reach.\n");
   printf("  -i <file>           Input file\n");
   printf("  -o <file>           Output file (default: output.obj/output.o, or "
          "executable path with --build)\n");

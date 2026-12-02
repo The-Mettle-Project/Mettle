@@ -70,6 +70,7 @@ typedef struct {
   uint64_t terms;
   uint64_t gates;
   uint64_t reads_expanded;
+  uint64_t cached;
   double blast_seconds;
   double sat_seconds;
   double check_seconds;
@@ -189,6 +190,9 @@ const char *smt_solver_reason(const SmtSolver *solver);
 int smt_solver_value(SmtSolver *solver, SmtTerm t, uint64_t *words);
 void smt_solver_stats(const SmtSolver *solver, SmtStats *stats);
 void smt_solver_print_model(SmtSolver *solver, FILE *out);
+
+void smt_cache_use(int enabled);
+void smt_set_propagation_cap(uint64_t cap);
 
 SmtResult smt_prove(SmtCtx *ctx, SmtTerm formula, int certify,
                     uint64_t conflict_limit, SmtSolver **keep);
