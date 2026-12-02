@@ -480,6 +480,59 @@ static int tile_lower_load_store(IRLoweringContext *context,
   return ok;
 }
 
+static int tile_lower_mma_scaled(IRLoweringContext *context,
+                                 IRFunction *function, ASTNode *expression,
+                                 CallExpression *call) {
+  IROperand arguments[7] = {{0}, {0}, {0}, {0}, {0}, {0}, {0}};
+  MtlcType *argument_types[7] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+  size_t sources[7] = {0, 1, 2, call->tensor_a_scale_argument,
+                       call->tensor_b_scale_argument,
+                       call->tensor_a_stride_argument,
+                       call->tensor_b_stride_argument};
+  ASTNode *d_node = call->arguments[3];
+  Type *d_type = d_node->resolved_type;
+  IROperand d = {0};
+  size_t lowered = 0;
+  int ok = 1;
+  for (; ok && lowered < 7; lowered++) {
+    ASTNode *source = sources[lowered] < call->argument_count
+                          ? call->arguments[sources[lowered]]
+                          : NULL;
+    if (lowered == 2 && call->tensor_c_zero) {
+      arguments[2] = ir_operand_float_sized(0.0, 32);
+      argument_types[2] = mtlc_type_from_frontend(d_type->base_type);
+    } else if (lowered == 2) {
+      ok = tile_operand(context, function, source, NULL, &arguments[2],
+                        &argument_types[2]);
+    } else if (lowered >= 5) {
+      ok = tile_optional_integer(context, function, source,
+                                 &arguments[lowered], &argument_types[lowered]);
+    } else if (!source) {
+      ir_set_error(context, "A block-scaled tile MMA lost an operand");
+      ok = 0;
+    } else {
+      ok = ir_lower_expression(context, function, source, &arguments[lowered]);
+      argument_types[lowered] =
+          source->resolved_type ? mtlc_type_from_frontend(source->resolved_type)
+                                : NULL;
+    }
+  }
+  if (!ok) {
+    tile_release(arguments, lowered ? lowered - 1 : 0);
+    return 0;
+  }
+  if (!ir_lower_tile_expression(context, function, d_node, NULL, &d)) {
+    tile_release(arguments, 7);
+    return 0;
+  }
+  ok = tile_emit(context, function, "mma_scaled", &d, d_type, arguments,
+                 argument_types, 7, expression->location,
+                 &call->tensor_mma_desc);
+  ir_operand_destroy(&d);
+  tile_release(arguments, 7);
+  return ok;
+}
+
 static int tile_lower_mma(IRLoweringContext *context, IRFunction *function,
                           ASTNode *expression, CallExpression *call) {
   IROperand arguments[5] = {{0}, {0}, {0}, {0}, {0}};
@@ -488,6 +541,9 @@ static int tile_lower_mma(IRLoweringContext *context, IRFunction *function,
   Type *d_type = d_node->resolved_type;
   IROperand d = {0};
   int ok;
+  if (call->tensor_tile_mask & 32u) {
+    return tile_lower_mma_scaled(context, function, expression, call);
+  }
   if (!tile_operand(context, function, call->arguments[0], NULL, &arguments[0],
                     &argument_types[0]) ||
       !tile_operand(context, function, call->arguments[1], NULL, &arguments[1],

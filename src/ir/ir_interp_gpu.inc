@@ -1019,6 +1019,108 @@ static int ii_gpu_tensor_scale_rows(IRInterpMachine *machine,
   return 1;
 }
 
+static int ii_mma_scaled_blocks(IRInterpMachine *machine,
+                                const MtlcTensorMmaDesc *desc,
+                                const IIMmaTile *t, unsigned r, unsigned c,
+                                float *accumulator) {
+  IRBlockScaleOrder order = ir_tensor_block_scale_order(desc);
+  unsigned blocks = desc->k / 32u;
+  unsigned a_ld = desc->a_scale_leading_dimension
+                      ? desc->a_scale_leading_dimension
+                      : blocks;
+  unsigned b_ld = desc->b_scale_leading_dimension
+                      ? desc->b_scale_leading_dimension
+                      : blocks;
+  float acc = *accumulator;
+  for (unsigned kb = 0; kb < blocks; kb++) {
+    long long dot = 0;
+    double sa = 0.0, sb = 0.0;
+    float f;
+    for (unsigned j = 0; j < 32; j++) {
+      double x = 0.0, y = 0.0;
+      if (!ii_mma_operand_value(machine, &t->a, r, kb * 32u + j, &x) ||
+          !ii_mma_operand_value(machine, &t->b, kb * 32u + j, c, &y)) {
+        return 0;
+      }
+      dot += (long long)x * (long long)y;
+    }
+    if (!ii_mma_scale(machine, t->a_scale, (unsigned long long)r * a_ld + kb,
+                      desc->a_scale_element, &sa) ||
+        !ii_mma_scale(machine, t->b_scale, (unsigned long long)c * b_ld + kb,
+                      desc->b_scale_element, &sb)) {
+      return 0;
+    }
+    f = 12582912.0f + (float)dot;
+    if (order == IR_BLOCK_SCALE_B_FIRST) {
+      float first = ii_fma_f32(f, (float)sb, -(12582912.0f * (float)sb));
+      acc = ii_fma_f32(first, (float)sa, acc);
+    } else if (order == IR_BLOCK_SCALE_A_FIRST) {
+      float first = ii_fma_f32(f, (float)sa, -(12582912.0f * (float)sa));
+      acc = ii_fma_f32(first, (float)sb, acc);
+    } else {
+      acc = ii_fma_f32(f - 12582912.0f, (float)sa * (float)sb, acc);
+    }
+  }
+  *accumulator = acc;
+  return 1;
+}
+
+static int ii_tile_mma_scaled(IRInterpMachine *machine, IIFrame *frame,
+                              const IRInstruction *insn) {
+  const MtlcTensorMmaDesc *desc = &IR_TENSOR_MMA(insn);
+  IRInstruction memory = *insn;
+  IROperand operands[8];
+  MtlcType *types[8];
+  IITile d;
+  IITileOperand c;
+  IIMmaTile t;
+  float *result = NULL;
+  int ok = 1;
+  memory.arguments = operands;
+  memory.argument_types = types;
+  memory.argument_count =
+      ir_tile_scaled_mma_memory_operands(insn, operands, types);
+  if (machine->num) {
+    ii_fail(machine, IR_INTERP_UNSUPPORTED,
+            "a numerics contract over a block-scaled int8 MMA into a tile");
+    return 0;
+  }
+  if (!memory.argument_count || desc->k % 32u ||
+      !ii_tile_bind(machine, frame, &insn->dest, insn->value_type, &d) ||
+      !ii_tile_operand(machine, frame, insn, 2, &c) ||
+      !ii_mma_fetch_tile(machine, frame, &memory, 0, memory.argument_count,
+                         &t)) {
+    if (machine->status == IR_INTERP_OK) {
+      ii_fail(machine, IR_INTERP_UNSUPPORTED,
+              "a malformed block-scaled int8 MMA into a tile");
+    }
+    return 0;
+  }
+  result = (float *)malloc((size_t)desc->m * desc->n * sizeof(float));
+  if (!result) {
+    ii_fail(machine, IR_INTERP_TRAP, "out of memory running a tensor_mma");
+    return 0;
+  }
+  for (unsigned r = 0; ok && r < desc->m; r++) {
+    for (unsigned n = 0; ok && n < desc->n; n++) {
+      double start = 0.0;
+      float acc;
+      ok = ii_tile_operand_at(machine, &c, r, n, &start);
+      acc = (float)start;
+      ok = ok && ii_mma_scaled_blocks(machine, desc, &t, r, n, &acc);
+      result[(size_t)r * desc->n + n] = acc;
+    }
+  }
+  for (unsigned r = 0; ok && r < desc->m; r++) {
+    for (unsigned n = 0; ok && n < desc->n; n++) {
+      ok = ii_tile_set(machine, &d, r, n,
+                       (double)result[(size_t)r * desc->n + n]);
+    }
+  }
+  free(result);
+  return ok;
+}
+
 static int ii_gpu_tensor_mma(IRInterpMachine *machine, IIFrame *frame,
                              const IRInstruction *insn) {
   const MtlcTensorMmaDesc *desc = &IR_TENSOR_MMA(insn);
@@ -1102,48 +1204,9 @@ static int ii_gpu_tensor_mma(IRInterpMachine *machine, IIFrame *frame,
             }
             acc = (float)sum;
           }
-        } else {
-          IRBlockScaleOrder order = ir_tensor_block_scale_order(desc);
-          unsigned blocks = desc->k / 32u;
-          unsigned a_ld = desc->a_scale_leading_dimension
-                              ? desc->a_scale_leading_dimension
-                              : blocks;
-          unsigned b_ld = desc->b_scale_leading_dimension
-                              ? desc->b_scale_leading_dimension
-                              : blocks;
-          for (unsigned kb = 0; kb < blocks; kb++) {
-            long long dot = 0;
-            double sa = 0.0, sb = 0.0;
-            float f;
-            for (unsigned j = 0; j < 32; j++) {
-              double x = 0.0, y = 0.0;
-              if (!ii_mma_operand_value(machine, &t.a, r, kb * 32u + j, &x) ||
-                  !ii_mma_operand_value(machine, &t.b, kb * 32u + j, c, &y)) {
-                free(result);
-                return 0;
-              }
-              dot += (long long)x * (long long)y;
-            }
-            if (!ii_mma_scale(machine, t.a_scale,
-                              (unsigned long long)r * a_ld + kb,
-                              desc->a_scale_element, &sa) ||
-                !ii_mma_scale(machine, t.b_scale,
-                              (unsigned long long)c * b_ld + kb,
-                              desc->b_scale_element, &sb)) {
-              free(result);
-              return 0;
-            }
-            f = 12582912.0f + (float)dot;
-            if (order == IR_BLOCK_SCALE_B_FIRST) {
-              float t = ii_fma_f32(f, (float)sb, -(12582912.0f * (float)sb));
-              acc = ii_fma_f32(t, (float)sa, acc);
-            } else if (order == IR_BLOCK_SCALE_A_FIRST) {
-              float t = ii_fma_f32(f, (float)sa, -(12582912.0f * (float)sa));
-              acc = ii_fma_f32(t, (float)sb, acc);
-            } else {
-              acc = ii_fma_f32(f - 12582912.0f, (float)sa * (float)sb, acc);
-            }
-          }
+        } else if (!ii_mma_scaled_blocks(machine, desc, &t, r, c, &acc)) {
+          free(result);
+          return 0;
         }
         result[(size_t)r * desc->n + c] = acc;
       }

@@ -985,6 +985,49 @@ int type_checker_tile_mma_operands(TypeChecker *checker, ASTNode *expression,
         "with a D tile, C is a tile of the same type or 0.0");
     return 0;
   }
+  if (desc->a_scale_mode == MTLC_TENSOR_SCALE_BLOCK_32 &&
+      desc->b_scale_mode == MTLC_TENSOR_SCALE_BLOCK_32 &&
+      (desc->a_element == MTLC_TENSOR_ELEMENT_INT8 ||
+       desc->a_element == MTLC_TENSOR_ELEMENT_UINT8)) {
+    Type *accumulator = type_checker_tile_of(
+        checker, checker->builtin_float32, desc->m, desc->n,
+        VIEW_LAYOUT_FRAGMENT_C);
+    if (call->tensor_tile_mask & 1u) {
+      type_checker_set_error_at_location(
+          checker, call->arguments[0]->location,
+          "a block-scaled int8 MMA reads A from memory, a K32 block at a "
+          "time; only its accumulator is a tile");
+      return 0;
+    }
+    if (desc->sparsity != MTLC_TENSOR_SPARSITY_DENSE || desc->transpose_a ||
+        desc->transpose_b ||
+        desc->accumulator_element != MTLC_TENSOR_ELEMENT_FLOAT32 ||
+        desc->result_element != MTLC_TENSOR_ELEMENT_FLOAT32 ||
+        desc->scope != MTLC_MEMORY_SCOPE_SUBGROUP ||
+        desc->c_scale_mode != MTLC_TENSOR_SCALE_NONE) {
+      type_checker_set_error_at_location(
+          checker, expression->location,
+          "a block-scaled int8 MMA into a tile is dense, untransposed, "
+          "subgroup scoped, with an f32 accumulator and no C row scale; this "
+          "descriptor asks for more");
+      return 0;
+    }
+    for (size_t i = 2; i < 4; i++) {
+      if ((call->tensor_tile_mask & (1u << i)) &&
+          (!accumulator ||
+           !type_checker_types_equal(accumulator, operand_types[i]))) {
+        type_checker_set_error_at_location(
+            checker, call->arguments[i]->location,
+            "tensor_mma's %s operand for this descriptor is '%s'; this is "
+            "'%s'",
+            names[i], accumulator && accumulator->name ? accumulator->name : "?",
+            operand_types[i]->name ? operand_types[i]->name : "?");
+        return 0;
+      }
+    }
+    call->tensor_tile_mask |= 32u;
+    return 1;
+  }
   if (desc->sparsity != MTLC_TENSOR_SPARSITY_DENSE ||
       desc->a_scale_mode != MTLC_TENSOR_SCALE_NONE ||
       desc->b_scale_mode != MTLC_TENSOR_SCALE_NONE || desc->transpose_a ||

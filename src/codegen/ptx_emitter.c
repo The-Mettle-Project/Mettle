@@ -115,6 +115,7 @@ typedef struct {
   int loc_file;
   size_t loc_line;
   const IRInstruction *barrier_call;
+  int tile_accumulator;
   char *error;
 } PtxFn;
 
@@ -3518,6 +3519,9 @@ static int ptx_mma_prepare_tile_memory(PtxFn *fn,
   for (size_t pointer = 0; pointer < 4; pointer++) {
     if (pointer == 2 && ir_tensor_c_is_zero(&in->arguments[base + pointer])) {
       memory->c_zero = 1;
+      continue;
+    }
+    if (pointer >= 2 && fn->tile_accumulator) {
       continue;
     }
     PtxVal value = operand_desc(fn, &in->arguments[base + pointer]);

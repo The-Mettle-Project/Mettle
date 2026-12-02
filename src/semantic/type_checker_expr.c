@@ -2496,6 +2496,17 @@ static Type *type_checker_tensor_mma_builtin(TypeChecker *checker,
                                              operand_types)) {
     return NULL;
   }
+  if (call->tensor_tile_mask & 32u) {
+    if (call->tensor_c_stride_argument != SIZE_MAX ||
+        call->tensor_d_stride_argument != SIZE_MAX) {
+      type_checker_set_error_at_location(
+          checker, expression->location,
+          "an accumulator tile has no leading dimension; drop ldc and ldd");
+      return NULL;
+    }
+    desc.c_leading_dimension = desc.n;
+    desc.d_leading_dimension = desc.n;
+  }
   for (size_t i = 0; i < 4; i++) {
     if ((call->tensor_tile_mask & (1u << i)) ||
         (i == 2 && call->tensor_c_zero)) {

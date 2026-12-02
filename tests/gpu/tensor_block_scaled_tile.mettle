@@ -1,0 +1,218 @@
+import "std/io";
+import "std/mem";
+import "std/gpu";
+
+const BLOCKS: int32 = 4;
+
+kernel(block = 32) scaled_memory(a: int8 global*, b: int8 global*, c: float32 global*,
+                                 d: float32 global*, sa: float32 global*,
+                                 sb: uint16 global*, nb: int32) {
+  tensor_mma(a, b, c, d, shape: m32n32k32,
+             a_type: i8, b_type: i8, accumulator_type: f32, result_type: f32,
+             a_scale_mode: block32, b_scale_mode: block32,
+             a_scale_type: f32, b_scale_type: f16,
+             a_scale: sa, b_scale: sb,
+             a_layout: row, b_layout: col,
+             lda: 128, ldb: 128, ldc: 32, ldd: 32,
+             a_scale_ld: 4, b_scale_ld: 4);
+  var kb: int32 = 1;
+  while (kb < nb) {
+    tensor_mma(a + kb * 32, b + kb * 32, d, d, shape: m32n32k32,
+               a_type: i8, b_type: i8, accumulator_type: f32, result_type: f32,
+               a_scale_mode: block32, b_scale_mode: block32,
+               a_scale_type: f32, b_scale_type: f16,
+               a_scale: sa + kb, b_scale: sb + kb,
+               a_layout: row, b_layout: col,
+               lda: 128, ldb: 128, ldc: 32, ldd: 32,
+               a_scale_ld: 4, b_scale_ld: 4);
+    kb = kb + 1;
+  }
+}
+
+kernel(block = 32) scaled_tile(a: int8 global*, b: int8 global*, c: float32 global*,
+                               d: float32 global*, sa: float32 global*,
+                               sb: uint16 global*, nb: int32) {
+  var acc: float32[32, 32] layout fragment_c;
+  tile_load(acc, c, ld: 32, rows: 32);
+  var kb: int32 = 0;
+  while (kb < nb) {
+    tensor_mma(a + kb * 32, b + kb * 32, acc, acc, shape: m32n32k32,
+               a_type: i8, b_type: i8, accumulator_type: f32, result_type: f32,
+               a_scale_mode: block32, b_scale_mode: block32,
+               a_scale_type: f32, b_scale_type: f16,
+               a_scale: sa + kb, b_scale: sb + kb,
+               a_layout: row, b_layout: col,
+               lda: 128, ldb: 128,
+               a_scale_ld: 4, b_scale_ld: 4);
+    kb = kb + 1;
+  }
+  acc = max(acc, 0.0);
+  tile_store(d, acc, ld: 32, rows: 32);
+}
+
+kernel(block = 32) scaled_tile_from_zero(a: int8 global*, b: int8 global*,
+                                         d: float32 global*, sa: float32 global*,
+                                         sb: uint16 global*) {
+  var acc: float32[32, 32] layout fragment_c;
+  tensor_mma(a, b, 0.0, acc, shape: m32n32k64,
+             a_type: i8, b_type: i8, accumulator_type: f32, result_type: f32,
+             a_scale_mode: block32, b_scale_mode: block32,
+             a_scale_type: f32, b_scale_type: f16,
+             a_scale: sa, b_scale: sb,
+             a_layout: row, b_layout: col,
+             lda: 128, ldb: 128,
+             a_scale_ld: 4, b_scale_ld: 4);
+  tile_store(d, acc, ld: 32, rows: 32);
+}
+
+fn half_of(x: float32) -> uint16 {
+  var m: float32 = x;
+  var e: int32 = 15;
+  while (m >= 2.0) {
+    m = m * 0.5;
+    e = e + 1;
+  }
+  while (m < 1.0) {
+    m = m * 2.0;
+    e = e - 1;
+  }
+  return (uint16)((e << 10) | (int32)((m - 1.0) * 1024.0));
+}
+
+fn half_value(bits: uint16) -> float32 {
+  var e: int32 = ((int32)bits >> 10) & 31;
+  var m: float32 = 1.0 + (float32)((int32)bits & 1023) / 1024.0;
+  while (e > 15) {
+    m = m * 2.0;
+    e = e - 1;
+  }
+  while (e < 15) {
+    m = m * 0.5;
+    e = e + 1;
+  }
+  return m;
+}
+
+fn fill(a: int8*, b: int8*, c: float32*, sa: float32*, sb: uint16*) {
+  var seed: uint32 = 2463534242;
+  for i in 0..4096 {
+    seed = seed * 1664525 + 1013904223;
+    a[i] = (int8)((int32)(seed >> 24) - 128);
+    seed = seed * 1664525 + 1013904223;
+    b[i] = (int8)((int32)(seed >> 24) - 128);
+  }
+  for i in 0..1024 {
+    c[i] = (float32)((i * 37) % 19) - 9.0;
+  }
+  for i in 0..128 {
+    sa[i] = (float32)((i % 13) + 1) * 0.015625;
+    sb[i] = half_of((float32)((i % 7) + 1) * 0.125);
+  }
+}
+
+fn oracle(a: int8*, b: int8*, start: float32, sa: float32*, sb: uint16*,
+          r: int32, n: int32, blocks: int32) -> float32 {
+  var acc: float64 = (float64)start;
+  for kb in 0..blocks {
+    var dot: int32 = 0;
+    for j in 0..32 {
+      dot = dot + (int32)a[r * 128 + kb * 32 + j] * (int32)b[n * 128 + kb * 32 + j];
+    }
+    acc = acc + (float64)dot * (float64)sa[r * 4 + kb] * (float64)half_value(sb[n * 4 + kb]);
+  }
+  return (float32)acc;
+}
+
+fn close(got: float32, want: float32) -> bool {
+  var gap: float32 = got - want;
+  if (gap < 0.0) { gap = 0.0 - gap; }
+  var size: float32 = want;
+  if (size < 0.0) { size = 0.0 - size; }
+  return gap <= size * 0.0001 + 0.01;
+}
+
+@test fn the_tile_form_gives_the_memory_form_bits() -> int32 {
+  var a: int8[4096];
+  var b: int8[4096];
+  var c: float32[1024];
+  var d0: float32[1024];
+  var d1: float32[1024];
+  var sa: float32[128];
+  var sb: uint16[128];
+  fill(&a[0], &b[0], &c[0], &sa[0], &sb[0]);
+  dispatch scaled_memory[grid: (1, 1, 1), block: (32, 1, 1)](
+      (int8 global*)&a[0], (int8 global*)&b[0], (float32 global*)&c[0],
+      (float32 global*)&d0[0], (float32 global*)&sa[0], (uint16 global*)&sb[0], BLOCKS);
+  dispatch scaled_tile[grid: (1, 1, 1), block: (32, 1, 1)](
+      (int8 global*)&a[0], (int8 global*)&b[0], (float32 global*)&c[0],
+      (float32 global*)&d1[0], (float32 global*)&sa[0], (uint16 global*)&sb[0], BLOCKS);
+  for i in 0..1024 {
+    var want: float32 = d0[i];
+    if (want < 0.0) { want = 0.0; }
+    if (d1[i] != want) { return 1 + i; }
+    if (!close(d0[i], oracle(&a[0], &b[0], c[i], &sa[0], &sb[0], i / 32, i % 32, BLOCKS))) {
+      return 2000 + i;
+    }
+  }
+  return 0;
+}
+
+@test fn a_tile_accumulates_two_blocks_from_zero() -> int32 {
+  var a: int8[4096];
+  var b: int8[4096];
+  var c: float32[1024];
+  var d: float32[1024];
+  var sa: float32[128];
+  var sb: uint16[128];
+  fill(&a[0], &b[0], &c[0], &sa[0], &sb[0]);
+  dispatch scaled_tile_from_zero[grid: (1, 1, 1), block: (32, 1, 1)](
+      (int8 global*)&a[0], (int8 global*)&b[0], (float32 global*)&d[0],
+      (float32 global*)&sa[0], (uint16 global*)&sb[0]);
+  for i in 0..1024 {
+    if (!close(d[i], oracle(&a[0], &b[0], 0.0, &sa[0], &sb[0], i / 32, i % 32, 2))) {
+      return 1 + i;
+    }
+  }
+  return 0;
+}
+
+fn main() -> int32 {
+  if (gpu_init() == 0) { return 99; }
+  var a: int8* = (int8*)malloc(4096);
+  var b: int8* = (int8*)malloc(4096);
+  var c: float32* = (float32*)malloc(4096);
+  var sa: float32* = (float32*)malloc(512);
+  var sb: uint16* = (uint16*)malloc(256);
+  var d0: float32* = (float32*)malloc(4096);
+  var d1: float32* = (float32*)malloc(4096);
+  var d2: float32* = (float32*)malloc(4096);
+  fill(a, b, c, sa, sb);
+  var ga: int64 = gpu_malloc(4096);
+  var gb: int64 = gpu_malloc(4096);
+  var gc: int64 = gpu_malloc(4096);
+  var gsa: int64 = gpu_malloc(512);
+  var gsb: int64 = gpu_malloc(256);
+  var gd: int64 = gpu_malloc(4096);
+  gpu_to_device(ga, (uint8*)a, 4096);
+  gpu_to_device(gb, (uint8*)b, 4096);
+  gpu_to_device(gc, (uint8*)c, 4096);
+  gpu_to_device(gsa, (uint8*)sa, 512);
+  gpu_to_device(gsb, (uint8*)sb, 256);
+  dispatch scaled_memory[grid: (1, 1, 1), block: (32, 1, 1)](ga, gb, gc, gd, gsa, gsb, BLOCKS);
+  gpu_to_host((uint8*)d0, gd, 4096);
+  dispatch scaled_tile[grid: (1, 1, 1), block: (32, 1, 1)](ga, gb, gc, gd, gsa, gsb, BLOCKS);
+  gpu_to_host((uint8*)d1, gd, 4096);
+  dispatch scaled_tile_from_zero[grid: (1, 1, 1), block: (32, 1, 1)](ga, gb, gd, gsa, gsb);
+  gpu_to_host((uint8*)d2, gd, 4096);
+  var wrong: int32 = 0;
+  for i in 0..1024 {
+    var want: float32 = d0[i];
+    if (want < 0.0) { want = 0.0; }
+    if (d1[i] != want) { wrong = wrong + 1; }
+    if (!close(d0[i], oracle(a, b, c[i], sa, sb, i / 32, i % 32, BLOCKS))) { wrong = wrong + 1; }
+    if (!close(d2[i], oracle(a, b, 0.0, sa, sb, i / 32, i % 32, 2))) { wrong = wrong + 1; }
+  }
+  println("block-scaled int8 MMA into a tile: {wrong} wrong");
+  if (wrong != 0) { return 1; }
+  return 0;
+}

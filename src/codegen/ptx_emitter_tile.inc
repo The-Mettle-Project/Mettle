@@ -919,6 +919,63 @@ static void ptx_tile_mma(PtxFn *fn, const IRInstruction *in) {
   }
 }
 
+static void ptx_tile_mma_scaled(PtxFn *fn, const IRInstruction *in) {
+  const MtlcTensorMmaDesc *desc = &IR_TENSOR_MMA(in);
+  PtxTile *d = ptx_tile_operand(fn, &in->dest);
+  PtxTile *c = ptx_tile_operand(fn, &in->arguments[2]);
+  IRInstruction memory_form = *in;
+  IROperand operands[8];
+  MtlcType *types[8];
+  PtxMmaProfile profile;
+  PtxMmaTileMemory memory;
+  char reason[256];
+  char group[24], thread[24];
+  memory_form.arguments = operands;
+  memory_form.argument_types = types;
+  memory_form.argument_count =
+      ir_tile_scaled_mma_memory_operands(in, operands, types);
+  if (!d || (in->arguments[2].kind != IR_OPERAND_FLOAT && !c) ||
+      !memory_form.argument_count) {
+    fn_error(fn, "PTX: malformed block-scaled tile MMA");
+    return;
+  }
+  if (!ptx_select_mma_profile(fn, desc, &profile, reason, sizeof(reason))) {
+    fn_error(fn, "PTX: a block-scaled tile MMA cannot lower m%un%uk%u: %s",
+             (unsigned)desc->m, (unsigned)desc->n, (unsigned)desc->k, reason);
+    return;
+  }
+  if (profile.kind != PTX_MMA_S8_SCALED ||
+      profile.m_tiles * profile.n_tiles * 4 != d->count) {
+    fn_error(fn, "PTX: a block-scaled tile MMA is the int8 block-scaled "
+                 "profile over the whole accumulator tile");
+    return;
+  }
+  fn->tile_accumulator = 1;
+  if (!ptx_mma_prepare_tile_memory(fn, &memory_form, &profile, 0,
+                                   memory_form.argument_count, &memory)) {
+    fn->tile_accumulator = 0;
+    fn_error(fn, "PTX: a block-scaled tile MMA has invalid pointers or "
+                 "stride operands");
+    return;
+  }
+  fn->tile_accumulator = 0;
+  for (int i = 0; i < d->count; i++) {
+    char r[24];
+    ptx_tile_reg(d, i, r);
+    if (!c) {
+      sb_printf(&fn->body, "\tmov.f32 %s, 0f00000000;\n", r);
+    } else if (c != d) {
+      char s[24];
+      ptx_tile_reg(c, i, s);
+      sb_printf(&fn->body, "\tmov.f32 %s, %s;\n", r, s);
+    }
+  }
+  reg_name(PC_B32, fn->tile_group, group);
+  reg_name(PC_B32, fn->tile_thread, thread);
+  ptx_emit_mma_s8_scaled_tile(fn, &memory_form, &profile, &memory, group,
+                              thread, d->base, 0, 0);
+}
+
 static int ptx_tile_ew_op(const char *op) {
   static const char *const ops[] = {
       "fill", "copy", "add", "sub", "mul", "div", "lt",  "le",
@@ -1236,6 +1293,10 @@ static void ptx_emit_tile_view(PtxFn *fn, const IRInstruction *in) {
   }
   if (!strcmp(op, "mma")) {
     ptx_tile_mma(fn, in);
+    return;
+  }
+  if (!strcmp(op, "mma_scaled")) {
+    ptx_tile_mma_scaled(fn, in);
     return;
   }
   dest = ptx_tile_operand(fn, &in->dest);

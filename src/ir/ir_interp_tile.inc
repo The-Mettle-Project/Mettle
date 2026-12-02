@@ -557,6 +557,8 @@ static int ii_tile_mma(IRInterpMachine *machine, IIFrame *frame,
 
 static int ii_exec_tile_view(IRInterpMachine *machine, IIFrame *frame,
                              const IRInstruction *insn);
+static int ii_tile_mma_scaled(IRInterpMachine *machine, IIFrame *frame,
+                              const IRInstruction *insn);
 
 static int ii_tile_check_agreement(IRInterpMachine *machine,
                                    const IRInstruction *insn,
@@ -649,6 +651,7 @@ static int ii_exec_tile_view(IRInterpMachine *machine, IIFrame *frame,
   if (!strcmp(op, "load")) return ii_tile_load_store(machine, frame, insn, 0);
   if (!strcmp(op, "store")) return ii_tile_load_store(machine, frame, insn, 1);
   if (!strcmp(op, "mma")) return ii_tile_mma(machine, frame, insn);
+  if (!strcmp(op, "mma_scaled")) return ii_tile_mma_scaled(machine, frame, insn);
   if (!ii_tile_bind(machine, frame, &insn->dest, insn->value_type, &dest)) {
     return 0;
   }

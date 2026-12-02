@@ -605,6 +605,28 @@ int ir_tile_operand_is_tile(const MtlcType *type) {
          type->view_extents[0] > 0;
 }
 
+size_t ir_tile_scaled_mma_memory_operands(const IRInstruction *view,
+                                          IROperand operands[8],
+                                          MtlcType *types[8]) {
+  static const size_t order[6] = {0, 1, 2, 0, 3, 4};
+  size_t count = 0;
+  if (!view || view->argument_count < 7) return 0;
+  for (size_t i = 0; i < 6; i++) {
+    operands[count] = view->arguments[order[i]];
+    types[count] = view->argument_types ? view->argument_types[order[i]] : NULL;
+    count++;
+  }
+  operands[2] = ir_operand_float_sized(0.0, 32);
+  types[2] = NULL;
+  for (size_t i = 5; i < 7; i++) {
+    if (view->arguments[i].kind == IR_OPERAND_NONE) continue;
+    operands[count] = view->arguments[i];
+    types[count] = view->argument_types ? view->argument_types[i] : NULL;
+    count++;
+  }
+  return count;
+}
+
 int ir_tensor_c_is_zero(const IROperand *operand) {
   return operand && operand->kind == IR_OPERAND_FLOAT &&
          operand->float_value == 0.0 && !signbit(operand->float_value);

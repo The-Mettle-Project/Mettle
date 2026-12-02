@@ -660,6 +660,9 @@ int ir_program_build_gpu_call_graph(const IRProgram *program,
                                     IRGpuCallGraph *graph, char **error);
 void ir_gpu_call_graph_destroy(IRGpuCallGraph *graph);
 void ir_program_lower_uniform_marks(IRProgram *program);
+size_t ir_tile_scaled_mma_memory_operands(const IRInstruction *view,
+                                          IROperand operands[8],
+                                          MtlcType *types[8]);
 int ir_program_bind_device_asm(IRProgram *program, char **error);
 
 size_t ir_function_drop_dead_nops(IRFunction *function);
