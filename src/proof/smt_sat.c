@@ -9,6 +9,7 @@
 #define HEADER_WORDS 4u
 #define FLAG_LEARNT 1u
 #define FLAG_DELETED 2u
+#define Q_NONE 0xffffffffu
 
 typedef struct {
   uint32_t cref;
@@ -33,13 +34,14 @@ struct SatSolver {
   int8_t *lit_val;
   uint32_t *level;
   uint32_t *reason;
-  double *activity;
   uint8_t *polarity;
   uint8_t *seen;
-  uint32_t *heap;
-  double *heap_key;
-  int32_t *heap_index;
-  uint32_t heap_size;
+  uint32_t *q_prev;
+  uint32_t *q_next;
+  uint64_t *q_stamp;
+  uint32_t q_last;
+  uint32_t q_search;
+  uint64_t q_clock;
   WatchList *watches;
   uint32_t *arena;
   size_t arena_size;
@@ -52,8 +54,6 @@ struct SatSolver {
   uint32_t qhead;
   uint32_t *trail_lim;
   uint32_t decision_level;
-  double var_inc;
-  double var_decay;
   float cla_inc;
   int unsat;
   U32Vec learnt_buf;
@@ -82,6 +82,7 @@ struct SatSolver {
   U32Vec hints;
   U32Vec resolved;
   U32Vec removed;
+  U32Vec bumped;
   uint64_t *sort_buf;
   size_t sort_cap;
   uint32_t *trail_pos;
@@ -140,8 +141,7 @@ static inline int lit_value(const SatSolver *s, SatLit l) {
 SatSolver *sat_new(void) {
   SatSolver *s = sat_grow(NULL, sizeof(SatSolver));
   memset(s, 0, sizeof(SatSolver));
-  s->var_inc = 1.0;
-  s->var_decay = 0.8;
+  s->q_last = s->q_search = Q_NONE;
   s->cla_inc = 1.0f;
   s->next_reduce = 2000;
   s->reduce_increment = 300;
@@ -160,15 +160,14 @@ void sat_free(SatSolver *s) {
   free(s->lit_val);
   free(s->level);
   free(s->reason);
-  free(s->activity);
   free(s->polarity);
   free(s->eliminated);
   free(s->frozen);
   free(s->elim_stack.items);
   free(s->seen);
-  free(s->heap);
-  free(s->heap_key);
-  free(s->heap_index);
+  free(s->q_prev);
+  free(s->q_next);
+  free(s->q_stamp);
   free(s->arena);
   free(s->clauses.items);
   free(s->learnts.items);
@@ -181,6 +180,7 @@ void sat_free(SatSolver *s) {
   free(s->hints.items);
   free(s->resolved.items);
   free(s->removed.items);
+  free(s->bumped.items);
   free(s->sort_buf);
   free(s->trail_pos);
   free(s->proof.items);
@@ -192,63 +192,54 @@ void sat_enable_proof(SatSolver *s) { s->proof_enabled = 1; }
 
 uint32_t sat_var_count(const SatSolver *s) { return s->vars; }
 
-static void heap_put(SatSolver *s, uint32_t i, uint32_t v, double key) {
-  s->heap[i] = v;
-  s->heap_key[i] = key;
-  s->heap_index[v] = (int32_t)i;
+static void q_unlink(SatSolver *s, uint32_t v) {
+  uint32_t p = s->q_prev[v], n = s->q_next[v];
+  if (p != Q_NONE) {
+    s->q_next[p] = n;
+  }
+  if (n != Q_NONE) {
+    s->q_prev[n] = p;
+  } else {
+    s->q_last = p;
+  }
+  if (s->q_search == v) {
+    s->q_search = p != Q_NONE ? p : n;
+  }
+  s->q_prev[v] = s->q_next[v] = Q_NONE;
 }
 
-static void heap_up(SatSolver *s, uint32_t i) {
-  uint32_t v = s->heap[i];
-  double key = s->heap_key[i];
-  while (i > 0) {
-    uint32_t p = (i - 1u) >> 1;
-    if (!(key > s->heap_key[p])) {
-      break;
-    }
-    heap_put(s, i, s->heap[p], s->heap_key[p]);
-    i = p;
+static void q_append(SatSolver *s, uint32_t v) {
+  s->q_stamp[v] = ++s->q_clock;
+  s->q_prev[v] = s->q_last;
+  s->q_next[v] = Q_NONE;
+  if (s->q_last != Q_NONE) {
+    s->q_next[s->q_last] = v;
   }
-  heap_put(s, i, v, key);
+  s->q_last = v;
 }
 
-static void heap_down(SatSolver *s, uint32_t i) {
-  uint32_t v = s->heap[i];
-  double key = s->heap_key[i];
-  for (;;) {
-    uint32_t c = 2u * i + 1u;
-    if (c >= s->heap_size) {
-      break;
-    }
-    if (c + 1u < s->heap_size && s->heap_key[c + 1u] > s->heap_key[c]) {
-      c++;
-    }
-    if (!(s->heap_key[c] > key)) {
-      break;
-    }
-    heap_put(s, i, s->heap[c], s->heap_key[c]);
-    i = c;
+static void q_note_unassigned(SatSolver *s, uint32_t v) {
+  if (s->q_search == Q_NONE || s->q_stamp[v] > s->q_stamp[s->q_search]) {
+    s->q_search = v;
   }
-  heap_put(s, i, v, key);
 }
 
-static void heap_insert(SatSolver *s, uint32_t v) {
-  if (s->heap_index[v] >= 0) {
-    return;
+static void q_bump(SatSolver *s, uint32_t v) {
+  if (s->q_last != v) {
+    q_unlink(s, v);
+    q_append(s, v);
   }
-  heap_put(s, s->heap_size, v, s->activity[v]);
-  s->heap_size++;
-  heap_up(s, s->heap_size - 1u);
+  if (s->lit_val[2u * v] == 0) {
+    s->q_search = v;
+  }
 }
 
-static uint32_t heap_pop(SatSolver *s) {
-  uint32_t v = s->heap[0];
-  s->heap_size--;
-  s->heap_index[v] = -1;
-  if (s->heap_size) {
-    heap_put(s, 0, s->heap[s->heap_size], s->heap_key[s->heap_size]);
-    heap_down(s, 0);
+static uint32_t q_next_unassigned(SatSolver *s) {
+  uint32_t v = s->q_search;
+  while (v != Q_NONE && (s->lit_val[2u * v] != 0 || s->eliminated[v])) {
+    v = s->q_prev[v];
   }
+  s->q_search = v;
   return v;
 }
 
@@ -259,15 +250,14 @@ uint32_t sat_new_var(SatSolver *s) {
     s->lit_val = sat_grow(s->lit_val, (size_t)cap * 2u);
     s->level = sat_grow(s->level, cap * sizeof(uint32_t));
     s->reason = sat_grow(s->reason, cap * sizeof(uint32_t));
-    s->activity = sat_grow(s->activity, cap * sizeof(double));
     s->polarity = sat_grow(s->polarity, cap);
     s->trail_pos = sat_grow(s->trail_pos, cap * sizeof(uint32_t));
     s->eliminated = sat_grow(s->eliminated, cap);
     s->frozen = sat_grow(s->frozen, cap);
     s->seen = sat_grow(s->seen, cap);
-    s->heap = sat_grow(s->heap, cap * sizeof(uint32_t));
-    s->heap_key = sat_grow(s->heap_key, cap * sizeof(double));
-    s->heap_index = sat_grow(s->heap_index, cap * sizeof(int32_t));
+    s->q_prev = sat_grow(s->q_prev, cap * sizeof(uint32_t));
+    s->q_next = sat_grow(s->q_next, cap * sizeof(uint32_t));
+    s->q_stamp = sat_grow(s->q_stamp, cap * sizeof(uint64_t));
     s->watches = sat_grow(s->watches, (size_t)cap * 2u * sizeof(WatchList));
     s->trail = sat_grow(s->trail, cap * sizeof(SatLit));
     s->trail_lim = sat_grow(s->trail_lim, (cap + 1u) * sizeof(uint32_t));
@@ -278,15 +268,14 @@ uint32_t sat_new_var(SatSolver *s) {
   s->lit_val[2u * v + 1u] = 0;
   s->level[v] = 0;
   s->reason[v] = CREF_NONE;
-  s->activity[v] = 0.0;
   s->polarity[v] = 1;
   s->trail_pos[v] = 0;
   s->eliminated[v] = 0;
   s->frozen[v] = 0;
   s->seen[v] = 0;
-  s->heap_index[v] = -1;
   memset(&s->watches[2u * v], 0, 2u * sizeof(WatchList));
-  heap_insert(s, v);
+  q_append(s, v);
+  q_note_unassigned(s, v);
   return v;
 }
 
@@ -582,20 +571,7 @@ static uint32_t propagate(SatSolver *s) {
 }
 
 static void var_bump(SatSolver *s, uint32_t v) {
-  s->activity[v] += s->var_inc;
-  if (s->activity[v] > 1e100) {
-    for (uint32_t i = 0; i < s->vars; i++) {
-      s->activity[i] *= 1e-100;
-    }
-    for (uint32_t i = 0; i < s->heap_size; i++) {
-      s->heap_key[i] *= 1e-100;
-    }
-    s->var_inc *= 1e-100;
-  }
-  if (s->heap_index[v] >= 0) {
-    s->heap_key[s->heap_index[v]] = s->activity[v];
-    heap_up(s, (uint32_t)s->heap_index[v]);
-  }
+  vec_push(&s->bumped, v);
 }
 
 static void clause_bump(SatSolver *s, uint32_t c) {
@@ -860,7 +836,7 @@ static void backtrack(SatSolver *s, uint32_t level) {
     s->lit_val[l ^ 1u] = 0;
     s->reason[v] = CREF_NONE;
     s->polarity[v] = (uint8_t)SAT_SIGN(l);
-    heap_insert(s, v);
+    q_note_unassigned(s, v);
   }
   s->trail_size = lim;
   s->qhead = lim;
@@ -885,6 +861,35 @@ static void clause_delete(SatSolver *s, uint32_t c) {
 }
 
 static SatSolver *g_sort_solver;
+
+static int bump_compare(const void *a, const void *b) {
+  uint64_t x = g_sort_solver->q_stamp[*(const uint32_t *)a];
+  uint64_t y = g_sort_solver->q_stamp[*(const uint32_t *)b];
+  return x < y ? -1 : x > y;
+}
+
+static void q_flush_bumps(SatSolver *s) {
+  uint32_t *v = s->bumped.items;
+  size_t n = s->bumped.count;
+  if (n > 16u) {
+    g_sort_solver = s;
+    qsort(v, n, sizeof(uint32_t), bump_compare);
+  } else {
+    for (size_t i = 1; i < n; i++) {
+      uint32_t x = v[i];
+      size_t k = i;
+      while (k > 0 && s->q_stamp[v[k - 1u]] > s->q_stamp[x]) {
+        v[k] = v[k - 1u];
+        k--;
+      }
+      v[k] = x;
+    }
+  }
+  for (size_t i = 0; i < n; i++) {
+    q_bump(s, v[i]);
+  }
+  s->bumped.count = 0;
+}
 
 static int learnt_compare(const void *a, const void *b) {
   uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
@@ -994,13 +999,8 @@ static void simplify_db(SatSolver *s) {
 }
 
 static SatLit pick_branch(SatSolver *s) {
-  while (s->heap_size) {
-    uint32_t v = heap_pop(s);
-    if (s->lit_val[2u * v] == 0 && !s->eliminated[v]) {
-      return SAT_LIT(v, s->polarity[v]);
-    }
-  }
-  return 0xffffffffu;
+  uint32_t v = q_next_unassigned(s);
+  return v == Q_NONE ? 0xffffffffu : SAT_LIT(v, s->polarity[v]);
 }
 
 static int should_restart(SatSolver *s) {
@@ -1009,20 +1009,14 @@ static int should_restart(SatSolver *s) {
 }
 
 static uint32_t restart_level(SatSolver *s) {
-  while (s->heap_size) {
-    uint32_t v = s->heap[0];
-    if (s->lit_val[2u * v] == 0 && !s->eliminated[v]) {
-      break;
-    }
-    heap_pop(s);
-  }
-  if (!s->heap_size) {
+  uint32_t next = q_next_unassigned(s);
+  if (next == Q_NONE) {
     return 0;
   }
-  double next = s->activity[s->heap[0]];
   uint32_t level = 0;
   while (level < s->decision_level &&
-         s->activity[SAT_VAR(s->trail[s->trail_lim[level]])] > next) {
+         s->q_stamp[SAT_VAR(s->trail[s->trail_lim[level]])] >
+             s->q_stamp[next]) {
     level++;
   }
   return level;
@@ -1279,6 +1273,7 @@ static int try_eliminate(SatSolver *s, Occ *o, uint32_t v, U32Vec *tmp) {
     }
   }
   s->eliminated[v] = 1;
+  q_unlink(s, v);
   return 1;
 }
 
@@ -1425,6 +1420,7 @@ int sat_solve(SatSolver *s, uint64_t conflict_limit) {
       }
       uint32_t level, lbd;
       analyze(s, conflict, &level, &lbd);
+      q_flush_bumps(s);
       backtrack(s, level);
       SatLit *lits = s->learnt_buf.items;
       uint32_t n = (uint32_t)s->learnt_buf.count;
@@ -1440,10 +1436,6 @@ int sat_solve(SatSolver *s, uint64_t conflict_limit) {
         attach(s, c);
         clause_bump(s, c);
         enqueue(s, lits[0], c);
-      }
-      s->var_inc /= s->var_decay;
-      if (s->stats.conflicts % 5000u == 0 && s->var_decay < 0.95) {
-        s->var_decay += 0.01;
       }
       s->cla_inc /= 0.999f;
       double l = (double)lbd;

@@ -5072,7 +5072,7 @@ try {
   if ($out -notmatch "370 multiplications classified by cg_strength_classify: 370 proved, 0 refuted") { throw "strength table proof summary changed: $out" }
   $out = & $CompilerPath smt "tests/smt_bitvector.smt2" 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) { throw "mettle smt failed: $out" }
-  $expected = "strength reduction\s+unsat\s+magic division without the fixup\s+sat\s+\(\(x #x9d7fffff\)\)\s+read over write\s+unsat\s+uninterpreted function congruence\s+unsat\s+a satisfiable store\s+sat"
+  $expected = "strength reduction\s+unsat\s+magic division without the fixup\s+sat\s+\(\(x #x56b617ff\)\)\s+read over write\s+unsat\s+uninterpreted function congruence\s+unsat\s+a satisfiable store\s+sat"
   if ($out -notmatch $expected) { throw "mettle smt answers changed: $out" }
   $out = & $CompilerPath smt "tests/smt_float.smt2" 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) { throw "mettle smt failed on floats: $out" }

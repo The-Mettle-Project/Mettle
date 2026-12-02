@@ -604,10 +604,134 @@ static void note_sat_stats(SmtSolver *s, SatSolver *sat) {
   s->stats.restarts = ss.restarts;
 }
 
+static int fact_atom(const SmtCtx *ctx, SmtTerm t) {
+  switch ((SmtKind)ctx->nodes[t].kind) {
+  case SMT_K_EQ:
+  case SMT_K_BVULT:
+  case SMT_K_BVULE:
+  case SMT_K_BVSLT:
+  case SMT_K_BVSLE:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+static int replace_opaque(const SmtCtx *ctx, SmtTerm t) {
+  SmtKind k = (SmtKind)ctx->nodes[t].kind;
+  return k == SMT_K_APPLY || k == SMT_K_FORALL || k == SMT_K_EXISTS ||
+         ctx->nodes[t].nargs > 3u;
+}
+
+static SmtTerm replace_known(const SmtCtx *ctx, const SmtMap *done,
+                             SmtTerm t) {
+  if (ctx->nodes[t].nargs == 0) {
+    return t;
+  }
+  return smt_map_get(done, t);
+}
+
+static SmtTerm replace_node(SmtCtx *ctx, const SmtMap *done, SmtTerm t) {
+  const SmtNode *n = &ctx->nodes[t];
+  SmtKind k = (SmtKind)n->kind;
+  unsigned nargs = n->nargs;
+  uint32_t p0 = n->p0, p1 = n->p1;
+  SmtTerm args[3];
+  int changed = 0;
+  for (unsigned i = 0; i < nargs; i++) {
+    SmtTerm a = smt_arg(ctx, t, i);
+    args[i] = replace_known(ctx, done, a);
+    changed |= args[i] != a;
+  }
+  if (!changed) {
+    return t;
+  }
+  if (k == SMT_K_EXTRACT) {
+    return smt_extract(ctx, args[0], p0, p1);
+  }
+  if (k == SMT_K_ZEXT) {
+    return smt_zext(ctx, args[0], p0);
+  }
+  if (k == SMT_K_SEXT) {
+    return smt_sext(ctx, args[0], p0);
+  }
+  return smt_mk(ctx, k, nargs, args);
+}
+
+static SmtTerm replace_terms(SmtCtx *ctx, SmtTerm root, const SmtMap *facts) {
+  SmtMap done;
+  smt_map_init(&done);
+  size_t depth = 0, cap = 256u;
+  SmtTerm *stack = malloc(cap * sizeof(SmtTerm));
+  stack[depth++] = root;
+  while (depth) {
+    SmtTerm t = stack[depth - 1u];
+    if (replace_known(ctx, &done, t)) {
+      depth--;
+      continue;
+    }
+    SmtTerm fixed = smt_map_get(facts, t);
+    if (fixed || replace_opaque(ctx, t)) {
+      smt_map_put(&done, t, fixed ? fixed : t);
+      depth--;
+      continue;
+    }
+    int ready = 1;
+    for (unsigned i = ctx->nodes[t].nargs; i-- > 0;) {
+      SmtTerm a = smt_arg(ctx, t, i);
+      if (!replace_known(ctx, &done, a)) {
+        if (depth == cap) {
+          cap *= 2u;
+          stack = realloc(stack, cap * sizeof(SmtTerm));
+        }
+        stack[depth++] = a;
+        ready = 0;
+      }
+    }
+    if (ready) {
+      smt_map_put(&done, t, replace_node(ctx, &done, t));
+      depth--;
+    }
+  }
+  free(stack);
+  SmtTerm out = replace_known(ctx, &done, root);
+  smt_map_free(&done);
+  return out;
+}
+
+static SmtTerm propagate_facts(SmtCtx *ctx, SmtTerm formula) {
+  SmtTerm conj[4096];
+  uint32_t n = 0;
+  collect_conjuncts(ctx, formula, conj, &n, 4096);
+  SmtMap facts;
+  smt_map_init(&facts);
+  uint32_t kept = 0;
+  for (uint32_t i = 0; i < n; i++) {
+    SmtTerm c = conj[i];
+    if (ctx->nodes[c].kind == SMT_K_NOT && fact_atom(ctx, smt_arg(ctx, c, 0))) {
+      smt_map_put(&facts, smt_arg(ctx, c, 0), ctx->bool_false);
+      conj[kept++] = c;
+    } else if (fact_atom(ctx, c)) {
+      smt_map_put(&facts, c, ctx->bool_true);
+      conj[kept++] = c;
+    }
+  }
+  if (!kept) {
+    smt_map_free(&facts);
+    return formula;
+  }
+  SmtTerm out = replace_terms(ctx, formula, &facts);
+  smt_map_free(&facts);
+  for (uint32_t i = 0; i < kept; i++) {
+    out = smt_and(ctx, out, conj[i]);
+  }
+  return out;
+}
+
 static SmtTerm simplify_rounds(SmtSolver *s, SmtTerm whole,
                                Substitutions *subs) {
   SmtCtx *ctx = s->ctx;
-  whole = eliminate_equalities(ctx, whole, subs);
+  whole = propagate_facts(ctx, eliminate_equalities(ctx, whole, subs));
   for (unsigned round = 0; s->normalize && round < 4u; round++) {
     SmtTerm normal = smt_normalize(ctx, whole);
     uint64_t plain_size = smt_circuit_size(ctx, whole);
@@ -616,8 +740,9 @@ static SmtTerm simplify_rounds(SmtSolver *s, SmtTerm whole,
       break;
     }
     uint32_t before = subs->count;
-    whole = eliminate_equalities(ctx, normal, subs);
-    if (subs->count == before) {
+    SmtTerm eliminated = eliminate_equalities(ctx, normal, subs);
+    whole = propagate_facts(ctx, eliminated);
+    if (subs->count == before && whole == eliminated) {
       break;
     }
   }
