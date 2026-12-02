@@ -135,7 +135,9 @@ after `mettle` on the opening fence select the check:
 - `run`: as above, then the program runs and exits with status 0, and its
   standard output equals the `text` block that follows; `exit=N` expects
   status N
-- `reject CODE`: translation fails and the first error has that code
+- `reject CODE`: translation fails and the first error has that code;
+  `reject none` is for the errors `mettle` reports without a code, those of
+  theorems, rewrite rules, `asm` blocks and device code generation
 - `warn CODE`: translation succeeds and reports a warning with that code
 - `fault`: the program runs and exits with a nonzero status, and each line of
   the `text` block that follows appears in its output; `absent=WORD` requires
@@ -149,7 +151,10 @@ host. `eol=crlf` writes the module with CRLF line ends and `start=bom`
 prefixes a UTF-8 byte order mark.
 
 The checker reports an error when a rule has no example, unless
-[unchecked.txt](unchecked.txt) lists the rule with the reason.
+[unchecked.txt](unchecked.txt) lists the rule with the reason. It also parses
+each example that must translate with the grammar of section 1.5.4
+(`tools/spec/grammar.py`), and `--corpus` parses `stdlib`, `examples` and the
+registry packages the same way.
 
 ### 1.5.3 Defects
 

@@ -13,6 +13,9 @@ frontend can drive instead. The documentation is organized the same way.
 
 ## The language
 
+- [The standard](../spec/README.md): the language's rules, each with examples
+  the suite runs.
+
 - [Lexical structure](lexical-structure.md): comments, names, literals,
   keywords.
 - [Types](types.md): the type system, sizes, and conversions, and what a

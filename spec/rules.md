@@ -177,6 +177,7 @@ Every rule in the standard, in chapter order. `tools/spec/check.py --write` gene
 - `expr.call.function-value` in [6. Expressions](06-expressions.md)
 - `expr.call.method` in [6. Expressions](06-expressions.md)
 - `expr.literal.array` in [6. Expressions](06-expressions.md)
+- `expr.literal.repeat` in [6. Expressions](06-expressions.md)
 - `expr.literal.struct` in [6. Expressions](06-expressions.md)
 - `expr.new.one` in [6. Expressions](06-expressions.md)
 - `expr.new.many` in [6. Expressions](06-expressions.md)
@@ -229,3 +230,115 @@ Every rule in the standard, in chapter order. `tools/spec/check.py --write` gene
 - `stmt.value.diverge` in [7. Statements](07-statements.md)
 - `stmt.value.loop` in [7. Statements](07-statements.md)
 - `stmt.value.function` in [7. Statements](07-statements.md)
+
+## 8. Generics and traits
+
+- `gen.param.instance` in [8. Generics and traits](08-generics.md)
+- `gen.param.enum` in [8. Generics and traits](08-generics.md)
+- `gen.infer.argument` in [8. Generics and traits](08-generics.md)
+- `gen.infer.conflict` in [8. Generics and traits](08-generics.md)
+- `gen.infer.angle` in [8. Generics and traits](08-generics.md)
+- `gen.method.receiver` in [8. Generics and traits](08-generics.md)
+- `gen.trait.bound` in [8. Generics and traits](08-generics.md)
+- `gen.trait.method` in [8. Generics and traits](08-generics.md)
+
+## 9. Ownership
+
+- `own.type.drop` in [9. Ownership](09-ownership.md)
+- `own.drop.method` in [9. Ownership](09-ownership.md)
+- `own.drop.scope` in [9. Ownership](09-ownership.md)
+- `own.drop.assign` in [9. Ownership](09-ownership.md)
+- `own.drop.fields` in [9. Ownership](09-ownership.md)
+- `own.drop.zero` in [9. Ownership](09-ownership.md)
+- `own.drop.temporary` in [9. Ownership](09-ownership.md)
+- `own.move.sites` in [9. Ownership](09-ownership.md)
+- `own.move.conditional` in [9. Ownership](09-ownership.md)
+- `own.move.partial` in [9. Ownership](09-ownership.md)
+- `own.move.indirect` in [9. Ownership](09-ownership.md)
+- `own.drop.builtin` in [9. Ownership](09-ownership.md)
+- `own.drop.defer` in [9. Ownership](09-ownership.md)
+- `own.string.local` in [9. Ownership](09-ownership.md)
+- `own.string.foreign` in [9. Ownership](09-ownership.md)
+- `own.explicit.insert` in [9. Ownership](09-ownership.md)
+
+## 10. Declared types and deadlines
+
+- `ref.type.predicate` in [10. Declared types and deadlines](10-declared-types.md)
+- `ref.type.read` in [10. Declared types and deadlines](10-declared-types.md)
+- `ref.type.prove` in [10. Declared types and deadlines](10-declared-types.md)
+- `ref.type.minimum` in [10. Declared types and deadlines](10-declared-types.md)
+- `ref.type.write` in [10. Declared types and deadlines](10-declared-types.md)
+- `ref.unit.distinct` in [10. Declared types and deadlines](10-declared-types.md)
+- `ref.struct.write` in [10. Declared types and deadlines](10-declared-types.md)
+- `ref.relation.scope` in [10. Declared types and deadlines](10-declared-types.md)
+- `ref.check.delete` in [10. Declared types and deadlines](10-declared-types.md)
+- `ref.deadline.bound` in [10. Declared types and deadlines](10-declared-types.md)
+
+## 11. Effects
+
+- `eff.perform.infer` in [11. Effects](11-effects.md)
+- `eff.forbid.reach` in [11. Effects](11-effects.md)
+- `eff.extern.trust` in [11. Effects](11-effects.md)
+- `eff.require.provide` in [11. Effects](11-effects.md)
+- `eff.share.order` in [11. Effects](11-effects.md)
+- `eff.type.closed` in [11. Effects](11-effects.md)
+- `eff.type.no-body` in [11. Effects](11-effects.md)
+
+## 12. Compile-time evaluation
+
+- `ct.for.expand` in [12. Compile-time evaluation](12-compile-time.md)
+- `ct.for.sequence` in [12. Compile-time evaluation](12-compile-time.md)
+- `ct.for.name` in [12. Compile-time evaluation](12-compile-time.md)
+- `ct.for.rounds` in [12. Compile-time evaluation](12-compile-time.md)
+- `ct.type.members` in [12. Compile-time evaluation](12-compile-time.md)
+- `ct.type.no-runtime` in [12. Compile-time evaluation](12-compile-time.md)
+- `ct.text.join` in [12. Compile-time evaluation](12-compile-time.md)
+- `ct.eval.call` in [12. Compile-time evaluation](12-compile-time.md)
+- `ct.test.pass` in [12. Compile-time evaluation](12-compile-time.md)
+- `ct.rewrite.sound` in [12. Compile-time evaluation](12-compile-time.md)
+- `ct.theorem.claim` in [12. Compile-time evaluation](12-compile-time.md)
+- `ct.prove.site` in [12. Compile-time evaluation](12-compile-time.md)
+- `ct.reference.twin` in [12. Compile-time evaluation](12-compile-time.md)
+
+## 13. Foreign interface and machine access
+
+- `ffi.extern.function` in [13. Foreign interface and machine access](13-foreign.md)
+- `ffi.extern.link` in [13. Foreign interface and machine access](13-foreign.md)
+- `ffi.extern.variable` in [13. Foreign interface and machine access](13-foreign.md)
+- `ffi.extern.mismatch` in [13. Foreign interface and machine access](13-foreign.md)
+- `ffi.extern.variadic` in [13. Foreign interface and machine access](13-foreign.md)
+- `ffi.variadic.define` in [13. Foreign interface and machine access](13-foreign.md)
+- `ffi.type.string` in [13. Foreign interface and machine access](13-foreign.md)
+- `ffi.type.struct` in [13. Foreign interface and machine access](13-foreign.md)
+- `ffi.export.symbol` in [13. Foreign interface and machine access](13-foreign.md)
+- `ffi.syscall.call` in [13. Foreign interface and machine access](13-foreign.md)
+- `ffi.asm.block` in [13. Foreign interface and machine access](13-foreign.md)
+- `ffi.asm.barrier` in [13. Foreign interface and machine access](13-foreign.md)
+- `ffi.naked.body` in [13. Foreign interface and machine access](13-foreign.md)
+
+## 14. Device code
+
+- `dev.kernel.entry` in [14. Device code](14-device.md)
+- `dev.launch.grid` in [14. Device code](14-device.md)
+- `dev.launch.check` in [14. Device code](14-device.md)
+- `dev.index.builtin` in [14. Device code](14-device.md)
+- `dev.call.limit` in [14. Device code](14-device.md)
+- `dev.space.variable` in [14. Device code](14-device.md)
+- `dev.space.pointer` in [14. Device code](14-device.md)
+- `dev.space.align` in [14. Device code](14-device.md)
+- `dev.order.race` in [14. Device code](14-device.md)
+- `dev.barrier.meet` in [14. Device code](14-device.md)
+- `dev.barrier.uniform` in [14. Device code](14-device.md)
+- `dev.layout.type` in [14. Device code](14-device.md)
+
+## 15. Undefined behaviour
+
+- `beh.undefined.bounds` in [15. Undefined behaviour](15-undefined.md)
+- `beh.undefined.lifetime` in [15. Undefined behaviour](15-undefined.md)
+- `beh.undefined.null` in [15. Undefined behaviour](15-undefined.md)
+- `beh.undefined.align` in [15. Undefined behaviour](15-undefined.md)
+- `beh.undefined.const` in [15. Undefined behaviour](15-undefined.md)
+- `beh.undefined.race` in [15. Undefined behaviour](15-undefined.md)
+- `beh.undefined.extern` in [15. Undefined behaviour](15-undefined.md)
+- `beh.undefined.asm` in [15. Undefined behaviour](15-undefined.md)
+- `beh.undefined.noreturn` in [15. Undefined behaviour](15-undefined.md)

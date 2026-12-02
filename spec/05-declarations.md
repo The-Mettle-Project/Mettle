@@ -1,15 +1,16 @@
 # 5. Declarations
 
 ```ebnf
-module = { declaration } ;
+module = { declaration | ";" } end-of-module ;
 declaration = import-declaration
             | { decorator } [ "export" ] item ;
-item = function-declaration | variable-declaration | struct-declaration
-     | enum-declaration | trait-declaration | impl-declaration
-     | type-declaration | effect-declaration | extern-declaration
-     | rewrite-declaration | theorem-declaration | comptime-for ;
+item = function-declaration | kernel-declaration | variable-declaration
+     | struct-declaration | enum-declaration | trait-declaration
+     | impl-declaration | type-declaration | effect-declaration
+     | extern-declaration | rewrite-declaration | theorem-declaration
+     | comptime-for ;
 decorator = "@" name [ "!" ] [ "(" [ decorator-argument { "," decorator-argument } ] ")" ] ;
-decorator-argument = name | number ;
+decorator-argument = name | number | string-literal ;
 ```
 
 Chapter 3 defines `import-declaration` and `export`. Traits and `impl` are in
@@ -74,7 +75,7 @@ return 1;
 
 ```ebnf
 variable-declaration = ( "var" | "const" ) declared-name [ ":" type ] [ "=" expression ] end ;
-declared-name = name | composed-name ;
+declared-name = composed-name | name ;
 ```
 
 `decl.var.form` A variable declaration has a type, an initializer, or both.
@@ -332,9 +333,12 @@ fn main() -> int32 {
 function-declaration = "fn" declared-name [ type-parameters ] "(" [ parameters ] ")"
                        [ ( "->" | ":" ) results ] { function-clause } function-body ;
 parameters = parameter { "," parameter } [ "," ".." ] ;
-parameter = name ":" ( type | ".." ) ;
-results = type | "(" type { "," type } ")" ;
-function-body = block | "=" expression end | end ;
+parameter = name ":" ( ".." | type ) ;
+results = "(" type "," type { "," type } ")" | type ;
+function-body = block [ ";" ]
+              | "=" string-literal ( block | end )
+              | "=" expression [ end ]
+              | end ;
 ```
 
 Chapter 8 defines `type-parameters`. `function-clause` covers `where` bounds
@@ -496,9 +500,10 @@ fn main(argc: int32, argv: cstring*) -> int32 {
 ## 5.5 Structs
 
 ```ebnf
-struct-declaration = "struct" declared-name [ type-parameters ] "{" { struct-member } "}" ;
-struct-member = name ":" type end
-              | "method" name "(" [ parameters ] ")" [ "->" type ] block ;
+struct-declaration = "struct" declared-name [ type-parameters ] [ where-bounds ] "{" { struct-member } "}" ;
+struct-member = "method" name "(" [ parameters ] ")" [ ( "->" | ":" ) type ] { effect-clause } block
+              | name ":" type end
+              | ";" ;
 ```
 
 `decl.struct.fields` A struct declares its fields in order
@@ -592,8 +597,8 @@ fn main() -> int32 {
 ## 5.6 Enums
 
 ```ebnf
-enum-declaration = "enum" name [ "<" name { "," name } ">" ] "{" [ variant { ( "," | end-of-line ) variant } [ "," ] ] "}" ;
-variant = name [ "(" type ")" ] [ "=" expression ] ;
+enum-declaration = "enum" declared-name [ "<" name { "," name } ">" ] "{" { variant [ "," ] } "}" ;
+variant = declared-name [ "(" type ")" ] [ "=" expression ] ;
 ```
 
 `decl.enum.variants` The variants of an enum have distinct names. A plain

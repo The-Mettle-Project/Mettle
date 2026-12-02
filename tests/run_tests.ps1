@@ -8341,6 +8341,53 @@ catch {
   Write-CaseResult -Name "answers_agree_across_levels" -Passed $false -Reason $_.Exception.Message
 }
 
+# An optimized build interprets functions on generated inputs. Enforce: none of
+# those runs, nor --pgo's run of main, opens or writes a file.
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $hostDir = Join-Path $tmpDir "build_touches_no_files"
+  if (Test-Path $hostDir) { Remove-Item -Recurse -Force $hostDir }
+  New-Item -ItemType Directory -Force $hostDir | Out-Null
+  $hostSource = (Resolve-Path "tests/test_build_touches_no_files.mettle").Path
+  $hostCompiler = (Resolve-Path $CompilerPath).Path
+  Push-Location $hostDir
+  try {
+    foreach ($hostFlag in @("--verify", "--pgo", "--release")) {
+      $hostOut = & $hostCompiler $hostFlag --build --quiet $hostSource -o probe.exe 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { throw "$hostFlag did not build: $hostOut" }
+    }
+  }
+  finally { Pop-Location }
+  $hostFiles = @(Get-ChildItem $hostDir -File | Where-Object { $_.Name -notmatch '^probe(\.|$)' })
+  if ($hostFiles.Count -gt 0) { throw "the build wrote $($hostFiles[0].Name)" }
+  Write-CaseResult -Name "build_touches_no_files" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "build_touches_no_files" -Passed $false -Reason $_.Exception.Message
+}
+
+# Chapters 1 to 15 of spec/ are examples the compiler has to agree with.
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $specPython = Get-Command python -ErrorAction SilentlyContinue
+  if (-not $specPython) { $specPython = Get-Command python3 -ErrorAction SilentlyContinue }
+  if (-not $specPython) {
+    Write-CaseResult -Name "standard_examples" -Passed $true -Reason "python not found; skipped"
+  }
+  else {
+    $specOut = & $specPython.Source "tools/spec/check.py" --compiler $CompilerPath 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "the standard and the compiler disagree:`n$specOut" }
+    Write-CaseResult -Name "standard_examples" -Passed $true
+  }
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "standard_examples" -Passed $false -Reason $_.Exception.Message
+}
+
 # Every tests/*.mettle is named by some harness, and the ones no other harness
 # names are named by a manifest. A fixture nothing runs is not a test: 45 of
 # them had accumulated, and one had been failing the whole time.

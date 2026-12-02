@@ -74,6 +74,8 @@ fn main() -> int32 {
 
 ```ebnf
 source = { white-space | comment | token } ;
+end-of-line = ? a line feed that rule lex.line.end keeps as a token ? ;
+end-of-module = ? the end of the module ? ;
 token = word | number | char-literal | string-literal | punctuation ;
 white-space = " " | ? HT ? | ? LF ? | ? CR ? | ? VT ? | ? FF ? ;
 ```

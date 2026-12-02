@@ -5,7 +5,9 @@ type = "volatile" type
      | "(" type ")" { "*" } { array-suffix }
      | function-type
      | type-name [ type-arguments ] [ space-qualifiers ] { "*" } { array-suffix } ;
-type-name = name { "." name } ;
+type-name = type-word { "." type-word } ;
+type-word = name | "float32" | "float64" | "int8" | "int16" | "int32" | "int64"
+          | "string" | "uint8" | "uint16" | "uint32" | "uint64" ;
 type-arguments = "<" type { "," type } ">" ;
 array-suffix = "[" ".." "]"
              | "[" "]"

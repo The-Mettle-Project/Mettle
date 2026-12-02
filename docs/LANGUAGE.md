@@ -45,6 +45,8 @@ frontend, see [Writing a frontend](embedding.md).
 
 ## Reference
 
+- [The standard](../spec/README.md)
+
 23. [Quick reference](quick-reference.md)
 24. [Known limitations](known-limitations.md)
 

@@ -2,24 +2,26 @@
 
 ```ebnf
 block = "{" { statement } "}" ;
-statement = variable-declaration
+statement = variable-declaration | device-variable
           | if-statement | while-statement | for-statement
           | switch-statement | match-statement
-          | labeled-statement
+          | decorated-statement | labeled-statement
           | return-statement | break-statement | continue-statement
           | defer-statement | fallthrough-statement
           | comptime-for | asm-block
+          | barrier-statement | dispatch-statement
           | block
           | assignment
           | expression end
           | ";" ;
-end = ";" | end-of-line ;
+end = ";" | end-of-line | ! ! "}" | end-of-module ;
 assignment = place assignment-operator expression end
            | place ( "++" | "--" ) end
-           | "(" place { "," place } ")" "=" expression end ;
+           | ( "++" | "--" ) place end ;
 assignment-operator = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|="
                     | "^=" | "<<=" | ">>=" ;
 place = unary-expression ;
+decorated-statement = decorator { decorator } statement ;
 ```
 
 The last statement of a block may omit its `end` before `}`. Chapter 5
@@ -265,8 +267,10 @@ fn main() -> int32 {
 ## 7.3 if
 
 ```ebnf
-if-statement = "if" condition block [ "else" ( if-statement | block ) ] ;
-condition = "(" expression ")" | expression ;
+if-statement = "if" conditional [ "else" body ] ;
+conditional = "(" expression ")" body | expression block ;
+body = block | statement ;
+condition = expression ;
 ```
 
 `stmt.if.condition` The condition converts implicitly to `bool`
@@ -303,12 +307,16 @@ fn main() -> int32 {
 ## 7.4 Loops
 
 ```ebnf
-while-statement = "while" condition block [ "else" block ] ;
-for-statement = "for" name [ ":" type ] "in" expression [ ( ".." | "..=" ) expression ] block [ "else" block ]
-              | "for" "(" [ for-init ] ";" [ expression ] ";" [ for-step ] ")" block ;
-labeled-statement = name ":" ( while-statement | for-statement | block ) ;
-break-statement = "break" [ name ] [ expression ] end ;
-continue-statement = "continue" [ name ] end ;
+while-statement = "while" conditional [ "else" body ] ;
+for-statement = "for" name [ ":" type ] "in" expression [ ( "..=" | ".." ) expression ] body [ "else" body ]
+              | "for" "(" [ for-init ] ";" [ expression ] ";" [ for-step ] ")" body [ "else" body ] ;
+for-init = ( "var" | "const" ) name [ ":" type ] [ "=" expression ] | place "=" expression ;
+for-step = place ( assignment-operator expression | "++" | "--" )
+         | ( "++" | "--" ) place
+         | expression ;
+labeled-statement = name ":" ( while-statement | for-statement | block | decorated-statement ) ;
+break-statement = "break" [ ! end-of-line name ! "(" ! "." ! "[" ] [ ! end-of-line expression ] end ;
+continue-statement = "continue" [ ! end-of-line name ] end ;
 ```
 
 `stmt.while.loop` `while c { body }` evaluates `c` before each iteration and
@@ -334,8 +342,12 @@ fn main() -> int32 {
 
 `stmt.for.range` `for i in lo..hi` runs the body with `i` equal to `lo`,
 `lo + 1`, and so on up to `hi - 1`. `lo..=hi` includes `hi`. The body does
-not run when `lo >= hi`. The counter has the type of `hi` unless the
-statement writes one.
+not run when `lo >= hi`. Unless the statement writes one, the counter's type
+is chosen from the types of `lo` and `hi`. Where `lo` is an integer literal, it
+is the type of `hi` if that type is at least 4 bytes wide and can hold `lo`,
+and the literal's type otherwise. Where `hi` is an integer literal, it is the
+type of `lo`. Where neither is, it is the type of `hi` if `lo` converts to it
+implicitly, and the type of `lo` otherwise.
 
 ```mettle run
 import "std/io";
@@ -355,7 +367,7 @@ fn main() -> int32 {
 0 1 2 1 2 3 254
 ```
 
-```mettle run defect=D7
+```mettle run
 import "std/io";
 
 fn size_of<T>(x: T) -> int64 { return sizeof(T); }
@@ -442,7 +454,7 @@ fn main() -> int32 {
 10 20 30 ab 1
 ```
 
-```mettle run defect=D8
+```mettle run
 import "std/io";
 
 fn main() -> int32 {
@@ -578,8 +590,9 @@ missing
 
 ```ebnf
 switch-statement = "switch" condition "{" { switch-case } "}" ;
-switch-case = ( "case" case-label { "," case-label } | "default" ) ":" [ block | statement ] ;
-case-label = expression [ ".." expression ] ;
+switch-case = ( "case" case-label { "," case-label } | "default" ) ":" { statement } ;
+case-label = case-bound [ ".." case-bound ] ;
+case-bound = ( number | char-literal | type-name ) ! ! ( ":" | "," | ".." ) | expression ;
 fallthrough-statement = "fallthrough" end ;
 ```
 
@@ -730,7 +743,7 @@ green
 
 ```ebnf
 match-statement = "match" condition "{" { match-case } "}" ;
-match-case = ( "case" name [ "(" name ")" ] | "default" ) ":" [ block | statement ] ;
+match-case = ( "case" name [ "(" name ")" ] | "default" ) ":" { statement } ;
 ```
 
 `stmt.match.select` `match` evaluates its operand, a tagged enum, once and
@@ -798,7 +811,7 @@ fn main() -> int32 {
 ## 7.7 return
 
 ```ebnf
-return-statement = "return" [ expression ] end ;
+return-statement = "return" [ ! end-of-line expression ] end ;
 ```
 
 `stmt.return.value` `return e` converts `e` implicitly to the function's
@@ -850,7 +863,7 @@ panic: odd value 7
 ## 7.8 defer and errdefer
 
 ```ebnf
-defer-statement = ( "defer" | "errdefer" ) ( block | statement ) ;
+defer-statement = ( "defer" | "errdefer" ) statement ;
 ```
 
 `stmt.defer.scope` `defer s` registers `s` to run when control leaves the
@@ -1004,13 +1017,14 @@ status 3 is an error
 ## 7.9 Control flow as a value
 
 ```ebnf
-value-block = [ name ":" ] "{" { statement } expression "}" ;
-if-expression = "if" condition arm "else" ( if-expression | arm ) ;
-arm = value-block | expression ;
+value-block = [ name ":" ] block ;
+if-expression = "if" ( "(" expression ")" arm | expression block ) "else" arm ;
+arm = block | jump | expression ;
+jump = ( "return" | "break" | "continue" ) [ ! "," ! "}" ! end-of-line expression ] ;
 switch-expression = "switch" condition "{" { switch-arm } "}" ;
-switch-arm = ( "case" case-label { "," case-label } | "default" ) ":" arm [ "," ] ;
+switch-arm = ( "case" case-label { "," case-label } | "default" ) ":" arm [ "," | ";" ] ;
 match-expression = "match" condition "{" { match-arm } "}" ;
-match-arm = ( "case" name [ "(" name ")" ] | "default" ) ":" arm [ "," ] ;
+match-arm = ( "case" name [ "(" name ")" ] | "default" ) ":" arm [ "," | ";" ] ;
 loop-expression = [ name ":" ] ( while-statement | for-statement ) ;
 ```
 

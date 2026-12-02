@@ -5,3 +5,17 @@ conf.as-if quantifies over every execution
 conf.extensions permission
 conf.options permission
 conf.warning permission
+ref.check.delete quantifies over every execution
+ffi.extern.mismatch names undefined behaviour
+ffi.type.struct needs an object file built by a C compiler; tests/abi_float_struct_shim.c and the abi cases of run_tests.ps1 cover it
+ffi.asm.barrier constrains translation; tests/test_inline_asm.mettle covers it
+dev.order.race names undefined behaviour
+dev.barrier.meet the example of dev.space.variable depends on it
+dev.layout.type tests/gpu/layouts.mettle and tests/err_gpu_layout_mismatch.mettle cover it
+beh.undefined.null names undefined behaviour
+beh.undefined.align names undefined behaviour
+beh.undefined.const names undefined behaviour
+beh.undefined.race names undefined behaviour
+beh.undefined.extern names undefined behaviour
+beh.undefined.asm names undefined behaviour
+beh.undefined.noreturn names undefined behaviour

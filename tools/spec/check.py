@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 
+import grammar as grammar_parser
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 SPEC = ROOT / "spec"
 WORK = ROOT / ".tmp" / "spec"
@@ -21,6 +23,7 @@ HEADING = re.compile(r"^(#+)\s+(.*)$")
 FENCE = re.compile(r"^```(.*)$")
 PRODUCTION = re.compile(r"^([a-z][a-z0-9-]*)\s*=", re.M)
 ROOTS = ("source", "module")
+CORPUS = ("stdlib/std", "examples", "website/registry/packages")
 MODES = ("accept", "run", "reject", "warn", "test", "fault", "file")
 HOSTS = {"win32": "windows", "linux": "linux", "darwin": "macos"}
 
@@ -191,7 +194,8 @@ def check(example, compiler, stdlib):
     base = [str(compiler), "--stdlib", str(stdlib), "--error-format=json"]
 
     if example.mode == "test":
-        status, out, err = execute(base + ["test", "main.mettle"] + flags,
+        status, out, err = execute([str(compiler), "test", "--stdlib",
+                                    str(stdlib)] + flags + ["main.mettle"],
                                    folder, 120)
         if status != 0:
             return "failed", "tests did not pass: %s" % (out + err)[-400:]
@@ -212,6 +216,11 @@ def check(example, compiler, stdlib):
     if example.mode == "reject":
         if status == 0:
             return "failed", "expected error %s, and it compiled" % example.code
+        if example.code == "none":
+            if errors or "error: " not in (out + err).lower():
+                return "failed", ("expected an error without a code, got: %s"
+                                  % brief(found, err))
+            return "passed", None
         if not errors or errors[0] != example.code:
             return "failed", ("expected error %s first, got: %s"
                               % (example.code, brief(found, err)))
@@ -324,6 +333,18 @@ def grammar_problems(text):
     return problems
 
 
+def corpus_problems(rules):
+    problems = []
+    for folder in CORPUS:
+        for path in sorted((ROOT / folder).rglob("*.mettle")):
+            reason = grammar_parser.recognize(
+                rules, path.read_text(encoding="utf-8"))
+            if reason:
+                problems.append("%s: the grammar does not match (%s)"
+                                % (path.relative_to(ROOT).as_posix(), reason))
+    return problems
+
+
 def index_text(chapters):
     lines = ["# Rule index", "",
              "Every rule in the standard, in chapter order. "
@@ -369,6 +390,7 @@ def main():
     parser.add_argument("--compiler")
     parser.add_argument("--stdlib", default=str(ROOT / "stdlib"))
     parser.add_argument("--write", action="store_true")
+    parser.add_argument("--corpus", action="store_true")
     parser.add_argument("--only")
     parser.add_argument("--jobs", type=int, default=8)
     args = parser.parse_args()
@@ -427,6 +449,15 @@ def main():
 
     examples = [e for c in chapters for e in c.examples
                 if not args.only or args.only in c.path.name]
+    rules = grammar_parser.load(grammar)
+    for example in examples:
+        if example.mode != "reject" and "defect" not in example.options:
+            reason = grammar_parser.recognize(rules, example.source)
+            if reason:
+                problems.append("%s: the grammar does not match this example "
+                                "(%s)" % (example.where, reason))
+    if args.corpus:
+        problems.extend(corpus_problems(rules))
     counts = {"passed": 0, "failed": 0, "skipped": 0, "defect": 0}
     stdlib = pathlib.Path(args.stdlib).resolve()
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:

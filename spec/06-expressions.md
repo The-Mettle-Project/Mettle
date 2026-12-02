@@ -12,33 +12,35 @@ relational-expression = shift-expression { ( "<=" | ">=" | "<" | ">" ) shift-exp
 shift-expression = additive-expression { ( "<<" | ">>" ) additive-expression } ;
 additive-expression = multiplicative-expression { ( "+" | "-" ) multiplicative-expression } ;
 multiplicative-expression = unary-expression { ( "*" | "/" | "%" ) unary-expression } ;
-unary-expression = ( "-" | "!" | "~" | "&" | "*" ) unary-expression
+unary-expression = "&" name type-arguments ! "("
+                 | ( "-" | "+" | "!" | "~" | "&" | "*" ) unary-expression
                  | cast-expression
-                 | new-expression
                  | postfix-expression ;
 cast-expression = "(" type ")" unary-expression ;
 new-expression = "new" type-name [ type-arguments ] { "*" } [ "[" expression { "," expression } "]" ] ;
 postfix-expression = primary-expression { postfix } ;
 postfix = "(" [ arguments ] ")"
         | type-arguments "(" [ arguments ] ")"
-        | "[" expression "]"
-        | "." name
-        | "->" name ;
-arguments = expression { "," expression } ;
-primary-expression = number | char-literal | string-literal
+        | "[" expression { "," expression } "]"
+        | "." type-word
+        | "->" type-word ;
+arguments = argument { "," argument } ;
+argument = name ":" ( "workgroup" | expression ) | expression ;
+primary-expression = new-expression | number | char-literal | string-literal
                    | array-literal | struct-literal | lambda
-                   | "sizeof" "(" type ")"
+                   | "sizeof" "(" type { "," expression } ")"
                    | "typeof" "(" type ")"
                    | "import_str" string-literal
                    | value-block | if-expression | switch-expression
                    | match-expression | loop-expression
                    | "(" expression { "," expression } ")"
                    | "this"
-                   | name ;
-array-literal = "[" [ expression { "," expression } [ "," ] ] "]" ;
+                   | type-word ;
+array-literal = "[" expression ";" expression "]"
+              | "[" [ expression { "," expression } [ "," ] ] "]" ;
 struct-literal = "{" [ field-value { "," field-value } [ "," ] ] "}" ;
 field-value = name ":" expression ;
-lambda = "fn" "(" [ parameters ] ")" [ "->" type ] block ;
+lambda = "fn" "(" [ parameters ] ")" [ ( "->" | ":" ) type ] { effect-clause } block ;
 ```
 
 Chapter 7 defines `value-block`, `if-expression`, `switch-expression`,
@@ -944,6 +946,38 @@ fn main() -> int32 {
 ```text
 60
 ```
+
+`expr.literal.repeat` `[e; n]`, with `n` an integer constant expression, is
+an array literal of `n` elements. `e` is evaluated once per element, in
+order.
+
+```mettle run
+import "std/io";
+
+const N: int64 = 3;
+
+var calls: int32 = 0;
+
+fn next() -> int32 {
+  calls = calls + 1;
+  return calls;
+}
+
+fn main() -> int32 {
+  var xs: int32[3] = [next(); 3];
+  var ys: uint8[N] = [7; N];
+  println("{xs[0]} {xs[1]} {xs[2]} {ys[2]}");
+  return 0;
+}
+```
+
+```text
+1 2 3 7
+```
+
+> The form is in `tests/codegen/runtime_aggregate_literal.mettle` and no
+> other document mentions it. Rust evaluates the operand once; Mettle expands
+> the literal to `n` copies of `e`.
 
 `expr.literal.struct` `{ f: a, g: b }` gives a struct with each named field
 set to its value. A field the literal does not name has its zero value. The

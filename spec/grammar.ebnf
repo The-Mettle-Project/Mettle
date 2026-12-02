@@ -1,6 +1,8 @@
 (* 2. Lexical structure *)
 
 source = { white-space | comment | token } ;
+end-of-line = ? a line feed that rule lex.line.end keeps as a token ? ;
+end-of-module = ? the end of the module ? ;
 token = word | number | char-literal | string-literal | punctuation ;
 white-space = " " | ? HT ? | ? LF ? | ? CR ? | ? VT ? | ? FF ? ;
 
@@ -47,7 +49,9 @@ type = "volatile" type
      | "(" type ")" { "*" } { array-suffix }
      | function-type
      | type-name [ type-arguments ] [ space-qualifiers ] { "*" } { array-suffix } ;
-type-name = name { "." name } ;
+type-name = type-word { "." type-word } ;
+type-word = name | "float32" | "float64" | "int8" | "int16" | "int32" | "int64"
+          | "string" | "uint8" | "uint16" | "uint32" | "uint64" ;
 type-arguments = "<" type { "," type } ">" ;
 array-suffix = "[" ".." "]"
              | "[" "]"
@@ -60,32 +64,37 @@ name = word ;
 
 (* 5. Declarations *)
 
-module = { declaration } ;
+module = { declaration | ";" } end-of-module ;
 declaration = import-declaration
             | { decorator } [ "export" ] item ;
-item = function-declaration | variable-declaration | struct-declaration
-     | enum-declaration | trait-declaration | impl-declaration
-     | type-declaration | effect-declaration | extern-declaration
-     | rewrite-declaration | theorem-declaration | comptime-for ;
+item = function-declaration | kernel-declaration | variable-declaration
+     | struct-declaration | enum-declaration | trait-declaration
+     | impl-declaration | type-declaration | effect-declaration
+     | extern-declaration | rewrite-declaration | theorem-declaration
+     | comptime-for ;
 decorator = "@" name [ "!" ] [ "(" [ decorator-argument { "," decorator-argument } ] ")" ] ;
-decorator-argument = name | number ;
+decorator-argument = name | number | string-literal ;
 
 variable-declaration = ( "var" | "const" ) declared-name [ ":" type ] [ "=" expression ] end ;
-declared-name = name | composed-name ;
+declared-name = composed-name | name ;
 
 function-declaration = "fn" declared-name [ type-parameters ] "(" [ parameters ] ")"
                        [ ( "->" | ":" ) results ] { function-clause } function-body ;
 parameters = parameter { "," parameter } [ "," ".." ] ;
-parameter = name ":" ( type | ".." ) ;
-results = type | "(" type { "," type } ")" ;
-function-body = block | "=" expression end | end ;
+parameter = name ":" ( ".." | type ) ;
+results = "(" type "," type { "," type } ")" | type ;
+function-body = block [ ";" ]
+              | "=" string-literal ( block | end )
+              | "=" expression [ end ]
+              | end ;
 
-struct-declaration = "struct" declared-name [ type-parameters ] "{" { struct-member } "}" ;
-struct-member = name ":" type end
-              | "method" name "(" [ parameters ] ")" [ "->" type ] block ;
+struct-declaration = "struct" declared-name [ type-parameters ] [ where-bounds ] "{" { struct-member } "}" ;
+struct-member = "method" name "(" [ parameters ] ")" [ ( "->" | ":" ) type ] { effect-clause } block
+              | name ":" type end
+              | ";" ;
 
-enum-declaration = "enum" name [ "<" name { "," name } ">" ] "{" [ variant { ( "," | end-of-line ) variant } [ "," ] ] "}" ;
-variant = name [ "(" type ")" ] [ "=" expression ] ;
+enum-declaration = "enum" declared-name [ "<" name { "," name } ">" ] "{" { variant [ "," ] } "}" ;
+variant = declared-name [ "(" type ")" ] [ "=" expression ] ;
 
 (* 6. Expressions *)
 
@@ -100,83 +109,166 @@ relational-expression = shift-expression { ( "<=" | ">=" | "<" | ">" ) shift-exp
 shift-expression = additive-expression { ( "<<" | ">>" ) additive-expression } ;
 additive-expression = multiplicative-expression { ( "+" | "-" ) multiplicative-expression } ;
 multiplicative-expression = unary-expression { ( "*" | "/" | "%" ) unary-expression } ;
-unary-expression = ( "-" | "!" | "~" | "&" | "*" ) unary-expression
+unary-expression = "&" name type-arguments ! "("
+                 | ( "-" | "+" | "!" | "~" | "&" | "*" ) unary-expression
                  | cast-expression
-                 | new-expression
                  | postfix-expression ;
 cast-expression = "(" type ")" unary-expression ;
 new-expression = "new" type-name [ type-arguments ] { "*" } [ "[" expression { "," expression } "]" ] ;
 postfix-expression = primary-expression { postfix } ;
 postfix = "(" [ arguments ] ")"
         | type-arguments "(" [ arguments ] ")"
-        | "[" expression "]"
-        | "." name
-        | "->" name ;
-arguments = expression { "," expression } ;
-primary-expression = number | char-literal | string-literal
+        | "[" expression { "," expression } "]"
+        | "." type-word
+        | "->" type-word ;
+arguments = argument { "," argument } ;
+argument = name ":" ( "workgroup" | expression ) | expression ;
+primary-expression = new-expression | number | char-literal | string-literal
                    | array-literal | struct-literal | lambda
-                   | "sizeof" "(" type ")"
+                   | "sizeof" "(" type { "," expression } ")"
                    | "typeof" "(" type ")"
                    | "import_str" string-literal
                    | value-block | if-expression | switch-expression
                    | match-expression | loop-expression
                    | "(" expression { "," expression } ")"
                    | "this"
-                   | name ;
-array-literal = "[" [ expression { "," expression } [ "," ] ] "]" ;
+                   | type-word ;
+array-literal = "[" expression ";" expression "]"
+              | "[" [ expression { "," expression } [ "," ] ] "]" ;
 struct-literal = "{" [ field-value { "," field-value } [ "," ] ] "}" ;
 field-value = name ":" expression ;
-lambda = "fn" "(" [ parameters ] ")" [ "->" type ] block ;
+lambda = "fn" "(" [ parameters ] ")" [ ( "->" | ":" ) type ] { effect-clause } block ;
 
 (* 7. Statements *)
 
 block = "{" { statement } "}" ;
-statement = variable-declaration
+statement = variable-declaration | device-variable
           | if-statement | while-statement | for-statement
           | switch-statement | match-statement
-          | labeled-statement
+          | decorated-statement | labeled-statement
           | return-statement | break-statement | continue-statement
           | defer-statement | fallthrough-statement
           | comptime-for | asm-block
+          | barrier-statement | dispatch-statement
           | block
           | assignment
           | expression end
           | ";" ;
-end = ";" | end-of-line ;
+end = ";" | end-of-line | ! ! "}" | end-of-module ;
 assignment = place assignment-operator expression end
            | place ( "++" | "--" ) end
-           | "(" place { "," place } ")" "=" expression end ;
+           | ( "++" | "--" ) place end ;
 assignment-operator = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|="
                     | "^=" | "<<=" | ">>=" ;
 place = unary-expression ;
+decorated-statement = decorator { decorator } statement ;
 
-if-statement = "if" condition block [ "else" ( if-statement | block ) ] ;
-condition = "(" expression ")" | expression ;
+if-statement = "if" conditional [ "else" body ] ;
+conditional = "(" expression ")" body | expression block ;
+body = block | statement ;
+condition = expression ;
 
-while-statement = "while" condition block [ "else" block ] ;
-for-statement = "for" name [ ":" type ] "in" expression [ ( ".." | "..=" ) expression ] block [ "else" block ]
-              | "for" "(" [ for-init ] ";" [ expression ] ";" [ for-step ] ")" block ;
-labeled-statement = name ":" ( while-statement | for-statement | block ) ;
-break-statement = "break" [ name ] [ expression ] end ;
-continue-statement = "continue" [ name ] end ;
+while-statement = "while" conditional [ "else" body ] ;
+for-statement = "for" name [ ":" type ] "in" expression [ ( "..=" | ".." ) expression ] body [ "else" body ]
+              | "for" "(" [ for-init ] ";" [ expression ] ";" [ for-step ] ")" body [ "else" body ] ;
+for-init = ( "var" | "const" ) name [ ":" type ] [ "=" expression ] | place "=" expression ;
+for-step = place ( assignment-operator expression | "++" | "--" )
+         | ( "++" | "--" ) place
+         | expression ;
+labeled-statement = name ":" ( while-statement | for-statement | block | decorated-statement ) ;
+break-statement = "break" [ ! end-of-line name ! "(" ! "." ! "[" ] [ ! end-of-line expression ] end ;
+continue-statement = "continue" [ ! end-of-line name ] end ;
 
 switch-statement = "switch" condition "{" { switch-case } "}" ;
-switch-case = ( "case" case-label { "," case-label } | "default" ) ":" [ block | statement ] ;
-case-label = expression [ ".." expression ] ;
+switch-case = ( "case" case-label { "," case-label } | "default" ) ":" { statement } ;
+case-label = case-bound [ ".." case-bound ] ;
+case-bound = ( number | char-literal | type-name ) ! ! ( ":" | "," | ".." ) | expression ;
 fallthrough-statement = "fallthrough" end ;
 
 match-statement = "match" condition "{" { match-case } "}" ;
-match-case = ( "case" name [ "(" name ")" ] | "default" ) ":" [ block | statement ] ;
+match-case = ( "case" name [ "(" name ")" ] | "default" ) ":" { statement } ;
 
-return-statement = "return" [ expression ] end ;
+return-statement = "return" [ ! end-of-line expression ] end ;
 
-defer-statement = ( "defer" | "errdefer" ) ( block | statement ) ;
+defer-statement = ( "defer" | "errdefer" ) statement ;
 
-value-block = [ name ":" ] "{" { statement } expression "}" ;
-if-expression = "if" condition arm "else" ( if-expression | arm ) ;
-arm = value-block | expression ;
+value-block = [ name ":" ] block ;
+if-expression = "if" ( "(" expression ")" arm | expression block ) "else" arm ;
+arm = block | jump | expression ;
+jump = ( "return" | "break" | "continue" ) [ ! "," ! "}" ! end-of-line expression ] ;
 switch-expression = "switch" condition "{" { switch-arm } "}" ;
-switch-arm = ( "case" case-label { "," case-label } | "default" ) ":" arm [ "," ] ;
+switch-arm = ( "case" case-label { "," case-label } | "default" ) ":" arm [ "," | ";" ] ;
 match-expression = "match" condition "{" { match-arm } "}" ;
-match-arm = ( "case" name [ "(" name ")" ] | "default" ) ":" arm [ "," ] ;
+match-arm = ( "case" name [ "(" name ")" ] | "default" ) ":" arm [ "," | ";" ] ;
 loop-expression = [ name ":" ] ( while-statement | for-statement ) ;
+
+(* 8. Generics and traits *)
+
+type-parameters = "<" type-parameter { "," type-parameter } ">" ;
+type-parameter = name [ ":" bounds ] ;
+bounds = type-name { "+" type-name } ;
+where-bounds = "where" name ":" bounds { "," name ":" bounds } ;
+trait-declaration = "trait" name ( "{" { function-declaration } "}" | end ) ;
+impl-declaration = "impl" type-name "for" type ( "{" { function-declaration } "}" | end ) ;
+
+(* 10. Declared types and deadlines *)
+
+type-declaration = "type" name [ "<" name { "," name } ">" ] "=" type
+                   [ "where" [ name ":" ] expression ] ";" ;
+deadline = "where" "cycles" ( "<" | "<=" ) number ;
+
+(* 11. Effects *)
+
+effect-declaration = "effect" name ";" ;
+effect-clause = ( "with" | "forbids" | "requires" | "provides" ) effect-names ;
+type-effect-clause = ( "with" | "requires" ) effect-names ;
+effect-names = effect-name { "," effect-name ! ":" } ;
+effect-name = "asm" | type-name ;
+function-clause = deadline | where-bounds | effect-clause
+                | "reference" name | "explain" name string-literal ;
+
+(* 12. Compile-time evaluation *)
+
+comptime-for = "comptime" "for" name "in" expression [ ( "..=" | ".." ) expression ]
+               "{" { statement | declaration } "}" ;
+composed-name = "ident" "(" expression { "," expression } ")" ;
+rewrite-declaration = "rewrite" name "(" parameters ")" "->" type
+                      "{" { rewrite-clause } "}" [ proof ] ;
+rewrite-clause = ( "from" | "to" | "where" ) expression end ;
+theorem-declaration = "theorem" name "(" [ parameters ] ")" [ "where" expression ]
+                      "{" expression [ end ] "}" [ proof ] ;
+proof = "by" tactic [ ";" ] | "proof" "{" { tactic end } "}" ;
+tactic = "smt" | "auto" | "simp" | "show" | "split"
+       | "unfold" [ name { "," name } ]
+       | "induction" name
+       | ( "cases" | "assert" ) expression
+       | ( "use" | "rewrite" ) name "(" [ arguments ] ")" ;
+
+(* 13. Foreign interface and machine access *)
+
+extern-declaration = "extern" ( extern-function | extern-variable | extern-kernel ) ;
+extern-function = "fn" name "(" [ parameters ] ")" [ ( "->" | ":" ) type ]
+                  { effect-clause } [ "=" string-literal ] { effect-clause } end ;
+extern-variable = "var" name ":" type [ "=" string-literal ] end ;
+extern-kernel = "kernel" [ kernel-attributes ] name "(" [ parameters ] ")" end ;
+asm-block = "asm" "{" ? target assembly text, to the matching } ? "}" ;
+
+(* 14. Device code *)
+
+kernel-declaration = "kernel" [ kernel-attributes ] declared-name "(" [ parameters ] ")"
+                     { function-clause } function-body ;
+kernel-attributes = "(" "block" "=" block-shape { "," kernel-option } ")" ;
+block-shape = "(" number "," number "," number ")" | expression ;
+kernel-option = "per" "=" ( "warp" | "thread" )
+              | "needs" "=" name
+              | "roles" "=" "(" role { "," role } ")" ;
+role = name [ "[" number "]" ] ":" number ;
+device-variable = ( "workgroup" | "private" ) "var" name ":" type end ;
+barrier-statement = "barrier" "(" [ barrier-item { "," barrier-item } ] ")" end ;
+barrier-item = "role" ":" name | "workgroup" | name ;
+dispatch-statement = "dispatch" name "[" launch "]" "(" [ arguments ] ")" [ "on" expression ] end ;
+launch = named-control { "," named-control } | expression "," expression ;
+named-control = ( "grid_indirect" | "grid" | "block" | "shared" | "stream" | "work" ) ":" control-value ;
+control-value = "(" expression "," expression "," expression ")" | expression ;
+space-qualifiers = [ "global" | "shared" | "constant" | "local" ] [ "stream" ] [ "align" "(" number ")" ] ;
+layout-suffix = "layout" name [ "(" number ")" ] ;
