@@ -1,0 +1,33 @@
+import "std/mem";
+
+struct Box { p: int32*; }
+
+fn spin(b: Box*, n: int32) -> int32 {
+  var t: int32 = 0;
+  for i in 0..n {
+    t = t + b.p[0];
+    free(b.p);
+    var q: int32* = (int32*)malloc(16);
+    if (q == 0) { return t; }
+    q[0] = i;
+    if (i == 1) { free(q); }
+    b.p = q;
+  }
+  return t;
+}
+
+fn fill(n: int64) -> int32* {
+  var p: int32* = (int32*)malloc(n * 4);
+  p[0] = 7;
+  return p;
+}
+
+fn main() -> int32 {
+  var b: Box;
+  b.p = (int32*)malloc(16);
+  if (b.p == 0) { return 1; }
+  b.p[0] = 0;
+  var kept: int32* = fill(4);
+  if (kept == 0) { return 1; }
+  return spin(&b, 1) + kept[0];
+}

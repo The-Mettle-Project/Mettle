@@ -1,0 +1,11 @@
+import "std/conv";
+
+fn first(n: int32) -> string {
+  var t = "value {n}";
+  return str_slice(t, 0, 2);
+}
+
+fn main() -> int32 {
+  var v = first(7);
+  return (int32)v[0];
+}

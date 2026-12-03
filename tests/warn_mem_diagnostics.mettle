@@ -4,6 +4,8 @@ import "std/io";
 import "std/mem";
 
 var STASH: int32* = 0;
+var KEPT_MEMBER: uint8* = 0;
+var KEPT_INDEX: int32* = 0;
 
 // M0102 double free, then M0101 use-after-free.
 fn double_free_then_use() -> int32 {
@@ -23,6 +25,7 @@ fn stash_stack_address() {
 // M0107: the allocation neither escapes nor gets freed.
 fn leak_sixty_four() -> int32 {
     var scratch: cstring = malloc(64);
+    if (scratch == 0) { return 0; }
     scratch[0] = 9;
     return (int32)scratch[0];
 }
@@ -48,6 +51,7 @@ fn wild_pointer() -> int32 {
 // Clean control group: conditional frees and defers must stay silent.
 fn clean(n: int32) -> int32 {
     var p: cstring = malloc(64);
+    if (p == 0) { return 0; }
     defer free(p);
     if (n > 0) {
         p[0] = (uint8)n;
@@ -104,6 +108,7 @@ fn clean_interior_member_escape() -> uint8* {
 
 fn clean_interior_index_escape() -> int32* {
     var buf: int32* = malloc(16);
+    if (buf == 0) { return 0; }
     buf[0] = 5;
     var q: int32* = &buf[0];
     return q;
@@ -115,6 +120,8 @@ fn main() -> int32 {
     while (k < 8) { values[k] = k; k = k + 1; }
     var member_escape: uint8* = clean_interior_member_escape();
     var index_escape: int32* = clean_interior_index_escape();
+    KEPT_MEMBER = member_escape;
+    KEPT_INDEX = index_escape;
     var total: int32 = double_free_then_use() + leak_sixty_four() + clean(3) + null_deref() + over_shift(1) + wild_pointer() + clean_guarded_null(0) + clean_loop(&values[0]) + clean_loop_with_break(4) + (int32)member_escape[0] + index_escape[0];
     stash_stack_address();
     println("{total}");

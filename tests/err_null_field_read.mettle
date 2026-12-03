@@ -1,0 +1,13 @@
+struct Node { next: Node*; v: int32; }
+
+var g_count: int32 = 0;
+
+fn visit(n: Node*) { g_count = g_count + n.v; }
+
+fn main() -> int32 {
+  var n: Node;
+  n.next = 0;
+  n.v = 1;
+  visit(&n);
+  return n.next.v;
+}

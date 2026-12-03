@@ -1,0 +1,18 @@
+import "std/mem";
+
+struct Pair { a: int32*; b: int32*; }
+
+var g_seen: int32 = 0;
+
+fn note(p: Pair*) { g_seen = g_seen + 1; }
+
+fn main() -> int32 {
+  var s: Pair;
+  s.a = (int32*)malloc(16);
+  if (s.a == 0) { return 1; }
+  s.a[0] = 3;
+  s.b = s.a;
+  note(&s);
+  free(s.a);
+  return s.b[0];
+}

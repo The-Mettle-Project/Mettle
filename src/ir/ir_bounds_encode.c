@@ -93,6 +93,7 @@ typedef struct {
   int *killed_what;
   size_t killed_count;
   size_t killed_cap;
+  struct Edge *latches;
 } Here;
 
 enum { KILL_SHARED, KILL_ALL, KILL_SAME, KILL_ALIAS };
@@ -173,6 +174,8 @@ typedef struct {
   SourceLocation marked;
   int quiet;
   int havocking;
+  int replaying;
+  size_t replay_end;
   int failed;
 } Enc;
 
@@ -251,6 +254,20 @@ static size_t var_id(Enc *e, const char *name) {
   v->block = (size_t)-1;
   e->buckets[at] = ++e->var_count;
   return e->var_count - 1u;
+}
+
+static size_t find_var(Enc *e, const char *name) {
+  if (!e->bucket_count) {
+    return (size_t)-1;
+  }
+  size_t at = mettle_fnv1a_hash(name) & (e->bucket_count - 1u);
+  while (e->buckets[at]) {
+    if (strcmp(e->vars[e->buckets[at] - 1u].name, name) == 0) {
+      return e->buckets[at] - 1u;
+    }
+    at = (at + 1u) & (e->bucket_count - 1u);
+  }
+  return (size_t)-1;
 }
 
 static Var *var_of(Enc *e, const char *name) {
@@ -392,7 +409,7 @@ static int same_path(const BoundsPath *a, const BoundsPath *b) {
 
 static void record_event(Enc *e, int uses, int object, SmtTerm reach) {
   BoundsPath path;
-  if (e->quiet || !path_of(e, object, &path)) {
+  if (e->quiet || e->replaying || !path_of(e, object, &path)) {
     return;
   }
   BoundsFunction *f = e->out;
@@ -590,7 +607,7 @@ static int declared_inside(Enc *e, int object, size_t header);
 
 static void note_touch(Enc *e, BoundsValue address, long long width,
                        int write) {
-  if (e->quiet || address.object == BOUNDS_NO_OBJECT || width <= 0 ||
+  if (e->quiet || e->replaying || address.object == BOUNDS_NO_OBJECT || width <= 0 ||
       e->reach == smt_false(e->ctx)) {
     return;
   }
@@ -831,6 +848,17 @@ static void note_write(Enc *e, int object) {
     note_write(e, or_else);
   } else if (o->argument >= 0) {
     e->out->writes_argument[o->argument] = 1;
+  } else if (o->kind == BOUNDS_GLOBAL && o->name) {
+    BoundsFunction *f = e->out;
+    for (size_t i = 0; i < f->written_global_count; i++) {
+      if (strcmp(f->written_globals[i], o->name) == 0) {
+        return;
+      }
+    }
+    f->written_globals = realloc(f->written_globals,
+                                 (f->written_global_count + 1u) *
+                                     sizeof(const char *));
+    f->written_globals[f->written_global_count++] = o->name;
   } else if (o->kind == BOUNDS_GLOBAL || o->kind == BOUNDS_DEREF) {
     e->out->writes_shared = 1;
   }
@@ -843,7 +871,7 @@ static int holds_privately(Enc *e, int object) {
 
 static void note_keep(Enc *e, BoundsValue address, BoundsValue value) {
   uint64_t words[4] = {0};
-  if (e->quiet || address.object == BOUNDS_NO_OBJECT ||
+  if (e->quiet || e->replaying || address.object == BOUNDS_NO_OBJECT ||
       value.object == BOUNDS_NO_OBJECT) {
     return;
   }
@@ -888,6 +916,12 @@ static void store_cell(Enc *e, BoundsValue address, int size,
   uint64_t words[4] = {0};
   note_keep(e, address, value);
   note_write(e, address.object);
+  if (!e->quiet && address.object != BOUNDS_NO_OBJECT &&
+      value.object != BOUNDS_NO_OBJECT &&
+      e->out->objects[address.object].kind == BOUNDS_GLOBAL &&
+      e->out->objects[value.object].kind != BOUNDS_PARAMETER) {
+    e->out->writes_shared = 1;
+  }
   if (address.object == BOUNDS_NO_OBJECT ||
       !holds_privately(e, address.object)) {
     mark_escaped(e, value.object);
@@ -1171,7 +1205,8 @@ static int inside_for_sure(Enc *e, SmtTerm offset, SmtTerm size, int width) {
 }
 
 static void note_access(Enc *e, BoundsValue address, long long width) {
-  if (e->quiet || address.object == BOUNDS_NO_OBJECT || width <= 0) {
+  if (e->quiet || e->replaying || address.object == BOUNDS_NO_OBJECT ||
+      width <= 0) {
     return;
   }
   const BoundsObject *o = &e->out->objects[address.object];
@@ -1196,10 +1231,18 @@ static BoundsSite *add_check(Enc *e, int kind, SmtTerm fault, int object) {
       e->reach == smt_false(e->ctx)) {
     return NULL;
   }
+  if (e->replaying && kind != BOUNDS_CHECK_FREED_USE &&
+      kind != BOUNDS_CHECK_DOUBLE_FREE && kind != BOUNDS_CHECK_NULL) {
+    return NULL;
+  }
   BoundsSite *site = add_site(e, 0, 0, 0);
   site->kind = kind;
   site->fault = fault;
   site->object = object;
+  site->replayed = e->replaying;
+  if (e->replaying && kind == BOUNDS_CHECK_FREED_USE) {
+    site->text = "pass";
+  }
   if (object != BOUNDS_NO_OBJECT) {
     site->object_name = e->out->objects[object].name;
   }
@@ -1224,6 +1267,8 @@ static void note_tested(Enc *e, BoundsValue v) {
     if (kind == BOUNDS_PARAMETER || kind == BOUNDS_DEREF ||
         kind == BOUNDS_UNION) {
       t = object_base(e, v.object);
+    } else if (e->out->objects[v.object].nullable) {
+      t = e->out->objects[v.object].tested;
     }
   }
   if (e->quiet || !t || smt_term_is_const(e->ctx, t) || tested_holds(e, t)) {
@@ -1274,6 +1319,11 @@ static SmtTerm null_fault(Enc *e, BoundsValue address) {
       return 0;
     }
   } else {
+    uint64_t words[4] = {0};
+    if (address.term && smt_term_is_const(e->ctx, address.term) &&
+        smt_term_const_words(e->ctx, address.term, words) && words[0] < 4096u) {
+      return smt_true(e->ctx);
+    }
     base = without_offset(e, address.term);
     if (!tested_holds(e, base) && !null_armed(e, base)) {
       return 0;
@@ -1283,6 +1333,28 @@ static SmtTerm null_fault(Enc *e, BoundsValue address) {
 }
 
 static void note_loop_use(Enc *e, int object, int kind, const char *what);
+
+static void check_unchecked(Enc *e, BoundsValue address, const char *verb) {
+  if (address.object == BOUNDS_NO_OBJECT) {
+    return;
+  }
+  BoundsObject *o = &e->out->objects[address.object];
+  if (e->replaying || o->kind != BOUNDS_HEAP || o->nullable != 1 ||
+      tested_holds(e, o->tested)) {
+    return;
+  }
+  BoundsSite *site =
+      add_check(e, BOUNDS_CHECK_NULL,
+                smt_fresh(e->ctx, "c:exhausted", smt_bool_sort(e->ctx)),
+                address.object);
+  if (site) {
+    o = &e->out->objects[address.object];
+    o->nullable = 2;
+    site->what = verb;
+    site->origin = o->location;
+    site->allocator = o->allocator;
+  }
+}
 
 static void check_use(Enc *e, BoundsValue address, int is_store) {
   if (e->quiet || e->reach == smt_false(e->ctx)) {
@@ -1317,10 +1389,11 @@ static void check_use(Enc *e, BoundsValue address, int is_store) {
   if (site) {
     site->what = verb;
   }
+  check_unchecked(e, address, verb);
 }
 
 static void note_marker(Enc *e, const IRInstruction *insn) {
-  if (e->quiet) {
+  if (e->quiet || e->replaying) {
     return;
   }
   e->marked = insn->location;
@@ -1572,6 +1645,16 @@ static void regions_written(Enc *e, size_t lo, size_t hi,
           bounds_summary_of(e->out->summaries, insn->text);
       int known = s && s->ready && s->parameter_count == insn->argument_count;
       *changes |= !known || s->writes_shared;
+      for (size_t g = 0; known && g < s->written_global_count; g++) {
+        size_t id = find_var(e, s->written_globals[g]);
+        if (id == (size_t)-1) {
+          continue;
+        }
+        written[id] = 1;
+        if (e->vars[id].object == BOUNDS_NO_OBJECT) {
+          *changes = 1;
+        }
+      }
       for (size_t a = 0; known && a < insn->argument_count; a++) {
         size_t origin = origin_of(e, &insn->arguments[a]);
         if (s->writes_argument[a] && origin) {
@@ -1872,7 +1955,7 @@ static void note_loop_use_under(Enc *e, int object, int kind, const char *what,
 }
 
 static void note_loop_use(Enc *e, int object, int kind, const char *what) {
-  if (e->quiet || !e->here_count || object == BOUNDS_NO_OBJECT) {
+  if (e->quiet || e->replaying || !e->here_count || object == BOUNDS_NO_OBJECT) {
     return;
   }
   note_loop_use_under(e, object, kind, what, e->reach);
@@ -1985,7 +2068,7 @@ static int stable_in_loop(Enc *e, const Here *here, int object) {
 }
 
 static void note_latch(Enc *e, size_t target, SmtTerm reach) {
-  if (e->quiet || reach == smt_false(e->ctx)) {
+  if (e->quiet || e->replaying || reach == smt_false(e->ctx)) {
     return;
   }
   for (size_t i = e->here_count; i > 0; i--) {
@@ -2370,6 +2453,7 @@ static void enter_loop(Enc *e, size_t header, size_t end) {
   here->exit_floor = e->exit_count;
   here->latched = NULL;
   here->latched_count = 0;
+  here->latches = NULL;
   memset(&here->entry, 0, sizeof(here->entry));
   memset(&here->held, 0, sizeof(here->held));
   for (size_t i = 0; !e->quiet && i < e->cells.count; i++) {
@@ -2467,8 +2551,84 @@ static void enter_loop(Enc *e, size_t header, size_t end) {
   free(entry);
 }
 
+static void take_edge(Enc *e, const Edge *edge, int first);
+static void name_join(Enc *e);
+static void leave_loops(Enc *e, size_t pc);
+static void free_edge(Edge *edge);
+
+static void replay(Enc *e, size_t at) {
+  Here *here = &e->here[at];
+  Edge *latches = here->latches;
+  here->latches = NULL;
+  if (!latches || e->quiet || e->replaying) {
+    while (latches) {
+      Edge *next = latches->next;
+      free_edge(latches);
+      latches = next;
+    }
+    return;
+  }
+  size_t header = here->header, end = here->end;
+  BoundsValue *values = malloc((e->var_count + 1u) * sizeof(BoundsValue));
+  memcpy(values, e->values, e->var_count * sizeof(BoundsValue));
+  size_t var_count = e->var_count;
+  Cells cells = e->cells;
+  Statuses status = e->status;
+  SmtTerm *tested = e->tested;
+  size_t tested_count = e->tested_count, tested_cap = e->tested_cap;
+  SmtTerm reach = e->reach, trap = e->trap;
+  size_t active = e->active, pc = e->pc;
+  memset(&e->cells, 0, sizeof(e->cells));
+  memset(&e->status, 0, sizeof(e->status));
+  e->tested = NULL;
+  e->tested_count = e->tested_cap = 0;
+  e->reach = smt_false(e->ctx);
+  int sources = 0;
+  while (latches) {
+    Edge *next = latches->next;
+    take_edge(e, latches, e->reach == smt_false(e->ctx));
+    sources++;
+    free_edge(latches);
+    latches = next;
+  }
+  if (sources > 1) {
+    name_join(e);
+  }
+  e->replaying = 1;
+  e->replay_end = end;
+  for (size_t i = header + 1u; i <= end && i < e->count && !e->failed; i++) {
+    e->pc = i;
+    leave_loops(e, i);
+    step(e, i);
+  }
+  leave_loops(e, end);
+  for (size_t i = header + 1u; i <= end && i < e->count; i++) {
+    while (e->edges[i]) {
+      Edge *next = e->edges[i]->next;
+      free_edge(e->edges[i]);
+      e->edges[i] = next;
+    }
+  }
+  e->replaying = 0;
+  free(e->cells.items);
+  free(e->status.items);
+  free(e->tested);
+  memcpy(e->values, values, var_count * sizeof(BoundsValue));
+  free(values);
+  e->cells = cells;
+  e->status = status;
+  e->tested = tested;
+  e->tested_count = tested_count;
+  e->tested_cap = tested_cap;
+  e->reach = reach;
+  e->trap = trap;
+  e->active = active;
+  e->pc = pc;
+}
+
 static void leave_loops(Enc *e, size_t pc) {
   while (e->here_count && e->here[e->here_count - 1u].end < pc) {
+    replay(e, e->here_count - 1u);
     Here *here = &e->here[e->here_count - 1u];
     size_t id = here->id;
     size_t outer_end =
@@ -2504,16 +2664,7 @@ static void call_may_exit(Enc *e) {
   }
 }
 
-static void add_edge(Enc *e, size_t pc, SmtTerm condition) {
-  size_t target = e->target[pc];
-  SmtTerm reach = smt_and(e->ctx, e->reach, condition);
-  if (target < e->count && target <= pc) {
-    note_latch(e, target, reach);
-  }
-  if (target >= e->count || target <= pc || reach == smt_false(e->ctx)) {
-    return;
-  }
-  jump_out(e, target, reach);
+static Edge *snapshot(Enc *e, size_t target, SmtTerm reach) {
   Edge *edge = malloc(sizeof(Edge));
   edge->target = target;
   edge->reach = reach;
@@ -2528,9 +2679,53 @@ static void add_edge(Enc *e, size_t pc, SmtTerm condition) {
   edge->tested_count = e->tested_count;
   edge->tested = malloc((e->tested_count + 1u) * sizeof(SmtTerm));
   memcpy(edge->tested, e->tested, e->tested_count * sizeof(SmtTerm));
+  edge->next = NULL;
+  return edge;
+}
+
+static void free_edge(Edge *edge) {
+  free(edge->values);
+  free(edge->cells.items);
+  free(edge->status.items);
+  free(edge->tested);
+  free(edge);
+}
+
+static void keep_latch(Enc *e, size_t target, SmtTerm reach) {
+  if (e->quiet || e->replaying || reach == smt_false(e->ctx)) {
+    return;
+  }
+  for (size_t i = e->here_count; i > 0; i--) {
+    Here *here = &e->here[i - 1u];
+    if (here->header == target) {
+      Edge *edge = snapshot(e, target, reach);
+      edge->next = here->latches;
+      here->latches = edge;
+      return;
+    }
+  }
+}
+
+static void add_edge(Enc *e, size_t pc, SmtTerm condition) {
+  size_t target = e->target[pc];
+  SmtTerm reach = smt_and(e->ctx, e->reach, condition);
+  if (target < e->count && target <= pc) {
+    note_latch(e, target, reach);
+    keep_latch(e, target, reach);
+  }
+  if (target >= e->count || target <= pc || reach == smt_false(e->ctx) ||
+      (e->replaying && target > e->replay_end)) {
+    return;
+  }
+  if (!e->replaying) {
+    jump_out(e, target, reach);
+  }
+  Edge *edge = snapshot(e, target, reach);
   edge->next = e->edges[target];
   e->edges[target] = edge;
-  note_exit(e, edge);
+  if (!e->replaying) {
+    note_exit(e, edge);
+  }
 }
 
 static void take_tested(Enc *e, const Edge *edge, int first) {
@@ -2731,11 +2926,7 @@ static void merge_label(Enc *e, size_t pc) {
     take_edge(e, edge, !alive);
     alive = 1;
     sources++;
-    free(edge->values);
-    free(edge->cells.items);
-    free(edge->status.items);
-    free(edge->tested);
-    free(edge);
+    free_edge(edge);
     edge = next;
   }
   if (sources > 1 && !e->quiet) {
@@ -2929,7 +3120,7 @@ static void apply_summary_sites(Enc *e, const BoundsSummary *s,
                                 const IRInstruction *insn,
                                 const BoundsValue *args) {
   SmtCtx *from = e->out->summaries->ctx;
-  for (size_t i = 0; i < s->site_count; i++) {
+  for (size_t i = 0; i < s->site_count && !e->replaying; i++) {
     const BoundsSummarySite *in = &s->sites[i];
     const BoundsValue *through = NULL;
     SmtTerm shift = 0, extent = 0;
@@ -3006,9 +3197,55 @@ static BoundsValue summary_result(Enc *e, const BoundsSummary *s,
   return through;
 }
 
+static BoundsValue resolve_path(Enc *e, const BoundsPath *path,
+                                const BoundsValue *args, size_t count);
+
+static BoundsValue summary_fields(Enc *e, const BoundsSummary *s,
+                                  const BoundsValue *args, size_t count) {
+  long long size = 0;
+  for (int i = 0; i < s->field_count; i++) {
+    if (s->fields[i].offset + 8 > size) {
+      size = s->fields[i].offset + 8;
+    }
+  }
+  int record = add_object(e, BOUNDS_LITERAL, word(e, (uint64_t)size), NULL);
+  BoundsTermMap map = {0};
+  for (size_t p = 0; p < s->parameter_count && p < count; p++) {
+    bounds_map_put(&map, s->parameters[p], as_word(e, args[p]));
+  }
+  for (int i = 0; i < s->field_count; i++) {
+    const BoundsField *field = &s->fields[i];
+    BoundsValue v = resolve_path(e, &field->path, args, count);
+    if (v.object == BOUNDS_NO_OBJECT) {
+      continue;
+    }
+    SmtTerm shift =
+        field->term
+            ? bounds_copy_term(e->out->summaries->ctx, e->ctx, field->term, &map)
+            : opaque(e, "o:field");
+    v.term = smt_mk2(e->ctx, SMT_K_BVADD, v.term, shift);
+    Cell cell = {record, 8, field->offset, v, 0};
+    cell_insert(&e->cells, cell);
+  }
+  bounds_map_free(&map);
+  return pointing(record, word(e, 0));
+}
+
 static void call_writes(Enc *e, const BoundsSummary *s, const BoundsValue *args,
                         size_t count) {
-  if (!s || s->writes_shared) {
+  int shared = !s || s->writes_shared;
+  for (size_t i = 0; !shared && i < s->written_global_count; i++) {
+    const IRModuleSymbol *sym = NULL;
+    int object = global_object(e, var_of(e, s->written_globals[i]), &sym);
+    if (object == BOUNDS_NO_OBJECT) {
+      shared = 1;
+      break;
+    }
+    note_write(e, object);
+    kill_objects(e, dies_by_alias, &object);
+    kill_objects(e, dies_if_same, &object);
+  }
+  if (shared) {
     note_write(e, BOUNDS_NO_OBJECT);
     forget_shared_memory(e);
   }
@@ -3114,7 +3351,51 @@ static int step_allocation(Enc *e, const IRInstruction *insn,
   }
   int object = add_object(e, BOUNDS_HEAP, size, NULL);
   note_allocation(e, object, insn, unwritten);
+  e->out->objects[object].nullable = 1;
+  e->out->objects[object].allocator = insn->text;
+  e->out->objects[object].tested =
+      smt_fresh(e->ctx, "c:tested", smt_bool_sort(e->ctx));
   write_operand(e, &insn->dest, pointing(object, word(e, 0)));
+  return 1;
+}
+
+static const char *const STRING_BUILDERS[] = {
+    "mettle_string_concat",    "mettle_string_from_uint",
+    "mettle_string_from_int",  "mettle_string_from_char",
+    "mettle_string_from_cstring", "mettle_string_from_bool",
+    "mettle_string_from_f64"};
+
+static int step_runtime_string(Enc *e, const IRInstruction *insn,
+                               const BoundsValue *args) {
+  if (strcmp(insn->text, "mettle_string_free") == 0) {
+    if (insn->argument_count == 1u && args[0].object != BOUNDS_NO_OBJECT) {
+      BoundsValue chars = load_cell(e, args[0], 8, 1);
+      if (chars.object != BOUNDS_NO_OBJECT &&
+          e->out->objects[chars.object].kind != BOUNDS_LITERAL &&
+          !e->quiet) {
+        free_under(e, chars.object, smt_true(e->ctx), insn->location);
+        record_event(e, 0, chars.object, e->reach);
+        free_entry_value(e, chars.object, smt_true(e->ctx));
+      }
+    }
+    return 1;
+  }
+  size_t n = sizeof(STRING_BUILDERS) / sizeof(STRING_BUILDERS[0]);
+  size_t k = 0;
+  while (k < n && strcmp(insn->text, STRING_BUILDERS[k]) != 0) {
+    k++;
+  }
+  if (k == n) {
+    return 0;
+  }
+  int chars = add_object(e, BOUNDS_HEAP, 0, NULL);
+  e->out->objects[chars].location = insn->location;
+  int record = add_object(e, BOUNDS_LITERAL, word(e, 16), NULL);
+  Cell text = {record, 8, 0, pointing(chars, word(e, 0)), 0};
+  Cell length = {record, 8, 8, plain(opaque(e, "o:length")), 0};
+  cell_insert(&e->cells, text);
+  cell_insert(&e->cells, length);
+  write_operand(e, &insn->dest, pointing(record, word(e, 0)));
   return 1;
 }
 
@@ -3305,7 +3586,8 @@ static void step_call(Enc *e, const IRInstruction *insn) {
   for (size_t i = 0; i < insn->argument_count; i++) {
     args[i] = read_operand(e, &insn->arguments[i]);
   }
-  if (name && !s && step_allocation(e, insn, args)) {
+  if (name && !s &&
+      (step_allocation(e, insn, args) || step_runtime_string(e, insn, args))) {
     free(args);
     return;
   }
@@ -3357,6 +3639,9 @@ static void step_call(Enc *e, const IRInstruction *insn) {
     result = plain(smt_ite(e->ctx, instantiate(e, s, s->null_when, args),
                            word(e, 0), result.term));
   }
+  if (usable && s->field_count && !e->quiet) {
+    result = summary_fields(e, s, args, insn->argument_count);
+  }
   write_operand(e, &insn->dest, result);
   free(args);
 }
@@ -3391,6 +3676,9 @@ static int returned(Enc *e, BoundsValue result, int object) {
 
 static void check_leak(Enc *e, int object, SmtTerm reach, const char *how) {
   SmtCtx *ctx = e->ctx;
+  if (e->replaying) {
+    return;
+  }
   SmtTerm fault = smt_and(
       ctx, live_of(e, object),
       smt_and(ctx, smt_not(ctx, freed_of(e, object)),
@@ -3448,19 +3736,49 @@ static void check_dangling(Enc *e, BoundsValue result, int by_value) {
   }
 }
 
+static void check_freed_result(Enc *e, int object) {
+  int kind = e->out->objects[object].kind;
+  if (kind != BOUNDS_HEAP && kind != BOUNDS_DEREF && kind != BOUNDS_UNION &&
+      kind != BOUNDS_PARAMETER) {
+    return;
+  }
+  BoundsSite *site =
+      add_check(e, BOUNDS_CHECK_FREED_USE, freed_of(e, object), object);
+  if (site) {
+    site->what = "returns";
+    site->origin = freed_where(e, object);
+  }
+}
+
+static void check_returned_memory(Enc *e, BoundsValue result) {
+  if (result.object == BOUNDS_NO_OBJECT) {
+    return;
+  }
+  if (e->out->objects[result.object].kind != BOUNDS_LOCAL ||
+      returns_pointer_type(e->fn)) {
+    check_freed_result(e, result.object);
+    return;
+  }
+  for (size_t i = 0; i < e->cells.count; i++) {
+    const Cell *c = &e->cells.items[i];
+    if (c->object == result.object && c->value.object != BOUNDS_NO_OBJECT) {
+      check_freed_result(e, c->value.object);
+    }
+  }
+}
+
 static void check_return_leaks(Enc *e, BoundsValue result,
                                const IRInstruction *insn) {
   if (e->quiet || !e->fn->name) {
     return;
   }
-  int is_main = strcmp(e->fn->name, "main") == 0;
   int by_value = is_name(&insn->lhs) &&
                  var_of(e, insn->lhs.name)->object == result.object &&
                  result.object != BOUNDS_NO_OBJECT;
-  if (!is_main) {
+  if (strcmp(e->fn->name, "main") != 0) {
     check_dangling(e, result, by_value);
   }
-  for (size_t i = 0; i < e->status.count && !is_main; i++) {
+  for (size_t i = 0; i < e->status.count; i++) {
     int object = e->status.items[i].object;
     if (e->out->objects[object].allocated && e->status.items[i].live &&
         !returned(e, result, object)) {
@@ -3471,15 +3789,41 @@ static void check_return_leaks(Enc *e, BoundsValue result,
 
 static void step_return(Enc *e, const IRInstruction *insn) {
   BoundsFunction *f = e->out;
+  if (e->replaying) {
+    e->reach = smt_false(e->ctx);
+    return;
+  }
   BoundsValue result = insn->lhs.kind == IR_OPERAND_NONE
                            ? plain(word(e, 0))
                            : read_operand(e, &insn->lhs);
+  check_returned_memory(e, result);
   check_return_leaks(e, result, insn);
   f->returns =
       realloc(f->returns, (f->return_count + 1u) * sizeof(BoundsReturn));
   BoundsReturn *r = &f->returns[f->return_count++];
   r->reach = e->reach;
   r->value = result;
+  r->field_count = 0;
+  if (result.object != BOUNDS_NO_OBJECT &&
+      f->objects[result.object].kind == BOUNDS_LOCAL &&
+      !returns_pointer_type(e->fn)) {
+    for (size_t i = 0; i < e->cells.count; i++) {
+      const Cell *c = &e->cells.items[i];
+      BoundsPath path;
+      if (c->object != result.object || c->at || c->size != 8 ||
+          c->value.object == BOUNDS_NO_OBJECT ||
+          r->field_count == BOUNDS_RESULT_FIELDS ||
+          !path_of(e, c->value.object, &path)) {
+        continue;
+      }
+      BoundsField *field = &r->fields[r->field_count++];
+      field->offset = c->offset;
+      field->path = path;
+      field->term = bounds_vars_within(e->ctx, c->value.term, "p:", NULL)
+                        ? c->value.term
+                        : 0;
+    }
+  }
   r->fresh = result.object != BOUNDS_NO_OBJECT &&
              f->objects[result.object].allocated &&
              freed_of(e, result.object) == smt_false(e->ctx) &&
@@ -3535,6 +3879,28 @@ static int leads_to_check_failure(Enc *e, size_t pc) {
   return 0;
 }
 
+static int assign_small_aggregate(Enc *e, const IRInstruction *insn) {
+  uint64_t words[4] = {0};
+  if (!is_name(&insn->dest) || insn->lhs.kind != IR_OPERAND_TEMP ||
+      !insn->lhs.name) {
+    return 0;
+  }
+  Var *v = var_of(e, insn->dest.name);
+  if (v->object == BOUNDS_NO_OBJECT || (v->addressed && v->size)) {
+    return 0;
+  }
+  const BoundsObject *o = &e->out->objects[v->object];
+  if (o->kind != BOUNDS_LOCAL || !o->size ||
+      !smt_term_const_words(e->ctx, o->size, words) || words[0] == 0 ||
+      words[0] > 8u) {
+    return 0;
+  }
+  int object = v->object;
+  store_cell(e, pointing(object, word(e, 0)), (int)words[0],
+             read_operand(e, &insn->lhs));
+  return 1;
+}
+
 static void step(Enc *e, size_t pc) {
   const IRInstruction *insn = &e->insns[pc];
   if (insn->op == IR_OP_LABEL) {
@@ -3588,7 +3954,9 @@ static void step(Enc *e, size_t pc) {
     step_declare(e, insn);
     return;
   case IR_OP_ASSIGN:
-    write_operand(e, &insn->dest, read_operand(e, &insn->lhs));
+    if (!assign_small_aggregate(e, insn)) {
+      write_operand(e, &insn->dest, read_operand(e, &insn->lhs));
+    }
     return;
   case IR_OP_BINARY:
     step_binary(e, insn);
@@ -3978,6 +4346,11 @@ static void free_enc(Enc *e) {
     free(e->here[i].written);
     free(e->here[i].killed_kind);
     free(e->here[i].killed_what);
+    while (e->here[i].latches) {
+      Edge *next = e->here[i].latches->next;
+      free_edge(e->here[i].latches);
+      e->here[i].latches = next;
+    }
   }
   free(e->vars);
   free(e->buckets);
@@ -4057,6 +4430,7 @@ void bounds_function_free(BoundsFunction *f) {
   free(f->frees);
   free(f->uses);
   free(f->keeps);
+  free(f->written_globals);
   if (f->ctx) {
     smt_ctx_free(f->ctx);
   }

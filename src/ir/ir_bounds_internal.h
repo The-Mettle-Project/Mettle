@@ -51,6 +51,9 @@ typedef struct {
   int depth;
   int allocated;
   int unwritten;
+  int nullable;
+  SmtTerm tested;
+  const char *allocator;
   int was;
   size_t was_loop;
   int either;
@@ -99,12 +102,24 @@ typedef struct {
   SmtTerm *passes;
   size_t pass_count;
   size_t loop;
+  const char *allocator;
+  int replayed;
 } BoundsSite;
+
+#define BOUNDS_RESULT_FIELDS 4
+
+typedef struct {
+  long long offset;
+  BoundsPath path;
+  SmtTerm term;
+} BoundsField;
 
 typedef struct {
   SmtTerm reach;
   BoundsValue value;
   int fresh;
+  BoundsField fields[BOUNDS_RESULT_FIELDS];
+  int field_count;
 } BoundsReturn;
 
 struct BoundsSummaries;
@@ -131,6 +146,8 @@ typedef struct {
   size_t join_cap;
   unsigned char *writes_argument;
   int writes_shared;
+  const char **written_globals;
+  size_t written_global_count;
   struct BoundsPathEvent *frees;
   size_t free_count;
   struct BoundsPathEvent *uses;
@@ -166,6 +183,8 @@ typedef struct {
 typedef struct {
   int ready;
   int writes_shared;
+  const char **written_globals;
+  size_t written_global_count;
   unsigned char *writes_argument;
   int never_returns;
   int may_exit;
@@ -179,6 +198,8 @@ typedef struct {
   int result_null;
   int returns_pointer;
   int returns_fresh;
+  BoundsField fields[BOUNDS_RESULT_FIELDS];
+  int field_count;
   struct BoundsPathEvent *null_when;
   BoundsPathEvent *frees;
   size_t free_count;

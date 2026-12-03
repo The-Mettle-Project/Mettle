@@ -1159,6 +1159,40 @@ $cases = @(
     Pattern       = 'error\[M0101\]: This reads memory freed at line 11'
   },
   @{
+    Name          = "warn_memory_reach"
+    Path          = "tests/warn_memory_reach.mettle"
+    ShouldSucceed = $true
+    OutputMustMatch = @(
+      'warning\[M0101\]: This reads memory that a previous pass of the loop can free at line 13',
+      'warning\[M0113\]: This writes memory from `malloc` at line 20 before testing the pointer for null',
+      'warning\[M0107\]: The block allocated here is never freed: the return at line 32 drops the last pointer to it'
+    )
+  },
+  @{
+    Name          = "err_string_view_dropped"
+    Path          = "tests/err_string_view_dropped.mettle"
+    ShouldSucceed = $false
+    Pattern       = 'error\[M0101\]: This reads memory freed at line 9'
+  },
+  @{
+    Name          = "err_returns_freed_view"
+    Path          = "tests/err_returns_freed_view.mettle"
+    ShouldSucceed = $false
+    Pattern       = 'error\[M0101\]: This returns memory freed at line 5'
+  },
+  @{
+    Name          = "err_local_fields_after_call"
+    Path          = "tests/err_local_fields_after_call.mettle"
+    ShouldSucceed = $false
+    Pattern       = 'error\[M0101\]: This reads memory freed at line 16'
+  },
+  @{
+    Name          = "err_null_field_read"
+    Path          = "tests/err_null_field_read.mettle"
+    ShouldSucceed = $false
+    Pattern       = 'error\[M0113\]: This reads through a null pointer on every path to this line'
+  },
+  @{
     # The safe twin of each case above: a pointer reassigned after its free, a
     # field refilled after a callee frees it, frees on paths that never meet,
     # a fresh block on each loop pass, a null test before the use, a callee
@@ -8125,7 +8159,7 @@ try {
     }
   }
   $aggOobExe = Join-Path $tmpDir "safe_small_aggregate_copy_oob.exe"
-  & $CompilerPath --build --safe --release tests/test_safe_small_aggregate_copy_oob.mettle -o $aggOobExe 2>&1 | Out-Null
+  & $CompilerPath --build --safe --release --allow-faults tests/test_safe_small_aggregate_copy_oob.mettle -o $aggOobExe 2>&1 | Out-Null
   if ($LASTEXITCODE -ne 0) {
     throw "build of test_safe_small_aggregate_copy_oob failed"
   }

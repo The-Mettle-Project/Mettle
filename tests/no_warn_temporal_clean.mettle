@@ -18,13 +18,15 @@ fn read_or_zero(p: int32*) -> int32 {
 fn keep(p: int32*) { g_kept = p; }
 fn make(n: int32) -> int32* {
   var p: int32* = (int32*)malloc(16);
+  if (p == 0) { return p; }
   p[0] = n;
   return p;
 }
 fn fill_out(out: int32**) {
   var p: int32* = (int32*)malloc(16);
-  p[0] = 3;
   *out = p;
+  if (p == 0) { return; }
+  p[0] = 3;
 }
 fn reader_close(r: Reader*) {
   if (r == 0) { return; }
@@ -35,9 +37,11 @@ fn reader_close(r: Reader*) {
 
 fn reassigned_after_free() -> int32 {
   var p: int32* = (int32*)malloc(16);
+  if (p == 0) { return 0; }
   p[0] = 1;
   free(p);
   p = (int32*)malloc(16);
+  if (p == 0) { return 0; }
   p[0] = 2;
   var v: int32 = p[0];
   free(p);
@@ -49,6 +53,7 @@ fn field_reset_after_callee_free() -> int32 {
   b.p = (int32*)malloc(16);
   close_box(&b);
   b.p = (int32*)malloc(16);
+  if (b.p == 0) { return 0; }
   b.p[0] = 3;
   var v: int32 = b.p[0];
   free(b.p);
@@ -57,6 +62,7 @@ fn field_reset_after_callee_free() -> int32 {
 
 fn correlated(c: int32) -> int32 {
   var p: int32* = (int32*)malloc(16);
+  if (p == 0) { return 0; }
   p[0] = 4;
   var v: int32 = 0;
   if (c > 0) { free(p); }
@@ -69,6 +75,7 @@ fn correlated(c: int32) -> int32 {
 
 fn free_then_break(n: int32) -> int32 {
   var p: int32* = (int32*)malloc(16);
+  if (p == 0) { return 0; }
   p[0] = 5;
   var s: int32 = 0;
   for i in 0..n {
@@ -86,6 +93,7 @@ fn fresh_each_pass(n: int32) -> int32 {
   var s: int32 = 0;
   for i in 0..n {
     var p: int32* = (int32*)malloc(16);
+    if (p == 0) { return s; }
     p[0] = i;
     s = s + p[0];
     free(p);
@@ -100,6 +108,7 @@ fn guarded(p: int32*) -> int32 {
 
 fn written_first() -> int32 {
   var p: int32* = (int32*)malloc(16);
+  if (p == 0) { return 0; }
   p[0] = 8;
   var v: int32 = p[0];
   free(p);
@@ -110,6 +119,11 @@ fn hands_out() -> int32 {
   var q: int32* = make(9);
   var r: int32* = 0;
   fill_out(&r);
+  if (q == 0 || r == 0) {
+    free(q);
+    free(r);
+    return 0;
+  }
   var v: int32 = q[0] + r[0];
   free(q);
   free(r);
@@ -118,6 +132,7 @@ fn hands_out() -> int32 {
 
 fn stored_elsewhere() {
   var p: int32* = (int32*)malloc(16);
+  if (p == 0) { return; }
   p[0] = 1;
   keep(p);
 }
@@ -136,6 +151,7 @@ fn frees_null() {
 
 fn closes_reader() {
   var r: Reader* = (Reader*)malloc(16);
+  if (r == 0) { return; }
   r.fp = (int32*)malloc(4);
   r.buf = 0;
   reader_close(r);
@@ -156,6 +172,7 @@ fn element_each_pass() -> int32 {
 
 fn main() -> int32 {
   var kept: int32* = (int32*)malloc(16);
+  if (kept == 0) { return 1; }
   kept[0] = 2;
   var total: int32 = kept[0];
   total = total + reassigned_after_free() + field_reset_after_callee_free();
@@ -167,6 +184,7 @@ fn main() -> int32 {
   frees_null();
   closes_reader();
   free(g_kept);
+  free(kept);
   println("{total}");
   return 0;
 }

@@ -1,0 +1,11 @@
+import "std/conv";
+
+fn main() -> int32 {
+  var v: string = "";
+  var n: int32 = 4;
+  if (n > 3) {
+    var t = "hello {n}";
+    v = str_slice(t, 0, 3);
+  }
+  return (int32)v[0];
+}

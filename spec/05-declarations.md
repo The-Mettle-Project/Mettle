@@ -154,6 +154,7 @@ not, and neither does an aggregate literal.
 
 ```mettle run
 import "std/io";
+import "std/mem";
 
 struct Node { value: int32; }
 
@@ -167,6 +168,7 @@ fn main() -> int32 {
   var next = count + 1;
   var ok = rows > total;
   println("{count} {total} {node->value} {rows} {next} {ok}");
+  free(node);
   return 0;
 }
 ```

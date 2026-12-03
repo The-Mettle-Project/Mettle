@@ -30,6 +30,7 @@ import "std/mem";
 
 fn main() -> int32 {
   var p: int32* = malloc(16);
+  if (p == 0) { return 1; }
   p[0] = 1;
   free(p);
   return p[0];
@@ -41,6 +42,7 @@ import "std/mem";
 
 fn main() -> int32 {
   var p: int32* = malloc(16);
+  if (p == 0) { return 1; }
   p[0] = 1;
   free(p);
   return p[0];

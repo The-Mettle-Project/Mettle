@@ -3,6 +3,24 @@ import "std/layout";
 import "std/mem";
 import "std/rule";
 
+extern fn meta_abort() = "abort";
+
+fn meta_alloc(size: int64) -> rawptr {
+  var p: rawptr = malloc(size);
+  if (p == 0) {
+    meta_abort();
+  }
+  return p;
+}
+
+fn meta_zeroed(count: int64, size: int64) -> rawptr {
+  var p: rawptr = calloc(count, size);
+  if (p == 0) {
+    meta_abort();
+  }
+  return p;
+}
+
 export struct IRValue {
   kind: int64;
   text: string;
@@ -99,7 +117,7 @@ export fn text_add(t: Text*, s: string) {
   if (needed + 1 > t.capacity) {
     var capacity: int64 = t.capacity * 2;
     if (capacity < needed + 256) { capacity = needed + 256; }
-    var grown: uint8* = (uint8*)malloc(capacity);
+    var grown: uint8* = (uint8*)meta_alloc(capacity);
     var k: int64 = 0;
     while (k < t.length) {
       grown[k] = t.data[k];
@@ -797,10 +815,10 @@ export var ad_return_address: int64 = 0;
 fn ad_grow_tape() {
   var capacity: int64 = ad_capacity * 2;
   if (capacity < 256) { capacity = 256; }
-  var a: int64* = (int64*)malloc(capacity * 8);
-  var b: int64* = (int64*)malloc(capacity * 8);
-  var pa: float64* = (float64*)malloc(capacity * 8);
-  var pb: float64* = (float64*)malloc(capacity * 8);
+  var a: int64* = (int64*)meta_alloc(capacity * 8);
+  var b: int64* = (int64*)meta_alloc(capacity * 8);
+  var pa: float64* = (float64*)meta_alloc(capacity * 8);
+  var pb: float64* = (float64*)meta_alloc(capacity * 8);
   for i in 0..ad_count {
     a[i] = ad_parent_a[i];
     b[i] = ad_parent_b[i];
@@ -926,7 +944,7 @@ export fn ad_begin() {
 
 export fn ad_sweep(root: int64) {
   if (ad_count == 0) { return; }
-  ad_adjoints = (float64*)calloc(ad_count, 8);
+  ad_adjoints = (float64*)meta_zeroed(ad_count, 8);
   if (root >= 0) { ad_adjoints[root] = 1.0; }
   var i: int64 = ad_count - 1;
   while (i >= 0) {
@@ -1096,7 +1114,7 @@ fn ad_leaf_push(out: AdLeaves*, path: string, type_name: string, offset: int64) 
   if (out.count == out.capacity) {
     var capacity: int64 = out.capacity * 2;
     if (capacity < 8) { capacity = 8; }
-    var grown: AdLeaf* = (AdLeaf*)malloc(capacity * sizeof(AdLeaf));
+    var grown: AdLeaf* = (AdLeaf*)meta_alloc(capacity * sizeof(AdLeaf));
     for i in 0..out.count { grown[i] = out.items[i]; }
     out.items = grown;
     out.capacity = capacity;

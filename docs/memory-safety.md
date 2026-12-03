@@ -377,22 +377,80 @@ A pointer taken before a loop into memory the loop frees, such as a pointer to
 an element of a list that the loop grows until it reallocates, is reported
 where it is read after the loop.
 
+Each loop body is checked a second time, starting from the state a pass leaves
+at the jump back to the top. A block that one pass frees and hands to the next
+pass through a variable or a struct field is reported where the next pass uses
+it:
+
+```mettle
+for i in 0..n {
+  t = t + b.p[0];
+  free(b.p);
+  var q: int32* = malloc(16);
+  if (i == 1) { free(q); }
+  b.p = q;
+}
+```
+
+```text
+warning[M0101]: This reads memory that a previous pass of the loop can free at
+line 5
+```
+
+A call to a function that writes only named globals forgets only those
+globals. The fields of a local whose address it receives stay known, so a block
+freed through one field after the call is the block read through another.
+
+A `string` built at run time, by interpolation or concatenation, owns its
+bytes, and dropping the string frees them. A view of those bytes, taken with
+`str_slice` or any function whose result points into its argument, still
+points at them after the drop:
+
+```mettle
+var v: string = "";
+if (n > 3) {
+  var t = "hello {n}";
+  v = str_slice(t, 0, 3);
+}
+return (int32)v[0];
+```
+
+```text
+error[M0101]: This reads memory freed at line 9
+```
+
+A function that returns such a view, or a pointer to a block it freed, is
+reported at the return:
+
+```text
+error[M0101]: This returns memory freed at line 5
+```
+
+A dereference of a `malloc` or `calloc` result that no test against null
+reaches is a warning, because both return null when memory runs out:
+
+```text
+warning[M0113]: This writes memory from `malloc` at line 20 before testing the
+pointer for null, and `malloc` returns null when memory runs out
+```
+
 | Code | Reported when |
 |------|---------------|
 | M0101, M0108 | a read or write reaches freed memory, directly or inside a call |
 | M0102, M0109 | a free reaches memory already freed, directly or inside a call |
 | M0126 | `free` gets a local, a global, a string literal or a pointer into the middle of a block, directly or inside a call |
-| M0113 | a dereference reaches a pointer that the code tested against null, that holds a literal null on some path, or that comes from a function returning null on some path |
+| M0113 | a dereference reaches a pointer that the code tested against null, that holds a literal null on some path, that comes from a function returning null on some path, or that comes from `malloc` or `calloc` with no test against null |
 | M0127 | every path reads a `malloc` block before any write to it |
-| M0107 | every path drops the last pointer to a block this function allocated, at a return or at the end of a loop pass |
+| M0107 | every path drops the last pointer to a block this function allocated, at a return, at the end of a loop pass, or at the return of `main` |
 | M0103, M0104 | a return hands back a local's address, or leaves it in memory the caller can reach |
 | M0128 | two passes of a `@parallel` loop reach the same bytes and at least one writes them |
 
 The rule for errors is the one above: every path to the line is an error, some
 paths are a warning. Leaks, unwritten reads and addresses left behind are
 warnings. A null report needs a reason in the program to think the pointer is
-null, so a parameter nobody tested is never reported. `main` does not report
-blocks it still holds when it returns.
+null, so a parameter nobody tested is never reported. `main` reports a block
+it still holds at its return when nothing else reaches it, as a leak checker
+does at exit. A block stored in a global stays reachable and is not reported.
 
 ## Runtime checks with `--safe`
 
@@ -504,8 +562,7 @@ These checks do not yet establish complete memory safety for every program.
 | Foreign code, assembly and callbacks | Their accesses and lifetime changes need a trusted contract. A function entered from unchecked code, a thread entry point for one, resolves each pointer argument by address: one inside a live tracked allocation gets that allocation's identity, and any other has none. |
 | Foreign pointer reconstruction | C can transform or copy a pointer without supplying its origin. A later checked dereference rejects the unknown result. |
 | Allocation size arithmetic | Arithmetic still follows the core language. A size expression can wrap before it reaches the allocator. Checks use the resulting allocation extent, so an access past a wrapped size is reported in the function and at calls that pass the count. A wrapped size nothing indexes past is not reported. |
-| Pointers a loop reassigns | The compile-time checks follow such a pointer on the first pass, across a loop that never runs, and on later passes when the body assigns it the same unchanging value on every pass. Any other value a pass hands to the next, through a variable or through memory, is left to `--safe`. |
-| Unchecked `malloc` results | A dereference of a `malloc` result nobody tested is not reported as a possible null, so allocation failure is left to `--safe`. |
+| Pointers a loop reassigns | The second check of a loop body sees what one pass hands to the next. A value that passes through two or more variables over several passes before it goes wrong, such as a pointer moved from `cur` to `prev` to `prev2`, is left to `--safe`. |
 | Other targets | The regression matrix covers native Windows and Linux on x64. It does not establish equivalent coverage for other backends. |
 
 ### What it costs

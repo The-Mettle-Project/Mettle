@@ -32,6 +32,15 @@
 
 extern fn malloc(size: int64) -> rawptr = "malloc";
 extern fn free(block: rawptr) = "free";
+extern fn abort() = "abort";
+
+fn mettle_string_buffer(size: int64) -> uint8* {
+    var buf: uint8* = malloc(size);
+    if (buf == 0) {
+        abort();
+    }
+    return buf;
+}
 
 // Release the storage behind a view this module produced. IR lowering emits
 // this for a string it built and can see the end of, and for nothing else: a
@@ -93,7 +102,7 @@ fn mettle_string_uint_digits(value: uint64) -> int64 {
 
 export fn mettle_string_concat(a: string, b: string) -> string {
     var total: int64 = (int64)a.length + (int64)b.length;
-    var buf: uint8* = malloc(total + 1);
+    var buf: uint8* = mettle_string_buffer(total + 1);
     var i: int64 = 0;
     var n: int64 = (int64)a.length;
     while (i < n) {
@@ -116,7 +125,7 @@ export fn mettle_string_concat(a: string, b: string) -> string {
 
 export fn mettle_string_from_uint(value: uint64) -> string {
     var digits: int64 = mettle_string_uint_digits(value);
-    var buf: uint8* = malloc(digits + 1);
+    var buf: uint8* = mettle_string_buffer(digits + 1);
     return mettle_string_own(buf, mettle_string_put_uint(buf, 0, value));
 }
 
@@ -126,7 +135,7 @@ export fn mettle_string_from_int(value: int64) -> string {
     }
     var magnitude: uint64 = (uint64)0 - (uint64)value;
     var digits: int64 = mettle_string_uint_digits(magnitude);
-    var buf: uint8* = malloc(digits + 2);
+    var buf: uint8* = mettle_string_buffer(digits + 2);
     buf[0] = (uint8)45;
     return mettle_string_own(buf, mettle_string_put_uint(buf, 1, magnitude));
 }
@@ -135,7 +144,7 @@ export fn mettle_string_from_int(value: int64) -> string {
 // the view, so it comes from the heap rather than from a stack local the
 // escape checker would rightly reject.
 export fn mettle_string_from_char(value: int64) -> string {
-    var buf: uint8* = malloc(2);
+    var buf: uint8* = mettle_string_buffer(2);
     buf[0] = (uint8)value;
     return mettle_string_own(buf, 1);
 }
@@ -152,7 +161,7 @@ export fn mettle_string_from_cstring(text: cstring) -> string {
     while (text[length] != (int8)0) {
         length = length + 1;
     }
-    var buf: uint8* = malloc(length + 1);
+    var buf: uint8* = mettle_string_buffer(length + 1);
     var i: int64 = 0;
     while (i < length) {
         buf[i] = (uint8)text[i];
@@ -213,7 +222,7 @@ export fn mettle_string_from_f64(bits: int64) -> string {
     // Sign, eighteen integer digits, a point, six fractional digits, an
     // exponent with its own sign and four digits, and the terminator: the
     // widest thing this writes is half of what it takes.
-    var buf: uint8* = malloc(64);
+    var buf: uint8* = mettle_string_buffer(64);
     var at: int64 = 0;
     if (value != value) {
         return mettle_string_own(buf, mettle_string_put_text(buf, 0, "nan"));

@@ -1631,7 +1631,14 @@ static void write_temporal(const Query *q, int certain, IRBoundsFinding *f) {
   }
   case BOUNDS_CHECK_NULL:
     f->suggestion = "Test the pointer against null before using it";
-    if (callee) {
+    if (site->allocator) {
+      snprintf(f->message, sizeof(f->message),
+               "This %s memory from `%s` at line %d before testing the "
+               "pointer for null, and `%s` returns null when memory runs out",
+               verb, site->allocator, site->origin.line, site->allocator);
+      f->suggestion = "Test the pointer against null right after the "
+                      "allocation";
+    } else if (callee) {
       snprintf(f->message, sizeof(f->message),
                certain ? "This call to `%s` passes a null pointer that it "
                          "dereferences"
@@ -1738,10 +1745,11 @@ static void check_temporal(Query *q) {
       ask(q, smt_not(ctx, bad), NULL, 0) != SMT_SAT) {
     return;
   }
-  int certain = site->kind == BOUNDS_CHECK_RACE
-                    ? implied(q, smt_and(ctx, premise, site->extent),
-                              site->index)
-                    : implied(q, premise, fault);
+  int certain = !site->replayed &&
+                (site->kind == BOUNDS_CHECK_RACE
+                     ? implied(q, smt_and(ctx, premise, site->extent),
+                               site->index)
+                     : implied(q, premise, fault));
   if (!certain && (site->kind == BOUNDS_CHECK_LEAK ||
                    site->kind == BOUNDS_CHECK_UNWRITTEN)) {
     return;
@@ -1863,6 +1871,55 @@ static void carry_result(Query *q, BoundsSummary *s) {
   s->result_parameter =
       object == BOUNDS_NO_OBJECT ? -1 : (int)f->objects[object].parameter;
   s->returns_known = 1;
+  bounds_map_free(&map);
+}
+
+static void carry_fields(Query *q, BoundsSummary *s) {
+  const BoundsFunction *f = q->f;
+  SmtCtx *ctx = q->ctx;
+  if (!f->return_count) {
+    return;
+  }
+  const BoundsReturn *first = &f->returns[0];
+  BoundsTermMap map = {0};
+  for (size_t p = 0; p < s->parameter_count; p++) {
+    bounds_map_put(&map, f->parameters[p], s->parameters[p]);
+  }
+  for (int k = 0; k < first->field_count; k++) {
+    const BoundsField *field = &first->fields[k];
+    SmtTerm term = field->term;
+    int same = 1;
+    for (size_t i = 1; i < f->return_count && same; i++) {
+      const BoundsReturn *r = &f->returns[i];
+      int found = 0;
+      for (int j = 0; j < r->field_count && !found; j++) {
+        const BoundsField *other = &r->fields[j];
+        if (other->offset != field->offset ||
+            other->path.parameter != field->path.parameter ||
+            other->path.global != field->path.global ||
+            other->path.depth != field->path.depth ||
+            memcmp(other->path.offset, field->path.offset,
+                   sizeof(field->path.offset)) != 0) {
+          continue;
+        }
+        found = 1;
+        if (!term || !other->term ||
+            !bounds_vars_within(ctx, r->reach, "p:", NULL)) {
+          term = 0;
+        } else if (other->term != term) {
+          term = smt_ite(ctx, r->reach, other->term, term);
+        }
+      }
+      same = found;
+    }
+    if (!same) {
+      continue;
+    }
+    BoundsField *out = &s->fields[s->field_count++];
+    *out = *field;
+    out->term = term ? bounds_copy_term(ctx, q->bounds->summaries.ctx, term, &map)
+                     : 0;
+  }
   bounds_map_free(&map);
 }
 
@@ -2010,6 +2067,13 @@ static void write_summary(Query *q, BoundsSummary *s) {
     s->parameters[p] = smt_var(to, name, smt_bv_sort(to, 64));
   }
   s->writes_shared = q->f->writes_shared;
+  if (q->f->written_global_count) {
+    s->written_globals =
+        malloc(q->f->written_global_count * sizeof(const char *));
+    memcpy(s->written_globals, q->f->written_globals,
+           q->f->written_global_count * sizeof(const char *));
+    s->written_global_count = q->f->written_global_count;
+  }
   s->writes_argument = malloc(s->parameter_count + 1u);
   memcpy(s->writes_argument, q->f->writes_argument, s->parameter_count);
   for (size_t i = 0; i < q->f->site_count; i++) {
@@ -2018,6 +2082,7 @@ static void write_summary(Query *q, BoundsSummary *s) {
     }
   }
   carry_result(q, s);
+  carry_fields(q, s);
   s->result_null = result_null(q, s);
   s->returns_pointer = returns_pointer(q->f->function);
   s->returns_fresh = returns_fresh(q);
@@ -2132,6 +2197,7 @@ static void close_summaries(Bounds *b) {
     free(s->items[i].frees);
     free(s->items[i].uses);
     free(s->items[i].keeps);
+    free(s->items[i].written_globals);
     free(s->items[i].null_when);
   }
   free(s->items);
