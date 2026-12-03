@@ -73,6 +73,8 @@ struct SatSolver {
   int preprocess;
   int preprocessed;
   int watched;
+  const SatLit *assume;
+  uint32_t assume_count;
   uint64_t simplify_due;
   uint64_t propagation_limit;
   int propagations_spent;
@@ -1043,7 +1045,7 @@ static uint32_t restart_level(SatSolver *s) {
     return 0;
   }
   uint32_t level = 0;
-  while (level < s->decision_level &&
+  while (level < s->decision_level && s->trail_lim[level] < s->trail_size &&
          s->q_stamp[SAT_VAR(s->trail[s->trail_lim[level]])] >
              s->q_stamp[next]) {
     level++;
@@ -1511,6 +1513,20 @@ int sat_propagation_limit_reached(const SatSolver *s) {
   return s->propagations_spent;
 }
 
+void sat_backtrack_root(SatSolver *s) { backtrack(s, 0); }
+
+int sat_is_unsat(const SatSolver *s) { return s->unsat; }
+
+int sat_solve_assuming(SatSolver *s, const SatLit *assume, uint32_t count,
+                       uint64_t conflict_limit) {
+  s->assume = assume;
+  s->assume_count = count;
+  int r = sat_solve(s, conflict_limit);
+  s->assume = NULL;
+  s->assume_count = 0;
+  return r;
+}
+
 int sat_solve(SatSolver *s, uint64_t conflict_limit) {
   if (s->unsat) {
     return SAT_RESULT_UNSAT;
@@ -1599,6 +1615,19 @@ int sat_solve(SatSolver *s, uint64_t conflict_limit) {
       s->next_reduce = s->stats.conflicts + 2000 +
                        s->reduce_increment * s->stats.reductions;
       reduce_db(s);
+    }
+    if (s->decision_level < s->assume_count) {
+      SatLit a = s->assume[s->decision_level];
+      int value = lit_value(s, a);
+      if (value == -1) {
+        backtrack(s, 0);
+        return SAT_RESULT_UNSAT;
+      }
+      s->trail_lim[s->decision_level++] = s->trail_size;
+      if (value == 0) {
+        enqueue(s, a, CREF_NONE);
+      }
+      continue;
     }
     SatLit next = pick_branch(s);
     if (next == 0xffffffffu) {

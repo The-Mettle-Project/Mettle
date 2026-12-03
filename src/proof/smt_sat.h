@@ -39,6 +39,10 @@ uint32_t sat_var_count(const SatSolver *s);
 void sat_add_clause(SatSolver *s, const SatLit *lits, unsigned n);
 void sat_enable_proof(SatSolver *s);
 int sat_solve(SatSolver *s, uint64_t conflict_limit);
+int sat_solve_assuming(SatSolver *s, const SatLit *assume, uint32_t count,
+                       uint64_t conflict_limit);
+void sat_backtrack_root(SatSolver *s);
+int sat_is_unsat(const SatSolver *s);
 int sat_value(const SatSolver *s, uint32_t var);
 void sat_get_stats(const SatSolver *s, SatStats *stats);
 

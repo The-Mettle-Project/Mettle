@@ -7,6 +7,7 @@
 
 typedef struct SmtCtx SmtCtx;
 typedef struct SmtSolver SmtSolver;
+typedef struct SmtSession SmtSession;
 typedef uint32_t SmtTerm;
 typedef uint32_t SmtSort;
 typedef uint32_t SmtFunc;
@@ -196,6 +197,10 @@ void smt_solver_print_model(SmtSolver *solver, FILE *out);
 void smt_cache_use(int enabled);
 void smt_set_propagation_cap(uint64_t cap);
 
+SmtSession *smt_session_new(SmtCtx *ctx, uint64_t conflict_limit);
+void smt_session_free(SmtSession *session);
+SmtSolver *smt_session_solver(SmtSession *session);
+SmtResult smt_session_prove(SmtSession *session, SmtTerm formula);
 SmtResult smt_prove(SmtCtx *ctx, SmtTerm formula, int certify,
                     uint64_t conflict_limit, SmtSolver **keep);
 

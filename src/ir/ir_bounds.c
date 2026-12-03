@@ -62,6 +62,7 @@ typedef struct {
   int built;
   BoundsModel models[BOUNDS_MODELS];
   size_t model_count;
+  SmtSession *session;
   SmtTerm facts;
   Terms items;
   SmtTerm **vars;
@@ -595,6 +596,7 @@ static void conjuncts_without(SmtCtx *ctx, SmtTerm t, SmtTerm skip, Terms *out,
 }
 
 static void index_free(FactIndex *x) {
+  smt_session_free(x->session);
   for (size_t i = 0; i < x->model_count; i++) {
     free(x->models[i].vars);
     free(x->models[i].values);
@@ -1028,12 +1030,27 @@ static int implied(const Query *q, SmtTerm premise, SmtTerm goal) {
     return 0;
   }
   SmtTerm claim = smt_implies(q->ctx, useful, goal);
-  SmtSolver *model = NULL;
-  SmtResult first = ask(q, claim, &model, 0);
-  if (first == SMT_SAT) {
-    remember_model(q, against, model);
+  FactIndex *x = q->fact_index;
+  SmtResult first = SMT_UNKNOWN;
+  if (x) {
+    if (!x->session) {
+      x->session = smt_session_new(q->ctx, BOUNDS_CONFLICTS);
+    }
+    if (x->session) {
+      first = smt_session_prove(x->session, claim);
+      if (first == SMT_SAT) {
+        remember_model(q, against, smt_session_solver(x->session));
+      }
+    }
   }
-  smt_solver_free(model);
+  if (first == SMT_UNKNOWN) {
+    SmtSolver *model = NULL;
+    first = ask(q, claim, &model, 0);
+    if (first == SMT_SAT) {
+      remember_model(q, against, model);
+    }
+    smt_solver_free(model);
+  }
   return first == SMT_UNSAT && ask(q, claim, NULL, 1) == SMT_UNSAT;
 }
 
