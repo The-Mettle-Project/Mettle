@@ -1225,32 +1225,35 @@ static int try_eliminate(SatSolver *s, Occ *o, uint32_t v, U32Vec *tmp) {
       o->budget--;
       const SatLit *b = clause_lits(s, nc);
       uint32_t nb = clause_size(s, nc);
-      vec_reserve(tmp, base->count + nb);
-      memcpy(tmp->items, base->items, base->count * sizeof(uint32_t));
-      tmp->count = base->count;
       int tautology = 0;
+      size_t extra = 0;
       for (uint32_t k = 0; k < nb && !tautology; k++) {
         SatLit l = b[k];
         if (SAT_VAR(l) == v || lit_value(s, l) == -1) {
           continue;
         }
-        if (lit_value(s, l) == 1) {
-          tautology = 1;
-          break;
-        }
         uint8_t mark = s->seen[SAT_VAR(l)];
-        if (mark == 0) {
-          tmp->items[tmp->count++] = l;
-        } else if (mark != 1 + SAT_SIGN(l)) {
+        if (lit_value(s, l) == 1 || (mark && mark != 1 + SAT_SIGN(l))) {
           tautology = 1;
+        } else if (!mark) {
+          extra++;
         }
       }
       if (tautology) {
         continue;
       }
-      if (++produced > limit || tmp->count > 24) {
+      if (++produced > limit || base->count + extra > 24) {
         unmark(s, base);
         return 0;
+      }
+      vec_reserve(tmp, base->count + extra);
+      memcpy(tmp->items, base->items, base->count * sizeof(uint32_t));
+      tmp->count = base->count;
+      for (uint32_t k = 0; k < nb; k++) {
+        SatLit l = b[k];
+        if (SAT_VAR(l) != v && lit_value(s, l) != -1 && !s->seen[SAT_VAR(l)]) {
+          tmp->items[tmp->count++] = l;
+        }
       }
       kept_push(kept, tmp, pc, nc);
     }

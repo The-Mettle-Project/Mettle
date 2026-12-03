@@ -480,6 +480,8 @@ These checks do not yet establish complete memory safety for every program.
 | Foreign code, assembly and callbacks | Their accesses and lifetime changes need a trusted contract. A function entered from unchecked code, a thread entry point for one, resolves each pointer argument by address: one inside a live tracked allocation gets that allocation's identity, and any other has none. |
 | Foreign pointer reconstruction | C can transform or copy a pointer without supplying its origin. A later checked dereference rejects the unknown result. |
 | Allocation size arithmetic | Arithmetic still follows the core language. A size expression can wrap before it reaches the allocator. Checks use the resulting allocation extent. |
+| Pointers a loop reassigns | The compile-time checks follow such a pointer on the first pass and across a loop that never runs. Which block it holds on a later pass is left to `--safe`. |
+| Unchecked `malloc` results | A dereference of a `malloc` result nobody tested is not reported as a possible null, so allocation failure is left to `--safe`. |
 | Other targets | The regression matrix covers native Windows and Linux on x64. It does not establish equivalent coverage for other backends. |
 
 ### What it costs
