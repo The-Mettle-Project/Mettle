@@ -1958,8 +1958,8 @@ size_t smt_term_to_string(const SmtCtx *ctx, SmtTerm t, char *buf,
 void smt_model_init(SmtModel *m) { memset(m, 0, sizeof(*m)); }
 
 void smt_model_free(SmtModel *m) {
+  free(m->keys);
   free(m->values);
-  free(m->has);
   for (uint32_t i = 0; i < m->array_count; i++) {
     free(m->arrays[i].entries);
   }
@@ -1974,20 +1974,62 @@ void smt_model_free(SmtModel *m) {
   memset(m, 0, sizeof(*m));
 }
 
-void smt_model_set(SmtModel *m, SmtTerm var, const SmtBits *value) {
-  if (var >= m->cap) {
-    uint32_t old = m->cap;
-    uint32_t cap = old ? old : 256u;
-    while (cap <= var) {
-      cap *= 2u;
+static uint32_t model_slot(SmtTerm var, uint32_t cap) {
+  return (uint32_t)(((uint64_t)var * 0x9E3779B97F4A7C15ULL) >> 32) &
+         (cap - 1u);
+}
+
+const SmtBits *smt_model_get(const SmtModel *m, SmtTerm var) {
+  if (!m->cap) {
+    return NULL;
+  }
+  for (uint32_t i = model_slot(var, m->cap);; i = (i + 1u) & (m->cap - 1u)) {
+    if (m->keys[i] == var) {
+      return &m->values[i];
     }
-    m->values = realloc(m->values, cap * sizeof(SmtBits));
-    m->has = realloc(m->has, cap);
-    memset(m->has + old, 0, cap - old);
+    if (!m->keys[i]) {
+      return NULL;
+    }
+  }
+}
+
+static void model_place(SmtTerm *keys, SmtBits *values, uint32_t cap,
+                        SmtTerm var, const SmtBits *value) {
+  uint32_t i = model_slot(var, cap);
+  while (keys[i] && keys[i] != var) {
+    i = (i + 1u) & (cap - 1u);
+  }
+  keys[i] = var;
+  values[i] = *value;
+}
+
+void smt_model_set(SmtModel *m, SmtTerm var, const SmtBits *value) {
+  if (!var) {
+    return;
+  }
+  if ((m->count + 1u) * 2u > m->cap) {
+    uint32_t cap = m->cap ? m->cap * 2u : 64u;
+    SmtTerm *keys = calloc(cap, sizeof(SmtTerm));
+    SmtBits *values = malloc(cap * sizeof(SmtBits));
+    if (!keys || !values) {
+      free(keys);
+      free(values);
+      return;
+    }
+    for (uint32_t i = 0; i < m->cap; i++) {
+      if (m->keys[i]) {
+        model_place(keys, values, cap, m->keys[i], &m->values[i]);
+      }
+    }
+    free(m->keys);
+    free(m->values);
+    m->keys = keys;
+    m->values = values;
     m->cap = cap;
   }
-  m->values[var] = *value;
-  m->has[var] = 1;
+  uint32_t before = smt_model_get(m, var) != NULL;
+  model_place(m->keys, m->values, m->cap, var, value);
+  m->count += !before;
 }
 
 SmtArrayModel *smt_model_array(SmtModel *m, SmtTerm var) {
@@ -2186,8 +2228,9 @@ int smt_eval(SmtEval *e, SmtTerm t, SmtBits *out) {
       e->failed = 1;
       return 0;
     }
-    if (e->model && t < e->model->cap && e->model->has[t]) {
-      r = e->model->values[t];
+    const SmtBits *known = e->model ? smt_model_get(e->model, t) : NULL;
+    if (known) {
+      r = *known;
     }
     break;
   case SMT_K_NOT:

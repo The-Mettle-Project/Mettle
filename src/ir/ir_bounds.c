@@ -94,6 +94,7 @@ typedef struct {
   SmtSolver *model;
   uint64_t index;
   uint64_t extent;
+  BoundsTermMap verdicts;
 } Query;
 
 int bounds_exits_process(const char *name) {
@@ -400,9 +401,54 @@ static int can_encode(const IRFunction *f) {
   return 1;
 }
 
+enum {
+  VERDICT_PROVED = 1,
+  VERDICT_CERTIFIED = 2,
+  VERDICT_REFUTED = 4,
+  VERDICT_IMPLIED = 8,
+  VERDICT_NOT_IMPLIED = 16
+};
+
+static SmtTerm verdict_of(const Query *q, SmtTerm claim) {
+  return map_get(&q->verdicts, claim);
+}
+
+static void note_verdict(const Query *q, SmtTerm claim, SmtTerm flag) {
+  Query *w = (Query *)q;
+  bounds_map_put(&w->verdicts, claim, verdict_of(q, claim) | flag);
+}
+
 static SmtResult ask(const Query *q, SmtTerm claim, SmtSolver **keep,
                      int certify) {
-  return smt_prove(q->ctx, claim, certify, BOUNDS_CONFLICTS, keep);
+  SmtTerm known = verdict_of(q, claim);
+  if (known & (certify ? VERDICT_CERTIFIED : VERDICT_PROVED)) {
+    return SMT_UNSAT;
+  }
+  if ((known & VERDICT_REFUTED) && !keep) {
+    return SMT_SAT;
+  }
+  SmtTerm goal = smt_not(q->ctx, claim);
+  if (!certify && smt_interval_refutes(q->ctx, goal)) {
+    note_verdict(q, claim, VERDICT_PROVED);
+    if (keep) {
+      *keep = NULL;
+    }
+    return SMT_UNSAT;
+  }
+  SmtSolver *witness = keep ? NULL : smt_witness(q->ctx, goal);
+  if (witness) {
+    note_verdict(q, claim, VERDICT_REFUTED);
+    smt_solver_free(witness);
+    return SMT_SAT;
+  }
+  SmtResult r = smt_prove(q->ctx, claim, certify, BOUNDS_CONFLICTS, keep);
+  if (r == SMT_UNSAT) {
+    note_verdict(q, claim,
+                 certify ? VERDICT_CERTIFIED | VERDICT_PROVED : VERDICT_PROVED);
+  } else if (r == SMT_SAT) {
+    note_verdict(q, claim, VERDICT_REFUTED);
+  }
+  return r;
 }
 
 static SmtTerm out_of_bounds(SmtCtx *ctx, const BoundsSite *site) {
@@ -1023,13 +1069,35 @@ static void remember_model(const Query *q, SmtTerm formula, SmtSolver *solver) {
   x->model_count++;
 }
 
+static int implied_once(const Query *q, SmtTerm goal, SmtTerm useful);
+
 static int implied(const Query *q, SmtTerm premise, SmtTerm goal) {
   SmtTerm useful = relevant(q, premise, goal);
+  SmtTerm claim = smt_implies(q->ctx, useful, goal);
+  SmtTerm known = verdict_of(q, claim);
+  if (known & (VERDICT_IMPLIED | VERDICT_NOT_IMPLIED)) {
+    return (known & VERDICT_IMPLIED) != 0;
+  }
+  int r = implied_once(q, goal, useful);
+  note_verdict(q, claim, r ? VERDICT_IMPLIED : VERDICT_NOT_IMPLIED);
+  return r;
+}
+
+static int implied_once(const Query *q, SmtTerm goal, SmtTerm useful) {
   SmtTerm against = smt_and(q->ctx, useful, smt_not(q->ctx, goal));
   if (sample_satisfies(q, against) || models_satisfy(q, against)) {
     return 0;
   }
+  SmtSolver *witness = smt_witness(q->ctx, against);
+  if (witness) {
+    remember_model(q, against, witness);
+    smt_solver_free(witness);
+    return 0;
+  }
   SmtTerm claim = smt_implies(q->ctx, useful, goal);
+  if (smt_interval_refutes(q->ctx, against)) {
+    return ask(q, claim, NULL, 1) == SMT_UNSAT;
+  }
   FactIndex *x = q->fact_index;
   SmtResult first = SMT_UNKNOWN;
   if (x) {
@@ -1139,7 +1207,8 @@ static int happens(Query *q, SmtTerm where) {
   for (int attempt = 0; attempt < 2; attempt++) {
     SmtSolver *model = NULL;
     SmtTerm claim = attempt ? full : smt_and(ctx, full, tidy);
-    int found = ask(q, smt_not(ctx, claim), &model, 0) == SMT_SAT;
+    int found = smt_prove(ctx, smt_not(ctx, claim), 0, BOUNDS_CONFLICTS,
+                          &model) == SMT_SAT;
     uint64_t index[4] = {0}, extent[4] = {0};
     if (found && smt_solver_value(model, q->site->index, index) &&
         smt_solver_value(model, q->site->extent, extent)) {
@@ -1987,6 +2056,7 @@ static void check_function(Bounds *b, size_t at) {
     drop(&q.passes);
     drop(&q.loops);
     drop(&q.asked);
+    bounds_map_free(&q.verdicts);
     index_free(&index);
   }
   bounds_function_free(&f);

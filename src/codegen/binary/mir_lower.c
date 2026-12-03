@@ -14006,7 +14006,9 @@ static int mir_run_passes(MirFunction *fn) {
       continue;
     }
     mettle_compiler_ctx_set_pass_name(MIR_PASSES[k].name);
+    double started = cg_time_begin();
     MIR_PASSES[k].run(fn);
+    cg_time_end(MIR_PASSES[k].name, started);
     if (fn->has_error) {
       return 0;
     }

@@ -19,8 +19,13 @@ typedef struct {
   SatSolver *sat;
   SatLit lit_true;
   SatLit lit_false;
-  uint32_t *offset;
-  uint32_t offset_cap;
+  uint32_t *slot_term;
+  uint32_t *slot_offset;
+  uint32_t slot_cap;
+  uint32_t slot_count;
+  SmtTerm *inputs;
+  uint32_t input_count;
+  uint32_t input_cap;
   SatLit *pool;
   size_t pool_count;
   size_t pool_cap;
@@ -41,6 +46,7 @@ void blast_done(Blaster *b);
 void blast_free(Blaster *b);
 int blast_term(Blaster *b, SmtTerm t);
 const SatLit *blast_bits(const Blaster *b, SmtTerm t);
+uint32_t blast_offset(const Blaster *b, SmtTerm t);
 void blast_assert(Blaster *b, SmtTerm formula);
 
 #endif

@@ -1477,7 +1477,7 @@ static int mir_ra_facts_build(MirRaFacts *facts, MirFunction *fn) {
   if (interval_only < 0) {
     interval_only = getenv("METTLE_INTERVAL_INTERFERENCE") ? 1 : 0;
   }
-  if (interval_only || !mir_cfg_build(&facts->cfg, fn)) {
+  if (interval_only || !mir_cfg_build_defined(&facts->cfg, fn)) {
     return 0;
   }
   facts->valid = 1;

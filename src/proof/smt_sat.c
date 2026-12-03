@@ -69,6 +69,9 @@ struct SatSolver {
   uint64_t conflicts_since_restart;
   uint8_t *eliminated;
   uint8_t *frozen;
+  uint32_t *scope;
+  uint32_t scope_stamp;
+  int scoped;
   U32Vec elim_stack;
   int preprocess;
   int preprocessed;
@@ -173,6 +176,7 @@ void sat_free(SatSolver *s) {
   free(s->polarity);
   free(s->eliminated);
   free(s->frozen);
+  free(s->scope);
   free(s->elim_stack.items);
   free(s->seen);
   free(s->q_prev);
@@ -246,7 +250,9 @@ static void q_bump(SatSolver *s, uint32_t v) {
 
 static uint32_t q_next_unassigned(SatSolver *s) {
   uint32_t v = s->q_search;
-  while (v != Q_NONE && (s->lit_val[2u * v] != 0 || s->eliminated[v])) {
+  while (v != Q_NONE &&
+         (s->lit_val[2u * v] != 0 || s->eliminated[v] ||
+          (s->scoped && s->scope[v] != s->scope_stamp))) {
     v = s->q_prev[v];
   }
   s->q_search = v;
@@ -271,7 +277,13 @@ uint32_t sat_new_var(SatSolver *s) {
     s->watches = sat_grow(s->watches, (size_t)cap * 2u * sizeof(WatchList));
     s->trail = sat_grow(s->trail, cap * sizeof(SatLit));
     s->trail_lim = sat_grow(s->trail_lim, (cap + 1u) * sizeof(uint32_t));
+    if (s->scope) {
+      s->scope = sat_grow(s->scope, cap * sizeof(uint32_t));
+    }
     s->var_cap = cap;
+  }
+  if (s->scope) {
+    s->scope[v] = 0;
   }
   s->vars++;
   s->lit_val[2u * v] = 0;
@@ -1515,6 +1527,30 @@ int sat_propagation_limit_reached(const SatSolver *s) {
 
 void sat_backtrack_root(SatSolver *s) { backtrack(s, 0); }
 
+void sat_set_scope(SatSolver *s, const uint32_t *vars, uint32_t count) {
+  s->q_search = s->q_last;
+  s->scoped = vars != NULL;
+  if (!vars) {
+    return;
+  }
+  if (!s->scope) {
+    s->scope = calloc(s->var_cap ? s->var_cap : 1u, sizeof(uint32_t));
+    if (!s->scope) {
+      s->scoped = 0;
+      return;
+    }
+  }
+  if (++s->scope_stamp == 0) {
+    memset(s->scope, 0, s->var_cap * sizeof(uint32_t));
+    s->scope_stamp = 1;
+  }
+  for (uint32_t i = 0; i < count; i++) {
+    if (vars[i] < s->vars) {
+      s->scope[vars[i]] = s->scope_stamp;
+    }
+  }
+}
+
 int sat_is_unsat(const SatSolver *s) { return s->unsat; }
 
 int sat_solve_assuming(SatSolver *s, const SatLit *assume, uint32_t count,
@@ -1596,6 +1632,8 @@ int sat_solve(SatSolver *s, uint64_t conflict_limit) {
         s->stats.conflicts >= ELIMINATE_AFTER) {
       s->preprocessed = 1;
       backtrack(s, 0);
+      s->scoped = 0;
+      s->q_search = s->q_last;
       eliminate_variables(s);
       if (s->unsat) {
         return SAT_RESULT_UNSAT;

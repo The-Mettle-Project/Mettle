@@ -50,6 +50,8 @@ typedef struct {
 } MirCfg;
 
 int mir_cfg_build(MirCfg *cfg, const MirFunction *fn);
+int mir_cfg_build_defined(MirCfg *cfg, const MirFunction *fn);
+int mir_cfg_last_in_block(const MirFunction *fn, size_t i);
 void mir_cfg_free(MirCfg *cfg);
 
 int mir_cfg_label_insn(const MirCfg *cfg, const char *name);

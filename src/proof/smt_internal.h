@@ -100,9 +100,10 @@ typedef struct {
 } SmtFuncModel;
 
 typedef struct {
+  SmtTerm *keys;
   SmtBits *values;
-  uint8_t *has;
   uint32_t cap;
+  uint32_t count;
   SmtArrayModel *arrays;
   uint32_t array_count;
   uint32_t array_cap;
@@ -192,6 +193,8 @@ void smt_bits_print_hex(const SmtBits *b, unsigned width, FILE *out);
 void smt_model_init(SmtModel *m);
 void smt_model_free(SmtModel *m);
 void smt_model_set(SmtModel *m, SmtTerm var, const SmtBits *value);
+const SmtBits *smt_model_get(const SmtModel *m, SmtTerm var);
+int smt_interval_witness(SmtCtx *ctx, SmtTerm formula, SmtModel *model);
 SmtArrayModel *smt_model_array(SmtModel *m, SmtTerm var);
 SmtFuncModel *smt_model_func(SmtModel *m, SmtFunc f);
 void smt_model_array_put(SmtArrayModel *a, const SmtBits *index,

@@ -485,17 +485,16 @@ static void build_model(SmtSolver *s, Blaster *b, SatSolver *sat, Lower *l,
   SmtCtx *ctx = s->ctx;
   smt_model_free(&s->model);
   smt_model_init(&s->model);
-  for (uint32_t t = 1; t < ctx->node_count && t < b->offset_cap; t++) {
-    if (ctx->nodes[t].kind != SMT_K_VAR || b->offset[t] == BLAST_NONE) {
-      continue;
-    }
+  for (uint32_t k = 0; k < b->input_count; k++) {
+    SmtTerm t = b->inputs[k];
+    uint32_t at = blast_offset(b, t);
     unsigned w = smt_sort_is_bv(ctx, ctx->nodes[t].sort)
                      ? ctx->sorts[ctx->nodes[t].sort].width
                      : 1u;
     SmtBits v;
     smt_bits_zero(&v);
     for (unsigned i = 0; i < w; i++) {
-      SatLit lit = b->pool[b->offset[t] + i];
+      SatLit lit = b->pool[at + i];
       int bit = sat_value(sat, SAT_VAR(lit)) ^ (int)SAT_SIGN(lit);
       if (bit) {
         smt_bits_set(&v, i, 1);
@@ -784,6 +783,64 @@ static SmtTerm simplify_rounds(SmtSolver *s, SmtTerm whole,
   return whole;
 }
 
+typedef struct {
+  uint32_t *items;
+  uint32_t count;
+  uint32_t cap;
+} VarList;
+
+static void var_list_push(VarList *l, uint32_t v) {
+  if (l->count == l->cap) {
+    uint32_t cap = l->cap ? l->cap + l->cap / 2u : 256u;
+    uint32_t *items = realloc(l->items, cap * sizeof(uint32_t));
+    if (!items) {
+      return;
+    }
+    l->items = items;
+    l->cap = cap;
+  }
+  l->items[l->count++] = v;
+}
+
+static unsigned term_width(const SmtCtx *ctx, SmtTerm t) {
+  return smt_sort_is_bv(ctx, ctx->nodes[t].sort)
+             ? ctx->sorts[ctx->nodes[t].sort].width
+             : 1u;
+}
+
+static void decide_inputs(Blaster *b, SmtTerm whole) {
+  SmtCtx *ctx = b->ctx;
+  VarList vars = {NULL, 0, 0};
+  VarList work = {NULL, 0, 0};
+  uint32_t stamp = smt_mark_begin(ctx);
+  var_list_push(&vars, SAT_VAR(b->lit_true));
+  var_list_push(&work, whole);
+  while (work.count) {
+    SmtTerm t = work.items[--work.count];
+    if (smt_mark_test_set(ctx, t, stamp)) {
+      continue;
+    }
+    if (ctx->nodes[t].kind == SMT_K_VAR) {
+      uint32_t at = blast_offset(b, t);
+      if (at != BLAST_NONE) {
+        unsigned w = term_width(ctx, t);
+        for (unsigned i = 0; i < w; i++) {
+          var_list_push(&vars, SAT_VAR(b->pool[at + i]));
+        }
+      }
+      continue;
+    }
+    for (unsigned i = 0; i < ctx->nodes[t].nargs; i++) {
+      var_list_push(&work, smt_arg(ctx, t, i));
+    }
+  }
+  if (vars.items) {
+    sat_set_scope(b->sat, vars.items, vars.count);
+  }
+  free(vars.items);
+  free(work.items);
+}
+
 static SmtResult solve_lowered(SmtSolver *s, Lower *l, SmtTerm whole,
                                const SmtLayout *place, double t0,
                                int *rejected) {
@@ -1046,23 +1103,34 @@ static int session_model(SmtSession *x, SmtTerm goal,
   Blaster *b = &x->blaster;
   smt_model_free(&s->model);
   smt_model_init(&s->model);
-  for (uint32_t t = 1; t < ctx->node_count && t < b->offset_cap; t++) {
-    if (ctx->nodes[t].kind != SMT_K_VAR || b->offset[t] == BLAST_NONE) {
+  SmtTerm *vars = NULL;
+  unsigned count = 0;
+  for (unsigned cap = 64;; cap = count) {
+    free(vars);
+    vars = malloc(cap * sizeof(SmtTerm));
+    count = vars ? smt_term_free_vars(ctx, goal, vars, cap) : 0;
+    if (!vars || count <= cap) {
+      break;
+    }
+  }
+  for (unsigned k = 0; k < count; k++) {
+    SmtTerm t = vars[k];
+    uint32_t at = blast_offset(b, t);
+    if (at == BLAST_NONE) {
       continue;
     }
-    unsigned w = smt_sort_is_bv(ctx, ctx->nodes[t].sort)
-                     ? ctx->sorts[ctx->nodes[t].sort].width
-                     : 1u;
+    unsigned w = term_width(ctx, t);
     SmtBits v;
     smt_bits_zero(&v);
     for (unsigned i = 0; i < w; i++) {
-      SatLit lit = b->pool[b->offset[t] + i];
+      SatLit lit = b->pool[at + i];
       if (sat_value(x->sat, SAT_VAR(lit)) ^ (int)SAT_SIGN(lit)) {
         smt_bits_set(&v, i, 1);
       }
     }
     smt_model_set(&s->model, t, &v);
   }
+  free(vars);
   for (uint32_t i = subs->count; i-- > 0;) {
     SmtEval sub;
     smt_eval_init(&sub, ctx, &s->model);
@@ -1106,7 +1174,9 @@ SmtResult smt_session_prove(SmtSession *x, SmtTerm formula) {
   SatLit clause[2] = {act ^ 1u, root};
   sat_add_clause(x->sat, clause, 2);
   sat_set_propagation_limit(x->sat, solver_propagation_limit(s));
+  decide_inputs(&x->blaster, whole);
   int r = sat_solve_assuming(x->sat, &act, 1, s->conflict_limit);
+  sat_set_scope(x->sat, NULL, 0);
   SmtResult result = SMT_UNKNOWN;
   if (r == SAT_RESULT_SAT && session_model(x, goal, &subs)) {
     result = SMT_SAT;
@@ -1119,6 +1189,17 @@ SmtResult smt_session_prove(SmtSession *x, SmtTerm formula) {
   SatLit off = act ^ 1u;
   sat_add_clause(x->sat, &off, 1);
   return result;
+}
+
+SmtSolver *smt_witness(SmtCtx *ctx, SmtTerm formula) {
+  SmtSolver *s = smt_solver_new(ctx);
+  if (s && smt_interval_witness(ctx, formula, &s->model)) {
+    s->has_model = 1;
+    s->last = SMT_SAT;
+    return s;
+  }
+  smt_solver_free(s);
+  return NULL;
 }
 
 SmtResult smt_prove(SmtCtx *ctx, SmtTerm formula, int certify,

@@ -1,4 +1,5 @@
 #include "codegen/binary/internal.h"
+#include "common.h"
 #include "codegen/target.h"
 #include "codegen/binary/mir.h"
 #include "codegen/binary/mir_annotate.h"
@@ -28,7 +29,7 @@ int cg_time_enabled(void) {
 }
 
 double cg_time_begin(void) {
-  return cg_time_enabled() ? (double)clock() : 0.0;
+  return cg_time_enabled() ? mettle_now_ms() : 0.0;
 }
 
 void cg_time_end(const char *name, double started) {
@@ -36,7 +37,7 @@ void cg_time_end(const char *name, double started) {
   if (!cg_time_enabled() || !name) {
     return;
   }
-  spent = (double)clock() - started;
+  spent = mettle_now_ms() - started;
   for (size_t i = 0; i < g_cg_time_count; i++) {
     if (g_cg_times[i].name == name ||
         strcmp(g_cg_times[i].name, name) == 0) {
@@ -57,7 +58,7 @@ void cg_time_report(void) {
   if (!cg_time_enabled()) {
     return;
   }
-  fprintf(stderr, "-- codegen stage times (cumulative clock() ticks) --\n");
+  fprintf(stderr, "-- codegen stage times (cumulative milliseconds) --\n");
   for (size_t dumped = 0; dumped < g_cg_time_count; dumped++) {
     double best = -1.0;
     size_t pick = g_cg_time_count;

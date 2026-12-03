@@ -216,12 +216,44 @@ static int mir_sink_block_loads(MirFunction *fn, const MirCfg *cfg, int block,
   return 1;
 }
 
+static int mir_sink_shape(const MirFunction *fn, size_t at) {
+  const MirInst *load = &fn->insns[at];
+  MirVregId v = load->dst.vreg;
+  if (!mir_inst_is_vreg_load(load) || fn->vregs[v].address_taken ||
+      mir_cfg_last_in_block(fn, at)) {
+    return 0;
+  }
+  for (size_t j = at + 1u; j < fn->insn_count; j++) {
+    const MirInst *in = &fn->insns[j];
+    MirVregId d = mir_cfg_insn_def(in);
+    if (!mir_sink_may_cross(in) || mir_inst_reads(in, v)) {
+      return 0;
+    }
+    if (d != MIR_VREG_NONE &&
+        (d == v || d == load->a.mem.base || d == load->a.mem.index)) {
+      return 0;
+    }
+    if (mir_cfg_last_in_block(fn, j)) {
+      return in->op == MIR_JMP_TABLE ||
+             mir_op_has(in->op, MIR_OPF_CONDITIONAL_BRANCH);
+    }
+  }
+  return 0;
+}
+
 static int mir_sink_round(MirFunction *fn, int *changed) {
   MirCfg cfg;
   MirInsertions list = {0};
   int ok = 1;
   int *targets = NULL;
+  int any = 0;
   *changed = 0;
+  for (size_t i = 0; i + 1u < fn->insn_count && !any; i++) {
+    any = mir_sink_shape(fn, i);
+  }
+  if (!any) {
+    return 1;
+  }
   if (!mir_cfg_build(&cfg, fn)) {
     return 0;
   }
@@ -984,12 +1016,12 @@ static void mir_test_solve(const MirCfg *cfg, const MirTestHeader *h,
   }
 }
 
-static int mir_test_is_candidate(const MirFunction *fn, const MirCfg *cfg,
-                                 size_t label, MirTestHeader *h) {
+static size_t mir_test_shape(const MirFunction *fn, size_t label) {
   size_t at = label + 1;
   const MirInst *test;
-  int block;
-  int taken_insn;
+  if (fn->insns[label].op != MIR_LABEL) {
+    return 0;
+  }
   while (at < fn->insn_count && fn->insns[at].op == MIR_NOP) {
     at++;
   }
@@ -1012,6 +1044,19 @@ static int mir_test_is_candidate(const MirFunction *fn, const MirCfg *cfg,
   if (fn->vregs[test->a.vreg].address_taken) {
     return 0;
   }
+  return at;
+}
+
+static int mir_test_is_candidate(const MirFunction *fn, const MirCfg *cfg,
+                                 size_t label, MirTestHeader *h) {
+  size_t at = mir_test_shape(fn, label);
+  const MirInst *test;
+  int block;
+  int taken_insn;
+  if (!at) {
+    return 0;
+  }
+  test = &fn->insns[at];
   block = cfg->block_of[at];
   taken_insn = mir_cfg_label_insn(cfg, test->dst.sym);
   if (taken_insn < 0 || block != cfg->block_of[label]) {
@@ -1164,7 +1209,10 @@ static int mir_test_round(MirFunction *fn, size_t *cursor, MirVregId *dirty) {
   MirCfg cfg;
   MirTestState *states;
   int result = 0;
-  if (!mir_cfg_build(&cfg, fn)) {
+  while (*cursor < fn->insn_count && !mir_test_shape(fn, *cursor)) {
+    (*cursor)++;
+  }
+  if (*cursor >= fn->insn_count || !mir_cfg_build(&cfg, fn)) {
     return 0;
   }
   if (cfg.block_count > MIR_TEST_MAX_BLOCKS) {

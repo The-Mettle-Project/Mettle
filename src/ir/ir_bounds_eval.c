@@ -246,9 +246,50 @@ int bounds_eval(SmtCtx *ctx, BoundsEval *ev, SmtTerm t, uint64_t *out) {
       continue;
     }
     unsigned n = smt_term_nargs(ctx, at);
-    if (!n && smt_term_kind(ctx, at) == SMT_K_VAR) {
+    SmtKind kind = smt_term_kind(ctx, at);
+    if (!n && kind == SMT_K_VAR) {
       ok = 0;
       break;
+    }
+    if (kind == SMT_K_AND || kind == SMT_K_OR || kind == SMT_K_ITE) {
+      SmtTerm next = 0;
+      int decided = 0;
+      if (kind == SMT_K_ITE) {
+        SmtTerm cond = smt_term_arg(ctx, at, 0);
+        if (!eval_get(ev, cond, &value)) {
+          next = cond;
+        } else {
+          SmtTerm pick = smt_term_arg(ctx, at, value ? 1u : 2u);
+          decided = eval_get(ev, pick, &value);
+          next = decided ? 0 : pick;
+        }
+      } else {
+        uint64_t stop = kind == SMT_K_OR;
+        for (unsigned i = 0; i < n && !decided && !next; i++) {
+          SmtTerm arg = smt_term_arg(ctx, at, i);
+          if (!eval_get(ev, arg, &value)) {
+            next = arg;
+          } else if ((value != 0) == stop) {
+            decided = 1;
+            value = stop;
+          }
+        }
+        if (!decided && !next) {
+          decided = 1;
+          value = !stop;
+        }
+      }
+      if (decided) {
+        bounds_eval_set(ev, at, value);
+        depth--;
+      } else {
+        if (depth == cap) {
+          cap *= 2u;
+          stack = realloc(stack, cap * sizeof(SmtTerm));
+        }
+        stack[depth++] = next;
+      }
+      continue;
     }
     size_t before = depth;
     for (unsigned i = 0; i < n; i++) {

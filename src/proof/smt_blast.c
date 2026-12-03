@@ -44,7 +44,9 @@ void blast_done(Blaster *b) {
 }
 
 void blast_free(Blaster *b) {
-  free(b->offset);
+  free(b->slot_term);
+  free(b->slot_offset);
+  free(b->inputs);
   free(b->pool);
   free(b->gates);
   free(b->gate_buckets);
@@ -490,25 +492,67 @@ static uint32_t pool_alloc(Blaster *b, unsigned w) {
   return off;
 }
 
-static void ensure_offset(Blaster *b, SmtTerm t) {
-  if (t < b->offset_cap) {
-    return;
+static uint32_t slot_of(uint32_t t, uint32_t cap) {
+  return (uint32_t)(((uint64_t)t * 0x9E3779B97F4A7C15ULL) >> 32) & (cap - 1u);
+}
+
+uint32_t blast_offset(const Blaster *b, SmtTerm t) {
+  if (!b->slot_cap) {
+    return BLAST_NONE;
   }
-  uint32_t old = b->offset_cap;
-  uint32_t cap = old ? old : 1024u;
-  while (cap <= t || cap < b->ctx->node_count) {
-    cap *= 2u;
+  uint32_t mask = b->slot_cap - 1u;
+  for (uint32_t i = slot_of(t, b->slot_cap);; i = (i + 1u) & mask) {
+    uint32_t key = b->slot_term[i];
+    if (key == t) {
+      return b->slot_offset[i];
+    }
+    if (key == BLAST_NONE) {
+      return BLAST_NONE;
+    }
   }
-  b->offset = realloc(b->offset, cap * sizeof(uint32_t));
-  memset(b->offset + old, 0xff, (cap - old) * sizeof(uint32_t));
-  b->offset_cap = cap;
+}
+
+static void slot_place(uint32_t *terms, uint32_t *offsets, uint32_t cap,
+                       uint32_t t, uint32_t off) {
+  uint32_t i = slot_of(t, cap);
+  while (terms[i] != BLAST_NONE) {
+    i = (i + 1u) & (cap - 1u);
+  }
+  terms[i] = t;
+  offsets[i] = off;
+}
+
+static void set_offset(Blaster *b, SmtTerm t, uint32_t off) {
+  if ((b->slot_count + 1u) * 2u > b->slot_cap) {
+    uint32_t cap = b->slot_cap ? b->slot_cap * 2u : 1024u;
+    uint32_t *terms = malloc(cap * sizeof(uint32_t));
+    uint32_t *offsets = malloc(cap * sizeof(uint32_t));
+    if (!terms || !offsets) {
+      free(terms);
+      free(offsets);
+      b->failed = 1;
+      b->fail_reason = "out of memory in the bit-blaster";
+      return;
+    }
+    memset(terms, 0xff, cap * sizeof(uint32_t));
+    for (uint32_t i = 0; i < b->slot_cap; i++) {
+      if (b->slot_term[i] != BLAST_NONE) {
+        slot_place(terms, offsets, cap, b->slot_term[i], b->slot_offset[i]);
+      }
+    }
+    free(b->slot_term);
+    free(b->slot_offset);
+    b->slot_term = terms;
+    b->slot_offset = offsets;
+    b->slot_cap = cap;
+  }
+  slot_place(b->slot_term, b->slot_offset, b->slot_cap, t, off);
+  b->slot_count++;
 }
 
 const SatLit *blast_bits(const Blaster *b, SmtTerm t) {
-  if (t >= b->offset_cap || b->offset[t] == BLAST_NONE) {
-    return NULL;
-  }
-  return &b->pool[b->offset[t]];
+  uint32_t off = blast_offset(b, t);
+  return off == BLAST_NONE ? NULL : &b->pool[off];
 }
 
 static unsigned term_bits(const SmtCtx *ctx, SmtTerm t) {
@@ -537,12 +581,12 @@ static void blast_node(Blaster *b, SmtTerm t) {
       return;
     }
     xw = term_bits(ctx, a0);
-    memcpy(x, &b->pool[b->offset[a0]], xw * sizeof(SatLit));
+    memcpy(x, &b->pool[blast_offset(b, a0)], xw * sizeof(SatLit));
   }
   if (n->nargs > 1 && k != SMT_K_ITE) {
     SmtTerm a1 = smt_arg(ctx, t, 1);
     yw = term_bits(ctx, a1);
-    memcpy(y, &b->pool[b->offset[a1]], yw * sizeof(SatLit));
+    memcpy(y, &b->pool[blast_offset(b, a1)], yw * sizeof(SatLit));
   }
   switch (k) {
   case SMT_K_TRUE:
@@ -585,9 +629,9 @@ static void blast_node(Blaster *b, SmtTerm t) {
       blast_fail(b, "array term reached the bit-blaster");
       return;
     }
-    SatLit cl = b->pool[b->offset[c]];
-    memcpy(x, &b->pool[b->offset[a1]], w * sizeof(SatLit));
-    memcpy(y, &b->pool[b->offset[a2]], w * sizeof(SatLit));
+    SatLit cl = b->pool[blast_offset(b, c)];
+    memcpy(x, &b->pool[blast_offset(b, a1)], w * sizeof(SatLit));
+    memcpy(y, &b->pool[blast_offset(b, a2)], w * sizeof(SatLit));
     v_mux(b, r, cl, x, y, w);
     break;
   }
@@ -669,7 +713,14 @@ static void blast_node(Blaster *b, SmtTerm t) {
   }
   uint32_t off = pool_alloc(b, w);
   memcpy(&b->pool[off], r, w * sizeof(SatLit));
-  b->offset[t] = off;
+  set_offset(b, t, off);
+  if (k == SMT_K_VAR) {
+    if (b->input_count == b->input_cap) {
+      b->input_cap = b->input_cap ? b->input_cap + b->input_cap / 2u : 64u;
+      b->inputs = realloc(b->inputs, b->input_cap * sizeof(SmtTerm));
+    }
+    b->inputs[b->input_count++] = t;
+  }
 }
 
 static void stack_push(Blaster *b, uint32_t x) {
@@ -682,15 +733,14 @@ static void stack_push(Blaster *b, uint32_t x) {
 
 int blast_term(Blaster *b, SmtTerm root) {
   SmtCtx *ctx = b->ctx;
-  ensure_offset(b, ctx->node_count);
-  if (b->offset[root] != BLAST_NONE) {
+  if (blast_offset(b, root) != BLAST_NONE) {
     return !b->failed;
   }
   b->stack_count = 0;
   stack_push(b, root);
   while (b->stack_count && !b->failed) {
     SmtTerm t = b->stack[b->stack_count - 1u];
-    if (b->offset[t] != BLAST_NONE) {
+    if (blast_offset(b, t) != BLAST_NONE) {
       b->stack_count--;
       continue;
     }
@@ -705,7 +755,7 @@ int blast_term(Blaster *b, SmtTerm root) {
     int ready = 1;
     for (unsigned i = n->nargs; i-- > 0;) {
       SmtTerm a = smt_arg(ctx, t, i);
-      if (b->offset[a] == BLAST_NONE) {
+      if (blast_offset(b, a) == BLAST_NONE) {
         stack_push(b, a);
         ready = 0;
       }
@@ -731,11 +781,12 @@ static int blast_assert_or_eq(Blaster *b, SmtTerm formula) {
       continue;
     }
     if (blast_term(b, other) && blast_term(b, x) && blast_term(b, y)) {
-      SatLit guard = b->pool[b->offset[other]];
+      SatLit guard = b->pool[blast_offset(b, other)];
       unsigned w = term_bits(ctx, x);
+      uint32_t xo = blast_offset(b, x), yo = blast_offset(b, y);
       for (unsigned k = 0; k < w; k++) {
-        SatLit xk = b->pool[b->offset[x] + k];
-        SatLit yk = b->pool[b->offset[y] + k];
+        SatLit xk = b->pool[xo + k];
+        SatLit yk = b->pool[yo + k];
         clause3(b, guard, SAT_NEG(xk), yk);
         clause3(b, guard, xk, SAT_NEG(yk));
       }
@@ -766,6 +817,6 @@ void blast_assert(Blaster *b, SmtTerm formula) {
   if (!blast_term(b, formula)) {
     return;
   }
-  SatLit l = b->pool[b->offset[formula]];
+  SatLit l = b->pool[blast_offset(b, formula)];
   sat_add_clause(b->sat, &l, 1);
 }

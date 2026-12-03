@@ -65,6 +65,11 @@ static int mir_cfg_is_label(const MirInst *in) {
   return in->op == MIR_LABEL && in->dst.kind == MIR_OPK_LABEL && in->dst.sym;
 }
 
+int mir_cfg_last_in_block(const MirFunction *fn, size_t i) {
+  return i + 1u >= fn->insn_count || mir_cfg_ends_block(&fn->insns[i]) ||
+         mir_cfg_is_label(&fn->insns[i + 1u]);
+}
+
 static int mir_cfg_label_map_build(const MirFunction *fn, MirCfgLabelMap *map) {
   size_t label_count = 0;
   size_t slot_count = 16;
@@ -836,7 +841,8 @@ int mir_cfg_refresh_live_positions(MirFunction *fn) {
   return 1;
 }
 
-int mir_cfg_build(MirCfg *cfg, const MirFunction *fn) {
+static int mir_cfg_build_with(MirCfg *cfg, const MirFunction *fn,
+                              int defined) {
   memset(cfg, 0, sizeof(*cfg));
   cfg->fn = fn;
   cfg->words = (fn->vreg_count + 63) / 64;
@@ -855,7 +861,7 @@ int mir_cfg_build(MirCfg *cfg, const MirFunction *fn) {
     return 0;
   }
   if (!mir_cfg_local_sets(cfg) || !mir_cfg_liveness(cfg) ||
-      !mir_cfg_definedness(cfg)) {
+      (defined && !mir_cfg_definedness(cfg))) {
     mir_cfg_free(cfg);
     return 0;
   }
@@ -864,6 +870,14 @@ int mir_cfg_build(MirCfg *cfg, const MirFunction *fn) {
   cfg->use = NULL;
   cfg->def = NULL;
   return 1;
+}
+
+int mir_cfg_build(MirCfg *cfg, const MirFunction *fn) {
+  return mir_cfg_build_with(cfg, fn, 0);
+}
+
+int mir_cfg_build_defined(MirCfg *cfg, const MirFunction *fn) {
+  return mir_cfg_build_with(cfg, fn, 1);
 }
 
 int mir_cfg_cursor_init(MirCfgCursor *cur, const MirCfg *cfg) {
