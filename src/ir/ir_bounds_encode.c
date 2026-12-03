@@ -2180,6 +2180,53 @@ static void close_loop(Enc *e, Here *here, size_t outer_end) {
 
 static BoundsValue merged(Enc *e, SmtTerm when, BoundsValue a, BoundsValue b);
 
+static int unchanged_value(Enc *e, size_t lo, size_t pc, const IROperand *op,
+                           const unsigned char *written, BoundsValue *out) {
+  for (int hops = 0; hops < 16; hops++) {
+    if (op->kind == IR_OPERAND_INT) {
+      *out = plain(smt_bv_i64(e->ctx, 64, op->int_value));
+      return 1;
+    }
+    if (!is_name(op)) {
+      return 0;
+    }
+    size_t id = var_id(e, op->name);
+    const Var *v = &e->vars[id];
+    size_t def = v->declared || v->parameter ? (size_t)-1
+                                             : temp_def(e, lo, pc, op->name);
+    if (def == (size_t)-1) {
+      if (written[id] || v->object != BOUNDS_NO_OBJECT || !e->values[id].term) {
+        return 0;
+      }
+      *out = e->values[id];
+      return 1;
+    }
+    const IRInstruction *d = &e->insns[def];
+    size_t n = d->text ? strlen(d->text) : 0;
+    int pointer_cast = d->op == IR_OP_CAST && n && d->text[n - 1u] == '*';
+    if (d->op != IR_OP_ASSIGN && !pointer_cast) {
+      return 0;
+    }
+    op = &d->lhs;
+    pc = def;
+  }
+  return 0;
+}
+
+static int last_write(Enc *e, size_t header, size_t end, const char *name,
+                      size_t *at) {
+  int found = 0;
+  for (size_t pc = header; pc <= end && pc < e->count; pc++) {
+    const IRInstruction *insn = &e->insns[pc];
+    if (insn->op != IR_OP_STORE && insn->op != IR_OP_NOP &&
+        is_name(&insn->dest) && strcmp(insn->dest.name, name) == 0) {
+      *at = pc;
+      found = 1;
+    }
+  }
+  return found;
+}
+
 static void enter_loop(Enc *e, size_t header, size_t end) {
   BoundsFunction *f = e->out;
   f->loops = realloc(f->loops, (f->loop_count + 1u) * sizeof(BoundsLoop));
@@ -2258,14 +2305,28 @@ static void enter_loop(Enc *e, size_t header, size_t end) {
     for (size_t i = 0; !e->quiet && i < entered; i++) {
       const Var *v = &e->vars[i];
       if (!written[i] || !v->crosses || v->object != BOUNDS_NO_OBJECT ||
-          v->size != 8 || entry[i].object == BOUNDS_NO_OBJECT ||
-          counter_of(&counters, i)) {
+          !entry[i].term || counter_of(&counters, i)) {
         continue;
       }
-      int later = add_object(e, BOUNDS_DEREF, 0, NULL);
-      e->out->objects[later].base = e->values[i].term;
-      e->values[i] = merged(e, smt_eq(ctx, pass, word(e, 0)), entry[i],
-                            pointing(later, word(e, 0)));
+      size_t write = 0;
+      BoundsValue later;
+      const IRInstruction *w = NULL;
+      if (last_write(e, header, end, v->name, &write)) {
+        w = &e->insns[write];
+      }
+      if (w && w->op == IR_OP_ASSIGN && runs_every_pass(e, header, end, write) &&
+          unchanged_value(e, header, write, &w->lhs, written, &later)) {
+        if (later.object == BOUNDS_NO_OBJECT) {
+          later.term = ir_smt_narrow(ctx, later.term, v->size, v->is_unsigned);
+        }
+      } else if (v->size == 8 && entry[i].object != BOUNDS_NO_OBJECT) {
+        int unknown = add_object(e, BOUNDS_DEREF, 0, NULL);
+        e->out->objects[unknown].base = e->values[i].term;
+        later = pointing(unknown, word(e, 0));
+      } else {
+        continue;
+      }
+      e->values[i] = merged(e, smt_eq(ctx, pass, word(e, 0)), entry[i], later);
     }
     loop = &f->loops[id - 1u];
     if (test) {
