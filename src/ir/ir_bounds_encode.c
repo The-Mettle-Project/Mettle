@@ -825,10 +825,13 @@ static void note_write(Enc *e, int object) {
     return;
   }
   const BoundsObject *o = &e->out->objects[object];
-  if (o->argument >= 0) {
+  if (o->kind == BOUNDS_UNION) {
+    int or_else = o->or_else;
+    note_write(e, o->either);
+    note_write(e, or_else);
+  } else if (o->argument >= 0) {
     e->out->writes_argument[o->argument] = 1;
-  } else if (o->kind == BOUNDS_GLOBAL || o->kind == BOUNDS_DEREF ||
-             o->kind == BOUNDS_UNION) {
+  } else if (o->kind == BOUNDS_GLOBAL || o->kind == BOUNDS_DEREF) {
     e->out->writes_shared = 1;
   }
 }
@@ -864,6 +867,22 @@ static void note_keep(Enc *e, BoundsValue address, BoundsValue value) {
   ev->function = e->fn->name;
 }
 
+static void store_through(Enc *e, int object) {
+  const BoundsObject *o = &e->out->objects[object];
+  if (o->kind == BOUNDS_UNION) {
+    int or_else = o->or_else;
+    store_through(e, o->either);
+    store_through(e, or_else);
+    return;
+  }
+  if (o->kind == BOUNDS_DEREF) {
+    forget_shared_memory(e);
+    return;
+  }
+  kill_objects(e, dies_by_alias, &object);
+  kill_objects(e, dies_if_same, &object);
+}
+
 static void store_cell(Enc *e, BoundsValue address, int size,
                        BoundsValue value) {
   uint64_t words[4] = {0};
@@ -876,7 +895,11 @@ static void store_cell(Enc *e, BoundsValue address, int size,
   mark_written(e, address.object);
   if (address.object == BOUNDS_NO_OBJECT ||
       e->out->objects[address.object].kind >= BOUNDS_DEREF) {
-    forget_shared_memory(e);
+    if (address.object == BOUNDS_NO_OBJECT) {
+      forget_shared_memory(e);
+    } else {
+      store_through(e, address.object);
+    }
     return;
   }
   kill_objects(e, dies_by_alias, &address.object);
@@ -1937,7 +1960,7 @@ static int stable_in_loop(Enc *e, const Here *here, int object) {
     if (o->kind != BOUNDS_DEREF) {
       return !o->allocated && o->kind != BOUNDS_UNION;
     }
-    if (changes_in_loop(e, here, o->parent)) {
+    if (o->parent == BOUNDS_NO_OBJECT || changes_in_loop(e, here, o->parent)) {
       return 0;
     }
     object = o->parent;
@@ -2098,7 +2121,8 @@ static void close_loop(Enc *e, Here *here, size_t outer_end) {
   for (size_t i = 0; pass && i < here->latched_count; i++) {
     SmtTerm earlier = opaque(e, "k:pass");
     here->latched[i].reach =
-        smt_subst(ctx, here->latched[i].reach, 1, &pass, &earlier);
+        smt_and(ctx, smt_subst(ctx, here->latched[i].reach, 1, &pass, &earlier),
+                smt_mk2(ctx, SMT_K_BVULT, earlier, pass));
   }
   for (size_t i = 0; i < here->latched_count; i++) {
     const Latched *l = &here->latched[i];
@@ -2154,6 +2178,8 @@ static void close_loop(Enc *e, Here *here, size_t outer_end) {
   here->latched_count = 0;
 }
 
+static BoundsValue merged(Enc *e, SmtTerm when, BoundsValue a, BoundsValue b);
+
 static void enter_loop(Enc *e, size_t header, size_t end) {
   BoundsFunction *f = e->out;
   f->loops = realloc(f->loops, (f->loop_count + 1u) * sizeof(BoundsLoop));
@@ -2204,6 +2230,9 @@ static void enter_loop(Enc *e, size_t header, size_t end) {
   Counters counters;
   memset(&counters, 0, sizeof(counters));
   find_counters(e, header, end, &counters);
+  size_t entered = e->var_count;
+  BoundsValue *entry = malloc((entered + 1u) * sizeof(BoundsValue));
+  memcpy(entry, e->values, entered * sizeof(BoundsValue));
   havoc_loop(e, &kill);
   havoc_status(e, header, end);
   e->here[e->here_count - 1u].entry = copy_status(&e->status);
@@ -2226,6 +2255,19 @@ static void enter_loop(Enc *e, size_t header, size_t end) {
     }
     BoundsLoop *loop = &f->loops[id - 1u];
     loop->pass = pass;
+    for (size_t i = 0; !e->quiet && i < entered; i++) {
+      const Var *v = &e->vars[i];
+      if (!written[i] || !v->crosses || v->object != BOUNDS_NO_OBJECT ||
+          v->size != 8 || entry[i].object == BOUNDS_NO_OBJECT ||
+          counter_of(&counters, i)) {
+        continue;
+      }
+      int later = add_object(e, BOUNDS_DEREF, 0, NULL);
+      e->out->objects[later].base = e->values[i].term;
+      e->values[i] = merged(e, smt_eq(ctx, pass, word(e, 0)), entry[i],
+                            pointing(later, word(e, 0)));
+    }
+    loop = &f->loops[id - 1u];
     if (test) {
       SmtTerm here_holds = eval_head(e, header, test, &counters, 0);
       SmtTerm next_holds = eval_head(e, header, test, &counters, 1);
@@ -2245,6 +2287,7 @@ static void enter_loop(Enc *e, size_t header, size_t end) {
   }
   free(written);
   free(targets);
+  free(entry);
 }
 
 static void leave_loops(Enc *e, size_t pc) {
@@ -2663,12 +2706,10 @@ static void step_store(Enc *e, const IRInstruction *insn) {
   if (insn->is_float || (size != 1 && size != 2 && size != 4 && size != 8)) {
     mark_written(e, address.object);
     note_write(e, address.object);
-    if (address.object == BOUNDS_NO_OBJECT ||
-        e->out->objects[address.object].kind >= BOUNDS_DEREF) {
+    if (address.object == BOUNDS_NO_OBJECT) {
       forget_shared_memory(e);
     } else {
-      kill_objects(e, dies_by_alias, &address.object);
-      kill_objects(e, dies_if_same, &address.object);
+      store_through(e, address.object);
     }
     return;
   }
