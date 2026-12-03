@@ -51,7 +51,17 @@ typedef struct {
 } Terms;
 
 typedef struct {
+  SmtTerm *vars;
+  uint64_t *values;
+  size_t count;
+} BoundsModel;
+
+#define BOUNDS_MODELS 8u
+
+typedef struct {
   int built;
+  BoundsModel models[BOUNDS_MODELS];
+  size_t model_count;
   SmtTerm facts;
   Terms items;
   SmtTerm **vars;
@@ -585,6 +595,10 @@ static void conjuncts_without(SmtCtx *ctx, SmtTerm t, SmtTerm skip, Terms *out,
 }
 
 static void index_free(FactIndex *x) {
+  for (size_t i = 0; i < x->model_count; i++) {
+    free(x->models[i].vars);
+    free(x->models[i].values);
+  }
   for (size_t i = 0; i < x->items.count; i++) {
     free(x->vars[i]);
   }
@@ -912,14 +926,115 @@ static int sample_satisfies(const Query *q, SmtTerm formula) {
   return found;
 }
 
+static uint64_t model_value(const BoundsModel *m, SmtTerm var, int *found) {
+  size_t low = 0, high = m->count;
+  while (low < high) {
+    size_t mid = (low + high) / 2u;
+    if (m->vars[mid] < var) {
+      low = mid + 1u;
+    } else {
+      high = mid;
+    }
+  }
+  *found = low < m->count && m->vars[low] == var;
+  return *found ? m->values[low] : 0;
+}
+
+static int model_satisfies(const Query *q, Sample *s, const BoundsModel *m,
+                           SmtTerm formula) {
+  bounds_eval_clear(&s->eval);
+  for (size_t i = 0; i < s->vars.count; i++) {
+    int found = 0;
+    uint64_t value = model_value(m, s->vars.items[i], &found);
+    uint64_t words[4] = {0};
+    if (!found && s->fixed.items[i] &&
+        smt_term_const_words(q->ctx, s->fixed.items[i], words)) {
+      value = s->fixed.items[i] == smt_true(q->ctx) ? 1u : words[0];
+    }
+    bounds_eval_set(&s->eval, s->vars.items[i], value);
+  }
+  for (size_t i = 0; i < s->joins.count; i++) {
+    uint64_t value = 0;
+    SmtTerm reach = q->f->join_reach[join_of(q->f, s->joins.items[i])];
+    if (!bounds_eval(q->ctx, &s->eval, reach, &value)) {
+      value = 0;
+    }
+    bounds_eval_set(&s->eval, s->joins.items[i], value != 0);
+  }
+  return sample_eval(q, s, formula) == 1;
+}
+
+static int models_satisfy(const Query *q, SmtTerm formula) {
+  FactIndex *x = q->fact_index;
+  if (!x || !x->model_count) {
+    return 0;
+  }
+  Sample s;
+  sample_open(q, formula, &s);
+  int hit = 0;
+  for (size_t k = 0; k < x->model_count && !hit; k++) {
+    if (model_satisfies(q, &s, &x->models[k], formula)) {
+      BoundsModel m = x->models[k];
+      memmove(&x->models[1], &x->models[0], k * sizeof(BoundsModel));
+      x->models[0] = m;
+      hit = 1;
+    }
+  }
+  sample_close(&s);
+  return hit;
+}
+
+static void remember_model(const Query *q, SmtTerm formula, SmtSolver *solver) {
+  FactIndex *x = q->fact_index;
+  if (!x || !solver) {
+    return;
+  }
+  Sample s;
+  sample_open(q, formula, &s);
+  size_t n = s.vars.count;
+  BoundsModel m = {NULL, NULL, 0};
+  if (n) {
+    SmtTerm *vars = malloc(n * sizeof(SmtTerm));
+    uint64_t *values = calloc(n, sizeof(uint64_t));
+    unsigned char *known = calloc(n, 1);
+    memcpy(vars, s.vars.items, n * sizeof(SmtTerm));
+    qsort(vars, n, sizeof(SmtTerm), compare_terms);
+    smt_solver_values(solver, (unsigned)n, vars, values, known);
+    m.vars = vars;
+    m.values = values;
+    for (size_t i = 0; i < n; i++) {
+      if (known[i]) {
+        m.vars[m.count] = vars[i];
+        m.values[m.count++] = values[i];
+      }
+    }
+    free(known);
+  }
+  sample_close(&s);
+  if (x->model_count == BOUNDS_MODELS) {
+    x->model_count--;
+    free(x->models[x->model_count].vars);
+    free(x->models[x->model_count].values);
+  }
+  memmove(&x->models[1], &x->models[0], x->model_count * sizeof(BoundsModel));
+  x->models[0] = m;
+  x->model_count++;
+}
+
 static int implied(const Query *q, SmtTerm premise, SmtTerm goal) {
   SmtTerm useful = relevant(q, premise, goal);
-  if (sample_satisfies(q, smt_and(q->ctx, useful, smt_not(q->ctx, goal)))) {
+  SmtTerm against = smt_and(q->ctx, useful, smt_not(q->ctx, goal));
+  if (sample_satisfies(q, against) || models_satisfy(q, against)) {
     return 0;
   }
   SmtTerm claim = smt_implies(q->ctx, useful, goal);
-  return ask(q, claim, NULL, 0) == SMT_UNSAT &&
-         ask(q, claim, NULL, 1) == SMT_UNSAT;
+  SmtSolver *model = NULL;
+  SmtResult first = ask(q, claim, &model, 0);
+  if (first == SMT_SAT) {
+    remember_model(q, against, model);
+  }
+  smt_solver_free(model);
+  return first == SMT_UNSAT && ask(q, claim, NULL, 1) == SMT_UNSAT;
 }
 
 static int loop_exact(const Query *q, size_t id) {
