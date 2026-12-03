@@ -314,7 +314,7 @@ test: $(TARGET) bundle-runtime
 	$(TARGET) --build tests/test_owned_dir.mettle \
 		-o $(BINDIR)/owned-dir-test
 	@$(BINDIR)/owned-dir-test
-	$(TARGET) --build -s tests/test_runtime_null_deref_check.mettle \
+	$(TARGET) --build -s --allow-faults tests/test_runtime_null_deref_check.mettle \
 		-o $(BINDIR)/owned-crash-test
 	@$(BINDIR)/owned-crash-test >/dev/null 2>&1; test $$? -eq 1
 ifneq ($(UNAME_S),Darwin)

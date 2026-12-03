@@ -1524,6 +1524,50 @@ int ir_lower_lvalue_address(IRLoweringContext *context, IRFunction *function,
                            0);
 }
 
+static int ir_mark_indexed(IRLoweringContext *context, IRFunction *function,
+                           SourceLocation location, const ASTNode *array,
+                           const Type *array_type, const IROperand *index,
+                           const IROperand *slice_address, int through_slice);
+
+static int ir_lower_marked_index(IRLoweringContext *context,
+                                 IRFunction *function, ASTNode *expression,
+                                 const Type *array_type, IROperand *index,
+                                 const IROperand *slice_address,
+                                 int base_is_slice, int string_checked) {
+  ArrayIndexExpression *index_expression =
+      (ArrayIndexExpression *)expression->data;
+  return ir_lower_index_expression(context, function, index_expression->index,
+                                   index) &&
+         ir_mark_indexed(context, function, expression->location,
+                         index_expression->array, array_type, index,
+                         slice_address, base_is_slice || string_checked);
+}
+
+static int ir_mark_indexed(IRLoweringContext *context, IRFunction *function,
+                           SourceLocation location, const ASTNode *array,
+                           const Type *array_type, const IROperand *index,
+                           const IROperand *slice_address, int through_slice) {
+  if (array_type->kind == TYPE_ARRAY) {
+    IROperand count = ir_operand_int((long long)array_type->array_size);
+    return ir_emit_bounds_marker(context, function, location, index, &count, 0,
+                                 array);
+  }
+  if (through_slice) {
+    return ir_emit_bounds_marker(context, function, location, index,
+                                 slice_address, 1, array);
+  }
+  if (array_type->kind != TYPE_STRING || !array ||
+      array->type != AST_IDENTIFIER) {
+    return 1;
+  }
+  const Identifier *text = (const Identifier *)array->data;
+  IROperand record = ir_operand_symbol(ir_local_ir_name(context, text->name));
+  int marked = ir_emit_bounds_marker(context, function, location, index,
+                                     &record, 1, array);
+  ir_operand_destroy(&record);
+  return marked;
+}
+
 static int ir_compute_lvalue_address(IRLoweringContext *context,
                                      IRFunction *function, ASTNode *expression,
                                      IROperand *out_address, Type **out_type) {
@@ -1698,35 +1742,9 @@ static int ir_compute_lvalue_address(IRLoweringContext *context,
     }
 
     if (!lowered_base ||
-        !ir_lower_index_expression(context, function, index_expression->index,
-                                   &index)) {
-      ir_operand_destroy(&base);
-      ir_operand_destroy(&index);
-      return 0;
-    }
-
-    int marked = 1;
-    if (array_type->kind == TYPE_ARRAY) {
-      IROperand count = ir_operand_int((long long)array_type->array_size);
-      marked = ir_emit_bounds_marker(context, function, expression->location,
-                                     &index, &count, 0,
-                                     index_expression->array);
-    } else if (base_is_slice || string_checked) {
-      marked = ir_emit_bounds_marker(context, function, expression->location,
-                                     &index, &slice_address, 1,
-                                     index_expression->array);
-    } else if (base_is_string && index_expression->array &&
-               index_expression->array->type == AST_IDENTIFIER) {
-      const Identifier *text =
-          (const Identifier *)index_expression->array->data;
-      IROperand record =
-          ir_operand_symbol(ir_local_ir_name(context, text->name));
-      marked = ir_emit_bounds_marker(context, function, expression->location,
-                                     &index, &record, 1,
-                                     index_expression->array);
-      ir_operand_destroy(&record);
-    }
-    if (!marked) {
+        !ir_lower_marked_index(context, function, expression, array_type,
+                               &index, &slice_address, base_is_slice,
+                               string_checked)) {
       ir_operand_destroy(&base);
       ir_operand_destroy(&index);
       ir_operand_destroy(&slice_address);

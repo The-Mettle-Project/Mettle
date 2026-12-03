@@ -52,6 +52,7 @@ typedef struct {
   int allocated;
   int unwritten;
   int nullable;
+  int rewritten;
   SmtTerm tested;
   const char *allocator;
   int was;

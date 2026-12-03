@@ -102,10 +102,12 @@ static unsigned width_of(const SmtCtx *ctx, SmtTerm t) {
   return s->kind == SMT_SORT_BV ? s->width : 0u;
 }
 
-static Wide modulus(unsigned w) { return (Wide)1 << w; }
+static Wide modulus(unsigned w) {
+  return w >= 64u ? (Wide)UINT64_MAX + 1 : (Wide)((uint64_t)1 << w);
+}
 
 static Wide base_of(int view, unsigned w) {
-  return view == VIEW_SIGNED ? -((Wide)1 << (w - 1u)) : 0;
+  return view == VIEW_SIGNED ? -modulus(w - 1u) : 0;
 }
 
 static Ival full(int view, unsigned w) {
@@ -168,6 +170,19 @@ static int is_const(const SmtCtx *ctx, SmtTerm t) {
   return ctx->nodes[t].kind == SMT_K_CONST;
 }
 
+static int mul_overflows(Wide a, Wide b, Wide *out) {
+  typedef unsigned __int128 Unsigned;
+  Unsigned ua = a < 0 ? (Unsigned)0 - (Unsigned)a : (Unsigned)a;
+  Unsigned ub = b < 0 ? (Unsigned)0 - (Unsigned)b : (Unsigned)b;
+  Unsigned big = (Unsigned)UINT64_MAX + 1u;
+  Unsigned half = (Unsigned)1 << 63;
+  if (ua > big || ub > big || (ua >= half && ub >= half)) {
+    return 1;
+  }
+  *out = a * b;
+  return 0;
+}
+
 static Wide floor_div(Wide a, uint64_t b) {
   if (a >= 0) {
     return (Wide)((uint64_t)a / b);
@@ -185,60 +200,12 @@ static int small(Wide a) {
 static Ival ival(Ranges *r, SmtTerm t, unsigned depth);
 static int truth(Ranges *r, SmtTerm t, unsigned depth);
 
-static Ival forward(Ranges *r, SmtTerm t, unsigned w, unsigned depth) {
+static Ival forward_bits(Ranges *r, SmtTerm t, unsigned w, unsigned depth) {
   SmtCtx *ctx = r->ctx;
   const SmtNode *n = &ctx->nodes[t];
   SmtTerm a0 = n->nargs > 0 ? smt_arg(ctx, t, 0) : 0;
   SmtTerm a1 = n->nargs > 1 ? smt_arg(ctx, t, 1) : 0;
   switch (n->kind) {
-  case SMT_K_CONST: {
-    Wide v = const_value(ctx, t, w);
-    return norm(v, v, w);
-  }
-  case SMT_K_BVADD: {
-    Ival a = ival(r, a0, depth), b = ival(r, a1, depth);
-    return a.known && b.known ? norm(a.lo + b.lo, a.hi + b.hi, w) : UNKNOWN;
-  }
-  case SMT_K_BVSUB: {
-    Ival a = ival(r, a0, depth), b = ival(r, a1, depth);
-    return a.known && b.known ? norm(a.lo - b.hi, a.hi - b.lo, w) : UNKNOWN;
-  }
-  case SMT_K_BVNEG: {
-    Ival a = ival(r, a0, depth);
-    return a.known ? norm(-a.hi, -a.lo, w) : UNKNOWN;
-  }
-  case SMT_K_BVMUL: {
-    Ival a = ival(r, a0, depth), b = ival(r, a1, depth);
-    if (!a.known || !b.known) {
-      return UNKNOWN;
-    }
-    Wide p[4];
-    if (__builtin_mul_overflow(a.lo, b.lo, &p[0]) ||
-        __builtin_mul_overflow(a.lo, b.hi, &p[1]) ||
-        __builtin_mul_overflow(a.hi, b.lo, &p[2]) ||
-        __builtin_mul_overflow(a.hi, b.hi, &p[3])) {
-      return UNKNOWN;
-    }
-    Wide lo = p[0], hi = p[0];
-    for (int i = 1; i < 4; i++) {
-      lo = p[i] < lo ? p[i] : lo;
-      hi = p[i] > hi ? p[i] : hi;
-    }
-    return norm(lo, hi, w);
-  }
-  case SMT_K_BVSHL: {
-    if (!is_const(ctx, a1) || const_value(ctx, a1, w) >= w) {
-      return UNKNOWN;
-    }
-    Ival a = ival(r, a0, depth);
-    Wide k = (Wide)1 << (unsigned)const_value(ctx, a1, w);
-    Wide lo, hi;
-    if (!a.known || __builtin_mul_overflow(a.lo, k, &lo) ||
-        __builtin_mul_overflow(a.hi, k, &hi)) {
-      return UNKNOWN;
-    }
-    return norm(lo, hi, w);
-  }
   case SMT_K_BVAND: {
     Ival a = in_view(ival(r, a0, depth), VIEW_UNSIGNED, w);
     Ival b = in_view(ival(r, a1, depth), VIEW_UNSIGNED, w);
@@ -252,7 +219,8 @@ static Ival forward(Ranges *r, SmtTerm t, unsigned w, unsigned depth) {
     int view = n->kind == SMT_K_BVASHR ? VIEW_SIGNED : VIEW_UNSIGNED;
     Ival a = in_view(ival(r, a0, depth), view, w);
     unsigned k = (unsigned)const_value(ctx, a1, w);
-    return norm(a.lo >> k, a.hi >> k, w);
+    uint64_t step = (uint64_t)1 << k;
+    return norm(floor_div(a.lo, step), floor_div(a.hi, step), w);
   }
   case SMT_K_BVUDIV:
   case SMT_K_BVUREM: {
@@ -297,6 +265,65 @@ static Ival forward(Ranges *r, SmtTerm t, unsigned w, unsigned depth) {
   }
   default:
     return UNKNOWN;
+  }
+}
+
+static Ival forward(Ranges *r, SmtTerm t, unsigned w, unsigned depth) {
+  SmtCtx *ctx = r->ctx;
+  const SmtNode *n = &ctx->nodes[t];
+  SmtTerm a0 = n->nargs > 0 ? smt_arg(ctx, t, 0) : 0;
+  SmtTerm a1 = n->nargs > 1 ? smt_arg(ctx, t, 1) : 0;
+  switch (n->kind) {
+  case SMT_K_CONST: {
+    Wide v = const_value(ctx, t, w);
+    return norm(v, v, w);
+  }
+  case SMT_K_BVADD: {
+    Ival a = ival(r, a0, depth), b = ival(r, a1, depth);
+    return a.known && b.known ? norm(a.lo + b.lo, a.hi + b.hi, w) : UNKNOWN;
+  }
+  case SMT_K_BVSUB: {
+    Ival a = ival(r, a0, depth), b = ival(r, a1, depth);
+    return a.known && b.known ? norm(a.lo - b.hi, a.hi - b.lo, w) : UNKNOWN;
+  }
+  case SMT_K_BVNEG: {
+    Ival a = ival(r, a0, depth);
+    return a.known ? norm(-a.hi, -a.lo, w) : UNKNOWN;
+  }
+  case SMT_K_BVMUL: {
+    Ival a = ival(r, a0, depth), b = ival(r, a1, depth);
+    if (!a.known || !b.known) {
+      return UNKNOWN;
+    }
+    Wide p[4];
+    if (mul_overflows(a.lo, b.lo, &p[0]) ||
+        mul_overflows(a.lo, b.hi, &p[1]) ||
+        mul_overflows(a.hi, b.lo, &p[2]) ||
+        mul_overflows(a.hi, b.hi, &p[3])) {
+      return UNKNOWN;
+    }
+    Wide lo = p[0], hi = p[0];
+    for (int i = 1; i < 4; i++) {
+      lo = p[i] < lo ? p[i] : lo;
+      hi = p[i] > hi ? p[i] : hi;
+    }
+    return norm(lo, hi, w);
+  }
+  case SMT_K_BVSHL: {
+    if (!is_const(ctx, a1) || const_value(ctx, a1, w) >= w) {
+      return UNKNOWN;
+    }
+    Ival a = ival(r, a0, depth);
+    Wide k = modulus((unsigned)const_value(ctx, a1, w));
+    Wide lo, hi;
+    if (!a.known || mul_overflows(a.lo, k, &lo) ||
+        mul_overflows(a.hi, k, &hi)) {
+      return UNKNOWN;
+    }
+    return norm(lo, hi, w);
+  }
+  default:
+    return forward_bits(r, t, w, depth);
   }
 }
 
@@ -469,8 +496,8 @@ static void put_scaled(Ranges *r, SmtTerm x, Wide c, Ival v, unsigned w,
     }
     Wide lo, hi;
     Ival room = full(xv, w);
-    if (__builtin_mul_overflow(cur.lo, c, &lo) ||
-        __builtin_mul_overflow(cur.hi, c, &hi) || lo < room.lo ||
+    if (mul_overflows(cur.lo, c, &lo) ||
+        mul_overflows(cur.hi, c, &hi) || lo < room.lo ||
         hi > room.hi) {
       continue;
     }
@@ -482,6 +509,40 @@ static void put_scaled(Ranges *r, SmtTerm x, Wide c, Ival v, unsigned w,
              floor_div(target.hi, (uint64_t)c)),
         xv, depth);
     return;
+  }
+}
+
+static void push_extension(Ranges *r, SmtTerm a0, int is_signed, Ival v,
+                           unsigned w, unsigned depth) {
+  unsigned iw = width_of(r->ctx, a0);
+  int inner = is_signed ? VIEW_SIGNED : VIEW_UNSIGNED;
+  Ival target, room = full(inner, iw ? iw : 1u);
+  if (!iw || iw > 64u || !fit(v, inner, w, &target)) {
+    return;
+  }
+  Wide lo = target.lo > room.lo ? target.lo : room.lo;
+  Wide hi = target.hi < room.hi ? target.hi : room.hi;
+  if (lo > hi) {
+    r->empty = 1;
+    return;
+  }
+  put(r, a0, make(lo, hi), inner, depth);
+}
+
+static void push_extract(Ranges *r, SmtTerm a0, Ival v, unsigned w,
+                         unsigned depth) {
+  unsigned xw = width_of(r->ctx, a0);
+  if (!xw || xw > 64u || xw <= w) {
+    return;
+  }
+  Ival whole = ival(r, a0, depth);
+  for (int xv = VIEW_SIGNED; xv >= VIEW_UNSIGNED; xv--) {
+    Ival cur, room = full(xv, w), target;
+    if (fit(whole, xv, xw, &cur) && cur.lo >= room.lo && cur.hi <= room.hi &&
+        fit(v, xv, w, &target)) {
+      put(r, a0, target, xv, depth);
+      return;
+    }
   }
 }
 
@@ -533,38 +594,14 @@ static void push_down(Ranges *r, SmtTerm t, Ival v, int view, unsigned w,
     }
     return;
   case SMT_K_ZEXT:
-  case SMT_K_SEXT: {
-    unsigned iw = width_of(ctx, a0);
-    int inner = n->kind == SMT_K_SEXT ? VIEW_SIGNED : VIEW_UNSIGNED;
-    Ival target, room = full(inner, iw);
-    if (!iw || iw > 64u || !fit(v, inner, w, &target)) {
-      return;
-    }
-    Wide lo = target.lo > room.lo ? target.lo : room.lo;
-    Wide hi = target.hi < room.hi ? target.hi : room.hi;
-    if (lo > hi) {
-      r->empty = 1;
-      return;
-    }
-    put(r, a0, make(lo, hi), inner, depth);
+  case SMT_K_SEXT:
+    push_extension(r, a0, n->kind == SMT_K_SEXT, v, w, depth);
     return;
-  }
-  case SMT_K_EXTRACT: {
-    unsigned xw = width_of(ctx, a0);
-    if (n->p1 != 0 || !xw || xw > 64u || xw <= w) {
-      return;
-    }
-    Ival whole = ival(r, a0, depth);
-    for (int xv = VIEW_SIGNED; xv >= VIEW_UNSIGNED; xv--) {
-      Ival cur, room = full(xv, w), target;
-      if (fit(whole, xv, xw, &cur) && cur.lo >= room.lo && cur.hi <= room.hi &&
-          fit(v, xv, w, &target)) {
-        put(r, a0, target, xv, depth);
-        return;
-      }
+  case SMT_K_EXTRACT:
+    if (n->p1 == 0) {
+      push_extract(r, a0, v, w, depth);
     }
     return;
-  }
   case SMT_K_ITE: {
     int c = truth(r, a0, depth);
     if (c >= 0) {

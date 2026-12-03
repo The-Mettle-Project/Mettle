@@ -1535,6 +1535,62 @@ static const char *const CHECK_LABELS[] = {
     "never freed",        "outlives its frame",
     "touched by two passes"};
 
+static void write_bad_free(const BoundsSite *site, int certain,
+                           IRBoundsFinding *f, const char *callee,
+                           size_t origin) {
+  f->suggestion =
+      "Pass `free` only what `malloc`, `calloc` or `realloc` returned";
+  char object[96];
+  snprintf(object, sizeof(object), site->object_name ? "`%s`" : "%s",
+           site->object_name ? site->object_name : "a string literal");
+  if (site->what && strcmp(site->what, "inside") == 0) {
+    snprintf(f->message, sizeof(f->message),
+             certain ? "This frees a pointer into the middle of the block "
+                       "allocated at line %zu"
+                     : "This can free a pointer into the middle of the block "
+                       "allocated at line %zu",
+             origin);
+  } else if (callee) {
+    snprintf(f->message, sizeof(f->message),
+             "This call to `%s` frees %s, which `malloc` did not return",
+             callee, object);
+    snprintf(f->note, sizeof(f->note), "`%s` frees it here",
+             site->function ? site->function : callee);
+  } else {
+    snprintf(f->message, sizeof(f->message),
+             "This frees %s, which `malloc` did not return", object);
+  }
+}
+
+static void write_null(const BoundsSite *site, int certain, IRBoundsFinding *f,
+                       const char *verb, const char *callee) {
+  f->suggestion = "Test the pointer against null before using it";
+  if (site->allocator) {
+    snprintf(f->message, sizeof(f->message),
+             "This %s memory from `%s` at line %d before testing the "
+             "pointer for null, and `%s` returns null when memory runs out",
+             verb, site->allocator, site->origin.line, site->allocator);
+    f->suggestion = "Test the pointer against null right after the "
+                    "allocation";
+  } else if (callee) {
+    snprintf(f->message, sizeof(f->message),
+             certain ? "This call to `%s` passes a null pointer that it "
+                       "dereferences"
+                     : "This call to `%s` can pass a null pointer that it "
+                       "dereferences",
+             callee);
+    snprintf(f->note, sizeof(f->note), "`%s` dereferences it here",
+             site->function ? site->function : callee);
+  } else {
+    snprintf(f->message, sizeof(f->message),
+             certain ? "This %s through a null pointer on every path to "
+                       "this line"
+                     : "This %s through a pointer that a path to this line "
+                       "leaves null",
+             verb);
+  }
+}
+
 static void write_temporal(const Query *q, int certain, IRBoundsFinding *f) {
   const BoundsSite *site = q->site;
   const char *verb = site->what ? site->what : "uses";
@@ -1604,57 +1660,11 @@ static void write_temporal(const Query *q, int certain, IRBoundsFinding *f) {
                origin);
     }
     break;
-  case BOUNDS_CHECK_BAD_FREE: {
-    f->suggestion =
-        "Pass `free` only what `malloc`, `calloc` or `realloc` returned";
-    char object[96];
-    snprintf(object, sizeof(object), site->object_name ? "`%s`" : "%s",
-             site->object_name ? site->object_name : "a string literal");
-    if (site->what && strcmp(site->what, "inside") == 0) {
-      snprintf(f->message, sizeof(f->message),
-               certain ? "This frees a pointer into the middle of the block "
-                         "allocated at line %zu"
-                       : "This can free a pointer into the middle of the block "
-                         "allocated at line %zu",
-               origin);
-    } else if (callee) {
-      snprintf(f->message, sizeof(f->message),
-               "This call to `%s` frees %s, which `malloc` did not return",
-               callee, object);
-      snprintf(f->note, sizeof(f->note), "`%s` frees it here",
-               site->function ? site->function : callee);
-    } else {
-      snprintf(f->message, sizeof(f->message),
-               "This frees %s, which `malloc` did not return", object);
-    }
+  case BOUNDS_CHECK_BAD_FREE:
+    write_bad_free(site, certain, f, callee, origin);
     break;
-  }
   case BOUNDS_CHECK_NULL:
-    f->suggestion = "Test the pointer against null before using it";
-    if (site->allocator) {
-      snprintf(f->message, sizeof(f->message),
-               "This %s memory from `%s` at line %d before testing the "
-               "pointer for null, and `%s` returns null when memory runs out",
-               verb, site->allocator, site->origin.line, site->allocator);
-      f->suggestion = "Test the pointer against null right after the "
-                      "allocation";
-    } else if (callee) {
-      snprintf(f->message, sizeof(f->message),
-               certain ? "This call to `%s` passes a null pointer that it "
-                         "dereferences"
-                       : "This call to `%s` can pass a null pointer that it "
-                         "dereferences",
-               callee);
-      snprintf(f->note, sizeof(f->note), "`%s` dereferences it here",
-               site->function ? site->function : callee);
-    } else {
-      snprintf(f->message, sizeof(f->message),
-               certain ? "This %s through a null pointer on every path to "
-                         "this line"
-                       : "This %s through a pointer that a path to this line "
-                         "leaves null",
-               verb);
-    }
+    write_null(site, certain, f, verb, callee);
     break;
   case BOUNDS_CHECK_DANGLING: {
     const char *name = site->object_name ? site->object_name : "a local";

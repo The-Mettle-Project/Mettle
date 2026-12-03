@@ -91,6 +91,63 @@ static int64_t signed_of(uint64_t v, unsigned width) {
   return (int64_t)((v ^ sign) - sign);
 }
 
+static int eval_word(SmtCtx *ctx, SmtTerm t, const uint64_t *a, unsigned aw,
+                     uint64_t *out) {
+  uint64_t r = 0;
+  switch (smt_term_kind(ctx, t)) {
+  case SMT_K_BVSDIV:
+  case SMT_K_BVSREM: {
+    int64_t x = signed_of(a[0], aw), y = signed_of(a[1], aw);
+    if (y == 0 || (y == -1 && x == INT64_MIN)) {
+      return 0;
+    }
+    r = (uint64_t)(smt_term_kind(ctx, t) == SMT_K_BVSDIV ? x / y : x % y);
+    break;
+  }
+  case SMT_K_BVSHL:
+    r = a[1] >= aw ? 0 : a[0] << a[1];
+    break;
+  case SMT_K_BVLSHR:
+    r = a[1] >= aw ? 0 : a[0] >> a[1];
+    break;
+  case SMT_K_BVASHR: {
+    int64_t x = signed_of(a[0], aw);
+    r = (uint64_t)(a[1] >= aw ? (x < 0 ? -1 : 0) : x >> a[1]);
+    break;
+  }
+  case SMT_K_CONCAT: {
+    unsigned low = width_of(ctx, smt_term_arg(ctx, t, 1));
+    r = (a[0] << low) | a[1];
+    break;
+  }
+  case SMT_K_EXTRACT:
+    r = a[0] >> smt_term_param(ctx, t, 1);
+    break;
+  case SMT_K_ZEXT:
+    r = a[0];
+    break;
+  case SMT_K_SEXT:
+    r = (uint64_t)signed_of(a[0], aw);
+    break;
+  case SMT_K_BVULT:
+    r = a[0] < a[1];
+    break;
+  case SMT_K_BVULE:
+    r = a[0] <= a[1];
+    break;
+  case SMT_K_BVSLT:
+    r = signed_of(a[0], aw) < signed_of(a[1], aw);
+    break;
+  case SMT_K_BVSLE:
+    r = signed_of(a[0], aw) <= signed_of(a[1], aw);
+    break;
+  default:
+    return 0;
+  }
+  *out = r;
+  return 1;
+}
+
 static int eval_node(SmtCtx *ctx, SmtTerm t, const uint64_t *a, unsigned n,
                      unsigned width, uint64_t *out) {
   uint64_t m = mask_of(width), r = 0;
@@ -174,54 +231,11 @@ static int eval_node(SmtCtx *ctx, SmtTerm t, const uint64_t *a, unsigned n,
   case SMT_K_BVUREM:
     r = a[1] ? a[0] % a[1] : a[0];
     break;
-  case SMT_K_BVSDIV:
-  case SMT_K_BVSREM: {
-    int64_t x = signed_of(a[0], aw), y = signed_of(a[1], aw);
-    if (y == 0 || (y == -1 && x == INT64_MIN)) {
+  default:
+    if (!eval_word(ctx, t, a, aw, &r)) {
       return 0;
     }
-    r = (uint64_t)(smt_term_kind(ctx, t) == SMT_K_BVSDIV ? x / y : x % y);
     break;
-  }
-  case SMT_K_BVSHL:
-    r = a[1] >= aw ? 0 : a[0] << a[1];
-    break;
-  case SMT_K_BVLSHR:
-    r = a[1] >= aw ? 0 : a[0] >> a[1];
-    break;
-  case SMT_K_BVASHR: {
-    int64_t x = signed_of(a[0], aw);
-    r = (uint64_t)(a[1] >= aw ? (x < 0 ? -1 : 0) : x >> a[1]);
-    break;
-  }
-  case SMT_K_CONCAT: {
-    unsigned low = width_of(ctx, smt_term_arg(ctx, t, 1));
-    r = (a[0] << low) | a[1];
-    break;
-  }
-  case SMT_K_EXTRACT:
-    r = a[0] >> smt_term_param(ctx, t, 1);
-    break;
-  case SMT_K_ZEXT:
-    r = a[0];
-    break;
-  case SMT_K_SEXT:
-    r = (uint64_t)signed_of(a[0], aw);
-    break;
-  case SMT_K_BVULT:
-    r = a[0] < a[1];
-    break;
-  case SMT_K_BVULE:
-    r = a[0] <= a[1];
-    break;
-  case SMT_K_BVSLT:
-    r = signed_of(a[0], aw) < signed_of(a[1], aw);
-    break;
-  case SMT_K_BVSLE:
-    r = signed_of(a[0], aw) <= signed_of(a[1], aw);
-    break;
-  default:
-    return 0;
   }
   *out = r & m;
   return 1;

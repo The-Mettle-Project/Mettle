@@ -1270,6 +1270,44 @@ static void unmark(SatSolver *s, const U32Vec *base) {
   }
 }
 
+static void retire_variable(SatSolver *s, Occ *o, uint32_t v) {
+  SatLit pos = SAT_LIT(v, 0), neg = SAT_LIT(v, 1);
+  SatLit both[2] = {pos, neg};
+  size_t live[2] = {0, 0};
+  for (int k = 0; k < 2; k++) {
+    const uint32_t *items = occ_items(o, both[k]);
+    for (uint32_t i = 0; i < o->occ[both[k]].count; i++) {
+      live[k] += clause_live(s, items[i]) != 0;
+    }
+  }
+  int saved = live[1] < live[0];
+  for (int k = 0; k < 2; k++) {
+    const uint32_t *items = occ_items(o, both[k]);
+    for (uint32_t i = 0; i < o->occ[both[k]].count; i++) {
+      uint32_t c = items[i];
+      if (!clause_live(s, c)) {
+        continue;
+      }
+      if (k == saved) {
+        SatLit *lits = clause_lits(s, c);
+        uint32_t size = clause_size(s, c);
+        vec_push(&s->elim_stack, k ? neg : pos);
+        vec_push(&s->elim_stack, size);
+        for (uint32_t q = 0; q < size; q++) {
+          vec_push(&s->elim_stack, lits[q]);
+        }
+      }
+      occ_touch_clause(o, s, c);
+      clause_delete(s, c);
+    }
+  }
+  vec_push(&s->elim_stack, saved ? pos : neg);
+  vec_push(&s->elim_stack, 1);
+  vec_push(&s->elim_stack, saved ? pos : neg);
+  s->eliminated[v] = 1;
+  q_unlink(s, v);
+}
+
 static int try_eliminate(SatSolver *s, Occ *o, uint32_t v, U32Vec *tmp) {
   SatLit pos = SAT_LIT(v, 0), neg = SAT_LIT(v, 1);
   uint32_t pl[12], nl[12];
@@ -1361,40 +1399,7 @@ static int try_eliminate(SatSolver *s, Occ *o, uint32_t v, U32Vec *tmp) {
       return 1;
     }
   }
-  SatLit both[2] = {pos, neg};
-  size_t live[2] = {0, 0};
-  for (int k = 0; k < 2; k++) {
-    const uint32_t *items = occ_items(o, both[k]);
-    for (uint32_t i = 0; i < o->occ[both[k]].count; i++) {
-      live[k] += clause_live(s, items[i]) != 0;
-    }
-  }
-  int saved = live[1] < live[0];
-  for (int k = 0; k < 2; k++) {
-    const uint32_t *items = occ_items(o, both[k]);
-    for (uint32_t i = 0; i < o->occ[both[k]].count; i++) {
-      uint32_t c = items[i];
-      if (!clause_live(s, c)) {
-        continue;
-      }
-      if (k == saved) {
-        SatLit *lits = clause_lits(s, c);
-        uint32_t size = clause_size(s, c);
-        vec_push(&s->elim_stack, k ? neg : pos);
-        vec_push(&s->elim_stack, size);
-        for (uint32_t q = 0; q < size; q++) {
-          vec_push(&s->elim_stack, lits[q]);
-        }
-      }
-      occ_touch_clause(o, s, c);
-      clause_delete(s, c);
-    }
-  }
-  vec_push(&s->elim_stack, saved ? pos : neg);
-  vec_push(&s->elim_stack, 1);
-  vec_push(&s->elim_stack, saved ? pos : neg);
-  s->eliminated[v] = 1;
-  q_unlink(s, v);
+  retire_variable(s, o, v);
   return 1;
 }
 

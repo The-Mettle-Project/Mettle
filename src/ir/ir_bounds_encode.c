@@ -363,7 +363,7 @@ static int path_of(Enc *e, int object, BoundsPath *out) {
   int depth = 0, at = object;
   const BoundsObject *objects = e->out->objects;
   while (at != BOUNDS_NO_OBJECT && objects[at].kind == BOUNDS_DEREF) {
-    if (depth == BOUNDS_PATH_DEPTH) {
+    if (depth == BOUNDS_PATH_DEPTH || objects[at].rewritten) {
       return 0;
     }
     offsets[depth++] = objects[at].offset;
@@ -805,6 +805,7 @@ static BoundsValue load_cell(Enc *e, BoundsValue address, int size,
     if (from->kind != BOUNDS_LITERAL && depth < BOUNDS_PATH_DEPTH) {
       int derived = add_object(e, BOUNDS_DEREF, 0, NULL);
       BoundsObject *o = &e->out->objects[derived];
+      o->rewritten = e->out->objects[address.object].rewritten;
       o->parent = address.object;
       o->offset = offset;
       o->depth = depth + 1;
@@ -3231,6 +3232,20 @@ static BoundsValue summary_fields(Enc *e, const BoundsSummary *s,
   return pointing(record, word(e, 0));
 }
 
+static void mark_rewritten(Enc *e, int object) {
+  BoundsObject *objects = e->out->objects;
+  objects[object].rewritten = 1;
+  for (size_t i = 0; i < e->out->object_count; i++) {
+    for (int at = (int)i; at != BOUNDS_NO_OBJECT && objects[at].kind == BOUNDS_DEREF;
+         at = objects[at].parent) {
+      if (objects[at].parent == object) {
+        objects[i].rewritten = 1;
+        break;
+      }
+    }
+  }
+}
+
 static void call_writes(Enc *e, const BoundsSummary *s, const BoundsValue *args,
                         size_t count) {
   int shared = !s || s->writes_shared;
@@ -3255,6 +3270,7 @@ static void call_writes(Enc *e, const BoundsSummary *s, const BoundsValue *args,
       continue;
     }
     note_write(e, args[i].object);
+    mark_rewritten(e, args[i].object);
     kill_objects(e, dies_by_alias, &args[i].object);
     kill_objects(e, dies_if_same, &args[i].object);
   }
@@ -3565,6 +3581,58 @@ static void apply_temporal(Enc *e, const BoundsSummary *s,
   apply_frees(e, s, insn, args);
 }
 
+static void hand_over(Enc *e, int object) {
+  escape_held(e, object);
+  mark_written(e, object);
+  for (size_t k = 0; object != BOUNDS_NO_OBJECT && k < e->cells.count; k++) {
+    if (e->cells.items[k].object == object) {
+      mark_written(e, e->cells.items[k].value.object);
+    }
+  }
+}
+
+static void apply_keeps(Enc *e, const BoundsSummary *s,
+                        const IRInstruction *insn, const BoundsValue *args) {
+  for (size_t i = 0; i < s->keep_count; i++) {
+    const BoundsPathEvent *ev = &s->keeps[i];
+    if (ev->maybe || ev->reach != smt_true(e->out->summaries->ctx) ||
+        (size_t)ev->path.parameter >= insn->argument_count ||
+        args[ev->path.parameter].object == BOUNDS_NO_OBJECT) {
+      continue;
+    }
+    Var *g = var_of(e, ev->global);
+    const IRModuleSymbol *sym = NULL;
+    int object = g->declared || g->parameter ? BOUNDS_NO_OBJECT
+                                             : global_object(e, g, &sym);
+    if (object != BOUNDS_NO_OBJECT) {
+      store_cell(e, pointing(object, smt_bv_i64(e->ctx, 64, ev->offset)), 8,
+                 args[ev->path.parameter]);
+    }
+  }
+}
+
+static BoundsValue call_result(Enc *e, const BoundsSummary *s,
+                               const IRInstruction *insn,
+                               const BoundsValue *args) {
+  BoundsValue result = plain(opaque(e, "o:result"));
+  if (s->returns_known) {
+    result = summary_result(e, s, args);
+  } else if (s->returns_fresh && !s->result_null && !e->quiet) {
+    int object = add_object(e, BOUNDS_HEAP, 0, NULL);
+    note_allocation(e, object, insn, 0);
+    result = pointing(object, word(e, 0));
+  } else if (s->result_null == 2) {
+    result = plain(word(e, 0));
+  } else if (s->result_null == 1 && s->null_when && !e->quiet) {
+    result = plain(smt_ite(e->ctx, instantiate(e, s, s->null_when, args),
+                           word(e, 0), result.term));
+  }
+  if (s->field_count && !e->quiet) {
+    result = summary_fields(e, s, args, insn->argument_count);
+  }
+  return result;
+}
+
 static void step_call(Enc *e, const IRInstruction *insn) {
   const char *name = insn->text;
   if (name && strncmp(name, "__mettle_", 9) == 0) {
@@ -3600,48 +3668,14 @@ static void step_call(Enc *e, const IRInstruction *insn) {
     apply_temporal(e, s, insn, args);
   }
   for (size_t i = 0; i < insn->argument_count && !e->quiet; i++) {
-    escape_held(e, args[i].object);
-    mark_written(e, args[i].object);
-    for (size_t k = 0; args[i].object != BOUNDS_NO_OBJECT && k < e->cells.count;
-         k++) {
-      if (e->cells.items[k].object == args[i].object) {
-        mark_written(e, e->cells.items[k].value.object);
-      }
-    }
+    hand_over(e, args[i].object);
   }
   call_writes(e, usable ? s : NULL, args, insn->argument_count);
-  for (size_t i = 0; usable && !e->quiet && i < s->keep_count; i++) {
-    const BoundsPathEvent *ev = &s->keeps[i];
-    if (ev->maybe || ev->reach != smt_true(e->out->summaries->ctx) ||
-        (size_t)ev->path.parameter >= insn->argument_count ||
-        args[ev->path.parameter].object == BOUNDS_NO_OBJECT) {
-      continue;
-    }
-    Var *g = var_of(e, ev->global);
-    const IRModuleSymbol *sym = NULL;
-    int object = g->declared || g->parameter ? BOUNDS_NO_OBJECT
-                                             : global_object(e, g, &sym);
-    if (object != BOUNDS_NO_OBJECT) {
-      store_cell(e, pointing(object, smt_bv_i64(e->ctx, 64, ev->offset)), 8,
-                 args[ev->path.parameter]);
-    }
+  if (usable && !e->quiet) {
+    apply_keeps(e, s, insn, args);
   }
-  BoundsValue result = plain(opaque(e, "o:result"));
-  if (usable && s->returns_known) {
-    result = summary_result(e, s, args);
-  } else if (usable && s->returns_fresh && !s->result_null && !e->quiet) {
-    int object = add_object(e, BOUNDS_HEAP, 0, NULL);
-    note_allocation(e, object, insn, 0);
-    result = pointing(object, word(e, 0));
-  } else if (usable && s->result_null == 2) {
-    result = plain(word(e, 0));
-  } else if (usable && s->result_null == 1 && s->null_when && !e->quiet) {
-    result = plain(smt_ite(e->ctx, instantiate(e, s, s->null_when, args),
-                           word(e, 0), result.term));
-  }
-  if (usable && s->field_count && !e->quiet) {
-    result = summary_fields(e, s, args, insn->argument_count);
-  }
+  BoundsValue result = usable ? call_result(e, s, insn, args)
+                              : plain(opaque(e, "o:result"));
   write_operand(e, &insn->dest, result);
   free(args);
 }

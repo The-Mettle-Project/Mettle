@@ -567,6 +567,14 @@ static void blast_fail(Blaster *b, const char *why) {
   }
 }
 
+static void note_input(Blaster *b, SmtTerm t) {
+  if (b->input_count == b->input_cap) {
+    b->input_cap = b->input_cap ? b->input_cap + b->input_cap / 2u : 64u;
+    b->inputs = realloc(b->inputs, b->input_cap * sizeof(SmtTerm));
+  }
+  b->inputs[b->input_count++] = t;
+}
+
 static void blast_node(Blaster *b, SmtTerm t) {
   SmtCtx *ctx = b->ctx;
   const SmtNode *n = &ctx->nodes[t];
@@ -606,6 +614,7 @@ static void blast_node(Blaster *b, SmtTerm t) {
     for (unsigned i = 0; i < w; i++) {
       r[i] = new_lit(b);
     }
+    note_input(b, t);
     break;
   case SMT_K_NOT:
     r[0] = SAT_NEG(x[0]);
@@ -714,13 +723,6 @@ static void blast_node(Blaster *b, SmtTerm t) {
   uint32_t off = pool_alloc(b, w);
   memcpy(&b->pool[off], r, w * sizeof(SatLit));
   set_offset(b, t, off);
-  if (k == SMT_K_VAR) {
-    if (b->input_count == b->input_cap) {
-      b->input_cap = b->input_cap ? b->input_cap + b->input_cap / 2u : 64u;
-      b->inputs = realloc(b->inputs, b->input_cap * sizeof(SmtTerm));
-    }
-    b->inputs[b->input_count++] = t;
-  }
 }
 
 static void stack_push(Blaster *b, uint32_t x) {
