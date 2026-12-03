@@ -453,7 +453,7 @@ static void print_doc_reference(const char *argv0, const char *relative_path) {
   free(docs_dir);
 }
 
-#define METTLE_HELP_TOPICS "build, runtime (alias: heap, gc), interop, stdlib, web, diagnostics (alias: errors), verify, test (alias: trace), pkg"
+#define METTLE_HELP_TOPICS "build, runtime (alias: heap, gc), interop, stdlib, web, diagnostics (alias: errors), verify, test (alias: trace), pkg, translate"
 
 static int print_help_topic(const char *program_name, const char *argv0,
                             const char *topic) {
@@ -473,6 +473,8 @@ static int print_help_topic(const char *program_name, const char *argv0,
     print_help_topic(program_name, argv0, "stdlib");
     printf("\n");
     print_help_topic(program_name, argv0, "web");
+    printf("\n");
+    print_help_topic(program_name, argv0, "translate");
     return 0;
   }
 
@@ -533,6 +535,22 @@ static int print_help_topic(const char *program_name, const char *argv0,
     printf("      Interpret one function on concrete arguments and print its\n");
     printf("      source annotated with the values each line produced.\n");
     print_doc_reference(argv0, "testing.md");
+    return 0;
+  }
+
+  if (strcmp(topic, "translate") == 0) {
+    printf("translate [options] <file.c>... - translate C99 source into Mettle source\n\n");
+    printf("Options:\n");
+    printf("     -o <path>          output file for one input, output directory for several.\n");
+    printf("     -I <dir>           add an include directory\n");
+    printf("     -D <name>[=value]  define a macro\n");
+    printf("     -U <name>          undefine a macro\n");
+    printf("     --target <t>       windows-x64, linux-x64, linux-arm64 or macos-arm64\n");
+    printf("     --expand-macros    expand every macro; recover none as const or fn\n");
+    printf("     --no-comments      drop the C comments\n");
+    printf("     --c-include <dir>  the C library headers to use\n");
+    printf("     -E                 print the preprocessed C and stop\n");
+    print_doc_reference(argv0, "translate.md");
     return 0;
   }
 
@@ -5504,6 +5522,9 @@ int main(int argc, char *argv[]) {
       print_doc_reference(argv[0], "heap-allocation.md");
       return 0;
     }
+    if (strcmp(argv[1], "translate") == 0) {
+      return mettle_translate_main(argc - 2, argv + 2);
+    }
   }
 
   {
@@ -9303,6 +9324,8 @@ void print_usage(const char *program_name) {
          program_name);
   printf("       %s prove-compiler           Prove the optimizer's peephole\n"
          "                           identities against the IR semantics\n",
+         program_name);
+  printf("       %s translate [options] <file.c>       Translate C99 source into Mettle source\n",
          program_name);
   printf("Options:\n");
   printf("  --error-format=F    Diagnostic output format: human (default) or json\n"
