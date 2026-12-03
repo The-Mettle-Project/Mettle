@@ -340,6 +340,8 @@ frees and which memory it reads or writes, named by a path from a parameter or
 a global such as "the pointer at offset 0 of the first argument", with the
 condition under which it does so. A call to a function that reads a pointer
 and then frees it, like most `close` functions, is a read followed by a free.
+A function that returns a block it just allocated, such as a wrapper around
+`malloc`, hands each caller a block of its own.
 
 A loop that frees a block on one pass and reads it on the next is reported at
 the read:
@@ -480,7 +482,7 @@ These checks do not yet establish complete memory safety for every program.
 | Foreign code, assembly and callbacks | Their accesses and lifetime changes need a trusted contract. A function entered from unchecked code, a thread entry point for one, resolves each pointer argument by address: one inside a live tracked allocation gets that allocation's identity, and any other has none. |
 | Foreign pointer reconstruction | C can transform or copy a pointer without supplying its origin. A later checked dereference rejects the unknown result. |
 | Allocation size arithmetic | Arithmetic still follows the core language. A size expression can wrap before it reaches the allocator. Checks use the resulting allocation extent. |
-| Pointers a loop reassigns | The compile-time checks follow such a pointer on the first pass and across a loop that never runs. Which block it holds on a later pass is left to `--safe`. |
+| Pointers a loop reassigns | The compile-time checks follow such a pointer on the first pass, across a loop that never runs, and on later passes when the body assigns it the same unchanging value on every pass. Any other value a pass hands to the next, through a variable or through memory, is left to `--safe`. |
 | Unchecked `malloc` results | A dereference of a `malloc` result nobody tested is not reported as a possible null, so allocation failure is left to `--safe`. |
 | Other targets | The regression matrix covers native Windows and Linux on x64. It does not establish equivalent coverage for other backends. |
 

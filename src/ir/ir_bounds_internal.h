@@ -104,6 +104,7 @@ typedef struct {
 typedef struct {
   SmtTerm reach;
   BoundsValue value;
+  int fresh;
 } BoundsReturn;
 
 struct BoundsSummaries;
@@ -177,6 +178,7 @@ typedef struct {
   SmtTerm result;
   int result_null;
   int returns_pointer;
+  int returns_fresh;
   struct BoundsPathEvent *null_when;
   BoundsPathEvent *frees;
   size_t free_count;

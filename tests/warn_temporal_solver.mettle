@@ -162,3 +162,16 @@ fn stale_after_grow() -> int32 {
   free(b.p);
   return v;
 }
+
+fn make_block(n: int32) -> int32* {
+  var p: int32* = (int32*)malloc(16);
+  p[0] = n;
+  return p;
+}
+
+fn wrapper_block_after_free() -> int32 {
+  var b: Box;
+  b.p = make_block(8);
+  free(b.p);
+  return b.p[0];
+}

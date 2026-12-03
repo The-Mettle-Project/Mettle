@@ -1768,6 +1768,33 @@ static int result_null(Query *q, BoundsSummary *s) {
   return 1;
 }
 
+static int returns_fresh(const Query *q) {
+  const BoundsFunction *f = q->f;
+  int fresh = 0;
+  if (!returns_pointer(f->function)) {
+    return 0;
+  }
+  for (size_t i = 0; i < f->return_count; i++) {
+    const BoundsReturn *r = &f->returns[i];
+    uint64_t words[4] = {0};
+    if (r->reach == smt_false(q->ctx)) {
+      continue;
+    }
+    int object = r->value.object;
+    if (object != BOUNDS_NO_OBJECT && f->objects[object].kind == BOUNDS_HEAP &&
+        r->fresh && r->value.term &&
+        smt_term_const_words(q->ctx, r->value.term, words) && words[0] == 0) {
+      fresh = 1;
+    } else if (object != BOUNDS_NO_OBJECT || !r->value.term ||
+               !smt_term_is_const(q->ctx, r->value.term) ||
+               !smt_term_const_words(q->ctx, r->value.term, words) ||
+               words[0] != 0) {
+      return 0;
+    }
+  }
+  return fresh;
+}
+
 static void write_summary(Query *q, BoundsSummary *s) {
   SmtCtx *to = q->bounds->summaries.ctx;
   s->parameter_count = q->f->function->parameter_count;
@@ -1788,6 +1815,7 @@ static void write_summary(Query *q, BoundsSummary *s) {
   carry_result(q, s);
   s->result_null = result_null(q, s);
   s->returns_pointer = returns_pointer(q->f->function);
+  s->returns_fresh = returns_fresh(q);
   carry_events(q, s, q->f->frees, q->f->free_count, &s->frees, &s->free_count);
   carry_events(q, s, q->f->uses, q->f->use_count, &s->uses, &s->use_count);
   carry_events(q, s, q->f->keeps, q->f->keep_count, &s->keeps, &s->keep_count);

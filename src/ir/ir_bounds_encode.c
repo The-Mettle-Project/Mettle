@@ -3189,6 +3189,10 @@ static void step_call(Enc *e, const IRInstruction *insn) {
   BoundsValue result = plain(opaque(e, "o:result"));
   if (usable && s->returns_known) {
     result = summary_result(e, s, args);
+  } else if (usable && s->returns_fresh && !s->result_null && !e->quiet) {
+    int object = add_object(e, BOUNDS_HEAP, 0, NULL);
+    note_allocation(e, object, insn, 0);
+    result = pointing(object, word(e, 0));
   } else if (usable && s->result_null == 2) {
     result = plain(word(e, 0));
   } else if (usable && s->result_null == 1 && s->null_when && !e->quiet) {
@@ -3318,6 +3322,10 @@ static void step_return(Enc *e, const IRInstruction *insn) {
   BoundsReturn *r = &f->returns[f->return_count++];
   r->reach = e->reach;
   r->value = result;
+  r->fresh = result.object != BOUNDS_NO_OBJECT &&
+             f->objects[result.object].allocated &&
+             freed_of(e, result.object) == smt_false(e->ctx) &&
+             escaped_of(e, result.object) == smt_false(e->ctx);
   jump_out(e, e->count, e->reach);
   e->reach = smt_false(e->ctx);
 }
