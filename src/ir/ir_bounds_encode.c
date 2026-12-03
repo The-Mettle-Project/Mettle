@@ -2183,7 +2183,8 @@ static void close_loop(Enc *e, Here *here, size_t outer_end) {
 static BoundsValue merged(Enc *e, SmtTerm when, BoundsValue a, BoundsValue b);
 
 static int unchanged_value(Enc *e, size_t lo, size_t pc, const IROperand *op,
-                           const unsigned char *written, BoundsValue *out) {
+                           const unsigned char *written, size_t self,
+                           BoundsValue entry, BoundsValue *out) {
   for (int hops = 0; hops < 16; hops++) {
     if (op->kind == IR_OPERAND_INT) {
       *out = plain(smt_bv_i64(e->ctx, 64, op->int_value));
@@ -2194,6 +2195,10 @@ static int unchanged_value(Enc *e, size_t lo, size_t pc, const IROperand *op,
     }
     size_t id = var_id(e, op->name);
     const Var *v = &e->vars[id];
+    if (id == self && writes_between(e, lo, e->loop_end[lo], op->name) == 1u) {
+      *out = entry;
+      return 1;
+    }
     size_t def = v->declared || v->parameter ? (size_t)-1
                                              : temp_def(e, lo, pc, op->name);
     if (def == (size_t)-1) {
@@ -2317,7 +2322,8 @@ static void enter_loop(Enc *e, size_t header, size_t end) {
         w = &e->insns[write];
       }
       if (w && w->op == IR_OP_ASSIGN && runs_every_pass(e, header, end, write) &&
-          unchanged_value(e, header, write, &w->lhs, written, &later)) {
+          unchanged_value(e, header, write, &w->lhs, written, i, entry[i],
+                          &later)) {
         if (later.object == BOUNDS_NO_OBJECT) {
           later.term = ir_smt_narrow(ctx, later.term, v->size, v->is_unsigned);
         }
