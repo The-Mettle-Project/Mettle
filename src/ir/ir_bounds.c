@@ -916,7 +916,9 @@ static int implied(const Query *q, SmtTerm premise, SmtTerm goal) {
   if (sample_satisfies(q, smt_and(q->ctx, useful, smt_not(q->ctx, goal)))) {
     return 0;
   }
-  return ask(q, smt_implies(q->ctx, useful, goal), NULL, 1) == SMT_UNSAT;
+  SmtTerm claim = smt_implies(q->ctx, useful, goal);
+  return ask(q, claim, NULL, 0) == SMT_UNSAT &&
+         ask(q, claim, NULL, 1) == SMT_UNSAT;
 }
 
 static int loop_exact(const Query *q, size_t id) {
