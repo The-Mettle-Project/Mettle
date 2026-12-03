@@ -449,6 +449,10 @@ void mettle_thread_sleep_ms(unsigned milliseconds) {
   mt_hosted_thread_sleep_ms(milliseconds);
 }
 
+unsigned mtlc_host_thread_hardware_count(void) {
+  return mt_hosted_hardware_threads();
+}
+
 void *mettle_thread_stack_high(void) { return mt_hosted_thread_stack_high(); }
 
 long long mtlc_host_mutex_create(void *attributes, int initial_owner,

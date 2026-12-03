@@ -2345,7 +2345,7 @@ long long mtlc_host_thread_create(void *attributes, unsigned long long stack,
 unsigned mtlc_host_thread_wait(long long handle, unsigned milliseconds);
 int mtlc_host_thread_close(long long handle);
 void mettle_thread_sleep_ms(unsigned milliseconds);
-unsigned mt_hosted_hardware_threads(void);
+unsigned mtlc_host_thread_hardware_count(void);
 #endif
 
 #define BOUNDS_STACK (64u << 20)
@@ -2450,7 +2450,7 @@ static unsigned bounds_threads(void) {
   GetSystemInfo(&info);
   return info.processors ? (unsigned)info.processors : 1u;
 #else
-  unsigned count = mt_hosted_hardware_threads();
+  unsigned count = mtlc_host_thread_hardware_count();
   return count ? count : 1u;
 #endif
 }

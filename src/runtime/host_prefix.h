@@ -167,6 +167,7 @@
 #define mettle_thread_close mtlc_host_thread_close
 #define mettle_thread_current_id mtlc_host_thread_current_id
 #define mettle_thread_sleep mtlc_host_thread_sleep
+#define mettle_thread_hardware_count mtlc_host_thread_hardware_count
 #define mettle_mutex_create mtlc_host_mutex_create
 #define mettle_mutex_wait mtlc_host_mutex_wait
 #define mettle_mutex_release mtlc_host_mutex_release

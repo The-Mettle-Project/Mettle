@@ -2659,6 +2659,7 @@ static mt_i64 mt_syscall6(mt_i64 number, mt_i64 a1, mt_i64 a2, mt_i64 a3,
 #define MT_SYS_FUTEX 202
 #define MT_SYS_ARCH_PRCTL 158
 #define MT_SYS_SIGALTSTACK 131
+#define MT_SYS_SCHED_GETAFFINITY 204
 #elif defined(__aarch64__)
 static mt_i64 mt_syscall6(mt_i64 number, mt_i64 a1, mt_i64 a2, mt_i64 a3,
                           mt_i64 a4, mt_i64 a5, mt_i64 a6) {
@@ -2718,6 +2719,7 @@ static mt_i64 mt_syscall6(mt_i64 number, mt_i64 a1, mt_i64 a2, mt_i64 a3,
 #define MT_SYS_GETTID 178
 #define MT_SYS_FUTEX 98
 #define MT_SYS_SIGALTSTACK 132
+#define MT_SYS_SCHED_GETAFFINITY 123
 #else
 #error The freestanding Mettle runtime needs a syscall table for this target
 #endif
@@ -4586,6 +4588,10 @@ void mettle_thread_sleep_ms(mt_u32 milliseconds) {
   mt_hosted_thread_sleep_ms(milliseconds);
 }
 
+mt_u32 mettle_thread_hardware_count(void) {
+  return mt_hosted_hardware_threads();
+}
+
 mt_i64 mettle_mutex_create(void *attributes, int initial_owner,
                            const char *name) {
   (void)attributes;
@@ -5238,6 +5244,22 @@ void mettle_thread_sleep_ms(mt_u32 milliseconds) {
   request[0] = milliseconds / 1000u;
   request[1] = (milliseconds % 1000u) * 1000000u;
   nanosleep(request, MT_NULL);
+}
+
+mt_u32 mettle_thread_hardware_count(void) {
+  mt_u64 mask[16];
+  for (mt_u32 i = 0; i < 16u; i++) {
+    mask[i] = 0;
+  }
+  mt_i64 bytes = mt_syscall6(MT_SYS_SCHED_GETAFFINITY, 0, (mt_i64)sizeof(mask),
+                             (mt_i64)(mt_size)mask, 0, 0, 0);
+  mt_u32 count = 0;
+  for (mt_i64 i = 0; i < bytes / 8 && i < 16; i++) {
+    for (mt_u64 m = mask[i]; m; m &= m - 1u) {
+      count++;
+    }
+  }
+  return count ? count : 1u;
 }
 
 mt_i64 mettle_mutex_create(void *attributes, int initial_owner,
