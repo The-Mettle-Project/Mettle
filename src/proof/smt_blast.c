@@ -342,20 +342,40 @@ static void v_mul(Blaster *b, SatLit *r, const SatLit *x, const SatLit *y,
 static void v_udivrem(Blaster *b, SatLit *q, SatLit *rem_out, const SatLit *x,
                       const SatLit *y, unsigned w) {
   SatLit rem[VW], ye[VW], diff[VW], quot[VW];
-  for (unsigned i = 0; i <= w; i++) {
+  unsigned n = w;
+  while (n > 0 && y[n - 1u] == b->lit_false) {
+    n--;
+  }
+  if (n == 0) {
+    n = w;
+  }
+  SatLit nonzero = b->lit_false;
+  for (unsigned i = 0; i < n; i++) {
+    nonzero = g_or(b, nonzero, y[i]);
+  }
+  for (unsigned i = 0; i <= n; i++) {
     rem[i] = b->lit_false;
   }
-  memcpy(ye, y, w * sizeof(SatLit));
-  ye[w] = b->lit_false;
+  memcpy(ye, y, n * sizeof(SatLit));
+  ye[n] = b->lit_false;
   for (int i = (int)w - 1; i >= 0; i--) {
-    for (unsigned k = w; k > 0; k--) {
+    for (unsigned k = n; k > 0; k--) {
       rem[k] = rem[k - 1u];
     }
     rem[0] = x[i];
     SatLit no_borrow;
-    v_sub(b, diff, rem, ye, w + 1u, &no_borrow);
+    v_sub(b, diff, rem, ye, n + 1u, &no_borrow);
     quot[i] = no_borrow;
-    v_mux(b, rem, no_borrow, diff, rem, w + 1u);
+    v_mux(b, rem, no_borrow, diff, rem, n + 1u);
+  }
+  for (unsigned i = n; i < w; i++) {
+    rem[i] = b->lit_false;
+  }
+  if (n < w) {
+    for (unsigned i = 0; i < w; i++) {
+      quot[i] = g_or(b, quot[i], SAT_NEG(nonzero));
+      rem[i] = g_mux(b, nonzero, rem[i], x[i]);
+    }
   }
   if (q) {
     memcpy(q, quot, w * sizeof(SatLit));

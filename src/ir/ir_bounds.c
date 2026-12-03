@@ -398,46 +398,234 @@ static void conjuncts(SmtCtx *ctx, SmtTerm t, Terms *out) {
   drop(&work);
 }
 
-static int joins(SmtCtx *ctx, SmtTerm conjunct, Terms *vars) {
-  SmtTerm *mine;
-  unsigned n = bounds_free_vars(ctx, conjunct, &mine);
-  int shares = 0;
-  for (unsigned i = 0; i < n; i++) {
-    shares |= holds(vars, mine[i]);
+static SmtTerm defines(SmtCtx *ctx, SmtTerm conjunct) {
+  if (smt_term_kind(ctx, conjunct) != SMT_K_EQ) {
+    return 0;
   }
-  for (unsigned i = 0; shares && i < n; i++) {
-    if (!holds(vars, mine[i])) {
-      push(vars, mine[i]);
+  for (unsigned side = 0; side < 2; side++) {
+    SmtTerm guard = smt_term_arg(ctx, conjunct, side);
+    if (!bounds_var_is(ctx, guard, "g:")) {
+      continue;
+    }
+    SmtTerm *inside;
+    unsigned n =
+        bounds_free_vars(ctx, smt_term_arg(ctx, conjunct, 1u - side), &inside);
+    int fresh = 1;
+    for (unsigned k = 0; k < n; k++) {
+      fresh &= inside[k] != guard;
+    }
+    free(inside);
+    if (fresh) {
+      return guard;
     }
   }
-  free(mine);
-  return shares;
+  return 0;
+}
+
+static int connective(SmtCtx *ctx, SmtTerm t) {
+  unsigned n = smt_term_nargs(ctx, t);
+  if (!n || !smt_sort_is_bool(ctx, smt_term_sort(ctx, t))) {
+    return 0;
+  }
+  for (unsigned i = 0; i < n; i++) {
+    if (!smt_sort_is_bool(ctx, smt_term_sort(ctx, smt_term_arg(ctx, t, i)))) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static void collect_atoms(SmtCtx *ctx, SmtTerm root, BoundsTermMap *seen,
+                          Terms *atoms) {
+  Terms work = {0};
+  push(&work, root);
+  while (work.count) {
+    SmtTerm t = work.items[--work.count];
+    if (map_get(seen, t)) {
+      continue;
+    }
+    bounds_map_put(seen, t, 1);
+    if (connective(ctx, t)) {
+      for (unsigned i = 0; i < smt_term_nargs(ctx, t); i++) {
+        push(&work, smt_term_arg(ctx, t, i));
+      }
+    } else if (smt_term_kind(ctx, t) != SMT_K_VAR &&
+               smt_term_kind(ctx, t) != SMT_K_TRUE &&
+               smt_term_kind(ctx, t) != SMT_K_FALSE) {
+      push(atoms, t);
+    }
+  }
+  drop(&work);
+}
+
+static int takes_both(SmtCtx *ctx, BoundsEval *ev, SmtTerm atom,
+                      const SmtTerm *vars, unsigned n) {
+  size_t pool = sizeof(BOUNDS_POOL) / sizeof(BOUNDS_POOL[0]);
+  int seen = 0;
+  for (unsigned attempt = 0; attempt < BOUNDS_ATTEMPTS && seen != 3;
+       attempt++) {
+    bounds_eval_clear(ev);
+    for (unsigned k = 0; k < n; k++) {
+      uint64_t value = BOUNDS_POOL[(attempt * 7u + k * 3u) % pool];
+      if (smt_sort_is_bool(ctx, smt_term_sort(ctx, vars[k]))) {
+        value = (attempt + k) & 1u;
+      }
+      bounds_eval_set(ev, vars[k], value);
+    }
+    uint64_t value = 0;
+    if (bounds_eval(ctx, ev, atom, &value)) {
+      seen |= value ? 1 : 2;
+    }
+  }
+  return seen == 3;
+}
+
+static SmtTerm free_private_atoms(SmtCtx *ctx, SmtTerm kept, SmtTerm goal) {
+  Terms atoms = {0}, from = {0}, to = {0};
+  BoundsTermMap seen = {0}, owners = {0};
+  collect_atoms(ctx, kept, &seen, &atoms);
+  collect_atoms(ctx, goal, &seen, &atoms);
+  SmtTerm **vars = calloc(atoms.count + 1u, sizeof(SmtTerm *));
+  unsigned *count = calloc(atoms.count + 1u, sizeof(unsigned));
+  for (size_t i = 0; i < atoms.count; i++) {
+    count[i] = bounds_free_vars(ctx, atoms.items[i], &vars[i]);
+    for (unsigned k = 0; k < count[i]; k++) {
+      bounds_map_put(&owners, vars[i][k],
+                     (SmtTerm)(map_get(&owners, vars[i][k]) + 1u));
+    }
+  }
+  BoundsEval ev;
+  memset(&ev, 0, sizeof(ev));
+  for (size_t i = 0; i < atoms.count; i++) {
+    int private = count[i] > 0;
+    for (unsigned k = 0; k < count[i] && private; k++) {
+      private = map_get(&owners, vars[i][k]) == 1u &&
+                !bounds_var_is(ctx, vars[i][k], "g:");
+    }
+    if (private && takes_both(ctx, &ev, atoms.items[i], vars[i], count[i])) {
+      char name[32];
+      snprintf(name, sizeof(name), "u:%u", (unsigned)atoms.items[i]);
+      push(&from, atoms.items[i]);
+      push(&to, smt_var(ctx, name, smt_bool_sort(ctx)));
+    }
+  }
+  SmtTerm out = from.count ? smt_replace(ctx, kept, (unsigned)from.count,
+                                         from.items, to.items)
+                           : kept;
+  for (size_t i = 0; i < atoms.count; i++) {
+    free(vars[i]);
+  }
+  free(vars);
+  free(count);
+  bounds_eval_free(&ev);
+  bounds_map_free(&seen);
+  bounds_map_free(&owners);
+  drop(&atoms);
+  drop(&from);
+  drop(&to);
+  return out;
+}
+
+static void count_use(BoundsTermMap *uses, SmtTerm var, int delta) {
+  bounds_map_put(uses, var, (SmtTerm)((int)map_get(uses, var) + delta));
 }
 
 static SmtTerm relevant(SmtCtx *ctx, SmtTerm premise, SmtTerm goal) {
-  Terms all = {0}, vars = {0};
-  SmtTerm *first;
+  Terms all = {0};
+  BoundsTermMap uses = {0}, owner = {0}, vars = {0};
   SmtTerm out = smt_true(ctx);
   conjuncts(ctx, premise, &all);
-  unsigned n = bounds_free_vars(ctx, goal, &first);
-  for (unsigned i = 0; i < n; i++) {
-    push(&vars, first[i]);
+  BoundsTermMap body = {0};
+  for (size_t i = 0; i < all.count; i++) {
+    SmtTerm guard = defines(ctx, all.items[i]);
+    if (guard) {
+      SmtTerm a = smt_term_arg(ctx, all.items[i], 0);
+      bounds_map_put(&body, guard,
+                     a == guard ? smt_term_arg(ctx, all.items[i], 1) : a);
+    }
+  }
+  for (size_t i = 0; i < all.count; i++) {
+    SmtTerm unfolded = map_get(&body, all.items[i]);
+    if (unfolded) {
+      all.items[i] = smt_true(ctx);
+      conjuncts(ctx, unfolded, &all);
+    }
+  }
+  bounds_map_free(&body);
+  size_t n = all.count;
+  SmtTerm **free_of = calloc(n + 1u, sizeof(SmtTerm *));
+  unsigned *free_count = calloc(n + 1u, sizeof(unsigned));
+  size_t *work = malloc((n + 1u) * sizeof(size_t));
+  size_t pending = 0;
+  SmtTerm *first;
+  unsigned goal_count = bounds_free_vars(ctx, goal, &first);
+  for (unsigned k = 0; k < goal_count; k++) {
+    count_use(&uses, first[k], 1);
+    bounds_map_put(&vars, first[k], 1);
   }
   free(first);
-  int grew = 1;
-  while (grew) {
-    grew = 0;
-    for (size_t i = 0; i < all.count; i++) {
-      if (all.items[i] && joins(ctx, all.items[i], &vars)) {
-        out = smt_and(ctx, out, all.items[i]);
-        all.items[i] = 0;
-        grew = 1;
+  for (size_t i = 0; i < n; i++) {
+    free_count[i] = bounds_free_vars(ctx, all.items[i], &free_of[i]);
+    for (unsigned k = 0; k < free_count[i]; k++) {
+      count_use(&uses, free_of[i][k], 1);
+    }
+    SmtTerm guard = defines(ctx, all.items[i]);
+    if (guard) {
+      bounds_map_put(&owner, guard, (SmtTerm)(i + 1u));
+    }
+  }
+  for (size_t i = 0; i < n; i++) {
+    SmtTerm guard = defines(ctx, all.items[i]);
+    if (guard && map_get(&owner, guard) == i + 1u &&
+        map_get(&uses, guard) == 1u) {
+      work[pending++] = i;
+    }
+  }
+  while (pending) {
+    size_t i = work[--pending];
+    all.items[i] = 0;
+    for (unsigned k = 0; k < free_count[i]; k++) {
+      SmtTerm var = free_of[i][k];
+      count_use(&uses, var, -1);
+      SmtTerm at = map_get(&owner, var);
+      if (map_get(&uses, var) == 1u && at && all.items[at - 1u]) {
+        work[pending++] = at - 1u;
       }
     }
   }
+  int grew = 1;
+  while (grew) {
+    grew = 0;
+    for (size_t i = 0; i < n; i++) {
+      if (!all.items[i]) {
+        continue;
+      }
+      int shares = 0;
+      for (unsigned k = 0; k < free_count[i] && !shares; k++) {
+        shares = map_get(&vars, free_of[i][k]) != 0;
+      }
+      if (!shares) {
+        continue;
+      }
+      for (unsigned k = 0; k < free_count[i]; k++) {
+        bounds_map_put(&vars, free_of[i][k], 1);
+      }
+      out = smt_and(ctx, out, all.items[i]);
+      all.items[i] = 0;
+      grew = 1;
+    }
+  }
+  for (size_t i = 0; i < n; i++) {
+    free(free_of[i]);
+  }
+  free(free_of);
+  free(free_count);
+  free(work);
+  bounds_map_free(&uses);
+  bounds_map_free(&owner);
+  bounds_map_free(&vars);
   drop(&all);
-  drop(&vars);
-  return out;
+  return free_private_atoms(ctx, out, goal);
 }
 
 static SmtTerm beyond(SmtCtx *ctx, SmtTerm reach, SmtTerm known) {
@@ -1017,7 +1205,10 @@ static void check_site(Query *q) {
     q->model = model;
     collect_chain(q);
     int certain = always_faults(q, model);
-    if (certain || lets_one_past(q)) {
+    SmtTerm whole =
+        smt_and(ctx, smt_and(ctx, site->reach, q->f->facts), q->fault);
+    if ((certain || lets_one_past(q)) &&
+        (whole == bad || ask(q, smt_not(ctx, whole), NULL, 0) != SMT_UNSAT)) {
       write_finding(q, certain, &finding);
       if (site->callee) {
         hold_call(q->bounds, site, &finding);

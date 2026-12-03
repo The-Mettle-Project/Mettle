@@ -345,7 +345,7 @@ static void attach_all(SatSolver *s) {
   s->watched = 1;
 }
 
-#define PROOF_CHUNK_WORDS ((size_t)1 << 22)
+#define PROOF_CHUNK_WORDS ((size_t)1 << 16)
 
 static void proof_flush(SatSolver *s) {
   if (!s->checker) {
@@ -1039,7 +1039,29 @@ static int clause_live(SatSolver *s, uint32_t c) {
 static void occ_add(Occ *o, SatSolver *s, uint32_t c) {
   SatLit *lits = clause_lits(s, c);
   for (uint32_t i = 0; i < clause_size(s, c); i++) {
-    vec_push(&o->occ[lits[i]], c);
+    U32Vec *v = &o->occ[lits[i]];
+    if (v->count == v->cap) {
+      v->cap = v->cap ? v->cap * 2u : 4u;
+      v->items = sat_grow(v->items, v->cap * sizeof(uint32_t));
+    }
+    v->items[v->count++] = c;
+  }
+}
+
+static void occ_size(Occ *o, SatSolver *s) {
+  for (size_t i = 0; i < s->clauses.count; i++) {
+    uint32_t c = s->clauses.items[i];
+    if (clause_live(s, c)) {
+      SatLit *lits = clause_lits(s, c);
+      for (uint32_t k = 0; k < clause_size(s, c); k++) {
+        o->occ[lits[k]].cap++;
+      }
+    }
+  }
+  for (uint32_t i = 0; i < o->lits; i++) {
+    if (o->occ[i].cap) {
+      o->occ[i].items = sat_grow(NULL, o->occ[i].cap * sizeof(uint32_t));
+    }
   }
 }
 
@@ -1255,23 +1277,35 @@ static int try_eliminate(SatSolver *s, Occ *o, uint32_t v, U32Vec *tmp) {
     }
   }
   U32Vec *both[2] = {&o->occ[pos], &o->occ[neg]};
+  size_t live[2] = {0, 0};
+  for (int k = 0; k < 2; k++) {
+    for (size_t i = 0; i < both[k]->count; i++) {
+      live[k] += clause_live(s, both[k]->items[i]) != 0;
+    }
+  }
+  int saved = live[1] < live[0];
   for (int k = 0; k < 2; k++) {
     for (size_t i = 0; i < both[k]->count; i++) {
       uint32_t c = both[k]->items[i];
       if (!clause_live(s, c)) {
         continue;
       }
-      SatLit *lits = clause_lits(s, c);
-      uint32_t size = clause_size(s, c);
-      vec_push(&s->elim_stack, k ? neg : pos);
-      vec_push(&s->elim_stack, size);
-      for (uint32_t q = 0; q < size; q++) {
-        vec_push(&s->elim_stack, lits[q]);
+      if (k == saved) {
+        SatLit *lits = clause_lits(s, c);
+        uint32_t size = clause_size(s, c);
+        vec_push(&s->elim_stack, k ? neg : pos);
+        vec_push(&s->elim_stack, size);
+        for (uint32_t q = 0; q < size; q++) {
+          vec_push(&s->elim_stack, lits[q]);
+        }
       }
       occ_touch_clause(o, s, c);
       clause_delete(s, c);
     }
   }
+  vec_push(&s->elim_stack, saved ? pos : neg);
+  vec_push(&s->elim_stack, 1);
+  vec_push(&s->elim_stack, saved ? pos : neg);
   s->eliminated[v] = 1;
   q_unlink(s, v);
   return 1;
@@ -1289,6 +1323,7 @@ static void eliminate_variables(SatSolver *s) {
   o.touched = sat_grow(NULL, s->vars);
   memset(o.touched, 1, s->vars);
   o.budget = 4000000;
+  occ_size(&o, s);
   for (size_t i = 0; i < s->clauses.count; i++) {
     if (clause_live(s, s->clauses.items[i])) {
       occ_add(&o, s, s->clauses.items[i]);

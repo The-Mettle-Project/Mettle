@@ -5129,8 +5129,11 @@ try {
   if ($out -notmatch "370 multiplications classified by cg_strength_classify: 370 proved, 0 refuted") { throw "strength table proof summary changed: $out" }
   $out = & $CompilerPath smt "tests/smt_bitvector.smt2" 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) { throw "mettle smt failed: $out" }
-  $expected = "strength reduction\s+unsat\s+magic division without the fixup\s+sat\s+\(\(x #x56b617ff\)\)\s+read over write\s+unsat\s+uninterpreted function congruence\s+unsat\s+a satisfiable store\s+sat"
+  $expected = "strength reduction\s+unsat\s+magic division without the fixup\s+sat\s+\(\(x #x([0-9a-f]{8})\)\)\s+read over write\s+unsat\s+uninterpreted function congruence\s+unsat\s+a satisfiable store\s+sat"
   if ($out -notmatch $expected) { throw "mettle smt answers changed: $out" }
+  $x = [Convert]::ToUInt64($Matches[1], 16)
+  $magic = (($x * [uint64]0x24924925) -shr 32) -band [uint64]4294967295
+  if ([uint64][math]::Floor($x / 7) -eq $magic) { throw "the model for magic division is not a counterexample: $out" }
   $out = & $CompilerPath smt "tests/smt_float.smt2" 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) { throw "mettle smt failed on floats: $out" }
   $expected = "doubling by multiply and by add\s+unsat\s+addition is not associative\s+sat\s+a square root is never below zero\s+unsat\s+NaN absorbs addition\s+unsat\s+zero plus its negation is positive\s+unsat"
