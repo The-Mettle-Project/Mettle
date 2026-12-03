@@ -129,6 +129,7 @@ typedef struct {
   const IRProgram *program;
   const IRFunction *function;
   struct BoundsSummaries *summaries;
+  size_t order;
   SmtCtx *ctx;
   SmtTerm *parameters;
   BoundsObject *objects;
@@ -164,6 +165,8 @@ typedef struct BoundsPathEvent {
   int maybe;
   SmtTerm reach;
   SmtTerm defined;
+  SmtTerm *vars;
+  unsigned var_count;
   SourceLocation location;
   const char *function;
 } BoundsPathEvent;
@@ -183,6 +186,8 @@ typedef struct {
 
 typedef struct {
   int ready;
+  size_t order;
+  SmtCtx *ctx;
   int writes_shared;
   const char **written_globals;
   size_t written_global_count;
@@ -212,7 +217,6 @@ typedef struct {
 
 typedef struct BoundsSummaries {
   const IRProgram *program;
-  SmtCtx *ctx;
   BoundsSummary *items;
   size_t *buckets;
   size_t bucket_count;

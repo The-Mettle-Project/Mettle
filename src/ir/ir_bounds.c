@@ -46,6 +46,24 @@ typedef struct {
 } Bounds;
 
 typedef struct {
+  int hold;
+  IRBoundsFinding finding;
+  SourceLocation at;
+  const char *text;
+  int bounds;
+} BoundsAction;
+
+typedef struct {
+  size_t function;
+  size_t order;
+  BoundsAction *actions;
+  size_t action_count;
+  SmtCtx *stage;
+  BoundsSummary summary;
+  int encoded;
+} BoundsWork;
+
+typedef struct {
   SmtTerm *items;
   size_t count;
   size_t cap;
@@ -81,6 +99,8 @@ typedef struct {
 
 typedef struct {
   Bounds *bounds;
+  BoundsWork *work;
+  SmtCtx *summary_ctx;
   FactIndex *fact_index;
   BoundsFunction *f;
   SmtCtx *ctx;
@@ -1446,13 +1466,29 @@ static void write_finding(const Query *q, int certain, IRBoundsFinding *f) {
   }
 }
 
-static void hold_call(Bounds *b, const BoundsSite *site,
-                      const IRBoundsFinding *f) {
+static void hold_call(Bounds *b, SourceLocation at, const IRBoundsFinding *f) {
   b->held = realloc(b->held, (b->held_count + 1u) * sizeof(BoundsHeld));
   BoundsHeld *h = &b->held[b->held_count++];
   h->finding = *f;
-  h->file = site->location.filename;
-  h->line = site->location.line;
+  h->file = at.filename;
+  h->line = at.line;
+}
+
+static void defer_action(const Query *q, int hold, const IRBoundsFinding *f,
+                         SourceLocation at, const char *text, int bounds) {
+  BoundsWork *w = q->work;
+  BoundsAction *grown =
+      realloc(w->actions, (w->action_count + 1u) * sizeof(BoundsAction));
+  if (!grown) {
+    return;
+  }
+  w->actions = grown;
+  BoundsAction *a = &w->actions[w->action_count++];
+  a->hold = hold;
+  a->finding = *f;
+  a->at = at;
+  a->text = text;
+  a->bounds = bounds;
 }
 
 static SmtTerm small_values(const Query *q, SmtTerm t) {
@@ -1517,9 +1553,9 @@ static void check_site(Query *q) {
         (whole == bad || ask(q, smt_not(ctx, whole), NULL, 0) != SMT_UNSAT)) {
       write_finding(q, certain, &finding);
       if (site->callee) {
-        hold_call(q->bounds, site, &finding);
-      } else if (!already_reported(q->bounds, &site->location, site->text, 1)) {
-        q->bounds->report(q->bounds->context, &finding);
+        defer_action(q, 1, &finding, site->location, NULL, 1);
+      } else {
+        defer_action(q, 0, &finding, site->location, site->text, 1);
       }
     }
   }
@@ -1568,7 +1604,7 @@ static void write_null(const BoundsSite *site, int certain, IRBoundsFinding *f,
   f->suggestion = "Test the pointer against null before using it";
   if (site->allocator) {
     snprintf(f->message, sizeof(f->message),
-             "This %s memory from `%s` at line %d before testing the "
+             "This %s memory from `%s` at line %zu before testing the "
              "pointer for null, and `%s` returns null when memory runs out",
              verb, site->allocator, site->origin.line, site->allocator);
     f->suggestion = "Test the pointer against null right after the "
@@ -1771,9 +1807,7 @@ static void check_temporal(Query *q) {
   }
   IRBoundsFinding finding;
   write_temporal(q, certain, &finding);
-  if (!already_reported(q->bounds, &finding.location, finding.code, 0)) {
-    q->bounds->report(q->bounds->context, &finding);
-  }
+  defer_action(q, 0, &finding, finding.location, finding.code, 0);
 }
 
 static SmtTerm ordinary_parameters(const BoundsFunction *f) {
@@ -1815,7 +1849,7 @@ static int site_carries(const Query *q, const BoundsSite *site) {
 }
 
 static void carry_site(Query *q, BoundsSummary *s, const BoundsSite *site) {
-  SmtCtx *to = q->bounds->summaries.ctx;
+  SmtCtx *to = q->summary_ctx;
   Terms passes = {0};
   for (size_t i = 0; i < site->pass_count; i++) {
     push(&passes, site->passes[i]);
@@ -1878,7 +1912,7 @@ static void carry_result(Query *q, BoundsSummary *s) {
   for (size_t p = 0; p < s->parameter_count; p++) {
     bounds_map_put(&map, f->parameters[p], s->parameters[p]);
   }
-  s->result = bounds_copy_term(ctx, q->bounds->summaries.ctx, out, &map);
+  s->result = bounds_copy_term(ctx, q->summary_ctx, out, &map);
   s->result_parameter =
       object == BOUNDS_NO_OBJECT ? -1 : (int)f->objects[object].parameter;
   s->returns_known = 1;
@@ -1928,7 +1962,7 @@ static void carry_fields(Query *q, BoundsSummary *s) {
     }
     BoundsField *out = &s->fields[s->field_count++];
     *out = *field;
-    out->term = term ? bounds_copy_term(ctx, q->bounds->summaries.ctx, term, &map)
+    out->term = term ? bounds_copy_term(ctx, q->summary_ctx, term, &map)
                      : 0;
   }
   bounds_map_free(&map);
@@ -1960,7 +1994,7 @@ static SmtTerm guard_definitions(const BoundsFunction *f, SmtTerm t) {
 
 static void carry_events(Query *q, BoundsSummary *s, const BoundsPathEvent *in,
                          size_t n, BoundsPathEvent **out, size_t *count) {
-  SmtCtx *to = q->bounds->summaries.ctx;
+  SmtCtx *to = q->summary_ctx;
   if (!n) {
     return;
   }
@@ -2069,7 +2103,7 @@ static int returns_fresh(const Query *q) {
 }
 
 static void write_summary(Query *q, BoundsSummary *s) {
-  SmtCtx *to = q->bounds->summaries.ctx;
+  SmtCtx *to = q->summary_ctx;
   s->parameter_count = q->f->function->parameter_count;
   s->parameters = malloc((s->parameter_count + 1u) * sizeof(SmtTerm));
   for (size_t p = 0; p < s->parameter_count; p++) {
@@ -2103,19 +2137,24 @@ static void write_summary(Query *q, BoundsSummary *s) {
   s->ready = 1;
 }
 
-static void check_function(Bounds *b, size_t at) {
+static void check_function(Bounds *b, BoundsWork *w) {
   BoundsFunction f;
   memset(&f, 0, sizeof(f));
   f.program = b->program;
-  f.function = b->program->functions[at];
+  f.function = b->program->functions[w->function];
   f.summaries = &b->summaries;
+  f.order = w->order;
   f.ctx = smt_ctx_new();
+  w->summary = b->summaries.items[w->function];
   if (bounds_encode(&f)) {
     Query q;
     FactIndex index;
     memset(&q, 0, sizeof(q));
     memset(&index, 0, sizeof(index));
+    w->stage = smt_ctx_new();
     q.bounds = b;
+    q.work = w;
+    q.summary_ctx = w->stage;
     q.fact_index = &index;
     q.f = &f;
     q.ctx = f.ctx;
@@ -2128,7 +2167,8 @@ static void check_function(Bounds *b, size_t at) {
         check_temporal(&q);
       }
     }
-    write_summary(&q, &b->summaries.items[at]);
+    write_summary(&q, &w->summary);
+    w->encoded = 1;
     drop(&q.passes);
     drop(&q.loops);
     drop(&q.asked);
@@ -2138,7 +2178,8 @@ static void check_function(Bounds *b, size_t at) {
   bounds_function_free(&f);
 }
 
-static void visit_callees_first(Bounds *b, unsigned char *state, size_t root) {
+static size_t visit_callees_first(Bounds *b, unsigned char *state, size_t root,
+                                  size_t *order, size_t count) {
   size_t n = b->program->function_count, depth = 0;
   size_t *stack = malloc((n + 1u) * sizeof(size_t));
   size_t *next = calloc(n + 1u, sizeof(size_t));
@@ -2165,11 +2206,365 @@ static void visit_callees_first(Bounds *b, unsigned char *state, size_t root) {
     }
     depth--;
     if (can_encode(f)) {
-      check_function(b, at);
+      order[count++] = at;
     }
   }
   free(stack);
   free(next);
+  return count;
+}
+
+static size_t named_function(Bounds *b, const IROperand *op) {
+  if (!op || (op->kind != IR_OPERAND_SYMBOL && op->kind != IR_OPERAND_TEMP) ||
+      !op->name) {
+    return (size_t)-1;
+  }
+  BoundsSummary *s = bounds_summary_of(&b->summaries, op->name);
+  return s ? (size_t)(s - b->summaries.items) : (size_t)-1;
+}
+
+static void add_dependency(const size_t *position, size_t at, size_t other,
+                           size_t *deps, size_t *count, size_t *seen,
+                           size_t stamp) {
+  if (other == (size_t)-1 || position[other] == (size_t)-1 ||
+      position[other] >= position[at] || seen[other] == stamp) {
+    return;
+  }
+  seen[other] = stamp;
+  deps[(*count)++] = position[other];
+}
+
+static size_t dependencies_of(Bounds *b, const size_t *position, size_t at,
+                              size_t *deps, size_t *seen) {
+  const IRFunction *f = b->program->functions[at];
+  size_t count = 0, stamp = at + 1u;
+  for (size_t i = 0; f && i < f->instruction_count; i++) {
+    const IRInstruction *insn = &f->instructions[i];
+    BoundsSummary *s =
+        insn->text ? bounds_summary_of(&b->summaries, insn->text) : NULL;
+    if (s) {
+      add_dependency(position, at, (size_t)(s - b->summaries.items), deps,
+                     &count, seen, stamp);
+    }
+    const IROperand *ops[3] = {&insn->lhs, &insn->rhs, &insn->dest};
+    for (int k = 0; k < 3; k++) {
+      add_dependency(position, at, named_function(b, ops[k]), deps, &count,
+                     seen, stamp);
+    }
+    for (size_t k = 0; k < insn->argument_count; k++) {
+      add_dependency(position, at, named_function(b, &insn->arguments[k]),
+                     deps, &count, seen, stamp);
+    }
+  }
+  return count;
+}
+
+static void event_vars(SmtCtx *ctx, BoundsPathEvent *events, size_t count) {
+  for (size_t i = 0; i < count; i++) {
+    BoundsPathEvent *ev = &events[i];
+    SmtTerm parts[2] = {ev->reach, ev->defined};
+    for (int k = 0; k < 2; k++) {
+      SmtTerm *vars = NULL;
+      unsigned n = parts[k] ? bounds_free_vars(ctx, parts[k], &vars) : 0;
+      SmtTerm *grown =
+          realloc(ev->vars, (ev->var_count + n + 1u) * sizeof(SmtTerm));
+      if (grown) {
+        ev->vars = grown;
+        memcpy(ev->vars + ev->var_count, vars, n * sizeof(SmtTerm));
+        ev->var_count += n;
+      }
+      free(vars);
+    }
+  }
+}
+
+static void publish(Bounds *b, BoundsWork *w) {
+  BoundsSummary *s = &w->summary;
+  event_vars(w->stage, s->null_when, s->null_when ? 1u : 0u);
+  event_vars(w->stage, s->frees, s->free_count);
+  event_vars(w->stage, s->uses, s->use_count);
+  event_vars(w->stage, s->keeps, s->keep_count);
+  int empty = !s->site_count && !s->result && !s->field_count &&
+              !s->null_when && !s->free_count && !s->use_count &&
+              !s->keep_count;
+  if (empty) {
+    smt_ctx_free(w->stage);
+    s->ctx = NULL;
+  } else {
+    smt_ctx_shrink(w->stage);
+    s->ctx = w->stage;
+  }
+  s->order = w->order;
+  s->ready = 0;
+  w->stage = NULL;
+  BoundsSummary *out = &b->summaries.items[w->function];
+  *out = *s;
+  __atomic_store_n(&out->ready, 1, __ATOMIC_RELEASE);
+}
+
+static void replay_actions(Bounds *b, BoundsWork *w) {
+  for (size_t i = 0; i < w->action_count; i++) {
+    BoundsAction *a = &w->actions[i];
+    if (a->hold) {
+      hold_call(b, a->at, &a->finding);
+    } else if (!already_reported(b, &a->at, a->text, a->bounds)) {
+      b->report(b->context, &a->finding);
+    }
+  }
+  free(w->actions);
+  w->actions = NULL;
+}
+
+#if defined(_WIN32) || defined(_WIN64)
+typedef struct {
+  unsigned long oem;
+  unsigned long page_size;
+  void *lowest;
+  void *highest;
+  unsigned long long mask;
+  unsigned long processors;
+  unsigned long processor_type;
+  unsigned long granularity;
+  unsigned short level;
+  unsigned short revision;
+} BoundsSystemInfo;
+
+__declspec(dllimport) void __stdcall GetSystemInfo(BoundsSystemInfo *info);
+__declspec(dllimport) void *__stdcall CreateThread(
+    void *attributes, size_t stack_size,
+    unsigned long(__stdcall *start)(void *), void *argument,
+    unsigned long flags, unsigned long *thread_id);
+__declspec(dllimport) unsigned long __stdcall WaitForSingleObject(
+    void *handle, unsigned long milliseconds);
+__declspec(dllimport) int __stdcall CloseHandle(void *handle);
+__declspec(dllimport) void __stdcall Sleep(unsigned long milliseconds);
+#else
+long long mtlc_host_thread_create(void *attributes, unsigned long long stack,
+                                  unsigned (*start)(void *), void *argument,
+                                  unsigned flags, unsigned *thread_id);
+unsigned mtlc_host_thread_wait(long long handle, unsigned milliseconds);
+int mtlc_host_thread_close(long long handle);
+void mettle_thread_sleep_ms(unsigned milliseconds);
+unsigned mt_hosted_hardware_threads(void);
+#endif
+
+#define BOUNDS_STACK (64u << 20)
+
+typedef struct {
+  Bounds *b;
+  BoundsWork *items;
+  size_t count;
+  size_t *waiting;
+  size_t **dependents;
+  size_t *dependent_count;
+  size_t *ready;
+  size_t ready_head;
+  size_t ready_tail;
+  char queue_lock;
+  size_t finished;
+} BoundsPool;
+
+static void bounds_pause(unsigned spins) {
+  if (spins < 64u) {
+    return;
+  }
+#if defined(_WIN32) || defined(_WIN64)
+  Sleep(spins < 4096u ? 0u : 1u);
+#else
+  mettle_thread_sleep_ms(spins < 4096u ? 0u : 1u);
+#endif
+}
+
+static void queue_lock(BoundsPool *p) {
+  unsigned spins = 0;
+  while (__atomic_test_and_set(&p->queue_lock, __ATOMIC_ACQUIRE)) {
+    bounds_pause(spins++);
+  }
+}
+
+static void queue_unlock(BoundsPool *p) {
+  __atomic_clear(&p->queue_lock, __ATOMIC_RELEASE);
+}
+
+static int take_ready(BoundsPool *p, size_t *out) {
+  queue_lock(p);
+  int found = p->ready_head < p->ready_tail;
+  if (found) {
+    *out = p->ready[p->ready_head++];
+  }
+  queue_unlock(p);
+  return found;
+}
+
+static void push_ready(BoundsPool *p, size_t item) {
+  queue_lock(p);
+  p->ready[p->ready_tail++] = item;
+  queue_unlock(p);
+}
+
+static void finish_item(BoundsPool *p, size_t item) {
+  BoundsWork *w = &p->items[item];
+  if (w->encoded) {
+    publish(p->b, w);
+  }
+  for (size_t k = 0; k < p->dependent_count[item]; k++) {
+    size_t d = p->dependents[item][k];
+    if (__atomic_sub_fetch(&p->waiting[d], 1u, __ATOMIC_ACQ_REL) == 0) {
+      push_ready(p, d);
+    }
+  }
+  __atomic_fetch_add(&p->finished, 1u, __ATOMIC_ACQ_REL);
+}
+
+static unsigned bounds_worker(void *argument) {
+  BoundsPool *p = argument;
+  unsigned spins = 0;
+  while (__atomic_load_n(&p->finished, __ATOMIC_ACQUIRE) < p->count) {
+    size_t item;
+    if (take_ready(p, &item)) {
+      check_function(p->b, &p->items[item]);
+      finish_item(p, item);
+      spins = 0;
+    } else {
+      bounds_pause(spins++);
+    }
+  }
+  return 0;
+}
+
+#if defined(_WIN32) || defined(_WIN64)
+static unsigned long __stdcall bounds_thread_entry(void *argument) {
+  return bounds_worker(argument);
+}
+#endif
+
+static unsigned bounds_threads(void) {
+  const char *jobs = getenv("METTLE_JOBS");
+  if (jobs && *jobs) {
+    long n = strtol(jobs, NULL, 10);
+    return n > 0 ? (unsigned)n : 1u;
+  }
+#if defined(_WIN32) || defined(_WIN64)
+  BoundsSystemInfo info;
+  memset(&info, 0, sizeof(info));
+  GetSystemInfo(&info);
+  return info.processors ? (unsigned)info.processors : 1u;
+#else
+  unsigned count = mt_hosted_hardware_threads();
+  return count ? count : 1u;
+#endif
+}
+
+typedef struct {
+  long long handles[256];
+  void *native[256];
+  unsigned count;
+} BoundsThreads;
+
+static void start_threads(BoundsPool *p, BoundsThreads *t, unsigned want) {
+  memset(t, 0, sizeof(*t));
+  for (unsigned i = 0; i + 1u < want && i < 256u; i++) {
+#if defined(_WIN32) || defined(_WIN64)
+    void *h = CreateThread(NULL, BOUNDS_STACK, bounds_thread_entry, p, 0x10000u,
+                           NULL);
+    if (!h) {
+      break;
+    }
+    t->native[t->count++] = h;
+#else
+    unsigned id = 0;
+    long long h =
+        mtlc_host_thread_create(NULL, BOUNDS_STACK, bounds_worker, p, 0, &id);
+    if (!h) {
+      break;
+    }
+    t->handles[t->count++] = h;
+#endif
+  }
+}
+
+static void join_threads(BoundsThreads *t) {
+  for (unsigned i = 0; i < t->count; i++) {
+#if defined(_WIN32) || defined(_WIN64)
+    WaitForSingleObject(t->native[i], 0xffffffffu);
+    CloseHandle(t->native[i]);
+#else
+    mtlc_host_thread_wait(t->handles[i], 0xffffffffu);
+    mtlc_host_thread_close(t->handles[i]);
+#endif
+  }
+}
+
+static void check_program(Bounds *b) {
+  size_t n = b->program->function_count, count = 0;
+  unsigned char *state = calloc(n + 1u, 1);
+  size_t *order = malloc((n + 1u) * sizeof(size_t));
+  size_t *position = malloc((n + 1u) * sizeof(size_t));
+  size_t *seen = calloc(n + 1u, sizeof(size_t));
+  size_t *deps = malloc((n + 1u) * sizeof(size_t));
+  for (size_t i = 0; i < n; i++) {
+    if (b->program->functions[i] && !state[i]) {
+      count = visit_callees_first(b, state, i, order, count);
+    }
+  }
+  for (size_t i = 0; i < n; i++) {
+    position[i] = (size_t)-1;
+  }
+  for (size_t k = 0; k < count; k++) {
+    position[order[k]] = k;
+  }
+  BoundsPool pool;
+  memset(&pool, 0, sizeof(pool));
+  pool.b = b;
+  pool.count = count;
+  pool.items = calloc(count + 1u, sizeof(BoundsWork));
+  pool.waiting = calloc(count + 1u, sizeof(size_t));
+  pool.dependents = calloc(count + 1u, sizeof(size_t *));
+  pool.dependent_count = calloc(count + 1u, sizeof(size_t));
+  pool.ready = malloc((count + 1u) * sizeof(size_t));
+  size_t *capacity = calloc(count + 1u, sizeof(size_t));
+  for (size_t k = 0; k < count; k++) {
+    pool.items[k].function = order[k];
+    pool.items[k].order = k;
+    size_t m = dependencies_of(b, position, order[k], deps, seen);
+    pool.waiting[k] = m;
+    for (size_t j = 0; j < m; j++) {
+      size_t d = deps[j];
+      if (pool.dependent_count[d] == capacity[d]) {
+        capacity[d] = capacity[d] ? capacity[d] * 2u : 4u;
+        pool.dependents[d] =
+            realloc(pool.dependents[d], capacity[d] * sizeof(size_t));
+      }
+      pool.dependents[d][pool.dependent_count[d]++] = k;
+    }
+  }
+  for (size_t k = 0; k < count; k++) {
+    if (!pool.waiting[k]) {
+      pool.ready[pool.ready_tail++] = k;
+    }
+  }
+  ir_program_lookup_type(b->program, "");
+  ir_program_lookup_symbol(b->program, "");
+  unsigned threads = bounds_threads();
+  BoundsThreads helpers;
+  start_threads(&pool, &helpers, threads < count ? threads : (unsigned)count);
+  bounds_worker(&pool);
+  join_threads(&helpers);
+  for (size_t k = 0; k < count; k++) {
+    replay_actions(b, &pool.items[k]);
+    free(pool.dependents[k]);
+  }
+  free(pool.items);
+  free(pool.waiting);
+  free(pool.dependents);
+  free(pool.dependent_count);
+  free(pool.ready);
+  free(capacity);
+  free(deps);
+  free(seen);
+  free(position);
+  free(order);
+  free(state);
 }
 
 static void open_summaries(Bounds *b) {
@@ -2179,7 +2574,6 @@ static void open_summaries(Bounds *b) {
     cap *= 2u;
   }
   s->program = b->program;
-  s->ctx = smt_ctx_new();
   s->items = calloc(n + 1u, sizeof(BoundsSummary));
   s->buckets = calloc(cap, sizeof(size_t));
   s->bucket_count = cap;
@@ -2196,6 +2590,13 @@ static void open_summaries(Bounds *b) {
   }
 }
 
+static void free_events(BoundsPathEvent *events, size_t count) {
+  for (size_t i = 0; i < count; i++) {
+    free(events[i].vars);
+  }
+  free(events);
+}
+
 static void close_summaries(Bounds *b) {
   BoundsSummaries *s = &b->summaries;
   for (size_t i = 0; i < b->program->function_count; i++) {
@@ -2205,15 +2606,17 @@ static void close_summaries(Bounds *b) {
     free(s->items[i].sites);
     free(s->items[i].parameters);
     free(s->items[i].writes_argument);
-    free(s->items[i].frees);
-    free(s->items[i].uses);
-    free(s->items[i].keeps);
+    free_events(s->items[i].frees, s->items[i].free_count);
+    free_events(s->items[i].uses, s->items[i].use_count);
+    free_events(s->items[i].keeps, s->items[i].keep_count);
+    free_events(s->items[i].null_when, s->items[i].null_when ? 1u : 0u);
     free(s->items[i].written_globals);
-    free(s->items[i].null_when);
+    if (s->items[i].ctx) {
+      smt_ctx_free(s->items[i].ctx);
+    }
   }
   free(s->items);
   free(s->buckets);
-  smt_ctx_free(s->ctx);
 }
 
 static void report_calls(Bounds *b) {
@@ -2243,13 +2646,7 @@ void ir_bounds_check(const IRProgram *program, IRBoundsReport report,
   b.context = context;
   open_summaries(&b);
   summarize_exits(&b);
-  unsigned char *state = calloc(program->function_count + 1u, 1);
-  for (size_t i = 0; i < program->function_count; i++) {
-    if (program->functions[i] && !state[i]) {
-      visit_callees_first(&b, state, i);
-    }
-  }
-  free(state);
+  check_program(&b);
   report_calls(&b);
   close_summaries(&b);
   free(b.held);

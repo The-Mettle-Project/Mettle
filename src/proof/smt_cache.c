@@ -22,6 +22,14 @@ typedef struct {
 
 static ProofCache g_cache;
 static int g_cache_use;
+static char g_cache_lock;
+
+static void cache_lock(void) {
+  while (__atomic_test_and_set(&g_cache_lock, __ATOMIC_ACQUIRE)) {
+  }
+}
+
+static void cache_unlock(void) { __atomic_clear(&g_cache_lock, __ATOMIC_RELEASE); }
 
 void smt_cache_use(int enabled) { g_cache_use = enabled; }
 
@@ -241,35 +249,36 @@ void smt_cache_undecided_key(const SmtCacheKey *key, uint64_t conflicts,
   out->length = key->length | (1ULL << 63);
 }
 
-int smt_cache_known(const SmtCacheKey *key) {
-  if (!g_cache_use) {
-    return 0;
-  }
+static int cache_known_locked(const SmtCacheKey *key) {
   if (!g_cache.loaded) {
     cache_load(&g_cache);
   }
   return g_cache.cap && g_cache.keys[cache_slot(&g_cache, key)].length != 0;
 }
 
+int smt_cache_known(const SmtCacheKey *key) {
+  if (!g_cache_use) {
+    return 0;
+  }
+  cache_lock();
+  int known = cache_known_locked(key);
+  cache_unlock();
+  return known;
+}
+
 void smt_cache_add(const SmtCacheKey *key) {
   if (!g_cache_use) {
     return;
   }
-  if (!g_cache.loaded) {
-    cache_load(&g_cache);
+  cache_lock();
+  if (!cache_known_locked(key)) {
+    cache_insert(&g_cache, key);
+    FILE *f = g_cache.path[0] ? fopen(g_cache.path, "ab") : NULL;
+    if (f) {
+      uint64_t rec[4] = {key->a, key->b, key->length, record_check(key)};
+      fwrite(rec, sizeof(rec), 1, f);
+      fclose(f);
+    }
   }
-  if (smt_cache_known(key)) {
-    return;
-  }
-  cache_insert(&g_cache, key);
-  if (!g_cache.path[0]) {
-    return;
-  }
-  FILE *f = fopen(g_cache.path, "ab");
-  if (!f) {
-    return;
-  }
-  uint64_t rec[4] = {key->a, key->b, key->length, record_check(key)};
-  fwrite(rec, sizeof(rec), 1, f);
-  fclose(f);
+  cache_unlock();
 }

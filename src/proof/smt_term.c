@@ -260,6 +260,48 @@ SmtCtx *smt_ctx_new(void) {
   return ctx;
 }
 
+void smt_ctx_shrink(SmtCtx *ctx) {
+  if (!ctx) {
+    return;
+  }
+  if (ctx->node_count < ctx->node_cap) {
+    SmtNode *nodes = realloc(ctx->nodes, ctx->node_count * sizeof(SmtNode));
+    if (nodes) {
+      ctx->nodes = nodes;
+      ctx->node_cap = ctx->node_count;
+    }
+  }
+  if (ctx->arg_count < ctx->arg_cap) {
+    uint32_t *args = realloc(ctx->argpool,
+                             (ctx->arg_count ? ctx->arg_count : 1u) *
+                                 sizeof(uint32_t));
+    if (args) {
+      ctx->argpool = args;
+      ctx->arg_cap = ctx->arg_count ? ctx->arg_count : 1u;
+    }
+  }
+  free(ctx->mark);
+  ctx->mark = NULL;
+  ctx->mark_cap = 0;
+  uint32_t cap = 16u;
+  while (cap < ctx->node_count * 2u) {
+    cap *= 2u;
+  }
+  if (cap < ctx->bucket_cap) {
+    uint32_t *buckets = calloc(cap, sizeof(uint32_t));
+    if (buckets) {
+      for (uint32_t i = 1; i < ctx->node_count; i++) {
+        uint32_t slot = ctx->nodes[i].hash & (cap - 1u);
+        ctx->nodes[i].next = buckets[slot];
+        buckets[slot] = i;
+      }
+      free(ctx->buckets);
+      ctx->buckets = buckets;
+      ctx->bucket_cap = cap;
+    }
+  }
+}
+
 void smt_ctx_free(SmtCtx *ctx) {
   if (!ctx) {
     return;

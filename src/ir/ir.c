@@ -2368,11 +2368,13 @@ static size_t ir_type_index_find(const IRProgram *program, const char *name) {
     g_ir_type_index.program = program;
     g_ir_type_index.entry_count = 0;
   }
-  for (size_t i = g_ir_type_index.entry_count;
-       i < program->type_registry_count; i++) {
-    ir_type_index_insert(program, i);
+  if (g_ir_type_index.entry_count != program->type_registry_count) {
+    for (size_t i = g_ir_type_index.entry_count;
+         i < program->type_registry_count; i++) {
+      ir_type_index_insert(program, i);
+    }
+    g_ir_type_index.entry_count = program->type_registry_count;
   }
-  g_ir_type_index.entry_count = program->type_registry_count;
 
   size_t mask = g_ir_type_index.slot_count - 1;
   size_t h = mettle_fnv1a_hash(name) & mask;
@@ -2569,12 +2571,15 @@ static int ir_symbol_index_ensure(const IRProgram *program) {
   if (g_ir_symbol_index.program == program && g_ir_symbol_index.slots &&
       g_ir_symbol_index.symbol_count <= program->module_symbol_count &&
       program->module_symbol_count * 2 <= g_ir_symbol_index.slot_count) {
-    for (size_t i = g_ir_symbol_index.symbol_count;
-         i < program->module_symbol_count; i++) {
-      ir_symbol_index_insert(program, i);
+    if (g_ir_symbol_index.symbol_count != program->module_symbol_count ||
+        g_ir_symbol_index.symbols_base != program->module_symbols) {
+      for (size_t i = g_ir_symbol_index.symbol_count;
+           i < program->module_symbol_count; i++) {
+        ir_symbol_index_insert(program, i);
+      }
+      g_ir_symbol_index.symbols_base = program->module_symbols;
+      g_ir_symbol_index.symbol_count = program->module_symbol_count;
     }
-    g_ir_symbol_index.symbols_base = program->module_symbols;
-    g_ir_symbol_index.symbol_count = program->module_symbol_count;
     return 1;
   }
 

@@ -884,12 +884,41 @@ static void clause_delete(SatSolver *s, uint32_t c) {
   proof_delete(s, clause_id(s, c));
 }
 
-static SatSolver *g_sort_solver;
+typedef int (*SatBefore)(SatSolver *s, uint32_t a, uint32_t b);
 
-static int bump_compare(const void *a, const void *b) {
-  uint64_t x = g_sort_solver->q_stamp[*(const uint32_t *)a];
-  uint64_t y = g_sort_solver->q_stamp[*(const uint32_t *)b];
-  return x < y ? -1 : x > y;
+static void merge_sort(SatSolver *s, uint32_t *v, size_t n, SatBefore before) {
+  uint32_t *tmp = n > 1u ? malloc(n * sizeof(uint32_t)) : NULL;
+  if (!tmp) {
+    return;
+  }
+  uint32_t *from = v, *to = tmp;
+  for (size_t width = 1; width < n; width *= 2u) {
+    for (size_t lo = 0; lo < n; lo += 2u * width) {
+      size_t mid = lo + width < n ? lo + width : n;
+      size_t hi = lo + 2u * width < n ? lo + 2u * width : n;
+      size_t a = lo, b = mid, k = lo;
+      while (a < mid && b < hi) {
+        to[k++] = before(s, from[b], from[a]) ? from[b++] : from[a++];
+      }
+      while (a < mid) {
+        to[k++] = from[a++];
+      }
+      while (b < hi) {
+        to[k++] = from[b++];
+      }
+    }
+    uint32_t *t = from;
+    from = to;
+    to = t;
+  }
+  if (from != v) {
+    memcpy(v, from, n * sizeof(uint32_t));
+  }
+  free(tmp);
+}
+
+static int stamp_before(SatSolver *s, uint32_t a, uint32_t b) {
+  return s->q_stamp[a] < s->q_stamp[b];
 }
 
 static int sort_bumped(SatSolver *s, uint32_t *v, size_t n) {
@@ -941,8 +970,7 @@ static void q_flush_bumps(SatSolver *s) {
   size_t n = s->bumped.count;
   if (n > 16u) {
     if (!sort_bumped(s, v, n)) {
-      g_sort_solver = s;
-      qsort(v, n, sizeof(uint32_t), bump_compare);
+      merge_sort(s, v, n, stamp_before);
     }
   } else {
     for (size_t i = 1; i < n; i++) {
@@ -961,15 +989,12 @@ static void q_flush_bumps(SatSolver *s) {
   s->bumped.count = 0;
 }
 
-static int learnt_compare(const void *a, const void *b) {
-  uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-  SatSolver *s = g_sort_solver;
+static int learnt_before(SatSolver *s, uint32_t x, uint32_t y) {
   uint32_t lx = s->arena[x + 2], ly = s->arena[y + 2];
   if (lx != ly) {
-    return lx > ly ? -1 : 1;
+    return lx > ly;
   }
-  float ax = *clause_activity(s, x), ay = *clause_activity(s, y);
-  return ax < ay ? -1 : ax > ay;
+  return *clause_activity(s, x) < *clause_activity(s, y);
 }
 
 static uint32_t moved_to(const SatSolver *s, uint32_t c) {
@@ -1034,8 +1059,7 @@ static void garbage_collect(SatSolver *s) {
 
 static void reduce_db(SatSolver *s) {
   s->stats.reductions++;
-  g_sort_solver = s;
-  qsort(s->learnts.items, s->learnts.count, sizeof(uint32_t), learnt_compare);
+  merge_sort(s, s->learnts.items, s->learnts.count, learnt_before);
   size_t limit = s->learnts.count / 2u;
   size_t j = 0;
   for (size_t i = 0; i < s->learnts.count; i++) {

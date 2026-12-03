@@ -256,6 +256,11 @@ static size_t var_id(Enc *e, const char *name) {
   return e->var_count - 1u;
 }
 
+static int summary_visible(const Enc *e, const BoundsSummary *s) {
+  return s && __atomic_load_n(&s->ready, __ATOMIC_ACQUIRE) &&
+         s->order < e->out->order;
+}
+
 static size_t find_var(Enc *e, const char *name) {
   if (!e->bucket_count) {
     return (size_t)-1;
@@ -1644,7 +1649,8 @@ static void regions_written(Enc *e, size_t lo, size_t hi,
         !is_allocator(insn->text)) {
       const BoundsSummary *s =
           bounds_summary_of(e->out->summaries, insn->text);
-      int known = s && s->ready && s->parameter_count == insn->argument_count;
+      int known = summary_visible(e, s) &&
+                  s->parameter_count == insn->argument_count;
       *changes |= !known || s->writes_shared;
       for (size_t g = 0; known && g < s->written_global_count; g++) {
         size_t id = find_var(e, s->written_globals[g]);
@@ -3120,7 +3126,7 @@ static void step_store(Enc *e, const IRInstruction *insn) {
 static void apply_summary_sites(Enc *e, const BoundsSummary *s,
                                 const IRInstruction *insn,
                                 const BoundsValue *args) {
-  SmtCtx *from = e->out->summaries->ctx;
+  SmtCtx *from = s->ctx;
   for (size_t i = 0; i < s->site_count && !e->replaying; i++) {
     const BoundsSummarySite *in = &s->sites[i];
     const BoundsValue *through = NULL;
@@ -3188,7 +3194,7 @@ static BoundsValue summary_result(Enc *e, const BoundsSummary *s,
   for (size_t p = 0; p < s->parameter_count; p++) {
     bounds_map_put(&map, s->parameters[p], as_word(e, args[p]));
   }
-  SmtTerm t = bounds_copy_term(e->out->summaries->ctx, e->ctx, s->result, &map);
+  SmtTerm t = bounds_copy_term(s->ctx, e->ctx, s->result, &map);
   bounds_map_free(&map);
   if (s->result_parameter < 0) {
     return plain(t);
@@ -3222,7 +3228,7 @@ static BoundsValue summary_fields(Enc *e, const BoundsSummary *s,
     }
     SmtTerm shift =
         field->term
-            ? bounds_copy_term(e->out->summaries->ctx, e->ctx, field->term, &map)
+            ? bounds_copy_term(s->ctx, e->ctx, field->term, &map)
             : opaque(e, "o:field");
     v.term = smt_mk2(e->ctx, SMT_K_BVADD, v.term, shift);
     Cell cell = {record, 8, field->offset, v, 0};
@@ -3417,7 +3423,7 @@ static int step_runtime_string(Enc *e, const IRInstruction *insn,
 
 static SmtTerm instantiate(Enc *e, const BoundsSummary *s,
                            const BoundsPathEvent *ev, const BoundsValue *args) {
-  SmtCtx *from = e->out->summaries->ctx;
+  SmtCtx *from = s->ctx;
   if (ev->maybe) {
     return smt_fresh(e->ctx, "c:maybe", smt_bool_sort(e->ctx));
   }
@@ -3428,25 +3434,17 @@ static SmtTerm instantiate(Enc *e, const BoundsSummary *s,
   for (size_t p = 0; p < s->parameter_count; p++) {
     bounds_map_put(&map, s->parameters[p], as_word(e, args[p]));
   }
-  SmtTerm parts[2] = {ev->reach, ev->defined};
-  for (int k = 0; k < 2; k++) {
-    if (!parts[k]) {
+  for (unsigned i = 0; i < ev->var_count; i++) {
+    SmtTerm var = ev->vars[i];
+    if (bounds_map_has(&map, var)) {
       continue;
     }
-    SmtTerm *vars;
-    unsigned n = bounds_free_vars(from, parts[k], &vars);
-    for (unsigned i = 0; i < n; i++) {
-      if (bounds_map_has(&map, vars[i])) {
-        continue;
-      }
-      SmtSort sort = smt_term_sort(from, vars[i]);
-      SmtSort here = smt_sort_is_bool(from, sort)
-                         ? smt_bool_sort(e->ctx)
-                         : smt_bv_sort(e->ctx, smt_sort_width(from, sort));
-      const char *prefix = bounds_var_is(from, vars[i], "g:") ? "g:call" : "c:";
-      bounds_map_put(&map, vars[i], smt_fresh(e->ctx, prefix, here));
-    }
-    free(vars);
+    SmtSort sort = smt_term_sort(from, var);
+    SmtSort here = smt_sort_is_bool(from, sort)
+                       ? smt_bool_sort(e->ctx)
+                       : smt_bv_sort(e->ctx, smt_sort_width(from, sort));
+    const char *prefix = bounds_var_is(from, var, "g:") ? "g:call" : "c:";
+    bounds_map_put(&map, var, smt_fresh(e->ctx, prefix, here));
   }
   SmtTerm reach = bounds_copy_term(from, e->ctx, ev->reach, &map);
   if (ev->defined) {
@@ -3595,7 +3593,7 @@ static void apply_keeps(Enc *e, const BoundsSummary *s,
                         const IRInstruction *insn, const BoundsValue *args) {
   for (size_t i = 0; i < s->keep_count; i++) {
     const BoundsPathEvent *ev = &s->keeps[i];
-    if (ev->maybe || ev->reach != smt_true(e->out->summaries->ctx) ||
+    if (ev->maybe || ev->reach != smt_true(s->ctx) ||
         (size_t)ev->path.parameter >= insn->argument_count ||
         args[ev->path.parameter].object == BOUNDS_NO_OBJECT) {
       continue;
@@ -3662,7 +3660,8 @@ static void step_call(Enc *e, const IRInstruction *insn) {
   if (!name || (s && s->may_exit)) {
     call_may_exit(e);
   }
-  int usable = s && s->ready && s->parameter_count == insn->argument_count;
+  int usable = summary_visible(e, s) &&
+               s->parameter_count == insn->argument_count;
   if (usable && !e->quiet) {
     apply_summary_sites(e, s, insn, args);
     apply_temporal(e, s, insn, args);
@@ -4142,7 +4141,7 @@ static void escape_step(Enc *e, const IRInstruction *insn) {
       insn->op == IR_OP_CALL && insn->text && !to_global
           ? bounds_summary_of(e->out->summaries, insn->text)
           : NULL;
-  if (s && s->ready && s->parameter_count == insn->argument_count &&
+  if (summary_visible(e, s) && s->parameter_count == insn->argument_count &&
       !s->writes_shared && !s->keep_count && !s->returns_pointer) {
     for (size_t a = 0; a < insn->argument_count; a++) {
       int stashes = 0;

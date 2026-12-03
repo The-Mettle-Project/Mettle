@@ -294,6 +294,7 @@ itself.
 |----------|--------|
 | `METTLE_PGO_HOT` | Call-frequency threshold for `--pgo`. |
 | `METTLE_PARALLEL_THREADS` | Cores `std/parallel` uses, capped at 16. |
+| `METTLE_JOBS` | Threads the memory analysis uses; defaults to the logical CPU count. |
 | `METTLE_SKIP_PASS` | Skip a named optimizer pass, for bisecting a miscompile. |
 | `METTLE_TIME_IR_PASSES` | Time each IR pass. |
 | `METTLE_TRACE_IR_PASSES` | Trace each IR pass. |
