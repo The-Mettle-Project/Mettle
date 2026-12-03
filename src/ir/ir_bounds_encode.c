@@ -1021,8 +1021,8 @@ static void escape_held(Enc *e, int object) {
 static int global_object(Enc *e, Var *v, const IRModuleSymbol **out) {
   const IRModuleSymbol *sym = ir_program_lookup_symbol(e->out->program, v->name);
   *out = sym;
-  if (!sym || sym->kind != IR_MODSYM_VARIABLE || !sym->type ||
-      sym->type->size == 0) {
+  if (!sym || sym->kind != IR_MODSYM_VARIABLE || sym->is_extern ||
+      !sym->type || sym->type->size == 0) {
     return BOUNDS_NO_OBJECT;
   }
   if (v->object == BOUNDS_NO_OBJECT) {
