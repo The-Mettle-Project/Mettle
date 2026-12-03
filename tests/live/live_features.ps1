@@ -567,7 +567,7 @@ Clear-Program $name
 $source = Join-Path $scratch "$name.mettle"
 $exe = Join-Path $scratch "$name$suffix"
 Write-Source $source $crashA
-$built = Invoke-Mettle @("--build", "--live", $source, "-o", $exe)
+$built = Invoke-Mettle @("--build", "--live", "--allow-faults", $source, "-o", $exe)
 if ($built.Code -ne 0) {
     Fail $name "build failed: $($built.Text)"
 } else {
@@ -577,10 +577,10 @@ if ($built.Code -ne 0) {
     $err = Join-Path $scratch "$name.err"
     if (-not (Wait-For $out "t=3 ")) { Fail $name "the program did not start" }
     Write-Source $source $crashB
-    Invoke-Mettle @("--live-patch", $exe, $source) | Out-Null
+    Invoke-Mettle @("--live-patch", $exe, "--allow-faults", $source) | Out-Null
     if (-not (Wait-For $err "stopped at the fault")) { Fail $name "the fault did not wait for a fix" }
     Write-Source $source $crashC
-    Invoke-Mettle @("--live-patch", $exe, $source) | Out-Null
+    Invoke-Mettle @("--live-patch", $exe, "--allow-faults", $source) | Out-Null
     if (-not (Wait-For $err "main continues from its last quiesce point")) { Fail $name "the program did not continue" }
     if (-not (Wait-For $out "score=\d{4,}\r?\n(.*\n){3}")) { Fail $name "the fixed code did not run" }
     Stop-Live $process
@@ -675,7 +675,7 @@ Clear-Program $name
 $source = Join-Path $scratch "$name.mettle"
 $exe = Join-Path $scratch "$name$suffix"
 Write-Source $source $heldA
-$built = Invoke-Mettle @("--build", "--live", $source, "-o", $exe)
+$built = Invoke-Mettle @("--build", "--live", "--allow-faults", $source, "-o", $exe)
 if ($built.Code -ne 0) {
     Fail $name "build failed: $($built.Text)"
 } else {
@@ -685,13 +685,13 @@ if ($built.Code -ne 0) {
     $err = Join-Path $scratch "$name.err"
     if (-not (Wait-For $out "t=3 ")) { Fail $name "the program did not start" }
     Write-Source $source $heldB
-    $patch = Invoke-Mettle @("--live-patch", $exe, "--live-at-tick", "1000000", $source)
+    $patch = Invoke-Mettle @("--live-patch", $exe, "--allow-faults", "--live-at-tick", "1000000", $source)
     if ($patch.Text -notmatch "at tick 1000000\)") { Fail $name "patch said: $($patch.Text)" }
     if (-not (Wait-For $err "stopped at the fault")) { Fail $name "the old code did not fault" }
     Start-Sleep -Milliseconds 500
     if ((Read-Text $err) -match "patch 1:") { Fail $name "the held patch applied before a fix arrived" }
     Write-Source $source $heldC
-    Invoke-Mettle @("--live-patch", $exe, $source) | Out-Null
+    Invoke-Mettle @("--live-patch", $exe, "--allow-faults", $source) | Out-Null
     if (-not (Wait-For $err "main continues from its last quiesce point")) { Fail $name "the fix stayed queued behind the held patch" }
     if (-not (Wait-For $out "v=\d{4,}\r?\n(.*\n){3}")) { Fail $name "the fixed code did not run" }
     Stop-Live $process
