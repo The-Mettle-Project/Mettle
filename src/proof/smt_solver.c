@@ -414,9 +414,11 @@ static SmtTerm eliminate_equalities(SmtCtx *ctx, SmtTerm formula,
       n = 0;
       collect_conjuncts(ctx, formula, conj, &n, 4096);
     }
-    SmtTerm var = 0, value = 0;
-    for (uint32_t i = 0; i < n && !var; i++) {
-      SmtTerm c = conj[i];
+    SmtTerm vars[4096], values[4096];
+    uint32_t m = 0;
+    SmtTerm open_var = 0, open_value = 0;
+    for (uint32_t i = 0; i < n; i++) {
+      SmtTerm c = conj[i], var = 0, value = 0;
       const SmtNode *node = &ctx->nodes[c];
       if (node->kind == SMT_K_VAR) {
         var = c;
@@ -439,19 +441,41 @@ static SmtTerm eliminate_equalities(SmtCtx *ctx, SmtTerm formula,
           value = a;
         }
       }
+      if (!var) {
+        continue;
+      }
+      int constant = ctx->nodes[value].nargs == 0 &&
+                     ctx->nodes[value].kind != SMT_K_VAR;
+      int seen = 0;
+      for (uint32_t k = 0; k < m && !seen; k++) {
+        seen = vars[k] == var;
+      }
+      if (constant && !seen) {
+        vars[m] = var;
+        values[m++] = value;
+      } else if (!constant && !open_var) {
+        open_var = var;
+        open_value = value;
+      }
     }
-    if (!var) {
+    if (!m && open_var) {
+      vars[m] = open_var;
+      values[m++] = open_value;
+    }
+    if (!m) {
       break;
     }
-    if (subs->count == subs->cap) {
-      subs->cap = subs->cap ? subs->cap * 2u : 16u;
-      subs->vars = realloc(subs->vars, subs->cap * sizeof(SmtTerm));
-      subs->values = realloc(subs->values, subs->cap * sizeof(SmtTerm));
+    for (uint32_t k = 0; k < m; k++) {
+      if (subs->count == subs->cap) {
+        subs->cap = subs->cap ? subs->cap * 2u : 16u;
+        subs->vars = realloc(subs->vars, subs->cap * sizeof(SmtTerm));
+        subs->values = realloc(subs->values, subs->cap * sizeof(SmtTerm));
+      }
+      subs->vars[subs->count] = vars[k];
+      subs->values[subs->count] = values[k];
+      subs->count++;
     }
-    subs->vars[subs->count] = var;
-    subs->values[subs->count] = value;
-    subs->count++;
-    formula = smt_subst(ctx, formula, 1, &var, &value);
+    formula = smt_subst(ctx, formula, m, vars, values);
   }
   return formula;
 }

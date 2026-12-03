@@ -1549,12 +1549,8 @@ static SmtTerm smt_rebuild(SmtCtx *ctx, SmtTerm t, const SmtTerm *args) {
 static SmtTerm smt_subst_known(SmtSubst *s, SmtTerm t) {
   const SmtNode *n = &s->ctx->nodes[t];
   if (n->kind == SMT_K_VAR) {
-    for (unsigned i = 0; i < s->n; i++) {
-      if (s->vars[i] == t) {
-        return s->values[i];
-      }
-    }
-    return t;
+    SmtTerm value = smt_map_get(&s->memo, t);
+    return value ? value : t;
   }
   if (n->nargs == 0) {
     return t;
@@ -1718,6 +1714,9 @@ SmtTerm smt_subst(SmtCtx *ctx, SmtTerm t, unsigned n, const SmtTerm *vars,
   s.vars = vars;
   s.values = values;
   smt_map_init(&s.memo);
+  for (unsigned i = 0; i < n; i++) {
+    smt_map_put(&s.memo, vars[i], values[i]);
+  }
   SmtTerm out = smt_subst_rec(&s, t);
   smt_map_free(&s.memo);
   return out;
@@ -2062,6 +2061,7 @@ void smt_eval_init(SmtEval *e, SmtCtx *ctx, const SmtModel *model) {
 }
 
 void smt_eval_reset(SmtEval *e) {
+  e->count = 0;
   if (++e->current == 0) {
     memset(e->stamp, 0, e->cap * sizeof(uint32_t));
     e->current = 1;
@@ -2069,6 +2069,7 @@ void smt_eval_reset(SmtEval *e) {
 }
 
 void smt_eval_free(SmtEval *e) {
+  free(e->keys);
   free(e->memo);
   free(e->stamp);
   memset(e, 0, sizeof(*e));
@@ -2121,22 +2122,51 @@ static int smt_eval_select(SmtEval *e, SmtTerm array, const SmtBits *index,
   }
 }
 
+static uint32_t smt_eval_slot(const SmtEval *e, SmtTerm t) {
+  uint32_t at = (t * 2654435761u) & (e->cap - 1u);
+  while (e->stamp[at] == e->current && e->keys[at] != t) {
+    at = (at + 1u) & (e->cap - 1u);
+  }
+  return at;
+}
+
+static void smt_eval_remember(SmtEval *e, SmtTerm t, const SmtBits *value) {
+  if ((e->count + 1u) * 2u > e->cap) {
+    SmtEval old = *e;
+    e->cap = old.cap ? old.cap * 2u : 256u;
+    e->count = 0;
+    e->current = 1;
+    e->keys = malloc(e->cap * sizeof(SmtTerm));
+    e->memo = malloc(e->cap * sizeof(SmtBits));
+    e->stamp = calloc(e->cap, sizeof(uint32_t));
+    for (uint32_t i = 0; i < old.cap; i++) {
+      if (old.stamp[i] == old.current) {
+        uint32_t at = smt_eval_slot(e, old.keys[i]);
+        e->keys[at] = old.keys[i];
+        e->memo[at] = old.memo[i];
+        e->stamp[at] = e->current;
+        e->count++;
+      }
+    }
+    free(old.keys);
+    free(old.memo);
+    free(old.stamp);
+  }
+  uint32_t at = smt_eval_slot(e, t);
+  e->count += e->stamp[at] != e->current;
+  e->keys[at] = t;
+  e->memo[at] = *value;
+  e->stamp[at] = e->current;
+}
+
 int smt_eval(SmtEval *e, SmtTerm t, SmtBits *out) {
   SmtCtx *ctx = e->ctx;
-  if (t >= e->cap) {
-    uint32_t old = e->cap;
-    uint32_t cap = old ? old : 1024u;
-    while (cap <= t || cap < ctx->node_count) {
-      cap *= 2u;
+  if (e->cap) {
+    uint32_t at = smt_eval_slot(e, t);
+    if (e->stamp[at] == e->current) {
+      *out = e->memo[at];
+      return 1;
     }
-    e->memo = realloc(e->memo, cap * sizeof(SmtBits));
-    e->stamp = realloc(e->stamp, cap * sizeof(uint32_t));
-    memset(e->stamp + old, 0, (cap - old) * sizeof(uint32_t));
-    e->cap = cap;
-  }
-  if (e->stamp[t] == e->current) {
-    *out = e->memo[t];
-    return 1;
   }
   const SmtNode *n = &ctx->nodes[t];
   SmtKind k = (SmtKind)n->kind;
@@ -2267,8 +2297,7 @@ int smt_eval(SmtEval *e, SmtTerm t, SmtBits *out) {
     break;
   }
   }
-  e->memo[t] = r;
-  e->stamp[t] = e->current;
+  smt_eval_remember(e, t, &r);
   *out = r;
   return 1;
 }

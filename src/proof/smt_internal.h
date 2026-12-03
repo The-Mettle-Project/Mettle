@@ -114,9 +114,11 @@ typedef struct {
 typedef struct {
   SmtCtx *ctx;
   const SmtModel *model;
+  SmtTerm *keys;
   SmtBits *memo;
   uint32_t *stamp;
   uint32_t cap;
+  uint32_t count;
   uint32_t current;
   int failed;
 } SmtEval;
