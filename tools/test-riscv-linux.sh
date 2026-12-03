@@ -324,7 +324,7 @@ run_fixtures() {
     done
   done < tests/riscv_fixtures.txt
   export WORK METTLE QEMU
-  export -f fixture_job native_result compare_run mode_flag isa_flag isa_cpu
+  export -f fixture_job native_result compare_run mode_flag fault_flag isa_flag isa_cpu
   xargs -P "$JOBS" -L1 bash -c 'fixture_job "$@"' _ "$tag" "$xlen" "$isa" \
     < "$WORK/jobs.list"
   n="$(wc -l < "$WORK/jobs.list")"
