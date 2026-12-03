@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>M0117: Loop index runs past the end of the array | Mettle</title>
-<meta name="description" content="M0117: Loop index runs past the end of the array" />
+<title>M0117: Loop goes out of bounds | Mettle</title>
+<meta name="description" content="M0117: Loop goes out of bounds" />
 <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -17,11 +17,11 @@
   <nav><a href="../index.html">Home</a><a href="../internals.html">Internals</a><a href="../reading-diagnostics.html">Diagnostics</a><a href="../reading-the-report.html">The report</a><a href="index.html" aria-current="page">Codes</a></nav>
 </div></header>
 <main class="wrap">
-<h1><span class="code">M0117</span>Loop index runs past the end of the array</h1>
+<h1><span class="code">M0117</span>Loop goes out of bounds</h1>
 <p class="lede">Reported by the compiler as an error or warning.</p>
 <pre><code>mettle explain M0117</code></pre>
 
-<p>The loop&#x27;s upper bound and the array&#x27;s length are both known at compile time, and the bound is the larger. The final iteration reads or writes past the end.</p>
+<p>A loop reaches an index or offset outside its object on every run that enters it. The compiler counts the passes of a loop whose counter moves by a fixed step, so the bound can be a constant, a parameter, or a length read from memory.</p>
 <h3>Example</h3>
 <pre><code>var a: int64[8];
 for i in 0..9 { a[i] = i; }   // M0117: valid indexes are 0..7</code></pre>

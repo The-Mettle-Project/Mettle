@@ -124,13 +124,20 @@ static const ErrorCodeDoc DOCS[] = {
      "function returns the global points at a dead frame.\n"
      "\n"
      "Fix: store heap memory in globals, or copy the value itself.\n"},
-    {"M0105", "Constant array index out of bounds",
-     "An array is indexed with a compile-time constant that is negative or\n"
-     ">= the array length. This would always fault at runtime, so it is a\n"
-     "hard error.\n"
+    {"M0105", "Access out of bounds",
+     "An index or a memory access lands outside its array, slice, string or\n"
+     "block. The compiler reports it as an error when every path to the line\n"
+     "goes out of bounds, including through a call that is handed an object\n"
+     "too small for what the callee does with it. It is a warning when the\n"
+     "tests before the line bound the index by the length itself, so the\n"
+     "index can equal the length.\n"
      "\n"
-     "Fix: correct the index or the array size. Remember indices are\n"
-     "0-based: the last element of `var a: int64[4]` is a[3].\n"},
+     "Example:\n"
+     "    if (i >= 0 && i <= 8) { return a[i]; }   // a holds 8 elements\n"
+     "\n"
+     "Fix: correct the index or the size. Indexes are 0-based: the last\n"
+     "element of `var a: int64[4]` is a[3], and a test against the length\n"
+     "uses `<`.\n"},
     {"M0106", "Memory operation overflows a stack array",
      "A memcpy or memset writes more bytes than the\n"
      "destination stack array holds, smashing adjacent stack memory.\n"
@@ -222,10 +229,11 @@ static const ErrorCodeDoc DOCS[] = {
      "\n"
      "Fix: correct the constant, or guard the divisor when it is meant to\n"
      "be a variable.\n"},
-    {"M0117", "Loop index runs past the end of the array",
-     "The loop's upper bound and the array's length are both known at\n"
-     "compile time, and the bound is the larger. The final iteration reads\n"
-     "or writes past the end.\n"
+    {"M0117", "Loop goes out of bounds",
+     "A loop reaches an index or offset outside its object on every run that\n"
+     "enters it. The compiler counts the passes of a loop whose counter moves\n"
+     "by a fixed step, so the bound can be a constant, a parameter, or a\n"
+     "length read from memory.\n"
      "\n"
      "Example:\n"
      "    var a: int64[8];\n"

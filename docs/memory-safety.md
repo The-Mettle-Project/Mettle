@@ -19,7 +19,7 @@ damage, with the line that set it up named in the message.
 | M0102 | Double free |
 | M0103 | Returning the address of a stack local |
 | M0104 | Storing a stack address in a global |
-| M0105 | Constant array index out of bounds |
+| M0105 | Access out of bounds |
 | M0106 | A memory operation that overflows a stack array |
 | M0107 | Memory leak |
 | M0108 | Use after a pointer freed by a call |
@@ -29,7 +29,7 @@ damage, with the line that set it up named in the message.
 | M0112 | A borrowed pointer invalidated by free |
 | M0113 | Dereference of a null pointer |
 | M0114 | Dereference of an unmapped constant address |
-| M0117 | A loop index running past the end of an array |
+| M0117 | A loop that goes out of bounds |
 | M0126 | Freeing memory that `malloc` did not return |
 
 `mettle explain M0101` prints the reasoning and the fix for any of them.
@@ -212,6 +212,101 @@ p[3] = 1;
 error[M0105]: Index 3 is past the end of the block `p` points to: 4 bytes hold
 1 element of 4 bytes
 ```
+
+### Indexes the solver decides
+
+Every array, slice and string index, and every load or store whose object is
+known, is also checked by the solver built into the compiler. The object is
+known for locals, globals, string literals, and blocks from `malloc`, `calloc`
+and `new`, and it stays known through pointer arithmetic, struct fields,
+copies and calls. The index can be any expression of constants, parameters,
+loop counters and values read from memory.
+
+An access is an error when every path that reaches it goes out of bounds:
+
+```mettle
+fn get(i: int32) -> int32 {
+  var a: int32[8];
+  if (i >= 8) { return a[i]; }
+  return 0;
+}
+```
+
+```text
+error[M0105]: Every path to this line goes out of bounds: it reaches index 8 of
+`a`, which holds 8 elements
+```
+
+Inside a loop it is an error when the loop goes out of bounds on every run
+that enters it. The compiler counts the passes of a loop whose counter moves
+by a fixed step and whose test compares that counter with a value the loop
+does not change, so the last pass of `for i in 0..=n` is known for any `n`:
+
+```mettle
+fn fill(n: int64) {
+  var p: int32* = malloc(n * 4);
+  for i in 0..=n { p[i] = 1; }
+  free(p);
+}
+```
+
+```text
+error[M0117]: This loop goes out of bounds: it reaches 4 bytes at offset 8 of
+the block it points into, which holds 8 bytes
+```
+
+The example value in the message comes from the smallest case the solver
+finds: here `n` is 2.
+
+A call is an error when it hands a function an object too small for what that
+function does with it. Each function is checked once, and its callers reuse a
+summary of the accesses it makes through its parameters:
+
+```mettle
+fn set(p: int32*) { p[9] = 1; }
+
+fn main() -> int32 {
+  var a: int32[4];
+  set(&a[0]);
+  return a[0];
+}
+```
+
+```text
+error[M0105]: This call to `set` goes out of bounds: it reaches 4 bytes at
+offset 36 of `a`, which holds 16 bytes
+```
+
+An index that the tests before it bound by the length itself, so that the
+index can equal the length, draws a warning:
+
+```mettle
+if (i >= 0 && i <= 8) { return a[i]; }
+```
+
+```text
+warning[M0105]: The tests before this line let it reach index 8 of `a`, which
+holds 8 elements
+```
+
+The bounds checks that a debug build inserts do not count as tests. An index
+the code never tested, or a product of two unknowns such as `row * width +
+column`, is left to `--safe`.
+
+### Frees on paths that never meet
+
+A free on one branch and a use on another branch whose test excludes the first
+are not reported. The compiler records the conditions of the `if` and loop
+tests that led to each free, and drops the warning when the conditions at the
+use cannot hold together with them:
+
+```mettle
+if (x > 3) { free(p); }
+if (x <= 3) { use(p[0]); free(p); }
+```
+
+A variable assigned between the two tests, or one whose address is taken,
+breaks the connection, and the warning stays.
 
 ## Runtime checks with `--safe`
 

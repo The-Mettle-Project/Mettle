@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>M0105: Constant array index out of bounds | Mettle</title>
-<meta name="description" content="M0105: Constant array index out of bounds" />
+<title>M0105: Access out of bounds | Mettle</title>
+<meta name="description" content="M0105: Access out of bounds" />
 <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -17,12 +17,14 @@
   <nav><a href="../index.html">Home</a><a href="../internals.html">Internals</a><a href="../reading-diagnostics.html">Diagnostics</a><a href="../reading-the-report.html">The report</a><a href="index.html" aria-current="page">Codes</a></nav>
 </div></header>
 <main class="wrap">
-<h1><span class="code">M0105</span>Constant array index out of bounds</h1>
+<h1><span class="code">M0105</span>Access out of bounds</h1>
 <p class="lede">Reported by the compiler as an error or warning.</p>
 <pre><code>mettle explain M0105</code></pre>
 
-<p>An array is indexed with a compile-time constant that is negative or &gt;= the array length. This would always fault at runtime, so it is a hard error.</p>
-<p>Fix: correct the index or the array size. Remember indices are 0-based: the last element of <code>var a: int64[4]</code> is a[3].</p>
+<p>An index or a memory access lands outside its array, slice, string or block. The compiler reports it as an error when every path to the line goes out of bounds, including through a call that is handed an object too small for what the callee does with it. It is a warning when the tests before the line bound the index by the length itself, so the index can equal the length.</p>
+<h3>Example</h3>
+<pre><code>if (i &gt;= 0 &amp;&amp; i &lt;= 8) { return a[i]; }   // a holds 8 elements</code></pre>
+<p>Fix: correct the index or the size. Indexes are 0-based: the last element of <code>var a: int64[4]</code> is a[3], and a test against the length uses <code>&lt;</code>.</p>
 
 <h2>Related</h2>
 <ul class="codelist"><li><a href="E0001.html"><span class="c">E0001</span><span class="t">Lexical error</span></a></li><li><a href="E0002.html"><span class="c">E0002</span><span class="t">Syntax error</span></a></li><li><a href="E0003.html"><span class="c">E0003</span><span class="t">Semantic error</span></a></li><li><a href="E0004.html"><span class="c">E0004</span><span class="t">Type mismatch</span></a></li><li><a href="E0005.html"><span class="c">E0005</span><span class="t">Scope error</span></a></li><li><a href="E0006.html"><span class="c">E0006</span><span class="t">I/O error</span></a></li><li><a href="E0007.html"><span class="c">E0007</span><span class="t">Internal compiler error</span></a></li><li><a href="M0101.html"><span class="c">M0101</span><span class="t">Use after free</span></a></li></ul>

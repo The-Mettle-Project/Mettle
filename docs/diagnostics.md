@@ -128,7 +128,7 @@ Memory and range diagnostics:
 | M0102 | Double free |
 | M0103 | Returning the address of a stack local |
 | M0104 | Storing a stack address in a global |
-| M0105 | Constant array index out of bounds |
+| M0105 | Access out of bounds |
 | M0106 | Memory operation overflows a stack array |
 | M0107 | Memory leak |
 | M0108 | Use after call-freed pointer |
@@ -140,7 +140,7 @@ Memory and range diagnostics:
 | M0114 | Dereference of an unmapped constant address |
 | M0115 | Shift count at or past the operand width |
 | M0116 | Division or modulo by a constant zero |
-| M0117 | Loop index runs past the end of the array |
+| M0117 | Loop goes out of bounds |
 | M0118 | Integer out of range for its destination |
 | M0119 | Narrowing conversion needs a cast |
 | M0120 | Pointer cast to an integer and back to a pointer |
