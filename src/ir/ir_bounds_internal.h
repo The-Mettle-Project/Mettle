@@ -49,6 +49,8 @@ typedef struct {
   int depth;
   int allocated;
   int unwritten;
+  int was;
+  size_t was_loop;
   SourceLocation location;
 } BoundsObject;
 

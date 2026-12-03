@@ -142,5 +142,23 @@ fn main() -> int32 {
   leaves_local(&b);
   total = total + returns_local()[0] + second_pass(3);
   total = total + global_after_callee_free() + method_after_close();
-  return total;
+  return total + stale_after_grow();
+}
+
+fn grow(b: Box*) {
+  var bigger: int32* = (int32*)malloc(32);
+  bigger[0] = b.p[0];
+  free(b.p);
+  b.p = bigger;
+}
+
+fn stale_after_grow() -> int32 {
+  var b: Box;
+  b.p = (int32*)malloc(16);
+  b.p[0] = 1;
+  var r: int32* = b.p;
+  for i in 0..4 { grow(&b); }
+  var v: int32 = r[0];
+  free(b.p);
+  return v;
 }

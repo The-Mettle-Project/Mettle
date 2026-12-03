@@ -344,9 +344,13 @@ A loop that frees a block on one pass and reads it on the next is reported at
 the read:
 
 ```text
-error[M0101]: This reads memory that the previous pass of the loop freed at
+warning[M0101]: This reads memory that a previous pass of the loop can free at
 line 11
 ```
+
+A pointer taken before a loop into memory the loop frees, such as a pointer to
+an element of a list that the loop grows until it reallocates, is reported
+where it is read after the loop.
 
 | Code | Reported when |
 |------|---------------|

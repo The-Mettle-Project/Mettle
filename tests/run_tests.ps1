@@ -1122,7 +1122,8 @@ $cases = @(
       'warning\[M0127\]: This reads the block allocated at line 76 before anything writes to it',
       'warning\[M0104\]: This return leaves the address of `x` where the caller can reach it',
       'warning\[M0103\]: This returns the address of `x`, which dies when `returns_local` returns',
-      'warning\[M0101\]: This reads memory that the previous pass of the loop freed at line 111',
+      'warning\[M0101\]: This reads memory that a previous pass of the loop can free at line 111',
+      'warning\[M0101\]: This reads memory that a path to this line frees at line 160',
       'warning\[M0101\]: This reads memory freed at line 119',
       'warning\[M0108\]: This call to `Buf_get` uses memory freed at line 127'
     )

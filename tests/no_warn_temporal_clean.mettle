@@ -1,3 +1,4 @@
+import "std/collections";
 import "std/io";
 import "std/mem";
 
@@ -140,6 +141,19 @@ fn closes_reader() {
   reader_close(r);
 }
 
+fn element_each_pass() -> int32 {
+  var xs: List<int32> = list_init<int32>();
+  list_push<int32>(&xs, 1);
+  var s: int32 = 0;
+  for i in 0..20 {
+    var r: int32* = &xs.data[0];
+    s = s + *r;
+    list_push<int32>(&xs, 2);
+  }
+  list_free<int32>(&xs);
+  return s;
+}
+
 fn main() -> int32 {
   var kept: int32* = (int32*)malloc(16);
   kept[0] = 2;
@@ -148,6 +162,7 @@ fn main() -> int32 {
   total = total + correlated(1) + correlated(0) + free_then_break(4);
   total = total + fresh_each_pass(3) + guarded(kept) + written_first();
   total = total + hands_out() + read_or_zero(0) + local_address_stays();
+  total = total + element_each_pass();
   stored_elsewhere();
   frees_null();
   closes_reader();

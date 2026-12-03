@@ -84,6 +84,7 @@ typedef struct {
   Statuses entry;
   Latched *latched;
   size_t latched_count;
+  Cells held;
 } Here;
 
 typedef struct {
@@ -147,6 +148,7 @@ typedef struct {
   size_t pc;
   SourceLocation marked;
   int quiet;
+  int havocking;
   int failed;
 } Enc;
 
@@ -311,6 +313,7 @@ static int add_object(Enc *e, int kind, SmtTerm size, const char *name) {
   o->name = name;
   o->argument = -1;
   o->parent = BOUNDS_NO_OBJECT;
+  o->was = BOUNDS_NO_OBJECT;
   return (int)f->object_count++;
 }
 
@@ -532,7 +535,24 @@ static void cell_insert(Cells *c, Cell cell) {
   c->count++;
 }
 
+static void forget_held(Enc *e, int (*dies)(Enc *, int, const void *),
+                        const void *context) {
+  for (size_t i = 0; !e->havocking && i < e->here_count; i++) {
+    Cells *held = &e->here[i].held;
+    size_t kept = 0;
+    for (size_t k = 0; k < held->count; k++) {
+      if (!dies(e, held->items[k].object, context)) {
+        held->items[kept++] = held->items[k];
+      }
+    }
+    held->count = kept;
+  }
+}
+
+static int dies_if_same(Enc *e, int object, const void *context);
+
 static void kill_range(Enc *e, int object, long long offset, long long size) {
+  forget_held(e, dies_if_same, &object);
   Cells *c = &e->cells;
   size_t kept = 0;
   for (size_t i = 0; i < c->count; i++) {
@@ -549,6 +569,7 @@ static void kill_range(Enc *e, int object, long long offset, long long size) {
 
 static void kill_objects(Enc *e, int (*dies)(Enc *, int, const void *),
                          const void *context) {
+  forget_held(e, dies, context);
   Cells *c = &e->cells;
   size_t kept = 0;
   for (size_t i = 0; i < c->count; i++) {
@@ -631,6 +652,15 @@ static BoundsValue load_cell(Enc *e, BoundsValue address, int size,
       o->offset = offset;
       o->depth = depth + 1;
       o->base = fresh.term;
+      if (e->here_count) {
+        const Here *h = &e->here[e->here_count - 1u];
+        size_t at = cell_position(&h->held, address.object, offset, 0);
+        if (at < h->held.count && h->held.items[at].object == address.object &&
+            h->held.items[at].offset == offset && !h->held.items[at].at) {
+          o->was = h->held.items[at].value.object;
+          o->was_loop = h->id;
+        }
+      }
       fresh = pointing(derived, word(e, 0));
     }
   }
@@ -1534,7 +1564,9 @@ static SmtTerm counter_in_range(Enc *e, const Counter *c) {
 }
 
 static void havoc_loop(Enc *e, const LoopKill *kill) {
+  e->havocking++;
   kill_objects(e, dies_in_loop, kill);
+  e->havocking--;
   for (size_t i = 0; i < e->var_count; i++) {
     if (kill->written[i] && e->vars[i].crosses &&
         e->vars[i].object == BOUNDS_NO_OBJECT) {
@@ -1702,6 +1734,12 @@ static void note_latch(Enc *e, size_t target, SmtTerm reach) {
 
 static void close_loop(Enc *e, Here *here, size_t outer_end) {
   SmtCtx *ctx = e->ctx;
+  SmtTerm pass = e->out->loops[here->id - 1u].pass;
+  for (size_t i = 0; pass && i < here->latched_count; i++) {
+    SmtTerm earlier = opaque(e, "k:pass");
+    here->latched[i].reach =
+        smt_subst(ctx, here->latched[i].reach, 1, &pass, &earlier);
+  }
   for (size_t i = 0; i < here->latched_count; i++) {
     const Latched *l = &here->latched[i];
     for (size_t k = here->use_floor; k < e->use_count; k++) {
@@ -1741,6 +1779,8 @@ static void close_loop(Enc *e, Here *here, size_t outer_end) {
   }
   free(here->entry.items);
   free(here->latched);
+  free(here->held.items);
+  memset(&here->held, 0, sizeof(here->held));
   memset(&here->entry, 0, sizeof(here->entry));
   here->latched = NULL;
   here->latched_count = 0;
@@ -1770,6 +1810,13 @@ static void enter_loop(Enc *e, size_t header, size_t end) {
   here->latched = NULL;
   here->latched_count = 0;
   memset(&here->entry, 0, sizeof(here->entry));
+  memset(&here->held, 0, sizeof(here->held));
+  for (size_t i = 0; !e->quiet && i < e->cells.count; i++) {
+    const Cell *c = &e->cells.items[i];
+    if (!c->at && c->size == 8 && c->value.object != BOUNDS_NO_OBJECT) {
+      cell_insert(&here->held, *c);
+    }
+  }
 
   unsigned char *written = malloc(e->var_count ? e->var_count : 1u);
   LoopKill kill = {written, 0};
@@ -2328,6 +2375,25 @@ static void call_writes(Enc *e, const BoundsSummary *s, const BoundsValue *args,
   }
 }
 
+static void free_entry_value(Enc *e, int object, SmtTerm when) {
+  const BoundsObject *o = &e->out->objects[object];
+  if (o->was == BOUNDS_NO_OBJECT || !o->was_loop) {
+    return;
+  }
+  SmtTerm pass = e->out->loops[o->was_loop - 1u].pass;
+  if (!pass) {
+    return;
+  }
+  int was = o->was;
+  SmtTerm before = freed_of(e, was);
+  SmtTerm first = smt_and(e->ctx, when, smt_eq(e->ctx, pass, word(e, 0)));
+  Status *s = status_of(e, was);
+  s->freed = smt_or(e->ctx, before, first);
+  if (before == smt_false(e->ctx)) {
+    s->freed_at = e->insns[e->pc].location;
+  }
+}
+
 static void step_free(Enc *e, const IRInstruction *insn, BoundsValue p) {
   if (e->quiet || p.object == BOUNDS_NO_OBJECT) {
     return;
@@ -2358,6 +2424,7 @@ static void step_free(Enc *e, const IRInstruction *insn, BoundsValue p) {
   s->freed = smt_true(e->ctx);
   s->freed_at = insn->location;
   record_event(e, 0, p.object, e->reach);
+  free_entry_value(e, p.object, smt_true(e->ctx));
 }
 
 static void note_allocation(Enc *e, int object, const IRInstruction *insn,
@@ -2517,6 +2584,7 @@ static void apply_frees(Enc *e, const BoundsSummary *s,
       after->freed_at = insn->location;
     }
     record_event(e, 0, x.object, smt_and(ctx, e->reach, reach));
+    free_entry_value(e, x.object, reach);
   }
 }
 
@@ -3227,6 +3295,7 @@ static void free_enc(Enc *e) {
   for (size_t i = 0; i < e->here_count; i++) {
     free(e->here[i].entry.items);
     free(e->here[i].latched);
+    free(e->here[i].held.items);
   }
   free(e->vars);
   free(e->buckets);
