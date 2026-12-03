@@ -337,6 +337,11 @@ int ir_emit(IRLoweringContext *context, IRFunction *function,
 extern int g_ir_lowering_refinement_checks;
 extern int g_ir_lowering_task_checks;
 extern int g_ir_lowering_live;
+extern int g_ir_lowering_bounds_markers;
+int ir_emit_bounds_marker(IRLoweringContext *context, IRFunction *function,
+                          SourceLocation location, const IROperand *index,
+                          const IROperand *extent, int extent_is_record,
+                          const ASTNode *indexed);
 int ir_lower_live_site(IRLoweringContext *context, IRFunction *function,
                        SourceLocation location);
 int ir_lower_live_program(IRLoweringContext *context, IRProgram *program);

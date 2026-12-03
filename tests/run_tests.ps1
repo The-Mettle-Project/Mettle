@@ -1059,6 +1059,60 @@ $cases = @(
     )
   },
   @{
+    # Accesses the solver proves out of bounds: on every path, on a pass of a
+    # counted loop, through a call, and one past the end where a test lets it.
+    Name          = "warn_bounds_solver"
+    Path          = "tests/warn_bounds_solver.mettle"
+    Args          = @("--allow-faults")
+    ShouldSucceed = $true
+    OutputMustMatch = @(
+      'warning\[M0105\]: The tests before this line let it reach index 8 of `a`, which holds 8 elements',
+      'warning\[M0105\]: Every path to this line goes out of bounds: it reaches index 5 of `a`, which holds 4 elements',
+      'warning\[M0117\]: This loop goes out of bounds: it reaches index 16 of `a`, which holds 16 elements',
+      'warning\[M0117\]: This loop goes out of bounds: it reaches 4 bytes at offset 16 of the block it points into, which holds 16 bytes',
+      'warning\[M0117\]: This loop goes out of bounds: it reaches index 2 of `s`, which holds 2 elements',
+      'warning\[M0117\]: This loop goes out of bounds: it reaches index 4 of `h\.a`, which holds 4 elements',
+      'warning\[M0105\]: Every path to this line goes out of bounds: it reaches 4 bytes at offset 24 of `a`, which holds 16 bytes',
+      'warning\[M0105\]: The tests before this line let it reach index 8 of `t`, which holds 8 elements',
+      'warning\[M0105\]: Every path to this line goes out of bounds: it reaches index 5 of `s`, which holds 3 elements',
+      'warning\[M0117\]: This loop goes out of bounds: it reaches index 4 of `table`, which holds 4 elements',
+      'warning\[M0105\]: Every path to this line goes out of bounds: it reaches 8 bytes at offset 0 of `x`, which holds 4 bytes',
+      'warning\[M0105\]: This call to `write_ninth` goes out of bounds: it reaches 4 bytes at offset 36 of `a`, which holds 16 bytes'
+    )
+  },
+  @{
+    Name          = "err_bounds_solver"
+    Path          = "tests/warn_bounds_solver.mettle"
+    ShouldSucceed = $false
+    Pattern       = 'error\[M0117\]: This loop goes out of bounds: it reaches index 8 of `a`, which holds 8 elements'
+  },
+  @{
+    # The in-bounds twin of each case above, the guarded index the bounds check
+    # of an earlier access makes look tight, a loop exit that reads what it
+    # wrote, and frees on two branches that never both run. Any bounds or
+    # possible-free report here is a false one.
+    Name          = "no_warn_bounds_clean"
+    Path          = "tests/no_warn_bounds_clean.mettle"
+    ShouldSucceed = $true
+    OutputMustNotMatch = @('\[M0105\]', '\[M0117\]', '\[M0101\]', '\[M0102\]')
+  },
+  @{
+    Name          = "no_warn_bounds_clean_release"
+    Path          = "tests/no_warn_bounds_clean.mettle"
+    Args          = @("--release")
+    ShouldSucceed = $true
+    OutputMustNotMatch = @('\[M0105\]', '\[M0117\]', '\[M0101\]', '\[M0102\]')
+  },
+  @{
+    # A local shadowing a 16-byte global took the global's type at the
+    # assignment and was written as a 16-byte copy into 8 bytes.
+    Name          = "match_payload_assign_shadow"
+    Path          = "tests/test_match_payload_assign_shadow.mettle"
+    Args          = @("--dump-ir")
+    ShouldSucceed = $true
+    IrMustMatch   = @('@at\$\$1 <- @found')
+  },
+  @{
     # `@noalloc` violated directly by a `new` expression.
     Name          = "err_noalloc"
     Path          = "tests/err_noalloc.mettle"
@@ -1915,6 +1969,7 @@ $cases = @(
   @{
     Name          = "runtime_array_bounds_check"
     Path          = "tests/test_runtime_array_bounds_check.mettle"
+    Args          = @("--allow-faults")
     ShouldSucceed = $true
     # -O keeps the bounds check and --release drops it by design, so the two
     # modes are MEANT to disagree here.
@@ -7916,7 +7971,7 @@ try {
 
   foreach ($case in @("test_safe_bounds_overflow", "test_safe_bounds_negative")) {
     $safeExe = Join-Path $tmpDir "$case.safe.exe"
-    & $CompilerPath --build --safe --release "tests/$case.mettle" -o $safeExe 2>&1 | Out-Null
+    & $CompilerPath --build --safe --release --allow-faults "tests/$case.mettle" -o $safeExe 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
       throw "--safe build of $case failed"
     }
@@ -7960,7 +8015,7 @@ try {
     }
   }
   $oobExe = Join-Path $tmpDir "safe_address_deref_oob.exe"
-  & $CompilerPath --build --safe --release tests/test_safe_address_deref_oob.mettle -o $oobExe 2>&1 | Out-Null
+  & $CompilerPath --build --safe --release --allow-faults tests/test_safe_address_deref_oob.mettle -o $oobExe 2>&1 | Out-Null
   if ($LASTEXITCODE -ne 0) {
     throw "build of test_safe_address_deref_oob failed"
   }
@@ -8088,7 +8143,7 @@ try {
     }
 
     $safeExe = Join-Path $tmpDir "$case.safe.exe"
-    & $CompilerPath --build --safe --release "tests/$case.mettle" -o $safeExe 2>&1 | Out-Null
+    & $CompilerPath --build --safe --release --allow-faults "tests/$case.mettle" -o $safeExe 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
       throw "--safe build of $case failed"
     }
@@ -8877,7 +8932,7 @@ try {
   }
 
   $globalBadExe = Join-Path $tmpDir "safe_global_pointer.exe"
-  & $CompilerPath --build --safe --release tests/test_safe_global_pointer.mettle -o $globalBadExe 2>&1 | Out-Null
+  & $CompilerPath --build --safe --release --allow-faults tests/test_safe_global_pointer.mettle -o $globalBadExe 2>&1 | Out-Null
   if ($LASTEXITCODE -ne 0) {
     throw "--safe build of test_safe_global_pointer failed"
   }
@@ -8887,7 +8942,7 @@ try {
   }
 
   $globalBaseExe = Join-Path $tmpDir "safe_global_pointer.base.exe"
-  & $CompilerPath --build --release tests/test_safe_global_pointer.mettle -o $globalBaseExe 2>&1 | Out-Null
+  & $CompilerPath --build --release --allow-faults tests/test_safe_global_pointer.mettle -o $globalBaseExe 2>&1 | Out-Null
   if ($LASTEXITCODE -ne 0) {
     throw "baseline build of test_safe_global_pointer failed"
   }
@@ -8931,7 +8986,7 @@ try {
   $stackBad = @("test_safe_stack_pointer", "test_safe_stack_neighbours")
   foreach ($case in $stackBad) {
     $safeExe = Join-Path $tmpDir "$case.safe.exe"
-    & $CompilerPath --build --safe --release "tests/$case.mettle" -o $safeExe 2>&1 | Out-Null
+    & $CompilerPath --build --safe --release --allow-faults "tests/$case.mettle" -o $safeExe 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
       throw "--safe build of $case failed"
     }
@@ -8997,7 +9052,7 @@ catch {
 # loud in the other (a correct program accused), so both are pinned here.
 try {
   $hoistExe = Join-Path $tmpDir "test_safe_hoist_branchy.exe"
-  & $CompilerPath --build --safe --release "tests/test_safe_hoist_branchy.mettle" -o $hoistExe 2>&1 | Out-Null
+  & $CompilerPath --build --safe --release --allow-faults "tests/test_safe_hoist_branchy.mettle" -o $hoistExe 2>&1 | Out-Null
   if ($LASTEXITCODE -ne 0) {
     throw "--safe build of test_safe_hoist_branchy failed"
   }
@@ -9096,7 +9151,7 @@ try {
   }
 
   $callShort = Join-Path $tmpDir "safe_call_short.exe"
-  & $CompilerPath --build --safe --release tests/test_safe_call_short.mettle -o $callShort 2>&1 | Out-Null
+  & $CompilerPath --build --safe --release --allow-faults tests/test_safe_call_short.mettle -o $callShort 2>&1 | Out-Null
   if ($LASTEXITCODE -ne 0) {
     throw "--safe build of test_safe_call_short failed"
   }
@@ -9289,9 +9344,9 @@ try {
   $builds = @()
   foreach ($shape in $shapes) {
     $builds += @{ File = $script:CompilerFullPath
-                  Args = @("--build", "--safe", "--release", "tests/$shape.mettle", "-o", (Join-Path $tmpDir "$shape.safe.exe")) }
+                  Args = @("--build", "--safe", "--release", "--allow-faults", "tests/$shape.mettle", "-o", (Join-Path $tmpDir "$shape.safe.exe")) }
     $builds += @{ File = $script:CompilerFullPath
-                  Args = @("--build", "--release", "tests/$shape.mettle", "-o", (Join-Path $tmpDir "$shape.base.exe")) }
+                  Args = @("--build", "--release", "--allow-faults", "tests/$shape.mettle", "-o", (Join-Path $tmpDir "$shape.base.exe")) }
   }
   $buildResults = Invoke-InParallel -Commands $builds
   for ($i = 0; $i -lt $shapes.Count; $i++) {
@@ -16335,7 +16390,7 @@ $total++
 try {
   if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
   $boundsExe = Join-Path $tmpDir "test_runtime_bounds_trace_coff.exe"
-  $boundsBuild = & $CompilerPath --build -s tests/test_crash_bounds_context.mettle -o $boundsExe 2>&1 | Out-String
+  $boundsBuild = & $CompilerPath --build -s --allow-faults tests/test_crash_bounds_context.mettle -o $boundsExe 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) {
     throw "Direct object runtime bounds trace build failed: $boundsBuild"
   }

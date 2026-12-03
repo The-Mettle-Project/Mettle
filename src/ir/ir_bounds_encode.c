@@ -1,0 +1,2126 @@
+#include "../common.h"
+#include "ir_bounds_internal.h"
+#include "ir_smt.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MAX_COUNTERS 8u
+
+typedef struct {
+  const char *name;
+  int size;
+  int is_unsigned;
+  int is_float;
+  int declared;
+  int parameter;
+  int addressed;
+  int escaped;
+  int object;
+  int crosses;
+  size_t origin;
+  size_t block;
+  size_t write_count;
+} Var;
+
+typedef struct {
+  int object;
+  int size;
+  long long offset;
+  BoundsValue value;
+  SmtTerm at;
+} Cell;
+
+#define SYMBOLIC_OFFSET 0x7fffffffffffffffll
+
+typedef struct {
+  Cell *items;
+  size_t count;
+  size_t cap;
+} Cells;
+
+typedef struct Edge {
+  size_t target;
+  SmtTerm reach;
+  BoundsValue *values;
+  Cells cells;
+  struct Edge *next;
+} Edge;
+
+typedef struct {
+  size_t end;
+  size_t test;
+  size_t id;
+} Here;
+
+typedef struct {
+  size_t var;
+  long long step;
+  BoundsValue entry;
+  BoundsValue value;
+} Counter;
+
+typedef struct {
+  Counter items[MAX_COUNTERS];
+  size_t count;
+} Counters;
+
+typedef struct {
+  BoundsFunction *out;
+  SmtCtx *ctx;
+  const IRFunction *fn;
+  const IRInstruction *insns;
+  size_t count;
+  Var *vars;
+  size_t var_count;
+  size_t var_cap;
+  size_t *buckets;
+  size_t bucket_count;
+  size_t *crossing;
+  size_t crossing_count;
+  size_t *target;
+  size_t *loop_end;
+  size_t *definition;
+  BoundsValue *values;
+  Cells cells;
+  Edge **edges;
+  SmtTerm reach;
+  SmtTerm trap;
+  Here *here;
+  size_t here_count;
+  size_t here_cap;
+  size_t active;
+  size_t pc;
+  SourceLocation marked;
+  int quiet;
+  int failed;
+} Enc;
+
+static SmtTerm word(Enc *e, uint64_t v) { return smt_bv_u64(e->ctx, 64, v); }
+
+static SmtTerm opaque(Enc *e, const char *prefix) {
+  return smt_fresh(e->ctx, prefix, smt_bv_sort(e->ctx, 64));
+}
+
+static BoundsValue plain(SmtTerm t) {
+  BoundsValue v = {BOUNDS_NO_OBJECT, t};
+  return v;
+}
+
+static BoundsValue pointing(int object, SmtTerm offset) {
+  BoundsValue v = {object, offset};
+  return v;
+}
+
+static int same_value(BoundsValue a, BoundsValue b) {
+  return a.object == b.object && a.term == b.term;
+}
+
+static int is_jump(const IRInstruction *insn) {
+  return insn->op == IR_OP_JUMP || insn->op == IR_OP_BRANCH_ZERO ||
+         insn->op == IR_OP_BRANCH_EQ;
+}
+
+static int is_name(const IROperand *op) {
+  return (op->kind == IR_OPERAND_TEMP || op->kind == IR_OPERAND_SYMBOL) &&
+         op->name;
+}
+
+static int is_marker(const IRInstruction *insn) {
+  return insn->op == IR_OP_NOP && insn->text && insn->argument_count == 3u &&
+         strncmp(insn->text, BOUNDS_MARKER_PREFIX,
+                 strlen(BOUNDS_MARKER_PREFIX)) == 0;
+}
+
+static size_t var_id(Enc *e, const char *name) {
+  if ((e->var_count + 1u) * 2u > e->bucket_count) {
+    size_t grown = e->bucket_count ? e->bucket_count * 2u : 64u;
+    size_t *buckets = calloc(grown, sizeof(size_t));
+    for (size_t i = 0; i < e->var_count; i++) {
+      size_t at = mettle_fnv1a_hash(e->vars[i].name) & (grown - 1u);
+      while (buckets[at]) {
+        at = (at + 1u) & (grown - 1u);
+      }
+      buckets[at] = i + 1u;
+    }
+    free(e->buckets);
+    e->buckets = buckets;
+    e->bucket_count = grown;
+  }
+  size_t at = mettle_fnv1a_hash(name) & (e->bucket_count - 1u);
+  while (e->buckets[at]) {
+    if (strcmp(e->vars[e->buckets[at] - 1u].name, name) == 0) {
+      return e->buckets[at] - 1u;
+    }
+    at = (at + 1u) & (e->bucket_count - 1u);
+  }
+  if (e->var_count == e->var_cap) {
+    e->var_cap = e->var_cap ? e->var_cap * 2u : 64u;
+    e->vars = realloc(e->vars, e->var_cap * sizeof(Var));
+    if (e->values) {
+      e->values = realloc(e->values, e->var_cap * sizeof(BoundsValue));
+    }
+  }
+  if (e->values) {
+    e->values[e->var_count] = plain(0);
+  }
+  Var *v = &e->vars[e->var_count];
+  memset(v, 0, sizeof(*v));
+  v->name = name;
+  v->object = BOUNDS_NO_OBJECT;
+  v->block = (size_t)-1;
+  e->buckets[at] = ++e->var_count;
+  return e->var_count - 1u;
+}
+
+static Var *var_of(Enc *e, const char *name) {
+  size_t id = var_id(e, name);
+  return &e->vars[id];
+}
+
+static void note_use(Enc *e, const IROperand *op, size_t block) {
+  if (!is_name(op)) {
+    return;
+  }
+  Var *v = var_of(e, op->name);
+  if (v->block == (size_t)-1) {
+    v->block = block;
+  } else if (v->block != block) {
+    v->crosses = 1;
+  }
+}
+
+static int is_float_type(const char *type) {
+  return type && (strcmp(type, "float32") == 0 || strcmp(type, "float64") == 0 ||
+                  strcmp(type, "float16") == 0 ||
+                  strcmp(type, "bfloat16") == 0);
+}
+
+static uint64_t aggregate_size(Enc *e, const char *type,
+                               const MtlcType *known) {
+  if (type && strcmp(type, "string") == 0) {
+    return 16;
+  }
+  if (known && known->size > 0 &&
+      (known->kind == MTLC_TYPE_STRUCT || known->kind == MTLC_TYPE_ARRAY ||
+       known->kind == MTLC_TYPE_TAGGED_ENUM)) {
+    return (uint64_t)known->size;
+  }
+  const MtlcType *named =
+      type ? ir_program_lookup_type(e->out->program, type) : NULL;
+  if (named && named->size > 0 &&
+      (named->kind == MTLC_TYPE_STRUCT || named->kind == MTLC_TYPE_ARRAY ||
+       named->kind == MTLC_TYPE_TAGGED_ENUM)) {
+    return (uint64_t)named->size;
+  }
+  const char *open = type ? strchr(type, '[') : NULL;
+  if (!open || open == type || open[1] == ']') {
+    return 0;
+  }
+  char element[64];
+  size_t length = (size_t)(open - type);
+  int size = 0, is_unsigned = 0;
+  if (length >= sizeof(element)) {
+    return 0;
+  }
+  memcpy(element, type, length);
+  element[length] = '\0';
+  if (strcmp(element, "float32") == 0) {
+    size = 4;
+  } else if (strcmp(element, "float64") == 0) {
+    size = 8;
+  } else if (!ir_smt_parse_scalar(element, &size, &is_unsigned)) {
+    const MtlcType *inner = ir_program_lookup_type(e->out->program, element);
+    size = inner ? (int)inner->size : 0;
+  }
+  uint64_t total = (uint64_t)size;
+  while (*open == '[') {
+    char *end = NULL;
+    unsigned long long n = strtoull(open + 1, &end, 10);
+    if (!end || *end != ']' || n == 0) {
+      return 0;
+    }
+    total *= n;
+    open = end + 1;
+  }
+  return *open == '\0' ? total : 0;
+}
+
+static int add_object(Enc *e, int kind, SmtTerm size, const char *name) {
+  BoundsFunction *f = e->out;
+  f->objects =
+      realloc(f->objects, (f->object_count + 1u) * sizeof(BoundsObject));
+  BoundsObject *o = &f->objects[f->object_count];
+  memset(o, 0, sizeof(*o));
+  o->kind = kind;
+  o->size = size;
+  o->name = name;
+  o->argument = -1;
+  return (int)f->object_count++;
+}
+
+static SmtTerm object_base(Enc *e, int object) {
+  BoundsObject *o = &e->out->objects[object];
+  if (!o->base) {
+    SmtTerm base = opaque(e, "o:base");
+    SmtTerm low = smt_mk2(e->ctx, SMT_K_BVULT, word(e, 65535), base);
+    SmtTerm high = smt_mk2(e->ctx, SMT_K_BVULT, base, word(e, 1ull << 47));
+    e->out->facts = smt_and(e->ctx, e->out->facts, smt_and(e->ctx, low, high));
+    o->base = base;
+  }
+  return o->base;
+}
+
+static SmtTerm as_word(Enc *e, BoundsValue v) {
+  if (v.object == BOUNDS_NO_OBJECT) {
+    return v.term;
+  }
+  return smt_mk2(e->ctx, SMT_K_BVADD, object_base(e, v.object), v.term);
+}
+
+static int cell_order(const Cell *a, int object, long long offset, SmtTerm at) {
+  if (a->object != object) {
+    return a->object < object ? -1 : 1;
+  }
+  if (a->offset != offset) {
+    return a->offset < offset ? -1 : 1;
+  }
+  return a->at < at ? -1 : a->at > at;
+}
+
+static size_t cell_position(const Cells *c, int object, long long offset,
+                            SmtTerm at) {
+  size_t low = 0, high = c->count;
+  while (low < high) {
+    size_t mid = (low + high) / 2u;
+    if (cell_order(&c->items[mid], object, offset, at) < 0) {
+      low = mid + 1u;
+    } else {
+      high = mid;
+    }
+  }
+  return low;
+}
+
+static void cell_insert(Cells *c, Cell cell) {
+  size_t at = cell_position(c, cell.object, cell.offset, cell.at);
+  if (c->count == c->cap) {
+    c->cap = c->cap ? c->cap * 2u : 16u;
+    c->items = realloc(c->items, c->cap * sizeof(Cell));
+  }
+  memmove(&c->items[at + 1u], &c->items[at], (c->count - at) * sizeof(Cell));
+  c->items[at] = cell;
+  c->count++;
+}
+
+static void kill_range(Enc *e, int object, long long offset, long long size) {
+  Cells *c = &e->cells;
+  size_t kept = 0;
+  for (size_t i = 0; i < c->count; i++) {
+    const Cell *cell = &c->items[i];
+    int hit = cell->object == object &&
+              (cell->at || (cell->offset < offset + size &&
+                            offset < cell->offset + cell->size));
+    if (!hit) {
+      c->items[kept++] = *cell;
+    }
+  }
+  c->count = kept;
+}
+
+static void kill_objects(Enc *e, int (*dies)(Enc *, int, const void *),
+                         const void *context) {
+  Cells *c = &e->cells;
+  size_t kept = 0;
+  for (size_t i = 0; i < c->count; i++) {
+    if (!dies(e, c->items[i].object, context)) {
+      c->items[kept++] = c->items[i];
+    }
+  }
+  c->count = kept;
+}
+
+static int dies_unless_private(Enc *e, int object, const void *context) {
+  (void)context;
+  const BoundsObject *o = &e->out->objects[object];
+  return !o->is_private && o->kind != BOUNDS_LITERAL;
+}
+
+static int dies_always(Enc *e, int object, const void *context) {
+  (void)e;
+  (void)object;
+  (void)context;
+  return 1;
+}
+
+static int dies_if_same(Enc *e, int object, const void *context) {
+  (void)e;
+  return object == *(const int *)context;
+}
+
+static int dies_by_alias(Enc *e, int object, const void *context) {
+  const BoundsObject *o = &e->out->objects[object];
+  int stored = *(const int *)context;
+  if (object == stored) {
+    return 0;
+  }
+  return o->kind == BOUNDS_PARAMETER ||
+         (o->kind == BOUNDS_GLOBAL &&
+          e->out->objects[stored].kind == BOUNDS_PARAMETER);
+}
+
+static void forget_shared_memory(Enc *e) {
+  kill_objects(e, dies_unless_private, NULL);
+}
+
+static BoundsValue load_cell(Enc *e, BoundsValue address, int size,
+                             int is_unsigned) {
+  uint64_t words[4] = {0};
+  int known = address.object != BOUNDS_NO_OBJECT &&
+              smt_term_is_const(e->ctx, address.term) &&
+              smt_term_const_words(e->ctx, address.term, words);
+  int symbolic = address.object != BOUNDS_NO_OBJECT && !known;
+  long long offset = known ? (long long)words[0] : SYMBOLIC_OFFSET;
+  SmtTerm at = symbolic ? address.term : 0;
+  if (known || symbolic) {
+    size_t i = cell_position(&e->cells, address.object, offset, at);
+    const Cell *cell = i < e->cells.count ? &e->cells.items[i] : NULL;
+    if (cell && cell->object == address.object && cell->offset == offset &&
+        cell->at == at && cell->size == size) {
+      BoundsValue held = cell->value;
+      return held.object == BOUNDS_NO_OBJECT
+                 ? plain(ir_smt_narrow(e->ctx, held.term, size, is_unsigned))
+                 : held;
+    }
+  }
+  BoundsValue fresh =
+      plain(ir_smt_narrow(e->ctx, opaque(e, "o:load"), size, is_unsigned));
+  if (known) {
+    kill_range(e, address.object, offset, size);
+  }
+  if (known || symbolic) {
+    Cell cell = {address.object, size, offset, fresh, at};
+    cell_insert(&e->cells, cell);
+  }
+  return fresh;
+}
+
+static void note_write(Enc *e, int object) {
+  if (e->quiet) {
+    return;
+  }
+  if (object == BOUNDS_NO_OBJECT) {
+    e->out->writes_shared = 1;
+    return;
+  }
+  const BoundsObject *o = &e->out->objects[object];
+  if (o->argument >= 0) {
+    e->out->writes_argument[o->argument] = 1;
+  } else if (o->kind == BOUNDS_GLOBAL) {
+    e->out->writes_shared = 1;
+  }
+}
+
+static void store_cell(Enc *e, BoundsValue address, int size,
+                       BoundsValue value) {
+  uint64_t words[4] = {0};
+  note_write(e, address.object);
+  if (address.object == BOUNDS_NO_OBJECT) {
+    forget_shared_memory(e);
+    return;
+  }
+  kill_objects(e, dies_by_alias, &address.object);
+  if (!smt_term_is_const(e->ctx, address.term) ||
+      !smt_term_const_words(e->ctx, address.term, words)) {
+    Cell cell = {address.object, size, SYMBOLIC_OFFSET, value, address.term};
+    kill_objects(e, dies_if_same, &address.object);
+    cell_insert(&e->cells, cell);
+    return;
+  }
+  Cell cell = {address.object, size, (long long)words[0], value, 0};
+  kill_range(e, address.object, cell.offset, size);
+  cell_insert(&e->cells, cell);
+}
+
+static void copy_cells(Enc *e, int to, BoundsValue from, uint64_t size) {
+  uint64_t words[4] = {0};
+  Cells held = {0};
+  int known = from.object != BOUNDS_NO_OBJECT &&
+              smt_term_is_const(e->ctx, from.term) &&
+              smt_term_const_words(e->ctx, from.term, words);
+  long long base = (long long)words[0];
+  for (size_t i = 0; known && i < e->cells.count; i++) {
+    Cell cell = e->cells.items[i];
+    if (cell.object == from.object && !cell.at && cell.offset >= base &&
+        cell.offset + cell.size <= base + (long long)size) {
+      cell.object = to;
+      cell.offset -= base;
+      cell_insert(&held, cell);
+    }
+  }
+  kill_objects(e, dies_if_same, &to);
+  for (size_t i = 0; i < held.count; i++) {
+    cell_insert(&e->cells, held.items[i]);
+  }
+  free(held.items);
+}
+
+static int global_object(Enc *e, Var *v, const IRModuleSymbol **out) {
+  const IRModuleSymbol *sym = ir_program_lookup_symbol(e->out->program, v->name);
+  *out = sym;
+  if (!sym || sym->kind != IR_MODSYM_VARIABLE || !sym->type ||
+      sym->type->size == 0) {
+    return BOUNDS_NO_OBJECT;
+  }
+  if (v->object == BOUNDS_NO_OBJECT) {
+    v->object = add_object(e, BOUNDS_GLOBAL,
+                           word(e, (uint64_t)sym->type->size), v->name);
+  }
+  return v->object;
+}
+
+static int scalar_shape(const MtlcType *t, int *size, int *is_unsigned) {
+  switch (t->kind) {
+  case MTLC_TYPE_INT8:
+  case MTLC_TYPE_INT16:
+  case MTLC_TYPE_INT32:
+  case MTLC_TYPE_INT64:
+  case MTLC_TYPE_ENUM:
+    *is_unsigned = 0;
+    break;
+  case MTLC_TYPE_UINT8:
+  case MTLC_TYPE_UINT16:
+  case MTLC_TYPE_UINT32:
+  case MTLC_TYPE_UINT64:
+  case MTLC_TYPE_BOOL:
+  case MTLC_TYPE_POINTER:
+    *is_unsigned = 1;
+    break;
+  default:
+    return 0;
+  }
+  *size = (int)t->size;
+  return 1;
+}
+
+static BoundsValue read_symbol(Enc *e, size_t id, int is_symbol) {
+  Var *v = &e->vars[id];
+  if (is_symbol && !v->declared && !v->parameter) {
+    const IRModuleSymbol *sym = NULL;
+    int size = 0, is_unsigned = 0;
+    int object = global_object(e, v, &sym);
+    if (sym && sym->kind == IR_MODSYM_CONSTANT) {
+      return plain(smt_bv_i64(e->ctx, 64, sym->const_value));
+    }
+    if (object == BOUNDS_NO_OBJECT) {
+      return plain(opaque(e, "o:global"));
+    }
+    if (!scalar_shape(sym->type, &size, &is_unsigned)) {
+      return pointing(object, word(e, 0));
+    }
+    return load_cell(e, pointing(object, word(e, 0)), size, is_unsigned);
+  }
+  if (v->object != BOUNDS_NO_OBJECT) {
+    BoundsValue address = pointing(v->object, word(e, 0));
+    return v->addressed && v->size
+               ? load_cell(e, address, v->size, v->is_unsigned)
+               : address;
+  }
+  if (!e->values[id].term) {
+    e->values[id] = plain(ir_smt_narrow(e->ctx, opaque(e, "o:undefined"),
+                                        v->size, v->is_unsigned));
+  }
+  return e->values[id];
+}
+
+static BoundsValue read_operand(Enc *e, const IROperand *op) {
+  switch (op->kind) {
+  case IR_OPERAND_INT:
+    return plain(smt_bv_i64(e->ctx, 64, op->int_value));
+  case IR_OPERAND_TEMP:
+  case IR_OPERAND_SYMBOL:
+    if (op->name) {
+      return read_symbol(e, var_id(e, op->name),
+                         op->kind == IR_OPERAND_SYMBOL);
+    }
+    break;
+  case IR_OPERAND_STRING: {
+    uint64_t length = (uint64_t)ir_operand_string_length(op);
+    int bytes = add_object(e, BOUNDS_LITERAL, word(e, length + 1u), NULL);
+    int record = add_object(e, BOUNDS_LITERAL, word(e, 16), NULL);
+    Cell chars = {record, 8, 0, pointing(bytes, word(e, 0)), 0};
+    Cell count = {record, 8, 8, plain(word(e, length)), 0};
+    cell_insert(&e->cells, chars);
+    cell_insert(&e->cells, count);
+    return pointing(record, word(e, 0));
+  }
+  default:
+    break;
+  }
+  return plain(opaque(e, "o:operand"));
+}
+
+static SmtTerm read_word(Enc *e, const IROperand *op) {
+  return as_word(e, read_operand(e, op));
+}
+
+static void write_operand(Enc *e, const IROperand *dest, BoundsValue value) {
+  if (!is_name(dest)) {
+    return;
+  }
+  size_t id = var_id(e, dest->name);
+  Var *v = &e->vars[id];
+  int is_symbol = dest->kind == IR_OPERAND_SYMBOL;
+  if (is_symbol && !v->declared && !v->parameter) {
+    const IRModuleSymbol *sym = NULL;
+    int size = 0, is_unsigned = 0;
+    int object = global_object(e, v, &sym);
+    note_write(e, object);
+    if (object == BOUNDS_NO_OBJECT) {
+      forget_shared_memory(e);
+    } else if (scalar_shape(sym->type, &size, &is_unsigned)) {
+      store_cell(e, pointing(object, word(e, 0)), size, value);
+    } else {
+      kill_objects(e, dies_if_same, &object);
+    }
+    return;
+  }
+  if (v->object != BOUNDS_NO_OBJECT) {
+    if (v->addressed && v->size) {
+      store_cell(e, pointing(v->object, word(e, 0)), v->size, value);
+      return;
+    }
+    uint64_t words[4] = {0};
+    SmtTerm size = e->out->objects[v->object].size;
+    note_write(e, v->object);
+    if (size && smt_term_const_words(e->ctx, size, words)) {
+      copy_cells(e, v->object, value, words[0]);
+    } else {
+      kill_objects(e, dies_if_same, &v->object);
+    }
+    return;
+  }
+  if (value.object == BOUNDS_NO_OBJECT) {
+    value.term = ir_smt_narrow(e->ctx, value.term, v->size, v->is_unsigned);
+  }
+  e->values[id] = value;
+}
+
+static SmtTerm nonzero(Enc *e, BoundsValue v) {
+  if (v.object != BOUNDS_NO_OBJECT) {
+    int kind = e->out->objects[v.object].kind;
+    if (kind == BOUNDS_LOCAL || kind == BOUNDS_GLOBAL ||
+        kind == BOUNDS_LITERAL) {
+      return smt_true(e->ctx);
+    }
+  }
+  return smt_not(e->ctx, smt_eq(e->ctx, as_word(e, v), word(e, 0)));
+}
+
+static SmtTerm bool_word(Enc *e, SmtTerm b) {
+  return smt_ite(e->ctx, b, word(e, 1), word(e, 0));
+}
+
+static BoundsSite *add_site(Enc *e, SmtTerm index, SmtTerm extent,
+                            uint64_t width) {
+  BoundsFunction *f = e->out;
+  if (f->site_count == f->site_cap) {
+    f->site_cap = f->site_cap ? f->site_cap * 2u : 32u;
+    f->sites = realloc(f->sites, f->site_cap * sizeof(BoundsSite));
+  }
+  BoundsSite *site = &f->sites[f->site_count++];
+  memset(site, 0, sizeof(*site));
+  site->reach = e->reach;
+  site->trap = e->trap;
+  site->index = index;
+  site->extent = extent;
+  site->width = width;
+  site->object = BOUNDS_NO_OBJECT;
+  site->function = e->fn->name;
+  site->location = e->insns[e->pc].location;
+  site->loop = e->active;
+  return site;
+}
+
+static int inside_for_sure(Enc *e, SmtTerm offset, SmtTerm size, int width) {
+  uint64_t o[4] = {0}, s[4] = {0};
+  return smt_term_is_const(e->ctx, offset) && smt_term_is_const(e->ctx, size) &&
+         smt_term_const_words(e->ctx, offset, o) &&
+         smt_term_const_words(e->ctx, size, s) && o[0] < s[0] &&
+         (uint64_t)width <= s[0] - o[0];
+}
+
+static void note_access(Enc *e, BoundsValue address, long long width) {
+  if (e->quiet || address.object == BOUNDS_NO_OBJECT || width <= 0) {
+    return;
+  }
+  const BoundsObject *o = &e->out->objects[address.object];
+  if (o->size && inside_for_sure(e, address.term, o->size, (int)width)) {
+    return;
+  }
+  if (!o->size && o->kind != BOUNDS_PARAMETER) {
+    return;
+  }
+  const SourceLocation *here = &e->insns[e->pc].location;
+  if (o->kind != BOUNDS_PARAMETER && e->marked.line == here->line &&
+      e->marked.column == here->column && e->marked.filename == here->filename) {
+    return;
+  }
+  BoundsSite *site = add_site(e, address.term, o->size, (uint64_t)width);
+  site->object = address.object;
+  site->object_name = o->name;
+}
+
+static void note_marker(Enc *e, const IRInstruction *insn) {
+  if (e->quiet) {
+    return;
+  }
+  e->marked = insn->location;
+  SmtTerm index = read_word(e, &insn->arguments[0]);
+  BoundsValue extent = read_operand(e, &insn->arguments[1]);
+  if (strcmp(insn->text, IR_BOUNDS_MARKER_RECORD) == 0) {
+    if (extent.object != BOUNDS_NO_OBJECT) {
+      extent.term = smt_mk2(e->ctx, SMT_K_BVADD, extent.term, word(e, 8));
+      extent = load_cell(e, extent, 8, 0);
+    } else {
+      extent = plain(opaque(e, "o:length"));
+    }
+  }
+  BoundsSite *site = add_site(e, index, as_word(e, extent), 0);
+  site->text = insn->arguments[2].name;
+}
+
+static size_t temp_def(Enc *e, size_t lo, size_t hi, const char *name) {
+  for (size_t pc = hi; pc > lo; pc--) {
+    const IRInstruction *insn = &e->insns[pc - 1u];
+    if (insn->op != IR_OP_STORE && insn->dest.kind == IR_OPERAND_TEMP &&
+        insn->dest.name && strcmp(insn->dest.name, name) == 0) {
+      return pc - 1u;
+    }
+  }
+  return (size_t)-1;
+}
+
+static int keeps_width(const IRInstruction *insn, int width) {
+  int size = 0, is_unsigned = 0;
+  if (insn->op == IR_OP_ASSIGN) {
+    return 1;
+  }
+  if (insn->op != IR_OP_CAST || insn->is_float || !insn->text) {
+    return 0;
+  }
+  size_t n = strlen(insn->text);
+  if (width == 8 && n && insn->text[n - 1u] == '*') {
+    return 1;
+  }
+  return ir_smt_parse_scalar(insn->text, &size, &is_unsigned) && size >= width;
+}
+
+static size_t traced_var(Enc *e, size_t lo, size_t hi, const IROperand *op,
+                         int width) {
+  while (is_name(op)) {
+    if (op->kind == IR_OPERAND_SYMBOL) {
+      return var_id(e, op->name);
+    }
+    size_t def = temp_def(e, lo, hi, op->name);
+    if (def == (size_t)-1 || !keeps_width(&e->insns[def], width)) {
+      break;
+    }
+    op = &e->insns[def].lhs;
+    hi = def;
+  }
+  return (size_t)-1;
+}
+
+static int counter_step(Enc *e, size_t header, size_t at, size_t id,
+                        long long *step) {
+  int width = e->vars[id].size ? e->vars[id].size : 8;
+  for (;;) {
+    const IRInstruction *insn = &e->insns[at];
+    if (insn->op == IR_OP_BINARY && insn->text && !insn->is_float) {
+      int minus = strcmp(insn->text, "-") == 0;
+      if (!minus && strcmp(insn->text, "+") != 0) {
+        return 0;
+      }
+      if (insn->rhs.kind == IR_OPERAND_INT &&
+          traced_var(e, header, at, &insn->lhs, width) == id) {
+        *step = minus ? -insn->rhs.int_value : insn->rhs.int_value;
+      } else if (!minus && insn->lhs.kind == IR_OPERAND_INT &&
+                 traced_var(e, header, at, &insn->rhs, width) == id) {
+        *step = insn->lhs.int_value;
+      } else {
+        return 0;
+      }
+      return *step != 0 && *step > -(1ll << 30) && *step < (1ll << 30);
+    }
+    if (!keeps_width(insn, width) || insn->lhs.kind != IR_OPERAND_TEMP ||
+        !insn->lhs.name) {
+      return 0;
+    }
+    at = temp_def(e, header, at, insn->lhs.name);
+    if (at == (size_t)-1) {
+      return 0;
+    }
+  }
+}
+
+static int runs_every_pass(Enc *e, size_t header, size_t end, size_t write) {
+  for (size_t pc = header + 1u; pc < write; pc++) {
+    if (e->insns[pc].op == IR_OP_LABEL && e->loop_end[pc] >= write) {
+      return 0;
+    }
+    if (is_jump(&e->insns[pc]) && e->target[pc] > write &&
+        e->target[pc] <= end) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static size_t writes_between(Enc *e, size_t lo, size_t hi, const char *name) {
+  size_t count = 0;
+  for (size_t pc = lo; pc <= hi; pc++) {
+    const IRInstruction *insn = &e->insns[pc];
+    count += insn->op != IR_OP_STORE && insn->op != IR_OP_NOP &&
+             is_name(&insn->dest) && strcmp(insn->dest.name, name) == 0;
+  }
+  return count;
+}
+
+static void find_counters(Enc *e, size_t header, size_t end, Counters *out) {
+  size_t back = 0;
+  for (size_t pc = header; pc <= end; pc++) {
+    back += is_jump(&e->insns[pc]) && e->target[pc] == header;
+  }
+  for (size_t pc = header + 1u; back == 1u && pc <= end; pc++) {
+    const IRInstruction *insn = &e->insns[pc];
+    if (out->count == MAX_COUNTERS || insn->dest.kind != IR_OPERAND_SYMBOL ||
+        !insn->dest.name ||
+        (insn->op != IR_OP_ASSIGN && insn->op != IR_OP_CAST &&
+         insn->op != IR_OP_BINARY)) {
+      continue;
+    }
+    size_t id = var_id(e, insn->dest.name);
+    const Var *v = &e->vars[id];
+    long long step = 0;
+    if ((!v->declared && !v->parameter) || v->object != BOUNDS_NO_OBJECT ||
+        v->is_float || writes_between(e, header, end, insn->dest.name) != 1u ||
+        !counter_step(e, header, pc, id, &step) ||
+        !runs_every_pass(e, header, end, pc)) {
+      continue;
+    }
+    Counter *c = &out->items[out->count++];
+    c->var = id;
+    c->step = step;
+    c->entry = read_symbol(e, id, 1);
+  }
+}
+
+static const Counter *counter_of(const Counters *all, size_t id) {
+  for (size_t i = 0; i < all->count; i++) {
+    if (all->items[i].var == id) {
+      return &all->items[i];
+    }
+  }
+  return NULL;
+}
+
+static int touches_memory(const IRInstruction *insn) {
+  switch (insn->op) {
+  case IR_OP_NOP:
+  case IR_OP_LABEL:
+  case IR_OP_JUMP:
+  case IR_OP_BRANCH_ZERO:
+  case IR_OP_BRANCH_EQ:
+  case IR_OP_DECLARE_LOCAL:
+  case IR_OP_ASSIGN:
+  case IR_OP_ADDRESS_OF:
+  case IR_OP_LOAD:
+  case IR_OP_BINARY:
+  case IR_OP_UNARY:
+  case IR_OP_RETURN:
+  case IR_OP_CAST:
+  case IR_OP_SELECT:
+  case IR_OP_SAFETY_CHECK:
+    return 0;
+  case IR_OP_CALL:
+    return !insn->text || (!bounds_is_trap(insn->text) &&
+                           strncmp(insn->text, "__mettle_", 9) != 0);
+  default:
+    return 1;
+  }
+}
+
+static int is_allocator(const char *name) {
+  return strcmp(name, "malloc") == 0 || strcmp(name, "calloc") == 0 ||
+         strcmp(name, "free") == 0;
+}
+
+static int known_memory_op(const IRInstruction *insn) {
+  return insn->op == IR_OP_STORE || insn->op == IR_OP_CALL ||
+         insn->op == IR_OP_CALL_INDIRECT || insn->op == IR_OP_NEW;
+}
+
+static size_t origin_of(Enc *e, const IROperand *op) {
+  return is_name(op) ? var_of(e, op->name)->origin : 0;
+}
+
+static void regions_written(Enc *e, size_t lo, size_t hi,
+                            unsigned char *written, int *changes) {
+  memset(written, 0, e->var_count);
+  *changes = 0;
+  for (size_t pc = lo; pc <= hi; pc++) {
+    const IRInstruction *insn = &e->insns[pc];
+    if (touches_memory(insn) && !known_memory_op(insn)) {
+      *changes = 1;
+      memset(written, 1, e->var_count);
+      return;
+    }
+    if (insn->op == IR_OP_CALL && touches_memory(insn) &&
+        !is_allocator(insn->text)) {
+      const BoundsSummary *s =
+          bounds_summary_of(e->out->summaries, insn->text);
+      int known = s && s->ready && s->parameter_count == insn->argument_count;
+      *changes |= !known || s->writes_shared;
+      for (size_t a = 0; known && a < insn->argument_count; a++) {
+        size_t origin = origin_of(e, &insn->arguments[a]);
+        if (s->writes_argument[a] && origin) {
+          written[origin - 1u] = 1;
+        } else if (s->writes_argument[a]) {
+          *changes = 1;
+        }
+      }
+    } else if (insn->op == IR_OP_STORE) {
+      size_t origin = origin_of(e, &insn->dest);
+      if (origin) {
+        written[origin - 1u] = 1;
+      } else {
+        *changes = 1;
+      }
+    } else if (touches_memory(insn)) {
+      *changes = 1;
+    }
+    if (insn->op != IR_OP_STORE && insn->op != IR_OP_NOP &&
+        is_name(&insn->dest)) {
+      written[var_id(e, insn->dest.name)] = 1;
+    }
+  }
+}
+
+typedef struct {
+  const unsigned char *written;
+  int changes;
+} LoopKill;
+
+static int dies_in_loop(Enc *e, int object, const void *context) {
+  const LoopKill *kill = context;
+  const BoundsObject *o = &e->out->objects[object];
+  if (o->kind == BOUNDS_LITERAL) {
+    return 0;
+  }
+  for (size_t i = 0; i < e->var_count; i++) {
+    if (e->vars[i].object == object && kill->written[i]) {
+      return 1;
+    }
+  }
+  return kill->changes && !o->is_private;
+}
+
+static int head_value_stays(Enc *e, size_t header, size_t end, size_t test,
+                            const Counters *counters, const IROperand *op,
+                            const LoopKill *kill) {
+  if (!is_name(op)) {
+    return 1;
+  }
+  size_t id = var_id(e, op->name);
+  const Var *v = &e->vars[id];
+  if (op->kind == IR_OPERAND_TEMP) {
+    return temp_def(e, header, test, op->name) != (size_t)-1 ||
+           writes_between(e, header, end, op->name) == 0;
+  }
+  if (!v->declared && !v->parameter) {
+    return !kill->changes && !kill->written[id];
+  }
+  if (v->object != BOUNDS_NO_OBJECT) {
+    return !kill->written[id] &&
+           (!kill->changes || e->out->objects[v->object].is_private);
+  }
+  return counter_of(counters, id) || !kill->written[id];
+}
+
+static int head_step_stays(Enc *e, size_t header, size_t end, size_t test,
+                           size_t pc, const Counters *counters,
+                           const LoopKill *kill) {
+  const IRInstruction *insn = &e->insns[pc];
+  if (insn->op == IR_OP_NOP) {
+    return 1;
+  }
+  if (insn->dest.kind != IR_OPERAND_TEMP) {
+    return 0;
+  }
+  size_t origin;
+  switch (insn->op) {
+  case IR_OP_ADDRESS_OF:
+    return 1;
+  case IR_OP_LOAD:
+    origin = origin_of(e, &insn->lhs);
+    return !kill->changes ||
+           (origin && !e->vars[origin - 1u].escaped &&
+            !kill->written[origin - 1u]);
+  case IR_OP_ASSIGN:
+  case IR_OP_CAST:
+  case IR_OP_BINARY:
+  case IR_OP_UNARY:
+    return !insn->is_float &&
+           head_value_stays(e, header, end, test, counters, &insn->lhs, kill) &&
+           head_value_stays(e, header, end, test, counters, &insn->rhs, kill);
+  default:
+    return 0;
+  }
+}
+
+static int test_is_monotone(Enc *e, size_t header, size_t test,
+                            const Counters *counters) {
+  const IROperand *lhs = &e->insns[test].lhs;
+  size_t def = lhs->kind == IR_OPERAND_TEMP && lhs->name
+                   ? temp_def(e, header, test, lhs->name)
+                   : (size_t)-1;
+  if (def == (size_t)-1) {
+    return 0;
+  }
+  const IRInstruction *cmp = &e->insns[def];
+  if (cmp->op != IR_OP_BINARY || !cmp->text || cmp->is_float ||
+      (cmp->text[0] != '<' && cmp->text[0] != '>') ||
+      (cmp->text[1] != '\0' && strcmp(cmp->text + 1, "=") != 0)) {
+    return 0;
+  }
+  const Counter *left =
+      counter_of(counters, traced_var(e, header, def, &cmp->lhs, 1));
+  const Counter *right =
+      counter_of(counters, traced_var(e, header, def, &cmp->rhs, 1));
+  if ((left == NULL) == (right == NULL)) {
+    return 0;
+  }
+  long long step = left ? left->step : -right->step;
+  return cmp->text[0] == '<' ? step > 0 : step < 0;
+}
+
+static size_t head_test(Enc *e, size_t header, size_t end,
+                        const Counters *counters, const LoopKill *kill) {
+  size_t test = header + 1u;
+  while (test <= end && e->insns[test].op != IR_OP_BRANCH_ZERO) {
+    if (is_jump(&e->insns[test]) || e->insns[test].op == IR_OP_LABEL) {
+      return 0;
+    }
+    test++;
+  }
+  if (test > end || e->target[test] <= end || e->target[test] >= e->count) {
+    return 0;
+  }
+  for (size_t pc = header + 1u; pc < test; pc++) {
+    if (!head_step_stays(e, header, end, test, pc, counters, kill)) {
+      return 0;
+    }
+  }
+  return test_is_monotone(e, header, test, counters) ? test : 0;
+}
+
+static void step(Enc *e, size_t pc);
+
+static BoundsValue shifted(Enc *e, const Counter *c, BoundsValue from,
+                           long long by) {
+  const Var *v = &e->vars[c->var];
+  SmtTerm t = smt_mk2(e->ctx, SMT_K_BVADD, from.term,
+                      smt_bv_i64(e->ctx, 64, by));
+  if (from.object == BOUNDS_NO_OBJECT) {
+    t = ir_smt_narrow(e->ctx, t, v->size, v->is_unsigned);
+  }
+  return pointing(from.object, t);
+}
+
+static SmtTerm eval_head(Enc *e, size_t header, size_t test,
+                         const Counters *counters, int which) {
+  BoundsValue *saved = malloc(e->var_count * sizeof(BoundsValue));
+  memcpy(saved, e->values, e->var_count * sizeof(BoundsValue));
+  SmtTerm saved_reach = e->reach, saved_trap = e->trap;
+  size_t saved_pc = e->pc;
+  for (size_t i = 0; i < counters->count; i++) {
+    const Counter *c = &counters->items[i];
+    e->values[c->var] = which == 0   ? c->value
+                        : which == 1 ? shifted(e, c, c->value, c->step)
+                        : which == 2 ? shifted(e, c, c->value, -c->step)
+                                     : c->entry;
+  }
+  e->quiet++;
+  for (size_t pc = header + 1u; pc < test; pc++) {
+    e->pc = pc;
+    step(e, pc);
+  }
+  SmtTerm out = nonzero(e, read_operand(e, &e->insns[test].lhs));
+  e->quiet--;
+  memcpy(e->values, saved, e->var_count * sizeof(BoundsValue));
+  free(saved);
+  e->reach = saved_reach;
+  e->trap = saved_trap;
+  e->pc = saved_pc;
+  return out;
+}
+
+static SmtTerm counter_in_range(Enc *e, const Counter *c) {
+  const Var *v = &e->vars[c->var];
+  SmtTerm fits = smt_true(e->ctx);
+  int is_unsigned = v->is_unsigned && c->entry.object == BOUNDS_NO_OBJECT;
+  if (c->entry.object == BOUNDS_NO_OBJECT) {
+    fits = smt_eq(e->ctx,
+                  ir_smt_narrow(e->ctx, c->value.term, v->size, v->is_unsigned),
+                  c->value.term);
+  }
+  SmtKind le = is_unsigned ? SMT_K_BVULE : SMT_K_BVSLE;
+  SmtTerm low = c->step > 0 ? c->entry.term : c->value.term;
+  SmtTerm high = c->step > 0 ? c->value.term : c->entry.term;
+  return smt_and(e->ctx, fits, smt_mk2(e->ctx, le, low, high));
+}
+
+static void havoc_loop(Enc *e, const LoopKill *kill) {
+  kill_objects(e, dies_in_loop, kill);
+  for (size_t i = 0; i < e->var_count; i++) {
+    if (kill->written[i] && e->vars[i].crosses &&
+        e->vars[i].object == BOUNDS_NO_OBJECT) {
+      e->values[i] = plain(ir_smt_narrow(e->ctx, opaque(e, "h:loop"),
+                                         e->vars[i].size,
+                                         e->vars[i].is_unsigned));
+    }
+  }
+}
+
+static void enter_loop(Enc *e, size_t header, size_t end) {
+  BoundsFunction *f = e->out;
+  f->loops = realloc(f->loops, (f->loop_count + 1u) * sizeof(BoundsLoop));
+  size_t id = ++f->loop_count;
+  memset(&f->loops[id - 1u], 0, sizeof(BoundsLoop));
+  f->loops[id - 1u].entry_reach = e->reach;
+  f->loops[id - 1u].parent = e->active;
+  f->loops[id - 1u].valid = smt_true(e->ctx);
+  e->active = id;
+  if (e->here_count == e->here_cap) {
+    e->here_cap = e->here_cap ? e->here_cap * 2u : 8u;
+    e->here = realloc(e->here, e->here_cap * sizeof(Here));
+  }
+  Here *here = &e->here[e->here_count++];
+  here->end = end;
+  here->test = (size_t)-1;
+  here->id = id;
+
+  unsigned char *written = malloc(e->var_count ? e->var_count : 1u);
+  LoopKill kill = {written, 0};
+  regions_written(e, header, end, written, &kill.changes);
+  Counters counters;
+  memset(&counters, 0, sizeof(counters));
+  find_counters(e, header, end, &counters);
+  havoc_loop(e, &kill);
+  if (counters.count) {
+    SmtCtx *ctx = e->ctx;
+    size_t test = head_test(e, header, end, &counters, &kill);
+    SmtTerm pass = opaque(e, "k:pass");
+    SmtTerm valid = smt_mk2(ctx, SMT_K_BVULE, pass, word(e, 1ull << 32));
+    for (size_t i = 0; i < counters.count; i++) {
+      Counter *c = &counters.items[i];
+      SmtTerm moved = smt_mk2(ctx, SMT_K_BVMUL, pass,
+                              smt_bv_i64(ctx, 64, c->step));
+      c->value = pointing(c->entry.object,
+                          smt_mk2(ctx, SMT_K_BVADD, c->entry.term, moved));
+      valid = smt_and(ctx, valid, counter_in_range(e, c));
+      e->values[c->var] = c->value;
+    }
+    BoundsLoop *loop = &f->loops[id - 1u];
+    loop->pass = pass;
+    if (test) {
+      SmtTerm here_holds = eval_head(e, header, test, &counters, 0);
+      SmtTerm next_holds = eval_head(e, header, test, &counters, 1);
+      SmtTerm before = eval_head(e, header, test, &counters, 2);
+      SmtTerm first = eval_head(e, header, test, &counters, 3);
+      loop = &f->loops[id - 1u];
+      loop->test_here = here_holds;
+      loop->test_next = next_holds;
+      loop->counted = 1;
+      here->test = test;
+      valid = smt_and(ctx, valid,
+                      smt_or(ctx, smt_eq(ctx, pass, word(e, 0)),
+                             smt_and(ctx, first, before)));
+    }
+    loop->valid = valid;
+    e->reach = smt_and(ctx, e->reach, valid);
+  }
+  free(written);
+}
+
+static void leave_loops(Enc *e, size_t pc) {
+  while (e->here_count && e->here[e->here_count - 1u].end < pc) {
+    e->active = e->out->loops[e->here[e->here_count - 1u].id - 1u].parent;
+    e->here_count--;
+  }
+}
+
+static void loop_exit(Enc *e, size_t id, SmtTerm reach) {
+  BoundsLoop *l = &e->out->loops[id - 1u];
+  l->exits = realloc(l->exits, (l->exit_count + 1u) * sizeof(SmtTerm));
+  l->exits[l->exit_count++] = reach;
+}
+
+static void jump_out(Enc *e, size_t target, SmtTerm reach) {
+  if (e->quiet || reach == smt_false(e->ctx)) {
+    return;
+  }
+  for (size_t i = e->here_count; i > 0; i--) {
+    const Here *here = &e->here[i - 1u];
+    if (here->end < target && here->test != e->pc) {
+      loop_exit(e, here->id, reach);
+    }
+  }
+}
+
+static void call_may_exit(Enc *e) {
+  for (size_t id = e->quiet ? 0 : e->active; id;
+       id = e->out->loops[id - 1u].parent) {
+    loop_exit(e, id, e->reach);
+  }
+}
+
+static void add_edge(Enc *e, size_t pc, SmtTerm condition) {
+  size_t target = e->target[pc];
+  SmtTerm reach = smt_and(e->ctx, e->reach, condition);
+  if (target >= e->count || target <= pc || reach == smt_false(e->ctx)) {
+    return;
+  }
+  jump_out(e, target, reach);
+  Edge *edge = malloc(sizeof(Edge));
+  edge->target = target;
+  edge->reach = reach;
+  edge->values = malloc((e->crossing_count + 1u) * sizeof(BoundsValue));
+  for (size_t i = 0; i < e->crossing_count; i++) {
+    edge->values[i] = e->values[e->crossing[i]];
+  }
+  edge->cells.count = edge->cells.cap = e->cells.count;
+  edge->cells.items = malloc((e->cells.count + 1u) * sizeof(Cell));
+  memcpy(edge->cells.items, e->cells.items, e->cells.count * sizeof(Cell));
+  edge->next = e->edges[target];
+  e->edges[target] = edge;
+}
+
+static BoundsValue merged(Enc *e, SmtTerm when, BoundsValue a, BoundsValue b) {
+  if (same_value(a, b) || !b.term) {
+    return b;
+  }
+  if (!a.term) {
+    return a;
+  }
+  if (a.object != b.object) {
+    return plain(smt_ite(e->ctx, when, as_word(e, a), as_word(e, b)));
+  }
+  return pointing(a.object, smt_ite(e->ctx, when, a.term, b.term));
+}
+
+static void merge_cells(Enc *e, const Edge *edge) {
+  Cells out = {0};
+  size_t i = 0, j = 0;
+  while (i < e->cells.count && j < edge->cells.count) {
+    Cell a = e->cells.items[i];
+    const Cell *b = &edge->cells.items[j];
+    int order = cell_order(&a, b->object, b->offset, b->at);
+    if (order < 0) {
+      i++;
+    } else if (order > 0) {
+      j++;
+    } else {
+      if (a.size == b->size) {
+        a.value = merged(e, edge->reach, b->value, a.value);
+        cell_insert(&out, a);
+      }
+      i++;
+      j++;
+    }
+  }
+  free(e->cells.items);
+  e->cells = out;
+}
+
+static void take_edge(Enc *e, const Edge *edge, int first) {
+  for (size_t i = 0; i < e->crossing_count; i++) {
+    size_t id = e->crossing[i];
+    e->values[id] = first ? edge->values[i]
+                          : merged(e, edge->reach, edge->values[i],
+                                   e->values[id]);
+  }
+  if (!first) {
+    merge_cells(e, edge);
+    e->reach = smt_or(e->ctx, e->reach, edge->reach);
+    return;
+  }
+  free(e->cells.items);
+  e->cells.count = e->cells.cap = edge->cells.count;
+  e->cells.items = malloc((edge->cells.count + 1u) * sizeof(Cell));
+  memcpy(e->cells.items, edge->cells.items, edge->cells.count * sizeof(Cell));
+  e->reach = edge->reach;
+}
+
+static void name_join(Enc *e) {
+  BoundsFunction *f = e->out;
+  SmtTerm join = smt_fresh(e->ctx, "g:join", smt_bool_sort(e->ctx));
+  f->facts = smt_and(e->ctx, f->facts, smt_iff(e->ctx, join, e->reach));
+  if (f->join_count == f->join_cap) {
+    f->join_cap = f->join_cap ? f->join_cap * 2u : 32u;
+    f->join_guard = realloc(f->join_guard, f->join_cap * sizeof(SmtTerm));
+    f->join_reach = realloc(f->join_reach, f->join_cap * sizeof(SmtTerm));
+  }
+  f->join_guard[f->join_count] = join;
+  f->join_reach[f->join_count] = e->reach;
+  f->join_count++;
+  e->reach = join;
+}
+
+static void merge_label(Enc *e, size_t pc) {
+  int alive = e->reach != smt_false(e->ctx);
+  int sources = alive;
+  Edge *edge = e->edges[pc];
+  e->edges[pc] = NULL;
+  while (edge) {
+    Edge *next = edge->next;
+    take_edge(e, edge, !alive);
+    alive = 1;
+    sources++;
+    free(edge->values);
+    free(edge->cells.items);
+    free(edge);
+    edge = next;
+  }
+  if (sources > 1 && !e->quiet) {
+    name_join(e);
+  }
+  if (alive && e->loop_end[pc] > pc) {
+    enter_loop(e, pc, e->loop_end[pc]);
+  }
+}
+
+static void step_binary(Enc *e, const IRInstruction *insn) {
+  SmtCtx *ctx = e->ctx;
+  const char *op = insn->text;
+  if (insn->is_float || !op) {
+    write_operand(e, &insn->dest, plain(opaque(e, "o:float")));
+    return;
+  }
+  BoundsValue a = read_operand(e, &insn->lhs), b = read_operand(e, &insn->rhs);
+  int plus = strcmp(op, "+") == 0, minus = strcmp(op, "-") == 0;
+  if ((plus || minus) && a.object != BOUNDS_NO_OBJECT &&
+      b.object == BOUNDS_NO_OBJECT) {
+    a.term = smt_mk2(ctx, plus ? SMT_K_BVADD : SMT_K_BVSUB, a.term, b.term);
+    write_operand(e, &insn->dest, a);
+    return;
+  }
+  if (plus && b.object != BOUNDS_NO_OBJECT && a.object == BOUNDS_NO_OBJECT) {
+    b.term = smt_mk2(ctx, SMT_K_BVADD, a.term, b.term);
+    write_operand(e, &insn->dest, b);
+    return;
+  }
+  uint64_t zero[4] = {1};
+  int against_zero = b.object == BOUNDS_NO_OBJECT &&
+                     smt_term_is_const(ctx, b.term) &&
+                     smt_term_const_words(ctx, b.term, zero) && zero[0] == 0;
+  if (against_zero && a.object != BOUNDS_NO_OBJECT &&
+      (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0)) {
+    SmtTerm set = nonzero(e, a);
+    write_operand(e, &insn->dest,
+                  plain(bool_word(e, op[0] == '!' ? set : smt_not(ctx, set))));
+    return;
+  }
+  if (a.object != BOUNDS_NO_OBJECT && a.object == b.object) {
+    a = plain(a.term);
+    b = plain(b.term);
+  }
+  SmtTerm trap = 0;
+  SmtTerm v = ir_smt_binary(ctx, op, insn->is_unsigned, as_word(e, a),
+                            as_word(e, b), &trap);
+  if (v && trap) {
+    e->trap = smt_or(ctx, e->trap, smt_and(ctx, e->reach, trap));
+  }
+  write_operand(e, &insn->dest, plain(v ? v : opaque(e, "o:binary")));
+}
+
+static void step_unary(Enc *e, const IRInstruction *insn) {
+  SmtCtx *ctx = e->ctx;
+  const char *op = insn->text;
+  BoundsValue a = read_operand(e, &insn->lhs);
+  SmtTerm v = 0;
+  if (op && !insn->is_float) {
+    if (strcmp(op, "-") == 0) {
+      v = smt_mk1(ctx, SMT_K_BVNEG, as_word(e, a));
+    } else if (strcmp(op, "~") == 0) {
+      v = smt_mk1(ctx, SMT_K_BVNOT, as_word(e, a));
+    } else if (strcmp(op, "!") == 0) {
+      v = bool_word(e, smt_not(ctx, nonzero(e, a)));
+    } else if (strcmp(op, "+") == 0) {
+      v = as_word(e, a);
+    }
+  }
+  write_operand(e, &insn->dest, plain(v ? v : opaque(e, "o:unary")));
+}
+
+static void step_cast(Enc *e, const IRInstruction *insn) {
+  const char *type = insn->text ? insn->text : "";
+  size_t n = strlen(type);
+  int size = 0, is_unsigned = 0;
+  BoundsValue a = read_operand(e, &insn->lhs);
+  if (insn->is_float || is_float_type(type)) {
+    a = plain(opaque(e, "o:float"));
+  } else if ((n && type[n - 1u] == '*') || strcmp(type, "cstring") == 0 ||
+             strcmp(type, "rawptr") == 0) {
+  } else if (strcmp(type, "bool") == 0) {
+    a = plain(bool_word(e, nonzero(e, a)));
+  } else if (ir_smt_parse_scalar(type, &size, &is_unsigned)) {
+    if (size < 8 || a.object == BOUNDS_NO_OBJECT) {
+      a = plain(ir_smt_narrow(e->ctx, as_word(e, a), size, is_unsigned));
+    }
+  } else {
+    a = plain(opaque(e, "o:cast"));
+  }
+  write_operand(e, &insn->dest, a);
+}
+
+static void step_declare(Enc *e, const IRInstruction *insn) {
+  if (!insn->dest.name) {
+    return;
+  }
+  size_t id = var_id(e, insn->dest.name);
+  Var *v = &e->vars[id];
+  if (v->object != BOUNDS_NO_OBJECT) {
+    kill_objects(e, dies_if_same, &v->object);
+  }
+  e->values[id] = plain(0);
+}
+
+static void step_address(Enc *e, const IRInstruction *insn) {
+  BoundsValue out = plain(opaque(e, "o:address"));
+  if (insn->lhs.kind == IR_OPERAND_SYMBOL && insn->lhs.name) {
+    Var *v = var_of(e, insn->lhs.name);
+    const IRModuleSymbol *sym = NULL;
+    int object = v->declared || v->parameter ? v->object
+                                             : global_object(e, v, &sym);
+    if (object != BOUNDS_NO_OBJECT) {
+      out = pointing(object, word(e, 0));
+    }
+  }
+  write_operand(e, &insn->dest, out);
+}
+
+static long long access_size(const IRInstruction *insn) {
+  return insn->rhs.kind == IR_OPERAND_INT ? insn->rhs.int_value : 0;
+}
+
+static void step_load(Enc *e, const IRInstruction *insn) {
+  long long size = access_size(insn);
+  BoundsValue address = read_operand(e, &insn->lhs);
+  note_access(e, address, size);
+  if (insn->is_float || (size != 1 && size != 2 && size != 4 && size != 8)) {
+    write_operand(e, &insn->dest, plain(opaque(e, "o:load")));
+    return;
+  }
+  write_operand(e, &insn->dest,
+                load_cell(e, address, (int)size, insn->is_unsigned));
+}
+
+static void step_store(Enc *e, const IRInstruction *insn) {
+  long long size = access_size(insn);
+  BoundsValue address = read_operand(e, &insn->dest);
+  BoundsValue value = read_operand(e, &insn->lhs);
+  note_access(e, address, size);
+  if (insn->is_float || (size != 1 && size != 2 && size != 4 && size != 8)) {
+    note_write(e, address.object);
+    if (address.object == BOUNDS_NO_OBJECT) {
+      forget_shared_memory(e);
+    } else {
+      kill_objects(e, dies_by_alias, &address.object);
+      kill_objects(e, dies_if_same, &address.object);
+    }
+    return;
+  }
+  store_cell(e, address, (int)size, value);
+}
+
+static void apply_summary_sites(Enc *e, const BoundsSummary *s,
+                                const IRInstruction *insn,
+                                const BoundsValue *args) {
+  SmtCtx *from = e->out->summaries->ctx;
+  for (size_t i = 0; i < s->site_count; i++) {
+    const BoundsSummarySite *in = &s->sites[i];
+    const BoundsValue *through = NULL;
+    SmtTerm shift = 0, extent = 0;
+    if (in->object_parameter >= 0) {
+      through = &args[in->object_parameter];
+      if (through->object == BOUNDS_NO_OBJECT) {
+        continue;
+      }
+      const BoundsObject *o = &e->out->objects[through->object];
+      if (!o->size && o->kind != BOUNDS_PARAMETER) {
+        continue;
+      }
+      shift = through->term;
+      extent = o->size;
+    }
+    BoundsTermMap map = {0};
+    for (size_t p = 0; p < s->parameter_count; p++) {
+      bounds_map_put(&map, s->parameters[p], as_word(e, args[p]));
+    }
+    SmtTerm *passes = NULL;
+    if (in->pass_count) {
+      passes = malloc(in->pass_count * sizeof(SmtTerm));
+    }
+    for (size_t k = 0; k < in->pass_count; k++) {
+      passes[k] = opaque(e, "k:pass");
+      bounds_map_put(&map, in->passes[k], passes[k]);
+    }
+    SmtTerm index = bounds_copy_term(from, e->ctx, in->index, &map);
+    SmtTerm reach = bounds_copy_term(from, e->ctx, in->reach, &map);
+    if (!through) {
+      extent = bounds_copy_term(from, e->ctx, in->extent, &map);
+    } else {
+      index = smt_mk2(e->ctx, SMT_K_BVADD, index, shift);
+    }
+    bounds_map_free(&map);
+    SmtTerm here = smt_and(e->ctx, e->reach, reach);
+    if (here == smt_false(e->ctx)) {
+      free(passes);
+      continue;
+    }
+    BoundsSite *site = add_site(e, index, extent, in->width);
+    site->reach = here;
+    site->call_reach = e->reach;
+    site->callee = insn->text;
+    site->call_location = insn->location;
+    site->location = in->location;
+    site->function = in->function;
+    site->text = in->text;
+    site->passes = passes;
+    site->pass_count = in->pass_count;
+    if (through) {
+      site->object = through->object;
+      site->object_name = e->out->objects[through->object].name;
+    }
+  }
+}
+
+static BoundsValue summary_result(Enc *e, const BoundsSummary *s,
+                                  const BoundsValue *args) {
+  if (!s->returns_known) {
+    return plain(opaque(e, "o:result"));
+  }
+  BoundsTermMap map = {0};
+  for (size_t p = 0; p < s->parameter_count; p++) {
+    bounds_map_put(&map, s->parameters[p], as_word(e, args[p]));
+  }
+  SmtTerm t = bounds_copy_term(e->out->summaries->ctx, e->ctx, s->result, &map);
+  bounds_map_free(&map);
+  if (s->result_parameter < 0) {
+    return plain(t);
+  }
+  BoundsValue through = args[s->result_parameter];
+  through.term = smt_mk2(e->ctx, SMT_K_BVADD, through.term, t);
+  return through;
+}
+
+static void call_writes(Enc *e, const BoundsSummary *s, const BoundsValue *args,
+                        size_t count) {
+  if (!s || s->writes_shared) {
+    note_write(e, BOUNDS_NO_OBJECT);
+    forget_shared_memory(e);
+  }
+  for (size_t i = 0; i < count; i++) {
+    if (args[i].object == BOUNDS_NO_OBJECT ||
+        (s && !s->writes_argument[i])) {
+      continue;
+    }
+    note_write(e, args[i].object);
+    kill_objects(e, dies_by_alias, &args[i].object);
+    kill_objects(e, dies_if_same, &args[i].object);
+  }
+}
+
+static int step_allocation(Enc *e, const IRInstruction *insn,
+                           const BoundsValue *args) {
+  SmtTerm size = 0;
+  if (strcmp(insn->text, "malloc") == 0 && insn->argument_count == 1u) {
+    size = as_word(e, args[0]);
+  } else if (strcmp(insn->text, "calloc") == 0 && insn->argument_count == 2u) {
+    size = smt_mk2(e->ctx, SMT_K_BVMUL, as_word(e, args[0]),
+                   as_word(e, args[1]));
+  } else {
+    return strcmp(insn->text, "free") == 0;
+  }
+  int object = add_object(e, BOUNDS_HEAP, size, NULL);
+  write_operand(e, &insn->dest, pointing(object, word(e, 0)));
+  return 1;
+}
+
+static void step_call(Enc *e, const IRInstruction *insn) {
+  const char *name = insn->text;
+  if (name && strncmp(name, "__mettle_", 9) == 0) {
+    return;
+  }
+  if (name && bounds_is_trap(name)) {
+    e->trap = smt_or(e->ctx, e->trap, e->reach);
+    e->reach = smt_false(e->ctx);
+    return;
+  }
+  BoundsSummary *s = name ? bounds_summary_of(e->out->summaries, name) : NULL;
+  if (name && (bounds_exits_process(name) || (s && s->never_returns))) {
+    call_may_exit(e);
+    e->reach = smt_false(e->ctx);
+    return;
+  }
+  BoundsValue *args =
+      malloc((insn->argument_count + 1u) * sizeof(BoundsValue));
+  for (size_t i = 0; i < insn->argument_count; i++) {
+    args[i] = read_operand(e, &insn->arguments[i]);
+  }
+  if (name && !s && step_allocation(e, insn, args)) {
+    free(args);
+    return;
+  }
+  if (!name || (s && s->may_exit)) {
+    call_may_exit(e);
+  }
+  int usable = s && s->ready && s->parameter_count == insn->argument_count;
+  if (usable && !e->quiet) {
+    apply_summary_sites(e, s, insn, args);
+  }
+  call_writes(e, usable ? s : NULL, args, insn->argument_count);
+  write_operand(e, &insn->dest,
+                usable ? summary_result(e, s, args)
+                       : plain(opaque(e, "o:result")));
+  free(args);
+}
+
+static void step_select(Enc *e, const IRInstruction *insn) {
+  if (insn->text || insn->argument_count != 1u) {
+    write_operand(e, &insn->dest, plain(opaque(e, "o:select")));
+    return;
+  }
+  SmtTerm when = nonzero(e, read_operand(e, &insn->lhs));
+  write_operand(e, &insn->dest,
+                merged(e, when, read_operand(e, &insn->rhs),
+                       read_operand(e, &insn->arguments[0])));
+}
+
+static void step_return(Enc *e, const IRInstruction *insn) {
+  BoundsFunction *f = e->out;
+  f->returns =
+      realloc(f->returns, (f->return_count + 1u) * sizeof(BoundsReturn));
+  BoundsReturn *r = &f->returns[f->return_count++];
+  r->reach = e->reach;
+  r->value = insn->lhs.kind == IR_OPERAND_NONE ? plain(word(e, 0))
+                                               : read_operand(e, &insn->lhs);
+  jump_out(e, e->count, e->reach);
+  e->reach = smt_false(e->ctx);
+}
+
+static void step_unknown(Enc *e, const IRInstruction *insn) {
+  note_write(e, BOUNDS_NO_OBJECT);
+  for (size_t i = 0; i < e->out->function->parameter_count; i++) {
+    e->out->writes_argument[i] = 1;
+  }
+  if (insn->op == IR_OP_CALL_INDIRECT) {
+    call_may_exit(e);
+    forget_shared_memory(e);
+  } else {
+    kill_objects(e, dies_always, NULL);
+  }
+  write_operand(e, &insn->dest, plain(opaque(e, "o:unknown")));
+}
+
+static int leads_to_check_failure(Enc *e, size_t pc) {
+  size_t target = e->target[pc];
+  if (target >= e->count || target <= pc) {
+    return 0;
+  }
+  const char *label = e->insns[target].text;
+  if (!label || (strncmp(label, "trap_", 5) != 0 &&
+                 strncmp(label, "ir_trap_", 8) != 0)) {
+    return 0;
+  }
+  for (size_t at = target + 1u; at < e->count; at++) {
+    const IRInstruction *insn = &e->insns[at];
+    if (insn->op == IR_OP_CALL && insn->text && bounds_is_trap(insn->text)) {
+      return 1;
+    }
+    if (insn->op != IR_OP_NOP) {
+      return 0;
+    }
+  }
+  return 0;
+}
+
+static void step(Enc *e, size_t pc) {
+  const IRInstruction *insn = &e->insns[pc];
+  if (insn->op == IR_OP_LABEL) {
+    merge_label(e, pc);
+    return;
+  }
+  if (e->reach == smt_false(e->ctx)) {
+    return;
+  }
+  SmtTerm condition;
+  switch (insn->op) {
+  case IR_OP_NOP:
+    if (is_marker(insn)) {
+      note_marker(e, insn);
+    }
+    return;
+  case IR_OP_SAFETY_CHECK:
+    return;
+  case IR_OP_JUMP:
+    add_edge(e, pc, smt_true(e->ctx));
+    e->reach = smt_false(e->ctx);
+    return;
+  case IR_OP_BRANCH_ZERO:
+    condition = nonzero(e, read_operand(e, &insn->lhs));
+    if (leads_to_check_failure(e, pc)) {
+      e->trap = smt_or(e->ctx, e->trap,
+                       smt_and(e->ctx, e->reach, smt_not(e->ctx, condition)));
+      return;
+    }
+    add_edge(e, pc, smt_not(e->ctx, condition));
+    e->reach = smt_and(e->ctx, e->reach, condition);
+    return;
+  case IR_OP_BRANCH_EQ:
+    condition = insn->is_float
+                    ? nonzero(e, plain(opaque(e, "o:float")))
+                    : smt_eq(e->ctx, read_word(e, &insn->lhs),
+                             read_word(e, &insn->rhs));
+    add_edge(e, pc, condition);
+    e->reach = smt_and(e->ctx, e->reach, smt_not(e->ctx, condition));
+    return;
+  case IR_OP_DECLARE_LOCAL:
+    step_declare(e, insn);
+    return;
+  case IR_OP_ASSIGN:
+    write_operand(e, &insn->dest, read_operand(e, &insn->lhs));
+    return;
+  case IR_OP_BINARY:
+    step_binary(e, insn);
+    return;
+  case IR_OP_UNARY:
+    step_unary(e, insn);
+    return;
+  case IR_OP_CAST:
+    step_cast(e, insn);
+    return;
+  case IR_OP_SELECT:
+    step_select(e, insn);
+    return;
+  case IR_OP_ADDRESS_OF:
+    step_address(e, insn);
+    return;
+  case IR_OP_LOAD:
+    step_load(e, insn);
+    return;
+  case IR_OP_STORE:
+    step_store(e, insn);
+    return;
+  case IR_OP_NEW:
+    write_operand(e, &insn->dest,
+                  pointing(add_object(e, BOUNDS_HEAP,
+                                      read_word(e, &insn->rhs), NULL),
+                           word(e, 0)));
+    return;
+  case IR_OP_CALL:
+    step_call(e, insn);
+    return;
+  case IR_OP_RETURN:
+    step_return(e, insn);
+    return;
+  default:
+    step_unknown(e, insn);
+    return;
+  }
+}
+
+static void escape(Enc *e, size_t origin) {
+  if (origin) {
+    e->vars[origin - 1u].escaped = 1;
+  }
+}
+
+static int flow(Enc *e, const IROperand *dest, size_t origin) {
+  if (!origin || !is_name(dest)) {
+    return 0;
+  }
+  Var *d = var_of(e, dest->name);
+  if (d->origin == origin) {
+    return 0;
+  }
+  if (d->origin) {
+    escape(e, d->origin);
+    escape(e, origin);
+    return 0;
+  }
+  d->origin = origin;
+  return 1;
+}
+
+static int holds_itself(Enc *e, const IROperand *op) {
+  if (!is_name(op)) {
+    return 0;
+  }
+  size_t id = var_id(e, op->name);
+  return e->vars[id].origin == id + 1u;
+}
+
+static int flow_step(Enc *e, const IRInstruction *insn) {
+  size_t a, b;
+  switch (insn->op) {
+  case IR_OP_ASSIGN:
+  case IR_OP_CAST:
+    return holds_itself(e, &insn->dest)
+               ? 0
+               : flow(e, &insn->dest, origin_of(e, &insn->lhs));
+  case IR_OP_BINARY:
+    if (!insn->text ||
+        (strcmp(insn->text, "+") != 0 && strcmp(insn->text, "-") != 0)) {
+      return 0;
+    }
+    a = origin_of(e, &insn->lhs);
+    b = origin_of(e, &insn->rhs);
+    if (a && b) {
+      escape(e, a);
+      escape(e, b);
+    }
+    return flow(e, &insn->dest, a ? a : b);
+  case IR_OP_SELECT:
+    return flow(e, &insn->dest, origin_of(e, &insn->rhs)) |
+           (insn->argument_count
+                ? flow(e, &insn->dest, origin_of(e, &insn->arguments[0]))
+                : 0);
+  default:
+    return 0;
+  }
+}
+
+static int keeps_address(const IRInstruction *insn) {
+  switch (insn->op) {
+  case IR_OP_NOP:
+  case IR_OP_LABEL:
+  case IR_OP_JUMP:
+  case IR_OP_BRANCH_ZERO:
+  case IR_OP_BRANCH_EQ:
+  case IR_OP_DECLARE_LOCAL:
+  case IR_OP_LOAD:
+  case IR_OP_CAST:
+  case IR_OP_SELECT:
+  case IR_OP_SAFETY_CHECK:
+    return 1;
+  case IR_OP_BINARY:
+    return insn->text && strchr("+-<>=!", insn->text[0]) != NULL;
+  default:
+    return 0;
+  }
+}
+
+static void escape_step(Enc *e, const IRInstruction *insn) {
+  int to_global = 0;
+  if (insn->op != IR_OP_STORE && insn->dest.kind == IR_OPERAND_SYMBOL &&
+      insn->dest.name) {
+    const Var *d = var_of(e, insn->dest.name);
+    to_global = !d->declared && !d->parameter;
+  }
+  if (!to_global && keeps_address(insn)) {
+    return;
+  }
+  if (insn->op == IR_OP_ASSIGN && !to_global) {
+    return;
+  }
+  if (insn->op == IR_OP_ADDRESS_OF) {
+    size_t held = origin_of(e, &insn->lhs);
+    if (held && insn->lhs.name && held != var_id(e, insn->lhs.name) + 1u) {
+      escape(e, held);
+    }
+    return;
+  }
+  if (insn->op == IR_OP_STORE) {
+    if (!holds_itself(e, &insn->lhs)) {
+      escape(e, origin_of(e, &insn->lhs));
+    }
+    return;
+  }
+  escape(e, origin_of(e, &insn->dest));
+  escape(e, origin_of(e, &insn->lhs));
+  escape(e, origin_of(e, &insn->rhs));
+  for (size_t a = 0; a < insn->argument_count; a++) {
+    escape(e, origin_of(e, &insn->arguments[a]));
+  }
+}
+
+static void find_escapes(Enc *e) {
+  for (size_t i = 0; i < e->var_count; i++) {
+    if (e->vars[i].object != BOUNDS_NO_OBJECT &&
+        e->out->objects[e->vars[i].object].kind == BOUNDS_LOCAL &&
+        !e->vars[i].size) {
+      e->vars[i].origin = i + 1u;
+    }
+  }
+  for (size_t i = 0; i < e->count; i++) {
+    const IRInstruction *insn = &e->insns[i];
+    if (insn->op == IR_OP_ADDRESS_OF && is_name(&insn->lhs)) {
+      flow(e, &insn->dest, var_id(e, insn->lhs.name) + 1u);
+    }
+  }
+  int changed = 1;
+  while (changed) {
+    changed = 0;
+    for (size_t i = 0; i < e->count; i++) {
+      changed |= flow_step(e, &e->insns[i]);
+    }
+  }
+  for (size_t i = 0; i < e->count; i++) {
+    escape_step(e, &e->insns[i]);
+  }
+  for (size_t i = 0; i < e->var_count; i++) {
+    if (e->vars[i].object != BOUNDS_NO_OBJECT) {
+      BoundsObject *o = &e->out->objects[e->vars[i].object];
+      o->is_private = o->kind == BOUNDS_LOCAL && !e->vars[i].escaped;
+    }
+  }
+}
+
+static void index_labels(Enc *e) {
+  size_t cap = 16;
+  while (cap < e->count * 2u) {
+    cap *= 2u;
+  }
+  size_t *table = calloc(cap, sizeof(size_t));
+  for (size_t pc = 0; pc < e->count; pc++) {
+    const IRInstruction *insn = &e->insns[pc];
+    if (insn->op != IR_OP_LABEL || !insn->text) {
+      continue;
+    }
+    size_t at = mettle_fnv1a_hash(insn->text) & (cap - 1u);
+    while (table[at]) {
+      at = (at + 1u) & (cap - 1u);
+    }
+    table[at] = pc + 1u;
+  }
+  for (size_t pc = 0; pc < e->count; pc++) {
+    const IRInstruction *insn = &e->insns[pc];
+    e->target[pc] = e->count;
+    if (!is_jump(insn) || !insn->text) {
+      continue;
+    }
+    size_t at = mettle_fnv1a_hash(insn->text) & (cap - 1u);
+    while (table[at] &&
+           strcmp(e->insns[table[at] - 1u].text, insn->text) != 0) {
+      at = (at + 1u) & (cap - 1u);
+    }
+    if (!table[at]) {
+      e->failed = 1;
+      continue;
+    }
+    e->target[pc] = table[at] - 1u;
+    if (e->target[pc] <= pc && e->loop_end[e->target[pc]] < pc) {
+      e->loop_end[e->target[pc]] = pc;
+    }
+  }
+  free(table);
+}
+
+static void declare_parameter(Enc *e, size_t p) {
+  BoundsFunction *f = e->out;
+  const char *type = e->fn->parameter_types ? e->fn->parameter_types[p] : NULL;
+  size_t id = var_id(e, e->fn->parameter_names[p]);
+  Var *v = &e->vars[id];
+  size_t n = type ? strlen(type) : 0;
+  char name[200];
+  snprintf(name, sizeof(name), "p:%s", v->name);
+  f->parameters[p] = smt_var(e->ctx, name, smt_bv_sort(e->ctx, 64));
+  v->parameter = 1;
+  v->is_float = is_float_type(type);
+  uint64_t bytes = 0;
+  if (n && (type[n - 1u] == '*' || strcmp(type, "cstring") == 0 ||
+            strcmp(type, "rawptr") == 0)) {
+    int object = add_object(e, BOUNDS_PARAMETER, 0, v->name);
+    f->objects[object].base = f->parameters[p];
+    f->objects[object].parameter = p;
+    f->objects[object].argument = (int)p;
+    e->values[id] = pointing(object, word(e, 0));
+  } else if (type && ir_smt_parse_scalar(type, &v->size, &v->is_unsigned)) {
+    e->values[id] = plain(
+        ir_smt_narrow(e->ctx, f->parameters[p], v->size, v->is_unsigned));
+  } else if (!v->is_float && (bytes = aggregate_size(e, type, NULL)) != 0) {
+    v->object = add_object(e, BOUNDS_LOCAL, word(e, bytes), v->name);
+    f->objects[v->object].argument = (int)p;
+  } else {
+    e->values[id] = plain(opaque(e, "o:parameter"));
+  }
+}
+
+static void declare_locals(Enc *e) {
+  for (size_t pc = 0; pc < e->count; pc++) {
+    const IRInstruction *insn = &e->insns[pc];
+    if (insn->op != IR_OP_DECLARE_LOCAL || !insn->dest.name) {
+      continue;
+    }
+    Var *v = var_of(e, insn->dest.name);
+    if (v->declared) {
+      continue;
+    }
+    v->declared = 1;
+    v->is_float = is_float_type(insn->text);
+    uint64_t bytes = 0;
+    size_t length = insn->text ? strlen(insn->text) : 0;
+    int pointer_type = length && insn->text[length - 1u] == '*';
+    if (!v->is_float && !pointer_type && insn->text &&
+        ir_smt_parse_scalar(insn->text, &v->size, &v->is_unsigned)) {
+      bytes = v->addressed ? (uint64_t)v->size : 0;
+    } else if (!v->is_float) {
+      size_t n = insn->text ? strlen(insn->text) : 0;
+      int pointer = n && insn->text[n - 1u] == '*';
+      bytes = pointer ? 0 : aggregate_size(e, insn->text, insn->value_type);
+      v->size = pointer ? 8 : 0;
+      if (pointer && v->addressed) {
+        v->object = add_object(e, BOUNDS_LOCAL, 0, v->name);
+      }
+    }
+    if (bytes) {
+      v->object = add_object(e, BOUNDS_LOCAL, word(e, bytes), v->name);
+    }
+  }
+}
+
+static void home_addressed_parameters(Enc *e) {
+  for (size_t p = 0; p < e->fn->parameter_count; p++) {
+    size_t id = var_id(e, e->fn->parameter_names[p]);
+    Var *v = &e->vars[id];
+    if (!v->addressed || v->object != BOUNDS_NO_OBJECT) {
+      continue;
+    }
+    BoundsValue value = e->values[id];
+    int known = v->size > 0;
+    if (!known) {
+      v->size = 8;
+    }
+    v->object = add_object(e, BOUNDS_LOCAL,
+                           known ? word(e, (uint64_t)v->size) : 0, v->name);
+    Cell cell = {v->object, v->size, 0, value, 0};
+    cell_insert(&e->cells, cell);
+  }
+}
+
+static void prepare_vars(Enc *e) {
+  size_t block = 0;
+  for (size_t p = 0; p < e->fn->parameter_count; p++) {
+    Var *v = var_of(e, e->fn->parameter_names[p]);
+    v->crosses = 1;
+  }
+  for (size_t pc = 0; pc < e->count; pc++) {
+    const IRInstruction *insn = &e->insns[pc];
+    block += insn->op == IR_OP_LABEL ||
+             (pc > 0 && is_jump(&e->insns[pc - 1u]));
+    note_use(e, &insn->dest, block);
+    note_use(e, &insn->lhs, block);
+    note_use(e, &insn->rhs, block);
+    for (size_t a = 0; a < insn->argument_count; a++) {
+      note_use(e, &insn->arguments[a], block);
+    }
+    if (insn->op == IR_OP_ADDRESS_OF && is_name(&insn->lhs)) {
+      var_of(e, insn->lhs.name)->addressed = 1;
+    }
+  }
+}
+
+static void free_enc(Enc *e) {
+  for (size_t i = 0; e->edges && i < e->count; i++) {
+    while (e->edges[i]) {
+      Edge *next = e->edges[i]->next;
+      free(e->edges[i]->values);
+      free(e->edges[i]->cells.items);
+      free(e->edges[i]);
+      e->edges[i] = next;
+    }
+  }
+  free(e->edges);
+  free(e->cells.items);
+  free(e->vars);
+  free(e->buckets);
+  free(e->crossing);
+  free(e->target);
+  free(e->loop_end);
+  free(e->values);
+  free(e->here);
+}
+
+int bounds_encode(BoundsFunction *f) {
+  Enc e;
+  memset(&e, 0, sizeof(e));
+  e.out = f;
+  e.ctx = f->ctx;
+  e.fn = f->function;
+  e.insns = f->function->instructions;
+  e.count = f->function->instruction_count;
+  e.target = calloc(e.count + 1u, sizeof(size_t));
+  e.loop_end = calloc(e.count + 1u, sizeof(size_t));
+  e.edges = calloc(e.count + 1u, sizeof(Edge *));
+  f->facts = smt_true(f->ctx);
+  f->parameters = calloc(e.fn->parameter_count + 1u, sizeof(SmtTerm));
+  f->writes_argument = calloc(e.fn->parameter_count + 1u, 1);
+  for (size_t p = 0; p < e.fn->parameter_count; p++) {
+    if (!e.fn->parameter_names[p]) {
+      free_enc(&e);
+      return 0;
+    }
+  }
+  index_labels(&e);
+  prepare_vars(&e);
+  e.values = calloc(e.var_cap + 1u, sizeof(BoundsValue));
+  for (size_t i = 0; i < e.var_count; i++) {
+    e.values[i].object = BOUNDS_NO_OBJECT;
+  }
+  for (size_t p = 0; p < e.fn->parameter_count; p++) {
+    declare_parameter(&e, p);
+  }
+  declare_locals(&e);
+  home_addressed_parameters(&e);
+  find_escapes(&e);
+  e.crossing = malloc((e.var_count + 1u) * sizeof(size_t));
+  for (size_t i = 0; i < e.var_count; i++) {
+    if (e.vars[i].crosses) {
+      e.crossing[e.crossing_count++] = i;
+    }
+  }
+  e.reach = smt_true(e.ctx);
+  e.trap = smt_false(e.ctx);
+  for (size_t pc = 0; pc < e.count && !e.failed; pc++) {
+    e.pc = pc;
+    leave_loops(&e, pc);
+    step(&e, pc);
+  }
+  int ok = !e.failed && !smt_ctx_error(e.ctx, NULL);
+  free_enc(&e);
+  return ok;
+}
+
+void bounds_function_free(BoundsFunction *f) {
+  for (size_t i = 0; i < f->site_count; i++) {
+    free(f->sites[i].passes);
+  }
+  for (size_t i = 0; i < f->loop_count; i++) {
+    free(f->loops[i].exits);
+  }
+  free(f->sites);
+  free(f->loops);
+  free(f->objects);
+  free(f->returns);
+  free(f->parameters);
+  free(f->writes_argument);
+  free(f->join_guard);
+  free(f->join_reach);
+  if (f->ctx) {
+    smt_ctx_free(f->ctx);
+  }
+  memset(f, 0, sizeof(*f));
+}

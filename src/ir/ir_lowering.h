@@ -15,6 +15,7 @@ void ir_lowering_set_explain(int enabled);
 void ir_lowering_set_refinement_checks(int enabled);
 void ir_lowering_set_task_checks(int enabled);
 void ir_lowering_set_live(int enabled);
+void ir_lowering_set_bounds_markers(int enabled);
 char *ir_lower_live_descriptor(const MtlcType *type);
 size_t ir_lower_live_type_layouts(const char *const **names,
                                   const char *const **layouts);

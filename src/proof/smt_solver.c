@@ -879,6 +879,22 @@ int smt_solver_value(SmtSolver *s, SmtTerm t, uint64_t *words) {
   return ok;
 }
 
+int smt_solver_values(SmtSolver *s, unsigned n, const SmtTerm *terms,
+                      uint64_t *low_words, unsigned char *known) {
+  if (!s->has_model) {
+    return 0;
+  }
+  SmtEval e;
+  smt_eval_init(&e, s->ctx, &s->model);
+  for (unsigned i = 0; i < n; i++) {
+    SmtBits v;
+    known[i] = (unsigned char)smt_eval(&e, terms[i], &v);
+    low_words[i] = known[i] ? v.w[0] : 0;
+  }
+  smt_eval_free(&e);
+  return 1;
+}
+
 void smt_solver_print_model(SmtSolver *s, FILE *out) {
   SmtCtx *ctx = s->ctx;
   if (!s->has_model) {

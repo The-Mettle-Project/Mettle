@@ -365,6 +365,11 @@ void type_checker_report_parameter_shadow(TypeChecker *checker,
 void type_checker_set_launch_report(int enabled);
 void type_checker_set_stdlib_directory(const char *directory);
 void type_checker_set_allow_faults(int enabled);
+int type_checker_report_memory(TypeChecker *checker, int fatal,
+                               const char *code, SourceLocation loc,
+                               const char *label, SourceLocation note_loc,
+                               const char *note, const char *suggestion,
+                               const char *message);
 void type_checker_error_help(TypeChecker *checker, SourceLocation location,
                              const char *token, const char *message,
                              const char *label, const char *help);

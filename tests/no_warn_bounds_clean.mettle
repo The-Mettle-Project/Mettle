@@ -1,0 +1,149 @@
+import "std/io";
+import "std/mem";
+
+struct Holder {
+  a: int32[4];
+}
+
+fn guard_fits(i: int32) -> int32 {
+  var a: int32[8];
+  a[0] = 1;
+  if (i >= 0 && i < 8) {
+    return a[i];
+  }
+  return 0;
+}
+
+fn full_loop() -> int32 {
+  var a: int32[8];
+  for i in 0..8 {
+    a[i] = i;
+  }
+  return a[7];
+}
+
+fn rows_and_columns() -> int32 {
+  var a: int32[16];
+  for i in 0..4 {
+    for j in 0..4 {
+      a[i * 4 + j] = 1;
+    }
+  }
+  return a[15];
+}
+
+fn heap_loop(n: int64) -> int32 {
+  if (n <= 0) {
+    return 0;
+  }
+  var p: int32* = (int32*)malloc(n * 4);
+  for i in 0..n {
+    p[i] = 1;
+  }
+  var last: int32 = p[n - 1];
+  free(p);
+  return last;
+}
+
+fn slice_sum(s: int32[]) -> int32 {
+  var t: int32 = 0;
+  var i: int64 = 0;
+  while (i < s.length) {
+    t = t + s[i];
+    i = i + 1;
+  }
+  return t;
+}
+
+fn pair_check(s: string, at: int64, end: int64) -> bool {
+  return end - at >= 2 && (int32)s[at] == 58 && (int32)s[at + 1] == 58;
+}
+
+fn write_third(p: int32*) {
+  p[3] = 1;
+}
+
+fn exact_array() -> int32 {
+  var a: int32[4];
+  write_third(&a[0]);
+  return a[3];
+}
+
+fn fill(p: int32*, n: int32) {
+  for i in 0..n {
+    p[i] = 1;
+  }
+}
+
+fn filled() -> int32 {
+  var a: int32[4];
+  fill(&a[0], 4);
+  return a[3];
+}
+
+fn field_array() -> int32 {
+  var h: Holder;
+  for i in 0..4 {
+    h.a[i] = 1;
+  }
+  return h.a[3];
+}
+
+fn modulus_table(h: uint32) -> int32 {
+  var t: int32[8];
+  t[0] = 1;
+  return t[h % 8];
+}
+
+fn literal_inside() -> int32 {
+  var s: string = "abc";
+  return (int32)s[2];
+}
+
+fn first_of(s: string) -> int32 {
+  if (s.length == (uint64)0) {
+    return 0;
+  }
+  return (int32)s[0];
+}
+
+fn read_back_exit() -> int32 {
+  var a: int32[8];
+  for i in 0..8 {
+    a[i] = 1;
+    if (a[i] == 2) {
+      break;
+    }
+  }
+  return a[7];
+}
+
+fn correlated_frees(x: int32) -> int32 {
+  var p: int32* = (int32*)malloc(16);
+  p[0] = 1;
+  var r: int32 = 0;
+  if (x > 3) {
+    free(p);
+  }
+  if (x <= 3) {
+    r = p[0];
+    free(p);
+  }
+  return r;
+}
+
+fn main() -> int32 {
+  var xs: int32[3];
+  xs[0] = 1;
+  xs[1] = 2;
+  xs[2] = 3;
+  var t: int32 = guard_fits(3) + full_loop() + rows_and_columns() +
+                 heap_loop(4) + slice_sum(xs) + exact_array() + filled() +
+                 field_array() + modulus_table(9) + literal_inside() +
+                 first_of("q") + read_back_exit() + correlated_frees(5);
+  if (pair_check("::", 0, 2)) {
+    t = t + 1;
+  }
+  println("{t}");
+  return 0;
+}

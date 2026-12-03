@@ -1,0 +1,168 @@
+#ifndef IR_BOUNDS_INTERNAL_H
+#define IR_BOUNDS_INTERNAL_H
+
+#include "../proof/smt.h"
+#include "ir_bounds.h"
+
+#define BOUNDS_MARKER_PREFIX "@@bounds:"
+#define BOUNDS_NO_OBJECT (-1)
+
+enum {
+  BOUNDS_LOCAL,
+  BOUNDS_GLOBAL,
+  BOUNDS_HEAP,
+  BOUNDS_PARAMETER,
+  BOUNDS_LITERAL
+};
+
+typedef struct {
+  int kind;
+  int is_private;
+  int argument;
+  size_t parameter;
+  SmtTerm size;
+  SmtTerm base;
+  const char *name;
+} BoundsObject;
+
+typedef struct {
+  int object;
+  SmtTerm term;
+} BoundsValue;
+
+typedef struct {
+  SmtTerm pass;
+  SmtTerm entry_reach;
+  SmtTerm valid;
+  SmtTerm test_here;
+  SmtTerm test_next;
+  SmtTerm *exits;
+  size_t exit_count;
+  size_t parent;
+  int counted;
+  int exact;
+} BoundsLoop;
+
+typedef struct {
+  SmtTerm reach;
+  SmtTerm trap;
+  SmtTerm index;
+  SmtTerm extent;
+  uint64_t width;
+  int object;
+  const char *object_name;
+  const char *text;
+  const char *function;
+  const char *callee;
+  SourceLocation location;
+  SourceLocation call_location;
+  SmtTerm call_reach;
+  SmtTerm *passes;
+  size_t pass_count;
+  size_t loop;
+} BoundsSite;
+
+typedef struct {
+  SmtTerm reach;
+  BoundsValue value;
+} BoundsReturn;
+
+struct BoundsSummaries;
+
+typedef struct {
+  const IRProgram *program;
+  const IRFunction *function;
+  struct BoundsSummaries *summaries;
+  SmtCtx *ctx;
+  SmtTerm *parameters;
+  BoundsObject *objects;
+  size_t object_count;
+  BoundsSite *sites;
+  size_t site_count;
+  size_t site_cap;
+  BoundsLoop *loops;
+  size_t loop_count;
+  BoundsReturn *returns;
+  size_t return_count;
+  SmtTerm facts;
+  SmtTerm *join_guard;
+  SmtTerm *join_reach;
+  size_t join_count;
+  size_t join_cap;
+  unsigned char *writes_argument;
+  int writes_shared;
+} BoundsFunction;
+
+typedef struct {
+  int object_parameter;
+  SmtTerm index;
+  SmtTerm extent;
+  SmtTerm reach;
+  uint64_t width;
+  SmtTerm *passes;
+  size_t pass_count;
+  const char *text;
+  const char *function;
+  SourceLocation location;
+} BoundsSummarySite;
+
+typedef struct {
+  int ready;
+  int writes_shared;
+  unsigned char *writes_argument;
+  int never_returns;
+  int may_exit;
+  SmtTerm *parameters;
+  size_t parameter_count;
+  BoundsSummarySite *sites;
+  size_t site_count;
+  int returns_known;
+  int result_parameter;
+  SmtTerm result;
+} BoundsSummary;
+
+typedef struct BoundsSummaries {
+  const IRProgram *program;
+  SmtCtx *ctx;
+  BoundsSummary *items;
+  size_t *buckets;
+  size_t bucket_count;
+} BoundsSummaries;
+
+typedef struct {
+  SmtTerm *from;
+  SmtTerm *to;
+  size_t count;
+  size_t cap;
+} BoundsTermMap;
+
+typedef struct {
+  SmtTerm *keys;
+  uint64_t *vals;
+  uint32_t *stamps;
+  uint32_t current;
+  size_t cap;
+  size_t count;
+} BoundsEval;
+
+void bounds_eval_set(BoundsEval *ev, SmtTerm t, uint64_t value);
+void bounds_eval_clear(BoundsEval *ev);
+void bounds_eval_free(BoundsEval *ev);
+int bounds_eval(SmtCtx *ctx, BoundsEval *ev, SmtTerm t, uint64_t *out);
+
+BoundsSummary *bounds_summary_of(BoundsSummaries *all, const char *name);
+int bounds_exits_process(const char *name);
+int bounds_is_trap(const char *name);
+
+int bounds_encode(BoundsFunction *f);
+void bounds_function_free(BoundsFunction *f);
+
+SmtTerm bounds_copy_term(SmtCtx *from, SmtCtx *to, SmtTerm t,
+                         BoundsTermMap *map);
+void bounds_map_put(BoundsTermMap *map, SmtTerm from, SmtTerm to);
+void bounds_map_free(BoundsTermMap *map);
+int bounds_var_is(const SmtCtx *ctx, SmtTerm t, const char *prefix);
+int bounds_vars_within(SmtCtx *ctx, SmtTerm t, const char *a, const char *b);
+unsigned bounds_free_vars(SmtCtx *ctx, SmtTerm t, SmtTerm **out);
+
+#endif

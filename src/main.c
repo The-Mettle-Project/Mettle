@@ -27,6 +27,7 @@
 #include "runtime/owned.h"
 #include "runtime/verify_owned.h"
 #include "ir/ir.h"
+#include "ir/ir_bounds.h"
 #include "ir/ir_lowering.h"
 #include "ir/ir_optimize.h"
 #include "ir/ir_explain_device.h"
@@ -6416,21 +6417,49 @@ static void live_record_global_layouts(const IRProgram *program) {
 
 static int g_theorem_status = -1;
 
+static void compile_report_bounds(void *context,
+                                  const IRBoundsFinding *finding) {
+  type_checker_report_memory(context, finding->certain, finding->code,
+                             finding->location, "out of bounds",
+                             finding->note_location,
+                             finding->note[0] ? finding->note : NULL,
+                             finding->suggestion, finding->message);
+}
+
+static int compile_check_bounds(TypeChecker *type_checker,
+                                IRProgram *program) {
+  int errors = 0;
+  ErrorReporter *reporter = type_checker ? type_checker->error_reporter : NULL;
+  if (program && reporter) {
+    int before = error_reporter_get_error_count(reporter);
+    ir_bounds_check(program, compile_report_bounds, type_checker);
+    errors = error_reporter_get_error_count(reporter) > before;
+  }
+  ir_bounds_strip(program);
+  return !errors;
+}
+
 static int compile_lower_to_ir(ASTNode *program, TypeChecker *type_checker,
                                SymbolTable *symbol_table,
                                int emit_runtime_checks, int emit_safety_checks,
-                               IRProgram **out_ir_program,
+                               int check_bounds, IRProgram **out_ir_program,
                                char **out_ir_error) {
   int errors_before_lowering =
       type_checker && type_checker->error_reporter
           ? error_reporter_get_error_count(type_checker->error_reporter)
           : 0;
+  ir_lowering_set_bounds_markers(check_bounds);
   *out_ir_program =
       ir_lower_program(program, type_checker, symbol_table, out_ir_error,
                        emit_runtime_checks, emit_safety_checks);
+  ir_lowering_set_bounds_markers(0);
   if (type_checker && type_checker->error_reporter &&
       error_reporter_get_error_count(type_checker->error_reporter) >
           errors_before_lowering) {
+    error_reporter_print_errors(type_checker->error_reporter);
+    return 0;
+  }
+  if (check_bounds && !compile_check_bounds(type_checker, *out_ir_program)) {
     error_reporter_print_errors(type_checker->error_reporter);
     return 0;
   }
@@ -8099,8 +8128,10 @@ static int compile_stage_lower_ir(CompileContext *ctx) {
   ctx->phase_start = compiler_profile_begin(&ctx->profile);
   ir_ok = compile_lower_to_ir(ctx->program, ctx->type_checker,
                               ctx->symbol_table, emit_runtime_checks,
-                              ctx->emit_safety_checks, &ctx->ir_program,
-                              &ctx->ir_error_message);
+                              ctx->emit_safety_checks,
+                              !options->emit_ptx && !options->emit_spirv &&
+                                  !options->emit_metal,
+                              &ctx->ir_program, &ctx->ir_error_message);
   compiler_profile_add(&ctx->profile, PROFILE_PHASE_IR_LOWERING,
                        ctx->phase_start);
   if (g_theorem_status >= 0) {

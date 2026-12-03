@@ -18,6 +18,8 @@
 #define IR_SIMD_MARKER_PREFIX "@@simd:"
 #define IR_UNROLL_MARKER_PREFIX "@@unroll:"
 #define IR_PARALLEL_MARKER_PREFIX "@@parallel:"
+#define IR_BOUNDS_MARKER_COUNT "@@bounds:count"
+#define IR_BOUNDS_MARKER_RECORD "@@bounds:record"
 
 #define IR_SYSCALL_CALL_NAME "__mtl_syscall"
 

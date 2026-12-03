@@ -598,6 +598,7 @@ int g_ir_lowering_explain = 0;
 int g_ir_lowering_refinement_checks = 0;
 int g_ir_lowering_task_checks = 0;
 int g_ir_lowering_live = 0;
+int g_ir_lowering_bounds_markers = 0;
 int g_ir_lowering_overflow_checks = 0;
 int g_ir_lowering_assume_no_signed_overflow = 0;
 
@@ -609,6 +610,10 @@ void ir_lowering_set_refinement_checks(int enabled) {
 
 void ir_lowering_set_live(int enabled) {
   g_ir_lowering_live = enabled ? 1 : 0;
+}
+
+void ir_lowering_set_bounds_markers(int enabled) {
+  g_ir_lowering_bounds_markers = enabled ? 1 : 0;
 }
 
 void ir_lowering_set_task_checks(int enabled) {

@@ -2,6 +2,7 @@
 #include "type_checker_internal.h"
 #include "../ir/ir_explain_memory.h"
 #include "codegen/target.h"
+#include "../proof/smt.h"
 #include <stdlib.h>
 #include <stdio.h>
 
@@ -98,6 +99,8 @@ typedef struct {
   const char *handover_via;
   const FunctionDeclaration *handover_fn;
   unsigned param_alias_mask;
+  unsigned version;
+  SmtTerm freed_when;
 } MemLocal;
 
 typedef struct {
@@ -125,8 +128,13 @@ typedef struct {
   int had_error;
   int guarded;
   MemArmNull arm_null;
+  SmtCtx *smt;
+  SmtTerm path;
   MemLocal locals[MEM_MAX_LOCALS];
 } MemCtx;
+
+static unsigned g_mem_version;
+static SmtCtx *g_mem_join_smt;
 
 static int mem_type_is_pointer(const char *type_name) {
   size_t len = type_name ? strlen(type_name) : 0;
@@ -276,6 +284,201 @@ static int mem_eval_constant(MemCtx *ctx, ASTNode *expression,
                                                          expression, out_value);
 }
 
+typedef int (*MemVisit)(MemCtx *ctx, const ASTNode *node, const char *name);
+
+static int mem_visit_parts(MemCtx *ctx, const ASTNode *node, MemVisit visit,
+                           const char *name) {
+  for (size_t i = 0; i < node->child_count; i++) {
+    if (visit(ctx, node->children[i], name)) {
+      return 1;
+    }
+  }
+  if (node->type == AST_IF_STATEMENT && node->data) {
+    const IfStatement *s = (const IfStatement *)node->data;
+    if (visit(ctx, s->condition, name) || visit(ctx, s->then_branch, name) ||
+        visit(ctx, s->else_branch, name)) {
+      return 1;
+    }
+    for (size_t i = 0; i < s->else_if_count; i++) {
+      if (visit(ctx, s->else_ifs[i].condition, name) ||
+          visit(ctx, s->else_ifs[i].body, name)) {
+        return 1;
+      }
+    }
+  } else if (node->type == AST_WHILE_STATEMENT && node->data) {
+    const WhileStatement *s = (const WhileStatement *)node->data;
+    return visit(ctx, s->condition, name) || visit(ctx, s->body, name);
+  } else if (node->type == AST_FOR_STATEMENT && node->data) {
+    const ForStatement *s = (const ForStatement *)node->data;
+    return visit(ctx, s->initializer, name) ||
+           visit(ctx, s->condition, name) ||
+           visit(ctx, s->increment, name) || visit(ctx, s->body, name);
+  }
+  return 0;
+}
+
+static const ASTNode *mem_address_root(const ASTNode *node) {
+  while (node && node->data && (node->type == AST_MEMBER_ACCESS ||
+                                node->type == AST_INDEX_EXPRESSION)) {
+    node = node->type == AST_MEMBER_ACCESS
+               ? ((const MemberAccess *)node->data)->object
+               : ((const ArrayIndexExpression *)node->data)->array;
+  }
+  return node;
+}
+
+static int mem_ast_takes_address(MemCtx *ctx, const ASTNode *node,
+                                 const char *name) {
+  if (!node) {
+    return 0;
+  }
+  if (node->type == AST_UNARY_EXPRESSION && node->data) {
+    const UnaryExpression *unary = (const UnaryExpression *)node->data;
+    const ASTNode *root = mem_address_root(unary->operand);
+    if (unary->operator && strcmp(unary->operator, "&") == 0 && root &&
+        root->type == AST_IDENTIFIER && root->data &&
+        strcmp(((const Identifier *)root->data)->name, name) == 0) {
+      return 1;
+    }
+    if (mem_ast_takes_address(ctx, unary->operand, name)) {
+      return 1;
+    }
+  }
+  return mem_visit_parts(ctx, node, mem_ast_takes_address, name);
+}
+
+static int mem_holds_scalar(MemCtx *ctx, const MemLocal *local) {
+  const char *type = local->type_name;
+  if (!type || strstr(type, "float") ||
+      mem_ast_takes_address(ctx, ctx->fn->body, local->name)) {
+    return 0;
+  }
+  return local->is_pointer ||
+         (mem_scalar_size(ctx, type) > 0 && mem_scalar_size(ctx, type) <= 8 &&
+          (strncmp(type, "int", 3) == 0 || strncmp(type, "uint", 4) == 0 ||
+           strcmp(type, "bool") == 0 || strcmp(type, "char") == 0));
+}
+
+static SmtTerm mem_value_term(MemCtx *ctx, ASTNode *node) {
+  long long value = 0;
+  if (!node) {
+    return 0;
+  }
+  if (node->type == AST_NUMBER_LITERAL && node->data &&
+      !((NumberLiteral *)node->data)->is_float) {
+    return smt_bv_i64(ctx->smt, 64, ((NumberLiteral *)node->data)->int_value);
+  }
+  if (type_checker_is_null_pointer_constant(node)) {
+    return smt_bv_u64(ctx->smt, 64, 0);
+  }
+  if (node->type == AST_IDENTIFIER && node->data) {
+    MemLocal *local = mem_find_local(ctx, ((Identifier *)node->data)->name);
+    if (local && mem_holds_scalar(ctx, local)) {
+      char name[64];
+      snprintf(name, sizeof(name), "m%zu@%u", (size_t)(local - ctx->locals),
+               local->version);
+      return smt_var(ctx->smt, name, smt_bv_sort(ctx->smt, 64));
+    }
+  }
+  if (mem_eval_constant(ctx, node, &value)) {
+    return smt_bv_i64(ctx->smt, 64, value);
+  }
+  return 0;
+}
+
+static SmtTerm mem_compare_term(MemCtx *ctx, BinaryExpression *binary) {
+  SmtTerm a = mem_value_term(ctx, binary->left);
+  SmtTerm b = mem_value_term(ctx, binary->right);
+  const char *op = binary->operator;
+  if (!a || !b) {
+    return 0;
+  }
+  int is_unsigned =
+      binary->left && binary->right &&
+      type_checker_compare_is_unsigned(binary->left->resolved_type,
+                                       binary->right->resolved_type);
+  SmtKind lt = is_unsigned ? SMT_K_BVULT : SMT_K_BVSLT;
+  SmtKind le = is_unsigned ? SMT_K_BVULE : SMT_K_BVSLE;
+  if (strcmp(op, "==") == 0) {
+    return smt_eq(ctx->smt, a, b);
+  }
+  if (strcmp(op, "!=") == 0) {
+    return smt_not(ctx->smt, smt_eq(ctx->smt, a, b));
+  }
+  if (strcmp(op, "<") == 0) {
+    return smt_mk2(ctx->smt, lt, a, b);
+  }
+  if (strcmp(op, "<=") == 0) {
+    return smt_mk2(ctx->smt, le, a, b);
+  }
+  if (strcmp(op, ">") == 0) {
+    return smt_mk2(ctx->smt, lt, b, a);
+  }
+  if (strcmp(op, ">=") == 0) {
+    return smt_mk2(ctx->smt, le, b, a);
+  }
+  return 0;
+}
+
+static SmtTerm mem_condition_term(MemCtx *ctx, ASTNode *node) {
+  SmtTerm out = 0;
+  if (!ctx->smt) {
+    return 0;
+  }
+  if (node && node->type == AST_BINARY_EXPRESSION && node->data) {
+    BinaryExpression *binary = (BinaryExpression *)node->data;
+    if (binary->operator && strcmp(binary->operator, "&&") == 0) {
+      return smt_and(ctx->smt, mem_condition_term(ctx, binary->left),
+                     mem_condition_term(ctx, binary->right));
+    }
+    if (binary->operator && strcmp(binary->operator, "||") == 0) {
+      return smt_or(ctx->smt, mem_condition_term(ctx, binary->left),
+                    mem_condition_term(ctx, binary->right));
+    }
+    out = binary->operator ? mem_compare_term(ctx, binary) : 0;
+  } else if (node && node->type == AST_UNARY_EXPRESSION && node->data) {
+    UnaryExpression *unary = (UnaryExpression *)node->data;
+    if (unary->operator && strcmp(unary->operator, "!") == 0) {
+      return smt_not(ctx->smt, mem_condition_term(ctx, unary->operand));
+    }
+  } else {
+    SmtTerm value = mem_value_term(ctx, node);
+    out = value ? smt_not(ctx->smt,
+                          smt_eq(ctx->smt, value, smt_bv_u64(ctx->smt, 64, 0)))
+                : 0;
+  }
+  return out ? out : smt_fresh(ctx->smt, "c", smt_bool_sort(ctx->smt));
+}
+
+static int mem_paths_apart(MemCtx *ctx, SmtTerm a, SmtTerm b) {
+  if (!ctx->smt || !a || !b) {
+    return 0;
+  }
+  SmtTerm both = smt_and(ctx->smt, a, b);
+  return both == smt_false(ctx->smt) ||
+         smt_prove(ctx->smt, smt_not(ctx->smt, both), 0, 1000, NULL) ==
+             SMT_UNSAT;
+}
+
+static int mem_bump_assigned(MemCtx *ctx, const ASTNode *node,
+                             const char *unused) {
+  (void)unused;
+  if (!node) {
+    return 0;
+  }
+  if (node->type == AST_ASSIGNMENT && node->data) {
+    const Assignment *assign = (const Assignment *)node->data;
+    MemLocal *local = !assign->target && assign->variable_name
+                          ? mem_find_local(ctx, assign->variable_name)
+                          : NULL;
+    if (local) {
+      local->version = ++g_mem_version;
+    }
+  }
+  mem_visit_parts(ctx, node, mem_bump_assigned, unused);
+  return 0;
+}
+
 static MemLocal *mem_referent(MemCtx *ctx, MemLocal *borrow) {
   if (!ctx || !borrow || !borrow->points_to_stack) {
     return NULL;
@@ -303,6 +506,7 @@ static MemLocal *mem_add_local(MemCtx *ctx, const char *name,
   local->is_stack = param_index < 0 && !local->is_pointer &&
                     strncmp(type_name, "fn", 2) != 0;
   local->scope_level = ctx->scope_level;
+  local->version = ++g_mem_version;
   return local;
 }
 
@@ -370,11 +574,12 @@ void type_checker_set_allow_faults(int enabled) {
   g_mem_allow_faults = enabled;
 }
 
-static void mem_report(MemCtx *ctx, int fatal, const char *code,
-                       SourceLocation loc, const char *label,
-                       SourceLocation note_loc, const char *note,
-                       const char *suggestion, const char *message) {
-  ErrorReporter *reporter = ctx->checker->error_reporter;
+int type_checker_report_memory(TypeChecker *checker, int fatal,
+                               const char *code, SourceLocation loc,
+                               const char *label, SourceLocation note_loc,
+                               const char *note, const char *suggestion,
+                               const char *message) {
+  ErrorReporter *reporter = checker->error_reporter;
   SourceSpan span = source_span_from_location(loc, 1);
   if (fatal && !g_mem_allow_faults) {
     error_reporter_add_error_with_span_and_suggestion(
@@ -396,7 +601,18 @@ static void mem_report(MemCtx *ctx, int fatal, const char *code,
                          fatal && !g_mem_allow_faults, loc.line, code, message,
                          suggestion);
   if (fatal && !g_mem_allow_faults) {
-    ctx->checker->has_error = 1;
+    checker->has_error = 1;
+    return 1;
+  }
+  return 0;
+}
+
+static void mem_report(MemCtx *ctx, int fatal, const char *code,
+                       SourceLocation loc, const char *label,
+                       SourceLocation note_loc, const char *note,
+                       const char *suggestion, const char *message) {
+  if (type_checker_report_memory(ctx->checker, fatal, code, loc, label,
+                                 note_loc, note, suggestion, message)) {
     ctx->had_error = 1;
   }
 }
@@ -813,6 +1029,7 @@ static void mem_alias_invalidate(MemCtx *ctx, MemLocal *victim, BorrowKill why,
       m->freed_loc = loc;
       m->freed_via = NULL;
       m->freed_alias = victim->name;
+      m->freed_when = ctx->path;
     }
   }
 }
@@ -821,7 +1038,7 @@ static void mem_check_maybe_use(MemCtx *ctx, MemLocal *local,
                                 SourceLocation loc) {
   if (ctx->mode != MEM_MODE_LOCAL || ctx->depth != 0 || ctx->in_condition ||
       local->freed_via || local->freed_realloc || local->maybe_reported ||
-      !local->is_pointer) {
+      !local->is_pointer || mem_paths_apart(ctx, local->freed_when, ctx->path)) {
     return;
   }
   char suggestion[240];
@@ -961,7 +1178,8 @@ static void mem_free_event(MemCtx *ctx, MemLocal *local, SourceLocation loc,
   }
   if (local->freed == MEM_FREED_MAYBE && ctx->mode == MEM_MODE_LOCAL &&
       ctx->depth == 0 && !via && !local->freed_via && !local->freed_realloc &&
-      !local->maybe_reported) {
+      !local->maybe_reported &&
+      !mem_paths_apart(ctx, local->freed_when, ctx->path)) {
     char message[320];
     snprintf(message, sizeof(message),
              "`%s` may already be freed here: a path to this line frees it at "
@@ -985,6 +1203,7 @@ static void mem_free_event(MemCtx *ctx, MemLocal *local, SourceLocation loc,
   local->freed_via = via;
   local->freed_realloc = 0;
   local->maybe_reported = 0;
+  local->freed_when = ctx->path;
 }
 
 static MemLocal *mem_pointer_offset_base(MemCtx *ctx, ASTNode *expr,
@@ -2518,6 +2737,7 @@ static void mem_apply_assignment(MemCtx *ctx, const char *name, ASTNode *value,
                                  SourceLocation loc) {
   MemLocal *local = mem_find_local(ctx, name);
   if (local) {
+    local->version = ++g_mem_version;
     if (local->param_index >= 0) {
       local->reassigned = 1;
     }
@@ -2709,6 +2929,16 @@ static void mem_local_join(MemLocal *into, const MemLocal *a,
     into->handover_via = from->handover_via;
   }
 
+  into->version = a->version == b->version ? a->version : ++g_mem_version;
+  if (a->freed != MEM_FREED_NO && b->freed != MEM_FREED_NO) {
+    into->freed_when = a->freed_when && b->freed_when && g_mem_join_smt
+                           ? smt_or(g_mem_join_smt, a->freed_when,
+                                    b->freed_when)
+                           : 0;
+  } else {
+    into->freed_when =
+        a->freed != MEM_FREED_NO ? a->freed_when : b->freed_when;
+  }
   if (a->freed == MEM_FREED_DEFINITE && b->freed == MEM_FREED_DEFINITE) {
     into->freed = MEM_FREED_DEFINITE;
     into->freed_loc = a->freed_loc;
@@ -2830,6 +3060,7 @@ static void mem_local_join_origins(MemLocal *into, const MemLocal *a,
 static void mem_path_join(MemCtx *ctx, const MemPath *a, const MemPath *b) {
   size_t i;
   size_t shared = a->count < b->count ? a->count : b->count;
+  g_mem_join_smt = ctx->smt;
   for (i = 0; i < shared && i < ctx->local_count; i++) {
     mem_local_join(&ctx->locals[i], &a->locals[i], &b->locals[i]);
   }
@@ -2862,13 +3093,34 @@ static int mem_walk_path(MemCtx *ctx, ASTNode *body, const MemPath *entry,
   return mem_path_save(ctx, out);
 }
 
+static void mem_walk_arms_on(MemCtx *ctx, ASTNode **arms, size_t arm_count,
+                             int exhaustive, const SmtTerm *guards);
+
 static void mem_walk_arms(MemCtx *ctx, ASTNode **arms, size_t arm_count,
                           int exhaustive) {
+  mem_walk_arms_on(ctx, arms, arm_count, exhaustive, NULL);
+}
+
+static void mem_walk_arms_paths(MemCtx *ctx, ASTNode **arms, size_t arm_count,
+                                int exhaustive, const SmtTerm *guards,
+                                SmtTerm *after);
+
+static void mem_walk_arms_on(MemCtx *ctx, ASTNode **arms, size_t arm_count,
+                             int exhaustive, const SmtTerm *guards) {
+  SmtTerm after = ctx->path;
+  mem_walk_arms_paths(ctx, arms, arm_count, exhaustive, guards, &after);
+  ctx->path = after;
+}
+
+static void mem_walk_arms_paths(MemCtx *ctx, ASTNode **arms, size_t arm_count,
+                                int exhaustive, const SmtTerm *guards,
+                                SmtTerm *after) {
   MemPath entry = {NULL, 0};
   MemPath merged = {NULL, 0};
   MemPath arm = {NULL, 0};
   size_t i;
   int have_merged = 0;
+  SmtTerm path = ctx->path;
   MemArmNull fact = ctx->arm_null;
   memset(&ctx->arm_null, 0, sizeof(ctx->arm_null));
 
@@ -2896,13 +3148,19 @@ static void mem_walk_arms(MemCtx *ctx, ASTNode **arms, size_t arm_count,
     if (!arms[i]) {
       continue;
     }
-    if (!mem_walk_path(ctx, arms[i], &entry, &arm, &fact, i)) {
+    ctx->path = guards && path ? smt_and(ctx->smt, path, guards[i]) : path;
+    int walked = mem_walk_path(ctx, arms[i], &entry, &arm, &fact, i);
+    ctx->path = path;
+    if (!walked) {
       mem_path_free(&arm);
       mem_path_free(&merged);
       mem_path_free(&entry);
       return;
     }
     if (type_checker_statement_guarantees_termination(arms[i])) {
+      if (guards && *after) {
+        *after = smt_and(ctx->smt, *after, smt_not(ctx->smt, guards[i]));
+      }
       mem_path_free(&arm);
       continue;
     }
@@ -3048,8 +3306,36 @@ static void mem_walk_if(MemCtx *ctx, IfStatement *if_stmt) {
   if (if_stmt->else_branch) {
     arms[arm_count - 1] = if_stmt->else_branch;
   }
-  mem_walk_arms(ctx, arms, arm_count, if_stmt->else_branch != NULL);
+  SmtTerm *guards = ctx->smt ? malloc(arm_count * sizeof(SmtTerm)) : NULL;
+  if (guards) {
+    SmtTerm none_yet = smt_true(ctx->smt);
+    for (i = 0; i <= if_stmt->else_if_count; i++) {
+      SmtTerm test = mem_condition_term(
+          ctx, i ? if_stmt->else_ifs[i - 1].condition : if_stmt->condition);
+      guards[i] = smt_and(ctx->smt, none_yet, test);
+      none_yet = smt_and(ctx->smt, none_yet, smt_not(ctx->smt, test));
+    }
+    if (if_stmt->else_branch) {
+      guards[arm_count - 1] = none_yet;
+    }
+  }
+  mem_walk_arms_on(ctx, arms, arm_count, if_stmt->else_branch != NULL,
+                   guards);
+  free(guards);
   free(arms);
+}
+
+static void mem_walk_loop_body(MemCtx *ctx, ASTNode *condition, ASTNode *body,
+                               ASTNode *increment) {
+  ASTNode *arms[1] = {body};
+  SmtTerm guard = 0;
+  if (ctx->smt) {
+    mem_bump_assigned(ctx, body, NULL);
+    mem_bump_assigned(ctx, increment, NULL);
+    guard = condition ? mem_condition_term(ctx, condition)
+                      : smt_true(ctx->smt);
+  }
+  mem_walk_arms_on(ctx, arms, 1, 0, ctx->smt ? &guard : NULL);
 }
 
 static void mem_note_field_store(MemCtx *ctx, ASTNode *target,
@@ -3357,7 +3643,7 @@ static void mem_walk_statement(MemCtx *ctx, ASTNode *statement) {
     ctx->in_condition++;
     mem_walk_expr(ctx, while_stmt->condition);
     ctx->in_condition--;
-    mem_walk_branch(ctx, while_stmt->body);
+    mem_walk_loop_body(ctx, while_stmt->condition, while_stmt->body, NULL);
     return;
   }
   case AST_FOR_STATEMENT: {
@@ -3375,7 +3661,8 @@ static void mem_walk_statement(MemCtx *ctx, ASTNode *statement) {
     ctx->in_condition++;
     mem_walk_expr(ctx, for_stmt->condition);
     ctx->in_condition--;
-    mem_walk_branch(ctx, for_stmt->body);
+    mem_walk_loop_body(ctx, for_stmt->condition, for_stmt->body,
+                       for_stmt->increment);
     if (for_stmt->increment) {
       int increment_depth = ctx->depth;
       ctx->depth++;
@@ -3511,7 +3798,10 @@ int type_checker_check_function_memory(TypeChecker *checker,
 
   MemCtx ctx;
   mem_ctx_init(&ctx, checker, declaration, fn, MEM_MODE_LOCAL, NULL, NULL);
+  ctx.smt = smt_ctx_new();
+  ctx.path = smt_true(ctx.smt);
   mem_walk_block(&ctx, fn->body);
+  smt_ctx_free(ctx.smt);
   return ctx.had_error ? 0 : 1;
 }
 

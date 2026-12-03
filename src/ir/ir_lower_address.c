@@ -10,6 +10,40 @@ static int ir_emit_packed_store(IRLoweringContext *context, IRFunction *function
                                 SourceLocation location);
 
 static void ir_safety_describe(const ASTNode *expression, char *buffer,
+                               size_t capacity, int depth);
+
+int ir_emit_bounds_marker(IRLoweringContext *context, IRFunction *function,
+                          SourceLocation location, const IROperand *index,
+                          const IROperand *extent, int extent_is_record,
+                          const ASTNode *indexed) {
+  if (!g_ir_lowering_bounds_markers) {
+    return 1;
+  }
+  if (!extent_is_record && index->kind == IR_OPERAND_INT &&
+      index->int_value >= 0 && index->int_value < extent->int_value) {
+    return 1;
+  }
+  char described[128];
+  ir_safety_describe(indexed, described, sizeof(described), 0);
+  IRInstruction marker = {0};
+  IROperand arguments[3];
+  arguments[0] = ir_clone_operand_local(index);
+  arguments[1] = ir_clone_operand_local(extent);
+  arguments[2] = ir_operand_string(described);
+  marker.op = IR_OP_NOP;
+  marker.location = location;
+  marker.text = extent_is_record ? IR_BOUNDS_MARKER_RECORD
+                                 : IR_BOUNDS_MARKER_COUNT;
+  marker.arguments = arguments;
+  marker.argument_count = 3;
+  int emitted = ir_emit(context, function, &marker);
+  for (size_t i = 0; i < 3; i++) {
+    ir_operand_destroy(&arguments[i]);
+  }
+  return emitted;
+}
+
+static void ir_safety_describe(const ASTNode *expression, char *buffer,
                                size_t capacity, int depth) {
   if (!buffer || capacity == 0) {
     return;
@@ -1381,7 +1415,9 @@ static int ir_lower_view_row_address(IRLoweringContext *context,
                                  &index)) {
     goto done;
   }
-  if (!ir_emit_slice_bounds_check(context, function, expression->location,
+  if (!ir_emit_bounds_marker(context, function, expression->location, &index,
+                             &view_address, 1, index_expression->array) ||
+      !ir_emit_slice_bounds_check(context, function, expression->location,
                                   &view_address, &index)) {
     goto done;
   }
@@ -1666,6 +1702,34 @@ static int ir_compute_lvalue_address(IRLoweringContext *context,
                                    &index)) {
       ir_operand_destroy(&base);
       ir_operand_destroy(&index);
+      return 0;
+    }
+
+    int marked = 1;
+    if (array_type->kind == TYPE_ARRAY) {
+      IROperand count = ir_operand_int((long long)array_type->array_size);
+      marked = ir_emit_bounds_marker(context, function, expression->location,
+                                     &index, &count, 0,
+                                     index_expression->array);
+    } else if (base_is_slice || string_checked) {
+      marked = ir_emit_bounds_marker(context, function, expression->location,
+                                     &index, &slice_address, 1,
+                                     index_expression->array);
+    } else if (base_is_string && index_expression->array &&
+               index_expression->array->type == AST_IDENTIFIER) {
+      const Identifier *text =
+          (const Identifier *)index_expression->array->data;
+      IROperand record =
+          ir_operand_symbol(ir_local_ir_name(context, text->name));
+      marked = ir_emit_bounds_marker(context, function, expression->location,
+                                     &index, &record, 1,
+                                     index_expression->array);
+      ir_operand_destroy(&record);
+    }
+    if (!marked) {
+      ir_operand_destroy(&base);
+      ir_operand_destroy(&index);
+      ir_operand_destroy(&slice_address);
       return 0;
     }
 
@@ -2191,6 +2255,13 @@ static int ir_column_access_begin(IRLoweringContext *context,
   }
   if (!ir_lower_index_expression(context, function, indexing->index,
                                  &out->index)) {
+    return 0;
+  }
+  IROperand marked_count = ir_operand_int((long long)array_type->array_size);
+  if (!ir_emit_bounds_marker(
+          context, function, location, &out->index,
+          array_type->kind == TYPE_ARRAY ? &marked_count : &slice_address,
+          array_type->kind != TYPE_ARRAY, indexing->array)) {
     return 0;
   }
   int runtime_checks = context->emit_runtime_checks;
