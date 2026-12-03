@@ -105,7 +105,7 @@ static void *sat_grow(void *ptr, size_t bytes) {
 
 static void vec_push(U32Vec *v, uint32_t x) {
   if (v->count == v->cap) {
-    v->cap = v->cap ? v->cap * 2u : 64u;
+    v->cap = v->cap ? v->cap + v->cap / 2u : 64u;
     v->items = sat_grow(v->items, v->cap * sizeof(uint32_t));
   }
   v->items[v->count++] = x;
@@ -246,7 +246,7 @@ static uint32_t q_next_unassigned(SatSolver *s) {
 uint32_t sat_new_var(SatSolver *s) {
   uint32_t v = s->vars;
   if (v == s->var_cap) {
-    uint32_t cap = s->var_cap ? s->var_cap * 2u : 256u;
+    uint32_t cap = s->var_cap ? s->var_cap + s->var_cap / 2u : 256u;
     s->lit_val = sat_grow(s->lit_val, (size_t)cap * 2u);
     s->level = sat_grow(s->level, cap * sizeof(uint32_t));
     s->reason = sat_grow(s->reason, cap * sizeof(uint32_t));
@@ -285,7 +285,7 @@ static uint32_t clause_alloc(SatSolver *s, const SatLit *lits, uint32_t n,
   if (need > s->arena_cap) {
     size_t cap = s->arena_cap ? s->arena_cap : 4096u;
     while (cap < need) {
-      cap *= 2u;
+      cap += cap / 2u;
     }
     if (need > ARENA_LIMIT) {
       fprintf(stderr, "smt: the SAT clause store passed 4 GB\n");
@@ -902,43 +902,61 @@ static int learnt_compare(const void *a, const void *b) {
   return ax < ay ? -1 : ax > ay;
 }
 
+static size_t moved_to(const uint32_t *from, const uint32_t *to, size_t n,
+                       uint32_t c) {
+  size_t low = 0, high = n;
+  while (low < high) {
+    size_t mid = (low + high) / 2u;
+    if (from[mid] < c) {
+      low = mid + 1u;
+    } else {
+      high = mid;
+    }
+  }
+  return low < n && from[low] == c ? to[low] : CREF_NONE;
+}
+
 static void garbage_collect(SatSolver *s) {
-  size_t cap = s->arena_size - s->arena_wasted + 1024u;
-  uint32_t *fresh = sat_grow(NULL, cap * sizeof(uint32_t));
-  size_t size = 0;
+  size_t live = 0;
+  for (size_t c = 0; c < s->arena_size; c += HEADER_WORDS + clause_size(s, (uint32_t)c)) {
+    live += !(clause_flags(s, (uint32_t)c) & FLAG_DELETED);
+  }
+  uint32_t *from = sat_grow(NULL, (live + 1u) * sizeof(uint32_t));
+  uint32_t *to = sat_grow(NULL, (live + 1u) * sizeof(uint32_t));
+  size_t size = 0, n = 0;
+  for (size_t c = 0; c < s->arena_size;) {
+    uint32_t words = HEADER_WORDS + clause_size(s, (uint32_t)c);
+    if (!(clause_flags(s, (uint32_t)c) & FLAG_DELETED)) {
+      from[n] = (uint32_t)c;
+      to[n++] = (uint32_t)size;
+      memmove(&s->arena[size], &s->arena[c], words * sizeof(uint32_t));
+      size += words;
+    }
+    c += words;
+  }
   U32Vec *lists[2] = {&s->clauses, &s->learnts};
   for (int l = 0; l < 2; l++) {
     U32Vec *v = lists[l];
     size_t j = 0;
     for (size_t i = 0; i < v->count; i++) {
-      uint32_t c = v->items[i];
-      if (clause_flags(s, c) & FLAG_DELETED) {
-        continue;
+      size_t at = moved_to(from, to, n, v->items[i]);
+      if (at != CREF_NONE) {
+        v->items[j++] = (uint32_t)at;
       }
-      uint32_t words = HEADER_WORDS + clause_size(s, c);
-      memcpy(&fresh[size], &s->arena[c], words * sizeof(uint32_t));
-      s->arena[c + 1] = (uint32_t)size;
-      s->arena[c] |= 4u;
-      v->items[j++] = (uint32_t)size;
-      size += words;
     }
     v->count = j;
   }
   for (uint32_t i = 0; i < s->trail_size; i++) {
     uint32_t v = SAT_VAR(s->trail[i]);
-    uint32_t r = s->reason[v];
-    if (r != CREF_NONE) {
-      if (s->arena[r] & 4u) {
-        s->reason[v] = s->arena[r + 1];
-      } else {
-        s->reason[v] = CREF_NONE;
-      }
+    if (s->reason[v] != CREF_NONE) {
+      s->reason[v] = (uint32_t)moved_to(from, to, n, s->reason[v]);
     }
   }
-  free(s->arena);
-  s->arena = fresh;
+  free(from);
+  free(to);
   s->arena_size = size;
-  s->arena_cap = cap;
+  s->arena_cap = size + 1024u;
+  s->arena = sat_grow(s->arena, s->arena_cap * sizeof(uint32_t));
   s->arena_wasted = 0;
   attach_all(s);
 }
@@ -1023,7 +1041,16 @@ static uint32_t restart_level(SatSolver *s) {
 }
 
 typedef struct {
-  U32Vec *occ;
+  uint32_t at;
+  uint32_t count;
+  uint32_t cap;
+} OccList;
+
+typedef struct {
+  OccList *occ;
+  uint32_t *pool;
+  size_t pool_size;
+  size_t pool_cap;
   uint32_t lits;
   uint64_t budget;
   U32Vec kept;
@@ -1036,15 +1063,41 @@ static int clause_live(SatSolver *s, uint32_t c) {
   return !(clause_flags(s, c) & FLAG_DELETED);
 }
 
+static inline uint32_t *occ_items(const Occ *o, SatLit l) {
+  return o->pool + o->occ[l].at;
+}
+
 static void occ_add(Occ *o, SatSolver *s, uint32_t c) {
   SatLit *lits = clause_lits(s, c);
   for (uint32_t i = 0; i < clause_size(s, c); i++) {
-    U32Vec *v = &o->occ[lits[i]];
+    OccList *v = &o->occ[lits[i]];
     if (v->count == v->cap) {
-      v->cap = v->cap ? v->cap * 2u : 4u;
-      v->items = sat_grow(v->items, v->cap * sizeof(uint32_t));
+      uint32_t *items = o->pool + v->at, kept = 0;
+      for (uint32_t k = 0; k < v->count; k++) {
+        if (clause_live(s, items[k])) {
+          items[kept++] = items[k];
+        }
+      }
+      v->count = kept;
     }
-    v->items[v->count++] = c;
+    if (v->count == v->cap) {
+      uint32_t cap = v->cap + v->cap / 2u + 4u;
+      int last = v->at + v->cap == o->pool_size;
+      size_t end = last ? v->at : o->pool_size;
+      if (end + cap > o->pool_cap) {
+        while (end + cap > o->pool_cap) {
+          o->pool_cap += o->pool_cap / 2u + 64u;
+        }
+        o->pool = sat_grow(o->pool, o->pool_cap * sizeof(uint32_t));
+      }
+      if (!last) {
+        memcpy(o->pool + end, o->pool + v->at, v->count * sizeof(uint32_t));
+        v->at = (uint32_t)end;
+      }
+      v->cap = cap;
+      o->pool_size = end + cap;
+    }
+    o->pool[v->at + v->count++] = c;
   }
 }
 
@@ -1058,11 +1111,14 @@ static void occ_size(Occ *o, SatSolver *s) {
       }
     }
   }
+  size_t at = 0;
   for (uint32_t i = 0; i < o->lits; i++) {
-    if (o->occ[i].cap) {
-      o->occ[i].items = sat_grow(NULL, o->occ[i].cap * sizeof(uint32_t));
-    }
+    o->occ[i].at = (uint32_t)at;
+    at += o->occ[i].cap;
   }
+  o->pool_cap = at + at / 8u + 64u;
+  o->pool_size = at;
+  o->pool = sat_grow(NULL, o->pool_cap * sizeof(uint32_t));
 }
 
 static int clause_satisfied_l0(SatSolver *s, uint32_t c) {
@@ -1158,11 +1214,12 @@ static int add_resolvent(SatSolver *s, Occ *o, const SatLit *lits,
   return 1;
 }
 
-static uint32_t live_unsatisfied(SatSolver *s, const U32Vec *occ,
+static uint32_t live_unsatisfied(SatSolver *s, const Occ *o, SatLit l,
                                  uint32_t *out) {
   uint32_t n = 0;
-  for (size_t i = 0; i < occ->count; i++) {
-    uint32_t c = occ->items[i];
+  const uint32_t *items = occ_items(o, l);
+  for (uint32_t i = 0; i < o->occ[l].count; i++) {
+    uint32_t c = items[i];
     if (clause_live(s, c) && !clause_satisfied_l0(s, c)) {
       if (n == 12u) {
         return 13u;
@@ -1191,11 +1248,11 @@ static void unmark(SatSolver *s, const U32Vec *base) {
 static int try_eliminate(SatSolver *s, Occ *o, uint32_t v, U32Vec *tmp) {
   SatLit pos = SAT_LIT(v, 0), neg = SAT_LIT(v, 1);
   uint32_t pl[12], nl[12];
-  uint32_t np = live_unsatisfied(s, &o->occ[pos], pl);
+  uint32_t np = live_unsatisfied(s, o, pos, pl);
   if (np > 12u) {
     return 0;
   }
-  uint32_t nn = live_unsatisfied(s, &o->occ[neg], nl);
+  uint32_t nn = live_unsatisfied(s, o, neg, nl);
   if (nn > 12u) {
     return 0;
   }
@@ -1279,17 +1336,19 @@ static int try_eliminate(SatSolver *s, Occ *o, uint32_t v, U32Vec *tmp) {
       return 1;
     }
   }
-  U32Vec *both[2] = {&o->occ[pos], &o->occ[neg]};
+  SatLit both[2] = {pos, neg};
   size_t live[2] = {0, 0};
   for (int k = 0; k < 2; k++) {
-    for (size_t i = 0; i < both[k]->count; i++) {
-      live[k] += clause_live(s, both[k]->items[i]) != 0;
+    const uint32_t *items = occ_items(o, both[k]);
+    for (uint32_t i = 0; i < o->occ[both[k]].count; i++) {
+      live[k] += clause_live(s, items[i]) != 0;
     }
   }
   int saved = live[1] < live[0];
   for (int k = 0; k < 2; k++) {
-    for (size_t i = 0; i < both[k]->count; i++) {
-      uint32_t c = both[k]->items[i];
+    const uint32_t *items = occ_items(o, both[k]);
+    for (uint32_t i = 0; i < o->occ[both[k]].count; i++) {
+      uint32_t c = items[i];
       if (!clause_live(s, c)) {
         continue;
       }
@@ -1318,11 +1377,26 @@ static void eliminate_variables(SatSolver *s) {
   if (s->vars == 0 || s->vars > 2000000u) {
     return;
   }
+  for (uint32_t i = 0; i < s->vars * 2u; i++) {
+    free(s->watches[i].items);
+    s->watches[i].items = NULL;
+    s->watches[i].count = 0;
+    s->watches[i].cap = 0;
+  }
+  s->watched = 0;
+  size_t room = s->arena_size + s->arena_size / 2u + 1024u;
+  if (room > ARENA_LIMIT) {
+    room = ARENA_LIMIT;
+  }
+  if (room > s->arena_cap) {
+    s->arena = sat_grow(s->arena, room * sizeof(uint32_t));
+    s->arena_cap = room;
+  }
   Occ o;
   memset(&o, 0, sizeof(o));
   o.lits = s->vars * 2u;
-  o.occ = sat_grow(NULL, o.lits * sizeof(U32Vec));
-  memset(o.occ, 0, o.lits * sizeof(U32Vec));
+  o.occ = sat_grow(NULL, o.lits * sizeof(OccList));
+  memset(o.occ, 0, o.lits * sizeof(OccList));
   o.touched = sat_grow(NULL, s->vars);
   memset(o.touched, 1, s->vars);
   o.budget = 4000000;
@@ -1353,9 +1427,7 @@ static void eliminate_variables(SatSolver *s) {
   free(o.kept.items);
   free(o.base.items);
   free(o.touched);
-  for (uint32_t i = 0; i < o.lits; i++) {
-    free(o.occ[i].items);
-  }
+  free(o.pool);
   free(o.occ);
   size_t j = 0;
   for (size_t i = 0; i < s->clauses.count; i++) {

@@ -114,13 +114,13 @@ static void compact(SatChecker *c) {
 
 static void keep_clause(SatChecker *c, const uint32_t *lits, uint32_t n) {
   if (c->ids == c->where_cap) {
-    c->where_cap = c->where_cap ? c->where_cap * 2u : 4096u;
+    c->where_cap = c->where_cap ? c->where_cap + c->where_cap / 2u : 4096u;
     c->where = checker_grow(c->where, c->where_cap * sizeof(size_t));
   }
   if (c->store_size + n + 1u > c->store_cap) {
     size_t cap = c->store_cap ? c->store_cap : 4096u;
     while (cap < c->store_size + n + 1u) {
-      cap *= 2u;
+      cap += cap / 2u;
     }
     c->store = checker_grow(c->store, cap * sizeof(uint32_t));
     c->store_cap = cap;

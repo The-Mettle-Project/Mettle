@@ -86,7 +86,7 @@ static void gate_insert(Blaster *b, uint32_t kind, SatLit a, SatLit x,
     b->gate_bucket_cap = cap;
   }
   if (b->gate_count == b->gate_cap) {
-    b->gate_cap = b->gate_cap ? b->gate_cap * 2u : 4096u;
+    b->gate_cap = b->gate_cap ? b->gate_cap + b->gate_cap / 2u : 4096u;
     b->gates = realloc(b->gates, b->gate_cap * sizeof(BlastGate));
   }
   uint32_t id = b->gate_count++;
