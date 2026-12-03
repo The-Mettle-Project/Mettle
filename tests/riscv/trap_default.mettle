@@ -1,0 +1,10 @@
+import "std/io";
+
+fn main() -> int32 {
+  println("before the trap");
+  asm {
+    .word 0
+  }
+  println("after the trap");
+  return 0;
+}

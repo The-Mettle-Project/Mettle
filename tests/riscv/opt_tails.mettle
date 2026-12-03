@@ -1,0 +1,45 @@
+@noinline fn fib(n: int64) -> int64 {
+  if (n < 2) { return n; }
+  return fib(n - 1) + fib(n - 2);
+}
+
+@noinline fn steps(v: int64) -> int64 {
+  var n: int64 = 0;
+  while (v > 1) {
+    if ((v & 1) != 0) {
+      v = v * 3 + 1;
+    } else {
+      v = v / 2;
+    }
+    n += 1;
+  }
+  return n;
+}
+
+@noinline fn skip(p: uint8*, n: int32) -> int32 {
+  var i: int32 = 0;
+  var s: int32 = 0;
+  while (i < n) {
+    if (p[i] == 32) {
+      i += 2;
+      continue;
+    }
+    s = s * 7 + (int32)p[i];
+    i += 1;
+  }
+  return s;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var text: uint8[12];
+  var h: int64 = 0;
+  for k in 0..12 { text[k] = (uint8)(32 + (k * 5 + argc) % 3 * 20); }
+  for k in 0..18 {
+    h = (h * 31 + fib((int64)k + (int64)argc - 1)) % 1000000007;
+  }
+  for k in 0..9 { h = (h * 31 + steps((int64)(k * 7 + argc))) % 1000000007; }
+  for k in 0..13 {
+    h = (h * 31 + (int64)skip(&text[0], k - 1 + argc)) % 1000000007;
+  }
+  return h % 251;
+}

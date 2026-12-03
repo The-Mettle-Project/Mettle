@@ -1,0 +1,76 @@
+var TAB: uint32[512];
+var OUT: uint32[64];
+
+fn mix(t: uint32*, a: uint32, b: uint32, k: uint32) -> uint32 {
+  return t[a & 0xff] ^ t[256 + ((b >> 8) & 0xff)] ^ ((a >> 3) | (b << 5)) ^ k;
+}
+
+fn wide_in(p: uint32*, at: int32, s: uint32) -> uint32 {
+  var v: uint32 = p[at & 63] ^ s;
+  v = v * 2654435761 + (v >> 13);
+  v = v ^ (v << 7) ^ (v >> 11);
+  v = v + p[(at + 5) & 63] * 31 + p[(at + 9) & 63] * 17;
+  v = v ^ (v >> 16) ^ (s << 3);
+  if ((v & 3) == 1) { v = v + p[(at + 13) & 63]; }
+  return v * 40503 + (v >> 7);
+}
+
+fn wide_out(p: uint32*, at: int32, v: uint32) {
+  var w: uint32 = v ^ (v >> 9);
+  w = w * 2246822519 + (w << 4);
+  p[at & 63] = w;
+  p[(at + 1) & 63] ^= w >> 8;
+  p[(at + 2) & 63] += (w >> 16) * 3;
+  if ((w & 7) == 5) { p[(at + 3) & 63] = p[(at + 3) & 63] ^ v; }
+  p[(at + 4) & 63] -= w & 0xffff;
+}
+
+fn fold(a: uint32, b: uint32) -> uint32 { return (a ^ (b >> 3)) + (b << 1); }
+fn pick(x: uint32, k: uint32) -> uint32 { return (x * k) ^ (x >> 4); }
+var PICKS: (fn(uint32, uint32) -> uint32)[1] = [&pick];
+
+fn walk(n: int32, h: uint32) -> uint32 {
+  if (n <= 0) { return h; }
+  return walk(n - 1, fold(h, (uint32)n)) ^ (uint32)n;
+}
+
+fn churn(t: uint32*, p: uint32*, rounds: int32, words: int32,
+         seed: uint32) -> uint32 {
+  var h: uint32 = fold(seed, 7);
+  var at: int32 = 0;
+  while (at < words) {
+    var a: uint32 = wide_in(p, at, h);
+    var b: uint32 = wide_in(p, at + 1, a);
+    var i: int32 = 0;
+    while (i < rounds) {
+      var na: uint32 = mix(t, a, b, (uint32)i);
+      var nb: uint32 = mix(t, b, a, (uint32)i * 3);
+      a = mix(t, na, nb, 11);
+      b = mix(t, nb, na, 13) ^ pick(a, 9);
+      i += 1;
+    }
+    wide_out(p, at, a);
+    wide_out(p, at + 2, b);
+    h = fold(h, a ^ b);
+    at += 4;
+  }
+  return fold(h, walk(3, h));
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var s: uint32 = (uint32)argc * 977;
+  for j in 0..512 {
+    s = s * 1664525 + 1013904223;
+    TAB[j] = s;
+  }
+  for j in 0..64 {
+    s = s * 1664525 + 1013904223;
+    OUT[j] = s >> 3;
+  }
+  var check: uint32 = 0;
+  for r in 0..40 {
+    check = check * 31 + churn(&TAB[0], &OUT[0], 6, 48, check);
+    check = check ^ PICKS[0](check, 5);
+  }
+  return (int64)(check % 251);
+}

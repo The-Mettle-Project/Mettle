@@ -1,0 +1,86 @@
+import "std/io";
+import "std/mem";
+
+struct Pair {
+  left: int64;
+  right: int32;
+  tag: uint8;
+}
+
+struct Box {
+  id: int64;
+  inner: Pair*;
+  name: string;
+}
+
+@noinline fn make_box(id: int64, name: string) -> Box* {
+  var b: Box* = new Box;
+  b->id = id;
+  b->inner = new Pair;
+  b->inner->left = id * 100;
+  b->inner->right = (int32)(id + 1);
+  b->inner->tag = (uint8)(id % 7);
+  b->name = name;
+  return b;
+}
+
+fn main() -> int32 {
+  var n: int64[] = new int64[1];
+  println("fresh int64 is {n[0]}");
+  n[0] = 41;
+  n[0] = n[0] + 1;
+  println("now {n[0]}");
+
+  var small: uint8[] = new uint8[1];
+  small[0] = (uint8)200;
+  println("uint8 {small[0]}");
+
+  var p: Pair* = new Pair;
+  println("fresh pair {p->left} {p->right} {p->tag}");
+  p->left = -5;
+  p->right = 7;
+  p->tag = (uint8)9;
+  println("pair {p->left} {p->right} {p->tag}");
+
+  var xs: int32[] = new int32[10];
+  var zeros: int64 = 0;
+  var i: int64 = 0;
+  while (i < 10) {
+    if (xs[i] == 0) { zeros = zeros + 1; }
+    xs[i] = (int32)(i * i - 20);
+    i = i + 1;
+  }
+  println("zeros before writing: {zeros}");
+  var sum: int64 = 0;
+  i = 0;
+  while (i < 10) {
+    sum = sum + (int64)xs[i];
+    i = i + 1;
+  }
+  println("array sum {sum}, length {xs.length}");
+
+  var pairs: Pair[] = new Pair[4];
+  i = 0;
+  while (i < 4) {
+    pairs[i].left = i;
+    pairs[i].right = (int32)(i * 3);
+    i = i + 1;
+  }
+  println("pairs {pairs[0].left} {pairs[1].right} {pairs[3].left} {pairs[3].right}");
+
+  var b: Box* = make_box(3, "three");
+  var c: Box* = make_box(12, "twelve");
+  println("box {b->id} {b->name} {b->inner->left} {b->inner->right} {b->inner->tag}");
+  println("box {c->id} {c->name} {c->inner->left} {c->inner->right} {c->inner->tag}");
+
+  free(b->inner);
+  free(b);
+  free(c->inner);
+  free(c);
+  free(p);
+  free(n.data);
+  free(small.data);
+  free(xs.data);
+  free(pairs.data);
+  return (int32)(sum + 10);
+}

@@ -1,0 +1,121 @@
+@noinline fn u32(v: uint32*, n: int32) -> uint32 {
+  var h: uint32 = 0;
+  for i in 0..n {
+    var x: uint32 = v[i];
+    h = h * 31 + x / 3 + x % 3;
+    h = h * 31 + x / 7 + x % 7;
+    h = h * 31 + x / 10 + x % 10;
+    h = h * 31 + x / 251 + x % 251;
+    h = h * 31 + x / 1000 + x % 1000;
+    h = h * 31 + x / 65535 + x % 65535;
+    h = h * 31 + x / 641 + x % 641;
+    h = h * 31 + x / 16 + x % 16 + x / 4096 + x % 4096;
+    h = h * 31 + (x >> 16) / 1000 + (x >> 16) % 1000;
+  }
+  return h;
+}
+
+@noinline fn s32(v: uint32*, n: int32) -> uint32 {
+  var h: int32 = 0;
+  for i in 0..n {
+    var x: int32 = (int32)v[i];
+    h = h * 31 + x / 3 + x % 3;
+    h = h * 31 + x / 7 + x % 7;
+    h = h * 31 + x / 10 + x % 10;
+    h = h * 31 + x / 1000 + x % 1000;
+    h = h * 31 + x / 2 + x % 2 + x / 8 + x % 8 + x / 1024 + x % 1024;
+    h = h * 31 + x / 715827883 + x % 715827883;
+  }
+  return (uint32)h;
+}
+
+@noinline fn s32w(v: uint32*, n: int32) -> uint32 {
+  var h: int32 = 0;
+  var three: int32 = 3;
+  var seven: int32 = 7;
+  var ten: int32 = 10;
+  var big: int32 = 1000003;
+  for i in 0..n {
+    var x: int32 = (int32)v[i];
+    var y: int32 = x >> 1;
+    h = h * 31 + x / three + x % three + y / seven + y % seven;
+    h = h * 31 + x / ten + x % ten + x / big + x % big;
+  }
+  return (uint32)h;
+}
+
+@noinline fn u64(v: uint32*, n: int32) -> uint64 {
+  var h: uint64 = 0;
+  for i in 0..n {
+    var x: uint64 = ((uint64)v[i] << 32) + (uint64)v[n - 1 - i] * 3;
+    h = h * 31 + x / 3 + x % 3;
+    h = h * 31 + x / 7 + x % 7;
+    h = h * 31 + x / 1000003 + x % 1000003;
+    h = h * 31 + x / 4294967295 + x % 4294967295;
+    h = h * 31 + x / 4096 + x % 4096;
+    h = h * 31 + x / 10000000000 + x % 10000000000;
+  }
+  return h;
+}
+
+@noinline fn s64(v: uint32*, n: int32) -> uint64 {
+  var h: int64 = 0;
+  for i in 0..n {
+    var x: int64 = (int64)(((uint64)v[i] << 32) + (uint64)v[n - 1 - i]);
+    h = h * 31 + x / 2 + x % 2 + x / 64 + x % 64;
+    h = h * 31 + x / 1099511627776 + x % 1099511627776;
+  }
+  return (uint64)h;
+}
+
+@noinline fn both(a: uint64, b: uint64, c: int32, d: int32) -> uint64 {
+  var q: uint64 = a / b;
+  var r: uint64 = a % b;
+  var sq: int32 = c / d;
+  var sr: int32 = c % d;
+  var wq: uint32 = (uint32)a / (uint32)b;
+  var wr: uint32 = (uint32)a % (uint32)b;
+  return q * 7 + r * 3 + (uint64)(int64)sq * 11 + (uint64)(int64)sr * 5 +
+         (uint64)wq + (uint64)wr * 13;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var v: uint32[24];
+  var z: uint32 = (uint32)argc - 1;
+  v[0] = z;
+  v[1] = z + 1;
+  v[2] = z + 2;
+  v[3] = z + 3;
+  v[4] = z + 6;
+  v[5] = z + 7;
+  v[6] = z + 8;
+  v[7] = z + 250;
+  v[8] = z + 251;
+  v[9] = z + 999;
+  v[10] = z + 1000;
+  v[11] = z + 65535;
+  v[12] = z + 65536;
+  v[13] = z + 0x7FFFFFFF;
+  v[14] = z + 0x80000000;
+  v[15] = z + 0x80000001;
+  v[16] = z + 0xFFFFFFFF;
+  v[17] = z + 0xFFFFFFFE;
+  v[18] = z + 715827883;
+  v[19] = z + 715827882;
+  v[20] = z + 0xAAAAAAAB;
+  v[21] = z + 0x55555555;
+  v[22] = z + 1000003;
+  v[23] = z + 4096;
+  var h: uint64 = 0;
+  h = h * 31 + (uint64)u32(&v[0], 24);
+  h = h * 31 + (uint64)s32(&v[0], 24);
+  h = h * 31 + (uint64)s32w(&v[0], 24);
+  h = h * 31 + u64(&v[0], 24);
+  h = h * 31 + s64(&v[0], 24);
+  h = h * 31 + both((uint64)z + 0xFFFFFFFFFFFFFFF1, (uint64)z + 7, -2147483647,
+                    9);
+  h = h * 31 + both((uint64)z + 1000, (uint64)z + 0xFFFFFFFF00000001, -77, -5);
+  h = h * 31 + both((uint64)z + 0x100000005, (uint64)z + 0x100000000 + 3,
+                    2147483647, -2);
+  return (int64)((h ^ (h >> 23) ^ (h >> 47)) % 251);
+}

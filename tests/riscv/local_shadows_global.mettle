@@ -1,0 +1,12 @@
+import "local_shadows_global_mod";
+
+var fs: Wide;
+var level: uint8 = 9;
+
+fn main() -> int32 {
+  fs.a = 100;
+  fs.b = 200;
+  var total: uint32 = count_up(1000) + bump(4) + (uint32)widen(20);
+  if (fs.a != 100 || fs.b != 200 || level != 9) { return 1; }
+  return (int32)total;
+}

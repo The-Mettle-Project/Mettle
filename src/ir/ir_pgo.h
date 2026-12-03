@@ -6,6 +6,7 @@
 int ir_pgo_profile_program(IRProgram *program);
 
 int ir_pgo_enabled(void);
+int ir_pgo_from_file(void);
 void ir_pgo_reset(void);
 
 long long ir_pgo_callee_calls(const char *name);

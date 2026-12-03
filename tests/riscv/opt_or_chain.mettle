@@ -1,0 +1,41 @@
+@noinline fn is_space(c: int32) -> bool {
+  return c == 32 || c == 9 || c == 10 || c == 11 || c == 13;
+}
+
+@noinline fn is_edge(c: int64) -> bool {
+  if (c == 0 || c == 62 || c == 31 || c == 17 || c == 5) {
+    return true;
+  }
+  return false;
+}
+
+@noinline fn count_spaces(text: string) -> int32 {
+  var n: int32 = 0;
+  var i: uint64 = 0;
+  while (i < text.length) {
+    if (is_space((int32)text.chars[i])) {
+      n = n + 1;
+    }
+    i = i + 1;
+  }
+  return n;
+}
+
+fn main() -> int32 {
+  var total: int32 = count_spaces("a b\tc\nd  e\rf");
+  var c: int64 = -70;
+  while (c < 140) {
+    if (is_edge(c)) {
+      total = total + 7;
+    }
+    c = c + 1;
+  }
+  var wide: int64 = 4294967296;
+  if (is_edge(wide) || is_edge(wide + 5) || is_edge(wide + 62)) {
+    total = total + 1000;
+  }
+  if (is_space(32 + 256) || is_space(-23) || is_space(63)) {
+    total = total + 2000;
+  }
+  return total;
+}

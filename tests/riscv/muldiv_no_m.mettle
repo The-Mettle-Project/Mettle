@@ -1,0 +1,157 @@
+import "std/io";
+
+var HEX: string[16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+                       "a", "b", "c", "d", "e", "f"];
+var NAMES: string[15] = ["mul", "mulhu", "mulh", "mulhsu", "divu", "remu",
+                         "div", "rem", "mul64", "divu64", "remu64", "div64",
+                         "rem64", "constant", "factor"];
+var EDGE32: uint32[24] = [0x0, 0x1, 0x2, 0x3, 0x5, 0x7, 0xa, 0x64, 0xffff,
+                          0x10000, 0x10001, 0x12345678, 0x55555555, 0xaaaaaaaa,
+                          0x7ffffffe, 0x7fffffff, 0x80000000, 0x80000001,
+                          0xdeadbeef, 0xfffffffd, 0xfffffffe, 0xffffffff,
+                          0x3b9aca07, 0xff00ff];
+var EDGE64: uint64[18] = [(uint64)0x0, (uint64)0x1, (uint64)0x2, (uint64)0x7,
+                          (uint64)0xa, (uint64)0xffffffff, (uint64)0x100000000,
+                          (uint64)0x100000001, (uint64)0x123456789abcdef0,
+                          (uint64)0x7fffffffffffffff,
+                          (uint64)0x8000000000000000,
+                          (uint64)0x8000000000000001,
+                          (uint64)0xffffffffffffffff,
+                          (uint64)0xfffffffffffffffe,
+                          (uint64)0xfffffffffffffff6,
+                          (uint64)0xffffffff00000000, (uint64)0x3b9aca07,
+                          (uint64)0x1ffffffff];
+var H: uint32[15];
+var seed: uint32 = 625341585;
+
+fn rnd() -> uint32 {
+  var x: uint32 = seed;
+  x = x ^ (x << 13);
+  x = x ^ (x >> 17);
+  x = x ^ (x << 5);
+  seed = x;
+  return x;
+}
+
+fn shape() -> uint32 {
+  var v: uint32 = rnd();
+  v = v >> (rnd() & 31);
+  if ((rnd() & 3) == 0) {
+    v = 0 - v;
+  }
+  return v;
+}
+
+fn shape64() -> uint64 {
+  var hi: uint64 = (uint64)shape();
+  var lo: uint64 = (uint64)rnd();
+  var v: uint64 = ((hi << 32) | lo) >> (uint64)(rnd() & 63);
+  if ((rnd() & 3) == 0) {
+    v = (uint64)0 - v;
+  }
+  return v;
+}
+
+fn mix(k: int32, r: uint32) {
+  var h: uint32 = H[k];
+  H[k] = ((h << 5) | (h >> 27)) ^ r;
+}
+
+fn mix64(k: int32, r: uint64) {
+  mix(k, (uint32)r);
+  mix(k, (uint32)(r >> 32));
+}
+
+fn fold32(a: uint32, b: uint32) {
+  var sa: int32 = (int32)a;
+  var sb: int32 = (int32)b;
+  mix(0, a * b);
+  mix(1, (uint32)(((uint64)a * (uint64)b) >> 32));
+  mix(2, (uint32)((uint64)((int64)sa * (int64)sb) >> 32));
+  mix(3, (uint32)((uint64)((int64)sa * (int64)b) >> 32));
+  if (b != 0) {
+    mix(4, a / b);
+    mix(5, a % b);
+    mix(6, (uint32)(sa / sb));
+    mix(7, (uint32)(sa % sb));
+  }
+  mix(13, (uint32)(sa / 7));
+  mix(13, (uint32)(sa % 7));
+  mix(13, (uint32)(sa / -10));
+  mix(13, (uint32)(sa % -10));
+  mix(13, (uint32)(sa / 1000));
+  mix(13, (uint32)(sa % 1000));
+  mix(13, (uint32)(sa / 3));
+  mix(13, (uint32)(sa % 3));
+  mix(13, a / 10);
+  mix(13, a % 10);
+  mix(13, a / 7);
+}
+
+fn fold64(a: uint64, b: uint64) {
+  var sa: int64 = (int64)a;
+  var sb: int64 = (int64)b;
+  mix64(8, a * b);
+  if (b != 0) {
+    mix64(9, a / b);
+    mix64(10, a % b);
+    mix64(11, (uint64)(sa / sb));
+    mix64(12, (uint64)(sa % sb));
+  }
+  var c: uint32 = (uint32)b;
+  mix64(14, (uint64)(c * (uint32)0x9E3779B9));
+  mix64(14, (uint64)(c * (uint32)10));
+  mix64(14, (uint64)(c * (uint32)0xFFFFFFF9));
+  mix64(14, a * (uint64)0xBF58476D1CE4E5B9);
+  mix64(14, a * (uint64)1099511628211);
+  mix64(14, a * (uint64)0xFFFFFFFFFFFFFFF9);
+  mix64(14, a * (uint64)0x100000001);
+}
+
+fn hex(v: uint32) {
+  var k: int32 = 28;
+  while (k >= 0) {
+    print(HEX[(v >> (uint32)k) & 15]);
+    k = k - 4;
+  }
+}
+
+fn main() -> int32 {
+  var i: int32 = 0;
+  while (i < 24) {
+    var j: int32 = 0;
+    while (j < 24) {
+      fold32(EDGE32[i], EDGE32[j]);
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 18) {
+    var j: int32 = 0;
+    while (j < 18) {
+      fold64(EDGE64[i], EDGE64[j]);
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 300) {
+    var a: uint32 = shape();
+    var b: uint32 = shape();
+    fold32(a, b);
+    var x: uint64 = shape64();
+    var y: uint64 = shape64();
+    fold64(x, y);
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 15) {
+    print(NAMES[i]);
+    print(" ");
+    hex(H[i]);
+    print("\n");
+    i = i + 1;
+  }
+  return 0;
+}

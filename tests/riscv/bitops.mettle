@@ -1,0 +1,155 @@
+@noinline fn at16(p: int16*, i: int64) -> int64 { return (int64)p[i]; }
+@noinline fn at32(p: int32*, i: int64) -> int64 { return (int64)p[i]; }
+@noinline fn at64(p: int64*, i: int64) -> int64 { return p[i]; }
+@noinline fn atu(p: int64*, i: uint32) -> int64 { return p[i]; }
+@noinline fn atw(p: int32*, i: uint32) -> int64 { return (int64)p[i]; }
+@noinline fn widen(i: uint32) -> uint64 { return (uint64)i << 7; }
+@noinline fn addw(a: uint32, b: uint64) -> uint64 { return (uint64)a + b; }
+@noinline fn mul3(x: int64) -> int64 { return x * 3; }
+@noinline fn mul5(x: int64) -> int64 { return x * 5; }
+@noinline fn mul9(x: int64) -> int64 { return x * 9; }
+@noinline fn andn(a: int64, b: int64) -> int64 { return a & ~b; }
+@noinline fn orn(a: int64, b: int64) -> int64 { return a | ~b; }
+@noinline fn xnor(a: int64, b: int64) -> int64 { return ~(a ^ b); }
+@noinline fn rot64(x: uint64) -> uint64 { return (x << 13) | (x >> 51); }
+@noinline fn rot32(x: uint32) -> uint32 { return (x << 5) | (x >> 27); }
+@noinline fn sb(x: int64) -> int64 { return (int64)(int8)x; }
+@noinline fn sh(x: int64) -> int64 { return (int64)(int16)x; }
+@noinline fn zh(x: int64) -> int64 { return (int64)(uint16)x; }
+@noinline fn zw(x: int64) -> int64 { return (int64)(uint32)x; }
+@noinline fn zb(x: int64) -> int64 { return (int64)(uint8)x; }
+@noinline fn bset(a: int64, n: int64) -> int64 { return a | ((int64)1 << n); }
+@noinline fn bclr(a: int64, n: int64) -> int64 { return a & ~((int64)1 << n); }
+@noinline fn binv(a: int64, n: int64) -> int64 { return a ^ ((int64)1 << n); }
+@noinline fn bext(a: int64, n: int64) -> int64 { return (a >> n) & 1; }
+@noinline fn bexti(a: int64) -> int64 { return (a >> 37) & 1; }
+@noinline fn bseti(a: int64) -> int64 { return a | 0x40000; }
+@noinline fn bclri(a: int64) -> int64 { return a & ~0x100000; }
+@noinline fn binvi(a: int64) -> int64 { return a ^ 0x2000000; }
+@noinline fn test30(a: int64) -> int64 {
+  if ((a & 0x40000000) != 0) { return 3; }
+  return 4;
+}
+
+@noinline fn smin(a: int64, b: int64) -> int64 {
+  if (a < b) { return a; }
+  return b;
+}
+
+@noinline fn smax(a: int64, b: int64) -> int64 {
+  if (a > b) { return a; }
+  return b;
+}
+
+@noinline fn umin(a: uint64, b: uint64) -> uint64 {
+  if (a < b) { return a; }
+  return b;
+}
+
+@noinline fn umax(a: uint64, b: uint64) -> uint64 {
+  if (a > b) { return a; }
+  return b;
+}
+
+@noinline fn keep_if(c: int64, x: int64) -> int64 {
+  if (c != 0) { return x; }
+  return 0;
+}
+
+@noinline fn drop_if(c: int64, x: int64) -> int64 {
+  if (c != 0) { return 0; }
+  return x;
+}
+
+@noinline fn fold(p: int64*, n: int64) -> int64 {
+  var lo: int64 = p[0];
+  var hi: int64 = p[0];
+  var ulo: uint64 = (uint64)p[0];
+  var uhi: uint64 = (uint64)p[0];
+  var z: int64 = 0;
+  for i in 0..n {
+    var v: int64 = p[i];
+    if (v < lo) { lo = v; }
+    if (v > hi) { hi = v; }
+    var u: uint64 = (uint64)v;
+    if (u < ulo) { ulo = u; }
+    if (u > uhi) { uhi = u; }
+    var c: int64 = v & 4;
+    var w: int64 = 0;
+    if (c != 0) { w = v; }
+    var y: int64 = v;
+    if (c != 0) { y = 0; }
+    z = z * 3 + w - y;
+  }
+  return lo + hi * 3 + (int64)(ulo % 1000) + (int64)(uhi % 1000) + z;
+}
+
+@noinline fn words(p: int32*, n: int32) -> int64 {
+  var lo: int32 = p[0];
+  var hi: int32 = p[0];
+  var ulo: uint32 = (uint32)p[0];
+  var uhi: uint32 = (uint32)p[0];
+  var z: int32 = 0;
+  var b: int32 = 0;
+  for i in 0..n {
+    var v: int32 = p[i];
+    if (v < lo) { lo = v; }
+    if (v > hi) { hi = v; }
+    var u: uint32 = (uint32)v;
+    if (u < ulo) { ulo = u; }
+    if (u > uhi) { uhi = u; }
+    var c: int32 = v & 8;
+    var w: int32 = 0;
+    if (c != 0) { w = v; }
+    var k: int32 = (i * 7) & 31;
+    b = b ^ (v & ~(z | 3)) ^ (v | ~b);
+    b = b + ((v >> k) & 1) + (v | (1 << k)) + (v & ~(1 << k)) + (v ^ (1 << k));
+    b = b + (v | 0x10000) + (v & ~0x200000) + (v ^ 0x4000000);
+    z = z * 5 + w + (int32)((uint32)v << 3 | (uint32)v >> 29);
+  }
+  return (int64)lo + (int64)hi * 3 + (int64)(ulo % 1000) + (int64)(uhi % 1000) +
+         (int64)z + (int64)b;
+}
+
+fn mix(h: uint64, v: int64) -> uint64 { return h * 1099511628211 + (uint64)v; }
+
+fn main() -> int64 {
+  var a16: int16[8];
+  var a32: int32[8];
+  var a64: int64[8];
+  var h: uint64 = 14695981039346656037;
+  for i in 0..8 {
+    a16[i] = (int16)(i * 4099 - 13000);
+    a32[i] = (int32)(i * 300007 - 1000000);
+    a64[i] = (int64)i * 5000000011 - 7;
+  }
+  for i in 0..8 {
+    h = mix(h, at16(&a16[0], i) + at32(&a32[0], i) + at64(&a64[0], i));
+    h = mix(h, atu(&a64[0], (uint32)i) + atw(&a32[0], (uint32)i));
+  }
+  var vals: int64[6];
+  vals[0] = 0x123456789A;
+  vals[1] = -77;
+  vals[2] = 0x7FFFFFFF;
+  vals[3] = -0x80000000;
+  vals[4] = 0xFEDCBA9876543;
+  vals[5] = 255;
+  for k in 0..6 {
+    var x: int64 = vals[k];
+    var y: int64 = vals[(k + 1) % 6];
+    h = mix(h, (int64)widen((uint32)x) + (int64)addw((uint32)x, (uint64)y));
+    h = mix(h, mul3(x) + mul5(y) + mul9(x - y));
+    h = mix(h, andn(x, y) + orn(x, y) + xnor(x, y));
+    h = mix(h, (int64)rot64((uint64)x) + (int64)rot32((uint32)y));
+    h = mix(h, sb(x) + sh(y) + zh(x) + zw(y) + zb(x));
+    var n: int64 = (k * 11 + 3) % 64;
+    h = mix(h, bset(x, n) + bclr(y, n) + binv(x, n) + bext(y, n));
+    h = mix(h, bexti(x) + bseti(y) + bclri(x) + binvi(y) + test30(x));
+    h = mix(h, smin(x, y) + smax(x, y) + (int64)umin((uint64)x, (uint64)y));
+    h = mix(h, (int64)umax((uint64)x, (uint64)y) + keep_if(k % 2, x) +
+               drop_if(k % 3, y));
+  }
+  h = mix(h, fold(&vals[0], 6) + fold(&a64[0], 8));
+  h = mix(h, words(&a32[0], 8));
+  return (int64)(h % 249);
+}

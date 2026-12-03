@@ -1,0 +1,6 @@
+extern fn scale_half(x: int64) -> int64 = "scale_half";
+extern fn mean_of(a: int64, b: int64, c: int64) -> int64 = "mean_of";
+
+fn main() -> int32 {
+  return (int32)(scale_half(21) + mean_of(10, 20, 33));
+}

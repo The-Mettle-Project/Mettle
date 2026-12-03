@@ -1,0 +1,597 @@
+import "std/rt/linux";
+
+extern fn mettle_linux_cas(target: int32*, exchange: int32,
+    comparand: int32) -> int32 with none = "mettle_atomic_compare_exchange_i32";
+extern fn mettle_linux_xchg(target: int32*,
+    value: int32) -> int32 with none = "mettle_atomic_exchange_i32";
+
+fn mettle_linux_rv32() -> bool { return sizeof(rawptr) == 4; }
+
+fn mettle_linux_sys_exit() -> int64 { return (int64)93; }
+fn mettle_linux_sys_gettid() -> int64 { return (int64)178; }
+fn mettle_linux_sys_sched_yield() -> int64 { return (int64)124; }
+fn mettle_linux_sys_mmap() -> int64 { return (int64)222; }
+fn mettle_linux_sys_munmap() -> int64 { return (int64)215; }
+fn mettle_linux_sys_mprotect() -> int64 { return (int64)226; }
+
+fn mettle_linux_sys_clock_gettime() -> int64 {
+  if (mettle_linux_rv32()) { return (int64)403; }
+  return (int64)113;
+}
+
+fn mettle_linux_sys_futex() -> int64 {
+  if (mettle_linux_rv32()) { return (int64)422; }
+  return (int64)98;
+}
+
+fn mettle_linux_clone_flags() -> int32 { return 0x3d0f00; }
+fn mettle_linux_wait_infinite() -> uint32 { return (uint32)0xFFFFFFFF; }
+fn mettle_linux_wait_timeout() -> uint32 { return (uint32)258; }
+fn mettle_linux_guard_bytes() -> int64 { return (int64)4096; }
+
+@noinline export fn mettle_linux_raw0(number: int64) -> int64 {
+  return syscall(number);
+}
+
+@noinline export fn mettle_linux_raw1(number: int64, a: int64) -> int64 {
+  return syscall(number, a);
+}
+
+@noinline export fn mettle_linux_raw2(number: int64, a: int64,
+                                      b: int64) -> int64 {
+  return syscall(number, a, b);
+}
+
+@noinline export fn mettle_linux_raw3(number: int64, a: int64, b: int64,
+                                c: int64) -> int64 {
+  return syscall(number, a, b, c);
+}
+
+@noinline export fn mettle_linux_raw4(number: int64, a: int64, b: int64,
+                                      c: int64,
+                                d: int64) -> int64 {
+  return syscall(number, a, b, c, d);
+}
+
+@noinline export fn mettle_linux_raw6(number: int64, a: int64, b: int64,
+                                      c: int64,
+                                d: int64, e: int64, f: int64) -> int64 {
+  return syscall(number, a, b, c, d, e, f);
+}
+
+struct MettleLinuxThread {
+  tid: int32;
+  error: int32;
+  posix: int32;
+  detached: int32;
+  start: rawptr;
+  argument: cstring;
+  mapping: int64;
+  mapping_bytes: int64;
+  result: int64;
+}
+
+var g_mettle_linux_main_thread: MettleLinuxThread;
+var g_mettle_linux_threaded: int32 = 0;
+
+@naked fn mettle_linux_thread_pointer() -> rawptr {
+  asm {
+    mv a0, tp
+    ret
+  }
+}
+
+@naked fn mettle_linux_set_thread_pointer(record: rawptr) {
+  asm {
+    mv tp, a0
+    ret
+  }
+}
+
+export fn mettle_linux_self() -> MettleLinuxThread* {
+  if (g_mettle_linux_threaded == 0) {
+    return &g_mettle_linux_main_thread;
+  }
+  return (MettleLinuxThread*)mettle_linux_thread_pointer();
+}
+
+export fn mettle_linux_result(r: int64) -> int64 {
+  if (r < (int64)0 && r >= (int64)-4095) {
+    mettle_linux_self()->error = (int32)(-r);
+    return (int64)-1;
+  }
+  return r;
+}
+
+export fn mettle_linux_errno_location() -> int32* {
+  return &mettle_linux_self()->error;
+}
+
+export fn mettle_linux_errno() -> int32 {
+  return mettle_linux_self()->error;
+}
+
+fn mettle_linux_address(r: int64) -> int64 {
+  if (mettle_linux_rv32()) {
+    return r & (int64)0xFFFFFFFF;
+  }
+  return r;
+}
+
+fn mettle_linux_failed(r: int64) -> bool {
+  return r < (int64)0 && r >= (int64)-4095;
+}
+
+export fn mettle_linux_clock_gettime(clock: int32, ts: int64*) -> int32 {
+  return (int32)mettle_linux_result(
+    mettle_linux_raw2(mettle_linux_sys_clock_gettime(), (int64)clock,
+                       (int64)ts));
+}
+
+export fn mettle_linux_nanosleep(request: int64*, remain: int64*) -> int32 {
+  if (mettle_linux_rv32()) {
+    return (int32)mettle_linux_result(
+      mettle_linux_raw4((int64)407, (int64)1, (int64)0, (int64)request,
+                         (int64)remain));
+  }
+  return (int32)mettle_linux_result(
+    mettle_linux_raw2((int64)101, (int64)request, (int64)remain));
+}
+
+export fn mettle_linux_sleep_ms(milliseconds: uint32) {
+  var ts: int64[2];
+  ts[0] = (int64)(milliseconds / (uint32)1000);
+  ts[1] = (int64)(milliseconds % (uint32)1000) * (int64)1000000;
+  while (mettle_linux_nanosleep(&ts[0], &ts[0]) != 0) {
+    if (mettle_linux_errno() != 4) {
+      return;
+    }
+  }
+}
+
+fn mettle_linux_now_ns() -> int64 {
+  var ts: int64[2];
+  ts[0] = (int64)0;
+  ts[1] = (int64)0;
+  mettle_linux_clock_gettime(1, &ts[0]);
+  return ts[0] * (int64)1000000000 + ts[1];
+}
+
+export fn mettle_linux_yield() {
+  mettle_linux_raw0(mettle_linux_sys_sched_yield());
+}
+
+fn mettle_linux_futex_wait(word: int32*, expected: int32, ns: int64) -> int64 {
+  if (ns < (int64)0) {
+    return mettle_linux_raw4(mettle_linux_sys_futex(), (int64)word, (int64)0,
+                              (int64)expected, (int64)0);
+  }
+  var ts: int64[2];
+  ts[0] = ns / (int64)1000000000;
+  ts[1] = ns % (int64)1000000000;
+  return mettle_linux_raw4(mettle_linux_sys_futex(), (int64)word, (int64)0,
+                            (int64)expected, (int64)&ts[0]);
+}
+
+fn mettle_linux_futex_wake(word: int32*) {
+  mettle_linux_raw3(mettle_linux_sys_futex(), (int64)word, (int64)1,
+                     (int64)1);
+}
+
+fn mettle_linux_load(word: int32*) -> int32 {
+  return mettle_linux_cas(word, 0, 0);
+}
+
+var g_mettle_heap_lock: int32 = 0;
+
+fn mettle_heap_lock_take() {
+  var spins: int32 = 0;
+  while (mettle_linux_xchg(&g_mettle_heap_lock, 1) != 0) {
+    spins = spins + 1;
+    if (spins > 64) {
+      mettle_linux_yield();
+      spins = 0;
+    }
+  }
+}
+
+fn mettle_heap_lock_give() {
+  mettle_linux_xchg(&g_mettle_heap_lock, 0);
+}
+
+export fn mettle_heap_alloc_locked(n: int64) -> rawptr {
+  mettle_heap_lock_take();
+  var p: rawptr = mettle_heap_alloc(n);
+  mettle_heap_lock_give();
+  return p;
+}
+
+export fn mettle_heap_free_locked(p: rawptr) {
+  mettle_heap_lock_take();
+  mettle_heap_free(p);
+  mettle_heap_lock_give();
+}
+
+export fn mettle_heap_zeroed_locked(n: int64) -> rawptr {
+  mettle_heap_lock_take();
+  var p: rawptr = mettle_heap_zeroed(n);
+  mettle_heap_lock_give();
+  return p;
+}
+
+export fn mettle_heap_calloc_locked(count: int64, size: int64) -> rawptr {
+  mettle_heap_lock_take();
+  var p: rawptr = mettle_heap_calloc(count, size);
+  mettle_heap_lock_give();
+  return p;
+}
+
+export fn mettle_heap_realloc_locked(p: rawptr, n: int64) -> rawptr {
+  mettle_heap_lock_take();
+  var q: rawptr = mettle_heap_realloc(p, n);
+  mettle_heap_lock_give();
+  return q;
+}
+
+@naked fn mettle_linux_clone(flags: int32, stack: rawptr, parent_tid: int32*,
+                             child_tid: int32*, tls: rawptr,
+                             entry: rawptr) -> int32 {
+  asm {
+    li a7, 220
+    ecall
+    bnez a0, parent
+    mv a0, tp
+    jalr a5
+  parent:
+    ret
+  }
+}
+
+export fn mettle_linux_thread_main(thread: MettleLinuxThread*) {
+  if (thread->posix != 0) {
+    var run: fn(cstring) -> cstring = (fn(cstring) -> cstring)thread->start;
+    thread->result = (int64)run(thread->argument);
+  } else {
+    var start: fn(cstring) -> uint32 = (fn(cstring) -> uint32)thread->start;
+    thread->result = (int64)start(thread->argument);
+  }
+  while (true) {
+    mettle_linux_raw1(mettle_linux_sys_exit(), (int64)0);
+  }
+}
+
+fn mettle_linux_stack_map(thread: MettleLinuxThread*, size: int64) -> bool {
+  var bytes: int64 = size + mettle_linux_guard_bytes();
+  var r: int64 = mettle_linux_raw6(mettle_linux_sys_mmap(), (int64)0, bytes,
+                                    (int64)3, (int64)0x22, (int64)-1,
+                                    (int64)0);
+  if (mettle_linux_failed(r)) {
+    return false;
+  }
+  thread->mapping = mettle_linux_address(r);
+  thread->mapping_bytes = bytes;
+  mettle_linux_raw3(mettle_linux_sys_mprotect(), thread->mapping,
+                     mettle_linux_guard_bytes(), (int64)0);
+  return true;
+}
+
+fn mettle_linux_stack_unmap(thread: MettleLinuxThread*) {
+  if (thread->mapping != (int64)0) {
+    mettle_linux_raw2(mettle_linux_sys_munmap(), thread->mapping,
+                       thread->mapping_bytes);
+    thread->mapping = (int64)0;
+  }
+}
+
+fn mettle_linux_threads_begin() {
+  if (g_mettle_linux_threaded == 0) {
+    mettle_linux_set_thread_pointer((rawptr)&g_mettle_linux_main_thread);
+    g_mettle_linux_threaded = 1;
+  }
+}
+
+fn mettle_linux_stack_size(asked: int64) -> int64 {
+  var size: int64 = asked;
+  if (size <= (int64)0) {
+    size = (int64)1048576;
+  }
+  if (size < (int64)65536) {
+    size = (int64)65536;
+  }
+  return (size + (int64)4095) & ~(int64)4095;
+}
+
+export fn mettle_linux_thread_spawn(start: rawptr, argument: cstring,
+                                    posix: int32,
+                                    stack_size: int64) -> MettleLinuxThread* {
+  if (start == 0) {
+    return 0;
+  }
+  var thread: MettleLinuxThread* =
+      (MettleLinuxThread*)mettle_heap_zeroed(sizeof(MettleLinuxThread));
+  if (thread == 0) {
+    return 0;
+  }
+  if (!mettle_linux_stack_map(thread, mettle_linux_stack_size(stack_size))) {
+    mettle_heap_free((rawptr)thread);
+    return 0;
+  }
+  thread->start = start;
+  thread->argument = argument;
+  thread->posix = posix;
+  mettle_linux_threads_begin();
+  var top: int64 = thread->mapping + thread->mapping_bytes;
+  var tid: int32 = mettle_linux_clone(mettle_linux_clone_flags(), (rawptr)top,
+                                      &thread->tid, &thread->tid,
+                                      (rawptr)thread,
+                                      (rawptr)&mettle_linux_thread_main);
+  if (tid < 0) {
+    mettle_linux_stack_unmap(thread);
+    mettle_heap_free((rawptr)thread);
+    return 0;
+  }
+  return thread;
+}
+
+export fn mettle_linux_threads_begin_tls() {
+  if (g_mettle_linux_threaded == 0) {
+    var main: MettleLinuxThread* =
+        (MettleLinuxThread*)mettle_linux_thread_pointer();
+    main->error = g_mettle_linux_main_thread.error;
+    g_mettle_linux_threaded = 1;
+  }
+}
+
+export fn mettle_linux_thread_create(attributes: cstring, stack_size: uint64,
+                                     start: fn(cstring) -> uint32,
+                                     argument: cstring, flags: uint32,
+                                     thread_id: uint32*) -> int64 {
+  var thread: MettleLinuxThread* =
+      mettle_linux_thread_spawn((rawptr)start, argument, 0, (int64)stack_size);
+  if (thread == 0) {
+    return (int64)0;
+  }
+  if (thread_id != 0) {
+    *thread_id = (uint32)thread->tid;
+  }
+  return (int64)thread;
+}
+
+export fn mettle_linux_thread_wait(handle: int64,
+                                   milliseconds: uint32) -> uint32 {
+  var thread: MettleLinuxThread* = (MettleLinuxThread*)handle;
+  if (thread == 0) {
+    return mettle_linux_wait_infinite();
+  }
+  var ns: int64 = (int64)-1;
+  if (milliseconds != mettle_linux_wait_infinite()) {
+    ns = (int64)milliseconds * (int64)1000000;
+  }
+  while (true) {
+    var tid: int32 = mettle_linux_load(&thread->tid);
+    if (tid == 0) {
+      return (uint32)0;
+    }
+    var r: int64 = mettle_linux_futex_wait(&thread->tid, tid, ns);
+    if (r == (int64)-110) {
+      return mettle_linux_wait_timeout();
+    }
+    if (r < (int64)0 && r != (int64)-4 && r != (int64)-11) {
+      return mettle_linux_wait_infinite();
+    }
+  }
+  return (uint32)0;
+}
+
+export fn mettle_linux_thread_close(handle: int64) -> int32 {
+  var thread: MettleLinuxThread* = (MettleLinuxThread*)handle;
+  if (thread == 0) {
+    return 0;
+  }
+  if (mettle_linux_load(&thread->tid) != 0) {
+    thread->detached = 1;
+    return 1;
+  }
+  mettle_linux_stack_unmap(thread);
+  mettle_heap_free((rawptr)thread);
+  return 1;
+}
+
+export fn mettle_linux_thread_current_id() -> uint32 {
+  return (uint32)mettle_linux_raw0(mettle_linux_sys_gettid());
+}
+
+fn mettle_linux_mutex_lock(state: int32*, milliseconds: uint32) -> uint32 {
+  if (mettle_linux_cas(state, 1, 0) == 0) {
+    return (uint32)0;
+  }
+  var deadline: int64 = (int64)-1;
+  if (milliseconds != mettle_linux_wait_infinite()) {
+    deadline = mettle_linux_now_ns() + (int64)milliseconds * (int64)1000000;
+  }
+  while (mettle_linux_xchg(state, 2) != 0) {
+    var left: int64 = (int64)-1;
+    if (deadline >= (int64)0) {
+      left = deadline - mettle_linux_now_ns();
+      if (left <= (int64)0) {
+        return mettle_linux_wait_timeout();
+      }
+    }
+    var r: int64 = mettle_linux_futex_wait(state, 2, left);
+    if (r < (int64)0 && r != (int64)-110 && r != (int64)-4 &&
+        r != (int64)-11) {
+      return mettle_linux_wait_infinite();
+    }
+  }
+  return (uint32)0;
+}
+
+fn mettle_linux_mutex_unlock(state: int32*) {
+  if (mettle_linux_xchg(state, 0) == 2) {
+    mettle_linux_futex_wake(state);
+  }
+}
+
+export fn mettle_linux_mutex_create(attributes: cstring, initial_owner: int32,
+                                    name: cstring) -> int64 {
+  var state: int32* = (int32*)mettle_heap_zeroed((int64)16);
+  if (state != 0 && initial_owner != 0) {
+    *state = 1;
+  }
+  return (int64)state;
+}
+
+export fn mettle_linux_mutex_wait(handle: int64,
+                                  milliseconds: uint32) -> uint32 {
+  if (handle == (int64)0) {
+    return mettle_linux_wait_infinite();
+  }
+  return mettle_linux_mutex_lock((int32*)handle, milliseconds);
+}
+
+export fn mettle_linux_mutex_release(handle: int64) -> int32 {
+  if (handle == (int64)0) {
+    return 0;
+  }
+  mettle_linux_mutex_unlock((int32*)handle);
+  return 1;
+}
+
+export fn mettle_linux_mutex_close(handle: int64) -> int32 {
+  if (handle == (int64)0 || mettle_linux_load((int32*)handle) != 0) {
+    return 0;
+  }
+  mettle_heap_free((rawptr)handle);
+  return 1;
+}
+
+export fn mettle_linux_pthread_create(out: int64*, attributes: cstring,
+                                      start: fn(cstring) -> cstring,
+                                      argument: cstring) -> int32 {
+  if (out == 0) {
+    return 22;
+  }
+  var thread: MettleLinuxThread* =
+      mettle_linux_thread_spawn((rawptr)start, argument, 1, (int64)0);
+  if (thread == 0) {
+    return 11;
+  }
+  *out = (int64)thread;
+  return 0;
+}
+
+export fn mettle_linux_pthread_join(handle: int64, result: cstring) -> int32 {
+  var thread: MettleLinuxThread* = (MettleLinuxThread*)handle;
+  if (thread == 0 ||
+      mettle_linux_thread_wait(handle,
+                               mettle_linux_wait_infinite()) != (uint32)0) {
+    return 22;
+  }
+  if (result != 0) {
+    *((rawptr*)result) = (rawptr)thread->result;
+  }
+  mettle_linux_thread_close(handle);
+  return 0;
+}
+
+export fn mettle_linux_pthread_detach(handle: int64) -> int32 {
+  if (mettle_linux_thread_close(handle) == 0) {
+    return 22;
+  }
+  return 0;
+}
+
+export fn mettle_linux_pthread_self() -> int64 {
+  return (int64)mettle_linux_thread_current_id();
+}
+
+export fn mettle_linux_pthread_mutex_init(mutex: cstring,
+                                          attributes: cstring) -> int32 {
+  *((int32*)mutex) = 0;
+  return 0;
+}
+
+export fn mettle_linux_pthread_mutex_destroy(mutex: cstring) -> int32 {
+  if (mettle_linux_load((int32*)mutex) != 0) {
+    return 16;
+  }
+  return 0;
+}
+
+export fn mettle_linux_pthread_mutex_lock(mutex: cstring) -> int32 {
+  if (mettle_linux_mutex_lock((int32*)mutex,
+                              mettle_linux_wait_infinite()) != (uint32)0) {
+    return 22;
+  }
+  return 0;
+}
+
+export fn mettle_linux_pthread_mutex_trylock(mutex: cstring) -> int32 {
+  if (mettle_linux_cas((int32*)mutex, 1, 0) != 0) {
+    return 16;
+  }
+  return 0;
+}
+
+export fn mettle_linux_pthread_mutex_unlock(mutex: cstring) -> int32 {
+  mettle_linux_mutex_unlock((int32*)mutex);
+  return 0;
+}
+
+export fn mettle_linux_posix_cas(target: int32*, expected: int32,
+                                 desired: int32) -> int32 {
+  if (mettle_linux_cas(target, desired, expected) == expected) {
+    return 1;
+  }
+  return 0;
+}
+
+export fn mettle_linux_posix_exchange(target: int32*, value: int32) -> int32 {
+  return mettle_linux_xchg(target, value);
+}
+
+var g_mettle_linux_swap_slots: int64[256];
+var g_mettle_linux_swap_targets: int64[256];
+var g_mettle_linux_swap_count: int64 = 0;
+
+export fn mettle_linux_swap_stage(slot: rawptr, replacement: rawptr) -> int32 {
+  var bits: int64 = (int64)slot;
+  if (bits == (int64)0) {
+    return 0;
+  }
+  var i: int64 = 0;
+  while (i < g_mettle_linux_swap_count) {
+    if (g_mettle_linux_swap_slots[i] == bits) {
+      g_mettle_linux_swap_targets[i] = (int64)replacement;
+      return 1;
+    }
+    i = i + 1;
+  }
+  if (g_mettle_linux_swap_count >= (int64)256) {
+    return 0;
+  }
+  g_mettle_linux_swap_slots[g_mettle_linux_swap_count] = bits;
+  g_mettle_linux_swap_targets[g_mettle_linux_swap_count] = (int64)replacement;
+  g_mettle_linux_swap_count = g_mettle_linux_swap_count + 1;
+  return 1;
+}
+
+export fn mettle_linux_swap_apply() -> int64 {
+  var applied: int64 = g_mettle_linux_swap_count;
+  var i: int64 = 0;
+  while (i < g_mettle_linux_swap_count) {
+    *((rawptr*)g_mettle_linux_swap_slots[i]) =
+        (rawptr)g_mettle_linux_swap_targets[i];
+    i = i + 1;
+  }
+  g_mettle_linux_swap_count = (int64)0;
+  return applied;
+}
+
+export fn mettle_linux_swap_pending() -> int64 {
+  return g_mettle_linux_swap_count;
+}
+
+export fn mettle_linux_swap_discard() {
+  g_mettle_linux_swap_count = (int64)0;
+}

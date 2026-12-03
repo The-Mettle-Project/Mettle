@@ -1,0 +1,53 @@
+struct Rec {
+  key: int16;
+  tag: int16;
+  wide: int32;
+}
+
+var RECS: Rec[8];
+var PORT: volatile int16[2];
+
+@noinline fn port_low(n: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n { s += (int32)PORT[1] & 0xff; }
+  return s;
+}
+
+@noinline fn both(r: Rec*, n: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n {
+    var k: int32 = (int32)r[i].key;
+    s += (k & 0xff) + (k >> 8);
+  }
+  return s;
+}
+
+@noinline fn kept_word(r: Rec*, n: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n {
+    var w: int32 = r[i].wide;
+    if ((w & 0xff) == 0x34) {
+      s += w;
+    } else {
+      s += 1;
+    }
+  }
+  return s;
+}
+
+fn main() -> int32 {
+  var ref2: int32 = 0;
+  var ref3: int32 = 0;
+  PORT[1] = (int16)-2;
+  for i in 0..8 {
+    RECS[i].key = (int16)(i * 4111 - 3000);
+    RECS[i].wide = i * 0x10000 + 0x1234;
+    var k: int32 = (int32)RECS[i].key;
+    ref2 += (k & 0xff) + (k >> 8);
+    ref3 += i * 0x10000 + 0x1234;
+  }
+  if (port_low(5) != 5 * 0xfe) { return 1; }
+  if (both(&RECS[0], 8) != ref2) { return 2; }
+  if (kept_word(&RECS[0], 8) != ref3) { return 3; }
+  return 0;
+}

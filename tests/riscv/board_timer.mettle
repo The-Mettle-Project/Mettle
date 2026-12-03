@@ -1,0 +1,82 @@
+import "std/io";
+
+var g_ticks: volatile int32 = 0;
+var g_causes_ok: volatile int32 = 0;
+
+fn timer_word(address: int64) -> volatile uint32* {
+  return (volatile uint32*)address;
+}
+
+fn mtime() -> uint64 {
+  var lo_p: volatile uint32* = timer_word(0x200BFF8);
+  var hi_p: volatile uint32* = timer_word(0x200BFFC);
+  var hi: uint32 = *hi_p;
+  var lo: uint32 = *lo_p;
+  var again: uint32 = *hi_p;
+  while (again != hi) {
+    hi = again;
+    lo = *lo_p;
+    again = *hi_p;
+  }
+  return ((uint64)hi << 32) | (uint64)lo;
+}
+
+fn set_mtimecmp(value: uint64) {
+  var lo_p: volatile uint32* = timer_word(0x2004000);
+  var hi_p: volatile uint32* = timer_word(0x2004004);
+  *hi_p = (uint32)0xFFFFFFFF;
+  *lo_p = (uint32)(value & (uint64)0xFFFFFFFF);
+  *hi_p = (uint32)(value >> 32);
+}
+
+@interrupt fn on_timer() {
+  var ok: int32 = 0;
+  asm {
+    csrr t0, mcause
+    sltz t1, t0
+    andi t0, t0, 1023
+    addi t0, t0, -7
+    seqz t0, t0
+    and t1, t1, t0
+    sw t1, {ok}
+  }
+  g_causes_ok = g_causes_ok + ok;
+  g_ticks = g_ticks + 1;
+  if (g_ticks < 5) {
+    set_mtimecmp(mtime() + (uint64)33);
+  } else {
+    set_mtimecmp((uint64)0xFFFFFFFFFFFFFFFF);
+  }
+}
+
+fn main() -> int32 {
+  asm {
+    la t0, on_timer
+    csrw mtvec, t0
+  }
+  var start: uint64 = mtime();
+  set_mtimecmp(start + (uint64)33);
+  asm {
+    li t0, 128
+    csrs mie, t0
+    csrsi mstatus, 8
+  }
+  while (g_ticks < 5) {
+  }
+  asm {
+    csrci mstatus, 8
+    li t0, 128
+    csrc mie, t0
+  }
+  var elapsed: uint64 = mtime() - start;
+  var ticks: int32 = g_ticks;
+  var causes: int32 = g_causes_ok;
+  var long_enough: int32 = 0;
+  if (elapsed >= (uint64)165) {
+    long_enough = 1;
+  }
+  println("ticks {ticks}");
+  println("causes {causes}");
+  println("elapsed {long_enough}");
+  return 0;
+}

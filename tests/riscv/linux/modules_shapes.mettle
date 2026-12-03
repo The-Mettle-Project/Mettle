@@ -1,0 +1,49 @@
+struct Shape {
+  width: int64;
+  height: int64;
+}
+
+var g_made: int64 = 0;
+var g_any_large: uint8 = 0;
+export var shapes_limit: int32 = 3;
+
+fn helper(x: int64) -> int64 {
+  return x * 3 + 1;
+}
+
+export fn shape_make(width: int64, height: int64) -> rawptr {
+  var s: Shape* = new Shape;
+  s->width = width;
+  s->height = height;
+  g_made = g_made + 1;
+  return (rawptr)s;
+}
+
+export fn shape_area(p: rawptr) -> int64 {
+  var s: Shape* = (Shape*)p;
+  return s->width * s->height;
+}
+
+export fn shape_score(p: rawptr) -> int64 {
+  return helper(shape_area(p)) + g_made;
+}
+
+export fn shape_label(p: rawptr) -> string {
+  if (shape_area(p) > 20) {
+    g_any_large = (uint8)1;
+    return "large" + "-" + "shape";
+  }
+  return "small" + "-" + "shape";
+}
+
+fn doubled(x: int64) -> int64 {
+  return x + x;
+}
+
+export fn shape_scaler() -> fn(int64) -> int64 {
+  return doubled;
+}
+
+export fn shapes_made() -> int64 {
+  return g_made + (int64)g_any_large * 100;
+}

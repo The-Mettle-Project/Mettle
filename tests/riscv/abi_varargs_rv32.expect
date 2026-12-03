@@ -1,0 +1,9 @@
+fixed_pair a0=1 a1=10 a2=11
+skip_one a0=1 a2=10 a3=11
+no_skip a0=1 a1=2 a2=12 a3=13
+mixed a0=3 a2=0 a3=1073217536 a4=9 a6=14 a7=15
+four_pairs a2=10 a3=11 a4=12 a5=13 a6=14 a7=15 sp0=16 sp4=17
+fixed_split a6=7 a7=10 sp0=11
+no_pair_left a6=7 sp0=12 sp4=13
+last_word a7=8 sp0=0 sp4=1073872896
+stack_aligned a7=8 sp0=9 sp8=14 sp12=15 sp16=0 sp20=1073217536

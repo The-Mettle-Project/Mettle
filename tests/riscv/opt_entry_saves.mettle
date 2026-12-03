@@ -1,0 +1,211 @@
+@noinline fn step(text: uint8*, at: int32*, counts: uint32*) -> int32 {
+  var pos: int32 = *at;
+  var kind: int32 = 0;
+  while (text[pos] != 0 && kind != 9) {
+    var c: uint8 = text[pos];
+    if (c == ';') {
+      pos += 1;
+      break;
+    }
+    switch (kind) {
+      case 0: {
+        if (c >= '0' && c <= '9') {
+          kind = 1;
+        } else if (c == '+' || c == '-') {
+          kind = 3;
+        } else if (c == '.') {
+          kind = 5;
+        } else if (c == 'e' || c == 'E') {
+          kind = 2;
+          counts[0] += 1;
+        } else {
+          kind = 9;
+        }
+      }
+      case 1: {
+        if (c >= '0' && c <= '9') {
+          kind = 2;
+        } else if (c == '+' || c == '-') {
+          kind = 4;
+        } else if (c == '.') {
+          kind = 6;
+        } else if (c == 'e' || c == 'E') {
+          kind = 3;
+          counts[1] += 1;
+        } else {
+          kind = 9;
+        }
+      }
+      case 2: {
+        if (c >= '0' && c <= '9') {
+          kind = 3;
+        } else if (c == '+' || c == '-') {
+          kind = 5;
+        } else if (c == '.') {
+          kind = 7;
+        } else if (c == 'e' || c == 'E') {
+          kind = 4;
+          counts[2] += 1;
+        } else {
+          kind = 9;
+        }
+      }
+      case 3: {
+        if (c >= '0' && c <= '9') {
+          kind = 4;
+        } else if (c == '+' || c == '-') {
+          kind = 6;
+        } else if (c == '.') {
+          kind = 0;
+        } else if (c == 'e' || c == 'E') {
+          kind = 5;
+          counts[3] += 1;
+        } else {
+          kind = 9;
+        }
+      }
+      case 4: {
+        if (c >= '0' && c <= '9') {
+          kind = 5;
+        } else if (c == '+' || c == '-') {
+          kind = 7;
+        } else if (c == '.') {
+          kind = 1;
+        } else if (c == 'e' || c == 'E') {
+          kind = 6;
+          counts[0] += 1;
+        } else {
+          kind = 9;
+        }
+      }
+      case 5: {
+        if (c >= '0' && c <= '9') {
+          kind = 6;
+        } else if (c == '+' || c == '-') {
+          kind = 0;
+        } else if (c == '.') {
+          kind = 2;
+        } else if (c == 'e' || c == 'E') {
+          kind = 7;
+          counts[1] += 1;
+        } else {
+          kind = 9;
+        }
+      }
+      case 6: {
+        if (c >= '0' && c <= '9') {
+          kind = 7;
+        } else if (c == '+' || c == '-') {
+          kind = 1;
+        } else if (c == '.') {
+          kind = 3;
+        } else if (c == 'e' || c == 'E') {
+          kind = 0;
+          counts[2] += 1;
+        } else {
+          kind = 9;
+        }
+      }
+      case 7: {
+        if (c >= '0' && c <= '9') {
+          kind = 0;
+        } else if (c == '+' || c == '-') {
+          kind = 2;
+        } else if (c == '.') {
+          kind = 4;
+        } else if (c == 'e' || c == 'E') {
+          kind = 1;
+          counts[3] += 1;
+        } else {
+          kind = 9;
+        }
+      }
+      default: {}
+    }
+    pos += 1;
+  }
+  *at = pos;
+  return kind;
+}
+
+fn fill(text: uint8*, n: int32, seed: uint32, alphabet: string,
+        width: int32) -> uint32 {
+  var s: uint32 = seed;
+  for i in 0..n {
+    s = s * 1103515245 + 12345;
+    text[i] = (uint8)alphabet[(int32)((s >> 16) % (uint32)width)];
+  }
+  text[n] = 0;
+  return s;
+}
+
+fn scan(text: uint8*, counts: uint32*) -> uint32 {
+  var h: uint32 = 0;
+  var at: int32 = 0;
+  var calls: uint32 = 0;
+  var k0: uint32 = 0x11;
+  var k1: uint32 = 0x2203;
+  var k2: uint32 = 0x330007;
+  var k3: uint32 = 0x4400000b;
+  var k4: uint32 = 0x55;
+  var k5: uint32 = 0x6611;
+  var k6: uint32 = 0x770013;
+  var k7: uint32 = 0x88000017;
+  var k8: uint32 = 0x99;
+  var k9: uint32 = 0xaa1d;
+  var guard: int32 = 0;
+  while (text[at] != 0 && guard < 10000) {
+    var before: int32 = at;
+    var kind: int32 = step(text, &at, counts);
+    if (at <= before) { return 0xdead; }
+    h = h * 31 + (uint32)kind + (uint32)(at - before);
+    k0 += k1;
+    k1 ^= k2;
+    k2 += k3;
+    k3 ^= k4;
+    k4 += k5;
+    k5 ^= k6;
+    k6 += k7;
+    k7 ^= k8;
+    k8 += k9;
+    k9 ^= k0;
+    calls += 1;
+    guard += 1;
+  }
+  return h ^ (k0 + k1 + k2 + k3 + k4) ^ ((k5 ^ k6 ^ k7 ^ k8 ^ k9) * 7) ^ calls;
+}
+
+fn one(text: uint8*, word: cstring, counts: uint32*) -> uint32 {
+  var n: int32 = 0;
+  while (word[n] != 0) {
+    text[n] = (uint8)word[n];
+    n += 1;
+  }
+  text[n] = 0;
+  return scan(text, counts) * 3 + (uint32)n;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var text: uint8[520];
+  var counts: uint32[4];
+  var h: uint32 = 0;
+  for i in 0..4 { counts[i] = 0; }
+  text[0] = 0;
+  h = h * 33 + scan(&text[0], &counts[0]);
+  h = h * 33 + one(&text[0], ";", &counts[0]);
+  h = h * 33 + one(&text[0], "7", &counts[0]);
+  h = h * 33 + one(&text[0], "1e+5", &counts[0]);
+  h = h * 33 + one(&text[0], "1e+5;", &counts[0]);
+  h = h * 33 + one(&text[0], "12.e-E+5.0e;;;x", &counts[0]);
+  h = h * 33 + one(&text[0], "0123456789+-.eE0123456789+-.eE0123456789+-.eE",
+                   &counts[0]);
+  var s: uint32 = (uint32)argc;
+  for r in 0..40 {
+    s = fill(&text[0], 13 + r * 12, s, "0123456789+-#xX;7.eE_:", 22);
+    h = h * 33 + scan(&text[0], &counts[0]);
+    s = fill(&text[0], 3 + r, s, "0123456789+-.eE", 15);
+    h = h * 33 + scan(&text[0], &counts[0]);
+  }
+  for i in 0..4 { h = h * 7 + counts[i]; }
+  return (int64)(h % 251);
+}

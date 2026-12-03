@@ -1,0 +1,130 @@
+import "std/io";
+import "std/mem";
+
+struct Cell {
+  value: int64;
+  next: Cell*;
+}
+
+@noinline fn fill(p: cstring, n: int64, seed: int64) -> int64 {
+  var sum: int64 = 0;
+  var i: int64 = 0;
+  while (i < n) {
+    p[i] = (uint8)((seed + i) & 63);
+    sum = sum + ((seed + i) & 63);
+    i = i + 1;
+  }
+  return sum;
+}
+
+@noinline fn check(p: cstring, n: int64, seed: int64) -> int32 {
+  var i: int64 = 0;
+  while (i < n) {
+    if ((int64)p[i] != ((seed + i) & 63)) {
+      return 0;
+    }
+    i = i + 1;
+  }
+  return 1;
+}
+
+fn main() -> int32 {
+  var round: int64 = 0;
+  var total: int64 = 0;
+  var failures: int32 = 0;
+  while (round < 3000) {
+    var size: int64 = 256 + (round % 7) * 128;
+    var p: cstring = malloc(size);
+    if (p == 0) {
+      failures = failures + 1;
+    } else {
+      total = total + fill(p, size, round);
+      if (check(p, size, round) == 0) { failures = failures + 1; }
+      free(p);
+    }
+    round = round + 1;
+  }
+  println("phase 1: 3000 blocks, checksum {total}, failures {failures}");
+
+  var blocks: cstring[] = new cstring[180];
+  var i: int64 = 0;
+  var got: int64 = 0;
+  while (i < 180) {
+    blocks[i] = malloc(1000);
+    if (blocks[i] != 0) {
+      got = got + 1;
+      fill(blocks[i], 1000, i);
+    }
+    i = i + 1;
+  }
+  println("phase 2: holding {got} blocks of 1000 bytes");
+  var intact: int64 = 0;
+  i = 0;
+  while (i < 180) {
+    if (blocks[i] != 0 && check(blocks[i], 1000, i) == 1) {
+      intact = intact + 1;
+    }
+    i = i + 1;
+  }
+  println("phase 2: {intact} intact");
+  i = 0;
+  while (i < 180) {
+    free(blocks[i]);
+    i = i + 2;
+  }
+  i = 1;
+  while (i < 180) {
+    free(blocks[i]);
+    i = i + 2;
+  }
+  var big: cstring = malloc(170000);
+  if (big == 0) {
+    println("phase 3: no room for 170000 bytes");
+  } else {
+    println("phase 3: 170000 bytes in one block, sum {fill(big, 170000, 3)}");
+    free(big);
+  }
+
+  var list: Cell* = 0;
+  var pass: int64 = 0;
+  var kept: int64 = 0;
+  while (pass < 40) {
+    var k: int64 = 0;
+    while (k < 300) {
+      var c: Cell* = new Cell;
+      c->value = pass * 1000 + k;
+      c->next = list;
+      list = c;
+      k = k + 1;
+    }
+    var sum: int64 = 0;
+    while (list != 0) {
+      var next: Cell* = list->next;
+      sum = sum + list->value;
+      free(list);
+      list = next;
+    }
+    kept = kept + sum % 1000;
+    pass = pass + 1;
+  }
+  println("phase 4: 12000 cells through the heap, {kept}");
+
+  var grow: cstring = malloc(8);
+  var n: int64 = 8;
+  var ok: int32 = 1;
+  fill(grow, 8, 5);
+  while (n < 60000) {
+    var bigger: int64 = n * 2;
+    grow = realloc(grow, bigger);
+    if (grow == 0 || check(grow, n, 5) == 0) {
+      ok = 0;
+      break;
+    }
+    fill(grow, bigger, 5);
+    n = bigger;
+  }
+  println("phase 5: realloc grew to {n} bytes, intact {ok}");
+  free(grow);
+  free(blocks.data);
+  return failures;
+}

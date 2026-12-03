@@ -231,6 +231,25 @@ register-allocating backend:
 }
 ```
 
+For a RISC-V target `backend` also has `riscv`. It holds `target`, `board`,
+`objective`, `core`, `profile` (whether the build used `--profile-use`
+counts), `checksEmitted`, `saveRoutines`, `stack` (the proven stack bound, or
+why there is none), `functions` (one entry per function in the image) and
+`inlining` (one entry per inlined copy the backend weighed).
+
+Each `functions` entry has `fn`, `line`, `offset`, `bytes`, `instructions`
+and `optimized`. An optimized function also has `form`, the register order
+kept, `forms`, every order built, `why` it kept that one, `frameBytes`,
+`savedRegisters`, `cycles`, `loopCycles` with each loop's cycles for one
+iteration, and `rewrites`, each rewrite the backend weighed with its
+`verdict`. A function that is not optimized has `why`, the reason.
+
+Each `inlining` entry has `caller`, `copy`, `verdict`, `bytesBefore`,
+`bytesAfter` and `takenAtSpeed`.
+
+On RISC-V the top-level `loops` entries have `bottleneck` null and
+`estimated` true, and the `machine` rows carry no ports, cost or latency.
+
 ## passes
 
 One entry per optimizer pass that ran: `pass`, `runs`, `changedRuns`,

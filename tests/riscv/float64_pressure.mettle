@@ -1,0 +1,91 @@
+fn leaf(x: float64) -> float64 { return x * 0.75 + 0.5; }
+
+fn bump(x: float64, y: float32) -> float64 {
+  var a: float64 = x * 1.5;
+  var b: float64 = x + 1.0e-9;
+  var c: float32 = y * 0.5;
+  var d: float64 = leaf(a);
+  return d + b * 0.25 + (float64)c;
+}
+
+fn mix(seed: int32) -> int64 {
+  var v0: float64 = (float64)(seed + 0) * 0.10000010000000001;
+  var v1: float64 = (float64)(seed + 7) * 0.1300001;
+  var v2: float64 = (float64)(seed + 14) * 0.1600001;
+  var v3: float64 = (float64)(seed + 21) * 0.1900001;
+  var v4: float32 = (float32)(seed + 28) * 0.2200001;
+  var v5: float64 = (float64)(seed + 35) * 0.2500001;
+  var v6: float64 = (float64)(seed + 42) * 0.28000010000000003;
+  var v7: float64 = (float64)(seed + 49) * 0.3100001;
+  var v8: float64 = (float64)(seed + 56) * 0.3400001;
+  var v9: float32 = (float32)(seed + 63) * 0.3700001;
+  var v10: float64 = (float64)(seed + 70) * 0.4000001;
+  var v11: float64 = (float64)(seed + 77) * 0.4300001;
+  var v12: float64 = (float64)(seed + 84) * 0.4600001;
+  var v13: float64 = (float64)(seed + 91) * 0.4900001;
+  var v14: float32 = (float32)(seed + 98) * 0.5200001;
+  var v15: float64 = (float64)(seed + 105) * 0.5500001;
+  var v16: float64 = (float64)(seed + 112) * 0.5800000999999999;
+  var v17: float64 = (float64)(seed + 119) * 0.6100000999999999;
+  var v18: float64 = (float64)(seed + 126) * 0.6400001;
+  var v19: float32 = (float32)(seed + 133) * 0.6700001;
+  var v20: float64 = (float64)(seed + 140) * 0.7000000999999999;
+  var v21: float64 = (float64)(seed + 147) * 0.7300000999999999;
+  var v22: float64 = (float64)(seed + 154) * 0.7600001;
+  var v23: float64 = (float64)(seed + 161) * 0.7900001;
+  var v24: float32 = (float32)(seed + 168) * 0.8200000999999999;
+  var v25: float64 = (float64)(seed + 175) * 0.8500000999999999;
+  var v26: float64 = (float64)(seed + 182) * 0.8800001;
+  var v27: float64 = (float64)(seed + 189) * 0.9100001;
+  var v28: float64 = (float64)(seed + 196) * 0.9400000999999999;
+  var v29: float32 = (float32)(seed + 203) * 0.9700000999999999;
+  var v30: float64 = (float64)(seed + 210) * 1.0000001;
+  var v31: float64 = (float64)(seed + 217) * 1.0300001;
+  var v32: float64 = (float64)(seed + 224) * 1.0600001000000001;
+  var v33: float64 = (float64)(seed + 231) * 1.0900001000000001;
+  var v34: float32 = (float32)(seed + 238) * 1.1200001000000002;
+  var v35: float64 = (float64)(seed + 245) * 1.1500001;
+  var v36: float64 = (float64)(seed + 252) * 1.1800001;
+  var v37: float64 = (float64)(seed + 259) * 1.2100001;
+  var v38: float64 = (float64)(seed + 266) * 1.2400001;
+  var v39: float32 = (float32)(seed + 273) * 1.2700001;
+  var w: float32 = 0.375;
+  var k: int32 = 0;
+  while (k < 6) {
+    v0 = (float64)bump((float64)v0, w) + v5;
+    v1 = (float64)bump((float64)v1, w) + v6;
+    v2 = (float64)bump((float64)v2, w) + v7;
+    v3 = (float64)bump((float64)v3, w) + v8;
+    v4 = (float32)bump((float64)v4, w) + v9;
+    v5 = (float64)bump((float64)v5, w) + v10;
+    v6 = (float64)bump((float64)v6, w) + v11;
+    v7 = (float64)bump((float64)v7, w) + v12;
+    v8 = (float64)bump((float64)v8, w) + v13;
+    v9 = (float32)bump((float64)v9, w) + v14;
+    v10 = (float64)bump((float64)v10, w) + v15;
+    v11 = (float64)bump((float64)v11, w) + v16;
+    w = w * 1.0625;
+    k = k + 1;
+  }
+  var s: float64 = (float64)v0 * 1.0 + (float64)v1 * 1.125 +
+      (float64)v2 * 1.25 + (float64)v3 * 1.375 + (float64)v4 * 1.5 +
+      (float64)v5 * 1.0 + (float64)v6 * 1.125 + (float64)v7 * 1.25 +
+      (float64)v8 * 1.375 + (float64)v9 * 1.5 + (float64)v10 * 1.0 +
+      (float64)v11 * 1.125 + (float64)v12 * 1.25 + (float64)v13 * 1.375 +
+      (float64)v14 * 1.5 + (float64)v15 * 1.0 + (float64)v16 * 1.125 +
+      (float64)v17 * 1.25 + (float64)v18 * 1.375 + (float64)v19 * 1.5 +
+      (float64)v20 * 1.0 + (float64)v21 * 1.125 + (float64)v22 * 1.25 +
+      (float64)v23 * 1.375 + (float64)v24 * 1.5 + (float64)v25 * 1.0 +
+      (float64)v26 * 1.125 + (float64)v27 * 1.25 + (float64)v28 * 1.375 +
+      (float64)v29 * 1.5 + (float64)v30 * 1.0 + (float64)v31 * 1.125 +
+      (float64)v32 * 1.25 + (float64)v33 * 1.375 + (float64)v34 * 1.5 +
+      (float64)v35 * 1.0 + (float64)v36 * 1.125 + (float64)v37 * 1.25 +
+      (float64)v38 * 1.375 + (float64)v39 * 1.5;
+  return (int64)(s * 1024.0);
+}
+
+fn main() -> int32 {
+  var a: int64 = mix(3);
+  var b: int64 = mix(-11);
+  return (int32)(((a ^ (b << 3)) & 0x7fffffff) % 251);
+}

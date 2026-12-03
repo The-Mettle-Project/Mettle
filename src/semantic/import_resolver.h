@@ -12,9 +12,18 @@ typedef struct {
   int target_is_elf;
   int target_is_macos;
   int target_is_arm64;
+  int target_is_bare;
+  int target_riscv_linux_bits;
+  const char *runtime_directory;
   int gpu_provider_metal;
+  const char *board;
+  const char *board_chip;
 } ImportResolverOptions;
 
+typedef void (*ImportPackageVisitor)(const char *name, const char *root,
+                                     void *data);
+void import_resolver_each_package(const char *file_path,
+                                  ImportPackageVisitor visit, void *data);
 int resolve_imports(ASTNode *program, const char *base_path,
                     ErrorReporter *reporter);
 int resolve_imports_with_options(ASTNode *program, const char *base_path,

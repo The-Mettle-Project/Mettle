@@ -209,6 +209,29 @@ lied about where a function runs is caught by the machine rather than by the
 analysis that drew this conclusion from it. The check itself emits no code: a
 build with it and a build with it skipped are byte-identical.
 
+## Interrupts and harts
+
+On a board, `main` runs as `Core(0)`, each `@interrupt` function as `Irq(1)`,
+and each entry passed to `mettle_board_hart_start` as `Core(n)` on its own
+hart. `--report-effects` lists these contexts and each global that two of
+them use with no protection, when at least one of them writes it:
+
+```text
+context main: Core(0), 9 functions
+context mettle_trap: Irq(1), 4 functions
+context shared count: written in main (Core(0), unguarded), written in mettle_trap (Irq(1), interrupts off)
+context shared pending: written in take (Core(0), unguarded), written in mettle_trap (Irq(1), interrupts off)
+context findings: 2 objects shared without an atomic, a mask or a lock
+```
+
+Between `main` and a handler, an access in `main` is protected by an atomic
+(`mettle_atomic_*`), by `mettle_irq_disable` up to `mettle_irq_restore` or
+`mettle_irq_enable`, or by a lock. `main` runs with interrupts off until its
+first `mettle_irq_enable`, and so does a function whose every caller has them
+off. Between harts, only an atomic or a lock on both sides protects. The
+report does not stop the build, and it can list an access that is safe, so
+check each finding.
+
 ## Function types
 
 A function type may carry `with` and `requires`:

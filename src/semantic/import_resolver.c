@@ -166,6 +166,54 @@ static char *resolve_candidate_path(const char *candidate_base) {
   return NULL;
 }
 
+static char *resolve_suffixed_candidate(const char *base, const char *name) {
+  size_t base_len = strlen(base);
+  size_t name_len = strlen(name);
+  char *path = malloc(base_len + name_len + 9);
+  char *resolved = NULL;
+  size_t i;
+  if (!path) {
+    return NULL;
+  }
+  memcpy(path, base, base_len);
+  path[base_len] = '.';
+  memcpy(path + base_len + 1, name, name_len);
+  memcpy(path + base_len + 1 + name_len, ".mettle", 8);
+  for (i = base_len + 1; i < base_len + 1 + name_len; i++) {
+    if (path[i] == '-') {
+      path[i] = '_';
+    }
+  }
+  if (file_exists_readable(path)) {
+    resolved = canonicalize_path(path);
+  }
+  free(path);
+  return resolved;
+}
+
+static char *resolve_board_candidate(const ImportResolverOptions *options,
+                                     const char *candidate_base) {
+  const char *names[3];
+  size_t count = 0;
+  size_t i;
+  if (options && options->target_is_bare && options->board &&
+      candidate_base && candidate_base[0] &&
+      !path_has_extension(candidate_base)) {
+    names[count++] = options->board;
+    if (options->board_chip && options->board_chip[0]) {
+      names[count++] = options->board_chip;
+    }
+    names[count++] = "bare";
+  }
+  for (i = 0; i < count; i++) {
+    char *resolved = resolve_suffixed_candidate(candidate_base, names[i]);
+    if (resolved) {
+      return resolved;
+    }
+  }
+  return resolve_candidate_path(candidate_base);
+}
+
 static int import_uses_std_namespace(const char *import_path) {
   if (!import_path) {
     return 0;
@@ -341,9 +389,10 @@ deps_walk_lookup(const char *start_dir, size_t *out_count) {
   return NULL;
 }
 
-static char *resolve_dependency_import(const char *current_file_path,
-                                      const char *import_path,
-                                      int want_main_module) {
+static char *resolve_dependency_import(const ImportResolverOptions *options,
+                                       const char *current_file_path,
+                                       const char *import_path,
+                                       int want_main_module) {
   char *search_dir = NULL;
   char *result = NULL;
   size_t package_name_len = 0;
@@ -431,10 +480,10 @@ static char *resolve_dependency_import(const char *current_file_path,
 
           if (want_main_module) {
             char *main_module = join_paths(candidate_base, name);
-            result = resolve_candidate_path(main_module);
+            result = resolve_board_candidate(options, main_module);
             free(main_module);
           } else {
-            result = resolve_candidate_path(candidate_base);
+            result = resolve_board_candidate(options, candidate_base);
           }
           free(candidate_base);
           if (result) {
@@ -449,6 +498,80 @@ static char *resolve_dependency_import(const char *current_file_path,
   }
   free(search_dir);
   return NULL;
+}
+
+static int package_name_seen(char **seen, size_t count, const char *name) {
+  size_t i;
+  for (i = 0; i < count; i++) {
+    if (strcmp(seen[i], name) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void visit_deps_file(const DepsFileLocation *location, char ***seen,
+                            size_t *seen_count, ImportPackageVisitor visit,
+                            void *data) {
+  FILE *deps_file = fopen(location->deps_path, "r");
+  char line[2048];
+  while (deps_file && fgets(line, sizeof(line), deps_file)) {
+    char *name = trim_whitespace_in_place(line);
+    char *separator = strchr(name, '=');
+    char *value;
+    char *root;
+    char **grown;
+    if (name[0] == '#' || !separator) {
+      continue;
+    }
+    *separator = '\0';
+    value = trim_whitespace_in_place(separator + 1);
+    name = trim_whitespace_in_place(name);
+    if (!name[0] || !value[0] || package_name_seen(*seen, *seen_count, name)) {
+      continue;
+    }
+    grown = realloc(*seen, (*seen_count + 1) * sizeof(char *));
+    if (!grown) {
+      break;
+    }
+    *seen = grown;
+    (*seen)[(*seen_count)++] = strdup(name);
+    root = is_absolute_path(value) ? strdup(value)
+                                   : join_paths(location->deps_dir, value);
+    if (root) {
+      visit(name, root, data);
+      free(root);
+    }
+  }
+  if (deps_file) {
+    fclose(deps_file);
+  }
+}
+
+void import_resolver_each_package(const char *file_path,
+                                  ImportPackageVisitor visit, void *data) {
+  char *search_dir = file_path ? canonicalize_path(file_path) : NULL;
+  const DepsFileLocation *locations;
+  char **seen = NULL;
+  size_t seen_count = 0;
+  size_t count = 0;
+  size_t i;
+  if (!search_dir || !path_remove_last_component(search_dir)) {
+    free(search_dir);
+    search_dir = file_path ? directory_from_file_path(file_path) : NULL;
+  }
+  if (!search_dir) {
+    return;
+  }
+  locations = deps_walk_lookup(search_dir, &count);
+  for (i = 0; i < count; i++) {
+    visit_deps_file(&locations[i], &seen, &seen_count, visit, data);
+  }
+  for (i = 0; i < seen_count; i++) {
+    free(seen[i]);
+  }
+  free(seen);
+  free(search_dir);
 }
 
 typedef struct {
@@ -2248,6 +2371,17 @@ static int preserve_extern_link_name(ASTNode *decl) {
   return *link_name != NULL;
 }
 
+static int entered_by_hardware(const ASTNode *decl) {
+  const FunctionDeclaration *fd = NULL;
+  if (!decl || decl->type != AST_FUNCTION_DECLARATION || !decl->data) {
+    return 0;
+  }
+  fd = (const FunctionDeclaration *)decl->data;
+  return fd->is_interrupt && fd->name &&
+         (strcmp(fd->name, "mettle_trap") == 0 ||
+          strncmp(fd->name, "mettle_trap_", 12) == 0);
+}
+
 static int collect_namespaced_rewrites(NameRewrite **rewrites,
                                        size_t *rewrite_count,
                                        size_t *rewrite_capacity,
@@ -2264,7 +2398,7 @@ static int collect_namespaced_rewrites(NameRewrite **rewrites,
   }
 
   decl_name = get_declaration_name(decl);
-  if (decl_name) {
+  if (decl_name && !entered_by_hardware(decl)) {
     qualified_name = build_qualified_name(alias, decl_name);
     if (!qualified_name ||
         !add_name_rewrite(rewrites, rewrite_count, rewrite_capacity, decl_name,
@@ -2442,7 +2576,8 @@ static int collect_private_dependency_rewrites(
   }
 
   decl_name = get_declaration_name(decl);
-  if (decl_name && strncmp(decl_name, "__import_", 9) == 0) {
+  if (entered_by_hardware(decl) ||
+      (decl_name && strncmp(decl_name, "__import_", 9) == 0)) {
     return 1;
   }
   if (decl_name) {
@@ -2731,6 +2866,109 @@ static char *resolve_std_variant(ImportContext *ctx, const char *import_path,
   return resolved;
 }
 
+static char *resolve_std_runtime_source(ImportContext *ctx,
+                                        const char *import_path) {
+  const char *prefix = "std/rt/";
+  size_t prefix_len = strlen(prefix);
+  char *in_stdlib;
+  char *file;
+  char *candidate;
+  char *resolved = NULL;
+  if (!ctx->options->runtime_directory ||
+      strncmp(import_path, prefix, prefix_len) != 0 ||
+      strchr(import_path + prefix_len, '/') != NULL) {
+    return NULL;
+  }
+  in_stdlib = join_paths(ctx->options->stdlib_directory, import_path);
+  resolved = in_stdlib ? resolve_candidate_path(in_stdlib) : NULL;
+  free(in_stdlib);
+  if (resolved) {
+    return resolved;
+  }
+  file = malloc(strlen(import_path + prefix_len) + 8);
+  if (!file) {
+    return NULL;
+  }
+  sprintf(file, "%s.mettle", import_path + prefix_len);
+  candidate = join_paths(ctx->options->runtime_directory, file);
+  free(file);
+  if (candidate) {
+    resolved = resolve_candidate_path(candidate);
+    free(candidate);
+  }
+  return resolved;
+}
+
+static char *resolve_std_board_variant(ImportContext *ctx,
+                                       const char *import_path,
+                                       const char *board) {
+  char suffix[80];
+  size_t i;
+  if (!board || !board[0] ||
+      (size_t)snprintf(suffix, sizeof(suffix), ".%s.mettle", board) >=
+          sizeof(suffix)) {
+    return NULL;
+  }
+  for (i = 0; suffix[i]; i++) {
+    if (suffix[i] == '-') {
+      suffix[i] = '_';
+    }
+  }
+  return resolve_std_variant(ctx, import_path, suffix);
+}
+
+static char *resolve_std_platform_variant(ImportContext *ctx,
+                                          const char *import_path) {
+  char *resolved = NULL;
+  if (path_has_extension(import_path)) {
+    return NULL;
+  }
+  if (ctx->options->target_is_bare) {
+    resolved = resolve_std_board_variant(ctx, import_path,
+                                         ctx->options->board);
+    if (!resolved) {
+      resolved = resolve_std_board_variant(ctx, import_path,
+                                           ctx->options->board_chip);
+    }
+    if (resolved) {
+      return resolved;
+    }
+    resolved = resolve_std_variant(ctx, import_path, ".bare.mettle");
+    if (!resolved) {
+      resolved = resolve_std_variant(ctx, import_path, ".riscv.mettle");
+    }
+    return resolved ? resolved : resolve_std_runtime_source(ctx, import_path);
+  }
+  if (ctx->options->target_riscv_linux_bits) {
+    resolved = resolve_std_variant(ctx, import_path,
+                                   ctx->options->target_riscv_linux_bits == 64
+                                       ? ".riscv64.mettle"
+                                       : ".riscv32.mettle");
+    if (!resolved) {
+      resolved = resolve_std_variant(ctx, import_path, ".nolibc.mettle");
+    }
+    if (!resolved) {
+      resolved = resolve_std_variant(ctx, import_path, ".riscv.mettle");
+    }
+    if (!resolved) {
+      resolved = resolve_std_runtime_source(ctx, import_path);
+    }
+    if (resolved) {
+      return resolved;
+    }
+  }
+  if (ctx->options->gpu_provider_metal) {
+    resolved = resolve_std_variant(ctx, import_path, ".metal.mettle");
+  }
+  if (!resolved && ctx->options->target_is_macos) {
+    resolved = resolve_std_variant(ctx, import_path, ".macos.mettle");
+  }
+  if (!resolved && ctx->options->target_is_elf) {
+    resolved = resolve_std_variant(ctx, import_path, ".linux.mettle");
+  }
+  return resolved;
+}
+
 static char *resolve_import_path_uncached(ImportContext *ctx,
                                           const char *current_file_path,
                                           const char *import_path) {
@@ -2744,23 +2982,9 @@ static char *resolve_import_path_uncached(ImportContext *ctx,
 
   if (ctx && ctx->options && ctx->options->stdlib_directory &&
       import_uses_std_namespace(import_path)) {
-    if (ctx->options->gpu_provider_metal && !path_has_extension(import_path)) {
-      char *resolved = resolve_std_variant(ctx, import_path, ".metal.mettle");
-      if (resolved) {
-        return resolved;
-      }
-    }
-    if (ctx->options->target_is_macos && !path_has_extension(import_path)) {
-      char *resolved = resolve_std_variant(ctx, import_path, ".macos.mettle");
-      if (resolved) {
-        return resolved;
-      }
-    }
-    if (ctx->options->target_is_elf && !path_has_extension(import_path)) {
-      char *resolved = resolve_std_variant(ctx, import_path, ".linux.mettle");
-      if (resolved) {
-        return resolved;
-      }
+    char *variant = resolve_std_platform_variant(ctx, import_path);
+    if (variant) {
+      return variant;
     }
 
     char *std_candidate =
@@ -2776,7 +3000,8 @@ static char *resolve_import_path_uncached(ImportContext *ctx,
 
   {
     char *dependency_candidate =
-        resolve_dependency_import(current_file_path, import_path, 0);
+        resolve_dependency_import(ctx ? ctx->options : NULL,
+                                  current_file_path, import_path, 0);
     if (dependency_candidate) {
       return dependency_candidate;
     }
@@ -2786,7 +3011,8 @@ static char *resolve_import_path_uncached(ImportContext *ctx,
   if (current_dir) {
     char *local_candidate = join_paths(current_dir, import_path);
     if (local_candidate) {
-      char *resolved = resolve_candidate_path(local_candidate);
+      char *resolved = resolve_board_candidate(ctx ? ctx->options : NULL,
+                                                local_candidate);
       free(local_candidate);
       free(current_dir);
       if (resolved) {
@@ -2823,7 +3049,8 @@ static char *resolve_import_path_uncached(ImportContext *ctx,
       return resolved;
     }
   }
-  return resolve_dependency_import(current_file_path, import_path, 1);
+  return resolve_dependency_import(ctx ? ctx->options : NULL,
+                                   current_file_path, import_path, 1);
 }
 
 static char *read_file_content(const char *filename, size_t *length_out) {
@@ -2877,7 +3104,8 @@ static int generates_declarations(const ASTNode *decl) {
 static void include_generating_declarations(const Program *program,
                                             int *include_flags) {
   for (size_t j = 0; j < program->declaration_count; j++) {
-    if (generates_declarations(program->declarations[j])) {
+    if (generates_declarations(program->declarations[j]) ||
+        entered_by_hardware(program->declarations[j])) {
       include_flags[j] = 1;
     }
   }
@@ -4055,6 +4283,10 @@ static int import_platform_matches(const char *guard,
   }
   /* The architecture guards let a file pick per-CPU data, such as Linux
      system call numbers, which differ between x86-64 and AArch64. */
+  if (options && options->target_riscv_linux_bits &&
+      strcmp(guard, "x86_64") == 0) {
+    return 0;
+  }
   if (strcmp(guard, "x86_64") == 0) {
     return !target_is_arm64;
   }

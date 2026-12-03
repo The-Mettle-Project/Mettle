@@ -1,0 +1,119 @@
+import "std/io";
+
+var g_ticks: volatile int32 = 0;
+var g_mix: volatile int64 = 1;
+
+fn stir(a: int64, b: int64, c: int64, d: int64) -> int64 {
+  var x: int64 = a * 31 + b;
+  var y: int64 = c ^ (d << 3);
+  return x + y * 7 + (x >> 5);
+}
+
+@interrupt fn mettle_trap() {
+  if (mettle_csr_mcause() >= 0) {
+    mettle_board_exit(200);
+  }
+  var source: int32 = mettle_board_irq_claim();
+  var a: int64 = g_mix;
+  var b: int64 = a * 3 + 1;
+  var c: int64 = b ^ (a >> 2);
+  var d: int64 = c + b * 5;
+  var e: int64 = d - a;
+  var f: int64 = e * 9;
+  var g: int64 = f ^ c;
+  var h: int64 = g + d;
+  var s: int64 = stir(a + e, b + f, c + g, d + h);
+  g_mix = s + (a ^ b ^ c ^ d) + (e ^ f ^ g ^ h);
+  g_ticks = g_ticks + 1;
+  if (source == mettle_board_timer_irq()) {
+    mettle_board_timer_at(mettle_board_time_us() + 20);
+  }
+  mettle_board_irq_complete(source);
+}
+
+fn spin(rounds: int32) -> int32 {
+  var out: int32 = 0;
+  asm {
+    li ra, 1
+    li t0, 2
+    li t1, 3
+    li t2, 5
+    li t3, 7
+    li t4, 11
+    li t5, 13
+    li a0, 17
+    li a1, 19
+    li a2, 23
+    li a3, 29
+    li a4, 31
+    li a5, 37
+    li a6, 41
+    li a7, 43
+    lw t6, {rounds}
+  again:
+    add ra, ra, t0
+    add t0, t0, t1
+    add t1, t1, t2
+    add t2, t2, t3
+    add t3, t3, t4
+    add t4, t4, t5
+    add t5, t5, a0
+    add a0, a0, a1
+    add a1, a1, a2
+    add a2, a2, a3
+    add a3, a3, a4
+    add a4, a4, a5
+    add a5, a5, a6
+    add a6, a6, a7
+    xor a7, a7, ra
+    addi a7, a7, 1
+    addi t6, t6, -1
+    bnez t6, again
+    xor t0, t0, ra
+    xor t0, t0, t1
+    xor t0, t0, t2
+    xor t0, t0, t3
+    xor t0, t0, t4
+    xor t0, t0, t5
+    xor t0, t0, t6
+    xor t0, t0, a0
+    xor t0, t0, a1
+    xor t0, t0, a2
+    xor t0, t0, a3
+    xor t0, t0, a4
+    xor t0, t0, a5
+    xor t0, t0, a6
+    xor t0, t0, a7
+    sw t0, {out}
+  }
+  return out;
+}
+
+fn main() -> int32 {
+  mettle_board_trap_install();
+  var quiet: int32 = spin(20000);
+  var same: int32 = 1;
+  var runs: int32 = 0;
+  mettle_board_timer_at(mettle_board_time_us() + 20);
+  mettle_irq_enable();
+  while (g_ticks < 50 && runs < 2000) {
+    if (spin(20000) != quiet) {
+      same = 0;
+    }
+    runs = runs + 1;
+  }
+  mettle_irq_disable();
+  mettle_board_timer_cancel();
+  var ticks: int32 = g_ticks;
+  if (same == 1) {
+    println("same");
+  } else {
+    println("different");
+  }
+  if (ticks >= 50) {
+    println("interrupted");
+  } else {
+    println("too few interrupts: {ticks}");
+  }
+  return 0;
+}

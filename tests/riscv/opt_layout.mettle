@@ -1,0 +1,169 @@
+@noinline fn find(a: int32*, n: int32, key: int32) -> int32 {
+  var lo: int32 = 0;
+  var hi: int32 = n - 1;
+  while (lo <= hi) {
+    var mid: int32 = (lo + hi) / 2;
+    if (a[mid] == key) { return mid; }
+    if (a[mid] < key) {
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return -1;
+}
+
+@noinline fn scan(a: int32*, lo: int32, hi: int32, pivot: int32) -> int32 {
+  var i: int32 = lo;
+  var j: int32 = hi;
+  var steps: int32 = 0;
+  while (i <= j) {
+    while (a[i] < pivot) { i += 1; }
+    while (a[j] > pivot) { j -= 1; }
+    if (i <= j) {
+      i += 1;
+      j -= 1;
+    }
+    steps += 1;
+  }
+  return i * 1000 + j * 10 + steps;
+}
+
+@noinline fn zero_trips(a: int32*, n: int32) -> int32 {
+  var s: int32 = 7;
+  var i: int32 = 0;
+  while (i < n) {
+    s = s * 3 + a[i];
+    i += 1;
+  }
+  var k: int32 = n;
+  while (k > 5) {
+    s += a[k & 7];
+    k -= 2;
+  }
+  return s;
+}
+
+@noinline fn first_above(a: int32*, n: int32, limit: int32) -> int32 {
+  var i: int32 = 0;
+  var s: int32 = 0;
+  while (i < n) {
+    if (a[i] > limit) { break; }
+    s += a[i];
+    i += 1;
+  }
+  return s * 16 + i;
+}
+
+@noinline fn rare_fix(a: int32*, n: int32, bad: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n {
+    var v: int32 = a[i];
+    if (v == bad) {
+      v = -1000;
+      s += 1;
+    }
+    s = s * 5 + v;
+  }
+  return s;
+}
+
+@noinline fn chained_exits(a: int32*, n: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n {
+    if (a[i] == 3) { return s + 1000000; }
+    if (a[i] == -77) { return s - 1000000; }
+    s += a[i] * (i + 1);
+  }
+  return s;
+}
+
+@noinline fn test_feeds_body(a: uint8*, n: int32) -> uint32 {
+  var s: uint32 = 0;
+  var i: int32 = 0;
+  while (a[i] != 0 && i < n) {
+    s = s * 31 + (uint32)a[i];
+    i += 1;
+  }
+  return s + (uint32)i;
+}
+
+@noinline fn counted(a: int32*) -> int32 {
+  var s: int32 = 0;
+  for r in 0..3 {
+    for i in 0..20 { s = (s ^ a[i & 15]) + i; }
+    for i in 4..4 { s = s * 1000; }
+    for i in 0..5 { s += a[i] * r; }
+  }
+  return s;
+}
+
+@noinline fn nest(a: int32*, n: int32, m: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n {
+    for j in 0..m {
+      if (a[(i + j) & 15] < 0) {
+        s -= j;
+      } else {
+        s += a[(i * j) & 15];
+      }
+    }
+    s ^= i;
+  }
+  return s;
+}
+
+@noinline fn hops(n: int32, k: int32) -> int32 {
+  var s: int32 = 0;
+  for r in 0..n {
+    var i: int32 = r;
+    while (i < n) { i += k; }
+    var j: int32 = i;
+    while (j > n + 2) { j -= 3; }
+    s += i * 3 + j;
+  }
+  return s;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var a: int32[16];
+  var b: uint8[16];
+  var sorted: int32[32];
+  var seed: uint32 = (uint32)argc * 69069 + 5;
+  var v: int32 = 0;
+  for i in 0..16 {
+    seed = seed * 1103515245 + 12345;
+    a[i] = (int32)((seed >> 16) & 63) - 20;
+    seed = seed * 1103515245 + 12345;
+    b[i] = (uint8)((seed >> 16) & 255) | 1;
+  }
+  b[11] = 0;
+  for i in 0..32 {
+    seed = seed * 1103515245 + 12345;
+    v += 1 + (int32)((seed >> 16) & 3);
+    sorted[i] = v;
+  }
+  var h: int64 = 0;
+  for k in 0..40 { h = h * 31 + (int64)find(&sorted[0], 32, k + argc); }
+  h = h % 1000000007;
+  h = h * 31 + (int64)find(&sorted[0], 0, 5);
+  h = h * 31 + (int64)scan(&sorted[0], 0, 31, sorted[13]);
+  h = h * 31 + (int64)scan(&sorted[0], 5, 5, sorted[5]);
+  h = h * 31 + (int64)scan(&sorted[0], 9, 3, sorted[5]);
+  for n in 0..9 {
+    h = h * 31 + (int64)zero_trips(&a[0], n);
+    h = h * 31 + (int64)first_above(&a[0], n * 2, 30 - n * 4);
+    h = h * 31 + (int64)rare_fix(&a[0], n * 2, a[n]);
+    h = h * 31 + (int64)chained_exits(&a[0], n * 2);
+    h = h * 31 + (int64)test_feeds_body(&b[n], 16 - n);
+    h = h * 31 + (int64)nest(&a[0], n, 9 - n);
+    h = h * 31 + (int64)hops(n * 3, n + 1);
+    h = h % 1000000007;
+  }
+  a[6] = 3;
+  a[9] = -77;
+  h = h * 31 + (int64)chained_exits(&a[0], 16);
+  h = h * 31 + (int64)chained_exits(&a[7], 9);
+  h = h * 31 + (int64)counted(&a[0]);
+  return ((h % 251) + 251) % 251;
+}

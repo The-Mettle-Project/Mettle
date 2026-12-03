@@ -6,6 +6,8 @@
 
 int mettle_trust_mode_active(const char **name_out);
 void mettle_trust_mode_announce(void);
+const char *mettle_path_find(const char *path, const char *part);
+const char *mettle_path_base(const char *path);
 
 #if defined(_WIN32) && !defined(__MINGW32__)
 #include <string.h>

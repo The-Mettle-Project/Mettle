@@ -10,6 +10,7 @@ int ir_verify_default_mode(void);
 
 void ir_verify_begin_program(IRProgram *program);
 void ir_verify_end_program(void);
+void ir_verify_forget_program(const IRProgram *program);
 
 int ir_verify_pass_quarantined(const IRFunction *function,
                                const char *pass_name);

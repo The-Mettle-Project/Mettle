@@ -1,6 +1,7 @@
 #include "ir_lowering_internal.h"
 #include "ir_explain_ledger.h"
 #include "frontend/mtlc_frontend.h"
+#include "codegen/target.h"
 
 int ir_lower_statement_or_expression(IRLoweringContext *context,
                                             IRFunction *function,
@@ -158,6 +159,7 @@ static int ir_lower_layout_copy(IRLoweringContext *context,
                     (source_type->base_type->kind == TYPE_FLOAT32 ||
                      source_type->base_type->kind == TYPE_FLOAT64);
     load.value_type = mtlc_type_from_frontend(source_type);
+    ir_load_apply_pointer_unsigned(&load, source_type->base_type);
     if (!ir_emit(context, function, &load)) {
       ir_operand_destroy(&load.lhs);
       goto inner_done;
@@ -260,6 +262,10 @@ static int ir_indirect_arg_passes_by_address(Type *type) {
 }
 
 static int ir_indirect_return_passes_by_pointer(Type *type) {
+  if (mtlc_target_is_riscv()) {
+    return type && type->name && type->size <= (size_t)INT_MAX &&
+           ir_type_crosses_calls_in_memory(mtlc_type_from_frontend(type));
+  }
   return type && type->name &&
          (type->kind == TYPE_STRUCT || type->kind == TYPE_STRING ||
           type->kind == TYPE_SLICE || type->kind == TYPE_TAGGED_ENUM) &&
@@ -363,6 +369,12 @@ static int ir_prepare_indirect_argument(IRLoweringContext *context,
   return !ir_indirect_arg_passes_by_address(type) ||
          ir_pass_aggregate_argument_by_address(context, function, argument,
                                                type, location);
+}
+
+static int ir_lower_narrow_digits(void) {
+  const MtlcTarget *target = mtlc_target();
+  return target && target->arch == MTLC_TARGET_ARCH_RISCV32 &&
+         target->os == MTLC_TARGET_OS_NONE;
 }
 
 static void ir_declare_interpolation_helper(IRLoweringContext *context,
@@ -760,7 +772,7 @@ static int ir_lower_call_through_env(IRLoweringContext *context, IRFunction *fun
     load.dest = code;
     load.lhs =
         ir_operand_symbol(ir_local_ir_name(context, call->function_name));
-    load.rhs = ir_operand_int(8);
+    ir_access_set_pointer_width(&load);
     int load_ok = ir_emit(context, function, &load);
     ir_operand_destroy(&load.lhs);
     if (!load_ok) {
@@ -881,6 +893,11 @@ static int ir_lower_call_through_env(IRLoweringContext *context, IRFunction *fun
     instruction.op = IR_OP_CALL;
     instruction.text = call->function_name;
     instruction.intrinsic = ir_intrinsic_from_name(call->function_name);
+    if (call->c_variadic_fixed > 0 && mtlc_target_is_riscv()) {
+      instruction.argument_types = ir_indirect_slot_types(
+          call->arguments, call->argument_count,
+          emitted_argument_count - call->argument_count);
+    }
     if (ir_intrinsic_is_atomic(instruction.intrinsic)) {
       instruction.address_space = MTLC_ADDRESS_SPACE_GLOBAL;
       instruction.memory_order = MTLC_MEMORY_ORDER_RELAXED;
@@ -2081,7 +2098,8 @@ static int ir_lower_interpolation(IRLoweringContext *context,
   case TYPE_INT8:
   case TYPE_INT16:
   case TYPE_INT32:
-    helper = "mettle_string_from_int";
+    helper = ir_lower_narrow_digits() ? "mettle_string_from_int32"
+                                      : "mettle_string_from_int";
     widen_to = "int64";
     break;
   case TYPE_INT64:
@@ -2090,7 +2108,8 @@ static int ir_lower_interpolation(IRLoweringContext *context,
   case TYPE_UINT8:
   case TYPE_UINT16:
   case TYPE_UINT32:
-    helper = "mettle_string_from_uint";
+    helper = ir_lower_narrow_digits() ? "mettle_string_from_uint32"
+                                      : "mettle_string_from_uint";
     widen_to = "uint64";
     break;
   case TYPE_UINT64:
@@ -3011,6 +3030,30 @@ static const char *ir_mixed_sign_bits_narrow(IRLoweringContext *context,
   return NULL;
 }
 
+static const char *ir_unsigned_quotient_narrow(IRLoweringContext *context,
+                                               ASTNode *expression,
+                                               const char *op,
+                                               const IROperand *right,
+                                               int is_float,
+                                               const char *already) {
+  const MtlcTarget *target = mtlc_target();
+  if (already || is_float || context->address_width_depth > 0 || !op ||
+      strcmp(op, "/") != 0 || !target ||
+      (target->arch != MTLC_TARGET_ARCH_RISCV64 &&
+       target->arch != MTLC_TARGET_ARCH_RISCV32)) {
+    return already;
+  }
+  if (right->kind == IR_OPERAND_INT && right->int_value != 0) {
+    return already;
+  }
+  const char *name = ir_narrow_integer_result_type(
+      ir_infer_expression_type(context, expression), "+");
+  if (!name || name[0] != 'u') {
+    return already;
+  }
+  return name;
+}
+
 static int ir_lower_binary_expression(IRLoweringContext *context,
                        IRFunction *function, ASTNode *expression,
                        IROperand *out_value) {
@@ -3160,6 +3203,8 @@ static int ir_lower_binary_expression(IRLoweringContext *context,
         right.int_value != -1) {
       narrow = NULL;
     }
+    narrow = ir_unsigned_quotient_narrow(context, expression, binary->operator,
+                                         &right, instruction.is_float, narrow);
     if (narrow) {
       IROperand wrapped = ir_operand_none();
       if (!ir_make_temp_operand(context, &wrapped)) {
@@ -3405,7 +3450,7 @@ static int ir_lower_closure_call(IRLoweringContext *context,
   load.location = expression->location;
   load.dest = code;
   load.lhs = func_ptr;
-  load.rhs = ir_operand_int(8);
+  ir_access_set_pointer_width(&load);
   int load_ok = ir_emit(context, function, &load);
   if (!load_ok) {
     for (size_t i = 0; i < fp_call->argument_count; i++)
@@ -4415,7 +4460,7 @@ static int ir_lower_new_expression(IRLoweringContext *context,
     store.location = expression->location;
     store.dest = ir_clone_operand_local(&slice_address);
     store.lhs = pointer;
-    store.rhs = ir_operand_int(8);
+    ir_access_set_pointer_width(&store);
     if (!ir_emit(context, function, &store)) {
       ir_operand_destroy(&store.dest);
       free(slice_name);

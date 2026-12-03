@@ -1,6 +1,7 @@
 #include "ir_effects.h"
 #include "ir_explain_ledger.h"
 #include "../common.h"
+#include "codegen/target.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -94,6 +95,15 @@ int ir_effects_name_is_allocator(const char *name) {
   return 0;
 }
 
+int ir_effects_name_is_fault_entry(const char *name) {
+  if (!name) {
+    return 0;
+  }
+  return strstr(name, "crash_trap") != NULL ||
+         strcmp(name, "mettle_crash_panic") == 0 ||
+         (mtlc_target_is_riscv() && strncmp(name, "mettle_check_", 13) == 0);
+}
+
 int ir_effects_name_is_known_clean(const char *name) {
   static const char *const clean[] = {
       "sqrt",   "sqrtf", "sin",    "sinf",   "cos",    "cosf",  "tan",
@@ -107,8 +117,7 @@ int ir_effects_name_is_known_clean(const char *name) {
   if (!name) {
     return 0;
   }
-  if (strstr(name, "crash_trap") != NULL ||
-      strcmp(name, "mettle_crash_panic") == 0 ||
+  if (ir_effects_name_is_fault_entry(name) ||
       strncmp(name, "mettle_effects_", 15) == 0 ||
       strncmp(name, "mettle_refine_", 14) == 0 ||
       strncmp(name, "mettle_safety_", 14) == 0 ||
@@ -683,7 +692,9 @@ static int scan_function(Ctx *ctx, size_t index) {
         break;
       }
       callee = find_fn(ctx, insn->text);
-      if (callee_is_defined(callee)) {
+      if (callee_is_defined(callee) &&
+          !(mtlc_target_is_riscv() &&
+            ir_effects_name_is_fault_entry(insn->text))) {
         if (!add_callee(efn, (size_t)(callee - ctx->fns), i)) {
           return 0;
         }
@@ -1954,6 +1965,9 @@ int ir_effects_run(IRProgram *program, const IREffectInput *input,
   ok = effects_analyze(&ctx, input, out_results);
   if (input->report) {
     report_effects(&ctx, input->report);
+    if (mtlc_target_is_riscv()) {
+      ir_contexts_report(program, input->report);
+    }
   }
   if (input->why_out && input->why_function && input->why_effect) {
     ok = why_effect(&ctx, input->why_function, input->why_effect,

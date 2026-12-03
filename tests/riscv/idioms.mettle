@@ -1,0 +1,45 @@
+@noinline fn popcount(x: uint32) -> uint32 {
+  x = x - ((x >> 1) & 0x55555555);
+  x = (x & 0x33333333) + ((x >> 2) & 0x33333333);
+  x = (x + (x >> 4)) & 0x0F0F0F0F;
+  x = x + (x >> 8);
+  x = x + (x >> 16);
+  return x & 63;
+}
+
+@noinline fn bswap(x: uint32) -> uint32 {
+  x = ((x >> 8) & 0x00FF00FF) | ((x & 0x00FF00FF) << 8);
+  return (x >> 16) | (x << 16);
+}
+
+fn pop_inline(x: uint32) -> uint32 {
+  x = x - ((x >> 1) & 0x55555555);
+  x = (x & 0x33333333) + ((x >> 2) & 0x33333333);
+  x = (x + (x >> 4)) & 0x0F0F0F0F;
+  x = x + (x >> 8);
+  x = x + (x >> 16);
+  return x & 63;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var vals: uint32[8];
+  vals[0] = 0;
+  vals[1] = 0xFFFFFFFF;
+  vals[2] = 0x80000000;
+  vals[3] = 1;
+  vals[4] = 0x12345678;
+  vals[5] = 0xF0F0F0F0;
+  vals[6] = 0x7FFFFFFF;
+  vals[7] = 0x00FF00FF;
+  var h: uint32 = (uint32)argc;
+  var s: uint32 = (uint32)argc + 77;
+  for i in 0..8 {
+    h = h * 33 + popcount(vals[i]) + bswap(vals[i]) + pop_inline(vals[i] ^ h);
+  }
+  for k in 0..300 {
+    s = s * 1664525 + 1013904223;
+    h = h * 31 + popcount(s) + (bswap(s) >> 3) + pop_inline(s >> (uint32)(k
+                                                                          & 7));
+  }
+  return (int64)(h % 247);
+}

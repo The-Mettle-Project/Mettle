@@ -1,4 +1,5 @@
 #include "mtlc/type.h"
+#include "codegen/target.h"
 
 #define MTLC_SCALAR(k, nm, sz, al)                                             \
   {.kind = (k), .name = (nm), .size = (sz), .alignment = (al)}
@@ -128,6 +129,7 @@ const MtlcType *mtlc_type_pointer_cached(const MtlcType *base,
   for (size_t i = 0; i < g_ptr_cache_count; i++) {
     if (g_ptr_cache[i]->base_type == (MtlcType *)base &&
         g_ptr_cache[i]->address_space == address_space &&
+        g_ptr_cache[i]->size == mtlc_target_pointer_bytes() &&
         g_ptr_cache[i]->cache_policy == policy) {
       return g_ptr_cache[i];
     }
@@ -137,8 +139,8 @@ const MtlcType *mtlc_type_pointer_cached(const MtlcType *base,
     return NULL;
   }
   p->kind = MTLC_TYPE_POINTER;
-  p->size = 8;
-  p->alignment = 8;
+  p->size = mtlc_target_pointer_bytes();
+  p->alignment = mtlc_target_pointer_bytes();
   p->base_type = (MtlcType *)base;
   p->address_space = address_space;
   p->cache_policy = policy;
@@ -398,7 +400,7 @@ const MtlcType *mtlc_type_function_pointer(const MtlcType *return_type,
   for (size_t i = 0; i < g_composite_count; i++) {
     const MtlcType *c = g_composite_cache[i];
     if (c->kind == MTLC_TYPE_FUNCTION_POINTER && c->name &&
-        strcmp(c->name, nm) == 0) {
+        c->size == mtlc_target_pointer_bytes() && strcmp(c->name, nm) == 0) {
       free(nm);
       return c;
     }
@@ -411,8 +413,8 @@ const MtlcType *mtlc_type_function_pointer(const MtlcType *return_type,
   }
   f->kind = MTLC_TYPE_FUNCTION_POINTER;
   f->name = nm;
-  f->size = 8;
-  f->alignment = 8;
+  f->size = mtlc_target_pointer_bytes();
+  f->alignment = mtlc_target_pointer_bytes();
   f->fn_return_type = (MtlcType *)return_type;
   f->fn_param_count = param_count;
   if (param_count > 0) {

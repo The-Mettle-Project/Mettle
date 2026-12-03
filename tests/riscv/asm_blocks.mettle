@@ -1,0 +1,375 @@
+import "std/io";
+
+var g_base: int32 = 1000;
+var g_out: int32 = 0;
+var g_calls: int32 = 0;
+var g_table: int32[4];
+
+fn add_seven(x: int32) -> int32 {
+  g_calls = g_calls + 1;
+  return x + 7;
+}
+
+fn arith(a: int32, b: int32) -> int32 {
+  var r: int32 = 0;
+  asm {
+    lw t0, {a}
+    lw t1, {b}
+    add t2, t0, t1          # 12
+    lw t3, {g_base}
+    add t2, t2, t3          # 1012
+    sw t2, {r}
+    sw t2, {g_out}
+  }
+  return r;
+}
+
+fn sum_to(n: int32) -> int32 {
+  var total: int32 = 0;
+  asm {
+    lw t0, {n}
+    li t1, 0
+  again:
+    blez t0, finished
+    add t1, t1, t0
+    addi t0, t0, -1
+    j again
+  finished:
+    sw t1, {total}
+  }
+  return total;
+}
+
+fn call_from_asm(v: int32) -> int32 {
+  var result: int32 = 0;
+  asm {
+    lw a0, {v}
+    call add_seven
+    call add_seven
+    sw a0, {result}
+  }
+  return result;
+}
+
+fn scratch_roundtrip(v: int32) -> int32 {
+  var back: int32 = 0;
+  asm {
+    lw t0, {v}
+    csrw mscratch, t0
+    csrr t1, mscratch
+    csrwi mscratch, 5
+    csrsi mscratch, 8
+    csrci mscratch, 1
+    li t2, 0x30
+    csrs mscratch, t2
+    li t2, 4
+    csrc mscratch, t2
+    csrr t2, mscratch
+    add t1, t1, t2
+    csrrw t3, mscratch, zero
+    add t1, t1, t3
+    csrrs t3, 0x340, x0
+    add t1, t1, t3
+    sw t1, {back}
+  }
+  return back;
+}
+
+fn pseudo_mix() {
+  var r: int32[12];
+  var i: int32 = 0;
+  asm {
+    la a0, {r}
+    nop
+    li t0, 0x12345678       # r0 = 305419896
+    sw t0, 0(a0)
+    li t1, -1000000         # r1 = -1000000
+    sw t1, 4(a0)
+    li t2, 0x80000000       # r2: the low 32 bits are 0x80000000 = -2147483648
+    sw t2, 8(a0)
+    not t3, t1              # r3 = ~(-1000000) = 999999
+    sw t3, 12(a0)
+    neg t3, t1              # r4 = 1000000
+    sw t3, 16(a0)
+
+    # r5: one bit per set-if test, 1 + 2 + 4 + 8 = 15
+    seqz t3, zero           # 1 -> bit 0
+    snez t4, t1             # 1 -> bit 1
+    slli t4, t4, 1
+    or t3, t3, t4
+    sltz t4, t1             # 1 -> bit 2
+    slli t4, t4, 2
+    or t3, t3, t4
+    sgtz t4, t0             # 1 -> bit 3
+    slli t4, t4, 3
+    or t3, t3, t4
+    seqz t4, t0             # 0
+    slli t4, t4, 4
+    or t3, t3, t4
+    sltz t4, t0             # 0
+    slli t4, t4, 5
+    or t3, t3, t4
+    sgtz t4, t1             # 0
+    slli t4, t4, 6
+    or t3, t3, t4
+    snez t4, zero           # 0
+    slli t4, t4, 7
+    or t3, t3, t4
+    sw t3, 20(a0)
+
+    # r6: bit k is set when branch k is NOT taken. a2 = -5, a3 = 5.
+    li a2, -5
+    li a3, 5
+    li t3, 0
+    li a1, 1
+    beqz zero, n0           # taken
+    or t3, t3, a1
+  n0:
+    slli a1, a1, 1
+    bnez zero, n1           # not taken: bit 1
+    or t3, t3, a1
+  n1:
+    slli a1, a1, 1
+    bltz a2, n2             # taken
+    or t3, t3, a1
+  n2:
+    slli a1, a1, 1
+    bgez a2, n3             # not taken: bit 3
+    or t3, t3, a1
+  n3:
+    slli a1, a1, 1
+    blez a3, n4             # not taken: bit 4
+    or t3, t3, a1
+  n4:
+    slli a1, a1, 1
+    bgtz a3, n5             # taken
+    or t3, t3, a1
+  n5:
+    slli a1, a1, 1
+    bgt a3, a2, n6          # 5 > -5, taken
+    or t3, t3, a1
+  n6:
+    slli a1, a1, 1
+    ble a3, a2, n7          # 5 <= -5 is false: bit 7
+    or t3, t3, a1
+  n7:
+    slli a1, a1, 1
+    bgtu a2, a3, n8         # unsigned -5 is huge, taken
+    or t3, t3, a1
+  n8:
+    slli a1, a1, 1
+    bleu a2, a3, n9         # false: bit 9
+    or t3, t3, a1
+  n9:
+    slli a1, a1, 1
+    blez zero, n10          # taken
+    or t3, t3, a1
+  n10:
+    slli a1, a1, 1
+    bgez zero, n11          # taken
+    or t3, t3, a1
+  n11:
+    slli a1, a1, 1
+    bltz zero, n12          # not taken: bit 12
+    or t3, t3, a1
+  n12:
+    slli a1, a1, 1
+    bgtz zero, n13          # not taken: bit 13
+    or t3, t3, a1
+  n13:
+    slli a1, a1, 1
+    bgt a2, a2, n14         # not taken: bit 14
+    or t3, t3, a1
+  n14:
+    slli a1, a1, 1
+    ble a2, a2, n15         # taken
+    or t3, t3, a1
+  n15:
+    slli a1, a1, 1
+    bleu a3, a3, n16        # taken
+    or t3, t3, a1
+  n16:
+    slli a1, a1, 1
+    bgtu a3, a2, n17        # 5 > huge is false: bit 17
+    or t3, t3, a1
+  n17:
+    slli a1, a1, 1
+    beq a2, a2, n18         # taken
+    or t3, t3, a1
+  n18:
+    slli a1, a1, 1
+    bne a2, a3, n19         # taken
+    or t3, t3, a1
+  n19:
+    slli a1, a1, 1
+    blt a3, a2, n20         # not taken: bit 20
+    or t3, t3, a1
+  n20:
+    slli a1, a1, 1
+    bge a2, a3, n21         # not taken: bit 21
+    or t3, t3, a1
+  n21:
+    slli a1, a1, 1
+    bltu a3, a2, n22        # taken
+    or t3, t3, a1
+  n22:
+    slli a1, a1, 1
+    bgeu a3, a2, n23        # not taken: bit 23
+    or t3, t3, a1
+  n23:
+    # bits 1 3 4 7 9 12 13 14 17 20 21 23 = 11694746
+    sw t3, 24(a0)
+
+    # r7: j and jr skip the two stores of 99 and 77: 0 + 3 = 3
+    li t3, 0
+    j over1
+    li t3, 99
+  over1:
+    la t4, over2
+    jr t4
+    li t3, 77
+  over2:
+    addi t3, t3, 3
+    sw t3, 28(a0)
+
+    # r8: jal, jal ra and call reach sub1 (+10 each, 30); the four jalr
+    # forms reach sub2 (+1 each, 4): 34
+    li t3, 0
+    jal sub1
+    jal ra, sub1
+    call sub1
+    j after_sub1
+  sub1:
+    addi t3, t3, 10
+    ret
+  after_sub1:
+    la t4, sub2
+    jalr t4
+    jalr ra, 0(t4)
+    jalr ra, t4, 0
+    jalr ra, t4
+    j after_sub2
+  sub2:
+    addi t3, t3, 1
+    jr ra
+  after_sub2:
+    sw t3, 32(a0)
+
+    # r9 to r11: more constants for li
+    li t0, 0x7FFFFFFF       # 2147483647
+    sw t0, 36(a0)
+    li t0, 4095             # 4095, needs lui and addi
+    sw t0, 40(a0)
+    li t0, -2147483648      # -2147483648
+    sw t0, 44(a0)
+  }
+  while (i < 12) {
+    var v: int32 = r[i];
+    println("r{i} {v}");
+    i = i + 1;
+  }
+}
+
+fn globals_by_address() -> int32 {
+  var same: int32 = 0;
+  asm {
+    la t0, {g_table}
+    la t1, g_table
+    sub t2, t0, t1          # the same address: 0
+    seqz t2, t2
+    li t3, 11
+    sw t3, 0(t0)
+    li t3, 22
+    sw t3, 4(t1)
+    lui t3, 0x12345         # 0x12345000
+    li t4, 0x12345000
+    sub t3, t3, t4
+    seqz t3, t3
+    add t2, t2, t3
+    auipc t3, 0             # auipc 0 twice, 4 bytes apart
+    auipc t4, 0
+    sub t4, t4, t3
+    addi t4, t4, -4
+    seqz t4, t4
+    add t2, t2, t4          # 3 when all three hold
+    sw t2, {same}
+  }
+  var a: int32 = g_table[0];
+  var b: int32 = g_table[1];
+  println("table {a} {b}");
+  return same;
+}
+
+fn alu(x: int32, y: int32) -> int32 {
+  var acc: int32 = 0;
+  asm {
+    lw t0, {x}              # 1000
+    lw t1, {y}              # -7
+    mul t2, t0, t1          # -7000
+    div t3, t2, t0          # -7
+    sub t3, t3, t1          # 0
+    li t4, 7
+    rem a1, t0, t4          # 1000 % 7 = 6
+    divu a2, t0, t4         # 142
+    remu a3, t0, t4         # 6
+    add t3, t3, a1          # 6
+    add t3, t3, a2          # 148
+    add t3, t3, a3          # 154
+    andi a4, t0, 0xF0       # 1000 = 0x3E8: 0xE0 = 224
+    ori a5, zero, 0x55      # 85
+    xori a6, a5, 0xFF       # 0xAA = 170
+    and a7, a4, a6          # 0xE0 & 0xAA = 0xA0 = 160
+    or a7, a7, a5           # 0xA0 | 0x55 = 0xF5 = 245
+    xor a7, a7, a5          # 0xA0 = 160
+    add t3, t3, a7          # 314
+    slli a1, t4, 4          # 112
+    srli a2, a1, 2          # 28
+    srai a3, t1, 1          # -7 >> 1 = -4
+    sll a4, t4, t4          # 7 << 7 = 896
+    srl a5, a4, t4          # 7
+    sra a6, t2, t4          # -7000 >> 7 = -55 (floor of -54.6875)
+    add t3, t3, a1          # 426
+    add t3, t3, a2          # 454
+    add t3, t3, a3          # 450
+    add t3, t3, a4          # 1346
+    add t3, t3, a5          # 1353
+    add t3, t3, a6          # 1298
+    slt a1, t1, t0          # 1
+    sltu a2, t1, t0         # 0: -7 is huge unsigned
+    slti a3, t1, -6         # 1
+    sltiu a4, t0, 1001      # 1
+    add t3, t3, a1
+    add t3, t3, a2
+    add t3, t3, a3
+    add t3, t3, a4          # 1301
+    mulh a5, t0, t0         # 0: 1000000 has no high half
+    mulhu a6, t0, t0        # 0
+    mulhsu a7, t0, t0       # 0
+    add t3, t3, a5
+    add t3, t3, a6
+    add t3, t3, a7          # 1301
+    fence
+    fence.i
+    sw t3, {acc}
+  }
+  return acc;
+}
+
+fn main() -> int32 {
+  var a: int32 = arith(5, 7);
+  var g: int32 = g_out;
+  println("arith {a} {g}");
+  var s: int32 = sum_to(100);
+  println("sum {s}");
+  var c: int32 = call_from_asm(30);
+  var n: int32 = g_calls;
+  println("call {c} calls {n}");
+  var m: int32 = scratch_roundtrip(1000);
+  println("mscratch {m}");
+  pseudo_mix();
+  var same: int32 = globals_by_address();
+  println("globals {same}");
+  var z: int32 = alu(1000, -7);
+  println("alu {z}");
+  return 0;
+}

@@ -1,0 +1,207 @@
+var SRC: int32[64];
+
+@noinline fn dirty(seed: int32) -> int32 {
+  var junk: int32[400];
+  var i: int32 = 0;
+  while (i < 400) {
+    junk[i] = seed + i * 7 + 1;
+    i += 1;
+  }
+  return junk[(seed & 255)] + junk[399];
+}
+
+@noinline fn in_order(n: int32) -> int32 {
+  var acc: int32[64];
+  acc[0] = SRC[0];
+  for i in 1..(n + 1) {
+    var w: int32 = SRC[i];
+    for j in 0..i { w = w - acc[j]; }
+    acc[i] = w;
+  }
+  var h: int32 = 0;
+  for i in 0..(n + 1) { h = h * 3 + acc[i]; }
+  return h + acc[n];
+}
+
+@noinline fn at_counter(n: int32) -> int32 {
+  var acc: int32[64];
+  acc[0] = n;
+  for i in 1..n { acc[i] = acc[i] + acc[i - 1] + 1; }
+  var h: int32 = 0;
+  for i in 0..n { h = h * 3 + acc[i]; }
+  return h;
+}
+
+@noinline fn past_counter(n: int32) -> int32 {
+  var acc: int32[64];
+  var h: int32 = 0;
+  acc[0] = 7;
+  for i in 1..n {
+    h = h * 3 + acc[i + 1];
+    acc[i] = h + i;
+  }
+  return h + acc[n - 1];
+}
+
+@noinline fn other_index(n: int32, k: int32, m: int32) -> int32 {
+  var acc: int32[64];
+  var h: int32 = 0;
+  for i in 0..n {
+    if (k < m) {
+      h = h * 3 + acc[k];
+    }
+    if (k < i) {
+      h = h + acc[k];
+    }
+    acc[i] = h + i;
+  }
+  return h;
+}
+
+@noinline fn starts_again(n: int32) -> int32 {
+  var acc: int32[64];
+  var h: int32 = 0;
+  for r in 0..2 {
+    var lim: int32 = n - 6 + r * 6;
+    var i: int32 = r * 4;
+    while (i < lim) {
+      acc[i] = i * 11 + r;
+      i += 1;
+    }
+    for j in 0..lim { h = h * 3 + acc[j]; }
+  }
+  return h;
+}
+
+@noinline fn leaves_early(n: int32, stop: int32) -> int32 {
+  var acc: int32[64];
+  for i in 0..n {
+    if (i == stop) {
+      break;
+    }
+    acc[i] = i + 5;
+  }
+  var h: int32 = 0;
+  for j in 0..n { h = h * 3 + acc[j]; }
+  return h;
+}
+
+@noinline fn other_bound(n: int32, m: int32) -> int32 {
+  var acc: int32[64];
+  for i in 0..n { acc[i] = SRC[i] + 1; }
+  var h: int32 = 0;
+  for j in 0..m { h = h * 3 + acc[j]; }
+  return h;
+}
+
+@noinline fn zero_prefix(n: int32) -> int32 {
+  var acc: int32[64];
+  acc[0] = 0;
+  for i in 1..n { acc[i] = acc[i - 1] + SRC[i]; }
+  var h: int32 = 0;
+  for j in 0..n { h = h * 3 + acc[j]; }
+  return h + acc[0] * 7;
+}
+
+@noinline fn zero_inside(n: int32) -> int32 {
+  var acc: int32[64];
+  var h: int32 = 0;
+  acc[0] = 3;
+  for i in 1..n {
+    acc[i] = acc[i - 1] + 2;
+    if (i == 4) {
+      acc[2] = 0;
+    }
+    for j in 0..i { h = h * 3 + acc[j]; }
+  }
+  return h;
+}
+
+@noinline fn start0(n: int32) -> int32 {
+  var acc: int32[64];
+  for i in 0..n {
+    var v: int32 = i * 2 + 1;
+    if (i >= 1) {
+      v = v + acc[i - 1];
+    }
+    if (i >= 3) {
+      v = v + acc[i - 3];
+    }
+    acc[i] = v;
+  }
+  var h: int32 = 0;
+  for j in 0..n { h = h * 3 + acc[j]; }
+  return h;
+}
+
+@noinline fn start1(n: int32) -> int32 {
+  var acc: int32[64];
+  acc[0] = 9;
+  for i in 1..n {
+    var v: int32 = acc[i - 1] * 2;
+    if (i >= 3) {
+      v = v + acc[i - 3];
+    }
+    acc[i] = v;
+  }
+  var h: int32 = 0;
+  for j in 0..n { h = h * 3 + acc[j]; }
+  return h;
+}
+
+@noinline fn start3(n: int32) -> int32 {
+  var acc: int32[64];
+  acc[0] = 4;
+  acc[1] = 6;
+  acc[2] = 1;
+  for i in 3..n { acc[i] = acc[i - 1] + acc[i - 3] * 2; }
+  var h: int32 = 0;
+  for j in 0..n { h = h * 3 + acc[j]; }
+  return h + acc[n - 1];
+}
+
+@noinline fn prefix_short(n: int32) -> int32 {
+  var acc: int32[64];
+  acc[0] = 4;
+  acc[2] = 1;
+  for i in 3..n { acc[i] = acc[i - 1] + acc[i - 3] * 2; }
+  var h: int32 = 0;
+  for j in 0..n { h = h * 3 + acc[j]; }
+  return h;
+}
+
+fn main() -> int32 {
+  var sum: int32 = 0;
+  var noise: int32 = 0;
+  for i in 0..64 { SRC[i] = (i * 37 + 11) % 23 + 1; }
+  noise += dirty(1);
+  sum = sum * 3 + in_order(6);
+  noise += dirty(2);
+  sum = sum * 3 + at_counter(9);
+  noise += dirty(3);
+  sum = sum * 3 + past_counter(9);
+  noise += dirty(4);
+  sum = sum * 3 + other_index(9, 5, 7);
+  noise += dirty(5);
+  sum = sum * 3 + starts_again(14);
+  noise += dirty(6);
+  sum = sum * 3 + leaves_early(12, 5);
+  noise += dirty(7);
+  sum = sum * 3 + other_bound(6, 11);
+  noise += dirty(8);
+  sum = sum * 3 + zero_prefix(10);
+  noise += dirty(9);
+  sum = sum * 3 + zero_inside(8);
+  noise += dirty(10);
+  sum = sum * 3 + start0(10);
+  noise += dirty(11);
+  sum = sum * 3 + start1(10);
+  noise += dirty(12);
+  sum = sum * 3 + start3(10);
+  noise += dirty(13);
+  sum = sum * 3 + prefix_short(10);
+  if (noise == 0) {
+    sum += 1;
+  }
+  return sum % 251;
+}

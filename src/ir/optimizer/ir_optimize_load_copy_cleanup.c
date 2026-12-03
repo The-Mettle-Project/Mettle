@@ -555,10 +555,16 @@ static size_t *ir_lbase_collect_candidates(const IRFunction *function,
   return cand;
 }
 
-static IRProgram *g_devirtualize_program;
+static MTLC_THREAD_LOCAL IRProgram *g_devirtualize_program;
 
 void ir_devirtualize_set_program(IRProgram *program) {
   g_devirtualize_program = program;
+}
+
+void ir_devirtualize_forget_program(const IRProgram *program) {
+  if (g_devirtualize_program == program) {
+    g_devirtualize_program = NULL;
+  }
 }
 
 static int ir_devirtualize_slot(const IRFunction *function, size_t at,

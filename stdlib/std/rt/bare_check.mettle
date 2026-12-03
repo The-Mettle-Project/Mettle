@@ -1,0 +1,39 @@
+extern fn mettle_board_putc(byte: uint8) = "mettle_board_putc";
+extern fn mettle_board_exit(status: int32) = "mettle_board_exit";
+extern fn mettle_irq_disable() -> int32 = "mettle_irq_disable";
+extern fn mettle_bare_put_cstring(text: cstring) = "mettle_bare_put_cstring";
+extern fn mettle_fault_begin() = "mettle_fault_begin";
+
+var g_mettle_check_depth: int32 = 0;
+
+export fn mettle_crash_trap_ex(kind: uint32, message: cstring, first: uint64,
+                               second: uint64) {
+  mettle_irq_disable();
+  var depth: int32 = g_mettle_check_depth;
+  g_mettle_check_depth = depth + 1;
+  if (depth == 0) {
+    mettle_fault_begin();
+    mettle_bare_put_cstring(message);
+    mettle_board_putc((uint8)10);
+  }
+  if (depth < 2) {
+    mettle_board_exit(1);
+  }
+  while (true) {
+  }
+}
+
+export fn mettle_check_null() {
+  mettle_crash_trap_ex((uint32)1, "Fatal error: null pointer dereference",
+                       (uint64)0, (uint64)0);
+}
+
+export fn mettle_check_bounds() {
+  mettle_crash_trap_ex((uint32)2, "Fatal error: array index out of bounds",
+                       (uint64)0, (uint64)0);
+}
+
+export fn mettle_check_divide() {
+  mettle_crash_trap_ex((uint32)5, "Fatal error: integer divide by zero",
+                       (uint64)0, (uint64)0);
+}

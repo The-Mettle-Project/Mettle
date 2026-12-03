@@ -1,0 +1,40 @@
+@noinline fn uq(x: uint32, y: uint32) -> uint32 { return x / y; }
+@noinline fn ur(x: uint32, y: uint32) -> uint32 { return x % y; }
+@noinline fn uq64(x: uint32, y: uint32) -> uint64 {
+  return (uint64)x / (uint64)y;
+}
+
+@noinline fn mixed(x: uint16, y: uint32, z: uint8) -> uint32 {
+  return (uint32)x / y + y / ((uint32)z + 1);
+}
+
+@noinline fn sq(x: int32, y: int32) -> int32 { return x / y + x % y; }
+@noinline fn walk(a: uint32*, n: int32) -> uint64 {
+  var s: uint64 = 0;
+  var d: uint32 = 3;
+  for i in 0..n {
+    var x: uint32 = a[i & 7] + (uint32)i * 2654435761;
+    s = s + (uint64)(x / d) + (uint64)(x % (d | 8));
+    d = d * 5 + 1;
+    if (d == 0) { d = 1; }
+  }
+  return s;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var a: uint32[8];
+  for i in 0..8 { a[i] = (uint32)(i * 613566756) + (uint32)argc * 4000000000; }
+  var h: uint64 = 0;
+  for i in 0..8 {
+    var y: uint32 = a[(i + 3) & 7] / 1000 + 1;
+    h = h * 31 + (uint64)uq(a[i], y);
+    h = h * 31 + (uint64)ur(a[i], y);
+    h = h * 31 + uq64(a[i], y);
+    h = h * 31 + uq64(a[i] | 2147483648, (uint32)i + 1);
+    h = h * 31 + (uint64)mixed((uint16)a[i], y, (uint8)a[(i + 5) & 7]);
+    h = h * 31 + (uint64)sq((int32)a[i], ((int32)y - 2000000) | 1);
+  }
+  h = h * 31 + walk(&a[0], 300 + argc);
+  h = h * 31 + uq64(4294967295, 1) + (uint64)uq(4294967295, 4294967295);
+  return (int64)(h % 251);
+}

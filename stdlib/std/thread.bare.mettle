@@ -1,0 +1,112 @@
+import "std/wait_codes";
+import "std/time_os";
+
+export extern fn CreateThread(lpThreadAttributes: cstring, dwStackSize: uint64,
+    lpStartAddress: fn(cstring) -> uint32, lpParameter: cstring,
+    dwCreationFlags: uint32,
+    lpThreadId: uint32*) -> int64 = "mettle_bare_absent_threads";
+export extern fn CloseHandle(hObject: int64) -> int32 =
+    "mettle_bare_absent_threads";
+export extern fn WaitForSingleObject(hHandle: int64,
+    dwMilliseconds: uint32) -> uint32 = "mettle_bare_absent_threads";
+export extern fn CreateMutexA(lpMutexAttributes: cstring, bInitialOwner: int32,
+    lpName: cstring) -> int64 = "mettle_bare_absent_threads";
+export extern fn ReleaseMutex(hMutex: int64) -> int32 =
+    "mettle_bare_absent_threads";
+
+export extern fn InterlockedCompareExchange(target: int32*, exchange: int32,
+    comparand: int32) -> int32 with none = "mettle_atomic_compare_exchange_i32";
+export extern fn InterlockedExchange(target: int32*,
+    value: int32) -> int32 with none = "mettle_atomic_exchange_i32";
+export extern fn InterlockedIncrement(target: int32*) -> int32 with none =
+    "mettle_atomic_inc_i32";
+export extern fn InterlockedDecrement(target: int32*) -> int32 with none =
+    "mettle_atomic_dec_i32";
+
+export fn GetCurrentThreadId() -> uint32 {
+  return 0;
+}
+
+export fn Sleep(dwMilliseconds: uint32) {
+  time_sleep_ns((int64)dwMilliseconds * (int64)1000000);
+}
+
+export fn thread_close(handle: int64) -> int32 {
+  return CloseHandle(handle);
+}
+
+export fn thread_join(handle: int64, timeout_ms: uint32) -> uint32 {
+  return WaitForSingleObject(handle, timeout_ms);
+}
+
+export fn thread_join_infinite(handle: int64) -> uint32 {
+  return WaitForSingleObject(handle, INFINITE());
+}
+
+export fn thread_detach(handle: int64) -> int32 {
+  return CloseHandle(handle);
+}
+
+export fn thread_sleep_ms(milliseconds: uint32) {
+  Sleep(milliseconds);
+}
+
+export fn mutex_create() -> int64 {
+  return CreateMutexA(0, 0, 0);
+}
+
+export fn mutex_create_owned() -> int64 {
+  return CreateMutexA(0, 1, 0);
+}
+
+export fn mutex_lock(mutex: int64, timeout_ms: uint32) -> int32 {
+  if (WaitForSingleObject(mutex, timeout_ms) == WAIT_OBJECT_0()) {
+    return 1;
+  }
+  return 0;
+}
+
+export fn mutex_lock_infinite(mutex: int64) -> int32 {
+  return mutex_lock(mutex, INFINITE());
+}
+
+export fn mutex_unlock(mutex: int64) -> int32 {
+  return ReleaseMutex(mutex);
+}
+
+export fn mutex_close(mutex: int64) -> int32 {
+  return CloseHandle(mutex);
+}
+
+export fn atomic_compare_exchange_i32(target: int32*, exchange: int32,
+                                      comparand: int32) -> int32 {
+  return InterlockedCompareExchange(target, exchange, comparand);
+}
+
+export fn atomic_exchange_i32(target: int32*, value: int32) -> int32 {
+  return InterlockedExchange(target, value);
+}
+
+export fn atomic_inc_i32(target: int32*) -> int32 {
+  return InterlockedIncrement(target);
+}
+
+export fn atomic_dec_i32(target: int32*) -> int32 {
+  return InterlockedDecrement(target);
+}
+
+export fn spin_try_lock(lock_var: int32*) -> int32 {
+  if (InterlockedCompareExchange(lock_var, 1, 0) == 0) {
+    return 1;
+  }
+  return 0;
+}
+
+export fn spin_lock(lock_var: int32*) {
+  while (spin_try_lock(lock_var) == 0) {
+  }
+}
+
+export fn spin_unlock(lock_var: int32*) {
+  InterlockedExchange(lock_var, 0);
+}

@@ -1,0 +1,70 @@
+struct V3 {
+  x: int32;
+  y: int32;
+  z: int32;
+}
+
+@noinline fn mix(h: uint64, v: int64) -> uint64 {
+  return h * 1000003 + (uint64)v;
+}
+
+fn add(a: int64, b: int64) -> int64 { return a + b; }
+fn sub(a: int64, b: int64) -> int64 { return a - b; }
+fn mul(a: int64, b: int64) -> int64 { return a * b; }
+fn rem(a: int64, b: int64) -> int64 { return a % b; }
+
+fn scale(v: V3, k: int8) -> V3 {
+  var r: V3;
+  r.x = v.x * (int32)k;
+  r.y = v.y - (int32)k;
+  r.z = v.z + (int32)k;
+  return r;
+}
+
+fn ten(a: int64, b: int32, c: int64, d: uint8, e: int64, f: int16, g: int64,
+       h: uint32, i: int64, j: int8) -> int64 {
+  return a + (int64)b * 2 + c * 3 + (int64)d * 4 + e * 5 + (int64)f * 6 +
+      g * 7 +
+         (int64)h * 8 + i * 9 + (int64)j * 10;
+}
+
+struct Holder {
+  f: fn(int64, int64) -> int64;
+  tag: int64;
+}
+
+var g_op: fn(int64, int64) -> int64 = &sub;
+
+fn main() -> int64 {
+  var h: uint64 = 97;
+  var table: Holder[4];
+  table[0].f = &add;
+  table[1].f = &sub;
+  table[2].f = &mul;
+  table[3].f = &rem;
+  var i: int64 = 0;
+  while (i < 16) {
+    var f: fn(int64, int64) -> int64 = table[i % 4].f;
+    h = mix(h, f(i * 1000 + 7, i + 3));
+    i = i + 1;
+  }
+  var hold: Holder;
+  hold.f = &mul;
+  hold.tag = 5;
+  h = mix(h, hold.f(hold.tag, -9));
+  h = mix(h, g_op(100, 1));
+  g_op = &add;
+  h = mix(h, g_op(100, 1));
+  var sc: fn(V3, int8) -> V3 = &scale;
+  var v: V3;
+  v.x = 3;
+  v.y = -4;
+  v.z = 1000;
+  var w: V3 = sc(v, (int8)-7);
+  h = mix(h, (int64)w.x * 1000000 + (int64)w.y * 1000 + (int64)w.z);
+  var t: fn(int64, int32, int64, uint8, int64, int16, int64, uint32, int64,
+            int8) -> int64 = &ten;
+  h = mix(h, t(1, -2, 3, (uint8)250, 5, (int16)-30000, 7, (uint32)4000000000, 9,
+               (int8)-128));
+  return (int64)(h % 251);
+}

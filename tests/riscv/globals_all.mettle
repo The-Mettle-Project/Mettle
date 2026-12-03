@@ -1,0 +1,92 @@
+struct Rec {
+  a: int32;
+  b: int64;
+  c: uint8;
+}
+
+var g_i8: int8 = -5;
+var g_u8: uint8 = 250;
+var g_i16: int16 = -30000;
+var g_u16: uint16 = 65000;
+var g_i32: int32 = -2000000000;
+var g_u32: uint32 = 4000000000;
+var g_i64: int64 = -9000000000000000000;
+var g_u64: uint64 = 18000000000000000000;
+var z_i8: int8;
+var z_u16: uint16;
+var z_i32: int32;
+var z_u64: uint64;
+var g_arr: int32[5] = [10, -20, 30, -40, 50];
+var g_zero_arr: int64[4];
+var g_rec: Rec;
+var g_ptr: int64* = &g_i64;
+var g_bool: bool = true;
+
+@noinline fn mix(h: uint64, v: int64) -> uint64 {
+  return h * 1000003 + (uint64)v;
+}
+
+@noinline fn fold_all(h0: uint64) -> uint64 {
+  var h: uint64 = h0;
+  h = mix(h, (int64)g_i8);
+  h = mix(h, (int64)g_u8);
+  h = mix(h, (int64)g_i16);
+  h = mix(h, (int64)g_u16);
+  h = mix(h, (int64)g_i32);
+  h = mix(h, (int64)g_u32);
+  h = mix(h, g_i64);
+  h = mix(h, (int64)g_u64);
+  h = mix(h, (int64)z_i8 + (int64)z_u16 + (int64)z_i32 + (int64)z_u64);
+  var i: int64 = 0;
+  while (i < 5) {
+    h = mix(h, (int64)g_arr[i]);
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 4) {
+    h = mix(h, g_zero_arr[i]);
+    i = i + 1;
+  }
+  h = mix(h, (int64)g_rec.a + g_rec.b + (int64)g_rec.c);
+  h = mix(h, *g_ptr);
+  if (g_bool) { h = mix(h, 1); }
+  return h;
+}
+
+@noinline fn scramble(k: int64) {
+  g_i8 = (int8)(g_i8 * 3 + (int8)k);
+  g_u8 = (uint8)(g_u8 + (uint8)k * 7);
+  g_i16 = (int16)(g_i16 - (int16)k * 1000);
+  g_u16 = (uint16)(g_u16 + (uint16)k * 333);
+  g_i32 = g_i32 - (int32)k * 300000000;
+  g_u32 = g_u32 + (uint32)k * 300000000;
+  g_i64 = g_i64 * 3 + k;
+  g_u64 = g_u64 + (uint64)k * 1000000000000000007;
+  z_i8 = (int8)(z_i8 - 100);
+  z_u16 = (uint16)(z_u16 + 40000);
+  z_i32 = z_i32 + 1500000000;
+  z_u64 = z_u64 - 1;
+  g_arr[(int32)k % 5] = g_arr[((int32)k + 1) % 5] * 3;
+  g_zero_arr[k % 4] = g_zero_arr[k % 4] + k * 1000000007;
+  g_rec.a = g_rec.a + (int32)k;
+  g_rec.b = g_rec.b - k * 5;
+  g_rec.c = (uint8)(g_rec.c + 100);
+  if (k % 2 == 0) {
+    g_ptr = &g_zero_arr[1];
+  } else {
+    g_ptr = &g_i64;
+  }
+  g_bool = !g_bool;
+}
+
+fn main() -> int64 {
+  var h: uint64 = 73;
+  h = fold_all(h);
+  var k: int64 = 1;
+  while (k < 6) {
+    scramble(k);
+    h = fold_all(h);
+    k = k + 1;
+  }
+  return (int64)(h % 251);
+}

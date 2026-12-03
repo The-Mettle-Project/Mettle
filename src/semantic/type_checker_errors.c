@@ -975,6 +975,12 @@ void type_checker_report_undefined_symbol(TypeChecker *checker,
       snprintf(suggestion, sizeof(suggestion),
                "'%s' comes from std/core: add `import \"std/core\";`",
                symbol_name);
+    } else if (strncmp(symbol_name, "mettle_board_", 13) == 0) {
+      free(closest);
+      snprintf(suggestion, sizeof(suggestion),
+               "'%s' is a board function: the board named with --board "
+               "does not provide it, or no board was named",
+               symbol_name);
     } else if (foreign) {
       free(closest);
       snprintf(suggestion, sizeof(suggestion), "%s", foreign);

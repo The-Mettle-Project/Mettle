@@ -1,0 +1,67 @@
+import "std/io";
+
+var g_last: int32 = 0;
+var g_bias: int32 = 100;
+
+fn plus_seven(x: int32) -> int32 {
+  return x + 7;
+}
+
+@naked fn mul_add(a: int32, b: int32, c: int32) -> int32 {
+  asm {
+    mul a0, a0, a1
+    add a0, a0, a2
+    ret
+  }
+}
+
+@naked fn gcd(a: int32, b: int32) -> int32 {
+  asm {
+  top:
+    beqz a1, out
+    remu t0, a0, a1
+    mv a0, a1
+    mv a1, t0
+    j top
+  out:
+    sw a0, {g_last}
+    ret
+  }
+}
+
+@naked fn biased_tail(x: int32) -> int32 {
+  asm {
+    lw t0, {g_bias}
+    add a0, a0, t0
+    tail plus_seven
+  }
+}
+
+@naked fn twice_seven(x: int32) -> int32 {
+  asm {
+    addi sp, sp, -16
+    la t0, twice_seven
+    sub t1, ra, t0
+    sw t1, 12(sp)
+    call plus_seven
+    call plus_seven
+    lw t1, 12(sp)
+    la t0, twice_seven
+    add ra, t0, t1
+    addi sp, sp, 16
+    ret
+  }
+}
+
+fn main() -> int32 {
+  var m: int32 = mul_add(6, 7, 8);
+  println("mul_add {m}");
+  var g: int32 = gcd(1071, 462);
+  var last: int32 = g_last;
+  println("gcd {g} {last}");
+  var t: int32 = biased_tail(20);
+  println("tail {t}");
+  var w: int32 = twice_seven(1);
+  println("twice {w}");
+  return 0;
+}

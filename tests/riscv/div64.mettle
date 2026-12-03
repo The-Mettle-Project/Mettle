@@ -1,0 +1,35 @@
+@noinline fn udm(a: uint64, b: uint64) -> uint64 {
+  return (a / b) * 3 + (a % b);
+}
+
+@noinline fn sdm(a: int64, b: int64) -> int64 { return (a / b) * 5 + (a % b); }
+fn main() -> int64 {
+  var ds: uint64[8];
+  ds[0] = 7;
+  ds[1] = 0xFFFFFFFF;
+  ds[2] = 0x80000000;
+  ds[3] = 1000003;
+  ds[4] = 0x100000000;
+  ds[5] = 0x123456789;
+  ds[6] = 3;
+  ds[7] = 0xFFFFFFFFFFFFFFFF;
+  var ns: uint64[6];
+  ns[0] = 0xFFFFFFFFFFFFFFFF;
+  ns[1] = 0x00000005FFFFFFFF;
+  ns[2] = 0x7FFFFFFF00000000;
+  ns[3] = 12345;
+  ns[4] = 0x8000000000000001;
+  ns[5] = 0x00000000FFFFFFFE;
+  var h: uint64 = 1469598103934665603;
+  for i in 0..6 {
+    for j in 0..8 {
+      h = h * 1099511628211 + udm(ns[i], ds[j]);
+      var sn: int64 = (int64)ns[i];
+      var sd: int64 = (int64)ds[j];
+      if (sd != 0 && !(sd == -1 && sn == (int64)0x8000000000000000)) {
+        h = h * 1099511628211 + (uint64)sdm(sn, sd) + (uint64)sdm(-sn / 3, sd);
+      }
+    }
+  }
+  return (int64)(h % 249);
+}

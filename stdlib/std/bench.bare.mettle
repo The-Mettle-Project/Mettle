@@ -1,0 +1,5 @@
+extern fn mettle_board_time_us() -> int64 = "mettle_board_time_us";
+
+export fn bench_time_us() -> int64 {
+  return mettle_board_time_us();
+}

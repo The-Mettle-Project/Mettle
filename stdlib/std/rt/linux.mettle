@@ -1,0 +1,1065 @@
+import "std/rt/string";
+
+fn mettle_linux_sys_openat() -> int64 { return (int64)56; }
+fn mettle_linux_sys_close() -> int64 { return (int64)57; }
+fn mettle_linux_sys_lseek() -> int64 { return (int64)62; }
+fn mettle_linux_sys_read() -> int64 { return (int64)63; }
+fn mettle_linux_sys_write() -> int64 { return (int64)64; }
+fn mettle_linux_sys_unlinkat() -> int64 { return (int64)35; }
+fn mettle_linux_sys_exit_group() -> int64 { return (int64)94; }
+fn mettle_linux_sys_brk() -> int64 { return (int64)214; }
+
+fn mettle_linux_at_fdcwd() -> int64 { return (int64)-100; }
+fn mettle_linux_eintr() -> int64 { return (int64)-4; }
+
+@noinline fn mettle_linux_call1(number: int64, a: int64) -> int64 {
+  return syscall(number, a);
+}
+
+@noinline fn mettle_linux_call3(number: int64, a: int64, b: int64,
+                                c: int64) -> int64 {
+  return syscall(number, a, b, c);
+}
+
+@noinline fn mettle_linux_call5(number: int64, a: int64, b: int64, c: int64,
+                                d: int64, e: int64) -> int64 {
+  return syscall(number, a, b, c, d, e);
+}
+
+var g_mettle_linux_envp: cstring* = 0;
+
+export fn mettle_linux_exit(status: int32) {
+  while (true) {
+    mettle_linux_call1(mettle_linux_sys_exit_group(), (int64)status);
+  }
+}
+
+export fn mettle_linux_environment() -> cstring* {
+  return g_mettle_linux_envp;
+}
+
+export fn mettle_linux_start(stack: rawptr*, entry: fn(int32,
+                                                       cstring*) -> int32) {
+  var argc: int64 = (int64)stack[0];
+  var argv: cstring* = (cstring*)(stack + 1);
+  g_mettle_linux_envp = argv + argc + 1;
+  mettle_linux_exit(entry((int32)argc, argv));
+}
+
+@naked export fn _start() {
+  asm {
+    .option push
+    .option norelax
+    la gp, __global_pointer$
+    .option pop
+    mv a0, sp
+    la a1, main
+    andi sp, sp, -16
+    call mettle_linux_start
+  }
+}
+
+var g_mettle_heap_ready: int32 = 0;
+var g_mettle_heap_region: uint8* = 0;
+var g_mettle_heap_bytes: int64 = 0;
+var g_mettle_heap_free: int64 = 0;
+
+fn mettle_heap_header() -> int64 { return (int64)16; }
+fn mettle_heap_none() -> int64 { return (int64)-1; }
+fn mettle_heap_limit() -> int64 { return (int64)0x7FFFFFFFFFFF0000; }
+
+fn mettle_heap_break(address: int64) -> int64 {
+  var at: int64 = mettle_linux_call1(mettle_linux_sys_brk(), address);
+  if (sizeof(rawptr) == 4) {
+    at = at & (int64)0xFFFFFFFF;
+  }
+  return at;
+}
+
+fn mettle_heap_word(offset: int64) -> int64* {
+  return (int64*)(g_mettle_heap_region + offset);
+}
+
+fn mettle_heap_size_of(block: int64) -> int64 {
+  return *mettle_heap_word(block);
+}
+
+fn mettle_heap_set_size(block: int64, size: int64) {
+  *mettle_heap_word(block) = size;
+}
+
+fn mettle_heap_next_of(block: int64) -> int64 {
+  return *mettle_heap_word(block + (int64)8);
+}
+
+fn mettle_heap_set_next(block: int64, next: int64) {
+  *mettle_heap_word(block + (int64)8) = next;
+}
+
+fn mettle_heap_init() {
+  var start: int64 = mettle_heap_break((int64)0);
+  start = (start + (int64)15) & ~(int64)15;
+  g_mettle_heap_region = (uint8*)start;
+  g_mettle_heap_bytes = (int64)0;
+  g_mettle_heap_free = mettle_heap_none();
+  g_mettle_heap_ready = 1;
+}
+
+fn mettle_heap_block_bytes(n: int64) -> int64 {
+  var payload: int64 = n;
+  if (payload < (int64)16) {
+    payload = (int64)16;
+  }
+  return ((payload + (int64)15) & ~(int64)15) + mettle_heap_header();
+}
+
+fn mettle_heap_link(prev: int64, next: int64) {
+  if (prev == mettle_heap_none()) {
+    g_mettle_heap_free = next;
+  } else {
+    mettle_heap_set_next(prev, next);
+  }
+}
+
+fn mettle_heap_take(prev: int64, block: int64, need: int64) -> int64 {
+  var size: int64 = mettle_heap_size_of(block);
+  var next: int64 = mettle_heap_next_of(block);
+  if (size - need >= mettle_heap_header() + (int64)16) {
+    var rest: int64 = block + need;
+    mettle_heap_set_size(rest, size - need);
+    mettle_heap_set_next(rest, next);
+    mettle_heap_set_size(block, need);
+    next = rest;
+  }
+  mettle_heap_link(prev, next);
+  mettle_heap_set_next(block, mettle_heap_none());
+  return block;
+}
+
+fn mettle_heap_payload(block: int64) -> rawptr {
+  return (rawptr)(g_mettle_heap_region + block + mettle_heap_header());
+}
+
+fn mettle_heap_block_of(p: rawptr) -> int64 {
+  return ((int64)p - (int64)g_mettle_heap_region) - mettle_heap_header();
+}
+
+fn mettle_heap_release(block: int64) {
+  var prev: int64 = mettle_heap_none();
+  var next: int64 = g_mettle_heap_free;
+  while (next != mettle_heap_none() && next < block) {
+    prev = next;
+    next = mettle_heap_next_of(next);
+  }
+  if (next == block ||
+      (prev != mettle_heap_none() &&
+       prev + mettle_heap_size_of(prev) > block)) {
+    return;
+  }
+  if (next != mettle_heap_none() &&
+      block + mettle_heap_size_of(block) == next) {
+    mettle_heap_set_size(block,
+                         mettle_heap_size_of(block)
+                         + mettle_heap_size_of(next));
+    next = mettle_heap_next_of(next);
+  }
+  mettle_heap_set_next(block, next);
+  if (prev != mettle_heap_none() &&
+      prev + mettle_heap_size_of(prev) == block) {
+    mettle_heap_set_size(prev,
+                         mettle_heap_size_of(prev)
+                         + mettle_heap_size_of(block));
+    mettle_heap_set_next(prev, next);
+    return;
+  }
+  mettle_heap_link(prev, block);
+}
+
+fn mettle_heap_grow(need: int64) -> bool {
+  var more: int64 = need;
+  if (more < (int64)65536) {
+    more = (int64)65536;
+  }
+  more = (more + (int64)4095) & ~(int64)4095;
+  var base: int64 = (int64)g_mettle_heap_region;
+  var want: int64 = base + g_mettle_heap_bytes + more;
+  if (want < base || mettle_heap_break(want) < want) {
+    return false;
+  }
+  var block: int64 = g_mettle_heap_bytes;
+  g_mettle_heap_bytes = g_mettle_heap_bytes + more;
+  mettle_heap_set_size(block, more);
+  mettle_heap_set_next(block, mettle_heap_none());
+  mettle_heap_release(block);
+  return true;
+}
+
+fn mettle_heap_find(need: int64) -> rawptr {
+  var prev: int64 = mettle_heap_none();
+  var block: int64 = g_mettle_heap_free;
+  while (block != mettle_heap_none()) {
+    if (mettle_heap_size_of(block) >= need) {
+      return mettle_heap_payload(mettle_heap_take(prev, block, need));
+    }
+    prev = block;
+    block = mettle_heap_next_of(block);
+  }
+  return 0;
+}
+
+export fn mettle_heap_alloc(n: int64) -> rawptr {
+  if (g_mettle_heap_ready == 0) {
+    mettle_heap_init();
+  }
+  if (n < (int64)0 || n > mettle_heap_limit()) {
+    return 0;
+  }
+  var need: int64 = mettle_heap_block_bytes(n);
+  var p: rawptr = mettle_heap_find(need);
+  if (p != 0) {
+    return p;
+  }
+  if (!mettle_heap_grow(need)) {
+    return 0;
+  }
+  return mettle_heap_find(need);
+}
+
+fn mettle_heap_owns(p: rawptr) -> bool {
+  if (g_mettle_heap_ready == 0) {
+    return false;
+  }
+  var offset: int64 = (int64)p - (int64)g_mettle_heap_region;
+  if (offset < mettle_heap_header() || offset >= g_mettle_heap_bytes) {
+    return false;
+  }
+  return (offset & (int64)15) == (int64)0;
+}
+
+export fn mettle_heap_free(p: rawptr) {
+  if (p == 0 || !mettle_heap_owns(p)) {
+    return;
+  }
+  mettle_heap_release(mettle_heap_block_of(p));
+}
+
+fn mettle_heap_clear(p: rawptr, n: int64) {
+  var bytes: uint8* = (uint8*)p;
+  var i: int64 = 0;
+  while (i < n) {
+    bytes[i] = (uint8)0;
+    i = i + 1;
+  }
+}
+
+export fn mettle_heap_zeroed(n: int64) -> rawptr {
+  var p: rawptr = mettle_heap_alloc(n);
+  if (p != 0) {
+    mettle_heap_clear(p, n);
+  }
+  return p;
+}
+
+export fn mettle_heap_calloc(count: int64, size: int64) -> rawptr {
+  if (count < (int64)0 || size < (int64)0) {
+    return 0;
+  }
+  if (size != (int64)0 && count > mettle_heap_limit() / size) {
+    return 0;
+  }
+  return mettle_heap_zeroed(count * size);
+}
+
+export fn mettle_heap_realloc(p: rawptr, n: int64) -> rawptr {
+  if (p == 0) {
+    return mettle_heap_alloc(n);
+  }
+  var have: int64 = mettle_heap_size_of(mettle_heap_block_of(p)) -
+                    mettle_heap_header();
+  if (n >= (int64)0 && n <= have) {
+    return p;
+  }
+  var q: rawptr = mettle_heap_alloc(n);
+  if (q == 0) {
+    return 0;
+  }
+  var from: uint8* = (uint8*)p;
+  var to: uint8* = (uint8*)q;
+  var i: int64 = 0;
+  while (i < have) {
+    to[i] = from[i];
+    i = i + 1;
+  }
+  mettle_heap_free(p);
+  return q;
+}
+
+export fn mettle_linux_memcmp(a: rawptr, b: rawptr, n: int64) -> int32 {
+  var x: uint8* = (uint8*)a;
+  var y: uint8* = (uint8*)b;
+  var i: int64 = 0;
+  while (i < n) {
+    if (x[i] != y[i]) {
+      return (int32)x[i] - (int32)y[i];
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+
+export fn mettle_linux_strlen(s: cstring) -> int64 {
+  var text: uint8* = (uint8*)s;
+  var n: int64 = 0;
+  while (text[n] != (uint8)0) {
+    n = n + 1;
+  }
+  return n;
+}
+
+export fn mettle_linux_strchr(s: cstring, c: int32) -> cstring {
+  var text: uint8* = (uint8*)s;
+  var want: uint8 = (uint8)c;
+  var i: int64 = 0;
+  while (true) {
+    if (text[i] == want) {
+      return s + i;
+    }
+    if (text[i] == (uint8)0) {
+      return 0;
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+
+export fn mettle_linux_strcmp(left: cstring, right: cstring) -> int32 {
+  var a: uint8* = (uint8*)left;
+  var b: uint8* = (uint8*)right;
+  var i: int64 = 0;
+  while (a[i] != (uint8)0 && a[i] == b[i]) {
+    i = i + 1;
+  }
+  return (int32)a[i] - (int32)b[i];
+}
+
+export fn mettle_linux_strncmp(left: cstring, right: cstring,
+                               n: int64) -> int32 {
+  var a: uint8* = (uint8*)left;
+  var b: uint8* = (uint8*)right;
+  var i: int64 = 0;
+  while (i < n) {
+    if (a[i] != b[i] || a[i] == (uint8)0) {
+      return (int32)a[i] - (int32)b[i];
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+
+export fn mettle_linux_strcpy(to: cstring, from: cstring) -> cstring {
+  var out: uint8* = (uint8*)to;
+  var text: uint8* = (uint8*)from;
+  var i: int64 = 0;
+  while (text[i] != (uint8)0) {
+    out[i] = text[i];
+    i = i + 1;
+  }
+  out[i] = (uint8)0;
+  return to;
+}
+
+export fn mettle_linux_strcat(to: cstring, from: cstring) -> cstring {
+  mettle_linux_strcpy(to + mettle_linux_strlen(to), from);
+  return to;
+}
+
+export fn mettle_linux_atol(s: cstring) -> int64 {
+  var text: uint8* = (uint8*)s;
+  var i: int64 = 0;
+  var negative: bool = false;
+  var value: int64 = 0;
+  while (text[i] == (uint8)32 ||
+         (text[i] >= (uint8)9 && text[i] <= (uint8)13)) {
+    i = i + 1;
+  }
+  if (text[i] == (uint8)45 || text[i] == (uint8)43) {
+    negative = text[i] == (uint8)45;
+    i = i + 1;
+  }
+  while (text[i] >= (uint8)48 && text[i] <= (uint8)57) {
+    value = value * (int64)10 + (int64)(text[i] - (uint8)48);
+    i = i + 1;
+  }
+  if (negative) {
+    return (int64)0 - value;
+  }
+  return value;
+}
+
+export fn mettle_linux_atoi(text: cstring) -> int32 {
+  return (int32)mettle_linux_atol(text);
+}
+
+struct MettleLinuxDigits {
+  value: uint64;
+  negative: bool;
+  overflow: bool;
+}
+
+fn mettle_linux_digit(c: uint8) -> int32 {
+  if (c >= (uint8)48 && c <= (uint8)57) {
+    return (int32)c - 48;
+  }
+  if (c >= (uint8)97 && c <= (uint8)122) {
+    return (int32)c - 87;
+  }
+  if (c >= (uint8)65 && c <= (uint8)90) {
+    return (int32)c - 55;
+  }
+  return -1;
+}
+
+fn mettle_linux_strto_base(text: uint8*, i: int64*, radix: int32) -> int32 {
+  var at: int64 = *i;
+  var hex: bool = text[at] == (uint8)48 &&
+                  (text[at + 1] == (uint8)120 || text[at + 1] == (uint8)88);
+  if ((radix == 0 || radix == 16) && hex &&
+      mettle_linux_digit(text[at + 2]) >= 0 &&
+      mettle_linux_digit(text[at + 2]) < 16) {
+    *i = at + 2;
+    return 16;
+  }
+  if (radix == 0) {
+    return if (text[at] == (uint8)48) 8 else 10;
+  }
+  return radix;
+}
+
+fn mettle_linux_strto(s: cstring, end: cstring*, radix: int32,
+                      out: MettleLinuxDigits*) {
+  var text: uint8* = (uint8*)s;
+  var i: int64 = 0;
+  var base: int32 = 0;
+  var any: bool = false;
+  var most: uint64 = (uint64)0 - (uint64)1;
+  out->value = (uint64)0;
+  out->negative = false;
+  out->overflow = false;
+  while (text[i] == (uint8)32 ||
+         (text[i] >= (uint8)9 && text[i] <= (uint8)13)) {
+    i = i + 1;
+  }
+  if (text[i] == (uint8)45 || text[i] == (uint8)43) {
+    out->negative = text[i] == (uint8)45;
+    i = i + 1;
+  }
+  base = mettle_linux_strto_base(text, &i, radix);
+  if (base < 2 || base > 36) {
+    if (end != (cstring*)0) {
+      *end = s;
+    }
+    mettle_linux_self()->error = 22;
+    return;
+  }
+  while (mettle_linux_digit(text[i]) >= 0 &&
+         mettle_linux_digit(text[i]) < base) {
+    var digit: uint64 = (uint64)mettle_linux_digit(text[i]);
+    any = true;
+    if (out->value > (most - digit) / (uint64)base) {
+      out->overflow = true;
+    }
+    if (!out->overflow) {
+      out->value = out->value * (uint64)base + digit;
+    }
+    i = i + 1;
+  }
+  if (end != (cstring*)0) {
+    *end = if (any) (cstring)&text[i] else s;
+  }
+}
+
+fn mettle_linux_strto_unsigned(text: cstring, end: cstring*, base: int32,
+                               max: uint64) -> uint64 {
+  var digits: MettleLinuxDigits;
+  mettle_linux_strto(text, end, base, &digits);
+  if (digits.overflow || digits.value > max) {
+    mettle_linux_self()->error = 34;
+    return max;
+  }
+  if (digits.negative) {
+    return ((uint64)0 - digits.value) & max;
+  }
+  return digits.value;
+}
+
+fn mettle_linux_strto_signed(text: cstring, end: cstring*, base: int32,
+                             max: uint64) -> int64 {
+  var digits: MettleLinuxDigits;
+  var limit: uint64 = max;
+  mettle_linux_strto(text, end, base, &digits);
+  if (digits.negative) {
+    limit = max + (uint64)1;
+  }
+  if (digits.overflow || digits.value > limit) {
+    mettle_linux_self()->error = 34;
+    if (digits.negative) {
+      return (int64)0 - (int64)max - (int64)1;
+    }
+    return (int64)max;
+  }
+  if (digits.negative) {
+    return (int64)((uint64)0 - digits.value);
+  }
+  return (int64)digits.value;
+}
+
+export fn mettle_linux_strtoull(text: cstring, end: cstring*,
+                                base: int32) -> uint64 {
+  return mettle_linux_strto_unsigned(text, end, base,
+                                     (uint64)0 - (uint64)1);
+}
+
+export fn mettle_linux_strtoll(text: cstring, end: cstring*,
+                               base: int32) -> int64 {
+  return mettle_linux_strto_signed(text, end, base,
+                                   (uint64)0x7FFFFFFFFFFFFFFF);
+}
+
+export fn mettle_linux_strtoul(text: cstring, end: cstring*,
+                               base: int32) -> uint64 {
+  if (sizeof(rawptr) == 4) {
+    return mettle_linux_strto_unsigned(text, end, base,
+                                       (uint64)0xFFFFFFFF);
+  }
+  return mettle_linux_strtoull(text, end, base);
+}
+
+export fn mettle_linux_strtol(text: cstring, end: cstring*,
+                              base: int32) -> int64 {
+  if (sizeof(rawptr) == 4) {
+    return mettle_linux_strto_signed(text, end, base, (uint64)0x7FFFFFFF);
+  }
+  return mettle_linux_strtoll(text, end, base);
+}
+
+export fn mettle_linux_strrchr(s: cstring, c: int32) -> cstring {
+  var text: uint8* = (uint8*)s;
+  var i: int64 = 0;
+  var found: cstring = 0;
+  while (true) {
+    if (text[i] == (uint8)c) {
+      found = (cstring)&text[i];
+    }
+    if (text[i] == (uint8)0) {
+      return found;
+    }
+    i = i + 1;
+  }
+  return found;
+}
+
+export fn mettle_linux_strncpy(to: cstring, from: cstring,
+                               n: int64) -> cstring {
+  var i: int64 = 0;
+  while (i < n && from[i] != (uint8)0) {
+    to[i] = from[i];
+    i = i + 1;
+  }
+  while (i < n) {
+    to[i] = (uint8)0;
+    i = i + 1;
+  }
+  return to;
+}
+
+var g_mettle_linux_env_set: cstring[64];
+var g_mettle_linux_env_count: int32 = 0;
+
+fn mettle_linux_env_name(entry: cstring) -> int64 {
+  var bytes: uint8* = (uint8*)entry;
+  var n: int64 = 0;
+  while (bytes[n] != (uint8)0) {
+    if (bytes[n] == (uint8)61) {
+      return n;
+    }
+    n = n + 1;
+  }
+  return -1;
+}
+
+fn mettle_linux_env_find(name: cstring, n: int64) -> int32 {
+  var i: int32 = 0;
+  while (i < g_mettle_linux_env_count) {
+    var entry: cstring = g_mettle_linux_env_set[i];
+    if (mettle_linux_strncmp(entry, name, n) == 0 &&
+        ((uint8*)entry)[n] == (uint8)61) {
+      return i;
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+export fn mettle_linux_putenv(setting: cstring) -> int32 {
+  if (setting == 0) {
+    return -1;
+  }
+  var n: int64 = mettle_linux_env_name(setting);
+  if (n <= (int64)0) {
+    return -1;
+  }
+  var at: int32 = mettle_linux_env_find(setting, n);
+  if (at < 0) {
+    if (g_mettle_linux_env_count >= 64) {
+      return -1;
+    }
+    at = g_mettle_linux_env_count;
+    g_mettle_linux_env_count = g_mettle_linux_env_count + 1;
+  }
+  g_mettle_linux_env_set[at] = setting;
+  return 0;
+}
+
+fn mettle_linux_env_append(buffer: uint8*, size: int64, used: int64,
+                           entry: cstring, prefix: cstring,
+                           prefix_length: int64) -> int64 {
+  var n: int64 = mettle_linux_env_name(entry);
+  if (n < (int64)0) {
+    return used;
+  }
+  if (prefix_length > (int64)0 &&
+      mettle_linux_strncmp(entry, prefix, prefix_length) != 0) {
+    return used;
+  }
+  var length: int64 = mettle_linux_strlen(entry);
+  if (used + length + 1 >= size) {
+    return used;
+  }
+  var bytes: uint8* = (uint8*)entry;
+  var i: int64 = 0;
+  while (i < length) {
+    buffer[used + i] = bytes[i];
+    i = i + 1;
+  }
+  buffer[used + length] = (uint8)10;
+  buffer[used + length + 1] = (uint8)0;
+  return used + length + 1;
+}
+
+export fn mettle_environment_write(buffer: uint8*, size: int64,
+                                   prefix: cstring) -> int64 {
+  var used: int64 = 0;
+  var prefix_length: int64 = 0;
+  if (buffer == 0 || size == (int64)0) {
+    return 0;
+  }
+  if (prefix != 0) {
+    prefix_length = mettle_linux_strlen(prefix);
+  }
+  buffer[0] = (uint8)0;
+  var i: int64 = 0;
+  while (i < (int64)g_mettle_linux_env_count) {
+    used = mettle_linux_env_append(buffer, size, used,
+                                   g_mettle_linux_env_set[i], prefix,
+                                   prefix_length);
+    i = i + 1;
+  }
+  i = 0;
+  while (g_mettle_linux_envp != 0 && g_mettle_linux_envp[i] != 0) {
+    used = mettle_linux_env_append(buffer, size, used, g_mettle_linux_envp[i],
+                                   prefix, prefix_length);
+    i = i + 1;
+  }
+  return used;
+}
+
+export fn mettle_linux_getenv(name: cstring) -> cstring {
+  var n: int64 = mettle_linux_strlen(name);
+  var i: int64 = 0;
+  var set: int32 = mettle_linux_env_find(name, n);
+  if (set >= 0) {
+    return g_mettle_linux_env_set[set] + n + 1;
+  }
+  if (g_mettle_linux_envp == 0) {
+    return 0;
+  }
+  while (g_mettle_linux_envp[i] != 0) {
+    var entry: cstring = g_mettle_linux_envp[i];
+    var bytes: uint8* = (uint8*)entry;
+    if (mettle_linux_strncmp(entry, name, n) == 0 && bytes[n] == (uint8)61) {
+      return entry + n + 1;
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+
+struct MettleLinuxStream {
+  fd: int64;
+  pushback: int64;
+}
+
+var g_mettle_linux_stdin: MettleLinuxStream;
+var g_mettle_linux_stdout: MettleLinuxStream;
+var g_mettle_linux_stderr: MettleLinuxStream;
+
+export fn mettle_linux_stdin() -> cstring {
+  g_mettle_linux_stdin.fd = (int64)0;
+  return (cstring)&g_mettle_linux_stdin;
+}
+
+export fn mettle_linux_stdout() -> cstring {
+  g_mettle_linux_stdout.fd = (int64)1;
+  return (cstring)&g_mettle_linux_stdout;
+}
+
+export fn mettle_linux_stderr() -> cstring {
+  g_mettle_linux_stderr.fd = (int64)2;
+  return (cstring)&g_mettle_linux_stderr;
+}
+
+export fn mettle_linux_iob(index: int32) -> cstring {
+  if (index == 0) {
+    return mettle_linux_stdin();
+  }
+  if (index == 1) {
+    return mettle_linux_stdout();
+  }
+  return mettle_linux_stderr();
+}
+
+fn mettle_linux_is_standard(fp: cstring) -> bool {
+  return fp == (cstring)&g_mettle_linux_stdin ||
+         fp == (cstring)&g_mettle_linux_stdout ||
+         fp == (cstring)&g_mettle_linux_stderr;
+}
+
+export fn mettle_linux_write_all(fd: int64, data: uint8*, n: int64) -> int64 {
+  var done: int64 = 0;
+  while (done < n) {
+    var r: int64 = mettle_linux_call3(mettle_linux_sys_write(), fd,
+                                      (int64)(data + done), n - done);
+    if (r > (int64)0) {
+      done = done + r;
+    } else if (r != mettle_linux_eintr()) {
+      return done;
+    }
+  }
+  return done;
+}
+
+fn mettle_linux_read_all(fd: int64, data: uint8*, n: int64) -> int64 {
+  var done: int64 = 0;
+  while (done < n) {
+    var r: int64 = mettle_linux_call3(mettle_linux_sys_read(), fd,
+                                      (int64)(data + done), n - done);
+    if (r > (int64)0) {
+      done = done + r;
+    } else if (r != mettle_linux_eintr()) {
+      return done;
+    }
+  }
+  return done;
+}
+
+export fn mettle_console_write(text: cstring, n: int32) {
+  if (n > 0) {
+    mettle_linux_write_all((int64)1, (uint8*)text, (int64)n);
+  }
+}
+
+export fn mettle_console_char(value: int64) {
+  var byte: uint8 = (uint8)value;
+  mettle_linux_write_all((int64)1, &byte, (int64)1);
+}
+
+@noinline export fn mettle_console_line(text: cstring, n: int32) {
+  mettle_console_write(text, n);
+  mettle_console_char((int64)10);
+}
+
+export fn mettle_console_cstring(text: cstring) {
+  if (text != 0) {
+    mettle_linux_write_all((int64)1, (uint8*)text, mettle_linux_strlen(text));
+  }
+}
+
+fn mettle_console_digits(buffer: uint8*, value: uint64) -> int32 {
+  var at: int32 = 21;
+  var left: uint64 = value;
+  while (true) {
+    at = at - 1;
+    buffer[at] = (uint8)((uint64)48 + left % (uint64)10);
+    left = left / (uint64)10;
+    if (left == (uint64)0) {
+      break;
+    }
+  }
+  return at;
+}
+
+export fn mettle_console_uint(value: uint64) {
+  var buffer: uint8[21];
+  var at: int32 = mettle_console_digits(&buffer[0], value);
+  mettle_console_write((cstring)&buffer[at], 21 - at);
+}
+
+export fn mettle_console_int(value: int64) {
+  var buffer: uint8[21];
+  var at: int32 = 0;
+  if (value >= (int64)0) {
+    at = mettle_console_digits(&buffer[0], (uint64)value);
+  } else {
+    at = mettle_console_digits(&buffer[0], (uint64)0 - (uint64)value) - 1;
+    buffer[at] = (uint8)45;
+  }
+  mettle_console_write((cstring)&buffer[at], 21 - at);
+}
+
+export fn mettle_console_bool(value: int64) {
+  if (value != (int64)0) {
+    mettle_console_write("true", 4);
+  } else {
+    mettle_console_write("false", 5);
+  }
+}
+
+export fn mettle_linux_putchar(c: int32) -> int32 {
+  var byte: uint8 = (uint8)c;
+  if (mettle_linux_write_all((int64)1, &byte, (int64)1) != (int64)1) {
+    return -1;
+  }
+  return c & 255;
+}
+
+export fn mettle_linux_puts(text: cstring) -> int32 {
+  var newline: uint8 = (uint8)10;
+  if (text != 0) {
+    mettle_linux_write_all((int64)1, (uint8*)text, mettle_linux_strlen(text));
+  }
+  mettle_linux_write_all((int64)1, &newline, (int64)1);
+  return 0;
+}
+
+export fn mettle_linux_fwrite(data: rawptr, size: int64, count: int64,
+                              fp: cstring) -> int64 {
+  var s: MettleLinuxStream* = (MettleLinuxStream*)fp;
+  if (fp == 0 || size <= (int64)0 || count <= (int64)0) {
+    return 0;
+  }
+  return mettle_linux_write_all(s->fd, (uint8*)data, size * count) / size;
+}
+
+export fn mettle_linux_fputs(text: cstring, fp: cstring) -> int32 {
+  var s: MettleLinuxStream* = (MettleLinuxStream*)fp;
+  if (fp == 0 || text == 0) {
+    return -1;
+  }
+  var n: int64 = mettle_linux_strlen(text);
+  if (mettle_linux_write_all(s->fd, (uint8*)text, n) != n) {
+    return -1;
+  }
+  return 0;
+}
+
+export fn mettle_linux_fputc(c: int32, fp: cstring) -> int32 {
+  var s: MettleLinuxStream* = (MettleLinuxStream*)fp;
+  var byte: uint8 = (uint8)c;
+  if (fp == 0 || mettle_linux_write_all(s->fd, &byte, (int64)1) != (int64)1) {
+    return -1;
+  }
+  return c & 255;
+}
+
+export fn mettle_linux_fflush(fp: cstring) -> int32 {
+  return 0;
+}
+
+export fn mettle_linux_fread(data: rawptr, size: int64, count: int64,
+                             fp: cstring) -> int64 {
+  var s: MettleLinuxStream* = (MettleLinuxStream*)fp;
+  if (fp == 0 || size <= (int64)0 || count <= (int64)0) {
+    return 0;
+  }
+  return mettle_linux_read_all(s->fd, (uint8*)data, size * count) / size;
+}
+
+fn mettle_linux_next_byte(fp: cstring) -> int32 {
+  var s: MettleLinuxStream* = (MettleLinuxStream*)fp;
+  var byte: uint8 = (uint8)0;
+  if (fp != 0 && s->pushback > (int64)0) {
+    var c: int32 = (int32)s->pushback - 1;
+    s->pushback = 0;
+    return c;
+  }
+  if (fp == 0 || mettle_linux_read_all(s->fd, &byte, (int64)1) != (int64)1) {
+    return -1;
+  }
+  return (int32)byte;
+}
+
+export fn mettle_linux_fgetc(fp: cstring) -> int32 {
+  return mettle_linux_next_byte(fp);
+}
+
+export fn mettle_linux_ungetc(c: int32, fp: cstring) -> int32 {
+  var s: MettleLinuxStream* = (MettleLinuxStream*)fp;
+  if (fp == 0 || c < 0) {
+    return -1;
+  }
+  s->pushback = (int64)(c & 255) + (int64)1;
+  return c & 255;
+}
+
+export fn mettle_linux_getchar() -> int32 {
+  return mettle_linux_next_byte(mettle_linux_stdin());
+}
+
+export fn mettle_linux_fgets(buf: cstring, size: int32,
+                             fp: cstring) -> cstring {
+  var n: int64 = 0;
+  if (buf == 0 || size <= 0 || fp == 0) {
+    return 0;
+  }
+  while (n < (int64)size - (int64)1) {
+    var c: int32 = mettle_linux_next_byte(fp);
+    if (c < 0) {
+      break;
+    }
+    buf[n] = (uint8)c;
+    n = n + 1;
+    if (c == 10) {
+      break;
+    }
+  }
+  buf[n] = (uint8)0;
+  if (n == (int64)0) {
+    return 0;
+  }
+  return buf;
+}
+
+fn mettle_linux_mode_has(mode: cstring, letter: int32) -> bool {
+  return mettle_linux_strchr(mode, letter) != 0;
+}
+
+fn mettle_linux_open_flags(mode: cstring) -> int64 {
+  var both: bool = mettle_linux_mode_has(mode, 43);
+  var first: uint8 = ((uint8*)mode)[0];
+  var flags: int64 = 0;
+  if (first == (uint8)119) {
+    flags = (int64)0x240;
+  } else if (first == (uint8)97) {
+    flags = (int64)0x440;
+  } else if (first != (uint8)114) {
+    return (int64)-1;
+  }
+  if (both) {
+    return flags | (int64)2;
+  }
+  if (first == (uint8)114) {
+    return flags;
+  }
+  return flags | (int64)1;
+}
+
+export fn mettle_linux_fopen(path: cstring, mode: cstring) -> cstring {
+  if (path == 0 || mode == 0) {
+    return 0;
+  }
+  var flags: int64 = mettle_linux_open_flags(mode);
+  if (flags < (int64)0) {
+    return 0;
+  }
+  var fd: int64 = mettle_linux_call5(mettle_linux_sys_openat(),
+                                     mettle_linux_at_fdcwd(), (int64)path,
+                                     flags, (int64)438, (int64)0);
+  if (fd < (int64)0) {
+    return 0;
+  }
+  var s: MettleLinuxStream* = (MettleLinuxStream*)mettle_heap_alloc((int64)16);
+  if (s == 0) {
+    mettle_linux_call1(mettle_linux_sys_close(), fd);
+    return 0;
+  }
+  s->fd = fd;
+  s->pushback = 0;
+  return (cstring)s;
+}
+
+export fn mettle_linux_fclose(fp: cstring) -> int32 {
+  var s: MettleLinuxStream* = (MettleLinuxStream*)fp;
+  if (fp == 0) {
+    return -1;
+  }
+  var r: int64 = mettle_linux_call1(mettle_linux_sys_close(), s->fd);
+  if (!mettle_linux_is_standard(fp)) {
+    mettle_heap_free((rawptr)fp);
+  }
+  if (r < (int64)0) {
+    return -1;
+  }
+  return 0;
+}
+
+fn mettle_linux_seek(fd: int64, offset: int64, whence: int64) -> int64 {
+  if (sizeof(rawptr) == 8) {
+    return mettle_linux_call3(mettle_linux_sys_lseek(), fd, offset, whence);
+  }
+  var result: int64 = 0;
+  var r: int64 = mettle_linux_call5(mettle_linux_sys_lseek(), fd,
+                                    (offset >> 32) & (int64)0xFFFFFFFF,
+                                    offset & (int64)0xFFFFFFFF,
+                                    (int64)&result, whence);
+  if (r < (int64)0) {
+    return r;
+  }
+  return result;
+}
+
+export fn mettle_linux_fseek(fp: cstring, offset: int64,
+                             whence: int32) -> int32 {
+  var s: MettleLinuxStream* = (MettleLinuxStream*)fp;
+  if (fp == 0 || mettle_linux_seek(s->fd, offset, (int64)whence) < (int64)0) {
+    return -1;
+  }
+  return 0;
+}
+
+export fn mettle_linux_ftell(fp: cstring) -> int64 {
+  var s: MettleLinuxStream* = (MettleLinuxStream*)fp;
+  if (fp == 0) {
+    return (int64)-1;
+  }
+  var at: int64 = mettle_linux_seek(s->fd, (int64)0, (int64)1);
+  if (at < (int64)0) {
+    return (int64)-1;
+  }
+  return at;
+}
+
+export fn mettle_linux_remove(path: cstring) -> int32 {
+  if (path == 0 ||
+      mettle_linux_call3(mettle_linux_sys_unlinkat(), mettle_linux_at_fdcwd(),
+                         (int64)path, (int64)0) < (int64)0) {
+    return -1;
+  }
+  return 0;
+}
+
+export fn mettle_safety_region_begin(p: rawptr, n: int64) {
+}
+
+export fn mettle_safety_region_end(p: rawptr) {
+}
+
+export fn mettle_linux_abort() {
+  mettle_linux_exit(134);
+}
+
+export fn mettle_linux_alloc_report() {
+}
+
+export fn mettle_linux_malloc_trim(pad: int64) -> int32 {
+  return 0;
+}

@@ -1,0 +1,325 @@
+fn pad(h: int64, p: int32*) -> int64 {
+  h = h * 31 + (int64)(p[0] ^ 11);
+  h = h * 33 + (int64)(p[1] ^ 12);
+  h = h * 35 + (int64)(p[2] ^ 13);
+  h = h * 37 + (int64)(p[3] ^ 14);
+  h = h * 39 + (int64)(p[4] ^ 15);
+  h = h * 41 + (int64)(p[5] ^ 16);
+  h = h * 43 + (int64)(p[6] ^ 17);
+  h = h * 45 + (int64)(p[7] ^ 18);
+  h = h * 47 + (int64)(p[1] ^ 19);
+  h = h * 49 + (int64)(p[3] ^ 20);
+  h = h * 51 + (int64)(p[5] ^ 21);
+  h = h * 53 + (int64)(p[7] ^ 22);
+  h = h * 55 + (int64)(p[0] ^ 23);
+  h = h * 57 + (int64)(p[2] ^ 24);
+  h = h * 59 + (int64)(p[4] ^ 25);
+  h = h * 61 + (int64)(p[6] ^ 26);
+  return h;
+}
+
+@noinline fn sum8(p: int32*, q: int32*, n: int32) -> int64 {
+  var h: int64 = pad(1, p);
+  var s: int32 = 0;
+  for r in 0..n {
+    for i in 0..8 { s += p[i] * q[i]; }
+    s ^= r;
+  }
+  return h + (int64)s;
+}
+
+@noinline fn dot16(a: int16*, b: int16*, p: int32*, n: int32) -> int64 {
+  var h: int64 = pad(2, p);
+  var s: int32 = 0;
+  for r in 0..n {
+    for i in 0..16 { s += (int32)a[i] * (int32)b[i]; }
+    s = s * 3 + r;
+  }
+  return h + (int64)s;
+}
+
+@noinline fn once(p: int32*, n: int32) -> int64 {
+  var h: int64 = pad(3, p);
+  var s: int32 = 5;
+  for r in 0..n {
+    for i in 0..1 { s += p[i + r] * 3; }
+  }
+  return h + (int64)s;
+}
+
+@noinline fn never(p: int32*, n: int32) -> int64 {
+  var h: int64 = pad(4, p);
+  var s: int32 = 7;
+  for r in 0..n {
+    for i in 3..3 { s += p[i]; }
+    s += r;
+  }
+  return h + (int64)s;
+}
+
+@noinline fn chain(p: int32*, n: int32) -> int64 {
+  var h: int64 = pad(5, p);
+  for r in 0..n {
+    for i in 0..7 { p[i + 1] = (p[i] * 3 + p[i + 1]) & 1023; }
+    p[0] = p[0] + r;
+  }
+  return h + (int64)p[7] * 3 + (int64)p[4];
+}
+
+@noinline fn backwards(p: int32*, n: int32) -> int64 {
+  var h: int64 = pad(6, p);
+  var s: int32 = 0;
+  for r in 0..n {
+    var i: int32 = 7;
+    while (i >= 0) {
+      s = s * 3 + p[i];
+      i -= 1;
+    }
+    s += r;
+  }
+  return h + (int64)s;
+}
+
+@noinline fn by_three(p: int32*, n: int32) -> int64 {
+  var h: int64 = pad(7, p);
+  var s: int32 = 0;
+  for r in 0..n {
+    var i: int32 = 1;
+    while (i < 22) {
+      s += p[i] ^ i;
+      i += 3;
+    }
+    s = s * 5 + i;
+  }
+  return h + (int64)s;
+}
+
+@noinline fn not_equal(p: int32*, n: int32) -> int64 {
+  var h: int64 = pad(8, p);
+  var s: int32 = 0;
+  for r in 0..n {
+    var i: int32 = 10;
+    while (i != 0) {
+      s += p[i - 1] * i;
+      i -= 2;
+    }
+    s ^= r * 77;
+  }
+  return h + (int64)s;
+}
+
+@noinline fn body_first(p: int32*, n: int32) -> int64 {
+  var h: int64 = pad(9, p);
+  var s: int32 = 0;
+  for r in 0..n {
+    var i: int32 = 0;
+    while (true) {
+      s += p[i] + i;
+      i += 1;
+      if (i >= 6) { break; }
+    }
+    s = s * 7 + i;
+  }
+  return h + (int64)s;
+}
+
+@noinline fn branchy(p: int32*, k: int32, n: int32) -> int64 {
+  var h: int64 = pad(10, p);
+  var s: int32 = 0;
+  for r in 0..n {
+    for i in 0..4 {
+      if ((p[i] & 1) != 0) {
+        s = s * 3 + p[i];
+      } else {
+        s = s - k;
+      }
+    }
+  }
+  return h + (int64)s;
+}
+
+@noinline fn nested(a: int32*, b: int32*) -> int32 {
+  var t: int32 = 0;
+  for i in 0..4 {
+    for j in 0..4 {
+      var s: int32 = 0;
+      for k in 0..4 { s += a[i * 4 + k] * b[k * 4 + j]; }
+      t = t * 5 + s;
+    }
+  }
+  return t;
+}
+
+@noinline fn two_pointers(d: int32*, a: int32*, p: int32*, n: int32) -> int64 {
+  var h: int64 = pad(11, p);
+  for r in 0..n {
+    for i in 0..8 { d[i] = (a[7 - i] + d[i] * 2) & 4095; }
+  }
+  return h + (int64)d[0] + (int64)d[3] * 3 + (int64)d[7] * 5;
+}
+
+@noinline fn store_pointer(d: int64*, p: int32*, n: int32) -> int64 {
+  var h: int64 = pad(12, p);
+  var s: int64 = 0;
+  for r in 0..n {
+    for i in 0..8 {
+      d[i] = (int64)&d[i] - (int64)&d[0] + (int64)i;
+      s += d[i];
+    }
+  }
+  return h + s;
+}
+
+@noinline fn many(b: uint8*, p: int32*, n: int32) -> int64 {
+  var h: int64 = pad(13, p);
+  var s: uint32 = 0;
+  for r in 0..n {
+    for i in 0..256 { s = s * 31 + (uint32)b[i]; }
+  }
+  return h + (int64)s;
+}
+
+@noinline fn six(a: int16*, b: int16*, p: int32*, n: int32) -> int64 {
+  var h: int64 = pad(14, p);
+  var s: int32 = 0;
+  for r in 0..n {
+    for i in 0..6 { s += (int32)a[i] * (int32)b[i]; }
+    s = s * 3 + r;
+  }
+  return h + (int64)s;
+}
+
+@noinline fn ten(a: int16*, b: int16*, p: int32*, n: int32) -> int64 {
+  var h: int64 = pad(15, p);
+  var s: int32 = 0;
+  for r in 0..n {
+    for i in 0..10 { s += (int32)a[i] * (int32)b[i + 3]; }
+    s = s * 5 + r;
+  }
+  return h + (int64)s;
+}
+
+@noinline fn odd_count(a: int16*, b: int16*, p: int32*, n: int32) -> int64 {
+  var h: int64 = pad(16, p);
+  var s: int32 = 3;
+  for r in 0..n {
+    for i in 0..23 { s = s * 7 + (int32)a[i] * (int32)b[i]; }
+  }
+  return h + (int64)s;
+}
+
+@noinline fn many_odd(b: uint8*, p: int32*, n: int32) -> int64 {
+  var h: int64 = pad(19, p);
+  var s: uint32 = 0;
+  for r in 0..n {
+    for i in 0..255 { s = s * 31 + (uint32)b[i]; }
+  }
+  return h + (int64)s;
+}
+
+@noinline fn many_even(b: uint8*, p: int32*, n: int32) -> int64 {
+  var h: int64 = pad(20, p);
+  var s: uint32 = 0;
+  for r in 0..n {
+    for i in 0..254 { s = s * 31 + (uint32)b[i]; }
+  }
+  return h + (int64)s;
+}
+
+@noinline fn fill_many(b: uint8*, v: uint32) -> uint32 {
+  for i in 0..256 {
+    v = v * 1103515245 + 12345;
+    b[i] = (uint8)(v >> 16);
+  }
+  return v;
+}
+
+@noinline fn near_wrap(b: uint8*, p: int32*, n: int32) -> int64 {
+  var h: int64 = pad(17, p);
+  var s: int32 = 0;
+  for r in 0..n {
+    var i: int32 = 2147483640;
+    var k: int32 = 0;
+    while (k < 12) {
+      s += (int32)b[k] + (i >> 24);
+      i += 1;
+      k += 1;
+    }
+    s += i >> 20;
+  }
+  return h + (int64)s;
+}
+
+@noinline fn leaves_early(p: int32*, stop: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..8 {
+    if (p[i] == stop) { break; }
+    s += p[i];
+  }
+  return s;
+}
+
+@noinline fn counter_after(p: int32*, n: int32) -> int64 {
+  var h: int64 = pad(18, p);
+  var s: int32 = 0;
+  for r in 0..n {
+    var i: int32 = 0;
+    while (i < 12) {
+      s ^= p[i] + i * 3;
+      i += 4;
+    }
+    s = s * 16 + i;
+  }
+  return h + (int64)s;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var a: int32[32];
+  var b: int32[32];
+  var h16: int16[32];
+  var g16: int16[32];
+  var q: int64[8];
+  var bytes: uint8[256];
+  var seed: uint32 = (uint32)argc * 2654435761 + 99;
+  var n: int32 = argc + 2;
+  for i in 0..32 {
+    seed = seed * 1103515245 + 12345;
+    a[i] = (int32)((seed >> 16) & 1023) - 500;
+    seed = seed * 1103515245 + 12345;
+    b[i] = (int32)((seed >> 16) & 255) - 100;
+  }
+  for i in 0..32 {
+    seed = seed * 1103515245 + 12345;
+    h16[i] = (int16)(seed >> 16);
+    seed = seed * 1103515245 + 12345;
+    g16[i] = (int16)(seed >> 17);
+  }
+  var h: int64 = 0;
+  h = h * 31 + (int64)fill_many(&bytes[0], seed);
+  h = h * 31 + sum8(&a[0], &b[4], n);
+  h = h * 31 + dot16(&h16[0], &g16[0], &a[0], n);
+  h = h * 31 + once(&a[3], n);
+  h = h * 31 + never(&a[0], n);
+  h = h * 31 + backwards(&a[8], n);
+  h = h * 31 + by_three(&a[0], n);
+  h = h * 31 + not_equal(&b[0], n);
+  h = h * 31 + body_first(&b[5], n);
+  h = h * 31 + branchy(&a[0], argc + 4, n);
+  h = h * 31 + (int64)nested(&a[0], &b[0]);
+  h = h * 31 + two_pointers(&b[16], &a[16], &a[0], n);
+  h = h * 31 + two_pointers(&b[0], &b[0], &a[0], n);
+  h = h * 31 + store_pointer(&q[0], &a[0], n);
+  h = h * 31 + many(&bytes[0], &a[0], n);
+  h = h * 31 + six(&h16[1], &g16[2], &a[0], n);
+  h = h * 31 + ten(&h16[0], &g16[0], &a[0], n);
+  h = h * 31 + odd_count(&h16[0], &g16[0], &a[0], n);
+  h = h * 31 + many_odd(&bytes[0], &a[0], n);
+  h = h * 31 + many_even(&bytes[1], &a[0], n);
+  h = h * 31 + near_wrap(&bytes[30], &a[0], n);
+  h = h * 31 + (int64)leaves_early(&a[0], a[5]);
+  h = h * 31 + (int64)leaves_early(&a[0], 100000);
+  h = h * 31 + counter_after(&a[4], n);
+  h = h * 31 + chain(&a[0], n);
+  h = h * 31 + chain(&b[20], n);
+  return ((h % 251) + 251) % 251;
+}

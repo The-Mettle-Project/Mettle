@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "symbol_table.h"
+#include "codegen/target.h"
 #include "error/error_reporter.h"
 #include "string_intern.h"
 #include "common.h"
@@ -476,10 +477,13 @@ Type *type_create(TypeKind kind, const char *name) {
     type->size = 4;
     type->alignment = 4;
     break;
+  case TYPE_POINTER:
+    type->size = mtlc_target_pointer_bytes();
+    type->alignment = mtlc_target_pointer_bytes();
+    break;
   case TYPE_INT64:
   case TYPE_UINT64:
   case TYPE_FLOAT64:
-  case TYPE_POINTER:
   case TYPE_ENUM:
     type->size = 8;
     type->alignment = 8;
@@ -555,8 +559,8 @@ Type *type_create_function_pointer(Type **param_types, size_t param_count,
     return NULL;
   }
 
-  type->size = 8;
-  type->alignment = 8;
+  type->size = mtlc_target_pointer_bytes();
+  type->alignment = mtlc_target_pointer_bytes();
   type->fn_param_count = param_count;
   type->fn_return_type = return_type;
 

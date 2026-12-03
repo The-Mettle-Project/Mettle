@@ -1,0 +1,63 @@
+struct Pair {
+  a: int64;
+  b: int64;
+}
+
+@noinline fn total(p: Pair*) -> int64 {
+  return p.a * 100 + p.b;
+}
+
+@noinline fn read_between(seed: int64) -> int64 {
+  var p: Pair;
+  p.a = 0;
+  p.b = 0;
+  p.b = seed;
+  var first: int64 = total(&p);
+  p.b = 0;
+  var second: int64 = total(&p);
+  return first * 1000 + second;
+}
+
+@noinline fn zero_last(seed: int64) -> int64 {
+  var p: Pair;
+  p.a = 0;
+  p.b = seed;
+  p.b = 0;
+  p.a = seed;
+  p.a = 0;
+  return total(&p) + 5;
+}
+
+@noinline fn zero_first(seed: int64) -> int64 {
+  var p: Pair;
+  p.a = 0;
+  p.b = 0;
+  p.a = seed;
+  var first: int64 = total(&p);
+  p.b = seed;
+  p.a = 0;
+  return first + total(&p) * 3;
+}
+
+@noinline fn dirty(seed: int64) -> int64 {
+  var scratch: int64[64];
+  var i: int64 = 0;
+  while (i < 64) {
+    scratch[i] = seed - i;
+    i = i + 1;
+  }
+  return scratch[(seed & 31)] + scratch[63];
+}
+
+fn main() -> int32 {
+  var noise: int64 = dirty(-1);
+  var sum: int64 = read_between(7);
+  noise = noise + dirty(-1);
+  sum = sum + zero_last(9) * 11;
+  noise = noise + dirty(-1);
+  sum = sum + zero_first(3) * 13;
+  if (noise == 0) {
+    sum = sum + 1;
+  }
+  return (int32)(sum % 251);
+}

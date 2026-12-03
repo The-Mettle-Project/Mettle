@@ -1,0 +1,113 @@
+import "std/io";
+
+var g_main_sp: uint64 = 0;
+var g_other_sp: uint64 = 0;
+var g_shared: int32 = 5;
+var g_input: int32 = 11;
+var g_other_runs: int32 = 0;
+var other_stack: uint8[2048];
+
+@naked fn switch_to(save: uint64*, load: uint64) {
+  asm {
+    addi sp, sp, -112
+    sd ra, 0(sp)
+    sd s0, 8(sp)
+    sd s1, 16(sp)
+    sd s2, 24(sp)
+    sd s3, 32(sp)
+    sd s4, 40(sp)
+    sd s5, 48(sp)
+    sd s6, 56(sp)
+    sd s7, 64(sp)
+    sd s8, 72(sp)
+    sd s9, 80(sp)
+    sd s10, 88(sp)
+    sd s11, 96(sp)
+    sd sp, 0(a0)
+    mv sp, a1
+    ld ra, 0(sp)
+    ld s0, 8(sp)
+    ld s1, 16(sp)
+    ld s2, 24(sp)
+    ld s3, 32(sp)
+    ld s4, 40(sp)
+    ld s5, 48(sp)
+    ld s6, 56(sp)
+    ld s7, 64(sp)
+    ld s8, 72(sp)
+    ld s9, 80(sp)
+    ld s10, 88(sp)
+    ld s11, 96(sp)
+    addi sp, sp, 112
+    ret
+  }
+}
+
+@naked fn scribble() {
+  asm {
+    li t0, -1
+    li t1, -2
+    li t2, -3
+    li t3, -4
+    li t4, -5
+    li t5, -6
+    li t6, -7
+    li a0, -8
+    li a1, -9
+    li a2, -10
+    li a3, -11
+    li a4, -12
+    li a5, -13
+    li a6, -14
+    li a7, -15
+    ret
+  }
+}
+
+fn other_side() {
+  g_shared = 99;
+  g_other_runs = g_other_runs + 1;
+  scribble();
+  switch_to(&g_other_sp, g_main_sp);
+  while (true) {
+  }
+}
+
+@naked fn other_entry() -> uint64 {
+  asm {
+    la a0, other_side
+    ret
+  }
+}
+
+@noinline fn run_switch(base: int32*) -> int32 {
+  var kept: int32 = g_input * 7 + 3;
+  var before: int32 = g_shared;
+  var also: int32 = kept ^ before;
+  *base = 1;
+  switch_to(&g_main_sp, g_other_sp);
+  *base = *base + 1;
+  var after: int32 = g_shared;
+  if (kept != 80) {
+    return 1;
+  }
+  if (before != 5 || after != 99) {
+    return 2;
+  }
+  if (also != (80 ^ 5)) {
+    return 3;
+  }
+  return 0;
+}
+
+fn main() -> int32 {
+  var top: uint64 = ((uint64)&other_stack[0] + 2048) & 0xFFFFFFFFFFFFFFF0;
+  var frame: uint64* = (uint64*)(top - 112);
+  var cell: int32 = 0;
+  frame[0] = other_entry();
+  g_other_sp = top - 112;
+  var r: int32 = run_switch(&cell);
+  var runs: int32 = g_other_runs;
+  println("switch {r} cell {cell} runs {runs}");
+  return r;
+}

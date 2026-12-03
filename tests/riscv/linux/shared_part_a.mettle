@@ -1,0 +1,13 @@
+import "std/io";
+import "shared_tally";
+
+export fn part_a_run(n: int64) -> int64 {
+  var i: int64 = 0;
+  while (i < n) {
+    tally_add(i + 1);
+    i = i + 1;
+  }
+  tally_show("a");
+  tally_total = tally_total * 2;
+  return tally_total;
+}

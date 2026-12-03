@@ -1,0 +1,2652 @@
+@inline export fn __mettle_m_f64_bits(x: float64) -> int64 {
+  return __mtl_f64_bits(x);
+}
+
+@inline export fn __mettle_m_f64_from_bits(b: int64) -> float64 {
+  return __mtl_f64_from_bits(b);
+}
+
+fn __mettle_m_EXP_MASK() -> int64 { return 0x7FF; }
+
+fn __mettle_m_FRAC_MASK() -> int64 { return 0x000FFFFFFFFFFFFF; }
+
+export fn __mettle_m_f64_raw_exponent(x: float64) -> int32 {
+  return (int32)((__mettle_m_f64_bits(x) >> 52) & __mettle_m_EXP_MASK());
+}
+
+export fn __mettle_m_INF() -> float64 {
+  return __mettle_m_f64_from_bits(0x7FF0000000000000);
+}
+
+export fn __mettle_m_NAN() -> float64 {
+  return __mettle_m_f64_from_bits(0x7FF8000000000000);
+}
+
+export fn __mettle_m_PI() -> float64 { return 3.141592653589793; }
+
+export fn __mettle_m_TAU() -> float64 { return 6.283185307179586; }
+
+export fn __mettle_m_HALF_PI() -> float64 { return 1.5707963267948966; }
+
+export fn __mettle_m_QUARTER_PI() -> float64 { return 0.7853981633974483; }
+
+export fn __mettle_m_E() -> float64 { return 2.718281828459045; }
+
+export fn __mettle_m_SQRT2() -> float64 { return 1.4142135623730951; }
+
+export fn __mettle_m_SQRT1_2() -> float64 { return 0.7071067811865476; }
+
+export fn __mettle_m_LN2() -> float64 { return 0.6931471805599453; }
+
+export fn __mettle_m_LN10() -> float64 { return 2.302585092994046; }
+
+export fn __mettle_m_LOG2E() -> float64 { return 1.4426950408889634; }
+
+export fn __mettle_m_LOG10E() -> float64 { return 0.4342944819032518; }
+
+export fn __mettle_m_LOG10_2() -> float64 { return 0.30102999566398120; }
+
+export fn __mettle_m_EPSILON() -> float64 { return 2.220446049250313e-16; }
+
+export fn __mettle_m_F32_EPSILON() -> float64 { return 1.1920928955078125e-07; }
+
+export fn __mettle_m_MAX_FINITE() -> float64 { return 1.7976931348623157e308; }
+
+export fn __mettle_m_MIN_POSITIVE() -> float64 {
+  return 2.2250738585072014e-308;
+}
+
+export fn __mettle_m_DEG_PER_RAD() -> float64 { return 57.29577951308232; }
+
+export fn __mettle_m_RAD_PER_DEG() -> float64 { return 0.017453292519943295; }
+
+fn __mettle_m_LN2_HI() -> float64 { return 6.93147180369123816490e-01; }
+
+fn __mettle_m_LN2_LO() -> float64 { return 1.90821492927058770002e-10; }
+
+fn __mettle_m_PIO2_HI() -> float64 { return 1.57079632673412561417e+00; }
+
+fn __mettle_m_PIO2_LO() -> float64 { return 6.07710050650619224932e-11; }
+
+export fn __mettle_m_is_nan(x: float64) -> int32 {
+  if (x != x) { return 1; }
+  return 0;
+}
+
+export fn __mettle_m_is_inf(x: float64) -> int32 {
+  if (__mettle_m_f64_raw_exponent(x) != 2047) { return 0; }
+  if ((__mettle_m_f64_bits(x) & __mettle_m_FRAC_MASK()) != 0) { return 0; }
+  return 1;
+}
+
+export fn __mettle_m_is_finite(x: float64) -> int32 {
+  if (__mettle_m_f64_raw_exponent(x) == 2047) { return 0; }
+  return 1;
+}
+
+export fn __mettle_m_signbit(x: float64) -> int32 {
+  if (__mettle_m_f64_bits(x) < 0) { return 1; }
+  return 0;
+}
+
+export fn __mettle_m_frexp(x: float64, exponent_out: int32*) -> float64 {
+  *exponent_out = 0;
+  if (x == 0.0) { return x; }
+  if (__mettle_m_is_finite(x) == 0) { return x; }
+
+  var v: float64 = x;
+  var extra: int32 = 0;
+  if (__mettle_m_f64_raw_exponent(v) == 0) {
+    v = v * 18014398509481984.0;
+    extra = -54;
+  }
+
+  var b: int64 = __mettle_m_f64_bits(v);
+  var e: int32 = (int32)((b >> 52) & __mettle_m_EXP_MASK());
+  *exponent_out = e - 1022 + extra;
+
+  var m: float64 = __mettle_m_f64_from_bits((b & __mettle_m_FRAC_MASK())
+                                            | ((int64)1022 << 52));
+  if (v < 0.0) { return -m; }
+  return m;
+}
+
+fn __mettle_m_TWO_52() -> float64 { return 4503599627370496.0; }
+
+export fn __mettle_m_trunc(x: float64) -> float64 {
+  if (__mettle_m_is_finite(x) == 0) { return x; }
+  if (__mettle_m_fabs(x) >= __mettle_m_TWO_52()) { return x; }
+  var t: float64 = (float64)(int64)x;
+  if (t == 0.0) { return __mettle_m_copysign(0.0, x); }
+  return t;
+}
+
+export fn __mettle_m_floor(x: float64) -> float64 {
+  var t: float64 = __mettle_m_trunc(x);
+  if (__mettle_m_is_finite(x) == 0) { return x; }
+  if (x < 0.0 && t != x) { return t - 1.0; }
+  return t;
+}
+
+export fn __mettle_m_ceil(x: float64) -> float64 {
+  var t: float64 = __mettle_m_trunc(x);
+  if (__mettle_m_is_finite(x) == 0) { return x; }
+  if (x > 0.0 && t != x) { return t + 1.0; }
+  return t;
+}
+
+export fn __mettle_m_round(x: float64) -> float64 {
+  if (__mettle_m_is_finite(x) == 0) { return x; }
+  if (__mettle_m_fabs(x) >= __mettle_m_TWO_52()) { return x; }
+  var t: float64 = __mettle_m_trunc(x);
+  var d: float64 = x - t;
+  if (d >= 0.5) { return t + 1.0; }
+  if (d <= -0.5) { return t - 1.0; }
+  return t;
+}
+
+export fn __mettle_m_fmod(x: float64, y: float64) -> float64 {
+  if (__mettle_m_is_nan(x) != 0 || __mettle_m_is_nan(y) != 0) {
+    return __mettle_m_NAN();
+  }
+  if (__mettle_m_is_inf(x) != 0 || y == 0.0) { return __mettle_m_NAN(); }
+  if (__mettle_m_is_inf(y) != 0) { return x; }
+
+  var a: float64 = __mettle_m_fabs(x);
+  var b: float64 = __mettle_m_fabs(y);
+  if (a < b) { return x; }
+
+  var ea: int32 = 0;
+  var eb: int32 = 0;
+  __mettle_m_frexp(a, &ea);
+  __mettle_m_frexp(b, &eb);
+
+  var k: int32 = ea - eb;
+  while (k >= 0) {
+    var t: float64 = __mettle_m_ldexp(b, k);
+    if (t <= a) { a = a - t; }
+    k = k - 1;
+  }
+  return __mettle_m_copysign(a, x);
+}
+
+export fn __mettle_m_hypot(x: float64, y: float64) -> float64 {
+  var a: float64 = __mettle_m_fabs(x);
+  var b: float64 = __mettle_m_fabs(y);
+  if (__mettle_m_is_inf(a) != 0 || __mettle_m_is_inf(b) != 0) {
+    return __mettle_m_INF();
+  }
+  if (a != a || b != b) { return a + b; }
+  if (a < b) {
+    var t: float64 = a;
+    a = b;
+    b = t;
+  }
+  if (a == 0.0) { return 0.0; }
+  var scale: float64 = 1.0;
+  if (a > 3.273390607896142e150) {
+    a = a * __mettle_m_f64_from_bits((int64)(1023 - 600) << 52);
+    b = b * __mettle_m_f64_from_bits((int64)(1023 - 600) << 52);
+    scale = __mettle_m_f64_from_bits((int64)(1023 + 600) << 52);
+  } else if (a < 3.054936363499605e-151) {
+    a = a * __mettle_m_f64_from_bits((int64)(1023 + 600) << 52);
+    b = b * __mettle_m_f64_from_bits((int64)(1023 + 600) << 52);
+    scale = __mettle_m_f64_from_bits((int64)(1023 - 600) << 52);
+  }
+  var aa_lo: float64 = 0.0;
+  var aa: float64 = __mettle_m_dd_two_prod(a, a, &aa_lo);
+  var bb_lo: float64 = 0.0;
+  var bb: float64 = __mettle_m_dd_two_prod(b, b, &bb_lo);
+  var q: float64 = aa + bb;
+  var q_lo: float64 = ((aa - q) + bb) + aa_lo + bb_lo;
+  var r: float64 = __mtl_sqrt(q);
+  var rr_lo: float64 = 0.0;
+  var rr: float64 = __mettle_m_dd_two_prod(r, r, &rr_lo);
+  r = r + (((q - rr) - rr_lo) + q_lo) / (2.0 * r);
+  return r * scale;
+}
+
+fn __mettle_m_exp_kernel(r: float64) -> float64 {
+  var p: float64 = 4.779477332387385e-14;
+  p = p * r + 7.647163731819816e-13;
+  p = p * r + 1.1470745597729725e-11;
+  p = p * r + 1.6059043836821613e-10;
+  p = p * r + 2.08767569878681e-09;
+  p = p * r + 2.505210838544172e-08;
+  p = p * r + 2.755731922398589e-07;
+  p = p * r + 2.7557319223985893e-06;
+  p = p * r + 2.48015873015873e-05;
+  p = p * r + 1.984126984126984e-04;
+  p = p * r + 1.388888888888889e-03;
+  p = p * r + 8.333333333333333e-03;
+  p = p * r + 4.1666666666666664e-02;
+  p = p * r + 1.6666666666666666e-01;
+  p = p * r + 5.0e-01;
+  p = p * r + 1.0;
+  p = p * r + 1.0;
+  return p;
+}
+
+export fn __mettle_m_exp(x: float64) -> float64 {
+  if (__mettle_m_is_nan(x) != 0) { return x; }
+  if (x > 709.782712893384) { return __mettle_m_INF(); }
+  if (x < -745.1332191019411) { return 0.0; }
+
+  var n: int32 = 0;
+  var em_lo: float64 = 0.0;
+  var em: float64 = __mettle_m_exp_reduced(x, &n, &em_lo);
+  var one: float64 = 1.0 + em;
+  var one_lo: float64 = (em - (one - 1.0)) + em_lo;
+  return __mettle_m_ldexp(one + one_lo, n);
+}
+
+export fn __mettle_m_exp2(x: float64) -> float64 {
+  if (__mettle_m_is_nan(x) != 0) { return x; }
+  if (x > 1024.0) { return __mettle_m_INF(); }
+  if (x < -1075.0) { return 0.0; }
+  var k: float64 = __mettle_m_round(x);
+  var r: float64 = x - k;
+  return __mettle_m_ldexp(__mettle_m_exp_kernel(r * __mettle_m_LN2()),
+                          (int32)k);
+}
+
+fn __mettle_m_exp_reduced(x: float64, n_out: int32*, lo: float64*) -> float64 {
+  var k: float64 = __mettle_m_round(x * __mettle_m_LOG2E());
+  var head: float64 = x - k * __mettle_m_LN2_HI();
+  var r: float64 = head - k * __mettle_m_LN2_LO();
+  var r_lo: float64 = (head - r) - k * __mettle_m_LN2_LO();
+  var p: float64 = 1.1470745597729725e-11;
+  p = p * r + 1.6059043836821613e-10;
+  p = p * r + 2.08767569878681e-09;
+  p = p * r + 2.505210838544172e-08;
+  p = p * r + 2.755731922398589e-07;
+  p = p * r + 2.7557319223985893e-06;
+  p = p * r + 2.48015873015873e-05;
+  p = p * r + 1.984126984126984e-04;
+  p = p * r + 1.388888888888889e-03;
+  p = p * r + 8.333333333333333e-03;
+  p = p * r + 4.1666666666666664e-02;
+  p = p * r + 1.6666666666666666e-01;
+  p = p * r + 5.0e-01;
+  var sq_lo: float64 = 0.0;
+  var sq: float64 = __mettle_m_dd_two_prod(r, r, &sq_lo);
+  var tail: float64 = (sq * p + sq_lo * 0.5) + r_lo * (1.0 + r);
+  var em: float64 = r + tail;
+  *lo = tail - (em - r);
+  *n_out = (int32)k;
+  return em;
+}
+
+fn __mettle_m_exp_half_huge(a: float64) -> float64 {
+  var n: int32 = 0;
+  var em_lo: float64 = 0.0;
+  var em: float64 = __mettle_m_exp_reduced(a, &n, &em_lo);
+  var one: float64 = 1.0 + em;
+  var one_lo: float64 = (em - (one - 1.0)) + em_lo;
+  return __mettle_m_ldexp(one + one_lo, n - 1);
+}
+
+fn __mettle_m_expm1_dd(x: float64, lo: float64*) -> float64 {
+  *lo = 0.0;
+  if (__mettle_m_fabs(x) < 5.551115123125783e-17) { return x; }
+  var n: int32 = 0;
+  var em_lo: float64 = 0.0;
+  var em: float64 = __mettle_m_exp_reduced(x, &n, &em_lo);
+  if (n == 0) {
+    *lo = em_lo;
+    return em;
+  }
+  if (n <= -57) {
+    *lo = 0.0;
+    return -1.0 + __mettle_m_ldexp(1.0 + em, n);
+  }
+  if (n >= 57) {
+    var one: float64 = 1.0 + em;
+    var one_lo: float64 = (em - (one - 1.0)) + em_lo;
+    *lo = __mettle_m_ldexp(one_lo, n);
+    return __mettle_m_ldexp(one, n);
+  }
+  var scale: float64 = __mettle_m_ldexp(1.0, n);
+  var b: float64 = em * scale;
+  var s1: float64 = scale - 1.0;
+  var e1: float64 = (scale - s1) - 1.0;
+  var s2: float64 = s1 + b;
+  var bb: float64 = s2 - s1;
+  var e2: float64 = (s1 - (s2 - bb)) + (b - bb);
+  var rest: float64 = e1 + e2 + em_lo * scale;
+  var hi: float64 = s2 + rest;
+  *lo = rest - (hi - s2);
+  return hi;
+}
+
+export fn __mettle_m_expm1(x: float64) -> float64 {
+  if (__mettle_m_is_nan(x) != 0) { return x; }
+  if (x > 709.782712893384) { return __mettle_m_INF(); }
+  if (x < -40.0) { return -1.0; }
+  if (__mettle_m_fabs(x) < 5.551115123125783e-17) { return x; }
+  var lo: float64 = 0.0;
+  var hi: float64 = __mettle_m_expm1_dd(x, &lo);
+  return hi + lo;
+}
+
+fn __mettle_m_log_kernel(m: float64) -> float64 {
+  var s: float64 = (m - 1.0) / (m + 1.0);
+  var z: float64 = s * s;
+
+  var p: float64 = 4.3478260869565216e-02;
+  p = p * z + 4.7619047619047616e-02;
+  p = p * z + 5.2631578947368418e-02;
+  p = p * z + 5.8823529411764705e-02;
+  p = p * z + 6.6666666666666666e-02;
+  p = p * z + 7.6923076923076927e-02;
+  p = p * z + 9.0909090909090912e-02;
+  p = p * z + 1.1111111111111111e-01;
+  p = p * z + 1.4285714285714285e-01;
+  p = p * z + 2.0e-01;
+  p = p * z + 3.3333333333333331e-01;
+  p = p * z + 1.0;
+  return 2.0 * s * p;
+}
+
+export fn __mettle_m_log(x: float64) -> float64 {
+  if (__mettle_m_is_nan(x) != 0) { return x; }
+  if (x < 0.0) { return __mettle_m_NAN(); }
+  if (x == 0.0) { return -__mettle_m_INF(); }
+  if (__mettle_m_is_inf(x) != 0) { return x; }
+
+  var lo: float64 = 0.0;
+  var hi: float64 = __mettle_m_pow_log_dd(x, &lo);
+  return hi + lo;
+}
+
+export fn __mettle_m_log2(x: float64) -> float64 {
+  if (__mettle_m_is_nan(x) != 0) { return x; }
+  if (x < 0.0) { return __mettle_m_NAN(); }
+  if (x == 0.0) { return -__mettle_m_INF(); }
+  if (__mettle_m_is_inf(x) != 0) { return x; }
+  var log_lo: float64 = 0.0;
+  var log_hi: float64 = __mettle_m_pow_log_dd(x, &log_lo);
+  var lo: float64 = 0.0;
+  var hi: float64 = __mettle_m_dd_mul(log_hi, log_lo, 1.4426950408889634,
+                                      2.0355273740931033e-17, &lo);
+  return hi + lo;
+}
+
+export fn __mettle_m_log10(x: float64) -> float64 {
+  if (__mettle_m_is_nan(x) != 0) { return x; }
+  if (x < 0.0) { return __mettle_m_NAN(); }
+  if (x == 0.0) { return -__mettle_m_INF(); }
+  if (__mettle_m_is_inf(x) != 0) { return x; }
+
+  var log_lo: float64 = 0.0;
+  var log_hi: float64 = __mettle_m_pow_log_dd(x, &log_lo);
+  var lo: float64 = 0.0;
+  var hi: float64 = __mettle_m_dd_mul(log_hi, log_lo, 0.4342944819032518,
+                           1.098319650216765e-17, &lo);
+  return hi + lo;
+}
+
+fn __mettle_m_log1p_dd(x: float64, x_lo: float64, lo: float64*) -> float64 {
+  *lo = 0.0;
+  if (__mettle_m_fabs(x) < 5.551115123125783e-17) {
+    *lo = x_lo;
+    return x;
+  }
+  var u: float64 = 1.0 + x;
+  var bb: float64 = u - 1.0;
+  var err: float64 = ((1.0 - (u - bb)) + (x - bb)) + x_lo;
+  var l_lo: float64 = 0.0;
+  var l_hi: float64 = __mettle_m_pow_log_dd(u, &l_lo);
+  var rest: float64 = l_lo + err / u;
+  var hi: float64 = l_hi + rest;
+  var part: float64 = hi - l_hi;
+  *lo = (l_hi - (hi - part)) + (rest - part);
+  return hi;
+}
+
+export fn __mettle_m_log1p(x: float64) -> float64 {
+  if (__mettle_m_is_nan(x) != 0) { return x; }
+  if (x < -1.0) { return __mettle_m_NAN(); }
+  if (x == -1.0) { return -__mettle_m_INF(); }
+  if (__mettle_m_is_inf(x) != 0) { return x; }
+  if (__mettle_m_fabs(x) < 5.551115123125783e-17) { return x; }
+  var lo: float64 = 0.0;
+  var hi: float64 = __mettle_m_log1p_dd(x, 0.0, &lo);
+  return hi + lo;
+}
+
+export fn __mettle_m_cbrt(x: float64) -> float64 {
+  if (__mettle_m_is_nan(x) != 0) { return x; }
+  if (x == 0.0) { return x; }
+  if (__mettle_m_is_inf(x) != 0) { return x; }
+
+  var a: float64 = __mettle_m_fabs(x);
+  var scale: float64 = 1.0;
+  if (a > 1.0e300) {
+    a = a * __mettle_m_f64_from_bits((int64)(1023 - 999) << 52);
+    scale = __mettle_m_f64_from_bits((int64)(1023 + 333) << 52);
+  } else if (a < 1.0e-300) {
+    a = a * __mettle_m_f64_from_bits((int64)(1023 + 999) << 52);
+    scale = __mettle_m_f64_from_bits((int64)(1023 - 333) << 52);
+  }
+  var y: float64 = __mettle_m_exp(__mettle_m_log(a) * 0.3333333333333333);
+  y = (2.0 * y + a / (y * y)) * 0.3333333333333333;
+  y = (2.0 * y + a / (y * y)) * 0.3333333333333333;
+  var sq_lo: float64 = 0.0;
+  var sq: float64 = __mettle_m_dd_two_prod(y, y, &sq_lo);
+  var cube_lo: float64 = 0.0;
+  var cube: float64 = __mettle_m_dd_mul(sq, sq_lo, y, 0.0, &cube_lo);
+  var residual: float64 = (a - cube) - cube_lo;
+  y = y + residual / (3.0 * sq);
+  return __mettle_m_copysign(y * scale, x);
+}
+
+fn __mettle_m_dd_two_prod(a: float64, b: float64, err: float64*) -> float64 {
+  var p: float64 = a * b;
+  var ca: float64 = 134217729.0 * a;
+  var ah: float64 = ca - (ca - a);
+  var al: float64 = a - ah;
+  var cb: float64 = 134217729.0 * b;
+  var bh: float64 = cb - (cb - b);
+  var bl: float64 = b - bh;
+  *err = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+  return p;
+}
+
+fn __mettle_m_dd_mul(ah: float64, al: float64, bh: float64, bl: float64,
+          lo: float64*) -> float64 {
+  var e: float64 = 0.0;
+  var p: float64 = __mettle_m_dd_two_prod(ah, bh, &e);
+  e = e + (ah * bl + al * bh);
+  var s: float64 = p + e;
+  *lo = e - (s - p);
+  return s;
+}
+
+fn __mettle_m_pow_log_dd(x: float64, lo: float64*) -> float64 {
+  var k: int32 = 0;
+  var m: float64 = __mettle_m_frexp(x, &k);
+  if (m < 0.70710678118654752) {
+    m = m * 2.0;
+    k = k - 1;
+  }
+  var f: float64 = m - 1.0;
+  var s_hi: float64 = 2.0 + f;
+  var s_lo: float64 = f - (s_hi - 2.0);
+  var t_hi: float64 = f / s_hi;
+  var pe: float64 = 0.0;
+  var p: float64 = __mettle_m_dd_two_prod(t_hi, s_hi, &pe);
+  var t_lo: float64 = (((f - p) - pe) - t_hi * s_lo) / s_hi;
+  var z: float64 = t_hi * t_hi;
+  var q: float64 = 1.0 / 23.0;
+  q = q * z + 1.0 / 21.0;
+  q = q * z + 1.0 / 19.0;
+  q = q * z + 1.0 / 17.0;
+  q = q * z + 1.0 / 15.0;
+  q = q * z + 1.0 / 13.0;
+  q = q * z + 1.0 / 11.0;
+  q = q * z + 1.0 / 9.0;
+  q = q * z + 1.0 / 7.0;
+  q = q * z + 1.0 / 5.0;
+  var sq_lo: float64 = 0.0;
+  var sq: float64 = __mettle_m_dd_two_prod(t_hi, t_hi, &sq_lo);
+  sq_lo = sq_lo + 2.0 * t_hi * t_lo;
+  var cube_lo: float64 = 0.0;
+  var cube: float64 = __mettle_m_dd_mul(sq, sq_lo, t_hi, t_lo, &cube_lo);
+  var third_lo: float64 = 0.0;
+  var third: float64 = __mettle_m_dd_mul(cube, cube_lo, 0.6666666666666666,
+                                         3.700743415417188e-17, &third_lo);
+  var higher: float64 = 2.0 * t_hi * z * z * q;
+  var two_t: float64 = 2.0 * t_hi;
+  var mh: float64 = two_t + third;
+  var ml: float64 = (two_t - mh) + third + ((third_lo + higher) + 2.0 * t_lo);
+  var kh: float64 = (float64)k * 6.93147180369123816490e-01;
+  var kl: float64 = (float64)k * 1.90821492927058770002e-10;
+  var sum: float64 = kh + mh;
+  var bb: float64 = sum - kh;
+  var err: float64 = (kh - (sum - bb)) + (mh - bb);
+  var rest: float64 = err + ml + kl;
+  var hi: float64 = sum + rest;
+  *lo = rest - (hi - sum);
+  return hi;
+}
+
+fn __mettle_m_pow_int_dd(base: float64, n: int64, lo: float64*) -> float64 {
+  var acc_h: float64 = 1.0;
+  var acc_l: float64 = 0.0;
+  var b_h: float64 = base;
+  var b_l: float64 = 0.0;
+  var left: int64 = n;
+  while (left > 0) {
+    if ((left & 1) != 0) {
+      var acc_n: float64 = 0.0;
+      acc_h = __mettle_m_dd_mul(acc_h, acc_l, b_h, b_l, &acc_n);
+      acc_l = acc_n;
+    }
+    left = left >> 1;
+    if (left > 0) {
+      var b_n: float64 = 0.0;
+      b_h = __mettle_m_dd_mul(b_h, b_l, b_h, b_l, &b_n);
+      b_l = b_n;
+    }
+  }
+  *lo = acc_l;
+  return acc_h;
+}
+
+fn __mettle_m_pow_positive(base: float64, exponent: float64) -> float64 {
+  var magnitude: float64 = exponent * __mettle_m_log2(base);
+  if (magnitude > 1100.0) { return __mettle_m_INF(); }
+  if (magnitude < -1200.0) { return 0.0; }
+  if (exponent == __mettle_m_trunc(exponent)
+      && __mettle_m_fabs(exponent) <= 64.0 &&
+      __mettle_m_fabs(magnitude) < 1000.0) {
+    var acc_l: float64 = 0.0;
+    var acc_h: float64 = __mettle_m_pow_int_dd(base,
+                                               (int64)__mettle_m_fabs(exponent),
+                                               &acc_l);
+    if (exponent > 0.0) { return acc_h + acc_l; }
+    var q: float64 = 1.0 / acc_h;
+    var qe: float64 = 0.0;
+    var qp: float64 = __mettle_m_dd_two_prod(q, acc_h, &qe);
+    var correction: float64 = ((1.0 - qp) - qe) - q * acc_l;
+    return q + q * correction;
+  }
+  var log_lo: float64 = 0.0;
+  var log_hi: float64 = __mettle_m_pow_log_dd(base, &log_lo);
+  var p_lo: float64 = 0.0;
+  var p_hi: float64 = __mettle_m_dd_mul(exponent, 0.0, log_hi, log_lo, &p_lo);
+  if (p_hi > 709.8) { return __mettle_m_INF(); }
+  if (p_hi < -745.2) { return 0.0; }
+  var n: int32 = 0;
+  var em_lo: float64 = 0.0;
+  var em: float64 = __mettle_m_exp_reduced(p_hi, &n, &em_lo);
+  var one: float64 = 1.0 + em;
+  var one_lo: float64 = ((em - (one - 1.0)) + em_lo) + p_lo * one;
+  return __mettle_m_ldexp(one + one_lo, n);
+}
+
+export fn __mettle_m_pow(base: float64, exponent: float64) -> float64 {
+  if (exponent == 0.0 || base == 1.0) { return 1.0; }
+  if (__mettle_m_is_nan(base) != 0) { return base; }
+  if (__mettle_m_is_nan(exponent) != 0) { return exponent; }
+  if (__mettle_m_is_inf(exponent) != 0) {
+    if (base == -1.0) { return 1.0; }
+    if ((__mettle_m_fabs(base) < 1.0) == (exponent < 0.0)) {
+      return __mettle_m_INF();
+    }
+    return 0.0;
+  }
+
+  if (__mettle_m_is_inf(base) != 0) {
+    var odd_inf: bool = __mettle_m_fabs(exponent) < 9007199254740992.0 &&
+                        exponent == __mettle_m_trunc(exponent) &&
+                        ((int64)__mettle_m_fabs(exponent) & 1) != 0;
+    var mag: float64 = 0.0;
+    if (exponent > 0.0) { mag = __mettle_m_INF(); }
+    if (base < 0.0 && odd_inf) { return -mag; }
+    return mag;
+  }
+  if (__mettle_m_is_finite(base) == 0 || __mettle_m_is_finite(exponent) == 0
+      || base == 0.0 ||
+      __mettle_m_fabs(exponent) > 1.0e300) {
+    if (exponent == __mettle_m_trunc(exponent)
+        && __mettle_m_fabs(exponent) <= 1024.0) {
+      var n: int64 = (int64)__mettle_m_fabs(exponent);
+      var acc: float64 = 1.0;
+      var b: float64 = base;
+      while (n > 0) {
+        if ((n & 1) != 0) { acc = acc * b; }
+        b = b * b;
+        n = n >> 1;
+      }
+      if (exponent < 0.0) { return 1.0 / acc; }
+      return acc;
+    }
+    if (base < 0.0) { return __mettle_m_NAN(); }
+    if (base == 0.0) {
+      if (exponent < 0.0) { return __mettle_m_INF(); }
+      return 0.0;
+    }
+    return __mettle_m_exp2(exponent * __mettle_m_log2(base));
+  }
+
+  if (base < 0.0) {
+    if (exponent != __mettle_m_trunc(exponent)) { return __mettle_m_NAN(); }
+    var odd: bool = __mettle_m_fabs(exponent) < 9007199254740992.0 &&
+                    ((int64)__mettle_m_fabs(exponent) & 1) != 0;
+    var r: float64 = __mettle_m_pow_positive(-base, exponent);
+    if (odd) { return -r; }
+    return r;
+  }
+  return __mettle_m_pow_positive(base, exponent);
+}
+
+fn __mettle_m_sin_kernel(x: float64, y: float64, lo: float64*) -> float64 {
+  var z: float64 = x * x;
+  var v: float64 = z * x;
+  var r: float64 = 8.33333333332248946124e-03 + z * (-1.98412698298579493134e-04
+      + z * (2.75573137070700676789e-06 + z * (-2.50507602534068634195e-08 + z
+          * 1.58969099521155010221e-10)));
+  var tail: float64 = -((z * (0.5 * y - v * r) - y) - v
+                        * -1.66666666666666324348e-01);
+  var hi: float64 = x + tail;
+  *lo = tail - (hi - x);
+  return hi;
+}
+
+fn __mettle_m_cos_kernel(x: float64, y: float64, lo: float64*) -> float64 {
+  var z: float64 = x * x;
+  var w: float64 = z * z;
+  var r: float64 = z * (4.16666666666666019037e-02 + z
+      * (-1.38888888888741095749e-03 + z
+          * 2.48015872894767294178e-05)) + w * w * (-2.75573143513906633035e-07 + z
+              * (2.08757232129817482790e-09 + z * -1.13596475577881948265e-11));
+  var hz: float64 = 0.5 * z;
+  var head: float64 = 1.0 - hz;
+  var rest: float64 = ((1.0 - head) - hz) + (z * r - x * y);
+  var hi: float64 = head + rest;
+  *lo = rest - (hi - head);
+  return hi;
+}
+
+fn __mettle_m_pio2_bits64(limbs: uint64*, pos: int32) -> uint64 {
+  var w: int32 = pos / 32;
+  var sh: int32 = pos % 32;
+  var v: uint64 = limbs[w] | (limbs[w + 1] << 32);
+  if (sh == 0) { return v; }
+  return (v >> (uint64)sh) | (limbs[w + 2] << (uint64)(64 - sh));
+}
+
+fn __mettle_m_reduce_pio2_large(x: float64, lo_out: float64*,
+                                quadrant_out: int32*) -> float64 {
+  var table: uint64[40] = [0xA2F9836E, 0x4E441529, 0xFC2757D1, 0xF534DDC0,
+                           0xDB629599, 0x3C439041, 0xFE5163AB, 0xDEBBC561,
+                           0xB7246E3A, 0x424DD2E0, 0x06492EEA, 0x09D1921C,
+                           0xFE1DEB1C, 0xB129A73E, 0xE88235F5, 0x2EBB4484,
+                           0xE99C7026, 0xB45F7E41, 0x3991D639, 0x835339F4,
+                           0x9C845F8B, 0xBDF9283B, 0x1FF897FF, 0xDE05980F,
+                           0xEF2F118B, 0x5A0A6D1F, 0x6D367ECF, 0x27CB09B7,
+                           0x4F463F66, 0x9E5FEA2D, 0x7527BAC7, 0xEBE5F17B,
+                           0x3D0739F7, 0x8A5292EA, 0x6BFB5FB1, 0x1F8D5D08,
+                           0x56033046, 0xFC7B6BAB, 0xF0CFBC20, 0x9AF4361D];
+  var limbs: uint64[11];
+  for k in 0..11 { limbs[k] = 0; }
+  var bits: int64 = __mettle_m_f64_bits(x);
+  var m: uint64 = (uint64)((bits & __mettle_m_FRAC_MASK())
+                           | 0x0010000000000000);
+  var e: int32 = (int32)((bits >> 52) & __mettle_m_EXP_MASK()) - 1075;
+  var i0: int32 = 0;
+  if (e >= 2) { i0 = (e - 2) / 32; }
+  for j in 0..7 {
+    var c: uint64 = table[i0 + (int32)j];
+    var k: int32 = 6 - (int32)j;
+    var p_lo: uint64 = (m & 0xFFFFFFFF) * c;
+    var p_hi: uint64 = (m >> 32) * c;
+    limbs[k] = limbs[k] + (p_lo & 0xFFFFFFFF);
+    limbs[k + 1] = limbs[k + 1] + (p_lo >> 32) + (p_hi & 0xFFFFFFFF);
+    limbs[k + 2] = limbs[k + 2] + (p_hi >> 32);
+  }
+  for k in 0..10 {
+    limbs[k + 1] = limbs[k + 1] + (limbs[k] >> 32);
+    limbs[k] = limbs[k] & 0xFFFFFFFF;
+  }
+  var s: int32 = 32 * (i0 + 7) - e;
+  var q: int32 = (int32)(__mettle_m_pio2_bits64(&limbs[0], s) & 3);
+  var hi: uint64 = __mettle_m_pio2_bits64(&limbs[0], s - 64);
+  var lo: uint64 = __mettle_m_pio2_bits64(&limbs[0], s - 128);
+  var negative: bool = (hi >> 63) != 0;
+  if (negative) {
+    q = q + 1;
+    lo = ~lo + 1;
+    hi = ~hi;
+    if (lo == 0) { hi = hi + 1; }
+  }
+  var a: float64 = (float64)(hi >> 11) * 1.1102230246251565e-16;
+  var b: float64 = (float64)(((hi & 0x7FF) << 42)
+                             | (lo >> 22)) * 1.2325951644078310e-32;
+  var c3: float64 = (float64)(lo & 0x3FFFFF) * 2.9387358770557188e-39;
+  var f_hi: float64 = a + b;
+  var f_lo: float64 = (b - (f_hi - a)) + c3;
+  var r_lo: float64 = 0.0;
+  var r_hi: float64 = __mettle_m_dd_mul(f_hi, f_lo, 1.5707963267948966,
+                                        6.123233995736766e-17, &r_lo);
+  if (negative) {
+    r_hi = -r_hi;
+    r_lo = -r_lo;
+  }
+  *lo_out = r_lo;
+  *quadrant_out = q & 3;
+  return r_hi;
+}
+
+fn __mettle_m_reduce_pio2(x: float64, lo_out: float64*,
+                          quadrant_out: int32*) -> float64 {
+  var a: float64 = __mettle_m_fabs(x);
+  if (a <= 0.78539816339744828) {
+    *lo_out = 0.0;
+    *quadrant_out = 0;
+    return x;
+  }
+  var r_hi: float64 = 0.0;
+  var r_lo: float64 = 0.0;
+  var q: int32 = 0;
+  if (a < 1647099.0) {
+    var n: float64 = __mettle_m_round(a * 0.63661977236758134);
+    var t1: float64 = a - n * 1.57079632673412561417e+00;
+    var w2: float64 = n * 6.07710050630396597660e-11;
+    var t2: float64 = t1 - w2;
+    var e2: float64 = (t1 - t2) - w2;
+    var w3: float64 = n * 2.02226624871116645580e-21;
+    var t3: float64 = t2 - w3;
+    var e3: float64 = (t2 - t3) - w3;
+    var tail: float64 = (e2 + e3) - n * 8.47842766036889956997e-32;
+    r_hi = t3 + tail;
+    r_lo = tail - (r_hi - t3);
+    q = (int32)((int64)n & 3);
+  } else {
+    r_hi = __mettle_m_reduce_pio2_large(a, &r_lo, &q);
+  }
+  if (x < 0.0) {
+    r_hi = -r_hi;
+    r_lo = -r_lo;
+    q = (4 - q) & 3;
+  }
+  *lo_out = r_lo;
+  *quadrant_out = q;
+  return r_hi;
+}
+
+export fn __mettle_m_sin(x: float64) -> float64 {
+  if (__mettle_m_is_finite(x) == 0) { return __mettle_m_NAN(); }
+  var q: int32 = 0;
+  var y: float64 = 0.0;
+  var r: float64 = __mettle_m_reduce_pio2(x, &y, &q);
+  var lo: float64 = 0.0;
+  if (q == 0) { return __mettle_m_sin_kernel(r, y, &lo); }
+  if (q == 1) { return __mettle_m_cos_kernel(r, y, &lo); }
+  if (q == 2) { return -__mettle_m_sin_kernel(r, y, &lo); }
+  return -__mettle_m_cos_kernel(r, y, &lo);
+}
+
+export fn __mettle_m_cos(x: float64) -> float64 {
+  if (__mettle_m_is_finite(x) == 0) { return __mettle_m_NAN(); }
+  var q: int32 = 0;
+  var y: float64 = 0.0;
+  var r: float64 = __mettle_m_reduce_pio2(x, &y, &q);
+  var lo: float64 = 0.0;
+  if (q == 0) { return __mettle_m_cos_kernel(r, y, &lo); }
+  if (q == 1) { return -__mettle_m_sin_kernel(r, y, &lo); }
+  if (q == 2) { return -__mettle_m_cos_kernel(r, y, &lo); }
+  return __mettle_m_sin_kernel(r, y, &lo);
+}
+
+export fn __mettle_m_tan(x: float64) -> float64 {
+  if (__mettle_m_is_finite(x) == 0) { return __mettle_m_NAN(); }
+  var q: int32 = 0;
+  var y: float64 = 0.0;
+  var r: float64 = __mettle_m_reduce_pio2(x, &y, &q);
+  if (r == 0.0) { return x; }
+  var s_lo: float64 = 0.0;
+  var c_lo: float64 = 0.0;
+  var s_hi: float64 = __mettle_m_sin_kernel(r, y, &s_lo);
+  var c_hi: float64 = __mettle_m_cos_kernel(r, y, &c_lo);
+  var n_hi: float64 = s_hi;
+  var n_lo: float64 = s_lo;
+  var d_hi: float64 = c_hi;
+  var d_lo: float64 = c_lo;
+  if ((q & 1) != 0) {
+    n_hi = -c_hi;
+    n_lo = -c_lo;
+    d_hi = s_hi;
+    d_lo = s_lo;
+  }
+  var t: float64 = n_hi / d_hi;
+  var pe: float64 = 0.0;
+  var p: float64 = __mettle_m_dd_two_prod(t, d_hi, &pe);
+  var rem: float64 = (((n_hi - p) - pe) + n_lo) - t * d_lo;
+  return t + rem / d_hi;
+}
+
+fn __mettle_m_atan_positive(a: float64, a_lo: float64,
+                            lo: float64*) -> float64 {
+  *lo = 0.0;
+  if (a >= 7.378697629483821e+19) {
+    *lo = 6.123233995736766e-17;
+    return 1.5707963267948966;
+  }
+  if (a < 3.725290298461914e-09) { return a + a_lo; }
+  var t: float64 = a;
+  var head: float64 = 0.0;
+  var head_lo: float64 = 0.0;
+  var id: int32 = -1;
+  if (a >= 0.4375) {
+    if (a < 0.6875) {
+      id = 0;
+      t = (2.0 * a - 1.0) / (2.0 + a);
+      head = 4.63647609000806093515e-01;
+      head_lo = 2.26987774529616870924e-17;
+    } else if (a < 1.1875) {
+      id = 1;
+      t = (a - 1.0) / (a + 1.0);
+      head = 7.85398163397448278999e-01;
+      head_lo = 3.06161699786838301793e-17;
+    } else if (a < 2.4375) {
+      id = 2;
+      t = (a - 1.5) / (1.0 + 1.5 * a);
+      head = 9.82793723247329054082e-01;
+      head_lo = 1.39033110312309984516e-17;
+    } else {
+      id = 3;
+      t = -1.0 / a;
+      head = 1.57079632679489655800e+00;
+      head_lo = 6.12323399573676603587e-17;
+    }
+  }
+  var correction: float64 = a_lo / (1.0 + a * a);
+  var z: float64 = t * t;
+  var w: float64 = z * z;
+  var s1: float64 = z * (3.33333333333329318027e-01 + w
+                         * (1.42857142725034663711e-01 + w
+                            * (9.09088713343650656196e-02 + w
+                               * (6.66107313738753120669e-02 + w
+                                  * (4.97687799461593236017e-02 + w
+                                     * 1.62858201153657823623e-02)))));
+  var s2: float64 = w * (-1.99999999998764832476e-01 + w
+                         * (-1.11111104054623557880e-01 + w
+                            * (-7.69187620504482999495e-02 + w
+                               * (-5.83357013379057348645e-02 + w
+                                  * -3.65315727442169155270e-02))));
+  if (id < 0) {
+    var small_tail: float64 = t * (s1 + s2) - correction;
+    var small: float64 = t - small_tail;
+    *lo = (t - small) - small_tail;
+    return small;
+  }
+  var tail: float64 = ((t * (s1 + s2) - head_lo) - correction) - t;
+  var hi: float64 = head - tail;
+  *lo = (head - hi) - tail;
+  return hi;
+}
+
+export fn __mettle_m_atan(x: float64) -> float64 {
+  if (__mettle_m_is_nan(x) != 0) { return x; }
+  var lo: float64 = 0.0;
+  return __mettle_m_copysign(__mettle_m_atan_positive(__mettle_m_fabs(x), 0.0,
+                                                      &lo), x);
+}
+
+export fn __mettle_m_atan2(y: float64, x: float64) -> float64 {
+  if (__mettle_m_is_nan(x) != 0) { return x; }
+  if (__mettle_m_is_nan(y) != 0) { return y; }
+
+  var west: bool = x < 0.0 || (x == 0.0 && __mettle_m_signbit(x) != 0);
+  if (y == 0.0) {
+    if (west) { return __mettle_m_copysign(__mettle_m_PI(), y); }
+    return y;
+  }
+  if (x == 0.0) { return __mettle_m_copysign(__mettle_m_HALF_PI(), y); }
+  if (__mettle_m_is_inf(x) != 0) {
+    if (__mettle_m_is_inf(y) != 0) {
+      if (west) { return __mettle_m_copysign(2.356194490192345, y); }
+      return __mettle_m_copysign(__mettle_m_QUARTER_PI(), y);
+    }
+    if (west) { return __mettle_m_copysign(__mettle_m_PI(), y); }
+    return __mettle_m_copysign(0.0, y);
+  }
+  if (__mettle_m_is_inf(y) != 0) {
+    return __mettle_m_copysign(__mettle_m_HALF_PI(), y);
+  }
+  var q_lo: float64 = 0.0;
+  var q: float64 = __mettle_m_dd_quotient(__mettle_m_fabs(y), 0.0,
+                                          __mettle_m_fabs(x), 0.0, &q_lo);
+  if (__mettle_m_is_finite(q_lo) == 0) { q_lo = 0.0; }
+  var r_lo: float64 = 0.0;
+  var r: float64 = __mettle_m_atan_positive(q, q_lo, &r_lo);
+  if (west) {
+    var s: float64 = 3.141592653589793 - r;
+    var err: float64 = (3.141592653589793 - s) - r;
+    r = s + ((err + 1.2246467991473532e-16) - r_lo);
+  }
+  return __mettle_m_copysign(r, y);
+}
+
+fn __mettle_m_dd_sqrt(q: float64, q_lo: float64, lo: float64*) -> float64 {
+  var s: float64 = __mettle_m_sqrt(q);
+  var pe: float64 = 0.0;
+  var p: float64 = __mettle_m_dd_two_prod(s, s, &pe);
+  *lo = (((q - p) - pe) + q_lo) / (2.0 * s);
+  return s;
+}
+
+fn __mettle_m_dd_quotient(n_hi: float64, n_lo: float64, d_hi: float64,
+                          d_lo: float64, lo: float64*) -> float64 {
+  var t: float64 = n_hi / d_hi;
+  var pe: float64 = 0.0;
+  var p: float64 = __mettle_m_dd_two_prod(t, d_hi, &pe);
+  *lo = ((((n_hi - p) - pe) + n_lo) - t * d_lo) / d_hi;
+  return t;
+}
+
+export fn __mettle_m_asin(x: float64) -> float64 {
+  if (__mettle_m_is_nan(x) != 0) { return x; }
+  if (x > 1.0 || x < -1.0) { return __mettle_m_NAN(); }
+  var a: float64 = __mettle_m_fabs(x);
+  if (a == 1.0) { return __mettle_m_copysign(__mettle_m_HALF_PI(), x); }
+  if (a < 3.725290298461914e-09) { return x; }
+  var pe: float64 = 0.0;
+  var p: float64 = __mettle_m_dd_two_prod(a, a, &pe);
+  var q: float64 = 1.0 - p;
+  var q_lo: float64 = ((1.0 - q) - p) - pe;
+  var s_lo: float64 = 0.0;
+  var s: float64 = __mettle_m_dd_sqrt(q, q_lo, &s_lo);
+  var y_lo: float64 = 0.0;
+  var y: float64 = __mettle_m_dd_quotient(a, 0.0, s, s_lo, &y_lo);
+  var lo: float64 = 0.0;
+  return __mettle_m_copysign(__mettle_m_atan_positive(y, y_lo, &lo), x);
+}
+
+export fn __mettle_m_acos(x: float64) -> float64 {
+  if (__mettle_m_is_nan(x) != 0) { return x; }
+  if (x > 1.0 || x < -1.0) { return __mettle_m_NAN(); }
+  if (x == 1.0) { return 0.0; }
+  if (x == -1.0) { return __mettle_m_PI(); }
+  var u: float64 = 1.0 - x;
+  var u_lo: float64 = (1.0 - u) - x;
+  var v: float64 = 1.0 + x;
+  var v_lo: float64 = (1.0 - v) + x;
+  var r_lo: float64 = 0.0;
+  var r: float64 = __mettle_m_dd_quotient(u, u_lo, v, v_lo, &r_lo);
+  var s_lo: float64 = 0.0;
+  var s: float64 = __mettle_m_dd_sqrt(r, r_lo, &s_lo);
+  var lo: float64 = 0.0;
+  return 2.0 * __mettle_m_atan_positive(s, s_lo, &lo);
+}
+
+fn __mettle_m_dd_div(n_hi: float64, n_lo: float64, d_hi: float64,
+                     d_lo: float64) -> float64 {
+  var t: float64 = n_hi / d_hi;
+  var pe: float64 = 0.0;
+  var p: float64 = __mettle_m_dd_two_prod(t, d_hi, &pe);
+  var rem: float64 = (((n_hi - p) - pe) + n_lo) - t * d_lo;
+  return t + rem / d_hi;
+}
+
+export fn __mettle_m_sinh(x: float64) -> float64 {
+  if (__mettle_m_is_finite(x) == 0) { return x; }
+  var a: float64 = __mettle_m_fabs(x);
+  if (a < 3.725290298461914e-09) { return x; }
+  if (a > 710.5) { return __mettle_m_copysign(__mettle_m_INF(), x); }
+  if (a > 40.0) { return __mettle_m_copysign(__mettle_m_exp_half_huge(a), x); }
+  var e_lo: float64 = 0.0;
+  var e: float64 = __mettle_m_expm1_dd(a, &e_lo);
+  var d: float64 = e + 1.0;
+  var d_lo: float64 = ((1.0 - d) + e) + e_lo;
+  if (e > 1.0) { d_lo = ((e - d) + 1.0) + e_lo; }
+  var q: float64 = __mettle_m_dd_div(e, e_lo, d, d_lo);
+  var s: float64 = e + q;
+  var sb: float64 = s - e;
+  var s_lo: float64 = ((e - (s - sb)) + (q - sb)) + e_lo;
+  return __mettle_m_copysign(0.5 * (s + s_lo), x);
+}
+
+export fn __mettle_m_cosh(x: float64) -> float64 {
+  if (__mettle_m_is_nan(x) != 0) { return x; }
+  if (__mettle_m_is_inf(x) != 0) { return __mettle_m_INF(); }
+  var a: float64 = __mettle_m_fabs(x);
+  if (a > 710.5) { return __mettle_m_INF(); }
+  if (a > 40.0) { return __mettle_m_exp_half_huge(a); }
+  var e_lo: float64 = 0.0;
+  var e: float64 = __mettle_m_expm1_dd(a, &e_lo);
+  var d: float64 = e + 1.0;
+  var d_lo: float64 = ((1.0 - d) + e) + e_lo;
+  if (e > 1.0) { d_lo = ((e - d) + 1.0) + e_lo; }
+  var inv: float64 = __mettle_m_dd_div(1.0, 0.0, d, d_lo);
+  var s: float64 = d + inv;
+  var sb: float64 = s - d;
+  var s_lo: float64 = ((d - (s - sb)) + (inv - sb)) + d_lo;
+  return 0.5 * (s + s_lo);
+}
+
+export fn __mettle_m_tanh(x: float64) -> float64 {
+  if (__mettle_m_is_nan(x) != 0) { return x; }
+  var a: float64 = __mettle_m_fabs(x);
+  if (a > 22.0) { return __mettle_m_copysign(1.0, x); }
+  if (a < 3.725290298461914e-09) { return x; }
+  var e_lo: float64 = 0.0;
+  var e: float64 = __mettle_m_expm1_dd(2.0 * a, &e_lo);
+  var d: float64 = e + 2.0;
+  var d_lo: float64 = ((2.0 - d) + e) + e_lo;
+  if (e > 2.0) { d_lo = ((e - d) + 2.0) + e_lo; }
+  return __mettle_m_copysign(__mettle_m_dd_div(e, e_lo, d, d_lo), x);
+}
+
+export fn __mettle_m_asinh(x: float64) -> float64 {
+  if (__mettle_m_is_finite(x) == 0) { return x; }
+  var a: float64 = __mettle_m_fabs(x);
+  if (a >= 268435456.0) {
+    var l_lo: float64 = 0.0;
+    var l_hi: float64 = __mettle_m_pow_log_dd(a, &l_lo);
+    return __mettle_m_copysign(l_hi + (6.931471805599453e-01 + (l_lo
+        + 2.3190468138462996e-17)), x);
+  }
+  if (a < 3.725290298461914e-09) { return x; }
+  var sq_lo: float64 = 0.0;
+  var sq: float64 = __mettle_m_dd_two_prod(a, a, &sq_lo);
+  var u: float64 = sq + 1.0;
+  var ub: float64 = u - sq;
+  var u_lo: float64 = ((sq - (u - ub)) + (1.0 - ub)) + sq_lo;
+  var s_lo: float64 = 0.0;
+  var s: float64 = __mettle_m_dd_sqrt(u, u_lo, &s_lo);
+  var d: float64 = 1.0 + s;
+  var d_lo: float64 = ((s - d) + 1.0) + s_lo;
+  var q_lo: float64 = 0.0;
+  var q: float64 = __mettle_m_dd_quotient(sq, sq_lo, d, d_lo, &q_lo);
+  var t: float64 = a + q;
+  var tb: float64 = t - a;
+  var t_lo: float64 = ((a - (t - tb)) + (q - tb)) + q_lo;
+  var l_lo: float64 = 0.0;
+  var l: float64 = __mettle_m_log1p_dd(t, t_lo, &l_lo);
+  return __mettle_m_copysign(l + l_lo, x);
+}
+
+export fn __mettle_m_acosh(x: float64) -> float64 {
+  if (__mettle_m_is_nan(x) != 0) { return x; }
+  if (x < 1.0) { return __mettle_m_NAN(); }
+  if (__mettle_m_is_inf(x) != 0) { return x; }
+  if (x >= 268435456.0) {
+    var l_lo: float64 = 0.0;
+    var l_hi: float64 = __mettle_m_pow_log_dd(x, &l_lo);
+    return l_hi + (6.931471805599453e-01 + (l_lo + 2.3190468138462996e-17));
+  }
+  var t: float64 = x - 1.0;
+  if (t == 0.0) { return 0.0; }
+  var t2: float64 = t + 2.0;
+  var t2_lo: float64 = (2.0 - t2) + t;
+  if (t > 2.0) { t2_lo = (t - t2) + 2.0; }
+  var q_lo: float64 = 0.0;
+  var q: float64 = __mettle_m_dd_mul(t, 0.0, t2, t2_lo, &q_lo);
+  var s: float64 = __mettle_m_sqrt(q);
+  var pe: float64 = 0.0;
+  var p: float64 = __mettle_m_dd_two_prod(s, s, &pe);
+  var s_lo: float64 = (((q - p) - pe) + q_lo) / (2.0 * s);
+  var y: float64 = t + s;
+  var yb: float64 = y - t;
+  var y_lo: float64 = ((t - (y - yb)) + (s - yb)) + s_lo;
+  var lo: float64 = 0.0;
+  var hi: float64 = __mettle_m_log1p_dd(y, y_lo, &lo);
+  return hi + lo;
+}
+
+export fn __mettle_m_atanh(x: float64) -> float64 {
+  if (__mettle_m_is_nan(x) != 0) { return x; }
+  var a: float64 = __mettle_m_fabs(x);
+  if (a > 1.0) { return __mettle_m_NAN(); }
+  if (a == 1.0) { return __mettle_m_copysign(__mettle_m_INF(), x); }
+  if (a < 3.725290298461914e-09) { return x; }
+  var p_lo: float64 = 0.0;
+  var p: float64 = __mettle_m_log1p_dd(a, 0.0, &p_lo);
+  var m_lo: float64 = 0.0;
+  var m: float64 = __mettle_m_log1p_dd(-a, 0.0, &m_lo);
+  var d: float64 = p - m;
+  var db: float64 = d - p;
+  var d_lo: float64 = ((p - (d - db)) + (-m - db)) + (p_lo - m_lo);
+  return __mettle_m_copysign(0.5 * (d + d_lo), x);
+}
+
+export fn __mettle_m_sqrt(x: float64) -> float64 {
+  return __mtl_sqrt(x);
+}
+
+export fn __mettle_m_fabs(x: float64) -> float64 {
+  return __mettle_m_f64_from_bits(__mettle_m_f64_bits(x) & 0x7FFFFFFFFFFFFFFF);
+}
+
+export fn __mettle_m_copysign(magnitude: float64, sign: float64) -> float64 {
+  var m: int64 = __mettle_m_f64_bits(magnitude) & 0x7FFFFFFFFFFFFFFF;
+  var s: int64 = __mettle_m_f64_bits(sign) & (int64)0x8000000000000000;
+  return __mettle_m_f64_from_bits(m | s);
+}
+
+export fn __mettle_m_fmin(a: float64, b: float64) -> float64 {
+  if (a != a) { return b; }
+  if (b != b) { return a; }
+  if (a < b) { return a; }
+  if (b < a) { return b; }
+  return __mettle_m_f64_from_bits(__mettle_m_f64_bits(a)
+                                  | __mettle_m_f64_bits(b));
+}
+
+export fn __mettle_m_fmax(a: float64, b: float64) -> float64 {
+  if (a != a) { return b; }
+  if (b != b) { return a; }
+  if (a > b) { return a; }
+  if (b > a) { return b; }
+  return __mettle_m_f64_from_bits(__mettle_m_f64_bits(a)
+                                  & __mettle_m_f64_bits(b));
+}
+
+export fn __mettle_m_ldexp(x: float64, n: int32) -> float64 {
+  if (x == 0.0 || x != x || __mettle_m_is_inf(x) != 0) { return x; }
+  var e: int32 = n;
+  var r: float64 = x;
+  if (e > 1023) {
+    r = r * 8.98846567431158e307;
+    e = e - 1023;
+    if (e > 1023) {
+      r = r * 8.98846567431158e307;
+      e = e - 1023;
+      if (e > 1023) { e = 1023; }
+    }
+  } else if (e < -1022) {
+    r = r * 2.004168360008973e-292;
+    e = e + 969;
+    if (e < -1022) {
+      r = r * 2.004168360008973e-292;
+      e = e + 969;
+      if (e < -1022) { e = -1022; }
+    }
+  }
+  return r * __mettle_m_f64_from_bits((int64)(1023 + e) << 52);
+}
+
+export fn __mettle_m_modf(x: float64, whole: float64*) -> float64 {
+  var t: float64 = __mettle_m_trunc(x);
+  *whole = t;
+  if (__mettle_m_is_inf(x) != 0) { return __mettle_m_copysign(0.0, x); }
+  if (x != x) { return x; }
+  return __mettle_m_copysign(x - t, x);
+}
+
+export fn __mettle_m_sqrtf(x: float32) -> float32 { return __mtl_sqrt(x); }
+
+fn __mettle_m_pow2f_any(e: int32) -> float32 {
+  if (e < -126) { return __mtl_f32_from_bits((uint32)1 << (uint32)(e + 149)); }
+  return __mtl_f32_from_bits((uint32)(e + 127) << (uint32)23);
+}
+
+export fn __mettle_m_fmodf(x: float32, y: float32) -> float32 {
+  var bx: uint32 = __mtl_f32_bits(x);
+  var ax: uint32 = bx & (uint32)0x7FFFFFFF;
+  var ay: uint32 = __mtl_f32_bits(y) & (uint32)0x7FFFFFFF;
+  if (ax >= (uint32)0x7F800000 || ay > (uint32)0x7F800000 || ay == (uint32)0) {
+    return (x * y) / (x * y);
+  }
+  if (ax < ay) { return x; }
+  var sign: uint32 = bx & (uint32)0x80000000;
+  var ex: int32 = (int32)(ax >> (uint32)23);
+  var ey: int32 = (int32)(ay >> (uint32)23);
+  var mx: uint64 = (uint64)(ax & (uint32)0x7FFFFF);
+  var my: uint64 = (uint64)(ay & (uint32)0x7FFFFF);
+  if (ex == 0) {
+    ex = 1;
+  } else {
+    mx = mx | (uint64)0x800000;
+  }
+  if (ey == 0) {
+    ey = 1;
+  } else {
+    my = my | (uint64)0x800000;
+  }
+  var d: int32 = ex - ey;
+  while (d > 0) {
+    var k: int32 = if (d > 39) 39 else d;
+    mx = (mx << (uint64)k) % my;
+    d = d - k;
+  }
+  mx = mx % my;
+  if (mx == (uint64)0) { return __mtl_f32_from_bits(sign); }
+  var r: float32 = (float32)(int32)mx * __mettle_m_pow2f_any(ey - 150);
+  return __mtl_f32_from_bits(__mtl_f32_bits(r) | sign);
+}
+
+export fn __mettle_m_ldexpf(x: float32, n: int32) -> float32 {
+  if (x == 0.0 || x != x || (__mtl_f32_bits(x)
+                             & (uint32)0x7FFFFFFF) == (uint32)0x7F800000) {
+    return x;
+  }
+  var e: int32 = n;
+  var r: float32 = x;
+  if (e > 127) {
+    r = r * 1.7014118346046923e38;
+    e = e - 127;
+    if (e > 127) {
+      r = r * 1.7014118346046923e38;
+      e = e - 127;
+      if (e > 127) { e = 127; }
+    }
+  } else if (e < -126) {
+    r = r * 1.9721522630525295e-31;
+    e = e + 102;
+    if (e < -126) {
+      r = r * 1.9721522630525295e-31;
+      e = e + 102;
+      if (e < -126) { e = -126; }
+    }
+  }
+  return r * __mtl_f32_from_bits((uint32)(127 + e) << (uint32)23);
+}
+
+export fn __mettle_m_frexpf(x: float32, exponent_out: int32*) -> float32 {
+  var b: uint32 = __mtl_f32_bits(x);
+  var a: uint32 = b & (uint32)0x7FFFFFFF;
+  *exponent_out = 0;
+  if (a == (uint32)0 || a >= (uint32)0x7F800000) { return x; }
+  var e: int32 = 0;
+  if (a < (uint32)0x00800000) {
+    b = __mtl_f32_bits(x * 33554432.0);
+    e = -25;
+  }
+  e = e + (int32)((b >> (uint32)23) & (uint32)255) - 126;
+  *exponent_out = e;
+  return __mtl_f32_from_bits((b & (uint32)0x807FFFFF) | (uint32)0x3F000000);
+}
+
+export fn __mettle_m_modff(x: float32, whole: float32*) -> float32 {
+  var t: float32 = __mettle_m_truncf(x);
+  *whole = t;
+  var b: uint32 = __mtl_f32_bits(x);
+  if ((b & (uint32)0x7FFFFFFF) > (uint32)0x7F800000) { return x; }
+  var f: float32 = x - t;
+  if ((b & (uint32)0x7FFFFFFF) == (uint32)0x7F800000) { f = 0.0; }
+  return __mtl_f32_from_bits((__mtl_f32_bits(f) & (uint32)0x7FFFFFFF) | (b
+      & (uint32)0x80000000));
+}
+
+fn __mettle_m_clz64(v: uint64) -> int32 {
+  if (v == (uint64)0) { return 64; }
+  var n: int32 = 0;
+  var x: uint64 = v;
+  if ((x >> (uint64)32) == (uint64)0) {
+    n = n + 32;
+    x = x << (uint64)32;
+  }
+  if ((x >> (uint64)48) == (uint64)0) {
+    n = n + 16;
+    x = x << (uint64)16;
+  }
+  if ((x >> (uint64)56) == (uint64)0) {
+    n = n + 8;
+    x = x << (uint64)8;
+  }
+  if ((x >> (uint64)60) == (uint64)0) {
+    n = n + 4;
+    x = x << (uint64)4;
+  }
+  if ((x >> (uint64)62) == (uint64)0) {
+    n = n + 2;
+    x = x << (uint64)2;
+  }
+  if ((x >> (uint64)63) == (uint64)0) { n = n + 1; }
+  return n;
+}
+
+fn __mettle_m_shr_sticky(v: uint64, k: int32) -> uint64 {
+  if (k <= 0) { return v; }
+  if (k >= 64) { return if (v != (uint64)0) (uint64)1 else (uint64)0; }
+  var r: uint64 = v >> (uint64)k;
+  if ((v << (uint64)(64 - k)) != (uint64)0) { r = r | (uint64)1; }
+  return r;
+}
+
+fn __mettle_m_round_pack32(sign: uint32, m: uint64, e: int32) -> float32 {
+  var t: int32 = 63 - __mettle_m_clz64(m);
+  var top: int32 = t + e;
+  var shift: int32 = t - 23;
+  if (top < -126) { shift = -149 - e; }
+  if (top > 127) { return __mtl_f32_from_bits(sign | (uint32)0x7F800000); }
+  var q: uint64 = (uint64)0;
+  if (shift <= 0) {
+    q = m << (uint64)(0 - shift);
+  } else if (shift < 64) {
+    q = m >> (uint64)shift;
+    var rem: uint64 = m - (q << (uint64)shift);
+    var half: uint64 = (uint64)1 << (uint64)(shift - 1);
+    if (rem > half || (rem == half && (q & (uint64)1) != (uint64)0)) {
+      q = q + (uint64)1;
+    }
+  }
+  if (top < -126) { return __mtl_f32_from_bits(sign | (uint32)q); }
+  return __mtl_f32_from_bits(sign | (((uint32)(top + 126) << (uint32)23)
+                                     + (uint32)q));
+}
+
+export fn __mettle_m_fmaf(a: float32, b: float32, c: float32) -> float32 {
+  var ba: uint32 = __mtl_f32_bits(a);
+  var bb: uint32 = __mtl_f32_bits(b);
+  var bc: uint32 = __mtl_f32_bits(c);
+  var aa: uint32 = ba & (uint32)0x7FFFFFFF;
+  var ab: uint32 = bb & (uint32)0x7FFFFFFF;
+  var ac: uint32 = bc & (uint32)0x7FFFFFFF;
+  if (aa >= (uint32)0x7F800000 || ab >= (uint32)0x7F800000) {
+    return a * b + c;
+  }
+  if (ac >= (uint32)0x7F800000) { return c + c; }
+  if (aa == (uint32)0 || ab == (uint32)0) { return a * b + c; }
+  var ea: int32 = (int32)(aa >> (uint32)23);
+  var eb: int32 = (int32)(ab >> (uint32)23);
+  var ma: uint64 = (uint64)(aa & (uint32)0x7FFFFF);
+  var mb: uint64 = (uint64)(ab & (uint32)0x7FFFFF);
+  if (ea == 0) {
+    ea = 1;
+  } else {
+    ma = ma | (uint64)0x800000;
+  }
+  if (eb == 0) {
+    eb = 1;
+  } else {
+    mb = mb | (uint64)0x800000;
+  }
+  var sp: uint32 = (ba ^ bb) & (uint32)0x80000000;
+  var p: uint64 = ma * mb;
+  var pe: int32 = ea + eb - 300;
+  var pz: int32 = __mettle_m_clz64(p) - 2;
+  p = p << (uint64)pz;
+  pe = pe - pz;
+  if (ac == (uint32)0) { return __mettle_m_round_pack32(sp, p, pe); }
+  var ec: int32 = (int32)(ac >> (uint32)23);
+  var mc: uint64 = (uint64)(ac & (uint32)0x7FFFFF);
+  if (ec == 0) {
+    ec = 1;
+  } else {
+    mc = mc | (uint64)0x800000;
+  }
+  var ce: int32 = ec - 150;
+  var cz: int32 = __mettle_m_clz64(mc) - 2;
+  mc = mc << (uint64)cz;
+  ce = ce - cz;
+  var sc: uint32 = bc & (uint32)0x80000000;
+  var big: uint64 = p;
+  var be: int32 = pe;
+  var bs: uint32 = sp;
+  var small: uint64 = mc;
+  var se: int32 = ce;
+  if (ce > pe || (ce == pe && mc > p)) {
+    big = mc;
+    be = ce;
+    bs = sc;
+    small = p;
+    se = pe;
+  }
+  small = __mettle_m_shr_sticky(small, be - se);
+  var sum: uint64 = (uint64)0;
+  if (sp == sc) {
+    sum = big + small;
+  } else {
+    sum = big - small;
+    if (sum == (uint64)0) { return 0.0; }
+  }
+  return __mettle_m_round_pack32(bs, sum, be);
+}
+
+fn __mettle_m_mul64x64(a: uint64, b: uint64, lo: uint64*) -> uint64 {
+  var mask: uint64 = (uint64)0xFFFFFFFF;
+  var a0: uint64 = a & mask;
+  var a1: uint64 = a >> (uint64)32;
+  var b0: uint64 = b & mask;
+  var b1: uint64 = b >> (uint64)32;
+  var p00: uint64 = a0 * b0;
+  var p01: uint64 = a0 * b1;
+  var p10: uint64 = a1 * b0;
+  var p11: uint64 = a1 * b1;
+  var mid: uint64 = (p00 >> (uint64)32) + (p01 & mask) + (p10 & mask);
+  *lo = (mid << (uint64)32) | (p00 & mask);
+  return p11 + (p01 >> (uint64)32) + (p10 >> (uint64)32) + (mid >> (uint64)32);
+}
+
+fn __mettle_m_clz128(h: uint64, l: uint64) -> int32 {
+  if (h != (uint64)0) { return __mettle_m_clz64(h); }
+  return 64 + __mettle_m_clz64(l);
+}
+
+fn __mettle_m_shl128(h: uint64, l: uint64, k: int32, lo: uint64*) -> uint64 {
+  if (k <= 0) {
+    *lo = l;
+    return h;
+  }
+  if (k >= 64) {
+    *lo = (uint64)0;
+    return l << (uint64)(k - 64);
+  }
+  *lo = l << (uint64)k;
+  return (h << (uint64)k) | (l >> (uint64)(64 - k));
+}
+
+fn __mettle_m_shr128_sticky(h: uint64, l: uint64, k: int32,
+                            lo: uint64*) -> uint64 {
+  if (k <= 0) {
+    *lo = l;
+    return h;
+  }
+  if (k >= 128) {
+    *lo = if ((h | l) != (uint64)0) (uint64)1 else (uint64)0;
+    return (uint64)0;
+  }
+  var sticky: uint64 = (uint64)0;
+  var rh: uint64 = (uint64)0;
+  var rl: uint64 = (uint64)0;
+  if (k >= 64) {
+    rl = __mettle_m_shr_sticky(h, k - 64);
+    if (l != (uint64)0) { sticky = (uint64)1; }
+  } else {
+    rh = h >> (uint64)k;
+    rl = (l >> (uint64)k) | (h << (uint64)(64 - k));
+    if ((l << (uint64)(64 - k)) != (uint64)0) { sticky = (uint64)1; }
+  }
+  *lo = rl | sticky;
+  return rh;
+}
+
+fn __mettle_m_round_pack64(sign: uint64, h: uint64, l: uint64,
+                           e: int32) -> float64 {
+  var t: int32 = 127 - __mettle_m_clz128(h, l);
+  var top: int32 = t + e;
+  if (top > 1023) {
+    return __mettle_m_f64_from_bits((int64)(sign | (uint64)0x7FF0000000000000));
+  }
+  var shift: int32 = t - 52;
+  if (top < -1022) { shift = -1074 - e; }
+  var q: uint64 = (uint64)0;
+  if (shift <= 0) {
+    q = l << (uint64)(0 - shift);
+  } else if (shift < 128) {
+    var ql: uint64 = (uint64)0;
+    if (shift >= 64) {
+      ql = h >> (uint64)(shift - 64);
+    } else {
+      ql = (l >> (uint64)shift) | (h << (uint64)(64 - shift));
+    }
+    var rh: uint64 = (uint64)0;
+    var rl: uint64 = (uint64)0;
+    var hh: uint64 = (uint64)0;
+    var hl: uint64 = (uint64)0;
+    if (shift >= 64) {
+      rh = h & (((uint64)1 << (uint64)(shift - 64)) - (uint64)1);
+      rl = l;
+      if (shift == 64) {
+        hl = (uint64)1 << (uint64)63;
+      } else {
+        hh = (uint64)1 << (uint64)(shift - 65);
+      }
+    } else {
+      rl = l & (((uint64)1 << (uint64)shift) - (uint64)1);
+      hl = (uint64)1 << (uint64)(shift - 1);
+    }
+    q = ql;
+    var gt: bool = rh > hh || (rh == hh && rl > hl);
+    var eq: bool = rh == hh && rl == hl;
+    if (gt || (eq && (q & (uint64)1) != (uint64)0)) { q = q + (uint64)1; }
+  }
+  if (top < -1022) { return __mettle_m_f64_from_bits((int64)(sign | q)); }
+  return __mettle_m_f64_from_bits((int64)(sign | (((uint64)(top
+      + 1022) << (uint64)52) + q)));
+}
+
+export fn __mettle_m_fma(a: float64, b: float64, c: float64) -> float64 {
+  var ba: uint64 = (uint64)__mettle_m_f64_bits(a);
+  var bb: uint64 = (uint64)__mettle_m_f64_bits(b);
+  var bc: uint64 = (uint64)__mettle_m_f64_bits(c);
+  var abs_mask: uint64 = (uint64)0x7FFFFFFFFFFFFFFF;
+  var inf: uint64 = (uint64)0x7FF0000000000000;
+  var sbit: uint64 = (uint64)0x8000000000000000;
+  var aa: uint64 = ba & abs_mask;
+  var ab: uint64 = bb & abs_mask;
+  var ac: uint64 = bc & abs_mask;
+  if (aa >= inf || ab >= inf) { return a * b + c; }
+  if (ac >= inf) { return c + c; }
+  if (aa == (uint64)0 || ab == (uint64)0) { return a * b + c; }
+  var frac: uint64 = (uint64)0xFFFFFFFFFFFFF;
+  var hidden: uint64 = (uint64)0x10000000000000;
+  var ea: int32 = (int32)(aa >> (uint64)52);
+  var eb: int32 = (int32)(ab >> (uint64)52);
+  var ma: uint64 = aa & frac;
+  var mb: uint64 = ab & frac;
+  if (ea == 0) {
+    ea = 1;
+  } else {
+    ma = ma | hidden;
+  }
+  if (eb == 0) {
+    eb = 1;
+  } else {
+    mb = mb | hidden;
+  }
+  var sp: uint64 = (ba ^ bb) & sbit;
+  var pl: uint64 = (uint64)0;
+  var ph: uint64 = __mettle_m_mul64x64(ma, mb, &pl);
+  var pe: int32 = ea + eb - 2150;
+  var pz: int32 = __mettle_m_clz128(ph, pl) - 2;
+  var pn: uint64 = (uint64)0;
+  ph = __mettle_m_shl128(ph, pl, pz, &pn);
+  pl = pn;
+  pe = pe - pz;
+  if (ac == (uint64)0) { return __mettle_m_round_pack64(sp, ph, pl, pe); }
+  var ec: int32 = (int32)(ac >> (uint64)52);
+  var mc: uint64 = ac & frac;
+  if (ec == 0) {
+    ec = 1;
+  } else {
+    mc = mc | hidden;
+  }
+  var cl: uint64 = (uint64)0;
+  var cz: int32 = __mettle_m_clz128((uint64)0, mc) - 2;
+  var ch: uint64 = __mettle_m_shl128((uint64)0, mc, cz, &cl);
+  var ce: int32 = ec - 1075 - cz;
+  var sc: uint64 = bc & sbit;
+  var bh: uint64 = ph;
+  var bl: uint64 = pl;
+  var be: int32 = pe;
+  var bs: uint64 = sp;
+  var sh: uint64 = ch;
+  var sl: uint64 = cl;
+  var se: int32 = ce;
+  if (ce > pe || (ce == pe && (ch > ph || (ch == ph && cl > pl)))) {
+    bh = ch;
+    bl = cl;
+    be = ce;
+    bs = sc;
+    sh = ph;
+    sl = pl;
+    se = pe;
+  }
+  var sn: uint64 = (uint64)0;
+  sh = __mettle_m_shr128_sticky(sh, sl, be - se, &sn);
+  sl = sn;
+  var rh: uint64 = (uint64)0;
+  var rl: uint64 = (uint64)0;
+  if (sp == sc) {
+    rl = bl + sl;
+    rh = bh + sh;
+    if (rl < bl) { rh = rh + (uint64)1; }
+  } else {
+    rl = bl - sl;
+    rh = bh - sh;
+    if (bl < sl) { rh = rh - (uint64)1; }
+    if ((rh | rl) == (uint64)0) { return 0.0; }
+  }
+  return __mettle_m_round_pack64(bs, rh, rl, be);
+}
+
+export fn __mettle_m_fabsf(x: float32) -> float32 {
+  return __mtl_f32_from_bits(__mtl_f32_bits(x) & (uint32)0x7FFFFFFF);
+}
+
+export fn __mettle_m_copysignf(magnitude: float32, sign: float32) -> float32 {
+  var m: uint32 = __mtl_f32_bits(magnitude) & (uint32)0x7FFFFFFF;
+  var s: uint32 = __mtl_f32_bits(sign) & (uint32)0x80000000;
+  return __mtl_f32_from_bits(m | s);
+}
+
+export fn __mettle_m_fminf(a: float32, b: float32) -> float32 {
+  if (a != a) { return b; }
+  if (b != b) { return a; }
+  if (a < b) { return a; }
+  if (b < a) { return b; }
+  return __mtl_f32_from_bits(__mtl_f32_bits(a) | __mtl_f32_bits(b));
+}
+
+export fn __mettle_m_fmaxf(a: float32, b: float32) -> float32 {
+  if (a != a) { return b; }
+  if (b != b) { return a; }
+  if (a > b) { return a; }
+  if (b > a) { return b; }
+  return __mtl_f32_from_bits(__mtl_f32_bits(a) & __mtl_f32_bits(b));
+}
+
+export fn __mettle_m_truncf(x: float32) -> float32 {
+  var b: uint32 = __mtl_f32_bits(x);
+  var e: int32 = (int32)((b >> (uint32)23) & (uint32)255) - 127;
+  if (e >= 23) { return x; }
+  if (e < 0) { return __mtl_f32_from_bits(b & (uint32)0x80000000); }
+  return __mtl_f32_from_bits(b & ~((uint32)0x7FFFFF >> (uint32)e));
+}
+
+export fn __mettle_m_floorf(x: float32) -> float32 {
+  var t: float32 = __mettle_m_truncf(x);
+  if (x < 0.0 && t != x) { return t - 1.0; }
+  return t;
+}
+
+export fn __mettle_m_ceilf(x: float32) -> float32 {
+  var t: float32 = __mettle_m_truncf(x);
+  if (x > 0.0 && t != x) {
+    t = t + 1.0;
+  }
+  if (x < 0.0 && t == 0.0) { return __mtl_f32_from_bits((uint32)0x80000000); }
+  return t;
+}
+
+export fn __mettle_m_roundf(x: float32) -> float32 {
+  var t: float32 = __mettle_m_truncf(x);
+  var d: float32 = x - t;
+  if (d >= 0.5) { return t + 1.0; }
+  if (d <= -0.5) { return t - 1.0; }
+  return t;
+}
+
+fn __mettle_m_scalef(y: float32, k: int32) -> float32 {
+  if (k < -125) {
+    return y * __mtl_f32_from_bits((uint32)(k + 64 + 127) << (uint32)23) *
+    __mtl_f32_from_bits((uint32)(127 - 64) << (uint32)23);
+  }
+  if (k > 127) {
+    return y * __mtl_f32_from_bits((uint32)(k - 1 + 127) << (uint32)23) * 2.0;
+  }
+  return y * __mtl_f32_from_bits((uint32)(k + 127) << (uint32)23);
+}
+
+export fn __mettle_m_expf(x: float32) -> float32 {
+  if (x != x) { return x; }
+  if (x >= 88.72283935546875) {
+    return __mtl_f32_from_bits((uint32)0x7F800000);
+  }
+  if (x < -104.0) { return 0.0; }
+  var kf: float32 = x * 1.4426950408889634;
+  var k: int32 = (int32)(if (kf < 0.0) kf - 0.5 else kf + 0.5);
+  kf = (float32)k;
+  var r: float32 = x - kf * 0.693145751953125;
+  var r_lo: float32 = kf * -1.428606765330187e-06;
+  var q: float32 = 1.9841270114620868e-04;
+  q = q * r + 1.3888889225199819e-03;
+  q = q * r + 8.3333337679505348e-03;
+  q = q * r + 4.1666667908430099e-02;
+  q = q * r + 1.6666667163372040e-01;
+  q = q * r + 0.5;
+  q = q * (r * r);
+  var s: float32 = r + (r_lo + (r_lo * ((r + q) + 0.5 * r_lo) + q));
+  return __mettle_m_scalef(1.0 + s, k);
+}
+
+export fn __mettle_m_logf(x: float32) -> float32 {
+  if (x != x) { return x; }
+  if (x < 0.0) { return __mtl_f32_from_bits((uint32)0x7FC00000); }
+  if (x == 0.0) { return __mtl_f32_from_bits((uint32)0xFF800000); }
+  var b: uint32 = __mtl_f32_bits(x);
+  if (b >= (uint32)0x7F800000) { return x; }
+  var e: int32 = 0;
+  if (b < (uint32)0x00800000) {
+    b = __mtl_f32_bits(x * 8388608.0);
+    e = -23;
+  }
+  e = e + (int32)(b >> (uint32)23) - 127;
+  var mb: uint32 = (b & (uint32)0x007FFFFF) | (uint32)0x3F800000;
+  if (mb > (uint32)0x3FB504F3) {
+    mb = mb - (uint32)0x00800000;
+    e = e + 1;
+  }
+  var f: float32 = __mtl_f32_from_bits(mb) - 1.0;
+  var ef: float32 = (float32)e;
+  var s: float32 = f / (2.0 + f);
+  var z: float32 = s * s;
+  var r: float32 = 0.2222222238779068;
+  r = r * z + 0.2857142984867096;
+  r = r * z + 0.4000000059604645;
+  r = r * z + 0.6666666865348816;
+  r = r * z;
+  var hfsq: float32 = 0.5 * f * f;
+  return ef * 0.693145751953125 -
+         ((hfsq - (s * (hfsq + r) + ef * 1.428606765330187e-06)) - f);
+}
+
+fn __mettle_m_twobypi_word(i: int64) -> uint64 {
+  if (i == 0) { return (uint64)0xa2f9836e; }
+  if (i == 1) { return (uint64)0x4e441529; }
+  if (i == 2) { return (uint64)0xfc2757d1; }
+  if (i == 3) { return (uint64)0xf534ddc0; }
+  if (i == 4) { return (uint64)0xdb629599; }
+  if (i == 5) { return (uint64)0x3c439041; }
+  if (i == 6) { return (uint64)0xfe5163ab; }
+  if (i == 7) { return (uint64)0xdebbc561; }
+  return (uint64)0;
+}
+
+fn __mettle_m_twobypi_bits(pos: int64) -> uint64 {
+  if (pos + 31 < 1) { return (uint64)0; }
+  if (pos < 1) { return __mettle_m_twobypi_word(0) >> (uint64)(1 - pos); }
+  var i: int64 = (pos - 1) >> 5;
+  var sh: int64 = (pos - 1) & 31;
+  var v: uint64 = (__mettle_m_twobypi_word(i) << (uint64)sh) &
+      (uint64)0xFFFFFFFF;
+  if (sh != 0) {
+    v = v | (__mettle_m_twobypi_word(i + 1) >> (uint64)(32 - sh));
+  }
+  return v;
+}
+
+fn __mettle_m_pow2f(e: int32) -> float32 {
+  return __mtl_f32_from_bits((uint32)(e + 127) << (uint32)23);
+}
+
+fn __mettle_m_reduce_pio2f(a: float32, r_out: float32*,
+                           r_lo: float32*) -> int32 {
+  if (a < 0.785398185253143) {
+    *r_out = a;
+    *r_lo = 0.0;
+    return 0;
+  }
+  var b: uint32 = __mtl_f32_bits(a);
+  var m: uint64 = (uint64)((b & (uint32)0x7FFFFF) | (uint32)0x800000);
+  var s: int64 = (int64)((b >> (uint32)23) & (uint32)255) - 151;
+  var mask: uint64 = (uint64)0xFFFFFFFF;
+  var p2: uint64 = m * __mettle_m_twobypi_bits(s + 64);
+  var p1: uint64 = m * __mettle_m_twobypi_bits(s + 32);
+  var p0: uint64 = m * __mettle_m_twobypi_bits(s);
+  var lo: uint64 = p2 & mask;
+  var mid: uint64 = (p1 & mask) + (p2 >> (uint64)32);
+  var hi: uint64 = (p0 + (p1 >> (uint64)32) + (mid >> (uint64)32)) & mask;
+  mid = mid & mask;
+  var q: int32 = (int32)(hi >> (uint64)30);
+  var g: uint64 = ((hi & (uint64)0x3FFFFFFF) << (uint64)32) | mid;
+  var tail: uint64 = lo;
+  var negative: bool = false;
+  if ((g >> (uint64)61) != (uint64)0) {
+    q = q + 1;
+    g = ((uint64)1 << (uint64)62) - g;
+    tail = ((uint64)0 - tail) & mask;
+    if (tail != (uint64)0) { g = g - (uint64)1; }
+    negative = true;
+  }
+  var n: int32 = 0;
+  while ((g >> (uint64)61) == (uint64)0 && n < 60) {
+    g = (g << (uint64)1) | ((tail >> (uint64)31) & (uint64)1);
+    tail = (tail << (uint64)1) & mask;
+    n = n + 1;
+  }
+  var prod: uint64 = (g >> (uint64)30) * (uint64)0xc90fdaa2;
+  var top: uint64 = prod >> (uint64)40;
+  var low24: uint64 = (prod >> (uint64)16) & (uint64)0xFFFFFF;
+  var scale: float32 = __mettle_m_pow2f(-23 - n);
+  var r_hi: float32 = (float32)(int32)top * scale;
+  var lo_part: float32 = ((float32)(int32)low24
+                          * 5.9604644775390625e-08) * scale;
+  var r: float32 = r_hi + lo_part;
+  var r_tail: float32 = lo_part - (r - r_hi);
+  if (negative) {
+    r = -r;
+    r_tail = -r_tail;
+  }
+  *r_out = r;
+  *r_lo = r_tail;
+  return q & 3;
+}
+
+fn __mettle_m_two_prodf(a: float32, b: float32, lo: float32*) -> float32 {
+  var p: float32 = a * b;
+  var ca: float32 = a * 4097.0;
+  var ah: float32 = ca - (ca - a);
+  var al: float32 = a - ah;
+  var cb: float32 = b * 4097.0;
+  var bh: float32 = cb - (cb - b);
+  var bl: float32 = b - bh;
+  *lo = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+  return p;
+}
+
+fn __mettle_m_sin_kernelf(r: float32, r_lo: float32, lo: float32*) -> float32 {
+  var z: float32 = r * r;
+  var p: float32 = -2.5052108385441718e-08;
+  p = p * z + 2.7557319223985893e-06;
+  p = p * z - 1.9841269841269841e-04;
+  p = p * z + 8.3333333333333332e-03;
+  p = p * z - 1.6666666666666666e-01;
+  *lo = r_lo - (0.5 * z) * r_lo + (r * z) * p;
+  return r;
+}
+
+fn __mettle_m_cos_kernelf(r: float32, r_lo: float32, lo: float32*) -> float32 {
+  var z_lo: float32 = 0.0;
+  var z: float32 = __mettle_m_two_prodf(r, r, &z_lo);
+  var c: float32 = 2.08767569878681e-09;
+  c = c * z - 2.755731922398589e-07;
+  c = c * z + 2.48015873015873e-05;
+  c = c * z - 1.388888888888889e-03;
+  c = c * z + 4.1666666666666664e-02;
+  var hz: float32 = 0.5 * z;
+  var w: float32 = 1.0 - hz;
+  *lo = (((1.0 - w) - hz) - 0.5 * z_lo - r * r_lo) + (z * z) * c;
+  return w;
+}
+
+fn __mettle_m_div_pairf(nh: float32, nl: float32, dh: float32,
+                        dl: float32) -> float32 {
+  var d: float32 = dh + dl;
+  var t: float32 = (nh + nl) / d;
+  var p_lo: float32 = 0.0;
+  var p: float32 = __mettle_m_two_prodf(t, dh, &p_lo);
+  var res: float32 = (((nh - p) - p_lo) + nl) - t * dl;
+  return t + res / d;
+}
+
+fn __mettle_m_sincosf(x: float32, shift: int32) -> float32 {
+  if (x != x) { return x; }
+  var a: float32 = __mettle_m_fabsf(x);
+  if (a > 3.4028234663852886e38) { return a - a; }
+  var r: float32 = 0.0;
+  var r_lo: float32 = 0.0;
+  var q: int32 = __mettle_m_reduce_pio2f(a, &r, &r_lo);
+  var k: int32 = (q + shift) & 3;
+  var lo: float32 = 0.0;
+  var v: float32 = 0.0;
+  if ((k & 1) == 0) {
+    v = __mettle_m_sin_kernelf(r, r_lo, &lo);
+  } else {
+    v = __mettle_m_cos_kernelf(r, r_lo, &lo);
+  }
+  v = v + lo;
+  if ((k & 2) != 0) { v = -v; }
+  if (shift == 0 && (__mtl_f32_bits(x) >> (uint32)31) != (uint32)0) { v = -v; }
+  return v;
+}
+
+export fn __mettle_m_sinf(x: float32) -> float32 {
+  return __mettle_m_sincosf(x, 0);
+}
+
+export fn __mettle_m_cosf(x: float32) -> float32 {
+  return __mettle_m_sincosf(x, 1);
+}
+
+export fn __mettle_m_tanf(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var a: float32 = __mettle_m_fabsf(x);
+  if (a > 3.4028234663852886e38) { return a - a; }
+  var r: float32 = 0.0;
+  var r_lo: float32 = 0.0;
+  var q: int32 = __mettle_m_reduce_pio2f(a, &r, &r_lo);
+  var s_lo: float32 = 0.0;
+  var sn: float32 = __mettle_m_sin_kernelf(r, r_lo, &s_lo);
+  var c_lo: float32 = 0.0;
+  var cs: float32 = __mettle_m_cos_kernelf(r, r_lo, &c_lo);
+  var t: float32 = 0.0;
+  if ((q & 1) == 0) {
+    t = __mettle_m_div_pairf(sn, s_lo, cs, c_lo);
+  } else {
+    t = -__mettle_m_div_pairf(cs, c_lo, sn, s_lo);
+  }
+  if ((__mtl_f32_bits(x) >> (uint32)31) != (uint32)0) { t = -t; }
+  return t;
+}
+
+fn __mettle_m_expm1_kernelf(r: float32, r_lo: float32) -> float32 {
+  var q: float32 = 2.4801587642822415e-05;
+  q = q * r + 1.9841270114620868e-04;
+  q = q * r + 1.3888889225199819e-03;
+  q = q * r + 8.3333337679505348e-03;
+  q = q * r + 4.1666667908430099e-02;
+  q = q * r + 1.6666667163372040e-01;
+  q = q * r + 0.5;
+  var zl: float32 = 0.0;
+  var zh: float32 = __mettle_m_two_prodf(r, r, &zl);
+  q = q * zh + 0.5 * zl;
+  return r_lo + (r_lo * ((r + q) + 0.5 * r_lo) + q);
+}
+
+fn __mettle_m_round_intf(x: float32) -> int32 {
+  return (int32)(if (x < 0.0) x - 0.5 else x + 0.5);
+}
+
+export fn __mettle_m_exp2f(x: float32) -> float32 {
+  if (x != x) { return x; }
+  if (x >= 128.0) { return __mtl_f32_from_bits((uint32)0x7F800000); }
+  if (x <= -150.0) { return 0.0; }
+  var k: int32 = __mettle_m_round_intf(x);
+  var r: float32 = x - (float32)k;
+  var t_lo: float32 = 0.0;
+  var t: float32 = __mettle_m_two_prodf(r, 0.6931471824645996, &t_lo);
+  t_lo = t_lo + r * -1.904654299957768e-09;
+  var c: float32 = __mettle_m_expm1_kernelf(t, t_lo);
+  var a: float32 = 1.0 + t;
+  var b: float32 = t - (a - 1.0);
+  return __mettle_m_scalef(a + (b + c), k);
+}
+
+fn __mettle_m_expm1_partsf(x: float32, lo_out: float32*) -> float32 {
+  var k: int32 = 0;
+  var r: float32 = x;
+  var r_lo: float32 = 0.0;
+  if (x > 0.3465735912322998 || x < -0.3465735912322998) {
+    k = __mettle_m_round_intf(x * 1.4426950408889634);
+    var kf: float32 = (float32)k;
+    r = x - kf * 0.693145751953125;
+    r_lo = kf * -1.428606765330187e-06;
+  }
+  var c: float32 = __mettle_m_expm1_kernelf(r, r_lo);
+  if (k == 0) {
+    *lo_out = c;
+    return r;
+  }
+  var a: float32 = 1.0 + r;
+  var lo: float32 = (r - (a - 1.0)) + c;
+  var sc: float32 = __mettle_m_pow2f(k);
+  var big: float32 = a * sc;
+  var p: float32 = big - 1.0;
+  var bb: float32 = p - big;
+  *lo_out = ((big - (p - bb)) + (-1.0 - bb)) + lo * sc;
+  return p;
+}
+
+export fn __mettle_m_expm1f(x: float32) -> float32 {
+  if (x != x || x == 0.0) { return x; }
+  if (x >= 88.72283935546875) {
+    return __mtl_f32_from_bits((uint32)0x7F800000);
+  }
+  if (x < -17.5) { return -1.0; }
+  var lo: float32 = 0.0;
+  if (x > 86.0) {
+    var k: int32 = 0;
+    var a: float32 = __mettle_m_exp_partsf(x, &k, &lo);
+    return __mettle_m_scalef(a + lo, k);
+  }
+  var hi: float32 = __mettle_m_expm1_partsf(x, &lo);
+  return hi + lo;
+}
+
+fn __mettle_m_exp_partsf(x: float32, k_out: int32*,
+                         lo_out: float32*) -> float32 {
+  var k: int32 = __mettle_m_round_intf(x * 1.4426950408889634);
+  var kf: float32 = (float32)k;
+  var r: float32 = x - kf * 0.693145751953125;
+  var r_lo: float32 = kf * -1.428606765330187e-06;
+  var c: float32 = __mettle_m_expm1_kernelf(r, r_lo);
+  var a: float32 = 1.0 + r;
+  *lo_out = (r - (a - 1.0)) + c;
+  *k_out = k;
+  return a;
+}
+
+fn __mettle_m_log_reducef(x: float32, e_out: int32*) -> float32 {
+  var b: uint32 = __mtl_f32_bits(x);
+  var e: int32 = 0;
+  if (b < (uint32)0x00800000) {
+    b = __mtl_f32_bits(x * 8388608.0);
+    e = -23;
+  }
+  e = e + (int32)(b >> (uint32)23) - 127;
+  var mb: uint32 = (b & (uint32)0x007FFFFF) | (uint32)0x3F800000;
+  if (mb > (uint32)0x3FB504F3) {
+    mb = mb - (uint32)0x00800000;
+    e = e + 1;
+  }
+  *e_out = e;
+  return __mtl_f32_from_bits(mb) - 1.0;
+}
+
+fn __mettle_m_log_polyf(z: float32) -> float32 {
+  var r: float32 = 0.2222222238779068;
+  r = r * z + 0.2857142984867096;
+  r = r * z + 0.4000000059604645;
+  r = r * z + 0.6666666865348816;
+  return r * z;
+}
+
+fn __mettle_m_log_specialf(x: float32, out: float32*) -> bool {
+  if (x != x) {
+    *out = x;
+    return true;
+  }
+  if (x < 0.0) {
+    *out = __mtl_f32_from_bits((uint32)0x7FC00000);
+    return true;
+  }
+  if (x == 0.0) {
+    *out = __mtl_f32_from_bits((uint32)0xFF800000);
+    return true;
+  }
+  if (__mtl_f32_bits(x) >= (uint32)0x7F800000) {
+    *out = x;
+    return true;
+  }
+  return false;
+}
+
+fn __mettle_m_log_hilof(x: float32, e_out: int32*,
+                        lo_out: float32*) -> float32 {
+  var f: float32 = __mettle_m_log_reducef(x, e_out);
+  var s: float32 = f / (2.0 + f);
+  var hfsq: float32 = 0.5 * f * f;
+  var r: float32 = __mettle_m_log_polyf(s * s);
+  var hi: float32 = __mtl_f32_from_bits(__mtl_f32_bits(f - hfsq)
+                                        & (uint32)0xFFFFF000);
+  *lo_out = ((f - hi) - hfsq) + s * (hfsq + r);
+  return hi;
+}
+
+export fn __mettle_m_log2f(x: float32) -> float32 {
+  var sp: float32 = 0.0;
+  if (__mettle_m_log_specialf(x, &sp)) { return sp; }
+  var e: int32 = 0;
+  var lo: float32 = 0.0;
+  var hi: float32 = __mettle_m_log_hilof(x, &e, &lo);
+  var ef: float32 = (float32)e;
+  var small: float32 = (lo + hi) * 3.1222839606925845e-04 + lo * 1.4423828125;
+  var big: float32 = hi * 1.4423828125;
+  var sum: float32 = ef + big;
+  var bb: float32 = sum - ef;
+  var err: float32 = (ef - (sum - bb)) + (big - bb);
+  return sum + (err + small);
+}
+
+export fn __mettle_m_log10f(x: float32) -> float32 {
+  var sp: float32 = 0.0;
+  if (__mettle_m_log_specialf(x, &sp)) { return sp; }
+  var e: int32 = 0;
+  var lo: float32 = 0.0;
+  var hi: float32 = __mettle_m_log_hilof(x, &e, &lo);
+  var ef: float32 = (float32)e;
+  var small: float32 = ef * 4.605039066518657e-06 + (lo
+      + hi) * 9.038033749675378e-05 + lo * 0.4342041015625;
+  var a: float32 = ef * 0.301025390625;
+  var big: float32 = hi * 0.4342041015625;
+  var sum: float32 = a + big;
+  var bb: float32 = sum - a;
+  var err: float32 = (a - (sum - bb)) + (big - bb);
+  return sum + (err + small);
+}
+
+export fn __mettle_m_log1pf(x: float32) -> float32 {
+  if (x != x || x == 0.0) { return x; }
+  if (x < -1.0) { return __mtl_f32_from_bits((uint32)0x7FC00000); }
+  if (x == -1.0) { return __mtl_f32_from_bits((uint32)0xFF800000); }
+  if (__mtl_f32_bits(x) == (uint32)0x7F800000) { return x; }
+  var f: float32 = x;
+  var c: float32 = 0.0;
+  var e: int32 = 0;
+  if (x < -0.2928932309150696 || x > 0.41421353816986084) {
+    var u: float32 = 1.0 + x;
+    if (u >= 2.0) {
+      c = (1.0 - (u - x)) / u;
+    } else {
+      c = (x - (u - 1.0)) / u;
+    }
+    f = __mettle_m_log_reducef(u, &e);
+  }
+  var s: float32 = f / (2.0 + f);
+  var hfsq: float32 = 0.5 * f * f;
+  var r: float32 = __mettle_m_log_polyf(s * s);
+  var ef: float32 = (float32)e;
+  return ef * 0.693145751953125 -
+         ((hfsq - (s * (hfsq + r) + (ef * 1.428606765330187e-06 + c))) - f);
+}
+
+fn __mettle_m_atan_polyf(z: float32) -> float32 {
+  var p: float32 = 0.04507177695631981;
+  p = p * z - 0.08360624313354492;
+  p = p * z + 0.11023858934640884;
+  p = p * z - 0.14280322194099426;
+  p = p * z + 0.19999845325946808;
+  p = p * z - 0.3333333134651184;
+  return p * z;
+}
+
+fn __mettle_m_atan_kernelf(a: float32, a_lo: float32,
+                           lo_out: float32*) -> float32 {
+  var base_hi: float32 = 0.0;
+  var base_lo: float32 = 0.0;
+  var t: float32 = a;
+  var t_lo: float32 = a_lo;
+  if (a >= 2.4375) {
+    t = -1.0 / a;
+    t_lo = a_lo / (a * a);
+    base_hi = 1.5707963705062866;
+    base_lo = -4.371138828673793e-08;
+  } else if (a >= 1.1875) {
+    t = (a - 1.5) / (1.0 + 1.5 * a);
+    t_lo = a_lo / (1.0 + a * a);
+    base_hi = 0.9827937483787537;
+    base_lo = -2.5131424052915463e-08;
+  } else if (a >= 0.6875) {
+    t = (a - 1.0) / (a + 1.0);
+    t_lo = a_lo / (1.0 + a * a);
+    base_hi = 0.7853981852531433;
+    base_lo = -2.1855694143368964e-08;
+  } else if (a >= 0.4375) {
+    t = (2.0 * a - 1.0) / (2.0 + a);
+    t_lo = a_lo / (1.0 + a * a);
+    base_hi = 0.46364760398864746;
+    base_lo = 5.01215868808913e-09;
+  }
+  var rest: float32 = t * __mettle_m_atan_polyf(t * t) + (base_lo + t_lo);
+  if (base_hi == 0.0) {
+    *lo_out = rest;
+    return t;
+  }
+  var sum: float32 = base_hi + t;
+  var bb: float32 = sum - base_hi;
+  *lo_out = ((base_hi - (sum - bb)) + (t - bb)) + rest;
+  return sum;
+}
+
+export fn __mettle_m_atanf(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var a: float32 = __mettle_m_fabsf(x);
+  var r: float32 = 0.0;
+  if (a < 0.000244140625) { return x; }
+  if (a > 67108864.0) {
+    r = 1.5707963705062866;
+  } else {
+    var lo: float32 = 0.0;
+    var hi: float32 = __mettle_m_atan_kernelf(a, 0.0, &lo);
+    r = hi + lo;
+  }
+  if (x < 0.0) { return -r; }
+  return r;
+}
+
+export fn __mettle_m_atan2f(y: float32, x: float32) -> float32 {
+  if (x != x || y != y) { return x + y; }
+  var by: uint32 = __mtl_f32_bits(y);
+  var bx: uint32 = __mtl_f32_bits(x);
+  var ny: bool = (by >> (uint32)31) != (uint32)0;
+  var nx: bool = (bx >> (uint32)31) != (uint32)0;
+  var ay: uint32 = by & (uint32)0x7FFFFFFF;
+  var ax: uint32 = bx & (uint32)0x7FFFFFFF;
+  var r: float32 = 0.0;
+  if (ay == (uint32)0) {
+    if (nx) {
+      r = 3.1415927410125732;
+    } else {
+      r = 0.0;
+    }
+  } else if (ax == (uint32)0) {
+    r = 1.5707963705062866;
+  } else if (ax == (uint32)0x7F800000) {
+    if (ay == (uint32)0x7F800000) {
+      if (nx) {
+        r = 2.356194496154785;
+      } else {
+        r = 0.7853981852531433;
+      }
+    } else {
+      if (nx) {
+        r = 3.1415927410125732;
+      } else {
+        r = 0.0;
+      }
+    }
+  } else if (ay == (uint32)0x7F800000) {
+    r = 1.5707963705062866;
+  } else {
+    var fx: float32 = __mtl_f32_from_bits(ax);
+    var fy: float32 = __mtl_f32_from_bits(ay);
+    var ex: int32 = (int32)(ax >> (uint32)23);
+    var ey: int32 = (int32)(ay >> (uint32)23);
+    if ((ex == 0 || ey == 0) && ex < 100 && ey < 100) {
+      fx = fx * 16777216.0;
+      fy = fy * 16777216.0;
+      ex = (int32)(__mtl_f32_bits(fx) >> (uint32)23);
+      ey = (int32)(__mtl_f32_bits(fy) >> (uint32)23);
+    }
+    if (ey - ex > 28) {
+      r = 1.5707963705062866;
+    } else if (ex - ey > 28) {
+      if (nx) {
+        r = 3.1415927410125732;
+      } else {
+        r = __mtl_f32_from_bits(ay) / __mtl_f32_from_bits(ax);
+      }
+    } else {
+      var sc: float32 = __mtl_f32_from_bits((uint32)(254 - ex) << (uint32)23);
+      fx = fx * sc;
+      fy = fy * sc;
+      var q: float32 = fy / fx;
+      var p_lo: float32 = 0.0;
+      var p: float32 = __mettle_m_two_prodf(q, fx, &p_lo);
+      var q_lo: float32 = ((fy - p) - p_lo) / fx;
+      var lo: float32 = 0.0;
+      var hi: float32 = __mettle_m_atan_kernelf(q, q_lo, &lo);
+      if (nx) {
+        r = __mettle_m_sub_from_constf(3.1415927410125732,
+                                       -8.742277657347586e-08, hi, lo);
+      } else {
+        r = hi + lo;
+      }
+    }
+  }
+  if (ny) { return -r; }
+  return r;
+}
+
+fn __mettle_m_asin_polyf(z: float32) -> float32 {
+  var p: float32 = 0.037565186619758606;
+  p = p * z + 0.014402614906430244;
+  p = p * z + 0.03181760758161545;
+  p = p * z + 0.04451572149991989;
+  p = p * z + 0.07500510662794113;
+  p = p * z + 0.16666659712791443;
+  return p * z;
+}
+
+fn __mettle_m_asin_halff(a: float32, s_out: float32*) -> float32 {
+  var z: float32 = (1.0 - a) * 0.5;
+  var s: float32 = __mtl_sqrt(z);
+  *s_out = s;
+  if (z == 0.0) { return 0.0; }
+  var pl: float32 = 0.0;
+  var pp: float32 = __mettle_m_two_prodf(s, s, &pl);
+  var s_lo: float32 = ((z - pp) - pl) / (s + s);
+  return s * __mettle_m_asin_polyf(z) + s_lo;
+}
+
+fn __mettle_m_sub_from_constf(c_hi: float32, c_lo: float32, h: float32,
+                              l: float32) -> float32 {
+  var s: float32 = c_hi - h;
+  var bb: float32 = s - c_hi;
+  var e: float32 = (c_hi - (s - bb)) + (-h - bb);
+  return s + (e + (c_lo - l));
+}
+
+export fn __mettle_m_asinf(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var a: float32 = __mettle_m_fabsf(x);
+  if (a > 1.0) { return __mtl_f32_from_bits((uint32)0x7FC00000); }
+  if (a < 0.000244140625) { return x; }
+  var r: float32 = 0.0;
+  if (a < 0.5) {
+    r = a + a * __mettle_m_asin_polyf(a * a);
+  } else {
+    var s: float32 = 0.0;
+    var w: float32 = __mettle_m_asin_halff(a, &s);
+    r = __mettle_m_sub_from_constf(1.5707963705062866, -4.371138828673793e-08,
+                                   2.0 * s, 2.0 * w);
+  }
+  if (x < 0.0) { return -r; }
+  return r;
+}
+
+export fn __mettle_m_acosf(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var a: float32 = __mettle_m_fabsf(x);
+  if (a > 1.0) { return __mtl_f32_from_bits((uint32)0x7FC00000); }
+  if (a < 0.5) {
+    return __mettle_m_sub_from_constf(1.5707963705062866,
+                                      -4.371138828673793e-08, x, x
+                                      * __mettle_m_asin_polyf(x * x));
+  }
+  var s: float32 = 0.0;
+  var w: float32 = __mettle_m_asin_halff(a, &s);
+  if (x > 0.0) { return 2.0 * (s + w); }
+  return __mettle_m_sub_from_constf(3.1415927410125732, -8.742277657347586e-08,
+                                    2.0 * s, 2.0 * w);
+}
+
+fn __mettle_m_log_pairf(wh: float32, wl: float32, extra: int32) -> float32 {
+  var e: int32 = 0;
+  var lo: float32 = 0.0;
+  var hi: float32 = __mettle_m_log_hilof(wh, &e, &lo);
+  var ef: float32 = (float32)(e + extra);
+  var a: float32 = ef * 0.693145751953125;
+  var sum: float32 = a + hi;
+  var bb: float32 = sum - a;
+  var err: float32 = (a - (sum - bb)) + (hi - bb);
+  return sum + (err + (lo + (ef * 1.428606765330187e-06 + wl / wh)));
+}
+
+fn __mettle_m_sqrt_pairf(uh: float32, ul: float32,
+                         lo_out: float32*) -> float32 {
+  var s: float32 = __mtl_sqrt(uh);
+  var pl: float32 = 0.0;
+  var pp: float32 = __mettle_m_two_prodf(s, s, &pl);
+  *lo_out = (((uh - pp) - pl) + ul) / (s + s);
+  return s;
+}
+
+fn __mettle_m_add_pairf(a: float32, b: float32, lo_out: float32*) -> float32 {
+  var s: float32 = a + b;
+  var bb: float32 = s - a;
+  *lo_out = (a - (s - bb)) + (b - bb);
+  return s;
+}
+
+export fn __mettle_m_sinhf(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var a: float32 = __mettle_m_fabsf(x);
+  var r: float32 = 0.0;
+  if (a < 0.000244140625) { return x; }
+  if (a > 90.0) {
+    r = __mtl_f32_from_bits((uint32)0x7F800000);
+  } else if (a < 1.0) {
+    var z: float32 = a * a;
+    var p: float32 = 1.6059043836821613e-10;
+    p = p * z + 2.505210838544172e-08;
+    p = p * z + 2.7557319223985893e-06;
+    p = p * z + 1.984126984126984e-04;
+    p = p * z + 8.333333333333333e-03;
+    p = p * z + 1.6666666666666666e-01;
+    r = a + a * (z * p);
+  } else {
+    var k: int32 = 0;
+    var lo: float32 = 0.0;
+    var hi: float32 = __mettle_m_exp_partsf(a, &k, &lo);
+    if (a >= 12.0) {
+      r = __mettle_m_scalef(hi + lo, k - 1);
+    } else {
+      var k2: int32 = 0;
+      var lo2: float32 = 0.0;
+      var hi2: float32 = __mettle_m_exp_partsf(-a, &k2, &lo2);
+      var sc: float32 = __mettle_m_pow2f(k);
+      var sc2: float32 = __mettle_m_pow2f(k2);
+      var e: float32 = 0.0;
+      var sum: float32 = __mettle_m_add_pairf(hi * sc, -(hi2 * sc2), &e);
+      r = 0.5 * (sum + (e + (lo * sc - lo2 * sc2)));
+    }
+  }
+  if (x < 0.0) { return -r; }
+  return r;
+}
+
+export fn __mettle_m_coshf(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var a: float32 = __mettle_m_fabsf(x);
+  if (a < 0.000244140625) { return 1.0; }
+  if (a > 90.0) { return __mtl_f32_from_bits((uint32)0x7F800000); }
+  var k: int32 = 0;
+  var lo: float32 = 0.0;
+  var hi: float32 = __mettle_m_exp_partsf(a, &k, &lo);
+  if (a >= 12.0) { return __mettle_m_scalef(hi + lo, k - 1); }
+  var k2: int32 = 0;
+  var lo2: float32 = 0.0;
+  var hi2: float32 = __mettle_m_exp_partsf(-a, &k2, &lo2);
+  var sc: float32 = __mettle_m_pow2f(k);
+  var sc2: float32 = __mettle_m_pow2f(k2);
+  var e: float32 = 0.0;
+  var sum: float32 = __mettle_m_add_pairf(hi * sc, hi2 * sc2, &e);
+  return 0.5 * (sum + (e + (lo * sc + lo2 * sc2)));
+}
+
+export fn __mettle_m_tanhf(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var a: float32 = __mettle_m_fabsf(x);
+  var r: float32 = 1.0;
+  if (a < 0.000244140625) { return x; }
+  if (a < 9.125) {
+    var el: float32 = 0.0;
+    var eh: float32 = __mettle_m_expm1_partsf(a + a, &el);
+    var dl: float32 = 0.0;
+    var dh: float32 = __mettle_m_add_pairf(2.0, eh, &dl);
+    r = __mettle_m_div_pairf(eh, el, dh, dl + el);
+  }
+  if (x < 0.0) { return -r; }
+  return r;
+}
+
+export fn __mettle_m_asinhf(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var a: float32 = __mettle_m_fabsf(x);
+  var r: float32 = 0.0;
+  if (a < 0.000244140625) { return x; }
+  if (__mtl_f32_bits(a) == (uint32)0x7F800000) {
+    r = a;
+  } else if (a > 4096.0) {
+    r = __mettle_m_log_pairf(a, 0.0, 1);
+  } else {
+    var zl: float32 = 0.0;
+    var zh: float32 = __mettle_m_two_prodf(a, a, &zl);
+    var ul: float32 = 0.0;
+    var uh: float32 = __mettle_m_add_pairf(1.0, zh, &ul);
+    var sl: float32 = 0.0;
+    var sh: float32 = __mettle_m_sqrt_pairf(uh, ul + zl, &sl);
+    var wl: float32 = 0.0;
+    var wh: float32 = __mettle_m_add_pairf(a, sh, &wl);
+    r = __mettle_m_log_pairf(wh, wl + sl, 0);
+  }
+  if (x < 0.0) { return -r; }
+  return r;
+}
+
+export fn __mettle_m_acoshf(x: float32) -> float32 {
+  if (x != x) { return x; }
+  if (x < 1.0) { return __mtl_f32_from_bits((uint32)0x7FC00000); }
+  if (x == 1.0) { return 0.0; }
+  if (__mtl_f32_bits(x) == (uint32)0x7F800000) { return x; }
+  if (x > 4096.0) { return __mettle_m_log_pairf(x, 0.0, 1); }
+  var zl: float32 = 0.0;
+  var zh: float32 = __mettle_m_two_prodf(x, x, &zl);
+  var ul: float32 = 0.0;
+  var uh: float32 = __mettle_m_add_pairf(zh, -1.0, &ul);
+  var sl: float32 = 0.0;
+  var sh: float32 = __mettle_m_sqrt_pairf(uh, ul + zl, &sl);
+  var wl: float32 = 0.0;
+  var wh: float32 = __mettle_m_add_pairf(x, sh, &wl);
+  return __mettle_m_log_pairf(wh, wl + sl, 0);
+}
+
+export fn __mettle_m_atanhf(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var a: float32 = __mettle_m_fabsf(x);
+  if (a > 1.0) { return __mtl_f32_from_bits((uint32)0x7FC00000); }
+  var r: float32 = __mtl_f32_from_bits((uint32)0x7F800000);
+  if (a < 0.000244140625) { return x; }
+  if (a < 1.0) {
+    var dl: float32 = 0.0;
+    var dh: float32 = __mettle_m_add_pairf(1.0, -a, &dl);
+    var q: float32 = (a + a) / dh;
+    var pl: float32 = 0.0;
+    var pp: float32 = __mettle_m_two_prodf(q, dh, &pl);
+    var ql: float32 = (((a + a) - pp) - pl - q * dl) / dh;
+    var vl: float32 = 0.0;
+    var vh: float32 = __mettle_m_add_pairf(1.0, q, &vl);
+    r = 0.5 * __mettle_m_log_pairf(vh, vl + ql, 0);
+  }
+  if (x < 0.0) { return -r; }
+  return r;
+}
+
+export fn __mettle_m_cbrtf(x: float32) -> float32 {
+  var bx: uint32 = __mtl_f32_bits(x);
+  var ab: uint32 = bx & (uint32)0x7FFFFFFF;
+  if (ab == (uint32)0 || ab >= (uint32)0x7F800000) { return x + x; }
+  var adj: int32 = 0;
+  if (ab < (uint32)0x00800000) {
+    ab = __mtl_f32_bits(__mtl_f32_from_bits(ab) * 16777216.0);
+    adj = -8;
+  }
+  var e: int32 = (int32)(ab >> (uint32)23) - 127;
+  var q: int32 = if (e >= 0) e / 3 else -((2 - e) / 3);
+  var mb: uint32 = (ab & (uint32)0x7FFFFF) | ((uint32)(e - 3 * q
+                                                       + 127) << (uint32)23);
+  var m: float32 = __mtl_f32_from_bits(mb);
+  var t: float32 = __mtl_f32_from_bits(mb / (uint32)3 + (uint32)709958130);
+  t = (t + t + m / (t * t)) * 0.3333333432674408;
+  t = (t + t + m / (t * t)) * 0.3333333432674408;
+  t = (t + t + m / (t * t)) * 0.3333333432674408;
+  var sl: float32 = 0.0;
+  var sh: float32 = __mettle_m_two_prodf(t, t, &sl);
+  var cl: float32 = 0.0;
+  var ch: float32 = __mettle_m_two_prodf(sh, t, &cl);
+  var res: float32 = (ch - m) + (cl + sl * t);
+  t = t - res / (3.0 * sh);
+  var r: float32 = t * __mtl_f32_from_bits((uint32)(q + adj
+                                                    + 127) << (uint32)23);
+  return __mtl_f32_from_bits(__mtl_f32_bits(r) | (bx & (uint32)0x80000000));
+}
+
+export fn __mettle_m_hypotf(x: float32, y: float32) -> float32 {
+  var ax: uint32 = __mtl_f32_bits(x) & (uint32)0x7FFFFFFF;
+  var ay: uint32 = __mtl_f32_bits(y) & (uint32)0x7FFFFFFF;
+  if (ax == (uint32)0x7F800000 || ay == (uint32)0x7F800000) {
+    return __mtl_f32_from_bits((uint32)0x7F800000);
+  }
+  if (ax > (uint32)0x7F800000 || ay > (uint32)0x7F800000) { return x + y; }
+  if (ay > ax) {
+    var tmp: uint32 = ax;
+    ax = ay;
+    ay = tmp;
+  }
+  var a: float32 = __mtl_f32_from_bits(ax);
+  var b: float32 = __mtl_f32_from_bits(ay);
+  if (ay == (uint32)0) { return a; }
+  if ((int32)(ax >> (uint32)23) - (int32)(ay >> (uint32)23) > 25) {
+    return a + b;
+  }
+  var extra: int32 = 0;
+  if (ax < (uint32)0x0D800000) {
+    a = a * 1152921504606846976.0;
+    b = b * 1152921504606846976.0;
+    extra = -60;
+  }
+  var e: int32 = (int32)(__mtl_f32_bits(a) >> (uint32)23) - 127;
+  var sc: float32 = __mettle_m_pow2f_any(0 - e);
+  a = a * sc;
+  b = b * sc;
+  var al: float32 = 0.0;
+  var ah: float32 = __mettle_m_two_prodf(a, a, &al);
+  var bl: float32 = 0.0;
+  var bh: float32 = __mettle_m_two_prodf(b, b, &bl);
+  var sl: float32 = 0.0;
+  var sh: float32 = __mettle_m_add_pairf(ah, bh, &sl);
+  sl = sl + (al + bl);
+  var hl: float32 = 0.0;
+  var h: float32 = __mettle_m_sqrt_pairf(sh, sl, &hl);
+  var k: int32 = e + extra;
+  var r: float32 = h + hl;
+  if (k > 127) { return r * 1.7014118346046923e38 * __mettle_m_pow2f(k - 127); }
+  if (k < -126) { return (h + hl) * __mettle_m_pow2f_any(k); }
+  return r * __mettle_m_pow2f(k);
+}
+
+const __METTLE_M_POWF_C: float32[32] = [
+  1.0, 0.9552238583564758, 0.9275362491607666, 0.9014084339141846,
+  0.8767123222351074, 0.8533333539962769, 0.8311688303947449,
+  0.8101266026496887, 0.790123462677002, 0.7710843086242676, 0.7529411911964417,
+  0.7356321811676025, 0.7191011309623718, 0.7032967209815979,
+  0.6881720423698425, 0.6736842393875122, 0.6597937941551208,
+  0.6464646458625793, 0.6336633563041687, 0.6213592290878296,
+  0.6095238327980042, 0.5981308221817017, 0.5871559381484985,
+  0.5765765905380249, 0.5663716793060303, 0.5565217137336731,
+  0.5470085740089417, 0.5378151535987854, 0.5289255976676941,
+  0.5203251838684082, 0.5120000243186951, 1.0
+];
+
+const __METTLE_M_POWF_TH: float32[32] = [
+  0.0, 0.045809559524059296, 0.0752234011888504, 0.1037968099117279,
+  0.13157635927200317, 0.15860500931739807, 0.18492233753204346,
+  0.2105647474527359, 0.23556606471538544, 0.25995755195617676,
+  0.2837681472301483, 0.3070250451564789, 0.3297532796859741,
+  0.3519763946533203, 0.37371641397476196, 0.39499375224113464,
+  0.4158279299736023, 0.43623676896095276, 0.45623743534088135,
+  0.47584590315818787, 0.4950772225856781, 0.5139457583427429,
+  0.532464861869812, 0.5506470799446106, 0.5685047507286072, 0.5860490798950195,
+  0.6032907962799072, 0.620240330696106, 0.6369075179100037, 0.6533012986183167,
+  0.6694306135177612, 0.0
+];
+
+const __METTLE_M_POWF_TL: float32[32] = [
+  0.0, -2.0970045144785843e-10, 1.422285844654425e-09, 2.396367326795712e-09,
+  5.967296878850448e-09, -3.3551461608993804e-09, 1.893291079468895e-09,
+  -3.491095412755385e-09, -8.531991224636215e-10, 9.733652994725617e-09,
+  6.342722347341123e-09, -6.136276820001285e-09, -3.5580545176827627e-09,
+  3.3581486480471767e-09, -3.2498552737791897e-09, 1.3158897083087595e-08,
+  -4.096246009055449e-09, -1.2547121119865778e-09, 1.3973189716409706e-08,
+  -7.60144924782935e-09, 6.02794836268572e-09, 2.4424458899829915e-08,
+  -2.015950073541717e-08, 1.3793664876970979e-08, -1.1650648445993284e-08,
+  1.0743366196663828e-08, 5.7980820145075995e-09, 2.783301056297205e-08,
+  -1.3763417960888091e-08, 1.0647332793212172e-08, -7.072582075551281e-09, 0.0
+];
+
+fn __mettle_m_log2_pairf(x: float32, lo_out: float32*) -> float32 {
+  var b: uint32 = __mtl_f32_bits(x);
+  var e: int32 = 0;
+  if (b < (uint32)0x00800000) {
+    b = __mtl_f32_bits(x * 16777216.0);
+    e = -24;
+  }
+  e = e + (int32)(b >> (uint32)23) - 127;
+  var i: int32 = (int32)((b >> (uint32)18) & (uint32)31);
+  var m: float32 = __mtl_f32_from_bits((b & (uint32)0x7FFFFF)
+                                       | (uint32)0x3F800000);
+  if (i == 31) {
+    m = m * 0.5;
+    e = e + 1;
+  }
+  var c: float32 = __METTLE_M_POWF_C[i];
+  var pl: float32 = 0.0;
+  var ph: float32 = __mettle_m_two_prodf(m, c, &pl);
+  var rl: float32 = 0.0;
+  var rh: float32 = __mettle_m_add_pairf(ph - 1.0, pl, &rl);
+  var dl: float32 = 0.0;
+  var dh: float32 = __mettle_m_add_pairf(2.0, rh, &dl);
+  dl = dl + rl;
+  var uh: float32 = rh / dh;
+  var ql: float32 = 0.0;
+  var qh: float32 = __mettle_m_two_prodf(uh, dh, &ql);
+  var ul: float32 = (((rh - qh) - ql) + rl - uh * dl) / dh;
+  var z: float32 = uh * uh;
+  var tail: float32 = uh * z * (0.6666666865348816 + z * (0.4000000059604645
+      + z * 0.2857142984867096));
+  var sl: float32 = 0.0;
+  var sh: float32 = __mettle_m_add_pairf(__METTLE_M_POWF_TH[i], uh + uh, &sl);
+  sl = sl + (__METTLE_M_POWF_TL[i] + (ul + ul + tail));
+  var nh: float32 = sh + sl;
+  var nl: float32 = sl - (nh - sh);
+  var gl: float32 = 0.0;
+  var gh: float32 = __mettle_m_two_prodf(nh, 1.4426950216293335, &gl);
+  gl = gl + (nh * 1.925963033500011e-08 + nl * 1.4426950216293335);
+  var ef: float32 = (float32)e;
+  var hl: float32 = 0.0;
+  var hh: float32 = __mettle_m_add_pairf(ef, gh, &hl);
+  *lo_out = hl + gl;
+  return hh;
+}
+
+fn __mettle_m_is_intf(y: float32) -> int32 {
+  var a: uint32 = __mtl_f32_bits(y) & (uint32)0x7FFFFFFF;
+  if (a >= (uint32)0x4B800000) { return 2; }
+  if (a < (uint32)0x3F800000) { return 0; }
+  if (__mettle_m_truncf(y) != y) { return 0; }
+  var n: int32 = (int32)y;
+  if ((n & 1) != 0) { return 1; }
+  return 2;
+}
+
+export fn __mettle_m_powf(x: float32, y: float32) -> float32 {
+  var bx: uint32 = __mtl_f32_bits(x);
+  var by: uint32 = __mtl_f32_bits(y);
+  var ax: uint32 = bx & (uint32)0x7FFFFFFF;
+  var ay: uint32 = by & (uint32)0x7FFFFFFF;
+  var inf: float32 = __mtl_f32_from_bits((uint32)0x7F800000);
+  if (ay == (uint32)0 || x == 1.0) { return 1.0; }
+  if (ax > (uint32)0x7F800000 || ay > (uint32)0x7F800000) { return x + y; }
+  var yneg: bool = (by >> (uint32)31) != (uint32)0;
+  var xneg: bool = (bx >> (uint32)31) != (uint32)0;
+  var yint: int32 = __mettle_m_is_intf(y);
+  if (ay == (uint32)0x7F800000) {
+    if (ax == (uint32)0x3F800000) { return 1.0; }
+    if ((ax < (uint32)0x3F800000) == yneg) { return inf; }
+    return 0.0;
+  }
+  if (ax == (uint32)0 || ax == (uint32)0x7F800000) {
+    var big: bool = (ax == (uint32)0) == yneg;
+    var r: float32 = if (big) inf else 0.0;
+    if (xneg && yint == 1) { return -r; }
+    return r;
+  }
+  var neg: bool = false;
+  if (xneg) {
+    if (yint == 0) { return __mtl_f32_from_bits((uint32)0x7FC00000); }
+    neg = yint == 1;
+  }
+  var gl: float32 = 0.0;
+  var gh: float32 = __mettle_m_log2_pairf(__mtl_f32_from_bits(ax), &gl);
+  var wl: float32 = 0.0;
+  var wh: float32 = __mettle_m_two_prodf(y, gh, &wl);
+  wl = wl + y * gl;
+  var r: float32 = 0.0;
+  if (wh >= 128.0) {
+    r = inf;
+  } else if (wh <= -151.0) {
+    r = 0.0;
+  } else {
+    var k: int32 = __mettle_m_round_intf(wh);
+    var rl: float32 = 0.0;
+    var rh: float32 = __mettle_m_add_pairf(wh - (float32)k, wl, &rl);
+    var t_lo: float32 = 0.0;
+    var t: float32 = __mettle_m_two_prodf(rh, 0.6931471824645996, &t_lo);
+    t_lo = t_lo + (rh * -1.9046542121259336e-09 + rl * 0.6931471824645996);
+    var c: float32 = __mettle_m_expm1_kernelf(t, t_lo);
+    var a: float32 = 1.0 + t;
+    var bb: float32 = t - (a - 1.0);
+    r = __mettle_m_scalef(a + (bb + c), k);
+  }
+  if (neg) { return -r; }
+  return r;
+}

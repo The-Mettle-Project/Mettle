@@ -1,0 +1,63 @@
+import "std/io";
+
+var g_greeting: string = "global greeting";
+var g_empty: string = "";
+
+@noinline fn shout(s: string) -> string {
+  return s + "!";
+}
+
+@noinline fn count_byte(s: string, b: uint8) -> int64 {
+  var n: int64 = 0;
+  var i: uint64 = (uint64)0;
+  while (i < s.length) {
+    if (s[i] == b) {
+      n = n + 1;
+    }
+    i = i + (uint64)1;
+  }
+  return n;
+}
+
+@noinline fn word(n: int64) -> string {
+  if (n == 0) { return "zero"; }
+  if (n == 1) { return "one"; }
+  if (n == 2) { return "two"; }
+  return "many";
+}
+
+fn main() -> int32 {
+  var a: string = "abc";
+  var b: string = "def";
+  var ab: string = a + b;
+  println(ab);
+  println(shout(ab));
+  println("length of ab is {ab.length}");
+  var first: uint8 = ab[0];
+  var last: uint8 = ab[ab.length - (uint64)1];
+  println("first byte {first}, last byte {last}");
+
+  var same: string = "abc" + "def";
+  if (ab == same) { println("equal by contents"); }
+  if (ab != a) { println("different from abc"); }
+  if (a == "abc") { println("literal compares equal"); }
+  if (!(a == "abd")) { println("abd differs"); }
+  if (g_empty == "") { println("empty global is empty"); }
+  println(g_greeting);
+  println("greeting has {g_greeting.length} bytes");
+
+  var acc: string = "";
+  var i: int64 = 0;
+  while (i < 6) {
+    acc = acc + word(i % 4) + ",";
+    i = i + 1;
+  }
+  println(acc);
+  println("commas: {count_byte(acc, (uint8)44)}");
+
+  var n: int64 = 12345;
+  var label: string = "n={n} twice={n * 2} word={word(2)}";
+  println(label);
+  println("nested: {label.length} " + "tail");
+  return (int32)(acc.length + label.length);
+}

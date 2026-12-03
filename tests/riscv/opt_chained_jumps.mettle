@@ -1,0 +1,46 @@
+fn format(v: uint32, out: uint8*) -> int32 {
+  var tmp: uint8[12];
+  var n: int32 = 0;
+  if (v == 0) {
+    tmp[0] = 48;
+    n = 1;
+  }
+  while (v != 0) {
+    tmp[n] = (uint8)(48 + v % 10);
+    v = v / 10;
+    n += 1;
+  }
+  for i in 0..n { out[i] = tmp[n - 1 - i]; }
+  out[n] = 0;
+  return n;
+}
+
+fn parse(p: uint8*) -> uint32 {
+  var v: uint32 = 0;
+  while (*p >= 48 && *p <= 57) {
+    v = v * 10 + ((uint32)*p - 48);
+    p = p + 1;
+  }
+  return v;
+}
+
+@noinline fn rounds(start: uint32, count: int32) -> uint32 {
+  var text: uint8[16];
+  var seed: uint32 = start;
+  var acc: uint32 = 0;
+  for r in 0..count {
+    seed = seed * 1664525 + 1013904223;
+    var value: uint32 = seed >> (uint32)(r & 15);
+    var n: int32 = format(value, &text[0]);
+    var back: uint32 = parse(&text[0]);
+    if (back != value) { return 1000; }
+    acc = acc * 131 + (uint32)n + (uint32)text[0];
+  }
+  return acc % 251;
+}
+
+fn main() -> int32 {
+  if (rounds(9002, 300) != 235) { return 1; }
+  if (rounds(7, 0) != 0) { return 2; }
+  return 0;
+}

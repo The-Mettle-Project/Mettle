@@ -1,0 +1,39 @@
+struct Slot {
+  run: fn(Slot*, uint32) -> void;
+  hits: uint32;
+}
+
+var pool: Slot[2];
+var g_first: Slot* = 0;
+var g_count: int32 = 0;
+
+fn bump(s: Slot*, by: uint32) {
+  s.hits = s.hits + by;
+}
+
+fn slots_begin(first: Slot*, count: int32) {
+  g_first = first;
+  g_count = count;
+}
+
+fn slots_kind() -> int32 { return 7; }
+
+fn slots_pass() -> int32 {
+  var i: int32 = 0;
+  var ran: int32 = 0;
+  while (i < g_count) {
+    var t: Slot* = &g_first[i];
+    if (t.run != 0) {
+      t.run(t, (uint32)slots_kind());
+      ran = ran + 1;
+    }
+    i = i + 1;
+  }
+  return ran;
+}
+
+fn main() -> int32 {
+  pool[1].run = bump;
+  slots_begin(&pool[0], 2);
+  return slots_pass() + (int32)pool[1].hits;
+}

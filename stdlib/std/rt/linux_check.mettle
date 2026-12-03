@@ -1,0 +1,39 @@
+import "std/rt/linux";
+
+fn mettle_linux_complain(text: cstring) {
+  mettle_linux_write_all((int64)2, (uint8*)text, mettle_linux_strlen(text));
+}
+
+export fn mettle_crash_panic(message: rawptr, length: uint64) {
+  mettle_linux_complain("panic: ");
+  mettle_linux_write_all((int64)2, (uint8*)message, (int64)length);
+  mettle_linux_complain("\n");
+  mettle_linux_exit(1);
+}
+
+export fn mettle_crash_trap_ex(kind: uint32, message: cstring, first: uint64,
+                               second: uint64) {
+  if (kind == (uint32)5) {
+    mettle_check_divide();
+  }
+  if (message != 0) {
+    mettle_linux_puts(message);
+    mettle_linux_puts("  rebuild with -s for the file, line and stack trace");
+  }
+  mettle_linux_exit(1);
+}
+
+export fn mettle_check_null() {
+  mettle_crash_trap_ex((uint32)1, "Fatal error: null pointer dereference",
+                       (uint64)0, (uint64)0);
+}
+
+export fn mettle_check_bounds() {
+  mettle_crash_trap_ex((uint32)2, "Fatal error: array index out of bounds",
+                       (uint64)0, (uint64)0);
+}
+
+export fn mettle_check_divide() {
+  mettle_linux_complain("Fatal error: integer divide by zero\n");
+  mettle_linux_exit(136);
+}

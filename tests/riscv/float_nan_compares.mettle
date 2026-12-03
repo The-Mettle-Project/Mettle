@@ -1,0 +1,121 @@
+@noinline fn f64v(bits: uint64) -> float64 {
+  return __mtl_f64_from_bits((int64)bits);
+}
+
+@noinline fn f32v(bits: uint32) -> float32 { return __mtl_f32_from_bits(bits); }
+
+@noinline fn mix(h: uint64, v: uint64) -> uint64 { return h * 1000003 + v; }
+
+@noinline fn cmp64(h: uint64, a: float64, b: float64) -> uint64 {
+  var r: uint64 = h;
+  r = mix(r, (uint64)(a < b));
+  r = mix(r, (uint64)(a <= b));
+  r = mix(r, (uint64)(a > b));
+  r = mix(r, (uint64)(a >= b));
+  r = mix(r, (uint64)(a == b));
+  r = mix(r, (uint64)(a != b));
+  if (a < b) { r = mix(r, 3); }
+  if (a <= b) { r = mix(r, 5); }
+  if (a > b) { r = mix(r, 7); }
+  if (a >= b) { r = mix(r, 11); }
+  if (a == b) { r = mix(r, 13); }
+  if (a != b) { r = mix(r, 17); }
+  if (!(a < b)) { r = mix(r, 19); }
+  if (!(a >= b)) { r = mix(r, 23); }
+  return r;
+}
+
+@noinline fn cmp32(h: uint64, a: float32, b: float32) -> uint64 {
+  var r: uint64 = h;
+  r = mix(r, (uint64)(a < b));
+  r = mix(r, (uint64)(a <= b));
+  r = mix(r, (uint64)(a > b));
+  r = mix(r, (uint64)(a >= b));
+  r = mix(r, (uint64)(a == b));
+  r = mix(r, (uint64)(a != b));
+  if (a < b) { r = mix(r, 3); }
+  if (a <= b) { r = mix(r, 5); }
+  if (a > b) { r = mix(r, 7); }
+  if (a >= b) { r = mix(r, 11); }
+  if (a == b) { r = mix(r, 13); }
+  if (a != b) { r = mix(r, 17); }
+  if (!(a < b)) { r = mix(r, 19); }
+  if (!(a >= b)) { r = mix(r, 23); }
+  return r;
+}
+
+@noinline fn convert(h: uint64, x: float64) -> uint64 {
+  var r: uint64 = h;
+  if (x > -129.0 && x < 128.0) { r = mix(r, (uint64)(int8)x); }
+  if (x > -1.0 && x < 256.0) { r = mix(r, (uint64)(uint8)x); }
+  if (x > -32769.0 && x < 32768.0) { r = mix(r, (uint64)(int16)x); }
+  if (x > -1.0 && x < 65536.0) { r = mix(r, (uint64)(uint16)x); }
+  if (x > -2147483649.0 && x < 2147483648.0) { r = mix(r, (uint64)(int32)x); }
+  if (x > -1.0 && x < 4294967296.0) { r = mix(r, (uint64)(uint32)x); }
+  if (x >= -9223372036854775808.0 && x < 9223372036854775808.0) {
+    r = mix(r, (uint64)(int64)x);
+  }
+  if (x > -1.0 && x < 18446744073709551616.0) { r = mix(r, (uint64)x); }
+  var y: float32 = (float32)x;
+  if (y > -2147483649.0 && y < 2147483648.0) { r = mix(r, (uint64)(int32)y); }
+  if (y > -1.0 && y < 4294967296.0) { r = mix(r, (uint64)(uint32)y); }
+  if (y > -1.0 && y < 18446744073709551616.0) { r = mix(r, (uint64)y); }
+  return r;
+}
+
+fn main() -> int32 {
+  var d: uint64[12];
+  d[0] = 9221120237041090560;
+  d[1] = 18444492273895866368;
+  d[2] = 9218868437227405313;
+  d[3] = 9218868437227405312;
+  d[4] = 18442240474082181120;
+  d[5] = 0;
+  d[6] = 9223372036854775808;
+  d[7] = 1;
+  d[8] = 4607182418800017408;
+  d[9] = 13830554455654793216;
+  d[10] = 9218868437227405311;
+  d[11] = 4503599627370495;
+  var s: uint32[12];
+  s[0] = 2143289344;
+  s[1] = 4290772992;
+  s[2] = 2139095041;
+  s[3] = 2139095040;
+  s[4] = 4286578688;
+  s[5] = 0;
+  s[6] = 2147483648;
+  s[7] = 1;
+  s[8] = 1065353216;
+  s[9] = 3212836864;
+  s[10] = 2139095039;
+  s[11] = 8388607;
+  var h: uint64 = 7;
+  for i in 0..12 {
+    for j in 0..12 {
+      h = cmp64(h, f64v(d[i]), f64v(d[j]));
+      h = cmp32(h, f32v(s[i]), f32v(s[j]));
+    }
+  }
+  var c: float64[16];
+  c[0] = 127.9;
+  c[1] = -128.9;
+  c[2] = 255.5;
+  c[3] = -0.5;
+  c[4] = 32767.75;
+  c[5] = -32768.25;
+  c[6] = 65535.5;
+  c[7] = 2147483647.5;
+  c[8] = -2147483648.5;
+  c[9] = 4294967295.5;
+  c[10] = 9223372036854774784.0;
+  c[11] = -9223372036854775808.0;
+  c[12] = 18446744073709549568.0;
+  c[13] = 9223372036854775808.0;
+  c[14] = 4503599627370497.5;
+  c[15] = -0.0;
+  for k in 0..16 {
+    h = convert(h, c[k]);
+  }
+  return (int32)((h ^ (h >> 32)) & 255);
+}

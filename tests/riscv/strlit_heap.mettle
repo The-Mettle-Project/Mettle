@@ -1,0 +1,20 @@
+@noinline fn join(a: string, b: string) -> string {
+  return a + "-" + b;
+}
+
+fn main() -> int32 {
+  var score: int32 = 0;
+  var ab: string = join("left", "right");
+  if (ab == "left-right") { score = score + 1; }
+  if (ab != "left-left") { score = score + 2; }
+  if ("" == "") { score = score + 4; }
+  var acc: string = "";
+  var i: int32 = 0;
+  while (i < 10) {
+    acc = acc + "xy";
+    i = i + 1;
+  }
+  if (acc.length == (uint64)20) { score = score + 8; }
+  if (acc[19] == (uint8)121) { score = score + 16; }
+  return score + (int32)ab.length;
+}

@@ -1,5 +1,6 @@
 #include "ir_optimize_internal.h"
 #include "../ir_verify.h"
+#include "codegen/target.h"
 #include "../../common.h"
 
 #include <time.h>
@@ -244,7 +245,130 @@ static MTLC_THREAD_LOCAL int g_scalar_target = 0;
 
 void ir_optimize_set_scalar_target(int enabled) { g_scalar_target = enabled; }
 
+static MTLC_THREAD_LOCAL int (*g_vector_gate)(const IRFunction *,
+                                             const IRInstruction *) = NULL;
+static MTLC_THREAD_LOCAL const IRFunction *g_vector_declined_fn = NULL;
+static MTLC_THREAD_LOCAL const char *g_vector_declined_op = NULL;
+static MTLC_THREAD_LOCAL const IRFunction *g_vector_declined_fns[256];
+static MTLC_THREAD_LOCAL const char *g_vector_declined_ops[256];
+static MTLC_THREAD_LOCAL size_t g_vector_declined_lines[256];
+static MTLC_THREAD_LOCAL size_t g_vector_declined_count = 0;
+static MTLC_THREAD_LOCAL const char *g_vector_declined_whys[256];
+static MTLC_THREAD_LOCAL const char *(*g_vector_why)(void) = NULL;
+static MTLC_THREAD_LOCAL const char *g_vector_declined_why = NULL;
+
+void ir_optimize_set_vector_why(const char *(*why)(void)) {
+  g_vector_why = why;
+}
+
+const char *ir_optimize_vector_why(const IRFunction *function, size_t first,
+                                   size_t last) {
+  size_t i;
+  if (first == 0 && last == 0) {
+    return function && function == g_vector_declined_fn
+               ? g_vector_declined_why
+               : NULL;
+  }
+  for (i = 0; function && i < g_vector_declined_count; i++) {
+    if (g_vector_declined_fns[i] == function &&
+        g_vector_declined_lines[i] >= first &&
+        g_vector_declined_lines[i] <= last) {
+      return g_vector_declined_whys[i];
+    }
+  }
+  return NULL;
+}
+
+void ir_optimize_set_vector_gate(int (*ok)(const IRFunction *function,
+                                           const IRInstruction *instruction)) {
+  g_vector_gate = ok;
+  g_vector_declined_fn = NULL;
+  g_vector_declined_op = NULL;
+  g_vector_declined_count = 0;
+}
+
+int ir_optimize_vector_gate(void) { return g_vector_gate != NULL; }
+
+const char *ir_optimize_vector_declined(const IRFunction *function) {
+  return function && function == g_vector_declined_fn ? g_vector_declined_op
+                                                      : NULL;
+}
+
+const char *ir_optimize_vector_declined_within(const IRFunction *function,
+                                               size_t first, size_t last) {
+  size_t i;
+  for (i = 0; function && i < g_vector_declined_count; i++) {
+    if (g_vector_declined_fns[i] == function &&
+        g_vector_declined_lines[i] >= first &&
+        g_vector_declined_lines[i] <= last) {
+      return g_vector_declined_ops[i];
+    }
+  }
+  return NULL;
+}
+
+static void ir_vector_declined_note(const IRFunction *function,
+                                    const IRInstruction *in) {
+  size_t i;
+  g_vector_declined_fn = function;
+  g_vector_declined_op = ir_opcode_name(in->op);
+  g_vector_declined_why = g_vector_why ? g_vector_why() : NULL;
+  for (i = 0; i < g_vector_declined_count; i++) {
+    if (g_vector_declined_fns[i] == function &&
+        g_vector_declined_lines[i] == in->location.line) {
+      g_vector_declined_ops[i] = g_vector_declined_op;
+      g_vector_declined_whys[i] = g_vector_declined_why;
+      return;
+    }
+  }
+  if (g_vector_declined_count < 256) {
+    g_vector_declined_fns[g_vector_declined_count] = function;
+    g_vector_declined_whys[g_vector_declined_count] = g_vector_declined_why;
+    g_vector_declined_ops[g_vector_declined_count] = g_vector_declined_op;
+    g_vector_declined_lines[g_vector_declined_count++] = in->location.line;
+  }
+}
+
+static int ir_vector_gate_refuses(const IRFunction *function) {
+  size_t i;
+  for (i = 0; i < function->instruction_count; i++) {
+    const IRInstruction *in = &function->instructions[i];
+    if (!g_vector_gate(function, in)) {
+      ir_vector_declined_note(function, in);
+      return 1;
+    }
+  }
+  return 0;
+}
+
 int ir_optimize_scalar_target(void) { return g_scalar_target; }
+
+static MTLC_THREAD_LOCAL int g_compact_target = 0;
+
+void ir_optimize_set_compact_target(int enabled) { g_compact_target = enabled; }
+
+int ir_optimize_compact_target(void) { return g_compact_target; }
+
+static int ir_pass_grows_compact_code(const char *name) {
+  return name && strcmp(name, "inline_self_recursion") == 0;
+}
+
+static int ir_pass_is_vectorizer(const char *name);
+static int ir_pass_needs_vector_target(const char *name);
+
+static MTLC_THREAD_LOCAL int g_threaded_loops = 0;
+
+void ir_optimize_set_threaded_loops(int enabled) { g_threaded_loops = enabled; }
+
+static int ir_pass_held_back(const char *name) {
+  if (g_threaded_loops && name &&
+      strcmp(name, "parallelize_marked_loops") == 0) {
+    return 0;
+  }
+  return (g_scalar_target || g_vector_gate) &&
+         ir_pass_needs_vector_target(name) &&
+         !(g_vector_gate && ir_pass_is_vectorizer(name));
+}
 
 static int ir_pass_needs_vector_target(const char *name) {
   static const char *const VECTOR_PASSES[] = {
@@ -273,7 +397,10 @@ static int ir_pass_needs_vector_target(const char *name) {
 }
 
 int ir_pass_name_is_skipped(const char *pass_name) {
-  if (g_scalar_target && ir_pass_needs_vector_target(pass_name)) {
+  if (ir_pass_held_back(pass_name)) {
+    return 1;
+  }
+  if (g_compact_target && ir_pass_grows_compact_code(pass_name)) {
     return 1;
   }
   return ir_skip_spec_matches(NULL, pass_name);
@@ -289,7 +416,7 @@ int ir_pass_is_skipped(IROptPassId pass_id) {
   if (id_len <= 0) {
     return 0;
   }
-  if (g_scalar_target && ir_pass_needs_vector_target(ir_opt_pass_name(pass_id))) {
+  if (ir_pass_held_back(ir_opt_pass_name(pass_id))) {
     return 1;
   }
 
@@ -332,6 +459,12 @@ static int ir_pass_is_slp(const char *name) {
   return name && strncmp(name, "simd_slp_", 9) == 0;
 }
 
+static int ir_volatile_value_read(const IRInstruction *instruction) {
+  return instruction->dest.kind == IR_OPERAND_TEMP &&
+         (instruction->op == IR_OP_ASSIGN || instruction->op == IR_OP_BINARY ||
+          instruction->op == IR_OP_UNARY || instruction->op == IR_OP_CAST);
+}
+
 static unsigned long long ir_volatile_signature(const IRFunction *function) {
   unsigned long long signature = 1469598103934665603ULL;
   size_t i;
@@ -341,7 +474,14 @@ static unsigned long long ir_volatile_signature(const IRFunction *function) {
   for (i = 0; i < function->instruction_count; i++) {
     const IRInstruction *instruction = &function->instructions[i];
     unsigned long long token;
-    if (!instruction->is_volatile) {
+    if (!instruction->is_volatile ||
+        (instruction->op == IR_OP_DECLARE_LOCAL && mtlc_target_is_riscv())) {
+      continue;
+    }
+    if (mtlc_target_is_riscv() && ir_volatile_value_read(instruction)) {
+      token = (unsigned long long)IR_OP_ASSIGN * 131ULL +
+              (unsigned long long)instruction->alias_class * 17ULL;
+      signature = (signature ^ token) * 1099511628211ULL;
       continue;
     }
     token = (unsigned long long)instruction->op * 131ULL +
@@ -395,6 +535,15 @@ static int ir_run_named_pass(IRFunction *function, const IROptNamedPass *pass,
     return 1;
   }
 
+  IRVerifySnapshot *gate_snapshot = NULL;
+  if (g_vector_gate && ir_pass_is_vectorizer(pass->name)) {
+    gate_snapshot = ir_verify_snapshot_capture(function);
+    if (!gate_snapshot) {
+      ir_trace_pass_event(pass->name, "skipped", NULL, -1);
+      return 1;
+    }
+  }
+
   IRVerifySnapshot *verify_snapshot = ir_verify_snapshot_take(function);
 
   static MettleEnvOnce cache_audit;
@@ -420,6 +569,15 @@ static int ir_run_named_pass(IRFunction *function, const IROptNamedPass *pass,
     mettle_compiler_ice(failure_message);
   }
   ir_pass_time_end(pass->name, t0);
+  if (gate_snapshot) {
+    if (changed && ir_vector_gate_refuses(function)) {
+      ir_verify_snapshot_restore(function, gate_snapshot);
+      ir_function_touch(function);
+      ir_function_clear_cfg(function);
+      changed = 0;
+    }
+    ir_verify_snapshot_free(gate_snapshot);
+  }
   ir_explain_pass_end(function, pass->name, changed);
 
   if (changed) {
@@ -648,7 +806,9 @@ int ir_run_fixpoint_pass(IRFunction *function, IROptPassId pass_id,
     return 1;
   }
 
-  if (ir_pass_is_skipped(pass_id)) {
+  if (ir_pass_is_skipped(pass_id) ||
+      (mtlc_target_is_riscv() && ir_no_simd_enabled() &&
+       ir_pass_is_vectorizer(pass_name))) {
     ir_trace_pass_event(pass_name, "skipped", version, -1);
     clean_version[pass_id] = *version;
     ir_library_passes_after(function, pass_name);
@@ -667,6 +827,16 @@ int ir_run_fixpoint_pass(IRFunction *function, IROptPassId pass_id,
     return 1;
   }
 
+  IRVerifySnapshot *gate_snapshot = NULL;
+  if (g_vector_gate && ir_pass_is_vectorizer(pass_name)) {
+    gate_snapshot = ir_verify_snapshot_capture(function);
+    if (!gate_snapshot) {
+      ir_trace_pass_event(pass_name, "skipped", version, -1);
+      clean_version[pass_id] = *version;
+      return 1;
+    }
+  }
+
   IRVerifySnapshot *verify_snapshot = ir_verify_snapshot_take(function);
 
   int pass_changed = 0;
@@ -676,12 +846,22 @@ int ir_run_fixpoint_pass(IRFunction *function, IROptPassId pass_id,
   double t0 = ir_pass_time_begin();
   if (!pass || !pass(function, &pass_changed)) {
     ir_verify_snapshot_free(verify_snapshot);
+    ir_verify_snapshot_free(gate_snapshot);
     ir_trace_pass_event(pass_name, "failed", version, -1);
     return 0;
   }
   if (ir_pass_time_enabled() && ir_pass_time_covers(function)) {
     g_ir_pass_ms[pass_id] += ir_pass_now_ticks() - t0;
     g_ir_pass_runs[pass_id]++;
+  }
+  if (gate_snapshot) {
+    if (pass_changed && ir_vector_gate_refuses(function)) {
+      ir_verify_snapshot_restore(function, gate_snapshot);
+      ir_function_touch(function);
+      ir_function_clear_cfg(function);
+      pass_changed = 0;
+    }
+    ir_verify_snapshot_free(gate_snapshot);
   }
   ir_explain_pass_end(function, pass_name, pass_changed);
 

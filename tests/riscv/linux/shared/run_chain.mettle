@@ -1,0 +1,9 @@
+import "std/io";
+
+extern fn chain_square(x: int64) -> int64 = "chain_square";
+extern fn chain_calls() -> int64 = "chain_calls";
+
+fn main() -> int32 {
+  println("chain {chain_square(6)} {chain_square(-2)} {chain_calls()}");
+  return 0;
+}

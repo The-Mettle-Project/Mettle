@@ -1,0 +1,177 @@
+struct Acc {
+  sum: int32;
+  count: int32;
+  low: int32;
+  high: int32;
+}
+
+struct Pt {
+  x: int32;
+  y: int32;
+}
+
+fn mix3(a: int32, b: int32, c: int32) -> int32 {
+  var t: int32 = a * 31 + b;
+  t = (t ^ (t >> 7)) * 17 + c;
+  t = t ^ (t << 3);
+  return t - (t >> 11);
+}
+
+fn note(a: Acc*, v: int32) {
+  a.sum = a.sum + v;
+  a.count += 1;
+  if (v < a.low) { a.low = v; }
+  if (v > a.high) { a.high = v; }
+}
+
+fn turn(p: Pt, k: int32) -> Pt {
+  var r: Pt;
+  r.x = p.y * k - p.x;
+  r.y = p.x + k;
+  p.x = 0;
+  return r;
+}
+
+@noinline fn several(a: int32, b: int32) -> int32 {
+  var x: int32 = mix3(a, b, 1);
+  var y: int32 = mix3(b, a, 2);
+  var z: int32 = mix3(x, y, 3);
+  return mix3(z, x ^ y, 4);
+}
+
+@noinline fn locals(n: int32, seed: int32) -> int64 {
+  var acc: Acc;
+  acc.sum = 0;
+  acc.count = 0;
+  acc.low = 1000000;
+  acc.high = -1000000;
+  var other: Acc;
+  other.sum = 5;
+  other.count = 0;
+  other.low = 0;
+  other.high = 0;
+  for i in 0..n {
+    var v: int32 = mix3(seed, i, 7) % 1000;
+    note(&acc, v);
+    if ((i & 3) == 1) { note(&other, v - 500); }
+  }
+  note(&acc, -77);
+  return (int64)acc.sum + (int64)acc.count * 3 + (int64)acc.low * 5 +
+      (int64)acc.high * 7 +
+         (int64)other.sum * 11 + (int64)other.count * 13 + (int64)other.low +
+             (int64)other.high;
+}
+
+@noinline fn by_value(k: int32) -> int64 {
+  var p: Pt;
+  p.x = k;
+  p.y = k * 2 + 1;
+  var q: Pt = turn(p, 3);
+  var r: Pt = turn(q, k);
+  var s: Pt = turn(p, -2);
+  return (int64)p.x + (int64)p.y * 3 + (int64)q.x * 5 + (int64)q.y * 7 +
+      (int64)r.x * 11 +
+         (int64)r.y * 13 + (int64)s.x * 17 + (int64)s.y * 19;
+}
+
+fn digit(v: int32) -> int32 { return 48 + v % 10; }
+
+fn width(v: int32) -> int32 {
+  var n: int32 = 1;
+  while (v >= 10) {
+    v = v / 10;
+    n += 1;
+  }
+  return n;
+}
+
+fn render(out: uint8*, v: int32) -> int32 {
+  var n: int32 = width(v);
+  var at: int32 = n;
+  while (at > 0) {
+    at -= 1;
+    out[at] = (uint8)digit(v);
+    v = v / 10;
+  }
+  return n;
+}
+
+fn line(out: uint8*, a: int32, b: int32) -> int32 {
+  var n: int32 = render(out, a);
+  out[n] = 61;
+  return n + 1 + render(out + n + 1, b) + width(a + b);
+}
+
+fn depth(v: int32, k: int32) -> int32 {
+  if (k <= 0) { return digit(v); }
+  return depth(v / 2 + 1, k - 1) + width(v);
+}
+
+fn even_steps(v: int32) -> int32;
+
+fn odd_steps(v: int32) -> int32 {
+  if (v <= 1) { return 0; }
+  return 1 + even_steps(v * 3 + 1);
+}
+
+fn even_steps(v: int32) -> int32 {
+  if ((v & 1) != 0) { return odd_steps(v); }
+  return 1 + even_steps(v / 2);
+}
+
+fn through(v: int32) -> int32 { return width(v) * 7 + digit(v); }
+var g_through: fn(int32) -> int32 = &through;
+var g_sink: uint32 = 17;
+fn put(b: uint8) { g_sink = g_sink * 31 + (uint32)b; }
+
+fn emit(s: string) {
+  var i: uint64 = 0;
+  while (i < s.length) {
+    put(s[i]);
+    i = i + 1;
+  }
+}
+
+@noinline fn report(a: int32, b: int32) -> uint32 {
+  emit("score ");
+  put((uint8)(48 + a % 10));
+  emit(" : ");
+  put((uint8)(48 + b % 10));
+  if (a > b) {
+    emit(" left leads");
+  } else {
+    emit(" right leads");
+  }
+  emit("\r\n");
+  if (a == b) {
+    emit("level");
+    emit("\r\n");
+  }
+  emit("");
+  return g_sink;
+}
+
+@noinline fn graph(seed: int32) -> int64 {
+  var text: uint8[32];
+  var h: int64 = 0;
+  for i in 0..20 {
+    var n: int32 = line(&text[0], seed + i * 37, i * 1001 + 5);
+    for j in 0..n { h = h * 31 + (int64)text[j]; }
+    h = (h + (int64)depth(seed + i, 5) + (int64)even_steps(i + 7)
+         + (int64)g_through(seed * i)) % 1000000007;
+  }
+  return h;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var h: int64 = 0;
+  for k in 0..9 {
+    h = h * 31 + (int64)several(argc * 100 + k, k * 7 - 3);
+    h = h * 31 + locals(k + 2, argc + k);
+    h = h * 31 + by_value(argc * 9 - k);
+    h = h % 1000000007;
+  }
+  h = (h * 31 + graph(argc * 13 + 100)) % 1000000007;
+  for k in 0..6 { h = (h * 31 + (int64)report(k + argc, 4 - k)) % 1000000007; }
+  return ((h % 251) + 251) % 251;
+}

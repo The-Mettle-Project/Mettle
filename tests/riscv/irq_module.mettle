@@ -1,0 +1,14 @@
+import "std/io";
+import "irq_module_handlers";
+
+fn main() -> int32 {
+  ticks_start();
+  mettle_irq_disable();
+  while (ticks_seen() < 3) {
+    mettle_irq_take();
+  }
+  mettle_irq_disable();
+  var seen: int32 = ticks_seen();
+  println("ticks {seen}");
+  return 0;
+}

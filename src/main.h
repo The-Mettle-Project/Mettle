@@ -130,6 +130,7 @@ typedef struct {
   int generate_line_mapping;
   int generate_stack_trace_support;
   int generate_crash_report;
+  const char *crash_report_level;
   const char *debug_format;
   const char **import_directories;
   size_t import_directory_count;
@@ -143,6 +144,7 @@ typedef struct {
   size_t runpath_count;
   int shared_output;
   int export_dynamic;
+  int pie;
   const char *soname;
   int live;
   const char *live_patch_target;
@@ -160,6 +162,14 @@ typedef struct {
   int assume_no_signed_overflow;
   int debug_hooks;
   int native_heap;
+  const char *board;
+  int stack_check;
+  const char *stack_map;
+  const char *isa;
+  const char *abi;
+  const char *objective;
+  const char *core;
+  const char *runtime_directory;
   int tracy;
   int static_link;
   int musl_link;
@@ -172,6 +182,14 @@ typedef struct {
   unsigned long long image_base;
   int image_base_set;
   const char *flat_output;
+  int riscv_library;
+  const char *riscv_archive_output;
+  const char *riscv_header_output;
+  const char *elf_output;
+  int riscv_rival;
+  const char *riscv_profile;
+  const char *riscv_profile_map;
+  const char *riscv_emit_profile_map;
   LinkerMode linker_mode;
   int no_verify;
 } CompilerOptions;

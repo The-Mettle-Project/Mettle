@@ -1,0 +1,129 @@
+import "std/mem";
+
+fn mix(h: uint64, v: uint64) -> uint64 {
+  return (h ^ v) * 1099511628211;
+}
+
+fn sum_bytes(p: uint8*, n: int64, h: uint64) -> uint64 {
+  var i: int64 = 0;
+  var out: uint64 = h;
+  while (i < n) {
+    out = mix(out, (uint64)p[i]);
+    i = i + 1;
+  }
+  return out;
+}
+
+fn pattern(p: uint8*, n: int64, seed: int64) {
+  var i: int64 = 0;
+  while (i < n) {
+    p[i] = (uint8)((i * 131 + seed * 17 + 7) & 255);
+    i = i + 1;
+  }
+}
+
+fn copies(src: uint8*, dst: uint8*, h: uint64) -> uint64 {
+  var out: uint64 = h;
+  var a: int64 = 0;
+  while (a <= 8) {
+    var b: int64 = 0;
+    while (b <= 8) {
+      var n: int64 = 0;
+      while (n <= 70) {
+        pattern(dst, 128, n + a);
+        memcpy(dst + 16 + a, src + b, n);
+        out = sum_bytes(dst, 128, out);
+        n = n + 1;
+      }
+      b = b + 1;
+    }
+    a = a + 1;
+  }
+  return out;
+}
+
+fn fills(dst: uint8*, h: uint64) -> uint64 {
+  var out: uint64 = h;
+  var a: int64 = 0;
+  while (a <= 8) {
+    var n: int64 = 0;
+    while (n <= 70) {
+      pattern(dst, 128, n);
+      memset(dst + 16 + a, (int32)(n * 37 + 300 + a), n);
+      out = sum_bytes(dst, 128, out);
+      n = n + 1;
+    }
+    a = a + 1;
+  }
+  return out;
+}
+
+fn moves(buf: uint8*, h: uint64) -> uint64 {
+  var out: uint64 = h;
+  var distance: int64 = 0;
+  while (distance <= 24) {
+    var n: int64 = 0;
+    while (n <= 70) {
+      pattern(buf, 160, n + distance);
+      memmove(buf + 32 + distance, buf + 32, n);
+      out = sum_bytes(buf, 160, out);
+      pattern(buf, 160, n - distance);
+      memmove(buf + 32, buf + 32 + distance, n);
+      out = sum_bytes(buf, 160, out);
+      n = n + 1;
+    }
+    distance = distance + 1;
+  }
+  return out;
+}
+
+@noinline fn dirty(seed: int64) -> int64 {
+  var scratch: int64[96];
+  var i: int32 = 0;
+  while (i < 96) {
+    scratch[i] = seed - (int64)i - 1;
+    i = i + 1;
+  }
+  return scratch[(seed & 63)] + scratch[95];
+}
+
+@noinline fn fresh_locals(h: uint64) -> uint64 {
+  var one: uint8[1];
+  var odd: uint8[37];
+  var wide: uint8[200];
+  var out: uint64 = sum_bytes(&one[0], 1, h);
+  out = sum_bytes(&odd[0], 37, out);
+  return sum_bytes(&wide[0], 200, out);
+}
+
+@noinline fn known_zero_fills(buf: uint8*, h: uint64) -> uint64 {
+  pattern(buf, 160, 5);
+  memset(buf + 3, 0, 1);
+  memset(buf + 9, 0, 37);
+  memset(buf + 64, 0, 64);
+  return sum_bytes(buf, 160, h);
+}
+
+fn main() -> int32 {
+  var src: uint8* = malloc(256);
+  var dst: uint8* = malloc(256);
+  var big: uint8* = malloc(5000);
+  var big2: uint8* = malloc(5000);
+  pattern(src, 256, 3);
+  var h: uint64 = 1469598103934665603;
+  h = copies(src, dst, h);
+  h = fills(dst, h);
+  h = moves(dst, h);
+  if (dirty(-7) == 0) {
+    h = mix(h, 1);
+  }
+  h = fresh_locals(h);
+  h = known_zero_fills(dst, h);
+  pattern(big, 5000, 11);
+  memset(big2, 90, 5000);
+  memcpy(big2 + 3, big + 1, 4990);
+  h = sum_bytes(big2, 5000, h);
+  memset(big + 5, 171, 4001);
+  h = sum_bytes(big, 5000, h);
+  return (int32)(h % 251);
+}

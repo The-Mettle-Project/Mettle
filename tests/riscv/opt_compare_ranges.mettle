@@ -1,0 +1,74 @@
+var status: volatile uint8 = 0;
+
+@noinline fn clamp(seed: int32) -> int32 {
+  var x: int32 = (seed & 0xFFFF) - 32768;
+  var y: int32 = x + (x >> 1);
+  if (y > 65536) { y = 65536; }
+  if (y < -65536) { y = -65536; }
+  return y;
+}
+
+@noinline fn wraps(seed: int32) -> int32 {
+  var a: uint32 = (uint32)(seed & 7) + 4294967290;
+  var b: int32 = (int32)a;
+  var hits: int32 = 0;
+  if (b < 5) { hits = hits + 1; }
+  if (a > 100) { hits = hits + 2; }
+  var c: int32 = 2147483600 + (seed & 127);
+  var d: int32 = c + 97;
+  if (d > 0) { hits = hits + 4; }
+  var e: uint8 = (uint8)(250 + (seed & 15));
+  if (e < 250) { hits = hits + 8; }
+  var f: uint64 = (uint64)0 - (uint64)(seed & 3);
+  if (f > 10) { hits = hits + 16; }
+  var g: int64 = (int64)f;
+  if (g <= 0) { hits = hits + 32; }
+  return hits;
+}
+
+@noinline fn mixed(seed: int32) -> int32 {
+  var u: uint32 = (uint32)(seed & 1) + 3000000000;
+  var s: int32 = (seed & 3) - 2;
+  var hits: int32 = 0;
+  if ((int64)u > (int64)s) { hits = hits + 1; }
+  if ((int32)u < s) { hits = hits + 2; }
+  if (u >= 3000000000) { hits = hits + 4; }
+  if ((uint32)s < u) { hits = hits + 8; }
+  return hits;
+}
+
+@noinline fn guarded(v: int32) -> int32 {
+  var hits: int32 = 0;
+  if (v < 10) {
+    if (v < 20) { hits = hits + 1; }
+    v = v + 100;
+    if (v < 20) { hits = hits + 2; }
+  }
+  var k: int32 = 0;
+  while (k < v) {
+    if (k >= 0) { hits = hits + 4; }
+    k = k + 50;
+  }
+  return hits;
+}
+
+@noinline fn polled(n: int32) -> int32 {
+  var hits: int32 = 0;
+  for i in 0..n {
+    if (status <= 255) { hits = hits + 1; }
+  }
+  return hits;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var r: int64 = 0;
+  for i in 0..40 {
+    r = r * 31 + (int64)clamp(argc * 7919 + i * 104729);
+    r = r * 31 + (int64)wraps(argc + i);
+    r = r * 31 + (int64)mixed(argc + i);
+    r = r * 31 + (int64)guarded(argc + i - 20);
+    r = r * 31 + (int64)polled(i & 3);
+    r = r % 1000003;
+  }
+  return ((r % 251) + 251) % 251;
+}

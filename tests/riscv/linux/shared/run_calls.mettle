@@ -1,0 +1,35 @@
+import "std/io";
+
+extern fn calls_step(x: int64) -> int64 = "calls_step";
+extern fn calls_count() -> int64 = "calls_count";
+extern fn calls_back(x: int64) -> int64 = "calls_back";
+extern fn calls_pick() -> fn(int64) -> int64 = "calls_pick";
+extern fn calls_kept() -> fn(int64) -> int64 = "calls_kept";
+extern fn calls_same(f: fn(int64) -> int64) -> int32 = "calls_same";
+extern fn calls_run(f: fn(int64) -> int64, x: int64) -> int64 = "calls_run";
+
+export fn host_mix(x: int64) -> int64 {
+  return x * x - 7;
+}
+
+fn local_seven(x: int64) -> int64 {
+  return x + 7;
+}
+
+fn main() -> int32 {
+  var sum: int64 = 0;
+  var i: int64 = 0;
+  while (i < 200000) {
+    sum = (sum + calls_step(i)) % 1000000007;
+    i = i + 1;
+  }
+  println("loop {sum} {calls_count()}");
+  println("back {calls_back(5)} {calls_back(-3)}");
+  var f: fn(int64) -> int64 = calls_pick();
+  var g: fn(int64) -> int64 = calls_kept();
+  println("same {f == g} {calls_same(f)} {calls_same(&local_seven)}");
+  println("call {f(10)} {g(11)} {calls_run(f, 4)}");
+  println("local {calls_run(&local_seven, 4)}");
+  println("count {calls_count()}");
+  return 0;
+}

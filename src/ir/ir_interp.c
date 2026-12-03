@@ -4,6 +4,7 @@
 #include "ir_interp_lazy.h"
 #include "../runtime/mt_math.h"
 #include "../common.h"
+#include "../codegen/target.h"
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -29,6 +30,11 @@ static void ii_misuse(void) {
 #define II_POISON_BYTE 0xA5
 #define II_ADDR_STRIDE 0x0000000001000000ULL
 #define II_MAX_BUFFERS 65536
+#define II_NARROW_ADDR_BASE 0x10000000ULL
+#define II_NARROW_ADDR_LIMIT 0x80000000ULL
+#define II_NARROW_ADDR_STRIDE 0x8000ULL
+#define II_NARROW_FN_ADDR_BASE 0x01000000ULL
+#define II_NARROW_XFN_ADDR_BASE 0x08000000ULL
 #define II_MAX_DEPTH 256
 #define II_TRACE_CAP (1 << 20)
 #define II_MAX_BUFFER_SIZE (1LL << 36)
@@ -312,6 +318,13 @@ typedef struct {
 
 struct IRInterpMachine {
   IRProgram *program;
+  unsigned long long addr_base;
+  unsigned long long addr_stride;
+  unsigned long long fn_base;
+  unsigned long long xfn_base;
+  size_t max_buffers;
+  long long max_buffer_size;
+  unsigned pointer_bytes;
   const char *override_name;
   IRFunction *override_fn;
 
@@ -603,6 +616,56 @@ static IIVar *ii_env_upsert(IIEnv *env, const char *key) {
   return slot;
 }
 
+static void ii_choose_address_space(IRInterpMachine *machine) {
+  if (mtlc_target_pointer_bytes() < 8) {
+    machine->pointer_bytes = 4;
+    machine->addr_base = II_NARROW_ADDR_BASE;
+    machine->addr_stride = II_NARROW_ADDR_STRIDE;
+    machine->fn_base = II_NARROW_FN_ADDR_BASE;
+    machine->xfn_base = II_NARROW_XFN_ADDR_BASE;
+    machine->max_buffers = (size_t)((II_NARROW_ADDR_LIMIT -
+                                     II_NARROW_ADDR_BASE) /
+                                    II_NARROW_ADDR_STRIDE);
+    machine->max_buffer_size =
+        (long long)(II_NARROW_ADDR_LIMIT - II_NARROW_ADDR_BASE);
+    return;
+  }
+  machine->pointer_bytes = 8;
+  machine->addr_base = II_ADDR_BASE;
+  machine->addr_stride = II_ADDR_STRIDE;
+  machine->fn_base = II_FN_ADDR_BASE;
+  machine->xfn_base = II_XFN_ADDR_BASE;
+  machine->max_buffers = II_MAX_BUFFERS;
+  machine->max_buffer_size = II_MAX_BUFFER_SIZE;
+}
+
+static unsigned long long ii_pointer_at(const IRInterpMachine *machine,
+                                        const unsigned char *bytes) {
+  unsigned long long value = 0;
+  memcpy(&value, bytes, machine->pointer_bytes);
+  return value;
+}
+
+unsigned ir_interp_pointer_bytes(const IRInterpMachine *machine) {
+  return machine ? machine->pointer_bytes : 8;
+}
+
+unsigned long long ir_interp_read_pointer(IRInterpMachine *machine,
+                                          unsigned long long address) {
+  unsigned char bytes[8] = {0};
+  if (!machine || ir_interp_read_bytes(machine, address, bytes,
+                                       machine->pointer_bytes) !=
+                      (long long)machine->pointer_bytes) {
+    return 0;
+  }
+  return ii_pointer_at(machine, bytes);
+}
+
+static size_t ii_slot(const IRInterpMachine *machine,
+                      unsigned long long addr) {
+  return (size_t)((addr - machine->addr_base) / machine->addr_stride);
+}
+
 IRInterpMachine *ir_interp_create(IRProgram *program) {
   IRInterpMachine *machine = (IRInterpMachine *)calloc(1, sizeof(*machine));
   if (!machine) {
@@ -610,6 +673,7 @@ IRInterpMachine *ir_interp_create(IRProgram *program) {
   }
   machine->program = program;
   machine->status = IR_INTERP_OK;
+  ii_choose_address_space(machine);
   return machine;
 }
 
@@ -807,11 +871,12 @@ static void ii_mark_bytes(IIBuffer *buf, long long offset, long long length,
 static unsigned long long ii_add_buffer_ex(IRInterpMachine *machine,
                                            const void *init, long long size,
                                            int allow_reuse) {
-  if (!machine || size < 0 || size > II_MAX_BUFFER_SIZE) {
+  if (!machine || size < 0 || size > machine->max_buffer_size) {
     return 0;
   }
   size_t index;
-  if (!machine->free_slot_count && machine->buffer_count >= II_MAX_BUFFERS) {
+  if (!machine->free_slot_count &&
+      machine->buffer_count >= machine->max_buffers) {
     for (size_t i = 0; i < machine->buffer_count; i++) {
       if (machine->buffers[i].freed && machine->buffers[i].data) {
         ii_reclaim_buffer(machine, i);
@@ -819,15 +884,16 @@ static unsigned long long ii_add_buffer_ex(IRInterpMachine *machine,
     }
   }
   size_t windows =
-      size > (long long)II_ADDR_STRIDE
-          ? (size_t)((size + (long long)II_ADDR_STRIDE - 1) /
-                     (long long)II_ADDR_STRIDE)
+      size > (long long)machine->addr_stride
+          ? (size_t)((size + (long long)machine->addr_stride - 1) /
+                     (long long)machine->addr_stride)
           : 1;
-  if (windows == 1 && (allow_reuse || machine->buffer_count >= II_MAX_BUFFERS) &&
+  if (windows == 1 &&
+      (allow_reuse || machine->buffer_count >= machine->max_buffers) &&
       machine->free_slot_count > 0) {
     index = machine->free_slots[--machine->free_slot_count];
   } else {
-    if (machine->buffer_count + windows > II_MAX_BUFFERS) {
+    if (machine->buffer_count + windows > machine->max_buffers) {
       return 0;
     }
     if (machine->buffer_count + windows > machine->buffer_capacity) {
@@ -853,7 +919,8 @@ static unsigned long long ii_add_buffer_ex(IRInterpMachine *machine,
   buf->alloc_line = 0;
   buf->alloc_column = 0;
   buf->alloc_file = NULL;
-  buf->base = II_ADDR_BASE + (unsigned long long)index * II_ADDR_STRIDE;
+  buf->base =
+      machine->addr_base + (unsigned long long)index * machine->addr_stride;
   buf->init_map = NULL;
   buf->pending = NULL;
   buf->shadow = NULL;
@@ -890,7 +957,7 @@ static unsigned long long ii_add_buffer_ex(IRInterpMachine *machine,
   for (size_t w = 1; w < windows; w++) {
     IIBuffer *rest = &machine->buffers[index + w];
     memset(rest, 0, sizeof(*rest));
-    rest->base = buf->base + w * II_ADDR_STRIDE;
+    rest->base = buf->base + w * machine->addr_stride;
     rest->head = index;
     rest->continuation = 1;
   }
@@ -908,10 +975,10 @@ unsigned long long ir_interp_add_buffer(IRInterpMachine *machine,
 static IIBuffer *ii_addr_to_buffer(IRInterpMachine *machine,
                                    unsigned long long addr, long long size,
                                    long long *offset_out) {
-  if (addr < II_ADDR_BASE) {
+  if (addr < machine->addr_base) {
     return NULL;
   }
-  unsigned long long index = (addr - II_ADDR_BASE) / II_ADDR_STRIDE;
+  unsigned long long index = ii_slot(machine, addr);
   if (index >= machine->buffer_count) {
     return NULL;
   }
@@ -949,7 +1016,7 @@ static int ii_string_literal(IRInterpMachine *machine, const char *text,
     ii_fail(machine, IR_INTERP_TRAP, "string literal storage");
     return 0;
   }
-  IIBuffer *buf = &machine->buffers[(addr - II_ADDR_BASE) / II_ADDR_STRIDE];
+  IIBuffer *buf = &machine->buffers[ii_slot(machine, addr)];
   memcpy(buf->data, text, length);
   unsigned long long chars = addr;
   unsigned long long chars_length = (unsigned long long)length;
@@ -986,7 +1053,7 @@ static unsigned long long ii_make_string(IRInterpMachine *machine,
   if (!addr) {
     return 0;
   }
-  IIBuffer *buf = &machine->buffers[(addr - II_ADDR_BASE) / II_ADDR_STRIDE];
+  IIBuffer *buf = &machine->buffers[ii_slot(machine, addr)];
   if (bytes && length > 0) {
     memcpy(buf->data, bytes, length);
   }
@@ -1007,9 +1074,9 @@ static int ii_read_string(IRInterpMachine *machine,
     return 0;
   }
   unsigned long long chars = 0, length = 0;
-  memcpy(&chars, record_buf->data + record_offset, 8);
+  chars = ii_pointer_at(machine, record_buf->data + record_offset);
   memcpy(&length, record_buf->data + record_offset + 8, 8);
-  if (length > (unsigned long long)II_MAX_BUFFER_SIZE) {
+  if (length > (unsigned long long)machine->max_buffer_size) {
     return 0;
   }
   if (length == 0) {
@@ -1035,12 +1102,13 @@ static unsigned long long ii_function_token(IRInterpMachine *machine,
   }
   size_t entry = ii_fn_index_find(machine, name, 0);
   if (entry) {
-    return II_FN_ADDR_BASE + (unsigned long long)(entry - 1) * II_FN_ADDR_STRIDE;
+    return machine->fn_base +
+           (unsigned long long)(entry - 1) * II_FN_ADDR_STRIDE;
   }
   entry = ii_fn_index_find(machine, name, 1);
   if (entry) {
     size_t i = entry - 1 - machine->fn_index.function_count;
-    return II_XFN_ADDR_BASE + (unsigned long long)i * II_FN_ADDR_STRIDE;
+    return machine->xfn_base + (unsigned long long)i * II_FN_ADDR_STRIDE;
   }
   return 0;
 }
@@ -1073,22 +1141,54 @@ static IRFunction *ii_token_function(IRInterpMachine *machine,
   if (!machine->program) {
     return NULL;
   }
-  if (token >= II_FN_ADDR_BASE && token < II_XFN_ADDR_BASE) {
+  if (token >= machine->fn_base && token < machine->xfn_base) {
     unsigned long long index =
-        (token - II_FN_ADDR_BASE) / II_FN_ADDR_STRIDE;
+        (token - machine->fn_base) / II_FN_ADDR_STRIDE;
     if (index < machine->program->function_count) {
       return machine->program->functions[index];
     }
     return NULL;
   }
-  if (token >= II_XFN_ADDR_BASE && token < II_ADDR_BASE) {
+  if (token >= machine->xfn_base && token < machine->addr_base) {
     unsigned long long index =
-        (token - II_XFN_ADDR_BASE) / II_FN_ADDR_STRIDE;
+        (token - machine->xfn_base) / II_FN_ADDR_STRIDE;
     if (index < machine->program->module_symbol_count) {
       *extern_name = machine->program->module_symbols[index].name;
     }
   }
   return NULL;
+}
+
+int ir_interp_literal_at(const IRInterpMachine *machine,
+                         unsigned long long address, const char **text,
+                         size_t *length, int *is_record) {
+  if (!machine || !address) {
+    return 0;
+  }
+  for (size_t i = 0; i < machine->literal_count; i++) {
+    if (machine->literals[i].chars == address ||
+        machine->literals[i].record == address) {
+      *text = machine->literals[i].text;
+      *length = machine->literals[i].length;
+      *is_record = machine->literals[i].record == address;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+const char *ir_interp_function_at(IRInterpMachine *machine,
+                                  unsigned long long address) {
+  const char *extern_name = NULL;
+  IRFunction *fn = NULL;
+  if (!machine || !address || address >= machine->addr_base) {
+    return NULL;
+  }
+  fn = ii_token_function(machine, address, &extern_name);
+  if (fn) {
+    return fn->name;
+  }
+  return extern_name;
 }
 
 static int ii_pending_check(IRInterpMachine *machine, IIBuffer *buf,
@@ -1105,6 +1205,17 @@ static void ii_tag_new_buffers(IRInterpMachine *machine, size_t from,
     machine->buffers[bi].alloc_line = where.line;
     machine->buffers[bi].alloc_column = where.column;
     machine->buffers[bi].alloc_file = where.filename;
+  }
+}
+
+static void ii_untag_new_buffers(IRInterpMachine *machine, size_t from) {
+  for (size_t bi = from; bi < machine->buffer_count; bi++) {
+    if (machine->buffers[bi].continuation) {
+      continue;
+    }
+    machine->buffers[bi].alloc_line = 0;
+    machine->buffers[bi].alloc_column = 0;
+    machine->buffers[bi].alloc_file = NULL;
   }
 }
 
@@ -1688,8 +1799,7 @@ static int ii_var_write_aggregate(IRInterpMachine *machine,
             (size_t)var->agg_size);
   }
   if (sbuf->escaped_local && sbuf != dbuf) {
-    ii_reclaim_buffer(machine, (size_t)((sbuf->base - II_ADDR_BASE) /
-                                        II_ADDR_STRIDE));
+    ii_reclaim_buffer(machine, ii_slot(machine, sbuf->base));
   }
   return 1;
 }
@@ -2658,8 +2768,8 @@ static int ii_extern_math(const char *name, const IRInterpValue *args,
 
 int ir_interp_value_is_address(const IRInterpMachine *machine,
                                unsigned long long value) {
-  return machine && value >= II_ADDR_BASE &&
-         (value - II_ADDR_BASE) / II_ADDR_STRIDE < machine->buffer_count;
+  return machine && value >= machine->addr_base &&
+         ii_slot(machine, value) < machine->buffer_count;
 }
 
 long long ir_interp_pointee_window(IRInterpMachine *machine,
@@ -2682,19 +2792,18 @@ long long ir_interp_pointee_window(IRInterpMachine *machine,
   }
   take = avail < (long long)capacity ? avail : (long long)capacity;
   memcpy(out, buf->data + offset, (size_t)take);
-  for (long long w = 0; w + 8 <= take; w++) {
+  long long width = (long long)machine->pointer_bytes;
+  for (long long w = 0; w + width <= take; w++) {
     unsigned long long word = 0;
-    long long unused = 0;
-    if (((offset + w) & 7) != 0) {
+    if (((offset + w) & (width - 1)) != 0) {
       continue;
     }
-    memcpy(&word, out + w, 8);
-    (void)unused;
+    word = ii_pointer_at(machine, out + w);
     if (!ir_interp_value_is_address(machine, word)) {
       continue;
     }
-    word = II_ADDR_BASE;
-    memcpy(out + w, &word, 8);
+    word = machine->addr_base;
+    memcpy(out + w, &word, (size_t)width);
   }
   return take;
 }
@@ -2704,8 +2813,8 @@ ir_interp_next_buffer_address(const IRInterpMachine *machine) {
   if (!machine) {
     return 0;
   }
-  return II_ADDR_BASE +
-         (unsigned long long)machine->buffer_count * II_ADDR_STRIDE;
+  return machine->addr_base +
+         (unsigned long long)machine->buffer_count * machine->addr_stride;
 }
 
 long long ir_interp_read_bytes(IRInterpMachine *machine,
@@ -2837,7 +2946,7 @@ static int ii_copy_aggregate_args(IRInterpMachine *machine, IIFrame *frame,
       }
     }
     unsigned long long copy = ii_add_buffer_ex(machine, NULL, size, 1);
-    size_t copy_index = (size_t)((copy - II_ADDR_BASE) / II_ADDR_STRIDE);
+    size_t copy_index = ii_slot(machine, copy);
     if (!copy || (copies && copies->count >= 32) ||
         (!copies && !ii_frame_own(frame, copy_index))) {
       ii_fail(machine, IR_INTERP_TRAP, "aggregate argument copy");
@@ -2893,12 +3002,25 @@ static int ii_release_arg_copies(IRInterpMachine *machine, IIFrame *frame,
   return 1;
 }
 
+static int ii_exec_body(IRInterpMachine *machine, IRFunction *callee,
+                        const IRInterpValue *args, size_t count,
+                        IRInterpValue *result) {
+  size_t buffers_before = machine->buffer_count;
+  if (!ii_exec_function(machine, callee, args, count, result)) {
+    return 0;
+  }
+  if (callee->name && strncmp(callee->name, "mettle_string_", 14) == 0) {
+    ii_untag_new_buffers(machine, buffers_before);
+  }
+  return 1;
+}
+
 static int ii_exec_with_arg_copies(IRInterpMachine *machine, IIFrame *frame,
                                    IRFunction *callee,
                                    const IRInterpValue *args, size_t arg_count,
                                    const IIArgCopies *copies,
                                    IRInterpValue *result) {
-  int ran = ii_exec_function(machine, callee, args, arg_count, result);
+  int ran = ii_exec_body(machine, callee, args, arg_count, result);
   return ii_release_arg_copies(machine, frame, copies, ran ? result : NULL) &&
          ran;
 }
@@ -3124,7 +3246,7 @@ static int ii_extern_allocate(IRInterpMachine *machine, const char *name,
     if (arg_count == 2) {
       size *= ii_as_int(&args[1]);
     }
-    if (size < 0 || size > II_MAX_BUFFER_SIZE) {
+    if (size < 0 || size > machine->max_buffer_size) {
       return -1;
     }
     unsigned long long addr = ir_interp_add_buffer(machine, NULL, size);
@@ -3403,7 +3525,7 @@ static int ii_extern_memory(IRInterpMachine *machine, const char *name,
       (strcmp(name, "VirtualAlloc") == 0 && arg_count >= 2)) {
     long long size = ii_as_int(&args[1]);
     unsigned long long addr = 0;
-    if (size <= 0 || size > II_MAX_BUFFER_SIZE) {
+    if (size <= 0 || size > machine->max_buffer_size) {
       return -1;
     }
     addr = ir_interp_add_buffer(machine, NULL, size);
@@ -3421,7 +3543,7 @@ static int ii_extern_memory(IRInterpMachine *machine, const char *name,
     IIBuffer *buf = addr ? ii_addr_to_buffer(machine, addr, 0, &offset) : NULL;
     if (buf && offset == 0) {
       ii_reclaim_buffer(machine,
-                        (size_t)((buf->base - II_ADDR_BASE) / II_ADDR_STRIDE));
+                        ii_slot(machine, buf->base));
     }
     *result = ii_int_value(0);
     return 1;
@@ -3439,7 +3561,7 @@ static int ii_extern_memory(IRInterpMachine *machine, const char *name,
     if (record_buf) {
       unsigned long long chars = 0;
       long long chars_offset = 0;
-      memcpy(&chars, record_buf->data + record_offset, 8);
+      chars = ii_pointer_at(machine, record_buf->data + record_offset);
       IIBuffer *chars_buf =
           chars ? ii_addr_to_buffer(machine, chars, 0, &chars_offset) : NULL;
       if (chars_buf && chars_offset == 0) {
@@ -3465,7 +3587,7 @@ static int ii_extern_memory(IRInterpMachine *machine, const char *name,
   if (strcmp(name, "realloc") == 0 && arg_count == 2) {
     unsigned long long old_addr = (unsigned long long)ii_as_int(&args[0]);
     long long new_size = ii_as_int(&args[1]);
-    if (new_size < 0 || new_size > II_MAX_BUFFER_SIZE) {
+    if (new_size < 0 || new_size > machine->max_buffer_size) {
       return -1;
     }
     long long old_size = old_addr ? ii_buffer_size_at(machine, old_addr) : 0;
@@ -3770,7 +3892,7 @@ static int ii_extern_runtime_check(IRInterpMachine *machine, const char *name,
                         IRInterpValue *result) {
   if (strcmp(name, "mettle_heap_zeroed") == 0 && arg_count == 1) {
     long long size = ii_as_int(&args[0]);
-    if (size < 0 || size > II_MAX_BUFFER_SIZE) {
+    if (size < 0 || size > machine->max_buffer_size) {
       return -1;
     }
     unsigned long long addr = ir_interp_add_buffer(machine, NULL, size);
@@ -3860,6 +3982,19 @@ static int ii_extern_runtime_check(IRInterpMachine *machine, const char *name,
   return II_EXTERN_UNHANDLED;
 }
 
+static int ii_is_digits_helper(const char *name) {
+  static const char *const names[] = {
+      "mettle_string_from_uint", "mettle_string_from_int",
+      "mettle_string_from_uint32", "mettle_string_from_int32"};
+  size_t i;
+  for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+    if (strcmp(name, names[i]) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static int ii_string_concat_call(IRInterpMachine *machine,
                                  const IRInterpValue *args,
                                  IRInterpValue *result) {
@@ -3869,7 +4004,7 @@ static int ii_string_concat_call(IRInterpMachine *machine,
                       &left_bytes, &left_length) ||
       !ii_read_string(machine, (unsigned long long)ii_as_int(&args[1]),
                       &right_bytes, &right_length) ||
-      left_length > (size_t)II_MAX_BUFFER_SIZE - right_length) {
+      left_length > (size_t)machine->max_buffer_size - right_length) {
     ii_fail(machine, IR_INTERP_TRAP, "string concat operand");
     return -1;
   }
@@ -3911,9 +4046,7 @@ static int ii_extern_string_runtime(IRInterpMachine *machine, const char *name,
                             memcmp(left_bytes, right_bytes, left_length) == 0));
     return 1;
   }
-  if ((strcmp(name, "mettle_string_from_uint") == 0 ||
-       strcmp(name, "mettle_string_from_int") == 0) &&
-      arg_count == 1) {
+  if (ii_is_digits_helper(name) && arg_count == 1) {
     char digits[24];
     int written =
         name[19] == 'u'
@@ -5761,7 +5894,7 @@ static int ii_gpu_address_space_alloc(IRInterpMachine *machine, IIFrame *frame,
       ii_fail(machine, IR_INTERP_TRAP, "out of device storage");
       return 0;
     }
-    machine->buffers[(base - II_ADDR_BASE) / II_ADDR_STRIDE].device_space =
+    machine->buffers[ii_slot(machine, base)].device_space =
         insn->address_space == MTLC_ADDRESS_SPACE_WORKGROUP
             ? MTLC_ADDRESS_SPACE_WORKGROUP
             : MTLC_ADDRESS_SPACE_PRIVATE;
@@ -5773,7 +5906,7 @@ static int ii_gpu_address_space_alloc(IRInterpMachine *machine, IIFrame *frame,
       gpu->shared[gpu->shared_count].name = insn->dest.name;
       gpu->shared[gpu->shared_count].base = base;
       gpu->shared[gpu->shared_count].buffer_index =
-          (size_t)((base - II_ADDR_BASE) / II_ADDR_STRIDE);
+          ii_slot(machine, base);
       gpu->shared_count++;
     }
   }
@@ -6246,7 +6379,7 @@ static int ii_op_new(IRInterpMachine *machine, IIFrame *frame,
     ii_fail(machine, IR_INTERP_TRAP, "new allocation");
     return 0;
   }
-  IIBuffer *made = &machine->buffers[(addr - II_ADDR_BASE) / II_ADDR_STRIDE];
+  IIBuffer *made = &machine->buffers[ii_slot(machine, addr)];
   made->alloc_line = insn->location.line;
   made->alloc_column = insn->location.column;
   made->alloc_file = insn->location.filename;
@@ -6458,7 +6591,7 @@ static int ii_op_store(IRInterpMachine *machine, IIFrame *frame,
     }
     source_buffer = ii_addr_to_buffer(machine, (unsigned long long)value.i,
                                       size, &source_offset);
-    if (size < 8) {
+    if (size < 8 && size != (long long)machine->pointer_bytes) {
       is_aggregate_source = 1;
     }
     if (source_buffer && (is_aggregate_source || source_buffer->escaped_local)) {
@@ -6478,8 +6611,7 @@ static int ii_op_store(IRInterpMachine *machine, IIFrame *frame,
               source_buffer->data + source_offset, (size_t)size);
       if (source_buffer->escaped_local && source_buffer != dest_buffer) {
         ii_reclaim_buffer(machine,
-                          (size_t)((source_buffer->base - II_ADDR_BASE) /
-                                   II_ADDR_STRIDE));
+                          ii_slot(machine, source_buffer->base));
       }
       return 1;
     }
@@ -6677,13 +6809,13 @@ static int ii_give_local_storage(IRInterpMachine *machine, IIFrame *frame,
       return 0;
     }
     if (!ii_frame_own(frame,
-                      (size_t)((addr - II_ADDR_BASE) / II_ADDR_STRIDE))) {
+                      ii_slot(machine, addr))) {
       ii_fail(machine, IR_INTERP_TRAP, "out of memory");
       return 0;
     }
-    memset(machine->buffers[(addr - II_ADDR_BASE) / II_ADDR_STRIDE].data,
+    memset(machine->buffers[ii_slot(machine, addr)].data,
            II_POISON_BYTE, (size_t)(count * elem_size));
-    ii_mark_bytes(&machine->buffers[(addr - II_ADDR_BASE) / II_ADDR_STRIDE], 0,
+    ii_mark_bytes(&machine->buffers[ii_slot(machine, addr)], 0,
                   count * elem_size, 0);
     var->has_local_storage = 1;
   }
@@ -6714,13 +6846,13 @@ static int ii_declare_aggregate_local(IRInterpMachine *machine, IIFrame *frame,
     return 0;
   }
   if (!ii_frame_own(frame,
-                    (size_t)((addr - II_ADDR_BASE) / II_ADDR_STRIDE))) {
+                    ii_slot(machine, addr))) {
     ii_fail(machine, IR_INTERP_TRAP, "out of memory");
     return 0;
   }
-  memset(machine->buffers[(addr - II_ADDR_BASE) / II_ADDR_STRIDE].data,
+  memset(machine->buffers[ii_slot(machine, addr)].data,
          II_POISON_BYTE, (size_t)agg_size);
-  ii_mark_bytes(&machine->buffers[(addr - II_ADDR_BASE) / II_ADDR_STRIDE], 0,
+  ii_mark_bytes(&machine->buffers[ii_slot(machine, addr)], 0,
                 agg_size, 0);
   var->value = ii_int_value((long long)addr);
   var->slotted = 0;
@@ -6752,12 +6884,11 @@ static int ii_declare_string_local(IRInterpMachine *machine, IIFrame *frame,
       ii_fail(machine, IR_INTERP_TRAP, "string record allocation");
       return 0;
     }
-    if (!ii_frame_own(frame, (size_t)((addr - II_ADDR_BASE) /
-                                       II_ADDR_STRIDE))) {
+    if (!ii_frame_own(frame, ii_slot(machine, addr))) {
       ii_fail(machine, IR_INTERP_TRAP, "out of memory");
       return 0;
     }
-    memset(machine->buffers[(addr - II_ADDR_BASE) / II_ADDR_STRIDE].data,
+    memset(machine->buffers[ii_slot(machine, addr)].data,
            0, 16);
     var->value = ii_int_value((long long)addr);
     var->has_local_storage = 1;
@@ -6940,8 +7071,7 @@ static int ii_home_addressed_parameters(IRInterpMachine *machine, IIFrame *frame
     }
     unsigned long long addr = ii_add_buffer_ex(machine, NULL, psize, 1);
     if (!addr ||
-        !ii_frame_own(frame, (size_t)((addr - II_ADDR_BASE) /
-                                       II_ADDR_STRIDE))) {
+        !ii_frame_own(frame, ii_slot(machine, addr))) {
       ii_fail(machine, IR_INTERP_TRAP, "parameter home allocation");
       return 0;
     }
@@ -7010,11 +7140,11 @@ static int ii_bind_parameters(IRInterpMachine *machine, IIFrame *frame,
         unsigned long long copy = ii_add_buffer_ex(machine, NULL, 16, 1);
         if (!copy ||
             !ii_frame_own(frame,
-                          (size_t)((copy - II_ADDR_BASE) / II_ADDR_STRIDE))) {
+                          ii_slot(machine, copy))) {
           ii_fail(machine, IR_INTERP_TRAP, "string parameter copy");
           return 0;
         }
-        memcpy(machine->buffers[(copy - II_ADDR_BASE) / II_ADDR_STRIDE].data,
+        memcpy(machine->buffers[ii_slot(machine, copy)].data,
                source_bytes, 16);
         var->value = ii_int_value((long long)copy);
         var->has_local_storage = 1;

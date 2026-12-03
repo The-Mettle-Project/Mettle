@@ -2776,6 +2776,9 @@ int rule_reflect_build(TypeChecker *checker, ASTNode *program,
     if (!decl) {
       continue;
     }
+    if (strncmp(module_of(decl->location.filename), "std/rt/", 7) == 0) {
+      continue;
+    }
     if (decl->type == AST_FUNCTION_DECLARATION) {
       ok = collect_function(&reflect, decl);
     } else if (decl->type == AST_VAR_DECLARATION) {

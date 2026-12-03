@@ -2,6 +2,11 @@
   "note": "Fixtures no other harness names. Each one asserts its answer by returning it, so the exit code is the check; they were simply never registered anywhere, which is why one of them had been failing unnoticed. A file listed here is accounted for; a file in tests/ that is listed nowhere is reported by tests/check_test_orphans.py.",
   "cases": [
     {
+      "source": "tests/riscv_zbkb_pack.mettle",
+      "run": true,
+      "exit": 19
+    },
+    {
       "source": "tests/_mid.mettle",
       "run": true,
       "exit": 87

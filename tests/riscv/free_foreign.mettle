@@ -1,0 +1,12 @@
+import "std/mem";
+
+@noinline fn release(p: rawptr) {
+  free(p);
+}
+
+fn main() -> int32 {
+  var values: int64[4];
+  values[0] = 7;
+  release(&values[0]);
+  return 7;
+}

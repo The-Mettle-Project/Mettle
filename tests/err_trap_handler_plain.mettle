@@ -1,0 +1,8 @@
+fn mettle_trap() {
+  mettle_board_exit(3);
+}
+
+fn main() -> int32 {
+  mettle_board_trap_install();
+  return 0;
+}

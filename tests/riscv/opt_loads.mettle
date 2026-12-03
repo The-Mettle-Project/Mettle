@@ -1,0 +1,305 @@
+var next: int32[32];
+var value: int32[32];
+var key: int32[32];
+var left: int32[32];
+var right: int32[32];
+var heap: int32[40];
+var g: int32;
+var h: int32;
+var cells: int32[8];
+
+@noinline fn part(a: int32*, lo: int32, hi: int32, pivot: int32) -> int32 {
+  var i: int32 = lo;
+  var j: int32 = hi;
+  while (i <= j) {
+    while (a[i] < pivot) { i += 1; }
+    while (a[j] > pivot) { j -= 1; }
+    if (i <= j) {
+      var t: int32 = a[i];
+      a[i] = a[j];
+      a[j] = t;
+      i += 1;
+      j -= 1;
+    }
+  }
+  return i * 1000 + j;
+}
+
+@noinline fn part_alias(a: int32*, b: int32*, n: int32) -> int32 {
+  var i: int32 = 0;
+  var s: int32 = 0;
+  while (i < n) {
+    while (i < n && a[i] < 5) { i += 1; }
+    if (i < n) {
+      b[0] = b[0] + a[i];
+      s = s * 7 + a[i];
+      i += 1;
+    }
+  }
+  return s;
+}
+
+@noinline fn walk(head: int32, limit: int32) -> int32 {
+  var at: int32 = head;
+  var steps: int32 = 0;
+  while (next[at] >= 0 && value[next[at]] < limit) {
+    at = next[at];
+    steps += 1;
+  }
+  return at * 100 + steps;
+}
+
+@noinline fn self_link(start: int32, n: int32) -> int32 {
+  var at: int32 = start;
+  var s: int32 = value[start];
+  var k: int32 = 0;
+  while (k < n) {
+    s = s * 3 + value[at];
+    var nx: int32 = next[at] & 31;
+    var t: int32 = value[nx];
+    value[at] = t + 1;
+    at = nx;
+    k += 1;
+  }
+  return s;
+}
+
+@noinline fn find(k: int32) -> int32 {
+  var at: int32 = 1;
+  var depth: int32 = 0;
+  while (at != 0 && depth < 40) {
+    if (key[at] == k) { return at; }
+    if (k < key[at]) {
+      at = left[at];
+    } else {
+      at = right[at];
+    }
+    depth += 1;
+  }
+  return -depth;
+}
+
+@noinline fn push(n: int32, v: int32) -> int32 {
+  var i: int32 = n;
+  heap[i] = v;
+  while (i > 0) {
+    var parent: int32 = (i - 1) / 2;
+    if (heap[parent] <= heap[i]) { return n + 1; }
+    var t: int32 = heap[parent];
+    heap[parent] = heap[i];
+    heap[i] = t;
+    i = parent;
+  }
+  return n + 1;
+}
+
+@noinline fn pop(n: int32) -> int32 {
+  var top: int32 = heap[0];
+  var count: int32 = n - 1;
+  heap[0] = heap[count];
+  var i: int32 = 0;
+  while (true) {
+    var l: int32 = i * 2 + 1;
+    var r: int32 = l + 1;
+    var m: int32 = i;
+    if (l < count && heap[l] < heap[m]) { m = l; }
+    if (r < count && heap[r] < heap[m]) { m = r; }
+    if (m == i) { return top; }
+    var t: int32 = heap[m];
+    heap[m] = heap[i];
+    heap[i] = t;
+    i = m;
+  }
+  return top;
+}
+
+@noinline fn carried(n: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n {
+    s = s * 3 + g;
+    g = g + i;
+  }
+  return s;
+}
+
+@noinline fn carried_alias(p: int32*, n: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n {
+    s = s * 3 + g;
+    g = g + 1;
+    *p = *p + 2;
+  }
+  return s;
+}
+
+@noinline fn after_store(p: int32*, n: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n {
+    *p = i + 40;
+    s = s * 3 + g;
+    g = s & 255;
+  }
+  return s;
+}
+
+@noinline fn maybe_null(p: int32*, n: int32) -> int32 {
+  var s: int32 = 0;
+  var q: int32* = p;
+  var k: int32 = 0;
+  while (k < n) {
+    s = s + q[0];
+    var r: int32* = &cells[k & 7];
+    s = s ^ r[0];
+    q = r;
+    k += 1;
+  }
+  return s;
+}
+
+@noinline fn twin_loops(a: int32, b: int32, n: int32, m: int32) -> int32 {
+  var s: int32 = (a << 2) - (b << 2);
+  var x: int32 = a;
+  var i: int32 = 0;
+  while (i < n) {
+    s = s + (x << 2);
+    x = b;
+    i += 1;
+  }
+  var y: int32 = a;
+  var j: int32 = 0;
+  while (j < m) {
+    s = s * 3 + (y << 2);
+    y = b;
+    j += 1;
+  }
+  return s;
+}
+
+@noinline fn bump() { h = h + 5; }
+
+@noinline fn carried_call(n: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n {
+    s = s * 3 + h;
+    h = h + 1;
+    if ((i & 1) == 0) { bump(); }
+  }
+  return s;
+}
+
+@noinline fn carried_index(n: int32, k: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n {
+    s = s * 5 + cells[k & 7];
+    cells[i & 7] = cells[i & 7] + i;
+  }
+  return s;
+}
+
+@noinline fn inner_operand(n: int32) -> int32 {
+  var x: int32 = 1;
+  var s: int32 = 0;
+  for i in 0..n {
+    var y: int32 = value[i & 31];
+    s = s + (x << 2) + y;
+    x = y + i;
+  }
+  return s;
+}
+
+@noinline fn one_side(c: int32, x: int32, y: int32) -> int32 {
+  var v: int32 = 0;
+  var w: int32 = x;
+  if (c > 3) {
+    v = (x << 3) + y;
+    w = x;
+  } else {
+    v = y - 1;
+    w = x;
+  }
+  return v + ((w << 3) + y) * 3;
+}
+
+@noinline fn equal_inputs(n: int32, x: int32) -> int32 {
+  var a: int32 = x;
+  var b: int32 = x;
+  var s: int32 = 0;
+  for i in 0..n {
+    a = a + 3;
+    b = b + 3;
+    s = s + (a ^ b) + a;
+  }
+  return s;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var seed: uint32 = (uint32)argc * 2654435761 + 11;
+  var hh: int64 = 0;
+  var arr: int32[24];
+  var other: int32[2];
+  for i in 0..32 {
+    seed = seed * 1103515245 + 12345;
+    value[i] = (int32)((seed >> 16) & 255);
+    key[i] = (i * 13) % 31;
+    left[i] = (i * 2) % 32;
+    right[i] = (i * 2 + 1) % 32;
+    next[i] = i + 1;
+  }
+  next[31] = -1;
+  for i in 0..32 { value[i] = i * 8 + (int32)(seed & 3); }
+  for round in 0..6 {
+    for i in 0..24 {
+      seed = seed * 1103515245 + 12345;
+      arr[i] = (int32)((seed >> 16) & 15);
+    }
+    hh = hh * 31 + (int64)part(&arr[0], 0, 23, 7);
+    other[0] = 1;
+    hh = hh * 31 + (int64)part_alias(&arr[0], &other[0], 24);
+    hh = hh * 31 + (int64)other[0];
+    hh = hh * 31 + (int64)part_alias(&arr[0], &arr[3], 24);
+    hh = hh * 31 + (int64)walk(round, 100 + round * 20);
+    next[5] = 5;
+    hh = hh * 31 + (int64)self_link(round + 2, 9);
+    next[5] = 6;
+    hh = hh * 31 + (int64)find(round * 5);
+    hh = hh * 31 + (int64)find(30);
+    hh = hh % 1000000007;
+    var n: int32 = 0;
+    for k in 0..30 {
+      seed = seed * 1103515245 + 12345;
+      n = push(n, (int32)((seed >> 12) & 1023));
+    }
+    var last: int32 = -1;
+    for k in 0..30 {
+      var v: int32 = pop(n);
+      n -= 1;
+      if (v < last) { return 250; }
+      last = v;
+      hh = (hh * 17 + (int64)v) % 1000000007;
+    }
+    g = round;
+    hh = hh * 31 + (int64)carried(round + 4);
+    g = round;
+    hh = hh * 31 + (int64)carried_alias(&g, round + 3);
+    hh = hh * 31 + (int64)g;
+    hh = hh * 31 + (int64)carried_alias(&other[1], round + 3);
+    g = round;
+    hh = hh * 31 + (int64)after_store(&g, round + 4);
+    hh = hh * 31 + (int64)after_store(&other[1], round + 4);
+    hh = hh * 31 + (int64)g;
+    h = round;
+    hh = hh * 31 + (int64)carried_call(round + 5);
+    hh = hh % 1000000007;
+    for i in 0..8 { cells[i] = i; }
+    hh = hh * 31 + (int64)carried_index(round + 9, round);
+    hh = hh * 31 + (int64)twin_loops(round + 1, round * 5 + 3, 0, round + 2);
+    hh = hh * 31 + (int64)twin_loops(round + 4, 7 - round, round + 2, 0);
+    hh = hh * 31 + (int64)maybe_null((int32*)0, round - round);
+    hh = hh * 31 + (int64)maybe_null(&cells[round], round + 3);
+    hh = hh * 31 + (int64)inner_operand(round + 7);
+    hh = hh * 31 + (int64)one_side(round, round + 2, 9 - round);
+    hh = hh * 31 + (int64)equal_inputs(round + 2, round * 3);
+    hh = hh % 1000000007;
+  }
+  return ((hh % 251) + 251) % 251;
+}

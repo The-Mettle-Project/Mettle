@@ -1,0 +1,87 @@
+import "std/io";
+
+var g_lowest: int64 = 0;
+var g_n: volatile int32 = 3;
+
+fn here() -> int64 {
+  var at: int32 = 0;
+  asm {
+    sw sp, {at}
+  }
+  return (int64)(uint32)at;
+}
+
+fn stack_top() -> int64 {
+  var at: int32 = 0;
+  asm {
+    la t0, __mettle_stack_top
+    sw t0, {at}
+  }
+  return (int64)(uint32)at;
+}
+
+fn heap_end() -> int64 {
+  var at: int32 = 0;
+  asm {
+    la t0, __mettle_heap_end
+    sw t0, {at}
+  }
+  return (int64)(uint32)at;
+}
+
+fn note() -> void {
+  var sp: int64 = here();
+  if (g_lowest == 0 || sp < g_lowest) {
+    g_lowest = sp;
+  }
+}
+
+fn flag(ok: bool) -> int32 {
+  if (ok) {
+    return 1;
+  }
+  return 0;
+}
+
+@noinline fn leaf_big(x: int32) -> int32 {
+  var pad: int32[3000];
+  var k: int32 = 0;
+  while (k < 3000) {
+    pad[k] = x + k;
+    k = k + 1;
+  }
+  note();
+  return pad[x & 1023] + pad[2999];
+}
+
+@noinline fn leaf_small(x: int32) -> int32 {
+  note();
+  return x + 1;
+}
+
+@noinline fn dyn(n: int32) -> int32 {
+  var bytes: int32 = n * 4096;
+  var got: int32 = 0;
+  asm {
+    lw t0, {bytes}
+    mv t1, sp
+    sub t2, sp, t0
+    mv sp, t2
+    sw sp, 0(sp)
+    lw t2, 0(sp)
+    mv sp, t1
+    sw t2, {got}
+  }
+  if (g_lowest == 0 || (int64)(uint32)got < g_lowest) {
+    g_lowest = (int64)(uint32)got;
+  }
+  return got & 15;
+}
+
+fn main() -> int32 {
+  var r: int32 = dyn(g_n);
+  println("r {r}");
+  println("deep {flag(stack_top() - g_lowest > 12000)}");
+  println("above heap {flag(g_lowest > heap_end())}");
+  return 0;
+}

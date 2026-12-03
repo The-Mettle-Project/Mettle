@@ -1,0 +1,38 @@
+import "std/io";
+
+var g_r: int64[8];
+var g_s: int64[2];
+
+@naked fn snap() -> int32 {
+  asm {
+    la t0, g_r
+    sd a0, 0(t0)
+    sd a1, 8(t0)
+    sd a2, 16(t0)
+    sd a3, 24(t0)
+    sd a4, 32(t0)
+    sd a5, 40(t0)
+    sd a6, 48(t0)
+    sd a7, 56(t0)
+    la t0, g_s
+    ld t1, 0(sp)
+    sd t1, 0(t0)
+    ld t1, 8(sp)
+    sd t1, 8(t0)
+    li a0, 0
+    ret
+  }
+}
+
+extern fn mixed(n: int32, ..) -> int32 = "snap";
+extern fn spill(n: int32, ..) -> int32 = "snap";
+
+fn main() -> int32 {
+  mixed(1, (int64)0x123456789, 1.5, (int32)-5, (uint32)0xFFFFFFFF,
+        (uint8)200);
+  println("mixed a0={g_r[0]} a1={g_r[1]} a2={g_r[2]} a3={g_r[3]} a4={g_r[4]} a5={g_r[5]}");
+  spill(2, (int64)11, (int64)12, (int64)13, (int64)14, (int64)15,
+        (int64)16, 2.25, (int64)18, 1.5);
+  println("spill a0={g_r[0]} a1={g_r[1]} a6={g_r[6]} a7={g_r[7]} sp0={g_s[0]} sp8={g_s[1]}");
+  return 0;
+}

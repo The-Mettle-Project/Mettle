@@ -1,0 +1,250 @@
+var TAB: uint32[64];
+
+@noinline fn chain(seed: uint32) -> uint32 {
+  var a: uint32 = seed;
+  var b: uint32 = seed ^ 0x1234;
+  for i in 0..64 {
+    var f: uint32 = 0;
+    if (i >= 40) {
+      f = a ^ b;
+    } else if (i < 10) {
+      f = a & b;
+    } else if (i < 25) {
+      f = a | b;
+    } else {
+      f = a + b;
+    }
+    if (i == 33) {
+      f = f * 3;
+    }
+    b = a;
+    a = f + TAB[i] + (uint32)i;
+  }
+  return a ^ b;
+}
+
+@noinline fn equal_bounds(seed: uint32) -> uint32 {
+  var a: uint32 = seed;
+  for i in 0..48 {
+    if (i < 20) {
+      a = a * 5 + 1;
+    }
+    if (i <= 19) {
+      a ^= 0x55;
+    }
+    if (i >= 20) {
+      a = (a >> 3) + TAB[i];
+    }
+    if (i < 100) {
+      a += 7;
+    }
+    if (i < -5) {
+      a = 0;
+    }
+  }
+  return a;
+}
+
+@noinline fn run_bound(seed: uint32, k: int32) -> uint32 {
+  var a: uint32 = seed;
+  for i in 0..40 {
+    if (i < k + 20) {
+      a = a * 3 + TAB[i];
+      TAB[(i + 7) & 63] ^= a >> 5;
+    } else {
+      a ^= (uint32)i << 3;
+      a = rot(a, 7) + TAB[i];
+    }
+  }
+  return a;
+}
+
+fn rot(x: uint32, n: uint32) -> uint32 { return (x << n) | (x >> (32 - n)); }
+
+@noinline fn early(seed: uint32) -> uint32 {
+  var a: uint32 = seed;
+  var i: int32 = 0;
+  while (i < 64) {
+    if (i >= 32) {
+      a = a * 7 + TAB[i];
+      if ((a & 15) == 9) {
+        break;
+      }
+    } else {
+      a = a + TAB[i] * 3;
+    }
+    i += 1;
+  }
+  return a + (uint32)i * 1000;
+}
+
+@noinline fn early_first(seed: uint32) -> uint32 {
+  var a: uint32 = seed;
+  var i: int32 = 0;
+  while (i < 50) {
+    if (i < 25) {
+      a = a * 5 + TAB[i];
+      if ((a & 7) == 3) {
+        break;
+      }
+    } else {
+      a ^= TAB[i];
+    }
+    i += 1;
+  }
+  return a + (uint32)i * 1000;
+}
+
+@noinline fn early_return(seed: uint32) -> uint32 {
+  var a: uint32 = seed;
+  for i in 0..50 {
+    if (i < 20) {
+      a = a * 3 + TAB[i];
+    } else {
+      a ^= TAB[i];
+      if ((a & 31) == 5) {
+        return a + (uint32)i;
+      }
+    }
+  }
+  return a;
+}
+
+@noinline fn by_two(seed: uint32) -> uint32 {
+  var a: uint32 = seed;
+  var i: int32 = 1;
+  while (i < 61) {
+    if (i < 21) {
+      a = a * 3 + TAB[i];
+    } else if (i > 40) {
+      a ^= TAB[i] >> 1;
+    } else {
+      a += TAB[i] << 2;
+    }
+    i += 2;
+  }
+  return a + (uint32)i;
+}
+
+@noinline fn down(seed: uint32) -> uint32 {
+  var a: uint32 = seed;
+  var i: int32 = 63;
+  while (i >= 0) {
+    if (i >= 48) {
+      a = a * 3 + TAB[i];
+    } else if (i < 16) {
+      a ^= TAB[i];
+    } else {
+      a += TAB[i] + 1;
+    }
+    i -= 1;
+  }
+  return a + (uint32)(i + 7);
+}
+
+@noinline fn after(seed: uint32) -> uint32 {
+  var a: uint32 = seed;
+  var i: int32 = 5;
+  while (i < 45) {
+    if (i < 17) {
+      a += TAB[i];
+    } else {
+      a = (a << 1) ^ TAB[i];
+    }
+    i += 1;
+  }
+  return a ^ (uint32)(i * 77);
+}
+
+@noinline fn writes(seed: uint32) -> uint32 {
+  var a: uint32 = seed;
+  var i: int32 = 0;
+  while (i < 60) {
+    if (i < 20) {
+      a = a * 3 + TAB[i];
+      if ((a & 3) == 1) {
+        i += 1;
+      }
+    } else {
+      a ^= TAB[i];
+    }
+    i += 1;
+  }
+  return a + (uint32)i;
+}
+
+@noinline fn unsigned_chain(seed: uint32) -> uint32 {
+  var a: uint32 = seed;
+  var i: uint32 = 0;
+  while (i < 40) {
+    if (i < 8) {
+      a += TAB[i];
+    } else if (i >= 30) {
+      a ^= TAB[i] << 1;
+    } else {
+      a = a * 9 + 1;
+    }
+    i += 1;
+  }
+  return a;
+}
+
+@noinline fn moving_limit(seed: uint32) -> uint32 {
+  var a: uint32 = seed;
+  var n: int32 = 40;
+  var i: int32 = 0;
+  while (i < n) {
+    if (i < 12) {
+      a = a * 3 + TAB[i];
+    } else {
+      a ^= TAB[i] >> 2;
+    }
+    n = 30;
+    i += 1;
+  }
+  return a + (uint32)i;
+}
+
+@noinline fn late_test(seed: uint32) -> uint32 {
+  var a: uint32 = seed;
+  var i: int32 = 0;
+  while (i < 30) {
+    a += TAB[i];
+    i += 1;
+    if (i == 10) {
+      a ^= 0xff;
+    }
+    if (i >= 20) {
+      a = a * 3 + 1;
+    }
+  }
+  return a;
+}
+
+fn mix(h: int64, v: int64) -> int64 { return (h * 31 + v) % 1000000007; }
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var s: uint32 = (uint32)argc;
+  for i in 0..64 {
+    s = s * 1103515245 + 12345;
+    TAB[i] = s >> 7;
+  }
+  var h: int64 = 0;
+  for r in 0..6 {
+    var seed: uint32 = (uint32)(r * 7919) + (uint32)argc;
+    h = mix(h, (int64)chain(seed));
+    h = mix(h, (int64)equal_bounds(seed));
+    h = mix(h, (int64)run_bound(seed, r * 9 - 23));
+    h = mix(h, (int64)early(seed));
+    h = mix(h, (int64)early_return(seed));
+    h = mix(h, (int64)early_first(seed));
+    h = mix(h, (int64)by_two(seed));
+    h = mix(h, (int64)down(seed));
+    h = mix(h, (int64)after(seed));
+    h = mix(h, (int64)writes(seed));
+    h = mix(h, (int64)unsigned_chain(seed));
+    h = mix(h, (int64)late_test(seed));
+    h = mix(h, (int64)moving_limit(seed));
+  }
+  return ((h % 251) + 251) % 251;
+}

@@ -1,0 +1,40 @@
+var g_count: int32 = 7;
+
+@noinline fn first() -> int32 {
+  return 11;
+}
+
+@noinline fn second() -> int32 {
+  return 22;
+}
+
+@naked fn table() {
+  asm {
+    .balign 4
+    .dword first
+    .dword 5
+    .dword second
+    .dword g_count
+  }
+}
+
+fn entry(k: int32) -> uint64 {
+  var w: uint32* = (uint32*)(rawptr)&table;
+  return (uint64)w[2 * k] | ((uint64)w[2 * k + 1] << (uint64)32);
+}
+
+fn main() -> int32 {
+  if (entry(0) != (uint64)(rawptr)&first) {
+    return 1;
+  }
+  if (entry(1) != (uint64)5) {
+    return 2;
+  }
+  if (entry(2) != (uint64)(rawptr)&second) {
+    return 3;
+  }
+  if (entry(3) != (uint64)(rawptr)&g_count) {
+    return 4;
+  }
+  return first() + second() - 33;
+}

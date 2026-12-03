@@ -1,0 +1,100 @@
+export extern fn puts(msg: cstring) -> int32;
+export extern fn putchar(c: int32) -> int32;
+export extern fn getchar() -> int32 = "getchar";
+
+export fn print(msg: string) {
+  if (msg.length > (uint64)0) {
+    fwrite(msg.chars, 1, (int64)msg.length, get_stdout());
+  }
+}
+
+@inline export fn println(msg: string) {
+  print(msg);
+  putchar(10);
+}
+
+export fn print_cstr(s: cstring) {
+  fputs(s, get_stdout());
+}
+
+export fn println_cstr(s: cstring) {
+  puts(s);
+}
+
+export fn newline() {
+  putchar(10);
+}
+
+export extern fn fopen(filename: cstring, mode: cstring) -> cstring = "fopen";
+export extern fn fclose(fp: cstring) -> int32 = "fclose";
+export extern fn fread(buf: cstring, size: int64, count: int64,
+                       fp: cstring) -> int64 = "fread";
+export extern fn fwrite(buf: cstring, size: int64, count: int64,
+                        fp: cstring) -> int64 = "fwrite";
+export extern fn fputs(s: cstring, fp: cstring) -> int32 = "fputs";
+export extern fn fgets(buf: cstring, size: int32,
+                       fp: cstring) -> cstring = "fgets";
+export extern fn fflush(fp: cstring) -> int32 = "fflush";
+
+extern fn mettle_linux_stdin() -> cstring = "mettle_linux_stdin";
+extern fn mettle_linux_stdout() -> cstring = "mettle_linux_stdout";
+extern fn mettle_linux_stderr() -> cstring = "mettle_linux_stderr";
+
+export fn get_stdin() -> cstring { return mettle_linux_stdin(); }
+export fn get_stdout() -> cstring { return mettle_linux_stdout(); }
+export fn get_stderr() -> cstring { return mettle_linux_stderr(); }
+
+export fn print_err(msg: string) {
+  if (msg.length > (uint64)0) {
+    fwrite(msg.chars, 1, (int64)msg.length, get_stderr());
+  }
+}
+
+@inline export fn println_err(msg: string) {
+  print_err(msg);
+  fwrite("\n".chars, 1, 1, get_stderr());
+}
+
+export fn read_line(buf: cstring, cap: int32, fp: cstring) -> string {
+  var empty: string;
+  empty.chars = buf;
+  empty.length = (uint64)0;
+  if (buf == 0 || cap <= 1) {
+    return empty;
+  }
+  buf[0] = 0;
+  if (fgets(buf, cap, fp) == 0) {
+    return empty;
+  }
+  var n: int64 = 0;
+  while (n < (int64)cap && buf[n] != 0) {
+    n = n + 1;
+  }
+  while (n > 0 && (buf[n - 1] == 10 || buf[n - 1] == 13)) {
+    n = n - 1;
+  }
+  var out: string;
+  out.chars = buf;
+  out.length = (uint64)n;
+  return out;
+}
+
+export fn read_line_stdin(buf: cstring, cap: int32) -> string {
+  return read_line(buf, cap, get_stdin());
+}
+
+export fn cstr(s: string, alloc: fn(int64) -> rawptr) -> cstring {
+  var n: int64 = (int64)s.length;
+  var out: cstring = alloc(n + 1);
+  if (out == 0) {
+    return 0;
+  }
+  var src: cstring = s.chars;
+  var i: int64 = 0;
+  while (i < n) {
+    out[i] = src[i];
+    i = i + 1;
+  }
+  out[n] = 0;
+  return out;
+}

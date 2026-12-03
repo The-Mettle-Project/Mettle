@@ -10,6 +10,7 @@ right subsystem.
 | `--build` on Linux | ELF `.o` | Internal ELF linker in `src/linker`, falling back to `ld` and then `gcc` | Yes |
 | `--build` on Linux with `-l`, `--shared`, or `--export-dynamic` | ELF `.o` | Internal ELF linker only, no fallback | Yes |
 | `--build` on Linux with `--link-arg` | ELF `.o` | `gcc -nostartfiles`, because the arguments need driver parsing | No |
+| `--build --target riscv64-linux` or `riscv32-linux`, on any host | RISC-V ELF `.o` | Mettle's RISC-V linker, `src/linker/riscv_link.c`, with no fallback | Yes |
 | `--build` with the hosted build on Linux (`make HOSTED=1`) | ELF `.o` | `cc` against glibc, `-l`, `-L` and `--link-arg` passed through | No |
 | `--build --linker internal` on Windows | COFF `.obj` | Internal PE linker in `src/linker` | Yes |
 | `--build --linker gcc` on Windows | COFF `.obj` | `gcc -nostartfiles` | No |
@@ -23,6 +24,10 @@ The Linux path merges the owned runtime objects and the program's own in
 files. It falls back to `ld` and then to the compiler driver, and goes straight
 to the driver when `--link-arg` is present, because those arguments are written
 for a driver.
+
+The RISC-V Linux path links the program's object and any objects named with
+`--link-arg` into a static executable. It runs no outside tool. See
+[RISC-V Linux](compilation.md#risc-v-linux).
 
 A link that names a shared library, emits one, or exports its symbols has no
 fallback: `ld` and `gcc` would produce an image whose runtime this compiler

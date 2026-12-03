@@ -24,6 +24,8 @@
 #define IR_UNROLL_MAX_TRIP_COUNT 64
 #define IR_UNROLL_COLD_MAX_TRIP_COUNT 16
 #define IR_UNROLL_HOT_MAX_TRIP_COUNT 128
+#define IR_UNROLL_LOOP_CONTROL 4
+#define IR_UNROLL_SMALL_BODY 24
 
 typedef struct {
   char *name;
@@ -441,6 +443,9 @@ int ir_hoist_load_bases_pass(IRFunction *function, int *changed);
 int ir_hoist_column_bases_pass(IRFunction *function, int *changed);
 int ir_devirtualize_known_tables_pass(IRFunction *function, int *changed);
 void ir_devirtualize_set_program(IRProgram *program);
+void ir_devirtualize_forget_program(const IRProgram *program);
+void ir_safety_forget_program(const IRProgram *program);
+void ir_user_rewrite_forget_program(const IRProgram *program);
 int ir_hoist_descriptor_loads_pass(IRFunction *function, int *changed);
 int ir_hoist_invariant_assigns_pass(IRFunction *function, int *changed);
 int ir_hoist_row_pointers_pass(IRFunction *function, int *changed);
@@ -469,6 +474,19 @@ void ir_rename_temp_reads(IRFunction *function, const char *temp,
 int ir_promote_loop_memory_pass(IRFunction *function, int *changed);
 int ir_forward_stored_values_pass(IRFunction *function, int *changed);
 size_t ir_inline_cleaned_instruction_count(const IRFunction *function);
+size_t ir_inline_folded_call_count(const IRFunction *function,
+                                   const IRInstruction *call);
+int ir_inline_folded_call_value(const IRFunction *function,
+                                const IRInstruction *call, long long *value);
+void ir_optimize_set_constant_calls(int on);
+void ir_optimize_set_sole_calls(int on);
+void ir_optimize_set_nonzero_pointers(int on);
+int ir_nonzero_pointer_fold(IRFunction *fn, int *changed);
+int ir_sole_calls_collect(const IRProgram *program, const IRFunction ***out,
+                          size_t *out_count);
+int ir_sole_calls_has(const IRFunction *const *sole, size_t count,
+                      const IRFunction *function);
+int ir_constant_locals_function(IRFunction *fn, int *changed);
 int ir_demote_scalar_addresses_pass(IRFunction *function, int *changed);
 int ir_merge_adjacent_const_stores_pass(IRFunction *function, int *changed);
 int ir_unify_param_copy_spelling_pass(IRFunction *function, int *changed);
@@ -499,6 +517,7 @@ int ir_facts_matches(const IRFacts *facts, const IRFunction *function);
 const IRFacts *ir_facts_of(const IRFunction *function);
 void ir_facts_invalidate(void);
 void ir_facts_release(void);
+void ir_facts_forget_function(const IRFunction *function);
 
 int ir_name_index_init(IRNameIndex *index, size_t expected);
 void ir_name_index_insert(IRNameIndex *index, const char *name, size_t value);
@@ -559,8 +578,12 @@ int ir_index_vector_append(IRIndexVector *vector, size_t value);
 void ir_index_vector_destroy(IRIndexVector *vector);
 int ir_inline_small_functions_pass(IRProgram *program, int *changed);
 int ir_inline_self_recursion_pass(IRProgram *program, int *changed);
+int ir_inline_alternatives_pass(IRProgram *program, int *changed);
 int ir_tail_recursion_elimination_pass(IRProgram *program, int *changed);
 struct IRGlobalIntConst;
+int ir_constant_locals_pass(IRProgram *program, int *changed);
+int ir_unwritten_globals_pass(IRProgram *program, int *changed);
+int ir_constant_local_tables_pass(IRProgram *program, int *changed);
 int ir_fold_readonly_globals_pass(IRProgram *program,
                                   const struct IRGlobalIntConst *consts,
                                   size_t count, int *changed);
@@ -675,6 +698,8 @@ size_t ir_opt_inline_body_budget(const IRFunction *callee);
 size_t ir_opt_inline_nested_call_budget(const IRFunction *callee);
 size_t ir_opt_inline_caller_budget(const IRFunction *caller);
 int ir_opt_self_inline_max_depth(const IRFunction *function);
+void ir_optimize_set_self_inline_gate(int (*ok)(const IRFunction *function,
+                                                int depth));
 size_t ir_opt_self_inline_body_budget(const IRFunction *function);
 long long ir_opt_unroll_max_trip_count(const IRFunction *function,
                                        SourceLocation location);
@@ -695,6 +720,30 @@ int ir_user_rewrite_end(IRProgram *program);
 void ir_optimize_set_simd_report(int enabled);
 void ir_optimize_set_scalar_target(int enabled);
 int ir_optimize_scalar_target(void);
+void ir_optimize_set_vector_gate(int (*ok)(const IRFunction *function,
+                                           const IRInstruction *instruction));
+int ir_optimize_vector_gate(void);
+const char *ir_optimize_vector_declined(const IRFunction *function);
+const char *ir_optimize_vector_declined_within(const IRFunction *function,
+                                               size_t first, size_t last);
+void ir_optimize_set_vector_why(const char *(*why)(void));
+const char *ir_optimize_vector_why(const IRFunction *function, size_t first,
+                                   size_t last);
+void ir_optimize_set_compact_target(int enabled);
+void ir_optimize_set_threaded_loops(int enabled);
+int ir_optimize_compact_target(void);
+char *ir_build_in_loop_bitmap(const IRFunction *function);
+void ir_compact_inline_begin(const IRProgram *program);
+void ir_compact_inline_open(int open);
+void ir_compact_set_alternatives(int wanted);
+int ir_compact_alternatives_wanted(void);
+int ir_compact_step_skipped(const char *name);
+int ir_compact_plain(const IRFunction *f);
+int ir_compact_cyclic(const IRProgram *program, const IRFunction *f);
+int ir_compact_inline_declines(const IRProgram *program,
+                               const IRFunction *caller,
+                               const IRInstruction *call,
+                               const IRFunction *callee, int depth);
 void ir_optimize_set_explain(int enabled, const char *focus_file);
 void ir_explain_set_quiet(int quiet);
 int ir_explain_enabled(void);
@@ -709,6 +758,7 @@ void ir_explain_remark_code(const char *code);
 void ir_explain_remark_extent(size_t end_line);
 void ir_explain_remark_trivial(void);
 void ir_explain_remark_advisory(void);
+void ir_explain_note_scalar_loop(SourceLocation location);
 void ir_explain_remark_declined(void);
 void ir_explain_loop_trips(const char *function_name, SourceLocation location,
                            long long trips);
@@ -727,6 +777,7 @@ IRFunction *ir_explain_clone_function(const IRFunction *src);
 void ir_explain_set_hypothesis(int active);
 int ir_optimize_function_revectorize(IRFunction *function);
 void ir_explain_set_program(IRProgram *program);
+void ir_explain_forget_program(const IRProgram *program);
 const IRModuleSymbol *ir_optimize_module_symbol(const char *name);
 int ir_inline_explain_simulate_force_inline(IRProgram *program,
                                             IRFunction *caller,

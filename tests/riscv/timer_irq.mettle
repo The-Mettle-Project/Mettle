@@ -1,0 +1,170 @@
+import "std/io";
+
+var g_ticks: volatile int32 = 0;
+var g_causes_ok: volatile int32 = 0;
+
+fn timer_word(address: int64) -> volatile uint32* {
+  return (volatile uint32*)address;
+}
+
+fn mtime() -> uint64 {
+  var lo_p: volatile uint32* = timer_word(0x200BFF8);
+  var hi_p: volatile uint32* = timer_word(0x200BFFC);
+  var hi: uint32 = *hi_p;
+  var lo: uint32 = *lo_p;
+  var again: uint32 = *hi_p;
+  while (again != hi) {
+    hi = again;
+    lo = *lo_p;
+    again = *hi_p;
+  }
+  return ((uint64)hi << 32) | (uint64)lo;
+}
+
+fn set_mtimecmp(value: uint64) {
+  var lo_p: volatile uint32* = timer_word(0x2004000);
+  var hi_p: volatile uint32* = timer_word(0x2004004);
+  *hi_p = (uint32)0xFFFFFFFF;
+  *lo_p = (uint32)(value & (uint64)0xFFFFFFFF);
+  *hi_p = (uint32)(value >> 32);
+}
+
+@interrupt fn on_timer() {
+  var ok: int32 = 0;
+  asm {
+    csrr t0, mcause
+    sltz t1, t0             # the interrupt bit is the sign bit
+    andi t0, t0, 1023
+    addi t0, t0, -7         # machine timer interrupt is code 7
+    seqz t0, t0
+    and t1, t1, t0
+    sw t1, {ok}
+  }
+  g_causes_ok = g_causes_ok + ok;
+  g_ticks = g_ticks + 1;
+  if (g_ticks < 8) {
+    set_mtimecmp(mtime() + (uint64)10000);
+  } else {
+    set_mtimecmp((uint64)0xFFFFFFFFFFFFFFFF);
+  }
+  asm {
+    li ra, -1
+    li t0, -1
+    li t1, -1
+    li t2, -1
+    li t3, -1
+    li t4, -1
+    li t5, -1
+    li t6, -1
+    li a0, -1
+    li a1, -1
+    li a2, -1
+    li a3, -1
+    li a4, -1
+    li a5, -1
+    li a6, -1
+    li a7, -1
+  }
+}
+
+fn work_until_five_ticks() -> int32 {
+  var checksum: int32 = 0;
+  asm {
+    li ra, 0x10001
+    li t0, 0x20002
+    li t1, 0x30003
+    li t2, 0x40004
+    li t3, 0x50005
+    li t4, 0x60006
+    li t5, 0x70007
+    li a0, 0x80008
+    li a1, 0x90009
+    li a2, 0xA000A
+    li a3, 0xB000B
+    li a4, 0xC000C
+    li a5, 0xD000D
+    li a6, 0xE000E
+    li a7, 0xF000F
+  spin:
+    add ra, ra, t0
+    add t0, t0, t1
+    add t1, t1, t2
+    add t2, t2, t3
+    add t3, t3, t4
+    add t4, t4, t5
+    add t5, t5, a0
+    add a0, a0, a1
+    add a1, a1, a2
+    add a2, a2, a3
+    add a3, a3, a4
+    add a4, a4, a5
+    add a5, a5, a6
+    add a6, a6, a7
+    add a7, a7, ra
+    sub a7, a7, ra
+    sub a6, a6, a7
+    sub a5, a5, a6
+    sub a4, a4, a5
+    sub a3, a3, a4
+    sub a2, a2, a3
+    sub a1, a1, a2
+    sub a0, a0, a1
+    sub t5, t5, a0
+    sub t4, t4, t5
+    sub t3, t3, t4
+    sub t2, t2, t3
+    sub t1, t1, t2
+    sub t0, t0, t1
+    sub ra, ra, t0
+    lw t6, {g_ticks}
+    slti t6, t6, 5
+    bnez t6, spin
+    add t6, ra, t0
+    add t6, t6, t1
+    add t6, t6, t2
+    add t6, t6, t3
+    add t6, t6, t4
+    add t6, t6, t5
+    add t6, t6, a0
+    add t6, t6, a1
+    add t6, t6, a2
+    add t6, t6, a3
+    add t6, t6, a4
+    add t6, t6, a5
+    add t6, t6, a6
+    add t6, t6, a7
+    sw t6, {checksum}
+  }
+  return checksum;
+}
+
+fn main() -> int32 {
+  asm {
+    la t0, on_timer
+    csrw mtvec, t0
+  }
+  set_mtimecmp(mtime() + (uint64)10000);
+  asm {
+    li t0, 128
+    csrs mie, t0
+    csrsi mstatus, 8
+  }
+  var checksum: int32 = work_until_five_ticks();
+  while (g_ticks < 8) {
+  }
+  asm {
+    csrci mstatus, 8
+    li t0, 128
+    csrc mie, t0
+  }
+  var ticks: int32 = g_ticks;
+  var causes: int32 = g_causes_ok;
+  println("ticks {ticks}");
+  println("timer causes {causes}");
+  println("checksum {checksum}");
+  if (checksum != 7864440) {
+    println("the work was corrupted");
+    return 1;
+  }
+  return 0;
+}

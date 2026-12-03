@@ -1,0 +1,59 @@
+import "std/io";
+import "std/thread";
+
+var g_mutex: int64 = 0;
+var g_count: int32 = 0;
+var g_atomic: int32 = 0;
+var g_spin: int32 = 0;
+var g_spun: int32 = 0;
+
+fn worker(arg: cstring) -> uint32 {
+  var i: int32 = 0;
+  while (i < 3000) {
+    mutex_lock_infinite(g_mutex);
+    g_count = g_count + 1;
+    mutex_unlock(g_mutex);
+    atomic_inc_i32(&g_atomic);
+    spin_lock(&g_spin);
+    g_spun = g_spun + 1;
+    spin_unlock(&g_spin);
+    i = i + 1;
+  }
+  return (uint32)7;
+}
+
+fn sleeper(arg: cstring) -> uint32 {
+  thread_sleep_ms((uint32)200);
+  return (uint32)0;
+}
+
+fn main() -> int32 {
+  g_mutex = mutex_create();
+  println("mutex {g_mutex != 0}");
+  var tid: uint32 = (uint32)0;
+  var a: int64 = CreateThread((cstring)0, (uint64)0, worker, (cstring)0,
+                              (uint32)0, &tid);
+  var b: int64 = CreateThread((cstring)0, (uint64)0, worker, (cstring)0,
+                              (uint32)0, &tid);
+  println("threads {a != 0 && b != 0}");
+  println("join {thread_join_infinite(a)} {thread_join_infinite(b)}");
+  println("counts {g_count} {g_atomic} {g_spun}");
+  var s: int64 = CreateThread((cstring)0, (uint64)0, sleeper, (cstring)0,
+                              (uint32)0, &tid);
+  println("join with timeout {thread_join(s, (uint32)10) == WAIT_TIMEOUT()}");
+  println("join later {thread_join_infinite(s)}");
+  thread_close(a);
+  thread_close(b);
+  thread_close(s);
+  var x: int32 = 5;
+  println("cas {atomic_compare_exchange_i32(&x, 9, 5)} now {x}");
+  println("cas miss {atomic_compare_exchange_i32(&x, 1, 5)} now {x}");
+  println("exchange {atomic_exchange_i32(&x, 3)} now {x}");
+  println("dec {atomic_dec_i32(&x)}");
+  println("spin try {spin_try_lock(&g_spin)} {spin_try_lock(&g_spin)}");
+  spin_unlock(&g_spin);
+  println("mutex lock {mutex_lock(g_mutex, (uint32)100)}");
+  mutex_unlock(g_mutex);
+  println("mutex close {mutex_close(g_mutex)}");
+  return 0;
+}

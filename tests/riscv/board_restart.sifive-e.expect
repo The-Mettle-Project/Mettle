@@ -1,0 +1,12 @@
+pass 1 marker 0
+pass 2
+zero8 0
+zero16 0
+zero32 0
+zero64 0
+big nonzero 0
+big first 0 middle 0 last 0
+init8 -5
+init16 -1234
+init32 100000
+init64 -5000000000

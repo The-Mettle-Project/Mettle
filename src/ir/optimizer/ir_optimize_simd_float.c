@@ -1005,6 +1005,11 @@ static int ir_affine_map_add_bias(IRAffineMapTerms *terms,
   return 1;
 }
 
+static int ir_affine_map_literal(const IROperand *op, double value) {
+  return ir_optimize_vector_gate() && op->kind == IR_OPERAND_FLOAT &&
+         op->float_value == value;
+}
+
 static int ir_affine_map_add_indexed_term(IRAffineMapTerms *terms,
                                           const char *base,
                                           const IROperand *scale) {
@@ -1061,7 +1066,8 @@ static int ir_try_parse_affine_map_term(IRFunction *function, size_t before,
 
   if (ir_try_clone_float_scalar_operand(function, before, operand,
                                         terms->width_bits, &scalar)) {
-    int ok = ir_affine_map_add_bias(terms, &scalar);
+    int ok = !ir_affine_map_literal(&scalar, 0.0) &&
+             ir_affine_map_add_bias(terms, &scalar);
     ir_operand_destroy(&scalar);
     return ok;
   }
@@ -1082,7 +1088,9 @@ static int ir_try_parse_affine_map_term(IRFunction *function, size_t before,
       bits == terms->width_bits &&
       ir_try_clone_float_scalar_operand(function, before, &producer->rhs,
                                         terms->width_bits, &scalar)) {
-    int ok = ir_affine_map_add_indexed_term(terms, base, &scalar);
+    int ok = !ir_affine_map_literal(&scalar, 0.0) &&
+             !ir_affine_map_literal(&scalar, 1.0) &&
+             ir_affine_map_add_indexed_term(terms, base, &scalar);
     ir_operand_destroy(&scalar);
     return ok;
   }
@@ -1092,7 +1100,9 @@ static int ir_try_parse_affine_map_term(IRFunction *function, size_t before,
       bits == terms->width_bits &&
       ir_try_clone_float_scalar_operand(function, before, &producer->lhs,
                                         terms->width_bits, &scalar)) {
-    int ok = ir_affine_map_add_indexed_term(terms, base, &scalar);
+    int ok = !ir_affine_map_literal(&scalar, 0.0) &&
+             !ir_affine_map_literal(&scalar, 1.0) &&
+             ir_affine_map_add_indexed_term(terms, base, &scalar);
     ir_operand_destroy(&scalar);
     return ok;
   }
@@ -1122,6 +1132,46 @@ static int ir_try_parse_affine_map_expr(IRFunction *function, size_t before,
 
   return ir_try_parse_affine_map_term(function, before, operand, iv_symbol,
                                       terms);
+}
+
+static int ir_affine_map_is_sum(IRFunction *function, size_t before,
+                                const IROperand *op) {
+  const IRInstruction *p =
+      op->kind == IR_OPERAND_TEMP && op->name
+          ? ir_find_temp_producer_before(function, before, op->name)
+          : NULL;
+  return p && p->op == IR_OP_BINARY && p->is_float && p->text &&
+         strcmp(p->text, "+") == 0;
+}
+
+static int ir_affine_map_order_ok(IRFunction *function, size_t before,
+                                  const IROperand *value,
+                                  const char *iv_symbol,
+                                  const IRAffineMapTerms *terms) {
+  const IRInstruction *top;
+  IRAffineMapTerms single = {0};
+  const IROperand *alone;
+  int ok;
+  if (!ir_optimize_vector_gate() ||
+      terms->has_src_scale + terms->has_dst_scale + terms->has_bias < 3) {
+    return 1;
+  }
+  top = value->kind == IR_OPERAND_TEMP && value->name
+            ? ir_find_temp_producer_before(function, before, value->name)
+            : NULL;
+  if (!top || top->op != IR_OP_BINARY || !top->text ||
+      strcmp(top->text, "+") != 0) {
+    return 0;
+  }
+  alone = ir_affine_map_is_sum(function, before, &top->lhs) ? &top->rhs
+                                                             : &top->lhs;
+  single.dst_base = terms->dst_base;
+  single.width_bits = terms->width_bits;
+  ok = ir_try_parse_affine_map_term(function, before, alone, iv_symbol,
+                                    &single) &&
+       single.has_bias && !single.has_src_scale && !single.has_dst_scale;
+  ir_affine_map_terms_destroy(&single);
+  return ok;
 }
 
 static int ir_affine_map_terms_finalize(IRAffineMapTerms *terms) {
@@ -1190,6 +1240,8 @@ static int ir_try_vectorize_affine_map_float_at(IRFunction *function,
   terms.width_bits = store_bits;
   if (!ir_try_parse_affine_map_expr(function, store_index, &store->lhs,
                                     iv_symbol, &terms) ||
+      !ir_affine_map_order_ok(function, store_index, &store->lhs, iv_symbol,
+                              &terms) ||
       !ir_affine_map_terms_finalize(&terms)) {
     ir_operand_destroy(&bound);
     ir_affine_map_terms_destroy(&terms);

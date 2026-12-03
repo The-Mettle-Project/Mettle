@@ -1,0 +1,109 @@
+@noinline fn s64(v: int64) -> int64 { return v; }
+@noinline fn mix(h: uint64, v: int64) -> uint64 {
+  return h * 1000003 + (uint64)v;
+}
+
+fn cmp_i64(h0: uint64, a: int64, b: int64) -> uint64 {
+  var h: uint64 = h0;
+  var lt: bool = a < b;
+  var le: bool = a <= b;
+  var gt: bool = a > b;
+  var ge: bool = a >= b;
+  var eq: bool = a == b;
+  var ne: bool = a != b;
+  h = mix(h, (int64)lt * 1 + (int64)le * 2 + (int64)gt * 4 + (int64)ge * 8
+          + (int64)eq * 16 + (int64)ne * 32);
+  if (a < b) { h = mix(h, 1); }
+  if (a <= b) { h = mix(h, 2); }
+  if (a > b) { h = mix(h, 3); }
+  if (a >= b) { h = mix(h, 4); }
+  if (a == b) { h = mix(h, 5); }
+  if (a != b) { h = mix(h, 6); }
+  return h;
+}
+
+fn cmp_u64(h0: uint64, a: uint64, b: uint64) -> uint64 {
+  var h: uint64 = h0;
+  var lt: bool = a < b;
+  var le: bool = a <= b;
+  var gt: bool = a > b;
+  var ge: bool = a >= b;
+  h = mix(h, (int64)lt * 1 + (int64)le * 2 + (int64)gt * 4 + (int64)ge * 8);
+  if (a < b) { h = mix(h, 7); }
+  if (a <= b) { h = mix(h, 8); }
+  if (a > b) { h = mix(h, 9); }
+  if (a >= b) { h = mix(h, 10); }
+  return h;
+}
+
+fn cmp_i32(h0: uint64, a: int32, b: int32) -> uint64 {
+  var h: uint64 = h0;
+  if (a < b) { h = mix(h, 11); }
+  if (a <= b) { h = mix(h, 12); }
+  if (a > b) { h = mix(h, 13); }
+  if (a >= b) { h = mix(h, 14); }
+  var v: int64 = (int64)(a < b) + (int64)(a >= b) * 2 + (int64)(a == b) * 4;
+  return mix(h, v);
+}
+
+fn cmp_u32(h0: uint64, a: uint32, b: uint32) -> uint64 {
+  var h: uint64 = h0;
+  if (a < b) { h = mix(h, 15); }
+  if (a > b) { h = mix(h, 16); }
+  var v: int64 = (int64)(a <= b) + (int64)(a > b) * 2 + (int64)(a != b) * 4;
+  return mix(h, v);
+}
+
+fn cmp_u8(h0: uint64, a: uint8, b: uint8) -> uint64 {
+  var h: uint64 = h0;
+  if (a < b) { h = mix(h, 17); }
+  if (a >= b) { h = mix(h, 18); }
+  return mix(h, (int64)(a > b));
+}
+
+fn cmp_i16(h0: uint64, a: int16, b: int16) -> uint64 {
+  var h: uint64 = h0;
+  if (a <= b) { h = mix(h, 19); }
+  if (a > b) { h = mix(h, 20); }
+  return mix(h, (int64)(a < b));
+}
+
+fn cmp_mixed(h0: uint64, a: int32, b: uint32) -> uint64 {
+  var h: uint64 = h0;
+  var wa: int64 = (int64)a;
+  var wb: int64 = (int64)b;
+  if (wa < wb) { h = mix(h, 21); }
+  if ((uint32)a < b) { h = mix(h, 22); }
+  if (a < (int32)b) { h = mix(h, 23); }
+  return mix(h, (int64)((uint64)wa > (uint64)wb));
+}
+
+fn main() -> int64 {
+  var h: uint64 = 53;
+  var vals: int64[7];
+  vals[0] = s64(0);
+  vals[1] = s64(1);
+  vals[2] = s64(-1);
+  vals[3] = s64(9223372036854775807);
+  vals[4] = s64(-9223372036854775807) - 1;
+  vals[5] = s64(4294967295);
+  vals[6] = s64(-2147483648);
+  var i: int32 = 0;
+  while (i < 7) {
+    var j: int32 = 0;
+    while (j < 7) {
+      var a: int64 = vals[i];
+      var b: int64 = vals[j];
+      h = cmp_i64(h, a, b);
+      h = cmp_u64(h, (uint64)a, (uint64)b);
+      h = cmp_i32(h, (int32)a, (int32)b);
+      h = cmp_u32(h, (uint32)a, (uint32)b);
+      h = cmp_u8(h, (uint8)a, (uint8)b);
+      h = cmp_i16(h, (int16)a, (int16)b);
+      h = cmp_mixed(h, (int32)a, (uint32)b);
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+  return (int64)(h % 251);
+}

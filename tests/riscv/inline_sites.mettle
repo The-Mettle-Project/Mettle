@@ -1,0 +1,30 @@
+var TBL: uint32[4][256];
+
+fn mix(t: uint32*, a: uint32, b: uint32, k: uint32, s: int32) -> uint32 {
+  return t[a & 0xff] ^ t[256 + ((b >> 8) & 0xff)] ^ t[768
+      + (a >> 24)] ^ (k << s) ^ (k >> (32 - s));
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var s: uint32 = (uint32)argc + 7;
+  for i in 0..4 {
+    for j in 0..256 {
+      s = s * 1103515245 + 12345;
+      TBL[i][j] = s;
+    }
+  }
+  var t: uint32* = &TBL[0][0];
+  var a: uint32 = (uint32)argc;
+  var b: uint32 = 0x12345678;
+  var acc: uint64 = 0;
+  for r in 0..3000 {
+    var x: uint32 = mix(t, a, b, 5, 3);
+    var y: uint32 = mix(t, b, a, (uint32)r, 7);
+    var z: uint32 = mix(t, x ^ y, 0xdeadbeef, a, (r & 15) + 1);
+    var w: uint32 = mix(t, 0, 0, 0, 1);
+    a = x + w;
+    b = y ^ z;
+    acc = acc + (uint64)(x ^ y ^ z ^ w);
+  }
+  return (int64)((acc ^ (uint64)a ^ (uint64)b) % 251);
+}

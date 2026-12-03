@@ -1,0 +1,12 @@
+@naked export fn mettle_linux_jmp_save_fp() {
+  asm {
+    li a0, 0
+    ret
+  }
+}
+
+@naked export fn mettle_linux_jmp_load_fp() {
+  asm {
+    ret
+  }
+}

@@ -1,0 +1,136 @@
+struct B1 { a: int8; }
+
+struct B8 {
+  a: int32;
+  b: int32;
+}
+
+struct B12 {
+  a: int32;
+  b: int32;
+  c: int32;
+}
+
+struct B16 {
+  a: int64;
+  b: int64;
+}
+
+struct B17 {
+  a: int64;
+  b: int64;
+  c: int8;
+}
+
+struct B40 {
+  a: int64;
+  b: int64;
+  c: int64;
+  d: int64;
+  e: int64;
+}
+
+@noinline fn mix(h: uint64, v: int64) -> uint64 {
+  return h * 1000003 + (uint64)v;
+}
+
+fn f1(s: B1, k: int64) -> B1 {
+  var r: B1;
+  r.a = (int8)((int64)s.a * k);
+  s.a = 0;
+  return r;
+}
+
+fn f8(s: B8, k: int64) -> B8 {
+  var r: B8;
+  r.a = s.b + (int32)k;
+  r.b = s.a * 3;
+  s.a = 0;
+  return r;
+}
+
+fn f12(s: B12, k: int64) -> B12 {
+  var r: B12;
+  r.a = s.c;
+  r.b = s.a + (int32)k;
+  r.c = s.b * 5;
+  s.b = 0;
+  return r;
+}
+
+fn f16(s: B16, k: int64) -> B16 {
+  var r: B16;
+  r.a = s.b - k;
+  r.b = s.a * k;
+  s.a = 0;
+  return r;
+}
+
+fn f17(s: B17, k: int64) -> B17 {
+  var r: B17;
+  r.a = s.a + k;
+  r.b = s.b ^ k;
+  r.c = (int8)(s.c + (int8)k);
+  s.c = 0;
+  return r;
+}
+
+fn f40(s: B40, k: int64) -> B40 {
+  var r: B40;
+  r.a = s.e;
+  r.b = s.d + k;
+  r.c = s.c * k;
+  r.d = s.b;
+  r.e = s.a - k;
+  s.e = 0;
+  return r;
+}
+
+fn main() -> int64 {
+  var h: uint64 = 101;
+  var p1: fn(B1, int64) -> B1 = &f1;
+  var p8: fn(B8, int64) -> B8 = &f8;
+  var p12: fn(B12, int64) -> B12 = &f12;
+  var p16: fn(B16, int64) -> B16 = &f16;
+  var p17: fn(B17, int64) -> B17 = &f17;
+  var p40: fn(B40, int64) -> B40 = &f40;
+  var a: B1;
+  a.a = (int8)-9;
+  var b: B8;
+  b.a = 70000;
+  b.b = -3;
+  var c: B12;
+  c.a = 1;
+  c.b = -2;
+  c.c = 300000;
+  var d: B16;
+  d.a = 5000000000;
+  d.b = -7;
+  var e: B17;
+  e.a = 11;
+  e.b = 12;
+  e.c = (int8)13;
+  var g: B40;
+  g.a = 1;
+  g.b = 2;
+  g.c = 3;
+  g.d = 4;
+  g.e = 5;
+  var k: int64 = 1;
+  while (k < 5) {
+    a = p1(a, k + 1);
+    b = p8(b, k);
+    c = p12(c, k);
+    d = p16(d, k);
+    e = p17(e, k);
+    g = p40(g, k);
+    h = mix(h, (int64)a.a);
+    h = mix(h, (int64)b.a * 7 + (int64)b.b);
+    h = mix(h, (int64)c.a + (int64)c.b * 3 + (int64)c.c * 5);
+    h = mix(h, d.a + d.b * 9);
+    h = mix(h, e.a + e.b * 3 + (int64)e.c);
+    h = mix(h, g.a + g.b * 2 + g.c * 3 + g.d * 4 + g.e * 5);
+    k = k + 1;
+  }
+  return (int64)(h % 251);
+}

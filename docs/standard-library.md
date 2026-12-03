@@ -32,7 +32,10 @@ carries why. `Option` is for a value that may not be there. Read either with
 
 ## std/io
 
-Console and file input and output. Linux, macOS and Windows.
+Console and file input and output. Linux, macOS and Windows. On a RISC-V
+board `print` and `println` write to the board's console, and `println` ends
+a line with `\n` alone. [Boards](riscv.md#boards) says how to read the
+console.
 
 | Function | Effect |
 |----------|--------|
@@ -1918,7 +1921,7 @@ only if the parent's own handle is inheritable.
 ## std/bench
 
 `bench_time_us() -> int64` reads a microsecond clock. Linux, macOS and
-Windows.
+Windows, and the RISC-V targets. A board with no clock it can read gives 0.
 
 ## std/time
 

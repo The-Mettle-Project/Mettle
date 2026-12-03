@@ -1,0 +1,53 @@
+import "std/io";
+
+extern fn cas32(target: int32*, exchange: int32,
+    comparand: int32) -> int32 with none = "mettle_atomic_compare_exchange_i32";
+extern fn xchg32(target: int32*,
+    value: int32) -> int32 with none = "mettle_atomic_exchange_i32";
+extern fn inc32(target: int32*) -> int32 with none = "mettle_atomic_inc_i32";
+extern fn dec32(target: int32*) -> int32 with none = "mettle_atomic_dec_i32";
+
+fn mie_bit() -> int32 {
+  var m: int32 = 0;
+  asm {
+    csrr t0, mstatus
+    andi t0, t0, 8
+    sw t0, {m}
+  }
+  return m;
+}
+
+fn set_mie(on: int32) {
+  if (on != 0) {
+    asm {
+      csrsi mstatus, 8
+    }
+  } else {
+    asm {
+      csrci mstatus, 8
+    }
+  }
+}
+
+fn round(on: int32) {
+  var cell: int32 = 5;
+  set_mie(on);
+  var a: int32 = cas32(&cell, 9, 5);
+  var ma: int32 = mie_bit();
+  var b: int32 = cas32(&cell, 1, 5);
+  var mb: int32 = mie_bit();
+  var c: int32 = xchg32(&cell, -3);
+  var mc: int32 = mie_bit();
+  var d: int32 = inc32(&cell);
+  var md: int32 = mie_bit();
+  var e: int32 = dec32(&cell);
+  var me: int32 = mie_bit();
+  set_mie(0);
+  println("mie {on}: {a} {b} {c} {d} {e} cell {cell}; after each call {ma} {mb} {mc} {md} {me}");
+}
+
+fn main() -> int32 {
+  round(8);
+  round(0);
+  return 0;
+}

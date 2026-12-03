@@ -93,6 +93,18 @@ static const IROptNamedPass g_ir_pre_inline_leaf_cleanup[] = {
     {"leaf_dead_temps", ir_eliminate_dead_temp_writes_pass, {0, 0}},
 };
 
+static const IROptNamedPass g_ir_folded_call_cleanup[] = {
+    {"folded_constant_locals", ir_constant_locals_function, {0, 0}},
+    {"leaf_branch_simplify", ir_constant_and_branch_simplify_pass, {0, 0}},
+    {"leaf_unreachable", ir_eliminate_unreachable_straightline_pass, {0, 0}},
+    {"leaf_redundant_jumps", ir_remove_redundant_jumps_pass, {0, 0}},
+    {"leaf_unused_labels", ir_remove_unused_labels_pass, {0, 0}},
+    {"leaf_forward_stored_values", ir_forward_stored_values_pass,
+     {IR_OPT_FEATURE_LOAD, IR_OPT_REQUIRE_NONE}},
+    {"leaf_copy_prop", ir_copy_and_constant_propagation_pass, {0, 0}},
+    {"leaf_dead_temps", ir_eliminate_dead_temp_writes_pass, {0, 0}},
+};
+
 static int ir_function_makes_no_calls(const IRFunction *function) {
   for (size_t i = 0; i < function->instruction_count; i++) {
     IROpcode op = function->instructions[i].op;
@@ -485,6 +497,249 @@ size_t ir_inline_cleaned_instruction_count(const IRFunction *function) {
   }
   ir_function_destroy(clone);
   return count;
+}
+
+static int ir_folded_argument_known(const IRFunction *function,
+                                    const IRInstruction *call, size_t k) {
+  const char *type =
+      function->parameter_types ? function->parameter_types[k] : NULL;
+  return call->arguments[k].kind == IR_OPERAND_INT && type &&
+         (strncmp(type, "int", 3) == 0 || strncmp(type, "uint", 4) == 0 ||
+          strcmp(type, "bool") == 0);
+}
+
+static int ir_folded_unknown_parameters(IRFunction *clone,
+                                        const IRFunction *function,
+                                        const IRInstruction *call) {
+  const char **names = calloc(function->parameter_count + 1, sizeof(*names));
+  const char **types = calloc(function->parameter_count + 1, sizeof(*types));
+  size_t count = 0;
+  int ok = names && types;
+  for (size_t k = 0; ok && k < function->parameter_count; k++) {
+    if (!ir_folded_argument_known(function, call, k)) {
+      names[count] = function->parameter_names[k];
+      types[count] = function->parameter_types ? function->parameter_types[k]
+                                               : NULL;
+      count++;
+    }
+  }
+  ok = ok && (count == 0 ||
+              ir_function_set_parameters(clone, names, types, count));
+  free(names);
+  free(types);
+  return ok;
+}
+
+static int ir_folded_bind_parameters(IRFunction *clone,
+                                     const IRFunction *function,
+                                     const IRInstruction *call) {
+  if (!ir_folded_unknown_parameters(clone, function, call)) {
+    return 0;
+  }
+  for (size_t k = 0; k < function->parameter_count; k++) {
+    if (!ir_folded_argument_known(function, call, k)) {
+      continue;
+    }
+    const char *type = function->parameter_types &&
+                               function->parameter_types[k]
+                           ? function->parameter_types[k]
+                           : "int64";
+    IRInstruction declare = {0};
+    declare.op = IR_OP_DECLARE_LOCAL;
+    declare.dest = ir_operand_symbol(function->parameter_names[k]);
+    declare.text = mettle_strdup(type);
+    int ok = declare.dest.name && declare.text &&
+             ir_function_append_instruction(clone, &declare);
+    ir_instruction_destroy_storage(&declare);
+    IRInstruction assign = {0};
+    assign.op = IR_OP_ASSIGN;
+    assign.dest = ir_operand_symbol(function->parameter_names[k]);
+    ok = ok && assign.dest.name &&
+         ir_operand_clone(&call->arguments[k], &assign.lhs) &&
+         ir_function_append_instruction(clone, &assign);
+    ir_instruction_destroy_storage(&assign);
+    if (!ok) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int ir_folded_arguments_ok(const IRFunction *function,
+                                  const IRInstruction *call) {
+  size_t known = 0;
+  if (call->argument_count != function->parameter_count ||
+      (function->parameter_count > 0 && !function->parameter_names)) {
+    return 0;
+  }
+  for (size_t k = 0; k < call->argument_count; k++) {
+    if (!function->parameter_names[k]) {
+      return 0;
+    }
+    known += (size_t)ir_folded_argument_known(function, call, k);
+  }
+  return known > 0;
+}
+
+static int ir_folded_names(const IROperand *op, const char *name) {
+  return op->kind == IR_OPERAND_SYMBOL && op->name && name &&
+         strcmp(op->name, name) == 0;
+}
+
+static int ir_folded_reads(const IRInstruction *in, const char *name) {
+  if (ir_folded_names(&in->lhs, name) || ir_folded_names(&in->rhs, name)) {
+    return 1;
+  }
+  for (size_t k = 0; k < in->argument_count; k++) {
+    if (ir_folded_names(&in->arguments[k], name)) {
+      return 1;
+    }
+  }
+  return in->op != IR_OP_ASSIGN && in->op != IR_OP_DECLARE_LOCAL &&
+         ir_folded_names(&in->dest, name);
+}
+
+static size_t ir_folded_landing(const IRFunction *clone, size_t at) {
+  while (at < clone->instruction_count) {
+    const IRInstruction *in = &clone->instructions[at];
+    if (in->op != IR_OP_NOP && in->op != IR_OP_LABEL &&
+        in->op != IR_OP_DECLARE_LOCAL) {
+      break;
+    }
+    at++;
+  }
+  return at;
+}
+
+static size_t ir_folded_label_at(const IRFunction *clone, const char *name) {
+  for (size_t i = 0; name && i < clone->instruction_count; i++) {
+    const IRInstruction *in = &clone->instructions[i];
+    if (in->op == IR_OP_LABEL && in->text && strcmp(in->text, name) == 0) {
+      return ir_folded_landing(clone, i);
+    }
+  }
+  return SIZE_MAX;
+}
+
+static size_t ir_folded_goes(const IRFunction *clone, size_t at) {
+  at = ir_folded_landing(clone, at);
+  if (at < clone->instruction_count &&
+      clone->instructions[at].op == IR_OP_JUMP) {
+    return ir_folded_label_at(clone, clone->instructions[at].text);
+  }
+  return at;
+}
+
+static int ir_folded_free(const IRFunction *clone, size_t i) {
+  const IRInstruction *in = &clone->instructions[i];
+  if (in->op == IR_OP_CAST && !in->is_float && in->text && in->text[0] &&
+      (in->text[strlen(in->text) - 1] == '*' ||
+       strcmp(in->text, "uint32") == 0 || strcmp(in->text, "int32") == 0)) {
+    return 1;
+  }
+  if (in->op == IR_OP_ASSIGN && !in->is_float &&
+      (in->lhs.kind == IR_OPERAND_TEMP || in->lhs.kind == IR_OPERAND_SYMBOL)) {
+    return 1;
+  }
+  if (in->op == IR_OP_JUMP) {
+    return ir_folded_label_at(clone, in->text) ==
+           ir_folded_landing(clone, i + 1);
+  }
+  if (in->op == IR_OP_BRANCH_ZERO || in->op == IR_OP_BRANCH_EQ) {
+    size_t taken = ir_folded_label_at(clone, in->text);
+    return taken != SIZE_MAX && taken == ir_folded_goes(clone, i + 1);
+  }
+  return 0;
+}
+
+static size_t ir_folded_count(const IRFunction *clone) {
+  size_t count = 0;
+  for (size_t i = 0; i < clone->instruction_count; i++) {
+    const IRInstruction *in = &clone->instructions[i];
+    if (in->op == IR_OP_NOP || in->op == IR_OP_LABEL ||
+        in->op == IR_OP_DECLARE_LOCAL || ir_folded_free(clone, i)) {
+      continue;
+    }
+    if (in->op == IR_OP_ASSIGN && in->dest.kind == IR_OPERAND_SYMBOL &&
+        in->lhs.kind == IR_OPERAND_INT) {
+      int read = 0;
+      for (size_t j = 0; j < clone->instruction_count && !read; j++) {
+        const IRInstruction *other = &clone->instructions[j];
+        read = ir_folded_reads(other, in->dest.name);
+      }
+      if (!read) {
+        continue;
+      }
+    }
+    count++;
+  }
+  return count;
+}
+
+static IRFunction *ir_folded_clone(const IRFunction *function,
+                                   const IRInstruction *call) {
+  if (!function || !call || function->is_naked ||
+      function->instruction_count == 0 ||
+      !ir_function_makes_no_calls(function) ||
+      !ir_folded_arguments_ok(function, call)) {
+    return NULL;
+  }
+  IRFunction *clone = ir_function_create(function->name);
+  if (!clone) {
+    return NULL;
+  }
+  size_t start = function->instructions[0].op == IR_OP_LABEL ? 1 : 0;
+  int ok = 1;
+  for (size_t i = 0; ok && i < function->instruction_count; i++) {
+    if (i == start) {
+      ok = ir_folded_bind_parameters(clone, function, call);
+    }
+    IRInstruction cloned = {0};
+    ok = ok &&
+         ir_clone_instruction_plain(&function->instructions[i], &cloned) &&
+         ir_function_append_instruction(clone, &cloned);
+    ir_instruction_destroy_storage(&cloned);
+  }
+  clone->entry_block = function->entry_block;
+  clone->has_volatile_access = 0;
+  if (!ok || !ir_run_named_stage_fixpoint(
+                 clone, g_ir_folded_call_cleanup,
+                 IR_ARRAY_COUNT(g_ir_folded_call_cleanup),
+                 IR_OPT_FIXPOINT_MAX_ITERATIONS, "constant call measurement",
+                 "IR optimization pre-inline pass failed", 0)) {
+    ir_function_destroy(clone);
+    return NULL;
+  }
+  return clone;
+}
+
+size_t ir_inline_folded_call_count(const IRFunction *function,
+                                   const IRInstruction *call) {
+  IRFunction *clone = ir_folded_clone(function, call);
+  size_t count = clone ? ir_folded_count(clone) : SIZE_MAX;
+  ir_function_destroy(clone);
+  return count;
+}
+
+int ir_inline_folded_call_value(const IRFunction *function,
+                                const IRInstruction *call, long long *value) {
+  IRFunction *clone = ir_folded_clone(function, call);
+  const IRInstruction *last = NULL;
+  int found = 0;
+  for (size_t i = 0; clone && i < clone->instruction_count; i++) {
+    const IRInstruction *in = &clone->instructions[i];
+    if (in->op != IR_OP_NOP && in->op != IR_OP_LABEL &&
+        in->op != IR_OP_DECLARE_LOCAL) {
+      last = in;
+    }
+  }
+  if (clone && last && last->op == IR_OP_RETURN && !last->is_float &&
+      last->lhs.kind == IR_OPERAND_INT && ir_folded_count(clone) == 1) {
+    *value = last->lhs.int_value;
+    found = 1;
+  }
+  ir_function_destroy(clone);
+  return found;
 }
 
 #define IR_FP_MAX_LOOPS 64
@@ -1003,6 +1258,9 @@ static const IRProgramPass kProgramPasses[] = {
     {"inline_small_functions", "inline_small_functions [program]",
      ir_inline_small_functions_pass, "IR optimization inlining pass failed", 1,
      0, 0},
+    {"inline_alternatives", "inline_alternatives [program]",
+     ir_inline_alternatives_pass,
+     "IR optimization inlining alternatives failed", 1, 0, 0},
     {"inline_self_recursion", "inline_self_recursion [program]",
      ir_inline_self_recursion_pass,
      "IR optimization self-recursion inlining failed", 1, 0, 0},
@@ -1082,6 +1340,33 @@ int ir_optimizer_point_known(const char *point) {
 #undef IR_POINT_LIST
 }
 
+static void ir_run_whole_program_folds(IRProgram *program,
+                                       const IROptimizeOptions *options) {
+  if (options && options->constant_locals &&
+      !ir_pass_name_is_skipped("constant_locals")) {
+    int locals_changed = 0;
+    if (!ir_constant_locals_pass(program, &locals_changed)) {
+      mettle_compiler_ice("IR constant locals pass failed");
+    }
+  }
+
+  if (options && options->constant_locals &&
+      !ir_pass_name_is_skipped("constant_local_tables")) {
+    int tables_changed = 0;
+    if (!ir_constant_local_tables_pass(program, &tables_changed)) {
+      mettle_compiler_ice("IR constant local tables pass failed");
+    }
+  }
+
+  if (options && options->unwritten_globals &&
+      !ir_pass_name_is_skipped("unwritten_globals")) {
+    int globals_changed = 0;
+    if (!ir_unwritten_globals_pass(program, &globals_changed)) {
+      mettle_compiler_ice("IR unwritten globals pass failed");
+    }
+  }
+}
+
 int ir_optimize_program_pipeline(IRProgram *program,
                                  const IROptimizeOptions *options) {
   if (!program) {
@@ -1090,6 +1375,15 @@ int ir_optimize_program_pipeline(IRProgram *program,
   ir_optimize_set_program(program);
   ir_devirtualize_set_program(program);
   ir_optimize_set_scalar_target(options && options->scalar_target);
+  ir_optimize_set_vector_gate(options ? options->vector_kernel_ok : NULL);
+  ir_optimize_set_self_inline_gate(options ? options->self_inline_ok : NULL);
+  ir_optimize_set_constant_calls(options ? options->constant_locals : 0);
+  ir_optimize_set_sole_calls(options ? options->sole_calls : 0);
+  ir_optimize_set_nonzero_pointers(options ? options->nonzero_pointers : 0);
+  ir_optimize_set_vector_why(options ? options->vector_kernel_why : NULL);
+  ir_optimize_set_compact_target(options ? options->compact_target : 0);
+  ir_optimize_set_threaded_loops(options ? options->threaded_loops : 0);
+  ir_compact_set_alternatives(options ? options->inline_alternatives : 0);
   ir_optimize_set_device_code(0);
   if (options && options->target_neutral_only) {
     return ir_optimize_portable_program_pipeline(program, options);
@@ -1135,6 +1429,8 @@ int ir_optimize_program_pipeline(IRProgram *program,
       ir_program_dump(program, stderr);
     }
   }
+
+  ir_run_whole_program_folds(program, options);
 
   for (size_t i = 0; i < sizeof(kProgramPasses) / sizeof(kProgramPasses[0]);
        i++) {

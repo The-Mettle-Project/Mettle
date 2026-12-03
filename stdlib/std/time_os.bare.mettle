@@ -1,0 +1,29 @@
+extern fn time_os_board_us() -> int64 = "mettle_board_time_us";
+extern fn time_os_wall() -> int64 = "mettle_bare_absent_wall_clock";
+
+export fn time_unix_ns() -> int64 {
+  return time_os_wall();
+}
+
+export fn time_mono_ns() -> int64 {
+  return time_os_board_us() * (int64)1000;
+}
+
+export fn time_sleep_ns(ns: int64) {
+  if (ns <= (int64)0) { return; }
+  var start: int64 = time_os_board_us();
+  var want: int64 = (ns + (int64)999) / (int64)1000;
+  var last: int64 = start;
+  var still: int64 = 0;
+  while (true) {
+    var now: int64 = time_os_board_us();
+    if (now - start >= want) { return; }
+    if (now == last) {
+      still = still + (int64)1;
+      if (still > (int64)10000000) { return; }
+    } else {
+      still = 0;
+      last = now;
+    }
+  }
+}

@@ -1,0 +1,32 @@
+import "std/c" as libc;
+
+fn main() -> int32 {
+  var buffer: int8[96];
+  var n: int32 = libc.printf("%d %u %x %lld %llu %c %s|\n", (uint64)(int64)-7,
+                             (uint64)4000000000, (uint64)48879,
+                             (uint64)(int64)-1234567890123,
+                             (uint64)18446744073709551615, (uint64)90,
+                             (uint64)"text");
+  libc.printf("%d %.3f %e %g %5.1f|\n", (uint64)n, libc.f64_bits(3.14159),
+              libc.f64_bits(-0.000123), libc.f64_bits(1.0 / 3.0),
+              libc.f64_bits(2.25));
+  libc.printf("%lld %d %lld %d|\n", (uint64)(int64)-1, (uint64)2,
+              (uint64)(int64)3000000000, (uint64)(int64)-4);
+  n = libc.sprintf(&buffer[0], "[%08.2f|%-6s|%+d]", libc.f64_bits(3.5),
+                   (uint64)"ab", (uint64)9);
+  libc.printf("%s %d\n", (uint64)&buffer[0], (uint64)n);
+  n = libc.snprintf(&buffer[0], 8, "%s-%lld", (uint64)"abcdef",
+                    (uint64)(int64)123456789012);
+  libc.printf("%s %d\n", (uint64)&buffer[0], (uint64)n);
+  libc.fprintf(libc.stdout(), "%x %llx %s\n", (uint64)255,
+               (uint64)0x123456789A, (uint64)"fprintf");
+  var a: int32 = 0;
+  var b: int64 = 0;
+  var c: float64 = 0.0;
+  var got: int32 = libc.sscanf("41 -9000000000 2.5", "%d %lld %lf",
+                               (uint64)&a, (uint64)&b, (uint64)&c);
+  libc.printf("%d %d %lld %.2f\n", (uint64)got, (uint64)a, (uint64)b,
+              libc.f64_bits(c));
+  libc.assert_fail("1 == 2", "c_stdc.mettle", 31);
+  return 0;
+}

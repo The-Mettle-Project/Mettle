@@ -1,0 +1,11 @@
+import "std/io";
+import "shared_tally";
+
+extern fn part_a_run(n: int64) -> int64 = "part_a_run";
+
+fn main() -> int32 {
+  tally_add(4);
+  println("a returns {part_a_run(3)}");
+  tally_show("main");
+  return tally_calls_made();
+}

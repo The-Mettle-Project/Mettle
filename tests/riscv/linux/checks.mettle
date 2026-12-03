@@ -1,0 +1,31 @@
+import "std/io";
+
+struct Box { value: int64; }
+
+@noinline fn element(i: int32) -> int32 {
+  var items: int32[4];
+  items[0] = 10;
+  items[1] = 20;
+  items[2] = 30;
+  items[3] = 40;
+  return items[i];
+}
+
+@noinline fn inside(p: Box*) -> int64 {
+  return p->value;
+}
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  var box: Box* = 0;
+  println("element 3 is {element(3)}");
+  if (argc > 1 && argv[1][0] == 98) {
+    println("reading element {argc + 3}");
+    return element(argc + 3);
+  }
+  if (argc > 1 && argv[1][0] == 110) {
+    println("reading through null");
+    return (int32)inside(box);
+  }
+  println("no check tripped");
+  return 7;
+}

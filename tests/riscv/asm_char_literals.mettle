@@ -1,0 +1,26 @@
+import "std/io";
+
+fn main() -> int32 {
+  var a: int32 = 0;
+  var b: int32 = 0;
+  var c: int32 = 0;
+  asm {
+    li t0, 'A'              # 65
+    li t1, '#'              # 35, not a comment
+    add t0, t0, t1          # 100
+    li t1, ';'              # 59, not a comment
+    add t0, t0, t1          # 159
+    sw t0, {a}
+    li t2, '\n'             # 10
+    li t3, '\''             # 39
+    add t2, t2, t3          # 49
+    li t3, '\\'             # 92
+    add t2, t2, t3          # 141
+    sw t2, {b}
+    li t4, '\0'             # 0
+    addi t4, t4, 'z'        # 122
+    sw t4, {c}
+  }
+  println("{a} {b} {c}");
+  return 0;
+}

@@ -1,0 +1,19 @@
+import "std/mem";
+
+fn main() -> int32 {
+  var n: int64 = 64;
+  var a: int32* = malloc(n * 4);
+  if (a == 0) {
+    return 3;
+  }
+  var same: int32 = 0;
+  if (memcpy(a, a, n * 4) == a) {
+    same = 1;
+  }
+  var back: int32* = memcpy(a, a, 16);
+  if (back != a) {
+    same = 0;
+  }
+  free(a);
+  return 1 - same;
+}

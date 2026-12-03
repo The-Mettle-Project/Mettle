@@ -1343,11 +1343,11 @@ static const DecisionDoc DECISIONS[] = {
      "element keeps only those.\n"},
     {"scalar-target", DECISION_VECTOR_REFUSAL,
      "A target this compiler emits no vector code for",
-     "The build targets AArch64. Mettle's loop vectorizers write x86-64 SSE\n"
-     "and AVX2, and the AArch64 backend has no NEON code generation, so every\n"
-     "loop runs as scalar AArch64 code. The target-neutral optimizer still\n"
-     "runs: inlining, invariant code motion, strength reduction and the SSA\n"
-     "passes.\n"
+     "The build targets AArch64 or RISC-V. Mettle's loop vectorizers write\n"
+     "x86-64 SSE and AVX2. The AArch64 backend has no NEON code generation\n"
+     "and the RISC-V backend no V code generation, so every loop runs as\n"
+     "scalar code. The target-neutral optimizer still runs: inlining,\n"
+     "invariant code motion, strength reduction and the SSA passes.\n"
      "\n"
      "An @simd! loop fails the build on this target for the same reason.\n"
      "Build the same file for x86_64 with --explain to see whether its\n"

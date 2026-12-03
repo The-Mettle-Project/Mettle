@@ -1,0 +1,77 @@
+import "std/io";
+import "std/math";
+
+struct Reading {
+  celsius: float32;
+  weight: float64;
+}
+
+@noinline fn f64_of(v: int64) -> float64 { return (float64)v; }
+
+fn show(what: string, v: float64) { println("{what} {v}"); }
+fn show32(what: string, v: float32) { println("{what} {v}"); }
+
+fn main() -> int32 {
+  var one: float64 = f64_of(1);
+  var three: float64 = f64_of(3);
+  show("third", one / three);
+  show("two thirds", 2.0 / three);
+  show("negative", -1234.5678 * one);
+  show("zero", one - one);
+  show("negative zero", -(one - one));
+  show("tiny", 1.0e-7 * one);
+  show("small", 0.000123456 * one);
+  show("large", 123456789012345678.0 * one);
+  show("huge", 1.0e300 * one);
+  show("denormal", 4.9e-324 * one);
+  show("infinity", one / (one - one));
+  show("minus infinity", -one / (one - one));
+  show("not a number", (one - one) / (one - one));
+  show("million", 1000000.0 * one);
+  show("carry", 0.9999999 * one);
+  var third32: float32 = (float32)one / (float32)three;
+  show32("third32", third32);
+  show32("sixteen million", (float32)16777216.0 + (float32)one);
+  var r: Reading;
+  r.celsius = (float32)36.6;
+  r.weight = 72.25;
+  var c: float32 = r.celsius;
+  var w: float64 = r.weight;
+  println("reading {c} {w}");
+
+  show("sqrt 2", sqrt(2.0 * one));
+  show("floor", floor(-2.5 * one));
+  show("ceil", ceil(-2.5 * one));
+  show("round", round(2.5 * one));
+  show("trunc", trunc(-7.99 * one));
+  show("fabs", fabs(-0.125 * one));
+  show("fmin", fmin(1.5 * one, -3.0));
+  show("fmax", fmax(1.5 * one, -3.0));
+  show("fmod", fmod(10.25 * one, 3.0));
+  show("exp", exp(one));
+  show("log", log(10.0 * one));
+  show("log2", log2(1024.0 * one));
+  show("pow", pow(2.0 * one, 0.5));
+  show("pow int", pow(1.0001 * one, 10000.0));
+  show("sin", sin(one));
+  show("cos", cos(one));
+  show("tan", tan(0.5 * one));
+  show("atan2", atan2(one, -one));
+  show("asin", asin(0.5 * one));
+  show("sinh", sinh(one));
+  show("tanh", tanh(0.25 * one));
+  show("hypot", hypot(3.0 * one, 4.0));
+  show("cbrt", cbrt(27.0 * one));
+  show("big sin", sin(1.0e22 * one));
+  var sum: float64 = 0.0;
+  var i: int32 = 1;
+  while (i <= 1000) {
+    sum = sum + 1.0 / ((float64)i * (float64)i);
+    i = i + 1;
+  }
+  show("basel", sum);
+  show("pi", sqrt(sum * 6.0));
+  var bits: int64 = f64_bits(sum) ^ f64_bits(sin(sum)) ^ f64_bits(exp(sum));
+  println("bits {bits}");
+  return (int32)(bits & 127);
+}

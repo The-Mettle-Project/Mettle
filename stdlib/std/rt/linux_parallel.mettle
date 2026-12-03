@@ -1,0 +1,298 @@
+import "std/rt/linux";
+import "std/rt/linux_thread";
+
+extern fn mettle_par_cas(target: int32*, exchange: int32,
+    comparand: int32) -> int32 with none = "mettle_atomic_compare_exchange_i32";
+extern fn mettle_par_xchg(target: int32*,
+    value: int32) -> int32 with none = "mettle_atomic_exchange_i32";
+
+fn mettle_par_futex() -> int64 {
+  if (sizeof(rawptr) == 4) { return (int64)422; }
+  return (int64)98;
+}
+
+fn mettle_par_load(word: int32*) -> int32 {
+  return mettle_par_cas(word, 0, 0);
+}
+
+fn mettle_par_wait(word: int32*, expected: int32) {
+  mettle_linux_raw4(mettle_par_futex(), (int64)word, (int64)0,
+                    (int64)expected, (int64)0);
+}
+
+var g_mettle_par_threads: int64 = 0;
+var g_mettle_par_workers: int64 = 0;
+var g_mettle_par_spawned: int32 = 0;
+var g_mettle_par_busy: int32 = 0;
+var g_mettle_par_generation: int32 = 0;
+var g_mettle_par_pending: int32 = 0;
+var g_mettle_par_body: rawptr = 0;
+var g_mettle_par_slots: int32 = 0;
+var g_mettle_par_ctx: rawptr = 0;
+var g_mettle_par_lo: int64 = 0;
+var g_mettle_par_total: int64 = 0;
+var g_mettle_par_active: int64 = 0;
+
+fn mettle_par_add(word: int32*, delta: int32) -> int32 {
+  while (true) {
+    var old: int32 = mettle_par_load(word);
+    if (mettle_par_cas(word, old + delta, old) == old) {
+      return old + delta;
+    }
+  }
+  return 0;
+}
+
+fn mettle_par_wake_all(word: int32*) {
+  mettle_linux_raw3(mettle_par_futex(), (int64)word, (int64)1,
+                     (int64)2147483647);
+}
+
+fn mettle_par_affinity() -> int64 {
+  var mask: uint64[16];
+  var i: int64 = 0;
+  while (i < (int64)16) {
+    mask[i] = (uint64)0;
+    i = i + 1;
+  }
+  var r: int64 = mettle_linux_raw3((int64)123, (int64)0, (int64)128,
+                                    (int64)&mask[0]);
+  if (r <= (int64)0) {
+    return (int64)1;
+  }
+  var count: int64 = 0;
+  i = 0;
+  while (i < (int64)16) {
+    var word: uint64 = mask[i];
+    while (word != (uint64)0) {
+      word = word & (word - (uint64)1);
+      count = count + 1;
+    }
+    i = i + 1;
+  }
+  if (count < (int64)1) {
+    return (int64)1;
+  }
+  return count;
+}
+
+export fn mettle_parallel_threads() -> int64 {
+  if (g_mettle_par_threads == (int64)0) {
+    var asked: int64 = 0;
+    var text: cstring = mettle_linux_getenv("METTLE_PARALLEL_THREADS");
+    if (text != 0) {
+      asked = mettle_linux_atol(text);
+    }
+    if (asked < (int64)1) {
+      asked = mettle_par_affinity();
+    }
+    if (asked > (int64)64) {
+      asked = (int64)64;
+    }
+    g_mettle_par_threads = asked;
+  }
+  return g_mettle_par_threads;
+}
+
+fn mettle_par_run_share(k: int64) {
+  if (k >= g_mettle_par_active) {
+    return;
+  }
+  var per: int64 = g_mettle_par_total / g_mettle_par_active;
+  var extra: int64 = g_mettle_par_total % g_mettle_par_active;
+  var first: int64 = k * per;
+  if (k < extra) {
+    first = first + k;
+    per = per + 1;
+  } else {
+    first = first + extra;
+  }
+  var lo: int64 = g_mettle_par_lo + first;
+  if (g_mettle_par_slots != 0) {
+    var run: fn(rawptr, int64, int64, int64) -> int32 =
+        (fn(rawptr, int64, int64, int64) -> int32)g_mettle_par_body;
+    run(g_mettle_par_ctx, lo, lo + per, k);
+  } else {
+    var body: fn(rawptr, int64, int64) -> int32 =
+        (fn(rawptr, int64, int64) -> int32)g_mettle_par_body;
+    body(g_mettle_par_ctx, lo, lo + per);
+  }
+}
+
+export fn mettle_parallel_worker(argument: cstring) -> uint32 {
+  var index: int64 = (int64)argument;
+  var seen: int32 = 0;
+  while (true) {
+    var now: int32 = mettle_par_load(&g_mettle_par_generation);
+    if (now == seen) {
+      mettle_par_wait(&g_mettle_par_generation, seen);
+    } else {
+      seen = now;
+      mettle_par_run_share(index + 1);
+      if (mettle_par_add(&g_mettle_par_pending, -1) == 0) {
+        mettle_par_wake_all(&g_mettle_par_pending);
+      }
+    }
+  }
+  return (uint32)0;
+}
+
+fn mettle_par_spawn() {
+  g_mettle_par_spawned = 1;
+  var want: int64 = mettle_parallel_threads() - 1;
+  while (g_mettle_par_workers < want) {
+    var thread: rawptr = (rawptr)mettle_linux_thread_spawn(
+      (rawptr)&mettle_parallel_worker,
+      (cstring)(rawptr)g_mettle_par_workers, 0, (int64)0);
+    if (thread == 0) {
+      return;
+    }
+    g_mettle_par_workers = g_mettle_par_workers + 1;
+  }
+}
+
+fn mettle_par_dispatch(body: rawptr, slots: int32, ctx: rawptr, lo: int64,
+                       hi: int64, min_chunk: int64) {
+  var total: int64 = hi - lo;
+  if (body == 0 || total <= (int64)0) {
+    return;
+  }
+  var chunk: int64 = min_chunk;
+  if (chunk < (int64)1) {
+    chunk = (int64)1;
+  }
+  var threads: int64 = mettle_parallel_threads();
+  if (threads >= (int64)2 && total >= chunk * (int64)2 &&
+      mettle_par_cas(&g_mettle_par_busy, 1, 0) == 0) {
+    if (g_mettle_par_spawned == 0) {
+      mettle_par_spawn();
+    }
+    var active: int64 = g_mettle_par_workers + 1;
+    if (active > total / chunk) {
+      active = total / chunk;
+    }
+    if (active >= (int64)2) {
+      g_mettle_par_body = body;
+      g_mettle_par_slots = slots;
+      g_mettle_par_ctx = ctx;
+      g_mettle_par_lo = lo;
+      g_mettle_par_total = total;
+      g_mettle_par_active = active;
+      mettle_par_xchg(&g_mettle_par_pending, (int32)g_mettle_par_workers);
+      mettle_par_add(&g_mettle_par_generation, 1);
+      mettle_par_wake_all(&g_mettle_par_generation);
+      mettle_par_run_share((int64)0);
+      while (true) {
+        var left: int32 = mettle_par_load(&g_mettle_par_pending);
+        if (left == 0) {
+          break;
+        }
+        mettle_par_wait(&g_mettle_par_pending, left);
+      }
+      mettle_par_xchg(&g_mettle_par_busy, 0);
+      return;
+    }
+    mettle_par_xchg(&g_mettle_par_busy, 0);
+  }
+  if (slots != 0) {
+    var run: fn(rawptr, int64, int64, int64) -> int32 =
+        (fn(rawptr, int64, int64, int64) -> int32)body;
+    run(ctx, lo, hi, (int64)0);
+  } else {
+    var once: fn(rawptr, int64, int64) -> int32 =
+        (fn(rawptr, int64, int64) -> int32)body;
+    once(ctx, lo, hi);
+  }
+}
+
+export fn mettle_parallel_range(body: rawptr, ctx: rawptr, lo: int64, hi: int64,
+                                min_chunk: int64) {
+  mettle_par_dispatch(body, 0, ctx, lo, hi, min_chunk);
+}
+
+export fn mettle_parallel_range_slots(body: rawptr, ctx: rawptr, lo: int64,
+                                      hi: int64, min_chunk: int64) {
+  mettle_par_dispatch(body, 1, ctx, lo, hi, min_chunk);
+}
+
+struct MettleParMemory {
+  destination: uint8*;
+  source: uint8*;
+  period: int64;
+  value: int64;
+}
+
+fn mettle_par_fill_body(ctx: rawptr, lo: int64, hi: int64) -> int32 {
+  var job: MettleParMemory* = (MettleParMemory*)ctx;
+  var period: int64 = job->period;
+  var at: int64 = lo * period;
+  var end: int64 = hi * period;
+  while (at < end) {
+    var shift: int64 = (at % period) * (int64)8;
+    job->destination[at] = (uint8)(job->value >> shift);
+    at = at + 1;
+  }
+  return 0;
+}
+
+fn mettle_par_copy_body(ctx: rawptr, lo: int64, hi: int64) -> int32 {
+  var job: MettleParMemory* = (MettleParMemory*)ctx;
+  var at: int64 = lo;
+  while (at < hi) {
+    job->destination[at] = job->source[at];
+    at = at + 1;
+  }
+  return 0;
+}
+
+export fn mettle_parallel_fill(destination: rawptr, count: int64, value: int64,
+                               element_size: int32) {
+  var job: MettleParMemory;
+  job.period = (int64)1;
+  if (element_size == 2 || element_size == 4 || element_size == 8) {
+    job.period = (int64)element_size;
+  }
+  if (destination == 0 || count <= (int64)0) {
+    return;
+  }
+  job.destination = (uint8*)destination;
+  job.source = (uint8*)0;
+  job.value = value;
+  mettle_par_dispatch((rawptr)&mettle_par_fill_body, 0, (rawptr)&job, (int64)0,
+                      count, (int64)262144 / job.period);
+}
+
+export fn mettle_parallel_copy_bytes(destination: rawptr, source: rawptr,
+                                     bytes: int64) {
+  var d: uint8* = (uint8*)destination;
+  var s: uint8* = (uint8*)source;
+  if (destination == 0 || source == 0 || bytes <= (int64)0 ||
+      destination == source) {
+    return;
+  }
+  var dv: int64 = (int64)destination;
+  var sv: int64 = (int64)source;
+  if (dv < sv + bytes && sv < dv + bytes) {
+    var i: int64 = 0;
+    if (dv < sv) {
+      while (i < bytes) {
+        d[i] = s[i];
+        i = i + 1;
+      }
+    } else {
+      i = bytes;
+      while (i > (int64)0) {
+        d[i - 1] = s[i - 1];
+        i = i - 1;
+      }
+    }
+    return;
+  }
+  var job: MettleParMemory;
+  job.destination = d;
+  job.source = s;
+  job.period = (int64)1;
+  job.value = (int64)0;
+  mettle_par_dispatch((rawptr)&mettle_par_copy_body, 0, (rawptr)&job, (int64)0,
+                      bytes, (int64)262144);
+}

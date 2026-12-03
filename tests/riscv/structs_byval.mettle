@@ -1,0 +1,172 @@
+struct B1 { a: int8; }
+
+struct B8 {
+  a: int32;
+  b: int16;
+  c: int8;
+  d: uint8;
+}
+
+struct B12 {
+  a: int32;
+  b: int32;
+  c: int32;
+}
+
+struct B16 {
+  a: int64;
+  b: int64;
+}
+
+struct B17 {
+  a: int64;
+  b: int64;
+  c: int8;
+}
+
+struct B40 {
+  a: int64;
+  b: int64;
+  c: int64;
+  d: int64;
+  e: int64;
+}
+
+@noinline fn mix(h: uint64, v: int64) -> uint64 {
+  return h * 1000003 + (uint64)v;
+}
+
+@noinline fn make1(v: int8) -> B1 {
+  var s: B1;
+  s.a = v;
+  return s;
+}
+
+@noinline fn make8(v: int32) -> B8 {
+  var s: B8;
+  s.a = v;
+  s.b = (int16)(v * 3);
+  s.c = (int8)(v - 7);
+  s.d = (uint8)(v + 200);
+  return s;
+}
+
+@noinline fn make12(v: int32) -> B12 {
+  var s: B12;
+  s.a = v;
+  s.b = -v;
+  s.c = v * 1000;
+  return s;
+}
+
+@noinline fn make16(v: int64) -> B16 {
+  var s: B16;
+  s.a = v;
+  s.b = v * v;
+  return s;
+}
+
+@noinline fn make17(v: int64) -> B17 {
+  var s: B17;
+  s.a = v;
+  s.b = -v * 5;
+  s.c = (int8)(v + 100);
+  return s;
+}
+
+@noinline fn make40(v: int64) -> B40 {
+  var s: B40;
+  s.a = v;
+  s.b = v + 1;
+  s.c = v * 2;
+  s.d = v - 9;
+  s.e = v ^ 255;
+  return s;
+}
+
+@noinline fn take1(s: B1) -> int64 {
+  var r: int64 = (int64)s.a;
+  s.a = 0;
+  return r;
+}
+
+@noinline fn take8(s: B8) -> int64 {
+  var r: int64 = (int64)s.a * 7 + (int64)s.b * 5 + (int64)s.c * 3 + (int64)s.d;
+  s.a = 0;
+  s.d = 1;
+  return r;
+}
+
+@noinline fn take12(s: B12) -> int64 {
+  var r: int64 = (int64)s.a + (int64)s.b * 3 + (int64)s.c * 5;
+  s.c = 99;
+  return r;
+}
+
+@noinline fn take16(s: B16) -> int64 {
+  var r: int64 = s.a * 3 - s.b;
+  s.a = 1;
+  return r;
+}
+
+@noinline fn take17(s: B17) -> int64 {
+  var r: int64 = s.a + s.b * 11 + (int64)s.c;
+  s.c = 0;
+  s.a = 0;
+  return r;
+}
+
+@noinline fn take40(s: B40) -> int64 {
+  var r: int64 = s.a + s.b * 2 + s.c * 3 + s.d * 4 + s.e * 5;
+  s.e = 0;
+  s.a = 0;
+  return r;
+}
+
+@noinline fn bump12(s: B12, k: int32) -> B12 {
+  s.a = s.a + k;
+  s.c = s.c - k;
+  return s;
+}
+
+@noinline fn bump40(s: B40, k: int64) -> B40 {
+  s.b = s.b * k;
+  s.e = s.e + k;
+  return s;
+}
+
+@noinline fn spill(a: int64, b: int64, c: int64, d: int64, e: int64, f: int64,
+                   g: int64, s16: B16, s12: B12, s40: B40, s1: B1) -> int64 {
+  return a + b + c + d + e + f + g + s16.a * 3 + s16.b + (int64)s12.c +
+         s40.e * 7 + (int64)s1.a;
+}
+
+fn main() -> int64 {
+  var h: uint64 = 61;
+  var i: int64 = -3;
+  while (i < 4) {
+    var a: B1 = make1((int8)(i * 40));
+    var b: B8 = make8((int32)i * 100000);
+    var c: B12 = make12((int32)i * 7777);
+    var d: B16 = make16(i * 3000000000);
+    var e: B17 = make17(i * 99);
+    var f: B40 = make40(i * 123456789);
+    h = mix(h, take1(a));
+    h = mix(h, take8(b));
+    h = mix(h, take12(c));
+    h = mix(h, take16(d));
+    h = mix(h, take17(e));
+    h = mix(h, take40(f));
+    h = mix(h, (int64)a.a + (int64)b.a + (int64)b.d + (int64)c.c + d.a
+            + (int64)e.c + f.e + f.a);
+    var c2: B12 = bump12(c, 5);
+    var f2: B40 = bump40(f, 3);
+    h = mix(h, (int64)c2.a + (int64)c2.c + (int64)c.a + (int64)c.c);
+    h = mix(h, f2.b + f2.e + f.b + f.e);
+    h = mix(h, spill(1, 2, 3, 4, 5, 6, 7, d, c, f, a));
+    h = mix(h, take17(make17(i)) + take40(make40(i))
+            + take12(make12((int32)i)));
+    i = i + 1;
+  }
+  return (int64)(h % 251);
+}

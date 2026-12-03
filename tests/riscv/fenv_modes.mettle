@@ -1,0 +1,82 @@
+import "std/io";
+import "std/fenv";
+
+@noinline fn f64v(bits: uint64) -> float64 {
+  return __mtl_f64_from_bits((int64)bits);
+}
+
+@noinline fn f32v(bits: uint32) -> float32 { return __mtl_f32_from_bits(bits); }
+
+@noinline fn i64v(v: int64) -> int64 { return v; }
+
+fn b64(v: float64) -> uint64 { return (uint64)__mtl_f64_bits(v); }
+
+fn b32(v: float32) -> uint32 { return __mtl_f32_bits(v); }
+
+fn truth(v: bool) -> uint64 {
+  if (v) { return (uint64)1; }
+  return (uint64)0;
+}
+
+fn show(what: string, value: uint64) {
+  var flags: uint32 = fe_flags();
+  fe_clear(FE_ALL_EXCEPT);
+  println("{what} {value} {flags}");
+}
+
+fn run(mode: uint32) {
+  var one: float64 = f64v((uint64)0x3FF0000000000000);
+  var three: float64 = f64v((uint64)0x4008000000000000);
+  var zero: float64 = f64v((uint64)0);
+  var big: float64 = f64v((uint64)0x7FEFFFFFFFFFFFFF);
+  var tiny: float64 = f64v((uint64)0x0010000000000000);
+  var tenth: float64 = f64v((uint64)0x3FB999999999999A);
+  var half: float64 = f64v((uint64)0x4004000000000000);
+  var nan: float64 = f64v((uint64)0x7FF8000000000000);
+  var snan: float64 = f64v((uint64)0x7FF0000000000001);
+  var one32: float32 = f32v((uint32)0x3F800000);
+  var three32: float32 = f32v((uint32)0x40400000);
+  fe_set_round(mode);
+  fe_clear(FE_ALL_EXCEPT);
+  var round: uint32 = fe_round();
+  println("mode {round}");
+  show("1/3", b64(one / three));
+  show("-1/3", b64((-one) / three));
+  show("1/0", b64(one / zero));
+  show("0/0", b64(zero / zero));
+  show("max*2", b64(big * three));
+  show("-max*2", b64((-big) * three));
+  show("tiny*tiny", b64(tiny * tenth * tiny));
+  show("1-1", b64(one - one));
+  show("sqrt(-1)", b64(__mtl_sqrt(-one)));
+  show("sqrt(3)", b64(__mtl_sqrt(three)));
+  show("int(2.5)", (uint64)(int64)half);
+  show("int(-2.5)", (uint64)(int64)(-half));
+  show("int(max)", (uint64)(int64)big);
+  show("uint(-1)", (uint64)(-one));
+  show("f32(0.1)", (uint64)b32((float32)tenth));
+  show("f64(2^53+1)", b64((float64)i64v(9007199254740993)));
+  show("f32(2^24+1)", (uint64)b32((float32)i64v(16777217)));
+  var less: bool = nan < one;
+  show("nan<1", truth(less));
+  var same: bool = nan == one;
+  show("nan==1", truth(same));
+  var signal: bool = snan == one;
+  show("snan==1", truth(signal));
+  show("1f/3f", (uint64)b32(one32 / three32));
+  show("-1f/3f", (uint64)b32((-one32) / three32));
+}
+
+fn main() -> int32 {
+  if (fe_set_round((uint32)5)) { return 1; }
+  var mode: uint32 = 0;
+  while (mode <= FE_TONEARESTMAX) {
+    run(mode);
+    mode = mode + (uint32)1;
+  }
+  fe_set_round(FE_TONEAREST);
+  fe_raise(FE_OVERFLOW | FE_INVALID);
+  var raised: uint32 = fe_test(FE_INVALID | FE_INEXACT);
+  println("raised {raised}");
+  return 0;
+}

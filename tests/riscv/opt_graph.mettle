@@ -1,0 +1,450 @@
+var ga: int32[8];
+var gb: int32[8];
+var gcount: int32;
+var glimit: int32;
+var gptr: int32*;
+
+@noinline fn bump() -> int32 {
+  gcount = gcount + 1;
+  return gcount;
+}
+
+@noinline fn poke(p: int32*, v: int32) -> int32 {
+  p[0] = v;
+  return v + 1;
+}
+
+@noinline fn publish(p: int32*) -> int32 {
+  gptr = p;
+  return p[1];
+}
+
+@noinline fn reload_pointer(p: int32*, i: int32) -> int32 {
+  var a: int32 = ga[i];
+  p[0] = a + 5;
+  var b: int32 = ga[i];
+  return a * 3 + b;
+}
+
+@noinline fn reload_global(i: int32) -> int32 {
+  var a: int32 = ga[i];
+  gb[i] = a + 9;
+  var b: int32 = ga[i];
+  ga[i & 3] = b + 1;
+  var c: int32 = ga[i];
+  return a + b * 7 + c * 49 + gb[i];
+}
+
+@noinline fn reload_call(i: int32) -> int32 {
+  var a: int32 = gcount;
+  var b: int32 = bump();
+  var c: int32 = gcount;
+  return a + b * 10 + c * 100 + ga[i];
+}
+
+@noinline fn reload_through(p: int32*, i: int32) -> int32 {
+  var a: int32 = p[0];
+  ga[i] = a + 3;
+  var b: int32 = p[0];
+  gb[i] = b - 1;
+  return a * 5 + b + p[0] * 25;
+}
+
+@noinline fn reload_two(p: int32*, q: int32*) -> int32 {
+  var a: int32 = p[1];
+  q[0] = a + 11;
+  var b: int32 = p[1];
+  q[1] = b + 13;
+  return a + b * 9 + p[1] * 81 + q[0];
+}
+
+@noinline fn reload_branch(p: int32*, i: int32, sel: int32) -> int32 {
+  var a: int32 = ga[i];
+  if (sel > 2) { p[0] = a - 1; }
+  var b: int32 = ga[i];
+  if (sel > 4) { return a + b; }
+  return a * 5 + b * 3 + ga[i];
+}
+
+@noinline fn forward(p: uint8*, q: int16*, r: int32*, v: int64) -> int64 {
+  p[0] = (uint8)v;
+  var a: int64 = (int64)p[0];
+  var s: int8* = (int8*)p;
+  var a2: int64 = (int64)s[0];
+  q[0] = (int16)v;
+  var b: int64 = (int64)q[0];
+  var qu: uint16* = (uint16*)q;
+  var b2: int64 = (int64)qu[0];
+  r[0] = (int32)v;
+  var c: int64 = (int64)r[0];
+  var ru: uint32* = (uint32*)r;
+  var d: int64 = (int64)ru[0];
+  return a + a2 * 3 + b * 5 + b2 * 7 + c * 11 + d * 13;
+}
+
+@noinline fn forward_part(r: int32*, v: int32) -> int32 {
+  var bytes: uint8* = (uint8*)r;
+  r[0] = v;
+  var low: int32 = (int32)bytes[0];
+  bytes[1] = 90;
+  var whole: int32 = r[0];
+  r[1] = v + 1;
+  return low + whole * 3 + r[0] + r[1];
+}
+
+@noinline fn hoist_global(n: int32, k: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n { s += ga[k] * i; }
+  for i in 0..n {
+    ga[i & 7] = s;
+    s += ga[k];
+  }
+  for i in 0..n {
+    gb[i & 7] = s + i;
+    s += ga[k];
+  }
+  return s;
+}
+
+@noinline fn hoist_test(n: int32, k: int32) -> int32 {
+  var s: int32 = 0;
+  var i: int32 = 0;
+  glimit = n;
+  while (i < glimit) {
+    glimit = glimit - (i & 1);
+    s += i;
+    i += 1;
+  }
+  var j: int32 = 0;
+  while (j < glimit + ga[k]) {
+    gb[j & 7] = s;
+    s += j + gcount;
+    j += 3;
+  }
+  var m: int32 = 0;
+  while (((m * 5) & 15) != (k & 15) && m < glimit + 20) {
+    s += m;
+    m += 1;
+  }
+  return s * 16 + i + j + m;
+}
+
+@noinline fn hoist_test_pointer(p: int32*, q: int32*) -> int32 {
+  var i: int32 = 0;
+  while (i < p[0]) {
+    q[0] = q[0] - 1;
+    i += 2;
+  }
+  return i * 8 + q[0];
+}
+
+@noinline fn hoist_pointer(p: int32*, q: int32*, n: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n {
+    q[i & 3] = s;
+    s += p[0] + i;
+  }
+  return s;
+}
+
+@noinline fn hoist_null(p: int32*, n: int32) -> int32 {
+  var s: int32 = 1;
+  for i in 0..n { s += p[0] + ga[n & 7]; }
+  return s;
+}
+
+@noinline fn local_seen(n: int32) -> int32 {
+  var a: int32[4];
+  a[0] = n;
+  a[1] = n + 1;
+  a[2] = 2;
+  a[3] = 3;
+  var before: int32 = a[1];
+  var got: int32 = poke(&a[1], 77);
+  var after: int32 = a[1];
+  return before + after * 3 + got;
+}
+
+@noinline fn local_private(n: int32) -> int32 {
+  var a: int32[4];
+  a[0] = 1;
+  a[1] = 2;
+  a[2] = 3;
+  a[3] = 4;
+  a[n & 3] = 11;
+  a[(n + 1) & 3] = 22;
+  var x: int32 = a[n & 3];
+  var y: int32 = bump();
+  return x + a[n & 3] * 3 + a[(n + 1) & 3] * 5 + a[(n + 2) & 3] * 7 + y;
+}
+
+@noinline fn local_by_global(n: int32) -> int32 {
+  var a: int32[4];
+  a[0] = 5;
+  a[1] = 6;
+  a[2] = 7;
+  a[3] = 8;
+  var w: int32 = publish(&a[0]);
+  var x: int32 = a[2];
+  gptr[2] = n;
+  var y: int32 = a[2];
+  var z: int32 = bump();
+  return x + y * 10 + a[2] * 100 + z + w;
+}
+
+@noinline fn swap_loop(a: int32, b: int32, n: int32) -> int32 {
+  for i in 0..n {
+    var t: int32 = a;
+    a = b;
+    b = t;
+  }
+  return a * 1000 + b;
+}
+
+@noinline fn rotate(a: int32, b: int32, c: int32, n: int32) -> int32 {
+  for i in 0..n {
+    var t: int32 = a;
+    a = b;
+    b = c;
+    c = t + i;
+  }
+  return a + b * 100 + c * 10000;
+}
+
+@noinline fn fib(n: int32) -> uint32 {
+  var a: uint32 = 0;
+  var b: uint32 = 1;
+  for i in 0..n {
+    var t: uint32 = a + b;
+    a = b;
+    b = t;
+  }
+  return a * 3 + b;
+}
+
+@noinline fn stepped_past(n: int32) -> int32 {
+  var i: int32 = 0;
+  var last: int32 = -1;
+  while (i < n) {
+    last = i;
+    i += 3;
+  }
+  return last * 100 + i;
+}
+
+@noinline fn after_loop(p: int32*, n: int32) -> int32 {
+  var i: int32 = 0;
+  var prev: int32 = 0;
+  var cur: int32 = 1;
+  while (i < n && p[i & 7] != 0) {
+    var following: int32 = prev + cur;
+    prev = cur;
+    cur = following;
+    i += 1;
+  }
+  return prev * 3 + cur * 5 + i;
+}
+
+@noinline fn one_arm(p: int32*, n: int32) -> int32 {
+  var count: int32 = 0;
+  var sum: int32 = 0;
+  for i in 0..n {
+    if (p[i & 7] > 2) {
+      count += 1;
+      sum += i;
+    } else if (p[i & 7] < 0) {
+      sum -= count;
+    }
+  }
+  return count * 1000 + sum;
+}
+
+@noinline fn both_arms(x: int32, y: int32, sel: int32) -> int32 {
+  var t: int32 = x * y + 7;
+  var r: int32 = 0;
+  if (sel > 0) {
+    r = t + x;
+  } else {
+    r = t - y;
+  }
+  if (sel > 1) { r += x * y + 7; }
+  return r;
+}
+
+@noinline fn other_arm(x: int32, y: int32, sel: int32) -> int32 {
+  var r: int32 = 1;
+  if (sel > 0) {
+    r = x * y + 3;
+  } else {
+    r = y - x;
+  }
+  if (sel < 5) { r += x * y + 3; }
+  return r;
+}
+
+@noinline fn nested(p: int32*, n: int32, m: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n {
+    var row: int32 = ga[i & 7] * m;
+    for j in 0..m {
+      s += row + p[j & 7] * (i + 1);
+      if (s > 100000) {
+        gb[j & 7] = s;
+        s -= ga[i & 7];
+      }
+    }
+    s ^= gb[i & 7];
+  }
+  return s;
+}
+
+@noinline fn multiply(x: int64, y: int32) -> int64 {
+  var h: int64 = x * 3 + x * 5 + x * 7 + x * 9 + x * 10 + x * 31 + x * 33 +
+                 x * 64 + x * -1 + x * 4096 + x * 127 + x * 129 + x * 0 + x * 1;
+  var w: int32 = y * 3 + y * 7 + y * 16 + y * 65 + y * 255 + y * -1 + y * 1024;
+  return h * 3 + (int64)w;
+}
+
+@noinline fn shifts(x: uint64, y: uint32) -> uint64 {
+  var a: uint64 = (x << 3) << 5;
+  var b: uint64 = (x >> 7) >> 9;
+  var c: uint64 = (x << 40) << 30;
+  var d: uint64 = ((x >> 4) << 4) + ((x << 60) >> 60);
+  var e: uint32 = (y << 20) << 15;
+  var f: uint32 = (y >> 3) << 3;
+  var g: int64 = ((int64)x >> 60) >> 3;
+  var g2: int64 = ((int64)x >> 40) >> 30;
+  var k: uint64 = (x >> 33) >> 31;
+  return a ^ b ^ c ^ d ^ (uint64)e ^ (uint64)f ^ (uint64)g ^ (uint64)g2 ^ k;
+}
+
+@noinline fn sums(x: int64, y: int64) -> int64 {
+  var a: int64 = (x + 100) + 200 + y;
+  var b: int64 = (x + y) - y;
+  var c: int64 = x - (x + y);
+  var d: int64 = (x - y) + y;
+  var e: int64 = x - (x - y);
+  var f: int64 = (x + 2000) + 2000;
+  var g: int64 = (x - 2048) - 1;
+  var h: int64 = ((x + 5) << 4) + ((y + 5) << 4);
+  var i: int64 = (x ^ y) ^ y;
+  var j: int64 = (x - 0) + (y & -1) + (x | 0) + (y ^ 0) + (x & 0) + (x
+      - x) + (y ^ y);
+  var k: int64 = ((x + 2047) << 1) + ((x + 1) << 11) + (x - (y + 2047)) + (x
+      - (y - 2048));
+  return a + b * 3 + c * 5 + d * 7 + e * 11 + f * 13 + g * 17 + h * 19 +
+      i * 23 + j * 29 + k * 31;
+}
+
+@noinline fn compares(x: int32, y: int32, u: uint32, v: uint32) -> int32 {
+  var r: int32 = 0;
+  if (x == y) { r += 1; }
+  if (x != y) { r += 2; }
+  if (x < y) { r += 4; }
+  if (u < v) { r += 8; }
+  if (x - y == 0) { r += 16; }
+  if (u - v != 0) { r += 32; }
+  if (x < x) { r += 64; }
+  if (u < 0) { r += 128; }
+  if (!(x == 0)) { r += 256; }
+  return r;
+}
+
+@noinline fn words(x: int32, y: int32, u: uint32) -> int64 {
+  var a: int32 = x + y;
+  var b: int32 = (x + 1) + 2147483647;
+  var c: int32 = x * y + (x << 3) - (y << 31);
+  var d: uint32 = u + 4294967295;
+  var top: uint32 = (uint32)1 << 31;
+  var e: uint32 = (u
+      * 16) / 16 + u % 8 + u / 4096 + u % 65536 + u / top + u % top;
+  var f: int64 = (int64)a + (int64)b + (int64)c + (int64)d + (int64)e;
+  var g: int64 = (int64)(int8)x + (int64)(uint8)x + (int64)(int16)y +
+      (int64)(uint16)y +
+                 (int64)(int8)(uint8)x + (int64)(uint16)(int8)y +
+                     (int64)(int16)(uint8)x +
+                 (int64)(uint8)(int16)y + (int64)(int32)(uint16)u +
+                     (int64)(uint32)(int8)x;
+  return f * 31 + g;
+}
+
+@noinline fn divide(u: uint64, v: uint32, s: int64) -> uint64 {
+  var top: uint64 = (uint64)1 << 63;
+  return u / 8 + u % 8 + u / 1 + u % 1 + (uint64)(v / 2) + (uint64)(v % 1024) +
+         u / top + u % top + (uint64)(s / 1) + (uint64)(s % 1) +
+             u / 4294967296 + u % 4294967296;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var a: int32[8];
+  var bytes: uint8[8];
+  var halves: int16[4];
+  var seed: uint32 = (uint32)argc * 2654435761 + 97;
+  var h: int64 = 0;
+  for i in 0..8 {
+    seed = seed * 1103515245 + 12345;
+    ga[i] = (int32)((seed >> 16) & 255) - 100;
+    seed = seed * 1103515245 + 12345;
+    gb[i] = (int32)((seed >> 16) & 63);
+    seed = seed * 1103515245 + 12345;
+    a[i] = (int32)((seed >> 16) & 15) - 4;
+  }
+  a[6] = 0;
+  gcount = argc;
+  for n in 0..8 {
+    seed = seed * 1103515245 + 12345;
+    var x: int32 = (int32)(seed >> 3) - 268435456;
+    seed = seed * 1103515245 + 12345;
+    var y: int32 = (int32)(seed >> 5) - 20000000;
+    var wide: int64 = (int64)x * 2654435761 + (int64)y;
+    h = h * 31 + (int64)reload_pointer(&ga[n], n);
+    h = h * 31 + (int64)reload_pointer(&a[n], n);
+    h = h * 31 + (int64)reload_global(n);
+    h = h * 31 + (int64)reload_through(&ga[n], n);
+    h = h * 31 + (int64)reload_through(&gb[n], n);
+    h = h * 31 + (int64)reload_through(&a[n], n);
+    h = h * 31 + (int64)reload_two(&a[n & 3], &a[(n & 3) + 1]);
+    h = h * 31 + (int64)reload_two(&a[0], &a[4]);
+    h = h * 31 + (int64)reload_two(&ga[n & 3], &ga[n & 3]);
+    h = h * 31 + (int64)reload_call(n);
+    h = h * 31 + (int64)reload_branch(&ga[n], n, n);
+    h = h * 31 + (int64)reload_branch(&gb[n], n, 7 - n);
+    h = h % 1000000007;
+    h = h * 31 + forward(&bytes[n], &halves[n & 3], &a[n], wide);
+    h = h * 31 + (int64)forward_part(&a[n & 3], x);
+    h = h * 31 + (int64)hoist_global(n, 7 - n);
+    h = h * 31 + (int64)hoist_test(n * 3 + 2, n);
+    a[7] = 9 + n;
+    h = h * 31 + (int64)hoist_test_pointer(&a[7], &a[7]);
+    a[7] = 9 + n;
+    h = h * 31 + (int64)hoist_test_pointer(&a[7], &a[5]);
+    h = h * 31 + (int64)hoist_pointer(&a[n & 3], &a[0], n + 3);
+    h = h * 31 + (int64)hoist_pointer(&ga[2], &gb[0], n);
+    h = h * 31 + (int64)hoist_null((int32*)0, 0);
+    h = h * 31 + (int64)hoist_null(&a[n], n);
+    h = h % 1000000007;
+    h = h * 31 + (int64)local_seen(n + x);
+    h = h * 31 + (int64)local_private(n);
+    h = h * 31 + (int64)local_by_global(y);
+    h = h * 31 + (int64)swap_loop(x & 255, y & 255, n);
+    h = h * 31 + (int64)rotate(n, x & 63, y & 63, n + 2);
+    h = h * 31 + (int64)fib(n * 5);
+    h = h * 31 + (int64)stepped_past(n * 2);
+    h = h * 31 + (int64)after_loop(&a[0], n * 2);
+    h = h * 31 + (int64)one_arm(&a[0], n * 3);
+    h = h % 1000000007;
+    h = h * 31 + (int64)both_arms(x & 1023, y & 1023, n - 3);
+    h = h * 31 + (int64)other_arm(x & 1023, y & 1023, n - 2);
+    h = h * 31 + (int64)nested(&a[0], n, 9 - n);
+    h = h * 31 + multiply(wide, x);
+    h = h * 31 + (int64)(shifts((uint64)wide, (uint32)y) % 1000003);
+    h = h % 1000000007;
+    h = h * 31 + sums(wide, (int64)y) % 1000003;
+    h = h * 31 + (int64)compares(x & 3, y & 3, (uint32)x, (uint32)y);
+    h = h * 31 + (int64)compares(n, n, (uint32)n, (uint32)n);
+    h = h * 31 + words(x, y, (uint32)wide) % 1000003;
+    h = h * 31 + (int64)(divide((uint64)wide, (uint32)x, wide) % 1000003);
+    h = h % 1000000007;
+  }
+  return ((h % 251) + 251) % 251;
+}

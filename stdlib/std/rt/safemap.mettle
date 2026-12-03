@@ -1,0 +1,859 @@
+extern fn mettle_heap_alloc(n: int64) -> rawptr = "mettle_heap_alloc";
+extern fn mettle_crash_trap_ex(kind: uint32, message: cstring, first: uint64,
+                               second: uint64) = "mettle_crash_trap_ex";
+extern fn mettle_safemap_span_chunks() -> int64 = "mettle_safemap_span_chunks";
+extern fn mettle_safemap_record_chunks() -> int64 =
+    "mettle_safemap_record_chunks";
+extern fn mettle_safemap_quarantine() -> int64 = "mettle_safemap_quarantine";
+extern fn mettle_safemap_granules() -> int64 = "mettle_safemap_granules";
+extern fn mettle_safemap_values() -> int64 = "mettle_safemap_values";
+extern fn mettle_safemap_frames() -> int64 = "mettle_safemap_frames";
+
+var g_safemap_ready: int32 = 0;
+var g_safemap_off: int32 = 0;
+var g_safemap_base: int64 = 0;
+var g_safemap_spans: rawptr* = 0;
+var g_safemap_span_count: int64 = 0;
+var g_safemap_records: int64** = 0;
+var g_safemap_record_count: int64 = 0;
+var g_safemap_record_used: int64 = 0;
+var g_safemap_spare: int64 = -1;
+var g_safemap_dead_head: int64 = -1;
+var g_safemap_dead_tail: int64 = -1;
+var g_safemap_dead: int64 = 0;
+var g_safemap_allocator: int64 = 0;
+var g_safemap_live: int64 = 0;
+var g_safemap_text: uint8[192];
+var g_safemap_at: int64 = 0;
+var g_safemap_frame: int64 = 0;
+var g_safemap_values: int64* = 0;
+var g_safemap_value_mask: int64 = 0;
+var g_safemap_calls: int64* = 0;
+var g_safemap_depth: int64 = 0;
+var g_safemap_spill: int64 = 0;
+
+fn safemap_granules() -> int64 { return mettle_safemap_granules(); }
+fn safemap_per_chunk() -> int64 { return (int64)64; }
+fn safemap_foreign() -> uint64 { return (uint64)0xFFFFFFFFFFFFFFFE; }
+fn safemap_mixed() -> uint64 { return (uint64)0xFFFFFFFFFFFFFFFF; }
+fn safemap_unbounded() -> int64 { return (int64)1 << 56; }
+
+fn safemap_zeroed(n: int64) -> rawptr {
+  var p: uint8* = (uint8*)mettle_heap_alloc(n);
+  if (p == 0) {
+    return 0;
+  }
+  var i: int64 = 0;
+  while (i < n) {
+    p[i] = (uint8)0;
+    i = i + (int64)1;
+  }
+  return (rawptr)p;
+}
+
+fn safemap_setup() -> bool {
+  if (g_safemap_ready != 0) {
+    return g_safemap_off == 0;
+  }
+  g_safemap_ready = 1;
+  g_safemap_span_count = mettle_safemap_span_chunks();
+  g_safemap_record_count = mettle_safemap_record_chunks();
+  g_safemap_spans = (rawptr*)safemap_zeroed(
+    g_safemap_span_count * (int64)sizeof(rawptr));
+  g_safemap_records = (int64**)safemap_zeroed(
+    g_safemap_record_count * (int64)sizeof(rawptr));
+  if (g_safemap_spans == 0 || g_safemap_records == 0) {
+    g_safemap_off = 1;
+    return false;
+  }
+  return true;
+}
+
+fn safemap_record(index: int64) -> int64* {
+  var chunk: int64* = g_safemap_records[index / safemap_per_chunk()];
+  return chunk + (index % safemap_per_chunk()) * (int64)4;
+}
+
+fn safemap_slot(address: int64, create: bool) -> uint32* {
+  if (g_safemap_base == (int64)0 || address < g_safemap_base) {
+    return 0;
+  }
+  var granule: int64 = (address - g_safemap_base) >> 4;
+  var chunk: int64 = granule / safemap_granules();
+  if (chunk >= g_safemap_span_count) {
+    return 0;
+  }
+  var map: uint32* = (uint32*)g_safemap_spans[chunk];
+  if (map == 0) {
+    if (!create) {
+      return 0;
+    }
+    map = (uint32*)safemap_zeroed(safemap_granules() * (int64)4);
+    if (map == 0) {
+      return 0;
+    }
+    g_safemap_spans[chunk] = (rawptr)map;
+  }
+  return map + (granule % safemap_granules());
+}
+
+fn safemap_identity(index: int64) -> uint64 {
+  var r: int64* = safemap_record(index);
+  return (uint64)((r[2] >> 2) << 24) + (uint64)(index + (int64)2);
+}
+
+fn safemap_index(identity: uint64) -> int64 {
+  if (identity < (uint64)2 || identity >= safemap_foreign() ||
+      g_safemap_ready == 0 || g_safemap_off != 0) {
+    return (int64)-1;
+  }
+  var index: int64 = (int64)(identity & (uint64)0xFFFFFF) - (int64)2;
+  if (index < (int64)0 || index >= g_safemap_record_used) {
+    return (int64)-1;
+  }
+  return index;
+}
+
+fn safemap_state(identity: uint64) -> int64 {
+  var index: int64 = safemap_index(identity);
+  if (index < (int64)0) {
+    return (int64)0;
+  }
+  if (safemap_identity(index) != identity) {
+    return (int64)2;
+  }
+  return safemap_record(index)[2] & (int64)3;
+}
+
+fn safemap_lookup(address: int64) -> uint64 {
+  var slot: uint32* = safemap_slot(address, false);
+  if (slot == 0 || *slot == (uint32)0) {
+    return 0;
+  }
+  var index: int64 = (int64)*slot - (int64)1;
+  var r: int64* = safemap_record(index);
+  if (address < r[0] || address - r[0] >= r[1]) {
+    return 0;
+  }
+  return safemap_identity(index);
+}
+
+fn safemap_paint(start: int64, size: int64, value: uint32, only: uint32) {
+  var at: int64 = start;
+  var end: int64 = start + size;
+  while (at < end) {
+    var slot: uint32* = safemap_slot(at, value != (uint32)0);
+    if (slot != 0 && (only == (uint32)0 || *slot == only)) {
+      *slot = value;
+    }
+    at = at + (int64)16;
+  }
+}
+
+fn safemap_take_record() -> int64 {
+  if (g_safemap_spare >= (int64)0) {
+    var index: int64 = g_safemap_spare;
+    g_safemap_spare = safemap_record(index)[3];
+    return index;
+  }
+  var used: int64 = g_safemap_record_used;
+  if (used >= g_safemap_record_count * safemap_per_chunk() ||
+      used >= (int64)0xFFFFF0) {
+    return (int64)-1;
+  }
+  if (used % safemap_per_chunk() == (int64)0) {
+    var chunk: int64* = (int64*)safemap_zeroed(
+      safemap_per_chunk() * (int64)32);
+    if (chunk == 0) {
+      return (int64)-1;
+    }
+    g_safemap_records[used / safemap_per_chunk()] = chunk;
+  }
+  g_safemap_record_used = used + (int64)1;
+  return used;
+}
+
+fn safemap_bury(index: int64) {
+  var r: int64* = safemap_record(index);
+  r[2] = (r[2] & ~(int64)3) | (int64)2;
+  r[3] = (int64)-1;
+  if (g_safemap_dead_tail >= (int64)0) {
+    safemap_record(g_safemap_dead_tail)[3] = index;
+  } else {
+    g_safemap_dead_head = index;
+  }
+  g_safemap_dead_tail = index;
+  g_safemap_dead = g_safemap_dead + (int64)1;
+  g_safemap_live = g_safemap_live - (int64)1;
+  if (g_safemap_dead <= mettle_safemap_quarantine()) {
+    return;
+  }
+  var old: int64 = g_safemap_dead_head;
+  var o: int64* = safemap_record(old);
+  g_safemap_dead_head = o[3];
+  if (g_safemap_dead_head < (int64)0) {
+    g_safemap_dead_tail = (int64)-1;
+  }
+  g_safemap_dead = g_safemap_dead - (int64)1;
+  safemap_paint(o[0], o[1], (uint32)0, (uint32)(old + (int64)1));
+  o[2] = (((o[2] >> 2) + (int64)1) & (int64)0x3FFFFFFF) << 2;
+  if (o[2] == (int64)0) {
+    o[2] = (int64)4;
+  }
+  o[3] = g_safemap_spare;
+  g_safemap_spare = old;
+}
+
+export fn mettle_safety_register(pointer: rawptr, size: uint64) {
+  var start: int64 = (int64)pointer;
+  if (start == (int64)0 || size == (uint64)0 || !safemap_setup()) {
+    return;
+  }
+  if (g_safemap_base == (int64)0) {
+    g_safemap_base = start - (int64)256;
+  }
+  var known: uint64 = safemap_lookup(start);
+  if (known != (uint64)0) {
+    var k: int64* = safemap_record(safemap_index(known));
+    if (k[0] == start && (k[2] & (int64)3) == (int64)1) {
+      k[1] = (int64)size;
+      safemap_paint(start, (int64)size, (uint32)(safemap_index(known)
+                                                 + (int64)1),
+                    (uint32)0);
+      return;
+    }
+  }
+  var index: int64 = safemap_take_record();
+  if (index < (int64)0) {
+    return;
+  }
+  var r: int64* = safemap_record(index);
+  r[0] = start;
+  r[1] = (int64)size;
+  if ((r[2] >> 2) == (int64)0) {
+    r[2] = (int64)4;
+  }
+  r[2] = (r[2] & ~(int64)3) | (int64)1;
+  r[3] = (int64)-1;
+  g_safemap_live = g_safemap_live + (int64)1;
+  safemap_paint(start, (int64)size, (uint32)(index + (int64)1), (uint32)0);
+}
+
+export fn mettle_safety_register_static(pointer: rawptr, size: uint64) {
+}
+
+fn safemap_retire(identity: uint64) {
+  var index: int64 = safemap_index(identity);
+  if (index >= (int64)0 && safemap_identity(index) == identity &&
+      (safemap_record(index)[2] & (int64)3) == (int64)1) {
+    safemap_bury(index);
+  }
+}
+
+export fn mettle_safety_unregister(pointer: rawptr) {
+  var identity: uint64 = safemap_lookup((int64)pointer);
+  var index: int64 = safemap_index(identity);
+  if (index >= (int64)0 && safemap_record(index)[0] == (int64)pointer) {
+    safemap_retire(identity);
+  }
+}
+
+export fn mettle_safety_reregister_held(old_pointer: rawptr,
+                                        new_pointer: rawptr,
+                                        size: uint64, old_identity: uint64) {
+  if (new_pointer == 0 && size != (uint64)0) {
+    return;
+  }
+  var held: uint64 = old_identity;
+  if (held == (uint64)0 || held >= safemap_foreign()) {
+    held = safemap_lookup((int64)old_pointer);
+  }
+  if (old_pointer != 0) {
+    safemap_retire(held);
+  }
+  mettle_safety_register(new_pointer, size);
+}
+
+export fn mettle_safety_reregister(old_pointer: rawptr, new_pointer: rawptr,
+                                   size: uint64) {
+  mettle_safety_reregister_held(old_pointer, new_pointer, size,
+                                safemap_lookup((int64)old_pointer));
+}
+
+export fn mettle_safety_enter_allocator() {
+  g_safemap_allocator = g_safemap_allocator + (int64)1;
+}
+
+export fn mettle_safety_leave_allocator() {
+  if (g_safemap_allocator > (int64)0) {
+    g_safemap_allocator = g_safemap_allocator - (int64)1;
+  }
+}
+
+fn safemap_put(text: cstring) {
+  var i: int64 = 0;
+  while (text[i] != (uint8)0 && g_safemap_at < (int64)190) {
+    g_safemap_text[g_safemap_at] = (uint8)text[i];
+    g_safemap_at = g_safemap_at + (int64)1;
+    i = i + (int64)1;
+  }
+  g_safemap_text[g_safemap_at] = (uint8)0;
+}
+
+fn safemap_number(value: int64) {
+  var digits: uint8[24];
+  var n: uint64 = (uint64)value;
+  if (value < (int64)0) {
+    safemap_put("-");
+    n = (uint64)0 - (uint64)value;
+  }
+  var count: int64 = 0;
+  while (count == (int64)0 || n != (uint64)0) {
+    digits[count] = (uint8)((uint64)48 + n % (uint64)10);
+    n = n / (uint64)10;
+    count = count + (int64)1;
+  }
+  while (count > (int64)0 && g_safemap_at < (int64)190) {
+    count = count - (int64)1;
+    g_safemap_text[g_safemap_at] = digits[count];
+    g_safemap_at = g_safemap_at + (int64)1;
+  }
+  g_safemap_text[g_safemap_at] = (uint8)0;
+}
+
+@noinline fn safemap_report(headline: cstring, line: uint32, offset: int64,
+                            size: int64, extent: int64, about_free: bool) {
+  g_safemap_at = 0;
+  safemap_put("Fatal error: ");
+  safemap_put(headline);
+  if (!about_free) {
+    safemap_put(": ");
+    safemap_number(size);
+    safemap_put(" bytes at offset ");
+    safemap_number(offset);
+  }
+  if (extent != (int64)0) {
+    if (about_free) {
+      safemap_put(": a ");
+    } else {
+      safemap_put(" of a ");
+    }
+    safemap_number(extent);
+    safemap_put(" byte allocation");
+  }
+  if (line != (uint32)0) {
+    safemap_put(" (line ");
+    safemap_number((int64)line);
+    safemap_put(")");
+  }
+  mettle_crash_trap_ex((uint32)0, (cstring)&g_safemap_text[0], (uint64)0,
+                       (uint64)0);
+}
+
+fn safemap_failed(base: int64, offset: int64, size: int64, line: uint32,
+                  identity: uint64) {
+  if (g_safemap_allocator != (int64)0) {
+    return;
+  }
+  if (base == (int64)0) {
+    safemap_report("null pointer dereference", line, offset, size, (int64)0,
+                   false);
+    return;
+  }
+  var index: int64 = safemap_index(identity);
+  if (index < (int64)0) {
+    return;
+  }
+  var r: int64* = safemap_record(index);
+  var at_offset: int64 = base + offset - r[0];
+  if (safemap_state(identity) == (int64)1) {
+    safemap_report("memory access outside its allocation", line, at_offset,
+                   size,
+                   r[1], false);
+  } else if (safemap_identity(index) == identity) {
+    safemap_report("use of memory after it was freed", line, at_offset, size,
+                   r[1], false);
+  } else {
+    safemap_report("use of memory after it was freed", line, offset, size,
+                   (int64)0, false);
+  }
+}
+
+fn safemap_resolve(base: rawptr, identity: uint64) -> uint64 {
+  if (identity < (uint64)2 || identity >= safemap_foreign()) {
+    return safemap_lookup((int64)base);
+  }
+  return identity;
+}
+
+fn safemap_fits(base: int64, offset: int64, size: int64,
+                identity: uint64) -> bool {
+  if (safemap_state(identity) != (int64)1) {
+    return false;
+  }
+  var r: int64* = safemap_record(safemap_index(identity));
+  var address: int64 = base + offset;
+  return size <= r[1] && address >= r[0] && address - r[0] <= r[1] - size;
+}
+
+export fn mettle_safety_check_identity(base: rawptr, offset: int64, size: int64,
+                                       kind: uint32, line: uint32,
+                                       identity: uint64) {
+  if (size <= (int64)0) {
+    return;
+  }
+  if (base == 0) {
+    safemap_failed((int64)0, offset, size, line, (uint64)0);
+    return;
+  }
+  var held: uint64 = safemap_resolve(base, identity);
+  if (held == (uint64)0 || safemap_fits((int64)base, offset, size, held)) {
+    return;
+  }
+  safemap_failed((int64)base, offset, size, line, held);
+}
+
+export fn mettle_safety_check(base: rawptr, offset: int64, size: int64,
+                              kind: uint32, line: uint32) {
+  mettle_safety_check_identity(base, offset, size, kind, line, (uint64)0);
+}
+
+export fn mettle_safety_buffer_check(pointer: rawptr, size: int64, kind: uint32,
+                                     line: uint32, identity: uint64) {
+  if (size < (int64)0) {
+    safemap_report("invalid memory operation size", line, (int64)0, size,
+                   (int64)0, false);
+    return;
+  }
+  mettle_safety_check_identity(pointer, (int64)0, size, kind, line, identity);
+}
+
+export fn mettle_safety_check_affine(base: rawptr, offset: int64, length: int64,
+                                     kind: uint32, line: uint32,
+                                     identity: uint64, width: int64,
+                                     step: int64) {
+  if (length <= (int64)0) {
+    return;
+  }
+  var held: uint64 = safemap_resolve(base, identity);
+  if (base == 0 || held == (uint64)0 || width <= (int64)0 ||
+      step <= (int64)0) {
+    mettle_safety_check_identity(base, offset, width, kind, line, held);
+    return;
+  }
+  if (safemap_fits((int64)base, offset, length, held)) {
+    return;
+  }
+  if (safemap_state(held) == (int64)1 &&
+      safemap_fits((int64)base, offset, width, held)) {
+    var r: int64* = safemap_record(safemap_index(held));
+    var room: int64 = r[1] - width - ((int64)base + offset - r[0]);
+    safemap_failed((int64)base, offset + (room / step + (int64)1) * step,
+                   width, line, held);
+    return;
+  }
+  safemap_failed((int64)base, offset, width, line, held);
+}
+
+export fn mettle_safety_loop_length(bound: int64, first_bound: int64,
+                                    counter_step: int64, byte_step: int64,
+                                    access_size: int64) -> int64 {
+  if (bound < first_bound) {
+    return (int64)0;
+  }
+  var most: int64 = (int64)0x7FFFFFFFFFFFFFFF;
+  if (counter_step <= (int64)0 || byte_step < (int64)0 ||
+      access_size <= (int64)0) {
+    return most;
+  }
+  var rounds: uint64 = ((uint64)bound - (uint64)first_bound) /
+                       (uint64)counter_step;
+  var room: uint64 = (uint64)most - (uint64)access_size;
+  if (byte_step != (int64)0 && rounds > room / (uint64)byte_step) {
+    return most;
+  }
+  return (int64)(rounds * (uint64)byte_step + (uint64)access_size);
+}
+
+fn safemap_span_of(base: rawptr, identity: uint64) -> int64 {
+  if (base == 0) {
+    return (int64)0;
+  }
+  var held: uint64 = safemap_resolve(base, identity);
+  if (held == (uint64)0) {
+    return safemap_unbounded();
+  }
+  if (safemap_state(held) != (int64)1) {
+    return (int64)0;
+  }
+  var r: int64* = safemap_record(safemap_index(held));
+  var address: int64 = (int64)base;
+  if (address < r[0] || address - r[0] >= r[1]) {
+    return (int64)0;
+  }
+  return r[1] - (address - r[0]);
+}
+
+export fn mettle_safety_span(base: rawptr) -> int64 {
+  return safemap_span_of(base, (uint64)0);
+}
+
+export fn mettle_safety_span_identity(base: rawptr, identity: uint64) -> int64 {
+  return safemap_span_of(base, identity);
+}
+
+export fn mettle_safety_identity(pointer: rawptr) -> uint64 {
+  if (pointer == 0) {
+    return (uint64)0;
+  }
+  var held: uint64 = safemap_lookup((int64)pointer);
+  if (held == (uint64)0) {
+    return safemap_foreign();
+  }
+  return held;
+}
+
+export fn mettle_safety_merge_identity(a: uint64, b: uint64) -> uint64 {
+  if (a == (uint64)0) {
+    return b;
+  }
+  if (b == (uint64)0 || a == b) {
+    return a;
+  }
+  return safemap_mixed();
+}
+
+export fn mettle_safety_subtract_identity(a: uint64, b: uint64) -> uint64 {
+  if (a != (uint64)0 && b != (uint64)0) {
+    return (uint64)0;
+  }
+  if (a != (uint64)0) {
+    return a;
+  }
+  return b;
+}
+
+export fn mettle_safety_free_identity(pointer: rawptr, identity: uint64) {
+  if (pointer == 0) {
+    return;
+  }
+  var held: uint64 = safemap_resolve(pointer, identity);
+  if (held == (uint64)0) {
+    return;
+  }
+  var index: int64 = safemap_index(held);
+  if (index < (int64)0) {
+    return;
+  }
+  var r: int64* = safemap_record(index);
+  if (safemap_state(held) != (int64)1) {
+    if (safemap_identity(index) == held) {
+      safemap_report("free of memory after it was freed", (uint32)0, (int64)0,
+                     (int64)0, r[1], true);
+    } else {
+      safemap_report("free of memory after it was freed", (uint32)0, (int64)0,
+                     (int64)0, (int64)0, true);
+    }
+    return;
+  }
+  if (r[0] != (int64)pointer) {
+    safemap_report("free of an interior pointer", (uint32)0, (int64)0,
+                   (int64)0, r[1], true);
+  }
+}
+
+fn safemap_value_entry(slot: int64, create: bool) -> int64* {
+  if (g_safemap_values == 0) {
+    if (!create || !safemap_setup()) {
+      return 0;
+    }
+    var count: int64 = mettle_safemap_values();
+    g_safemap_values = (int64*)safemap_zeroed(count * (int64)16);
+    if (g_safemap_values == 0) {
+      return 0;
+    }
+    g_safemap_value_mask = count - (int64)1;
+  }
+  var hash: uint64 = (uint64)slot * (uint64)0x9E3779B97F4A7C15;
+  var index: int64 = (int64)(hash >> 40) & g_safemap_value_mask;
+  return g_safemap_values + index * (int64)2;
+}
+
+fn safemap_word(slot: int64, size: uint64) -> bool {
+  return size == (uint64)sizeof(rawptr) &&
+         (slot & ((int64)sizeof(rawptr) - (int64)1)) == (int64)0;
+}
+
+fn safemap_value_get(slot: int64) -> uint64 {
+  var entry: int64* = safemap_value_entry(slot, false);
+  if (entry == 0 || entry[0] != slot) {
+    return safemap_foreign();
+  }
+  var identity: uint64 = (uint64)entry[1];
+  var index: int64 = safemap_index(identity);
+  if (index < (int64)0) {
+    return safemap_foreign();
+  }
+  var r: int64* = safemap_record(index);
+  var pointer: int64 = (int64)*(rawptr*)slot;
+  if (pointer < r[0] || pointer - r[0] > r[1]) {
+    return safemap_foreign();
+  }
+  return identity;
+}
+
+fn safemap_value_put(slot: int64, identity: uint64) {
+  var known: bool = safemap_index(identity) >= (int64)0;
+  var entry: int64* = safemap_value_entry(slot, known);
+  if (entry == 0) {
+    return;
+  }
+  if (known) {
+    entry[0] = slot;
+    entry[1] = (int64)identity;
+  } else if (entry[0] == slot) {
+    entry[0] = (int64)0;
+  }
+}
+
+export fn mettle_safety_value_load(slot: rawptr, value: uint64,
+                                   size: uint64) -> uint64 {
+  if (!safemap_word((int64)slot, size)) {
+    return safemap_foreign();
+  }
+  return safemap_value_get((int64)slot);
+}
+
+export fn mettle_safety_value_store(slot: rawptr, value: uint64,
+                                    identity: uint64, size: uint64) {
+  if (safemap_word((int64)slot, size)) {
+    safemap_value_put((int64)slot, identity);
+  }
+}
+
+export fn mettle_safety_value_copy(destination: rawptr, source: rawptr,
+                                   size: uint64) {
+  var word: int64 = (int64)sizeof(rawptr);
+  var to: int64 = (int64)destination;
+  var from: int64 = (int64)source;
+  if (g_safemap_values == 0 || ((to | from) & (word - (int64)1)) != (int64)0) {
+    return;
+  }
+  var at: int64 = 0;
+  while (at + word <= (int64)size) {
+    var entry: int64* = safemap_value_entry(from + at, false);
+    if (entry != 0 && entry[0] == from + at) {
+      safemap_value_put(to + at, (uint64)entry[1]);
+    } else {
+      safemap_value_put(to + at, (uint64)0);
+    }
+    at = at + word;
+  }
+}
+
+export fn mettle_safety_value_clear(destination: rawptr, size: uint64) {
+  var word: int64 = (int64)sizeof(rawptr);
+  var to: int64 = (int64)destination;
+  if (g_safemap_values == 0 || (to & (word - (int64)1)) != (int64)0) {
+    return;
+  }
+  var at: int64 = 0;
+  while (at + word <= (int64)size) {
+    safemap_value_put(to + at, (uint64)0);
+    at = at + word;
+  }
+}
+
+export fn mettle_safety_shadow_slot(slot: rawptr) -> uint64* {
+  g_safemap_frame = (int64)1;
+  return (uint64*)&g_safemap_frame;
+}
+
+export fn mettle_safety_cache_fill(cache: uint64*, identity: uint64,
+                                   size: int64) {
+  cache[0] = (uint64)1;
+  cache[1] = (uint64)0;
+  cache[2] = (uint64)0;
+}
+
+export fn mettle_safety_thread() -> rawptr {
+  return 0;
+}
+
+export fn mettle_safety_entry_arguments(vector: rawptr) {
+}
+
+export fn mettle_safety_literal_identity(pointer: rawptr,
+                                         size: uint64) -> uint64 {
+  return safemap_foreign();
+}
+
+export fn mettle_safety_string_identity(record: rawptr,
+                                        size: uint64) -> uint64 {
+  return safemap_foreign();
+}
+
+export fn mettle_safety_c_string_identity(text: rawptr) -> uint64 {
+  return safemap_foreign();
+}
+
+export fn mettle_safety_mapping_identity(pointer: rawptr,
+                                         size: int64) -> uint64 {
+  return safemap_foreign();
+}
+
+export fn mettle_safety_string_contents(record: rawptr, chars: uint64) {
+}
+
+export fn mettle_safety_string_fresh(record: rawptr) {
+}
+
+export fn mettle_safety_string_release(record: rawptr) {
+}
+
+export fn mettle_safety_global_pointer(slot: rawptr, mode: uint64,
+                                       size: uint64) {
+}
+
+fn safemap_frame_words() -> int64 { return (int64)12; }
+fn safemap_frame_arguments() -> int64 { return (int64)8; }
+
+fn safemap_frame(call: rawptr) -> int64* {
+  var frame: int64* = (int64*)call;
+  if (frame == 0 || g_safemap_depth == (int64)0) {
+    return 0;
+  }
+  return frame;
+}
+
+export fn mettle_safety_call_push(callee: rawptr, count: uint64) -> rawptr {
+  if (g_safemap_calls == 0) {
+    if (!safemap_setup()) {
+      g_safemap_spill = g_safemap_spill + (int64)1;
+      return 0;
+    }
+    g_safemap_calls = (int64*)safemap_zeroed(
+      mettle_safemap_frames() * safemap_frame_words() * (int64)8);
+  }
+  if (g_safemap_calls == 0 || g_safemap_spill != (int64)0 ||
+      g_safemap_depth >= mettle_safemap_frames()) {
+    g_safemap_spill = g_safemap_spill + (int64)1;
+    return 0;
+  }
+  var frame: int64* = g_safemap_calls + g_safemap_depth * safemap_frame_words();
+  g_safemap_depth = g_safemap_depth + (int64)1;
+  frame[0] = (int64)callee;
+  frame[1] = (int64)count;
+  frame[2] = (int64)0;
+  frame[3] = (int64)0;
+  var i: int64 = 0;
+  while (i < safemap_frame_arguments()) {
+    frame[4 + i] = (int64)0;
+    i = i + (int64)1;
+  }
+  return (rawptr)frame;
+}
+
+export fn mettle_safety_call_enter(callee: rawptr) -> rawptr {
+  if (g_safemap_depth == (int64)0 || g_safemap_spill != (int64)0) {
+    return 0;
+  }
+  var frame: int64* = g_safemap_calls +
+                      (g_safemap_depth - (int64)1) * safemap_frame_words();
+  if (frame[3] != (int64)0 || frame[0] != (int64)callee) {
+    return 0;
+  }
+  frame[3] = (int64)1;
+  return (rawptr)frame;
+}
+
+export fn mettle_safety_call_arg(call: rawptr, index: uint64,
+                                 identity: uint64) {
+  var frame: int64* = safemap_frame(call);
+  if (frame != 0 && index < (uint64)safemap_frame_arguments()) {
+    frame[(int64)4 + (int64)index] = (int64)identity;
+  }
+}
+
+export fn mettle_safety_call_param(call: rawptr, index: uint64) -> uint64 {
+  var frame: int64* = safemap_frame(call);
+  if (frame == 0 || index >= (uint64)safemap_frame_arguments() ||
+      index >= (uint64)frame[1]) {
+    return safemap_foreign();
+  }
+  return (uint64)frame[(int64)4 + (int64)index];
+}
+
+export fn mettle_safety_call_param_value(call: rawptr, index: uint64,
+                                         value: uint64) -> uint64 {
+  if (safemap_frame(call) == 0) {
+    return mettle_safety_identity((rawptr)value);
+  }
+  return mettle_safety_call_param(call, index);
+}
+
+export fn mettle_safety_call_return(call: rawptr, identity: uint64) {
+  var frame: int64* = safemap_frame(call);
+  if (frame != 0) {
+    frame[2] = (int64)identity;
+  }
+}
+
+export fn mettle_safety_call_pop(call: rawptr) -> uint64 {
+  var frame: int64* = (int64*)call;
+  if (frame == 0) {
+    if (g_safemap_spill > (int64)0) {
+      g_safemap_spill = g_safemap_spill - (int64)1;
+    }
+    return safemap_foreign();
+  }
+  if (g_safemap_calls == 0) {
+    return safemap_foreign();
+  }
+  g_safemap_depth = ((int64)frame - (int64)g_safemap_calls) /
+                    (safemap_frame_words() * (int64)8);
+  return (uint64)frame[2];
+}
+
+export fn mettle_safety_call_arg_copy(call: rawptr, index: uint64,
+                                      source: rawptr, size: uint64) {
+}
+
+export fn mettle_safety_call_param_copy(call: rawptr, index: uint64,
+                                        destination: rawptr, size: uint64) {
+  mettle_safety_value_clear(destination, size);
+}
+
+export fn mettle_safety_call_return_copy(call: rawptr, source: rawptr,
+                                         size: uint64) {
+}
+
+export fn mettle_safety_call_result_copy(call: rawptr, destination: rawptr,
+                                         size: uint64) {
+  mettle_safety_value_clear(destination, size);
+}
+
+export fn mettle_safety_live_region_count() -> uint64 {
+  return (uint64)g_safemap_live;
+}
+
+export fn mettle_safety_descriptor_high_water() -> uint64 {
+  return (uint64)g_safemap_record_used;
+}
+
+export fn mettle_safety_reset() {
+}
+
+export fn mettle_safety_task_capture_check(pointer: rawptr, task: cstring,
+                                           sender: cstring, line: uint32) {
+}
+
+export fn mettle_safety_deadline_enter(name: cstring, limit: int64,
+                                       proven: int64) {
+}
+
+export fn mettle_safety_deadline_step(cost: int64) {
+}
+
+export fn mettle_safety_deadline_leave() {
+}

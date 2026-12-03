@@ -1,0 +1,44 @@
+import "std/rt/linux";
+
+@naked fn mettle_linux_pie_base() -> rawptr {
+  asm {
+    la a0, __mettle_image_start
+    ret
+  }
+}
+
+@naked fn mettle_linux_pie_table() -> rawptr {
+  asm {
+    la a0, __mettle_rela_start
+    ret
+  }
+}
+
+@naked fn mettle_linux_pie_table_end() -> rawptr {
+  asm {
+    la a0, __mettle_rela_end
+    ret
+  }
+}
+
+export fn mettle_linux_pie_relocate() {
+  var word: int64 = (int64)sizeof(rawptr);
+  var base: int64 = (int64)mettle_linux_pie_base();
+  var at: int64 = (int64)mettle_linux_pie_table();
+  var end: int64 = (int64)mettle_linux_pie_table_end();
+  while (at < end) {
+    var entry: rawptr* = (rawptr*)at;
+    if (((int64)entry[1] & (int64)0xFF) == (int64)3) {
+      var place: rawptr* = (rawptr*)(base + (int64)entry[0]);
+      place[0] = (rawptr)(base + (int64)entry[2]);
+    }
+    at = at + word * (int64)3;
+  }
+}
+
+@naked export fn mettle_linux_pie_entry() {
+  asm {
+    call mettle_linux_pie_relocate
+    tail __mettle_pie_next
+  }
+}

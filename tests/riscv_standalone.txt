@@ -1,0 +1,31 @@
+tests/riscv/board_hello.mettle 0
+tests/riscv/asm_blocks.mettle 0
+tests/riscv/asm_char_literals.mettle 0
+tests/riscv/asm_rv64.mettle 0 64
+tests/riscv/asm_word_symbol32.mettle 0 32
+tests/riscv/asm_word_symbol64.mettle 0 64
+tests/riscv/naked_fn.mettle 0
+tests/riscv/timer_irq.mettle 0
+tests/riscv/volatile_count.mettle 0
+tests/riscv/trap_default.mettle 222
+tests/riscv/softfloat_policy.mettle 0
+tests/riscv/range_callers.mettle 0
+tests/riscv/atomics_mask.mettle 0
+tests/riscv/irq_live_float.mettle 0 32,64 f
+tests/riscv/div_edges.mettle 0
+tests/riscv/irq_float_leaf.mettle 0 32,64 f
+tests/riscv/irq_float_calls.mettle 0 32,64 f
+tests/riscv/print_narrow_ints.mettle 0
+tests/riscv/print_narrow_only.mettle 0
+tests/riscv/opt_param_address.mettle 0
+tests/riscv/volatile_null_guard.mettle 0
+tests/riscv/muldiv_no_m.mettle 0 32,64 i
+tests/riscv/opt_asm_global.mettle 0
+tests/riscv/fenv_modes.mettle 0
+tests/riscv/fenv_modes.mettle 0 32,64 f
+tests/riscv/fenv_modes.mettle 0 32,64 d
+tests/riscv/global_through_pointer.mettle 112
+tests/riscv/indirect_array_returns.mettle 20
+tests/riscv/local_shadows_global.mettle 60
+tests/riscv/memcpy_result.mettle 0
+tests/riscv/comptime_pointer_fold.mettle 0

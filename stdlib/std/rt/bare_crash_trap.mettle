@@ -1,0 +1,22 @@
+@naked export fn mettle_crash_panic(message: rawptr, length: uint64) {
+  asm {
+    li t1, 4
+    ebreak
+  }
+}
+
+@naked export fn mettle_bare_trap(interrupt: int32, code: int32) {
+  asm {
+    li t2, 3
+    bnez a0, mettle_crash_other
+    bne a1, t2, mettle_crash_other
+    addi a0, t1, 64
+    j mettle_board_exit
+  mettle_crash_other:
+    li a0, 222
+    j mettle_board_exit
+  }
+}
+
+export fn mettle_crash_from_trap() {
+}

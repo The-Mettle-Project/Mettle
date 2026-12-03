@@ -1,0 +1,20 @@
+import "std/rt/bare_crash_addr";
+
+@naked export fn mettle_crash_init() {
+  asm {
+    la t0, mettle_crash_trap_entry
+    csrw stvec, t0
+    ret
+    .balign 4
+  mettle_crash_trap_entry:
+    csrr a0, sepc
+    csrr t0, scause
+    andi a1, t0, 127
+    bgez t0, mettle_crash_trap_sync
+    addi a1, a1, 128
+  mettle_crash_trap_sync:
+    mv a2, sp
+    mv a3, ra
+    j mettle_crash_addr_report
+  }
+}

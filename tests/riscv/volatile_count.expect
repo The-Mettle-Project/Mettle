@@ -1,0 +1,10 @@
+AAA
+two loads: loads 2 stores 0
+loop: loads 10 stores 0
+three stores: loads 0 stores 3
+store then load: loads 1 stores 1
+increment: loads 1 stores 1
+copied two loads: loads 2 stores 0
+copied loop: loads 7 stores 0
+copied store then load: loads 1 stores 1
+other traps 0

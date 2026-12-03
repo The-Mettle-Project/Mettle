@@ -1,0 +1,10 @@
+import "std/io";
+
+@noinline fn answer(a: int32, b: int32) -> int32 {
+  return a * b;
+}
+
+fn main() -> int32 {
+  println("leaving with 42");
+  return answer(6, 7);
+}

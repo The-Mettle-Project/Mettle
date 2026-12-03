@@ -533,6 +533,74 @@ $cases = @(
     Pattern       = "Invalid string escape sequence"
   },
   @{
+    Name          = "extern_runtime_hook_explained"
+    Path          = "tests/err_extern_runtime_hook.mettle"
+    ShouldSucceed = $false
+    Args          = @("--target", "riscv32-none", "--board", "qemu-virt", "--emit-flat", "err_extern_runtime_hook.bin")
+    Pattern       = "the runtime already defines it in std/board/qemu_virt\.mettle, so call mettle_board_exit\(\) without declaring it"
+    OutputMustMatch = @("err_extern_runtime_hook\.mettle:1:8")
+  },
+  @{
+    Name          = "trap_handler_private_to_module_rv32"
+    Path          = "tests/riscv/irq_module.mettle"
+    ShouldSucceed = $true
+    Args          = @("--target", "riscv32-none", "--board", "qemu-virt", "--emit-flat", (Join-Path $tmpDir "irq_module_rv32.bin"))
+    SkipBinaryCheck = $true
+    SkipRunDiff   = $true
+  },
+  @{
+    Name          = "trap_handler_private_to_module_rv64"
+    Path          = "tests/riscv/irq_module.mettle"
+    ShouldSucceed = $true
+    Args          = @("--target", "riscv64-none", "--board", "qemu-virt", "--emit-flat", (Join-Path $tmpDir "irq_module_rv64.bin"))
+    SkipBinaryCheck = $true
+    SkipRunDiff   = $true
+  },
+  @{
+    Name          = "trap_handler_missing_explained"
+    Path          = "tests/err_trap_handler_missing.mettle"
+    ShouldSucceed = $false
+    Args          = @("--target", "riscv32-none", "--board", "qemu-virt", "--emit-flat", (Join-Path $tmpDir "err_trap_handler_missing.bin"))
+    Pattern       = "mettle_board_trap_install\(\) needs a trap handler and the program has none; write ``@interrupt fn mettle_trap\(\) \{ \.\.\. \}``"
+    OutputMustNotMatch = @("undefined label")
+  },
+  @{
+    Name          = "trap_handler_must_be_interrupt"
+    Path          = "tests/err_trap_handler_plain.mettle"
+    ShouldSucceed = $false
+    Args          = @("--target", "riscv64-none", "--board", "qemu-virt", "--emit-flat", (Join-Path $tmpDir "err_trap_handler_plain.bin"))
+    Pattern       = "``mettle_trap`` is entered by the hardware, not called; declare it ``@interrupt fn mettle_trap\(\)``"
+    OutputMustMatch = @("err_trap_handler_plain\.mettle:1")
+  },
+  @{
+    Name          = "unknown_board_lists_boards"
+    Path          = "tests/riscv/board_hello.mettle"
+    ShouldSucceed = $false
+    Args          = @("--target", "riscv32-none", "--board", "virt", "--emit-flat", (Join-Path $tmpDir "unknown_board.bin"))
+    Pattern       = "unknown board ``virt``; the boards are qemu-virt, sbi, sifive-e"
+    OutputMustMatch = @("help: did you mean ``--board qemu-virt``\?")
+    OutputMustNotMatch = @("Could not resolve imported file")
+  },
+  @{
+    Name          = "riscv_board_debug_flag_names_the_elf_file"
+    Path          = "tests/riscv/board_hello.mettle"
+    ShouldSucceed = $true
+    Args          = @("-d", "--target", "riscv32-none", "--board", "qemu-virt", "--emit-flat", (Join-Path $tmpDir "riscv_debug_flag.bin"))
+    SkipBinaryCheck = $true
+    SkipRunDiff   = $true
+    OutputMustMatch = @("Note: -d on riscv32-none writes line and frame information into the ELF file --emit-elf <file> writes")
+    OutputMustNotMatch = @("transitional runtime objects")
+  },
+  @{
+    Name          = "riscv_linux_debug_object_says_what_it_keeps"
+    Path          = "tests/riscv/board_hello.mettle"
+    ShouldSucceed = $true
+    Args          = @("-g", "--target", "riscv64-linux", "-o", (Join-Path $tmpDir "riscv_debug_object.o"))
+    SkipBinaryCheck = $true
+    SkipRunDiff   = $true
+    OutputMustMatch = @("Note: -g on riscv64-linux writes line and frame information into the executable --build links; an object written alone carries its symbol table and nothing more")
+  },
+  @{
     Name          = "closure_captures_array_rejected"
     Path          = "tests/err_closure_captures_array.mettle"
     ShouldSucceed = $false
@@ -13848,6 +13916,38 @@ catch {
   Write-CaseResult -Name "explain_tui" -Passed $false -Reason $_.Exception.Message
 }
 
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $savedCache = $env:METTLE_CACHE
+  $env:METTLE_CACHE = Join-Path $tmpDir "explain-riscv-cache"
+  Remove-Item -Recurse -Force $env:METTLE_CACHE -ErrorAction SilentlyContinue
+  $program = "tests/riscv/crc32.mettle"
+  foreach ($target in @(@("--target", "riscv64-linux"), @("--target", "riscv32-none", "--board", "qemu-virt"))) {
+    $plain = (& $CompilerPath explain $program @target 2>$null | Out-String)
+    if ($LASTEXITCODE -ne 0) { throw "mettle explain $($target -join ' ') failed: $plain" }
+    foreach ($e in @("optimization report: crc32.mettle", "RISC-V backend: crc32.mettle", "main:", "form:")) {
+      if ($plain -notmatch [regex]::Escape($e)) { throw "$($target -join ' '): missing '$e' in:`n$plain" }
+    }
+    $screen = (& $CompilerPath explain $program @target "--screen=120x30" 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) { throw "mettle explain $($target -join ' ') --screen failed: $screen" }
+  }
+  $reports = @(Get-ChildItem (Join-Path $env:METTLE_CACHE "explain") -Filter "crc32-*.explain.json")
+  if ($reports.Count -ne 2) { throw "expected two RISC-V explain reports, found $($reports.Count)" }
+  foreach ($report in $reports) {
+    $model = Get-Content $report.FullName -Raw | ConvertFrom-Json
+    if ($null -eq $model.backend.riscv) { throw "$($report.Name) has no backend.riscv" }
+    if (@($model.backend.riscv.functions).Count -lt 1) { throw "$($report.Name) lists no functions" }
+  }
+  $env:METTLE_CACHE = $savedCache
+  Write-CaseResult -Name "explain_riscv" -Passed $true
+}
+catch {
+  $failed++
+  $env:METTLE_CACHE = $savedCache
+  Write-CaseResult -Name "explain_riscv" -Passed $false -Reason $_.Exception.Message
+}
+
 # The device report says what each kernel became on PTX and on Metal.
 # tests/gpu/explain_device.mettle holds one kernel per decision, so every
 # remark is checked where it fires and where it declines. Two checks hold the
@@ -16962,6 +17062,30 @@ catch {
 $total++
 try {
   if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $riscvExe = "bin/riscv_encode_test.exe"
+  & gcc -Wall -Wextra -std=c99 -g -O0 -Isrc -Iinclude tests/riscv_encode_test.c src/codegen/binary/riscv_encode.c src/codegen/binary/riscv_disasm.c src/codegen/binary/riscv_abi.c src/codegen/binary/riscv_vector.c -o $riscvExe
+  if ($LASTEXITCODE -ne 0) {
+    throw "Failed to compile RISC-V encoder test"
+  }
+
+  $riscvOutput = & $riscvExe 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) {
+    throw "RISC-V encoder test failed:`n$riscvOutput"
+  }
+  if ($riscvOutput -notmatch "RESULT: PASS") {
+    throw "RISC-V encoder test did not report PASS"
+  }
+
+  Write-CaseResult -Name "riscv_encoder" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "riscv_encoder" -Passed $false -Reason $_.Exception.Message
+}
+
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
   $arm64AsmExe = "bin/arm64_asm_test.exe"
   & gcc -Wall -Wextra -std=c99 -g -O0 -Isrc -Iinclude tests/arm64_asm_test.c src/codegen/asm/arm64_asm.c src/codegen/binary/arm64_encode.c -o $arm64AsmExe
   if ($LASTEXITCODE -ne 0) {
@@ -17622,6 +17746,101 @@ try {
 catch {
   $failed++
   Write-CaseResult -Name "arm64_source_release" -Passed $false -Reason $_.Exception.Message
+}
+
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $rvDir = Join-Path $tmpDir "riscvsrc"
+  if (Test-Path $rvDir) { Remove-Item -Recurse -Force $rvDir }
+  New-Item -ItemType Directory -Force -Path $rvDir | Out-Null
+  $rvManifest = New-Object System.Collections.Generic.List[string]
+  foreach ($line in (Get-Content tests/riscv/expected.txt | Where-Object { $_ })) {
+    $n = ($line -split '\s+')[0]
+    $want = ($line -split '\s+')[1]
+    foreach ($xlen in @(32, 64)) {
+      $variants = @(@{ Tag = ""; Isa = @() })
+      if ($n -like "float*") { $variants += @{ Tag = ".hf"; Isa = @("--isa", "rv${xlen}imafdc") } }
+      foreach ($variant in $variants) {
+        foreach ($mode in @("debug", "release")) {
+          $image = "$n.rv$xlen.$mode$($variant.Tag)"
+          $rvArgs = @("tests/riscv/$n.mettle", "--target", "riscv$xlen-none", "--board", "qemu-virt") +
+            $variant.Isa + @("--emit-flat", (Join-Path $rvDir "$image.bin"))
+          if ($mode -eq "release") { $rvArgs = @("--release") + $rvArgs }
+          & $CompilerPath @rvArgs 2>&1 | Out-Null
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $rvDir "$image.bin"))) {
+            throw "mettle --target riscv$xlen-none failed on $n.mettle ($mode$($variant.Tag))"
+          }
+          $rvManifest.Add("$image $want $xlen")
+        }
+      }
+    }
+  }
+  Set-Content -Encoding ascii (Join-Path $rvDir "manifest.txt") $rvManifest
+
+  $rvIoDir = Join-Path $tmpDir "riscvio"
+  if (Test-Path $rvIoDir) { Remove-Item -Recurse -Force $rvIoDir }
+  New-Item -ItemType Directory -Force -Path $rvIoDir | Out-Null
+  foreach ($n in @("hello", "fizzbuzz", "strings", "floats")) {
+    $exe = Join-Path $rvIoDir "$n.elf"
+    & $CompilerPath --build --release "tests/arm64/io/$n.mettle" --target riscv64-linux -o $exe 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $exe)) {
+      throw "mettle --target riscv64-linux failed on io/$n.mettle"
+    }
+    Copy-Item "tests/arm64/io/$n.out" (Join-Path $rvIoDir "$n.out") -Force
+  }
+
+  $rvRun = {
+    param($runner, $dir)
+    $path = (Resolve-Path (Join-Path $PSScriptRoot $runner)).Path
+    if ($script:OnWindows) {
+      if (-not (Get-Command wsl -ErrorAction SilentlyContinue) -or $dir -notmatch '^[A-Za-z]:\\') {
+        return @{ Code = 64; Out = "no WSL" }
+      }
+      & wsl -e true 2>&1 | Out-Null
+      if ($LASTEXITCODE -ne 0) {
+        return @{ Code = 64; Out = "no WSL distribution" }
+      }
+      $toWsl = {
+        param($p)
+        "/mnt/" + $p.Substring(0, 1).ToLower() + ($p.Substring(2) -replace '\\', '/')
+      }
+      $out = & wsl bash (& $toWsl $path) (& $toWsl $dir) 2>&1 | Out-String
+    }
+    else {
+      $out = & bash $path $dir 2>&1 | Out-String
+    }
+    return @{ Code = $LASTEXITCODE; Out = $out }
+  }
+
+  $boot = & $rvRun "riscv_qemu_run.sh" $rvDir
+  if ($boot.Code -eq 0) {
+    Write-Host "  riscv_source: $($rvManifest.Count) images agree"
+  }
+  elseif ($boot.Code -eq 64) {
+    Write-Host "[SKIP] riscv_source execution (qemu-system-riscv32/64 not found; all programs lowered)"
+  }
+  else {
+    $wrong = ($boot.Out -split "`r?`n" | Where-Object { $_ -match 'FAIL|MISS' }) -join "`n"
+    throw "RISC-V program produced the wrong result under qemu:`n$wrong"
+  }
+
+  $io = & $rvRun "riscv_io_run.sh" $rvIoDir
+  if ($io.Code -eq 0) {
+    Write-Host ($io.Out.Trim())
+  }
+  elseif ($io.Code -eq 64) {
+    Write-Host "[SKIP] riscv64-linux execution (qemu-riscv64 not found; all programs linked)"
+  }
+  else {
+    throw "riscv64-linux program printed the wrong output under qemu:`n$($io.Out)"
+  }
+
+  Write-CaseResult -Name "riscv_source" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "riscv_source" -Passed $false -Reason $_.Exception.Message
 }
 
 # General reduction-unrolling vectorizer: correctness on non-benchmark
@@ -23627,7 +23846,9 @@ $issueRegressions = @(
   @{ Name = "sizeof_keeps_destination_width"; Entry = "tests/issues/sizeof_keeps_destination_width.mettle"; Args = @(); Expect = @("22 48 7") },
   @{ Name = "sizeof_private_pointer"; Entry = "tests/issues/sizeof_private_pointer/main.mettle"; Args = @(); Expect = @("40") },
   @{ Name = "string_const_into_byte_field"; Entry = "tests/issues/string_const_into_byte_field.mettle"; Args = @(); Expect = @("3 5 5 116") },
-  @{ Name = "err_mixed_width_bitwise"; Command = @("--build", "tests/issues/err_mixed_width_bitwise.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("Narrowing conversion from 'int64' to 'int32' needs a cast") }
+  @{ Name = "err_mixed_width_bitwise"; Command = @("--build", "tests/issues/err_mixed_width_bitwise.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("Narrowing conversion from 'int64' to 'int32' needs a cast") },
+  @{ Name = "docs_topic_riscv"; Command = @("docs", "riscv"); Refuse = @("unknown help topic"); Expect = @("riscv - RISC-V boards and RISC-V Linux", "riscv.md") },
+  @{ Name = "docs_topic_bare_metal"; Command = @("docs", "bare-metal"); Refuse = @("unknown help topic"); Expect = @("bare-metal - programs with no operating system", "bare-metal.md") }
 )
 foreach ($case in $issueRegressions) {
   $total++

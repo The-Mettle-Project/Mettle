@@ -1,0 +1,229 @@
+struct Slot {
+  at: uint8*;
+  len: int32;
+}
+
+struct Work {
+  slots: Slot[120];
+  count: int32;
+  marks: int32[120];
+  flags: int32;
+}
+
+struct Pairs {
+  a: int16[40];
+  n: int32;
+  b: uint8[40];
+  tail: int64;
+}
+
+fn mix(h: uint64, v: uint64) -> uint64 {
+  return (h ^ v) * 1099511628211;
+}
+
+@noinline fn dirty(seed: int64) -> int64 {
+  var scratch: int64[800];
+  var i: int32 = 0;
+  while (i < 800) {
+    scratch[i] = seed * 7919 - (int64)i * 104729 - 1;
+    i = i + 1;
+  }
+  return scratch[(seed & 511)] + scratch[799];
+}
+
+fn scan(text: uint8*, key: uint8) -> int32 {
+  var w: Work;
+  w.count = 0;
+  w.flags = (int32)key;
+  for i in 0..48 {
+    if (text[i] == key) {
+      w.slots[w.count].at = &text[i];
+      w.slots[w.count].len = i;
+      w.marks[w.count] = 48 - i;
+      w.count += 1;
+    }
+  }
+  var s: int32 = 0;
+  for k in 0..w.count {
+    s += w.slots[k].len * w.marks[k] + (int32)w.slots[k].at[0];
+  }
+  return s + w.flags + w.marks[w.count] + w.slots[w.count].len;
+}
+
+@noinline fn one_past(text: uint8*, key: uint8) -> int64 {
+  var w: Work;
+  w.count = 0;
+  for i in 0..48 {
+    if (text[i] != key) {
+      w.marks[w.count] = i + 1;
+      w.count += 1;
+    }
+  }
+  var s: int64 = 0;
+  for k in 0..w.count + 1 { s = s * 3 + (int64)w.marks[k]; }
+  return s + (int64)w.marks[w.count + 2];
+}
+
+@noinline fn unwritten_field(text: uint8*, key: uint8) -> int64 {
+  var w: Work;
+  w.count = 0;
+  for i in 0..48 {
+    if (text[i] == key) {
+      w.slots[w.count].at = &text[i];
+      w.count += 1;
+    }
+  }
+  var s: int64 = 0;
+  for k in 0..w.count {
+    s = s * 5 + (int64)w.slots[k].len + (int64)w.slots[k].at[0];
+  }
+  return s;
+}
+
+@noinline fn one_branch(text: uint8*, key: uint8) -> int64 {
+  var w: Work;
+  w.count = 0;
+  for i in 0..48 {
+    if (text[i] == key) {
+      w.slots[w.count].len = i;
+      w.marks[w.count] = i * 2 + 1;
+      w.count += 1;
+    } else if (text[i] < key) {
+      w.slots[w.count].len = i + 100;
+      w.count += 1;
+    }
+  }
+  var s: int64 = 0;
+  for k in 0..w.count {
+    s = s * 3 + (int64)w.slots[k].len * 7 + (int64)w.marks[k];
+  }
+  return s;
+}
+
+@noinline fn goes_down(text: uint8*, key: uint8) -> int64 {
+  var w: Work;
+  w.count = 0;
+  for i in 0..48 {
+    if (text[i] == key) {
+      w.marks[w.count] = i + 3;
+      w.count += 1;
+    } else if (w.count > 0 && text[i] < key) {
+      w.count -= 1;
+    }
+  }
+  var s: int64 = 0;
+  for k in 0..w.count + 3 { s = s * 3 + (int64)w.marks[k]; }
+  return s;
+}
+
+@noinline fn reset_half_way(text: uint8*, key: uint8) -> int64 {
+  var p: Pairs;
+  var s: int64 = 0;
+  p.n = 0;
+  for i in 0..20 {
+    if (text[i] != key) {
+      p.a[p.n] = (int16)(i * 3 - 7);
+      p.b[p.n] = (uint8)(i + 9);
+      p.n += 1;
+    }
+  }
+  for k in 0..p.n { s = s * 3 + (int64)p.a[k] + (int64)p.b[k]; }
+  p.n = 0;
+  for i in 20..30 {
+    if (text[i] == key) {
+      p.a[p.n] = (int16)(i + 1);
+      p.n += 1;
+    }
+  }
+  for k in 0..p.n { s = s * 5 + (int64)p.a[k] + (int64)p.b[k]; }
+  return s + p.tail + (int64)p.b[39];
+}
+
+@noinline fn twice_a_turn(text: uint8*, key: uint8) -> int64 {
+  var p: Pairs;
+  p.n = 0;
+  for i in 0..19 {
+    if (text[i] >= key) {
+      p.a[p.n] = (int16)i;
+      p.b[p.n] = (uint8)(i * 7);
+      p.n += 1;
+      p.a[p.n] = (int16)(i + 50);
+      p.b[p.n] = (uint8)(i * 3);
+      p.n += 1;
+    }
+  }
+  var s: int64 = 0;
+  for k in 0..p.n { s = s * 3 + (int64)p.a[k] * 2 + (int64)p.b[k]; }
+  return s + (int64)p.a[39] + (int64)p.b[p.n];
+}
+
+@noinline fn look(w: Work*) -> int64 {
+  return (int64)w.marks[w.count] + (int64)w.marks[119] +
+      (int64)w.slots[w.count].len;
+}
+
+@noinline fn handed_out(text: uint8*, key: uint8) -> int64 {
+  var w: Work;
+  w.count = 0;
+  for i in 0..48 {
+    if (text[i] == key) {
+      w.marks[w.count] = i + 1;
+      w.count += 1;
+    }
+  }
+  var s: int64 = look(&w);
+  for k in 0..w.count { s = s * 3 + (int64)w.marks[k]; }
+  return s;
+}
+
+@noinline fn runtime_turns(text: uint8*, key: uint8, n: int32) -> int64 {
+  var w: Work;
+  w.count = 0;
+  for i in 0..n {
+    if (text[i] == key) {
+      w.marks[w.count] = i + 1;
+      w.slots[w.count].len = i * 9;
+      w.count += 1;
+    }
+  }
+  var s: int64 = 0;
+  for k in 0..w.count { s = s * 3 + (int64)w.marks[k] + (int64)w.slots[k].len; }
+  return s + (int64)w.marks[w.count];
+}
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  var text: uint8[48];
+  var seed: uint32 = (uint32)argc;
+  for i in 0..48 {
+    seed = seed * 1103515245 + 12345;
+    text[i] = (uint8)(97 + (seed >> 16) % 4);
+  }
+  var noise: int64 = 0;
+  var h: uint64 = 0;
+  for r in 0..40 {
+    text[r % 48] = (uint8)(97 + (r + argc) % 4);
+    var key: uint8 = (uint8)(97 + r % 4);
+    noise = noise + dirty((int64)r);
+    h = mix(h, (uint64)scan(&text[0], key));
+    noise = noise + dirty((int64)r + 1);
+    h = mix(h, (uint64)one_past(&text[0], key));
+    noise = noise + dirty((int64)r + 2);
+    h = mix(h, (uint64)unwritten_field(&text[0], key));
+    noise = noise + dirty((int64)r + 3);
+    h = mix(h, (uint64)one_branch(&text[0], key));
+    noise = noise + dirty((int64)r + 4);
+    h = mix(h, (uint64)goes_down(&text[0], key));
+    noise = noise + dirty((int64)r + 5);
+    h = mix(h, (uint64)reset_half_way(&text[0], key));
+    noise = noise + dirty((int64)r + 6);
+    h = mix(h, (uint64)twice_a_turn(&text[0], key));
+    noise = noise + dirty((int64)r + 7);
+    h = mix(h, (uint64)handed_out(&text[0], key));
+    noise = noise + dirty((int64)r + 8);
+    h = mix(h, (uint64)runtime_turns(&text[0], key, 40 + argc));
+  }
+  if (noise == 0) {
+    h = h + 1;
+  }
+  return (int32)(h % 251);
+}

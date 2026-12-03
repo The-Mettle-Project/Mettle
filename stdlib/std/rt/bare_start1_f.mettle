@@ -1,0 +1,42 @@
+@naked export fn mettle_bare_start() {
+  asm {
+    li t0, 0x2000
+    csrs mstatus, t0
+    csrwi fcsr, 0
+    la sp, __mettle_stack_top
+    la t0, mettle_bare_trap_entry
+    csrw mtvec, t0
+    .ifdata
+    la t0, __mettle_data_load
+    la t1, __mettle_data_start
+    la t2, __mettle_data_end
+    beq t0, t1, data_ready
+  copy_word:
+    bgeu t1, t2, data_ready
+    lw a2, 0(t0)
+    sw a2, 0(t1)
+    addi t0, t0, 4
+    addi t1, t1, 4
+    j copy_word
+    .endif
+  data_ready:
+    .ifbss
+    la t1, __mettle_bss_start
+    la t2, __mettle_bss_end
+  clear_word:
+    bgeu t1, t2, bss_ready
+    sw zero, 0(t1)
+    addi t1, t1, 4
+    j clear_word
+    .endif
+  bss_ready:
+    call main
+    call mettle_board_exit
+    .balign 4
+  mettle_bare_trap_entry:
+    csrr t0, mcause
+    sltz a0, t0
+    andi a1, t0, 1023
+    call mettle_bare_trap
+  }
+}

@@ -1,12 +1,26 @@
 #include "ir_optimize_internal.h"
 #include "common.h"
+#include "codegen/target.h"
 
 #include <stdio.h>
 #include <string.h>
 
-#define IR_SIMD_SCALAR_TARGET_REASON                                           \
-  "the target is AArch64, and this compiler emits no AArch64 vector code; "   \
-  "the loop runs as scalar code"
+#define IR_SIMD_SCALAR_TARGET_REASON ir_simd_scalar_target_reason()
+
+static int ir_simd_target_is_riscv(void) {
+  return mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV64 ||
+         mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV32;
+}
+
+static const char *ir_simd_scalar_target_reason(void) {
+  if (ir_simd_target_is_riscv()) {
+    return "the target is RISC-V and the ISA names no vector extension, so "
+           "the loop runs as scalar code; name `v` (or a zve* extension) in "
+           "--isa if the chip has one";
+  }
+  return "the target is AArch64, and this compiler emits no AArch64 vector "
+         "code; the loop runs as scalar code";
+}
 
 static int g_simd_contract_user_error = 0;
 static int g_simd_report = 0;
@@ -22,6 +36,12 @@ void ir_optimize_set_simd_report(int enabled) { g_simd_report = enabled; }
 static MTLC_THREAD_LOCAL IRProgram *g_explain_program = NULL;
 
 void ir_explain_set_program(IRProgram *program) { g_explain_program = program; }
+
+void ir_explain_forget_program(const IRProgram *program) {
+  if (g_explain_program == program) {
+    g_explain_program = NULL;
+  }
+}
 
 const IRModuleSymbol *ir_optimize_module_symbol(const char *name) {
   if (!g_explain_program || !name) {
@@ -652,6 +672,28 @@ static const char *ir_simd_bail_reason(const IRFunction *function, size_t begin,
                "than one element, a value carried from one iteration to the "
                "next, or a reduction no kernel covers");
 #undef IR_SIMD_BAIL
+}
+
+static const char *ir_simd_contract_reason(const IRFunction *function,
+                                           size_t begin, size_t end) {
+  static char declined[384];
+  const char *op;
+  const char *why;
+  if (!ir_optimize_vector_gate()) {
+    return ir_optimize_scalar_target()
+               ? IR_SIMD_SCALAR_TARGET_REASON
+               : ir_simd_bail_reason(function, begin, end);
+  }
+  op = ir_optimize_vector_declined(function);
+  if (!op) {
+    return ir_simd_bail_reason(function, begin, end);
+  }
+  why = ir_optimize_vector_why(function, 0, 0);
+  snprintf(declined, sizeof(declined),
+           "the loop's shape is %s, which the RISC-V backend does not lower "
+           "to vector code %s%s; the loop runs as scalar code",
+           op, why ? "here: " : "yet", why ? why : "");
+  return declined;
 }
 
 const char *ir_simd_bail_id_name(int id) {
@@ -3168,6 +3210,45 @@ static int ir_explain_fix_verdict(int sim, const char *inapplicable_fix,
   return 0;
 }
 
+static void ir_simd_scalar_remark(const IRFunction *function,
+                                  const IRSimdLoopRecord *L) {
+  if (ir_simd_target_is_riscv()) {
+    ir_explain_note_scalar_loop(L->location);
+    return;
+  }
+  ir_explain_remark(function->name, "loop", L->location, 0, "NOT vectorized",
+                    IR_SIMD_SCALAR_TARGET_REASON, NULL, NULL);
+  ir_explain_remark_code("scalar-target");
+  ir_explain_remark_advisory();
+  ir_explain_remark_extent(ir_simd_loop_end_line(function, L));
+}
+
+static int ir_simd_riscv_declined(const IRFunction *function,
+                                  const IRSimdLoopRecord *L) {
+  char reason[448];
+  const char *op = ir_optimize_vector_gate()
+                       ? ir_optimize_vector_declined_within(
+                             function, L->location.line,
+                             ir_simd_loop_end_line(function, L))
+                       : NULL;
+  const char *why;
+  if (!op) {
+    return 0;
+  }
+  why = ir_optimize_vector_why(function, L->location.line,
+                               ir_simd_loop_end_line(function, L));
+  snprintf(reason, sizeof(reason),
+           "the loop's shape is %s, which the RISC-V backend does not lower "
+           "to vector code %s%s; the loop runs as scalar code",
+           op, why ? "here: " : "yet", why ? why : "");
+  ir_explain_remark(function->name, "loop", L->location, 0, "NOT vectorized",
+                    reason, NULL, NULL);
+  ir_explain_remark_code("riscv-declined");
+  ir_explain_remark_advisory();
+  ir_explain_remark_extent(ir_simd_loop_end_line(function, L));
+  return 1;
+}
+
 static void ir_explain_report_loop(const IRFunction *function,
                                    const IRSimdLoopRecord *loops,
                                    size_t loop_count, size_t k) {
@@ -3279,12 +3360,9 @@ char headline[192], reason[320], fix[320];
     ir_explain_remark_code("eliminated");
     ir_explain_remark_extent(ir_simd_loop_end_line(function, L));
   }
-  } else if (ir_optimize_scalar_target()) {
-  ir_explain_remark(function->name, "loop", L->location, 0, "NOT vectorized",
-                    IR_SIMD_SCALAR_TARGET_REASON, NULL, NULL);
-  ir_explain_remark_code("scalar-target");
-  ir_explain_remark_advisory();
-  ir_explain_remark_extent(ir_simd_loop_end_line(function, L));
+  } else if (ir_optimize_scalar_target() && !ir_optimize_vector_gate()) {
+  ir_simd_scalar_remark(function, L);
+  } else if (ir_simd_riscv_declined(function, L)) {
   } else {
   int diagnosis = IR_SIMD_BAIL_NONE;
   int advisory = 0;
@@ -3468,9 +3546,7 @@ int ir_verify_simd_contracts(IRFunction *function) {
       continue;
     }
 
-    const char *reason = ir_optimize_scalar_target()
-                             ? IR_SIMD_SCALAR_TARGET_REASON
-                             : ir_simd_bail_reason(function, begin_index, i);
+    const char *reason = ir_simd_contract_reason(function, begin_index, i);
     if (loop_mode == SIMD_ATTR_CONTRACT &&
         ir_program_lookup_symbol(ir_optimize_get_program(),
                                  "mettle_safety_call_enter")) {

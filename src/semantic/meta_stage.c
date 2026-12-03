@@ -1,5 +1,6 @@
 #include "meta_stage.h"
 
+#include "../codegen/target.h"
 #include "../compiler/compiler_context.h"
 #include "../ir/ir_interp.h"
 #include "../ir/ir_lowering.h"
@@ -817,7 +818,7 @@ static long long read_i64(IRInterpMachine *machine, unsigned long long address) 
 }
 
 static char *read_text(IRInterpMachine *machine, unsigned long long address) {
-  unsigned long long chars = (unsigned long long)read_i64(machine, address);
+  unsigned long long chars = ir_interp_read_pointer(machine, address);
   long long length = read_i64(machine, address + 8);
   char *text;
   if (length < 0 || length > (1ll << 30)) {
@@ -859,8 +860,8 @@ static TypeMetaLayout *decode_layout(IRInterpMachine *machine,
   }
   unsigned long long regions = address + field_at(layout_type, "regions");
   unsigned long long places = address + field_at(layout_type, "places");
-  unsigned long long region_data = (unsigned long long)read_i64(machine, regions);
-  unsigned long long place_data = (unsigned long long)read_i64(machine, places);
+  unsigned long long region_data = ir_interp_read_pointer(machine, regions);
+  unsigned long long place_data = ir_interp_read_pointer(machine, places);
   layout->region_count = (size_t)read_i64(machine, regions + 8);
   layout->place_count = (size_t)read_i64(machine, places + 8);
   if (layout->region_count > 4096 || layout->place_count > 65536) {
@@ -2036,8 +2037,8 @@ static void late_error(const IRFunction *function, const char *format,
   ir_optimize_note_user_error();
 }
 
-static int late_load_source(StageBuild *build, const char *text,
-                            const char *virtual_file) {
+static int late_load_source_laid_out(StageBuild *build, const char *text,
+                                     const char *virtual_file) {
   char *lower_error = NULL;
   memset(build, 0, sizeof(*build));
   Lexer *lexer = lexer_create(text);
@@ -2077,6 +2078,15 @@ static int late_load_source(StageBuild *build, const char *text,
   build->ir = ir_lower_program(parsed, build->checker, build->symbols,
                                &lower_error, 0, 0);
   return build->ir != NULL;
+}
+
+static int late_load_source(StageBuild *build, const char *text,
+                            const char *virtual_file) {
+  int loaded;
+  mtlc_target_enter_interpreter_layout();
+  loaded = late_load_source_laid_out(build, text, virtual_file);
+  mtlc_target_leave_interpreter_layout();
+  return loaded;
 }
 
 static TypeChecker *g_capture_checker = NULL;
@@ -2151,7 +2161,7 @@ static int late_apply_pass(LatePass *pass, IRFunction *function,
   const Type *operand_type =
       type_checker_get_type_by_name(checker, "PassOperand");
   unsigned long long code = address + field_at(function_type, "code");
-  unsigned long long data = (unsigned long long)read_i64(machine, code);
+  unsigned long long data = ir_interp_read_pointer(machine, code);
   size_t count = (size_t)read_i64(machine, code + 8);
   size_t old_count = function->instruction_count;
   IRInstruction *decoded = calloc(count + 1, sizeof(IRInstruction));
@@ -2185,7 +2195,7 @@ static int late_apply_pass(LatePass *pass, IRFunction *function,
     ins->rhs =
         late_read_operand(machine, operand_type, at + field_at(op_type, "rhs"));
     unsigned long long args = at + field_at(op_type, "args");
-    unsigned long long args_data = (unsigned long long)read_i64(machine, args);
+    unsigned long long args_data = ir_interp_read_pointer(machine, args);
     size_t arg_count = (size_t)read_i64(machine, args + 8);
     if (arg_count > 0) {
       ins->arguments = calloc(arg_count, sizeof(IROperand));
@@ -2313,7 +2323,8 @@ static int late_apply_pass(LatePass *pass, IRFunction *function,
   return 1;
 }
 
-static int late_run_pass(IRFunction *function, void *context, int *changed) {
+static int late_run_pass_laid_out(IRFunction *function, void *context,
+                                  int *changed) {
   LatePass *pass = (LatePass *)context;
   IRRuleImage image;
   char *image_error = NULL;
@@ -2339,6 +2350,14 @@ static int late_run_pass(IRFunction *function, void *context, int *changed) {
   int ok = late_apply_pass(pass, function, machine, address, changed);
   ir_interp_destroy(machine);
   ir_rule_image_free(&image);
+  return ok;
+}
+
+static int late_run_pass(IRFunction *function, void *context, int *changed) {
+  int ok;
+  mtlc_target_enter_interpreter_layout();
+  ok = late_run_pass_laid_out(function, context, changed);
+  mtlc_target_leave_interpreter_layout();
   return ok;
 }
 
@@ -2382,8 +2401,9 @@ static int late_builtin_run(const char *name, IRFunction *function, int *changed
   return late_run_pass(function, &g_builtin_pass, changed);
 }
 
-static int late_allocate(const MirAllocRequest *request, int *out_registers,
-                         char *why, size_t why_size) {
+static int late_allocate_laid_out(const MirAllocRequest *request,
+                                  int *out_registers, char *why,
+                                  size_t why_size) {
   IRRuleImage image;
   char *image_error = NULL;
   StageBuild *build = &g_late_build;
@@ -2406,7 +2426,7 @@ static int late_allocate(const MirAllocRequest *request, int *out_registers,
   }
   const Type *assignment = type_checker_get_type_by_name(build->checker, "Assignment");
   unsigned long long registers = address + field_at(assignment, "registers");
-  unsigned long long data = (unsigned long long)read_i64(machine, registers);
+  unsigned long long data = ir_interp_read_pointer(machine, registers);
   size_t count = (size_t)read_i64(machine, registers + 8);
   if (count != request->count) {
     snprintf(why, why_size, "it returned %zu registers for %zu vregs", count,
@@ -2421,6 +2441,24 @@ static int late_allocate(const MirAllocRequest *request, int *out_registers,
   ir_interp_destroy(machine);
   ir_rule_image_free(&image);
   return 1;
+}
+
+static int late_allocate(const MirAllocRequest *request, int *out_registers,
+                         char *why, size_t why_size) {
+  int ok;
+  mtlc_target_enter_interpreter_layout();
+  ok = late_allocate_laid_out(request, out_registers, why, why_size);
+  mtlc_target_leave_interpreter_layout();
+  return ok;
+}
+
+static int late_stage_build(MetaStage *stage, const NameSet *keep,
+                            const char *drivers, StageBuild *out) {
+  int built;
+  mtlc_target_enter_interpreter_layout();
+  built = stage_build(stage, keep, drivers, out);
+  mtlc_target_leave_interpreter_layout();
+  return built;
 }
 
 static int late_prepare(MetaStage *stage) {
@@ -2506,11 +2544,11 @@ static int late_prepare(MetaStage *stage) {
     name_set_add(&names, line, -1);
   }
   name_set_add(&names, "__meta_regalloc", -1);
-  int built = stage_build(stage, &names, text, &g_late_build);
+  int built = late_stage_build(stage, &names, text, &g_late_build);
   if (!built) {
     stage->report->stage_builds--;
     const char *pruned_error = g_late_build.first_error;
-    built = stage_build(stage, NULL, text, &g_late_build);
+    built = late_stage_build(stage, NULL, text, &g_late_build);
     if (!built) {
       stage->report->pending_error =
           g_late_build.first_error ? g_late_build.first_error : pruned_error;

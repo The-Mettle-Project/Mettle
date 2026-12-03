@@ -65,6 +65,10 @@ void ir_pgo_reset(void) {
   g_run_status[0] = '\0';
 }
 
+int ir_pgo_from_file(void) {
+  return g_profile_valid && strcmp(g_run_status, "loaded") == 0;
+}
+
 int ir_pgo_enabled(void) { return g_profile_valid; }
 
 static IRPgoEntry *ir_pgo_entry(const char *name, int create) {

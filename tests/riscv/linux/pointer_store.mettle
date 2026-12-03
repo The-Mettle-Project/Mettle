@@ -1,0 +1,45 @@
+import "std/io";
+
+fn through_two() -> int32 {
+  var x: int32;
+  var p: int32*;
+  var pp: int32**;
+  x = 0;
+  p = &x;
+  pp = &p;
+  if (*p != 0) {
+    return 1;
+  }
+  if (**pp != 0) {
+    return 1;
+  } else {
+    **pp = 1;
+  }
+  if (x != 0) {
+    return 0;
+  } else {
+    return 1;
+  }
+}
+
+fn through_three(v: int64) -> int64 {
+  var x: int64 = 3;
+  var p: int64* = &x;
+  var pp: int64** = &p;
+  var ppp: int64*** = &pp;
+  if (***ppp != 3) {
+    return -1;
+  }
+  ***ppp = v;
+  return x * 2;
+}
+
+fn main() -> int32 {
+  var a: int32 = through_two();
+  var b: int64 = through_three(21);
+  println("two levels {a} three levels {b}");
+  if (b != 42) {
+    return 2;
+  }
+  return a;
+}

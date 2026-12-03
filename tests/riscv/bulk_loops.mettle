@@ -1,0 +1,291 @@
+var A: uint8[4400];
+var B: uint8[4400];
+var C: uint8[65560];
+
+@noinline fn fill_bytes(p: uint8*, n: int32, v: uint8) {
+  for i in 0..n { p[i] = v; }
+}
+
+@noinline fn fill_words(p: int32*, n: int32) {
+  for i in 0..n { p[i] = -1; }
+}
+
+@noinline fn zero_halves(p: uint16*, n: int32) {
+  for i in 0..n { p[i] = 0; }
+}
+
+@noinline fn fill_halves(p: uint16*, n: int32) {
+  for i in 0..n { p[i] = 258; }
+}
+
+@noinline fn ref_halves(p: uint16*, n: int32) {
+  var k: int32 = n - 1;
+  while (true) {
+    if (k < 0) { break; }
+    p[k] = 258;
+    k -= 1;
+  }
+}
+
+@noinline fn copy_bytes(d: uint8*, s: uint8*, n: int32) {
+  for i in 0..n { d[i] = s[i]; }
+}
+
+@noinline fn copy_words(d: uint32*, s: uint32*, n: int32) {
+  for i in 0..n { d[i] = s[i]; }
+}
+
+@noinline fn copy_from(d: uint8*, s: uint8*, a: int32, n: int32) -> int32 {
+  var i: int32 = a;
+  while (i < n) {
+    d[i] = s[i];
+    i += 1;
+  }
+  return i;
+}
+
+@noinline fn fill_unsigned(p: uint8*, a: uint32, n: uint32) -> uint32 {
+  var i: uint32 = a;
+  while (i < n) {
+    p[i] = 90;
+    i += 1;
+  }
+  return i;
+}
+
+@noinline fn ref_fill(p: uint8*, n: int32, v: uint8, width: int32) {
+  var k: int32 = n * width - 1;
+  while (true) {
+    if (k < 0) { break; }
+    p[k] = v;
+    k -= 1;
+  }
+}
+
+@noinline fn ref_copy(d: uint8*, s: uint8*, n: int32) {
+  var k: int32 = 0;
+  while (true) {
+    if (k >= n) { break; }
+    d[k] = s[k];
+    k += 1;
+  }
+}
+
+@noinline fn short_copy(d: uint8*, s: uint8*, n: int32) -> int32 {
+  for i in 0..n { d[i] = s[i]; }
+  return n * 3 + 1;
+}
+
+@noinline fn two_loops(d: uint8*, s: uint8*, n: int32, m: int32) -> int32 {
+  var q: uint8* = &d[n + 40];
+  for i in 0..n { d[i] = s[i]; }
+  for j in 0..m { q[j] = 7; }
+  return n * 5 + m;
+}
+
+@noinline fn ref_two(d: uint8*, s: uint8*, n: int32, m: int32) -> int32 {
+  ref_copy(d, s, n);
+  ref_fill(&d[n + 40], m, 7, 1);
+  return n * 5 + m;
+}
+
+fn reset(seed: uint32) {
+  var s: uint32 = seed;
+  var k: int32 = 0;
+  while (k < 4400) {
+    s = s * 1103515245 + 12345;
+    A[k] = (uint8)(s >> 16);
+    B[k] = A[k];
+    k += 1;
+  }
+}
+
+fn differ() -> int32 {
+  var bad: int32 = 0;
+  var k: int32 = 0;
+  while (k < 4400) {
+    if (A[k] != B[k]) { bad += 1; }
+    k += 1;
+  }
+  return bad;
+}
+
+fn fills(n: int32, at: int32) -> int32 {
+  var bad: int32 = 0;
+  reset((uint32)(n * 7 + at));
+  fill_bytes(&A[64 + at], n, (uint8)(n + 3));
+  ref_fill(&B[64 + at], n, (uint8)(n + 3), 1);
+  bad += differ();
+  reset((uint32)(n * 5 + at));
+  fill_bytes(&A[64 + at], n, 0);
+  ref_fill(&B[64 + at], n, 0, 1);
+  bad += differ();
+  reset((uint32)(n * 3 + at));
+  fill_words((int32*)&A[64 + at * 4], n / 4);
+  ref_fill(&B[64 + at * 4], n / 4, 255, 4);
+  bad += differ();
+  reset((uint32)(n * 11 + at));
+  zero_halves((uint16*)&A[64 + at * 2], n / 2);
+  ref_fill(&B[64 + at * 2], n / 2, 0, 2);
+  bad += differ();
+  reset((uint32)(n * 31 + at));
+  fill_halves((uint16*)&A[64 + at * 2], n / 2);
+  ref_halves((uint16*)&B[64 + at * 2], n / 2);
+  bad += differ();
+  return bad;
+}
+
+fn copies(n: int32, at: int32, from: int32) -> int32 {
+  var bad: int32 = 0;
+  reset((uint32)(n * 13 + at + from));
+  copy_bytes(&A[64 + at], &A[2200 + from], n);
+  ref_copy(&B[64 + at], &B[2200 + from], n);
+  bad += differ();
+  reset((uint32)(n * 17 + at + from));
+  copy_words((uint32*)&A[64 + at * 4], (uint32*)&A[2200 + from * 4], n / 4);
+  ref_copy(&B[64 + at * 4], &B[2200 + from * 4], (n / 4) * 4);
+  bad += differ();
+  return bad;
+}
+
+fn overlaps(n: int32, gap: int32) -> int32 {
+  var bad: int32 = 0;
+  reset((uint32)(n * 19 + gap));
+  copy_bytes(&A[100 + gap], &A[100], n);
+  ref_copy(&B[100 + gap], &B[100], n);
+  bad += differ();
+  reset((uint32)(n * 23 + gap));
+  copy_bytes(&A[100], &A[100 + gap], n);
+  ref_copy(&B[100], &B[100 + gap], n);
+  bad += differ();
+  reset((uint32)(n * 29 + gap));
+  copy_words((uint32*)&A[100 + gap * 4], (uint32*)&A[100], n / 4);
+  ref_copy(&B[100 + gap * 4], &B[100], (n / 4) * 4);
+  bad += differ();
+  return bad;
+}
+
+fn miss(got: int64, want: int64) -> int32 {
+  if (got != want) { return 1; }
+  return 0;
+}
+
+fn counters() -> int32 {
+  var bad: int32 = 0;
+  var got: int32 = 0;
+  var u: uint32 = 0;
+  reset(41);
+  got = copy_from(&A[64], &A[1000], 5, 300);
+  ref_copy(&B[69], &B[1005], 295);
+  bad += differ() + miss((int64)got, 300);
+  reset(43);
+  got = copy_from(&A[64], &A[1000], 300, 5);
+  bad += differ() + miss((int64)got, 300);
+  reset(47);
+  got = copy_from(&A[64], &A[1000], -40, 100);
+  ref_copy(&B[24], &B[960], 140);
+  bad += differ() + miss((int64)got, 100);
+  reset(53);
+  u = fill_unsigned(&A[64], 3, 200);
+  ref_fill(&B[67], 197, 90, 1);
+  bad += differ() + miss((int64)u, 200);
+  reset(59);
+  u = fill_unsigned(&A[64], 200, 3);
+  bad += differ() + miss((int64)u, 200);
+  return bad;
+}
+
+fn shorts() -> int32 {
+  var bad: int32 = 0;
+  var r: int32 = 0;
+  reset(61);
+  while (r < 3000) {
+    var n: int32 = r % 14 - 1;
+    bad += miss((int64)short_copy(&A[64 + (r & 7)], &A[2200 + (r % 11)], n),
+                (int64)(n * 3 + 1));
+    ref_copy(&B[64 + (r & 7)], &B[2200 + (r % 11)], n);
+    r += 1;
+  }
+  return bad + differ();
+}
+
+fn pairs(n: int32, m: int32) -> int32 {
+  var bad: int32 = 0;
+  reset((uint32)(n * 37 + m));
+  bad += miss((int64)two_loops(&A[64], &A[2200], n, m),
+              (int64)ref_two(&B[64], &B[2200], n, m));
+  return bad + differ();
+}
+
+@noinline fn fill_short(p: uint8*, a: int16, n: int16) -> int16 {
+  var i: int16 = a;
+  while (i < n) {
+    p[i] = 33;
+    i += 1;
+  }
+  return i;
+}
+
+@noinline fn fill_ushort(p: uint8*, a: uint16, n: uint16) -> uint16 {
+  var i: uint16 = a;
+  while (i < n) {
+    p[i] = 44;
+    i += 1;
+  }
+  return i;
+}
+
+fn window(from: int32, to: int32, v: uint8) -> int32 {
+  var bad: int32 = 0;
+  var k: int32 = from - 8;
+  while (k < to + 8) {
+    var want: uint8 = 0;
+    if (k >= from && k < to) { want = v; }
+    if (C[k] != want) { bad += 1; }
+    C[k] = 0;
+    k += 1;
+  }
+  return bad;
+}
+
+fn edges() -> int32 {
+  var bad: int32 = 0;
+  reset(73);
+  fill_bytes(&A[64], -2147483647 - 1, 5);
+  copy_bytes(&A[64], &A[1000], -2147483647 - 1);
+  bad += differ();
+  bad += miss((int64)fill_short(&C[0], 32740, 32767), 32767);
+  bad += window(32740, 32767, 33);
+  bad += miss((int64)fill_short(&C[0], 32700, 32767), 32767);
+  bad += window(32700, 32767, 33);
+  bad += miss((int64)fill_ushort(&C[0], 65510, 65535), 65535);
+  bad += window(65510, 65535, 44);
+  bad += miss((int64)fill_ushort(&C[0], 65400, 65535), 65535);
+  bad += window(65400, 65535, 44);
+  bad += miss((int64)fill_short(&C[0], 100, -5), 100);
+  bad += window(100, 100, 33);
+  return bad;
+}
+
+fn main() -> int32 {
+  var bad: int32 = 0;
+  var sizes: int32[14] = [0, 1, 7, 8, 9, 31, 32, 33, 63, 64, 65, 100, 128, -6];
+  bad += shorts() + edges();
+  for k in 0..40 {
+    bad += pairs(k * 3 - 4, 70 - k * 2);
+  }
+  for s in 0..14 {
+    for at in 0..8 {
+      bad += fills(sizes[s], at);
+      bad += copies(sizes[s], at, (at * 3) & 7);
+    }
+  }
+  bad += fills(4097, 3) + fills(4097, 0) + copies(1600, 1, 0) +
+         copies(1600, 0, 0) + copies(1600, 2, 5);
+  for gap in 1..10 {
+    bad += overlaps(40, gap) + overlaps(9, gap) + overlaps(33, gap);
+  }
+  bad += overlaps(200, 33) + overlaps(1000, 64);
+  bad += counters();
+  return bad;
+}

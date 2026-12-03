@@ -1,0 +1,154 @@
+var A: int32[20][20];
+var B: int32[20][20];
+var C: int32[20][20];
+var P: int32[400];
+var Q: int32[400];
+var R: int32[400];
+
+fn fill(seed: int32) {
+  for i in 0..20 {
+    for j in 0..20 {
+      A[i][j] = ((i * 7 + j * 3 + seed) % 13) - 6;
+      B[i][j] = ((i * 5 + j * 11 + seed) % 9) - 4;
+      C[i][j] = 0;
+    }
+  }
+  for i in 0..400 {
+    P[i] = (i * 3 + seed) % 7 - 3;
+    Q[i] = (i * 5 + seed) % 11 - 5;
+    R[i] = 0;
+  }
+}
+
+fn digest() -> int32 {
+  var h: int32 = 0;
+  for i in 0..20 { for j in 0..20 { h = h * 31 + C[i][j] + A[i][j] * 3; } }
+  for i in 0..400 { h = h * 7 + R[i] + P[i]; }
+  return h;
+}
+
+@noinline fn prod1() -> int32 {
+  for i in 0..1 {
+    for j in 0..1 {
+      var s: int32 = 0;
+      for k in 0..1 {
+        s += A[i][k] * B[k][j];
+      }
+      C[i][j] = s;
+    }
+  }
+  return digest();
+}
+
+@noinline fn prod3() -> int32 {
+  for i in 0..3 {
+    for j in 0..3 {
+      var s: int32 = 0;
+      for k in 0..3 {
+        s += A[i][k] * B[k][j];
+      }
+      C[i][j] = s;
+    }
+  }
+  return digest();
+}
+
+@noinline fn prod16() -> int32 {
+  for i in 0..16 {
+    for j in 0..16 {
+      var s: int32 = 0;
+      for k in 0..16 {
+        s += A[i][k] * B[k][j];
+      }
+      C[i][j] = s;
+    }
+  }
+  return digest();
+}
+
+@noinline fn prod17() -> int32 {
+  for i in 0..17 {
+    for j in 0..17 {
+      var s: int32 = 0;
+      for k in 0..17 {
+        s += A[i][k] * B[k][j];
+      }
+      C[i][j] = s;
+    }
+  }
+  return digest();
+}
+
+@noinline fn prod20() -> int32 {
+  for i in 0..20 {
+    for j in 0..20 {
+      var s: int32 = 0;
+      for k in 0..20 {
+        s += A[i][k] * B[k][j];
+      }
+      C[i][j] = s;
+    }
+  }
+  return digest();
+}
+
+@noinline fn row_written() -> int32 {
+  for i in 0..16 {
+    for j in 0..16 {
+      var s: int32 = 0;
+      for k in 0..16 { s += A[i][k] * B[k][j]; }
+      A[i][j] = s & 255;
+    }
+  }
+  return digest();
+}
+
+@noinline fn through(w: int32*, x: int32*, y: int32*) {
+  for r in 0..16 {
+    for c in 0..16 {
+      var acc: int32 = 0;
+      for k in 0..16 { acc += w[r * 16 + k] * x[k * 16 + c]; }
+      y[r * 16 + c] = acc & 1023;
+    }
+  }
+}
+
+@noinline fn by_size(w: int32*, x: int32*, y: int32*, n: int32) {
+  for r in 0..n {
+    for c in 0..16 {
+      var acc: int32 = 0;
+      for k in 0..16 { acc += w[r * 16 + k] * x[k * 16 + c]; }
+      y[r * 16 + c] = acc;
+    }
+  }
+}
+
+@noinline fn scale_by(w: int32*, x: int32*, n: int32) -> int32 {
+  var s: int32 = 0;
+  for c in 0..n { s = s * 3 + w[3] * x[c] + w[5]; }
+  return s;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var h: uint32 = 0;
+  fill(1);
+  h = h * 3 + (uint32)prod1();
+  h = h * 3 + (uint32)prod3();
+  h = h * 3 + (uint32)prod16();
+  fill(2);
+  h = h * 3 + (uint32)prod17();
+  h = h * 3 + (uint32)prod20();
+  fill(3);
+  h = h * 3 + (uint32)row_written();
+  fill(4);
+  through(&P[0], &Q[0], &R[0]);
+  h = h * 3 + (uint32)digest();
+  through(&P[0], &Q[0], &P[0]);
+  h = h * 3 + (uint32)digest();
+  by_size(&Q[0], &P[0], &R[0], argc - 1);
+  by_size(&Q[0], &P[0], &R[0], argc + 3);
+  h = h * 3 + (uint32)digest();
+  h = h * 3 + (uint32)scale_by((int32*)0, &P[0], argc - 1);
+  h = h * 3 + (uint32)scale_by(&Q[0], &P[0], argc + 9);
+  return (int64)(h % 251);
+}

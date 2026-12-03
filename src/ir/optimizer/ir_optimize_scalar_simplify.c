@@ -1,5 +1,6 @@
 #include "ir_optimize_internal.h"
 #include "../../common.h"
+#include "codegen/target.h"
 
 static int ir_builtin_integer_type_info(const char *name, int *size_out,
                                         int *is_unsigned_out) {
@@ -220,6 +221,13 @@ static int ir_call_result_is_aggregate(const IRInstruction *producer) {
   }
 }
 
+static int ir_coalesce_can_retarget(const IRInstruction *producer,
+                                    const IRInstruction *assign) {
+  return ir_instruction_writes_destination(producer) &&
+         ((!producer->is_volatile && !assign->is_volatile) ||
+          !mtlc_target_is_riscv());
+}
+
 int ir_coalesce_single_use_temp_assign_pass(IRFunction *function,
                                                    int *changed) {
   if (!function) {
@@ -261,7 +269,7 @@ int ir_coalesce_single_use_temp_assign_pass(IRFunction *function,
       producer = &function->instructions[producer_index];
       break;
     }
-    if (!producer || !ir_instruction_writes_destination(producer) ||
+    if (!producer || !ir_coalesce_can_retarget(producer, assign_instruction) ||
         producer->dest.kind != IR_OPERAND_TEMP || !producer->dest.name ||
         !ir_operand_names_match(&producer->dest, &assign_instruction->lhs)) {
       continue;
@@ -1828,7 +1836,7 @@ int ir_float_divide_by_power_of_two_pass(IRFunction *function, int *changed) {
 
 int ir_constant_and_branch_simplify_pass(IRFunction *function,
                                                 int *changed) {
-  if (!function) {
+  if (!function || !ir_nonzero_pointer_fold(function, changed)) {
     return 0;
   }
 
@@ -3329,6 +3337,23 @@ static char *ir_make_float_symbol_copy_temp_name(size_t instruction_index) {
   return mettle_strdup(buffer);
 }
 
+static int ir_float_copy_alias(IRFunction *function,
+                               const IRInstruction *instruction) {
+  size_t defs = 0;
+  if (instruction->op != IR_OP_ASSIGN ||
+      instruction->lhs.kind != IR_OPERAND_TEMP || !instruction->lhs.name) {
+    return 1;
+  }
+  for (size_t i = 0; i < function->instruction_count; i++) {
+    const IROperand *d = &function->instructions[i].dest;
+    defs += d->kind == IR_OPERAND_TEMP && d->name &&
+            strcmp(d->name, instruction->lhs.name) == 0;
+  }
+  return defs != 1 ||
+         ir_function_add_debug_alias(function, instruction->lhs.name,
+                                     instruction->dest.name);
+}
+
 int ir_eliminate_single_use_float_symbol_copies_pass(IRFunction *function,
                                                             int *changed) {
   if (!function) {
@@ -3367,6 +3392,13 @@ int ir_eliminate_single_use_float_symbol_copies_pass(IRFunction *function,
     if (!ir_instruction_replace_symbol_reads(
             &function->instructions[only_read_index], instruction->dest.name,
             &replacement, changed)) {
+      ir_operand_destroy(&replacement);
+      free(temp_name);
+      return 0;
+    }
+    if (!ir_function_add_debug_alias(function, temp_name,
+                                     instruction->dest.name) ||
+        !ir_float_copy_alias(function, instruction)) {
       ir_operand_destroy(&replacement);
       free(temp_name);
       return 0;

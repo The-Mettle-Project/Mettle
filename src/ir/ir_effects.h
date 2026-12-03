@@ -43,7 +43,9 @@ int ir_effect_results_lookup(const IREffectResults *results,
                              size_t *perform_count, const char ***needs,
                              size_t *need_count);
 int ir_program_declares_effects(const IRProgram *program);
+void ir_contexts_report(const IRProgram *program, FILE *out);
 int ir_effects_name_is_allocator(const char *name);
 int ir_effects_name_is_known_clean(const char *name);
+int ir_effects_name_is_fault_entry(const char *name);
 
 #endif

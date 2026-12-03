@@ -2,6 +2,7 @@
 
 #include "ir_lanes.h"
 #include "optimizer/ir_optimize_internal.h"
+#include "codegen/target.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -982,6 +983,42 @@ static void sc_vloop(Sc *sc, const IRInstruction *insn) {
   sc_loop_end(sc, &loop, 1);
 }
 
+static int sc_vloop_spelled(const IRInstruction *insn) {
+  long long n_arrays;
+  long long n_nodes;
+  long long n_scalars;
+  size_t nodes_at;
+  if (insn->argument_count < 7) {
+    return 0;
+  }
+  n_arrays = insn->arguments[1].int_value;
+  n_nodes = insn->arguments[2].int_value;
+  n_scalars = insn->arguments[5].int_value;
+  nodes_at = 7 + (size_t)n_arrays + (size_t)n_scalars;
+  if (n_nodes < 0 || nodes_at + (size_t)n_nodes * 3 > insn->argument_count) {
+    return 0;
+  }
+  for (long long node = 0; node < n_nodes; node++) {
+    long long tag = insn->arguments[nodes_at + (size_t)node * 3].int_value;
+    if (tag < 0 || tag > 12) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int sc_vloop_checked(Sc *sc, const IRInstruction *insn, char *why,
+                            size_t why_size) {
+  if (mtlc_target_is_riscv() && !sc_vloop_spelled(insn)) {
+    snprintf(why, why_size,
+             "'%s' at line %zu has a node it does not spell",
+             ir_opcode_name(insn->op), (size_t)insn->location.line);
+    return 0;
+  }
+  sc_vloop(sc, insn);
+  return 1;
+}
+
 static IROperand sc_outer_uniform(Sc *sc, const IRInstruction *insn, size_t prog,
                                   size_t fconst_at, const IROperand *index) {
   long long micro = insn->arguments[prog].int_value;
@@ -1192,8 +1229,7 @@ static int sc_expand(Sc *sc, const IRInstruction *insn, char *why,
     return 1;
   case IR_OP_SIMD_VLOOP_F64:
   case IR_OP_SIMD_VLOOP_I32:
-    sc_vloop(sc, insn);
-    return 1;
+    return sc_vloop_checked(sc, insn, why, why_size);
   case IR_OP_SIMD_FIND:
     sc_find(sc, insn);
     return 1;
@@ -1264,4 +1300,40 @@ IRFunction *ir_scalarize_function(IRFunction *function, char *why,
     return NULL;
   }
   return view;
+}
+
+int ir_scalarize_instruction(IRFunction *function, size_t at, int *fresh,
+                             char *why, size_t why_size) {
+  IRFunction *view;
+  Sc sc;
+  size_t j;
+  int ok;
+  if (!function || at >= function->instruction_count || !fresh) {
+    return 0;
+  }
+  view = ir_function_create("__scalar_view");
+  if (!view) {
+    return 0;
+  }
+  sc.out = view;
+  sc.at = &function->instructions[at];
+  sc.fresh = fresh;
+  sc.failed = 0;
+  ok = sc_expand(&sc, sc.at, why, why_size) && !sc.failed;
+  for (j = 0; ok && j < view->instruction_count; j++) {
+    ok = ir_function_insert_instruction(function, at + j,
+                                        &view->instructions[j]);
+  }
+  if (ok) {
+    size_t gone = at + view->instruction_count;
+    ir_instruction_destroy(&function->instructions[gone]);
+    memmove(&function->instructions[gone], &function->instructions[gone + 1],
+            (function->instruction_count - gone - 1) * sizeof(IRInstruction));
+    function->instruction_count--;
+    ir_function_touch(function);
+    ir_function_touch_structure(function);
+    ir_function_clear_cfg(function);
+  }
+  ir_function_destroy(view);
+  return ok;
 }

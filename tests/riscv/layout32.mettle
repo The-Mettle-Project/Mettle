@@ -1,0 +1,151 @@
+struct A {
+  c: int8;
+  p: int64*;
+  v: int64;
+  w: int32;
+}
+
+struct B {
+  w: int32;
+  c: int8;
+  p: int32*;
+  d: int8;
+}
+
+struct C {
+  p: int64*;
+  q: int64*;
+}
+
+struct D {
+  c: int8;
+  v: int64;
+  p: uint8*;
+}
+
+struct E {
+  a: A;
+  b: B;
+  c: int8;
+}
+
+@noinline fn mix(h: uint64, v: int64) -> uint64 {
+  return h * 1000003 + (uint64)v;
+}
+
+@noinline fn make_a(c: int8, p: int64*, v: int64, w: int32) -> A {
+  var a: A;
+  a.c = c;
+  a.p = p;
+  a.v = v;
+  a.w = w;
+  return a;
+}
+
+@noinline fn make_b(w: int32, c: int8, p: int32*, d: int8) -> B {
+  var b: B;
+  b.w = w;
+  b.c = c;
+  b.p = p;
+  b.d = d;
+  return b;
+}
+
+@noinline fn make_c(p: int64*, q: int64*) -> C {
+  var c: C;
+  c.p = p;
+  c.q = q;
+  return c;
+}
+
+@noinline fn make_d(c: int8, v: int64, p: uint8*) -> D {
+  var d: D;
+  d.c = c;
+  d.v = v;
+  d.p = p;
+  return d;
+}
+
+@noinline fn sum_a(a: A) -> int64 {
+  var r: int64 = (int64)a.c * 3 + *a.p + a.v * 5 + (int64)a.w;
+  a.v = 0;
+  return r;
+}
+
+@noinline fn sum_b(b: B) -> int64 {
+  return (int64)b.w * 7 + (int64)b.c + (int64)*b.p * 11 + (int64)b.d;
+}
+
+@noinline fn sum_c(c: C) -> int64 { return *c.p - *c.q; }
+
+@noinline fn sum_d(d: D) -> int64 { return (int64)d.c + d.v + (int64)*d.p; }
+
+@noinline fn sum_e(e: E) -> int64 {
+  return sum_a(e.a) * 3 + sum_b(e.b) + (int64)e.c;
+}
+
+@noinline fn bump_c(c: C) -> C {
+  var r: C;
+  r.p = c.q;
+  r.q = c.p;
+  return r;
+}
+
+@noinline fn many(a: A, b: B, c: C, d: D, k: int64, e: E) -> int64 {
+  return sum_a(a) + sum_b(b) * 2 + sum_c(c) * 3 + sum_d(d) * 4 + k +
+         sum_e(e) * 5;
+}
+
+fn main() -> int64 {
+  var h: uint64 = 37;
+  var x: int64 = 4000000000;
+  var y: int64 = -17;
+  var n32: int32 = -99;
+  var bytes: uint8[4];
+  bytes[0] = (uint8)200;
+  bytes[1] = (uint8)7;
+  bytes[2] = (uint8)1;
+  bytes[3] = (uint8)0;
+  var as: A[3];
+  var bs: B[3];
+  var cs: C[3];
+  var ds: D[3];
+  var i: int64 = 0;
+  while (i < 3) {
+    as[i] = make_a((int8)(i * 50 - 60), &x, i * 3000000000 - 1, (int32)(i * 7
+                                                                        - 9));
+    bs[i] = make_b((int32)(i * 100000 - 7), (int8)(-i), &n32, (int8)(i + 120));
+    cs[i] = make_c(&x, &y);
+    ds[i] = make_d((int8)(i - 1), -i * 123456789123, &bytes[i]);
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 3) {
+    h = mix(h, sum_a(as[i]));
+    h = mix(h, sum_b(bs[i]));
+    h = mix(h, sum_c(cs[i]));
+    h = mix(h, sum_d(ds[i]));
+    var c2: C = bump_c(cs[i]);
+    h = mix(h, sum_c(c2));
+    h = mix(h, as[i].v + (int64)as[i].c + (int64)as[i].w);
+    h = mix(h, (int64)bs[i].c + (int64)bs[i].d + (int64)bs[i].w);
+    i = i + 1;
+  }
+  var e: E;
+  e.a = as[2];
+  e.b = bs[1];
+  e.c = (int8)-128;
+  h = mix(h, sum_e(e));
+  var e2: E = e;
+  e2.a.v = 5;
+  h = mix(h, sum_e(e2) - sum_e(e));
+  h = mix(h, many(as[0], bs[2], cs[1], ds[2], -4294967296, e));
+  var sa: int64 = (int64)sizeof(A);
+  var sb: int64 = (int64)sizeof(B);
+  var se: int64 = (int64)sizeof(E);
+  if (sa >= 20 && sa <= 32 && sb >= 12 && sb <= 24 && se > sa + sb) {
+    h = mix(h, 1);
+  }
+  if (sizeof(C) == sizeof(int64*) * 2) { h = mix(h, 2); }
+  return (int64)(h % 251);
+}

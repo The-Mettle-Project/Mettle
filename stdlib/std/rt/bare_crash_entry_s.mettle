@@ -1,0 +1,17 @@
+import "std/rt/bare_crash";
+
+@naked export fn mettle_crash_init() {
+  asm {
+    la t0, mettle_crash_trap_entry
+    csrw stvec, t0
+    ret
+    .balign 4
+  mettle_crash_trap_entry:
+    mv a2, ra
+    mv a3, sp
+    csrr t0, scause
+    sltz a0, t0
+    andi a1, t0, 1023
+    j mettle_crash_trap_at
+  }
+}

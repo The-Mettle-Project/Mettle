@@ -1,0 +1,94 @@
+struct Pair {
+  left: string;
+  right: string;
+  weight: int64;
+}
+
+@noinline fn edge(s: string) -> int64 {
+  if (s.length == (uint64)0) {
+    return 1000;
+  }
+  return (int64)s.chars[0] * 256 + (int64)s.chars[s.length - (uint64)1] +
+         (int64)s.length * 65536;
+}
+
+@noinline fn shorten(s: string) -> int64 {
+  s.length = s.length - (uint64)2;
+  s.chars = s.chars + 1;
+  return edge(s);
+}
+
+@noinline fn high_half(s: string) -> int64 {
+  var top: uint64 = s.length >> 32;
+  return (int64)top;
+}
+
+@noinline fn weigh(p: Pair) -> int64 {
+  p.weight = p.weight + 1;
+  return edge(p.left) + edge(p.right) * 3 + p.weight;
+}
+
+@noinline fn many(a: string, b: string, c: string, d: string, e: string,
+                  f: string, n: int64) -> int64 {
+  return edge(a) + edge(b) * 2 + edge(c) * 3 + edge(d) * 5 + edge(e) * 7 +
+         edge(f) * 11 + n;
+}
+
+@noinline fn dirty(seed: int64) -> int64 {
+  var scratch: int64[96];
+  var i: int32 = 0;
+  while (i < 96) {
+    scratch[i] = seed - (int64)i - 1;
+    i = i + 1;
+  }
+  return scratch[(seed & 63)] + scratch[95];
+}
+
+@noinline fn measure(chars: uint8*, n: int64, want: string) -> int64 {
+  return n * 1000 + (int64)want.length + (int64)want.chars[0];
+}
+
+fn through(s: string, want: string) -> int64 {
+  return measure(s.chars, (int64)s.length, want);
+}
+
+@noinline fn slot_twice() -> int64 {
+  var full: int64 = through("abc", "a9993e364706816aba3e25717850c26c9cd0d89d");
+  var none: int64 = through("", "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+  return full + none * 3;
+}
+
+@noinline fn run() -> int64 {
+  var total: int64 = slot_twice();
+  total = total + edge("");
+  total = total + edge("q");
+  total = total +
+      edge("the quick brown fox jumps over the lazy dog, twice over");
+  total = total + shorten("abcdef");
+  total = total + shorten("abcdef");
+  total = total + edge("abcdef");
+  total = total + high_half("anything") * 7777;
+
+  var first: string = "first";
+  var second: string = first;
+  second.length = (uint64)2;
+  total = total + edge(first) * 13 + edge(second) * 17;
+
+  var p: Pair;
+  p.left = "left side";
+  p.right = "r";
+  p.weight = 40;
+  total = total + weigh(p) + weigh(p) + p.weight;
+
+  total = total + many("a1", "b22", "c333", "d4444", "e55555", "f666666", 9);
+  return total;
+}
+
+fn main() -> int32 {
+  var noise: int64 = dirty(-3);
+  var total: int64 = run();
+  if (noise == 0) {
+    total = total + 1;
+  }
+  return (int32)(total % 251);
+}

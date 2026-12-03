@@ -1,0 +1,60 @@
+import "std/rt/linux";
+
+@naked fn mettle_linux_tls_image() -> rawptr {
+  asm {
+    la a0, __mettle_tls_image
+    ret
+  }
+}
+
+@naked fn mettle_linux_tls_image_end() -> rawptr {
+  asm {
+    la a0, __mettle_tls_image_end
+    ret
+  }
+}
+
+@naked fn mettle_linux_tls_end() -> rawptr {
+  asm {
+    la a0, __mettle_tls_end
+    ret
+  }
+}
+
+export fn mettle_linux_tls_block() -> rawptr {
+  var image: int64 = (int64)mettle_linux_tls_image();
+  var filled: int64 = (int64)mettle_linux_tls_image_end() - image;
+  var size: int64 = (int64)mettle_linux_tls_end() - image;
+  var block: rawptr = mettle_heap_zeroed((int64)64 + size);
+  if (block == 0) {
+    return 0;
+  }
+  var to: int8* = (int8*)((int64)block + (int64)64);
+  var from: int8* = (int8*)image;
+  var i: int64 = 0;
+  while (i < filled) {
+    to[i] = from[i];
+    i = i + (int64)1;
+  }
+  return block;
+}
+
+export fn mettle_linux_tls_record(n: int64) -> rawptr {
+  return mettle_linux_tls_block();
+}
+
+export fn mettle_linux_tls_main() -> rawptr {
+  var block: rawptr = mettle_linux_tls_block();
+  if (block == 0) {
+    mettle_linux_exit(1);
+  }
+  return block;
+}
+
+@naked export fn mettle_linux_tls_entry() {
+  asm {
+    call mettle_linux_tls_main
+    mv tp, a0
+    tail _start
+  }
+}

@@ -1,0 +1,39 @@
+@noinline fn leaf(x: int64) -> int64 { return x * 5 + 1; }
+@noinline fn pick_leaf() -> fn(int64) -> int64 { return leaf; }
+@noinline fn early(x: int64, y: int64) -> int64 {
+  var k: int64 = x * 3 + y;
+  if (x < 0) { return y; }
+  var f: fn(int64) -> int64 = pick_leaf();
+  var r: int64 = f(y);
+  return r + k;
+}
+
+@noinline fn early2(x: int64, y: int64) -> int64 {
+  var k: int64 = x * 7 - y;
+  if (x > 100) { return x; }
+  var r: int64 = leaf(k) + leaf(y);
+  return r + k;
+}
+
+fn main() -> int64 {
+  var a: int64 = 11;
+  var b: int64 = 22;
+  var c: int64 = 33;
+  var d: int64 = 44;
+  var e: int64 = 55;
+  var f: int64 = 66;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while (i < 40) {
+    acc = acc + early(i - 20, i) + early2(i * 9, i) + a + b * 2 + c * 3;
+    acc = acc + d * 4 + e * 5 + f * 6;
+    a = a + 1;
+    b = b + 2;
+    c = c + 3;
+    d = d + i;
+    e = e ^ i;
+    f = f + early(0 - 1, i);
+    i = i + 1;
+  }
+  return acc % 239;
+}

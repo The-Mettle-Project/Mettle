@@ -1,0 +1,704 @@
+import "std/io";
+
+var g_lowest: int64 = 0;
+var g_n: volatile int32 = 3;
+
+fn here() -> int64 {
+  var at: int32 = 0;
+  asm {
+    sw sp, {at}
+  }
+  return (int64)(uint32)at;
+}
+
+fn stack_top() -> int64 {
+  var at: int32 = 0;
+  asm {
+    la t0, __mettle_stack_top
+    sw t0, {at}
+  }
+  return (int64)(uint32)at;
+}
+
+fn heap_end() -> int64 {
+  var at: int32 = 0;
+  asm {
+    la t0, __mettle_heap_end
+    sw t0, {at}
+  }
+  return (int64)(uint32)at;
+}
+
+fn note() -> void {
+  var sp: int64 = here();
+  if (g_lowest == 0 || sp < g_lowest) {
+    g_lowest = sp;
+  }
+}
+
+fn flag(ok: bool) -> int32 {
+  if (ok) {
+    return 1;
+  }
+  return 0;
+}
+
+@noinline fn leaf_big(x: int32) -> int32 {
+  var pad: int32[3000];
+  var k: int32 = 0;
+  while (k < 3000) {
+    pad[k] = x + k;
+    k = k + 1;
+  }
+  note();
+  return pad[x & 1023] + pad[2999];
+}
+
+@noinline fn leaf_small(x: int32) -> int32 {
+  note();
+  return x + 1;
+}
+
+var g_fp: fn(int32) -> int32 = &leaf_small;
+
+@noinline fn go(x: int32) -> int32 {
+  var v: int32 = 0;
+  switch (x) {
+    case 0: { v = 11; }
+    case 1: { v = 23; }
+    case 2: { v = 37; }
+    case 3: { v = 41; }
+    case 4: { v = 53; }
+    case 5: { v = 67; }
+    case 6: { v = 71; }
+    case 7: { v = 83; }
+    case 8: { v = 97; }
+    case 9: { v = 101; }
+    default: { v = 5; }
+  }
+  var f: fn(int32) -> int32 = g_fp;
+  return f(v);
+}
+
+@noinline fn sel(k: int32) -> int32 {
+  switch (k) {
+    case 0: { return 3; }
+    case 1: { return 10; }
+    case 2: { return 17; }
+    case 3: { return 24; }
+    case 4: { return 31; }
+    case 5: { return 38; }
+    case 6: { return 45; }
+    case 7: { return 52; }
+    case 8: { return 59; }
+    case 9: { return 66; }
+    case 10: { return 73; }
+    case 11: { return 80; }
+    case 12: { return 87; }
+    case 13: { return 94; }
+    case 14: { return 101; }
+    case 15: { return 108; }
+    case 16: { return 115; }
+    case 17: { return 122; }
+    case 18: { return 129; }
+    case 19: { return 136; }
+    case 20: { return 143; }
+    case 21: { return 150; }
+    case 22: { return 157; }
+    case 23: { return 164; }
+    case 24: { return 171; }
+    case 25: { return 178; }
+    case 26: { return 185; }
+    case 27: { return 192; }
+    case 28: { return 199; }
+    case 29: { return 206; }
+    case 30: { return 213; }
+    case 31: { return 220; }
+    case 32: { return 227; }
+    case 33: { return 234; }
+    case 34: { return 241; }
+    case 35: { return 248; }
+    case 36: { return 255; }
+    case 37: { return 262; }
+    case 38: { return 269; }
+    case 39: { return 276; }
+    case 40: { return 283; }
+    case 41: { return 290; }
+    case 42: { return 297; }
+    case 43: { return 304; }
+    case 44: { return 311; }
+    case 45: { return 318; }
+    case 46: { return 325; }
+    case 47: { return 332; }
+    case 48: { return 339; }
+    case 49: { return 346; }
+    case 50: { return 353; }
+    case 51: { return 360; }
+    case 52: { return 367; }
+    case 53: { return 374; }
+    case 54: { return 381; }
+    case 55: { return 388; }
+    case 56: { return 395; }
+    case 57: { return 402; }
+    case 58: { return 409; }
+    case 59: { return 416; }
+    case 60: { return 423; }
+    case 61: { return 430; }
+    case 62: { return 437; }
+    case 63: { return 444; }
+    case 64: { return 451; }
+    case 65: { return 458; }
+    case 66: { return 465; }
+    case 67: { return 472; }
+    case 68: { return 479; }
+    case 69: { return 486; }
+    case 70: { return 493; }
+    case 71: { return 500; }
+    case 72: { return 507; }
+    case 73: { return 514; }
+    case 74: { return 521; }
+    case 75: { return 528; }
+    case 76: { return 535; }
+    case 77: { return 542; }
+    case 78: { return 549; }
+    case 79: { return 556; }
+    case 80: { return 563; }
+    case 81: { return 570; }
+    case 82: { return 577; }
+    case 83: { return 584; }
+    case 84: { return 591; }
+    case 85: { return 598; }
+    case 86: { return 605; }
+    case 87: { return 612; }
+    case 88: { return 619; }
+    case 89: { return 626; }
+    case 90: { return 633; }
+    case 91: { return 640; }
+    case 92: { return 647; }
+    case 93: { return 654; }
+    case 94: { return 661; }
+    case 95: { return 668; }
+    case 96: { return 675; }
+    case 97: { return 682; }
+    case 98: { return 689; }
+    case 99: { return 696; }
+    case 100: { return 703; }
+    case 101: { return 710; }
+    case 102: { return 717; }
+    case 103: { return 724; }
+    case 104: { return 731; }
+    case 105: { return 738; }
+    case 106: { return 745; }
+    case 107: { return 752; }
+    case 108: { return 759; }
+    case 109: { return 766; }
+    case 110: { return 773; }
+    case 111: { return 780; }
+    case 112: { return 787; }
+    case 113: { return 794; }
+    case 114: { return 801; }
+    case 115: { return 808; }
+    case 116: { return 815; }
+    case 117: { return 822; }
+    case 118: { return 829; }
+    case 119: { return 836; }
+    case 120: { return 843; }
+    case 121: { return 850; }
+    case 122: { return 857; }
+    case 123: { return 864; }
+    case 124: { return 871; }
+    case 125: { return 878; }
+    case 126: { return 885; }
+    case 127: { return 892; }
+    case 128: { return 899; }
+    case 129: { return 906; }
+    case 130: { return 913; }
+    case 131: { return 920; }
+    case 132: { return 927; }
+    case 133: { return 934; }
+    case 134: { return 941; }
+    case 135: { return 948; }
+    case 136: { return 955; }
+    case 137: { return 962; }
+    case 138: { return 969; }
+    case 139: { return 976; }
+    case 140: { return 983; }
+    case 141: { return 990; }
+    case 142: { return 997; }
+    case 143: { return 1004; }
+    case 144: { return 1011; }
+    case 145: { return 1018; }
+    case 146: { return 1025; }
+    case 147: { return 1032; }
+    case 148: { return 1039; }
+    case 149: { return 1046; }
+    case 150: { return 1053; }
+    case 151: { return 1060; }
+    case 152: { return 1067; }
+    case 153: { return 1074; }
+    case 154: { return 1081; }
+    case 155: { return 1088; }
+    case 156: { return 1095; }
+    case 157: { return 1102; }
+    case 158: { return 1109; }
+    case 159: { return 1116; }
+    case 160: { return 1123; }
+    case 161: { return 1130; }
+    case 162: { return 1137; }
+    case 163: { return 1144; }
+    case 164: { return 1151; }
+    case 165: { return 1158; }
+    case 166: { return 1165; }
+    case 167: { return 1172; }
+    case 168: { return 1179; }
+    case 169: { return 1186; }
+    case 170: { return 1193; }
+    case 171: { return 1200; }
+    case 172: { return 1207; }
+    case 173: { return 1214; }
+    case 174: { return 1221; }
+    case 175: { return 1228; }
+    case 176: { return 1235; }
+    case 177: { return 1242; }
+    case 178: { return 1249; }
+    case 179: { return 1256; }
+    case 180: { return 1263; }
+    case 181: { return 1270; }
+    case 182: { return 1277; }
+    case 183: { return 1284; }
+    case 184: { return 1291; }
+    case 185: { return 1298; }
+    case 186: { return 1305; }
+    case 187: { return 1312; }
+    case 188: { return 1319; }
+    case 189: { return 1326; }
+    case 190: { return 1333; }
+    case 191: { return 1340; }
+    case 192: { return 1347; }
+    case 193: { return 1354; }
+    case 194: { return 1361; }
+    case 195: { return 1368; }
+    case 196: { return 1375; }
+    case 197: { return 1382; }
+    case 198: { return 1389; }
+    case 199: { return 1396; }
+    case 200: { return 1403; }
+    case 201: { return 1410; }
+    case 202: { return 1417; }
+    case 203: { return 1424; }
+    case 204: { return 1431; }
+    case 205: { return 1438; }
+    case 206: { return 1445; }
+    case 207: { return 1452; }
+    case 208: { return 1459; }
+    case 209: { return 1466; }
+    case 210: { return 1473; }
+    case 211: { return 1480; }
+    case 212: { return 1487; }
+    case 213: { return 1494; }
+    case 214: { return 1501; }
+    case 215: { return 1508; }
+    case 216: { return 1515; }
+    case 217: { return 1522; }
+    case 218: { return 1529; }
+    case 219: { return 1536; }
+    case 220: { return 1543; }
+    case 221: { return 1550; }
+    case 222: { return 1557; }
+    case 223: { return 1564; }
+    case 224: { return 1571; }
+    case 225: { return 1578; }
+    case 226: { return 1585; }
+    case 227: { return 1592; }
+    case 228: { return 1599; }
+    case 229: { return 1606; }
+    case 230: { return 1613; }
+    case 231: { return 1620; }
+    case 232: { return 1627; }
+    case 233: { return 1634; }
+    case 234: { return 1641; }
+    case 235: { return 1648; }
+    case 236: { return 1655; }
+    case 237: { return 1662; }
+    case 238: { return 1669; }
+    case 239: { return 1676; }
+    case 240: { return 1683; }
+    case 241: { return 1690; }
+    case 242: { return 1697; }
+    case 243: { return 1704; }
+    case 244: { return 1711; }
+    case 245: { return 1718; }
+    case 246: { return 1725; }
+    case 247: { return 1732; }
+    case 248: { return 1739; }
+    case 249: { return 1746; }
+    case 250: { return 1753; }
+    case 251: { return 1760; }
+    case 252: { return 1767; }
+    case 253: { return 1774; }
+    case 254: { return 1781; }
+    case 255: { return 1788; }
+    case 256: { return 1795; }
+    case 257: { return 1802; }
+    case 258: { return 1809; }
+    case 259: { return 1816; }
+    case 260: { return 1823; }
+    case 261: { return 1830; }
+    case 262: { return 1837; }
+    case 263: { return 1844; }
+    case 264: { return 1851; }
+    case 265: { return 1858; }
+    case 266: { return 1865; }
+    case 267: { return 1872; }
+    case 268: { return 1879; }
+    case 269: { return 1886; }
+    case 270: { return 1893; }
+    case 271: { return 1900; }
+    case 272: { return 1907; }
+    case 273: { return 1914; }
+    case 274: { return 1921; }
+    case 275: { return 1928; }
+    case 276: { return 1935; }
+    case 277: { return 1942; }
+    case 278: { return 1949; }
+    case 279: { return 1956; }
+    case 280: { return 1963; }
+    case 281: { return 1970; }
+    case 282: { return 1977; }
+    case 283: { return 1984; }
+    case 284: { return 1991; }
+    case 285: { return 1998; }
+    case 286: { return 2005; }
+    case 287: { return 2012; }
+    case 288: { return 2019; }
+    case 289: { return 2026; }
+    case 290: { return 2033; }
+    case 291: { return 2040; }
+    case 292: { return 2047; }
+    case 293: { return 2054; }
+    case 294: { return 2061; }
+    case 295: { return 2068; }
+    case 296: { return 2075; }
+    case 297: { return 2082; }
+    case 298: { return 2089; }
+    case 299: { return 2096; }
+    case 300: { return 2103; }
+    case 301: { return 2110; }
+    case 302: { return 2117; }
+    case 303: { return 2124; }
+    case 304: { return 2131; }
+    case 305: { return 2138; }
+    case 306: { return 2145; }
+    case 307: { return 2152; }
+    case 308: { return 2159; }
+    case 309: { return 2166; }
+    case 310: { return 2173; }
+    case 311: { return 2180; }
+    case 312: { return 2187; }
+    case 313: { return 2194; }
+    case 314: { return 2201; }
+    case 315: { return 2208; }
+    case 316: { return 2215; }
+    case 317: { return 2222; }
+    case 318: { return 2229; }
+    case 319: { return 2236; }
+    case 320: { return 2243; }
+    case 321: { return 2250; }
+    case 322: { return 2257; }
+    case 323: { return 2264; }
+    case 324: { return 2271; }
+    case 325: { return 2278; }
+    case 326: { return 2285; }
+    case 327: { return 2292; }
+    case 328: { return 2299; }
+    case 329: { return 2306; }
+    case 330: { return 2313; }
+    case 331: { return 2320; }
+    case 332: { return 2327; }
+    case 333: { return 2334; }
+    case 334: { return 2341; }
+    case 335: { return 2348; }
+    case 336: { return 2355; }
+    case 337: { return 2362; }
+    case 338: { return 2369; }
+    case 339: { return 2376; }
+    case 340: { return 2383; }
+    case 341: { return 2390; }
+    case 342: { return 2397; }
+    case 343: { return 2404; }
+    case 344: { return 2411; }
+    case 345: { return 2418; }
+    case 346: { return 2425; }
+    case 347: { return 2432; }
+    case 348: { return 2439; }
+    case 349: { return 2446; }
+    case 350: { return 2453; }
+    case 351: { return 2460; }
+    case 352: { return 2467; }
+    case 353: { return 2474; }
+    case 354: { return 2481; }
+    case 355: { return 2488; }
+    case 356: { return 2495; }
+    case 357: { return 2502; }
+    case 358: { return 2509; }
+    case 359: { return 2516; }
+    case 360: { return 2523; }
+    case 361: { return 2530; }
+    case 362: { return 2537; }
+    case 363: { return 2544; }
+    case 364: { return 2551; }
+    case 365: { return 2558; }
+    case 366: { return 2565; }
+    case 367: { return 2572; }
+    case 368: { return 2579; }
+    case 369: { return 2586; }
+    case 370: { return 2593; }
+    case 371: { return 2600; }
+    case 372: { return 2607; }
+    case 373: { return 2614; }
+    case 374: { return 2621; }
+    case 375: { return 2628; }
+    case 376: { return 2635; }
+    case 377: { return 2642; }
+    case 378: { return 2649; }
+    case 379: { return 2656; }
+    case 380: { return 2663; }
+    case 381: { return 2670; }
+    case 382: { return 2677; }
+    case 383: { return 2684; }
+    case 384: { return 2691; }
+    case 385: { return 2698; }
+    case 386: { return 2705; }
+    case 387: { return 2712; }
+    case 388: { return 2719; }
+    case 389: { return 2726; }
+    case 390: { return 2733; }
+    case 391: { return 2740; }
+    case 392: { return 2747; }
+    case 393: { return 2754; }
+    case 394: { return 2761; }
+    case 395: { return 2768; }
+    case 396: { return 2775; }
+    case 397: { return 2782; }
+    case 398: { return 2789; }
+    case 399: { return 2796; }
+    case 400: { return 2803; }
+    case 401: { return 2810; }
+    case 402: { return 2817; }
+    case 403: { return 2824; }
+    case 404: { return 2831; }
+    case 405: { return 2838; }
+    case 406: { return 2845; }
+    case 407: { return 2852; }
+    case 408: { return 2859; }
+    case 409: { return 2866; }
+    case 410: { return 2873; }
+    case 411: { return 2880; }
+    case 412: { return 2887; }
+    case 413: { return 2894; }
+    case 414: { return 2901; }
+    case 415: { return 2908; }
+    case 416: { return 2915; }
+    case 417: { return 2922; }
+    case 418: { return 2929; }
+    case 419: { return 2936; }
+    case 420: { return 2943; }
+    case 421: { return 2950; }
+    case 422: { return 2957; }
+    case 423: { return 2964; }
+    case 424: { return 2971; }
+    case 425: { return 2978; }
+    case 426: { return 2985; }
+    case 427: { return 2992; }
+    case 428: { return 2999; }
+    case 429: { return 3006; }
+    case 430: { return 3013; }
+    case 431: { return 3020; }
+    case 432: { return 3027; }
+    case 433: { return 3034; }
+    case 434: { return 3041; }
+    case 435: { return 3048; }
+    case 436: { return 3055; }
+    case 437: { return 3062; }
+    case 438: { return 3069; }
+    case 439: { return 3076; }
+    case 440: { return 3083; }
+    case 441: { return 3090; }
+    case 442: { return 3097; }
+    case 443: { return 3104; }
+    case 444: { return 3111; }
+    case 445: { return 3118; }
+    case 446: { return 3125; }
+    case 447: { return 3132; }
+    case 448: { return 3139; }
+    case 449: { return 3146; }
+    case 450: { return 3153; }
+    case 451: { return 3160; }
+    case 452: { return 3167; }
+    case 453: { return 3174; }
+    case 454: { return 3181; }
+    case 455: { return 3188; }
+    case 456: { return 3195; }
+    case 457: { return 3202; }
+    case 458: { return 3209; }
+    case 459: { return 3216; }
+    case 460: { return 3223; }
+    case 461: { return 3230; }
+    case 462: { return 3237; }
+    case 463: { return 3244; }
+    case 464: { return 3251; }
+    case 465: { return 3258; }
+    case 466: { return 3265; }
+    case 467: { return 3272; }
+    case 468: { return 3279; }
+    case 469: { return 3286; }
+    case 470: { return 3293; }
+    case 471: { return 3300; }
+    case 472: { return 3307; }
+    case 473: { return 3314; }
+    case 474: { return 3321; }
+    case 475: { return 3328; }
+    case 476: { return 3335; }
+    case 477: { return 3342; }
+    case 478: { return 3349; }
+    case 479: { return 3356; }
+    case 480: { return 3363; }
+    case 481: { return 3370; }
+    case 482: { return 3377; }
+    case 483: { return 3384; }
+    case 484: { return 3391; }
+    case 485: { return 3398; }
+    case 486: { return 3405; }
+    case 487: { return 3412; }
+    case 488: { return 3419; }
+    case 489: { return 3426; }
+    case 490: { return 3433; }
+    case 491: { return 3440; }
+    case 492: { return 3447; }
+    case 493: { return 3454; }
+    case 494: { return 3461; }
+    case 495: { return 3468; }
+    case 496: { return 3475; }
+    case 497: { return 3482; }
+    case 498: { return 3489; }
+    case 499: { return 3496; }
+    case 500: { return 3503; }
+    case 501: { return 3510; }
+    case 502: { return 3517; }
+    case 503: { return 3524; }
+    case 504: { return 3531; }
+    case 505: { return 3538; }
+    case 506: { return 3545; }
+    case 507: { return 3552; }
+    case 508: { return 3559; }
+    case 509: { return 3566; }
+    case 510: { return 3573; }
+    case 511: { return 3580; }
+    case 512: { return 3587; }
+    case 513: { return 3594; }
+    case 514: { return 3601; }
+    case 515: { return 3608; }
+    case 516: { return 3615; }
+    case 517: { return 3622; }
+    case 518: { return 3629; }
+    case 519: { return 3636; }
+    case 520: { return 3643; }
+    case 521: { return 3650; }
+    case 522: { return 3657; }
+    case 523: { return 3664; }
+    case 524: { return 3671; }
+    case 525: { return 3678; }
+    case 526: { return 3685; }
+    case 527: { return 3692; }
+    case 528: { return 3699; }
+    case 529: { return 3706; }
+    case 530: { return 3713; }
+    case 531: { return 3720; }
+    case 532: { return 3727; }
+    case 533: { return 3734; }
+    case 534: { return 3741; }
+    case 535: { return 3748; }
+    case 536: { return 3755; }
+    case 537: { return 3762; }
+    case 538: { return 3769; }
+    case 539: { return 3776; }
+    case 540: { return 3783; }
+    case 541: { return 3790; }
+    case 542: { return 3797; }
+    case 543: { return 3804; }
+    case 544: { return 3811; }
+    case 545: { return 3818; }
+    case 546: { return 3825; }
+    case 547: { return 3832; }
+    case 548: { return 3839; }
+    case 549: { return 3846; }
+    case 550: { return 3853; }
+    case 551: { return 3860; }
+    case 552: { return 3867; }
+    case 553: { return 3874; }
+    case 554: { return 3881; }
+    case 555: { return 3888; }
+    case 556: { return 3895; }
+    case 557: { return 3902; }
+    case 558: { return 3909; }
+    case 559: { return 3916; }
+    case 560: { return 3923; }
+    case 561: { return 3930; }
+    case 562: { return 3937; }
+    case 563: { return 3944; }
+    case 564: { return 3951; }
+    case 565: { return 3958; }
+    case 566: { return 3965; }
+    case 567: { return 3972; }
+    case 568: { return 3979; }
+    case 569: { return 3986; }
+    case 570: { return 3993; }
+    case 571: { return 4000; }
+    case 572: { return 4007; }
+    case 573: { return 4014; }
+    case 574: { return 4021; }
+    case 575: { return 4028; }
+    case 576: { return 4035; }
+    case 577: { return 4042; }
+    case 578: { return 4049; }
+    case 579: { return 4056; }
+    case 580: { return leaf_big(580); }
+    case 581: { return 4070; }
+    case 582: { return 4077; }
+    case 583: { return 4084; }
+    case 584: { return 4091; }
+    case 585: { return 4098; }
+    case 586: { return 4105; }
+    case 587: { return 4112; }
+    case 588: { return 4119; }
+    case 589: { return 4126; }
+    case 590: { return 4133; }
+    case 591: { return 4140; }
+    case 592: { return 4147; }
+    case 593: { return 4154; }
+    case 594: { return 4161; }
+    case 595: { return 4168; }
+    case 596: { return 4175; }
+    case 597: { return 4182; }
+    case 598: { return 4189; }
+    case 599: { return 4196; }
+    default: { return 0; }
+  }
+}
+
+fn main() -> int32 {
+  if (g_n > 2) {
+    g_fp = leaf_big;
+  }
+  var a: int32 = go(g_n);
+  var low_a: int64 = g_lowest;
+  g_lowest = 0;
+  var b: int32 = sel(g_n + 577);
+  println("go {a} sel {b}");
+  println("go deep {flag(stack_top() - low_a > 12000)}");
+  println("go above heap {flag(low_a > heap_end())}");
+  println("deep {flag(stack_top() - g_lowest > 12000)}");
+  println("above heap {flag(g_lowest > heap_end())}");
+  println("sized {flag(stack_top() - heap_end() < 65536)}");
+  return 0;
+}

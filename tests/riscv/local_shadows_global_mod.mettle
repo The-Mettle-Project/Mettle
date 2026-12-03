@@ -1,0 +1,29 @@
+export struct Wide {
+  a: uint64;
+  b: uint64;
+}
+
+export fn count_up(total: uint32) -> uint32 {
+  var fs: uint32 = 1
+  for it: uint32 in 0..4 {
+    var n: uint32 = fs + 1
+    if ((uint64)n >= (uint64)total) { return 0 }
+    fs = n
+  }
+  return fs
+}
+
+export fn widen(seed: uint64) -> uint64 {
+  var level: Wide = { a: 0, b: 0 }
+  level = { a: seed, b: seed + 1 }
+  var copy: Wide = level
+  level = copy
+  return level.a + level.b
+}
+
+export fn bump(start: uint32) -> uint32 {
+  var fs: uint32 = start
+  fs += 3
+  fs = fs * 2
+  return fs
+}

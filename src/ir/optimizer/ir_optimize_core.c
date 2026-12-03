@@ -1,4 +1,5 @@
 #include "ir_optimize_internal.h"
+#include "../ir_verify.h"
 #include "../../common.h"
 
 #include <limits.h>
@@ -940,10 +941,31 @@ void ir_temp_value_map_remove_symbol_values(IRTempValueMap *map,
   }
 }
 
-static IRProgram *g_ir_optimize_program = NULL;
+static MTLC_THREAD_LOCAL IRProgram *g_ir_optimize_program = NULL;
 
 void ir_optimize_set_program(IRProgram *program) {
+  ir_set_forget_hooks(ir_optimize_forget_program, ir_optimize_forget_function);
   g_ir_optimize_program = program;
+}
+
+void ir_optimize_forget_program(const IRProgram *program) {
+  if (!program) {
+    return;
+  }
+  if (g_ir_optimize_program == program) {
+    g_ir_optimize_program = NULL;
+  }
+  ir_devirtualize_forget_program(program);
+  ir_explain_forget_program(program);
+  ir_safety_forget_program(program);
+  ir_user_rewrite_forget_program(program);
+  ir_verify_forget_program(program);
+}
+
+void ir_optimize_forget_function(const IRFunction *function) {
+  if (function) {
+    ir_facts_forget_function(function);
+  }
 }
 
 IRProgram *ir_optimize_get_program(void) {

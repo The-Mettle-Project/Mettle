@@ -1,0 +1,50 @@
+import "opt_asm_global_mod";
+
+var g_main: int32 = 0;
+var g_local: int64 = 7;
+var g_target: int32 = 1;
+var g_via: int32* = &g_target;
+var g_taken: int32 = 3;
+
+fn local_set() {
+  asm {
+    li t0, 11
+    la t1, g_local
+    sw t0, 0(t1)
+  }
+}
+
+@noinline fn via_set(v: int32) {
+  *g_via = v;
+}
+
+@noinline fn put(p: int32*, v: int32) {
+  *p = v;
+}
+
+fn main() -> int32 {
+  mod_set();
+  if (mod_flag() != 5) {
+    return 1;
+  }
+  if (mod_level() != 9) {
+    return 2;
+  }
+  mod_main(6);
+  if (g_main != 6) {
+    return 3;
+  }
+  local_set();
+  if (g_local != 11) {
+    return 4;
+  }
+  via_set(8);
+  if (g_target != 8) {
+    return 5;
+  }
+  put(&g_taken, 12);
+  if (g_taken != 12) {
+    return 6;
+  }
+  return 0;
+}

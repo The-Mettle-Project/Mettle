@@ -1,0 +1,9 @@
+import "std/io";
+import "shared_tally";
+
+export fn part_b_run(n: int64) -> int64 {
+  tally_add(n * 10);
+  tally_show("b");
+  println("b sees {tally_calls_made()} calls");
+  return tally_total - n;
+}

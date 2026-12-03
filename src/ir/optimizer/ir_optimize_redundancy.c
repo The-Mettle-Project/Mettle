@@ -1,6 +1,7 @@
 
 #include "../../common.h"
 #include "ir_optimize_internal.h"
+#include "codegen/target.h"
 
 #define RE_MAX_ADDR_DEPTH 8
 #define RE_KEY_MAX 224
@@ -3309,6 +3310,18 @@ static int re_promote_is_viable(const REPromoteSites *sites,
   return 1;
 }
 
+static void re_promote_keep_pointer_unsigned(REPromoteSites *sites,
+                                             long long size) {
+  int pointer_typed =
+      sites->value_type &&
+      (sites->value_type->kind == MTLC_TYPE_POINTER ||
+       sites->value_type->kind == MTLC_TYPE_FUNCTION_POINTER);
+  if (size < 8 && (size_t)size == mtlc_target_pointer_bytes() &&
+      (sites->promoted_class == IR_ALIAS_CLASS_POINTER || pointer_typed)) {
+    sites->is_unsigned = 1;
+  }
+}
+
 static int re_promote_seed(IRFunction *function, const REDefs *defs,
                            const IRTempValueMap *addr_taken, size_t *header,
                            size_t *latch, size_t s, int *counter,
@@ -3358,6 +3371,7 @@ static int re_promote_seed(IRFunction *function, const REDefs *defs,
   snprintf(local_name, sizeof(local_name), "__prom_%d", pr.id);
   snprintf(addr_name, sizeof(addr_name), "__proma_%d", pr.id);
   pr.local_name = local_name;
+  re_promote_keep_pointer_unsigned(&sites, pr.size);
   type_name = pr.size == 8 ? "int64"
                            : (sites.is_unsigned ? "uint32" : "int32");
   if (pr.size != 4 && pr.size != 8) {

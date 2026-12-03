@@ -1,0 +1,21 @@
+export fn __mettle_sf_mulhi64(a: uint64, b: uint64) -> uint64 {
+  var al: uint64 = a & (uint64)0xFFFFFFFF;
+  var ah: uint64 = a >> 32;
+  var bl: uint64 = b & (uint64)0xFFFFFFFF;
+  var bh: uint64 = b >> 32;
+  var ll: uint64 = al * bl;
+  var lh: uint64 = al * bh;
+  var hl: uint64 = ah * bl;
+  var hh: uint64 = ah * bh;
+  var mid: uint64 = (ll >> 32) + (lh & (uint64)0xFFFFFFFF) +
+                    (hl & (uint64)0xFFFFFFFF);
+  var hi: uint64 = hh + (lh >> 32) + (hl >> 32) + (mid >> 32);
+  if (((mid << 32) | (ll & (uint64)0xFFFFFFFF)) != (uint64)0) {
+    hi = hi | (uint64)1;
+  }
+  return hi;
+}
+
+export fn __mettle_sf_mul32(a: uint32, b: uint32) -> uint64 {
+  return (uint64)a * (uint64)b;
+}

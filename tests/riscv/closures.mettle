@@ -1,0 +1,71 @@
+struct Wide {
+  a: int64;
+  b: int64;
+  c: int64;
+}
+
+struct Ops {
+  pick: fn(int32, int32) -> int32;
+  scale: Fn(int64) -> int64;
+}
+
+@noinline fn larger(a: int32, b: int32) -> int32 {
+  if (a > b) { return a; }
+  return b;
+}
+
+@noinline fn apply(f: Fn(int32) -> int32, v: int32) -> int32 {
+  return f(v);
+}
+
+@noinline fn apply_wide(f: Fn(Wide, int64) -> Wide, w: Wide, k: int64) -> Wide {
+  return f(w, k);
+}
+
+fn main() -> int32 {
+  var wrong: int32 = 0;
+  var base: int32 = 40;
+  var big: int64 = 0x100000000;
+
+  var add: Fn(int32) -> int32 = fn(x: int32) -> int32 {
+    return x + base;
+  };
+  if (add(2) != 42) { wrong = wrong + 1; }
+  if (apply(add, -50) != -10) { wrong = wrong + 2; }
+
+  var shift: Fn(int64) -> int64 = fn(x: int64) -> int64 {
+    return x + big;
+  };
+  if (shift(5) != 0x100000005) { wrong = wrong + 4; }
+  if (shift(-0x100000000) != 0) { wrong = wrong + 8; }
+
+  var w: Wide;
+  w.a = 1;
+  w.b = 2;
+  w.c = 3;
+  var grow: Fn(Wide, int64) -> Wide = fn(v: Wide, k: int64) -> Wide {
+    var r: Wide;
+    r.a = v.a * k + (int64)base;
+    r.b = v.b * k;
+    r.c = v.c * k + big;
+    return r;
+  };
+  var g: Wide = apply_wide(grow, w, 10);
+  if (g.a != 50 || g.b != 20 || g.c != 0x10000001E) { wrong = wrong + 16; }
+
+  var ops: Ops;
+  ops.pick = &larger;
+  ops.scale = fn(x: int64) -> int64 {
+    return x * (int64)base;
+  };
+  if (ops.pick(7, -9) != 7) { wrong = wrong + 32; }
+  if (ops.scale(3) != 120) { wrong = wrong + 64; }
+  var through: Ops* = &ops;
+  if (through.scale(-1) != -40) { wrong = wrong + 128; }
+
+  base = 1000;
+  if (add(2) != 42) { wrong = wrong + 256; }
+
+  if (wrong > 255) { return 255; }
+  return wrong;
+}

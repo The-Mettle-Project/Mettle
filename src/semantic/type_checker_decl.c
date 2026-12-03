@@ -4,8 +4,10 @@
 static Type *type_checker_narrow_to_target_word(TypeChecker *checker,
                                                Type *type) {
   int bits = mtlc_target()->code_bits;
+  MtlcTargetArch arch = mtlc_target()->arch;
   size_t word;
-  if (!checker || !type || bits >= 64) {
+  if (!checker || !type || bits >= 64 ||
+      (arch != MTLC_TARGET_ARCH_X86_32 && arch != MTLC_TARGET_ARCH_X86_16)) {
     return NULL;
   }
   word = (size_t)(bits / 8);
@@ -442,10 +444,11 @@ Type *type_checker_build_tagged_enum_type(TypeChecker *checker,
     Type *payload_ty = type_checker_get_type_by_name(checker, pt);
     if (!payload_ty) {
       if (type_checker_payload_is_self_pointer(pt, type_name)) {
-        if (sizeof(void *) > max_payload_size)
-          max_payload_size = sizeof(void *);
-        if (sizeof(void *) > max_payload_align)
-          max_payload_align = sizeof(void *);
+        size_t pointer_bytes = mtlc_target_pointer_bytes();
+        if (pointer_bytes > max_payload_size)
+          max_payload_size = pointer_bytes;
+        if (pointer_bytes > max_payload_align)
+          max_payload_align = pointer_bytes;
       }
       continue;
     }
@@ -2734,6 +2737,52 @@ static Type *type_checker_function_return_type(
   return return_type;
 }
 
+static int type_checker_runtime_module(const char *file, char *out,
+                                       size_t out_size) {
+  const char *at = mettle_path_find(file, "std/rt/");
+  size_t k;
+  if (!at)
+    at = mettle_path_find(file, "std/board/");
+  if (!at || out_size == 0)
+    return 0;
+  for (k = 0; at[k] && k + 1 < out_size; k++)
+    out[k] = at[k] == '\\' ? '/' : at[k];
+  out[k] = '\0';
+  return 1;
+}
+
+static void type_checker_report_linkage_conflict(
+    TypeChecker *checker, ASTNode *declaration,
+    FunctionDeclaration *func_decl, Symbol *existing) {
+  SourceLocation location = declaration->location;
+  char runtime[512];
+  int found = type_checker_runtime_module(existing->decl_file, runtime,
+                                          sizeof(runtime));
+  if (!found && func_decl->is_extern == 0 && existing->decl_file) {
+    found = type_checker_runtime_module(declaration->location.filename,
+                                        runtime, sizeof(runtime));
+    if (found) {
+      location = source_location_create(existing->decl_line,
+                                        existing->decl_column);
+      location.filename = existing->decl_file;
+    }
+  }
+  if (!found) {
+    type_checker_set_error_at_location(
+        checker, location,
+        "Function '%s' redeclared with conflicting extern/non-extern "
+        "linkage",
+        func_decl->name);
+    return;
+  }
+  type_checker_set_error_at_location(
+      checker, location,
+      "Function '%s' redeclared with conflicting extern/non-extern linkage: "
+      "the runtime already defines it in %s, so call %s() without declaring "
+      "it and remove this extern declaration",
+      func_decl->name, runtime, func_decl->name);
+}
+
 static int type_checker_bind_function_symbol(
     TypeChecker *checker, ASTNode *declaration,
     FunctionDeclaration *func_decl, Symbol *func_symbol,
@@ -2755,11 +2804,8 @@ static int type_checker_bind_function_symbol(
 
   if (existing_before && existing_before->kind == SYMBOL_FUNCTION) {
     if (existing_before->is_extern != func_decl->is_extern) {
-      type_checker_set_error_at_location(
-          checker, declaration->location,
-          "Function '%s' redeclared with conflicting extern/non-extern "
-          "linkage",
-          func_decl->name);
+      type_checker_report_linkage_conflict(checker, declaration, func_decl,
+                                           existing_before);
       symbol_destroy(func_symbol);
       return 0;
     }

@@ -1,0 +1,176 @@
+fn rotl(x: uint32, n: uint32) -> uint32 {
+  return (x << n) | (x >> ((32 - n) & 31));
+}
+
+@noinline fn ring16(st: uint32*, w: uint32*) {
+  var a: uint32 = st[0];
+  var b: uint32 = st[1];
+  var c: uint32 = st[2];
+  var d: uint32 = st[3];
+  for i in 0..64 {
+    if (i >= 16) {
+      w[i & 15] += rotl(w[(i - 3) & 15], 7) ^ w[(i - 8) & 15] ^ (w[(i - 14)
+                                                                   & 15] >> 2);
+    }
+    var t: uint32 = d + (rotl(c, 11) ^ (c & b)) + w[i
+        & 15] + (uint32)i * 0x9e3779b9;
+    t += rotl(a, 5) ^ (a | b);
+    d = c;
+    c = b;
+    b = a;
+    a = t;
+  }
+  st[0] += a;
+  st[1] += b;
+  st[2] += c;
+  st[3] += d;
+}
+
+@noinline fn ring8(st: uint32*, w: uint32*) -> uint32 {
+  var a: uint32 = st[0];
+  var b: uint32 = st[1];
+  var c: uint32 = st[2];
+  for i in 0..40 {
+    if (i >= 8) {
+      w[i & 7] ^= rotl(w[(i - 3) & 7], 3) + w[(i - 5) & 7];
+    }
+    var t: uint32 = c + (a ^ b) + w[i & 7] + (uint32)i;
+    c = b;
+    b = a;
+    a = t;
+  }
+  return a ^ (b << 1) ^ (c << 2);
+}
+
+@noinline fn ring4(st: uint32*, w: uint32*) -> uint32 {
+  var a: uint32 = st[1];
+  var b: uint32 = st[2];
+  for i in 0..30 {
+    w[i & 3] += rotl(w[(i - 1) & 3], 5) ^ a;
+    var t: uint32 = b + w[(i + 2) & 3];
+    b = a;
+    a = t ^ (a >> 3);
+  }
+  return a + b * 3;
+}
+
+@noinline fn ring12(st: uint32*, w: uint32*) -> uint32 {
+  var a: uint32 = st[2];
+  var b: uint32 = st[3];
+  var c: uint32 = 7;
+  for i in 0..48 {
+    if (i >= 12) {
+      w[i % 12] += a ^ w[(i + 11) % 12];
+    }
+    var t: uint32 = c + w[i % 12] * 3;
+    c = b;
+    b = a;
+    a = t;
+  }
+  return a ^ b ^ c;
+}
+
+@noinline fn ring16_odd(st: uint32*, w: uint32*) -> uint32 {
+  var a: uint32 = st[0];
+  var b: uint32 = st[3];
+  var c: uint32 = st[1];
+  var d: uint32 = st[2];
+  for i in 0..56 {
+    var t: uint32 = d + (rotl(c, 9) ^ b) + w[(i - 7) & 15];
+    w[i & 15] ^= t;
+    d = c;
+    c = b;
+    b = a;
+    a = t;
+  }
+  return a ^ b ^ c ^ d;
+}
+
+@noinline fn ring16_few(st: uint32*, w: uint32*, n: int32) -> uint32 {
+  var a: uint32 = st[0];
+  var b: uint32 = st[1];
+  var c: uint32 = st[2];
+  var d: uint32 = st[3];
+  for i in 0..n {
+    var t: uint32 = d + (rotl(c, 9) ^ b) + w[(i - 2) & 15];
+    w[i & 15] += t;
+    d = c;
+    c = b;
+    b = a;
+    a = t;
+  }
+  return a ^ (b * 3) ^ (c * 5) ^ (d * 7);
+}
+
+@noinline fn ring_counter(st: uint32*, w: uint32*) -> uint32 {
+  var a: uint32 = st[0];
+  var b: uint32 = st[1];
+  var c: uint32 = st[2];
+  var d: uint32 = st[3];
+  var seen: int32 = 0;
+  var i: int32 = 0;
+  while (i < 32) {
+    var was: int32 = i;
+    var t: uint32 = d + (rotl(c, 9) ^ b) + w[(i - 3) & 15];
+    w[i & 15] ^= t;
+    d = c;
+    c = b;
+    b = a;
+    a = t;
+    i += 1;
+    seen ^= i * i;
+    seen = seen * 3 + was;
+  }
+  return a ^ b ^ c ^ d ^ (uint32)seen;
+}
+
+@noinline fn ring_zero(st: uint32*, w: uint32*) -> uint32 {
+  var a: uint32 = st[0];
+  var b: uint32 = st[1];
+  for i in 0..0 {
+    var t: uint32 = b + w[(i - 2) & 15];
+    b = a;
+    a = t;
+  }
+  for i in 5..6 {
+    var t: uint32 = b + w[(i - 2) & 15];
+    w[i & 15] ^= t;
+    b = a;
+    a = t;
+  }
+  return a ^ b;
+}
+
+fn mix(h: int64, v: int64) -> int64 { return (h * 31 + v) % 1000000007; }
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var st: uint32[4] = [1, 2, 3, 4];
+  var w: uint32[16];
+  var v: uint32[12];
+  var s: uint32 = (uint32)argc;
+  for i in 0..16 {
+    s = s * 1103515245 + 12345;
+    w[i] = s;
+  }
+  for i in 0..12 {
+    s = s * 1103515245 + 12345;
+    v[i] = s >> 3;
+  }
+  var h: int64 = 0;
+  var counts: int32[6] = [0, 1, 15, 16, 17, 48];
+  for r in 0..24 {
+    w[r & 15] ^= st[r & 3];
+    ring16(&st[0], &w[0]);
+    h = mix(h, (int64)ring8(&st[0], &w[0]));
+    h = mix(h, (int64)ring4(&st[0], &w[0]));
+    h = mix(h, (int64)ring12(&st[0], &v[0]));
+    h = mix(h, (int64)ring16_odd(&st[0], &w[0]));
+    h = mix(h, (int64)ring16_few(&st[0], &w[0], counts[r % 6] + (argc - 1)));
+    h = mix(h, (int64)ring_zero(&st[0], &w[0]));
+    h = mix(h, (int64)ring_counter(&st[0], &w[0]));
+  }
+  for i in 0..4 { h = mix(h, (int64)st[i]); }
+  for i in 0..16 { h = mix(h, (int64)w[i]); }
+  for i in 0..12 { h = mix(h, (int64)v[i]); }
+  return ((h % 251) + 251) % 251;
+}

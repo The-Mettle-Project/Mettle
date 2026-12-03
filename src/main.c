@@ -9,6 +9,20 @@
 #include "codegen/binary/mir_annotate.h"
 #include "codegen/binary_emitter.h"
 #include "codegen/binary/arm64_ir.h"
+#include "codegen/binary/riscv.h"
+#include "codegen/binary/riscv_core.h"
+#include "codegen/binary/riscv_mir_objective.h"
+#include "codegen/binary/riscv_pgo.h"
+#include "codegen/binary/riscv_profile.h"
+#include "codegen/binary/riscv_ir.h"
+#include "codegen/binary/riscv_explain.h"
+#include "codegen/binary/riscv_annotate.h"
+#include "codegen/binary/riscv_facts.h"
+#include "linker/riscv_export.h"
+#include "linker/riscv_hosted.h"
+#include "ir/ir_console.h"
+#include "ir/ir_prune.h"
+#include "ir/ir_soft_float.h"
 #include "codegen/gpu_detect.h"
 #include "codegen/ptx_emitter.h"
 #include "codegen/spirv_emitter.h"
@@ -39,6 +53,7 @@
 #include "semantic/rule_reflect.h"
 #include "semantic/meta_stage.h"
 #include "semantic/target_desc.h"
+#include "semantic/board_desc.h"
 #include "ir/ir_rules.h"
 #include "ir/ir_deadline.h"
 #include "ir/ir_opt_cost.h"
@@ -119,6 +134,7 @@ __declspec(dllimport) int __stdcall QueryPerformanceCounter(MettleQpcTicks *coun
 #define PROFILE_PHASE_DEBUG_INFO METTLE_COMPILER_PHASE_DEBUG_INFO
 #define PROFILE_PHASE_CLEANUP METTLE_COMPILER_PHASE_CLEANUP
 #define PROFILE_PHASE_COUNT METTLE_COMPILER_PHASE_COUNT
+static int compile_targets_riscv(void);
 
 static int explain_rule_code(const char *code, const char *path);
 
@@ -304,6 +320,20 @@ static char *directory_from_path(const char *path) {
 static int g_compiler_argc = 0;
 static char **g_compiler_argv = NULL;
 
+static void compile_mute_output(void) {
+#ifdef _WIN32
+  FILE *sink = fopen("NUL", "w");
+#else
+  FILE *sink = fopen("/dev/null", "w");
+#endif
+  if (sink) {
+    fflush(stdout);
+    fflush(stderr);
+    stdout = sink;
+    stderr = sink;
+  }
+}
+
 static char *get_executable_path(const char *argv0) {
   static char *cached_path = NULL;
   static int cached = 0;
@@ -454,7 +484,9 @@ static void print_doc_reference(const char *argv0, const char *relative_path) {
   free(docs_dir);
 }
 
-#define METTLE_HELP_TOPICS "build, runtime (alias: heap, gc), interop, stdlib, web, diagnostics (alias: errors), verify, test (alias: trace), pkg"
+#define METTLE_HELP_TOPICS                                                     \
+  "build, runtime (alias: heap, gc), interop, stdlib, web, diagnostics "       \
+  "(alias: errors), verify, test (alias: trace), pkg, riscv, bare-metal"
 
 static int print_help_topic(const char *program_name, const char *argv0,
                             const char *topic) {
@@ -627,6 +659,32 @@ static int print_help_topic(const char *program_name, const char *argv0,
     return 0;
   }
 
+  if (strcmp(topic, "riscv") == 0 || strcmp(topic, "risc-v") == 0) {
+    printf("riscv - RISC-V boards and RISC-V Linux\n\n");
+    printf("  A board image (riscv64-none, riscv32-none):\n");
+    printf("    mettle --release app.mettle --target riscv32-none --board "
+           "qemu-virt --emit-flat app.bin\n");
+    printf("  A Linux executable (riscv64-linux, riscv32-linux):\n");
+    printf("    mettle --build --release app.mettle --target riscv64-linux -o "
+           "app\n\n");
+    printf("  The boards: qemu-virt, sbi, sifive-e.\n");
+    print_doc_reference(argv0, "riscv.md");
+    print_doc_reference(argv0, "bare-metal.md");
+    return 0;
+  }
+
+  if (strcmp(topic, "bare-metal") == 0 || strcmp(topic, "baremetal") == 0) {
+    printf("bare-metal - programs with no operating system\n\n");
+    printf("  The -none targets (x86_64, aarch64, i386, i8086, riscv64, "
+           "riscv32): volatile\n");
+    printf("  globals, @naked and @interrupt functions, asm blocks, flat "
+           "images (--emit-flat)\n");
+    printf("  and, on RISC-V, a board named with --board.\n");
+    print_doc_reference(argv0, "bare-metal.md");
+    print_doc_reference(argv0, "riscv.md");
+    return 0;
+  }
+
   if (strcmp(topic, "web") == 0) {
     printf("web - the demo web server example\n\n");
     printf("  Build it with .\\web\\build.bat\n");
@@ -710,7 +768,8 @@ static int host_target_is_macho(void) {
 }
 
 static int host_target_is_posix(void) {
-  return host_target_is_elf() || host_target_is_macho();
+  return host_target_is_elf() || host_target_is_macho() ||
+         mtlc_target_is_riscv_linux(mtlc_target());
 }
 
 static const char *host_arch_name(void) {
@@ -1162,6 +1221,14 @@ static int mettle_elf_dynamic_link_requested(const CompilerOptions *options) {
                      options->shared_output || options->export_dynamic);
 }
 
+static int mettle_elf_keep_symbols(const CompilerOptions *options) {
+  return options &&
+         (options->debug_mode || options->generate_debug_symbols ||
+          options->generate_line_mapping ||
+          options->generate_stack_trace_support || options->tracy ||
+          compiler_options_use_profile_runtime(options));
+}
+
 #ifndef _WIN32
 #define METTLE_ELF_DYNAMIC_LINKER "/lib64/ld-linux-x86-64.so.2"
 
@@ -1210,14 +1277,6 @@ static char *mettle_sibling_path(const char *reference, const char *file) {
   memcpy(out, reference, dir_len);
   strcpy(out + dir_len, file);
   return out;
-}
-
-static int mettle_elf_keep_symbols(const CompilerOptions *options) {
-  return options &&
-         (options->debug_mode || options->generate_debug_symbols ||
-          options->generate_line_mapping ||
-          options->generate_stack_trace_support || options->tracy ||
-          compiler_options_use_profile_runtime(options));
 }
 
 static int mettle_elf_external_linker_requested(const CompilerOptions *options) {
@@ -3452,9 +3511,70 @@ static int bind_libc_for_dlopen(CompilerOptions *options,
 }
 #endif
 
+static const char *mettle_riscv_loader(void) {
+  unsigned abi = mtlc_target_riscv_float_abi();
+  if (mtlc_target()->code_bits == 64) {
+    return abi == 64 ? "/lib/ld-linux-riscv64-lp64d.so.1"
+           : abi == 0 ? "/lib/ld-linux-riscv64-lp64.so.1"
+                      : NULL;
+  }
+  return abi == 64 ? "/lib/ld-linux-riscv32-ilp32d.so.1"
+         : abi == 0 ? "/lib/ld-linux-riscv32-ilp32.so.1"
+                    : NULL;
+}
+
+static int mettle_link_riscv_linux(const CompilerOptions *options,
+                                   const char *executable_filename) {
+  char error[2048] = {0};
+  int linked;
+  RiscvHostedDynamic dynamic;
+  if (options->shared_output &&
+      (options->export_dynamic || options->runpath_count > 0u ||
+       options->dynamic_linker)) {
+    fprintf(stderr,
+            "Error: --export-dynamic, --rpath and --dynamic-linker shape a "
+            "program that ld.so loads; a %s library built with --shared "
+            "takes none of them\n",
+            mtlc_target()->triple);
+    return 1;
+  }
+  if (options->runpath_count > 1u) {
+    fprintf(stderr, "Error: give %s one --rpath\n", mtlc_target()->triple);
+    return 1;
+  }
+  memset(&dynamic, 0, sizeof(dynamic));
+  dynamic.shared = options->shared_output;
+  dynamic.export_dynamic = options->export_dynamic;
+  dynamic.soname = options->soname;
+  dynamic.interp = options->dynamic_linker ? options->dynamic_linker
+                                           : mettle_riscv_loader();
+  dynamic.runpath = options->runpath_count ? options->runpaths[0] : NULL;
+  if (dynamic.shared && !dynamic.soname) {
+    dynamic.soname = mettle_path_base(executable_filename);
+  }
+  linked = riscv_hosted_link(
+      options->output_filename, executable_filename, options->link_arguments,
+      options->link_argument_count,
+      mtlc_target()->image_base_set ? mtlc_target()->image_base : 0,
+      !mettle_elf_keep_symbols(options), options->pie, &dynamic, error,
+      sizeof(error));
+  g_link_output_ownership_verified = 1;
+  linked = linked && riscv_image_annotate(executable_filename, error,
+                                          sizeof(error));
+  if (!linked) {
+    fprintf(stderr, "Error: RISC-V link failed: %s\n",
+            error[0] ? error : "unknown error");
+    return 1;
+  }
+  return 0;
+}
+
 static int mettle_link_built_executable(CompilerOptions *options,
                                         const char *executable_filename,
                                         const char *runtime_directory) {
+  if (mtlc_target_is_riscv_linux(mtlc_target())) {
+    return mettle_link_riscv_linux(options, executable_filename);
+  }
 #ifndef _WIN32
   if (!bind_libc_for_dlopen(options, options->output_filename)) {
     return 1;
@@ -3484,6 +3604,30 @@ static int add_link_argument(CompilerOptions *options, const char *argument) {
   options->link_arguments = grown;
   options->link_argument_count = next_count;
   return 1;
+}
+
+static int mettle_riscv_linux_archives(CompilerOptions *options) {
+  char error[1024];
+  size_t i;
+  if (!mtlc_target_is_riscv_linux(mtlc_target())) {
+    return 0;
+  }
+  for (i = 0; i < options->shared_library_count; i++) {
+    char *path = riscv_hosted_find_archive(
+        options->shared_libraries[i], options->library_search_paths,
+        options->library_search_path_count, error, sizeof(error));
+    if (!path) {
+      fprintf(stderr, "Error: %s\n", error);
+      return 1;
+    }
+    if (!add_link_argument(options, path)) {
+      free(path);
+      fprintf(stderr, "Error: out of memory\n");
+      return 1;
+    }
+  }
+  options->shared_library_count = 0;
+  return 0;
 }
 
 static int detect_gpu_sm_count(void) {
@@ -4221,6 +4365,8 @@ static DriverFlagResult parse_flag_shared_library(CompilerOptions *options,
     }
   } else if (strcmp(argv[i], "--shared") == 0) {
     options->shared_output = 1;
+  } else if (strcmp(argv[i], "--pie") == 0) {
+    options->pie = 1;
   } else if (strcmp(argv[i], "--export-dynamic") == 0 ||
              strcmp(argv[i], "-rdynamic") == 0) {
     options->export_dynamic = 1;
@@ -4292,6 +4438,22 @@ static DriverFlagResult parse_flag_output(CompilerOptions *options,
     return DRIVER_FLAG_FAILED;
   } else if (strcmp(argv[i], "--emit-obj") == 0) {
     options->emit_object = 1;
+    options->riscv_library = 1;
+  } else if ((strcmp(argv[i], "--emit-lib") == 0 ||
+              strcmp(argv[i], "--emit-header") == 0) &&
+             i + 1 < argc) {
+    if (argv[i][7] == 'l') {
+      options->riscv_archive_output = argv[i + 1];
+    } else {
+      options->riscv_header_output = argv[i + 1];
+    }
+    i++;
+    options->emit_object = 1;
+    options->riscv_library = 1;
+  } else if (strcmp(argv[i], "--emit-lib") == 0 ||
+             strcmp(argv[i], "--emit-header") == 0) {
+    fprintf(stderr, "Error: Missing output path after '%s'\n", argv[i]);
+    return DRIVER_FLAG_FAILED;
   } else if (strcmp(argv[i], "--linker") == 0 && i + 1 < argc) {
     flags->linker_mode_explicit = 1;
     if (!parse_linker_mode(argv[++i], &options->linker_mode)) {
@@ -4733,6 +4895,8 @@ static DriverFlagResult parse_flag_codegen(CompilerOptions *options,
     options->generate_stack_trace_support = 1;
   } else if (strcmp(argv[i], "--no-crash-report") == 0) {
     options->generate_crash_report = 0;
+  } else if (strncmp(argv[i], "--crash-report=", 15) == 0) {
+    options->crash_report_level = argv[i] + 15;
   } else if (strcmp(argv[i], "--debug-format") == 0 && i + 1 < argc) {
     options->debug_format = argv[++i];
   } else if (strcmp(argv[i], "-O0") == 0) {
@@ -4852,6 +5016,23 @@ static DriverFlagResult parse_flag_target(CompilerOptions *options,
   } else if (strcmp(argv[i], "--emit-flat") == 0) {
     fprintf(stderr, "Error: Missing output path after '--emit-flat'\n");
     return DRIVER_FLAG_FAILED;
+  } else if (strcmp(argv[i], "--emit-elf") == 0 && i + 1 < argc) {
+    options->elf_output = argv[++i];
+  } else if (strcmp(argv[i], "--emit-elf") == 0) {
+    fprintf(stderr, "Error: Missing output path after '--emit-elf'\n");
+    return DRIVER_FLAG_FAILED;
+  } else if (strcmp(argv[i], "--emit-profile-map") == 0 && i + 1 < argc) {
+    options->riscv_emit_profile_map = argv[++i];
+  } else if (strcmp(argv[i], "--profile-use") == 0 && i + 1 < argc) {
+    options->riscv_profile = argv[++i];
+  } else if (strcmp(argv[i], "--profile-map") == 0 && i + 1 < argc) {
+    options->riscv_profile_map = argv[++i];
+  } else if (strcmp(argv[i], "--riscv-rival") == 0 && i + 1 < argc) {
+    ++i;
+    options->riscv_rival = strcmp(argv[i], "plain") == 0       ? 2
+                           : strcmp(argv[i], "unthreaded") == 0 ? 3
+                                                                : 1;
+    compile_mute_output();
   } else if (strcmp(argv[i], "--debug-compiler") == 0) {
     options->debug_compiler = 1;
   } else {
@@ -4894,19 +5075,163 @@ static DriverFlagResult parse_flag_ownership(CompilerOptions *options,
   return DRIVER_FLAG_TAKEN;
 }
 
+static int board_name_is_file(const char *name) {
+  size_t length = name ? strlen(name) : 0;
+  return length > 7 && length < 900 &&
+         strcmp(name + length - 7, ".mettle") == 0;
+}
+
+static int board_name_is_valid(const char *name) {
+  size_t length = strlen(name);
+  size_t i;
+  if (board_name_is_file(name)) {
+    return 1;
+  }
+  if (length == 0 || length > 48) {
+    return 0;
+  }
+  for (i = 0; i < length; i++) {
+    char c = name[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' ||
+          c == '_')) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static DriverFlagResult parse_flag_board(CompilerOptions *options,
+                                         DriverFlags *flags, int argc,
+                                         char *argv[], int *index) {
+  int i = *index;
+  (void)flags;
+  if (strcmp(argv[i], "--board") != 0) {
+    return DRIVER_FLAG_UNMATCHED;
+  }
+  if (i + 1 >= argc) {
+    fprintf(stderr, "Error: Missing board name after '--board', e.g. "
+                    "--board qemu-virt\n");
+    return DRIVER_FLAG_FAILED;
+  }
+  if (!board_name_is_valid(argv[i + 1])) {
+    fprintf(stderr, "Error: '%s' is not a board name; a board is named in "
+                    "lower case letters, digits and dashes, e.g. qemu-virt\n",
+            argv[i + 1]);
+    return DRIVER_FLAG_FAILED;
+  }
+  options->board = argv[i + 1];
+  *index = i + 1;
+  return DRIVER_FLAG_TAKEN;
+}
+
+static DriverFlagResult parse_flag_isa(CompilerOptions *options,
+                                       DriverFlags *flags, int argc,
+                                       char *argv[], int *index) {
+  int i = *index;
+  (void)flags;
+  if (strcmp(argv[i], "--isa") != 0) {
+    return DRIVER_FLAG_UNMATCHED;
+  }
+  if (i + 1 >= argc || argv[i + 1][0] == '-') {
+    fprintf(stderr, "Error: Missing ISA string after '--isa', e.g. "
+                    "--isa rv32imac_zba_zbb\n");
+    return DRIVER_FLAG_FAILED;
+  }
+  options->isa = argv[i + 1];
+  *index = i + 1;
+  return DRIVER_FLAG_TAKEN;
+}
+
+static DriverFlagResult parse_flag_abi(CompilerOptions *options,
+                                       DriverFlags *flags, int argc,
+                                       char *argv[], int *index) {
+  int i = *index;
+  (void)flags;
+  if (strcmp(argv[i], "--abi") != 0) {
+    return DRIVER_FLAG_UNMATCHED;
+  }
+  if (i + 1 >= argc || argv[i + 1][0] == '-') {
+    fprintf(stderr, "Error: Missing calling convention after '--abi': "
+                    "ilp32, ilp32f, ilp32d, lp64, lp64f or lp64d\n");
+    return DRIVER_FLAG_FAILED;
+  }
+  options->abi = argv[i + 1];
+  *index = i + 1;
+  return DRIVER_FLAG_TAKEN;
+}
+
+static DriverFlagResult parse_flag_objective(CompilerOptions *options,
+                                             DriverFlags *flags, int argc,
+                                             char *argv[], int *index) {
+  int i = *index;
+  (void)flags;
+  if (strcmp(argv[i], "--objective") != 0) {
+    return DRIVER_FLAG_UNMATCHED;
+  }
+  if (i + 1 >= argc || rm_objective_from_name(argv[i + 1]) < 0) {
+    fprintf(stderr, "Error: '--objective' takes balanced, size or speed\n");
+    return DRIVER_FLAG_FAILED;
+  }
+  options->objective = argv[i + 1];
+  *index = i + 1;
+  return DRIVER_FLAG_TAKEN;
+}
+
+static DriverFlagResult parse_flag_stack(CompilerOptions *options,
+                                         DriverFlags *flags, int argc,
+                                         char *argv[], int *index) {
+  int i = *index;
+  (void)flags;
+  if (strcmp(argv[i], "--stack-check") == 0) {
+    options->stack_check = 1;
+    return DRIVER_FLAG_TAKEN;
+  }
+  if (strcmp(argv[i], "--stack-map") != 0) {
+    return DRIVER_FLAG_UNMATCHED;
+  }
+  if (i + 1 >= argc) {
+    fprintf(stderr, "Error: Missing file name after '--stack-map'\n");
+    return DRIVER_FLAG_FAILED;
+  }
+  options->stack_map = argv[i + 1];
+  *index = i + 1;
+  return DRIVER_FLAG_TAKEN;
+}
+
+static DriverFlagResult parse_flag_core(CompilerOptions *options,
+                                        DriverFlags *flags, int argc,
+                                        char *argv[], int *index) {
+  int i = *index;
+  (void)flags;
+  if (strcmp(argv[i], "--core") != 0) {
+    return DRIVER_FLAG_UNMATCHED;
+  }
+  if (i + 1 >= argc || rm_core_from_name(argv[i + 1]) < 0) {
+    fprintf(stderr, "Error: '--core' takes generic or hazard3\n");
+    return DRIVER_FLAG_FAILED;
+  }
+  options->core = argv[i + 1];
+  *index = i + 1;
+  return DRIVER_FLAG_TAKEN;
+}
+
 typedef DriverFlagResult (*DriverFlagParser)(CompilerOptions *, DriverFlags *,
                                              int, char **, int *);
 
 static const DriverFlagParser DRIVER_FLAG_PARSERS[] = {
     parse_flag_explain_view, parse_flag_output, parse_flag_diagnostics,
     parse_flag_gpu, parse_flag_checks, parse_flag_ownership,
-    parse_flag_codegen, parse_flag_target};
+    parse_flag_codegen, parse_flag_target, parse_flag_board, parse_flag_isa,
+    parse_flag_abi, parse_flag_objective, parse_flag_stack,
+    parse_flag_core};
 
 static int subcommand_flag_takes_value(const char *argument) {
   static const char *const with_value[] = {
       "-I",        "-L",       "-l",         "-o",
       "--stdlib",  "--rpath",  "--link-arg", "--target",
-      "--library", "--soname", "--dynamic-linker", "--library-path"};
+      "--library", "--soname", "--dynamic-linker", "--library-path",
+      "--board",   "--isa",    "--objective", "--abi", "--stack-map",
+      "--core"};
   for (size_t i = 0; i < sizeof(with_value) / sizeof(with_value[0]); i++) {
     if (strcmp(argument, with_value[i]) == 0) {
       return 1;
@@ -5011,8 +5336,220 @@ int mettle_input_argument_index(int argc, char **argv, int first) {
   return METTLE_INPUT_MISSING;
 }
 
+static void mettle_note_runtime_objects(const CompilerOptions *options,
+                                        const char *directory) {
+  if (!directory || !options->debug_mode || options->dump_ir ||
+      (mtlc_target()->freestanding && compile_targets_riscv())) {
+    return;
+  }
+  fprintf(stderr,
+          "Note: transitional runtime objects detected at '%s'. Use --build "
+          "to assemble and link them automatically when needed (most "
+          "programs link nothing from this directory).\n",
+          directory);
+}
+
+static void mettle_note_riscv_debug(const CompilerOptions *options,
+                                    int building) {
+  const char *flag = options->debug_mode               ? "-d"
+                     : options->generate_debug_symbols ? "-g"
+                     : options->generate_line_mapping  ? "-l"
+                     : options->generate_stack_trace_support ? "-s"
+                                                             : NULL;
+  int riscv = mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV64 ||
+              mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV32;
+  int bare = mtlc_target()->os == MTLC_TARGET_OS_NONE;
+  if (!flag || !riscv || options->riscv_rival) {
+    return;
+  }
+  if (flag[1] == 's') {
+    return;
+  }
+  if (bare && !options->elf_output) {
+    fprintf(stderr,
+            "Note: %s on %s writes line and frame information into the ELF "
+            "file --emit-elf <file> writes; the flat image is the one a build "
+            "without %s gives\n",
+            flag, mtlc_target()->triple, flag);
+  } else if (!bare && !building) {
+    fprintf(stderr,
+            "Note: %s on %s writes line and frame information into the "
+            "executable --build links; an object written alone carries its "
+            "symbol table and nothing more\n",
+            flag, mtlc_target()->triple);
+  }
+}
+
+static int mettle_check_effects_refused(const CompilerOptions *options) {
+  if (!options->check_effects) {
+    return 0;
+  }
+  if (mtlc_target_is_riscv_linux(mtlc_target())) {
+    fprintf(stderr,
+            "Error: --check-effects is not supported on the %s target: "
+            "Mettle's own RISC-V runtime keeps no effect stack\n",
+            mtlc_target()->triple);
+    return 1;
+  }
+  if (mtlc_target()->freestanding) {
+    fprintf(stderr,
+            "Error: --check-effects on the %s target has no runtime to keep "
+            "the effect stack in, and a freestanding image links no "
+            "library\n",
+            mtlc_target()->triple);
+    return 1;
+  }
+  return 0;
+}
+
+static void mettle_freestanding_stack_trace(CompilerOptions *options) {
+  if (!options->generate_stack_trace_support || !mtlc_target()->freestanding) {
+    return;
+  }
+  if (options->generate_crash_report &&
+      (mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV64 ||
+       mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV32)) {
+    options->generate_crash_report = 2;
+  }
+  options->generate_stack_trace_support = 0;
+}
+
+static void mettle_safe_note_untracked(const CompilerOptions *options) {
+  if (options->riscv_rival || options->explain_view) {
+    return;
+  }
+  fprintf(stderr,
+          "Note: --safe on the %s target tracks heap blocks and checks null "
+          "pointers and array bounds; it does not track stack or global "
+          "arrays reached through a pointer\n",
+          mtlc_target()->triple);
+}
+
+static int mettle_safe_refused(const CompilerOptions *options, int building) {
+  if (options->safe && mtlc_target_is_riscv_linux(mtlc_target())) {
+    if (building) {
+      mettle_safe_note_untracked(options);
+    } else if (!options->explain_view) {
+      fprintf(stderr,
+              "Note: --safe on the %s target tracks allocations in a program "
+              "built with --build, which links the map; this object checks "
+              "null pointers and array bounds\n",
+              mtlc_target()->triple);
+    }
+    return 0;
+  }
+  if (!options->safe || !mtlc_target()->freestanding ||
+      mtlc_target_is_riscv_linux(mtlc_target())) {
+    return 0;
+  }
+  if (mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV64 ||
+      mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV32) {
+    if (options->board && !(options->riscv_library && !options->flat_output)) {
+      mettle_safe_note_untracked(options);
+      return 0;
+    }
+    fprintf(stderr,
+            "Note: --safe on the %s target checks null pointers and array "
+            "bounds; allocation tracking (use after free, double free, "
+            "bounds through a pointer) keeps its map in a board's heap, and "
+            "this build names no board\n",
+            mtlc_target()->triple);
+    return 0;
+  }
+  fprintf(stderr,
+          "Error: --safe on the %s target has no runtime to report a "
+          "violation to; its checks call into the shadow map the runtime "
+          "owns, and a freestanding image links no library\n",
+          mtlc_target()->triple);
+  return 1;
+}
+
+static int mettle_trace_refused(const CompilerOptions *options) {
+  if (!options->record_trace ||
+      (mtlc_target()->arch != MTLC_TARGET_ARCH_RISCV64 &&
+       mtlc_target()->arch != MTLC_TARGET_ARCH_RISCV32) ||
+      mtlc_target_is_riscv_linux(mtlc_target())) {
+    return 0;
+  }
+  fprintf(stderr,
+          "Error: --record-trace on the %s target has no trace writer: "
+          "a board has no file to write the trace to\n",
+          mtlc_target()->triple);
+  return 1;
+}
+
+static int mettle_target_refused(const CompilerOptions *options,
+                                 const DriverFlags *flags) {
+  return mettle_safe_refused(options, flags->build_executable ||
+                                          options->live_patch_target != NULL) ||
+         mettle_trace_refused(options);
+}
+
+static int mettle_elf_option_misplaced(const CompilerOptions *options) {
+  int riscv = mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV64 ||
+              mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV32;
+  if (!options->elf_output || riscv) {
+    return 0;
+  }
+  fprintf(stderr,
+          "Error: --emit-elf writes a RISC-V board image as an ELF file, and "
+          "%s is not a RISC-V target\n",
+          mtlc_target()->triple);
+  return 1;
+}
+
+static int mettle_pie_misplaced(const CompilerOptions *options,
+                                const DriverFlags *flags) {
+  if (!options->pie || (flags->build_executable &&
+                        mtlc_target_is_riscv_linux(mtlc_target()))) {
+    return 0;
+  }
+  fprintf(stderr, "Error: --pie builds a position-independent executable "
+                  "for riscv64-linux or riscv32-linux; give it with --build "
+                  "and one of those targets\n");
+  return 1;
+}
+
+static int mettle_riscv_library_misplaced(const CompilerOptions *options,
+                                          const DriverFlags *flags) {
+  if (!options->riscv_archive_output && !options->riscv_header_output) {
+    return 0;
+  }
+  if (compile_targets_riscv() && !flags->build_executable &&
+      !options->flat_output) {
+    return 0;
+  }
+  fprintf(stderr, "Error: --emit-lib and --emit-header describe a RISC-V "
+                  "library object; give them with a riscv32 or riscv64 "
+                  "--target, without --build or --emit-flat\n");
+  return 1;
+}
+
+static int mettle_flat_only(const CompilerOptions *options) {
+  if (mtlc_target_is_object_capable(mtlc_target()) || options->flat_output) {
+    return 0;
+  }
+  if (compile_targets_riscv() &&
+      (options->test_mode || options->trace_function ||
+       ir_theorem_stop_after())) {
+    return 0;
+  }
+  return !compile_targets_riscv() ||
+         !(options->explain_view || options->riscv_library);
+}
+
 static int mettle_check_target_options(CompilerOptions *options,
                                        DriverFlags *flags) {
+  if (mettle_elf_option_misplaced(options)) {
+    free((void *)options->import_directories);
+    free((void *)options->link_arguments);
+    return 1;
+  }
+  if (mettle_riscv_library_misplaced(options, flags)) {
+    free((void *)options->import_directories);
+    free((void *)options->link_arguments);
+    return 1;
+  }
   if (options->flat_output && flags->build_executable) {
     fprintf(stderr,
             "Error: --emit-flat writes the linked image itself; drop --build\n");
@@ -5021,17 +5558,19 @@ static int mettle_check_target_options(CompilerOptions *options,
     return 1;
   }
 
-  if (!mtlc_target_is_object_capable(mtlc_target()) && !options->flat_output) {
+  if (mettle_flat_only(options)) {
     fprintf(stderr,
             "Error: the %s target emits a flat image only; add --emit-flat "
-            "<file> (and --image-base <addr>)\n",
-            mtlc_target()->triple);
+            "<file> (and %s--image-base <addr>)\n",
+            mtlc_target()->triple,
+            compile_targets_riscv() ? "--board <name> or " : "");
     free((void *)options->import_directories);
     free((void *)options->link_arguments);
     return 1;
   }
 
-  if (flags->build_executable && mtlc_target()->explicit_triple) {
+  if (flags->build_executable && mtlc_target()->explicit_triple &&
+      !mtlc_target_is_riscv_linux(mtlc_target())) {
     const MtlcTarget *target = mtlc_target();
     if (target->freestanding) {
       fprintf(stderr,
@@ -5098,25 +5637,15 @@ static int mettle_check_target_options(CompilerOptions *options,
     }
   }
 
-  if (options->safe && mtlc_target()->freestanding) {
-    fprintf(stderr,
-            "Error: --safe on the %s target has no runtime to report a "
-            "violation to; its checks call into the shadow map the runtime "
-            "owns, and a freestanding image links no library\n",
-            mtlc_target()->triple);
+  if (mettle_target_refused(options, flags)) {
     free((void *)options->import_directories);
     free((void *)options->link_arguments);
     return 1;
   }
-  if (options->generate_stack_trace_support && mtlc_target()->freestanding) {
-    options->generate_stack_trace_support = 0;
-  }
-  if (options->check_effects && mtlc_target()->freestanding) {
-    fprintf(stderr,
-            "Error: --check-effects on the %s target has no runtime to keep "
-            "the effect stack in, and a freestanding image links no "
-            "library\n",
-            mtlc_target()->triple);
+  mettle_note_riscv_debug(options, flags->build_executable);
+  mettle_freestanding_stack_trace(options);
+  if (mettle_check_effects_refused(options) ||
+      mettle_riscv_linux_archives(options)) {
     free((void *)options->import_directories);
     free((void *)options->link_arguments);
     return 1;
@@ -5179,6 +5708,15 @@ static int mettle_check_target_options(CompilerOptions *options,
 #endif
 
   return 0;
+}
+
+static int mettle_check_options(CompilerOptions *options, DriverFlags *flags) {
+  if (mettle_pie_misplaced(options, flags)) {
+    free((void *)options->import_directories);
+    free((void *)options->link_arguments);
+    return 1;
+  }
+  return mettle_check_target_options(options, flags);
 }
 
 static int run_tool_subcommand(int argc, char **argv, int *exit_code) {
@@ -5336,6 +5874,20 @@ static int prove_compiler_main(int argc, char *argv[]) {
   return identities_ok && division_ok && strength_ok ? 0 : 1;
 }
 
+static void mettle_name_riscv_flat_sidecars(CompilerOptions *options,
+                                            int output_named,
+                                            char **object_output_filename) {
+  if (output_named || *object_output_filename || !options->flat_output ||
+      !compile_targets_riscv()) {
+    return;
+  }
+  *object_output_filename = replace_extension(options->flat_output, ".o");
+  if (*object_output_filename &&
+      strcmp(*object_output_filename, options->flat_output) != 0) {
+    options->output_filename = *object_output_filename;
+  }
+}
+
 int main(int argc, char *argv[]) {
   CompilerOptions options = {0};
   g_compiler_argc = argc;
@@ -5366,6 +5918,13 @@ int main(int argc, char *argv[]) {
     if (strcmp(argv[1], "--gpu-info") == 0 || strcmp(argv[1], "gpu") == 0) {
       return report_gpu_info(options.ptx_target, options.ptx_isa_major,
                              options.ptx_isa_minor);
+    }
+    if (strcmp(argv[1], "--decode-crash") == 0) {
+      if (argc != 3) {
+        fprintf(stderr, "usage: mettle --decode-crash IMAGE < report\n");
+        return 1;
+      }
+      return riscv_crash_decode(argv[2], stdin, stdout);
     }
     if (strcmp(argv[1], "help") == 0) {
       return print_help_topic(argv[0], argv[0], argc >= 3 ? argv[2] : NULL);
@@ -5543,7 +6102,7 @@ int main(int argc, char *argv[]) {
   }
 
   {
-    int target_status = mettle_check_target_options(&options, &flags);
+    int target_status = mettle_check_options(&options, &flags);
     if (target_status != 0) {
       free(auto_stdlib_directory);
       return target_status;
@@ -5557,6 +6116,7 @@ int main(int argc, char *argv[]) {
   }
 
   auto_runtime_directory = infer_default_runtime_directory(argv[0]);
+  options.runtime_directory = auto_runtime_directory;
 
   if (options.ml_opt) {
     ml_opt_set_default_paths(argv[0]);
@@ -5567,6 +6127,7 @@ int main(int argc, char *argv[]) {
                   host_format == BINARY_TARGET_FORMAT_ELF_ARM64 ||
                   host_format == BINARY_TARGET_FORMAT_MACHO_X64 ||
                   host_format == BINARY_TARGET_FORMAT_MACHO_ARM64;
+  elf_build |= mtlc_target_is_riscv_linux(mtlc_target());
 
   if (options.live && host_format != BINARY_TARGET_FORMAT_COFF_WIN64 &&
       host_format != BINARY_TARGET_FORMAT_ELF_X64) {
@@ -5695,6 +6256,8 @@ int main(int argc, char *argv[]) {
     }
     options.output_filename = object_output_filename;
   }
+  mettle_name_riscv_flat_sidecars(&options, flags.output_filename_explicit,
+                                  &object_output_filename);
 
   options.building_executable =
       flags.build_executable || options.live_patch_target != NULL;
@@ -5803,13 +6366,8 @@ int main(int argc, char *argv[]) {
       fprintf(stderr, "  %-20s %9.3f ms\n", "assemble/link",
               compiler_profile_now_ms() - build_profile_start);
     }
-  } else if (result == 0 && auto_runtime_directory && options.debug_mode &&
-             !options.dump_ir) {
-    fprintf(stderr,
-            "Note: transitional runtime objects detected at '%s'. Use --build "
-            "to assemble and link them automatically when needed (most "
-            "programs link nothing from this directory).\n",
-            auto_runtime_directory);
+  } else if (result == 0) {
+    mettle_note_runtime_objects(&options, auto_runtime_directory);
   }
   if (options.profile) {
     fprintf(stderr, "Command profile%s:\n", result == 0 ? "" : " (failed)");
@@ -6603,6 +7161,37 @@ static int compile_targets_arm64_object(const CompilerOptions *options) {
          !(options && options->emit_arm64);
 }
 
+static int compile_isa_has_vector(const CompilerOptions *options);
+static int compile_targets_riscv(void);
+
+static RiscvVectorGate compile_vector_gate(const CompilerOptions *options) {
+  if (!compile_targets_riscv() || !compile_isa_has_vector(options)) {
+    return NULL;
+  }
+  return riscv_vector_gate(mtlc_target()->code_bits);
+}
+
+static int compile_targets_riscv(void) {
+  return mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV64 ||
+         mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV32;
+}
+
+static int compile_lowers_ir_directly(const CompilerOptions *options) {
+  return compile_targets_arm64_object(options) || compile_targets_riscv();
+}
+
+static int compile_compact_target(const CompilerOptions *options) {
+  int objective = rm_objective_from_name(options->objective);
+  if (!compile_targets_riscv() || objective == RM_OBJECTIVE_SPEED) {
+    return 0;
+  }
+  return objective == RM_OBJECTIVE_SIZE ? 2 : 1;
+}
+
+static int compile_inline_alternatives(int compact_target) {
+  return compact_target == 1 && !mtlc_target_is_riscv_linux(mtlc_target());
+}
+
 static void compile_publish_optimizer_costs(void) {
   const MtlcTargetDescription *machine = mtlc_target_current_description();
   IROptCost cost;
@@ -6664,22 +7253,58 @@ static void compile_default_verification(const CompilerOptions *options) {
   }
 }
 
+static void compile_report_ml_opt_refusal(const CompilerOptions *options) {
+  if (compile_targets_riscv()) {
+    fprintf(stderr,
+            "Error: --ml-opt is not supported on the %s target; it runs only "
+            "where the x86-64 backend compiles the program\n",
+            mtlc_target()->triple);
+    return;
+  }
+  fprintf(stderr,
+          "Error: --ml-opt is not target-neutral and cannot be combined "
+          "with --emit-arm64, --emit-arm64-obj, --emit-ptx, "
+          "--emit-spirv, or --emit-metal%s\n",
+          compile_targets_arm64_object(options) && !options->emit_arm64_obj
+              ? " (this host emits AArch64 objects)"
+              : "");
+}
+
+static void compile_riscv_ir_gates(IROptimizeOptions *ir_optimize_options,
+                                   const CompilerOptions *options) {
+  ir_optimize_options->vector_kernel_ok = compile_vector_gate(options);
+  ir_optimize_options->self_inline_ok =
+      compile_targets_riscv()
+          ? riscv_self_inline_gate(mtlc_target()->code_bits)
+          : NULL;
+  ir_optimize_options->vector_kernel_why =
+      ir_optimize_options->vector_kernel_ok ? riscv_vector_why : NULL;
+  ir_optimize_options->constant_locals = compile_targets_riscv();
+  ir_optimize_options->unwritten_globals =
+      compile_targets_riscv() && !options->riscv_library &&
+      (options->flat_output || options->elf_output);
+  ir_optimize_options->sole_calls = ir_optimize_options->unwritten_globals;
+  ir_optimize_options->nonzero_pointers = compile_targets_riscv();
+}
+
+static int compile_records_inline_sites(const CompilerOptions *options) {
+  int riscv = mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV64 ||
+              mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV32;
+  return riscv && (options->debug_mode || options->generate_debug_symbols ||
+                   options->generate_line_mapping);
+}
+
 static int compile_optimize_ir(IRProgram *ir_program, ASTNode *ast_program,
                                const CompilerOptions *options) {
   IROptimizeOptions ir_optimize_options = {0};
   compile_publish_optimizer_costs();
   compile_default_verification(options);
+  ir_inline_sites_enable(compile_records_inline_sites(options));
   int target_neutral = options->emit_arm64 || options->emit_ptx ||
                        options->emit_spirv || options->emit_metal ||
-                       compile_targets_arm64_object(options);
+                       compile_lowers_ir_directly(options);
   if (options->ml_opt && target_neutral) {
-    fprintf(stderr,
-            "Error: --ml-opt is not target-neutral and cannot be combined "
-            "with --emit-arm64, --emit-arm64-obj, --emit-ptx, "
-            "--emit-spirv, or --emit-metal%s\n",
-            compile_targets_arm64_object(options) && !options->emit_arm64_obj
-                ? " (this host emits AArch64 objects)"
-                : "");
+    compile_report_ml_opt_refusal(options);
     return 0;
   }
   ir_optimize_options.preserve_function_boundaries =
@@ -6721,6 +7346,11 @@ static int compile_optimize_ir(IRProgram *ir_program, ASTNode *ast_program,
     else if (options->annotate_q_fn)
       mir_annotate_set_line_query(0, 0, options->annotate_q_fn);
     if (options->annotate_hot) mir_annotate_set_hot_query(options->annotate_hot);
+    riscv_annotate_configure(1, options->output_filename,
+                             options->flat_output,
+                             options->input_filename, options->annotate_q_lo,
+                             options->annotate_q_hi, options->annotate_q_fn,
+                             options->annotate_hot);
     ir_explain_set_retain_remarks(1);
   }
   size_t global_const_count = 0;
@@ -6734,9 +7364,16 @@ static int compile_optimize_ir(IRProgram *ir_program, ASTNode *ast_program,
       options->emit_ptx || options->emit_spirv || options->emit_metal;
   ir_optimize_options.scalar_target =
       !ir_optimize_options.gpu_device_only &&
-      (options->emit_arm64 || compile_targets_arm64_object(options));
+      (options->emit_arm64 || compile_lowers_ir_directly(options));
   ir_optimize_options.target_neutral_only =
       target_neutral && !ir_optimize_options.scalar_target;
+  compile_riscv_ir_gates(&ir_optimize_options, options);
+  ir_optimize_options.compact_target = compile_compact_target(options);
+  ir_optimize_options.threaded_loops =
+      ir_optimize_options.scalar_target &&
+      mtlc_target_is_riscv_linux(mtlc_target());
+  ir_optimize_options.inline_alternatives =
+      compile_inline_alternatives(ir_optimize_options.compact_target);
   if (options->emit_arm64) {
     for (size_t i = 0; i < ir_program->function_count; i++) {
       IRFunction *function = ir_program->functions[i];
@@ -7292,16 +7929,522 @@ static int compile_wants_debug_sidecar(const CompilerOptions *options) {
              : 0;
 }
 
+static int compile_targets_bare_runtime(void) {
+  return compile_targets_riscv() &&
+         mtlc_target()->os == MTLC_TARGET_OS_NONE;
+}
+
+static int compile_isa_has_e(const CompilerOptions *options) {
+  RiscvIsa isa;
+  return options->isa && riscv_isa_parse(options->isa, &isa) &&
+         (isa.extensions & RISCV_EXT_E) != 0;
+}
+
+static int compile_isa_has_f(const CompilerOptions *options) {
+  RiscvIsa isa;
+  return options->isa && riscv_isa_parse(options->isa, &isa) &&
+         (isa.extensions & RISCV_EXT_F) != 0;
+}
+
+static const char *compile_linux_jmp(const CompilerOptions *options) {
+  RiscvIsa isa;
+  if (!options->isa || !riscv_isa_parse(options->isa, &isa) ||
+      (isa.extensions & RISCV_EXT_F) == 0) {
+    return "std/rt/linux_jmp";
+  }
+  return (isa.extensions & RISCV_EXT_D) != 0 ? "std/rt/linux_jmpd"
+                                             : "std/rt/linux_jmpf";
+}
+
+static int compile_isa_has_vector(const CompilerOptions *options) {
+  RiscvIsa isa;
+  return options->isa && riscv_isa_parse(options->isa, &isa) &&
+         (isa.extensions & RISCV_EXT_ZVE32X) != 0;
+}
+
+static int compile_board_path(const CompilerOptions *options, char *path,
+                              size_t capacity);
+static int compile_parse_board(const char *path, MtlcBoardDescription *board);
+
+static int compile_board_supervisor(const CompilerOptions *options) {
+  MtlcBoardDescription board;
+  char path[1024];
+  return options->board && compile_board_path(options, path, sizeof(path)) &&
+         compile_parse_board(path, &board) &&
+         board_desc_is_supervisor(&board);
+}
+
+static const char *compile_bare_start_one_hart(const CompilerOptions *options,
+                                               int rv32e, int vector) {
+  if (compile_isa_has_f(options) && !rv32e) {
+    return vector ? "std/rt/bare_start1_fv" : "std/rt/bare_start1_f";
+  }
+  return vector ? "std/rt/bare_start1_v" : "std/rt/bare_start1";
+}
+
+static const char *compile_bare_start(const CompilerOptions *options,
+                                      int rv32e) {
+  int vector = compile_isa_has_vector(options);
+  MtlcBoardDescription board;
+  char path[1024];
+  if (options->board && compile_board_path(options, path, sizeof(path)) &&
+      compile_parse_board(path, &board)) {
+    if (board_desc_is_supervisor(&board)) {
+      return "std/rt/bare_start_s";
+    }
+    if (board_desc_one_hart(&board)) {
+      return compile_bare_start_one_hart(options, rv32e, vector);
+    }
+  }
+  if (rv32e) {
+    return vector ? "std/rt/bare_start_ev" : "std/rt/bare_start_e";
+  }
+  if (compile_isa_has_f(options)) {
+    return vector ? "std/rt/bare_start_fv" : "std/rt/bare_start_f";
+  }
+  return vector ? "std/rt/bare_start_v" : "std/rt/bare_start";
+}
+
+static int compile_isa_lacks_m(const CompilerOptions *options) {
+  RiscvIsa isa;
+  return options->isa && riscv_isa_parse(options->isa, &isa) &&
+         (isa.extensions & RISCV_EXT_M) == 0;
+}
+
+static int g_compile_fenv;
+
+static int compile_program_imports(ASTNode *program, const char *name) {
+  Program *data = program ? (Program *)program->data : NULL;
+  size_t i;
+  for (i = 0; data && i < data->declaration_count; i++) {
+    ASTNode *node = data->declarations[i];
+    ImportDeclaration *import_decl;
+    if (!node || node->type != AST_IMPORT || !node->data) {
+      continue;
+    }
+    import_decl = (ImportDeclaration *)node->data;
+    if (import_decl->module_name &&
+        strcmp(import_decl->module_name, name) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+typedef struct {
+  char **paths;
+  size_t count;
+  size_t capacity;
+} CompileScannedFiles;
+
+#define COMPILE_FENV_SCAN_LIMIT 2048
+
+static int compile_scan_visit(CompileScannedFiles *seen, const char *path) {
+  char **grown;
+  size_t i;
+  if (seen->count >= COMPILE_FENV_SCAN_LIMIT) {
+    return 0;
+  }
+  for (i = 0; i < seen->count; i++) {
+    if (strcmp(seen->paths[i], path) == 0) {
+      return 0;
+    }
+  }
+  if (seen->count == seen->capacity) {
+    size_t capacity = seen->capacity ? seen->capacity * 2 : 32;
+    grown = realloc(seen->paths, capacity * sizeof(*grown));
+    if (!grown) {
+      return 0;
+    }
+    seen->paths = grown;
+    seen->capacity = capacity;
+  }
+  seen->paths[seen->count] = strdup(path);
+  if (!seen->paths[seen->count]) {
+    return 0;
+  }
+  seen->count++;
+  return 1;
+}
+
+static char *compile_read_text(const char *path) {
+  FILE *file = fopen(path, "rb");
+  char *text;
+  long size;
+  if (!file) {
+    return NULL;
+  }
+  fseek(file, 0, SEEK_END);
+  size = ftell(file);
+  fseek(file, 0, SEEK_SET);
+  text = size >= 0 ? malloc((size_t)size + 1) : NULL;
+  if (!text || fread(text, 1, (size_t)size, file) != (size_t)size) {
+    free(text);
+    fclose(file);
+    return NULL;
+  }
+  fclose(file);
+  text[size] = '\0';
+  return text;
+}
+
+static int compile_file_imports_fenv(CompileScannedFiles *seen,
+                                     const char *path) {
+  const char *base = mettle_path_base(path);
+  int dir = base > path ? (int)(base - path - 1) : 0;
+  char *text;
+  char *at;
+  int found;
+  if (!compile_scan_visit(seen, path) || !(text = compile_read_text(path))) {
+    return 0;
+  }
+  found = strstr(text, "\"std/fenv\"") != NULL;
+  for (at = strstr(text, "import"); !found && at;
+       at = strstr(at + 6, "import")) {
+    char *name = at + 6;
+    char *end;
+    char child[4096];
+    while (*name == ' ' || *name == '\t') {
+      name++;
+    }
+    if (*name != '"' || strncmp(name + 1, "std/", 4) == 0 ||
+        !(end = strchr(name + 1, '"'))) {
+      continue;
+    }
+    if (snprintf(child, sizeof(child), "%.*s%s%.*s%s", dir, path,
+                 base > path ? "/" : "", (int)(end - name - 1), name + 1,
+                 end - name > 7 && strncmp(end - 7, ".mettle", 7) == 0
+                     ? ""
+                     : ".mettle") < (int)sizeof(child)) {
+      found = compile_file_imports_fenv(seen, child);
+    }
+  }
+  free(text);
+  return found;
+}
+
+static int compile_modules_import_fenv(const char *path) {
+  CompileScannedFiles seen = {0};
+  int found = path && compile_file_imports_fenv(&seen, path);
+  size_t i;
+  for (i = 0; i < seen.count; i++) {
+    free(seen.paths[i]);
+  }
+  free(seen.paths);
+  return found;
+}
+
+static int compile_resolved_fenv(void) {
+  static const char name[] = "std/fenv.mettle";
+  size_t length = sizeof(name) - 1;
+  size_t i;
+  for (i = 0; i < import_resolver_file_count(); i++) {
+    const char *path = import_resolver_file_at(i);
+    size_t have = path ? strlen(path) : 0;
+    if (have >= length && strcmp(path + have - length, name) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static const char *compile_softfloat_module(void) {
+  return g_compile_fenv ? "std/rt/softfloat_fe" : "std/rt/softfloat";
+}
+
+static int g_compile_fenv_fcsr;
+
+static int compile_board_path(const CompilerOptions *options, char *path,
+                              size_t capacity);
+static int compile_parse_board(const char *path, MtlcBoardDescription *board);
+
+static int compile_fenv_has_fcsr(const CompilerOptions *options) {
+  MtlcBoardDescription board;
+  char path[1024];
+  const char *text = options->isa;
+  RiscvIsa isa;
+  if (!text && options->board &&
+      compile_board_path(options, path, sizeof(path)) &&
+      compile_parse_board(path, &board)) {
+    text = board_desc_isa_for(&board, mtlc_target()->code_bits);
+  }
+  if (!text) {
+    return (RISCV_EXT_DEFAULT & (RISCV_EXT_F | RISCV_EXT_ZFINX)) != 0;
+  }
+  return riscv_isa_parse(text, &isa) &&
+         (isa.extensions & (RISCV_EXT_F | RISCV_EXT_ZFINX)) != 0;
+}
+
+static size_t compile_fenv_imports(const CompilerOptions *options,
+                                   const char **imports) {
+  if (!g_compile_fenv) {
+    return 0;
+  }
+  g_compile_fenv_fcsr = compile_fenv_has_fcsr(options);
+  imports[0] = g_compile_fenv_fcsr ? "std/rt/fenv_f" : "std/rt/fenv_soft";
+  return 1;
+}
+
+static const char *compile_softfloat_products(const CompilerOptions *options,
+                                              int rv32e) {
+  if (compile_isa_lacks_m(options)) {
+    return "std/rt/softfloat_port";
+  }
+  if (mtlc_target()->code_bits == 64) {
+    return "std/rt/softfloat_rv64";
+  }
+  return rv32e ? "std/rt/softfloat_rv32e" : "std/rt/softfloat_rv32";
+}
+
+static int compile_riscv_crash_report(const CompilerOptions *options) {
+  int riscv = mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV64 ||
+              mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV32;
+  if (!riscv || !options->generate_crash_report ||
+      (options->release && options->generate_crash_report != 2)) {
+    return 0;
+  }
+  if (mtlc_target_is_riscv_linux(mtlc_target())) {
+    return options->building_executable;
+  }
+  return options->board != NULL &&
+         !(options->riscv_library && !options->flat_output);
+}
+
+static int compile_crash_level_named(const char *name) {
+  if (strcmp(name, "full") == 0) {
+    return 1;
+  }
+  if (strcmp(name, "addresses") == 0) {
+    return 2;
+  }
+  return strcmp(name, "trap") == 0 ? 3 : 0;
+}
+
+static int compile_board_crash_level(const CompilerOptions *options) {
+  MtlcBoardDescription board;
+  char path[1024];
+  if (!options->board || !compile_board_path(options, path, sizeof(path)) ||
+      !compile_parse_board(path, &board)) {
+    return 1;
+  }
+  if (board.crash_report[0]) {
+    return compile_crash_level_named(board.crash_report);
+  }
+  if (board.ram_size < 16384 ||
+      (board.flash_size != MTLC_BOARD_DESC_NONE && board.flash_size < 65536)) {
+    return 2;
+  }
+  return 1;
+}
+
+static int compile_board_vectored_traps(const CompilerOptions *options) {
+  MtlcBoardDescription board;
+  char path[1024];
+  if (!options->board || !compile_board_path(options, path, sizeof(path)) ||
+      !compile_parse_board(path, &board)) {
+    return 0;
+  }
+  return board.trap_align > 4;
+}
+
+static int compile_riscv_crash_level(const CompilerOptions *options) {
+  if (!compile_riscv_crash_report(options) ||
+      mtlc_target_is_riscv_linux(mtlc_target())) {
+    return 1;
+  }
+  if (options->crash_report_level) {
+    return compile_crash_level_named(options->crash_report_level);
+  }
+  return compile_board_crash_level(options);
+}
+
+static size_t compile_bare_crash_imports(const CompilerOptions *options,
+                                         const char **imports) {
+  int level;
+  int supervisor;
+  int vectored;
+  if (!compile_riscv_crash_report(options)) {
+    imports[0] = "std/rt/bare_trap";
+    return 1;
+  }
+  level = compile_riscv_crash_level(options);
+  if (level == 3) {
+    imports[0] = "std/rt/bare_crash_trap";
+    return 1;
+  }
+  supervisor = compile_board_supervisor(options);
+  vectored = !supervisor && compile_board_vectored_traps(options);
+  if (level == 2) {
+    imports[0] = "std/rt/bare_crash_addr_check";
+    imports[1] = supervisor ? "std/rt/bare_crash_addr_entry_s"
+                 : vectored ? "std/rt/bare_crash_addr_entry_v"
+                            : "std/rt/bare_crash_addr_entry";
+    return 2;
+  }
+  imports[0] = "std/rt/bare_crash_check";
+  imports[1] = supervisor ? "std/rt/bare_crash_entry_s"
+               : vectored ? "std/rt/bare_crash_entry_v"
+                          : "std/rt/bare_crash_entry";
+  return 2;
+}
+
+static int compile_riscv_safe_map(const CompilerOptions *options) {
+  if (!options->safe || !compile_targets_riscv()) {
+    return 0;
+  }
+  if (mtlc_target_is_riscv_linux(mtlc_target())) {
+    return options->building_executable;
+  }
+  return compile_targets_bare_runtime() && options->board != NULL &&
+         !(options->riscv_library && !options->flat_output);
+}
+
+static size_t compile_bare_runtime_imports(const CompilerOptions *options,
+                                           const char **auto_imports,
+                                           char *board_module,
+                                           size_t board_capacity) {
+  size_t count = 0;
+  size_t i;
+  int rv32e;
+  if (mtlc_target_is_riscv_linux(mtlc_target())) {
+    auto_imports[count++] = "std/rt/linux";
+    auto_imports[count++] = compile_riscv_crash_report(options)
+                                ? "std/rt/linux_crash"
+                                : "std/rt/linux_check";
+    auto_imports[count++] = "std/rt/linux_thread";
+    auto_imports[count++] = "std/rt/linux_net";
+    if (mtlc_target()->code_bits == 32) {
+      auto_imports[count++] = "std/rt/linux_sys32";
+    }
+    auto_imports[count++] = mtlc_target()->code_bits == 32
+                                ? "std/rt/linux_cfmt32"
+                                : "std/rt/linux_cfmt64";
+    auto_imports[count++] = compile_linux_jmp(options);
+    auto_imports[count++] = compile_softfloat_module();
+    count += compile_fenv_imports(options, auto_imports + count);
+    auto_imports[count++] = compile_softfloat_products(options, 0);
+    auto_imports[count++] = "std/rt/libm";
+    if (riscv_hosted_needs_thread_locals(
+            (const char *const *)options->link_arguments,
+            options->link_argument_count)) {
+      auto_imports[count++] = "std/rt/linux_tls";
+    }
+    if (options->pie) {
+      auto_imports[count++] = "std/rt/linux_pie";
+    }
+    if (compile_riscv_safe_map(options)) {
+      auto_imports[count++] = "std/rt/safemap_linux";
+    }
+    return count;
+  }
+  if (!compile_targets_bare_runtime()) {
+    return 0;
+  }
+  rv32e = compile_isa_has_e(options);
+  auto_imports[count++] = compile_bare_start(options, rv32e);
+  count += compile_bare_crash_imports(options, auto_imports + count);
+  auto_imports[count++] = compile_board_supervisor(options)
+                              ? "std/rt/bare_csr_s"
+                              : "std/rt/bare_csr";
+  auto_imports[count++] = "std/rt/bare";
+  auto_imports[count++] = compile_softfloat_module();
+  count += compile_fenv_imports(options, auto_imports + count);
+  auto_imports[count++] = compile_softfloat_products(options, rv32e);
+  auto_imports[count++] = "std/rt/libm";
+  if (!compile_riscv_crash_report(options) && options->board &&
+      !(options->riscv_library && !options->flat_output) &&
+      (!options->release || options->safe)) {
+    auto_imports[count++] = "std/rt/bare_check";
+  }
+  if (compile_riscv_safe_map(options)) {
+    auto_imports[count++] = "std/rt/safemap_bare";
+  }
+  if (options->board && board_name_is_file(options->board) &&
+      !(options->riscv_library && !options->flat_output)) {
+    if (!realpath(options->board, board_module)) {
+      return count;
+    }
+    board_module[strlen(board_module) - 7] = '\0';
+    auto_imports[count++] = board_module;
+    return count;
+  }
+  if (!options->board || (options->riscv_library && !options->flat_output) ||
+      (size_t)snprintf(board_module, board_capacity, "std/board/%s",
+                       options->board) >= board_capacity) {
+    return count;
+  }
+  for (i = 0; board_module[i]; i++) {
+    if (board_module[i] == '-') {
+      board_module[i] = '_';
+    }
+  }
+  auto_imports[count++] = board_module;
+  return count;
+}
+
+static int compile_source_names_parallel(const char *path) {
+  FILE *file = path ? fopen(path, "rb") : NULL;
+  char chunk[4096];
+  const char *key = "@parallel";
+  size_t matched = 0;
+  size_t got;
+  int found = 0;
+  if (!file) {
+    return 0;
+  }
+  while (!found && (got = fread(chunk, 1, sizeof(chunk), file)) > 0) {
+    for (size_t k = 0; k < got && !found; k++) {
+      matched = chunk[k] == key[matched] ? matched + 1
+                : chunk[k] == key[0]     ? 1
+                                         : 0;
+      found = key[matched] == '\0';
+    }
+  }
+  fclose(file);
+  return found;
+}
+
+static int compile_riscv_runtime_profile(const CompilerOptions *options) {
+  return options->profile_runtime || options->profile_blocks ||
+         options->profile_runtime_ops;
+}
+
 static void compile_prepend_auto_imports(const CompilerOptions *options,
                                          ASTNode *program) {
-  const char *auto_imports[2];
+  const char *auto_imports[28];
+  char board_module[4096];
   size_t auto_import_count = 0;
+  g_compile_fenv =
+      compile_targets_riscv() &&
+      (compile_program_imports(program, "std/fenv") ||
+       compile_modules_import_fenv(options->input_filename));
+  if (compile_riscv_runtime_profile(options) &&
+      mtlc_target_is_riscv_linux(mtlc_target())) {
+    auto_imports[auto_import_count++] = "std/rt/profile_runtime_linux";
+  } else if (compile_riscv_runtime_profile(options) &&
+             compile_targets_bare_runtime()) {
+    auto_imports[auto_import_count++] = "std/rt/profile_runtime_bare";
+  } else if (options->pgo_gen && mtlc_target_is_riscv_linux(mtlc_target())) {
+    auto_imports[auto_import_count++] = "std/rt/profile_linux";
+  } else if (options->pgo_gen && compile_targets_bare_runtime()) {
+    auto_imports[auto_import_count++] = "std/rt/profile_bare";
+  }
+  if (options->record_trace && mtlc_target_is_riscv_linux(mtlc_target())) {
+    auto_imports[auto_import_count++] = "std/rt/trace_linux";
+  }
+  if (mtlc_target_is_riscv_linux(mtlc_target()) &&
+      compile_source_names_parallel(options->input_filename)) {
+    auto_imports[auto_import_count++] = "std/rt/linux_parallel";
+  }
   if (options->prelude) {
     auto_imports[auto_import_count++] = "std/prelude";
   }
-  if (options->native_heap) {
+  if (options->native_heap && !compile_targets_riscv()) {
     auto_imports[auto_import_count++] = "std/alloc";
   }
+  auto_import_count += compile_bare_runtime_imports(
+      options, auto_imports + auto_import_count, board_module,
+      sizeof(board_module));
   for (size_t ai = 0; ai < auto_import_count; ai++) {
     Program *prog_data = (Program *)program->data;
     SourceLocation auto_loc = {0, 0, NULL};
@@ -7675,10 +8818,278 @@ static int compile_stage_parse(CompileContext *ctx) {
   return COMPILE_CONTINUE;
 }
 
+static int compile_board_path(const CompilerOptions *options, char *path,
+                              size_t capacity);
+
+static const char *const compile_known_boards[] = {
+    "qemu-virt", "sbi", "sifive-e"};
+
+static size_t compile_board_names(const char *directory, char names[][64],
+                                  size_t capacity) {
+  size_t count = 0;
+  size_t i;
+  for (i = 0;
+       i < sizeof(compile_known_boards) / sizeof(compile_known_boards[0]) &&
+       count < capacity;
+       i++) {
+    char path[1100];
+    size_t j;
+    FILE *file;
+    snprintf(path, sizeof(path), "%s%s.mettle", directory,
+             compile_known_boards[i]);
+    for (j = strlen(directory); path[j]; j++) {
+      if (path[j] == '-') {
+        path[j] = '_';
+      }
+    }
+    file = fopen(path, "rb");
+    if (file) {
+      fclose(file);
+      snprintf(names[count++], 64, "%s", compile_known_boards[i]);
+    }
+  }
+  return count;
+}
+
+typedef struct {
+  const char *board;
+  char found[2][1024];
+  size_t count;
+  char *list;
+  size_t list_size;
+} PackageBoardSearch;
+
+static int package_board_file(const char *root, const char *name, char *path,
+                              size_t capacity) {
+  size_t start;
+  size_t i;
+  FILE *file;
+  if ((size_t)snprintf(path, capacity, "%s/board/", root) >= capacity) {
+    return 0;
+  }
+  start = strlen(path);
+  if ((size_t)snprintf(path + start, capacity - start, "%s.mettle", name) >=
+      capacity - start) {
+    return 0;
+  }
+  for (i = 0; i < 2; i++) {
+    size_t j;
+    file = fopen(path, "rb");
+    if (file) {
+      fclose(file);
+      return 1;
+    }
+    for (j = start; path[j]; j++) {
+      path[j] = path[j] == '-' ? '_' : path[j];
+    }
+  }
+  return 0;
+}
+
+static int package_board_compare(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static void package_board_list(PackageBoardSearch *search, const char *package,
+                               const char *root) {
+  char directory[1024];
+  char *listing = malloc(65536);
+  const char *names[256];
+  const char *entry = listing;
+  int count;
+  int i;
+  size_t kept = 0;
+  snprintf(directory, sizeof(directory), "%s/board", root);
+  count = listing ? mettle_dir_list(directory, listing, 65536) : -1;
+  for (i = 0; i < count; i++) {
+    size_t length = strlen(entry + 1);
+    if (entry[0] == 'f' && length > 7 && kept < 256 &&
+        strcmp(entry + 1 + length - 7, ".mettle") == 0) {
+      names[kept++] = entry + 1;
+    }
+    entry += length + 2u;
+  }
+  qsort(names, kept, sizeof(names[0]), package_board_compare);
+  for (i = 0; i < (int)kept; i++) {
+    size_t used = strlen(search->list);
+    snprintf(search->list + used, search->list_size - used, "%s%.*s (%s)",
+             used ? ", " : "", (int)(strlen(names[i]) - 7), names[i],
+             package);
+  }
+  free(listing);
+}
+
+static void package_board_visit(const char *package, const char *root,
+                                void *data) {
+  PackageBoardSearch *search = data;
+  char path[1024];
+  char real[4096];
+  if (search->list) {
+    package_board_list(search, package, root);
+    return;
+  }
+  if (!package_board_file(root, search->board, path, sizeof(path)) ||
+      !realpath(path, real) || search->count >= 2 ||
+      (search->count == 1 && strcmp(real, search->found[0]) == 0)) {
+    return;
+  }
+  snprintf(search->found[search->count++], sizeof(search->found[0]), "%s",
+           real);
+}
+
+static int compile_package_board(CompilerOptions *options,
+                                 const char *input_filename) {
+  PackageBoardSearch search;
+  memset(&search, 0, sizeof(search));
+  search.board = options->board;
+  import_resolver_each_package(input_filename, package_board_visit, &search);
+  if (search.count == 2) {
+    fprintf(stderr,
+            "Error: board `%s` is provided by two packages: %s and %s\n",
+            options->board, search.found[0], search.found[1]);
+    return -1;
+  }
+  if (search.count == 1) {
+    options->board = mettle_strdup(search.found[0]);
+    return options->board ? 1 : -1;
+  }
+  return 0;
+}
+
+static int compile_board_exists(CompilerOptions *options,
+                                const char *input_filename) {
+  char path[1024];
+  char names[64][64];
+  const char *candidates[64];
+  char list[1024] = {0};
+  char packaged[1024] = {0};
+  PackageBoardSearch search;
+  char *near = NULL;
+  size_t count;
+  size_t i;
+  FILE *file;
+  int found;
+  if (!compile_board_path(options, path, sizeof(path))) {
+    return 1;
+  }
+  file = fopen(path, "rb");
+  if (file) {
+    fclose(file);
+    return 1;
+  }
+  if (board_name_is_file(options->board)) {
+    fprintf(stderr, "Error: cannot read the board file '%s'\n", path);
+    return 0;
+  }
+  found = compile_package_board(options, input_filename);
+  if (found != 0) {
+    return found > 0;
+  }
+  memset(&search, 0, sizeof(search));
+  search.list = packaged;
+  search.list_size = sizeof(packaged);
+  import_resolver_each_package(input_filename, package_board_visit, &search);
+  *(strrchr(path, '/') + 1) = '\0';
+  count = compile_board_names(path, names, 64);
+  for (i = 0; i < count; i++) {
+    candidates[i] = names[i];
+    if (!near && strstr(names[i], options->board)) {
+      near = mettle_strdup(names[i]);
+    }
+    snprintf(list + strlen(list), sizeof(list) - strlen(list), "%s%s",
+             i ? ", " : "", names[i]);
+  }
+  if (!near) {
+    near = error_reporter_closest_candidate(options->board, candidates, count);
+  }
+  if (count && packaged[0]) {
+    fprintf(stderr,
+            "Error: unknown board `%s`; the boards are %s; packages provide "
+            "%s\n",
+            options->board, list, packaged);
+  } else if (count) {
+    fprintf(stderr, "Error: unknown board `%s`; the boards are %s\n",
+            options->board, list);
+  } else {
+    fprintf(stderr, "Error: unknown board `%s`; no boards were found in %s\n",
+            options->board, path);
+  }
+  if (near) {
+    fprintf(stderr, "help: did you mean `--board %s`?\n", near);
+    free(near);
+  }
+  return 0;
+}
+
+static int compile_board_applies(CompilerOptions *options,
+                                 const char *input_filename) {
+  if (options && (options->objective || options->core) &&
+      !compile_targets_riscv()) {
+    fprintf(stderr,
+            "Error: --%s chooses what a RISC-V image is optimized for "
+            "(riscv64-none, riscv32-none); the %s target has none\n",
+            options->objective ? "objective" : "core", mtlc_target()->triple);
+    return 0;
+  }
+  if (options && options->abi && !compile_targets_riscv()) {
+    fprintf(stderr,
+            "Error: --abi names a RISC-V calling convention; the %s target "
+            "has none\n",
+            mtlc_target()->triple);
+    return 0;
+  }
+  if (options && options->isa && !compile_targets_riscv()) {
+    fprintf(stderr,
+            "Error: --isa names the instruction set of a RISC-V image "
+            "(riscv64-none, riscv32-none); the %s target has none\n",
+            mtlc_target()->triple);
+    return 0;
+  }
+  if (!options || !options->board) {
+    return 1;
+  }
+  if (compile_targets_bare_runtime()) {
+    return compile_board_exists(options, input_filename);
+  }
+  fprintf(stderr,
+          "Error: --board names the board of a bare-metal RISC-V image "
+          "(riscv64-none, riscv32-none); the %s target has none\n",
+          mtlc_target()->triple);
+  return 0;
+}
+
+static void compile_board_variant_names(const CompilerOptions *options,
+                                        ImportResolverOptions *import_options) {
+  static char board_name[1024];
+  static MtlcBoardDescription board;
+  char path[1024];
+  const char *base;
+  size_t length;
+  import_options->board = NULL;
+  import_options->board_chip = NULL;
+  if (!import_options->target_is_bare || !options || !options->board) {
+    return;
+  }
+  base = mettle_path_base(options->board);
+  snprintf(board_name, sizeof(board_name), "%s", base);
+  length = strlen(board_name);
+  if (board_name_is_file(options->board) && length > 7) {
+    board_name[length - 7] = '\0';
+  }
+  import_options->board = board_name;
+  if (compile_board_path(options, path, sizeof(path)) &&
+      compile_parse_board(path, &board) && board.chip[0]) {
+    import_options->board_chip = board.chip;
+  }
+}
+
 static int compile_stage_imports(CompileContext *ctx) {
   CompilerOptions *options = ctx->options;
   ImportResolverOptions import_options = {0};
   int imports_ok = 0;
+  if (!compile_board_applies(options, ctx->input_filename)) {
+    return 1;
+  }
   if (options) {
     import_options.import_directories = options->import_directories;
     import_options.import_directory_count = options->import_directory_count;
@@ -7691,8 +9102,14 @@ static int compile_stage_imports(CompileContext *ctx) {
   }
   import_options.target_is_elf =
       (options && (options->emit_arm64 || options->emit_arm64_obj)) ||
-      host_target_is_posix();
+      compile_targets_riscv() || host_target_is_posix();
   import_options.target_is_macos = host_target_is_macho();
+  import_options.target_is_bare = compile_targets_bare_runtime();
+  compile_board_variant_names(options, &import_options);
+  import_options.target_riscv_linux_bits =
+      mtlc_target_is_riscv_linux(mtlc_target()) ? mtlc_target()->code_bits : 0;
+  import_options.runtime_directory =
+      options ? options->runtime_directory : NULL;
   import_options.target_is_arm64 =
       (options && (options->emit_arm64 || options->emit_arm64_obj)) ||
       mtlc_target()->format == BINARY_TARGET_FORMAT_ELF_ARM64 ||
@@ -7711,6 +9128,14 @@ static int compile_stage_imports(CompileContext *ctx) {
   imports_ok = compile_resolve_imports(ctx->program, ctx->input_filename,
                                        ctx->error_reporter, &import_options);
   compiler_profile_add(&ctx->profile, PROFILE_PHASE_IMPORTS, ctx->phase_start);
+  if (imports_ok && compile_targets_riscv() && !g_compile_fenv &&
+      compile_resolved_fenv()) {
+    fprintf(stderr,
+            "Error: a module of this program imports std/fenv; import "
+            "\"std/fenv\" in the main file too, so that the build takes "
+            "the float routines that keep the flags\n");
+    return 1;
+  }
   return imports_ok ? COMPILE_CONTINUE : 1;
 }
 
@@ -8148,13 +9573,17 @@ static int compile_stage_lowering_modes(CompileContext *ctx) {
 static int compile_stage_lower_ir(CompileContext *ctx) {
   CompilerOptions *options = ctx->options;
   int emit_runtime_checks =
-      (options->release || options->emit_ptx || options->emit_spirv ||
-       options->emit_metal || mtlc_target()->freestanding)
-          ? 0
-          : 1;
+      compile_targets_riscv()
+          ? (!options->release || options->safe)
+          : (options->release || options->emit_ptx || options->emit_spirv ||
+             options->emit_metal || mtlc_target()->freestanding)
+                ? 0
+                : 1;
   int ir_ok = 0;
   ctx->emit_safety_checks = options->safe && !options->emit_ptx &&
-                            !options->emit_spirv && !options->emit_metal;
+                            !options->emit_spirv && !options->emit_metal &&
+                            (!compile_targets_riscv() ||
+                             compile_riscv_safe_map(options));
   compiler_set_phase(PROFILE_PHASE_IR_LOWERING);
   ctx->phase_start = compiler_profile_begin(&ctx->profile);
   ir_ok = compile_lower_to_ir(ctx->program, ctx->type_checker,
@@ -8622,22 +10051,23 @@ static int compile_sweep_dead_functions(CompileContext *ctx);
 
 static int compile_stage_safety(CompileContext *ctx) {
   IRSafetyStats safety_stats = {0};
-  if (ctx->options->native_heap &&
-      !ir_program_route_to_native_heap(ctx->ir_program)) {
+  if ((ctx->options->native_heap || compile_targets_riscv()) &&
+      !ir_program_route_to_heap(ctx->ir_program, compile_targets_riscv())) {
     fprintf(stderr, "Error: Failed to route allocation to the native heap\n");
     return 1;
   }
   if (!ctx->emit_safety_checks) {
     return COMPILE_CONTINUE;
   }
-  if (ctx->options->optimize && !compile_sweep_dead_functions(ctx)) {
+  if (ctx->options->optimize && !compile_targets_riscv() &&
+      !compile_sweep_dead_functions(ctx)) {
     return 1;
   }
   if (!ir_safety_register_allocations(ctx->ir_program)) {
     fprintf(stderr, "Error: Failed to instrument allocations for --safe\n");
     return 1;
   }
-  if (ctx->options->optimize &&
+  if (ctx->options->optimize && !compile_targets_riscv() &&
       (!ir_safety_analyze_origins(ctx->ir_program) ||
        !ir_optimize_safety_analysis(
            ctx->ir_program,
@@ -8805,11 +10235,1049 @@ static int backend_arm64_run(CompileContext *ctx) {
                             ctx->output_filename);
 }
 
+static int compile_board_path(const CompilerOptions *options, char *path,
+                              size_t capacity) {
+  const char *stdlib_directory =
+      options->stdlib_directory && options->stdlib_directory[0]
+          ? options->stdlib_directory
+          : "stdlib";
+  size_t i;
+  size_t start;
+  if (board_name_is_file(options->board)) {
+    return (size_t)snprintf(path, capacity, "%s", options->board) < capacity;
+  }
+  if ((size_t)snprintf(path, capacity, "%s/std/board/", stdlib_directory) >=
+      capacity) {
+    return 0;
+  }
+  start = strlen(path);
+  if ((size_t)snprintf(path + start, capacity - start, "%s.mettle",
+                       options->board) >= capacity - start) {
+    return 0;
+  }
+  for (i = start; path[i]; i++) {
+    if (path[i] == '-') {
+      path[i] = '_';
+    }
+  }
+  return 1;
+}
+
+static int compile_parse_board(const char *path, MtlcBoardDescription *board) {
+  static char failed[1024];
+  char *source = NULL;
+  ErrorReporter *reporter = NULL;
+  Lexer *lexer = NULL;
+  Parser *parser = NULL;
+  ASTNode *parsed = NULL;
+  char error[512];
+  int ok = 0;
+  if (failed[0] && strcmp(failed, path) == 0) {
+    return 0;
+  }
+  source = read_file(path);
+  if (!source) {
+    fprintf(stderr, "Error: could not read the board module '%s'\n", path);
+    snprintf(failed, sizeof(failed), "%s", path);
+    return 0;
+  }
+  reporter = error_reporter_create(path, source);
+  lexer = lexer_create(source);
+  parser = lexer && reporter
+               ? parser_create_with_error_reporter(lexer, reporter)
+               : NULL;
+  parsed = parser ? parser_parse_program(parser) : NULL;
+  if (!parsed || parser->had_error || error_reporter_has_errors(reporter)) {
+    if (reporter) {
+      error_reporter_print_errors(reporter);
+    }
+    fprintf(stderr, "Error: could not parse the board module '%s'\n", path);
+  } else if (!board_desc_read(parsed, board, error, sizeof(error))) {
+    fprintf(stderr, "Error: board module '%s': %s\n", path, error);
+  } else {
+    ok = 1;
+  }
+  if (parsed) {
+    ast_destroy_node(parsed);
+  }
+  if (parser) {
+    parser_destroy(parser);
+  }
+  if (lexer) {
+    lexer_destroy(lexer);
+  }
+  if (reporter) {
+    error_reporter_destroy(reporter);
+  } else {
+    free(source);
+  }
+  if (!ok) {
+    snprintf(failed, sizeof(failed), "%s", path);
+  }
+  return ok;
+}
+
+static int compile_path_ends_with(const char *path, const char *suffix) {
+  size_t length = path ? strlen(path) : 0;
+  size_t tail = strlen(suffix);
+  return length >= tail && strcmp(path + length - tail, suffix) == 0;
+}
+
+static void compile_board_container(const MtlcBoardDescription *board,
+                                    const char *output, FlatLayout *layout) {
+  memcpy(layout->header, board->header, sizeof(layout->header));
+  layout->header_count = board->header_count;
+  layout->has_entry_word = board->header_entry_word != MTLC_BOARD_DESC_NONE;
+  layout->entry_word = (size_t)board->header_entry_word;
+  layout->has_stack_word = board->header_stack_word != MTLC_BOARD_DESC_NONE;
+  layout->stack_word = (size_t)board->header_stack_word;
+  layout->has_read_base = board->read_base != MTLC_BOARD_DESC_NONE;
+  layout->read_base = board->read_base;
+  if (board_desc_is_uf2(board)) {
+    layout->pad_multiple = FLAT_UF2_PAYLOAD_BYTES;
+    layout->uf2_family = (uint32_t)board->uf2_family;
+    if (compile_path_ends_with(output, ".uf2")) {
+      layout->container = FLAT_CONTAINER_UF2;
+    }
+  }
+}
+
+static int compile_riscv_isa_text(const char *text, const char *what,
+                                  RiscvIsa *isa) {
+  char error[1024];
+  int xlen = mtlc_target()->code_bits;
+  if (!riscv_isa_parse_supported(text, isa, error, sizeof(error))) {
+    fprintf(stderr, "Error: %s: %s\n", what, error);
+    return 0;
+  }
+  if (isa->xlen != xlen) {
+    fprintf(stderr, "Error: %s '%s' is RV%d, but the target %s is RV%d\n",
+            what, text, isa->xlen, mtlc_target()->triple, xlen);
+    return 0;
+  }
+  return 1;
+}
+
+static int compile_riscv_isa_max(const char *text, RiscvIsa *isa) {
+  if (!riscv_isa_parse(text, isa) || isa->xlen != mtlc_target()->code_bits) {
+    fprintf(stderr,
+            "Error: the board's isa_max '%s' is not an RV%d ISA string\n",
+            text, mtlc_target()->code_bits);
+    return 0;
+  }
+  isa->extensions |= RISCV_EXT_ZICSR | RISCV_EXT_ZIFENCEI;
+  return 1;
+}
+
+static int compile_riscv_abi_index(const char *abi) {
+  static const char *const names[] = {"ilp32", "ilp32f", "ilp32d", "lp64",
+                                      "lp64f", "lp64d",  "ilp32e", "lp64e"};
+  int i;
+  for (i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) {
+    if (strcmp(abi, names[i]) == 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+static int compile_riscv_abi_width(const CompilerOptions *options, int i) {
+  int xlen = mtlc_target()->code_bits;
+  int abi_xlen = (i >= 3 && i <= 5) || i == 7 ? 64 : 32;
+  if (i < 0) {
+    fprintf(stderr,
+            "Error: --abi %s is not a RISC-V calling convention; the names "
+            "are ilp32, ilp32f, ilp32d, ilp32e, lp64, lp64f, lp64d and "
+            "lp64e\n",
+            options->abi);
+    return 0;
+  }
+  if (abi_xlen != xlen) {
+    fprintf(stderr,
+            "Error: --abi %s is a calling convention of RV%d, and %s is "
+            "RV%d; it takes %s\n",
+            options->abi, abi_xlen, mtlc_target()->triple, xlen,
+            xlen == 32 ? "ilp32, ilp32f or ilp32d, or ilp32e with E"
+                       : "lp64, lp64f or lp64d, or lp64e with E");
+    return 0;
+  }
+  return 1;
+}
+
+static int compile_riscv_abi_isa(const CompilerOptions *options, int i,
+                                 unsigned flen, const RiscvIsa *isa) {
+  int has_e = (isa->extensions & RISCV_EXT_E) != 0;
+  int e_abi = i == 6 || i == 7;
+  if (e_abi && !has_e) {
+    fprintf(stderr, "Error: --abi %s is the calling convention of the E "
+                    "base, and the instruction set has the I base; use an "
+                    "%s ISA or --abi %s\n",
+            options->abi, i == 6 ? "rv32e" : "rv64e",
+            i == 6 ? "ilp32" : "lp64");
+    return 0;
+  }
+  if (!e_abi && has_e) {
+    fprintf(stderr, "Error: --abi %s: RV%dE has only the %s calling "
+                    "convention, which passes no float in a register\n",
+            options->abi, i >= 3 ? 64 : 32, i >= 3 ? "lp64e" : "ilp32e");
+    return 0;
+  }
+  if ((flen && !(isa->extensions & RISCV_EXT_F)) ||
+      (flen == 64 && !(isa->extensions & RISCV_EXT_D))) {
+    fprintf(stderr,
+            "Error: --abi %s passes floats in floating-point registers, and "
+            "the instruction set has no %s extension; add it to --isa\n",
+            options->abi, flen == 64 ? "D" : "F");
+    return 0;
+  }
+  return 1;
+}
+
+static int compile_riscv_float_abi(const CompilerOptions *options,
+                                   const RiscvIsa *isa) {
+  static const unsigned flens[] = {0, 32, 64, 0, 32, 64, 0, 0};
+  int i;
+  mtlc_target_set_riscv_float_abi(0);
+  if (!options->abi) {
+    return 1;
+  }
+  i = compile_riscv_abi_index(options->abi);
+  if (!compile_riscv_abi_width(options, i) ||
+      !compile_riscv_abi_isa(options, i, flens[i], isa)) {
+    return 0;
+  }
+  mtlc_target_set_riscv_float_abi(flens[i]);
+  return 1;
+}
+
+static int compile_riscv_isa(const CompilerOptions *options,
+                             const MtlcBoardDescription *board) {
+  const char *board_text =
+      board ? board_desc_isa_for(board, mtlc_target()->code_bits) : NULL;
+  const char *max_text =
+      board ? board_desc_isa_max_for(board, mtlc_target()->code_bits) : NULL;
+  RiscvIsa board_isa;
+  RiscvIsa max_isa;
+  RiscvIsa isa;
+  isa.xlen = mtlc_target()->code_bits;
+  isa.extensions = RISCV_EXT_DEFAULT | RISCV_EXT_C;
+  if (mtlc_target_is_riscv_linux(mtlc_target())) {
+    isa.extensions |= RISCV_EXT_A;
+  }
+  if (board_text &&
+      (!compile_riscv_isa_text(board_text, "the board's isa", &board_isa) ||
+       !compile_riscv_isa_max(max_text, &max_isa))) {
+    return 0;
+  }
+  if (options->isa) {
+    if (!compile_riscv_isa_text(options->isa, "--isa", &isa)) {
+      return 0;
+    }
+    if (board_text &&
+        (isa.extensions & ~(max_isa.extensions | RISCV_EXT_E))) {
+      fprintf(stderr,
+              "Error: --isa %s names extensions board '%s' does not have; "
+              "its isa is %s\n",
+              options->isa, options->board, max_text);
+      return 0;
+    }
+  } else if (board_text) {
+    isa = board_isa;
+  }
+  if ((isa.extensions & RISCV_EXT_E) &&
+      mtlc_target_is_riscv_linux(mtlc_target())) {
+    fprintf(stderr, "Error: RV32E (16 registers) is for riscv32-none; "
+                    "riscv32-linux needs the I base\n");
+    return 0;
+  }
+  mtlc_target_set_riscv_extensions(isa.extensions);
+  return compile_riscv_float_abi(options, &isa);
+}
+
+static int compile_riscv_layout(const CompilerOptions *options,
+                                FlatLayout *layout) {
+  MtlcBoardDescription board;
+  char path[1024];
+  memset(layout, 0, sizeof(*layout));
+  layout->load_base = mtlc_target()->image_base;
+  if (mtlc_target()->image_base_set && (layout->load_base & 3) != 0) {
+    fprintf(stderr,
+            "Error: --image-base 0x%llx is not a multiple of 4; a RISC-V "
+            "image starts on a 4-byte boundary\n",
+            (unsigned long long)layout->load_base);
+    return 0;
+  }
+  layout->stack_check = options->stack_check;
+  layout->stack_map = options->stack_map;
+  if (compile_path_ends_with(options->flat_output, ".hex")) {
+    layout->container = FLAT_CONTAINER_IHEX;
+  }
+  if (!options->board) {
+    return compile_riscv_isa(options, NULL);
+  }
+  if (!compile_board_path(options, path, sizeof(path))) {
+    fprintf(stderr, "Error: the path of board '%s' is too long\n",
+            options->board);
+    return 0;
+  }
+  if (!compile_parse_board(path, &board)) {
+    return 0;
+  }
+  if (!board_desc_allows_width(&board, mtlc_target()->code_bits)) {
+    fprintf(stderr,
+            "Error: board '%s' does not run %s; its description lists the "
+            "widths it does\n",
+            options->board, mtlc_target()->triple);
+    return 0;
+  }
+  if (!compile_riscv_isa(options, &board)) {
+    return 0;
+  }
+  riscv_set_supervisor(board_desc_is_supervisor(&board));
+  if (mtlc_target()->code_bits == 32 &&
+      board.rv32_base != MTLC_BOARD_DESC_NONE) {
+    board.ram_size -= board.rv32_base - board.ram_base;
+    board.load_base = board.rv32_base;
+    board.ram_base = board.rv32_base;
+  }
+  if (!mtlc_target()->image_base_set) {
+    layout->load_base = board.load_base;
+  } else if (board_desc_is_supervisor(&board)) {
+    if (layout->load_base > board.ram_base &&
+        layout->load_base - board.ram_base <
+            board.ram_size - board.stack_size) {
+      board.ram_size -= layout->load_base - board.ram_base;
+    }
+    board.ram_base = layout->load_base;
+  }
+  layout->has_ram = 1;
+  layout->ram_base = board.ram_base;
+  layout->ram_size = board.ram_size;
+  layout->stack_size = board.stack_size;
+  compile_board_container(&board, options->flat_output, layout);
+  return 1;
+}
+
+static int compile_riscv_library_extras(ASTNode *program,
+                                        const CompilerOptions *options) {
+  char error[512] = {0};
+  if (options->building_executable) {
+    return 0;
+  }
+  if (options->riscv_header_output &&
+      !riscv_export_header(program, options->input_filename,
+                           options->riscv_header_output, error,
+                           sizeof(error))) {
+    fprintf(stderr, "Error: --emit-header: %s\n", error);
+    remove(options->riscv_header_output);
+    return 1;
+  }
+  if (options->riscv_archive_output &&
+      !riscv_export_archive(options->output_filename,
+                            options->riscv_archive_output, error,
+                            sizeof(error))) {
+    fprintf(stderr, "Error: --emit-lib: %s\n", error);
+    return 1;
+  }
+  return 0;
+}
+
+static int compile_riscv_library_isa(const CompilerOptions *options) {
+  FlatLayout layout;
+  if (mtlc_target_is_riscv_linux(mtlc_target()) || !options->board) {
+    return compile_riscv_isa(options, NULL);
+  }
+  return compile_riscv_layout(options, &layout);
+}
+
+static int compile_riscv_soft_float(IRProgram *ir_program) {
+  char error[256] = {0};
+  unsigned long long extensions = mtlc_target_riscv_extensions();
+  unsigned widths = IR_SOFT_FLOAT_F32 | IR_SOFT_FLOAT_F64;
+  if (extensions & RISCV_EXT_F) {
+    widths |= IR_SOFT_FLOAT_HARD32;
+  }
+  if (extensions & RISCV_EXT_D) {
+    widths |= IR_SOFT_FLOAT_HARD64;
+  }
+  if ((extensions & RISCV_EXT_F) &&
+      (extensions & (RISCV_EXT_ZFH | RISCV_EXT_ZFHMIN))) {
+    widths |= IR_SOFT_FLOAT_HARD16;
+  }
+  if (extensions & RISCV_EXT_ZFINX) {
+    widths |= IR_SOFT_FLOAT_HARD32;
+  }
+  if (extensions & RISCV_EXT_ZDINX) {
+    widths |= IR_SOFT_FLOAT_HARD64;
+  }
+  if (extensions & RISCV_EXT_ZHINXMIN) {
+    widths |= IR_SOFT_FLOAT_HARD16;
+  }
+  if ((extensions & RISCV_EXT_ZDINX) && mtlc_target()->code_bits == 32) {
+    widths |= IR_SOFT_FLOAT_SOFT_WIDE;
+  }
+  if (g_compile_fenv) {
+    widths |= IR_SOFT_FLOAT_FENV;
+  }
+  if (g_compile_fenv &&
+      !(extensions & (RISCV_EXT_F | RISCV_EXT_ZFINX)) != !g_compile_fenv_fcsr) {
+    fprintf(stderr, "Error: std/fenv could not tell whether the target has "
+                    "fcsr\n");
+    return 0;
+  }
+  riscv_set_dynamic_round(g_compile_fenv);
+  if (mtlc_target()->code_bits == 32) {
+    widths |= IR_SOFT_FLOAT_WORD32;
+  }
+  if (!riscv_ir_float_not(ir_program)) {
+    fprintf(stderr, "Error: RISC-V lowering failed: out of memory\n");
+    return 0;
+  }
+  if (!riscv_ir_vector_calls(ir_program, mtlc_target()->code_bits)) {
+    fprintf(stderr, "Error: RISC-V lowering failed: %s\n",
+            riscv_ir_vector_error());
+    return 0;
+  }
+  if (mtlc_target_riscv_float_abi() &&
+      !riscv_abi_adapt(ir_program, mtlc_target()->code_bits, extensions,
+                       mtlc_target_riscv_float_abi(), error, sizeof(error))) {
+    fprintf(stderr, "Error: RISC-V lowering failed: %s\n", error);
+    return 0;
+  }
+  if (!riscv_float_regs_note(ir_program, mtlc_target()->code_bits,
+                             extensions)) {
+    fprintf(stderr, "Error: RISC-V lowering failed: out of memory\n");
+    return 0;
+  }
+  if (ir_soft_float_legalize(ir_program, widths, error, sizeof(error))) {
+    return 1;
+  }
+  fprintf(stderr, "Error: RISC-V lowering failed: %s\n", error);
+  return 0;
+}
+
+static int compile_riscv_wants_lines(const CompilerOptions *options) {
+  return options->debug_mode || options->generate_debug_symbols ||
+         options->generate_line_mapping;
+}
+
+static int compile_riscv_count_ops(IRProgram *ir_program,
+                                   const CompilerOptions *options) {
+  if (options->profile_runtime_ops &&
+      !ir_profile_instrument_operation_counters(ir_program)) {
+    fprintf(stderr, "Error: Failed to instrument IR operation counters for "
+                    "runtime profiling\n");
+    return 0;
+  }
+  return 1;
+}
+
+static int compile_emit_riscv_linux(IRProgram *ir_program, ASTNode *program,
+                                    const CompilerOptions *options) {
+  char riscv_error[2048] = {0};
+  int library = !options->building_executable || options->shared_output;
+  riscv_set_ecall_linux(1);
+  if (options->elf_output) {
+    fprintf(stderr,
+            "Error: --emit-elf writes a bare-metal image as ELF, and %s "
+            "already writes ELF: build the executable with --build -o "
+            "<file>\n",
+            mtlc_target()->triple);
+    return 1;
+  }
+  if (options->flat_output) {
+    fprintf(stderr,
+            "Error: --emit-flat writes a bare-metal image, and %s is a hosted "
+            "target; write an object with -o <file>.o, or an executable with "
+            "--build\n",
+            mtlc_target()->triple);
+    return 1;
+  }
+  riscv_image_set(NULL, options->building_executable &&
+                            compile_riscv_wants_lines(options));
+  riscv_image_set_crash(compile_riscv_crash_report(options));
+  riscv_image_set_stack_map(options->stack_map);
+  if (options->crash_report_level &&
+      strcmp(options->crash_report_level, "full") != 0) {
+    fprintf(stderr,
+            "Error: --crash-report=%s is for a board image (riscv32-none or "
+            "riscv64-none with --board); %s has the full report\n",
+            options->crash_report_level, mtlc_target()->triple);
+    return 1;
+  }
+  if (library) {
+    riscv_hosted_keep_runtime_apart(ir_program);
+  }
+  riscv_hosted_share_modules(
+      ir_program, library || options->link_argument_count > 0
+                      ? options->input_filename
+                      : NULL);
+  if (!library &&
+      !riscv_hosted_thread_locals(
+          ir_program, (const char *const *)options->link_arguments,
+          options->link_argument_count)) {
+    fprintf(stderr, "Error: RISC-V lowering failed: the thread start of "
+                    "std/rt/linux_thread could not be given thread-local "
+                    "storage\n");
+    return 1;
+  }
+  if (options->safe && options->building_executable) {
+    int threaded = 0;
+    if (!riscv_hosted_reaches_thread(ir_program, &threaded)) {
+      fprintf(stderr, "Error: RISC-V lowering failed: out of memory\n");
+      return 1;
+    }
+    if (threaded) {
+      fprintf(stderr,
+              "Error: --safe on the %s target keeps one allocation map "
+              "and one call stack for the whole program, and this program "
+              "starts a thread; build it without --safe\n",
+              mtlc_target()->triple);
+      return 1;
+    }
+  }
+  if (!ir_console_stream(ir_program) ||
+      (!library && !riscv_hosted_lock_heap(ir_program)) ||
+      !riscv_hosted_system_calls(ir_program, mtlc_target()->code_bits)) {
+    fprintf(stderr, "Error: RISC-V lowering failed: out of memory\n");
+    return 1;
+  }
+  if (options->optimize && options->link_argument_count == 0 &&
+      !options->pie && !library && !options->export_dynamic &&
+      !ir_prune_unreached(ir_program, riscv_ir_call_aliases,
+                          riscv_ir_call_only_aliases, IR_PRUNE_UNREACHED)) {
+    fprintf(stderr, "Error: RISC-V lowering failed: out of memory\n");
+    return 1;
+  }
+  if (options->optimize && !compile_optimize_ir(ir_program, program, options)) {
+    return 1;
+  }
+  if (!compile_riscv_count_ops(ir_program, options)) {
+    return 1;
+  }
+  ir_program_drop_rewrite_rules(ir_program);
+  if (options->dump_ir) {
+    compile_dump_device_ir(ir_program, options->output_filename);
+  }
+  if (!compile_riscv_library_isa(options)) {
+    return 1;
+  }
+  if (!library &&
+      !riscv_hosted_c_names(ir_program, mtlc_target()->code_bits,
+                            (const char *const *)options->link_arguments,
+                            options->link_argument_count, riscv_error,
+                            sizeof(riscv_error))) {
+    fprintf(stderr, "Error: RISC-V link failed: %s\n", riscv_error);
+    return 1;
+  }
+  if (!compile_riscv_soft_float(ir_program)) {
+    return 1;
+  }
+  if (options->optimize &&
+      !riscv_ir_zero_locals(ir_program, mtlc_target()->code_bits)) {
+    fprintf(stderr, "Error: RISC-V lowering failed: out of memory\n");
+    return 1;
+  }
+  if (!riscv_hosted_write_object(
+          ir_program, options->output_filename, mtlc_target()->code_bits,
+          library && !options->shared_output ? RISCV_HOSTED_SPLIT : library,
+          options->pie, options->export_dynamic,
+          options->link_arguments, options->link_argument_count, riscv_error,
+          sizeof(riscv_error))) {
+    fprintf(stderr, "Error: RISC-V lowering failed: %s\n",
+            riscv_error[0] ? riscv_error : "unknown error");
+    return 1;
+  }
+  return compile_riscv_library_extras(program, options);
+}
+
+static int compile_emit_riscv_flat(IRProgram *ir_program, ASTNode *program,
+                                   const CompilerOptions *options,
+                                   const FlatLayout *layout, const char *path,
+                                   int optimize_ir) {
+  char riscv_error[512] = {0};
+  if (!ir_console_stream(ir_program)) {
+    fprintf(stderr, "Error: RISC-V lowering failed: out of memory\n");
+    return 0;
+  }
+  if (options->optimize &&
+      !ir_prune_unreached(ir_program, riscv_ir_call_aliases,
+                          riscv_ir_call_only_aliases,
+                          IR_PRUNE_UNREACHED)) {
+    fprintf(stderr, "Error: RISC-V lowering failed: out of memory\n");
+    return 0;
+  }
+  if (optimize_ir && !compile_optimize_ir(ir_program, program, options)) {
+    return 0;
+  }
+  if (!compile_riscv_count_ops(ir_program, options)) {
+    return 0;
+  }
+  ir_program_drop_rewrite_rules(ir_program);
+  if (options->dump_ir) {
+    compile_dump_device_ir(ir_program, options->flat_output);
+  }
+  if (!compile_riscv_soft_float(ir_program)) {
+    return 0;
+  }
+  if (options->optimize &&
+      !riscv_ir_zero_locals(ir_program, mtlc_target()->code_bits)) {
+    fprintf(stderr, "Error: RISC-V lowering failed: out of memory\n");
+    return 0;
+  }
+  if (!riscv_ir_write_flat_layout(ir_program, path, layout,
+                                  mtlc_target()->code_bits, riscv_error,
+                                  sizeof(riscv_error))) {
+    fprintf(stderr, "Error: RISC-V lowering failed: %s\n",
+            riscv_error[0] ? riscv_error : "unknown error");
+    return 0;
+  }
+  return 1;
+}
+
+#define COMPILE_RISCV_RIVALS 3
+
+static int compile_riscv_rivals_wanted(const CompilerOptions *options) {
+  return options->optimize && !options->riscv_rival && !options->dump_ir &&
+         !options->explain && !options->annotate_asm &&
+         !options->riscv_emit_profile_map &&
+         rm_objective_from_name(options->objective) == RM_OBJECTIVE_SIZE &&
+         !getenv("METTLE_RISCV_ONE_IMAGE");
+}
+
+#define COMPILE_RISCV_RIVAL_UNFINISHED 127
+
+static int compile_riscv_rival_run(const char *path, const char *elf,
+                                   int rival) {
+  const char **argv;
+  char *self = get_executable_path(g_compiler_argv[0]);
+  int used = 0;
+  int status = COMPILE_RISCV_RIVAL_UNFINISHED;
+  int k;
+  argv = (const char **)malloc(sizeof(*argv) * ((size_t)g_compiler_argc + 8u));
+  if (self && argv) {
+    argv[used++] = self;
+    for (k = 1; k < g_compiler_argc; k++) {
+      argv[used++] = g_compiler_argv[k];
+    }
+    argv[used++] = "--emit-flat";
+    argv[used++] = path;
+    if (elf) {
+      argv[used++] = "--emit-elf";
+      argv[used++] = elf;
+    }
+    argv[used++] = "--riscv-rival";
+    argv[used++] = rival == 1 ? "default" : rival == 2 ? "plain" : "unthreaded";
+    argv[used] = NULL;
+    status = mettle_run_process(self, argv);
+  }
+  free(argv);
+  free(self);
+  return status;
+}
+
+static long compile_riscv_image_extent(const char *path) {
+  FILE *f = fopen(path, "rb");
+  unsigned char chunk[4096];
+  long extent = 0;
+  long at = 0;
+  size_t got;
+  if (!f) {
+    return -1;
+  }
+  while ((got = fread(chunk, 1, sizeof(chunk), f)) > 0) {
+    size_t k;
+    for (k = 0; k < got; k++) {
+      extent = chunk[k] != 0 ? at + (long)k + 1 : extent;
+    }
+    at += (long)got;
+  }
+  fclose(f);
+  return extent;
+}
+
+static void compile_riscv_rival_names(const CompilerOptions *options, int k,
+                                      char *rival, char *rival_elf,
+                                      size_t size) {
+  snprintf(rival, size, "%s.rival%d", options->flat_output, k);
+  rival_elf[0] = '\0';
+  if (options->elf_output) {
+    snprintf(rival_elf, size, "%s.rival%d", options->elf_output, k);
+  }
+}
+
+static void compile_riscv_drop(const char *image, const char *elf) {
+  if (image[0]) {
+    remove(image);
+  }
+  if (elf[0]) {
+    remove(elf);
+  }
+}
+
+static int compile_riscv_take(const char *from, const char *to) {
+  return !from[0] || rename(from, to) == 0 ||
+         (remove(to) == 0 && rename(from, to) == 0);
+}
+
+static int compile_riscv_keep_smallest(const CompilerOptions *options) {
+  const char *path = options->flat_output;
+  char rival[4400];
+  char rival_elf[4400];
+  char winner[4400];
+  char winner_elf[4400];
+  long best = compile_riscv_image_extent(path);
+  int k;
+  winner[0] = '\0';
+  winner_elf[0] = '\0';
+  for (k = 1; k <= COMPILE_RISCV_RIVALS; k++) {
+    long extent;
+    int status;
+    compile_riscv_rival_names(options, k, rival, rival_elf, sizeof(rival));
+    status = compile_riscv_rival_run(rival, rival_elf[0] ? rival_elf : NULL,
+                                     k);
+    if (status >= COMPILE_RISCV_RIVAL_UNFINISHED) {
+      fprintf(stderr,
+              "Error: --objective size builds the image %d more ways and "
+              "keeps the smallest, and build %d did not finish (status %d); "
+              "the image kept would depend on that\n",
+              COMPILE_RISCV_RIVALS, k, status);
+      compile_riscv_drop(rival, rival_elf);
+      compile_riscv_drop(winner, winner_elf);
+      return 0;
+    }
+    extent = status == 0 ? compile_riscv_image_extent(rival) : -1;
+    if (extent < 0 || (best >= 0 && extent >= best)) {
+      compile_riscv_drop(rival, rival_elf);
+      continue;
+    }
+    compile_riscv_drop(winner, winner_elf);
+    best = extent;
+    snprintf(winner, sizeof(winner), "%s", rival);
+    snprintf(winner_elf, sizeof(winner_elf), "%s", rival_elf);
+  }
+  if (compile_riscv_take(winner, path) &&
+      (!options->elf_output || compile_riscv_take(winner_elf,
+                                                  options->elf_output))) {
+    return 1;
+  }
+  fprintf(stderr, "Error: could not write '%s'\n", path);
+  compile_riscv_drop(winner, winner_elf);
+  return 0;
+}
+
+static int compile_emit_riscv_variant(IRProgram *ir_program, ASTNode *program,
+                                      const CompilerOptions *options,
+                                      const FlatLayout *layout) {
+  CompilerOptions plain = *options;
+  if (!options->riscv_rival) {
+    return compile_emit_riscv_flat(ir_program, program, options, layout,
+                                   options->flat_output, options->optimize);
+  }
+  plain.objective = NULL;
+  rm_set_objective(RM_OBJECTIVE_BALANCED);
+  rm_set_rival(options->riscv_rival != 1);
+  return compile_emit_riscv_flat(ir_program, program, &plain, layout,
+                                 options->flat_output,
+                                 options->riscv_rival != 2);
+}
+
+static void compile_riscv_explain_flush(const CompilerOptions *options,
+                                        int ok) {
+  riscv_annotate_flush(ok);
+  if (ok && options->explain && options->optimize) {
+    riscv_explain_flush();
+  }
+  rv_facts_keep(0);
+  rv_facts_clear();
+}
+
+static int compile_riscv_pgo(IRProgram *ir_program,
+                             const CompilerOptions *options) {
+  char error[512] = {0};
+  if (options->pgo_gen && options->pgo_use) {
+    fprintf(stderr, "Error: --pgo-gen and --pgo-use are mutually exclusive\n");
+    return 0;
+  }
+  if (options->pgo_gen && compile_targets_bare_runtime() && !options->board) {
+    fprintf(stderr,
+            "Error: --pgo-gen on %s prints the counts on the board's "
+            "console at exit; add --board <name> (qemu-virt for QEMU's virt "
+            "machine)\n",
+            mtlc_target()->triple);
+    return 0;
+  }
+  if (compile_riscv_runtime_profile(options) &&
+      compile_targets_bare_runtime() && !options->board) {
+    fprintf(stderr,
+            "Error: the runtime profile on %s prints on the board's console "
+            "at exit; add --board <name> (qemu-virt for QEMU's virt machine "
+            "and rvsim)\n",
+            mtlc_target()->triple);
+    return 0;
+  }
+  if (compile_riscv_runtime_profile(options)) {
+    if (options->pgo_gen) {
+      fprintf(stderr, "Error: --pgo-gen and the runtime profile both count "
+                      "blocks on %s; build with one of them\n",
+              mtlc_target()->triple);
+      return 0;
+    }
+    if (!riscv_profile_instrument(ir_program, options->profile_blocks, error,
+                                  sizeof(error))) {
+      fprintf(stderr, "Error: Failed to instrument IR for the runtime "
+                      "profile: %s\n",
+              error);
+      return 0;
+    }
+  }
+  if (options->pgo_gen &&
+      !riscv_pgo_instrument(ir_program, error, sizeof(error))) {
+    fprintf(stderr, "Error: Failed to instrument IR for profile generation: "
+                    "%s\n",
+            error);
+    return 0;
+  }
+  if (options->pgo_use &&
+      !riscv_pgo_use(options->pgo_use, ir_program, error, sizeof(error))) {
+    fputs(error, stderr);
+    return 0;
+  }
+  return 1;
+}
+
+static int compile_board_core(const CompilerOptions *options) {
+  MtlcBoardDescription board;
+  char path[1024];
+  int core;
+  if (!options->board || !compile_board_path(options, path, sizeof(path)) ||
+      !compile_parse_board(path, &board)) {
+    return RISCV_CORE_GENERIC;
+  }
+  core = rm_core_from_name(board.core);
+  return core < 0 ? RISCV_CORE_GENERIC : core;
+}
+
+static int compile_riscv_set_crash(const CompilerOptions *options) {
+  static char map[4096];
+  int report = compile_riscv_crash_report(options);
+  int level = compile_riscv_crash_level(options);
+  if (options->crash_report_level &&
+      !compile_crash_level_named(options->crash_report_level)) {
+    fprintf(stderr,
+            "Error: --crash-report takes full, addresses or trap, not '%s'\n",
+            options->crash_report_level);
+    return 0;
+  }
+  if (level == 0) {
+    return 0;
+  }
+  if (report && level == 2 && options->flat_output) {
+    snprintf(map, sizeof(map), "%s.crash", options->flat_output);
+  }
+  riscv_image_set_crash(report && level != 3);
+  riscv_image_set_crash_level(!report || level == 1, report && level == 3,
+                              report && level == 2 && options->flat_output
+                                  ? map
+                                  : NULL);
+  return 1;
+}
+
+static int compile_emit_riscv(IRProgram *ir_program, ASTNode *program,
+                              const CompilerOptions *options) {
+  FlatLayout layout;
+  int ok;
+  rm_set_objective(rm_objective_from_name(options->objective));
+  rm_set_core(options->core ? rm_core_from_name(options->core)
+                            : compile_board_core(options));
+  rm_set_release(options->optimize);
+  if (options->riscv_profile && !options->riscv_profile_map) {
+    fprintf(stderr, "Error: --profile-use needs --profile-map <file>, the map "
+                    "written by --emit-profile-map for the profiled build\n");
+    return 1;
+  }
+  riscv_profile_set_map(options->riscv_emit_profile_map);
+  riscv_profile_set_use(options->riscv_profile, options->riscv_profile_map);
+  if (!compile_riscv_pgo(ir_program, options)) {
+    return 1;
+  }
+  rv_facts_keep(options->explain && options->optimize);
+  riscv_explain_set_build(options->board, options->safe);
+  if (mtlc_target_is_riscv_linux(mtlc_target())) {
+    ok = compile_emit_riscv_linux(ir_program, program, options);
+    compile_riscv_explain_flush(options, ok == 0);
+    return ok;
+  }
+  if (!options->flat_output && options->riscv_library) {
+    ok = compile_emit_riscv_linux(ir_program, program, options);
+    compile_riscv_explain_flush(options, ok == 0);
+    return ok;
+  }
+  if (!options->flat_output) {
+    fprintf(stderr,
+            "Error: the %s target emits a flat image only; add --emit-flat "
+            "<file> (and --board <name> or --image-base <addr>)\n",
+            mtlc_target()->triple);
+    return 1;
+  }
+  if (!compile_riscv_layout(options, &layout)) {
+    return 1;
+  }
+  riscv_image_set(options->elf_output, compile_riscv_wants_lines(options));
+  if (!compile_riscv_set_crash(options)) {
+    return 1;
+  }
+  ok = compile_emit_riscv_variant(ir_program, program, options, &layout);
+  if (ok && compile_riscv_rivals_wanted(options) &&
+      !compile_riscv_keep_smallest(options)) {
+    remove(options->flat_output);
+    ok = 0;
+  }
+  compile_riscv_explain_flush(options, ok);
+  if (!ok) {
+    return 1;
+  }
+  if (options->explain_view || options->explain_view_text) {
+    return 0;
+  }
+  fprintf(stderr, "Wrote %s '%s' at 0x%llx\n",
+          layout.container == FLAT_CONTAINER_UF2    ? "UF2 file"
+          : layout.container == FLAT_CONTAINER_IHEX ? "Intel HEX file"
+                                                    : "flat image",
+          options->flat_output, (unsigned long long)layout.load_base);
+  if (options->elf_output) {
+    fprintf(stderr, "Wrote ELF file '%s'\n", options->elf_output);
+  }
+  return 0;
+}
+
+static int backend_riscv_selected(const CompilerOptions *options) {
+  (void)options;
+  return compile_targets_riscv();
+}
+
+static int compile_has_regalloc_hook(const ASTNode *program) {
+  const Program *data = program ? (const Program *)program->data : NULL;
+  for (size_t i = 0; data && i < data->declaration_count; i++) {
+    const ASTNode *decl = data->declarations[i];
+    if (decl && decl->type == AST_FUNCTION_DECLARATION && decl->data &&
+        ((const FunctionDeclaration *)decl->data)->meta_role ==
+            META_ROLE_REGALLOC) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int compile_has_parallel_loop(const IRProgram *ir_program) {
+  size_t prefix = strlen(IR_PARALLEL_MARKER_PREFIX);
+  for (size_t f = 0; f < ir_program->function_count; f++) {
+    const IRFunction *fn = ir_program->functions[f];
+    for (size_t i = 0; fn && i < fn->instruction_count; i++) {
+      const IRInstruction *in = &fn->instructions[i];
+      if (in->op == IR_OP_NOP && in->text &&
+          strncmp(in->text, IR_PARALLEL_MARKER_PREFIX, prefix) == 0) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+static void compile_note_riscv_inert(const CompileContext *ctx) {
+  int bare = mtlc_target()->os == MTLC_TARGET_OS_NONE;
+  const struct {
+    int on;
+    const char *what;
+    const char *why;
+  } notes[] = {
+      {bare && compile_has_parallel_loop(ctx->ir_program), "@parallel",
+       "the loop runs on one thread"},
+      {compile_has_regalloc_hook(ctx->program), "@regalloc",
+       "the backend's own register allocator runs"},
+  };
+  for (size_t i = 0; i < sizeof(notes) / sizeof(notes[0]); i++) {
+    if (notes[i].on) {
+      fprintf(stderr, "Note: %s has no effect on %s yet: %s\n",
+              notes[i].what, mtlc_target()->triple, notes[i].why);
+    }
+  }
+}
+
+static int compile_refuse_riscv_flags(const CompilerOptions *o) {
+  int bare = mtlc_target()->os == MTLC_TARGET_OS_NONE;
+  const struct {
+    int on;
+    const char *what;
+    const char *why;
+  } refusals[] = {
+      {o->tracy, "--tracy",
+       "it links the Tracy client, a C++ library, and Mettle builds no C++ "
+       "for this target; --profile-runtime times each function instead"},
+      {o->debug_hooks, "--debug-hooks",
+       "the hooks talk to the debug adapter through the host runtime's named "
+       "pipe, which this target's runtime does not have; debug with -g and "
+       "gdb through QEMU or rvsim"},
+      {o->linker_mode == LINKER_MODE_GCC, "--linker gcc",
+       "Mettle's own RISC-V linker links every program for this target; "
+       "drop --linker or pass --linker internal"},
+      {o->linker_mode == LINKER_MODE_MSVC, "--linker msvc",
+       "Mettle's own RISC-V linker links every program for this target; "
+       "drop --linker or pass --linker internal"},
+      {o->native_heap, "--native-heap",
+       "it routes allocation through std/alloc on x86-64 and AArch64, and "
+       "every allocation on this target already goes through the runtime's "
+       "own heap"},
+      {o->check_deadlines, "--check-deadlines",
+       "the RISC-V runtime keeps no deadline counter, so the check would "
+       "never fire; --report-deadlines prints the proven cost of each path"},
+      {o->check_tasks, "--check-tasks",
+       "the RISC-V runtime has no check for a stack pointer handed to a "
+       "task"},
+      {bare && o->shared_output, "--shared",
+       "a flat image has no loader to load a shared library"},
+      {bare && o->export_dynamic, "--export-dynamic",
+       "a flat image has no loader and no dynamic symbol table"},
+      {bare && o->shared_library_count > 0, "-l",
+       "a flat image has no loader to load a shared library"},
+  };
+  for (size_t i = 0; i < sizeof(refusals) / sizeof(refusals[0]); i++) {
+    if (refusals[i].on) {
+      fprintf(stderr, "Error: %s does not apply to %s: %s\n",
+              refusals[i].what, mtlc_target()->triple, refusals[i].why);
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int backend_riscv_run(CompileContext *ctx) {
+  if (!compile_refuse_riscv_flags(ctx->options)) {
+    return 1;
+  }
+  if (ctx->machine_rules_pending) {
+    fprintf(stderr,
+            "Error: a rule over the Machine cannot be checked on %s: the "
+            "RISC-V backend gives rules no frame, spill or loop record to "
+            "read; take the rule out of this build\n",
+            mtlc_target()->triple);
+    return 1;
+  }
+  if (!ctx->options->riscv_rival) {
+    compile_note_riscv_inert(ctx);
+  }
+  if (!ctx->options->optimize && mtlc_target_is_riscv_linux(mtlc_target())) {
+    ir_note_parallel_loops_unverified(ctx->ir_program);
+  }
+  return compile_emit_riscv(ctx->ir_program, ctx->program, ctx->options);
+}
+
 static const MtlcBackend MTLC_BACKENDS[] = {
     {"PTX", MTLC_BACKEND_DEVICE, backend_ptx_selected, backend_ptx_run},
     {"SPIR-V", MTLC_BACKEND_DEVICE, backend_spirv_selected, backend_spirv_run},
     {"Metal", MTLC_BACKEND_DEVICE, backend_metal_selected, backend_metal_run},
     {"AArch64", MTLC_BACKEND_HOST, backend_arm64_selected, backend_arm64_run},
+    {"RISC-V", MTLC_BACKEND_HOST, backend_riscv_selected, backend_riscv_run},
 };
 
 #define MTLC_BACKEND_COUNT                                                     \
@@ -8839,7 +11307,12 @@ static int compile_stage_device_targets(CompileContext *ctx) {
   }
   backend = mtlc_backend_selected(ctx->options, MTLC_BACKEND_HOST);
   if (backend) {
-    return backend->run(ctx);
+    int result = backend->run(ctx);
+    if (result == 0 && compile_targets_riscv() &&
+        ctx->error_reporter->count > 0) {
+      error_reporter_print_errors(ctx->error_reporter);
+    }
+    return result;
   }
   return COMPILE_CONTINUE;
 }
@@ -9412,8 +11885,10 @@ void print_usage(const char *program_name) {
   printf("  --target <triple>   Compile for another machine: x86_64-windows,\n"
          "                      x86_64-linux, x86_64-none, aarch64-linux,\n"
          "                      aarch64-none, i386-none, i686-none,\n"
-         "                      i8086-none. The 16- and 32-bit targets emit a\n"
-         "                      flat image only (--emit-flat)\n");
+         "                      i8086-none, riscv64-none, riscv32-none,\n"
+         "                      riscv64-linux, riscv32-linux. The\n"
+         "                      16- and 32-bit targets and the RISC-V targets\n"
+         "                      emit a flat image only (--emit-flat)\n");
   printf("  --image-base <addr> Load address of the linked image, replacing "
          "the\n"
          "                      format's default (e.g. 0x7c00 for a boot "
@@ -9421,6 +11896,20 @@ void print_usage(const char *program_name) {
   printf("  --emit-flat <file>  Write a raw image with no object or executable\n"
          "                      container, laid out at --image-base. At 0x7c00\n"
          "                      it is padded to 512 bytes and signed 0x55AA\n");
+  printf("  --emit-elf <file>   RISC-V boards, beside --emit-flat: write the\n"
+         "                      same image as an ELF executable with its\n"
+         "                      symbols, and with -g its line and frame\n"
+         "                      information\n");
+  printf(
+      "  --emit-profile-map <file>\n"
+      "                      RISC-V: write where each branch and call of the\n"
+      "                      image is, keyed by function and branch number,\n"
+      "                      for a block-count profile of that image\n");
+  printf(
+      "  --profile-use <file> --profile-map <file>\n"
+      "                      RISC-V: take branch and call frequencies from a\n"
+      "                      block-count profile of the build that wrote the\n"
+      "                      map, in place of the static estimate\n");
   printf("  --emit-arm64        Emit a self-contained AArch64 Linux "
          "executable\n");
   printf("  --emit-arm64-obj    Emit an AArch64 relocatable object (link it "
@@ -9497,6 +11986,8 @@ void print_usage(const char *program_name) {
          "name on Windows\n");
   printf("  --export-dynamic    Publish the program's own symbols so a loaded "
          "library can bind them\n");
+  printf("  --pie               Position-independent executable "
+         "(riscv64-linux, riscv32-linux)\n");
   printf("  --dynamic-linker <path>\n");
   printf("                      Program loader for PT_INTERP (default "
          "%s)\n",
@@ -9592,6 +12083,10 @@ void print_usage(const char *program_name) {
          "                      executable. By default a fault names itself,\n"
          "                      its address and the function it happened in,\n"
          "                      for about 8 KB and no change to codegen\n");
+  printf("  --crash-report=<level> On a board: full (the default), addresses\n"
+         "                      (one line of hex words; `mettle\n"
+         "                      --decode-crash IMAGE` reads it back) or trap\n"
+         "                      (a failed check is ebreak, nothing printed)\n");
   printf("  --debug-format <fmt> Debug format: dwarf, stabs, or map (default: "
          "dwarf)\n");
   printf("  -O, --optimize      Enable optimizations (-O1/-O2/-O3/-Os the same; "
@@ -9617,6 +12112,29 @@ void print_usage(const char *program_name) {
          "prove in bounds (kept under --release)\n");
   printf("  --native-heap       Route new/malloc/calloc/realloc/free through "
          "the Mettle allocator (std/alloc)\n");
+  printf("  --board <name>      With riscv64-none or riscv32-none, compile "
+         "the board's console and\n"
+         "                      exit into the image (std/board/<name>; "
+         "qemu-virt for QEMU's virt)\n");
+  printf("  --isa <string>      With riscv64-none or riscv32-none, the "
+         "instruction set to emit,\n"
+         "                      e.g. rv32imac_zba_zbb (default: the board's, "
+         "else rv64imc / rv32imc)\n");
+  printf("  --abi <name>        With a RISC-V target, the calling convention: "
+         "ilp32 or lp64\n"
+         "                      (default), ilp32f, ilp32d, lp64f or lp64d "
+         "(floats in f registers)\n");
+  printf("  --objective <name>  With a RISC-V target, what --release optimizes "
+         "for: balanced\n"
+         "                      (default), size or speed\n");
+  printf("  --stack-check       With --board, refuse an image whose stack has "
+         "no proven bound\n");
+  printf("  --stack-map <file>  With a RISC-V image, write the proven stack "
+         "depth of each context\n");
+  printf("  --core <name>       With a RISC-V target, whose timing --release "
+         "estimates: generic\n"
+         "                      (default, or the board's `core`) or "
+         "hazard3 (the RP2350's)\n");
   printf("  --static            Accepted for compatibility; owned ELF builds are "
          "always static\n");
   printf("  --musl              Rejected; owned runtime builds never link musl\n");

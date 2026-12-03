@@ -1,0 +1,152 @@
+import "std/rt/linux";
+import "std/rt/crash_table";
+
+var g_mettle_crash_busy: int32 = 0;
+
+fn mettle_crash_enter(status: int32) {
+  if (g_mettle_crash_busy != 0) {
+    mettle_linux_exit(status);
+  }
+  g_mettle_crash_busy = 1;
+}
+
+export fn mettle_crash_putc(byte: uint8) {
+  var b: uint8 = byte;
+  mettle_linux_write_all((int64)2, &b, (int64)1);
+}
+
+export fn mettle_crash_resume_pc() -> uint64 {
+  return 0;
+}
+
+fn mettle_crash_store(at: uint8*, value: uint64) {
+  if (sizeof(rawptr) == 8) {
+    *(uint64*)at = value;
+  } else {
+    *(uint32*)at = (uint32)value;
+  }
+}
+
+@noinline fn mettle_crash_sigaction(signo: int64, action: rawptr) -> int64 {
+  return syscall((int64)134, signo, (int64)action, (int64)0, (int64)8);
+}
+
+fn mettle_crash_signal_name(signo: int32) -> cstring {
+  if (signo == 11) {
+    return "SIGSEGV";
+  }
+  if (signo == 7) {
+    return "SIGBUS";
+  }
+  if (signo == 4) {
+    return "SIGILL";
+  }
+  return "SIGFPE";
+}
+
+export fn mettle_crash_signal(signo: int32, info: uint8*, context: uint8*) {
+  mettle_crash_enter(128 + signo);
+  var w: int64 = (int64)sizeof(rawptr);
+  mettle_crash_put("Unhandled runtime signal ");
+  mettle_crash_decimal((uint32)signo);
+  mettle_crash_put(" (");
+  mettle_crash_put(mettle_crash_signal_name(signo));
+  mettle_crash_put(")\n");
+  if (signo == 11 || signo == 7) {
+    var address: uint64 = mettle_crash_word(info + w + 8);
+    mettle_crash_put("Faulting address: ");
+    mettle_crash_hex(address);
+    if (address == (uint64)0) {
+      mettle_crash_put("  (null pointer dereference)");
+    }
+    mettle_crash_put("\n");
+  }
+  var regs: uint8* = context + 176;
+  if (w == 4) {
+    regs = context + 160;
+  }
+  var pc: uint64 = mettle_crash_word(regs);
+  mettle_crash_put("Fault instruction: ");
+  mettle_crash_hex(pc);
+  mettle_crash_put("\n");
+  mettle_crash_fault_at(pc, mettle_crash_word(regs + 2 * w),
+                        mettle_crash_word(regs + w));
+  mettle_crash_report();
+  mettle_linux_exit(128 + signo);
+}
+
+export fn mettle_crash_install() {
+  var action: uint8[32];
+  var w: int64 = (int64)sizeof(rawptr);
+  var i: int64 = 0;
+  while (i < 32) {
+    action[i] = (uint8)0;
+    i = i + 1;
+  }
+  mettle_crash_store(&action[0], (uint64)(rawptr)&mettle_crash_signal);
+  mettle_crash_store(&action[0] + w, (uint64)0x80000004);
+  mettle_crash_sigaction((int64)11, (rawptr)&action[0]);
+  mettle_crash_sigaction((int64)7, (rawptr)&action[0]);
+  mettle_crash_sigaction((int64)4, (rawptr)&action[0]);
+  mettle_crash_sigaction((int64)8, (rawptr)&action[0]);
+}
+
+@naked export fn mettle_crash_start() {
+  asm {
+    mv s1, sp
+    andi sp, sp, -16
+    call mettle_crash_install
+    mv sp, s1
+    j _start
+  }
+}
+
+fn mettle_linux_complain(text: cstring) {
+  mettle_linux_write_all((int64)2, (uint8*)text, mettle_linux_strlen(text));
+}
+
+export fn mettle_crash_panic(message: rawptr, length: uint64) {
+  mettle_linux_complain("panic: ");
+  mettle_linux_write_all((int64)2, (uint8*)message, (int64)length);
+  mettle_linux_complain("\n");
+  mettle_crash_enter(1);
+  mettle_crash_here();
+  mettle_crash_skip_runtime();
+  mettle_crash_report();
+  mettle_linux_exit(1);
+}
+
+export fn mettle_crash_trap_ex(kind: uint32, message: cstring, first: uint64,
+                               second: uint64) {
+  if (kind == (uint32)5) {
+    mettle_linux_complain("Fatal error: integer divide by zero\n");
+  } else if (message != 0) {
+    mettle_linux_puts(message);
+  }
+  mettle_crash_enter(1);
+  mettle_crash_here();
+  mettle_crash_skip_runtime();
+  mettle_crash_report();
+  if (kind == (uint32)5) {
+    mettle_linux_exit(136);
+  }
+  mettle_linux_exit(1);
+}
+
+export fn mettle_crash_check_at(pc: rawptr, sp: rawptr, ra: rawptr,
+                                kind: int32) {
+  if (kind == 1) {
+    mettle_linux_puts("Fatal error: null pointer dereference");
+  } else if (kind == 3) {
+    mettle_linux_complain("Fatal error: integer divide by zero\n");
+  } else {
+    mettle_linux_puts("Fatal error: array index out of bounds");
+  }
+  mettle_crash_enter(1);
+  mettle_crash_site_at(pc, sp, ra);
+  mettle_crash_report();
+  if (kind == 3) {
+    mettle_linux_exit(136);
+  }
+  mettle_linux_exit(1);
+}

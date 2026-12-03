@@ -21,7 +21,7 @@
 <p class="lede">Reported by <code>--explain</code> after a verdict.</p>
 <pre><code>mettle explain scalar-target</code></pre>
 
-<p>The build targets AArch64. Mettle&#x27;s loop vectorizers write x86-64 SSE and AVX2, and the AArch64 backend has no NEON code generation, so every loop runs as scalar AArch64 code. The target-neutral optimizer still runs: inlining, invariant code motion, strength reduction and the SSA passes.</p>
+<p>The build targets AArch64 or RISC-V. Mettle&#x27;s loop vectorizers write x86-64 SSE and AVX2. The AArch64 backend has no NEON code generation and the RISC-V backend no V code generation, so every loop runs as scalar code. The target-neutral optimizer still runs: inlining, invariant code motion, strength reduction and the SSA passes.</p>
 <p>An @simd! loop fails the build on this target for the same reason. Build the same file for x86_64 with --explain to see whether its vectorizers take the loop.</p>
 
 <h2>Related</h2>

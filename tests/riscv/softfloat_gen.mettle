@@ -1,0 +1,218 @@
+export fn sf_mix(x: uint64) -> uint64 {
+  var z: uint64 = x + (uint64)0x9E3779B97F4A7C15;
+  z = (z ^ (z >> 30)) * (uint64)0xBF58476D1CE4E5B9;
+  z = (z ^ (z >> 27)) * (uint64)0x94D049BB133111EB;
+  return z ^ (z >> 31);
+}
+
+export fn sf_rand(stream: uint64, index: uint64) -> uint64 {
+  return sf_mix(sf_mix(stream * (uint64)0xD6E8FEB86659FD93 + (uint64)1) ^
+                (index * (uint64)0x9E3779B97F4A7C15));
+}
+
+export fn sf_edge64(i: uint64) -> uint64 {
+  var k: uint64 = i % (uint64)24;
+  var sign: uint64 = ((i / (uint64)24) & (uint64)1) << 63;
+  var v: uint64 = 0;
+  if (k == (uint64)0) { v = (uint64)0; }
+  if (k == (uint64)1) { v = (uint64)1; }
+  if (k == (uint64)2) { v = (uint64)2; }
+  if (k == (uint64)3) { v = (uint64)0x000FFFFFFFFFFFFF; }
+  if (k == (uint64)4) { v = (uint64)0x0010000000000000; }
+  if (k == (uint64)5) { v = (uint64)0x0010000000000001; }
+  if (k == (uint64)6) { v = (uint64)0x001FFFFFFFFFFFFF; }
+  if (k == (uint64)7) { v = (uint64)0x3FE0000000000000; }
+  if (k == (uint64)8) { v = (uint64)0x3FEFFFFFFFFFFFFF; }
+  if (k == (uint64)9) { v = (uint64)0x3FF0000000000000; }
+  if (k == (uint64)10) { v = (uint64)0x3FF0000000000001; }
+  if (k == (uint64)11) { v = (uint64)0x3FF8000000000000; }
+  if (k == (uint64)12) { v = (uint64)0x4000000000000000; }
+  if (k == (uint64)13) { v = (uint64)0x4008000000000000; }
+  if (k == (uint64)14) { v = (uint64)0x433FFFFFFFFFFFFF; }
+  if (k == (uint64)15) { v = (uint64)0x4340000000000000; }
+  if (k == (uint64)16) { v = (uint64)0x43E0000000000000; }
+  if (k == (uint64)17) { v = (uint64)0x43F0000000000000; }
+  if (k == (uint64)18) { v = (uint64)0x7FE0000000000000; }
+  if (k == (uint64)19) { v = (uint64)0x7FEFFFFFFFFFFFFF; }
+  if (k == (uint64)20) { v = (uint64)0x7FF0000000000000; }
+  if (k == (uint64)21) { v = (uint64)0x7FF8000000000000; }
+  if (k == (uint64)22) { v = (uint64)0x7FF0000000000001; }
+  if (k == (uint64)23) { v = (uint64)0x3CA0000000000000; }
+  return v | sign;
+}
+
+export fn sf_edge32(i: uint64) -> uint32 {
+  var k: uint64 = i % (uint64)24;
+  var sign: uint32 = (uint32)((i / (uint64)24) & (uint64)1) << 31;
+  var v: uint32 = 0;
+  if (k == (uint64)0) { v = (uint32)0; }
+  if (k == (uint64)1) { v = (uint32)1; }
+  if (k == (uint64)2) { v = (uint32)2; }
+  if (k == (uint64)3) { v = (uint32)0x007FFFFF; }
+  if (k == (uint64)4) { v = (uint32)0x00800000; }
+  if (k == (uint64)5) { v = (uint32)0x00800001; }
+  if (k == (uint64)6) { v = (uint32)0x00FFFFFF; }
+  if (k == (uint64)7) { v = (uint32)0x3F000000; }
+  if (k == (uint64)8) { v = (uint32)0x3F7FFFFF; }
+  if (k == (uint64)9) { v = (uint32)0x3F800000; }
+  if (k == (uint64)10) { v = (uint32)0x3F800001; }
+  if (k == (uint64)11) { v = (uint32)0x3FC00000; }
+  if (k == (uint64)12) { v = (uint32)0x40000000; }
+  if (k == (uint64)13) { v = (uint32)0x40400000; }
+  if (k == (uint64)14) { v = (uint32)0x4B7FFFFF; }
+  if (k == (uint64)15) { v = (uint32)0x4B800000; }
+  if (k == (uint64)16) { v = (uint32)0x5F000000; }
+  if (k == (uint64)17) { v = (uint32)0x5F800000; }
+  if (k == (uint64)18) { v = (uint32)0x7F000000; }
+  if (k == (uint64)19) { v = (uint32)0x7F7FFFFF; }
+  if (k == (uint64)20) { v = (uint32)0x7F800000; }
+  if (k == (uint64)21) { v = (uint32)0x7FC00000; }
+  if (k == (uint64)22) { v = (uint32)0x7F800001; }
+  if (k == (uint64)23) { v = (uint32)0x33000000; }
+  return v | sign;
+}
+
+export fn sf_boundary(r: uint64, width: uint64) -> uint64 {
+  var mask: uint64 = ((uint64)1 << width) - (uint64)1;
+  var f: uint64 = (r >> 8) & mask;
+  var at: uint64 = ((r >> 3) & (uint64)31) % width;
+  var low: uint64 = ((uint64)1 << at) - (uint64)1;
+  var kind: uint64 = r & (uint64)7;
+  f = f & ~(low | ((uint64)1 << at));
+  if (kind == (uint64)0) { return f | ((uint64)1 << at); }
+  if (kind == (uint64)1) { return f | low; }
+  if (kind == (uint64)2) { return f | ((uint64)1 << at) | (uint64)1; }
+  if (kind == (uint64)3) { return mask & ~low; }
+  if (kind == (uint64)4) { return (uint64)1 << at; }
+  if (kind == (uint64)5) { return f; }
+  if (kind == (uint64)6) { return mask; }
+  return (r >> 8) & mask;
+}
+
+export fn sf_bits64(stream: uint64, index: uint64) -> uint64 {
+  var r: uint64 = sf_rand(stream, index);
+  var s: uint64 = sf_rand(stream + (uint64)0x51ED270B, index);
+  var kind: uint64 = r & (uint64)15;
+  var sign: uint64 = ((r >> 4) & (uint64)1) << 63;
+  var frac: uint64 = sf_boundary(s, (uint64)52);
+  if (kind == (uint64)0) { return sf_edge64(r >> 8); }
+  if (kind <= (uint64)3) { return s; }
+  if (kind <= (uint64)7) {
+    return sign | (((uint64)1016 + ((r >> 8) & (uint64)15)) << 52) | frac;
+  }
+  if (kind == (uint64)8) {
+    return sign | (((r >> 8) & (uint64)3) << 52) | frac;
+  }
+  if (kind == (uint64)9) {
+    return sign | (((uint64)2043 + ((r >> 8) & (uint64)3)) << 52) | frac;
+  }
+  if (kind == (uint64)10) {
+    return sign | (((uint64)1023 + ((r >> 8) % (uint64)66)) << 52) | frac;
+  }
+  if (kind == (uint64)11) {
+    return sign | (((uint64)1023 + ((r >> 8) % (uint64)66)) << 52) |
+           (s & (uint64)0x000FFFFFFFFFFFFF);
+  }
+  if (kind == (uint64)12) {
+    return sign | (((uint64)896 + ((r >> 8) % (uint64)260)) << 52) | frac;
+  }
+  return sign | (((r >> 8) % (uint64)2047) << 52) | frac;
+}
+
+export fn sf_bits32(stream: uint64, index: uint64) -> uint32 {
+  var r: uint64 = sf_rand(stream, index);
+  var s: uint64 = sf_rand(stream + (uint64)0x51ED270B, index);
+  var kind: uint64 = r & (uint64)15;
+  var sign: uint32 = (uint32)((r >> 4) & (uint64)1) << 31;
+  var frac: uint32 = (uint32)sf_boundary(s, (uint64)23);
+  if (kind == (uint64)0) { return sf_edge32(r >> 8); }
+  if (kind <= (uint64)3) { return (uint32)s; }
+  if (kind <= (uint64)7) {
+    return sign | (((uint32)120 + (uint32)((r >> 8)
+                                           & (uint64)15)) << 23) | frac;
+  }
+  if (kind == (uint64)8) {
+    return sign | ((uint32)((r >> 8) & (uint64)3) << 23) | frac;
+  }
+  if (kind == (uint64)9) {
+    return sign | (((uint32)251 + (uint32)((r >> 8) & (uint64)3)) << 23) | frac;
+  }
+  if (kind == (uint64)10) {
+    return sign | (((uint32)127
+                    + (uint32)((r >> 8) % (uint64)66)) << 23) | frac;
+  }
+  if (kind == (uint64)11) {
+    return sign | (((uint32)127 + (uint32)((r >> 8) % (uint64)66)) << 23) |
+           ((uint32)s & (uint32)0x007FFFFF);
+  }
+  if (kind == (uint64)12) {
+    return sign | (((uint32)100
+                    + (uint32)((r >> 8) % (uint64)56)) << 23) | frac;
+  }
+  return sign | ((uint32)((r >> 8) % (uint64)255) << 23) | frac;
+}
+
+export fn sf_near64(a: uint64, stream: uint64, index: uint64) -> uint64 {
+  var r: uint64 = sf_rand(stream + (uint64)0x2545F491, index);
+  var kind: uint64 = r & (uint64)7;
+  var e: uint64 = (a >> 52) & (uint64)2047;
+  var d: uint64 = (r >> 8) & (uint64)7;
+  if (kind == (uint64)0) { return a; }
+  if (kind == (uint64)1) { return a ^ (uint64)0x8000000000000000; }
+  if (kind == (uint64)2) { return a + (uint64)1 + ((r >> 16) & (uint64)3); }
+  if (kind == (uint64)3) { return (a - (uint64)1 - ((r >> 16) & (uint64)3)) ^
+                                  (((r >> 20) & (uint64)1) << 63); }
+  if (kind <= (uint64)5) {
+    if (e + d < (uint64)2047) { e = e + d; }
+  } else {
+    if (e > d) { e = e - d; }
+  }
+  return ((a & (uint64)0x000FFFFFFFFFFFFF) | (e << 52)) ^
+         ((a & (uint64)0x8000000000000000) ^ (((r >> 21) & (uint64)1) << 63));
+}
+
+export fn sf_near32(a: uint32, stream: uint64, index: uint64) -> uint32 {
+  var r: uint64 = sf_rand(stream + (uint64)0x2545F491, index);
+  var kind: uint64 = r & (uint64)7;
+  var e: uint32 = (a >> 23) & (uint32)255;
+  var d: uint32 = (uint32)((r >> 8) & (uint64)7);
+  if (kind == (uint64)0) { return a; }
+  if (kind == (uint64)1) { return a ^ (uint32)0x80000000; }
+  if (kind == (uint64)2) {
+    return a + (uint32)1 + (uint32)((r >> 16) & (uint64)3);
+  }
+  if (kind == (uint64)3) { return (a - (uint32)1 - (uint32)((r >> 16) & (uint64)3)) ^
+                                  ((uint32)((r >> 20) & (uint64)1) << 31); }
+  if (kind <= (uint64)5) {
+    if (e + d < (uint32)255) { e = e + d; }
+  } else {
+    if (e > d) { e = e - d; }
+  }
+  return ((a & (uint32)0x007FFFFF) | (e << 23)) ^
+         ((a & (uint32)0x80000000) ^ ((uint32)((r >> 21) & (uint64)1) << 31));
+}
+
+export fn sf_int64(stream: uint64, index: uint64) -> uint64 {
+  var r: uint64 = sf_rand(stream, index);
+  var s: uint64 = sf_rand(stream + (uint64)0x51ED270B, index);
+  var kind: uint64 = r & (uint64)7;
+  var top: uint64 = (r >> 8) & (uint64)63;
+  var v: uint64 = (uint64)1 << top;
+  if (kind == (uint64)0) { return s; }
+  if (kind == (uint64)1) { return s >> top; }
+  if (kind == (uint64)2) { return v + (s & (uint64)3) - (uint64)1; }
+  if (kind == (uint64)3) { return (uint64)0 - (s >> top); }
+  if (top >= (uint64)24) {
+    var width: uint64 = top;
+    if (width > (uint64)52) { width = (uint64)52; }
+    v = v | (sf_boundary(s, width) << (top - width));
+    if ((kind & (uint64)1) != (uint64)0 && top >= (uint64)30) {
+      v = (v & ~(((uint64)1 << (top - (uint64)23)) - (uint64)1)) |
+          (sf_boundary(s >> 7, (uint64)6) << (top - (uint64)29));
+    }
+  } else {
+    v = v | (s & (v - (uint64)1));
+  }
+  if ((kind & (uint64)2) != (uint64)0) { return (uint64)0 - v; }
+  return v;
+}

@@ -1,0 +1,23 @@
+import "std/io";
+
+@noinline fn widen(n: int64) -> int64 { return n + 1; }
+
+fn quiet(x: int32) -> int64 {
+  var r: int32 = 0;
+  asm {
+    lw t0, {x}
+    addi t0, t0, 1
+    sw t0, {r}
+  }
+  return widen(1099511627776 + (int64)r);
+}
+
+fn main() -> int32 {
+  var small: int64 = widen(9) + widen(3);
+  var big: int64 = quiet(5);
+  var top: int64 = big / 1048576;
+  var low: int64 = big % 1048576;
+  println("small {small}");
+  println("top {top} low {low}");
+  return 0;
+}

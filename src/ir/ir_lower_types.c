@@ -1,4 +1,5 @@
 #include "ir_lowering_internal.h"
+#include "codegen/target.h"
 #include "frontend/mtlc_frontend.h"
 #include <limits.h>
 
@@ -198,7 +199,7 @@ int ir_build_slice_operand_from_array(IRLoweringContext *context,
   store.location = location;
   store.dest = ir_clone_operand_local(&slice_address);
   store.lhs = array_address;
-  store.rhs = ir_operand_int(8);
+  ir_access_set_pointer_width(&store);
   if (!ir_emit(context, function, &store)) {
     ir_operand_destroy(&store.dest);
     ir_operand_destroy(&array_address);
@@ -375,7 +376,7 @@ int ir_string_operand_fields(IRLoweringContext *context, IRFunction *function,
   load_chars.location = location;
   load_chars.dest = *out_chars;
   load_chars.lhs = address;
-  load_chars.rhs = ir_operand_int(8);
+  ir_access_set_pointer_width(&load_chars);
   IRInstruction offset = {0};
   offset.op = IR_OP_BINARY;
   offset.location = location;
@@ -420,7 +421,7 @@ int ir_coerce_string_operand_to_cstring(IRLoweringContext *context,
   load_chars.location = location;
   load_chars.dest = destination;
   load_chars.lhs = *value;
-  load_chars.rhs = ir_operand_int(8);
+  ir_access_set_pointer_width(&load_chars);
   if (!ir_emit(context, function, &load_chars)) {
     ir_operand_destroy(&destination);
     return 0;
@@ -617,6 +618,31 @@ void ir_load_apply_unsigned(IRInstruction *load, Type *loaded_type) {
       loaded_type->kind == TYPE_UINT32 || loaded_type->kind == TYPE_UINT64 ||
       loaded_type->kind == TYPE_CHAR || loaded_type->kind == TYPE_BOOL) {
     load->is_unsigned = 1;
+  }
+  ir_load_apply_pointer_unsigned(load, loaded_type);
+}
+
+void ir_load_apply_pointer_unsigned(IRInstruction *load,
+                                    const Type *loaded_type) {
+  if (!load || !loaded_type || mtlc_target_pointer_bytes() >= 8) {
+    return;
+  }
+  if (loaded_type->kind == TYPE_POINTER ||
+      loaded_type->kind == TYPE_FUNCTION_POINTER) {
+    load->is_unsigned = 1;
+  }
+  if (loaded_type->kind == TYPE_FUNCTION_POINTER && !load->value_type) {
+    load->value_type = mtlc_type_from_frontend(loaded_type);
+  }
+}
+
+void ir_access_set_pointer_width(IRInstruction *access) {
+  if (!access) {
+    return;
+  }
+  access->rhs = ir_operand_int((long long)mtlc_target_pointer_bytes());
+  if (access->op == IR_OP_LOAD && mtlc_target_pointer_bytes() < 8) {
+    access->is_unsigned = 1;
   }
 }
 

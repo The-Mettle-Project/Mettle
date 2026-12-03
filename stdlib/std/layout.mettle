@@ -164,14 +164,14 @@ export fn tag_bits_in_pointer(t: TypeInfo, l: Layout, pointer: string,
   }
   for i in 0..out.places.length {
     if (out.places[i].field == pointer) {
-      out.places[i].word = 8;
+      out.places[i].word = sizeof(int8*);
       out.places[i].bit = bits;
-      out.places[i].width = 64 - bits;
+      out.places[i].width = sizeof(int8*[8]) - bits;
       out.places[i].scale = bits;
     }
     if (out.places[i].field == tag) {
       out.places[i].offset = word_offset;
-      out.places[i].word = 8;
+      out.places[i].word = sizeof(int8*);
       out.places[i].bit = 0;
       out.places[i].width = bits;
       out.places[i].scale = 0;
@@ -198,7 +198,7 @@ fn parse_small(text: string) -> int64 {
   for i in 0..out.places.length {
     var f: FieldInfo = layout_field(t, out.places[i].field);
     var taken: int64 = f.size;
-    if (out.places[i].width > 0) { taken = 8; }
+    if (out.places[i].width > 0) { taken = sizeof(int8*); }
     if (out.places[i].offset + taken > end) { end = out.places[i].offset + taken; }
   }
   out.regions[0].stride = align_to(end, out.regions[0].align);

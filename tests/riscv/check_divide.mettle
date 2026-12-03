@@ -1,0 +1,89 @@
+import "std/io";
+
+var g_zero: volatile int32 = 0;
+var g_wide: volatile int32 = 256;
+
+@noinline fn d8(a: int8, b: int8) -> int8 {
+  return a / b;
+}
+
+@noinline fn r16(a: uint16, b: uint16) -> uint16 {
+  return a % b;
+}
+
+@noinline fn d32(a: int32, b: int32) -> int32 {
+  return a / b;
+}
+
+@noinline fn r32(a: uint32, b: uint32) -> uint32 {
+  return a % b;
+}
+
+@noinline fn d64(a: int64, b: int64) -> int64 {
+  return a / b;
+}
+
+@noinline fn r64(a: uint64, b: uint64) -> uint64 {
+  return a % b;
+}
+
+@noinline fn narrow8(a: int8, k: int32) -> int8 {
+  var b: int8 = (int8)(k * 3);
+  return a / b;
+}
+
+@noinline fn narrow16(a: uint16, k: int32) -> uint16 {
+  var b: uint16 = (uint16)(k * 256);
+  return a % b;
+}
+
+@noinline fn sweep(top: int32, stop: int32) -> int32 {
+  var sum: int32 = 0;
+  var i: int32 = top;
+  while (i > stop) {
+    sum = sum + 1000 / i;
+    i = i - 1;
+  }
+  return sum;
+}
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  var min32: int32 = (int32)-2147483647 - 1;
+  var min64: int64 = (int64)-9223372036854775807 - (int64)1;
+  var pick: int32 = 0;
+  var z: int32 = g_zero;
+  println("{d8((int8)-128, (int8)-1)} {d32(min32, -1)} {d64(min64, -1)}");
+  println("{r16((uint16)65535, (uint16)7)} {r32((uint32)4000000000, 9)}");
+  println("{r64((uint64)18000000000000000000, (uint64)1000000007)}");
+  println("{d64(min64, 7)} {sweep(z + 5, z)}");
+  println("{narrow8((int8)-100, g_wide + 1)} {narrow16((uint16)1000, 3)}");
+  if (argc > 1) {
+    pick = (int32)argv[1][0] - 48;
+  }
+  println("dividing by zero");
+  if (pick == 1) {
+    return (int32)d8((int8)7, (int8)z);
+  }
+  if (pick == 2) {
+    return (int32)r16((uint16)7, (uint16)z);
+  }
+  if (pick == 3) {
+    return d32(7, z);
+  }
+  if (pick == 4) {
+    return (int32)r32((uint32)7, (uint32)z);
+  }
+  if (pick == 5) {
+    return (int32)r64((uint64)7, (uint64)z);
+  }
+  if (pick == 6) {
+    return sweep(z + 3, z - 1);
+  }
+  if (pick == 7) {
+    return (int32)narrow8((int8)7, g_wide);
+  }
+  if (pick == 8) {
+    return (int32)narrow16((uint16)7, g_wide);
+  }
+  return (int32)d64((int64)7, (int64)z);
+}

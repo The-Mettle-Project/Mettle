@@ -1,0 +1,187 @@
+import "std/linux_sys";
+
+fn dir_cstr_len(s: cstring) -> int64 {
+  var p: uint8* = (uint8*)s;
+  var n: int64 = 0;
+  while (p[n] != (uint8)0) {
+    n = n + 1;
+  }
+  return n;
+}
+
+fn dir_is_directory(path: cstring) -> int32 {
+  var st: int64[18];
+  if (path == 0) {
+    return 0;
+  }
+  var r: int64 = syscall(LINUX_SYS_NEWFSTATAT, -100, path, &st[0], 0);
+  if (r < 0) {
+    return 0;
+  }
+  var mode: uint32 = *(uint32*)((uint8*)&st[0] + LINUX_STAT_MODE_AT);
+  if ((mode & (uint32)0xF000) == (uint32)0x4000) {
+    return 1;
+  }
+  return 0;
+}
+
+export fn mettle_dir_exists(path: cstring) -> int32 {
+  return dir_is_directory(path);
+}
+
+export fn mettle_dir_create(path: cstring) -> int32 {
+  if (syscall(LINUX_SYS_MKDIRAT, -100, path, 493) < 0) {
+    return -1;
+  }
+  return 0;
+}
+
+export fn mettle_file_exists(path: cstring) -> int32 {
+  if (path == 0 || syscall(48, -100, path, 0, 0) < 0) {
+    return 0;
+  }
+  if (dir_is_directory(path) != 0) {
+    return 0;
+  }
+  return 1;
+}
+
+export fn mettle_getcwd(buf: cstring, size: int32) -> int32 {
+  if (buf == 0 || size <= 0 || syscall(LINUX_SYS_GETCWD, buf, size) < 0) {
+    return -1;
+  }
+  return 0;
+}
+
+fn dir_is_markdown(name: uint8*, n: int64) -> bool {
+  if (n < 3 || name[n - 3] != (uint8)46) {
+    return false;
+  }
+  var m: uint8 = name[n - 2] | (uint8)32;
+  var d: uint8 = name[n - 1] | (uint8)32;
+  return m == (uint8)109 && d == (uint8)100;
+}
+
+fn dir_join(out: uint8*, cap: int64, head: uint8*, head_n: int64, name: uint8*,
+            name_n: int64) -> int64 {
+  var at: int64 = 0;
+  if (head_n + name_n + 2 > cap) {
+    return -1;
+  }
+  var i: int64 = 0;
+  while (i < head_n) {
+    out[at] = head[i];
+    at = at + 1;
+    i = i + 1;
+  }
+  if (head_n > 0) {
+    out[at] = (uint8)47;
+    at = at + 1;
+  }
+  i = 0;
+  while (i < name_n) {
+    out[at] = name[i];
+    at = at + 1;
+    i = i + 1;
+  }
+  out[at] = (uint8)0;
+  return at;
+}
+
+fn dir_scan(root: uint8*, root_n: int64, prefix: uint8*, prefix_n: int64,
+            paths: uint8*, cap: int32, used: int32*, count: int32*,
+            limit: int32) {
+  if (*count >= limit) {
+    return;
+  }
+  var fd: int64 = syscall(LINUX_SYS_OPENAT, -100, root, 0x90000, 0);
+  if (fd < 0) {
+    return;
+  }
+  var buf: uint8[4096];
+  var full: uint8[4096];
+  var rel: uint8[4096];
+  var done: bool = false;
+  while (!done && *count < limit) {
+    var got: int64 = syscall(LINUX_SYS_GETDENTS64, fd, &buf[0], 4096);
+    if (got <= 0) {
+      done = true;
+    }
+    var at: int64 = 0;
+    while (!done && at < got && *count < limit) {
+      var rec: uint8* = &buf[0] + at;
+      var reclen: int64 = (int64)*(uint16*)(rec + 16);
+      var kind: uint8 = rec[18];
+      var name: uint8* = rec + 19;
+      var name_n: int64 = dir_cstr_len((cstring)name);
+      var dot: bool = name_n == 1 && name[0] == (uint8)46;
+      var dotdot: bool = name_n == 2 && name[0] == (uint8)46 &&
+                         name[1] == (uint8)46;
+      if (!dot && !dotdot) {
+        var full_n: int64 = dir_join(&full[0], 4096, root, root_n, name,
+                                     name_n);
+        var rel_n: int64 = dir_join(&rel[0], 4096, prefix, prefix_n, name,
+                                    name_n);
+        if (full_n > 0 && rel_n > 0) {
+          var is_dir: bool = kind == (uint8)4 ||
+                             (kind == (uint8)0 &&
+                              dir_is_directory((cstring)&full[0]) != 0);
+          if (is_dir) {
+            dir_scan(&full[0], full_n, &rel[0], rel_n, paths, cap, used,
+                     count, limit);
+          } else if ((kind == (uint8)8 || kind == (uint8)0) &&
+                     dir_is_markdown(name, name_n) &&
+                     (int64)*used + rel_n + 1 <= (int64)cap) {
+            var i: int64 = 0;
+            while (i <= rel_n) {
+              paths[(int64)*used + i] = rel[i];
+              i = i + 1;
+            }
+            *used = *used + (int32)rel_n + 1;
+            *count = *count + 1;
+          }
+        }
+      }
+      at = at + reclen;
+    }
+  }
+  syscall(LINUX_SYS_CLOSE, fd);
+}
+
+export fn mettle_dir_list_md_files(root_dir: cstring, paths_buf: cstring,
+                                   paths_size: int32,
+                                   max_files: int32) -> int32 {
+  var used: int32 = 0;
+  var count: int32 = 0;
+  if (root_dir == 0 || paths_buf == 0 || paths_size <= 1 || max_files <= 0 ||
+      dir_is_directory(root_dir) == 0) {
+    return 0;
+  }
+  var paths: uint8* = (uint8*)paths_buf;
+  paths[0] = (uint8)0;
+  var empty: uint8 = 0;
+  dir_scan((uint8*)root_dir, dir_cstr_len(root_dir), &empty, 0, paths,
+           paths_size, &used, &count, max_files);
+  return count;
+}
+
+export fn dir_exists(path: cstring) -> int32 {
+  return mettle_dir_exists(path);
+}
+
+export fn dir_create(path: cstring) -> int32 {
+  return mettle_dir_create(path);
+}
+
+export fn file_exists(path: cstring) -> int32 {
+  return mettle_file_exists(path);
+}
+
+export fn getcwd(buf: cstring, size: int32) -> int32 {
+  return mettle_getcwd(buf, size);
+}
+
+export fn dir_list_md_files(root_dir: cstring, paths_buf: cstring,
+                            paths_size: int32, max_files: int32) -> int32 {
+  return mettle_dir_list_md_files(root_dir, paths_buf, paths_size, max_files);
+}

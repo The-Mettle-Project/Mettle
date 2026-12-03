@@ -12,6 +12,7 @@
 #include "ir/ir_optimize.h"
 #include "ir/ml_opt.h"
 #include "linker/pe_emitter.h"
+#include "linker/riscv_hosted.h"
 #include "linker/symbol_resolve.h"
 #include "runtime/owned.h"
 #include "runtime/verify_owned.h"
@@ -444,15 +445,44 @@ static int mtlc_emit_x86_object(MtlcContext *ctx, MtlcModule *module,
   return ok;
 }
 
+static int mtlc_emit_riscv_object(MtlcContext *ctx, MtlcModule *module,
+                                  const char *path) {
+  char error[1024] = {0};
+  if (!riscv_hosted_write_object(module->ir, path, mtlc_target()->code_bits,
+                                 RISCV_HOSTED_SPLIT, 0, 0, NULL, 0, error,
+                                 sizeof(error))) {
+    mtlc_diag(ctx, MTLC_DIAG_ERROR, "RISC-V object emission failed: %s",
+              error[0] ? error : "unknown error");
+    return 0;
+  }
+  return 1;
+}
+
 int mtlc_emit_object(MtlcContext *ctx, MtlcModule *module, const char *path) {
   if (!module || !module->ir || !path) {
     mtlc_diag(ctx, MTLC_DIAG_ERROR,
               "mtlc_emit_object: a module and an output path are required");
     return 0;
   }
-  return mtlc_target()->arch == MTLC_TARGET_ARCH_AARCH64
-             ? mtlc_emit_arm64_object(ctx, module, path)
-             : mtlc_emit_x86_object(ctx, module, path);
+  switch (mtlc_target()->arch) {
+  case MTLC_TARGET_ARCH_AARCH64:
+    return mtlc_emit_arm64_object(ctx, module, path);
+  case MTLC_TARGET_ARCH_RISCV64:
+  case MTLC_TARGET_ARCH_RISCV32:
+    if (mtlc_target_is_riscv_linux(mtlc_target())) {
+      return mtlc_emit_riscv_object(ctx, module, path);
+    }
+    mtlc_diag(ctx, MTLC_DIAG_ERROR,
+              "the %s target emits a flat image only; RISC-V objects are "
+              "not written yet",
+              mtlc_target()->triple);
+    return 0;
+  case MTLC_TARGET_ARCH_X86_64:
+  case MTLC_TARGET_ARCH_X86_32:
+  case MTLC_TARGET_ARCH_X86_16:
+    return mtlc_emit_x86_object(ctx, module, path);
+  }
+  return 0;
 }
 
 int mtlc_emit(MtlcContext *ctx, MtlcModule *module, MtlcArch arch,

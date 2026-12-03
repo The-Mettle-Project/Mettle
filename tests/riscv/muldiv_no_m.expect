@@ -1,0 +1,15 @@
+mul 86b0599e
+mulhu 3268909c
+mulh 9e21e969
+mulhsu e9d50b1e
+divu 03610e4f
+remu 88c816e4
+div e84fa09a
+rem 627d4c4a
+mul64 551ae237
+divu64 4a8596d4
+remu64 5fbe52bb
+div64 8bec86e2
+rem64 8134c811
+constant f4637968
+factor 83fb9082

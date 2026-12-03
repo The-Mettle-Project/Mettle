@@ -210,6 +210,44 @@ mettle --release --explain --emit-ptx kernels.mettle -o kernels.ptx
 mettle --release --explain --emit-metal kernels.mettle -o kernels.metal
 ```
 
+## RISC-V
+
+`mettle explain` takes any RISC-V target. For a board it builds the image
+itself, so you do not pass `--emit-flat`:
+
+```bash
+mettle explain app.mettle --target riscv32-none --board qemu-virt
+mettle explain app.mettle --target riscv64-linux --objective speed
+```
+
+The optimizer, ownership, safety and passes sections match x86-64. With `v`
+in the instruction set, each vectorized loop names its RISC-V vector loop.
+The backend section gives each function's size, the register order the
+backend kept and why, its frame, the cycles of each loop, and what the
+backend's rewrites did or declined. A rewrite declined on cost names the flag
+that changes the verdict. The cycles are estimates from the cost table of the
+core `--core` or the board names. Explain builds with `--release`, so add
+`--safe` to keep the null and bounds checks.
+
+```text
+  walk: 530 bytes, 189 instructions, estimated cost 388 cycles
+      \_ form: args-first-thrifty, 568 bytes, 388 cycles
+      \_ why: no other form is smaller or lighter
+      \_ frame: 48 bytes of stack, 9 registers saved through the shared save routine
+      \_ loop: line 32: 165 instructions, 214 cycles an iteration on the generic core
+      \_ declined: did not thread the state switch at line 32: it would cost 122 more bytes for 16% fewer cycles in this function; declined at the balanced objective
+      \_ fix: build with --objective speed
+      \_ did: held the constant 2 in a register across the loop at line 35
+      \_ declined: did not hold the constant 7 at line 32 in a register across the loop: the register it needs costs more than the loads it saves
+```
+
+The Machine code view shows the RISC-V disassembly by source line, and the
+Functions tab shows each function's bytes, form, frame, cycles and loops.
+
+`--annotate-asm`, `--annotate-lines`, `--annotate-fn` and `--annotate-hot`
+print each source line with the RISC-V instructions it became and their
+cycles. [RISC-V](riscv.md#explain) has an example.
+
 ## Keys
 
 - left and right, Tab and Shift+Tab, or 1 to 8: switch tabs

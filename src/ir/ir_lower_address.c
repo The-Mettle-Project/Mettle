@@ -2,6 +2,7 @@
 #include "ir_explain_ledger.h"
 #include "ir_explain_safety.h"
 #include "frontend/mtlc_frontend.h"
+#include "codegen/target.h"
 
 static int ir_emit_packed_store(IRLoweringContext *context, IRFunction *function,
                                 const IROperand *word_address,
@@ -287,6 +288,7 @@ int ir_emit_aggregate_literal_copy(IRLoweringContext *context,
     load.dest = loaded;
     load.lhs = source_address;
     load.rhs = ir_operand_int((long long)dest_type->size);
+    ir_load_apply_pointer_unsigned(&load, dest_type);
     if (!ir_emit(context, function, &load)) {
       ir_operand_destroy(&loaded);
       ir_operand_destroy(&source_address);
@@ -448,7 +450,9 @@ int ir_emit_local_declaration(IRLoweringContext *context,
     if (resolved) {
       local.value_type = mtlc_type_from_frontend(resolved);
       local.is_volatile = resolved->is_volatile ||
-                          strncmp(type_name, "volatile ", 9) == 0;
+                          (strncmp(type_name, "volatile ", 9) == 0 &&
+                           (!strchr(type_name, '*') ||
+                            !mtlc_target_is_riscv()));
     }
   }
   if (!local.dest.name) {
@@ -1720,7 +1724,7 @@ static int ir_compute_lvalue_address(IRLoweringContext *context,
         load_data.location = expression->location;
         load_data.dest = base;
         load_data.lhs = ir_clone_operand_local(&slice_address);
-        load_data.rhs = ir_operand_int(8);
+        ir_access_set_pointer_width(&load_data);
         load_data.alias_class = IR_ALIAS_CLASS_POINTER;
         if (array_type->field_types && array_type->field_count > 0) {
           load_data.value_type =
@@ -2140,6 +2144,9 @@ static int ir_ref_load_word(IRLoweringContext *context, IRFunction *function,
   load.dest = *out;
   load.lhs = slot;
   load.rhs = ir_operand_int(8);
+  if (offset == 0) {
+    ir_access_set_pointer_width(&load);
+  }
   load.alias_class = IR_ALIAS_CLASS_POINTER;
   int ok = ir_emit(context, function, &load);
   ir_operand_destroy(&slot);
@@ -2160,6 +2167,9 @@ static int ir_ref_store_word(IRLoweringContext *context, IRFunction *function,
   store.dest = slot;
   store.lhs = ir_clone_operand_local(value);
   store.rhs = ir_operand_int(8);
+  if (offset == 0) {
+    ir_access_set_pointer_width(&store);
+  }
   store.alias_class = IR_ALIAS_CLASS_POINTER;
   int ok = ir_emit(context, function, &store);
   ir_operand_destroy(&store.dest);
@@ -2254,7 +2264,7 @@ static int ir_column_access_begin(IRLoweringContext *context,
     load.location = location;
     load.dest = out->base;
     load.lhs = ir_clone_operand_local(&slice_address);
-    load.rhs = ir_operand_int(8);
+    ir_access_set_pointer_width(&load);
     load.alias_class = IR_ALIAS_CLASS_POINTER;
     if (!ir_emit(context, function, &load)) {
       return 0;

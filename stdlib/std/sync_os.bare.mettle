@@ -1,0 +1,11 @@
+extern fn sync_os_board_us() -> int64 = "mettle_board_time_us";
+
+export fn sync_os_wait(addr: int32*, expected: int32, timeout_ns: int64) {
+}
+
+export fn sync_os_wake(addr: int32*, all: bool) {
+}
+
+export fn sync_os_now_ns() -> int64 {
+  return sync_os_board_us() * 1000;
+}

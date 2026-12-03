@@ -1,5 +1,6 @@
 #include "ir_purity.h"
 #include "../common.h"
+#include "codegen/target.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,7 +32,8 @@ static int purity_writes_global(const IRFunction *function,
 static int purity_instruction_is_readonly(IRProgram *program,
                                           const IRFunction *function,
                                           const IRInstruction *inst) {
-  if (purity_writes_global(function, inst)) {
+  if ((inst->is_volatile && mtlc_target_is_riscv()) ||
+      purity_writes_global(function, inst)) {
     return 0;
   }
   switch (inst->op) {

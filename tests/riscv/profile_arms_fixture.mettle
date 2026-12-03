@@ -1,0 +1,24 @@
+@noinline
+fn fold(x: uint32, m: uint32) -> uint32 {
+  return x - m;
+}
+
+@noinline
+fn reduce(n: int32, m: uint32) -> uint32 {
+  var acc: uint32 = 1;
+  var c: uint32 = 0;
+  var i: int32 = 0;
+  while (i < n) {
+    c += 1;
+    if (c == (uint32)19) { c = 0; }
+    var x: uint32 = acc * 3 + c;
+    if (c >= (uint32)10) { acc = acc + fold(x, m); }
+    acc = acc ^ (x >> 2);
+    i += 1;
+  }
+  return acc;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  return (int64)(reduce(argc * 20000, (uint32)977) % 251);
+}

@@ -1,0 +1,241 @@
+struct Rec {
+  count: int32;
+  flags: int32;
+  vals: int32[40];
+  tags: int32[40];
+}
+
+var KEPT: Rec*;
+var COPIES: Rec[2];
+
+@noinline fn dirty(seed: int32) -> int32 {
+  var junk: int32[400];
+  var i: int32 = 0;
+  while (i < 400) {
+    junk[i] = seed + i * 7 + 1;
+    i += 1;
+  }
+  return junk[(seed & 255)] + junk[399];
+}
+
+@noinline fn reads_first(r: Rec*, n: int32) -> int32 {
+  var before: int32 = r->flags;
+  r->flags = n;
+  return before * 1000 + r->flags;
+}
+
+@noinline fn reads_all(r: Rec*) -> int32 {
+  var h: int32 = r->count + r->flags;
+  for k in 0..40 { h = h * 3 + r->vals[k] + r->tags[k]; }
+  return h;
+}
+
+@noinline fn passes_on(r: Rec*, n: int32) -> int32 {
+  r->count = n;
+  return reads_all(r);
+}
+
+@noinline fn recurse(r: Rec*, d: int32) -> int32 {
+  if (d == 0) {
+    return r->vals[3] + r->tags[7];
+  }
+  r->vals[d] = d;
+  return recurse(r, d - 1) + 1;
+}
+
+@noinline fn keeps(r: Rec*, n: int32) -> int32 {
+  r->count = n;
+  KEPT = r;
+  return n;
+}
+
+@noinline fn later() -> int32 {
+  return reads_all(KEPT);
+}
+
+@noinline fn hands_back(r: Rec*, n: int32) -> Rec* {
+  r->count = n;
+  return r;
+}
+
+@noinline fn two(a: Rec*, b: Rec*, n: int32) -> int32 {
+  a->count = 0;
+  for k in 0..n {
+    a->vals[a->count] = k + 1;
+    a->count += 1;
+  }
+  return b->vals[n] + b->tags[2] + a->vals[0];
+}
+
+@noinline fn pushes(r: Rec*, text: uint8*, n: int32, peek: int32) -> int32 {
+  r->count = 0;
+  var i: int32 = 0;
+  while (i < n) {
+    r->vals[r->count] = (int32)text[i];
+    r->tags[r->count] = i;
+    r->count += 1;
+    i += 1 + (int32)(text[i] & 1);
+  }
+  var h: int32 = r->flags;
+  for k in 0..r->count { h = h * 31 + r->vals[k] - r->tags[k]; }
+  return h + r->vals[peek] * 7 + r->tags[peek];
+}
+
+@noinline fn walks(r: Rec*, text: uint8*, n: int32) -> int32 {
+  r->count = 0;
+  var i: int32 = 0;
+  while (i < n) {
+    r->vals[r->count] = (int32)text[i];
+    r->tags[r->count] = i;
+    r->count += 1;
+    i += 1 + (int32)(text[i] & 1);
+  }
+  var h: int32 = r->flags;
+  for k in 0..r->count { h = h * 31 + r->vals[k] - r->tags[k]; }
+  return h;
+}
+
+@noinline fn skips(r: Rec*, n: int32) -> int32 {
+  r->count = 0;
+  var i: int32 = 0;
+  while (i < n) {
+    if ((i & 3) != 1) {
+      r->vals[r->count] = i + 50;
+    }
+    r->count += 1;
+    i += 1;
+  }
+  var h: int32 = 0;
+  for k in 0..r->count { h = h * 5 + r->vals[k]; }
+  return h;
+}
+
+@noinline fn restarts(r: Rec*, n: int32) -> int32 {
+  r->count = 0;
+  var i: int32 = 0;
+  while (i < n) {
+    r->vals[r->count] = i + 9;
+    r->count += 1;
+    i += 1;
+  }
+  var first: int32 = r->count;
+  r->count = 0;
+  var h: int32 = first;
+  while (r->count < n + 2) {
+    h = h * 3 + r->vals[r->count];
+    r->count += 1;
+  }
+  return h;
+}
+
+@noinline fn case_reads_first(n: int32) -> int32 {
+  var r: Rec;
+  r.count = n;
+  return reads_first(&r, n);
+}
+
+@noinline fn case_passes_on(n: int32) -> int32 {
+  var r: Rec;
+  return passes_on(&r, n);
+}
+
+@noinline fn case_recurse(n: int32) -> int32 {
+  var r: Rec;
+  r.count = n;
+  return recurse(&r, n);
+}
+
+@noinline fn case_keeps(n: int32) -> int32 {
+  var r: Rec;
+  var got: int32 = keeps(&r, n);
+  return got + later();
+}
+
+@noinline fn case_hands_back(n: int32) -> int32 {
+  var r: Rec;
+  var p: Rec* = hands_back(&r, n);
+  return reads_all(p);
+}
+
+@noinline fn case_two(n: int32) -> int32 {
+  var r: Rec;
+  return two(&r, &r, n);
+}
+
+@noinline fn case_after(n: int32) -> int32 {
+  var r: Rec;
+  r.flags = n;
+  var got: int32 = reads_first(&r, n);
+  return got + r.vals[5] + r.tags[n];
+}
+
+@noinline fn case_pushes(text: uint8*, n: int32, peek: int32) -> int32 {
+  var r: Rec;
+  r.flags = n;
+  return pushes(&r, text, n, peek);
+}
+
+@noinline fn case_walks(text: uint8*, n: int32) -> int32 {
+  var r: Rec;
+  r.flags = n;
+  return walks(&r, text, n);
+}
+
+@noinline fn fill_some(r: Rec*, n: int32) {
+  r->vals[2] = n;
+  r->count = n;
+}
+
+@noinline fn case_copy_out(n: int32) -> int32 {
+  var t: Rec;
+  fill_some(&t, n);
+  COPIES[n & 1] = t;
+  return reads_all(&COPIES[n & 1]);
+}
+
+@noinline fn case_skips(n: int32) -> int32 {
+  var r: Rec;
+  return skips(&r, n);
+}
+
+@noinline fn case_restarts(n: int32) -> int32 {
+  var r: Rec;
+  return restarts(&r, n);
+}
+
+fn main() -> int32 {
+  var text: uint8[40];
+  var sum: int32 = 0;
+  var noise: int32 = 0;
+  for i in 0..40 { text[i] = (uint8)(97 + (i * 5) % 3); }
+  noise += dirty(1);
+  sum = sum * 3 + case_reads_first(6);
+  noise += dirty(2);
+  sum = sum * 3 + case_passes_on(4);
+  noise += dirty(3);
+  sum = sum * 3 + case_recurse(5);
+  noise += dirty(4);
+  sum = sum * 3 + case_keeps(8);
+  noise += dirty(5);
+  sum = sum * 3 + case_hands_back(2);
+  noise += dirty(6);
+  sum = sum * 3 + case_two(3);
+  noise += dirty(7);
+  sum = sum * 3 + case_after(9);
+  noise += dirty(8);
+  sum = sum * 3 + case_pushes(&text[0], 30, 3);
+  noise += dirty(9);
+  sum = sum * 3 + case_pushes(&text[0], 30, 33);
+  noise += dirty(12);
+  sum = sum * 3 + case_walks(&text[0], 37);
+  noise += dirty(13);
+  sum = sum * 3 + case_copy_out(11);
+  noise += dirty(10);
+  sum = sum * 3 + case_skips(20);
+  noise += dirty(11);
+  sum = sum * 3 + case_restarts(6);
+  if (noise == 0) {
+    sum += 1;
+  }
+  return sum % 251;
+}

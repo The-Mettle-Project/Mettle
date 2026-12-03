@@ -1,0 +1,26 @@
+var g_flag: int32 = 0;
+var g_level: int32 = 2;
+extern var g_main_ref: int32 = "g_main";
+
+export fn mod_set() {
+  asm {
+    li t0, 5
+    la t1, g_flag
+    sw t0, 0(t1)
+    li t0, 9
+    la t1, g_level
+    sw t0, 0(t1)
+  }
+}
+
+export fn mod_flag() -> int32 {
+  return g_flag;
+}
+
+export fn mod_level() -> int32 {
+  return g_level;
+}
+
+export fn mod_main(v: int32) {
+  g_main_ref = v;
+}

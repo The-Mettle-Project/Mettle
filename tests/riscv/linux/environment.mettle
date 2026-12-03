@@ -1,0 +1,22 @@
+import "std/io";
+
+extern fn getenv(name: cstring) -> cstring = "getenv";
+
+fn main() -> int32 {
+  var value: cstring = getenv("METTLE_RISCV_LINUX_ENV");
+  var prefix: cstring = getenv("METTLE_RISCV_LINUX_EN");
+  var missing: cstring = getenv("METTLE_RISCV_LINUX_UNSET");
+  var n: int32 = 0;
+  if (value == 0) {
+    println("the variable is not set");
+    return 1;
+  }
+  print("value: ");
+  println_cstr(value);
+  while (value[n] != 0) {
+    n = n + 1;
+  }
+  println("a name that is a prefix of it is set: {prefix != 0}");
+  println("a name nobody set is set: {missing != 0}");
+  return n;
+}

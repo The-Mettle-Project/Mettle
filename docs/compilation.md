@@ -36,7 +36,8 @@ the backend one program, so you never compile imported files separately.
 | `--emit-ptx` | Declared kernels as NVIDIA PTX. |
 | `--emit-spirv` | Declared kernels as OpenCL SPIR-V. |
 | `--emit-metal` | Declared kernels as Metal Shading Language for Apple GPUs. |
-| `--emit-flat <file>` | A raw image with no container, laid out at `--image-base`. |
+| `--emit-flat <file>` | A raw image with no container, laid out at `--image-base`. On RISC-V a `.uf2` name writes UF2 for a board that takes it, and a `.hex` name writes Intel HEX. |
+| `--emit-elf <file>` | On a RISC-V board, beside `--emit-flat`, the same image as an ELF file with symbols, and with `-g` debug information. |
 
 [Linker and build pipelines](linker-build-pipelines.md) covers which linker
 runs for each combination. [GPU offload](gpu.md) covers the device targets.
@@ -47,29 +48,72 @@ runs for each combination. [GPU offload](gpu.md) covers the device targets.
 |--------|--------|
 | `--target <triple>` | Compile for another machine. |
 | `--image-base <addr>` | Where the linked image loads, replacing the format's default. |
+| `--pie` | With `--build` for `riscv64-linux` or `riscv32-linux`, build a position-independent executable. |
+| `--board <name>` | With `riscv64-none` or `riscv32-none`, build for a board: `qemu-virt`, `sifive-e` or `sbi`. |
+| `--isa <string>` | With a RISC-V target, the instruction set, such as `rv32imac_zba_zbb`. The default is the board's, else `rv64imc` or `rv32imc`, and on Linux `rv64imac` or `rv32imac`. |
+| `--abi <name>` | With a RISC-V target, the calling convention: `ilp32` or `lp64` (the default), `ilp32f`, `ilp32d`, `lp64f`, `lp64d` or `ilp32e`. |
+| `--objective <name>` | With a RISC-V target, what `--release` optimizes for: `balanced` (the default), `size` or `speed`. |
+| `--core <name>` | With a RISC-V target, the core whose timing the optimizer uses: `generic` or `hazard3`. The default is the board's core, else `generic`. |
+| `--stack-map <file>` | On a RISC-V target, write the proven stack depth of each context. |
+| `--stack-check` | With `--board`, refuse an image whose stack has no proven bound. |
+| `--emit-profile-map <file>`, `--profile-use <file> --profile-map <file>` | On RISC-V, write where each branch and call is, then build with the block counts of a profile of that build. |
 
 The triples are `x86_64-windows`, `x86_64-linux`, `x86_64-macos`,
 `x86_64-none`, `aarch64-linux`, `aarch64-macos`, `aarch64-none`, `i386-none`,
-`i686-none`, and `i8086-none`. A trailing vendor or environment is accepted and
+`i686-none`, `i8086-none`, `riscv64-none`, `riscv32-none`, `riscv64-linux`
+and `riscv32-linux`. A trailing vendor or environment is accepted and
 ignored, so `x86_64-unknown-linux-gnu` selects `x86_64-linux`, and the Apple
 spellings `arm64-apple-macos14` and `aarch64-apple-darwin` select
 `aarch64-macos`. The macOS triples emit Mach-O; see [macOS and Metal](macos.md). The 16- and 32-bit targets
-emit a flat image only.
+emit a flat image only, and so do the two `riscv*-none` targets.
+[RISC-V](riscv.md) covers the four RISC-V targets.
 
 `--target` emits an object for the named machine; it does not link one.
 `--build` runs this machine's linker against this machine's runtime, so it is
 refused for a foreign or freestanding target, with a message saying which
-machine has to do the linking.
+machine has to do the linking. The RISC-V Linux targets are the exception;
+see "RISC-V Linux" below.
 
 [Bare metal](bare-metal.md) covers cross-compilation, flat images, and 16-bit
 code generation.
+
+### RISC-V Linux
+
+`--build` works for `riscv64-linux` and `riscv32-linux` on any host. Mettle
+links a static executable with its own linker and runtime, and uses no
+outside assembler, linker or C library:
+
+```
+mettle --build app.mettle --target riscv64-linux -o app
+qemu-riscv64 ./app one two        # or run it on a RISC-V Linux machine
+```
+
+`main(argc, argv)` gets the arguments and returns the exit status. `std/io`,
+`std/file`, `std/linux`, the heap, threads, sockets and `syscall(...)` work
+at both widths.
+
+Without `--build`, `-o lib.o` writes an object with the file's exported
+functions and globals. Name it on the program's build, and declare what the
+program uses from it with `extern fn` and `extern var`:
+
+```
+mettle lib.mettle --target riscv64-linux -o lib.o
+mettle --build main.mettle --target riscv64-linux --link-arg lib.o -o app
+```
+
+A name that two objects define is an error, and that includes the exports of
+a module both objects import. `--link-arg` takes objects and static archives,
+`--shared` builds a shared library and `-l` links one. The image loads at
+`0x10000`, and `--image-base` moves it. Floats are computed in software
+unless `--isa` names `f` or `d`. [RISC-V](riscv.md#linux-programs) has the
+details.
 
 ## Optimization
 
 | Option | Effect |
 |--------|--------|
 | `-O`, `--optimize` | Turn the optimizer on. `-O1`, `-O2`, `-O3` and `-Os` mean the same; `-O0` leaves it off. |
-| `-r`, `--release` | Optimize for size. Implies `-O`, strips comments, drops unreachable functions. |
+| `-r`, `--release` | Optimize for size. Implies `-O`, strips comments, drops unreachable functions. On RISC-V, `--objective` sets the goal. |
 | `--safe` | Check every memory access not proven in bounds. Kept under `--release`. |
 | `--native-heap` | Route `new` and the `malloc` family through `std/alloc`. |
 
@@ -180,6 +224,15 @@ argument is an effect.
 | `--debug-format <fmt>` | `dwarf`, `stabs`, or `map`. Default `dwarf`. |
 | `--debug-hooks` | Instrument for the interactive debugger. Needs `-O0`. |
 
+On RISC-V, `-g`, `-d` and `-l` each write DWARF line and function
+information. Variables and types are not described.
+
+On a RISC-V board the debug information goes into the file `--emit-elf`
+writes, and the flat image stays the same. On RISC-V Linux it goes into the
+executable `--build` links. The flags change no instruction on RISC-V, and
+`-s` keeps the crash report in a `--release` build.
+[RISC-V](riscv.md#debugging) covers how to load the result into QEMU and gdb.
+
 ### When a program faults
 
 A linked executable reports a fault by default. It names the exception, the
@@ -270,8 +323,8 @@ mettle pkg <command>
 ```
 
 `help` covers build, runtime, interop, stdlib, web, diagnostics, verify, test,
-and pkg; `help all` prints every topic. `docs` prints the path of the matching
-documentation file.
+pkg, riscv and bare-metal; `help all` prints every topic. `docs` prints the
+path of the matching documentation file.
 
 `pkg` adds and installs packages from the registry. [Packages](packages.md)
 covers it.

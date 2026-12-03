@@ -1,0 +1,112 @@
+import "std/io";
+import "std/mem";
+
+struct Person {
+  name: string;
+  role: string;
+  age: int32;
+}
+
+struct Entry {
+  who: Person;
+  next: Entry*;
+}
+
+@noinline fn person(name: string, role: string, age: int32) -> Person {
+  var p: Person;
+  p.name = name;
+  p.role = role;
+  p.age = age;
+  return p;
+}
+
+@noinline fn describe(p: Person) -> string {
+  return p.name + " (" + p.role + ", {p.age})";
+}
+
+@noinline fn push(list: Entry*, p: Person) -> Entry* {
+  var e: Entry* = new Entry;
+  e->who = p;
+  e->next = list;
+  return e;
+}
+
+@noinline fn length(list: Entry*) -> int64 {
+  if (list == 0) { return 0; }
+  return 1 + length(list->next);
+}
+
+@noinline fn reverse(list: Entry*, done: Entry*) -> Entry* {
+  if (list == 0) { return done; }
+  var rest: Entry* = list->next;
+  list->next = done;
+  return reverse(rest, list);
+}
+
+@noinline fn total_age(list: Entry*) -> int64 {
+  if (list == 0) { return 0; }
+  return (int64)list->who.age + total_age(list->next);
+}
+
+@noinline fn release(list: Entry*) -> int64 {
+  if (list == 0) { return 0; }
+  var n: int64 = release(list->next);
+  free(list);
+  return n + 1;
+}
+
+@noinline fn find(list: Entry*, name: string) -> Entry* {
+  var e: Entry* = list;
+  while (e != 0) {
+    if (e->who.name == name) { return e; }
+    e = e->next;
+  }
+  return 0;
+}
+
+fn main() -> int32 {
+  var people: Person[4];
+  people[0] = person("Ada", "engineer", 36);
+  people[1] = person("Grace", "admiral", 79);
+  people[2] = person("Edsger", "professor", 72);
+  people[3] = person("Barbara", "researcher", 41);
+
+  var list: Entry* = 0;
+  var i: int64 = 0;
+  while (i < 4) {
+    list = push(list, people[i]);
+    i = i + 1;
+  }
+  println("{length(list)} people, ages add up to {total_age(list)}");
+  var e: Entry* = list;
+  while (e != 0) {
+    println(describe(e->who));
+    e = e->next;
+  }
+  list = reverse(list, 0);
+  println("after reversing, first is {list->who.name}");
+  var hit: Entry* = find(list, "Edsger");
+  if (hit != 0) { println("found " + hit->who.role); }
+  if (find(list, "Alan") == 0) { println("no Alan"); }
+
+  var round: int64 = 0;
+  while (round < 50) {
+    var j: int64 = 0;
+    while (j < 40) {
+      list = push(list, person("extra", "temp", (int32)j));
+      j = j + 1;
+    }
+    var k: int64 = 0;
+    while (k < 40) {
+      var next: Entry* = list->next;
+      free(list);
+      list = next;
+      k = k + 1;
+    }
+    round = round + 1;
+  }
+  println("still {length(list)} after 2000 pushes and pops");
+  var freed: int64 = release(list);
+  println("released {freed}");
+  return (int32)freed;
+}

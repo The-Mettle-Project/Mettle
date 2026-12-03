@@ -1,0 +1,55 @@
+import "std/io";
+
+var g_text: uint8[32];
+var g_len: volatile int32 = 0;
+var g_interrupts: volatile int32 = 0;
+var g_other: volatile int32 = 0;
+
+@interrupt fn mettle_trap() {
+  var source: int32 = mettle_board_irq_claim();
+  if (source == mettle_board_console_irq()) {
+    g_interrupts = g_interrupts + 1;
+    var c: int32 = mettle_board_getc();
+    while (c >= 0) {
+      if (g_len < 32) {
+        g_text[g_len] = (uint8)c;
+        g_len = g_len + 1;
+      }
+      c = mettle_board_getc();
+    }
+  } else {
+    g_other = g_other + 1;
+  }
+  mettle_board_irq_complete(source);
+}
+
+fn main() -> int32 {
+  mettle_board_trap_install();
+  mettle_board_console_irq_enable();
+  mettle_irq_enable();
+  println("ready");
+  var start: int64 = mettle_board_time_us();
+  while (g_len < 13 && mettle_board_time_us() - start < 3000000) {
+  }
+  mettle_irq_disable();
+  mettle_board_console_irq_disable();
+  var n: int32 = g_len;
+  print("got ");
+  var i: int32 = 0;
+  while (i < n && g_text[i] != (uint8)10) {
+    mettle_board_putc(g_text[i]);
+    i = i + 1;
+  }
+  println("");
+  var some: int32 = 0;
+  if (g_interrupts > 0) {
+    some = 1;
+  }
+  var other: int32 = g_other;
+  var empty: int32 = mettle_board_getc();
+  println("bytes {n}");
+  println("interrupts {some}");
+  println("other {other}");
+  println("empty {empty}");
+  return 0;
+}

@@ -1,0 +1,17 @@
+import "std/io";
+
+fn main() -> int32 {
+  var x: int32 = 0;
+  for i in 0..3 {
+    x = x * 7 + i - 5;
+  }
+  var m: int32 = -2147483647 - 1;
+  var big: int64 = 5000000000;
+  var u: uint32 = 4294967295;
+  var b: uint8 = 200;
+  var s: int8 = -128;
+  println("x {x} m {m} big {big} u {u} b {b} s {s} z {0}");
+  var t: string = "x={x}";
+  println(t);
+  return 0;
+}

@@ -1,0 +1,162 @@
+var g_total: int32 = 0;
+var g_table: int32[8];
+
+@noinline fn mat_mul(n: int32, out: int32*, x: int16*, y: int16*) {
+  for i in 0..n {
+    for j in 0..n {
+      out[i * n + j] = 0;
+      for k in 0..n {
+        out[i * n + j] += (int32)x[i * n + k] * (int32)y[k * n + j];
+      }
+    }
+  }
+}
+
+@noinline fn sum_into(out: int32*, x: int32*, n: int32) {
+  for k in 0..n {
+    out[0] += x[k];
+  }
+}
+
+@noinline fn sum_apart(out: int32*, x: int32*, n: int32) {
+  for k in 0..n {
+    out[0] += x[k];
+  }
+}
+
+@noinline fn wrap_apart(out: uint8*, x: uint8*, n: int32) {
+  for k in 0..n {
+    out[1] += x[k] * 3;
+  }
+}
+
+@noinline fn signed16_apart(out: int16*, x: int16*, n: int32) {
+  for k in 0..n {
+    out[2] -= x[k] * 1000;
+  }
+}
+
+@noinline fn sum_wrapped(out: uint8*, x: uint8*, n: int32) {
+  for k in 0..n {
+    out[1] += x[k] * 3;
+  }
+}
+
+@noinline fn sum_signed16(out: int16*, x: int16*, n: int32) {
+  for k in 0..n {
+    out[2] -= x[k] * 1000;
+  }
+}
+
+@noinline fn until_negative(out: int32*, x: int32*, n: int32) -> int32 {
+  var k: int32 = 0;
+  for i in 0..n {
+    if (x[i] < 0) { break; }
+    out[3] += x[i];
+    k += 1;
+  }
+  return k;
+}
+
+@noinline fn to_global(x: int32*, n: int32) {
+  for k in 0..n {
+    g_total += x[k] ^ k;
+  }
+}
+
+@noinline fn global_row(x: int32*, n: int32) {
+  for k in 0..n {
+    g_table[3] = g_table[3] * 3 + x[k];
+  }
+}
+
+@noinline fn shift_down(p: int32*, n: int32) {
+  for k in 1..n {
+    p[0] += p[k];
+    p[k] = p[0] & 255;
+  }
+}
+
+@noinline fn local_sum(x: int32*, n: int32) -> int32 {
+  var acc: int32[4];
+  acc[0] = 0;
+  acc[1] = 7;
+  acc[2] = 0;
+  acc[3] = 0;
+  var q: int32* = &acc[0];
+  for k in 0..n {
+    q[1] = q[1] * 5 + x[k];
+  }
+  return acc[1] + acc[0];
+}
+
+fn mix(h: int64, v: int64) -> int64 { return h * 31 + v; }
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var x: int16[400];
+  var y: int16[400];
+  var out: int32[400];
+  var w: int32[64];
+  var b: uint8[64];
+  var s16: int16[64];
+  var s: uint32 = (uint32)argc * 2654435761 + 7;
+  for i in 0..400 {
+    s = s * 1103515245 + 12345;
+    x[i] = (int16)((s >> 16) & 255) - 100;
+    y[i] = (int16)((s >> 8) & 255) - 60;
+  }
+  for i in 0..64 {
+    s = s * 1103515245 + 12345;
+    w[i] = (int32)((s >> 16) & 1023) - 200;
+    b[i] = (uint8)(s >> 9);
+    s16[i] = (int16)(s >> 11);
+  }
+  var h: int64 = 0;
+  var sizes: int32[7] = [0, 1, 7, 8, 9, 19, 20];
+  var a32: int32[8];
+  var a8: uint8[8];
+  var a16: int16[8];
+  for i in 0..8 {
+    a32[i] = i * 3 - 5;
+    a8[i] = (uint8)(i * 77);
+    a16[i] = (int16)(i * 9000);
+  }
+  for t in 0..7 {
+    var n: int32 = sizes[t] + (argc - 1);
+    mat_mul(n, &out[0], &x[0], &y[0]);
+    for i in 0..400 { h = mix(h, (int64)out[i]) % 1000000007; }
+    mat_mul(n, &out[0], &y[0], &x[0]);
+    for i in 0..400 { h = mix(h, (int64)out[i]) % 1000000007; }
+  }
+  var nn: int32 = 20 + argc;
+  for t in 0..5 {
+    var n: int32 = sizes[t] + (argc - 1);
+    sum_apart(&a32[t], &w[0], n);
+    wrap_apart(&a8[t], &b[0], n);
+    signed16_apart(&a16[t], &s16[0], n);
+    sum_into(&w[40], &w[0], n);
+    sum_into(&w[2], &w[0], n);
+    sum_into(&w[0], &w[0], n);
+    sum_wrapped(&b[50], &b[0], n);
+    sum_wrapped(&b[0], &b[0], n);
+    sum_signed16(&s16[40], &s16[0], n);
+    sum_signed16(&s16[0], &s16[0], n);
+    h = mix(h, (int64)until_negative(&a32[4], &w[0], n + 5));
+    to_global(&w[0], n);
+    global_row(&w[1], n);
+    shift_down(&w[10], n);
+    h = mix(h, (int64)local_sum(&w[0], n)) % 1000000007;
+  }
+  h = mix(h, (int64)until_negative(&a32[5], &w[0], -3));
+  sum_into(&w[41], &w[1], nn);
+  for i in 0..64 {
+    h = mix(h, (int64)w[i] + (int64)b[i] * 3 + (int64)s16[i] * 5) % 1000000007;
+  }
+  for i in 0..8 {
+    h = mix(h, (int64)a32[i] + (int64)a8[i] * 7 + (int64)a16[i]
+            * 11) % 1000000007;
+  }
+  h = mix(h, (int64)g_total) % 1000000007;
+  h = mix(h, (int64)g_table[3]) % 1000000007;
+  return ((h % 251) + 251) % 251;
+}

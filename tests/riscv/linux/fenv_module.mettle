@@ -1,0 +1,10 @@
+import "std/io";
+import "fenv_part";
+
+fn main() -> int32 {
+  println("flags {part_flags_after_divide()}");
+  println("up {part_third(3)}");
+  println("down {part_third(2)}");
+  println("near {part_third(0)}");
+  return 0;
+}

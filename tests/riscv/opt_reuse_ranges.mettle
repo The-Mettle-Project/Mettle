@@ -1,0 +1,342 @@
+var BYTES: uint8[600];
+var WORDS: int32[64];
+
+fn fill(seed: uint32) -> int32 {
+  var s: uint32 = seed;
+  var n: int32 = 0;
+  while (n < 590) {
+    s = s * 1103515245 + 12345;
+    BYTES[n] = (uint8)((s >> 13) & 255);
+    if (BYTES[n] == 0) { BYTES[n] = 1; }
+    n += 1;
+  }
+  BYTES[n] = 0;
+  for i in 0..64 {
+    WORDS[i] = (int32)(s >> 3) + i * 7;
+    s = s * 69069 + 1;
+  }
+  return n;
+}
+
+@noinline fn bump(p: int32*) { *p += 3; }
+
+@noinline fn loads(text: uint8*, w: int32*, n: int32) -> int32 {
+  var acc: int32 = 0;
+  var pos: int32 = 0;
+  while (text[pos] != 0 && pos < n) {
+    var c: int32 = (int32)text[pos];
+    if (c > 128) {
+      acc += c;
+    } else {
+      acc -= 1;
+    }
+    var k: int32 = c & 63;
+    var a: int32 = w[k];
+    w[(k + (c & 1)) & 63] = a + 1;
+    var b: int32 = w[k];
+    if (b != a) { acc += 1000; }
+    var x: int32 = w[(k + 2) & 63];
+    bump(&w[(k + 2) & 63]);
+    var y: int32 = w[(k + 2) & 63];
+    acc += y - x;
+    var q: int32* = &w[k];
+    var u: int32 = *q;
+    q = &w[(k + 5) & 63];
+    var v: int32 = *q;
+    acc += u * 3 - v;
+    var t: int32 = 0;
+    if ((c & 1) != 0) {
+      t = w[(k + 9) & 63];
+    } else {
+      t = w[(k + 11) & 63];
+      acc += t & 7;
+    }
+    var t2: int32 = w[(k + 9) & 63];
+    acc += t - t2;
+    if ((c & 2) != 0) {
+      bump(&w[(k + 13) & 63]);
+      t = w[(k + 13) & 63];
+    }
+    acc += w[(k + 13) & 63] - t;
+    pos += 1;
+  }
+  return acc;
+}
+
+@noinline fn ranges(text: uint8*, n: int32, lo: uint8, hi: uint8) -> int32 {
+  var acc: int32 = 0;
+  for i in 0..n {
+    var c: uint8 = text[i];
+    if (c >= 0 && c <= 9) { acc += 1; }
+    if (c >= 'a' && c <= 'z') { acc += (int32)(c - 'a') * 3; }
+    if (c >= 200 && c <= 255) { acc += 7; }
+    if (c >= lo && c <= hi) { acc += 11; }
+    if (c >= lo && c <= 'q') { acc ^= 5; }
+    var s: int32 = (int32)c - 128;
+    if (s >= -20 && s <= 20) { acc += s; }
+    if (s >= -128 && s <= -100) { acc -= 2; }
+    if (s >= -5 && (uint32)s <= 10) { acc += 13; }
+    if ((uint32)s >= 3 && s <= 9) { acc += 17; }
+  }
+  return acc;
+}
+
+@noinline fn runs(text: uint8*, n: int32) -> int32 {
+  var pos: int32 = 0;
+  var count: int32 = 0;
+  while (pos < n) {
+    var c: uint8 = text[pos];
+    if (c < 'a') {
+      pos += 2;
+      continue;
+    }
+    if (c <= 'm') {
+      count += 3;
+    }
+    pos += 1;
+  }
+  pos = 0;
+  while (pos < n) {
+    var c: uint8 = text[pos];
+    pos += 1;
+    if (c < 'b') {
+      count += 5;
+      continue;
+    }
+    if (c <= 'k') {
+      continue;
+    }
+    count += 1;
+  }
+  var q: int32 = 0;
+  while (q < n && text[q] >= 'c' && text[q] <= 'x') {
+    q += 1;
+  }
+  return count + pos + q * 3;
+}
+
+@noinline fn two(v: int32) -> int32 {
+  switch (v) {
+    case 3: { return 30; }
+    case 9: { return 90; }
+    default: { return v; }
+  }
+  return 0;
+}
+
+@noinline fn three(v: int32) -> int32 {
+  switch (v) {
+    case 0: { return 5; }
+    case 1: { return 7; }
+    case 2: { return 11; }
+  }
+  return -1;
+}
+
+@noinline fn five(v: int32) -> int32 {
+  var r: int32 = 0;
+  switch (v) {
+    case 10: { r = 1; }
+    case 200: { r = 2; }
+    case -7: { r = 3; }
+    case 4000: { r = 4; }
+    case 77: { r = 5; }
+    default: { r = 9; }
+  }
+  return r;
+}
+
+@noinline fn nine(v: int32) -> int32 {
+  var r: int32 = v;
+  switch (v) {
+    case 1: { r = v * 2; }
+    case 2: { r = v * 2; }
+    case 3: { r = v + 3; }
+    case 4..6: { r = 44; }
+    case 7: { r = v - 70; }
+    case 8: { r = 8; }
+    case 9: { r = v ^ 9; }
+    default: { r = -v; }
+  }
+  return r;
+}
+
+@noinline fn forty(v: int32) -> int32 {
+  var r: int32 = 0;
+  switch (v) {
+    case 0: {
+      r = 1;
+    }
+    case 1: {
+      r = 3;
+    }
+    case 2: {
+      r = 5;
+    }
+    case 3: {
+      r = 7;
+    }
+    case 4: {
+      r = 9;
+    }
+    case 5: {
+      r = 11;
+    }
+    case 6: {
+      r = 13;
+    }
+    case 7: {
+      r = 15;
+    }
+    case 8: {
+      r = 17;
+    }
+    case 9: {
+      r = 19;
+    }
+    case 10: {
+      r = 21;
+    }
+    case 11: {
+      r = 23;
+    }
+    case 12: {
+      r = 25;
+    }
+    case 13: {
+      r = 27;
+    }
+    case 14: {
+      r = 29;
+    }
+    case 15: {
+      r = 31;
+    }
+    case 16: {
+      r = 33;
+    }
+    case 17: {
+      r = 35;
+    }
+    case 18: {
+      r = 37;
+    }
+    case 19: {
+      r = 39;
+    }
+    case 20: {
+      r = 41;
+    }
+    case 21: {
+      r = 43;
+    }
+    case 22: {
+      r = 45;
+    }
+    case 23: {
+      r = 47;
+    }
+    case 24: {
+      r = 49;
+    }
+    case 25: {
+      r = 51;
+    }
+    case 26: {
+      r = 53;
+    }
+    case 27: {
+      r = 55;
+    }
+    case 28: {
+      r = 57;
+    }
+    case 29: {
+      r = 59;
+    }
+    case 30: {
+      r = 61;
+    }
+    case 31: {
+      r = 63;
+    }
+    case 32: {
+      r = 65;
+    }
+    case 33: {
+      r = 67;
+    }
+    case 34: {
+      r = 69;
+    }
+    case 35: {
+      r = 71;
+    }
+    case 36: {
+      r = 73;
+    }
+    case 37: {
+      r = 75;
+    }
+    case 38: {
+      r = 77;
+    }
+    case 39: {
+      r = 79;
+    }
+    default: { r = 1000; }
+  }
+  return r;
+}
+
+@noinline fn sparse(v: int32) -> int32 {
+  var r: int32 = 0;
+  switch (v) {
+    case 1: {
+      r = 1;
+    }
+    case 10: {
+      r = 2;
+    }
+    case 100: {
+      r = 3;
+    }
+    case 1000: {
+      r = 4;
+    }
+    case 3: {
+      r = 5;
+    }
+    case 30: {
+      r = 6;
+    }
+    case 300: {
+      r = 7;
+    }
+    case 3000: {
+      r = 8;
+    }
+    case -1: { r = 9; }
+    default: { r = 10; }
+  }
+  return r;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var n: int32 = fill((uint32)argc * 11 + 3);
+  var r: int32 = 0;
+  for k in 0..6 {
+    r = r * 31 + loads(&BYTES[0], &WORDS[0], n - k * 40);
+    r = r * 29 + ranges(&BYTES[0], n - k * 30, (uint8)(40 + k * 20),
+                        (uint8)(120 + k * 20));
+    r = r * 23 + runs(&BYTES[0], n - k * 10);
+  }
+  for v in -10..4100 {
+    if (v < 60 || v % 97 == 0 || v == 200 || v == 300 || v == 1000 || v == 3000
+        || v == 4000) {
+      r = r * 7 + two(v) + three(v) * 3 + five(v) * 5 + nine(v) * 7;
+      r = r * 5 + forty(v) + sparse(v) * 11;
+    }
+  }
+  return (int64)(((uint32)r) % 251);
+}

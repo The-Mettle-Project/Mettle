@@ -1,0 +1,18 @@
+@naked export fn __mettle_sf_mulhi64(a: uint64, b: uint64) -> uint64 {
+  asm {
+    mulhu t0, a0, a1
+    mul a0, a0, a1
+    snez a0, a0
+    or a0, a0, t0
+    ret
+  }
+}
+
+@naked export fn __mettle_sf_mul32(a: uint32, b: uint32) -> uint64 {
+  asm {
+    slli a0, a0, 32
+    slli a1, a1, 32
+    mulhu a0, a0, a1
+    ret
+  }
+}

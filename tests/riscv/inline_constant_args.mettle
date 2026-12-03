@@ -1,0 +1,43 @@
+fn step(x: int32, k: int32) -> int32 { return x * k + (x >> 2); }
+var STEPS: (fn(int32, int32) -> int32)[2] = [&step, &step];
+
+fn span(n: int32, x: int32) -> int32 {
+  var s: int32 = x;
+  for i in 0..n { s = s * 3 + i; }
+  return s;
+}
+
+fn limit(n: int32, x: int32) -> int32 {
+  var s: int32 = x;
+  while (n > 0) {
+    s = s + n * x;
+    n = n - 1;
+  }
+  return s;
+}
+
+fn trips(n: int32, m: int32, x: int32) -> int32 {
+  var s: int32 = x;
+  var i: int32 = 0;
+  while (i < n) {
+    var j: int32 = 0;
+    while (j < m) {
+      s = (s ^ (i + j)) * 5 + 1;
+      j += 1;
+    }
+    i += 1;
+  }
+  return s;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var h: int32 = argc;
+  for r in 0..50 {
+    h = step(h & 0xffff, 3) + STEPS[r & 1](h & 0xfff, 11);
+    h = h ^ span(4, h & 0xff) ^ span(9, r);
+    h = h + limit(5, h & 0x3f);
+    h = (h ^ trips(7, 3, h & 0x7ff)) & 0xfffff;
+  }
+  h = h + trips(7, 3, 1);
+  return (int64)(h % 241);
+}

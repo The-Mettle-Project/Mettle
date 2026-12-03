@@ -1,0 +1,41 @@
+import "std/io";
+
+@naked fn sys_write(fd: int32, buf: uint8*, n: int32) {
+  asm {
+    li a7, 64
+    ecall
+    ret
+  }
+}
+
+@naked fn sys_write_count(fd: int32, buf: uint8*, n: int32) -> int32 {
+  asm {
+    li a7, 64
+    ecall
+    ret
+  }
+}
+
+var text: uint8[4];
+
+@noinline fn block_keeps(x: int32, y: int32) -> int32 {
+  asm {
+    li a7, 172
+    ecall
+  }
+  return x * 3 + y;
+}
+
+fn main() -> int32 {
+  text[0] = (uint8)111;
+  text[1] = (uint8)107;
+  text[2] = (uint8)10;
+  var fd: int32 = 1;
+  sys_write(fd, &text[0], 3);
+  sys_write(fd, &text[0], 3);
+  var n: int32 = sys_write_count(fd, &text[0], 3);
+  var m: int32 = sys_write_count(fd, &text[0], 3);
+  var k: int32 = block_keeps(5, 7);
+  println("counts {n} {m} block {k} fd {fd}");
+  return 0;
+}

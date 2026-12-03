@@ -1,0 +1,162 @@
+@noinline fn fwd(a: int32*, n: int32) -> int64 {
+  var s: int64 = 0;
+  for i in 0..n { s = s * 3 + (int64)a[i] * (int64)(i + 1); }
+  return s;
+}
+
+@noinline fn fixed(a: int32*) -> int64 {
+  var s: int64 = 0;
+  for i in 0..16 { s = s * 5 + (int64)a[i]; }
+  return s;
+}
+
+@noinline fn back(a: int32*, n: int32) -> int64 {
+  var s: int64 = 0;
+  var i: int32 = n - 1;
+  while (i >= 0) {
+    s = s * 3 + (int64)a[i];
+    i -= 1;
+  }
+  return s;
+}
+
+@noinline fn stride(a: int32*) -> int64 {
+  var s: int64 = 0;
+  var i: int32 = 1;
+  while (i < 16) {
+    s = s * 7 + (int64)a[i];
+    i += 3;
+  }
+  return s * 100 + (int64)i;
+}
+
+@noinline fn uneven(a: int32*) -> int64 {
+  var s: int64 = 0;
+  var i: int32 = 0;
+  while (i < 15) {
+    s = s * 7 + (int64)a[i];
+    i += 2;
+  }
+  return s;
+}
+
+@noinline fn early(a: int32*, key: int32) -> int32 {
+  for i in 0..16 { if (a[i] == key) { return i; } }
+  return -1;
+}
+
+@noinline fn nested(m: int32*) -> int64 {
+  var s: int64 = 0;
+  for i in 0..4 {
+    for j in 0..4 { s = s * 3 + (int64)(m[i * 4 + j] * (i * 7 + j)); }
+  }
+  return s;
+}
+
+@noinline fn copy(d: uint8*, p: uint8*, n: int64) -> int64 {
+  var i: int64 = 0;
+  var s: int64 = 0;
+  while (i < n) {
+    d[i] = p[i] + (uint8)i;
+    s += (int64)d[i];
+    i = i + 1;
+  }
+  return s;
+}
+
+@noinline fn wraps(start: int32) -> int64 {
+  var k: int32 = start;
+  var s: int64 = 0;
+  for c in 0..40 {
+    s = s * 3 + (int64)(k * 4 + 3);
+    k += 1;
+  }
+  return s;
+}
+
+@noinline fn wrap_index(t: int32*, start: uint32) -> int64 {
+  var k: uint32 = start;
+  var s: int64 = 0;
+  for c in 0..12 {
+    s = s * 3 + (int64)t[(uint32)(k + 4)];
+    k += 1;
+  }
+  return s;
+}
+
+@noinline fn after_step(a: int32*, n: int32) -> int64 {
+  var s: int64 = 0;
+  var i: int32 = 0;
+  while (i < n) {
+    i += 1;
+    s = s * 3 + (int64)a[i];
+  }
+  return s;
+}
+
+@noinline fn after_step64(a: int32*, n: int64) -> int64 {
+  var s: int64 = 0;
+  var i: int64 = 0;
+  while (i < n) {
+    i = i + 1;
+    s = s * 3 + (int64)a[i] + (int64)a[i - 1] * 5;
+  }
+  return s;
+}
+
+@noinline fn resume(a: int32*) -> int64 {
+  var s: int64 = 0;
+  var j: int64 = 0;
+  var lim: int64 = 4;
+  for r in 0..3 {
+    while (j < lim) {
+      s = s * 3 + (int64)a[j];
+      j = j + 1;
+    }
+    lim = lim + 4;
+  }
+  return s;
+}
+
+@noinline fn wrap_scaled(start: int32) -> int64 {
+  var k: int32 = start;
+  var s: int64 = 0;
+  for c in 0..40 {
+    s = s * 3 + (int64)k * 5;
+    k += 1;
+  }
+  return s;
+}
+
+@noinline fn fill_values(a: int32*, base: int32) {
+  for i in 0..16 { a[i] = i * 13 + base; }
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var a: int32[16];
+  var d: uint8[16];
+  var p: uint8[16];
+  fill_values(&a[0], argc * 3);
+  for i in 0..16 { p[i] = (uint8)(a[i] * 5); }
+  var h: int64 = 0;
+  h = h * 31 + fwd(&a[0], 15 + argc);
+  h = h * 31 + fwd(&a[0], argc - 1);
+  h = h * 31 + fwd(&a[0], argc);
+  h = h * 31 + fixed(&a[0]);
+  h = h * 31 + back(&a[0], 12 + argc);
+  h = h * 31 + back(&a[0], argc - 1);
+  h = h * 31 + stride(&a[0]);
+  h = h * 31 + uneven(&a[0]);
+  h = h * 31 + (int64)early(&a[0], a[11]);
+  h = h * 31 + (int64)early(&a[0], -5);
+  h = h * 31 + nested(&a[0]);
+  h = h * 31 + copy(&d[0], &p[0], (int64)(15 + argc));
+  h = h * 31 + copy(&d[0], &p[0], (int64)(argc - 1));
+  h = h * 31 + after_step(&a[0], 14 + argc);
+  h = h * 31 + after_step64(&a[0], (int64)(14 + argc));
+  h = h * 31 + resume(&a[0]);
+  h = h * 31 + wrap_scaled(2147483626 + argc);
+  h = h * 31 + wraps(2147483626 + argc);
+  h = h * 31 + wrap_index(&a[0], (uint32)argc + 4294967291);
+  return ((h % 251) + 251) % 251;
+}

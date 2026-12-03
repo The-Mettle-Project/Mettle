@@ -1,0 +1,111 @@
+var g_a: int64 = 11;
+var g_b: int64 = 22;
+var g_c: int64 = 33;
+var g_tab: int64[300];
+var g_zero: int64[40];
+var g_small: int32 = 5;
+const k_text: cstring = "anchor";
+
+@noinline fn touch(x: int64) -> int64 { return x * 3 + 1; }
+
+@noinline fn use_globals(n: int64) -> int64 {
+  g_a = g_a + n;
+  g_b = g_b ^ g_a;
+  var t: int64 = touch(g_a + g_b);
+  g_c = g_c + t + g_a;
+  g_tab[5] = g_tab[5] + g_c;
+  g_tab[290] = g_tab[290] + g_b;
+  g_zero[3] = g_zero[3] + g_tab[5];
+  g_small = g_small + (int32)n;
+  return g_a + g_b + g_c + g_tab[290] + g_zero[3] + (int64)g_small;
+}
+
+@noinline fn read_a(x: int64) -> int64 { return g_a * x + 7; }
+@noinline fn read_b(x: int64) -> int64 { return g_b * x + 7; }
+@noinline fn plus_7(x: int64) -> int64 { return g_c * x + 7; }
+@noinline fn plus_9(x: int64) -> int64 { return g_c * x + 9; }
+@noinline fn same_1(x: int64) -> int64 { return (x ^ 0x55) * 13 - g_c; }
+@noinline fn same_2(x: int64) -> int64 { return (x ^ 0x55) * 13 - g_c; }
+@noinline fn text_1() -> int64 {
+  var s: cstring = "left";
+  return (int64)s[0];
+}
+
+@noinline fn text_2() -> int64 {
+  var s: cstring = "right";
+  return (int64)s[0];
+}
+
+@noinline fn frame_1(x: int64) -> int64 {
+  var a: int64[4];
+  a[0] = x;
+  a[1] = x + 1;
+  a[2] = x + 2;
+  a[3] = x + 3;
+  return a[(x & 3)] + touch(a[1]);
+}
+
+@noinline fn frame_2(x: int64) -> int64 {
+  var a: int64[6];
+  a[0] = x;
+  a[1] = x + 1;
+  a[2] = x + 2;
+  a[3] = x + 3;
+  a[4] = 9;
+  a[5] = 8;
+  return a[(x & 3)] + touch(a[1]);
+}
+
+@noinline fn mixer_1(x: int64, y: int64) -> int64 {
+  var a: int64 = touch(x);
+  var b: int64 = ((a ^ y) * 0x45D9F3B + (a >> 7)) ^ ((y << 9) + 0x1234567);
+  var c: int64 = ((b ^ a) * 0x45D9F3B + (b >> 7)) ^ ((a << 9) + 0x1234567);
+  return touch(c) + b;
+}
+
+@noinline fn mixer_2(x: int64, y: int64) -> int64 {
+  var a: int64 = touch(y);
+  var b: int64 = ((a ^ x) * 0x45D9F3B + (a >> 7)) ^ ((x << 9) + 0x1234567);
+  var c: int64 = ((b ^ a) * 0x45D9F3B + (b >> 7)) ^ ((a << 9) + 0x1234567);
+  return touch(c) - b;
+}
+
+@noinline fn mixer_loop(x: int64, n: int64) -> int64 {
+  var a: int64 = touch(x);
+  var acc: int64 = 0;
+  for i in 0..n {
+    var b: int64 = ((a ^ i) * 0x45D9F3B + (a >> 7)) ^ ((i << 9) + 0x1234567);
+    var c: int64 = ((b ^ a) * 0x45D9F3B + (b >> 7)) ^ ((a << 9) + 0x1234567);
+    if (c < 0) {
+      acc = acc + touch(c);
+    } else {
+      acc = acc - c;
+    }
+    a = b;
+  }
+  return acc;
+}
+
+@noinline fn leaf_mix(x: int64, y: int64) -> int64 {
+  var b: int64 = ((x ^ y) * 0x45D9F3B + (x >> 7)) ^ ((y << 9) + 0x1234567);
+  var c: int64 = ((b ^ x) * 0x45D9F3B + (b >> 7)) ^ ((x << 9) + 0x1234567);
+  return c + b;
+}
+
+fn mix(h: uint64, v: int64) -> uint64 { return h * 1099511628211 + (uint64)v; }
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var h: uint64 = 1469598103934665603 + (uint64)argc;
+  for i in 0..20 {
+    var v: int64 = (int64)i * 7 + (int64)argc;
+    h = mix(h, use_globals(v));
+    h = mix(h, read_a(v) + read_b(v) * 3 + plus_7(v) * 5 + plus_9(v) * 7);
+    h = mix(h, same_1(v) + same_2(v + 1) * 3);
+    h = mix(h, text_1() + text_2() * 3 + (int64)k_text[2]);
+    h = mix(h, frame_1(v) + frame_2(v) * 3);
+    h = mix(h, mixer_1(v, v + 3) + mixer_2(v + 5, v) * 3 + mixer_loop(v, 9)
+            * 5 +
+               leaf_mix(v, v * 3));
+  }
+  return (int64)(h % 241);
+}

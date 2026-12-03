@@ -1,0 +1,39 @@
+import "std/board_desc";
+
+const BOARD: BoardDesc = {
+  name: "virt-wrapped",
+  widths: [32, 64],
+  load_base: 0x80000000,
+  read_base: 0x84000000,
+  ram_base: 0x87000000,
+  ram_size: 0x1000000,
+  stack_size: 0x100000,
+  header: [0x7474656D, 0, 0, 0x6C61746D],
+  header_entry_word: 1,
+  header_stack_word: 2,
+  container: "uf2",
+  uf2_family: 0x4D455454
+};
+
+export fn mettle_board_putc(byte: uint8) {
+  var uart: volatile uint8* = (volatile uint8*)0x10000000;
+  *uart = byte;
+}
+
+export fn mettle_board_exit(status: int32) {
+  var device: volatile uint32* = (volatile uint32*)0x100000;
+  var word: uint32 = (uint32)0x5555;
+  if (status != 0) {
+    word = (((uint32)status & (uint32)0xFFFF) << 16) | (uint32)0x3333;
+  }
+  *device = word;
+  while (true) {
+  }
+}
+
+@naked export fn _start() {
+  asm {
+    la sp, __mettle_stack_top
+    j mettle_bare_start
+  }
+}

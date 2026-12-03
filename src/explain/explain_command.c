@@ -6,6 +6,7 @@
 #include "../error/diag_style.h"
 #include "../ir/ir_optimize.h"
 #include "../runtime/owned.h"
+#include "../codegen/target.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -293,6 +294,22 @@ static char *ex_json_beside(const char *object) {
   return path;
 }
 
+static void ex_board_image(CompilerOptions *options, const char *object) {
+  static char *image = NULL;
+  const MtlcTarget *target = mtlc_target();
+  int riscv = target->arch == MTLC_TARGET_ARCH_RISCV64 ||
+              target->arch == MTLC_TARGET_ARCH_RISCV32;
+  if (!riscv || mtlc_target_is_riscv_linux(target) || options->flat_output) {
+    return;
+  }
+  free(image);
+  image = malloc(strlen(object) + 5);
+  if (image) {
+    sprintf(image, "%s.bin", object);
+    options->flat_output = image;
+  }
+}
+
 int mettle_explain_view(CompilerOptions *options) {
   char *absolute = mettle_realpath(options->input_filename, NULL);
   char *object = ex_cache_object(options->input_filename, absolute,
@@ -311,7 +328,11 @@ int mettle_explain_view(CompilerOptions *options) {
   options->release = 1;
   options->device_image = 1;
   options->building_executable = 0;
+  if (options->safe && mtlc_target_is_riscv_linux(mtlc_target())) {
+    options->building_executable = 1;
+  }
   options->output_filename = object;
+  ex_board_image(options, object);
   if (text) {
     int fd = ex_fileno(stdout);
     options->explain_view = 0;

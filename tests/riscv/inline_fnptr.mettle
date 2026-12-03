@@ -1,0 +1,19 @@
+fn scale(x: int32, k: int32) -> int32 { return x * k + (x >> 3) - k; }
+fn twist(x: int32, k: int32) -> int32 { return (x ^ k) * 7 + (x & 15); }
+var g_ops: (fn(int32, int32) -> int32)[2] = [&scale, &twist];
+
+fn apply(f: fn(int32, int32) -> int32, x: int32, k: int32) -> int32 {
+  return f(x, k);
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var h: int32 = argc;
+  var local: fn(int32, int32) -> int32 = &scale;
+  for i in 0..1000 {
+    h = scale(h & 0xffff, 3) + scale(i, h & 7);
+    h = h ^ apply(local, h & 0xfff, i & 31);
+    h = h + g_ops[i & 1](h & 0xff, 5);
+    h = h & 0xfffff;
+  }
+  return (int64)(h % 233);
+}

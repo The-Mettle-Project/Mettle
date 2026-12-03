@@ -1,0 +1,21 @@
+import "std/io";
+
+export var tally_total: int64 = 100;
+var tally_calls: int32 = 0;
+var tally_log: int64[4] = [7, 0, 0, 0];
+
+export fn tally_add(n: int64) -> int64 {
+  tally_total = tally_total + n;
+  tally_log[tally_calls & 3] = n;
+  tally_calls = tally_calls + 1;
+  return tally_total;
+}
+
+export fn tally_calls_made() -> int32 {
+  return tally_calls;
+}
+
+export fn tally_show(tag: string) {
+  var last: int64 = tally_log[(tally_calls + 3) & 3];
+  println("{tag}: total {tally_total} calls {tally_calls} last {last}");
+}

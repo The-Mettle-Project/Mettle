@@ -1,0 +1,28 @@
+import "std/io";
+
+struct Cell {
+  value: int32;
+  spare: int32;
+}
+
+var g_cell: Cell;
+var g_pick: volatile int32 = 1;
+
+fn value_of(c: Cell*) -> int32 {
+  return c->value;
+}
+
+fn choose() -> Cell* {
+  if (g_pick != 0) {
+    return &g_cell;
+  }
+  return (Cell*)0;
+}
+
+fn main() -> int32 {
+  g_cell.value = 41;
+  println("value {value_of(choose())}");
+  g_pick = 0;
+  println("value {value_of(choose())}");
+  return 0;
+}

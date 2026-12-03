@@ -1,0 +1,57 @@
+@noinline fn xorshift(x: uint64) -> uint64 {
+  x ^= x >> 12;
+  x ^= x << 25;
+  x ^= x >> 27;
+  return x * 0x2545F4914F6CDD1D;
+}
+
+@noinline fn fnv(v: uint64) -> uint64 {
+  var h: uint64 = 0xCBF29CE484222325;
+  for k in 0..8 {
+    h ^= (v >> (uint64)(k * 8)) & 255;
+    h *= 0x100000001B3;
+  }
+  return h;
+}
+
+@noinline fn signs(x: int64) -> int64 {
+  var a: int64 = x + 0x7FFFFFFFFFFFFFF0;
+  var b: int64 = x - 0x7FFFFFFF00000001;
+  var c: int64 = x ^ -6148914691236517206;
+  var d: int64 = x * 2147483647;
+  var e: int64 = x + 2147483648;
+  var f: int64 = x - 2147483649;
+  return (a >> 7) + (b >> 9) + (c >> 11) + d + e * 3 + f * 5;
+}
+
+@noinline fn in_loop(p: uint64*, n: int32) -> uint64 {
+  var s: uint64 = 0x9E3779B97F4A7C15;
+  for i in 0..n {
+    s = (s ^ p[i]) * 0xBF58476D1CE4E5B9;
+    s = (s ^ (s >> 31)) + 0x94D049BB133111EB;
+    p[i] = s & 0x00FF00FF00FF00FF;
+  }
+  return s;
+}
+
+@noinline fn across_call(x: uint64) -> uint64 {
+  var k: uint64 = 0xD6E8FEB86659FD93;
+  var y: uint64 = xorshift(x ^ k);
+  return (y + k) ^ fnv(y & 0xFFFFFFFF00000000);
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var q: uint64[6];
+  var s: uint64 = (uint64)argc + 88172645463325252;
+  for i in 0..6 {
+    s = xorshift(s);
+    q[i] = s;
+  }
+  var h: uint64 = fnv(s);
+  for k in 0..5 {
+    h = h * 31 + (uint64)signs((int64)q[k] >> 3);
+    h = h * 31 + in_loop(&q[0], 6);
+    h = h * 31 + across_call(q[k] + (uint64)k);
+  }
+  return (int64)((h ^ (h >> 32)) % 251);
+}

@@ -4153,6 +4153,7 @@ if (c_variadic ? call->argument_count < fixed_count
   return 0;
 }
 
+call->c_variadic_fixed = c_variadic ? (int)fixed_count + 1 : 0;
 for (size_t i = fixed_count; c_variadic && i < call->argument_count; i++) {
   if (!type_checker_check_c_variadic_argument(checker, call, i)) {
     return 0;
@@ -5174,7 +5175,8 @@ static Type *type_checker_infer_allocation(TypeChecker *checker,
         if (!params || !returned ||
             allocator->data.function.parameter_count != 2 ||
             params[0]->kind != TYPE_INT64 || params[1]->kind != TYPE_INT64 ||
-            returned->kind == TYPE_VOID || returned->size != 8) {
+            returned->kind == TYPE_VOID ||
+            returned->size != mtlc_target_pointer_bytes()) {
           char error_msg[400];
           snprintf(error_msg, sizeof(error_msg),
                    "The layout of '%s' allocates with '%s', which must be "

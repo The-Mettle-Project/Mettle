@@ -1,0 +1,493 @@
+import "std/rt/string";
+
+extern fn mettle_board_putc(byte: uint8) = "mettle_board_putc";
+extern fn mettle_board_exit(status: int32) = "mettle_board_exit";
+
+var g_mettle_heap_ready: int32 = 0;
+var g_mettle_heap_region: uint8* = 0;
+var g_mettle_heap_bytes: int64 = 0;
+var g_mettle_heap_start: int64 = 0;
+var g_mettle_heap_free: int64 = 0;
+
+fn mettle_heap_header() -> int64 { return (int64)16; }
+fn mettle_heap_none() -> int64 { return (int64)-1; }
+
+@naked fn mettle_heap_region_start() -> uint8* {
+  asm {
+    la a0, __mettle_heap_start
+    ret
+  }
+}
+
+@naked fn mettle_heap_region_end() -> uint8* {
+  asm {
+    la a0, __mettle_heap_end
+    ret
+  }
+}
+
+fn mettle_heap_base() -> uint8* {
+  return g_mettle_heap_region;
+}
+
+fn mettle_heap_word(offset: int64) -> int64* {
+  return (int64*)(mettle_heap_base() + offset);
+}
+
+fn mettle_heap_size_of(block: int64) -> int64 {
+  return *mettle_heap_word(block);
+}
+
+fn mettle_heap_set_size(block: int64, size: int64) {
+  *mettle_heap_word(block) = size;
+}
+
+fn mettle_heap_next_of(block: int64) -> int64 {
+  return *mettle_heap_word(block + (int64)8);
+}
+
+fn mettle_heap_set_next(block: int64, next: int64) {
+  *mettle_heap_word(block + (int64)8) = next;
+}
+
+fn mettle_heap_init() {
+  g_mettle_heap_region = mettle_heap_region_start();
+  g_mettle_heap_bytes = (int64)mettle_heap_region_end() -
+                        (int64)mettle_heap_region_start();
+  var misalign: int64 = (int64)mettle_heap_base() & (int64)15;
+  var start: int64 = (int64)0;
+  if (misalign != (int64)0) {
+    start = (int64)16 - misalign;
+  }
+  var usable: int64 = (g_mettle_heap_bytes - start) & ~(int64)15;
+  g_mettle_heap_start = start;
+  g_mettle_heap_free = mettle_heap_none();
+  if (usable >= mettle_heap_header() + (int64)16) {
+    mettle_heap_set_size(start, usable);
+    mettle_heap_set_next(start, mettle_heap_none());
+    g_mettle_heap_free = start;
+  }
+  g_mettle_heap_ready = 1;
+}
+
+fn mettle_heap_block_bytes(n: int64) -> int64 {
+  var payload: int64 = n;
+  if (payload < (int64)16) {
+    payload = (int64)16;
+  }
+  return ((payload + (int64)15) & ~(int64)15) + mettle_heap_header();
+}
+
+fn mettle_heap_link(prev: int64, next: int64) {
+  if (prev == mettle_heap_none()) {
+    g_mettle_heap_free = next;
+  } else {
+    mettle_heap_set_next(prev, next);
+  }
+}
+
+fn mettle_heap_take(prev: int64, block: int64, need: int64) -> int64 {
+  var size: int64 = mettle_heap_size_of(block);
+  var next: int64 = mettle_heap_next_of(block);
+  if (size - need >= mettle_heap_header() + (int64)16) {
+    var rest: int64 = block + need;
+    mettle_heap_set_size(rest, size - need);
+    mettle_heap_set_next(rest, next);
+    mettle_heap_set_size(block, need);
+    next = rest;
+  }
+  mettle_heap_link(prev, next);
+  mettle_heap_set_next(block, mettle_heap_none());
+  return block;
+}
+
+fn mettle_heap_payload(block: int64) -> rawptr {
+  return (rawptr)(mettle_heap_base() + block + mettle_heap_header());
+}
+
+fn mettle_heap_block_of(p: rawptr) -> int64 {
+  return ((int64)p - (int64)mettle_heap_base()) - mettle_heap_header();
+}
+
+export fn mettle_heap_alloc(n: int64) -> rawptr {
+  if (g_mettle_heap_ready == 0) {
+    mettle_heap_init();
+  }
+  if (n < (int64)0 || n > g_mettle_heap_bytes) {
+    return 0;
+  }
+  var need: int64 = mettle_heap_block_bytes(n);
+  var prev: int64 = mettle_heap_none();
+  var block: int64 = g_mettle_heap_free;
+  while (block != mettle_heap_none()) {
+    if (mettle_heap_size_of(block) >= need) {
+      return mettle_heap_payload(mettle_heap_take(prev, block, need));
+    }
+    prev = block;
+    block = mettle_heap_next_of(block);
+  }
+  return 0;
+}
+
+fn mettle_heap_owns(p: rawptr) -> bool {
+  if (g_mettle_heap_ready == 0) {
+    return false;
+  }
+  var offset: int64 = (int64)p - (int64)mettle_heap_base();
+  if (offset < g_mettle_heap_start + mettle_heap_header() ||
+      offset >= g_mettle_heap_bytes) {
+    return false;
+  }
+  return ((offset - g_mettle_heap_start) & (int64)15) == (int64)0;
+}
+
+export fn mettle_heap_free(p: rawptr) {
+  if (p == 0 || !mettle_heap_owns(p)) {
+    return;
+  }
+  var block: int64 = mettle_heap_block_of(p);
+  var prev: int64 = mettle_heap_none();
+  var next: int64 = g_mettle_heap_free;
+  while (next != mettle_heap_none() && next < block) {
+    prev = next;
+    next = mettle_heap_next_of(next);
+  }
+  if (next == block ||
+      (prev != mettle_heap_none() &&
+       prev + mettle_heap_size_of(prev) > block)) {
+    return;
+  }
+  if (next != mettle_heap_none() &&
+      block + mettle_heap_size_of(block) == next) {
+    mettle_heap_set_size(block,
+                         mettle_heap_size_of(block)
+                         + mettle_heap_size_of(next));
+    next = mettle_heap_next_of(next);
+  }
+  mettle_heap_set_next(block, next);
+  if (prev != mettle_heap_none() &&
+      prev + mettle_heap_size_of(prev) == block) {
+    mettle_heap_set_size(prev,
+                         mettle_heap_size_of(prev)
+                         + mettle_heap_size_of(block));
+    mettle_heap_set_next(prev, next);
+    return;
+  }
+  mettle_heap_link(prev, block);
+}
+
+fn mettle_heap_clear(p: rawptr, n: int64) {
+  var bytes: uint8* = (uint8*)p;
+  var i: int64 = 0;
+  while (i < n) {
+    bytes[i] = (uint8)0;
+    i = i + 1;
+  }
+}
+
+export fn mettle_heap_zeroed(n: int64) -> rawptr {
+  var p: rawptr = mettle_heap_alloc(n);
+  if (p != 0) {
+    mettle_heap_clear(p, n);
+  }
+  return p;
+}
+
+export fn mettle_heap_calloc(count: int64, size: int64) -> rawptr {
+  if (count < (int64)0 || size < (int64)0) {
+    return 0;
+  }
+  if (g_mettle_heap_ready == 0) {
+    mettle_heap_init();
+  }
+  if (size != (int64)0 && count > g_mettle_heap_bytes / size) {
+    return 0;
+  }
+  return mettle_heap_zeroed(count * size);
+}
+
+export fn mettle_heap_realloc(p: rawptr, n: int64) -> rawptr {
+  if (p == 0) {
+    return mettle_heap_alloc(n);
+  }
+  var have: int64 = mettle_heap_size_of(mettle_heap_block_of(p)) -
+                    mettle_heap_header();
+  if (n >= (int64)0 && n <= have) {
+    return p;
+  }
+  var q: rawptr = mettle_heap_alloc(n);
+  if (q == 0) {
+    return 0;
+  }
+  var from: uint8* = (uint8*)p;
+  var to: uint8* = (uint8*)q;
+  var i: int64 = 0;
+  while (i < have) {
+    to[i] = from[i];
+    i = i + 1;
+  }
+  mettle_heap_free(p);
+  return q;
+}
+
+export fn mettle_bare_memcmp(a: rawptr, b: rawptr, n: int64) -> int32 {
+  var x: uint8* = (uint8*)a;
+  var y: uint8* = (uint8*)b;
+  var i: int64 = 0;
+  while (i < n) {
+    if (x[i] != y[i]) {
+      return (int32)x[i] - (int32)y[i];
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+
+export fn mettle_bare_strlen(s: cstring) -> int64 {
+  var n: int64 = 0;
+  while (s[n] != (int8)0) {
+    n = n + 1;
+  }
+  return n;
+}
+
+export fn mettle_bare_put_bytes(chars: uint8*, n: int64) {
+  var i: int64 = 0;
+  while (i < n) {
+    mettle_board_putc(chars[i]);
+    i = i + 1;
+  }
+}
+
+export fn mettle_bare_put_cstring(text: cstring) {
+  if (text == 0) {
+    return;
+  }
+  var i: int64 = 0;
+  while (text[i] != (int8)0) {
+    mettle_board_putc((uint8)text[i]);
+    i = i + 1;
+  }
+}
+
+export fn mettle_console_write(text: cstring, n: int32) {
+  var i: int32 = 0;
+  while (i < n) {
+    mettle_board_putc((uint8)text[i]);
+    i = i + 1;
+  }
+}
+
+@noinline export fn mettle_console_line(text: cstring, n: int32) {
+  mettle_console_write(text, n);
+  mettle_board_putc((uint8)10);
+}
+
+export fn mettle_console_char(value: int64) {
+  mettle_board_putc((uint8)value);
+}
+
+export fn mettle_console_cstring(text: cstring) {
+  mettle_bare_put_cstring(text);
+}
+
+fn mettle_console_digits(buffer: uint8*, value: uint64) -> int32 {
+  var at: int32 = 21;
+  var left: uint64 = value;
+  while (true) {
+    at = at - 1;
+    buffer[at] = (uint8)((uint64)48 + left % (uint64)10);
+    left = left / (uint64)10;
+    if (left == (uint64)0) {
+      break;
+    }
+  }
+  return at;
+}
+
+export fn mettle_console_uint(value: uint64) {
+  var buffer: uint8[21];
+  var at: int32 = mettle_console_digits(&buffer[0], value);
+  mettle_console_write((cstring)&buffer[at], 21 - at);
+}
+
+export fn mettle_console_int(value: int64) {
+  var buffer: uint8[21];
+  var at: int32 = 0;
+  if (value >= (int64)0) {
+    at = mettle_console_digits(&buffer[0], (uint64)value);
+  } else {
+    at = mettle_console_digits(&buffer[0], (uint64)0 - (uint64)value) - 1;
+    buffer[at] = (uint8)45;
+  }
+  mettle_console_write((cstring)&buffer[at], 21 - at);
+}
+
+fn mettle_console_digits32(buffer: uint8*, value: uint32) -> int32 {
+  var at: int32 = 11;
+  var left: uint32 = value;
+  while (true) {
+    at = at - 1;
+    buffer[at] = (uint8)((uint32)48 + left % (uint32)10);
+    left = left / (uint32)10;
+    if (left == (uint32)0) {
+      break;
+    }
+  }
+  return at;
+}
+
+export fn mettle_console_uint32(value: uint64) {
+  var buffer: uint8[11];
+  var at: int32 = mettle_console_digits32(&buffer[0], (uint32)value);
+  mettle_console_write((cstring)&buffer[at], 11 - at);
+}
+
+export fn mettle_console_int32(value: int64) {
+  var narrow: int32 = (int32)value;
+  var buffer: uint8[11];
+  var at: int32 = 0;
+  if (narrow >= 0) {
+    at = mettle_console_digits32(&buffer[0], (uint32)narrow);
+  } else {
+    at = mettle_console_digits32(&buffer[0], (uint32)0 - (uint32)narrow) - 1;
+    buffer[at] = (uint8)45;
+  }
+  mettle_console_write((cstring)&buffer[at], 11 - at);
+}
+
+export fn mettle_string_from_int32(value: int64) -> string {
+  return mettle_string_from_int(value);
+}
+
+export fn mettle_string_from_uint32(value: uint64) -> string {
+  return mettle_string_from_uint(value);
+}
+
+export fn mettle_console_bool(value: int64) {
+  if (value != (int64)0) {
+    mettle_console_write("true", 4);
+  } else {
+    mettle_console_write("false", 5);
+  }
+}
+
+var g_mettle_bare_stdout: uint8 = 1;
+var g_mettle_bare_stderr: uint8 = 2;
+
+export fn mettle_bare_stdout() -> cstring {
+  return (cstring)&g_mettle_bare_stdout;
+}
+
+export fn mettle_bare_stderr() -> cstring {
+  return (cstring)&g_mettle_bare_stderr;
+}
+
+fn mettle_bare_is_console(fp: cstring) -> bool {
+  return fp != 0 &&
+         (fp == mettle_bare_stdout() || fp == mettle_bare_stderr());
+}
+
+export fn mettle_bare_putchar(c: int32) -> int32 {
+  mettle_board_putc((uint8)c);
+  return c & 255;
+}
+
+export fn mettle_bare_puts(text: cstring) -> int32 {
+  mettle_bare_put_cstring(text);
+  mettle_board_putc((uint8)10);
+  return 0;
+}
+
+export fn mettle_bare_fputs(text: cstring, fp: cstring) -> int32 {
+  if (!mettle_bare_is_console(fp)) {
+    return -1;
+  }
+  mettle_bare_put_cstring(text);
+  return 0;
+}
+
+export fn mettle_bare_fputc(c: int32, fp: cstring) -> int32 {
+  if (!mettle_bare_is_console(fp)) {
+    return -1;
+  }
+  return mettle_bare_putchar(c);
+}
+
+export fn mettle_bare_fwrite(data: rawptr, size: int64, count: int64,
+                             fp: cstring) -> int64 {
+  if (!mettle_bare_is_console(fp) || size <= (int64)0 || count <= (int64)0) {
+    return 0;
+  }
+  mettle_bare_put_bytes((uint8*)data, size * count);
+  return count;
+}
+
+export fn mettle_bare_fflush(fp: cstring) -> int32 {
+  if (fp != 0 && !mettle_bare_is_console(fp)) {
+    return -1;
+  }
+  return 0;
+}
+
+export fn mettle_bare_exit(status: int32) {
+  mettle_board_exit(status);
+}
+
+var g_mettle_bare_argv: cstring[2];
+
+export fn mettle_bare_args() -> cstring* {
+  g_mettle_bare_argv[0] = "mettle";
+  g_mettle_bare_argv[1] = 0;
+  return &g_mettle_bare_argv[0];
+}
+
+export fn mettle_bare_abort() {
+  mettle_board_exit(134);
+}
+
+export fn mettle_bare_strchr(text: cstring, c: int32) -> cstring {
+  var want: uint8 = (uint8)c;
+  var i: int64 = 0;
+  while (true) {
+    var ch: uint8 = (uint8)text[i];
+    if (ch == want) {
+      return text + i;
+    }
+    if (ch == (uint8)0) {
+      return 0;
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+
+export fn mettle_bare_strcmp(a: cstring, b: cstring) -> int32 {
+  var i: int64 = 0;
+  while (a[i] != (int8)0 && a[i] == b[i]) {
+    i = i + 1;
+  }
+  return (int32)(uint8)a[i] - (int32)(uint8)b[i];
+}
+
+var g_mettle_fault_hook: rawptr = 0;
+
+export fn mettle_safety_region_begin(p: rawptr, n: int64) {
+}
+
+export fn mettle_safety_region_end(p: rawptr) {
+}
+
+export fn mettle_fault_hook(handler: fn() -> void) {
+  g_mettle_fault_hook = (rawptr)handler;
+}
+
+export fn mettle_fault_begin() {
+  var p: rawptr = g_mettle_fault_hook;
+  if (p != 0) {
+    g_mettle_fault_hook = 0;
+    mettle_irq_off();
+    var handler: fn() -> void = (fn() -> void)p;
+    handler();
+  }
+}

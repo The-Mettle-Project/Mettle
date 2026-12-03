@@ -1,4 +1,5 @@
 #include "symbol_table.h"
+#include "codegen/target.h"
 #include "string_intern.h"
 #include "common.h"
 #include <stdint.h>
@@ -424,8 +425,8 @@ int type_compute_layout(Type *type) {
   }
   switch (type->kind) {
   case TYPE_POINTER:
-    type->size = 8;
-    type->alignment = 8;
+    type->size = mtlc_target_pointer_bytes();
+    type->alignment = mtlc_target_pointer_bytes();
     return 1;
   case TYPE_SLICE:
     type->size = 16 * type_view_rank(type);

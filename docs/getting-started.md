@@ -200,4 +200,5 @@ got: second line
 - [Types](types.md) and [Declarations](declarations.md) for the language
 - [Standard library](standard-library.md) for what ships with it
 - [Compilation](compilation.md) for the compiler's options
+- [RISC-V](riscv.md) for boards and RISC-V Linux
 - [Known limitations](known-limitations.md) for what does not work yet

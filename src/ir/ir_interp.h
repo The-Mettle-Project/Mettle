@@ -97,6 +97,16 @@ long long ir_interp_pointee_window(IRInterpMachine *machine,
                                    unsigned long long value,
                                    unsigned char *out, size_t capacity);
 
+unsigned ir_interp_pointer_bytes(const IRInterpMachine *machine);
+unsigned long long ir_interp_read_pointer(IRInterpMachine *machine,
+                                          unsigned long long address);
+
+int ir_interp_literal_at(const IRInterpMachine *machine,
+                         unsigned long long address, const char **text,
+                         size_t *length, int *is_record);
+const char *ir_interp_function_at(IRInterpMachine *machine,
+                                  unsigned long long address);
+
 unsigned long long ir_interp_function_address(IRInterpMachine *machine,
                                               const char *name);
 

@@ -1,0 +1,8 @@
+import "std/io";
+
+extern fn data_sum() -> int64 = "data_sum";
+
+fn main() -> int32 {
+  println("data {data_sum()} {data_sum()}");
+  return 0;
+}

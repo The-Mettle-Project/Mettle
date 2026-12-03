@@ -1,0 +1,42 @@
+import "std/linux_sys";
+
+extern fn system_environment() -> cstring* = "mettle_linux_environment";
+
+const SYSTEM_SIGCHLD = 17;
+const SYSTEM_WAITID = 95;
+const SYSTEM_P_PID = 1;
+const SYSTEM_WEXITED = 4;
+const SYSTEM_EINTR = 4;
+
+export fn system(cmd: cstring) -> int32 {
+  if (cmd == 0) { return 1; }
+  var args: cstring[4];
+  args[0] = "sh";
+  args[1] = "-c";
+  args[2] = cmd;
+  args[3] = 0;
+  var pid: int64 = syscall(LINUX_SYS_CLONE, SYSTEM_SIGCHLD, 0, 0, 0, 0);
+  if (pid < 0) { return -1; }
+  if (pid == 0) {
+    var shell: cstring = "/bin/sh";
+    syscall(LINUX_SYS_EXECVE, shell, &args[0], system_environment());
+    syscall(LINUX_SYS_EXIT_GROUP, 127);
+  }
+  var info: uint8[128];
+  var i: int32 = 0;
+  while (i < 128) {
+    info[i] = 0;
+    i = i + 1;
+  }
+  var r: int64 = -SYSTEM_EINTR;
+  while (r == -SYSTEM_EINTR) {
+    r = syscall(SYSTEM_WAITID, SYSTEM_P_PID, pid, &info[0], SYSTEM_WEXITED, 0);
+  }
+  if (r < 0) { return -1; }
+  var union_at: int64 = 12;
+  if (sizeof(rawptr) == 8) { union_at = 16; }
+  var code: int32 = *(int32*)(&info[0] + 8);
+  var status: int32 = *(int32*)(&info[0] + union_at + 8);
+  if (code == 1) { return status & 255; }
+  return 128 + (status & 127);
+}

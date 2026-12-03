@@ -1,0 +1,46 @@
+extern fn random_os_board_us() -> int64 = "mettle_board_time_us";
+
+var g_random_os_state: uint64 = 0;
+var g_random_os_seeded: bool = false;
+var g_random_os_source: rawptr = 0;
+
+export fn random_os_seed(seed: uint64) {
+  g_random_os_state = seed;
+  g_random_os_seeded = true;
+}
+
+export fn random_os_entropy(source: fn() -> uint64) {
+  g_random_os_source = (rawptr)source;
+}
+
+fn random_os_next() -> uint64 {
+  if (!g_random_os_seeded) {
+    g_random_os_state = (uint64)random_os_board_us() ^
+        (uint64)0x6A09E667F3BCC909;
+    g_random_os_seeded = true;
+  }
+  g_random_os_state = g_random_os_state + (uint64)0x9E3779B97F4A7C15;
+  var z: uint64 = g_random_os_state;
+  z = (z ^ (z >> 30)) * (uint64)0xBF58476D1CE4E5B9;
+  z = (z ^ (z >> 27)) * (uint64)0x94D049BB133111EB;
+  z = z ^ (z >> 31);
+  if (g_random_os_source != 0) {
+    var source: fn() -> uint64 = (fn() -> uint64)g_random_os_source;
+    z = z ^ source();
+  }
+  return z;
+}
+
+export fn random_os_fill(buf: uint8*, n: int64) -> int64 {
+  var done: int64 = 0;
+  while (done < n) {
+    var v: uint64 = random_os_next();
+    var k: int64 = 0;
+    while (k < (int64)8 && done < n) {
+      buf[done] = (uint8)(v >> (uint64)(k * (int64)8));
+      done = done + (int64)1;
+      k = k + (int64)1;
+    }
+  }
+  return 0;
+}

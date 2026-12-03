@@ -1,0 +1,23 @@
+extern fn dl_bare_open(path: string) -> rawptr =
+    "mettle_bare_absent_dynamic_libraries";
+extern fn dl_bare_sym(handle: rawptr, name: string) -> rawptr =
+    "mettle_bare_absent_dynamic_libraries";
+extern fn dl_bare_close(handle: rawptr) -> int32 =
+    "mettle_bare_absent_dynamic_libraries";
+
+export fn dl_open(path: string) -> rawptr {
+  return dl_bare_open(path);
+}
+
+export fn dl_sym(handle: rawptr, name: string) -> rawptr {
+  return dl_bare_sym(handle, name);
+}
+
+export fn dl_close(handle: rawptr) -> int32 {
+  return dl_bare_close(handle);
+}
+
+export fn dl_error() -> string {
+  var s: string;
+  return s;
+}

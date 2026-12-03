@@ -1,0 +1,76 @@
+fn bump(x: float32) -> float32 { return x * 0.5 + 0.25; }
+
+fn mix(seed: int32) -> int32 {
+  var v0: float32 = (float32)(seed + 0) * 0.1;
+  var v1: float32 = (float32)(seed + 7) * 0.13;
+  var v2: float32 = (float32)(seed + 14) * 0.16;
+  var v3: float32 = (float32)(seed + 21) * 0.19;
+  var v4: float32 = (float32)(seed + 28) * 0.22;
+  var v5: float32 = (float32)(seed + 35) * 0.25;
+  var v6: float32 = (float32)(seed + 42) * 0.28;
+  var v7: float32 = (float32)(seed + 49) * 0.31;
+  var v8: float32 = (float32)(seed + 56) * 0.33999999999999997;
+  var v9: float32 = (float32)(seed + 63) * 0.37;
+  var v10: float32 = (float32)(seed + 70) * 0.4;
+  var v11: float32 = (float32)(seed + 77) * 0.42999999999999994;
+  var v12: float32 = (float32)(seed + 84) * 0.45999999999999996;
+  var v13: float32 = (float32)(seed + 91) * 0.49;
+  var v14: float32 = (float32)(seed + 98) * 0.52;
+  var v15: float32 = (float32)(seed + 105) * 0.5499999999999999;
+  var v16: float32 = (float32)(seed + 112) * 0.58;
+  var v17: float32 = (float32)(seed + 119) * 0.61;
+  var v18: float32 = (float32)(seed + 126) * 0.64;
+  var v19: float32 = (float32)(seed + 133) * 0.6699999999999999;
+  var v20: float32 = (float32)(seed + 140) * 0.7;
+  var v21: float32 = (float32)(seed + 147) * 0.73;
+  var v22: float32 = (float32)(seed + 154) * 0.7599999999999999;
+  var v23: float32 = (float32)(seed + 161) * 0.7899999999999999;
+  var v24: float32 = (float32)(seed + 168) * 0.82;
+  var v25: float32 = (float32)(seed + 175) * 0.85;
+  var v26: float32 = (float32)(seed + 182) * 0.88;
+  var v27: float32 = (float32)(seed + 189) * 0.9099999999999999;
+  var v28: float32 = (float32)(seed + 196) * 0.94;
+  var v29: float32 = (float32)(seed + 203) * 0.97;
+  var v30: float32 = (float32)(seed + 210) * 0.9999999999999999;
+  var v31: float32 = (float32)(seed + 217) * 1.03;
+  var v32: float32 = (float32)(seed + 224) * 1.06;
+  var v33: float32 = (float32)(seed + 231) * 1.09;
+  var v34: float32 = (float32)(seed + 238) * 1.12;
+  var v35: float32 = (float32)(seed + 245) * 1.1500000000000001;
+  var v36: float32 = (float32)(seed + 252) * 1.1800000000000002;
+  var v37: float32 = (float32)(seed + 259) * 1.21;
+  var v38: float32 = (float32)(seed + 266) * 1.24;
+  var v39: float32 = (float32)(seed + 273) * 1.27;
+  var k: int32 = 0;
+  while (k < 6) {
+    v0 = bump(v0) + v5;
+    v1 = bump(v1) + v6;
+    v2 = bump(v2) + v7;
+    v3 = bump(v3) + v8;
+    v4 = bump(v4) + v9;
+    v5 = bump(v5) + v10;
+    v6 = bump(v6) + v11;
+    v7 = bump(v7) + v12;
+    v8 = bump(v8) + v13;
+    v9 = bump(v9) + v14;
+    v10 = bump(v10) + v15;
+    v11 = bump(v11) + v16;
+    k = k + 1;
+  }
+  var s: float32 = v0 * 1.0 + v1 * 1.125 + v2 * 1.25 + v3 * 1.375 + v4 * 1.5 +
+      v5 * 1.0 + v6 * 1.125 + v7 * 1.25 + v8 * 1.375 + v9 * 1.5 + v10 * 1.0 +
+      v11 * 1.125 + v12 * 1.25 + v13 * 1.375 + v14 * 1.5 + v15 * 1.0 +
+      v16 * 1.125 + v17 * 1.25 + v18 * 1.375 + v19 * 1.5 + v20 * 1.0 +
+      v21 * 1.125 + v22 * 1.25 + v23 * 1.375 + v24 * 1.5 + v25 * 1.0 +
+      v26 * 1.125 + v27 * 1.25 + v28 * 1.375 + v29 * 1.5 + v30 * 1.0 +
+      v31 * 1.125 + v32 * 1.25 + v33 * 1.375 + v34 * 1.5 + v35 * 1.0 +
+      v36 * 1.125 + v37 * 1.25 + v38 * 1.375 + v39 * 1.5;
+  var bits: int32 = (int32)(s * 16.0);
+  return bits;
+}
+
+fn main() -> int32 {
+  var a: int32 = mix(3);
+  var b: int32 = mix(-11);
+  return ((a ^ (b << 3)) & 0x7fffffff) % 251;
+}

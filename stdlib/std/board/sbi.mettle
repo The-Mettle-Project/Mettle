@@ -1,0 +1,500 @@
+import "std/board_desc";
+
+const BOARD: BoardDesc = {
+  name: "sbi",
+  widths: [32, 64],
+  load_base: 0x80200000,
+  ram_base: 0x80200000,
+  ram_size: 0x7E00000,
+  stack_size: 0x100000,
+  rv32_base: 0x80400000,
+  privilege: "supervisor",
+  isa: ["rv32imac", "rv64imac"],
+  isa_max: ["rv32imafdcv_zfh_zfhmin_zba_zbb_zbs_zbkb_zicond_zcb_zcmp_zvl1024b",
+            "rv64imafdcv_zfh_zfhmin_zba_zbb_zbs_zbkb_zicond_zcb_zcmp_zvl1024b"]
+};
+
+extern fn mettle_sbi_boot_hart() -> int32 = "mettle_sbi_boot_hart";
+extern fn mettle_sbi_dtb() -> uint8* = "mettle_sbi_dtb";
+
+var sbi_console_kind: int32;
+var sbi_reset_kind: int32;
+var sbi_timebase: int64;
+var sbi_hart_total: int32;
+var sbi_harts: int32[32];
+var sbi_hart_slot: int32[128];
+
+@naked fn sbi_probe(extension: int32) -> int32 {
+  asm {
+    li a7, 0x10
+    li a6, 3
+    ecall
+    mv a0, a1
+    ret
+  }
+}
+
+@naked fn sbi_dbcn_put(byte: int32) -> int32 {
+  asm {
+    li a7, 0x4442434E
+    li a6, 2
+    ecall
+    ret
+  }
+}
+
+@naked fn sbi_legacy_put(byte: int32) {
+  asm {
+    li a7, 1
+    ecall
+    ret
+  }
+}
+
+@naked fn sbi_dbcn_get() -> int32 {
+  asm {
+    addi sp, sp, -16
+    sb zero, 0(sp)
+    li a0, 1
+    mv a1, sp
+    li a2, 0
+    li a7, 0x4442434E
+    li a6, 1
+    ecall
+    bnez a0, none
+    beqz a1, none
+    lbu a0, 0(sp)
+    addi sp, sp, 16
+    ret
+  none:
+    li a0, -1
+    addi sp, sp, 16
+    ret
+  }
+}
+
+@naked fn sbi_legacy_get() -> int32 {
+  asm {
+    li a7, 2
+    ecall
+    ret
+  }
+}
+
+fn sbi_console() -> int32 {
+  if (sbi_console_kind == 0) {
+    sbi_console_kind = 2;
+    if (sbi_probe(0x4442434E) != 0) {
+      sbi_console_kind = 1;
+    }
+  }
+  return sbi_console_kind;
+}
+
+export fn mettle_board_putc(byte: uint8) {
+  if (sbi_console() == 1) {
+    sbi_dbcn_put((int32)byte);
+  } else {
+    sbi_legacy_put((int32)byte);
+  }
+}
+
+export fn mettle_board_getc() -> int32 {
+  if (sbi_console() == 1) {
+    return sbi_dbcn_get();
+  }
+  var c: int32 = sbi_legacy_get();
+  if (c < 0) {
+    return -1;
+  }
+  return c & 255;
+}
+
+@naked fn sbi_srst(kind: int32, reason: int32) {
+  asm {
+    li a7, 0x53525354
+    li a6, 0
+    ecall
+    ret
+  }
+}
+
+@naked fn sbi_legacy_shutdown() {
+  asm {
+    li a7, 8
+    ecall
+    ret
+  }
+}
+
+export fn mettle_board_exit(status: int32) {
+  var reason: int32 = 0;
+  if (status != 0) {
+    reason = 1;
+  }
+  if (sbi_probe(0x53525354) != 0) {
+    sbi_srst(0, reason);
+  }
+  sbi_legacy_shutdown();
+  while (true) {
+  }
+}
+
+fn sbi_be32(p: uint8*) -> int64 {
+  return ((int64)p[0] << 24) | ((int64)p[1] << 16) | ((int64)p[2] << 8) |
+         (int64)p[3];
+}
+
+fn sbi_same(a: uint8*, b: cstring, stop_at: uint8) -> bool {
+  var i: int64 = 0;
+  while (b[i] != (int8)0) {
+    if (a[i] != (uint8)b[i]) {
+      return false;
+    }
+    i = i + 1;
+  }
+  return a[i] == (uint8)0 || a[i] == stop_at;
+}
+
+fn sbi_fdt_prop(node: cstring, prop: cstring, length: int32*) -> uint8* {
+  var dtb: uint8* = mettle_sbi_dtb();
+  if ((uint64)dtb == (uint64)0 || sbi_be32(dtb) != 0xD00DFEED) {
+    return (uint8*)0;
+  }
+  var p: uint8* = dtb + sbi_be32(dtb + 8);
+  var names: uint8* = dtb + sbi_be32(dtb + 12);
+  var depth: int32 = 0;
+  var inside: int32 = -1;
+  var wanted_depth: int32 = 1;
+  if (node[0] == (int8)0) {
+    wanted_depth = 0;
+  }
+  while (true) {
+    var token: int64 = sbi_be32(p);
+    p = p + 4;
+    if (token == 1) {
+      if (depth == wanted_depth &&
+          (wanted_depth == 0 || sbi_same(p, node, (uint8)64))) {
+        inside = depth;
+      }
+      var n: int64 = 0;
+      while (p[n] != (uint8)0) {
+        n = n + 1;
+      }
+      p = p + ((n + 4) & ~(int64)3);
+      depth = depth + 1;
+    } else if (token == 2) {
+      depth = depth - 1;
+      if (depth == inside) {
+        inside = -1;
+      }
+    } else if (token == 3) {
+      var size: int64 = sbi_be32(p);
+      var name: uint8* = names + sbi_be32(p + 4);
+      p = p + 8;
+      if (inside >= 0 && depth == inside + 1 && sbi_same(name, prop,
+                                                         (uint8)0)) {
+        *length = (int32)size;
+        return p;
+      }
+      p = p + ((size + 3) & ~(int64)3);
+    } else if (token != 4) {
+      return (uint8*)0;
+    }
+  }
+  return (uint8*)0;
+}
+
+fn sbi_fdt_cells(p: uint8*, count: int32) -> int64 {
+  var value: int64 = 0;
+  for i in 0..count {
+    value = (value << 32) | sbi_be32(p + 4 * (int64)i);
+  }
+  return value;
+}
+
+fn sbi_root_cells(name: cstring, fallback: int32) -> int32 {
+  var length: int32 = 0;
+  var p: uint8* = sbi_fdt_prop("", name, &length);
+  if ((uint64)p == (uint64)0 || length != 4) {
+    return fallback;
+  }
+  return (int32)sbi_be32(p);
+}
+
+export fn mettle_board_timebase_hz() -> int64 {
+  if (sbi_timebase == 0) {
+    var length: int32 = 0;
+    var p: uint8* = sbi_fdt_prop("cpus", "timebase-frequency", &length);
+    sbi_timebase = 10000000;
+    if ((uint64)p != (uint64)0 && (length == 4 || length == 8)) {
+      sbi_timebase = sbi_fdt_cells(p, length / 4);
+    }
+  }
+  return sbi_timebase;
+}
+
+fn sbi_memory_reg(which: int32) -> int64 {
+  var length: int32 = 0;
+  var p: uint8* = sbi_fdt_prop("memory", "reg", &length);
+  var address_cells: int32 = sbi_root_cells("#address-cells", 2);
+  var size_cells: int32 = sbi_root_cells("#size-cells", 1);
+  if ((uint64)p == (uint64)0 || length < 4 * (address_cells + size_cells)) {
+    return 0;
+  }
+  if (which == 0) {
+    return sbi_fdt_cells(p, address_cells);
+  }
+  return sbi_fdt_cells(p + 4 * (int64)address_cells, size_cells);
+}
+
+export fn mettle_board_memory_base() -> int64 {
+  return sbi_memory_reg(0);
+}
+
+export fn mettle_board_memory_size() -> int64 {
+  return sbi_memory_reg(1);
+}
+
+@naked fn sbi_time_low() -> uint32 {
+  asm {
+    csrr a0, time
+    ret
+  }
+}
+
+@naked fn sbi_time_high() -> uint32 {
+  asm {
+    csrr a0, 0xc81
+    ret
+  }
+}
+
+@naked fn sbi_time_whole() -> int64 {
+  asm {
+    csrr a0, time
+    ret
+  }
+}
+
+fn sbi_ticks() -> int64 {
+  if (sizeof(rawptr) == 8) {
+    return sbi_time_whole();
+  }
+  var high: uint32 = sbi_time_high();
+  var low: uint32 = sbi_time_low();
+  var again: uint32 = sbi_time_high();
+  while (again != high) {
+    high = again;
+    low = sbi_time_low();
+    again = sbi_time_high();
+  }
+  return ((int64)high << 32) | (int64)low;
+}
+
+export fn mettle_board_time_us() -> int64 {
+  var hz: int64 = mettle_board_timebase_hz();
+  var ticks: int64 = sbi_ticks();
+  return (ticks / hz) * 1000000 + (ticks % hz) * 1000000 / hz;
+}
+
+@naked fn sbi_set_timer(at: uint64) {
+  asm {
+    li a7, 0x54494D45
+    li a6, 0
+    ecall
+    ret
+  }
+}
+
+@naked fn sbi_timer_on() {
+  asm {
+    li t0, 32
+    csrs sie, t0
+    ret
+  }
+}
+
+@naked fn sbi_timer_off() {
+  asm {
+    li t0, 32
+    csrc sie, t0
+    ret
+  }
+}
+
+export fn mettle_board_timer_at(us: int64) {
+  var at: int64 = us;
+  if (at < 0) {
+    at = 0;
+  }
+  var hz: int64 = mettle_board_timebase_hz();
+  var ticks: int64 = (at / 1000000) * hz + ((at % 1000000) * hz
+                                            + 999999) / 1000000;
+  sbi_set_timer((uint64)ticks);
+  sbi_timer_on();
+}
+
+export fn mettle_board_timer_cancel() {
+  sbi_timer_off();
+  sbi_set_timer(~(uint64)0);
+}
+
+@naked export fn mettle_board_timer_irq() -> int32 {
+  asm {
+    li a0, 1029
+    ret
+  }
+}
+
+@naked export fn mettle_board_irq_claim() -> int32 {
+  asm {
+    csrr a0, scause
+    bgez a0, none
+    andi a0, a0, 1023
+    addi a0, a0, 1024
+    ret
+  none:
+    li a0, 0
+    ret
+  }
+}
+
+@naked export fn mettle_board_irq_complete(source: int32) {
+  asm {
+    ret
+  }
+}
+
+@naked export fn mettle_board_irq_enable(source: int32) {
+  asm {
+    addi a0, a0, -1024
+    bltz a0, done
+    li t0, 1
+    sll t0, t0, a0
+    csrs sie, t0
+  done:
+    ret
+  }
+}
+
+@naked export fn mettle_board_irq_disable(source: int32) {
+  asm {
+    addi a0, a0, -1024
+    bltz a0, done
+    li t0, 1
+    sll t0, t0, a0
+    csrc sie, t0
+  done:
+    ret
+  }
+}
+
+@naked export fn mettle_board_trap_install() {
+  asm {
+    la t0, mettle_trap_vector
+    csrw stvec, t0
+    ret
+  }
+}
+
+@naked fn sbi_hart_status(hart: int32) -> int32 {
+  asm {
+    li a7, 0x48534D
+    li a6, 2
+    ecall
+    bnez a0, missing
+    mv a0, a1
+    ret
+  missing:
+    li a0, -1
+    ret
+  }
+}
+
+export fn mettle_board_hart_count() -> int32 {
+  if (sbi_hart_total == 0) {
+    var boot: int32 = mettle_sbi_boot_hart();
+    var count: int32 = 1;
+    sbi_harts[0] = boot;
+    for hart in 0..32 {
+      if (hart != boot && count < 32 && sbi_hart_status(hart) >= 0) {
+        sbi_harts[count] = hart;
+        count = count + 1;
+      }
+    }
+    sbi_hart_total = count;
+  }
+  return sbi_hart_total;
+}
+
+export fn mettle_board_hart_start(hart: int32, entry: fn(int32) -> void,
+                                  stack_top: uint8*) -> int32 {
+  var top: uint64 = (uint64)stack_top;
+  if (hart < 1 || hart >= mettle_board_hart_count() || top == (uint64)0 ||
+      (top & (uint64)15) != (uint64)0) {
+    return -1;
+  }
+  if (sbi_hart_status(sbi_harts[hart]) != 1) {
+    return -2;
+  }
+  if (sbi_hart_launch(hart, entry, stack_top, sbi_harts[hart]) != 0) {
+    return -2;
+  }
+  return 0;
+}
+
+@naked fn sbi_hart_launch(hart: int32, entry: fn(int32) -> void,
+                          stack_top: uint8*, physical: int32) -> int32 {
+  asm {
+    la a4, {sbi_hart_slot}
+    slli t0, a0, 4
+    add a4, a4, t0
+    sw a0, 0(a4)
+    sub t1, a1, a4
+    sw t1, 4(a4)
+    sub t1, a2, a4
+    sw t1, 8(a4)
+    csrr t1, stvec
+    sub t1, t1, a4
+    sw t1, 12(a4)
+    fence
+    mv a0, a3
+    la a1, sbi_hart_enter
+    mv a2, a4
+    li a7, 0x48534D
+    li a6, 0
+    ecall
+    ret
+  }
+}
+
+@naked fn sbi_hart_enter() {
+  asm {
+    lw tp, 0(a1)
+    lw t1, 8(a1)
+    add sp, t1, a1
+    lw t1, 12(a1)
+    add t1, t1, a1
+    csrw stvec, t1
+    li t1, 0x2200
+    csrs sstatus, t1
+    lw t1, 4(a1)
+    add t1, t1, a1
+    fence
+    mv a0, tp
+    jalr t1
+    li a7, 0x48534D
+    li a6, 1
+    ecall
+  park:
+    wfi
+    j park
+  }
+}
+
+@naked export fn _start() {
+  asm {
+    j mettle_bare_start
+  }
+}

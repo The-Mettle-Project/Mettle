@@ -1,0 +1,69 @@
+import "std/io";
+
+var g_wide: int64 = 0;
+
+fn wide(x: int64) -> int64 {
+  var r: int64 = 0;
+  asm {
+    ld t0, {x}                  # 0x100000000 = 4294967296
+    li t1, 0x123456789ABCDEF0   # 1311768467463790320
+    add t2, t0, t1              # 1311768471758757616
+    sd t2, {r}
+    sd t1, {g_wide}
+  }
+  return r;
+}
+
+fn words() -> int64 {
+  var r: int64 = 0;
+  asm {
+    li t0, 0x7FFFFFFF
+    addiw t1, t0, 1             # wraps to -2147483648
+    sext.w t2, t1               # stays -2147483648
+    negw t3, t2                 # -(-2^31) wraps to -2147483648 again
+    sub t4, t3, t2              # 0
+    li a1, 5
+    negw a1, a1                 # -5
+    li a2, 0xFFFFFFFF00000007   # sext.w keeps the low word: 7
+    sext.w a2, a2
+    add t4, t4, a1              # -5
+    add t4, t4, a2              # 2
+    li a3, -1
+    srliw a4, a3, 28            # 0xF = 15
+    add t4, t4, a4              # 17
+    mulw a5, t0, t0             # (2^31-1)^2 low word = 1
+    add t4, t4, a5              # 18
+    lwu a6, {r}                 # r is still 0
+    add t4, t4, a6              # 18
+    sd t4, {r}
+  }
+  return r;
+}
+
+fn table() -> int64 {
+  var r: int64 = 0;
+  asm {
+    la t0, data
+    ld t1, 0(t0)                # 0x0102030405060708 = 72623859790382856
+    ld t2, 8(t0)                # -2
+    add t1, t1, t2              # 72623859790382854
+    sd t1, {r}
+    j done
+  data:
+    .dword 0x0102030405060708
+    .dword -2
+  done:
+  }
+  return r;
+}
+
+fn main() -> int32 {
+  var a: int64 = wide(4294967296);
+  var g: int64 = g_wide;
+  println("wide {a} {g}");
+  var w: int64 = words();
+  println("words {w}");
+  var t: int64 = table();
+  println("table {t}");
+  return 0;
+}

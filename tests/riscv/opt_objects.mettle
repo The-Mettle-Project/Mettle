@@ -1,0 +1,246 @@
+struct Vec {
+  x: int32;
+  y: int32;
+  z: int32;
+  w: int32;
+}
+
+struct Mixed {
+  a: uint8;
+  b: int8;
+  c: int16;
+  d: uint16;
+  e: int32;
+  f: uint32;
+  g: int64;
+}
+
+struct Pair {
+  lo: int32;
+  hi: int32;
+}
+
+struct Wide {
+  a: int64;
+  b: int64;
+}
+
+struct Bytes {
+  a: uint8;
+  b: uint8;
+  c: uint8;
+  d: uint8;
+  e: uint16;
+  f: uint16;
+}
+
+@noinline fn poke(p: Vec*) {
+  p.y = p.y + 1000;
+  p.w = -p.w;
+}
+
+@noinline fn peek(p: Vec*) -> int32 {
+  return p.x * 3 + p.y * 5 + p.z * 7 + p.w;
+}
+
+@noinline fn fill(p: Vec*, v: int32) {
+  p.x = v;
+  p.y = v * 2;
+  p.z = v * 3;
+  p.w = v * 4;
+}
+
+@noinline fn take_pair(p: Pair) -> int64 {
+  return (int64)p.lo * 1000 + (int64)p.hi;
+}
+
+@noinline fn take_wide(p: Wide) -> int64 { return p.a * 3 - p.b; }
+
+@noinline fn fields(v: int32) -> int64 {
+  var a: Vec;
+  var b: Vec;
+  a.x = v;
+  a.y = -v;
+  a.z = v * 77;
+  a.w = -2147483647 + v;
+  b = a;
+  b.y = b.y - 5;
+  a = b;
+  var c: Vec = a;
+  c.z = c.z ^ c.w;
+  return (int64)c.x + (int64)c.y * 3 + (int64)c.z * 5 + (int64)c.w * 7 +
+         (int64)b.y + (int64)a.w;
+}
+
+@noinline fn narrow(v: int32) -> int64 {
+  var m: Mixed;
+  m.a = (uint8)(v + 250);
+  m.b = (int8)(v - 130);
+  m.c = (int16)(v * 3000 - 32000);
+  m.d = (uint16)(v + 65000);
+  m.e = -v - 2000000000;
+  m.f = (uint32)v + 4000000000;
+  m.g = (int64)v * 1000000007 - 9000000000000;
+  var n: Mixed = m;
+  n.b = (int8)(n.b + 1);
+  var o: Mixed = n;
+  return (int64)o.a + (int64)o.b * 3 + (int64)o.c * 5 + (int64)o.d * 7 +
+         (int64)o.e * 11 + (int64)o.f * 13 + o.g + (int64)m.b + (int64)n.d;
+}
+
+@noinline fn escapes(v: int32) -> int64 {
+  var a: Vec;
+  var b: Vec;
+  a.x = v;
+  a.y = v + 1;
+  a.z = v + 2;
+  a.w = v + 3;
+  b = a;
+  poke(&a);
+  var before: int32 = a.y + a.w;
+  var seen: int32 = peek(&a);
+  fill(&b, a.y);
+  return (int64)before * 31 + (int64)seen + (int64)b.x + (int64)b.w * 3;
+}
+
+@noinline fn halves(v: int32) -> int64 {
+  var p: Pair;
+  var q: Pair;
+  p.lo = -v - 7;
+  p.hi = v + 123456;
+  q = p;
+  var r: int64 = take_pair(q);
+  p.hi = -p.hi;
+  q = p;
+  q.lo = q.lo + 1;
+  return r + take_pair(q) + (int64)q.lo + (int64)q.hi * 3;
+}
+
+@noinline fn gathered(v: int32, n: int32) -> int64 {
+  var p: Pair;
+  var q: Pair;
+  p.lo = -v - 7;
+  p.hi = v + 1;
+  for i in 0..n {
+    q = p;
+    q.lo = q.lo * 3 - q.hi;
+    q.hi = q.hi + i;
+    p = q;
+  }
+  return take_pair(p) + (int64)p.lo * 3 + (int64)q.hi;
+}
+
+@noinline fn wides(v: int64) -> int64 {
+  var p: Wide;
+  var q: Wide;
+  p.a = v * 4294967311 + 5;
+  p.b = -v * 8589934651;
+  q = p;
+  q.b = q.b + p.a;
+  var r: Wide = q;
+  return take_wide(r) + r.a + r.b * 3 + q.a;
+}
+
+@noinline fn through(dst: Vec*, src: Vec*, v: int32) -> int64 {
+  var t: Vec = *src;
+  t.x = t.x + v;
+  t.w = t.w * 3;
+  *dst = t;
+  var u: Vec = *dst;
+  u.y = u.y - t.z;
+  return (int64)u.x + (int64)u.y * 3 + (int64)u.z * 5 + (int64)u.w * 7;
+}
+
+@noinline fn one_path(v: int32, c: int32) -> int64 {
+  var a: Vec;
+  a.x = 1;
+  a.y = 2;
+  a.z = 3;
+  a.w = 4;
+  var b: Vec = a;
+  if (c > 0) {
+    a.y = v;
+    b = a;
+    b.z = v * 2;
+  }
+  var i: int32 = 0;
+  while (i < 5) {
+    if ((i & 1) != 0) {
+      a.x = a.x + b.z;
+    } else {
+      b.w = b.w + a.y;
+    }
+    var t: Vec = a;
+    a = b;
+    b = t;
+    i += 1;
+  }
+  return (int64)a.x + (int64)a.y * 3 + (int64)a.z * 5 + (int64)a.w * 7 +
+         (int64)b.x * 11 + (int64)b.y * 13 + (int64)b.z * 17 + (int64)b.w * 19;
+}
+
+@noinline fn small_array(v: int32) -> int64 {
+  var a: int32[4];
+  var b: int16[4];
+  a[0] = v;
+  a[1] = v * 3;
+  a[2] = -v;
+  a[3] = v + 100;
+  b[0] = (int16)(v - 40000);
+  b[1] = (int16)(v * 9);
+  b[2] = 7;
+  b[3] = (int16)-v;
+  a[2] = a[2] + a[0] * (int32)b[3];
+  b[1] = (int16)(a[1] + (int32)b[0]);
+  return (int64)a[0] + (int64)a[1] * 3 + (int64)a[2] * 5 + (int64)a[3] * 7 +
+         (int64)b[0] * 11 + (int64)b[1] * 13 + (int64)b[2] * 17 +
+             (int64)b[3] * 19;
+}
+
+@noinline fn bytes(v: int32) -> int64 {
+  var s: Bytes;
+  s.a = (uint8)v;
+  s.b = (uint8)(v >> 8);
+  s.c = (uint8)(v * 7);
+  s.d = 200;
+  s.e = (uint16)(v * 257);
+  s.f = (uint16)(65535 - v);
+  var t: Bytes = s;
+  t.c = (uint8)(t.c + t.d);
+  var u: Bytes = t;
+  return (int64)u.a + (int64)u.b * 3 + (int64)u.c * 5 + (int64)u.d * 7 +
+         (int64)u.e * 11 + (int64)u.f * 13;
+}
+
+@noinline fn low_bits(a: int64, b: int64) -> int64 {
+  var x: int64 = (a << 2) & 7;
+  var y: int64 = ((a << 3) | b) & 7;
+  var z: int64 = ((a << 1) + (b << 2)) & 3;
+  var w: int64 = ((a << 4) + 12) & 15;
+  var u: int64 = ((a & 12) ^ (b << 2)) & 7;
+  return x + y * 8 + z * 64 + w * 256 + u * 4096;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var h: int64 = 0;
+  var m: Vec[3];
+  for i in 0..3 { fill(&m[i], argc * 100 + i * 17 - 60); }
+  for k in 0..6 {
+    var v: int32 = argc * 37 + k * 91 - 150;
+    h = h * 31 + fields(v);
+    h = h * 31 + narrow(v);
+    h = h * 31 + escapes(v);
+    h = h * 31 + halves(v);
+    h = h * 31 + gathered(v, k + 2);
+    h = h * 31 + wides((int64)v);
+    h = h * 31 + through(&m[k % 3], &m[(k + 1) % 3], v);
+    h = h * 31 + one_path(v, k - 2);
+    h = h * 31 + small_array(v);
+    h = h * 31 + bytes(v);
+    h = h * 31 + low_bits((int64)v, (int64)(k * 5 + argc));
+    h = h % 1000000007;
+  }
+  h = h * 31 + (int64)peek(&m[0]) + (int64)peek(&m[1]) * 3 +
+      (int64)peek(&m[2]) * 5;
+  return ((h % 251) + 251) % 251;
+}
