@@ -24,6 +24,7 @@ typedef struct {
   const char *file;
   size_t line;
   const char *text;
+  int bounds;
 } BoundsReported;
 
 typedef struct {
@@ -1173,10 +1174,10 @@ static int samples_rule_out(const Query *q) {
 }
 
 static int already_reported(Bounds *b, const SourceLocation *at,
-                            const char *text) {
+                            const char *text, int bounds) {
   for (size_t i = 0; i < b->reported_count; i++) {
     const BoundsReported *r = &b->reported[i];
-    if (r->line == at->line && r->file && at->filename &&
+    if (r->bounds == bounds && r->line == at->line && r->file && at->filename &&
         strcmp(r->file, at->filename) == 0 &&
         (!text || !r->text || strcmp(r->text, text) == 0)) {
       return 1;
@@ -1188,6 +1189,7 @@ static int already_reported(Bounds *b, const SourceLocation *at,
   r->file = at->filename;
   r->line = at->line;
   r->text = text;
+  r->bounds = bounds;
   return 0;
 }
 
@@ -1314,7 +1316,7 @@ static void check_site(Query *q) {
       write_finding(q, certain, &finding);
       if (site->callee) {
         hold_call(q->bounds, site, &finding);
-      } else if (!already_reported(q->bounds, &site->location, site->text)) {
+      } else if (!already_reported(q->bounds, &site->location, site->text, 1)) {
         q->bounds->report(q->bounds->context, &finding);
       }
     }
@@ -1549,7 +1551,7 @@ static void check_temporal(Query *q) {
   }
   IRBoundsFinding finding;
   write_temporal(q, certain, &finding);
-  if (!already_reported(q->bounds, &finding.location, finding.code)) {
+  if (!already_reported(q->bounds, &finding.location, finding.code, 0)) {
     q->bounds->report(q->bounds->context, &finding);
   }
 }
@@ -1584,7 +1586,7 @@ static int site_carries(const Query *q, const BoundsSite *site) {
       site->object != BOUNDS_NO_OBJECT &&
       q->f->objects[site->object].kind == BOUNDS_PARAMETER;
   if (!through_parameter &&
-      (!site->extent || !smt_term_is_const(ctx, site->extent) ||
+      (!site->extent || !bounds_vars_within(ctx, site->extent, "p:", NULL) ||
        bounds_vars_within(ctx, site->index, "k:", NULL))) {
     return 0;
   }
@@ -1941,10 +1943,10 @@ static void report_calls(Bounds *b) {
     int direct = 0;
     for (size_t k = 0; k < b->reported_count; k++) {
       const BoundsReported *r = &b->reported[k];
-      direct |= r->line == h->line && r->file && h->file &&
+      direct |= r->bounds && r->line == h->line && r->file && h->file &&
                 strcmp(r->file, h->file) == 0;
     }
-    if (!direct && !already_reported(b, &h->finding.location, NULL)) {
+    if (!direct && !already_reported(b, &h->finding.location, NULL, 1)) {
       b->report(b->context, &h->finding);
     }
   }

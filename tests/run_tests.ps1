@@ -1077,7 +1077,8 @@ $cases = @(
       'warning\[M0105\]: Every path to this line goes out of bounds: it reaches index 5 of `s`, which holds 3 elements',
       'warning\[M0117\]: This loop goes out of bounds: it reaches index 4 of `table`, which holds 4 elements',
       'warning\[M0105\]: Every path to this line goes out of bounds: it reaches 8 bytes at offset 0 of `x`, which holds 4 bytes',
-      'warning\[M0105\]: This call to `write_ninth` goes out of bounds: it reaches 4 bytes at offset 36 of `a`, which holds 16 bytes'
+      'warning\[M0105\]: This call to `write_ninth` goes out of bounds: it reaches 4 bytes at offset 36 of `a`, which holds 16 bytes',
+      'warning\[M0105\]: This call to `make_filled` goes out of bounds: it reaches 4 bytes at offset 4294967296 of the block it points into, which holds 4 bytes'
     )
   },
   @{

@@ -6417,6 +6417,10 @@ static void live_record_global_layouts(const IRProgram *program) {
 
 static int g_theorem_status = -1;
 
+static int compile_memory_bounds_code(const char *code) {
+  return strcmp(code, "M0105") == 0 || strcmp(code, "M0117") == 0;
+}
+
 static int compile_memory_reported(TypeChecker *checker,
                                    const IRBoundsFinding *finding) {
   ErrorReporter *reporter = checker ? checker->error_reporter : NULL;
@@ -6426,7 +6430,9 @@ static int compile_memory_reported(TypeChecker *checker,
     int same_file = !file || !finding->location.filename ||
                     strcmp(file, finding->location.filename) == 0;
     if (r->span.line == finding->location.line && r->code_override &&
-        strncmp(r->code_override, "M01", 3) == 0 && same_file) {
+        strncmp(r->code_override, "M01", 3) == 0 && same_file &&
+        compile_memory_bounds_code(r->code_override) ==
+            compile_memory_bounds_code(finding->code)) {
       return 1;
     }
     if (finding->note_location.line && r->code_override &&
