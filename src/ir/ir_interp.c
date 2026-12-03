@@ -1,6 +1,7 @@
 #include "ir_interp.h"
 #include "ir_trace.h"
 #include "ir_fiber.h"
+#include "ir_interp_lazy.h"
 #include "../runtime/mt_math.h"
 #include "../common.h"
 #include <limits.h>
@@ -31,6 +32,7 @@ static void ii_misuse(void) {
 #define II_MAX_DEPTH 256
 #define II_TRACE_CAP (1 << 20)
 #define II_MAX_BUFFER_SIZE (1LL << 36)
+#define II_LAZY_BYTES (1LL << 20)
 
 #define II_FN_ADDR_BASE 0x0000100000000000ULL
 #define II_XFN_ADDR_BASE 0x0000180000000000ULL
@@ -46,6 +48,7 @@ typedef struct {
   size_t alloc_column;
   const char *alloc_file;
   unsigned char *init_map;
+  unsigned char lazy;
   unsigned char device_space;
   uint32_t *pending;
   uint32_t *shadow;
@@ -613,6 +616,8 @@ IRInterpMachine *ir_interp_create(IRProgram *program) {
 static void ii_cpu_destroy(IRInterpMachine *machine);
 static void ii_files_destroy(IRInterpMachine *machine);
 
+static void ii_release_bytes(IIBuffer *buf);
+
 void ir_interp_destroy(IRInterpMachine *machine) {
   if (!machine) {
     return;
@@ -620,8 +625,7 @@ void ir_interp_destroy(IRInterpMachine *machine) {
   ii_cpu_destroy(machine);
   ii_files_destroy(machine);
   for (size_t i = 0; i < machine->buffer_count; i++) {
-    free(machine->buffers[i].data);
-    free(machine->buffers[i].init_map);
+    ii_release_bytes(&machine->buffers[i]);
     free(machine->buffers[i].pending);
     free(machine->buffers[i].shadow);
   }
@@ -758,10 +762,20 @@ static int ii_free_slot_push(IRInterpMachine *machine, size_t index) {
   return 1;
 }
 
+static void ii_release_bytes(IIBuffer *buf) {
+  if (buf->lazy) {
+    ir_interp_lazy_release(buf->data, (size_t)buf->size);
+    ir_interp_lazy_release(buf->init_map, (size_t)buf->size);
+  } else {
+    free(buf->data);
+    free(buf->init_map);
+  }
+  buf->lazy = 0;
+}
+
 static void ii_reclaim_buffer(IRInterpMachine *machine, size_t index) {
   IIBuffer *buf = &machine->buffers[index];
-  free(buf->data);
-  free(buf->init_map);
+  ii_release_bytes(buf);
   free(buf->pending);
   free(buf->shadow);
   buf->data = NULL;
@@ -846,8 +860,13 @@ static unsigned long long ii_add_buffer_ex(IRInterpMachine *machine,
   buf->head = index;
   buf->continuation = 0;
   buf->device_space = MTLC_ADDRESS_SPACE_DEFAULT;
-  buf->data = (unsigned char *)malloc(size > 0 ? (size_t)size : 1);
-  if (buf->data) {
+  buf->lazy = size >= II_LAZY_BYTES;
+  if (buf->lazy) {
+    buf->data = (unsigned char *)ir_interp_lazy_reserve((size_t)size);
+  } else {
+    buf->data = (unsigned char *)malloc(size > 0 ? (size_t)size : 1);
+  }
+  if (buf->data && !buf->lazy) {
     buf->init_map = (unsigned char *)malloc(size > 0 ? (size_t)size : 1);
     if (!buf->init_map) {
       free(buf->data);
@@ -865,7 +884,7 @@ static unsigned long long ii_add_buffer_ex(IRInterpMachine *machine,
   }
   if (init) {
     memcpy(buf->data, init, (size_t)size);
-  } else {
+  } else if (!buf->lazy) {
     memset(buf->data, 0, (size_t)size);
   }
   for (size_t w = 1; w < windows; w++) {
@@ -3115,7 +3134,10 @@ static int ii_extern_allocate(IRInterpMachine *machine, const char *name,
     if (strcmp(name, "malloc") == 0) {
       long long offset = 0;
       IIBuffer *buf = ii_addr_to_buffer(machine, addr, 0, &offset);
-      if (buf) {
+      if (buf && buf->lazy) {
+        buf->init_map =
+            (unsigned char *)ir_interp_lazy_reserve((size_t)buf->size);
+      } else if (buf) {
         memset(buf->data, II_POISON_BYTE, (size_t)buf->size);
         ii_mark_bytes(buf, 0, buf->size, 0);
       }
