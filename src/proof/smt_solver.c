@@ -806,6 +806,7 @@ static SmtResult solve_lowered(SmtSolver *s, Lower *l, SmtTerm whole,
   double t1 = smt_now_seconds();
   s->stats.blast_seconds = t1 - t0;
   s->stats.gates = b.gate_count;
+  blast_done(&b);
   if (b.failed) {
     s->reason = b.fail_reason;
   } else {

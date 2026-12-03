@@ -29,6 +29,20 @@ void blast_init(Blaster *b, SmtCtx *ctx, SatSolver *sat) {
   memset(b->gate_buckets, 0xff, b->gate_bucket_cap * sizeof(uint32_t));
 }
 
+void blast_done(Blaster *b) {
+  free(b->gates);
+  free(b->gate_buckets);
+  free(b->stack);
+  b->gates = NULL;
+  b->gate_buckets = NULL;
+  b->stack = NULL;
+  b->gate_count = 0;
+  b->gate_cap = 0;
+  b->gate_bucket_cap = 0;
+  b->stack_count = 0;
+  b->stack_cap = 0;
+}
+
 void blast_free(Blaster *b) {
   free(b->offset);
   free(b->pool);

@@ -37,6 +37,7 @@ typedef struct {
 } Blaster;
 
 void blast_init(Blaster *b, SmtCtx *ctx, SatSolver *sat);
+void blast_done(Blaster *b);
 void blast_free(Blaster *b);
 int blast_term(Blaster *b, SmtTerm t);
 const SatLit *blast_bits(const Blaster *b, SmtTerm t);
