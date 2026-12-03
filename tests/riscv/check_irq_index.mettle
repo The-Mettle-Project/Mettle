@@ -1,0 +1,28 @@
+import "std/io";
+
+var g_ticks: volatile int32 = 0;
+var g_slots: int32[4];
+
+@interrupt fn mettle_trap() {
+  var source: int32 = mettle_board_irq_claim();
+  var tick: int32 = g_ticks;
+  g_slots[tick] = tick + 1;
+  g_ticks = tick + 1;
+  if (source == mettle_board_timer_irq()) {
+    mettle_board_timer_at(mettle_board_time_us() + 20);
+  }
+  mettle_board_irq_complete(source);
+}
+
+fn main() -> int32 {
+  mettle_board_trap_install();
+  println("waiting");
+  mettle_board_timer_at(mettle_board_time_us() + 20);
+  mettle_irq_enable();
+  var start: int64 = mettle_board_time_us();
+  while (g_ticks < 100 && mettle_board_time_us() - start < 3000000) {
+  }
+  mettle_irq_disable();
+  println("not reached {g_ticks}");
+  return 0;
+}

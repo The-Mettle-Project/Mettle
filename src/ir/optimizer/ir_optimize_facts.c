@@ -120,10 +120,16 @@ int ir_facts_matches(const IRFacts *facts, const IRFunction *function) {
          facts->instruction_count == function->instruction_count;
 }
 
-static IRFacts g_facts;
-static const IRFunction *g_facts_function;
-static unsigned long long g_facts_generation;
-static unsigned long long g_facts_built_generation;
+static MTLC_THREAD_LOCAL IRFacts g_facts;
+static MTLC_THREAD_LOCAL const IRFunction *g_facts_function;
+static MTLC_THREAD_LOCAL unsigned long long g_facts_generation;
+static MTLC_THREAD_LOCAL unsigned long long g_facts_built_generation;
+
+void ir_facts_forget_function(const IRFunction *function) {
+  if (g_facts_function == function) {
+    ir_facts_release();
+  }
+}
 
 void ir_facts_invalidate(void) { g_facts_generation++; }
 
@@ -146,6 +152,7 @@ const IRFacts *ir_facts_of(const IRFunction *function) {
     g_facts_function = NULL;
     return NULL;
   }
+  ir_set_forget_hooks(ir_optimize_forget_program, ir_optimize_forget_function);
   g_facts_function = function;
   g_facts_built_generation = g_facts_generation;
   return &g_facts;

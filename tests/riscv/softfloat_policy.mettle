@@ -1,0 +1,94 @@
+import "std/io";
+
+@noinline fn f64v(bits: uint64) -> float64 {
+  return __mtl_f64_from_bits((int64)bits);
+}
+
+@noinline fn f32v(bits: uint32) -> float32 { return __mtl_f32_from_bits(bits); }
+@noinline fn bits(v: float64) -> uint64 { return (uint64)__mtl_f64_bits(v); }
+@noinline fn bits32(v: float32) -> uint64 { return (uint64)__mtl_f32_bits(v); }
+
+fn show(what: string, value: uint64) { println("{what} {value}"); }
+fn show_signed(what: string, value: int64) { println("{what} {value}"); }
+
+fn nan64() {
+  var zero: float64 = f64v((uint64)0);
+  var one: float64 = f64v((uint64)0x3FF0000000000000);
+  var inf: float64 = f64v((uint64)0x7FF0000000000000);
+  var payload: float64 = f64v((uint64)0xFFF8000000001234);
+  var signaling: float64 = f64v((uint64)0x7FF0000000000001);
+  show("0/0", bits(zero / zero));
+  show("inf-inf", bits(inf - inf));
+  show("inf+-inf", bits(inf + (-inf)));
+  show("inf*0", bits(inf * zero));
+  show("inf/inf", bits(inf / inf));
+  show("sqrt(-1)", bits(__mtl_sqrt(-one)));
+  show("sqrt(-inf)", bits(__mtl_sqrt(-inf)));
+  show("nan+1", bits(payload + one));
+  show("1-nan", bits(one - payload));
+  show("nan*nan", bits(payload * payload));
+  show("1/snan", bits(one / signaling));
+  show("sqrt(nan)", bits(__mtl_sqrt(payload)));
+  show("f32(nan)", bits32((float32)payload));
+  show("-nan", bits(-payload));
+  show("copy", bits(payload));
+  show("sqrt(-0)", bits(__mtl_sqrt(-zero)));
+}
+
+fn nan32() {
+  var zero: float32 = f32v((uint32)0);
+  var one: float32 = f32v((uint32)0x3F800000);
+  var inf: float32 = f32v((uint32)0x7F800000);
+  var payload: float32 = f32v((uint32)0xFFC00123);
+  show("f32 0/0", bits32(zero / zero));
+  show("f32 inf-inf", bits32(inf - inf));
+  show("f32 inf*0", bits32(inf * zero));
+  show("f32 sqrt(-1)", bits32(__mtl_sqrt(-one)));
+  show("f32 nan+1", bits32(payload + one));
+  show("f32 nan/1", bits32(payload / one));
+  show("f64(f32 nan)", bits((float64)payload));
+  show("f32 -nan", bits32(-payload));
+  show("f32 copy", bits32(payload));
+}
+
+fn to_integer() {
+  var nan: float64 = f64v((uint64)0xFFF8000000001234);
+  var inf: float64 = f64v((uint64)0x7FF0000000000000);
+  var huge: float64 = 1.0e300;
+  var edge: float64 = 9223372036854775808.0;
+  show_signed("(int64)nan", (int64)nan);
+  show_signed("(int64)inf", (int64)inf);
+  show_signed("(int64)-inf", (int64)(-inf));
+  show_signed("(int64)1e300", (int64)huge);
+  show_signed("(int64)-1e300", (int64)(-huge));
+  show_signed("(int64)2^63", (int64)edge);
+  show_signed("(int64)-2^63", (int64)(-edge));
+  show("(uint64)nan", (uint64)nan);
+  show("(uint64)1e300", (uint64)huge);
+  show("(uint64)-1e300", (uint64)(-huge));
+  show("(uint64)-1.5", (uint64)f64v((uint64)0xBFF8000000000000));
+  show("(uint64)-0.5", (uint64)f64v((uint64)0xBFE0000000000000));
+  show("(uint64)2^63", (uint64)edge);
+  show("(uint64)2^64", (uint64)(edge * 2.0));
+  show_signed("(int32)nan", (int64)(int32)nan);
+  show_signed("(int32)1e300", (int64)(int32)huge);
+  show_signed("(int32)-1e300", (int64)(int32)(-huge));
+  show_signed("(int32)3e9", (int64)(int32)f64v((uint64)0x41E65A0BC0000000));
+  show("(uint32)-1", (uint64)(uint32)f64v((uint64)0xBFF0000000000000));
+  show("(uint8)300.75", (uint64)(uint8)f64v((uint64)0x4072CC0000000000));
+  var nan32: float32 = f32v((uint32)0x7FC00000);
+  var big32: float32 = f32v((uint32)0x7F7FFFFF);
+  show_signed("(int64)f32 nan", (int64)nan32);
+  show_signed("(int64)f32 max", (int64)big32);
+  show_signed("(int64)f32 -max", (int64)(-big32));
+  show("(uint64)f32 nan", (uint64)nan32);
+  show("(uint64)f32 max", (uint64)big32);
+  show("(uint64)f32 -2", (uint64)f32v((uint32)0xC0000000));
+}
+
+fn main() -> int32 {
+  nan64();
+  nan32();
+  to_integer();
+  return 0;
+}

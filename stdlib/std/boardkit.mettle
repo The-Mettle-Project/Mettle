@@ -1,0 +1,22 @@
+export fn boardkit_clint_time_us(base: uint64, hz: int64) -> int64 {
+  var low_half: volatile uint32* = (volatile uint32*)(base + (uint64)0xBFF8);
+  var high_half: volatile uint32* = (volatile uint32*)(base + (uint64)0xBFFC);
+  var high: uint32 = *high_half;
+  var low: uint32 = *low_half;
+  var again: uint32 = *high_half;
+  while (again != high) {
+    high = again;
+    low = *low_half;
+    again = *high_half;
+  }
+  var ticks: int64 = ((int64)high << 32) | (int64)low;
+  return (ticks / hz) * 1000000 + (ticks % hz) * 1000000 / hz;
+}
+
+export fn boardkit_park() {
+  while (true) {
+    asm {
+      wfi
+    }
+  }
+}

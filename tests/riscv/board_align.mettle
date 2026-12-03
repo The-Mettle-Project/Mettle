@@ -1,0 +1,32 @@
+import "std/io";
+
+fn main() -> int32 {
+  var low: int32 = -1;
+  var gap: int32 = -1;
+  var steps: int32 = -1;
+  asm {
+    li t1, 0
+    addi t1, t1, 1
+    .balign 64
+  at64:
+    addi t1, t1, 1
+    .balign 16
+    .balign 16
+  at16:
+    addi t1, t1, 1
+    .balign 2
+    la t0, at64
+    la t2, at16
+    sub a2, t2, t0
+    sw a2, {gap}
+    andi t0, t0, 63
+    andi t2, t2, 15
+    or t0, t0, t2
+    sw t0, {low}
+    sw t1, {steps}
+  }
+  println("low bits {low}");
+  println("gap {gap}");
+  println("steps {steps}");
+  return 0;
+}

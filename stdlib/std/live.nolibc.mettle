@@ -1,0 +1,1 @@
+export extern fn live_tick(tick: int64) = "mettle_linux_absent_live_reloading";

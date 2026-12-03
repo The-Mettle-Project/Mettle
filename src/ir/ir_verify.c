@@ -39,8 +39,14 @@ typedef struct {
 static int g_enabled = 0;
 static int g_default_mode = 0;
 static int g_in_stage = 0;
-static IRProgram *g_program = NULL;
+static MTLC_THREAD_LOCAL IRProgram *g_program = NULL;
 static int g_active = 0;
+
+void ir_verify_forget_program(const IRProgram *program) {
+  if (g_program == program) {
+    g_program = NULL;
+  }
+}
 
 static int irv_stats_enabled(void) {
   static int cached = -1;

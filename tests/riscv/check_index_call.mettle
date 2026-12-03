@@ -1,0 +1,24 @@
+import "std/io";
+
+var g_table: int32[4];
+
+fn fill() {
+  var i: int32 = 0;
+  while (i < 4) {
+    g_table[i] = i * 3;
+    i = i + 1;
+  }
+}
+
+fn pick(i: int32) -> int32 {
+  return g_table[i];
+}
+
+fn main() -> int32 {
+  fill();
+  var total: int32 = pick(3);
+  println("picked {total}");
+  total = total + pick(total - 5);
+  println("not reached {total}");
+  return 0;
+}

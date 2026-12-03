@@ -1,0 +1,1 @@
+export extern fn system(cmd: cstring) -> int32 = "mettle_bare_absent_shell";

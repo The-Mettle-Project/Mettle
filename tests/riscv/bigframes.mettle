@@ -1,0 +1,62 @@
+@noinline fn mix(h: uint64, v: int64) -> uint64 {
+  return h * 1000003 + (uint64)v;
+}
+
+@noinline fn medium(seed: int64) -> int64 {
+  var before: int64 = seed * 3;
+  var buf: int64[400];
+  var i: int64 = 0;
+  while (i < 400) {
+    buf[i] = seed + i * i;
+    i = i + 1;
+  }
+  var after: int64 = seed - 11;
+  var s: int64 = before + after;
+  i = 0;
+  while (i < 400) {
+    s = s * 7 + buf[i];
+    i = i + 3;
+  }
+  return s;
+}
+
+@noinline fn large(seed: int64, a: int64, b: int64, c: int64, d: int64,
+                   e: int64, f: int64, g: int64, h2: int64,
+                   i2: int64) -> int64 {
+  var first: int64 = seed + a + b;
+  var big: int32[20000];
+  var bytes: uint8[3000];
+  var i: int64 = 0;
+  while (i < 20000) {
+    big[i] = (int32)(i * 31 - seed);
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 3000) {
+    bytes[i] = (uint8)(i * 7 + seed);
+    i = i + 1;
+  }
+  var last: int64 = c + d + e + f + g + h2 + i2;
+  var s: int64 = first * 3 + last;
+  i = 0;
+  while (i < 20000) {
+    s = s * 5 + (int64)big[i];
+    i = i + 997;
+  }
+  s = s + medium(s % 1000);
+  i = 0;
+  while (i < 3000) {
+    s = s * 3 + (int64)bytes[i];
+    i = i + 101;
+  }
+  return s + (int64)big[19999] + (int64)bytes[2999];
+}
+
+fn main() -> int64 {
+  var h: uint64 = 79;
+  h = mix(h, medium(5));
+  h = mix(h, medium(-77));
+  h = mix(h, large(9, 1, 2, 3, 4, 5, 6, 7, 8, 9));
+  h = mix(h, large(-3, -1, -2, -3, -4, -5, -6, -7, -8, -9));
+  return (int64)(h % 251);
+}

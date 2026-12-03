@@ -1,0 +1,86 @@
+import "std/io";
+import "std/net";
+
+const PORT: int32 = 47613;
+
+fn fill_address(a: uint8*, port: int32) {
+  for i in 0..16 { a[i] = (uint8)0; }
+  a[0] = (uint8)AF_INET();
+  var p: int32 = htons(port);
+  a[2] = (uint8)(p & 0xFF);
+  a[3] = (uint8)((p >> 8) & 0xFF);
+  var ip: int32 = inet_addr("127.0.0.1");
+  a[4] = (uint8)(ip & 0xFF);
+  a[5] = (uint8)((ip >> 8) & 0xFF);
+  a[6] = (uint8)((ip >> 16) & 0xFF);
+  a[7] = (uint8)((ip >> 24) & 0xFF);
+}
+
+fn main() -> int32 {
+  if (htons(0x1234) != 0x3412 || ntohs(0x3412) != 0x1234) { return 1; }
+  if (htonl(0x01020304) != 0x04030201) { return 2; }
+  if (inet_addr("127.0.0.1") != 0x0100007F) { return 3; }
+  if (inet_addr("1.2.3") != -1 || inet_addr("256.1.1.1") != -1) { return 4; }
+
+  var address: uint8[16];
+  fill_address(&address[0], PORT);
+  var server: int64 = socket(AF_INET(), SOCK_STREAM(), IPPROTO_TCP());
+  if (server < 0) { return 5; }
+  var one: int32 = 1;
+  if (setsockopt(server, SOL_SOCKET(), SO_REUSEADDR(), (cstring)&one, 4) != 0) {
+    return 6;
+  }
+  if (bind(server, (cstring)&address[0], 16) != 0) { return 7; }
+  if (listen(server, 4) != 0) { return 8; }
+
+  var client: int64 = socket(AF_INET(), SOCK_STREAM(), IPPROTO_TCP());
+  if (client < 0) { return 9; }
+  if (connect(client, (cstring)&address[0], 16) != 0) { return 10; }
+  var peer: int64 = accept(server, (cstring)0, (cstring)0);
+  if (peer < 0) { return 11; }
+
+  var out: uint8[5];
+  out[0] = (uint8)104;
+  out[1] = (uint8)101;
+  out[2] = (uint8)108;
+  out[3] = (uint8)108;
+  out[4] = (uint8)111;
+  if (send(client, (cstring)&out[0], 5, MSG_NOSIGNAL()) != 5) { return 12; }
+  var got: uint8[16];
+  var n: int32 = 0;
+  while (n < 5) {
+    var r: int32 = recv(peer, (cstring)&got[n], 16 - n, 0);
+    if (r <= 0) { return 13; }
+    n = n + r;
+  }
+  for i in 0..5 { if (got[i] != out[i]) { return 14; } }
+  for i in 0..5 { got[i] = got[i] - (uint8)32; }
+  if (send(peer, (cstring)&got[0], 5, MSG_NOSIGNAL()) != 5) { return 15; }
+  var back: uint8[8];
+  n = 0;
+  while (n < 5) {
+    var r2: int32 = recv(client, (cstring)&back[n], 8 - n, 0);
+    if (r2 <= 0) { return 16; }
+    n = n + r2;
+  }
+  if (back[0] != (uint8)72 || back[4] != (uint8)79) { return 17; }
+
+  if (shutdown(client, SD_BOTH()) != 0) { return 18; }
+  if (recv(peer, (cstring)&got[0], 16, 0) != 0) { return 19; }
+  closesocket(peer);
+  closesocket(client);
+  closesocket(server);
+
+  if (recv(client, (cstring)&got[0], 16, 0) != -1) { return 20; }
+  if (WSAGetLastError() != 9) { return 21; }
+
+  var refused: int64 = socket(AF_INET(), SOCK_STREAM(), IPPROTO_TCP());
+  var nowhere: uint8[16];
+  fill_address(&nowhere[0], PORT + 1);
+  if (connect(refused, (cstring)&nowhere[0], 16) != -1) { return 22; }
+  if (WSAGetLastError() != 111) { return 23; }
+  closesocket(refused);
+
+  println("loopback ok");
+  return 0;
+}

@@ -1,0 +1,26 @@
+import "std/rt/linux_parallel";
+
+export extern fn parallel_range(body: fn(rawptr, int64, int64) -> int32,
+                                ctx: rawptr, lo: int64, hi: int64,
+                                min_chunk: int64) = "mettle_parallel_range";
+export extern fn parallel_fill_sized(destination: rawptr, count: int64,
+    value: int64, element_size: int32) = "mettle_parallel_fill";
+export extern fn parallel_threads() -> int64 = "mettle_parallel_threads";
+export extern fn parallel_copy(destination: rawptr, source: rawptr,
+                               bytes: int64) = "mettle_parallel_copy_bytes";
+
+export fn parallel_fill_i32(destination: int32*, count: int64, value: int32) {
+  parallel_fill_sized((rawptr)destination, count, (int64)value, 4);
+}
+
+export fn parallel_fill_i64(destination: int64*, count: int64, value: int64) {
+  parallel_fill_sized((rawptr)destination, count, value, 8);
+}
+
+export fn parallel_fill_bytes(destination: rawptr, count: int64, value: int64) {
+  parallel_fill_sized(destination, count, value, 1);
+}
+
+export fn parallel_zero(destination: rawptr, bytes: int64) {
+  parallel_fill_sized(destination, bytes, 0, 1);
+}

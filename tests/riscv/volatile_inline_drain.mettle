@@ -1,0 +1,41 @@
+import "std/io";
+
+var ring: volatile uint8[8];
+var head: volatile int32 = 0;
+var dev: uint8[8];
+var left: int32 = 3;
+
+fn device_getc() -> int32 {
+  var status: volatile uint8* = (volatile uint8*) & dev[5];
+  if ((*status & (uint8)1) == (uint8)0 || left == 0) {
+    return -1;
+  }
+  var data: volatile uint8* = (volatile uint8*) & dev[0];
+  left = left - 1;
+  return (int32)*data + 2 - left;
+}
+
+fn put(byte: uint8) {
+  ring[head] = byte;
+  head = head + 1;
+}
+
+fn drain() {
+  var c: int32 = device_getc();
+  while (c >= 0) {
+    put((uint8)c);
+    c = device_getc();
+  }
+}
+
+fn main() -> int32 {
+  dev[5] = (uint8)1;
+  dev[0] = (uint8)97;
+  drain();
+  var n: int32 = head;
+  var a: uint8 = ring[0];
+  var b: uint8 = ring[1];
+  var c: uint8 = ring[2];
+  println("{(int32)a} {(int32)b} {(int32)c} {n}");
+  return 0;
+}

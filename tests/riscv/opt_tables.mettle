@@ -1,0 +1,121 @@
+@noinline fn dense(op: int32, a: int32, b: int32) -> int32 {
+  switch (op) {
+    case 0: { return a + b; }
+    case 1: { return a - b; }
+    case 2: { return a * b; }
+    case 3: { return a ^ b; }
+    case 4: { return a & b; }
+    case 5: { return a | b; }
+    case 6: { return a << 2; }
+    case 7: { return b >> 1; }
+    case 8: { return a * 3 - b; }
+    case 9: { return b * 5 + a; }
+    case 10: { return -a; }
+    case 11: { return a + 1000; }
+    default: { return 77777; }
+  }
+  return 0;
+}
+
+@noinline fn holes(op: int32, a: int32) -> int32 {
+  var r: int32 = a;
+  switch (op) {
+    case -3: { r = a + 1; }
+    case -2: { r = a + 2; }
+    case 0: { r = a * 7; }
+    case 1: { r = a - 9; }
+    case 2: { r = a ^ 21; }
+    case 4: { r = a + 40; }
+    case 5: { r = a + 50; }
+    case 7: { r = a * a; }
+    case 8: { r = 8; }
+    case 9: { r = a - 90; }
+    default: { r = -a; }
+  }
+  return r * 3 + op;
+}
+
+@noinline fn machine(code: uint8*, n: int32) -> int32 {
+  var acc: int32 = 1;
+  var pc: int32 = 0;
+  while (pc < n) {
+    var op: uint8 = code[pc];
+    pc += 1;
+    switch (op) {
+      case 1: { acc += 3; }
+      case 2: { acc = acc * 2; }
+      case 3: { acc -= 5; }
+      case 4: { acc ^= 85; }
+      case 5: { acc = acc + pc; }
+      case 6: { acc = acc - pc * 2; }
+      case 7: { acc = (acc << 1) | 1; }
+      case 8: { acc = acc >> 1; }
+      case 9: { acc += 1000; }
+      case 10: { acc = -acc; }
+      case 11: { acc &= 4095; }
+      case 12: { pc += 1; }
+      default: { acc += 7; }
+    }
+  }
+  return acc;
+}
+
+@noinline fn wide_value(v: int64) -> int32 {
+  switch (v) {
+    case 100: { return 1; }
+    case 101: { return 2; }
+    case 102: { return 3; }
+    case 103: { return 4; }
+    case 104: { return 5; }
+    case 105: { return 6; }
+    case 106: { return 7; }
+    case 107: { return 8; }
+    case 108: { return 9; }
+    default: { return 0; }
+  }
+  return -1;
+}
+
+@noinline fn two_keys(a: int32, b: int32) -> int32 {
+  if (a == 0) { return 10; }
+  if (b == 1) { return 11; }
+  if (a == 2) { return 12; }
+  if (b == 3) { return 13; }
+  if (a == 4) { return 14; }
+  if (b == 5) { return 15; }
+  if (a == 6) { return 16; }
+  if (b == 7) { return 17; }
+  if (a == 8) { return 18; }
+  if (b == 9) { return 19; }
+  if (a == 10) { return 20; }
+  if (b == 11) { return 21; }
+  if (a == 12) { return 22; }
+  if (b == 13) { return 23; }
+  return a * 100 + b;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var code: uint8[48];
+  var seed: uint32 = (uint32)argc * 7919 + 3;
+  for i in 0..48 {
+    seed = seed * 1103515245 + 12345;
+    code[i] = (uint8)((seed >> 16) % 15);
+  }
+  var h: int64 = 0;
+  for op in -6..16 {
+    h = h * 31 + (int64)dense(op, argc * 17 + op, 5 - op);
+    h = h * 31 + (int64)holes(op, argc * 11 - op);
+    h = h * 31 + (int64)wide_value((int64)op + 99);
+    h = h % 1000000007;
+  }
+  h = h * 31 + (int64)dense(1000000, 3, 4) + (int64)dense(-2147483647, 3, 4);
+  h = h * 31 + (int64)holes(65536, 9) + (int64)holes(-65536, 9);
+  h = h * 31 + (int64)wide_value(4294967396) + (int64)wide_value(-4294967196);
+  for i in 0..40 {
+    h = (h * 31 + (int64)two_keys((int32)code[i] - 1, (int32)code[47 - i]
+                                  - 1)) % 1000000007;
+  }
+  h = h * 31 + (int64)machine(&code[0], 48);
+  h = h * 31 + (int64)machine(&code[7], 30);
+  return ((h % 251) + 251) % 251;
+}

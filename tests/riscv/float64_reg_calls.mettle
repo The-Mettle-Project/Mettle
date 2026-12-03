@@ -1,0 +1,75 @@
+var g_total: float64 = 0.0;
+
+@noinline fn mix(h: uint64, v: uint64) -> uint64 { return h * 1000003 + v; }
+
+@noinline fn bits(v: float64) -> uint64 { return (uint64)__mtl_f64_bits(v); }
+
+@noinline fn lerp(a: float64, b: float64, t: float64) -> float64 {
+  return a + (b - a) * t;
+}
+
+@noinline fn shift(n: int32, x: float64, k: int64, y: float64) -> float64 {
+  return x * (float64)n + y * (float64)k;
+}
+
+@noinline fn spread(a: float64, b: float64, c: float64, d: float64,
+                    e: float64, f: float64, g: float64, h: float64,
+                    i: float64, j: float64, k: int32) -> float64 {
+  return a + b * 2.0 + c * 3.0 + d * 4.0 + e * 5.0 + f * 6.0 + g * 7.0 +
+         h * 8.0 + i * 9.0 + j * 10.0 + (float64)k;
+}
+
+@noinline fn halves(x: float32, y: float64, z: float32) -> float64 {
+  return (float64)x * y + (float64)z;
+}
+
+@noinline fn sink(x: float64, depth: int32) -> float64 {
+  if (depth == 0) { return x * 0.5; }
+  return sink(x * 1.25 - 0.125, depth - 1) + x * 0.25;
+}
+
+@noinline fn keep(x: float64) {
+  g_total = g_total * 0.5 + x * 1.5;
+}
+
+@noinline fn poly(x: float64) -> float64 { return x * x * 0.5 + x - 1.0; }
+
+@noinline fn wave(x: float64) -> float64 { return x * 0.75 + 2.0; }
+
+@noinline fn pick(n: int32) -> fn(float64) -> float64 {
+  if (n & 1) { return wave; }
+  return poly;
+}
+
+@noinline fn apply(f: fn(float64) -> float64, x: float64, n: int32) -> float64 {
+  var t: float64 = x;
+  var i: int32 = 0;
+  while (i < n) {
+    t = f(t) * 0.5;
+    i = i + 1;
+  }
+  return t;
+}
+
+fn main() -> int32 {
+  var h: uint64 = 1469598103934665603;
+  var acc: float64 = 0.375;
+  var i: int32 = 0;
+  while (i < 12) {
+    var w: float64 = acc * 1.5 + (float64)i;
+    acc = lerp(acc, w, 0.25) * 0.875;
+    acc = acc + shift(i, acc * 0.5, (int64)(i * 3 - 7), w * 0.0625);
+    acc = acc * 0.01 + sink(acc * 0.001, i & 3);
+    keep(acc * 0.75);
+    acc = acc + apply(pick(i), acc * 0.125, i & 3) * 0.001;
+    i = i + 1;
+  }
+  h = mix(h, bits(acc));
+  acc = acc + spread(acc, acc * 0.5, acc * 0.25, acc * 1.5, acc * 2.5,
+                     acc * 0.75, acc * 3.5, acc * 0.125, acc * 4.5,
+                     acc * 0.0625, 9);
+  h = mix(h, bits(acc));
+  acc = acc + halves((float32)acc * 0.5, acc * 0.25, (float32)acc * 2.0);
+  h = mix(h, bits(acc) ^ bits(g_total));
+  return (int32)((h ^ (h >> 29) ^ (h >> 47)) & (uint64)127);
+}

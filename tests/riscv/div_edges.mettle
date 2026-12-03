@@ -1,0 +1,226 @@
+import "std/io";
+
+var g_a_i8: volatile int8 = 0;
+var g_b_i8: volatile int8 = 0;
+var g_a_i16: volatile int16 = 0;
+var g_b_i16: volatile int16 = 0;
+var g_a_i32: volatile int32 = 0;
+var g_b_i32: volatile int32 = 0;
+var g_a_i64: volatile int64 = 0;
+var g_b_i64: volatile int64 = 0;
+var g_a_u8: volatile uint8 = 0;
+var g_b_u8: volatile uint8 = 0;
+var g_a_u16: volatile uint16 = 0;
+var g_b_u16: volatile uint16 = 0;
+var g_a_u32: volatile uint32 = 0;
+var g_b_u32: volatile uint32 = 0;
+var g_a_u64: volatile uint64 = 0;
+var g_b_u64: volatile uint64 = 0;
+
+@noinline fn q_i8(a: int8, b: int8) -> int8 { return a / b; }
+@noinline fn r_i8(a: int8, b: int8) -> int8 { return a % b; }
+
+fn run_i8() {
+  var xs: int64[8] = [(-127 - 1), -127, -7, -1, 0, 1, 7, 127];
+  var ys: int64[8] = [5, -1, 1, 2, -2, 3, -7, (-127 - 1)];
+  for i in 0..8 {
+    for j in 0..8 {
+      g_a_i8 = (int8)xs[i];
+      g_b_i8 = (int8)ys[j];
+      var x: int8 = g_a_i8;
+      var y: int8 = g_b_i8;
+      var q: int8 = x / y;
+      var r: int8 = x % y;
+      var qw: int64 = (int64)(x / y);
+      var qx: int64 = (int64)x / (int64)y;
+      var rx: int64 = (int64)x % (int64)y;
+      var rw: int64 = (int64)(x % y);
+      var qf: int8 = q_i8(x, y);
+      var rf: int8 = r_i8(x, y);
+      println("i8 {x} {y} {q} {r} {qw} {rw} {qf} {rf} {qx} {rx}");
+    }
+  }
+}
+
+@noinline fn q_i16(a: int16, b: int16) -> int16 { return a / b; }
+@noinline fn r_i16(a: int16, b: int16) -> int16 { return a % b; }
+
+fn run_i16() {
+  var xs: int64[8] = [(-32767 - 1), -32767, -7, -1, 0, 1, 7, 32767];
+  var ys: int64[8] = [5, -1, 1, 2, -2, 3, -7, (-32767 - 1)];
+  for i in 0..8 {
+    for j in 0..8 {
+      g_a_i16 = (int16)xs[i];
+      g_b_i16 = (int16)ys[j];
+      var x: int16 = g_a_i16;
+      var y: int16 = g_b_i16;
+      var q: int16 = x / y;
+      var r: int16 = x % y;
+      var qw: int64 = (int64)(x / y);
+      var qx: int64 = (int64)x / (int64)y;
+      var rx: int64 = (int64)x % (int64)y;
+      var rw: int64 = (int64)(x % y);
+      var qf: int16 = q_i16(x, y);
+      var rf: int16 = r_i16(x, y);
+      println("i16 {x} {y} {q} {r} {qw} {rw} {qf} {rf} {qx} {rx}");
+    }
+  }
+}
+
+@noinline fn q_i32(a: int32, b: int32) -> int32 { return a / b; }
+@noinline fn r_i32(a: int32, b: int32) -> int32 { return a % b; }
+
+fn run_i32() {
+  var xs: int64[8] = [(-2147483647 - 1), -2147483647, -7, -1, 0, 1, 7,
+                      2147483647];
+  var ys: int64[8] = [5, -1, 1, 2, -2, 3, -7, (-2147483647 - 1)];
+  for i in 0..8 {
+    for j in 0..8 {
+      g_a_i32 = (int32)xs[i];
+      g_b_i32 = (int32)ys[j];
+      var x: int32 = g_a_i32;
+      var y: int32 = g_b_i32;
+      var q: int32 = x / y;
+      var r: int32 = x % y;
+      var qw: int64 = (int64)(x / y);
+      var qx: int64 = (int64)x / (int64)y;
+      var rx: int64 = (int64)x % (int64)y;
+      var rw: int64 = (int64)(x % y);
+      var qf: int32 = q_i32(x, y);
+      var rf: int32 = r_i32(x, y);
+      println("i32 {x} {y} {q} {r} {qw} {rw} {qf} {rf} {qx} {rx}");
+    }
+  }
+}
+
+@noinline fn q_i64(a: int64, b: int64) -> int64 { return a / b; }
+@noinline fn r_i64(a: int64, b: int64) -> int64 { return a % b; }
+
+fn run_i64() {
+  var xs: int64[8] = [(-9223372036854775807 - 1), -9223372036854775807, -7, -1,
+                      0, 1, 7, 9223372036854775807];
+  var ys: int64[8] = [5, -1, 1, 2, -2, 3, -7, (-9223372036854775807 - 1)];
+  for i in 0..8 {
+    for j in 0..8 {
+      g_a_i64 = (int64)xs[i];
+      g_b_i64 = (int64)ys[j];
+      var x: int64 = g_a_i64;
+      var y: int64 = g_b_i64;
+      var q: int64 = x / y;
+      var r: int64 = x % y;
+      var qw: int64 = (int64)(x / y);
+      var qx: int64 = (int64)x / (int64)y;
+      var rx: int64 = (int64)x % (int64)y;
+      var rw: int64 = (int64)(x % y);
+      var qf: int64 = q_i64(x, y);
+      var rf: int64 = r_i64(x, y);
+      println("i64 {x} {y} {q} {r} {qw} {rw} {qf} {rf} {qx} {rx}");
+    }
+  }
+}
+
+@noinline fn q_u8(a: uint8, b: uint8) -> uint8 { return a / b; }
+@noinline fn r_u8(a: uint8, b: uint8) -> uint8 { return a % b; }
+
+fn run_u8() {
+  var xs: uint64[7] = [0, 1, 7, 127, 128, 254, 255];
+  var ys: uint64[7] = [5, 1, 2, 3, 7, 128, 255];
+  for i in 0..7 {
+    for j in 0..7 {
+      g_a_u8 = (uint8)xs[i];
+      g_b_u8 = (uint8)ys[j];
+      var x: uint8 = g_a_u8;
+      var y: uint8 = g_b_u8;
+      var q: uint8 = x / y;
+      var r: uint8 = x % y;
+      var qw: uint64 = (uint64)(x / y);
+      var rw: uint64 = (uint64)(x % y);
+      var qf: uint8 = q_u8(x, y);
+      var rf: uint8 = r_u8(x, y);
+      println("u8 {x} {y} {q} {r} {qw} {rw} {qf} {rf}");
+    }
+  }
+}
+
+@noinline fn q_u16(a: uint16, b: uint16) -> uint16 { return a / b; }
+@noinline fn r_u16(a: uint16, b: uint16) -> uint16 { return a % b; }
+
+fn run_u16() {
+  var xs: uint64[7] = [0, 1, 7, 32767, 32768, 65534, 65535];
+  var ys: uint64[7] = [5, 1, 2, 3, 7, 32768, 65535];
+  for i in 0..7 {
+    for j in 0..7 {
+      g_a_u16 = (uint16)xs[i];
+      g_b_u16 = (uint16)ys[j];
+      var x: uint16 = g_a_u16;
+      var y: uint16 = g_b_u16;
+      var q: uint16 = x / y;
+      var r: uint16 = x % y;
+      var qw: uint64 = (uint64)(x / y);
+      var rw: uint64 = (uint64)(x % y);
+      var qf: uint16 = q_u16(x, y);
+      var rf: uint16 = r_u16(x, y);
+      println("u16 {x} {y} {q} {r} {qw} {rw} {qf} {rf}");
+    }
+  }
+}
+
+@noinline fn q_u32(a: uint32, b: uint32) -> uint32 { return a / b; }
+@noinline fn r_u32(a: uint32, b: uint32) -> uint32 { return a % b; }
+
+fn run_u32() {
+  var xs: uint64[7] = [0, 1, 7, 2147483647, 2147483648, 4294967294, 4294967295];
+  var ys: uint64[7] = [5, 1, 2, 3, 7, 2147483648, 4294967295];
+  for i in 0..7 {
+    for j in 0..7 {
+      g_a_u32 = (uint32)xs[i];
+      g_b_u32 = (uint32)ys[j];
+      var x: uint32 = g_a_u32;
+      var y: uint32 = g_b_u32;
+      var q: uint32 = x / y;
+      var r: uint32 = x % y;
+      var qw: uint64 = (uint64)(x / y);
+      var rw: uint64 = (uint64)(x % y);
+      var qf: uint32 = q_u32(x, y);
+      var rf: uint32 = r_u32(x, y);
+      println("u32 {x} {y} {q} {r} {qw} {rw} {qf} {rf}");
+    }
+  }
+}
+
+@noinline fn q_u64(a: uint64, b: uint64) -> uint64 { return a / b; }
+@noinline fn r_u64(a: uint64, b: uint64) -> uint64 { return a % b; }
+
+fn run_u64() {
+  var xs: uint64[7] = [0, 1, 7, 9223372036854775807, 9223372036854775808,
+                       18446744073709551614, 18446744073709551615];
+  var ys: uint64[7] = [5, 1, 2, 3, 7, 9223372036854775808,
+                       18446744073709551615];
+  for i in 0..7 {
+    for j in 0..7 {
+      g_a_u64 = (uint64)xs[i];
+      g_b_u64 = (uint64)ys[j];
+      var x: uint64 = g_a_u64;
+      var y: uint64 = g_b_u64;
+      var q: uint64 = x / y;
+      var r: uint64 = x % y;
+      var qw: uint64 = (uint64)(x / y);
+      var rw: uint64 = (uint64)(x % y);
+      var qf: uint64 = q_u64(x, y);
+      var rf: uint64 = r_u64(x, y);
+      println("u64 {x} {y} {q} {r} {qw} {rw} {qf} {rf}");
+    }
+  }
+}
+
+fn main() -> int32 {
+  run_i8();
+  run_i16();
+  run_i32();
+  run_i64();
+  run_u8();
+  run_u16();
+  run_u32();
+  run_u64();
+  return 0;
+}

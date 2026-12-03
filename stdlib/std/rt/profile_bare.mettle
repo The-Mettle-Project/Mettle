@@ -1,0 +1,49 @@
+extern fn mettle_board_exit(status: int32) = "mettle_board_exit";
+extern fn mettle_heap_zeroed(n: int64) -> rawptr = "mettle_heap_zeroed";
+extern fn mettle_console_cstring(text: cstring) = "mettle_console_cstring";
+extern fn mettle_console_uint(value: uint64) = "mettle_console_uint";
+
+var g_mettle_profile_counts: uint64* = 0;
+var g_mettle_profile_total: int64 = 0;
+var g_mettle_profile_written: int32 = 0;
+
+export fn mettle_profile_start(n: int64) {
+  if (g_mettle_profile_counts == 0 && n > (int64)0) {
+    g_mettle_profile_counts = (uint64*)mettle_heap_zeroed(n * (int64)8);
+    if (g_mettle_profile_counts != 0) {
+      g_mettle_profile_total = n;
+    }
+  }
+}
+
+export fn mettle_profile_block(id: int64) {
+  if (id >= (int64)0 && id < g_mettle_profile_total) {
+    g_mettle_profile_counts[id] = g_mettle_profile_counts[id] + (uint64)1;
+  }
+}
+
+export fn mettle_profile_flush() {
+  var i: int64 = 0;
+  if (g_mettle_profile_written != 0 || g_mettle_profile_total == (int64)0) {
+    return;
+  }
+  g_mettle_profile_written = 1;
+  mettle_console_cstring("\nmettle-profile-begin ");
+  mettle_console_uint((uint64)g_mettle_profile_total);
+  mettle_console_cstring("\n");
+  while (i < g_mettle_profile_total) {
+    mettle_console_uint(g_mettle_profile_counts[i]);
+    if (i % (int64)16 == (int64)15) {
+      mettle_console_cstring("\n");
+    } else {
+      mettle_console_cstring(" ");
+    }
+    i = i + 1;
+  }
+  mettle_console_cstring("\nmettle-profile-end\n");
+}
+
+export fn mettle_profile_exit(status: int32) {
+  mettle_profile_flush();
+  mettle_board_exit(status);
+}

@@ -1,0 +1,26 @@
+import "std/io";
+
+var g_ticks: volatile int32 = 0;
+
+export fn ticks_start() {
+  mettle_board_trap_install();
+  mettle_board_timer_at(mettle_board_time_us() + 100);
+  mettle_irq_enable();
+}
+
+export fn ticks_seen() -> int32 {
+  return g_ticks;
+}
+
+@interrupt fn mettle_trap_timer() {
+  g_ticks = g_ticks + 1;
+  if (g_ticks < 3) {
+    mettle_board_timer_at(mettle_board_time_us() + 100);
+  } else {
+    mettle_board_timer_cancel();
+  }
+}
+
+@interrupt fn mettle_trap() {
+  mettle_board_exit(100 + (int32)(mettle_csr_mcause() & 31));
+}

@@ -1,0 +1,9 @@
+export fn scale_half(x: int64) -> int64 {
+  var f: float64 = (float64)x * 0.5 + 0.25;
+  return (int64)(f * 4.0);
+}
+
+export fn mean_of(a: int64, b: int64, c: int64) -> int64 {
+  var total: float32 = (float32)a + (float32)b + (float32)c;
+  return (int64)(total / 3.0);
+}

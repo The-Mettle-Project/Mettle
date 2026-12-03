@@ -1,0 +1,34 @@
+import "std/io";
+import "std/env";
+
+fn show(name: string) {
+  match (env_get(name)) {
+    case Some(v): {
+      println("{name} = {v}");
+    }
+    case None: {
+      println("{name} is unset");
+    }
+  }
+}
+
+fn main() -> int32 {
+  var args: string[4];
+  var n: int32 = env_args(&args[0], 4);
+  println("{n} argument");
+  show("METTLE_STD_ENV_ONE");
+  println("set {env_set("METTLE_STD_ENV_ONE", "first")}");
+  println("set {env_set("METTLE_STD_ENV_TWO", "second value")}");
+  println("set {env_set("METTLE_STD_ENV_ONE", "replaced")}");
+  println("bad name {env_set("A=B", "x")}");
+  show("METTLE_STD_ENV_ONE");
+  show("METTLE_STD_ENV_TWO");
+  println("has {env_has("METTLE_STD_ENV_TWO")} {env_has("METTLE_STD_ENV_NO")}");
+  println("or {env_get_or("METTLE_STD_ENV_NO", "fallback")}");
+  var buf: uint8[256];
+  var len: int64 = env_list(&buf[0], 256, "METTLE_STD_ENV_");
+  println("list {len} bytes");
+  print_cstr((cstring)&buf[0]);
+  println("small {env_list(&buf[0], 20, "METTLE_STD_ENV_")}");
+  return 0;
+}

@@ -1,0 +1,117 @@
+@noinline fn mixu(seed: uint32, n: int32) -> uint32 {
+  var s: uint32 = seed;
+  var acc: uint32 = 0;
+  var i: int32 = 0;
+  while (i < n) {
+    s = s * 1103515245 + 12345;
+    if (s > 0x80000000) {
+      acc += s >> 3;
+    } else {
+      acc ^= s;
+    }
+    if (s >= acc) { acc += 1; }
+    if ((s >> 31) != 0) { acc = acc + (s / 7) + (s % 1000); }
+    i += 1;
+  }
+  return acc;
+}
+
+@noinline fn widen(a: uint32, b: uint32) -> uint64 {
+  var x: uint32 = a + b;
+  var w: uint64 = (uint64)x;
+  var y: uint32 = a - b;
+  return w * 3 + (uint64)y + (uint64)(x >> 1) + (uint64)(y / 3);
+}
+
+@noinline fn index(t: uint8*, k: uint32, d: uint32) -> uint32 {
+  var j: uint32 = k - d;
+  var m: uint32 = k + 4294967294;
+  return (uint32)t[j] + (uint32)t[m] * 3;
+}
+
+@noinline fn cmp(a: uint32, b: uint32) -> int32 {
+  var r: int32 = 0;
+  if (a < b) { r += 1; }
+  if (a + 0x7FFFFFFF < b) { r += 2; }
+  if ((uint64)a + 0x7FFFFFFF < (uint64)b) { r += 4; }
+  if (a == b + 0x80000000) { r += 8; }
+  var sa: int32 = (int32)a;
+  if (sa < 0) { r += 16; }
+  if ((int64)sa < (int64)b) { r += 32; }
+  if ((a ^ b) > 0x7FFFFFFF) { r += 64; }
+  return r;
+}
+
+@noinline fn narrow(v: uint32) -> uint32 {
+  var b: uint8 = (uint8)(v >> 5);
+  var h: uint16 = (uint16)(v * 3);
+  var sb: int8 = (int8)(v >> 9);
+  var sh: int16 = (int16)(v >> 2);
+  return (uint32)b + (uint32)h * 3 + (uint32)(int32)sb + (uint32)(int32)sh +
+         ((v & 0xFFFF0000) >> 16) + (v | 0x80000000);
+}
+
+@noinline fn high(x: uint64) -> uint64 {
+  var top: uint32 = (uint32)(x >> 32);
+  var low: uint32 = (uint32)x;
+  var both: uint32 = top ^ low;
+  return (uint64)both + (uint64)(top >> 4) + (uint64)(low / 3) +
+      (uint64)(both % 97);
+}
+
+@noinline fn signed_view(a: uint32, b: uint32) -> int32 {
+  var x: uint32 = a * 3;
+  var y: uint32 = b + a;
+  var r: int32 = 0;
+  if ((int64)x < (int64)y) { r += 1; }
+  if ((int64)x > 1000) { r += 2; }
+  if ((int64)y >= (int64)x) { r += 4; }
+  return r;
+}
+
+@noinline fn masks(a: uint32, b: uint32) -> uint64 {
+  var x: uint32 = a & b;
+  var y: uint32 = (a & 0xFFFF0000) | (b & 0x80000001);
+  var z: uint32 = (a ^ b) & (a | 0x80000000);
+  return (uint64)x * 3 + (uint64)y * 5 + (uint64)z * 7 + (uint64)(x & y & z);
+}
+
+@noinline fn both_widths(a: int64, b: int64) -> int64 {
+  var t: int64 = a + b;
+  var u: int64 = a * b;
+  var w: int64 = a << 3;
+  var d: int64 = a - b;
+  var n: int32 = (int32)t + (int32)u + (int32)w + (int32)d;
+  var tn: int32 = (int32)t;
+  var un: int32 = (int32)u;
+  var wn: int32 = (int32)w;
+  var dn: int32 = (int32)d;
+  return t + u * 3 + w * 5 + d * 7 + (int64)n + (int64)tn * 11 +
+         (int64)un * 13 + (int64)wn * 17 + (int64)dn * 19;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var t: uint8[8];
+  for i in 0..8 { t[i] = (uint8)(i * 9 + 1); }
+  var one: uint32 = (uint32)argc;
+  var h: uint64 = 0;
+  h = h * 31 + (uint64)mixu(one + 0xDEADBEEE, 40);
+  h = h * 31 + widen(one + 0xFFFFFFF0, one + 0x20);
+  h = h * 31 + widen(one + 5, one + 0x90000000);
+  h = h * 31 + (uint64)index(&t[0], one + 4, one + 2);
+  h = h * 31 + (uint64)cmp(one + 0x80000004, one + 4);
+  h = h * 31 + (uint64)cmp(one + 2, one + 0xFFFFFFF0);
+  h = h * 31 + (uint64)cmp(one + 0x7FFFFFFE, one + 0x7FFFFFFF);
+  h = h * 31 + (uint64)narrow(one + 0x89ABCDEE);
+  h = h * 31 + (uint64)signed_view(one + 0x2FFFFFFF, one + 4);
+  h = h * 31 + (uint64)signed_view(one + 4, one + 0xFFFFFFF0);
+  h = h * 31 + (uint64)signed_view(one + 0x55555555, one + 0x55555555);
+  h = h * 31 + masks(one + 0xFFFFFFFE, one + 0x7FFFFFFF);
+  h = h * 31 + masks(one + 0x8FFFFFFF, one + 0xC0000000);
+  h = h * 31 + masks(one + 0x12345677, one + 0x80000000);
+  h = h * 31 + (uint64)both_widths((int64)one + 0x123456789A, (int64)one
+                                   + 0x7FFFFFF0);
+  h = h * 31 + high((uint64)one * 0x9E3779B97F4A7C15);
+  h = h * 31 + high(((uint64)one << 63) + 0xFFFFFFFF);
+  return (int64)((h ^ (h >> 17) ^ (h >> 41)) % 251);
+}

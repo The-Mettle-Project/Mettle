@@ -225,6 +225,9 @@ values, leaving source syntax, native pointer width, struct layout and calling
 conventions intact. Checks use the original allocation's bounds and lifetime.
 Reusing an address does not make a stale identity valid again.
 
+On a RISC-V target `--safe` also keeps the null and bounds checks under
+`--release`. See [RISC-V](riscv.md#checked-and-unchecked-builds).
+
 The compiler carries identities through scalar copies, pointer arithmetic,
 integer conversions, fields, byte copy loops, `memcpy`, `memmove`, compiled
 calls, recursion and function pointers. Aggregate arguments and results carry

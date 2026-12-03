@@ -1,0 +1,29 @@
+import "std/io";
+
+@naked fn sys_write(fd: int64, buf: uint8*, n: int64) {
+  asm {
+    li a7, 64
+    ecall
+    ret
+  }
+}
+
+var text: uint8[4];
+
+@noinline fn builtin_keeps(x: int64, y: int64) -> int64 {
+  var pid: int64 = syscall(172);
+  var again: int64 = syscall(172);
+  return x * 3 + y + (pid - again);
+}
+
+fn main() -> int32 {
+  text[0] = (uint8)111;
+  text[1] = (uint8)107;
+  text[2] = (uint8)10;
+  var fd: int64 = 1;
+  sys_write(fd, &text[0], 3);
+  sys_write(fd, &text[0], 3);
+  var k: int64 = builtin_keeps(5, 7);
+  println("builtin {k} fd {fd}");
+  return (int32)fd;
+}

@@ -1,0 +1,81 @@
+extern fn printf(format: int8*, ..) -> int32;
+extern fn sprintf(buffer: int8*, format: int8*, ..) -> int32;
+extern fn snprintf(buffer: int8*, size: uint64, format: int8*, ..) -> int32;
+extern fn fprintf(stream: rawptr, format: int8*, ..) -> int32;
+extern fn fopen(path: int8*, mode: int8*) -> rawptr;
+extern fn fclose(stream: rawptr) -> int32;
+extern fn fgets(buffer: int8*, size: int32, stream: rawptr) -> int8*;
+extern fn puts(text: int8*) -> int32;
+extern fn remove(path: int8*) -> int32;
+
+fn integers() {
+  var big: int64 = -1234567890123;
+  var ubig: uint64 = 18446744073709551615;
+  printf("[%d] [%i] [%5d] [%-5d] [%05d] [%+d] [% d] [%.3d] [%8.3d]\n",
+         42, -42, 42, 42, -42, 42, 42, 7, -7);
+  printf("[%u] [%x] [%X] [%#x] [%#X] [%o] [%#o] [%#x] [%.0d]\n",
+         (uint32)4000000000, 48879, 48879, 255, 255, 8, 8, 0, 0);
+  printf("[%lld] [%llu] [%llx] [%20lld] [%-20lld] [%+lld]\n", big, ubig,
+         ubig, big, big, (int64)5);
+  printf("[%c] [%3c] [%-3c] [%%] [%s] [%8s] [%-8s] [%.2s] [%s]\n", 'A',
+         'b', 'c', "text", "right", "left", "cut", (int8*)0);
+  printf("[%*d] [%-*d] [%.*d] [%*.*s]\n", 6, 1, 6, 2, 4, 3, 7, 2, "abcdef");
+  printf("[%p] [%p] [%#5x] [%-#8o|]\n", (rawptr)0, (rawptr)4096, 17, 9);
+}
+
+fn reals() {
+  printf("[%f] [%f] [%.0f] [%.0f] [%.0f] [%.0f] [%.1f] [%.2f]\n", 3.14159,
+         -2.5, 0.5, 1.5, 2.5, -0.5, 0.05, 1.005);
+  printf("[%e] [%E] [%.0e] [%.3e] [%e] [%e]\n", 123456.789, 0.000123, 5.5,
+         -1.0, 0.0, 5e-324);
+  printf("[%g] [%g] [%g] [%g] [%G] [%#g] [%.3g] [%.10g] [%g]\n", 100000.0,
+         1000000.0, 0.0001, 0.00001234, 1e-10, 1.0, 3.14159, 1.0 / 3.0, 0.0);
+  printf("[%.20f] [%.17g] [%.17g] [%.30e]\n", 0.1, 0.1, 2.0 / 3.0, 1e-300);
+  printf("[%f] [%.3f]\n", 1e300, 1.7976931348623157e308);
+  printf("[%10.3f] [%-10.2f] [%010.2f] [%+.2f] [% .2f] [%+010.1e]\n",
+         3.14159, 2.5, -3.75, 1.0, 1.0, 12345.0);
+  printf("[%f] [%F] [%e] [%5.1f] [%g] [%-6g|]\n", 1.0 / 0.0, -1.0 / 0.0,
+         1.0 / 0.0, -1.0 / 0.0, 1.0 / 0.0, 1.0 / 0.0);
+  printf("[%a] [%q] [%.3%]\n", 1.0, 2);
+}
+
+fn buffers() {
+  var buffer: int8[64];
+  var small: int8[8];
+  var n: int32 = 0;
+  n = sprintf(&buffer[0], "%s=%d;%.3f", "key", 99, 1.25);
+  printf("sprintf %d [%s]\n", n, &buffer[0]);
+  n = snprintf(&small[0], 8, "%s", "truncated text");
+  printf("snprintf %d [%s]\n", n, &small[0]);
+  n = snprintf((int8*)0, 0, "%d %s", 12345, "abc");
+  printf("measure %d\n", n);
+  n = snprintf(&small[0], 1, "%d", 5);
+  printf("one byte %d [%s]\n", n, &small[0]);
+  printf("counted%n here\n", &n);
+  printf("n %d\n", n);
+}
+
+fn streams() {
+  var path: int8* = "c_printf.tmp";
+  var line: int8[128];
+  var f: rawptr = fopen(path, "w");
+  var n: int32 = fprintf(f, "line %d %s %.2f\n", 1, "two", 3.0);
+  fprintf(f, "%05lld|%c\n", (int64)77, 'z');
+  fclose(f);
+  printf("fprintf %d\n", n);
+  f = fopen(path, "r");
+  while (fgets(&line[0], 128, f) != (int8*)0) {
+    printf("read %s", &line[0]);
+  }
+  fclose(f);
+  remove(path);
+  puts("done");
+}
+
+fn main() -> int32 {
+  integers();
+  reals();
+  buffers();
+  streams();
+  return 0;
+}

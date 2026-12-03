@@ -1,0 +1,23 @@
+@noinline fn quotient(a: int64, b: int64) -> int64 {
+  return a / b;
+}
+
+@noinline fn remainder(a: int64, b: int64) -> int64 {
+  return a % b;
+}
+
+@noinline fn hidden(v: int64) -> int64 {
+  return v + 99991;
+}
+
+fn main() -> int32 {
+  var big: int64 = -123456789012345;
+  var by: int64 = hidden(0);
+  var q: int64 = quotient(big, by);
+  var r: int64 = remainder(big, -by);
+  var sum: int64 = q + r * 3;
+  if (sum < 0) {
+    sum = -sum;
+  }
+  return (int32)(sum % 251);
+}

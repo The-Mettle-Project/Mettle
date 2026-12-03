@@ -20,7 +20,9 @@ static long long ir_opt_function_steps(const IRFunction *function) {
 }
 
 int ir_opt_function_is_hot(const IRFunction *function) {
-  if (!ir_pgo_enabled() || !function || !function->name) {
+  if (!ir_pgo_enabled() ||
+      (ir_optimize_compact_target() && ir_pgo_from_file()) || !function ||
+      !function->name) {
     return 0;
   }
   long long hot = ir_opt_hot_threshold();
@@ -30,7 +32,9 @@ int ir_opt_function_is_hot(const IRFunction *function) {
 }
 
 int ir_opt_function_is_cold(const IRFunction *function) {
-  if (!ir_pgo_enabled() || !function || !function->name) {
+  if (!ir_pgo_enabled() ||
+      (ir_optimize_compact_target() && ir_pgo_from_file()) || !function ||
+      !function->name) {
     return 0;
   }
   long long calls = ir_opt_function_calls(function);
@@ -40,8 +44,9 @@ int ir_opt_function_is_cold(const IRFunction *function) {
 
 static long long ir_opt_site_count(const IRFunction *function,
                                    SourceLocation location) {
-  if (!ir_pgo_enabled() || !function || !function->name ||
-      location.line == 0) {
+  if (!ir_pgo_enabled() ||
+      (ir_optimize_compact_target() && ir_pgo_from_file()) || !function ||
+      !function->name || location.line == 0) {
     return -1;
   }
   return ir_pgo_site_count(function->name, location);

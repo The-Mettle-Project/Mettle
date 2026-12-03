@@ -2,6 +2,7 @@
 #include "ir_optimize_internal.h"
 #include "../ir_explain_safety.h"
 #include "../ir_safety.h"
+#include "codegen/target.h"
 #include <time.h>
 
 #define SAFETY_TEMP_PREFIX ".safe"
@@ -766,7 +767,7 @@ static int safety_operand_invariant_in(const IRFunction *function, size_t start,
   return 1;
 }
 
-static const IRProgram *g_safety_program;
+static MTLC_THREAD_LOCAL const IRProgram *g_safety_program;
 
 static int safety_callee_can_release(const char *name, int depth);
 
@@ -1132,6 +1133,8 @@ typedef struct {
   const char *varying;
   const IROperand *invariant;
   long long constant;
+  size_t first_read;
+  size_t last_read;
 } SafetyIndexForm;
 
 static int safety_index_form_merge(SafetyIndexForm *into,
@@ -1142,9 +1145,17 @@ static int safety_index_form_merge(SafetyIndexForm *into,
         return 0;
       }
       into->coeff += sign * add->coeff;
+      if (add->first_read < into->first_read) {
+        into->first_read = add->first_read;
+      }
+      if (add->last_read > into->last_read) {
+        into->last_read = add->last_read;
+      }
     } else {
       into->varying = add->varying;
       into->coeff = sign * add->coeff;
+      into->first_read = add->first_read;
+      into->last_read = add->last_read;
     }
   }
   if (add->invariant) {
@@ -1183,6 +1194,8 @@ static int safety_read_index_form(const IRFunction *function, size_t before,
   if (index->kind == IR_OPERAND_SYMBOL && index->name) {
     out->varying = index->name;
     out->coeff = 1;
+    out->first_read = before;
+    out->last_read = before;
     return 1;
   }
   if (index->kind != IR_OPERAND_TEMP || !index->name) {
@@ -1238,6 +1251,8 @@ static int safety_read_index_form(const IRFunction *function, size_t before,
     return 0;
   }
   out->varying = scaled->varying;
+  out->first_read = scaled->first_read;
+  out->last_read = scaled->last_read;
   out->coeff = scaled->coeff * factor;
   out->invariant = scaled->invariant;
   out->constant = scaled->constant * factor;
@@ -1339,6 +1354,52 @@ static int safety_hoist_masked(IRFunction *function,
   return ir_operand_clone(access->base, &out->base);
 }
 
+static int safety_start_after_step(const SafetyIndexForm *shape,
+                                   size_t step_at, long long step,
+                                   long long *start, size_t line) {
+  if (shape->first_read < step_at && shape->last_read > step_at) {
+    safety_trace("the index reads its counter both before and after the step",
+                 line);
+    return 0;
+  }
+  if (shape->first_read < step_at) {
+    return 1;
+  }
+  if (*start > LLONG_MAX - step) {
+    return 0;
+  }
+  *start += step;
+  return 1;
+}
+
+static int safety_index_counter(const IRFunction *function,
+                                const SafetyLoopForm *form,
+                                const SafetyIndexForm *shape,
+                                size_t primary_last, long long *start,
+                                const IROperand **start_operand,
+                                long long *step, size_t line) {
+  size_t index_first = 0;
+  size_t index_last = primary_last;
+  if (strcmp(form->iv, shape->varying) != 0) {
+    if (!safety_iv_start_at_header(function, form->header_index, &form->bounds,
+                                   shape->varying, start, start_operand)) {
+      safety_trace("the indexing variable does not start from a value "
+                   "settled before the loop",
+                   line);
+      return 0;
+    }
+    if (!safety_loop_step(function, &form->bounds, shape->varying, step,
+                          &index_first, &index_last)) {
+      safety_trace("the indexing variable does not step by a constant", line);
+      return 0;
+    }
+  }
+  if (!mtlc_target_is_riscv()) {
+    return 1;
+  }
+  return safety_start_after_step(shape, index_last, *step, start, line);
+}
+
 static int safety_try_hoist(IRFunction *function, const SafetyLoopList *loops,
                             size_t check_index, const SafetyAccess *access,
                             SafetyHoist *out) {
@@ -1412,23 +1473,10 @@ static int safety_try_hoist(IRFunction *function, const SafetyLoopList *loops,
     long long index_step = form.step;
     long long index_start = primary_start;
     const IROperand *index_start_operand = NULL;
-    if (strcmp(form.iv, shape.varying) != 0) {
-      size_t index_first = 0;
-      size_t index_last = 0;
-      if (!safety_iv_start_at_header(function, header, &form.bounds,
-                                     shape.varying, &index_start,
-                                     &index_start_operand)) {
-        safety_trace("the indexing variable does not start from a value "
-                     "settled before the loop",
-                     access->location.line);
-        return 0;
-      }
-      if (!safety_loop_step(function, &form.bounds, shape.varying, &index_step,
-                            &index_first, &index_last)) {
-        safety_trace("the indexing variable does not step by a constant",
-                     access->location.line);
-        return 0;
-      }
+    if (!safety_index_counter(function, &form, &shape, primary_last,
+                              &index_start, &index_start_operand, &index_step,
+                              access->location.line)) {
+      return 0;
     }
 
     if (!safety_body_runs_access_every_iteration(function, &form.bounds,
@@ -2123,6 +2171,11 @@ static int safety_function_is_allocator(const IRFunction *function,
   if (function->name && strncmp(function->name, "mettle_heap_", 12) == 0) {
     return 1;
   }
+  if (function->location.filename &&
+      (strncmp(function->location.filename, "std/rt/", 7) == 0 ||
+       mettle_path_find(function->location.filename, "/std/rt/"))) {
+    return 1;
+  }
   return function->location.filename &&
          strcmp(function->location.filename, allocator_source) == 0;
 }
@@ -2587,8 +2640,31 @@ static int safety_declare_runtime(IRProgram *program) {
   return 1;
 }
 
+static int safety_initializer_refers_to(const IRProgram *program,
+                                        const char *name) {
+  for (size_t s = 0; s < program->module_symbol_count; s++) {
+    const IRModuleSymbol *symbol = &program->module_symbols[s];
+    if (symbol->init_symbol_ref &&
+        strcmp(symbol->init_symbol_ref, name) == 0) {
+      return 1;
+    }
+    for (size_t r = 0; r < symbol->init_reloc_count; r++) {
+      const char *target = symbol->init_relocs[r].symbol;
+      if (target && strcmp(target, name) == 0) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
 static int safety_global_is_settled(const IRProgram *program,
                                     const char *name) {
+  if (mtlc_target_is_riscv() &&
+      (safety_initializer_refers_to(program, name) ||
+       ir_program_extern_binds(program, name))) {
+    return 0;
+  }
   for (size_t f = 0; f < program->function_count; f++) {
     const IRFunction *function = program->functions[f];
     if (!function) {
@@ -2606,7 +2682,9 @@ static int safety_global_is_settled(const IRProgram *program,
         return 0;
       }
       if (in->op == IR_OP_INLINE_ASM &&
-          ir_inline_asm_binds_symbol(in->text, name)) {
+          (mtlc_target_is_riscv()
+               ? ir_inline_asm_names_symbol(in->text, name)
+               : ir_inline_asm_binds_symbol(in->text, name))) {
         return 0;
       }
     }
@@ -2783,8 +2861,18 @@ typedef enum {
   SAFETY_ALLOC_FREE
 } SafetyAllocKind;
 
-static const IRProgram *g_safety_alloc_program = NULL;
-static const char *g_safety_alloc_source = NULL;
+static MTLC_THREAD_LOCAL const IRProgram *g_safety_alloc_program = NULL;
+static MTLC_THREAD_LOCAL const char *g_safety_alloc_source = NULL;
+
+void ir_safety_forget_program(const IRProgram *program) {
+  if (g_safety_program == program) {
+    g_safety_program = NULL;
+  }
+  if (g_safety_alloc_program == program) {
+    g_safety_alloc_program = NULL;
+    g_safety_alloc_source = NULL;
+  }
+}
 
 static int safety_name_is_std_alloc(const char *name) {
   const IRProgram *program = g_safety_alloc_program;

@@ -1,0 +1,25 @@
+import "std/io";
+import "std/meta";
+
+@generate fn indexed(f: FunctionInfo) -> Generated {
+  var t: Text;
+  text_add(&t, "fn {f.name}__sum() -> int64 {{\n  var key: int64[3];\n");
+  for i in 0..3 {
+    var n: int32 = (int32)i * 7;
+    var u: uint32 = (uint32)i + 40;
+    text_add(&t, "  key[{i}] = {n} + {u};\n");
+  }
+  text_add(&t, "  return key[0] + key[1] + key[2];\n}\n");
+  text_add(&t, "@rule fn {f.name}__sum_holds(p: Program) -> Verdict {{\n");
+  text_add(&t, "  if ({f.name}__sum() != 144) {{ return verdict_fail(");
+  text_add(&t, "function_site(p, \"{f.name}\"), \"bad sum\"); }\n");
+  text_add(&t, "  return verdict_pass();\n}\n");
+  return generated_as("{f.name}__sum", text_done(&t));
+}
+
+@indexed fn base(v: int64) -> int64 { return v; }
+
+fn main() -> int32 {
+  println("sum {base__sum()}");
+  return (int32)base__sum();
+}

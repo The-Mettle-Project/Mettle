@@ -1,4 +1,5 @@
 #include "ir_optimize_internal.h"
+#include "codegen/target.h"
 
 static const char *ir_builtin_scalar_type_for_slot(int size, int is_float,
                                                     int float_bits,
@@ -47,6 +48,11 @@ static size_t ir_sroa_slot_cap(const IRFunction *function) {
   return function->is_kernel ? IR_SROA_MAX_SLOTS : IR_SROA_HOST_SLOTS;
 }
 
+static int ir_sroa_narrow_pointer_access(int alias_class, int size) {
+  return alias_class == IR_ALIAS_CLASS_POINTER && size < 8 &&
+         (size_t)size == mtlc_target_pointer_bytes();
+}
+
 static int ir_sroa_note_slot(IRSroaSlot *slots, size_t *slot_count, size_t cap,
                              long long offset, int size, int is_float,
                              int float_bits, int is_unsigned, int alias_class) {
@@ -60,13 +66,14 @@ static int ir_sroa_note_slot(IRSroaSlot *slots, size_t *slot_count, size_t cap,
     slot->size = size;
     slot->is_float = is_float;
     slot->float_bits = float_bits;
-    slot->is_unsigned = is_unsigned;
+    slot->is_unsigned =
+        is_unsigned || ir_sroa_narrow_pointer_access(alias_class, size);
     slot->alias_class = alias_class;
     slot->name = NULL;
     return 1;
   }
 
-  if (is_unsigned) {
+  if (is_unsigned || ir_sroa_narrow_pointer_access(alias_class, size)) {
     slot->is_unsigned = 1;
   }
   return slot->size == size && slot->is_float == is_float &&
@@ -319,6 +326,13 @@ static int ir_sroa_load_pieces(IRInstructionVector *vec,
   return 1;
 }
 
+static int ir_sroa_narrow_fn_pointer(const MtlcType *field,
+                                     const IRSroaSlot *slot) {
+  return field && field->kind == MTLC_TYPE_FUNCTION_POINTER &&
+         !field->closure_env && field->name && !slot->is_float &&
+         field->size < 8 && (long long)field->size == slot->size;
+}
+
 static const MtlcType *ir_sroa_piece_field(const MtlcType *aggregate,
                                            const IRSroaSlot *slot) {
   for (size_t f = 0; aggregate && aggregate->field_types &&
@@ -331,6 +345,10 @@ static const MtlcType *ir_sroa_piece_field(const MtlcType *aggregate,
         aggregate->field_types[f]->base_type->kind <= MTLC_TYPE_BFLOAT16 &&
         aggregate->field_types[f]->name &&
         (long long)aggregate->field_types[f]->size == slot->size) {
+      return aggregate->field_types[f];
+    }
+    if ((long long)aggregate->field_offsets[f] == slot->offset &&
+        ir_sroa_narrow_fn_pointer(aggregate->field_types[f], slot)) {
       return aggregate->field_types[f];
     }
   }
@@ -840,6 +858,53 @@ static int ir_sroa_collect_records(IRFunction *function, size_t i,
   return 1;
 }
 
+static int ir_sroa_narrow_pointer_at(const MtlcType *type, long long offset,
+                                     int size, int depth) {
+  if (!type || depth > 8 || offset < 0) {
+    return 0;
+  }
+  if (type->kind == MTLC_TYPE_POINTER ||
+      type->kind == MTLC_TYPE_FUNCTION_POINTER) {
+    return offset == 0 && type->size < 8 && (long long)type->size == size;
+  }
+  if (type->kind == MTLC_TYPE_ARRAY && type->base_type &&
+      type->base_type->size > 0) {
+    return ir_sroa_narrow_pointer_at(
+        type->base_type, offset % (long long)type->base_type->size, size,
+        depth + 1);
+  }
+  if (type->kind != MTLC_TYPE_STRUCT || !type->field_types ||
+      !type->field_offsets) {
+    return 0;
+  }
+  for (size_t f = 0; f < type->field_count; f++) {
+    const MtlcType *field = type->field_types[f];
+    long long start = (long long)type->field_offsets[f];
+    if (field && offset >= start && offset < start + (long long)field->size) {
+      return ir_sroa_narrow_pointer_at(field, offset - start, size, depth + 1);
+    }
+  }
+  return 0;
+}
+
+static void ir_sroa_mark_pointer_slots(const IRFunction *function,
+                                       const IRSroaRec *rec,
+                                       IRSroaLayout *merged) {
+  const MtlcType *aggregate;
+  if (rec->decl_index >= function->instruction_count) {
+    return;
+  }
+  aggregate =
+      ir_sroa_declared_aggregate(&function->instructions[rec->decl_index]);
+  for (size_t s = 0; s < merged->slot_count; s++) {
+    IRSroaSlot *slot = &merged->slots[s];
+    if (!slot->is_float && slot->size < 8 &&
+        ir_sroa_narrow_pointer_at(aggregate, slot->offset, slot->size, 0)) {
+      slot->is_unsigned = 1;
+    }
+  }
+}
+
 static int ir_sroa_component_layout(const IRFunction *function, const IRSroaRec *recs,
                                     const size_t *comp, size_t comp_count,
                                     IRSroaLayout *merged) {
@@ -852,6 +917,9 @@ static int ir_sroa_component_layout(const IRFunction *function, const IRSroaRec 
   }
   if (merged->slot_count == 0 || !ir_sroa_slots_apart(merged)) {
     return 0;
+  }
+  for (size_t c = 0; c < comp_count; c++) {
+    ir_sroa_mark_pointer_slots(function, &recs[comp[c]], merged);
   }
   for (size_t c = 0; c < comp_count; c++) {
     const IRSroaRec *m = &recs[comp[c]];

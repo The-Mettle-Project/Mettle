@@ -1,0 +1,285 @@
+struct Vec {
+  x: float32;
+  y: float32;
+  z: float64;
+}
+
+struct Wide {
+  tag: int32;
+  a: float64;
+  b: float32;
+  c: int64;
+  d: float64;
+}
+
+struct Pair {
+  lo: float32;
+  hi: float32;
+}
+
+var g_scale: float64 = 1.5;
+var g_bias: float32 = -0.375;
+var g_zero: float64 = 0.0;
+var g_table: float64[4] = [0.1, 0.2, 0.3, 1.0e100];
+var g_singles: float32[3] = [3.0, 0.1, 16777217.0];
+var g_vec: Vec;
+var g_hits: int64 = 0;
+var g_half: float16 = 1.5;
+var g_brain: bfloat16 = 2.5;
+var g_halves: float16[2] = [0.25, 3.0];
+
+@noinline fn mix(h: uint64, v: uint64) -> uint64 {
+  return (h ^ v) * (uint64)0x100000001B3 + (uint64)0x9E3779B97F4A7C15;
+}
+
+@noinline fn bits(v: float64) -> uint64 { return (uint64)__mtl_f64_bits(v); }
+@noinline fn bits32(v: float32) -> uint64 { return (uint64)__mtl_f32_bits(v); }
+
+@noinline fn scale(v: float64) -> float64 {
+  return v * g_scale + (float64)g_bias;
+}
+
+@noinline fn single(v: float32) -> float32 { return v * 3.0 - g_bias; }
+@noinline fn widen(v: float32) -> float64 { return v; }
+@noinline fn narrow(v: float64) -> float32 { return (float32)v; }
+
+@noinline fn many(a: int32, b: float64, c: float32, d: int64, e: float64,
+                  f: float32, g: float64, h: float64, i: float32, j: float64,
+                  k: int32, l: float64) -> float64 {
+  return (float64)a + b * (float64)c - (float64)d / e + (float64)f * g -
+         h * (float64)i + j / (float64)k + l;
+}
+
+@noinline fn straddle(a: int32, b: int32, c: int32, d: int32, e: int32,
+                      f: int32, g: int32, h: float64, i: float64) -> float64 {
+  return h - i + (float64)(a + b + c + d + e + f + g);
+}
+
+@noinline fn make_vec(x: float32, y: float32, z: float64) -> Vec {
+  var v: Vec;
+  v.x = x;
+  v.y = y;
+  v.z = z;
+  return v;
+}
+
+@noinline fn make_pair(lo: float32, hi: float32) -> Pair {
+  var p: Pair;
+  p.lo = lo;
+  p.hi = hi;
+  return p;
+}
+
+@noinline fn dot(a: Vec, b: Vec) -> float64 {
+  return (float64)a.x * (float64)b.x + (float64)a.y * (float64)b.y + a.z * b.z;
+}
+
+@noinline fn pair_sum(p: Pair) -> float32 { return p.lo + p.hi; }
+
+@noinline fn fill_wide(w: Wide*, seed: float64) {
+  w.tag = 7;
+  w.a = seed / 3.0;
+  w.b = (float32)(seed * 0.1);
+  w.c = (int64)(seed * 1000.0);
+  w.d = -seed;
+}
+
+@noinline fn fold_wide(w: Wide) -> float64 {
+  return w.a + (float64)w.b + (float64)w.c + w.d + (float64)w.tag;
+}
+
+@noinline fn apply(f: fn(float64) -> float64, v: float64) -> float64 {
+  return f(v);
+}
+
+@noinline fn apply32(f: fn(float32) -> float32, v: float32) -> float32 {
+  return f(v);
+}
+
+@noinline fn pick(which: int32) -> fn(float64) -> float64 {
+  if (which == 0) { return scale; }
+  return half;
+}
+
+@noinline fn half(v: float64) -> float64 {
+  g_hits = g_hits + 1;
+  return v * 0.5;
+}
+
+@noinline fn sum_array(p: float64*, n: int32) -> float64 {
+  var s: float64 = 0.0;
+  var i: int32 = 0;
+  while (i < n) {
+    s = s + p[i];
+    i = i + 1;
+  }
+  return s;
+}
+
+@noinline fn sum_singles(p: float32*, n: int32) -> float32 {
+  var s: float32 = 0.0;
+  var i: int32 = 0;
+  while (i < n) {
+    s = s + p[i];
+    i = i + 1;
+  }
+  return s;
+}
+
+@noinline fn classify(v: float64) -> int32 {
+  if (v != v) { return 1; }
+  if (v == 0.0) { return 2; }
+  if (v < 0.0) { return 3; }
+  if (v > 1.0e300) { return 4; }
+  if (v >= 1.0 && v <= 2.0) { return 5; }
+  return 6;
+}
+
+@noinline fn truth(v: float64, w: float32) -> int32 {
+  var n: int32 = 0;
+  if (v) { n = n + 1; }
+  if (w) { n = n + 2; }
+  if (!(v < 1.0)) { n = n + 4; }
+  return n;
+}
+
+@noinline fn stores(d: float64, s: float32) -> uint64 {
+  var v: Vec;
+  var w: Wide;
+  var singles: float32[3];
+  var doubles: float64[3];
+  var one: float32 = 0.0;
+  var p32: float32* = &one;
+  var two: float64 = 0.0;
+  var p64: float64* = &two;
+  v.x = d;
+  v.y = 0.1;
+  v.z = s;
+  w.tag = 1;
+  w.a = s;
+  w.b = d * 3.0;
+  w.c = 2;
+  w.d = 0.7;
+  singles[0] = d;
+  singles[1] = 1.0e-40;
+  singles[2] = d / 3.0;
+  doubles[0] = s;
+  doubles[1] = s * (float32)0.3;
+  doubles[2] = 16777217.0;
+  *p32 = d - 0.2;
+  *p64 = s;
+  g_singles[2] = d * 1.0e30;
+  g_bias = d / 7.0;
+  var h: uint64 = bits32(v.x) ^ (bits32(v.y) << 1) ^ bits(v.z);
+  h = mix(h, bits(w.a) ^ bits32(w.b) ^ bits(w.d));
+  h = mix(h, bits32(singles[0]) ^ (bits32(singles[1]) << 3)
+          ^ (bits32(singles[2]) << 7));
+  h = mix(h, bits(doubles[0]) ^ bits(doubles[1]) ^ bits(doubles[2]));
+  h = mix(h, bits32(one) ^ bits(two));
+  h = mix(h, bits32(g_singles[2]) ^ (bits32(g_bias) << 5));
+  return h;
+}
+
+@noinline fn halves(s: float32) -> uint64 {
+  var a: float32 = (float32)g_half;
+  var b: float32 = (float32)g_brain;
+  g_half = (float16)(a * s);
+  g_brain = (bfloat16)(b / s);
+  var p: float16* = &g_half;
+  var q: bfloat16* = &g_brain;
+  var raw: uint16* = (uint16*)p;
+  var c: float32 = (float32)p[0] + (float32)g_halves[1];
+  var d: float32 = (float32)q[0] - (float32)g_halves[0];
+  g_halves[0] = (float16)((float32)g_half * (float32)0.1);
+  return bits32(a) ^ (bits32(b) << 1) ^ (bits32(c) << 2) ^ (bits32(d) << 3) ^
+         ((uint64)raw[0] << 32) ^ (bits32((float32)g_halves[0]) << 5) ^
+         (bits32((float32)g_brain) << 7);
+}
+
+fn main() -> int32 {
+  var h: uint64 = 1469598103934665603;
+  h = mix(h, halves((float32)3.0));
+  h = mix(h, halves((float32)0.3));
+  h = mix(h, bits(scale(2.25)));
+  h = mix(h, bits32(single((float32)0.1)));
+  h = mix(h, bits(widen((float32)0.1)));
+  h = mix(h, bits32(narrow(0.1)));
+  h = mix(h, bits32(narrow(1.0e300)));
+  h = mix(h, bits(many(3, 1.25, (float32)2.5, 7, 3.0, (float32)0.5, 9.75,
+                       1.0e-3, (float32)4.0, 22.0, 7, 1.0e10)));
+  h = mix(h, bits(straddle(1, 2, 3, 4, 5, 6, 7, 0.1, 0.2)));
+
+  var v: Vec = make_vec((float32)1.5, (float32)-2.25, 1.0e-5);
+  var u: Vec = v;
+  u.z = u.z * 3.0;
+  g_vec = u;
+  h = mix(h, bits(dot(v, g_vec)));
+  h = mix(h, bits32(pair_sum(make_pair((float32)0.7, (float32)0.2))));
+  h = mix(h, bits32(g_vec.x) ^ bits(g_vec.z));
+
+  var w: Wide;
+  fill_wide(&w, 12.375);
+  var copy: Wide = w;
+  h = mix(h, bits(fold_wide(copy)));
+  h = mix(h, (uint64)copy.c);
+
+  h = mix(h, bits(apply(scale, 0.3)));
+  h = mix(h, bits(apply(pick(1), 9.0)));
+  h = mix(h, bits(apply(pick(0), 9.0)));
+  h = mix(h, bits32(apply32(single, (float32)1.0e-20)));
+  var twice: fn(float64) -> float64 = fn(q: float64) -> float64 {
+    return q + q;
+  };
+  h = mix(h, bits(twice(0.7)));
+  var chosen: fn(float64) -> float64 = pick(1);
+  h = mix(h, bits(chosen(3.0)));
+  h = mix(h, (uint64)g_hits);
+
+  var local: float64[5];
+  var i: int32 = 0;
+  while (i < 5) {
+    local[i] = (float64)i / 7.0 + g_table[i & 3];
+    i = i + 1;
+  }
+  h = mix(h, bits(sum_array(&local[0], 5)));
+  h = mix(h, bits(sum_array(&g_table[0], 4)));
+  h = mix(h, bits32(sum_singles(&g_singles[0], 3)));
+  g_table[2] = g_table[2] + g_table[1];
+  g_singles[1] = (float32)g_table[2];
+  h = mix(h, bits(g_table[2]) ^ bits32(g_singles[1]));
+
+  g_zero = g_zero - 0.0;
+  h = mix(h, bits(g_zero));
+  g_zero = -g_zero;
+  h = mix(h, bits(g_zero));
+  h = mix(h, (uint64)classify(g_zero));
+  h = mix(h, (uint64)classify(g_table[3] * g_table[3]));
+  h = mix(h, (uint64)classify(g_table[3] * g_table[3] - g_table[3]
+                              * g_table[3]));
+  h = mix(h, (uint64)classify(-1.0e-320));
+  h = mix(h, (uint64)classify(1.5));
+  h = mix(h, (uint64)truth(0.0, (float32)0.0));
+  h = mix(h, (uint64)truth(-0.0, (float32)1.0e-45));
+  h = mix(h, (uint64)truth(2.0, (float32)-0.0));
+
+  h = mix(h, stores(0.1, (float32)0.3));
+  h = mix(h, stores(-123456.789, (float32)1.0e-30));
+
+  var f: float32 = 16777216.0;
+  f = f + 1.0;
+  h = mix(h, bits32(f));
+  var d: float64 = 0.1;
+  f = d;
+  h = mix(h, bits32(f));
+  d = f;
+  h = mix(h, bits(d));
+  var n: int32 = 1000000007;
+  f = (float32)n;
+  d = (float64)n;
+  h = mix(h, bits32(f) ^ bits(d));
+  var big: uint64 = 18446744073709551615;
+  h = mix(h, bits((float64)big) ^ bits32((float32)big));
+  h = mix(h, (uint64)(int64)(d * -3.999));
+  h = mix(h, (uint64)(uint8)(d / 1.0e7));
+  return (int32)((h ^ (h >> 32)) & (uint64)127);
+}

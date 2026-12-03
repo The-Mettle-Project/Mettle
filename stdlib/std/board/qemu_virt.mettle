@@ -1,0 +1,285 @@
+import "std/board_desc";
+import "std/rt/clint_plic";
+
+const BOARD: BoardDesc = {
+  name: "qemu-virt",
+  widths: [32, 64],
+  load_base: 0x80000000,
+  ram_base: 0x80000000,
+  ram_size: 0x8000000,
+  stack_size: 0x100000,
+  isa: ["rv32imc", "rv64imc"],
+  isa_max: ["rv32imafdcv_zfh_zfhmin_zdinx_zhinx_zba_zbb_zbs_zbkb_zicond_zcb_zcmp_zcmt_zvl1024b",
+
+            "rv64imafdcv_zfh_zfhmin_zdinx_zhinx_zba_zbb_zbs_zbkb_zicond_zcb_zcmp_zcmt_zvl1024b"]
+};
+
+export fn mettle_board_putc(byte: uint8) {
+  var uart: volatile uint8* = (volatile uint8*)0x10000000;
+  *uart = byte;
+}
+
+export fn mettle_board_exit(status: int32) {
+  var device: volatile uint32* = (volatile uint32*)0x100000;
+  var word: uint32 = (uint32)0x5555;
+  if (status != 0) {
+    word = (((uint32)status & (uint32)0xFFFF) << 16) | (uint32)0x3333;
+  }
+  *device = word;
+  while (true) {
+  }
+}
+
+export fn mettle_board_time_us() -> int64 {
+  var low_half: volatile uint32* = (volatile uint32*)0x200bff8;
+  var high_half: volatile uint32* = (volatile uint32*)0x200bffc;
+  var high: uint32 = *high_half;
+  var low: uint32 = *low_half;
+  var again: uint32 = *high_half;
+  while (again != high) {
+    high = again;
+    low = *low_half;
+    again = *high_half;
+  }
+  var ticks: int64 = ((int64)high << 32) | (int64)low;
+  return ticks / 10;
+}
+
+export fn mettle_board_timer_at(us: int64) {
+  var at: int64 = us;
+  if (at < 0) {
+    at = 0;
+  }
+  mettle_clint_arm((uint64)at * (uint64)10);
+}
+
+@naked export fn mettle_board_timer_cancel() {
+  asm {
+    tail mettle_clint_cancel
+  }
+}
+
+@naked export fn mettle_board_timer_irq() -> int32 {
+  asm {
+    li a0, 1031
+    ret
+  }
+}
+
+@naked export fn mettle_board_console_irq() -> int32 {
+  asm {
+    li a0, 10
+    ret
+  }
+}
+
+@naked export fn mettle_board_irq_enable(source: int32) {
+  asm {
+    tail mettle_cp_irq_enable
+  }
+}
+
+@naked export fn mettle_board_irq_disable(source: int32) {
+  asm {
+    tail mettle_cp_irq_disable
+  }
+}
+
+@naked export fn mettle_board_irq_claim() -> int32 {
+  asm {
+    tail mettle_cp_irq_claim
+  }
+}
+
+@naked export fn mettle_board_irq_complete(source: int32) {
+  asm {
+    tail mettle_cp_irq_complete
+  }
+}
+
+@naked export fn mettle_board_getc() -> int32 {
+  asm {
+    li t0, 0x10000000
+    lbu t1, 5(t0)
+    andi t1, t1, 1
+    beqz t1, none
+    lbu a0, 0(t0)
+    ret
+  none:
+    li a0, -1
+    ret
+  }
+}
+
+@naked export fn mettle_board_console_irq_enable() {
+  asm {
+    li t0, 0x10000000
+    lbu t1, 1(t0)
+    ori t1, t1, 1
+    sb t1, 1(t0)
+    li a0, 10
+    tail mettle_cp_irq_enable
+  }
+}
+
+@naked export fn mettle_board_console_irq_disable() {
+  asm {
+    li t0, 0x10000000
+    lbu t1, 1(t0)
+    andi t1, t1, -2
+    sb t1, 1(t0)
+    li a0, 10
+    tail mettle_cp_irq_disable
+  }
+}
+
+@naked export fn mettle_board_trap_install() {
+  asm {
+    la t0, mettle_trap_vector
+    csrw mtvec, t0
+    ret
+  }
+}
+
+var qemu_virt_hart_go: int32;
+var qemu_virt_hart_slot: int32[6];
+var qemu_virt_hart_total: int32;
+
+export fn mettle_board_hart_count() -> int32 {
+  if (qemu_virt_hart_total == 0) {
+    var count: int32 = 1;
+    var probing: bool = true;
+    while (probing && count < 32) {
+      var cmp: volatile uint32* = (volatile uint32*)(0x2004000 + 8
+                                                     * (int64)count);
+      if (*cmp == (uint32)0) {
+        *cmp = (uint32)1;
+        probing = *cmp == (uint32)1;
+        *cmp = (uint32)0;
+      }
+      if (probing) {
+        count = count + 1;
+      }
+    }
+    qemu_virt_hart_total = count;
+  }
+  return qemu_virt_hart_total;
+}
+
+export fn mettle_board_hart_start(hart: int32, entry: fn(int32) -> void,
+                                  stack_top: uint8*) -> int32 {
+  var top: uint64 = (uint64)stack_top;
+  if (hart < 1 || hart >= mettle_board_hart_count() || top == (uint64)0 ||
+      (top & (uint64)15) != (uint64)0) {
+    return -1;
+  }
+  asm {
+    la t0, {qemu_virt_hart_slot}
+    addi t0, t0, 16
+    li t1, 1
+  take:
+    amoswap.w.aq t2, t1, (t0)
+    bnez t2, take
+  }
+  return qemu_virt_hart_launch(hart, entry, stack_top);
+}
+
+@naked fn qemu_virt_hart_launch(hart: int32, entry: fn(int32) -> void,
+                                stack_top: uint8*) -> int32 {
+  asm {
+    la a3, {qemu_virt_hart_slot}
+    addi t0, a3, 16
+    li a4, 1
+    sll a4, a4, a0
+    addi t1, a3, 20
+    amoor.w.aqrl a5, a4, (t1)
+    and a5, a5, a4
+    bnez a5, running
+    sub t1, a1, a3
+    sw t1, 4(a3)
+    sub t1, a2, a3
+    sw t1, 8(a3)
+    csrr t1, mtvec
+    sub t1, t1, a3
+    sw t1, 12(a3)
+    sw a0, 0(a3)
+    la t1, qemu_virt_hart_enter
+    la a4, {qemu_virt_hart_go}
+    sub t1, t1, a4
+    sw t1, 0(a4)
+    fence
+    li t1, 0x2000000
+    slli a4, a0, 2
+    add t1, t1, a4
+    li a4, 1
+    sw a4, 0(t1)
+  taken:
+    lw a4, 0(a3)
+    bgez a4, taken
+    fence
+    li a0, 0
+    j release
+  running:
+    li a0, -2
+  release:
+    amoswap.w.rl zero, zero, (t0)
+    ret
+  }
+}
+
+@naked fn qemu_virt_hart_enter() {
+  asm {
+    li a4, 0x2000000
+    slli a5, a2, 2
+    add a4, a4, a5
+    sw zero, 0(a4)
+    csrci mie, 8
+    fence
+    la a4, {qemu_virt_hart_slot}
+    lw a5, 0(a4)
+    bne a5, a2, parked
+    lw a5, 4(a4)
+    add a5, a5, a4
+    lw t0, 8(a4)
+    add sp, t0, a4
+    lw t0, 12(a4)
+    add t0, t0, a4
+    csrw mtvec, t0
+    li t0, 0x2000
+    csrs mstatus, t0
+    fence
+    li t0, -1
+    sw t0, 0(a4)
+    mv a0, a2
+    jalr a5
+    csrr a2, mhartid
+    li t0, 1
+    sll t0, t0, a2
+    not t0, t0
+    la a4, {qemu_virt_hart_slot}
+    addi a4, a4, 20
+    amoand.w.aqrl zero, t0, (a4)
+  parked:
+    j _start
+  }
+}
+
+@naked export fn _start() {
+  asm {
+    csrr a2, mhartid
+    bnez a2, hart_park
+    j mettle_bare_start
+  hart_park:
+    csrsi mie, 8
+  hart_wait:
+    wfi
+    csrr a3, mip
+    andi a3, a3, 8
+    beqz a3, hart_wait
+    la a3, {qemu_virt_hart_go}
+    lw a4, 0(a3)
+    beqz a4, hart_wait
+    add a4, a4, a3
+    jr a4
+  }
+}

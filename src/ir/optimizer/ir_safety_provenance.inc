@@ -339,6 +339,16 @@ static int origin_returns_c_string(SafetyOrigins *origins, const IRInstruction *
   return !strcmp(linked, "getenv");
 }
 
+static int origin_returns_foreign(SafetyOrigins *origins, const IRInstruction *in) {
+  if (in->op != IR_OP_CALL || !in->text || in->dest.kind == IR_OPERAND_NONE ||
+      safety_classify_call(in) != SAFETY_ALLOC_NONE) return 0;
+  const IRModuleSymbol *symbol = ir_program_lookup_symbol(origins->program, in->text);
+  const MtlcType *type = symbol && symbol->return_type ? symbol->return_type
+                                                       : in->value_type;
+  return symbol && symbol->is_extern && type && type->kind == MTLC_TYPE_POINTER &&
+         !origin_callee_is_naked(origins, in->text);
+}
+
 static int origin_return(SafetyOrigins *origins, SourceLocation location,
                           const IROperand *value, const IROperand *entry) {
   size_t size = origin_aggregate_size(origins, value);
@@ -569,6 +579,8 @@ static int origin_instruction(SafetyOrigins *origins, IRInstruction *in,
   int floating_access = origin_access_is_floating(in);
   int fresh_string = origin_makes_runtime_string(origins, in);
   int c_string_result = origin_returns_c_string(origins, in);
+  int foreign_result =
+      mtlc_target_is_riscv() && origin_returns_foreign(origins, in);
   int os_mapping = call && in->text && in->argument_count == 1 &&
                    strstr(in->text, "os_mem_map") != NULL;
   IROperand mapping_size = ir_operand_none();
@@ -647,6 +659,9 @@ static int origin_instruction(SafetyOrigins *origins, IRInstruction *in,
                      output ? &output->identity : &ignored);
     ir_operand_destroy(&ignored);
     if (!ok) goto done;
+  } else if (output && foreign_result) {
+    IROperand foreign = ir_operand_int(-2);
+    if (!origin_assign(origins, location, &output->identity, &foreign)) goto done;
   } else if (output && op == IR_OP_ADDRESS_OF) {
     if (!origin_capture(origins, location, &dest)) goto done;
   } else if (output && op == IR_OP_ASSIGN && lhs.kind == IR_OPERAND_STRING &&

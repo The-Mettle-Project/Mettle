@@ -1,0 +1,13 @@
+tests/riscv/console_print.mettle
+tests/riscv/console_strings.mettle
+tests/riscv/console_new.mettle
+tests/riscv/console_heap_reuse.mettle
+tests/riscv/console_arena_mem.mettle
+tests/riscv/console_records.mettle
+tests/riscv/console_stdio.mettle
+tests/riscv/console_meta_digits.mettle
+tests/riscv/console_stream.mettle
+tests/riscv/console_floats.mettle
+tests/riscv/softfloat_ops.mettle
+tests/riscv/volatile_inline_drain.mettle
+tests/riscv/console_c_names.mettle

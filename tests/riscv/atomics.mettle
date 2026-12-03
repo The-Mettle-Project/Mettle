@@ -1,0 +1,49 @@
+extern fn cas32(target: int32*, exchange: int32,
+    comparand: int32) -> int32 with none = "mettle_atomic_compare_exchange_i32";
+extern fn xchg32(target: int32*,
+    value: int32) -> int32 with none = "mettle_atomic_exchange_i32";
+extern fn inc32(target: int32*) -> int32 with none = "mettle_atomic_inc_i32";
+extern fn dec32(target: int32*) -> int32 with none = "mettle_atomic_dec_i32";
+
+struct Counter {
+  pad: int64;
+  value: int32;
+  other: int32;
+}
+
+fn mix(h: uint32, v: int32) -> uint32 { return h * 16777619 + (uint32)v; }
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var cells: int32[4];
+  cells[0] = 0;
+  cells[1] = -5;
+  cells[2] = 2147483647;
+  cells[3] = -2147483648;
+  var c: Counter;
+  c.pad = 0;
+  c.value = 7;
+  c.other = 9;
+  var h: uint32 = 2166136261 + (uint32)argc;
+  h = mix(h, cas32(&cells[0], 11, 0));
+  h = mix(h, cas32(&cells[0], 12, 0));
+  h = mix(h, cells[0]);
+  h = mix(h, cas32(&cells[1], -6, -5));
+  h = mix(h, cells[1]);
+  h = mix(h, xchg32(&cells[2], -1));
+  h = mix(h, cells[2]);
+  h = mix(h, inc32(&cells[3]));
+  h = mix(h, dec32(&cells[3]));
+  h = mix(h, dec32(&cells[3]));
+  h = mix(h, cells[3]);
+  h = mix(h, inc32(&cells[2]));
+  h = mix(h, inc32(&c.value) + dec32(&c.other));
+  for i in 0..50 {
+    var old: int32 = c.value;
+    if (cas32(&c.value, old * 3 + (int32)i, old) != old) { return 200; }
+    h = mix(h, xchg32(&c.other, c.value - 1));
+    if ((i & 3) == 0) { h = mix(h, inc32(&cells[(i >> 2) & 3])); }
+  }
+  h = mix(h, c.value + c.other + cells[0] + cells[1] + cells[2] + cells[3]);
+  h = mix(h, (int32)c.pad);
+  return (int64)(h % 233);
+}

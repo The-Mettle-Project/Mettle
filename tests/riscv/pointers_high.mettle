@@ -1,0 +1,131 @@
+struct Node {
+  tag: int8;
+  next: Node*;
+  value: int64;
+  ref: int64*;
+}
+
+struct Pair {
+  a: int64*;
+  b: int64*;
+}
+
+var g_cells: int64[6];
+var g_node: Node;
+var g_ptr: int64*;
+
+@noinline fn mix(h: uint64, v: int64) -> uint64 {
+  return h * 1000003 + (uint64)v;
+}
+
+@noinline fn positive(p: int64*) -> int64 {
+  if ((int64)p > 0) { return 1; }
+  return 0;
+}
+
+@noinline fn through_int(p: int64*) -> int64* {
+  var bits: int64 = (int64)p;
+  var back: int64* = (int64*)bits;
+  return back;
+}
+
+@noinline fn through_uint(p: int64*) -> int64* {
+  var bits: uint64 = (uint64)p;
+  var shifted: uint64 = (bits >> 1) << 1;
+  return (int64*)shifted;
+}
+
+@noinline fn pick(pr: Pair, second: bool) -> int64* {
+  if (second) { return pr.b; }
+  return pr.a;
+}
+
+@noinline fn make_pair(a: int64*, b: int64*) -> Pair {
+  var pr: Pair;
+  pr.a = a;
+  pr.b = b;
+  return pr;
+}
+
+@noinline fn order(p: int64*, q: int64*) -> int64 {
+  var r: int64 = 0;
+  if ((int64)p < (int64)q) { r = r + 1; }
+  if ((uint64)p < (uint64)q) { r = r + 2; }
+  if ((int64)q - (int64)p == 8) { r = r + 4; }
+  if ((int64)p >= 0) { r = r + 8; }
+  return r;
+}
+
+@noinline fn walk(n: Node*) -> int64 {
+  var s: int64 = 0;
+  var cur: Node* = n;
+  while ((int64)cur != 0) {
+    s = s * 7 + cur->value + *cur->ref + (int64)cur->tag;
+    cur = cur->next;
+  }
+  return s;
+}
+
+fn main() -> int64 {
+  var h: uint64 = 53;
+  var cells: int64[6];
+  var ptrs: int64*[6];
+  var i: int64 = 0;
+  while (i < 6) {
+    cells[i] = i * 1111 - 2000;
+    g_cells[i] = 7 - i * 300000000000;
+    ptrs[i] = &cells[i];
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 6) {
+    var p: int64* = ptrs[i];
+    h = mix(h, positive(p));
+    h = mix(h, positive(&g_cells[i]));
+    h = mix(h, *through_int(p));
+    h = mix(h, *through_uint(&g_cells[i]));
+    if ((int64)through_int(p) == (int64)p) { h = mix(h, 3); }
+    if (i < 5) {
+      h = mix(h, order(ptrs[i], ptrs[i + 1]));
+      h = mix(h, order(&g_cells[i], &g_cells[i + 1]));
+      h = mix(h, order(ptrs[i + 1], ptrs[i]));
+    }
+    i = i + 1;
+  }
+  var n3: Node;
+  var n2: Node;
+  var n1: Node;
+  n3.tag = (int8)-3;
+  n3.next = (Node*)0;
+  n3.value = 30;
+  n3.ref = &cells[5];
+  n2.tag = (int8)2;
+  n2.next = &n3;
+  n2.value = -20;
+  n2.ref = &g_cells[2];
+  n1.tag = (int8)1;
+  n1.next = &n2;
+  n1.value = 10;
+  n1.ref = &cells[0];
+  g_node.tag = (int8)-1;
+  g_node.next = &n1;
+  g_node.value = 99;
+  g_node.ref = &g_cells[5];
+  h = mix(h, walk(&g_node));
+  h = mix(h, positive((int64*)g_node.next));
+  h = mix(h, positive(g_node.ref));
+  if ((int64)n2.next == (int64)&n3) { h = mix(h, 5); }
+  if ((uint64)n1.next > 0) { h = mix(h, 6); }
+  g_ptr = &cells[3];
+  h = mix(h, positive(g_ptr));
+  h = mix(h, *g_ptr);
+  var pr: Pair = make_pair(&cells[1], &g_cells[4]);
+  h = mix(h, *pick(pr, false) + *pick(pr, true));
+  h = mix(h, positive(pick(pr, true)));
+  h = mix(h, order(pr.a, &cells[2]));
+  var asint: int64 = (int64)pr.b;
+  var asuns: uint64 = (uint64)pr.b;
+  if (asint > 0) { h = mix(h, 7); }
+  if ((uint64)asint == asuns) { h = mix(h, 8); }
+  return (int64)(h % 251);
+}

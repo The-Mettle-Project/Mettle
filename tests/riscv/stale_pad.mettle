@@ -1,0 +1,132 @@
+struct Mixed {
+  p: int64*;
+  v: int64;
+  q: uint8*;
+  w: int32;
+  r: Mixed*;
+}
+
+struct Tight {
+  a: int32*;
+  b: int32*;
+  c: int64;
+}
+
+struct Wrap {
+  m: Mixed;
+  t: Tight;
+  n: int64;
+}
+
+@noinline fn mix(h: uint64, v: int64) -> uint64 {
+  return h * 1000003 + (uint64)v;
+}
+
+@noinline fn poison(n: int64) -> int64 {
+  var junk: uint8[2048];
+  var i: int64 = 0;
+  while (i < n) {
+    junk[i] = (uint8)255;
+    i = i + 1;
+  }
+  return (int64)junk[n - 1];
+}
+
+@noinline fn same(p: int64*, q: int64*) -> int64 {
+  if ((int64)p == (int64)q && (uint64)p == (uint64)q) { return 1; }
+  return 0;
+}
+
+@noinline fn same32(p: int32*, q: int32*) -> int64 {
+  if ((int64)p == (int64)q) { return 1; }
+  return 0;
+}
+
+@noinline fn sum_slice(xs: int64[..]) -> int64 {
+  var s: int64 = 0;
+  for x in xs { s = s * 5 + x; }
+  return s;
+}
+
+@noinline fn fill(m: Mixed*, p: int64*, q: uint8*, v: int64) {
+  m->p = p;
+  m->v = v;
+  m->q = q;
+  m->w = (int32)(v * 3);
+  m->r = m;
+}
+
+@noinline fn check(h0: uint64, depth: int64) -> uint64 {
+  var h: uint64 = h0;
+  var x: int64 = 41;
+  var y: int64 = -42;
+  var bytes: uint8[8];
+  var i32s: int32[4];
+  var ms: Mixed[3];
+  var ps: int64*[5];
+  var tight: Tight;
+  var wrap: Wrap;
+  var k: int64 = 0;
+  while (k < 8) {
+    bytes[k] = (uint8)(k * 17);
+    k = k + 1;
+  }
+  i32s[0] = 5;
+  i32s[1] = -6;
+  i32s[2] = 7;
+  i32s[3] = -8;
+  k = 0;
+  while (k < 3) {
+    fill(&ms[k], &x, &bytes[k], k * 1000000007 - 5);
+    k = k + 1;
+  }
+  k = 0;
+  while (k < 5) {
+    if (k % 2 == 0) {
+      ps[k] = &x;
+    } else {
+      ps[k] = &y;
+    }
+    k = k + 1;
+  }
+  tight.a = &i32s[1];
+  tight.b = &i32s[3];
+  tight.c = -77;
+  wrap.m = ms[1];
+  wrap.t = tight;
+  wrap.n = 123456789012;
+  k = 0;
+  while (k < 3) {
+    h = mix(h, same(ms[k].p, &x));
+    h = mix(h, ms[k].v);
+    h = mix(h, (int64)*ms[k].q);
+    h = mix(h, (int64)ms[k].w);
+    if ((int64)ms[k].r == (int64)&ms[k]) { h = mix(h, 11); }
+    if ((int64)ms[k].q - (int64)&bytes[0] == k) { h = mix(h, 12); }
+    k = k + 1;
+  }
+  k = 0;
+  while (k < 5) {
+    h = mix(h, *ps[k]);
+    if (k % 2 == 0) { h = mix(h, same(ps[k], &x)); }
+    else { h = mix(h, same(ps[k], &y)); }
+    k = k + 1;
+  }
+  h = mix(h, same32(tight.a, &i32s[1]) + same32(tight.b, &i32s[3]));
+  h = mix(h, (int64)*tight.a * 10 + (int64)*tight.b + tight.c);
+  h = mix(h, same(wrap.m.p, &x) + (int64)*wrap.m.q + wrap.m.v);
+  h = mix(h, same32(wrap.t.a, &i32s[1]) + same32(wrap.t.b, &i32s[3]));
+  h = mix(h, wrap.t.c + wrap.n);
+  h = mix(h, sum_slice(x, y, *ps[1], tight.c, wrap.n));
+  if (depth > 0) { h = check(h, depth - 1); }
+  return h;
+}
+
+fn main() -> int64 {
+  var h: uint64 = 29;
+  h = mix(h, poison(2048));
+  h = check(h, 2);
+  h = mix(h, poison(1500));
+  h = check(h, 0);
+  return (int64)(h % 251);
+}

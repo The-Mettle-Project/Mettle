@@ -1,0 +1,3 @@
+sum 28
+sum 36
+Fatal error: `values[]` is outside its bounds

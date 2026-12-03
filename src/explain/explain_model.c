@@ -1005,6 +1005,14 @@ static void ex_overview_host(const ExReport *report, ExTab *tab,
                          ex_json_int(stats, "loopsVectorized", 0),
                          ex_json_int(stats, "loopsScalar", 0), fixes,
                          fixes == 1 ? "fix" : "fixes"));
+  if (ex_json_int(stats, "noVectorUnit", 0)) {
+    ex_summary(tab,
+               ex_fmt("           this target has no vector instructions; "
+                      "%lld loop%s run as scalar code; name `v` in --isa "
+                      "if the chip has it",
+                      ex_json_int(stats, "loopsScalar", 0),
+                      ex_json_int(stats, "loopsScalar", 0) == 1 ? "" : "s"));
+  }
   ex_summary(tab, ex_fmt("Calls      %lld inlined, %lld kept",
                          ex_json_int(stats, "callsInlined", 0),
                          ex_json_int(stats, "callsRefused", 0)));
@@ -1965,12 +1973,62 @@ static void ex_loop_fields(ExEntry *entry, const ExJson *loops,
   free(rows);
 }
 
+static const ExJson *ex_riscv_function(const ExJson *riscv, const char *fn) {
+  const ExJson *functions = ex_json_get(riscv, "functions");
+  for (size_t i = 0; fn && i < ex_json_count(functions); i++) {
+    const ExJson *f = ex_json_at(functions, i);
+    const char *name = ex_json_text(f, "fn");
+    if (name && strcmp(name, fn) == 0) {
+      return f;
+    }
+  }
+  return NULL;
+}
+
+static char *ex_riscv_cost(const ExJson *riscv, const char *fn) {
+  const ExJson *f = ex_riscv_function(riscv, fn);
+  return f ? ex_fmt("%lld", ex_json_int(f, "cycles", 0)) : ex_strdup("");
+}
+
+static void ex_riscv_fields(ExEntry *entry, const ExJson *riscv,
+                            const char *fn) {
+  const ExJson *f = ex_riscv_function(riscv, fn);
+  const char *form = f ? ex_json_text(f, "form") : NULL;
+  if (!f) {
+    ex_field(entry, "RISC-V", "not in the image: inlined into its callers "
+                              "or never called", EX_TONE_PLAIN);
+    return;
+  }
+  ex_field_owned(entry, "RISC-V",
+                 ex_fmt("%lld bytes, %lld instructions%s%s",
+                        ex_json_int(f, "bytes", 0),
+                        ex_json_int(f, "instructions", 0),
+                        form ? ", form " : "", form ? form : ""),
+                 EX_TONE_PLAIN);
+  if (form) {
+    ex_field_owned(entry, "Cost",
+                   ex_fmt("estimated %lld cycles from the %s core table",
+                          ex_json_int(f, "cycles", 0),
+                          ex_json_text(riscv, "core")
+                              ? ex_json_text(riscv, "core")
+                              : "generic"),
+                   EX_TONE_PLAIN);
+    ex_field_owned(entry, "Frame",
+                   ex_fmt("%lld bytes, %lld registers saved",
+                          ex_json_int(f, "frameBytes", 0),
+                          ex_json_int(f, "savedRegisters", 0)),
+                   EX_TONE_PLAIN);
+    ex_field(entry, "Why", ex_json_text(f, "why"), EX_TONE_PLAIN);
+  }
+}
+
 static void ex_build_functions(ExReport *report, const ExJson *root) {
   ExTab *tab = &report->tabs[EX_TAB_FUNCTIONS];
   const ExJson *functions = ex_json_get(root, "functions");
   const ExJson *loops = ex_json_get(root, "loops");
   const ExJson *graph = ex_json_get(root, "callGraph");
   const ExJson *hot = ex_json_get(root, "hotspots");
+  const ExJson *riscv = ex_json_get(ex_json_get(root, "backend"), "riscv");
   size_t count = ex_json_count(functions);
   const ExJson **order = count ? malloc(count * sizeof(*order)) : NULL;
   tab->name = "Functions";
@@ -2004,7 +2062,8 @@ static void ex_build_functions(ExReport *report, const ExJson *root) {
     entry->cells[1] = ex_fmt("%lld", ex_json_int(f, "instructionsAfter", 0));
     entry->cells[2] = loops_total ? ex_fmt("%lld/%lld", loops_vec, loops_total)
                                   : ex_strdup("");
-    entry->cells[3] = ex_fmt("%lld", ex_json_int(f, "hotCost", 0));
+    entry->cells[3] = riscv ? ex_riscv_cost(riscv, fn)
+                            : ex_fmt("%lld", ex_json_int(f, "hotCost", 0));
     entry->title = ex_fmt("%s, line %lld", fn ? fn : "?",
                           ex_json_int(f, "line", 0));
     entry->line = (int)ex_json_int(f, "line", 0);
@@ -2036,18 +2095,22 @@ static void ex_build_functions(ExReport *report, const ExJson *root) {
                             why ? why : ""),
                      EX_TONE_MISSED);
     }
-    ex_field_owned(entry, "Registers",
-                   ex_fmt("%lld used, %lld spilled",
-                          ex_json_int(f, "regsUsed", 0),
-                          ex_json_int(f, "spills", 0)),
-                   EX_TONE_PLAIN);
-    ex_field_owned(entry, "Cost",
-                   ex_fmt("throughput %lld, hot cost %lld, %lld vector "
-                          "operations",
-                          ex_json_int(f, "throughput", 0),
-                          ex_json_int(f, "hotCost", 0),
-                          ex_json_int(f, "vectorOps", 0)),
-                   EX_TONE_PLAIN);
+    if (riscv) {
+      ex_riscv_fields(entry, riscv, fn);
+    } else {
+      ex_field_owned(entry, "Registers",
+                     ex_fmt("%lld used, %lld spilled",
+                            ex_json_int(f, "regsUsed", 0),
+                            ex_json_int(f, "spills", 0)),
+                     EX_TONE_PLAIN);
+      ex_field_owned(entry, "Cost",
+                     ex_fmt("throughput %lld, hot cost %lld, %lld vector "
+                            "operations",
+                            ex_json_int(f, "throughput", 0),
+                            ex_json_int(f, "hotCost", 0),
+                            ex_json_int(f, "vectorOps", 0)),
+                     EX_TONE_PLAIN);
+    }
     ex_loop_fields(entry, loops, fn);
     for (size_t c = 0; c < ex_json_count(graph); c++) {
       const ExJson *edge = ex_json_at(graph, c);

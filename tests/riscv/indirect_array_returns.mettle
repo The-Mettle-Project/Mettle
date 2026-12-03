@@ -1,0 +1,858 @@
+@noinline fn mk_A01(x: uint8) -> uint8[1] {
+  var r: uint8[1];
+  for (var i: int32 = 0; i < 1; i = i + 1) {
+    r[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_A01(s: uint8[1]) -> uint32 {
+  var h: uint32 = 0;
+  for (var i: int32 = 0; i < 1; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s[i];
+  }
+  return h;
+}
+
+fn check_A01() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> uint8[1] = mk_A01;
+  {
+    var r: uint8[1] = lfp(x);
+    if (fold_A01(r) != (uint32)112) {
+      bad = bad | 1;
+    }
+  }
+  return bad;
+}
+
+@noinline fn mk_A02(x: uint8) -> uint8[2] {
+  var r: uint8[2];
+  for (var i: int32 = 0; i < 2; i = i + 1) {
+    r[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_A02(s: uint8[2]) -> uint32 {
+  var h: uint32 = 0;
+  for (var i: int32 = 0; i < 2; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s[i];
+  }
+  return h;
+}
+
+fn check_A02() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> uint8[2] = mk_A02;
+  {
+    var r: uint8[2] = lfp(x);
+    if (fold_A02(r) != (uint32)3628) {
+      bad = bad | 1;
+    }
+  }
+  return bad;
+}
+
+@noinline fn mk_A03(x: uint8) -> uint8[3] {
+  var r: uint8[3];
+  for (var i: int32 = 0; i < 3; i = i + 1) {
+    r[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_A03(s: uint8[3]) -> uint32 {
+  var h: uint32 = 0;
+  for (var i: int32 = 0; i < 3; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s[i];
+  }
+  return h;
+}
+
+@noinline fn value_A03(f: fn(uint8) -> uint8[3], x: uint8) -> uint32 {
+  var r: uint8[3] = f(x);
+  return fold_A03(r);
+}
+
+@noinline fn assign_A03(f: fn(uint8) -> uint8[3], x: uint8) -> uint32 {
+  var r: uint8[3];
+  r = f(x);
+  return fold_A03(r);
+}
+
+@noinline fn passon_A03(f: fn(uint8) -> uint8[3], x: uint8) -> uint32 {
+  return fold_A03(f(x));
+}
+
+@noinline fn fieldread_A03(f: fn(uint8) -> uint8[3], x: uint8) -> uint32 {
+  return (uint32)f(x)[2];
+}
+
+struct Holder_A03 { f: fn(uint8) -> uint8[3]; }
+var g_A03: fn(uint8) -> uint8[3] = &mk_A03;
+
+fn check_A03() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> uint8[3] = mk_A03;
+  var tab: (fn(uint8) -> uint8[3])[2];
+  tab[0] = mk_A03;
+  tab[1] = mk_A03;
+  var idx: int32 = 1;
+  var hold: Holder_A03;
+  hold.f = &mk_A03;
+  var zero: uint8 = (uint8)0;
+  var clo: Fn(uint8) -> uint8[3] = fn(v: uint8) -> uint8[3] {
+    return mk_A03(v + zero);
+  };
+  {
+    var r: uint8[3] = mk_A03(x);
+    if (fold_A03(r) != (uint32)112668) {
+      bad = bad | 1;
+    }
+  }
+  {
+    var r: uint8[3];
+    r = mk_A03(x);
+    if (fold_A03(r) != (uint32)112668) {
+      bad = bad | 2;
+    }
+  }
+  if (fold_A03(mk_A03(x)) != (uint32)112668) { bad = bad | 4; }
+  if ((uint32)mk_A03(x)[2] != (uint32)200) { bad = bad | 8; }
+  {
+    var r: uint8[3] = lfp(x);
+    if (fold_A03(r) != (uint32)112668) {
+      bad = bad | 16;
+    }
+  }
+  {
+    var r: uint8[3];
+    r = lfp(x);
+    if (fold_A03(r) != (uint32)112668) {
+      bad = bad | 32;
+    }
+  }
+  if (fold_A03(lfp(x)) != (uint32)112668) { bad = bad | 64; }
+  if ((uint32)lfp(x)[2] != (uint32)200) { bad = bad | 128; }
+  {
+    var r: uint8[3] = g_A03(x);
+    if (fold_A03(r) != (uint32)112668) {
+      bad = bad | 256;
+    }
+  }
+  {
+    var r: uint8[3];
+    r = g_A03(x);
+    if (fold_A03(r) != (uint32)112668) {
+      bad = bad | 512;
+    }
+  }
+  if (fold_A03(g_A03(x)) != (uint32)112668) { bad = bad | 1024; }
+  if ((uint32)g_A03(x)[2] != (uint32)200) { bad = bad | 2048; }
+  {
+    var r: uint8[3] = tab[idx](x);
+    if (fold_A03(r) != (uint32)112668) {
+      bad = bad | 4096;
+    }
+  }
+  {
+    var r: uint8[3];
+    r = tab[idx](x);
+    if (fold_A03(r) != (uint32)112668) {
+      bad = bad | 8192;
+    }
+  }
+  if (fold_A03(tab[idx](x)) != (uint32)112668) { bad = bad | 16384; }
+  if ((uint32)tab[idx](x)[2] != (uint32)200) { bad = bad | 32768; }
+  {
+    var r: uint8[3] = hold.f(x);
+    if (fold_A03(r) != (uint32)112668) {
+      bad = bad | 65536;
+    }
+  }
+  {
+    var r: uint8[3];
+    r = hold.f(x);
+    if (fold_A03(r) != (uint32)112668) {
+      bad = bad | 131072;
+    }
+  }
+  if (fold_A03(hold.f(x)) != (uint32)112668) { bad = bad | 262144; }
+  if ((uint32)hold.f(x)[2] != (uint32)200) { bad = bad | 524288; }
+  {
+    var r: uint8[3] = clo(x);
+    if (fold_A03(r) != (uint32)112668) {
+      bad = bad | 1048576;
+    }
+  }
+  {
+    var r: uint8[3];
+    r = clo(x);
+    if (fold_A03(r) != (uint32)112668) {
+      bad = bad | 2097152;
+    }
+  }
+  if (fold_A03(clo(x)) != (uint32)112668) { bad = bad | 4194304; }
+  if ((uint32)clo(x)[2] != (uint32)200) { bad = bad | 8388608; }
+  if (value_A03(lfp, x) != (uint32)112668) { bad = bad | 16777216; }
+  if (assign_A03(lfp, x) != (uint32)112668) { bad = bad | 33554432; }
+  if (passon_A03(lfp, x) != (uint32)112668) { bad = bad | 67108864; }
+  if (fieldread_A03(lfp, x) != (uint32)200) { bad = bad | 134217728; }
+  return bad;
+}
+
+@noinline fn mk_A04(x: uint8) -> uint8[4] {
+  var r: uint8[4];
+  for (var i: int32 = 0; i < 4; i = i + 1) {
+    r[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_A04(s: uint8[4]) -> uint32 {
+  var h: uint32 = 0;
+  for (var i: int32 = 0; i < 4; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s[i];
+  }
+  return h;
+}
+
+fn check_A04() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> uint8[4] = mk_A04;
+  {
+    var r: uint8[4] = lfp(x);
+    if (fold_A04(r) != (uint32)3492952) {
+      bad = bad | 1;
+    }
+  }
+  return bad;
+}
+
+@noinline fn mk_A05(x: uint8) -> uint8[5] {
+  var r: uint8[5];
+  for (var i: int32 = 0; i < 5; i = i + 1) {
+    r[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_A05(s: uint8[5]) -> uint32 {
+  var h: uint32 = 0;
+  for (var i: int32 = 0; i < 5; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s[i];
+  }
+  return h;
+}
+
+fn check_A05() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> uint8[5] = mk_A05;
+  {
+    var r: uint8[5] = lfp(x);
+    if (fold_A05(r) != (uint32)108281544) {
+      bad = bad | 1;
+    }
+  }
+  return bad;
+}
+
+@noinline fn mk_A06(x: uint8) -> uint8[6] {
+  var r: uint8[6];
+  for (var i: int32 = 0; i < 6; i = i + 1) {
+    r[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_A06(s: uint8[6]) -> uint32 {
+  var h: uint32 = 0;
+  for (var i: int32 = 0; i < 6; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s[i];
+  }
+  return h;
+}
+
+fn check_A06() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> uint8[6] = mk_A06;
+  {
+    var r: uint8[6] = lfp(x);
+    if (fold_A06(r) != (uint32)3356727940) {
+      bad = bad | 1;
+    }
+  }
+  return bad;
+}
+
+@noinline fn mk_A07(x: uint8) -> uint8[7] {
+  var r: uint8[7];
+  for (var i: int32 = 0; i < 7; i = i + 1) {
+    r[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_A07(s: uint8[7]) -> uint32 {
+  var h: uint32 = 0;
+  for (var i: int32 = 0; i < 7; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s[i];
+  }
+  return h;
+}
+
+@noinline fn value_A07(f: fn(uint8) -> uint8[7], x: uint8) -> uint32 {
+  var r: uint8[7] = f(x);
+  return fold_A07(r);
+}
+
+@noinline fn assign_A07(f: fn(uint8) -> uint8[7], x: uint8) -> uint32 {
+  var r: uint8[7];
+  r = f(x);
+  return fold_A07(r);
+}
+
+@noinline fn passon_A07(f: fn(uint8) -> uint8[7], x: uint8) -> uint32 {
+  return fold_A07(f(x));
+}
+
+@noinline fn fieldread_A07(f: fn(uint8) -> uint8[7], x: uint8) -> uint32 {
+  return (uint32)f(x)[6];
+}
+
+struct Holder_A07 { f: fn(uint8) -> uint8[7]; }
+var g_A07: fn(uint8) -> uint8[7] = &mk_A07;
+
+fn check_A07() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> uint8[7] = mk_A07;
+  var tab: (fn(uint8) -> uint8[7])[2];
+  tab[0] = mk_A07;
+  tab[1] = mk_A07;
+  var idx: int32 = 1;
+  var hold: Holder_A07;
+  hold.f = &mk_A07;
+  var zero: uint8 = (uint8)0;
+  var clo: Fn(uint8) -> uint8[7] = fn(v: uint8) -> uint8[7] {
+    return mk_A07(v + zero);
+  };
+  {
+    var r: uint8[7] = mk_A07(x);
+    if (fold_A07(r) != (uint32)979351156) {
+      bad = bad | 1;
+    }
+  }
+  {
+    var r: uint8[7];
+    r = mk_A07(x);
+    if (fold_A07(r) != (uint32)979351156) {
+      bad = bad | 2;
+    }
+  }
+  if (fold_A07(mk_A07(x)) != (uint32)979351156) { bad = bad | 4; }
+  if ((uint32)mk_A07(x)[6] != (uint32)120) { bad = bad | 8; }
+  {
+    var r: uint8[7] = lfp(x);
+    if (fold_A07(r) != (uint32)979351156) {
+      bad = bad | 16;
+    }
+  }
+  {
+    var r: uint8[7];
+    r = lfp(x);
+    if (fold_A07(r) != (uint32)979351156) {
+      bad = bad | 32;
+    }
+  }
+  if (fold_A07(lfp(x)) != (uint32)979351156) { bad = bad | 64; }
+  if ((uint32)lfp(x)[6] != (uint32)120) { bad = bad | 128; }
+  {
+    var r: uint8[7] = g_A07(x);
+    if (fold_A07(r) != (uint32)979351156) {
+      bad = bad | 256;
+    }
+  }
+  {
+    var r: uint8[7];
+    r = g_A07(x);
+    if (fold_A07(r) != (uint32)979351156) {
+      bad = bad | 512;
+    }
+  }
+  if (fold_A07(g_A07(x)) != (uint32)979351156) { bad = bad | 1024; }
+  if ((uint32)g_A07(x)[6] != (uint32)120) { bad = bad | 2048; }
+  {
+    var r: uint8[7] = tab[idx](x);
+    if (fold_A07(r) != (uint32)979351156) {
+      bad = bad | 4096;
+    }
+  }
+  {
+    var r: uint8[7];
+    r = tab[idx](x);
+    if (fold_A07(r) != (uint32)979351156) {
+      bad = bad | 8192;
+    }
+  }
+  if (fold_A07(tab[idx](x)) != (uint32)979351156) { bad = bad | 16384; }
+  if ((uint32)tab[idx](x)[6] != (uint32)120) { bad = bad | 32768; }
+  {
+    var r: uint8[7] = hold.f(x);
+    if (fold_A07(r) != (uint32)979351156) {
+      bad = bad | 65536;
+    }
+  }
+  {
+    var r: uint8[7];
+    r = hold.f(x);
+    if (fold_A07(r) != (uint32)979351156) {
+      bad = bad | 131072;
+    }
+  }
+  if (fold_A07(hold.f(x)) != (uint32)979351156) { bad = bad | 262144; }
+  if ((uint32)hold.f(x)[6] != (uint32)120) { bad = bad | 524288; }
+  {
+    var r: uint8[7] = clo(x);
+    if (fold_A07(r) != (uint32)979351156) {
+      bad = bad | 1048576;
+    }
+  }
+  {
+    var r: uint8[7];
+    r = clo(x);
+    if (fold_A07(r) != (uint32)979351156) {
+      bad = bad | 2097152;
+    }
+  }
+  if (fold_A07(clo(x)) != (uint32)979351156) { bad = bad | 4194304; }
+  if ((uint32)clo(x)[6] != (uint32)120) { bad = bad | 8388608; }
+  if (value_A07(lfp, x) != (uint32)979351156) { bad = bad | 16777216; }
+  if (assign_A07(lfp, x) != (uint32)979351156) { bad = bad | 33554432; }
+  if (passon_A07(lfp, x) != (uint32)979351156) { bad = bad | 67108864; }
+  if (fieldread_A07(lfp, x) != (uint32)120) { bad = bad | 134217728; }
+  return bad;
+}
+
+@noinline fn mk_A08(x: uint8) -> uint8[8] {
+  var r: uint8[8];
+  for (var i: int32 = 0; i < 8; i = i + 1) {
+    r[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_A08(s: uint8[8]) -> uint32 {
+  var h: uint32 = 0;
+  for (var i: int32 = 0; i < 8; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s[i];
+  }
+  return h;
+}
+
+fn check_A08() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> uint8[8] = mk_A08;
+  {
+    var r: uint8[8] = lfp(x);
+    if (fold_A08(r) != (uint32)295114928) {
+      bad = bad | 1;
+    }
+  }
+  return bad;
+}
+
+@noinline fn mk_A09(x: uint8) -> uint8[9] {
+  var r: uint8[9];
+  for (var i: int32 = 0; i < 9; i = i + 1) {
+    r[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_A09(s: uint8[9]) -> uint32 {
+  var h: uint32 = 0;
+  for (var i: int32 = 0; i < 9; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s[i];
+  }
+  return h;
+}
+
+fn check_A09() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> uint8[9] = mk_A09;
+  {
+    var r: uint8[9] = lfp(x);
+    if (fold_A09(r) != (uint32)558628384) {
+      bad = bad | 1;
+    }
+  }
+  return bad;
+}
+
+@noinline fn mk_A12(x: uint8) -> uint8[12] {
+  var r: uint8[12];
+  for (var i: int32 = 0; i < 12; i = i + 1) {
+    r[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_A12(s: uint8[12]) -> uint32 {
+  var h: uint32 = 0;
+  for (var i: int32 = 0; i < 12; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s[i];
+  }
+  return h;
+}
+
+fn check_A12() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> uint8[12] = mk_A12;
+  {
+    var r: uint8[12] = lfp(x);
+    if (fold_A12(r) != (uint32)3395126536) {
+      bad = bad | 1;
+    }
+  }
+  return bad;
+}
+
+@noinline fn mk_A16(x: uint8) -> uint8[16] {
+  var r: uint8[16];
+  for (var i: int32 = 0; i < 16; i = i + 1) {
+    r[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_A16(s: uint8[16]) -> uint32 {
+  var h: uint32 = 0;
+  for (var i: int32 = 0; i < 16; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s[i];
+  }
+  return h;
+}
+
+fn check_A16() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> uint8[16] = mk_A16;
+  {
+    var r: uint8[16] = lfp(x);
+    if (fold_A16(r) != (uint32)2797637728) {
+      bad = bad | 1;
+    }
+  }
+  return bad;
+}
+
+@noinline fn mk_A17(x: uint8) -> uint8[17] {
+  var r: uint8[17];
+  for (var i: int32 = 0; i < 17; i = i + 1) {
+    r[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_A17(s: uint8[17]) -> uint32 {
+  var h: uint32 = 0;
+  for (var i: int32 = 0; i < 17; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s[i];
+  }
+  return h;
+}
+
+fn check_A17() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> uint8[17] = mk_A17;
+  {
+    var r: uint8[17] = lfp(x);
+    if (fold_A17(r) != (uint32)827423696) {
+      bad = bad | 1;
+    }
+  }
+  return bad;
+}
+
+@noinline fn mk_A24(x: uint8) -> uint8[24] {
+  var r: uint8[24];
+  for (var i: int32 = 0; i < 24; i = i + 1) {
+    r[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_A24(s: uint8[24]) -> uint32 {
+  var h: uint32 = 0;
+  for (var i: int32 = 0; i < 24; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s[i];
+  }
+  return h;
+}
+
+fn check_A24() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> uint8[24] = mk_A24;
+  {
+    var r: uint8[24] = lfp(x);
+    if (fold_A24(r) != (uint32)1848739856) {
+      bad = bad | 1;
+    }
+  }
+  return bad;
+}
+
+@noinline fn mk_A25(x: uint8) -> uint8[25] {
+  var r: uint8[25];
+  for (var i: int32 = 0; i < 25; i = i + 1) {
+    r[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_A25(s: uint8[25]) -> uint32 {
+  var h: uint32 = 0;
+  for (var i: int32 = 0; i < 25; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s[i];
+  }
+  return h;
+}
+
+fn check_A25() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> uint8[25] = mk_A25;
+  {
+    var r: uint8[25] = lfp(x);
+    if (fold_A25(r) != (uint32)1476360832) {
+      bad = bad | 1;
+    }
+  }
+  return bad;
+}
+
+@noinline fn mk_A32(x: uint8) -> uint8[32] {
+  var r: uint8[32];
+  for (var i: int32 = 0; i < 32; i = i + 1) {
+    r[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_A32(s: uint8[32]) -> uint32 {
+  var h: uint32 = 0;
+  for (var i: int32 = 0; i < 32; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s[i];
+  }
+  return h;
+}
+
+fn check_A32() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> uint8[32] = mk_A32;
+  {
+    var r: uint8[32] = lfp(x);
+    if (fold_A32(r) != (uint32)558505920) {
+      bad = bad | 1;
+    }
+  }
+  return bad;
+}
+
+@noinline fn mk_A33(x: uint8) -> uint8[33] {
+  var r: uint8[33];
+  for (var i: int32 = 0; i < 33; i = i + 1) {
+    r[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_A33(s: uint8[33]) -> uint32 {
+  var h: uint32 = 0;
+  for (var i: int32 = 0; i < 33; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s[i];
+  }
+  return h;
+}
+
+fn check_A33() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> uint8[33] = mk_A33;
+  {
+    var r: uint8[33] = lfp(x);
+    if (fold_A33(r) != (uint32)133814576) {
+      bad = bad | 1;
+    }
+  }
+  return bad;
+}
+
+@noinline fn mk_A40(x: uint8) -> uint8[40] {
+  var r: uint8[40];
+  for (var i: int32 = 0; i < 40; i = i + 1) {
+    r[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_A40(s: uint8[40]) -> uint32 {
+  var h: uint32 = 0;
+  for (var i: int32 = 0; i < 40; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s[i];
+  }
+  return h;
+}
+
+fn check_A40() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> uint8[40] = mk_A40;
+  {
+    var r: uint8[40] = lfp(x);
+    if (fold_A40(r) != (uint32)1642223216) {
+      bad = bad | 1;
+    }
+  }
+  return bad;
+}
+
+struct T_M06 {
+  w: uint32;
+  t: uint8[2];
+}
+
+@noinline fn mk_M06(x: uint8) -> T_M06 {
+  var r: T_M06;
+  r.w = (uint32)x * (uint32)1000 + (uint32)7;
+  for (var i: int32 = 0; i < 2; i = i + 1) {
+    r.t[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_M06(s: T_M06) -> uint32 {
+  var h: uint32 = s.w;
+  for (var i: int32 = 0; i < 2; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s.t[i];
+  }
+  return h;
+}
+
+fn check_M06() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> T_M06 = mk_M06;
+  {
+    var r: T_M06 = mk_M06(x);
+    if (fold_M06(r) != (uint32)35567355) {
+      bad = bad | 1;
+    }
+  }
+  {
+    var r: T_M06;
+    r = mk_M06(x);
+    if (fold_M06(r) != (uint32)35567355) {
+      bad = bad | 2;
+    }
+  }
+  if (fold_M06(mk_M06(x)) != (uint32)35567355) { bad = bad | 4; }
+  if ((uint32)mk_M06(x).t[1] != (uint32)156) { bad = bad | 8; }
+  if ((uint32)lfp(x).t[1] != (uint32)156) { bad = bad | 16; }
+  return bad;
+}
+
+struct T_M10 {
+  w: uint32;
+  t: uint8[6];
+}
+
+@noinline fn mk_M10(x: uint8) -> T_M10 {
+  var r: T_M10;
+  r.w = (uint32)x * (uint32)1000 + (uint32)7;
+  for (var i: int32 = 0; i < 6; i = i + 1) {
+    r.t[i] = (uint8)((int32)x * (i + 3) + 7 * i + 1);
+  }
+  return r;
+}
+
+@noinline fn fold_M10(s: T_M10) -> uint32 {
+  var h: uint32 = s.w;
+  for (var i: int32 = 0; i < 6; i = i + 1) {
+    h = h * (uint32)31 + (uint32)s.t[i];
+  }
+  return h;
+}
+
+@noinline fn value_M10(f: fn(uint8) -> T_M10, x: uint8) -> uint32 {
+  var r: T_M10 = f(x);
+  return fold_M10(r);
+}
+
+@noinline fn assign_M10(f: fn(uint8) -> T_M10, x: uint8) -> uint32 {
+  var r: T_M10;
+  r = f(x);
+  return fold_M10(r);
+}
+
+@noinline fn passon_M10(f: fn(uint8) -> T_M10, x: uint8) -> uint32 {
+  return fold_M10(f(x));
+}
+
+@noinline fn fieldread_M10(f: fn(uint8) -> T_M10, x: uint8) -> uint32 {
+  return (uint32)f(x).t[5];
+}
+
+fn check_M10() -> int32 {
+  var x: uint8 = (uint8)37;
+  var bad: int32 = 0;
+  var lfp: fn(uint8) -> T_M10 = mk_M10;
+  {
+    var r: T_M10 = lfp(x);
+    if (fold_M10(r) != (uint32)3590538195) {
+      bad = bad | 1;
+    }
+  }
+  if (value_M10(lfp, x) != (uint32)3590538195) { bad = bad | 2; }
+  if ((uint32)lfp(x).t[5] != (uint32)76) { bad = bad | 4; }
+  return bad;
+}
+
+fn main() -> int32 {
+  var bad: int32 = 0;
+  if (check_A01() != 0) { bad = bad + 1; }
+  if (check_A02() != 0) { bad = bad + 1; }
+  if (check_A03() != 0) { bad = bad + 1; }
+  if (check_A04() != 0) { bad = bad + 1; }
+  if (check_A05() != 0) { bad = bad + 1; }
+  if (check_A06() != 0) { bad = bad + 1; }
+  if (check_A07() != 0) { bad = bad + 1; }
+  if (check_A08() != 0) { bad = bad + 1; }
+  if (check_A09() != 0) { bad = bad + 1; }
+  if (check_A12() != 0) { bad = bad + 1; }
+  if (check_A16() != 0) { bad = bad + 1; }
+  if (check_A17() != 0) { bad = bad + 1; }
+  if (check_A24() != 0) { bad = bad + 1; }
+  if (check_A25() != 0) { bad = bad + 1; }
+  if (check_A32() != 0) { bad = bad + 1; }
+  if (check_A33() != 0) { bad = bad + 1; }
+  if (check_A40() != 0) { bad = bad + 1; }
+  if (check_M06() != 0) { bad = bad + 1; }
+  if (check_M10() != 0) { bad = bad + 1; }
+  if (bad != 0) { return 200 + bad; }
+  return 20;
+}

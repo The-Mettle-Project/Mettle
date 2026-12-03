@@ -1,0 +1,48 @@
+@noinline fn s16(v: int16) -> int16 { return v; }
+@noinline fn u16(v: uint16) -> uint16 { return v; }
+@noinline fn mix(h: uint64, v: int64) -> uint64 {
+  return h * 1000003 + (uint64)v;
+}
+
+fn main() -> int64 {
+  var h: uint64 = 29;
+  var a: int16 = s16(30000);
+  var b: int16 = s16(-12345);
+  var c: int16 = s16(-32768);
+  var d: int16 = s16(32767);
+  h = mix(h, (int64)(int16)(a + a));
+  h = mix(h, (int64)(int16)(b - a));
+  h = mix(h, (int64)(int16)(a * b));
+  h = mix(h, (int64)(int16)(c - s16(1)));
+  h = mix(h, (int64)(int16)(d + s16(1)));
+  h = mix(h, (int64)(a & b));
+  h = mix(h, (int64)(a | b));
+  h = mix(h, (int64)(a ^ b));
+  h = mix(h, (int64)(int16)(-c));
+  h = mix(h, (int64)(int16)(-b));
+  h = mix(h, (int64)(int16)(~b));
+  h = mix(h, (int64)(int16)(b >> 5));
+  h = mix(h, (int64)(int16)(a << 4));
+  h = mix(h, (int64)(a / b));
+  h = mix(h, (int64)(a % b));
+  h = mix(h, (int64)(b / s16(7)));
+  h = mix(h, (int64)(b % s16(7)));
+  if (!(a < b)) { h = mix(h, 5); }
+
+  var x: uint16 = u16(60000);
+  var y: uint16 = u16(1234);
+  var z: uint16 = u16(65535);
+  h = mix(h, (int64)(uint16)(x + y));
+  h = mix(h, (int64)(uint16)(y - x));
+  h = mix(h, (int64)(uint16)(x * y));
+  h = mix(h, (int64)(uint16)(z + u16(1)));
+  h = mix(h, (int64)(x & y));
+  h = mix(h, (int64)(x | y));
+  h = mix(h, (int64)(x ^ y));
+  h = mix(h, (int64)(uint16)(~x));
+  h = mix(h, (int64)(uint16)(x >> 9));
+  h = mix(h, (int64)(uint16)(y << 7));
+  h = mix(h, (int64)(x / y));
+  h = mix(h, (int64)(x % y));
+  return (int64)(h % 251);
+}

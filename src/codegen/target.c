@@ -1,6 +1,9 @@
 #include "target.h"
 #include "binary/internal.h"
 #include "binary/arm64.h"
+#include "binary/riscv.h"
+#include "../common.h"
+#include "../ir/ir.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,6 +63,14 @@ static const MtlcTargetEntry TARGET_TABLE[] = {
      BINARY_TARGET_FORMAT_ELF_X64, 1},
     {"i8086", MTLC_TARGET_ARCH_X86_16, MTLC_TARGET_OS_NONE, 16,
      BINARY_TARGET_FORMAT_ELF_X64, 1},
+    {"riscv64-none", MTLC_TARGET_ARCH_RISCV64, MTLC_TARGET_OS_NONE, 64,
+     BINARY_TARGET_FORMAT_ELF_RISCV64, 1},
+    {"riscv32-none", MTLC_TARGET_ARCH_RISCV32, MTLC_TARGET_OS_NONE, 32,
+     BINARY_TARGET_FORMAT_ELF_RISCV32, 1},
+    {"riscv64-linux", MTLC_TARGET_ARCH_RISCV64, MTLC_TARGET_OS_LINUX, 64,
+     BINARY_TARGET_FORMAT_ELF_RISCV64, 1},
+    {"riscv32-linux", MTLC_TARGET_ARCH_RISCV32, MTLC_TARGET_OS_LINUX, 32,
+     BINARY_TARGET_FORMAT_ELF_RISCV32, 1},
 };
 
 static MtlcTarget g_target;
@@ -148,6 +159,7 @@ int mtlc_target_select(const char *triple, char *error, size_t error_size) {
     g_target.freestanding = entry->freestanding;
     g_target.explicit_triple = 1;
     snprintf(g_target.triple, sizeof(g_target.triple), "%s", triple);
+    ir_set_pointer_bytes_source(mtlc_target_pointer_bytes);
     return 1;
   }
   snprintf(error, error_size, "unknown target `%s`; known targets are %s",
@@ -163,10 +175,34 @@ void mtlc_target_set_image_base(uint64_t base) {
   g_target.image_base_set = 1;
 }
 
+void mtlc_target_set_riscv_extensions(unsigned long long extensions) {
+  if (!g_target_initialized) {
+    mtlc_target_init_host();
+  }
+  g_target.riscv_extensions = extensions;
+}
+
+unsigned long long mtlc_target_riscv_extensions(void) {
+  unsigned long long extensions = mtlc_target()->riscv_extensions;
+  return extensions ? extensions : RISCV_EXT_DEFAULT | RISCV_EXT_C;
+}
+
+void mtlc_target_set_riscv_float_abi(unsigned flen) {
+  if (!g_target_initialized) {
+    mtlc_target_init_host();
+  }
+  g_target.riscv_float_abi = flen;
+}
+
+unsigned mtlc_target_riscv_float_abi(void) {
+  return mtlc_target()->riscv_float_abi;
+}
+
 const char *mtlc_target_triple_list(void) {
   return "x86_64-windows, x86_64-linux, x86_64-macos, x86_64-none, "
          "aarch64-linux, aarch64-macos, aarch64-none, i386-none, i686-none, "
-         "i8086-none";
+         "i8086-none, riscv64-none, riscv32-none, riscv64-linux, "
+         "riscv32-linux";
 }
 
 MtlcTargetOs mtlc_target_host_os(void) {
@@ -201,6 +237,10 @@ const char *mtlc_target_arch_name(MtlcTargetArch arch) {
     return "x86";
   case MTLC_TARGET_ARCH_X86_16:
     return "8086";
+  case MTLC_TARGET_ARCH_RISCV64:
+    return "RV64";
+  case MTLC_TARGET_ARCH_RISCV32:
+    return "RV32";
   case MTLC_TARGET_ARCH_X86_64:
   default:
     return "x86-64";
@@ -221,11 +261,45 @@ const char *mtlc_target_os_name(MtlcTargetOs os) {
   }
 }
 
+int mtlc_target_is_riscv(void) {
+  const MtlcTarget *target = mtlc_target();
+  return target && (target->arch == MTLC_TARGET_ARCH_RISCV64 ||
+                    target->arch == MTLC_TARGET_ARCH_RISCV32);
+}
+
+int mtlc_target_is_riscv_linux(const MtlcTarget *target) {
+  return target && target->os == MTLC_TARGET_OS_LINUX &&
+         (target->arch == MTLC_TARGET_ARCH_RISCV64 ||
+          target->arch == MTLC_TARGET_ARCH_RISCV32);
+}
+
 int mtlc_target_is_object_capable(const MtlcTarget *target) {
   if (!target) {
     return 0;
   }
-  return target->code_bits == 64;
+  if (mtlc_target_is_riscv_linux(target)) {
+    return 1;
+  }
+  return target->code_bits == 64 && target->arch != MTLC_TARGET_ARCH_RISCV64;
+}
+
+static MTLC_THREAD_LOCAL int g_interpreter_layout_depth;
+
+void mtlc_target_enter_interpreter_layout(void) {
+  g_interpreter_layout_depth++;
+}
+
+void mtlc_target_leave_interpreter_layout(void) {
+  if (g_interpreter_layout_depth > 0) {
+    g_interpreter_layout_depth--;
+  }
+}
+
+size_t mtlc_target_pointer_bytes(void) {
+  if (g_interpreter_layout_depth > 0) {
+    return 8;
+  }
+  return mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV32 ? 4 : 8;
 }
 
 static MtlcTargetDescription g_description;
@@ -239,6 +313,10 @@ static const char *arch_name(MtlcTargetArch arch) {
     return "i386";
   case MTLC_TARGET_ARCH_X86_16:
     return "i8086";
+  case MTLC_TARGET_ARCH_RISCV64:
+    return "riscv64";
+  case MTLC_TARGET_ARCH_RISCV32:
+    return "riscv32";
   case MTLC_TARGET_ARCH_AARCH64:
   default:
     return "aarch64";
@@ -295,15 +373,23 @@ static void describe_entry(const MtlcTargetEntry *entry, const char *triple,
                                         "x4", "x5", "x6", "x7"};
   static const char *const arm_float[] = {"v0", "v1", "v2", "v3",
                                           "v4", "v5", "v6", "v7"};
+  static const char *const riscv_int[] = {"a0", "a1", "a2", "a3",
+                                          "a4", "a5", "a6", "a7"};
   memset(out, 0, sizeof(*out));
   snprintf(out->name, sizeof(out->name), "%s", triple);
   snprintf(out->arch, sizeof(out->arch), "%s", arch_name(entry->arch));
   snprintf(out->os, sizeof(out->os), "%s", os_short_name(entry->os));
   snprintf(out->format, sizeof(out->format), "%s",
-           entry->code_bits == 64 ? format_name(entry->format) : "flat");
+           (entry->code_bits == 64 &&
+            entry->arch != MTLC_TARGET_ARCH_RISCV64) ||
+                   ((entry->arch == MTLC_TARGET_ARCH_RISCV64 ||
+                     entry->arch == MTLC_TARGET_ARCH_RISCV32) &&
+                    entry->os == MTLC_TARGET_OS_LINUX)
+               ? format_name(entry->format)
+               : "flat");
   out->pointer_bits = entry->code_bits;
   out->width_count = 0;
-  if (entry->code_bits == 64) {
+  if (entry->code_bits == 64 || entry->arch == MTLC_TARGET_ARCH_RISCV32) {
     out->widths[0] = 8;
     out->widths[1] = 16;
     out->widths[2] = 32;
@@ -365,6 +451,16 @@ static void describe_entry(const MtlcTargetEntry *entry, const char *triple,
     set_names(out->float_args, &out->float_arg_count, arm_float, 8);
     snprintf(out->indirect_return, sizeof(out->indirect_return), "x8");
     out->separate_classes = 1;
+  } else if (entry->arch == MTLC_TARGET_ARCH_RISCV64 ||
+             entry->arch == MTLC_TARGET_ARCH_RISCV32) {
+    out->stack_alignment = 16;
+    out->vector_width = 0;
+    out->shadow_space = 0;
+    out->red_zone = 0;
+    set_names(out->int_args, &out->int_arg_count, riscv_int, 8);
+    out->float_arg_count = 0;
+    snprintf(out->indirect_return, sizeof(out->indirect_return), "a0");
+    out->separate_classes = 0;
   } else {
     out->stack_alignment = entry->code_bits == 32 ? 4 : 2;
     out->vector_width = 0;
@@ -898,6 +994,9 @@ void mtlc_target_print_description(FILE *out,
 }
 
 int mtlc_target_syscall_max_arguments(const MtlcTarget *target) {
+  if (mtlc_target_is_riscv_linux(target)) {
+    return MTLC_SYSCALL_MAX_ARGUMENTS_SVC;
+  }
   if (!target || target->code_bits != 64) {
     return -1;
   }

@@ -1,0 +1,105 @@
+import "std/io";
+
+var g_soft: volatile int32 = 0;
+var g_ticks: volatile int32 = 0;
+var g_ecalls: volatile int32 = 0;
+var g_mix: int32 = 1;
+
+@interrupt fn mettle_trap() {
+  var cause: int64 = mettle_csr_mcause();
+  if (cause != 11) {
+    mettle_board_exit(100 + (int32)(cause & 31));
+  }
+  g_ecalls = g_ecalls + 1;
+  mettle_csr_write_mepc(mettle_csr_mepc() + (uint64)4);
+}
+
+@interrupt fn mettle_trap_software() {
+  var msip: volatile uint32* = (volatile uint32*)0x2000000;
+  *msip = (uint32)0;
+  var a: int32 = g_mix;
+  var b: int32 = a * 3 + 1;
+  var c: int32 = b ^ (a >> 2);
+  var d: int32 = c + b * 5;
+  var e: int32 = (d - a) & 0xFFFFF;
+  g_mix = (a + b + c + d + e) & 0x1FFFFF;
+  g_soft = g_soft + 1;
+}
+
+@interrupt fn mettle_trap_timer() {
+  g_ticks = g_ticks + 1;
+  if (g_ticks < 30) {
+    mettle_board_timer_at(mettle_board_time_us() + 30);
+  } else {
+    mettle_board_timer_cancel();
+  }
+}
+
+fn work(rounds: int32) -> int32 {
+  var v0: int32 = 1;
+  var v1: int32 = 2;
+  var v2: int32 = 3;
+  var v3: int32 = 4;
+  var v4: int32 = 5;
+  var v5: int32 = 6;
+  var v6: int32 = 7;
+  var v7: int32 = 8;
+  var v8: int32 = 9;
+  var v9: int32 = 10;
+  var v10: int32 = 11;
+  var v11: int32 = 12;
+  for i in 0..rounds {
+    v0 = v0 + i;
+    v1 = v1 ^ (v0 + 3);
+    v2 = v2 + v1;
+    v3 = v3 + (v2 & 255);
+    v4 = v4 + v3;
+    v5 = v5 ^ v4;
+    v6 = v6 + (v5 & 1023);
+    v7 = v7 + v6;
+    v8 = v8 + (v7 >> 3);
+    v9 = v9 + v8;
+    v10 = v10 ^ (v9 & 4095);
+    v11 = v11 + v10;
+  }
+  return v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11;
+}
+
+fn main() -> int32 {
+  var msip: volatile uint32* = (volatile uint32*)0x2000000;
+  mettle_board_trap_install();
+  var quiet: int32 = work(64);
+  var same: int32 = 1;
+  mettle_board_irq_enable(1027);
+  mettle_board_timer_at(mettle_board_time_us() + 30);
+  mettle_irq_enable();
+  for round in 0..300 {
+    *msip = (uint32)1;
+    if (work(64) != quiet) {
+      same = 0;
+    }
+  }
+  mettle_irq_disable();
+  while (g_ticks < 30) {
+    mettle_irq_take();
+  }
+  mettle_irq_enable();
+  asm {
+    ecall
+    ecall
+    ecall
+  }
+  mettle_irq_disable();
+  if (same == 1) {
+    println("same");
+  } else {
+    println("different");
+  }
+  println("software {g_soft}");
+  println("mix {g_mix}");
+  if (g_ticks >= 30) {
+    println("timer ok");
+  }
+  println("ecalls {g_ecalls}");
+  return 0;
+}

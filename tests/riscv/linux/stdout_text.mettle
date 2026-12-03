@@ -1,0 +1,31 @@
+import "std/io";
+
+fn main() -> int32 {
+  var i: int32 = 0;
+  var total: int64 = 0;
+  println("first line");
+  print("no newline, then ");
+  print_cstr("a C string");
+  newline();
+  println_cstr("a C string with its own newline");
+  putchar(65);
+  putchar(66);
+  putchar(10);
+  puts("puts adds a newline");
+  print_err("this goes to standard error\n");
+  println_err("and so does this");
+  while (i < 200) {
+    total = total + (int64)i * (int64)i;
+    print("{i},");
+    i = i + 1;
+  }
+  newline();
+  println("sum of squares {total}");
+  println("negative {0 - total} and a byte {(uint8)200}");
+  fputs("through fputs\n", get_stdout());
+  fwrite("through fwrite\n".chars, 1, 15, get_stdout());
+  fflush(get_stdout());
+  println("");
+  println("last line");
+  return 0;
+}

@@ -1,0 +1,40 @@
+@noinline fn tail_1(x: int64, y: int64) -> int64 {
+  var a: int64 = x * 3;
+  return (((a ^ y) + 0x1234) * 7 - (a >> 2)) ^ (y << 3);
+}
+
+@noinline fn tail_2(x: int64, y: int64) -> int64 {
+  var a: int64 = x + 11;
+  return (((a ^ y) + 0x1234) * 7 - (a >> 2)) ^ (y << 3);
+}
+
+@noinline fn tail_3(x: int64, y: int64) -> int64 {
+  var a: int64 = x - y;
+  return (((a ^ y) + 0x1234) * 7 - (a >> 2)) ^ (y << 3);
+}
+
+@noinline fn tail_4(x: int64, y: int64) -> int64 {
+  if (x < 0) { return y; }
+  var a: int64 = x | 5;
+  return (((a ^ y) + 0x1234) * 7 - (a >> 2)) ^ (y << 3);
+}
+
+@noinline fn tail_5(p: int64*, n: int64) -> int64 {
+  var s: int64 = 0;
+  for i in 0..n { s = s + p[i] * 3; }
+  var a: int64 = s;
+  var y: int64 = n;
+  return (((a ^ y) + 0x1234) * 7 - (a >> 2)) ^ (y << 3);
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var h: int64 = (int64)argc;
+  var v: int64[6];
+  for i in 0..6 { v[i] = (int64)i * 13 - h; }
+  for i in 0..30 {
+    h = h * 31 + tail_1(h, i) + tail_2(i, h) * 3 + tail_3(h ^ i, i) * 5;
+    h = h * 7 + tail_4(h - 100, i) + tail_5(&v[0], (i & 3) + 2);
+    h = h % 1000003;
+  }
+  return h % 241;
+}

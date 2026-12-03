@@ -1,0 +1,30 @@
+fn bump(p: int64*, q: int64*, k: int64) -> int64 {
+  p[0] = p[0] + k;
+  q[0] = q[0] * 3 + 1;
+  return p[0] - q[0];
+}
+
+fn spread(v: int64*, i: int32, j: int32) -> int64 {
+  v[i] = v[i] ^ (int64)j;
+  v[j] = v[j] + v[i];
+  return v[i] + v[j];
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var a: int64 = (int64)argc;
+  var b: int64 = 5;
+  var v: int64[8];
+  for i in 0..8 { v[i] = (int64)i * 3 + 1; }
+  var h: int64 = 0;
+  for r in 0..500 {
+    h = h + bump(&a, &b, (int64)r);
+    h = h ^ bump(&a, &a, 2);
+    h = h + bump(&b, &b, a & 7);
+    h = h + spread(&v[0], r & 7, (r * 3) & 7);
+    h = h + spread(&v[0], r & 7, r & 7);
+    a = a & 0xffff;
+    b = b & 0xffff;
+    h = h & 0xffffffff;
+  }
+  return (h ^ a ^ b ^ v[3]) % 239;
+}

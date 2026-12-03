@@ -1,0 +1,160 @@
+import "std/io";
+import "std/linux";
+import "std/thread";
+
+var g_failed: int32 = 0;
+var g_word: int32 = 0;
+
+fn check(what: string, ok: bool) {
+  if (ok) {
+    println("ok   {what}");
+  } else {
+    println("FAIL {what}");
+    g_failed = g_failed + 1;
+  }
+}
+
+fn waker(arg: cstring) -> uint32 {
+  thread_sleep_ms((uint32)20);
+  g_word = 1;
+  linux_futex_wake(&g_word, 1);
+  return (uint32)0;
+}
+
+fn cpath(s: string, buf: uint8*) -> uint8* {
+  for i in 0..s.length {
+    buf[i] = (uint8)s[i];
+  }
+  buf[(int64)s.length] = (uint8)0;
+  return buf;
+}
+
+fn files() {
+  var path: uint8[32];
+  var buf: uint8[16];
+  var fd: int64 = linux_openat(LINUX_AT_FDCWD, cpath("std_linux.bin", &path[0]),
+                               LINUX_O_RDWR | LINUX_O_CREAT | LINUX_O_TRUNC
+                               | LINUX_O_CLOEXEC, 420);
+  check("openat", fd >= 0);
+  check("write", linux_write(fd, "abcdef".chars, 6) == 6);
+  check("lseek to 2", linux_lseek(fd, 2, 0) == 2);
+  check("read", linux_read(fd, &buf[0], 16) == 4);
+  println("read {(int32)buf[0]} {(int32)buf[3]}");
+  var far: int64 = (int64)6 * 1024 * 1024 * 1024 + 1;
+  println("lseek far {linux_lseek(fd, far, 0)}");
+  check("write far", linux_write(fd, "z".chars, 1) == 1);
+  println("lseek end {linux_lseek(fd, 0, 2)}");
+  println("lseek back {linux_lseek(fd, -3, 1)}");
+  check("lseek bad whence", linux_lseek(fd, 0, 9) == -22);
+  var m: int64 = linux_mmap(0, 4096, LINUX_PROT_READ, LINUX_MAP_SHARED, fd,
+                            0);
+  check("mmap the file", m > 0);
+  println("mapped {(int32)*(uint8*)m}");
+  check("munmap", linux_munmap(m, 4096) == 0);
+  check("mmap odd offset", linux_mmap(0, 4096, LINUX_PROT_READ,
+                                      LINUX_MAP_SHARED, fd, 100) == -22);
+  check("close", linux_close(fd) == 0);
+  check("close again", linux_close(fd) == -9);
+  check("missing file", linux_openat(LINUX_AT_FDCWD,
+                                     cpath("/no/such", &path[0]),
+                                     LINUX_O_RDONLY, 0) == -2);
+  var u: int64 = syscall(LINUX_SYS_UNLINKAT, LINUX_AT_FDCWD,
+                         cpath("std_linux.bin", &path[0]), 0);
+  check("unlink", u == 0);
+}
+
+fn memory() {
+  var m: int64 = linux_mmap(0, 8192, LINUX_PROT_READ | LINUX_PROT_WRITE,
+                            LINUX_MAP_PRIVATE | LINUX_MAP_ANONYMOUS, -1, 0);
+  check("anonymous mmap", m > 0);
+  var p: uint8* = (uint8*)m;
+  p[0] = (uint8)9;
+  p[8191] = (uint8)10;
+  println("map holds {(int32)p[0]} {(int32)p[8191]}");
+  check("munmap", linux_munmap(m, 8192) == 0);
+  check("munmap unaligned", linux_munmap(m + 1, 4096) == -22);
+}
+
+fn timing() {
+  var t0: int64[2];
+  var t1: int64[2];
+  var nap: int64[2];
+  check("monotonic", linux_clock_gettime(LINUX_CLOCK_MONOTONIC, &t0[0]) == 0);
+  nap[0] = 0;
+  nap[1] = 20000000;
+  check("nanosleep", linux_nanosleep(&nap[0], (int64*)0) == 0);
+  linux_clock_gettime(LINUX_CLOCK_MONOTONIC, &t1[0]);
+  var ns: int64 = (t1[0] - t0[0]) * 1000000000 + (t1[1] - t0[1]);
+  check("slept 20 ms", ns >= 20000000);
+  check("realtime", linux_clock_gettime(LINUX_CLOCK_REALTIME, &t1[0]) == 0
+        && t1[0] > 1600000000);
+  check("bad clock", linux_clock_gettime(999, &t1[0]) == -22);
+  g_word = 0;
+  check("futex stale", linux_futex_wait(&g_word, 1, (int64*)0)
+        == -LINUX_EAGAIN);
+  nap[1] = 5000000;
+  check("futex timeout", linux_futex_wait(&g_word, 0, &nap[0])
+        == -LINUX_ETIMEDOUT);
+  check("futex wake nobody", linux_futex_wake(&g_word, 1) == 0);
+  var tid: uint32 = (uint32)0;
+  var th: int64 = CreateThread((cstring)0, (uint64)0, waker, (cstring)0,
+                               (uint32)0, &tid);
+  check("thread", th != 0);
+  while (g_word == 0) {
+    linux_futex_wait(&g_word, 0, (int64*)0);
+  }
+  thread_join_infinite(th);
+  println("woken {g_word}");
+}
+
+fn signals() {
+  var mask: uint64 = (uint64)1 << 9;
+  var old: uint64 = (uint64)0;
+  check("block SIGUSR1", linux_rt_sigprocmask(LINUX_SIG_BLOCK, &mask, &old)
+        == 0);
+  var sfd: int64 = linux_signalfd(-1, &mask, LINUX_SFD_CLOEXEC);
+  check("signalfd", sfd >= 0);
+  check("kill self", linux_kill(linux_getpid(), 10) == 0);
+  var info: uint8[128];
+  check("signalfd read", linux_read(sfd, &info[0], 128) == 128);
+  println("signal {*(int32*)&info[0]}");
+  var pf: LinuxPollFd[2];
+  var none: int64[2];
+  none[0] = 0;
+  none[1] = 0;
+  pf[0].fd = (int32)sfd;
+  pf[0].events = (int16)LINUX_POLLIN;
+  pf[1].fd = 9999;
+  pf[1].events = (int16)LINUX_POLLIN;
+  println("ppoll {linux_ppoll(&pf[0], 2, &none[0])}");
+  println("revents {(int32)pf[0].revents} {(int32)pf[1].revents}");
+  linux_close(sfd);
+  check("unblock", linux_rt_sigprocmask(LINUX_SIG_SETMASK, &old,
+                                        (uint64*)0) == 0);
+}
+
+fn main() -> int32 {
+  var pid: int64 = linux_getpid();
+  check("getpid", pid > 0);
+  check("gettid is the pid", linux_gettid() == pid);
+  check("kill 0", linux_kill(pid, 0) == 0);
+  check("kill missing", linux_kill(2147483000, 0) == -3);
+  check("sched_yield", linux_sched_yield() == 0);
+  var ra: uint8[32];
+  var rb: uint8[32];
+  check("getrandom", linux_getrandom(&ra[0], 32, 0) == 32
+        && linux_getrandom(&rb[0], 32, 0) == 32);
+  var same: int32 = 1;
+  for i in 0..32 {
+    if (ra[i] != rb[i]) {
+      same = 0;
+    }
+  }
+  check("random differs", same == 0);
+  files();
+  memory();
+  timing();
+  signals();
+  println("{g_failed} failed");
+  return g_failed;
+}

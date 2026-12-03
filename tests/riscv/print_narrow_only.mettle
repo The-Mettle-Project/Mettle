@@ -1,0 +1,11 @@
+import "std/io";
+
+fn main() -> int32 {
+  var x: int32 = 0;
+  for i in 0..3 {
+    x = x * 7 + i - 5;
+  }
+  var u: uint16 = 65535;
+  println("x {x} u {u}");
+  return 0;
+}

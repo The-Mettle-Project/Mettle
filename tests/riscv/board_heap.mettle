@@ -1,0 +1,100 @@
+import "std/io";
+import "std/mem";
+
+fn heap_end() -> int64 {
+  var at: int32 = 0;
+  asm {
+    la t0, __mettle_heap_end
+    sw t0, {at}
+  }
+  return (int64)(uint32)at;
+}
+
+fn stack_now() -> int64 {
+  var at: int32 = 0;
+  asm {
+    mv t0, sp
+    sw t0, {at}
+  }
+  return (int64)(uint32)at;
+}
+
+fn heap_end_fits() -> bool {
+  var end: int64 = heap_end();
+  return end >= 0x80002800 && end <= stack_now() && (end & 15) == 0;
+}
+
+fn heap_start() -> int64 {
+  var at: int32 = 0;
+  asm {
+    la t0, __mettle_heap_start
+    sw t0, {at}
+  }
+  return (int64)(uint32)at;
+}
+
+fn flag(ok: bool) -> int32 {
+  if (ok) {
+    return 1;
+  }
+  return 0;
+}
+
+@noinline fn write_pattern(p: cstring, n: int64) {
+  var i: int64 = 0;
+  while (i < n) {
+    p[i] = (uint8)(i & 127);
+    i = i + 1;
+  }
+}
+
+@noinline fn check_pattern(p: cstring, n: int64) -> bool {
+  var i: int64 = 0;
+  while (i < n) {
+    if ((int64)p[i] != (i & 127)) {
+      return false;
+    }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn main() -> int32 {
+  println("heap end {flag(heap_end_fits())}");
+  println("heap in ram {flag(heap_start() >= 0x80000000 && heap_start() < heap_end())}");
+  var huge: cstring = malloc(16384);
+  println("16 KiB refused {flag(huge == 0)}");
+  var first: cstring = malloc(8000);
+  println("first {flag(first != 0)}");
+  var second: cstring = malloc(8000);
+  println("second refused {flag(second == 0)}");
+  var small: cstring = malloc(100);
+  println("small {flag(small != 0)}");
+  var first_at: int64 = (int64)first;
+  free(small);
+  free(first);
+  var again: cstring = malloc(8000);
+  println("reused {flag(again != 0 && (int64)again == first_at)}");
+  write_pattern(again, 8000);
+  println("pattern {flag(check_pattern(again, 8000))}");
+  free(again);
+  var blocks: cstring[50];
+  var count: int32 = 0;
+  var i: int32 = 0;
+  while (i < 50) {
+    blocks[i] = malloc(100);
+    if (blocks[i] != 0) {
+      count = count + 1;
+    }
+    i = i + 1;
+  }
+  println("many {count}");
+  i = 0;
+  while (i < 50) {
+    free(blocks[i]);
+    i = i + 1;
+  }
+  var last: cstring = malloc(8000);
+  println("all freed {flag(last != 0)}");
+  return 0;
+}

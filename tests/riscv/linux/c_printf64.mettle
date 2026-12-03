@@ -1,0 +1,24 @@
+import "std/c" as libc;
+
+extern fn printf(format: int8*, ..) -> int32;
+extern fn vsnprintf(buffer: int8*, size: uint64, format: int8*,
+                    args: rawptr) -> int32;
+
+fn format_into(buffer: int8*, format: int8*, va: ..) -> int32 {
+  var ap: libc.VaList = libc.va_start(va);
+  return vsnprintf(buffer, 64, format, libc.va_native(&ap));
+}
+
+fn main() -> int32 {
+  var buffer: int8[64];
+  var size: uint64 = 18446744073709551615;
+  var n: int32 = format_into(&buffer[0], "%ld|%lu|%zu|%5.1f|%s", (int64)-3,
+                             (uint64)7, size, 2.25, "va");
+  printf("%d [%s]\n", n, &buffer[0]);
+  libc.printf("libc %d %lld %.3e %c\n", (uint64)5, (uint64)(int64)-6,
+              libc.f64_bits(0.5), (uint64)113);
+  libc.snprintf(&buffer[0], 64, "%08.2f", libc.f64_bits(3.14159));
+  printf("[%s]\n", &buffer[0]);
+  libc.assert_fail("1 == 2", "c_printf64.mettle", 23);
+  return 0;
+}

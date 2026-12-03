@@ -1,0 +1,54 @@
+import "std/io";
+
+var g_ticks: volatile int32 = 0;
+var g_claimed: volatile int32 = 0;
+var g_early: volatile int32 = 0;
+var g_deadline: volatile int64 = 0;
+
+@interrupt fn mettle_trap() {
+  var source: int32 = mettle_board_irq_claim();
+  if (source == mettle_board_timer_irq()) {
+    g_claimed = g_claimed + 1;
+  }
+  if (mettle_board_time_us() < g_deadline) {
+    g_early = g_early + 1;
+  }
+  g_ticks = g_ticks + 1;
+  if (g_ticks < 5) {
+    g_deadline = g_deadline + 2000;
+    mettle_board_timer_at(g_deadline);
+  } else {
+    mettle_board_timer_cancel();
+  }
+  mettle_board_irq_complete(source);
+}
+
+fn main() -> int32 {
+  mettle_board_trap_install();
+  var start: int64 = mettle_board_time_us();
+  g_deadline = start + 2000;
+  mettle_board_timer_at(g_deadline);
+  mettle_irq_disable();
+  while (g_ticks < 5) {
+    mettle_irq_take();
+  }
+  mettle_irq_enable();
+  var done: int64 = mettle_board_time_us();
+  var ticks_done: int32 = g_ticks;
+  while (mettle_board_time_us() - done < 20000) {
+  }
+  mettle_irq_disable();
+  var ticks: int32 = g_ticks;
+  var claimed: int32 = g_claimed;
+  var early: int32 = g_early;
+  var long_enough: int32 = 0;
+  if (done - start >= 10000) {
+    long_enough = 1;
+  }
+  println("ticks {ticks_done}");
+  println("claimed {claimed}");
+  println("early {early}");
+  println("elapsed {long_enough}");
+  println("cancelled {ticks}");
+  return 0;
+}

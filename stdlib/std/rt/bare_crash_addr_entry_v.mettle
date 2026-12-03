@@ -1,0 +1,57 @@
+import "std/rt/bare_crash_addr";
+
+@naked export fn mettle_crash_init() {
+  asm {
+    la t0, mettle_crash_trap_entry
+    ori t0, t0, 1
+    csrw mtvec, t0
+    ret
+    .option push
+    .option norvc
+    .balign 256
+  mettle_crash_trap_entry:
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    j mettle_crash_trap_body
+    .option pop
+  mettle_crash_trap_body:
+    csrr a0, mepc
+    csrr t0, mcause
+    andi a1, t0, 127
+    bgez t0, mettle_crash_trap_sync
+    addi a1, a1, 128
+  mettle_crash_trap_sync:
+    mv a2, sp
+    mv a3, ra
+    j mettle_crash_addr_report
+  }
+}

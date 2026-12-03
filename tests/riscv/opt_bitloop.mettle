@@ -1,0 +1,159 @@
+@noinline fn fold_byte(data0: uint8, acc0: uint16, count: int32) -> uint16 {
+  var data: uint8 = data0;
+  var acc: uint16 = acc0;
+  var k: int32 = 0;
+  while (k < count) {
+    var low: uint8 = (data & 1) ^ ((uint8)acc & 1);
+    data >>= 1;
+    if (low == 1) {
+      acc ^= 0x2810;
+      acc >>= 1;
+      acc |= 0x8000;
+    } else {
+      acc >>= 1;
+      acc &= 0x7fff;
+    }
+    k += 1;
+  }
+  return acc;
+}
+
+@noinline fn fold_eight(data0: uint8, acc0: uint16) -> uint16 {
+  var data: uint8 = data0;
+  var acc: uint16 = acc0;
+  for _k in 0..8 {
+    var low: uint8 = (data & 1) ^ ((uint8)acc & 1);
+    data >>= 1;
+    if (low == 1) {
+      acc ^= 0x2810;
+      acc >>= 1;
+      acc |= 0x8000;
+    } else {
+      acc >>= 1;
+      acc &= 0x7fff;
+    }
+  }
+  return acc;
+}
+
+@noinline fn crc32_byte(crc0: uint32, b: uint8) -> uint32 {
+  var crc: uint32 = crc0 ^ (uint32)b;
+  for _k in 0..8 {
+    if ((crc & 1) != 0) {
+      crc = (crc >> 1) ^ 0xedb88320;
+    } else {
+      crc = crc >> 1;
+    }
+  }
+  return crc;
+}
+
+@noinline fn high_bits(v0: uint64, n: int32) -> uint64 {
+  var v: uint64 = v0;
+  for k in 0..n {
+    if ((v & 1) != 0) {
+      v = (v ^ 0xF00000000000000F) >> 3;
+    } else {
+      v = v >> 3;
+    }
+    v += (uint64)k;
+  }
+  return v;
+}
+
+@noinline fn or_overlap(v0: uint32, n: int32) -> uint32 {
+  var v: uint32 = v0;
+  for _k in 0..9 {
+    if ((v & 2) != 0) {
+      v = ((v ^ 0x00F0) >> 2) | 0x0300;
+    } else {
+      v = v >> 2;
+    }
+    v = v * 5 + (uint32)n;
+  }
+  return v;
+}
+
+@noinline fn and_side(v0: uint32, n: int32) -> uint32 {
+  var v: uint32 = v0;
+  for _k in 0..7 {
+    if ((v & 1) == 0) {
+      v = (v & 0xFFF0FFF0) >> 1;
+    } else {
+      v = v >> 1;
+    }
+    v += 0x01000193 + (uint32)n;
+  }
+  return v;
+}
+
+@noinline fn one_trip(v0: uint16) -> uint16 {
+  var v: uint16 = v0;
+  for _k in 0..1 {
+    if ((v & 1) != 0) {
+      v = (v ^ 0xA001) >> 1;
+    } else {
+      v = v >> 1;
+    }
+  }
+  return v;
+}
+
+@noinline fn no_trip(v0: uint16) -> uint16 {
+  var v: uint16 = v0;
+  for _k in 5..5 {
+    if ((v & 1) != 0) {
+      v = (v ^ 0xA001) >> 1;
+    } else {
+      v = v >> 1;
+    }
+  }
+  return v;
+}
+
+@noinline fn stop_early(p: uint8*, stop: uint8) -> uint32 {
+  var s: uint32 = 0xFFFF;
+  for i in 0..8 {
+    if (p[i] == stop) { break; }
+    if (((s ^ (uint32)p[i]) & 1) != 0) {
+      s = (s ^ 0x8408) >> 1;
+    } else {
+      s = s >> 1;
+    }
+  }
+  return s;
+}
+
+fn mix(h: int64, v: int64) -> int64 { return (h * 31 + v) % 1000000007; }
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var buf: uint8[64];
+  var s: uint32 = (uint32)argc;
+  for i in 0..64 {
+    s = s * 1103515245 + 12345;
+    buf[i] = (uint8)(s >> 16);
+  }
+  var h: int64 = 0;
+  var acc: uint16 = 0xffff;
+  var crc: uint32 = 0xffffffff;
+  var counts: int32[6] = [0, 1, 7, 8, 9, 3];
+  for r in 0..6 {
+    var count: int32 = counts[r] + (argc - 1);
+    for i in 0..64 {
+      acc = fold_byte(buf[i], acc, count);
+      h = mix(h, (int64)fold_eight(buf[i], acc));
+      crc = crc32_byte(crc, buf[i]);
+    }
+    h = mix(h, (int64)acc);
+    h = mix(h, (int64)(high_bits(0x123456789ABCDEF1 + (uint64)r, count
+                                 * 3) % 1000003));
+    h = mix(h, (int64)or_overlap((uint32)r * 0x01010101 + 0x37, count));
+    h = mix(h, (int64)and_side((uint32)r * 0x10203 + 0x55555555, count));
+    h = mix(h, (int64)one_trip((uint16)(r * 7919)));
+    h = mix(h, (int64)no_trip((uint16)(r * 7919)));
+    h = mix(h, (int64)stop_early(&buf[r * 8], buf[r * 8 + r]));
+    h = mix(h, (int64)stop_early(&buf[r * 8], (uint8)(buf[0] + 1)));
+  }
+  h = mix(h, (int64)crc);
+  return ((h % 251) + 251) % 251;
+}

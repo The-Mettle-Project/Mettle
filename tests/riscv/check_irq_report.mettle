@@ -1,0 +1,30 @@
+import "std/io";
+
+var g_slots: int32[4];
+var g_index: volatile int32 = 4;
+var g_entered: volatile int32 = 0;
+
+@interrupt fn mettle_trap() {
+  var source: int32 = mettle_board_irq_claim();
+  g_entered = g_entered + 1;
+  g_slots[g_index] = g_entered;
+  mettle_board_irq_complete(source);
+}
+
+fn main() -> int32 {
+  mettle_board_trap_install();
+  println("armed");
+  var ier: volatile uint8* = (volatile uint8*)0x10000001;
+  var iir: volatile uint8* = (volatile uint8*)0x10000002;
+  var claim: volatile uint32* = (volatile uint32*)0x0C200004;
+  mettle_board_irq_enable(mettle_board_console_irq());
+  *ier = (uint8)2;
+  var cause: uint8 = *iir;
+  var pending: uint32 = *claim;
+  *claim = pending;
+  mettle_irq_enable();
+  g_slots[g_index] = 1;
+  mettle_irq_disable();
+  println("not reached {g_entered} {(int32)cause} {(int32)pending}");
+  return 0;
+}

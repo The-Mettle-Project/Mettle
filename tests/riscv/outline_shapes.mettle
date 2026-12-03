@@ -1,0 +1,52 @@
+@noinline fn touch(x: int64) -> int64 { return x * 5 + 3; }
+@noinline fn shape_1(x: int64) -> int64 {
+  var a: int64 = touch(x);
+  var b: int64 = a ^ 0x5A5A;
+  if (b > 1000) { b = b - 977; }
+  var c: int64 = (b * 0x9E37 + (b >> 3)) ^ ((a << 5) + 0x7F4A);
+  var d: int64 = (c * 0x9E37 + (c >> 3)) ^ ((b << 5) + 0x7F4A);
+  return touch(d) + c;
+}
+
+@noinline fn shape_2(x: int64) -> int64 {
+  var a: int64 = touch(x + 1);
+  var b: int64 = a ^ 0x5A5A;
+  if (b > 1000) { b = b - 977; }
+  var c: int64 = (b * 0x9E37 + (b >> 3)) ^ ((a << 5) + 0x7F4A);
+  var d: int64 = (c * 0x9E37 + (c >> 3)) ^ ((b << 5) + 0x7F4A);
+  return touch(d) - c;
+}
+
+@noinline fn shape_3(x: int64) -> int64 {
+  var a: int64 = touch(x * 3);
+  var b: int64 = a ^ 0x5A5A;
+  if (b > 1000) { b = b - 977; }
+  var c: int64 = (b * 0x9E37 + (b >> 3)) ^ ((a << 5) + 0x7F4A);
+  var d: int64 = (c * 0x9E37 + (c >> 3)) ^ ((b << 5) + 0x7F4A);
+  return touch(d) ^ c;
+}
+
+@noinline fn adder(p: int64*, n: int64, k: int64) -> int64 {
+  var a: int64[8];
+  for i in 0..8 { a[i] = p[i] + k; }
+  var s: int64 = touch(a[(n & 7)]);
+  return s + a[3] * 7 + a[5] * 11;
+}
+
+@noinline fn adder2(p: int64*, n: int64, k: int64) -> int64 {
+  var a: int64[4];
+  for i in 0..4 { a[i] = p[i] - k; }
+  var s: int64 = touch(a[(n & 3)]);
+  return s + a[3] * 7 + a[1] * 11;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var h: int64 = (int64)argc;
+  var v: int64[8];
+  for i in 0..8 { v[i] = (int64)i * 37 + h; }
+  for i in 0..40 {
+    h = h * 31 + shape_1(h + i) + shape_2(i * 5) * 3 + shape_3(h ^ i) * 7;
+    h = h * 17 + adder(&v[0], h, i) + adder2(&v[0], h, i) * 5;
+  }
+  return h % 239;
+}

@@ -1,0 +1,97 @@
+import "std/io";
+import "std/mem";
+
+fn fill(p: uint8*, n: int64, seed: int64) {
+  var i: int64 = 0;
+  while (i < n) {
+    p[i] = (uint8)((i * 7 + seed) & 255);
+    i = i + 1;
+  }
+}
+
+fn intact(p: uint8*, n: int64, seed: int64) -> bool {
+  var i: int64 = 0;
+  while (i < n) {
+    if (p[i] != (uint8)((i * 7 + seed) & 255)) {
+      return false;
+    }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn main() -> int32 {
+  var blocks: uint8*[64];
+  var sizes: int64[64];
+  var bad: int32 = 0;
+  var i: int32 = 0;
+  var text: string = "";
+  while (i < 64) {
+    sizes[i] = (int64)(i * 3001 + 17);
+    blocks[i] = (uint8*)malloc(sizes[i]);
+    if (blocks[i] == 0) {
+      println("malloc {sizes[i]} failed");
+      return 100;
+    }
+    fill(blocks[i], sizes[i], (int64)i);
+    text = text + "x";
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 64) {
+    if (!intact(blocks[i], sizes[i], (int64)i)) { bad = bad + 1; }
+    if ((i & 1) == 0) {
+      free((rawptr)blocks[i]);
+      blocks[i] = 0;
+    }
+    i = i + 1;
+  }
+  println("after the first round {bad} blocks were damaged");
+  i = 0;
+  while (i < 64) {
+    if (blocks[i] == 0) {
+      blocks[i] = (uint8*)malloc(sizes[i] * 2);
+      fill(blocks[i], sizes[i] * 2, (int64)(i + 100));
+    }
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 64) {
+    var ok: bool = false;
+    if ((i & 1) == 0) {
+      ok = intact(blocks[i], sizes[i] * 2, (int64)(i + 100));
+    } else {
+      ok = intact(blocks[i], sizes[i], (int64)i);
+    }
+    if (!ok) { bad = bad + 1; }
+    free((rawptr)blocks[i]);
+    i = i + 1;
+  }
+  println("after the second round {bad} blocks were damaged");
+  var big: uint8* = (uint8*)malloc(1000);
+  var size: int64 = 1000;
+  fill(big, size, 5);
+  while (size < 1000000) {
+    big = (uint8*)realloc((rawptr)big, size * 2);
+    if (big == 0 || !intact(big, size, 5)) {
+      println("realloc to {size * 2} lost the block");
+      return 101;
+    }
+    size = size * 2;
+    fill(big, size, 5);
+  }
+  println("realloc reached {size} bytes");
+  free((rawptr)big);
+  var zero: uint8* = (uint8*)calloc(3000, 100);
+  var nonzero: int64 = 0;
+  var k: int64 = 0;
+  while (k < 300000) {
+    if (zero[k] != (uint8)0) { nonzero = nonzero + 1; }
+    k = k + 1;
+  }
+  println("calloc returned {nonzero} bytes that were not zero");
+  free((rawptr)zero);
+  println("text is {text.length} bytes");
+  if (malloc(-1) != 0) { bad = bad + 1; }
+  return bad + (int32)nonzero;
+}

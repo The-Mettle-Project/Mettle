@@ -1,0 +1,71 @@
+import "std/io";
+import "std/fs";
+import "std/dir";
+import "std/file";
+
+fn touch(path: string, text: string) {
+  var fd: int64 = file_open(path, FILE_WRITE | FILE_CREATE | FILE_TRUNCATE);
+  file_write_at(fd, text.chars, (int64)text.length, 0);
+  file_close(fd);
+}
+
+fn main() -> int32 {
+  var st: FsStat;
+  var buf: uint8[512];
+  fs_remove_all("std_fs_tree");
+  println("mkdir_all {fs_mkdir_all("std_fs_tree/a/b", 493)}");
+  println("mkdir again {fs_mkdir("std_fs_tree/a", 493)}");
+  touch("std_fs_tree/a/one.md", "hello");
+  touch("std_fs_tree/a/b/two.md", "second file");
+  touch("std_fs_tree/a/three.txt", "x");
+  var r: int64 = fs_stat("std_fs_tree/a/b/two.md", &st);
+  println("stat {r} kind {st.kind} size {st.size}");
+  println("mode {st.mode & 511} dated {st.mtime_ns > 0}");
+  println("exists {fs_exists("std_fs_tree/a")} {fs_exists("std_fs_tree/z")}");
+  var yes: bool = fs_is_file("std_fs_tree/a/one.md");
+  println("is_dir {fs_is_dir("std_fs_tree/a")} is_file {yes}");
+  println("symlink {fs_symlink("one.md", "std_fs_tree/a/link")}");
+  println("lstat {fs_lstat("std_fs_tree/a/link", &st)} kind {st.kind}");
+  r = fs_stat("std_fs_tree/a/link", &st);
+  println("stat through link {r} size {st.size}");
+  var n: int64 = fs_readlink("std_fs_tree/a/link", &buf[0], 512);
+  println("readlink {n}");
+  var d: FsDir;
+  var e: FsDirEntry;
+  var files: int32 = 0;
+  var dirs: int32 = 0;
+  var links: int32 = 0;
+  println("dir_open {fs_dir_open("std_fs_tree/a", &d)}");
+  while (fs_dir_next(&d, &e) > 0) {
+    if (e.kind == FS_FILE) {
+      files = files + 1;
+    } else if (e.kind == FS_DIR) {
+      dirs = dirs + 1;
+    } else if (e.kind == FS_SYMLINK) {
+      links = links + 1;
+    }
+  }
+  fs_dir_close(&d);
+  println("files {files} dirs {dirs} links {links}");
+  var a: int32 = dir_exists("std_fs_tree".chars);
+  var b: int32 = dir_exists("std_fs_tree/a/one.md".chars);
+  println("dir_exists {a} {b}");
+  a = file_exists("std_fs_tree/a/one.md".chars);
+  b = file_exists("std_fs_tree/a".chars);
+  println("file_exists {a} {b}");
+  println("dir_create {dir_create("std_fs_tree/c".chars)}");
+  var paths: uint8[4096];
+  a = dir_list_md_files("std_fs_tree".chars, (cstring)&paths[0], 4096, 16);
+  println("markdown files {a}");
+  println("getcwd {getcwd((cstring)&buf[0], 512)}");
+  var cwd_len: int64 = fs_getcwd(&buf[0], 512);
+  println("chdir {fs_chdir("std_fs_tree/a")} is_file {fs_is_file("one.md")}");
+  r = fs_chdir("../..");
+  println("chdir back {r} cwd same {fs_getcwd(&buf[0], 512) == cwd_len}");
+  println("rmdir full {fs_rmdir("std_fs_tree/a") < 0}");
+  println("remove {fs_remove("std_fs_tree/a/three.txt")}");
+  r = fs_remove_all("std_fs_tree");
+  println("remove_all {r} gone {fs_exists("std_fs_tree") == false}");
+  println("stat missing {fs_stat("std_fs_tree", &st)}");
+  return 0;
+}

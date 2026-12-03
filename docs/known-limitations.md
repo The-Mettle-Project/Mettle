@@ -56,8 +56,8 @@ elements, unknown field names, and repeated field names are errors.
 actually ran it, and where the evidence stops. The full AArch64 fixture set runs
 on a user-mode emulator, and a smaller set runs on ARM hardware. The suite checks
 PTX and SPIR-V for form and runs neither. Metal kernels have run on an M4 Pro.
-The 16-bit image is proven by its bytes and not by a boot. Read that table before
-quoting any of them.
+The 16-bit image is proven by its bytes and not by a boot. RISC-V code has run
+on emulators. Read that table before quoting any of them.
 
 ## Described calling conventions
 
@@ -587,7 +587,7 @@ system log.
 
 ## Narrow targets
 
-The 16- and 32-bit targets compute in one register's worth of value. A value
+The 16- and 32-bit x86 targets compute in one register's worth of value. A value
 wider than a word -- `int32` in 16-bit code, `int64` or a float in either -- is
 a compile error naming the declaration. A struct or an array is a frame region
 reached by address, so both work; strings do not travel through these targets
@@ -602,10 +602,18 @@ parameters or the interrupt frame alone. `bits 16` and `bits 32` are allowed
 inside a `@naked` function, which is the only place the compiler contributes no
 bytes of its own.
 
-A freestanding target has no runtime, so it emits no runtime checks and refuses
+These targets have no runtime, so they emit no runtime checks and refuse
 `--safe`. `--build` needs a linker and a runtime belonging to the machine being
-built for, so it is refused for a foreign or freestanding target.
-Cross-compiling means emitting the object here and linking it there.
+built for, so it is refused for them. Cross-compiling means emitting the object
+here and linking it there.
+
+## RISC-V
+
+Only a test loader has run a RISC-V shared library or dynamic program. An
+`-O` or `--release` build gives the debugger no locations for locals. Loops
+in shapes other than the ones under [Vectors](riscv.md#vectors) are not
+vectorized.
+[What doesn't work yet](riscv.md#what-doesnt-work-yet) has the full list.
 
 ## Compiler
 

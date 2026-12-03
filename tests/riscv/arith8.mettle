@@ -1,0 +1,43 @@
+@noinline fn s8(v: int8) -> int8 { return v; }
+@noinline fn u8(v: uint8) -> uint8 { return v; }
+@noinline fn mix(h: uint64, v: int64) -> uint64 {
+  return h * 1000003 + (uint64)v;
+}
+
+fn main() -> int64 {
+  var h: uint64 = 17;
+  var a: int8 = s8(100);
+  var b: int8 = s8(-77);
+  var c: int8 = s8(-128);
+  var d: int8 = s8(127);
+  h = mix(h, (int64)(int8)(a + a));
+  h = mix(h, (int64)(int8)(b - a));
+  h = mix(h, (int64)(int8)(a * b));
+  h = mix(h, (int64)(int8)(c - s8(1)));
+  h = mix(h, (int64)(int8)(d + s8(1)));
+  h = mix(h, (int64)(a & b));
+  h = mix(h, (int64)(a | b));
+  h = mix(h, (int64)(a ^ b));
+  h = mix(h, (int64)(int8)(-c));
+  h = mix(h, (int64)(int8)(~b));
+  h = mix(h, (int64)(int8)(b >> 2));
+  h = mix(h, (int64)(int8)(a << 3));
+  if (!(a == b)) { h = mix(h, 3); }
+
+  var x: uint8 = u8(200);
+  var y: uint8 = u8(97);
+  var z: uint8 = u8(255);
+  h = mix(h, (int64)(uint8)(x + y));
+  h = mix(h, (int64)(uint8)(y - x));
+  h = mix(h, (int64)(uint8)(x * y));
+  h = mix(h, (int64)(uint8)(z + u8(1)));
+  h = mix(h, (int64)(x & y));
+  h = mix(h, (int64)(x | y));
+  h = mix(h, (int64)(x ^ y));
+  h = mix(h, (int64)(uint8)(~x));
+  h = mix(h, (int64)(uint8)(x >> 3));
+  h = mix(h, (int64)(uint8)(y << 2));
+  h = mix(h, (int64)(x / y));
+  h = mix(h, (int64)(x % y));
+  return (int64)(h % 251);
+}

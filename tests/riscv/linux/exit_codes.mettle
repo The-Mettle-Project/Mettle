@@ -1,0 +1,38 @@
+import "std/io";
+
+extern fn exit(status: int32) = "exit";
+
+fn digits(text: cstring) -> int32 {
+  var value: int32 = 0;
+  var i: int32 = 0;
+  while (text[i] >= 48 && text[i] <= 57) {
+    value = value * 10 + ((int32)text[i] - 48);
+    i = i + 1;
+  }
+  return value;
+}
+
+@noinline fn leave(status: int32) {
+  println("leaving through exit with {status}");
+  exit(status);
+  println("exit returned");
+}
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  if (argc < 3) {
+    println("usage: exit_codes return|exit|panic <status>");
+    return 2;
+  }
+  var status: int32 = digits(argv[2]);
+  if (argv[1][0] == 101) {
+    leave(status);
+    return 99;
+  }
+  if (argv[1][0] == 112) {
+    println("about to panic");
+    panic("stopping here");
+    return 98;
+  }
+  println("returning {status}");
+  return status;
+}

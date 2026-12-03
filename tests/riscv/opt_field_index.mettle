@@ -1,0 +1,231 @@
+var T8: uint8[1024];
+var T16: uint16[1024];
+var T32: uint32[1024];
+var T64: uint64[1024];
+var SH: volatile int32[32];
+
+fn fill(seed: uint32) {
+  var s: uint32 = seed;
+  for i in 0..1024 {
+    s = s * 1103515245 + 12345;
+    T8[i] = (uint8)(s >> 9);
+    T16[i] = (uint16)(s >> 7);
+    T32[i] = s;
+    T64[i] = ((uint64)s << 29) ^ (uint64)(s * 2654435761);
+  }
+}
+
+@noinline fn lookup(x: uint32) -> uint32 {
+  return T32[(x >> 8) & 0xff];
+}
+
+@noinline fn w32(x: uint32) -> uint64 {
+  var x16: uint32 = x ^ 0x5a5a5a5a;
+  var x32: uint32 = x + 0x01234567;
+  var x64: uint32 = x * 3 + 1;
+  var r: uint64 = (uint64)T8[x & 0xff] + (uint64)T8[(x >> 8) & 0xff];
+  r = r * 3 + (uint64)T8[(x >> 16) & 0xff] + (uint64)T8[x >> 24];
+  r = r * 5 + (uint64)T16[x16 & 0xff] + (uint64)T16[(x16 >> 8) & 0xff];
+  r = r * 7 + (uint64)T16[(x16 >> 16) & 0xff] + (uint64)T16[x16 >> 24];
+  r = r * 9 + (uint64)T32[x32 & 0xff] + (uint64)T32[(x32 >> 8) & 0xff];
+  r = r * 11 + (uint64)T32[(x32 >> 16) & 0xff] + (uint64)T32[x32 >> 24];
+  r = r * 13 + T64[x64 & 0xff] + T64[(x64 >> 8) & 0xff];
+  r = r * 17 + T64[(x64 >> 16) & 0xff] + T64[x64 >> 24];
+  return r;
+}
+
+@noinline fn w32_ref(x: uint32) -> uint64 {
+  var x16: uint32 = x ^ 0x5a5a5a5a;
+  var x32: uint32 = x + 0x01234567;
+  var x64: uint32 = x * 3 + 1;
+  var r: uint64 = (uint64)T8[(x >> SH[0]) & 0xff] + (uint64)T8[(x >> SH[1])
+                                                               & 0xff];
+  r = r * 3 + (uint64)T8[(x >> SH[2]) & 0xff] + (uint64)T8[(x >> SH[3]) & 0xff];
+  r = r * 5 + (uint64)T16[(x16 >> SH[0]) & 0xff] + (uint64)T16[(x16 >> SH[1])
+                                                               & 0xff];
+  r = r * 7 + (uint64)T16[(x16 >> SH[2]) & 0xff] + (uint64)T16[(x16 >> SH[3])
+                                                               & 0xff];
+  r = r * 9 + (uint64)T32[(x32 >> SH[0]) & 0xff] + (uint64)T32[(x32 >> SH[1])
+                                                               & 0xff];
+  r = r * 11 + (uint64)T32[(x32 >> SH[2]) & 0xff] + (uint64)T32[(x32 >> SH[3])
+                                                                & 0xff];
+  r = r * 13 + T64[(x64 >> SH[0]) & 0xff] + T64[(x64 >> SH[1]) & 0xff];
+  r = r * 17 + T64[(x64 >> SH[2]) & 0xff] + T64[(x64 >> SH[3]) & 0xff];
+  return r;
+}
+
+@noinline fn w64(x: uint64) -> uint64 {
+  var r: uint64 = (uint64)T32[x & 0xff] + (uint64)T32[(x >> 8) & 0xff];
+  r = r * 3 + (uint64)T32[(x >> 16) & 0xff] + (uint64)T32[(x >> 24) & 0xff];
+  r = r * 5 + (uint64)T32[(x >> 32) & 0xff] + (uint64)T32[(x >> 40) & 0xff];
+  r = r * 7 + (uint64)T32[(x >> 48) & 0xff] + (uint64)T32[x >> 56];
+  r = r * 9 + T64[(x >> 8) & 0xff] + T64[(x >> 40) & 0xff];
+  r = r * 11 + (uint64)T16[(x >> 24) & 0xff] + (uint64)T8[(x >> 48) & 0xff];
+  return r;
+}
+
+@noinline fn w64_ref(x: uint64) -> uint64 {
+  var r: uint64 = (uint64)T32[(x >> SH[0]) & 0xff] + (uint64)T32[(x >> SH[1])
+                                                                 & 0xff];
+  r = r * 3 + (uint64)T32[(x >> SH[2]) & 0xff] + (uint64)T32[(x >> SH[3])
+                                                             & 0xff];
+  r = r * 5 + (uint64)T32[(x >> SH[4]) & 0xff] + (uint64)T32[(x >> SH[5])
+                                                             & 0xff];
+  r = r * 7 + (uint64)T32[(x >> SH[6]) & 0xff] + (uint64)T32[(x >> SH[7])
+                                                             & 0xff];
+  r = r * 9 + T64[(x >> SH[1]) & 0xff] + T64[(x >> SH[5]) & 0xff];
+  r = r * 11 + (uint64)T16[(x >> SH[3]) & 0xff] + (uint64)T8[(x >> SH[6])
+                                                             & 0xff];
+  return r;
+}
+
+@noinline fn edges(x: uint32) -> uint64 {
+  var r: uint64 = T64[(x >> 1) & 0xff] + T64[(x >> 3) & 0xff];
+  r = r * 3 + (uint64)T32[(x >> 2) & 0xff] + (uint64)T32[(x >> 1) & 0x1ff];
+  r = r * 5 + (uint64)T16[(x >> 1) & 0x3ff] + (uint64)T32[(x >> 9) & 0x3ff];
+  r = r * 7 + T64[(x >> 11) & 0x1ff] + (uint64)T8[(x >> 5) & 0x3ff];
+  r = r * 9 + (uint64)T32[(uint32)(uint8)(x >> 8)] +
+      (uint64)T64[(uint8)(x >> 20)];
+  r = r * 11 + (uint64)T32[(x >> 28) & 0xff] + (uint64)T16[(x >> 27) & 0xff];
+  r = r * 13 + (uint64)(((x >> 28) & 0xfffffffc) << 2) + (uint64)(((x >> 25)
+      & 0xfffffff8) << 1);
+  return r;
+}
+
+@noinline fn edges_ref(x: uint32) -> uint64 {
+  var r: uint64 = T64[(x >> SH[8]) & 0xff] + T64[(x >> SH[9]) & 0xff];
+  r = r * 3 + (uint64)T32[(x >> SH[10]) & 0xff] + (uint64)T32[(x >> SH[8])
+                                                              & 0x1ff];
+  r = r * 5 + (uint64)T16[(x >> SH[8]) & 0x3ff] + (uint64)T32[(x >> SH[11])
+                                                              & 0x3ff];
+  r = r * 7 + T64[(x >> SH[12]) & 0x1ff] + (uint64)T8[(x >> SH[13]) & 0x3ff];
+  r = r * 9 + (uint64)T32[(x >> SH[1]) & 0xff] + (uint64)T64[(x >> SH[14])
+                                                             & 0xff];
+  r = r * 11 + (uint64)T32[(x >> SH[19]) & 0xff] + (uint64)T16[(x >> SH[20])
+                                                               & 0xff];
+  r = r * 13 + (uint64)(((x >> SH[19])
+      & 0xfffffffc) << SH[10]) + (uint64)(((x >> SH[23])
+          & 0xfffffff8) << SH[8]);
+  return r;
+}
+
+@noinline fn twice(x: uint32) -> uint64 {
+  var i: uint32 = (x >> 8) & 0xff;
+  var j: uint32 = (x >> 16) & 0xff;
+  return (uint64)T32[i] * 3 + (uint64)i + T64[j] + (uint64)(j << 5);
+}
+
+@noinline fn twice_ref(x: uint32) -> uint64 {
+  var i: uint32 = (x >> SH[1]) & 0xff;
+  var j: uint32 = (x >> SH[2]) & 0xff;
+  return (uint64)T32[i] * 3 + (uint64)i + T64[j] + (uint64)(j << SH[13]);
+}
+
+@noinline fn signed32(x: int32) -> int64 {
+  var r: int64 = (int64)T32[(x >> 8) & 0xff] + (int64)T64[(x >> 24) & 0xff];
+  r = r * 3 + (int64)T16[(x >> 30) & 0x1] + (int64)T32[(x >> 1) & 0xff];
+  r = r * 5 + (int64)(((x >> 4) & -64) << 2) + (int64)(((x >> 1) & -32) << 3);
+  r = r * 7 + (int64)(((x >> 3) & -8) << 3) + (int64)(((x >> 20) & 0x7f) << 2);
+  return r;
+}
+
+@noinline fn signed32_ref(x: int32) -> int64 {
+  var r: int64 = (int64)T32[(x >> SH[1]) & 0xff] + (int64)T64[(x >> SH[3])
+                                                              & 0xff];
+  r = r * 3 + (int64)T16[(x >> SH[15]) & 0x1] + (int64)T32[(x >> SH[8]) & 0xff];
+  r = r * 5 + (int64)(((x >> SH[16]) & -64) << SH[10]) + (int64)(((x >> SH[8])
+      & -32) << SH[9]);
+  r = r * 7 + (int64)(((x >> SH[9]) & -8) << SH[9]) + (int64)(((x >> SH[14])
+      & 0x7f) << SH[10]);
+  return r;
+}
+
+@noinline fn signed64(x: int64) -> int64 {
+  var r: int64 = (int64)T32[(x >> 40) & 0xff] + (int64)T64[(x >> 56) & 0xff];
+  r = r * 3 + (((x >> 9) & -128) << 3) + (((x >> 2) & 0x1f) << 3);
+  r = r * 5 + (((x >> 33) & 0xff) << 2) + (((x >> 2) & -4) << 2);
+  return r;
+}
+
+@noinline fn signed64_ref(x: int64) -> int64 {
+  var r: int64 = (int64)T32[(x >> SH[5]) & 0xff] + (int64)T64[(x >> SH[7])
+                                                              & 0xff];
+  r = r * 3 + (((x >> SH[11]) & -128) << SH[9]) + (((x >> SH[10])
+                                                    & 0x1f) << SH[9]);
+  r = r * 5 + (((x >> SH[17]) & 0xff) << SH[10]) + (((x >> SH[10])
+                                                     & -4) << SH[10]);
+  return r;
+}
+
+@noinline fn unsigned64(x: uint64) -> uint64 {
+  var r: uint64 = (((x >> 9) & 0xf0) << 3) + (((x >> 1) & 0x7f) << 3);
+  r = r * 3 + (((x >> 36) & 0x1ff) << 2) + (((x >> 2) & 0xff) << 2);
+  r = r * 5 + (((x >> 60) & 0xff) << 2) + (((x >> 58) & 0x7f) << 3);
+  r = r * 7 + (((x >> 60) & 0xfffffffffffffffc) << 2) + (((x >> 57)
+      & 0xfffffffffffffff8) << 1);
+  return r;
+}
+
+@noinline fn unsigned64_ref(x: uint64) -> uint64 {
+  var r: uint64 = (((x >> SH[11]) & 0xf0) << SH[9]) + (((x >> SH[8])
+                                                        & 0x7f) << SH[9]);
+  r = r * 3 + (((x >> SH[18]) & 0x1ff) << SH[10]) + (((x >> SH[10])
+                                                      & 0xff) << SH[10]);
+  r = r * 5 + (((x >> SH[21]) & 0xff) << SH[10]) + (((x >> SH[22])
+                                                     & 0x7f) << SH[9]);
+  r = r * 7 + (((x >> SH[21])
+      & 0xfffffffffffffffc) << SH[10]) + (((x >> SH[24])
+          & 0xfffffffffffffff8) << SH[8]);
+  return r;
+}
+
+fn main() -> int32 {
+  SH[0] = 0;
+  SH[1] = 8;
+  SH[2] = 16;
+  SH[3] = 24;
+  SH[4] = 32;
+  SH[5] = 40;
+  SH[6] = 48;
+  SH[7] = 56;
+  SH[8] = 1;
+  SH[9] = 3;
+  SH[10] = 2;
+  SH[11] = 9;
+  SH[12] = 11;
+  SH[13] = 5;
+  SH[14] = 20;
+  SH[15] = 30;
+  SH[16] = 4;
+  SH[17] = 33;
+  SH[18] = 36;
+  SH[19] = 28;
+  SH[20] = 27;
+  SH[21] = 60;
+  SH[22] = 58;
+  SH[23] = 25;
+  SH[24] = 57;
+  fill(77);
+  var s: uint32 = 0x9e3779b9;
+  var bad: int32 = 0;
+  for k in 0..64 {
+    s = s * 1664525 + 1013904223;
+    var x: uint32 = s;
+    if (k == 0) { x = 0xffffffff; }
+    if (k == 1) { x = 0x80000000; }
+    if (k == 2) { x = 0; }
+    if (k == 3) { x = 0x7fffffff; }
+    var y: uint64 = ((uint64)x << 32) | (uint64)(s * 2246822519);
+    if (k == 4) { y = 0xffffffffffffffff; }
+    if (k == 5) { y = 0x8000000000000000; }
+    if (w32(x) != w32_ref(x)) { bad = 1; }
+    if (w64(y) != w64_ref(y)) { bad = 2; }
+    if (edges(x) != edges_ref(x)) { bad = 3; }
+    if (twice(x) != twice_ref(x)) { bad = 4; }
+    if (signed32((int32)x) != signed32_ref((int32)x)) { bad = 5; }
+    if (signed64((int64)y) != signed64_ref((int64)y)) { bad = 6; }
+    if (unsigned64(y) != unsigned64_ref(y)) { bad = 7; }
+    if (lookup(x) != T32[(x >> SH[1]) & 0xff]) { bad = 8; }
+  }
+  return bad;
+}

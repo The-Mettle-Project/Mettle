@@ -1,0 +1,95 @@
+var TBL: uint32[4][256];
+
+fn lookup4(t: uint32*, a: uint32, b: uint32, c: uint32, d: uint32,
+           k: uint32) -> uint32 {
+  return t[a & 0xff] ^ t[256 + ((b >> 8) & 0xff)] ^ t[512 + ((c >> 16)
+      & 0xff)] ^ t[768 + (d >> 24)] ^ k;
+}
+
+@noinline fn rounds(t: uint32*, keys: uint32*, n: int32,
+                    seed: uint32) -> uint32 {
+  var a: uint32 = seed;
+  var b: uint32 = 2;
+  var c: uint32 = 3;
+  var d: uint32 = 4;
+  for r in 0..n {
+    var k: int32 = (r & 15) * 4;
+    var na: uint32 = lookup4(t, a, b, c, d, keys[k]);
+    var nb: uint32 = lookup4(t, b, c, d, a, keys[k + 1]);
+    var nc: uint32 = lookup4(t, c, d, a, b, keys[k + 2]);
+    var nd: uint32 = lookup4(t, d, a, b, c, keys[k + 3]);
+    a = na;
+    b = nb;
+    c = nc;
+    d = nd;
+  }
+  return a ^ b ^ c ^ d;
+}
+
+@noinline fn offsets(w: uint32*, n: int32) -> uint32 {
+  var h: uint32 = 0;
+  for i in 0..n {
+    h = h * 31 + w[(i - 3) & 15] + w[(i + 5) & 15] + w[i & 15];
+  }
+  return h;
+}
+
+@noinline fn resets(w: uint32*, n: int32) -> uint32 {
+  var h: uint32 = 0;
+  var j: int32 = 0;
+  for i in 0..n {
+    h = h * 17 + w[j & 15];
+    j += 1;
+    if ((h & 7) == 3) { j = (int32)(h >> 9); }
+  }
+  return h + (uint32)j;
+}
+
+@noinline fn strides(w: uint32*, n: int32, step: int32) -> uint32 {
+  var h: uint32 = 0;
+  var j: int32 = 0;
+  for i in 0..n {
+    h = h * 13 + w[j & 15];
+    j += step;
+  }
+  return h;
+}
+
+fn by_hand(w: uint32*, n: int32) -> uint32 {
+  var h: uint32 = 0;
+  for i in 0..n {
+    var a: int32 = (i - 3) % 16;
+    if (a < 0) { a += 16; }
+    h = h * 31 + w[a] + w[(i + 5) % 16] + w[i % 16];
+  }
+  return h;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var s: uint32 = (uint32)argc;
+  for i in 0..4 {
+    for j in 0..256 {
+      s = s * 1103515245 + 12345;
+      TBL[i][j] = s;
+    }
+  }
+  var keys: uint32[64];
+  for i in 0..64 {
+    s = s * 1103515245 + 12345;
+    keys[i] = s;
+  }
+  var w: uint32[16];
+  for i in 0..16 {
+    s = s * 1103515245 + 12345;
+    w[i] = s;
+  }
+  var h: uint32 = 0;
+  for n in 0..5 { h = h * 33 + rounds(&TBL[0][0], &keys[0], n, s); }
+  h = h * 33 + rounds(&TBL[0][0], &keys[0], 300, s);
+  for n in 0..40 {
+    if (offsets(&w[0], n) != by_hand(&w[0], n)) { return 200; }
+    h = h * 33 + offsets(&w[0], n) + resets(&w[0], n) + strides(&w[0], n, n
+                                                                - 7);
+  }
+  return (int64)(h % 251);
+}

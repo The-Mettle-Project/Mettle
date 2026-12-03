@@ -1,0 +1,187 @@
+@noinline fn around(grid: uint8*, y: int32, x: int32) -> int32 {
+  var n: int32 = 0;
+  for dy in 0..3 {
+    for dx in 0..3 {
+      if (dy != 1 || dx != 1) { n += (int32)grid[(y + dy) * 8 + x + dx]; }
+    }
+  }
+  return n;
+}
+
+@noinline fn scale8(d: int32*, a: int32*, k: int32) -> int32 {
+  for i in 0..8 { d[i] = a[i] * k + d[i]; }
+  return d[0] + d[7] * 3;
+}
+
+@noinline fn corners(g: int32*) -> int32 {
+  var s: int32 = 0;
+  for r in 0..4 {
+    for c in 0..4 {
+      if (r == 0 || r == 3) {
+        if (c == 0 || c == 3) {
+          s += g[r * 4 + c] * (r + 1) + c;
+        }
+      }
+      if (r == c) { s ^= g[r * 4 + c]; }
+    }
+  }
+  return s;
+}
+
+@noinline fn downward(a: int32*) -> int32 {
+  var s: int32 = 0;
+  var i: int32 = 5;
+  while (i > 0) {
+    if (i != 3) {
+      s = s * 7 + a[i];
+    }
+    i -= 1;
+  }
+  return s * 10 + i;
+}
+
+@noinline fn compared_only(a: int32*, n: int32) -> int32 {
+  var s: int32 = 0;
+  for r in 0..n {
+    for k in 0..4 {
+      if (k < 2) {
+        s += a[r & 7];
+      } else {
+        s -= 1;
+      }
+    }
+  }
+  return s;
+}
+
+@noinline fn by_argument(a: int32*, n: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n { if (i != 2) { s += a[i]; } }
+  return s;
+}
+
+@noinline fn mixed(a: int32*) -> int32 {
+  var s: int32 = 0;
+  for i in 0..4 {
+    for j in 0..3 {
+      if (a[i * 3 + j] > 0 || j == 1) { s += a[i * 3 + j] + i; }
+      if ((uint32)(j - 2) < 2 && i != 2) { s ^= 5 + j; }
+      if (i == 3 && a[j] < 0) {
+        s -= j;
+      } else {
+        s += 1;
+      }
+    }
+  }
+  return s;
+}
+
+@noinline fn joined(a: int32*) -> int32 {
+  var s: int32 = 0;
+  for i in 0..5 {
+    var t: int32 = 1;
+    var u: int32 = 3;
+    if (a[i] > 0) {
+      t = 2;
+      s += a[i];
+      a[i] = 0 - a[i];
+    }
+    if (t == 2) {
+      s += i + 10;
+    } else {
+      s -= 1;
+    }
+    if (a[i + 5] > 100) {
+      u = 3;
+      s += 1;
+      a[i + 5] = 7;
+    }
+    if (u == 3) { s += 2; }
+    if (i == 2) { t = 9; }
+    s += t;
+  }
+  return s;
+}
+
+@noinline fn then_loop(a: int32*, n: int32) -> int32 {
+  var s: int32 = 0;
+  var k: int32 = 5;
+  var m: int32 = n;
+  for i in 0..3 { if (i != 1) { s += a[i] * (i + 2); } }
+  while (m > 0) {
+    if (k == 5) {
+      s += 7;
+    } else {
+      s += a[m & 7];
+    }
+    k = k + (m & 1);
+    m -= 1;
+  }
+  return s * 4 + k;
+}
+
+@noinline fn skips(a: int32*) -> int32 {
+  var s: int32 = 0;
+  var t: int32 = 4;
+  for i in 0..4 {
+    s = s * 3 + t;
+    t = 1;
+    if (i == 0 || a[i] > 600) {
+      s += 11;
+      continue;
+    }
+    t = 2;
+    if (i == 3 || a[i] < -600) {
+      s -= 5;
+      continue;
+    }
+    t = 3;
+    if (i != 2) { s += i * 7; }
+  }
+  return s * 8 + t;
+}
+
+@noinline fn unsigned_tests(a: int32*) -> int32 {
+  var s: int32 = 0;
+  for i in 0..6 {
+    var near: bool = (uint32)(i - 2) < 3;
+    var low: bool = (uint32)i < (uint32)(i - 4);
+    s = s * 5 + (int32)near * 3 + (int32)low * 7 + a[i];
+  }
+  return s;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var grid: uint8[64];
+  var a: int32[16];
+  var d: int32[8];
+  var seed: uint32 = (uint32)argc * 22695477 + 1;
+  for i in 0..64 {
+    seed = seed * 1103515245 + 12345;
+    grid[i] = (uint8)(seed >> 16);
+  }
+  for i in 0..16 {
+    seed = seed * 1103515245 + 12345;
+    a[i] = (int32)((seed >> 14) & 4095) - 2000;
+  }
+  for i in 0..8 { d[i] = i * 3 - argc; }
+  var h: int64 = 0;
+  for y in 0..5 {
+    for x in 0..5 { h = (h * 31 + (int64)around(&grid[0], y, x)) % 1000000007; }
+    h = h * 31 + (int64)scale8(&d[0], &a[y], y - 2);
+    h = h * 31 + (int64)compared_only(&a[0], y + 3) + (int64)by_argument(&a[0],
+                                                                         y + 1);
+  }
+  h = h * 31 + (int64)corners(&a[0]) + (int64)downward(&a[4]) * 3;
+  var b: int32[16];
+  for i in 0..16 { b[i] = a[i] / 3 + i * 40 - 300; }
+  h = (h * 31 + (int64)mixed(&a[0])) % 1000000007;
+  h = (h * 31 + (int64)joined(&b[0])) % 1000000007;
+  h = (h * 31 + (int64)joined(&b[3])) % 1000000007;
+  for n in 0..9 { h = (h * 7 + (int64)then_loop(&a[n & 3], n)) % 1000000007; }
+  for n in 0..10 {
+    h = (h * 7 + (int64)skips(&a[n])
+         + (int64)unsigned_tests(&b[n])) % 1000000007;
+  }
+  return ((h % 251) + 251) % 251;
+}

@@ -274,6 +274,16 @@ jobs:
       - name: Native ELF backend tests
         run: bash tools/test-elf-native.sh
 
+      - name: Install QEMU for the RISC-V cases
+        run: |
+          sudo apt-get update
+          if apt-cache show qemu-system-riscv >/dev/null 2>&1; then
+            system=qemu-system-riscv
+          else
+            system=qemu-system-misc
+          fi
+          sudo apt-get install -y "$system" qemu-user
+
       # The same tests/run_tests.ps1 the Windows job gates on. PowerShell Core
       # is preinstalled on ubuntu-latest, so Linux and Windows assert against
       # one case table and a test added for either lands on both.
@@ -299,6 +309,36 @@ jobs:
           path: /tmp/Mettle-test-artifacts*/**
           if-no-files-found: ignore
           retention-days: 7
+
+  riscv:
+    name: RISC-V (linux qemu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install QEMU and a RISC-V C compiler
+        run: |
+          sudo apt-get update
+          if apt-cache show qemu-system-riscv >/dev/null 2>&1; then
+            system=qemu-system-riscv
+          else
+            system=qemu-system-misc
+          fi
+          sudo apt-get install -y "$system" qemu-user gcc-riscv64-linux-gnu
+
+      - name: Show toolchain versions
+        run: |
+          qemu-system-riscv32 --version
+          qemu-system-riscv64 --version
+          qemu-riscv64 --version
+          riscv64-linux-gnu-gcc --version
+
+      - name: Build compiler
+        run: make -j"$(nproc)"
+
+      - name: RISC-V encoder, emitter, fixtures and board images
+        run: METTLE_TEST_JOBS="$(nproc)" bash tools/test-riscv.sh
 
   # Native AArch64 gate for the DGX Spark toolchain path: compiler bootstrap,
   # relocatable host objects and external linking, the 11-argument CUDA launch

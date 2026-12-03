@@ -66,8 +66,14 @@ typedef struct {
 
 static RwRule g_rules[RW_MAX_RULES];
 static size_t g_rule_count = 0;
-static IRProgram *g_program = NULL;
+static MTLC_THREAD_LOCAL IRProgram *g_program = NULL;
 static int g_failed = 0;
+
+void ir_user_rewrite_forget_program(const IRProgram *program) {
+  if (g_program == program) {
+    g_program = NULL;
+  }
+}
 static unsigned long g_serial = 0;
 
 static void rw_report_error(const IRFunction *fn, const char *format, ...) {

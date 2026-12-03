@@ -1,0 +1,323 @@
+struct B1 { a: uint8[1]; }
+struct B3 { a: uint8[3]; }
+struct B5 { a: uint8[5]; }
+struct B7 { a: uint8[7]; }
+struct B9 { a: uint8[9]; }
+struct B13 { a: uint8[13]; }
+struct B31 { a: uint8[31]; }
+struct B33 { a: uint8[33]; }
+struct B69 { a: uint8[69]; }
+struct B70 { a: uint8[70]; }
+
+struct H6 {
+  x: int16;
+  a: uint8[3];
+}
+
+struct W12 {
+  x: int32;
+  a: uint8[7];
+}
+
+struct D24 {
+  x: int64;
+  a: uint8[9];
+}
+
+struct Big {
+  head: int64;
+  mid: uint8[3000];
+  tail: int64;
+}
+
+struct Rec {
+  a: int32;
+  b: int64;
+  c: uint8[13];
+  d: int16;
+}
+
+var g1: B1[11];
+var g3: B3[11];
+var g5: B5[11];
+var g7: B7[11];
+var g9: B9[11];
+var g13: B13[11];
+var g31: B31[11];
+var g33: B33[11];
+var g69: B69[11];
+var g70: B70[11];
+var gh: H6[11];
+var gw: W12[11];
+var gd: D24[11];
+
+fn mix(h: uint64, v: uint64) -> uint64 {
+  return (h ^ v) * 1099511628211;
+}
+
+fn sum_bytes(p: uint8*, n: int64, h: uint64) -> uint64 {
+  var i: int64 = 0;
+  var out: uint64 = h;
+  while (i < n) {
+    out = mix(out, (uint64)p[i] + (uint64)i * 3);
+    i = i + 1;
+  }
+  return out;
+}
+
+fn pattern(p: uint8*, n: int64, seed: int64) {
+  var i: int64 = 0;
+  while (i < n) {
+    p[i] = (uint8)((i * 131 + seed * 17 + 7) & 255);
+    i = i + 1;
+  }
+}
+
+@noinline fn dirty(seed: int64) -> int64 {
+  var scratch: int64[600];
+  var i: int32 = 0;
+  while (i < 600) {
+    scratch[i] = seed * 7919 - (int64)i * 104729 - 1;
+    i = i + 1;
+  }
+  return scratch[(seed & 511)] + scratch[599];
+}
+
+@noinline fn one_field(k: int64) -> uint64 {
+  var r: Rec;
+  r.b = k;
+  return sum_bytes((uint8*)&r, (int64)sizeof(Rec), (uint64)r.a + (uint64)r.d);
+}
+
+@noinline fn field_then_read(k: int32) -> uint64 {
+  var r: Rec;
+  r.c[3] = (uint8)k;
+  r.a = k * 5;
+  var s: uint64 = (uint64)r.b * 7 + (uint64)r.d * 11 + (uint64)r.c[2];
+  return s + (uint64)r.c[3] + (uint64)r.a + (uint64)r.c[12];
+}
+
+@noinline fn big_head_tail(k: int64) -> uint64 {
+  var b: Big;
+  b.head = k;
+  b.tail = k * 3;
+  var i: int32 = 0;
+  var s: uint64 = 0;
+  while (i < 3000) {
+    s = s * 3 + (uint64)b.mid[i];
+    i = i + 7;
+  }
+  return s + (uint64)b.head + (uint64)b.tail + (uint64)b.mid[2999];
+}
+
+@noinline fn big_partial(k: int32) -> uint64 {
+  var b: Big;
+  var i: int32 = 0;
+  while (i < 1500) {
+    b.mid[i] = (uint8)(i + k);
+    i = i + 1;
+  }
+  var s: uint64 = (uint64)b.head;
+  i = 0;
+  while (i < 3000) {
+    s = s * 5 + (uint64)b.mid[i];
+    i = i + 1;
+  }
+  return s + (uint64)b.tail;
+}
+
+@noinline fn read_before_write(k: int32) -> uint64 {
+  var a: int32[24];
+  var s: uint64 = 0;
+  var turn: int32 = 0;
+  while (turn < 3) {
+    var i: int32 = 0;
+    while (i < 24) {
+      s = s * 3 + (uint64)a[i];
+      a[i] = i * k + turn;
+      i = i + 1;
+    }
+    turn = turn + 1;
+  }
+  return s;
+}
+
+@noinline fn fresh_each_turn(k: int32) -> uint64 {
+  var s: uint64 = 0;
+  var turn: int32 = 0;
+  while (turn < 4) {
+    var a: int32[24];
+    s = s * 7 + (uint64)a[(turn * 5 + k) % 24];
+    var i: int32 = 0;
+    while (i < 12 + turn) {
+      a[i] = i + k + 1;
+      i = i + 1;
+    }
+    s = s * 3 + (uint64)a[11 + turn] + (uint64)a[23];
+    turn = turn + 1;
+  }
+  return s;
+}
+
+@noinline fn peek(p: uint8*, n: int64) -> uint64 {
+  return sum_bytes(p, n, 17);
+}
+
+@noinline fn escapes(k: int32) -> uint64 {
+  var r: Rec;
+  var a: uint8[50];
+  a[0] = (uint8)k;
+  r.a = k;
+  return peek(&a[0], 50) * 3 + peek((uint8*)&r, (int64)sizeof(Rec));
+}
+
+@noinline fn copies_global(k: int32) -> uint64 {
+  pattern((uint8*)&g1[0], 11 * (int64)sizeof(B1), k);
+  pattern((uint8*)&g3[0], 11 * (int64)sizeof(B3), k);
+  pattern((uint8*)&g5[0], 11 * (int64)sizeof(B5), k);
+  pattern((uint8*)&g7[0], 11 * (int64)sizeof(B7), k);
+  pattern((uint8*)&g9[0], 11 * (int64)sizeof(B9), k);
+  pattern((uint8*)&g13[0], 11 * (int64)sizeof(B13), k);
+  pattern((uint8*)&g31[0], 11 * (int64)sizeof(B31), k);
+  pattern((uint8*)&g33[0], 11 * (int64)sizeof(B33), k);
+  pattern((uint8*)&g69[0], 11 * (int64)sizeof(B69), k);
+  pattern((uint8*)&g70[0], 11 * (int64)sizeof(B70), k);
+  pattern((uint8*)&gh[0], 11 * (int64)sizeof(H6), k);
+  pattern((uint8*)&gw[0], 11 * (int64)sizeof(W12), k);
+  pattern((uint8*)&gd[0], 11 * (int64)sizeof(D24), k);
+  var i: int32 = 0;
+  while (i < 11) {
+    if ((i + k) % 3 != 0) {
+      var t1: B1;
+      g1[i] = t1;
+      var t3: B3;
+      g3[i] = t3;
+      var t5: B5;
+      g5[i] = t5;
+      var t7: B7;
+      g7[i] = t7;
+      var t9: B9;
+      g9[i] = t9;
+      var t13: B13;
+      g13[i] = t13;
+      var t31: B31;
+      g31[i] = t31;
+      var t33: B33;
+      g33[i] = t33;
+      var t69: B69;
+      g69[i] = t69;
+      g69[i].a[1] = (uint8)(i + 1);
+      var t70: B70;
+      g70[i] = t70;
+      var th: H6;
+      gh[i] = th;
+      var tw: W12;
+      gw[i] = tw;
+      var td: D24;
+      gd[i] = td;
+    }
+    i = i + 1;
+  }
+  var h: uint64 = sum_bytes((uint8*)&g1[0], 11 * (int64)sizeof(B1), 1);
+  h = sum_bytes((uint8*)&g3[0], 11 * (int64)sizeof(B3), h);
+  h = sum_bytes((uint8*)&g5[0], 11 * (int64)sizeof(B5), h);
+  h = sum_bytes((uint8*)&g7[0], 11 * (int64)sizeof(B7), h);
+  h = sum_bytes((uint8*)&g9[0], 11 * (int64)sizeof(B9), h);
+  h = sum_bytes((uint8*)&g13[0], 11 * (int64)sizeof(B13), h);
+  h = sum_bytes((uint8*)&g31[0], 11 * (int64)sizeof(B31), h);
+  h = sum_bytes((uint8*)&g33[0], 11 * (int64)sizeof(B33), h);
+  h = sum_bytes((uint8*)&g69[0], 11 * (int64)sizeof(B69), h);
+  h = sum_bytes((uint8*)&g70[0], 11 * (int64)sizeof(B70), h);
+  h = sum_bytes((uint8*)&gh[0], 11 * (int64)sizeof(H6), h);
+  h = sum_bytes((uint8*)&gw[0], 11 * (int64)sizeof(W12), h);
+  return sum_bytes((uint8*)&gd[0], 11 * (int64)sizeof(D24), h);
+}
+
+@noinline fn copies_local(k: int32) -> uint64 {
+  var l7: B7[9];
+  var l33: B33[9];
+  var lw: W12[9];
+  var i: int32 = 0;
+  while (i < 9) {
+    l7[i].a[(i + k) % 7] = (uint8)(i * 3 + 1);
+    l33[i].a[(i + k) % 33] = (uint8)(i * 5 + 1);
+    lw[i].x = i + k;
+    lw[i].a[6] = (uint8)i;
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 9) {
+    if ((i * k) % 4 != 1) {
+      var t7: B7;
+      l7[i] = t7;
+      var t33: B33;
+      t33.a[i] = (uint8)k;
+      l33[i] = t33;
+      var tw: W12;
+      lw[i] = tw;
+    }
+    i = i + 1;
+  }
+  var h: uint64 = sum_bytes((uint8*)&l7[0], 9 * (int64)sizeof(B7), 5);
+  h = sum_bytes((uint8*)&l33[0], 9 * (int64)sizeof(B33), h);
+  return sum_bytes((uint8*)&lw[0], 9 * (int64)sizeof(W12), h);
+}
+
+@noinline fn copy_after_write(k: int32) -> uint64 {
+  var dst: Rec[3];
+  pattern((uint8*)&dst[0], 3 * (int64)sizeof(Rec), k);
+  var t: Rec;
+  t.d = (int16)k;
+  dst[1] = t;
+  var u: Rec;
+  dst[2] = u;
+  u.a = 9;
+  dst[0] = u;
+  return sum_bytes((uint8*)&dst[0], 3 * (int64)sizeof(Rec), 3);
+}
+
+@noinline fn fill_sizes(k: int32) -> uint64 {
+  var buf: uint8[4096];
+  var h: uint64 = 11;
+  var n: int64 = 1;
+  while (n <= 70) {
+    pattern(&buf[0], 96, n + (int64)k);
+    var j: int64 = 0;
+    while (j < n) {
+      buf[8 + j] = 0;
+      j = j + 1;
+    }
+    h = sum_bytes(&buf[0], 96, h);
+    n = n + 1;
+  }
+  return h + (uint64)buf[4095] + (uint64)buf[2000];
+}
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  var noise: int64 = dirty(3);
+  var h: uint64 = one_field((int64)argc + 4);
+  noise = noise + dirty(5);
+  h = mix(h, field_then_read(argc + 2));
+  noise = noise + dirty(7);
+  h = mix(h, big_head_tail((int64)argc));
+  noise = noise + dirty(9);
+  h = mix(h, big_partial(argc));
+  noise = noise + dirty(11);
+  h = mix(h, read_before_write(argc + 1));
+  noise = noise + dirty(13);
+  h = mix(h, fresh_each_turn(argc));
+  noise = noise + dirty(15);
+  h = mix(h, escapes(argc + 6));
+  noise = noise + dirty(17);
+  h = mix(h, copies_global(argc));
+  noise = noise + dirty(19);
+  h = mix(h, copies_local(argc + 2));
+  noise = noise + dirty(21);
+  h = mix(h, copy_after_write(argc + 8));
+  noise = noise + dirty(23);
+  h = mix(h, fill_sizes(argc));
+  if (noise == 0) {
+    h = h + 1;
+  }
+  return (int32)(h % 251);
+}

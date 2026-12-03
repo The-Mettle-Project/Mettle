@@ -1,0 +1,36 @@
+import "std/io";
+
+struct Node {
+  value: int32;
+  next: Node*;
+}
+
+var g_a: Node;
+var g_b: Node;
+var g_c: Node;
+var g_steps: volatile int32 = 3;
+
+fn total(head: Node*, steps: int32) -> int32 {
+  var s: int32 = 0;
+  var p: Node* = head;
+  var i: int32 = 0;
+  while (i < steps) {
+    s = s + p->value;
+    p = p->next;
+    i = i + 1;
+  }
+  return s;
+}
+
+fn main() -> int32 {
+  g_a.value = 1;
+  g_a.next = &g_b;
+  g_b.value = 20;
+  g_b.next = &g_c;
+  g_c.value = 300;
+  g_c.next = (Node*)0;
+  println("total {total(&g_a, g_steps)}");
+  g_steps = 4;
+  println("total {total(&g_a, g_steps)}");
+  return 0;
+}

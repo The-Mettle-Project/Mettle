@@ -1,0 +1,10 @@
+var g_base_calls: int64 = 0;
+
+export fn base_mul(a: int64, b: int64) -> int64 {
+  g_base_calls = g_base_calls + 1;
+  return a * b + 1;
+}
+
+export fn base_calls() -> int64 {
+  return g_base_calls;
+}

@@ -234,7 +234,15 @@ typedef struct {
   const char *expansion_note;
   const char *effect_signature;
   int c_variadic_fixed;
+  unsigned inline_site;
 } IRInstruction;
+
+typedef struct {
+  unsigned parent;
+  char *callee;
+  char *prefix;
+  SourceLocation call;
+} IRInlineSite;
 
 enum {
   IR_UNIFORM_MARK_NONE = 0,
@@ -252,6 +260,7 @@ enum {
 MtlcIntrinsic ir_intrinsic_from_name(const char *name);
 const char *ir_gpu_only_construct_name(IROpcode op);
 const char *ir_intrinsic_name(MtlcIntrinsic intrinsic);
+int ir_type_crosses_calls_in_memory(const MtlcType *type);
 int ir_intrinsic_arity(MtlcIntrinsic intrinsic);
 int ir_intrinsic_is_atomic(MtlcIntrinsic intrinsic);
 int ir_intrinsic_is_compare_exchange(MtlcIntrinsic intrinsic);
@@ -373,6 +382,9 @@ typedef struct {
   int kernel_threads_per_item;
   int kernel_needs;
   char kernel_needs_variant;
+  char *alternative_of;
+  char **debug_aliases;
+  size_t debug_alias_count;
 } IRFunction;
 
 typedef struct {
@@ -390,6 +402,12 @@ typedef struct {
   char *name;
   MtlcType *type;
 } IRTypeEntry;
+
+typedef struct {
+  char *function;
+  char *name;
+  const MtlcType *type;
+} IRSourceType;
 
 typedef enum {
   IR_MODSYM_FUNCTION,
@@ -434,9 +452,11 @@ typedef struct {
   size_t param_count;
   int is_c_variadic;
   void *codegen_view;
+  const char *source_file;
 } IRModuleSymbol;
 
 int ir_inline_asm_binds_symbol(const char *assembly_text, const char *name);
+int ir_inline_asm_names_symbol(const char *text, const char *name);
 
 typedef struct {
   char name[128];
@@ -473,7 +493,13 @@ typedef struct {
   int alias_globals_computed;
   int dead_functions_eliminated;
   size_t next_inline_id;
+  IRSourceType *source_types;
+  size_t source_type_count;
 } IRProgram;
+int ir_program_extern_binds(const IRProgram *program, const char *name);
+const MtlcType *ir_program_source_type(const IRProgram *program,
+                                       const char *function, const char *name,
+                                       const MtlcType *type);
 
 typedef struct {
   size_t *order;
@@ -522,6 +548,15 @@ enum {
   IR_EFFECT_CLAUSE_REQUIRES = 2,
   IR_EFFECT_CLAUSE_PROVIDES = 3
 };
+void ir_inline_sites_enable(int on);
+int ir_inline_sites_enabled(void);
+unsigned ir_inline_site_add(unsigned parent, const char *callee,
+                            const char *prefix, SourceLocation call);
+const IRInlineSite *ir_inline_site(unsigned id);
+int ir_function_add_debug_alias(IRFunction *function, const char *temp,
+                                const char *source);
+const char *ir_function_debug_alias(const IRFunction *function,
+                                    const char *temp);
 int ir_function_set_effects(IRFunction *function, int clause,
                             const char *const *names, size_t count);
 int ir_program_register_scalar_pointer_types(IRProgram *program);
@@ -616,6 +651,12 @@ size_t ir_value_unnumbered_count(void);
 int ir_program_global_address_taken(IRProgram *program, const char *name);
 IRProgram *ir_program_create(void);
 void ir_program_destroy(IRProgram *program);
+typedef void (*IRForgetProgramHook)(const IRProgram *program);
+typedef void (*IRForgetFunctionHook)(const IRFunction *function);
+typedef size_t (*IRPointerBytesSource)(void);
+void ir_set_forget_hooks(IRForgetProgramHook program,
+                         IRForgetFunctionHook function);
+void ir_set_pointer_bytes_source(IRPointerBytesSource source);
 int ir_program_add_function(IRProgram *program, IRFunction *function);
 
 int ir_program_register_type(IRProgram *program, const char *name,
@@ -653,6 +694,7 @@ int ir_instruction_dump(const IRInstruction *instruction,
                         char *buffer, size_t capacity);
 
 int ir_program_route_to_native_heap(IRProgram *program);
+int ir_program_route_to_heap(IRProgram *program, int by_link_name);
 
 int ir_program_lower_gpu_launches(IRProgram *program);
 int ir_gpu_launch_is_indirect(const IRInstruction *instruction);

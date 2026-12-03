@@ -1,0 +1,21 @@
+import "std/fenv";
+
+@noinline fn part_div(a: float64, b: float64) -> float64 {
+  return a / b;
+}
+
+export fn part_flags_after_divide() -> uint32 {
+  fe_clear(FE_ALL_EXCEPT);
+  var q: float64 = part_div(1.0, 0.0);
+  if (q < 0.0) {
+    return 99;
+  }
+  return fe_flags();
+}
+
+export fn part_third(mode: uint32) -> int64 {
+  fe_set_round(mode);
+  var t: float64 = part_div(1.0, 3.0);
+  fe_set_round(FE_TONEAREST);
+  return __mtl_f64_bits(t);
+}

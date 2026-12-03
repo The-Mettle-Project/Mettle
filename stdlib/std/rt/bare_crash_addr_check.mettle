@@ -1,0 +1,53 @@
+@naked export fn mettle_crash_panic(message: rawptr, length: uint64) {
+  asm {
+    addi a0, ra, -1
+    li a1, 256
+    mv a2, sp
+    mv a3, ra
+    j mettle_crash_addr_report
+  }
+}
+
+@naked export fn mettle_crash_trap_ex(kind: uint32, message: cstring,
+                                      first: uint64, second: uint64) {
+  asm {
+    addi a0, ra, -1
+    li a1, 259
+    mv a2, sp
+    mv a3, ra
+    j mettle_crash_addr_report
+  }
+}
+
+@naked export fn mettle_check_null() {
+  asm {
+    addi a0, t0, -4
+    li a1, 257
+    mv a2, sp
+    mv a3, ra
+    j mettle_crash_addr_report
+  }
+}
+
+@naked export fn mettle_check_bounds() {
+  asm {
+    addi a0, t0, -4
+    li a1, 258
+    mv a2, sp
+    mv a3, ra
+    j mettle_crash_addr_report
+  }
+}
+
+@naked export fn mettle_check_divide() {
+  asm {
+    addi a0, t0, -4
+    li a1, 260
+    mv a2, sp
+    mv a3, ra
+    j mettle_crash_addr_report
+  }
+}
+
+export fn mettle_crash_from_trap() {
+}

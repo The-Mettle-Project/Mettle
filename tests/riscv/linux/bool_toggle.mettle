@@ -1,0 +1,37 @@
+import "std/io";
+
+fn count(limit: int32) -> int32 {
+  var on: bool = false;
+  var hits: int32 = 0;
+  var turns: int32 = 0;
+  while (true) {
+    on = !on;
+    turns = turns + 1;
+    if (on) {
+      hits = hits + 1;
+    }
+    if (turns >= limit) {
+      break;
+    }
+  }
+  return hits;
+}
+
+fn last(limit: int32) -> bool {
+  var on: bool = false;
+  var i: int32 = 0;
+  while (i < limit) {
+    on = !on;
+    if (!on) {
+      i = i + 1;
+    }
+    i = i + 1;
+  }
+  return on;
+}
+
+fn main() -> int32 {
+  println("{count(7)} {count(10)} {count(1)}");
+  println("{last(7)} {last(8)} {last(0)}");
+  return 0;
+}

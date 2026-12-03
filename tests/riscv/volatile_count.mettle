@@ -1,0 +1,125 @@
+import "std/io";
+
+var g_loads: volatile int32 = 0;
+var g_stores: volatile int32 = 0;
+var g_other: volatile int32 = 0;
+
+@interrupt fn on_fault() {
+  var cause: int32 = 0;
+  asm {
+    csrr t0, mcause
+    andi t0, t0, 1023
+    sw t0, {cause}
+    csrr t0, mepc
+    lbu t1, 0(t0)
+    andi t1, t1, 3
+    addi t1, t1, 1
+    srli t1, t1, 2
+    slli t1, t1, 1
+    add t0, t0, t1
+    addi t0, t0, 2
+    csrw mepc, t0
+  }
+  if (cause == 5) {
+    g_loads = g_loads + 1;
+  } else if (cause == 7) {
+    g_stores = g_stores + 1;
+  } else {
+    g_other = g_other + 1;
+  }
+}
+
+fn read_twice(p: volatile int32*) -> int32 {
+  var first: int32 = *p;
+  var second: int32 = *p;
+  return first - second;
+}
+
+fn read_once(p: volatile int32*) -> int32 {
+  return *p;
+}
+
+fn write_then_read(p: volatile int32*, v: int32) -> int32 {
+  *p = v;
+  return *p;
+}
+
+fn report(what: string, loads0: int32, stores0: int32) {
+  var loads: int32 = g_loads - loads0;
+  var stores: int32 = g_stores - stores0;
+  println("{what}: loads {loads} stores {stores}");
+}
+
+fn main() -> int32 {
+  var uart: volatile uint8* = (volatile uint8*)0x10000000;
+  var bad: volatile int32* = (volatile int32*)0x10;
+  var l: int32 = 0;
+  var s: int32 = 0;
+  var i: int32 = 0;
+  var sum: int32 = 0;
+
+  *uart = (uint8)65;
+  *uart = (uint8)65;
+  *uart = (uint8)65;
+  *uart = (uint8)10;
+
+  asm {
+    la t0, on_fault
+    csrw mtvec, t0
+  }
+
+  l = g_loads;
+  s = g_stores;
+  var a: int32 = *bad;
+  var b: int32 = *bad;
+  report("two loads", l, s);
+
+  l = g_loads;
+  s = g_stores;
+  while (i < 10) {
+    sum = sum + *bad;
+    i = i + 1;
+  }
+  report("loop", l, s);
+
+  l = g_loads;
+  s = g_stores;
+  *bad = 1;
+  *bad = 1;
+  *bad = 1;
+  report("three stores", l, s);
+
+  l = g_loads;
+  s = g_stores;
+  *bad = 5;
+  var c: int32 = *bad;
+  report("store then load", l, s);
+
+  l = g_loads;
+  s = g_stores;
+  *bad = *bad + 1;
+  report("increment", l, s);
+
+  l = g_loads;
+  s = g_stores;
+  sum = sum + read_twice(bad);
+  report("copied two loads", l, s);
+
+  l = g_loads;
+  s = g_stores;
+  i = 0;
+  while (i < 7) {
+    sum = sum ^ read_once(bad);
+    i = i + 1;
+  }
+  report("copied loop", l, s);
+
+  l = g_loads;
+  s = g_stores;
+  sum = sum + write_then_read(bad, 9);
+  report("copied store then load", l, s);
+
+  var other: int32 = g_other;
+  println("other traps {other}");
+  return 0;
+}

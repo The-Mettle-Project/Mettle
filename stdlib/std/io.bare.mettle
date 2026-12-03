@@ -1,0 +1,99 @@
+extern fn mettle_board_putc(byte: uint8) = "mettle_board_putc";
+extern fn mettle_bare_stdout() -> cstring = "mettle_bare_stdout";
+extern fn mettle_bare_stderr() -> cstring = "mettle_bare_stderr";
+extern fn mettle_bare_fwrite(buf: cstring, size: int64, count: int64,
+                             fp: cstring) -> int64 = "mettle_bare_fwrite";
+extern fn mettle_bare_fputs(s: cstring,
+                            fp: cstring) -> int32 = "mettle_bare_fputs";
+extern fn mettle_bare_fflush(fp: cstring) -> int32 = "mettle_bare_fflush";
+export extern fn fopen(filename: cstring, mode: cstring) -> cstring =
+    "mettle_bare_absent_files";
+export extern fn fclose(fp: cstring) -> int32 = "mettle_bare_absent_files";
+export extern fn fread(buf: cstring, size: int64, count: int64,
+                       fp: cstring) -> int64 = "mettle_bare_absent_files";
+export extern fn fgets(buf: cstring, size: int32,
+                       fp: cstring) -> cstring = "mettle_bare_absent_files";
+
+export fn get_stdout() -> cstring { return mettle_bare_stdout(); }
+export fn get_stderr() -> cstring { return mettle_bare_stderr(); }
+
+export fn fwrite(buf: cstring, size: int64, count: int64,
+                 fp: cstring) -> int64 {
+  return mettle_bare_fwrite(buf, size, count, fp);
+}
+
+export fn fputs(s: cstring, fp: cstring) -> int32 {
+  return mettle_bare_fputs(s, fp);
+}
+
+export fn fflush(fp: cstring) -> int32 {
+  return mettle_bare_fflush(fp);
+}
+
+export fn putchar(c: int32) -> int32 {
+  mettle_board_putc((uint8)c);
+  return c;
+}
+
+export fn puts(msg: cstring) -> int32 {
+  print_cstr(msg);
+  mettle_board_putc((uint8)10);
+  return 0;
+}
+
+export fn print(msg: string) {
+  var i: uint64 = (uint64)0;
+  while (i < msg.length) {
+    mettle_board_putc(msg.chars[i]);
+    i = i + (uint64)1;
+  }
+}
+
+@inline export fn println(msg: string) {
+  print(msg);
+  mettle_board_putc((uint8)10);
+}
+
+export fn print_cstr(s: cstring) {
+  if (s == 0) {
+    return;
+  }
+  var i: int64 = 0;
+  while (s[i] != (int8)0) {
+    mettle_board_putc((uint8)s[i]);
+    i = i + 1;
+  }
+}
+
+export fn println_cstr(s: cstring) {
+  puts(s);
+}
+
+export fn newline() {
+  mettle_board_putc((uint8)10);
+}
+
+export fn print_err(msg: string) {
+  print(msg);
+}
+
+@inline export fn println_err(msg: string) {
+  print(msg);
+  mettle_board_putc((uint8)10);
+}
+
+export fn cstr(s: string, alloc: fn(int64) -> rawptr) -> cstring {
+  var n: int64 = (int64)s.length;
+  var out: cstring = alloc(n + 1);
+  if (out == 0) {
+    return 0;
+  }
+  var src: cstring = s.chars;
+  var i: int64 = 0;
+  while (i < n) {
+    out[i] = src[i];
+    i = i + 1;
+  }
+  out[n] = 0;
+  return out;
+}

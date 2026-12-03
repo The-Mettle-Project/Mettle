@@ -1,0 +1,98 @@
+run tests/riscv/linux/args.mettle both both
+run tests/riscv/linux/args.mettle both both one|two words||--flag=4|last
+run tests/riscv/linux/stdout_text.mettle both both
+run tests/riscv/linux/exit_codes.mettle both both return|0
+run tests/riscv/linux/exit_codes.mettle both both return|7
+run tests/riscv/linux/exit_codes.mettle both both return|300
+run tests/riscv/linux/exit_codes.mettle both both exit|0
+run tests/riscv/linux/exit_codes.mettle both both exit|77
+run tests/riscv/linux/exit_codes.mettle both both exit|255
+run tests/riscv/linux/exit_codes.mettle both both panic|1
+run tests/riscv/linux/exit_codes.mettle both both
+run tests/riscv/linux/file_io.mettle both both
+run tests/riscv/linux/heap.mettle both both
+run tests/riscv/linux/bool_toggle.mettle both both
+run tests/riscv/linux/stdin_lines.mettle both both
+run tests/riscv/linux/image_data.mettle both both
+run tests/riscv/linux/cnames.mettle both both
+run tests/riscv/linux/environment.mettle both both
+run tests/riscv/linux/c_slots.mettle both both
+run tests/riscv/linux/c_printf.mettle both both
+run tests/riscv/linux/c_scan.mettle both both
+run tests/riscv/linux/pointer_store.mettle both both
+run tests/riscv/linux/syscalls.mettle both both
+run tests/riscv/linux/std_file.mettle both both
+run tests/riscv/linux/std_linux.mettle both both
+run tests/riscv/linux/std_fs.mettle both both
+run tests/riscv/linux/std_env.mettle both both
+run tests/riscv/linux/std_os.mettle both both
+run tests/riscv/linux/std_thread.mettle both both
+run tests/riscv/linux/std_net.mettle both both
+run tests/test_std_process.mettle both both
+run tests/test_std_term_pty.mettle both both
+run tests/test_std_http.mettle both both
+run tests/test_std_h2conn.mettle both both
+run tests/test_thread_posix_owned.mettle both both
+run tests/riscv/linux/net_loopback.mettle both both
+run tests/riscv/linux/checks.mettle both debug
+expect tests/riscv/linux/checks.mettle both debug 1 tests/riscv/linux/checks.bounds.expect bounds
+expect tests/riscv/linux/checks.mettle both debug 1 tests/riscv/linux/checks.null.expect null
+expect tests/riscv/board_align.mettle both both 0 tests/riscv/board_align.expect
+expect tests/riscv/naked_fn.mettle both both 0 tests/riscv/naked_fn.expect
+expect tests/riscv/linux/ecall_clobber.mettle both both 0 tests/riscv/linux/ecall_clobber.expect
+expect tests/riscv/linux/fenv_module.mettle both both 0 tests/riscv/linux/fenv_module.expect
+expect tests/riscv/linux/c_printf64.mettle 64 both 134 tests/riscv/linux/c_printf64.expect
+expect tests/riscv/linux/c_stdc.mettle both both 134 tests/riscv/linux/c_stdc.expect
+expect tests/riscv/linux/ecall_clobber64.mettle 64 both 1 tests/riscv/linux/ecall_clobber64.expect
+expect tests/riscv/asm_rv64.mettle 64 both 0 tests/riscv/asm_rv64.expect
+expect tests/riscv/abi_varargs_rv64.mettle 64 both 0 tests/riscv/abi_varargs_rv64.expect
+expect tests/riscv/abi_varargs_rv32.mettle 32 both 0 tests/riscv/abi_varargs_rv32.expect
+expect tests/riscv/opt_asm_global.mettle both both 0 tests/riscv/opt_asm_global.expect
+run tests/riscv/linux/modules_main.mettle both both
+link tests/riscv/linux/multi_main.mettle tests/riscv/linux/modules_shapes.mettle tests/riscv/linux/modules_main.mettle both both
+run tests/riscv/console_floats.mettle both both
+run tests/riscv/float_shapes.mettle both both
+run tests/riscv/softfloat_ops.mettle both both
+expect tests/riscv/softfloat_policy.mettle both both 0 tests/riscv/softfloat_policy.expect
+run tests/riscv/linux/float_one.mettle both both
+link tests/riscv/linux/float_multi_main.mettle tests/riscv/linux/float_lib.mettle tests/riscv/linux/float_one.mettle both both
+link tests/riscv/linux/shared_main_a.mettle tests/riscv/linux/shared_part_a.mettle tests/riscv/linux/shared_one_a.mettle both both
+link tests/riscv/linux/shared_main.mettle tests/riscv/linux/shared_part_a.mettle,tests/riscv/linux/shared_part_b.mettle tests/riscv/linux/shared_one.mettle both both
+link tests/riscv/linux/shared_main.mettle tests/riscv/linux/shared_part_b.mettle,tests/riscv/linux/shared_part_a.mettle tests/riscv/linux/shared_one.mettle both both
+run tests/riscv/bench_clock.mettle both both
+run tests/riscv/console_stream.mettle both both
+expect tests/riscv/opt_param_address.mettle both both 0 tests/riscv/opt_param_address.expect
+run tests/riscv/check_divide.mettle both both
+run tests/riscv/check_divide.mettle both both 1
+run tests/riscv/check_divide.mettle both both 2
+run tests/riscv/check_divide.mettle both both 3
+run tests/riscv/check_divide.mettle both both 4
+run tests/riscv/check_divide.mettle both both 5
+run tests/riscv/check_divide.mettle both both 6
+run tests/riscv/check_divide.mettle both both 7
+run tests/riscv/check_divide.mettle both both 8
+run tests/crash_dead_divide_trap.mettle both both
+run tests/test_divide_min_by_neg_one.mettle both both
+expect tests/riscv/global_through_pointer.mettle both both 112 tests/riscv/global_through_pointer.expect
+expect tests/riscv/indirect_array_returns.mettle both both 20 tests/riscv/indirect_array_returns.expect
+expect tests/riscv/local_shadows_global.mettle both both 60 tests/riscv/local_shadows_global.expect
+expect tests/riscv/memcpy_result.mettle both both 0 tests/riscv/memcpy_result.expect
+expect tests/riscv/comptime_pointer_fold.mettle both both 0 tests/riscv/comptime_pointer_fold.expect
+run tests/test_std_collections.mettle both both
+run tests/test_std_base64url.mettle both both
+run tests/test_std_sys.mettle both both
+run tests/test_std_http2.mettle both both
+run tests/test_std_websocket.mettle both both
+run tests/test_std_sync.mettle both both
+run tests/test_std_time.mettle both both
+run tests/test_std_fs.mettle both both
+run tests/test_parallel_range.mettle both both
+run tests/test_parallel_runtime.mettle both both
+run tests/test_malloc_threads.mettle both both
+run tests/test_string_cstring_coercion.mettle both both
+run tests/test_clock_fast.mettle both both
+run tests/test_local_address_escape.mettle both both
+run tests/test_drop_through_pointer_glue.mettle both both
+run tests/test_schedule.mettle both both
+run tests/test_schedule_joins.mettle both both
+run tests/test_alloc_doublefree.mettle both both

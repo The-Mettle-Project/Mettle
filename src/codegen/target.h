@@ -15,7 +15,9 @@ typedef enum {
   MTLC_TARGET_ARCH_X86_64 = 0,
   MTLC_TARGET_ARCH_X86_32,
   MTLC_TARGET_ARCH_X86_16,
-  MTLC_TARGET_ARCH_AARCH64
+  MTLC_TARGET_ARCH_AARCH64,
+  MTLC_TARGET_ARCH_RISCV64,
+  MTLC_TARGET_ARCH_RISCV32
 } MtlcTargetArch;
 
 typedef enum {
@@ -36,6 +38,8 @@ typedef struct {
   int image_base_set;
   uint64_t section_alignment;
   char triple[64];
+  unsigned long long riscv_extensions;
+  unsigned riscv_float_abi;
 } MtlcTarget;
 
 const MtlcTarget *mtlc_target(void);
@@ -44,9 +48,22 @@ int mtlc_target_select(const char *triple, char *error, size_t error_size);
 
 void mtlc_target_set_image_base(uint64_t base);
 
+void mtlc_target_set_riscv_extensions(unsigned long long extensions);
+
+unsigned long long mtlc_target_riscv_extensions(void);
+void mtlc_target_set_riscv_float_abi(unsigned flen);
+unsigned mtlc_target_riscv_float_abi(void);
+
 const char *mtlc_target_triple_list(void);
 
 int mtlc_target_is_object_capable(const MtlcTarget *target);
+int mtlc_target_is_riscv(void);
+int mtlc_target_is_riscv_linux(const MtlcTarget *target);
+
+size_t mtlc_target_pointer_bytes(void);
+
+void mtlc_target_enter_interpreter_layout(void);
+void mtlc_target_leave_interpreter_layout(void);
 
 #define MTLC_SYSCALL_MAX_ARGUMENTS_SYSV 6
 #define MTLC_SYSCALL_MAX_ARGUMENTS_SVC 6

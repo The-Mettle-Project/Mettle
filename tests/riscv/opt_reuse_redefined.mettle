@@ -1,0 +1,62 @@
+fn main() -> int32 {
+  var acc: int64 = 1;
+  var mix: int64 = (8354 | 4606) & 1099511627775;
+  var xs: int32[46];
+  var ys: int32[46];
+  for i: int64 in 0..46 {
+    xs[i] = (int32)(i * 3 + 1);
+    ys[i] = (int32)(i + 5);
+  }
+  var dot: int32 = 0;
+  var j: int64 = 0;
+  while (j < 46) {
+    dot = dot + xs[j] * ys[j];
+    j = j + 1;
+  }
+  var zs: int32[25];
+  var k: int64 = 0;
+  while (k < 25) {
+    zs[k] = (int32)((k * 4 + 98) & 1023);
+    k = k + 1;
+  }
+  var sum: int64 = 0;
+  for m: int64 in 0..25 {
+    sum = sum + (int64)zs[m];
+  }
+  mix = (mix + sum) & 1099511627775;
+  var ws: int32[11];
+  var n: int64 = 0;
+  while (n < 11) {
+    ws[n] = (int32)((n * 8 + 80) & 1023);
+    n = n + 1;
+  }
+  var p: int64 = 1;
+  while (p <= 39) {
+    acc = (acc + p * p) & 1099511627775;
+    p = p + 1;
+  }
+  if (9927 == mix) {
+    var q: int64 = 1;
+    while (q <= 9) {
+      acc = (acc + (2 * q + 3)) & 1099511627775;
+      q = q + 1;
+    }
+  }
+  var bytes: uint8[52];
+  for r: int64 in 0..52 {
+    bytes[r] = (uint8)((r * 9 + 63) & 255);
+  }
+  var total: int64 = 0;
+  var s: int64 = 1;
+  while (s < 52) {
+    total = total + (int64)bytes[s];
+    s = s + 1;
+  }
+  var ones: uint8 = (uint8)255;
+  if ((ones << (uint8)(((2894 - acc) & 3) + 1)) > (uint8)0) {
+    acc = (acc + 11) & 1099511627775;
+  }
+  acc = (acc + (int64)(((ones << (uint8)(((2894 - acc) & 3)
+                                         + 1))) / (uint8)3)) & 1099511627775;
+  return (int32)(acc & 255);
+}

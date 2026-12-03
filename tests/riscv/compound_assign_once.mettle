@@ -1,0 +1,223 @@
+struct Point {
+  x: int32;
+  y: int32;
+}
+
+var CALLS: int32 = 0;
+var TRACE: int32 = 0;
+var A: int32[8];
+var U: uint32[8];
+var B: int64[8];
+var M: int32[4][4];
+var PTS: Point[4];
+var PT: Point;
+var CELL: int32 = 0;
+var REG: uint32 = 0;
+
+fn note(tag: int32) {
+  CALLS = CALLS + 1;
+  TRACE = TRACE * 10 + tag;
+}
+
+fn idx(i: int32) -> int32 {
+  note(1);
+  return i;
+}
+
+fn rhs(v: int32) -> int32 {
+  note(2);
+  return v;
+}
+
+fn col(j: int32) -> int32 {
+  note(3);
+  return j;
+}
+
+fn cell() -> int32* {
+  note(4);
+  return &CELL;
+}
+
+fn point() -> Point* {
+  note(5);
+  return &PT;
+}
+
+fn base() -> int32* {
+  note(6);
+  return &A[0];
+}
+
+fn bump<T>(xs: T*, i: int32) {
+  xs[idx(i)] += 2;
+}
+
+fn reset() {
+  CALLS = 0;
+  TRACE = 0;
+}
+
+fn expect(calls: int32, trace: int32, got: int64, want: int64) -> int32 {
+  if (CALLS != calls || TRACE != trace || got != want) {
+    return 1;
+  }
+  return 0;
+}
+
+fn operators() -> int32 {
+  var bad: int32 = 0;
+  A[2] = 100;
+  reset();
+  A[idx(2)] += 5;
+  bad = bad + expect(1, 1, A[2], 105);
+  reset();
+  A[idx(2)] -= 3;
+  bad = bad + expect(1, 1, A[2], 102);
+  reset();
+  A[idx(2)] *= 2;
+  bad = bad + expect(1, 1, A[2], 204);
+  reset();
+  A[idx(2)] /= 4;
+  bad = bad + expect(1, 1, A[2], 51);
+  reset();
+  A[idx(2)] %= 7;
+  bad = bad + expect(1, 1, A[2], 2);
+  reset();
+  A[idx(2)] <<= 4;
+  bad = bad + expect(1, 1, A[2], 32);
+  reset();
+  A[idx(2)] >>= 1;
+  bad = bad + expect(1, 1, A[2], 16);
+  reset();
+  A[idx(2)] |= 7;
+  bad = bad + expect(1, 1, A[2], 23);
+  reset();
+  A[idx(2)] &= 13;
+  bad = bad + expect(1, 1, A[2], 5);
+  reset();
+  A[idx(2)] ^= 12;
+  bad = bad + expect(1, 1, A[2], 9);
+  reset();
+  A[idx(2)]++;
+  bad = bad + expect(1, 1, A[2], 10);
+  reset();
+  A[idx(2)]--;
+  bad = bad + expect(1, 1, A[2], 9);
+  reset();
+  ++A[idx(2)];
+  bad = bad + expect(1, 1, A[2], 10);
+  reset();
+  --A[idx(2)];
+  bad = bad + expect(1, 1, A[2], 9);
+  U[3] = 0x80000000;
+  reset();
+  U[idx(3)] >>= 4;
+  bad = bad + expect(1, 1, (int64)U[3], 0x08000000);
+  B[1] = 1;
+  reset();
+  B[idx(1)] <<= 40;
+  bad = bad + expect(1, 1, B[1], 1099511627776);
+  return bad;
+}
+
+fn ordering() -> int32 {
+  var bad: int32 = 0;
+  A[4] = 1;
+  reset();
+  A[idx(4)] += rhs(6);
+  bad = bad + expect(2, 12, A[4], 7);
+  reset();
+  M[idx(1)][col(2)] += rhs(9);
+  bad = bad + expect(3, 132, (int64)M[1][2], 9);
+  reset();
+  *cell() -= rhs(4);
+  bad = bad + expect(2, 42, (int64)CELL, -4);
+  return bad;
+}
+
+fn shapes() -> int32 {
+  var bad: int32 = 0;
+  reset();
+  M[idx(2)][col(3)] += 1;
+  bad = bad + expect(2, 13, (int64)M[2][3], 1);
+  reset();
+  M[idx(2)][col(3)]++;
+  bad = bad + expect(2, 13, (int64)M[2][3], 2);
+  reset();
+  PTS[idx(1)].x += 1;
+  bad = bad + expect(1, 1, (int64)PTS[1].x, 1);
+  reset();
+  PTS[idx(1)].y -= 2;
+  bad = bad + expect(1, 1, (int64)PTS[1].y, -2);
+  CELL = 0;
+  reset();
+  *cell() += 3;
+  bad = bad + expect(1, 4, (int64)CELL, 3);
+  reset();
+  (*cell())++;
+  bad = bad + expect(1, 4, (int64)CELL, 4);
+  reset();
+  point()->x += 8;
+  bad = bad + expect(1, 5, (int64)PT.x, 8);
+  reset();
+  point().y += 9;
+  bad = bad + expect(1, 5, (int64)PT.y, 9);
+  A[5] = 50;
+  reset();
+  *(base() + idx(5)) += 1;
+  bad = bad + expect(2, 61, (int64)A[5], 51);
+  reset();
+  base()[idx(5)] *= 2;
+  bad = bad + expect(2, 61, (int64)A[5], 102);
+  reset();
+  bump<int32>(&A[0], 5);
+  bad = bad + expect(1, 1, (int64)A[5], 104);
+  reset();
+  bump<int64>(&B[0], 2);
+  bad = bad + expect(1, 1, B[2], 2);
+  var s: int32[] = A;
+  reset();
+  s[idx(5)] -= 4;
+  bad = bad + expect(1, 1, (int64)A[5], 100);
+  return bad;
+}
+
+fn loops() -> int32 {
+  var bad: int32 = 0;
+  var i: int32 = 0;
+  A[6] = 0;
+  reset();
+  for (i = 0; i < 3; A[idx(6)] += 1) {
+    i = i + 1;
+  }
+  bad = bad + expect(3, 111, (int64)A[6], 3);
+  return bad;
+}
+
+fn registers() -> int32 {
+  var bad: int32 = 0;
+  var reg: volatile uint32* = (volatile uint32*) & REG;
+  REG = 6;
+  reset();
+  *reg |= 1;
+  *reg &= 5;
+  *reg ^= 0x10;
+  bad = bad + expect(0, 0, (int64)REG, 0x15);
+  var slots: volatile int32* = (volatile int32*) & A[0];
+  A[7] = 0;
+  reset();
+  slots[idx(7)] += 4;
+  bad = bad + expect(1, 1, (int64)A[7], 4);
+  return bad;
+}
+
+fn main() -> int32 {
+  var bad: int32 = 0;
+  bad = bad + operators();
+  bad = bad + ordering();
+  bad = bad + shapes();
+  bad = bad + loops();
+  bad = bad + registers();
+  return bad;
+}

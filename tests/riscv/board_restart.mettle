@@ -1,0 +1,88 @@
+import "std/io";
+
+var g_init8: int8 = -5;
+var g_init16: int16 = -1234;
+var g_init32: int32 = 100000;
+var g_init64: int64 = -5000000000;
+
+var g_zero8: uint8;
+var g_zero16: int16;
+var g_zero32: int32;
+var g_zero64: int64;
+var g_big: int32[512];
+
+fn marker() -> int32 {
+  var m: int32 = 0;
+  asm {
+    csrr t0, mscratch
+    sw t0, {m}
+  }
+  return m;
+}
+
+@noinline fn dirty() {
+  g_zero8 = (uint8)0xA5;
+  g_zero16 = (int16)-21846;
+  g_zero32 = -559038737;
+  g_zero64 = -81985529216486896;
+  g_big[0] = 11;
+  g_big[256] = 22;
+  g_big[511] = 33;
+  g_init8 = (int8)9;
+  g_init16 = (int16)4321;
+  g_init32 = -7;
+  g_init64 = 6000000000;
+}
+
+@noinline fn restart() {
+  asm {
+    csrwi mscratch, 1
+    j _start
+  }
+}
+
+@noinline fn big_nonzero() -> int32 {
+  var n: int32 = 0;
+  var i: int32 = 0;
+  while (i < 512) {
+    if (g_big[i] != 0) {
+      n = n + 1;
+    }
+    i = i + 1;
+  }
+  return n;
+}
+
+fn main() -> int32 {
+  var m: int32 = marker();
+  if (m == 0) {
+    println("pass 1 marker {m}");
+    dirty();
+    restart();
+    println("restart returned");
+    return 1;
+  }
+  println("pass 2");
+  var z8: int32 = (int32)g_zero8;
+  var z16: int32 = (int32)g_zero16;
+  var z32: int32 = g_zero32;
+  var z64: int64 = g_zero64;
+  println("zero8 {z8}");
+  println("zero16 {z16}");
+  println("zero32 {z32}");
+  println("zero64 {z64}");
+  println("big nonzero {big_nonzero()}");
+  var b0: int32 = g_big[0];
+  var b1: int32 = g_big[256];
+  var b2: int32 = g_big[511];
+  println("big first {b0} middle {b1} last {b2}");
+  var i8v: int32 = (int32)g_init8;
+  var i16v: int32 = (int32)g_init16;
+  var i32v: int32 = g_init32;
+  var i64v: int64 = g_init64;
+  println("init8 {i8v}");
+  println("init16 {i16v}");
+  println("init32 {i32v}");
+  println("init64 {i64v}");
+  return 0;
+}

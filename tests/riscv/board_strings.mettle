@@ -1,0 +1,35 @@
+import "std/io";
+
+const GREETING: string = "hello, constant";
+
+@noinline fn sum_to(n: int64) -> int64 {
+  var total: int64 = 0;
+  var i: int64 = 1;
+  while (i <= n) {
+    total = total + i;
+    i = i + 1;
+  }
+  return total;
+}
+
+fn main() -> int32 {
+  println("a literal in flash");
+  var length: uint64 = GREETING.length;
+  println(GREETING);
+  println("length {length}");
+  var zero: int32 = 0;
+  var seven: int32 = 7;
+  var minus: int32 = -7;
+  var lo32: int32 = -2147483648;
+  var hi32: int32 = 2147483647;
+  var lo64: int64 = -9223372036854775807 - 1;
+  var hi64: int64 = 9223372036854775807;
+  var top: uint64 = 18446744073709551615;
+  println("{zero} {seven} {minus}");
+  println("{lo32} {hi32}");
+  println("{lo64} {hi64}");
+  println("{top}");
+  println("tab\there");
+  println("the sum to 100 is {sum_to(100)}");
+  return 0;
+}

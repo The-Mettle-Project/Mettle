@@ -1,0 +1,266 @@
+var TEXT: uint8[1600];
+var CELLS: int32[128];
+
+fn fill(seed: uint32) -> int32 {
+  var s: uint32 = seed;
+  var n: int32 = 0;
+  while (n < 1590) {
+    s = s * 1103515245 + 12345;
+    TEXT[n] = (uint8)((s >> 16) % 13);
+    n += 1;
+  }
+  TEXT[n] = 0;
+  for i in 0..128 { CELLS[i] = i * 37 + 5; }
+  return n;
+}
+
+@noinline fn poke(p: int32*, v: int32) {
+  *p = ((*p & 65535) * 3 + v) & 1048575;
+}
+
+@noinline fn walk(w: int32*, other: int32*, n: int32) -> int32 {
+  var state: int32 = 0;
+  var pos: int32 = 0;
+  var acc: int32 = 1;
+  while (pos < n && state != 7) {
+    var c: int32 = (int32)TEXT[pos];
+    var k: int32 = (c * 5 + pos) & 63;
+    switch (state) {
+      case 0: {
+        if (c < 4) {
+          state = 1;
+        } else if (c < 8) {
+          state = 2;
+        } else if (c == 12) {
+          state = 4;
+        } else {
+          state = 3;
+        }
+      }
+      case 1: {
+        var a: int32 = w[k];
+        other[(k + c) & 63] = a + c + 1;
+        var b: int32 = w[k];
+        acc = ((acc & 65535) * 3 + b - a) & 1048575;
+        if (c > 9) { state = 0; }
+      }
+      case 2: {
+        var x: int32 = w[k];
+        poke(&w[(k + (c & 1)) & 63], c);
+        var y: int32 = w[k];
+        acc = (acc + y - x) & 1048575;
+        if (c < 2) {
+          state = 0;
+        } else if (c == 11) {
+          state = 1;
+        }
+      }
+      case 3: {
+        var q: int32* = &w[k];
+        var u: int32 = *q;
+        q = &w[(k + 7) & 63];
+        var v: int32 = *q;
+        acc = (acc + (u & 4095) * 5 - (v & 4095)) & 1048575;
+        *q = v + 1;
+        if (c < 6) { state = 0; }
+      }
+      case 4: {
+        var t: int32 = 0;
+        if ((c & 1) != 0) {
+          t = w[k];
+        } else {
+          other[k] = acc & 255;
+        }
+        var t2: int32 = w[k];
+        acc = (acc + (t2 & 4095) * 3 - (t & 4095)) & 1048575;
+        w[(k + 3) & 63] = acc & 1023;
+        if (c > 10) {
+          state = 0;
+        } else if (c == 3) {
+          state = 7;
+        } else if (c == 5) {
+          state = 5;
+        }
+      }
+      case 5: {
+        var g: int32 = 0;
+        if (c < 6) {
+          g = w[k];
+          acc = (acc + g) & 1048575;
+        } else {
+          poke(&w[k], c);
+        }
+        var g2: int32 = w[k];
+        acc = (acc * 3 + (g2 & 4095) - (g & 4095)) & 1048575;
+        if (c > 9) { state = 0; }
+      }
+      default: { state = 0; }
+    }
+    pos += 1;
+  }
+  return acc * 7 + state * 1000 + pos;
+}
+
+@noinline fn sides(n: int32) -> int32 {
+  var pos: int32 = 0;
+  var low: int32 = 0;
+  var high: int32 = 0;
+  var inside: int32 = 0;
+  while (pos < n) {
+    var s: int32 = (int32)TEXT[pos] - 3;
+    pos += 1;
+    if (s < 0) {
+      low += pos;
+      continue;
+    }
+    if (s <= 5) {
+      inside += 1;
+      continue;
+    }
+    high += s;
+  }
+  var p: int32 = 0;
+  while (p < n) {
+    var c: uint8 = TEXT[p];
+    p += 1;
+    if (c < 2) {
+      low ^= p;
+      continue;
+    }
+    if (c <= 9) {
+      continue;
+    }
+    high += 3;
+  }
+  var at: int32 = 0;
+  var lows: int32 = 0;
+  var highs: int32 = 0;
+  while (at < n) {
+    var e: int32 = 0;
+    while (at < n) {
+      var d: int32 = (int32)TEXT[at] - 2;
+      at += 1;
+      if (d < 0) {
+        e = 1;
+        break;
+      }
+      if (d > 7) {
+        break;
+      }
+    }
+    if (e != 0) {
+      lows += at;
+    } else {
+      highs += 1;
+    }
+  }
+  return low * 3 + high * 5 + inside + lows * 7 + highs * 11;
+}
+
+@noinline fn scan(n: int32) -> int32 {
+  var state: int32 = 0;
+  var pos: int32 = 0;
+  var a: int32 = 0;
+  var b: int32 = 0;
+  while (pos < n) {
+    var d: int32 = (int32)TEXT[pos] - 2;
+    switch (state) {
+      case 0: {
+        if (d >= 0 && d <= 7) {
+          state = 1;
+        } else {
+          a += 1;
+        }
+      }
+      case 1: {
+        if (d < 0) {
+          state = 0;
+          a += pos;
+        } else if (d > 7) {
+          state = 2;
+          b += 3;
+        }
+      }
+      case 2: {
+        if (d < 3) {
+          state = 1;
+        } else {
+          b ^= pos;
+          state = 0;
+        }
+      }
+      default: {}
+    }
+    pos += 1;
+  }
+  return a * 7 + b * 3 + state;
+}
+
+@noinline fn token(start: int32, n: int32) -> int32 {
+  var pos: int32 = start;
+  while (true) {
+    if (pos >= n) { return pos; }
+    var d: int32 = (int32)TEXT[pos] - 2;
+    pos += 1;
+    if (d < 0) { return -pos; }
+    if (d > 7) { return pos * 2 + 1; }
+  }
+  return 0;
+}
+
+@noinline fn tokens(n: int32) -> int32 {
+  var at: int32 = 0;
+  var sum: int32 = 0;
+  while (at < n) {
+    var r: int32 = token(at, n);
+    if (r < 0) {
+      at = -r;
+      sum += 1;
+    } else if ((r & 1) != 0) {
+      at = r / 2;
+      sum += 1000;
+    } else {
+      at = r;
+      sum += 7;
+    }
+  }
+  return sum;
+}
+
+@noinline fn moving(n: int32) -> int32 {
+  var acc: int32 = 0;
+  var hi: int32 = 1;
+  for i in 0..n {
+    var s: int32 = 0;
+    if ((i & 1) != 0) {
+      s = (int32)TEXT[i];
+    } else {
+      s = (int32)TEXT[i] + 1;
+      poke(&CELLS[100], 1);
+    }
+    hi = (int32)TEXT[i + 1] + 2;
+    if (s >= 0 && s <= hi) {
+      CELLS[64 + (i & 31)] += 1;
+    } else {
+      acc -= 2;
+    }
+    var top: int32 = (int32)TEXT[i + 2] + 4;
+    if (s >= 3 && s <= top) { CELLS[96 + (i & 3)] += 5; }
+  }
+  acc += CELLS[64 + (n & 31)] + CELLS[97];
+  return acc + hi;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var n: int32 = fill((uint32)argc + 7);
+  var r: uint32 = 0;
+  for k in 0..10 {
+    r = r * 17 + (uint32)walk(&CELLS[0], &CELLS[(k * 3) & 63], n - k * 100);
+    r = r * 13 + (uint32)walk(&CELLS[0], &CELLS[0], n - k * 90);
+    r = r * 11 + (uint32)sides(n - k * 50);
+    r = r * 7 + (uint32)moving(n - k * 60);
+    r = r * 5 + (uint32)scan(n - k * 70);
+    r = r * 3 + (uint32)tokens(n - k * 80);
+  }
+  return (int64)(r % 251);
+}

@@ -1,0 +1,104 @@
+@noinline fn mix(h: uint64, v: int64) -> uint64 {
+  return h * 1000003 + (uint64)v;
+}
+
+@noinline fn sum_bytes(p: int8*, n: int64) -> int64 {
+  var s: int64 = 0;
+  var i: int64 = 0;
+  while (i < n) {
+    s = s * 3 + (int64)p[i];
+    i = i + 1;
+  }
+  return s;
+}
+
+@noinline fn sum_ushorts(p: uint16*, n: int64) -> int64 {
+  var s: int64 = 0;
+  var q: uint16* = p + n - 1;
+  var k: int64 = n;
+  while (k > 0) {
+    s = s * 5 + (int64)*q;
+    q = q - 1;
+    k = k - 1;
+  }
+  return s;
+}
+
+fn main() -> int64 {
+  var h: uint64 = 71;
+  var a8: int8[9];
+  var u8s: uint8[9];
+  var a16: int16[7];
+  var u16s: uint16[7];
+  var a32: int32[6];
+  var u32s: uint32[6];
+  var a64: int64[5];
+  var u64s: uint64[5];
+  var i: int64 = 0;
+  while (i < 9) {
+    a8[i] = (int8)(i * 37 - 150);
+    u8s[i] = (uint8)(i * 61 + 7);
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 7) {
+    a16[i] = (int16)(i * 9001 - 30000);
+    u16s[i] = (uint16)(i * 12345 + 999);
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 6) {
+    a32[i] = (int32)(i * 700000001 - 2000000000);
+    u32s[i] = (uint32)(i * 900000001 + 5);
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 5) {
+    a64[i] = i * 3000000000000000001 - 7000000000000000000;
+    u64s[i] = (uint64)i * 4000000000000000003;
+    i = i + 1;
+  }
+  a8[4] = (int8)-1;
+  u16s[3] = (uint16)65535;
+  a32[2] = -1;
+  h = mix(h, sum_bytes(&a8[0], 9));
+  h = mix(h, sum_bytes((int8*)&u8s[0], 9));
+  h = mix(h, sum_ushorts(&u16s[0], 7));
+  h = mix(h, sum_ushorts((uint16*)&a16[0], 7));
+  i = 0;
+  while (i < 9) {
+    h = mix(h, (int64)a8[i] + (int64)u8s[i] * 1000);
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 7) {
+    h = mix(h, (int64)a16[i] - (int64)u16s[i]);
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 6) {
+    h = mix(h, (int64)a32[i] * 3 + (int64)u32s[i]);
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 5) {
+    h = mix(h, a64[i] ^ (int64)u64s[i]);
+    i = i + 1;
+  }
+
+  var p32: int32* = &a32[1];
+  var q32: int32* = p32 + 3;
+  h = mix(h, (int64)(q32 - p32));
+  h = mix(h, (int64)*q32 + (int64)p32[-1] + (int64)*(q32 - 2));
+  var bytes: uint8* = (uint8*)&a64[0];
+  h = mix(h, (int64)bytes[7] + (int64)bytes[8] * 256 + (int64)bytes[15]);
+  bytes[9] = (uint8)171;
+  h = mix(h, a64[1]);
+  var halves: int16* = (int16*)&u32s[0];
+  halves[3] = (int16)-2;
+  h = mix(h, (int64)u32s[1] + (int64)u32s[0]);
+  var words: int32* = (int32*)&u64s[2];
+  words[0] = -7;
+  h = mix(h, (int64)u64s[2]);
+  return (int64)(h % 251);
+}

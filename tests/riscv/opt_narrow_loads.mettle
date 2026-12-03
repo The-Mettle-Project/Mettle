@@ -1,0 +1,55 @@
+struct Rec {
+  key: int16;
+  tag: int16;
+  wide: int32;
+  big: int64;
+}
+
+var RECS: Rec[16];
+
+@noinline fn byte_of_half(r: Rec*, n: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n { s += (int32)r[i].key & 0xff; }
+  return s;
+}
+
+@noinline fn half_of_word(r: Rec*, n: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n { s += (int32)(uint16)r[i].wide; }
+  return s;
+}
+
+@noinline fn byte_of_word(r: Rec*, n: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n { s += (int32)(int8)r[i].wide; }
+  return s;
+}
+
+@noinline fn word_of_big(r: Rec*, n: int32) -> int64 {
+  var s: int64 = 0;
+  for i in 0..n { s += (int64)(uint32)r[i].big; }
+  return s;
+}
+
+fn main() -> int32 {
+  var ref1: int32 = 0;
+  var ref2: int32 = 0;
+  var ref3: int32 = 0;
+  var ref4: int64 = 0;
+  for i in 0..16 {
+    var w: int32 = i * 0x01234567 - 977;
+    var b: int64 = (int64)i * 0x123456789 - 99;
+    RECS[i].key = (int16)(i * 4111 - 3000);
+    RECS[i].wide = w;
+    RECS[i].big = b;
+    ref1 += ((int32)RECS[i].key << 24) >> 24 & 0xff;
+    ref2 += (w << 16 >> 16) & 0xffff;
+    ref3 += (w << 24) >> 24;
+    ref4 += (b << 32 >> 32) & (int64)0xffffffff;
+  }
+  if (byte_of_half(&RECS[0], 16) != ref1) { return 1; }
+  if (half_of_word(&RECS[0], 16) != ref2) { return 2; }
+  if (byte_of_word(&RECS[0], 16) != ref3) { return 3; }
+  if (word_of_big(&RECS[0], 16) != ref4) { return 4; }
+  return 0;
+}

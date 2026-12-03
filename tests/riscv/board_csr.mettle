@@ -1,0 +1,65 @@
+import "std/io";
+
+var g_traps: volatile int32 = 0;
+var g_cause: volatile int64 = 0;
+var g_epc: volatile uint64 = 0;
+var g_tval: volatile uint64 = 0;
+var g_claim: volatile int32 = 0;
+
+@interrupt fn mettle_trap() {
+  g_cause = mettle_csr_mcause();
+  g_epc = mettle_csr_mepc();
+  g_tval = mettle_csr_mtval();
+  g_claim = mettle_board_irq_claim();
+  g_traps = g_traps + 1;
+  mettle_csr_write_mepc(g_epc + (uint64)4);
+}
+
+fn bit(on: bool) -> int32 {
+  if (on) {
+    return 1;
+  }
+  return 0;
+}
+
+fn main() -> int32 {
+  mettle_csr_clear_mie((uint64)0x80);
+  mettle_board_trap_install();
+  var at: int32 = 0;
+  asm {
+    la t0, the_ecall
+    sw t0, {at}
+  the_ecall:
+    ecall
+  }
+  var traps: int32 = g_traps;
+  var cause: int64 = g_cause;
+  var epc_ok: int32 = bit((uint32)g_epc == (uint32)at);
+  var high: uint64 = g_epc >> 32;
+  var tval: uint64 = g_tval;
+  var claim: int32 = g_claim;
+  mettle_csr_write_mscratch((uint64)0x5A5AF00D);
+  var scratch_ok: int32 = bit(mettle_csr_mscratch() == (uint64)0x5A5AF00D);
+  mettle_irq_enable();
+  var first: int32 = mettle_irq_disable();
+  var second: int32 = mettle_irq_disable();
+  mettle_irq_restore(first);
+  var restored: int32 = bit((mettle_csr_mstatus() & (uint64)8) != (uint64)0);
+  mettle_irq_disable();
+  mettle_csr_set_mie((uint64)0x80);
+  var mie_on: int32 = bit((mettle_csr_mie() & (uint64)0x80) != (uint64)0);
+  mettle_csr_clear_mie((uint64)0x80);
+  var mie_off: int32 = bit((mettle_csr_mie() & (uint64)0x80) != (uint64)0);
+  var hart: uint64 = mettle_csr_mhartid();
+  println("traps {traps}");
+  println("cause {cause}");
+  println("epc {epc_ok}");
+  println("high {high}");
+  println("tval {tval}");
+  println("claim {claim}");
+  println("scratch {scratch_ok}");
+  println("disable {first} {second} {restored}");
+  println("mie {mie_on} {mie_off}");
+  println("hart {hart}");
+  return 0;
+}

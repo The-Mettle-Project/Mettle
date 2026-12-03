@@ -1,0 +1,167 @@
+var G: int32[8][8];
+var V: int32[16];
+
+fn fill(seed: int32) {
+  for i in 0..8 {
+    for j in 0..8 { G[i][j] = ((i * 3 + j * 5 + seed) % 7) + 1; }
+    G[i][i] = 40 + i + seed;
+  }
+  for i in 0..16 { V[i] = (i * 7 + seed) % 11 - 3; }
+}
+
+fn digest() -> int32 {
+  var h: int32 = 0;
+  for i in 0..8 { for j in 0..8 { h = h * 31 + G[i][j]; } }
+  for i in 0..16 { h = h * 17 + V[i]; }
+  return h;
+}
+
+@noinline fn elim0(m: int32) -> int32 {
+  for p in 0..m {
+    for q in (p + 1)..(m + 1) {
+      var t: int32 = G[q][p];
+      for k in 0..p { t -= G[k][p] * G[q][k]; }
+      G[q][p] = t / G[p][p];
+    }
+  }
+  return digest();
+}
+
+@noinline fn elim1(m: int32) -> int32 {
+  for p in 0..m {
+    for q in (p + 1)..(m + 1) {
+      var t: int32 = G[q][p];
+      for k in 0..p { t -= G[k][p] * G[q][k]; }
+      G[q][p] = t / G[p][p];
+    }
+  }
+  return digest();
+}
+
+@noinline fn elim2(m: int32) -> int32 {
+  for p in 0..m {
+    for q in (p + 1)..(m + 1) {
+      var t: int32 = G[q][p];
+      for k in 0..p { t -= G[k][p] * G[q][k]; }
+      G[q][p] = t / G[p][p];
+    }
+  }
+  return digest();
+}
+
+@noinline fn elim3(m: int32) -> int32 {
+  for p in 0..m {
+    for q in (p + 1)..(m + 1) {
+      var t: int32 = G[q][p];
+      for k in 0..p { t -= G[k][p] * G[q][k]; }
+      G[q][p] = t / G[p][p];
+    }
+  }
+  return digest();
+}
+
+@noinline fn elim4(m: int32) -> int32 {
+  for p in 0..m {
+    for q in (p + 1)..(m + 1) {
+      var t: int32 = G[q][p];
+      for k in 0..p { t -= G[k][p] * G[q][k]; }
+      G[q][p] = t / G[p][p];
+    }
+  }
+  return digest();
+}
+
+@noinline fn elim5(m: int32) -> int32 {
+  for p in 0..m {
+    for q in (p + 1)..(m + 1) {
+      var t: int32 = G[q][p];
+      for k in 0..p { t -= G[k][p] * G[q][k]; }
+      G[q][p] = t / G[p][p];
+    }
+  }
+  return digest();
+}
+
+@noinline fn elim6(m: int32) -> int32 {
+  for p in 0..m {
+    for q in (p + 1)..(m + 1) {
+      var t: int32 = G[q][p];
+      for k in 0..p { t -= G[k][p] * G[q][k]; }
+      G[q][p] = t / G[p][p];
+    }
+  }
+  return digest();
+}
+
+@noinline fn elim_runtime(m: int32) -> int32 {
+  for p in 0..m {
+    for q in (p + 1)..(m + 1) {
+      var t: int32 = G[q][p];
+      for k in 0..p { t -= G[k][p] * G[q][k]; }
+      G[q][p] = t / G[p][p];
+    }
+  }
+  return digest();
+}
+
+@noinline fn lower_rows(n: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n {
+    for j in 0..(i + 1) { s = s * 3 + G[i][j] * (j + 2) - i; }
+  }
+  return s;
+}
+
+@noinline fn upper_rows(n: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n {
+    for j in 0..(n - i) { s = s * 5 + G[i][j + i] - j; }
+  }
+  return s;
+}
+
+@noinline fn early_exit(n: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n {
+    for j in 0..(i + 2) {
+      if (G[i][j] > 4) { break; }
+      s = s * 7 + G[i][j] + j;
+    }
+    s += i;
+  }
+  return s;
+}
+
+@noinline fn running(n: int32) -> int32 {
+  for i in 1..n {
+    for j in 0..i { V[i] += V[j] * (j + 1) - V[i - 1]; }
+  }
+  return digest();
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var h: uint32 = 0;
+  fill(1);
+  h = h * 3 + (uint32)elim0(0);
+  fill(2);
+  h = h * 3 + (uint32)elim1(1);
+  fill(3);
+  h = h * 3 + (uint32)elim2(2);
+  fill(4);
+  h = h * 3 + (uint32)elim3(3);
+  fill(5);
+  h = h * 3 + (uint32)elim4(4);
+  fill(6);
+  h = h * 3 + (uint32)elim5(5);
+  fill(7);
+  h = h * 3 + (uint32)elim6(6);
+  fill(7);
+  h = h * 3 + (uint32)elim_runtime(argc + 5);
+  fill(8);
+  h = h * 3 + (uint32)lower_rows(6);
+  h = h * 3 + (uint32)upper_rows(6);
+  h = h * 3 + (uint32)upper_rows(4);
+  h = h * 3 + (uint32)early_exit(5);
+  h = h * 3 + (uint32)running(9);
+  return (int64)(h % 251);
+}

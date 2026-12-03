@@ -1,0 +1,20 @@
+import "std/io";
+
+extern fn float_mix(a: float64, b: float32, n: int32,
+                    c: float64) -> float64 = "float_mix";
+extern fn float_half(x: float32) -> float32 = "float_half";
+extern fn float_back(x: float64) -> float64 = "float_back";
+
+export fn host_scale_f(x: float64, k: float32) -> float64 {
+  return x * (float64)k - 0.125;
+}
+
+fn main() -> int32 {
+  var m: float64 = float_mix(2.5, 4.0, 3, 0.75);
+  var h: float32 = float_half(9.0);
+  var b: float64 = float_back(3.0);
+  println("mix {(int64)(m * 1000.0)}");
+  println("half {(int64)(h * 1000.0)}");
+  println("back {(int64)(b * 1000.0)}");
+  return 0;
+}

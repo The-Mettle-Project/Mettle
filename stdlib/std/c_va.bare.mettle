@@ -1,0 +1,10 @@
+import "std/c_types";
+
+extern fn rv32_va_list() -> rawptr = "std_c_va_native_needs_types_on_rv32";
+
+export fn va_native(ap: VaList*) -> rawptr {
+  if (sizeof(rawptr) == 4) {
+    return rv32_va_list();
+  }
+  return (rawptr)(ap->slots + ap->index);
+}

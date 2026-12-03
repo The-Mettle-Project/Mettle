@@ -1,4 +1,5 @@
 #include "ir_optimize_internal.h"
+#include "codegen/target.h"
 
 #include <stdio.h>
 
@@ -96,6 +97,24 @@ static int ir_function_name_is_inline_denylisted(const char *name) {
          strcmp(name, "bench_unrolled") == 0;
 }
 
+typedef struct {
+  const char **names;
+  size_t count;
+  size_t cap;
+  int floor;
+} IRInlineNames;
+
+typedef struct {
+  unsigned long long gain;
+  unsigned long long cost;
+  int depth;
+} IRInlinePrice;
+
+#define IR_INLINE_ALTERNATIVE_STEPS 32
+
+static MTLC_THREAD_LOCAL const IRInlineNames *g_inline_only = NULL;
+
+static int ir_inline_names_has(const IRInlineNames *set, const char *name);
 static MTLC_THREAD_LOCAL const char *g_inline_refusal_code = NULL;
 static MTLC_THREAD_LOCAL char g_inline_why[256];
 
@@ -529,7 +548,7 @@ int ir_clone_instruction_plain(const IRInstruction *source,
   out->is_float = source->is_float;
   out->is_unsigned = source->is_unsigned;
   out->float_bits = source->float_bits;
-  out->is_unsigned = source->is_unsigned;
+  out->is_volatile = mtlc_target_is_riscv() && source->is_volatile;
   out->allocates = source->allocates;
   out->asm_operands = source->asm_operands;
   out->uniform_condition = source->uniform_condition;
@@ -618,7 +637,7 @@ static int ir_clone_instruction_for_inline(const IRInstruction *source,
   out->is_float = source->is_float;
   out->is_unsigned = source->is_unsigned;
   out->float_bits = source->float_bits;
-  out->is_unsigned = source->is_unsigned;
+  out->is_volatile = mtlc_target_is_riscv() && source->is_volatile;
   out->allocates = source->allocates;
   out->asm_operands = source->asm_operands;
   out->uniform_condition = source->uniform_condition;
@@ -1284,6 +1303,48 @@ static int ir_inline_argument_stable(const IRProgram *program,
                                     &tracked, site, 0, 0);
 }
 
+typedef struct {
+  unsigned site;
+  const char *prefix;
+  unsigned *pairs;
+  size_t count;
+} IRInlineRemap;
+
+static unsigned ir_inline_site_of(IRInlineRemap *r, unsigned inner) {
+  const IRInlineSite *old = ir_inline_site(inner);
+  unsigned parent = r->site;
+  unsigned made;
+  unsigned *grown;
+  char *prefix;
+  size_t k;
+  if (!r->site || !old) {
+    return r->site;
+  }
+  for (k = 0; k < r->count; k++) {
+    if (r->pairs[k * 2] == inner) {
+      return r->pairs[k * 2 + 1];
+    }
+  }
+  if (old->parent) {
+    parent = ir_inline_site_of(r, old->parent);
+  }
+  old = ir_inline_site(inner);
+  prefix = ir_make_inline_name(r->prefix, "local", old->prefix);
+  made = prefix ? ir_inline_site_add(parent, old->callee, prefix, old->call)
+                : 0;
+  free(prefix);
+  grown = made ? realloc(r->pairs, (r->count + 1) * 2 * sizeof(*grown))
+               : NULL;
+  if (!grown) {
+    return r->site;
+  }
+  r->pairs = grown;
+  r->pairs[r->count * 2] = inner;
+  r->pairs[r->count * 2 + 1] = made;
+  r->count++;
+  return made;
+}
+
 static int ir_inline_call_instruction(const IRProgram *program,
                                       const IRFunction *caller,
                                       IRInstructionVector *vector,
@@ -1298,6 +1359,10 @@ static int ir_inline_call_instruction(const IRProgram *program,
   if (!inline_prefix) {
     return 0;
   }
+  IRInlineRemap remap = {0};
+  remap.site = ir_inline_site_add(call_instruction->inline_site, callee->name,
+                                  inline_prefix, call_instruction->location);
+  remap.prefix = inline_prefix;
 
   IRNameMap symbol_map = {0};
   IRNameMap temp_map = {0};
@@ -1373,6 +1438,7 @@ static int ir_inline_call_instruction(const IRProgram *program,
           call_instruction->dest.kind != IR_OPERAND_NONE) {
         emitted.op = IR_OP_ASSIGN;
         emitted.location = call_instruction->location;
+        emitted.inline_site = call_instruction->inline_site;
         int ret_unsigned = 0;
         int ret_bytes =
             ir_inline_integer_bytes(callee->return_type_name, &ret_unsigned);
@@ -1404,6 +1470,7 @@ static int ir_inline_call_instruction(const IRProgram *program,
       memset(&emitted, 0, sizeof(emitted));
       emitted.op = IR_OP_JUMP;
       emitted.location = call_instruction->location;
+      emitted.inline_site = call_instruction->inline_site;
       emitted.text = mettle_strdup(inline_end_label);
       if (!emitted.text || !ir_instruction_vector_append_move(vector, &emitted)) {
         ir_instruction_destroy_storage(&emitted);
@@ -1414,8 +1481,13 @@ static int ir_inline_call_instruction(const IRProgram *program,
     }
 
     if (!ir_clone_instruction_for_inline(source, &emitted, &symbol_map, &temp_map,
-                                         &label_map, inline_prefix) ||
-        !ir_instruction_vector_append_move(vector, &emitted)) {
+                                         &label_map, inline_prefix)) {
+      ir_instruction_destroy_storage(&emitted);
+      free(inline_end_label);
+      goto cleanup;
+    }
+    emitted.inline_site = ir_inline_site_of(&remap, source->inline_site);
+    if (!ir_instruction_vector_append_move(vector, &emitted)) {
       ir_instruction_destroy_storage(&emitted);
       free(inline_end_label);
       goto cleanup;
@@ -1426,6 +1498,7 @@ static int ir_inline_call_instruction(const IRProgram *program,
     IRInstruction end_label = {0};
     end_label.op = IR_OP_LABEL;
     end_label.location = call_instruction->location;
+    end_label.inline_site = call_instruction->inline_site;
     end_label.text = inline_end_label;
     if (!ir_instruction_vector_append_move(vector, &end_label)) {
       ir_instruction_destroy_storage(&end_label);
@@ -1440,6 +1513,7 @@ cleanup:
   ir_name_map_destroy(&label_map);
   ir_name_map_destroy(&temp_map);
   ir_name_map_destroy(&symbol_map);
+  free(remap.pairs);
   free(inline_prefix);
   return ok;
 }
@@ -1462,7 +1536,7 @@ static int ir_call_site_is_in_loop(const IRFunction *function, size_t site) {
   return 0;
 }
 
-static char *ir_build_in_loop_bitmap(const IRFunction *function) {
+char *ir_build_in_loop_bitmap(const IRFunction *function) {
   char *in_loop = NULL;
   for (size_t h = 0; h < function->instruction_count; h++) {
     const IRInstruction *header = &function->instructions[h];
@@ -1570,7 +1644,166 @@ static int ir_inline_site_exempt_from_caller_budget(
          site_loop_depth > 0;
 }
 
-static IRFunction *ir_inline_site_decision(IRProgram *program,
+static MTLC_THREAD_LOCAL int g_inline_constant_calls = 0;
+
+void ir_optimize_set_constant_calls(int on) { g_inline_constant_calls = on; }
+
+static int ir_inline_word_type(const char *type) {
+  return type && (strcmp(type, "int32") == 0 || strcmp(type, "uint32") == 0 ||
+                  strcmp(type, "int64") == 0 || strcmp(type, "uint64") == 0 ||
+                  strcmp(type, "usize") == 0 || strcmp(type, "isize") == 0);
+}
+
+static int ir_inline_same_name(const IROperand *a, const IROperand *b) {
+  return a->kind == b->kind && a->name && b->name &&
+         strcmp(a->name, b->name) == 0;
+}
+
+static void ir_inline_known_argument(const IRFunction *caller, IROperand *op,
+                                     int depth);
+
+static void ir_inline_known_binary(const IRFunction *caller,
+                                   const IRInstruction *def, IROperand *op,
+                                   int depth) {
+  IROperand a = def->lhs;
+  IROperand b = def->rhs;
+  unsigned long long x;
+  unsigned long long y;
+  unsigned long long r;
+  ir_inline_known_argument(caller, &a, depth + 1);
+  ir_inline_known_argument(caller, &b, depth + 1);
+  if (a.kind != IR_OPERAND_INT || b.kind != IR_OPERAND_INT) {
+    return;
+  }
+  x = (unsigned long long)a.int_value;
+  y = (unsigned long long)b.int_value;
+  if (strcmp(def->text, "+") == 0) {
+    r = x + y;
+  } else if (strcmp(def->text, "-") == 0) {
+    r = x - y;
+  } else if (strcmp(def->text, "|") == 0) {
+    r = x | y;
+  } else if (strcmp(def->text, "&") == 0) {
+    r = x & y;
+  } else if (strcmp(def->text, "^") == 0) {
+    r = x ^ y;
+  } else if (strcmp(def->text, "<<") == 0 && y < 32) {
+    r = x << y;
+  } else {
+    return;
+  }
+  if ((long long)r >= -2147483647LL - 1 && (long long)r <= 4294967295LL) {
+    op->kind = IR_OPERAND_INT;
+    op->int_value = (long long)r;
+    op->name = NULL;
+  }
+}
+
+static void ir_inline_known_call(const IRFunction *caller,
+                                 const IRInstruction *def, IROperand *op,
+                                 int depth) {
+  IRProgram *program = ir_optimize_get_program();
+  const IRFunction *callee =
+      program ? ir_program_find_function(program, def->text) : NULL;
+  IROperand known[IR_INLINE_MAX_PARAMETERS];
+  IRInstruction site = *def;
+  long long value = 0;
+  if (!callee || callee == caller || callee->is_noinline ||
+      callee->is_naked || !ir_inline_word_type(callee->return_type_name)) {
+    return;
+  }
+  for (size_t k = 0; k < def->argument_count; k++) {
+    known[k] = def->arguments[k];
+    ir_inline_known_argument(caller, &known[k], depth + 1);
+  }
+  site.arguments = known;
+  if (ir_inline_folded_call_value(callee, &site, &value) &&
+      value >= -2147483647LL - 1 && value <= 4294967295LL) {
+    op->kind = IR_OPERAND_INT;
+    op->int_value = value;
+    op->name = NULL;
+  }
+}
+
+static void ir_inline_known_argument(const IRFunction *caller, IROperand *op,
+                                     int depth) {
+  const IRInstruction *def = NULL;
+  if (depth > 4 || !op->name ||
+      (op->kind != IR_OPERAND_TEMP && op->kind != IR_OPERAND_SYMBOL)) {
+    return;
+  }
+  for (size_t i = 0; i < caller->parameter_count; i++) {
+    if (caller->parameter_names && caller->parameter_names[i] &&
+        strcmp(caller->parameter_names[i], op->name) == 0) {
+      return;
+    }
+  }
+  for (size_t i = 0; i < caller->instruction_count; i++) {
+    const IRInstruction *in = &caller->instructions[i];
+    if (in->op == IR_OP_ADDRESS_OF && ir_inline_same_name(&in->lhs, op)) {
+      return;
+    }
+    if (in->op != IR_OP_DECLARE_LOCAL && ir_inline_same_name(&in->dest, op)) {
+      if (def) {
+        return;
+      }
+      def = in;
+    }
+  }
+  if (def && def->op == IR_OP_CALL && def->text &&
+      def->argument_count <= IR_INLINE_MAX_PARAMETERS) {
+    ir_inline_known_call(caller, def, op, depth);
+    return;
+  }
+  if (def && def->op == IR_OP_BINARY && !def->is_float && def->text) {
+    ir_inline_known_binary(caller, def, op, depth);
+    return;
+  }
+  if (!def || def->is_float ||
+      (def->op != IR_OP_ASSIGN &&
+       !(def->op == IR_OP_CAST && ir_inline_word_type(def->text)))) {
+    return;
+  }
+  IROperand value = def->lhs;
+  if (value.kind != IR_OPERAND_INT) {
+    ir_inline_known_argument(caller, &value, depth + 1);
+  }
+  if (value.kind == IR_OPERAND_INT && value.int_value >= -2147483647LL - 1 &&
+      value.int_value <= 4294967295LL) {
+    *op = value;
+  }
+}
+
+static int ir_inline_constant_call_folds(const IRFunction *function,
+                                         const IRInstruction *instruction,
+                                         const IRFunction *callee) {
+  if (!g_inline_constant_calls || callee->is_noinline || callee->is_naked ||
+      instruction->argument_count == 0 ||
+      instruction->argument_count > IR_INLINE_MAX_PARAMETERS ||
+      instruction->argument_count != callee->parameter_count ||
+      ir_function_name_is_inline_denylisted(callee->name)) {
+    return 0;
+  }
+  IRInlineScan scan;
+  const char *why = NULL;
+  const char *fix = NULL;
+  if (!ir_inline_scan_body(callee, 1, SIZE_MAX, SIZE_MAX, &scan, &why, &fix) ||
+      !scan.has_return) {
+    return 0;
+  }
+  IROperand known[IR_INLINE_MAX_PARAMETERS];
+  IRInstruction site = *instruction;
+  for (size_t k = 0; k < instruction->argument_count; k++) {
+    known[k] = instruction->arguments[k];
+    ir_inline_known_argument(function, &known[k], 0);
+  }
+  site.arguments = known;
+  return ir_inline_folded_call_count(callee, &site) <=
+         instruction->argument_count + 1 +
+             (instruction->dest.kind != IR_OPERAND_NONE ? 1u : 0u);
+}
+
+static IRFunction *ir_inline_site_decision_at(IRProgram *program,
                                            IRFunction *function,
                                            const IRInstruction *instruction,
                                            int site_loop_depth,
@@ -1580,7 +1813,8 @@ static IRFunction *ir_inline_site_decision(IRProgram *program,
     return NULL;
   }
   IRFunction *callee = ir_program_find_function(program, instruction->text);
-  if (!callee || callee == function) {
+  if (!callee || callee == function ||
+      (g_inline_only && !ir_inline_names_has(g_inline_only, callee->name))) {
     return NULL;
   }
   int record = g_inline_recording &&
@@ -1608,13 +1842,142 @@ static IRFunction *ir_inline_site_decision(IRProgram *program,
     }
   } else if (ir_function_is_inline_candidate_at(callee, site_loop_depth,
                                                 &reason, &fix)) {
-    return callee;
+    if (!ir_compact_inline_declines(program, function, instruction, callee,
+                                    site_loop_depth)) {
+      return callee;
+    }
+    IR_INLINE_WHY(&reason, "compact-growth", NULL);
   }
   if (record) {
     ir_inline_refusal_note(function, instruction, g_inline_refusal_code,
                            reason, fix);
   }
   return NULL;
+}
+
+static MTLC_THREAD_LOCAL int g_inline_sole_calls = 0;
+static MTLC_THREAD_LOCAL const IRFunction **g_inline_sole = NULL;
+static MTLC_THREAD_LOCAL size_t g_inline_sole_count = 0;
+static MTLC_THREAD_LOCAL int g_inline_sole_only = 0;
+
+void ir_optimize_set_sole_calls(int on) { g_inline_sole_calls = on; }
+
+static int ir_inline_alternative_eligible(const IRFunction *fn);
+
+static int ir_inline_loop_nest(const IRFunction *fn) {
+  char *in_loop = ir_build_in_loop_bitmap(fn);
+  int nest = 0;
+  int calls = 0;
+  for (size_t i = 0; in_loop && i < fn->instruction_count; i++) {
+    IROpcode op = fn->instructions[i].op;
+    nest |= (unsigned char)in_loop[i] >= 2;
+    calls |= in_loop[i] && (op == IR_OP_CALL || op == IR_OP_CALL_INDIRECT);
+  }
+  free(in_loop);
+  return nest && !calls;
+}
+
+static int ir_inline_sole_call(const IRFunction *function,
+                               const IRInstruction *instruction,
+                               const IRFunction *callee, int hot) {
+  if (!ir_sole_calls_has(g_inline_sole, g_inline_sole_count, callee) ||
+      callee == function || callee->is_noinline || callee->is_naked ||
+      callee->is_interrupt || callee->instruction_count == 0 ||
+      callee->has_deadline || callee->is_noalloc || callee->is_swappable ||
+      callee->effects_with_count || callee->effects_forbids_count ||
+      callee->effects_requires_count || callee->effects_provides_count ||
+      callee->numerics_contract || callee->theorem_script ||
+      callee->reference_twin || callee->is_device_only ||
+      strstr(callee->name, "mettle_") ||
+      instruction->argument_count > IR_INLINE_MAX_PARAMETERS ||
+      instruction->argument_count != callee->parameter_count ||
+      (callee->parameter_count > 0 && !callee->parameter_names) ||
+      ir_function_name_is_inline_denylisted(callee->name)) {
+    return 0;
+  }
+  IRInlineScan scan;
+  const char *why = NULL;
+  const char *fix = NULL;
+  return ir_inline_scan_body(callee, 1, SIZE_MAX, SIZE_MAX, &scan, &why,
+                             &fix) &&
+         scan.has_return && !(hot && ir_inline_loop_nest(callee));
+}
+
+static MTLC_THREAD_LOCAL const IRFunction *g_inline_folds_owner = NULL;
+static MTLC_THREAD_LOCAL unsigned char *g_inline_folds = NULL;
+
+static void ir_inline_folds_drop(void) {
+  free(g_inline_folds);
+  g_inline_folds = NULL;
+  g_inline_folds_owner = NULL;
+}
+
+static void ir_inline_folds_note(IRProgram *program, IRFunction *function) {
+  ir_inline_folds_drop();
+  if (!g_inline_constant_calls || function->instruction_count == 0) {
+    return;
+  }
+  g_inline_folds = calloc(function->instruction_count, 1);
+  if (!g_inline_folds) {
+    return;
+  }
+  g_inline_folds_owner = function;
+  for (size_t i = 0; i < function->instruction_count; i++) {
+    const IRInstruction *in = &function->instructions[i];
+    IRFunction *callee = in->op == IR_OP_CALL && in->text
+                             ? ir_program_find_function(program, in->text)
+                             : NULL;
+    g_inline_folds[i] =
+        callee && callee != function &&
+        ir_inline_constant_call_folds(function, in, callee);
+  }
+}
+
+static int ir_inline_folds_at(const IRFunction *function,
+                              const IRInstruction *instruction,
+                              const IRFunction *callee) {
+  if (g_inline_folds && g_inline_folds_owner == function &&
+      instruction >= function->instructions &&
+      instruction < function->instructions + function->instruction_count) {
+    return g_inline_folds[instruction - function->instructions];
+  }
+  return ir_inline_constant_call_folds(function, instruction, callee);
+}
+
+static IRFunction *ir_inline_site_decision(IRProgram *program,
+                                           IRFunction *function,
+                                           const IRInstruction *instruction,
+                                           int site_loop_depth,
+                                           size_t caller_size,
+                                           int caller_over_budget) {
+  if (g_inline_sole_count > 0 && instruction->op == IR_OP_CALL &&
+      instruction->text) {
+    IRFunction *sole = ir_program_find_function(program, instruction->text);
+    int hot = site_loop_depth > 0 && ir_optimize_compact_target() != 2 &&
+              ir_inline_alternative_eligible(function);
+    if (sole && ir_inline_sole_call(function, instruction, sole, hot) &&
+        !(g_inline_only && !ir_inline_names_has(g_inline_only, sole->name))) {
+      return sole;
+    }
+  }
+  if (g_inline_sole_only) {
+    return NULL;
+  }
+  IRFunction *callee =
+      ir_inline_site_decision_at(program, function, instruction,
+                                 site_loop_depth, caller_size,
+                                 caller_over_budget);
+  if (callee || !g_inline_constant_calls || instruction->op != IR_OP_CALL ||
+      !instruction->text) {
+    return callee;
+  }
+  callee = ir_program_find_function(program, instruction->text);
+  if (!callee || callee == function ||
+      (g_inline_only && !ir_inline_names_has(g_inline_only, callee->name)) ||
+      !ir_inline_folds_at(function, instruction, callee)) {
+    return NULL;
+  }
+  return callee;
 }
 
 static void ir_inline_note_unvisited_calls(IRProgram *program) {
@@ -1650,9 +2013,16 @@ static int ir_inline_calls_in_function(IRProgram *program, IRFunction *function,
     return 0;
   }
 
+  if (g_inline_constant_calls) {
+    int folded = 0;
+    if (!ir_constant_locals_function(function, &folded)) {
+      return 0;
+    }
+  }
   size_t caller_size = ir_function_non_nop_instruction_count(function);
   int caller_over_budget = caller_size > ir_opt_inline_caller_budget(function);
   char *in_loop = ir_build_in_loop_bitmap(function);
+  ir_inline_folds_note(program, function);
 
   size_t first_inline = function->instruction_count;
   IRFunction *first_callee = NULL;
@@ -1668,6 +2038,7 @@ static int ir_inline_calls_in_function(IRProgram *program, IRFunction *function,
   }
   if (first_inline == function->instruction_count) {
     free(in_loop);
+    ir_inline_folds_drop();
     return 1;
   }
 
@@ -1675,6 +2046,7 @@ static int ir_inline_calls_in_function(IRProgram *program, IRFunction *function,
   int local_changed = 0;
   if (!ir_instruction_vector_reserve(&vector, function->instruction_count)) {
     free(in_loop);
+    ir_inline_folds_drop();
     return 0;
   }
 
@@ -1706,6 +2078,7 @@ static int ir_inline_calls_in_function(IRProgram *program, IRFunction *function,
                                         (*inline_counter)++)) {
           ir_instruction_vector_destroy(&vector);
           free(in_loop);
+          ir_inline_folds_drop();
           return 0;
         }
         function->is_host_twin |= callee->is_host_twin;
@@ -1717,10 +2090,12 @@ static int ir_inline_calls_in_function(IRProgram *program, IRFunction *function,
     if (!ir_instruction_vector_append_move(&vector, instruction)) {
       ir_instruction_vector_destroy(&vector);
       free(in_loop);
+      ir_inline_folds_drop();
       return 0;
     }
   }
   free(in_loop);
+  ir_inline_folds_drop();
 
   for (size_t i = 0; i < function->instruction_count; i++) {
     ir_instruction_destroy_storage(&function->instructions[i]);
@@ -1848,6 +2223,14 @@ static int ir_inline_self_calls_once(const IRProgram *program,
   return 1;
 }
 
+static MTLC_THREAD_LOCAL int (*g_self_inline_gate)(const IRFunction *function,
+                                                    int depth) = NULL;
+
+void ir_optimize_set_self_inline_gate(int (*ok)(const IRFunction *function,
+                                                int depth)) {
+  g_self_inline_gate = ok;
+}
+
 int ir_inline_self_recursion_pass(IRProgram *program, int *changed) {
   if (!program) {
     return 0;
@@ -1866,7 +2249,8 @@ int ir_inline_self_recursion_pass(IRProgram *program, int *changed) {
     }
     for (int depth = 0; depth < max_depth; depth++) {
       if (ir_function_non_nop_instruction_count(function) >
-          body_budget) {
+              body_budget ||
+          (g_self_inline_gate && !g_self_inline_gate(function, depth))) {
         break;
       }
       int round_changed = 0;
@@ -2163,6 +2547,45 @@ int ir_inline_explain_simulate_force_inline(IRProgram *program,
   return candidate && changed;
 }
 
+static void ir_inline_sole_clear(void) {
+  free(g_inline_sole);
+  g_inline_sole = NULL;
+  g_inline_sole_count = 0;
+}
+
+static int ir_inline_rounds(IRProgram *program, int rounds, int sole,
+                            int *changed, int *ran_out) {
+  *ran_out = 1;
+  for (int round = 0; round < rounds; round++) {
+    int round_changed = 0;
+    ir_compact_inline_begin(program);
+    ir_inline_sole_clear();
+    g_inline_sole_only = sole;
+    if (sole && !ir_sole_calls_collect(program, &g_inline_sole,
+                                       &g_inline_sole_count)) {
+      return 0;
+    }
+    for (size_t i = 0; i < program->function_count; i++) {
+      if (program->functions[i] && program->functions[i]->rewrite_role) {
+        continue;
+      }
+      if (!ir_inline_calls_in_function(program, program->functions[i],
+                                       &program->next_inline_id,
+                                       &round_changed)) {
+        return 0;
+      }
+    }
+    if (round_changed && changed) {
+      *changed = 1;
+    }
+    if (!round_changed) {
+      *ran_out = 0;
+      break;
+    }
+  }
+  return 1;
+}
+
 int ir_inline_small_functions_pass(IRProgram *program, int *changed) {
   if (!program) {
     return 0;
@@ -2171,33 +2594,461 @@ int ir_inline_small_functions_pass(IRProgram *program, int *changed) {
   ir_inline_refusals_clear();
   g_inline_recording = 1;
   int ran_out = 1;
-  for (int round = 0; round < IR_INLINE_MAX_ROUNDS; round++) {
-    int round_changed = 0;
-
-    for (size_t i = 0; i < program->function_count; i++) {
-      if (program->functions[i] && program->functions[i]->rewrite_role) {
-        continue;
+  int ok = ir_inline_rounds(program, IR_INLINE_MAX_ROUNDS, 0, changed,
+                            &ran_out);
+  if (ok && g_inline_sole_calls) {
+    int sole_changed = 0;
+    int unused = 0;
+    ok = ir_inline_rounds(program, 2 * IR_INLINE_MAX_ROUNDS, 1,
+                          &sole_changed, &unused);
+    ir_inline_sole_clear();
+    g_inline_sole_only = 0;
+    if (ok && sole_changed) {
+      if (changed) {
+        *changed = 1;
       }
-      if (!ir_inline_calls_in_function(program, program->functions[i],
-                                       &program->next_inline_id,
-                                       &round_changed)) {
-        g_inline_recording = 0;
-        return 0;
-      }
-    }
-
-    if (round_changed && changed) {
-      *changed = 1;
-    }
-    if (!round_changed) {
-      ran_out = 0;
-      break;
+      ok = ir_inline_rounds(program, IR_INLINE_MAX_ROUNDS, 0, changed,
+                            &ran_out);
     }
   }
+  ir_inline_sole_clear();
+  g_inline_sole_only = 0;
   g_inline_recording = 0;
+  if (!ok) {
+    return 0;
+  }
   if (ran_out) {
     ir_inline_note_unvisited_calls(program);
   }
 
   return 1;
+}
+
+static IRFunction *ir_inline_alternative_clone(const IRFunction *src,
+                                               const char *suffix) {
+  const char *base = src->alternative_of ? src->alternative_of : src->name;
+  size_t length = strlen(base);
+  size_t tail = strlen(suffix) + 1;
+  char *name = malloc(length + tail);
+  IRFunction *clone;
+  if (!name) {
+    return NULL;
+  }
+  memcpy(name, base, length);
+  memcpy(name + length, suffix, tail);
+  clone = ir_function_create(name);
+  free(name);
+  if (!clone || !(clone->alternative_of = mettle_strdup(base)) ||
+      (src->return_type_name &&
+       !(clone->return_type_name = mettle_strdup(src->return_type_name))) ||
+      (src->parameter_count > 0 &&
+       !ir_function_set_parameters(clone, (const char **)src->parameter_names,
+                                   (const char **)src->parameter_types,
+                                   src->parameter_count))) {
+    ir_function_destroy(clone);
+    return NULL;
+  }
+  clone->profile_id = src->profile_id;
+  clone->location = src->location;
+  clone->is_noinline = 1;
+  clone->is_pure = src->is_pure;
+  clone->is_noalloc = src->is_noalloc;
+  clone->is_host_twin = src->is_host_twin;
+  clone->numerics_contract = src->numerics_contract;
+  for (size_t i = 0; i < src->instruction_count; i++) {
+    if (!ir_function_append_instruction(clone, &src->instructions[i])) {
+      ir_function_destroy(clone);
+      return NULL;
+    }
+  }
+  return clone;
+}
+
+static int ir_inline_alternative_eligible(const IRFunction *fn) {
+  return fn && fn->name && fn->instruction_count > 0 && !fn->rewrite_role &&
+         !fn->alternative_of && !fn->is_kernel && !fn->is_rule &&
+         !fn->is_naked && !fn->is_interrupt && !fn->has_volatile_access &&
+         !ir_function_contains_simd_kernel(fn) && ir_compact_plain(fn);
+}
+
+static int ir_inline_alternative_worth(IRProgram *program,
+                                       const IRFunction *fn) {
+  char *in_loop = ir_build_in_loop_bitmap(fn);
+  int cyclic = ir_compact_cyclic(program, fn);
+  int worth = 0;
+  for (size_t i = 0; !worth && i < fn->instruction_count; i++) {
+    const IRInstruction *in = &fn->instructions[i];
+    worth = in->op == IR_OP_CALL && in->text &&
+            (cyclic || (in_loop && in_loop[i])) &&
+            ir_program_find_function(program, in->text) != NULL;
+  }
+  free(in_loop);
+  return worth;
+}
+
+static int ir_inline_names_has(const IRInlineNames *set, const char *name) {
+  for (size_t i = 0; set && i < set->count; i++) {
+    if (strcmp(set->names[i], name) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int ir_inline_names_add(IRInlineNames *set, const char *name) {
+  if (set->count == set->cap) {
+    size_t cap = set->cap * 2 + 8;
+    const char **grown = realloc(set->names, cap * sizeof(*grown));
+    if (!grown) {
+      return 0;
+    }
+    set->names = grown;
+    set->cap = cap;
+  }
+  set->names[set->count++] = name;
+  return 1;
+}
+
+static unsigned long long ir_inline_depth_weight(int depth) {
+  return depth <= 0 ? 1ull : 1ull << (3 * (depth > 3 ? 3 : depth));
+}
+
+static void ir_inline_alternative_price(IRProgram *program,
+                                        const IRFunction *alt,
+                                        const char *in_loop,
+                                        const IRFunction *callee,
+                                        IRInlinePrice *price) {
+  size_t body = ir_function_non_nop_instruction_count(callee);
+  price->gain = 0;
+  price->cost = 0;
+  price->depth = 0;
+  for (size_t i = 0; i < alt->instruction_count; i++) {
+    const IRInstruction *in = &alt->instructions[i];
+    size_t overhead = 3 + in->argument_count;
+    if (in->op != IR_OP_CALL || !in->text ||
+        ir_program_find_function(program, in->text) != callee) {
+      continue;
+    }
+    int depth = in_loop ? (unsigned char)in_loop[i] : 0;
+    price->gain += overhead * ir_inline_depth_weight(depth);
+    price->depth = depth > price->depth ? depth : price->depth;
+    price->cost += body > overhead ? body - overhead : 1;
+  }
+}
+
+static const IRFunction *ir_inline_alternative_next(
+    IRProgram *program, const IRFunction *fn, const IRFunction *alt,
+    const IRInlineNames *tried, int *depth) {
+  char *in_loop = ir_build_in_loop_bitmap(alt);
+  int cyclic = ir_compact_cyclic(program, fn);
+  const IRFunction *best = NULL;
+  IRInlinePrice best_price = {0, 1, 0};
+  for (size_t i = 0; i < alt->instruction_count; i++) {
+    const IRInstruction *in = &alt->instructions[i];
+    const IRFunction *callee;
+    IRInlinePrice price;
+    if (in->op != IR_OP_CALL || !in->text ||
+        (!cyclic && !(in_loop && in_loop[i] &&
+                      (unsigned char)in_loop[i] >= tried->floor))) {
+      continue;
+    }
+    callee = ir_program_find_function(program, in->text);
+    if (!callee || callee == fn || callee == best ||
+        ir_inline_names_has(tried, callee->name)) {
+      continue;
+    }
+    ir_inline_alternative_price(program, alt, in_loop, callee, &price);
+    if (!best || price.gain * best_price.cost > best_price.gain * price.cost) {
+      best = callee;
+      best_price = price;
+    }
+  }
+  free(in_loop);
+  *depth = best_price.depth;
+  return best;
+}
+
+static int ir_inline_alternative_grow(IRProgram *program, IRFunction *trial,
+                                      const IRInlineNames *chosen, size_t cap,
+                                      int *grew) {
+  int ok = 1;
+  g_inline_only = chosen;
+  *grew = 0;
+  for (int round = 0; ok && round < IR_INLINE_MAX_ROUNDS; round++) {
+    int changed = 0;
+    ok = ir_inline_calls_in_function(program, trial, &program->next_inline_id,
+                                     &changed);
+    if (!changed) {
+      break;
+    }
+    *grew = 1;
+    if (trial->instruction_count > cap) {
+      *grew = 0;
+      break;
+    }
+  }
+  g_inline_only = NULL;
+  return ok;
+}
+
+static int ir_inline_alternative_step(IRProgram *program, const IRFunction *fn,
+                                      IRFunction **alt, IRInlineNames *chosen,
+                                      IRInlineNames *tried, int *more) {
+  int depth = 0;
+  const IRFunction *callee =
+      ir_inline_alternative_next(program, fn, *alt, tried, &depth);
+  IRFunction *trial;
+  int grew = 0;
+  *more = callee != NULL;
+  if (!callee) {
+    return 1;
+  }
+  if (!ir_inline_names_add(tried, callee->name) ||
+      !ir_inline_names_add(chosen, callee->name) ||
+      !(trial = ir_inline_alternative_clone(*alt, "~inlined"))) {
+    return 0;
+  }
+  if (!ir_inline_alternative_grow(program, trial, chosen,
+                                  2 * fn->instruction_count + 256, &grew)) {
+    ir_function_destroy(trial);
+    return 0;
+  }
+  if (!grew) {
+    ir_function_destroy(trial);
+    chosen->count--;
+    return 1;
+  }
+  ir_function_destroy(*alt);
+  *alt = trial;
+  if (chosen->count == 1) {
+    tried->floor = depth;
+  }
+  return 1;
+}
+
+static int ir_inline_alternative_keep(IRProgram *program, IRFunction *alt,
+                                      const char *suffix, int *made) {
+  IRFunction *kept = ir_inline_alternative_clone(alt, suffix);
+  if (!kept || !ir_program_add_function(program, kept)) {
+    ir_function_destroy(kept);
+    return 0;
+  }
+  *made = 1;
+  return 1;
+}
+
+static int ir_inline_alternative_whole(IRProgram *program, IRFunction *fn,
+                                       int *made) {
+  IRFunction *alt = ir_inline_alternative_clone(fn, "~inlined");
+  int grew = 0;
+  if (!alt) {
+    return 0;
+  }
+  if (!ir_inline_alternative_grow(program, alt, NULL,
+                                  2 * fn->instruction_count + 256, &grew)) {
+    ir_function_destroy(alt);
+    return 0;
+  }
+  if (!grew || !ir_program_add_function(program, alt)) {
+    ir_function_destroy(alt);
+    return 1;
+  }
+  *made = 1;
+  return 1;
+}
+
+static int ir_inline_alternative_for(IRProgram *program, IRFunction *fn,
+                                     int *made) {
+  IRInlineNames chosen = {0};
+  IRInlineNames tried = {0};
+  IRFunction *alt;
+  size_t first = 0;
+  int more = 1;
+  int ok;
+  if (!ir_inline_alternative_worth(program, fn)) {
+    return 1;
+  }
+  alt = ir_inline_alternative_clone(fn, "~inlined");
+  ok = alt != NULL;
+  for (int step = 0; ok && more && step < IR_INLINE_ALTERNATIVE_STEPS; step++) {
+    ok = ir_inline_alternative_step(program, fn, &alt, &chosen, &tried, &more);
+    if (ok && chosen.count == 1 && !first) {
+      first = 1;
+      ok = ir_inline_alternative_keep(program, alt, "~inlined", made);
+    }
+  }
+  if (ok && chosen.count > 1) {
+    ok = ir_inline_alternative_keep(program, alt, "~inlined2", made);
+  }
+  if (ok && chosen.count == 0) {
+    ok = ir_inline_alternative_whole(program, fn, made);
+  }
+  free(chosen.names);
+  free(tried.names);
+  ir_function_destroy(alt);
+  return ok;
+}
+
+static int ir_inline_operand_names(const IROperand *op, const char *name) {
+  return op->kind == IR_OPERAND_SYMBOL && op->name &&
+         strcmp(op->name, name) == 0;
+}
+
+static int ir_inline_instruction_takes(const IRInstruction *in,
+                                       const char *name) {
+  if (ir_inline_operand_names(&in->dest, name) ||
+      ir_inline_operand_names(&in->lhs, name) ||
+      ir_inline_operand_names(&in->rhs, name)) {
+    return 1;
+  }
+  for (size_t k = 0; k < in->argument_count; k++) {
+    if (ir_inline_operand_names(&in->arguments[k], name)) {
+      return 1;
+    }
+  }
+  return in->text && in->op != IR_OP_CALL && strstr(in->text, name) != NULL;
+}
+
+static int ir_inline_symbol_takes(const IRModuleSymbol *sym, const char *name) {
+  if (sym->init_symbol_ref && strcmp(sym->init_symbol_ref, name) == 0) {
+    return 1;
+  }
+  for (size_t r = 0; r < sym->init_reloc_count; r++) {
+    if (sym->init_relocs[r].symbol &&
+        strcmp(sym->init_relocs[r].symbol, name) == 0) {
+      return 1;
+    }
+  }
+  return sym->link_name && strcmp(sym->name, name) == 0 &&
+         strcmp(sym->link_name, name) != 0;
+}
+
+static int ir_inline_address_taken(const IRProgram *program,
+                                   const char *name) {
+  for (size_t f = 0; f < program->function_count; f++) {
+    const IRFunction *fn = program->functions[f];
+    for (size_t i = 0; fn && i < fn->instruction_count; i++) {
+      if (ir_inline_instruction_takes(&fn->instructions[i], name)) {
+        return 1;
+      }
+    }
+  }
+  for (size_t m = 0; m < program->module_symbol_count; m++) {
+    if (ir_inline_symbol_takes(&program->module_symbols[m], name)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int ir_inline_same_argument(const IRProgram *program,
+                                   const IRFunction *callee, size_t k,
+                                   long long *value) {
+  size_t sites = 0;
+  for (size_t f = 0; f < program->function_count; f++) {
+    const IRFunction *fn = program->functions[f];
+    for (size_t i = 0; fn && i < fn->instruction_count; i++) {
+      const IRInstruction *in = &fn->instructions[i];
+      if (in->op != IR_OP_CALL || !in->text ||
+          strcmp(in->text, callee->name) != 0) {
+        continue;
+      }
+      if (in->argument_count != callee->parameter_count ||
+          in->arguments[k].kind != IR_OPERAND_INT ||
+          (sites > 0 && in->arguments[k].int_value != *value)) {
+        return 0;
+      }
+      *value = in->arguments[k].int_value;
+      sites++;
+    }
+  }
+  return sites > 0;
+}
+
+static int ir_inline_constant_candidate(const IRProgram *program,
+                                        const IRFunction *fn) {
+  const IRModuleSymbol *sym;
+  if (!ir_inline_alternative_eligible(fn) || fn->is_exported ||
+      fn->parameter_count == 0 || !fn->parameter_names ||
+      !fn->parameter_types || strcmp(fn->name, "main") == 0 ||
+      strcmp(fn->name, "_start") == 0 ||
+      strncmp(fn->name, "mettle_", 7) == 0 ||
+      strncmp(fn->name, "__", 2) == 0) {
+    return 0;
+  }
+  sym = ir_program_lookup_symbol(program, fn->name);
+  return (!sym || (!sym->is_exported && !sym->is_extern && !sym->link_name)) &&
+         !ir_inline_address_taken(program, fn->name);
+}
+
+static int ir_inline_constant_assign(IRFunction *fn, size_t k,
+                                     long long value) {
+  IRInstruction assign = {0};
+  assign.op = IR_OP_ASSIGN;
+  assign.location = fn->location;
+  assign.dest = ir_operand_symbol(fn->parameter_names[k]);
+  assign.lhs.kind = IR_OPERAND_INT;
+  assign.lhs.int_value = value;
+  if (!assign.dest.name ||
+      !ir_function_insert_instruction(fn, 0, &assign)) {
+    ir_instruction_destroy_storage(&assign);
+    return 0;
+  }
+  ir_instruction_destroy_storage(&assign);
+  return 1;
+}
+
+static int ir_inline_constant_arguments_wanted(void) {
+  const char *on = getenv("METTLE_RISCV_CONSTARGS");
+  return on && strcmp(on, "1") == 0 && !ir_compact_step_skipped("constargs");
+}
+
+static int ir_inline_constant_arguments(IRProgram *program, IRFunction *fn,
+                                        int *made) {
+  int ok = 1;
+  if (!ir_inline_constant_candidate(program, fn)) {
+    return 1;
+  }
+  for (size_t k = 0; ok && k < fn->parameter_count; k++) {
+    long long value = 0;
+    int is_unsigned = 0;
+    if (!fn->parameter_names[k] || !fn->parameter_types[k] ||
+        ir_inline_integer_bytes(fn->parameter_types[k], &is_unsigned) <= 0 ||
+        ir_function_assigns_symbol(fn, fn->parameter_names[k]) ||
+        !ir_inline_same_argument(program, fn, k, &value)) {
+      continue;
+    }
+    ok = ir_inline_constant_assign(fn, k, value);
+    *made = 1;
+  }
+  return ok;
+}
+
+int ir_inline_alternatives_pass(IRProgram *program, int *changed) {
+  size_t count;
+  int made = 0;
+  int ok = 1;
+  if (!program || !ir_compact_alternatives_wanted()) {
+    return 1;
+  }
+  count = program->function_count;
+  for (size_t i = 0; ok && ir_inline_constant_arguments_wanted() && i < count;
+       i++) {
+    ok = ir_inline_constant_arguments(program, program->functions[i], &made);
+  }
+  ir_compact_inline_open(1);
+  for (size_t i = 0; ok && i < count; i++) {
+    IRFunction *fn = program->functions[i];
+    if (ir_inline_alternative_eligible(fn)) {
+      ok = ir_inline_alternative_for(program, fn, &made);
+    }
+  }
+  ir_compact_inline_open(0);
+  if (made) {
+    ir_function_index_reset();
+    if (changed) {
+      *changed = 1;
+    }
+  }
+  return ok;
 }

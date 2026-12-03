@@ -1,0 +1,18 @@
+import "std/io";
+
+extern var lib_total: int64 = "lib_total";
+
+export var host_value: int64 = 3;
+
+export fn host_scale(x: int64) -> int64 {
+  return x * 2;
+}
+
+export fn host_twice(x: int64) -> int64 {
+  return x + x;
+}
+
+fn main() -> int32 {
+  println("{lib_total}");
+  return 0;
+}

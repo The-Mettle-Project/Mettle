@@ -1,6 +1,6 @@
 <a href="https://the-mettle-project.github.io/Mettle/"><img src="website/media/readme-banner.jpg" alt="This is your language." width="100%"></a>
 
-Mettle is a systems language with its own optimizer, assembler, linker, runtime and debugger. It compiles to native code for x86-64 and ARM64, and to PTX, SPIR-V and Metal for GPUs.
+Mettle is a systems language with its own optimizer, assembler, linker, runtime and debugger. It compiles to native code for x86-64, ARM64 and RISC-V, and to PTX, SPIR-V and Metal for GPUs.
 
 ```mettle
 @simd! fn checksum(data: uint8*, n: int64) -> int64 {
@@ -36,6 +36,14 @@ checksum (loop @ line 3): vectorized -> vpsadbw, 32-wide byte sum (AVX2)
 Over 16 whole programs Mettle runs in 1.04× the time of `clang -O3`, with the same answers on all 16. Run them with `tools/benchmark/suite3_exhibit.ps1`, or read the [benchmarks](docs/benchmarks/README.md).
 
 [Potentia](https://systm.co.za/), an LLM engine written in Mettle, reaches the first token 1.7 to 2.4 times sooner than llama.cpp on the same card.
+
+## RISC-V
+
+Over the 13 programs of Embench-IoT on RV32, Mettle's programs are 0.77× the size of `gcc -O2`'s and run in 0.89× its cycles. Against `clang -O2` they are 0.87× the size and take 0.95× the cycles. Mettle builds RISC-V Linux executables and shared libraries, and images for boards, with its own linker. [RISC-V](docs/riscv.md) has the boards, the Linux targets and every set measured.
+
+<img src="docs/assets/riscv/riscv-summary.svg" width="100%">
+
+<sub>These are geometric means of the per-program ratios, Mettle's default build against gcc 14.2.0 and clang 20.1.8, freestanding. Time is cycles counted by a simulator of the core; no board ran these programs. On the three CoreMark kernels Mettle takes 0.98× the cycles of `gcc -O2`, and 1.00× on the state machine.</sub>
 
 ## Install
 

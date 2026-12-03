@@ -1,0 +1,29 @@
+fn crc32(p: uint8*, n: int32) -> uint32 {
+  var crc: uint32 = 0xFFFFFFFF;
+  for i in 0..n {
+    crc ^= (uint32)p[i];
+    for k in 0..8 {
+      if ((crc & 1) != 0) {
+        crc = (crc >> 1) ^ 0xEDB88320;
+      } else {
+        crc = crc >> 1;
+      }
+    }
+  }
+  return ~crc;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var buf: uint8[256];
+  var s: uint32 = (uint32)argc + 12345;
+  for i in 0..256 {
+    s = s * 1103515245 + 12345;
+    buf[i] = (uint8)(s >> 16);
+  }
+  var acc: uint32 = 0;
+  for r in 0..32 {
+    acc = crc32(&buf[0], 256);
+    buf[r] = (uint8)acc;
+  }
+  return (int64)(acc % 251);
+}

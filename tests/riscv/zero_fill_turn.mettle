@@ -1,0 +1,180 @@
+var SRC: int32[64];
+
+@noinline fn dirty(seed: int32) -> int32 {
+  var junk: int32[400];
+  var i: int32 = 0;
+  while (i < 400) {
+    junk[i] = seed + i * 7 + 1;
+    i += 1;
+  }
+  return junk[(seed & 255)] + junk[399];
+}
+
+@noinline fn back_sub(n: int32) -> int32 {
+  var acc: int32[64];
+  acc[0] = SRC[0];
+  for i in 1..(n + 1) {
+    var w: int32 = SRC[i];
+    for j in 0..i { w = w - acc[j]; }
+    acc[i] = w;
+  }
+  var i: int32 = n - 1;
+  var h: int32 = acc[n];
+  while (i >= 0) {
+    h = h * 3 + acc[i];
+    i -= 1;
+  }
+  return h;
+}
+
+@noinline fn from_bound(n: int32) -> int32 {
+  var acc: int32[64];
+  acc[0] = SRC[0];
+  for i in 1..(n + 1) { acc[i] = acc[i - 1] + SRC[i]; }
+  var i: int32 = n + 1;
+  var h: int32 = 0;
+  while (i >= 0) {
+    h = h * 3 + acc[i];
+    i -= 1;
+  }
+  return h;
+}
+
+@noinline fn from_runtime(n: int32, s: int32) -> int32 {
+  var acc: int32[64];
+  acc[0] = SRC[0];
+  for i in 1..(n + 1) { acc[i] = acc[i - 1] + SRC[i]; }
+  var i: int32 = s;
+  var h: int32 = 0;
+  while (i >= 0) {
+    h = h * 3 + acc[i];
+    i -= 1;
+  }
+  return h;
+}
+
+@noinline fn raised_inside(n: int32) -> int32 {
+  var acc: int32[64];
+  acc[0] = SRC[0];
+  for i in 1..(n + 1) { acc[i] = acc[i - 1] + SRC[i]; }
+  var i: int32 = n - 1;
+  var h: int32 = 0;
+  var once: int32 = 1;
+  while (i >= 0) {
+    h = h * 3 + acc[i];
+    i -= 1;
+    if (once == 1 && i == 2) {
+      i += 9;
+      once = 0;
+    }
+  }
+  return h;
+}
+
+@noinline fn above_zero(n: int32) -> int32 {
+  var acc: int32[64];
+  acc[0] = SRC[0];
+  for i in 1..(n + 1) { acc[i] = acc[i - 1] + SRC[i]; }
+  var i: int32 = n;
+  var h: int32 = 0;
+  while (i > 0) {
+    h = h * 3 + acc[i];
+    i -= 2;
+  }
+  return h + acc[0];
+}
+
+@noinline fn unsigned_down(n: int32) -> int32 {
+  var acc: int32[64];
+  acc[0] = SRC[0];
+  for i in 1..(n + 1) { acc[i] = acc[i - 1] + SRC[i]; }
+  var i: uint32 = (uint32)n;
+  var h: int32 = 0;
+  while (i > (uint32)0) {
+    h = h * 3 + acc[i];
+    i -= (uint32)1;
+  }
+  return h;
+}
+
+@noinline fn unsigned_from_bound(n: int32) -> int32 {
+  var acc: int32[64];
+  acc[0] = SRC[0];
+  for i in 1..(n + 1) { acc[i] = acc[i - 1] + SRC[i]; }
+  var i: uint32 = (uint32)(n + 1);
+  var h: int32 = 0;
+  while (i > (uint32)0) {
+    h = h * 3 + acc[i];
+    i -= (uint32)1;
+  }
+  return h;
+}
+
+@noinline fn now_and_then(n: int32) -> int32 {
+  var acc: int32[64];
+  acc[0] = SRC[0];
+  for i in 1..(n + 1) { acc[i] = acc[i - 1] + SRC[i]; }
+  var i: int32 = n - 1;
+  var h: int32 = 0;
+  while (i >= 0) {
+    if ((i & 1) == 0) { h = h * 3 + acc[i]; }
+    i -= 1;
+  }
+  return h;
+}
+
+@noinline fn up_below(n: int32) -> int32 {
+  var acc: int32[64];
+  acc[0] = SRC[0];
+  for i in 1..(n + 1) { acc[i] = acc[i - 1] + SRC[i]; }
+  var j: int32 = 0;
+  var h: int32 = 0;
+  while (j < n) {
+    h = h * 3 + acc[j];
+    j += 1;
+  }
+  return h;
+}
+
+@noinline fn up_past(n: int32) -> int32 {
+  var acc: int32[64];
+  acc[0] = SRC[0];
+  for i in 1..(n + 1) { acc[i] = acc[i - 1] + SRC[i]; }
+  var j: int32 = 0;
+  var h: int32 = 0;
+  while (j < n + 2) {
+    h = h * 3 + acc[j];
+    j += 1;
+  }
+  return h;
+}
+
+fn main() -> int32 {
+  var sum: int32 = 0;
+  var noise: int32 = 0;
+  for i in 0..64 { SRC[i] = (i * 37 + 11) % 23 + 1; }
+  noise += dirty(1);
+  sum = sum * 3 + back_sub(9);
+  noise += dirty(2);
+  sum = sum * 3 + from_bound(9);
+  noise += dirty(3);
+  sum = sum * 3 + from_runtime(9, 11);
+  noise += dirty(4);
+  sum = sum * 3 + raised_inside(9);
+  noise += dirty(5);
+  sum = sum * 3 + above_zero(9);
+  noise += dirty(6);
+  sum = sum * 3 + unsigned_down(9);
+  noise += dirty(7);
+  sum = sum * 3 + unsigned_from_bound(9);
+  noise += dirty(8);
+  sum = sum * 3 + now_and_then(9);
+  noise += dirty(9);
+  sum = sum * 3 + up_below(9);
+  noise += dirty(10);
+  sum = sum * 3 + up_past(9);
+  if (noise == 0) {
+    sum += 1;
+  }
+  return sum % 251;
+}

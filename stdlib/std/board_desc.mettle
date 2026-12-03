@@ -1,0 +1,24 @@
+export struct BoardDesc {
+  name: string;
+  widths: int64[2];
+  load_base: int64;
+  ram_base: int64;
+  ram_size: int64;
+  stack_size: int64;
+  container: string;
+  uf2_family: int64;
+  header: int64[16];
+  header_entry_word: int64;
+  header_stack_word: int64;
+  read_base: int64;
+  isa: string[2];
+  isa_max: string[2];
+  privilege: string;
+  rv32_base: int64;
+  chip: string;
+  core: string;
+  harts: int64;
+  flash_size: int64;
+  crash_report: string;
+  trap_align: int64;
+}

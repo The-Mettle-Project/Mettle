@@ -627,7 +627,10 @@ static int ir_live_add_local(IRLoweringContext *context, IRLiveLocals *locals,
   local->is_unsigned =
       type->kind == MTLC_TYPE_UINT8 || type->kind == MTLC_TYPE_UINT16 ||
       type->kind == MTLC_TYPE_UINT32 || type->kind == MTLC_TYPE_UINT64 ||
-      type->kind == MTLC_TYPE_BOOL;
+      type->kind == MTLC_TYPE_BOOL ||
+      ((type->kind == MTLC_TYPE_POINTER ||
+        type->kind == MTLC_TYPE_FUNCTION_POINTER) &&
+       type->size < 8u);
   local->declared_at = declared_at;
   local->initial = ir_operand_none();
   locals->count++;

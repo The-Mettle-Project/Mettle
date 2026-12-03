@@ -1,6 +1,7 @@
 #include "ir_optimize_internal.h"
 #include "ir_optimize_explain_internal.h"
 #include "common.h"
+#include "codegen/target.h"
 #include "../ir_machine.h"
 #include "../ir_explain_device.h"
 #include "../ir_explain_memory.h"
@@ -328,6 +329,9 @@ typedef struct {
 
 static MTLC_THREAD_LOCAL IRExplainRemark *g_remarks = NULL;
 static MTLC_THREAD_LOCAL size_t g_remark_count = 0;
+static MTLC_THREAD_LOCAL size_t g_scalar_loops = 0;
+static MTLC_THREAD_LOCAL size_t g_scalar_lines[256];
+
 static MTLC_THREAD_LOCAL size_t g_remark_capacity = 0;
 static MTLC_THREAD_LOCAL int g_last_remark_recorded = 0;
 
@@ -1610,6 +1614,24 @@ static void ir_machine_from_remark(const char *function_name,
   }
 }
 
+void ir_explain_note_scalar_loop(SourceLocation location) {
+  size_t line = location.line;
+  size_t i;
+  if (!g_explain || g_explain_hypothesis ||
+      !ir_explain_location_enabled(&location)) {
+    return;
+  }
+  for (i = 0; i < g_scalar_loops && i < 256; i++) {
+    if (g_scalar_lines[i] == line) {
+      return;
+    }
+  }
+  if (g_scalar_loops < 256) {
+    g_scalar_lines[g_scalar_loops] = line;
+  }
+  g_scalar_loops++;
+}
+
 void ir_explain_remark(const char *function_name, const char *entity,
                        SourceLocation location, int positive,
                        const char *headline, const char *reason,
@@ -2271,6 +2293,14 @@ static int ir_explain_names_a_cause(const IRExplainRemark *r) {
   return !(r->code && strcmp(r->code, "unrecognized-shape") == 0);
 }
 
+static void ir_explain_scalar_summary(void) {
+  if (g_scalar_loops > 0) {
+    ir_explain_emit("  this target has no vector instructions; %zu loop%s run "
+                    "as scalar code; name `v` in --isa if the chip has it\n\n",
+                    g_scalar_loops, g_scalar_loops == 1 ? "" : "s");
+  }
+}
+
 static size_t ir_explain_rank_fixes(int apply_filter, size_t *order,
                                     size_t *sites, size_t *missed_out,
                                     size_t *actionable_out) {
@@ -2405,6 +2435,7 @@ static void ir_explain_render_start_here(void) {
 
   size_t sites[IR_EXPLAIN_START_MAX];
   size_t shown = ir_explain_rank_fixes(1, order, sites, &missed, &actionable);
+  ir_explain_scalar_summary();
 
   if (shown == 0 && backend_shown == 0) {
     if (missed > 0) {
@@ -4196,6 +4227,7 @@ static void ir_explain_release_remarks(void) {
   free(g_remarks);
   g_remarks = NULL;
   g_remark_count = 0;
+  g_scalar_loops = 0;
   g_remark_capacity = 0;
 }
 
@@ -4517,12 +4549,13 @@ static void ir_explain_write_json(void) {
             "\"stats\":{\"loopsVectorized\":%zu,\"loopsScalar\":%zu,"
             "\"fixesVerified\":%zu,\"callsInlined\":%zu,"
             "\"callsRefused\":%zu,\"changesImproved\":%zu,"
-            "\"changesRegressed\":%zu,\"hadBaseline\":%s}}\n",
-            g_digest.loops_vectorized, g_digest.loops_scalar,
+            "\"changesRegressed\":%zu,\"hadBaseline\":%s%s}}\n",
+            g_digest.loops_vectorized, g_digest.loops_scalar + g_scalar_loops,
             g_digest.fixes_verified, g_digest.calls_inlined,
             g_digest.calls_refused, g_digest.changes_improved,
             g_digest.changes_regressed,
-            g_digest.had_baseline ? "true" : "false");
+            g_digest.had_baseline ? "true" : "false",
+            g_scalar_loops ? ",\"noVectorUnit\":1" : "");
     fclose(out);
   }
   free(json_path);
@@ -4972,6 +5005,22 @@ static int ir_explain_backend_size_compare(const void *a, const void *b) {
                 eb->function_name ? eb->function_name : "");
 }
 
+static MTLC_THREAD_LOCAL void (*g_backend_writer)(void) = NULL;
+
+void ir_explain_set_backend_writer(void (*writer)(void)) {
+  g_backend_writer = writer;
+}
+
+static void ir_explain_backend_close(void) {
+  if (!g_backend_writer) {
+    ir_explain_json_raw("]},");
+    return;
+  }
+  ir_explain_json_raw("]");
+  g_backend_writer();
+  ir_explain_json_raw("},");
+}
+
 void ir_explain_backend_flush(void) {
   if (!g_explain) {
     return;
@@ -5180,7 +5229,7 @@ void ir_explain_backend_flush(void) {
     ir_explain_emit("\n");
   }
 
-  ir_explain_json_raw("]},");
+  ir_explain_backend_close();
 
   ir_explain_functions_json();
   ir_explain_loop_costs_json();
@@ -5358,6 +5407,61 @@ static int ir_explain_widened_dot_desc(const IRInstruction *ins, char *buf,
   return 1;
 }
 
+static const char *ir_explain_rvv_shape(const IRInstruction *ins) {
+  long long r = ins->argument_count > 0 ? ins->arguments[0].int_value : 0;
+  switch (ins->op) {
+  case IR_OP_SIMD_VLOOP_I32:
+    if (ins->float_bits == 8) {
+      return ins->is_unsigned ? "uint8 element-wise map"
+                              : "int8 element-wise map";
+    }
+    return r == 1   ? "int32 sum"
+           : r == 2 ? "int32 max reduction"
+           : r == 3 ? "int32 min reduction"
+                    : "int32 element-wise map";
+  case IR_OP_SIMD_VLOOP_F64:
+    if (ins->float_bits == 32) {
+      return r ? "float32 ordered sum" : "float32 element-wise map";
+    }
+    return r ? "float64 ordered sum" : "float64 element-wise map";
+  case IR_OP_SIMD_SUM_I32:
+    return "int32 sum into int64";
+  case IR_OP_SIMD_SUM_F32:
+    return "float32 ordered sum";
+  case IR_OP_SIMD_SUM_F64:
+    return "float64 ordered sum";
+  case IR_OP_SIMD_LANES:
+    return "32-bit lane program";
+  case IR_OP_SIMD_COPY:
+    return "element copy";
+  case IR_OP_SIMD_FILL:
+    return r == 1   ? "8-bit fill"
+           : r == 2 ? "16-bit fill"
+           : r == 4 ? "32-bit fill"
+                    : "64-bit fill";
+  case IR_OP_SIMD_DOT_I8:
+    return ins->is_unsigned ? "uint8 dot product into int32"
+                            : "int8 dot product into int32";
+  case IR_OP_SIMD_DOT_I32:
+    return "int32 dot product into int64";
+  case IR_OP_SIMD_DOT_F32:
+    return "float32 ordered dot product";
+  case IR_OP_SIMD_AFFINE_MAP_F32:
+    return "float32 affine map, multiply then add as written";
+  case IR_OP_SIMD_AFFINE_MAP_F64:
+    return "float64 affine map, multiply then add as written";
+  case IR_OP_SIMD_FIND:
+    if (ins->argument_count > 1 && ins->arguments[0].int_value == 6) {
+      return "ASCII identifier scan, fault-only-first loads";
+    }
+    return ins->argument_count > 1 && ins->arguments[1].int_value == 1
+               ? "byte search, fault-only-first loads"
+               : "int32 search, fault-only-first loads";
+  default:
+    return NULL;
+  }
+}
+
 static int ir_explain_byte_dot_desc(const IRInstruction *ins, char *buf,
                                     size_t cap) {
   long long mode = 0;
@@ -5377,6 +5481,15 @@ static int ir_explain_byte_dot_desc(const IRInstruction *ins, char *buf,
 void ir_explain_kernel_desc(const IRInstruction *ins, char *buf, size_t cap) {
   if (!ins) {
     snprintf(buf, cap, "a SIMD kernel");
+    return;
+  }
+  if ((mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV64 ||
+       mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV32) &&
+      ir_explain_rvv_shape(ins)) {
+    snprintf(buf, cap,
+             "RISC-V vector loop, %s, length-agnostic (vsetvli sets vl "
+             "each trip, no scalar tail)",
+             ir_explain_rvv_shape(ins));
     return;
   }
   if (ir_explain_widened_dot_desc(ins, buf, cap) ||

@@ -1,0 +1,47 @@
+import "std/io";
+
+extern fn c_puts(text: cstring) -> int32 = "puts";
+extern fn c_putchar(c: int32) -> int32 = "putchar";
+extern fn c_strchr(text: cstring, c: int32) -> cstring = "strchr";
+extern fn c_strcmp(a: cstring, b: cstring) -> int32 = "strcmp";
+extern fn c_exit(status: int32) = "exit";
+
+fn main() -> int32 {
+  var out: cstring = get_stdout();
+  if (fputs("fputs to stdout\n", out) < 0) {
+    return 1;
+  }
+  var written: int64 = fwrite("fwrite: 0123456789\n", 1, 19, out);
+  if (written != 19) {
+    return 2;
+  }
+  if (fwrite("abcdef", 2, 3, out) != 3) {
+    return 3;
+  }
+  c_putchar(10);
+  if (fflush(out) != 0) {
+    return 4;
+  }
+  c_puts("puts adds the newline");
+  c_putchar(65);
+  c_putchar(10);
+
+  var text: cstring = "find the x here";
+  var at: cstring = c_strchr(text, 120);
+  if (at == 0 || at[0] != 120 || at[1] != 32) {
+    return 5;
+  }
+  if (c_strchr(text, 122) != 0) {
+    return 6;
+  }
+  if (c_strchr(text, 0) != text + 15) {
+    return 7;
+  }
+  if (c_strcmp("abc", "abc") != 0 || c_strcmp("abc", "abd") >= 0 ||
+      c_strcmp("b", "abc") <= 0 || c_strcmp("ab", "abc") >= 0) {
+    return 8;
+  }
+  println("exiting with 37");
+  c_exit(37);
+  return 9;
+}

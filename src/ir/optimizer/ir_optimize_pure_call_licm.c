@@ -1,6 +1,7 @@
 #include "ir_optimize_internal.h"
 #include "../../common.h"
 #include "../ir_purity.h"
+#include "codegen/target.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,7 +70,8 @@ static int pure_licm_range_side_effect_free(IRProgram *program,
                                             size_t lo, size_t hi) {
   for (size_t k = lo; k < hi; k++) {
     const IRInstruction *inst = &function->instructions[k];
-    if (pure_licm_writes_global(function, inst)) {
+    if ((inst->is_volatile && mtlc_target_is_riscv()) ||
+        pure_licm_writes_global(function, inst)) {
       return 0;
     }
     switch (inst->op) {

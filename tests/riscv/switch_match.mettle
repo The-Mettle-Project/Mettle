@@ -1,0 +1,61 @@
+enum Op {
+  Add(int64),
+  Mul(int64),
+  Neg,
+  Shift(int32)
+}
+
+@noinline fn mix(h: uint64, v: int64) -> uint64 {
+  return h * 1000003 + (uint64)v;
+}
+
+@noinline fn classify(n: int32) -> int64 {
+  var r: int64 = 0;
+  switch (n) {
+    case 0: { r = 100; }
+    case 1: {
+      r = 101;
+      fallthrough;
+    }
+    case 2: { r = r + 202; }
+    case 3:
+    case 4: { r = 304; }
+    case -1: { r = -1; }
+    default: { r = (int64)n * 10; }
+  }
+  return r;
+}
+
+@noinline fn apply(op: Op, v: int64) -> int64 {
+  match (op) {
+    case Add(k): { return v + k; }
+    case Mul(k): { return v * k; }
+    case Neg: { return -v; }
+    case Shift(s): { return v << (int64)s; }
+  }
+  return 0;
+}
+
+@noinline fn make(i: int64) -> Op {
+  if (i % 4 == 0) { return Op.Add(i * 3); }
+  if (i % 4 == 1) { return Op.Mul(i - 7); }
+  if (i % 4 == 2) { return Op.Neg; }
+  return Op.Shift((int32)(i % 5));
+}
+
+fn main() -> int64 {
+  var h: uint64 = 89;
+  var n: int32 = -3;
+  while (n < 9) {
+    h = mix(h, classify(n));
+    n = n + 1;
+  }
+  var v: int64 = 17;
+  var i: int64 = 0;
+  while (i < 12) {
+    v = apply(make(i), v);
+    h = mix(h, v);
+    i = i + 1;
+  }
+  return (int64)(h % 251);
+}

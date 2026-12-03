@@ -1,0 +1,5 @@
+extern var host_value: int64 = "host_value";
+
+export fn lib_read() -> int64 {
+  return host_value;
+}

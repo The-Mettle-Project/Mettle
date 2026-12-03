@@ -1,0 +1,34 @@
+import "std/io";
+
+const UART_BASE: uint32 = 0x10000000;
+const UART_THR: uint32 = 0;
+const UART_LSR: uint32 = 5;
+const UART_LSR_THRE: uint8 = 0x20;
+
+fn reg_read(address: uint32) -> uint8 {
+  var p: volatile uint8* = (volatile uint8*)address;
+  if (p == 0) {
+    return 0;
+  }
+  return *p;
+}
+
+fn reg_write(address: uint32, value: uint8) {
+  var p: volatile uint8* = (volatile uint8*)address;
+  if (p != 0) {
+    *p = value;
+  }
+}
+
+fn greet() {
+  reg_write(UART_BASE + UART_THR, (uint8)79);
+  reg_write(UART_BASE + UART_THR, (uint8)75);
+  while ((reg_read(UART_BASE + UART_LSR) & UART_LSR_THRE) == (uint8)0) {
+  }
+}
+
+fn main() -> int32 {
+  greet();
+  println("null guard done");
+  return 0;
+}

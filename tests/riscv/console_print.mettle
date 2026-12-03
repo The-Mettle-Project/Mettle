@@ -1,0 +1,58 @@
+import "std/io";
+
+@noinline fn id64(v: int64) -> int64 { return v; }
+@noinline fn idu64(v: uint64) -> uint64 { return v; }
+
+fn main() -> int32 {
+  println("hello, board");
+  print("no newline, ");
+  print("then one");
+  newline();
+  println("");
+  print_cstr("a C string");
+  newline();
+  println_cstr("a C string with its newline");
+
+  var i8min: int8 = -128;
+  var i8max: int8 = 127;
+  var u8max: uint8 = 255;
+  var i16min: int16 = -32768;
+  var i16max: int16 = 32767;
+  var u16max: uint16 = 65535;
+  var i32min: int32 = -2147483648;
+  var i32max: int32 = 2147483647;
+  var u32max: uint32 = 4294967295;
+  var i64min: int64 = id64(-9223372036854775807 - 1);
+  var i64max: int64 = id64(9223372036854775807);
+  var u64max: uint64 = idu64(18446744073709551615);
+  println("int8 {i8min} {i8max}");
+  println("uint8 {u8max}");
+  println("int16 {i16min} {i16max}");
+  println("uint16 {u16max}");
+  println("int32 {i32min} {i32max}");
+  println("uint32 {u32max}");
+  println("int64 {i64min} {i64max}");
+  println("uint64 {u64max}");
+
+  var zero: int32 = 0;
+  var minus_one: int64 = id64(-1);
+  var ten: uint64 = idu64(10);
+  println("small {zero} {minus_one} {ten}");
+
+  var yes: bool = true;
+  var no: bool = false;
+  println("bools {yes} {no}");
+
+  var c: char = 'Z';
+  var d: char = 'a';
+  println("chars {c}{d}");
+
+  var total: int64 = 0;
+  var k: int64 = 0;
+  while (k < 20) {
+    total = total + k * k;
+    println("row {k}: {total}");
+    k = k + 1;
+  }
+  return (int32)(total % 200);
+}

@@ -1,0 +1,129 @@
+var g_vals: int64[9];
+
+@noinline fn mix(h: uint64, v: int64) -> uint64 {
+  return h * 1000003 + (uint64)v;
+}
+
+@noinline fn mixu(h: uint64, v: uint64) -> uint64 { return h * 999983 + v; }
+
+@noinline fn setup() {
+  g_vals[0] = 0;
+  g_vals[1] = 1;
+  g_vals[2] = -1;
+  g_vals[3] = 2147483647;
+  g_vals[4] = 2147483648;
+  g_vals[5] = 4294967295;
+  g_vals[6] = 4294967296;
+  g_vals[7] = 9223372036854775807;
+  g_vals[8] = -9223372036854775807 - 1;
+}
+
+@noinline fn signed_ops(h0: uint64, a: int64, b: int64) -> uint64 {
+  var h: uint64 = h0;
+  h = mix(h, a + b);
+  h = mix(h, a - b);
+  h = mix(h, a * b);
+  h = mix(h, a & b);
+  h = mix(h, a | b);
+  h = mix(h, a ^ b);
+  h = mix(h, -a);
+  h = mix(h, ~b);
+  h = mix(h, (int64)(a < b));
+  h = mix(h, (int64)(a <= b));
+  h = mix(h, (int64)(a > b));
+  h = mix(h, (int64)(a >= b));
+  h = mix(h, (int64)(a == b));
+  h = mix(h, (int64)(a != b));
+  h = mix(h, (int64)!(a < b));
+  if (a < b) { h = mix(h, 21); }
+  if (a <= b) { h = mix(h, 22); }
+  if (a > b) { h = mix(h, 23); }
+  if (a >= b) { h = mix(h, 24); }
+  if (a == b) { h = mix(h, 25); }
+  if (a != b) { h = mix(h, 26); }
+  if (b != 0 && !(a == -9223372036854775807 - 1 && b == -1)) {
+    h = mix(h, a / b);
+    h = mix(h, a % b);
+  }
+  return h;
+}
+
+@noinline fn unsigned_ops(h0: uint64, a: uint64, b: uint64) -> uint64 {
+  var h: uint64 = h0;
+  h = mixu(h, a + b);
+  h = mixu(h, a - b);
+  h = mixu(h, a * b);
+  h = mixu(h, a & b);
+  h = mixu(h, a | b);
+  h = mixu(h, a ^ b);
+  h = mixu(h, ~a);
+  h = mixu(h, (uint64)(a < b));
+  h = mixu(h, (uint64)(a <= b));
+  h = mixu(h, (uint64)(a > b));
+  h = mixu(h, (uint64)(a >= b));
+  h = mixu(h, (uint64)(a == b));
+  h = mixu(h, (uint64)(a != b));
+  if (a < b) { h = mixu(h, 31); }
+  if (a <= b) { h = mixu(h, 32); }
+  if (a > b) { h = mixu(h, 33); }
+  if (a >= b) { h = mixu(h, 34); }
+  if (b != 0) {
+    h = mixu(h, a / b);
+    h = mixu(h, a % b);
+  }
+  return h;
+}
+
+@noinline fn shifts(h0: uint64, a: int64) -> uint64 {
+  var h: uint64 = h0;
+  var n: int64 = 0;
+  var u: uint64 = (uint64)a;
+  while (n < 64) {
+    h = mix(h, a << n);
+    h = mix(h, a >> n);
+    h = mixu(h, u << (uint64)n);
+    h = mixu(h, u >> (uint64)n);
+    n = n + 1;
+  }
+  h = mix(h, a << 31);
+  h = mix(h, a >> 32);
+  h = mixu(h, u >> 33);
+  h = mixu(h, u << 63);
+  return h;
+}
+
+@noinline fn wide_div(h0: uint64) -> uint64 {
+  var h: uint64 = h0;
+  var a: int64 = 7000000000000000007;
+  var b: int64 = 3;
+  while (b < 9000000000000000000 && b > 0) {
+    h = mix(h, a / b);
+    h = mix(h, a % b);
+    h = mix(h, (-a) / b);
+    h = mix(h, (-a) % b);
+    h = mix(h, a / (-b));
+    h = mix(h, (-a) % (-b));
+    h = mixu(h, (uint64)a * 2 / (uint64)b);
+    h = mixu(h, ((uint64)a * 2 + 1) % (uint64)b);
+    b = b * 7 + 1;
+  }
+  return h;
+}
+
+fn main() -> int64 {
+  var h: uint64 = 17;
+  setup();
+  var i: int64 = 0;
+  while (i < 9) {
+    var j: int64 = 0;
+    while (j < 9) {
+      h = signed_ops(h, g_vals[i], g_vals[j]);
+      h = unsigned_ops(h, (uint64)g_vals[i], (uint64)g_vals[j]);
+      j = j + 1;
+    }
+    h = shifts(h, g_vals[i]);
+    i = i + 1;
+  }
+  h = wide_div(h);
+  return (int64)(h % 251);
+}

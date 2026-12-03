@@ -1,0 +1,20 @@
+import "std/io";
+
+fn main() -> int32 {
+  var next: int64 = mettle_board_time_us();
+  var waits: int32 = 0;
+  var forward: int32 = 1;
+  while (waits < 5) {
+    var before: int64 = mettle_board_time_us();
+    next = before + 300;
+    while (mettle_board_time_us() < next) {
+    }
+    if (mettle_board_time_us() < before) {
+      forward = 0;
+    }
+    waits = waits + 1;
+  }
+  println("waits {waits}");
+  println("forward {forward}");
+  return 0;
+}

@@ -1,0 +1,79 @@
+import "std/io";
+import "std/mem";
+import "std/arena";
+
+struct Node {
+  key: int64;
+  left: Node*;
+  right: Node*;
+}
+
+@noinline fn insert(a: Arena*, root: Node*, key: int64) -> Node* {
+  if (root == 0) {
+    var n: Node* = (Node*)arena_alloc_zeroed(a, 24);
+    n->key = key;
+    return n;
+  }
+  if (key < root->key) {
+    root->left = insert(a, root->left, key);
+  } else {
+    root->right = insert(a, root->right, key);
+  }
+  return root;
+}
+
+@noinline fn depth(n: Node*) -> int64 {
+  if (n == 0) { return 0; }
+  var l: int64 = depth(n->left);
+  var r: int64 = depth(n->right);
+  if (l > r) { return l + 1; }
+  return r + 1;
+}
+
+@noinline fn sum(n: Node*) -> int64 {
+  if (n == 0) { return 0; }
+  return n->key + sum(n->left) + sum(n->right);
+}
+
+fn main() -> int32 {
+  var buf: cstring = malloc(64);
+  mem_fill(buf, 65, 64);
+  mem_zero(buf + 10, 4);
+  var other: cstring = malloc(64);
+  mem_copy(other, buf, 64);
+  println("equal after copy: {mem_equal(buf, other, 64)}");
+  other[20] = (uint8)66;
+  println("compare: {mem_compare(buf, other, 64) < 0}");
+  println("first zero at {mem_find_byte(buf, 0, 64)}");
+  mem_move(buf + 1, buf, 20);
+  println("moved: {buf[0]} {buf[1]} {buf[11]} {buf[12]}");
+  var dup: cstring = (cstring)buf_dup(buf, 64);
+  println("dup equal: {mem_equal(dup, buf, 64)}");
+  free(dup);
+  free(other);
+  free(buf);
+
+  var round: int64 = 0;
+  var report: int64 = 0;
+  while (round < 6) {
+    var a: Arena* = arena_init(4096);
+    var root: Node* = 0;
+    var i: int64 = 0;
+    var x: int64 = 7 + round;
+    while (i < 2000) {
+      x = (x * 1103515245 + 12345) % 2147483648;
+      root = insert(a, root, x % 100000);
+      i = i + 1;
+    }
+    var save: ArenaSave = arena_save(a);
+    var scratch: cstring = (cstring)arena_alloc(a, 30000);
+    mem_fill(scratch, 1, 30000);
+    arena_restore(a, save);
+    var stats: ArenaStats = arena_stats(a);
+    report = report + depth(root);
+    println("round {round}: sum {sum(root)}, depth {depth(root)}, used {stats.total_used}");
+    arena_free(a);
+    round = round + 1;
+  }
+  return (int32)(report % 100);
+}

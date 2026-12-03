@@ -1,0 +1,940 @@
+import "std/io";
+import "softfloat_gen";
+
+fn SF_COUNT() -> uint64 { return (uint64)5304; }
+fn SF_START() -> uint64 { return (uint64)0; }
+fn SF_TRACE() -> int32 { return 0; }
+
+var g_sum: uint64[42];
+var g_skipped: uint64 = 0;
+var g_trace_group: uint64 = 0;
+var g_trace_index: uint64 = 0;
+
+fn fold(slot: int32, value: uint64) {
+  g_sum[slot] = sf_mix(g_sum[slot] ^ value);
+  if (SF_TRACE() != 0) {
+    var group: uint64 = g_trace_group;
+    var index: uint64 = g_trace_index;
+    println("{group} {index} {slot} {value}");
+  }
+}
+
+fn trace_operands(a: uint64, b: uint64) {
+  if (SF_TRACE() != 0) {
+    var group: uint64 = g_trace_group;
+    println("operands group {group}: {a} {b}");
+  }
+}
+
+@noinline fn f64v(bits: uint64) -> float64 {
+  return __mtl_f64_from_bits((int64)bits);
+}
+
+@noinline fn f32v(bits: uint32) -> float32 { return __mtl_f32_from_bits(bits); }
+
+fn fold64(slot: int32, v: float64) {
+  if (v != v) {
+    fold(slot, (uint64)0x7FF8000000000000);
+  } else {
+    fold(slot, (uint64)__mtl_f64_bits(v));
+  }
+}
+
+fn fold32(slot: int32, v: float32) {
+  if (v != v) {
+    fold(slot, (uint64)0x7FC00000);
+  } else {
+    fold(slot, (uint64)__mtl_f32_bits(v));
+  }
+}
+
+fn order64(x: float64, y: float64) -> uint64 {
+  var r: uint64 = 0;
+  if (x < y) { r = r | (uint64)1; }
+  if (x <= y) { r = r | (uint64)2; }
+  if (x > y) { r = r | (uint64)4; }
+  if (x >= y) { r = r | (uint64)8; }
+  if (x == y) { r = r | (uint64)16; }
+  if (x != y) { r = r | (uint64)32; }
+  var lt: bool = x < y;
+  var ge: bool = x >= y;
+  var ne: bool = x != y;
+  if (lt) { r = r | (uint64)64; }
+  if (ge) { r = r | (uint64)128; }
+  if (ne) { r = r | (uint64)256; }
+  return r;
+}
+
+fn order32(x: float32, y: float32) -> uint64 {
+  var r: uint64 = 0;
+  if (x < y) { r = r | (uint64)1; }
+  if (x <= y) { r = r | (uint64)2; }
+  if (x > y) { r = r | (uint64)4; }
+  if (x >= y) { r = r | (uint64)8; }
+  if (x == y) { r = r | (uint64)16; }
+  if (x != y) { r = r | (uint64)32; }
+  var le: bool = x <= y;
+  var gt: bool = x > y;
+  var eq: bool = x == y;
+  if (le) { r = r | (uint64)64; }
+  if (gt) { r = r | (uint64)128; }
+  if (eq) { r = r | (uint64)256; }
+  return r;
+}
+
+fn constant_order64(x: float64) -> uint64 {
+  var r: uint64 = 0;
+  r = r + r;
+  if (x < 0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= 0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > 0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= 0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == 0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != 0.0) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (x < -0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= -0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > -0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= -0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == -0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != -0.0) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (x < 1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= 1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > 1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= 1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == 1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != 1.0) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (x < -1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= -1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > -1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= -1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == -1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != -1.0) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (x < 0.1) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= 0.1) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > 0.1) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= 0.1) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == 0.1) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != 0.1) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (x < -2.5) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= -2.5) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > -2.5) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= -2.5) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == -2.5) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != -2.5) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (x < 1.0e300) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= 1.0e300) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > 1.0e300) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= 1.0e300) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == 1.0e300) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != 1.0e300) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (x < -1.0e-300) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= -1.0e-300) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > -1.0e-300) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= -1.0e-300) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == -1.0e-300) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != -1.0e-300) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (x < 4.9e-324) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= 4.9e-324) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > 4.9e-324) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= 4.9e-324) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == 4.9e-324) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != 4.9e-324) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (x < 9007199254740993.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= 9007199254740993.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > 9007199254740993.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= 9007199254740993.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == 9007199254740993.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != 9007199254740993.0) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (0.5 < x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (0.0 < x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (0.5 <= x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (0.0 <= x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (0.5 > x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (0.0 > x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (0.5 >= x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (0.0 >= x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (0.5 == x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (0.0 == x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (0.5 != x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (0.0 != x) {
+    r = r + (uint64)1;
+  }
+  var positive: bool = x > 0.0;
+  var negative: bool = x < 0.0;
+  var nonzero: bool = x != 0.0;
+  if (positive) { r = r ^ (uint64)0x100000000; }
+  if (negative) { r = r ^ (uint64)0x200000000; }
+  if (nonzero) { r = r ^ (uint64)0x400000000; }
+  return r;
+}
+
+fn constant_order32(x: float32) -> uint64 {
+  var r: uint64 = 0;
+  r = r + r;
+  if (x < (float32)0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= (float32)0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > (float32)0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= (float32)0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == (float32)0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != (float32)0.0) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (x < (float32)-0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= (float32)-0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > (float32)-0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= (float32)-0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == (float32)-0.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != (float32)-0.0) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (x < (float32)1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= (float32)1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > (float32)1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= (float32)1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == (float32)1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != (float32)1.0) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (x < (float32)-1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= (float32)-1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > (float32)-1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= (float32)-1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == (float32)-1.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != (float32)-1.0) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (x < (float32)0.1) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= (float32)0.1) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > (float32)0.1) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= (float32)0.1) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == (float32)0.1) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != (float32)0.1) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (x < (float32)-2.5) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= (float32)-2.5) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > (float32)-2.5) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= (float32)-2.5) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == (float32)-2.5) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != (float32)-2.5) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (x < (float32)3.0e38) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= (float32)3.0e38) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > (float32)3.0e38) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= (float32)3.0e38) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == (float32)3.0e38) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != (float32)3.0e38) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (x < (float32)-1.0e-38) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= (float32)-1.0e-38) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > (float32)-1.0e-38) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= (float32)-1.0e-38) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == (float32)-1.0e-38) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != (float32)-1.0e-38) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (x < (float32)1.0e-45) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= (float32)1.0e-45) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > (float32)1.0e-45) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= (float32)1.0e-45) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == (float32)1.0e-45) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != (float32)1.0e-45) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if (x < (float32)16777217.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x <= (float32)16777217.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x > (float32)16777217.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x >= (float32)16777217.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x == (float32)16777217.0) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if (x != (float32)16777217.0) {
+    r = r + (uint64)1;
+  }
+  r = sf_mix(r);
+  r = r + r;
+  if ((float32)0.5 < x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if ((float32)0.0 < x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if ((float32)0.5 <= x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if ((float32)0.0 <= x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if ((float32)0.5 > x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if ((float32)0.0 > x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if ((float32)0.5 >= x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if ((float32)0.0 >= x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if ((float32)0.5 == x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if ((float32)0.0 == x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if ((float32)0.5 != x) {
+    r = r + (uint64)1;
+  }
+  r = r + r;
+  if ((float32)0.0 != x) {
+    r = r + (uint64)1;
+  }
+  var positive: bool = x > (float32)0.0;
+  var negative: bool = x < (float32)0.0;
+  var nonzero: bool = x != (float32)0.0;
+  if (positive) { r = r ^ (uint64)0x100000000; }
+  if (negative) { r = r ^ (uint64)0x200000000; }
+  if (nonzero) { r = r ^ (uint64)0x400000000; }
+  return r;
+}
+
+fn pair64(stream: uint64, i: uint64, second: bool) -> uint64 {
+  var edges: uint64 = (uint64)48 * (uint64)48;
+  if (i < edges) {
+    if (second) { return sf_edge64(i / (uint64)48); }
+    return sf_edge64(i % (uint64)48);
+  }
+  var a: uint64 = sf_bits64(stream, i);
+  if (!second) { return a; }
+  if ((sf_rand(stream + (uint64)77, i) & (uint64)1) != (uint64)0) {
+    return sf_near64(a, stream, i);
+  }
+  return sf_bits64(stream + (uint64)1000, i);
+}
+
+fn pair32(stream: uint64, i: uint64, second: bool) -> uint32 {
+  var edges: uint64 = (uint64)48 * (uint64)48;
+  if (i < edges) {
+    if (second) { return sf_edge32(i / (uint64)48); }
+    return sf_edge32(i % (uint64)48);
+  }
+  var a: uint32 = sf_bits32(stream, i);
+  if (!second) { return a; }
+  if ((sf_rand(stream + (uint64)77, i) & (uint64)1) != (uint64)0) {
+    return sf_near32(a, stream, i);
+  }
+  return sf_bits32(stream + (uint64)1000, i);
+}
+
+fn group_f64(first: uint64, last: uint64) {
+  var i: uint64 = first;
+  while (i < last) {
+    g_trace_index = i;
+    var a: uint64 = pair64((uint64)1, i, false);
+    var b: uint64 = pair64((uint64)1, i, true);
+    trace_operands(a, b);
+    var x: float64 = f64v(a);
+    var y: float64 = f64v(b);
+    fold64(0, x + y);
+    fold64(1, x - y);
+    fold64(2, x * y);
+    fold64(3, x / y);
+    fold64(4, __mtl_sqrt(x));
+    fold(5, order64(x, y));
+    fold(40, constant_order64(x));
+    fold(6, (uint64)__mtl_f64_bits(-x));
+    fold32(7, (float32)x);
+    var mag: uint64 = a & (uint64)0x7FFFFFFFFFFFFFFF;
+    if (mag < (uint64)0x43E0000000000000) {
+      fold(8, (uint64)(int64)x);
+      fold(9, (uint64)(int64)(int32)x);
+      fold(10, (uint64)(uint32)x);
+      fold(11, (uint64)(int64)(int16)x);
+      fold(12, (uint64)(uint8)x);
+    } else {
+      g_skipped = g_skipped + (uint64)1;
+    }
+    if ((a >> 63) == (uint64)0 && mag < (uint64)0x43F0000000000000) {
+      fold(13, (uint64)x);
+    } else {
+      g_skipped = g_skipped + (uint64)1;
+    }
+    i = i + (uint64)1;
+  }
+}
+
+fn group_f32(first: uint64, last: uint64) {
+  var i: uint64 = first;
+  while (i < last) {
+    g_trace_index = i;
+    var a: uint32 = pair32((uint64)2, i, false);
+    var b: uint32 = pair32((uint64)2, i, true);
+    trace_operands((uint64)a, (uint64)b);
+    var x: float32 = f32v(a);
+    var y: float32 = f32v(b);
+    fold32(14, x + y);
+    fold32(15, x - y);
+    fold32(16, x * y);
+    fold32(17, x / y);
+    fold32(18, __mtl_sqrt(x));
+    fold(19, order32(x, y));
+    fold(41, constant_order32(x));
+    fold(20, (uint64)__mtl_f32_bits(-x));
+    fold64(21, (float64)x);
+    var mag: uint32 = a & (uint32)0x7FFFFFFF;
+    if (mag < (uint32)0x5F000000) {
+      fold(22, (uint64)(int64)x);
+      fold(23, (uint64)(int64)(int32)x);
+      fold(24, (uint64)(uint16)x);
+    } else {
+      g_skipped = g_skipped + (uint64)1;
+    }
+    if ((a >> 31) == (uint32)0 && mag < (uint32)0x5F800000) {
+      fold(25, (uint64)x);
+    } else {
+      g_skipped = g_skipped + (uint64)1;
+    }
+    i = i + (uint64)1;
+  }
+}
+
+fn group_int(first: uint64, last: uint64) {
+  var i: uint64 = first;
+  while (i < last) {
+    g_trace_index = i;
+    var v: uint64 = sf_int64((uint64)3, i);
+    if (i < (uint64)130) {
+      v = (uint64)1 << (i & (uint64)63);
+      if (i >= (uint64)64) { v = v - (uint64)1; }
+      if (i == (uint64)128) { v = (uint64)0; }
+      if (i == (uint64)129) { v = (uint64)0xFFFFFFFFFFFFFFFF; }
+    }
+    trace_operands(v, (uint64)0);
+    var s64: int64 = (int64)v;
+    var s32: int32 = (int32)v;
+    var u32: uint32 = (uint32)v;
+    var s16: int16 = (int16)v;
+    var u8: uint8 = (uint8)v;
+    fold64(26, (float64)s64);
+    fold64(27, (float64)v);
+    fold64(28, (float64)s32);
+    fold64(29, (float64)u32);
+    fold64(30, (float64)s16);
+    fold64(31, (float64)u8);
+    fold32(32, (float32)s64);
+    fold32(33, (float32)v);
+    fold32(34, (float32)s32);
+    fold32(35, (float32)u32);
+    fold32(36, (float32)s16);
+    fold32(37, (float32)u8);
+    i = i + (uint64)1;
+  }
+}
+
+fn group_half(first: uint64, last: uint64) {
+  var cell: float16[2];
+  var bcell: bfloat16[2];
+  var raw: uint16* = (uint16*)(&cell[0]);
+  var braw: uint16* = (uint16*)(&bcell[0]);
+  var i: uint64 = first;
+  while (i < last) {
+    g_trace_index = i;
+    var a: uint32 = pair32((uint64)4, i, false);
+    if ((i & (uint64)3) == (uint64)1) {
+      a = (a & (uint32)0x807FFFFF) | (((uint32)100
+                                       + (uint32)(i % (uint64)48)) << 23);
+    }
+    trace_operands((uint64)a, (uint64)0);
+    var x: float32 = f32v(a);
+    if (x == x) {
+      cell[0] = (float16)x;
+      bcell[0] = (bfloat16)x;
+      fold(38, (uint64)raw[0]);
+      fold(38, (uint64)braw[0]);
+      raw[1] = (uint16)(a >> 7);
+      braw[1] = (uint16)(a >> 9);
+      fold32(39, (float32)cell[1]);
+      fold32(39, (float32)bcell[1]);
+      fold32(39, (float32)cell[0] + (float32)bcell[0]);
+    }
+    i = i + (uint64)1;
+  }
+}
+
+fn run(group: uint64, first: uint64, last: uint64) {
+  g_trace_group = group;
+  if (group == (uint64)1) { group_f64(first, last); }
+  if (group == (uint64)2) { group_f32(first, last); }
+  if (group == (uint64)3) { group_int(first, last); }
+  if (group == (uint64)4) { group_half(first, last); }
+}
+
+fn name_of(slot: int32) -> string {
+  if (slot == 0) { return "f64.add"; }
+  if (slot == 1) { return "f64.sub"; }
+  if (slot == 2) { return "f64.mul"; }
+  if (slot == 3) { return "f64.div"; }
+  if (slot == 4) { return "f64.sqrt"; }
+  if (slot == 5) { return "f64.compare"; }
+  if (slot == 6) { return "f64.neg"; }
+  if (slot == 7) { return "f64.to_f32"; }
+  if (slot == 8) { return "f64.to_i64"; }
+  if (slot == 9) { return "f64.to_i32"; }
+  if (slot == 10) { return "f64.to_u32"; }
+  if (slot == 11) { return "f64.to_i16"; }
+  if (slot == 12) { return "f64.to_u8"; }
+  if (slot == 13) { return "f64.to_u64"; }
+  if (slot == 14) { return "f32.add"; }
+  if (slot == 15) { return "f32.sub"; }
+  if (slot == 16) { return "f32.mul"; }
+  if (slot == 17) { return "f32.div"; }
+  if (slot == 18) { return "f32.sqrt"; }
+  if (slot == 19) { return "f32.compare"; }
+  if (slot == 20) { return "f32.neg"; }
+  if (slot == 21) { return "f32.to_f64"; }
+  if (slot == 22) { return "f32.to_i64"; }
+  if (slot == 23) { return "f32.to_i32"; }
+  if (slot == 24) { return "f32.to_u16"; }
+  if (slot == 25) { return "f32.to_u64"; }
+  if (slot == 26) { return "i64.to_f64"; }
+  if (slot == 27) { return "u64.to_f64"; }
+  if (slot == 28) { return "i32.to_f64"; }
+  if (slot == 29) { return "u32.to_f64"; }
+  if (slot == 30) { return "i16.to_f64"; }
+  if (slot == 31) { return "u8.to_f64"; }
+  if (slot == 32) { return "i64.to_f32"; }
+  if (slot == 33) { return "u64.to_f32"; }
+  if (slot == 34) { return "i32.to_f32"; }
+  if (slot == 35) { return "u32.to_f32"; }
+  if (slot == 36) { return "i16.to_f32"; }
+  if (slot == 37) { return "u8.to_f32"; }
+  if (slot == 38) { return "f32.to_half"; }
+  if (slot == 39) { return "half.to_f32"; }
+  if (slot == 40) { return "f64.compare_constant"; }
+  return "f32.compare_constant";
+}
+
+fn main() -> int32 {
+  var first: uint64 = SF_START();
+  var last: uint64 = SF_START() + SF_COUNT();
+  var group: uint64 = 1;
+  while (group <= (uint64)4) {
+    run(group, first, last);
+    group = group + (uint64)1;
+  }
+  if (SF_TRACE() != 0) { return 0; }
+  var all: uint64 = 0;
+  var slot: int32 = 0;
+  while (slot < 42) {
+    var name: string = name_of(slot);
+    var sum: uint64 = g_sum[slot];
+    println("{name} {sum}");
+    all = sf_mix(all ^ sum);
+    slot = slot + 1;
+  }
+  var skipped: uint64 = g_skipped;
+  println("skipped {skipped}");
+  return (int32)(all & (uint64)127);
+}

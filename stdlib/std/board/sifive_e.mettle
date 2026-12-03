@@ -1,0 +1,180 @@
+import "std/board_desc";
+import "std/rt/clint_plic";
+
+const BOARD: BoardDesc = {
+  name: "sifive-e",
+  widths: [32],
+  load_base: 0x20400000,
+  ram_base: 0x80000000,
+  ram_size: 0x4000,
+  stack_size: 0x1800,
+  isa: ["rv32imac"]
+};
+
+export fn mettle_board_putc(byte: uint8) {
+  var txdata: volatile uint32* = (volatile uint32*)0x10013000;
+  var txctrl: volatile uint32* = (volatile uint32*)0x10013008;
+  *txctrl = (uint32)1;
+  while ((*txdata & (uint32)0x80000000) != (uint32)0) {
+  }
+  *txdata = (uint32)byte;
+}
+
+export fn mettle_board_time_us() -> int64 {
+  var low_half: volatile uint32* = (volatile uint32*)0x200bff8;
+  var high_half: volatile uint32* = (volatile uint32*)0x200bffc;
+  var high: uint32 = *high_half;
+  var low: uint32 = *low_half;
+  var again: uint32 = *high_half;
+  while (again != high) {
+    high = again;
+    low = *low_half;
+    again = *high_half;
+  }
+  var ticks: int64 = ((int64)high << 32) | (int64)low;
+  return ticks * 15625 / 512;
+}
+
+@naked export fn mettle_board_exit(status: int32) {
+  asm {
+    li t1, 0x10013000
+    li t0, 0x10001
+    sw t0, 8(t1)
+  drain:
+    lw t0, 20(t1)
+    andi t0, t0, 1
+    beqz t0, drain
+    addi sp, sp, -16
+    li t0, 0x20026
+    sw t0, 0(sp)
+    sw a0, 4(sp)
+    li a0, 0x20
+    mv a1, sp
+    .option push
+    .option norvc
+    .balign 16
+    slli x0, x0, 0x1f
+    ebreak
+    srai x0, x0, 7
+    .option pop
+  stopped:
+    j stopped
+  }
+}
+
+export fn mettle_board_timer_at(us: int64) {
+  var at: int64 = us;
+  if (at < 0) {
+    at = 0;
+  }
+  mettle_clint_arm(((uint64)at * (uint64)512 + (uint64)15624) / (uint64)15625);
+}
+
+@naked export fn mettle_board_timer_cancel() {
+  asm {
+    tail mettle_clint_cancel
+  }
+}
+
+@naked export fn mettle_board_timer_irq() -> int32 {
+  asm {
+    li a0, 1031
+    ret
+  }
+}
+
+@naked export fn mettle_board_console_irq() -> int32 {
+  asm {
+    li a0, 3
+    ret
+  }
+}
+
+@naked export fn mettle_board_irq_enable(source: int32) {
+  asm {
+    tail mettle_cp_irq_enable
+  }
+}
+
+@naked export fn mettle_board_irq_disable(source: int32) {
+  asm {
+    tail mettle_cp_irq_disable
+  }
+}
+
+@naked export fn mettle_board_irq_claim() -> int32 {
+  asm {
+    tail mettle_cp_irq_claim
+  }
+}
+
+@naked export fn mettle_board_irq_complete(source: int32) {
+  asm {
+    tail mettle_cp_irq_complete
+  }
+}
+
+@naked export fn mettle_board_getc() -> int32 {
+  asm {
+    li t0, 0x10013000
+    lw t1, 12(t0)
+    ori t1, t1, 1
+    sw t1, 12(t0)
+    lw t1, 4(t0)
+    bltz t1, none
+    andi a0, t1, 255
+    ret
+  none:
+    li a0, -1
+    ret
+  }
+}
+
+@naked export fn mettle_board_console_irq_enable() {
+  asm {
+    li t0, 0x10013000
+    lw t1, 12(t0)
+    li t2, 0x70000
+    not t2, t2
+    and t1, t1, t2
+    ori t1, t1, 1
+    sw t1, 12(t0)
+    lw t1, 16(t0)
+    ori t1, t1, 2
+    sw t1, 16(t0)
+    li a0, 3
+    tail mettle_cp_irq_enable
+  }
+}
+
+@naked export fn mettle_board_console_irq_disable() {
+  asm {
+    li t0, 0x10013000
+    lw t1, 16(t0)
+    andi t1, t1, -3
+    sw t1, 16(t0)
+    li a0, 3
+    tail mettle_cp_irq_disable
+  }
+}
+
+@naked export fn mettle_board_trap_install() {
+  asm {
+    la t0, mettle_trap_vector
+    csrw mtvec, t0
+    ret
+  }
+}
+
+@naked export fn mettle_board_hart_count() -> int32 {
+  asm {
+    li a0, 1
+    ret
+  }
+}
+
+@naked export fn _start() {
+  asm {
+    j mettle_bare_start
+  }
+}

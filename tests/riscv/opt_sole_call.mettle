@@ -1,0 +1,103 @@
+var REGS: uint32[16];
+var LOG: int32 = 0;
+var SIDE: int32 = 8;
+
+fn note(v: int32) {
+  LOG = (LOG * 7 + v) % 100003;
+}
+
+fn poke(at: int32, v: uint32) {
+  REGS[at] = v;
+  note(at);
+}
+
+fn setup_once(base: int32) -> int32 {
+  poke(base, (uint32)1);
+  poke(base + 1, (uint32)2);
+  poke(base + 2, (uint32)3);
+  note(base);
+  if (REGS[base] + REGS[base + 1] != (uint32)3) {
+    return -1;
+  }
+  return (int32)REGS[base + 2];
+}
+
+fn used_twice(x: int32) -> int32 {
+  note(x);
+  note(x + 1);
+  note(x + 2);
+  return x * 2;
+}
+
+fn countdown(n: int32) -> int32 {
+  if (n <= 0) {
+    return 0;
+  }
+  note(n);
+  return 1 + countdown(n - 1);
+}
+
+fn mix(seed: int32) -> int32 {
+  var sum: int32 = 0;
+  for i in 0..SIDE {
+    for j in 0..SIDE {
+      var a0: int32 = (int32)REGS[(i + j * 1 + seed) % 16];
+      var b0: int32 = (int32)REGS[(i * 3 + j + seed + 0) % 16];
+      var c0: int32 = (a0 ^ (b0 << 3)) + (i * j + 0) % 7;
+      var d0: int32 = (c0 * 13 + a0 * 5 + b0) % 1009;
+      var e0: int32 = (d0 << 2) ^ (c0 >> 1) ^ (i + seed + 0);
+      sum = (sum * 31 + a0 + i * j + (e0 & 255) + d0 % 11) % 100003;
+      var a1: int32 = (int32)REGS[(i + j * 2 + seed) % 16];
+      var b1: int32 = (int32)REGS[(i * 3 + j + seed + 1) % 16];
+      var c1: int32 = (a1 ^ (b1 << 3)) + (i * j + 1) % 7;
+      var d1: int32 = (c1 * 13 + a1 * 5 + b1) % 1009;
+      var e1: int32 = (d1 << 2) ^ (c1 >> 1) ^ (i + seed + 1);
+      sum = (sum * 31 + a1 + i * j + (e1 & 255) + d1 % 11) % 100003;
+      var a2: int32 = (int32)REGS[(i + j * 3 + seed) % 16];
+      var b2: int32 = (int32)REGS[(i * 3 + j + seed + 2) % 16];
+      var c2: int32 = (a2 ^ (b2 << 3)) + (i * j + 2) % 7;
+      var d2: int32 = (c2 * 13 + a2 * 5 + b2) % 1009;
+      var e2: int32 = (d2 << 2) ^ (c2 >> 1) ^ (i + seed + 2);
+      sum = (sum * 31 + a2 + i * j + (e2 & 255) + d2 % 11) % 100003;
+      var a3: int32 = (int32)REGS[(i + j * 4 + seed) % 16];
+      var b3: int32 = (int32)REGS[(i * 3 + j + seed + 3) % 16];
+      var c3: int32 = (a3 ^ (b3 << 3)) + (i * j + 3) % 7;
+      var d3: int32 = (c3 * 13 + a3 * 5 + b3) % 1009;
+      var e3: int32 = (d3 << 2) ^ (c3 >> 1) ^ (i + seed + 3);
+      sum = (sum * 31 + a3 + i * j + (e3 & 255) + d3 % 11) % 100003;
+      var a4: int32 = (int32)REGS[(i + j * 5 + seed) % 16];
+      var b4: int32 = (int32)REGS[(i * 3 + j + seed + 4) % 16];
+      var c4: int32 = (a4 ^ (b4 << 3)) + (i * j + 4) % 7;
+      var d4: int32 = (c4 * 13 + a4 * 5 + b4) % 1009;
+      var e4: int32 = (d4 << 2) ^ (c4 >> 1) ^ (i + seed + 4);
+      sum = (sum * 31 + a4 + i * j + (e4 & 255) + d4 % 11) % 100003;
+    }
+  }
+  return sum;
+}
+
+fn main() -> int32 {
+  if (setup_once(4) != 3) {
+    return 1;
+  }
+  if (used_twice(2) + used_twice(5) != 14) {
+    return 2;
+  }
+  if (countdown(3) != 3) {
+    return 3;
+  }
+  if (REGS[4] != (uint32)1 || REGS[6] != (uint32)3) {
+    return 4;
+  }
+  var mixed: int32 = 0;
+  for k in 0..(SIDE - 5) {
+    mixed = (mixed + mix(k)) % 100003;
+  }
+  if (mixed != 30898) {
+    return 110;
+  }
+  if (LOG != 6654) {
+    return LOG % 100 + 5;
+  }
+  return 0;
+}

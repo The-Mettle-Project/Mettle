@@ -136,6 +136,35 @@ static int expansion_table_put(ComptimeExpansionTable *table,
   return 1;
 }
 
+static void expansion_table_forget(ComptimeExpansionTable *table,
+                                   const ASTNode *block) {
+  if (!table || !table->capacity || !block) {
+    return;
+  }
+  size_t at = expansion_hash(block, table->capacity);
+  while (table->slots[at].block && table->slots[at].block != block) {
+    at = (at + 1) & (table->capacity - 1);
+  }
+  if (!table->slots[at].block) {
+    return;
+  }
+  free(table->slots[at].note);
+  free(table->slots[at].inherited);
+  memset(&table->slots[at], 0, sizeof(table->slots[at]));
+  table->count--;
+  size_t next = (at + 1) & (table->capacity - 1);
+  while (table->slots[next].block) {
+    ComptimeExpansion moved = table->slots[next];
+    memset(&table->slots[next], 0, sizeof(table->slots[next]));
+    size_t home = expansion_hash(moved.block, table->capacity);
+    while (table->slots[home].block) {
+      home = (home + 1) & (table->capacity - 1);
+    }
+    table->slots[home] = moved;
+    next = (next + 1) & (table->capacity - 1);
+  }
+}
+
 static const ComptimeExpansion *
 expansion_table_get(const ComptimeExpansionTable *table, const ASTNode *block) {
   if (!table || !table->capacity || !block) {
@@ -1338,6 +1367,7 @@ static int expand_one_round(TypeChecker *checker, ASTNode *block,
       }
     }
     if (!carried) {
+      expansion_table_forget(checker->expansions, child);
       ast_destroy_node(child);
     }
   }

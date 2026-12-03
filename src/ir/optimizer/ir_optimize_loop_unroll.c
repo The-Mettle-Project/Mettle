@@ -567,6 +567,18 @@ static int ir_unroll_header_reaches_branch(const IRFunction *function,
   return branch->op == IR_OP_BRANCH_ZERO && branch->text != NULL;
 }
 
+static int ir_unroll_grows(const IRFunction *function, size_t body_start,
+                           size_t body_end, long long trips) {
+  long long body = 0;
+  size_t b;
+  for (b = body_start; b < body_end; b++) {
+    IROpcode op = function->instructions[b].op;
+    body += op != IR_OP_NOP && op != IR_OP_LABEL && op != IR_OP_DECLARE_LOCAL;
+  }
+  return (trips - 1) * body > IR_UNROLL_LOOP_CONTROL &&
+         trips * body > IR_UNROLL_SMALL_BODY;
+}
+
 static int ir_try_unroll_loop_at(IRFunction *function, size_t header_index,
                                  IRUnrollSymbols *symbols, int *changed) {
   if (!ir_unroll_header_reaches_branch(function, header_index)) {
@@ -616,6 +628,10 @@ static int ir_try_unroll_loop_at(IRFunction *function, size_t header_index,
   int counter_used_in_body =
       ir_symbol_used_in_range(function, body_start, body_end, counter_symbol,
                               increment_index);
+  if (ir_optimize_compact_target() > 1 &&
+      ir_unroll_grows(function, body_start, body_end, trips)) {
+    return 1;
+  }
 
   IRInstructionVector vector = {0};
   for (size_t i = 0; i < header_index; i++) {

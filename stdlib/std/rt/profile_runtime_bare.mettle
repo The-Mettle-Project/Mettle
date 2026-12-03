@@ -1,0 +1,390 @@
+extern fn mettle_board_exit(status: int32) = "mettle_board_exit";
+extern fn mettle_heap_zeroed(n: int64) -> rawptr = "mettle_heap_zeroed";
+extern fn mettle_heap_realloc(p: rawptr, n: int64) -> rawptr =
+    "mettle_heap_realloc";
+extern fn mettle_heap_free(p: rawptr) = "mettle_heap_free";
+extern fn mettle_console_cstring(text: cstring) = "mettle_console_cstring";
+extern fn mettle_console_uint(value: uint64) = "mettle_console_uint";
+extern fn mettle_bare_strlen(s: cstring) -> int64 = "mettle_bare_strlen";
+extern fn mettle_bare_strcmp(a: cstring, b: cstring) -> int32 =
+    "mettle_bare_strcmp";
+
+var g_mprof_count: int64 = 0;
+var g_mprof_names: cstring* = 0;
+var g_mprof_files: cstring* = 0;
+var g_mprof_lines: int64* = 0;
+var g_mprof_calls: uint64* = 0;
+var g_mprof_stack: int64[256];
+var g_mprof_depth: int64 = 0;
+var g_mprof_overflow: int64 = 0;
+var g_mprof_edge_caller: int64* = 0;
+var g_mprof_edge_callee: int64* = 0;
+var g_mprof_edge_calls: uint64* = 0;
+var g_mprof_edge_count: int64 = 0;
+var g_mprof_edge_capacity: int64 = 0;
+var g_mprof_blocks: uint64* = 0;
+var g_mprof_block_count: int64 = 0;
+var g_mprof_ops: uint64* = 0;
+var g_mprof_done: int32 = 0;
+
+export fn mettle_profile_begin(functions: int64, blocks: int64) {
+  if (g_mprof_count != (int64)0) {
+    return;
+  }
+  var n: int64 = functions;
+  if (n < (int64)1) {
+    n = (int64)1;
+  }
+  g_mprof_names = (cstring*)mettle_heap_zeroed(n * (int64)sizeof(cstring));
+  g_mprof_files = (cstring*)mettle_heap_zeroed(n * (int64)sizeof(cstring));
+  g_mprof_lines = (int64*)mettle_heap_zeroed(n * (int64)8);
+  g_mprof_calls = (uint64*)mettle_heap_zeroed(n * (int64)8);
+  if (blocks > (int64)0) {
+    g_mprof_blocks = (uint64*)mettle_heap_zeroed(blocks * (int64)8);
+    if (g_mprof_blocks != 0) {
+      g_mprof_block_count = blocks;
+    }
+  }
+  if (g_mprof_names != 0 && g_mprof_files != 0 && g_mprof_lines != 0 &&
+      g_mprof_calls != 0) {
+    g_mprof_count = functions;
+  }
+}
+
+export fn mettle_profile_name(id: int64, name: cstring, file: cstring,
+                              line: int64) {
+  if (id >= (int64)0 && id < g_mprof_count) {
+    g_mprof_names[id] = name;
+    g_mprof_files[id] = file;
+    g_mprof_lines[id] = line;
+  }
+}
+
+export fn mettle_profile_block(id: int64) {
+  if (id >= (int64)0 && id < g_mprof_block_count) {
+    g_mprof_blocks[id] = g_mprof_blocks[id] + (uint64)1;
+  }
+}
+
+fn mprof_edge(caller: int64, callee: int64) -> int64 {
+  var i: int64 = 0;
+  while (i < g_mprof_edge_count) {
+    if (g_mprof_edge_caller[i] == caller && g_mprof_edge_callee[i] == callee) {
+      return i;
+    }
+    i = i + 1;
+  }
+  if (g_mprof_edge_count == g_mprof_edge_capacity) {
+    var grown: int64 = g_mprof_edge_capacity * (int64)2;
+    if (grown < (int64)16) {
+      grown = (int64)16;
+    }
+    var a: int64* = (int64*)mettle_heap_realloc((rawptr)g_mprof_edge_caller,
+                                                grown * (int64)8);
+    if (a == 0) {
+      return (int64)-1;
+    }
+    g_mprof_edge_caller = a;
+    var b: int64* = (int64*)mettle_heap_realloc((rawptr)g_mprof_edge_callee,
+                                                grown * (int64)8);
+    if (b == 0) {
+      return (int64)-1;
+    }
+    g_mprof_edge_callee = b;
+    var c: uint64* = (uint64*)mettle_heap_realloc((rawptr)g_mprof_edge_calls,
+                                                  grown * (int64)8);
+    if (c == 0) {
+      return (int64)-1;
+    }
+    g_mprof_edge_calls = c;
+    g_mprof_edge_capacity = grown;
+  }
+  var at: int64 = g_mprof_edge_count;
+  g_mprof_edge_caller[at] = caller;
+  g_mprof_edge_callee[at] = callee;
+  g_mprof_edge_calls[at] = (uint64)0;
+  g_mprof_edge_count = at + 1;
+  return at;
+}
+
+export fn mettle_profile_enter(id: int64) {
+  if (id < (int64)0 || id >= g_mprof_count || g_mprof_done != 0) {
+    return;
+  }
+  if (g_mprof_depth > (int64)0 && g_mprof_depth <= (int64)256) {
+    var e: int64 = mprof_edge(g_mprof_stack[g_mprof_depth - 1], id);
+    if (e >= (int64)0) {
+      g_mprof_edge_calls[e] = g_mprof_edge_calls[e] + (uint64)1;
+    }
+  }
+  g_mprof_calls[id] = g_mprof_calls[id] + (uint64)1;
+  if (g_mprof_depth >= (int64)256) {
+    g_mprof_overflow = g_mprof_overflow + 1;
+    return;
+  }
+  g_mprof_stack[g_mprof_depth] = id;
+  g_mprof_depth = g_mprof_depth + 1;
+}
+
+export fn mettle_profile_exit() {
+  if (g_mprof_depth == (int64)0 || g_mprof_done != 0) {
+    return;
+  }
+  if (g_mprof_overflow > (int64)0) {
+    g_mprof_overflow = g_mprof_overflow - 1;
+    return;
+  }
+  g_mprof_depth = g_mprof_depth - 1;
+}
+
+export fn mettle_profile_op(op_class: int64, amount: int64) {
+  if (g_mprof_depth == (int64)0 || g_mprof_done != 0 ||
+      op_class < (int64)0 || op_class >= (int64)13) {
+    return;
+  }
+  if (g_mprof_ops == 0) {
+    g_mprof_ops = (uint64*)mettle_heap_zeroed(g_mprof_count * (int64)104);
+    if (g_mprof_ops == 0) {
+      return;
+    }
+  }
+  var at: int64 = g_mprof_stack[g_mprof_depth - 1] * (int64)13 + op_class;
+  g_mprof_ops[at] = g_mprof_ops[at] + (uint64)amount;
+}
+
+fn mprof_put(text: cstring) {
+  mettle_console_cstring(text);
+}
+
+fn mprof_digits(value: uint64) -> int64 {
+  var n: int64 = 1;
+  var left: uint64 = value / (uint64)10;
+  while (left != (uint64)0) {
+    n = n + 1;
+    left = left / (uint64)10;
+  }
+  return n;
+}
+
+fn mprof_pad(length: int64, width: int64) {
+  var n: int64 = length;
+  while (n < width) {
+    mprof_put(" ");
+    n = n + 1;
+  }
+}
+
+fn mprof_name(id: int64) -> cstring {
+  if (id >= (int64)0 && id < g_mprof_count && g_mprof_names[id] != 0) {
+    return g_mprof_names[id];
+  }
+  return "?";
+}
+
+fn mprof_file(id: int64) -> cstring {
+  if (id >= (int64)0 && id < g_mprof_count && g_mprof_files[id] != 0) {
+    return g_mprof_files[id];
+  }
+  return "?";
+}
+
+fn mprof_field(text: cstring, width: int64) {
+  mprof_put(text);
+  mprof_pad(mettle_bare_strlen(text), width);
+}
+
+fn mprof_location(id: int64, width: int64) {
+  var file: cstring = mprof_file(id);
+  var length: int64 = mettle_bare_strlen(file);
+  mprof_put(file);
+  if (g_mprof_lines[id] > (int64)0) {
+    mprof_put(":");
+    mettle_console_uint((uint64)g_mprof_lines[id]);
+    length = length + 1 + mprof_digits((uint64)g_mprof_lines[id]);
+  }
+  mprof_pad(length, width);
+}
+
+fn mprof_op_name(op_class: int64) -> cstring {
+  switch (op_class) {
+    case 0: { return "load.u8"; }
+    case 1: { return "store"; }
+    case 2: { return "branch"; }
+    case 3: { return "call"; }
+    case 4: { return "add.i64"; }
+    case 5: { return "mul"; }
+    case 6: { return "div"; }
+    case 7: { return "mod"; }
+    case 8: { return "shift"; }
+    case 9: { return "bitwise"; }
+    case 10: { return "mem.primitive"; }
+    case 11: { return "simd"; }
+    default: { return "popcnt"; }
+  }
+}
+
+fn mprof_ops_of(id: int64) -> bool {
+  if (g_mprof_ops == 0) {
+    return false;
+  }
+  var k: int64 = 0;
+  while (k < (int64)13) {
+    if (g_mprof_ops[id * (int64)13 + k] != (uint64)0) {
+      return true;
+    }
+    k = k + 1;
+  }
+  return false;
+}
+
+fn mprof_callgraph(id: int64, depth: int64, visited: uint8*) {
+  if (visited[id] != (uint8)0) {
+    return;
+  }
+  visited[id] = (uint8)1;
+  var taken: uint8* = (uint8*)mettle_heap_zeroed(g_mprof_edge_count + 1);
+  if (taken == 0) {
+    return;
+  }
+  while (true) {
+    var best: int64 = (int64)-1;
+    var i: int64 = 0;
+    while (i < g_mprof_edge_count) {
+      if (taken[i] == (uint8)0 && g_mprof_edge_caller[i] == id &&
+          g_mprof_edge_calls[i] != (uint64)0 &&
+          (best < (int64)0
+           || g_mprof_edge_calls[i] > g_mprof_edge_calls[best])) {
+        best = i;
+      }
+      i = i + 1;
+    }
+    if (best < (int64)0) {
+      break;
+    }
+    taken[best] = (uint8)1;
+    var k: int64 = 0;
+    while (k < depth) {
+      mprof_put("  ");
+      k = k + 1;
+    }
+    var child: int64 = g_mprof_edge_callee[best];
+    mprof_put(mprof_name(child));
+    mprof_put("  ");
+    mettle_console_uint(g_mprof_edge_calls[best]);
+    mprof_put(" calls\n");
+    mprof_callgraph(child, depth + 1, visited);
+  }
+  mettle_heap_free((rawptr)taken);
+}
+
+fn mprof_root() -> int64 {
+  var i: int64 = 0;
+  while (i < g_mprof_count) {
+    if (g_mprof_calls[i] != (uint64)0 &&
+        mettle_bare_strcmp(mprof_name(i), "main") == 0) {
+      return i;
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+
+fn mprof_report_ops() {
+  var any: bool = false;
+  var i: int64 = 0;
+  while (i < g_mprof_count) {
+    any = any || mprof_ops_of(i);
+    i = i + 1;
+  }
+  if (!any) {
+    return;
+  }
+  mprof_put("\nOperation profile:\n");
+  mprof_put("function             op_class               count\n");
+  i = 0;
+  while (i < g_mprof_count) {
+    if (mprof_ops_of(i)) {
+      var k: int64 = 0;
+      while (k < (int64)13) {
+        var count: uint64 = g_mprof_ops[i * (int64)13 + k];
+        if (count != (uint64)0 || k >= (int64)11) {
+          mprof_field(mprof_name(i), (int64)20);
+          mprof_put(" ");
+          mprof_field(mprof_op_name(k), (int64)22);
+          mprof_put(" ");
+          mettle_console_uint(count);
+          mprof_put("\n");
+        }
+        k = k + 1;
+      }
+    }
+    i = i + 1;
+  }
+}
+
+fn mprof_report_blocks() {
+  if (g_mprof_block_count == (int64)0) {
+    return;
+  }
+  mprof_put("\nBlock profile (block, runs):\n");
+  var i: int64 = 0;
+  while (i < g_mprof_block_count) {
+    if (g_mprof_blocks[i] != (uint64)0) {
+      mettle_console_uint((uint64)i);
+      mprof_put(" ");
+      mettle_console_uint(g_mprof_blocks[i]);
+      mprof_put("\n");
+    }
+    i = i + 1;
+  }
+}
+
+export fn mettle_profile_report() {
+  if (g_mprof_done != 0 || g_mprof_count == (int64)0) {
+    return;
+  }
+  g_mprof_done = 1;
+  var shown: uint8* = (uint8*)mettle_heap_zeroed(g_mprof_count + 1);
+  if (shown == 0) {
+    return;
+  }
+  mprof_put("\nRuntime profile:\n");
+  mprof_put("function             location");
+  mprof_put("                             calls\n");
+  while (true) {
+    var best: int64 = (int64)-1;
+    var i: int64 = 0;
+    while (i < g_mprof_count) {
+      if (shown[i] == (uint8)0 && g_mprof_calls[i] != (uint64)0 &&
+          (best < (int64)0 || g_mprof_calls[i] > g_mprof_calls[best])) {
+        best = i;
+      }
+      i = i + 1;
+    }
+    if (best < (int64)0) {
+      break;
+    }
+    shown[best] = (uint8)1;
+    mprof_field(mprof_name(best), (int64)20);
+    mprof_put(" ");
+    mprof_location(best, (int64)36);
+    mprof_put(" ");
+    mettle_console_uint(g_mprof_calls[best]);
+    mprof_put("\n");
+  }
+  var visited: uint8* = (uint8*)mettle_heap_zeroed(g_mprof_count + 1);
+  if (visited != 0) {
+    var root: int64 = mprof_root();
+    mprof_put("\nRuntime profile (call graph):\n");
+    mprof_put(mprof_name(root));
+    mprof_put("\n");
+    mprof_callgraph(root, (int64)1, visited);
+  }
+  mprof_report_ops();
+  mprof_report_blocks();
+}
+
+export fn mettle_profile_quit(status: int32) {
+  mettle_profile_report();
+  mettle_board_exit(status);
+}

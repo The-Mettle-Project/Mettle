@@ -1,0 +1,177 @@
+@noinline fn cross(a: int32*, start: uint64, n: int32) -> uint64 {
+  var i: uint64 = start;
+  var s: uint64 = 0;
+  for c in 0..n {
+    s = s * 3 + i + (uint64)a[(int32)(i & 15)];
+    i = i + 1;
+  }
+  return s + i;
+}
+
+@noinline fn count64(a: int32*, n: int64) -> int64 {
+  var s: int64 = 0;
+  var i: int64 = 0;
+  while (i < n) {
+    s = s + (int64)a[i] * (i + 4294967290);
+    i = i + 1;
+  }
+  return s + i * 4294967297;
+}
+
+@noinline fn down64(a: int32*, from: int64, to: int64) -> int64 {
+  var s: int64 = 0;
+  var i: int64 = from;
+  while (i >= to) {
+    s = s * 5 + (int64)a[i & 15] + i;
+    i = i - 3;
+  }
+  return s;
+}
+
+@noinline fn divs(a: int64, b: int64, c: uint64, d: uint64) -> int64 {
+  var q: int64 = a / b;
+  var r: int64 = a % b;
+  var uq: uint64 = c / d;
+  var ur: uint64 = c % d;
+  a = a + 1000000007;
+  var q2: int64 = a / b;
+  d = d + 1;
+  var ur2: uint64 = c % d;
+  var r2: int64 = a % b;
+  return q * 3 + r * 5 + (int64)uq * 7 + (int64)ur * 11 + q2 * 13 +
+         (int64)ur2 * 17 + r2 * 19;
+}
+
+@noinline fn tens(v: int32, u: uint32) -> int64 {
+  var s: int64 = 0;
+  for i in 0..12 {
+    s = s * 7 + (int64)(v / 10) + (int64)(v % 10) + (int64)(u / 10) +
+        (int64)(u % 10) + (int64)(v / 7) + (int64)(u % 641) + (int64)(v / 16);
+    v = v / 3 - 7;
+    u = u / 3 + 5;
+  }
+  return s;
+}
+
+@noinline fn narrow(x: int8, y: int16, z: uint8, w: uint16, v: int32) -> int64 {
+  var r: int64 = (int64)x * 1000 + (int64)y * 3 + (int64)z * 7 + (int64)w;
+  if (x < y) { r += 1; }
+  if ((int32)z > v) { r += 2; }
+  if ((int32)w + (int32)y < 0) { r += 4; }
+  return r + (int64)(v >> 3) + (int64)((uint8)(x + 1)) + (int64)((int16)(w
+                                                                         + 1));
+}
+
+@noinline fn grid(m: int32*, rows: int32) -> int64 {
+  var s: int64 = 0;
+  for i in 0..rows {
+    for j in 0..4 { s = s * 3 + (int64)(m[i * 4 + j] * (j + 1)); }
+  }
+  return s;
+}
+
+@noinline fn again(a: uint64, b: uint64) -> uint64 {
+  var q: uint64 = a / b;
+  a = a + b * 3;
+  var q2: uint64 = a / b;
+  var r2: uint64 = a % b;
+  return q * 5 + q2 * 7 + r2;
+}
+
+@noinline fn two(c: uint64) -> uint64 {
+  return c / 10000000019 + (c / 10000000033) * 3 + (c % 10000000019) * 5 +
+         (c % 10000000033) * 7;
+}
+
+@noinline fn halves(c: uint64, u: uint32) -> uint64 {
+  var d: uint64 = (uint64)u;
+  var e: uint64 = d | 4294967296;
+  return c / d + (c / e) * 3 + (c % e) * 5 + (c % d) * 7;
+}
+
+@noinline fn shifts(x: int32) -> int64 {
+  var u: uint16 = (uint16)(x >> 20);
+  var b: uint8 = (uint8)(x >> 27);
+  var h: int16 = (int16)((uint32)x >> 10);
+  return (int64)u * 3 + (int64)b * 5 + (int64)h;
+}
+
+@noinline fn wrap_base(i: int32) -> int64 {
+  var s: int64 = 0;
+  for k in 0..40 { s = s * 3 + (int64)(i + k) * 5; }
+  return s;
+}
+
+@noinline fn back_index(t: int32*, n: int32) -> int64 {
+  var s: int64 = 0;
+  var k: uint32 = 2;
+  for c in 0..n {
+    s = s * 3 + (int64)t[(uint32)(k + 4294967294)];
+    k += 1;
+  }
+  return s;
+}
+
+@noinline fn both_parts(c: uint64, e: int64) -> int64 {
+  var q: uint64 = c / 10000000019;
+  var r: uint64 = c % 10000000019;
+  var sq: int64 = e / 10000000033;
+  var sr: int64 = e % 10000000033;
+  return (int64)(q * 3 + r * 5) + sq * 7 + sr * 11;
+}
+
+@noinline fn carry_reader(a: int32*, n: int32, big: int64) -> int64 {
+  var s: int64 = 0;
+  for i in 0..n {
+    s = s ^ ((int64)i + big);
+    s = s * 3 + (int64)a[i];
+  }
+  return s;
+}
+
+@noinline fn compare_reader(a: int32*, k: uint32, wide: uint64) -> int64 {
+  var s: int64 = 0;
+  var i: int32 = 0;
+  while (i < 14) {
+    s = s * 3 + (int64)a[i] + (int64)((uint32)i < k);
+    i = i + 1;
+  }
+  for j in 0..14 { s = s * 3 + (int64)a[j] + (int64)((uint64)j < wide); }
+  return s;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var a: int32[16];
+  for i in 0..16 { a[i] = i * 37 + argc; }
+  var one: uint64 = (uint64)argc;
+  var h: int64 = 0;
+  h = h * 31 + (int64)cross(&a[0], one + 4294967285, 30);
+  h = h * 31 + (int64)cross(&a[0], one + 0xFFFFFFFFFFFFFFF0, 40);
+  h = h * 31 + count64(&a[0], (int64)(15 + argc));
+  h = h * 31 + count64(&a[0], (int64)(argc - 1));
+  h = h * 31 + down64(&a[0], (int64)argc + 4294967300, (int64)argc
+                      + 4294967240);
+  h = h * 31 + divs(-1234567890123456789 + (int64)argc, 987654321, one
+                    + 0xFEDCBA9876543210, one + 0x1234567);
+  h = h * 31 + divs((int64)argc + 99, -7, one + 5, one + 0xFFFFFFFFFF);
+  h = h * 31 + tens(-2147483647 + argc, (uint32)argc + 4294967200);
+  h = h * 31 + tens(argc * 1000003, (uint32)argc + 2147483640);
+  h = h * 31 + narrow((int8)(argc + 126), (int16)(argc + 32766), (uint8)(argc
+                                                                         + 254),
+                      (uint16)(argc + 65534), argc - 3);
+  h = h * 31 + narrow((int8)(argc - 3), (int16)(argc - 300), (uint8)(argc + 7),
+                      (uint16)(argc + 9), argc + 200);
+  h = h * 31 + grid(&a[0], 3 + argc);
+  h = h * 31 + (int64)again(one + 0xFEDCBA9876543210, one + 0x100000007);
+  h = h * 31 + (int64)two(one + 0xFEDCBA9876543210);
+  h = h * 31 + (int64)halves(one + 0xFEDCBA9876543210, (uint32)argc + 1234566);
+  h = h * 31 + shifts(argc - 2147483600);
+  h = h * 31 + shifts(argc * 1234567);
+  h = h * 31 + wrap_base(2147483626 + argc);
+  h = h * 31 + back_index(&a[0], 12 + argc);
+  h = h * 31 + both_parts(one + 0xFEDCBA9876543210, (int64)argc
+                          - 1234567890123456789);
+  h = h * 31 + carry_reader(&a[0], 15 + argc, (int64)argc + 4294967289);
+  h = h * 31 + compare_reader(&a[0], 6 + (uint32)argc, 9 + (uint64)argc);
+  return ((h % 251) + 251) % 251;
+}

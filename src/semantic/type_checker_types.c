@@ -1,4 +1,5 @@
 #include "type_checker_internal.h"
+#include "codegen/target.h"
 #include "string_intern.h"
 
 Type *type_checker_closure_env_sentinel(void) {
@@ -1318,8 +1319,8 @@ void type_checker_init_builtin_types(TypeChecker *checker) {
   checker->builtin_rawptr = type_create(TYPE_POINTER, "rawptr");
   if (checker->builtin_rawptr) {
     checker->builtin_rawptr->base_type = checker->builtin_void;
-    checker->builtin_rawptr->size = 8;
-    checker->builtin_rawptr->alignment = 8;
+    checker->builtin_rawptr->size = mtlc_target_pointer_bytes();
+    checker->builtin_rawptr->alignment = mtlc_target_pointer_bytes();
   }
 
   checker->builtin_type = type_create(TYPE_TYPE, "Type");

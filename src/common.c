@@ -384,3 +384,37 @@ int mettle_f32_is_exact_bf16(float f) {
   memcpy(&bf, &back, (size_t)4);
   return bf == f;
 }
+
+const char *mettle_path_find(const char *path, const char *part) {
+  size_t i;
+  size_t k;
+  if (!path || !part) {
+    return NULL;
+  }
+  for (i = 0; path[i]; i++) {
+    for (k = 0; part[k]; k++) {
+      char c = path[i + k];
+      if (c != part[k] && !(part[k] == '/' && c == '\\')) {
+        break;
+      }
+    }
+    if (!part[k]) {
+      return path + i;
+    }
+  }
+  return NULL;
+}
+
+const char *mettle_path_base(const char *path) {
+  const char *base = path;
+  const char *p;
+  if (!path) {
+    return NULL;
+  }
+  for (p = path; *p; p++) {
+    if (*p == '/' || *p == '\\') {
+      base = p + 1;
+    }
+  }
+  return base;
+}

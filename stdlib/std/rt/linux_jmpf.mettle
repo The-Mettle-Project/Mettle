@@ -1,0 +1,36 @@
+@naked export fn mettle_linux_jmp_save_fp() {
+  asm {
+    fsw fs0, 128(a0)
+    fsw fs1, 136(a0)
+    fsw fs2, 144(a0)
+    fsw fs3, 152(a0)
+    fsw fs4, 160(a0)
+    fsw fs5, 168(a0)
+    fsw fs6, 176(a0)
+    fsw fs7, 184(a0)
+    fsw fs8, 192(a0)
+    fsw fs9, 200(a0)
+    fsw fs10, 208(a0)
+    fsw fs11, 216(a0)
+    li a0, 0
+    ret
+  }
+}
+
+@naked export fn mettle_linux_jmp_load_fp() {
+  asm {
+    flw fs0, 128(a0)
+    flw fs1, 136(a0)
+    flw fs2, 144(a0)
+    flw fs3, 152(a0)
+    flw fs4, 160(a0)
+    flw fs5, 168(a0)
+    flw fs6, 176(a0)
+    flw fs7, 184(a0)
+    flw fs8, 192(a0)
+    flw fs9, 200(a0)
+    flw fs10, 208(a0)
+    flw fs11, 216(a0)
+    ret
+  }
+}

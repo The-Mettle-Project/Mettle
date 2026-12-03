@@ -1,0 +1,8 @@
+import "std/rt/safemap";
+
+export fn mettle_safemap_span_chunks() -> int64 { return (int64)256; }
+export fn mettle_safemap_record_chunks() -> int64 { return (int64)64; }
+export fn mettle_safemap_quarantine() -> int64 { return (int64)16; }
+export fn mettle_safemap_granules() -> int64 { return (int64)256; }
+export fn mettle_safemap_values() -> int64 { return (int64)128; }
+export fn mettle_safemap_frames() -> int64 { return (int64)16; }

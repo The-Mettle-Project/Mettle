@@ -81,6 +81,11 @@ On x86-64 and AArch64:
 | plain enums | 8 | 8 |
 | `string` | 16 | 8 |
 
+On `riscv64-none` and `riscv64-linux` the table is the same. On
+`riscv32-none` and `riscv32-linux` a pointer, `rawptr`, `cstring` and a
+function pointer are 4 bytes on a 4-byte boundary, and every other row is as
+above.
+
 A struct is laid out in declaration order with each field on its own
 alignment, and the whole struct padded to its widest field. A tagged enum is
 sized from its tag plus its largest payload. `sizeof(T)` reports the size at

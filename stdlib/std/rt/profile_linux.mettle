@@ -1,0 +1,71 @@
+import "std/rt/linux";
+
+var g_mettle_profile_counts: uint64* = 0;
+var g_mettle_profile_total: int64 = 0;
+var g_mettle_profile_written: int32 = 0;
+
+export fn mettle_profile_start(n: int64) {
+  if (g_mettle_profile_counts == 0 && n > (int64)0) {
+    g_mettle_profile_counts = (uint64*)mettle_heap_zeroed(n * (int64)8);
+    if (g_mettle_profile_counts != 0) {
+      g_mettle_profile_total = n;
+    }
+  }
+}
+
+export fn mettle_profile_block(id: int64) {
+  if (id >= (int64)0 && id < g_mettle_profile_total) {
+    g_mettle_profile_counts[id] = g_mettle_profile_counts[id] + (uint64)1;
+  }
+}
+
+export fn mettle_profile_put(fp: cstring, text: cstring) {
+  mettle_linux_fputs(text, fp);
+}
+
+export fn mettle_profile_put_uint(fp: cstring, value: uint64) {
+  var buffer: uint8[21];
+  var at: int32 = 21;
+  var left: uint64 = value;
+  while (true) {
+    at = at - 1;
+    buffer[at] = (uint8)((uint64)48 + left % (uint64)10);
+    left = left / (uint64)10;
+    if (left == (uint64)0) {
+      break;
+    }
+  }
+  mettle_linux_fwrite((rawptr)&buffer[at], (int64)1, (int64)(21 - at), fp);
+}
+
+export fn mettle_profile_flush() {
+  var path: cstring = mettle_linux_getenv("METTLE_PROFILE_OUT");
+  var i: int64 = 0;
+  if (g_mettle_profile_written != 0 || g_mettle_profile_total == (int64)0) {
+    return;
+  }
+  g_mettle_profile_written = 1;
+  if (path == 0 || ((uint8*)path)[0] == (uint8)0) {
+    path = "mettle.mprof";
+  }
+  var fd: cstring = mettle_linux_fopen(path, "w");
+  if (fd == 0) {
+    return;
+  }
+  mettle_profile_put(fd,
+      "{{\"version\":1,\"functions\":[],\"edges\":[],\"ops\":[],\"blocks\":[");
+  while (i < g_mettle_profile_total) {
+    if (i > (int64)0) {
+      mettle_profile_put(fd, ",");
+    }
+    mettle_profile_put_uint(fd, g_mettle_profile_counts[i]);
+    i = i + 1;
+  }
+  mettle_profile_put(fd, "]}\n");
+  mettle_linux_fclose(fd);
+}
+
+export fn mettle_profile_exit(status: int32) {
+  mettle_profile_flush();
+  mettle_linux_exit(status);
+}

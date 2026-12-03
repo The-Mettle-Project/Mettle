@@ -145,7 +145,28 @@ For `import` and `import_str` alike, the resolver tries, in order:
 `std/` resolves against the stdlib bundled next to the compiler, then against
 `./stdlib`. `--stdlib <dir>` overrides the root. On Linux, a `std/` import
 with no extension prefers a `<name>.linux.mettle` sibling when one exists,
-which is how `std/io` and `std/net` reach their platform halves.
+which is how `std/io` and `std/net` reach their platform halves. On RISC-V
+Linux the order is `<name>.riscv64.mettle` or `<name>.riscv32.mettle`, then
+`<name>.nolibc.mettle`, then `<name>.riscv.mettle`.
+
+### On a board
+
+On a bare-metal target built with `--board`, an import with no extension that
+resolves to `DIR/X.mettle` takes the first of these files that exists:
+
+```text
+DIR/X.<board>.mettle
+DIR/X.<chip>.mettle
+DIR/X.bare.mettle
+DIR/X.riscv.mettle
+DIR/X.mettle
+```
+
+`<board>` is the board's name, or the board file's name without `.mettle`,
+and `<chip>` is the board's `chip` field. A `-` in either is written `_`, so
+`--board qemu-virt` looks for `X.qemu_virt.mettle`. `std/` imports resolve
+against the compiler's own stdlib first, so a package named `std` cannot
+replace them.
 
 `mettle.deps` maps a package name to a directory:
 

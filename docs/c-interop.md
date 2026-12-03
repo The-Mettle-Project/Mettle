@@ -26,7 +26,8 @@ var p: int32* = malloc(100);
 
 Parameter and return types must match what the other side declares. The
 convention comes from the target: the Microsoft ABI on Windows x86-64, System
-V on Linux x86-64, AAPCS64 on Linux AArch64.
+V on Linux x86-64, AAPCS64 on Linux AArch64, and the RISC-V psABI on RISC-V
+Linux, under the calling convention `--abi` names.
 
 ## C variadic functions
 
@@ -307,6 +308,12 @@ mettle --build app.mettle -o app -lc
 [Shared libraries](shared-libraries.md) has the options, what the linker emits,
 and what it refuses.
 
+On `riscv64-linux` and `riscv32-linux` Mettle's own linker makes the
+executable. Objects (`.o`) and static archives (`.a`) from gcc or clang link
+in, and `-lname` finds `libname.a` in the `-L` directories, or `libname.so`
+when there is no archive.
+[C objects and archives](riscv.md#c-objects-and-archives) has the details.
+
 For sockets, `std/net` covers both platforms from one source. `std/net_posix`
 is the older Linux-only path. Its socket, error, atomic, and yield names come
 from Mettle's own syscall runtime, so no helper C source and no pthread flag
@@ -335,6 +342,7 @@ negative errno on Linux and an NTSTATUS on Windows.
 | x86-64 Linux | RAX | RDI, RSI, RDX, R10, R8, R9 | `syscall` |
 | x86-64 Windows | EAX | R10, RDX, R8, R9, then `[rsp+0x28]` onward | `syscall` |
 | AArch64 Linux | X8 | X0..X5 | `svc #0` |
+| RISC-V Linux | a7 | a0..a5 | `ecall` |
 
 Linux fills its six argument registers and has nowhere to put a seventh, so
 seven arguments is a compile error there. Windows reads the rest off the stack

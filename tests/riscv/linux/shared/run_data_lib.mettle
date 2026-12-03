@@ -1,0 +1,11 @@
+extern fn data_c_read(i: int32) -> int64 = "data_c_read";
+extern fn data_c_bump(by: int64) = "data_c_bump";
+
+export var data_total: int64 = 100;
+export var data_table: int64[4] = [5, 6, 7, 8];
+var g_where: int64* = &data_total;
+
+export fn data_sum() -> int64 {
+  data_c_bump(10);
+  return data_c_read(1) + data_total + data_table[1] + *g_where;
+}

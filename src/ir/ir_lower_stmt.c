@@ -1,5 +1,6 @@
 #include "ir_lowering_internal.h"
 #include "frontend/mtlc_frontend.h"
+#include "codegen/target.h"
 #include "string_intern.h"
 
 static const char *ir_quiesce_helper_name(void) {
@@ -782,7 +783,9 @@ static int ir_lower_var_declaration(IRLoweringContext *context, IRFunction *func
   local.value_type = mtlc_type_from_frontend(decl_type);
   local.is_volatile = (decl_type && decl_type->is_volatile) ||
                       (declaration->type_name &&
-                       strncmp(declaration->type_name, "volatile ", 9) == 0);
+                       strncmp(declaration->type_name, "volatile ", 9) == 0 &&
+                       (!strchr(declaration->type_name, '*') ||
+                        !mtlc_target_is_riscv()));
   if (declaration->address_space != AST_ADDRESS_SPACE_DEFAULT &&
       !ir_lower_address_space_local(context, declaration, decl_type, &local)) {
     return 0;
@@ -859,7 +862,9 @@ static int ir_lower_named_assignment(IRLoweringContext *context,
   const char *target_name =
       binding ? binding->ir_name : assignment->variable_name;
   Type *assign_type =
-      ir_lookup_symbol_type(context, assignment->variable_name);
+      binding && mtlc_target_is_riscv()
+          ? NULL
+          : ir_lookup_symbol_type(context, assignment->variable_name);
   if (!assign_type) {
     assign_type = ir_parameter_type(context, function, target_name);
   }
@@ -867,7 +872,9 @@ static int ir_lower_named_assignment(IRLoweringContext *context,
     assign_type = assignment->value->resolved_type;
   }
   Type *decay_target =
-      ir_lookup_symbol_type(context, assignment->variable_name);
+      binding && mtlc_target_is_riscv()
+          ? NULL
+          : ir_lookup_symbol_type(context, assignment->variable_name);
   if (!decay_target && binding) {
     decay_target = ir_resolve_named_type(context, binding->type_text);
   }
@@ -981,7 +988,10 @@ static int ir_lower_assignment(IRLoweringContext *context, IRFunction *function,
     Type *literal_type = assignment->value->resolved_type;
     if (assignment->variable_name) {
       Type *assign_type =
-          ir_lookup_symbol_type(context, assignment->variable_name);
+          mtlc_target_is_riscv() &&
+                  ir_local_binding_find(context, assignment->variable_name)
+              ? NULL
+              : ir_lookup_symbol_type(context, assignment->variable_name);
       return ir_emit_aggregate_literal_copy_to_symbol(
           context, function,
           ir_local_ir_name(context, assignment->variable_name),

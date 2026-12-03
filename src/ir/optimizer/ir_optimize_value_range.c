@@ -1,4 +1,5 @@
 #include "ir_optimize_internal.h"
+#include "codegen/target.h"
 #include "../../common.h"
 
 #define VR_MIN LLONG_MIN
@@ -974,6 +975,15 @@ static void vr_binary_range(IRValueRangeCtx *ctx, size_t index,
   }
 }
 
+static int vr_load_is_unsigned(const IRInstruction *load) {
+  if (load->is_unsigned) {
+    return 1;
+  }
+  return load->alias_class == IR_ALIAS_CLASS_POINTER &&
+         mtlc_target_pointer_bytes() < 8 &&
+         (size_t)load->rhs.int_value == mtlc_target_pointer_bytes();
+}
+
 static void vr_instruction_range(IRValueRangeCtx *ctx, size_t index, int depth,
                                  IRIntRange *out) {
   const IRInstruction *in = &ctx->function->instructions[index];
@@ -989,7 +999,8 @@ static void vr_instruction_range(IRValueRangeCtx *ctx, size_t index, int depth,
   case IR_OP_LOAD:
     if (in->rhs.kind == IR_OPERAND_INT && in->rhs.int_value >= 1 &&
         in->rhs.int_value <= 4) {
-      vr_of_int_type((int)(in->rhs.int_value * 8), in->is_unsigned, out);
+      vr_of_int_type((int)(in->rhs.int_value * 8), vr_load_is_unsigned(in),
+                     out);
     }
     break;
   case IR_OP_CAST: {

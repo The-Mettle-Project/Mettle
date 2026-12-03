@@ -1,0 +1,52 @@
+@noinline fn s64(v: int64) -> int64 { return v; }
+@noinline fn u64(v: uint64) -> uint64 { return v; }
+@noinline fn mix(h: uint64, v: uint64) -> uint64 { return h * 1000003 + v; }
+
+fn main() -> int64 {
+  var h: uint64 = 37;
+  var a: int64 = s64(8000000000000000000);
+  var b: int64 = s64(-1234567890123456789);
+  var c: int64 = s64(-9223372036854775807) - s64(1);
+  var d: int64 = s64(9223372036854775807);
+  h = mix(h, (uint64)(a + a));
+  h = mix(h, (uint64)(b - a));
+  h = mix(h, (uint64)(a * b));
+  h = mix(h, (uint64)(c - s64(1)));
+  h = mix(h, (uint64)(d + s64(1)));
+  h = mix(h, (uint64)(a & b));
+  h = mix(h, (uint64)(a | b));
+  h = mix(h, (uint64)(a ^ b));
+  h = mix(h, (uint64)(-c));
+  h = mix(h, (uint64)(-b));
+  h = mix(h, (uint64)(~b));
+  h = mix(h, (uint64)(b >> 11));
+  h = mix(h, (uint64)(a << 3));
+  h = mix(h, (uint64)(a / b));
+  h = mix(h, (uint64)(a % b));
+  h = mix(h, (uint64)(b / s64(100000)));
+  h = mix(h, (uint64)(b % s64(100000)));
+  h = mix(h, (uint64)(a * s64(4096)));
+  h = mix(h, (uint64)(a + s64(4097)));
+  h = mix(h, (uint64)(a - s64(2048)));
+  h = mix(h, (uint64)(a & s64(2047)));
+  h = mix(h, (uint64)(a ^ s64(-2048)));
+
+  var x: uint64 = u64(18000000000000000000);
+  var y: uint64 = u64(987654321987);
+  var z: uint64 = u64(18446744073709551615);
+  h = mix(h, x + y);
+  h = mix(h, y - x);
+  h = mix(h, x * y);
+  h = mix(h, z + u64(1));
+  h = mix(h, x & y);
+  h = mix(h, x | y);
+  h = mix(h, x ^ y);
+  h = mix(h, ~y);
+  h = mix(h, x >> 17);
+  h = mix(h, y << 21);
+  h = mix(h, x / y);
+  h = mix(h, x % y);
+  h = mix(h, z / u64(10));
+  h = mix(h, z % u64(10));
+  return (int64)(h % 251);
+}

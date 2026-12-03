@@ -1,0 +1,104 @@
+struct Shape {
+  area: fn(float64, float64) -> float64;
+  scale: fn(float32) -> float32;
+  tag: int32;
+}
+
+var g_sum: float64 = 0.0;
+
+@noinline fn mix(h: uint64, v: uint64) -> uint64 { return h * 1000003 + v; }
+
+@noinline fn bits(v: float64) -> uint64 { return (uint64)__mtl_f64_bits(v); }
+
+@noinline fn rect(w: float64, h: float64) -> float64 { return w * h - 0.5; }
+
+@noinline fn tri(w: float64, h: float64) -> float64 { return w * h * 0.5; }
+
+@noinline fn grow(x: float32) -> float32 { return x * 1.25 + 0.5; }
+
+@noinline fn shrink(x: float32) -> float32 { return x * 0.75 - 0.25; }
+
+@noinline fn blend(a: int32, x: float64, b: int64, y: float32, c: int32,
+                   z: float64) -> float64 {
+  return (float64)a * x + (float64)b * (float64)y - (float64)c * z;
+}
+
+@noinline fn many(a: float64, b: float64, c: float64, d: float64, e: float64,
+                  f: float64, g: float64, h: float64, i: float64, j: float32,
+                  k: int64, l: float64) -> float64 {
+  return a + b * 2.0 + c * 3.0 + d * 4.0 + e * 5.0 + f * 6.0 + g * 7.0 +
+         h * 8.0 + i * 9.0 + (float64)j * 10.0 + (float64)k + l * 11.0;
+}
+
+@noinline fn count(x: float64) -> int64 {
+  g_sum = g_sum + x;
+  return (int64)(x * 4.0);
+}
+
+@noinline fn pick(n: int32) -> fn(float64, float64) -> float64 {
+  if (n & 1) { return tri; }
+  return rect;
+}
+
+@noinline fn step(n: int32) -> fn(float32) -> float32 {
+  if (n & 1) { return shrink; }
+  return grow;
+}
+
+@noinline fn run(f: fn(float32) -> float32, x: float32, n: int32) -> float32 {
+  var t: float32 = x;
+  var i: int32 = 0;
+  while (i < n) {
+    t = f(t);
+    i = i + 1;
+  }
+  return t;
+}
+
+@noinline fn twice(f: fn(float64, float64) -> float64, a: float64,
+                   b: float64) -> float64 {
+  return f(f(a, b), b);
+}
+
+fn main() -> int32 {
+  var h: uint64 = 7;
+  var acc: float64 = 0.25;
+  var one: float32 = 1.5;
+  var s: Shape;
+  s.area = rect;
+  s.scale = grow;
+  s.tag = 3;
+  var i: int32 = 0;
+  while (i < 8) {
+    var f: fn(float64, float64) -> float64 = pick(i);
+    acc = acc * 0.5 + f(acc + (float64)i, acc * 0.125 + 1.0);
+    one = step(i)(one * 0.5) + run(step(i + 1), one, i & 3);
+    acc = acc + s.area(acc, (float64)one) * 0.001;
+    one = s.scale(one) * 0.25;
+    acc = twice(pick(i + 1), acc, (float64)one * 0.5) * 0.01;
+    i = i + 1;
+  }
+  h = mix(h, bits(acc) ^ (uint64)__mtl_f32_bits(one));
+  acc = acc + rect(acc * 7.0, 0.125) + (float64)grow(one * 0.1);
+  var bl: fn(int32, float64, int64, float32, int32, float64) -> float64 = blend;
+  acc = acc + bl(3, acc * 1.5, 7, one * 2.25, -4, acc * 0.1);
+  var mf: fn(float64, float64, float64, float64, float64, float64, float64,
+             float64, float64, float32, int64, float64) -> float64 = many;
+  acc = acc + mf(acc, acc * 0.2, acc * 0.3, acc * 0.4, acc * 0.5, acc * 0.6,
+                 acc * 0.7, acc * 0.8, acc * 0.9, one * 1.5, 11, acc * 1.25);
+  h = mix(h, bits(acc));
+  var ct: fn(float64) -> int64 = count;
+  h = mix(h, (uint64)ct(acc * 2.75) + (uint64)ct(acc - 1.5));
+  var k: float64 = acc * 1.75;
+  var sc: Fn(float64) -> float64 = fn(x: float64) -> float64 {
+    return x * k + 0.5;
+  };
+  acc = sc(acc * 3.0) - sc(acc - 0.25);
+  var lam: fn(float32, float64) -> float64 = fn(a: float32,
+                                                 b: float64) -> float64 {
+    return (float64)a - b;
+  };
+  acc = acc + lam(one * 0.75, acc * 0.125);
+  h = mix(h, bits(acc) ^ bits(g_sum));
+  return (int32)((h ^ (h >> 29) ^ (h >> 47)) & (uint64)127);
+}

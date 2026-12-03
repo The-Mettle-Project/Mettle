@@ -916,6 +916,9 @@ int ir_emit_load_word(IRLoweringContext *context, IRFunction *function,
   load.dest = *out_value;
   load.lhs = slot;
   load.rhs = ir_operand_int(8);
+  if (offset == 0) {
+    ir_access_set_pointer_width(&load);
+  }
   load.alias_class =
       offset == 0 ? IR_ALIAS_CLASS_POINTER : IR_ALIAS_CLASS_I64;
   ok = ir_emit(context, function, &load);
@@ -944,6 +947,9 @@ int ir_emit_store_word(IRLoweringContext *context, IRFunction *function,
   store.dest = slot;
   store.lhs = *value;
   store.rhs = ir_operand_int(8);
+  if (offset == 0) {
+    ir_access_set_pointer_width(&store);
+  }
   store.alias_class =
       offset == 0 ? IR_ALIAS_CLASS_POINTER : IR_ALIAS_CLASS_I64;
   ok = ir_emit(context, function, &store);

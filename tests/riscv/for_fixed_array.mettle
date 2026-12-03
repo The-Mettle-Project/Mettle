@@ -1,0 +1,28 @@
+var table: int32[5] = [3, 1, 4, 1, 5];
+
+@noinline fn make() -> int32[3] {
+  var r: int32[3] = [10, 20, 30];
+  return r;
+}
+
+fn main() -> int32 {
+  var xs: int32[4] = [1, 2, 3, 4];
+  var s: int32 = 0;
+  for x in xs {
+    s = s + x;
+    x = 0;
+  }
+  for y in xs { s = s + y; }
+  for z in make() { s = s + z; }
+  var names: string[2] = ["ab", "cde"];
+  var n: uint64 = 0;
+  for w in names { n = n + w.length; }
+  var grid: int32[2][3] = [[1, 2, 3], [4, 5, 6]];
+  for row in grid {
+    for v in row { s = s + v; }
+  }
+  for b: int32 in xs { s = s + b * 2; }
+  for t in table { s = s + t; }
+  if (xs[0] != 1) { return 1; }
+  return s + (int32)n;
+}

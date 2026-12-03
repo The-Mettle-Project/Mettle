@@ -1,0 +1,98 @@
+import "std/io";
+
+extern fn fseek(fp: cstring, offset: int64, whence: int32) -> int32 = "fseek";
+extern fn ftell(fp: cstring) -> int64 = "ftell";
+extern fn remove(path: cstring) -> int32 = "remove";
+
+var g_failed: int32 = 0;
+
+fn check(what: string, ok: bool) {
+  if (ok) {
+    println("ok   {what}");
+  } else {
+    println("FAIL {what}");
+    g_failed = g_failed + 1;
+  }
+}
+
+fn write_file(path: cstring) {
+  var fp: cstring = fopen(path, "w");
+  var block: uint8[64];
+  var i: int32 = 0;
+  check("open for writing", fp != 0);
+  if (fp == 0) {
+    return;
+  }
+  check("fputs", fputs("line one\nline two\n", fp) >= 0);
+  while (i < 64) {
+    block[i] = (uint8)(i + 32);
+    i = i + 1;
+  }
+  check("fwrite 64 bytes", fwrite((cstring)&block[0], 1, 64, fp) == 64);
+  check("tell after writing", ftell(fp) == 82);
+  check("close", fclose(fp) == 0);
+}
+
+fn read_file(path: cstring) {
+  var fp: cstring = fopen(path, "r");
+  var line: uint8[32];
+  var block: uint8[80];
+  var sum: int32 = 0;
+  var i: int32 = 0;
+  check("open for reading", fp != 0);
+  if (fp == 0) {
+    return;
+  }
+  check("fgets first line", fgets((cstring)&line[0], 32, fp) != 0);
+  print("  first line: ");
+  print_cstr((cstring)&line[0]);
+  check("fgets second line", fgets((cstring)&line[0], 32, fp) != 0);
+  print("  second line: ");
+  print_cstr((cstring)&line[0]);
+  check("tell after two lines", ftell(fp) == 18);
+  var got: int64 = fread((cstring)&block[0], 1, 80, fp);
+  println("  fread asked for 80, got {got}");
+  check("fread stops at the end", got == 64);
+  while (i < 64) {
+    sum = sum + (int32)block[i];
+    i = i + 1;
+  }
+  println("  byte sum {sum}");
+  check("seek to 5", fseek(fp, 5, 0) == 0);
+  check("fread after seek", fread((cstring)&block[0], 1, 3, fp) == 3);
+  println("  bytes at 5: {(int32)block[0]} {(int32)block[1]} {(int32)block[2]}");
+  check("seek from the end", fseek(fp, -4, 2) == 0);
+  check("tell near the end", ftell(fp) == 78);
+  check("fread at the end", fread((cstring)&block[0], 1, 16, fp) == 4);
+  check("fgets at the end is null", fgets((cstring)&line[0], 32, fp) == 0);
+  check("close", fclose(fp) == 0);
+}
+
+fn append_file(path: cstring) {
+  var fp: cstring = fopen(path, "a");
+  check("open for appending", fp != 0);
+  if (fp == 0) {
+    return;
+  }
+  check("append", fputs("tail", fp) >= 0);
+  check("close", fclose(fp) == 0);
+  fp = fopen(path, "r");
+  if (fp != 0) {
+    check("seek to the end", fseek(fp, 0, 2) == 0);
+    check("size after append", ftell(fp) == 86);
+    fclose(fp);
+  }
+}
+
+fn main() -> int32 {
+  var path: cstring = "file_io_scratch.txt".chars;
+  write_file(path);
+  read_file(path);
+  append_file(path);
+  check("remove", remove(path) == 0);
+  check("the removed file does not open", fopen(path, "r") == 0);
+  check("a missing file does not open", fopen("no_such_file.txt", "r") == 0);
+  check("remove of a missing file fails", remove(path) != 0);
+  println("{g_failed} failed");
+  return g_failed;
+}

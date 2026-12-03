@@ -1,0 +1,26 @@
+fn twice(x: int32) -> int32 {
+  return x * 2;
+}
+
+fn plus_one(x: int32) -> int32 {
+  return x + 1;
+}
+
+fn minus_two(x: int32) -> int32 {
+  return x - 2;
+}
+
+var g_count: int32 = 5;
+var g_fn: fn(int32) -> int32 = &twice;
+var g_steps: int32 = 2;
+var g_table: (fn(int32) -> int32)[2] = [&plus_one, &minus_two];
+
+fn main() -> int32 {
+  g_count = g_count + 3;
+  g_count = g_count + 4;
+  var v: int32 = g_fn(g_count);
+  for i in 0..g_steps {
+    v = g_table[i](v);
+  }
+  return v;
+}

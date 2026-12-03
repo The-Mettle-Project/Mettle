@@ -1,0 +1,155 @@
+extern fn printf(format: int8*, ..) -> int32;
+extern fn sscanf(input: int8*, format: int8*, ..) -> int32;
+extern fn fscanf(stream: rawptr, format: int8*, ..) -> int32;
+extern fn scanf(format: int8*, ..) -> int32;
+extern fn fprintf(stream: rawptr, format: int8*, ..) -> int32;
+extern fn fopen(path: int8*, mode: int8*) -> rawptr;
+extern fn fclose(stream: rawptr) -> int32;
+extern fn fgetc(stream: rawptr) -> int32;
+extern fn remove(path: int8*) -> int32;
+extern fn mettle_setjmp(env: int64*) -> int32;
+extern fn mettle_longjmp(env: int64*, value: int32);
+extern fn wcslen(s: int32*) -> uint64;
+extern fn wcscmp(a: int32*, b: int32*) -> int32;
+extern fn wcsncmp(a: int32*, b: int32*, n: uint64) -> int32;
+extern fn wcscpy(to: int32*, from: int32*) -> int32*;
+extern fn wcscat(to: int32*, from: int32*) -> int32*;
+extern fn wcschr(s: int32*, c: int32) -> int32*;
+extern fn wcsrchr(s: int32*, c: int32) -> int32*;
+extern fn wcsstr(s: int32*, part: int32*) -> int32*;
+extern fn wmemset(to: int32*, c: int32, n: uint64) -> int32*;
+extern fn wmemcmp(a: int32*, b: int32*, n: uint64) -> int32;
+extern fn wmemmove(to: int32*, from: int32*, n: uint64) -> int32*;
+
+var g_jump: int64[32];
+var g_depth: int32 = 0;
+
+fn numbers() {
+  var a: int32 = 0;
+  var b: int32 = 0;
+  var c: int32 = 0;
+  var d: int32 = 0;
+  var e: int32 = 0;
+  var h: int16 = 0;
+  var hh: int8 = 0;
+  var big: int64 = 0;
+  var n: int32 = sscanf("  -17 0x1F 017 ff 42", "%d %i %i %x %o", &a, &b,
+                        &c, &d, &e);
+  printf("%d: %d %d %d %d %d\n", n, a, b, c, d, e);
+  n = sscanf("70000 300 -9000000000", "%hd %hhd %lld", &h, &hh, &big);
+  printf("%d: %d %d %lld\n", n, (int32)h, (int32)hh, big);
+  n = sscanf("12345678", "%3d%2d%*d", &a, &b);
+  printf("%d: %d %d\n", n, a, b);
+  n = sscanf("7 end", "%d%n", &a, &b);
+  printf("%d: %d at %d\n", n, a, b);
+  n = sscanf("", "%d", &a);
+  printf("empty %d\n", n);
+  n = sscanf("abc", "%d", &a);
+  printf("no digits %d\n", n);
+}
+
+fn reals() {
+  var x: float64 = 0.0;
+  var y: float64 = 0.0;
+  var f: float32 = 0.0;
+  var n: int32 = sscanf("3.25 -1e-3 2.5", "%lf %lf %f", &x, &y, &f);
+  printf("%d: %.17g %.17g %.9g\n", n, x, y, (float64)f);
+  n = sscanf("0.1 2.2250738585072011e-308", "%lf %lf", &x, &y);
+  printf("%d: %.17g %.17g\n", n, x, y);
+  n = sscanf("9007199254740993 1e23", "%lf %lf", &x, &y);
+  printf("%d: %.17g %.17g\n", n, x, y);
+  n = sscanf("4.9e-324 1.7976931348623157e308", "%lf %lf", &x, &y);
+  printf("%d: %.17g %.17g\n", n, x, y);
+  n = sscanf("123456789012345678901234567890e-10", "%lf", &x);
+  printf("%d: %.17g\n", n, x);
+}
+
+fn texts() {
+  var word: int8[32];
+  var rest: int8[32];
+  var letters: int8[32];
+  var c: int8[4];
+  var n: int32 = sscanf("hello world", "%s %s", &word[0], &rest[0]);
+  printf("%d: [%s] [%s]\n", n, &word[0], &rest[0]);
+  n = sscanf("abcdef", "%3s%s", &word[0], &rest[0]);
+  printf("%d: [%s] [%s]\n", n, &word[0], &rest[0]);
+  n = sscanf("key=value,tail", "%[a-z]=%[^,],%s", &word[0], &rest[0],
+             &letters[0]);
+  printf("%d: [%s] [%s] [%s]\n", n, &word[0], &rest[0], &letters[0]);
+  n = sscanf("xy", "%c%c", &c[0], &c[1]);
+  printf("%d: [%c%c]\n", n, (int32)c[0], (int32)c[1]);
+  n = sscanf("10% 20", "%d%% %d", &n, &n);
+  printf("percent %d\n", n);
+}
+
+fn files() {
+  var path: int8* = "c_scan.tmp";
+  var a: int32 = 0;
+  var word: int8[16];
+  var x: float64 = 0.0;
+  var f: rawptr = fopen(path, "w");
+  fprintf(f, "31 apples 2.75\nnext");
+  fclose(f);
+  f = fopen(path, "r");
+  var n: int32 = fscanf(f, "%d %s %lf", &a, &word[0], &x);
+  printf("fscanf %d: %d %s %.2f\n", n, a, &word[0], x);
+  printf("then %d\n", fgetc(f));
+  fclose(f);
+  remove(path);
+  n = scanf("%d %s", &a, &word[0]);
+  printf("scanf %d: %d %s\n", n, a, &word[0]);
+  n = scanf("%d", &a);
+  printf("scanf at end %d\n", n);
+}
+
+fn dive(n: int32) -> int32 {
+  if (n == 0) {
+    mettle_longjmp(&g_jump[0], g_depth);
+  }
+  g_depth = g_depth + 1;
+  return dive(n - 1) + 1;
+}
+
+fn jumps() {
+  var keep: float64 = 2.25;
+  var r: int32 = mettle_setjmp(&g_jump[0]);
+  printf("setjmp %d keep %.2f\n", r, keep);
+  if (r == 0) {
+    dive(6);
+  }
+  if (r == 6) {
+    g_depth = 0;
+    if (mettle_setjmp(&g_jump[0]) == 0) {
+      mettle_longjmp(&g_jump[0], 0);
+    }
+    printf("longjmp 0 returns 1\n");
+  }
+}
+
+fn wide() {
+  var hello: int32[6] = ['h', 'e', 'l', 'l', 'o', 0];
+  var low: int32[4] = ['l', 'o', 0, 0];
+  var buffer: int32[16];
+  wcscpy(&buffer[0], &hello[0]);
+  wcscat(&buffer[0], &low[0]);
+  printf("%d %d %d\n", (int32)wcslen(&buffer[0]),
+         wcscmp(&hello[0], &low[0]), wcsncmp(&buffer[0], &hello[0], 5));
+  printf("%d %d %d\n",
+         (int32)(wcschr(&hello[0], 'l') - &hello[0]),
+         (int32)(wcsrchr(&buffer[0], 'l') - &buffer[0]),
+         (int32)(wcsstr(&buffer[0], &low[0]) - &buffer[0]));
+  wmemset(&buffer[0], 'z', 3);
+  wmemmove(&buffer[1], &buffer[0], 4);
+  printf("%c%c%c%c%c %d\n", buffer[0], buffer[1], buffer[2], buffer[3],
+         buffer[4], wmemcmp(&buffer[0], &hello[0], 2));
+}
+
+fn main() -> int32 {
+  numbers();
+  reals();
+  texts();
+  files();
+  jumps();
+  wide();
+  return 0;
+}

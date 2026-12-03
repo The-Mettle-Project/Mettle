@@ -1,0 +1,19 @@
+import "std/io";
+
+var g_vals: int32[4];
+
+fn total() -> int32 {
+  var s: int32 = 0;
+  var i: int32 = 0;
+  while (i < 5) {
+    s = s + g_vals[i];
+    i = i + 1;
+  }
+  return s;
+}
+
+fn main() -> int32 {
+  println("start");
+  println("total {total()}");
+  return 0;
+}

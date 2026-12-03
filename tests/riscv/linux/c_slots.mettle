@@ -1,0 +1,29 @@
+import "std/io";
+import "std/c" as libc;
+
+fn sum(count: int32, va: ..) -> float64 {
+  var ap: libc.VaList = libc.va_start(va);
+  var total: float64 = 0.0;
+  for i: int32 in 0..count {
+    total = total + libc.va_double(&ap);
+  }
+  return total;
+}
+
+fn mix(count: int32, va: ..) -> int64 {
+  var ap: libc.VaList = libc.va_start(va);
+  var total: int64 = 0;
+  for i: int32 in 0..count {
+    total = total * 10 + (int64)libc.va_next(&ap);
+  }
+  return total + (int64)libc.va_next(&ap);
+}
+
+fn main() -> int32 {
+  var small: int8 = 3;
+  var wide: int64 = 4;
+  println("{sum(3, 1.5, 2.0, 0.25)} {sum(0)}");
+  println("{mix(4, 1, small, (uint16)2, wide)} {libc.popcount64(0xF0F0)}");
+  println("{libc.bswap32(0x11223344)} {libc.nextafter(1.0, 2.0) > 1.0}");
+  return 0;
+}

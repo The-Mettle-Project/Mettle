@@ -1,0 +1,13 @@
+@noinline fn bench_clock_gettime(clock: int64, out: int64) -> int64 {
+  return syscall(113, clock, out);
+}
+
+export fn bench_time_us() -> int64 {
+  var ts: int64[2];
+  ts[0] = 0;
+  ts[1] = 0;
+  if (bench_clock_gettime(1, (int64)&ts[0]) != 0) {
+    return 0;
+  }
+  return ts[0] * 1000000 + ts[1] / 1000;
+}

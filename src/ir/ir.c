@@ -197,6 +197,18 @@ const char *ir_intrinsic_name(MtlcIntrinsic intrinsic) {
   return NULL;
 }
 
+int ir_type_crosses_calls_in_memory(const MtlcType *type) {
+  size_t size;
+  if (!type ||
+      (type->kind != MTLC_TYPE_STRUCT && type->kind != MTLC_TYPE_ARRAY &&
+       type->kind != MTLC_TYPE_TAGGED_ENUM &&
+       type->kind != MTLC_TYPE_STRING)) {
+    return 0;
+  }
+  size = type->size;
+  return size != 0 && size != 1 && size != 2 && size != 4 && size != 8;
+}
+
 int ir_intrinsic_arity(MtlcIntrinsic intrinsic) {
   for (size_t i = 0; i < sizeof(g_ir_intrinsics) / sizeof(g_ir_intrinsics[0]);
        i++) {
@@ -1539,13 +1551,119 @@ fail:
   return 0;
 }
 
+static void ir_function_forget_declarations(const IRFunction *function);
+
+static MTLC_THREAD_LOCAL IRForgetProgramHook g_ir_forget_program_hook;
+static MTLC_THREAD_LOCAL IRForgetFunctionHook g_ir_forget_function_hook;
+static IRPointerBytesSource g_ir_pointer_bytes_source;
+
+void ir_set_forget_hooks(IRForgetProgramHook program,
+                         IRForgetFunctionHook function) {
+  g_ir_forget_program_hook = program;
+  g_ir_forget_function_hook = function;
+}
+
+void ir_set_pointer_bytes_source(IRPointerBytesSource source) {
+  g_ir_pointer_bytes_source = source;
+}
+
+static size_t ir_pointer_bytes(void) {
+  return g_ir_pointer_bytes_source ? g_ir_pointer_bytes_source() : 8;
+}
+
+static MTLC_THREAD_LOCAL int g_ir_inline_sites_on;
+static MTLC_THREAD_LOCAL IRInlineSite *g_ir_inline_sites;
+static MTLC_THREAD_LOCAL unsigned g_ir_inline_site_count;
+
+void ir_inline_sites_enable(int on) { g_ir_inline_sites_on = on; }
+
+int ir_inline_sites_enabled(void) { return g_ir_inline_sites_on; }
+
+unsigned ir_inline_site_add(unsigned parent, const char *callee,
+                            const char *prefix, SourceLocation call) {
+  IRInlineSite *grown;
+  IRInlineSite *site;
+  if (!g_ir_inline_sites_on || !callee || !prefix) {
+    return 0;
+  }
+  grown = realloc(g_ir_inline_sites,
+                  (g_ir_inline_site_count + 1) * sizeof(*grown));
+  if (!grown) {
+    return 0;
+  }
+  g_ir_inline_sites = grown;
+  site = &grown[g_ir_inline_site_count];
+  site->parent = parent;
+  site->callee = mettle_strdup(callee);
+  site->prefix = mettle_strdup(prefix);
+  site->call = call;
+  if (!site->callee || !site->prefix) {
+    free(site->callee);
+    free(site->prefix);
+    return 0;
+  }
+  return ++g_ir_inline_site_count;
+}
+
+const IRInlineSite *ir_inline_site(unsigned id) {
+  return id > 0 && id <= g_ir_inline_site_count ? &g_ir_inline_sites[id - 1]
+                                                 : NULL;
+}
+
+int ir_function_add_debug_alias(IRFunction *function, const char *temp,
+                                const char *source) {
+  char **grown;
+  size_t at;
+  if (!function || !temp || !source) {
+    return 1;
+  }
+  at = function->debug_alias_count * 2;
+  grown = realloc(function->debug_aliases, (at + 2) * sizeof(*grown));
+  if (!grown) {
+    return 0;
+  }
+  function->debug_aliases = grown;
+  grown[at] = mettle_strdup(temp);
+  grown[at + 1] = mettle_strdup(source);
+  if (!grown[at] || !grown[at + 1]) {
+    free(grown[at]);
+    free(grown[at + 1]);
+    return 0;
+  }
+  function->debug_alias_count++;
+  return 1;
+}
+
+const char *ir_function_debug_alias(const IRFunction *function,
+                                    const char *temp) {
+  size_t i;
+  if (!function || !temp) {
+    return NULL;
+  }
+  for (i = 0; i < function->debug_alias_count; i++) {
+    if (strcmp(function->debug_aliases[i * 2], temp) == 0) {
+      return function->debug_aliases[i * 2 + 1];
+    }
+  }
+  return NULL;
+}
+
 void ir_function_destroy(IRFunction *function) {
   if (!function) {
     return;
   }
+  ir_function_forget_declarations(function);
+  if (g_ir_forget_function_hook) {
+    g_ir_forget_function_hook(function);
+  }
 
   free(function->name);
   free(function->return_type_name);
+  free(function->alternative_of);
+  for (size_t i = 0; i < function->debug_alias_count * 2; i++) {
+    free(function->debug_aliases[i]);
+  }
+  free(function->debug_aliases);
   ir_function_set_effects(function, IR_EFFECT_CLAUSE_WITH, NULL, 0);
   ir_function_set_effects(function, IR_EFFECT_CLAUSE_FORBIDS, NULL, 0);
   ir_function_set_effects(function, IR_EFFECT_CLAUSE_REQUIRES, NULL, 0);
@@ -2126,6 +2244,8 @@ IRProgram *ir_program_create(void) {
   program->alias_globals = NULL;
   program->alias_global_count = 0;
   program->alias_globals_computed = 0;
+  program->source_types = NULL;
+  program->source_type_count = 0;
   return program;
 }
 
@@ -2154,12 +2274,22 @@ void ir_program_destroy(IRProgram *program) {
   if (!program) {
     return;
   }
+  if (g_ir_forget_program_hook) {
+    g_ir_forget_program_hook(program);
+  }
   ir_symbol_index_invalidate(program);
   ir_type_index_invalidate(program);
   for (size_t k = 0; k < program->alias_global_count; k++) {
     free((void *)program->alias_globals[k]);
   }
   free(program->alias_globals);
+  for (size_t k = 0; k < program->source_type_count; k++) {
+    free(program->source_types[k].function);
+    free(program->source_types[k].name);
+  }
+  free(program->source_types);
+  program->source_types = NULL;
+  program->source_type_count = 0;
   program->alias_globals = NULL;
   program->alias_global_count = 0;
   program->alias_globals_computed = 0;
@@ -3685,7 +3815,26 @@ static int ir_retarget_call(IRInstruction *insn, const char *name) {
   return 1;
 }
 
+static const char *ir_heap_callee_name(const IRProgram *program,
+                                       const IRInstruction *insn,
+                                       int by_link_name) {
+  const IRModuleSymbol *symbol;
+  if (!by_link_name) {
+    return insn->text;
+  }
+  symbol = ir_program_lookup_symbol(program, insn->text);
+  if (symbol && symbol->kind == IR_MODSYM_FUNCTION && symbol->is_extern &&
+      symbol->link_name && symbol->link_name[0]) {
+    return symbol->link_name;
+  }
+  return insn->text;
+}
+
 int ir_program_route_to_native_heap(IRProgram *program) {
+  return ir_program_route_to_heap(program, 0);
+}
+
+int ir_program_route_to_heap(IRProgram *program, int by_link_name) {
   if (!program) {
     return 0;
   }
@@ -3736,15 +3885,16 @@ int ir_program_route_to_native_heap(IRProgram *program) {
       }
 
       if (insn->op == IR_OP_CALL && insn->text) {
-        if (strcmp(insn->text, "malloc") == 0 && insn->argument_count == 1) {
+        const char *callee = ir_heap_callee_name(program, insn, by_link_name);
+        if (strcmp(callee, "malloc") == 0 && insn->argument_count == 1) {
           if (!ir_retarget_call(insn, "mettle_heap_alloc")) return 0;
-        } else if (strcmp(insn->text, "calloc") == 0 &&
+        } else if (strcmp(callee, "calloc") == 0 &&
                    insn->argument_count == 2) {
           if (!ir_retarget_call(insn, "mettle_heap_calloc")) return 0;
-        } else if (strcmp(insn->text, "realloc") == 0 &&
+        } else if (strcmp(callee, "realloc") == 0 &&
                    insn->argument_count == 2) {
           if (!ir_retarget_call(insn, "mettle_heap_realloc")) return 0;
-        } else if (strcmp(insn->text, "free") == 0 &&
+        } else if (strcmp(callee, "free") == 0 &&
                    insn->argument_count == 1) {
           if (!ir_retarget_call(insn, "mettle_heap_free")) return 0;
         }
@@ -3891,8 +4041,8 @@ int ir_program_register_scalar_pointer_types(IRProgram *program) {
     }
     type->kind = MTLC_TYPE_POINTER;
     type->base_type = base;
-    type->size = 8;
-    type->alignment = 8;
+    type->size = ir_pointer_bytes();
+    type->alignment = ir_pointer_bytes();
     if (!ir_program_register_type(program, name, type)) {
       free((char *)type->name);
       free(type);
@@ -7146,7 +7296,7 @@ typedef struct {
   unsigned symbol;
 } IRDeclarationBucket;
 
-static struct {
+static MTLC_THREAD_LOCAL struct {
   const IRFunction *function;
   const IRInstruction *instructions;
   size_t instruction_count;
@@ -7154,7 +7304,7 @@ static struct {
   size_t bucket_count;
   size_t bucket_capacity;
 } g_ir_declaration_maps[IR_DECLARATION_MAP_SLOTS];
-static size_t g_ir_declaration_map_next;
+static MTLC_THREAD_LOCAL size_t g_ir_declaration_map_next;
 
 static size_t ir_declaration_name_hash(const char *name) {
   size_t hash = METTLE_FNV1A_OFFSET_BASIS;
@@ -7349,9 +7499,20 @@ const IRInstruction *ir_function_find_declaration(const IRFunction *function,
   return NULL;
 }
 
-static const IRFunction *g_ir_frozen_function;
-static const IRInstruction *g_ir_frozen_instructions;
-static size_t g_ir_frozen_count;
+static MTLC_THREAD_LOCAL const IRFunction *g_ir_frozen_function;
+static MTLC_THREAD_LOCAL const IRInstruction *g_ir_frozen_instructions;
+static MTLC_THREAD_LOCAL size_t g_ir_frozen_count;
+
+static void ir_function_forget_declarations(const IRFunction *function) {
+  if (g_ir_frozen_function == function) {
+    g_ir_frozen_function = NULL;
+  }
+  for (size_t i = 0; i < IR_DECLARATION_MAP_SLOTS; i++) {
+    if (g_ir_declaration_maps[i].function == function) {
+      g_ir_declaration_maps[i].function = NULL;
+    }
+  }
+}
 
 void ir_function_freeze_declarations(const IRFunction *function) {
   size_t slot;
@@ -7630,6 +7791,26 @@ int ir_program_dump(IRProgram *program, FILE *output) {
   return 1;
 }
 
+static int ir_asm_name_char(char c) {
+  return isalnum((unsigned char)c) || c == '_' || c == '$';
+}
+
+int ir_inline_asm_names_symbol(const char *text, const char *name) {
+  size_t name_length;
+  const char *at;
+  if (!text || !name || !*name) {
+    return 0;
+  }
+  name_length = strlen(name);
+  for (at = strstr(text, name); at; at = strstr(at + 1, name)) {
+    int before = at > text && (ir_asm_name_char(at[-1]) || at[-1] == '.');
+    if (!before && !ir_asm_name_char(at[name_length])) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 int ir_inline_asm_binds_symbol(const char *assembly_text, const char *name) {
   size_t name_length;
   const char *at;
@@ -7655,4 +7836,34 @@ int ir_inline_asm_binds_symbol(const char *assembly_text, const char *name) {
     }
   }
   return 0;
+}
+
+int ir_program_extern_binds(const IRProgram *program, const char *name) {
+  for (size_t s = 0; program && name && s < program->module_symbol_count;
+       s++) {
+    const IRModuleSymbol *sym = &program->module_symbols[s];
+    if (sym->kind == IR_MODSYM_VARIABLE && sym->is_extern && sym->link_name &&
+        strcmp(sym->link_name, name) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+const MtlcType *ir_program_source_type(const IRProgram *program,
+                                       const char *function, const char *name,
+                                       const MtlcType *type) {
+  size_t k;
+  if (!program || !name) {
+    return type;
+  }
+  for (k = 0; k < program->source_type_count; k++) {
+    const IRSourceType *e = &program->source_types[k];
+    if (strcmp(e->name, name) == 0 &&
+        (e->function ? function && strcmp(e->function, function) == 0
+                     : !function)) {
+      return e->type;
+    }
+  }
+  return type;
 }

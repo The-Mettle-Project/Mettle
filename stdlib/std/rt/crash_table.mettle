@@ -1,0 +1,295 @@
+extern var mettle_crash_table: uint8 = "mettle_crash_table";
+extern fn mettle_crash_putc(byte: uint8) with none = "mettle_crash_putc";
+extern fn mettle_crash_resume_pc() -> uint64 with none =
+    "mettle_crash_resume_pc";
+extern fn mettle_crash_check_at(pc: rawptr, sp: rawptr, ra: rawptr,
+                                kind: int32) = "mettle_crash_check_at";
+
+var g_mettle_crash_pc: uint8* = 0;
+var g_mettle_crash_sp: uint8* = 0;
+var g_mettle_crash_ra: uint8* = 0;
+var g_mettle_crash_exact: bool = false;
+var g_mettle_crash_cursor: uint8* = 0;
+var g_mettle_crash_flags: int32 = -1;
+var g_mettle_crash_file: int32 = 0;
+var g_mettle_crash_line: int32 = 0;
+var g_mettle_crash_cfa: int32 = 0;
+var g_mettle_crash_slot: int32 = 1;
+
+export fn mettle_crash_exact() -> bool {
+  return g_mettle_crash_exact;
+}
+
+export fn mettle_crash_put(text: cstring) {
+  var i: int64 = 0;
+  while (text[i] != (int8)0) {
+    mettle_crash_putc((uint8)text[i]);
+    i = i + 1;
+  }
+}
+
+export fn mettle_crash_decimal(value: uint32) {
+  var digits: uint8[12];
+  var n: int32 = 0;
+  var left: uint32 = value;
+  while (true) {
+    digits[n] = (uint8)((uint32)48 + left % (uint32)10);
+    n = n + 1;
+    left = left / (uint32)10;
+    if (left == (uint32)0) {
+      break;
+    }
+  }
+  while (n > 0) {
+    n = n - 1;
+    mettle_crash_putc(digits[n]);
+  }
+}
+
+export fn mettle_crash_hex(value: uint64) {
+  var count: int32 = (int32)sizeof(rawptr) * 2;
+  mettle_crash_put("0x");
+  while (count > 0) {
+    count = count - 1;
+    var d: int32 = 0;
+    if (sizeof(rawptr) == 8) {
+      d = (int32)(value >> (uint64)(count * 4)) & 15;
+    } else {
+      d = (int32)((uint32)value >> (uint32)(count * 4)) & 15;
+    }
+    if (d < 10) {
+      mettle_crash_putc((uint8)(48 + d));
+    } else {
+      mettle_crash_putc((uint8)(55 + d));
+    }
+  }
+}
+
+export fn mettle_crash_word(at: uint8*) -> uint64 {
+  if (sizeof(rawptr) == 8) {
+    return *(uint64*)at;
+  }
+  return (uint64)*(uint32*)at;
+}
+
+fn mettle_crash_ptr(at: uint8*) -> uint8* {
+  return *(uint8**)at;
+}
+
+fn mettle_crash_next() -> int32 {
+  var value: int32 = 0;
+  var shift: int32 = 0;
+  var byte: int32 = 128;
+  while ((byte & 128) != 0) {
+    byte = (int32)*g_mettle_crash_cursor;
+    g_mettle_crash_cursor = g_mettle_crash_cursor + 1;
+    value = value | ((byte & 127) << shift);
+    shift = shift + 7;
+  }
+  if ((byte & 64) != 0 && shift < 32) {
+    value = value | (-1 << shift);
+  }
+  return value;
+}
+
+fn mettle_crash_string(offset: int32) -> cstring {
+  var base: uint8* = &mettle_crash_table;
+  return (cstring)(base + (int64)*(uint32*)(base + (int64)sizeof(rawptr)) +
+                   (int64)offset);
+}
+
+fn mettle_crash_find() -> bool {
+  var base: uint8* = &mettle_crash_table;
+  var at: int32 = (int32)((uint32)(rawptr)g_mettle_crash_pc -
+                          (uint32)(rawptr)mettle_crash_ptr(base));
+  if (!g_mettle_crash_exact) {
+    at = at - 1;
+  }
+  g_mettle_crash_flags = -1;
+  if (at < 0) {
+    return false;
+  }
+  at = at >> 1;
+  var here: int32 = 0;
+  g_mettle_crash_cursor = base + (int64)sizeof(rawptr) + 4;
+  while (true) {
+    here = here + mettle_crash_next();
+    if (here > at) {
+      return g_mettle_crash_flags >= 0;
+    }
+    var v: int32 = mettle_crash_next();
+    var op: int32 = v & 3;
+    v = v >> 2;
+    if (op == 0) {
+      g_mettle_crash_line = g_mettle_crash_line + v;
+    } else if (op == 1) {
+      g_mettle_crash_file = v;
+    } else if (op == 2) {
+      g_mettle_crash_flags = v;
+      g_mettle_crash_line = 0;
+      g_mettle_crash_cfa = 0;
+      g_mettle_crash_slot = 1;
+      if (v < -1) {
+        return false;
+      }
+    } else {
+      g_mettle_crash_cfa = v;
+      g_mettle_crash_slot = mettle_crash_next();
+    }
+  }
+  return false;
+}
+
+fn mettle_crash_name() -> cstring {
+  return mettle_crash_string(g_mettle_crash_flags >> 3);
+}
+
+fn mettle_crash_is_runtime() -> bool {
+  return (g_mettle_crash_flags & 2) != 0;
+}
+
+fn mettle_crash_place() {
+  if (g_mettle_crash_line == 0) {
+    mettle_crash_put("?");
+    return;
+  }
+  mettle_crash_put(mettle_crash_string(g_mettle_crash_file));
+  mettle_crash_put(":");
+  mettle_crash_decimal((uint32)g_mettle_crash_line);
+}
+
+fn mettle_crash_up() -> bool {
+  if (!mettle_crash_find() || g_mettle_crash_cfa < 0) {
+    return false;
+  }
+  var top: uint8* = g_mettle_crash_sp + g_mettle_crash_cfa;
+  var next: uint8* = g_mettle_crash_ra;
+  if (g_mettle_crash_slot <= 0) {
+    next = mettle_crash_ptr(top + g_mettle_crash_slot);
+  }
+  g_mettle_crash_sp = top;
+  g_mettle_crash_exact = false;
+  g_mettle_crash_ra = 0;
+  if ((g_mettle_crash_flags & 1) != 0) {
+    g_mettle_crash_ra = next;
+    next = (uint8*)(rawptr)mettle_crash_resume_pc();
+    g_mettle_crash_exact = true;
+  }
+  g_mettle_crash_pc = next;
+  return next != 0;
+}
+
+export fn mettle_crash_here_at(pc: rawptr, sp: rawptr) {
+  g_mettle_crash_pc = (uint8*)pc;
+  g_mettle_crash_sp = (uint8*)sp;
+  g_mettle_crash_ra = 0;
+  g_mettle_crash_exact = false;
+}
+
+@naked export fn mettle_crash_here() {
+  asm {
+    mv a0, ra
+    mv a1, sp
+    j mettle_crash_here_at
+  }
+}
+
+export fn mettle_crash_site_at(pc: rawptr, sp: rawptr, ra: rawptr) {
+  g_mettle_crash_pc = (uint8*)pc;
+  g_mettle_crash_sp = (uint8*)sp;
+  g_mettle_crash_ra = (uint8*)ra;
+  g_mettle_crash_exact = false;
+}
+
+@naked export fn mettle_check_null() {
+  asm {
+    mv a0, t0
+    mv a1, sp
+    mv a2, ra
+    li a3, 1
+    j mettle_crash_check_at
+  }
+}
+
+@naked export fn mettle_check_bounds() {
+  asm {
+    mv a0, t0
+    mv a1, sp
+    mv a2, ra
+    li a3, 2
+    j mettle_crash_check_at
+  }
+}
+
+@naked export fn mettle_check_divide() {
+  asm {
+    mv a0, t0
+    mv a1, sp
+    mv a2, ra
+    li a3, 3
+    j mettle_crash_check_at
+  }
+}
+
+export fn mettle_crash_fault_at(pc: uint64, sp: uint64, ra: uint64) {
+  g_mettle_crash_pc = (uint8*)(rawptr)pc;
+  g_mettle_crash_sp = (uint8*)(rawptr)sp;
+  g_mettle_crash_ra = (uint8*)(rawptr)ra;
+  g_mettle_crash_exact = true;
+}
+
+export fn mettle_crash_step_out() -> bool {
+  return mettle_crash_up();
+}
+
+export fn mettle_crash_skip_runtime() {
+  var depth: int32 = 0;
+  while (depth < 16) {
+    if (!mettle_crash_find() || !mettle_crash_is_runtime() ||
+        !mettle_crash_up()) {
+      return;
+    }
+    depth = depth + 1;
+  }
+}
+
+export fn mettle_crash_report() {
+  if (!mettle_crash_find()) {
+    return;
+  }
+  mettle_crash_put("  --> ");
+  mettle_crash_place();
+  mettle_crash_put(" in ");
+  mettle_crash_put(mettle_crash_name());
+  mettle_crash_put("\nStack trace:\n");
+  var depth: uint32 = 0;
+  while (depth < (uint32)32) {
+    mettle_crash_put("  #");
+    mettle_crash_decimal(depth);
+    mettle_crash_put(" ");
+    mettle_crash_put(mettle_crash_name());
+    mettle_crash_put(" at ");
+    mettle_crash_place();
+    mettle_crash_put(" (");
+    mettle_crash_hex((uint64)(rawptr)g_mettle_crash_pc);
+    mettle_crash_put(")\n");
+    var flags: int32 = g_mettle_crash_flags;
+    if ((flags & 4) != 0 || !mettle_crash_up()) {
+      return;
+    }
+    if (!mettle_crash_find()) {
+      return;
+    }
+    if ((flags & 2) == 0 && mettle_crash_is_runtime() &&
+        !g_mettle_crash_exact) {
+      return;
+    }
+    depth = depth + 1;
+  }
+}
+
+export fn mettle_crash_resume_at(pc: uint64) {
+  g_mettle_crash_pc = (uint8*)(rawptr)pc;
+  g_mettle_crash_ra = 0;
+  g_mettle_crash_exact = true;
+}

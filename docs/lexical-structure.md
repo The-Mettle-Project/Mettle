@@ -91,8 +91,9 @@ and `fallthrough;` are statements only when a semicolon follows the name.
 `(` follows it; `var kernel: float32[9]` and `conv.kernel` name ordinary values.
 
 An `asm` block is not lexed as Mettle at all. Everything between its braces is
-handed to the compiler's own x86 assembler, which has its own comment styles
-(`;`, `#`, `//`, `/* */`) and its own names for instructions and registers.
+handed to the compiler's own assembler for the target, x86 or RISC-V, which
+has its own comment styles (`;`, `#`, `//`, `/* */`) and its own names for
+instructions and registers.
 Only `{name}` reaches back into Mettle, to name a variable. See
 [Bare metal](bare-metal.md).
 

@@ -1,0 +1,1796 @@
+import "std/rt/linux";
+
+struct MettleCfOut {
+  buffer: uint8*;
+  capacity: int64;
+  count: int64;
+}
+
+struct MettleCfArgs {
+  at: int64;
+  step: int64;
+}
+
+struct MettleCfExact {
+  digits: uint8[864];
+  count: int32;
+  point: int32;
+}
+
+fn mettle_cf_xlen() -> int64 { return (int64)sizeof(rawptr); }
+
+fn mettle_cf_int(a: MettleCfArgs*) -> int32 {
+  var value: int32 = *(int32*)a->at;
+  a->at = a->at + a->step;
+  return value;
+}
+
+fn mettle_cf_word(a: MettleCfArgs*) -> int64 {
+  if (mettle_cf_xlen() == (int64)4) {
+    return (int64)mettle_cf_int(a);
+  }
+  var value: int64 = *(int64*)a->at;
+  a->at = a->at + (int64)8;
+  return value;
+}
+
+fn mettle_cf_uword(a: MettleCfArgs*) -> uint64 {
+  if (mettle_cf_xlen() == (int64)4) {
+    return (uint64)(uint32)mettle_cf_int(a);
+  }
+  return (uint64)mettle_cf_word(a);
+}
+
+fn mettle_cf_wide(a: MettleCfArgs*) -> int64 {
+  if (mettle_cf_xlen() == (int64)4) {
+    a->at = (a->at + (int64)7) & (int64)-8;
+  }
+  var value: int64 = *(int64*)a->at;
+  a->at = a->at + (int64)8;
+  return value;
+}
+
+fn mettle_cf_put(out: MettleCfOut*, c: int32) {
+  if (out->buffer != (uint8*)0 && out->count + (int64)1 < out->capacity) {
+    out->buffer[out->count] = (uint8)c;
+  }
+  out->count = out->count + (int64)1;
+}
+
+fn mettle_cf_repeat(out: MettleCfOut*, c: int32, count: int32) {
+  var left: int32 = count;
+  while (left > 0) {
+    mettle_cf_put(out, c);
+    left = left - 1;
+  }
+}
+
+fn mettle_cf_text(out: MettleCfOut*, text: uint8*, length: int64) {
+  var i: int64 = 0;
+  while (i < length) {
+    mettle_cf_put(out, (int32)text[i]);
+    i = i + (int64)1;
+  }
+}
+
+fn mettle_cf_digits(out: uint8*, value: uint64, base: uint64,
+                    upper: bool) -> int64 {
+  var reverse: uint8[64];
+  var count: int64 = 0;
+  var left: uint64 = value;
+  var i: int64 = 0;
+  while (true) {
+    var d: uint64 = left % base;
+    if (d < (uint64)10) {
+      reverse[count] = (uint8)((uint64)48 + d);
+    } else if (upper) {
+      reverse[count] = (uint8)((uint64)55 + d);
+    } else {
+      reverse[count] = (uint8)((uint64)87 + d);
+    }
+    count = count + (int64)1;
+    left = left / base;
+    if (left == (uint64)0) {
+      break;
+    }
+  }
+  while (i < count) {
+    out[i] = reverse[count - i - (int64)1];
+    i = i + (int64)1;
+  }
+  return count;
+}
+
+fn mettle_cf_field(out: MettleCfOut*, prefix: uint8*, prefix_length: int64,
+                   text: uint8*, text_length: int64, width: int32,
+                   precision: int32, left: bool, zero: bool) {
+  var zeros: int32 = 0;
+  if ((int64)precision > text_length) {
+    zeros = precision - (int32)text_length;
+  }
+  var padding: int32 = width - (int32)prefix_length - zeros -
+                       (int32)text_length;
+  if (padding < 0) {
+    padding = 0;
+  }
+  if (!left && !zero) {
+    mettle_cf_repeat(out, 32, padding);
+  }
+  mettle_cf_text(out, prefix, prefix_length);
+  if (!left && zero) {
+    mettle_cf_repeat(out, 48, padding);
+  }
+  mettle_cf_repeat(out, 48, zeros);
+  mettle_cf_text(out, text, text_length);
+  if (left) {
+    mettle_cf_repeat(out, 32, padding);
+  }
+}
+
+fn mettle_cf_special(bits: uint64, out: uint8*, upper: bool) -> int64 {
+  if (((bits >> 52) & (uint64)0x7FF) != (uint64)0x7FF) {
+    return 0;
+  }
+  var word: cstring = "inf";
+  if ((bits & (uint64)0x000FFFFFFFFFFFFF) != (uint64)0) {
+    word = "nan";
+  }
+  var i: int64 = 0;
+  while (i < (int64)3) {
+    var c: uint8 = ((uint8*)word)[i];
+    if (upper) {
+      c = c - (uint8)32;
+    }
+    out[i] = c;
+    i = i + (int64)1;
+  }
+  return 3;
+}
+
+fn mettle_cf_trim(text: uint8*, length: int64) -> int64 {
+  var exponent: int64 = length;
+  var i: int64 = 0;
+  var has_point: bool = false;
+  while (i < length) {
+    if (text[i] == (uint8)101 || text[i] == (uint8)69) {
+      exponent = i;
+      break;
+    }
+    i = i + (int64)1;
+  }
+  i = 0;
+  while (i < exponent) {
+    if (text[i] == (uint8)46) {
+      has_point = true;
+    }
+    i = i + (int64)1;
+  }
+  if (!has_point) {
+    return length;
+  }
+  var end: int64 = exponent;
+  while (end > (int64)0 && text[end - (int64)1] == (uint8)48) {
+    end = end - (int64)1;
+  }
+  if (end > (int64)0 && text[end - (int64)1] == (uint8)46) {
+    end = end - (int64)1;
+  }
+  i = exponent;
+  while (i < length) {
+    text[end] = text[i];
+    end = end + (int64)1;
+    i = i + (int64)1;
+  }
+  return end;
+}
+
+fn mettle_cf_big_mul(limbs: uint32*, count: int32*, factor: uint32) {
+  var carry: uint64 = 0;
+  var i: int32 = 0;
+  while (i < *count) {
+    var product: uint64 = (uint64)limbs[i] * (uint64)factor + carry;
+    limbs[i] = (uint32)(product % (uint64)1000000000);
+    carry = product / (uint64)1000000000;
+    i = i + 1;
+  }
+  while (carry != (uint64)0) {
+    limbs[*count] = (uint32)(carry % (uint64)1000000000);
+    *count = *count + 1;
+    carry = carry / (uint64)1000000000;
+  }
+}
+
+fn mettle_cf_big_digits(limbs: uint32*, count: int32, x: MettleCfExact*) {
+  var text: uint8[10];
+  var i: int32 = count - 1;
+  x->count = 0;
+  while (i >= 0) {
+    var v: uint32 = limbs[i];
+    var d: int32 = 8;
+    while (d >= 0) {
+      text[d] = (uint8)((uint32)48 + v % (uint32)10);
+      v = v / (uint32)10;
+      d = d - 1;
+    }
+    var start: int32 = 0;
+    if (i == count - 1) {
+      while (start < 8 && text[start] == (uint8)48) {
+        start = start + 1;
+      }
+    }
+    d = start;
+    while (d < 9) {
+      x->digits[x->count] = text[d];
+      x->count = x->count + 1;
+      d = d + 1;
+    }
+    i = i - 1;
+  }
+}
+
+fn mettle_cf_exact(bits: uint64, x: MettleCfExact*) {
+  var biased: int32 = (int32)((bits >> 52) & (uint64)0x7FF);
+  var mantissa: uint64 = bits & (uint64)0x000FFFFFFFFFFFFF;
+  var exponent: int32 = -1074;
+  if (biased != 0) {
+    exponent = biased - 1075;
+    mantissa = mantissa | ((uint64)1 << 52);
+  }
+  if (mantissa == (uint64)0) {
+    x->digits[0] = (uint8)48;
+    x->count = 1;
+    x->point = 1;
+    return;
+  }
+  var limbs: uint32[96];
+  var count: int32 = 0;
+  while (mantissa != (uint64)0) {
+    limbs[count] = (uint32)(mantissa % (uint64)1000000000);
+    count = count + 1;
+    mantissa = mantissa / (uint64)1000000000;
+  }
+  var e: int32 = exponent;
+  while (e > 0) {
+    var step: int32 = if (e >= 29) 29 else e;
+    mettle_cf_big_mul(&limbs[0], &count, (uint32)1 << (uint32)step);
+    e = e - step;
+  }
+  e = -exponent;
+  while (e > 0) {
+    var step: int32 = if (e >= 13) 13 else e;
+    var factor: uint32 = 1;
+    var k: int32 = 0;
+    while (k < step) {
+      factor = factor * (uint32)5;
+      k = k + 1;
+    }
+    mettle_cf_big_mul(&limbs[0], &count, factor);
+    e = e - step;
+  }
+  mettle_cf_big_digits(&limbs[0], count, x);
+  x->point = x->count;
+  if (exponent < 0) {
+    x->point = x->count + exponent;
+  }
+  while (x->count > 1 && x->digits[x->count - 1] == (uint8)48) {
+    x->count = x->count - 1;
+  }
+}
+
+fn mettle_cf_copy(to: MettleCfExact*, from: MettleCfExact*) {
+  var i: int32 = 0;
+  while (i < from->count) {
+    to->digits[i] = from->digits[i];
+    i = i + 1;
+  }
+  to->count = from->count;
+  to->point = from->point;
+}
+
+fn mettle_cf_round_up(x: MettleCfExact*, keep: int32) -> bool {
+  if (keep < 0 || keep >= x->count) {
+    return false;
+  }
+  var next: uint8 = x->digits[keep];
+  if (next != (uint8)53) {
+    return next > (uint8)53;
+  }
+  var i: int32 = keep + 1;
+  while (i < x->count) {
+    if (x->digits[i] != (uint8)48) {
+      return true;
+    }
+    i = i + 1;
+  }
+  return keep > 0 && ((x->digits[keep - 1] - (uint8)48) & (uint8)1) != (uint8)0;
+}
+
+fn mettle_cf_round(x: MettleCfExact*, keep: int32) {
+  if (keep >= x->count) {
+    return;
+  }
+  if (keep < 0) {
+    x->digits[0] = (uint8)48;
+    x->count = 1;
+    return;
+  }
+  var up: bool = mettle_cf_round_up(x, keep);
+  x->count = keep;
+  var i: int32 = keep - 1;
+  while (up && i >= 0) {
+    if (x->digits[i] == (uint8)57) {
+      x->digits[i] = (uint8)48;
+    } else {
+      x->digits[i] = x->digits[i] + (uint8)1;
+      up = false;
+    }
+    i = i - 1;
+  }
+  if (up) {
+    i = x->count;
+    while (i > 0) {
+      x->digits[i] = x->digits[i - 1];
+      i = i - 1;
+    }
+    x->digits[0] = (uint8)49;
+    x->count = x->count + 1;
+    x->point = x->point + 1;
+  }
+  if (x->count == 0) {
+    x->digits[0] = (uint8)48;
+    x->count = 1;
+  }
+}
+
+fn mettle_cf_digit(x: MettleCfExact*, index: int32) -> uint8 {
+  if (index >= 0 && index < x->count) {
+    return x->digits[index];
+  }
+  return 48;
+}
+
+fn mettle_cf_fixed(out: uint8*, from: MettleCfExact*,
+                   precision: int32) -> int64 {
+  var x: MettleCfExact;
+  mettle_cf_copy(&x, from);
+  var keep: int32 = x.point + precision;
+  var zero: bool = x.count == 1 && x.digits[0] == (uint8)48;
+  if (!zero && keep <= 0) {
+    var up: bool = keep == 0 && mettle_cf_round_up(&x, 0) &&
+                   x.digits[0] >= (uint8)53;
+    x.count = 1;
+    if (up) {
+      x.digits[0] = (uint8)49;
+      x.point = 1 - precision;
+    } else {
+      x.digits[0] = (uint8)48;
+      x.point = 1;
+    }
+    zero = !up;
+  } else {
+    mettle_cf_round(&x, keep);
+  }
+  if (zero) {
+    x.point = 1;
+  }
+  var used: int64 = 0;
+  var whole: int32 = if (x.point > 0) x.point else 1;
+  var i: int32 = 0;
+  while (i < whole) {
+    out[used] = if (x.point > 0) mettle_cf_digit(&x, i) else (uint8)48;
+    used = used + (int64)1;
+    i = i + 1;
+  }
+  if (precision > 0) {
+    out[used] = (uint8)46;
+    used = used + (int64)1;
+    i = 0;
+    while (i < precision) {
+      out[used] = mettle_cf_digit(&x, x.point + i);
+      used = used + (int64)1;
+      i = i + 1;
+    }
+  }
+  return used;
+}
+
+fn mettle_cf_exponential(out: uint8*, from: MettleCfExact*, precision: int32,
+                         upper: bool) -> int64 {
+  var x: MettleCfExact;
+  mettle_cf_copy(&x, from);
+  var zero: bool = x.count == 1 && x.digits[0] == (uint8)48;
+  mettle_cf_round(&x, precision + 1);
+  var used: int64 = 0;
+  out[used] = x.digits[0];
+  used = used + (int64)1;
+  var i: int32 = 1;
+  if (precision > 0) {
+    out[used] = (uint8)46;
+    used = used + (int64)1;
+    while (i <= precision) {
+      out[used] = mettle_cf_digit(&x, i);
+      used = used + (int64)1;
+      i = i + 1;
+    }
+  }
+  var exponent: int32 = if (zero) 0 else x.point - 1;
+  out[used] = if (upper) (uint8)69 else (uint8)101;
+  used = used + (int64)1;
+  out[used] = if (exponent < 0) (uint8)45 else (uint8)43;
+  used = used + (int64)1;
+  if (exponent < 0) {
+    exponent = -exponent;
+  }
+  if (exponent < 10) {
+    out[used] = (uint8)48;
+    used = used + (int64)1;
+  }
+  return used + mettle_cf_digits(out + used, (uint64)exponent, (uint64)10,
+                                 false);
+}
+
+fn mettle_cf_general(out: uint8*, x: MettleCfExact*, precision: int32,
+                     alternate: bool, upper: bool) -> int64 {
+  var p: int32 = precision;
+  if (p < 0) {
+    p = 6;
+  }
+  if (p == 0) {
+    p = 1;
+  }
+  var zero: bool = x->count == 1 && x->digits[0] == (uint8)48;
+  var rounded: MettleCfExact;
+  mettle_cf_copy(&rounded, x);
+  mettle_cf_round(&rounded, p);
+  var exponent: int32 = if (zero) 0 else rounded.point - 1;
+  var length: int64 = 0;
+  if (exponent < -4 || exponent >= p) {
+    length = mettle_cf_exponential(out, x, p - 1, upper);
+  } else {
+    length = mettle_cf_fixed(out, x, p - 1 - exponent);
+  }
+  if (alternate) {
+    return length;
+  }
+  return mettle_cf_trim(out, length);
+}
+
+fn mettle_cf_float(out: uint8*, value: uint64, spec: uint8, precision: int32,
+                   alternate: bool, negative: bool*) -> int64 {
+  var upper: bool = spec == (uint8)70 || spec == (uint8)69 ||
+                    spec == (uint8)71;
+  *negative = (value >> 63) != (uint64)0;
+  var special: int64 = mettle_cf_special(value, out, upper);
+  if (special != (int64)0) {
+    return special;
+  }
+  var p: int32 = precision;
+  if (p > 1100) {
+    p = 1100;
+  }
+  var x: MettleCfExact;
+  mettle_cf_exact(value & (uint64)0x7FFFFFFFFFFFFFFF, &x);
+  if (spec == (uint8)101 || spec == (uint8)69) {
+    return mettle_cf_exponential(out, &x, if (p < 0) 6 else p, upper);
+  }
+  if (spec == (uint8)103 || spec == (uint8)71) {
+    return mettle_cf_general(out, &x, p, alternate, upper);
+  }
+  return mettle_cf_fixed(out, &x, if (p < 0) 6 else p);
+}
+
+fn mettle_cf_prefix(prefix: uint8*, sign: uint8, radix: uint64,
+                    upper: bool) -> int64 {
+  var n: int64 = 0;
+  if (sign != (uint8)0) {
+    prefix[n] = sign;
+    n = n + (int64)1;
+  }
+  if (radix == (uint64)16) {
+    prefix[n] = (uint8)48;
+    prefix[n + (int64)1] = if (upper) (uint8)88 else (uint8)120;
+    n = n + (int64)2;
+  } else if (radix == (uint64)8) {
+    prefix[n] = (uint8)48;
+    n = n + (int64)1;
+  }
+  return n;
+}
+
+fn mettle_cf_store_count(a: MettleCfArgs*, length: int32, count: int64) {
+  if (length >= 2 && length != 4) {
+    *(int64*)mettle_cf_uword(a) = count;
+  } else if ((length == 1 || length == 4) && mettle_cf_xlen() == (int64)8) {
+    *(int64*)mettle_cf_uword(a) = count;
+  } else {
+    *(int32*)mettle_cf_uword(a) = (int32)count;
+  }
+}
+
+fn mettle_cf_signed(a: MettleCfArgs*, length: int32) -> int64 {
+  if (length >= 2 && length != 4) {
+    return mettle_cf_wide(a);
+  }
+  if (length == 1 || length == 4) {
+    return mettle_cf_word(a);
+  }
+  return (int64)mettle_cf_int(a);
+}
+
+fn mettle_cf_unsigned(a: MettleCfArgs*, length: int32) -> uint64 {
+  if (length >= 2 && length != 4) {
+    return (uint64)mettle_cf_wide(a);
+  }
+  if (length == 1 || length == 4) {
+    return mettle_cf_uword(a);
+  }
+  return (uint64)(uint32)mettle_cf_int(a);
+}
+
+fn mettle_cf_is_digit(c: uint8) -> bool {
+  return c >= (uint8)48 && c <= (uint8)57;
+}
+
+fn mettle_cf_number(out: MettleCfOut*, a: MettleCfArgs*, spec: uint8,
+                    length: int32, width: int32, precision: int32,
+                    flags: int32) {
+  var value: uint64 = 0;
+  var negative: bool = false;
+  var is_signed: bool = spec == (uint8)100 || spec == (uint8)105;
+  var left: bool = (flags & 1) != 0;
+  var zero: bool = (flags & 16) != 0;
+  if (spec == (uint8)112) {
+    value = mettle_cf_uword(a);
+  } else if (is_signed) {
+    var s: int64 = mettle_cf_signed(a, length);
+    negative = s < (int64)0;
+    value = if (negative) (uint64)0 - (uint64)s else (uint64)s;
+  } else {
+    value = mettle_cf_unsigned(a, length);
+  }
+  var base: uint64 = 10;
+  if (spec == (uint8)111) {
+    base = 8;
+  } else if (spec == (uint8)120 || spec == (uint8)88 || spec == (uint8)112) {
+    base = 16;
+  }
+  if (spec == (uint8)112 && value == (uint64)0) {
+    mettle_cf_field(out, (uint8*)"", 0, (uint8*)"(nil)", 5, width, -1, left,
+                    false);
+    return;
+  }
+  var number: uint8[64];
+  var number_length: int64 = 0;
+  if (!(precision == 0 && value == (uint64)0)) {
+    number_length = mettle_cf_digits(&number[0], value, base,
+                                     spec == (uint8)88);
+  }
+  var sign: uint8 = 0;
+  if (negative) {
+    sign = (uint8)45;
+  } else if (is_signed && (flags & 2) != 0) {
+    sign = (uint8)43;
+  } else if (is_signed && (flags & 4) != 0) {
+    sign = (uint8)32;
+  }
+  var radix: uint64 = 0;
+  if (spec == (uint8)112 || ((flags & 8) != 0 && value != (uint64)0)) {
+    radix = base;
+  }
+  var prefix: uint8[4];
+  var prefix_length: int64 = mettle_cf_prefix(&prefix[0], sign, radix,
+                                              spec == (uint8)88);
+  mettle_cf_field(out, &prefix[0], prefix_length, &number[0], number_length,
+                  width, precision, left, zero && precision < 0);
+}
+
+fn mettle_cf_real(out: MettleCfOut*, a: MettleCfArgs*, spec: uint8,
+                  width: int32, precision: int32, flags: int32) {
+  var value: uint64 = (uint64)mettle_cf_wide(a);
+  var number: uint8* = (uint8*)mettle_heap_alloc((int64)1600);
+  if (number == (uint8*)0) {
+    return;
+  }
+  var negative: bool = false;
+  var number_length: int64 = mettle_cf_float(number, value, spec, precision,
+                                             (flags & 8) != 0, &negative);
+  var prefix: uint8[2];
+  var prefix_length: int64 = 0;
+  if (negative) {
+    prefix[0] = (uint8)45;
+    prefix_length = 1;
+  } else if ((flags & 2) != 0) {
+    prefix[0] = (uint8)43;
+    prefix_length = 1;
+  } else if ((flags & 4) != 0) {
+    prefix[0] = (uint8)32;
+    prefix_length = 1;
+  }
+  mettle_cf_field(out, &prefix[0], prefix_length, number, number_length,
+                  width, -1, (flags & 1) != 0, (flags & 16) != 0);
+  mettle_heap_free((rawptr)number);
+}
+
+fn mettle_cf_string(out: MettleCfOut*, a: MettleCfArgs*, width: int32,
+                    precision: int32, left: bool) {
+  var text: uint8* = (uint8*)mettle_cf_uword(a);
+  if (text == (uint8*)0) {
+    text = (uint8*)"(null)";
+  }
+  var length: int64 = mettle_linux_strlen((cstring)text);
+  if (precision >= 0 && length > (int64)precision) {
+    length = (int64)precision;
+  }
+  var padding: int32 = 0;
+  if ((int64)width > length) {
+    padding = width - (int32)length;
+  }
+  if (!left) {
+    mettle_cf_repeat(out, 32, padding);
+  }
+  mettle_cf_text(out, text, length);
+  if (left) {
+    mettle_cf_repeat(out, 32, padding);
+  }
+}
+
+fn mettle_cf_char(out: MettleCfOut*, a: MettleCfArgs*, width: int32,
+                  left: bool) {
+  var c: int32 = mettle_cf_int(a) & 255;
+  var padding: int32 = if (width > 1) width - 1 else 0;
+  if (!left) {
+    mettle_cf_repeat(out, 32, padding);
+  }
+  mettle_cf_put(out, c);
+  if (left) {
+    mettle_cf_repeat(out, 32, padding);
+  }
+}
+
+fn mettle_cf_flag(c: uint8) -> int32 {
+  if (c == (uint8)45) { return 1; }
+  if (c == (uint8)43) { return 2; }
+  if (c == (uint8)32) { return 4; }
+  if (c == (uint8)35) { return 8; }
+  if (c == (uint8)48) { return 16; }
+  return 0;
+}
+
+fn mettle_cf_length(f: uint8*, at: int64*) -> int32 {
+  var c: uint8 = f[*at];
+  if (c == (uint8)104) {
+    *at = *at + (int64)1;
+    if (f[*at] == (uint8)104) {
+      *at = *at + (int64)1;
+      return -2;
+    }
+    return -1;
+  }
+  if (c == (uint8)108) {
+    *at = *at + (int64)1;
+    if (f[*at] == (uint8)108) {
+      *at = *at + (int64)1;
+      return 2;
+    }
+    return 1;
+  }
+  if (c == (uint8)106) {
+    *at = *at + (int64)1;
+    return 2;
+  }
+  if (c == (uint8)122 || c == (uint8)116) {
+    *at = *at + (int64)1;
+    return 4;
+  }
+  if (c == (uint8)76) {
+    *at = *at + (int64)1;
+    return 3;
+  }
+  return 0;
+}
+
+fn mettle_cf_is_integer(c: uint8) -> bool {
+  return c == (uint8)100 || c == (uint8)105 || c == (uint8)117 ||
+         c == (uint8)111 || c == (uint8)120 || c == (uint8)88 ||
+         c == (uint8)112;
+}
+
+fn mettle_cf_is_real(c: uint8) -> bool {
+  return c == (uint8)102 || c == (uint8)70 || c == (uint8)101 ||
+         c == (uint8)69 || c == (uint8)103 || c == (uint8)71;
+}
+
+fn mettle_cf_format(out: MettleCfOut*, format: cstring, a: MettleCfArgs*) {
+  var f: uint8* = (uint8*)format;
+  var at: int64 = 0;
+  while (f[at] != (uint8)0) {
+    if (f[at] != (uint8)37) {
+      mettle_cf_put(out, (int32)f[at]);
+      at = at + (int64)1;
+      continue;
+    }
+    at = at + (int64)1;
+    if (f[at] == (uint8)37) {
+      mettle_cf_put(out, 37);
+      at = at + (int64)1;
+      continue;
+    }
+    var flags: int32 = 0;
+    while (mettle_cf_flag(f[at]) != 0) {
+      flags = flags | mettle_cf_flag(f[at]);
+      at = at + (int64)1;
+    }
+    var width: int32 = 0;
+    if (f[at] == (uint8)42) {
+      width = mettle_cf_int(a);
+      at = at + (int64)1;
+      if (width < 0) {
+        flags = flags | 1;
+        width = -width;
+      }
+    } else {
+      while (mettle_cf_is_digit(f[at])) {
+        width = width * 10 + (int32)f[at] - 48;
+        at = at + (int64)1;
+      }
+    }
+    var precision: int32 = -1;
+    if (f[at] == (uint8)46) {
+      precision = 0;
+      at = at + (int64)1;
+      if (f[at] == (uint8)42) {
+        precision = mettle_cf_int(a);
+        at = at + (int64)1;
+      } else {
+        while (mettle_cf_is_digit(f[at])) {
+          precision = precision * 10 + (int32)f[at] - 48;
+          at = at + (int64)1;
+        }
+      }
+    }
+    var length: int32 = mettle_cf_length(f, &at);
+    var spec: uint8 = f[at];
+    if (spec != (uint8)0) {
+      at = at + (int64)1;
+    }
+    if (spec == (uint8)115) {
+      mettle_cf_string(out, a, width, precision, (flags & 1) != 0);
+    } else if (spec == (uint8)99) {
+      mettle_cf_char(out, a, width, (flags & 1) != 0);
+    } else if (mettle_cf_is_integer(spec)) {
+      mettle_cf_number(out, a, spec, length, width, precision, flags);
+    } else if (mettle_cf_is_real(spec)) {
+      mettle_cf_real(out, a, spec, width, precision, flags);
+    } else if (spec == (uint8)110) {
+      mettle_cf_store_count(a, length, out->count);
+    } else if (spec != (uint8)0) {
+      mettle_cf_put(out, 37);
+      mettle_cf_put(out, (int32)spec);
+    }
+  }
+}
+
+fn mettle_cf_vsnprintf(buffer: cstring, capacity: int64, format: cstring,
+                      ap: rawptr, step: int64) -> int32 {
+  var out: MettleCfOut;
+  var a: MettleCfArgs;
+  out.buffer = (uint8*)buffer;
+  out.capacity = capacity;
+  out.count = 0;
+  a.at = (int64)ap;
+  a.step = step;
+  mettle_cf_format(&out, format, &a);
+  if (out.buffer != (uint8*)0 && out.capacity > (int64)0) {
+    var end: int64 = out.count;
+    if (end >= out.capacity) {
+      end = out.capacity - (int64)1;
+    }
+    out.buffer[end] = (uint8)0;
+  }
+  if (out.count > (int64)0x7FFFFFFF) {
+    return -1;
+  }
+  return (int32)out.count;
+}
+
+export fn mettle_linux_vsnprintf(buffer: cstring, capacity: int64,
+                                 format: cstring, ap: rawptr) -> int32 {
+  return mettle_cf_vsnprintf(buffer, capacity, format, ap, mettle_cf_xlen());
+}
+
+export fn mettle_linux_slot_vsnprintf(buffer: cstring, capacity: int64,
+                                      format: cstring,
+                                      slots: uint64*) -> int32 {
+  return mettle_cf_vsnprintf(buffer, capacity, format, (rawptr)slots, 8);
+}
+
+export fn mettle_linux_vsprintf(buffer: cstring, format: cstring,
+                                ap: rawptr) -> int32 {
+  return mettle_linux_vsnprintf(buffer, (int64)0x7FFFFFFF, format, ap);
+}
+
+fn mettle_cf_vfprintf(stream: cstring, format: cstring, ap: rawptr,
+                      step: int64) -> int32 {
+  var needed: int32 = mettle_cf_vsnprintf((cstring)0, 0, format, ap, step);
+  if (needed < 0) {
+    return -1;
+  }
+  var local: uint8[512];
+  var text: uint8* = &local[0];
+  if ((int64)needed + (int64)1 > (int64)512) {
+    text = (uint8*)mettle_heap_alloc((int64)needed + (int64)1);
+    if (text == (uint8*)0) {
+      return -1;
+    }
+  }
+  mettle_cf_vsnprintf((cstring)text, (int64)needed + (int64)1, format, ap,
+                      step);
+  var result: int32 = -1;
+  if (needed == 0 ||
+      mettle_linux_fwrite((rawptr)text, 1, (int64)needed, stream) ==
+          (int64)needed) {
+    result = needed;
+  }
+  if (text != &local[0]) {
+    mettle_heap_free((rawptr)text);
+  }
+  return result;
+}
+
+export fn mettle_linux_vfprintf(stream: cstring, format: cstring,
+                                ap: rawptr) -> int32 {
+  return mettle_cf_vfprintf(stream, format, ap, mettle_cf_xlen());
+}
+
+export fn mettle_linux_slot_vfprintf(stream: cstring, format: cstring,
+                                     slots: uint64*) -> int32 {
+  return mettle_cf_vfprintf(stream, format, (rawptr)slots, 8);
+}
+
+export fn mettle_linux_vprintf(format: cstring, ap: rawptr) -> int32 {
+  return mettle_linux_vfprintf(mettle_linux_stdout(), format, ap);
+}
+
+export fn mettle_linux_wcslen(s: int32*) -> int64 {
+  var n: int64 = 0;
+  while (s[n] != 0) {
+    n = n + (int64)1;
+  }
+  return n;
+}
+
+export fn mettle_linux_wcscpy(to: int32*, from: int32*) -> int32* {
+  var i: int64 = 0;
+  while (true) {
+    to[i] = from[i];
+    if (from[i] == 0) {
+      return to;
+    }
+    i = i + (int64)1;
+  }
+  return to;
+}
+
+export fn mettle_linux_wcscmp(a: int32*, b: int32*) -> int32 {
+  var i: int64 = 0;
+  while (a[i] != 0 && a[i] == b[i]) {
+    i = i + (int64)1;
+  }
+  if (a[i] < b[i]) {
+    return -1;
+  }
+  if (a[i] > b[i]) {
+    return 1;
+  }
+  return 0;
+}
+
+export fn mettle_linux_wcsncmp(a: int32*, b: int32*, n: int64) -> int32 {
+  var i: int64 = 0;
+  while (i < n) {
+    if (a[i] != b[i]) {
+      return if (a[i] < b[i]) -1 else 1;
+    }
+    if (a[i] == 0) {
+      return 0;
+    }
+    i = i + (int64)1;
+  }
+  return 0;
+}
+
+export fn mettle_linux_wcsncpy(to: int32*, from: int32*, n: int64) -> int32* {
+  var i: int64 = 0;
+  while (i < n && from[i] != 0) {
+    to[i] = from[i];
+    i = i + (int64)1;
+  }
+  while (i < n) {
+    to[i] = 0;
+    i = i + (int64)1;
+  }
+  return to;
+}
+
+export fn mettle_linux_wcscat(to: int32*, from: int32*) -> int32* {
+  mettle_linux_wcscpy(to + mettle_linux_wcslen(to), from);
+  return to;
+}
+
+export fn mettle_linux_wcsncat(to: int32*, from: int32*, n: int64) -> int32* {
+  var end: int32* = to + mettle_linux_wcslen(to);
+  var i: int64 = 0;
+  while (i < n && from[i] != 0) {
+    end[i] = from[i];
+    i = i + (int64)1;
+  }
+  end[i] = 0;
+  return to;
+}
+
+export fn mettle_linux_wcschr(s: int32*, c: int32) -> int32* {
+  var i: int64 = 0;
+  while (true) {
+    if (s[i] == c) {
+      return s + i;
+    }
+    if (s[i] == 0) {
+      return (int32*)0;
+    }
+    i = i + (int64)1;
+  }
+  return (int32*)0;
+}
+
+export fn mettle_linux_wcsrchr(s: int32*, c: int32) -> int32* {
+  var last: int32* = (int32*)0;
+  var i: int64 = 0;
+  while (true) {
+    if (s[i] == c) {
+      last = s + i;
+    }
+    if (s[i] == 0) {
+      return last;
+    }
+    i = i + (int64)1;
+  }
+  return last;
+}
+
+export fn mettle_linux_wcsstr(haystack: int32*, needle: int32*) -> int32* {
+  var n: int64 = mettle_linux_wcslen(needle);
+  var at: int32* = haystack;
+  while (*at != 0) {
+    if (mettle_linux_wcsncmp(at, needle, n) == 0) {
+      return at;
+    }
+    at = at + 1;
+  }
+  if (n == (int64)0) {
+    return at;
+  }
+  return (int32*)0;
+}
+
+export fn mettle_linux_wmemcpy(to: int32*, from: int32*, n: int64) -> int32* {
+  var i: int64 = 0;
+  while (i < n) {
+    to[i] = from[i];
+    i = i + (int64)1;
+  }
+  return to;
+}
+
+export fn mettle_linux_wmemmove(to: int32*, from: int32*, n: int64) -> int32* {
+  if ((int64)to < (int64)from) {
+    return mettle_linux_wmemcpy(to, from, n);
+  }
+  var i: int64 = n;
+  while (i > (int64)0) {
+    to[i - (int64)1] = from[i - (int64)1];
+    i = i - (int64)1;
+  }
+  return to;
+}
+
+export fn mettle_linux_wmemset(to: int32*, c: int32, n: int64) -> int32* {
+  var i: int64 = 0;
+  while (i < n) {
+    to[i] = c;
+    i = i + (int64)1;
+  }
+  return to;
+}
+
+export fn mettle_linux_wmemcmp(a: int32*, b: int32*, n: int64) -> int32 {
+  var i: int64 = 0;
+  while (i < n) {
+    if (a[i] != b[i]) {
+      return if (a[i] < b[i]) -1 else 1;
+    }
+    i = i + (int64)1;
+  }
+  return 0;
+}
+
+export fn mettle_linux_wmemchr(s: int32*, c: int32, n: int64) -> int32* {
+  var i: int64 = 0;
+  while (i < n) {
+    if (s[i] == c) {
+      return s + i;
+    }
+    i = i + (int64)1;
+  }
+  return (int32*)0;
+}
+
+struct MettleCfDecimal {
+  d: uint8[800];
+  nd: int32;
+  dp: int32;
+  truncated: bool;
+}
+
+fn mettle_cf_dec_trim(a: MettleCfDecimal*) {
+  while (a->nd > 0 && a->d[a->nd - 1] == (uint8)0) {
+    a->nd = a->nd - 1;
+  }
+  if (a->nd == 0) {
+    a->dp = 0;
+  }
+}
+
+fn mettle_cf_dec_right(a: MettleCfDecimal*, k: int32) {
+  var r: int32 = 0;
+  var w: int32 = 0;
+  var n: uint64 = 0;
+  var mask: uint64 = ((uint64)1 << (uint64)k) - (uint64)1;
+  while ((n >> (uint64)k) == (uint64)0) {
+    if (r >= a->nd) {
+      if (n == (uint64)0) {
+        a->nd = 0;
+        return;
+      }
+      while ((n >> (uint64)k) == (uint64)0) {
+        n = n * (uint64)10;
+        r = r + 1;
+      }
+      break;
+    }
+    n = n * (uint64)10 + (uint64)a->d[r];
+    r = r + 1;
+  }
+  a->dp = a->dp - (r - 1);
+  while (r < a->nd) {
+    var c: uint64 = (uint64)a->d[r];
+    var dig: uint64 = n >> (uint64)k;
+    n = n & mask;
+    a->d[w] = (uint8)dig;
+    w = w + 1;
+    n = n * (uint64)10 + c;
+    r = r + 1;
+  }
+  while (n > (uint64)0) {
+    var dig: uint64 = n >> (uint64)k;
+    n = n & mask;
+    if (w < 800) {
+      a->d[w] = (uint8)dig;
+      w = w + 1;
+    } else if (dig > (uint64)0) {
+      a->truncated = true;
+    }
+    n = n * (uint64)10;
+  }
+  a->nd = w;
+  mettle_cf_dec_trim(a);
+}
+
+fn mettle_cf_dec_left(a: MettleCfDecimal*, k: int32) {
+  var tmp: uint8[840];
+  var count: int32 = 0;
+  var r: int32 = a->nd - 1;
+  var n: uint64 = 0;
+  while (r >= 0) {
+    n = n + ((uint64)a->d[r] << (uint64)k);
+    tmp[count] = (uint8)(n % (uint64)10);
+    count = count + 1;
+    n = n / (uint64)10;
+    r = r - 1;
+  }
+  while (n > (uint64)0) {
+    tmp[count] = (uint8)(n % (uint64)10);
+    count = count + 1;
+    n = n / (uint64)10;
+  }
+  var delta: int32 = count - a->nd;
+  var keep: int32 = if (count > 800) 800 else count;
+  var i: int32 = 0;
+  while (i < keep) {
+    a->d[i] = tmp[count - 1 - i];
+    i = i + 1;
+  }
+  while (i < count) {
+    if (tmp[count - 1 - i] != (uint8)0) {
+      a->truncated = true;
+    }
+    i = i + 1;
+  }
+  a->nd = keep;
+  a->dp = a->dp + delta;
+  mettle_cf_dec_trim(a);
+}
+
+fn mettle_cf_dec_shift(a: MettleCfDecimal*, k: int32) {
+  var left: int32 = k;
+  if (a->nd == 0) {
+    return;
+  }
+  while (left > 60) {
+    mettle_cf_dec_left(a, 60);
+    left = left - 60;
+  }
+  while (left < -60) {
+    mettle_cf_dec_right(a, 60);
+    left = left + 60;
+    if (a->nd == 0) {
+      return;
+    }
+  }
+  if (left > 0) {
+    mettle_cf_dec_left(a, left);
+  } else if (left < 0) {
+    mettle_cf_dec_right(a, -left);
+  }
+}
+
+fn mettle_cf_dec_round_up(a: MettleCfDecimal*, nd: int32) -> bool {
+  if (nd < 0 || nd >= a->nd) {
+    return false;
+  }
+  if (a->d[nd] == (uint8)5 && nd + 1 == a->nd) {
+    if (a->truncated) {
+      return true;
+    }
+    return nd > 0 && (a->d[nd - 1] & (uint8)1) != (uint8)0;
+  }
+  return a->d[nd] >= (uint8)5;
+}
+
+fn mettle_cf_dec_integer(a: MettleCfDecimal*) -> uint64 {
+  var n: uint64 = 0;
+  var i: int32 = 0;
+  if (a->dp > 20) {
+    return (uint64)0 - (uint64)1;
+  }
+  while (i < a->dp && i < a->nd) {
+    n = n * (uint64)10 + (uint64)a->d[i];
+    i = i + 1;
+  }
+  while (i < a->dp) {
+    n = n * (uint64)10;
+    i = i + 1;
+  }
+  if (mettle_cf_dec_round_up(a, a->dp)) {
+    n = n + (uint64)1;
+  }
+  return n;
+}
+
+fn mettle_cf_powtab(i: int32) -> int32 {
+  if (i <= 0) { return 1; }
+  if (i == 1) { return 3; }
+  if (i == 2) { return 6; }
+  if (i == 3) { return 9; }
+  if (i == 4) { return 13; }
+  if (i == 5) { return 16; }
+  if (i == 6) { return 19; }
+  if (i == 7) { return 23; }
+  return 26;
+}
+
+fn mettle_cf_dec_bits(a: MettleCfDecimal*) -> uint64 {
+  var inf: uint64 = (uint64)0x7FF0000000000000;
+  var exp2: int32 = 0;
+  if (a->nd == 0 || a->dp < -330) {
+    return 0;
+  }
+  if (a->dp > 310) {
+    return inf;
+  }
+  while (a->dp > 0) {
+    var n: int32 = if (a->dp >= 9) 27 else mettle_cf_powtab(a->dp);
+    mettle_cf_dec_shift(a, -n);
+    exp2 = exp2 + n;
+    if (a->nd == 0) {
+      return 0;
+    }
+  }
+  while (a->dp < 0 || (a->dp == 0 && a->d[0] < (uint8)5)) {
+    var n: int32 = if (-a->dp >= 9) 27 else mettle_cf_powtab(-a->dp);
+    mettle_cf_dec_shift(a, n);
+    exp2 = exp2 - n;
+    if (a->nd == 0) {
+      return 0;
+    }
+  }
+  exp2 = exp2 - 1;
+  if (exp2 < -1022) {
+    var n: int32 = -1022 - exp2;
+    mettle_cf_dec_shift(a, -n);
+    exp2 = exp2 + n;
+  }
+  if (exp2 + 1023 >= 0x7FF) {
+    return inf;
+  }
+  mettle_cf_dec_shift(a, 53);
+  var mant: uint64 = mettle_cf_dec_integer(a);
+  if (mant == ((uint64)2 << 52)) {
+    mant = mant >> 1;
+    exp2 = exp2 + 1;
+    if (exp2 + 1023 >= 0x7FF) {
+      return inf;
+    }
+  }
+  if ((mant & ((uint64)1 << 52)) == (uint64)0) {
+    exp2 = -1023;
+  }
+  return (mant & (((uint64)1 << 52) - (uint64)1)) |
+         ((uint64)((exp2 + 1023) & 0x7FF) << 52);
+}
+
+fn mettle_cf_dec_digit(dec: MettleCfDecimal*, c: int32, sig: bool*) {
+  if (c == 0 && !*sig) {
+    return;
+  }
+  *sig = true;
+  if (dec->nd < 800) {
+    dec->d[dec->nd] = (uint8)c;
+    dec->nd = dec->nd + 1;
+  } else if (c != 0) {
+    dec->truncated = true;
+  }
+}
+
+export fn mettle_linux_strtod_bits(text: cstring, end: cstring*) -> uint64 {
+  var s: uint8* = (uint8*)text;
+  var at: int64 = 0;
+  var dec: MettleCfDecimal;
+  var negative: bool = false;
+  var saw_digit: bool = false;
+  var sig: bool = false;
+  var bits: uint64 = 0;
+  dec.nd = 0;
+  dec.dp = 0;
+  dec.truncated = false;
+  while (s[at] == (uint8)32 || s[at] == (uint8)9 || s[at] == (uint8)13 ||
+         s[at] == (uint8)10) {
+    at = at + (int64)1;
+  }
+  if (s[at] == (uint8)45 || s[at] == (uint8)43) {
+    negative = s[at] == (uint8)45;
+    at = at + (int64)1;
+  }
+  while (mettle_cf_is_digit(s[at])) {
+    var c: int32 = (int32)s[at] - 48;
+    at = at + (int64)1;
+    saw_digit = true;
+    if (c != 0 || sig) {
+      dec.dp = dec.dp + 1;
+    }
+    mettle_cf_dec_digit(&dec, c, &sig);
+  }
+  if (s[at] == (uint8)46) {
+    at = at + (int64)1;
+    while (mettle_cf_is_digit(s[at])) {
+      var c: int32 = (int32)s[at] - 48;
+      at = at + (int64)1;
+      saw_digit = true;
+      if (c == 0 && !sig) {
+        dec.dp = dec.dp - 1;
+      }
+      mettle_cf_dec_digit(&dec, c, &sig);
+    }
+  }
+  if (saw_digit && (s[at] == (uint8)101 || s[at] == (uint8)69)) {
+    var mark: int64 = at;
+    var exp_negative: bool = false;
+    var exp_value: int32 = 0;
+    var exp_digits: bool = false;
+    at = at + (int64)1;
+    if (s[at] == (uint8)45 || s[at] == (uint8)43) {
+      exp_negative = s[at] == (uint8)45;
+      at = at + (int64)1;
+    }
+    while (mettle_cf_is_digit(s[at])) {
+      if (exp_value < 10000) {
+        exp_value = exp_value * 10 + (int32)s[at] - 48;
+      }
+      at = at + (int64)1;
+      exp_digits = true;
+    }
+    if (exp_digits) {
+      dec.dp = dec.dp + (if (exp_negative) -exp_value else exp_value);
+    } else {
+      at = mark;
+    }
+  }
+  if (!saw_digit) {
+    at = 0;
+  } else {
+    mettle_cf_dec_trim(&dec);
+    if (dec.nd > 0) {
+      bits = mettle_cf_dec_bits(&dec);
+    }
+  }
+  if (end != (cstring*)0) {
+    *end = (cstring)(s + at);
+  }
+  if (negative) {
+    bits = bits | ((uint64)1 << 63);
+  }
+  return bits;
+}
+
+export fn mettle_linux_strtod(text: cstring, end: cstring*) -> float64 {
+  var bits: uint64 = mettle_linux_strtod_bits(text, end);
+  return *(float64*)&bits;
+}
+
+export fn mettle_linux_atof(text: cstring) -> float64 {
+  return mettle_linux_strtod(text, (cstring*)0);
+}
+
+struct MettleCfScan {
+  text: uint8*;
+  stream: cstring;
+  consumed: int64;
+  peeked: int32;
+  has_peek: bool;
+}
+
+struct MettleCfSpec {
+  suppress: bool;
+  width: int32;
+  length: int32;
+  spec: uint8;
+  set: int64;
+  set_end: int64;
+  invert: bool;
+}
+
+fn mettle_cf_space(c: int32) -> bool {
+  return c == 32 || (c >= 9 && c <= 13);
+}
+
+fn mettle_cf_peek(src: MettleCfScan*) -> int32 {
+  if (src->has_peek) {
+    return src->peeked;
+  }
+  var c: int32 = -1;
+  if (src->text != (uint8*)0) {
+    if (src->text[src->consumed] != (uint8)0) {
+      c = (int32)src->text[src->consumed];
+    }
+  } else {
+    c = mettle_linux_fgetc(src->stream);
+  }
+  src->peeked = c;
+  src->has_peek = true;
+  return c;
+}
+
+fn mettle_cf_take(src: MettleCfScan*) {
+  if (src->has_peek && src->peeked >= 0) {
+    src->consumed = src->consumed + (int64)1;
+  }
+  src->has_peek = false;
+}
+
+fn mettle_cf_finish(src: MettleCfScan*) {
+  if (src->text == (uint8*)0 && src->has_peek && src->peeked >= 0) {
+    mettle_linux_ungetc(src->peeked, src->stream);
+  }
+  src->has_peek = false;
+}
+
+fn mettle_cf_skip_space(src: MettleCfScan*) {
+  while (mettle_cf_peek(src) >= 0 && mettle_cf_space(mettle_cf_peek(src))) {
+    mettle_cf_take(src);
+  }
+}
+
+fn mettle_cf_scan_length(f: uint8*, at: int64*) -> int32 {
+  var c: uint8 = f[*at];
+  if (c == (uint8)113) {
+    *at = *at + (int64)1;
+    return 2;
+  }
+  var length: int32 = mettle_cf_length(f, at);
+  if (length == 3) {
+    return 3;
+  }
+  return length;
+}
+
+fn mettle_cf_parse_spec(f: uint8*, at: int64, s: MettleCfSpec*) -> int64 {
+  var i: int64 = at;
+  s->suppress = false;
+  s->width = 0;
+  s->length = 0;
+  s->invert = false;
+  if (f[i] == (uint8)42) {
+    s->suppress = true;
+    i = i + (int64)1;
+  }
+  while (mettle_cf_is_digit(f[i])) {
+    s->width = s->width * 10 + (int32)f[i] - 48;
+    i = i + (int64)1;
+  }
+  s->length = mettle_cf_scan_length(f, &i);
+  s->spec = f[i];
+  if (s->spec != (uint8)0) {
+    i = i + (int64)1;
+  }
+  if (s->spec == (uint8)91) {
+    if (f[i] == (uint8)94) {
+      s->invert = true;
+      i = i + (int64)1;
+    }
+    s->set = i;
+    if (f[i] == (uint8)93) {
+      i = i + (int64)1;
+    }
+    while (f[i] != (uint8)0 && f[i] != (uint8)93) {
+      i = i + (int64)1;
+    }
+    s->set_end = i;
+    if (f[i] == (uint8)93) {
+      i = i + (int64)1;
+    }
+  }
+  return i;
+}
+
+fn mettle_cf_contains(f: uint8*, s: MettleCfSpec*, c: int32) -> bool {
+  var found: bool = false;
+  var i: int64 = s->set;
+  while (i < s->set_end) {
+    if (i + (int64)2 < s->set_end && f[i + (int64)1] == (uint8)45) {
+      if (c >= (int32)f[i] && c <= (int32)f[i + (int64)2]) {
+        found = true;
+      }
+      i = i + (int64)2;
+    } else if ((int32)f[i] == c) {
+      found = true;
+    }
+    i = i + (int64)1;
+  }
+  return found != s->invert;
+}
+
+fn mettle_cf_store_int(s: MettleCfSpec*, a: MettleCfArgs*, value: uint64) {
+  var p: uint64 = mettle_cf_uword(a);
+  if (s->length >= 2 && s->length != 4) {
+    *(uint64*)p = value;
+  } else if (s->length == 1 || s->length == 4) {
+    if (mettle_cf_xlen() == (int64)8) {
+      *(uint64*)p = value;
+    } else {
+      *(uint32*)p = (uint32)value;
+    }
+  } else if (s->length == -1) {
+    *(uint16*)p = (uint16)value;
+  } else if (s->length == -2) {
+    *(uint8*)p = (uint8)value;
+  } else {
+    *(uint32*)p = (uint32)value;
+  }
+}
+
+fn mettle_cf_digit_value(c: int32) -> int32 {
+  if (c >= 48 && c <= 57) {
+    return c - 48;
+  }
+  if (c >= 97 && c <= 122) {
+    return c - 87;
+  }
+  if (c >= 65 && c <= 90) {
+    return c - 55;
+  }
+  return -1;
+}
+
+fn mettle_cf_scan_int(src: MettleCfScan*, s: MettleCfSpec*,
+                      a: MettleCfArgs*) -> bool {
+  var limit: int32 = if (s->width != 0) s->width else 0x7FFFFFFF;
+  var negative: bool = false;
+  var c: int32 = mettle_cf_peek(src);
+  if ((c == 45 || c == 43) && limit > 0) {
+    negative = c == 45;
+    mettle_cf_take(src);
+    limit = limit - 1;
+  }
+  var base: int32 = 10;
+  if (s->spec == (uint8)111) {
+    base = 8;
+  } else if (s->spec == (uint8)120 || s->spec == (uint8)88 ||
+             s->spec == (uint8)112) {
+    base = 16;
+  } else if (s->spec == (uint8)105) {
+    base = 0;
+  }
+  var digits: int32 = 0;
+  if ((base == 0 || base == 16) && limit > 0 && mettle_cf_peek(src) == 48) {
+    mettle_cf_take(src);
+    limit = limit - 1;
+    digits = 1;
+    c = mettle_cf_peek(src);
+    if (limit > 0 && (c == 120 || c == 88)) {
+      mettle_cf_take(src);
+      limit = limit - 1;
+      base = 16;
+      digits = 0;
+    } else if (base == 0) {
+      base = 8;
+    }
+  }
+  if (base == 0) {
+    base = 10;
+  }
+  var value: uint64 = 0;
+  while (limit > 0) {
+    var d: int32 = -1;
+    if (mettle_cf_peek(src) >= 0) {
+      d = mettle_cf_digit_value(mettle_cf_peek(src));
+    }
+    if (d < 0 || d >= base) {
+      break;
+    }
+    value = value * (uint64)base + (uint64)d;
+    mettle_cf_take(src);
+    limit = limit - 1;
+    digits = digits + 1;
+  }
+  if (digits == 0) {
+    return false;
+  }
+  if (negative) {
+    value = (uint64)0 - value;
+  }
+  if (!s->suppress && s->spec == (uint8)112) {
+    var p: uint64 = mettle_cf_uword(a);
+    if (mettle_cf_xlen() == (int64)8) {
+      *(uint64*)p = value;
+    } else {
+      *(uint32*)p = (uint32)value;
+    }
+  } else if (!s->suppress) {
+    mettle_cf_store_int(s, a, value);
+  }
+  return true;
+}
+
+fn mettle_cf_float_char(c: int32, at: int32, buf: uint8*, seen_exp: bool*,
+                        seen_dot: bool*) -> bool {
+  if (c >= 48 && c <= 57) {
+    return true;
+  }
+  if ((c == 43 || c == 45) &&
+      (at == 0 || buf[at - 1] == (uint8)101 || buf[at - 1] == (uint8)69)) {
+    return true;
+  }
+  if (c == 46 && !*seen_dot && !*seen_exp) {
+    *seen_dot = true;
+    return true;
+  }
+  if ((c == 101 || c == 69) && !*seen_exp && at > 0) {
+    *seen_exp = true;
+    return true;
+  }
+  return false;
+}
+
+fn mettle_cf_scan_float(src: MettleCfScan*, s: MettleCfSpec*,
+                        a: MettleCfArgs*) -> bool {
+  var buf: uint8[128];
+  var n: int32 = 0;
+  var limit: int32 = if (s->width != 0) s->width else 127;
+  var seen_exp: bool = false;
+  var seen_dot: bool = false;
+  while (n < limit && n < 127) {
+    var c: int32 = mettle_cf_peek(src);
+    if (c < 0 || !mettle_cf_float_char(c, n, &buf[0], &seen_exp, &seen_dot)) {
+      break;
+    }
+    buf[n] = (uint8)c;
+    n = n + 1;
+    mettle_cf_take(src);
+  }
+  buf[n] = (uint8)0;
+  if (n == 0 || (n == 1 && (buf[0] == (uint8)43 || buf[0] == (uint8)45 ||
+                            buf[0] == (uint8)46))) {
+    return false;
+  }
+  var bits: uint64 = mettle_linux_strtod_bits((cstring)&buf[0],
+                                              (cstring*)0);
+  if (!s->suppress) {
+    var p: uint64 = mettle_cf_uword(a);
+    if (s->length >= 1) {
+      *(uint64*)p = bits;
+    } else {
+      var value: float64 = *(float64*)&bits;
+      *(float32*)p = (float32)value;
+    }
+  }
+  return true;
+}
+
+fn mettle_cf_scan_chars(src: MettleCfScan*, f: uint8*, s: MettleCfSpec*,
+                        a: MettleCfArgs*) -> bool {
+  var limit: int32 = s->width;
+  if (limit == 0) {
+    limit = if (s->spec == (uint8)99) 1 else 0x7FFFFFFF;
+  }
+  var out: uint8* = (uint8*)0;
+  if (!s->suppress) {
+    out = (uint8*)mettle_cf_uword(a);
+  }
+  var count: int64 = 0;
+  while (limit > 0) {
+    var c: int32 = mettle_cf_peek(src);
+    if (c < 0) {
+      break;
+    }
+    if (s->spec == (uint8)115 && mettle_cf_space(c)) {
+      break;
+    }
+    if (s->spec == (uint8)91 && !mettle_cf_contains(f, s, c)) {
+      break;
+    }
+    if (out != (uint8*)0) {
+      out[count] = (uint8)c;
+    }
+    count = count + (int64)1;
+    limit = limit - 1;
+    mettle_cf_take(src);
+  }
+  if (count == (int64)0) {
+    return false;
+  }
+  if (out != (uint8*)0 && s->spec != (uint8)99) {
+    out[count] = (uint8)0;
+  }
+  return true;
+}
+
+fn mettle_cf_scan_one(src: MettleCfScan*, f: uint8*, s: MettleCfSpec*,
+                      a: MettleCfArgs*) -> bool {
+  var c: uint8 = s->spec;
+  if (c != (uint8)99 && c != (uint8)91 && c != (uint8)110) {
+    mettle_cf_skip_space(src);
+  }
+  if (c == (uint8)110) {
+    if (!s->suppress) {
+      mettle_cf_store_int(s, a, (uint64)src->consumed);
+    }
+    return true;
+  }
+  if (c == (uint8)115 || c == (uint8)99 || c == (uint8)91) {
+    return mettle_cf_scan_chars(src, f, s, a);
+  }
+  if (c == (uint8)100 || c == (uint8)105 || c == (uint8)117 ||
+      c == (uint8)120 || c == (uint8)88 || c == (uint8)111 ||
+      c == (uint8)112) {
+    return mettle_cf_scan_int(src, s, a);
+  }
+  if (mettle_cf_is_real(c) || c == (uint8)97 || c == (uint8)65) {
+    return mettle_cf_scan_float(src, s, a);
+  }
+  return false;
+}
+
+fn mettle_cf_scan(src: MettleCfScan*, format: cstring, ap: rawptr,
+                  step: int64) -> int32 {
+  var f: uint8* = (uint8*)format;
+  var at: int64 = 0;
+  var assigned: int32 = 0;
+  var matched_any: bool = false;
+  var input_failure: bool = false;
+  var a: MettleCfArgs;
+  var spec: MettleCfSpec;
+  a.at = (int64)ap;
+  a.step = step;
+  while (f[at] != (uint8)0) {
+    if (mettle_cf_space((int32)f[at])) {
+      while (mettle_cf_space((int32)f[at])) {
+        at = at + (int64)1;
+      }
+      mettle_cf_skip_space(src);
+      continue;
+    }
+    if (f[at] != (uint8)37 || f[at + (int64)1] == (uint8)37) {
+      if (f[at] == (uint8)37) {
+        at = at + (int64)1;
+        mettle_cf_skip_space(src);
+      }
+      if (mettle_cf_peek(src) != (int32)f[at]) {
+        break;
+      }
+      mettle_cf_take(src);
+      at = at + (int64)1;
+      matched_any = true;
+      continue;
+    }
+    at = mettle_cf_parse_spec(f, at + (int64)1, &spec);
+    if (spec.spec != (uint8)110) {
+      if (spec.spec != (uint8)99 && spec.spec != (uint8)91) {
+        mettle_cf_skip_space(src);
+      }
+      if (mettle_cf_peek(src) < 0) {
+        input_failure = true;
+        break;
+      }
+    }
+    if (!mettle_cf_scan_one(src, f, &spec, &a)) {
+      break;
+    }
+    matched_any = true;
+    if (!spec.suppress && spec.spec != (uint8)110) {
+      assigned = assigned + 1;
+    }
+  }
+  mettle_cf_finish(src);
+  if (input_failure && assigned == 0 && !matched_any) {
+    return -1;
+  }
+  return assigned;
+}
+
+fn mettle_cf_vsscanf(input: cstring, format: cstring, ap: rawptr,
+                     step: int64) -> int32 {
+  var src: MettleCfScan;
+  src.text = (uint8*)input;
+  src.stream = (cstring)0;
+  src.consumed = 0;
+  src.peeked = 0;
+  src.has_peek = false;
+  return mettle_cf_scan(&src, format, ap, step);
+}
+
+fn mettle_cf_vfscanf(stream: cstring, format: cstring, ap: rawptr,
+                     step: int64) -> int32 {
+  var src: MettleCfScan;
+  if (stream == (cstring)0) {
+    return -1;
+  }
+  src.text = (uint8*)0;
+  src.stream = stream;
+  src.consumed = 0;
+  src.peeked = 0;
+  src.has_peek = false;
+  return mettle_cf_scan(&src, format, ap, step);
+}
+
+export fn mettle_linux_vsscanf(input: cstring, format: cstring,
+                               ap: rawptr) -> int32 {
+  return mettle_cf_vsscanf(input, format, ap, mettle_cf_xlen());
+}
+
+export fn mettle_linux_slot_vsscanf(input: cstring, format: cstring,
+                                    slots: uint64*) -> int32 {
+  return mettle_cf_vsscanf(input, format, (rawptr)slots, 8);
+}
+
+export fn mettle_linux_vfscanf(stream: cstring, format: cstring,
+                               ap: rawptr) -> int32 {
+  return mettle_cf_vfscanf(stream, format, ap, mettle_cf_xlen());
+}
+
+export fn mettle_linux_slot_vfscanf(stream: cstring, format: cstring,
+                                    slots: uint64*) -> int32 {
+  return mettle_cf_vfscanf(stream, format, (rawptr)slots, 8);
+}
+
+export fn mettle_linux_vscanf(format: cstring, ap: rawptr) -> int32 {
+  return mettle_linux_vfscanf(mettle_linux_stdin(), format, ap);
+}

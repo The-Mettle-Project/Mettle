@@ -1,0 +1,29 @@
+@noinline fn mix(x: int64, k: int32) -> int64 {
+  return x * 31 + (int64)k;
+}
+
+@noinline fn far(depth: int32, seed: int32) -> int64 {
+  var big: int32[1500];
+  var wide: int64 = (int64)seed * 1000003;
+  var i: int32 = 0;
+  while (i < 1500) {
+    big[i] = i * 7 + seed;
+    i += 1;
+  }
+  wide = mix(wide, big[1499]);
+  var sum: int64 = 0;
+  i = 0;
+  while (i < 1500) {
+    sum = sum + (int64)big[i] * (int64)(i & 15);
+    i += 37;
+  }
+  if (depth > 0) {
+    sum = sum + far(depth - 1, seed + big[3]);
+  }
+  return mix(sum, big[1400]) + wide;
+}
+
+fn main() -> int32 {
+  var r: int64 = far(3, 5);
+  return (int32)((r ^ (r >> 17) ^ (r >> 40)) & 127);
+}

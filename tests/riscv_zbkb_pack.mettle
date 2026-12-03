@@ -1,0 +1,93 @@
+@noinline fn pack16(a: uint32, b: uint32) -> uint32 {
+  return (a & 0xffff) | (b << 16);
+}
+
+@noinline fn pack16r(a: uint32, b: uint32) -> uint32 {
+  return (b << 16) | (a & 0xffff);
+}
+
+@noinline fn packh8(a: uint32, b: uint32) -> uint32 {
+  return (a & 0xff) | ((b & 0xff) << 8);
+}
+
+@noinline fn packh64(a: uint64, b: uint64) -> uint64 {
+  return ((b & 0xff) << 8) | (a & 0xff);
+}
+
+@noinline fn pack32(a: uint64, b: uint64) -> uint64 {
+  return (a & 0xffffffff) | (b << 32);
+}
+
+@noinline fn packs(a: int32, b: int32) -> int32 {
+  return (a & 0xffff) | (b << 16);
+}
+
+@noinline fn bswap(x: uint32) -> uint32 {
+  return (x >> 24) | ((x >> 8) & 0xff00) | ((x << 8) & 0xff0000) | (x << 24);
+}
+
+@noinline fn bswap2(x: uint32) -> uint32 {
+  return (x << 24) | ((x << 8) & 0xff0000) | (x >> 24) | ((x >> 8) & 0xff00);
+}
+
+@noinline fn notswap(x: uint32) -> uint32 {
+  return (x >> 24) | ((x >> 8) & 0xff00) | ((x << 8) & 0xff0000) | (x << 16);
+}
+
+@noinline fn zh(x: int64) -> int64 { return (int64)(uint16)x; }
+@noinline fn zw(x: int64) -> int64 { return (int64)(uint32)x; }
+@noinline fn zh32(x: int32) -> int32 { return (int32)(uint16)x; }
+@noinline fn andn(a: int64, b: int64) -> int64 { return a & ~b; }
+@noinline fn orn(a: int64, b: int64) -> int64 { return a | ~b; }
+@noinline fn xnor(a: int64, b: int64) -> int64 { return ~(a ^ b); }
+@noinline fn rot64(x: uint64) -> uint64 { return (x << 13) | (x >> 51); }
+@noinline fn rot32(x: uint32) -> uint32 { return (x << 5) | (x >> 27); }
+@noinline fn rot32v(x: uint32, n: uint32) -> uint32 {
+  return (x << (n & 31)) | (x >> ((32 - n) & 31));
+}
+
+fn mix(h: uint64, v: uint64) -> uint64 {
+  return (h ^ v) * 0x100000001b3;
+}
+
+fn main() -> int32 {
+  var vals: uint64[8];
+  vals[0] = 0;
+  vals[1] = 0xffffffffffffffff;
+  vals[2] = 0x8000000000000001;
+  vals[3] = 0x0123456789abcdef;
+  vals[4] = 0x00000000ffff8000;
+  vals[5] = 0x7fffffff7fff00ff;
+  vals[6] = 0xfedcba9876543210;
+  vals[7] = 0x00000000000080ff;
+  var h: uint64 = 0xcbf29ce484222325;
+  for i in 0..8 {
+    for j in 0..8 {
+      var a: uint64 = vals[i];
+      var b: uint64 = vals[j];
+      var a32: uint32 = (uint32)a;
+      var b32: uint32 = (uint32)b;
+      h = mix(h, (uint64)pack16(a32, b32));
+      h = mix(h, (uint64)pack16r(a32, b32));
+      h = mix(h, (uint64)packh8(a32, b32));
+      h = mix(h, packh64(a, b));
+      h = mix(h, pack32(a, b));
+      h = mix(h, (uint64)(int64)packs((int32)a32, (int32)b32));
+      h = mix(h, (uint64)andn((int64)a, (int64)b));
+      h = mix(h, (uint64)orn((int64)a, (int64)b));
+      h = mix(h, (uint64)xnor((int64)a, (int64)b));
+      h = mix(h, (uint64)rot32v(a32, b32));
+    }
+    var x: uint64 = vals[i];
+    var x32: uint32 = (uint32)x;
+    h = mix(h, (uint64)bswap(x32));
+    h = mix(h, (uint64)bswap2(x32));
+    h = mix(h, (uint64)notswap(x32));
+    h = mix(h, (uint64)zh((int64)x));
+    h = mix(h, (uint64)zw((int64)x));
+    h = mix(h, (uint64)(int64)zh32((int32)x32));
+    h = mix(h, rot64(x));
+    h = mix(h, (uint64)rot32(x32));
+  }
+  return (int32)(h % 249);
+}

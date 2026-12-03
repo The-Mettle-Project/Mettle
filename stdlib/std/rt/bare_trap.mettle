@@ -1,0 +1,36 @@
+extern fn mettle_board_putc(byte: uint8) = "mettle_board_putc";
+extern fn mettle_board_exit(status: int32) = "mettle_board_exit";
+extern fn mettle_bare_put_cstring(text: cstring) = "mettle_bare_put_cstring";
+extern fn mettle_bare_put_bytes(chars: uint8*,
+                                n: int64) = "mettle_bare_put_bytes";
+extern fn mettle_fault_begin() = "mettle_fault_begin";
+
+export fn mettle_crash_panic(message: rawptr, length: uint64) {
+  mettle_fault_begin();
+  mettle_bare_put_cstring("panic: ");
+  mettle_bare_put_bytes((uint8*)message, (int64)length);
+  mettle_board_putc((uint8)10);
+  mettle_board_exit(1);
+}
+
+fn mettle_bare_hex_digit(value: int32) -> uint8 {
+  var digit: int32 = value & 15;
+  if (digit < 10) {
+    return (uint8)(48 + digit);
+  }
+  return (uint8)(87 + digit);
+}
+
+export fn mettle_bare_trap(interrupt: int32, code: int32) {
+  mettle_bare_put_cstring("trap ");
+  if (interrupt != 0) {
+    mettle_bare_put_cstring("irq ");
+  }
+  mettle_board_putc(mettle_bare_hex_digit(code >> 4));
+  mettle_board_putc(mettle_bare_hex_digit(code));
+  mettle_board_putc((uint8)10);
+  mettle_board_exit(222);
+}
+
+export fn mettle_crash_from_trap() {
+}

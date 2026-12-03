@@ -1,0 +1,13 @@
+extern fn host_scale_f(x: float64, k: float32) -> float64 = "host_scale_f";
+
+export fn float_mix(a: float64, b: float32, n: int32, c: float64) -> float64 {
+  return a * (float64)b + (float64)n * c;
+}
+
+export fn float_half(x: float32) -> float32 {
+  return x * 0.5;
+}
+
+export fn float_back(x: float64) -> float64 {
+  return host_scale_f(x, 1.5) + host_scale_f(x * 2.0, 0.25);
+}

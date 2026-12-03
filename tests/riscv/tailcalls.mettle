@@ -1,0 +1,53 @@
+@noinline fn leaf(x: int64) -> int64 { return x * 7 + 3; }
+@noinline fn wrap(x: int64) -> int64 { return leaf(x + 1); }
+@noinline fn read_slot(p: int64*) -> int64 { return p[0] * 2 + p[1]; }
+@noinline fn local_addr(x: int64) -> int64 {
+  var pair: int64[2];
+  pair[0] = x;
+  pair[1] = x + 5;
+  return read_slot(&pair[0]);
+}
+
+@noinline fn nine(a: int64, b: int64, c: int64, d: int64, e: int64, f: int64,
+                  g: int64, h: int64, i: int64) -> int64 {
+  return a - b + c - d + e - f + g - h + i * 3;
+}
+
+@noinline fn stacked(x: int64) -> int64 {
+  return nine(x, 1, 2, 3, 4, 5, 6, 7, x + 9);
+}
+
+@noinline fn twice(x: int64) -> int64 { return x * 2; }
+@noinline fn thrice(x: int64) -> int64 { return x * 3; }
+@noinline fn pick(k: int64) -> fn(int64) -> int64 {
+  if (k > 0) { return twice; }
+  return thrice;
+}
+
+@noinline fn via(k: int64, x: int64) -> int64 {
+  var f: fn(int64) -> int64 = pick(k);
+  return f(x + 1);
+}
+
+@noinline fn is_odd(n: int64) -> int64;
+@noinline fn is_even(n: int64) -> int64 {
+  if (n == 0) { return 1; }
+  return is_odd(n - 1);
+}
+
+@noinline fn is_odd(n: int64) -> int64 {
+  if (n == 0) { return 0; }
+  return is_even(n - 1);
+}
+
+@noinline fn keep(a: int64, b: int64) -> int64 {
+  var s: int64 = leaf(a);
+  var t: int64 = leaf(b);
+  return s * 3 + t + a - b + leaf(s + t);
+}
+
+fn main() -> int64 {
+  var r: int64 = wrap(4) + local_addr(9) + stacked(2) + via(1, 5) + via(0, 5);
+  r = r + is_even(20001) * 17 + is_odd(30001) * 19 + keep(3, 11);
+  return r % 241;
+}

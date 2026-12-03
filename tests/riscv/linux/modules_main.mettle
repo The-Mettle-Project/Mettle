@@ -1,0 +1,25 @@
+import "std/io";
+import "modules_shapes";
+
+var g_scale: int64 = 3;
+var g_calls: int64 = 0;
+
+fn helper(x: int64) -> int64 {
+  g_calls = g_calls + 1;
+  return x * g_scale + 1000;
+}
+
+fn main() -> int32 {
+  var a: rawptr = shape_make(3, 4);
+  var b: rawptr = shape_make(6, 7);
+  var scale: fn(int64) -> int64 = shape_scaler();
+  println("areas {shape_area(a)} {shape_area(b)}");
+  println("scores {shape_score(a)} {shape_score(b)}");
+  println(shape_label(a));
+  println(shape_label(b));
+  println("scaled {scale(shape_area(b))} helper {helper(1)}");
+  g_scale = g_scale + 1;
+  println("made {shapes_made()} of {shapes_limit}, helper {helper(2)} after {g_calls} calls");
+  shapes_limit = shapes_limit + 1;
+  return (int32)(shape_score(b) & 127) + shapes_limit;
+}

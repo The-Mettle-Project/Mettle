@@ -1,0 +1,41 @@
+import "std/io";
+import "std/file";
+import "std/linux";
+
+fn main() -> int32 {
+  var bad: int32 = 0;
+  var buf: uint8[16];
+  var fd: int64 = file_open("syscalls_scratch.bin",
+                            FILE_READ | FILE_WRITE | FILE_CREATE
+                            | FILE_TRUNCATE);
+  if (fd < 0) {
+    println("open failed");
+    return 100;
+  }
+  if (file_write_at(fd, "0123456789".chars, 10, 0) != 10) { bad = bad + 1; }
+  if (file_write_at(fd, "ABCD".chars, 4, 20) != 4) { bad = bad + 1; }
+  println("size {file_size(fd)}");
+  if (file_read_at(fd, &buf[0], 4, 6) != 4) { bad = bad + 1; }
+  println("bytes at 6: {(int32)buf[0]} {(int32)buf[1]} {(int32)buf[2]} {(int32)buf[3]}");
+  if (file_read_at(fd, &buf[0], 8, 18) != 6) { bad = bad + 1; }
+  println("bytes at 18: {(int32)buf[0]} {(int32)buf[1]} {(int32)buf[2]} {(int32)buf[3]}");
+  if (file_truncate(fd, 5) != 0) { bad = bad + 1; }
+  println("size after truncate {file_size(fd)}");
+  if (file_close(fd) != 0) { bad = bad + 1; }
+  if (file_open("syscalls_scratch.bin", FILE_READ | FILE_CREATE
+                | FILE_NEW) != (int64)(0 - FILE_EEXIST)) {
+    bad = bad + 1;
+  }
+  if (file_remove("syscalls_scratch.bin") != 0) { bad = bad + 1; }
+  if (file_open("syscalls_scratch.bin", FILE_READ) != (int64)(0
+                                                              - FILE_ENOENT)) {
+    bad = bad + 1;
+  }
+  var pid: int64 = linux_getpid();
+  if (pid <= 0 || pid != linux_getpid()) { bad = bad + 1; }
+  if (linux_write(1, "written by linux_write\n".chars, 23) != 23) {
+    bad = bad + 1;
+  }
+  println("{bad} failed");
+  return bad;
+}

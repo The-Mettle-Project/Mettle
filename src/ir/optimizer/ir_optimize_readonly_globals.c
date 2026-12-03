@@ -1,5 +1,6 @@
 #include "ir_optimize_internal.h"
 #include "../ir_optimize.h"
+#include "codegen/target.h"
 
 typedef struct {
   const char *name;
@@ -69,6 +70,27 @@ static void ir_rg_fold_operand(IRRgTable *table, IROperand *operand,
   }
 }
 
+static void ir_rg_disqualify(IRRgTable *table, const char *name) {
+  IRRgCandidate *cand = ir_rg_table_find(table, name);
+  if (cand) {
+    cand->disqualified = 1;
+  }
+}
+
+static void ir_rg_disqualify_initializer_targets(IRRgTable *table,
+                                                 const IRProgram *program) {
+  for (size_t s = 0; s < program->module_symbol_count; s++) {
+    const IRModuleSymbol *symbol = &program->module_symbols[s];
+    ir_rg_disqualify(table, symbol->init_symbol_ref);
+    if (symbol->is_extern) {
+      ir_rg_disqualify(table, symbol->link_name);
+    }
+    for (size_t r = 0; r < symbol->init_reloc_count; r++) {
+      ir_rg_disqualify(table, symbol->init_relocs[r].symbol);
+    }
+  }
+}
+
 int ir_fold_readonly_globals_pass(IRProgram *program,
                                   const IRGlobalIntConst *consts,
                                   size_t count, int *changed) {
@@ -104,6 +126,10 @@ int ir_fold_readonly_globals_pass(IRProgram *program,
     table.buckets[b] = ++table.count;
   }
 
+  if (mtlc_target_is_riscv()) {
+    ir_rg_disqualify_initializer_targets(&table, program);
+  }
+
   size_t gen = 0;
   for (size_t f = 0; f < program->function_count; f++) {
     const IRFunction *fn = program->functions[f];
@@ -131,7 +157,10 @@ int ir_fold_readonly_globals_pass(IRProgram *program,
       if (ins->op == IR_OP_INLINE_ASM && ins->text) {
         for (size_t c = 0; c < table.count; c++) {
           if (table.items[c].shadow_gen != gen &&
-              ir_inline_asm_binds_symbol(ins->text, table.items[c].name)) {
+              (mtlc_target_is_riscv()
+                   ? ir_inline_asm_names_symbol(ins->text, table.items[c].name)
+                   : ir_inline_asm_binds_symbol(ins->text,
+                                                table.items[c].name))) {
             table.items[c].disqualified = 1;
           }
         }

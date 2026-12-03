@@ -1,0 +1,21 @@
+import "std/io";
+
+const ESCAPES: string = "\x1B[1m\x41\x7a{{\x00\xFF";
+
+@noinline fn show(s: string) {
+  var i: uint64 = 0;
+  while (i < s.length) {
+    print("{(int32)s[i]} ");
+    i = i + 1;
+  }
+  println("length {s.length}");
+}
+
+fn main() -> int32 {
+  show(ESCAPES);
+  var esc: uint8 = '\x1B';
+  var a: uint8 = '\x41';
+  var high: uint8 = '\xff';
+  println("{esc} {a} {high}");
+  return 0;
+}

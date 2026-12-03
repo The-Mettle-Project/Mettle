@@ -1,0 +1,23 @@
+@noinline fn body_len(src: string) -> int64 {
+  var n: int64 = (int64)src.length;
+  var pad: int64 = (int64)0;
+  while (pad < n && pad < (int64)3 && src.chars[n - (int64)1 - pad] == '=') {
+    pad = pad + (int64)1;
+  }
+  if (pad == (int64)0) { return n; }
+  if ((n & (int64)3) != (int64)0 || pad > (int64)2) { return (int64)-1; }
+  return n - pad;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var r: int64 = 0;
+  r = r * 7 + body_len("");
+  r = r * 7 + body_len("=");
+  r = r * 7 + body_len("ab");
+  r = r * 7 + body_len("ab==");
+  r = r * 7 + body_len("abc=");
+  r = r * 7 + body_len("a===");
+  r = r * 7 + body_len("abcd");
+  r = r * 7 + body_len("abcde==");
+  return r & 255;
+}

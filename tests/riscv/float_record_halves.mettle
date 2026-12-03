@@ -1,0 +1,126 @@
+struct P2 {
+  f0: float32;
+  f1: float32;
+}
+
+struct PI {
+  f0: float32;
+  f1: int32;
+}
+
+struct IP {
+  f0: int32;
+  f1: float32;
+}
+
+struct D2 {
+  f0: float64;
+  f1: float64;
+}
+
+@noinline fn p2_first(p: P2) -> int64 {
+  var x: int64 = (int64)p.f0;
+  var y: int64 = (int64)p.f1;
+  var z: int64 = (int64)(p.f0 * (float32)2.0);
+  return x * 1000003 + y * 31 + z * 7 + (int64)p.f0;
+}
+
+@noinline fn pi_first(p: PI) -> int64 {
+  var x: int64 = (int64)p.f0;
+  var z: int64 = (int64)(p.f0 * (float32)3.0);
+  return x * 1000003 + (int64)p.f1 * 31 + z * 7 + (int64)p.f0;
+}
+
+@noinline fn ip_first(p: IP) -> int64 {
+  var x: int64 = (int64)p.f1;
+  var z: int64 = (int64)(p.f1 * (float32)3.0);
+  return x * 1000003 + (int64)p.f0 * 31 + z * 7 + (int64)p.f1;
+}
+
+@noinline fn p2_after_ints(i0: int64, i1: int64, i2: int64, i3: int64,
+                           i4: int64, i5: int64, i6: int64, i7: int64,
+                           p: P2) -> int64 {
+  var x: int64 = (int64)p.f0;
+  var y: int64 = (int64)p.f1;
+  return x * 1000003 + y * 31 + (int64)(p.f0 * (float32)2.0) + i0 + i7;
+}
+
+@noinline fn p2_after_floats(d0: float64, d1: float64, d2: float64, d3: float64,
+                             d4: float64, d5: float64, d6: float64, d7: float64,
+                             p: P2) -> int64 {
+  var x: int64 = (int64)p.f0;
+  var y: int64 = (int64)p.f1;
+  return x * 1000003 + y * 31 + (int64)(p.f0 * (float32)2.0) + (int64)(d0 + d7);
+}
+
+@noinline fn pi_after_both(i0: int64, i1: int64, i2: int64, i3: int64,
+                           i4: int64, i5: int64, i6: int64, i7: int64,
+                           d0: float64, d1: float64, d2: float64, d3: float64,
+                           d4: float64, d5: float64, d6: float64, d7: float64,
+                           p: PI) -> int64 {
+  var x: int64 = (int64)p.f0;
+  return x * 1000003 + (int64)p.f1 * 31 + (int64)(p.f0
+      * (float32)2.0) + i3 + (int64)d5;
+}
+
+@noinline fn d2_after_both(i0: int64, i1: int64, i2: int64, i3: int64,
+                           i4: int64, i5: int64, i6: int64, i7: int64,
+                           d0: float64, d1: float64, d2: float64, d3: float64,
+                           d4: float64, d5: float64, d6: float64, d7: float64,
+                           p: D2) -> int64 {
+  return (int64)p.f0 * 1000003 + (int64)p.f1 * 31 + (int64)(p.f0
+      * 2.0) + i1 + (int64)d2;
+}
+
+@inline fn mix(a: P2, b: P2, k: int64) -> int64 {
+  var h: int64 = k;
+  h = h * 45223 + (int64)a.f0;
+  h = h * 998033 + (int64)b.f0;
+  return h;
+}
+
+@noinline fn many(p0: int32, p1: PI, p2: uint8, p3: uint32, p4: int32,
+                  p5: int64, p6: P2, p7: D2, p8: int64, p9: int16, p10: uint32,
+                  p11: P2, p12: float64) -> int64 {
+  var h: int64 = 857918054;
+  h = h * 344051 + (int64)p11.f0;
+  h = h * 540107 + (int64)p11.f1;
+  h = h * 31 + mix(p11, p11, h & 1048575);
+  return h + (int64)p6.f1 + (int64)p1.f1 + (int64)p12 + (int64)p9 + p8;
+}
+
+fn main() -> int32 {
+  var acc: int64 = 7;
+  var a: P2 = { f0: (float32)-1234.0, f1: (float32)887.0 };
+  var b: PI = { f0: (float32)-1234.0, f1: (int32)-77 };
+  var c: IP = { f0: (int32)-77, f1: (float32)-1234.0 };
+  var d: D2 = { f0: (float64)460.0, f1: (float64)-833.0 };
+  var e: P2 = { f0: (float32)5.0, f1: (float32)-958.0 };
+  var fp2: fn(P2) -> int64 = p2_first;
+  var fpi: fn(int64, int64, int64, int64, int64, int64, int64, int64, float64,
+              float64, float64, float64, float64, float64, float64, float64,
+              PI) -> int64 = pi_after_both;
+  var fmany: fn(int32, PI, uint8, uint32, int32, int64, P2, D2, int64, int16,
+                uint32, P2, float64) -> int64 = many;
+  acc = acc * 31 + p2_first(a);
+  acc = acc * 31 + p2_first(e);
+  acc = acc * 31 + fp2(a);
+  acc = acc * 31 + pi_first(b);
+  acc = acc * 31 + ip_first(c);
+  acc = acc * 31 + p2_after_ints(1, 2, 3, 4, 5, 6, 7, 8, a);
+  acc = acc * 31 + p2_after_floats(1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, e);
+  acc = acc * 31 + pi_after_both(1, 2, 3, 4, 5, 6, 7, 8, 1.5, 2.5, 3.5, 4.5,
+                                 5.5, 6.5, 7.5, 8.5, b);
+  acc = acc * 31 + fpi(9, 2, 3, 4, 5, 6, 7, 8, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5,
+                       7.5, 8.5, b);
+  acc = acc * 31 + d2_after_both(1, 2, 3, 4, 5, 6, 7, 8, 1.5, 2.5, 3.5, 4.5,
+                                 5.5, 6.5, 7.5, 8.5, d);
+  acc = acc * 31 + many((int32)55, b, (uint8)129, (uint32)1024, (int32)77,
+                        (int64)99, e, d, (int64)1111, (int16)321, (uint32)5000,
+                        a, (float64)47.0);
+  acc = acc * 31 + fmany((int32)-5, b, (uint8)1, (uint32)2, (int32)3, (int64)4,
+                         a, d, (int64)5, (int16)-6, (uint32)7, e,
+                         (float64)-8.0);
+  return (int32)((acc ^ (acc >> 8) ^ (acc >> 16) ^ (acc >> 24) ^ (acc >> 32)
+                  ^ (acc >> 40)) & 255);
+}

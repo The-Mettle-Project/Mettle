@@ -1,0 +1,44 @@
+struct Tagged {
+  label: string;
+  weight: int32;
+}
+
+var g_motto: string = "bare metal";
+var g_words: string[3] = ["alpha", "beta", "gamma"];
+
+@noinline fn checksum(s: string) -> int64 {
+  var h: int64 = 7;
+  var i: uint64 = (uint64)0;
+  while (i < s.length) {
+    h = (h * 31 + (int64)s[i]) % 1000003;
+    i = i + (uint64)1;
+  }
+  return h;
+}
+
+@noinline fn pick(n: int64) -> string {
+  if (n % 3 == 0) { return "fizz"; }
+  if (n % 5 == 0) { return "buzz"; }
+  return "";
+}
+
+@noinline fn weigh(t: Tagged) -> int64 {
+  return (int64)t.weight * (int64)t.label.length;
+}
+
+fn main() -> int32 {
+  var h: int64 = checksum("hello, world");
+  h = h + checksum("") + checksum("a\tb\nc");
+  var i: int64 = 1;
+  while (i <= 15) {
+    h = h + checksum(pick(i)) + (int64)pick(i).length;
+    i = i + 1;
+  }
+  var t: Tagged;
+  t.label = "seven chars";
+  t.weight = 3;
+  h = h + weigh(t);
+  h = h + checksum(g_motto) + (int64)g_words[2].length + checksum(g_words[1]);
+  var first: uint8 = "Zebra"[0];
+  return (int32)((h + (int64)first) % 251);
+}

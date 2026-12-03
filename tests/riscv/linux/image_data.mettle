@@ -1,0 +1,62 @@
+import "std/io";
+
+fn twice(x: int64) -> int64 { return x * 2; }
+fn square(x: int64) -> int64 { return x * x; }
+fn negate(x: int64) -> int64 { return 0 - x; }
+
+var g_first: fn(int64) -> int64 = &twice;
+var g_second: fn(int64) -> int64 = &square;
+var g_third: fn(int64) -> int64 = &negate;
+var g_names: cstring[3] = ["twice", "square", "negate"];
+var g_weights: int64[3] = [3, 5, 7];
+var g_counters: int64[8] = [1, 2, 3, 4, 5, 6, 7, 8];
+var g_big: int64[40000];
+var g_bytes: uint8[70000];
+var g_word: int32 = 0x12345678;
+var g_message: string = "a string global";
+var g_text: cstring = "a C string global";
+var g_last: int64 = 9;
+var g_counter: int64* = &g_last;
+var g_word_at: int32* = &g_word;
+
+fn main() -> int32 {
+  var total: int64 = 0;
+  var dirty: int64 = 0;
+  var i: int32 = 0;
+  while (i < 3) {
+    var apply: fn(int64) -> int64 = g_first;
+    if (i == 1) { apply = g_second; }
+    if (i == 2) { apply = g_third; }
+    var value: int64 = apply((int64)(i + 4)) * g_weights[i];
+    print_cstr(g_names[i]);
+    println(" gives {value}");
+    total = total + value;
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 40000) {
+    if (g_big[i] != 0) { dirty = dirty + 1; }
+    g_big[i] = (int64)i * 3;
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 70000) {
+    if (g_bytes[i] != (uint8)0) { dirty = dirty + 1; }
+    g_bytes[i] = (uint8)(i & 255);
+    i = i + 1;
+  }
+  println("zero-initialised storage held {dirty} non-zero elements");
+  g_last = g_last + g_second(10);
+  g_counters[2] = g_counters[2] + *g_counter;
+  g_word = g_word + 1;
+  total = total + (int64)(*g_word_at & 255);
+  i = 0;
+  while (i < 8) {
+    total = total + g_counters[i];
+    i = i + 1;
+  }
+  println("total {total}, word {g_word}, last {g_big[39999]}, byte {(int32)g_bytes[69999]}");
+  println(g_message);
+  println_cstr(g_text);
+  return (int32)((total + dirty) & 127);
+}

@@ -159,6 +159,7 @@ static int read_string(IRInterpMachine *machine, unsigned long long address,
       !read_u64(machine, address + 8, &length)) {
     return 0;
   }
+  chars = ir_interp_read_pointer(machine, address);
   if (length == 0) {
     return 1;
   }

@@ -1,0 +1,211 @@
+var link: int32[40];
+
+@noinline fn fill(p: int32*, base: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..40 {
+    p[i] = base + i;
+    s += i;
+  }
+  return s;
+}
+
+@noinline fn ring(r: int32) -> int32 {
+  var n: int32 = (r & 7) + 3;
+  var s: int32 = 0;
+  for k in 0..n { s = s * 3 + k; }
+  var m: int32 = (r & 3) - 2;
+  for k in 0..m { s = s * 5 + k; }
+  return s;
+}
+
+@noinline fn walk(base: int32) -> int32 {
+  var buf: uint8[64];
+  var s: int32 = 0;
+  for i in 0..64 { buf[i] = (uint8)(base + i); }
+  for i in 0..64 { s = s * 7 + (int32)buf[i]; }
+  return s;
+}
+
+@noinline fn clamp(v: int32, lo: int32, hi: int32) -> int32 {
+  if (v < lo) {
+    if (v < hi) { return lo * 2; }
+    return lo;
+  }
+  if (v >= lo) {
+    if ((uint32)v < (uint32)lo) { return 999; }
+    if (v > hi) { return hi; }
+  }
+  return v;
+}
+
+@noinline fn order(a: int32, b: int32) -> int32 {
+  var s: int32 = 0;
+  if (a == b) {
+    s += 1;
+    if (a != b) {
+      s += 100;
+    }
+  }
+  if (a < b) {
+    s += 2;
+    if (b > a) {
+      s += 4;
+    }
+    if (a >= b) {
+      s += 200;
+    }
+  }
+  if ((uint32)a < (uint32)b) {
+    s += 8;
+    if (a == b) {
+      s += 300;
+    }
+  }
+  return s;
+}
+
+@noinline fn find(a: int32*, n: int32, key: int32) -> int32 {
+  var lo: int32 = 0;
+  var hi: int32 = n - 1;
+  var at: int32 = -1;
+  while (lo <= hi) {
+    var mid: int32 = (lo + hi) / 2;
+    if (a[mid] == key) {
+      at = mid;
+      break;
+    }
+    if (a[mid] < key) {
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (at >= 0) { return at * 3; }
+  return at;
+}
+
+@noinline fn mixed(v: int32, w: int32) -> int32 {
+  var x: int32 = v;
+  if (w > 3) {
+    x = 5;
+  } else if (w > 1) {
+    x = -2;
+  }
+  if (x > 0) { return x + w; }
+  return x - w;
+}
+
+@noinline fn edge(v: uint32) -> int32 {
+  var t: uint32 = v >> 28;
+  if (t > 9) { return 1; }
+  var u: uint32 = (v & 255) + 1;
+  if (u == 0) { return 2; }
+  if (u > 256) { return 3; }
+  var b: int32 = (int32)(v & 0xF0) - 128;
+  if (b < -128) { return 4; }
+  if (b > 112) { return 5; }
+  return (int32)t + b;
+}
+
+@noinline fn chase(head: int32, stop: int32) -> int32 {
+  var at: int32 = head;
+  var n: int32 = 0;
+  var left: int32 = 60;
+  while (true) {
+    var next: int32 = link[at];
+    left -= 1;
+    if (left == 0) { return -n; }
+    if (next < 0) { break; }
+    n = n * 3 + at;
+    if (next == stop) { return n + 1000; }
+    at = next;
+  }
+  return n;
+}
+
+@noinline fn bound(v: int32, w: int32) -> int32 {
+  var s: int32 = 0;
+  if (v < 5) {
+    if (v >= 4) {
+      s += 1;
+    } else {
+      s += 2;
+    }
+  }
+  if (w < v) {
+    if (v < w) {
+      s += 70;
+    }
+    s += 4;
+  }
+  if (v < 10) { return s + 8; }
+  if (v < 12) { return s + 16; }
+  return s + 32;
+}
+
+@noinline fn join(v: int32, w: int32) -> int32 {
+  var x: int32 = v;
+  if (w > 3) {
+    x = 5;
+  } else if (w > 1) {
+    x = -2;
+  }
+  var y: int32 = w * 3 + 7;
+  if (x > 0) { return x + y; }
+  return x - y;
+}
+
+fn span(p: uint8*, n: int32) -> uint32 {
+  var h: uint32 = 7;
+  for i in 0..n { h = h * 33 + (uint32)p[i]; }
+  return h;
+}
+
+@noinline fn spans(seed: int32) -> uint32 {
+  var buf: uint8[48];
+  for i in 0..48 { buf[i] = (uint8)(seed * i + 3); }
+  var h: uint32 = span(&buf[0], 48);
+  return h + span(&buf[0], 16) * 3 + span(&buf[0], seed - seed);
+}
+
+@noinline fn runs(r: int32, w: int32) -> int32 {
+  var s: int32 = 0;
+  for k in 0..40 {
+    var n: int32 = (k + r) % w;
+    for j in 0..n { s = s * 3 + j * k + (s >> 5); }
+  }
+  return s;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var a: int32[40];
+  var h: int64 = 0;
+  h = h * 31 + (int64)fill(&a[0], argc);
+  for r in 0..9 { h = (h * 31 + (int64)ring(r + argc - 1)) % 1000000007; }
+  h = (h * 31 + (int64)walk(argc)) % 1000000007;
+  for v in -3..6 {
+    h = (h * 31 + (int64)clamp(v * argc, -1, 3)) % 1000000007;
+    h = (h * 31 + (int64)clamp(v - argc, 2, 1)) % 1000000007;
+    h = (h * 31 + (int64)order(v, 2 - argc)) % 1000000007;
+    h = (h * 31 + (int64)order(v, -1)) % 1000000007;
+    h = (h * 31 + (int64)mixed(v, v + 2)) % 1000000007;
+  }
+  for k in 0..44 {
+    h = (h * 31 + (int64)find(&a[0], 40, k - 2 + argc)) % 1000000007;
+  }
+  h = (h * 31 + (int64)find(&a[0], 0, 1)) % 1000000007;
+  var e: uint32 = (uint32)argc * 2654435761;
+  for k in 0..12 {
+    h = (h * 31 + (int64)edge(e)) % 1000000007;
+    e = e * 1103515245 + 12345;
+  }
+  for i in 0..40 { link[i] = (i * 7 + argc) % 41 - 1; }
+  for k in 0..6 { h = (h * 31 + (int64)chase(k * 5, 12)) % 1000000007; }
+  for v in 0..14 {
+    h = (h * 31 + (int64)bound(v, 13 - v - argc)) % 1000000007;
+    h = (h * 31 + (int64)join(v - 3, v - 2)) % 1000000007;
+  }
+  h = (h * 31 + (int64)spans(argc + 1)) % 1000000007;
+  for r in 0..3 { h = (h * 31 + (int64)runs(r, 3 + r)) % 1000000007; }
+  return h % 251;
+}

@@ -1,0 +1,215 @@
+struct St1 {
+  f0: int64;
+  f1: int32;
+  f2: int64;
+}
+
+fn St1_make(x: int64) -> St1 {
+  var s: St1;
+  s.f0 = (x * 9) & 1099511627775;
+  s.f1 = (int32)((x + 4) & 16383);
+  s.f2 = (x * 3) & 1099511627775;
+  return s;
+}
+
+fn St1_fold(s: St1) -> int64 {
+  return (s.f0 + (int64)s.f1 + s.f2) & 1099511627775;
+}
+
+fn h2(p0: int64) -> int64 {
+  var r: int64 = (p0 * 1) & 1099511627775;
+  var k: int64 = 1;
+  while (k <= 7) {
+    r = (r + (k + r)) & 1099511627775;
+    k = k + 1;
+  }
+  return r & 1099511627775;
+}
+
+fn ap3(f: fn(int64) -> int64, v: int64) -> int64 {
+  return f(v) & 1099511627775;
+}
+
+fn nh4(p0: int32, p1: int32) -> int32 {
+  if (p0 == (int32)0) { return p0; }
+  return p0 * p1;
+}
+
+fn nh5(p0: uint32) -> uint32 {
+  return p0 * p0;
+}
+
+fn nh6(p0: uint16, p1: uint16) -> uint16 {
+  var r: uint16 = p0 - p1;
+  return r;
+}
+
+fn kis7(a: int32*, n: int64) -> int64 {
+  var s: int64 = 0;
+  var i: int64 = 0;
+  while (i < n) {
+    s = s + a[i];
+    i = i + 1;
+  }
+  return s;
+}
+
+fn kid8(a: int32*, b: int32*, n: int64) -> int64 {
+  var s: int64 = 0;
+  var i: int64 = 0;
+  while (i < n) {
+    s = s + a[i] * b[i];
+    i = i + 1;
+  }
+  return s;
+}
+
+fn kbs9(a: uint8*, n: int64) -> int64 {
+  var s: int64 = 0;
+  for i: int64 in 0..n {
+    s = s + (int64)a[i];
+  }
+  return s;
+}
+
+fn kbm10(a: uint8*, n: int64) {
+  var i: int64 = 0;
+  while (i < n) {
+    a[i] = (uint8)(a[i] + 38);
+    i = i + 1;
+  }
+}
+
+fn kmm11(a: int32*, b: int32*, c: int32*, n: int64) {
+  var i: int64 = 0;
+  while (i < n) {
+    var j: int64 = 0;
+    while (j < n) {
+      var s: int32 = 0;
+      var k: int64 = 0;
+      while (k < n) {
+        s = s + a[i * n + k] * b[k * n + j];
+        k = k + 1;
+      }
+      c[i * n + j] = s;
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+}
+
+fn main() -> int32 {
+  var acc: int64 = 1;
+  var nv12: uint16 = nh6((uint16)((acc & 65535)), (uint16)((acc & 65535)));
+  acc = (acc + (int64)nv12) & 1099511627775;
+  if (nh6((uint16)((acc & 65535)), (uint16)((acc & 65535))) == (uint16)0) {
+    acc = (acc + 7) & 1099511627775;
+  }
+  acc = (acc + (int64)nh6((uint16)((acc & 65535)), (uint16)((acc & 65535)))
+         * 3) & 1099511627775;
+  var qa13: int32 = (int32)1073741824;
+  var qb14: int32 = (int32)((acc & 7) + 1);
+  if ((qa13 * qb14) > (int32)0) { acc = (acc + 11) & 1099511627775; }
+  acc = (acc + (int64)((qa13 * qb14))) & 1099511627775;
+  acc = (acc + (int64)(((qa13 * qb14)) / (int32)3)) & 1099511627775;
+  acc = (acc + (int64)(~qa13)) & 1099511627775;
+  acc = (acc + (int64)(-qb14)) & 1099511627775;
+  acc = (acc + (int64)(qa13 >> (int32)(((acc * 1561) & 1) * 8
+                                       + 16))) & 1099511627775;
+  var nv15: uint16 = nh6((uint16)25269, (uint16)49116);
+  acc = (acc + (int64)nv15) & 1099511627775;
+  acc = (acc + (int64)nh6((uint16)25269, (uint16)49116) * 3) & 1099511627775;
+  var v16: int64 = acc & 1099511627775;
+  var ga17: int64[11];
+  var i19: int64 = 0;
+  while (i19 < 11) {
+    ga17[i19] = (i19 * 15 + 25) & 1099511627775;
+    i19 = i19 + 1;
+  }
+  var gs18: int64 = 0;
+  for i20: int64 in 0..11 {
+    if (ga17[i20] >= 113 && ga17[i20] <= 526) {
+      gs18 = (gs18 + i20 * 3) & 1099511627775;
+    }
+  }
+  acc = (acc + gs18) & 1099511627775;
+  var i21: int64 = 1;
+  while (i21 <= 12) {
+    acc = (acc + i21 * i21 * i21) & 1099511627775;
+    i21 = i21 + 1;
+  }
+  var sh22: int64 = 3897;
+  var i23: int64 = 0;
+  while (i23 < 5) {
+    var sh22: int64 = 475 + i23;
+    acc = (acc + sh22) & 1099511627775;
+    i23 = i23 + 1;
+  }
+  acc = (acc + sh22) & 1099511627775;
+  var fp24: fn(int64) -> int64 = h2;
+  acc = (acc + fp24(875)) & 1099511627775;
+  var i25: int64 = 1;
+  while (i25 <= 1) {
+    v16 = (v16 + i25 * i25 * i25) & 1099511627775;
+    i25 = i25 + 1;
+  }
+  var ut26: int64 = acc & 1099511627775;
+  v16 = (v16 + (int64)((uint64)ut26 >> 7)) & 1099511627775;
+  var sv27: St1 = St1_make(2165 & 1048575);
+  acc = (acc + St1_fold(sv27)) & 1099511627775;
+  var sc28: St1 = sv27;
+  sc28.f2 = sc28.f2 + 7;
+  acc = (acc + St1_fold(sc28) + St1_fold(sv27)) & 1099511627775;
+  var nv29: int32 = nh4((int32)((acc & 2147483647)), (int32)(((8585 * 7561)
+                                                              & 2147483647)));
+  acc = (acc + (int64)nv29) & 1099511627775;
+  acc = (acc + (int64)nh4((int32)((acc & 2147483647)), (int32)(((8585 * 7561)
+                                                                & 2147483647)))
+         * 3) & 1099511627775;
+  acc = (acc + h2(acc)) & 1099511627775;
+  var ma30: int32[16];
+  var mb31: int32[16];
+  var mc32: int32[16];
+  var i33: int64 = 0;
+  while (i33 < 16) {
+    ma30[i33] = (int32)((i33 * 14 + 15) & 1023);
+    mb31[i33] = (int32)((i33 * 12 + 1) & 1023);
+    i33 = i33 + 1;
+  }
+  kmm11(&ma30[0], &mb31[0], &mc32[0], 4);
+  var ms34: int64 = 0;
+  var i35: int64 = 2;
+  while (i35 < 16) {
+    ms34 = ms34 + (int64)mc32[i35];
+    i35 = i35 + 1;
+  }
+  acc = (acc + ms34) & 1099511627775;
+  var ba36: uint8[42];
+  var i37: int64 = 0;
+  while (i37 < 42) {
+    ba36[i37] = (uint8)((i37 * 19 + 31) & 255);
+    i37 = i37 + 1;
+  }
+  var i38: int64 = 2;
+  while (i38 < 42) {
+    ba36[i38] = (uint8)(ba36[i38] - 138);
+    ba36[i38] = (uint8)(ba36[i38] + 112);
+    i38 = i38 + 1;
+  }
+  var bb39: uint8[42];
+  for i40: int64 in 0..42 {
+    bb39[i40] = (uint8)((i40 * 12 + 3) & 255);
+  }
+  var bd41: int32 = 0;
+  for i42: int64 in 2..42 {
+    bd41 = bd41 + (int32)ba36[i42] * (int32)bb39[i42];
+  }
+  v16 = (v16 + (int64)bd41) & 1099511627775;
+  if (v16 < v16) {
+    var ut43: int64 = v16 & 1099511627775;
+    var uw44: int32 = (int32)(ut43 & 65535);
+    acc = (acc + (int64)((int32)((uint32)uw44 >> 8))) & 1099511627775;
+  }
+  acc = (acc + v16) & 1099511627775;
+  return (int32)(acc & 255);
+}

@@ -1,0 +1,211 @@
+@noinline fn low_wrap(seed: int32) -> int64 {
+  var a: uint32 = (uint32)(seed & 7);
+  var nine: uint32 = (uint32)(seed & 1) + 8;
+  var b: uint32 = a - nine;
+  var b2: uint32 = a - 9;
+  var wide: int64 = (int64)b + (int64)b2;
+  var c: int32 = 2147483600 + (seed & 127);
+  var step: int32 = (seed & 3) + 97;
+  var d: int32 = c + step;
+  var wider: int64 = (int64)d;
+  var e: uint8 = (uint8)(250 + (seed & 15));
+  return (wide >> 20) + wider / 65536 + (int64)e * 4294967296 / 1048576;
+}
+
+@noinline fn loose(v: uint64, flag: int32) -> uint64 {
+  var hits: uint64 = 0;
+  if (flag != 0) {
+    if (v < 100) { hits = 1; }
+  }
+  var y: uint64 = v + 1;
+  return (y >> 30) + hits;
+}
+
+@noinline fn moved(v: uint64, flag: int32) -> uint64 {
+  var y: uint64 = 0;
+  if (v < 100) {
+    if (flag != 0) { v = v + 68719476736; }
+    y = v + 1;
+  }
+  return y >> 30;
+}
+
+@noinline fn bounded(v: uint64, w: int64) -> int64 {
+  var y: int64 = 7;
+  if (v < 1000) { y = (int64)v * 3 + 1; }
+  if (w > 0 - 50) {
+    if (w <= 50) { y = y + w * w; }
+  }
+  if (w == 77) { y = y + w; }
+  return y;
+}
+
+@noinline fn counted(a: int32*, n: int64) -> int64 {
+  var s: int64 = 0;
+  var i: int64 = 0;
+  while (i < 40) {
+    s = s + (int64)a[i & 15] * i;
+    i = i + 1;
+  }
+  var j: int64 = n;
+  while (j < n + 40) {
+    s = s + j;
+    j = j + 1;
+  }
+  var k: int64 = 0;
+  while (k != 24) {
+    s = s + k * 4294967297;
+    k = k + 1;
+  }
+  var d: int64 = 30;
+  while (d >= 0) {
+    s = s + d * (int64)a[d & 15];
+    d = d - 3;
+  }
+  return s + i + j + k + d;
+}
+
+@noinline fn total(a: int32*) -> int64 {
+  var small: int64 = 0;
+  for i in 0..16 { small = small + (int64)(a[i] & 255); }
+  var big: int64 = 0;
+  for i in 0..6000 { big = big + (int64)(a[i & 15] & 1048575) + 1048576; }
+  var down: int64 = 0;
+  for i in 0..5000 { down = down - (int64)(a[i & 15] & 1048575) - 1000000; }
+  var grid: int64 = 0;
+  for r in 0..300 {
+    for c in 0..300 { grid = grid + 65535; }
+  }
+  return small * 4294967297 + big / 3 + down / 7 + grid / 5;
+}
+
+@noinline fn scale(n: int64, k: int64) -> int64 { return n * 3 + k; }
+@noinline fn tiny(n: int64) -> int64 { return n + 1; }
+@noinline fn pick(seed: int32) -> int64 {
+  if (seed > 0) { return 7; }
+  return 1099511627776;
+}
+
+@noinline fn depth(n: int64) -> int64 {
+  if (n < 1) { return 0; }
+  return depth(n - 1) + n * 4294967297;
+}
+
+@noinline fn mixed(seed: int32) -> int64 {
+  var r: int64 = scale(5, 1) + scale((int64)(seed & 7), 2);
+  r = r + tiny(9) * 4294967297 + tiny((int64)(seed & 3));
+  return r + pick(seed) + pick(0 - seed) / 4096 + depth(12);
+}
+
+@noinline fn late(seed: int32) -> int64 {
+  return scale(1099511627776 + (int64)seed, 3) / 65536;
+}
+
+@noinline fn through_float(seed: int32) -> int64 {
+  var f: float64 = (float64)seed * 2.5;
+  return scale(2199023255552 + (int64)f, 4) / 65536 +
+         tiny(8796093022208 + (int64)f) / 1048576;
+}
+
+@noinline fn product(seed: int32) -> int64 {
+  var x: int64 = (int64)(seed & 3) + (int64)(seed & 1);
+  var a: int64 = x << 31;
+  var p: int64 = a * 2147483648;
+  var q: int64 = (int64)(seed & 7) * 300000000;
+  return (p >> 40) + q / 4096;
+}
+
+@noinline fn under(v: uint64, k: int32) -> uint64 {
+  var w: int64 = (int64)(k & 7) * 15 - 5;
+  var y: uint64 = 3;
+  if (v < (uint64)w) { y = v + 1; }
+  return y >> 30;
+}
+
+@noinline fn reset_count(seed: int32) -> int64 {
+  var s: int64 = 0;
+  var i: int64 = 0;
+  var resets: int64 = 0;
+  while (i < 8) {
+    s = s + 268435456 + (int64)(seed & 1);
+    i = i + 1;
+    if (i == 8 && resets < 40) {
+      i = 0;
+      resets = resets + 1;
+    }
+  }
+  return s / 4096;
+}
+
+@noinline fn digits(v: uint64) -> int64 {
+  var n: int64 = 1;
+  var w: uint64 = v;
+  while (w >= 10) {
+    w = w / 10;
+    n = n + 1;
+  }
+  var bits: int64 = 0;
+  w = v;
+  while (w != 0) {
+    w = w >> 3;
+    bits = bits + 4294967297;
+  }
+  return n * 4294967297 + bits;
+}
+
+@noinline fn slow_shrink(v: uint64) -> int64 {
+  var n: int64 = 0;
+  var turn: int64 = 0;
+  while (v >= 10) {
+    turn = turn + 1;
+    if ((turn & 1023) == 0) { v = v / 10; }
+    n = n + 4194304;
+  }
+  return n / 4096 + turn;
+}
+
+@noinline fn no_floor(v: uint64) -> int64 {
+  var s: int64 = 0;
+  for i in 0..5000 {
+    v = v >> 1;
+    s = s + 4194304 + (int64)(v & 1);
+  }
+  return s / 4096;
+}
+
+@noinline fn tops(seed: int32) -> int64 {
+  var x: int64 = (int64)(seed & 1) * 3000000000;
+  var y: int64 = 0 - (int64)(seed & 3) * 1000000000;
+  var z: int64 = (int64)(seed & 1) * 2000000000 - 2147483648;
+  return (x >> 31) * 3 + (y >> 31) * 5 + (z >> 31) * 7 + x / 1000 + y / 1000 +
+         z / 1000;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var a: int32[16];
+  for i in 0..16 { a[i] = (int32)(i * 1234577 + argc * 77) - 9000000; }
+  var r: int64 = low_wrap(argc);
+  r = r * 31 + (int64)loose(1099511627775 + (uint64)argc, argc);
+  r = r * 31 + (int64)loose((uint64)argc + 5, argc);
+  r = r * 31 + (int64)moved((uint64)argc + 5, argc);
+  r = r * 31 + (int64)moved((uint64)argc + 5, argc - 1);
+  r = r * 31 + bounded((uint64)argc + 900, (int64)argc + 40);
+  r = r * 31 + bounded(1099511627775 + (uint64)argc, 4294967296 + (int64)argc);
+  r = r * 31 + bounded((uint64)argc, (int64)argc + 76);
+  r = r * 31 + counted(&a[0], 4294967290 + (int64)argc);
+  r = r * 31 + total(&a[0]);
+  r = r * 31 + mixed(argc);
+  r = r * 31 + late(argc);
+  r = r * 31 + through_float(argc);
+  r = r * 31 + product(argc) + product(argc + 6);
+  r = r * 31 + (int64)under(1099511627776 + (uint64)argc, argc - 1);
+  r = r * 31 + (int64)under((uint64)argc + 2, argc);
+  r = r * 31 + reset_count(argc);
+  r = r * 31 + digits((uint64)0 - (uint64)argc);
+  r = r * 31 + digits((uint64)argc + 99999);
+  r = r * 31 + slow_shrink((uint64)0 - (uint64)argc);
+  r = r * 31 + no_floor((uint64)0 - (uint64)argc);
+  r = r * 31 + tops(argc);
+  r = r * 31 + tops(argc + 2);
+  return ((r % 251) + 251) % 251;
+}

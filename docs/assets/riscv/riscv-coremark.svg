@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 830 360" width="830" height="360" role="img" aria-label="CoreMark kernels on RISC-V: size and time">
+<rect width="830" height="360" rx="12" fill="#0E0F12"/>
+<text x="16" y="30" font-family="Geist, Inter, system-ui, -apple-system, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#E6E8EC">CoreMark kernels, RV32</text>
+<text x="16" y="50" font-family="Geist, Inter, system-ui, -apple-system, Segoe UI, sans-serif" font-size="12" fill="#9BA1AC">Mettle against clang 20.1.8 -O2 and gcc 14.2.0 -O2; time is simulated cycles.</text>
+<text x="814" y="30" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#9BA1AC" text-anchor="end">gcc -O2</text>
+<rect x="746.2" y="21" width="10" height="10" rx="2" fill="#F59E0B"/>
+<text x="728.2" y="30" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#9BA1AC" text-anchor="end">clang -O2</text>
+<rect x="645.6" y="21" width="10" height="10" rx="2" fill="#B794F6"/>
+<text x="627.6" y="30" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#9BA1AC" text-anchor="end">Mettle</text>
+<rect x="567.2" y="21" width="10" height="10" rx="2" fill="#34D399"/>
+<rect x="16.5" y="64.5" width="392" height="279" rx="8" fill="#15171C" stroke="#262A33" stroke-width="1"/>
+<text x="32" y="92" font-family="Geist, Inter, system-ui, -apple-system, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#E6E8EC">Size<tspan dx="8" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#6B7280">bytes, RV32</tspan></text>
+<text x="32" y="110" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#6B7280">lower is better</text>
+<g transform="translate(24 120)">
+<line x1="40" y1="141.5" x2="369" y2="141.5" stroke="#21252d" stroke-width="1"/>
+<line x1="40" y1="97.5" x2="369" y2="97.5" stroke="#21252d" stroke-width="1"/>
+<line x1="40" y1="52.5" x2="369" y2="52.5" stroke="#21252d" stroke-width="1"/>
+<line x1="40" y1="8.5" x2="369" y2="8.5" stroke="#21252d" stroke-width="1"/>
+<line x1="40" y1="186.5" x2="369" y2="186.5" stroke="#343944" stroke-width="1"/>
+<text x="32" y="190" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#6B7280" text-anchor="end">0</text>
+<text x="32" y="145" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#6B7280" text-anchor="end">500</text>
+<text x="32" y="101" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#6B7280" text-anchor="end">1000</text>
+<text x="32" y="56" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#6B7280" text-anchor="end">1500</text>
+<text x="32" y="12" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#6B7280" text-anchor="end">2000</text>
+<rect x="57.5" y="56" width="23" height="130" fill="#34d399"/>
+<rect x="167.5" y="107" width="23" height="79" fill="#34d399"/>
+<rect x="277.5" y="43" width="22" height="143" fill="#34d399"/>
+<rect x="83.5" y="31" width="23" height="155" fill="#b794f6"/>
+<rect x="193.5" y="41" width="22" height="145" fill="#b794f6"/>
+<rect x="302.5" y="67" width="23" height="119" fill="#b794f6"/>
+<rect x="109.5" y="35" width="22" height="151" fill="#f59e0b"/>
+<rect x="218.5" y="47" width="23" height="139" fill="#f59e0b"/>
+<rect x="328.5" y="50" width="23" height="136" fill="#f59e0b"/>
+</g>
+<text x="118.83" y="326" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#9BA1AC" text-anchor="middle">list</text>
+<text x="228.5" y="326" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#9BA1AC" text-anchor="middle">matrix</text>
+<text x="338.17" y="326" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#9BA1AC" text-anchor="middle">state</text>
+<rect x="421.5" y="64.5" width="392" height="279" rx="8" fill="#15171C" stroke="#262A33" stroke-width="1"/>
+<text x="437" y="92" font-family="Geist, Inter, system-ui, -apple-system, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#E6E8EC">Time<tspan dx="8" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#6B7280">cycles, RV32</tspan></text>
+<text x="437" y="110" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#6B7280">lower is better</text>
+<g transform="translate(429 120)">
+<line x1="40" y1="126.5" x2="369" y2="126.5" stroke="#21252d" stroke-width="1"/>
+<line x1="40" y1="67.5" x2="369" y2="67.5" stroke="#21252d" stroke-width="1"/>
+<line x1="40" y1="8.5" x2="369" y2="8.5" stroke="#21252d" stroke-width="1"/>
+<line x1="40" y1="186.5" x2="369" y2="186.5" stroke="#343944" stroke-width="1"/>
+<text x="32" y="190" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#6B7280" text-anchor="end">0</text>
+<text x="32" y="131" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#6B7280" text-anchor="end">5M</text>
+<text x="32" y="71" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#6B7280" text-anchor="end">10M</text>
+<text x="32" y="12" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#6B7280" text-anchor="end">15M</text>
+<rect x="57.5" y="114" width="23" height="72" fill="#34d399"/>
+<rect x="167.5" y="70" width="23" height="116" fill="#34d399"/>
+<rect x="277.5" y="73" width="22" height="113" fill="#34d399"/>
+<rect x="83.5" y="119" width="23" height="67" fill="#b794f6"/>
+<rect x="193.5" y="70" width="22" height="116" fill="#b794f6"/>
+<rect x="302.5" y="38" width="23" height="148" fill="#b794f6"/>
+<rect x="109.5" y="111" width="22" height="75" fill="#f59e0b"/>
+<rect x="218.5" y="68" width="23" height="118" fill="#f59e0b"/>
+<rect x="328.5" y="73" width="23" height="113" fill="#f59e0b"/>
+</g>
+<text x="523.83" y="326" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#9BA1AC" text-anchor="middle">list</text>
+<text x="633.5" y="326" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#9BA1AC" text-anchor="middle">matrix</text>
+<text x="743.17" y="326" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#9BA1AC" text-anchor="middle">state</text>
+</svg>

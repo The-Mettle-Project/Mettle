@@ -21,6 +21,17 @@ typedef struct {
   int target_neutral_only;
   int gpu_device_only;
   int scalar_target;
+  int compact_target;
+  int threaded_loops;
+  int inline_alternatives;
+  int (*vector_kernel_ok)(const IRFunction *function,
+                          const IRInstruction *instruction);
+  int (*self_inline_ok)(const IRFunction *function, int depth);
+  const char *(*vector_kernel_why)(void);
+  int constant_locals;
+  int unwritten_globals;
+  int sole_calls;
+  int nonzero_pointers;
 } IROptimizeOptions;
 
 int ir_optimize_safety_analysis(IRProgram *program, int preserve_boundaries);
@@ -46,6 +57,8 @@ void ir_builtin_library_set(IRBuiltinLibraryRun run);
 int ir_optimize_had_user_error(void);
 void ir_optimize_note_user_error(void);
 IRProgram *ir_optimize_get_program(void);
+void ir_optimize_forget_program(const IRProgram *program);
+void ir_optimize_forget_function(const IRFunction *function);
 int ir_pass_name_is_skipped(const char *pass_name);
 int ir_instruction_writes_temp(const IRInstruction *instruction);
 void ir_note_parallel_loops_unverified(IRProgram *program);
@@ -55,6 +68,7 @@ void ir_explain_backend_function(const char *function_name,
                                  const char *filename, int ok,
                                  const char *detail, size_t instructions);
 void ir_explain_backend_flush(void);
+void ir_explain_set_backend_writer(void (*writer)(void));
 void ir_explain_backend_loop(const char *function_name, const char *filename,
                              size_t head_line, size_t tail_line, int depth,
                              int cycles_per_iter, const char *bottleneck,

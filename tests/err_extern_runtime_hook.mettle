@@ -1,0 +1,6 @@
+extern fn mettle_board_exit(status: int32) = "mettle_board_exit";
+
+fn main() -> int32 {
+  mettle_board_exit(0);
+  return 0;
+}

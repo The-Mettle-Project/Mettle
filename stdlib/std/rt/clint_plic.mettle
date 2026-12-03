@@ -1,0 +1,126 @@
+export fn mettle_clint_arm(ticks: uint64) {
+  var low_half: volatile uint32* = (volatile uint32*)0x2004000;
+  var high_half: volatile uint32* = (volatile uint32*)0x2004004;
+  *high_half = (uint32)0xFFFFFFFF;
+  *low_half = (uint32)(ticks & (uint64)0xFFFFFFFF);
+  *high_half = (uint32)(ticks >> 32);
+  mettle_clint_timer_on();
+}
+
+@naked export fn mettle_clint_timer_on() {
+  asm {
+    li t0, 128
+    csrs mie, t0
+    ret
+  }
+}
+
+@naked export fn mettle_clint_cancel() {
+  asm {
+    li t0, 128
+    csrc mie, t0
+    li t0, 0x2004000
+    li t1, -1
+    sw t1, 4(t0)
+    sw t1, 0(t0)
+    ret
+  }
+}
+
+@naked export fn mettle_cp_irq_enable(source: int32) {
+  asm {
+    li t0, 1024
+    blt a0, t0, plic
+    li t0, 1056
+    bge a0, t0, done
+    addi a0, a0, -1024
+    li t0, 1
+    sll t0, t0, a0
+    csrs mie, t0
+    ret
+  plic:
+    blez a0, done
+    li t1, 0xC000000
+    slli t0, a0, 2
+    add t0, t0, t1
+    li t2, 1
+    sw t2, 0(t0)
+    srli t0, a0, 5
+    slli t0, t0, 2
+    li t1, 0xC002000
+    add t0, t0, t1
+    lw t2, 0(t0)
+    andi a1, a0, 31
+    li a2, 1
+    sll a2, a2, a1
+    or t2, t2, a2
+    sw t2, 0(t0)
+    li t1, 0xC200000
+    sw zero, 0(t1)
+    li t0, 0x800
+    csrs mie, t0
+  done:
+    ret
+  }
+}
+
+@naked export fn mettle_cp_irq_disable(source: int32) {
+  asm {
+    li t0, 1024
+    blt a0, t0, plic
+    li t0, 1056
+    bge a0, t0, done
+    addi a0, a0, -1024
+    li t0, 1
+    sll t0, t0, a0
+    csrc mie, t0
+    ret
+  plic:
+    blez a0, done
+    srli t0, a0, 5
+    slli t0, t0, 2
+    li t1, 0xC002000
+    add t0, t0, t1
+    lw t2, 0(t0)
+    andi a1, a0, 31
+    li a2, 1
+    sll a2, a2, a1
+    not a2, a2
+    and t2, t2, a2
+    sw t2, 0(t0)
+  done:
+    ret
+  }
+}
+
+@naked export fn mettle_cp_irq_claim() -> int32 {
+  asm {
+    csrr t0, mcause
+    bgez t0, none
+    andi t0, t0, 1023
+    li t1, 11
+    beq t0, t1, external
+    addi a0, t0, 1024
+    ret
+  external:
+    li t1, 0xC200004
+    lw a0, 0(t1)
+    beqz a0, none
+    ret
+  none:
+    li a0, -1
+    ret
+  }
+}
+
+@naked export fn mettle_cp_irq_complete(source: int32) {
+  asm {
+    blez a0, done
+    li t0, 1024
+    bge a0, t0, done
+    li t1, 0xC200004
+    sw a0, 0(t1)
+  done:
+    ret
+  }
+}

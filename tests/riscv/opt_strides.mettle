@@ -1,0 +1,112 @@
+@noinline fn column(y: int16*, n: int32, j: int32) -> int32 {
+  var s: int32 = 0;
+  for k in 0..n {
+    s += (int32)y[k * n + j];
+  }
+  return s;
+}
+
+@noinline fn rows(x: int32*, n: int32, m: int32) -> int64 {
+  var h: int64 = 0;
+  for i in 0..m {
+    for k in 0..n {
+      h = h * 3 + (int64)x[i * n + k];
+    }
+  }
+  return h;
+}
+
+@noinline fn from_three(x: int32*, n: int32) -> int32 {
+  var s: int32 = 0;
+  var k: int32 = 3;
+  while (k < n) {
+    s = s * 5 + x[k];
+    k += 1;
+  }
+  return s;
+}
+
+@noinline fn golden(n: int32) -> uint32 {
+  var h: uint32 = 0;
+  for i in 0..n {
+    h = (h ^ ((uint32)i * 0x9e3779b9)) * 3 + (uint32)i;
+  }
+  return h;
+}
+
+@noinline fn two_tests(w: uint32*, rounds: int32) -> uint32 {
+  var a: uint32 = 1;
+  for i in 0..64 {
+    if (i >= 16) {
+      w[i & 15] += w[(i - 3) & 15] ^ (w[(i - 8) & 15] >> 1);
+    }
+    if (i < 40) {
+      a = a * 7 + w[i & 15];
+    } else {
+      a ^= w[(i + 5) & 15] + (uint32)rounds;
+    }
+  }
+  return a;
+}
+
+@noinline fn small_wrap(x: uint8*, n: int32) -> uint32 {
+  var c: uint8 = 250;
+  var s: uint32 = 0;
+  for k in 0..n {
+    s = s * 7 + (uint32)x[c] + (uint32)c;
+    c += 1;
+  }
+  return s + (uint32)c;
+}
+
+@noinline fn near_top(x: int32*, n: int32) -> int64 {
+  var s: int64 = 0;
+  var i: int32 = 2147483600;
+  var k: int32 = 0;
+  while (k < n) {
+    s += (int64)x[k & 31] + (int64)(i >> 3);
+    i += 1;
+    k += 1;
+  }
+  return s + (int64)i;
+}
+
+fn mix(h: int64, v: int64) -> int64 { return (h * 31 + v) % 1000000007; }
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var y: int16[400];
+  var x: int32[400];
+  var w: uint32[16];
+  var b: uint8[256];
+  var s: uint32 = (uint32)argc * 2246822519 + 3;
+  for i in 0..400 {
+    s = s * 1103515245 + 12345;
+    y[i] = (int16)(s >> 13);
+    x[i] = (int32)((s >> 9) & 4095) - 2000;
+  }
+  for i in 0..256 {
+    s = s * 1103515245 + 12345;
+    b[i] = (uint8)(s >> 18);
+  }
+  var h: int64 = 0;
+  var sizes: int32[9] = [-5, 0, 1, 2, 7, 8, 9, 19, 20];
+  for t in 0..9 {
+    var n: int32 = sizes[t] + (argc - 1);
+    for j in 0..3 { h = mix(h, (int64)column(&y[0], n, j)); }
+    h = mix(h, rows(&x[0], n, 4));
+    h = mix(h, rows(&x[100], 3, n));
+    h = mix(h, (int64)from_three(&x[0], n));
+    h = mix(h, (int64)golden(n * 7));
+    h = mix(h, (int64)small_wrap(&b[0], n));
+    h = mix(h, near_top(&x[0], n * 3));
+  }
+  for r in 0..3 {
+    for i in 0..16 {
+      s = s * 1103515245 + 12345;
+      w[i] = s;
+    }
+    h = mix(h, (int64)two_tests(&w[0], r + argc));
+    for i in 0..16 { h = mix(h, (int64)w[i]); }
+  }
+  return ((h % 251) + 251) % 251;
+}

@@ -1,0 +1,58 @@
+@noinline fn mix(h: uint64, v: int64) -> uint64 {
+  return h * 1000003 + (uint64)v;
+}
+
+fn main() -> int64 {
+  var h: uint64 = 83;
+  var i: int64 = 0;
+  while (i < 50) {
+    i = i + 1;
+    if (i % 3 == 0) { continue; }
+    if (i > 40) { break; }
+    h = mix(h, i);
+  }
+  h = mix(h, i);
+
+  outer: for a in 0..12 {
+    for b in 0..12 {
+      if (b > a) { continue outer; }
+      if (a * b > 60) { break outer; }
+      if ((a + b) % 4 == 1) { continue; }
+      h = mix(h, (int64)(a * 16 + b));
+    }
+  }
+
+  var u: uint32 = 4000000000;
+  var steps: int64 = 0;
+  while (u > 10) {
+    u = u / 3 + 1;
+    steps = steps + 1;
+    if (steps > 100) { break; }
+  }
+  h = mix(h, steps + (int64)u);
+
+  var n: int32 = -20;
+  var acc: int64 = 0;
+  while (true) {
+    n = n + 3;
+    if (n < 0) { continue; }
+    acc = acc * 7 + (int64)n;
+    if (n >= 25) { break; }
+  }
+  h = mix(h, acc);
+
+  var total: int64 = 0;
+  for x in 0..30 {
+    var y: int64 = (int64)x;
+    while (y > 0) {
+      if (y % 5 == 0) {
+        y = y - 2;
+        continue;
+      }
+      total = total + y;
+      y = y - 3;
+    }
+  }
+  h = mix(h, total);
+  return (int64)(h % 251);
+}

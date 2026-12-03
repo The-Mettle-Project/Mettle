@@ -1,0 +1,20 @@
+import "std/io";
+import "std/mem";
+
+fn main() -> int32 {
+  var megabytes: int64 = 0;
+  while (malloc(1048576) != 0) {
+    megabytes = megabytes + 1;
+  }
+  var crumbs: int64 = 0;
+  while (malloc(1) != 0) {
+    crumbs = crumbs + 1;
+  }
+  var full: bool = malloc(1) == 0 && megabytes > 0;
+  var big: uint64 = 18446744073709551615;
+  var small: int64 = -1234567890123;
+  println("heap full: {full}, then {small} and {big} and {'k'}");
+  print("no line end");
+  println("");
+  return 0;
+}

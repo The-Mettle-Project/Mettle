@@ -1,0 +1,112 @@
+@noinline
+fn pick(x: uint32) -> uint32 {
+  if ((x & 7) == 0) { return x * 3 + 1; }
+  return x >> 1;
+}
+
+@noinline
+fn walk(n: int32) -> uint32 {
+  var acc: uint32 = 0;
+  var i: int32 = 0;
+  while (i < n) {
+    acc = acc * 31 + pick((uint32)i);
+    if (acc == 12345) { acc = 7; }
+    i += 1;
+  }
+  return acc;
+}
+
+fn depth(n: int32) -> int32 {
+  if (n < 2) { return n; }
+  return depth(n - 1) + depth(n - 2);
+}
+
+@noinline
+fn op(code: uint8, a: uint32, b: uint32) -> uint32 {
+  switch (code) {
+    case 0: { return a + b; }
+    case 1: { return a - b; }
+    case 2: { return a ^ b; }
+    case 3: { return a * b; }
+    default: { return a; }
+  }
+}
+
+@noinline
+fn bump(k: uint32) -> uint32 {
+  return k * 5 + 3;
+}
+
+@noinline
+fn odd(n: int32) -> uint32 {
+  var acc: uint32 = 0;
+  var i: int32 = 0;
+  while (i < n) {
+    var v: uint32 = (uint32)((i * 37) % 97);
+    if (v > (uint32)90) { acc += bump(v); }
+    if (v < (uint32)80) {
+      acc = acc + v * 3;
+    } else {
+      acc = (acc ^ v) + bump(acc);
+    }
+    i += 1;
+  }
+  return acc;
+}
+
+@noinline
+fn scan(n: int32, key: uint32) -> uint32 {
+  var i: int32 = 0;
+  while (i < n) {
+    var v: uint32 = (uint32)((i * 53) % 211);
+    if (v == key) {
+      if (i > 50) { return bump(v) + (uint32)i; }
+      switch (i % 13) {
+        case 0: { v = v + 4; }
+        case 1: { v = v - 9; }
+        case 2: { v = v ^ 6; }
+        case 3: { v = v << 3; }
+        case 4: { v = v & 12; }
+        case 5: { v = v | 33; }
+        case 6: { v = 3 - v; }
+        case 7: { v = v + 71; }
+        case 8: { v = v ^ 99; }
+        case 9: { v = v * 7; }
+        case 10: { v = v + 1100; }
+        default: { v = 909; }
+      }
+      return v + bump((uint32)i);
+    }
+    i += 1;
+  }
+  return 77;
+}
+
+@noinline
+fn mostly(n: int32) -> uint32 {
+  var acc: uint32 = 0;
+  var i: int32 = 0;
+  while (i < n) {
+    var v: uint32 = (uint32)((i * 29) % 101);
+    var w: uint32 = 0;
+    if (v > (uint32)95) {
+      w = v + 3;
+    } else {
+      w = (v ^ 5) + (v << 2) - acc;
+    }
+    acc = acc + w;
+    i += 1;
+  }
+  return acc;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var s: uint32 = walk(argc * 300) + odd(argc * 200) + mostly(argc * 150);
+  for t in 0..6 { s = s + scan(argc * 120, (uint32)(t * 41)); }
+  var k: int32 = 0;
+  while (k < 400) {
+    s = op((uint8)(k & 3), s, (uint32)k);
+    k += 1;
+  }
+  return (int64)((s + (uint32)depth(argc + 12)) % 251);
+}

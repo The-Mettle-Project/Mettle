@@ -1,0 +1,27 @@
+import "std/io";
+
+fn length_of(text: cstring) -> int32 {
+  var n: int32 = 0;
+  while (text[n] != 0) {
+    n = n + 1;
+  }
+  return n;
+}
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  var status: int32 = argc * 16;
+  var i: int32 = 0;
+  println("argc {argc}");
+  while (i < argc) {
+    var n: int32 = length_of(argv[i]);
+    print("argv[{i}] = \"");
+    print_cstr(argv[i]);
+    println("\" ({n} bytes)");
+    status = status + n;
+    i = i + 1;
+  }
+  if (argv[argc] == 0) {
+    println("argv ends with a null");
+  }
+  return status & 255;
+}

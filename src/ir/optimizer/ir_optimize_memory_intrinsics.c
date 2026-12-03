@@ -1,4 +1,5 @@
 #include "ir_optimize_internal.h"
+#include "codegen/target.h"
 
 static int ir_operand_is_pointerish(const IROperand *operand) {
   return operand &&
@@ -97,8 +98,27 @@ static int ir_try_lower_memcpy_call(IRFunction *function, size_t index,
     lowered.rhs = ir_operand_int(byte_count);
   }
 
+  IROperand result = {0};
+  if (mtlc_target_is_riscv() && call->dest.kind != IR_OPERAND_NONE &&
+      !ir_operand_clone(&call->dest, &result)) {
+    ir_instruction_destroy_storage(&lowered);
+    return 0;
+  }
   ir_instruction_destroy_storage(call);
   *call = lowered;
+  if (result.kind != IR_OPERAND_NONE) {
+    IRInstruction assign = {0};
+    int ok;
+    assign.op = IR_OP_ASSIGN;
+    assign.location = lowered.location;
+    assign.dest = result;
+    ok = ir_operand_clone(&lowered.dest, &assign.lhs) &&
+         ir_function_insert_instruction(function, index + 1, &assign);
+    ir_instruction_destroy_storage(&assign);
+    if (!ok) {
+      return 0;
+    }
+  }
   if (changed) {
     *changed = 1;
   }

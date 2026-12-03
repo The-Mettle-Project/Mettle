@@ -1,0 +1,79 @@
+import "std/io";
+import "std/file";
+
+var g_failed: int32 = 0;
+
+fn check(what: string, ok: bool) {
+  if (ok) {
+    println("ok   {what}");
+  } else {
+    println("FAIL {what}");
+    g_failed = g_failed + 1;
+  }
+}
+
+fn far_offsets(fd: int64) {
+  var far: int64 = (int64)5 * 1024 * 1024 * 1024 + 3;
+  var buf: uint8[8];
+  check("write past 4 GiB", file_write_at(fd, "high".chars, 4, far) == 4);
+  println("size {file_size(fd)}");
+  check("read past 4 GiB", file_read_at(fd, &buf[0], 8, far) == 4);
+  println("bytes {(int32)buf[0]} {(int32)buf[3]}");
+  check("low bytes stay zero", file_read_at(fd, &buf[0], 4, far - 4) == 4);
+  println("before {(int32)buf[0]} {(int32)buf[3]}");
+  check("truncate below 4 GiB", file_truncate(fd, 6000) == 0);
+  println("size {file_size(fd)}");
+}
+
+fn mapped(fd: int64) {
+  var m: FileMap;
+  check("map", file_map(fd, 65540, 10, FILE_MAP_READ | FILE_MAP_WRITE,
+                        &m) == 0);
+  println("map length {m.length}, first byte {(int32)m.data[0]}");
+  m.data[0] = (uint8)77;
+  check("map sync", file_map_sync(&m) == 0);
+  check("unmap", file_unmap(&m) == 0);
+  var b: uint8[1];
+  check("mapped write reached the file",
+        file_read_at(fd, &b[0], 1, 65540) == 1 && (int32)b[0] == 77);
+}
+
+fn main() -> int32 {
+  var fd: int64 = file_open("std_file_a.bin",
+                            FILE_READ | FILE_WRITE | FILE_CREATE
+                            | FILE_TRUNCATE);
+  check("open", fd >= 0);
+  if (fd < 0) {
+    return 100;
+  }
+  check("write", file_write_at(fd, "0123456789".chars, 10, 65540) == 10);
+  println("size {file_size(fd)}");
+  check("sync", file_sync(fd) == 0);
+  check("sync data", file_sync_data(fd) == 0);
+  check("lock", file_lock(fd, FILE_LOCK_EXCLUSIVE, false) == 0);
+  check("unlock", file_unlock(fd) == 0);
+  check("shared lock", file_lock(fd, FILE_LOCK_SHARED, true) == 0);
+  check("unlock", file_unlock(fd) == 0);
+  mapped(fd);
+  far_offsets(fd);
+  check("close", file_close(fd) == 0);
+  check("rename", file_rename("std_file_a.bin", "std_file_b.bin") == 0);
+  check("old name is gone",
+        file_open("std_file_a.bin", FILE_READ) == (int64)(0 - FILE_ENOENT));
+  fd = file_open("std_file_b.bin", FILE_READ);
+  check("new name opens", fd >= 0);
+  println("renamed size {file_size(fd)}");
+  file_close(fd);
+  var other: int64 = file_open("std_file_c.bin", FILE_WRITE | FILE_CREATE);
+  file_close(other);
+  check("rename over a file",
+        file_rename("std_file_b.bin", "std_file_c.bin") == 0);
+  check("rename a missing file fails",
+        file_rename("std_file_b.bin", "std_file_d.bin")
+        == (int64)(0 - FILE_ENOENT));
+  check("remove", file_remove("std_file_c.bin") == 0);
+  check("remove again fails",
+        file_remove("std_file_c.bin") == (int64)(0 - FILE_ENOENT));
+  println("{g_failed} failed");
+  return g_failed;
+}

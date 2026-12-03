@@ -1,0 +1,107 @@
+@noinline fn dirty(k: int32) -> int64 {
+  var junk: int32[96];
+  for i in 0..96 { junk[i] = 1515870810 + i * k; }
+  var s: int64 = 0;
+  for i in 0..96 { s = s * 3 + (int64)junk[i]; }
+  return s;
+}
+
+@noinline fn almost(k: int32) -> int64 {
+  var a: int32[32];
+  for i in 0..28 { a[i] = i + k; }
+  var s: int64 = 0;
+  for i in 0..32 { s = s * 3 + (int64)a[i]; }
+  return s;
+}
+
+@noinline fn part(n: int32) -> int64 {
+  var a: int32[32];
+  for i in 0..n { a[i] = i + 5; }
+  var s: int64 = 0;
+  for i in 0..32 { s = s * 3 + (int64)a[i]; }
+  return s;
+}
+
+@noinline fn full(k: int32) -> int64 {
+  var a: int32[32];
+  for i in 0..32 { a[i] = i * i + k; }
+  var s: int64 = 0;
+  for i in 0..32 { s = s * 3 + (int64)a[i]; }
+  return s;
+}
+
+@noinline fn half(k: int32) -> int64 {
+  var a: int32[32];
+  for i in 0..16 { a[i] = 7 + k; }
+  var s: int64 = 0;
+  for i in 0..32 { s = s * 3 + (int64)a[i]; }
+  return s;
+}
+
+@noinline fn read_first(k: int32) -> int64 {
+  var a: int32[16];
+  var x: int32 = a[k];
+  for i in 0..16 { a[i] = i + 40; }
+  return (int64)(x + a[3]);
+}
+
+@noinline fn sparse(k: int32) -> int64 {
+  var a: int32[16];
+  for i in 0..8 { a[i * 2] = i + k; }
+  var s: int64 = 0;
+  for i in 0..16 { s = s * 5 + (int64)a[i]; }
+  return s;
+}
+
+@noinline fn large(n: int32) -> int64 {
+  var a: uint8[2048];
+  var b: uint8[2048];
+  for i in 0..2048 { a[i] = (uint8)(i * 7); }
+  for i in 0..n { b[i] = (uint8)(i * 3 + 1); }
+  var s: int64 = 0;
+  for i in 0..2048 { s = s * 3 + (int64)a[i] + (int64)b[i] * 2; }
+  return s;
+}
+
+@noinline fn clear(k: int32) -> int64 {
+  var a: uint8[64];
+  for i in 0..64 { a[i] = (uint8)(255 - i + k); }
+  for i in 8..40 { a[i] = 0; }
+  var s: int64 = 0;
+  for i in 0..64 { s = s * 3 + (int64)a[i]; }
+  for i in 0..64 { a[i] = (uint8)(200 - i + k); }
+  for i in 3..35 { a[i] = 0; }
+  for i in 0..64 { s = s * 3 + (int64)a[i]; }
+  for i in 0..64 { a[i] = (uint8)(100 + i + k); }
+  for i in 16..22 { a[i] = 0; }
+  for i in 0..64 { s = s * 3 + (int64)a[i]; }
+  return s;
+}
+
+@noinline fn words(k: int32) -> int64 {
+  var a: int16[40];
+  for i in 0..40 { a[i] = (int16)(i * 100 + k); }
+  for i in 4..36 { a[i] = 0; }
+  var s: int64 = 0;
+  for i in 0..40 { s = s * 3 + (int64)a[i]; }
+  return s;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var h: int64 = 0;
+  h = h * 31 + part(19 + argc);
+  h = h * 31 + part(argc - 1);
+  h = h * 31 + full(argc);
+  h = h * 31 + half(argc);
+  h = h * 31 + dirty(argc);
+  h = h * 31 + read_first(argc + 4);
+  h = h * 31 + dirty(argc + 1);
+  h = h * 31 + almost(argc);
+  h = h * 31 + dirty(argc + 2);
+  h = h * 31 + half(argc + 1);
+  h = h * 31 + sparse(argc);
+  h = h * 31 + large(999 + argc);
+  h = h * 31 + clear(argc);
+  h = h * 31 + words(argc);
+  return ((h % 251) + 251) % 251;
+}

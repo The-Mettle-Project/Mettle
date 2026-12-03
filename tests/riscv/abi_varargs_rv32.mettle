@@ -1,0 +1,66 @@
+import "std/io";
+
+var g_r: uint32[8];
+var g_s: uint32[6];
+
+@naked fn snap() -> int32 {
+  asm {
+    la t0, g_r
+    sw a0, 0(t0)
+    sw a1, 4(t0)
+    sw a2, 8(t0)
+    sw a3, 12(t0)
+    sw a4, 16(t0)
+    sw a5, 20(t0)
+    sw a6, 24(t0)
+    sw a7, 28(t0)
+    la t0, g_s
+    lw t1, 0(sp)
+    sw t1, 0(t0)
+    lw t1, 4(sp)
+    sw t1, 4(t0)
+    lw t1, 8(sp)
+    sw t1, 8(t0)
+    lw t1, 12(sp)
+    sw t1, 12(t0)
+    lw t1, 16(sp)
+    sw t1, 16(t0)
+    lw t1, 20(sp)
+    sw t1, 20(t0)
+    li a0, 0
+    ret
+  }
+}
+
+extern fn fixed_pair(n: int32, x: int64) -> int32 = "snap";
+extern fn one(n: int32, ..) -> int32 = "snap";
+extern fn two(n: int32, m: int32, ..) -> int32 = "snap";
+extern fn fixed_split(a: int32, b: int32, c: int32, d: int32, e: int32,
+                      f: int32, g: int32, x: int64) -> int32 = "snap";
+extern fn seven(a: int32, b: int32, c: int32, d: int32, e: int32,
+                f: int32, g: int32, ..) -> int32 = "snap";
+extern fn eight(a: int32, b: int32, c: int32, d: int32, e: int32,
+                f: int32, g: int32, h: int32, ..) -> int32 = "snap";
+
+fn main() -> int32 {
+  fixed_pair(1, 0xB0000000A);
+  println("fixed_pair a0={g_r[0]} a1={g_r[1]} a2={g_r[2]}");
+  one(1, (int64)0xB0000000A);
+  println("skip_one a0={g_r[0]} a2={g_r[2]} a3={g_r[3]}");
+  two(1, 2, (int64)0xD0000000C);
+  println("no_skip a0={g_r[0]} a1={g_r[1]} a2={g_r[2]} a3={g_r[3]}");
+  one(3, 1.5, (int32)9, (int64)0xF0000000E);
+  println("mixed a0={g_r[0]} a2={g_r[2]} a3={g_r[3]} a4={g_r[4]} a6={g_r[6]} a7={g_r[7]}");
+  one(4, (int64)0xB0000000A, (int64)0xD0000000C, (int64)0xF0000000E,
+      (int64)0x1100000010);
+  println("four_pairs a2={g_r[2]} a3={g_r[3]} a4={g_r[4]} a5={g_r[5]} a6={g_r[6]} a7={g_r[7]} sp0={g_s[0]} sp4={g_s[1]}");
+  fixed_split(1, 2, 3, 4, 5, 6, 7, 0xB0000000A);
+  println("fixed_split a6={g_r[6]} a7={g_r[7]} sp0={g_s[0]}");
+  seven(1, 2, 3, 4, 5, 6, 7, (int64)0xD0000000C);
+  println("no_pair_left a6={g_r[6]} sp0={g_s[0]} sp4={g_s[1]}");
+  seven(1, 2, 3, 4, 5, 6, 7, (int32)8, 2.25);
+  println("last_word a7={g_r[7]} sp0={g_s[0]} sp4={g_s[1]}");
+  eight(1, 2, 3, 4, 5, 6, 7, 8, (int32)9, (int64)0xF0000000E, 1.5);
+  println("stack_aligned a7={g_r[7]} sp0={g_s[0]} sp8={g_s[2]} sp12={g_s[3]} sp16={g_s[4]} sp20={g_s[5]}");
+  return 0;
+}

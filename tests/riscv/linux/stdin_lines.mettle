@@ -1,0 +1,23 @@
+import "std/io";
+
+fn main() -> int32 {
+  var buf: uint8[128];
+  var lines: int32 = 0;
+  var sum: int64 = 0;
+  while (true) {
+    buf[0] = (uint8)0;
+    if (fgets((cstring)&buf[0], 128, get_stdin()) == 0) {
+      break;
+    }
+    var n: int32 = 0;
+    while (buf[n] != (uint8)0) {
+      sum = sum * 31 + (int64)buf[n];
+      n = n + 1;
+    }
+    lines = lines + 1;
+    print("{lines}: ");
+    print_cstr((cstring)&buf[0]);
+  }
+  println("read {lines} lines, checksum {sum & 0xFFFFFF}");
+  return lines;
+}

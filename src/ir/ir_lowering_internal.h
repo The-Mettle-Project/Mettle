@@ -509,6 +509,11 @@ void ir_load_apply_float_type(IRInstruction *load, Type *loaded_type);
 
 void ir_load_apply_unsigned(IRInstruction *load, Type *loaded_type);
 
+void ir_load_apply_pointer_unsigned(IRInstruction *load,
+                                    const Type *loaded_type);
+
+void ir_access_set_pointer_width(IRInstruction *access);
+
 int ir_expression_float_bits(IRLoweringContext *context,
                                     ASTNode *expression);
 

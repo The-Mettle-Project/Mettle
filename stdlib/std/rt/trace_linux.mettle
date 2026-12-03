@@ -1,0 +1,167 @@
+import "std/rt/linux";
+
+var g_mtrace_buffer: uint8[65536];
+var g_mtrace_used: int64 = 0;
+var g_mtrace_fd: int64 = -1;
+var g_mtrace_depth: int64 = 0;
+var g_mtrace_written: int64 = 0;
+var g_mtrace_dropped: int64 = 0;
+var g_mtrace_limit: int64 = 0;
+var g_mtrace_stopped: int32 = 0;
+var g_mtrace_busy: int32 = 0;
+
+fn mtrace_open() {
+  if (g_mtrace_fd >= (int64)0 || g_mtrace_stopped != 0) {
+    return;
+  }
+  var path: cstring = mettle_linux_getenv("METTLE_TRACE");
+  if (path == 0 || ((uint8*)path)[0] == (uint8)0) {
+    path = "mettle-trace.txt";
+  }
+  var fp: cstring = mettle_linux_fopen(path, "wb");
+  if (fp == 0) {
+    g_mtrace_stopped = 1;
+    return;
+  }
+  g_mtrace_fd = *((int64*)fp);
+}
+
+fn mtrace_write_out() {
+  mtrace_open();
+  if (g_mtrace_fd >= (int64)0 && g_mtrace_used > (int64)0) {
+    mettle_linux_write_all(g_mtrace_fd, &g_mtrace_buffer[0], g_mtrace_used);
+  }
+  g_mtrace_used = 0;
+}
+
+fn mtrace_byte(c: uint8) {
+  if (g_mtrace_used >= (int64)65536) {
+    mtrace_write_out();
+  }
+  g_mtrace_buffer[g_mtrace_used] = c;
+  g_mtrace_used = g_mtrace_used + 1;
+}
+
+fn mtrace_text(text: cstring) {
+  if (text == 0) {
+    return;
+  }
+  var bytes: uint8* = (uint8*)text;
+  var i: int64 = 0;
+  while (bytes[i] != (uint8)0 && i < (int64)511) {
+    var c: uint8 = bytes[i];
+    if (c == (uint8)124 || c == (uint8)10 || c == (uint8)13) {
+      c = (uint8)32;
+    }
+    mtrace_byte(c);
+    i = i + 1;
+  }
+}
+
+fn mtrace_number(value: int64) {
+  var digits: uint8[24];
+  var count: int64 = 0;
+  var magnitude: uint64 = (uint64)value;
+  if (value < (int64)0) {
+    mtrace_byte((uint8)45);
+    magnitude = (uint64)0 - (uint64)value;
+  }
+  if (magnitude == (uint64)0) {
+    mtrace_byte((uint8)48);
+    return;
+  }
+  while (magnitude > (uint64)0) {
+    digits[count] = (uint8)((uint64)48 + magnitude % (uint64)10);
+    magnitude = magnitude / (uint64)10;
+    count = count + 1;
+  }
+  while (count > (int64)0) {
+    count = count - 1;
+    mtrace_byte(digits[count]);
+  }
+}
+
+fn mtrace_limit() -> int64 {
+  if (g_mtrace_limit == (int64)0) {
+    var text: cstring = mettle_linux_getenv("METTLE_TRACE_MAX");
+    var parsed: int64 = 0;
+    if (text != 0) {
+      var bytes: uint8* = (uint8*)text;
+      var i: int64 = 0;
+      while (bytes[i] >= (uint8)48 && bytes[i] <= (uint8)57) {
+        parsed = parsed * (int64)10 + (int64)(bytes[i] - (uint8)48);
+        i = i + 1;
+      }
+    }
+    g_mtrace_limit = (int64)200000;
+    if (parsed > (int64)0) {
+      g_mtrace_limit = parsed;
+    }
+  }
+  return g_mtrace_limit;
+}
+
+fn mtrace_event(kind: cstring, name: cstring, file: cstring, line: int64,
+                column: int64, value: int64) {
+  if (g_mtrace_stopped != 0) {
+    return;
+  }
+  if (g_mtrace_written >= mtrace_limit()) {
+    g_mtrace_dropped = g_mtrace_dropped + 1;
+    return;
+  }
+  g_mtrace_written = g_mtrace_written + 1;
+  mtrace_text(kind);
+  mtrace_byte((uint8)124);
+  mtrace_text(name);
+  mtrace_byte((uint8)124);
+  mtrace_text(file);
+  mtrace_byte((uint8)124);
+  mtrace_number(line);
+  mtrace_byte((uint8)124);
+  mtrace_number(column);
+  mtrace_byte((uint8)124);
+  mtrace_number(value);
+  mtrace_byte((uint8)10);
+}
+
+export fn mettle_trace_event(kind: cstring, name: cstring, file: cstring,
+                             line: int64, column: int64, value: int64) {
+  if (g_mtrace_busy != 0) {
+    return;
+  }
+  g_mtrace_busy = 1;
+  mtrace_event(kind, name, file, line, column, value);
+  g_mtrace_busy = 0;
+}
+
+export fn mettle_trace_enter(name: cstring, file: cstring, line: int64,
+                             column: int64) {
+  if (g_mtrace_busy != 0) {
+    return;
+  }
+  g_mtrace_depth = g_mtrace_depth + 1;
+  mettle_trace_event("call", name, file, line, column, g_mtrace_depth);
+}
+
+export fn mettle_trace_leave() {
+  if (g_mtrace_busy == 0 && g_mtrace_depth > (int64)0) {
+    g_mtrace_depth = g_mtrace_depth - 1;
+  }
+}
+
+export fn mettle_trace_flush() {
+  if (g_mtrace_busy != 0) {
+    return;
+  }
+  g_mtrace_busy = 1;
+  if (g_mtrace_dropped > (int64)0) {
+    var dropped: int64 = g_mtrace_dropped;
+    g_mtrace_dropped = 0;
+    g_mtrace_written = 0;
+    mtrace_event("dropped", "trace", "", (int64)0, (int64)0, dropped);
+    g_mtrace_written = mtrace_limit();
+  }
+  mtrace_write_out();
+  g_mtrace_busy = 0;
+}

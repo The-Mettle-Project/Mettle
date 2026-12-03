@@ -1,0 +1,43 @@
+import "std/io";
+import "std/bench";
+
+fn work(n: int64, seed: int64) -> int64 {
+  var acc: int64 = seed;
+  var i: int64 = 0;
+  while (i < n) {
+    acc = acc * 6364136223846793005 + 1442695040888963407 + i;
+    i = i + 1;
+  }
+  return acc;
+}
+
+fn main() -> int32 {
+  var first: int64 = bench_time_us();
+  var now: int64 = first;
+  var backwards: int32 = 0;
+  var rounds: int32 = 0;
+  var sink: int64 = 0;
+  while (now == first && rounds < 2000) {
+    sink = sink + work(20000, (int64)rounds);
+    var next: int64 = bench_time_us();
+    if (next < now) {
+      backwards = backwards + 1;
+    }
+    now = next;
+    rounds = rounds + 1;
+  }
+  if (backwards == 0) {
+    println("the clock never ran backwards");
+  } else {
+    println("the clock ran backwards");
+  }
+  if (now > first) {
+    println("the clock moved");
+  } else {
+    println("the clock stood still");
+  }
+  if (sink == 0 && rounds == 0) {
+    return 1;
+  }
+  return 0;
+}

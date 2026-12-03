@@ -1,0 +1,701 @@
+struct R3 {
+  a: uint8;
+  b: uint8;
+  c: uint8;
+}
+
+struct R5 {
+  a: uint8;
+  b: int8;
+  c: bool;
+  d: uint8;
+  e: int8;
+}
+
+struct R6 {
+  a: uint16;
+  b: int16;
+  c: uint16;
+}
+
+struct R7 {
+  a: uint8;
+  b: int8;
+  c: uint8;
+  d: uint8;
+  e: int8;
+  f: bool;
+  g: uint8;
+}
+
+struct I5 {
+  a: int32;
+  b: uint8;
+}
+
+var g5: uint8[5] = [200, 221, 242, 7, 28];
+
+@noinline fn mix(h: uint64, v: int64) -> uint64 {
+  return (h ^ (uint64)v) * 1099511628211;
+}
+
+fn bv(b: bool) -> int64 {
+  if (b) {
+    return 1;
+  }
+  return 0;
+}
+
+@noinline fn take(h0: uint64, xs: uint8[7]) -> uint64 {
+  var h: uint64 = h0;
+  for i in 0..7 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn make() -> uint8[7] { return [183, 204, 225, 246, 11, 32, 53]; }
+@noinline fn trec(h0: uint64, r: R7) -> uint64 {
+  var h: uint64 = h0;
+  h = mix(h, (int64)r.a);
+  h = mix(h, (int64)r.b);
+  h = mix(h, (int64)r.c);
+  h = mix(h, (int64)r.d);
+  h = mix(h, (int64)r.e);
+  h = mix(h, bv(r.f));
+  h = mix(h, (int64)r.g);
+  return h;
+}
+
+@noinline fn mrec() -> R7 {
+  return { a: 192, b: 85, c: 234, d: 255, e: -108, f: true, g: 62 };
+}
+
+@noinline fn c1() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[1] = [66];
+  for i in 0..1 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c2() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[2] = [87, 108];
+  for i in 0..2 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c3() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[3] = [129, 150, 171];
+  for i in 0..3 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c4() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[4] = [192, 213, 234, 255];
+  for i in 0..4 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c5() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[5] = [20, 41, 62, 83, 104];
+  for i in 0..5 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c6() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[6] = [125, 146, 167, 188, 209, 230];
+  for i in 0..6 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c7() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[7] = [251, 16, 37, 58, 79, 100, 121];
+  for i in 0..7 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c8() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[8] = [142, 163, 184, 205, 226, 247, 12, 33];
+  for i in 0..8 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c9() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[9] = [54, 75, 96, 117, 138, 159, 180, 201, 222];
+  for i in 0..9 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c10() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[10] = [243, 8, 29, 50, 71, 92, 113, 134, 155, 176];
+  for i in 0..10 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c11() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[11] = [197, 218, 239, 4, 25, 46, 67, 88, 109, 130, 151];
+  for i in 0..11 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c12() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[12] = [172, 193, 214, 235, 0, 21, 42, 63, 84, 105, 126, 147];
+  for i in 0..12 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c13() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[13] = [168, 189, 210, 231, 252, 17, 38, 59, 80, 101, 122, 143,
+                       164];
+  for i in 0..13 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c14() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[14] = [185, 206, 227, 248, 13, 34, 55, 76, 97, 118, 139, 160,
+                       181, 202];
+  for i in 0..14 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c15() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[15] = [223, 244, 9, 30, 51, 72, 93, 114, 135, 156, 177, 198,
+                       219, 240, 5];
+  for i in 0..15 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c16() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[16] = [26, 47, 68, 89, 110, 131, 152, 173, 194, 215, 236, 1, 22,
+                       43, 64, 85];
+  for i in 0..16 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c17() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[17] = [106, 127, 148, 169, 190, 211, 232, 253, 18, 39, 60, 81,
+                       102, 123, 144, 165, 186];
+  for i in 0..17 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c18() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[18] = [207, 228, 249, 14, 35, 56, 77, 98, 119, 140, 161, 182,
+                       203, 224, 245, 10, 31, 52];
+  for i in 0..18 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c19() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[19] = [73, 94, 115, 136, 157, 178, 199, 220, 241, 6, 27, 48, 69,
+                       90, 111, 132, 153, 174, 195];
+  for i in 0..19 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c20() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[20] = [216, 237, 2, 23, 44, 65, 86, 107, 128, 149, 170, 191,
+                       212, 233, 254, 19, 40, 61, 82, 103];
+  for i in 0..20 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c21() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[21] = [124, 145, 166, 187, 208, 229, 250, 15, 36, 57, 78, 99,
+                       120, 141, 162, 183, 204, 225, 246, 11, 32];
+  for i in 0..21 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c22() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[22] = [53, 74, 95, 116, 137, 158, 179, 200, 221, 242, 7, 28, 49,
+                       70, 91, 112, 133, 154, 175, 196, 217, 238];
+  for i in 0..22 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c23() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[23] = [3, 24, 45, 66, 87, 108, 129, 150, 171, 192, 213, 234,
+                       255, 20, 41, 62, 83, 104, 125, 146, 167, 188, 209];
+  for i in 0..23 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c24() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[24] = [230, 251, 16, 37, 58, 79, 100, 121, 142, 163, 184, 205,
+                       226, 247, 12, 33, 54, 75, 96, 117, 138, 159, 180, 201];
+  for i in 0..24 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c25() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: bool[3] = [true, true, false];
+  for i in 0..3 {
+    h = mix(h, bv(xs[i]));
+  }
+  return h;
+}
+
+@noinline fn c26() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: bool[5] = [true, true, false, true, true];
+  for i in 0..5 {
+    h = mix(h, bv(xs[i]));
+  }
+  return h;
+}
+
+@noinline fn c27() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: bool[6] = [false, true, true, false, true, true];
+  for i in 0..6 {
+    h = mix(h, bv(xs[i]));
+  }
+  return h;
+}
+
+@noinline fn c28() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: bool[7] = [false, true, true, false, true, true, false];
+  for i in 0..7 {
+    h = mix(h, bv(xs[i]));
+  }
+  return h;
+}
+
+@noinline fn c29() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: bool[9] = [true, true, false, true, true, false, true, true, false];
+  for i in 0..9 {
+    h = mix(h, bv(xs[i]));
+  }
+  return h;
+}
+
+@noinline fn c30() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: bool[11] = [true, true, false, true, true, false, true, true, false,
+                      true, true];
+  for i in 0..11 {
+    h = mix(h, bv(xs[i]));
+  }
+  return h;
+}
+
+@noinline fn c31() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: bool[13] = [false, true, true, false, true, true, false, true, true,
+                      false, true, true, false];
+  for i in 0..13 {
+    h = mix(h, bv(xs[i]));
+  }
+  return h;
+}
+
+@noinline fn c32() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: int16[3] = [-31412, 353, 32118];
+  for i in 0..3 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c33() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: int16[5] = [-1653, 30112, -3659, 28106, -5665];
+  for i in 0..5 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c34() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: int16[7] = [26100, -7671, 24094, -9677, 22088, -11683, 20082];
+  for i in 0..7 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c35() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: R3[1] = [{ a: 135, b: 156, c: 177 }];
+  for i in 0..1 {
+    h = mix(h, (int64)xs[i].a);
+    h = mix(h, (int64)xs[i].b);
+    h = mix(h, (int64)xs[i].c);
+  }
+  return h;
+}
+
+@noinline fn c36() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: R3[2] = [{ a: 198, b: 219, c: 240 }, { a: 5, b: 26, c: 47 }];
+  for i in 0..2 {
+    h = mix(h, (int64)xs[i].a);
+    h = mix(h, (int64)xs[i].b);
+    h = mix(h, (int64)xs[i].c);
+  }
+  return h;
+}
+
+@noinline fn c37() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: R3[3] = [{ a: 68, b: 89, c: 110 }, { a: 131, b: 152, c: 173 },
+                   { a: 194, b: 215, c: 236 }];
+  for i in 0..3 {
+    h = mix(h, (int64)xs[i].a);
+    h = mix(h, (int64)xs[i].b);
+    h = mix(h, (int64)xs[i].c);
+  }
+  return h;
+}
+
+@noinline fn c38() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: R5[1] = [{ a: 1, b: -106, c: false, d: 64, e: -43 }];
+  for i in 0..1 {
+    h = mix(h, (int64)xs[i].a);
+    h = mix(h, (int64)xs[i].b);
+    h = mix(h, bv(xs[i].c));
+    h = mix(h, (int64)xs[i].d);
+    h = mix(h, (int64)xs[i].e);
+  }
+  return h;
+}
+
+@noinline fn c39() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: R5[2] = [{ a: 106, b: -1, c: true, d: 169, e: 62 }, { a: 211, b: 104,
+    c: true, d: 18,
+    e: -89 }];
+  for i in 0..2 {
+    h = mix(h, (int64)xs[i].a);
+    h = mix(h, (int64)xs[i].b);
+    h = mix(h, bv(xs[i].c));
+    h = mix(h, (int64)xs[i].d);
+    h = mix(h, (int64)xs[i].e);
+  }
+  return h;
+}
+
+@noinline fn c40() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: R6[1] = [{ a: 18748, b: 17745, c: 16742 }];
+  for i in 0..1 {
+    h = mix(h, (int64)xs[i].a);
+    h = mix(h, (int64)xs[i].b);
+    h = mix(h, (int64)xs[i].c);
+  }
+  return h;
+}
+
+@noinline fn c41() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: R6[2] = [{ a: 48507, b: -18032, c: 46501 }, { a: 12730, b: 11727,
+    c: 10724 }];
+  for i in 0..2 {
+    h = mix(h, (int64)xs[i].a);
+    h = mix(h, (int64)xs[i].b);
+    h = mix(h, (int64)xs[i].c);
+  }
+  return h;
+}
+
+@noinline fn c42() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: R7[1] = [{ a: 249, b: -114, c: 35, d: 56, e: -51, f: false, g: 119 }];
+  for i in 0..1 {
+    h = mix(h, (int64)xs[i].a);
+    h = mix(h, (int64)xs[i].b);
+    h = mix(h, (int64)xs[i].c);
+    h = mix(h, (int64)xs[i].d);
+    h = mix(h, (int64)xs[i].e);
+    h = mix(h, bv(xs[i].f));
+    h = mix(h, (int64)xs[i].g);
+  }
+  return h;
+}
+
+@noinline fn c43() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: R7[2] = [{ a: 140, b: 33, c: 182, d: 203, e: 96, f: true, g: 10 },
+                   { a: 31, b: -76, c: 73, d: 94, e: -13, f: true, g: 157 }];
+  for i in 0..2 {
+    h = mix(h, (int64)xs[i].a);
+    h = mix(h, (int64)xs[i].b);
+    h = mix(h, (int64)xs[i].c);
+    h = mix(h, (int64)xs[i].d);
+    h = mix(h, (int64)xs[i].e);
+    h = mix(h, bv(xs[i].f));
+    h = mix(h, (int64)xs[i].g);
+  }
+  return h;
+}
+
+@noinline fn c44() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: I5[1] = [{ a: 625857458, b: 199 }];
+  for i in 0..1 {
+    h = mix(h, (int64)xs[i].a);
+    h = mix(h, (int64)xs[i].b);
+  }
+  return h;
+}
+
+@noinline fn c45() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: I5[2] = [{ a: 602065884, b: 241 }, { a: 578274310, b: 27 }];
+  for i in 0..2 {
+    h = mix(h, (int64)xs[i].a);
+    h = mix(h, (int64)xs[i].b);
+  }
+  return h;
+}
+
+@noinline fn c46() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  const xs: uint8[7] = [48, 69, 90, 111, 132, 153, 174];
+  for i in 0..7 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c47() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[7] = [195, 216, 237, 2, 23, 44, 65];
+  var ys: uint8[7] = xs;
+  xs[0] = 86;
+  for i in 0..7 {
+    h = mix(h, (int64)ys[i]);
+  }
+  for i in 0..7 {
+    h = mix(h, (int64)xs[i]);
+  }
+  return h;
+}
+
+@noinline fn c48() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[7] = [107, 128, 149, 170, 191, 212, 233];
+  var ys: uint8[7];
+  ys = xs;
+  for i in 0..7 {
+    h = mix(h, (int64)ys[i]);
+  }
+  return h;
+}
+
+@noinline fn c49() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var ys: uint8[7];
+  ys = [254, 19, 40, 61, 82, 103, 124];
+  for i in 0..7 {
+    h = mix(h, (int64)ys[i]);
+  }
+  return h;
+}
+
+@noinline fn c50() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var xs: uint8[7] = [145, 166, 187, 208, 229, 250, 15];
+  h = take(h, xs);
+  h = take(h, [36, 57, 78, 99, 120, 141, 162]);
+  return h;
+}
+
+@noinline fn c51() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var ys: uint8[7] = make();
+  for i in 0..7 {
+    h = mix(h, (int64)ys[i]);
+  }
+  return h;
+}
+
+@noinline fn c52() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var ns: uint8[2][3] = [[74, 95, 116], [137, 158, 179]];
+  for j in 0..2 {
+    for i in 0..3 {
+      h = mix(h, (int64)ns[j][i]);
+    }
+  }
+  return h;
+}
+
+@noinline fn c53() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  for i in 0..5 {
+    h = mix(h, (int64)g5[i]);
+  }
+  g5 = [49, 70, 91, 112, 133];
+  for i in 0..5 {
+    h = mix(h, (int64)g5[i]);
+  }
+  return h;
+}
+
+@noinline fn c54() -> uint64 {
+  var h: uint64 = 14695981039346656037;
+  var r: R7 = { a: 154, b: 47, c: 196, d: 217, e: 110, f: false, g: 24 };
+  var q: R7 = r;
+  r = { a: 45, b: -62, c: 87, d: 108, e: 1, f: true, g: 171 };
+  h = mix(h, (int64)q.a);
+  h = mix(h, (int64)q.b);
+  h = mix(h, (int64)q.c);
+  h = mix(h, (int64)q.d);
+  h = mix(h, (int64)q.e);
+  h = mix(h, bv(q.f));
+  h = mix(h, (int64)q.g);
+  h = mix(h, (int64)r.a);
+  h = mix(h, (int64)r.b);
+  h = mix(h, (int64)r.c);
+  h = mix(h, (int64)r.d);
+  h = mix(h, (int64)r.e);
+  h = mix(h, bv(r.f));
+  h = mix(h, (int64)r.g);
+  h = trec(h, q);
+  q = mrec();
+  h = mix(h, (int64)q.a);
+  h = mix(h, (int64)q.b);
+  h = mix(h, (int64)q.c);
+  h = mix(h, (int64)q.d);
+  h = mix(h, (int64)q.e);
+  h = mix(h, bv(q.f));
+  h = mix(h, (int64)q.g);
+  return h;
+}
+
+fn main() -> int32 {
+  if (c1() != 12638225683462629381) { return 1; }
+  if (c2() != 664379934198333550) { return 2; }
+  if (c3() != 2584294444272233439) { return 3; }
+  if (c4() != 1466467876390345817) { return 4; }
+  if (c5() != 17066754847340156915) { return 5; }
+  if (c6() != 6883463764102622078) { return 6; }
+  if (c7() != 4267252515095043721) { return 7; }
+  if (c8() != 362687093058921405) { return 8; }
+  if (c9() != 18387233911444985769) { return 9; }
+  if (c10() != 10176974810348535502) { return 10; }
+  if (c11() != 10966820560857868579) { return 11; }
+  if (c12() != 12775684797681657505) { return 12; }
+  if (c13() != 16964769369697264543) { return 13; }
+  if (c14() != 3265704738775303918) { return 14; }
+  if (c15() != 14908955813993760973) { return 15; }
+  if (c16() != 2812484821191723269) { return 16; }
+  if (c17() != 3181377394564897293) { return 17; }
+  if (c18() != 4611992680313250718) { return 18; }
+  if (c19() != 14059411267072179879) { return 19; }
+  if (c20() != 13662501989760632297) { return 20; }
+  if (c21() != 16689955695126594331) { return 21; }
+  if (c22() != 18246471529188448942) { return 22; }
+  if (c23() != 9799476583788539649) { return 23; }
+  if (c24() != 13711901771208629261) { return 24; }
+  if (c25() != 15034982687274832949) { return 25; }
+  if (c26() != 8648234782986033671) { return 26; }
+  if (c27() != 7722935416881471989) { return 27; }
+  if (c28() != 11456458215265399631) { return 28; }
+  if (c29() != 11026885417035957877) { return 29; }
+  if (c30() != 16866442702274094663) { return 30; }
+  if (c31() != 7714333671792299839) { return 31; }
+  if (c32() != 10180117424691633432) { return 32; }
+  if (c33() != 15844975224885464058) { return 33; }
+  if (c34() != 11529692339042776296) { return 34; }
+  if (c35() != 1586826291531914477) { return 35; }
+  if (c36() != 7787074297575034374) { return 36; }
+  if (c37() != 13872365582925296451) { return 37; }
+  if (c38() != 1755434667018466705) { return 38; }
+  if (c39() != 14188331476888658607) { return 39; }
+  if (c40() != 12151806306346404904) { return 40; }
+  if (c41() != 2765547198756903338) { return 41; }
+  if (c42() != 16209095525108835269) { return 42; }
+  if (c43() != 1692008858254321403) { return 43; }
+  if (c44() != 8098604231825619798) { return 44; }
+  if (c45() != 15427817858653577481) { return 45; }
+  if (c46() != 12868710835704458268) { return 46; }
+  if (c47() != 2767097024129807290) { return 47; }
+  if (c48() != 2474285534334322553) { return 48; }
+  if (c49() != 14344470755511231774) { return 49; }
+  if (c50() != 10186845982654441166) { return 50; }
+  if (c51() != 1496632758872093101) { return 51; }
+  if (c52() != 16913552364917627374) { return 52; }
+  if (c53() != 2720651555794304710) { return 53; }
+  if (c54() != 16429864101119282009) { return 54; }
+  return 0;
+}

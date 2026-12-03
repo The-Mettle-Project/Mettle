@@ -1,0 +1,91 @@
+@noinline fn digits(p: uint8*) -> uint32 {
+  var v: uint32 = 0;
+  while (*p >= 48 && *p <= 57) {
+    v = v * 10 + ((uint32)*p - 48);
+    p = p + 1;
+  }
+  return v;
+}
+
+@noinline fn classify(c: int32) -> int32 {
+  var r: int32 = 0;
+  if (c >= 97 && c <= 122) { r += 1; }
+  if (c >= 65 && c <= 90) { r += 2; }
+  if (c >= 48 && c <= 57) { r += 4; }
+  if (c >= -5 && c <= 5) { r += 8; }
+  if (c > 10 && c < 20) { r += 16; }
+  if (c >= 0 && c < 256) { r += 32; }
+  return r;
+}
+
+@noinline fn unsigned_range(u: uint32) -> int32 {
+  var r: int32 = 0;
+  if (u >= 10 && u <= 4000000000) { r += 1; }
+  if (u >= 1 && u <= 1) { r += 2; }
+  if (u > 4294967000 && u < 4294967290) { r += 4; }
+  return r;
+}
+
+@noinline fn two_values(a: int32, b: int32) -> int32 {
+  var r: int32 = 0;
+  if (a >= 10 && b <= 20) { r += 1; }
+  if (a >= 30 && a >= 40) { r += 2; }
+  if (a <= 5 && a <= 3) { r += 4; }
+  if (a >= 50 && a <= 40) { r += 8; }
+  return r;
+}
+
+@noinline fn clamp_index(i: int64, n: int32) -> int32 {
+  var s: int32 = 0;
+  for k in 0..n {
+    var j: int64 = i + (int64)k * 3 - 9;
+    if (j >= 0 && j < 16) {
+      s += (int32)j + 1;
+    } else {
+      s -= 1;
+    }
+  }
+  return s;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var text: uint8[16];
+  var h: int64 = 0;
+  text[0] = 52;
+  text[1] = 48;
+  text[2] = 57;
+  text[3] = 55;
+  text[4] = 58;
+  text[5] = 49;
+  text[6] = 47;
+  text[7] = 51;
+  text[8] = 0;
+  text[9] = 57;
+  text[10] = 57;
+  text[11] = 255;
+  h = h * 31 + (int64)digits(&text[0]);
+  h = h * 31 + (int64)digits(&text[4]) + (int64)digits(&text[5]) * 3;
+  h = h * 31 + (int64)digits(&text[7]) + (int64)digits(&text[9]) * 5 +
+      (int64)digits(&text[11]);
+  for c in -12..130 {
+    h = (h * 31 + (int64)classify(c) + (int64)two_values(c, 140 - c
+                                                         * 2)) % 1000000007;
+  }
+  h = h * 31 + (int64)classify(255) + (int64)classify(256) * 3 +
+      (int64)classify(-2147483647) * 5;
+  h = h * 31 + (int64)classify(2147483647) + (int64)classify(1000000) * 7;
+  h = h * 31 + (int64)unsigned_range(9) + (int64)unsigned_range(10) * 3 +
+      (int64)unsigned_range(4000000000) * 5;
+  h = h * 31 + (int64)unsigned_range(4000000001) +
+      (int64)unsigned_range(1) * 7 + (int64)unsigned_range(0) * 11;
+  h = h * 31 + (int64)unsigned_range(4294967000) +
+      (int64)unsigned_range(4294967001) * 3 +
+      (int64)unsigned_range(4294967289) * 5 +
+      (int64)unsigned_range(4294967290) * 7;
+  for i in -4..24 {
+    h = (h * 31 + (int64)clamp_index((int64)i, argc + 5)) % 1000000007;
+  }
+  h = h * 31 + (int64)clamp_index(4294967296,
+                                  6) + (int64)clamp_index(-4294967296, 6);
+  return ((h % 251) + 251) % 251;
+}

@@ -1,0 +1,124 @@
+import "std/io";
+import "std/socket";
+import "std/socket_os";
+import "std/netaddr";
+import "std/dns";
+import "std/net_posix";
+
+fn listener(a: NetAddr*) -> int64 {
+  match (tcp_listen(a, 4)) {
+    case Ok(fd): {
+      return fd;
+    }
+    case Err(e): {
+      return -1;
+    }
+  }
+  return -1;
+}
+
+fn tcp() {
+  var any: NetAddr = net_addr_loopback(NET_IPV4, 0);
+  var server: int64 = listener(&any);
+  println("listen {server >= 0}");
+  var local: NetAddr;
+  sock_local_addr(server, &local);
+  println("bound a port {local.port > 0}");
+  var client: int64 = tcp_connect_addr(&local, 2000);
+  println("connect {client >= 0}");
+  var peer_addr: NetAddr;
+  var peer: int64 = sock_accept(server, &peer_addr);
+  println("accept {peer >= 0} loopback {net_addr_is_loopback(peer_addr)}");
+  println("send {sock_send_all(client, "ping pong".chars, 9)}");
+  var buf: uint8[32];
+  println("recv {sock_recv_exact(peer, &buf[0], 9)} first {(int32)buf[0]}");
+  var ep: int64 = net_epoll_create();
+  var r: int64 = net_epoll_ctl(ep, NET_EPOLL_ADD, client, (uint32)1,
+                               (uint64)77);
+  println("epoll ctl {r}");
+  sock_send(peer, "back".chars, 4);
+  var ev: NetEpollEvent[2];
+  println("epoll wait {net_epoll_wait(ep, &ev[0], 2, 2000)} data {ev[0].data}");
+  var pf: NetPollFd[1];
+  pf[0].fd = client;
+  pf[0].events = NET_POLL_IN;
+  println("poll {sock_poll(&pf[0], 1, 2000)} revents {pf[0].revents}");
+  println("recv {sock_recv(client, &buf[0], 32)}");
+  println("shutdown {sock_shutdown(peer, NET_SHUT_WRITE)}");
+  println("eof {sock_recv(client, &buf[0], 32)}");
+  println("nonblocking {sock_set_nonblocking(peer, true)}");
+  println("would block {sock_recv(peer, &buf[0], 32) == -NET_EAGAIN}");
+  sock_close(ep);
+  sock_close(client);
+  sock_close(peer);
+  sock_close(server);
+  var refused: int64 = tcp_connect_addr(&local, 2000);
+  println("refused {refused} {net_error_text(refused)}");
+}
+
+fn udp() {
+  var a: NetAddr = net_addr_loopback(NET_IPV4, 0);
+  var fd: int64 = sock_open(NET_IPV4, NET_UDP);
+  println("udp bind {sock_bind(fd, &a)}");
+  var local: NetAddr;
+  sock_local_addr(fd, &local);
+  println("sendto {sock_sendto(fd, "datagram".chars, 8, &local)}");
+  var from: NetAddr;
+  var buf: uint8[16];
+  var r: int64 = sock_recvfrom(fd, &buf[0], 16, &from);
+  println("recvfrom {r} same {net_addr_equal(from, local)}");
+  sock_close(fd);
+}
+
+fn names() {
+  var q: uint8[512];
+  var r: int64 = dns_build_query(4660, "example.org", DNS_TYPE_A, &q[0], 512);
+  println("query {r} id {(int32)q[0]} {(int32)q[1]}");
+  println("bad name {dns_build_query(1, "a..b", DNS_TYPE_A, &q[0], 512)}");
+  var out: NetAddr[4];
+  var hosts: string = "# hosts\n10.1.2.3 alpha beta\n::1 alpha\n";
+  var n: int32 = dns_hosts_lookup(hosts, "beta", 80, DNS_WANT_ANY, &out[0], 4);
+  println("hosts {n} port {out[0].port} byte {(int32)out[0].ip[3]}");
+  n = dns_hosts_lookup(hosts, "alpha", 0, DNS_WANT_V6, &out[0], 4);
+  println("hosts v6 {n}");
+  var conf: string = "nameserver 9.9.9.9\nnameserver 1.1.1.1\n";
+  n = dns_parse_resolv_conf(conf, &out[0], 4);
+  println("servers {n} port {out[1].port}");
+  match (net_resolve("localhost", 8080, DNS_WANT_V4, &out[0], 4, 1000)) {
+    case Ok(n): {
+      println("localhost {n} port {out[0].port}");
+    }
+    case Err(e): {
+      println("localhost failed");
+    }
+  }
+  match (net_resolve("192.168.7.9", 1, DNS_WANT_ANY, &out[0], 4, 1000)) {
+    case Ok(n): {
+      println("literal {n} byte {(int32)out[0].ip[3]}");
+    }
+    case Err(e): {
+      println("literal failed");
+    }
+  }
+}
+
+fn posix() {
+  println("posix {AF_INET_POSIX()} {SOCK_STREAM_POSIX()} {SHUT_RDWR_POSIX()}");
+  match (socket_tcp_posix()) {
+    case Ok(fd): {
+      println("posix socket {set_reuseaddr_posix(fd, 1)}");
+      sock_close(fd);
+    }
+    case Err(e): {
+      println("posix socket failed");
+    }
+  }
+}
+
+fn main() -> int32 {
+  tcp();
+  udp();
+  names();
+  posix();
+  return 0;
+}

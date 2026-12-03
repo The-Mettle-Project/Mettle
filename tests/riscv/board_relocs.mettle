@@ -1,0 +1,36 @@
+import "std/io";
+
+fn add(a: int32, b: int32) -> int32 { return a + b; }
+fn sub(a: int32, b: int32) -> int32 { return a - b; }
+fn mul(a: int32, b: int32) -> int32 { return a * b; }
+
+var g_target: int32 = 41;
+var g_target_ptr: int32* = &g_target;
+var g_text_ptr: cstring = "Mettle";
+var g_ops: (fn(int32, int32) -> int32)[3] = [&add, &sub, &mul];
+const FIXED_OPS: (fn(int32, int32) -> int32)[3] = [&add, &sub, &mul];
+
+@noinline fn through(table: (fn(int32, int32) -> int32)*, i: int32) -> int32 {
+  var f: fn(int32, int32) -> int32 = table[i];
+  return f(10, 3);
+}
+
+fn main() -> int32 {
+  println("target {*g_target_ptr}");
+  *g_target_ptr = 42;
+  println("target {g_target}");
+  print("text ");
+  println_cstr(g_text_ptr);
+  println("ops {through(&g_ops[0], 0)} {through(&g_ops[0], 1)} {through(&g_ops[0], 2)}");
+  println("fixed {FIXED_OPS[0](10, 3)} {FIXED_OPS[1](10, 3)} {FIXED_OPS[2](10, 3)}");
+  var first: fn(int32, int32) -> int32 = g_ops[0];
+  g_ops[0] = g_ops[1];
+  g_ops[1] = first;
+  println("swapped {through(&g_ops[0], 0)} {through(&g_ops[0], 1)}");
+  var same: int32 = 0;
+  if (g_target_ptr == &g_target) {
+    same = 1;
+  }
+  println("same {same}");
+  return 0;
+}

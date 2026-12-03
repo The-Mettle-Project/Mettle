@@ -1,0 +1,211 @@
+@noinline fn guarded(p: int32*, d: int32) -> int32 {
+  var y: int32 = 0;
+  if ((int64)p != 0) {
+    y = *p;
+  } else {
+    y = d * 3;
+  }
+  return y + d;
+}
+
+@noinline fn stores(p: int32*, c: int32, v: int32) -> int32 {
+  var y: int32 = 0;
+  if (c > 0) {
+    *p = v;
+    y = v + 1;
+  } else {
+    y = v - 1;
+  }
+  return y * 3 + *p;
+}
+
+@noinline fn reads_other(n: uint32, k: uint32) -> uint32 {
+  if ((n & 1) != 0) {
+    n = n * 3 + k;
+  } else {
+    n = n >> 1;
+  }
+  return n * 7 + k;
+}
+
+@noinline fn one_sided(a: int32, b: int32, c: int32) -> int32 {
+  var t: int32 = 5;
+  var x: int32 = b;
+  if (c > 3) {
+    t = a + 1;
+    x = t * 2;
+  } else {
+    x = b ^ 9;
+  }
+  return t * 100 + x;
+}
+
+@noinline fn both_short(a: int32, b: int32, c: int32) -> int32 {
+  var x: int32 = 0;
+  if (c < 0) {
+    x = a + 7;
+  } else {
+    x = b - 7;
+  }
+  return x * 5 + c;
+}
+
+@noinline fn same_start(v: uint32, k: uint32, c: uint32) -> uint32 {
+  var r: uint32 = 0;
+  if ((c & 4) != 0) {
+    r = (v >> 3) ^ k;
+  } else {
+    r = v >> 3;
+  }
+  return r + c;
+}
+
+@noinline fn shared_start(a: int32, b: int32, x: int32, c: int32) -> int32 {
+  var r: int32 = 0;
+  if (c > 0) {
+    x = a + b;
+    r = x * 3;
+  } else {
+    var t: int32 = a + b;
+    r = t - x;
+  }
+  return r * 5 + x;
+}
+
+@noinline fn test_changes(a: int32, b: int32) -> int32 {
+  if (a < b) {
+    a = b + 1;
+  } else {
+    a = a - b;
+  }
+  return a * 3 + b;
+}
+
+@noinline fn chained(v: int32, w: int32) -> int32 {
+  var r: int32 = 0;
+  if (v > 10) {
+    if (w > 5) {
+      r = v + w;
+    } else {
+      r = v - w;
+    }
+  } else {
+    if (w < -5) {
+      r = w * 2;
+    } else {
+      r = 77;
+    }
+  }
+  return r;
+}
+
+@noinline fn divides(a: int32, b: int32, c: int32) -> int32 {
+  var x: int32 = 0;
+  if (c != 0) {
+    x = a / c;
+  } else {
+    x = b;
+  }
+  return x + 1;
+}
+
+@noinline fn counts(p: uint32*, n: int32) -> uint32 {
+  var odd: uint32 = 0;
+  var small: uint32 = 100;
+  var bit: uint32 = 0;
+  var two: uint32 = 0;
+  var i: int32 = 0;
+  while (i < n) {
+    var v: uint32 = p[i];
+    if ((v & 1) != 0) { odd += 1; }
+    if (v < 1000) { small -= 1; }
+    if ((v & 1) != 0) { bit ^= 1; }
+    if ((v & 2) != 0) { two += 1; }
+    i += 1;
+  }
+  return odd + small * 256 + bit * 65536 + two * 1048576;
+}
+
+@noinline fn flag_itself(v: uint32) -> uint32 {
+  var f: uint32 = v & 1;
+  if (f != 0) { f += 1; }
+  return f * 10 + v;
+}
+
+@noinline fn rounds(crc: uint32, k: uint32) -> uint32 {
+  if ((crc & 1) != 0) {
+    crc = (crc >> 1) ^ k;
+  } else {
+    crc = crc >> 1;
+  }
+  if ((crc & 1) != 0) {
+    crc = (crc >> 1) ^ k;
+  } else {
+    crc = crc >> 1;
+  }
+  if ((crc & 1) != 0) {
+    crc = (crc >> 1) ^ k;
+  } else {
+    crc = crc >> 1;
+  }
+  if ((crc & 1) != 0) {
+    crc = (crc >> 1) ^ k;
+  } else {
+    crc = crc >> 1;
+  }
+  return crc;
+}
+
+@noinline fn looped(p: uint8*, n: int32, k: uint32) -> uint32 {
+  var crc: uint32 = 4294967295;
+  for i in 0..n {
+    crc ^= (uint32)p[i];
+    for b in 0..8 {
+      if ((crc & 1) != 0) {
+        crc = (crc >> 1) ^ k;
+      } else {
+        crc = crc >> 1;
+      }
+    }
+  }
+  return crc;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var m: int32[4];
+  var u: uint32[16];
+  var bytes: uint8[16];
+  var seed: uint32 = (uint32)argc * 40503 + 7;
+  for i in 0..16 {
+    seed = seed * 1103515245 + 12345;
+    u[i] = (seed >> 16) & 2047;
+    bytes[i] = (uint8)(seed >> 20);
+  }
+  m[0] = argc * 11;
+  m[1] = 5;
+  m[2] = -3;
+  m[3] = 0;
+  var h: int64 = 0;
+  for k in 0..8 {
+    var v: int32 = argc * 13 + k * 7 - 20;
+    h = h * 31 + (int64)guarded(&m[0], v);
+    h = h * 31 + (int64)guarded((int32*)0, v);
+    h = h * 31 + (int64)stores(&m[1], v, k);
+    h = h * 31 + (int64)stores(&m[2], -v, k);
+    h = h * 31 + (int64)reads_other((uint32)(v + 40), (uint32)k);
+    h = h * 31 + (int64)one_sided(v, k, k);
+    h = h * 31 + (int64)both_short(v, k, v - 5);
+    h = h * 31 + (int64)same_start((uint32)(v * 977 + 100000), 2654435761,
+                                   (uint32)k);
+    h = h * 31 + (int64)test_changes(v, k * 3);
+    h = h * 31 + (int64)shared_start(v, k, k * 9 - 20, k - 2);
+    h = h * 31 + (int64)chained(v, k * 4 - 14);
+    h = h * 31 + (int64)divides(v * 100, k, k - 3);
+    h = h * 31 + (int64)flag_itself((uint32)(v + 50));
+    h = h * 31 + (int64)rounds((uint32)(v * 31337 + 99), 3988292384);
+    h = h % 1000000007;
+  }
+  h = h * 31 + (int64)counts(&u[0], 16);
+  h = h * 31 + (int64)looped(&bytes[0], 16, 3988292384);
+  return ((h % 251) + 251) % 251;
+}

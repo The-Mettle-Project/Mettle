@@ -1,0 +1,1010 @@
+import "std/io";
+var g: volatile int32 = 3;
+@noinline fn big(x: int32) -> int32 {
+  var s: int32 = x; var on: bool = false; var t: int32 = 0;
+  if (s > 0) { s = s - 0; } else { s = s + 1; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 2);
+  while (t > 1003) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 5);
+  if (s > 6) { s = s - 6; } else { s = s + 7; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 8);
+  while (t > 1009) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 11);
+  if (s > 12) { s = s - 12; } else { s = s + 13; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 14);
+  while (t > 1015) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 17);
+  if (s > 18) { s = s - 5; } else { s = s + 2; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 20);
+  while (t > 1021) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 23);
+  if (s > 24) { s = s - 11; } else { s = s + 8; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 26);
+  while (t > 1027) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 29);
+  if (s > 30) { s = s - 4; } else { s = s + 14; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 1);
+  while (t > 1033) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 35);
+  if (s > 36) { s = s - 10; } else { s = s + 3; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 7);
+  while (t > 1039) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 41);
+  if (s > 42) { s = s - 3; } else { s = s + 9; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 13);
+  while (t > 1045) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 47);
+  if (s > 48) { s = s - 9; } else { s = s + 15; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 19);
+  while (t > 1051) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 53);
+  if (s > 54) { s = s - 2; } else { s = s + 4; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 25);
+  while (t > 1057) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 59);
+  if (s > 60) { s = s - 8; } else { s = s + 10; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 0);
+  while (t > 1063) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 65);
+  if (s > 66) { s = s - 1; } else { s = s + 16; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 6);
+  while (t > 1069) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 71);
+  if (s > 72) { s = s - 7; } else { s = s + 5; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 12);
+  while (t > 1075) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 77);
+  if (s > 78) { s = s - 0; } else { s = s + 11; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 18);
+  while (t > 1081) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 83);
+  if (s > 84) { s = s - 6; } else { s = s + 17; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 24);
+  while (t > 1087) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 89);
+  if (s > 90) { s = s - 12; } else { s = s + 6; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 30);
+  while (t > 1093) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 95);
+  if (s > 96) { s = s - 5; } else { s = s + 12; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 5);
+  while (t > 1099) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 101);
+  if (s > 102) { s = s - 11; } else { s = s + 1; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 11);
+  while (t > 1105) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 107);
+  if (s > 108) { s = s - 4; } else { s = s + 7; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 17);
+  while (t > 1111) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 113);
+  if (s > 114) { s = s - 10; } else { s = s + 13; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 23);
+  while (t > 1117) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 119);
+  if (s > 120) { s = s - 3; } else { s = s + 2; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 29);
+  while (t > 1123) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 125);
+  if (s > 126) { s = s - 9; } else { s = s + 8; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 4);
+  while (t > 1129) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 131);
+  if (s > 132) { s = s - 2; } else { s = s + 14; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 10);
+  while (t > 1135) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 137);
+  if (s > 138) { s = s - 8; } else { s = s + 3; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 16);
+  while (t > 1141) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 143);
+  if (s > 144) { s = s - 1; } else { s = s + 9; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 22);
+  while (t > 1147) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 149);
+  if (s > 150) { s = s - 7; } else { s = s + 15; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 28);
+  while (t > 1153) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 155);
+  if (s > 156) { s = s - 0; } else { s = s + 4; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 3);
+  while (t > 1159) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 161);
+  if (s > 162) { s = s - 6; } else { s = s + 10; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 9);
+  while (t > 1165) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 167);
+  if (s > 168) { s = s - 12; } else { s = s + 16; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 15);
+  while (t > 1171) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 173);
+  if (s > 174) { s = s - 5; } else { s = s + 5; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 21);
+  while (t > 1177) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 179);
+  if (s > 180) { s = s - 11; } else { s = s + 11; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 27);
+  while (t > 1183) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 185);
+  if (s > 186) { s = s - 4; } else { s = s + 17; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 2);
+  while (t > 1189) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 191);
+  if (s > 192) { s = s - 10; } else { s = s + 6; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 8);
+  while (t > 1195) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 197);
+  if (s > 198) { s = s - 3; } else { s = s + 12; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 14);
+  while (t > 1201) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 203);
+  if (s > 204) { s = s - 9; } else { s = s + 1; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 20);
+  while (t > 1207) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 209);
+  if (s > 210) { s = s - 2; } else { s = s + 7; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 26);
+  while (t > 1213) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 215);
+  if (s > 216) { s = s - 8; } else { s = s + 13; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 1);
+  while (t > 1219) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 221);
+  if (s > 222) { s = s - 1; } else { s = s + 2; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 7);
+  while (t > 1225) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 227);
+  if (s > 228) { s = s - 7; } else { s = s + 8; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 13);
+  while (t > 1231) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 233);
+  if (s > 234) { s = s - 0; } else { s = s + 14; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 19);
+  while (t > 1237) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 239);
+  if (s > 240) { s = s - 6; } else { s = s + 3; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 25);
+  while (t > 1243) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 245);
+  if (s > 246) { s = s - 12; } else { s = s + 9; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 0);
+  while (t > 1249) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 251);
+  if (s > 252) { s = s - 5; } else { s = s + 15; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 6);
+  while (t > 1255) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 2);
+  if (s > 258) { s = s - 11; } else { s = s + 4; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 12);
+  while (t > 1261) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 8);
+  if (s > 264) { s = s - 4; } else { s = s + 10; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 18);
+  while (t > 1267) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 14);
+  if (s > 270) { s = s - 10; } else { s = s + 16; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 24);
+  while (t > 1273) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 20);
+  if (s > 276) { s = s - 3; } else { s = s + 5; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 30);
+  while (t > 1279) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 26);
+  if (s > 282) { s = s - 9; } else { s = s + 11; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 5);
+  while (t > 1285) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 32);
+  if (s > 288) { s = s - 2; } else { s = s + 17; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 11);
+  while (t > 1291) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 38);
+  if (s > 294) { s = s - 8; } else { s = s + 6; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 17);
+  while (t > 1297) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 44);
+  if (s > 300) { s = s - 1; } else { s = s + 12; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 23);
+  while (t > 1303) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 50);
+  if (s > 306) { s = s - 7; } else { s = s + 1; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 29);
+  while (t > 1309) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 56);
+  if (s > 312) { s = s - 0; } else { s = s + 7; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 4);
+  while (t > 1315) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 62);
+  if (s > 318) { s = s - 6; } else { s = s + 13; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 10);
+  while (t > 1321) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 68);
+  if (s > 324) { s = s - 12; } else { s = s + 2; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 16);
+  while (t > 1327) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 74);
+  if (s > 330) { s = s - 5; } else { s = s + 8; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 22);
+  while (t > 1333) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 80);
+  if (s > 336) { s = s - 11; } else { s = s + 14; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 28);
+  while (t > 1339) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 86);
+  if (s > 342) { s = s - 4; } else { s = s + 3; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 3);
+  while (t > 1345) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 92);
+  if (s > 348) { s = s - 10; } else { s = s + 9; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 9);
+  while (t > 1351) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 98);
+  if (s > 354) { s = s - 3; } else { s = s + 15; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 15);
+  while (t > 1357) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 104);
+  if (s > 360) { s = s - 9; } else { s = s + 4; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 21);
+  while (t > 1363) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 110);
+  if (s > 366) { s = s - 2; } else { s = s + 10; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 27);
+  while (t > 1369) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 116);
+  if (s > 372) { s = s - 8; } else { s = s + 16; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 2);
+  while (t > 1375) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 122);
+  if (s > 378) { s = s - 1; } else { s = s + 5; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 8);
+  while (t > 1381) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 128);
+  if (s > 384) { s = s - 7; } else { s = s + 11; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 14);
+  while (t > 1387) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 134);
+  if (s > 390) { s = s - 0; } else { s = s + 17; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 20);
+  while (t > 1393) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 140);
+  if (s > 396) { s = s - 6; } else { s = s + 6; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 26);
+  while (t > 1399) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 146);
+  if (s > 402) { s = s - 12; } else { s = s + 12; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 1);
+  while (t > 1405) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 152);
+  if (s > 408) { s = s - 5; } else { s = s + 1; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 7);
+  while (t > 1411) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 158);
+  if (s > 414) { s = s - 11; } else { s = s + 7; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 13);
+  while (t > 1417) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 164);
+  if (s > 420) { s = s - 4; } else { s = s + 13; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 19);
+  while (t > 1423) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 170);
+  if (s > 426) { s = s - 10; } else { s = s + 2; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 25);
+  while (t > 1429) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 176);
+  if (s > 432) { s = s - 3; } else { s = s + 8; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 0);
+  while (t > 1435) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 182);
+  if (s > 438) { s = s - 9; } else { s = s + 14; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 6);
+  while (t > 1441) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 188);
+  if (s > 444) { s = s - 2; } else { s = s + 3; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 12);
+  while (t > 1447) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 194);
+  if (s > 450) { s = s - 8; } else { s = s + 9; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 18);
+  while (t > 1453) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 200);
+  if (s > 456) { s = s - 1; } else { s = s + 15; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 24);
+  while (t > 1459) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 206);
+  if (s > 462) { s = s - 7; } else { s = s + 4; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 30);
+  while (t > 1465) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 212);
+  if (s > 468) { s = s - 0; } else { s = s + 10; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 5);
+  while (t > 1471) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 218);
+  if (s > 474) { s = s - 6; } else { s = s + 16; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 11);
+  while (t > 1477) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 224);
+  if (s > 480) { s = s - 12; } else { s = s + 5; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 17);
+  while (t > 1483) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 230);
+  if (s > 486) { s = s - 5; } else { s = s + 11; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 23);
+  while (t > 1489) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 236);
+  if (s > 492) { s = s - 11; } else { s = s + 17; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 29);
+  while (t > 1495) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 242);
+  if (s > 498) { s = s - 4; } else { s = s + 6; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 4);
+  while (t > 1501) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 248);
+  if (s > 504) { s = s - 10; } else { s = s + 12; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 10);
+  while (t > 1507) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 254);
+  if (s > 510) { s = s - 3; } else { s = s + 1; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 16);
+  while (t > 1513) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 5);
+  if (s > 516) { s = s - 9; } else { s = s + 7; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 22);
+  while (t > 1519) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 11);
+  if (s > 522) { s = s - 2; } else { s = s + 13; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 28);
+  while (t > 1525) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 17);
+  if (s > 528) { s = s - 8; } else { s = s + 2; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 3);
+  while (t > 1531) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 23);
+  if (s > 534) { s = s - 1; } else { s = s + 8; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 9);
+  while (t > 1537) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 29);
+  if (s > 540) { s = s - 7; } else { s = s + 14; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 15);
+  while (t > 1543) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 35);
+  if (s > 546) { s = s - 0; } else { s = s + 3; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 21);
+  while (t > 1549) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 41);
+  if (s > 552) { s = s - 6; } else { s = s + 9; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 27);
+  while (t > 1555) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 47);
+  if (s > 558) { s = s - 12; } else { s = s + 15; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 2);
+  while (t > 1561) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 53);
+  if (s > 564) { s = s - 5; } else { s = s + 4; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 8);
+  while (t > 1567) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 59);
+  if (s > 570) { s = s - 11; } else { s = s + 10; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 14);
+  while (t > 1573) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 65);
+  if (s > 576) { s = s - 4; } else { s = s + 16; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 20);
+  while (t > 1579) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 71);
+  if (s > 582) { s = s - 10; } else { s = s + 5; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 26);
+  while (t > 1585) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 77);
+  if (s > 588) { s = s - 3; } else { s = s + 11; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 1);
+  while (t > 1591) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 83);
+  if (s > 594) { s = s - 9; } else { s = s + 17; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 7);
+  while (t > 1597) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 89);
+  if (s > 600) { s = s - 2; } else { s = s + 6; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 13);
+  while (t > 1603) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 95);
+  if (s > 606) { s = s - 8; } else { s = s + 12; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 19);
+  while (t > 1609) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 101);
+  if (s > 612) { s = s - 1; } else { s = s + 1; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 25);
+  while (t > 1615) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 107);
+  if (s > 618) { s = s - 7; } else { s = s + 7; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 0);
+  while (t > 1621) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 113);
+  if (s > 624) { s = s - 0; } else { s = s + 13; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 6);
+  while (t > 1627) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 119);
+  if (s > 630) { s = s - 6; } else { s = s + 2; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 12);
+  while (t > 1633) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 125);
+  if (s > 636) { s = s - 12; } else { s = s + 8; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 18);
+  while (t > 1639) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 131);
+  if (s > 642) { s = s - 5; } else { s = s + 14; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 24);
+  while (t > 1645) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 137);
+  if (s > 648) { s = s - 11; } else { s = s + 3; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 30);
+  while (t > 1651) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 143);
+  if (s > 654) { s = s - 4; } else { s = s + 9; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 5);
+  while (t > 1657) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 149);
+  if (s > 660) { s = s - 10; } else { s = s + 15; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 11);
+  while (t > 1663) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 155);
+  if (s > 666) { s = s - 3; } else { s = s + 4; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 17);
+  while (t > 1669) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 161);
+  if (s > 672) { s = s - 9; } else { s = s + 10; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 23);
+  while (t > 1675) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 167);
+  if (s > 678) { s = s - 2; } else { s = s + 16; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 29);
+  while (t > 1681) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 173);
+  if (s > 684) { s = s - 8; } else { s = s + 5; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 4);
+  while (t > 1687) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 179);
+  if (s > 690) { s = s - 1; } else { s = s + 11; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 10);
+  while (t > 1693) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 185);
+  if (s > 696) { s = s - 7; } else { s = s + 17; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 16);
+  while (t > 1699) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 191);
+  if (s > 702) { s = s - 0; } else { s = s + 6; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 22);
+  while (t > 1705) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 197);
+  if (s > 708) { s = s - 6; } else { s = s + 12; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 28);
+  while (t > 1711) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 203);
+  if (s > 714) { s = s - 12; } else { s = s + 1; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 3);
+  while (t > 1717) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 209);
+  if (s > 720) { s = s - 5; } else { s = s + 7; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 9);
+  while (t > 1723) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 215);
+  if (s > 726) { s = s - 11; } else { s = s + 13; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 15);
+  while (t > 1729) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 221);
+  if (s > 732) { s = s - 4; } else { s = s + 2; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 21);
+  while (t > 1735) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 227);
+  if (s > 738) { s = s - 10; } else { s = s + 8; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 27);
+  while (t > 1741) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 233);
+  if (s > 744) { s = s - 3; } else { s = s + 14; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 2);
+  while (t > 1747) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 239);
+  if (s > 750) { s = s - 9; } else { s = s + 3; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 8);
+  while (t > 1753) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 245);
+  if (s > 756) { s = s - 2; } else { s = s + 9; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 14);
+  while (t > 1759) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 251);
+  if (s > 762) { s = s - 8; } else { s = s + 15; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 20);
+  while (t > 1765) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 2);
+  if (s > 768) { s = s - 1; } else { s = s + 4; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 26);
+  while (t > 1771) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 8);
+  if (s > 774) { s = s - 7; } else { s = s + 10; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 1);
+  while (t > 1777) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 14);
+  if (s > 780) { s = s - 0; } else { s = s + 16; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 7);
+  while (t > 1783) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 20);
+  if (s > 786) { s = s - 6; } else { s = s + 5; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 13);
+  while (t > 1789) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 26);
+  if (s > 792) { s = s - 12; } else { s = s + 11; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 19);
+  while (t > 1795) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 32);
+  if (s > 798) { s = s - 5; } else { s = s + 17; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 25);
+  while (t > 1801) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 38);
+  if (s > 804) { s = s - 11; } else { s = s + 6; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 0);
+  while (t > 1807) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 44);
+  if (s > 810) { s = s - 4; } else { s = s + 12; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 6);
+  while (t > 1813) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 50);
+  if (s > 816) { s = s - 10; } else { s = s + 1; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 12);
+  while (t > 1819) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 56);
+  if (s > 822) { s = s - 3; } else { s = s + 7; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 18);
+  while (t > 1825) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 62);
+  if (s > 828) { s = s - 9; } else { s = s + 13; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 24);
+  while (t > 1831) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 68);
+  if (s > 834) { s = s - 2; } else { s = s + 2; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 30);
+  while (t > 1837) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 74);
+  if (s > 840) { s = s - 8; } else { s = s + 8; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 5);
+  while (t > 1843) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 80);
+  if (s > 846) { s = s - 1; } else { s = s + 14; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 11);
+  while (t > 1849) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 86);
+  if (s > 852) { s = s - 7; } else { s = s + 3; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 17);
+  while (t > 1855) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 92);
+  if (s > 858) { s = s - 0; } else { s = s + 9; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 23);
+  while (t > 1861) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 98);
+  if (s > 864) { s = s - 6; } else { s = s + 15; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 29);
+  while (t > 1867) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 104);
+  if (s > 870) { s = s - 12; } else { s = s + 4; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 4);
+  while (t > 1873) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 110);
+  if (s > 876) { s = s - 5; } else { s = s + 10; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 10);
+  while (t > 1879) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 116);
+  if (s > 882) { s = s - 11; } else { s = s + 16; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 16);
+  while (t > 1885) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 122);
+  if (s > 888) { s = s - 4; } else { s = s + 5; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 22);
+  while (t > 1891) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 128);
+  if (s > 894) { s = s - 10; } else { s = s + 11; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 28);
+  while (t > 1897) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 134);
+  if (s > 900) { s = s - 3; } else { s = s + 17; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 3);
+  while (t > 1903) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 140);
+  if (s > 906) { s = s - 9; } else { s = s + 6; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 9);
+  while (t > 1909) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 146);
+  if (s > 912) { s = s - 2; } else { s = s + 12; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 15);
+  while (t > 1915) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 152);
+  if (s > 918) { s = s - 8; } else { s = s + 1; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 21);
+  while (t > 1921) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 158);
+  if (s > 924) { s = s - 1; } else { s = s + 7; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 27);
+  while (t > 1927) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 164);
+  if (s > 930) { s = s - 7; } else { s = s + 13; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 2);
+  while (t > 1933) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 170);
+  if (s > 936) { s = s - 0; } else { s = s + 2; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 8);
+  while (t > 1939) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 176);
+  if (s > 942) { s = s - 6; } else { s = s + 8; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 14);
+  while (t > 1945) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 182);
+  if (s > 948) { s = s - 12; } else { s = s + 14; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 20);
+  while (t > 1951) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 188);
+  if (s > 954) { s = s - 5; } else { s = s + 3; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 26);
+  while (t > 1957) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 194);
+  if (s > 960) { s = s - 11; } else { s = s + 9; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 1);
+  while (t > 1963) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 200);
+  if (s > 966) { s = s - 4; } else { s = s + 15; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 7);
+  while (t > 1969) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 206);
+  if (s > 972) { s = s - 10; } else { s = s + 4; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 13);
+  while (t > 1975) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 212);
+  if (s > 978) { s = s - 3; } else { s = s + 10; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 19);
+  while (t > 1981) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 218);
+  if (s > 984) { s = s - 9; } else { s = s + 16; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 25);
+  while (t > 1987) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 224);
+  if (s > 990) { s = s - 2; } else { s = s + 5; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 0);
+  while (t > 1993) { t = t / 2; }
+  if (on && s < t) { s = s ^ t; }
+  t = t + (s & 230);
+  if (s > 996) { s = s - 8; } else { s = s + 11; }
+  on = !on; if (on) { t = t + s; }
+  s = s * 3 + (t >> 6);
+  while (t > 1999) { t = t / 2; }
+  return s + t;
+}
+fn main() -> int32 {
+  println("{big(g)}");
+  return 0;
+}

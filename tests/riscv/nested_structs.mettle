@@ -1,0 +1,101 @@
+struct Inner {
+  x: int32;
+  y: int32;
+  z: int32;
+}
+
+struct Pair {
+  lo: int64;
+  hi: int64;
+}
+
+struct Outer {
+  tag: int32;
+  inner: Inner;
+  p: Pair;
+  small: int8;
+  arr: int16[3];
+}
+
+struct Grid {
+  cells: Inner[4];
+  count: int64;
+}
+
+@noinline fn mix(h: uint64, v: int64) -> uint64 {
+  return h * 1000003 + (uint64)v;
+}
+
+@noinline fn inner_of(k: int32) -> Inner {
+  var r: Inner;
+  r.x = k;
+  r.y = k * 2 + 1;
+  r.z = -k;
+  return r;
+}
+
+@noinline fn outer_of(k: int32) -> Outer {
+  var o: Outer;
+  o.tag = k + 1000;
+  o.inner = inner_of(k * 3);
+  o.p.lo = (int64)k * 1000000007;
+  o.p.hi = -(int64)k;
+  o.small = (int8)(k - 50);
+  o.arr[0] = (int16)(k * 100);
+  o.arr[1] = (int16)(-k);
+  o.arr[2] = (int16)(k * k);
+  return o;
+}
+
+@noinline fn sum_outer(o: Outer) -> int64 {
+  var r: int64 = (int64)o.tag * 3 + (int64)o.inner.x + (int64)o.inner.y * 5;
+  r = r + (int64)o.inner.z * 7 + o.p.lo + o.p.hi * 11 + (int64)o.small;
+  r = r + (int64)o.arr[0] + (int64)o.arr[1] * 13 + (int64)o.arr[2] * 17;
+  o.inner.x = 0;
+  return r;
+}
+
+@noinline fn sum_grid(g: Grid*) -> int64 {
+  var r: int64 = g->count;
+  var i: int64 = 0;
+  while (i < 4) {
+    r = r * 31 + (int64)g->cells[i].x + (int64)g->cells[i].y * 3 +
+        (int64)g->cells[i].z;
+    i = i + 1;
+  }
+  return r;
+}
+
+fn main() -> int64 {
+  var h: uint64 = 67;
+  var k: int32 = -2;
+  while (k < 3) {
+    var o: Outer = outer_of(k);
+    h = mix(h, sum_outer(o));
+    h = mix(h, (int64)o.inner.x);
+    var copy: Outer = o;
+    copy.inner = inner_of(k + 9);
+    copy.p = o.p;
+    copy.p.hi = copy.p.hi + 1;
+    h = mix(h, sum_outer(copy));
+    h = mix(h, sum_outer(o));
+    var g: Grid;
+    g.count = (int64)k;
+    var i: int32 = 0;
+    while (i < 4) {
+      g.cells[i] = inner_of(k * 10 + i);
+      i = i + 1;
+    }
+    g.cells[1] = g.cells[3];
+    g.cells[2] = copy.inner;
+    h = mix(h, sum_grid(&g));
+    var pairs: Pair[3];
+    pairs[0] = o.p;
+    pairs[1] = copy.p;
+    pairs[2] = pairs[0];
+    pairs[2].lo = pairs[2].lo + pairs[1].hi;
+    h = mix(h, pairs[0].lo + pairs[1].hi * 3 + pairs[2].lo * 5);
+    k = k + 1;
+  }
+  return (int64)(h % 251);
+}

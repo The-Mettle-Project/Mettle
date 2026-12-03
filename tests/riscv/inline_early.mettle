@@ -1,0 +1,87 @@
+fn is_digit(c: uint8) -> bool {
+  if (c < 48) { return false; }
+  if (c > 57) { return false; }
+  return true;
+}
+
+fn class_hit(c: uint8, lo: uint8, hi: uint8, neg: bool) -> bool {
+  var hit: bool = c >= lo && c <= hi;
+  if (!hit && lo >= 97 && hi <= 122) {
+    var up: uint8 = c + 32;
+    hit = up >= lo && up <= hi;
+  }
+  if (!hit && c == 95 && lo <= 97) { hit = true; }
+  if (neg) { return !hit; }
+  return hit;
+}
+
+fn count_run(s: uint8*, n: int32, at: int32, c: uint8) -> int32 {
+  var k: int32 = 0;
+  if (at >= n) { return 0; }
+  while (at + k < n && (s[at + k] == c || (c == 46 && s[at + k] != 10))) {
+    k = k + 1;
+    if (k > 48) { return k; }
+  }
+  return k;
+}
+
+fn match_here(p: uint8*, pn: int32, pi: int32, s: uint8*, sn: int32,
+              si: int32) -> bool {
+  if (pi == pn) { return true; }
+  if (pi + 1 < pn && p[pi + 1] == 42) {
+    var run: int32 = count_run(s, sn, si, p[pi]);
+    var k: int32 = run;
+    while (k >= 0) {
+      if (match_here(p, pn, pi + 2, s, sn, si + k)) { return true; }
+      k = k - 1;
+    }
+    return false;
+  }
+  if (si == sn) { return false; }
+  if (p[pi] == 35) {
+    if (!is_digit(s[si])) { return false; }
+    return match_here(p, pn, pi + 1, s, sn, si + 1);
+  }
+  if (p[pi] == 46 || class_hit(s[si], p[pi], p[pi], false)) {
+    return match_here(p, pn, pi + 1, s, sn, si + 1);
+  }
+  return false;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var text: uint8[64];
+  var pat: uint8[6];
+  var seed: uint32 = (uint32)argc * 2654435761;
+  var hits: int64 = 0;
+  pat[0] = 97;
+  pat[1] = 42;
+  pat[2] = 35;
+  pat[3] = 46;
+  pat[4] = 98;
+  pat[5] = 42;
+  for round in 0..40 {
+    for i in 0..64 {
+      seed = seed * 1664525 + 1013904223;
+      var r: uint32 = (seed >> 24) & 7;
+      if (r < 3) {
+        text[i] = 97;
+      } else if (r < 5) {
+        text[i] = (uint8)(48 + (seed >> 8) % 10);
+      } else {
+        text[i] = 98;
+      }
+    }
+    for start in 0..60 {
+      if (match_here(&pat[0], 6, 0, &text[0], 64, start)) {
+        hits = hits + (int64)start;
+      }
+      if (is_digit(text[start])) { hits = hits + 1; }
+      if (class_hit(text[start], 97, 98, true)) { hits = hits + 3; }
+      hits = hits + (int64)count_run(&text[0], 64, start, 98);
+      hits = hits + (int64)count_run(&text[0], 64, start, text[start ^ 1]);
+      if (class_hit(text[start], 48, 57, false)) { hits = hits + 5; }
+      if (class_hit(text[start ^ 3], 97, 122, false)) { hits = hits + 7; }
+    }
+  }
+  return hits % 247;
+}

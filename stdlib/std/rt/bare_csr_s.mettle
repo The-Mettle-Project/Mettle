@@ -1,0 +1,181 @@
+@naked export fn mettle_csr_mcause() -> int64 {
+  asm {
+    csrr a0, scause
+    srai a1, a0, 31
+    ret
+  }
+}
+
+@naked export fn mettle_csr_mepc() -> uint64 {
+  asm {
+    csrr a0, sepc
+    li a1, 0
+    ret
+  }
+}
+
+@naked export fn mettle_csr_mtval() -> uint64 {
+  asm {
+    csrr a0, stval
+    li a1, 0
+    ret
+  }
+}
+
+@naked export fn mettle_csr_mstatus() -> uint64 {
+  asm {
+    csrr a0, sstatus
+    li a1, 0
+    ret
+  }
+}
+
+@naked export fn mettle_csr_mie() -> uint64 {
+  asm {
+    csrr a0, sie
+    li a1, 0
+    ret
+  }
+}
+
+@naked export fn mettle_csr_mip() -> uint64 {
+  asm {
+    csrr a0, sip
+    li a1, 0
+    ret
+  }
+}
+
+@naked export fn mettle_csr_mtvec() -> uint64 {
+  asm {
+    csrr a0, stvec
+    li a1, 0
+    ret
+  }
+}
+
+@naked export fn mettle_csr_mscratch() -> uint64 {
+  asm {
+    csrr a0, sscratch
+    li a1, 0
+    ret
+  }
+}
+
+@naked export fn mettle_board_hart_id() -> int32 {
+  asm {
+    mv a0, tp
+    ret
+  }
+}
+
+@naked export fn mettle_csr_write_mepc(value: uint64) {
+  asm {
+    csrw sepc, a0
+    ret
+  }
+}
+
+@naked export fn mettle_csr_write_mtvec(value: uint64) {
+  asm {
+    csrw stvec, a0
+    ret
+  }
+}
+
+@naked export fn mettle_csr_write_mscratch(value: uint64) {
+  asm {
+    csrw sscratch, a0
+    ret
+  }
+}
+
+@naked export fn mettle_csr_write_mstatus(value: uint64) {
+  asm {
+    csrw sstatus, a0
+    ret
+  }
+}
+
+@naked export fn mettle_csr_write_mie(value: uint64) {
+  asm {
+    csrw sie, a0
+    ret
+  }
+}
+
+@naked export fn mettle_csr_set_mstatus(value: uint64) {
+  asm {
+    csrs sstatus, a0
+    ret
+  }
+}
+
+@naked export fn mettle_csr_clear_mstatus(value: uint64) {
+  asm {
+    csrc sstatus, a0
+    ret
+  }
+}
+
+@naked export fn mettle_csr_set_mie(value: uint64) {
+  asm {
+    csrs sie, a0
+    ret
+  }
+}
+
+@naked export fn mettle_csr_clear_mie(value: uint64) {
+  asm {
+    csrc sie, a0
+    ret
+  }
+}
+
+@naked export fn mettle_irq_enable() {
+  asm {
+    csrsi sstatus, 2
+    ret
+  }
+}
+
+@naked export fn mettle_irq_off() {
+  asm {
+    csrci sstatus, 2
+    ret
+  }
+}
+
+@naked export fn mettle_irq_disable() -> int32 {
+  asm {
+    csrrci a0, sstatus, 2
+    andi a0, a0, 2
+    snez a0, a0
+    ret
+  }
+}
+
+@naked export fn mettle_irq_restore(was_on: int32) {
+  asm {
+    beqz a0, stay_off
+    csrsi sstatus, 2
+  stay_off:
+    ret
+  }
+}
+
+@naked export fn mettle_irq_wait() {
+  asm {
+    wfi
+    ret
+  }
+}
+
+@naked export fn mettle_irq_take() {
+  asm {
+    wfi
+    csrsi sstatus, 2
+    csrci sstatus, 2
+    ret
+  }
+}

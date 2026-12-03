@@ -1,0 +1,2 @@
+total 321
+Fatal error: null pointer dereference: 8 bytes at offset 0 (line 18)

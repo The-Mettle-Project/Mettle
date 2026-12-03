@@ -1,0 +1,177 @@
+var TEXT: uint8[3000];
+
+fn fill(seed: uint32) -> int32 {
+  var s: uint32 = seed;
+  var n: int32 = 0;
+  while (n < 2990) {
+    s = s * 1103515245 + 12345;
+    TEXT[n] = (uint8)((s >> 16) % 13);
+    n += 1;
+  }
+  TEXT[n] = 0;
+  return n;
+}
+
+@noinline fn walk(n: int32, salt: int32) -> int32 {
+  var state: int32 = 0;
+  var pos: int32 = 0;
+  var acc: int32 = salt;
+  while (pos < n && state != 6) {
+    var c: int32 = (int32)TEXT[pos] + 1;
+    switch (state) {
+      case 0: {
+        if (c < 4) {
+          state = 1;
+        } else if (c < 8) {
+          state = 2;
+        } else {
+          acc += 3;
+        }
+      }
+      case 1: {
+        acc = acc * 3 + c;
+        if (c == 5) {
+          state = 0;
+        } else if (c > 10) {
+          state = 3;
+        }
+      }
+      case 2: {
+        if (c == 2) {
+          state = (c & 3) + 1;
+        } else if (c == 9) {
+          state = (int32)TEXT[pos + 1] % 6;
+        } else {
+          acc ^= c;
+        }
+      }
+      case 3: {
+        var k: int32 = 0;
+        while (k < c % 3) {
+          acc += k;
+          if (acc % 7 == 1) { state = 4; }
+          k += 1;
+        }
+        if (c == 13) { state = 2; }
+      }
+      case 4: {
+        acc -= c;
+        if (c == 1) { fallthrough; }
+        if (c > 6) {
+          state = 5;
+        } else {
+          state = 1;
+        }
+      }
+      case 5: {
+        acc += 11;
+        if (c == 7) { break; }
+        if (c == 3) {
+          state = 9;
+        } else if (c < 3) {
+          state = 6;
+        } else {
+          state = 0;
+        }
+      }
+      default: {
+        acc += 100;
+        state = 0;
+      }
+    }
+    pos += 1;
+  }
+  return acc * 7 + state * 1000 + pos;
+}
+
+@noinline fn twin(n: int32) -> int32 {
+  var a: int32 = 0;
+  var b: int32 = 1;
+  var pos: int32 = 0;
+  var acc: int32 = 0;
+  while (pos < n) {
+    var c: int32 = (int32)TEXT[pos];
+    switch (a) {
+      case 0: {
+        if (c > 6) {
+          a = 1;
+        }
+        acc += b;
+      }
+      case 1: {
+        if (c < 3) {
+          a = 2;
+          b = 0;
+        } else if (c == 4) {
+          a = 0;
+        }
+        acc += 2;
+      }
+      case 2: {
+        if (b == 1) {
+          a = 0;
+        } else {
+          b = 1;
+        }
+        acc += 5;
+      }
+      default: { a = 0; }
+    }
+    switch (b) {
+      case 0: { acc += 7; }
+      case 1: { if (c == 12) { b = 0; } }
+      default: { b = 1; }
+    }
+    pos += 1;
+  }
+  return acc + a * 31 + b;
+}
+
+@noinline fn lex(n: int32) -> int32 {
+  var pos: int32 = 0;
+  var words: int32 = 0;
+  var total: int32 = 0;
+  while (pos < n) {
+    var st: int32 = 0;
+    var len: int32 = 0;
+    while (pos < n && st != 3) {
+      var c: int32 = (int32)TEXT[pos];
+      switch (st) {
+        case 0: {
+          if (c < 5) {
+            st = 1;
+          } else if (c == 12) {
+            st = 3;
+          } else {
+            st = 2;
+          }
+        }
+        case 1: { if (c >= 5) { st = 3; } }
+        case 2: {
+          if (c < 5) {
+            st = 1;
+          } else if (c > 10) {
+            st = 3;
+          }
+        }
+        default: {}
+      }
+      len += 1;
+      pos += 1;
+    }
+    words += 1;
+    total += len * (st + 1);
+  }
+  return words * 3 + total;
+}
+
+fn main(argc: int32, argv: cstring*) -> int64 {
+  var n: int32 = fill((uint32)argc + 7);
+  var r: int32 = 0;
+  for k in 0..12 {
+    r = r * 17 + walk(n - k * 200, k);
+    r = r * 13 + twin(n - k * 100);
+    r = r * 11 + lex(n - k * 150);
+  }
+  return (int64)(((uint32)r) % 251);
+}

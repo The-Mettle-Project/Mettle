@@ -1,0 +1,7 @@
+extern fn not_there(x: int32) -> int32;
+extern fn also_missing(x: int32) -> int32;
+extern fn c_add(a: int32, b: int32) -> int32;
+
+fn main() -> int32 {
+  return not_there(3) + also_missing(4) + c_add(1, 2);
+}

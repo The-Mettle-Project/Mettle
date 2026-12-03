@@ -1,0 +1,57 @@
+import "std/prelude";
+import "std/osmem";
+import "std/posix_spin";
+import "std/random_os";
+import "std/time_os";
+import "std/sync_os";
+import "std/wait_codes";
+import "std/c_types";
+
+fn main() -> int32 {
+  println("page {os_page_size()}");
+  var p: cstring = os_mem_map(3 * os_page_size());
+  var bytes: uint8* = (uint8*)p;
+  bytes[0] = (uint8)5;
+  bytes[3 * 4096 - 1] = (uint8)6;
+  println("mapped {p != 0} holds {(int32)bytes[0]} {(int32)bytes[12287]}");
+  os_mem_protect_noaccess(p + 8192, 4096);
+  os_mem_unmap(p, 3 * 4096);
+  println("map nothing {os_mem_map(0) == 0}");
+  var lock: int32 = 0;
+  println("try {posix_spin_try_lock(&lock)} {posix_spin_try_lock(&lock)}");
+  posix_spin_unlock(&lock);
+  posix_spin_lock(&lock);
+  println("held {lock}");
+  posix_spin_unlock(&lock);
+  println("released {lock}");
+  var r: uint8[64];
+  for i in 0..64 {
+    r[i] = (uint8)0;
+  }
+  println("random {random_os_fill(&r[0], 64)}");
+  var nonzero: int32 = 0;
+  for i in 0..64 {
+    if (r[i] != (uint8)0) {
+      nonzero = nonzero + 1;
+    }
+  }
+  println("random bytes set {nonzero > 32}");
+  var t0: int64 = time_mono_ns();
+  time_sleep_ns(15000000);
+  var t1: int64 = time_mono_ns();
+  println("slept {t1 - t0 >= 15000000}");
+  println("unix after 2020 {time_unix_ns() / 1000000000 > 1577836800}");
+  var word: int32 = 0;
+  var s0: int64 = sync_os_now_ns();
+  sync_os_wait(&word, 1, -1);
+  sync_os_wait(&word, 0, 10000000);
+  sync_os_wake(&word, true);
+  println("waited {sync_os_now_ns() - s0 >= 10000000}");
+  println("wait codes {WAIT_OBJECT_0()} {WAIT_TIMEOUT()} {INFINITE()}");
+  var va: VaList;
+  va.count = 3;
+  va.index = 1;
+  println("va list {va.count - va.index}");
+  println("prelude {abs(-7)} {max(3, 9)}");
+  return 0;
+}

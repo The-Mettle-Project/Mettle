@@ -1,0 +1,96 @@
+struct S3 {
+  a: uint8;
+  b: uint8;
+  c: uint8;
+}
+
+struct S6 {
+  a: uint16;
+  b: uint16;
+  c: uint16;
+}
+
+struct S7 {
+  a: uint8;
+  b: uint8;
+  c: uint8;
+  d: uint8;
+  e: uint8;
+  f: uint8;
+  g: uint8;
+}
+
+struct S5 {
+  a: uint8;
+  b: uint8;
+  c: uint8;
+  d: uint8;
+  e: uint8;
+}
+
+@noinline fn take3(s: S3) -> uint64 {
+  return (uint64)s.a * 9 + (uint64)s.b * 3 + (uint64)s.c;
+}
+
+@noinline fn take6(s: S6) -> uint64 {
+  return (uint64)s.a * 9 + (uint64)s.b * 3 + (uint64)s.c;
+}
+
+@noinline fn take7(s: S7) -> uint64 {
+  return (uint64)s.a + (uint64)s.d * 5 + (uint64)s.g * 7;
+}
+
+@noinline fn take5(s: S5) -> uint64 {
+  return (uint64)s.a + (uint64)s.c * 5 + (uint64)s.e * 7;
+}
+
+@noinline fn get3(p: S3*, i: int64) -> S3 { return p[i]; }
+@noinline fn get6(p: S6*, i: int64) -> S6 { return p[i]; }
+@noinline fn get7(p: S7*, i: int64) -> S7 { return p[i]; }
+@noinline fn get5(p: S5*, i: int64) -> S5 { return p[i]; }
+@noinline fn put3(p: S3*, i: int64, v: S3) { p[i] = v; }
+@noinline fn put7(p: S7*, i: int64, v: S7) { p[i] = v; }
+fn main() -> int32 {
+  var a3: S3[4];
+  var a6: S6[4];
+  var a7: S7[4];
+  var a5: S5[4];
+  for i in 0..4 {
+    a3[i].a = (uint8)(i * 3 + 1);
+    a3[i].b = (uint8)(i * 5 + 2);
+    a3[i].c = (uint8)(i * 7 + 3);
+    a6[i].a = (uint16)(i * 300 + 1);
+    a6[i].b = (uint16)(i * 500 + 2);
+    a6[i].c = (uint16)(i * 700 + 3);
+    a7[i].a = (uint8)(i + 1);
+    a7[i].b = (uint8)(i + 2);
+    a7[i].c = (uint8)(i + 3);
+    a7[i].d = (uint8)(i + 4);
+    a7[i].e = (uint8)(i + 5);
+    a7[i].f = (uint8)(i + 6);
+    a7[i].g = (uint8)(i + 7);
+    a5[i].a = (uint8)(i + 11);
+    a5[i].b = (uint8)(i + 12);
+    a5[i].c = (uint8)(i + 13);
+    a5[i].d = (uint8)(i + 14);
+    a5[i].e = (uint8)(i + 15);
+  }
+  var h: uint64 = 1;
+  for i in 0..4 {
+    var s3: S3 = a3[i];
+    var s6: S6 = a6[i];
+    var s7: S7 = a7[3 - i];
+    var s5: S5 = a5[i];
+    h = h * 31 + take3(s3) + take6(s6) * 7 + take7(s7) * 11 + take5(s5) * 13;
+    h = h * 31 + take3(get3(&a3[0], 3 - i)) + take6(get6(&a6[0],
+        i)) + take7(get7(&a7[0], i)) + take5(get5(&a5[0], 3 - i));
+    h = h * 31 + take3(a3[i]) + take7(a7[i]);
+  }
+  put3(&a3[0], 1, a3[2]);
+  put7(&a7[0], 0, a7[3]);
+  h = h * 31 + take3(a3[1]) + take7(a7[0]);
+  var p3: S3* = &a3[0];
+  var x3: S3 = p3[2];
+  h = h * 31 + (uint64)x3.c;
+  return (int32)((h ^ (h >> 32)) & 255);
+}

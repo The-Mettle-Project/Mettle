@@ -1,0 +1,4 @@
+fn main() -> int32 {
+  mettle_board_trap_install();
+  return 0;
+}

@@ -1,0 +1,79 @@
+import "std/io";
+import "std/mem";
+
+var g_lowest: int64 = 0;
+
+fn here() -> int64 {
+  var at: int32 = 0;
+  asm {
+    sw sp, {at}
+  }
+  return (int64)(uint32)at;
+}
+
+fn symbol_heap_end() -> int64 {
+  var at: int32 = 0;
+  asm {
+    la t0, __mettle_heap_end
+    sw t0, {at}
+  }
+  return (int64)(uint32)at;
+}
+
+fn symbol_stack_top() -> int64 {
+  var at: int32 = 0;
+  asm {
+    la t0, __mettle_stack_top
+    sw t0, {at}
+  }
+  return (int64)(uint32)at;
+}
+
+@noinline fn dive(depth: int32, salt: int32) -> int32 {
+  var pad: int32[80];
+  var k: int32 = 0;
+  while (k < 80) {
+    pad[k] = salt + k;
+    k = k + 1;
+  }
+  var sp: int64 = here();
+  if (g_lowest == 0 || sp < g_lowest) {
+    g_lowest = sp;
+  }
+  if (depth == 0) {
+    return pad[7];
+  }
+  return dive(depth - 1, salt + 1) + pad[depth % 8];
+}
+
+fn flag(ok: bool) -> int32 {
+  if (ok) {
+    return 1;
+  }
+  return 0;
+}
+
+fn main() -> int32 {
+  var block: cstring = malloc(256);
+  var i: int32 = 0;
+  while (i < 256) {
+    block[i] = (uint8)i;
+    i = i + 1;
+  }
+  var result: int32 = dive(8, 0);
+  println("result {result}");
+  var used: int64 = symbol_stack_top() - g_lowest;
+  println("deep {flag(used > 2048)}");
+  println("above heap {flag(g_lowest > symbol_heap_end())}");
+  var intact: bool = true;
+  i = 0;
+  while (i < 256) {
+    if ((int32)block[i] != i) {
+      intact = false;
+    }
+    i = i + 1;
+  }
+  println("heap intact {flag(intact)}");
+  free(block);
+  return 0;
+}

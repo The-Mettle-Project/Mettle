@@ -1,0 +1,64 @@
+var mettle_sbi_boot_hart_word: uint8*;
+var mettle_sbi_dtb_word: uint8*;
+
+export fn mettle_sbi_keep_boot(hart: uint8*, dtb: uint8*) {
+  mettle_sbi_boot_hart_word = hart;
+  mettle_sbi_dtb_word = dtb;
+}
+
+export fn mettle_sbi_boot_hart() -> int32 {
+  return (int32)(uint64)mettle_sbi_boot_hart_word;
+}
+
+export fn mettle_sbi_dtb() -> uint8* {
+  return mettle_sbi_dtb_word;
+}
+
+@naked export fn mettle_bare_start() {
+  asm {
+    csrci sstatus, 2
+    csrw sie, zero
+    la sp, __mettle_stack_top
+    li tp, 0
+    la t0, mettle_bare_trap_entry
+    csrw stvec, t0
+    li t0, 0x2200
+    csrs sstatus, t0
+    .ifdata
+    la t0, __mettle_data_load
+    la t1, __mettle_data_start
+    la t2, __mettle_data_end
+    beq t0, t1, data_ready
+  copy_word:
+    bgeu t1, t2, data_ready
+    lw a2, 0(t0)
+    sw a2, 0(t1)
+    addi t0, t0, 4
+    addi t1, t1, 4
+    j copy_word
+    .endif
+  data_ready:
+    .ifbss
+    la t1, __mettle_bss_start
+    la t2, __mettle_bss_end
+  clear_word:
+    bgeu t1, t2, bss_ready
+    sw zero, 0(t1)
+    addi t1, t1, 4
+    j clear_word
+    .endif
+  bss_ready:
+    call mettle_sbi_keep_boot
+    call main
+    call mettle_board_exit
+    .balign 4
+  mettle_bare_trap_entry:
+    csrr t0, scause
+    sltz a0, t0
+    andi a1, t0, 1023
+    call mettle_bare_trap
+  park:
+    wfi
+    j park
+  }
+}

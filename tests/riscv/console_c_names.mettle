@@ -1,0 +1,12 @@
+import "std/io";
+
+const abort: string = "1x2";
+
+var fputc: int32 = 7;
+
+fn main() -> int32 {
+  var p: int8* = (int8*)abort;
+  println("{(int32)p[0]} {(int32)p[1]} {(int32)p[2]} {fputc}");
+  fputc = fputc + 1;
+  return fputc;
+}

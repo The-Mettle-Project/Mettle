@@ -1,0 +1,6 @@
+extern fn __mettle_fe_soft_get() -> uint32 = "__mettle_fe_soft_get";
+extern fn __mettle_fe_soft_put(word: uint32) = "__mettle_fe_soft_put";
+
+export fn __mettle_fe_get() -> uint32 { return __mettle_fe_soft_get(); }
+
+export fn __mettle_fe_put(word: uint32) { __mettle_fe_soft_put(word); }

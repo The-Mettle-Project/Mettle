@@ -1,0 +1,99 @@
+import "std/io";
+import "std/mem";
+
+var g_counter: int64 = 10;
+
+fn bump() -> int64 {
+  g_counter = g_counter + 1;
+  return g_counter;
+}
+
+fn noisy(v: int64) -> int64 {
+  println("  (noisy {v})");
+  return v * 2;
+}
+
+fn take(s: string) -> int64 {
+  return (int64)s.length;
+}
+
+fn pieces() {
+  var lo: int64 = -9223372036854775807 - 1;
+  var hi: int64 = 9223372036854775807;
+  var u: uint64 = 18446744073709551615;
+  var small: int32 = -42;
+  var byte: uint8 = 200;
+  var c: char = 'Z';
+  var yes: bool = true;
+  var no: bool = false;
+  var text: cstring = "c text";
+  var view: string = "a view";
+  println("{lo}");
+  println("{hi} {u}");
+  println("zero {0} and {small} and {byte}");
+  println("{c}{c}|{yes}|{no}|");
+  println("[{text}] [{view}]");
+  print("no newline, ");
+  print("{small}");
+  print("");
+  println("");
+  println("tail {u}");
+}
+
+fn ordering() {
+  println("counter {g_counter} then {bump()} then {g_counter}");
+  println("before {noisy(3)} after {noisy(4)}");
+  var x: int64 = 5;
+  var kept: string = "x was {x}";
+  x = 99;
+  println(kept);
+  println("x is {x}");
+}
+
+fn reused() {
+  var n: int64 = 7;
+  var twice: string = "n={n}";
+  println(twice);
+  println(twice);
+  var passed: string = "len of {n}{n}";
+  println("{take(passed)}");
+  if ("n={n}" == twice) {
+    println("equal");
+  }
+}
+
+fn moving_bytes() {
+  var buf: cstring = malloc(8);
+  buf[0] = 97;
+  buf[1] = 98;
+  buf[2] = 0;
+  var view: string;
+  view.chars = (uint8*)buf;
+  view.length = (uint64)2;
+  var a: string = "cstring {buf}";
+  var b: string = "view {view}";
+  buf[0] = 122;
+  println(a);
+  println(b);
+  println("now {buf} and {view}");
+  free(buf);
+}
+
+fn floats() {
+  var f: float64 = 2.5;
+  println("f = {f} and {1}");
+}
+
+fn main() -> int32 {
+  pieces();
+  ordering();
+  reused();
+  moving_bytes();
+  floats();
+  var i: int32 = 0;
+  while (i < 3) {
+    println("row {i} of {3}: {(int64)i * 1000003}");
+    i = i + 1;
+  }
+  return 0;
+}

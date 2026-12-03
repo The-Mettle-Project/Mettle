@@ -1,0 +1,71 @@
+import "std/io";
+
+var g_i8: int8 = -5;
+var g_u8: uint8 = 200;
+var g_i16: int16 = -12345;
+var g_u16: uint16 = 54321;
+var g_i32: int32 = -2000000000;
+var g_u32: uint32 = 4000000000;
+var g_i64: int64 = -9000000000000000000;
+var g_u64: uint64 = 18000000000000000000;
+var g_zero: int32[64];
+var g_zero_count: int32;
+
+@noinline fn bump_all(k: int32) {
+  g_i8 = g_i8 + (int8)k;
+  g_u8 = g_u8 + (uint8)k;
+  g_i16 = g_i16 + (int16)k;
+  g_u16 = g_u16 + (uint16)k;
+  g_i32 = g_i32 + k;
+  g_u32 = g_u32 + (uint32)k;
+  g_i64 = g_i64 + (int64)k;
+  g_u64 = g_u64 + (uint64)k;
+}
+
+@noinline fn show() {
+  println("i8 {g_i8} u8 {g_u8}");
+  println("i16 {g_i16} u16 {g_u16}");
+  println("i32 {g_i32} u32 {g_u32}");
+  println("i64 {g_i64} u64 {g_u64}");
+}
+
+@noinline fn count_nonzero() -> int32 {
+  var n: int32 = 0;
+  var i: int32 = 0;
+  while (i < 64) {
+    if (g_zero[i] != 0) {
+      n = n + 1;
+    }
+    i = i + 1;
+  }
+  return n;
+}
+
+@noinline fn fill(seed: int32) {
+  var i: int32 = 0;
+  while (i < 64) {
+    g_zero[i] = seed + i;
+    i = i + 1;
+  }
+  g_zero_count = g_zero_count + 1;
+}
+
+@noinline fn sum() -> int32 {
+  var s: int32 = 0;
+  var i: int32 = 0;
+  while (i < 64) {
+    s = s + g_zero[i];
+    i = i + 1;
+  }
+  return s;
+}
+
+fn main() -> int32 {
+  show();
+  bump_all(7);
+  show();
+  println("nonzero before {count_nonzero()} count {g_zero_count}");
+  fill(100);
+  println("nonzero after {count_nonzero()} sum {sum()} count {g_zero_count}");
+  return 0;
+}
