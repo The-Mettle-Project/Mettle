@@ -3616,6 +3616,23 @@ $cases = @(
      Env = @{ METTLE_VERIFY_BREAK = "constant_and_branch_simplify:dot" }
      SkipDeterminism = $true
      OutputMustMatch = @("MISCOMPILE CAUGHT", "quarantined", "pre-pass IR restored") },
+  @{ Name = "verify_global_store_clean"; Path = "tests/verify_global_store.mettle"; ShouldSucceed = $true
+     Args = @("--verify")
+     OutputMustMatch = @("translation validation: OK")
+     OutputMustNotMatch = @("MISCOMPILE") },
+  @{ Name = "verify_global_store_sabotage_caught"; Path = "tests/verify_global_store.mettle"; ShouldSucceed = $true
+     Args = @("--verify")
+     Env = @{ METTLE_VERIFY_BREAK = "constant_and_branch_simplify:store_direct" }
+     SkipDeterminism = $true
+     OutputMustMatch = @("global 'g_direct' was \d+, is now \d+") },
+  @{ Name = "verify_global_through_pointer_sabotage_caught"; Path = "tests/verify_global_store.mettle"; ShouldSucceed = $true
+     Args = @("--verify")
+     Env = @{ METTLE_VERIFY_BREAK = "constant_and_branch_simplify:store_through" }
+     SkipDeterminism = $true
+     OutputMustMatch = @("global 'g_through' was \d+, is now \d+") },
+  @{ Name = "verify_safe_release_extern_streams"; Path = "tests/verify_global_store.mettle"; ShouldSucceed = $true
+     Args = @("--safe", "--release")
+     OutputMustNotMatch = @("MISCOMPILE") },
   @{ Name = "verify_loops_proved"; Path = "tests/verify_loops.mettle"; ShouldSucceed = $true
      Args = @("--verify")
      OutputMustMatch = @("translation validation: OK", "proved: \d+ of the validated applications")

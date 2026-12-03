@@ -1016,6 +1016,23 @@ static int irv_input_buffers_agree(IRInterpMachine *before,
   return 1;
 }
 
+static int irv_global_agrees(IRInterpMachine *before, IRInterpMachine *after,
+                             const char *name, char *why,
+                             size_t why_capacity) {
+  IRInterpValue va = ir_interp_global_content(before, name);
+  IRInterpValue vb = ir_interp_global_content(after, name);
+  int pointees = irv_pointees_agree(before, after, &va, &vb);
+  if (pointees == 0 || (pointees < 0 && !irv_value_equal(&va, &vb))) {
+    char a[48], b[48];
+    irv_format_value(&va, a, sizeof(a));
+    irv_format_value(&vb, b, sizeof(b));
+    snprintf(why, why_capacity, "global '%s' was %s, is now %s%s", name, a, b,
+             pointees == 0 ? " (different memory)" : "");
+    return 0;
+  }
+  return 1;
+}
+
 static int irv_compare_observations(IRInterpMachine *before,
                                     IRInterpMachine *after,
                                     const IRInterpValue *ret_before,
@@ -1108,35 +1125,32 @@ static int irv_compare_observations(IRInterpMachine *before,
     }
   }
 
-  size_t global_capacity = ir_interp_global_count(before);
-  for (size_t i = 0; i < global_capacity; i++) {
+  size_t cap_a = ir_interp_global_count(before);
+  size_t cap_b = ir_interp_global_count(after);
+  const char **names = malloc((cap_a + cap_b + 1) * sizeof(*names));
+  size_t count = 0;
+  int agree = 1;
+  if (!names) {
+    snprintf(why, why_capacity, "out of memory comparing globals");
+    return 0;
+  }
+  for (size_t i = 0; i < cap_a; i++) {
     const char *name = ir_interp_global_name(before, i);
-    if (!name) {
-      continue;
-    }
-    IRInterpValue va = ir_interp_global_value(before, i);
-    IRInterpValue vb = {0};
-    size_t cap_b = ir_interp_global_count(after);
-    for (size_t j = 0; j < cap_b; j++) {
-      const char *nb = ir_interp_global_name(after, j);
-      if (nb && strcmp(nb, name) == 0) {
-        vb = ir_interp_global_value(after, j);
-        break;
-      }
-    }
-    {
-      int pointees = irv_pointees_agree(before, after, &va, &vb);
-      if (pointees == 0 || (pointees < 0 && !irv_value_equal(&va, &vb))) {
-        char a[48], b[48];
-        irv_format_value(&va, a, sizeof(a));
-        irv_format_value(&vb, b, sizeof(b));
-        snprintf(why, why_capacity, "global '%s' was %s, is now %s%s", name, a,
-                 b, pointees == 0 ? " (different memory)" : "");
-        return 0;
-      }
+    if (name) {
+      names[count++] = name;
     }
   }
-  return 1;
+  for (size_t i = 0; i < cap_b; i++) {
+    const char *name = ir_interp_global_name(after, i);
+    if (name) {
+      names[count++] = name;
+    }
+  }
+  for (size_t i = 0; i < count && agree; i++) {
+    agree = irv_global_agrees(before, after, names[i], why, why_capacity);
+  }
+  free(names);
+  return agree;
 }
 
 void ir_verify_maybe_sabotage(IRFunction *function, const char *pass_name,

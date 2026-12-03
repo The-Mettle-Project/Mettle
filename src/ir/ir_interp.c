@@ -8018,6 +8018,16 @@ IRInterpValue ir_interp_global_value(const IRInterpMachine *machine,
   return machine->globals.vars[index].value;
 }
 
+IRInterpValue ir_interp_global_content(IRInterpMachine *machine,
+                                       const char *name) {
+  IRInterpValue out = ii_int_value(0);
+  IIVar *var = machine && name ? ii_global_touch(machine, name) : NULL;
+  if (var && !ii_var_read(machine, var, &out)) {
+    out = ii_int_value(0);
+  }
+  return out;
+}
+
 const char *ir_interp_status_detail(const IRInterpMachine *machine) {
   return machine ? machine->detail : "";
 }

@@ -1,0 +1,20 @@
+import "std/io";
+
+var g_direct: int64 = 0;
+var g_through: int64 = 0;
+
+@noinline fn store_direct(n: int64) {
+  g_direct = n + 5;
+}
+
+@noinline fn store_through(n: int64) {
+  var p: int64* = &g_through;
+  *p = n + 7;
+}
+
+fn main() -> int32 {
+  store_direct(10);
+  store_through(20);
+  println("{g_direct} {g_through}");
+  return 0;
+}

@@ -90,6 +90,8 @@ size_t ir_interp_global_count(const IRInterpMachine *machine);
 const char *ir_interp_global_name(const IRInterpMachine *machine, size_t index);
 IRInterpValue ir_interp_global_value(const IRInterpMachine *machine,
                                      size_t index);
+IRInterpValue ir_interp_global_content(IRInterpMachine *machine,
+                                       const char *name);
 
 int ir_interp_value_is_address(const IRInterpMachine *machine,
                                unsigned long long value);
