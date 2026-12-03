@@ -208,6 +208,18 @@ static const ErrorCodeDoc DOCS[] = {
      "\n"
      "Fix: free the pointer the allocator returned, and leave stack memory\n"
      "and literals alone: they are reclaimed without help.\n"},
+    {"M0127", "Reading a malloc block before anything wrote to it",
+     "`malloc` hands back memory with whatever bytes were there before. A\n"
+     "read that comes before every write to the block gets those bytes.\n"
+     "The compiler reports it when every path to the read reaches it\n"
+     "before any store, copy or call that could fill the block.\n"
+     "\n"
+     "Example:\n"
+     "    var p: int32* = malloc(16);\n"
+     "    var v: int32 = p[1];    // M0127: nothing wrote p[1]\n"
+     "\n"
+     "Fix: write the block first, or allocate it with `calloc` to start\n"
+     "from zeros.\n"},
     {"M0114", "Dereference of an unmapped constant address",
      "The pointer holds a small integer constant. The low 64K of the\n"
      "address space is never mapped on any supported platform, so this\n"

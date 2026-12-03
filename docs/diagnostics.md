@@ -150,6 +150,7 @@ Memory and range diagnostics:
 | M0124 | A constant signed operation does not fit its type |
 | M0125 | A signed value compared with an unsigned one |
 | M0126 | Freeing memory that `malloc` did not return |
+| M0127 | Reading a `malloc` block before anything wrote to it |
 
 [Memory safety](memory-safety.md) and [Borrow checker](borrow-checker.md)
 cover the M codes in context.

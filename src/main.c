@@ -6417,10 +6417,35 @@ static void live_record_global_layouts(const IRProgram *program) {
 
 static int g_theorem_status = -1;
 
+static int compile_memory_reported(TypeChecker *checker,
+                                   const IRBoundsFinding *finding) {
+  ErrorReporter *reporter = checker ? checker->error_reporter : NULL;
+  for (size_t i = 0; reporter && i < reporter->count; i++) {
+    const ErrorReport *r = &reporter->errors[i];
+    const char *file = r->span.filename;
+    int same_file = !file || !finding->location.filename ||
+                    strcmp(file, finding->location.filename) == 0;
+    if (r->span.line == finding->location.line && r->code_override &&
+        strncmp(r->code_override, "M01", 3) == 0 && same_file) {
+      return 1;
+    }
+    if (finding->note_location.line && r->code_override &&
+        r->span.line == finding->note_location.line && same_file &&
+        strcmp(r->code_override, finding->code) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static void compile_report_bounds(void *context,
                                   const IRBoundsFinding *finding) {
+  if (compile_memory_reported(context, finding)) {
+    return;
+  }
   type_checker_report_memory(context, finding->certain, finding->code,
-                             finding->location, "out of bounds",
+                             finding->location,
+                             finding->label ? finding->label : "out of bounds",
                              finding->note_location,
                              finding->note[0] ? finding->note : NULL,
                              finding->suggestion, finding->message);

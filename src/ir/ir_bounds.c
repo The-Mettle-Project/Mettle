@@ -50,7 +50,25 @@ typedef struct {
 } Terms;
 
 typedef struct {
+  int built;
+  SmtTerm facts;
+  Terms items;
+  SmtTerm **vars;
+  unsigned *nvars;
+  SmtTerm *guard;
+  uint32_t *taken;
+  uint32_t stamp;
+  BoundsTermMap head;
+  size_t *link_next;
+  size_t *link_item;
+  size_t link_count;
+  size_t link_cap;
+  BoundsTermMap body;
+} FactIndex;
+
+typedef struct {
   Bounds *bounds;
+  FactIndex *fact_index;
   BoundsFunction *f;
   SmtCtx *ctx;
   SmtTerm ordinary;
@@ -126,6 +144,17 @@ static SmtTerm map_get(const BoundsTermMap *map, SmtTerm from) {
   while (map->cap && map->from[at]) {
     if (map->from[at] == from) {
       return map->to[at];
+    }
+    at = (at + 1u) & (map->cap - 1u);
+  }
+  return 0;
+}
+
+int bounds_map_has(const BoundsTermMap *map, SmtTerm from) {
+  size_t at = map->cap ? from & (map->cap - 1u) : 0;
+  while (map->cap && map->from[at]) {
+    if (map->from[at] == from) {
+      return 1;
     }
     at = (at + 1u) & (map->cap - 1u);
   }
@@ -526,105 +555,176 @@ static SmtTerm free_private_atoms(SmtCtx *ctx, SmtTerm kept, SmtTerm goal) {
   return out;
 }
 
-static void count_use(BoundsTermMap *uses, SmtTerm var, int delta) {
-  bounds_map_put(uses, var, (SmtTerm)((int)map_get(uses, var) + delta));
+static void conjuncts_without(SmtCtx *ctx, SmtTerm t, SmtTerm skip, Terms *out,
+                              int *found) {
+  Terms work = {0};
+  push(&work, t);
+  while (work.count) {
+    SmtTerm at = work.items[--work.count];
+    if (at == skip) {
+      *found = 1;
+      continue;
+    }
+    SmtTerm parts = at;
+    int negated = smt_term_kind(ctx, at) == SMT_K_NOT &&
+                  smt_term_kind(ctx, smt_term_arg(ctx, at, 0)) == SMT_K_OR;
+    if (negated) {
+      parts = smt_term_arg(ctx, at, 0);
+    }
+    if (negated || smt_term_kind(ctx, at) == SMT_K_AND) {
+      for (unsigned i = 0; i < smt_term_nargs(ctx, parts); i++) {
+        SmtTerm part = smt_term_arg(ctx, parts, i);
+        push(&work, negated ? smt_not(ctx, part) : part);
+      }
+    } else if (at != smt_true(ctx) && !holds(out, at)) {
+      push(out, at);
+    }
+  }
+  drop(&work);
 }
 
-static SmtTerm relevant(SmtCtx *ctx, SmtTerm premise, SmtTerm goal) {
-  Terms all = {0};
-  BoundsTermMap uses = {0}, owner = {0}, vars = {0};
-  SmtTerm out = smt_true(ctx);
-  conjuncts(ctx, premise, &all);
-  BoundsTermMap body = {0};
-  for (size_t i = 0; i < all.count; i++) {
-    SmtTerm guard = defines(ctx, all.items[i]);
-    if (guard) {
-      SmtTerm a = smt_term_arg(ctx, all.items[i], 0);
-      bounds_map_put(&body, guard,
-                     a == guard ? smt_term_arg(ctx, all.items[i], 1) : a);
+static void index_free(FactIndex *x) {
+  for (size_t i = 0; i < x->items.count; i++) {
+    free(x->vars[i]);
+  }
+  free(x->vars);
+  free(x->nvars);
+  free(x->guard);
+  free(x->taken);
+  free(x->link_next);
+  free(x->link_item);
+  drop(&x->items);
+  bounds_map_free(&x->head);
+  bounds_map_free(&x->body);
+  memset(x, 0, sizeof(*x));
+}
+
+static FactIndex *facts_index(const Query *q) {
+  FactIndex *x = q->fact_index;
+  SmtCtx *ctx = q->ctx;
+  if (x->built && x->facts == q->f->facts) {
+    return x;
+  }
+  index_free(x);
+  x->built = 1;
+  x->facts = q->f->facts;
+  conjuncts(ctx, x->facts, &x->items);
+  size_t n = x->items.count;
+  x->vars = calloc(n + 1u, sizeof(SmtTerm *));
+  x->nvars = calloc(n + 1u, sizeof(unsigned));
+  x->guard = calloc(n + 1u, sizeof(SmtTerm));
+  x->taken = calloc(n + 1u, sizeof(uint32_t));
+  for (size_t i = 0; i < n; i++) {
+    SmtTerm item = x->items.items[i];
+    x->nvars[i] = bounds_free_vars(ctx, item, &x->vars[i]);
+    x->guard[i] = defines(ctx, item);
+    if (x->guard[i]) {
+      SmtTerm a = smt_term_arg(ctx, item, 0);
+      bounds_map_put(&x->body, x->guard[i],
+                     a == x->guard[i] ? smt_term_arg(ctx, item, 1) : a);
+    }
+    for (unsigned k = 0; k < x->nvars[i]; k++) {
+      if (x->link_count == x->link_cap) {
+        x->link_cap = x->link_cap ? x->link_cap * 2u : 64u;
+        x->link_next = realloc(x->link_next, x->link_cap * sizeof(size_t));
+        x->link_item = realloc(x->link_item, x->link_cap * sizeof(size_t));
+      }
+      SmtTerm var = x->vars[i][k];
+      x->link_item[x->link_count] = i;
+      x->link_next[x->link_count] = map_get(&x->head, var);
+      bounds_map_put(&x->head, var, (SmtTerm)(++x->link_count));
     }
   }
-  for (size_t i = 0; i < all.count; i++) {
-    SmtTerm unfolded = map_get(&body, all.items[i]);
+  return x;
+}
+
+typedef struct {
+  Terms items;
+  SmtTerm **vars;
+  unsigned *nvars;
+  unsigned char *taken;
+} Extra;
+
+static SmtTerm relevant(const Query *q, SmtTerm premise, SmtTerm goal) {
+  SmtCtx *ctx = q->ctx;
+  FactIndex *x = facts_index(q);
+  Extra extra;
+  memset(&extra, 0, sizeof(extra));
+  int has_facts = 0;
+  conjuncts_without(ctx, premise, x->facts, &extra.items, &has_facts);
+  for (size_t i = 0; i < extra.items.count; i++) {
+    SmtTerm unfolded = map_get(&x->body, extra.items.items[i]);
     if (unfolded) {
-      all.items[i] = smt_true(ctx);
-      conjuncts(ctx, unfolded, &all);
+      extra.items.items[i] = smt_true(ctx);
+      conjuncts(ctx, unfolded, &extra.items);
     }
   }
-  bounds_map_free(&body);
-  size_t n = all.count;
-  SmtTerm **free_of = calloc(n + 1u, sizeof(SmtTerm *));
-  unsigned *free_count = calloc(n + 1u, sizeof(unsigned));
-  size_t *work = malloc((n + 1u) * sizeof(size_t));
-  size_t pending = 0;
+  size_t ne = extra.items.count;
+  extra.vars = calloc(ne + 1u, sizeof(SmtTerm *));
+  extra.nvars = calloc(ne + 1u, sizeof(unsigned));
+  extra.taken = calloc(ne + 1u, 1);
+  for (size_t i = 0; i < ne; i++) {
+    extra.nvars[i] = bounds_free_vars(ctx, extra.items.items[i], &extra.vars[i]);
+  }
+  if (++x->stamp == 0) {
+    memset(x->taken, 0, (x->items.count + 1u) * sizeof(uint32_t));
+    x->stamp = 1;
+  }
+  BoundsTermMap seen = {0};
+  Terms queue = {0};
+  SmtTerm out = smt_true(ctx);
   SmtTerm *first;
-  unsigned goal_count = bounds_free_vars(ctx, goal, &first);
-  for (unsigned k = 0; k < goal_count; k++) {
-    count_use(&uses, first[k], 1);
-    bounds_map_put(&vars, first[k], 1);
+  unsigned n = bounds_free_vars(ctx, goal, &first);
+  for (unsigned k = 0; k < n; k++) {
+    bounds_map_put(&seen, first[k], 1);
+    push(&queue, first[k]);
   }
   free(first);
-  for (size_t i = 0; i < n; i++) {
-    free_count[i] = bounds_free_vars(ctx, all.items[i], &free_of[i]);
-    for (unsigned k = 0; k < free_count[i]; k++) {
-      count_use(&uses, free_of[i][k], 1);
-    }
-    SmtTerm guard = defines(ctx, all.items[i]);
-    if (guard) {
-      bounds_map_put(&owner, guard, (SmtTerm)(i + 1u));
-    }
-  }
-  for (size_t i = 0; i < n; i++) {
-    SmtTerm guard = defines(ctx, all.items[i]);
-    if (guard && map_get(&owner, guard) == i + 1u &&
-        map_get(&uses, guard) == 1u) {
-      work[pending++] = i;
-    }
-  }
-  while (pending) {
-    size_t i = work[--pending];
-    all.items[i] = 0;
-    for (unsigned k = 0; k < free_count[i]; k++) {
-      SmtTerm var = free_of[i][k];
-      count_use(&uses, var, -1);
-      SmtTerm at = map_get(&owner, var);
-      if (map_get(&uses, var) == 1u && at && all.items[at - 1u]) {
-        work[pending++] = at - 1u;
-      }
-    }
-  }
-  int grew = 1;
-  while (grew) {
-    grew = 0;
-    for (size_t i = 0; i < n; i++) {
-      if (!all.items[i]) {
-        continue;
-      }
+  for (size_t at = 0; at < queue.count; at++) {
+    SmtTerm var = queue.items[at];
+    for (size_t i = 0; i < ne; i++) {
       int shares = 0;
-      for (unsigned k = 0; k < free_count[i] && !shares; k++) {
-        shares = map_get(&vars, free_of[i][k]) != 0;
+      for (unsigned k = 0; k < extra.nvars[i] && !extra.taken[i] && !shares;
+           k++) {
+        shares = extra.vars[i][k] == var;
       }
       if (!shares) {
         continue;
       }
-      for (unsigned k = 0; k < free_count[i]; k++) {
-        bounds_map_put(&vars, free_of[i][k], 1);
+      extra.taken[i] = 1;
+      out = smt_and(ctx, out, extra.items.items[i]);
+      for (unsigned k = 0; k < extra.nvars[i]; k++) {
+        if (!map_get(&seen, extra.vars[i][k])) {
+          bounds_map_put(&seen, extra.vars[i][k], 1);
+          push(&queue, extra.vars[i][k]);
+        }
       }
-      out = smt_and(ctx, out, all.items[i]);
-      all.items[i] = 0;
-      grew = 1;
+    }
+    for (size_t link = has_facts ? map_get(&x->head, var) : 0; link;
+         link = x->link_next[link - 1u]) {
+      size_t i = x->link_item[link - 1u];
+      if (x->taken[i] == x->stamp || (x->guard[i] && x->guard[i] != var)) {
+        continue;
+      }
+      x->taken[i] = x->stamp;
+      out = smt_and(ctx, out, x->items.items[i]);
+      for (unsigned k = 0; k < x->nvars[i]; k++) {
+        if (!map_get(&seen, x->vars[i][k])) {
+          bounds_map_put(&seen, x->vars[i][k], 1);
+          push(&queue, x->vars[i][k]);
+        }
+      }
     }
   }
-  for (size_t i = 0; i < n; i++) {
-    free(free_of[i]);
+  for (size_t i = 0; i < ne; i++) {
+    free(extra.vars[i]);
   }
-  free(free_of);
-  free(free_count);
-  free(work);
-  bounds_map_free(&uses);
-  bounds_map_free(&owner);
-  bounds_map_free(&vars);
-  drop(&all);
+  free(extra.vars);
+  free(extra.nvars);
+  free(extra.taken);
+  drop(&extra.items);
+  drop(&queue);
+  bounds_map_free(&seen);
   return free_private_atoms(ctx, out, goal);
 }
 
@@ -812,7 +912,7 @@ static int sample_satisfies(const Query *q, SmtTerm formula) {
 }
 
 static int implied(const Query *q, SmtTerm premise, SmtTerm goal) {
-  SmtTerm useful = relevant(q->ctx, premise, goal);
+  SmtTerm useful = relevant(q, premise, goal);
   if (sample_satisfies(q, smt_and(q->ctx, useful, smt_not(q->ctx, goal)))) {
     return 0;
   }
@@ -1186,7 +1286,7 @@ static void check_site(Query *q) {
     return;
   }
   SmtTerm close =
-      relevant(ctx, smt_and(ctx, site->reach, q->f->facts), q->fault);
+      relevant(q, smt_and(ctx, site->reach, q->f->facts), q->fault);
   SmtSolver *model = NULL;
   SmtTerm bad = smt_and(ctx, close, q->fault);
   SmtResult first = ask(q, smt_not(ctx, bad), &model, 0);
@@ -1221,6 +1321,215 @@ static void check_site(Query *q) {
   smt_solver_free(model);
 }
 
+static const char *const CHECK_CODES[] = {"M0105", "M0101", "M0102",
+                                          "M0126", "M0113", "M0127",
+                                          "M0107", "M0104"};
+static const char *const CHECK_LABELS[] = {
+    "out of bounds", "used after free", "freed twice", "not from malloc",
+    "null here",     "never written",   "never freed", "outlives its frame"};
+
+static void write_temporal(const Query *q, int certain, IRBoundsFinding *f) {
+  const BoundsSite *site = q->site;
+  const char *verb = site->what ? site->what : "uses";
+  const char *callee = site->callee;
+  size_t origin = site->origin.line;
+  memset(f, 0, sizeof(*f));
+  f->certain = certain;
+  f->code = CHECK_CODES[site->kind];
+  f->label = CHECK_LABELS[site->kind];
+  f->location = callee ? site->call_location : site->location;
+  if (callee) {
+    f->note_location = site->note_location;
+  }
+  switch (site->kind) {
+  case BOUNDS_CHECK_FREED_USE:
+    f->suggestion = "Free the block after its last use, or point the pointer at "
+                    "a live block before using it again";
+    if (callee) {
+      f->code = "M0108";
+      snprintf(f->message, sizeof(f->message),
+               certain ? "This call to `%s` uses memory freed at line %zu"
+                       : "This call to `%s` uses memory that a path to it "
+                         "frees at line %zu",
+               callee, origin);
+      snprintf(f->note, sizeof(f->note), "`%s` uses it here",
+               site->function ? site->function : callee);
+    } else if (site->text && strcmp(site->text, "pass") == 0) {
+      snprintf(f->message, sizeof(f->message),
+               certain ? "This %s memory that the previous pass of the loop "
+                         "freed at line %zu"
+                       : "This %s memory that a previous pass of the loop can "
+                         "free at line %zu",
+               verb, origin);
+    } else {
+      snprintf(f->message, sizeof(f->message),
+               certain ? "This %s memory freed at line %zu"
+                       : "This %s memory that a path to this line frees at "
+                         "line %zu",
+               verb, origin);
+    }
+    break;
+  case BOUNDS_CHECK_DOUBLE_FREE:
+    f->suggestion = "Free each block once, and set the pointer to null after "
+                    "freeing it";
+    if (callee) {
+      f->code = "M0109";
+      snprintf(f->message, sizeof(f->message),
+               certain ? "This call to `%s` frees memory already freed at line "
+                         "%zu"
+                       : "This call to `%s` frees memory that a path to it "
+                         "already freed at line %zu",
+               callee, origin);
+      snprintf(f->note, sizeof(f->note), "`%s` frees it here",
+               site->function ? site->function : callee);
+    } else if (site->text && strcmp(site->text, "pass") == 0) {
+      snprintf(f->message, sizeof(f->message),
+               certain ? "This frees memory that the previous pass of the loop "
+                         "already freed here at line %zu"
+                       : "This frees memory that a previous pass of the loop "
+                         "can already have freed at line %zu",
+               origin);
+    } else {
+      snprintf(f->message, sizeof(f->message),
+               certain ? "This frees memory already freed at line %zu"
+                       : "This frees memory that a path to this line already "
+                         "freed at line %zu",
+               origin);
+    }
+    break;
+  case BOUNDS_CHECK_BAD_FREE: {
+    f->suggestion =
+        "Pass `free` only what `malloc`, `calloc` or `realloc` returned";
+    char object[96];
+    snprintf(object, sizeof(object), site->object_name ? "`%s`" : "%s",
+             site->object_name ? site->object_name : "a string literal");
+    if (site->what && strcmp(site->what, "inside") == 0) {
+      snprintf(f->message, sizeof(f->message),
+               certain ? "This frees a pointer into the middle of the block "
+                         "allocated at line %zu"
+                       : "This can free a pointer into the middle of the block "
+                         "allocated at line %zu",
+               origin);
+    } else if (callee) {
+      snprintf(f->message, sizeof(f->message),
+               "This call to `%s` frees %s, which `malloc` did not return",
+               callee, object);
+      snprintf(f->note, sizeof(f->note), "`%s` frees it here",
+               site->function ? site->function : callee);
+    } else {
+      snprintf(f->message, sizeof(f->message),
+               "This frees %s, which `malloc` did not return", object);
+    }
+    break;
+  }
+  case BOUNDS_CHECK_NULL:
+    f->suggestion = "Test the pointer against null before using it";
+    if (callee) {
+      snprintf(f->message, sizeof(f->message),
+               certain ? "This call to `%s` passes a null pointer that it "
+                         "dereferences"
+                       : "This call to `%s` can pass a null pointer that it "
+                         "dereferences",
+               callee);
+      snprintf(f->note, sizeof(f->note), "`%s` dereferences it here",
+               site->function ? site->function : callee);
+    } else {
+      snprintf(f->message, sizeof(f->message),
+               certain ? "This %s through a null pointer on every path to "
+                         "this line"
+                       : "This %s through a pointer that a path to this line "
+                         "leaves null",
+               verb);
+    }
+    break;
+  case BOUNDS_CHECK_DANGLING: {
+    const char *name = site->object_name ? site->object_name : "a local";
+    const char *function = q->f->function->name;
+    f->suggestion = "Allocate the value on the heap, or keep it in the caller "
+                    "and pass its address down";
+    if (site->what && strcmp(site->what, "returns") == 0) {
+      f->code = "M0103";
+      snprintf(f->message, sizeof(f->message),
+               "This returns the address of `%s`, which dies when `%s` returns",
+               name, function);
+    } else {
+      f->certain = 0;
+      snprintf(f->message, sizeof(f->message),
+               "This return leaves the address of `%s` where the caller can "
+               "reach it, and `%s` dies when `%s` returns",
+               name, name, function);
+    }
+    break;
+  }
+  case BOUNDS_CHECK_UNWRITTEN:
+    f->certain = 0;
+    f->suggestion = "Write the block first, or allocate it with `calloc` to "
+                    "start from zeros";
+    snprintf(f->message, sizeof(f->message),
+             "This reads the block allocated at line %zu before anything "
+             "writes to it",
+             origin);
+    break;
+  default:
+    f->certain = 0;
+    f->note_location = site->note_location;
+    f->suggestion = "Free the block before the last pointer to it goes away, "
+                    "or hand the pointer to the caller";
+    if (site->what && strcmp(site->what, "pass") == 0) {
+      snprintf(f->message, sizeof(f->message),
+               "The block allocated here is never freed: each pass of the "
+               "loop drops the last pointer to it");
+    } else if (site->what && strcmp(site->what, "overwrite") == 0) {
+      snprintf(f->message, sizeof(f->message),
+               "The block allocated here is never freed: line %zu overwrites "
+               "the last pointer to it",
+               site->note_location.line);
+    } else {
+      snprintf(f->message, sizeof(f->message),
+               "The block allocated here is never freed: the return at line "
+               "%zu drops the last pointer to it",
+               site->note_location.line);
+    }
+    snprintf(f->note, sizeof(f->note), "the last pointer to it goes away here");
+    break;
+  }
+}
+
+static void check_temporal(Query *q) {
+  SmtCtx *ctx = q->ctx;
+  const BoundsSite *site = q->site;
+  SmtTerm fault = site->fault;
+  if (!fault || fault == smt_false(ctx)) {
+    return;
+  }
+  SmtTerm key = smt_and(ctx, site->reach, fault);
+  if (!site->callee && holds(&q->asked, key)) {
+    return;
+  }
+  push(&q->asked, key);
+  SmtTerm premise = smt_and(ctx, site->reach, q->f->facts);
+  SmtTerm close = relevant(q, premise, fault);
+  SmtTerm bad = smt_and(ctx, close, fault);
+  if (!sample_satisfies(q, bad) &&
+      ask(q, smt_not(ctx, bad), NULL, 0) != SMT_SAT) {
+    return;
+  }
+  int certain = implied(q, premise, fault);
+  if (!certain && (site->kind == BOUNDS_CHECK_LEAK ||
+                   site->kind == BOUNDS_CHECK_UNWRITTEN)) {
+    return;
+  }
+  SmtTerm whole = smt_and(ctx, premise, fault);
+  if (whole != bad && ask(q, smt_not(ctx, whole), NULL, 0) == SMT_UNSAT) {
+    return;
+  }
+  IRBoundsFinding finding;
+  write_temporal(q, certain, &finding);
+  if (!already_reported(q->bounds, &finding.location, finding.code)) {
+    q->bounds->report(q->bounds->context, &finding);
+  }
+}
+
 static SmtTerm ordinary_parameters(const BoundsFunction *f) {
   SmtCtx *ctx = f->ctx;
   SmtTerm all = smt_true(ctx);
@@ -1244,6 +1553,9 @@ static SmtTerm ordinary_parameters(const BoundsFunction *f) {
 
 static int site_carries(const Query *q, const BoundsSite *site) {
   SmtCtx *ctx = q->ctx;
+  if (site->kind != BOUNDS_CHECK_INDEX) {
+    return 0;
+  }
   int through_parameter =
       site->object != BOUNDS_NO_OBJECT &&
       q->f->objects[site->object].kind == BOUNDS_PARAMETER;
@@ -1327,6 +1639,113 @@ static void carry_result(Query *q, BoundsSummary *s) {
   bounds_map_free(&map);
 }
 
+static SmtTerm guard_definitions(const BoundsFunction *f, SmtTerm t) {
+  SmtCtx *ctx = f->ctx;
+  Terms work = {0}, seen = {0};
+  SmtTerm out = smt_true(ctx);
+  push(&work, t);
+  while (work.count) {
+    SmtTerm *vars;
+    unsigned n = bounds_free_vars(ctx, work.items[--work.count], &vars);
+    for (unsigned i = 0; i < n; i++) {
+      size_t at = join_of(f, vars[i]);
+      if (at == (size_t)-1 || holds(&seen, vars[i])) {
+        continue;
+      }
+      push(&seen, vars[i]);
+      out = smt_and(ctx, out, smt_iff(ctx, vars[i], f->join_reach[at]));
+      push(&work, f->join_reach[at]);
+    }
+    free(vars);
+  }
+  drop(&work);
+  drop(&seen);
+  return out;
+}
+
+static void carry_events(Query *q, BoundsSummary *s, const BoundsPathEvent *in,
+                         size_t n, BoundsPathEvent **out, size_t *count) {
+  SmtCtx *to = q->bounds->summaries.ctx;
+  if (!n) {
+    return;
+  }
+  BoundsTermMap map = {0};
+  for (size_t p = 0; p < s->parameter_count; p++) {
+    bounds_map_put(&map, q->f->parameters[p], s->parameters[p]);
+  }
+  *out = malloc(n * sizeof(BoundsPathEvent));
+  for (size_t i = 0; i < n; i++) {
+    BoundsPathEvent *ev = &(*out)[(*count)++];
+    *ev = in[i];
+    ev->defined = 0;
+    ev->reach = smt_true(to);
+    if (in[i].reach == smt_true(q->ctx) ||
+        implied(q, q->f->facts, in[i].reach)) {
+      continue;
+    }
+    SmtTerm defined = guard_definitions(q->f, in[i].reach);
+    if (!bounds_vars_within(q->ctx, smt_and(q->ctx, defined, in[i].reach),
+                            "p:", "g:")) {
+      ev->maybe = 1;
+      continue;
+    }
+    ev->reach = bounds_copy_term(q->ctx, to, in[i].reach, &map);
+    ev->defined = defined == smt_true(q->ctx)
+                      ? 0
+                      : bounds_copy_term(q->ctx, to, defined, &map);
+  }
+  bounds_map_free(&map);
+}
+
+static int returns_pointer(const IRFunction *f) {
+  const char *type = f->return_type_name;
+  size_t n = type ? strlen(type) : 0;
+  return n && (type[n - 1u] == '*' || strcmp(type, "rawptr") == 0 ||
+               strcmp(type, "cstring") == 0);
+}
+
+static int result_null(Query *q, BoundsSummary *s) {
+  const BoundsFunction *f = q->f;
+  SmtCtx *ctx = q->ctx;
+  size_t nulls = 0, live = 0;
+  SmtTerm when = smt_false(ctx);
+  if (!returns_pointer(f->function)) {
+    return 0;
+  }
+  for (size_t i = 0; i < f->return_count; i++) {
+    const BoundsReturn *r = &f->returns[i];
+    uint64_t words[4] = {0};
+    if (r->reach == smt_false(ctx)) {
+      continue;
+    }
+    live++;
+    if (r->value.object == BOUNDS_NO_OBJECT && r->value.term &&
+        smt_term_is_const(ctx, r->value.term) &&
+        smt_term_const_words(ctx, r->value.term, words) && words[0] < 4096u) {
+      nulls++;
+      when = smt_or(ctx, when, r->reach);
+    }
+  }
+  if (!nulls) {
+    return 0;
+  }
+  if (nulls == live) {
+    return 2;
+  }
+  BoundsPathEvent ev;
+  memset(&ev, 0, sizeof(ev));
+  ev.reach = when;
+  BoundsPathEvent *kept = NULL;
+  size_t count = 0;
+  carry_events(q, s, &ev, 1, &kept, &count);
+  if (kept[0].maybe) {
+    free(kept);
+    return 0;
+  }
+  s->null_when = kept;
+  return 1;
+}
+
 static void write_summary(Query *q, BoundsSummary *s) {
   SmtCtx *to = q->bounds->summaries.ctx;
   s->parameter_count = q->f->function->parameter_count;
@@ -1345,6 +1764,10 @@ static void write_summary(Query *q, BoundsSummary *s) {
     }
   }
   carry_result(q, s);
+  s->result_null = result_null(q, s);
+  carry_events(q, s, q->f->frees, q->f->free_count, &s->frees, &s->free_count);
+  carry_events(q, s, q->f->uses, q->f->use_count, &s->uses, &s->use_count);
+  carry_events(q, s, q->f->keeps, q->f->keep_count, &s->keeps, &s->keep_count);
   s->ready = 1;
 }
 
@@ -1357,19 +1780,27 @@ static void check_function(Bounds *b, size_t at) {
   f.ctx = smt_ctx_new();
   if (bounds_encode(&f)) {
     Query q;
+    FactIndex index;
     memset(&q, 0, sizeof(q));
+    memset(&index, 0, sizeof(index));
     q.bounds = b;
+    q.fact_index = &index;
     q.f = &f;
     q.ctx = f.ctx;
     q.ordinary = ordinary_parameters(&f);
     for (size_t i = 0; i < f.site_count; i++) {
       q.site = &f.sites[i];
-      check_site(&q);
+      if (q.site->kind == BOUNDS_CHECK_INDEX) {
+        check_site(&q);
+      } else {
+        check_temporal(&q);
+      }
     }
     write_summary(&q, &b->summaries.items[at]);
     drop(&q.passes);
     drop(&q.loops);
     drop(&q.asked);
+    index_free(&index);
   }
   bounds_function_free(&f);
 }
@@ -1441,6 +1872,10 @@ static void close_summaries(Bounds *b) {
     free(s->items[i].sites);
     free(s->items[i].parameters);
     free(s->items[i].writes_argument);
+    free(s->items[i].frees);
+    free(s->items[i].uses);
+    free(s->items[i].keeps);
+    free(s->items[i].null_when);
   }
   free(s->items);
   free(s->buckets);

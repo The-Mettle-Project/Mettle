@@ -37,7 +37,7 @@ def main():
         exe = out_dir / (stem + ".exe")
         build = subprocess.run(
             [str(compiler), "--build", "--stdlib", str(ROOT / "stdlib"),
-             str(ROOT / source), "-o", str(exe)],
+             *case.get("flags", []), str(ROOT / source), "-o", str(exe)],
             cwd=ROOT, capture_output=True, text=True, timeout=1800)
         if build.returncode != 0:
             failures.append("%s: build exited %d\n%s%s"

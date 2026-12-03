@@ -31,6 +31,7 @@ damage, with the line that set it up named in the message.
 | M0114 | Dereference of an unmapped constant address |
 | M0117 | A loop that goes out of bounds |
 | M0126 | Freeing memory that `malloc` did not return |
+| M0127 | Reading a `malloc` block before anything wrote to it |
 
 `mettle explain M0101` prints the reasoning and the fix for any of them.
 
@@ -307,6 +308,61 @@ if (x <= 3) { use(p[0]); free(p); }
 
 A variable assigned between the two tests, or one whose address is taken,
 breaks the connection, and the warning stays.
+
+### Frees, nulls, leaks and stack addresses the solver decides
+
+The solver that decides indexes also tracks, for every object it knows, whether
+the object has been freed, whether anything has written to it, whether this
+function allocated it, and whether a pointer to it left the function. It
+follows pointers through struct fields, arrays of pointers, globals, copies of
+structs, methods and calls, so a block freed through `b.p` is the block read
+through a copy of `b`:
+
+```mettle
+struct Box { p: int32*; }
+fn close_box(b: Box*) { free(b.p); }
+
+fn main() -> int32 {
+  var b: Box;
+  b.p = malloc(16);
+  close_box(&b);
+  return b.p[0];
+}
+```
+
+```text
+error[M0101]: This reads memory freed at line 7
+```
+
+Each function is checked once. Its callers reuse a summary of which memory it
+frees and which memory it reads or writes, named by a path from a parameter or
+a global such as "the pointer at offset 0 of the first argument", with the
+condition under which it does so. A call to a function that reads a pointer
+and then frees it, like most `close` functions, is a read followed by a free.
+
+A loop that frees a block on one pass and reads it on the next is reported at
+the read:
+
+```text
+error[M0101]: This reads memory that the previous pass of the loop freed at
+line 11
+```
+
+| Code | Reported when |
+|------|---------------|
+| M0101, M0108 | a read or write reaches freed memory, directly or inside a call |
+| M0102, M0109 | a free reaches memory already freed, directly or inside a call |
+| M0126 | `free` gets a local, a global, a string literal or a pointer into the middle of a block, directly or inside a call |
+| M0113 | a dereference reaches a pointer that the code tested against null, that holds a literal null on some path, or that comes from a function returning null on some path |
+| M0127 | every path reads a `malloc` block before any write to it |
+| M0107 | every path drops the last pointer to a block this function allocated, at a return or at the end of a loop pass |
+| M0103, M0104 | a return hands back a local's address, or leaves it in memory the caller can reach |
+
+The rule for errors is the one above: every path to the line is an error, some
+paths are a warning. Leaks, unwritten reads and addresses left behind are
+warnings. A null report needs a reason in the program to think the pointer is
+null, so a parameter nobody tested is never reported. `main` does not report
+blocks it still holds when it returns.
 
 ## Runtime checks with `--safe`
 

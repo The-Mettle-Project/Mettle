@@ -1104,6 +1104,54 @@ $cases = @(
     OutputMustNotMatch = @('\[M0105\]', '\[M0117\]', '\[M0101\]', '\[M0102\]')
   },
   @{
+    # Frees, nulls, unwritten reads, leaks and stack addresses the solver
+    # decides, through struct fields, copies, globals, methods and calls.
+    Name          = "warn_temporal_solver"
+    Path          = "tests/warn_temporal_solver.mettle"
+    Args          = @("--allow-faults")
+    ShouldSucceed = $true
+    OutputMustMatch = @(
+      'warning\[M0101\]: This reads memory freed at line 23',
+      'warning\[M0101\]: This reads memory freed at line 31',
+      'warning\[M0102\]: This frees memory already freed at line 39',
+      'warning\[M0126\]: This call to `release` frees `x`, which `malloc` did not return',
+      'warning\[M0126\]: This frees a pointer into the middle of the block allocated at line 55',
+      'warning\[M0113\]: This reads through a null pointer on every path to this line',
+      'warning\[M0113\]: This call to `read_first` passes a null pointer that it dereferences',
+      'warning\[M0113\]: This reads through a pointer that a path to this line leaves null',
+      'warning\[M0127\]: This reads the block allocated at line 76 before anything writes to it',
+      'warning\[M0104\]: This return leaves the address of `x` where the caller can reach it',
+      'warning\[M0103\]: This returns the address of `x`, which dies when `returns_local` returns',
+      'warning\[M0101\]: This reads memory that the previous pass of the loop freed at line 111',
+      'warning\[M0101\]: This reads memory freed at line 119',
+      'warning\[M0108\]: This call to `Buf_get` uses memory freed at line 127'
+    )
+  },
+  @{
+    Name          = "err_temporal_solver"
+    Path          = "tests/err_temporal_solver.mettle"
+    ShouldSucceed = $false
+    Pattern       = 'error\[M0101\]: This reads memory freed at line 11'
+  },
+  @{
+    # The safe twin of each case above: a pointer reassigned after its free, a
+    # field refilled after a callee frees it, frees on paths that never meet,
+    # a fresh block on each loop pass, a null test before the use, a callee
+    # that tests for null, blocks handed to the caller or stored, and a close
+    # function that reads before it frees.
+    Name          = "no_warn_temporal_clean"
+    Path          = "tests/no_warn_temporal_clean.mettle"
+    ShouldSucceed = $true
+    OutputMustNotMatch = @('\[M0101\]', '\[M0102\]', '\[M0103\]', '\[M0104\]', '\[M0107\]', '\[M0108\]', '\[M0109\]', '\[M0113\]', '\[M0126\]', '\[M0127\]')
+  },
+  @{
+    Name          = "no_warn_temporal_clean_release"
+    Path          = "tests/no_warn_temporal_clean.mettle"
+    Args          = @("--release")
+    ShouldSucceed = $true
+    OutputMustNotMatch = @('\[M0101\]', '\[M0102\]', '\[M0103\]', '\[M0104\]', '\[M0107\]', '\[M0108\]', '\[M0109\]', '\[M0113\]', '\[M0126\]', '\[M0127\]')
+  },
+  @{
     # A local shadowing a 16-byte global took the global's type at the
     # assignment and was written as a 16-byte copy into 8 bytes.
     Name          = "match_payload_assign_shadow"
@@ -1961,6 +2009,7 @@ $cases = @(
   @{
     Name          = "runtime_null_deref_check"
     Path          = "tests/test_runtime_null_deref_check.mettle"
+    Args          = @("--allow-faults")
     ShouldSucceed = $true
     # The program ends in `return *p` with p null. Dying IS the behaviour
     # under test, so the run gate has nothing to say about it.
@@ -1979,7 +2028,7 @@ $cases = @(
     Name          = "stack_trace_support"
     Path          = "tests/test_runtime_null_deref_check.mettle"
     ShouldSucceed = $true
-    Args          = @("-s")
+    Args          = @("-s", "--allow-faults")
     SkipRunDiff   = $true
   },
   @{ Name = "pointer_param_address"; Path = "tests/test_pointer_param_address.mettle"; ShouldSucceed = $true },
@@ -9164,7 +9213,7 @@ try {
   }
 
   $callFrees = Join-Path $tmpDir "safe_call_frees.exe"
-  & $CompilerPath --build --safe --release tests/test_safe_call_frees.mettle -o $callFrees 2>&1 | Out-Null
+  & $CompilerPath --build --safe --release --allow-faults tests/test_safe_call_frees.mettle -o $callFrees 2>&1 | Out-Null
   if ($LASTEXITCODE -ne 0) {
     throw "--safe build of test_safe_call_frees failed"
   }
@@ -16282,7 +16331,7 @@ try {
   if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
   $exePath = Join-Path $tmpDir "test_direct_object_runtime_null_deref.exe"
 
-  $buildOut = & $CompilerPath --build --emit-obj tests/test_runtime_null_deref_check.mettle -o $exePath 2>&1 | Out-String
+  $buildOut = & $CompilerPath --build --emit-obj --allow-faults tests/test_runtime_null_deref_check.mettle -o $exePath 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) {
     throw "Direct object runtime-null build failed: $buildOut"
   }
@@ -16311,7 +16360,7 @@ try {
   if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
   $objPath = Join-Path $tmpDir "test_direct_object_stack_trace_support.obj"
 
-  $objOut = & $CompilerPath --emit-obj -s tests/test_runtime_null_deref_check.mettle -o $objPath 2>&1 | Out-String
+  $objOut = & $CompilerPath --emit-obj -s --allow-faults tests/test_runtime_null_deref_check.mettle -o $objPath 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) {
     throw "Direct object stack-trace compile failed: $objOut"
   }
@@ -16350,7 +16399,7 @@ try {
   if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
   $exePath = Join-Path $tmpDir "test_runtime_null_trace_coff.exe"
 
-  $buildOut = & $CompilerPath --build -s tests/test_runtime_null_deref_check.mettle -o $exePath 2>&1 | Out-String
+  $buildOut = & $CompilerPath --build -s --allow-faults tests/test_runtime_null_deref_check.mettle -o $exePath 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) {
     throw "Direct object runtime null trace build failed: $buildOut"
   }
@@ -16519,7 +16568,7 @@ try {
   if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
   $nullExe = Join-Path $tmpDir "test_runtime_null_trace.exe"
 
-  $nullOut = & $CompilerPath --build -s tests/test_runtime_null_deref_check.mettle -o $nullExe 2>&1 | Out-String
+  $nullOut = & $CompilerPath --build -s --allow-faults tests/test_runtime_null_deref_check.mettle -o $nullExe 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) {
     throw "Runtime null trace build failed: $nullOut"
   }
@@ -23290,7 +23339,7 @@ $issueRegressions = @(
   @{ Name = "export_through_fn_pointer_release"; Entry = "tests/issues/export_through_fn_pointer.mettle"; Args = @("--release"); Expect = @("got: hello", "5 5 6", "2 1 10 2.5 1.5 pos neg", "5 6", "7") },
   @{ Name = "safe_runtime_strings_are_tracked"; Entry = "tests/issues/safe_runtime_strings.mettle"; Args = @("--safe"); Expect = @("97 597 120 756 1452 x12yabczabcdef12", "2.5 true q 50 116 113") },
   @{ Name = "safe_runtime_strings_are_tracked_release"; Entry = "tests/issues/safe_runtime_strings.mettle"; Args = @("--safe", "--release"); Expect = @("97 597 120 756 1452 x12yabczabcdef12", "2.5 true q 50 116 113") },
-  @{ Name = "safe_string_read_after_free_traps"; Entry = "tests/issues/safe_string_after_free.mettle"; Args = @("--safe"); Expect = @("use of memory after it was freed") },
+  @{ Name = "safe_string_read_after_free_traps"; Entry = "tests/issues/safe_string_after_free.mettle"; Args = @("--safe", "--allow-faults"); Expect = @("use of memory after it was freed") },
   @{ Name = "safe_env_get_reads_the_environment"; Entry = "tests/issues/safe_env_get.mettle"; Args = @("--safe"); Expect = @("fallback", "true") },
   @{ Name = "safe_index_from_hashed_pointer"; Entry = "tests/issues/issue_199.mettle"; Args = @("--safe"); Expect = @("ok") },
   @{ Name = "safe_region_from_another_module"; Entry = "tests/issues/region_module/main.mettle"; Args = @("--safe"); Expect = @("7") },

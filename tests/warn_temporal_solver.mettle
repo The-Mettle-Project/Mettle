@@ -1,0 +1,146 @@
+import "std/mem";
+
+struct Box { p: int32*; }
+struct Buf {
+  p: int32*;
+  method close() { free(this.p); }
+  method get() -> int32 { return this.p[0]; }
+}
+
+var g_held: int32* = 0;
+
+fn close_box(b: Box*) { free(b.p); }
+fn release(p: int32*) { free(p); }
+fn give_null() -> int32* { return 0; }
+fn read_first(p: int32*) -> int32 { return p[0]; }
+fn same(p: int32*) -> int32* { return p; }
+fn drop_held() { free(g_held); }
+
+fn field_after_free() -> int32 {
+  var b: Box;
+  b.p = (int32*)malloc(16);
+  b.p[0] = 1;
+  free(b.p);
+  return b.p[0];
+}
+
+fn field_after_callee_free() -> int32 {
+  var b: Box;
+  b.p = (int32*)malloc(16);
+  b.p[0] = 2;
+  close_box(&b);
+  return b.p[0];
+}
+
+fn copied_struct_double_free() {
+  var a: Box;
+  a.p = (int32*)malloc(16);
+  var c: Box = a;
+  free(a.p);
+  free(c.p);
+}
+
+fn callee_double_free() {
+  var p: int32* = (int32*)malloc(16);
+  free(p);
+  release(p);
+}
+
+fn callee_frees_stack() {
+  var x: int32 = 3;
+  release(&x);
+}
+
+fn frees_interior() {
+  var p: int32* = (int32*)malloc(16);
+  p = p + 1;
+  free(p);
+}
+
+fn null_from_callee() -> int32 {
+  var p: int32* = give_null();
+  return p[0];
+}
+
+fn null_into_callee() -> int32 {
+  return read_first(0);
+}
+
+fn null_past_guard(p: int32*) -> int32 {
+  var s: int32 = 0;
+  if (p == 0) { s = 1; }
+  return s + p[0];
+}
+
+fn read_unwritten() -> int32 {
+  var p: int32* = (int32*)malloc(16);
+  var v: int32 = p[1];
+  free(p);
+  return v;
+}
+
+fn leaks_at_return(n: int32) -> int32 {
+  var p: int32* = (int32*)malloc(16);
+  p[0] = n;
+  return p[0];
+}
+
+fn leaks_each_pass() {
+  for i in 0..4 {
+    var p: int32* = (int32*)malloc(16);
+    p[0] = i;
+  }
+}
+
+fn leaves_local(b: Box*) {
+  var x: int32 = 7;
+  b.p = &x;
+}
+
+fn returns_local() -> int32* {
+  var x: int32 = 9;
+  return same(&x);
+}
+
+fn second_pass(n: int32) -> int32 {
+  var p: int32* = (int32*)malloc(16);
+  p[0] = 4;
+  var s: int32 = 0;
+  for i in 0..n {
+    s = s + p[0];
+    free(p);
+  }
+  return s;
+}
+
+fn global_after_callee_free() -> int32 {
+  g_held = (int32*)malloc(16);
+  g_held[0] = 5;
+  drop_held();
+  return g_held[0];
+}
+
+fn method_after_close() -> int32 {
+  var b: Buf;
+  b.p = (int32*)malloc(16);
+  b.p[0] = 6;
+  b.close();
+  return b.get();
+}
+
+fn main() -> int32 {
+  var b: Box;
+  var total: int32 = 0;
+  total = total + field_after_free() + field_after_callee_free();
+  copied_struct_double_free();
+  callee_double_free();
+  callee_frees_stack();
+  frees_interior();
+  total = total + null_from_callee() + null_into_callee() + null_past_guard(0);
+  total = total + read_unwritten() + leaks_at_return(2);
+  leaks_each_pass();
+  leaves_local(&b);
+  total = total + returns_local()[0] + second_pass(3);
+  total = total + global_after_callee_free() + method_after_close();
+  return total;
+}

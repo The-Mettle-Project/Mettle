@@ -1,0 +1,13 @@
+import "std/mem";
+
+struct Box { p: int32*; }
+
+fn close_box(b: Box*) { free(b.p); }
+
+fn main() -> int32 {
+  var b: Box;
+  b.p = (int32*)malloc(16);
+  b.p[0] = 2;
+  close_box(&b);
+  return b.p[0];
+}

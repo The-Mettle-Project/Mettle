@@ -12,8 +12,29 @@ enum {
   BOUNDS_GLOBAL,
   BOUNDS_HEAP,
   BOUNDS_PARAMETER,
-  BOUNDS_LITERAL
+  BOUNDS_LITERAL,
+  BOUNDS_DEREF
 };
+
+enum {
+  BOUNDS_CHECK_INDEX,
+  BOUNDS_CHECK_FREED_USE,
+  BOUNDS_CHECK_DOUBLE_FREE,
+  BOUNDS_CHECK_BAD_FREE,
+  BOUNDS_CHECK_NULL,
+  BOUNDS_CHECK_UNWRITTEN,
+  BOUNDS_CHECK_LEAK,
+  BOUNDS_CHECK_DANGLING
+};
+
+#define BOUNDS_PATH_DEPTH 2
+
+typedef struct {
+  int parameter;
+  const char *global;
+  int depth;
+  long long offset[BOUNDS_PATH_DEPTH];
+} BoundsPath;
 
 typedef struct {
   int kind;
@@ -23,6 +44,12 @@ typedef struct {
   SmtTerm size;
   SmtTerm base;
   const char *name;
+  int parent;
+  long long offset;
+  int depth;
+  int allocated;
+  int unwritten;
+  SourceLocation location;
 } BoundsObject;
 
 typedef struct {
@@ -44,6 +71,11 @@ typedef struct {
 } BoundsLoop;
 
 typedef struct {
+  int kind;
+  SmtTerm fault;
+  SourceLocation note_location;
+  SourceLocation origin;
+  const char *what;
   SmtTerm reach;
   SmtTerm trap;
   SmtTerm index;
@@ -91,7 +123,24 @@ typedef struct {
   size_t join_cap;
   unsigned char *writes_argument;
   int writes_shared;
+  struct BoundsPathEvent *frees;
+  size_t free_count;
+  struct BoundsPathEvent *uses;
+  size_t use_count;
+  struct BoundsPathEvent *keeps;
+  size_t keep_count;
 } BoundsFunction;
+
+typedef struct BoundsPathEvent {
+  BoundsPath path;
+  const char *global;
+  long long offset;
+  int maybe;
+  SmtTerm reach;
+  SmtTerm defined;
+  SourceLocation location;
+  const char *function;
+} BoundsPathEvent;
 
 typedef struct {
   int object_parameter;
@@ -119,6 +168,14 @@ typedef struct {
   int returns_known;
   int result_parameter;
   SmtTerm result;
+  int result_null;
+  struct BoundsPathEvent *null_when;
+  BoundsPathEvent *frees;
+  size_t free_count;
+  BoundsPathEvent *uses;
+  size_t use_count;
+  BoundsPathEvent *keeps;
+  size_t keep_count;
 } BoundsSummary;
 
 typedef struct BoundsSummaries {
@@ -160,6 +217,7 @@ void bounds_function_free(BoundsFunction *f);
 SmtTerm bounds_copy_term(SmtCtx *from, SmtCtx *to, SmtTerm t,
                          BoundsTermMap *map);
 void bounds_map_put(BoundsTermMap *map, SmtTerm from, SmtTerm to);
+int bounds_map_has(const BoundsTermMap *map, SmtTerm from);
 void bounds_map_free(BoundsTermMap *map);
 int bounds_var_is(const SmtCtx *ctx, SmtTerm t, const char *prefix);
 int bounds_vars_within(SmtCtx *ctx, SmtTerm t, const char *a, const char *b);

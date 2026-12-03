@@ -47,6 +47,7 @@ fn clean_repoint() -> int32 {
 // Read the alias before freeing the block it shares.
 fn clean_read_first() -> int32 {
     var owned: cstring = malloc(8);
+    owned[0] = (uint8)7;
     var peek: cstring = owned;
     var v: int32 = (int32)peek[0];
     free(owned);

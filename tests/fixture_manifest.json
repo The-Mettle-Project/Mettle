@@ -28,6 +28,7 @@
     },
     {
       "source": "tests/test_crash_null_context.mettle",
+      "flags": ["--allow-faults"],
       "run": true,
       "exit": 1
     },

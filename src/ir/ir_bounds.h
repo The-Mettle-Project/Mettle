@@ -5,6 +5,7 @@
 
 typedef struct {
   const char *code;
+  const char *label;
   int certain;
   SourceLocation location;
   SourceLocation note_location;

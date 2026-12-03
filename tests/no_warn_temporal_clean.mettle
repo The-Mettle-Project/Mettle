@@ -1,0 +1,157 @@
+import "std/io";
+import "std/mem";
+
+struct Box { p: int32*; }
+struct Reader {
+  fp: int32*;
+  buf: int32*;
+}
+
+var g_kept: int32* = 0;
+
+fn close_box(b: Box*) { free(b.p); }
+fn read_or_zero(p: int32*) -> int32 {
+  if (p == 0) { return 0; }
+  return p[0];
+}
+fn keep(p: int32*) { g_kept = p; }
+fn make(n: int32) -> int32* {
+  var p: int32* = (int32*)malloc(16);
+  p[0] = n;
+  return p;
+}
+fn fill_out(out: int32**) {
+  var p: int32* = (int32*)malloc(16);
+  p[0] = 3;
+  *out = p;
+}
+fn reader_close(r: Reader*) {
+  if (r == 0) { return; }
+  if (r.buf != 0) { free(r.buf); }
+  free(r.fp);
+  free(r);
+}
+
+fn reassigned_after_free() -> int32 {
+  var p: int32* = (int32*)malloc(16);
+  p[0] = 1;
+  free(p);
+  p = (int32*)malloc(16);
+  p[0] = 2;
+  var v: int32 = p[0];
+  free(p);
+  return v;
+}
+
+fn field_reset_after_callee_free() -> int32 {
+  var b: Box;
+  b.p = (int32*)malloc(16);
+  close_box(&b);
+  b.p = (int32*)malloc(16);
+  b.p[0] = 3;
+  var v: int32 = b.p[0];
+  free(b.p);
+  return v;
+}
+
+fn correlated(c: int32) -> int32 {
+  var p: int32* = (int32*)malloc(16);
+  p[0] = 4;
+  var v: int32 = 0;
+  if (c > 0) { free(p); }
+  if (c <= 0) {
+    v = p[0];
+    free(p);
+  }
+  return v;
+}
+
+fn free_then_break(n: int32) -> int32 {
+  var p: int32* = (int32*)malloc(16);
+  p[0] = 5;
+  var s: int32 = 0;
+  for i in 0..n {
+    s = s + p[0];
+    if (s > 100) {
+      free(p);
+      return s;
+    }
+  }
+  free(p);
+  return s;
+}
+
+fn fresh_each_pass(n: int32) -> int32 {
+  var s: int32 = 0;
+  for i in 0..n {
+    var p: int32* = (int32*)malloc(16);
+    p[0] = i;
+    s = s + p[0];
+    free(p);
+  }
+  return s;
+}
+
+fn guarded(p: int32*) -> int32 {
+  if (p == 0) { return -1; }
+  return p[0];
+}
+
+fn written_first() -> int32 {
+  var p: int32* = (int32*)malloc(16);
+  p[0] = 8;
+  var v: int32 = p[0];
+  free(p);
+  return v;
+}
+
+fn hands_out() -> int32 {
+  var q: int32* = make(9);
+  var r: int32* = 0;
+  fill_out(&r);
+  var v: int32 = q[0] + r[0];
+  free(q);
+  free(r);
+  return v;
+}
+
+fn stored_elsewhere() {
+  var p: int32* = (int32*)malloc(16);
+  p[0] = 1;
+  keep(p);
+}
+
+fn local_address_stays() -> int32 {
+  var x: int32 = 10;
+  var b: Box;
+  b.p = &x;
+  return b.p[0];
+}
+
+fn frees_null() {
+  var p: int32* = 0;
+  free(p);
+}
+
+fn closes_reader() {
+  var r: Reader* = (Reader*)malloc(16);
+  r.fp = (int32*)malloc(4);
+  r.buf = 0;
+  reader_close(r);
+}
+
+fn main() -> int32 {
+  var kept: int32* = (int32*)malloc(16);
+  kept[0] = 2;
+  var total: int32 = kept[0];
+  total = total + reassigned_after_free() + field_reset_after_callee_free();
+  total = total + correlated(1) + correlated(0) + free_then_break(4);
+  total = total + fresh_each_pass(3) + guarded(kept) + written_first();
+  total = total + hands_out() + read_or_zero(0) + local_address_stays();
+  stored_elsewhere();
+  frees_null();
+  closes_reader();
+  free(g_kept);
+  println("{total}");
+  return 0;
+}
