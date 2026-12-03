@@ -100,10 +100,15 @@ def mode_flags(mode):
 
 
 NO_VERIFY = set()
+FAULTS = set()
+
+
+def fault_flags(source):
+    return ["--allow-faults"] if source in FAULTS else []
 
 
 def verify_flags(source):
-    return ["--no-verify"] if source in NO_VERIFY else []
+    return (["--no-verify"] if source in NO_VERIFY else []) + fault_flags(source)
 
 
 def lowering_env(lowering):
@@ -192,7 +197,7 @@ class Native:
         self.cells = {}
 
     def get(self, source, mode):
-        nflags = [] if mode == "debug" else ["--release"]
+        nflags = ([] if mode == "debug" else ["--release"]) + fault_flags(source)
         cell_key = (source, tuple(nflags))
         with self.lock:
             cell = self.cells.setdefault(cell_key, [threading.Lock(), None])
@@ -452,7 +457,8 @@ class Gate:
             image = d / "board.bin"
             elf = d / "board.elf"
             ok, text = self.compile(
-                mode_flags(mode) + [source, "--target", f"riscv{xlen}-none"]
+                mode_flags(mode) + fault_flags(source)
+                + [source, "--target", f"riscv{xlen}-none"]
                 + isa_flag(xlen, isa) + ["--board", board, "--emit-flat",
                                          str(image)]
                 + (["--emit-elf", str(elf)] if boot == "elf" else []),
@@ -532,6 +538,7 @@ def plan(widths):
     listed = list_lines("tests/riscv_fixtures.txt")
     fixtures = [f[0] for f in listed]
     NO_VERIFY.update(f[0] for f in listed if "noverify" in f[1:])
+    FAULTS.update(f[0] for f in list_lines("tests/riscv_faults.txt"))
     console = [f[0] for f in list_lines("tests/riscv_console.txt")]
     standalone = list_lines("tests/riscv_standalone.txt")
     boards = list_lines("tests/riscv_boards.txt")

@@ -1,0 +1,3 @@
+tests/riscv/free_foreign.mettle
+tests/riscv/check_index_range.mettle
+tests/riscv/linux/checks.mettle

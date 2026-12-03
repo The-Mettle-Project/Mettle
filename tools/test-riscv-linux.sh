@@ -159,6 +159,10 @@ mode_flag() {
   [ "$1" = release ] && printf -- '--release'
 }
 
+fault_flag() {
+  grep -qxF "$1" tests/riscv_faults.txt && printf -- '--allow-faults'
+}
+
 STRUCTURE_TEST=""
 build_structure_test() {
   local cc exe built=""
@@ -245,8 +249,8 @@ native_result() {
   if [ ! -f "$dir/status" ]; then
     mkdir -p "$dir/run"
     if ! (unset METTLE_RISCV_CHECK METTLE_RISCV_BASELINE
-          "$METTLE" --build --no-verify $(mode_flag "$mode") "$source" \
-            -o "$dir/run/prog" \
+          "$METTLE" --build --no-verify $(mode_flag "$mode") \
+            $(fault_flag "$source") "$source" -o "$dir/run/prog" \
             >"$dir/build.log" 2>&1); then
       echo "build failed" >"$dir/status"
     else
@@ -295,7 +299,7 @@ fixture_job() {
     if ! native_result "$source" "$mode" "" /dev/null; then
       echo "[$tag] FAIL $name ($mode): the native build failed"; return
     fi
-    if ! "$METTLE" --build $(mode_flag "$mode") $quiet "$source" \
+    if ! "$METTLE" --build $(mode_flag "$mode") $quiet $(fault_flag "$source") "$source" \
           --target "riscv$xlen-linux" $(isa_flag "$xlen" "$isa") \
           -o "$RUNDIR/fixture" >"$RUNDIR/riscv.log" 2>&1; then
       echo "[$tag] FAIL $name ($mode): $(grep -m1 -E 'rror' "$RUNDIR/riscv.log" || echo 'no executable written')"
@@ -354,8 +358,8 @@ build_hosted() {
       -o "$WORK/hosted" >>"$WORK/riscv.log" 2>&1
     return
   fi
-  "$METTLE" --build $(mode_flag "$mode") "$main" --target "riscv$xlen-linux" \
-    -o "$WORK/hosted" >"$WORK/riscv.log" 2>&1
+  "$METTLE" --build $(mode_flag "$mode") $(fault_flag "$main") "$main" \
+    --target "riscv$xlen-linux" -o "$WORK/hosted" >"$WORK/riscv.log" 2>&1
 }
 
 run_hosted() {
