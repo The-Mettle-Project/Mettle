@@ -208,6 +208,20 @@ static const ErrorCodeDoc DOCS[] = {
      "\n"
      "Fix: free the pointer the allocator returned, and leave stack memory\n"
      "and literals alone: they are reclaimed without help.\n"},
+    {"M0128", "Two passes of a @parallel loop touch the same memory",
+     "`@parallel` runs passes of a loop on different threads at once. When\n"
+     "one pass writes bytes that another pass reads or writes, the result\n"
+     "depends on which thread gets there first. The compiler compares the\n"
+     "addresses two different passes reach, for addresses built from the\n"
+     "loop counter and values the loop does not change.\n"
+     "\n"
+     "Example:\n"
+     "    @parallel for i in 0..n {\n"
+     "      out[i + 1] = out[i] + 1;   // M0128: pass i reads what pass i-1 writes\n"
+     "    }\n"
+     "\n"
+     "Fix: give each pass its own bytes, or sum into a local accumulator,\n"
+     "which the loop folds after the threads join.\n"},
     {"M0127", "Reading a malloc block before anything wrote to it",
      "`malloc` hands back memory with whatever bytes were there before. A\n"
      "read that comes before every write to the block gets those bytes.\n"

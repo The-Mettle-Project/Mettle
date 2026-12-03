@@ -32,6 +32,7 @@ damage, with the line that set it up named in the message.
 | M0117 | A loop that goes out of bounds |
 | M0126 | Freeing memory that `malloc` did not return |
 | M0127 | Reading a `malloc` block before anything wrote to it |
+| M0128 | Two passes of a `@parallel` loop touching the same memory |
 
 `mettle explain M0101` prints the reasoning and the fix for any of them.
 
@@ -361,6 +362,7 @@ where it is read after the loop.
 | M0127 | every path reads a `malloc` block before any write to it |
 | M0107 | every path drops the last pointer to a block this function allocated, at a return or at the end of a loop pass |
 | M0103, M0104 | a return hands back a local's address, or leaves it in memory the caller can reach |
+| M0128 | two passes of a `@parallel` loop reach the same bytes and at least one writes them |
 
 The rule for errors is the one above: every path to the line is an error, some
 paths are a warning. Leaks, unwritten reads and addresses left behind are

@@ -398,9 +398,12 @@ The message names the callee when a call is what stopped it, which is how a
 loop that looks call-free is refused under `--safe`: the bounds checks are
 calls into the safety runtime, so the two flags do not yet combine.
 
-What the compiler does not check is memory. Two iterations writing the same
-bytes is a race, and the decorator is your promise that they do not. Say it only
-where the iterations are genuinely independent.
+Two passes writing the same bytes is a race. The compiler compares the addresses
+two different passes reach, where an address is built from the loop counter,
+inner loop counters and values the loop does not change, and reports M0128 when
+they can meet: an error when every two passes meet, a warning when some do. An
+address computed from data the loop reads, such as an index loaded from a
+table, is not checked, and the decorator stays your promise there.
 
 Threads cost something to hand work to, so the runtime runs the whole range on
 the calling thread when it is short. `METTLE_PARALLEL_THREADS` caps the thread

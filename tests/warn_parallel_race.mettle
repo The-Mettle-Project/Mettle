@@ -1,0 +1,39 @@
+var g_total: int64 = 0;
+
+fn shared_sum(a: int64*, n: int32) {
+  @parallel for i in 0..n { g_total = g_total + a[i]; }
+}
+
+fn same_slot(out: int64*, n: int32) {
+  @parallel for i in 0..n { out[0] = (int64)i; }
+}
+
+fn neighbours(out: int64*, n: int32) {
+  @parallel for i in 0..n { out[i + 1] = out[i] + 1; }
+}
+
+fn halves(out: int64*, n: int32) {
+  @parallel for i in 0..n { out[i / 2] = (int64)i; }
+}
+
+fn own_slots(out: int64*, a: int64*, n: int32) {
+  @parallel for i in 0..n { out[i] = a[i] * 2; }
+}
+
+fn rows(out: int64*, w: int32, h: int32) {
+  @parallel for y in 0..h {
+    for x in 0..w { out[y * w + x] = (int64)(x + y); }
+  }
+}
+
+fn main() -> int32 {
+  var a: int64[16];
+  var b: int64[17];
+  shared_sum(&a[0], 16);
+  same_slot(&b[0], 16);
+  neighbours(&b[0], 16);
+  halves(&b[0], 16);
+  own_slots(&b[0], &a[0], 16);
+  rows(&b[0], 4, 4);
+  return (int32)g_total;
+}

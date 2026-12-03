@@ -13,7 +13,8 @@ enum {
   BOUNDS_HEAP,
   BOUNDS_PARAMETER,
   BOUNDS_LITERAL,
-  BOUNDS_DEREF
+  BOUNDS_DEREF,
+  BOUNDS_UNION
 };
 
 enum {
@@ -24,7 +25,8 @@ enum {
   BOUNDS_CHECK_NULL,
   BOUNDS_CHECK_UNWRITTEN,
   BOUNDS_CHECK_LEAK,
-  BOUNDS_CHECK_DANGLING
+  BOUNDS_CHECK_DANGLING,
+  BOUNDS_CHECK_RACE
 };
 
 #define BOUNDS_PATH_DEPTH 2
@@ -51,6 +53,9 @@ typedef struct {
   int unwritten;
   int was;
   size_t was_loop;
+  int either;
+  int or_else;
+  SmtTerm when;
   SourceLocation location;
 } BoundsObject;
 

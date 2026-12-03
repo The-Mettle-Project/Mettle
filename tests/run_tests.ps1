@@ -1129,6 +1129,28 @@ $cases = @(
     )
   },
   @{
+    # Passes of a @parallel loop that touch the same bytes: a shared global,
+    # one slot on every pass, a neighbour read, and a halved index. A loop
+    # that writes its own slot and a 2D loop over rows stay quiet.
+    Name          = "warn_parallel_race"
+    Path          = "tests/warn_parallel_race.mettle"
+    Args          = @("--allow-faults")
+    ShouldSucceed = $true
+    OutputMustMatch = @(
+      'warning\[M0128\]: Every two passes of this @parallel loop touch the same bytes of `g_total`: one writes here while the other reads them',
+      'warning\[M0128\]: Every two passes of this @parallel loop touch the same bytes of `out`: one writes here while the other writes them',
+      'warning\[M0128\]: Two passes of this @parallel loop can touch the same bytes of `out`: one writes here while the other reads them',
+      'warning\[M0128\]: Two passes of this @parallel loop can touch the same bytes of `out`: one writes here while the other writes them'
+    )
+    OutputMustNotMatch = @('warn_parallel_race\.mettle:2[0-9]:')
+  },
+  @{
+    Name          = "err_parallel_race"
+    Path          = "tests/warn_parallel_race.mettle"
+    ShouldSucceed = $false
+    Pattern       = 'error\[M0128\]: Every two passes of this @parallel loop touch the same bytes of `g_total`'
+  },
+  @{
     Name          = "err_temporal_solver"
     Path          = "tests/err_temporal_solver.mettle"
     ShouldSucceed = $false

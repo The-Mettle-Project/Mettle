@@ -151,6 +151,7 @@ Memory and range diagnostics:
 | M0125 | A signed value compared with an unsigned one |
 | M0126 | Freeing memory that `malloc` did not return |
 | M0127 | Reading a `malloc` block before anything wrote to it |
+| M0128 | Two passes of a `@parallel` loop touching the same memory |
 
 [Memory safety](memory-safety.md) and [Borrow checker](borrow-checker.md)
 cover the M codes in context.

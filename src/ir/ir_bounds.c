@@ -1323,10 +1323,12 @@ static void check_site(Query *q) {
 
 static const char *const CHECK_CODES[] = {"M0105", "M0101", "M0102",
                                           "M0126", "M0113", "M0127",
-                                          "M0107", "M0104"};
+                                          "M0107", "M0104", "M0128"};
 static const char *const CHECK_LABELS[] = {
-    "out of bounds", "used after free", "freed twice", "not from malloc",
-    "null here",     "never written",   "never freed", "outlives its frame"};
+    "out of bounds",      "used after free", "freed twice",
+    "not from malloc",    "null here",       "never written",
+    "never freed",        "outlives its frame",
+    "touched by two passes"};
 
 static void write_temporal(const Query *q, int certain, IRBoundsFinding *f) {
   const BoundsSite *site = q->site;
@@ -1461,6 +1463,23 @@ static void write_temporal(const Query *q, int certain, IRBoundsFinding *f) {
     }
     break;
   }
+  case BOUNDS_CHECK_RACE: {
+    char object[96];
+    snprintf(object, sizeof(object), site->object_name ? "`%s`" : "%s",
+             site->object_name ? site->object_name : "the block it points into");
+    f->note_location = site->note_location;
+    f->suggestion = "Give each pass its own bytes, or combine into a local "
+                    "accumulator the loop folds after the threads join";
+    snprintf(f->message, sizeof(f->message),
+             certain ? "Every two passes of this @parallel loop touch the same "
+                       "bytes of %s: one writes here while the other %s them"
+                     : "Two passes of this @parallel loop can touch the same "
+                       "bytes of %s: one writes here while the other %s them",
+             object, site->what ? site->what : "writes");
+    snprintf(f->note, sizeof(f->note), "the other pass %s them here",
+             site->what ? site->what : "writes");
+    break;
+  }
   case BOUNDS_CHECK_UNWRITTEN:
     f->certain = 0;
     f->suggestion = "Write the block first, or allocate it with `calloc` to "
@@ -1514,7 +1533,10 @@ static void check_temporal(Query *q) {
       ask(q, smt_not(ctx, bad), NULL, 0) != SMT_SAT) {
     return;
   }
-  int certain = implied(q, premise, fault);
+  int certain = site->kind == BOUNDS_CHECK_RACE
+                    ? implied(q, smt_and(ctx, premise, site->extent),
+                              site->index)
+                    : implied(q, premise, fault);
   if (!certain && (site->kind == BOUNDS_CHECK_LEAK ||
                    site->kind == BOUNDS_CHECK_UNWRITTEN)) {
     return;
