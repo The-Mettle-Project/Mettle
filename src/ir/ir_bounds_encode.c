@@ -1844,12 +1844,19 @@ static void havoc_status(Enc *e, size_t header, size_t end) {
   }
 }
 
-static void note_loop_use(Enc *e, int object, int kind, const char *what) {
-  if (e->quiet || !e->here_count || object == BOUNDS_NO_OBJECT) {
+static void note_loop_use_under(Enc *e, int object, int kind, const char *what,
+                                SmtTerm reach) {
+  const BoundsObject *o = &e->out->objects[object];
+  if (o->kind == BOUNDS_UNION) {
+    SmtTerm when = o->when;
+    int or_else = o->or_else;
+    note_loop_use_under(e, o->either, kind, what, smt_and(e->ctx, reach, when));
+    note_loop_use_under(e, or_else, kind, what,
+                        smt_and(e->ctx, reach, smt_not(e->ctx, when)));
     return;
   }
-  int sort = e->out->objects[object].kind;
-  if (sort != BOUNDS_HEAP && sort != BOUNDS_PARAMETER && sort != BOUNDS_DEREF) {
+  if (o->kind != BOUNDS_HEAP && o->kind != BOUNDS_PARAMETER &&
+      o->kind != BOUNDS_DEREF) {
     return;
   }
   if (e->use_count == e->use_cap) {
@@ -1859,9 +1866,16 @@ static void note_loop_use(Enc *e, int object, int kind, const char *what) {
   LoopUse *u = &e->uses[e->use_count++];
   u->object = object;
   u->kind = kind;
-  u->reach = e->reach;
+  u->reach = reach;
   u->location = e->insns[e->pc].location;
   u->what = what;
+}
+
+static void note_loop_use(Enc *e, int object, int kind, const char *what) {
+  if (e->quiet || !e->here_count || object == BOUNDS_NO_OBJECT) {
+    return;
+  }
+  note_loop_use_under(e, object, kind, what, e->reach);
 }
 
 static void note_exit(Enc *e, Edge *edge) {
@@ -2220,6 +2234,96 @@ static int unchanged_value(Enc *e, size_t lo, size_t pc, const IROperand *op,
   return 0;
 }
 
+static long long access_size(const IRInstruction *insn);
+
+static int store_target(Enc *e, size_t lo, size_t pc, const IROperand *op,
+                        int *object, long long *offset) {
+  *offset = 0;
+  for (int hops = 0; hops < 16 && is_name(op); hops++) {
+    size_t def = temp_def(e, lo, pc, op->name);
+    if (def == (size_t)-1) {
+      return 0;
+    }
+    const IRInstruction *d = &e->insns[def];
+    if (d->op == IR_OP_ADDRESS_OF && is_name(&d->lhs)) {
+      const Var *v = var_of(e, d->lhs.name);
+      if (!v->declared || v->object == BOUNDS_NO_OBJECT) {
+        return 0;
+      }
+      *object = v->object;
+      return 1;
+    }
+    if (d->op == IR_OP_BINARY && d->text && strcmp(d->text, "+") == 0 &&
+        d->rhs.kind == IR_OPERAND_INT) {
+      *offset += d->rhs.int_value;
+    } else if (d->op != IR_OP_ASSIGN && d->op != IR_OP_CAST) {
+      return 0;
+    }
+    op = &d->lhs;
+    pc = def;
+  }
+  return 0;
+}
+
+static void every_pass_cells(Enc *e, size_t header, size_t end, SmtTerm pass,
+                             const unsigned char *written, const Cells *held) {
+  for (size_t pc = header; pc <= end && pc < e->count; pc++) {
+    const IRInstruction *insn = &e->insns[pc];
+    int object = BOUNDS_NO_OBJECT;
+    long long offset = 0;
+    if (insn->op != IR_OP_STORE || access_size(insn) != 8 ||
+        !store_target(e, header, pc, &insn->dest, &object, &offset) ||
+        !e->out->objects[object].is_private ||
+        !runs_every_pass(e, header, end, pc)) {
+      continue;
+    }
+    int alone = 1;
+    for (size_t at = header; at <= end && at < e->count && alone; at++) {
+      const IRInstruction *other = &e->insns[at];
+      int target = BOUNDS_NO_OBJECT;
+      long long where = 0;
+      if (at == pc) {
+        continue;
+      }
+      if (other->op == IR_OP_STORE) {
+        if (!store_target(e, header, at, &other->dest, &target, &where)) {
+          alone = 0;
+        } else if (target == object && at > pc && where < offset + 8 &&
+                   offset < where + access_size(other)) {
+          alone = 0;
+        }
+      } else if (other->op == IR_OP_CALL || other->op == IR_OP_CALL_INDIRECT ||
+                 (touches_memory(other) && !known_memory_op(other))) {
+        alone = 0;
+      }
+    }
+    BoundsValue value;
+    if (!alone ||
+        !unchanged_value(e, header, pc, &insn->lhs, written, (size_t)-1,
+                         plain(0), &value)) {
+      continue;
+    }
+    size_t at = cell_position(held, object, offset, 0);
+    BoundsValue before;
+    if (at < held->count && held->items[at].object == object &&
+        held->items[at].offset == offset && !held->items[at].at) {
+      before = held->items[at].value;
+    } else if (value.object != BOUNDS_NO_OBJECT) {
+      int unknown = add_object(e, BOUNDS_DEREF, 0, NULL);
+      e->out->objects[unknown].base = opaque(e, "h:loop");
+      before = pointing(unknown, word(e, 0));
+    } else {
+      before = plain(opaque(e, "h:loop"));
+    }
+    BoundsValue now = merged(e, smt_eq(e->ctx, pass, word(e, 0)), before, value);
+    e->havocking++;
+    kill_range(e, object, offset, 8);
+    e->havocking--;
+    Cell cell = {object, 8, offset, now, 0};
+    cell_insert(&e->cells, cell);
+  }
+}
+
 static int last_write(Enc *e, size_t header, size_t end, const char *name,
                       size_t *at) {
   int found = 0;
@@ -2335,6 +2439,10 @@ static void enter_loop(Enc *e, size_t header, size_t end) {
         continue;
       }
       e->values[i] = merged(e, smt_eq(ctx, pass, word(e, 0)), entry[i], later);
+    }
+    if (!e->quiet) {
+      every_pass_cells(e, header, end, pass, written,
+                       &e->here[e->here_count - 1u].held);
     }
     loop = &f->loops[id - 1u];
     if (test) {
