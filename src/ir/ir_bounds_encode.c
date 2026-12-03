@@ -1488,10 +1488,52 @@ static size_t origin_of(Enc *e, const IROperand *op) {
   return is_name(op) ? var_of(e, op->name)->origin : 0;
 }
 
+static int traced_object(Enc *e, size_t lo, size_t pc, const IROperand *op,
+                         const unsigned char *written) {
+  for (int hops = 0; hops < 16 && is_name(op); hops++) {
+    size_t id = var_id(e, op->name);
+    const Var *v = &e->vars[id];
+    if (v->declared || v->parameter) {
+      if (written[id] || v->object != BOUNDS_NO_OBJECT) {
+        return BOUNDS_NO_OBJECT;
+      }
+      return e->values[id].object;
+    }
+    size_t def = temp_def(e, lo, pc, op->name);
+    if (def == (size_t)-1) {
+      return written[id] ? BOUNDS_NO_OBJECT : e->values[id].object;
+    }
+    const IRInstruction *d = &e->insns[def];
+    if (d->op == IR_OP_ASSIGN || d->op == IR_OP_CAST) {
+      op = &d->lhs;
+    } else if (d->op == IR_OP_BINARY && d->text &&
+               (strcmp(d->text, "+") == 0 || strcmp(d->text, "-") == 0)) {
+      op = &d->lhs;
+    } else {
+      return BOUNDS_NO_OBJECT;
+    }
+    pc = def;
+  }
+  return BOUNDS_NO_OBJECT;
+}
+
+static int confined(Enc *e, int object) {
+  if (object == BOUNDS_NO_OBJECT) {
+    return 0;
+  }
+  int kind = e->out->objects[object].kind;
+  return kind == BOUNDS_HEAP || kind == BOUNDS_LOCAL;
+}
+
 static void regions_written(Enc *e, size_t lo, size_t hi,
-                            unsigned char *written, int *changes) {
+                            unsigned char *written, int *changes,
+                            int **targets, size_t *target_count) {
   memset(written, 0, e->var_count);
   *changes = 0;
+  *targets = NULL;
+  *target_count = 0;
+  size_t *later = NULL, later_count = 0;
+  const IROperand **later_op = NULL;
   for (size_t pc = lo; pc <= hi; pc++) {
     const IRInstruction *insn = &e->insns[pc];
     if (touches_memory(insn) && !known_memory_op(insn)) {
@@ -1510,7 +1552,10 @@ static void regions_written(Enc *e, size_t lo, size_t hi,
         if (s->writes_argument[a] && origin) {
           written[origin - 1u] = 1;
         } else if (s->writes_argument[a]) {
-          *changes = 1;
+          later = realloc(later, (later_count + 1u) * sizeof(size_t));
+          later_op = realloc(later_op, (later_count + 1u) * sizeof(*later_op));
+          later[later_count] = pc;
+          later_op[later_count++] = &insn->arguments[a];
         }
       }
     } else if (insn->op == IR_OP_STORE) {
@@ -1518,7 +1563,10 @@ static void regions_written(Enc *e, size_t lo, size_t hi,
       if (origin) {
         written[origin - 1u] = 1;
       } else {
-        *changes = 1;
+        later = realloc(later, (later_count + 1u) * sizeof(size_t));
+        later_op = realloc(later_op, (later_count + 1u) * sizeof(*later_op));
+        later[later_count] = pc;
+        later_op[later_count++] = &insn->dest;
       }
     } else if (touches_memory(insn)) {
       *changes = 1;
@@ -1528,11 +1576,24 @@ static void regions_written(Enc *e, size_t lo, size_t hi,
       written[var_id(e, insn->dest.name)] = 1;
     }
   }
+  for (size_t i = 0; i < later_count && !*changes; i++) {
+    int object = traced_object(e, lo, later[i], later_op[i], written);
+    if (!confined(e, object)) {
+      *changes = 1;
+      break;
+    }
+    *targets = realloc(*targets, (*target_count + 1u) * sizeof(int));
+    (*targets)[(*target_count)++] = object;
+  }
+  free(later);
+  free(later_op);
 }
 
 typedef struct {
   const unsigned char *written;
   int changes;
+  const int *targets;
+  size_t target_count;
 } LoopKill;
 
 static int dies_in_loop(Enc *e, int object, const void *context) {
@@ -1543,6 +1604,11 @@ static int dies_in_loop(Enc *e, int object, const void *context) {
   }
   for (size_t i = 0; i < e->var_count; i++) {
     if (e->vars[i].object == object && kill->written[i]) {
+      return 1;
+    }
+  }
+  for (size_t i = 0; i < kill->target_count; i++) {
+    if (kill->targets[i] == object) {
       return 1;
     }
   }
@@ -2130,8 +2196,11 @@ static void enter_loop(Enc *e, size_t header, size_t end) {
   }
 
   unsigned char *written = malloc(e->var_count ? e->var_count : 1u);
-  LoopKill kill = {written, 0};
-  regions_written(e, header, end, written, &kill.changes);
+  int *targets = NULL;
+  LoopKill kill = {written, 0, NULL, 0};
+  regions_written(e, header, end, written, &kill.changes, &targets,
+                  &kill.target_count);
+  kill.targets = targets;
   Counters counters;
   memset(&counters, 0, sizeof(counters));
   find_counters(e, header, end, &counters);
@@ -2175,6 +2244,7 @@ static void enter_loop(Enc *e, size_t header, size_t end) {
     e->reach = smt_and(ctx, e->reach, valid);
   }
   free(written);
+  free(targets);
 }
 
 static void leave_loops(Enc *e, size_t pc) {
