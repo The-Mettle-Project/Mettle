@@ -449,6 +449,10 @@ leave free. `qemu-virt` and `sbi` can start a second hart, and `sifive-e`
 runs one. [Bare metal](bare-metal.md#risc-v) covers the board functions,
 interrupts, more than one hart and how to write a board.
 
+An image built with `--image-base` and no board has no way to stop. A call to
+`exit` stops the build with an error that asks for a board. An `abort`, which
+the runtime's string builders reach when `malloc` returns null, runs `ebreak`.
+
 ## What has run where
 
 QEMU's `virt` machine has run every board test, the language's test suite and

@@ -898,6 +898,10 @@ int rv_emit_transfer(RvFunc *f, const IRInstruction *in) {
                       "alone",
                    f->p->xlen, rv_hosted_module(f->fn, symbol, name), name);
   }
+  if (strcmp(name, "mettle_board_exit") == 0 && f->fn && f->fn->name &&
+      strcmp(f->fn->name, "mettle_bare_abort") == 0) {
+    return riscv_emit_fixed(f->e, RISCV_OP_EBREAK);
+  }
   if (strncmp(name, "mettle_board_", 13) == 0) {
     return rv_fail(f, "'%s' is provided by a board, and none was named; "
                       "add --board <name> (qemu-virt for QEMU's virt "
