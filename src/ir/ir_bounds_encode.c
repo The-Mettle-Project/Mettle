@@ -1221,7 +1221,8 @@ static void note_tested(Enc *e, BoundsValue v) {
     t = v.term;
   } else {
     int kind = e->out->objects[v.object].kind;
-    if (kind == BOUNDS_PARAMETER || kind == BOUNDS_DEREF) {
+    if (kind == BOUNDS_PARAMETER || kind == BOUNDS_DEREF ||
+        kind == BOUNDS_UNION) {
       t = object_base(e, v.object);
     }
   }
@@ -1264,11 +1265,12 @@ static SmtTerm null_fault(Enc *e, BoundsValue address) {
   SmtTerm base;
   if (address.object != BOUNDS_NO_OBJECT) {
     int kind = e->out->objects[address.object].kind;
-    if (kind != BOUNDS_PARAMETER && kind != BOUNDS_DEREF) {
+    if (kind != BOUNDS_PARAMETER && kind != BOUNDS_DEREF &&
+        kind != BOUNDS_UNION) {
       return 0;
     }
     base = object_base(e, address.object);
-    if (!tested_holds(e, base)) {
+    if (!tested_holds(e, base) && !null_armed(e, base)) {
       return 0;
     }
   } else {
@@ -2492,6 +2494,15 @@ static BoundsValue merged(Enc *e, SmtTerm when, BoundsValue a, BoundsValue b) {
   }
   if (!a.term) {
     return a;
+  }
+  uint64_t words[4] = {0};
+  BoundsValue *null_side = a.object == BOUNDS_NO_OBJECT ? &a : &b;
+  if ((a.object == BOUNDS_NO_OBJECT) != (b.object == BOUNDS_NO_OBJECT) &&
+      smt_term_is_const(e->ctx, null_side->term) &&
+      smt_term_const_words(e->ctx, null_side->term, words) && words[0] == 0) {
+    int nothing = add_object(e, BOUNDS_DEREF, 0, NULL);
+    e->out->objects[nothing].base = word(e, 0);
+    *null_side = pointing(nothing, word(e, 0));
   }
   if (a.object != b.object && a.object != BOUNDS_NO_OBJECT &&
       b.object != BOUNDS_NO_OBJECT) {
