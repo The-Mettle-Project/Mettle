@@ -36,7 +36,7 @@ void rm_set_core(int core) { g_rm_core = core; }
 int rm_core(void) { return g_rm_core; }
 
 int rm_core_from_name(const char *name) {
-  static const char *const names[RISCV_CORE_COUNT] = RISCV_CORE_NAMES;
+  const char *const names[RISCV_CORE_COUNT] = RISCV_CORE_NAMES;
   int k;
   for (k = 0; name && k < RISCV_CORE_COUNT; k++) {
     if (strcmp(name, names[k]) == 0) {

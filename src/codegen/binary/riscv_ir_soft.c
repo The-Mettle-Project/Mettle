@@ -191,7 +191,7 @@ static int rv_soft_mul_bit(RiscvEmit *e, int k) {
 }
 
 static int rv_emit_soft_mul(RvProgram *p) {
-  static const int saved[] = {RISCV_T0, RISCV_T1};
+  const int saved[] = {RISCV_T0, RISCV_T1};
   RiscvEmit *e = p->e;
   int loop = riscv_new_label(e);
   int k;
@@ -235,8 +235,7 @@ static int rv_soft_wide_start(RiscvEmit *e) {
 }
 
 static int rv_emit_soft_mulhu(RvProgram *p) {
-  static const int saved[] = {RISCV_T0, RISCV_T1, RISCV_T2, RISCV_A2,
-                              RISCV_A3};
+  const int saved[] = {RISCV_T0, RISCV_T1, RISCV_T2, RISCV_A2, RISCV_A3};
   RiscvEmit *e = p->e;
   int loop = riscv_new_label(e);
   int k;
@@ -335,7 +334,7 @@ static int rv_soft_divu_loop(RiscvEmit *e) {
 }
 
 static int rv_emit_soft_divu(RvProgram *p) {
-  static const int saved[] = {RISCV_T0, RISCV_T1};
+  const int saved[] = {RISCV_T0, RISCV_T1};
   RiscvEmit *e = p->e;
   int small = riscv_new_label(e);
   int zero = riscv_new_label(e);
@@ -379,7 +378,7 @@ static int rv_soft_zext(RiscvEmit *e, int reg) {
 }
 
 static int rv_emit_soft_word(RvProgram *p, int kind, int core) {
-  static const int saved[] = {RISCV_RA};
+  const int saved[] = {RISCV_RA};
   RiscvEmit *e = p->e;
   int label = rv_soft_label(p, core);
   int in = kind == RV_SOFT_DIVW ? 1 : 0;

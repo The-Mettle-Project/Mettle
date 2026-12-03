@@ -671,7 +671,7 @@ static int cs_inside_library(const IRFunction *fn) {
 }
 
 int ir_console_stream(IRProgram *program) {
-  static const char *const printers[] = {"print", "println"};
+  const char *const printers[] = {"print", "println"};
   size_t i;
   if (!program || !cs_runtime_ready(program) ||
       !cs_library_printer(program, printers[0]) ||
