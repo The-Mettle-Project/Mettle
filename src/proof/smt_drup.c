@@ -4,7 +4,7 @@
 #include <string.h>
 
 struct SatChecker {
-  size_t *where;
+  uint32_t *where;
   size_t ids;
   size_t where_cap;
   uint32_t *store;
@@ -102,7 +102,7 @@ static void compact(SatChecker *c) {
     const uint32_t *old = c->store + c->where[id] - 1u;
     size_t words = (size_t)old[0] + 1u;
     memcpy(fresh + size, old, words * sizeof(uint32_t));
-    c->where[id] = size + 1u;
+    c->where[id] = (uint32_t)(size + 1u);
     size += words;
   }
   free(c->store);
@@ -115,7 +115,12 @@ static void compact(SatChecker *c) {
 static void keep_clause(SatChecker *c, const uint32_t *lits, uint32_t n) {
   if (c->ids == c->where_cap) {
     c->where_cap = c->where_cap ? c->where_cap + c->where_cap / 2u : 4096u;
-    c->where = checker_grow(c->where, c->where_cap * sizeof(size_t));
+    c->where = checker_grow(c->where, c->where_cap * sizeof(uint32_t));
+  }
+  if (c->store_size + n + 1u >= UINT32_MAX) {
+    c->failed = 1;
+    c->where[c->ids++] = 0;
+    return;
   }
   if (c->store_size + n + 1u > c->store_cap) {
     size_t cap = c->store_cap ? c->store_cap : 4096u;
@@ -125,7 +130,7 @@ static void keep_clause(SatChecker *c, const uint32_t *lits, uint32_t n) {
     c->store = checker_grow(c->store, cap * sizeof(uint32_t));
     c->store_cap = cap;
   }
-  c->where[c->ids++] = c->store_size + 1u;
+  c->where[c->ids++] = (uint32_t)(c->store_size + 1u);
   c->store[c->store_size] = n;
   memcpy(c->store + c->store_size + 1u, lits, n * sizeof(uint32_t));
   c->store_size += (size_t)n + 1u;
