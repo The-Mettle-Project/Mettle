@@ -70,7 +70,7 @@ fn main(argc: int32, argv: cstring*) -> int32 {
   if (argc < 2 || gpu_init() == 0) { return 2; }
   if (gpu_module_file(argv[1]) == 0) { return 3; }
   var n: int32 = 300;
-  var host: int32* = (int32*)malloc(8 * 32 * 4);
+  var host: int32* = (int32*)malloc((int64)n * 4);
   var dx: int64 = gpu_malloc((int64)n * 4);
   var i: int32 = 0;
   while (i < n) {

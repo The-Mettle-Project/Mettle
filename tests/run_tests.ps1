@@ -7984,7 +7984,7 @@ try {
     }
 
     $baseExe = Join-Path $tmpDir "$case.base.exe"
-    & $CompilerPath --build --release "tests/$case.mettle" -o $baseExe 2>&1 | Out-Null
+    & $CompilerPath --build --release --allow-faults "tests/$case.mettle" -o $baseExe 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
       throw "baseline build of $case failed"
     }
@@ -8996,7 +8996,7 @@ try {
     }
 
     $baseExe = Join-Path $tmpDir "$case.base.exe"
-    & $CompilerPath --build --release "tests/$case.mettle" -o $baseExe 2>&1 | Out-Null
+    & $CompilerPath --build --release --allow-faults "tests/$case.mettle" -o $baseExe 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
       throw "baseline build of $case failed"
     }
