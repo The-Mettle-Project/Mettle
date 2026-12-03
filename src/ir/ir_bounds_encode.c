@@ -3062,6 +3062,11 @@ static void step_free(Enc *e, const IRInstruction *insn, BoundsValue p) {
     }
   }
   SmtTerm freed = freed_of(e, p.object);
+  if (o->kind == BOUNDS_PARAMETER || o->kind == BOUNDS_DEREF ||
+      o->kind == BOUNDS_UNION) {
+    freed = smt_and(e->ctx, freed,
+                    smt_fresh(e->ctx, "c:nonnull", smt_bool_sort(e->ctx)));
+  }
   BoundsSite *site = add_check(e, BOUNDS_CHECK_DOUBLE_FREE, freed, p.object);
   if (site) {
     site->origin = freed_where(e, p.object);
@@ -3215,6 +3220,11 @@ static void apply_frees(Enc *e, const BoundsSummary *s,
       continue;
     }
     SmtTerm freed = freed_of(e, x.object);
+    if (kind == BOUNDS_PARAMETER || kind == BOUNDS_DEREF ||
+        kind == BOUNDS_UNION) {
+      freed = smt_and(ctx, freed,
+                      smt_fresh(ctx, "c:nonnull", smt_bool_sort(ctx)));
+    }
     BoundsSite *site = add_check(e, BOUNDS_CHECK_DOUBLE_FREE,
                                  smt_and(ctx, freed, reach), x.object);
     if (site) {
