@@ -892,12 +892,58 @@ static int bump_compare(const void *a, const void *b) {
   return x < y ? -1 : x > y;
 }
 
+static int sort_bumped(SatSolver *s, uint32_t *v, size_t n) {
+  uint64_t low = UINT64_MAX, high = 0;
+  for (size_t i = 0; i < n; i++) {
+    uint64_t stamp = s->q_stamp[v[i]];
+    low = stamp < low ? stamp : low;
+    high = stamp > high ? stamp : high;
+  }
+  if (high - low > UINT32_MAX) {
+    return 0;
+  }
+  if (s->sort_cap < 2u * n) {
+    s->sort_cap = 4u * n;
+    s->sort_buf = sat_grow(s->sort_buf, s->sort_cap * sizeof(uint64_t));
+  }
+  uint64_t *a = s->sort_buf, *b = s->sort_buf + n;
+  uint64_t span = high - low;
+  for (size_t i = 0; i < n; i++) {
+    a[i] = ((s->q_stamp[v[i]] - low) << 32) | v[i];
+  }
+  for (unsigned shift = 32; shift < 64u && (span >> (shift - 32u)); shift += 8u) {
+    size_t count[256];
+    memset(count, 0, sizeof(count));
+    for (size_t i = 0; i < n; i++) {
+      count[(a[i] >> shift) & 255u]++;
+    }
+    size_t sum = 0;
+    for (unsigned d = 0; d < 256u; d++) {
+      size_t c = count[d];
+      count[d] = sum;
+      sum += c;
+    }
+    for (size_t i = 0; i < n; i++) {
+      b[count[(a[i] >> shift) & 255u]++] = a[i];
+    }
+    uint64_t *t = a;
+    a = b;
+    b = t;
+  }
+  for (size_t i = 0; i < n; i++) {
+    v[i] = (uint32_t)a[i];
+  }
+  return 1;
+}
+
 static void q_flush_bumps(SatSolver *s) {
   uint32_t *v = s->bumped.items;
   size_t n = s->bumped.count;
   if (n > 16u) {
-    g_sort_solver = s;
-    qsort(v, n, sizeof(uint32_t), bump_compare);
+    if (!sort_bumped(s, v, n)) {
+      g_sort_solver = s;
+      qsort(v, n, sizeof(uint32_t), bump_compare);
+    }
   } else {
     for (size_t i = 1; i < n; i++) {
       uint32_t x = v[i];

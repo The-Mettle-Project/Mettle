@@ -5,6 +5,7 @@
 #include <string.h>
 
 #define BOUNDS_CONFLICTS 2000u
+#define BOUNDS_SESSION_CONFLICTS 100u
 #define BOUNDS_ORDINARY (1ll << 40)
 
 static const char *const BOUNDS_EXITS[] = {
@@ -1102,7 +1103,7 @@ static int implied_once(const Query *q, SmtTerm goal, SmtTerm useful) {
   SmtResult first = SMT_UNKNOWN;
   if (x) {
     if (!x->session) {
-      x->session = smt_session_new(q->ctx, BOUNDS_CONFLICTS);
+      x->session = smt_session_new(q->ctx, BOUNDS_SESSION_CONFLICTS);
     }
     if (x->session) {
       first = smt_session_prove(x->session, claim);
