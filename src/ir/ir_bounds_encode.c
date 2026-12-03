@@ -2636,16 +2636,39 @@ static BoundsValue merged(Enc *e, SmtTerm when, BoundsValue a, BoundsValue b) {
   return pointing(a.object, smt_ite(e->ctx, when, a.term, b.term));
 }
 
+static void keep_one_side(Enc *e, Cells *out, Cell cell, SmtTerm when,
+                          int from_edge) {
+  if (cell.at || cell.size != 8 || cell.value.object == BOUNDS_NO_OBJECT) {
+    return;
+  }
+  int unknown = add_object(e, BOUNDS_DEREF, 0, NULL);
+  e->out->objects[unknown].base = opaque(e, "o:load");
+  BoundsValue other = pointing(unknown, word(e, 0));
+  cell.value = from_edge ? merged(e, when, cell.value, other)
+                         : merged(e, when, other, cell.value);
+  cell_insert(out, cell);
+}
+
 static void merge_cells(Enc *e, const Edge *edge) {
   Cells out = {0};
   size_t i = 0, j = 0;
-  while (i < e->cells.count && j < edge->cells.count) {
+  while (i < e->cells.count || j < edge->cells.count) {
+    if (j == edge->cells.count) {
+      keep_one_side(e, &out, e->cells.items[i++], edge->reach, 0);
+      continue;
+    }
+    if (i == e->cells.count) {
+      keep_one_side(e, &out, edge->cells.items[j++], edge->reach, 1);
+      continue;
+    }
     Cell a = e->cells.items[i];
     const Cell *b = &edge->cells.items[j];
     int order = cell_order(&a, b->object, b->offset, b->at);
     if (order < 0) {
+      keep_one_side(e, &out, a, edge->reach, 0);
       i++;
     } else if (order > 0) {
+      keep_one_side(e, &out, *b, edge->reach, 1);
       j++;
     } else {
       if (a.size == b->size) {
