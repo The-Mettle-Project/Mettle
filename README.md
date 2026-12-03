@@ -41,8 +41,6 @@ Over 16 whole programs Mettle runs in 1.04× the time of `clang -O3`, with the s
 
 Over the 13 programs of Embench-IoT on RV32, Mettle's programs are 0.77× the size of `gcc -O2`'s and run in 0.89× its cycles. Against `clang -O2` they are 0.87× the size and take 0.95× the cycles. Mettle builds RISC-V Linux executables and shared libraries, and images for boards, with its own linker. [RISC-V](docs/riscv.md) has the boards, the Linux targets and every set measured.
 
-<img src="docs/assets/riscv/riscv-summary.svg" width="100%">
-
 <sub>These are geometric means of the per-program ratios, Mettle's default build against gcc 14.2.0 and clang 20.1.8, freestanding. Time is cycles counted by a simulator of the core; no board ran these programs. On the three CoreMark kernels Mettle takes 0.98× the cycles of `gcc -O2`, and 1.00× on the state machine.</sub>
 
 ## Install

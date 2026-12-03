@@ -468,8 +468,6 @@ can need more stops the build.
 
 ## How it compares
 
-<img src="assets/riscv/riscv-summary.svg" width="100%">
-
 Each number is a geometric mean, over the programs of a set, of the bytes or
 the cycles of Mettle's `--release` build divided by those of one C build.
 Below 1.00 Mettle is smaller or faster:
@@ -488,10 +486,6 @@ On CoreMark Mettle takes fewer cycles than gcc -O2 on RV32 and on RV64.
 The state machine takes 1.00 times the cycles of gcc -O2 on RV32 and 0.99
 times on RV64. The list kernel takes 0.96 and 0.96, and the matrix
 kernel 0.98 and 0.76.
-
-<img src="assets/riscv/riscv-embench.svg" width="100%">
-
-<img src="assets/riscv/riscv-coremark.svg" width="100%">
 
 The other three sets are the project's own programs. The optimizer was tuned
 on the first, the second was studied after the optimizer was written, and the
