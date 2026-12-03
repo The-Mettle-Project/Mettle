@@ -342,7 +342,7 @@ static int ir_binary_divide_may_fault(const IRInstruction *instruction) {
 
 int ir_instruction_is_trivially_dead_if_dest_unused(
     const IRInstruction *instruction) {
-  if (!instruction) {
+  if (!instruction || instruction->is_volatile) {
     return 0;
   }
 
