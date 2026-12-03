@@ -176,6 +176,7 @@ typedef struct {
   int result_parameter;
   SmtTerm result;
   int result_null;
+  int returns_pointer;
   struct BoundsPathEvent *null_when;
   BoundsPathEvent *frees;
   size_t free_count;

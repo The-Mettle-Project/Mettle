@@ -1787,6 +1787,7 @@ static void write_summary(Query *q, BoundsSummary *s) {
   }
   carry_result(q, s);
   s->result_null = result_null(q, s);
+  s->returns_pointer = returns_pointer(q->f->function);
   carry_events(q, s, q->f->frees, q->f->free_count, &s->frees, &s->free_count);
   carry_events(q, s, q->f->uses, q->f->use_count, &s->uses, &s->use_count);
   carry_events(q, s, q->f->keeps, q->f->keep_count, &s->keeps, &s->keep_count);

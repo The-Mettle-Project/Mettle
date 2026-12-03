@@ -3509,6 +3509,23 @@ static void escape_step(Enc *e, const IRInstruction *insn) {
     }
     return;
   }
+  const BoundsSummary *s =
+      insn->op == IR_OP_CALL && insn->text && !to_global
+          ? bounds_summary_of(e->out->summaries, insn->text)
+          : NULL;
+  if (s && s->ready && s->parameter_count == insn->argument_count &&
+      !s->writes_shared && !s->keep_count && !s->returns_pointer) {
+    for (size_t a = 0; a < insn->argument_count; a++) {
+      int stashes = 0;
+      for (size_t j = 0; j < insn->argument_count && !stashes; j++) {
+        stashes = j != a && s->writes_argument[j];
+      }
+      if (stashes) {
+        escape(e, origin_of(e, &insn->arguments[a]));
+      }
+    }
+    return;
+  }
   escape(e, origin_of(e, &insn->dest));
   escape(e, origin_of(e, &insn->lhs));
   escape(e, origin_of(e, &insn->rhs));
