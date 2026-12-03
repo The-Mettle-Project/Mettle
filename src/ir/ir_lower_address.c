@@ -2,7 +2,6 @@
 #include "ir_explain_ledger.h"
 #include "ir_explain_safety.h"
 #include "frontend/mtlc_frontend.h"
-#include "codegen/target.h"
 
 static int ir_emit_packed_store(IRLoweringContext *context, IRFunction *function,
                                 const IROperand *word_address,
@@ -451,8 +450,7 @@ int ir_emit_local_declaration(IRLoweringContext *context,
       local.value_type = mtlc_type_from_frontend(resolved);
       local.is_volatile = resolved->is_volatile ||
                           (strncmp(type_name, "volatile ", 9) == 0 &&
-                           (!strchr(type_name, '*') ||
-                            !mtlc_target_is_riscv()));
+                           !strchr(type_name, '*'));
     }
   }
   if (!local.dest.name) {

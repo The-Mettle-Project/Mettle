@@ -1,6 +1,5 @@
 #include "ir_optimize_internal.h"
 #include "../ir_verify.h"
-#include "codegen/target.h"
 #include "../../common.h"
 
 #include <time.h>
@@ -475,10 +474,10 @@ static unsigned long long ir_volatile_signature(const IRFunction *function) {
     const IRInstruction *instruction = &function->instructions[i];
     unsigned long long token;
     if (!instruction->is_volatile ||
-        (instruction->op == IR_OP_DECLARE_LOCAL && mtlc_target_is_riscv())) {
+        instruction->op == IR_OP_DECLARE_LOCAL) {
       continue;
     }
-    if (mtlc_target_is_riscv() && ir_volatile_value_read(instruction)) {
+    if (ir_volatile_value_read(instruction)) {
       token = (unsigned long long)IR_OP_ASSIGN * 131ULL +
               (unsigned long long)instruction->alias_class * 17ULL;
       signature = (signature ^ token) * 1099511628211ULL;
@@ -807,8 +806,7 @@ int ir_run_fixpoint_pass(IRFunction *function, IROptPassId pass_id,
   }
 
   if (ir_pass_is_skipped(pass_id) ||
-      (mtlc_target_is_riscv() && ir_no_simd_enabled() &&
-       ir_pass_is_vectorizer(pass_name))) {
+      (ir_no_simd_enabled() && ir_pass_is_vectorizer(pass_name))) {
     ir_trace_pass_event(pass_name, "skipped", version, -1);
     clean_version[pass_id] = *version;
     ir_library_passes_after(function, pass_name);

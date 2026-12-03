@@ -10122,6 +10122,43 @@ catch {
   Write-CaseResult -Name "generics_runtime" -Passed $false -Reason $_.Exception.Message
 }
 
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $hostFixCases = @(
+    @{ Path = "tests/riscv/comptime_pointer_fold.mettle"; Want = (Get-Content -Raw "tests/riscv/comptime_pointer_fold.expect"); Label = "comptime-pointer-fold" },
+    @{ Path = "tests/test_volatile_safe_guard.mettle"; Want = "guard 237 3"; Label = "volatile-safe-guard" }
+  )
+  $hostFixModes = @(
+    @{ Label = "debug"; Args = @() },
+    @{ Label = "optimized"; Args = @("-O") },
+    @{ Label = "safe"; Args = @("-O", "--safe") }
+  )
+  foreach ($case in $hostFixCases) {
+    foreach ($mode in $hostFixModes) {
+      $exePath = Join-Path $tmpDir ("host_fix_{0}_{1}.exe" -f $case.Label, $mode.Label)
+      $buildArgs = @("--build") + $mode.Args + @($case.Path, "-o", $exePath)
+      $buildOut = & $CompilerPath @buildArgs 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0 -or -not (Test-Path $exePath)) {
+        throw "$($case.Label) ($($mode.Label)) did not build: $buildOut"
+      }
+      $runOut = (& $exePath 2>&1 | Out-String) -replace "`r", ""
+      if ($LASTEXITCODE -ne 0) {
+        throw "$($case.Label) ($($mode.Label)) exited with $LASTEXITCODE`n$runOut"
+      }
+      $want = $case.Want -replace "`r", ""
+      if ($runOut.Trim() -ne $want.Trim()) {
+        throw "$($case.Label) ($($mode.Label)) printed:`n$runOut`nexpected:`n$want"
+      }
+    }
+  }
+  Write-CaseResult -Name "shared_lowering_fixes_on_host" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "shared_lowering_fixes_on_host" -Passed $false -Reason $_.Exception.Message
+}
+
 # Global aggregates and function-pointer globals: arrays/structs at module
 # scope, null-initialized function pointers, and globals initialized with the
 # address of another symbol (which lowers to a relocation and must keep the

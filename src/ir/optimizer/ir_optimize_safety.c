@@ -1394,9 +1394,6 @@ static int safety_index_counter(const IRFunction *function,
       return 0;
     }
   }
-  if (!mtlc_target_is_riscv()) {
-    return 1;
-  }
   return safety_start_after_step(shape, index_last, *step, start, line);
 }
 
@@ -2660,9 +2657,8 @@ static int safety_initializer_refers_to(const IRProgram *program,
 
 static int safety_global_is_settled(const IRProgram *program,
                                     const char *name) {
-  if (mtlc_target_is_riscv() &&
-      (safety_initializer_refers_to(program, name) ||
-       ir_program_extern_binds(program, name))) {
+  if (safety_initializer_refers_to(program, name) ||
+      ir_program_extern_binds(program, name)) {
     return 0;
   }
   for (size_t f = 0; f < program->function_count; f++) {
@@ -2682,9 +2678,7 @@ static int safety_global_is_settled(const IRProgram *program,
         return 0;
       }
       if (in->op == IR_OP_INLINE_ASM &&
-          (mtlc_target_is_riscv()
-               ? ir_inline_asm_names_symbol(in->text, name)
-               : ir_inline_asm_binds_symbol(in->text, name))) {
+          ir_inline_asm_names_symbol(in->text, name)) {
         return 0;
       }
     }

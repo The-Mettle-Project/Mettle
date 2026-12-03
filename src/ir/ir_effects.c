@@ -101,7 +101,7 @@ int ir_effects_name_is_fault_entry(const char *name) {
   }
   return strstr(name, "crash_trap") != NULL ||
          strcmp(name, "mettle_crash_panic") == 0 ||
-         (mtlc_target_is_riscv() && strncmp(name, "mettle_check_", 13) == 0);
+         strncmp(name, "mettle_check_", 13) == 0;
 }
 
 int ir_effects_name_is_known_clean(const char *name) {
@@ -693,8 +693,7 @@ static int scan_function(Ctx *ctx, size_t index) {
       }
       callee = find_fn(ctx, insn->text);
       if (callee_is_defined(callee) &&
-          !(mtlc_target_is_riscv() &&
-            ir_effects_name_is_fault_entry(insn->text))) {
+          !ir_effects_name_is_fault_entry(insn->text)) {
         if (!add_callee(efn, (size_t)(callee - ctx->fns), i)) {
           return 0;
         }

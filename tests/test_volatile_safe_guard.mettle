@@ -1,0 +1,31 @@
+import "std/io";
+
+var g_regs: uint8[8];
+
+fn reg_read(index: int32) -> uint8 {
+  var p: volatile uint8* = (volatile uint8*)&g_regs[index];
+  if (p == 0) {
+    return 0;
+  }
+  return *p;
+}
+
+fn reg_write(index: int32, value: uint8) {
+  var p: volatile uint8* = (volatile uint8*)&g_regs[index];
+  if (p != 0) {
+    *p = value;
+  }
+}
+
+fn main() -> int32 {
+  reg_write(0, (uint8)79);
+  reg_write(5, (uint8)32);
+  var total: int32 = 0;
+  var spins: int32 = 0;
+  while ((reg_read(5) & (uint8)32) != (uint8)0 && spins < 3) {
+    total = total + (int32)reg_read(0);
+    spins = spins + 1;
+  }
+  println("guard {total} {spins}");
+  return 0;
+}

@@ -1,6 +1,5 @@
 #include "ir_optimize_internal.h"
 #include "../ir_optimize.h"
-#include "codegen/target.h"
 
 typedef struct {
   const char *name;
@@ -126,9 +125,7 @@ int ir_fold_readonly_globals_pass(IRProgram *program,
     table.buckets[b] = ++table.count;
   }
 
-  if (mtlc_target_is_riscv()) {
-    ir_rg_disqualify_initializer_targets(&table, program);
-  }
+  ir_rg_disqualify_initializer_targets(&table, program);
 
   size_t gen = 0;
   for (size_t f = 0; f < program->function_count; f++) {
@@ -157,10 +154,7 @@ int ir_fold_readonly_globals_pass(IRProgram *program,
       if (ins->op == IR_OP_INLINE_ASM && ins->text) {
         for (size_t c = 0; c < table.count; c++) {
           if (table.items[c].shadow_gen != gen &&
-              (mtlc_target_is_riscv()
-                   ? ir_inline_asm_names_symbol(ins->text, table.items[c].name)
-                   : ir_inline_asm_binds_symbol(ins->text,
-                                                table.items[c].name))) {
+              ir_inline_asm_names_symbol(ins->text, table.items[c].name)) {
             table.items[c].disqualified = 1;
           }
         }

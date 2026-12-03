@@ -1,6 +1,5 @@
 #include "ir_optimize_internal.h"
 #include "../../common.h"
-#include "codegen/target.h"
 
 static int ir_builtin_integer_type_info(const char *name, int *size_out,
                                         int *is_unsigned_out) {
@@ -224,8 +223,7 @@ static int ir_call_result_is_aggregate(const IRInstruction *producer) {
 static int ir_coalesce_can_retarget(const IRInstruction *producer,
                                     const IRInstruction *assign) {
   return ir_instruction_writes_destination(producer) &&
-         ((!producer->is_volatile && !assign->is_volatile) ||
-          !mtlc_target_is_riscv());
+         !producer->is_volatile && !assign->is_volatile;
 }
 
 int ir_coalesce_single_use_temp_assign_pass(IRFunction *function,

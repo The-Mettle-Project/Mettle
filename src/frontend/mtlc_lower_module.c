@@ -1,6 +1,5 @@
 #include "frontend/mtlc_lower_module.h"
 #include "ir/ir_interp.h"
-#include "codegen/target.h"
 #include "frontend/mtlc_frontend.h"
 #include "common.h"
 
@@ -864,7 +863,7 @@ static void populate_scalar_initializer(IRProgram *program, TypeChecker *tc,
     IRInterpValue answered;
     IRInterpMachine *machine = NULL;
     int holds_pointer =
-        mtlc_target_is_riscv() && entry->type &&
+        entry->type &&
         (entry->type->kind == MTLC_TYPE_POINTER ||
          entry->type->kind == MTLC_TYPE_FUNCTION_POINTER);
     if (holds_pointer &&
@@ -926,8 +925,7 @@ static int populate_computed_array(IRProgram *program, TypeChecker *tc,
       return 0;
     }
   }
-  if (mtlc_target_is_riscv() &&
-      !fold_pointers_in(machine, vtype, image, bytes, 0, &relocs, 0)) {
+  if (!fold_pointers_in(machine, vtype, image, bytes, 0, &relocs, 0)) {
     free(relocs.relocs);
     free(image);
     ir_interp_destroy(machine);

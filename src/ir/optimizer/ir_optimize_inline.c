@@ -1,5 +1,4 @@
 #include "ir_optimize_internal.h"
-#include "codegen/target.h"
 
 #include <stdio.h>
 
@@ -548,7 +547,7 @@ int ir_clone_instruction_plain(const IRInstruction *source,
   out->is_float = source->is_float;
   out->is_unsigned = source->is_unsigned;
   out->float_bits = source->float_bits;
-  out->is_volatile = mtlc_target_is_riscv() && source->is_volatile;
+  out->is_volatile = source->is_volatile;
   out->allocates = source->allocates;
   out->asm_operands = source->asm_operands;
   out->uniform_condition = source->uniform_condition;
@@ -637,7 +636,7 @@ static int ir_clone_instruction_for_inline(const IRInstruction *source,
   out->is_float = source->is_float;
   out->is_unsigned = source->is_unsigned;
   out->float_bits = source->float_bits;
-  out->is_volatile = mtlc_target_is_riscv() && source->is_volatile;
+  out->is_volatile = source->is_volatile;
   out->allocates = source->allocates;
   out->asm_operands = source->asm_operands;
   out->uniform_condition = source->uniform_condition;

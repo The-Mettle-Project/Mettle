@@ -2,7 +2,6 @@
 
 #include "ir_lanes.h"
 #include "optimizer/ir_optimize_internal.h"
-#include "codegen/target.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1009,7 +1008,7 @@ static int sc_vloop_spelled(const IRInstruction *insn) {
 
 static int sc_vloop_checked(Sc *sc, const IRInstruction *insn, char *why,
                             size_t why_size) {
-  if (mtlc_target_is_riscv() && !sc_vloop_spelled(insn)) {
+  if (!sc_vloop_spelled(insn)) {
     snprintf(why, why_size,
              "'%s' at line %zu has a node it does not spell",
              ir_opcode_name(insn->op), (size_t)insn->location.line);

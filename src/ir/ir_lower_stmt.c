@@ -1,6 +1,5 @@
 #include "ir_lowering_internal.h"
 #include "frontend/mtlc_frontend.h"
-#include "codegen/target.h"
 #include "string_intern.h"
 
 static const char *ir_quiesce_helper_name(void) {
@@ -784,8 +783,7 @@ static int ir_lower_var_declaration(IRLoweringContext *context, IRFunction *func
   local.is_volatile = (decl_type && decl_type->is_volatile) ||
                       (declaration->type_name &&
                        strncmp(declaration->type_name, "volatile ", 9) == 0 &&
-                       (!strchr(declaration->type_name, '*') ||
-                        !mtlc_target_is_riscv()));
+                       !strchr(declaration->type_name, '*'));
   if (declaration->address_space != AST_ADDRESS_SPACE_DEFAULT &&
       !ir_lower_address_space_local(context, declaration, decl_type, &local)) {
     return 0;
@@ -988,11 +986,13 @@ static int ir_lower_assignment(IRLoweringContext *context, IRFunction *function,
   if (assignment->value->type == AST_AGGREGATE_LITERAL) {
     Type *literal_type = assignment->value->resolved_type;
     if (assignment->variable_name) {
+      const IRLocalBinding *binding =
+          ir_local_binding_find(context, assignment->variable_name);
       Type *assign_type =
-          mtlc_target_is_riscv() &&
-                  ir_local_binding_find(context, assignment->variable_name)
-              ? NULL
-              : ir_lookup_symbol_type(context, assignment->variable_name);
+          binding ? (binding->type_text
+                         ? ir_resolve_named_type(context, binding->type_text)
+                         : NULL)
+                  : ir_lookup_symbol_type(context, assignment->variable_name);
       return ir_emit_aggregate_literal_copy_to_symbol(
           context, function,
           ir_local_ir_name(context, assignment->variable_name),
