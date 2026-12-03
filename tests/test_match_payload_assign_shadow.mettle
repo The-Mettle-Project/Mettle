@@ -1,0 +1,21 @@
+import "std/core";
+import "std/io";
+
+var at: string = "a global with the same name as the local below";
+
+fn pick(choice: Option<int64>) -> int64 {
+  var at: int64 = 0;
+  var guard: int64 = 7;
+  match (choice) {
+    case Some(found): { at = found; }
+    case None: { return -1; }
+  }
+  return at * 100 + guard;
+}
+
+fn main() -> int32 {
+  println("{pick(Some(5))}");
+  println("{pick(None)}");
+  println(at);
+  return 0;
+}

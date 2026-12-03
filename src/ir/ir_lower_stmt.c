@@ -858,18 +858,23 @@ static int ir_lower_named_assignment(IRLoweringContext *context,
       ir_local_binding_find(context, assignment->variable_name);
   const char *target_name =
       binding ? binding->ir_name : assignment->variable_name;
-  Type *assign_type =
-      ir_lookup_symbol_type(context, assignment->variable_name);
+  Type *assign_type = binding && binding->type_text
+                          ? ir_resolve_named_type(context, binding->type_text)
+                          : NULL;
+  if (!assign_type) {
+    assign_type = ir_lookup_symbol_type(context, assignment->variable_name);
+  }
   if (!assign_type) {
     assign_type = ir_parameter_type(context, function, target_name);
   }
   if (!assign_type && assignment->value) {
     assign_type = assignment->value->resolved_type;
   }
-  Type *decay_target =
-      ir_lookup_symbol_type(context, assignment->variable_name);
-  if (!decay_target && binding) {
-    decay_target = ir_resolve_named_type(context, binding->type_text);
+  Type *decay_target = binding && binding->type_text
+                           ? ir_resolve_named_type(context, binding->type_text)
+                           : NULL;
+  if (!decay_target) {
+    decay_target = ir_lookup_symbol_type(context, assignment->variable_name);
   }
   if (!ir_convert_to_target(context, function,
                             ir_named_target_type(context, function, binding,
