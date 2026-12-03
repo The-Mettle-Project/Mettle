@@ -6,7 +6,8 @@
 #define CREF_NONE 0xffffffffu
 #define WATCH_BINARY 0x80000000u
 #define ARENA_LIMIT 0x80000000u
-#define HEADER_WORDS 4u
+#define HEADER_WORDS 2u
+#define LEARNT_WORDS 4u
 #define FLAG_LEARNT 1u
 #define FLAG_DELETED 2u
 #define Q_NONE 0xffffffffu
@@ -128,11 +129,17 @@ static inline uint32_t clause_size(const SatSolver *s, uint32_t c) {
 static inline uint32_t clause_flags(const SatSolver *s, uint32_t c) {
   return s->arena[c] & 7u;
 }
+static inline uint32_t clause_header(const SatSolver *s, uint32_t c) {
+  return s->arena[c] & FLAG_LEARNT ? LEARNT_WORDS : HEADER_WORDS;
+}
+static inline uint32_t clause_words(const SatSolver *s, uint32_t c) {
+  return clause_header(s, c) + clause_size(s, c);
+}
 static inline SatLit *clause_lits(SatSolver *s, uint32_t c) {
-  return &s->arena[c + HEADER_WORDS];
+  return &s->arena[c + clause_header(s, c)];
 }
 static inline float *clause_activity(SatSolver *s, uint32_t c) {
-  return (float *)&s->arena[c + 2];
+  return (float *)&s->arena[c + 3];
 }
 
 static inline int lit_value(const SatSolver *s, SatLit l) {
@@ -282,7 +289,8 @@ uint32_t sat_new_var(SatSolver *s) {
 
 static uint32_t clause_alloc(SatSolver *s, const SatLit *lits, uint32_t n,
                              int learnt) {
-  size_t need = s->arena_size + HEADER_WORDS + n;
+  uint32_t header = learnt ? LEARNT_WORDS : HEADER_WORDS;
+  size_t need = s->arena_size + header + n;
   if (need > s->arena_cap) {
     size_t cap = s->arena_cap ? s->arena_cap : 4096u;
     while (cap < need) {
@@ -297,17 +305,18 @@ static uint32_t clause_alloc(SatSolver *s, const SatLit *lits, uint32_t n,
   }
   uint32_t c = (uint32_t)s->arena_size;
   s->arena[c] = (n << 3) | (learnt ? FLAG_LEARNT : 0u);
-  s->arena[c + 1] = 0;
-  float zero = 0.0f;
-  memcpy(&s->arena[c + 2], &zero, sizeof(float));
-  s->arena[c + 3] = s->alloc_id;
-  memcpy(&s->arena[c + HEADER_WORDS], lits, n * sizeof(SatLit));
+  s->arena[c + 1] = s->alloc_id;
+  if (learnt) {
+    s->arena[c + 2] = 0;
+    s->arena[c + 3] = 0;
+  }
+  memcpy(&s->arena[c + header], lits, n * sizeof(SatLit));
   s->arena_size = need;
   return c;
 }
 
 static inline uint32_t clause_id(const SatSolver *s, uint32_t c) {
-  return s->arena[c + 3];
+  return s->arena[c + 1];
 }
 
 static void attach(SatSolver *s, uint32_t c) {
@@ -857,7 +866,7 @@ static int clause_locked(SatSolver *s, uint32_t c) {
 
 static void clause_delete(SatSolver *s, uint32_t c) {
   s->arena[c] |= FLAG_DELETED;
-  s->arena_wasted += HEADER_WORDS + clause_size(s, c);
+  s->arena_wasted += clause_words(s, c);
   proof_delete(s, clause_id(s, c));
 }
 
@@ -895,7 +904,7 @@ static void q_flush_bumps(SatSolver *s) {
 static int learnt_compare(const void *a, const void *b) {
   uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
   SatSolver *s = g_sort_solver;
-  uint32_t lx = s->arena[x + 1], ly = s->arena[y + 1];
+  uint32_t lx = s->arena[x + 2], ly = s->arena[y + 2];
   if (lx != ly) {
     return lx > ly ? -1 : 1;
   }
@@ -913,13 +922,13 @@ static void garbage_collect(SatSolver *s) {
     return;
   }
   size_t live = 0;
-  for (size_t c = 0; c < s->arena_size; c += HEADER_WORDS + clause_size(s, (uint32_t)c)) {
+  for (size_t c = 0; c < s->arena_size; c += clause_words(s, (uint32_t)c)) {
     live += !(clause_flags(s, (uint32_t)c) & FLAG_DELETED);
   }
   uint32_t *saved = sat_grow(NULL, (live + 1u) * sizeof(uint32_t));
   size_t size = 0, n = 0;
   for (size_t c = 0; c < s->arena_size;) {
-    uint32_t words = HEADER_WORDS + clause_size(s, (uint32_t)c);
+    uint32_t words = clause_words(s, (uint32_t)c);
     if (!(clause_flags(s, (uint32_t)c) & FLAG_DELETED)) {
       saved[n++] = s->arena[c + 1];
       s->arena[c + 1] = (uint32_t)size;
@@ -947,7 +956,7 @@ static void garbage_collect(SatSolver *s) {
   }
   n = 0;
   for (size_t c = 0; c < s->arena_size;) {
-    uint32_t words = HEADER_WORDS + clause_size(s, (uint32_t)c);
+    uint32_t words = clause_words(s, (uint32_t)c);
     if (!(clause_flags(s, (uint32_t)c) & FLAG_DELETED)) {
       uint32_t to = s->arena[c + 1];
       s->arena[c + 1] = saved[n++];
@@ -971,7 +980,7 @@ static void reduce_db(SatSolver *s) {
   size_t j = 0;
   for (size_t i = 0; i < s->learnts.count; i++) {
     uint32_t c = s->learnts.items[i];
-    if (i < limit && s->arena[c + 1] > 2u && clause_size(s, c) > 2u &&
+    if (i < limit && s->arena[c + 2] > 2u && clause_size(s, c) > 2u &&
         !clause_locked(s, c)) {
       clause_delete(s, c);
     } else {
@@ -1540,7 +1549,7 @@ int sat_solve(SatSolver *s, uint64_t conflict_limit) {
       } else {
         s->alloc_id = id;
         uint32_t c = clause_alloc(s, lits, n, 1);
-        s->arena[c + 1] = lbd;
+        s->arena[c + 2] = lbd;
         vec_push(&s->learnts, c);
         attach(s, c);
         clause_bump(s, c);
