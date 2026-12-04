@@ -8309,8 +8309,8 @@ catch {
 }
 
 # A slice carries its length, so the index check compares against a number the
-# value really holds. The check is emitted in a normal build and dropped under
-# --release, the same rule a fixed array's check follows.
+# value really holds. A debug build keeps the check, --release drops it, and
+# --release --bounds-checks keeps it unless the solver proves it never fires.
 $total++
 try {
   if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
@@ -8336,6 +8336,16 @@ try {
     $releaseOut = & $releaseExe 2>&1 | Out-String
     if ($releaseOut -match "Slice index out of bounds") {
       throw "$case trapped under --release, where the check is meant to be gone"
+    }
+
+    $checkedExe = Join-Path $tmpDir "$case.checked.exe"
+    & $CompilerPath --build --release --bounds-checks "tests/$case.mettle" -o $checkedExe 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+      throw "--bounds-checks build of $case failed"
+    }
+    $checkedOut = & $checkedExe 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0 -or $checkedOut -notmatch "Slice index out of bounds") {
+      throw "$case did not trap on the slice index under --release --bounds-checks:`n$checkedOut"
     }
 
     $safeExe = Join-Path $tmpDir "$case.safe.exe"

@@ -54,6 +54,7 @@ typedef struct {
   int emit_task_checks;
   int emitted_task_check;
   int emit_overflow_checks;
+  int emit_bounds_checks;
   int assume_no_signed_overflow;
   const char *refine_binding_name;
   IROperand refine_binding_value;
@@ -360,6 +361,7 @@ int ir_lower_live_marks_statement(const IRFunction *function,
 int ir_lower_live_mark(IRLoweringContext *context, IRFunction *function,
                        int begin, SourceLocation location);
 extern int g_ir_lowering_overflow_checks;
+extern int g_ir_lowering_bounds_checks;
 extern int g_ir_lowering_assume_no_signed_overflow;
 int ir_emit_refinement_predicate(IRLoweringContext *context,
                                  IRFunction *function, SourceLocation location,

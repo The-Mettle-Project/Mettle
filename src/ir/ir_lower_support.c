@@ -701,7 +701,7 @@ int ir_emit_bounds_check(IRLoweringContext *context,
   if (!context || !function || !index) {
     return 0;
   }
-  if (!context->emit_runtime_checks) {
+  if (!context->emit_runtime_checks && !context->emit_bounds_checks) {
     return 1;
   }
 
@@ -996,7 +996,8 @@ int ir_emit_slice_bounds_check(IRLoweringContext *context, IRFunction *function,
   if (!context || !function || !slice_address || !index) {
     return 0;
   }
-  if (!context->emit_runtime_checks && !context->emit_safety_checks) {
+  if (!context->emit_runtime_checks && !context->emit_safety_checks &&
+      !context->emit_bounds_checks) {
     return 1;
   }
 

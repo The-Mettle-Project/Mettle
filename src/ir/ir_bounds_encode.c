@@ -1415,6 +1415,7 @@ static void note_marker(Enc *e, const IRInstruction *insn) {
   }
   BoundsSite *site = add_site(e, index, as_word(e, extent), 0);
   site->text = insn->arguments[2].name;
+  site->marker = e->pc + 1u;
 }
 
 static size_t temp_def(Enc *e, size_t lo, size_t hi, const char *name) {
@@ -3178,6 +3179,8 @@ static void apply_summary_sites(Enc *e, const BoundsSummary *s,
     site->text = in->text;
     site->passes = passes;
     site->pass_count = in->pass_count;
+    site->via_marker = in->marker;
+    site->via_function = (size_t)(s - e->out->summaries->items);
     if (through) {
       site->object = through->object;
       site->object_name = e->out->objects[through->object].name;

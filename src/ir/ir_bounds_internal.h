@@ -105,6 +105,9 @@ typedef struct {
   size_t loop;
   const char *allocator;
   int replayed;
+  size_t marker;
+  size_t via_function;
+  size_t via_marker;
 } BoundsSite;
 
 #define BOUNDS_RESULT_FIELDS 4
@@ -182,6 +185,7 @@ typedef struct {
   const char *text;
   const char *function;
   SourceLocation location;
+  size_t marker;
 } BoundsSummarySite;
 
 typedef struct {

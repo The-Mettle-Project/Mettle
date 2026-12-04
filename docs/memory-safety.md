@@ -452,6 +452,38 @@ null, so a parameter nobody tested is never reported. `main` reports a block
 it still holds at its return when nothing else reaches it, as a leak checker
 does at exit. A block stored in a global stays reachable and is not reported.
 
+## Bounds checks in release builds
+
+```bash
+mettle --release --bounds-checks --build program.mettle
+```
+
+`--bounds-checks` keeps a check on every array, slice and string index that
+the solver cannot prove inside its bounds. An index that goes out of bounds
+stops the program with `Fatal error: array index out of bounds` or
+`Fatal error: Slice index out of bounds`. A plain `--release` build has no
+index checks.
+
+The solver asks the same question at each index as for the diagnostics above:
+can any path reach this line with the index outside the extent. When the
+answer is no, the release build drops that check. The proof does not lean on
+the check itself or on any other check. A check inside a function also goes
+when every direct call to the function proves the index inside its bounds and
+nothing takes the function's address, exports it or names it from assembly.
+Debug builds keep every check.
+
+```bash
+METTLE_BOUNDS_PROOFS=1 mettle --release --bounds-checks program.mettle
+```
+
+prints how many indexes the build has, how many the solver proved, and why the
+rest stayed checked. Over the 1,052 programs in the repository the solver
+proves 7,170 of 16,767 indexes. On the 66 benchmarks the median cost of the
+remaining checks is 0.3%. `field_sum` runs 5.6 times slower, because its loop
+indexes a slice parameter with a counter bounded by another parameter and no
+proof reaches it. A check left inside a loop also stops the fill, column and
+`@parallel` rewrites from taking that loop.
+
 ## Runtime checks with `--safe`
 
 ```bash

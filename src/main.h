@@ -118,6 +118,7 @@ typedef struct {
   int check_tasks;
   int check_deadlines;
   int check_overflow;
+  int bounds_checks;
   int record_trace;
   const char *check_trace_path;
   int machine_mode;

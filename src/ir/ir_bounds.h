@@ -16,8 +16,21 @@ typedef struct {
 
 typedef void (*IRBoundsReport)(void *context, const IRBoundsFinding *finding);
 
+typedef struct {
+  size_t function_count;
+  unsigned char **proven;
+  size_t checks;
+  size_t why[8];
+  size_t removed;
+  size_t removed_by_callers;
+  uint32_t **calls;
+  size_t *direct_calls;
+  unsigned char *taken;
+} IRBoundsProofs;
+
 void ir_bounds_check(const IRProgram *program, IRBoundsReport report,
-                     void *context);
-void ir_bounds_strip(IRProgram *program);
+                     void *context, IRBoundsProofs *proofs);
+void ir_bounds_strip(IRProgram *program, IRBoundsProofs *proofs);
+void ir_bounds_proofs_free(IRBoundsProofs *proofs);
 
 #endif

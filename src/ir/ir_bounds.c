@@ -43,6 +43,7 @@ typedef struct {
   size_t reported_count;
   BoundsHeld *held;
   size_t held_count;
+  IRBoundsProofs *proofs;
 } Bounds;
 
 typedef struct {
@@ -110,6 +111,7 @@ typedef struct {
   Terms passes;
   Terms loops;
   Terms asked;
+  Terms safe;
   int chain_exact;
   SmtTerm entry;
   SmtSolver *model;
@@ -1349,7 +1351,8 @@ static int worth_asking(const Query *q) {
   }
   if (site->callee) {
     return bounds_vars_within(ctx, site->index, "k:", NULL) &&
-           smt_term_is_const(ctx, site->extent);
+           (smt_term_is_const(ctx, site->extent) ||
+            (site->via_marker && q->bounds->proofs));
   }
   SmtTerm *index, *extent;
   Sample reach;
@@ -1509,22 +1512,78 @@ static SmtTerm small_values(const Query *q, SmtTerm t) {
   return all;
 }
 
+enum {
+  BOUNDS_UNSEEN,
+  BOUNDS_PROVED,
+  BOUNDS_NO_EXTENT,
+  BOUNDS_NOT_ASKED,
+  BOUNDS_SAMPLED,
+  BOUNDS_REFUTED,
+  BOUNDS_UNDECIDED,
+  BOUNDS_REPEATED
+};
+
+static void note_call_proof(const Query *q, int safe) {
+  IRBoundsProofs *proofs = q->bounds->proofs;
+  const BoundsSite *site = q->site;
+  if (!site->via_marker || site->via_function >= proofs->function_count ||
+      !proofs->calls[site->via_function]) {
+    return;
+  }
+  uint32_t *slot = &proofs->calls[site->via_function][site->via_marker - 1u];
+  if (safe == BOUNDS_PROVED) {
+    __atomic_fetch_add(slot, 1u, __ATOMIC_RELAXED);
+  } else {
+    __atomic_fetch_or(slot, 0x80000000u, __ATOMIC_RELAXED);
+  }
+}
+
+static void note_proof(const Query *q, int safe) {
+  IRBoundsProofs *proofs = q->bounds->proofs;
+  size_t at = q->site->marker;
+  if (proofs && q->site->callee) {
+    note_call_proof(q, safe);
+    return;
+  }
+  if (!proofs || !at || q->site->callee ||
+      q->work->function >= proofs->function_count ||
+      !proofs->proven[q->work->function]) {
+    return;
+  }
+  unsigned char *state = &proofs->proven[q->work->function][at - 1u];
+  if (safe != BOUNDS_PROVED) {
+    if (*state <= BOUNDS_PROVED) {
+      *state = (unsigned char)safe;
+    }
+  } else if (!*state) {
+    *state = BOUNDS_PROVED;
+  }
+}
+
 static void check_site(Query *q) {
   SmtCtx *ctx = q->ctx;
   const BoundsSite *site = q->site;
   if (!site->extent) {
+    note_proof(q, BOUNDS_NO_EXTENT);
     return;
   }
   q->fault = out_of_bounds(ctx, site);
   if (q->fault == smt_false(ctx)) {
+    note_proof(q, BOUNDS_PROVED);
     return;
   }
   SmtTerm key = smt_and(ctx, site->reach, q->fault);
   if (!site->callee && holds(&q->asked, key)) {
+    note_proof(q, holds(&q->safe, key) ? BOUNDS_PROVED : BOUNDS_REPEATED);
     return;
   }
   push(&q->asked, key);
-  if (!worth_asking(q) || samples_rule_out(q)) {
+  if (!worth_asking(q)) {
+    note_proof(q, BOUNDS_NOT_ASKED);
+    return;
+  }
+  if (samples_rule_out(q)) {
+    note_proof(q, BOUNDS_SAMPLED);
     return;
   }
   SmtTerm close =
@@ -1532,6 +1591,12 @@ static void check_site(Query *q) {
   SmtSolver *model = NULL;
   SmtTerm bad = smt_and(ctx, close, q->fault);
   SmtResult first = ask(q, smt_not(ctx, bad), &model, 0);
+  if (first == SMT_UNSAT) {
+    push(&q->safe, key);
+  }
+  note_proof(q, first == SMT_UNSAT ? BOUNDS_PROVED
+                : first == SMT_SAT ? BOUNDS_REFUTED
+                                   : BOUNDS_UNDECIDED);
   if (first == SMT_SAT) {
     SmtSolver *small = NULL;
     SmtTerm tidy = smt_and(ctx, bad, small_values(q, bad));
@@ -1884,6 +1949,7 @@ static void carry_site(Query *q, BoundsSummary *s, const BoundsSite *site) {
   out->text = site->text;
   out->function = site->function;
   out->location = site->location;
+  out->marker = site->callee ? 0 : site->marker;
   out->passes = passes.items;
   out->pass_count = passes.count;
   bounds_map_free(&map);
@@ -2146,6 +2212,10 @@ static void check_function(Bounds *b, BoundsWork *w) {
   f.order = w->order;
   f.ctx = smt_ctx_new();
   w->summary = b->summaries.items[w->function];
+  if (b->proofs && w->function < b->proofs->function_count && f.function) {
+    b->proofs->proven[w->function] =
+        calloc(f.function->instruction_count + 1u, 1);
+  }
   if (bounds_encode(&f)) {
     Query q;
     FactIndex index;
@@ -2172,6 +2242,7 @@ static void check_function(Bounds *b, BoundsWork *w) {
     drop(&q.passes);
     drop(&q.loops);
     drop(&q.asked);
+    drop(&q.safe);
     bounds_map_free(&q.verdicts);
     index_free(&index);
   }
@@ -2634,8 +2705,86 @@ static void report_calls(Bounds *b) {
   }
 }
 
+static void count_reference(Bounds *b, const char *name, int call) {
+  BoundsSummary *s = name ? bounds_summary_of(&b->summaries, name) : NULL;
+  if (!s) {
+    return;
+  }
+  size_t at = (size_t)(s - b->summaries.items);
+  if (call) {
+    b->proofs->direct_calls[at]++;
+  } else {
+    b->proofs->taken[at] = 1;
+  }
+}
+
+static void count_operand(Bounds *b, const IROperand *op) {
+  if ((op->kind == IR_OPERAND_SYMBOL || op->kind == IR_OPERAND_TEMP) &&
+      op->name) {
+    count_reference(b, op->name, 0);
+  }
+}
+
+static void count_asm(Bounds *b, const char *text) {
+  for (size_t i = 0; text && i < b->program->function_count; i++) {
+    const IRFunction *f = b->program->functions[i];
+    if (f && f->name && ir_inline_asm_names_symbol(text, f->name)) {
+      b->proofs->taken[i] = 1;
+    }
+  }
+}
+
+static void count_calls(Bounds *b) {
+  const IRProgram *p = b->program;
+  for (size_t i = 0; i < p->function_count; i++) {
+    const IRFunction *f = p->functions[i];
+    if (f && (f->is_exported || !f->name || strcmp(f->name, "main") == 0)) {
+      b->proofs->taken[i] = 1;
+    }
+    for (size_t k = 0; f && k < f->instruction_count; k++) {
+      const IRInstruction *insn = &f->instructions[k];
+      if (insn->op == IR_OP_INLINE_ASM) {
+        count_asm(b, insn->text);
+      }
+      count_reference(b, insn->text, insn->op == IR_OP_CALL);
+      count_operand(b, &insn->lhs);
+      count_operand(b, &insn->rhs);
+      count_operand(b, &insn->dest);
+      for (size_t a = 0; a < insn->argument_count; a++) {
+        count_operand(b, &insn->arguments[a]);
+      }
+    }
+  }
+  for (size_t m = 0; m < p->module_symbol_count; m++) {
+    const IRModuleSymbol *g = &p->module_symbols[m];
+    count_reference(b, g->init_symbol_ref, 0);
+    for (size_t r = 0; r < g->init_reloc_count; r++) {
+      count_reference(b, g->init_relocs[r].symbol, 0);
+    }
+    if (g->is_exported) {
+      count_reference(b, g->name, 0);
+    }
+  }
+}
+
+static void open_proofs(Bounds *b, IRBoundsProofs *proofs) {
+  size_t n = b->program->function_count;
+  memset(proofs, 0, sizeof(*proofs));
+  proofs->function_count = n;
+  proofs->proven = calloc(n + 1u, sizeof(unsigned char *));
+  proofs->calls = calloc(n + 1u, sizeof(uint32_t *));
+  proofs->direct_calls = calloc(n + 1u, sizeof(size_t));
+  proofs->taken = calloc(n + 1u, 1);
+  for (size_t i = 0; i < n; i++) {
+    const IRFunction *f = b->program->functions[i];
+    proofs->calls[i] =
+        calloc((f ? f->instruction_count : 0) + 1u, sizeof(uint32_t));
+  }
+  b->proofs = proofs;
+}
+
 void ir_bounds_check(const IRProgram *program, IRBoundsReport report,
-                     void *context) {
+                     void *context, IRBoundsProofs *proofs) {
   if (!program || !report) {
     return;
   }
@@ -2645,6 +2794,10 @@ void ir_bounds_check(const IRProgram *program, IRBoundsReport report,
   b.report = report;
   b.context = context;
   open_summaries(&b);
+  if (proofs) {
+    open_proofs(&b, proofs);
+    count_calls(&b);
+  }
   summarize_exits(&b);
   check_program(&b);
   report_calls(&b);
@@ -2653,15 +2806,115 @@ void ir_bounds_check(const IRProgram *program, IRBoundsReport report,
   free(b.reported);
 }
 
-void ir_bounds_strip(IRProgram *program) {
+static int starts(const IRInstruction *insn, const char *prefix) {
+  return insn->text && strncmp(insn->text, prefix, strlen(prefix)) == 0;
+}
+
+static int marker_at(const IRInstruction *insn) {
+  return insn->op == IR_OP_NOP && starts(insn, BOUNDS_MARKER_PREFIX);
+}
+
+static int tests_index(const IRFunction *f, size_t at, const IROperand *index) {
+  const IRInstruction *branch = &f->instructions[at];
+  if (branch->op != IR_OP_BRANCH_ZERO || at == 0 ||
+      (!starts(branch, "ir_trap_bounds") &&
+       !starts(branch, "ir_trap_slice_bounds"))) {
+    return 0;
+  }
+  const IRInstruction *compare = &f->instructions[at - 1u];
+  return compare->op == IR_OP_BINARY &&
+         ir_operand_same(&compare->dest, &branch->lhs) &&
+         ir_operand_same(&compare->lhs, index);
+}
+
+static int drop_check(const IRFunction *f, size_t marker, unsigned char *gone) {
+  const IRInstruction *mark = &f->instructions[marker];
+  if (mark->argument_count < 1) {
+    return 0;
+  }
+  const IROperand *index = &mark->arguments[0];
+  size_t end = 0, tests = 0;
+  for (size_t k = marker + 1u; k < f->instruction_count && !end; k++) {
+    const IRInstruction *insn = &f->instructions[k];
+    if (marker_at(insn)) {
+      return 0;
+    }
+    if (insn->op == IR_OP_LABEL &&
+        (starts(insn, "ir_in_bounds") || starts(insn, "ir_in_slice_bounds"))) {
+      end = k;
+    } else if (tests_index(f, k, index)) {
+      tests++;
+    }
+  }
+  if (!end || tests != 2u) {
+    return 0;
+  }
+  for (size_t k = marker + 1u; k < end; k++) {
+    if (tests_index(f, k, index)) {
+      gone[k] = 1;
+    }
+  }
+  return 1;
+}
+
+static int callers_prove(const IRBoundsProofs *proofs, size_t function,
+                         size_t at) {
+  uint32_t slot = proofs->calls[function][at];
+  size_t calls = proofs->direct_calls[function];
+  return !proofs->taken[function] && calls && !(slot & 0x80000000u) &&
+         slot == calls;
+}
+
+static void drop_proven_checks(IRFunction *f, size_t function,
+                               IRBoundsProofs *proofs, unsigned char *gone) {
+  const unsigned char *proven = proofs->proven[function];
+  for (size_t k = 0; k < f->instruction_count; k++) {
+    if (!marker_at(&f->instructions[k])) {
+      continue;
+    }
+    proofs->checks++;
+    proofs->why[proven[k] < 8u ? proven[k] : 7u]++;
+    if (proven[k] == BOUNDS_PROVED && drop_check(f, k, gone)) {
+      proofs->removed++;
+    } else if (proven[k] != BOUNDS_PROVED &&
+               callers_prove(proofs, function, k) &&
+               drop_check(f, k, gone)) {
+      proofs->removed_by_callers++;
+    }
+  }
+}
+
+void ir_bounds_proofs_free(IRBoundsProofs *proofs) {
+  for (size_t i = 0; proofs && proofs->proven && i < proofs->function_count;
+       i++) {
+    free(proofs->proven[i]);
+    free(proofs->calls[i]);
+  }
+  if (proofs) {
+    free(proofs->proven);
+    free(proofs->calls);
+    free(proofs->direct_calls);
+    free(proofs->taken);
+    proofs->proven = NULL;
+    proofs->calls = NULL;
+    proofs->direct_calls = NULL;
+    proofs->taken = NULL;
+  }
+}
+
+void ir_bounds_strip(IRProgram *program, IRBoundsProofs *proofs) {
   for (size_t i = 0; program && i < program->function_count; i++) {
     IRFunction *f = program->functions[i];
     size_t kept = 0;
+    unsigned char *gone = NULL;
+    if (f && proofs && proofs->proven && i < proofs->function_count &&
+        proofs->proven[i]) {
+      gone = calloc(f->instruction_count + 1u, 1);
+      drop_proven_checks(f, i, proofs, gone);
+    }
     for (size_t k = 0; f && k < f->instruction_count; k++) {
       IRInstruction *insn = &f->instructions[k];
-      if (insn->op == IR_OP_NOP && insn->text &&
-          strncmp(insn->text, BOUNDS_MARKER_PREFIX,
-                  strlen(BOUNDS_MARKER_PREFIX)) == 0) {
+      if (marker_at(insn) || (gone && gone[k])) {
         ir_instruction_destroy(insn);
         continue;
       }
@@ -2670,6 +2923,7 @@ void ir_bounds_strip(IRProgram *program) {
       }
       kept++;
     }
+    free(gone);
     if (f && kept != f->instruction_count) {
       f->instruction_count = kept;
       ir_function_rebuild_cfg(f);

@@ -313,6 +313,7 @@ IRProgram *ir_lower_program(ASTNode *program, TypeChecker *type_checker,
   context.emit_refinement_checks = g_ir_lowering_refinement_checks;
   context.emit_task_checks = g_ir_lowering_task_checks;
   context.emit_overflow_checks = g_ir_lowering_overflow_checks;
+  context.emit_bounds_checks = g_ir_lowering_bounds_checks;
   context.assume_no_signed_overflow = g_ir_lowering_assume_no_signed_overflow;
   context.program = ir_program;
   ir_lower_live_forget_sources();
@@ -600,6 +601,7 @@ int g_ir_lowering_task_checks = 0;
 int g_ir_lowering_live = 0;
 int g_ir_lowering_bounds_markers = 0;
 int g_ir_lowering_overflow_checks = 0;
+int g_ir_lowering_bounds_checks = 0;
 int g_ir_lowering_assume_no_signed_overflow = 0;
 
 void ir_lowering_set_explain(int enabled) { g_ir_lowering_explain = enabled; }
@@ -618,6 +620,10 @@ void ir_lowering_set_bounds_markers(int enabled) {
 
 void ir_lowering_set_task_checks(int enabled) {
   g_ir_lowering_task_checks = enabled;
+}
+
+void ir_lowering_set_bounds_checks(int enabled) {
+  g_ir_lowering_bounds_checks = enabled ? 1 : 0;
 }
 
 void ir_lowering_set_assume_no_signed_overflow(int enabled) {

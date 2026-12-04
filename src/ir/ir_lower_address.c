@@ -12,6 +12,10 @@ static int ir_emit_packed_store(IRLoweringContext *context, IRFunction *function
 static void ir_safety_describe(const ASTNode *expression, char *buffer,
                                size_t capacity, int depth);
 
+static int checks_indexes(const IRLoweringContext *context) {
+  return context->emit_runtime_checks || context->emit_bounds_checks;
+}
+
 int ir_emit_bounds_marker(IRLoweringContext *context, IRFunction *function,
                           SourceLocation location, const IROperand *index,
                           const IROperand *extent, int extent_is_record,
@@ -1702,7 +1706,8 @@ static int ir_compute_lvalue_address(IRLoweringContext *context,
                                                   index_expression->array);
     IROperand slice_address = ir_operand_none();
     int string_checked =
-        base_is_string && context->emit_runtime_checks &&
+        base_is_string &&
+        checks_indexes(context) &&
         !context->emit_safety_checks && index_expression->array &&
         (index_expression->array->type == AST_IDENTIFIER ||
          index_expression->array->type == AST_MEMBER_ACCESS);
