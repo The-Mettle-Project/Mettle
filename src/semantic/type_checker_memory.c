@@ -2490,6 +2490,13 @@ static void mem_walk_expr(MemCtx *ctx, ASTNode *expr) {
         local->ever_freed = 1;
         local->is_null = 0;
         local->is_wild = 0;
+        if (local->is_pointer) {
+          local->freed = MEM_FREED_NO;
+          local->freed_via = NULL;
+          local->freed_alias = NULL;
+          local->freed_realloc = 0;
+          local->maybe_reported = 0;
+        }
         return;
       }
       MemLocal *root = mem_addr_root_local(ctx, unary->operand);
