@@ -23700,6 +23700,18 @@ $issueRegressions = @(
   @{ Name = "runtime_sized_copy_release"; Entry = "tests/issues/runtime_sized_copy.mettle"; Args = @("--release"); Expect = @("bad 0", "13 130 1365", "26 260 4420", "39 390 9165", "seen 390") },
   @{ Name = "load_cse_keeps_paths_apart_release"; Entry = "tests/issues/load_cse_at_a_join.mettle"; Args = @("--release"); Expect = @("7 9") },
   @{ Name = "load_through_itself"; Entry = "tests/issues/load_through_itself.mettle"; Args = @(); Expect = @("23 3123") },
+  @{
+    Name = "realloc_in_branch_is_not_null"
+    Entry = "tests/issues/realloc_in_branch_is_not_null.mettle"
+    Args = @()
+    Expect = @("100 990")
+  },
+  @{
+    Name = "realloc_in_branch_is_not_null_release"
+    Entry = "tests/issues/realloc_in_branch_is_not_null.mettle"
+    Args = @("--release")
+    Expect = @("100 990")
+  },
   @{ Name = "load_through_itself_release"; Entry = "tests/issues/load_through_itself.mettle"; Args = @("--release"); Expect = @("23 3123") },
   @{ Name = "param_only_in_dead_code"; Entry = "tests/issues/param_only_in_dead_code.mettle"; Args = @(); Expect = @("0") },
   @{ Name = "param_only_in_dead_code_release"; Entry = "tests/issues/param_only_in_dead_code.mettle"; Args = @("--release"); Expect = @("0") },
