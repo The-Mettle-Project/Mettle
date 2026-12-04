@@ -1257,7 +1257,7 @@ the proof:
   not run on an iteration the loop would never have taken. Consumed by
   invariant-arithmetic LICM.
 - A float accumulator whose declared bound would not survive being reassociated
-  into lanes stops that rewrite. Consumed by the float sum vectorizer.
+  into lanes stops that rewrite. Consumed by the float sum vectorizers.
 
 Since these are not optimizer decisions, `--explain` reports them without
 `-O`, which is where the checks a declared type deleted are visible at all:

@@ -220,10 +220,31 @@ static int ir_call_result_is_aggregate(const IRInstruction *producer) {
   }
 }
 
-static int ir_coalesce_can_retarget(const IRInstruction *producer,
+static int ir_cast_fits_destination(const IRFunction *function,
+                                     const IRInstruction *producer,
+                                     const IRInstruction *assign) {
+  if (producer->op != IR_OP_CAST || producer->is_float ||
+      assign->dest.kind != IR_OPERAND_SYMBOL || !assign->dest.name) {
+    return 1;
+  }
+  const char *type =
+      ir_function_local_declared_type(function, assign->dest.name);
+  int cast_size = 0, cast_unsigned = 0, size = 0, is_unsigned = 0;
+  if (!type || !producer->text ||
+      !ir_builtin_integer_type_info(type, &size, &is_unsigned) ||
+      !ir_builtin_integer_type_info(producer->text, &cast_size,
+                                    &cast_unsigned)) {
+    return 1;
+  }
+  return size == 8 || (cast_size == size && cast_unsigned == is_unsigned);
+}
+
+static int ir_coalesce_can_retarget(const IRFunction *function,
+                                    const IRInstruction *producer,
                                     const IRInstruction *assign) {
   return ir_instruction_writes_destination(producer) &&
-         !producer->is_volatile && !assign->is_volatile;
+         !producer->is_volatile && !assign->is_volatile &&
+         ir_cast_fits_destination(function, producer, assign);
 }
 
 int ir_coalesce_single_use_temp_assign_pass(IRFunction *function,
@@ -267,7 +288,8 @@ int ir_coalesce_single_use_temp_assign_pass(IRFunction *function,
       producer = &function->instructions[producer_index];
       break;
     }
-    if (!producer || !ir_coalesce_can_retarget(producer, assign_instruction) ||
+    if (!producer ||
+        !ir_coalesce_can_retarget(function, producer, assign_instruction) ||
         producer->dest.kind != IR_OPERAND_TEMP || !producer->dest.name ||
         !ir_operand_names_match(&producer->dest, &assign_instruction->lhs)) {
       continue;

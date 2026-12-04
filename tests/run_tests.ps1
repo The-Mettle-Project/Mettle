@@ -11937,6 +11937,35 @@ foreach ($relFlag in @($true, $false)) {
   }
 }
 
+# A cast into a local of another integer type. The assignment converts the
+# cast's value to the local's type, so coalescing the cast into the local must
+# not happen when the two types differ: an int8 written into a uint16 register
+# kept its sign bits and compared unequal to the value the program stored.
+foreach ($relFlag in @($true, $false)) {
+  $total++
+  $variant = if ($relFlag) { "release" } else { "debug" }
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+    $exePath = Join-Path $tmpDir "test_narrow_cast_local_$variant.exe"
+    $buildArgs = @("--build")
+    if ($relFlag) { $buildArgs += "--release" }
+    $buildArgs += @("tests/test_narrow_cast_local.mettle", "-o", $exePath)
+    $buildOut = & $CompilerPath @buildArgs 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+      throw "narrow-cast-local build ($variant) failed: $buildOut"
+    }
+    $runOut = & $exePath 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0 -or $runOut -notmatch "narrow_cast_local OK") {
+      throw "narrow-cast-local ($variant) failed (exit $LASTEXITCODE): $runOut"
+    }
+    Write-CaseResult -Name "narrow_cast_local_$variant" -Passed $true
+  }
+  catch {
+    $failed++
+    Write-CaseResult -Name "narrow_cast_local_$variant" -Passed $false -Reason $_.Exception.Message
+  }
+}
+
 # Two locals sharing a name but not a type. Every backend table that describes a
 # local -- frame slot, declared type, float width -- is keyed by name, so the two
 # bindings shared one slot at one type: a uint64 declared after a float64 of the

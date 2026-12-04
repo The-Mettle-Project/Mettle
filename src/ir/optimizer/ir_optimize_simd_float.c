@@ -2192,6 +2192,24 @@ static int ir_try_vectorize_map_at(IRFunction *function, size_t header_index,
   return 1;
 }
 
+static int vloop_may_reassociate(const IRFunction *function,
+                                 const VLoopDag *d, const char *acc_symbol,
+                                 const char *iv_symbol, size_t jump_index) {
+  double lo = 0.0, hi = 0.0;
+  if (!d->n_arrays ||
+      ir_symbol_live_after_loop(function, jump_index + 1, iv_symbol) ||
+      ir_lookup_float_bound(
+          ir_function_local_declared_type(function, acc_symbol), &lo, &hi)) {
+    return 0;
+  }
+  ir_explain_belief(
+      "floating-point reassociation",
+      "a float sum was vectorized into lanes, which is a different order of "
+      "addition from the one written; no accumulator in this build carried a "
+      "declared bound to check the difference against");
+  return 1;
+}
+
 static int ir_try_vectorize_reduce_at(IRFunction *function, size_t header_index,
                                       int *changed) {
   const char *iv_symbol = NULL;
@@ -2311,7 +2329,8 @@ static int ir_try_vectorize_reduce_at(IRFunction *function, size_t header_index,
       return 1;
     }
   }
-  if (ir_symbol_live_after_loop(function, jump_index + 1, iv_symbol)) {
+  if (!vloop_may_reassociate(function, &d, acc_symbol, iv_symbol,
+                             jump_index)) {
     ir_operand_destroy(&bound);
     return 1;
   }

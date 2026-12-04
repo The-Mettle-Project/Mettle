@@ -1,0 +1,20 @@
+import "std/io";
+
+@noinline fn f(x: int64) -> int8 {
+  return (int8)x;
+}
+
+fn main() -> int32 {
+  var a: int8 = f(100);
+  var b: int8 = f(-1);
+  var u: uint16 = (uint16)(b & (a + a));
+  var w: uint16 = (uint16)((int8)(a + a));
+  var s: int16 = (int16)(a + a);
+  var k: uint32 = (uint32)(b & a);
+  if (u != (uint16)65480) { return 1; }
+  if (w != (uint16)65480) { return 2; }
+  if (s != (int16)(-56)) { return 3; }
+  if (k != (uint32)100) { return 4; }
+  println("narrow_cast_local OK");
+  return 0;
+}
