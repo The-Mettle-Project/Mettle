@@ -454,15 +454,11 @@ does at exit. A block stored in a global stays reachable and is not reported.
 
 ## Bounds checks in release builds
 
-```bash
-mettle --release --bounds-checks --build program.mettle
-```
-
-`--bounds-checks` keeps a check on every array, slice and string index that
-the solver cannot prove inside its bounds. An index that goes out of bounds
-stops the program with `Fatal error: array index out of bounds` or
-`Fatal error: Slice index out of bounds`. A plain `--release` build has no
-index checks.
+A release build keeps a check on every array, slice and string index that the
+solver cannot prove inside its bounds. An index that goes out of bounds stops
+the program with `Fatal error: array index out of bounds` or
+`Fatal error: Slice index out of bounds`. `--no-bounds-checks` drops the
+checks the solver could not prove.
 
 The solver asks the same question at each index as for the diagnostics above:
 can any path reach this line with the index outside the extent. When the
@@ -472,17 +468,27 @@ when every direct call to the function proves the index inside its bounds and
 nothing takes the function's address, exports it or names it from assembly.
 Debug builds keep every check.
 
+A counted loop that still holds a check runs in two versions. Before the loop,
+one test asks whether the counter starts at zero or above and the loop bound
+fits both the counter's type and every extent the loop indexes by that
+counter. When it does, a copy of the loop without those checks runs, and the
+vectorizers and the other loop rewrites take that copy as they would take a
+loop with no checks. When it does not, the original loop runs with every check
+and traps at the same index it always would. The counter must step by one, the
+bound and the extents must not change inside the loop, and no pointer to the
+slice that holds an extent may leave the function.
+
 ```bash
-METTLE_BOUNDS_PROOFS=1 mettle --release --bounds-checks program.mettle
+METTLE_BOUNDS_PROOFS=1 mettle --release program.mettle
 ```
 
-prints how many indexes the build has, how many the solver proved, and why the
-rest stayed checked. Over the 1,052 programs in the repository the solver
-proves 7,170 of 16,767 indexes. On the 66 benchmarks the median cost of the
-remaining checks is 0.3%. `field_sum` runs 5.6 times slower, because its loop
-indexes a slice parameter with a counter bounded by another parameter and no
-proof reaches it. A check left inside a loop also stops the fill, column and
-`@parallel` rewrites from taking that loop.
+prints how many indexes the build has, how many the solver proved, why the
+rest stayed checked, and how many loops run in two versions.
+`METTLE_BOUNDS_PROOFS=2` lists each unproven index with its reason. Over the
+67 benchmarks the checked builds run with a geometric mean of 0.3% faster than
+`--no-bounds-checks`, which is inside the noise. `btree_index` pays 6.5%: its
+binary search indexes a node's key array by the node's `count` field, and
+nothing in the program bounds `count` by the array's length.
 
 ## Runtime checks with `--safe`
 

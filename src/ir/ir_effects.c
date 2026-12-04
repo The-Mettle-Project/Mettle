@@ -444,6 +444,9 @@ static int extern_performs(Ctx *ctx, EFn *efn, const char *name,
     free(with);
     return 1;
   }
+  if (name && strncmp(name, "mettle_crash_trap", 17) == 0) {
+    return 1;
+  }
   if (ir_effects_name_is_known_clean(name)) {
     believe_extern(name, NULL);
     return 1;

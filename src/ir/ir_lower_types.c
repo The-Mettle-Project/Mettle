@@ -1,6 +1,7 @@
 #include "ir_lowering_internal.h"
 #include "codegen/target.h"
 #include "frontend/mtlc_frontend.h"
+#include "string_intern.h"
 #include <limits.h>
 
 int ir_type_is_cstring(Type *type) {
@@ -474,6 +475,22 @@ int ir_type_float_bits(Type *type) {
     return 32;
   }
   return 64;
+}
+
+void ir_note_scalar_alias(IRLoweringContext *context, const char *type_name) {
+  static const char *const names[] = {"int8",   "int16",  "int32", "int64",
+                                      "uint8",  "uint16", "uint32", "uint64"};
+  if (!context || !context->type_checker || !type_name) {
+    return;
+  }
+  Type *type = type_checker_get_type_by_name(context->type_checker, type_name);
+  if (!type || type->kind < TYPE_INT8 || type->kind > TYPE_UINT64) {
+    return;
+  }
+  const char *scalar = names[type->kind - TYPE_INT8];
+  if (strcmp(scalar, type_name) != 0) {
+    ir_declare_scalar_alias(string_intern(type_name), scalar);
+  }
 }
 
 int ir_named_type_float_bits(IRLoweringContext *context,

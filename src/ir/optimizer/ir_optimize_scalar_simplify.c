@@ -3202,39 +3202,74 @@ int ir_symbol_read_after(const IRFunction *function, size_t start_index,
   return 0;
 }
 
+static size_t ir_label_position(const IRFunction *function, const size_t *labels,
+                                size_t label_count, const char *name) {
+  for (size_t i = 0; name && i < label_count; i++) {
+    if (strcmp(function->instructions[labels[i]].text, name) == 0) {
+      return labels[i];
+    }
+  }
+  return SIZE_MAX;
+}
+
 int ir_symbol_live_after_loop(const IRFunction *function, size_t exit_index,
                               const char *symbol_name) {
-  if (!function || !symbol_name) {
+  if (!function || !symbol_name || exit_index >= function->instruction_count) {
     return 0;
   }
-  int labels_seen = 0;
-  for (size_t i = exit_index; i < function->instruction_count; i++) {
-    const IRInstruction *ins = &function->instructions[i];
-    if (ins->op == IR_OP_NOP) {
-      continue;
-    }
-    if (ir_instruction_reads_symbol_operand(ins, symbol_name)) {
-      return 1;
-    }
-    if (ins->op == IR_OP_ASSIGN &&
-        ir_operand_is_symbol_named(&ins->dest, symbol_name)) {
-      return 0;
-    }
-    if (ins->op == IR_OP_RETURN) {
-      return 0;
-    }
-    if (ins->op == IR_OP_LABEL) {
-      if (labels_seen++ > 0) {
-        return ir_symbol_read_after(function, i, symbol_name);
-      }
-      continue;
-    }
-    if (ins->op == IR_OP_JUMP || ins->op == IR_OP_BRANCH_ZERO ||
-        ins->op == IR_OP_BRANCH_EQ) {
-      return ir_symbol_read_after(function, i, symbol_name);
+  size_t n = function->instruction_count;
+  size_t *labels = malloc(n * sizeof(size_t));
+  size_t *work = malloc((n + 1u) * sizeof(size_t));
+  unsigned char *seen = calloc(n, 1);
+  size_t label_count = 0, top = 0;
+  int live = 0;
+  if (!labels || !work || !seen) {
+    free(labels);
+    free(work);
+    free(seen);
+    return 1;
+  }
+  for (size_t i = 0; i < n; i++) {
+    if (function->instructions[i].op == IR_OP_LABEL &&
+        function->instructions[i].text) {
+      labels[label_count++] = i;
     }
   }
-  return 0;
+  work[top++] = exit_index;
+  while (top && !live) {
+    size_t i = work[--top];
+    while (i < n && !seen[i]) {
+      const IRInstruction *ins = &function->instructions[i];
+      seen[i] = 1;
+      if (ir_instruction_reads_symbol_operand(ins, symbol_name)) {
+        live = 1;
+        break;
+      }
+      if (ins->op == IR_OP_RETURN ||
+          (ins->op == IR_OP_ASSIGN &&
+           ir_operand_is_symbol_named(&ins->dest, symbol_name))) {
+        break;
+      }
+      if (ins->op == IR_OP_JUMP || ins->op == IR_OP_BRANCH_ZERO ||
+          ins->op == IR_OP_BRANCH_EQ) {
+        size_t target =
+            ir_label_position(function, labels, label_count, ins->text);
+        if (target == SIZE_MAX) {
+          live = 1;
+          break;
+        }
+        work[top++] = target;
+        if (ins->op == IR_OP_JUMP) {
+          break;
+        }
+      }
+      i++;
+    }
+  }
+  free(labels);
+  free(work);
+  free(seen);
+  return live;
 }
 
 static int ir_symbol_read_count_after_until_write_or_control(

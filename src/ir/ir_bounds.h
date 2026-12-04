@@ -23,6 +23,7 @@ typedef struct {
   size_t why[8];
   size_t removed;
   size_t removed_by_callers;
+  size_t versioned;
   uint32_t **calls;
   size_t *direct_calls;
   unsigned char *taken;
@@ -32,5 +33,6 @@ void ir_bounds_check(const IRProgram *program, IRBoundsReport report,
                      void *context, IRBoundsProofs *proofs);
 void ir_bounds_strip(IRProgram *program, IRBoundsProofs *proofs);
 void ir_bounds_proofs_free(IRBoundsProofs *proofs);
+size_t ir_bounds_version_loops(IRFunction *f);
 
 #endif

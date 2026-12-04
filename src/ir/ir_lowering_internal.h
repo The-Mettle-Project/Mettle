@@ -497,6 +497,7 @@ int ir_type_is_float64(Type *type);
 
 int ir_type_float_bits(Type *type);
 
+void ir_note_scalar_alias(IRLoweringContext *context, const char *type_name);
 int ir_named_type_float_bits(IRLoweringContext *context,
                                     const char *type_name);
 

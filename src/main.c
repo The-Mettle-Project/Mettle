@@ -4499,6 +4499,11 @@ static DriverFlagResult parse_flag_output(CompilerOptions *options,
   return DRIVER_FLAG_TAKEN;
 }
 
+static int is_bounds_flag(const char *arg) {
+  return strcmp(arg, "--bounds-checks") == 0 ||
+         strcmp(arg, "--no-bounds-checks") == 0;
+}
+
 static DriverFlagResult parse_flag_diagnostics(CompilerOptions *options,
                                      DriverFlags *flags,
                                      int argc, char *argv[],
@@ -4549,8 +4554,8 @@ static DriverFlagResult parse_flag_diagnostics(CompilerOptions *options,
     options->optimize = 1;
   } else if (strcmp(argv[i], "--no-verify") == 0) {
     options->no_verify = 1;
-  } else if (strcmp(argv[i], "--bounds-checks") == 0) {
-    options->bounds_checks = 1;
+  } else if (is_bounds_flag(argv[i])) {
+    options->no_bounds_checks = strcmp(argv[i], "--no-bounds-checks") == 0;
   } else if (strcmp(argv[i], "--verify") == 0) {
     const char *trusted = NULL;
     if (mettle_trust_mode_active(&trusted)) {
@@ -7037,11 +7042,11 @@ static int compile_check_bounds(TypeChecker *type_checker,
             "bounds checks: %zu indexed accesses, %zu proven safe, %zu "
             "checks removed, %zu by every caller; unproven: %zu unseen, %zu "
             "no extent, %zu not asked, %zu sampled, %zu refuted, %zu "
-            "undecided, %zu repeated\n",
+            "undecided, %zu repeated; %zu loops versioned\n",
             proofs.checks, proofs.why[1], proofs.removed,
             proofs.removed_by_callers, proofs.why[0],
             proofs.why[2], proofs.why[3], proofs.why[4], proofs.why[5],
-            proofs.why[6], proofs.why[7]);
+            proofs.why[6], proofs.why[7], proofs.versioned);
   }
   ir_bounds_proofs_free(&proofs);
   return !errors;
@@ -9583,7 +9588,7 @@ static int compile_stage_lowering_modes(CompileContext *ctx) {
   ir_lowering_set_task_checks(options->check_tasks);
   ir_lowering_set_live(options->live);
   ir_lowering_set_overflow_checks(options->check_overflow);
-  int bounds_checks = options->bounds_checks && !options->emit_ptx &&
+  int bounds_checks = !options->no_bounds_checks && !options->emit_ptx &&
                       !options->emit_spirv && !options->emit_metal &&
                       !mtlc_target()->freestanding && !compile_targets_riscv();
   ir_lowering_set_bounds_checks(bounds_checks);
@@ -11887,9 +11892,9 @@ void print_usage(const char *program_name) {
          "                      is reported with a concrete counterexample, quarantined\n"
          "                      for that function, and the build continues from the\n"
          "                      validated IR. Implies -O.\n");
-  printf("  --bounds-checks     Keep array, slice and string index checks in a\n"
-         "                      release build, except each one the solver proves\n"
-         "                      can never fire\n");
+  printf("  --no-bounds-checks  Drop the array, slice and string index checks a\n"
+         "                      release build keeps where the solver cannot prove\n"
+         "                      the index in bounds\n");
   printf("  --no-verify         Skip the check every optimized build runs by default:\n"
          "                      each function's optimized IR proved equal to its IR\n"
          "                      before each optimizer stage, by SMT with a checked\n"

@@ -526,6 +526,7 @@ IRFunction *ir_lower_function(IRLoweringContext *context,
     return NULL;
   }
   for (size_t i = 0; i < function_data->parameter_count; i++) {
+    ir_note_scalar_alias(context, function_data->parameter_types[i]);
     if (!function_data->parameter_names[i]) {
       continue;
     }

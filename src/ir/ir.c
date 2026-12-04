@@ -1238,6 +1238,40 @@ int ir_type_is_nonzero(const char *type_name) {
   return 0;
 }
 
+static const char **g_alias_names;
+static const char **g_alias_scalars;
+static size_t g_alias_count;
+
+void ir_declare_scalar_alias(const char *type_name, const char *scalar) {
+  if (!type_name || !scalar || ir_scalar_alias(type_name)) {
+    return;
+  }
+  const char **names =
+      realloc(g_alias_names, (g_alias_count + 1u) * sizeof(const char *));
+  if (!names) {
+    return;
+  }
+  g_alias_names = names;
+  const char **scalars =
+      realloc(g_alias_scalars, (g_alias_count + 1u) * sizeof(const char *));
+  if (!scalars) {
+    return;
+  }
+  g_alias_scalars = scalars;
+  g_alias_names[g_alias_count] = type_name;
+  g_alias_scalars[g_alias_count] = scalar;
+  g_alias_count++;
+}
+
+const char *ir_scalar_alias(const char *type_name) {
+  for (size_t i = 0; type_name && i < g_alias_count; i++) {
+    if (strcmp(g_alias_names[i], type_name) == 0) {
+      return g_alias_scalars[i];
+    }
+  }
+  return NULL;
+}
+
 typedef struct {
   char *out;
   size_t cap;

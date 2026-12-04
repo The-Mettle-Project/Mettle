@@ -462,6 +462,36 @@ static int ir_function_is_inline_candidate(const IRFunction *function,
   return ir_function_is_inline_candidate_at(function, 0, why_not, fix);
 }
 
+static size_t ir_inline_cold_end(const IRFunction *function, size_t label) {
+  const char *text = function->instructions[label].text;
+  if (!strstr(text, "ir_bounds_slow_")) {
+    size_t k = label + 1;
+    while (k < function->instruction_count &&
+           function->instructions[k].op != IR_OP_LABEL) {
+      k++;
+    }
+    return k - 1;
+  }
+  size_t head = label + 1;
+  while (head < function->instruction_count &&
+         function->instructions[head].op == IR_OP_NOP) {
+    head++;
+  }
+  if (head >= function->instruction_count ||
+      function->instructions[head].op != IR_OP_LABEL) {
+    return label;
+  }
+  size_t end = label;
+  for (size_t k = head + 1; k < function->instruction_count; k++) {
+    const IRInstruction *ins = &function->instructions[k];
+    if (ins->op == IR_OP_JUMP && ins->text &&
+        strcmp(ins->text, function->instructions[head].text) == 0) {
+      end = k;
+    }
+  }
+  return end;
+}
+
 static size_t ir_function_non_nop_instruction_count(const IRFunction *function) {
   if (!function) {
     return 0;
@@ -469,7 +499,15 @@ static size_t ir_function_non_nop_instruction_count(const IRFunction *function) 
 
   size_t count = 0;
   for (size_t i = 0; i < function->instruction_count; i++) {
-    if (function->instructions[i].op != IR_OP_NOP) {
+    const IRInstruction *ins = &function->instructions[i];
+    if (ins->op == IR_OP_LABEL && ins->text &&
+        (strstr(ins->text, "ir_trap_bounds") ||
+         strstr(ins->text, "ir_trap_slice_bounds") ||
+         strstr(ins->text, "ir_bounds_slow_"))) {
+      i = ir_inline_cold_end(function, i);
+      continue;
+    }
+    if (ins->op != IR_OP_NOP) {
       count++;
     }
   }

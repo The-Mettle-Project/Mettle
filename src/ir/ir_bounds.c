@@ -1538,9 +1538,34 @@ static void note_call_proof(const Query *q, int safe) {
   }
 }
 
+static void list_proof(const Query *q, int safe) {
+  static const char *why[] = {"unseen",  "proved",  "no extent",
+                              "not asked", "sampled", "refuted",
+                              "undecided", "repeated"};
+  static int level = -1;
+  if (level < 0) {
+    const char *spec = getenv("METTLE_BOUNDS_PROOFS");
+    level = spec ? atoi(spec) : 0;
+  }
+  if (level < 2 || (safe == BOUNDS_PROVED && level < 3)) {
+    return;
+  }
+  const BoundsSite *site = q->site;
+  char index[160] = "";
+  if (level > 3) {
+    smt_term_to_string(q->ctx, site->index, index, sizeof(index));
+  }
+  fprintf(stderr, "  %s:%zu %s %s%s%s %s\n",
+          site->location.filename ? site->location.filename : "?",
+          site->location.line, why[safe & 7],
+          site->function ? site->function : "?", site->callee ? " via " : "",
+          site->callee ? site->callee : "", index);
+}
+
 static void note_proof(const Query *q, int safe) {
   IRBoundsProofs *proofs = q->bounds->proofs;
   size_t at = q->site->marker;
+  list_proof(q, safe);
   if (proofs && q->site->callee) {
     note_call_proof(q, safe);
     return;
@@ -2849,8 +2874,22 @@ static int drop_check(const IRFunction *f, size_t marker, unsigned char *gone) {
   if (!end || tests != 2u) {
     return 0;
   }
+  const char *trap = NULL;
   for (size_t k = marker + 1u; k < end; k++) {
     if (tests_index(f, k, index)) {
+      gone[k] = 1;
+      gone[k - 1u] = 1;
+      trap = f->instructions[k].text;
+    }
+  }
+  int inside = 0;
+  for (size_t k = marker + 1u; k < end; k++) {
+    const IRInstruction *insn = &f->instructions[k];
+    if (insn->op == IR_OP_LABEL && trap && strcmp(insn->text, trap) == 0) {
+      inside = 1;
+    }
+    if (inside || (insn->op == IR_OP_JUMP && insn->text &&
+                   strcmp(insn->text, f->instructions[end].text) == 0)) {
       gone[k] = 1;
     }
   }
@@ -2924,8 +2963,14 @@ void ir_bounds_strip(IRProgram *program, IRBoundsProofs *proofs) {
       kept++;
     }
     free(gone);
-    if (f && kept != f->instruction_count) {
+    size_t before = f ? f->instruction_count : 0;
+    if (f) {
       f->instruction_count = kept;
+    }
+    if (f && proofs) {
+      proofs->versioned += ir_bounds_version_loops(f);
+    }
+    if (f && (kept != before || f->instruction_count != kept)) {
       ir_function_rebuild_cfg(f);
     }
   }

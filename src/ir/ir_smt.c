@@ -141,7 +141,9 @@ static int irs_parse_scalar(const char *type, int *size, int *is_unsigned) {
       return 1;
     }
   }
-  return 0;
+  const char *alias = ir_scalar_alias(type);
+  return alias && strcmp(alias, type) != 0 &&
+         irs_parse_scalar(alias, size, is_unsigned);
 }
 
 int ir_smt_parse_scalar(const char *type, int *size, int *is_unsigned) {

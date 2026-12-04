@@ -2035,8 +2035,11 @@ static int re_header_has_preheader(const IRFunction *function, size_t header) {
   while (p > 0 && prev->op == IR_OP_NOP) {
     prev = &function->instructions[--p];
   }
-  return prev->op != IR_OP_JUMP && prev->op != IR_OP_RETURN &&
-         prev->op != IR_OP_BRANCH_ZERO && prev->op != IR_OP_BRANCH_EQ;
+  if (prev->op == IR_OP_BRANCH_ZERO || prev->op == IR_OP_BRANCH_EQ) {
+    const char *label = function->instructions[header].text;
+    return prev->text && label && strcmp(prev->text, label) != 0;
+  }
+  return prev->op != IR_OP_JUMP && prev->op != IR_OP_RETURN;
 }
 
 static int re_symbol_load_dest_is_hoistable(const IRFunction *function,
@@ -2945,19 +2948,7 @@ static int re_prom_trace(void) {
 }
 
 static int re_preheader_falls_in(const IRFunction *function, size_t header) {
-  const IRInstruction *prev;
-  size_t p;
-
-  if (header == 0) {
-    return 1;
-  }
-  p = header - 1;
-  prev = &function->instructions[p];
-  while (p > 0 && prev->op == IR_OP_NOP) {
-    prev = &function->instructions[--p];
-  }
-  return prev->op != IR_OP_JUMP && prev->op != IR_OP_RETURN &&
-         prev->op != IR_OP_BRANCH_ZERO && prev->op != IR_OP_BRANCH_EQ;
+  return re_header_has_preheader(function, header);
 }
 
 static int re_promote_region_is_usable(const REAddr *region) {
