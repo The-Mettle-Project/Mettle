@@ -8066,6 +8066,28 @@ SourceLocation ir_interp_buffer_alloc_location(const IRInterpMachine *machine,
   return location;
 }
 
+size_t ir_interp_input_slot(const IRInterpMachine *machine, size_t nth) {
+  size_t seen = 0;
+  for (size_t i = 0; machine && i < machine->buffer_count; i++) {
+    if (machine->buffers[i].continuation) {
+      continue;
+    }
+    if (seen == nth) {
+      return i;
+    }
+    seen++;
+  }
+  return (size_t)-1;
+}
+
+size_t ir_interp_input_count(const IRInterpMachine *machine) {
+  size_t count = 0;
+  for (size_t i = 0; machine && i < machine->buffer_count; i++) {
+    count += !machine->buffers[i].continuation;
+  }
+  return count;
+}
+
 int ir_interp_buffer_freed(const IRInterpMachine *machine, size_t index) {
   if (!machine || index >= machine->buffer_count) {
     return 1;

@@ -1173,6 +1173,13 @@ $cases = @(
     OutputMustNotMatch = @('\[M0105\]', '\[M0117\]', '\[M0101\]', '\[M0102\]')
   },
   @{
+    Name          = "riscv32_validation_large_inputs"
+    Path          = "tests/issues/riscv32_validation_large_inputs.mettle"
+    Args          = @("--release", "--target", "riscv32-linux")
+    ShouldSucceed = $true
+    OutputMustNotMatch = @('MISCOMPILE')
+  },
+  @{
     # Frees, nulls, unwritten reads, leaks and stack addresses the solver
     # decides, through struct fields, copies, globals, methods and calls.
     Name          = "warn_temporal_solver"
