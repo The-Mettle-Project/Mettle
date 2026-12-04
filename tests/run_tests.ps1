@@ -2390,6 +2390,11 @@ $cases = @(
   @{ Name = "traits_generic_bound"; Path = "tests/test_traits_generic_bound.mettle"; ShouldSucceed = $true },
   @{ Name = "traits_multiple_where_bounds"; Path = "tests/test_traits_multiple_where_bounds.mettle"; ShouldSucceed = $true },
   @{ Name = "trait_methods_generic_dispatch"; Path = "tests/test_trait_methods_generic_dispatch.mettle"; ShouldSucceed = $true },
+  @{
+    Name = "trait_pointer_receiver"
+    Path = "tests/test_trait_pointer_receiver.mettle"
+    ShouldSucceed = $true
+  },
   @{ Name = "generic_function"; Path = "tests/test_generic_function.mettle"; ShouldSucceed = $true },
   @{ Name = "generic_struct"; Path = "tests/test_generic_struct.mettle"; ShouldSucceed = $true },
   @{ Name = "generics_full"; Path = "tests/test_generics_full.mettle"; ShouldSucceed = $true },
@@ -10123,6 +10128,11 @@ try {
     @{ Path = "tests/test_method_pointer_receiver.mettle"; ExitCode = 42; Label = "pointer-receiver" },
     @{ Path = "tests/test_generics_struct_field.mettle"; ExitCode = 42; Label = "struct-field-ordering" },
     @{ Path = "tests/test_trait_methods_generic_dispatch.mettle"; ExitCode = 42; Label = "trait-dispatch" },
+    @{
+      Path = "tests/test_trait_pointer_receiver.mettle"
+      ExitCode = 0
+      Label = "trait-pointer-receiver"
+    },
     @{ Path = "tests/test_generics_generic_enum_signature.mettle"; ExitCode = 0; Label = "generic-enum-signature" }
   )
 
