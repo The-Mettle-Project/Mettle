@@ -51,7 +51,16 @@ never reached a call. The solver proves that both sides make the same k-th
 call, under the same condition, with the same arguments and the same memory
 outside those locals, and the same number of calls in all. A function whose
 number of calls before some point depends on the path taken is not proved.
-A string literal is a fixed unknown address.
+A string literal is a fixed unknown address. A call to a function already
+being inlined on the way to it, such as a recursive call, is an event too.
+
+Float arithmetic is encoded as IEEE 754 circuits. When those circuits make
+the formula too large for the effort a default build allows, the solver tries
+again with each float addition, subtraction, multiplication, division, square
+root and conversion as an unknown function of its operands, the same function
+on both sides. A proof there holds for real IEEE arithmetic, since that is one
+choice of the unknown functions. A disagreement found that way can come from
+the abstraction, so it goes to the input sets.
 
 When the solver finds a disagreement in loop-free code, the interpreter runs
 the solver's input first, so a real miscompile is reported with a concrete

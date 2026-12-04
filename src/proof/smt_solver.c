@@ -55,6 +55,7 @@ struct SmtSolver {
 
 static uint64_t solver_propagation_limit(const SmtSolver *s);
 static int circuit_too_large(SmtSolver *s, SmtTerm whole);
+static uint64_t eager_budget(SmtCtx *ctx, SmtTerm lowered);
 
 static void lower_fail(Lower *l, const char *why) {
   if (!l->failed) {
@@ -549,55 +550,6 @@ static int validate_model(SmtSolver *s) {
   return ok;
 }
 
-static SmtTerm read_constraints(Lower *l) {
-  SmtCtx *ctx = l->ctx;
-  SmtTerm constraints = ctx->bool_true;
-  for (uint32_t i = 0; i < l->read_count; i++) {
-    for (uint32_t j = i + 1u; j < l->read_count; j++) {
-      ReadEntry *x = &l->reads[i], *y = &l->reads[j];
-      if (x->array != y->array || smt_offsets_differ(ctx, x->index, y->index) ||
-          smt_layout_apart(ctx, l->layout, x->index, y->index)) {
-        continue;
-      }
-      SmtTerm same = smt_eq(ctx, x->index, y->index);
-      if (same == ctx->bool_false) {
-        continue;
-      }
-      constraints = smt_and(
-          ctx, constraints,
-          smt_implies(ctx, same, smt_eq(ctx, x->value, y->value)));
-    }
-  }
-  return constraints;
-}
-
-static SmtTerm app_constraints(Lower *l) {
-  SmtCtx *ctx = l->ctx;
-  SmtTerm constraints = ctx->bool_true;
-  for (uint32_t i = 0; i < l->app_count; i++) {
-    for (uint32_t j = i + 1u; j < l->app_count; j++) {
-      AppEntry *a = &l->apps[i], *c = &l->apps[j];
-      if (a->func != c->func) {
-        continue;
-      }
-      SmtTerm same = ctx->bool_true;
-      unsigned na = smt_func_arity(ctx, a->func);
-      for (unsigned k = 0; k < na; k++) {
-        same = smt_and(
-            ctx, same,
-            smt_eq(ctx, l->app_args[a->args + k], l->app_args[c->args + k]));
-      }
-      if (same == ctx->bool_false) {
-        continue;
-      }
-      constraints = smt_and(
-          ctx, constraints,
-          smt_implies(ctx, same, smt_eq(ctx, a->value, c->value)));
-    }
-  }
-  return constraints;
-}
-
 static SmtResult refutation_result(SmtSolver *s, SatSolver *sat) {
   if (!s->certify) {
     return SMT_UNSAT;
@@ -769,14 +721,15 @@ static SmtTerm simplify_rounds(SmtSolver *s, SmtTerm whole,
   for (unsigned round = 0; s->normalize && round < 4u; round++) {
     SmtTerm normal = smt_normalize(ctx, whole);
     uint64_t plain_size = smt_circuit_size(ctx, whole);
-    if (normal == whole ||
-        smt_circuit_size(ctx, normal) > plain_size + plain_size / 2u + 4096u) {
+    uint64_t normal_size = smt_circuit_size(ctx, normal);
+    if (normal == whole || normal_size > plain_size + plain_size / 2u + 4096u) {
       break;
     }
     uint32_t before = subs->count;
     SmtTerm eliminated = eliminate_equalities(ctx, normal, subs);
     whole = propagate_facts(ctx, eliminated);
-    if (subs->count == before && whole == eliminated) {
+    if (subs->count == before &&
+        (whole == eliminated || normal_size >= plain_size)) {
       break;
     }
   }
@@ -841,10 +794,101 @@ static void decide_inputs(Blaster *b, SmtTerm whole) {
   free(work.items);
 }
 
+static unsigned entry_inputs(const Lower *l, uint32_t entry, SmtTerm *out) {
+  if (entry < l->read_count) {
+    out[0] = l->reads[entry].index;
+    return 1;
+  }
+  const AppEntry *a = &l->apps[entry - l->read_count];
+  unsigned na = smt_func_arity(l->ctx, a->func);
+  memcpy(out, &l->app_args[a->args], na * sizeof(SmtTerm));
+  return na;
+}
+
+static uint64_t entry_owner(const Lower *l, uint32_t entry) {
+  return entry < l->read_count
+             ? ((uint64_t)l->reads[entry].array << 1)
+             : ((uint64_t)l->apps[entry - l->read_count].func << 1) | 1u;
+}
+
+static SmtTerm entry_value(const Lower *l, uint32_t entry) {
+  return entry < l->read_count ? l->reads[entry].value
+                               : l->apps[entry - l->read_count].value;
+}
+
+static SmtTerm congruence_lemma(const Lower *l, uint32_t a, uint32_t b) {
+  SmtCtx *ctx = l->ctx;
+  SmtTerm x[64], y[64];
+  unsigned n = entry_inputs(l, a, x);
+  entry_inputs(l, b, y);
+  SmtTerm same = ctx->bool_true;
+  for (unsigned k = 0; k < n; k++) {
+    same = smt_and(ctx, same, smt_eq(ctx, x[k], y[k]));
+  }
+  return smt_implies(ctx, same,
+                     smt_eq(ctx, entry_value(l, a), entry_value(l, b)));
+}
+
+static int entries_apart(const Lower *l, uint32_t a, uint32_t b) {
+  SmtCtx *ctx = l->ctx;
+  if (entry_owner(l, a) != entry_owner(l, b)) {
+    return 1;
+  }
+  SmtTerm x[64], y[64];
+  unsigned n = entry_inputs(l, a, x);
+  entry_inputs(l, b, y);
+  if (a < l->read_count) {
+    return smt_offsets_differ(ctx, x[0], y[0]) ||
+           smt_layout_apart(ctx, l->layout, x[0], y[0]);
+  }
+  for (unsigned k = 0; k < n; k++) {
+    if (x[k] != y[k] && ctx->nodes[x[k]].kind == SMT_K_CONST &&
+        ctx->nodes[y[k]].kind == SMT_K_CONST) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static uint64_t entry_width(const Lower *l, uint32_t entry) {
+  SmtCtx *ctx = l->ctx;
+  SmtTerm in[64];
+  unsigned n = entry_inputs(l, entry, in);
+  uint64_t w = smt_sort_width(ctx, ctx->nodes[entry_value(l, entry)].sort);
+  for (unsigned k = 0; k < n; k++) {
+    w += smt_sort_width(ctx, ctx->nodes[in[k]].sort);
+  }
+  return w;
+}
+
+static SmtTerm eager_congruences(const Lower *l, uint64_t budget) {
+  SmtCtx *ctx = l->ctx;
+  uint32_t n = l->read_count + l->app_count;
+  uint64_t cost = 0;
+  for (uint32_t a = 0; a < n && cost <= budget; a++) {
+    for (uint32_t b = a + 1u; b < n && cost <= budget; b++) {
+      if (!entries_apart(l, a, b)) {
+        cost += 2u * entry_width(l, a);
+      }
+    }
+  }
+  if (cost > budget) {
+    return 0;
+  }
+  SmtTerm out = ctx->bool_true;
+  for (uint32_t a = 0; a < n; a++) {
+    for (uint32_t b = a + 1u; b < n; b++) {
+      if (!entries_apart(l, a, b)) {
+        out = smt_and(ctx, out, congruence_lemma(l, a, b));
+      }
+    }
+  }
+  return out;
+}
+
 static SmtResult solve_lowered(SmtSolver *s, Lower *l, SmtTerm whole,
                                const SmtLayout *place, double t0,
                                int *rejected) {
-  SmtCtx *ctx = s->ctx;
   SmtResult result = SMT_UNKNOWN;
   Substitutions subs = {NULL, NULL, 0, 0};
   SatSolver *sat = sat_new();
@@ -852,11 +896,11 @@ static SmtResult solve_lowered(SmtSolver *s, Lower *l, SmtTerm whole,
     sat_enable_proof(sat);
   }
   Blaster b;
-  blast_init(&b, ctx, sat);
+  blast_init(&b, s->ctx, sat);
   whole = simplify_rounds(s, whole, &subs);
   if (circuit_too_large(s, whole)) {
     b.failed = 1;
-    b.fail_reason = "the formula is larger than this effort allows";
+    b.fail_reason = smt_size_reason();
   } else {
     blast_assert(&b, whole);
   }
@@ -916,12 +960,14 @@ SmtResult smt_solver_check(SmtSolver *s) {
   if (needs_lowering_rec(ctx, formula, stamp)) {
     l.layout = smt_layout_build(ctx, formula);
     lowered = lower(&l, formula);
-    constraints = smt_and(ctx, read_constraints(&l), app_constraints(&l));
+    constraints = eager_congruences(&l, eager_budget(ctx, lowered));
   }
   SmtResult result = SMT_UNKNOWN;
   int rejected = 0;
   if (l.failed) {
     s->reason = l.why;
+  } else if (!constraints) {
+    s->reason = smt_size_reason();
   } else {
     SmtTerm core =
         l.layout ? smt_layout_prune(ctx, l.layout, lowered, constraints) : 0;
@@ -1050,6 +1096,14 @@ static int circuit_too_large(SmtSolver *s, SmtTerm whole) {
          smt_circuit_size(s->ctx, whole) > g_propagation_cap / 4u;
 }
 
+static uint64_t eager_budget(SmtCtx *ctx, SmtTerm lowered) {
+  if (!g_propagation_cap) {
+    return UINT64_MAX;
+  }
+  uint64_t size = smt_circuit_size(ctx, lowered);
+  return size < g_propagation_cap / 4u ? g_propagation_cap / 4u - size : 0;
+}
+
 static uint64_t solver_propagation_limit(const SmtSolver *s) {
   uint64_t limit = s->conflict_limit * PROPAGATIONS_PER_CONFLICT;
   return g_propagation_cap && (!limit || limit > g_propagation_cap)
@@ -1057,12 +1111,18 @@ static uint64_t solver_propagation_limit(const SmtSolver *s) {
              : limit;
 }
 
+const char *smt_size_reason(void) {
+  return "the formula is larger than this effort allows";
+}
+
+static int undecided_reason(const char *reason) {
+  return reason && (strcmp(reason, "conflict limit reached") == 0 ||
+                    strcmp(reason, "propagation limit reached") == 0 ||
+                    strcmp(reason, smt_size_reason()) == 0);
+}
+
 static int undecided_by_effort(const SmtSolver *s) {
-  return s->reason &&
-         (strcmp(s->reason, "conflict limit reached") == 0 ||
-          strcmp(s->reason, "propagation limit reached") == 0 ||
-          strcmp(s->reason, "the formula is larger than this effort allows") ==
-              0);
+  return undecided_reason(s->reason);
 }
 
 struct SmtSession {

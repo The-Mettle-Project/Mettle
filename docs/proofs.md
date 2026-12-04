@@ -346,6 +346,12 @@ whose index is the read's base plus a different constant is skipped, since
 the two addresses cannot be equal. A call that needs more than 400,000 of
 these expansions answers `unknown`.
 
+Two reads of the same array, or two applications of the same function, get a
+constraint that equal arguments give equal results, unless their arguments
+are distinct constants or addresses the layout keeps apart. Under an effort
+budget the solver counts these pairs before it builds them, and when the
+formula and the pairs exceed the budget it answers `unknown` at once.
+
 The normalizer rewrites sums, differences, negations, shifts by constants and
 products into polynomials over Z/2^w with sorted monomials. An equation
 becomes one polynomial set to zero, with negative terms moved to the other

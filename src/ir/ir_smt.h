@@ -16,6 +16,7 @@ typedef struct {
 typedef struct {
   const char *name;
   SmtTerm term;
+  uint32_t hash;
 } IRSmtShared;
 
 typedef struct {
@@ -48,6 +49,10 @@ typedef struct {
   IRSmtShared *shared;
   size_t shared_count;
   size_t shared_cap;
+  uint32_t *shared_buckets;
+  size_t shared_bucket_cap;
+  int float_uf;
+  int saw_float;
   const IRProgram *program;
   unsigned inline_depth;
   int uf_calls;

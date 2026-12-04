@@ -365,7 +365,7 @@ itself.
 | `METTLE_MIR_DUMP` | Dump MIR with register assignments. |
 | `METTLE_NO_SIMD` | Turn the vectorizers off. |
 | `METTLE_LINK_GC_REPORT` | Report what link-time section collection removed. |
-| `METTLE_VERIFY_STATS` | Statistics from `--verify`. |
+| `METTLE_VERIFY_STATS` | Statistics from `--verify` and the default stage checks; `2` prints each stage check with its time and verdict. |
 | `METTLE_PROFILE_OUT` | Where a `--pgo-gen` or `--profile-blocks` build writes its counts. |
 | `NO_COLOR`, `CLICOLOR_FORCE` | Turn diagnostic color off or on. |
 | `TRACY_DIR` | Tracy repo root for `--tracy`. |

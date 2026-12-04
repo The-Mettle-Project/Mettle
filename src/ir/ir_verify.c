@@ -56,11 +56,19 @@ static int irv_stats_enabled(void) {
   }
   return cached;
 }
+static int irv_stats_level(void) {
+  static int cached = -1;
+  if (cached < 0) {
+    const char *spec = getenv("METTLE_VERIFY_STATS");
+    cached = spec ? atoi(spec) : 0;
+  }
+  return cached;
+}
 static double g_ms_snapshot, g_ms_before, g_ms_after, g_ms_setup;
 static long long g_n_snapshot, g_n_before, g_n_after;
 static long long g_n_snap_hits;
 static double irv_now_ms(void) {
-  return (double)clock() * 1000.0 / (double)CLOCKS_PER_SEC;
+  return mettle_now_ms();
 }
 
 static void irv_take_cache_clear(void);
@@ -1929,9 +1937,18 @@ int ir_verify_stage_end(IRFunction *function, IRVerifySnapshot *snapshot,
       !irv_snapshot_matches(function, snapshot)) {
     g_apps_checked++;
     IRSmtReport smt;
+    double smt_start = irv_now_ms();
     irv_check_smt(function, snapshot, &smt);
+    double smt_ms = irv_now_ms() - smt_start;
     if (smt.verdict == IR_SMT_UNKNOWN && irv_stats_enabled()) {
       irv_note_smt_reason(smt.why);
+    }
+    if (irv_stats_level() > 1) {
+      fprintf(stderr, "verify-check %9.1f ms smt %s %s %zu insns verdict %d %s\n",
+              smt_ms, stage ? stage : "?",
+              function->name ? function->name : "?",
+              function->instruction_count, (int)smt.verdict,
+              smt.verdict == IR_SMT_UNKNOWN ? smt.why : "");
     }
     IRVCheckResult result;
     IRVCheckOutcome outcome = IRV_CHECK_VALIDATED;
@@ -1944,8 +1961,14 @@ int ir_verify_stage_end(IRFunction *function, IRVerifySnapshot *snapshot,
         g_apps_smt_unconfirmed += outcome != IRV_CHECK_DIVERGED;
       }
       if (outcome != IRV_CHECK_DIVERGED) {
+        double run_start = irv_now_ms();
         outcome = irv_check_function(g_program, function, snapshot, &result,
                                      0);
+        if (irv_stats_level() > 1) {
+          fprintf(stderr, "verify-check %9.1f ms run %s %s\n",
+                  irv_now_ms() - run_start, stage ? stage : "?",
+                  function->name ? function->name : "?");
+        }
       }
     }
     if (outcome == IRV_CHECK_DIVERGED && irv_restore(function, snapshot)) {

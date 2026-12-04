@@ -31,7 +31,7 @@ typedef struct {
   SmtTerm *env;
 } IrsEdge;
 
-typedef struct {
+typedef struct IrsEnc {
   IRSmtFrame *frame;
   SmtCtx *ctx;
   const IRFunction *fn;
@@ -66,6 +66,7 @@ typedef struct {
   SmtTerm ev_out;
   int failed;
   char why[192];
+  const struct IrsEnc *parent;
 } IrsEnc;
 
 static SmtTerm irs_eval_invariant(IrsEnc *e, size_t header);
@@ -310,14 +311,44 @@ static SmtSort irs_memory_sort(SmtCtx *ctx) {
   return smt_array_sort(ctx, smt_bv_sort(ctx, 64), smt_bv_sort(ctx, 8));
 }
 
+static void irs_place_shared(uint32_t *buckets, size_t cap, uint32_t hash,
+                             size_t index) {
+  size_t slot = hash & (cap - 1u);
+  while (buckets[slot]) {
+    slot = (slot + 1u) & (cap - 1u);
+  }
+  buckets[slot] = (uint32_t)(index + 1u);
+}
+
+static void irs_index_shared(IRSmtFrame *f) {
+  if (f->shared_count * 2u <= f->shared_bucket_cap) {
+    irs_place_shared(f->shared_buckets, f->shared_bucket_cap,
+                     f->shared[f->shared_count - 1u].hash, f->shared_count - 1u);
+    return;
+  }
+  size_t cap = f->shared_bucket_cap ? f->shared_bucket_cap * 2u : 64u;
+  uint32_t *buckets = calloc(cap, sizeof(uint32_t));
+  for (size_t i = 0; i < f->shared_count; i++) {
+    irs_place_shared(buckets, cap, f->shared[i].hash, i);
+  }
+  free(f->shared_buckets);
+  f->shared_buckets = buckets;
+  f->shared_bucket_cap = cap;
+}
+
 static SmtTerm irs_shared_sorted(IrsEnc *e, const char *kind, const char *name,
                                  SmtSort sort) {
   IRSmtFrame *f = e->frame;
   char key[256];
   snprintf(key, sizeof(key), "%s%s:%s", e->prefix ? e->prefix : "", kind, name);
-  for (size_t i = 0; i < f->shared_count; i++) {
-    if (strcmp(f->shared[i].name, key) == 0) {
-      return f->shared[i].term;
+  uint32_t h = irs_hash(key);
+  size_t mask = f->shared_bucket_cap - 1u;
+  if (f->shared_bucket_cap) {
+    for (size_t slot = h & mask; f->shared_buckets[slot]; slot = (slot + 1u) & mask) {
+      IRSmtShared *s = &f->shared[f->shared_buckets[slot] - 1u];
+      if (s->hash == h && strcmp(s->name, key) == 0) {
+        return s->term;
+      }
     }
   }
   if (f->shared_count == f->shared_cap) {
@@ -327,7 +358,9 @@ static SmtTerm irs_shared_sorted(IrsEnc *e, const char *kind, const char *name,
   SmtTerm t = smt_var(e->ctx, key, sort);
   f->shared[f->shared_count].name = mettle_strdup(key);
   f->shared[f->shared_count].term = t;
+  f->shared[f->shared_count].hash = h;
   f->shared_count++;
+  irs_index_shared(f);
   return t;
 }
 
@@ -1012,12 +1045,42 @@ static SmtTerm irs_float_nan(IrsEnc *e, const char *op, int bits, SmtTerm x,
                           smt_apply(ctx, f, 2, args));
 }
 
+static SmtTerm irs_float_uf(IrsEnc *e, const char *op, unsigned in_bits,
+                            unsigned out_bits, unsigned n, SmtTerm *args) {
+  SmtCtx *ctx = e->ctx;
+  char name[48];
+  snprintf(name, sizeof(name), "fp.uf.%s.%u.%u", op, in_bits, out_bits);
+  e->frame->saw_float = 1;
+  SmtSort in = smt_bv_sort(ctx, in_bits);
+  SmtSort domain[2] = {in, in};
+  SmtFunc f = smt_func(ctx, name, n, domain, smt_bv_sort(ctx, out_bits));
+  return smt_apply(ctx, f, n, args);
+}
+
+static const char *irs_float_uf_name(const char *op) {
+  static const char *const ops[][2] = {
+      {"+", "add"}, {"-", "sub"}, {"*", "mul"}, {"/", "div"}};
+  for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+    if (strcmp(op, ops[i][0]) == 0) {
+      return ops[i][1];
+    }
+  }
+  return NULL;
+}
+
 static SmtTerm irs_float_binary(IrsEnc *e, const char *op, int bits, SmtTerm a,
                                 SmtTerm b) {
   SmtCtx *ctx = e->ctx;
   unsigned eb = bits == 32 ? 8 : 11, sb = bits == 32 ? 24 : 53;
   SmtTerm x = smt_extract(ctx, a, (unsigned)bits - 1u, 0);
   SmtTerm y = smt_extract(ctx, b, (unsigned)bits - 1u, 0);
+  e->frame->saw_float = 1;
+  const char *uf = e->frame->float_uf ? irs_float_uf_name(op) : NULL;
+  if (uf) {
+    SmtTerm args[2] = {x, y};
+    return irs_widen_float(
+        ctx, irs_float_uf(e, uf, (unsigned)bits, (unsigned)bits, 2, args));
+  }
   if (strcmp(op, "+") == 0) {
     return irs_widen_float(
         ctx,
@@ -1063,8 +1126,13 @@ static SmtTerm irs_float_cast(IrsEnc *e, SmtTerm a, int bits, const char *type,
   SmtCtx *ctx = e->ctx;
   unsigned eb = bits == 32 ? 8 : 11, sb = bits == 32 ? 24 : 53;
   SmtTerm x = smt_extract(ctx, a, (unsigned)bits - 1u, 0);
+  e->frame->saw_float = 1;
   if (target_bits == bits) {
     return irs_widen_float(ctx, x);
+  }
+  if (target_bits && e->frame->float_uf) {
+    return irs_widen_float(ctx, irs_float_uf(e, "convert", (unsigned)bits,
+                                             (unsigned)target_bits, 1, &x));
   }
   if (target_bits) {
     unsigned teb = target_bits == 32 ? 8 : 11,
@@ -1091,9 +1159,15 @@ static SmtTerm irs_float_cast(IrsEnc *e, SmtTerm a, int bits, const char *type,
     irs_fail(e, "it casts a float to", type);
     return 0;
   }
+  int signed_result = !(size == 8 && is_unsigned);
+  if (e->frame->float_uf) {
+    return ir_smt_narrow(ctx,
+                         irs_float_uf(e, signed_result ? "to_s" : "to_u",
+                                      (unsigned)bits, 64u, 1, &x),
+                         size, is_unsigned);
+  }
   SmtTerm invalid = smt_bv_u64(ctx, 64, 0x8000000000000000ull);
-  SmtTerm v =
-      smt_fp_to_int(ctx, eb, sb, x, !(size == 8 && is_unsigned), invalid);
+  SmtTerm v = smt_fp_to_int(ctx, eb, sb, x, signed_result, invalid);
   return ir_smt_narrow(ctx, v, size, is_unsigned);
 }
 
@@ -1657,6 +1731,17 @@ static int irs_function_has_loop(const IRFunction *fn) {
   return 0;
 }
 
+static int irs_on_chain(const IrsEnc *e, const IRFunction *callee) {
+  for (const IrsEnc *at = e; at; at = at->parent) {
+    if (at->fn == callee ||
+        (at->fn && at->fn->name && callee->name &&
+         strcmp(at->fn->name, callee->name) == 0)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static void irs_call(IrsEnc *e, const IRInstruction *insn) {
   SmtCtx *ctx = e->ctx;
   if (insn->text && strcmp(insn->text, IR_SMT_INVARIANT_CALL) == 0) {
@@ -1684,7 +1769,7 @@ static void irs_call(IrsEnc *e, const IRInstruction *insn) {
     return;
   }
   if (e->frame->inline_depth >= IRS_MAX_INLINE_DEPTH ||
-      irs_function_has_loop(callee)) {
+      irs_function_has_loop(callee) || irs_on_chain(e, callee)) {
     irs_call_external(e, insn);
     return;
   }
@@ -1711,6 +1796,7 @@ static void irs_call(IrsEnc *e, const IRInstruction *insn) {
   sub.mem_in = e->env[e->mem_id];
   sub.ev_in = e->env[e->ev_id];
   sub.side = e->side;
+  sub.parent = e;
   size_t ordinal = 0;
   for (const IRInstruction *at = e->insns; at < insn; at++) {
     ordinal += at->op == IR_OP_CALL && at->text &&
@@ -2054,7 +2140,12 @@ static void irs_step_unary(IrsEnc *e, const IRInstruction *insn) {
                                           bits == 32 ? 24 : 53, narrow)));
     } else if (strcmp(insn->text, "+") == 0) {
       irs_write(e, &insn->dest, a);
+    } else if (strcmp(insn->text, "sqrt") == 0 && e->frame->float_uf) {
+      irs_write(e, &insn->dest,
+                irs_widen_float(ctx, irs_float_uf(e, "sqrt", w, w, 1,
+                                                  &narrow)));
     } else if (strcmp(insn->text, "sqrt") == 0) {
+      e->frame->saw_float = 1;
       unsigned eb = bits == 32 ? 8 : 11, sb = bits == 32 ? 24 : 53;
       SmtTerm nan = irs_float_nan(e, "sqrt", bits, narrow, narrow);
       irs_write(e, &insn->dest,
@@ -2102,9 +2193,14 @@ static void irs_step_cast(IrsEnc *e, const IRInstruction *insn) {
   if (target_bits) {
     unsigned eb = target_bits == 32 ? 8 : 11,
              sb = target_bits == 32 ? 24 : 53;
-    irs_write(e, &insn->dest,
-              irs_widen_float(
-                  ctx, smt_fp_from_int(ctx, eb, sb, a, !insn->is_unsigned)));
+    e->frame->saw_float = 1;
+    SmtTerm v =
+        e->frame->float_uf
+            ? irs_float_uf(e, insn->is_unsigned ? "from_u" : "from_s",
+                           smt_sort_width(ctx, smt_term_sort(ctx, a)),
+                           (unsigned)target_bits, 1, &a)
+            : smt_fp_from_int(ctx, eb, sb, a, !insn->is_unsigned);
+    irs_write(e, &insn->dest, irs_widen_float(ctx, v));
     irs_mark_fp(e, &insn->dest, target_bits);
     return;
   }
@@ -2633,6 +2729,7 @@ void ir_smt_frame_free(IRSmtFrame *frame) {
     mettle_free_string((char *)frame->shared[i].name);
   }
   free(frame->shared);
+  free(frame->shared_buckets);
   free(frame->params);
   free(frame->calls);
   free(frame->proves);
@@ -3690,11 +3787,27 @@ SmtTerm ir_smt_inferred_invariants(IRSmtFrame *frame, const IRFunction *fn,
   return all;
 }
 
+static SmtTerm irs_same_result(SmtCtx *ctx, const IRFunction *a,
+                               const IRFunction *b, SmtTerm ra, SmtTerm rb) {
+  SmtTerm same = smt_eq(ctx, ra, rb);
+  int bits = irs_float_bits_of_type(a->return_type_name);
+  if (!bits || bits != irs_float_bits_of_type(b->return_type_name)) {
+    return same;
+  }
+  unsigned w = (unsigned)bits;
+  unsigned eb = w == 32 ? 8 : 11, sb = w == 32 ? 24 : 53;
+  return smt_or(
+      ctx, same,
+      smt_and(ctx, smt_fp_is_nan(ctx, eb, sb, smt_extract(ctx, ra, w - 1u, 0)),
+              smt_fp_is_nan(ctx, eb, sb, smt_extract(ctx, rb, w - 1u, 0))));
+}
+
 static int irs_check_equivalence(const IRProgram *program, const IRFunction *a,
                                  const IRInstruction *a_insns, size_t a_count,
                                  const IRFunction *b,
                                  const IRInstruction *b_insns, size_t b_count,
                                  const IRFunction *guard, int pair,
+                                 int float_uf, int *saw_float,
                                  IRSmtReport *report) {
   int paired = 0;
   memset(report, 0, sizeof(*report));
@@ -3709,6 +3822,7 @@ static int irs_check_equivalence(const IRProgram *program, const IRFunction *a,
   SmtCtx *ctx = smt_ctx_new();
   IRSmtFrame frame;
   ir_smt_frame_init(&frame, ctx, a, program);
+  frame.float_uf = float_uf;
   int loops = irs_collect_loops(&frame, a_insns, a_count, 0);
   loops |= irs_collect_loops(&frame, b_insns, b_count, 1);
   for (size_t li = 0; pair && li < frame.loop_count; li++) {
@@ -3738,20 +3852,7 @@ static int irs_check_equivalence(const IRProgram *program, const IRFunction *a,
   }
   assume = smt_and(ctx, assume, ir_smt_frame_assumption(&frame));
   SmtTerm same_trap = smt_iff(ctx, oa.trap, ob.trap);
-  SmtTerm same_result = smt_eq(ctx, oa.result, ob.result);
-  int result_bits = irs_float_bits_of_type(a->return_type_name);
-  if (result_bits &&
-      result_bits == irs_float_bits_of_type(b->return_type_name)) {
-    unsigned w = (unsigned)result_bits;
-    unsigned eb = w == 32 ? 8 : 11, sb = w == 32 ? 24 : 53;
-    same_result =
-        smt_or(ctx, same_result,
-               smt_and(ctx,
-                       smt_fp_is_nan(ctx, eb, sb,
-                                     smt_extract(ctx, oa.result, w - 1u, 0)),
-                       smt_fp_is_nan(ctx, eb, sb,
-                                     smt_extract(ctx, ob.result, w - 1u, 0))));
-  }
+  SmtTerm same_result = irs_same_result(ctx, a, b, oa.result, ob.result);
   int frames_dead = !irs_returns_aggregate(a) && !irs_returns_aggregate(b);
   if (oa.memory != ob.memory && frame.region_count && frames_dead) {
     IrsMemo memo;
@@ -3779,6 +3880,11 @@ static int irs_check_equivalence(const IRProgram *program, const IRFunction *a,
                                 smt_eq(ctx, oa.events, ob.events)));
   }
   claim = smt_implies(ctx, assume, claim);
+  if (!float_uf && frame.saw_float && g_irs_propagation_cap &&
+      smt_circuit_size(ctx, claim) > g_irs_propagation_cap / 4u) {
+    snprintf(report->why, sizeof(report->why), "%s", smt_size_reason());
+    goto done;
+  }
   SmtSolver *solver = NULL;
   smt_cache_use(g_irs_proof_cache);
   smt_set_propagation_cap(g_irs_propagation_cap);
@@ -3818,6 +3924,7 @@ static int irs_check_equivalence(const IRProgram *program, const IRFunction *a,
   smt_solver_free(solver);
 done:
   report->seconds = (mettle_now_ms() - t0) / 1000.0;
+  *saw_float |= frame.saw_float;
   ir_smt_frame_free(&frame);
   smt_ctx_free(ctx);
   return paired;
@@ -3828,16 +3935,25 @@ void ir_smt_check_equivalence(const IRProgram *program, const IRFunction *a,
                               const IRFunction *b, const IRInstruction *b_insns,
                               size_t b_count, const IRFunction *guard,
                               IRSmtReport *report) {
-  int paired =
+  int saw_float = 0;
+  double spent = 0.0;
+  for (int float_uf = 0; float_uf <= 1; float_uf++) {
+    int paired = irs_check_equivalence(program, a, a_insns, a_count, b, b_insns,
+                                       b_count, guard, g_irs_pair_renamed,
+                                       float_uf, &saw_float, report);
+    if (g_irs_pair_renamed && paired && report->verdict == IR_SMT_UNKNOWN &&
+        strcmp(report->why, "the loops do not stay in step") == 0) {
+      spent += report->seconds;
       irs_check_equivalence(program, a, a_insns, a_count, b, b_insns, b_count,
-                            guard, g_irs_pair_renamed, report);
-  if (g_irs_pair_renamed && paired && report->verdict == IR_SMT_UNKNOWN &&
-      strcmp(report->why, "the loops do not stay in step") == 0) {
-    double spent = report->seconds;
-    irs_check_equivalence(program, a, a_insns, a_count, b, b_insns, b_count,
-                          guard, 0, report);
-    report->seconds += spent;
+                            guard, 0, float_uf, &saw_float, report);
+    }
+    spent += report->seconds;
+    if (!saw_float || report->verdict != IR_SMT_UNKNOWN ||
+        strcmp(report->why, smt_size_reason()) != 0) {
+      break;
+    }
   }
+  report->seconds = spent;
 }
 
 static const char *irs_pattern_text(int kind, long long value, char *buf,

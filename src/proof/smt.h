@@ -188,6 +188,8 @@ void smt_solver_set_normalize(SmtSolver *solver, int enabled);
 SmtTerm smt_normalize(SmtCtx *ctx, SmtTerm t);
 SmtResult smt_solver_check(SmtSolver *solver);
 const char *smt_solver_reason(const SmtSolver *solver);
+const char *smt_size_reason(void);
+uint64_t smt_circuit_size(SmtCtx *ctx, SmtTerm root);
 int smt_solver_value(SmtSolver *solver, SmtTerm t, uint64_t *words);
 int smt_solver_values(SmtSolver *solver, unsigned n, const SmtTerm *terms,
                       uint64_t *low_words, unsigned char *known);
