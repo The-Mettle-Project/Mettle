@@ -4281,6 +4281,9 @@ static int import_platform_matches(const char *guard,
   if (!guard) {
     return 1;
   }
+  if (options && options->target_riscv_bare) {
+    return 0;
+  }
   /* The architecture guards let a file pick per-CPU data, such as Linux
      system call numbers, which differ between x86-64 and AArch64. */
   if (options && options->target_riscv_linux_bits &&

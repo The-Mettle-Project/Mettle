@@ -9127,6 +9127,8 @@ static int compile_stage_imports(CompileContext *ctx) {
   compile_board_variant_names(options, &import_options);
   import_options.target_riscv_linux_bits =
       mtlc_target_is_riscv_linux(mtlc_target()) ? mtlc_target()->code_bits : 0;
+  import_options.target_riscv_bare =
+      compile_targets_riscv() && !mtlc_target_is_riscv_linux(mtlc_target());
   import_options.runtime_directory =
       options ? options->runtime_directory : NULL;
   import_options.target_is_arm64 =
