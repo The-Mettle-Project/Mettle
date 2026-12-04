@@ -1,0 +1,30 @@
+struct Disk {
+  id: uint32;
+  buf: uint8[64];
+}
+
+var g_disk: Disk;
+
+fn wr16(d: Disk*, off: uint32, v: uint32) {
+  d->buf[off] = (uint8)(v & 0xFF);
+  d->buf[off + 1] = (uint8)((v >> 8) & 0xFF);
+}
+
+fn wr32(d: Disk*, off: uint32, v: uint32) {
+  d->buf[off] = (uint8)(v & 0xFF);
+  d->buf[off + 1] = (uint8)((v >> 8) & 0xFF);
+  d->buf[off + 2] = (uint8)((v >> 16) & 0xFF);
+  d->buf[off + 3] = (uint8)((v >> 24) & 0xFF);
+}
+
+fn main() -> int32 {
+  for k: uint32 in 0..5 {
+    wr16(&g_disk, 1 + k * 2, 0x4100 + k);
+    wr32(&g_disk, 21 + k * 4, 0x41424344 + k);
+  }
+  var sum: uint32 = 0;
+  for i in 0..48 {
+    sum = sum + (uint32)g_disk.buf[i];
+  }
+  return (int32)(sum & 0x7F);
+}

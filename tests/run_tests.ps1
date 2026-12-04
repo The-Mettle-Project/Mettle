@@ -4690,6 +4690,27 @@ catch {
   $failed++
   Write-CaseResult -Name "meta_ledger_and_columns" -Passed $false -Reason $_.Exception.Message
 }
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $flat = Join-Path $tmpDir "riscv_byte_stores_stay_bytes.bin"
+  $rvArgs = @("--release", "--dump-ir", "tests/issues/riscv_byte_stores_stay_bytes.mettle",
+    "--target", "riscv32-none", "--board", "qemu-virt", "--emit-flat", $flat)
+  $built = & $CompilerPath @rvArgs 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "build failed: $built" }
+  $main = [regex]::Match((Get-Content "$flat.ir" -Raw), '(?s)function main \{.*?\n\}').Value
+  if (-not $main) { throw "no main in the IR dump" }
+  $joined = ': \*\S+ <- \S+ \[[248]\]'
+  if ($main -match $joined) { throw "byte stores were joined into a wider store" }
+  $bytes = @([regex]::Matches($main, ': \*\S+ <- \S+ \[1\]')).Count
+  if ($bytes -ne 6) { throw "expected 6 byte stores in main, found $bytes" }
+  Write-CaseResult -Name "riscv_byte_stores_stay_bytes" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "riscv_byte_stores_stay_bytes" -Passed $false -Reason $_.Exception.Message
+}
+
 
 # What a generator writes prints as Mettle, and a generator that states no
 # relation is named. A call through a known table is direct.
