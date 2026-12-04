@@ -971,10 +971,12 @@ static int irv_input_buffers_agree(IRInterpMachine *before,
                                    char *why, size_t why_capacity) {
   for (size_t i = 0; i < input_buffer_count; i++) {
     long long size_a = 0, size_b = 0;
-    const unsigned char *a = ir_interp_buffer_data(before, i, &size_a);
-    const unsigned char *b = ir_interp_buffer_data(after, i, &size_b);
-    int freed_a = ir_interp_buffer_freed(before, i);
-    int freed_b = ir_interp_buffer_freed(after, i);
+    size_t slot_a = ir_interp_input_slot(before, i);
+    size_t slot_b = ir_interp_input_slot(after, i);
+    const unsigned char *a = ir_interp_buffer_data(before, slot_a, &size_a);
+    const unsigned char *b = ir_interp_buffer_data(after, slot_b, &size_b);
+    int freed_a = ir_interp_buffer_freed(before, slot_a);
+    int freed_b = ir_interp_buffer_freed(after, slot_b);
     if (freed_a != freed_b) {
       snprintf(why, why_capacity,
                "input buffer %zu was released on %s side only", i,
@@ -1546,7 +1548,7 @@ static IRVCheckOutcome irv_check_function_ex(IRProgram *program,
       ir_interp_destroy(machine_after);
       continue;
     }
-    size_t input_buffer_count = ir_interp_buffer_count(machine_before);
+    size_t input_buffer_count = ir_interp_input_count(machine_before);
 
     IRInterpValue ret_before = {0}, ret_after = {0};
     char detail_before[128] = "", detail_after[128] = "";
