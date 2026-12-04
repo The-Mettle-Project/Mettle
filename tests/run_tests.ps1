@@ -557,6 +557,16 @@ $cases = @(
     SkipRunDiff   = $true
   },
   @{
+    Name          = "uf2_output_needs_a_uf2_board"
+    Path          = "tests/riscv/compound_assign_once.mettle"
+    ShouldSucceed = $false
+    Args          = @(
+      "--target", "riscv32-none", "--board", "qemu-virt",
+      "--emit-flat", (Join-Path $tmpDir "no_uf2_board.uf2")
+    )
+    Pattern       = "names a UF2 file, but board 'qemu-virt' has no UF2 family"
+  },
+  @{
     Name          = "trap_handler_missing_explained"
     Path          = "tests/err_trap_handler_missing.mettle"
     ShouldSucceed = $false

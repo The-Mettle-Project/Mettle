@@ -10348,8 +10348,15 @@ static int compile_path_ends_with(const char *path, const char *suffix) {
   return length >= tail && strcmp(path + length - tail, suffix) == 0;
 }
 
-static void compile_board_container(const MtlcBoardDescription *board,
-                                    const char *output, FlatLayout *layout) {
+static int compile_board_container(const MtlcBoardDescription *board,
+                                   const char *output, FlatLayout *layout) {
+  if (!board_desc_is_uf2(board) && compile_path_ends_with(output, ".uf2")) {
+    fprintf(stderr,
+            "Error: '%s' names a UF2 file, but board '%s' has no UF2 family; "
+            "write a .bin or .hex image instead\n",
+            output, board->name);
+    return 0;
+  }
   memcpy(layout->header, board->header, sizeof(layout->header));
   layout->header_count = board->header_count;
   layout->has_entry_word = board->header_entry_word != MTLC_BOARD_DESC_NONE;
@@ -10365,6 +10372,7 @@ static void compile_board_container(const MtlcBoardDescription *board,
       layout->container = FLAT_CONTAINER_UF2;
     }
   }
+  return 1;
 }
 
 static int compile_riscv_isa_text(const char *text, const char *what,
@@ -10579,8 +10587,7 @@ static int compile_riscv_layout(const CompilerOptions *options,
   layout->ram_base = board.ram_base;
   layout->ram_size = board.ram_size;
   layout->stack_size = board.stack_size;
-  compile_board_container(&board, options->flat_output, layout);
-  return 1;
+  return compile_board_container(&board, options->flat_output, layout);
 }
 
 static int compile_riscv_library_extras(ASTNode *program,
