@@ -33,6 +33,7 @@ damage, with the line that set it up named in the message.
 | M0126 | Freeing memory that `malloc` did not return |
 | M0127 | Reading a `malloc` block before anything wrote to it |
 | M0128 | Two passes of a `@parallel` loop touching the same memory |
+| M0129 | Reading a local before anything wrote to it |
 
 `mettle explain M0101` prints the reasoning and the fix for any of them.
 
@@ -441,13 +442,22 @@ pointer for null, and `malloc` returns null when memory runs out
 | M0126 | `free` gets a local, a global, a string literal or a pointer into the middle of a block, directly or inside a call |
 | M0113 | a dereference reaches a pointer that the code tested against null, that holds a literal null on some path, that comes from a function returning null on some path, or that comes from `malloc` or `calloc` with no test against null |
 | M0127 | every path reads a `malloc` block before any write to it |
+| M0129 | every path writes part of a local array or struct and then reads a part it never wrote, or reads a scalar directly after its address went only to calls that never write through it |
 | M0107 | every path drops the last pointer to a block this function allocated, at a return, at the end of a loop pass, or at the return of `main` |
 | M0103, M0104 | a return hands back a local's address, or leaves it in memory the caller can reach |
 | M0128 | two passes of a `@parallel` loop reach the same bytes and at least one writes them |
 
 The rule for errors is the one above: every path to the line is an error, some
 paths are a warning. Leaks, unwritten reads and addresses left behind are
-warnings. A null report needs a reason in the program to think the pointer is
+warnings, except a scalar whose address went to calls that never write
+through it: reading that scalar by name is an error, as reading any scalar
+nothing assigned is. A local array or struct starts zeroed, so reading one
+nothing has touched reads its zero value and draws nothing. Once the program
+writes part of it, reading a part it never wrote draws M0129 as a warning. A
+read that only feeds a store back to the same place, such as
+`counts[c] += 1`, counts up from the zero on purpose and draws nothing, and so
+does a copy of the whole value. A null report needs a reason in the program to
+think the pointer is
 null, so a parameter nobody tested is never reported. `main` reports a block
 it still holds at its return when nothing else reaches it, as a leak checker
 does at exit. A block stored in a global stays reachable and is not reported.

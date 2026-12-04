@@ -1,0 +1,31 @@
+struct Pair { a: int32; b: int32; }
+
+@noinline fn look(p: int32*) -> int32 { return 0; }
+
+fn unset_element() -> int32 {
+  var a: int32[4];
+  a[0] = 1;
+  return a[2];
+}
+
+fn unset_field() -> int32 {
+  var s: Pair;
+  s.a = 1;
+  return s.b;
+}
+
+fn unset_on_every_branch(c: int32) -> int32 {
+  var s: Pair;
+  if (c > 0) {
+    s.a = c;
+  } else {
+    s.a = -c;
+  }
+  return s.b;
+}
+
+fn main() -> int32 {
+  var x: int32;
+  var y: int32 = look(&x);
+  return unset_element() + unset_field() + unset_on_every_branch(3) + x + y;
+}

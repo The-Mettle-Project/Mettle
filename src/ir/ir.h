@@ -227,6 +227,7 @@ typedef struct {
   int allocates;
   unsigned char asm_operands;
   unsigned char cold_path;
+  unsigned char zero_fill;
   unsigned char uniform_condition;
   unsigned char gpu_launch_indirect;
   void *ast_ref;

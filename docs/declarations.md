@@ -57,7 +57,10 @@ var node = new Node;
 Every `var` is mutable. A local with no initializer starts zeroed, and so does
 an array or struct declared without one. Reading a scalar that nothing has
 assigned yet is an error, since it is usually a mistake. Taking its address is
-fine, so `var x: int64; set(&x);` works, and the callee sees zero.
+fine, so `var x: int64; set(&x);` works, and the callee sees zero. When no call
+that takes the address writes through it, reading the scalar by name afterwards
+is the same error. Reading a field or element of an array or struct that
+nothing wrote, after the program wrote other parts of it, draws a warning.
 
 A local you declare and never read draws a warning. A leading underscore says
 you meant it.

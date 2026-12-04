@@ -356,6 +356,7 @@ int ir_emit_zero_fill_local(IRLoweringContext *context, IRFunction *function,
         store.dest = slot;
         store.lhs = ir_operand_int(0);
         store.rhs = ir_operand_int((long long)widths[w]);
+        store.zero_fill = 1;
         ir_access_apply_alias_class(&store, type);
         ok = ir_emit(context, function, &store);
         ir_operand_destroy(&store.dest);
@@ -371,6 +372,7 @@ int ir_emit_zero_fill_local(IRLoweringContext *context, IRFunction *function,
   call.op = IR_OP_CALL;
   call.location = location;
   call.text = "memset";
+  call.zero_fill = 1;
   call.argument_count = 3;
   call.arguments = calloc(3, sizeof(IROperand));
   if (!call.arguments) {

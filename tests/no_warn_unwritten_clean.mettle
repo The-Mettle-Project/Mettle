@@ -1,0 +1,73 @@
+import "std/io";
+
+struct Pair { a: int32; b: int32; }
+
+@noinline fn set(p: int32*) { *p = 7; }
+@noinline fn fill_pair(p: Pair*) { p.a = 1; p.b = 2; }
+
+fn histogram() -> int32 {
+  var counts: int32[8];
+  var i: int32 = 0;
+  while (i < 20) {
+    counts[i & 7] += 1;
+    i = i + 1;
+  }
+  return counts[3];
+}
+
+fn running(n: int32) -> float64 {
+  var sums: float64[4];
+  for k in 0..n {
+    sums[k & 3] = sums[k & 3] + 0.5;
+  }
+  return sums[1];
+}
+
+fn filled() -> int32 {
+  var a: int32[4];
+  for k in 0..4 {
+    a[k] = k;
+  }
+  return a[2];
+}
+
+fn both_fields(c: int32) -> int32 {
+  var s: Pair;
+  if (c > 0) {
+    s.b = 1;
+  } else {
+    s.b = 2;
+  }
+  s.a = c;
+  return s.a + s.b;
+}
+
+fn copied() -> int32 {
+  var s: Pair;
+  s.b = 4;
+  var t: Pair = s;
+  return t.b;
+}
+
+fn through_calls() -> int32 {
+  var x: int32;
+  set(&x);
+  var p: Pair;
+  fill_pair(&p);
+  return x + p.a + p.b;
+}
+
+fn some_paths(c: int32) -> int32 {
+  var s: Pair;
+  if (c > 0) {
+    s.b = c;
+  }
+  return s.b;
+}
+
+fn main() -> int32 {
+  var total: int32 = histogram() + filled() + both_fields(3) + copied() +
+                     through_calls() + some_paths(1) + (int32)running(6);
+  println("{total}");
+  return 0;
+}

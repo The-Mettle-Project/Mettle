@@ -1173,6 +1173,35 @@ $cases = @(
     OutputMustNotMatch = @('\[M0105\]', '\[M0117\]', '\[M0101\]', '\[M0102\]')
   },
   @{
+    # Reads of a local's bytes that nothing wrote: an element, a field, a field
+    # every branch leaves unset, and a scalar whose address went to a call
+    # that never writes through it.
+    Name          = "warn_unwritten_local"
+    Path          = "tests/warn_unwritten_local.mettle"
+    Args          = @("--allow-faults")
+    ShouldSucceed = $true
+    OutputMustMatch = @(
+      'warning\[M0129\]: Nothing writes this part of `a` before this line reads it',
+      'warning\[M0129\]: Nothing writes this part of `s` before this line reads it',
+      'warning\[M0129\]: Nothing assigns `x` before this line reads it, and no call that takes its address writes to it'
+    )
+  },
+  @{
+    Name          = "err_unwritten_local"
+    Path          = "tests/warn_unwritten_local.mettle"
+    ShouldSucceed = $false
+    Pattern       = 'error\[M0129\]: Nothing assigns `x` before this line reads it'
+  },
+  @{
+    # Counting up from the zero start, filling in a loop, copying a value,
+    # writing through calls and a field set on only some paths. Any M0129
+    # here is a false report.
+    Name          = "no_warn_unwritten_clean"
+    Path          = "tests/no_warn_unwritten_clean.mettle"
+    ShouldSucceed = $true
+    OutputMustNotMatch = @('\[M0129\]', '\[M0127\]')
+  },
+  @{
     # Frees, nulls, unwritten reads, leaks and stack addresses the solver
     # decides, through struct fields, copies, globals, methods and calls.
     Name          = "warn_temporal_solver"

@@ -1689,6 +1689,38 @@ static void write_bad_free(const BoundsSite *site, int certain,
   }
 }
 
+static void write_unwritten(const BoundsSite *site, IRBoundsFinding *f,
+                            size_t origin) {
+  const char *name = site->object_name ? site->object_name : "the local";
+  if (!site->what) {
+    f->certain = 0;
+    f->suggestion = "Write the block first, or allocate it with `calloc` to "
+                    "start from zeros";
+    snprintf(f->message, sizeof(f->message),
+             "This reads the block allocated at line %zu before anything "
+             "writes to it",
+             origin);
+    return;
+  }
+  f->code = "M0129";
+  f->certain = strcmp(site->what, "scalar") == 0;
+  if (f->certain) {
+    f->suggestion = "Assign the variable first, or have the call that takes "
+                    "its address write through the pointer";
+    snprintf(f->message, sizeof(f->message),
+             "Nothing assigns `%s` before this line reads it, and no call "
+             "that takes its address writes to it",
+             name);
+    return;
+  }
+  f->suggestion = "Assign this part first, or give the declaration an "
+                  "initializer that says the zeros are meant";
+  snprintf(f->message, sizeof(f->message),
+           "Nothing writes this part of `%s` before this line reads it, so it "
+           "reads the zero `%s` starts with",
+           name, name);
+}
+
 static void write_null(const BoundsSite *site, int certain, IRBoundsFinding *f,
                        const char *verb, const char *callee) {
   f->suggestion = "Test the pointer against null before using it";
@@ -1830,13 +1862,7 @@ static void write_temporal(const Query *q, int certain, IRBoundsFinding *f) {
     break;
   }
   case BOUNDS_CHECK_UNWRITTEN:
-    f->certain = 0;
-    f->suggestion = "Write the block first, or allocate it with `calloc` to "
-                    "start from zeros";
-    snprintf(f->message, sizeof(f->message),
-             "This reads the block allocated at line %zu before anything "
-             "writes to it",
-             origin);
+    write_unwritten(site, f, origin);
     break;
   default:
     f->certain = 0;

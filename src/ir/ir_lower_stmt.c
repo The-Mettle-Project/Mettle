@@ -690,6 +690,7 @@ static int ir_lower_zeroed_scalar_local(IRLoweringContext *context,
   }
   assign.op = IR_OP_ASSIGN;
   assign.location = statement->location;
+  assign.zero_fill = 1;
   assign.dest = ir_operand_symbol(local_name);
   assign.lhs = float_bits ? ir_operand_float_sized(0.0, float_bits)
                           : ir_operand_int(0);

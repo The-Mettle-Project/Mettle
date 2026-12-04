@@ -51,6 +51,7 @@ typedef struct {
   int depth;
   int allocated;
   int unwritten;
+  int scalar;
   int nullable;
   int rewritten;
   SmtTerm tested;
@@ -106,6 +107,7 @@ typedef struct {
   const char *allocator;
   int replayed;
   size_t marker;
+  size_t read_pc;
   size_t via_function;
   size_t via_marker;
 } BoundsSite;

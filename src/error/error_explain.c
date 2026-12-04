@@ -234,6 +234,24 @@ static const ErrorCodeDoc DOCS[] = {
      "\n"
      "Fix: write the block first, or allocate it with `calloc` to start\n"
      "from zeros.\n"},
+    {"M0129", "Reading a local before anything wrote to it",
+     "A local declared without an initializer starts zeroed, and reading\n"
+     "one nothing has touched reads its zero value. Once every path has\n"
+     "written part of a local array or struct, a read of a part no path\n"
+     "wrote is usually a field or element the program forgot to fill. A\n"
+     "read that only feeds a store back to the same place, such as\n"
+     "`counts[c] += 1`, counts up from the zero on purpose and is not\n"
+     "reported. Reading a scalar by name after its address went only to\n"
+     "calls that never write through it is an error, as it is for any\n"
+     "scalar nothing assigned.\n"
+     "\n"
+     "Example:\n"
+     "    var s: Pair;\n"
+     "    s.a = 1;\n"
+     "    return s.b;    // M0129: nothing wrote s.b\n"
+     "\n"
+     "Fix: assign the part first, or write an initializer that says the\n"
+     "zeros are meant.\n"},
     {"M0114", "Dereference of an unmapped constant address",
      "The pointer holds a small integer constant. The low 64K of the\n"
      "address space is never mapped on any supported platform, so this\n"

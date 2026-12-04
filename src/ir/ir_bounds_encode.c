@@ -45,6 +45,7 @@ typedef struct {
   int object;
   SmtTerm freed;
   SmtTerm written;
+  SmtTerm touched;
   SmtTerm live;
   SmtTerm escaped;
   SourceLocation freed_at;
@@ -143,6 +144,10 @@ typedef struct {
   size_t bucket_count;
   size_t *crossing;
   size_t crossing_count;
+  SmtTerm probe;
+  size_t *suspects;
+  size_t suspect_count;
+  size_t suspect_cap;
   size_t *span_lo;
   size_t *span_hi;
   size_t *span_start;
@@ -520,6 +525,11 @@ static SmtTerm written_of(Enc *e, int object) {
   return s && s->written ? s->written : smt_true(e->ctx);
 }
 
+static SmtTerm touched_of(Enc *e, int object) {
+  const Status *s = status_find(e, object);
+  return s && s->touched ? s->touched : smt_true(e->ctx);
+}
+
 static SourceLocation freed_where(Enc *e, int object) {
   const BoundsObject *o = &e->out->objects[object];
   if (o->kind == BOUNDS_UNION) {
@@ -582,8 +592,42 @@ static void mark_written(Enc *e, int object) {
   }
   if (object != BOUNDS_NO_OBJECT && e->out->objects[object].unwritten &&
       written_of(e, object) != smt_true(e->ctx)) {
-    status_of(e, object)->written = smt_true(e->ctx);
+    Status *s = status_of(e, object);
+    s->written = smt_true(e->ctx);
+    s->touched = smt_true(e->ctx);
   }
+}
+
+static SmtTerm probe_byte(Enc *e) {
+  if (!e->probe) {
+    e->probe = smt_var(e->ctx, "u:byte", smt_bv_sort(e->ctx, 64));
+  }
+  return e->probe;
+}
+
+static void mark_written_at(Enc *e, BoundsValue address, int size) {
+  uint64_t words[4] = {0};
+  int object = address.object;
+  if (object == BOUNDS_NO_OBJECT ||
+      e->out->objects[object].kind == BOUNDS_UNION ||
+      !smt_term_is_const(e->ctx, address.term) ||
+      !smt_term_const_words(e->ctx, address.term, words)) {
+    mark_written(e, object);
+    return;
+  }
+  SmtTerm before = written_of(e, object);
+  if (!e->out->objects[object].unwritten || before == smt_true(e->ctx)) {
+    return;
+  }
+  SmtCtx *ctx = e->ctx;
+  SmtTerm byte = probe_byte(e);
+  SmtTerm inside =
+      smt_and(ctx, smt_mk2(ctx, SMT_K_BVULE, smt_bv_u64(ctx, 64, words[0]), byte),
+              smt_mk2(ctx, SMT_K_BVULT, byte,
+                      smt_bv_u64(ctx, 64, words[0] + (uint64_t)size)));
+  Status *s = status_of(e, object);
+  s->written = smt_or(ctx, before, inside);
+  s->touched = smt_true(ctx);
 }
 
 static void mark_escaped(Enc *e, int object) {
@@ -923,6 +967,15 @@ static void store_through(Enc *e, int object) {
   kill_objects(e, dies_if_same, &object);
 }
 
+static void settle_suspects(Enc *e, BoundsValue address) {
+  for (size_t i = 0; i < e->suspect_count; i++) {
+    BoundsSite *site = &e->out->sites[e->suspects[i]];
+    if (site->object == address.object && site->index == address.term) {
+      site->fault = smt_false(e->ctx);
+    }
+  }
+}
+
 static void store_cell(Enc *e, BoundsValue address, int size,
                        BoundsValue value) {
   uint64_t words[4] = {0};
@@ -938,7 +991,8 @@ static void store_cell(Enc *e, BoundsValue address, int size,
       !holds_privately(e, address.object)) {
     mark_escaped(e, value.object);
   }
-  mark_written(e, address.object);
+  mark_written_at(e, address, size);
+  settle_suspects(e, address);
   if (address.object == BOUNDS_NO_OBJECT ||
       e->out->objects[address.object].kind >= BOUNDS_DEREF) {
     if (address.object == BOUNDS_NO_OBJECT) {
@@ -1062,6 +1116,8 @@ static int scalar_shape(const MtlcType *t, int *size, int *is_unsigned) {
   return 1;
 }
 
+static void check_unwritten(Enc *e, BoundsValue address, int direct);
+
 static BoundsValue read_symbol(Enc *e, size_t id, int is_symbol) {
   Var *v = &e->vars[id];
   if (is_symbol && !v->declared && !v->parameter) {
@@ -1082,9 +1138,11 @@ static BoundsValue read_symbol(Enc *e, size_t id, int is_symbol) {
   }
   if (v->object != BOUNDS_NO_OBJECT) {
     BoundsValue address = pointing(v->object, word(e, 0));
-    return v->addressed && v->size
-               ? load_cell(e, address, v->size, v->is_unsigned)
-               : address;
+    if (!v->addressed || !v->size) {
+      return address;
+    }
+    check_unwritten(e, address, 1);
+    return load_cell(e, address, v->size, v->is_unsigned);
   }
   if (!e->values[id].term) {
     e->values[id] = plain(ir_smt_narrow(e->ctx, opaque(e, "o:undefined"),
@@ -1368,6 +1426,39 @@ static void check_unchecked(Enc *e, BoundsValue address, const char *verb) {
   }
 }
 
+static void check_unwritten(Enc *e, BoundsValue address, int direct) {
+  const BoundsObject *o = &e->out->objects[address.object];
+  SmtTerm written = written_of(e, address.object);
+  if (!o->unwritten || written == smt_true(e->ctx)) {
+    return;
+  }
+  SmtTerm byte = probe_byte(e);
+  SmtTerm here = smt_subst(e->ctx, written, 1, &byte, &address.term);
+  SmtTerm fault = smt_not(e->ctx, here);
+  if (o->size) {
+    fault = smt_and(e->ctx, fault,
+                    smt_mk2(e->ctx, SMT_K_BVULT, address.term, o->size));
+  }
+  int scalar = o->scalar && direct;
+  if (!o->allocated && !scalar) {
+    fault = smt_and(e->ctx, fault, touched_of(e, address.object));
+  }
+  BoundsSite *site =
+      add_check(e, BOUNDS_CHECK_UNWRITTEN, fault, address.object);
+  if (!site) {
+    return;
+  }
+  site->origin = o->location;
+  site->index = address.term;
+  site->read_pc = e->pc;
+  site->what = o->allocated ? NULL : scalar ? "scalar" : "local";
+  if (e->suspect_count == e->suspect_cap) {
+    e->suspect_cap = e->suspect_cap ? e->suspect_cap * 2u : 16u;
+    e->suspects = realloc(e->suspects, e->suspect_cap * sizeof(size_t));
+  }
+  e->suspects[e->suspect_count++] = (size_t)(site - e->out->sites);
+}
+
 static void check_use(Enc *e, BoundsValue address, int is_store) {
   if (e->quiet || e->reach == smt_false(e->ctx)) {
     return;
@@ -1380,15 +1471,8 @@ static void check_use(Enc *e, BoundsValue address, int is_store) {
       site->what = verb;
       site->origin = freed_where(e, address.object);
     }
-    if (!is_store && e->out->objects[address.object].unwritten) {
-      SmtTerm written = written_of(e, address.object);
-      if (written != smt_true(e->ctx)) {
-        site = add_check(e, BOUNDS_CHECK_UNWRITTEN, smt_not(e->ctx, written),
-                         address.object);
-        if (site) {
-          site->origin = e->out->objects[address.object].location;
-        }
-      }
+    if (!is_store) {
+      check_unwritten(e, address, 0);
     }
     int kind = e->out->objects[address.object].kind;
     if (kind == BOUNDS_PARAMETER || kind == BOUNDS_DEREF) {
@@ -1932,6 +2016,10 @@ static void havoc_status(Enc *e, size_t header, size_t end) {
     const BoundsObject *o = &e->out->objects[s->object];
     if (o->unwritten && s->written && s->written != smt_true(ctx)) {
       s->written = smt_or(ctx, s->written,
+                          smt_fresh(ctx, "h:state", smt_bool_sort(ctx)));
+    }
+    if (o->unwritten && s->touched && s->touched != smt_true(ctx)) {
+      s->touched = smt_or(ctx, s->touched,
                           smt_fresh(ctx, "h:state", smt_bool_sort(ctx)));
     }
     if (o->allocated && s->escaped != smt_true(ctx)) {
@@ -2925,6 +3013,8 @@ static void merge_status(Enc *e, const Edge *edge) {
     merged.freed = pick(e, edge->reach, there->freed, here->freed, smt_false(ctx));
     merged.written =
         pick(e, edge->reach, there->written, here->written, smt_true(ctx));
+    merged.touched =
+        pick(e, edge->reach, there->touched, here->touched, smt_true(ctx));
     merged.live = pick(e, edge->reach, there->live, here->live, smt_false(ctx));
     merged.escaped =
         pick(e, edge->reach, there->escaped, here->escaped, smt_false(ctx));
@@ -3234,6 +3324,20 @@ static void step_load(Enc *e, const IRInstruction *insn) {
                 load_cell(e, address, (int)size, insn->is_unsigned));
 }
 
+static void settle_copies(Enc *e, const IROperand *stored) {
+  if (stored->kind != IR_OPERAND_TEMP || !stored->name) {
+    return;
+  }
+  for (size_t i = 0; i < e->suspect_count; i++) {
+    BoundsSite *site = &e->out->sites[e->suspects[i]];
+    const IRInstruction *read = &e->insns[site->read_pc];
+    if (read->op == IR_OP_LOAD && read->dest.kind == IR_OPERAND_TEMP &&
+        read->dest.name && strcmp(read->dest.name, stored->name) == 0) {
+      site->fault = smt_false(e->ctx);
+    }
+  }
+}
+
 static void step_store(Enc *e, const IRInstruction *insn) {
   long long size = access_size(insn);
   BoundsValue address = read_operand(e, &insn->dest);
@@ -3245,7 +3349,9 @@ static void step_store(Enc *e, const IRInstruction *insn) {
   note_access(e, address, size);
   check_use(e, address, 1);
   note_touch(e, address, size, 1);
+  settle_copies(e, &insn->lhs);
   if (insn->is_float || (size != 1 && size != 2 && size != 4 && size != 8)) {
+    settle_suspects(e, address);
     mark_written(e, address.object);
     note_write(e, address.object);
     if (address.object == BOUNDS_NO_OBJECT) {
@@ -3413,6 +3519,7 @@ static void call_writes(Enc *e, const BoundsSummary *s, const BoundsValue *args,
       continue;
     }
     note_write(e, args[i].object);
+    mark_written(e, args[i].object);
     mark_rewritten(e, args[i].object);
     kill_objects(e, dies_by_alias, &args[i].object);
     kill_objects(e, dies_if_same, &args[i].object);
@@ -3804,7 +3911,11 @@ static void step_call(Enc *e, const IRInstruction *insn) {
     apply_temporal(e, s, insn, args);
   }
   for (size_t i = 0; i < insn->argument_count && !e->quiet; i++) {
-    hand_over(e, args[i].object);
+    if (usable && !s->writes_shared && !s->writes_argument[i]) {
+      escape_held(e, args[i].object);
+    } else {
+      hand_over(e, args[i].object);
+    }
   }
   call_writes(e, usable ? s : NULL, args, insn->argument_count);
   if (usable && !e->quiet) {
@@ -4071,7 +4182,68 @@ static int assign_small_aggregate(Enc *e, const IRInstruction *insn) {
   return 1;
 }
 
+static void step_insn(Enc *e, size_t pc);
+
+static int filled_object(Enc *e, const IRInstruction *insn) {
+  BoundsValue address = plain(0);
+  if (insn->op == IR_OP_STORE) {
+    address = read_operand(e, &insn->dest);
+  } else if (insn->op == IR_OP_CALL && insn->argument_count) {
+    address = read_operand(e, &insn->arguments[0]);
+  } else if (insn->op == IR_OP_ASSIGN && is_name(&insn->dest)) {
+    address.object = var_of(e, insn->dest.name)->object;
+  }
+  if (address.object == BOUNDS_NO_OBJECT ||
+      e->out->objects[address.object].kind != BOUNDS_LOCAL) {
+    return BOUNDS_NO_OBJECT;
+  }
+  for (size_t i = 0; i < e->var_count; i++) {
+    if (e->vars[i].object == address.object) {
+      return e->vars[i].escaped ? BOUNDS_NO_OBJECT : address.object;
+    }
+  }
+  return BOUNDS_NO_OBJECT;
+}
+
+static void start_unwritten(Enc *e, int object, const IRInstruction *insn) {
+  BoundsObject *o = &e->out->objects[object];
+  o->unwritten = 1;
+  o->location = insn->location;
+  for (size_t i = 0; i < e->var_count; i++) {
+    if (e->vars[i].object == object) {
+      o->scalar = e->vars[i].addressed && e->vars[i].size;
+      break;
+    }
+  }
+  if (!e->quiet) {
+    Status *s = status_of(e, object);
+    s->written = smt_false(e->ctx);
+    s->touched = smt_false(e->ctx);
+  }
+}
+
 static void step(Enc *e, size_t pc) {
+  const IRInstruction *insn = &e->insns[pc];
+  if (insn->op == IR_OP_LABEL || insn->op == IR_OP_JUMP ||
+      insn->op == IR_OP_BRANCH_ZERO || insn->op == IR_OP_BRANCH_EQ) {
+    e->suspect_count = 0;
+  }
+  int filled = insn->zero_fill && e->reach != smt_false(e->ctx)
+                   ? filled_object(e, insn)
+                   : BOUNDS_NO_OBJECT;
+  if (insn->op == IR_OP_ASSIGN && is_name(&insn->dest)) {
+    const Var *to = var_of(e, insn->dest.name);
+    if (to->object != BOUNDS_NO_OBJECT && !(to->addressed && to->size)) {
+      settle_copies(e, &insn->lhs);
+    }
+  }
+  step_insn(e, pc);
+  if (filled != BOUNDS_NO_OBJECT) {
+    start_unwritten(e, filled, insn);
+  }
+}
+
+static void step_insn(Enc *e, size_t pc) {
   const IRInstruction *insn = &e->insns[pc];
   if (insn->op == IR_OP_LABEL) {
     merge_label(e, pc);
@@ -4525,6 +4697,7 @@ static void free_enc(Enc *e) {
   free(e->vars);
   free(e->buckets);
   free(e->crossing);
+  free(e->suspects);
   free(e->span_lo);
   free(e->span_hi);
   free(e->span_start);
