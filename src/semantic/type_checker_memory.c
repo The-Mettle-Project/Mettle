@@ -101,6 +101,7 @@ typedef struct {
   unsigned param_alias_mask;
   unsigned version;
   SmtTerm freed_when;
+  int address_state;
 } MemLocal;
 
 typedef struct {
@@ -286,6 +287,21 @@ static int mem_eval_constant(MemCtx *ctx, ASTNode *expression,
 
 typedef int (*MemVisit)(MemCtx *ctx, const ASTNode *node, const char *name);
 
+static int mem_child_of(const ASTNode *node, const ASTNode *part) {
+  for (size_t i = 0; part && i < node->child_count; i++) {
+    if (node->children[i] == part) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int mem_visit_part(MemCtx *ctx, const ASTNode *node,
+                          const ASTNode *part, MemVisit visit,
+                          const char *name) {
+  return part && !mem_child_of(node, part) && visit(ctx, part, name);
+}
+
 static int mem_visit_parts(MemCtx *ctx, const ASTNode *node, MemVisit visit,
                            const char *name) {
   for (size_t i = 0; i < node->child_count; i++) {
@@ -295,24 +311,27 @@ static int mem_visit_parts(MemCtx *ctx, const ASTNode *node, MemVisit visit,
   }
   if (node->type == AST_IF_STATEMENT && node->data) {
     const IfStatement *s = (const IfStatement *)node->data;
-    if (visit(ctx, s->condition, name) || visit(ctx, s->then_branch, name) ||
-        visit(ctx, s->else_branch, name)) {
+    if (mem_visit_part(ctx, node, s->condition, visit, name) ||
+        mem_visit_part(ctx, node, s->then_branch, visit, name) ||
+        mem_visit_part(ctx, node, s->else_branch, visit, name)) {
       return 1;
     }
     for (size_t i = 0; i < s->else_if_count; i++) {
-      if (visit(ctx, s->else_ifs[i].condition, name) ||
-          visit(ctx, s->else_ifs[i].body, name)) {
+      if (mem_visit_part(ctx, node, s->else_ifs[i].condition, visit, name) ||
+          mem_visit_part(ctx, node, s->else_ifs[i].body, visit, name)) {
         return 1;
       }
     }
   } else if (node->type == AST_WHILE_STATEMENT && node->data) {
     const WhileStatement *s = (const WhileStatement *)node->data;
-    return visit(ctx, s->condition, name) || visit(ctx, s->body, name);
+    return mem_visit_part(ctx, node, s->condition, visit, name) ||
+           mem_visit_part(ctx, node, s->body, visit, name);
   } else if (node->type == AST_FOR_STATEMENT && node->data) {
     const ForStatement *s = (const ForStatement *)node->data;
-    return visit(ctx, s->initializer, name) ||
-           visit(ctx, s->condition, name) ||
-           visit(ctx, s->increment, name) || visit(ctx, s->body, name);
+    return mem_visit_part(ctx, node, s->initializer, visit, name) ||
+           mem_visit_part(ctx, node, s->condition, visit, name) ||
+           mem_visit_part(ctx, node, s->increment, visit, name) ||
+           mem_visit_part(ctx, node, s->body, visit, name);
   }
   return 0;
 }
@@ -347,10 +366,17 @@ static int mem_ast_takes_address(MemCtx *ctx, const ASTNode *node,
   return mem_visit_parts(ctx, node, mem_ast_takes_address, name);
 }
 
-static int mem_holds_scalar(MemCtx *ctx, const MemLocal *local) {
+static int mem_address_taken(MemCtx *ctx, MemLocal *local) {
+  if (!local->address_state) {
+    local->address_state =
+        mem_ast_takes_address(ctx, ctx->fn->body, local->name) ? 2 : 1;
+  }
+  return local->address_state == 2;
+}
+
+static int mem_holds_scalar(MemCtx *ctx, MemLocal *local) {
   const char *type = local->type_name;
-  if (!type || strstr(type, "float") ||
-      mem_ast_takes_address(ctx, ctx->fn->body, local->name)) {
+  if (!type || strstr(type, "float") || mem_address_taken(ctx, local)) {
     return 0;
   }
   return local->is_pointer ||
@@ -4022,13 +4048,13 @@ int type_checker_check_program_memory(TypeChecker *checker, ASTNode *program) {
     table.bucket_count = table.buckets ? nb : 0;
   }
 
-  items[table.count] = (MemFnSummary){"free", NULL, 1u, 0, 0, 0};
+  items[table.count] = (MemFnSummary){"free", NULL, 1u, 0, 0, 0, 0, 0, 0};
   mem_summary_index_put(&table, table.count++);
-  items[table.count] = (MemFnSummary){"realloc", NULL, 1u, 0, 0, 1};
+  items[table.count] = (MemFnSummary){"realloc", NULL, 1u, 0, 0, 1, 0, 0, 0};
   mem_summary_index_put(&table, table.count++);
-  items[table.count] = (MemFnSummary){"malloc", NULL, 0, 0, 0, 1};
+  items[table.count] = (MemFnSummary){"malloc", NULL, 0, 0, 0, 1, 0, 0, 0};
   mem_summary_index_put(&table, table.count++);
-  items[table.count] = (MemFnSummary){"calloc", NULL, 0, 0, 0, 1};
+  items[table.count] = (MemFnSummary){"calloc", NULL, 0, 0, 0, 1, 0, 0, 0};
   mem_summary_index_put(&table, table.count++);
 
   for (size_t i = 0; i < prog->declaration_count; i++) {
@@ -4042,7 +4068,7 @@ int type_checker_check_program_memory(TypeChecker *checker, ASTNode *program) {
       continue;
     }
     decls[table.count] = prog->declarations[i];
-    items[table.count] = (MemFnSummary){fn->name, fn, 0, 0, 0, 0};
+    items[table.count] = (MemFnSummary){fn->name, fn, 0, 0, 0, 0, 0, 0, 0};
     mem_summary_index_put(&table, table.count);
     table.count++;
   }

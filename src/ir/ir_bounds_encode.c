@@ -59,6 +59,8 @@ typedef struct {
 typedef struct Edge {
   size_t target;
   SmtTerm reach;
+  size_t *ids;
+  size_t value_count;
   BoundsValue *values;
   Cells cells;
   Statuses status;
@@ -141,6 +143,10 @@ typedef struct {
   size_t bucket_count;
   size_t *crossing;
   size_t crossing_count;
+  size_t *span_lo;
+  size_t *span_hi;
+  size_t *span_start;
+  size_t *span_items;
   size_t *target;
   size_t *loop_end;
   size_t *definition;
@@ -2672,13 +2678,140 @@ static void call_may_exit(Enc *e) {
   }
 }
 
+#define SPAN_BUCKET 64u
+
+static void note_mention(Enc *e, const IRInstruction *insn,
+                         const IROperand *op, size_t pc, size_t *slot,
+                         size_t *defs, size_t *def_at) {
+  if (!is_name(op)) {
+    return;
+  }
+  size_t id = find_var(e, op->name);
+  if (id == (size_t)-1 || slot[id] == (size_t)-1) {
+    return;
+  }
+  size_t i = slot[id];
+  if (op->kind != IR_OPERAND_TEMP) {
+    defs[i] += 2;
+  }
+  if (pc < e->span_lo[i]) {
+    e->span_lo[i] = pc;
+  }
+  if (pc > e->span_hi[i]) {
+    e->span_hi[i] = pc;
+  }
+  if (op == &insn->dest && insn->op != IR_OP_STORE) {
+    defs[i]++;
+    if (pc < def_at[i]) {
+      def_at[i] = pc;
+    }
+  }
+}
+
+static void widen_spans_over_loops(Enc *e) {
+  for (int changed = 1; changed;) {
+    changed = 0;
+    for (size_t h = 0; h < e->count; h++) {
+      size_t end = e->loop_end[h];
+      if (end <= h) {
+        continue;
+      }
+      for (size_t i = 0; i < e->crossing_count; i++) {
+        if (e->span_lo[i] > end || e->span_hi[i] < h ||
+            (e->span_lo[i] <= h && e->span_hi[i] >= end)) {
+          continue;
+        }
+        e->span_lo[i] = e->span_lo[i] < h ? e->span_lo[i] : h;
+        e->span_hi[i] = e->span_hi[i] > end ? e->span_hi[i] : end;
+        changed = 1;
+      }
+    }
+  }
+}
+
+static void bucket_spans(Enc *e) {
+  size_t buckets = e->count / SPAN_BUCKET + 2u;
+  e->span_start = calloc(buckets + 1u, sizeof(size_t));
+  for (size_t i = 0; i < e->crossing_count; i++) {
+    for (size_t b = e->span_lo[i] / SPAN_BUCKET;
+         b <= e->span_hi[i] / SPAN_BUCKET && b < buckets; b++) {
+      e->span_start[b + 1u]++;
+    }
+  }
+  for (size_t b = 0; b < buckets; b++) {
+    e->span_start[b + 1u] += e->span_start[b];
+  }
+  size_t *fill = malloc((buckets + 1u) * sizeof(size_t));
+  memcpy(fill, e->span_start, (buckets + 1u) * sizeof(size_t));
+  e->span_items = malloc((e->span_start[buckets] + 1u) * sizeof(size_t));
+  for (size_t i = 0; i < e->crossing_count; i++) {
+    for (size_t b = e->span_lo[i] / SPAN_BUCKET;
+         b <= e->span_hi[i] / SPAN_BUCKET && b < buckets; b++) {
+      e->span_items[fill[b]++] = i;
+    }
+  }
+  free(fill);
+}
+
+static void measure_spans(Enc *e) {
+  size_t n = e->crossing_count + 1u;
+  size_t *slot = malloc((e->var_count + 1u) * sizeof(size_t));
+  size_t *defs = calloc(n, sizeof(size_t));
+  size_t *def_at = malloc(n * sizeof(size_t));
+  e->span_lo = malloc(n * sizeof(size_t));
+  e->span_hi = calloc(n, sizeof(size_t));
+  for (size_t v = 0; v < e->var_count; v++) {
+    slot[v] = (size_t)-1;
+  }
+  for (size_t i = 0; i < e->crossing_count; i++) {
+    slot[e->crossing[i]] = i;
+    e->span_lo[i] = (size_t)-1;
+    def_at[i] = (size_t)-1;
+  }
+  for (size_t pc = 0; pc < e->count; pc++) {
+    const IRInstruction *insn = &e->insns[pc];
+    note_mention(e, insn, &insn->dest, pc, slot, defs, def_at);
+    note_mention(e, insn, &insn->lhs, pc, slot, defs, def_at);
+    note_mention(e, insn, &insn->rhs, pc, slot, defs, def_at);
+    for (size_t a = 0; a < insn->argument_count; a++) {
+      note_mention(e, insn, &insn->arguments[a], pc, slot, defs, def_at);
+    }
+  }
+  for (size_t i = 0; i < e->crossing_count; i++) {
+    const Var *v = &e->vars[e->crossing[i]];
+    int settled = defs[i] == 1 && def_at[i] == e->span_lo[i] &&
+                  !v->parameter && !v->declared;
+    if (!settled || e->span_lo[i] == (size_t)-1) {
+      e->span_lo[i] = 0;
+    }
+    if (!settled) {
+      e->span_hi[i] = e->count;
+    }
+  }
+  widen_spans_over_loops(e);
+  bucket_spans(e);
+  free(slot);
+  free(defs);
+  free(def_at);
+}
+
 static Edge *snapshot(Enc *e, size_t target, SmtTerm reach) {
   Edge *edge = malloc(sizeof(Edge));
   edge->target = target;
   edge->reach = reach;
-  edge->values = malloc((e->crossing_count + 1u) * sizeof(BoundsValue));
-  for (size_t i = 0; i < e->crossing_count; i++) {
-    edge->values[i] = e->values[e->crossing[i]];
+  size_t low = target < e->pc ? target : e->pc;
+  size_t high = target < e->pc ? e->pc : target;
+  size_t bucket = e->pc / SPAN_BUCKET;
+  size_t first = e->span_start[bucket], last = e->span_start[bucket + 1u];
+  edge->ids = malloc((last - first + 1u) * sizeof(size_t));
+  edge->values = malloc((last - first + 1u) * sizeof(BoundsValue));
+  edge->value_count = 0;
+  for (size_t k = first; k < last; k++) {
+    size_t i = e->span_items[k];
+    if (e->span_lo[i] <= low && high <= e->span_hi[i]) {
+      edge->ids[edge->value_count] = e->crossing[i];
+      edge->values[edge->value_count++] = e->values[e->crossing[i]];
+    }
   }
   edge->cells.count = edge->cells.cap = e->cells.count;
   edge->cells.items = malloc((e->cells.count + 1u) * sizeof(Cell));
@@ -2692,6 +2825,7 @@ static Edge *snapshot(Enc *e, size_t target, SmtTerm reach) {
 }
 
 static void free_edge(Edge *edge) {
+  free(edge->ids);
   free(edge->values);
   free(edge->cells.items);
   free(edge->status.items);
@@ -2887,8 +3021,8 @@ static void merge_cells(Enc *e, const Edge *edge) {
 }
 
 static void take_edge(Enc *e, const Edge *edge, int first) {
-  for (size_t i = 0; i < e->crossing_count; i++) {
-    size_t id = e->crossing[i];
+  for (size_t i = 0; i < edge->value_count; i++) {
+    size_t id = edge->ids[i];
     e->values[id] = first ? edge->values[i]
                           : merged(e, edge->reach, edge->values[i],
                                    e->values[id]);
@@ -4391,6 +4525,10 @@ static void free_enc(Enc *e) {
   free(e->vars);
   free(e->buckets);
   free(e->crossing);
+  free(e->span_lo);
+  free(e->span_hi);
+  free(e->span_start);
+  free(e->span_items);
   free(e->target);
   free(e->loop_end);
   free(e->values);
@@ -4435,6 +4573,7 @@ int bounds_encode(BoundsFunction *f) {
       e.crossing[e.crossing_count++] = i;
     }
   }
+  measure_spans(&e);
   e.reach = smt_true(e.ctx);
   e.trap = smt_false(e.ctx);
   for (size_t pc = 0; pc < e.count && !e.failed; pc++) {

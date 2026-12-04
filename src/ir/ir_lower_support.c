@@ -54,6 +54,17 @@ static const char *ir_local_bind_impl(IRLoweringContext *context,
     return name;
   }
 
+  if (allow_rename && context->local_binding_count) {
+    IRLocalBinding *top =
+        &context->local_bindings[context->local_binding_count - 1];
+    if (!top->active && top->depth >= context->local_scope_depth &&
+        strcmp(top->name, name) == 0 &&
+        ir_local_type_text_matches(top->type_text, type_text)) {
+      top->active = 1;
+      top->depth = context->local_scope_depth;
+      return top->ir_name;
+    }
+  }
   const char *ir_name = NULL;
   const char *reusable = NULL;
   int seen = 0;

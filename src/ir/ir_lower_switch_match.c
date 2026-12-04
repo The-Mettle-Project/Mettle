@@ -370,6 +370,46 @@ static int ir_payload_moves_by_address(long long payload_size) {
          payload_size == 6 || payload_size == 7;
 }
 
+typedef struct {
+  const Type *type;
+  size_t *slots;
+  size_t cap;
+} VariantIndex;
+
+static void variant_index_build(VariantIndex *x, const Type *type) {
+  x->type = type;
+  x->cap = 16;
+  while (x->cap < type->tagged_variant_count * 2u) {
+    x->cap *= 2;
+  }
+  x->slots = calloc(x->cap, sizeof(size_t));
+  for (size_t v = 0; x->slots && v < type->tagged_variant_count; v++) {
+    const char *name = type->tagged_variant_names[v];
+    if (!name) {
+      continue;
+    }
+    size_t at = mettle_fnv1a_hash(name) & (x->cap - 1);
+    while (x->slots[at]) {
+      at = (at + 1) & (x->cap - 1);
+    }
+    x->slots[at] = v + 1;
+  }
+}
+
+static int variant_lookup(const VariantIndex *x, const char *name) {
+  if (!x->slots || !name) {
+    return -1;
+  }
+  for (size_t at = mettle_fnv1a_hash(name) & (x->cap - 1); x->slots[at];
+       at = (at + 1) & (x->cap - 1)) {
+    size_t v = x->slots[at] - 1;
+    if (strcmp(x->type->tagged_variant_names[v], name) == 0) {
+      return (int)v;
+    }
+  }
+  return -1;
+}
+
 int ir_lower_match_statement(IRLoweringContext *context,
                                     IRFunction *function, ASTNode *statement,
                                     IRDeferScope *defers) {
@@ -385,6 +425,7 @@ int ir_lower_match_statement(IRLoweringContext *context,
   char *default_label = NULL;
   int bound_scope = 0;
   int ok = 0;
+  VariantIndex variants = {0};
 
   if (!context || !function || !statement ||
       statement->type != AST_MATCH_STATEMENT) {
@@ -408,6 +449,7 @@ int ir_lower_match_statement(IRLoweringContext *context,
                           &subject_value)) {
     return 0;
   }
+  variant_index_build(&variants, subject_type);
 
   if (subject_value.kind == IR_OPERAND_SYMBOL && subject_value.name) {
     subject_name = subject_value.name;
@@ -484,14 +526,7 @@ int ir_lower_match_statement(IRLoweringContext *context,
       continue;
     }
 
-    for (size_t v = 0; v < subject_type->tagged_variant_count; v++) {
-      if (subject_type->tagged_variant_names[v] &&
-          strcmp(subject_type->tagged_variant_names[v], arm->variant_name) ==
-              0) {
-        variant_idx = (int)v;
-        break;
-      }
-    }
+    variant_idx = variant_lookup(&variants, arm->variant_name);
 
     if (variant_idx < 0) {
       ir_set_error(context, "Unknown tagged-enum variant '%s' in match",
@@ -531,14 +566,7 @@ int ir_lower_match_statement(IRLoweringContext *context,
     }
 
     if (!arm->is_default) {
-      for (size_t v = 0; v < subject_type->tagged_variant_count; v++) {
-        if (subject_type->tagged_variant_names[v] &&
-            strcmp(subject_type->tagged_variant_names[v], arm->variant_name) ==
-                0) {
-          variant_idx = (int)v;
-          break;
-        }
-      }
+      variant_idx = variant_lookup(&variants, arm->variant_name);
     }
 
     ir_local_scope_enter(context);
@@ -644,6 +672,7 @@ int ir_lower_match_statement(IRLoweringContext *context,
   ok = 1;
 
 cleanup:
+  free(variants.slots);
   if (bound_scope) {
     ir_local_scope_leave(context);
   }
