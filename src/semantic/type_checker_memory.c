@@ -2467,6 +2467,20 @@ static int mem_walk_release_call(MemCtx *ctx, CallExpression *call,
   return 1;
 }
 
+static void mem_take_address(MemLocal *local) {
+  local->escaped = 1;
+  local->ever_freed = 1;
+  local->is_null = 0;
+  local->is_wild = 0;
+  if (local->is_pointer) {
+    local->freed = MEM_FREED_NO;
+    local->freed_via = NULL;
+    local->freed_alias = NULL;
+    local->freed_realloc = 0;
+    local->maybe_reported = 0;
+  }
+}
+
 static void mem_walk_expr(MemCtx *ctx, ASTNode *expr) {
   if (!expr) {
     return;
@@ -2512,10 +2526,7 @@ static void mem_walk_expr(MemCtx *ctx, ASTNode *expr) {
     if (unary->operator && strcmp(unary->operator, "&") == 0) {
       MemLocal *local = mem_expr_as_local(ctx, unary->operand);
       if (local) {
-        local->escaped = 1;
-        local->ever_freed = 1;
-        local->is_null = 0;
-        local->is_wild = 0;
+        mem_take_address(local);
         return;
       }
       MemLocal *root = mem_addr_root_local(ctx, unary->operand);

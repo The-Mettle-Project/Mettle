@@ -23740,6 +23740,18 @@ $issueRegressions = @(
   @{ Name = "safe_runtime_strings_are_tracked"; Entry = "tests/issues/safe_runtime_strings.mettle"; Args = @("--safe"); Expect = @("97 597 120 756 1452 x12yabczabcdef12", "2.5 true q 50 116 113") },
   @{ Name = "safe_runtime_strings_are_tracked_release"; Entry = "tests/issues/safe_runtime_strings.mettle"; Args = @("--safe", "--release"); Expect = @("97 597 120 756 1452 x12yabczabcdef12", "2.5 true q 50 116 113") },
   @{ Name = "safe_string_read_after_free_traps"; Entry = "tests/issues/safe_string_after_free.mettle"; Args = @("--safe", "--allow-faults"); Expect = @("use of memory after it was freed") },
+  @{
+    Name = "freed_pointer_set_through_address"
+    Entry = "tests/issues/freed_pointer_set_through_address.mettle"
+    Args = @()
+    Expect = @("7")
+  },
+  @{
+    Name = "freed_pointer_set_through_address_release"
+    Entry = "tests/issues/freed_pointer_set_through_address.mettle"
+    Args = @("--release")
+    Expect = @("7")
+  },
   @{ Name = "safe_env_get_reads_the_environment"; Entry = "tests/issues/safe_env_get.mettle"; Args = @("--safe"); Expect = @("fallback", "true") },
   @{ Name = "safe_index_from_hashed_pointer"; Entry = "tests/issues/issue_199.mettle"; Args = @("--safe"); Expect = @("ok") },
   @{ Name = "safe_region_from_another_module"; Entry = "tests/issues/region_module/main.mettle"; Args = @("--safe"); Expect = @("7") },
