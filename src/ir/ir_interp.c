@@ -37,6 +37,14 @@ static void ii_misuse(void) {
 #define II_NARROW_XFN_ADDR_BASE 0x08000000ULL
 #define II_MAX_DEPTH 256
 #define II_TRACE_CAP (1 << 20)
+#define II_TRACE_CHUNK ((size_t)1 << 16)
+
+typedef struct IITraceChunk {
+  struct IITraceChunk *next;
+  size_t used;
+  size_t cap;
+  unsigned char data[];
+} IITraceChunk;
 #define II_MAX_BUFFER_SIZE (1LL << 36)
 #define II_LAZY_BYTES (1LL << 20)
 
@@ -349,6 +357,7 @@ struct IRInterpMachine {
   IRInterpExternCall *trace;
   size_t trace_count;
   size_t trace_capacity;
+  IITraceChunk *trace_pool;
 
   long long fuel;
   int depth;
@@ -697,6 +706,11 @@ void ir_interp_destroy(IRInterpMachine *machine) {
   free(machine->free_slots);
   free(machine->literals);
   free(machine->trace);
+  while (machine->trace_pool) {
+    IITraceChunk *next = machine->trace_pool->next;
+    free(machine->trace_pool);
+    machine->trace_pool = next;
+  }
   for (size_t i = 0; i < machine->count_table_count; i++) {
     free(machine->count_tables[i].counts);
   }
@@ -2837,6 +2851,38 @@ long long ir_interp_fuel_remaining(const IRInterpMachine *machine) {
   return machine ? machine->fuel : 0;
 }
 
+static void *ii_trace_keep(IRInterpMachine *machine, const void *bytes,
+                           size_t size) {
+  size_t need = (size + 7u) & ~(size_t)7u;
+  IITraceChunk *chunk = machine->trace_pool;
+  if (!chunk || chunk->used + need > chunk->cap) {
+    size_t cap = need > II_TRACE_CHUNK ? need : II_TRACE_CHUNK;
+    chunk = (IITraceChunk *)malloc(sizeof(IITraceChunk) + cap);
+    if (!chunk) {
+      return NULL;
+    }
+    chunk->next = machine->trace_pool;
+    chunk->used = 0;
+    chunk->cap = cap;
+    machine->trace_pool = chunk;
+  }
+  void *out = chunk->data + chunk->used;
+  memcpy(out, bytes, size);
+  chunk->used += need;
+  return out;
+}
+
+static const char *ii_trace_name(IRInterpMachine *machine, const char *name) {
+  size_t back = machine->trace_count < 8u ? machine->trace_count : 8u;
+  for (size_t k = 1; k <= back; k++) {
+    const char *seen = machine->trace[machine->trace_count - k].name;
+    if (seen && strcmp(seen, name) == 0) {
+      return seen;
+    }
+  }
+  return (const char *)ii_trace_keep(machine, name, strlen(name) + 1u);
+}
+
 static void ii_trace_extern(IRInterpMachine *machine, const char *name,
                             const IRInterpValue *args, size_t arg_count) {
   if (machine->trace_count >= II_TRACE_CAP) {
@@ -2854,25 +2900,42 @@ static void ii_trace_extern(IRInterpMachine *machine, const char *name,
     machine->trace = table;
     machine->trace_capacity = grown;
   }
+  const char *kept_name = ii_trace_name(machine, name);
+  size_t kept_count = arg_count > 8 ? 8 : arg_count;
+  const IRInterpValue *kept_args =
+      kept_count ? (const IRInterpValue *)ii_trace_keep(
+                       machine, args, kept_count * sizeof(IRInterpValue))
+                 : NULL;
+  if (!kept_name || (kept_count && !kept_args)) {
+    ii_fail(machine, IR_INTERP_TRAP, "out of memory");
+    return;
+  }
   IRInterpExternCall *call = &machine->trace[machine->trace_count++];
-  call->modelled = 0;
-  snprintf(call->name, sizeof(call->name), "%s", name);
-  call->arg_count = arg_count > 8 ? 8 : arg_count;
+  memset(call, 0, sizeof(*call));
+  call->name = kept_name;
+  call->args = kept_args;
+  call->arg_count = kept_count;
   for (size_t i = 0; i < call->arg_count; i++) {
-    call->args[i] = args[i];
-    call->arg_mem_len[i] = 0;
-    call->arg_is_pointer[i] = 0;
     if (args[i].is_float) {
       continue;
     }
+    unsigned char window[IR_INTERP_EXTERN_MEM_CAP];
     long long take = ir_interp_pointee_window(
-        machine, (unsigned long long)args[i].i, call->arg_mem[i],
+        machine, (unsigned long long)args[i].i, window,
         IR_INTERP_EXTERN_MEM_CAP);
     if (take < 0) {
       continue;
     }
     call->arg_is_pointer[i] = 1;
     call->arg_mem_len[i] = (unsigned short)take;
+    if (take > 0) {
+      call->arg_mem[i] = (const unsigned char *)ii_trace_keep(
+          machine, window, (size_t)take);
+      if (!call->arg_mem[i]) {
+        ii_fail(machine, IR_INTERP_TRAP, "out of memory");
+        return;
+      }
+    }
   }
 }
 

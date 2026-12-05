@@ -26,10 +26,10 @@ typedef struct {
 #define IR_INTERP_EXTERN_MEM_CAP 96
 
 typedef struct {
-  char name[64];
-  IRInterpValue args[8];
+  const char *name;
+  const IRInterpValue *args;
   size_t arg_count;
-  unsigned char arg_mem[8][IR_INTERP_EXTERN_MEM_CAP];
+  const unsigned char *arg_mem[8];
   unsigned short arg_mem_len[8];
   unsigned char arg_is_pointer[8];
   unsigned char modelled;
