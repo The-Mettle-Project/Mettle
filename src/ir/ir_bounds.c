@@ -1220,6 +1220,81 @@ static SmtTerm assumed(const Query *q) {
                  smt_not(q->ctx, q->site->trap));
 }
 
+static int witness(Query *q, SmtTerm claim, uint64_t *index,
+                   uint64_t *extent) {
+  SmtSolver *model = NULL;
+  int found = smt_prove(q->ctx, smt_not(q->ctx, claim), 0, BOUNDS_CONFLICTS,
+                        &model) == SMT_SAT;
+  uint64_t i[4] = {0}, e[4] = {0};
+  if (found && smt_solver_value(model, q->site->index, i) &&
+      smt_solver_value(model, q->site->extent, e)) {
+    *index = i[0];
+    *extent = e[0];
+  }
+  smt_solver_free(model);
+  return found;
+}
+
+static SmtTerm witness_bound(SmtCtx *ctx, SmtKind kind, SmtTerm x,
+                             uint64_t value, int below) {
+  SmtTerm k = smt_bv_u64(ctx, 64, value);
+  return below ? smt_mk2(ctx, kind, x, k) : smt_mk2(ctx, kind, k, x);
+}
+
+static void least_witness(Query *q, SmtTerm claim) {
+  SmtCtx *ctx = q->ctx;
+  uint64_t index = q->index, extent = q->extent, lo = 0;
+  while (lo < extent) {
+    uint64_t mid = lo + (extent - lo) / 2u;
+    uint64_t i = index, e = extent;
+    if (witness(q, smt_and(ctx, claim,
+                           witness_bound(ctx, SMT_K_BVULE, q->site->extent,
+                                         mid, 1)),
+                &i, &e) && e <= mid) {
+      index = i;
+      extent = e;
+    } else {
+      lo = mid + 1u;
+    }
+  }
+  claim = smt_and(ctx, claim,
+                  smt_eq(ctx, q->site->extent, smt_bv_u64(ctx, 64, extent)));
+  int64_t low = (int64_t)index, high = (int64_t)index;
+  int above = (int64_t)index >= 0;
+  if (above) {
+    low = 0;
+  } else {
+    high = -1;
+  }
+  while (low < high) {
+    int64_t mid = low + (high - low) / 2;
+    uint64_t i = index, e = extent;
+    int hit = above ? witness(q, smt_and(ctx, claim,
+                                         witness_bound(ctx, SMT_K_BVSLE,
+                                                       q->site->index,
+                                                       (uint64_t)mid, 1)),
+                              &i, &e)
+                    : witness(q, smt_and(ctx, claim,
+                                         witness_bound(ctx, SMT_K_BVSLE,
+                                                       q->site->index,
+                                                       (uint64_t)(mid + 1), 0)),
+                              &i, &e);
+    if (hit && above && (int64_t)i <= mid) {
+      index = i;
+      high = (int64_t)i;
+    } else if (hit && !above && (int64_t)i > mid) {
+      index = i;
+      low = (int64_t)i;
+    } else if (above) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  q->index = index;
+  q->extent = extent;
+}
+
 static int happens(Query *q, SmtTerm where) {
   SmtCtx *ctx = q->ctx;
   SmtTerm tidy = smt_and(
@@ -1228,18 +1303,9 @@ static int happens(Query *q, SmtTerm where) {
       smt_not(ctx, smt_eq(ctx, q->site->extent, smt_bv_u64(ctx, 64, 0))));
   SmtTerm full = smt_and(ctx, where, assumed(q));
   for (int attempt = 0; attempt < 2; attempt++) {
-    SmtSolver *model = NULL;
     SmtTerm claim = attempt ? full : smt_and(ctx, full, tidy);
-    int found = smt_prove(ctx, smt_not(ctx, claim), 0, BOUNDS_CONFLICTS,
-                          &model) == SMT_SAT;
-    uint64_t index[4] = {0}, extent[4] = {0};
-    if (found && smt_solver_value(model, q->site->index, index) &&
-        smt_solver_value(model, q->site->extent, extent)) {
-      q->index = index[0];
-      q->extent = extent[0];
-    }
-    smt_solver_free(model);
-    if (found) {
+    if (witness(q, claim, &q->index, &q->extent)) {
+      least_witness(q, claim);
       return 1;
     }
   }
