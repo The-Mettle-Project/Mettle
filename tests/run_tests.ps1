@@ -1886,6 +1886,18 @@ $cases = @(
   @{ Name = "err_break_value_nowhere"; Path = "tests/err_break_value_nowhere.mettle"; ShouldSucceed = $false; Pattern = "the loop's value goes nowhere" },
   @{ Name = "err_tail_reaches_end"; Path = "tests/err_tail_reaches_end.mettle"; ShouldSucceed = $false; Pattern = "can reach its end without a value" },
   @{ Name = "err_value_refinement"; Path = "tests/err_value_refinement.mettle"; ShouldSucceed = $false; Pattern = "cannot prove" },
+  @{
+    Name          = "err_refine_message_parentheses"
+    Path          = "tests/err_refine_message_parentheses.mettle"
+    ShouldSucceed = $false
+    Pattern       = "cannot prove"
+    OutputMustMatch = @(
+      'cannot prove `\(pin - 1\) % 4 == 0`',
+      'cannot prove `\(pin & 3\) == 1`',
+      'cannot prove `\(pin \+ 4\) / 8 % 2 == 0`',
+      'cannot prove `pin - \(pin - 2\) \* 3 > 0 - \(1 - pin\)`'
+    )
+  },
   @{ Name = "err_value_pointer_to_local"; Path = "tests/err_value_pointer_to_local.mettle"; ShouldSucceed = $false; Pattern = "Returning the address of stack local" },
   @{ Name = "const_top_level"; Path = "tests/test_const_top_level.mettle"; ShouldSucceed = $true },
   @{ Name = "lambda"; Path = "tests/test_lambda.mettle"; ShouldSucceed = $true },
