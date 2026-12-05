@@ -11158,6 +11158,26 @@ catch {
   $failed++
   Write-CaseResult -Name "defer_by_value_runtime" -Passed $false -Reason $_.Exception.Message
 }
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $exePath = Join-Path $tmpDir "defer_gathered_args.exe"
+  $deferArgs = @("--build", "tests/test_defer_gathered_args.mettle", "-o", $exePath)
+  $buildOut = & $CompilerPath @deferArgs 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) {
+    throw "Defer gathered-args build failed: $buildOut"
+  }
+  & $exePath 2>&1 | Out-Null
+  if ($LASTEXITCODE -ne 106) {
+    throw "Defer gathered-args exited with $LASTEXITCODE (expected 106)"
+  }
+  Write-CaseResult -Name "defer_gathered_args_runtime" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "defer_gathered_args_runtime" -Passed $false -Reason $_.Exception.Message
+}
+
 
 # Bundled stdlib resolution test: compile from a project directory with no local stdlib.
 $total++
