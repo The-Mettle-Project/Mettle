@@ -458,6 +458,7 @@ $cases = @(
     )
   },
   @{ Name = "only_struct"; Path = "tests/only_struct.mettle"; ShouldSucceed = $true },
+  @{ Name = "alias_const_array_size"; Path = "tests/test_alias_const_array_size.mettle"; ShouldSucceed = $true },
   @{
     Name          = "inline_asm"
     Path          = "tests/test_inline_asm.mettle"
