@@ -15,8 +15,11 @@ export fn mem_zero(p: cstring, n: int64) -> cstring {
   if (n <= (int64)0) { return p; }
   var d: int64 = (int64)p;
   var i: int64 = (int64)0;
-  var words: int64 = n & ~(int64)7;
-  while (i < words) {
+  while (i < n && ((d + i) & (int64)7) != (int64)0) {
+    *((int8*)(d + i)) = (int8)0;
+    i = i + (int64)1;
+  }
+  while (i + (int64)8 <= n) {
     *((int64*)(d + i)) = (int64)0;
     i = i + (int64)8;
   }
@@ -33,8 +36,11 @@ export fn mem_fill(p: cstring, value: int32, n: int64) -> cstring {
   var word: int64 = b | (b << (int64)8) | (b << (int64)16) | (b << (int64)24) | (b << (int64)32) | (b << (int64)40) | (b << (int64)48) | (b << (int64)56);
   var d: int64 = (int64)p;
   var i: int64 = (int64)0;
-  var words: int64 = n & ~(int64)7;
-  while (i < words) {
+  while (i < n && ((d + i) & (int64)7) != (int64)0) {
+    *((int8*)(d + i)) = (int8)b;
+    i = i + (int64)1;
+  }
+  while (i + (int64)8 <= n) {
     *((int64*)(d + i)) = word;
     i = i + (int64)8;
   }
@@ -50,10 +56,15 @@ export fn mem_copy(dst: cstring, src: cstring, n: int64) -> cstring {
   var d: int64 = (int64)dst;
   var s: int64 = (int64)src;
   var i: int64 = (int64)0;
-  var words: int64 = n & ~(int64)7;
-  while (i < words) {
-    *((int64*)(d + i)) = *((int64*)(s + i));
-    i = i + (int64)8;
+  if (((d ^ s) & (int64)7) == (int64)0) {
+    while (i < n && ((d + i) & (int64)7) != (int64)0) {
+      *((int8*)(d + i)) = *((int8*)(s + i));
+      i = i + (int64)1;
+    }
+    while (i + (int64)8 <= n) {
+      *((int64*)(d + i)) = *((int64*)(s + i));
+      i = i + (int64)8;
+    }
   }
   while (i < n) {
     *((int8*)(d + i)) = *((int8*)(s + i));
@@ -70,9 +81,15 @@ export fn mem_move(dst: cstring, src: cstring, n: int64) -> cstring {
     return mem_copy(dst, src, n);
   }
   var i: int64 = n;
-  while (i >= (int64)8) {
-    i = i - (int64)8;
-    *((int64*)(d + i)) = *((int64*)(s + i));
+  if (((d ^ s) & (int64)7) == (int64)0) {
+    while (i > (int64)0 && ((d + i) & (int64)7) != (int64)0) {
+      i = i - (int64)1;
+      *((int8*)(d + i)) = *((int8*)(s + i));
+    }
+    while (i >= (int64)8) {
+      i = i - (int64)8;
+      *((int64*)(d + i)) = *((int64*)(s + i));
+    }
   }
   while (i > (int64)0) {
     i = i - (int64)1;
@@ -86,10 +103,15 @@ export fn mem_equal(a: cstring, b: cstring, n: int64) -> int32 {
   var pa: int64 = (int64)a;
   var pb: int64 = (int64)b;
   var i: int64 = (int64)0;
-  var words: int64 = n & ~(int64)7;
-  while (i < words) {
-    if (*((int64*)(pa + i)) != *((int64*)(pb + i))) { return 0; }
-    i = i + (int64)8;
+  if (((pa ^ pb) & (int64)7) == (int64)0) {
+    while (i < n && ((pa + i) & (int64)7) != (int64)0) {
+      if (*((int8*)(pa + i)) != *((int8*)(pb + i))) { return 0; }
+      i = i + (int64)1;
+    }
+    while (i + (int64)8 <= n) {
+      if (*((int64*)(pa + i)) != *((int64*)(pb + i))) { return 0; }
+      i = i + (int64)8;
+    }
   }
   while (i < n) {
     if (*((int8*)(pa + i)) != *((int8*)(pb + i))) { return 0; }
@@ -103,20 +125,29 @@ export fn mem_compare(a: cstring, b: cstring, n: int64) -> int32 {
   var pa: int64 = (int64)a;
   var pb: int64 = (int64)b;
   var i: int64 = (int64)0;
-  var words: int64 = n & ~(int64)7;
-  while (i < words) {
-    if (*((int64*)(pa + i)) != *((int64*)(pb + i))) {
-      var end: int64 = i + (int64)8;
-      while (i < end) {
-        var wa: int32 = (int32)(*((int8*)(pa + i))) & 0xFF;
-        var wb: int32 = (int32)(*((int8*)(pb + i))) & 0xFF;
-        if (wa != wb) {
-          return wa - wb;
-        }
-        i = i + (int64)1;
+  if (((pa ^ pb) & (int64)7) == (int64)0) {
+    while (i < n && ((pa + i) & (int64)7) != (int64)0) {
+      var ha: int32 = (int32)(*((int8*)(pa + i))) & 0xFF;
+      var hb: int32 = (int32)(*((int8*)(pb + i))) & 0xFF;
+      if (ha != hb) {
+        return ha - hb;
       }
+      i = i + (int64)1;
     }
-    i = i + (int64)8;
+    while (i + (int64)8 <= n) {
+      if (*((int64*)(pa + i)) != *((int64*)(pb + i))) {
+        var end: int64 = i + (int64)8;
+        while (i < end) {
+          var wa: int32 = (int32)(*((int8*)(pa + i))) & 0xFF;
+          var wb: int32 = (int32)(*((int8*)(pb + i))) & 0xFF;
+          if (wa != wb) {
+            return wa - wb;
+          }
+          i = i + (int64)1;
+        }
+      }
+      i = i + (int64)8;
+    }
   }
   while (i < n) {
     var ca: int32 = (int32)(*((int8*)(pa + i))) & 0xFF;
