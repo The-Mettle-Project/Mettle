@@ -1,0 +1,5 @@
+import "std/math" as m;
+
+export fn a1(x: float64) -> float64 {
+  return m.fabs(x);
+}

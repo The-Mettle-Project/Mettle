@@ -23662,6 +23662,18 @@ $issueRegressions = @(
   @{ Name = "issue_lambda_in_generic_and_reference_to_instance_release"; Entry = "tests/issues/issue_100.mettle"; Args = @("--release"); Expect = @("4 2.5 9 4 1.5 7") },
   @{ Name = "issue_module_imported_as_same_alias_twice_is_one_module"; Entry = "tests/issues/alias_twice/main.mettle"; Args = @(); Expect = @("counter=2") },
   @{ Name = "issue_selective_and_plain_import_share_globals"; Entry = "tests/issues/selective_plain/main.mettle"; Args = @(); Expect = @("len=6 count=2") },
+  @{
+    Name = "aliased_then_plain_import"
+    Entry = "tests/issues/aliased_then_plain_import/main.mettle"
+    Args = @()
+    Expect = @("1.5 3.0")
+  },
+  @{
+    Name = "aliased_then_plain_import_release"
+    Entry = "tests/issues/aliased_then_plain_import/main.mettle"
+    Args = @("--release")
+    Expect = @("1.5 3.0")
+  },
   @{ Name = "issue_string_index_is_bounds_checked"; Entry = "tests/issues/string_index_oob.mettle"; Args = @(); Expect = @("Slice index out of bounds") },
   @{ Name = "issue_safe_uaf_msg"; Entry = "tests/issues/safe_use_after_free.mettle"; Args = @("--safe", "--allow-faults"); Expect = @("it was freed: 4 bytes at offset 0 (line 9)") },
   @{ Name = "issue_safe_dbl_msg"; Entry = "tests/issues/safe_double_free.mettle"; Args = @("--safe", "--allow-faults"); Expect = @("free of memory after it was freed: a 16 byte") },
