@@ -136,6 +136,14 @@ counterexample, quarantined for that function, and the build continues from
 the validated IR. It implies `-O`. See
 [Translation validation](translation-validation.md).
 
+`--verify-stages` checks each optimizer stage in place of each pass: one SMT
+query per function and stage, the execution check when the query is out of
+reach, and the stage rerun pass by pass when either finds a difference.
+Proofs are kept in `proofs.bin` in the Mettle cache directory
+(`METTLE_PROOF_CACHE` names another file, `0` keeps none), so an unchanged
+function costs nothing on the next build. It implies `-O`. A build runs
+neither check unless asked.
+
 `--ml-opt` runs a learned optimizer after the classical passes. Every rewrite
 it applies is re-executed through the validation interpreter and discarded on
 divergence. `--ml-opt-speculative` also applies its unproven proposals, which
@@ -365,7 +373,7 @@ itself.
 | `METTLE_MIR_DUMP` | Dump MIR with register assignments. |
 | `METTLE_NO_SIMD` | Turn the vectorizers off. |
 | `METTLE_LINK_GC_REPORT` | Report what link-time section collection removed. |
-| `METTLE_VERIFY_STATS` | Statistics from `--verify` and the default stage checks; `2` prints each stage check with its time and verdict. |
+| `METTLE_VERIFY_STATS` | Statistics from `--verify` and `--verify-stages`; `2` prints each stage check with its time and verdict. |
 | `METTLE_PROFILE_OUT` | Where a `--pgo-gen` or `--profile-blocks` build writes its counts. |
 | `NO_COLOR`, `CLICOLOR_FORCE` | Turn diagnostic color off or on. |
 | `TRACY_DIR` | Tracy repo root for `--tracy`. |

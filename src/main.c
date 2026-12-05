@@ -585,12 +585,13 @@ static int print_help_topic(const char *program_name, const char *argv0,
     printf("  concrete counterexample, quarantined for that function, and the build\n");
     printf("  continues from the validated pre-pass IR - the binary is always built\n");
     printf("  from IR that passed validation.\n\n");
-    printf("  Every optimized build checks each optimizer stage the same way without\n");
-    printf("  --verify: one SMT query per function and stage, the execution check when\n");
-    printf("  the query is out of reach, and the stage rerun pass by pass when either\n");
-    printf("  finds a difference. Proofs are kept in proofs.bin in the Mettle cache\n");
-    printf("  directory (METTLE_PROOF_CACHE names another file, 0 keeps none), so an\n");
-    printf("  unchanged function costs nothing on the next build. --no-verify skips it.\n\n");
+    printf("  mettle --verify-stages app.mettle\n\n");
+    printf("  Checks each optimizer stage instead of each pass: one SMT query per\n");
+    printf("  function and stage, the execution check when the query is out of reach,\n");
+    printf("  and the stage rerun pass by pass when either finds a difference. Proofs\n");
+    printf("  are kept in proofs.bin in the Mettle cache directory (METTLE_PROOF_CACHE\n");
+    printf("  names another file, 0 keeps none), so an unchanged function costs nothing\n");
+    printf("  on the next build. Builds run neither check unless asked.\n\n");
     printf("  METTLE_VERIFY_BREAK=pass[:fn]  sabotage self-test (corrupts one\n");
     printf("                                 constant after the named pass; --verify\n");
     printf("                                 must catch and heal it)\n\n");
@@ -4554,6 +4555,9 @@ static DriverFlagResult parse_flag_diagnostics(CompilerOptions *options,
     options->optimize = 1;
   } else if (strcmp(argv[i], "--no-verify") == 0) {
     options->no_verify = 1;
+  } else if (strcmp(argv[i], "--verify-stages") == 0) {
+    options->verify_stages = 1;
+    options->optimize = 1;
   } else if (is_bounds_flag(argv[i])) {
     options->no_bounds_checks = strcmp(argv[i], "--no-bounds-checks") == 0;
   } else if (strcmp(argv[i], "--verify") == 0) {
@@ -7270,8 +7274,8 @@ static void compile_explain_target(const CompilerOptions *options) {
   }
 }
 
-static void compile_default_verification(const CompilerOptions *options) {
-  if (!options->no_verify && !ir_verify_enabled() &&
+static void compile_stage_verification(const CompilerOptions *options) {
+  if (options->verify_stages && !options->no_verify && !ir_verify_enabled() &&
       !mettle_trust_mode_active(NULL)) {
     ir_verify_set_default(1);
   }
@@ -7322,7 +7326,7 @@ static int compile_optimize_ir(IRProgram *ir_program, ASTNode *ast_program,
                                const CompilerOptions *options) {
   IROptimizeOptions ir_optimize_options = {0};
   compile_publish_optimizer_costs();
-  compile_default_verification(options);
+  compile_stage_verification(options);
   ir_inline_sites_enable(compile_records_inline_sites(options));
   int target_neutral = options->emit_arm64 || options->emit_ptx ||
                        options->emit_spirv || options->emit_metal ||
@@ -11895,11 +11899,11 @@ void print_usage(const char *program_name) {
   printf("  --no-bounds-checks  Drop the array, slice and string index checks a\n"
          "                      release build keeps where the solver cannot prove\n"
          "                      the index in bounds\n");
-  printf("  --no-verify         Skip the check every optimized build runs by default:\n"
-         "                      each function's optimized IR proved equal to its IR\n"
+  printf("  --verify-stages     Prove each function's optimized IR equal to its IR\n"
          "                      before each optimizer stage, by SMT with a checked\n"
          "                      refutation, falling back to execution on generated\n"
-         "                      inputs when the proof is out of reach.\n");
+         "                      inputs when the proof is out of reach. Proofs are\n"
+         "                      cached between builds. Implies -O.\n");
   printf("  --allow-faults      Build a program the compiler proves will fault,\n"
          "                      such as a use after free, reporting each proof\n"
          "                      as a warning. For testing a crash handler or a\n"

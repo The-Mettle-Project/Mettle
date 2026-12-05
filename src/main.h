@@ -193,6 +193,7 @@ typedef struct {
   const char *riscv_emit_profile_map;
   LinkerMode linker_mode;
   int no_verify;
+  int verify_stages;
 } CompilerOptions;
 
 int compile_file(const char *input_filename, const char *output_filename,
