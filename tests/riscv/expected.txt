@@ -14,6 +14,7 @@ casts_all 193
 loops 25
 opt_or_chain 41
 early_exit 22
+import_guard 9
 switch_match 100
 tailcalls 61
 inline_mutual 49
