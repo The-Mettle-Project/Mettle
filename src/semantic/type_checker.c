@@ -798,6 +798,66 @@ int type_checker_register_generated_types(TypeChecker *checker,
   return type_checker_register_types(checker, prog, 1);
 }
 
+/* The base type of the plain alias named name, or NULL. */
+static const char *predeclare_alias_base(Program *prog, const char *name) {
+  for (size_t i = 0; name && i < prog->declaration_count; i++) {
+    ASTNode *decl = prog->declarations[i];
+    const TypeDeclaration *td;
+    if (!decl || decl->type != AST_TYPE_DECLARATION || !decl->data) {
+      continue;
+    }
+    td = (const TypeDeclaration *)decl->data;
+    if (td->name && strcmp(td->name, name) == 0) {
+      if (td->predicate || td->type_param_count > 0) {
+        return NULL;
+      }
+      return td->base_type;
+    }
+  }
+  return NULL;
+}
+
+/* Types are registered after constants are predeclared, so an alias is
+ * followed to the type it names. */
+static Type *predeclare_integer_type(TypeChecker *checker, Program *prog,
+                                     const char *name) {
+  Type *type = type_checker_get_type_by_name(checker, name);
+  for (int depth = 0; !type && name && depth < 16; depth++) {
+    name = predeclare_alias_base(prog, name);
+    if (name) {
+      type = type_checker_get_type_by_name(checker, name);
+    }
+  }
+  return type;
+}
+
+/* A constant predeclared through an alias takes the alias its declaration
+ * names, once the types are registered. */
+static void type_checker_retype_predeclared_constants(TypeChecker *checker,
+                                                      Program *prog) {
+  for (size_t i = 0; i < prog->declaration_count; i++) {
+    ASTNode *decl = prog->declarations[i];
+    VarDeclaration *var_decl;
+    Symbol *symbol;
+    Type *written;
+    if (!decl || decl->type != AST_VAR_DECLARATION || !decl->data ||
+        !decl->type_registered) {
+      continue;
+    }
+    var_decl = (VarDeclaration *)decl->data;
+    if (!var_decl->is_const || !var_decl->name || !var_decl->type_name) {
+      continue;
+    }
+    symbol = symbol_table_lookup_current_scope(checker->symbol_table,
+                                               var_decl->name);
+    written = type_checker_get_type_by_name(checker, var_decl->type_name);
+    if (symbol && symbol->kind == SYMBOL_CONSTANT && written &&
+        symbol->type != written && type_checker_is_integer_type(written)) {
+      symbol->type = written;
+    }
+  }
+}
+
 static void type_checker_predeclare_integer_constants(TypeChecker *checker,
                                                      Program *prog) {
   for (size_t i = 0; i < prog->declaration_count; i++) {
@@ -814,7 +874,7 @@ static void type_checker_predeclare_integer_constants(TypeChecker *checker,
         !var_decl->type_name || !var_decl->initializer) {
       continue;
     }
-    type = type_checker_get_type_by_name(checker, var_decl->type_name);
+    type = predeclare_integer_type(checker, prog, var_decl->type_name);
     if (!type || !type_checker_is_integer_type(type) ||
         symbol_table_lookup_current_scope(checker->symbol_table,
                                           var_decl->name) ||
@@ -869,6 +929,7 @@ int type_checker_prepare_directives(TypeChecker *checker, ASTNode *program) {
   if (!type_checker_register_types(checker, prog, 0)) {
     ok = 0;
   }
+  type_checker_retype_predeclared_constants(checker, prog);
 
   if (!type_checker_expand_comptime_block(checker, program, 1)) {
     ok = 0;
