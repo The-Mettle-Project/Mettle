@@ -415,9 +415,63 @@ static SmtTerm derive_equalities(SmtCtx *ctx, SmtTerm formula,
   return formula;
 }
 
+typedef struct {
+  SmtMap chosen;
+  SmtMap state;
+  SmtTerm *stack;
+  size_t cap;
+} Batch;
+
+static int batch_reaches_chosen(SmtCtx *ctx, Batch *b, SmtTerm root) {
+  size_t depth = 0;
+  b->stack[depth++] = root;
+  while (depth) {
+    SmtTerm t = b->stack[depth - 1u];
+    if (smt_map_get(&b->state, t)) {
+      depth--;
+      continue;
+    }
+    const SmtNode *n = &ctx->nodes[t];
+    int ready = 1;
+    for (unsigned i = 0; i < n->nargs; i++) {
+      SmtTerm a = smt_arg(ctx, t, i);
+      if (!smt_map_get(&b->state, a)) {
+        if (depth == b->cap) {
+          b->cap *= 2u;
+          b->stack = realloc(b->stack, b->cap * sizeof(SmtTerm));
+        }
+        b->stack[depth++] = a;
+        ready = 0;
+      }
+    }
+    if (!ready) {
+      continue;
+    }
+    int hit = n->kind == SMT_K_VAR && smt_map_get(&b->chosen, t);
+    for (unsigned i = 0; i < n->nargs && !hit; i++) {
+      hit = smt_map_get(&b->state, smt_arg(ctx, t, i)) == 2u;
+    }
+    smt_map_put(&b->state, t, hit ? 2u : 1u);
+    depth--;
+  }
+  return smt_map_get(&b->state, root) == 2u;
+}
+
+static int batch_take(SmtCtx *ctx, Batch *b, SmtTerm var, SmtTerm value) {
+  if (smt_map_get(&b->chosen, var) || smt_map_get(&b->state, var) ||
+      batch_reaches_chosen(ctx, b, value)) {
+    return 0;
+  }
+  smt_map_put(&b->chosen, var, 1u);
+  return 1;
+}
+
 static SmtTerm eliminate_equalities(SmtCtx *ctx, SmtTerm formula,
                                     Substitutions *subs) {
   SmtTerm conj[4096];
+  Batch batch;
+  batch.cap = 256u;
+  batch.stack = malloc(batch.cap * sizeof(SmtTerm));
   for (int round = 0; round < 64; round++) {
     uint32_t n = 0;
     collect_conjuncts(ctx, formula, conj, &n, 4096);
@@ -429,52 +483,50 @@ static SmtTerm eliminate_equalities(SmtCtx *ctx, SmtTerm formula,
     }
     SmtTerm vars[4096], values[4096];
     uint32_t m = 0;
-    SmtTerm open_var = 0, open_value = 0;
-    for (uint32_t i = 0; i < n; i++) {
-      SmtTerm c = conj[i], var = 0, value = 0;
-      const SmtNode *node = &ctx->nodes[c];
-      if (node->kind == SMT_K_VAR) {
-        var = c;
-        value = ctx->bool_true;
-      } else if (node->kind == SMT_K_NOT &&
-                 ctx->nodes[smt_arg(ctx, c, 0)].kind == SMT_K_VAR) {
-        var = smt_arg(ctx, c, 0);
-        value = ctx->bool_false;
-      } else if (node->kind == SMT_K_EQ) {
-        SmtTerm a = smt_arg(ctx, c, 0), b = smt_arg(ctx, c, 1);
-        if (smt_sort_is_array(ctx, ctx->nodes[a].sort)) {
+    smt_map_init(&batch.chosen);
+    smt_map_init(&batch.state);
+    for (int pass = 0; pass < 2; pass++) {
+      for (uint32_t i = 0; i < n; i++) {
+        SmtTerm c = conj[i], var = 0, value = 0;
+        const SmtNode *node = &ctx->nodes[c];
+        if (node->kind == SMT_K_VAR) {
+          var = c;
+          value = ctx->bool_true;
+        } else if (node->kind == SMT_K_NOT &&
+                   ctx->nodes[smt_arg(ctx, c, 0)].kind == SMT_K_VAR) {
+          var = smt_arg(ctx, c, 0);
+          value = ctx->bool_false;
+        } else if (node->kind == SMT_K_EQ) {
+          SmtTerm a = smt_arg(ctx, c, 0), b = smt_arg(ctx, c, 1);
+          if (smt_sort_is_array(ctx, ctx->nodes[a].sort)) {
+            continue;
+          }
+          if (ctx->nodes[a].kind == SMT_K_VAR &&
+              !smt_term_contains(ctx, b, a)) {
+            var = a;
+            value = b;
+          } else if (ctx->nodes[b].kind == SMT_K_VAR &&
+                     !smt_term_contains(ctx, a, b)) {
+            var = b;
+            value = a;
+          }
+        }
+        if (!var) {
           continue;
         }
-        if (ctx->nodes[a].kind == SMT_K_VAR && !smt_term_contains(ctx, b, a)) {
-          var = a;
-          value = b;
-        } else if (ctx->nodes[b].kind == SMT_K_VAR &&
-                   !smt_term_contains(ctx, a, b)) {
-          var = b;
-          value = a;
+        int constant = ctx->nodes[value].nargs == 0 &&
+                       ctx->nodes[value].kind != SMT_K_VAR;
+        if (constant != (pass == 0)) {
+          continue;
+        }
+        if (batch_take(ctx, &batch, var, value)) {
+          vars[m] = var;
+          values[m++] = value;
         }
       }
-      if (!var) {
-        continue;
-      }
-      int constant = ctx->nodes[value].nargs == 0 &&
-                     ctx->nodes[value].kind != SMT_K_VAR;
-      int seen = 0;
-      for (uint32_t k = 0; k < m && !seen; k++) {
-        seen = vars[k] == var;
-      }
-      if (constant && !seen) {
-        vars[m] = var;
-        values[m++] = value;
-      } else if (!constant && !open_var) {
-        open_var = var;
-        open_value = value;
-      }
     }
-    if (!m && open_var) {
-      vars[m] = open_var;
-      values[m++] = open_value;
-    }
+    smt_map_free(&batch.chosen);
+    smt_map_free(&batch.state);
     if (!m) {
       break;
     }
@@ -490,6 +542,7 @@ static SmtTerm eliminate_equalities(SmtCtx *ctx, SmtTerm formula,
     }
     formula = smt_subst(ctx, formula, m, vars, values);
   }
+  free(batch.stack);
   return formula;
 }
 
