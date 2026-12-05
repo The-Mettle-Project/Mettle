@@ -2846,8 +2846,7 @@ static size_t irs_unique_stem(const IRSmtLoop *l, const char *name,
   return found;
 }
 
-static int irs_pair_renamed(IRSmtLoop *l) {
-  int paired = 0;
+static void irs_pair_renamed(IRSmtLoop *l) {
   for (size_t j = 0; j < l->name_count; j++) {
     if (l->sides[j] != 2u) {
       continue;
@@ -2865,10 +2864,8 @@ static int irs_pair_renamed(IRSmtLoop *l) {
     l->names[j] = l->names[l->name_count];
     l->sides[j] = l->sides[l->name_count];
     l->renamed[j] = l->renamed[l->name_count];
-    paired++;
     j--;
   }
-  return paired;
 }
 
 typedef struct {
@@ -3804,21 +3801,20 @@ static SmtTerm irs_same_result(SmtCtx *ctx, const IRFunction *a,
               smt_fp_is_nan(ctx, eb, sb, smt_extract(ctx, rb, w - 1u, 0))));
 }
 
-static int irs_check_equivalence(const IRProgram *program, const IRFunction *a,
-                                 const IRInstruction *a_insns, size_t a_count,
-                                 const IRFunction *b,
-                                 const IRInstruction *b_insns, size_t b_count,
-                                 const IRFunction *guard, int pair,
-                                 int float_uf, int *saw_float,
-                                 IRSmtReport *report) {
-  int paired = 0;
+static void irs_check_equivalence(const IRProgram *program, const IRFunction *a,
+                                  const IRInstruction *a_insns, size_t a_count,
+                                  const IRFunction *b,
+                                  const IRInstruction *b_insns, size_t b_count,
+                                  const IRFunction *guard, int pair,
+                                  int float_uf, int *saw_float,
+                                  IRSmtReport *report) {
   memset(report, 0, sizeof(*report));
   report->verdict = IR_SMT_UNKNOWN;
   if (a->parameter_count != b->parameter_count ||
       (guard && guard->parameter_count != a->parameter_count)) {
     snprintf(report->why, sizeof(report->why),
              "the two sides take different parameters");
-    return 0;
+    return;
   }
   double t0 = mettle_now_ms();
   SmtCtx *ctx = smt_ctx_new();
@@ -3828,7 +3824,7 @@ static int irs_check_equivalence(const IRProgram *program, const IRFunction *a,
   int loops = irs_collect_loops(&frame, a_insns, a_count, 0);
   loops |= irs_collect_loops(&frame, b_insns, b_count, 1);
   for (size_t li = 0; pair && li < frame.loop_count; li++) {
-    paired += irs_pair_renamed(&frame.loops[li]);
+    irs_pair_renamed(&frame.loops[li]);
   }
   if (loops) {
     frame.lockstep = 1;
@@ -3929,7 +3925,6 @@ done:
   *saw_float |= frame.saw_float;
   ir_smt_frame_free(&frame);
   smt_ctx_free(ctx);
-  return paired;
 }
 
 void ir_smt_check_equivalence(const IRProgram *program, const IRFunction *a,
@@ -3940,15 +3935,9 @@ void ir_smt_check_equivalence(const IRProgram *program, const IRFunction *a,
   int saw_float = 0;
   double spent = 0.0;
   for (int float_uf = 0; float_uf <= 1; float_uf++) {
-    int paired = irs_check_equivalence(program, a, a_insns, a_count, b, b_insns,
-                                       b_count, guard, g_irs_pair_renamed,
-                                       float_uf, &saw_float, report);
-    if (g_irs_pair_renamed && paired && report->verdict == IR_SMT_UNKNOWN &&
-        strcmp(report->why, "the loops do not stay in step") == 0) {
-      spent += report->seconds;
-      irs_check_equivalence(program, a, a_insns, a_count, b, b_insns, b_count,
-                            guard, 0, float_uf, &saw_float, report);
-    }
+    irs_check_equivalence(program, a, a_insns, a_count, b, b_insns, b_count,
+                          guard, g_irs_pair_renamed, float_uf, &saw_float,
+                          report);
     spent += report->seconds;
     if (!saw_float || report->verdict != IR_SMT_UNKNOWN ||
         strcmp(report->why, smt_size_reason()) != 0) {
