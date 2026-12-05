@@ -24,6 +24,7 @@ typedef struct {
   SmtMap memo;
   SmtLayout *layout;
   SmtPairMap read_memo;
+  SmtPairMap unary_apps;
   uint32_t expansions;
   ReadEntry *reads;
   uint32_t read_count;
@@ -160,11 +161,18 @@ static SmtTerm lower_apply(Lower *l, SmtTerm t) {
   for (unsigned i = 0; i < na; i++) {
     args[i] = lower(l, smt_arg(ctx, t, i));
   }
-  for (uint32_t i = 0; i < l->app_count; i++) {
-    AppEntry *e = &l->apps[i];
-    if (e->func == func &&
-        memcmp(&l->app_args[e->args], args, na * sizeof(SmtTerm)) == 0) {
-      return e->value;
+  if (na == 1u) {
+    SmtTerm known = smt_pair_get(&l->unary_apps, func, args[0]);
+    if (known) {
+      return known;
+    }
+  } else {
+    for (uint32_t i = 0; i < l->app_count; i++) {
+      AppEntry *e = &l->apps[i];
+      if (e->func == func &&
+          memcmp(&l->app_args[e->args], args, na * sizeof(SmtTerm)) == 0) {
+        return e->value;
+      }
     }
   }
   if (l->app_count == l->app_cap) {
@@ -183,6 +191,9 @@ static SmtTerm lower_apply(Lower *l, SmtTerm t) {
   memcpy(&l->app_args[l->app_arg_count], args, na * sizeof(SmtTerm));
   l->app_arg_count += na;
   e->value = smt_fresh(ctx, smt_func_name(ctx, func), sort);
+  if (na == 1u) {
+    smt_pair_put(&l->unary_apps, func, args[0], e->value);
+  }
   return e->value;
 }
 
@@ -843,8 +854,13 @@ static int entries_apart(const Lower *l, uint32_t a, uint32_t b) {
            smt_layout_apart(ctx, l->layout, x[0], y[0]);
   }
   for (unsigned k = 0; k < n; k++) {
-    if (x[k] != y[k] && ctx->nodes[x[k]].kind == SMT_K_CONST &&
-        ctx->nodes[y[k]].kind == SMT_K_CONST) {
+    if (x[k] == y[k]) {
+      continue;
+    }
+    if ((ctx->nodes[x[k]].kind == SMT_K_CONST &&
+         ctx->nodes[y[k]].kind == SMT_K_CONST) ||
+        smt_offsets_differ(ctx, x[k], y[k]) ||
+        smt_layout_apart(ctx, l->layout, x[k], y[k])) {
       return 1;
     }
   }
@@ -989,6 +1005,7 @@ SmtResult smt_solver_check(SmtSolver *s) {
   smt_map_free(&l.memo);
   smt_layout_free(l.layout);
   smt_pair_free(&l.read_memo);
+  smt_pair_free(&l.unary_apps);
   free(l.reads);
   free(l.apps);
   free(l.app_args);
