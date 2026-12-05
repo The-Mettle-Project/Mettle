@@ -17,6 +17,7 @@ typedef struct {
 
 #define READ_EXPANSION_LIMIT 400000u
 #define PROPAGATIONS_PER_CONFLICT 20000u
+#define INPUT_DECISION_CONFLICTS 50u
 
 typedef struct {
   SmtCtx *ctx;
@@ -912,6 +913,8 @@ static SmtResult solve_lowered(SmtSolver *s, Lower *l, SmtTerm whole,
     s->reason = b.fail_reason;
   } else {
     sat_set_propagation_limit(sat, solver_propagation_limit(s));
+    decide_inputs(&b, whole);
+    sat_set_scope_until(sat, INPUT_DECISION_CONFLICTS);
     int r = sat_solve(sat, s->conflict_limit);
     double t2 = smt_now_seconds();
     s->stats.sat_seconds = t2 - t1;

@@ -43,6 +43,7 @@ int sat_solve_assuming(SatSolver *s, const SatLit *assume, uint32_t count,
                        uint64_t conflict_limit);
 void sat_backtrack_root(SatSolver *s);
 void sat_set_scope(SatSolver *s, const uint32_t *vars, uint32_t count);
+void sat_set_scope_until(SatSolver *s, uint64_t conflicts);
 int sat_is_unsat(const SatSolver *s);
 int sat_value(const SatSolver *s, uint32_t var);
 void sat_get_stats(const SatSolver *s, SatStats *stats);

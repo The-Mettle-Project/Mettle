@@ -1138,7 +1138,7 @@ $cases = @(
       'warning\[M0105\]: Every path to this line goes out of bounds: it reaches index 5 of `a`, which holds 4 elements',
       'warning\[M0117\]: This loop goes out of bounds: it reaches index 16 of `a`, which holds 16 elements',
       'warning\[M0117\]: This loop goes out of bounds: it reaches 4 bytes at offset 16 of the block it points into, which holds 16 bytes',
-      'warning\[M0117\]: This loop goes out of bounds: it reaches index 2 of `s`, which holds 2 elements',
+      'warning\[M0117\]: This loop goes out of bounds: it reaches index 1 of `s`, which holds 1 element',
       'warning\[M0117\]: This loop goes out of bounds: it reaches index 4 of `h\.a`, which holds 4 elements',
       'warning\[M0105\]: Every path to this line goes out of bounds: it reaches 4 bytes at offset 24 of `a`, which holds 16 bytes',
       'warning\[M0105\]: The tests before this line let it reach index 8 of `t`, which holds 8 elements',

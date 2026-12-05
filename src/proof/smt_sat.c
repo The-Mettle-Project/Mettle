@@ -71,6 +71,7 @@ struct SatSolver {
   uint8_t *frozen;
   uint32_t *scope;
   uint32_t scope_stamp;
+  uint64_t scope_until;
   int scoped;
   U32Vec elim_stack;
   int preprocess;
@@ -1602,6 +1603,10 @@ int sat_propagation_limit_reached(const SatSolver *s) {
 
 void sat_backtrack_root(SatSolver *s) { backtrack(s, 0); }
 
+void sat_set_scope_until(SatSolver *s, uint64_t conflicts) {
+  s->scope_until = conflicts;
+}
+
 void sat_set_scope(SatSolver *s, const uint32_t *vars, uint32_t count) {
   s->q_search = s->q_last;
   s->scoped = vars != NULL;
@@ -1702,6 +1707,11 @@ int sat_solve(SatSolver *s, uint64_t conflict_limit) {
       s->propagations_spent = !conflicts_spent;
       backtrack(s, 0);
       return SAT_RESULT_UNKNOWN;
+    }
+    if (s->scoped && s->scope_until &&
+        s->stats.conflicts - start_conflicts >= s->scope_until) {
+      s->scoped = 0;
+      s->q_search = s->q_last;
     }
     if (s->preprocess && !s->preprocessed &&
         s->stats.conflicts >= ELIMINATE_AFTER) {
