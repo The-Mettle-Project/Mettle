@@ -4372,7 +4372,8 @@ static void bp_survey(const IRFunction *function, int *packs,
 int ir_widen_byte_pack_pass(IRFunction *function, int *changed) {
   int packs = 0;
   int splits = 0;
-  if (!function || function->instruction_count == 0) {
+  if (!function || function->instruction_count == 0 ||
+      mtlc_target_is_riscv()) {
     return 1;
   }
   bp_survey(function, &packs, &splits);
