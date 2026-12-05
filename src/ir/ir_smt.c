@@ -83,6 +83,9 @@ static void irs_lockstep_visit(IrsEnc *e, size_t loop, int back, SmtTerm reach);
 static void irs_record_site(IrsEnc *e, SmtTerm reach, SmtTerm cond,
                             const SourceLocation *at, int kind);
 
+static const char *const irs_abstract_first =
+    "float operations are tried as uninterpreted functions first";
+
 static uint64_t g_irs_conflict_limit = 10000;
 static uint64_t g_irs_propagation_cap = 0;
 static int g_irs_proof_cache = 0;
@@ -3806,7 +3809,7 @@ static void irs_check_equivalence(const IRProgram *program, const IRFunction *a,
                                   const IRFunction *b,
                                   const IRInstruction *b_insns, size_t b_count,
                                   const IRFunction *guard, int pair,
-                                  int float_uf, int *saw_float,
+                                  int float_uf, int defer,
                                   IRSmtReport *report) {
   memset(report, 0, sizeof(*report));
   report->verdict = IR_SMT_UNKNOWN;
@@ -3878,6 +3881,10 @@ static void irs_check_equivalence(const IRProgram *program, const IRFunction *a,
                                 smt_eq(ctx, oa.events, ob.events)));
   }
   claim = smt_implies(ctx, assume, claim);
+  if (defer && frame.saw_float) {
+    snprintf(report->why, sizeof(report->why), "%s", irs_abstract_first);
+    goto done;
+  }
   if (!float_uf && frame.saw_float && g_irs_propagation_cap &&
       smt_circuit_size(ctx, claim) > g_irs_propagation_cap / 4u) {
     snprintf(report->why, sizeof(report->why), "%s", smt_size_reason());
@@ -3922,7 +3929,6 @@ static void irs_check_equivalence(const IRProgram *program, const IRFunction *a,
   smt_solver_free(solver);
 done:
   report->seconds = (mettle_now_ms() - t0) / 1000.0;
-  *saw_float |= frame.saw_float;
   ir_smt_frame_free(&frame);
   smt_ctx_free(ctx);
 }
@@ -3932,16 +3938,18 @@ void ir_smt_check_equivalence(const IRProgram *program, const IRFunction *a,
                               const IRFunction *b, const IRInstruction *b_insns,
                               size_t b_count, const IRFunction *guard,
                               IRSmtReport *report) {
-  int saw_float = 0;
-  double spent = 0.0;
-  for (int float_uf = 0; float_uf <= 1; float_uf++) {
+  irs_check_equivalence(program, a, a_insns, a_count, b, b_insns, b_count,
+                        guard, g_irs_pair_renamed, 0, 1, report);
+  double spent = report->seconds;
+  if (report->verdict == IR_SMT_UNKNOWN &&
+      strcmp(report->why, irs_abstract_first) == 0) {
     irs_check_equivalence(program, a, a_insns, a_count, b, b_insns, b_count,
-                          guard, g_irs_pair_renamed, float_uf, &saw_float,
-                          report);
+                          guard, g_irs_pair_renamed, 1, 0, report);
     spent += report->seconds;
-    if (!saw_float || report->verdict != IR_SMT_UNKNOWN ||
-        strcmp(report->why, smt_size_reason()) != 0) {
-      break;
+    if (report->verdict != IR_SMT_PROVED) {
+      irs_check_equivalence(program, a, a_insns, a_count, b, b_insns, b_count,
+                            guard, g_irs_pair_renamed, 0, 0, report);
+      spent += report->seconds;
     }
   }
   report->seconds = spent;
