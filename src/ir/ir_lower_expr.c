@@ -268,7 +268,8 @@ static int ir_indirect_return_passes_by_pointer(Type *type) {
   }
   return type && type->name &&
          (type->kind == TYPE_STRUCT || type->kind == TYPE_STRING ||
-          type->kind == TYPE_SLICE || type->kind == TYPE_TAGGED_ENUM) &&
+          type->kind == TYPE_SLICE || type->kind == TYPE_TAGGED_ENUM ||
+          type->kind == TYPE_ARRAY) &&
          type->size != 0 && type->size != 1 && type->size != 2 &&
          type->size != 4 && type->size != 8 && type->size <= (size_t)INT_MAX;
 }
