@@ -2549,6 +2549,24 @@ static void mem_unnarrow(MemNarrowed *saved, size_t count) {
   }
 }
 
+static void mem_walk_binary(MemCtx *ctx, ASTNode *expr) {
+  BinaryExpression *binary = (BinaryExpression *)expr->data;
+  if (!binary) {
+    return;
+  }
+  mem_check_const_arithmetic(ctx, binary, expr->resolved_type, expr->location);
+  mem_walk_expr(ctx, binary->left);
+  int is_and = binary->operator && strcmp(binary->operator, "&&") == 0;
+  int is_or = binary->operator && strcmp(binary->operator, "||") == 0;
+  MemNarrowed narrowed[MEM_NARROW_MAX];
+  size_t narrowed_count = 0;
+  if (is_and || is_or) {
+    mem_narrow(ctx, binary->left, is_and, narrowed, &narrowed_count);
+  }
+  mem_walk_expr(ctx, binary->right);
+  mem_unnarrow(narrowed, narrowed_count);
+}
+
 static void mem_walk_expr(MemCtx *ctx, ASTNode *expr) {
   if (!expr) {
     return;
@@ -2634,21 +2652,7 @@ static void mem_walk_expr(MemCtx *ctx, ASTNode *expr) {
     return;
   }
   case AST_BINARY_EXPRESSION: {
-    BinaryExpression *binary = (BinaryExpression *)expr->data;
-    if (binary) {
-      mem_check_const_arithmetic(ctx, binary, expr->resolved_type,
-                                 expr->location);
-      mem_walk_expr(ctx, binary->left);
-      int is_and = binary->operator && strcmp(binary->operator, "&&") == 0;
-      int is_or = binary->operator && strcmp(binary->operator, "||") == 0;
-      MemNarrowed narrowed[MEM_NARROW_MAX];
-      size_t narrowed_count = 0;
-      if (is_and || is_or) {
-        mem_narrow(ctx, binary->left, is_and, narrowed, &narrowed_count);
-      }
-      mem_walk_expr(ctx, binary->right);
-      mem_unnarrow(narrowed, narrowed_count);
-    }
+    mem_walk_binary(ctx, expr);
     return;
   }
   case AST_FUNCTION_CALL: {
