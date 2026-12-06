@@ -23714,6 +23714,8 @@ $issueRegressions = @(
   @{ Name = "odd_aggregate_through_indirect_calls_release"; Entry = "tests/issues/odd_aggregate_indirect.mettle"; Args = @("--release"); Expect = @("-5 200 7 7 200 -5 5 7 qr 9") },
   @{ Name = "indirect_call_returning_struct_is_returned"; Entry = "tests/issues/indirect_call_returns_struct.mettle"; Args = @(); Expect = @("3 3 2") },
   @{ Name = "indirect_call_returning_struct_is_returned_release"; Entry = "tests/issues/indirect_call_returns_struct.mettle"; Args = @("--release"); Expect = @("3 3 2") },
+  @{ Name = "indirect_call_returning_array_is_returned"; Entry = "tests/issues/indirect_call_returns_array.mettle"; Args = @(); Expect = @("7 2 2 5 15 21") },
+  @{ Name = "indirect_call_returning_array_is_returned_release"; Entry = "tests/issues/indirect_call_returns_array.mettle"; Args = @("--release"); Expect = @("7 2 2 5 15 21") },
   @{ Name = "string_local_released_only_when_nothing_keeps_it"; Entry = "tests/issues/string_local_release.mettle"; Args = @(); Expect = @("ret1", "field3", "global4", "alias5", "54", "clo7", "n81", "abc7 abc7x", "1113", "deferred e2", "2 3", "k5 k5", "45777780") },
   @{ Name = "string_local_released_only_when_nothing_keeps_it_release"; Entry = "tests/issues/string_local_release.mettle"; Args = @("--release"); Expect = @("ret1", "field3", "global4", "alias5", "54", "clo7", "n81", "abc7 abc7x", "1113", "deferred e2", "2 3", "k5 k5", "45777780") },
   @{ Name = "unsigned_constant_compare_folds_unsigned"; Entry = "tests/issues/unsigned_constant_compare.mettle"; Args = @(); Expect = @("true", "true", "9223372036854775680", "5", "1152921504606846960", "true", "2147483647", "268435455", "true", "true", "1", "0", "100") },
