@@ -3575,6 +3575,13 @@ $cases = @(
        'warning\[M0102\]: `d` may already be freed here',
        'warning\[M0107\]: `lost` leaks on this return')
      OutputMustNotMatch = @('`a`', '`b`', '`c`', '`e`', '`f`', '`g`', 'error\[') },
+  @{ Name = "mem_null_short_circuit"; Path = "tests/mem_null_short_circuit.mettle"; ShouldSucceed = $true
+     OutputMustNotMatch = @('\[M0113\]') },
+  @{ Name = "err_mem_null_short_circuit"; Path = "tests/err_mem_null_short_circuit.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @(
+       'error\[M0113\]: `p` is null here: this code runs only when the test at line 10',
+       'error\[M0113\]: `q` is null here: this code runs only when the test at line 15',
+       'due to 2 previous errors') },
   @{ Name = "diag_for_step_undeclared"; Path = "tests/diag_for_step_undeclared.mettle"; ShouldSucceed = $false
      Pattern = "'nosuch' is assigned here but was never declared"
      OutputMustNotMatch = @("internal compiler error") },

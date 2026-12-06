@@ -2467,6 +2467,88 @@ static int mem_walk_release_call(MemCtx *ctx, CallExpression *call,
   return 1;
 }
 
+#define MEM_NARROW_MAX 8
+
+// A pointer the left side of && or || tests against null, and its state
+// before the test.
+typedef struct {
+  MemLocal *local;
+  int is_null;
+  int null_tested;
+  SourceLocation null_loc;
+  int is_wild;
+  int now_null;
+} MemNarrowed;
+
+// The right side of && runs only where the left was true, and of || only where
+// it was false: each pointer the left tests against null takes that state.
+static void mem_narrow(MemCtx *ctx, ASTNode *node, int truth,
+                       MemNarrowed *saved, size_t *count) {
+  node = mem_unwrap_cast(node);
+  if (!node || !node->data || *count >= MEM_NARROW_MAX ||
+      mtlc_target()->freestanding) {
+    return;
+  }
+  if (node->type == AST_UNARY_EXPRESSION) {
+    UnaryExpression *unary = (UnaryExpression *)node->data;
+    if (unary->operator && strcmp(unary->operator, "!") == 0) {
+      mem_narrow(ctx, unary->operand, !truth, saved, count);
+    }
+    return;
+  }
+  if (node->type != AST_BINARY_EXPRESSION) {
+    return;
+  }
+  BinaryExpression *binary = (BinaryExpression *)node->data;
+  if (!binary->operator) {
+    return;
+  }
+  if (strcmp(binary->operator, truth ? "&&" : "||") == 0) {
+    mem_narrow(ctx, binary->left, truth, saved, count);
+    mem_narrow(ctx, binary->right, truth, saved, count);
+    return;
+  }
+  int equal = strcmp(binary->operator, "==") == 0;
+  if (!equal && strcmp(binary->operator, "!=") != 0) {
+    return;
+  }
+  MemLocal *local = NULL;
+  if (type_checker_is_null_pointer_constant(binary->right)) {
+    local = mem_expr_as_local(ctx, binary->left);
+  } else if (type_checker_is_null_pointer_constant(binary->left)) {
+    local = mem_expr_as_local(ctx, binary->right);
+  }
+  if (!local || !local->is_pointer) {
+    return;
+  }
+  MemNarrowed *s = &saved[(*count)++];
+  s->local = local;
+  s->is_null = local->is_null;
+  s->null_tested = local->null_tested;
+  s->null_loc = local->null_loc;
+  s->is_wild = local->is_wild;
+  s->now_null = equal == truth;
+  local->is_null = s->now_null;
+  local->is_wild = 0;
+  if (s->now_null) {
+    local->null_tested = 1;
+    local->null_loc = node->location;
+  }
+}
+
+// Puts back what mem_narrow set, unless the right side changed it.
+static void mem_unnarrow(MemNarrowed *saved, size_t count) {
+  while (count > 0) {
+    MemNarrowed *s = &saved[--count];
+    if (s->local->is_null == s->now_null && s->local->is_wild == 0) {
+      s->local->is_null = s->is_null;
+      s->local->null_tested = s->null_tested;
+      s->local->null_loc = s->null_loc;
+      s->local->is_wild = s->is_wild;
+    }
+  }
+}
+
 static void mem_walk_expr(MemCtx *ctx, ASTNode *expr) {
   if (!expr) {
     return;
@@ -2557,7 +2639,15 @@ static void mem_walk_expr(MemCtx *ctx, ASTNode *expr) {
       mem_check_const_arithmetic(ctx, binary, expr->resolved_type,
                                  expr->location);
       mem_walk_expr(ctx, binary->left);
+      int is_and = binary->operator && strcmp(binary->operator, "&&") == 0;
+      int is_or = binary->operator && strcmp(binary->operator, "||") == 0;
+      MemNarrowed narrowed[MEM_NARROW_MAX];
+      size_t narrowed_count = 0;
+      if (is_and || is_or) {
+        mem_narrow(ctx, binary->left, is_and, narrowed, &narrowed_count);
+      }
       mem_walk_expr(ctx, binary->right);
+      mem_unnarrow(narrowed, narrowed_count);
     }
     return;
   }
