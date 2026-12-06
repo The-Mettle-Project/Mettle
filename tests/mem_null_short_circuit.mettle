@@ -1,0 +1,39 @@
+// The right side of && runs only where the left side was true, and of || only where it was
+// false, so a test against null on the left guards a read on the right.
+
+struct Box {
+  n: uint32;
+}
+
+fn guarded_and(room: Box*, steps: int64) -> uint32 {
+  var open: Box* = 0;
+  var got: uint32 = 0;
+  for i in 0..steps {
+    var joins: bool = steps > 0 && open != 0 && open->n == (uint32)i;
+    if (!joins) {
+      open = room;
+      open->n = (uint32)i;
+    }
+    got = got + open->n;
+  }
+  return got;
+}
+
+fn guarded_or() -> bool {
+  var p: Box* = 0;
+  return p == 0 || p->n == 1;
+}
+
+fn guarded_not() -> bool {
+  var p: Box* = 0;
+  return !(p == 0) && p->n == 1;
+}
+
+fn main() -> int32 {
+  var b: Box;
+  b.n = 0;
+  if (guarded_or() && !guarded_not()) {
+    return (int32)guarded_and(&b, 3) - 3;
+  }
+  return 1;
+}
