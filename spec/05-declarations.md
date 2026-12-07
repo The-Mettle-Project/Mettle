@@ -558,7 +558,10 @@ fn main() -> int32 {
 receiver. Its name is the struct name, `_`, and the method name, with the
 suffix `__ptr` when the receiver is a pointer (`expr.call.method`). `method
 m(...)` inside the struct body declares `T_m` with a first parameter
-`this: T`, so the receiver is a copy.
+`this: T`, so the receiver is a copy, unless the body assigns to `this` or one
+of its fields or takes `&this`. Then it declares `T_m__ptr` with a first
+parameter `this: T*`, and a call on a variable, field or element passes its
+address, so the write reaches the caller's value.
 
 ```mettle run
 import "std/io";
@@ -570,26 +573,28 @@ struct Counter {
     this.n = this.n + by;
     return this.n;
   }
-}
 
-fn Counter_bump__ptr(c: Counter*, by: int32) { c->n = c->n + by; }
+  method read() -> int32 {
+    return this.n;
+  }
+}
 
 fn main() -> int32 {
   var c: Counter = { n: 1 };
-  print("{c.bumped(2)} {c.n} {Counter_bumped(c, 5)} ");
-  c.bump(2);
-  println("{c.n}");
+  print("{c.bumped(2)} {c.n} {Counter_bumped__ptr(&c, 5)} ");
+  println("{c.read()} {Counter_read(c)}");
   return 0;
 }
 ```
 
 ```text
-3 1 6 3
+3 3 8 8 8
 ```
 
-> The write to `this.n` in `bumped` changes the copy, and `c.n` is still 1
-> afterwards. A method that must modify its receiver is written as a free
-> function with the `__ptr` suffix. `method drop()` is treated differently
+> `bumped` writes `this.n`, so it is `Counter_bumped__ptr` and changes `c`.
+> `read` only reads, so it is `Counter_read` and takes a copy. A function that
+> writes a field of a struct it took by value, where nothing reads the copy
+> afterwards, draws warning `M0130`. `method drop()` is treated differently
 > (`own.drop.method`).
 >
 > Method lookup is by name, which is why a method needs its own `export`

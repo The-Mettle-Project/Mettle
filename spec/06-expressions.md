@@ -471,8 +471,9 @@ fn main() -> int32 {
 ```
 
 `expr.compare.string` Two strings are equal under `==` when they have the
-same length and the same bytes. The ordering operators do not apply to
-strings.
+same length and the same bytes. `<`, `<=`, `>` and `>=` order strings by their
+bytes as unsigned values, and a string that is a prefix of a longer one comes
+first.
 
 ```mettle run
 import "std/io";
@@ -489,12 +490,18 @@ fn main() -> int32 {
 true true true
 ```
 
-```mettle reject E0003
+```mettle run
+import "std/io";
+
 fn main() -> int32 {
   var a: string = "ab";
-  if (a < "b") { return 1; }
+  println("{a < "b"} {a < "abc"} {"b" > "abc"} {a <= "ab"} {"" < a}");
   return 0;
 }
+```
+
+```text
+true true true true true
 ```
 
 `expr.compare.aggregate` The comparison operators do not apply to structs or

@@ -26,10 +26,8 @@ struct Cell<T> {
 
 fn main() -> int32 {
     var c: Counter;
-    c.n = 10;
+    c.n = 9;
 
-    /* A value receiver is a copy, so the write inside the method does not
-     * reach `c`. A pointer receiver passes the pointer, so it does. */
     c.bump();
     if (c.get() != 10) {
         return 1;
@@ -42,7 +40,6 @@ fn main() -> int32 {
         return 2;
     }
 
-    /* Same rule on a monomorphized generic struct, through the heap. */
     var cell: Cell<int32>* = new Cell<int32>;
     cell->value = 0;
     cell->set(30);
@@ -60,7 +57,7 @@ fn main() -> int32 {
     var byval: Cell<int32>;
     byval.value = 7;
     byval.set(9);
-    if (byval.get() != 7) {
+    if (byval.get() != 9) {
         return 5;
     }
 
