@@ -1,0 +1,210 @@
+import "std/collections";
+
+fn sort_less<T>(a: rawptr, b: rawptr) -> bool {
+  var x: T* = (T*)a;
+  var y: T* = (T*)b;
+  return *x < *y;
+}
+
+fn sort_greater<T>(a: rawptr, b: rawptr) -> bool {
+  var x: T* = (T*)a;
+  var y: T* = (T*)b;
+  return *y < *x;
+}
+
+fn sort_swap(base: uint8*, size: int64, i: int64, j: int64) {
+  if (i == j) {
+    return;
+  }
+  var a: uint8* = base + i * size;
+  var b: uint8* = base + j * size;
+  if (size % 8 == 0) {
+    var wa: int64* = (int64*)a;
+    var wb: int64* = (int64*)b;
+    var w: int64 = 0;
+    while (w < size / 8) {
+      var t: int64 = wa[w];
+      wa[w] = wb[w];
+      wb[w] = t;
+      w = w + 1;
+    }
+    return;
+  }
+  var k: int64 = 0;
+  while (k < size) {
+    var t: uint8 = a[k];
+    a[k] = b[k];
+    b[k] = t;
+    k = k + 1;
+  }
+}
+
+fn sort_less_at(base: uint8*, size: int64, i: int64, j: int64,
+                less: fn(rawptr, rawptr) -> bool) -> bool {
+  return less((rawptr)(base + i * size), (rawptr)(base + j * size));
+}
+
+fn sort_insertion(base: uint8*, size: int64, lo: int64, hi: int64,
+                  less: fn(rawptr, rawptr) -> bool) {
+  var i: int64 = lo + 1;
+  while (i <= hi) {
+    var j: int64 = i;
+    while (j > lo && sort_less_at(base, size, j, j - 1, less)) {
+      sort_swap(base, size, j, j - 1);
+      j = j - 1;
+    }
+    i = i + 1;
+  }
+}
+
+fn sort_sift(base: uint8*, size: int64, lo: int64, count: int64, root: int64,
+             less: fn(rawptr, rawptr) -> bool) {
+  var at: int64 = root;
+  while (true) {
+    var child: int64 = at * 2 + 1;
+    if (child >= count) {
+      return;
+    }
+    if (child + 1 < count &&
+        sort_less_at(base, size, lo + child, lo + child + 1, less)) {
+      child = child + 1;
+    }
+    if (!sort_less_at(base, size, lo + at, lo + child, less)) {
+      return;
+    }
+    sort_swap(base, size, lo + at, lo + child);
+    at = child;
+  }
+}
+
+fn sort_heap(base: uint8*, size: int64, lo: int64, hi: int64,
+             less: fn(rawptr, rawptr) -> bool) {
+  var count: int64 = hi - lo + 1;
+  var start: int64 = count / 2;
+  while (start > 0) {
+    start = start - 1;
+    sort_sift(base, size, lo, count, start, less);
+  }
+  var end: int64 = count - 1;
+  while (end > 0) {
+    sort_swap(base, size, lo, lo + end);
+    sort_sift(base, size, lo, end, 0, less);
+    end = end - 1;
+  }
+}
+
+fn sort_median(base: uint8*, size: int64, lo: int64, hi: int64,
+               less: fn(rawptr, rawptr) -> bool) {
+  var mid: int64 = lo + (hi - lo) / 2;
+  if (sort_less_at(base, size, mid, lo, less)) {
+    sort_swap(base, size, mid, lo);
+  }
+  if (sort_less_at(base, size, hi, lo, less)) {
+    sort_swap(base, size, hi, lo);
+  }
+  if (sort_less_at(base, size, hi, mid, less)) {
+    sort_swap(base, size, hi, mid);
+  }
+  sort_swap(base, size, lo, mid);
+}
+
+fn sort_partition(base: uint8*, size: int64, lo: int64, hi: int64,
+                  less: fn(rawptr, rawptr) -> bool) -> int64 {
+  var i: int64 = lo;
+  var j: int64 = hi + 1;
+  while (true) {
+    i = i + 1;
+    while (sort_less_at(base, size, i, lo, less)) {
+      if (i == hi) {
+        break;
+      }
+      i = i + 1;
+    }
+    j = j - 1;
+    while (sort_less_at(base, size, lo, j, less)) {
+      if (j == lo) {
+        break;
+      }
+      j = j - 1;
+    }
+    if (i >= j) {
+      break;
+    }
+    sort_swap(base, size, i, j);
+  }
+  sort_swap(base, size, lo, j);
+  return j;
+}
+
+fn sort_range(base: uint8*, size: int64, first: int64, last: int64,
+              depth: int64, less: fn(rawptr, rawptr) -> bool) {
+  var lo: int64 = first;
+  var hi: int64 = last;
+  var budget: int64 = depth;
+  while (hi - lo > 16) {
+    if (budget == 0) {
+      sort_heap(base, size, lo, hi, less);
+      return;
+    }
+    budget = budget - 1;
+    sort_median(base, size, lo, hi, less);
+    var p: int64 = sort_partition(base, size, lo, hi, less);
+    if (p - lo < hi - p) {
+      sort_range(base, size, lo, p - 1, budget, less);
+      lo = p + 1;
+    } else {
+      sort_range(base, size, p + 1, hi, budget, less);
+      hi = p - 1;
+    }
+  }
+  if (hi > lo) {
+    sort_insertion(base, size, lo, hi, less);
+  }
+}
+
+export fn sort_bytes(base: rawptr, count: int64, size: int64,
+                     less: fn(rawptr, rawptr) -> bool) {
+  if (base == 0 || count < 2 || size <= 0) {
+    return;
+  }
+  var depth: int64 = 0;
+  var n: int64 = count;
+  while (n > 0) {
+    depth = depth + 2;
+    n = n / 2;
+  }
+  sort_range((uint8*)base, size, 0, count - 1, depth, less);
+}
+
+export fn sort<T>(items: T[]) {
+  sort_bytes((rawptr)items.data, (int64)items.length, (int64)sizeof(T),
+             &sort_less<T>);
+}
+
+export fn sort_descending<T>(items: T[]) {
+  sort_bytes((rawptr)items.data, (int64)items.length, (int64)sizeof(T),
+             &sort_greater<T>);
+}
+
+export fn sort_by<T>(items: T[], less: fn(T*, T*) -> bool) {
+  sort_bytes((rawptr)items.data, (int64)items.length, (int64)sizeof(T),
+             (fn(rawptr, rawptr) -> bool)(rawptr)less);
+}
+
+export fn list_sort<T>(items: List<T>*) {
+  sort_bytes((rawptr)items->data, items->length, (int64)sizeof(T),
+             &sort_less<T>);
+}
+
+export fn list_sort_by<T>(items: List<T>*, less: fn(T*, T*) -> bool) {
+  sort_bytes((rawptr)items->data, items->length, (int64)sizeof(T),
+             (fn(rawptr, rawptr) -> bool)(rawptr)less);
+}
+
+export fn List_sort__ptr<T>(items: List<T>*) {
+  list_sort<T>(items);
+}
+
+export fn List_sort_by__ptr<T>(items: List<T>*, less: fn(T*, T*) -> bool) {
+  list_sort_by<T>(items, less);
+}

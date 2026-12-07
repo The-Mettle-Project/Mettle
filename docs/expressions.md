@@ -71,6 +71,12 @@ warning[M0125]: `<` compares `int32` with `uint64` as unsigned, so a negative
 value reads as a huge one
 ```
 
+Strings compare by content. `==` and `!=` test the bytes, and `<`, `<=`, `>`
+and `>=` order them byte by byte as unsigned values, with a prefix before any
+longer string it starts: `"apple" < "banana"` and `"ab" < "abc"`. A
+[`String`](standard-library.md#stdstring) compares and concatenates as its
+view, so `name == "ada"` works for either type.
+
 `!` negates, and produces a `bool` like the rest of them:
 
 ```mettle
@@ -251,6 +257,38 @@ prints as the character and a `uint8` as the number. A `bool` prints `true` or
 The braces are part of the literal, so interpolation works in any string, and
 [`print`](standard-library.md) and `println` are ordinary functions taking one
 `string`.
+
+### Format specs
+
+A colon after the expression gives a format, in the order
+`[[fill]align][0][width][.precision][type]`:
+
+```mettle
+var price: float64 = 3.14159;
+var id: int32 = 42;
+var name: string = "ada";
+println("[{price:.2}] [{price:10.3}] [{id:08}] [{id:x}] [{name:<6}] [{name:*^7}]");
+```
+
+```text
+[3.14] [     3.142] [00000042] [2a] [ada   ] [**ada**]
+```
+
+| Part | Meaning |
+|------|---------|
+| `.N` | N digits after the point, rounded exactly, half to even. Floats only. A trailing `f` is accepted. |
+| width | The least number of characters. Numbers pad on the left, text on the right. |
+| `<`, `>`, `^` | Left, right or centered, with an optional fill character before it, as in `*^7`. |
+| `0` | Pad a number with zeros after its sign, as in `{-7:05}`, which gives `-0007`. |
+| `x`, `X`, `b`, `o` | An integer in hex, upper-case hex, binary or octal. A negative value keeps its sign: `{-255:x}` is `-ff`. |
+
+`{price:.2}` gives the decimal digits of the exact binary value, so
+`{2.675:.2}` is `2.67`, since the double nearest 2.675 lies just below it.
+`f64_to_str(value, decimals)` in [`std/conv`](standard-library.md#stdconv)
+does the same at run time with a computed count. A colon at the top level of
+the braces always starts a format; a struct literal or named argument inside
+parentheses keeps its own colons. A bad format fails the build and names the
+grammar.
 
 ### What it costs, and who releases it
 

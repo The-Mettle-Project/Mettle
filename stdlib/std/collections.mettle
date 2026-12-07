@@ -322,3 +322,50 @@ export fn hash_map_free<K, V>(map: HashMap<K, V>*) {
 export fn HashMap_drop__ptr<K, V>(map: HashMap<K, V>*) {
   hash_map_free<K, V>(map);
 }
+
+export struct HashMapIter<K, V> {
+  map: HashMap<K, V>*;
+  index: int64;
+  key: K*;
+  value: V*;
+}
+
+export fn hash_map_iter<K, V>(map: HashMap<K, V>*) -> HashMapIter<K, V> {
+  var it: HashMapIter<K, V>;
+  it.map = map;
+  it.index = (int64)0;
+  it.key = 0;
+  it.value = 0;
+  return it;
+}
+
+export fn hash_map_next<K, V>(it: HashMapIter<K, V>*) -> bool {
+  if (it->map == 0) { return false; }
+  while (it->index < it->map->capacity) {
+    var entry: HashEntry<K, V>* = &it->map->slots[it->index];
+    it->index = it->index + (int64)1;
+    if (entry->state == 1) {
+      it->key = &entry->key;
+      it->value = &entry->value;
+      return true;
+    }
+  }
+  it->key = 0;
+  it->value = 0;
+  return false;
+}
+
+export fn HashMapIter_next__ptr<K, V>(it: HashMapIter<K, V>*) -> bool {
+  return hash_map_next<K, V>(it);
+}
+
+export fn hash_map_each<K, V>(map: HashMap<K, V>*, visit: fn(K*, V*) -> void) {
+  if (map == 0) { return; }
+  var i: int64 = (int64)0;
+  while (i < map->capacity) {
+    if (map->slots[i].state == 1) {
+      visit(&map->slots[i].key, &map->slots[i].value);
+    }
+    i = i + (int64)1;
+  }
+}

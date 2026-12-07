@@ -161,8 +161,10 @@ static int print_is_interp_call(const ASTNode *node) {
                                    ? (const CallExpression *)node->data
                                    : NULL;
   return call && !call->object && call->function_name &&
-         call->argument_count == 1 &&
-         strcmp(call->function_name, "__mtl_interp") == 0;
+         ((call->argument_count == 1 &&
+           strcmp(call->function_name, "__mtl_interp") == 0) ||
+          (call->argument_count == 2 &&
+           strcmp(call->function_name, "__mtl_interp_fmt") == 0));
 }
 
 static int print_same_place(const ASTNode *a, const ASTNode *b) {
@@ -201,9 +203,17 @@ static void print_interp_pieces(AstPrinter *printer, const ASTNode *node) {
     const StringLiteral *literal = (const StringLiteral *)node->data;
     print_string_body(printer, literal ? literal->value : "");
   } else {
+    const CallExpression *call = (const CallExpression *)node->data;
     fputc('{', printer->out);
-    print_expression(printer,
-                     ((const CallExpression *)node->data)->arguments[0]);
+    print_expression(printer, call->arguments[0]);
+    if (call->argument_count == 2 && call->arguments[1] &&
+        call->arguments[1]->type == AST_NUMBER_LITERAL) {
+      char spec[64];
+      ast_interp_spec_text(
+          ((const NumberLiteral *)call->arguments[1]->data)->int_value, spec,
+          sizeof(spec));
+      fprintf(printer->out, ":%s", spec);
+    }
     fputc('}', printer->out);
   }
 }

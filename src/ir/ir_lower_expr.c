@@ -398,6 +398,28 @@ static void ir_declare_interpolation_helper(IRLoweringContext *context,
   ir_program_add_symbol(context->program, &entry);
 }
 
+static void ir_declare_format_helper(IRLoweringContext *context,
+                                     const char *name, int text_first) {
+  IRModuleSymbol entry = {0};
+  MtlcType *params[2];
+  if (!context || !context->program || !name || !context->type_checker ||
+      ir_program_lookup_symbol(context->program, name)) {
+    return;
+  }
+  params[0] = mtlc_type_from_frontend(
+      text_first ? context->type_checker->builtin_string
+                 : context->type_checker->builtin_int64);
+  params[1] = mtlc_type_from_frontend(context->type_checker->builtin_int64);
+  entry.name = (char *)name;
+  entry.kind = IR_MODSYM_FUNCTION;
+  entry.is_extern = 1;
+  entry.type = mtlc_type_from_frontend(context->type_checker->builtin_string);
+  entry.return_type = entry.type;
+  entry.param_types = params;
+  entry.param_count = 2;
+  ir_program_add_symbol(context->program, &entry);
+}
+
 static void ir_declare_string_concat_helper(IRLoweringContext *context) {
   IRModuleSymbol entry = {0};
   MtlcType *params[2];
@@ -423,6 +445,10 @@ static int ir_lower_interpolation(IRLoweringContext *context,
                                   IRFunction *function,
                                   ASTNode *expression,
                                   IROperand *out_value);
+static int ir_lower_interpolation_format(IRLoweringContext *context,
+                                         IRFunction *function,
+                                         ASTNode *expression,
+                                         IROperand *out_value);
 
 static void ir_declare_string_eq_helper(IRLoweringContext *context) {
   IRModuleSymbol entry = {0};
@@ -436,6 +462,25 @@ static void ir_declare_string_eq_helper(IRLoweringContext *context) {
   params[0] = mtlc_type_from_frontend(context->type_checker->builtin_string);
   params[1] = params[0];
   entry.name = (char *)"mettle_string_eq";
+  entry.kind = IR_MODSYM_FUNCTION;
+  entry.is_extern = 1;
+  entry.type = mtlc_type_from_frontend(context->type_checker->builtin_int32);
+  entry.return_type = entry.type;
+  entry.param_types = params;
+  entry.param_count = 2;
+  ir_program_add_symbol(context->program, &entry);
+}
+
+static void ir_declare_string_compare_helper(IRLoweringContext *context) {
+  IRModuleSymbol entry = {0};
+  MtlcType *params[2];
+  if (!context || !context->program || !context->type_checker ||
+      ir_program_lookup_symbol(context->program, "mettle_string_compare")) {
+    return;
+  }
+  params[0] = mtlc_type_from_frontend(context->type_checker->builtin_string);
+  params[1] = params[0];
+  entry.name = (char *)"mettle_string_compare";
   entry.kind = IR_MODSYM_FUNCTION;
   entry.is_extern = 1;
   entry.type = mtlc_type_from_frontend(context->type_checker->builtin_int32);
@@ -499,6 +544,9 @@ static int ir_call_string_is_owned(IRLoweringContext *context,
   if (!call || !call->function_name || call->object ||
       call->is_indirect_call) {
     return 0;
+  }
+  if (strcmp(call->function_name, "__mtl_interp_fmt") == 0) {
+    return 1;
   }
   if (strcmp(call->function_name, "__mtl_interp") == 0) {
     return call->argument_count == 1 && call->arguments &&
@@ -1702,6 +1750,10 @@ static int ir_lower_builtin_call(IRLoweringContext *context, IRFunction *functio
   if (strcmp(call->function_name, "__mtl_interp") == 0) {
     return ir_lower_interpolation(context, function, expression, out_value);
   }
+  if (strcmp(call->function_name, "__mtl_interp_fmt") == 0) {
+    return ir_lower_interpolation_format(context, function, expression,
+                                         out_value);
+  }
 
   return ir_lower_device_call(context, function, expression, out_value, call, callee_symbol);
 }
@@ -2203,6 +2255,168 @@ static int ir_lower_interpolation(IRLoweringContext *context,
   return 1;
 }
 
+static int ir_emit_format_call(IRLoweringContext *context,
+                               IRFunction *function, SourceLocation location,
+                               const char *helper, const IROperand *first,
+                               long long second, int text_first,
+                               IROperand *out) {
+  IROperand result = ir_operand_none();
+  ir_declare_format_helper(context, helper, text_first);
+  if (!ir_make_temp_operand(context, &result)) {
+    return 0;
+  }
+  IROperand args[2];
+  args[0] = *first;
+  args[1] = ir_operand_int(second);
+  IRInstruction convert = {0};
+  convert.op = IR_OP_CALL;
+  convert.location = location;
+  convert.dest = result;
+  convert.text = (char *)helper;
+  convert.arguments = args;
+  convert.argument_count = 2;
+  convert.value_type =
+      mtlc_type_from_frontend(context->type_checker->builtin_string);
+  convert.allocates = 1;
+  if (!ir_emit(context, function, &convert)) {
+    ir_operand_destroy(&result);
+    return 0;
+  }
+  *out = result;
+  return 1;
+}
+
+static int ir_widen_for_format(IRLoweringContext *context,
+                               IRFunction *function, SourceLocation location,
+                               IROperand *operand, const char *widen_to,
+                               int float_bits) {
+  IROperand widened = ir_operand_none();
+  if (!ir_make_temp_operand(context, &widened)) {
+    return 0;
+  }
+  IRInstruction cast = {0};
+  cast.op = IR_OP_CAST;
+  cast.location = location;
+  cast.dest = widened;
+  cast.lhs = *operand;
+  cast.text = (char *)widen_to;
+  if (float_bits) {
+    cast.is_float = 1;
+    cast.float_bits = float_bits;
+    cast.dest.float_bits = 64;
+    widened.float_bits = 64;
+  }
+  int ok = ir_emit(context, function, &cast);
+  ir_operand_destroy(operand);
+  if (!ok) {
+    ir_operand_destroy(&widened);
+    return 0;
+  }
+  *operand = widened;
+  return 1;
+}
+
+static int ir_lower_interpolation_format(IRLoweringContext *context,
+                                         IRFunction *function,
+                                         ASTNode *expression,
+                                         IROperand *out_value) {
+  CallExpression *call = (CallExpression *)expression->data;
+  if (call->argument_count != 2 || !call->arguments || !call->arguments[0] ||
+      !call->arguments[1] || call->arguments[1]->type != AST_NUMBER_LITERAL ||
+      !context->type_checker) {
+    ir_set_error(context, "Malformed formatted interpolation");
+    return 0;
+  }
+  ASTNode *value_node = call->arguments[0];
+  long long spec = ((NumberLiteral *)call->arguments[1]->data)->int_value;
+  Type *value_type = type_checker_infer_type(context->type_checker, value_node);
+  while (value_type && value_type->refined_base) {
+    value_type = value_type->refined_base;
+  }
+  if (!value_type) {
+    ir_set_error(context, "Cannot determine interpolated value type");
+    return 0;
+  }
+  int is_float = type_checker_is_floating_type(value_type);
+  int is_integer = type_checker_is_integer_type(value_type) &&
+                   value_type->kind != TYPE_CHAR &&
+                   value_type->kind != TYPE_BOOL;
+  if (is_float || is_integer) {
+    spec |= 1ll << 48;
+  }
+  long long precision = ((spec >> 16) & 0xffff) - 1;
+  int kind = (int)((spec >> 36) & 7);
+  IROperand piece = ir_operand_none();
+  int piece_owned = 1;
+  if (precision >= 0 || kind != 0) {
+    IROperand operand = ir_operand_none();
+    if (!ir_lower_expression(context, function, value_node, &operand)) {
+      return 0;
+    }
+    const char *helper = NULL;
+    long long second = spec;
+    int ok = 1;
+    if (precision >= 0) {
+      helper = "mettle_string_from_f64_fixed";
+      second = precision;
+      if (value_type->kind != TYPE_FLOAT64) {
+        ok = ir_widen_for_format(context, function, expression->location,
+                                 &operand, "float64", 32);
+      }
+    } else if (value_type->kind == TYPE_UINT8 ||
+               value_type->kind == TYPE_UINT16 ||
+               value_type->kind == TYPE_UINT32 ||
+               value_type->kind == TYPE_UINT64) {
+      helper = "mettle_string_from_uint_base";
+      if (value_type->kind != TYPE_UINT64) {
+        ok = ir_widen_for_format(context, function, expression->location,
+                                 &operand, "uint64", 0);
+      }
+    } else {
+      helper = "mettle_string_from_int_base";
+      if (value_type->kind != TYPE_INT64) {
+        ok = ir_widen_for_format(context, function, expression->location,
+                                 &operand, "int64", 0);
+      }
+    }
+    ok = ok && ir_emit_format_call(context, function, expression->location,
+                                   helper, &operand, second, 0, &piece);
+    ir_operand_destroy(&operand);
+    if (!ok) {
+      return 0;
+    }
+  } else {
+    CallExpression plain = *call;
+    plain.function_name = (char *)"__mtl_interp";
+    plain.argument_count = 1;
+    ASTNode node = *expression;
+    node.data = &plain;
+    if (!ir_lower_interpolation(context, function, &node, &piece)) {
+      return 0;
+    }
+    piece_owned = ir_interpolated_value_is_owned(context, value_node);
+  }
+  if ((spec & 0xffff) == 0 && piece_owned) {
+    *out_value = piece;
+    return 1;
+  }
+  IROperand padded = ir_operand_none();
+  int ok = ir_emit_format_call(context, function, expression->location,
+                               "mettle_string_from_padded", &piece, spec, 1,
+                               &padded);
+  if (ok && piece_owned) {
+    ir_declare_string_free_helper(context);
+    ok = ir_emit_string_free(context, function, &piece, expression->location);
+  }
+  ir_operand_destroy(&piece);
+  if (!ok) {
+    ir_operand_destroy(&padded);
+    return 0;
+  }
+  *out_value = padded;
+  return 1;
+}
+
 int ir_emit_condition_false_branch(IRLoweringContext *context,
                                           IRFunction *function,
                                           ASTNode *expression,
@@ -2400,6 +2614,65 @@ static int ir_lower_string_compare(IRLoweringContext *context,
                        BinaryExpression *binary,
                        IROperand *out_value, int *handled) {
   *handled = 1;
+  if (strcmp(binary->operator, "<") == 0 ||
+      strcmp(binary->operator, "<=") == 0 ||
+      strcmp(binary->operator, ">") == 0 ||
+      strcmp(binary->operator, ">=") == 0) {
+    Type *left_type =
+        type_checker_infer_type(context->type_checker, binary->left);
+    Type *right_type =
+        type_checker_infer_type(context->type_checker, binary->right);
+    if (left_type && right_type && left_type->kind == TYPE_STRING &&
+        right_type->kind == TYPE_STRING) {
+      IROperand left = ir_operand_none();
+      IROperand right = ir_operand_none();
+      IROperand order = ir_operand_none();
+      IROperand result = ir_operand_none();
+      if (!ir_lower_expression(context, function, binary->left, &left)) {
+        return 0;
+      }
+      if (!ir_lower_expression(context, function, binary->right, &right)) {
+        ir_operand_destroy(&left);
+        return 0;
+      }
+      if (!ir_make_temp_operand(context, &order) ||
+          !ir_make_temp_operand(context, &result)) {
+        ir_operand_destroy(&order);
+        ir_operand_destroy(&right);
+        ir_operand_destroy(&left);
+        return 0;
+      }
+      ir_declare_string_compare_helper(context);
+      IROperand call_args[2];
+      call_args[0] = left;
+      call_args[1] = right;
+      IRInstruction call = {0};
+      call.op = IR_OP_CALL;
+      call.location = expression->location;
+      call.dest = order;
+      call.text = "mettle_string_compare";
+      call.arguments = call_args;
+      call.argument_count = 2;
+      int call_ok = ir_emit(context, function, &call);
+      ir_operand_destroy(&right);
+      ir_operand_destroy(&left);
+      IRInstruction test = {0};
+      test.op = IR_OP_BINARY;
+      test.location = expression->location;
+      test.dest = result;
+      test.lhs = order;
+      test.rhs = ir_operand_int(0);
+      test.text = binary->operator;
+      int test_ok = call_ok && ir_emit(context, function, &test);
+      ir_operand_destroy(&order);
+      if (!test_ok) {
+        ir_operand_destroy(&result);
+        return 0;
+      }
+      *out_value = result;
+      return 1;
+    }
+  }
   if (strcmp(binary->operator, "==") == 0 ||
       strcmp(binary->operator, "!=") == 0) {
     Type *left_type =

@@ -3885,6 +3885,19 @@ static int mem_string_expr_is_fresh(const TypeChecker *checker,
   if (!call->function_name || call->object || call->is_indirect_call) {
     return 0;
   }
+  if (strcmp(call->function_name, "__mtl_interp_fmt") == 0) {
+    return 1;
+  }
+  {
+    Symbol *symbol =
+        symbol_table_lookup(checker->symbol_table, call->function_name);
+    if (symbol && symbol->is_extern && symbol->link_name &&
+        ((strncmp(symbol->link_name, "mettle_string_from_", 19) == 0 &&
+          strcmp(symbol->link_name, "mettle_string_from_bool") != 0) ||
+         strcmp(symbol->link_name, "mettle_string_concat") == 0)) {
+      return 1;
+    }
+  }
   if (strcmp(call->function_name, "__mtl_interp") == 0) {
     const Type *type = call->argument_count == 1 && call->arguments &&
                                call->arguments[0]

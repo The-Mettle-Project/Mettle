@@ -133,6 +133,9 @@ Numbers:
 |----------|--------|
 | `str_to_i64(s: string) -> Result<int64, string>` | Parse, with a reason on failure |
 | `str_to_i64_or(s: string, fallback: int64) -> int64` | Parse or fall back |
+| `str_to_f64(s: string) -> Result<float64, string>` | Parse a decimal such as `-1.5e-3`, `inf` or `nan`, rounded to the nearest double |
+| `str_to_f64_or(s: string, fallback: float64) -> float64` | Parse or fall back |
+| `f64_to_str(value: float64, decimals: int32) -> string` | Exactly `decimals` digits after the point, rounded half to even; the same as `{value:.2}` with a count chosen at run time |
 | `i64_to_str(n: int64, buf: uint8*, buf_len: int64) -> string` | Format into your buffer |
 | `int_to_dec(buf: uint8*, n: int64) -> int32` | Digits written |
 | `format_i64(buf: uint8*, buf_len: int32, pattern: string, value: int64) -> int32` | Pattern format |
@@ -473,6 +476,20 @@ keys. `std/hash` supplies ready-made callbacks for `string` and `int64` keys.
 | `hash_map_remove<K, V>(map: HashMap<K, V>*, key: K) -> Option<V>` | Remove and return a value |
 | `hash_map_clear<K, V>(map: HashMap<K, V>*)` | Keep storage, remove every entry |
 | `hash_map_free<K, V>(map: HashMap<K, V>*)` | Release the slot array |
+| `hash_map_iter<K, V>(map: HashMap<K, V>*) -> HashMapIter<K, V>` | An iterator over the entries |
+| `hash_map_next<K, V>(it: HashMapIter<K, V>*) -> bool` | Step to the next entry, or false at the end; `it.next()` is the same call |
+| `hash_map_each<K, V>(map: HashMap<K, V>*, visit: fn(K*, V*) -> void)` | Call `visit` on every entry |
+
+An iterator's `key` and `value` point into the table, so writing through
+`value` changes the entry, and a `put` or `remove` during the walk invalidates
+them. Entries come in slot order, which follows the hashes, not insertion:
+
+```mettle
+var it = hash_map_iter(&ages);
+while (it.next()) {
+  println("{*it.key} is {*it.value}");
+}
+```
 
 Both collections own what they hold. An element that owns a resource moves in
 on `list_push` and `hash_map_put`, moves out on `list_pop`, `list_remove` and
@@ -486,6 +503,38 @@ plain elements only; reach a value that owns a resource through
 pointees. Pointers from `list_get_ptr` and `hash_map_get_ptr` are invalidated by
 growth or rehashing. A failed growth leaves the original collection usable.
 See [Ownership](ownership.md).
+
+## std/sort
+
+Sorting in place. Linux, macOS and Windows. The sort is an introsort:
+quicksort on a median of three, insertion sort below 17 elements, and a heap
+sort when the recursion runs deep, so it is O(n log n) on every input. It is
+not stable.
+
+| Function | Effect |
+|----------|--------|
+| `sort<T>(items: T[])` | Ascending by `<` |
+| `sort_descending<T>(items: T[])` | Descending by `<` |
+| `sort_by<T>(items: T[], less: fn(T*, T*) -> bool)` | Ascending by your comparison |
+| `list_sort<T>(items: List<T>*)` | A `List` by `<`; `names.sort()` is the same call |
+| `list_sort_by<T>(items: List<T>*, less: fn(T*, T*) -> bool)` | A `List` by your comparison; also `names.sort_by(&less)` |
+| `sort_bytes(base: rawptr, count: int64, size: int64, less: fn(rawptr, rawptr) -> bool)` | Raw elements of `size` bytes |
+
+`<` works on numbers, `char`, `string` and `String`, so a `List<String>` sorts
+with `names.sort()`. A fixed array passes as a slice: `sort(xs)` for
+`xs: int32[6]`. The elements move as bytes, so a value that owns a resource is
+neither copied nor dropped.
+
+```mettle
+fn by_length(a: String*, b: String*) -> bool {
+  return a->view.length < b->view.length;
+}
+```
+
+```mettle
+names.sort();
+list_sort_by(&names, &by_length);
+```
 
 ## std/hash
 

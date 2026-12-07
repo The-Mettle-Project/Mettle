@@ -1387,7 +1387,8 @@ static void own_drop_call(OwnWalker *w, ASTNode *node, CallExpression *call,
 
 static int own_is_interp_call_expr(const CallExpression *call) {
   return call && call->function_name && !call->object &&
-         strcmp(call->function_name, "__mtl_interp") == 0;
+         (strcmp(call->function_name, "__mtl_interp") == 0 ||
+          strcmp(call->function_name, "__mtl_interp_fmt") == 0);
 }
 
 static OwnCtx own_arg_ctx(OwnWalker *w, CallExpression *call, ASTNode *arg,

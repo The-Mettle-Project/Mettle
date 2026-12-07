@@ -5578,6 +5578,99 @@ static ASTNode *parser_interp_append(ASTNode *chain, ASTNode *part,
   return joined;
 }
 
+static long parser_interp_spec_colon(const char *fragment) {
+  int depth = 0;
+  char quote = 0;
+  long colon = -1;
+  for (long i = 0; fragment[i]; i++) {
+    char c = fragment[i];
+    if (quote) {
+      if (c == '\\' && fragment[i + 1]) {
+        i++;
+      } else if (c == quote) {
+        quote = 0;
+      }
+      continue;
+    }
+    if (c == '"' || c == '\'') {
+      quote = c;
+    } else if (c == '(' || c == '[' || c == '{') {
+      depth++;
+    } else if (c == ')' || c == ']' || c == '}') {
+      depth--;
+    } else if (c == ':' && depth == 0) {
+      colon = i;
+    }
+  }
+  return colon;
+}
+
+static int parser_interp_parse_spec(const char *spec, long long *packed) {
+  size_t at = 0;
+  long long fill = 0;
+  long long align = 0;
+  long long zero = 0;
+  long long width = 0;
+  long long precision = -1;
+  long long kind = 0;
+  const char *aligns = "<>^";
+  if (spec[0] && spec[1] && strchr(aligns, spec[1]) && spec[0] != '{' &&
+      spec[0] != '}') {
+    fill = (unsigned char)spec[0];
+    align = strchr(aligns, spec[1]) - aligns + 1;
+    at = 2;
+  } else if (spec[0] && strchr(aligns, spec[0])) {
+    align = strchr(aligns, spec[0]) - aligns + 1;
+    at = 1;
+  }
+  if (spec[at] == '0') {
+    zero = 1;
+    at++;
+  }
+  while (spec[at] >= '0' && spec[at] <= '9') {
+    width = width * 10 + (spec[at] - '0');
+    if (width > 65535) {
+      return 0;
+    }
+    at++;
+  }
+  if (spec[at] == '.') {
+    at++;
+    if (spec[at] < '0' || spec[at] > '9') {
+      return 0;
+    }
+    precision = 0;
+    while (spec[at] >= '0' && spec[at] <= '9') {
+      precision = precision * 10 + (spec[at] - '0');
+      if (precision > 65000) {
+        return 0;
+      }
+      at++;
+    }
+  }
+  if (spec[at]) {
+    const char *kinds = "xXbof";
+    const char *found = strchr(kinds, spec[at]);
+    if (!found || spec[at + 1]) {
+      return 0;
+    }
+    kind = found - kinds + 1;
+    at++;
+  }
+  if (kind == 5) {
+    kind = 0;
+    if (precision < 0) {
+      precision = 6;
+    }
+  }
+  if (kind != 0 && precision >= 0) {
+    return 0;
+  }
+  *packed = width | ((precision + 1) << 16) | (align << 32) | (zero << 34) |
+            (kind << 36) | (fill << 40);
+  return 1;
+}
+
 static ASTNode *parser_interp_parse_fragment(Parser *parser,
                                              const char *fragment,
                                              SourceLocation location) {
@@ -5680,15 +5773,41 @@ static ASTNode *parser_parse_interpolated_string(Parser *parser,
     }
     memcpy(fragment, value + start, expr_length);
     fragment[expr_length] = '\0';
+    long colon = parser_interp_spec_colon(fragment);
+    long long packed = 0;
+    if (colon >= 0) {
+      if (!parser_interp_parse_spec(fragment + colon + 1, &packed)) {
+        char message[512];
+        snprintf(message, sizeof(message),
+                 "Bad format '%s' in '{%s}': write [[fill]align][0][width]"
+                 "[.precision][x|X|b|o|f], as in {price:.2}, {id:08}, "
+                 "{name:<12} or {mask:x}",
+                 fragment + colon + 1, fragment);
+        parser_set_error(parser, message);
+        free(fragment);
+        goto fail;
+      }
+      fragment[colon] = '\0';
+    }
     ASTNode *expr = parser_interp_parse_fragment(parser, fragment, location);
     free(fragment);
     if (!expr)
       goto fail;
 
-    ASTNode *argument[1];
+    ASTNode *argument[2];
     argument[0] = expr;
+    argument[1] = colon >= 0 ? ast_create_number_literal(packed, location, 10)
+                             : NULL;
+    if (colon >= 0 && !argument[1]) {
+      ast_destroy_node(expr);
+      goto fail;
+    }
     ASTNode *converted =
-        ast_create_call_expression("__mtl_interp", argument, 1, location);
+        colon >= 0
+            ? ast_create_call_expression("__mtl_interp_fmt", argument, 2,
+                                         location)
+            : ast_create_call_expression("__mtl_interp", argument, 1,
+                                         location);
     if (!converted) {
       ast_destroy_node(expr);
       goto fail;

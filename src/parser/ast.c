@@ -1,5 +1,6 @@
 #include "ast.h"
 #include "string_intern.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -2459,6 +2460,39 @@ ASTNode *ast_create_impl_declaration(const char *trait_name,
   impl_decl->method_count = 0;
   node->data = impl_decl;
   return node;
+}
+
+void ast_interp_spec_text(long long packed, char *out, size_t size) {
+  size_t at = 0;
+  long long width = packed & 0xffff;
+  long long precision = ((packed >> 16) & 0xffff) - 1;
+  int align = (int)((packed >> 32) & 3);
+  int zero = (int)((packed >> 34) & 1);
+  int kind = (int)((packed >> 36) & 7);
+  char fill = (char)((packed >> 40) & 0xff);
+  if (!out || size == 0) {
+    return;
+  }
+  out[0] = '\0';
+  if (fill && at + 1 < size) {
+    out[at++] = fill;
+  }
+  if (align && at + 1 < size) {
+    out[at++] = "<>^"[align - 1];
+  }
+  if (zero && at + 1 < size) {
+    out[at++] = '0';
+  }
+  if (width && at < size) {
+    at += (size_t)snprintf(out + at, size - at, "%lld", width);
+  }
+  if (precision >= 0 && at < size) {
+    at += (size_t)snprintf(out + at, size - at, ".%lld", precision);
+  }
+  if (kind && at + 1 < size) {
+    out[at++] = "xXbo"[kind - 1];
+  }
+  out[at < size ? at : size - 1] = '\0';
 }
 
 ASTNode *ast_create_call_expression(const char *function_name,

@@ -2,6 +2,7 @@
 #include "ir_trace.h"
 #include "ir_fiber.h"
 #include "ir_interp_lazy.h"
+#include "ir_float_text.h"
 #include "../runtime/mt_math.h"
 #include "../common.h"
 #include "../codegen/target.h"
@@ -4114,11 +4115,119 @@ static int ii_string_concat_call(IRInterpMachine *machine,
   return 1;
 }
 
+static int ii_string_result(IRInterpMachine *machine, char *text,
+                            size_t length, IRInterpValue *result) {
+  if (!text) {
+    ii_fail(machine, IR_INTERP_TRAP, "out of memory");
+    return -1;
+  }
+  if (!ii_heap_charge(machine, (long long)length + 1)) {
+    free(text);
+    return -1;
+  }
+  unsigned long long record = ii_make_string(machine, text, length);
+  free(text);
+  if (!record) {
+    return -1;
+  }
+  *result = ii_int_value((long long)record);
+  return 1;
+}
+
+static long long ii_bits_argument(const IRInterpValue *arg) {
+  if (arg->is_float) {
+    long long raw = 0;
+    memcpy(&raw, &arg->f, 8);
+    return raw;
+  }
+  return arg->i;
+}
+
+static int ii_extern_format_runtime(IRInterpMachine *machine, const char *name,
+                                    const IRInterpValue *args,
+                                    size_t arg_count, IRInterpValue *result) {
+  size_t length = 0;
+  if (strcmp(name, "mettle_string_compare") == 0 && arg_count == 2) {
+    const unsigned char *left = NULL, *right = NULL;
+    size_t left_length = 0, right_length = 0;
+    if (!ii_read_string(machine, (unsigned long long)ii_as_int(&args[0]),
+                        &left, &left_length) ||
+        !ii_read_string(machine, (unsigned long long)ii_as_int(&args[1]),
+                        &right, &right_length)) {
+      return -1;
+    }
+    size_t n = left_length < right_length ? left_length : right_length;
+    int order = n ? memcmp(left, right, n) : 0;
+    if (order == 0) {
+      order = left_length < right_length ? -1 : left_length > right_length;
+    }
+    *result = ii_int_value(order < 0 ? -1 : order > 0 ? 1 : 0);
+    return 1;
+  }
+  if (strcmp(name, "mettle_string_from_f64_fixed") == 0 && arg_count == 2) {
+    char *text = ir_float_fixed_text((uint64_t)ii_bits_argument(&args[0]),
+                                     (int)ii_as_int(&args[1]), &length);
+    return ii_string_result(machine, text, length, result);
+  }
+  if ((strcmp(name, "mettle_string_from_int_base") == 0 ||
+       strcmp(name, "mettle_string_from_uint_base") == 0) &&
+      arg_count == 2) {
+    long long value = ii_as_int(&args[0]);
+    long long spec = ii_as_int(&args[1]);
+    int kind = (int)((spec >> 36) & 7);
+    int base = kind == 1 || kind == 2 ? 16 : kind == 3 ? 2 : kind == 4 ? 8 : 10;
+    int negative = name[19] == 'i' && value < 0;
+    uint64_t magnitude =
+        negative ? (uint64_t)0 - (uint64_t)value : (uint64_t)value;
+    char *text =
+        ir_float_integer_text(magnitude, negative, base, kind == 2, &length);
+    return ii_string_result(machine, text, length, result);
+  }
+  if (strcmp(name, "mettle_string_from_padded") == 0 && arg_count == 2) {
+    const unsigned char *bytes = NULL;
+    size_t byte_length = 0;
+    if (!ii_read_string(machine, (unsigned long long)ii_as_int(&args[0]),
+                        &bytes, &byte_length)) {
+      return -1;
+    }
+    char *text = ir_float_pad_text((const char *)bytes, byte_length,
+                                   ii_as_int(&args[1]), &length);
+    return ii_string_result(machine, text, length, result);
+  }
+  if (strcmp(name, "mettle_string_parse_f64") == 0 && arg_count == 2) {
+    const unsigned char *bytes = NULL;
+    size_t byte_length = 0;
+    uint64_t bits = 0;
+    if (!ii_read_string(machine, (unsigned long long)ii_as_int(&args[0]),
+                        &bytes, &byte_length)) {
+      return -1;
+    }
+    if (!ir_float_parse_text((const char *)bytes, byte_length, &bits)) {
+      *result = ii_int_value(1);
+      return 1;
+    }
+    if (!ii_mem_write(machine, (unsigned long long)ii_as_int(&args[1]), 8,
+                      bits)) {
+      return -1;
+    }
+    *result = ii_int_value(0);
+    return 1;
+  }
+  return II_EXTERN_UNHANDLED;
+}
+
 static int ii_extern_string_runtime(IRInterpMachine *machine, const char *name,
                         const IRInterpValue *args, size_t arg_count,
                         IRInterpValue *result) {
   if (strcmp(name, "mettle_string_concat") == 0 && arg_count == 2) {
     return ii_string_concat_call(machine, args, result);
+  }
+  {
+    int formatted =
+        ii_extern_format_runtime(machine, name, args, arg_count, result);
+    if (formatted != II_EXTERN_UNHANDLED) {
+      return formatted;
+    }
   }
   if (strcmp(name, "mettle_string_eq") == 0 && arg_count == 2) {
     const unsigned char *left_bytes = NULL, *right_bytes = NULL;

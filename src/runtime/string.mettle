@@ -274,6 +274,30 @@ export fn mettle_string_from_f64(bits: int64) -> string {
     return mettle_string_own(buf, at);
 }
 
+export fn mettle_string_compare(a: string, b: string) -> int32 {
+    var n: int64 = (int64)a.length;
+    if ((int64)b.length < n) {
+        n = (int64)b.length;
+    }
+    var i: int64 = 0;
+    while (i < n) {
+        if (a.chars[i] != b.chars[i]) {
+            if (a.chars[i] < b.chars[i]) {
+                return -1;
+            }
+            return 1;
+        }
+        i = i + 1;
+    }
+    if (a.length < b.length) {
+        return -1;
+    }
+    if (a.length > b.length) {
+        return 1;
+    }
+    return 0;
+}
+
 export fn mettle_string_eq(a: string, b: string) -> int32 {
     if (a.length != b.length) {
         return 0;
@@ -289,4 +313,633 @@ export fn mettle_string_eq(a: string, b: string) -> int32 {
     }
 
     return 1;
+}
+
+struct MtBig {
+    w: uint32*;
+    n: int64;
+    cap: int64;
+}
+
+fn mt_big_reserve(b: MtBig*, cap: int64) {
+    if (cap <= b->cap) {
+        return;
+    }
+    var grown: int64 = b->cap * 2;
+    if (grown < 8) {
+        grown = 8;
+    }
+    while (grown < cap) {
+        grown = grown * 2;
+    }
+    var w: uint32* = (uint32*)mettle_string_buffer(grown * 4);
+    var i: int64 = 0;
+    while (i < grown) {
+        if (i < b->cap) {
+            w[i] = b->w[i];
+        } else {
+            w[i] = (uint32)0;
+        }
+        i = i + 1;
+    }
+    if (b->cap > 0) {
+        free((rawptr)b->w);
+    }
+    b->w = w;
+    b->cap = grown;
+}
+
+fn mt_big_release(b: MtBig*) {
+    if (b->cap > 0) {
+        free((rawptr)b->w);
+    }
+    b->cap = 0;
+    b->n = 0;
+}
+
+fn mt_big_trim(b: MtBig*) {
+    while (b->n > 0 && b->w[b->n - 1] == (uint32)0) {
+        b->n = b->n - 1;
+    }
+}
+
+fn mt_big_set(b: MtBig*, v: uint64) {
+    mt_big_reserve(b, 2);
+    b->w[0] = (uint32)(v & (uint64)0xFFFFFFFF);
+    b->w[1] = (uint32)(v >> (uint64)32);
+    b->n = 2;
+    mt_big_trim(b);
+}
+
+fn mt_big_mul_add(b: MtBig*, m: uint64, a: uint64) {
+    var carry: uint64 = a;
+    var i: int64 = 0;
+    while (i < b->n) {
+        var t: uint64 = (uint64)b->w[i] * m + carry;
+        b->w[i] = (uint32)(t & (uint64)0xFFFFFFFF);
+        carry = t >> (uint64)32;
+        i = i + 1;
+    }
+    if (carry != (uint64)0) {
+        mt_big_reserve(b, b->n + 1);
+        b->w[b->n] = (uint32)carry;
+        b->n = b->n + 1;
+    }
+}
+
+fn mt_big_mul_pow10(b: MtBig*, e: int64) {
+    var left: int64 = e;
+    while (left >= 9) {
+        mt_big_mul_add(b, (uint64)1000000000, (uint64)0);
+        left = left - 9;
+    }
+    var m: uint64 = (uint64)1;
+    while (left > 0) {
+        m = m * (uint64)10;
+        left = left - 1;
+    }
+    if (m != (uint64)1) {
+        mt_big_mul_add(b, m, (uint64)0);
+    }
+}
+
+fn mt_big_bitlen(b: MtBig*) -> int64 {
+    if (b->n == 0) {
+        return 0;
+    }
+    var top: uint32 = b->w[b->n - 1];
+    var bits: int64 = 0;
+    while (top != (uint32)0) {
+        bits = bits + 1;
+        top = top >> (uint32)1;
+    }
+    return (b->n - 1) * 32 + bits;
+}
+
+fn mt_big_bit(b: MtBig*, i: int64) -> int64 {
+    var word: int64 = i / 32;
+    if (word >= b->n) {
+        return 0;
+    }
+    return (int64)((b->w[word] >> (uint32)(i % 32)) & (uint32)1);
+}
+
+fn mt_big_any_below(b: MtBig*, bits: int64) -> bool {
+    var whole: int64 = bits / 32;
+    var i: int64 = 0;
+    while (i < whole && i < b->n) {
+        if (b->w[i] != (uint32)0) {
+            return true;
+        }
+        i = i + 1;
+    }
+    var rest: int64 = bits % 32;
+    if (rest == 0 || whole >= b->n) {
+        return false;
+    }
+    var mask: uint32 = (uint32)(((uint64)1 << (uint64)rest) - (uint64)1);
+    return (b->w[whole] & mask) != (uint32)0;
+}
+
+fn mt_big_shl(b: MtBig*, bits: int64) {
+    if (b->n == 0 || bits == 0) {
+        return;
+    }
+    var words: int64 = bits / 32;
+    var rest: uint64 = (uint64)(bits % 32);
+    mt_big_reserve(b, b->n + words + 1);
+    b->w[b->n + words] = (uint32)0;
+    var i: int64 = b->n;
+    while (i > 0) {
+        i = i - 1;
+        var v: uint64 = (uint64)b->w[i] << rest;
+        b->w[i + words + 1] = b->w[i + words + 1] | (uint32)(v >> (uint64)32);
+        b->w[i + words] = (uint32)(v & (uint64)0xFFFFFFFF);
+    }
+    var z: int64 = 0;
+    while (z < words) {
+        b->w[z] = (uint32)0;
+        z = z + 1;
+    }
+    b->n = b->n + words + 1;
+    mt_big_trim(b);
+}
+
+fn mt_big_shr(b: MtBig*, bits: int64) {
+    var words: int64 = bits / 32;
+    var rest: uint64 = (uint64)(bits % 32);
+    if (words >= b->n) {
+        b->n = 0;
+        return;
+    }
+    var i: int64 = 0;
+    while (i + words < b->n) {
+        var v: uint64 = (uint64)b->w[i + words];
+        if (i + words + 1 < b->n) {
+            v = v | ((uint64)b->w[i + words + 1] << (uint64)32);
+        }
+        b->w[i] = (uint32)((v >> rest) & (uint64)0xFFFFFFFF);
+        i = i + 1;
+    }
+    b->n = b->n - words;
+    mt_big_trim(b);
+}
+
+fn mt_big_cmp(a: MtBig*, b: MtBig*) -> int64 {
+    if (a->n != b->n) {
+        if (a->n < b->n) {
+            return -1;
+        }
+        return 1;
+    }
+    var i: int64 = a->n;
+    while (i > 0) {
+        i = i - 1;
+        if (a->w[i] != b->w[i]) {
+            if (a->w[i] < b->w[i]) {
+                return -1;
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+fn mt_big_sub(a: MtBig*, b: MtBig*) {
+    var borrow: int64 = 0;
+    var i: int64 = 0;
+    while (i < a->n) {
+        var t: int64 = (int64)a->w[i] - borrow;
+        if (i < b->n) {
+            t = t - (int64)b->w[i];
+        }
+        borrow = 0;
+        if (t < 0) {
+            borrow = 1;
+            t = t + 4294967296;
+        }
+        a->w[i] = (uint32)t;
+        i = i + 1;
+    }
+    mt_big_trim(a);
+}
+
+fn mt_big_div_small(b: MtBig*, d: uint64) -> uint64 {
+    var rem: uint64 = (uint64)0;
+    var i: int64 = b->n;
+    while (i > 0) {
+        i = i - 1;
+        var cur: uint64 = (rem << (uint64)32) | (uint64)b->w[i];
+        b->w[i] = (uint32)(cur / d);
+        rem = cur % d;
+    }
+    mt_big_trim(b);
+    return rem;
+}
+
+fn mt_big_copy(to: MtBig*, from: MtBig*) {
+    mt_big_reserve(to, from->n + 1);
+    var i: int64 = 0;
+    while (i < from->n) {
+        to->w[i] = from->w[i];
+        i = i + 1;
+    }
+    to->n = from->n;
+}
+
+fn mt_text(chars: string) -> string {
+    var buf: uint8* = mettle_string_buffer((int64)chars.length + 1);
+    return mettle_string_own(buf, mettle_string_put_text(buf, 0, chars));
+}
+
+export fn mettle_string_from_f64_fixed(bits: int64, precision: int64) -> string {
+    var raw: uint64 = (uint64)bits;
+    var negative: bool = (raw >> (uint64)63) != (uint64)0;
+    var field: uint64 = (raw >> (uint64)52) & (uint64)0x7FF;
+    var fraction: uint64 = raw & (uint64)0xFFFFFFFFFFFFF;
+    if (field == (uint64)0x7FF) {
+        if (fraction != (uint64)0) {
+            return mt_text("nan");
+        }
+        if (negative) {
+            return mt_text("-inf");
+        }
+        return mt_text("inf");
+    }
+    var p: int64 = precision;
+    if (p < 0) {
+        p = 0;
+    }
+    var mantissa: uint64 = fraction;
+    var exponent: int64 = -1074;
+    if (field != (uint64)0) {
+        mantissa = fraction | ((uint64)1 << (uint64)52);
+        exponent = (int64)field - 1075;
+    }
+    var value: MtBig;
+    mt_big_set(&value, mantissa);
+    mt_big_mul_pow10(&value, p);
+    if (exponent >= 0) {
+        mt_big_shl(&value, exponent);
+    } else {
+        var shift: int64 = 0 - exponent;
+        var half: int64 = mt_big_bit(&value, shift - 1);
+        var sticky: bool = mt_big_any_below(&value, shift - 1);
+        mt_big_shr(&value, shift);
+        if (half != 0 && (sticky || mt_big_bit(&value, 0) != 0)) {
+            mt_big_mul_add(&value, (uint64)1, (uint64)1);
+        }
+    }
+    var cap: int64 = value.n * 10 + p + 16;
+    var rev: uint8* = mettle_string_buffer(cap);
+    var digits: int64 = 0;
+    while (value.n > 0) {
+        var chunk: uint64 = mt_big_div_small(&value, (uint64)1000000000);
+        var k: int64 = 0;
+        while (k < 9) {
+            rev[digits] = (uint8)(48 + (chunk % (uint64)10));
+            chunk = chunk / (uint64)10;
+            digits = digits + 1;
+            k = k + 1;
+        }
+    }
+    mt_big_release(&value);
+    while (digits > 1 && rev[digits - 1] == (uint8)48) {
+        digits = digits - 1;
+    }
+    if (digits == 0) {
+        rev[0] = (uint8)48;
+        digits = 1;
+    }
+    while (digits < p + 1) {
+        rev[digits] = (uint8)48;
+        digits = digits + 1;
+    }
+    var out: uint8* = mettle_string_buffer(digits + 3);
+    var at: int64 = 0;
+    if (negative) {
+        out[at] = (uint8)45;
+        at = at + 1;
+    }
+    var i: int64 = digits;
+    while (i > 0) {
+        i = i - 1;
+        if (p > 0 && i + 1 == p) {
+            out[at] = (uint8)46;
+            at = at + 1;
+        }
+        out[at] = rev[i];
+        at = at + 1;
+    }
+    free((rawptr)rev);
+    return mettle_string_own(out, at);
+}
+
+fn mt_lower(c: uint8) -> uint8 {
+    if (c >= (uint8)65 && c <= (uint8)90) {
+        return c + (uint8)32;
+    }
+    return c;
+}
+
+fn mt_word(text: string, from: int64, word: string) -> bool {
+    if ((int64)text.length - from != (int64)word.length) {
+        return false;
+    }
+    var i: int64 = 0;
+    while (i < (int64)word.length) {
+        if (mt_lower(text.chars[from + i]) != word.chars[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn mt_is_digit(c: uint8) -> bool {
+    return c >= (uint8)48 && c <= (uint8)57;
+}
+
+export fn mettle_string_parse_f64(text: string, out: int64*) -> int32 {
+    var length: int64 = (int64)text.length;
+    var i: int64 = 0;
+    var sign: uint64 = (uint64)0;
+    if (i < length && (text.chars[i] == (uint8)43 || text.chars[i] == (uint8)45)) {
+        if (text.chars[i] == (uint8)45) {
+            sign = (uint64)1 << (uint64)63;
+        }
+        i = i + 1;
+    }
+    var infinity: uint64 = (uint64)0x7FF << (uint64)52;
+    if (mt_word(text, i, "inf") || mt_word(text, i, "infinity")) {
+        *out = (int64)(sign | infinity);
+        return 0;
+    }
+    if (mt_word(text, i, "nan")) {
+        *out = (int64)0x7FF8000000000000;
+        return 0;
+    }
+    var num: MtBig;
+    var den: MtBig;
+    var step: MtBig;
+    var scale: int64 = 0;
+    var significant: int64 = 0;
+    var seen: bool = false;
+    while (i < length && mt_is_digit(text.chars[i])) {
+        seen = true;
+        if (num.n > 0 || text.chars[i] != (uint8)48) {
+            mt_big_mul_add(&num, (uint64)10, (uint64)(text.chars[i] - (uint8)48));
+            significant = significant + 1;
+        }
+        i = i + 1;
+    }
+    if (i < length && text.chars[i] == (uint8)46) {
+        i = i + 1;
+        while (i < length && mt_is_digit(text.chars[i])) {
+            seen = true;
+            if (num.n > 0 || text.chars[i] != (uint8)48) {
+                mt_big_mul_add(&num, (uint64)10, (uint64)(text.chars[i] - (uint8)48));
+                significant = significant + 1;
+            }
+            scale = scale - 1;
+            i = i + 1;
+        }
+    }
+    if (!seen) {
+        mt_big_release(&num);
+        return 1;
+    }
+    if (i < length && (text.chars[i] == (uint8)101 || text.chars[i] == (uint8)69)) {
+        i = i + 1;
+        var negative: bool = false;
+        if (i < length && (text.chars[i] == (uint8)43 || text.chars[i] == (uint8)45)) {
+            negative = text.chars[i] == (uint8)45;
+            i = i + 1;
+        }
+        if (i >= length || !mt_is_digit(text.chars[i])) {
+            mt_big_release(&num);
+            return 1;
+        }
+        var e: int64 = 0;
+        while (i < length && mt_is_digit(text.chars[i])) {
+            if (e < 1000000000) {
+                e = e * 10 + (int64)(text.chars[i] - (uint8)48);
+            }
+            i = i + 1;
+        }
+        if (negative) {
+            scale = scale - e;
+        } else {
+            scale = scale + e;
+        }
+    }
+    if (i != length) {
+        mt_big_release(&num);
+        return 1;
+    }
+    if (num.n == 0) {
+        *out = (int64)sign;
+        mt_big_release(&num);
+        return 0;
+    }
+    if (significant + scale > 310) {
+        *out = (int64)(sign | infinity);
+        mt_big_release(&num);
+        return 0;
+    }
+    if (significant + scale < -326) {
+        *out = (int64)sign;
+        mt_big_release(&num);
+        return 0;
+    }
+    mt_big_set(&den, (uint64)1);
+    if (scale >= 0) {
+        mt_big_mul_pow10(&num, scale);
+    } else {
+        mt_big_mul_pow10(&den, 0 - scale);
+    }
+    var shift: int64 = 55 - (mt_big_bitlen(&num) - mt_big_bitlen(&den));
+    if (shift > 0) {
+        mt_big_shl(&num, shift);
+    } else if (shift < 0) {
+        mt_big_shl(&den, 0 - shift);
+    }
+    mt_big_copy(&step, &den);
+    mt_big_shl(&step, 56);
+    var q: uint64 = (uint64)0;
+    var k: int64 = 56;
+    while (k >= 0) {
+        q = q << (uint64)1;
+        if (mt_big_cmp(&num, &step) >= 0) {
+            mt_big_sub(&num, &step);
+            q = q | (uint64)1;
+        }
+        mt_big_shr(&step, 1);
+        k = k - 1;
+    }
+    var sticky: bool = num.n > 0;
+    mt_big_release(&num);
+    mt_big_release(&den);
+    mt_big_release(&step);
+    var width: int64 = 0;
+    var t: uint64 = q;
+    while (t != (uint64)0) {
+        width = width + 1;
+        t = t >> (uint64)1;
+    }
+    var drop: int64 = width - 53;
+    var exponent: int64 = drop - shift;
+    if (exponent < -1074) {
+        drop = drop + (-1074 - exponent);
+        exponent = -1074;
+    }
+    var mantissa: uint64 = (uint64)0;
+    if (drop < 64) {
+        mantissa = q >> (uint64)drop;
+    }
+    var half: bool = false;
+    if (drop - 1 < 64) {
+        half = ((q >> (uint64)(drop - 1)) & (uint64)1) != (uint64)0;
+    }
+    var low: bool = q != (uint64)0;
+    if (drop - 1 < 64) {
+        low = (q & (((uint64)1 << (uint64)(drop - 1)) - (uint64)1)) != (uint64)0;
+    }
+    if (half && (low || sticky || (mantissa & (uint64)1) != (uint64)0)) {
+        mantissa = mantissa + (uint64)1;
+    }
+    if (mantissa == ((uint64)1 << (uint64)53)) {
+        mantissa = mantissa >> (uint64)1;
+        exponent = exponent + 1;
+    }
+    if (mantissa >= ((uint64)1 << (uint64)52)) {
+        var biased: int64 = exponent + 1075;
+        if (biased >= 2047) {
+            *out = (int64)(sign | infinity);
+            return 0;
+        }
+        *out = (int64)(sign | ((uint64)biased << (uint64)52) |
+                       (mantissa & (uint64)0xFFFFFFFFFFFFF));
+        return 0;
+    }
+    *out = (int64)(sign | mantissa);
+    return 0;
+}
+
+fn mt_integer_text(value: uint64, negative: bool, spec: int64) -> string {
+    var kind: int64 = (spec >> 36) & 7;
+    var base: uint64 = (uint64)10;
+    if (kind == 1 || kind == 2) {
+        base = (uint64)16;
+    } else if (kind == 3) {
+        base = (uint64)2;
+    } else if (kind == 4) {
+        base = (uint64)8;
+    }
+    var digits: uint8[72];
+    var n: int64 = 0;
+    var v: uint64 = value;
+    while (true) {
+        var d: uint64 = v % base;
+        if (d < (uint64)10) {
+            digits[n] = (uint8)(48 + d);
+        } else if (kind == 2) {
+            digits[n] = (uint8)(55 + d);
+        } else {
+            digits[n] = (uint8)(87 + d);
+        }
+        n = n + 1;
+        v = v / base;
+        if (v == (uint64)0) {
+            break;
+        }
+    }
+    var buf: uint8* = mettle_string_buffer(n + 2);
+    var at: int64 = 0;
+    if (negative) {
+        buf[0] = (uint8)45;
+        at = 1;
+    }
+    while (n > 0) {
+        n = n - 1;
+        buf[at] = digits[n];
+        at = at + 1;
+    }
+    return mettle_string_own(buf, at);
+}
+
+export fn mettle_string_from_int_base(value: int64, spec: int64) -> string {
+    if (value < 0) {
+        return mt_integer_text((uint64)0 - (uint64)value, true, spec);
+    }
+    return mt_integer_text((uint64)value, false, spec);
+}
+
+export fn mettle_string_from_uint_base(value: uint64, spec: int64) -> string {
+    return mt_integer_text(value, false, spec);
+}
+
+export fn mettle_string_from_padded(piece: string, spec: int64) -> string {
+    var width: int64 = spec & 0xFFFF;
+    var align: int64 = (spec >> 32) & 3;
+    var zero: int64 = (spec >> 34) & 1;
+    var numeric: int64 = (spec >> 48) & 1;
+    var fill: uint8 = (uint8)((spec >> 40) & 0xFF);
+    if (fill == (uint8)0) {
+        fill = (uint8)32;
+    }
+    var length: int64 = (int64)piece.length;
+    var total: int64 = length;
+    if (width > total) {
+        total = width;
+    }
+    var buf: uint8* = mettle_string_buffer(total + 1);
+    var pad: int64 = total - length;
+    var at: int64 = 0;
+    if (zero != 0 && numeric != 0 && align == 0) {
+        var sign: int64 = 0;
+        if (length > 0 && (piece.chars[0] == (uint8)45 || piece.chars[0] == (uint8)43)) {
+            sign = 1;
+            buf[0] = piece.chars[0];
+            at = 1;
+        }
+        var z: int64 = 0;
+        while (z < pad) {
+            buf[at] = (uint8)48;
+            at = at + 1;
+            z = z + 1;
+        }
+        var c: int64 = sign;
+        while (c < length) {
+            buf[at] = piece.chars[c];
+            at = at + 1;
+            c = c + 1;
+        }
+        return mettle_string_own(buf, at);
+    }
+    if (align == 0) {
+        if (numeric != 0) {
+            align = 2;
+        } else {
+            align = 1;
+        }
+    }
+    var before: int64 = 0;
+    if (align == 2) {
+        before = pad;
+    } else if (align == 3) {
+        before = pad / 2;
+    }
+    var j: int64 = 0;
+    while (j < before) {
+        buf[at] = fill;
+        at = at + 1;
+        j = j + 1;
+    }
+    at = mettle_string_put_text(buf, at, piece);
+    while (at < total) {
+        buf[at] = fill;
+        at = at + 1;
+    }
+    return mettle_string_own(buf, at);
 }

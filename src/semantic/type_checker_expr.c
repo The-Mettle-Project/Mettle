@@ -3552,6 +3552,51 @@ static Type *type_checker_interp_builtin(TypeChecker *checker,
   return NULL;
 }
 
+static Type *type_checker_interp_format_builtin(TypeChecker *checker,
+                                                CallExpression *call,
+                                                ASTNode *expression) {
+  if (call->argument_count != 2 || !call->arguments || !call->arguments[1] ||
+      call->arguments[1]->type != AST_NUMBER_LITERAL) {
+    type_checker_set_error_at_location(checker, expression->location,
+                                       "Malformed formatted interpolation");
+    return NULL;
+  }
+  CallExpression plain = *call;
+  plain.argument_count = 1;
+  Type *text = type_checker_interp_builtin(checker, &plain, expression);
+  if (!text) {
+    return NULL;
+  }
+  Type *value_type = call->arguments[0]->resolved_type
+                         ? call->arguments[0]->resolved_type
+                         : type_checker_infer_type(checker, call->arguments[0]);
+  while (value_type && value_type->refined_base) {
+    value_type = value_type->refined_base;
+  }
+  long long spec = ((NumberLiteral *)call->arguments[1]->data)->int_value;
+  int has_precision = ((spec >> 16) & 0xffff) != 0;
+  int kind = (int)((spec >> 36) & 7);
+  int is_float = value_type && type_checker_is_floating_type(value_type);
+  int is_integer = value_type && type_checker_is_integer_type(value_type) &&
+                   value_type->kind != TYPE_CHAR &&
+                   value_type->kind != TYPE_BOOL;
+  if (has_precision && !is_float) {
+    type_checker_set_error_at_location(
+        checker, call->arguments[0]->location,
+        "A precision such as '.2' applies to floats, and this value is '%s'",
+        value_type && value_type->name ? value_type->name : "?");
+    return NULL;
+  }
+  if (kind != 0 && !is_integer) {
+    type_checker_set_error_at_location(
+        checker, call->arguments[0]->location,
+        "The x, X, b and o formats apply to integers, and this value is '%s'",
+        value_type && value_type->name ? value_type->name : "?");
+    return NULL;
+  }
+  return text;
+}
+
 static Type *type_checker_float_bits_builtin(TypeChecker *checker,
                                              ASTNode *expression,
                                              CallExpression *call,
@@ -3727,6 +3772,9 @@ static Type *type_checker_infer_named_builtin(TypeChecker *checker,
 
   if (strcmp(call->function_name, "__mtl_interp") == 0) {
     return type_checker_interp_builtin(checker, call, expression);
+  }
+  if (strcmp(call->function_name, "__mtl_interp_fmt") == 0) {
+    return type_checker_interp_format_builtin(checker, call, expression);
   }
 
   if (!call->object && strncmp(call->function_name, "__mtl_", 6) == 0) {
@@ -5525,17 +5573,10 @@ static Type *type_checker_comparison_result(TypeChecker *checker,
                                             const char *op, int is_equality,
                                             BinaryExpression *binop,
                                             Type *left_type, Type *right_type) {
+  (void)is_equality;
   type_checker_warn_mixed_sign_compare(checker, location, op, binop->left,
                                        left_type, binop->right, right_type);
 
-  if (left_type->kind == TYPE_STRING && !is_equality) {
-    type_checker_set_error_at_location(
-        checker, location,
-        "Strings have == and != but no '%s': order them with str_compare "
-        "from std/conv",
-        op);
-    return NULL;
-  }
   if (left_type->kind == TYPE_STRUCT || left_type->kind == TYPE_ARRAY ||
       left_type->kind == TYPE_TAGGED_ENUM || left_type->kind == TYPE_SLICE) {
     type_checker_set_error_at_location(
@@ -5669,6 +5710,18 @@ static int binary_operand_types(TypeChecker *checker, BinaryExpression *binop,
   *right_type = type_checker_infer_type(checker, binop->right);
   if (!*left_type || !*right_type) {
     return 0;
+  }
+  const char *op = binop->operator ? binop->operator : "";
+  if (strcmp(op, "+") == 0 || strcmp(op, "==") == 0 ||
+      strcmp(op, "!=") == 0 || strcmp(op, "<") == 0 ||
+      strcmp(op, "<=") == 0 || strcmp(op, ">") == 0 ||
+      strcmp(op, ">=") == 0) {
+    if (type_checker_string_view_of(checker, *left_type, binop->left, 1)) {
+      *left_type = checker->builtin_string;
+    }
+    if (type_checker_string_view_of(checker, *right_type, binop->right, 1)) {
+      *right_type = checker->builtin_string;
+    }
   }
   if (type_checker_reject_comptime_escape(checker, binop->left->location,
                                           *left_type) ||

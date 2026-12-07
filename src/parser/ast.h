@@ -691,6 +691,7 @@ enum {
 ASTNode *ast_create_impl_declaration(const char *trait_name,
                                      const char *for_type_name,
                                      SourceLocation location);
+void ast_interp_spec_text(long long packed, char *out, size_t size);
 ASTNode *ast_create_call_expression(const char *function_name,
                                     ASTNode **arguments, size_t argument_count,
                                     SourceLocation location);

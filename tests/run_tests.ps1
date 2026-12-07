@@ -4618,7 +4618,19 @@ foreach ($leakCase in @(
     @{ Name = "method_writes_this_release"; Path = "tests/test_method_writes_this.mettle"; Flags = @("--release"); Code = 0; Lines = @(
         "9 2 10 5 3") },
     @{ Name = "method_bump_counts"; Path = "tests/warn_copy_write.mettle"; Flags = @(); Code = 0; Lines = @(
-        "2") })) {
+        "2") },
+    @{ Name = "float_text_exact"; Path = "tests/test_float_text.mettle"; Flags = @("--release"); Code = 0; Lines = @(
+        "checked 7570 cases, 0 wrong") },
+    @{ Name = "format_sort_iter"; Path = "tests/test_format_sort_iter.mettle"; Flags = @(); Code = 0; Lines = @(
+        "[3.14] [     3.142] [3.1       ] [00000042] [-ff] [-00000FF]",
+        "[ada   ] [   ada] [**ada**] [101010] [52] [2] [4] [0.12]",
+        "[1000000000000000000000.0] [-0.00] [0.33333333333333331483]",
+        "1 3 3 5 7 9", "9 1", "apple pear", "fig banana", "parsed 0.002500",
+        "-1.0 2.67 true", "total 3 true true",
+        "leaks: none, every block was freed") },
+    @{ Name = "format_sort_iter_release"; Path = "tests/test_format_sort_iter.mettle"; Flags = @("--release"); Code = 0; Lines = @(
+        "[ada   ] [   ada] [**ada**] [101010] [52] [2] [4] [0.12]", "fig banana",
+        "leaks: none, every block was freed") })) {
   $total++
   try {
     if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
@@ -4674,6 +4686,8 @@ try {
   if ($left.Count -ne 2) { throw "check left files: $($left -join ', ')" }
   if (($afterBuild | Where-Object { $_ -notin @("warn.mettle", "bad.mettle", "warn.exe") }).Count -ne 0) { throw "build left: $($afterBuild -join ', ') $buildOut" }
   if ($afterKeep -notcontains "kept$($script:ObjExt)") { throw "--emit-obj dropped the object: $($afterKeep -join ', ') $keepOut" }
+  $interpOut = & $CompilerPath test tests/test_format_interp.mettle 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0 -or $interpOut -notmatch "1 passed") { throw "interpreter formats: $interpOut" }
   $copyOut = @(& $CompilerPath check --error-format=short tests/warn_copy_write.mettle 2>&1 | ForEach-Object { "$_" })
   if ($copyOut -notcontains "tests/warn_copy_write.mettle:14:4: warning[M0130]: this write changes 'c', the function's own copy of the caller's Counter, and nothing reads it afterwards") { throw "no M0130 in: $($copyOut -join ' | ')" }
   if (@($copyOut | Where-Object { $_ -match "M0130" }).Count -ne 1) { throw "M0130 more than once: $($copyOut -join ' | ')" }

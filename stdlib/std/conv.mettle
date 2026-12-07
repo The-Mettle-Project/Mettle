@@ -265,6 +265,32 @@ export fn str_to_i64_or(s: string, fallback: int64) -> int64 {
   }
 }
 
+extern fn conv_parse_f64(text: string, out: int64*) -> int32 = "mettle_string_parse_f64";
+extern fn conv_f64_fixed(bits: int64, precision: int64) -> string = "mettle_string_from_f64_fixed";
+
+export fn str_to_f64(s: string) -> Result<float64, string> {
+  if (s.length == 0) { return Err("empty"); }
+  var bits: int64 = 0;
+  if (conv_parse_f64(s, &bits) != 0) {
+    return Err("not a decimal number: write digits, an optional point and fraction, and an optional exponent such as 1.5e-3");
+  }
+  var value: float64* = (float64*)&bits;
+  return Ok(*value);
+}
+
+export fn str_to_f64_or(s: string, fallback: float64) -> float64 {
+  match (str_to_f64(s)) {
+    case Ok(v): { return v; }
+    case Err(why): { return fallback; }
+  }
+}
+
+export fn f64_to_str(value: float64, decimals: int32) -> string {
+  var copy: float64 = value;
+  var bits: int64* = (int64*)&copy;
+  return conv_f64_fixed(*bits, (int64)decimals);
+}
+
 export fn i64_to_str(n: int64, buf: uint8*, buf_len: int64) -> string {
   var out: string;
   out.chars = buf;

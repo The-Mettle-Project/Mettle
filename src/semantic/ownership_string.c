@@ -47,13 +47,17 @@ int own_is_interp_call(const ASTNode *node) {
                                    ? (const CallExpression *)node->data
                                    : NULL;
   return call && call->function_name && !call->object &&
-         strcmp(call->function_name, "__mtl_interp") == 0;
+         (strcmp(call->function_name, "__mtl_interp") == 0 ||
+          strcmp(call->function_name, "__mtl_interp_fmt") == 0);
 }
 
 static int own_call_string_owned(TypeChecker *checker, CallExpression *call) {
   if (!call || !call->function_name || call->object ||
       call->is_indirect_call) {
     return 0;
+  }
+  if (strcmp(call->function_name, "__mtl_interp_fmt") == 0) {
+    return 1;
   }
   if (strcmp(call->function_name, "__mtl_interp") == 0) {
     return call->argument_count == 1 && call->arguments &&

@@ -116,7 +116,8 @@ static LeakKind leak_classify(const IRInstruction *insn) {
     return LEAK_STRING_FREE;
   }
   if (strcmp(name, "mettle_string_concat") == 0 ||
-      strncmp(name, "mettle_string_from_", 19) == 0) {
+      (strncmp(name, "mettle_string_from_", 19) == 0 &&
+       strcmp(name, "mettle_string_from_bool") != 0)) {
     return LEAK_STRING;
   }
   return LEAK_NONE;

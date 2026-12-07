@@ -244,9 +244,18 @@ static size_t own_interp_print(const ASTNode *node, char *out, size_t size,
     }
     return used;
   }
+  const CallExpression *call = (const CallExpression *)node->data;
   used = own_append(out, size, used, "{");
-  used = own_place_print(((const CallExpression *)node->data)->arguments[0],
-                         out, size, used);
+  used = own_place_print(call->arguments[0], out, size, used);
+  if (call->argument_count == 2 && call->arguments[1] &&
+      call->arguments[1]->type == AST_NUMBER_LITERAL) {
+    char spec[64];
+    ast_interp_spec_text(
+        ((const NumberLiteral *)call->arguments[1]->data)->int_value, spec,
+        sizeof(spec));
+    used = own_append(out, size, used, ":");
+    used = own_append(out, size, used, spec);
+  }
   return own_append(out, size, used, "}");
 }
 
