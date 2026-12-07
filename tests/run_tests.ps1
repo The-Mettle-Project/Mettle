@@ -4774,10 +4774,44 @@ function Invoke-QemuBoot {
   return ""
 }
 
+foreach ($alignMode in @(@(), @("--release"))) {
+  $total++
+  $alignName = "align_global$(($alignMode -join '') -replace '-','_')"
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+    $alignExe = Join-Path $tmpDir "$alignName.exe"
+    $buildOut = & $CompilerPath --build @alignMode "tests/test_align_global.mettle" -o $alignExe 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "build failed: $buildOut" }
+    & $alignExe | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "misaligned, bit mask $LASTEXITCODE" }
+    Write-CaseResult -Name $alignName -Passed $true
+  }
+  catch {
+    $failed++
+    Write-CaseResult -Name $alignName -Passed $false -Reason $_.Exception.Message
+  }
+}
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $alignOut = & $CompilerPath check tests/err_align_not_power_of_two.mettle 2>&1 | ForEach-Object { "$_" } | Out-String
+  if ($LASTEXITCODE -eq 0) { throw "accepted: $alignOut" }
+  if ($alignOut -notmatch "takes one power of two") { throw "no rule in: $alignOut" }
+  $baseOut = & $CompilerPath tests/test_kernel_multiboot.mettle --target x86_64-none --image-base 0x100800 --emit-flat (Join-Path $tmpDir "align_base.bin") 2>&1 | ForEach-Object { "$_" } | Out-String
+  if ($LASTEXITCODE -eq 0) { throw "a misaligned base was accepted" }
+  if ($baseOut -notmatch "move --image-base to a multiple of 4096") { throw "no fix in: $baseOut" }
+  Write-CaseResult -Name "align_refusals" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "align_refusals" -Passed $false -Reason $_.Exception.Message
+}
+
 $kernelCases = @(
   @{ Name = "kernel_multiboot_x86_64"; Source = "tests/test_kernel_multiboot.mettle"; Target = "x86_64-none"; Emit = "--emit-flat"; Base = "0x100000"; File = "kernel_mb.bin"; Qemu = "qemu-system-x86_64"; Expect = @("mettle multiboot kernel", "usable MiB 255", "float ok", "apic reachable") },
   @{ Name = "kernel_elf_aarch64"; Source = "tests/test_kernel_aarch64.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_a64.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 kernel", "data and bss ok") },
   @{ Name = "kernel_flat_aarch64"; Source = "tests/test_kernel_aarch64.mettle"; Target = "aarch64-none"; Emit = "--emit-flat"; Base = "0x40080000"; File = "kernel_a64.bin"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 kernel", "data and bss ok") },
+  @{ Name = "kernel_interrupts_aarch64"; Source = "tests/test_kernel_aarch64_interrupts.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_irq.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 interrupts", "page aligned", "exception handled", "timer interrupt handled") },
   @{ Name = "uefi_app_x86_64"; Source = "tests/test_uefi_app.mettle"; Target = "x86_64-uefi"; Emit = "--emit-efi"; Base = $null; File = "BOOTX64.EFI"; Qemu = "qemu-system-x86_64"; Expect = @("mettle uefi", "memory map ok", "acpi found", "pages at 0x") },
   @{ Name = "uefi_app_aarch64"; Source = "tests/test_uefi_app.mettle"; Target = "aarch64-uefi"; Emit = "--emit-efi"; Base = $null; File = "BOOTAA64.EFI"; Qemu = "qemu-system-aarch64"; Expect = @("mettle uefi", "memory map ok", "acpi found", "pages at 0x") }
 )

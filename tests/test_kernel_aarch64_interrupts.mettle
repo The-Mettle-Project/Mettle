@@ -1,0 +1,144 @@
+struct ExceptionFrame {
+  x: uint64[19];
+  fp: uint64;
+  lr: uint64;
+  elr: uint64;
+  spsr: uint64;
+}
+
+var stack: uint64[4096];
+@align(4096) var page: uint8[4096];
+var ticks: volatile int64 = 0;
+var calls: volatile int64 = 0;
+var last_argument: volatile uint64 = 0;
+
+@naked fn _start() {
+    asm {
+        adrp x9, stack
+        add x9, x9, :lo12:stack
+        add x9, x9, #8, lsl #12
+        mov sp, x9
+        adrp x9, vectors
+        add x9, x9, :lo12:vectors
+        msr vbar_el1, x9
+        isb
+        bl kernel_main
+    park:
+        wfe
+        b park
+    }
+}
+
+@align(2048) @naked fn vectors() {
+    asm {
+        b on_unexpected
+        .balign 128
+        b on_unexpected
+        .balign 128
+        b on_unexpected
+        .balign 128
+        b on_unexpected
+        .balign 128
+        b on_call
+        .balign 128
+        b on_irq
+        .balign 128
+        b on_unexpected
+        .balign 128
+        b on_unexpected
+        .balign 128
+        b on_unexpected
+        .balign 128
+        b on_unexpected
+        .balign 128
+        b on_unexpected
+        .balign 128
+        b on_unexpected
+        .balign 128
+        b on_unexpected
+        .balign 128
+        b on_unexpected
+        .balign 128
+        b on_unexpected
+        .balign 128
+        b on_unexpected
+    }
+}
+
+fn putc(c: uint8) {
+  var uart: volatile uint32* = (volatile uint32*)0x09000000;
+  *uart = (uint32)c;
+}
+
+fn puts(s: string) {
+  for c in s { putc(c); }
+}
+
+fn power_off() {
+  asm {
+    movz x0, #0x0008
+    movk x0, #0x8400, lsl #16
+    hvc #0
+  }
+}
+
+@interrupt fn on_unexpected() {
+  puts("unexpected exception\n");
+  power_off();
+}
+
+@interrupt fn on_call(frame: ExceptionFrame*) {
+  calls = calls + 1;
+  last_argument = frame.x[0];
+  frame.x[0] = frame.x[0] * 2;
+}
+
+@interrupt fn on_irq() {
+  var gicc: volatile uint32* = (volatile uint32*)0x08010000;
+  var id: uint32 = gicc[3];
+  asm {
+    mov x9, #2
+    msr cntp_ctl_el0, x9
+  }
+  ticks = ticks + 1;
+  gicc[4] = id;
+}
+
+fn system_call(value: uint64) -> uint64 {
+  var result: uint64 = 0;
+  asm {
+    ldr x0, {value}
+    svc #0
+    str x0, {result}
+  }
+  return result;
+}
+
+fn start_timer() {
+  var gicd: volatile uint32* = (volatile uint32*)0x08000000;
+  var gicc: volatile uint32* = (volatile uint32*)0x08010000;
+  gicd[0] = 1;
+  gicd[64] = (uint32)1 << 30;
+  gicc[1] = 0xFF;
+  gicc[0] = 1;
+  asm {
+    mov x9, #1000
+    msr cntp_tval_el0, x9
+    mov x9, #1
+    msr cntp_ctl_el0, x9
+    msr daifclr, #2
+  }
+}
+
+fn kernel_main() {
+  puts("mettle aarch64 interrupts\n");
+  if (((uint64)&page[0] & 4095) == 0) { puts("page aligned\n"); }
+  if (system_call(21) == 42 && calls == 1 && last_argument == 21) {
+    puts("exception handled\n");
+  }
+  start_timer();
+  var spins: int64 = 0;
+  while (ticks == 0 && spins < 100000000) { spins = spins + 1; }
+  if (ticks == 1) { puts("timer interrupt handled\n"); }
+  power_off();
+}

@@ -875,6 +875,16 @@ static int binary_emitter_write_coff_object_file(BinaryEmitter *emitter,
       characteristics =
           binary_emitter_default_section_characteristics(section->kind);
     }
+    uint32_t declared = (characteristics >> 20) & 0xFu;
+    uint32_t wanted = 0;
+    while (((size_t)1 << wanted) < section->alignment && wanted < 13u) {
+      wanted++;
+    }
+    if (section->alignment > 16u && section->alignment <= 8192u &&
+        wanted + 1u > declared) {
+      characteristics =
+          (characteristics & ~0x00F00000u) | ((wanted + 1u) << 20);
+    }
     uint16_t reloc_count_field = (uint16_t)section_reloc_counts[i];
     if (section_reloc_counts[i] >= 0xFFFFu) {
       reloc_count_field = 0xFFFFu;

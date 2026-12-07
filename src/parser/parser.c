@@ -1124,6 +1124,7 @@ typedef struct {
   int is_explicit;
   int simd_mode;
   int unroll_factor;
+  unsigned long long alignment;
   int uniform_mode;
   int conflict_free_mode;
   int parallel_mode;
@@ -1271,6 +1272,37 @@ static int parser_parse_unroll_decorator(Parser *parser,
   return 1;
 }
 
+static int parser_parse_align_decorator(Parser *parser,
+                                        ParsedDecorators *out) {
+  static const char *const usage =
+      "'@align(N)' takes one power of two up to 2097152, the number of "
+      "bytes the address is a multiple of";
+  char *end = NULL;
+  unsigned long long alignment;
+  if (out->alignment) {
+    parser_set_error(parser, "Duplicate '@align' decorator");
+    return 0;
+  }
+  parser_advance(parser);
+  if (!parser_expect(parser, TOKEN_LPAREN)) {
+    parser_set_error(parser, usage);
+    return 0;
+  }
+  if (parser->current_token.type != TOKEN_NUMBER) {
+    parser_set_error(parser, usage);
+    return 0;
+  }
+  alignment = strtoull(parser->current_token.value, &end, 0);
+  if (!alignment || (end && *end) || (alignment & (alignment - 1)) ||
+      alignment > 0x200000ull) {
+    parser_set_error(parser, usage);
+    return 0;
+  }
+  out->alignment = alignment;
+  parser_advance(parser);
+  return parser_expect(parser, TOKEN_RPAREN);
+}
+
 static int parser_parse_one_decorator(Parser *parser,
                                       ParsedDecorators *out) {
   parser_advance(parser);
@@ -1341,6 +1373,10 @@ static int parser_parse_one_decorator(Parser *parser,
     out->parallel_mode = 1;
   } else if (strcmp(name, "unroll") == 0) {
     if (!parser_parse_unroll_decorator(parser, out)) {
+      return 0;
+    }
+  } else if (strcmp(name, "align") == 0) {
+    if (!parser_parse_align_decorator(parser, out)) {
       return 0;
     }
   } else if (strcmp(name, "pass") == 0 || strcmp(name, "regalloc") == 0) {
@@ -1415,6 +1451,7 @@ static int parser_parse_decorator_chain(Parser *parser, ParsedDecorators *out) {
   out->is_explicit = 0;
   out->simd_mode = SIMD_ATTR_NONE;
   out->unroll_factor = 0;
+  out->alignment = 0;
   out->uniform_mode = 0;
   out->conflict_free_mode = 0;
   out->parallel_mode = 0;
@@ -1489,7 +1526,7 @@ static ASTNode *parser_parse_decorated_declaration(Parser *parser) {
   if (!decl)
     return NULL;
   int only_library_decorators =
-      decos.meta_count > 0 && !decos.is_noreturn &&
+      decos.meta_count > 0 && !decos.is_noreturn && !decos.alignment &&
       !parser_has_function_decorator(&decos) &&
       decos.meta_role == META_ROLE_NONE;
   if (only_library_decorators && decl->type == AST_STRUCT_DECLARATION) {
@@ -1504,10 +1541,26 @@ static ASTNode *parser_parse_decorated_declaration(Parser *parser) {
     td->meta_decorator_count = decos.meta_count;
     return decl;
   }
+  if (decos.alignment && decl->type == AST_VAR_DECLARATION &&
+      decos.meta_count == 0 && !decos.is_noreturn &&
+      !parser_has_function_decorator(&decos) &&
+      decos.meta_role == META_ROLE_NONE) {
+    VarDeclaration *vd = (VarDeclaration *)decl->data;
+    if (vd->is_extern) {
+      parser_set_error(parser,
+                       "'@align' places a variable, and an extern variable "
+                       "is placed by the module that defines it");
+      ast_destroy_node(decl);
+      return NULL;
+    }
+    vd->alignment = decos.alignment;
+    return decl;
+  }
   if (decl->type != AST_FUNCTION_DECLARATION) {
     parser_set_error(parser,
                      "Decorators (@inline/@noinline/@pure/@simd) may only "
-                     "precede a function declaration");
+                     "precede a function declaration; '@align(N)' may "
+                     "precede a global variable");
     ast_destroy_node(decl);
     return NULL;
   }
@@ -1542,6 +1595,7 @@ static ASTNode *parser_parse_decorated_declaration(Parser *parser) {
   fd->is_swappable = decos.is_swappable;
   fd->is_naked = decos.is_naked;
   fd->is_interrupt = decos.is_interrupt;
+  fd->alignment = decos.alignment;
   fd->is_rule = decos.is_rule;
   fd->is_explicit = decos.is_explicit;
   fd->simd_mode = decos.simd_mode;

@@ -38,7 +38,7 @@ export struct MultibootRegion {
   kind: uint32;
 }
 
-export var multiboot_tables: uint8[28672];
+@align(4096) export var multiboot_tables: uint8[24576];
 export var multiboot_stack: uint8[65536];
 
 export fn multiboot_region_count(info: MultibootInfo*) -> int64 {
@@ -106,8 +106,6 @@ export fn multiboot_region(info: MultibootInfo*, index: int64) -> MultibootRegio
         mov edi, eax
         mov esi, ebx
         mov edx, multiboot_tables
-        add edx, 4095
-        and edx, 0xFFFFF000
         mov ecx, 6144
         xor eax, eax
     mb_clear:

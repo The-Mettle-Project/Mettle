@@ -1,0 +1,2 @@
+@align(3) var bad: int64 = 0;
+fn main() -> int32 { return 0; }

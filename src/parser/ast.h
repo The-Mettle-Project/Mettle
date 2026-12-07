@@ -152,6 +152,7 @@ typedef struct {
   char *capture_type;
   AstAddressSpace address_space;
   ASTNode *composed_name;
+  unsigned long long alignment;
 } VarDeclaration;
 
 typedef struct {
@@ -193,6 +194,7 @@ typedef struct {
   int is_swappable;
   int is_naked;
   int is_interrupt;
+  unsigned long long alignment;
   int is_rule;
   char *numerics_contract;
   int rewrite_role;

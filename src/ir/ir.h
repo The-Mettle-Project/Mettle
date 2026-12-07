@@ -367,6 +367,7 @@ typedef struct {
   int is_swappable;
   int is_naked;
   int is_interrupt;
+  unsigned long long alignment;
   int is_rule;
   const char **effects_with;
   size_t effects_with_count;
@@ -450,6 +451,7 @@ typedef struct {
   int is_immutable;
   int is_exported;
   int is_volatile;
+  unsigned long long alignment;
   MtlcType *return_type;
   MtlcType **param_types;
   size_t param_count;

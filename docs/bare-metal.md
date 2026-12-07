@@ -282,6 +282,63 @@ accepts, and the exit returns through `iret` at the mode's own width. Real
 mode pushes no error code, so a 16-bit handler takes no parameters or the
 frame pointer alone, and asking for the error code is a compile error.
 
+On AArch64 the entry saves `x0` to `x18`, `x29`, `x30`, `ELR_EL1` and
+`SPSR_EL1` in 192 bytes of stack, runs the body, restores them and returns
+with `eret`. A handler takes no parameter, or one pointer to the saved
+registers:
+
+```mettle
+struct ExceptionFrame {
+  x: uint64[19];
+  fp: uint64;
+  lr: uint64;
+  elr: uint64;
+  spsr: uint64;
+}
+
+@interrupt fn on_call(frame: ExceptionFrame*) {
+  frame.x[0] = frame.x[0] * 2;
+}
+```
+
+A write to the frame changes what the interrupted code gets back, which is
+how a system call returns its result. The floating-point registers are not
+saved, so a handler does no float arithmetic. The vector table is a `@naked`
+function on a 2 KiB boundary whose sixteen entries, 128 bytes apart, branch to
+the handlers:
+
+```mettle
+@align(2048) @naked fn vectors() {
+    asm {
+        b on_fault
+        .balign 128
+        b on_fault
+        .balign 128
+        ...
+    }
+}
+```
+
+`msr vbar_el1` takes its address.
+[`tests/test_kernel_aarch64_interrupts.mettle`](../tests/test_kernel_aarch64_interrupts.mettle)
+is a whole kernel that handles an `svc` and a timer interrupt.
+
+## `@align`
+
+`@align(N)` before a global variable or a function puts its address on a
+multiple of `N` bytes, where `N` is a power of two up to 2 MiB:
+
+```mettle
+@align(4096) var page_table: uint64[512];
+@align(64) var counter: int64 = 0;
+@align(2048) @naked fn vectors() { ... }
+```
+
+In an image the base has to be a multiple of the largest alignment, and one
+that is not is a compile error naming the multiple. A UEFI application aligns
+to 4096 at most, because the firmware places it on a page. A Windows program
+aligns to 8192 at most.
+
 ## Cross-compilation
 
 `--target <triple>` compiles for a machine that is not this one. It picks the

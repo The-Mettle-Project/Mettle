@@ -349,6 +349,7 @@ A decorator sits before a declaration and asks the compiler for something.
 | `@naked` | No prologue, no frame, no epilogue; the body is `asm` only |
 | `@explicit` | The compiler inserts no drops here; each one missing is an error `--fix` can write, see [Ownership](ownership.md) |
 | `@interrupt` | Entered by the CPU; the compiler emits the save/restore and the interrupt return |
+| `@align(N)` | The function's address, or a global variable's, is a multiple of `N` bytes ([Bare metal](bare-metal.md#align)) |
 
 ```mettle
 @inline fn hot(x: int32) -> int32 { return x * 3; }

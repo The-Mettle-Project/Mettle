@@ -165,7 +165,11 @@ static size_t binary_function_text_section(
   return binary_emitter_get_or_create_section(emitter, text_name,
                                               BINARY_SECTION_TEXT,
                                               characteristics,
-                                              BINARY_TEXT_SECTION_ALIGNMENT);
+                                              granular &&
+                                                      ir_function->alignment >
+                                                          BINARY_TEXT_SECTION_ALIGNMENT
+                                                  ? (size_t)ir_function->alignment
+                                                  : BINARY_TEXT_SECTION_ALIGNMENT);
 }
 
 static BinarySymbolBinding binary_function_symbol_binding(
@@ -299,6 +303,15 @@ static int binary_append_function(CodeGenerator *generator,
 
   if (!emitter) {
     code_generator_set_error(generator, "Binary emitter is not initialized");
+    return 0;
+  }
+  if (ir_function->alignment > 8192u &&
+      emitter->target_format == BINARY_TARGET_FORMAT_COFF_WIN64) {
+    generator->has_user_error = 1;
+    code_generator_set_error(generator,
+                             "'%s' is aligned to %llu bytes, and a Windows "
+                             "object aligns a function to 8192 at most",
+                             ir_function->name, ir_function->alignment);
     return 0;
   }
   text_section = binary_function_text_section(emitter, ir_function, context);

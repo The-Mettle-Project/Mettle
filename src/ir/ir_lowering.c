@@ -452,6 +452,7 @@ IRFunction *ir_lower_function(IRLoweringContext *context,
   function->is_swappable = function_data->is_swappable;
   function->is_naked = function_data->is_naked;
   function->is_interrupt = function_data->is_interrupt;
+  function->alignment = function_data->alignment;
   function->is_exported = function_data->is_exported;
   function->is_noinline = function_data->is_noinline ||
                           function_data->is_swappable ||

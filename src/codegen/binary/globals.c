@@ -415,6 +415,16 @@ int code_generator_emit_binary_global_variable(CodeGenerator *generator,
         sym->name);
     return 0;
   }
+  if (sym->alignment > 8192u &&
+      emitter->target_format == BINARY_TARGET_FORMAT_COFF_WIN64) {
+    generator->has_user_error = 1;
+    code_generator_set_error(
+        generator,
+        "'%s' is aligned to %llu bytes, and a Windows object aligns a "
+        "variable to 8192 at most",
+        sym->name, sym->alignment);
+    return 0;
+  }
 
   link_name = sym->link_name ? sym->link_name : sym->name;
   if (link_name[0] == '\0') {
@@ -441,6 +451,9 @@ int code_generator_emit_binary_global_variable(CodeGenerator *generator,
       type->kind == MTLC_TYPE_TAGGED_ENUM) {
     size_t aggregate_size = global_aggregate_storage(type, sym);
     size_t aggregate_alignment = type->alignment ? type->alignment : 8;
+    if (sym->alignment > aggregate_alignment) {
+      aggregate_alignment = (size_t)sym->alignment;
+    }
     size_t aggregate_section = 0;
     size_t aggregate_offset = 0;
 
@@ -623,6 +636,9 @@ int code_generator_emit_binary_global_variable(CodeGenerator *generator,
   alignment = type->alignment ? type->alignment : (size_t)size;
   if (alignment == 0) {
     alignment = 1;
+  }
+  if (sym->alignment > alignment) {
+    alignment = (size_t)sym->alignment;
   }
 
   section_index = binary_emitter_get_or_create_section(

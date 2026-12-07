@@ -1,0 +1,19 @@
+var before: uint8 = 1;
+@align(4096) var page: uint8[4096];
+@align(64) var line: int64 = 7;
+@align(256) var table: uint32[4] = [1, 2, 3, 4];
+
+@align(64) fn aligned_function() -> int64 {
+  return 5;
+}
+
+fn main() -> int32 {
+  var failures: int32 = 0;
+  if (((uint64)&page[0] & 4095) != 0) { failures = failures + 1; }
+  if (((uint64)&line & 63) != 0) { failures = failures + 2; }
+  if (((uint64)&table[0] & 255) != 0) { failures = failures + 4; }
+  var f: fn() -> int64 = aligned_function;
+  if (((uint64)f & 63) != 0) { failures = failures + 8; }
+  if (line + (int64)table[2] + f() + (int64)before != 16) { failures = failures + 16; }
+  return failures;
+}

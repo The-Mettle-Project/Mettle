@@ -967,6 +967,7 @@ static void populate_variable_symbol(IRProgram *program, TypeChecker *tc,
     }
     entry.type = mtlc_type_from_frontend(vtype);
     entry.is_volatile = vtype && vtype->is_volatile ? 1 : 0;
+    entry.alignment = vd->alignment;
     if (!vd->is_extern && vd->initializer) {
       if (vd->initializer->type == AST_AGGREGATE_LITERAL) {
         aggregate_relocs =

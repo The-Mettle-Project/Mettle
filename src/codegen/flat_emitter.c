@@ -88,6 +88,36 @@ static int flat_section_rank(const BinarySection *section) {
   }
 }
 
+static int flat_base_fits_alignment(const BinaryEmitter *emitter,
+                                    uint64_t base, uint64_t most, char *error,
+                                    size_t error_size) {
+  size_t i;
+  for (i = 0; i < emitter->section_count; i++) {
+    const BinarySection *section =
+        binary_emitter_get_section_const(emitter, i);
+    if (!flat_section_is_loadable(section) || section->alignment <= 1) {
+      continue;
+    }
+    if (most && section->alignment > most) {
+      flat_fail(error, error_size,
+                "a variable is aligned to %zu bytes, and the firmware places "
+                "this image on a %llu byte boundary; lower the '@align'",
+                section->alignment, (unsigned long long)most);
+      return 0;
+    }
+    if (base % section->alignment) {
+      flat_fail(error, error_size,
+                "a variable is aligned to %zu bytes, which the image base "
+                "0x%llx is not a multiple of; move --image-base to a multiple "
+                "of %zu",
+                section->alignment, (unsigned long long)base,
+                section->alignment);
+      return 0;
+    }
+  }
+  return 1;
+}
+
 static const BinarySymbol *flat_find_symbol(const BinaryEmitter *emitter,
                                             const char *name) {
   size_t i;
@@ -514,7 +544,8 @@ static int flat_plan_legacy(BinaryEmitter *emitter, uint64_t image_base,
   size_t entry_section = (size_t)-1;
   size_t i;
   if (!flat_entry_section(emitter, entry_symbol, &entry_section, error,
-                          error_size)) {
+                          error_size) ||
+      !flat_base_fits_alignment(emitter, image_base, 0, error, error_size)) {
     return 0;
   }
   plan->items = (FlatPlacement *)calloc(emitter->section_count + 1,
@@ -1047,6 +1078,10 @@ static int linked_image_plan(const BinaryEmitter *emitter, uint64_t base,
     flat_fail(error, error_size,
               "the image's entry point '%s' is not defined in this program",
               entry_symbol);
+    return 0;
+  }
+  if (!flat_base_fits_alignment(emitter, base, first ? page : 0, error,
+                                error_size)) {
     return 0;
   }
   plan->items = (FlatPlacement *)calloc(emitter->section_count + 1,

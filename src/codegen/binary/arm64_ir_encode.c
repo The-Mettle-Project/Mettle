@@ -4294,6 +4294,42 @@ static void homes_restore(Arm64Emit *e, SlotMap *slots) {
   }
 }
 
+static int emit_interrupt_entry(Arm64Emit *e, const IRFunction *fn) {
+  int body = arm64_new_label(e);
+  uint32_t pair;
+  if (fn->parameter_count > 1) {
+    arm64_fail(e, "'%s' is `@interrupt`: on AArch64 it takes no parameter, or "
+                  "one pointer that receives the saved registers",
+               fn->name);
+    return 0;
+  }
+  arm64_emit_word(e, 0xD10303FFu);
+  for (pair = 0; pair < 9; pair++) {
+    arm64_emit_word(e, 0xA9000000u | (pair * 2u) << 15 |
+                           (pair * 2u + 1u) << 10 | 31u << 5 | (pair * 2u));
+  }
+  arm64_emit_word(e, 0xA9000000u | 18u << 15 | 29u << 10 | 31u << 5 | 18u);
+  arm64_emit_word(e, 0xF9000000u | 20u << 10 | 31u << 5 | 30u);
+  arm64_emit_word(e, 0xD5384029u);
+  arm64_emit_word(e, 0xD538400Au);
+  arm64_emit_word(e, 0xA9000000u | 21u << 15 | 10u << 10 | 31u << 5 | 9u);
+  arm64_emit_word(e, 0x910003E0u);
+  arm64_emit_bl(e, body);
+  arm64_emit_word(e, 0xA9400000u | 21u << 15 | 10u << 10 | 31u << 5 | 9u);
+  arm64_emit_word(e, 0xD5184029u);
+  arm64_emit_word(e, 0xD518400Au);
+  for (pair = 0; pair < 9; pair++) {
+    arm64_emit_word(e, 0xA9400000u | (pair * 2u) << 15 |
+                           (pair * 2u + 1u) << 10 | 31u << 5 | (pair * 2u));
+  }
+  arm64_emit_word(e, 0xA9400000u | 18u << 15 | 29u << 10 | 31u << 5 | 18u);
+  arm64_emit_word(e, 0xF9400000u | 20u << 10 | 31u << 5 | 30u);
+  arm64_emit_word(e, 0x910303FFu);
+  arm64_emit_word(e, 0xD69F03E0u);
+  arm64_bind_label(e, body);
+  return e->error ? 0 : 1;
+}
+
 static int encode_function(Arm64Emit *e, const IRFunction *fn, LblMap *fns,
                            const IRProgram *prog, const int *retf,
                            Arm64ObjectContext *object, Arm64Data *data) {
@@ -4304,6 +4340,9 @@ static int encode_function(Arm64Emit *e, const IRFunction *fn, LblMap *fns,
   SlotMap slots = {0};
   LblMap labels = {0};
   StrSet fs = {0};
+  if (fn->is_interrupt && !emit_interrupt_entry(e, fn)) {
+    return 0;
+  }
   StrSet us = {0};
   AggMap ag = {0};
   NarrowMap nm = {0};
@@ -5455,6 +5494,7 @@ static int arm64_object_emit_aggregate(Arm64ObjectContext *object,
   size_t offset = 0;
 
   if (size == 0) return 0;
+  if (symbol->alignment > alignment) alignment = (size_t)symbol->alignment;
 
   if (!symbol->init_bytes || symbol->init_bytes_size == 0) {
     if (!binary_emitter_align_section(emitter, bss_section, alignment, 0) ||
@@ -5633,6 +5673,7 @@ static int arm64_object_emit_global(Arm64ObjectContext *object,
   if (size == 0 || size > 8) return 0;
   size_t alignment = symbol->type->alignment ? symbol->type->alignment : size;
   size_t section = symbol->has_initializer ? data_section : bss_section;
+  if (symbol->alignment > alignment) alignment = (size_t)symbol->alignment;
   size_t offset = 0;
   if (!binary_emitter_align_section(emitter, section, alignment, 0)) return 0;
   if (symbol->has_initializer) {
@@ -5804,6 +5845,13 @@ static int arm64_ir_write_image(const IRProgram *prog, const char *path,
     if (!function || function->is_kernel ||
         (symbol && (symbol->is_extern || !symbol->has_body))) {
       continue;
+    }
+    if (function->alignment > 4) {
+      while (arm64_here(&code) % function->alignment) {
+        arm64_emit_word(&code, 0xD503201Fu);
+      }
+      binary_emitter_align_section(emitter, object.text_section,
+                                   (size_t)function->alignment, 0);
     }
     size_t start = arm64_here(&code);
     arm64_bind_label(&code,
