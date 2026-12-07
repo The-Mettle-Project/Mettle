@@ -138,6 +138,8 @@ void error_reporter_pop_note_frame(ErrorReporter *reporter);
 size_t error_reporter_note_frame_depth(const ErrorReporter *reporter);
 void error_reporter_set_format_json(int enabled);
 int error_reporter_format_json(void);
+void error_reporter_set_format_short(int enabled);
+int error_reporter_format_short(void);
 int error_reporter_get_warning_count(ErrorReporter *reporter);
 
 void error_reporter_print_errors(ErrorReporter *reporter);

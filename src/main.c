@@ -623,6 +623,8 @@ static int print_help_topic(const char *program_name, const char *argv0,
            "what the compiler did\n");
     printf("  --error-format=json         one JSON object per diagnostic on "
            "stderr, for editors/CI\n");
+    printf("  --error-format=short        one line per diagnostic and one for "
+           "its help\n");
     printf("  NO_COLOR / CLICOLOR_FORCE   disable / force ANSI colors\n\n");
     printf("  Warnings include unused variables (prefix a name with '_' to "
            "opt out), unreachable code,\n");
@@ -4313,6 +4315,7 @@ static int report_gpu_info(const char *default_target, int isa_major,
 
 typedef struct {
   int build_executable;
+  int emit_object_explicit;
   int quiet_build;
   int linker_mode_explicit;
   int output_filename_explicit;
@@ -4441,6 +4444,7 @@ static DriverFlagResult parse_flag_output(CompilerOptions *options,
   } else if (strcmp(argv[i], "--emit-obj") == 0) {
     options->emit_object = 1;
     options->riscv_library = 1;
+    flags->emit_object_explicit = 1;
   } else if ((strcmp(argv[i], "--emit-lib") == 0 ||
               strcmp(argv[i], "--emit-header") == 0) &&
              i + 1 < argc) {
@@ -4531,13 +4535,13 @@ static DriverFlagResult parse_flag_diagnostics(CompilerOptions *options,
     putenv("METTLE_ML_SPECULATIVE=1");
   } else if (strncmp(argv[i], "--error-format=", 15) == 0) {
     const char *fmt = argv[i] + 15;
-    if (strcmp(fmt, "json") == 0) {
-      error_reporter_set_format_json(1);
-    } else if (strcmp(fmt, "human") == 0) {
-      error_reporter_set_format_json(0);
-    } else {
+    error_reporter_set_format_json(strcmp(fmt, "json") == 0);
+    error_reporter_set_format_short(strcmp(fmt, "short") == 0);
+    if (strcmp(fmt, "json") != 0 && strcmp(fmt, "human") != 0 &&
+        strcmp(fmt, "short") != 0) {
       fprintf(stderr,
-              "Error: Unknown error format '%s' (expected human or json)\n",
+              "Error: Unknown error format '%s' (expected human, short or "
+              "json)\n",
               fmt);
       return DRIVER_FLAG_FAILED;
     }
@@ -5958,6 +5962,16 @@ int main(int argc, char *argv[]) {
     if (main_explain_command(&argc, argv, &options, &explain_exit)) {
       return explain_exit;
     }
+    if (strcmp(argv[1], "check") == 0) {
+      options.check_mode = 1;
+      argc = drop_subcommand_word(argc, argv);
+      if (argc < 2) {
+        fprintf(stderr, "usage: mettle check <file.mettle>\n"
+                        "  reports every error and warning and writes no "
+                        "file\n");
+        return 1;
+      }
+    }
     if (strcmp(argv[1], "expand") == 0) {
       options.expand_mode = 1;
       argc = drop_subcommand_word(argc, argv);
@@ -6349,6 +6363,9 @@ int main(int argc, char *argv[]) {
         options.profile ? compiler_profile_now_ms() : 0.0;
     result = mettle_link_built_executable(&options, build_output_filename,
                                           auto_runtime_directory);
+    if (!flags.emit_object_explicit && object_output_filename) {
+      remove(object_output_filename);
+    }
     if (result == 0 && !g_link_output_ownership_verified) {
       char ownership_error[256];
       int owned =
@@ -11731,6 +11748,23 @@ static int compile_stage_debug_info(CompileContext *ctx) {
   return written ? COMPILE_CONTINUE : 1;
 }
 
+static int compile_stage_check_done(CompileContext *ctx) {
+  if (!ctx->options->check_mode) {
+    return COMPILE_CONTINUE;
+  }
+  int warnings = error_reporter_get_warning_count(ctx->error_reporter);
+  if (ctx->error_reporter->count > 0) {
+    error_reporter_print_errors(ctx->error_reporter);
+  }
+  if (warnings > 0) {
+    printf("%s: no errors, %d warning%s\n", ctx->input_filename, warnings,
+           warnings == 1 ? "" : "s");
+  } else {
+    printf("%s: no errors\n", ctx->input_filename);
+  }
+  return 0;
+}
+
 static int compile_stage_report(CompileContext *ctx) {
   if (ctx->error_reporter->count > 0) {
     error_reporter_print_errors(ctx->error_reporter);
@@ -11771,6 +11805,7 @@ static const CompileStage COMPILE_STAGES[] = {
     compile_stage_deadlines,
     compile_stage_device_targets,
     compile_stage_hooks,
+    compile_stage_check_done,
     compile_stage_optimize,
     compile_stage_expand_passes,
     compile_stage_counters,
@@ -11855,6 +11890,9 @@ int compile_file(const char *input_filename, const char *output_filename,
 
 void print_usage(const char *program_name) {
   printf("Usage: %s [options] <input.mettle>\n", program_name);
+  printf("       %s check <file>           Report every error and warning; "
+         "write no file\n",
+         program_name);
   printf("       %s help [topic]\n", program_name);
   printf("       %s docs [topic]\n", program_name);
   printf("       %s pkg <command>    Add and install packages; 'pkg help' for the commands\n",
@@ -11886,7 +11924,8 @@ void print_usage(const char *program_name) {
          "                           identities against the IR semantics\n",
          program_name);
   printf("Options:\n");
-  printf("  --error-format=F    Diagnostic output format: human (default) or json\n"
+  printf("  --error-format=F    Diagnostic output format: human (default), short\n"
+         "                      (one line per diagnostic and one for its help) or json\n"
          "                      (one JSON object per diagnostic on stderr, for tooling)\n");
   printf("  --pgo               Zero-run profile-guided optimization: interpret main()\n"
          "                      at compile time (deterministic, sandboxed) and feed the\n"

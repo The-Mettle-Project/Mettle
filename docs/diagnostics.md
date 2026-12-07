@@ -274,6 +274,19 @@ Numerics contracts:
 
 [GPU offload](gpu.md#numerics-contracts) covers the C codes in context.
 
+## Short output
+
+`--error-format=short` writes each diagnostic as one line, with its help on
+the next, and ends with the count. It suits a model reading a failed build,
+where the human format spends about eight lines per error on frames:
+
+```text
+$ mettle check --error-format=short bad.mettle
+bad.mettle:2:18: error[E0004]: Type mismatch: expected 'int32', found 'string'
+  help: drop the quotes: a numeric literal is 42, not "42"
+1 error, 0 warnings
+```
+
 ## JSON output
 
 `--error-format=json` writes one JSON object per diagnostic to stderr, for

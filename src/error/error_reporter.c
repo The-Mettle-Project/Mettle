@@ -617,6 +617,14 @@ void error_reporter_set_format_json(int enabled) {
 
 int error_reporter_format_json(void) { return g_error_format_json; }
 
+static int g_error_format_short = 0;
+
+void error_reporter_set_format_short(int enabled) {
+  g_error_format_short = enabled;
+}
+
+int error_reporter_format_short(void) { return g_error_format_short; }
+
 static void diag_json_string(const char *s) {
   fputc('"', DIAG_STREAM);
   for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
@@ -684,6 +692,55 @@ static void error_reporter_print_errors_json(ErrorReporter *reporter) {
               n->span.length > 0 ? n->span.length : 1);
     }
     fprintf(DIAG_STREAM, "]}\n");
+  }
+}
+
+static void diag_short_text(const char *text) {
+  int space = 0;
+  for (const char *p = text ? text : ""; *p; p++) {
+    if (*p == '\n' || *p == '\r' || *p == '\t') {
+      space = 1;
+      continue;
+    }
+    if (space) {
+      fputc(' ', DIAG_STREAM);
+      space = 0;
+    }
+    fputc(*p, DIAG_STREAM);
+  }
+}
+
+static void error_reporter_print_errors_short(ErrorReporter *reporter) {
+  int errors = 0;
+  int warnings = 0;
+  for (size_t i = 0; i < reporter->count; i++) {
+    const ErrorReport *e = &reporter->errors[i];
+    if (e->severity == DIAG_SEVERITY_NOTE_OF)
+      continue;
+    errors += e->severity == DIAG_SEVERITY_ERROR;
+    warnings += e->severity == DIAG_SEVERITY_WARNING;
+    fprintf(DIAG_STREAM, "%s:%zu:%zu: %s[%s]: ",
+            e->filename ? e->filename : "?", e->location.line,
+            e->location.column, severity_json_name(e->severity),
+            error_report_code(e));
+    diag_short_text(e->message);
+    fputc('\n', DIAG_STREAM);
+    const char *help = e->suggestion;
+    for (size_t j = i + 1;
+         !help && j < reporter->count &&
+         reporter->errors[j].severity == DIAG_SEVERITY_NOTE_OF;
+         j++) {
+      help = reporter->errors[j].suggestion;
+    }
+    if (help) {
+      fprintf(DIAG_STREAM, "  help: ");
+      diag_short_text(help);
+      fputc('\n', DIAG_STREAM);
+    }
+  }
+  if (errors > 0) {
+    fprintf(DIAG_STREAM, "%d error%s, %d warning%s\n", errors,
+            errors == 1 ? "" : "s", warnings, warnings == 1 ? "" : "s");
   }
 }
 
@@ -958,6 +1015,10 @@ void error_reporter_print_errors(ErrorReporter *reporter) {
 
   if (g_error_format_json) {
     error_reporter_print_errors_json(reporter);
+    return;
+  }
+  if (g_error_format_short) {
+    error_reporter_print_errors_short(reporter);
     return;
   }
 

@@ -9,8 +9,10 @@ subcommands that do something other than compile.
 mettle --build hello.mettle
 ```
 
-That compiles and links an executable next to the source. Drop `--build` and
-you get an object file instead. Add `--release` when you want it optimized.
+That compiles and links an executable next to the source, and leaves no object
+file beside it; add `--emit-obj` to keep the object. Drop `--build` and you get
+an object file instead. Add `--release` when you want it optimized.
+`mettle check hello.mettle` reports errors and warnings and writes nothing.
 
 The compiler takes one entry file. It resolves imports transitively and hands
 the backend one program, so you never compile imported files separately.
@@ -308,9 +310,10 @@ emitted by the baseline one and run slower.
 
 ## Diagnostics
 
-`--error-format=F` picks `human`, the default, or `json`, which writes one
-JSON object per diagnostic on stderr for tooling.
-[Diagnostics](diagnostics.md) documents both.
+`--error-format=F` picks `human`, the default, `short`, which writes one line
+per diagnostic and one for its help, or `json`, which writes one JSON object
+per diagnostic on stderr for tooling. [Diagnostics](diagnostics.md) documents
+all three.
 
 `--allow-faults` builds a program the compiler proves will fault, such as a
 use after free, and reports each proof as a warning. It is for testing a crash
@@ -320,6 +323,7 @@ proofs it covers.
 ## Subcommands
 
 ```bash
+mettle check <file> [build flags]
 mettle help <topic>
 mettle docs [topic]
 mettle explain <CODE>
@@ -329,6 +333,11 @@ mettle test <file> [--filter=S]
 mettle trace <file> <fn> [args...]
 mettle pkg <command>
 ```
+
+`check` parses, type-checks, runs the ownership and memory checks and lowers
+the program, prints every error and warning, and stops before it optimizes. It
+writes no file. It ends with `app.mettle: no errors` and exit code 0, or the
+errors and exit code 1.
 
 `help` covers build, runtime, interop, stdlib, web, diagnostics, verify, test,
 pkg, riscv and bare-metal; `help all` prints every topic. `docs` prints the

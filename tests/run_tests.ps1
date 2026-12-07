@@ -4634,6 +4634,47 @@ foreach ($leakCase in @(
   }
 }
 
+# mettle check writes no file and says whether the program has errors;
+# --error-format=short gives each diagnostic one line and its help one more;
+# --build leaves only the executable unless --emit-obj asks for the object.
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $checkDir = Join-Path $tmpDir "check_writes_nothing"
+  if (Test-Path $checkDir) { Remove-Item -Recurse -Force $checkDir }
+  New-Item -ItemType Directory -Path $checkDir | Out-Null
+  Copy-Item tests/test_check_warning.mettle (Join-Path $checkDir "warn.mettle")
+  Copy-Item tests/err_check_mismatch.mettle (Join-Path $checkDir "bad.mettle")
+  $checkCompiler = (Resolve-Path $CompilerPath).Path
+  Push-Location $checkDir
+  try {
+    $warnOut = @(& $checkCompiler check --error-format=short warn.mettle 2>&1 | ForEach-Object { "$_" })
+    $warnCode = $LASTEXITCODE
+    $badOut = @(& $checkCompiler check --error-format=short bad.mettle 2>&1 | ForEach-Object { "$_" })
+    $badCode = $LASTEXITCODE
+    $left = @(Get-ChildItem -Name)
+    $buildOut = & $checkCompiler --build warn.mettle -o warn.exe 2>&1 | Out-String
+    $afterBuild = @(Get-ChildItem -Name)
+    $keepOut = & $checkCompiler --build --emit-obj warn.mettle -o kept.exe 2>&1 | Out-String
+    $afterKeep = @(Get-ChildItem -Name)
+  }
+  finally { Pop-Location }
+  if ($warnCode -ne 0) { throw "check of a warning exited $($warnCode): $($warnOut -join ' | ')" }
+  if ($warnOut -notcontains "warn.mettle: no errors, 1 warning") { throw "no summary in: $($warnOut -join ' | ')" }
+  if ($warnOut -notcontains "warn.mettle:3:7: warning[E0003]: unused variable 'unused'") { throw "no short warning in: $($warnOut -join ' | ')" }
+  if ($badCode -ne 1) { throw "check of an error exited $($badCode)" }
+  if ($badOut -notcontains "bad.mettle:2:18: error[E0004]: Type mismatch: expected 'int32', found 'string'") { throw "no short error in: $($badOut -join ' | ')" }
+  if ($badOut -notcontains "1 error, 0 warnings") { throw "no count in: $($badOut -join ' | ')" }
+  if ($left.Count -ne 2) { throw "check left files: $($left -join ', ')" }
+  if (($afterBuild | Where-Object { $_ -notin @("warn.mettle", "bad.mettle", "warn.exe") }).Count -ne 0) { throw "build left: $($afterBuild -join ', ') $buildOut" }
+  if ($afterKeep -notcontains "kept$($script:ObjExt)") { throw "--emit-obj dropped the object: $($afterKeep -join ', ') $keepOut" }
+  Write-CaseResult -Name "check_writes_nothing" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "check_writes_nothing" -Passed $false -Reason $_.Exception.Message
+}
+
 # A String made inside an expression is dropped at the end of the statement,
 # so binding its view to a string is refused with the fix.
 $total++

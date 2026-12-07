@@ -1,0 +1,5 @@
+import "std/io";
+fn main() -> int32 {
+  var unused: int32 = 3;
+  return 0;
+}
