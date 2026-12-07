@@ -1,0 +1,176 @@
+import "std/io";
+import "std/math";
+import "std/meta";
+import "std/arena";
+import "std/strbuf";
+import "std/bench";
+
+const HIDDEN = 12;
+const POINTS = 192;
+const STRIDE = 77;
+const EPOCHS = 1028;
+const SIDE = 72;
+
+struct Net {
+  in_weight: float64[24];
+  in_bias: float64[12];
+  mid_weight: float64[144];
+  mid_bias: float64[12];
+  out_weight: float64[12];
+  out_bias: float64;
+}
+
+struct Point { x: float64; y: float64; arm: float64; }
+
+struct Trainer { net: Net; mean: Net; spread: Net; }
+
+fn score(net: Net, x: float64, y: float64) -> float64 {
+  var first: float64[12];
+  for i in 0..HIDDEN {
+    first[i] = tanh(net.in_weight[2 * i] * x + net.in_weight[2 * i + 1] * y + net.in_bias[i]);
+  }
+  var out = net.out_bias;
+  for i in 0..HIDDEN {
+    var sum = net.mid_bias[i];
+    for j in 0..HIDDEN { sum += net.mid_weight[HIDDEN * i + j] * first[j]; }
+    out += net.out_weight[i] * tanh(sum);
+  }
+  return tanh(out);
+}
+
+fn loss(net: Net, x: float64, y: float64, arm: float64) -> float64 {
+  var miss = score(net, x, y) - arm;
+  return miss * miss;
+}
+
+fn visit(i: uint64) -> uint64 = (i * STRIDE) % POINTS;
+
+theorem every_point_once(i: uint64, j: uint64) where i < j && j < POINTS {
+  visit(i) != visit(j)
+}
+
+fn shade(strength: float64, full: int64) -> int64 {
+  var s = strength;
+  if (!(s > 0.0)) { s = 0.0; }
+  if (s > 1.0) { s = 1.0; }
+  var level = (int64)(s * 255.0);
+  prove(level >= 0 && level <= 255);
+  return full * level / 255;
+}
+
+var seed: uint64 = 0x9E3779B97F4A7C15;
+
+fn noise() -> float64 {
+  seed = seed ^ (seed << 13);
+  seed = seed ^ (seed >> 7);
+  seed = seed ^ (seed << 17);
+  return (float64)(seed >> 11) / 9007199254740992.0 - 0.5;
+}
+
+fn spiral(points: Point[]) {
+  for i in 0..POINTS {
+    var turn = (float64)(i / 2) / 96.0;
+    var arm = (float64)(i % 2) * 2.0 - 1.0;
+    var angle = turn * 9.0 + (arm + 1.0) * 1.5707963267948966;
+    points[i].x = turn * cos(angle) + noise() * 0.04;
+    points[i].y = turn * sin(angle) + noise() * 0.04;
+    points[i].arm = arm;
+  }
+}
+
+fn begin(t: Trainer*) {
+  var weights = (float64*)&t->net;
+  for k in 0..sizeof(Net) / 8 { weights[k] = noise(); }
+}
+
+fn learn(t: Trainer*, p: Point, rate: float64) -> float64 {
+  var weights = (float64*)&t->net;
+  var mean = (float64*)&t->mean;
+  var spread = (float64*)&t->spread;
+  var g = grad(loss)(t->net, p.x, p.y, p.arm);
+  var slope = (float64*)&g.d_net;
+  for k in 0..sizeof(Net) / 8 {
+    mean[k] = 0.9 * mean[k] + 0.1 * slope[k];
+    spread[k] = 0.999 * spread[k] + 0.001 * slope[k] * slope[k];
+    weights[k] -= rate * mean[k] / (sqrt(spread[k]) + 0.00000001);
+  }
+  return g.value;
+}
+
+fn epoch(t: Trainer*, points: Point[], rate: float64) -> float64 {
+  var total = 0.0;
+  for i: uint64 in 0..POINTS { total += learn(t, points[visit(i)], rate); }
+  return total / POINTS;
+}
+
+@test fn a_step_lowers_the_loss() -> int32 {
+  var t = new Trainer;
+  defer free(t);
+  defer ad_release();
+  begin(t);
+  var p: Point = { x: 0.5, y: -0.25, arm: 1.0 };
+  var before = learn(t, p, 0.01);
+  var after = learn(t, p, 0.01);
+  return if (after < before) { 0 } else { 1 };
+}
+
+fn across(cell: int64) -> float64 = ((float64)cell + 0.5) / (float64)SIDE * 2.3 - 1.15;
+
+fn ink(b: StrBuf*, layer: int64, t: Trainer*, marks: int8[], column: int64, row: int64) {
+  var mark = marks[row * SIDE + column];
+  var s = score(t->net, across(column), -across(row));
+  var red = shade(s, 124) + shade(-s, 14);
+  var green = shade(s, 44) + shade(-s, 46);
+  var blue = shade(s, 16) + shade(-s, 78);
+  if (mark > 0) { red = 255; green = 190; blue = 128; }
+  if (mark < 0) { red = 140; green = 208; blue = 255; }
+  strbuf_append_string(b, "\x1b[{layer};2;{red};{green};{blue}m");
+}
+
+fn draw(t: Trainer*, marks: int8[], status: string) {
+  var a = arena_init(1 << 20);
+  defer arena_free(a);
+  var b = strbuf_new(a, 1 << 16);
+  strbuf_append_string(b, "\x1b[H");
+  for row in 0..SIDE / 2 {
+    for column in 0..SIDE {
+      ink(b, 38, t, marks, column, 2 * row);
+      ink(b, 48, t, marks, column, 2 * row + 1);
+      strbuf_append_string(b, "▀");
+    }
+    strbuf_append_string(b, "\x1b[0m\n");
+  }
+  strbuf_append_string(b, status);
+  strbuf_append_string(b, "\x1b[K\n");
+  print_cstr(strbuf_finish_cstr(b));
+}
+
+fn main() -> int32 {
+  var points: Point[192];
+  var marks: int8[5184];
+  var t = new Trainer;
+  defer free(t);
+  spiral(points);
+  begin(t);
+  for p in points {
+    var column = (int64)((p.x + 1.15) / 2.3 * SIDE);
+    var row = (int64)((1.15 - p.y) / 2.3 * SIDE);
+    marks[row * SIDE + column] = (int8)p.arm;
+  }
+
+  print("\x1b[2J\x1b[?25l");
+  var start = bench_time_us();
+  for e in 0..EPOCHS {
+    var rate: float64 = 0.01 * (1.0 - (float64)e / EPOCHS) + 0.0002;
+    var mean_loss = epoch(t, points, rate);
+    if (e % 4 == 3) { draw(t, marks, "epoch {e + 1} of {EPOCHS}   loss {mean_loss}"); }
+  }
+  var seconds = (float64)(bench_time_us() - start) / 1000000.0;
+
+  var right = 0;
+  for p in points {
+    if (score(t->net, p.x, p.y) * p.arm > 0.0) { right++; }
+  }
+  println("{right} of {POINTS} points on the right side, {EPOCHS * POINTS} gradients in {seconds} s\x1b[?25h");
+  return 0;
+}

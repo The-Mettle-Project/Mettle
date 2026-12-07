@@ -89,6 +89,21 @@ calling the semantics functions in the compile-time interpreter.
 `mettle machine` prints the machine and `mettle emulate` runs it. See
 [`machine/README.md`](machine/README.md).
 
+## A register allocator written in Mettle
+
+[`regalloc/`](regalloc/) is the ChaCha20 block function with a `@regalloc`
+allocator that draws each register from a seed. Every seed builds different
+machine code that matches the RFC 8439 test vector, and the allocation verifier
+checks each build. See [`regalloc/README.md`](regalloc/README.md).
+
+## A neural net with a generated derivative
+
+[`spiral/`](spiral/) trains a 205-weight network on a two-arm spiral and draws
+it in the terminal as it learns. `grad(loss)` writes the derivative during the
+build, a theorem proves each epoch visits every point once, and a `prove` covers
+the color math for every float, NaN included. See
+[`spiral/README.md`](spiral/README.md).
+
 ## Benchmark examples
 
 Each directory below contains `*.mettle`, `*.c`, `*.rs`, and `build.bat`. They are wired into [`docs/benchmarks/harness.json`](../docs/benchmarks/harness.json) and run via [`tools/benchmark/run-benchmarks.ps1`](../tools/benchmark/run-benchmarks.ps1). Every benchmark entry carries a `suite` number; benchmarks without one default to Suite 1.

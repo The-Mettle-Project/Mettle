@@ -1,0 +1,209 @@
+import "std/io";
+import "std/regalloc";
+
+const SEED: int64 = 1;
+
+fn mix(x: int64) -> int64 {
+  var z: uint64 = (uint64)x + 0x9e3779b97f4a7c15;
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9;
+  z = (z ^ (z >> 27)) * 0x94d049bb133111eb;
+  return (int64)(z ^ (z >> 31));
+}
+
+fn name_key(name: string) -> int64 {
+  var h: int64 = mix(SEED);
+  for i in 0..name.length {
+    h = mix(h ^ (int64)name[i]);
+  }
+  return h;
+}
+
+fn bit_count(mask: int64) -> int64 {
+  var left: int64 = mask;
+  var count: int64 = 0;
+  while (left != 0) {
+    left = left & (left - 1);
+    count = count + 1;
+  }
+  return count;
+}
+
+fn nth_register(mask: int64, n: int64) -> int64 {
+  var one: int64 = 1;
+  var seen: int64 = 0;
+  for r in 0..32 {
+    if ((mask & (one << r)) == 0) { continue; }
+    if (seen == n) { return r; }
+    seen = seen + 1;
+  }
+  return -1;
+}
+
+fn draw(mask: int64, key: int64) -> int64 {
+  var roll: uint64 = (uint64)mix(key) % (uint64)bit_count(mask);
+  return nth_register(mask, (int64)roll);
+}
+
+fn pick(v: AllocVreg, free_mask: int64, key: int64) -> int64 {
+  var one: int64 = 1;
+  if (v.hint >= 0 && (free_mask & (one << v.hint)) != 0) { return v.hint; }
+  var cheap: int64 = free_mask & ~v.saved;
+  if (cheap != 0) { return draw(cheap, key); }
+  return draw(free_mask, key);
+}
+
+@regalloc fn diversify(g: AllocGraph) -> Assignment {
+  var n: int64 = g.vregs.length;
+  var out: Assignment;
+  out.registers = new int64[n];
+  var degree: int64[] = new int64[n];
+  var colors: int64[] = new int64[n];
+  var removed: bool[] = new bool[n];
+  var stack: int64[] = new int64[n];
+  for i in 0..n {
+    out.registers[i] = -1;
+    degree[i] = g.vregs[i].neighbors.length;
+    colors[i] = bit_count(g.vregs[i].allowed);
+  }
+  for depth in 0..n {
+    var chosen: int64 = -1;
+    var chosen_weight: int64 = 0;
+    var chosen_low: bool = false;
+    for i in 0..n {
+      if (removed[i]) { continue; }
+      var low: bool = degree[i] < colors[i];
+      var weight: int64 = (g.vregs[i].cost + 1) * 1024 / (degree[i] + 1);
+      if (chosen < 0 || (low && !chosen_low) ||
+          (low == chosen_low && weight < chosen_weight)) {
+        chosen = i;
+        chosen_weight = weight;
+        chosen_low = low;
+      }
+    }
+    removed[chosen] = true;
+    stack[depth] = chosen;
+    for b in g.vregs[chosen].neighbors {
+      if (!removed[b]) { degree[b] = degree[b] - 1; }
+    }
+  }
+  var one: int64 = 1;
+  var key: int64 = name_key(g.function);
+  var at: int64 = n - 1;
+  while (at >= 0) {
+    var v: int64 = stack[at];
+    var free_mask: int64 = g.vregs[v].allowed;
+    for b in g.vregs[v].neighbors {
+      if (out.registers[b] >= 0) {
+        free_mask = free_mask & ~(one << out.registers[b]);
+      }
+    }
+    if (free_mask != 0) {
+      out.registers[v] = pick(g.vregs[v], free_mask, key ^ v);
+    }
+    at = at - 1;
+  }
+  return out;
+}
+
+@inline fn rotl(x: uint32, n: uint32) -> uint32 {
+  return (x << n) | (x >> (32 - n));
+}
+
+@noinline fn chacha_block(key: uint32[], counter: uint32, nonce: uint32[], out: uint32[]) {
+  var x0: uint32 = 0x61707865;
+  var x1: uint32 = 0x3320646e;
+  var x2: uint32 = 0x79622d32;
+  var x3: uint32 = 0x6b206574;
+  var x4: uint32 = key[0];
+  var x5: uint32 = key[1];
+  var x6: uint32 = key[2];
+  var x7: uint32 = key[3];
+  var x8: uint32 = key[4];
+  var x9: uint32 = key[5];
+  var x10: uint32 = key[6];
+  var x11: uint32 = key[7];
+  var x12: uint32 = counter;
+  var x13: uint32 = nonce[0];
+  var x14: uint32 = nonce[1];
+  var x15: uint32 = nonce[2];
+  for round in 0..10 {
+    x0 = x0 + x4; x12 = rotl(x12 ^ x0, 16); x8 = x8 + x12; x4 = rotl(x4 ^ x8, 12);
+    x0 = x0 + x4; x12 = rotl(x12 ^ x0, 8); x8 = x8 + x12; x4 = rotl(x4 ^ x8, 7);
+    x1 = x1 + x5; x13 = rotl(x13 ^ x1, 16); x9 = x9 + x13; x5 = rotl(x5 ^ x9, 12);
+    x1 = x1 + x5; x13 = rotl(x13 ^ x1, 8); x9 = x9 + x13; x5 = rotl(x5 ^ x9, 7);
+    x2 = x2 + x6; x14 = rotl(x14 ^ x2, 16); x10 = x10 + x14; x6 = rotl(x6 ^ x10, 12);
+    x2 = x2 + x6; x14 = rotl(x14 ^ x2, 8); x10 = x10 + x14; x6 = rotl(x6 ^ x10, 7);
+    x3 = x3 + x7; x15 = rotl(x15 ^ x3, 16); x11 = x11 + x15; x7 = rotl(x7 ^ x11, 12);
+    x3 = x3 + x7; x15 = rotl(x15 ^ x3, 8); x11 = x11 + x15; x7 = rotl(x7 ^ x11, 7);
+    x0 = x0 + x5; x15 = rotl(x15 ^ x0, 16); x10 = x10 + x15; x5 = rotl(x5 ^ x10, 12);
+    x0 = x0 + x5; x15 = rotl(x15 ^ x0, 8); x10 = x10 + x15; x5 = rotl(x5 ^ x10, 7);
+    x1 = x1 + x6; x12 = rotl(x12 ^ x1, 16); x11 = x11 + x12; x6 = rotl(x6 ^ x11, 12);
+    x1 = x1 + x6; x12 = rotl(x12 ^ x1, 8); x11 = x11 + x12; x6 = rotl(x6 ^ x11, 7);
+    x2 = x2 + x7; x13 = rotl(x13 ^ x2, 16); x8 = x8 + x13; x7 = rotl(x7 ^ x8, 12);
+    x2 = x2 + x7; x13 = rotl(x13 ^ x2, 8); x8 = x8 + x13; x7 = rotl(x7 ^ x8, 7);
+    x3 = x3 + x4; x14 = rotl(x14 ^ x3, 16); x9 = x9 + x14; x4 = rotl(x4 ^ x9, 12);
+    x3 = x3 + x4; x14 = rotl(x14 ^ x3, 8); x9 = x9 + x14; x4 = rotl(x4 ^ x9, 7);
+  }
+  out[0] = x0 + 0x61707865;
+  out[1] = x1 + 0x3320646e;
+  out[2] = x2 + 0x79622d32;
+  out[3] = x3 + 0x6b206574;
+  out[4] = x4 + key[0];
+  out[5] = x5 + key[1];
+  out[6] = x6 + key[2];
+  out[7] = x7 + key[3];
+  out[8] = x8 + key[4];
+  out[9] = x9 + key[5];
+  out[10] = x10 + key[6];
+  out[11] = x11 + key[7];
+  out[12] = x12 + counter;
+  out[13] = x13 + nonce[0];
+  out[14] = x14 + nonce[1];
+  out[15] = x15 + nonce[2];
+}
+
+fn main() -> int32 {
+  var key: uint32[] = new uint32[8];
+  for i in 0..8 {
+    var b: uint32 = (uint32)(i * 4);
+    key[i] = b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24);
+  }
+  var nonce: uint32[] = new uint32[3];
+  nonce[0] = 0x09000000;
+  nonce[1] = 0x4a000000;
+  nonce[2] = 0;
+  var expected: uint32[] = new uint32[16];
+  expected[0] = 0xe4e7f110;
+  expected[1] = 0x15593bd1;
+  expected[2] = 0x1fdd0f50;
+  expected[3] = 0xc47120a3;
+  expected[4] = 0xc7f4d1c7;
+  expected[5] = 0x0368c033;
+  expected[6] = 0x9aaa2204;
+  expected[7] = 0x4e6cd4c3;
+  expected[8] = 0x466482d2;
+  expected[9] = 0x09aa9f07;
+  expected[10] = 0x05d7c214;
+  expected[11] = 0xa2028bd9;
+  expected[12] = 0xd19c12b5;
+  expected[13] = 0xb94e16de;
+  expected[14] = 0xe883d0cb;
+  expected[15] = 0x4e3c50a2;
+  var out: uint32[] = new uint32[16];
+  chacha_block(key, 1, nonce, out);
+  var wrong: int32 = 0;
+  for i in 0..16 {
+    if (out[i] != expected[i]) {
+      println("word {i}: {out[i]}, RFC 8439 says {expected[i]}");
+      wrong = wrong + 1;
+    }
+  }
+  var stream: uint32 = 0;
+  for c in 0..1000000 {
+    chacha_block(key, (uint32)c, nonce, out);
+    stream = stream ^ out[c & 15];
+  }
+  println("RFC 8439 block: {16 - wrong} of 16 words match");
+  println("1000000 blocks, folded: {stream}");
+  return wrong;
+}
