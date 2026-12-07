@@ -1,6 +1,7 @@
 import "std/mem";
 import "h264";
 import "h264_decode";
+import "h264_deblock";
 import "h264_inter";
 import "h264_pslice";
 
