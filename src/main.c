@@ -57,6 +57,7 @@
 #include "ir/ir_rules.h"
 #include "ir/ir_deadline.h"
 #include "ir/ir_opt_cost.h"
+#include "docs_embed.h"
 #include "ir/ir_leak_record.h"
 #include "ir/ir_trace_record.h"
 #include "semantic/machine_desc.h"
@@ -463,31 +464,82 @@ static void ml_opt_set_default_paths(const char *argv0) {
   free(dir);
 }
 
-static char *infer_default_docs_directory(const char *argv0) {
-  return infer_default_sibling_directory(argv0, "docs", NULL);
+static void print_doc_reference(const char *argv0, const char *relative_path) {
+  char topic[128];
+  size_t n = 0;
+  (void)argv0;
+  for (; relative_path && relative_path[n] && relative_path[n] != '.' &&
+         n + 1 < sizeof(topic);
+       n++) {
+    char c = relative_path[n];
+    topic[n] = (char)(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+  }
+  topic[n] = '\0';
+  if (mettle_doc_find(topic) >= 0) {
+    printf("Doc: mettle docs %s\n", topic);
+  }
 }
 
-static void print_doc_reference(const char *argv0, const char *relative_path) {
-  char *docs_dir = infer_default_docs_directory(argv0);
-  if (docs_dir && relative_path) {
-    char *full_path = join_paths(docs_dir, relative_path);
-    if (full_path) {
-      printf("Doc: %s\n", full_path);
-      free(full_path);
-      free(docs_dir);
-      return;
+static int print_embedded_doc(const char *topic) {
+  int index = mettle_doc_find(topic);
+  size_t length = 0;
+  const char *text = index >= 0 ? mettle_doc_text((size_t)index, &length) : NULL;
+  if (!text) {
+    return 0;
+  }
+  fwrite(text, 1, length, stdout);
+  if (length > 0 && text[length - 1] != '\n') {
+    fputc('\n', stdout);
+  }
+  return 1;
+}
+
+static void print_doc_title(size_t index) {
+  size_t length = 0;
+  const char *text = mettle_doc_text(index, &length);
+  const char *line = text;
+  const char *end = text + length;
+  while (line && line < end && *line != '#') {
+    const char *next = memchr(line, '\n', (size_t)(end - line));
+    line = next ? next + 1 : end;
+  }
+  while (line && line < end && (*line == '#' || *line == ' ')) {
+    line++;
+  }
+  const char *stop = line;
+  while (stop && stop < end && *stop != '\n' && *stop != '\r') {
+    stop++;
+  }
+  printf("  %-24s %.*s\n", mettle_doc_topic(index), (int)(stop - line),
+         line ? line : "");
+}
+
+static int print_docs_command(const char *program_name, const char *topic) {
+  if (topic && print_embedded_doc(topic)) {
+    return 0;
+  }
+  if (topic) {
+    fprintf(stderr, "Error: no document named '%s'\n\n", topic);
+  }
+  FILE *out = topic ? stderr : stdout;
+  (void)program_name;
+  fprintf(out, "Mettle's documentation is built into the compiler. Print one "
+               "with 'mettle docs <topic>':\n\n");
+  fflush(out);
+  for (size_t i = 0; i < mettle_doc_count(); i++) {
+    if (topic) {
+      fprintf(stderr, "  %s\n", mettle_doc_topic(i));
+    } else {
+      print_doc_title(i);
     }
   }
-
-  if (relative_path) {
-    printf("Doc: docs/%s\n", relative_path);
-  }
-  free(docs_dir);
+  return topic ? 1 : 0;
 }
 
 #define METTLE_HELP_TOPICS                                                     \
-  "build, runtime (alias: heap, gc), interop, stdlib, web, diagnostics "       \
-  "(alias: errors), verify, test (alias: trace), pkg, riscv, bare-metal"
+  "syntax, build, runtime (alias: heap, gc), interop, stdlib, web, "           \
+  "diagnostics (alias: errors), verify, test (alias: trace), pkg, riscv, "     \
+  "bare-metal"
 
 static int print_help_topic(const char *program_name, const char *argv0,
                             const char *topic) {
@@ -510,23 +562,44 @@ static int print_help_topic(const char *program_name, const char *argv0,
     return 0;
   }
 
+  if (strcmp(topic, "syntax") == 0 || strcmp(topic, "cheatsheet") == 0) {
+    print_embedded_doc("syntax");
+    return 0;
+  }
+
   if (strcmp(topic, "build") == 0 || strcmp(topic, "compile") == 0) {
-    printf("build - compile, assemble, and link an executable\n\n");
-    printf("  Common:\n");
-    printf("    mettle --build app.mettle -o app.exe\n");
-    printf("    mettle --build --release app.mettle -o app.exe              "
-           "   (optimized, stripped)\n");
-    printf("\n");
-    printf("  Notes:\n");
-    printf("    --build emits a COFF object and links with the internal PE "
-           "linker by default (no NASM/gcc/link.exe needed).\n");
-    printf("    --linker auto tries internal, then gcc, then link.exe.\n");
-    printf("    --linker internal forces the native PE linker and probes "
-           "common Win32 DLLs directly.\n");
-    printf("    --link-arg <arg> passes an extra linker argument (repeatable) "
-           "for extra DLLs or import libraries.\n");
-    printf("    --tracy links std/tracy with the Tracy profiler (requires a "
-           "Tracy repo; see --tracy-dir / TRACY_DIR).\n");
+#if defined(_WIN32)
+    const char *exe = "app.exe";
+    const char *format = "a COFF object and links it with Mettle's own PE "
+                         "linker, so no other tool is needed";
+#elif defined(__APPLE__)
+    const char *exe = "app";
+    const char *format = "a Mach-O object and links it against libSystem "
+                         "with the system cc (METTLE_HOSTED_CC names another)";
+#else
+    const char *exe = "app";
+    const char *format = "an ELF object and links it with Mettle's own ELF "
+                         "linker, so no other tool is needed";
+#endif
+    printf("build - compile and link an executable\n\n");
+    printf("  mettle check app.mettle\n"
+           "      report errors and warnings and write nothing\n");
+    printf("  mettle --build app.mettle -o %s\n"
+           "      build an executable\n",
+           exe);
+    printf("  mettle --build --release app.mettle -o %s\n"
+           "      build it optimized and stripped\n",
+           exe);
+    printf("  mettle run app.mettle [args...]\n"
+           "      build in a temporary directory and run\n\n");
+    printf("  --build compiles to %s.\n", format);
+    printf("  It leaves only the executable; --emit-obj keeps the object "
+           "too.\n");
+    printf("  --link-arg <arg> passes an extra linker argument (repeatable).\n");
+    printf("  --leaks prints every block still allocated at exit with the "
+           "line that took it.\n");
+    printf("  --error-format=short prints one line per diagnostic and one "
+           "for its help.\n");
     print_doc_reference(argv0, "compilation.md");
     return 0;
   }
@@ -6082,15 +6155,7 @@ int main(int argc, char *argv[]) {
       options.trace_arg_count = (size_t)trace_positional_count;
     }
     if (strcmp(argv[1], "docs") == 0) {
-      if (argc >= 3) {
-        return print_help_topic(argv[0], argv[0], argv[2]);
-      }
-      printf("Mettle documentation topics: build, runtime (alias: heap, gc), interop, stdlib, web\n");
-      print_doc_reference(argv[0], "LANGUAGE.md");
-      print_doc_reference(argv[0], "compilation.md");
-      print_doc_reference(argv[0], "runtime-model.md");
-      print_doc_reference(argv[0], "heap-allocation.md");
-      return 0;
+      return print_docs_command(argv[0], argc >= 3 ? argv[2] : NULL);
     }
   }
 

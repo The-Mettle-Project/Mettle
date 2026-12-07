@@ -117,7 +117,7 @@ DEBUG_SOURCES = $(SRCDIR)/debug/debug_info.c
 COMPILER_SOURCES = $(SRCDIR)/compiler/compiler_context.c $(SRCDIR)/compiler/compiler_crash.c $(SRCDIR)/compiler/compiler_self_profile.c
 COMMON_SOURCES = $(SRCDIR)/common.c
 TRANSLATE_SOURCES = $(wildcard $(SRCDIR)/translate/*.c)
-MAIN_SOURCES = $(SRCDIR)/main.c $(SRCDIR)/tune.c $(SRCDIR)/live_driver.c $(SRCDIR)/pkg.c $(SRCDIR)/run.c $(SRCDIR)/explain/explain_json.c $(SRCDIR)/explain/explain_term.c $(SRCDIR)/explain/explain_model.c $(SRCDIR)/explain/explain_tui.c $(SRCDIR)/explain/explain_command.c $(TRANSLATE_SOURCES)
+MAIN_SOURCES = $(SRCDIR)/main.c $(SRCDIR)/tune.c $(SRCDIR)/live_driver.c $(SRCDIR)/pkg.c $(SRCDIR)/run.c $(SRCDIR)/docs_embed.c $(SRCDIR)/explain/explain_json.c $(SRCDIR)/explain/explain_term.c $(SRCDIR)/explain/explain_model.c $(SRCDIR)/explain/explain_tui.c $(SRCDIR)/explain/explain_command.c $(TRANSLATE_SOURCES)
 
 # libmtlc: the standalone, frontend-agnostic backend (IR core, optimizer + GNN,
 # code generators, native linker, public API).
@@ -293,6 +293,8 @@ $(OBJDIR)/macho_weaken: tools/macho_weaken.c | $(OBJDIR)
 $(OBJDIR)/%.o: $(SRCDIR)/%.c | $(OBJDIR)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJDIR)/docs_embed.o: $(wildcard docs/*.md)
 
 $(OBJDIR):
 	mkdir -p $(OBJDIR)/lexer $(OBJDIR)/parser $(OBJDIR)/semantic $(OBJDIR)/ir $(OBJDIR)/ir/optimizer $(OBJDIR)/proof $(OBJDIR)/codegen $(OBJDIR)/codegen/binary $(OBJDIR)/linker $(OBJDIR)/error $(OBJDIR)/debug $(OBJDIR)/compiler $(OBJDIR)/runtime $(OBJDIR)/frontend

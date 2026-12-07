@@ -4686,6 +4686,26 @@ try {
   if ($left.Count -ne 2) { throw "check left files: $($left -join ', ')" }
   if (($afterBuild | Where-Object { $_ -notin @("warn.mettle", "bad.mettle", "warn.exe") }).Count -ne 0) { throw "build left: $($afterBuild -join ', ') $buildOut" }
   if ($afterKeep -notcontains "kept$($script:ObjExt)") { throw "--emit-obj dropped the object: $($afterKeep -join ', ') $keepOut" }
+  $docList = @(& $CompilerPath docs 2>&1 | ForEach-Object { "$_" })
+  foreach ($doc in Get-ChildItem docs -Filter *.md) {
+    $topic = $doc.BaseName.ToLowerInvariant()
+    if (-not ($docList | Where-Object { $_ -match "^  $([regex]::Escape($topic)) " })) { throw "docs/$($doc.Name) is not built into the compiler" }
+  }
+  $stdlibDoc = & $CompilerPath docs stdlib 2>&1 | Out-String
+  if ($stdlibDoc -notmatch "## std/sort") { throw "mettle docs stdlib did not print the reference" }
+  $syntaxDoc = & $CompilerPath help syntax 2>&1 | Out-String
+  if ($syntaxDoc -notmatch "Syntax on one page" -or $syntaxDoc -notmatch "mettle check app.mettle") { throw "mettle help syntax: $syntaxDoc" }
+  $sheet = (Get-Content docs/syntax.md -Raw) -replace "`r", ""
+  $program = [regex]::Match($sheet, '(?s)```mettle\n(.*?)\n```').Groups[1].Value
+  $expected = [regex]::Match($sheet, '(?s)```text\n(.*?)\n```').Groups[1].Value
+  $sheetSource = Join-Path $checkDir "sheet.mettle"
+  $sheetExe = Join-Path $checkDir "sheet.exe"
+  Set-Content -Path $sheetSource -Value $program -Encoding ascii
+  $sheetBuild = & $CompilerPath --build --leaks $sheetSource -o $sheetExe 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "the syntax page's program does not build: $sheetBuild" }
+  $sheetRun = (@(& $sheetExe 2>&1 | ForEach-Object { "$_" }) -join "`n")
+  if (-not $sheetRun.StartsWith($expected)) { throw "the syntax page's program printed: $sheetRun" }
+  if ($sheetRun -notmatch "leaks: none") { throw "the syntax page's program leaks: $sheetRun" }
   $interpOut = & $CompilerPath test tests/test_format_interp.mettle 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0 -or $interpOut -notmatch "1 passed") { throw "interpreter formats: $interpOut" }
   $copyOut = @(& $CompilerPath check --error-format=short tests/warn_copy_write.mettle 2>&1 | ForEach-Object { "$_" })
@@ -23827,7 +23847,7 @@ $issueRegressions = @(
   @{ Name = "float_indexed_address_folds_load"; Command = @("--release", "--annotate-asm", "--asm-syntax=intel", "--annotate-fn=gather", "--build", "tests/test_float_indexed_address.mettle", "-o", ".tmp/float_indexed_shape.exe"); Expect = @("*4]") },
   @{ Name = "float_indexed_address_folds_store"; Command = @("--release", "--annotate-asm", "--asm-syntax=intel", "--annotate-fn=scatter_wide", "--build", "tests/test_float_indexed_address.mettle", "-o", ".tmp/float_indexed_shape.exe"); Expect = @("*8], xmm") },
   @{ Name = "aggregate_equality_is_an_error"; Command = @("--build", "tests/issues/err_compare_struct.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("compare the fields") },
-  @{ Name = "string_order_is_an_error"; Command = @("--build", "tests/issues/err_compare_string_order.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("str_compare") },
+  @{ Name = "string_order_compiles"; Command = @("--build", "tests/issues/compare_string_order.mettle", "-o", ".tmp/issue_order.exe"); Expect = @("Built executable") },
   @{ Name = "asm_binding_must_name_a_variable"; Command = @("--build", "tests/issues/err_asm_binding.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("no variable 'nothing_here' is in scope") },
   @{ Name = "global_divide_by_zero_is_an_error"; Command = @("--build", "tests/issues/err_global_divide_by_zero.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("could not be computed") },
   @{ Name = "global_calling_extern_is_an_error"; Command = @("--build", "tests/issues/err_global_calls_extern.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("could not be computed") },
@@ -24092,8 +24112,8 @@ $issueRegressions = @(
   @{ Name = "sizeof_private_pointer"; Entry = "tests/issues/sizeof_private_pointer/main.mettle"; Args = @(); Expect = @("40") },
   @{ Name = "string_const_into_byte_field"; Entry = "tests/issues/string_const_into_byte_field.mettle"; Args = @(); Expect = @("3 5 5 116") },
   @{ Name = "err_mixed_width_bitwise"; Command = @("--build", "tests/issues/err_mixed_width_bitwise.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("Narrowing conversion from 'int64' to 'int32' needs a cast") },
-  @{ Name = "docs_topic_riscv"; Command = @("docs", "riscv"); Refuse = @("unknown help topic"); Expect = @("riscv - RISC-V boards and RISC-V Linux", "riscv.md") },
-  @{ Name = "docs_topic_bare_metal"; Command = @("docs", "bare-metal"); Refuse = @("unknown help topic"); Expect = @("bare-metal - programs with no operating system", "bare-metal.md") }
+  @{ Name = "docs_topic_riscv"; Command = @("docs", "riscv"); Refuse = @("no document named"); Expect = @("# RISC-V") },
+  @{ Name = "docs_topic_bare_metal"; Command = @("docs", "bare-metal"); Refuse = @("no document named"); Expect = @("# Bare metal") }
 )
 foreach ($case in $issueRegressions) {
   $total++

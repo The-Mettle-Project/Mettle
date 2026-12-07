@@ -325,6 +325,7 @@ proofs it covers.
 ```bash
 mettle check <file> [build flags]
 mettle help <topic>
+mettle help syntax
 mettle docs [topic]
 mettle explain <CODE>
 mettle explain <file.mettle> [build flags]
@@ -339,9 +340,15 @@ the program, prints every error and warning, and stops before it optimizes. It
 writes no file. It ends with `app.mettle: no errors` and exit code 0, or the
 errors and exit code 1.
 
-`help` covers build, runtime, interop, stdlib, web, diagnostics, verify, test,
-pkg, riscv and bare-metal; `help all` prints every topic. `docs` prints the
-path of the matching documentation file.
+`help` covers syntax, build, runtime, interop, stdlib, web, diagnostics,
+verify, test, pkg, riscv and bare-metal; `help all` prints every topic.
+`help syntax` prints [Syntax on one page](syntax.md), a complete program with
+the rules that differ from C, Rust and Swift, sized for a model's context.
+
+Every document in `docs/` is built into the compiler, so an installed compiler
+carries the reference that matches its version. `mettle docs` lists the topics
+with their titles, and `mettle docs standard-library` prints one. Short names
+work too: `stdlib`, `build`, `heap`, `errors`, `test`.
 
 `pkg` adds and installs packages from the registry. [Packages](packages.md)
 covers it.
