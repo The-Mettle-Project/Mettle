@@ -869,6 +869,23 @@ returns an `Assignment` (`registers: int64[]`, one per vreg, -1 to spill). An
 `cost`, `hint` and `neighbors`. `chaitin_briggs(g: AllocGraph) -> Assignment`
 is a ready allocator.
 
+## std/uefi
+
+The UEFI system table, boot services, runtime services, text console and
+graphics output as structs of function pointers, with wrappers for printing,
+allocation, the memory map, the framebuffer and leaving boot services. For
+the `x86_64-uefi` and `aarch64-uefi` targets.
+[UEFI applications](bare-metal.md#uefi-applications) lists the wrappers.
+
+## std/boot/multiboot
+
+The Multiboot header and the 32-bit entry that takes an `x86_64-none` kernel
+into long mode and calls `kernel_main(magic: uint32, info: MultibootInfo*)`.
+`multiboot_region_count(info)` and `multiboot_region(info, index)` read the
+loader's memory map.
+[An x86-64 kernel through Multiboot](bare-metal.md#an-x86-64-kernel-through-multiboot)
+has an example.
+
 ## std/target
 
 `TargetDesc`, the record a target description is written as: `name`, `arch`,

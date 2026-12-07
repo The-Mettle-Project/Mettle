@@ -5107,6 +5107,13 @@ static DriverFlagResult parse_flag_target(CompilerOptions *options,
   } else if (strcmp(argv[i], "--emit-flat") == 0) {
     fprintf(stderr, "Error: Missing output path after '--emit-flat'\n");
     return DRIVER_FLAG_FAILED;
+  } else if (strcmp(argv[i], "--emit-efi") == 0 && i + 1 < argc) {
+    options->flat_output = argv[++i];
+    options->image_container = METTLE_IMAGE_EFI;
+    options->emit_object = 1;
+  } else if (strcmp(argv[i], "--emit-efi") == 0) {
+    fprintf(stderr, "Error: Missing output path after '--emit-efi'\n");
+    return DRIVER_FLAG_FAILED;
   } else if (strcmp(argv[i], "--emit-elf") == 0 && i + 1 < argc) {
     options->elf_output = argv[++i];
   } else if (strcmp(argv[i], "--emit-elf") == 0) {
@@ -5576,15 +5583,58 @@ static int mettle_target_refused(const CompilerOptions *options,
          mettle_trace_refused(options);
 }
 
-static int mettle_elf_option_misplaced(const CompilerOptions *options) {
+static int mettle_kernel_target(void) {
+  const MtlcTarget *target = mtlc_target();
+  return target->os == MTLC_TARGET_OS_NONE &&
+         (target->arch == MTLC_TARGET_ARCH_X86_64 ||
+          target->arch == MTLC_TARGET_ARCH_AARCH64);
+}
+
+static int mettle_elf_option_misplaced(CompilerOptions *options) {
   int riscv = mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV64 ||
               mtlc_target()->arch == MTLC_TARGET_ARCH_RISCV32;
+  if (options->image_container == METTLE_IMAGE_EFI &&
+      !mtlc_target_is_uefi(mtlc_target())) {
+    fprintf(stderr,
+            "Error: --emit-efi writes a UEFI application, which runs under "
+            "UEFI firmware's calling convention; build it with --target "
+            "x86_64-uefi or --target aarch64-uefi\n");
+    return 1;
+  }
+  if (options->image_container == METTLE_IMAGE_EFI &&
+      mtlc_target()->image_base_set) {
+    fprintf(stderr, "Error: the firmware chooses where a UEFI application "
+                    "loads and relocates it there; drop --image-base\n");
+    return 1;
+  }
+  if (mtlc_target_is_uefi(mtlc_target()) &&
+      options->image_container != METTLE_IMAGE_EFI &&
+      (options->flat_output || options->elf_output)) {
+    fprintf(stderr,
+            "Error: %s builds a UEFI application; write it with --emit-efi "
+            "<file>\n",
+            mtlc_target()->triple);
+    return 1;
+  }
   if (!options->elf_output || riscv) {
     return 0;
   }
+  if (mettle_kernel_target() && !options->flat_output) {
+    options->flat_output = options->elf_output;
+    options->elf_output = NULL;
+    options->image_container = METTLE_IMAGE_ELF;
+    options->emit_object = 1;
+    return 0;
+  }
+  if (mettle_kernel_target()) {
+    fprintf(stderr, "Error: an %s build writes one image; give --emit-flat "
+                    "or --emit-elf\n",
+            mtlc_target()->triple);
+    return 1;
+  }
   fprintf(stderr,
-          "Error: --emit-elf writes a RISC-V board image as an ELF file, and "
-          "%s is not a RISC-V target\n",
+          "Error: --emit-elf writes a linked ELF image for a RISC-V board, "
+          "x86_64-none or aarch64-none, and %s is none of them\n",
           mtlc_target()->triple);
   return 1;
 }
@@ -11678,10 +11728,59 @@ static const char *compile_flat_entry_symbol(const IRProgram *ir_program) {
   return "main";
 }
 
+static const char *compile_image_entry_symbol(const CompileContext *ctx) {
+  if (ctx->options->image_container == METTLE_IMAGE_EFI) {
+    for (size_t i = 0; i < ctx->ir_program->function_count; i++) {
+      const IRFunction *function = ctx->ir_program->functions[i];
+      if (function && function->name &&
+          strcmp(function->name, "efi_main") == 0) {
+        return "efi_main";
+      }
+    }
+  }
+  return compile_flat_entry_symbol(ctx->ir_program);
+}
+
+static int compile_write_container(CompileContext *ctx,
+                                   BinaryEmitter *emitter) {
+  char image_error[512] = {0};
+  int arm64 = mtlc_target()->arch == MTLC_TARGET_ARCH_AARCH64;
+  const char *entry = compile_image_entry_symbol(ctx);
+  const char *path = ctx->options->flat_output;
+  int ok;
+  if (ctx->options->image_container == METTLE_IMAGE_EFI) {
+    ok = binary_emitter_write_efi(emitter, path, arm64 ? 0xAA64u : 0x8664u,
+                                  entry, image_error, sizeof(image_error));
+    if (ok) {
+      fprintf(stderr, "Wrote UEFI application '%s' entered at '%s'\n", path,
+              entry);
+    }
+  } else {
+    ok = binary_emitter_write_elf_image(
+        emitter, path, arm64 ? 183u : 62u, mtlc_target()->image_base, entry,
+        image_error, sizeof(image_error));
+    if (ok) {
+      fprintf(stderr, "Wrote ELF image '%s' at 0x%llx entered at '%s'\n",
+              path, (unsigned long long)mtlc_target()->image_base, entry);
+    }
+  }
+  if (!ok) {
+    fprintf(stderr, "Error: Could not create %s '%s': %s\n",
+            ctx->options->image_container == METTLE_IMAGE_EFI
+                ? "UEFI application"
+                : "ELF image",
+            path, image_error[0] ? image_error : "Unknown error");
+  }
+  return ok;
+}
+
 static int compile_write_flat_image(CompileContext *ctx) {
   BinaryEmitter *binary_emitter =
       code_generator_get_binary_emitter(ctx->code_generator);
   char flat_error[512] = {0};
+  if (ctx->options->image_container != METTLE_IMAGE_FLAT) {
+    return compile_write_container(ctx, binary_emitter);
+  }
   const unsigned char boot_signature[2] = {0x55, 0xAA};
   const unsigned char *trailer = NULL;
   size_t pad_to = 0;
@@ -11723,6 +11822,22 @@ static int compile_write_object(CompileContext *ctx) {
 
 static int compile_write_arm64_object(CompileContext *ctx) {
   char arm64_error[512] = {0};
+  if (ctx->options->flat_output &&
+      ctx->options->image_container != METTLE_IMAGE_FLAT) {
+    BinaryEmitter *emitter = arm64_ir_build_image(
+        ctx->ir_program, compile_image_entry_symbol(ctx), arm64_error,
+        sizeof(arm64_error));
+    int ok;
+    if (!emitter) {
+      fprintf(stderr, "Error: Could not build the AArch64 image '%s': %s\n",
+              ctx->options->flat_output,
+              arm64_error[0] ? arm64_error : "Unknown error");
+      return 0;
+    }
+    ok = compile_write_container(ctx, emitter);
+    binary_emitter_destroy(emitter);
+    return ok;
+  }
   if (ctx->options->flat_output) {
     if (arm64_ir_write_flat(ctx->ir_program, ctx->options->flat_output,
                             mtlc_target()->image_base,
@@ -12064,10 +12179,14 @@ void print_usage(const char *program_name) {
   printf("  --emit-flat <file>  Write a raw image with no object or executable\n"
          "                      container, laid out at --image-base. At 0x7c00\n"
          "                      it is padded to 512 bytes and signed 0x55AA\n");
-  printf("  --emit-elf <file>   RISC-V boards, beside --emit-flat: write the\n"
-         "                      same image as an ELF executable with its\n"
-         "                      symbols, and with -g its line and frame\n"
-         "                      information\n");
+  printf("  --emit-elf <file>   x86_64-none and aarch64-none: write the linked\n"
+         "                      kernel as an ELF executable at --image-base,\n"
+         "                      with its symbols. RISC-V boards, beside\n"
+         "                      --emit-flat: the same image as ELF, and with\n"
+         "                      -g its line and frame information\n");
+  printf("  --emit-efi <file>   x86_64-uefi and aarch64-uefi: write a UEFI\n"
+         "                      application entered at efi_main, which the\n"
+         "                      firmware loads and relocates\n");
   printf(
       "  --emit-profile-map <file>\n"
       "                      RISC-V: write where each branch and call of the\n"

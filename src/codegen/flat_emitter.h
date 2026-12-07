@@ -31,6 +31,10 @@ typedef enum {
   FLAT_SYMBOL_HEAP_START,
   FLAT_SYMBOL_HEAP_END,
   FLAT_SYMBOL_STACK_TOP,
+  FLAT_SYMBOL_IMAGE_START,
+  FLAT_SYMBOL_IMAGE_END,
+  FLAT_SYMBOL_IMAGE_SIZE,
+  FLAT_SYMBOL_ENTRY,
   FLAT_SYMBOL_COUNT
 } FlatLayoutSymbol;
 
@@ -91,6 +95,15 @@ int binary_emitter_write_flat_layout(BinaryEmitter *emitter, const char *path,
                                      size_t error_size);
 
 uint64_t flat_layout_code_base(const FlatLayout *layout);
+
+int binary_emitter_write_efi(BinaryEmitter *emitter, const char *path,
+                             uint16_t machine, const char *entry_symbol,
+                             char *error, size_t error_size);
+
+int binary_emitter_write_elf_image(BinaryEmitter *emitter, const char *path,
+                                   uint16_t machine, uint64_t base,
+                                   const char *entry_symbol, char *error,
+                                   size_t error_size);
 
 const char *flat_layout_symbol_name(FlatLayoutSymbol symbol);
 int flat_layout_symbol_known(const char *name);

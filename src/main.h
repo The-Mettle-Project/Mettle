@@ -184,7 +184,11 @@ typedef struct {
   const char *target_triple;
   unsigned long long image_base;
   int image_base_set;
+#define METTLE_IMAGE_FLAT 0
+#define METTLE_IMAGE_EFI 1
+#define METTLE_IMAGE_ELF 2
   const char *flat_output;
+  int image_container;
   int riscv_library;
   const char *riscv_archive_output;
   const char *riscv_header_output;

@@ -1,0 +1,41 @@
+var stack: uint64[2048];
+var counter: int64 = 7;
+
+@naked fn _start() {
+    asm {
+        adrp x9, __mettle_bss_end
+        add x9, x9, :lo12:__mettle_bss_end
+        mov sp, x9
+        bl kernel_main
+    park:
+        wfe
+        b park
+    }
+}
+
+fn putc(c: uint8) {
+  var uart: volatile uint32* = (volatile uint32*)0x09000000;
+  *uart = (uint32)c;
+}
+
+fn puts(s: string) {
+  for c in s { putc(c); }
+}
+
+fn power_off() {
+  asm {
+    movz x0, #0x0008
+    movk x0, #0x8400, lsl #16
+    hvc #0
+  }
+}
+
+fn kernel_main() {
+  puts("mettle aarch64 kernel\n");
+  var total: int64 = 0;
+  for i in 0..10 { total = total + i; }
+  stack[5] = (uint64)total;
+  counter = counter + (int64)stack[5];
+  if (counter == 52) { puts("data and bss ok\n"); }
+  power_off();
+}

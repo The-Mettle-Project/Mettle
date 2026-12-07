@@ -4747,6 +4747,103 @@ catch {
   Write-CaseResult -Name "flat_aarch64_image" -Passed $false -Reason $_.Exception.Message
 }
 
+# Kernel images are built and their headers checked on every host. Where QEMU
+# is installed each one is also booted, and the case checks what it printed
+# on the serial port and that it stopped the machine itself.
+function Find-Qemu {
+  param([string]$Name)
+  $found = Get-Command $Name -ErrorAction SilentlyContinue
+  if ($found) { return $found.Source }
+  $installed = Join-Path $env:ProgramFiles "qemu\$Name.exe"
+  if (Test-Path $installed) { return $installed }
+  return $null
+}
+
+function Invoke-QemuBoot {
+  param([string]$Qemu, [string[]]$Arguments, [string]$Log, [int]$Seconds = 90)
+  if (Test-Path $Log) { Remove-Item $Log -Force }
+  $all = @("-display", "none", "-no-reboot", "-net", "none", "-serial", "file:$Log") + $Arguments
+  $quoted = $all | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
+  $process = Start-Process -FilePath $Qemu -ArgumentList $quoted -PassThru -WindowStyle Hidden
+  if (-not $process.WaitForExit($Seconds * 1000)) {
+    $process.Kill()
+    $text = if (Test-Path $Log) { Get-Content $Log -Raw } else { "" }
+    throw "the machine was still running after $Seconds seconds; it printed: $text"
+  }
+  if (Test-Path $Log) { return (Get-Content $Log -Raw) }
+  return ""
+}
+
+$kernelCases = @(
+  @{ Name = "kernel_multiboot_x86_64"; Source = "tests/test_kernel_multiboot.mettle"; Target = "x86_64-none"; Emit = "--emit-flat"; Base = "0x100000"; File = "kernel_mb.bin"; Qemu = "qemu-system-x86_64"; Expect = @("mettle multiboot kernel", "usable MiB 255", "float ok", "apic reachable") },
+  @{ Name = "kernel_elf_aarch64"; Source = "tests/test_kernel_aarch64.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_a64.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 kernel", "data and bss ok") },
+  @{ Name = "kernel_flat_aarch64"; Source = "tests/test_kernel_aarch64.mettle"; Target = "aarch64-none"; Emit = "--emit-flat"; Base = "0x40080000"; File = "kernel_a64.bin"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 kernel", "data and bss ok") },
+  @{ Name = "uefi_app_x86_64"; Source = "tests/test_uefi_app.mettle"; Target = "x86_64-uefi"; Emit = "--emit-efi"; Base = $null; File = "BOOTX64.EFI"; Qemu = "qemu-system-x86_64"; Expect = @("mettle uefi", "memory map ok", "acpi found", "pages at 0x") },
+  @{ Name = "uefi_app_aarch64"; Source = "tests/test_uefi_app.mettle"; Target = "aarch64-uefi"; Emit = "--emit-efi"; Base = $null; File = "BOOTAA64.EFI"; Qemu = "qemu-system-aarch64"; Expect = @("mettle uefi", "memory map ok", "acpi found", "pages at 0x") }
+)
+foreach ($case in $kernelCases) {
+  $total++
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+    $caseDir = Join-Path $tmpDir $case.Name
+    $bootDir = Join-Path $caseDir "EFI\BOOT"
+    New-Item -ItemType Directory -Force $bootDir | Out-Null
+    $isEfi = $case.Emit -eq "--emit-efi"
+    $imagePath = if ($isEfi) { Join-Path $bootDir $case.File } else { Join-Path $caseDir $case.File }
+    $buildArgs = @($case.Source, "--target", $case.Target, $case.Emit, $imagePath)
+    if ($case.Base) { $buildArgs += @("--image-base", $case.Base) }
+    $buildOut = & $CompilerPath @buildArgs 2>&1 | ForEach-Object { "$_" } | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "build failed: $buildOut" }
+    $bytes = [System.IO.File]::ReadAllBytes($imagePath)
+    if ($isEfi) {
+      $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+      $machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
+      $wanted = if ($case.Target -like "aarch64*") { 0xAA64 } else { 0x8664 }
+      if ($bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "no MZ header" }
+      if ($machine -ne $wanted) { throw ("machine is {0:x4}" -f $machine) }
+      if ([BitConverter]::ToUInt16($bytes, $pe + 24 + 68) -ne 10) { throw "subsystem is not an EFI application" }
+      if ([BitConverter]::ToUInt32($bytes, $pe + 24 + 112 + 40) -eq 0) { throw "no base relocation directory" }
+    }
+    elseif ($case.Emit -eq "--emit-elf") {
+      if ($bytes[0] -ne 0x7F -or $bytes[1] -ne 0x45 -or [BitConverter]::ToUInt16($bytes, 16) -ne 2) { throw "not an ELF executable" }
+      if ([BitConverter]::ToUInt64($bytes, 24) -ne 0x40080000) { throw "entry is not the image base" }
+    }
+    $qemu = Find-Qemu $case.Qemu
+    if (-not $qemu) {
+      Write-Host "[SKIP] $($case.Name) boot ($($case.Qemu) not found; image built and checked)"
+      Write-CaseResult -Name $case.Name -Passed $true
+      continue
+    }
+    $share = Join-Path (Split-Path $qemu) "share"
+    $log = Join-Path $caseDir "serial.log"
+    if ($case.Target -eq "x86_64-none") {
+      $run = @("-cpu", "max", "-m", "256", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-kernel", $imagePath)
+    }
+    elseif ($case.Target -eq "aarch64-none") {
+      $run = @("-M", "virt", "-cpu", "cortex-a72", "-kernel", $imagePath)
+    }
+    elseif ($case.Target -eq "x86_64-uefi") {
+      $firmware = Join-Path $share "edk2-x86_64-code.fd"
+      if (-not (Test-Path $firmware)) { throw "no UEFI firmware at $firmware" }
+      $run = @("-m", "256", "-drive", "if=pflash,format=raw,readonly=on,file=$firmware", "-drive", "format=raw,file=fat:rw:$caseDir")
+    }
+    else {
+      $firmware = Join-Path $share "edk2-aarch64-code.fd"
+      if (-not (Test-Path $firmware)) { throw "no UEFI firmware at $firmware" }
+      $run = @("-M", "virt", "-cpu", "cortex-a72", "-m", "512", "-bios", $firmware, "-drive", "if=none,format=raw,file=fat:rw:$caseDir,id=d", "-device", "virtio-blk-device,drive=d")
+    }
+    $printed = Invoke-QemuBoot -Qemu $qemu -Arguments $run -Log $log
+    foreach ($line in $case.Expect) {
+      if ($printed -notmatch [regex]::Escape($line)) { throw "missing '$line' in: $printed" }
+    }
+    Write-CaseResult -Name $case.Name -Passed $true
+  }
+  catch {
+    $failed++
+    Write-CaseResult -Name $case.Name -Passed $false -Reason $_.Exception.Message
+  }
+}
+
 # A String made inside an expression is dropped at the end of the statement,
 # so binding its view to a string is refused with the fix.
 $total++

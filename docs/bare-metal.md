@@ -295,6 +295,7 @@ the inline assembler emit for.
 | `x86_64-none` | ELF object or flat image, freestanding |
 | `aarch64-linux` | AArch64 ELF object |
 | `aarch64-none` | AArch64 ELF object or flat image, freestanding |
+| `x86_64-uefi`, `aarch64-uefi` | UEFI application ([UEFI applications](#uefi-applications)) |
 | `i386-none`, `i686-none` | 32-bit, flat image only |
 | `i8086-none` | 16-bit real mode, flat image only |
 | `riscv64-none`, `riscv32-none` | RISC-V, a flat image for a board |
@@ -504,6 +505,8 @@ Mettle's machine claims rests on, and where the evidence stops.
 | SPIR-V is well-formed | Structural validation only | No Vulkan driver has consumed it here |
 | Metal kernels run | The 25 contract kernels, the interpreter's selftests, a Mettle host program and `examples/gpu_inference` on an M4 Pro, listed in [macOS and Metal](macos.md#what-has-run-where) | CI's runners have no Metal 3 device, so CI compiles the kernels with Apple's `metal` and runs none |
 | 16-bit and flat images are correct | Structural validation and the byte layout of the emitted image | No 8086 and no bootloader has been booted from one in the suite |
+| x86-64 and AArch64 kernels boot | A Multiboot kernel on `qemu-system-x86_64`, and a flat and an ELF kernel on `qemu-system-aarch64`'s `virt`, each checked by what it printed on the serial port | No hardware. Where QEMU is missing the suite checks the image's headers and reports the boot skipped |
+| UEFI applications run | One application on QEMU with EDK2 firmware for x86-64 and for AArch64: it prints, reads the memory map, finds ACPI, leaves boot services and shuts the machine down | No firmware but EDK2, and no hardware |
 | RISC-V code is correct | QEMU's decoder agrees with every word the encoder emits, and compiled programs boot on QEMU's `virt` and return what the same source returns on x86-64, at `-O0` and `--release` | Nothing about a chip ([What has run where](#what-has-run-where)). QEMU allows misaligned accesses that a chip may trap on |
 | A described machine runs | The compile-time interpreter, executing the semantics functions the description names, with `--verify` validating those functions | Nothing about a physical machine; a described machine is one this compiler runs, not one it targets |
 
@@ -556,6 +559,182 @@ table declared without an initializer takes up its own size in the file. That
 is why a boot sector keeps them small: the 512-byte limit counts them. A
 RISC-V image built for a board is the exception: its startup code clears that
 data, so the file leaves it out ([Boards and startup](#boards-and-startup)).
+
+## Kernel images
+
+`x86_64-none` and `aarch64-none` write a kernel three ways: a flat image, an
+ELF executable, and, on the `uefi` triples, a UEFI application.
+
+```mermaid
+flowchart LR
+  S[kernel.mettle] --> F["--emit-flat: raw bytes at --image-base"]
+  S --> E["--emit-elf: ELF executable with symbols"]
+  S --> U["--emit-efi: UEFI application"]
+  F --> M[Multiboot loader, QEMU -kernel, U-Boot]
+  E --> G[QEMU -kernel on AArch64, a debugger]
+  U --> W[UEFI firmware on a PC or an Arm board]
+```
+
+### ELF executables
+
+`--emit-elf <file>` links the program into an ELF executable loaded at
+`--image-base`. Code and constants go in one read-and-execute segment and
+data in a read-and-write segment on the next page. Zero-initialized data takes
+no room in the file: the segment's memory size covers it and the loader
+clears it. The file carries a symbol table, so a debugger names every
+function and global.
+
+```bash
+mettle kernel.mettle --target aarch64-none --image-base 0x40080000 --emit-elf kernel.elf
+qemu-system-aarch64 -M virt -cpu cortex-a72 -nographic -kernel kernel.elf
+```
+
+### Layout symbols
+
+Every image defines these names, and an `asm` block reads them like any other
+symbol:
+
+```text
+__mettle_image_start   __mettle_image_end   __mettle_image_size
+__mettle_entry
+__mettle_data_start    __mettle_data_end
+__mettle_bss_start     __mettle_bss_end
+```
+
+`__mettle_image_size` is a number and the others are addresses.
+`__mettle_image_end` is the first byte past the image in memory, after the
+zero-initialized data.
+
+### An AArch64 kernel
+
+This kernel sets its stack, prints on the PL011 of QEMU's `virt` machine and
+powers the machine off through PSCI:
+
+```mettle
+var stack: uint64[2048];
+
+@naked fn _start() {
+    asm {
+        adrp x9, __mettle_bss_end
+        add x9, x9, :lo12:__mettle_bss_end
+        mov sp, x9
+        bl kernel_main
+    park:
+        wfe
+        b park
+    }
+}
+
+fn putc(c: uint8) {
+  var uart: volatile uint32* = (volatile uint32*)0x09000000;
+  *uart = (uint32)c;
+}
+
+fn kernel_main() {
+  for c in "hello\n" { putc(c); }
+  asm {
+    movz x0, #0x0008
+    movk x0, #0x8400, lsl #16
+    hvc #0
+  }
+}
+```
+
+`_start` is placed first in the image wherever the source declares it.
+
+### An x86-64 kernel through Multiboot
+
+A Multiboot loader, such as GRUB or QEMU's `-kernel`, starts a kernel in
+32-bit protected mode. `std/boot/multiboot` holds the header and an entry that
+maps the first 4 GiB with 2 MiB pages, switches SSE and AVX on, enters long
+mode on a 64 KiB stack and calls `kernel_main`:
+
+```mettle
+import "std/boot/multiboot";
+
+fn outb(port: uint16, value: uint8) {
+  asm {
+    mov dx, {port}
+    mov al, {value}
+    out dx, al
+  }
+}
+
+fn kernel_main(magic: uint32, info: MultibootInfo*) {
+  for c in "hello\n" { outb(0x3F8, c); }
+  for i in 0..multiboot_region_count(info) {
+    var region: MultibootRegion = multiboot_region(info, i);
+  }
+}
+```
+
+```bash
+mettle kernel.mettle --target x86_64-none --image-base 0x100000 --emit-flat kernel.bin
+qemu-system-x86_64 -cpu max -nographic -kernel kernel.bin
+```
+
+The module defines `_start`, so the program must not. `magic` is
+`MULTIBOOT_MAGIC` when a Multiboot loader started the kernel. Mettle encodes
+float arithmetic with AVX, so the kernel needs a CPU that has it; QEMU's
+default CPU does not, and `-cpu max` does. `kernel_main` runs with interrupts
+off and no interrupt table.
+
+### UEFI applications
+
+`--target x86_64-uefi` and `--target aarch64-uefi` build for UEFI firmware,
+and `--emit-efi <file>` writes the application. The firmware loads it at an
+address it chooses, so the file carries base relocations and `--image-base`
+is refused. On x86-64 every function uses the Microsoft calling convention,
+which is what the firmware calls and is called with.
+
+The entry is `efi_main`. `std/uefi` declares the firmware's tables as structs
+whose fields are function pointers, and wraps the common calls:
+
+```mettle
+import "std/uefi";
+
+fn efi_main(image: uint64, system: EfiSystemTable*) -> uint64 {
+  efi_init(image, system);
+  efi_print("hello from UEFI\n");
+  var screen: EfiFramebuffer = efi_framebuffer();
+  var map: EfiMemoryMap = { buffer: (uint8*)0, size: 0, key: 0,
+                            descriptor_size: 0, descriptor_version: 0, count: 0 };
+  if (efi_failed(efi_exit_boot_services(&map))) {
+    return 1;
+  }
+  efi_shutdown();
+  return 0;
+}
+```
+
+```bash
+mettle app.mettle --target x86_64-uefi --emit-efi esp/EFI/BOOT/BOOTX64.EFI
+qemu-system-x86_64 -nographic -drive if=pflash,format=raw,readonly=on,file=edk2-x86_64-code.fd \
+    -drive format=raw,file=fat:rw:esp
+```
+
+An AArch64 application is named `BOOTAA64.EFI`. These are the wrappers:
+
+```text
+efi_init(image, system)             efi_failed(status) -> bool
+efi_print(text)                     efi_print_int(value)
+efi_print_hex(value)                efi_print_wide(text)
+efi_clear_screen()                  efi_read_key() -> EfiInputKey
+efi_stall(microseconds)             efi_allocate_pages(pages) -> uint64
+efi_free_pages(address, pages)      efi_allocate(bytes) -> uint8*
+efi_free(buffer)                    efi_locate_protocol(guid) -> rawptr
+efi_loaded_image()                  efi_configuration_table(guid) -> rawptr
+efi_framebuffer() -> EfiFramebuffer efi_memory_map(map) -> uint64
+efi_memory_descriptor(map, index)   efi_exit_boot_services(map) -> uint64
+efi_reset(kind)                     efi_shutdown()
+```
+
+`efi_init` stores the two arguments in `efi_image` and `efi_system` and turns
+the firmware's five-minute watchdog off. `efi_exit_boot_services` reads the
+memory map, leaves boot services and fills `map` with the final map. After it
+the console and the allocator are gone, the memory is the program's, and
+`efi_reset` still works. Any other firmware call goes through the tables:
+`efi_system.boot_services.stall(1000)`.
 
 ## 16-bit code generation
 

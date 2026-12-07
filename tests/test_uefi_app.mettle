@@ -1,0 +1,43 @@
+import "std/uefi";
+
+fn efi_main(image: uint64, system: EfiSystemTable*) -> uint64 {
+  efi_init(image, system);
+  efi_print("mettle uefi\n");
+  var map: EfiMemoryMap = { buffer: (uint8*)0, size: 0, key: 0,
+                            descriptor_size: 0, descriptor_version: 0, count: 0 };
+  if (efi_failed(efi_memory_map(&map))) {
+    efi_print("no memory map\n");
+    return 1;
+  }
+  var free_pages: uint64 = 0;
+  var i: uint64 = 0;
+  while (i < map.count) {
+    var d: EfiMemoryDescriptor* = efi_memory_descriptor(&map, i);
+    if (d.kind == EFI_CONVENTIONAL_MEMORY) {
+      free_pages = free_pages + d.number_of_pages;
+    }
+    i = i + 1;
+  }
+  efi_free(map.buffer);
+  if (free_pages > 256) { efi_print("memory map ok\n"); }
+  if (efi_configuration_table(&EFI_ACPI_20_TABLE_GUID) != (rawptr)0) {
+    efi_print("acpi found\n");
+  }
+  var page: uint64 = efi_allocate_pages(4);
+  efi_print("pages at ");
+  efi_print_hex(page);
+  efi_print("\n");
+  var exit_map: EfiMemoryMap = { buffer: (uint8*)0, size: 0, key: 0,
+                                 descriptor_size: 0, descriptor_version: 0, count: 0 };
+  var status: uint64 = efi_exit_boot_services(&exit_map);
+  if (efi_failed(status)) {
+    efi_print("exit boot services failed\n");
+    return status;
+  }
+  var mem: uint64* = (uint64*)page;
+  mem[0] = 42;
+  if (mem[0] == 42) {
+    efi_shutdown();
+  }
+  return 0;
+}

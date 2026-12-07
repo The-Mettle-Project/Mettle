@@ -16,10 +16,16 @@ typedef struct {
   int has_symbols;
 } FlatPlan;
 
+static void flat_image_symbols(const BinaryEmitter *emitter, FlatPlan *plan,
+                               uint64_t base, const char *entry_symbol);
+static void flat_legacy_symbols(const BinaryEmitter *emitter, FlatPlan *plan,
+                                uint64_t image_base);
+
 static const char *const FLAT_SYMBOL_NAMES[FLAT_SYMBOL_COUNT] = {
     "__mettle_data_load", "__mettle_data_start", "__mettle_data_end",
     "__mettle_bss_start", "__mettle_bss_end",    "__mettle_heap_start",
-    "__mettle_heap_end",  "__mettle_stack_top"};
+    "__mettle_heap_end",  "__mettle_stack_top",  "__mettle_image_start",
+    "__mettle_image_end", "__mettle_image_size", "__mettle_entry"};
 
 const char *flat_layout_symbol_name(FlatLayoutSymbol symbol) {
   if ((int)symbol < 0 || symbol >= FLAT_SYMBOL_COUNT) {
@@ -541,6 +547,8 @@ int binary_emitter_write_flat(BinaryEmitter *emitter, const char *path,
   memset(&plan, 0, sizeof(plan));
   if (flat_plan_legacy(emitter, image_base, entry_symbol, &plan, error,
                        error_size)) {
+    flat_legacy_symbols(emitter, &plan, image_base);
+    flat_image_symbols(emitter, &plan, image_base, entry_symbol);
     result = flat_write_plan(emitter, path, &plan, pad_to, pad_byte, trailer,
                              trailer_size, NULL, 0, error, error_size);
   }
@@ -954,6 +962,25 @@ static uint64_t flat_entry_address(const BinaryEmitter *emitter,
                 : plan->count ? plan->items[0].address : 0;
 }
 
+static void flat_image_symbols(const BinaryEmitter *emitter, FlatPlan *plan,
+                               uint64_t base, const char *entry_symbol) {
+  uint64_t end = base;
+  size_t i;
+  for (i = 0; i < plan->count; i++) {
+    const BinarySection *section =
+        binary_emitter_get_section_const(emitter, plan->items[i].section_index);
+    if (plan->items[i].address + section->size > end) {
+      end = plan->items[i].address + section->size;
+    }
+  }
+  plan->symbols[FLAT_SYMBOL_IMAGE_START] = base;
+  plan->symbols[FLAT_SYMBOL_IMAGE_END] = end;
+  plan->symbols[FLAT_SYMBOL_IMAGE_SIZE] = end - base;
+  plan->symbols[FLAT_SYMBOL_ENTRY] =
+      flat_entry_address(emitter, plan, entry_symbol);
+  plan->has_symbols = 1;
+}
+
 int binary_emitter_write_flat_layout(BinaryEmitter *emitter, const char *path,
                                      const FlatLayout *layout,
                                      const char *entry_symbol, char *error,
@@ -976,6 +1003,10 @@ int binary_emitter_write_flat_layout(BinaryEmitter *emitter, const char *path,
       flat_legacy_symbols(emitter, &plan, layout->load_base);
     }
   }
+  if (planned) {
+    flat_image_symbols(emitter, &plan, flat_layout_code_base(layout),
+                       entry_symbol);
+  }
   if (planned && layout->has_ram) {
     result = flat_write_board(emitter, path, &plan, layout,
                               flat_entry_address(emitter, &plan, entry_symbol),
@@ -989,5 +1020,609 @@ int binary_emitter_write_flat_layout(BinaryEmitter *emitter, const char *path,
   if (result && layout->container == FLAT_CONTAINER_IHEX) {
     result = flat_rewrite_ihex(path, layout, error, error_size);
   }
+  return result;
+}
+
+typedef struct {
+  uint64_t text_start;
+  uint64_t text_end;
+  uint64_t data_start;
+  uint64_t data_end;
+  uint64_t bss_end;
+  uint64_t entry;
+} LinkedImageSpans;
+
+static int linked_image_plan(const BinaryEmitter *emitter, uint64_t base,
+                             uint64_t first, uint64_t page,
+                             const char *entry_symbol, FlatPlan *plan,
+                             LinkedImageSpans *spans, char *error,
+                             size_t error_size) {
+  static const int groups[3][2] = {{0, 1}, {2, 5}, {6, 6}};
+  uint64_t cursor = first;
+  size_t i;
+  int g;
+  int rank;
+  const BinarySymbol *entry = flat_find_symbol(emitter, entry_symbol);
+  if (!entry) {
+    flat_fail(error, error_size,
+              "the image's entry point '%s' is not defined in this program",
+              entry_symbol);
+    return 0;
+  }
+  plan->items = (FlatPlacement *)calloc(emitter->section_count + 1,
+                                        sizeof(FlatPlacement));
+  if (!plan->items) {
+    flat_fail(error, error_size, "out of memory");
+    return 0;
+  }
+  memset(spans, 0, sizeof(*spans));
+  for (g = 0; g < 3; g++) {
+    uint64_t group_start;
+    if (g < 2) {
+      cursor = flat_align_up(cursor, page);
+    }
+    group_start = cursor;
+    for (rank = groups[g][0]; rank <= groups[g][1]; rank++) {
+      for (i = 0; i < emitter->section_count; i++) {
+        const BinarySection *section =
+            binary_emitter_get_section_const(emitter, i);
+        FlatPlacement *placed;
+        if (!flat_section_is_loadable(section) ||
+            flat_section_rank(section) != rank) {
+          continue;
+        }
+        cursor = flat_align_up(cursor, section->alignment ? section->alignment
+                                                          : 1);
+        placed = &plan->items[plan->count++];
+        placed->section_index = i;
+        placed->file_offset = (size_t)cursor;
+        placed->address = base + cursor;
+        placed->stored = g < 2;
+        cursor += section->size;
+      }
+    }
+    if (g == 0) {
+      spans->text_start = group_start;
+      spans->text_end = cursor;
+    } else if (g == 1) {
+      spans->data_start = group_start;
+      spans->data_end = cursor;
+    } else {
+      spans->bss_end = cursor;
+    }
+  }
+  if (spans->data_end == spans->data_start) {
+    spans->data_start = spans->data_end = flat_align_up(spans->text_end, page);
+  }
+  if (spans->bss_end < spans->data_end) {
+    spans->bss_end = spans->data_end;
+  }
+  plan->file_size = (size_t)spans->data_end;
+  flat_image_symbols(emitter, plan, base + first, entry_symbol);
+  spans->entry = plan->symbols[FLAT_SYMBOL_ENTRY];
+  {
+    const FlatPlacement *bss_first = NULL;
+    for (i = 0; i < plan->count; i++) {
+      if (!plan->items[i].stored &&
+          (!bss_first || plan->items[i].address < bss_first->address)) {
+        bss_first = &plan->items[i];
+      }
+    }
+    plan->symbols[FLAT_SYMBOL_BSS_START] =
+        bss_first ? bss_first->address : base + spans->bss_end;
+    plan->symbols[FLAT_SYMBOL_BSS_END] = base + spans->bss_end;
+    plan->symbols[FLAT_SYMBOL_DATA_START] = base + spans->data_start;
+    plan->symbols[FLAT_SYMBOL_DATA_END] = base + spans->data_end;
+    plan->symbols[FLAT_SYMBOL_DATA_LOAD] = base + spans->data_start;
+    plan->symbols[FLAT_SYMBOL_HEAP_START] = base + spans->bss_end;
+    plan->symbols[FLAT_SYMBOL_HEAP_END] = base + spans->bss_end;
+    plan->symbols[FLAT_SYMBOL_STACK_TOP] = base + spans->bss_end;
+  }
+  return 1;
+}
+
+static unsigned char *linked_image_bytes(BinaryEmitter *emitter,
+                                         const FlatPlan *plan, char *error,
+                                         size_t error_size) {
+  unsigned char *image =
+      (unsigned char *)calloc(plan->file_size ? plan->file_size : 1, 1);
+  if (!image) {
+    flat_fail(error, error_size, "out of memory");
+    return NULL;
+  }
+  flat_copy_sections(emitter, plan, image);
+  if (!flat_apply_relocations(emitter, image, plan, error, error_size)) {
+    free(image);
+    return NULL;
+  }
+  return image;
+}
+
+static void put16(unsigned char *p, uint32_t v) {
+  p[0] = (unsigned char)v;
+  p[1] = (unsigned char)(v >> 8);
+}
+
+static void put32(unsigned char *p, uint32_t v) {
+  put16(p, v & 0xFFFFu);
+  put16(p + 2, v >> 16);
+}
+
+static void put64(unsigned char *p, uint64_t v) {
+  put32(p, (uint32_t)v);
+  put32(p + 4, (uint32_t)(v >> 32));
+}
+
+static int efi_compare_u32(const void *a, const void *b) {
+  uint32_t x = *(const uint32_t *)a & 0x0FFFFFFFu;
+  uint32_t y = *(const uint32_t *)b & 0x0FFFFFFFu;
+  return x < y ? -1 : x > y;
+}
+
+static unsigned char *efi_base_relocations(const BinaryEmitter *emitter,
+                                           const FlatPlan *plan,
+                                           size_t *size_out, char *error,
+                                           size_t error_size) {
+  uint32_t *sites = (uint32_t *)malloc(
+      (emitter->relocation_count ? emitter->relocation_count : 1) *
+      sizeof(uint32_t));
+  unsigned char *table;
+  size_t count = 0;
+  size_t used = 0;
+  size_t i = 0;
+  if (!sites) {
+    flat_fail(error, error_size, "out of memory");
+    return NULL;
+  }
+  for (size_t r = 0; r < emitter->relocation_count; r++) {
+    const BinaryRelocation *relocation = &emitter->relocations[r];
+    const FlatPlacement *site =
+        flat_placement_of(plan, relocation->section_index);
+    int layout = flat_layout_symbol_index(relocation->symbol_name);
+    uint32_t type;
+    if (!site || !site->stored || layout == FLAT_SYMBOL_IMAGE_SIZE) {
+      continue;
+    }
+    if (relocation->kind == BINARY_RELOCATION_ADDR64) {
+      type = 10u;
+    } else if (relocation->kind == BINARY_RELOCATION_ADDR32NB) {
+      type = 3u;
+    } else {
+      continue;
+    }
+    sites[count++] =
+        (type << 28) | (uint32_t)(site->file_offset + relocation->offset);
+  }
+  table = (unsigned char *)calloc(count * 4 + 16, 1);
+  if (!table) {
+    free(sites);
+    flat_fail(error, error_size, "out of memory");
+    return NULL;
+  }
+  qsort(sites, count, sizeof(uint32_t), efi_compare_u32);
+  while (i < count) {
+    uint32_t page = (sites[i] & 0x0FFFFFFFu) & ~0xFFFu;
+    size_t block = used;
+    size_t entries = 0;
+    used += 8;
+    while (i < count && ((sites[i] & 0x0FFFFFFFu) & ~0xFFFu) == page) {
+      put16(table + used,
+            ((sites[i] >> 28) << 12) | ((sites[i] & 0x0FFFFFFFu) & 0xFFFu));
+      used += 2;
+      entries++;
+      i++;
+    }
+    if (entries % 2) {
+      put16(table + used, 0);
+      used += 2;
+    }
+    put32(table + block, page);
+    put32(table + block + 4, (uint32_t)(used - block));
+  }
+  free(sites);
+  *size_out = used;
+  return table;
+}
+
+int binary_emitter_write_efi(BinaryEmitter *emitter, const char *path,
+                             uint16_t machine, const char *entry_symbol,
+                             char *error, size_t error_size) {
+  const uint64_t image_base = 0x10000000ull;
+  const uint32_t section_alignment = 0x1000u;
+  const uint32_t file_alignment = 0x200u;
+  const uint32_t headers_size = 0x400u;
+  FlatPlan plan;
+  LinkedImageSpans spans;
+  unsigned char *image = NULL;
+  unsigned char *relocs = NULL;
+  unsigned char *file_bytes = NULL;
+  size_t relocs_size = 0;
+  int result = 0;
+  memset(&plan, 0, sizeof(plan));
+  if (!emitter || !path) {
+    flat_fail(error, error_size, "no emitter or output path");
+    return 0;
+  }
+  if (!linked_image_plan(emitter, image_base, section_alignment,
+                         section_alignment, entry_symbol, &plan, &spans,
+                         error, error_size) ||
+      !(image = linked_image_bytes(emitter, &plan, error, error_size)) ||
+      !(relocs = efi_base_relocations(emitter, &plan, &relocs_size, error,
+                                      error_size))) {
+    goto done;
+  }
+  {
+    uint32_t text_rva = (uint32_t)spans.text_start;
+    uint32_t text_size = (uint32_t)(spans.text_end - spans.text_start);
+    uint32_t data_rva = (uint32_t)spans.data_start;
+    uint32_t data_raw = (uint32_t)(spans.data_end - spans.data_start);
+    uint32_t data_virtual = (uint32_t)(spans.bss_end - spans.data_start);
+    int has_data = data_virtual > 0;
+    int has_relocs = relocs_size > 0;
+    uint32_t reloc_rva =
+        (uint32_t)flat_align_up(has_data ? spans.bss_end : spans.text_end,
+                                section_alignment);
+    uint32_t image_size = (uint32_t)flat_align_up(
+        has_relocs ? reloc_rva + relocs_size : reloc_rva, section_alignment);
+    uint32_t text_raw = (uint32_t)flat_align_up(text_size, file_alignment);
+    uint32_t data_file = headers_size + text_raw;
+    uint32_t data_raw_aligned =
+        (uint32_t)flat_align_up(data_raw, file_alignment);
+    uint32_t reloc_file = data_file + data_raw_aligned;
+    uint32_t reloc_raw =
+        (uint32_t)flat_align_up(relocs_size, file_alignment);
+    uint32_t file_size = reloc_file + (has_relocs ? reloc_raw : 0);
+    uint16_t section_count =
+        (uint16_t)(1 + (has_data ? 1 : 0) + (has_relocs ? 1 : 0));
+    unsigned char *h;
+    unsigned char *s;
+    FILE *out;
+    file_bytes = (unsigned char *)calloc(file_size, 1);
+    if (!file_bytes) {
+      flat_fail(error, error_size, "out of memory");
+      goto done;
+    }
+    h = file_bytes;
+    h[0] = 'M';
+    h[1] = 'Z';
+    put32(h + 0x3C, 0x40);
+    h += 0x40;
+    memcpy(h, "PE\0\0", 4);
+    put16(h + 4, machine);
+    put16(h + 6, section_count);
+    put16(h + 20, 240);
+    put16(h + 22, 0x0022);
+    h += 24;
+    put16(h + 0, 0x20B);
+    h[2] = 14;
+    put32(h + 4, text_raw);
+    put32(h + 8, (uint32_t)flat_align_up(data_raw, file_alignment) +
+                     (has_relocs ? reloc_raw : 0));
+    put32(h + 12, data_virtual - data_raw);
+    put32(h + 16, (uint32_t)(spans.entry - image_base));
+    put32(h + 20, text_rva);
+    put64(h + 24, image_base);
+    put32(h + 32, section_alignment);
+    put32(h + 36, file_alignment);
+    put32(h + 56, image_size);
+    put32(h + 60, headers_size);
+    put16(h + 68, 10);
+    put16(h + 70, 0x0160);
+    put32(h + 108, 16);
+    if (has_relocs) {
+      put32(h + 112 + 5 * 8, reloc_rva);
+      put32(h + 112 + 5 * 8 + 4, (uint32_t)relocs_size);
+    }
+    s = h + 240;
+    memcpy(s, ".text", 5);
+    put32(s + 8, text_size);
+    put32(s + 12, text_rva);
+    put32(s + 16, text_raw);
+    put32(s + 20, headers_size);
+    put32(s + 36, 0x60000020u);
+    s += 40;
+    if (has_data) {
+      memcpy(s, ".data", 5);
+      put32(s + 8, data_virtual);
+      put32(s + 12, data_rva);
+      put32(s + 16, data_raw_aligned);
+      put32(s + 20, data_raw_aligned ? data_file : 0);
+      put32(s + 36, 0xC0000040u);
+      s += 40;
+    }
+    if (has_relocs) {
+      memcpy(s, ".reloc", 6);
+      put32(s + 8, (uint32_t)relocs_size);
+      put32(s + 12, reloc_rva);
+      put32(s + 16, reloc_raw);
+      put32(s + 20, reloc_file);
+      put32(s + 36, 0x42000040u);
+      memcpy(file_bytes + reloc_file, relocs, relocs_size);
+    }
+    memcpy(file_bytes + headers_size, image + text_rva, text_size);
+    if (data_raw) {
+      memcpy(file_bytes + data_file, image + data_rva, data_raw);
+    }
+    out = fopen(path, "wb");
+    if (!out) {
+      flat_fail(error, error_size, "could not open '%s' for writing", path);
+      goto done;
+    }
+    result = fwrite(file_bytes, 1, file_size, out) == file_size;
+    fclose(out);
+    if (!result) {
+      flat_fail(error, error_size, "could not write '%s'", path);
+    }
+  }
+done:
+  free(file_bytes);
+  free(relocs);
+  free(image);
+  free(plan.items);
+  return result;
+}
+
+typedef struct {
+  unsigned char *bytes;
+  size_t size;
+  size_t capacity;
+} ElfBuffer;
+
+static size_t elf_buffer_add(ElfBuffer *buffer, const void *data, size_t size) {
+  size_t at = buffer->size;
+  if (buffer->size + size > buffer->capacity) {
+    size_t capacity = buffer->capacity ? buffer->capacity * 2 : 256;
+    unsigned char *grown;
+    while (capacity < buffer->size + size) {
+      capacity *= 2;
+    }
+    grown = (unsigned char *)realloc(buffer->bytes, capacity);
+    if (!grown) {
+      return (size_t)-1;
+    }
+    buffer->bytes = grown;
+    buffer->capacity = capacity;
+  }
+  if (data) {
+    memcpy(buffer->bytes + at, data, size);
+  } else {
+    memset(buffer->bytes + at, 0, size);
+  }
+  buffer->size += size;
+  return at;
+}
+
+static int elf_symbol_tables(const BinaryEmitter *emitter, const FlatPlan *plan,
+                             const LinkedImageSpans *spans, uint64_t base,
+                             ElfBuffer *symtab, ElfBuffer *strtab,
+                             size_t *locals) {
+  unsigned char entry[24];
+  size_t i;
+  int pass;
+  memset(entry, 0, sizeof(entry));
+  if (elf_buffer_add(strtab, "", 1) == (size_t)-1 ||
+      elf_buffer_add(symtab, entry, 24) == (size_t)-1) {
+    return 0;
+  }
+  *locals = 1;
+  for (pass = 0; pass < 2; pass++) {
+    for (i = 0; i < emitter->symbol_count; i++) {
+      const BinarySymbol *symbol = &emitter->symbols[i];
+      const BinarySection *section;
+      const FlatPlacement *placed;
+      int global = symbol->binding != BINARY_SYMBOL_LOCAL;
+      uint64_t address;
+      size_t name;
+      uint16_t index;
+      if (!symbol->name || !symbol->name[0] ||
+          symbol->binding == BINARY_SYMBOL_EXTERNAL || global != pass ||
+          symbol->name[0] == '$') {
+        continue;
+      }
+      placed = flat_placement_of(plan, symbol->section_index);
+      section =
+          binary_emitter_get_section_const(emitter, symbol->section_index);
+      if (!placed || !section) {
+        continue;
+      }
+      address = placed->address + symbol->value;
+      index = address - base < spans->text_end ? 1
+              : address - base < spans->data_end ? 2
+                                                  : 3;
+      name = elf_buffer_add(strtab, symbol->name, strlen(symbol->name) + 1);
+      if (name == (size_t)-1) {
+        return 0;
+      }
+      memset(entry, 0, sizeof(entry));
+      put32(entry, (uint32_t)name);
+      entry[4] = (unsigned char)((global ? 0x10 : 0x00) |
+                                 (section->kind == BINARY_SECTION_TEXT ? 2
+                                                                       : 1));
+      put16(entry + 6, index);
+      put64(entry + 8, address);
+      put64(entry + 16, symbol->size);
+      if (elf_buffer_add(symtab, entry, 24) == (size_t)-1) {
+        return 0;
+      }
+      if (!pass) {
+        (*locals)++;
+      }
+    }
+  }
+  return 1;
+}
+
+int binary_emitter_write_elf_image(BinaryEmitter *emitter, const char *path,
+                                   uint16_t machine, uint64_t base,
+                                   const char *entry_symbol, char *error,
+                                   size_t error_size) {
+  static const char shstr[] =
+      "\0.text\0.data\0.bss\0.symtab\0.strtab\0.shstrtab";
+  const uint64_t page = 0x1000u;
+  FlatPlan plan;
+  LinkedImageSpans spans;
+  ElfBuffer file = {0};
+  ElfBuffer symtab = {0};
+  ElfBuffer strtab = {0};
+  unsigned char *image = NULL;
+  size_t locals = 0;
+  int result = 0;
+  memset(&plan, 0, sizeof(plan));
+  if (!emitter || !path) {
+    flat_fail(error, error_size, "no emitter or output path");
+    return 0;
+  }
+  if (base % page) {
+    flat_fail(error, error_size,
+              "an ELF image loads on a 0x1000 boundary, and 0x%llx is not one",
+              (unsigned long long)base);
+    return 0;
+  }
+  if (!linked_image_plan(emitter, base, 0, page, entry_symbol, &plan, &spans,
+                         error, error_size) ||
+      !(image = linked_image_bytes(emitter, &plan, error, error_size)) ||
+      !elf_symbol_tables(emitter, &plan, &spans, base, &symtab, &strtab,
+                         &locals)) {
+    if (!error || !error[0]) {
+      flat_fail(error, error_size, "out of memory");
+    }
+    goto done;
+  }
+  {
+    unsigned char header[64 + 2 * 56];
+    unsigned char sections[7 * 64];
+    uint64_t text_offset = page;
+    uint64_t data_offset = page + spans.data_start;
+    uint64_t text_size = spans.text_end - spans.text_start;
+    uint64_t data_size = spans.data_end - spans.data_start;
+    uint64_t bss_size = spans.bss_end - spans.data_end;
+    uint64_t symtab_offset;
+    uint64_t strtab_offset;
+    uint64_t shstr_offset;
+    uint64_t sections_offset;
+    unsigned char *ph;
+    unsigned char *sh;
+    FILE *out;
+    memset(header, 0, sizeof(header));
+    memset(sections, 0, sizeof(sections));
+    if (elf_buffer_add(&file, NULL, page) == (size_t)-1 ||
+        elf_buffer_add(&file, image, (size_t)spans.data_end) == (size_t)-1) {
+      flat_fail(error, error_size, "out of memory");
+      goto done;
+    }
+    while (file.size % 8) {
+      elf_buffer_add(&file, NULL, 1);
+    }
+    symtab_offset = elf_buffer_add(&file, symtab.bytes, symtab.size);
+    strtab_offset = elf_buffer_add(&file, strtab.bytes, strtab.size);
+    shstr_offset = elf_buffer_add(&file, shstr, sizeof(shstr));
+    while (file.size % 8) {
+      elf_buffer_add(&file, NULL, 1);
+    }
+    sections_offset = file.size;
+    header[0] = 0x7F;
+    header[1] = 'E';
+    header[2] = 'L';
+    header[3] = 'F';
+    header[4] = 2;
+    header[5] = 1;
+    header[6] = 1;
+    put16(header + 16, 2);
+    put16(header + 18, machine);
+    put32(header + 20, 1);
+    put64(header + 24, spans.entry);
+    put64(header + 32, 64);
+    put64(header + 40, sections_offset);
+    put16(header + 52, 64);
+    put16(header + 54, 56);
+    put16(header + 56, 2);
+    put16(header + 58, 64);
+    put16(header + 60, 7);
+    put16(header + 62, 6);
+    ph = header + 64;
+    put32(ph, 1);
+    put32(ph + 4, 5);
+    put64(ph + 8, text_offset);
+    put64(ph + 16, base);
+    put64(ph + 24, base);
+    put64(ph + 32, spans.text_end);
+    put64(ph + 40, spans.text_end);
+    put64(ph + 48, page);
+    ph += 56;
+    put32(ph, 1);
+    put32(ph + 4, 6);
+    put64(ph + 8, data_offset);
+    put64(ph + 16, base + spans.data_start);
+    put64(ph + 24, base + spans.data_start);
+    put64(ph + 32, data_size);
+    put64(ph + 40, spans.bss_end - spans.data_start);
+    put64(ph + 48, page);
+    memcpy(file.bytes, header, sizeof(header));
+    sh = sections + 64;
+    put32(sh, 1);
+    put32(sh + 4, 1);
+    put64(sh + 8, 6);
+    put64(sh + 16, base + spans.text_start);
+    put64(sh + 24, text_offset + spans.text_start);
+    put64(sh + 32, text_size);
+    put64(sh + 48, 16);
+    sh += 64;
+    put32(sh, 7);
+    put32(sh + 4, 1);
+    put64(sh + 8, 3);
+    put64(sh + 16, base + spans.data_start);
+    put64(sh + 24, data_offset);
+    put64(sh + 32, data_size);
+    put64(sh + 48, 16);
+    sh += 64;
+    put32(sh, 13);
+    put32(sh + 4, 8);
+    put64(sh + 8, 3);
+    put64(sh + 16, base + spans.data_end);
+    put64(sh + 24, data_offset + data_size);
+    put64(sh + 32, bss_size);
+    put64(sh + 48, 16);
+    sh += 64;
+    put32(sh, 18);
+    put32(sh + 4, 2);
+    put64(sh + 24, symtab_offset);
+    put64(sh + 32, symtab.size);
+    put32(sh + 40, 5);
+    put32(sh + 44, (uint32_t)locals);
+    put64(sh + 48, 8);
+    put64(sh + 56, 24);
+    sh += 64;
+    put32(sh, 26);
+    put32(sh + 4, 3);
+    put64(sh + 24, strtab_offset);
+    put64(sh + 32, strtab.size);
+    put64(sh + 48, 1);
+    sh += 64;
+    put32(sh, 34);
+    put32(sh + 4, 3);
+    put64(sh + 24, shstr_offset);
+    put64(sh + 32, sizeof(shstr));
+    put64(sh + 48, 1);
+    if (elf_buffer_add(&file, sections, sizeof(sections)) == (size_t)-1) {
+      flat_fail(error, error_size, "out of memory");
+      goto done;
+    }
+    out = fopen(path, "wb");
+    if (!out) {
+      flat_fail(error, error_size, "could not open '%s' for writing", path);
+      goto done;
+    }
+    result = fwrite(file.bytes, 1, file.size, out) == file.size;
+    fclose(out);
+    if (!result) {
+      flat_fail(error, error_size, "could not write '%s'", path);
+    }
+  }
+done:
+  free(file.bytes);
+  free(symtab.bytes);
+  free(strtab.bytes);
+  free(image);
+  free(plan.items);
   return result;
 }

@@ -3256,8 +3256,11 @@ static int asm_object_fixup(Arm64Emit *e, Arm64ObjectContext *object,
     if (local_function && fns &&
         (f->kind == ARM64_ASM_FIXUP_CALL26 || f->kind == ARM64_ASM_FIXUP_JUMP26) &&
         f->addend == 0) {
-      return arm64_emit_label_fixup(e, at, label_for(e, fns, f->symbol),
-                                    ARM64_FIX_B26, 0, 0);
+      return arm64_emit_label_fixup(
+          e, at,
+          label_for(e, fns,
+                    prog->functions[prog_fn_index(prog, f->symbol)]->name),
+          ARM64_FIX_B26, 0, 0);
     }
     link = symbol ? module_link_name(symbol) : f->symbol;
     if (!link) link = f->symbol;
@@ -3293,7 +3296,11 @@ static int asm_image_fixup(Arm64Emit *e, const SlotMap *slots,
                                    (uint64_t)f->addend);
   }
   if (prog && prog_fn_index(prog, f->symbol) >= 0 && fns) {
-    return arm64_emit_label_fixup(e, at, label_for(e, fns, f->symbol), kind,
+    return arm64_emit_label_fixup(
+        e, at,
+        label_for(e, fns,
+                  prog->functions[prog_fn_index(prog, f->symbol)]->name),
+        kind,
                                   f->addend, asm_fixup_shift(f));
   }
   {
@@ -5667,24 +5674,35 @@ static void arm64_check_callees_have_bodies(Arm64Emit *code, const LblMap *funct
 static int arm64_ir_write_image(const IRProgram *prog, const char *path,
                                 int flat, uint64_t image_base,
                                 const char *entry, char *error,
-                                size_t error_capacity);
+                                size_t error_capacity, BinaryEmitter **keep);
 
 int arm64_ir_write_object(const IRProgram *prog, const char *path, char *error,
                           size_t error_capacity) {
-  return arm64_ir_write_image(prog, path, 0, 0, NULL, error, error_capacity);
+  return arm64_ir_write_image(prog, path, 0, 0, NULL, error, error_capacity,
+                              NULL);
 }
 
 int arm64_ir_write_flat(const IRProgram *prog, const char *path,
                         uint64_t image_base, const char *entry, char *error,
                         size_t error_capacity) {
   return arm64_ir_write_image(prog, path, 1, image_base, entry, error,
-                              error_capacity);
+                              error_capacity, NULL);
+}
+
+BinaryEmitter *arm64_ir_build_image(const IRProgram *prog, const char *entry,
+                                    char *error, size_t error_capacity) {
+  BinaryEmitter *emitter = NULL;
+  if (!arm64_ir_write_image(prog, "image", 1, 0, entry, error, error_capacity,
+                            &emitter)) {
+    return NULL;
+  }
+  return emitter;
 }
 
 static int arm64_ir_write_image(const IRProgram *prog, const char *path,
                                 int flat, uint64_t image_base,
                                 const char *entry, char *error,
-                                size_t error_capacity) {
+                                size_t error_capacity, BinaryEmitter **keep) {
   BinaryEmitter *emitter = NULL;
   Arm64Emit code;
   LblMap functions = {0};
@@ -5774,7 +5792,12 @@ static int arm64_ir_write_image(const IRProgram *prog, const char *path,
     goto cleanup;
   }
 
-  for (size_t i = 0; i < prog->function_count && !code.error; i++) {
+  int entry_index = flat ? prog_fn_index(prog, entry) : -1;
+  for (size_t k = 0; k < prog->function_count && !code.error; k++) {
+    size_t i = k;
+    if (entry_index >= 0) {
+      i = k == 0 ? (size_t)entry_index : (k <= (size_t)entry_index ? k - 1 : k);
+    }
     const IRFunction *function = prog->functions[i];
     const IRModuleSymbol *symbol =
         module_function(prog, function ? function->name : NULL);
@@ -5812,7 +5835,10 @@ static int arm64_ir_write_image(const IRProgram *prog, const char *path,
                        binary_emitter_get_error(emitter));
     goto cleanup;
   }
-  if (flat) {
+  if (keep) {
+    *keep = emitter;
+    emitter = NULL;
+  } else if (flat) {
     if (!binary_emitter_write_flat(emitter, path, image_base, entry, 0, 0,
                                    NULL, 0, error, error_capacity)) {
       goto cleanup;

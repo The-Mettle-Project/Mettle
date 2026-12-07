@@ -1,0 +1,45 @@
+import "std/boot/multiboot";
+
+fn outb(port: uint16, value: uint8) {
+  asm {
+    mov dx, {port}
+    mov al, {value}
+    out dx, al
+  }
+}
+
+fn puts(s: string) {
+  for c in s { outb(0x3F8, c); }
+}
+
+fn put_int(value: int64) {
+  var digits: uint8[24];
+  var n: int64 = 0;
+  var v: int64 = value;
+  while (true) {
+    digits[n] = (uint8)(48 + v % 10);
+    n = n + 1;
+    v = v / 10;
+    if (v == 0) { break; }
+  }
+  while (n > 0) { n = n - 1; outb(0x3F8, digits[n]); }
+}
+
+fn kernel_main(magic: uint32, info: MultibootInfo*) {
+  puts("mettle multiboot kernel\n");
+  if (magic != MULTIBOOT_MAGIC) { puts("bad magic\n"); outb(0xF4, 1); }
+  var usable: uint64 = 0;
+  for i in 0..multiboot_region_count(info) {
+    var r: MultibootRegion = multiboot_region(info, i);
+    if (r.kind == MULTIBOOT_MEMORY_AVAILABLE) { usable = usable + r.length; }
+  }
+  puts("usable MiB ");
+  put_int((int64)(usable >> 20));
+  puts("\n");
+  var x: float64 = 1.5;
+  var y: float64 = x * 4.0;
+  if (y == 6.0) { puts("float ok\n"); }
+  var high: volatile uint32* = (volatile uint32*)0xFEE00030;
+  if ((*high & 0xFF) != 0) { puts("apic reachable\n"); }
+  outb(0xF4, 0x10);
+}

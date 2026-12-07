@@ -37,6 +37,10 @@ static const MtlcTargetEntry TARGET_TABLE[] = {
      64, BINARY_TARGET_FORMAT_ELF_ARM64, 0},
     {"aarch64-none", MTLC_TARGET_ARCH_AARCH64, MTLC_TARGET_OS_NONE, 64,
      BINARY_TARGET_FORMAT_ELF_ARM64, 1},
+    {"x86_64-uefi", MTLC_TARGET_ARCH_X86_64, MTLC_TARGET_OS_UEFI, 64,
+     BINARY_TARGET_FORMAT_ELF_X64, 1},
+    {"aarch64-uefi", MTLC_TARGET_ARCH_AARCH64, MTLC_TARGET_OS_UEFI, 64,
+     BINARY_TARGET_FORMAT_ELF_ARM64, 1},
     {"aarch64-macos", MTLC_TARGET_ARCH_AARCH64, MTLC_TARGET_OS_MACOS, 64,
      BINARY_TARGET_FORMAT_MACHO_ARM64, 0},
     {"arm64-macos", MTLC_TARGET_ARCH_AARCH64, MTLC_TARGET_OS_MACOS, 64,
@@ -160,6 +164,15 @@ int mtlc_target_select(const char *triple, char *error, size_t error_size) {
     g_target.explicit_triple = 1;
     snprintf(g_target.triple, sizeof(g_target.triple), "%s", triple);
     ir_set_pointer_bytes_source(mtlc_target_pointer_bytes);
+    if (entry->os == MTLC_TARGET_OS_UEFI &&
+        entry->arch == MTLC_TARGET_ARCH_X86_64) {
+      static const BinaryGpRegister ms_int[] = {BINARY_GP_RCX, BINARY_GP_RDX,
+                                                BINARY_GP_R8, BINARY_GP_R9};
+      static const BinaryXmmRegister ms_float[] = {BINARY_XMM0, BINARY_XMM1,
+                                                   BINARY_XMM2, BINARY_XMM3};
+      code_generator_binary_describe_abi(ms_int, 4, ms_float, 4, 32,
+                                         BINARY_GP_RCX, 0);
+    }
     return 1;
   }
   snprintf(error, error_size, "unknown target `%s`; known targets are %s",
@@ -200,7 +213,8 @@ unsigned mtlc_target_riscv_float_abi(void) {
 
 const char *mtlc_target_triple_list(void) {
   return "x86_64-windows, x86_64-linux, x86_64-macos, x86_64-none, "
-         "aarch64-linux, aarch64-macos, aarch64-none, i386-none, i686-none, "
+         "x86_64-uefi, aarch64-linux, aarch64-macos, aarch64-none, "
+         "aarch64-uefi, i386-none, i686-none, "
          "i8086-none, riscv64-none, riscv32-none, riscv64-linux, "
          "riscv32-linux";
 }
@@ -255,6 +269,8 @@ const char *mtlc_target_os_name(MtlcTargetOs os) {
     return "Windows";
   case MTLC_TARGET_OS_MACOS:
     return "macOS";
+  case MTLC_TARGET_OS_UEFI:
+    return "UEFI";
   case MTLC_TARGET_OS_NONE:
   default:
     return "freestanding";
@@ -265,6 +281,15 @@ int mtlc_target_is_riscv(void) {
   const MtlcTarget *target = mtlc_target();
   return target && (target->arch == MTLC_TARGET_ARCH_RISCV64 ||
                     target->arch == MTLC_TARGET_ARCH_RISCV32);
+}
+
+int mtlc_target_is_bare(const MtlcTarget *target) {
+  return target && (target->os == MTLC_TARGET_OS_NONE ||
+                    target->os == MTLC_TARGET_OS_UEFI);
+}
+
+int mtlc_target_is_uefi(const MtlcTarget *target) {
+  return target && target->os == MTLC_TARGET_OS_UEFI;
 }
 
 int mtlc_target_is_riscv_linux(const MtlcTarget *target) {
@@ -331,6 +356,8 @@ static const char *os_short_name(MtlcTargetOs os) {
     return "linux";
   case MTLC_TARGET_OS_MACOS:
     return "macos";
+  case MTLC_TARGET_OS_UEFI:
+    return "uefi";
   case MTLC_TARGET_OS_NONE:
   default:
     return "none";
@@ -424,7 +451,8 @@ static void describe_entry(const MtlcTargetEntry *entry, const char *triple,
   if (entry->arch == MTLC_TARGET_ARCH_X86_64) {
     out->stack_alignment = 16;
     out->vector_width = 256;
-    if (entry->os == MTLC_TARGET_OS_WINDOWS) {
+    if (entry->os == MTLC_TARGET_OS_WINDOWS ||
+        entry->os == MTLC_TARGET_OS_UEFI) {
       out->shadow_space = 32;
       out->red_zone = 0;
       set_names(out->int_args, &out->int_arg_count, win_int, 4);
@@ -891,7 +919,10 @@ int mtlc_target_describe(const MtlcTargetDescription *description, char *error,
         entry->arch != MTLC_TARGET_ARCH_AARCH64)) &&
       !convention_matches(description, &builtin)) {
     snprintf(error, error_size,
-             entry->os != MTLC_TARGET_OS_NONE
+             entry->os == MTLC_TARGET_OS_UEFI
+                 ? "`%s` calls and is called by UEFI firmware, so its calling "
+                   "convention is the one the UEFI specification fixes"
+             : entry->os != MTLC_TARGET_OS_NONE
                  ? "a hosted target's calling convention is the platform's, "
                    "and `%s` is hosted; describe a freestanding x86_64 target "
                    "to choose one"

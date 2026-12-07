@@ -39,7 +39,8 @@ the backend one program, so you never compile imported files separately.
 | `--emit-spirv` | Declared kernels as OpenCL SPIR-V. |
 | `--emit-metal` | Declared kernels as Metal Shading Language for Apple GPUs. |
 | `--emit-flat <file>` | A raw image with no container, laid out at `--image-base`. On RISC-V a `.uf2` name writes UF2 for a board that takes it, and a `.hex` name writes Intel HEX. |
-| `--emit-elf <file>` | On a RISC-V board, beside `--emit-flat`, the same image as an ELF file with symbols, and with `-g` debug information. |
+| `--emit-elf <file>` | On `x86_64-none` and `aarch64-none`, the linked kernel as an ELF executable at `--image-base`, with symbols. On a RISC-V board, beside `--emit-flat`, the same image as an ELF file with symbols, and with `-g` debug information. |
+| `--emit-efi <file>` | On `x86_64-uefi` and `aarch64-uefi`, a UEFI application entered at `efi_main`. |
 
 [Linker and build pipelines](linker-build-pipelines.md) covers which linker
 runs for each combination. [GPU offload](gpu.md) covers the device targets.

@@ -24,7 +24,8 @@ typedef enum {
   MTLC_TARGET_OS_WINDOWS = 0,
   MTLC_TARGET_OS_LINUX,
   MTLC_TARGET_OS_NONE,
-  MTLC_TARGET_OS_MACOS
+  MTLC_TARGET_OS_MACOS,
+  MTLC_TARGET_OS_UEFI
 } MtlcTargetOs;
 
 typedef struct {
@@ -58,6 +59,8 @@ const char *mtlc_target_triple_list(void);
 
 int mtlc_target_is_object_capable(const MtlcTarget *target);
 int mtlc_target_is_riscv(void);
+int mtlc_target_is_bare(const MtlcTarget *target);
+int mtlc_target_is_uefi(const MtlcTarget *target);
 int mtlc_target_is_riscv_linux(const MtlcTarget *target);
 
 size_t mtlc_target_pointer_bytes(void);

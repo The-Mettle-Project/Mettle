@@ -1,0 +1,184 @@
+export const MULTIBOOT_MAGIC: uint32 = 0x2BADB002;
+
+export const MULTIBOOT_HAS_MEMORY: uint32 = 0x001;
+export const MULTIBOOT_HAS_COMMAND_LINE: uint32 = 0x004;
+export const MULTIBOOT_HAS_MODULES: uint32 = 0x008;
+export const MULTIBOOT_HAS_MEMORY_MAP: uint32 = 0x040;
+export const MULTIBOOT_HAS_LOADER_NAME: uint32 = 0x200;
+
+export const MULTIBOOT_MEMORY_AVAILABLE: uint32 = 1;
+
+export struct MultibootInfo {
+  flags: uint32;
+  mem_lower: uint32;
+  mem_upper: uint32;
+  boot_device: uint32;
+  command_line: uint32;
+  module_count: uint32;
+  module_address: uint32;
+  symbols: uint32[4];
+  memory_map_length: uint32;
+  memory_map_address: uint32;
+  drives_length: uint32;
+  drives_address: uint32;
+  config_table: uint32;
+  loader_name: uint32;
+}
+
+export struct MultibootModule {
+  start: uint32;
+  end: uint32;
+  command_line: uint32;
+  reserved: uint32;
+}
+
+export struct MultibootRegion {
+  base: uint64;
+  length: uint64;
+  kind: uint32;
+}
+
+export var multiboot_tables: uint8[28672];
+export var multiboot_stack: uint8[65536];
+
+export fn multiboot_region_count(info: MultibootInfo*) -> int64 {
+  if ((info.flags & MULTIBOOT_HAS_MEMORY_MAP) == 0) {
+    return 0;
+  }
+  var at: uint64 = (uint64)info.memory_map_address;
+  var end: uint64 = at + (uint64)info.memory_map_length;
+  var count: int64 = 0;
+  while (at < end) {
+    var size: uint32* = (uint32*)at;
+    at = at + (uint64)*size + 4;
+    count = count + 1;
+  }
+  return count;
+}
+
+export fn multiboot_region(info: MultibootInfo*, index: int64) -> MultibootRegion {
+  var region: MultibootRegion = { base: 0, length: 0, kind: 0 };
+  if ((info.flags & MULTIBOOT_HAS_MEMORY_MAP) == 0) {
+    return region;
+  }
+  var at: uint64 = (uint64)info.memory_map_address;
+  var end: uint64 = at + (uint64)info.memory_map_length;
+  var seen: int64 = 0;
+  while (at < end) {
+    var size: uint32* = (uint32*)at;
+    if (seen == index) {
+      var words: uint32* = (uint32*)(at + 4);
+      region.base = (uint64)words[0] | ((uint64)words[1] << 32);
+      region.length = (uint64)words[2] | ((uint64)words[3] << 32);
+      region.kind = words[4];
+      return region;
+    }
+    at = at + (uint64)*size + 4;
+    seen = seen + 1;
+  }
+  return region;
+}
+
+@naked export fn _start() {
+    asm {
+        bits 32
+        jmp mb_entry
+        align 4
+    mb_header:
+        dd 0x1BADB002
+        dd 0x00010003
+        dd 0xE4514FFB
+        dd mb_header
+        dd __mettle_image_start
+        dd 0
+        dd 0
+        dd __mettle_entry
+    mb_gdt:
+        dq 0
+        dq 0x00AF9A000000FFFF
+        dq 0x00CF92000000FFFF
+    mb_gdt_ptr:
+        dw 23
+        dd mb_gdt
+    mb_entry:
+        cli
+        cld
+        mov edi, eax
+        mov esi, ebx
+        mov edx, multiboot_tables
+        add edx, 4095
+        and edx, 0xFFFFF000
+        mov ecx, 6144
+        xor eax, eax
+    mb_clear:
+        mov [edx + ecx*4 - 4], eax
+        loop mb_clear
+        lea eax, [edx + 0x1003]
+        mov [edx], eax
+        lea eax, [edx + 0x2003]
+        mov [edx + 0x1000], eax
+        lea eax, [edx + 0x3003]
+        mov [edx + 0x1008], eax
+        lea eax, [edx + 0x4003]
+        mov [edx + 0x1010], eax
+        lea eax, [edx + 0x5003]
+        mov [edx + 0x1018], eax
+        xor ecx, ecx
+    mb_map:
+        mov eax, ecx
+        shl eax, 21
+        or eax, 0x83
+        mov [edx + 0x2000 + ecx*8], eax
+        inc ecx
+        cmp ecx, 2048
+        jne mb_map
+        mov cr3, edx
+        mov eax, cr4
+        or eax, 0x620
+        mov cr4, eax
+        mov eax, 1
+        cpuid
+        mov ebx, ecx
+        test ebx, 0x04000000
+        jz mb_no_xsave
+        mov eax, cr4
+        or eax, 0x40000
+        mov cr4, eax
+        xor ecx, ecx
+        xgetbv
+        or eax, 3
+        test ebx, 0x10000000
+        jz mb_no_avx
+        or eax, 4
+    mb_no_avx:
+        xsetbv
+    mb_no_xsave:
+        mov ecx, 0xC0000080
+        rdmsr
+        or eax, 0x100
+        wrmsr
+        mov eax, cr0
+        and eax, 0xFFFFFFFB
+        or eax, 0x80000003
+        mov cr0, eax
+        lgdt [mb_gdt_ptr]
+        jmp 0x08:mb_long
+        bits 64
+    mb_long:
+        mov ax, 0x10
+        mov ds, ax
+        mov es, ax
+        mov ss, ax
+        xor ax, ax
+        mov fs, ax
+        mov gs, ax
+        lea rsp, [rip + multiboot_stack]
+        add rsp, 65536
+        xor ebp, ebp
+        call kernel_main
+    mb_halt:
+        cli
+        hlt
+        jmp mb_halt
+    }
+}
