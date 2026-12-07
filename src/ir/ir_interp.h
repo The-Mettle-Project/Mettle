@@ -122,6 +122,7 @@ long long ir_interp_read_bytes(IRInterpMachine *machine,
                                size_t length);
 
 long long ir_interp_fuel_remaining(const IRInterpMachine *machine);
+void ir_interp_set_heap_limit(IRInterpMachine *machine, long long bytes);
 
 const char *ir_interp_status_detail(const IRInterpMachine *machine);
 

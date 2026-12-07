@@ -332,6 +332,8 @@ struct IRInterpMachine {
   unsigned long long xfn_base;
   size_t max_buffers;
   long long max_buffer_size;
+  long long heap_limit;
+  long long heap_charged;
   unsigned pointer_bytes;
   const char *override_name;
   IRFunction *override_fn;
@@ -3295,6 +3297,22 @@ static int ii_effects_call(IRInterpMachine *machine, const char *name,
 
 #define II_EXTERN_UNHANDLED (-2)
 
+void ir_interp_set_heap_limit(IRInterpMachine *machine, long long bytes) {
+  if (machine) {
+    machine->heap_limit = bytes;
+  }
+}
+
+static int ii_heap_charge(IRInterpMachine *machine, long long size) {
+  if (machine->heap_limit > 0 &&
+      size > machine->heap_limit - machine->heap_charged) {
+    ii_fail(machine, IR_INTERP_FUEL, "heap limit");
+    return 0;
+  }
+  machine->heap_charged += size;
+  return 1;
+}
+
 static int ii_extern_allocate(IRInterpMachine *machine, const char *name,
                         const IRInterpValue *args, size_t arg_count,
                         IRInterpValue *result) {
@@ -3309,7 +3327,8 @@ static int ii_extern_allocate(IRInterpMachine *machine, const char *name,
     if (arg_count == 2) {
       size *= ii_as_int(&args[1]);
     }
-    if (size < 0 || size > machine->max_buffer_size) {
+    if (size < 0 || size > machine->max_buffer_size ||
+        !ii_heap_charge(machine, size)) {
       return -1;
     }
     unsigned long long addr = ir_interp_add_buffer(machine, NULL, size);
@@ -3588,7 +3607,8 @@ static int ii_extern_memory(IRInterpMachine *machine, const char *name,
       (strcmp(name, "VirtualAlloc") == 0 && arg_count >= 2)) {
     long long size = ii_as_int(&args[1]);
     unsigned long long addr = 0;
-    if (size <= 0 || size > machine->max_buffer_size) {
+    if (size <= 0 || size > machine->max_buffer_size ||
+        !ii_heap_charge(machine, size)) {
       return -1;
     }
     addr = ir_interp_add_buffer(machine, NULL, size);
@@ -3650,7 +3670,8 @@ static int ii_extern_memory(IRInterpMachine *machine, const char *name,
   if (strcmp(name, "realloc") == 0 && arg_count == 2) {
     unsigned long long old_addr = (unsigned long long)ii_as_int(&args[0]);
     long long new_size = ii_as_int(&args[1]);
-    if (new_size < 0 || new_size > machine->max_buffer_size) {
+    if (new_size < 0 || new_size > machine->max_buffer_size ||
+        !ii_heap_charge(machine, new_size)) {
       return -1;
     }
     long long old_size = old_addr ? ii_buffer_size_at(machine, old_addr) : 0;
@@ -3955,7 +3976,8 @@ static int ii_extern_runtime_check(IRInterpMachine *machine, const char *name,
                         IRInterpValue *result) {
   if (strcmp(name, "mettle_heap_zeroed") == 0 && arg_count == 1) {
     long long size = ii_as_int(&args[0]);
-    if (size < 0 || size > machine->max_buffer_size) {
+    if (size < 0 || size > machine->max_buffer_size ||
+        !ii_heap_charge(machine, size)) {
       return -1;
     }
     unsigned long long addr = ir_interp_add_buffer(machine, NULL, size);
@@ -4069,6 +4091,9 @@ static int ii_string_concat_call(IRInterpMachine *machine,
                       &right_bytes, &right_length) ||
       left_length > (size_t)machine->max_buffer_size - right_length) {
     ii_fail(machine, IR_INTERP_TRAP, "string concat operand");
+    return -1;
+  }
+  if (!ii_heap_charge(machine, (long long)(left_length + right_length + 1))) {
     return -1;
   }
   char *joined = malloc(left_length + right_length + 1);
@@ -8001,6 +8026,7 @@ IRInterpStatus ir_interp_run(IRInterpMachine *machine, IRFunction *function,
   machine->fuel = fuel;
   machine->depth = 0;
   machine->assert_failed = 0;
+  machine->heap_charged = 0;
   IRInterpValue local_result = ii_int_value(0);
   int ok = ii_exec_function(machine, function, args, arg_count, &local_result);
   if (ok && machine->status == IR_INTERP_OK) {

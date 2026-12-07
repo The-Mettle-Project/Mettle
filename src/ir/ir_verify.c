@@ -21,6 +21,7 @@
 
 #define IRV_INPUT_RUNS 6
 #define IRV_FUEL_PER_RUN 400000LL
+#define IRV_HEAP_LIMIT (256LL << 20)
 #define IRV_MAX_PARAMS 12
 #define IRV_MAX_FN_INSNS 20000
 #define IRV_MAX_QUARANTINE 256
@@ -1434,6 +1435,7 @@ static int irv_guard_admits(IRProgram *program, IRFunction *guard,
   if (!machine) {
     return 0;
   }
+  ir_interp_set_heap_limit(machine, IRV_HEAP_LIMIT);
   ir_interp_deny_host(machine);
   if (irv_setup_machine(machine, guard, program, params, param_count,
                         shape_run, args, boundary, probe_ordinal) &&
@@ -1518,6 +1520,8 @@ static IRVCheckOutcome irv_check_function_ex(IRProgram *program,
     }
     ir_interp_deny_host(machine_before);
     ir_interp_deny_host(machine_after);
+    ir_interp_set_heap_limit(machine_before, IRV_HEAP_LIMIT);
+    ir_interp_set_heap_limit(machine_after, IRV_HEAP_LIMIT);
     ir_interp_set_override(machine_before, function->name, &before_fn);
     ir_interp_detect_cycles(machine_before, 1);
     ir_interp_detect_cycles(machine_after, 1);
