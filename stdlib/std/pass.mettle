@@ -81,7 +81,7 @@ fn digits_of(value: int64) -> string {
   }
   var out: string;
   out.chars = &buffer[at];
-  out.length = (uint64)(24 - at);
+  out.length = 24 - at;
   return out;
 }
 
@@ -93,7 +93,7 @@ export fn joined(prefix: string, value: int64) -> string {
   for i in 0..(int64)tail.length { buffer[(int64)prefix.length + i] = (uint8)tail[i]; }
   var out: string;
   out.chars = &buffer[0];
-  out.length = (uint64)total;
+  out.length = total;
   return out;
 }
 

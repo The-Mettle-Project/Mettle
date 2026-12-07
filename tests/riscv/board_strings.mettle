@@ -14,7 +14,7 @@ const GREETING: string = "hello, constant";
 
 fn main() -> int32 {
   println("a literal in flash");
-  var length: uint64 = GREETING.length;
+  var length: int64 = GREETING.length;
   println(GREETING);
   println("length {length}");
   var zero: int32 = 0;

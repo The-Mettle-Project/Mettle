@@ -19,7 +19,7 @@ struct Pair {
 }
 
 @noinline fn high_half(s: string) -> int64 {
-  var top: uint64 = s.length >> 32;
+  var top: int64 = s.length >> 32;
   return (int64)top;
 }
 

@@ -145,7 +145,7 @@ fn hud(label: string, value: int64, suffix: string) -> cstring {
 fn arg_value(arg: cstring, prefix: string) -> int64 {
   var s: string;
   s.chars = arg;
-  s.length = (uint64)cstr_len(arg);
+  s.length = cstr_len(arg);
   if (str_starts_with(s, prefix) == 0) {
     return -1;
   }
@@ -157,7 +157,7 @@ fn arg_value(arg: cstring, prefix: string) -> int64 {
 fn arg_is(arg: cstring, name: string) -> int32 {
   var s: string;
   s.chars = arg;
-  s.length = (uint64)cstr_len(arg);
+  s.length = cstr_len(arg);
   if (s == name) {
     return 1;
   }
@@ -198,7 +198,7 @@ fn parse_args(argc: int32, argv: cstring*) {
 
       var s: string;
       s.chars = arg;
-      s.length = (uint64)cstr_len(arg);
+      s.length = cstr_len(arg);
       if (str_starts_with(s, "--shot=") == 1) {
         g_shot = str_slice(s, 7, (int64)s.length - 7);
         g_want_shot = 1;

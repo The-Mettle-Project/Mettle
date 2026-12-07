@@ -52,9 +52,9 @@ export fn to_upper(c: char) -> char {
 export fn str_from_bytes(p: cstring, n: int64) -> string {
   var out: string;
   out.chars = p;
-  out.length = (uint64)n;
+  out.length = n;
   if (p == 0 || n < 0) {
-    out.length = (uint64)0;
+    out.length = 0;
   }
   return out;
 }
@@ -63,7 +63,7 @@ export fn str_from_bytes(p: cstring, n: int64) -> string {
 // Returns an empty string if memory runs out.
 export fn str_dup(s: string) -> string {
   var out: string;
-  var p: uint8* = conv_c_malloc(s.length + (uint64)1);
+  var p: uint8* = conv_c_malloc((uint64)(s.length + 1));
   if (p == 0) { return out; }
   for i in 0..s.length { p[i] = s.chars[i]; }
   p[(int64)s.length] = (uint8)0;
@@ -91,7 +91,7 @@ export fn str_slice(s: string, start: int64, len: int64) -> string {
   if (take > n - from) { take = n - from; }
 
   out.chars = s.chars + from;
-  out.length = (uint64)take;
+  out.length = take;
   return out;
 }
 
@@ -294,11 +294,11 @@ export fn f64_to_str(value: float64, decimals: int32) -> string {
 export fn i64_to_str(n: int64, buf: uint8*, buf_len: int64) -> string {
   var out: string;
   out.chars = buf;
-  out.length = (uint64)0;
+  out.length = 0;
   if (buf_len < 21) { return out; }
 
   var written: int32 = int_to_dec(buf, n);
-  out.length = (uint64)written;
+  out.length = written;
   return out;
 }
 
@@ -365,9 +365,9 @@ export fn format_i64(buf: uint8*, buf_len: int32, pattern: string, value: int64)
     return -1;
   }
 
-  while ((uint64)src < pattern.length) {
+  while (src < pattern.length) {
     if (pattern.chars[src] == 37) {
-      if ((uint64)(src + 1) < pattern.length) {
+      if (src + 1 < pattern.length) {
         if (pattern.chars[src + 1] == 100) {
           if (dst + num_len >= buf_len) {
             return -1;
@@ -421,7 +421,7 @@ export fn cstr_ncmp(buf: uint8*, offset: int32, needle: string, buf_len: int32) 
   if (offset > buf_len) { return -1; }
 
   var i: int32 = 0;
-  while ((uint64)i < needle.length) {
+  while (i < needle.length) {
     if (offset + i >= buf_len) { return -1; }
     if (buf[offset + i] != needle.chars[i]) {
       return (int32)buf[offset + i] - (int32)needle.chars[i];

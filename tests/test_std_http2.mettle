@@ -71,7 +71,7 @@ fn rand_string(arena: Arena*, max_len: int32) -> string {
   p[len] = (uint8)0;
   var s: string;
   s.chars = p;
-  s.length = (uint64)len;
+  s.length = (int64)len;
   return s;
 }
 
@@ -1297,7 +1297,7 @@ fn t_timeout() -> int32 {
     if (n < 2) { return 446; }
     var s: string;
     s.chars = &buf[0];
-    s.length = (uint64)n;
+    s.length = (int64)n;
     var back: int64 = h2_grpc_timeout_parse(s);
     if (back < ms || back > ms + 3600000) { return 447; }
     if (back != ms && n < 9) { return 448; }

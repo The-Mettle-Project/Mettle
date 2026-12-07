@@ -1305,7 +1305,7 @@ void type_checker_init_builtin_types(TypeChecker *checker) {
       chars = type_checker_canon_type(checker, chars);
     }
     type_set_field(checker->builtin_string, 0, "chars", chars, 0);
-    type_set_field(checker->builtin_string, 1, "length", checker->builtin_uint64,
+    type_set_field(checker->builtin_string, 1, "length", checker->builtin_int64,
                    0);
     type_compute_layout(checker->builtin_string);
   }

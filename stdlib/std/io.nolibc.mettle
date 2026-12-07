@@ -3,7 +3,7 @@ export extern fn putchar(c: int32) -> int32;
 export extern fn getchar() -> int32 = "getchar";
 
 export fn print(msg: string) {
-  if (msg.length > (uint64)0) {
+  if (msg.length > 0) {
     fwrite(msg.chars, 1, (int64)msg.length, get_stdout());
   }
 }
@@ -45,7 +45,7 @@ export fn get_stdout() -> cstring { return mettle_linux_stdout(); }
 export fn get_stderr() -> cstring { return mettle_linux_stderr(); }
 
 export fn print_err(msg: string) {
-  if (msg.length > (uint64)0) {
+  if (msg.length > 0) {
     fwrite(msg.chars, 1, (int64)msg.length, get_stderr());
   }
 }
@@ -58,7 +58,7 @@ export fn print_err(msg: string) {
 export fn read_line(buf: cstring, cap: int32, fp: cstring) -> string {
   var empty: string;
   empty.chars = buf;
-  empty.length = (uint64)0;
+  empty.length = 0;
   if (buf == 0 || cap <= 1) {
     return empty;
   }
@@ -75,7 +75,7 @@ export fn read_line(buf: cstring, cap: int32, fp: cstring) -> string {
   }
   var out: string;
   out.chars = buf;
-  out.length = (uint64)n;
+  out.length = n;
   return out;
 }
 

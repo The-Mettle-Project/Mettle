@@ -137,7 +137,7 @@ export fn text_add(t: Text*, s: string) {
 export fn text_done(t: Text*) -> string {
   var out: string;
   out.chars = t.data;
-  out.length = (uint64)t.length;
+  out.length = t.length;
   return out;
 }
 
@@ -1079,7 +1079,7 @@ fn ad_array_element(name: string) -> string {
   if (open <= 0 || open == (int64)name.length - 2) { return ""; }
   var out: string;
   out.chars = name.chars;
-  out.length = (uint64)open;
+  out.length = open;
   return out;
 }
 
@@ -1741,7 +1741,7 @@ fn dyn_shown(type_name: string) -> string {
   if (at >= n) { return type_name; }
   var out: string;
   out.chars = type_name.chars + at;
-  out.length = (uint64)(n - at);
+  out.length = n - at;
   return out;
 }
 

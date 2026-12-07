@@ -144,7 +144,7 @@ const HPACK_HUFF_SYMS: uint16[257] = [
 fn hpack_view(p: uint8*, n: int64) -> string {
   var s: string;
   s.chars = p;
-  s.length = (uint64)n;
+  s.length = n;
   return s;
 }
 
@@ -584,7 +584,7 @@ fn hpack_arena_string(arena: Arena*, p: uint8*, n: int64, out: string*) -> int32
   hpack_copy(q, p, n);
   q[n] = (uint8)0;
   out->chars = q;
-  out->length = (uint64)n;
+  out->length = n;
   return HPACK_OK;
 }
 
@@ -610,7 +610,7 @@ fn hpack_dec_string(arena: Arena*, src: uint8*, n: int64, budget: int64, out: st
   hpack_huffman_decode(src + used, len, q, dl);
   q[dl] = (uint8)0;
   out->chars = q;
-  out->length = (uint64)dl;
+  out->length = dl;
   return used + len;
 }
 

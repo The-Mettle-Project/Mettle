@@ -500,7 +500,7 @@ fn time_name_index(s: string, at: int64, names: string, count: int32) -> int32 {
 // Reads an HTTP date in IMF-fixdate form (Thu, 05 Nov 2026 09:30:00 GMT)
 // and returns unix nanoseconds.
 export fn time_parse_http(s: string) -> Result<int64, string> {
-  if (s.length != (uint64)29) { return Err("expected an IMF-fixdate"); }
+  if (s.length != 29) { return Err("expected an IMF-fixdate"); }
   if (time_name_index(s, (int64)0, TIME_DAY_NAMES, 7) < 0) { return Err("bad day name"); }
   var mon: int32 = time_name_index(s, (int64)8, TIME_MONTH_NAMES, 12);
   if (mon < 0) { return Err("bad month name"); }

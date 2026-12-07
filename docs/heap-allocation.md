@@ -350,10 +350,11 @@ defer free(c);
 Sizes are `int64`. Literals, `sizeof(T)`, arithmetic over them, and every
 integer type up to `uint32` pass with no cast, because those widen. `uint64`
 needs one, since the conversion can change the value and Mettle
-[narrows loudly](types.md). In practice that means `string.length`:
+[narrows loudly](types.md). Every length is an `int64`: a string's, a slice's
+and an array's, so a length goes straight into a size:
 
 ```mettle
-var copy: rawptr = malloc((int64)s.length + 1);
+var copy: rawptr = malloc(s.length + 1);
 ```
 
 ## Failure is a null pointer

@@ -21,7 +21,7 @@ const CONST_HOLDER: Holder = { s: "folded", n: 7 };
 fn slice(s: string, start: int64, n: int64) -> string {
     var out: string;
     out.chars = s.chars + start;
-    out.length = (uint64)n;
+    out.length = n;
     return out;
 }
 
@@ -30,7 +30,7 @@ fn slice(s: string, start: int64, n: int64) -> string {
     return s;
 }
 
-@noinline fn build(p: uint8*, n: uint64) -> string {
+@noinline fn build(p: uint8*, n: int64) -> string {
     var s: string;
     s.chars = p;
     s.length = n;
@@ -50,7 +50,7 @@ fn main() -> int32 {
     var src: string = "hello world";
 
     // Returning a string built in the callee: the case that crashed.
-    if (build(src.chars, (uint64)5) != "hello") { return 1; }
+    if (build(src.chars, 5) != "hello") { return 1; }
     if (slice(src, 6, 5) != "world") { return 2; }
     if (slice(src, 0, 5) != "hello") { return 3; }
 

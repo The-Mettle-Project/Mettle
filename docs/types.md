@@ -187,8 +187,10 @@ h
 The bytes behind it may be a literal in read-only memory or a buffer the
 program allocated.
 
-`s.length` counts bytes. `s[i]` reads the byte at `i` as a `char`. `for c in s`
-walks the bytes one at a time.
+`s.length` counts bytes, as an `int64` like every other length in the
+language, so `s.length - 1` on an empty string is -1 and a loop bound such as
+`i < s.length - 1` stops at once. `s[i]` reads the byte at `i` as a `char`.
+`for c in s` walks the bytes one at a time.
 
 ```mettle
 var s: string = "hello";

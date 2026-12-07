@@ -596,7 +596,7 @@ export fn gpu_driver_version() -> int32 {
 export fn gpu_device_name(ordinal: int32, buffer: uint8*, capacity: int32) -> string {
   var name: string;
   name.chars = (cstring)buffer;
-  name.length = (uint64)0;
+  name.length = 0;
   if (buffer == (uint8*)0 || capacity <= 1) { return name; }
   buffer[0] = 0;
   var dev: int32 = 0;
@@ -604,7 +604,7 @@ export fn gpu_device_name(ordinal: int32, buffer: uint8*, capacity: int32) -> st
   if (cuDeviceGetName((cstring)buffer, capacity, dev) != 0) { return name; }
   var n: int64 = 0;
   while (n < (int64)capacity && buffer[n] != 0) { n = n + 1; }
-  name.length = (uint64)n;
+  name.length = n;
   return name;
 }
 

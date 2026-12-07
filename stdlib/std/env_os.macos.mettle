@@ -13,7 +13,7 @@ export fn env_os_args(out: string*, max: int32) -> int32 {
   for i in 0..argc {
     if (i < max) {
       out[i].chars = argv[i];
-      out[i].length = env_c_strlen(argv[i]);
+      out[i].length = (int64)env_c_strlen(argv[i]);
     }
   }
   return argc;

@@ -44,7 +44,7 @@ fn server(arg: cstring) -> uint32 {
   var req: HttpRequest;
   var v: string;
   v.chars = &buf[0];
-  v.length = (uint64)head_end;
+  v.length = (int64)head_end;
   if (have > 0 && http_parse_request(v, &req) == head_end && req.target == "/s") { g_server_ok = 1; }
   var reply: string = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nstream";
   net_stream_write_all(&st, reply.chars, (int64)reply.length);

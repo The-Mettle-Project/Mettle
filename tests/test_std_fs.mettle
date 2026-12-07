@@ -23,7 +23,7 @@ fn ck(ok: bool) -> bool {
 fn view(buf: uint8*, n: int64) -> string {
   var s: string;
   s.chars = buf;
-  s.length = (uint64)n;
+  s.length = n;
   return s;
 }
 

@@ -413,13 +413,15 @@ static const ErrorCodeDoc DOCS[] = {
      "\n"
      "Example:\n"
      "    var i: int32 = -1;\n"
-     "    if (i < s.length) { ... }     // M0125: false, s.length is uint64\n"
+     "    var size: uint64 = file_size(path);\n"
+     "    if (i < size) { ... }         // M0125: false, size is uint64\n"
      "\n"
      "The warning stays quiet when the signed side cannot be negative: a\n"
      "constant, a `for` range counter, or a value a dominating test bounds.\n"
+     "Lengths are `int64`, so `i < s.length` compares signed values.\n"
      "\n"
      "Fix: cast one side so the comparison says what it means.\n"
-     "    if ((int64)i < (int64)s.length) { ... }\n"},
+     "    if ((int64)i < (int64)size) { ... }\n"},
     {"M0124", "A constant signed operation does not fit its type",
      "An integer literal with no other context is `int32`, and arithmetic\n"
      "on two of them happens in `int32`. When both operands are constants and\n"

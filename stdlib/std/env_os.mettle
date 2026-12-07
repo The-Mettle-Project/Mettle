@@ -97,7 +97,7 @@ export fn env_os_args(out: string*, max: int32) -> int32 {
   for i in 0..g_env_count {
     if (i < max) {
       out[i].chars = g_env_buf + start;
-      out[i].length = (uint64)(g_env_ends[i] - start);
+      out[i].length = g_env_ends[i] - start;
     }
     start = g_env_ends[i];
   }

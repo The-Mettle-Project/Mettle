@@ -30,7 +30,7 @@ export fn http_fetch_to_file(url: cstring, output_path: cstring) -> int32 {
   }
   var pos: int64 = 0;
   var i: int64 = 0;
-  while ((uint64)i < CURL_CMD_PREFIX.length) {
+  while (i < CURL_CMD_PREFIX.length) {
     buf[pos] = CURL_CMD_PREFIX.chars[i];
     pos = pos + 1;
     i = i + 1;
@@ -42,7 +42,7 @@ export fn http_fetch_to_file(url: cstring, output_path: cstring) -> int32 {
     i = i + 1;
   }
   i = 0;
-  while ((uint64)i < CURL_CMD_MID.length) {
+  while (i < CURL_CMD_MID.length) {
     buf[pos] = CURL_CMD_MID.chars[i];
     pos = pos + 1;
     i = i + 1;
@@ -182,7 +182,7 @@ fn hp_lower(c: int32) -> int32 {
 fn hp_view(p: uint8*, from: int64, len: int64) -> string {
   var s: string;
   s.chars = p + from;
-  s.length = (uint64)len;
+  s.length = len;
   return s;
 }
 
@@ -1373,7 +1373,7 @@ fn hp_copy(arena: Arena*, s: string) -> string {
   var p: uint8* = (uint8*)arena_alloc(arena, n + 1);
   if (p == 0) {
     out.chars = 0;
-    out.length = (uint64)0;
+    out.length = 0;
     return out;
   }
   if (n > 0) { memcpy(p, s.chars, n); }
@@ -1590,7 +1590,7 @@ fn hp_build_head(arena: Arena*, verb: string, url: string, u: HttpUrl*, headers:
   if (body.length > 0 || verb == "POST" || verb == "PUT" || verb == "PATCH") {
     var lb: StrBuf* = strbuf_new(arena, 24);
     if (lb == 0) { return Err(http_error_text(HTTP_ERR_NOMEM)); }
-    strbuf_append_uint(lb, body.length);
+    strbuf_append_int(lb, body.length);
     all[count].name = "Content-Length";
     all[count].value = strbuf_finish_string(lb);
     count = count + 1;

@@ -24,10 +24,11 @@
 <p>A comparison of a signed and an unsigned integer happens in the wider of the two types. When the signed side is the wider, every value of both fits and the answer is exact. When the unsigned side is as wide or wider, the comparison is unsigned, so a negative value reads as a huge one.</p>
 <h3>Example</h3>
 <pre><code>var i: int32 = -1;
-if (i &lt; s.length) { ... }     // M0125: false, s.length is uint64</code></pre>
-<p>The warning stays quiet when the signed side cannot be negative: a constant, a <code>for</code> range counter, or a value a dominating test bounds.</p>
+var size: uint64 = file_size(path);
+if (i &lt; size) { ... }         // M0125: false, size is uint64</code></pre>
+<p>The warning stays quiet when the signed side cannot be negative: a constant, a <code>for</code> range counter, or a value a dominating test bounds. Lengths are <code>int64</code>, so <code>i &lt; s.length</code> compares signed values.</p>
 <p>Fix: cast one side so the comparison says what it means.</p>
-<pre><code>if ((int64)i &lt; (int64)s.length) { ... }</code></pre>
+<pre><code>if ((int64)i &lt; (int64)size) { ... }</code></pre>
 
 <h2>Related</h2>
 <ul class="codelist"><li><a href="E0001.html"><span class="c">E0001</span><span class="t">Lexical error</span></a></li><li><a href="E0002.html"><span class="c">E0002</span><span class="t">Syntax error</span></a></li><li><a href="E0003.html"><span class="c">E0003</span><span class="t">Semantic error</span></a></li><li><a href="E0004.html"><span class="c">E0004</span><span class="t">Type mismatch</span></a></li><li><a href="E0005.html"><span class="c">E0005</span><span class="t">Scope error</span></a></li><li><a href="E0006.html"><span class="c">E0006</span><span class="t">I/O error</span></a></li><li><a href="E0007.html"><span class="c">E0007</span><span class="t">Internal compiler error</span></a></li><li><a href="M0101.html"><span class="c">M0101</span><span class="t">Use after free</span></a></li></ul>

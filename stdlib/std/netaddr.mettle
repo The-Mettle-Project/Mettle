@@ -297,7 +297,7 @@ export fn net_split_host_port(s: string, default_port: int32) -> Result<NetHostP
     out.port = p;
   }
   out.host.chars = s.chars + host_start;
-  out.host.length = (uint64)(host_end - host_start);
+  out.host.length = host_end - host_start;
   return Ok(out);
 }
 

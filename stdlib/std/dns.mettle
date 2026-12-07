@@ -170,7 +170,7 @@ fn dns_lower(c: int32) -> int32 {
 fn dns_word(text: uint8*, start: int64, end: int64) -> string {
   var s: string;
   s.chars = text + start;
-  s.length = (uint64)(end - start);
+  s.length = end - start;
   return s;
 }
 
@@ -443,7 +443,7 @@ export fn net_resolve(host: string, port: int32, want: int32, out: NetAddr*, max
     }
     case Err(e): { }
   }
-  if (host.length == (uint64)0 || host.length > (uint64)253) { return dns_fail(DNS_ERR_BAD_NAME, "bad host name"); }
+  if (host.length == 0 || host.length > 253) { return dns_fail(DNS_ERR_BAD_NAME, "bad host name"); }
   if (dns_is_localhost(host)) {
     var k: int32 = 0;
     if (want != DNS_WANT_V6) {

@@ -28,8 +28,8 @@ fn checks() -> int32 {
 
   // A string.
   var text: string = "hello";
-  var flen: Fn() -> uint64 = fn() -> uint64 { return text.length; };
-  if (flen() != (uint64)5) { return 4; }
+  var flen: Fn() -> int64 = fn() -> int64 { return text.length; };
+  if (flen() != 5) { return 4; }
 
   // First way to carry an array in: capture a pointer to its first element.
   var arr: int32[4];

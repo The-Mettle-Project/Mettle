@@ -8,7 +8,7 @@ export fn hex_encoded_len(src_len: int64) -> Result<int64, string> {
 }
 
 export fn hex_decoded_len(src: string) -> Result<int64, string> {
-  if ((src.length & (uint64)1) != (uint64)0) {
+  if ((src.length & 1) != 0) {
     return Err("hex input must contain pairs of digits");
   }
   return Ok((int64)src.length / (int64)2);

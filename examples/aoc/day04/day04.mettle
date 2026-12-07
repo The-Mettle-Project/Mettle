@@ -104,8 +104,9 @@ fn main() {
   var total = (uint64)0;
   var length = (uint64)0;
   var at = (uint64)0;
-  while (at < list.length) {
-    var step = barcode(code + at, list.length - at, bar + length, &total);
+  var size = (uint64)list.length;
+  while (at < size) {
+    var step = barcode(code + at, size - at, bar + length, &total);
     at += step;
     length += step - (uint64)(code[at - 1] == '\n');
   }

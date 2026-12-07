@@ -9,7 +9,7 @@ struct Theme { a: int64; b: int64; c: int64; d: int64; e: int64; }
 fn s_view(p: uint8*, n: int64) -> string {
   var s: string;
   s.chars = p;
-  s.length = (uint64)n;
+  s.length = (int64)n;
   return s;
 }
 

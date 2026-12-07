@@ -86,7 +86,7 @@ fn mettle_string_own(buf: uint8*, length: int64) -> string {
     buf[length] = (uint8)0;
     var s: string;
     s.chars = buf;
-    s.length = (uint64)length;
+    s.length = length;
     return s;
 }
 
@@ -119,7 +119,7 @@ export fn mettle_string_concat(a: string, b: string) -> string {
     buf[total] = (uint8)0;
     var s: string;
     s.chars = buf;
-    s.length = (uint64)total;
+    s.length = total;
     return s;
 }
 

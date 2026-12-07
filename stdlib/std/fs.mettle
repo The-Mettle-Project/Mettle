@@ -106,7 +106,7 @@ fn fs_fail() -> int64 {
 
 // Copies a path into buf with a NUL. Returns false if it does not fit.
 fn fs_cpath(path: string, buf: uint8*) -> bool {
-  if (path.length >= (uint64)4096) { return false; }
+  if (path.length >= 4096) { return false; }
   for i in 0..path.length {
     if ((int32)path[i] == 0) { return false; }
     buf[i] = (uint8)path[i];
@@ -223,7 +223,7 @@ export fn fs_is_file(path: string) -> bool {
 // is not a directory.
 export fn fs_dir_open(path: string, d: FsDir*) -> int64 {
   var cp: uint8[4096];
-  if (path.length + (uint64)2 >= (uint64)4096) { return -(int64)FS_ENAMETOOLONG; }
+  if (path.length + 2 >= 4096) { return -(int64)FS_ENAMETOOLONG; }
   if (!fs_cpath(path, &cp[0])) { return -(int64)FS_ENAMETOOLONG; }
   var attrs: uint32 = fs_w_get_attr(&cp[0]);
   if (attrs == (uint32)0xFFFFFFFF) { return fs_fail(); }

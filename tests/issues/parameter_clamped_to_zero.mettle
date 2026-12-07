@@ -27,7 +27,7 @@ import "std/io";
 @noinline fn view(p: uint8*, n: int64) -> string {
   var r: string;
   r.chars = p;
-  r.length = (uint64)n;
+  r.length = (int64)n;
   return r;
 }
 

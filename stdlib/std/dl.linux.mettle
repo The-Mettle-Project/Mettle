@@ -11,7 +11,7 @@ const RTLD_NOW = 2;
 var g_dl_error: uint8* = (uint8*)0;
 
 fn dl_cstr(s: string, buf: uint8*) -> bool {
-  if (s.length >= (uint64)4096) { return false; }
+  if (s.length >= 4096) { return false; }
   for i in 0..s.length {
     if ((int32)s[i] == 0) { return false; }
     buf[i] = (uint8)s[i];
@@ -60,6 +60,6 @@ export fn dl_error() -> string {
   var n: int64 = 0;
   while (g_dl_error[n] != (uint8)0) { n = n + 1; }
   s.chars = g_dl_error;
-  s.length = (uint64)n;
+  s.length = n;
   return s;
 }

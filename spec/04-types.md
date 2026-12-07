@@ -274,12 +274,12 @@ fn main() -> int32 {
 ## 4.6 string
 
 `type.string.view` A `string` is a pointer to bytes and a count of them. Its
-size is twice the size of a pointer. `s.length` is the count as a `uint64`,
+size is twice the size of a pointer. `s.length` is the count as an `int64`,
 and `s.chars` is the pointer as a `uint8*`. A `string` does not own the bytes
 it points at.
 
-> The `.length` of an array, a slice or a view is an `int64`. Storing a
-> string's length in an `int64` needs a cast.
+> The `.length` of an array, a slice, a view and a string is an `int64`, so
+> lengths mix with no cast.
 
 ```mettle run
 import "std/io";

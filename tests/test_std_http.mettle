@@ -184,7 +184,7 @@ fn serve(i: int32, fd: int64) {
   var req: HttpRequest;
   var v: string;
   v.chars = &buf[0];
-  v.length = (uint64)head_end;
+  v.length = (int64)head_end;
   if (http_parse_request(v, &req) != head_end) {
     g_server_err = 300 + i;
     return;
@@ -238,7 +238,7 @@ fn server_main(arg: cstring) -> uint32 {
 fn seen_text(i: int32) -> string {
   var s: string;
   s.chars = &g_seen[(int64)i * 1024];
-  s.length = (uint64)g_seen_len[i];
+  s.length = (int64)g_seen_len[i];
   return s;
 }
 
@@ -305,7 +305,7 @@ fn main() -> int32 {
   for cut in 0..(int64)whole.length {
     var part: string;
     part.chars = whole.chars;
-    part.length = (uint64)cut;
+    part.length = (int64)cut;
     if (http_parse_request(part, &req) != 0) { all_more = false; }
   }
   ck(23, all_more);
@@ -449,7 +449,7 @@ fn main() -> int32 {
   for cut in 0..(int64)rtext.length - 5 {
     var part: string;
     part.chars = rtext.chars;
-    part.length = (uint64)cut;
+    part.length = (int64)cut;
     if (http_parse_response(part, &res) != 0) { partial_ok = false; }
   }
   ck(122, partial_ok);

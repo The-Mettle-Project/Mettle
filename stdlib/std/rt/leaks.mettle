@@ -344,7 +344,7 @@ fn print_err_cstr(text: cstring) {
   }
   var view: string;
   view.chars = (uint8*)text;
-  view.length = (uint64)n;
+  view.length = n;
   print_err(view);
 }
 

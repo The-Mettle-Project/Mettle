@@ -25,7 +25,7 @@ export fn string_from(text: string) -> String {
   }
   mem_copy((cstring)bytes, (cstring)text.chars, length);
   out.view.chars = bytes;
-  out.view.length = (uint64)length;
+  out.view.length = length;
   out.capacity = length;
   return out;
 }
@@ -84,7 +84,7 @@ export fn String_push__ptr(s: String*, text: string) -> bool {
     return false;
   }
   mem_copy((cstring)(s->view.chars + length), (cstring)text.chars, added);
-  s->view.length = (uint64)(length + added);
+  s->view.length = length + added;
   return true;
 }
 
@@ -94,13 +94,13 @@ export fn String_push_byte__ptr(s: String*, byte: uint8) -> bool {
     return false;
   }
   s->view.chars[length] = byte;
-  s->view.length = (uint64)(length + 1);
+  s->view.length = length + 1;
   return true;
 }
 
 export fn String_clear__ptr(s: String*) {
   if (s->capacity > 0) {
-    s->view.length = (uint64)0;
+    s->view.length = 0;
     return;
   }
   s->view = "";

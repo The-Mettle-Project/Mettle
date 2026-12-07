@@ -41,7 +41,7 @@ export fn env_os_args(out: string*, max: int32) -> int32 {
     if (g_env_cmdline[i] == (uint8)0) {
       if (count < max) {
         out[count].chars = g_env_cmdline + start;
-        out[count].length = (uint64)(i - start);
+        out[count].length = i - start;
       }
       count = count + 1;
       start = i + 1;

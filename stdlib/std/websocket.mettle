@@ -380,7 +380,7 @@ export fn ws_find_head_end(buf: uint8*, n: int64) -> int64 {
 
 // A client key is the base64 of 16 bytes: 24 characters ending in "==".
 export fn ws_key_valid(key: string) -> bool {
-  if (key.length != (uint64)WS_KEY_LEN) { return false; }
+  if (key.length != WS_KEY_LEN) { return false; }
   match (base64_decoded_len(key)) {
     case Ok(size): { return size == 16; }
     case Err(why): { return false; }

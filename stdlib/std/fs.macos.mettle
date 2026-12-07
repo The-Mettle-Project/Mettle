@@ -99,7 +99,7 @@ fn fs_fail() -> int64 { return -(int64)*fs_c_errno(); }
 
 // Copies a path into buf with a NUL. Returns false if it does not fit.
 fn fs_cpath(path: string, buf: uint8*) -> bool {
-  if (path.length >= (uint64)4096) { return false; }
+  if (path.length >= 4096) { return false; }
   for i in 0..path.length {
     if ((int32)path[i] == 0) { return false; }
     buf[i] = (uint8)path[i];
@@ -452,7 +452,7 @@ export fn fs_temp_dir(buf: uint8*, cap: int64) -> int64 {
   var env: cstring = fs_c_getenv("TMPDIR");
   if (env != 0) {
     var e: string = str_from_cstr(env);
-    if (e.length > (uint64)0) { t = e; }
+    if (e.length > 0) { t = e; }
   }
   var n: int64 = (int64)t.length;
   if (n + 1 > cap) { return -(int64)FS_ERANGE; }

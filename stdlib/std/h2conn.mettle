@@ -218,7 +218,7 @@ fn h2c_recent_add(c: H2c*, id: int32) {
 fn h2c_view(p: uint8*, n: int64) -> string {
   var s: string;
   s.chars = p;
-  s.length = (uint64)n;
+  s.length = n;
   return s;
 }
 
