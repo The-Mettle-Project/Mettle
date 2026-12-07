@@ -11723,6 +11723,21 @@ static int compile_write_object(CompileContext *ctx) {
 
 static int compile_write_arm64_object(CompileContext *ctx) {
   char arm64_error[512] = {0};
+  if (ctx->options->flat_output) {
+    if (arm64_ir_write_flat(ctx->ir_program, ctx->options->flat_output,
+                            mtlc_target()->image_base,
+                            compile_flat_entry_symbol(ctx->ir_program),
+                            arm64_error, sizeof(arm64_error))) {
+      fprintf(stderr, "Wrote flat image '%s' at 0x%llx\n",
+              ctx->options->flat_output,
+              (unsigned long long)mtlc_target()->image_base);
+      return 1;
+    }
+    fprintf(stderr, "Error: Could not create flat image '%s': %s\n",
+            ctx->options->flat_output,
+            arm64_error[0] ? arm64_error : "Unknown error");
+    return 0;
+  }
   if (arm64_ir_write_object(ctx->ir_program, ctx->output_filename, arm64_error,
                             sizeof(arm64_error))) {
     return 1;

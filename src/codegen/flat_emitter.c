@@ -1,5 +1,6 @@
 #include "flat_emitter.h"
 #include "binary/riscv_emit.h"
+#include "../linker/aarch64_reloc.h"
 
 #include <stdarg.h>
 
@@ -189,13 +190,49 @@ static int flat_apply_pcrel(unsigned char *image, size_t site_offset,
   return 1;
 }
 
+static uint32_t flat_arm64_elf_type(BinaryRelocationKind kind) {
+  switch (kind) {
+  case BINARY_RELOCATION_ARM64_CALL26: return 283u;
+  case BINARY_RELOCATION_ARM64_JUMP26: return 282u;
+  case BINARY_RELOCATION_ARM64_ADR_PREL_PG_HI21: return 275u;
+  case BINARY_RELOCATION_ARM64_ADD_ABS_LO12_NC: return 277u;
+  case BINARY_RELOCATION_ARM64_LDST8_ABS_LO12_NC: return 278u;
+  case BINARY_RELOCATION_ARM64_LDST16_ABS_LO12_NC: return 284u;
+  case BINARY_RELOCATION_ARM64_LDST32_ABS_LO12_NC: return 285u;
+  case BINARY_RELOCATION_ARM64_LDST64_ABS_LO12_NC: return 286u;
+  case BINARY_RELOCATION_ARM64_LDST128_ABS_LO12_NC: return 299u;
+  default: return 0u;
+  }
+}
+
+static int flat_apply_arm64(unsigned char *image, size_t site_offset,
+                            uint64_t site, uint64_t value, uint32_t type,
+                            const BinaryRelocation *relocation, char *error,
+                            size_t error_size) {
+  char *message = NULL;
+  if (link_aarch64_reloc_apply(image + site_offset, type, (int64_t)value,
+                               site, relocation->symbol_name, &message)) {
+    return 1;
+  }
+  flat_fail(error, error_size, "%s",
+            message ? message
+                    : "flat image cannot apply an AArch64 relocation");
+  free(message);
+  return 0;
+}
+
 static int flat_apply_relocation(unsigned char *image, size_t site_offset,
                                  uint64_t site, uint64_t target,
                                  const BinaryRelocation *relocation,
                                  char *error, size_t error_size) {
   uint64_t value = target + (uint64_t)(int64_t)relocation->addend;
   int64_t displacement;
+  uint32_t arm64_type = flat_arm64_elf_type(relocation->kind);
 
+  if (arm64_type) {
+    return flat_apply_arm64(image, site_offset, site, value, arm64_type,
+                            relocation, error, error_size);
+  }
   switch (relocation->kind) {
   case BINARY_RELOCATION_REL32:
     displacement = (int64_t)target - (int64_t)(site + 4) + relocation->addend;

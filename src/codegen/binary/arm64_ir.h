@@ -15,6 +15,10 @@ int arm64_ir_encode_program(Arm64Emit *e, const IRProgram *prog,
 int arm64_ir_write_object(const IRProgram *prog, const char *path, char *error,
                           size_t error_capacity);
 
+int arm64_ir_write_flat(const IRProgram *prog, const char *path,
+                        uint64_t image_base, const char *entry, char *error,
+                        size_t error_capacity);
+
 int arm64_write_elf(const char *path, const unsigned char *code, size_t len,
                     const unsigned char *data, size_t data_len);
 

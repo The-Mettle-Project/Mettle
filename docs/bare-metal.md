@@ -292,9 +292,9 @@ the inline assembler emit for.
 | --- | --- |
 | `x86_64-windows` | COFF object, MS-x64 convention |
 | `x86_64-linux` | ELF object, System V AMD64 convention |
-| `x86_64-none` | ELF object, freestanding |
+| `x86_64-none` | ELF object or flat image, freestanding |
 | `aarch64-linux` | AArch64 ELF object |
-| `aarch64-none` | AArch64 ELF object, freestanding |
+| `aarch64-none` | AArch64 ELF object or flat image, freestanding |
 | `i386-none`, `i686-none` | 32-bit, flat image only |
 | `i8086-none` | 16-bit real mode, flat image only |
 | `riscv64-none`, `riscv32-none` | RISC-V, a flat image for a board |
@@ -533,6 +533,7 @@ and the bytes written out.
 
 ```bash
 mettle boot.mettle --target i8086-none --image-base 0x7c00 --emit-flat boot.bin
+mettle kernel.mettle --target aarch64-none --image-base 0x40080000 --emit-flat kernel.bin
 ```
 
 The entry point is a function named `_start`, or `main` when there is none, and

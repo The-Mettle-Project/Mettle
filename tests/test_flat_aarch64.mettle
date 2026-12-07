@@ -1,0 +1,7 @@
+var g_count: int64 = 0;
+
+fn _start() {
+  while (true) {
+    g_count = g_count + 1;
+  }
+}

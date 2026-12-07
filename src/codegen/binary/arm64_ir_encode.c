@@ -3,6 +3,7 @@
 #include "codegen/binary/strength_rules.h"
 #include "codegen/binary_emitter.h"
 #include "codegen/binary_emitter_internal.h"
+#include "codegen/flat_emitter.h"
 #include "codegen/target.h"
 #include "ir/ir_optimize.h"
 #include "runtime/crash_handler.h"
@@ -5663,8 +5664,27 @@ static void arm64_check_callees_have_bodies(Arm64Emit *code, const LblMap *funct
   }
 }
 
+static int arm64_ir_write_image(const IRProgram *prog, const char *path,
+                                int flat, uint64_t image_base,
+                                const char *entry, char *error,
+                                size_t error_capacity);
+
 int arm64_ir_write_object(const IRProgram *prog, const char *path, char *error,
                           size_t error_capacity) {
+  return arm64_ir_write_image(prog, path, 0, 0, NULL, error, error_capacity);
+}
+
+int arm64_ir_write_flat(const IRProgram *prog, const char *path,
+                        uint64_t image_base, const char *entry, char *error,
+                        size_t error_capacity) {
+  return arm64_ir_write_image(prog, path, 1, image_base, entry, error,
+                              error_capacity);
+}
+
+static int arm64_ir_write_image(const IRProgram *prog, const char *path,
+                                int flat, uint64_t image_base,
+                                const char *entry, char *error,
+                                size_t error_capacity) {
   BinaryEmitter *emitter = NULL;
   Arm64Emit code;
   LblMap functions = {0};
@@ -5787,8 +5807,17 @@ int arm64_ir_write_object(const IRProgram *prog, const char *path, char *error,
     goto cleanup;
   }
   if (!binary_emitter_append_bytes(emitter, object.text_section,
-                                   code.code.data, code.code.len, NULL) ||
-      !binary_emitter_write_object_file(emitter, path)) {
+                                   code.code.data, code.code.len, NULL)) {
+    arm64_object_error(error, error_capacity,
+                       binary_emitter_get_error(emitter));
+    goto cleanup;
+  }
+  if (flat) {
+    if (!binary_emitter_write_flat(emitter, path, image_base, entry, 0, 0,
+                                   NULL, 0, error, error_capacity)) {
+      goto cleanup;
+    }
+  } else if (!binary_emitter_write_object_file(emitter, path)) {
     arm64_object_error(error, error_capacity,
                        binary_emitter_get_error(emitter));
     goto cleanup;

@@ -4724,6 +4724,29 @@ catch {
   Write-CaseResult -Name "check_writes_nothing" -Passed $false -Reason $_.Exception.Message
 }
 
+# --emit-flat on aarch64-none writes the image, with every AArch64 relocation
+# resolved: the ADRP/ADD pair reaching the global lands on its address.
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $flatImage = Join-Path $tmpDir "flat_aarch64.bin"
+  if (Test-Path $flatImage) { Remove-Item $flatImage }
+  $flatOut = & $CompilerPath tests/test_flat_aarch64.mettle --target aarch64-none --image-base 0x40080000 --emit-flat $flatImage 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path $flatImage)) { throw "no image: $flatOut" }
+  $bytes = [System.IO.File]::ReadAllBytes($flatImage)
+  if ($bytes.Length -ne 88) { throw "image is $($bytes.Length) bytes" }
+  $adrp = [BitConverter]::ToUInt32($bytes, 0x14)
+  $add = [BitConverter]::ToUInt32($bytes, 0x18)
+  $adrpMask = [Convert]::ToUInt32("9f000000", 16)
+  $adrpOp = [Convert]::ToUInt32("90000000", 16)
+  if ((($adrp -band $adrpMask) -ne $adrpOp) -or ((($add -shr 10) -band 4095) -ne 80)) { throw ("relocation not applied: adrp {0:x8} add {1:x8}" -f $adrp, $add) }
+  Write-CaseResult -Name "flat_aarch64_image" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "flat_aarch64_image" -Passed $false -Reason $_.Exception.Message
+}
+
 # A String made inside an expression is dropped at the end of the statement,
 # so binding its view to a string is refused with the fix.
 $total++
