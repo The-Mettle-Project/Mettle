@@ -1831,7 +1831,9 @@ static int operand_needs_slot(const SlotMap *slots, const IRProgram *prog,
                               const IROperand *op) {
   if (op->kind == IR_OPERAND_TEMP) return 1;
   if (op->kind != IR_OPERAND_SYMBOL || !op->name) return 0;
+  if (slot_find(slots, op->name) >= 0) return 1;
   if (module_variable(slots, op->name)) return 0;
+  if (module_function(prog, op->name)) return 0;
   return prog_fn_index(prog, op->name) < 0;
 }
 
@@ -2522,6 +2524,23 @@ static int encode_memory_instruction(const Arm64Scope *scope,
     } else if (slot_find(slots, in->lhs.name) < 0 &&
                prog_fn_index(prog, in->lhs.name) >= 0) {
       emit_function_address(e, slots, R_RES, in->lhs.name);
+    } else if (slot_find(slots, in->lhs.name) < 0 &&
+               module_function(prog, in->lhs.name)) {
+      int stub = slots->object ? -1 : call_stub_index(prog, in->lhs.name);
+      if (slots->object) {
+        emit_function_address(e, slots, R_RES, in->lhs.name);
+      } else if (stub >= 0) {
+        arm64_emit_label_address(e, R_RES,
+                                 label_for(e, slots->fns,
+                                           RUNTIME_STUBS[stub].name));
+      } else {
+        arm64_fail(e,
+                   "'%s' takes the address of '%s', which is neither in this "
+                   "program nor a runtime stub (the self-contained ELF has no "
+                   "linker)",
+                   scope->fn->name, in->lhs.name);
+        break;
+      }
     } else if (set_has(wide_params, in->lhs.name)) {
       emit_slot_ldr(e, R_RES, slot_off(slots, in->lhs.name));
     } else {
@@ -5260,6 +5279,12 @@ int arm64_ir_encode_program(Arm64Emit *e, const IRProgram *prog,
       } else if (in->op == IR_OP_CALL && in->text &&
                  find_fn(prog, in->text) < 0) {
         int id = call_stub_index(prog, in->text);
+        if (id >= 0) stub_used[id] = 1;
+      } else if (in->op == IR_OP_ADDRESS_OF &&
+                 in->lhs.kind == IR_OPERAND_SYMBOL && in->lhs.name &&
+                 find_fn(prog, in->lhs.name) < 0 &&
+                 module_function(prog, in->lhs.name)) {
+        int id = call_stub_index(prog, in->lhs.name);
         if (id >= 0) stub_used[id] = 1;
       } else if (in->op == IR_OP_CALL && in->text &&
                  strcmp(in->text, "cstr") == 0 &&

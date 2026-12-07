@@ -1,0 +1,24 @@
+// An extern C function's address is a value: &malloc and &free load the
+// symbol, pass as arguments and are called with blr. cstr takes the allocator
+// the docs teach. 40 + 2 + 5 + 'h' (104) = 151
+import "std/mem";
+import "std/io";
+fn fill(alloc: fn(int64) -> rawptr, n: int64) -> int64* {
+  var p: int64* = alloc(n * 8);
+  var i: int64 = 0;
+  while (i < n) { p[i] = i; i = i + 1; }
+  return p;
+}
+fn main() -> int64 {
+  var f: fn(int64) -> rawptr = &malloc;
+  var release: fn(rawptr) -> void = &free;
+  var a: int64* = f(8);
+  a[0] = 40;
+  var b: int64* = fill(&malloc, 6);
+  var c: cstring = cstr("hello", &malloc);
+  var total: int64 = a[0] + b[2] + b[5] + (int64)c[0];
+  release(a);
+  release(b);
+  free(c);
+  return total;
+}

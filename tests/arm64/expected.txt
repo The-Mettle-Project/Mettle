@@ -20,3 +20,4 @@ castvalue 63
 tagged 127
 indirect_float 103
 osmem_region 42
+extern_fnptr 151
