@@ -4355,6 +4355,63 @@ static void mono_collect_pointer_receiver_methods(ASTNode *node,
   }
 }
 
+static int mono_place_is_this(const ASTNode *node) {
+  while (node) {
+    if (node->type == AST_IDENTIFIER) {
+      const Identifier *id = (const Identifier *)node->data;
+      return id && id->name && strcmp(id->name, "this") == 0;
+    }
+    if (node->type == AST_MEMBER_ACCESS) {
+      const MemberAccess *member = (const MemberAccess *)node->data;
+      node = member ? member->object : NULL;
+    } else if (node->type == AST_INDEX_EXPRESSION) {
+      const ArrayIndexExpression *index =
+          (const ArrayIndexExpression *)node->data;
+      node = index ? index->array : NULL;
+    } else {
+      return 0;
+    }
+  }
+  return 0;
+}
+
+static int mono_method_writes_this(const ASTNode *node) {
+  if (!node) {
+    return 0;
+  }
+  if (node->type == AST_ASSIGNMENT) {
+    const Assignment *assign = (const Assignment *)node->data;
+    if (assign && assign->variable_name &&
+        strcmp(assign->variable_name, "this") == 0) {
+      return 1;
+    }
+    if (assign && mono_place_is_this(assign->target)) {
+      return 1;
+    }
+    for (size_t t = 0; assign && t < assign->target_count; t++) {
+      if (mono_place_is_this(assign->targets[t])) {
+        return 1;
+      }
+    }
+  }
+  if (node->type == AST_UNARY_EXPRESSION) {
+    const UnaryExpression *unary = (const UnaryExpression *)node->data;
+    if (unary && unary->operator &&
+        (strcmp(unary->operator, "&") == 0 ||
+         strcmp(unary->operator, "++") == 0 ||
+         strcmp(unary->operator, "--") == 0) &&
+        mono_place_is_this(unary->operand)) {
+      return 1;
+    }
+  }
+  for (size_t i = 0; i < node->child_count; i++) {
+    if (mono_method_writes_this(node->children[i])) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static ASTNode *mono_lift_one_method(MonoContext *ctx, const char *struct_name,
                                      ASTNode *method, int receiver_is_pointer) {
   FunctionDeclaration *md = (FunctionDeclaration *)method->data;
@@ -4487,15 +4544,16 @@ static int mono_lift_struct_methods(MonoContext *ctx, Program *prog,
       }
 
       int is_destructor = strcmp(md->name, "drop") == 0;
+      int writes_this = mono_method_writes_this(md->body);
       for (int ptr = 1; ptr >= 0; ptr--) {
         ASTNode *fn_node = NULL;
         ASTNode **grown = NULL;
 
-        if (ptr && !is_destructor &&
+        if (ptr && !is_destructor && !writes_this &&
             !mono_name_set_has(&pointer_methods, md->name)) {
           continue;
         }
-        if (!ptr && is_destructor) {
+        if (!ptr && (is_destructor || writes_this)) {
           continue;
         }
 

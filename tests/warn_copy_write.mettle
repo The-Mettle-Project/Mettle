@@ -1,0 +1,24 @@
+import "std/io";
+
+struct Counter {
+  n: int32;
+  method bump() {
+    this.n = this.n + 1;
+  }
+  method get() -> int32 {
+    return this.n;
+  }
+}
+
+fn Counter_reset(c: Counter) {
+  c.n = 0;
+}
+
+fn main() -> int32 {
+  var c: Counter;
+  c.bump();
+  c.bump();
+  c.reset();
+  println("{c.get()}");
+  return 0;
+}

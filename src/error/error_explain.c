@@ -433,6 +433,24 @@ static const ErrorCodeDoc DOCS[] = {
      "wider type:\n"
      "\n"
      "    var big: int64 = (int64)100000 * 100000;\n"},
+    {"M0130", "A write to a parameter's copy that nothing reads",
+     "A struct parameter passed by value is the function's own copy. A\n"
+     "write to it changes that copy, and when nothing reads the copy\n"
+     "afterwards the write does nothing the caller can see.\n"
+     "\n"
+     "Example:\n"
+     "    fn Counter_reset(c: Counter) {\n"
+     "      c.n = 0;                           // M0130\n"
+     "    }\n"
+     "\n"
+     "Fix: take a pointer and write through it:\n"
+     "\n"
+     "    fn Counter_reset__ptr(c: Counter*) {\n"
+     "      c->n = 0;\n"
+     "    }\n"
+     "\n"
+     "`c.reset()` then changes `c`. A `method` declared inside the struct\n"
+     "that writes to `this` already takes its receiver by pointer.\n"},
     {"R0001", "A rule gave no usable verdict",
      "A `@rule fn` ran while compiling and did not answer with a verdict the\n"
      "compiler could act on: it trapped, ran out of its step budget, used\n"

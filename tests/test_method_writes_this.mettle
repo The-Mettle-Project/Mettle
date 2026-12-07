@@ -1,0 +1,42 @@
+import "std/io";
+
+struct Box<T> {
+  value: T;
+  count: int32;
+  method put(v: T) {
+    this.value = v;
+    this.count = this.count + 1;
+  }
+}
+
+struct P { n: int32; }
+
+fn climb(p: P) -> int32 {
+  while (p.n < 10) {
+    p.n = p.n + 1;
+  }
+  return p.n;
+}
+
+fn moved(p: P) -> P {
+  p.n = 5;
+  return p;
+}
+
+fn looped(p: P, k: int32) -> int32 {
+  var total: int32 = 0;
+  for i in 0..k {
+    total = total + p.n;
+    p.n = i;
+  }
+  return total;
+}
+
+fn main() -> int32 {
+  var b: Box<int32>;
+  b.put(4);
+  b.put(9);
+  var q: P;
+  println("{b.value} {b.count} {climb(q)} {moved(q).n} {looped(q, 4)}");
+  return 0;
+}

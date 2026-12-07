@@ -893,6 +893,9 @@ static int type_checker_check_function_now(TypeChecker *checker,
   type_checker_enter_expansion_decl(checker, decl, &expansion);
   ok = type_checker_process_declaration(checker, decl);
   type_checker_leave_expansion_decl(checker, &expansion);
+  if (ok) {
+    type_checker_warn_copy_writes(checker, decl);
+  }
   return ok;
 }
 

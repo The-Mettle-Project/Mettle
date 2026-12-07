@@ -4612,7 +4612,13 @@ foreach ($leakCase in @(
         "leaks: none, every block was freed") },
     @{ Name = "owned_string_release_safe"; Path = "tests/test_owned_string.mettle"; Flags = @("--release", "--safe"); Code = 0; Lines = @(
         "33 49 12 q! again 3 6 item 8",
-        "leaks: none, every block was freed") })) {
+        "leaks: none, every block was freed") },
+    @{ Name = "method_writes_this"; Path = "tests/test_method_writes_this.mettle"; Flags = @(); Code = 0; Lines = @(
+        "9 2 10 5 3") },
+    @{ Name = "method_writes_this_release"; Path = "tests/test_method_writes_this.mettle"; Flags = @("--release"); Code = 0; Lines = @(
+        "9 2 10 5 3") },
+    @{ Name = "method_bump_counts"; Path = "tests/warn_copy_write.mettle"; Flags = @(); Code = 0; Lines = @(
+        "2") })) {
   $total++
   try {
     if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
@@ -4668,6 +4674,9 @@ try {
   if ($left.Count -ne 2) { throw "check left files: $($left -join ', ')" }
   if (($afterBuild | Where-Object { $_ -notin @("warn.mettle", "bad.mettle", "warn.exe") }).Count -ne 0) { throw "build left: $($afterBuild -join ', ') $buildOut" }
   if ($afterKeep -notcontains "kept$($script:ObjExt)") { throw "--emit-obj dropped the object: $($afterKeep -join ', ') $keepOut" }
+  $copyOut = @(& $CompilerPath check --error-format=short tests/warn_copy_write.mettle 2>&1 | ForEach-Object { "$_" })
+  if ($copyOut -notcontains "tests/warn_copy_write.mettle:14:4: warning[M0130]: this write changes 'c', the function's own copy of the caller's Counter, and nothing reads it afterwards") { throw "no M0130 in: $($copyOut -join ' | ')" }
+  if (@($copyOut | Where-Object { $_ -match "M0130" }).Count -ne 1) { throw "M0130 more than once: $($copyOut -join ' | ')" }
   Write-CaseResult -Name "check_writes_nothing" -Passed $true
 }
 catch {

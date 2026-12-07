@@ -217,6 +217,33 @@ A variable, field or element calls it with `.` as well, and the compiler takes
 its address: `p.scale(2)` is `(&p)->scale(2)`. A temporary has no address, so
 calling a pointer method on one is an error that says to store it first.
 
+A `method` written inside the struct gets the receiver as `this`. When its
+body writes to `this`, assigns a field, or takes `&this`, it takes the
+receiver by pointer, so the write reaches the caller's value:
+
+```mettle
+struct Counter {
+  n: int32;
+  method bump() { this.n = this.n + 1; }
+  method get() -> int32 { return this.n; }
+}
+```
+
+```mettle
+var c: Counter;
+c.bump();
+c.bump();
+println("{c.get()}");
+```
+
+That prints 2. `bump` is `Counter_bump__ptr`, and `mettle expand` shows the
+call as `Counter_bump__ptr(&(c))`. A method that only reads `this` takes a
+copy.
+
+A function that takes a struct by value and writes a field of it that nothing
+reads afterwards gets warning `M0130`, since the write changes only the
+function's copy. Take a pointer to change the caller's value.
+
 A generic struct takes generic methods the same way. `fn Box_get<T>(b: Box<T>)
 -> T` is called as `b.get()` on any `Box`, and `fn Box_set__ptr<T>(b: Box<T>*,
 v: T)` as `p->set(v)`; the type argument comes from the receiver.

@@ -394,6 +394,7 @@ void type_checker_note_declared_here(TypeChecker *checker,
 void type_checker_mark_captures_used(TypeChecker *checker,
                                     const FunctionDeclaration *lam);
 void type_checker_warn_unused_locals(TypeChecker *checker);
+void type_checker_warn_copy_writes(TypeChecker *checker, ASTNode *decl);
 void type_checker_register_test_builtin(TypeChecker *checker, const char *name,
                                         size_t parameter_count);
 

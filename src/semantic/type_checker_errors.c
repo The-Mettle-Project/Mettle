@@ -581,6 +581,259 @@ void type_checker_warn_unused_locals(TypeChecker *checker) {
   }
 }
 
+typedef struct {
+  const char *name;
+  int *kinds;
+  ASTNode **nodes;
+  size_t count;
+  size_t capacity;
+  size_t (*loops)[2];
+  size_t loop_count;
+  size_t loop_capacity;
+  int deferred_read;
+  int shadowed;
+  int failed;
+} CopyWrites;
+
+static void copy_writes_event(CopyWrites *w, int kind, ASTNode *node) {
+  if (w->failed) {
+    return;
+  }
+  if (w->count == w->capacity) {
+    size_t capacity = w->capacity ? w->capacity * 2 : 32;
+    int *kinds = realloc(w->kinds, capacity * sizeof(int));
+    if (kinds) {
+      w->kinds = kinds;
+    }
+    ASTNode **nodes = realloc(w->nodes, capacity * sizeof(ASTNode *));
+    if (nodes) {
+      w->nodes = nodes;
+    }
+    if (!kinds || !nodes) {
+      w->failed = 1;
+      return;
+    }
+    w->capacity = capacity;
+  }
+  w->kinds[w->count] = kind;
+  w->nodes[w->count] = node;
+  w->count++;
+}
+
+static int copy_writes_root_is(const ASTNode *node, const char *name) {
+  while (node) {
+    if (node->type == AST_IDENTIFIER) {
+      const Identifier *id = (const Identifier *)node->data;
+      return id && id->name && strcmp(id->name, name) == 0;
+    }
+    if (node->type == AST_MEMBER_ACCESS) {
+      const MemberAccess *member = (const MemberAccess *)node->data;
+      node = member ? member->object : NULL;
+    } else if (node->type == AST_INDEX_EXPRESSION) {
+      const ArrayIndexExpression *index =
+          (const ArrayIndexExpression *)node->data;
+      node = index ? index->array : NULL;
+    } else {
+      return 0;
+    }
+  }
+  return 0;
+}
+
+static void copy_writes_walk(CopyWrites *w, ASTNode *node, int deferred);
+
+static void copy_writes_target(CopyWrites *w, ASTNode *node, int deferred) {
+  while (node && (node->type == AST_MEMBER_ACCESS ||
+                  node->type == AST_INDEX_EXPRESSION)) {
+    if (node->type == AST_INDEX_EXPRESSION) {
+      const ArrayIndexExpression *index =
+          (const ArrayIndexExpression *)node->data;
+      if (index) {
+        copy_writes_walk(w, index->index, deferred);
+        node = index->array;
+      } else {
+        node = NULL;
+      }
+    } else {
+      const MemberAccess *member = (const MemberAccess *)node->data;
+      node = member ? member->object : NULL;
+    }
+  }
+}
+
+static void copy_writes_walk(CopyWrites *w, ASTNode *node, int deferred) {
+  if (!node || w->failed) {
+    return;
+  }
+  switch (node->type) {
+  case AST_IDENTIFIER: {
+    const Identifier *id = (const Identifier *)node->data;
+    if (id && id->name && strcmp(id->name, w->name) == 0) {
+      if (deferred) {
+        w->deferred_read = 1;
+      }
+      copy_writes_event(w, 0, node);
+    }
+    return;
+  }
+  case AST_VAR_DECLARATION: {
+    const VarDeclaration *var = (const VarDeclaration *)node->data;
+    if (var && var->name && strcmp(var->name, w->name) == 0) {
+      w->shadowed = 1;
+    }
+    break;
+  }
+  case AST_DEFER_STATEMENT:
+  case AST_ERRDEFER_STATEMENT:
+    for (size_t i = 0; i < node->child_count; i++) {
+      copy_writes_walk(w, node->children[i], 1);
+    }
+    return;
+  case AST_ASSIGNMENT: {
+    Assignment *assign = (Assignment *)node->data;
+    if (!assign) {
+      break;
+    }
+    copy_writes_walk(w, assign->value, deferred);
+    int writes = 0;
+    if (assign->target) {
+      if (copy_writes_root_is(assign->target, w->name)) {
+        copy_writes_target(w, assign->target, deferred);
+        writes = 1;
+      } else {
+        copy_writes_walk(w, assign->target, deferred);
+      }
+    }
+    for (size_t t = 0; t < assign->target_count; t++) {
+      copy_writes_walk(w, assign->targets[t], deferred);
+    }
+    if (writes) {
+      if (assign->compound) {
+        copy_writes_event(w, 0, node);
+      }
+      copy_writes_event(w, deferred ? 0 : 1, node);
+    } else if (assign->variable_name &&
+               strcmp(assign->variable_name, w->name) == 0) {
+      copy_writes_event(w, deferred ? 0 : 1, node);
+    }
+    return;
+  }
+  case AST_WHILE_STATEMENT:
+  case AST_FOR_STATEMENT: {
+    size_t first = w->count;
+    for (size_t i = 0; i < node->child_count; i++) {
+      copy_writes_walk(w, node->children[i], deferred);
+    }
+    if (w->loop_count == w->loop_capacity) {
+      size_t capacity = w->loop_capacity ? w->loop_capacity * 2 : 8;
+      size_t(*loops)[2] = realloc(w->loops, capacity * sizeof(*loops));
+      if (!loops) {
+        w->failed = 1;
+        return;
+      }
+      w->loops = loops;
+      w->loop_capacity = capacity;
+    }
+    w->loops[w->loop_count][0] = first;
+    w->loops[w->loop_count][1] = w->count;
+    w->loop_count++;
+    return;
+  }
+  default:
+    break;
+  }
+  for (size_t i = 0; i < node->child_count; i++) {
+    copy_writes_walk(w, node->children[i], deferred);
+  }
+}
+
+static int copy_writes_read_after(const CopyWrites *w, size_t at) {
+  for (size_t i = at + 1; i < w->count; i++) {
+    if (w->kinds[i] == 0) {
+      return 1;
+    }
+  }
+  for (size_t l = 0; l < w->loop_count; l++) {
+    if (at < w->loops[l][0] || at >= w->loops[l][1]) {
+      continue;
+    }
+    for (size_t i = w->loops[l][0]; i < w->loops[l][1]; i++) {
+      if (w->kinds[i] == 0) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+void type_checker_warn_copy_writes(TypeChecker *checker, ASTNode *decl) {
+  if (!checker || !checker->error_reporter || !decl ||
+      decl->type != AST_FUNCTION_DECLARATION || !decl->data) {
+    return;
+  }
+  const FunctionDeclaration *fd = (const FunctionDeclaration *)decl->data;
+  const char *main_file = checker->error_reporter->filename;
+  if (!fd->body || !fd->name ||
+      (decl->location.filename && main_file &&
+       strcmp(decl->location.filename, main_file) != 0)) {
+    return;
+  }
+  for (size_t p = 0; p < fd->parameter_count; p++) {
+    const char *name = fd->parameter_names ? fd->parameter_names[p] : NULL;
+    const char *type_name = fd->parameter_types ? fd->parameter_types[p] : NULL;
+    if (!name || !type_name || name[0] == '_') {
+      continue;
+    }
+    Type *type = type_checker_get_type_by_name(checker, type_name);
+    if (!type || type->kind != TYPE_STRUCT ||
+        ownership_type_owns(checker, type)) {
+      continue;
+    }
+    CopyWrites w;
+    memset(&w, 0, sizeof(w));
+    w.name = name;
+    copy_writes_walk(&w, fd->body, 0);
+    for (size_t i = 0; !w.failed && !w.shadowed && !w.deferred_read &&
+                       i < w.count;
+         i++) {
+      if (w.kinds[i] != 1 || copy_writes_read_after(&w, i)) {
+        continue;
+      }
+      char message[512];
+      char help[512];
+      snprintf(message, sizeof(message),
+               "this write changes '%s', the function's own copy of the "
+               "caller's %s, and nothing reads it afterwards",
+               name, type_name);
+      size_t prefix = strlen(type_name);
+      size_t length = strlen(fd->name);
+      if (p == 0 && strncmp(fd->name, type_name, prefix) == 0 &&
+          fd->name[prefix] == '_' &&
+          !(length > 5 && strcmp(fd->name + length - 5, "__ptr") == 0)) {
+        snprintf(help, sizeof(help),
+                 "to change the caller's value, declare it 'fn %s__ptr(%s: "
+                 "%s*)' and write '%s->...'; '%s.%s()' then changes the "
+                 "caller's %s",
+                 fd->name, name, type_name, name, name,
+                 fd->name + prefix + 1, type_name);
+      } else {
+        snprintf(help, sizeof(help),
+                 "to change the caller's value, take '%s: %s*', write "
+                 "'%s->...', and pass '&value'",
+                 name, type_name, name);
+      }
+      SourceSpan span = source_span_from_location(w.nodes[i]->location, 1);
+      error_reporter_add_warning_span_suggestion(
+          checker->error_reporter, ERROR_SEMANTIC, span, message, help);
+      error_reporter_set_last_code(checker->error_reporter, "M0130");
+      break;
+    }
+    free(w.kinds);
+    free(w.nodes);
+    free(w.loops);
+  }
+}
+
 void type_checker_note_declared_here(TypeChecker *checker,
                                      const Symbol *symbol, const char *what) {
   if (!checker || !checker->error_reporter || !symbol || !symbol->decl_line)
