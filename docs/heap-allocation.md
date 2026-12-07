@@ -326,6 +326,11 @@ Concatenation allocates, and the result is an ordinary `string`:
 var greeting: string = "hello, " + name;
 ```
 
+A `string` is a view, and the compiler frees one only while a single function
+can follow it. Text kept in a struct or a collection goes in a
+[`String`](standard-library.md#stdstring) from `std/string`, which frees its
+bytes when it is dropped.
+
 Building text piece by piece is better served by
 [`std/strbuf`](standard-library.md) over an arena, which grows one buffer
 instead of allocating per join.

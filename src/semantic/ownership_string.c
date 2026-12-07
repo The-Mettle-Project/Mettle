@@ -86,6 +86,100 @@ int own_string_owned(TypeChecker *checker, ASTNode *node) {
          own_call_string_owned(checker, (CallExpression *)node->data);
 }
 
+static int own_is_owned_string_struct(struct Type *type) {
+  while (type && type->refined_base) {
+    type = type->refined_base;
+  }
+  return type && type->kind == TYPE_STRUCT && type->name &&
+         strcmp(type->name, "String") == 0;
+}
+
+const char *type_checker_string_into_callee(TypeChecker *checker,
+                                            ASTNode *value) {
+  if (value->type == AST_STRING_LITERAL) {
+    return "string_borrow";
+  }
+  return own_string_owned(checker, value) ? "string_adopt" : "string_from";
+}
+
+static int own_is_place(const ASTNode *node) {
+  if (!node) {
+    return 0;
+  }
+  if (node->type == AST_IDENTIFIER || node->type == AST_INDEX_EXPRESSION) {
+    return 1;
+  }
+  if (node->type == AST_MEMBER_ACCESS) {
+    const MemberAccess *member = (const MemberAccess *)node->data;
+    return member && member->object &&
+           (own_is_place(member->object) ||
+            (member->object->resolved_type &&
+             member->object->resolved_type->kind == TYPE_POINTER));
+  }
+  if (node->type == AST_UNARY_EXPRESSION) {
+    const UnaryExpression *unary = (const UnaryExpression *)node->data;
+    return unary && unary->operator && strcmp(unary->operator, "*") == 0;
+  }
+  return 0;
+}
+
+int type_checker_string_view_of(TypeChecker *checker, struct Type *src,
+                                ASTNode *value, int temporaries) {
+  if (!checker || !value || !own_is_owned_string_struct(src) ||
+      (!temporaries && !own_is_place(value))) {
+    return 0;
+  }
+  ASTNode *inner = malloc(sizeof(ASTNode));
+  if (!inner) {
+    return 0;
+  }
+  *inner = *value;
+  ASTNode *member = ast_create_member_access(inner, "view", value->location);
+  if (!member) {
+    free(inner);
+    return 0;
+  }
+  *value = *member;
+  free(member);
+  value->resolved_type = NULL;
+  type_checker_infer_type(checker, value);
+  return 1;
+}
+
+int type_checker_string_into(TypeChecker *checker, struct Type *dest,
+                             struct Type *src, ASTNode *value) {
+  if (checker && value && own_is_string_type(dest)) {
+    return type_checker_string_view_of(checker, src, value, 0);
+  }
+  if (!checker || !value || !own_is_owned_string_struct(dest) ||
+      !own_is_string_type(src)) {
+    return 0;
+  }
+  const char *callee = type_checker_string_into_callee(checker, value);
+  Symbol *symbol = symbol_table_lookup(checker->symbol_table, callee);
+  if (!symbol || symbol->kind != SYMBOL_FUNCTION ||
+      !symbol->data.function.return_type ||
+      !type_checker_types_equal(symbol->data.function.return_type, dest)) {
+    return 0;
+  }
+  ASTNode *inner = malloc(sizeof(ASTNode));
+  if (!inner) {
+    return 0;
+  }
+  *inner = *value;
+  ASTNode *call = ast_create_call_expression(callee, &inner, 1,
+                                             value->location);
+  if (!call) {
+    free(inner);
+    return 0;
+  }
+  *value = *call;
+  free(call);
+  value->resolved_type = NULL;
+  type_checker_infer_type(checker, value);
+  return 1;
+}
+
 int own_callee_borrows(TypeChecker *checker, CallExpression *call,
                        size_t index) {
   return call && call->function_name && !call->object &&

@@ -368,6 +368,77 @@ The returned view or cstring remains owned by the arena and must not be freed
 separately. Take a fresh view after a later append, which can move the buffer's
 current storage.
 
+## std/string
+
+`String` owns its bytes. It is a `string` view followed by a capacity, and its
+`drop` frees the bytes, so a `List<String>`, a `HashMap<String, V>` or a struct
+with a `String` field frees its text when it is dropped. Linux, macOS and
+Windows.
+
+```mettle
+export struct String {
+  view: string;
+  capacity: int64;
+}
+```
+
+A capacity of 0 means the view borrows bytes it does not own, such as a
+literal, and nothing is freed. The first write copies them.
+
+| Function | Effect |
+|----------|--------|
+| `string_from(text: string) -> String` | Copy the bytes |
+| `string_adopt(text: string) -> String` | Take a string this function built, with no copy |
+| `string_borrow(text: string) -> String` | Wrap a literal, with no copy and nothing to free |
+| `s.push(text: string) -> bool` | Append, copying a borrowed view first |
+| `s.push_byte(byte: uint8) -> bool` | Append one byte |
+| `s.clear()` | Keep the storage, set the length to 0 |
+| `s.clone() -> String` | Copy into a new `String` |
+
+The compiler converts between the two types where one is expected and the
+other is given:
+
+```mermaid
+flowchart LR
+  L[literal] -->|string_borrow| S[String]
+  B[interpolation, +, fresh call] -->|string_adopt| S
+  V[any other string] -->|string_from, a copy| S
+  S -->|.view, for a variable, field or element| W[string]
+```
+
+```mettle
+import "std/io";
+import "std/string";
+import "std/collections";
+import "std/hash";
+
+fn main() -> int32 {
+  var names: List<String> = list_init<String>();
+  for i in 0..3 {
+    list_push(&names, "name {i}");
+  }
+  var ages: HashMap<String, int32> =
+      hash_map_init<String, int32>(&hash_string_ptr, &string_equal_ptr);
+  hash_map_put(&ages, "ada", 36);
+  var age: int32* = hash_map_get_ptr(&ages, "ada");
+  var first: String* = list_get_ptr(&names, 0);
+  println("{*first} is {*age}");
+  return 0;
+}
+```
+
+`list_push(&names, "name {i}")` adopts the interpolation, so each name is
+allocated once. `hash_map_get_ptr(&ages, "ada")` borrows the literal, so the
+lookup allocates nothing. `mettle expand` prints each conversion as the call
+it became. The `std/hash` callbacks for `string` keys work for `String` keys,
+since a `String` starts with its view.
+
+A `String` made inside an expression is dropped at the end of the statement,
+so `var v: string = make_name();` is refused: the view would point at freed
+bytes. The same holds for a call argument. Store the `String` in a variable and
+pass the variable. Interpolation takes a `String` from any expression, as in
+`"{make_name()}"`, because the text is copied before the statement ends.
+
 ## std/collections
 
 Generic owning collections. Linux, macOS and Windows. Import `std/core` as well

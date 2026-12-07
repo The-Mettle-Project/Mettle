@@ -4606,6 +4606,12 @@ foreach ($leakCase in @(
         "  100 bytes in 1 block from malloc at tests/test_leaks_exit.mettle:6 in bail",
         "  10 bytes in 1 block from malloc at tests/test_leaks_exit.mettle:12 in main") },
     @{ Name = "leaks_none"; Path = "tests/test_leaks_none.mettle"; Flags = @("-O"); Code = 0; Lines = @(
+        "leaks: none, every block was freed") },
+    @{ Name = "owned_string"; Path = "tests/test_owned_string.mettle"; Flags = @(); Code = 0; Lines = @(
+        "name 0 grown", "replaced", "33 49 12 q! again 3 6 item 8",
+        "leaks: none, every block was freed") },
+    @{ Name = "owned_string_release_safe"; Path = "tests/test_owned_string.mettle"; Flags = @("--release", "--safe"); Code = 0; Lines = @(
+        "33 49 12 q! again 3 6 item 8",
         "leaks: none, every block was freed") })) {
   $total++
   try {
@@ -4626,6 +4632,21 @@ foreach ($leakCase in @(
     $failed++
     Write-CaseResult -Name $leakCase.Name -Passed $false -Reason $_.Exception.Message
   }
+}
+
+# A String made inside an expression is dropped at the end of the statement,
+# so binding its view to a string is refused with the fix.
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $viewOut = & $CompilerPath --build tests/err_owned_string_temporary_view.mettle -o (Join-Path $tmpDir "owned_string_view.exe") 2>&1 | Out-String
+  if ($LASTEXITCODE -eq 0) { throw "compiled: $viewOut" }
+  if ($viewOut -notmatch "store it in a String variable first") { throw "no fix in: $viewOut" }
+  Write-CaseResult -Name "owned_string_temporary_view" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "owned_string_temporary_view" -Passed $false -Reason $_.Exception.Message
 }
 
 # A pass written in Mettle changes the program, its result prints through expand,

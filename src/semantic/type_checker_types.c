@@ -2433,6 +2433,9 @@ int type_checker_is_assignable_from(TypeChecker *checker, Type *dest_type,
       assignable_device_array(checker, dest_type, src_type, src_expr)) {
     return 1;
   }
+  if (type_checker_string_into(checker, dest_type, src_type, src_expr)) {
+    return 1;
+  }
   if (checker && dest_type && src_type && dest_type->refined_base) {
     return assignable_to_refinement(checker, dest_type, src_type, src_expr);
   }

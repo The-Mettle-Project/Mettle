@@ -182,7 +182,35 @@ new local drops it. Storing it in a global moves it out, and nothing drops it
 after that. A string the compiler cannot follow, because it is returned, put
 in a struct, stored through a pointer, or passed to a function that keeps its
 argument, is never dropped. Its bytes stay allocated until the program ends,
-and `mettle expand` shows no drop for it.
+and `mettle expand` shows no drop for it. `--leaks` lists each one with its
+line.
+
+Text that goes into a struct, a collection or a return value belongs in a
+[`String`](standard-library.md#stdstring), which owns its bytes and frees them
+in its `drop`. A built string given where a `String` is expected moves into it
+with no copy:
+
+```mettle
+struct Person { name: String; }
+
+fn rename(p: Person*, n: int32) {
+  p->name = "person {n}";
+}
+```
+
+`mettle expand --focus` prints the conversion and the drop of the old name:
+
+```mettle
+fn rename(p: Person*, n: int32) {
+    {
+        var __next1 = string_adopt("person {n}");
+        // inserted: the value `p->name` held is dropped before the assignment replaces it
+        drop(p->name);
+        // `__next1` moves here
+        p->name = __next1;
+    }
+}
+```
 
 `+` frees its operands that are temporaries, so `a + "x{i}"` frees the
 interpolation as it concatenates. A built string passed to a function that

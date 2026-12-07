@@ -3789,6 +3789,16 @@ static long mono_literal_param_index(const GenericDef *def,
   return -1;
 }
 
+static long mono_bare_param_index(const GenericDef *def,
+                                  const char *parameter_type) {
+  for (size_t p = 0; p < def->type_param_count; p++) {
+    if (strcmp(parameter_type, def->type_params[p]) == 0) {
+      return (long)p;
+    }
+  }
+  return -1;
+}
+
 static int mono_literal_fits_type(const ASTNode *argument, const char *type) {
   int has_float = 0;
   if (!mono_is_numeric_constant(argument, &has_float)) {
@@ -3861,12 +3871,21 @@ static int mono_infer_call_type_args(MonoContext *ctx, ASTNode *node,
       }
       literal_param =
           mono_literal_param_index(def, parameter_type, call->arguments[i]);
-      if ((literal_param >= 0) != (pass == 1)) {
-        continue;
-      }
       actual = mono_written_form(
           ctx, mono_argument_type_of(ctx, call->arguments[i], env));
+      long view_param = actual && strcmp(actual, "string") == 0
+                            ? mono_bare_param_index(def, parameter_type)
+                            : -1;
+      if ((literal_param >= 0 || view_param >= 0) != (pass == 1)) {
+        free(actual);
+        continue;
+      }
       if (!actual) {
+        continue;
+      }
+      if (view_param >= 0 && bindings[view_param].bound &&
+          strcmp(bindings[view_param].bound, "String") == 0) {
+        free(actual);
         continue;
       }
       if (gathered && actual[0] && actual[strlen(actual) - 1] == ']') {

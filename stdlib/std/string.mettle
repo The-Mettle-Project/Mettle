@@ -1,0 +1,111 @@
+import "std/mem";
+
+export struct String {
+  view: string;
+  capacity: int64;
+
+  method drop() {
+    if (this.capacity > 0) {
+      free((rawptr)this.view.chars);
+    }
+  }
+}
+
+export fn string_from(text: string) -> String {
+  var out: String;
+  out.view = "";
+  out.capacity = 0;
+  var length: int64 = (int64)text.length;
+  if (length == 0) {
+    return out;
+  }
+  var bytes: uint8* = (uint8*)malloc(length);
+  if (bytes == 0) {
+    return out;
+  }
+  mem_copy((cstring)bytes, (cstring)text.chars, length);
+  out.view.chars = bytes;
+  out.view.length = (uint64)length;
+  out.capacity = length;
+  return out;
+}
+
+export fn string_adopt(text: string) -> String {
+  var out: String;
+  out.view = text;
+  out.capacity = (int64)text.length;
+  if (out.capacity == 0) {
+    out.capacity = 1;
+  }
+  return out;
+}
+
+export fn string_borrow(text: string) -> String {
+  var out: String;
+  out.view = text;
+  out.capacity = 0;
+  return out;
+}
+
+fn string_reserve(s: String*, minimum: int64) -> bool {
+  if (s->capacity >= minimum) {
+    return true;
+  }
+  var capacity: int64 = s->capacity * 2;
+  if (capacity < 16) {
+    capacity = 16;
+  }
+  if (capacity < minimum) {
+    capacity = minimum;
+  }
+  var bytes: uint8* = (uint8*)malloc(capacity);
+  if (bytes == 0) {
+    return false;
+  }
+  var length: int64 = (int64)s->view.length;
+  if (length > 0) {
+    mem_copy((cstring)bytes, (cstring)s->view.chars, length);
+  }
+  if (s->capacity > 0) {
+    free((rawptr)s->view.chars);
+  }
+  s->view.chars = bytes;
+  s->capacity = capacity;
+  return true;
+}
+
+export fn String_push__ptr(s: String*, text: string) -> bool {
+  var length: int64 = (int64)s->view.length;
+  var added: int64 = (int64)text.length;
+  if (added == 0) {
+    return true;
+  }
+  if (!string_reserve(s, length + added)) {
+    return false;
+  }
+  mem_copy((cstring)(s->view.chars + length), (cstring)text.chars, added);
+  s->view.length = (uint64)(length + added);
+  return true;
+}
+
+export fn String_push_byte__ptr(s: String*, byte: uint8) -> bool {
+  var length: int64 = (int64)s->view.length;
+  if (!string_reserve(s, length + 1)) {
+    return false;
+  }
+  s->view.chars[length] = byte;
+  s->view.length = (uint64)(length + 1);
+  return true;
+}
+
+export fn String_clear__ptr(s: String*) {
+  if (s->capacity > 0) {
+    s->view.length = (uint64)0;
+    return;
+  }
+  s->view = "";
+}
+
+export fn String_clone__ptr(s: String*) -> String {
+  return string_from(s->view);
+}

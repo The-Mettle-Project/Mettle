@@ -1,0 +1,54 @@
+import "std/io";
+import "std/string";
+import "std/collections";
+import "std/hash";
+
+struct Person { name: String; age: int32; }
+
+fn label(n: int32) -> String {
+  return "item {n}";
+}
+
+fn measure(who: String) -> int64 {
+  return (int64)who.view.length;
+}
+
+fn shout(s: string) -> int64 {
+  return (int64)s.length;
+}
+
+fn main() -> int32 {
+  var names: List<String> = list_init<String>();
+  for i in 0..10 {
+    list_push(&names, "name {i}");
+  }
+  list_push(&names, "literal");
+  var given: string = "viewed";
+  list_push(&names, given);
+  var first: String* = list_get_ptr(&names, 0);
+  first.push(" grown");
+  println(*first);
+
+  var p: Person;
+  p.name = "person {p.age}";
+  p.name = "replaced";
+  var pp: Person* = &p;
+  println(pp->name);
+
+  var q: String = "q";
+  q.push_byte((uint8)33);
+  var copy: String = q.clone();
+  copy.clear();
+  copy.push("again");
+
+  var ages: HashMap<String, int32> = hash_map_init<String, int32>(&hash_string_ptr, &string_equal_ptr);
+  for i in 0..50 {
+    hash_map_put(&ages, "k{i}", i * 10);
+  }
+  hash_map_put(&ages, "k3", 33);
+  var _removed: Option<int32> = hash_map_remove(&ages, "k4");
+  var at: int32* = hash_map_get_ptr(&ages, "k3");
+  var l: String = label(7);
+  println("{*at} {ages.length} {names.length} {q} {copy} {measure("abc")} {shout(l)} {label(8)}");
+  return 0;
+}

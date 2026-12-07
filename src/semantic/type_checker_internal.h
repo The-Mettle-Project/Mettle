@@ -107,6 +107,12 @@ Type *type_checker_parse_pointer_type(TypeChecker *checker,
                                              const char *name);
 
 int type_checker_types_equal(const Type *lhs, const Type *rhs);
+int type_checker_string_into(TypeChecker *checker, Type *dest, Type *src,
+                             ASTNode *value);
+const char *type_checker_string_into_callee(TypeChecker *checker,
+                                            ASTNode *value);
+int type_checker_string_view_of(TypeChecker *checker, Type *src,
+                                ASTNode *value, int temporaries);
 
 int type_checker_is_cstring_type(const Type *type);
 int type_checker_is_rawptr_type(const Type *type);

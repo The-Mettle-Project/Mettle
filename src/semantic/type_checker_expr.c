@@ -3508,6 +3508,15 @@ static Type *type_checker_interp_builtin(TypeChecker *checker,
   if (!value_type) {
     return NULL;
   }
+  if (type_checker_string_view_of(checker, value_type, call->arguments[0],
+                                  1)) {
+    value_type = call->arguments[0]->resolved_type
+                     ? call->arguments[0]->resolved_type
+                     : type_checker_infer_type(checker, call->arguments[0]);
+    if (!value_type) {
+      return NULL;
+    }
+  }
   switch (value_type->kind) {
   case TYPE_INT8:
   case TYPE_INT16:

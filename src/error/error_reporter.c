@@ -1373,6 +1373,16 @@ static char *hint_string_representation(const char *expected,
   return mettle_strdup(buf);
 }
 
+static char *hint_owned_string_view(const char *expected, const char *actual) {
+  if (strcmp(expected, "string") != 0 || strcmp(actual, "String") != 0) {
+    return NULL;
+  }
+  return mettle_strdup(
+      "a String made in this expression is dropped when the statement ends, "
+      "so a view of it would point at freed bytes; store it in a String "
+      "variable first and use that variable where the string is expected");
+}
+
 static char *hint_numeric_cast(const char *expected, const char *actual) {
   char buf[256];
 
@@ -1500,7 +1510,7 @@ typedef char *(*TypeMismatchHint)(const char *expected, const char *actual);
 
 static const TypeMismatchHint TYPE_MISMATCH_HINTS[] = {
     hint_generic_payload, hint_literal_quoting, hint_string_representation,
-    hint_numeric_cast,
+    hint_owned_string_view, hint_numeric_cast,
     hint_boolean,         hint_address_or_value,      hint_element_layout,
     hint_device_space,    hint_pointer_targets};
 
