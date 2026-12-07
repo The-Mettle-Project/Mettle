@@ -1,0 +1,27 @@
+import "std/io";
+import "std/mem";
+import "std/collections";
+
+struct Person { name: string; age: int32; }
+
+fn build_list(n: int32) -> List<int64> {
+  var l: List<int64> = list_init<int64>();
+  for i in 0..n {
+    list_push<int64>(&l, (int64)i);
+  }
+  return l;
+}
+
+fn main() -> int32 {
+  var l: List<int64> = build_list(20);
+  forget(l);
+  var p: Person;
+  p.name = "person {p.age}";
+  p.age = 3;
+  var xs: int32* = calloc(4, 4);
+  var grown: int32* = realloc(xs, 4096);
+  if (grown == 0) { return 1; }
+  var kept: List<int64> = build_list(3);
+  println("{p.name} {kept.length}");
+  return 0;
+}

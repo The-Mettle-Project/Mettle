@@ -1,0 +1,426 @@
+import "std/io";
+
+extern fn leak_calloc(count: int64, size: int64) -> rawptr = "calloc";
+extern fn leak_release(block: rawptr) = "free";
+extern fn leak_atexit(handler: fn() -> void) -> int32 = "atexit";
+extern fn leak_cas(target: int32*, exchange: int32, comparand: int32) -> int32 with none = "mettle_atomic_compare_exchange_i32";
+extern fn leak_xchg(target: int32*, value: int32) -> int32 with none = "mettle_atomic_exchange_i32";
+
+var g_leak_lock: int32 = 0;
+var g_leak_ready: int32 = 0;
+var g_leak_off: int32 = 0;
+var g_leak_slots: int64* = 0;
+var g_leak_mask: int64 = 0;
+var g_leak_count: int64 = 0;
+var g_leak_kind: cstring* = 0;
+var g_leak_file: cstring* = 0;
+var g_leak_line: int64* = 0;
+var g_leak_function: cstring* = 0;
+var g_leak_user: int64* = 0;
+var g_leak_sites: int64 = 0;
+var g_leak_from: int64 = 0;
+var g_leak_reported: int32 = 0;
+
+fn leak_lock() {
+  while (leak_cas(&g_leak_lock, 1, 0) != 0) {
+  }
+}
+
+fn leak_unlock() {
+  leak_xchg(&g_leak_lock, 0);
+}
+
+fn leak_hash(block: int64) -> int64 {
+  var h: uint64 = (uint64)block >> 4;
+  h = h * (uint64)0x9E3779B97F4A7C15;
+  return (int64)(h >> 17);
+}
+
+fn leak_start() -> bool {
+  if (g_leak_ready != 0) {
+    return g_leak_off == 0;
+  }
+  g_leak_ready = 1;
+  g_leak_slots = (int64*)leak_calloc(1024 * 4, 8);
+  if (g_leak_slots == 0) {
+    g_leak_off = 1;
+    return false;
+  }
+  g_leak_mask = 1023;
+  leak_atexit(mettle_leak_report);
+  return true;
+}
+
+fn leak_place(slots: int64*, mask: int64, block: int64, size: int64,
+              site: int64, from: int64) {
+  var at: int64 = leak_hash(block) & mask;
+  while (slots[at * 4] != 0) {
+    at = (at + 1) & mask;
+  }
+  slots[at * 4] = block;
+  slots[at * 4 + 1] = size;
+  slots[at * 4 + 2] = site;
+  slots[at * 4 + 3] = from;
+}
+
+fn leak_grow() -> bool {
+  var capacity: int64 = (g_leak_mask + 1) * 2;
+  var slots: int64* = (int64*)leak_calloc(capacity * 4, 8);
+  if (slots == 0) {
+    return false;
+  }
+  var i: int64 = 0;
+  while (i <= g_leak_mask) {
+    if (g_leak_slots[i * 4] != 0) {
+      leak_place(slots, capacity - 1, g_leak_slots[i * 4],
+                 g_leak_slots[i * 4 + 1], g_leak_slots[i * 4 + 2],
+                 g_leak_slots[i * 4 + 3]);
+    }
+    i = i + 1;
+  }
+  leak_release((rawptr)g_leak_slots);
+  g_leak_slots = slots;
+  g_leak_mask = capacity - 1;
+  return true;
+}
+
+fn leak_site_room(site: int64) -> bool {
+  if (site < g_leak_sites) {
+    return true;
+  }
+  var capacity: int64 = g_leak_sites * 2;
+  if (capacity < 256) {
+    capacity = 256;
+  }
+  while (capacity <= site) {
+    capacity = capacity * 2;
+  }
+  var kind: cstring* = (cstring*)leak_calloc(capacity, 8);
+  var file: cstring* = (cstring*)leak_calloc(capacity, 8);
+  var line: int64* = (int64*)leak_calloc(capacity, 8);
+  var function: cstring* = (cstring*)leak_calloc(capacity, 8);
+  var user: int64* = (int64*)leak_calloc(capacity, 8);
+  if (kind == 0 || file == 0 || line == 0 || function == 0 || user == 0) {
+    return false;
+  }
+  var i: int64 = 0;
+  while (i < g_leak_sites) {
+    kind[i] = g_leak_kind[i];
+    file[i] = g_leak_file[i];
+    line[i] = g_leak_line[i];
+    function[i] = g_leak_function[i];
+    user[i] = g_leak_user[i];
+    i = i + 1;
+  }
+  if (g_leak_sites != 0) {
+    leak_release((rawptr)g_leak_kind);
+    leak_release((rawptr)g_leak_file);
+    leak_release((rawptr)g_leak_line);
+    leak_release((rawptr)g_leak_function);
+    leak_release((rawptr)g_leak_user);
+  }
+  g_leak_kind = kind;
+  g_leak_file = file;
+  g_leak_line = line;
+  g_leak_function = function;
+  g_leak_user = user;
+  g_leak_sites = capacity;
+  return true;
+}
+
+fn leak_describe(site: int64, kind: cstring, file: cstring, line: int64,
+                 function: cstring, user: int64) -> bool {
+  if (!leak_site_room(site)) {
+    return false;
+  }
+  if (g_leak_file[site] == 0) {
+    g_leak_kind[site] = kind;
+    g_leak_file[site] = file;
+    g_leak_line[site] = line;
+    g_leak_function[site] = function;
+    g_leak_user[site] = user;
+  }
+  return true;
+}
+
+fn leak_remove(block: int64) {
+  if (g_leak_count == 0) {
+    return;
+  }
+  var at: int64 = leak_hash(block) & g_leak_mask;
+  while (g_leak_slots[at * 4] != block) {
+    if (g_leak_slots[at * 4] == 0) {
+      return;
+    }
+    at = (at + 1) & g_leak_mask;
+  }
+  var hole: int64 = at;
+  var next: int64 = (at + 1) & g_leak_mask;
+  while (g_leak_slots[next * 4] != 0) {
+    var home: int64 = leak_hash(g_leak_slots[next * 4]) & g_leak_mask;
+    if (((next - home) & g_leak_mask) >= ((next - hole) & g_leak_mask)) {
+      g_leak_slots[hole * 4] = g_leak_slots[next * 4];
+      g_leak_slots[hole * 4 + 1] = g_leak_slots[next * 4 + 1];
+      g_leak_slots[hole * 4 + 2] = g_leak_slots[next * 4 + 2];
+      g_leak_slots[hole * 4 + 3] = g_leak_slots[next * 4 + 3];
+      hole = next;
+    }
+    next = (next + 1) & g_leak_mask;
+  }
+  g_leak_slots[hole * 4] = 0;
+  g_leak_count = g_leak_count - 1;
+}
+
+fn leak_add(block: int64, size: int64, site: int64, kind: cstring,
+            file: cstring, line: int64, function: cstring, user: int64) {
+  if (!leak_start()) {
+    return;
+  }
+  if (!leak_describe(site, kind, file, line, function, user)) {
+    g_leak_off = 1;
+    return;
+  }
+  leak_remove(block);
+  if ((g_leak_count + 1) * 4 > (g_leak_mask + 1) * 3 && !leak_grow()) {
+    g_leak_off = 1;
+    return;
+  }
+  var from: int64 = 0;
+  if (user == 0) {
+    from = g_leak_from;
+  }
+  leak_place(g_leak_slots, g_leak_mask, block, size, site, from);
+  g_leak_count = g_leak_count + 1;
+}
+
+export fn mettle_leak_from(site: int64, file: cstring, line: int64,
+                           function: cstring) {
+  leak_lock();
+  if (leak_start() && leak_describe(site, "call", file, line, function, 1)) {
+    g_leak_from = site;
+  }
+  leak_unlock();
+}
+
+export fn mettle_leak_note(block: rawptr, count: int64, each: int64,
+                           site: int64, kind: cstring, file: cstring,
+                           line: int64, function: cstring, user: int64) {
+  if (block == 0) {
+    return;
+  }
+  leak_lock();
+  leak_add((int64)block, count * each, site, kind, file, line, function, user);
+  leak_unlock();
+}
+
+export fn mettle_leak_note_string(text: string, site: int64, kind: cstring,
+                                  file: cstring, line: int64,
+                                  function: cstring, user: int64) {
+  if (text.chars == 0) {
+    return;
+  }
+  leak_lock();
+  leak_add((int64)text.chars, (int64)text.length, site, kind, file, line,
+           function, user);
+  leak_unlock();
+}
+
+export fn mettle_leak_drop(block: rawptr) {
+  if (block == 0) {
+    return;
+  }
+  leak_lock();
+  if (g_leak_ready != 0 && g_leak_off == 0) {
+    leak_remove((int64)block);
+  }
+  leak_unlock();
+}
+
+export fn mettle_leak_drop_string(text: string) {
+  mettle_leak_drop((rawptr)text.chars);
+}
+
+export fn mettle_leak_moved(old: rawptr, block: rawptr, size: int64,
+                            site: int64, kind: cstring, file: cstring,
+                            line: int64, function: cstring, user: int64) {
+  if (block == 0) {
+    return;
+  }
+  leak_lock();
+  if (old != 0 && g_leak_ready != 0 && g_leak_off == 0) {
+    leak_remove((int64)old);
+  }
+  leak_add((int64)block, size, site, kind, file, line, function, user);
+  leak_unlock();
+}
+
+fn leak_group_index(keys: int64*, mask: int64, site: int64,
+                    from: int64) -> int64 {
+  var at: int64 = leak_hash(site * 65599 + from + 1) & mask;
+  while (keys[at * 4] != 0) {
+    if (keys[at * 4] == site + 1 && keys[at * 4 + 1] == from) {
+      return at;
+    }
+    at = (at + 1) & mask;
+  }
+  keys[at * 4] = site + 1;
+  keys[at * 4 + 1] = from;
+  return at;
+}
+
+fn leak_before(groups: int64*, a: int64, b: int64) -> bool {
+  if (groups[a * 4 + 2] != groups[b * 4 + 2]) {
+    return groups[a * 4 + 2] > groups[b * 4 + 2];
+  }
+  if (groups[a * 4] != groups[b * 4]) {
+    return groups[a * 4] < groups[b * 4];
+  }
+  return groups[a * 4 + 1] < groups[b * 4 + 1];
+}
+
+fn leak_sort(order: int64*, scratch: int64*, groups: int64*, n: int64) {
+  var width: int64 = 1;
+  var from: int64* = order;
+  var to: int64* = scratch;
+  while (width < n) {
+    var start: int64 = 0;
+    while (start < n) {
+      var middle: int64 = start + width;
+      if (middle > n) { middle = n; }
+      var end: int64 = start + width * 2;
+      if (end > n) { end = n; }
+      var left: int64 = start;
+      var right: int64 = middle;
+      var out: int64 = start;
+      while (out < end) {
+        if (left < middle &&
+            (right >= end || !leak_before(groups, from[right], from[left]))) {
+          to[out] = from[left];
+          left = left + 1;
+        } else {
+          to[out] = from[right];
+          right = right + 1;
+        }
+        out = out + 1;
+      }
+      start = end;
+    }
+    var swap: int64* = from;
+    from = to;
+    to = swap;
+    width = width * 2;
+  }
+  if (from != order) {
+    var i: int64 = 0;
+    while (i < n) {
+      order[i] = from[i];
+      i = i + 1;
+    }
+  }
+}
+
+fn leak_plural(n: int64, one: string, many: string) -> string {
+  if (n == 1) {
+    return one;
+  }
+  return many;
+}
+
+fn leak_print_site(site: int64) {
+  print_err(" at ");
+  print_err_cstr(g_leak_file[site]);
+  print_err(":{g_leak_line[site]} in ");
+  print_err_cstr(g_leak_function[site]);
+}
+
+fn print_err_cstr(text: cstring) {
+  if (text == 0) {
+    print_err("?");
+    return;
+  }
+  var n: int64 = 0;
+  while (text[n] != 0) {
+    n = n + 1;
+  }
+  var view: string;
+  view.chars = (uint8*)text;
+  view.length = (uint64)n;
+  print_err(view);
+}
+
+export fn mettle_leak_report() {
+  leak_lock();
+  if (g_leak_reported != 0) {
+    leak_unlock();
+    return;
+  }
+  g_leak_reported = 1;
+  if (g_leak_off != 0) {
+    println_err("leaks: the leak table ran out of memory, so no report");
+    leak_unlock();
+    return;
+  }
+  if (g_leak_count == 0) {
+    println_err("leaks: none, every block was freed");
+    leak_unlock();
+    return;
+  }
+  var capacity: int64 = 16;
+  while (capacity < g_leak_count * 2) {
+    capacity = capacity * 2;
+  }
+  var groups: int64* = (int64*)leak_calloc(capacity * 4, 8);
+  var order: int64* = (int64*)leak_calloc(capacity, 8);
+  var scratch: int64* = (int64*)leak_calloc(capacity, 8);
+  if (groups == 0 || order == 0 || scratch == 0) {
+    println_err("leaks: {g_leak_count} blocks still allocated at exit, too many to group");
+    leak_unlock();
+    return;
+  }
+  var blocks: int64 = 0;
+  var bytes: int64 = 0;
+  var i: int64 = 0;
+  while (i <= g_leak_mask) {
+    if (g_leak_slots[i * 4] != 0) {
+      var g: int64 = leak_group_index(groups, capacity - 1,
+                                      g_leak_slots[i * 4 + 2],
+                                      g_leak_slots[i * 4 + 3]);
+      groups[g * 4 + 2] = groups[g * 4 + 2] + g_leak_slots[i * 4 + 1];
+      groups[g * 4 + 3] = groups[g * 4 + 3] + 1;
+      blocks = blocks + 1;
+      bytes = bytes + g_leak_slots[i * 4 + 1];
+    }
+    i = i + 1;
+  }
+  var n: int64 = 0;
+  i = 0;
+  while (i < capacity) {
+    if (groups[i * 4] != 0) {
+      order[n] = i;
+      n = n + 1;
+    }
+    i = i + 1;
+  }
+  leak_sort(order, scratch, groups, n);
+  println_err("leaks: {blocks} {leak_plural(blocks, "block", "blocks")} still allocated at exit, {bytes} {leak_plural(bytes, "byte", "bytes")}");
+  i = 0;
+  while (i < n) {
+    var g: int64 = order[i];
+    var site: int64 = groups[g * 4] - 1;
+    var from: int64 = groups[g * 4 + 1];
+    var count: int64 = groups[g * 4 + 3];
+    var size: int64 = groups[g * 4 + 2];
+    print_err("  {size} {leak_plural(size, "byte", "bytes")} in {count} {leak_plural(count, "block", "blocks")} from ");
+    print_err_cstr(g_leak_kind[site]);
+    leak_print_site(site);
+    if (from != 0) {
+      print_err(", called from ");
+      print_err_cstr(g_leak_file[from]);
+      print_err(":{g_leak_line[from]} in ");
+      print_err_cstr(g_leak_function[from]);
+    }
+    println_err("");
+    i = i + 1;
+  }
+  leak_unlock();
+}

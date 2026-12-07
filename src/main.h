@@ -163,6 +163,7 @@ typedef struct {
   int assume_no_signed_overflow;
   int debug_hooks;
   int native_heap;
+  int leaks;
   const char *board;
   int stack_check;
   const char *stack_map;

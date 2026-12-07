@@ -1,0 +1,15 @@
+import "std/io";
+import "std/mem";
+import "std/collections";
+
+fn main() -> int32 {
+  var l: List<int64> = list_init<int64>();
+  for i in 0..100 {
+    list_push<int64>(&l, (int64)i);
+  }
+  var xs: uint8* = malloc(64);
+  free(xs);
+  var s: string = "count {l.length}";
+  println(s);
+  return 0;
+}

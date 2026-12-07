@@ -57,6 +57,7 @@
 #include "ir/ir_rules.h"
 #include "ir/ir_deadline.h"
 #include "ir/ir_opt_cost.h"
+#include "ir/ir_leak_record.h"
 #include "ir/ir_trace_record.h"
 #include "semantic/machine_desc.h"
 #include "semantic/ownership.h"
@@ -4943,6 +4944,8 @@ static DriverFlagResult parse_flag_codegen(CompilerOptions *options,
     options->safe = 1;
   } else if (strcmp(argv[i], "--native-heap") == 0) {
     options->native_heap = 1;
+  } else if (strcmp(argv[i], "--leaks") == 0) {
+    options->leaks = 1;
   } else if (strcmp(argv[i], "--static") == 0) {
     options->static_link = 1;
   } else if (strcmp(argv[i], "--musl") == 0) {
@@ -8470,6 +8473,9 @@ static void compile_prepend_auto_imports(const CompilerOptions *options,
   if (options->native_heap && !compile_targets_riscv()) {
     auto_imports[auto_import_count++] = "std/alloc";
   }
+  if (options->leaks && !compile_targets_riscv()) {
+    auto_imports[auto_import_count++] = "std/rt/leaks";
+  }
   auto_import_count += compile_bare_runtime_imports(
       options, auto_imports + auto_import_count, board_module,
       sizeof(board_module));
@@ -10011,6 +10017,10 @@ static int compile_stage_instrument_program(CompileContext *ctx) {
     mettle_compiler_ice_report("Trace recording instrumentation failed", NULL);
     return 1;
   }
+  if (ctx->options->leaks &&
+      !ir_leak_record_instrument(ctx->ir_program, NULL)) {
+    return 1;
+  }
   return COMPILE_CONTINUE;
 }
 
@@ -11262,6 +11272,8 @@ static int compile_refuse_riscv_flags(const CompilerOptions *o) {
        "it routes allocation through std/alloc on x86-64 and AArch64, and "
        "every allocation on this target already goes through the runtime's "
        "own heap"},
+      {o->leaks, "--leaks",
+       "the leak table is built for the x86-64 and AArch64 runtimes"},
       {o->check_deadlines, "--check-deadlines",
        "the RISC-V runtime keeps no deadline counter, so the check would "
        "never fire; --report-deadlines prints the proven cost of each path"},
@@ -12149,6 +12161,8 @@ void print_usage(const char *program_name) {
          "prove in bounds (kept under --release)\n");
   printf("  --native-heap       Route new/malloc/calloc/realloc/free through "
          "the Mettle allocator (std/alloc)\n");
+  printf("  --leaks             At exit, print every block still allocated "
+         "with the line that took it\n");
   printf("  --board <name>      With riscv64-none or riscv32-none, compile "
          "the board's console and\n"
          "                      exit into the image (std/board/<name>; "

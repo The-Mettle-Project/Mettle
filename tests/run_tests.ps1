@@ -4590,6 +4590,44 @@ foreach ($refCase in @(
   }
 }
 
+# --leaks prints every block still allocated at exit with the line that took
+# it, the same at every optimization level, on a return from main and on exit().
+foreach ($leakCase in @(
+    @{ Name = "leaks_report"; Path = "tests/test_leaks_report.mettle"; Flags = @(); Code = 0; Lines = @(
+        "leaks: 3 blocks still allocated at exit, 4360 bytes",
+        "  4096 bytes in 1 block from realloc at tests/test_leaks_report.mettle:22 in main",
+        "  256 bytes in 1 block from new at std/collections.mettle:32 in list_reserve<int64>, called from tests/test_leaks_report.mettle:10 in build_list",
+        "  8 bytes in 1 block from a built string at tests/test_leaks_report.mettle:19 in main") },
+    @{ Name = "leaks_report_release"; Path = "tests/test_leaks_report.mettle"; Flags = @("--release"); Code = 0; Lines = @(
+        "leaks: 3 blocks still allocated at exit, 4360 bytes",
+        "  256 bytes in 1 block from new at std/collections.mettle:32 in list_reserve<int64>, called from tests/test_leaks_report.mettle:10 in build_list") },
+    @{ Name = "leaks_exit"; Path = "tests/test_leaks_exit.mettle"; Flags = @(); Code = 3; Lines = @(
+        "leaks: 2 blocks still allocated at exit, 110 bytes",
+        "  100 bytes in 1 block from malloc at tests/test_leaks_exit.mettle:6 in bail",
+        "  10 bytes in 1 block from malloc at tests/test_leaks_exit.mettle:12 in main") },
+    @{ Name = "leaks_none"; Path = "tests/test_leaks_none.mettle"; Flags = @("-O"); Code = 0; Lines = @(
+        "leaks: none, every block was freed") })) {
+  $total++
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+    $exePath = Join-Path $tmpDir "$($leakCase.Name).exe"
+    $flags = $leakCase.Flags
+    $buildOut = & $CompilerPath --build --leaks @flags $leakCase.Path -o $exePath 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "build failed: $buildOut" }
+    $runLines = @(& $exePath 2>&1 | ForEach-Object { "$_" -replace "`r", "" })
+    $runOut = $runLines -join "`n"
+    if ($LASTEXITCODE -ne $leakCase.Code) { throw "exit code $($LASTEXITCODE): $runOut" }
+    foreach ($line in $leakCase.Lines) {
+      if ($runLines -notcontains $line) { throw "no line '$line' in: $runOut" }
+    }
+    Write-CaseResult -Name $leakCase.Name -Passed $true
+  }
+  catch {
+    $failed++
+    Write-CaseResult -Name $leakCase.Name -Passed $false -Reason $_.Exception.Message
+  }
+}
+
 # A pass written in Mettle changes the program, its result prints through expand,
 # and a pass that changes behavior stops the build with a counterexample.
 foreach ($passMode in @(@("--release"), @("-O"), @("--release", "--verify"))) {

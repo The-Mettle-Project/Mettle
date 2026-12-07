@@ -1,0 +1,16 @@
+import "std/io";
+import "std/mem";
+import "std/process";
+
+fn bail(code: int32) {
+  var junk: uint8* = malloc(100);
+  junk[0] = (uint8)1;
+  exit(code);
+}
+
+fn main() -> int32 {
+  var a: uint8* = malloc(10);
+  a[0] = (uint8)2;
+  bail(3);
+  return 0;
+}

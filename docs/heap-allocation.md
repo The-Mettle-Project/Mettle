@@ -486,6 +486,66 @@ cases.
 Add [`--safe`](memory-safety.md) for bounds checks at run time on the accesses
 the compiler could not settle statically.
 
+## Blocks left at exit
+
+`--leaks` records every block the program takes and prints the ones still
+allocated when it ends, grouped by the line that took them, largest first:
+
+```mettle
+import "std/io";
+import "std/mem";
+import "std/collections";
+
+fn build_list(n: int32) -> List<int64> {
+  var l: List<int64> = list_init<int64>();
+  for i in 0..n {
+    list_push<int64>(&l, (int64)i);
+  }
+  return l;
+}
+
+fn main() -> int32 {
+  var l: List<int64> = build_list(20);
+  forget(l);
+  var xs: int32* = calloc(4, 4);
+  var grown: int32* = realloc(xs, 4096);
+  if (grown == 0) { return 1; }
+  return 0;
+}
+```
+
+```text
+$ mettle run --leaks leak.mettle
+leaks: 2 blocks still allocated at exit, 4352 bytes
+  4096 bytes in 1 block from realloc at leak.mettle:17 in main
+  256 bytes in 1 block from new at std/collections.mettle:32 in list_reserve<int64>, called from leak.mettle:8 in build_list
+```
+
+A block taken inside the standard library also names the line of your code
+that called into it. A block that `realloc` moved is reported once, at the
+`realloc`. A program that frees everything prints
+`leaks: none, every block was freed`.
+
+The report covers `new`, `malloc`, `calloc`, `realloc` and the strings that
+interpolation and `+` build, from your code and the standard library. It runs
+when `main` returns and when the program calls `exit`. It goes to stderr and
+leaves the exit code alone. A block held in a global counts, since it is still
+allocated. Memory that C code allocates on its own is not recorded.
+
+```mermaid
+flowchart LR
+  A[new, malloc, calloc, realloc, built string] -->|address, size, line| T[leak table]
+  F[free, string drop] -->|address| T
+  T -->|main returns or exit| R[report by line]
+```
+
+The compiler inserts the records into the IR before it optimizes, so
+inlining moves nothing and the report reads the same under `-O` and
+`--release`. Each call from your code also records its line, which is how a
+block taken inside `list_reserve` knows it came from `build_list`. That costs a
+call per call, so `--leaks` is a debugging build. The table itself is
+[`std/rt/leaks`](../stdlib/std/rt/leaks.mettle), written in Mettle.
+
 ## Closures
 
 A capturing closure allocates an environment where the lambda is written, and
