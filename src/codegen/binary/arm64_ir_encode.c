@@ -77,6 +77,9 @@ typedef struct {
   unsigned fp_home_used;
   int home_ran;
   int home_blocker;
+  char **owned_names;
+  int owned_count;
+  int owned_cap;
 } SlotMap;
 
 #define HOME_FIRST ARM64_X19
@@ -812,6 +815,8 @@ static void float_set_note_call(const IRInstruction *in, const IRProgram *prog,
   }
 }
 
+static int cmp_cond(const char *op);
+
 static void float_set_note_result(const IRInstruction *in, const IRProgram *prog,
                                   const int *retf, StrSet *fs) {
   switch (in->op) {
@@ -824,7 +829,8 @@ static void float_set_note_result(const IRInstruction *in, const IRProgram *prog
     break;
   case IR_OP_BINARY:
   case IR_OP_UNARY:
-    if (in->is_float) {
+    if (in->is_float && !(in->text && (cmp_cond(in->text) >= 0 ||
+                                       strcmp(in->text, "!") == 0))) {
       set_add_bits(fs, in->dest.name,
                    in->float_bits ? in->float_bits
                                   : float_op_bits(fs, &in->lhs, &in->rhs, 0));
@@ -1983,6 +1989,47 @@ static int call_aggregate_return_size(const IRProgram *prog,
 
 static const char SRET_SAVE_SLOT[] = "..sret.save";
 static const char SRET_BUFFER_SLOT[] = "..sret.buf";
+
+static void sret_temp_name(const IRInstruction *in, char *out, size_t size) {
+  snprintf(out, size, "..sret.%s", in->dest.name ? in->dest.name : "");
+}
+
+static int sret_reserve_temp(SlotMap *s, const IRInstruction *in, int size) {
+  char name[256];
+  sret_temp_name(in, name, sizeof(name));
+  if (slot_find(s, name) >= 0) {
+    return 1;
+  }
+  if (s->owned_count == s->owned_cap) {
+    int cap = s->owned_cap ? s->owned_cap * 2 : 8;
+    char **grown = realloc(s->owned_names, (size_t)cap * sizeof(char *));
+    if (!grown) {
+      return 0;
+    }
+    s->owned_names = grown;
+    s->owned_cap = cap;
+  }
+  char *kept = malloc(strlen(name) + 1);
+  if (!kept) {
+    return 0;
+  }
+  strcpy(kept, name);
+  s->owned_names[s->owned_count++] = kept;
+  slot_alloc(s, kept, size);
+  return 1;
+}
+
+static int sret_buffer_for(SlotMap *s, const IRInstruction *in) {
+  if (in->dest.kind == IR_OPERAND_TEMP && in->dest.name) {
+    char name[256];
+    sret_temp_name(in, name, sizeof(name));
+    int off = slot_find(s, name);
+    if (off >= 0) {
+      return off;
+    }
+  }
+  return slot_off(s, SRET_BUFFER_SLOT);
+}
 static const char CONCAT_A_SLOT[] = "..concat.a";
 static const char CONCAT_B_SLOT[] = "..concat.b";
 static const char CONCAT_DST_SLOT[] = "..concat.dst";
@@ -2830,7 +2877,7 @@ static int encode_call_instruction(const Arm64Scope *scope,
 
     int callee_sret = fn_aggregate_return_size(prog, in->text);
     if (callee_sret) {
-      emit_lea_local(e, ARM64_X8, slot_off(slots, SRET_BUFFER_SLOT));
+      emit_lea_local(e, ARM64_X8, sret_buffer_for(slots, in));
     }
     int stub = object ? -1 : call_stub_index(prog, in->text);
     if (prog_fn_index(prog, in->text) >= 0) {
@@ -2917,7 +2964,7 @@ static int encode_runtime_instruction(const Arm64Scope *scope,
     if (!emit_call_arguments(e, slots, prog, fs, in)) break;
     int callee_sret = call_aggregate_return_size(prog, in);
     if (callee_sret) {
-      emit_lea_local(e, ARM64_X8, slot_off(slots, SRET_BUFFER_SLOT));
+      emit_lea_local(e, ARM64_X8, sret_buffer_for(slots, in));
     }
     load_into(e, slots, &in->lhs, ARM64_X16);
     arm64_emit_word(e, arm64_blr(ARM64_X16));
@@ -4332,6 +4379,10 @@ static int encode_function(Arm64Emit *e, const IRFunction *fn, LblMap *fns,
     if (ret > sret_buffer) {
       sret_buffer = ret;
     }
+    if (ret && in->dest.kind == IR_OPERAND_TEMP && in->dest.name &&
+        !sret_reserve_temp(&slots, in, ret)) {
+      goto done;
+    }
   }
   if (sret_buffer) {
     slot_alloc(&slots, SRET_BUFFER_SLOT, sret_buffer);
@@ -4505,6 +4556,10 @@ static int encode_function(Arm64Emit *e, const IRFunction *fn, LblMap *fns,
   }
 
 done:
+  for (int k = 0; k < slots.owned_count; k++) {
+    free(slots.owned_names[k]);
+  }
+  free(slots.owned_names);
   free(slots.names);
   free(slots.offs);
   free(slots.sizes);
