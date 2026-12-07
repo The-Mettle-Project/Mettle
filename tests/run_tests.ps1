@@ -4619,6 +4619,12 @@ foreach ($leakCase in @(
         "9 2 10 5 3") },
     @{ Name = "method_bump_counts"; Path = "tests/warn_copy_write.mettle"; Flags = @(); Code = 0; Lines = @(
         "2") },
+    @{ Name = "result_slots_and_float_bools"; Path = "tests/test_result_slots_and_float_bools.mettle"; Flags = @(); Code = 0; Lines = @(
+        "id 00003000 3.5 -1.0 true false", "a 1 b 3 c 1   ada", "leaks: none, every block was freed") },
+    @{ Name = "result_slots_and_float_bools_release"; Path = "tests/test_result_slots_and_float_bools.mettle"; Flags = @("--release"); Code = 0; Lines = @(
+        "id 00003000 3.5 -1.0 true false", "a 1 b 3 c 1   ada", "leaks: none, every block was freed") },
+    @{ Name = "untyped_map_iter"; Path = "tests/test_untyped_map_iter.mettle"; Flags = @(); Code = 0; Lines = @(
+        "a 1", "leaks: none, every block was freed") },
     @{ Name = "float_text_exact"; Path = "tests/test_float_text.mettle"; Flags = @("--release"); Code = 0; Lines = @(
         "checked 7570 cases, 0 wrong") },
     @{ Name = "format_sort_iter"; Path = "tests/test_format_sort_iter.mettle"; Flags = @(); Code = 0; Lines = @(

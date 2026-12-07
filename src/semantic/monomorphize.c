@@ -59,6 +59,8 @@ typedef struct {
   size_t decls_indexed;
   int generic_method_pass;
   size_t generic_method_rewrites;
+  size_t unknown_receivers;
+  size_t bindings_stated;
 } MonoContext;
 
 static char *substitute_type_string(const char *type_str, char **param_names,
@@ -2522,6 +2524,9 @@ static int mono_rewrite_generic_method_call(MonoContext *ctx, ASTNode *node,
         find_generic_def(ctx, ((CallExpression *)receiver->data)->function_name)) {
       ctx->generic_method_rewrites++;
     }
+    if (!type) {
+      ctx->unknown_receivers++;
+    }
     open = type ? strchr(type, '<') : NULL;
     if (!open || open == type) {
       return 1;
@@ -3955,6 +3960,7 @@ static void mono_state_binding_type(MonoContext *ctx, VarDeclaration *decl,
   }
   stated = mono_static_type_of(ctx, decl->initializer, env);
   if (stated) {
+    ctx->bindings_stated++;
     if (decl->structural_type) {
       decl->capture_type = (char *)string_intern(stated);
     } else {
@@ -6555,16 +6561,19 @@ int monomorphize_generated(ASTNode *fragment, ASTNode *whole,
 static int mono_infer_with_generic_methods(MonoContext *ctx, ASTNode *program) {
   for (int round = 0; round < 8; round++) {
     ctx->generic_method_rewrites = 0;
+    ctx->unknown_receivers = 0;
     ctx->generic_method_pass = 1;
     if (!mono_rewrite_trait_method_calls(ctx, program)) {
       ctx->generic_method_pass = 0;
       return 0;
     }
     ctx->generic_method_pass = 0;
+    ctx->bindings_stated = 0;
     if (!mono_infer_type_args(ctx, program)) {
       return 0;
     }
-    if (ctx->generic_method_rewrites == 0) {
+    if (ctx->generic_method_rewrites == 0 &&
+        (ctx->unknown_receivers == 0 || ctx->bindings_stated == 0)) {
       break;
     }
   }

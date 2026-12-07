@@ -1,0 +1,12 @@
+import "std/io";
+import "std/string";
+import "std/collections";
+import "std/hash";
+
+fn main() -> int32 {
+  var counts: HashMap<String, int32> = hash_map_init<String, int32>(&hash_string_ptr, &string_equal_ptr);
+  hash_map_put(&counts, "a", 1);
+  var it = hash_map_iter(&counts);
+  while (it.next()) { println("{*it.key} {*it.value}"); }
+  return 0;
+}
