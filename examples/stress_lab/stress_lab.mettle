@@ -1,0 +1,97 @@
+import "std/io";
+import "std/layout";
+import "std/mem";
+import "std/regalloc";
+import "std/rule";
+
+@regalloc fn custom_ra(g: AllocGraph) -> Assignment {
+  return chaitin_briggs(g);
+}
+
+@tagged(next, kind, 3) struct Node {
+  next: Node*;
+  kind: int32;
+  weight: int64;
+}
+
+@rule fn sum_must_vectorize(m: Machine) -> Verdict {
+  for f in m.functions {
+    if (f.name == "sum_256") {
+      for l in f.loops {
+        if (!l.vectorized) {
+          return verdict_fail(machine_loop_site(f, l), "sum_256 must vectorize");
+        }
+      }
+    }
+  }
+  return verdict_pass();
+}
+
+fn mul_by_shifts(x: uint64, c: uint64) -> uint64 {
+  if (c == 0) { return 0; }
+  var rest: uint64 = mul_by_shifts(x << 1, c >> 1);
+  if ((c & 1) == 1) { return rest + x; }
+  return rest;
+}
+
+theorem mul_splits_low_bit(x: uint64, c: uint64) {
+  x * c == (x << 1) * (c >> 1) + x * (c & 1)
+} by smt;
+
+theorem mul_by_shifts_is_mul(x: uint64, c: uint64) {
+  mul_by_shifts(x, c) == x * c
+} proof {
+  induction c;
+  use mul_splits_low_bit(x, c);
+  auto;
+}
+
+@noinline fn sum_256(xs: int32*) -> int32 where cycles < 8000 {
+  var total: int32 = 0;
+  for i in 0..256 {
+    total = total + xs[i];
+  }
+  return total;
+}
+
+@test fn test_stress_lab() -> int32 {
+  var b: Node* = new Node;
+  defer free(b);
+  var a: Node* = new Node;
+  defer free(a);
+
+  b->kind = 3;
+  b->weight = 100;
+  a->next = b;
+  a->kind = 5;
+  a->weight = 42;
+
+  if (a->kind != 5) { return 1; }
+  if (a->next->kind != 3) { return 2; }
+  if (a->next->weight != 100) { return 3; }
+  if (mul_by_shifts(1234567, 89) != (uint64)1234567 * (uint64)89) { return 4; }
+  return 0;
+}
+
+fn main(argc: int32, _argv: cstring*) -> int32 {
+  var b: Node* = new Node;
+  defer free(b);
+  var a: Node* = new Node;
+  defer free(a);
+
+  b->kind = 3;
+  b->weight = 100;
+  a->next = b;
+  a->kind = 5;
+  a->weight = 42;
+
+  var buf: int32[256];
+  for i in 0..256 {
+    buf[i] = i + argc;
+  }
+  var total: int32 = sum_256(&buf[0]);
+  var prod: uint64 = mul_by_shifts((uint64)argc + 100, 37);
+
+  println("sizeof(Node)={sizeof(Node)} a.kind={a->kind} next.weight={a->next->weight} sum={total} prod={prod}");
+  return 0;
+}

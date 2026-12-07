@@ -1,0 +1,27 @@
+import "std/io";
+import "bytes8";
+
+fn squares(map: string, from: uint64, to: uint64, s: uint64, t: uint64) -> uint64 {
+  var count = (uint64)0;
+  for d in from..to {
+    if ((map[d] & map[d - s] & map[d - t] & map[d - s - t]) == '#') { count++; }
+  }
+  return count;
+}
+
+fn main() {
+  var map = import_str "input.txt";
+  var w = (uint64)1;
+  while (map[w - 1] != '\n') { w++; }
+  var upright = (uint64)0;
+  var all = (uint64)0;
+  for y in 0..w {
+    for x in 1..w - y - 1 {
+      for row in x + y..(map.length + w - 1) / w {
+        all += squares(map, row * w + x, row * w + w - 1 - y, y * w + x, x * w - y);
+      }
+    }
+    if (y == 0) { upright = all; }
+  }
+  println("{upright}\n{all}");
+}

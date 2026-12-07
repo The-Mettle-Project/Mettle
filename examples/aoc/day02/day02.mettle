@@ -1,0 +1,14 @@
+import "std/io";
+import "std/conv";
+
+fn main() {
+  var colors = str_trim(import_str "input.txt");
+  var at = 0;
+  var last = 5;
+  for color in colors {
+    at++;
+    while ("roygbv"[at % 6] != color) { at++; }
+    if ((at + 5) % 6 < last) { last = (at + 5) % 6; }
+  }
+  println("{at}\n{colors.length * 6 - 5 + last}");
+}

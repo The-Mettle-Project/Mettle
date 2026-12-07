@@ -1,0 +1,286 @@
+import "std/pass";
+
+const UNKNOWN: int64 = 0;
+const FIXED: int64 = 1;
+const INDEX: int64 = 2;
+const BYTE: int64 = 3;
+const HIT: int64 = 4;
+
+const LOW_SEVEN: int64 = 0x7f7f7f7f7f7f7f7f;
+const EACH_BYTE: int64 = 0x0101010101010101;
+
+struct ByteLoop {
+  test: int64;
+  first: int64;
+  back: int64;
+  step: int64;
+  tally: int64;
+  counter: PassOperand;
+  total: PassOperand;
+  kinds: int64[];
+}
+
+fn named(o: PassOperand) -> bool {
+  return o.kind == OPERAND_TEMP || o.kind == OPERAND_SYMBOL;
+}
+
+fn is_name(o: PassOperand, other: PassOperand) -> bool {
+  return named(o) && o.kind == other.kind && o.name == other.name;
+}
+
+fn is_byte_constant(o: PassOperand) -> bool {
+  return o.kind == OPERAND_INT && o.int_value >= 0 && o.int_value <= 127;
+}
+
+fn next_op(code: PassOp[], from: int64) -> int64 {
+  var at: int64 = from;
+  while (at < code.length) {
+    if (code[at].op != "nop") { return at; }
+    at = at + 1;
+  }
+  return -1;
+}
+
+fn kind_of(code: PassOp[], l: ByteLoop*, upto: int64, o: PassOperand) -> int64 {
+  if (o.kind == OPERAND_INT) { return FIXED; }
+  if (!named(o)) { return UNKNOWN; }
+  if (is_name(o, l->counter)) { return INDEX; }
+  for j in l->first..upto {
+    if (is_name(code[j].dest, o)) { return l->kinds[j]; }
+  }
+  for j in upto..l->back {
+    if (is_name(code[j].dest, o)) { return UNKNOWN; }
+  }
+  return FIXED;
+}
+
+fn copied_to(code: PassOp[], l: ByteLoop*, from: int64, target: PassOperand) -> bool {
+  if (is_name(code[from].dest, target)) { return true; }
+  for j in from + 1..l->back {
+    if (code[j].op == "assign" && is_name(code[j].dest, target) &&
+        is_name(code[j].lhs, code[from].dest)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+fn mentions(op: PassOp, name: PassOperand) -> bool {
+  if (is_name(op.dest, name) || is_name(op.lhs, name) || is_name(op.rhs, name)) { return true; }
+  for k in 0..op.args.length {
+    if (is_name(op.args[k], name)) { return true; }
+  }
+  return false;
+}
+
+fn stays_inside(code: PassOp[], l: ByteLoop*) -> bool {
+  for j in l->first..l->back {
+    var made: PassOperand = code[j].dest;
+    if (!named(made) || is_name(made, l->counter) || is_name(made, l->total)) { continue; }
+    for k in 0..code.length {
+      if (k >= l->first && k < l->back) { continue; }
+      if (code[k].op != "local" && mentions(code[k], made)) { return false; }
+    }
+  }
+  return true;
+}
+
+fn byte_loop(code: PassOp[], head: int64, l: ByteLoop*) -> bool {
+  if (code[head].op != "label") { return false; }
+  l->test = next_op(code, head + 1);
+  while (l->test >= 0 && (code[l->test].op == "binary" || code[l->test].op == "load")) {
+    var after: int64 = next_op(code, l->test + 1);
+    if (after >= 0 && code[after].op == "branch_zero" && is_name(code[after].lhs, code[l->test].dest)) { break; }
+    l->test = after;
+  }
+  if (l->test < 0) { return false; }
+  var test: PassOp = code[l->test];
+  if (test.op != "binary" || test.text != "<" || test.is_float || !named(test.lhs)) { return false; }
+  var exit: int64 = next_op(code, l->test + 1);
+  if (exit < 0 || code[exit].op != "branch_zero" || !is_name(code[exit].lhs, test.dest)) { return false; }
+  l->first = exit + 1;
+  l->back = l->first;
+  while (l->back < code.length && code[l->back].op != "jump") {
+    var op: string = code[l->back].op;
+    if (op != "nop" && op != "load" && op != "binary" && op != "assign") { return false; }
+    l->back = l->back + 1;
+  }
+  if (l->back >= code.length || code[l->back].text != code[head].text) { return false; }
+
+  l->counter = test.lhs;
+  l->step = -1;
+  l->tally = -1;
+  l->kinds = new int64[code.length];
+  if (kind_of(code, l, l->first, test.rhs) != FIXED) { return false; }
+  for i in head + 1..l->test {
+    if (code[i].op == "nop") { continue; }
+    if (code[i].is_float || kind_of(code, l, l->first, code[i].lhs) != FIXED ||
+        kind_of(code, l, l->first, code[i].rhs) != FIXED) {
+      return false;
+    }
+  }
+
+  for i in l->first..l->back {
+    var op: PassOp = code[i];
+    if (op.op == "nop") { continue; }
+    if (op.is_float || !named(op.dest)) { return false; }
+    var left: int64 = kind_of(code, l, i, op.lhs);
+    var right: int64 = kind_of(code, l, i, op.rhs);
+    var closing: bool = l->step >= 0 || l->tally >= 0;
+    var kind: int64 = UNKNOWN;
+    if (op.op == "assign") {
+      var moves_counter: bool = l->step >= 0 && is_name(op.dest, l->counter) && is_name(op.lhs, code[l->step].dest);
+      var moves_total: bool = l->tally >= 0 && is_name(op.dest, l->total) && is_name(op.lhs, code[l->tally].dest);
+      if (!moves_counter && !moves_total) { return false; }
+      continue;
+    }
+    if (op.op == "binary" && op.text == "+" && (left == HIT || right == HIT)) {
+      if (l->tally >= 0 || left == right) { return false; }
+      l->tally = i;
+      l->total = if (left == HIT) { op.rhs } else { op.lhs };
+      if (!named(l->total) || !copied_to(code, l, i, l->total)) { return false; }
+      continue;
+    }
+    if (op.op == "binary" && op.text == "+" && is_name(op.lhs, l->counter) &&
+        op.rhs.kind == OPERAND_INT && op.rhs.int_value == 1 && copied_to(code, l, i, l->counter)) {
+      if (l->step >= 0) { return false; }
+      l->step = i;
+      continue;
+    }
+    if (closing) { return false; }
+    if (op.op == "load") {
+      if (op.rhs.kind != OPERAND_INT) { return false; }
+      if (left == FIXED) { kind = FIXED; }
+      if (left == INDEX && op.rhs.int_value == 1) { kind = BYTE; }
+    } else if (left == FIXED && right == FIXED) {
+      kind = FIXED;
+    } else if (op.text == "+") {
+      if ((left == INDEX && right == FIXED) || (left == FIXED && right == INDEX)) { kind = INDEX; }
+    } else if (op.text == "-") {
+      if (left == INDEX && right == FIXED) { kind = INDEX; }
+    } else if (op.text == "&" || op.text == "|" || op.text == "^") {
+      if (left == BYTE && (right == BYTE || is_byte_constant(op.rhs))) { kind = BYTE; }
+      if (right == BYTE && is_byte_constant(op.lhs)) { kind = BYTE; }
+    } else if (op.text == "==") {
+      if (left == BYTE && is_byte_constant(op.rhs)) { kind = HIT; }
+      if (right == BYTE && is_byte_constant(op.lhs)) { kind = HIT; }
+    }
+    if (kind == UNKNOWN) { return false; }
+    l->kinds[i] = kind;
+  }
+  return l->step >= 0 && l->tally >= 0 && stays_inside(code, l);
+}
+
+fn renamed(code: PassOp[], l: ByteLoop*, o: PassOperand) -> PassOperand {
+  if (!named(o) || is_name(o, l->counter)) { return o; }
+  for j in l->first..l->back {
+    if (is_name(code[j].dest, o)) { return operand_temp(joined(joined("__wide", l->first), 1000000 + j)); }
+  }
+  return o;
+}
+
+fn spread(code: PassOp[], l: ByteLoop*, o: PassOperand) -> PassOperand {
+  if (is_byte_constant(o)) { return operand_int(EACH_BYTE * o.int_value); }
+  return renamed(code, l, o);
+}
+
+fn math(out: PassOp[], w: int64*, place: int64, text: string, dest: PassOperand, lhs: PassOperand, rhs: PassOperand) {
+  var op: PassOp = new_op("binary", place);
+  op.text = text;
+  op.dest = dest;
+  op.lhs = lhs;
+  op.rhs = rhs;
+  op.is_unsigned = true;
+  out[*w] = op;
+  *w = *w + 1;
+}
+
+fn eight_at_a_time(code: PassOp[], head: int64, l: ByteLoop*) -> PassOp[] {
+  var out: PassOp[] = new PassOp[code.length + 9 * (l->back - l->first) + 16];
+  var w: int64 = 0;
+  var again: string = joined("__wide_loop", head);
+  var scratch: PassOperand = operand_temp(joined("__wide_scratch", head));
+  for i in 0..head {
+    out[w] = code[i];
+    w = w + 1;
+  }
+  out[w] = new_op("label", head);
+  out[w].text = again;
+  w = w + 1;
+  for i in head + 1..l->test {
+    out[w] = code[i];
+    out[w].origin = -1;
+    out[w].place = i;
+    w = w + 1;
+  }
+  out[w] = code[l->test];
+  out[w].origin = -1;
+  out[w].place = l->test;
+  out[w].dest = scratch;
+  w = w + 1;
+  out[w] = new_op("branch_zero", head);
+  out[w].lhs = scratch;
+  out[w].text = code[head].text;
+  w = w + 1;
+  math(out, &w, head, "-", scratch, code[l->test].rhs, l->counter);
+  math(out, &w, head, ">=", scratch, scratch, operand_int(8));
+  out[w] = new_op("branch_zero", head);
+  out[w].lhs = scratch;
+  out[w].text = code[head].text;
+  w = w + 1;
+
+  var hits: PassOperand = scratch;
+  for i in l->first..l->back {
+    var kind: int64 = l->kinds[i];
+    if (kind == UNKNOWN) { continue; }
+    var made: PassOperand = renamed(code, l, code[i].dest);
+    if (kind == HIT) {
+      math(out, &w, i, "^", made, spread(code, l, code[i].lhs), spread(code, l, code[i].rhs));
+      math(out, &w, i, "&", scratch, made, operand_int(LOW_SEVEN));
+      math(out, &w, i, "+", scratch, scratch, operand_int(LOW_SEVEN));
+      math(out, &w, i, "|", scratch, scratch, made);
+      math(out, &w, i, "|", scratch, scratch, operand_int(LOW_SEVEN));
+      math(out, &w, i, "^", scratch, scratch, operand_int(-1));
+      math(out, &w, i, ">>", scratch, scratch, operand_int(7));
+      math(out, &w, i, "*", scratch, scratch, operand_int(EACH_BYTE));
+      math(out, &w, i, ">>", made, scratch, operand_int(56));
+      hits = made;
+      continue;
+    }
+    out[w] = code[i];
+    out[w].origin = -1;
+    out[w].place = i;
+    out[w].dest = made;
+    out[w].lhs = renamed(code, l, code[i].lhs);
+    out[w].rhs = renamed(code, l, code[i].rhs);
+    if (kind == BYTE && code[i].op == "binary") {
+      out[w].lhs = spread(code, l, code[i].lhs);
+      out[w].rhs = spread(code, l, code[i].rhs);
+    }
+    if (kind == BYTE && code[i].op == "load") { out[w].rhs = operand_int(8); }
+    w = w + 1;
+  }
+  math(out, &w, l->tally, "+", l->total, l->total, hits);
+  math(out, &w, l->step, "+", l->counter, l->counter, operand_int(8));
+  out[w] = new_op("jump", head);
+  out[w].text = again;
+  w = w + 1;
+
+  for i in head..code.length {
+    out[w] = code[i];
+    w = w + 1;
+  }
+  var trimmed: PassOp[] = new PassOp[w];
+  for i in 0..w { trimmed[i] = out[i]; }
+  return trimmed;
+}
+
+@pass(end) fn count_bytes_eight_at_a_time(f: PassFunction) -> PassFunction {
+  var head: int64 = f.code.length - 1;
+  while (head >= 0) {
+    var l: ByteLoop;
+    if (byte_loop(f.code, head, &l)) { f.code = eight_at_a_time(f.code, head, &l); }
+    head = head - 1;
+  }
+  return f;
+}

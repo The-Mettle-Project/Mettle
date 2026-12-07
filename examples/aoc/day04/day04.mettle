@@ -1,0 +1,114 @@
+import "std/io";
+import "std/mem";
+
+const FEWEST = "12332244333355552233224433336666444444445555555544444444777777772233224433335555223322443333666644444444555555554444444488888888";
+
+fn repeats(code: uint8*, length: uint64, every: uint64) -> bool {
+  for i in every..length {
+    var j = i % every;
+    while (j < i) {
+      if (code[i] != '?' && code[j] != '?' && code[i] != code[j]) { return false; }
+      j += every;
+    }
+  }
+  return true;
+}
+
+@noinline fn long_barcode(code: uint8*, left: uint64, bar: uint8*, total: uint64*) -> uint64 {
+  var length = (uint64)0;
+  while (length < left && code[length] != '\n') {
+    bar[length] = if (code[length] == '?') { 0 } else { code[length] };
+    length++;
+  }
+  if (length == left) { return left; }
+  var every = (uint64)1;
+  while (!repeats(code, length, every)) { every++; }
+  *total += every;
+  return length + 1;
+}
+
+@inline fn clash(word: uint64, known: uint64, apart: uint64) -> uint64 {
+  var differ = (word ^ (word >> (8 * apart))) & known & (known >> (8 * apart));
+  return (uint64)(differ != 0) << (apart - 1);
+}
+
+@inline fn barcode(code: uint8*, left: uint64, bar: uint8*, total: uint64*) -> uint64 {
+  if (left < 9) { return long_barcode(code, left, bar, total); }
+  var word = *(uint64*)code;
+  var ends = word ^ 0x0a0a0a0a0a0a0a0a;
+  ends = (ends - 0x0101010101010101) & ~ends & 0x8080808080808080;
+  var length = ((((ends & (0 - ends)) >> 7) * 0x0001020304050607) >> 56) + 8 * (uint64)(ends == 0);
+  if (((uint64)(length == 8) & (uint64)(code[8] != '\n')) != 0) { return long_barcode(code, left, bar, total); }
+  var inside = ~((~(uint64)0 << (4 * length)) << (4 * length));
+  var blank = word ^ 0x3f3f3f3f3f3f3f3f;
+  blank = ~(((blank & 0x7f7f7f7f7f7f7f7f) + 0x7f7f7f7f7f7f7f7f) | blank | 0x7f7f7f7f7f7f7f7f);
+  var known = ~((blank >> 7) * 255) & inside;
+  var clashes = clash(word, known, 1) | clash(word, known, 2) | clash(word, known, 3) | clash(word, known, 4) |
+                clash(word, known, 5) | clash(word, known, 6) | clash(word, known, 7);
+  *total += (uint64)(FEWEST[clashes] - '0');
+  *(uint64*)bar = word & known;
+  return length + 1;
+}
+
+@inline fn marks(word: uint64) -> uint64 {
+  return (((word & 0x7f7f7f7f7f7f7f7f) + 0x7f7f7f7f7f7f7f7f) | word) & 0x8080808080808080;
+}
+
+fn fits(bar: uint8*, slot: uint8*, length: uint64, every: uint64) -> bool {
+  var from = (uint64)0;
+  while (from < length) {
+    var clash = (uint64)0;
+    var at = (uint64)0;
+    while (at < every && from + at < length) {
+      var color = *(uint64*)(bar + from + at);
+      if (at + 8 > every) { color &= ~(~(uint64)0 << (8 * (every - at))); }
+      var kept = if (from == 0) { 0 } else { *(uint64*)(slot + at) };
+      clash |= marks(kept ^ color) & marks(kept) & marks(color);
+      *(uint64*)(slot + at) = kept | (color & ~((marks(kept) >> 7) * 255));
+      at += 8;
+    }
+    if (clash != 0) { return false; }
+    from += every;
+  }
+  return true;
+}
+
+fn joined(bar: uint8*, length: uint64) -> uint64 {
+  var slot = new uint8[length + 16];
+  defer free(slot.data);
+  var first: uint64[8];
+  var known: uint64[8];
+  for k: uint64 in 0..8 {
+    first[k] = *(uint64*)(bar + 8 * k);
+    known[k] = marks(first[k]);
+  }
+  for every in 1..length {
+    var clash = (uint64)0;
+    var k = (uint64)0;
+    while (k < 8 && clash == 0) {
+      var color = *(uint64*)(bar + every + 8 * k);
+      clash = marks(first[k] ^ color) & known[k] & marks(color);
+      k++;
+    }
+    if (clash == 0 && fits(bar, &slot[0], length, every)) { return every; }
+  }
+  return length;
+}
+
+fn main() {
+  var list = import_str "input.txt";
+  var code = (uint8*)list.chars;
+  var joint = new uint8[list.length + 96];
+  defer free(joint.data);
+  var bar = &joint[0];
+  var total = (uint64)0;
+  var length = (uint64)0;
+  var at = (uint64)0;
+  while (at < list.length) {
+    var step = barcode(code + at, list.length - at, bar + length, &total);
+    at += step;
+    length += step - (uint64)(code[at - 1] == '\n');
+  }
+  for k: uint64 in 0..11 { *(uint64*)(bar + length + 8 * k) = 0; }
+  println("{total}\n{joined(bar, length)}");
+}
