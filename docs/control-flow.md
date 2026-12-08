@@ -471,9 +471,12 @@ At file scope it generates declarations, and each generated name must come
 from the binding. [Declarations](declarations.md) covers `ident(...)` and the
 rules that go with it.
 
-There are three sequences. `typeof(T).fields` reflects on a type the program
-declared. `TABLE.rows` reads a `const` holding an array literal, which is how a
-program generates from data it wrote down:
+There are five sequences. `typeof(T).fields` reflects on a type the program
+declared, and `typeof(E).variants` on an enum: each variant answers to
+`.name`, `.index`, `.value`, `.carries` and, when it carries something,
+`.type`. An array literal of numbers, strings or types is a sequence written
+in place, `comptime for n in [2, 3, 5]`. `TABLE.rows` reads a `const` holding
+an array literal, which is how a program generates from data it wrote down:
 
 ```mettle
 struct Op { name: string; code: int32; }
@@ -488,7 +491,7 @@ comptime for op in OPS.rows {
 A row of a struct answers to its own columns, and to `.index`. A row of a plain
 value is that value, so a `const int32[4]` binds an `int32` each time round.
 
-The third is a range, `lo..hi` or `lo..=hi`, whose bounds the compiler knows:
+The fifth is a range, `lo..hi` or `lo..=hi`, whose bounds the compiler knows:
 literals, constants, and the columns of an enclosing binding. Each value gets
 its own copy of the body, so a loop over a row's count is unrolled by
 construction. The binding takes its type from the upper bound, as a run-time
@@ -507,6 +510,27 @@ comptime for op in OPS.rows {
 ```
 
 A bound the compiler cannot compute is refused, naming the bound.
+
+A binding may stand where a type goes. `f.type` names a field's type, a
+binding that holds a number sizes an array, and `ident(...)` names a type the
+same iteration generated:
+
+```mettle
+comptime for f in typeof(Point).fields {
+  fn ident("zero_", f.name)() -> f.type {
+    var z: f.type = 0;
+    return z;
+  }
+}
+
+comptime for n in [2, 3, 5] {
+  struct ident("Vec", textof(n)) { items: int32[n]; }
+  fn ident("make_", textof(n))() -> ident("Vec", textof(n)) {
+    var v: ident("Vec", textof(n));
+    return v;
+  }
+}
+```
 
 A directive may generate a type, and a later directive may reflect on it.
 Module-scope expansion retires one directive per round and registers the types
@@ -531,6 +555,18 @@ the compiler already knows:
 const TAG_ID: string = "wire/" + textof(1);
 ```
 
+Strings the compiler knows also compare with `==`, `!=`, `<`, `<=`, `>` and
+`>=`, answer `.length`, index to a byte with `s[i]`, and fold through
+`str_slice`, `str_trim`, `str_trim_start`, `str_trim_end`, `str_compare`,
+`str_contains`, `str_starts_with`, `str_ends_with` and `str_count`, with the
+same answers those functions give at run time:
+
+```mettle
+const NAME: string = "metal-mettle";
+const PREFIX: string = str_slice(NAME, 0, 5);
+const LONG: bool = NAME.length > 8;
+```
+
 A `const string` whose initializer folds becomes the literal it folds to, so
 everything after that point sees one ordinary string literal, `mettle expand`
 prints it as one, and both ends of a generated wire format read the same tag
@@ -539,7 +575,8 @@ because there is only one. The bytes are on the expansion ledger and under
 
 ## Constants computed by a function
 
-A global's initializer may be a call to a function this program defines. The
+A global's initializer may run any code this program defines
+([Globals](declarations.md#globals) covers the order and the rules). The
 compile-time interpreter runs it, and what it returns is what gets laid out in
 the object file:
 

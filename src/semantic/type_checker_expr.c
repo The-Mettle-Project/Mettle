@@ -5088,9 +5088,10 @@ static Type *type_checker_infer_member(TypeChecker *checker,
       if (!type_checker_field_member_exists(member->member)) {
         type_checker_set_error_at_location(
             checker, expression->location,
-            "'Field' has no member '%s'; it has 'name', 'type', 'offset', and "
-            "'index'. Ask '.type' about the field's type, for example "
-            "'%s.type.size'",
+            "'Field' has no member '%s'; a field has 'name', 'type', "
+            "'offset' and 'index', and an enum variant has 'name', 'type', "
+            "'value', 'carries' and 'index'. Ask '.type' about the type, for "
+            "example '%s.type.size'",
             member->member,
             member->object && member->object->type == AST_IDENTIFIER &&
                     member->object->data

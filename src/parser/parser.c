@@ -3217,6 +3217,33 @@ static int parser_at_composed_name(Parser *parser) {
          parser->peek_token.type == TOKEN_LPAREN;
 }
 
+static size_t parser_composed_text_length(const char *start) {
+  const char *p = strchr(start, '(');
+  int depth = 0;
+  if (!p) {
+    return 0;
+  }
+  for (; *p; p++) {
+    if (*p == '"') {
+      for (p++; *p && *p != '"'; p++) {
+        if (*p == '\\' && p[1]) {
+          p++;
+        }
+      }
+      if (!*p) {
+        return 0;
+      }
+      continue;
+    }
+    if (*p == '(') {
+      depth++;
+    } else if (*p == ')' && --depth == 0) {
+      return (size_t)(p - start) + 1;
+    }
+  }
+  return 0;
+}
+
 static ASTNode *parser_parse_composed_name(Parser *parser) {
   SourceLocation location = parser_current_location(parser);
   parser_advance(parser);
@@ -5013,10 +5040,22 @@ static char *parser_parse_type_layers(Parser *parser, int allow_array) {
   if (parser->current_token.type == TOKEN_FN || is_closure_fn) {
     type_name = parser_parse_function_pointer_type(parser, is_closure_fn);
   } else if (parser_at_composed_name(parser)) {
-    parser_set_error(parser,
-                     "'ident(...)' composes a declaration's name, not a type; "
-                     "write a generated type's name out where you use it");
-    return NULL;
+    const char *start = parser->current_token.lexeme.data;
+    ASTNode *composed = parser_parse_composed_name(parser);
+    size_t length = start ? parser_composed_text_length(start) : 0;
+    if (!composed || length == 0) {
+      ast_destroy_node(composed);
+      if (!parser->has_error) {
+        parser_set_error(parser, "Expected 'ident(...)' to close");
+      }
+      return NULL;
+    }
+    ast_destroy_node(composed);
+    type_name = malloc(length + 1);
+    if (type_name) {
+      memcpy(type_name, start, length);
+      type_name[length] = '\0';
+    }
   } else if (!parser_is_type_keyword(parser->current_token.type) &&
              !parser_is_identifier_like(parser->current_token.type)) {
     return NULL;

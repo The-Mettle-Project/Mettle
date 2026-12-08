@@ -2057,9 +2057,6 @@ $cases = @(
   @{ Name = "err_comptime_ident_not_string"; Path = "tests/err_comptime_ident_not_string.mettle"; ShouldSucceed = $false
      Pattern = "joins compile-time strings"
      OutputMustNotMatch = @("internal compiler error") },
-  @{ Name = "err_comptime_ident_in_type"; Path = "tests/err_comptime_ident_in_type.mettle"; ShouldSucceed = $false
-     Pattern = "composes a declaration's name, not a type"
-     OutputMustNotMatch = @("internal compiler error") },
   @{ Name = "err_global_init_extern_call"; Path = "tests/err_global_init_extern_call.mettle"; ShouldSucceed = $false
      Pattern = "it calls 'host_seed', which is outside the program"
      OutputMustNotMatch = @("internal compiler error") },
@@ -22422,6 +22419,8 @@ $runFixtures = @(
      What = "a codegen check failed" },
   @{ Name = "tagged_enum_aggregate"; Path = "tests/codegen/tagged_enum_aggregate.mettle"
      What = "a tagged enum copied as one word and left its payload behind" },
+  @{ Name = "comptime_sequences"; Path = "tests/codegen/comptime_sequences.mettle"
+     What = "an enum's variants, a literal sequence, a type named from a binding, or compile-time string work answered wrong" },
   @{ Name = "computed_globals"; Path = "tests/codegen/computed_globals.mettle"
      What = "a global computed while compiling, the heap blocks it built, or a pointer into another global landed wrong" },
   @{ Name = "literal_closure_surface"; Path = "tests/codegen/literal_closure_surface.mettle"

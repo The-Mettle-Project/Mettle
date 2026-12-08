@@ -1,4 +1,6 @@
 #include "type_checker_internal.h"
+#include "../lexer/lexer.h"
+#include "../parser/parser.h"
 #include <ctype.h>
 
 typedef struct {
@@ -274,6 +276,7 @@ int type_checker_check_expansion_budget(TypeChecker *checker, size_t budget) {
 typedef struct {
   int is_table;
   int is_range;
+  int is_variants;
   long long range_start;
   Type *range_type;
   Type *owner;
@@ -282,8 +285,6 @@ typedef struct {
   size_t count;
   AggregateLiteral *table;
 } ComptimeSource;
-
-#define COMPTIME_RANGE_MAX 65536
 
 static int resolve_range_sequence(TypeChecker *checker,
                                   ComptimeForStatement *directive,
@@ -309,13 +310,6 @@ static int resolve_range_sequence(TypeChecker *checker,
           (directive->range_inclusive ? 1 : 0);
   if (count < 0) {
     count = 0;
-  }
-  if (count > COMPTIME_RANGE_MAX) {
-    type_checker_set_error_at_location(
-        checker, directive->range_end->location,
-        "a 'comptime for' range of %lld values is over the limit of %d",
-        count, COMPTIME_RANGE_MAX);
-    return 0;
   }
   bound_type = type_checker_infer_type(checker, directive->range_end);
   out->is_range = 1;
@@ -426,15 +420,68 @@ static int resolve_table_sequence(TypeChecker *checker, ASTNode *sequence,
   return 1;
 }
 
+static int resolve_literal_sequence(TypeChecker *checker, ASTNode *sequence,
+                                    ComptimeSource *out) {
+  AggregateLiteral *literal = (AggregateLiteral *)sequence->data;
+  ComptimeValue first = comptime_none();
+  Type *element = NULL;
+  if (!literal || literal->is_struct || literal->element_count == 0) {
+    type_checker_set_error_at_location(
+        checker, sequence->location,
+        "'comptime for' over a literal takes a non-empty array literal");
+    return 0;
+  }
+  for (size_t i = 0; i < literal->element_count; i++) {
+    ComptimeValue value = comptime_none();
+    if (!type_checker_eval_comptime(checker, literal->elements[i], &value) ||
+        (i > 0 && value.kind != first.kind)) {
+      type_checker_set_error_at_location(
+          checker, literal->elements[i]->location,
+          "every element of a 'comptime for' literal is a compile-time "
+          "value of one kind");
+      return 0;
+    }
+    if (i == 0) {
+      first = value;
+    }
+  }
+  if (first.kind == COMPTIME_INT) {
+    element = checker->builtin_int64;
+  } else if (first.kind == COMPTIME_FLOAT) {
+    element = checker->builtin_float64;
+  } else if (first.kind == COMPTIME_STRING) {
+    element = checker->builtin_string;
+  } else if (first.kind == COMPTIME_TYPE_REF) {
+    element = checker->builtin_type;
+  }
+  if (!element) {
+    type_checker_set_error_at_location(
+        checker, sequence->location,
+        "a 'comptime for' literal holds numbers, strings or types");
+    return 0;
+  }
+  out->is_table = 1;
+  out->owner = element;
+  out->owner_index = type_checker_intern_type(checker, element);
+  out->label = "literal";
+  out->table = literal;
+  out->count = literal->element_count;
+  return 1;
+}
+
 static int resolve_sequence(TypeChecker *checker, ASTNode *sequence,
                             ComptimeSource *out) {
   int table = 0;
   memset(out, 0, sizeof(*out));
+  if (sequence && sequence->type == AST_AGGREGATE_LITERAL) {
+    return resolve_literal_sequence(checker, sequence, out);
+  }
   if (!sequence || sequence->type != AST_MEMBER_ACCESS) {
     type_checker_set_error_at_location(
         checker, sequence ? sequence->location : (SourceLocation){0, 0, NULL},
         "'comptime for' iterates a compile-time sequence: '<type>.fields', "
-        "'<table>.rows' for a constant table, or a range 'lo..hi'");
+        "'<enum>.variants', '<table>.rows' for a constant table, an array "
+        "literal, or a range 'lo..hi'");
     return 0;
   }
 
@@ -444,11 +491,15 @@ static int resolve_sequence(TypeChecker *checker, ASTNode *sequence,
   }
 
   MemberAccess *member = (MemberAccess *)sequence->data;
-  if (!member || !member->member || strcmp(member->member, "fields") != 0) {
+  int variants = member && member->member &&
+                 strcmp(member->member, "variants") == 0;
+  if (!member || !member->member ||
+      (strcmp(member->member, "fields") != 0 && !variants)) {
     type_checker_set_error_at_location(
         checker, sequence->location,
         "'comptime for' cannot iterate '.%s'; the compile-time sequences are "
-        "'.fields', '.rows' and a range 'lo..hi'",
+        "'.fields', '.variants', '.rows', an array literal and a range "
+        "'lo..hi'",
         member && member->member ? member->member : "<unknown>");
     return 0;
   }
@@ -458,8 +509,9 @@ static int resolve_sequence(TypeChecker *checker, ASTNode *sequence,
       owner.kind != COMPTIME_TYPE_REF) {
     type_checker_set_error_at_location(
         checker, member->object->location,
-        "'.fields' needs a compile-time type on its left, for example "
-        "'typeof(T).fields'");
+        "'.%s' needs a compile-time type on its left, for example "
+        "'typeof(T).%s'",
+        member->member, member->member);
     return 0;
   }
 
@@ -468,8 +520,24 @@ static int resolve_sequence(TypeChecker *checker, ASTNode *sequence,
   if (!referred) {
     type_checker_set_error_at_location(
         checker, member->object->location,
-        "'.fields' refers to a type that is not in the type table");
+        "'.%s' refers to a type that is not in the type table",
+        member->member);
     return 0;
+  }
+  if (variants) {
+    if (referred->kind != TYPE_ENUM && referred->kind != TYPE_TAGGED_ENUM) {
+      type_checker_set_error_at_location(
+          checker, member->object->location,
+          "type '%s' is not an enum, so it has no variants to iterate",
+          referred->name ? referred->name : "<anonymous>");
+      return 0;
+    }
+    out->is_variants = 1;
+    out->owner = referred;
+    out->owner_index = type_checker_intern_type(checker, referred);
+    out->label = referred->name;
+    out->count = type_enum_variant_count(referred);
+    return 1;
   }
   if (referred->kind != TYPE_STRUCT && referred->kind != TYPE_STRING) {
     type_checker_set_error_at_location(
@@ -497,6 +565,15 @@ static void iteration_note(char *out, size_t capacity,
   if (source && source->is_table) {
     snprintf(out, capacity, "expanded from comptime-for iteration %zu (row %zu of `%s`)",
              index + 1, index + 1, source->label ? source->label : "<table>");
+    return;
+  }
+  if (source && source->is_variants) {
+    TypeEnumVariant variant;
+    memset(&variant, 0, sizeof(variant));
+    type_enum_variant_at(source->owner, index, &variant);
+    snprintf(out, capacity,
+             "expanded from comptime-for iteration %zu (variant `%s`)",
+             index + 1, variant.name ? variant.name : "<anonymous>");
     return;
   }
   snprintf(out, capacity, "expanded from comptime-for iteration %zu (field `%s`)",
@@ -589,7 +666,7 @@ static ASTNode *expand_iteration(TypeChecker *checker,
                                  size_t field_index) {
   TypeField field;
   memset(&field, 0, sizeof(field));
-  if (!source->is_table && !source->is_range &&
+  if (!source->is_table && !source->is_range && !source->is_variants &&
       !read_field(checker, directive, source->owner, field_index, &field)) {
     return NULL;
   }
@@ -664,7 +741,7 @@ static int expand_declaration_iteration(TypeChecker *checker,
                                         size_t *out_count) {
   TypeField field;
   memset(&field, 0, sizeof(field));
-  if (!source->is_table && !source->is_range &&
+  if (!source->is_table && !source->is_range && !source->is_variants &&
       !read_field(checker, directive, source->owner, field_index, &field)) {
     return 0;
   }
@@ -1008,6 +1085,252 @@ static const char *compose_name(TypeChecker *checker, ASTNode *composed) {
   return string_intern(joined);
 }
 
+static ASTNode *comptime_parse_text(const char *text) {
+  Lexer *lexer = lexer_create(text);
+  Parser *parser = lexer ? parser_create(lexer) : NULL;
+  ASTNode *node = NULL;
+  if (parser) {
+    parser->comptime_depth = 1;
+    node = parser_parse_expression(parser);
+    if (parser->has_error) {
+      ast_destroy_node(node);
+      node = NULL;
+    }
+    parser_destroy(parser);
+  }
+  if (lexer) {
+    lexer_destroy(lexer);
+  }
+  return node;
+}
+
+static int comptime_binding_named(const TypeChecker *checker,
+                                  const char *text, size_t length) {
+  for (size_t i = checker->comptime_binding_count; i-- > 0;) {
+    const Symbol *symbol = checker->comptime_bindings[i].symbol;
+    if (symbol && symbol->name && strlen(symbol->name) == length &&
+        strncmp(symbol->name, text, length) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static size_t comptime_call_text_length(const char *start) {
+  const char *p = strchr(start, '(');
+  int depth = 0;
+  for (; p && *p; p++) {
+    if (*p == '"') {
+      for (p++; *p && *p != '"'; p++) {
+        if (*p == '\\' && p[1]) {
+          p++;
+        }
+      }
+      if (!*p) {
+        return 0;
+      }
+      continue;
+    }
+    if (*p == '(') {
+      depth++;
+    } else if (*p == ')' && --depth == 0) {
+      return (size_t)(p - start) + 1;
+    }
+  }
+  return 0;
+}
+
+typedef struct {
+  char *text;
+  size_t used;
+  size_t capacity;
+} ComptimeText;
+
+static int comptime_text_add(ComptimeText *out, const char *text,
+                             size_t length) {
+  if (out->used + length + 1 > out->capacity) {
+    size_t grown = (out->used + length + 1) * 2;
+    char *bigger = realloc(out->text, grown);
+    if (!bigger) {
+      return 0;
+    }
+    out->text = bigger;
+    out->capacity = grown;
+  }
+  memcpy(out->text + out->used, text, length);
+  out->used += length;
+  out->text[out->used] = '\0';
+  return 1;
+}
+
+static const char *comptime_type_text_piece(TypeChecker *checker,
+                                            const char *text, size_t length,
+                                            int composed) {
+  char *piece = malloc(length + 1);
+  ASTNode *node = NULL;
+  const char *result = NULL;
+  ComptimeValue value = comptime_none();
+  if (!piece) {
+    return NULL;
+  }
+  memcpy(piece, text, length);
+  piece[length] = '\0';
+  node = comptime_parse_text(piece);
+  free(piece);
+  if (!node) {
+    return NULL;
+  }
+  if (composed) {
+    result = compose_name(checker, node);
+  } else if (type_checker_eval_comptime(checker, node, &value) &&
+             value.kind == COMPTIME_TYPE_REF) {
+    Type *type =
+        type_checker_type_from_index(checker, value.as.type_ref.type_index);
+    result = type && type->name ? type->name : NULL;
+  } else if (value.kind == COMPTIME_INT) {
+    char number[32];
+    snprintf(number, sizeof(number), "%lld", value.as.int_value);
+    result = string_intern(number);
+  }
+  ast_destroy_node(node);
+  return result;
+}
+
+static int resolve_type_text(TypeChecker *checker, char **slot) {
+  const char *text = slot ? *slot : NULL;
+  ComptimeText out = {NULL, 0, 0};
+  size_t length;
+  size_t i = 0;
+  int changed = 0;
+  if (!text || checker->comptime_binding_count == 0) {
+    return 1;
+  }
+  length = strlen(text);
+  while (i < length) {
+    unsigned char c = (unsigned char)text[i];
+    int starts = (isalpha(c) || c == '_') &&
+                 (i == 0 || !(isalnum((unsigned char)text[i - 1]) ||
+                              text[i - 1] == '_' || text[i - 1] == '.'));
+    size_t j = i;
+    size_t k;
+    if (!starts) {
+      if (!comptime_text_add(&out, text + i, 1)) {
+        free(out.text);
+        return 0;
+      }
+      i++;
+      continue;
+    }
+    while (j < length && (isalnum((unsigned char)text[j]) || text[j] == '_')) {
+      j++;
+    }
+    if (j - i == 5 && strncmp(text + i, "ident", 5) == 0 && text[j] == '(') {
+      size_t span = comptime_call_text_length(text + i);
+      const char *name =
+          span ? comptime_type_text_piece(checker, text + i, span, 1) : NULL;
+      if (!name || !comptime_text_add(&out, name, strlen(name))) {
+        free(out.text);
+        return 0;
+      }
+      i += span;
+      changed = 1;
+      continue;
+    }
+    k = j;
+    while (k + 1 < length && text[k] == '.' &&
+           (isalpha((unsigned char)text[k + 1]) || text[k + 1] == '_')) {
+      k++;
+      while (k < length && (isalnum((unsigned char)text[k]) || text[k] == '_')) {
+        k++;
+      }
+    }
+    if (comptime_binding_named(checker, text + i, j - i)) {
+      const char *name =
+          comptime_type_text_piece(checker, text + i, k - i, 0);
+      if (name) {
+        if (!comptime_text_add(&out, name, strlen(name))) {
+          free(out.text);
+          return 0;
+        }
+        i = k;
+        changed = 1;
+        continue;
+      }
+    }
+    if (!comptime_text_add(&out, text + i, j - i)) {
+      free(out.text);
+      return 0;
+    }
+    i = j;
+  }
+  if (changed && out.text) {
+    *slot = (char *)string_intern(out.text);
+  }
+  free(out.text);
+  return 1;
+}
+
+static int resolve_node_type_texts(TypeChecker *checker, ASTNode *node) {
+  int ok = 1;
+  switch (node->type) {
+  case AST_VAR_DECLARATION: {
+    VarDeclaration *decl = (VarDeclaration *)node->data;
+    ok = !decl || resolve_type_text(checker, &decl->type_name);
+    break;
+  }
+  case AST_FUNCTION_DECLARATION:
+  case AST_LAMBDA_EXPRESSION: {
+    FunctionDeclaration *decl = (FunctionDeclaration *)node->data;
+    if (decl) {
+      ok = resolve_type_text(checker, &decl->return_type);
+      for (size_t i = 0; ok && i < decl->parameter_count; i++) {
+        ok = resolve_type_text(checker, &decl->parameter_types[i]);
+      }
+    }
+    break;
+  }
+  case AST_STRUCT_DECLARATION: {
+    StructDeclaration *decl = (StructDeclaration *)node->data;
+    for (size_t i = 0; ok && decl && i < decl->field_count; i++) {
+      ok = resolve_type_text(checker, &decl->field_types[i]);
+    }
+    break;
+  }
+  case AST_ENUM_DECLARATION: {
+    EnumDeclaration *decl = (EnumDeclaration *)node->data;
+    for (size_t i = 0; ok && decl && i < decl->variant_count; i++) {
+      ok = resolve_type_text(checker, &decl->variants[i].payload_type);
+    }
+    break;
+  }
+  case AST_TYPE_DECLARATION: {
+    TypeDeclaration *decl = (TypeDeclaration *)node->data;
+    ok = !decl || resolve_type_text(checker, &decl->base_type);
+    break;
+  }
+  case AST_CAST_EXPRESSION: {
+    CastExpression *cast = (CastExpression *)node->data;
+    ok = !cast || resolve_type_text(checker, &cast->type_name);
+    break;
+  }
+  case AST_NEW_EXPRESSION: {
+    NewExpression *made = (NewExpression *)node->data;
+    ok = !made || resolve_type_text(checker, &made->type_name);
+    break;
+  }
+  case AST_FUNCTION_CALL: {
+    CallExpression *call = (CallExpression *)node->data;
+    for (size_t i = 0; ok && call && i < call->type_arg_count; i++) {
+      ok = resolve_type_text(checker, &call->type_args[i]);
+    }
+    break;
+  }
+  default:
+    break;
+  }
+  return ok;
+}
+
 static int resolve_composed_names(TypeChecker *checker, ASTNode *node) {
   if (!node) {
     return 1;
@@ -1015,6 +1338,10 @@ static int resolve_composed_names(TypeChecker *checker, ASTNode *node) {
 
   if (node->type == AST_COMPTIME_FOR) {
     return 1;
+  }
+
+  if (!resolve_node_type_texts(checker, node)) {
+    return 0;
   }
 
   if (node->type == AST_FUNCTION_CALL) {

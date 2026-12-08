@@ -1,0 +1,54 @@
+import "std/conv";
+
+enum Op { Add = 1, Sub = 2, Mul = 3 }
+
+enum Shape { Circle(float64), Rect(int32, int32), Empty }
+
+struct P { a: int32; b: float64; }
+
+comptime for v in typeof(Op).variants {
+  fn ident("op_", v.name)() -> int32 { return v.value; }
+}
+
+comptime for f in typeof(P).fields {
+  fn ident("zero_", f.name)() -> f.type {
+    var z: f.type = 0;
+    return z;
+  }
+}
+
+comptime for n in [2, 3, 5] {
+  struct ident("Vec", textof(n)) { items: int32[n]; }
+  fn ident("len_", textof(n))() -> int64 {
+    var v: ident("Vec", textof(n));
+    return v.items.length;
+  }
+}
+
+const NAME: string = "metal-mettle";
+const IS_LESS: bool = "abc" < "abd";
+const PREFIX: string = str_slice(NAME, 0, 5);
+const HAS: int32 = str_contains(NAME, "mettle");
+const LEN: int64 = NAME.length;
+const SECOND: int64 = NAME[1];
+const TRIMMED: string = str_trim("  pad  ");
+
+fn main() -> int32 {
+  if (op_Add() != 1 || op_Sub() != 2 || op_Mul() != 3) { return 1; }
+  if (zero_a() != 0 || zero_b() != 0.0) { return 2; }
+  if (len_2() != 2 || len_3() != 3 || len_5() != 5) { return 3; }
+  if (!IS_LESS || PREFIX != "metal" || HAS != 1) { return 4; }
+  if (LEN != 12 || SECOND != 101 || TRIMMED != "pad") { return 5; }
+  var names: string = "";
+  var carried: int32 = 0;
+  comptime for s in typeof(Shape).variants {
+    names = names + s.name;
+    carried = carried + s.carries;
+    if (s.index > 2) { return 6; }
+  }
+  if (names != "CircleRectEmpty" || carried != 2) { return 7; }
+  var total: int64 = 0;
+  comptime for k in [10, 20, 30] { total = total + k; }
+  if (total != 60) { return 8; }
+  return 0;
+}

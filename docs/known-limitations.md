@@ -103,32 +103,6 @@ most two billion frames divided by its thread count before it wraps. A join
 spins rather than sleeping, which is right for a frame boundary two threads
 reach at nearly the same time and wrong for one they reach minutes apart.
 
-## Compile-time expansion
-
-`comptime for` iterates three sequences: `typeof(T).fields`, `TABLE.rows` for
-a `const` holding an array literal, and a range `lo..hi` whose bounds the
-compiler knows. Anything else is refused by name:
-
-```text
-error[E0003]: 'comptime for' cannot iterate '.each'; the compile-time sequences
-are '.fields', '.rows' and a range 'lo..hi'
-```
-
-A row of a struct answers to its own columns and to `.index`; a row of a plain
-value is that value. Every column has to be a compile-time constant, which a
-`const` guarantees.
-
-Compile-time strings compare and nothing else. `==` and `!=` fold, which is
-enough to check that two declarations agree by name. There is no
-concatenation, ordering, length, or substring. `ident(...)` composes
-declaration names under rules the compiler checks.
-
-`ident(...)` composes a declaration's name, not a type. A generated type can be
-named where it is used, and not from inside the iteration that generated it.
-
-The binding cannot appear where a type goes. `f.type` answers `f.type.size` and
-`f.type.kind`, and cannot be written as a parameter, return, or field type.
-
 ## Declared types
 
 The prover behind `type Name = Base where predicate;` is deliberately cheap.

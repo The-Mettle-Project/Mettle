@@ -357,7 +357,8 @@ int type_checker_eval_type_member(TypeChecker *checker, ComptimeValue type_value
 int type_checker_field_member_exists(const char *member) {
   return member &&
          (strcmp(member, "name") == 0 || strcmp(member, "type") == 0 ||
-          strcmp(member, "offset") == 0 || strcmp(member, "index") == 0);
+          strcmp(member, "offset") == 0 || strcmp(member, "index") == 0 ||
+          strcmp(member, "value") == 0 || strcmp(member, "carries") == 0);
 }
 
 int type_checker_eval_field_member(TypeChecker *checker, ComptimeValue field,
@@ -370,6 +371,38 @@ int type_checker_eval_field_member(TypeChecker *checker, ComptimeValue field,
   Type *owner =
       type_checker_type_from_index(checker, field.as.field_ref.type_index);
   TypeField resolved;
+  if (owner && (owner->kind == TYPE_ENUM || owner->kind == TYPE_TAGGED_ENUM)) {
+    TypeEnumVariant variant;
+    if (!type_enum_variant_at(owner, field.as.field_ref.field_index,
+                              &variant)) {
+      return 0;
+    }
+    if (strcmp(member, "index") == 0) {
+      *out_value = comptime_int((long long)field.as.field_ref.field_index);
+      return 1;
+    }
+    if (strcmp(member, "value") == 0) {
+      *out_value = comptime_int(variant.value);
+      return 1;
+    }
+    if (strcmp(member, "name") == 0 && variant.name) {
+      *out_value = comptime_string(string_intern(variant.name));
+      return out_value->as.string.value != NULL;
+    }
+    if (strcmp(member, "type") == 0 && variant.payload) {
+      uint32_t index = type_checker_intern_type(checker, variant.payload);
+      if (index == UINT32_MAX) {
+        return 0;
+      }
+      *out_value = comptime_type_ref(index);
+      return 1;
+    }
+    if (strcmp(member, "carries") == 0) {
+      *out_value = comptime_int(variant.payload != NULL);
+      return 1;
+    }
+    return 0;
+  }
   if (!owner ||
       !type_field_at(owner, field.as.field_ref.field_index, &resolved)) {
     return 0;
