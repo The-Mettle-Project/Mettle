@@ -420,8 +420,8 @@ def one(target, work, clang, lld):
     if code:
         return ["clang failed: " + out[:300]]
     lib = work / "libshared.so"
-    code, out = run([str(METTLE), "--build", "--shared", "--quiet",
-                     str(DIR / "lib.mettle"), "--target",
+    code, out = run([str(METTLE), "--build", "--emit-obj", "--shared",
+                     "--quiet", str(DIR / "lib.mettle"), "--target",
                      "riscv%d-linux" % xlen, "-o", str(lib), "--link-arg",
                      str(helper)] + flags)
     if code:
@@ -510,7 +510,7 @@ def check_program(elf, loader):
 def program(target, work, lld):
     label, xlen, triple, march, mabi, flags = target
     exe = work / "app"
-    code, out = run([str(METTLE), "--build", "--quiet",
+    code, out = run([str(METTLE), "--build", "--emit-obj", "--quiet",
                      str(DIR / "main.mettle"), "--target",
                      "riscv%d-linux" % xlen, "-o", str(exe), "-L" + str(work),
                      "-lshared"] + flags)

@@ -206,11 +206,11 @@ run_structure() {
             tests/riscv/linux/modules_shapes.mettle \
             --target "riscv$xlen-linux" -o "${stem}_shapes.o" \
             >"$WORK/structure.build.log" 2>&1 ||
-         ! "$METTLE" --build $(mode_flag "$mode") $(isa_flag "$xlen" "$isa") \
+         ! "$METTLE" --build --emit-obj $(mode_flag "$mode") $(isa_flag "$xlen" "$isa") \
             tests/riscv/linux/multi_main.mettle --target "riscv$xlen-linux" \
             --link-arg "${stem}_shapes.o" -o "${stem}_multi" \
             >>"$WORK/structure.build.log" 2>&1 ||
-         ! "$METTLE" --build $(mode_flag "$mode") $(isa_flag "$xlen" "$isa") \
+         ! "$METTLE" --build --emit-obj $(mode_flag "$mode") $(isa_flag "$xlen" "$isa") \
             tests/riscv/linux/image_data.mettle --target "riscv$xlen-linux" \
             -o "${stem}_data" >>"$WORK/structure.build.log" 2>&1; then
         echo "[$tag] FAIL the programs did not build ($mode${isa:+, $isa})"
