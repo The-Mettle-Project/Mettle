@@ -363,11 +363,7 @@ static int aggregate_fold_scalar(TypeChecker *checker, ASTNode *element,
 
   if (type->kind == TYPE_POINTER || type->kind == TYPE_FUNCTION_POINTER) {
     if (type->closure_env) {
-      type_checker_set_error_at_location(
-          checker, element->location,
-          "a closure cannot appear in an aggregate literal: its environment is "
-          "built at run time");
-      return 0;
+      return aggregate_image_add_runtime_store(out, offset, element, type);
     }
     const char *referenced = aggregate_address_of_name(element);
     if (referenced) {

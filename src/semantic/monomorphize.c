@@ -5638,6 +5638,12 @@ static int adapt_thin_signature(ASTNode *expr, ASTNode **top_decls,
   return 0;
 }
 
+static int adapt_value_signature(ASTNode *expr, ASTNode **top_decls,
+                                 size_t top_count, Program *prog,
+                                 char ***out_param_types,
+                                 size_t *out_param_count,
+                                 char **out_return_type);
+
 static void adapt_wrap_if_needed(ASTNode **slot, ASTNode *owner,
                                  const char *dest_type_str,
                                  ASTNode **top_decls, size_t top_count,
@@ -5648,13 +5654,19 @@ static void adapt_wrap_if_needed(ASTNode **slot, ASTNode *owner,
   char **param_types = NULL;
   size_t param_count = 0;
   char *return_type = NULL;
+  char **owned_types = NULL;
   if (!adapt_thin_signature(*slot, top_decls, top_count, &param_types,
                             &param_count, &return_type)) {
-    return;
+    if (!adapt_value_signature(*slot, top_decls, top_count, prog, &owned_types,
+                               &param_count, &return_type)) {
+      return;
+    }
+    param_types = owned_types;
   }
   const char *ctor = adapt_get_or_create(param_types, param_count, return_type,
                                         cache, program, prog, had_error);
   if (!ctor) {
+    free(owned_types);
     *had_error = 1;
     return;
   }
@@ -5662,6 +5674,7 @@ static void adapt_wrap_if_needed(ASTNode **slot, ASTNode *owner,
   ASTNode *wrapper = ast_create_closure_adapt(inner, ctor, param_types,
                                               param_count, return_type,
                                               inner->location);
+  free(owned_types);
   if (!wrapper) {
     *had_error = 1;
     return;
@@ -5996,6 +6009,80 @@ static const char *adapt_call_result_type(CallExpression *maker,
   return made ? made->return_type : NULL;
 }
 
+static const AdaptLocals *g_adapt_locals;
+
+static const char *adapt_global_type(Program *prog, const char *name) {
+  for (size_t i = 0; prog && name && i < prog->declaration_count; i++) {
+    const ASTNode *decl = prog->declarations[i];
+    const VarDeclaration *vd = decl && decl->type == AST_VAR_DECLARATION
+                                   ? (const VarDeclaration *)decl->data
+                                   : NULL;
+    if (vd && vd->name && vd->type_name && strcmp(vd->name, name) == 0) {
+      return vd->type_name;
+    }
+  }
+  return NULL;
+}
+
+static const char *adapt_fn_type_result(const char *type) {
+  int depth = 0;
+  if (!type || strncmp(type, "fn(", 3) != 0) {
+    return NULL;
+  }
+  for (const char *p = type + 2; *p; p++) {
+    depth += mono_nesting_step(type, p);
+    if (depth == 0 && *p == ')') {
+      p++;
+      while (*p == ' ') {
+        p++;
+      }
+      if (strncmp(p, "->", 2) != 0) {
+        return string_intern("void");
+      }
+      p += 2;
+      while (*p == ' ') {
+        p++;
+      }
+      return *p ? string_intern(p) : NULL;
+    }
+  }
+  return NULL;
+}
+
+static int adapt_value_signature(ASTNode *expr, ASTNode **top_decls,
+                                 size_t top_count, Program *prog,
+                                 char ***out_param_types,
+                                 size_t *out_param_count,
+                                 char **out_return_type) {
+  const char *type = adapt_expression_type(expr, g_adapt_locals, prog);
+  size_t count = 0;
+  char **params = NULL;
+  if (!type && expr && expr->type == AST_IDENTIFIER && expr->data) {
+    type = adapt_global_type(prog, ((Identifier *)expr->data)->name);
+  }
+  if (!type && expr && expr->type == AST_FUNCTION_CALL && expr->data) {
+    type = adapt_call_result_type((CallExpression *)expr->data, top_decls,
+                                  top_count, g_adapt_locals, prog);
+  }
+  if (!type || strncmp(type, "fn(", 3) != 0) {
+    return 0;
+  }
+  while (adapt_fn_type_param(type, count)) {
+    count++;
+  }
+  params = malloc((count ? count : 1) * sizeof(char *));
+  if (!params) {
+    return 0;
+  }
+  for (size_t i = 0; i < count; i++) {
+    params[i] = (char *)adapt_fn_type_param(type, i);
+  }
+  *out_param_types = params;
+  *out_param_count = count;
+  *out_return_type = (char *)adapt_fn_type_result(type);
+  return 1;
+}
+
 static void adapt_wrap_arguments(ASTNode **arguments, size_t count,
                                  ASTNode *owner, FunctionDeclaration *fd,
                                  const char *callee, ASTNode **top_decls,
@@ -6091,8 +6178,10 @@ static void adapt_process_fn(ASTNode *fnnode, ASTNode **top_decls,
                      fd->parameter_types[i]);
   }
   adapt_locals_collect(fd->body, &locals);
+  g_adapt_locals = &locals;
   adapt_walk(fd->body, fd->return_type, top_decls, top_count, cache, program,
             prog, had_error, &locals);
+  g_adapt_locals = NULL;
   free(locals.items);
 }
 

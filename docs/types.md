@@ -384,6 +384,14 @@ Arrays of struct literals work the same way, which makes a table a `const`:
 const BOUNDS: Range[2] = [ { lo: 1, hi: 9 }, { lo: 2, hi: 8 } ];
 ```
 
+A literal takes its type from the `var`, parameter, field or return it fills.
+Where nothing says the type, a cast does:
+
+```mettle
+var r = (Range){ lo: 5, hi: 7 };
+println("{((Range){ lo: 1, hi: 4 }).hi}");
+```
+
 Structs pass and return by value. [Declarations](declarations.md) covers
 attaching methods to one.
 

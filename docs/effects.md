@@ -35,6 +35,17 @@ A clause follows the signature, after the return type, in any order:
 | `requires E` | This function may only run where `E` is provided. | Every path from an entry point to it passes a `provides E`, `error[F0002]` when one does not. |
 | `provides E` | Everything this function's body calls may require `E`. | Nothing to check; it discharges requirements below it. |
 
+A long signature can put each clause on a line of its own:
+
+```mettle
+fn step(world: World*, dt: float64) -> int32
+    requires Sim
+    forbids Render
+{
+  ...
+}
+```
+
 `with` is the only clause that adds an effect. Everything else is inference.
 `fn frame() { draw_scene(); }` performs `Render` because `draw_scene` reaches
 `gl_draw`, and nobody wrote that down.

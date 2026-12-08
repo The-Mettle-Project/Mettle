@@ -1,0 +1,58 @@
+effect Sim;
+
+struct Point { x: int32; y: int32; }
+
+struct Handler { name: string; run: Fn(int32) -> int32; }
+
+struct Holder { plain: fn(int64) -> int64; step: Fn(int64) -> int64; }
+
+var g_fn: fn(int64) -> int64 = &twice;
+
+@noinline fn twice(x: int64) -> int64 { return x * 2; }
+
+@noinline fn apply(f: Fn(int64) -> int64, v: int64) -> int64 { return f(v); }
+
+@noinline fn pick() -> fn(int64) -> int64 { return &twice; }
+
+@noinline fn sum(p: Point) -> int32 { return p.x + p.y; }
+
+@noinline fn step(x: int32) -> int32
+    requires Sim
+{
+  return x + 1;
+}
+
+@noinline fn driver() -> int32
+    provides Sim
+    with alloc {
+  return step(41);
+}
+
+fn main() -> int32 {
+  var p = (Point){ x: 1, y: 2 };
+  if (p.x != 1 || p.y != 2) { return 1; }
+  if (sum((Point){ x: 3, y: 4 }) != 7) { return 2; }
+  if (((Point){ x: 5, y: 6 }).y != 6) { return 3; }
+
+  var k: int32 = 10;
+  var h: Handler = { name: "add", run: fn(x: int32) -> int32 { return x + k; } };
+  if (h.name != "add" || h.run(5) != 15) { return 4; }
+  var handlers: Handler[2] = [
+    { name: "a", run: fn(x: int32) -> int32 { return x + k; } },
+    { name: "b", run: fn(x: int32) -> int32 { return x * k; } }
+  ];
+  if (handlers[0].run(1) != 11 || handlers[1].run(2) != 20) { return 5; }
+
+  var f: fn(int64) -> int64 = &twice;
+  var c: Fn(int64) -> int64 = f;
+  var holder: Holder;
+  holder.plain = &twice;
+  holder.step = holder.plain;
+  var d: Fn(int64) -> int64 = g_fn;
+  var e: Fn(int64) -> int64 = pick();
+  if (c(3) != 6 || apply(f, 4) != 8 || holder.step(5) != 10) { return 6; }
+  if (d(6) != 12 || e(7) != 14 || apply(g_fn, 8) != 16) { return 7; }
+
+  if (driver() != 42) { return 8; }
+  return 0;
+}

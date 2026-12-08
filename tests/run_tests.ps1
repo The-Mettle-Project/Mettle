@@ -22449,6 +22449,8 @@ $runFixtures = @(
      What = "a codegen check failed" },
   @{ Name = "tagged_enum_aggregate"; Path = "tests/codegen/tagged_enum_aggregate.mettle"
      What = "a tagged enum copied as one word and left its payload behind" },
+  @{ Name = "literal_closure_surface"; Path = "tests/codegen/literal_closure_surface.mettle"
+     What = "a cast-typed literal, a closure inside a literal, a function value adapted to a closure, or an effect clause on its own line answered wrong" },
   @{ Name = "enum_variant_values"; Path = "tests/codegen/enum_variant_values.mettle"
      What = "a variant with several values, a generic payload built from its type parameter, or a struct and enum pointing at each other answered wrong" },
   @{ Name = "global_counter_promotion"; Path = "tests/codegen/global_counter_promotion.mettle"

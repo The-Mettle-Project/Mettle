@@ -327,8 +327,22 @@ h.step = &twice;
 h.step = fn(x: int64) -> int64 { return x + 1; };
 ```
 
-A plain function value already sitting in a variable is not adapted. Take the
-address at the point you need the closure.
+A plain function value is adapted the same way wherever it comes from: a
+local, a global, a field, an array element or a call that returns one.
+
+```mettle
+var plain: fn(int64) -> int64 = &twice;
+var wrapped: Fn(int64) -> int64 = plain;
+```
+
+A lambda may sit inside a literal, and in a local one it captures as it would
+anywhere else:
+
+```mettle
+struct Handler { name: string; run: Fn(int32) -> int32; }
+var k: int32 = 10;
+var h: Handler = { name: "add", run: fn(x: int32) -> int32 { return x + k; } };
+```
 
 ## Decorators
 

@@ -36,14 +36,6 @@ program runs, so every element has to be known while compiling, and this one is
 not. Make it a constant, or build the value in a function
 ```
 
-A literal needs a target type, which it takes from the `var`, `const`,
-assignment, or parameter it initializes. It cannot stand where no type says
-what it is.
-
-A closure cannot appear in one, because its environment is built at run time.
-Writing a lambda where a `Fn` field is expected inside a literal reports a
-mismatch against `fn(...)`.
-
 Omitted struct fields and short array literals leave the rest zero. Extra
 elements, unknown field names, and repeated field names are errors.
 
@@ -277,10 +269,6 @@ clause, on a stack of at most 4096 frames per thread and 256 threads, in
 
 ## Closures
 
-A plain function value already sitting in a variable is not adapted to a
-closure type. Take the address at the point you need it, `&twice`, which is
-accepted at a declaration, an argument, a return, and an assignment.
-
 A closure cannot capture a value that owns a resource, because its environment
 is never dropped. Capture a pointer to it.
 
@@ -465,10 +453,6 @@ tile form of the block-scaled MMA and reports it as unsupported.
 `Warp` and `Block` reach a call site through the branches and loops that
 enclose it syntactically. A helper that is itself called from both a uniform
 and a divergent site is judged once, at the divergent one.
-
-An effect clause has to sit on the same line as the signature it follows. A
-signature wrapped across lines with `requires` on the next one is a syntax
-error.
 
 ## Vectorization
 

@@ -1778,12 +1778,46 @@ static int parser_parse_effect_name_list(Parser *parser, char ***out_names,
   return 1;
 }
 
+static int parser_newline_continues_clause(Parser *parser,
+                                           const char *const *words,
+                                           int word_count) {
+  while (parser->current_token.type == TOKEN_NEWLINE) {
+    const Lexer *lexer = parser->lexer;
+    size_t at = lexer->position;
+    int found = 0;
+    if (parser->peek_token.type == TOKEN_NEWLINE) {
+      parser_advance(parser);
+      continue;
+    }
+    if (!parser_is_identifier_like(parser->peek_token.type) ||
+        !parser->peek_token.value) {
+      return 0;
+    }
+    for (int c = 0; c < word_count; c++) {
+      found |= strcmp(parser->peek_token.value, words[c]) == 0;
+    }
+    while (at < lexer->length &&
+           (lexer->source[at] == ' ' || lexer->source[at] == '\t')) {
+      at++;
+    }
+    if (!found || at >= lexer->length ||
+        !(isalpha((unsigned char)lexer->source[at]) ||
+          lexer->source[at] == '_')) {
+      return 0;
+    }
+    parser_advance(parser);
+    return 1;
+  }
+  return 0;
+}
+
 static int parser_parse_effect_clauses(Parser *parser,
                                        ParsedEffectClauses *clauses) {
   static const char *const words[4] = {"with", "forbids", "requires",
                                        "provides"};
   memset(clauses, 0, sizeof(*clauses));
   for (;;) {
+    parser_newline_continues_clause(parser, words, 4);
     int clause = parser_effect_clause_index(parser);
     if (clause < 0) {
       return 1;
@@ -4311,6 +4345,7 @@ static char *parser_parse_type_effect_clauses(Parser *parser, char *type_name) {
     char **names = NULL;
     size_t count = 0;
     size_t length;
+    parser_newline_continues_clause(parser, words, 2);
     if (parser_is_identifier_like(parser->current_token.type) &&
         parser->current_token.value) {
       for (int c = 0; c < 2; c++) {

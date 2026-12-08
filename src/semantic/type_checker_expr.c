@@ -5450,7 +5450,15 @@ static Type *type_checker_infer_cast(TypeChecker *checker,
       return NULL;
     }
 
-    Type *operand_type = type_checker_infer_type(checker, cast_expr->operand);
+    Type *operand_type = NULL;
+    if (cast_expr->operand->type == AST_AGGREGATE_LITERAL) {
+      Type *saved_target = checker->aggregate_target_type;
+      checker->aggregate_target_type = target_type;
+      operand_type = type_checker_infer_type(checker, cast_expr->operand);
+      checker->aggregate_target_type = saved_target;
+    } else {
+      operand_type = type_checker_infer_type(checker, cast_expr->operand);
+    }
     if (!operand_type) {
       return NULL;
     }

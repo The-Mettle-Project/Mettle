@@ -4603,6 +4603,28 @@ static int ir_lower_expression_inner(IRLoweringContext *context,
   case AST_VALUE_SCOPE:
     return ir_lower_value_scope(context, function, expression, out_value);
 
+  case AST_AGGREGATE_LITERAL: {
+    Type *literal_type = expression->resolved_type;
+    char *home = literal_type && literal_type->name
+                     ? ir_new_label_name(context, "literal")
+                     : NULL;
+    if (!home ||
+        !ir_emit_local_declaration(context, function, home, literal_type->name,
+                                   expression->location) ||
+        !ir_emit_aggregate_literal_copy_to_symbol(context, function, home,
+                                                  expression, literal_type,
+                                                  expression->location)) {
+      if (!home) {
+        ir_set_error(context, "An aggregate literal here has no type");
+      }
+      free(home);
+      return 0;
+    }
+    *out_value = ir_operand_symbol(home);
+    free(home);
+    return out_value->name != NULL;
+  }
+
   default:
     ir_set_error(context, "Unsupported expression type in pure IR lowering");
     return 0;
@@ -4862,6 +4884,10 @@ static int ir_lower_cast_expression(IRLoweringContext *context,
   }
 
   Type *cast_target = ir_resolve_named_type(context, cast_expr->type_name);
+  if (cast_expr->operand->type == AST_AGGREGATE_LITERAL) {
+    return ir_lower_expression(context, function, cast_expr->operand,
+                               out_value);
+  }
   if (type_is_element_ref(cast_target)) {
     if (type_is_element_ref(ir_infer_expression_type(context, cast_expr->operand))) {
       return ir_lower_expression(context, function, cast_expr->operand, out_value);
