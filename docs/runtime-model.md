@@ -378,7 +378,7 @@ compiling, so it is a `const` (`H0005`).
 none:
 
 ```text
-schedules: 1 read as data, 3 phases, 5 functions generated
+schedules: 1 read as data, 3 phases, 6 functions generated
 schedules: none; nothing generated
 ```
 

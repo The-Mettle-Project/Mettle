@@ -6675,7 +6675,7 @@ try {
   $flat = $out -replace ("[" + [char]13 + [char]10 + "]"), ""
   if ($flat -notmatch "shared g_world: world_add \(Sim\), world_present \(Render\), ordered by an effect both require") { throw "the shared world is not on the ledger: $out" }
   if ($flat -notmatch "deadline blend: \d+ of 1200 cycles") { throw "the blend's deadline is not on the ledger: $out" }
-  if ($flat -notmatch "schedules: 1 read as data, 3 phases, 7 functions generated") { throw "the schedule is not on the ledger: $out" }
+  if ($flat -notmatch "schedules: 1 read as data, 3 phases, 8 functions generated") { throw "the schedule is not on the ledger: $out" }
   if ($flat -notmatch "rule jobs_never_allocate: pass") { throw "the job rule did not run: $out" }
   if ($flat -notmatch "rule every_phase_has_an_entry: pass") { throw "the phase rule did not run: $out" }
   $run = & $exe 2>&1 | Out-String
@@ -7182,7 +7182,7 @@ try {
   $out = & $CompilerPath --build "tests/test_schedule.mettle" -o $exe --report-expansion 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) { throw "a schedule was refused: $out" }
   $flat = $out -replace ("[" + [char]13 + [char]10 + "]"), ""
-  if ($flat -notmatch "schedules: 1 read as data, 3 phases, 5 functions generated") { throw "the schedule ledger is wrong: $out" }
+  if ($flat -notmatch "schedules: 1 read as data, 3 phases, 6 functions generated") { throw "the schedule ledger is wrong: $out" }
   $run = & $exe 2>&1 | Out-String
   if ($run -notmatch "input 1 world 2 drawn 4") { throw "the generated dispatcher did not run the phases: $run" }
 
