@@ -1266,6 +1266,47 @@ static Arm64Reg operand_reg(Arm64Emit *e, SlotMap *s, const IROperand *op,
   return load_into(e, s, op, scratch);
 }
 
+/* A failed check in a program built with -s calls the crash handler, as the x86 backend does, so
+ * a recovery point it set can take the thread back: x0 kind, x1 message, x2 pc, x3 fp, x4 and x5
+ * the details for mettle_crash_trap_ex; x0 message, x1 pc, x2 fp for mettle_crash_trap. */
+static void emit_traced_trap(Arm64Emit *e, Arm64ObjectContext *object,
+                             const IRProgram *prog, SlotMap *slots,
+                             const IRInstruction *in, size_t msg_index) {
+  Arm64Reg msg = msg_index ? ARM64_X1 : ARM64_X0;
+  Arm64Reg pc = msg_index ? ARM64_X2 : ARM64_X1;
+  Arm64Reg fp = msg_index ? ARM64_X3 : ARM64_X2;
+  if (msg_index) {
+    if (in->argument_count > 2) {
+      load_into(e, slots, &in->arguments[2], ARM64_X4);
+    } else {
+      emit_imm(e, ARM64_X4, 0);
+    }
+    if (in->argument_count > 3) {
+      load_into(e, slots, &in->arguments[3], ARM64_X5);
+    } else {
+      emit_imm(e, ARM64_X5, 0);
+    }
+  }
+  if (in->argument_count > msg_index &&
+      in->arguments[msg_index].kind == IR_OPERAND_STRING) {
+    emit_string_literal_address(e, object, in->arguments[msg_index].name, msg);
+  } else if (in->argument_count > msg_index) {
+    load_into(e, slots, &in->arguments[msg_index], msg);
+  } else {
+    emit_string_literal_address(e, object, "Fatal error", msg);
+  }
+  if (msg_index) {
+    emit_imm(e, ARM64_X0,
+             in->argument_count > 0 && in->arguments[0].kind == IR_OPERAND_INT
+                 ? (uint64_t)in->arguments[0].int_value
+                 : 0u);
+  }
+  /* adr pc, . */
+  arm64_emit_word(e, 0x10000000u | (uint32_t)pc);
+  arm64_emit_word(e, arm64_mov_reg(1, fp, ARM64_X29));
+  emit_external_call(e, object, prog, in->text);
+}
+
 static Arm64Reg dest_reg(const SlotMap *s, const IROperand *dst,
                          Arm64Reg scratch) {
   if (!dst || (dst->kind != IR_OPERAND_TEMP && dst->kind != IR_OPERAND_SYMBOL)) {
@@ -2747,6 +2788,36 @@ static int encode_string_concat_instruction(const Arm64Scope *scope,
   return 1;
 }
 
+static void emit_crash_trap(const Arm64Scope *scope, const IRInstruction *in) {
+  Arm64Emit *e = scope->e;
+  Arm64ObjectContext *object = scope->object;
+  const IRProgram *prog = scope->prog;
+  size_t msg_index = strcmp(in->text, "mettle_crash_trap_ex") == 0 ? 1u : 0u;
+  if (object && prog->traced_traps) {
+    emit_traced_trap(e, object, prog, scope->slots, in, msg_index);
+    return;
+  }
+  if (in->argument_count > msg_index &&
+      in->arguments[msg_index].kind == IR_OPERAND_STRING) {
+    emit_string_literal_address(e, object, in->arguments[msg_index].name,
+                                ARM64_X0);
+  } else if (in->argument_count > msg_index) {
+    load_into(e, scope->slots, &in->arguments[msg_index], ARM64_X0);
+  } else {
+    emit_string_literal_address(e, object, "Fatal error", ARM64_X0);
+  }
+  if (object) {
+    if (!emit_external_call(e, object, prog, "puts")) return;
+    emit_imm(e, ARM64_X0, 1);
+    emit_external_call(e, object, prog, "exit");
+  } else {
+    arm64_emit_bl(e, label_for(e, scope->fns, RUNTIME_STUBS[STUB_PUTS].name));
+    emit_imm(e, ARM64_X0, 1);
+    arm64_emit_word(e, arm64_movz(1, ARM64_X8, SYS_EXIT_GROUP, 0));
+    arm64_emit_word(e, ARM64_SVC0);
+  }
+}
+
 static int encode_call_instruction(const Arm64Scope *scope,
                                  const IRInstruction *in) {
   Arm64Emit *e = scope->e;
@@ -2827,27 +2898,7 @@ static int encode_call_instruction(const Arm64Scope *scope,
     }
     if (strcmp(in->text, "mettle_crash_trap_ex") == 0 ||
         strcmp(in->text, "mettle_crash_trap") == 0) {
-      size_t msg_index =
-          strcmp(in->text, "mettle_crash_trap_ex") == 0 ? 1u : 0u;
-      if (in->argument_count > msg_index &&
-          in->arguments[msg_index].kind == IR_OPERAND_STRING) {
-        emit_string_literal_address(e, object,
-                                    in->arguments[msg_index].name, ARM64_X0);
-      } else if (in->argument_count > msg_index) {
-        load_into(e, slots, &in->arguments[msg_index], ARM64_X0);
-      } else {
-        emit_string_literal_address(e, object, "Fatal error", ARM64_X0);
-      }
-      if (object) {
-        if (!emit_external_call(e, object, prog, "puts")) break;
-        emit_imm(e, ARM64_X0, 1);
-        if (!emit_external_call(e, object, prog, "exit")) break;
-      } else {
-        arm64_emit_bl(e, label_for(e, fns, RUNTIME_STUBS[STUB_PUTS].name));
-        emit_imm(e, ARM64_X0, 1);
-        arm64_emit_word(e, arm64_movz(1, ARM64_X8, SYS_EXIT_GROUP, 0));
-        arm64_emit_word(e, ARM64_SVC0);
-      }
+      emit_crash_trap(scope, in);
       break;
     }
     if (strcmp(in->text, IR_SYSCALL_CALL_NAME) == 0) {

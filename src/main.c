@@ -11891,6 +11891,8 @@ static int compile_write_object(CompileContext *ctx) {
 
 static int compile_write_arm64_object(CompileContext *ctx) {
   char arm64_error[512] = {0};
+  ctx->ir_program->traced_traps =
+      ctx->options && ctx->options->generate_stack_trace_support;
   if (ctx->options->flat_output &&
       ctx->options->image_container != METTLE_IMAGE_FLAT) {
     BinaryEmitter *emitter = arm64_ir_build_image(
