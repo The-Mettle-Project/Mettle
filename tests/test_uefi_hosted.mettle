@@ -1,0 +1,146 @@
+import "std/io";
+import "std/mem";
+import "std/core";
+import "std/time";
+import "std/random";
+import "std/env";
+import "std/conv";
+import "std/math";
+import "std/file";
+import "std/fs";
+import "std/uefi";
+import "std/uefi/file";
+
+struct Node { value: int64; next: Node*; }
+
+fn half(n: int32) -> Result<int32, string> {
+  if (n % 2 != 0) { return Err("odd"); }
+  return Ok(n / 2);
+}
+
+fn check_language() {
+  var x: int64 = 42;
+  var f: float64 = 2.5;
+  println("x = {x} hex {x:x} f = {f * 2.0} padded [{x:>8}]");
+  var head: Node* = (Node*)0;
+  for i in 0..2000 {
+    var n = new Node;
+    n.value = i;
+    n.next = head;
+    head = n;
+  }
+  var total: int64 = 0;
+  while (head != 0) {
+    var next: Node* = head.next;
+    total = total + head.value;
+    free(head);
+    head = next;
+  }
+  println("list total {total}");
+  var big: uint8* = malloc(3000000);
+  if (big == 0) { return; }
+  for i in 0..3000000 { big[i] = (uint8)(i & 255); }
+  big = realloc(big, 6000000);
+  println("big[2999999] = {big[2999999]}");
+  free(big);
+  match (half(8)) {
+    case Ok(v): { println("half {v}"); }
+    case Err(e): { println(e); }
+  }
+  println("sqrt {sqrt(2.0):.6f}");
+  match (str_to_i64("1234")) {
+    case Ok(v): { println("parsed {v}"); }
+    case Err(e): { println("bad {e}"); }
+  }
+}
+
+fn check_system(argc: int32) {
+  var args: string[8];
+  println("argc {argc} env_args {env_args(&args[0], 8)}");
+  env_set("MODE", "fast");
+  println("MODE={env_get_or("MODE", "none")} missing={env_has("ABSENT")}");
+  var t0: int64 = time_mono_ns();
+  time_sleep_ms(50);
+  var dt: int64 = time_mono_ns() - t0;
+  println("slept ok={dt >= 45000000 && dt < 2000000000}");
+  var now: DateTime = time_now_utc();
+  println("year ok={now.year >= 2024}");
+  var r: uint64 = random_u64();
+  var r2: uint64 = random_u64();
+  println("random differs={r != r2}");
+}
+
+fn check_streams() {
+  if (!efi_write_text("out.txt", "line one\nline two\n")) {
+    println("write failed: {efi_status_name(efi_status)}");
+  }
+  var fp: cstring = fopen("out.txt", "r");
+  if (fp == 0) { println("cannot open"); return; }
+  var buf: uint8[256];
+  var line: string = read_line((cstring)&buf[0], 256, fp);
+  while (line.length > 0) {
+    println("got: {line}");
+    line = read_line((cstring)&buf[0], 256, fp);
+  }
+  fclose(fp);
+  var out: cstring = fopen("log.txt", "w");
+  fputs("abc", out);
+  fclose(out);
+  out = fopen("log.txt", "a");
+  fputs("def", out);
+  fclose(out);
+  println("log={efi_read_text("log.txt")}");
+  efi_remove("out.txt");
+  efi_remove("log.txt");
+}
+
+fn check_files() {
+  var fd: int64 = file_open("data.bin", FILE_WRITE | FILE_CREATE | FILE_TRUNCATE);
+  var bytes: uint8[64];
+  var back: uint8[8];
+  for i in 0..64 { bytes[i] = (uint8)i; }
+  println("open ok={fd > 0} wrote {file_write_at(fd, &bytes[0], 64, 0)} then {file_write_at(fd, &bytes[0], 8, 100)} size {file_size(fd)}");
+  println("read {file_read_at(fd, &back[0], 8, 60)} first {back[0]} then {back[3]}");
+  println("truncate {file_truncate(fd, 10)} size {file_size(fd)}");
+  var map: FileMap;
+  println("map {file_map(fd, 2, 6, FILE_MAP_READ | FILE_MAP_WRITE, &map)} byte {map.data[1]}");
+  map.data[0] = 99;
+  println("unmap {file_unmap(&map)} reread {file_read_at(fd, &back[0], 1, 2)} value {back[0]}");
+  file_close(fd);
+  println("mkdir_all {fs_mkdir_all("a/b/c", 0)} is_dir {fs_is_dir("a/b")} is_file {fs_is_file("data.bin")}");
+  println("rename {file_rename("data.bin", "a/b/moved.bin")} chdir {fs_chdir("a/b")}");
+  var cwd: uint8[256];
+  var place: string;
+  place.chars = &cwd[0];
+  place.length = fs_getcwd(&cwd[0], 256);
+  println("cwd {place}");
+  var st: FsStat;
+  println("stat {fs_stat("moved.bin", &st)} size {st.size} recent={st.mtime_ns > 1600000000000000000}");
+  var d: FsDir;
+  var e: FsDirEntry;
+  var entries: int64 = 0;
+  if (fs_dir_open(".", &d) == 0) {
+    while (fs_dir_next(&d, &e) == 1) {
+      println("  entry {e.name} kind {e.kind}");
+      entries = entries + 1;
+    }
+    fs_dir_close(&d);
+  }
+  println("entries {entries} chdir up {fs_chdir("../..")}");
+  println("rmdir nonempty {fs_rmdir("a")} remove_all {fs_remove_all("a")} exists {fs_exists("a")} missing {fs_stat("nope.txt", &st)}");
+  var vol: EfiVolumeInfo;
+  if (efi_volume_info(efi_boot_volume(), &vol)) {
+    println("volume free ok={vol.free_space > 0}");
+  }
+}
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  println("hosted on uefi");
+  check_language();
+  check_system(argc);
+  check_streams();
+  check_files();
+  println("heap in use {efi_heap_in_use() < 65536}");
+  efi_shutdown();
+  return 0;
+}

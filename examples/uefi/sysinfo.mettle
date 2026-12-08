@@ -1,0 +1,118 @@
+import "std/io";
+import "std/mem";
+import "std/uefi";
+import "std/uefi/acpi";
+import "std/uefi/smbios";
+import "std/uefi/block";
+import "std/uefi/device_path";
+import "std/uefi/graphics";
+import "std/uefi/mp";
+import "std/uefi/pci";
+import "std/uefi/variable";
+
+fn show_firmware() {
+  var vendor: uint8[128];
+  var smbios: EfiSmbios;
+  println("Firmware");
+  println("  vendor     {efi_firmware_vendor(&vendor[0], 128)}");
+  println("  revision   {efi_firmware_revision():x}");
+  println("  UEFI       {efi_specification_major()}.{efi_specification_minor()}");
+  println("  secure boot {efi_secure_boot()}");
+  if (efi_smbios(&smbios)) {
+    println("Machine");
+    println("  maker      {efi_smbios_manufacturer(&smbios)}");
+    println("  product    {efi_smbios_product(&smbios)}");
+    println("  processor  {efi_smbios_processor(&smbios)}");
+    println("  memory     {efi_smbios_memory_bytes(&smbios) >> 20} MiB installed");
+  }
+}
+
+fn show_memory() {
+  var map: EfiMemoryMap;
+  if (efi_failed(efi_memory_map(&map))) { return; }
+  var totals: EfiMemoryTotals = efi_memory_totals(&map);
+  println("Memory");
+  println("  regions    {map.count}");
+  println("  free       {totals.usable_pages >> 8} MiB");
+  println("  firmware   {(totals.boot_services_pages + totals.runtime_pages) >> 8} MiB");
+  println("  ACPI       {totals.acpi_pages * 4} KiB");
+  println("  top        {totals.highest_address:x}");
+  efi_memory_map_free(&map);
+}
+
+fn show_acpi() {
+  var count: int64 = efi_acpi_table_count();
+  var name: uint8[8];
+  print("ACPI tables");
+  for index in 0..count {
+    print(" {efi_acpi_signature(efi_acpi_table(index), &name[0])}");
+  }
+  println("");
+  println("  processors {efi_acpi_processor_count()} in the MADT, {efi_processor_count()} from the firmware");
+}
+
+fn show_disks() {
+  var count: uint64 = 0;
+  var handles: uint64* = efi_block_devices(&count);
+  var text: uint8[512];
+  var i: uint64 = 0;
+  println("Disks");
+  while (i < count) {
+    var block: EfiBlockIo* = efi_block_io(handles[i]);
+    if (block != 0 && block.media.present != 0) {
+      var kind: string = "disk";
+      if (efi_block_is_partition(block)) { kind = "partition"; }
+      println("  {kind} {efi_block_bytes(block) >> 20} MiB  {efi_path_text(efi_path_of(handles[i]), &text[0], 512)}");
+      var header: EfiGptHeader;
+      if (!efi_block_is_partition(block) && efi_gpt_read(block, &header)) {
+        var table: uint8* = efi_gpt_entries(block, &header);
+        for index in 0..(int64)header.entry_count {
+          var entry: EfiGptEntry* = efi_gpt_entry(&header, table, (uint32)index);
+          if (table != 0 && efi_gpt_entry_used(entry)) {
+            println("    GPT {index}: [{efi_gpt_entry_name(entry, &text[0], 512)}] {(entry.last_lba - entry.first_lba + 1) * efi_block_size(block) >> 20} MiB");
+          }
+        }
+        free((rawptr)table);
+      }
+    }
+    i = i + 1;
+  }
+  efi_free((uint8*)handles);
+}
+
+fn show_pci() {
+  var count: uint64 = 0;
+  var handles: uint64* = efi_pci_handles(&count);
+  var i: uint64 = 0;
+  println("PCI");
+  while (i < count) {
+    var device: EfiPciDevice;
+    if (efi_pci_device(handles[i], &device)) {
+      println("  {device.bus:02x}:{device.device:02x}.{device.function}  {device.vendor_id:04x}:{device.device_id:04x}  {efi_pci_class_name(device.class)}");
+    }
+    i = i + 1;
+  }
+  efi_free((uint8*)handles);
+}
+
+fn show_display() {
+  var count: int64 = efi_graphics_mode_count();
+  var mode: EfiDisplayMode;
+  var current: int64 = efi_graphics_current_mode();
+  if (count == 0) { return; }
+  println("Display");
+  if (efi_graphics_mode(current, &mode)) {
+    println("  now        {mode.width}x{mode.height}");
+  }
+  println("  modes      {count}");
+}
+
+fn main() -> int32 {
+  show_firmware();
+  show_memory();
+  show_acpi();
+  show_disks();
+  show_pci();
+  show_display();
+  return 0;
+}

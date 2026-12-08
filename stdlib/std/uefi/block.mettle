@@ -1,0 +1,302 @@
+import "std/uefi";
+import "std/mem";
+
+export struct EfiBlockMedia {
+  media_id: uint32;
+  removable: uint8;
+  present: uint8;
+  logical_partition: uint8;
+  read_only: uint8;
+  write_caching: uint8;
+  block_size: uint32;
+  io_align: uint32;
+  last_block: uint64;
+  lowest_aligned_lba: uint64;
+  logical_blocks_per_physical: uint32;
+  optimal_transfer_granularity: uint32;
+}
+
+export struct EfiBlockIo {
+  revision: uint64;
+  media: EfiBlockMedia*;
+  reset: fn(EfiBlockIo*, uint8) -> uint64;
+  read_blocks: fn(EfiBlockIo*, uint32, uint64, uint64, rawptr) -> uint64;
+  write_blocks: fn(EfiBlockIo*, uint32, uint64, uint64, rawptr) -> uint64;
+  flush_blocks: fn(EfiBlockIo*) -> uint64;
+}
+
+export struct EfiDiskIo {
+  revision: uint64;
+  read_disk: fn(EfiDiskIo*, uint32, uint64, uint64, rawptr) -> uint64;
+  write_disk: fn(EfiDiskIo*, uint32, uint64, uint64, rawptr) -> uint64;
+}
+
+export struct EfiGptHeader {
+  signature: uint64;
+  revision: uint32;
+  header_size: uint32;
+  header_crc32: uint32;
+  reserved: uint32;
+  my_lba: uint64;
+  alternate_lba: uint64;
+  first_usable_lba: uint64;
+  last_usable_lba: uint64;
+  disk_guid: EfiGuid;
+  entries_lba: uint64;
+  entry_count: uint32;
+  entry_size: uint32;
+  entries_crc32: uint32;
+}
+
+export struct EfiGptEntry {
+  type_guid: EfiGuid;
+  unique_guid: EfiGuid;
+  first_lba: uint64;
+  last_lba: uint64;
+  attributes: uint64;
+  name: uint16[36];
+}
+
+export struct EfiMbrPartition {
+  boot_flag: uint8;
+  kind: uint8;
+  first_lba: uint32;
+  sectors: uint32;
+}
+
+export var EFI_BLOCK_IO_GUID: EfiGuid = {
+  data1: 0x964E5B21, data2: 0x6459, data3: 0x11D2,
+  data4: [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]
+};
+
+export var EFI_DISK_IO_GUID: EfiGuid = {
+  data1: 0xCE345171, data2: 0xBA0B, data3: 0x11D2,
+  data4: [0x8E, 0x4F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]
+};
+
+export var EFI_PART_TYPE_SYSTEM_GUID: EfiGuid = {
+  data1: 0xC12A7328, data2: 0xF81F, data3: 0x11D2,
+  data4: [0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B]
+};
+
+export var EFI_PART_TYPE_LINUX_GUID: EfiGuid = {
+  data1: 0x0FC63DAF, data2: 0x8483, data3: 0x4772,
+  data4: [0x8E, 0x79, 0x3D, 0x69, 0xD8, 0x47, 0x7D, 0xE4]
+};
+
+export fn efi_block_devices(count: uint64*) -> uint64* {
+  return efi_locate_handles(&EFI_BLOCK_IO_GUID, count);
+}
+
+export fn efi_block_io(device: uint64) -> EfiBlockIo* {
+  return (EfiBlockIo*)efi_handle_protocol(device, &EFI_BLOCK_IO_GUID);
+}
+
+export fn efi_disk_io(device: uint64) -> EfiDiskIo* {
+  return (EfiDiskIo*)efi_handle_protocol(device, &EFI_DISK_IO_GUID);
+}
+
+export fn efi_block_size(block: EfiBlockIo*) -> uint64 {
+  return (uint64)block.media.block_size;
+}
+
+export fn efi_block_count(block: EfiBlockIo*) -> uint64 {
+  if (block.media.present == 0) { return 0; }
+  return block.media.last_block + 1;
+}
+
+export fn efi_block_bytes(block: EfiBlockIo*) -> uint64 {
+  return efi_block_count(block) * efi_block_size(block);
+}
+
+export fn efi_block_is_partition(block: EfiBlockIo*) -> bool {
+  return block.media.logical_partition != 0;
+}
+
+fn efi_block_misaligned(block: EfiBlockIo*, buffer: rawptr) -> bool {
+  var align: uint64 = (uint64)block.media.io_align;
+  return align > 1 && ((uint64)buffer & (align - 1)) != 0;
+}
+
+export fn efi_block_read(block: EfiBlockIo*, lba: uint64, count: uint64,
+                         buffer: rawptr) -> bool {
+  var bytes: uint64 = count * efi_block_size(block);
+  if (efi_block_misaligned(block, buffer)) {
+    var pages: uint64 = efi_pages_for(bytes);
+    var bounce: uint64 = efi_allocate_pages(pages);
+    if (bounce == 0) { return false; }
+    efi_status = block.read_blocks(block, block.media.media_id, lba, bytes,
+                                   (rawptr)bounce);
+    var status: uint64 = efi_status;
+    if (!efi_failed(status)) {
+      memcpy(buffer, (rawptr)bounce, (int64)bytes);
+    }
+    efi_free_pages(bounce, pages);
+    efi_status = status;
+    return !efi_failed(status);
+  }
+  efi_status = block.read_blocks(block, block.media.media_id, lba, bytes,
+                                 buffer);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_block_write(block: EfiBlockIo*, lba: uint64, count: uint64,
+                          buffer: rawptr) -> bool {
+  var bytes: uint64 = count * efi_block_size(block);
+  if (efi_block_misaligned(block, buffer)) {
+    var pages: uint64 = efi_pages_for(bytes);
+    var bounce: uint64 = efi_allocate_pages(pages);
+    if (bounce == 0) { return false; }
+    memcpy((rawptr)bounce, buffer, (int64)bytes);
+    efi_status = block.write_blocks(block, block.media.media_id, lba, bytes,
+                                    (rawptr)bounce);
+    var status: uint64 = efi_status;
+    efi_free_pages(bounce, pages);
+    efi_status = status;
+    return !efi_failed(status);
+  }
+  efi_status = block.write_blocks(block, block.media.media_id, lba, bytes,
+                                  buffer);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_block_flush(block: EfiBlockIo*) -> bool {
+  efi_status = block.flush_blocks(block);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_disk_read(device: uint64, offset: uint64, bytes: uint64,
+                        buffer: rawptr) -> bool {
+  var disk: EfiDiskIo* = efi_disk_io(device);
+  var block: EfiBlockIo* = efi_block_io(device);
+  if (block == 0) { return false; }
+  if (disk != 0) {
+    efi_status = disk.read_disk(disk, block.media.media_id, offset, bytes,
+                                buffer);
+    return !efi_failed(efi_status);
+  }
+  var size: uint64 = efi_block_size(block);
+  var first: uint64 = offset / size;
+  var last: uint64 = (offset + bytes + size - 1) / size;
+  var scratch: uint8* = (uint8*)malloc((int64)((last - first) * size));
+  if (scratch == 0) { efi_status = EFI_OUT_OF_RESOURCES; return false; }
+  var ok: bool = efi_block_read(block, first, last - first, (rawptr)scratch);
+  if (ok) {
+    memcpy(buffer, (rawptr)(scratch + (offset - first * size)), (int64)bytes);
+  }
+  free((rawptr)scratch);
+  return ok;
+}
+
+export fn efi_disk_write(device: uint64, offset: uint64, bytes: uint64,
+                         buffer: rawptr) -> bool {
+  var disk: EfiDiskIo* = efi_disk_io(device);
+  var block: EfiBlockIo* = efi_block_io(device);
+  if (block == 0) { return false; }
+  if (disk != 0) {
+    efi_status = disk.write_disk(disk, block.media.media_id, offset, bytes,
+                                 buffer);
+    return !efi_failed(efi_status);
+  }
+  var size: uint64 = efi_block_size(block);
+  var first: uint64 = offset / size;
+  var last: uint64 = (offset + bytes + size - 1) / size;
+  var scratch: uint8* = (uint8*)malloc((int64)((last - first) * size));
+  if (scratch == 0) { efi_status = EFI_OUT_OF_RESOURCES; return false; }
+  var ok: bool = efi_block_read(block, first, last - first, (rawptr)scratch);
+  if (ok) {
+    memcpy((rawptr)(scratch + (offset - first * size)), buffer, (int64)bytes);
+    ok = efi_block_write(block, first, last - first, (rawptr)scratch);
+  }
+  free((rawptr)scratch);
+  return ok;
+}
+
+export fn efi_gpt_read(block: EfiBlockIo*, header: EfiGptHeader*) -> bool {
+  var size: uint64 = efi_block_size(block);
+  var sector: uint8* = (uint8*)malloc((int64)size);
+  if (sector == 0) { efi_status = EFI_OUT_OF_RESOURCES; return false; }
+  if (!efi_block_read(block, 1, 1, (rawptr)sector)) {
+    free((rawptr)sector);
+    return false;
+  }
+  memcpy((rawptr)header, (rawptr)sector, 92);
+  var found: bool = header.signature == 0x5452415020494645 &&
+                    header.header_size >= 92 &&
+                    (uint64)header.header_size <= size;
+  if (found) {
+    var stored: uint32 = header.header_crc32;
+    *((uint32*)(sector + 16)) = 0;
+    found = efi_crc32((rawptr)sector, (uint64)header.header_size) == stored;
+  }
+  free((rawptr)sector);
+  if (!found) { efi_status = EFI_NOT_FOUND; }
+  return found;
+}
+
+export fn efi_gpt_entries(block: EfiBlockIo*, header: EfiGptHeader*) -> uint8* {
+  var size: uint64 = efi_block_size(block);
+  var bytes: uint64 = (uint64)header.entry_count * (uint64)header.entry_size;
+  var blocks: uint64 = (bytes + size - 1) / size;
+  var table: uint8* = (uint8*)malloc((int64)(blocks * size));
+  if (table == 0) { efi_status = EFI_OUT_OF_RESOURCES; return table; }
+  if (!efi_block_read(block, header.entries_lba, blocks, (rawptr)table)) {
+    free((rawptr)table);
+    return (uint8*)0;
+  }
+  if (efi_crc32((rawptr)table, bytes) != header.entries_crc32) {
+    free((rawptr)table);
+    efi_status = EFI_CRC_ERROR;
+    return (uint8*)0;
+  }
+  return table;
+}
+
+export fn efi_gpt_entry(header: EfiGptHeader*, table: uint8*,
+                        index: uint32) -> EfiGptEntry* {
+  if (index >= header.entry_count) { return (EfiGptEntry*)0; }
+  return (EfiGptEntry*)(table + (uint64)index * (uint64)header.entry_size);
+}
+
+export fn efi_gpt_entry_used(entry: EfiGptEntry*) -> bool {
+  var guid: EfiGuid* = &entry.type_guid;
+  if (guid.data1 != 0 || guid.data2 != 0 || guid.data3 != 0) { return true; }
+  for i in 0..8 {
+    if (guid.data4[i] != 0) { return true; }
+  }
+  return false;
+}
+
+export fn efi_gpt_entry_name(entry: EfiGptEntry*, out: uint8*,
+                             capacity: int64) -> string {
+  var name: uint16[37];
+  for i in 0..36 { name[i] = entry.name[i]; }
+  name[36] = 0;
+  return efi_narrow(&name[0], out, capacity);
+}
+
+export fn efi_mbr_read(block: EfiBlockIo*, out: EfiMbrPartition*) -> bool {
+  var size: uint64 = efi_block_size(block);
+  var sector: uint8* = (uint8*)malloc((int64)size);
+  if (sector == 0) { efi_status = EFI_OUT_OF_RESOURCES; return false; }
+  if (!efi_block_read(block, 0, 1, (rawptr)sector)) {
+    free((rawptr)sector);
+    return false;
+  }
+  var found: bool = sector[510] == 0x55 && sector[511] == 0xAA;
+  if (found) {
+    for i in 0..4 {
+      var entry: uint8* = sector + 446 + i * 16;
+      out[i].boot_flag = entry[0];
+      out[i].kind = entry[4];
+      out[i].first_lba = (uint32)entry[8] | ((uint32)entry[9] << 8) |
+                         ((uint32)entry[10] << 16) | ((uint32)entry[11] << 24);
+      out[i].sectors = (uint32)entry[12] | ((uint32)entry[13] << 8) |
+                       ((uint32)entry[14] << 16) | ((uint32)entry[15] << 24);
+    }
+  } else {
+    efi_status = EFI_NOT_FOUND;
+  }
+  free((rawptr)sector);
+  return found;
+}

@@ -1,0 +1,114 @@
+import "std/uefi";
+import "std/rt/uefi";
+import "std/rt/uefi_x86_64" if x86_64;
+import "std/rt/uefi_aarch64" if aarch64;
+
+export const EFI_PROCESSOR_IS_BSP: uint32 = 0x1;
+export const EFI_PROCESSOR_ENABLED: uint32 = 0x2;
+export const EFI_PROCESSOR_HEALTHY: uint32 = 0x4;
+
+export struct EfiProcessorInfo {
+  processor_id: uint64;
+  status_flag: uint32;
+  package: uint32;
+  core: uint32;
+  thread: uint32;
+  extended: uint32[6];
+}
+
+export struct EfiMpServices {
+  get_number_of_processors: fn(EfiMpServices*, uint64*, uint64*) -> uint64;
+  get_processor_info: fn(EfiMpServices*, uint64, EfiProcessorInfo*) -> uint64;
+  startup_all_aps: fn(EfiMpServices*, rawptr, uint8, uint64, uint64, rawptr, uint64**) -> uint64;
+  startup_this_ap: fn(EfiMpServices*, rawptr, uint64, uint64, uint64, rawptr, uint8*) -> uint64;
+  switch_bsp: fn(EfiMpServices*, uint64, uint8) -> uint64;
+  enable_disable_ap: fn(EfiMpServices*, uint64, uint8, uint32*) -> uint64;
+  who_am_i: fn(EfiMpServices*, uint64*) -> uint64;
+}
+
+export var EFI_MP_SERVICES_GUID: EfiGuid = {
+  data1: 0x3FDDA605, data2: 0xA76E, data3: 0x4F46,
+  data4: [0xAD, 0x29, 0x12, 0xF4, 0x53, 0x1B, 0x3D, 0x08]
+};
+
+var efi_mp_protocol: EfiMpServices* = (EfiMpServices*)0;
+
+export fn efi_mp() -> EfiMpServices* {
+  if (efi_mp_protocol == 0) {
+    efi_mp_protocol = (EfiMpServices*)efi_locate_protocol(&EFI_MP_SERVICES_GUID);
+  }
+  return efi_mp_protocol;
+}
+
+export fn efi_processor_count() -> int64 {
+  var mp: EfiMpServices* = efi_mp();
+  var total: uint64 = 1;
+  var enabled: uint64 = 1;
+  if (mp == 0) { return 1; }
+  efi_status = mp.get_number_of_processors(mp, &total, &enabled);
+  if (efi_failed(efi_status)) { return 1; }
+  return (int64)total;
+}
+
+export fn efi_processor_enabled_count() -> int64 {
+  var mp: EfiMpServices* = efi_mp();
+  var total: uint64 = 1;
+  var enabled: uint64 = 1;
+  if (mp == 0) { return 1; }
+  efi_status = mp.get_number_of_processors(mp, &total, &enabled);
+  if (efi_failed(efi_status)) { return 1; }
+  return (int64)enabled;
+}
+
+export fn efi_processor_info(index: int64, out: EfiProcessorInfo*) -> bool {
+  var mp: EfiMpServices* = efi_mp();
+  if (mp == 0) { efi_status = EFI_UNSUPPORTED; return false; }
+  efi_status = mp.get_processor_info(mp, (uint64)index, out);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_processor_current() -> int64 {
+  var mp: EfiMpServices* = efi_mp();
+  var index: uint64 = 0;
+  if (mp == 0) { return 0; }
+  if (efi_failed(mp.who_am_i(mp, &index))) { return 0; }
+  return (int64)index;
+}
+
+export fn efi_run_on_all(procedure: fn(rawptr) -> void, argument: rawptr,
+                         one_at_a_time: bool,
+                         timeout_microseconds: uint64) -> uint64 {
+  var mp: EfiMpServices* = efi_mp();
+  var call: MettleEfiProcessorCall;
+  var single: uint8 = 0;
+  if (mp == 0) { return EFI_UNSUPPORTED; }
+  if (one_at_a_time) { single = 1; }
+  call.procedure = procedure;
+  call.argument = argument;
+  efi_status = mp.startup_all_aps(mp, (rawptr)mettle_efi_processor_entry,
+                                  single, 0, timeout_microseconds,
+                                  (rawptr)&call, (uint64**)0);
+  return efi_status;
+}
+
+export fn efi_run_on(index: int64, procedure: fn(rawptr) -> void,
+                     argument: rawptr, timeout_microseconds: uint64) -> uint64 {
+  var mp: EfiMpServices* = efi_mp();
+  var call: MettleEfiProcessorCall;
+  if (mp == 0) { return EFI_UNSUPPORTED; }
+  call.procedure = procedure;
+  call.argument = argument;
+  efi_status = mp.startup_this_ap(mp, (rawptr)mettle_efi_processor_entry,
+                                  (uint64)index, 0, timeout_microseconds,
+                                  (rawptr)&call, (uint8*)0);
+  return efi_status;
+}
+
+export fn efi_processor_enable(index: int64, enabled: bool) -> uint64 {
+  var mp: EfiMpServices* = efi_mp();
+  var flag: uint8 = 0;
+  if (mp == 0) { return EFI_UNSUPPORTED; }
+  if (enabled) { flag = 1; }
+  efi_status = mp.enable_disable_ap(mp, (uint64)index, flag, (uint32*)0);
+  return efi_status;
+}

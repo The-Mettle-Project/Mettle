@@ -2923,6 +2923,10 @@ static char *resolve_std_platform_variant(ImportContext *ctx,
   if (path_has_extension(import_path)) {
     return NULL;
   }
+  if (ctx->options->target_is_uefi) {
+    resolved = resolve_std_variant(ctx, import_path, ".uefi.mettle");
+    return resolved ? resolved : resolve_std_runtime_source(ctx, import_path);
+  }
   if (ctx->options->target_is_bare) {
     resolved = resolve_std_board_variant(ctx, import_path,
                                          ctx->options->board);
@@ -4292,6 +4296,12 @@ static int import_platform_matches(const char *guard,
   }
   if (strcmp(guard, "aarch64") == 0) {
     return target_is_arm64;
+  }
+  if (options && options->target_is_uefi) {
+    return strcmp(guard, "uefi") == 0;
+  }
+  if (strcmp(guard, "uefi") == 0) {
+    return 0;
   }
   if (strcmp(guard, "posix") == 0) {
     return target_is_elf;

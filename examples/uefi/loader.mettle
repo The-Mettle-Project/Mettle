@@ -1,0 +1,71 @@
+import "std/io";
+import "std/mem";
+import "std/uefi";
+import "std/uefi/file";
+import "std/uefi/graphics";
+import "std/uefi/elf";
+import "std/boot/handoff";
+
+fn first_line(text: string) -> string {
+  var line: string;
+  var n: int64 = 0;
+  line.chars = text.chars;
+  while (n < text.length && text[n] != 10 && text[n] != 13) { n = n + 1; }
+  line.length = n;
+  return line;
+}
+
+fn draw_screen(kernel: EfiElfImage*, command_line: string) {
+  var fb: EfiFramebuffer = efi_framebuffer();
+  if (fb.base == 0) { return; }
+  var screen: EfiCanvas = efi_canvas(&fb);
+  var font: EfiFont = efi_font_from_firmware();
+  var ink: uint32 = efi_color(&screen, 214, 208, 196);
+  var dim: uint32 = efi_color(&screen, 120, 116, 108);
+  var rule: uint32 = efi_color(&screen, 176, 58, 36);
+  efi_clear(&screen, efi_color(&screen, 14, 15, 17));
+  efi_fill_rect(&screen, 48, 92, screen.width - 96, 2, rule);
+  if (!efi_font_ready(&font)) { return; }
+  var row: int64 = font.height + 6;
+  efi_draw_text(&screen, &font, 48, 56, "METTLE LOADER", ink);
+  var pen: int64 = efi_draw_text(&screen, &font, 48, 112, "kernel   ", dim);
+  efi_draw_text(&screen, &font, pen, 112, "{kernel.pages * 4} KiB at {kernel.base:x}, entry {kernel.entry:x}", ink);
+  pen = efi_draw_text(&screen, &font, 48, 112 + row, "options  ", dim);
+  efi_draw_text(&screen, &font, pen, 112 + row, command_line, ink);
+  pen = efi_draw_text(&screen, &font, 48, 112 + row * 2, "display  ", dim);
+  efi_draw_text(&screen, &font, pen, 112 + row * 2, "{fb.width} by {fb.height}", ink);
+  efi_draw_text(&screen, &font, 48, 112 + row * 4, "Starting in two seconds. Any key stops.", dim);
+  efi_font_free(&font);
+}
+
+fn main() -> int32 {
+  var kernel: EfiElfImage;
+  if (!efi_elf_load_file("kernel.elf", &kernel)) {
+    println("kernel.elf did not load: {efi_status_name(efi_status)}");
+    return 1;
+  }
+  var config: string = efi_read_text("boot.cfg");
+  var command_line: string = "";
+  if (config.chars != 0) { command_line = first_line(config); }
+  var best: int64 = efi_graphics_largest_mode();
+  if (best >= 0 && best != efi_graphics_current_mode()) {
+    efi_graphics_set_mode(best);
+  }
+  draw_screen(&kernel, command_line);
+  var key: EfiInputKey;
+  if (efi_wait_key(2000000, &key)) {
+    efi_clear_screen();
+    println("Stopped. The kernel was not started.");
+    efi_elf_unload(&kernel);
+    return 0;
+  }
+  var info: BootInfo* = (BootInfo*)efi_allocate_pages(1);
+  if (info == 0) { return 2; }
+  efi_boot_info(info, &kernel);
+  efi_boot_info_command_line(info, command_line);
+  efi_boot_info_module(info, "initrd.img");
+  efi_boot_info_heap(info, 4194304);
+  var status: uint64 = efi_handoff(info, 131072);
+  println("The kernel did not start: {efi_status_name(status)}");
+  return 3;
+}

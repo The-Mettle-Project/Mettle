@@ -1,0 +1,14 @@
+import "std/uefi";
+import "std/rt/uefi";
+
+extern fn mettle_efi_program_main(argc: int32, argv: cstring*) -> int32 = "main";
+
+export fn efi_main(image: uint64, system: EfiSystemTable*) -> uint64 {
+  var argc: int32 = 0;
+  var argv: cstring* = mettle_efi_arguments(&argc);
+  var code: int32 = mettle_efi_program_main(argc, argv);
+  if (code == 0) {
+    return EFI_SUCCESS;
+  }
+  return EFI_ERROR_BIT | ((uint64)code & 0xFFFFFFFF);
+}

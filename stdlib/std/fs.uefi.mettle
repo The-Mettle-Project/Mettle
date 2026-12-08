@@ -1,0 +1,276 @@
+import "std/uefi";
+import "std/uefi/file";
+
+export const FS_FILE = 1;
+export const FS_DIR = 2;
+export const FS_SYMLINK = 3;
+export const FS_OTHER = 4;
+
+export const FS_ENOENT = 2;
+export const FS_EACCES = 5;
+export const FS_EEXIST = 183;
+export const FS_ENOTDIR = 267;
+export const FS_EINVAL = 87;
+export const FS_ERANGE = 122;
+export const FS_ENAMETOOLONG = 206;
+export const FS_ENOTEMPTY = 145;
+export const FS_ELOOP = 1921;
+
+export struct FsStat {
+  kind: int32;
+  mode: int32;
+  size: int64;
+  mtime_ns: int64;
+  atime_ns: int64;
+  ctime_ns: int64;
+}
+
+export struct FsDir {
+  handle: int64;
+  first: int32;
+  done: int32;
+  data: int64[40];
+}
+
+export struct FsDirEntry {
+  name: string;
+  kind: int32;
+}
+
+fn fs_fail() -> int64 {
+  if (efi_status == EFI_NOT_FOUND) { return -(int64)FS_ENOENT; }
+  if (efi_status == EFI_ACCESS_DENIED || efi_status == EFI_WRITE_PROTECTED) {
+    return -(int64)FS_EACCES;
+  }
+  if (efi_status == EFI_INVALID_PARAMETER) { return -(int64)FS_EINVAL; }
+  return -((int64)1000 + (int64)(efi_status & 0xFF));
+}
+
+fn fs_time_ns(time: EfiTime*) -> int64 {
+  if (time.year == 0) { return 0; }
+  return efi_time_to_unix(time) * (int64)1000000000 + (int64)time.nanosecond;
+}
+
+export fn fs_stat(path: string, out: FsStat*) -> int64 {
+  var info: EfiFileInfo;
+  var file: EfiFile* = efi_file_open(path, EFI_FILE_MODE_READ);
+  if (file == 0) { return fs_fail(); }
+  if (!efi_file_info(file, &info)) {
+    var failed: int64 = fs_fail();
+    efi_file_close(file);
+    return failed;
+  }
+  efi_file_close(file);
+  out.kind = FS_FILE;
+  if ((info.attribute & EFI_FILE_DIRECTORY) != 0) { out.kind = FS_DIR; }
+  out.mode = 0;
+  out.size = (int64)info.file_size;
+  out.mtime_ns = fs_time_ns(&info.modification_time);
+  out.atime_ns = fs_time_ns(&info.last_access_time);
+  out.ctime_ns = fs_time_ns(&info.create_time);
+  return 0;
+}
+
+export fn fs_lstat(path: string, out: FsStat*) -> int64 {
+  return fs_stat(path, out);
+}
+
+export fn fs_exists(path: string) -> bool {
+  return efi_file_exists(path);
+}
+
+export fn fs_is_dir(path: string) -> bool {
+  var st: FsStat;
+  return fs_stat(path, &st) == 0 && st.kind == FS_DIR;
+}
+
+export fn fs_is_file(path: string) -> bool {
+  var st: FsStat;
+  return fs_stat(path, &st) == 0 && st.kind == FS_FILE;
+}
+
+export fn fs_dir_open(path: string, d: FsDir*) -> int64 {
+  var directory: EfiFile* = efi_file_open(path, EFI_FILE_MODE_READ);
+  d.handle = -1;
+  d.first = 0;
+  d.done = 1;
+  if (directory == 0) { return fs_fail(); }
+  if (!efi_file_is_directory(directory)) {
+    efi_file_close(directory);
+    return -(int64)FS_ENOTDIR;
+  }
+  d.handle = (int64)directory;
+  d.done = 0;
+  return 0;
+}
+
+export fn fs_dir_next(d: FsDir*, e: FsDirEntry*) -> int64 {
+  var info: EfiFileInfo;
+  var name: uint8* = (uint8*)&d.data[0];
+  while (true) {
+    if (d.done != 0 || d.handle <= 0) { return 0; }
+    if (!efi_directory_next((EfiFile*)d.handle, &info)) {
+      d.done = 1;
+      if (efi_failed(efi_status)) { return fs_fail(); }
+      return 0;
+    }
+    var entry: string = efi_file_name(&info, name, 320);
+    if (entry == "." || entry == "..") { continue; }
+    e.name = entry;
+    e.kind = FS_FILE;
+    if ((info.attribute & EFI_FILE_DIRECTORY) != 0) { e.kind = FS_DIR; }
+    return 1;
+  }
+  return 0;
+}
+
+export fn fs_dir_close(d: FsDir*) -> int64 {
+  if (d.handle > 0) {
+    efi_file_close((EfiFile*)d.handle);
+  }
+  d.handle = -1;
+  d.done = 1;
+  return 0;
+}
+
+export fn fs_mkdir(path: string, mode: int32) -> int64 {
+  if (efi_file_exists(path)) { return -(int64)FS_EEXIST; }
+  if (!efi_make_directory(path)) { return fs_fail(); }
+  return 0;
+}
+
+export fn fs_mkdir_all(path: string, mode: int32) -> int64 {
+  var full: uint8[1024];
+  var part: string;
+  var length: int64 = efi_path_resolve(path, &full[0], 1024);
+  if (length < 0) { return -(int64)FS_ENAMETOOLONG; }
+  part.chars = &full[0];
+  var i: int64 = 1;
+  while (i <= length) {
+    if (i == length || full[i] == 92) {
+      part.length = i;
+      if (i > 1) {
+        var st: FsStat;
+        if (fs_stat(part, &st) == 0) {
+          if (st.kind != FS_DIR) { return -(int64)FS_ENOTDIR; }
+        } else if (!efi_make_directory(part)) {
+          return fs_fail();
+        }
+      }
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+
+fn fs_dir_is_empty(path: string) -> bool {
+  var d: FsDir;
+  var e: FsDirEntry;
+  if (fs_dir_open(path, &d) != 0) { return false; }
+  var empty: bool = fs_dir_next(&d, &e) == 0;
+  fs_dir_close(&d);
+  return empty;
+}
+
+export fn fs_rmdir(path: string) -> int64 {
+  var st: FsStat;
+  var found: int64 = fs_stat(path, &st);
+  if (found != 0) { return found; }
+  if (st.kind != FS_DIR) { return -(int64)FS_ENOTDIR; }
+  if (!fs_dir_is_empty(path)) { return -(int64)FS_ENOTEMPTY; }
+  if (!efi_remove(path)) { return fs_fail(); }
+  return 0;
+}
+
+export fn fs_remove(path: string) -> int64 {
+  var st: FsStat;
+  var found: int64 = fs_stat(path, &st);
+  if (found != 0) { return found; }
+  if (st.kind == FS_DIR) { return -(int64)FS_EACCES; }
+  if (!efi_remove(path)) { return fs_fail(); }
+  return 0;
+}
+
+fn fs_remove_tree(path: uint8*, length: int64, depth: int32) -> int64 {
+  var view: string;
+  var st: FsStat;
+  view.chars = path;
+  view.length = length;
+  var found: int64 = fs_stat(view, &st);
+  if (found != 0) { return found; }
+  if (st.kind != FS_DIR) { return fs_remove(view); }
+  if (depth > 256) { return -(int64)FS_ELOOP; }
+  while (true) {
+    var d: FsDir;
+    var e: FsDirEntry;
+    var opened: int64 = fs_dir_open(view, &d);
+    if (opened != 0) { return opened; }
+    var got: int64 = fs_dir_next(&d, &e);
+    if (got <= 0) {
+      fs_dir_close(&d);
+      if (got < 0) { return got; }
+      break;
+    }
+    if (length + 1 + e.name.length + 1 >= 1024) {
+      fs_dir_close(&d);
+      return -(int64)FS_ENAMETOOLONG;
+    }
+    var end: int64 = length;
+    if (end > 1) {
+      path[end] = 92;
+      end = end + 1;
+    }
+    for k in 0..e.name.length { path[end + k] = e.name.chars[k]; }
+    end = end + e.name.length;
+    path[end] = 0;
+    fs_dir_close(&d);
+    var removed: int64 = fs_remove_tree(path, end, depth + 1);
+    path[length] = 0;
+    if (removed != 0) { return removed; }
+  }
+  return fs_rmdir(view);
+}
+
+export fn fs_remove_all(path: string) -> int64 {
+  var full: uint8[1024];
+  var length: int64 = efi_path_resolve(path, &full[0], 1024);
+  if (length < 0) { return -(int64)FS_ENAMETOOLONG; }
+  if (path.length == 0 || length <= 1) { return -(int64)FS_EINVAL; }
+  return fs_remove_tree(&full[0], length, 0);
+}
+
+export fn fs_symlink(target: string, link: string) -> int64 {
+  return -(int64)FS_EINVAL;
+}
+
+export fn fs_readlink(path: string, buf: uint8*, cap: int64) -> int64 {
+  return -(int64)FS_EINVAL;
+}
+
+export fn fs_realpath(path: string, buf: uint8*, cap: int64) -> int64 {
+  if (cap < 1) { return -(int64)FS_ERANGE; }
+  if (!efi_file_exists(path)) { return fs_fail(); }
+  var length: int64 = efi_path_resolve(path, buf, cap);
+  if (length < 0) { return -(int64)FS_ERANGE; }
+  return length;
+}
+
+export fn fs_getcwd(buf: uint8*, cap: int64) -> int64 {
+  var path: string = efi_working_path();
+  if (cap < 1 || path.length >= cap) { return -(int64)FS_ERANGE; }
+  for k in 0..path.length { buf[k] = path.chars[k]; }
+  buf[path.length] = 0;
+  return path.length;
+}
+
+export fn fs_chdir(path: string) -> int64 {
+  if (!efi_change_directory(path)) { return fs_fail(); }
+  return 0;
+}
+
+export fn fs_temp_dir(buf: uint8*, cap: int64) -> int64 {
+  if (cap < 2) { return -(int64)FS_ERANGE; }
+  buf[0] = 92;
+  buf[1] = 0;
+  return 1;
+}

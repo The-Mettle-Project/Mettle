@@ -699,6 +699,13 @@ int binary_emitter_define_symbol(BinaryEmitter *emitter, const char *name,
 }
 
 int binary_emitter_declare_external(BinaryEmitter *emitter, const char *name) {
+  int existing_index =
+      emitter && name ? binary_emitter_find_symbol_index(emitter, name) : -1;
+  if (existing_index >= 0 &&
+      emitter->symbols[(size_t)existing_index].binding !=
+          BINARY_SYMBOL_EXTERNAL) {
+    return 1;
+  }
   return binary_emitter_define_symbol(emitter, name, BINARY_SYMBOL_EXTERNAL,
                                       BINARY_SECTION_INDEX_NONE, 0, 0);
 }

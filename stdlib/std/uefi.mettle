@@ -1,8 +1,47 @@
 export const EFI_SUCCESS: uint64 = 0;
 export const EFI_ERROR_BIT: uint64 = 0x8000000000000000;
-export const EFI_BUFFER_TOO_SMALL: uint64 = 0x8000000000000005;
-export const EFI_NOT_FOUND: uint64 = 0x800000000000000E;
+export const EFI_LOAD_ERROR: uint64 = 0x8000000000000001;
 export const EFI_INVALID_PARAMETER: uint64 = 0x8000000000000002;
+export const EFI_UNSUPPORTED: uint64 = 0x8000000000000003;
+export const EFI_BAD_BUFFER_SIZE: uint64 = 0x8000000000000004;
+export const EFI_BUFFER_TOO_SMALL: uint64 = 0x8000000000000005;
+export const EFI_NOT_READY: uint64 = 0x8000000000000006;
+export const EFI_DEVICE_ERROR: uint64 = 0x8000000000000007;
+export const EFI_WRITE_PROTECTED: uint64 = 0x8000000000000008;
+export const EFI_OUT_OF_RESOURCES: uint64 = 0x8000000000000009;
+export const EFI_VOLUME_CORRUPTED: uint64 = 0x800000000000000A;
+export const EFI_VOLUME_FULL: uint64 = 0x800000000000000B;
+export const EFI_NO_MEDIA: uint64 = 0x800000000000000C;
+export const EFI_MEDIA_CHANGED: uint64 = 0x800000000000000D;
+export const EFI_NOT_FOUND: uint64 = 0x800000000000000E;
+export const EFI_ACCESS_DENIED: uint64 = 0x800000000000000F;
+export const EFI_NO_RESPONSE: uint64 = 0x8000000000000010;
+export const EFI_NO_MAPPING: uint64 = 0x8000000000000011;
+export const EFI_TIMEOUT: uint64 = 0x8000000000000012;
+export const EFI_NOT_STARTED: uint64 = 0x8000000000000013;
+export const EFI_ALREADY_STARTED: uint64 = 0x8000000000000014;
+export const EFI_ABORTED: uint64 = 0x8000000000000015;
+export const EFI_ICMP_ERROR: uint64 = 0x8000000000000016;
+export const EFI_TFTP_ERROR: uint64 = 0x8000000000000017;
+export const EFI_PROTOCOL_ERROR: uint64 = 0x8000000000000018;
+export const EFI_INCOMPATIBLE_VERSION: uint64 = 0x8000000000000019;
+export const EFI_SECURITY_VIOLATION: uint64 = 0x800000000000001A;
+export const EFI_CRC_ERROR: uint64 = 0x800000000000001B;
+export const EFI_END_OF_MEDIA: uint64 = 0x800000000000001C;
+export const EFI_END_OF_FILE: uint64 = 0x800000000000001F;
+export const EFI_INVALID_LANGUAGE: uint64 = 0x8000000000000020;
+export const EFI_COMPROMISED_DATA: uint64 = 0x8000000000000021;
+export const EFI_IP_ADDRESS_CONFLICT: uint64 = 0x8000000000000022;
+export const EFI_HTTP_ERROR: uint64 = 0x8000000000000023;
+export const EFI_WARN_UNKNOWN_GLYPH: uint64 = 1;
+export const EFI_WARN_DELETE_FAILURE: uint64 = 2;
+export const EFI_WARN_WRITE_FAILURE: uint64 = 3;
+export const EFI_WARN_BUFFER_TOO_SMALL: uint64 = 4;
+export const EFI_WARN_STALE_DATA: uint64 = 5;
+export const EFI_WARN_FILE_SYSTEM: uint64 = 6;
+export const EFI_WARN_RESET_REQUIRED: uint64 = 7;
+
+export const EFI_PAGE_SIZE: uint64 = 4096;
 
 export const EFI_ALLOCATE_ANY_PAGES: uint32 = 0;
 export const EFI_ALLOCATE_MAX_ADDRESS: uint32 = 1;
@@ -23,10 +62,103 @@ export const EFI_MEMORY_MAPPED_IO: uint32 = 11;
 export const EFI_MEMORY_MAPPED_IO_PORT_SPACE: uint32 = 12;
 export const EFI_PAL_CODE: uint32 = 13;
 export const EFI_PERSISTENT_MEMORY: uint32 = 14;
+export const EFI_UNACCEPTED_MEMORY: uint32 = 15;
+
+export const EFI_MEMORY_UC: uint64 = 0x1;
+export const EFI_MEMORY_WC: uint64 = 0x2;
+export const EFI_MEMORY_WT: uint64 = 0x4;
+export const EFI_MEMORY_WB: uint64 = 0x8;
+export const EFI_MEMORY_UCE: uint64 = 0x10;
+export const EFI_MEMORY_WP: uint64 = 0x1000;
+export const EFI_MEMORY_RP: uint64 = 0x2000;
+export const EFI_MEMORY_XP: uint64 = 0x4000;
+export const EFI_MEMORY_NV: uint64 = 0x8000;
+export const EFI_MEMORY_MORE_RELIABLE: uint64 = 0x10000;
+export const EFI_MEMORY_RO: uint64 = 0x20000;
+export const EFI_MEMORY_SP: uint64 = 0x40000;
+export const EFI_MEMORY_CPU_CRYPTO: uint64 = 0x80000;
+export const EFI_MEMORY_RUNTIME: uint64 = 0x8000000000000000;
 
 export const EFI_RESET_COLD: uint32 = 0;
 export const EFI_RESET_WARM: uint32 = 1;
 export const EFI_RESET_SHUTDOWN: uint32 = 2;
+export const EFI_RESET_PLATFORM_SPECIFIC: uint32 = 3;
+
+export const EFI_EVENT_TIMER: uint32 = 0x80000000;
+export const EFI_EVENT_RUNTIME: uint32 = 0x40000000;
+export const EFI_EVENT_NOTIFY_WAIT: uint32 = 0x00000100;
+export const EFI_EVENT_NOTIFY_SIGNAL: uint32 = 0x00000200;
+export const EFI_EVENT_SIGNAL_EXIT_BOOT_SERVICES: uint32 = 0x00000201;
+export const EFI_EVENT_SIGNAL_VIRTUAL_ADDRESS_CHANGE: uint32 = 0x60000202;
+
+export const EFI_TIMER_CANCEL: uint32 = 0;
+export const EFI_TIMER_PERIODIC: uint32 = 1;
+export const EFI_TIMER_RELATIVE: uint32 = 2;
+
+export const EFI_TPL_APPLICATION: uint64 = 4;
+export const EFI_TPL_CALLBACK: uint64 = 8;
+export const EFI_TPL_NOTIFY: uint64 = 16;
+export const EFI_TPL_HIGH_LEVEL: uint64 = 31;
+
+export const EFI_ALL_HANDLES: uint32 = 0;
+export const EFI_BY_REGISTER_NOTIFY: uint32 = 1;
+export const EFI_BY_PROTOCOL: uint32 = 2;
+
+export const EFI_OPEN_BY_HANDLE_PROTOCOL: uint32 = 0x01;
+export const EFI_OPEN_GET_PROTOCOL: uint32 = 0x02;
+export const EFI_OPEN_TEST_PROTOCOL: uint32 = 0x04;
+export const EFI_OPEN_BY_CHILD_CONTROLLER: uint32 = 0x08;
+export const EFI_OPEN_BY_DRIVER: uint32 = 0x10;
+export const EFI_OPEN_EXCLUSIVE: uint32 = 0x20;
+
+export const EFI_VARIABLE_NON_VOLATILE: uint32 = 0x01;
+export const EFI_VARIABLE_BOOTSERVICE_ACCESS: uint32 = 0x02;
+export const EFI_VARIABLE_RUNTIME_ACCESS: uint32 = 0x04;
+export const EFI_VARIABLE_HARDWARE_ERROR_RECORD: uint32 = 0x08;
+export const EFI_VARIABLE_TIME_BASED_AUTHENTICATED_WRITE_ACCESS: uint32 = 0x20;
+export const EFI_VARIABLE_APPEND_WRITE: uint32 = 0x40;
+
+export const EFI_BLACK: uint64 = 0x0;
+export const EFI_BLUE: uint64 = 0x1;
+export const EFI_GREEN: uint64 = 0x2;
+export const EFI_CYAN: uint64 = 0x3;
+export const EFI_RED: uint64 = 0x4;
+export const EFI_MAGENTA: uint64 = 0x5;
+export const EFI_BROWN: uint64 = 0x6;
+export const EFI_LIGHT_GRAY: uint64 = 0x7;
+export const EFI_DARK_GRAY: uint64 = 0x8;
+export const EFI_LIGHT_BLUE: uint64 = 0x9;
+export const EFI_LIGHT_GREEN: uint64 = 0xA;
+export const EFI_LIGHT_CYAN: uint64 = 0xB;
+export const EFI_LIGHT_RED: uint64 = 0xC;
+export const EFI_LIGHT_MAGENTA: uint64 = 0xD;
+export const EFI_YELLOW: uint64 = 0xE;
+export const EFI_WHITE: uint64 = 0xF;
+
+export const EFI_SCAN_NONE: uint16 = 0x00;
+export const EFI_SCAN_UP: uint16 = 0x01;
+export const EFI_SCAN_DOWN: uint16 = 0x02;
+export const EFI_SCAN_RIGHT: uint16 = 0x03;
+export const EFI_SCAN_LEFT: uint16 = 0x04;
+export const EFI_SCAN_HOME: uint16 = 0x05;
+export const EFI_SCAN_END: uint16 = 0x06;
+export const EFI_SCAN_INSERT: uint16 = 0x07;
+export const EFI_SCAN_DELETE: uint16 = 0x08;
+export const EFI_SCAN_PAGE_UP: uint16 = 0x09;
+export const EFI_SCAN_PAGE_DOWN: uint16 = 0x0A;
+export const EFI_SCAN_F1: uint16 = 0x0B;
+export const EFI_SCAN_F2: uint16 = 0x0C;
+export const EFI_SCAN_F3: uint16 = 0x0D;
+export const EFI_SCAN_F4: uint16 = 0x0E;
+export const EFI_SCAN_F5: uint16 = 0x0F;
+export const EFI_SCAN_F6: uint16 = 0x10;
+export const EFI_SCAN_F7: uint16 = 0x11;
+export const EFI_SCAN_F8: uint16 = 0x12;
+export const EFI_SCAN_F9: uint16 = 0x13;
+export const EFI_SCAN_F10: uint16 = 0x14;
+export const EFI_SCAN_F11: uint16 = 0x15;
+export const EFI_SCAN_F12: uint16 = 0x16;
+export const EFI_SCAN_ESCAPE: uint16 = 0x17;
 
 export const EFI_PIXEL_RGB: uint32 = 0;
 export const EFI_PIXEL_BGR: uint32 = 1;
@@ -95,6 +227,12 @@ export struct EfiTime {
   pad2: uint8;
 }
 
+export struct EfiTimeCapabilities {
+  resolution: uint32;
+  accuracy: uint32;
+  sets_to_zero: uint8;
+}
+
 export struct EfiMemoryDescriptor {
   kind: uint32;
   pad: uint32;
@@ -102,6 +240,13 @@ export struct EfiMemoryDescriptor {
   virtual_start: uint64;
   number_of_pages: uint64;
   attribute: uint64;
+}
+
+export struct EfiOpenProtocolEntry {
+  agent_handle: uint64;
+  controller_handle: uint64;
+  attributes: uint32;
+  open_count: uint32;
 }
 
 export struct EfiBootServices {
@@ -119,52 +264,55 @@ export struct EfiBootServices {
   signal_event: fn(uint64) -> uint64;
   close_event: fn(uint64) -> uint64;
   check_event: fn(uint64) -> uint64;
-  install_protocol_interface: rawptr;
-  reinstall_protocol_interface: rawptr;
-  uninstall_protocol_interface: rawptr;
+  install_protocol_interface: fn(uint64*, EfiGuid*, uint32, rawptr) -> uint64;
+  reinstall_protocol_interface: fn(uint64, EfiGuid*, rawptr, rawptr) -> uint64;
+  uninstall_protocol_interface: fn(uint64, EfiGuid*, rawptr) -> uint64;
   handle_protocol: fn(uint64, EfiGuid*, rawptr*) -> uint64;
   reserved: rawptr;
-  register_protocol_notify: rawptr;
+  register_protocol_notify: fn(EfiGuid*, uint64, rawptr*) -> uint64;
   locate_handle: fn(uint32, EfiGuid*, rawptr, uint64*, uint64*) -> uint64;
-  locate_device_path: rawptr;
-  install_configuration_table: rawptr;
-  load_image: rawptr;
-  start_image: rawptr;
+  locate_device_path: fn(EfiGuid*, rawptr*, uint64*) -> uint64;
+  install_configuration_table: fn(EfiGuid*, rawptr) -> uint64;
+  load_image: fn(uint8, uint64, rawptr, rawptr, uint64, uint64*) -> uint64;
+  start_image: fn(uint64, uint64*, uint16**) -> uint64;
   exit: fn(uint64, uint64, uint64, uint16*) -> uint64;
-  unload_image: rawptr;
+  unload_image: fn(uint64) -> uint64;
   exit_boot_services: fn(uint64, uint64) -> uint64;
   get_next_monotonic_count: fn(uint64*) -> uint64;
   stall: fn(uint64) -> uint64;
   set_watchdog_timer: fn(uint64, uint64, uint64, uint16*) -> uint64;
-  connect_controller: rawptr;
-  disconnect_controller: rawptr;
-  open_protocol: rawptr;
-  close_protocol: rawptr;
-  open_protocol_information: rawptr;
-  protocols_per_handle: rawptr;
-  locate_handle_buffer: rawptr;
+  connect_controller: fn(uint64, uint64*, rawptr, uint8) -> uint64;
+  disconnect_controller: fn(uint64, uint64, uint64) -> uint64;
+  open_protocol: fn(uint64, EfiGuid*, rawptr*, uint64, uint64, uint32) -> uint64;
+  close_protocol: fn(uint64, EfiGuid*, uint64, uint64) -> uint64;
+  open_protocol_information: fn(uint64, EfiGuid*, EfiOpenProtocolEntry**, uint64*) -> uint64;
+  protocols_per_handle: fn(uint64, EfiGuid***, uint64*) -> uint64;
+  locate_handle_buffer: fn(uint32, EfiGuid*, rawptr, uint64*, uint64**) -> uint64;
   locate_protocol: fn(EfiGuid*, rawptr, rawptr*) -> uint64;
   install_multiple_protocol_interfaces: rawptr;
   uninstall_multiple_protocol_interfaces: rawptr;
   calculate_crc32: fn(rawptr, uint64, uint32*) -> uint64;
   copy_mem: fn(rawptr, rawptr, uint64) -> void;
   set_mem: fn(rawptr, uint64, uint8) -> void;
-  create_event_ex: rawptr;
+  create_event_ex: fn(uint32, uint64, rawptr, rawptr, EfiGuid*, uint64*) -> uint64;
 }
 
 export struct EfiRuntimeServices {
   hdr: EfiTableHeader;
-  get_time: fn(EfiTime*, rawptr) -> uint64;
+  get_time: fn(EfiTime*, EfiTimeCapabilities*) -> uint64;
   set_time: fn(EfiTime*) -> uint64;
-  get_wakeup_time: rawptr;
-  set_wakeup_time: rawptr;
+  get_wakeup_time: fn(uint8*, uint8*, EfiTime*) -> uint64;
+  set_wakeup_time: fn(uint8, EfiTime*) -> uint64;
   set_virtual_address_map: fn(uint64, uint64, uint32, EfiMemoryDescriptor*) -> uint64;
-  convert_pointer: rawptr;
+  convert_pointer: fn(uint64, rawptr*) -> uint64;
   get_variable: fn(uint16*, EfiGuid*, uint32*, uint64*, rawptr) -> uint64;
-  get_next_variable_name: rawptr;
+  get_next_variable_name: fn(uint64*, uint16*, EfiGuid*) -> uint64;
   set_variable: fn(uint16*, EfiGuid*, uint32, uint64, rawptr) -> uint64;
-  get_next_high_monotonic_count: rawptr;
+  get_next_high_monotonic_count: fn(uint32*) -> uint64;
   reset_system: fn(uint32, uint64, uint64, rawptr) -> void;
+  update_capsule: fn(rawptr*, uint64, uint64) -> uint64;
+  query_capsule_capabilities: fn(rawptr*, uint64, uint64*, uint32*) -> uint64;
+  query_variable_info: fn(uint32, uint64*, uint64*, uint64*) -> uint64;
 }
 
 export struct EfiConfigurationTable {
@@ -212,7 +360,7 @@ export struct EfiGraphicsMode {
 export struct EfiGraphicsOutput {
   query_mode: fn(EfiGraphicsOutput*, uint32, uint64*, EfiGraphicsModeInfo**) -> uint64;
   set_mode: fn(EfiGraphicsOutput*, uint32) -> uint64;
-  blt: rawptr;
+  blt: fn(EfiGraphicsOutput*, uint32*, uint32, uint64, uint64, uint64, uint64, uint64, uint64, uint64) -> uint64;
   mode: EfiGraphicsMode*;
 }
 
@@ -229,7 +377,7 @@ export struct EfiLoadedImage {
   image_size: uint64;
   image_code_type: uint32;
   image_data_type: uint32;
-  unload: rawptr;
+  unload: fn(uint64) -> uint64;
 }
 
 export struct EfiFramebuffer {
@@ -239,6 +387,9 @@ export struct EfiFramebuffer {
   height: uint32;
   stride: uint32;
   format: uint32;
+  red_mask: uint32;
+  green_mask: uint32;
+  blue_mask: uint32;
 }
 
 export struct EfiMemoryMap {
@@ -248,6 +399,18 @@ export struct EfiMemoryMap {
   descriptor_size: uint64;
   descriptor_version: uint32;
   count: uint64;
+  capacity: uint64;
+}
+
+export struct EfiMemoryTotals {
+  usable_pages: uint64;
+  loader_pages: uint64;
+  boot_services_pages: uint64;
+  runtime_pages: uint64;
+  acpi_pages: uint64;
+  reserved_pages: uint64;
+  device_pages: uint64;
+  highest_address: uint64;
 }
 
 export var EFI_GRAPHICS_OUTPUT_GUID: EfiGuid = {
@@ -260,9 +423,39 @@ export var EFI_LOADED_IMAGE_GUID: EfiGuid = {
   data4: [0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]
 };
 
+export var EFI_LOADED_IMAGE_DEVICE_PATH_GUID: EfiGuid = {
+  data1: 0xBC62157E, data2: 0x3E33, data3: 0x4FEC,
+  data4: [0x99, 0x20, 0x2D, 0x3B, 0x36, 0xD7, 0x50, 0xDF]
+};
+
+export var EFI_DEVICE_PATH_GUID: EfiGuid = {
+  data1: 0x09576E91, data2: 0x6D3F, data3: 0x11D2,
+  data4: [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]
+};
+
+export var EFI_SIMPLE_TEXT_INPUT_GUID: EfiGuid = {
+  data1: 0x387477C1, data2: 0x69C7, data3: 0x11D2,
+  data4: [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]
+};
+
+export var EFI_SIMPLE_TEXT_OUTPUT_GUID: EfiGuid = {
+  data1: 0x387477C2, data2: 0x69C7, data3: 0x11D2,
+  data4: [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]
+};
+
+export var EFI_ACPI_10_TABLE_GUID: EfiGuid = {
+  data1: 0xEB9D2D30, data2: 0x2D88, data3: 0x11D3,
+  data4: [0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D]
+};
+
 export var EFI_ACPI_20_TABLE_GUID: EfiGuid = {
   data1: 0x8868E871, data2: 0xE4F1, data3: 0x11D3,
   data4: [0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81]
+};
+
+export var EFI_SMBIOS_TABLE_GUID: EfiGuid = {
+  data1: 0xEB9D2D31, data2: 0x2D88, data3: 0x11D3,
+  data4: [0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D]
 };
 
 export var EFI_SMBIOS3_TABLE_GUID: EfiGuid = {
@@ -275,15 +468,27 @@ export var EFI_DEVICE_TREE_GUID: EfiGuid = {
   data4: [0x83, 0x0B, 0xD9, 0x15, 0x2C, 0x69, 0xAA, 0xE0]
 };
 
+export var EFI_GLOBAL_VARIABLE_GUID: EfiGuid = {
+  data1: 0x8BE4DF61, data2: 0x93CA, data3: 0x11D2,
+  data4: [0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C]
+};
+
 export var efi_image: uint64 = 0;
 export var efi_system: EfiSystemTable* = (EfiSystemTable*)0;
-var efi_text: uint16[130];
+export var efi_boot: EfiBootServices* = (EfiBootServices*)0;
+export var efi_runtime: EfiRuntimeServices* = (EfiRuntimeServices*)0;
+export var efi_status: uint64 = 0;
+export var efi_console_sink: fn(uint8*, int64) -> void = (fn(uint8*, int64) -> void)0;
+var efi_text: uint16[260];
 
 export fn efi_init(image: uint64, system: EfiSystemTable*) {
   efi_image = image;
   efi_system = system;
-  if (system.boot_services != (EfiBootServices*)0) {
-    system.boot_services.set_watchdog_timer(0, 0, 0, (uint16*)0);
+  efi_boot = system.boot_services;
+  efi_runtime = system.runtime_services;
+  efi_status = EFI_SUCCESS;
+  if (efi_boot != 0) {
+    efi_boot.set_watchdog_timer(0, 0, 0, (uint16*)0);
   }
 }
 
@@ -291,70 +496,274 @@ export fn efi_failed(status: uint64) -> bool {
   return (status & EFI_ERROR_BIT) != 0;
 }
 
-fn efi_flush(n: int64) {
+export fn efi_in_boot_services() -> bool {
+  return efi_boot != 0;
+}
+
+export fn efi_status_name(status: uint64) -> string {
+  if (status == EFI_SUCCESS) { return "success"; }
+  if (!efi_failed(status)) {
+    return switch (status) {
+      case 1: "unknown glyph",
+      case 2: "delete failure",
+      case 3: "write failure",
+      case 4: "buffer too small",
+      case 5: "stale data",
+      case 6: "file system",
+      case 7: "reset required",
+      default: "warning",
+    };
+  }
+  var code: uint64 = status & 0xFF;
+  return switch (code) {
+    case 1: "load error",
+    case 2: "invalid parameter",
+    case 3: "unsupported",
+    case 4: "bad buffer size",
+    case 5: "buffer too small",
+    case 6: "not ready",
+    case 7: "device error",
+    case 8: "write protected",
+    case 9: "out of resources",
+    case 10: "volume corrupted",
+    case 11: "volume full",
+    case 12: "no media",
+    case 13: "media changed",
+    case 14: "not found",
+    case 15: "access denied",
+    case 16: "no response",
+    case 17: "no mapping",
+    case 18: "timeout",
+    case 19: "not started",
+    case 20: "already started",
+    case 21: "aborted",
+    case 22: "ICMP error",
+    case 23: "TFTP error",
+    case 24: "protocol error",
+    case 25: "incompatible version",
+    case 26: "security violation",
+    case 27: "CRC error",
+    case 28: "end of media",
+    case 31: "end of file",
+    case 32: "invalid language",
+    case 33: "compromised data",
+    case 34: "IP address conflict",
+    case 35: "HTTP error",
+    default: "error",
+  };
+}
+
+export fn efi_memory_type_name(kind: uint32) -> string {
+  return switch (kind) {
+    case 0: "reserved",
+    case 1: "loader code",
+    case 2: "loader data",
+    case 3: "boot services code",
+    case 4: "boot services data",
+    case 5: "runtime services code",
+    case 6: "runtime services data",
+    case 7: "conventional",
+    case 8: "unusable",
+    case 9: "ACPI reclaim",
+    case 10: "ACPI NVS",
+    case 11: "memory mapped I/O",
+    case 12: "memory mapped I/O ports",
+    case 13: "PAL code",
+    case 14: "persistent",
+    case 15: "unaccepted",
+    default: "vendor",
+  };
+}
+
+export fn efi_wide_length(text: uint16*) -> int64 {
+  var n: int64 = 0;
+  if (text == 0) { return 0; }
+  while (text[n] != 0) { n = n + 1; }
+  return n;
+}
+
+export fn efi_utf8_next(bytes: uint8*, length: int64, at: int64*) -> uint32 {
+  var i: int64 = *at;
+  var lead: uint32 = (uint32)bytes[i];
+  var need: int64 = 0;
+  var point: uint32 = lead;
+  if (lead >= 0xF0 && lead < 0xF8) { need = 3; point = lead & 0x07; }
+  else if (lead >= 0xE0 && lead < 0xF0) { need = 2; point = lead & 0x0F; }
+  else if (lead >= 0xC0 && lead < 0xE0) { need = 1; point = lead & 0x1F; }
+  else if (lead >= 0x80) { *at = i + 1; return 0xFFFD; }
+  if (i + need >= length) {
+    if (need > 0) { *at = length; return 0xFFFD; }
+  }
+  var k: int64 = 1;
+  while (k <= need) {
+    var next: uint32 = (uint32)bytes[i + k];
+    if ((next & 0xC0) != 0x80) { *at = i + k; return 0xFFFD; }
+    point = (point << 6) | (next & 0x3F);
+    k = k + 1;
+  }
+  *at = i + need + 1;
+  return point;
+}
+
+export fn efi_wide(text: string, out: uint16*, capacity: int64) -> int64 {
+  var n: int64 = 0;
+  var at: int64 = 0;
+  if (capacity <= 0) { return 0; }
+  while (at < text.length && n + 1 < capacity) {
+    var point: uint32 = efi_utf8_next(text.chars, text.length, &at);
+    if (point > 0xFFFF) { point = 0xFFFD; }
+    out[n] = (uint16)point;
+    n = n + 1;
+  }
+  out[n] = 0;
+  return n;
+}
+
+export fn efi_wide_path(text: string, out: uint16*, capacity: int64) -> int64 {
+  var n: int64 = efi_wide(text, out, capacity);
+  for i in 0..n {
+    if (out[i] == 47) { out[i] = 92; }
+  }
+  return n;
+}
+
+export fn efi_narrow(text: uint16*, out: uint8*, capacity: int64) -> string {
+  var result: string;
+  var n: int64 = 0;
+  var i: int64 = 0;
+  result.chars = out;
+  result.length = 0;
+  if (text == 0 || capacity <= 0) { return result; }
+  while (text[i] != 0) {
+    var c: uint32 = (uint32)text[i];
+    if (c < 0x80) {
+      if (n + 1 >= capacity) { break; }
+      out[n] = (uint8)c;
+      n = n + 1;
+    } else if (c < 0x800) {
+      if (n + 2 >= capacity) { break; }
+      out[n] = (uint8)(0xC0 | (c >> 6));
+      out[n + 1] = (uint8)(0x80 | (c & 0x3F));
+      n = n + 2;
+    } else {
+      if (n + 3 >= capacity) { break; }
+      out[n] = (uint8)(0xE0 | (c >> 12));
+      out[n + 1] = (uint8)(0x80 | ((c >> 6) & 0x3F));
+      out[n + 2] = (uint8)(0x80 | (c & 0x3F));
+      n = n + 3;
+    }
+    i = i + 1;
+  }
+  out[n] = 0;
+  result.length = n;
+  return result;
+}
+
+fn efi_text_flush(out: EfiTextOutput*, n: int64) {
   efi_text[n] = 0;
-  var out: EfiTextOutput* = efi_system.con_out;
   out.output_string(out, &efi_text[0]);
 }
 
-export fn efi_print(text: string) {
+fn efi_text_write(out: EfiTextOutput*, bytes: uint8*, length: int64) {
   var n: int64 = 0;
-  for i in 0..text.length {
-    if (n >= 126) {
-      efi_flush(n);
+  var at: int64 = 0;
+  if (out == 0) { return; }
+  while (at < length) {
+    if (n >= 254) {
+      efi_text_flush(out, n);
       n = 0;
     }
-    var c: uint8 = text[i];
-    if (c == 10) {
+    var point: uint32 = efi_utf8_next(bytes, length, &at);
+    if (point == 10) {
       efi_text[n] = 13;
       n = n + 1;
     }
-    efi_text[n] = (uint16)c;
-    n = n + 1;
+    if (point > 0xFFFF) { point = 0xFFFD; }
+    if (point != 0) {
+      efi_text[n] = (uint16)point;
+      n = n + 1;
+    }
   }
-  efi_flush(n);
+  if (n > 0) { efi_text_flush(out, n); }
+}
+
+export fn efi_write(bytes: uint8*, length: int64) {
+  if (length <= 0) { return; }
+  if (efi_console_sink != 0) {
+    efi_console_sink(bytes, length);
+    return;
+  }
+  if (efi_boot != 0) {
+    efi_text_write(efi_system.con_out, bytes, length);
+  }
+}
+
+export fn efi_write_error(bytes: uint8*, length: int64) {
+  if (length <= 0) { return; }
+  if (efi_console_sink != 0) {
+    efi_console_sink(bytes, length);
+    return;
+  }
+  if (efi_boot == 0) { return; }
+  if (efi_system.std_err != 0) {
+    efi_text_write(efi_system.std_err, bytes, length);
+    return;
+  }
+  efi_text_write(efi_system.con_out, bytes, length);
+}
+
+export fn efi_print(text: string) {
+  efi_write(text.chars, text.length);
+}
+
+export fn efi_println(text: string) {
+  var newline: uint8 = 10;
+  efi_write(text.chars, text.length);
+  efi_write(&newline, 1);
 }
 
 export fn efi_print_wide(text: uint16*) {
+  if (efi_boot == 0 || text == 0) { return; }
   var out: EfiTextOutput* = efi_system.con_out;
   out.output_string(out, text);
 }
 
 export fn efi_print_hex(value: uint64) {
-  var n: int64 = 0;
-  efi_text[0] = 48;
-  efi_text[1] = 120;
-  n = 2;
+  var text: uint8[20];
+  var n: int64 = 2;
   var shift: int64 = 60;
   var started: bool = false;
+  text[0] = 48;
+  text[1] = 120;
   while (shift >= 0) {
     var digit: uint64 = (value >> (uint64)shift) & 15;
     if (digit != 0 || started || shift == 0) {
       started = true;
       if (digit < 10) {
-        efi_text[n] = (uint16)(48 + digit);
+        text[n] = (uint8)(48 + digit);
       } else {
-        efi_text[n] = (uint16)(87 + digit);
+        text[n] = (uint8)(87 + digit);
       }
       n = n + 1;
     }
     shift = shift - 4;
   }
-  efi_flush(n);
+  efi_write(&text[0], n);
 }
 
 export fn efi_print_int(value: int64) {
-  var digits: uint16[24];
+  var digits: uint8[24];
+  var text: uint8[24];
   var count: int64 = 0;
   var n: int64 = 0;
   var magnitude: uint64 = (uint64)value;
   if (value < 0) {
-    efi_text[0] = 45;
+    text[0] = 45;
     n = 1;
     magnitude = (uint64)0 - (uint64)value;
   }
   while (true) {
-    digits[count] = (uint16)(48 + magnitude % 10);
+    digits[count] = (uint8)(48 + magnitude % 10);
     count = count + 1;
     magnitude = magnitude / 10;
     if (magnitude == 0) {
@@ -363,24 +772,146 @@ export fn efi_print_int(value: int64) {
   }
   while (count > 0) {
     count = count - 1;
-    efi_text[n] = digits[count];
+    text[n] = digits[count];
     n = n + 1;
   }
-  efi_flush(n);
+  efi_write(&text[0], n);
+}
+
+export fn efi_print_guid(guid: EfiGuid*) {
+  var hex: string = "0123456789abcdef";
+  var text: uint8[36];
+  var n: int64 = 0;
+  var shift: int64 = 28;
+  while (shift >= 0) {
+    text[n] = hex.chars[(guid.data1 >> (uint32)shift) & 15];
+    n = n + 1;
+    shift = shift - 4;
+  }
+  text[n] = 45;
+  n = n + 1;
+  shift = 12;
+  while (shift >= 0) {
+    text[n] = hex.chars[((uint32)guid.data2 >> (uint32)shift) & 15];
+    n = n + 1;
+    shift = shift - 4;
+  }
+  text[n] = 45;
+  n = n + 1;
+  shift = 12;
+  while (shift >= 0) {
+    text[n] = hex.chars[((uint32)guid.data3 >> (uint32)shift) & 15];
+    n = n + 1;
+    shift = shift - 4;
+  }
+  for i in 0..8 {
+    if (i == 0 || i == 2) {
+      text[n] = 45;
+      n = n + 1;
+    }
+    text[n] = hex.chars[((uint32)guid.data4[i] >> 4) & 15];
+    text[n + 1] = hex.chars[(uint32)guid.data4[i] & 15];
+    n = n + 2;
+  }
+  efi_write(&text[0], n);
 }
 
 export fn efi_clear_screen() {
+  if (efi_boot == 0) { return; }
   var out: EfiTextOutput* = efi_system.con_out;
   out.clear_screen(out);
 }
 
+export fn efi_set_colors(foreground: uint64, background: uint64) {
+  if (efi_boot == 0) { return; }
+  var out: EfiTextOutput* = efi_system.con_out;
+  out.set_attribute(out, (foreground & 15) | ((background & 7) << 4));
+}
+
+export fn efi_set_cursor(column: uint64, row: uint64) {
+  if (efi_boot == 0) { return; }
+  var out: EfiTextOutput* = efi_system.con_out;
+  out.set_cursor_position(out, column, row);
+}
+
+export fn efi_show_cursor(visible: bool) {
+  if (efi_boot == 0) { return; }
+  var out: EfiTextOutput* = efi_system.con_out;
+  var flag: uint8 = 0;
+  if (visible) { flag = 1; }
+  out.enable_cursor(out, flag);
+}
+
+export fn efi_console_columns() -> uint64 {
+  var columns: uint64 = 80;
+  var rows: uint64 = 25;
+  if (efi_boot == 0) { return columns; }
+  var out: EfiTextOutput* = efi_system.con_out;
+  out.query_mode(out, (uint64)out.mode.mode, &columns, &rows);
+  return columns;
+}
+
+export fn efi_console_rows() -> uint64 {
+  var columns: uint64 = 80;
+  var rows: uint64 = 25;
+  if (efi_boot == 0) { return rows; }
+  var out: EfiTextOutput* = efi_system.con_out;
+  out.query_mode(out, (uint64)out.mode.mode, &columns, &rows);
+  return rows;
+}
+
+export fn efi_console_mode_count() -> int64 {
+  if (efi_boot == 0) { return 0; }
+  return (int64)efi_system.con_out.mode.max_mode;
+}
+
+export fn efi_console_set_mode(mode: int64) -> uint64 {
+  if (efi_boot == 0) { return EFI_UNSUPPORTED; }
+  var out: EfiTextOutput* = efi_system.con_out;
+  efi_status = out.set_mode(out, (uint64)mode);
+  return efi_status;
+}
+
+export fn efi_console_largest_mode() -> uint64 {
+  if (efi_boot == 0) { return EFI_UNSUPPORTED; }
+  var out: EfiTextOutput* = efi_system.con_out;
+  var best: int64 = -1;
+  var best_cells: uint64 = 0;
+  var count: int64 = (int64)out.mode.max_mode;
+  for mode in 0..count {
+    var columns: uint64 = 0;
+    var rows: uint64 = 0;
+    if (!efi_failed(out.query_mode(out, (uint64)mode, &columns, &rows))) {
+      if (columns * rows > best_cells) {
+        best_cells = columns * rows;
+        best = mode;
+      }
+    }
+  }
+  if (best < 0) { return EFI_NOT_FOUND; }
+  if (best == (int64)out.mode.mode) { return EFI_SUCCESS; }
+  return efi_console_set_mode(best);
+}
+
+export fn efi_key_ready() -> bool {
+  if (efi_boot == 0) { return false; }
+  return efi_boot.check_event(efi_system.con_in.wait_for_key) == EFI_SUCCESS;
+}
+
+export fn efi_poll_key(key: EfiInputKey*) -> bool {
+  if (efi_boot == 0) { return false; }
+  var input: EfiTextInput* = efi_system.con_in;
+  return input.read_key_stroke(input, key) == EFI_SUCCESS;
+}
+
 export fn efi_read_key() -> EfiInputKey {
   var key: EfiInputKey = { scan_code: 0, unicode_char: 0 };
+  if (efi_boot == 0) { return key; }
   var input: EfiTextInput* = efi_system.con_in;
   var index: uint64 = 0;
   var event: uint64 = input.wait_for_key;
   while (true) {
-    efi_system.boot_services.wait_for_event(1, &event, &index);
+    efi_boot.wait_for_event(1, &event, &index);
     if (!efi_failed(input.read_key_stroke(input, &key))) {
       return key;
     }
@@ -388,56 +919,258 @@ export fn efi_read_key() -> EfiInputKey {
   return key;
 }
 
+export fn efi_flush_keys() {
+  if (efi_boot == 0) { return; }
+  var input: EfiTextInput* = efi_system.con_in;
+  input.reset(input, 0);
+}
+
 export fn efi_stall(microseconds: uint64) {
-  efi_system.boot_services.stall(microseconds);
+  if (efi_boot == 0) { return; }
+  efi_boot.stall(microseconds);
+}
+
+export fn efi_create_event(kind: uint32, tpl: uint64, notify: rawptr,
+                           context: rawptr) -> uint64 {
+  var event: uint64 = 0;
+  if (efi_boot == 0) { efi_status = EFI_UNSUPPORTED; return 0; }
+  efi_status = efi_boot.create_event(kind, tpl, notify, context, &event);
+  if (efi_failed(efi_status)) { return 0; }
+  return event;
+}
+
+export fn efi_create_timer(microseconds: uint64, periodic: bool) -> uint64 {
+  var event: uint64 = efi_create_event(EFI_EVENT_TIMER, 0, (rawptr)0, (rawptr)0);
+  if (event == 0) { return 0; }
+  var kind: uint32 = EFI_TIMER_RELATIVE;
+  if (periodic) { kind = EFI_TIMER_PERIODIC; }
+  efi_status = efi_boot.set_timer(event, kind, microseconds * 10);
+  if (efi_failed(efi_status)) {
+    efi_boot.close_event(event);
+    return 0;
+  }
+  return event;
+}
+
+export fn efi_cancel_timer(event: uint64) -> uint64 {
+  if (efi_boot == 0) { return EFI_UNSUPPORTED; }
+  efi_status = efi_boot.set_timer(event, EFI_TIMER_CANCEL, 0);
+  return efi_status;
+}
+
+export fn efi_close_event(event: uint64) {
+  if (efi_boot == 0 || event == 0) { return; }
+  efi_boot.close_event(event);
+}
+
+export fn efi_signal_event(event: uint64) -> uint64 {
+  if (efi_boot == 0) { return EFI_UNSUPPORTED; }
+  efi_status = efi_boot.signal_event(event);
+  return efi_status;
+}
+
+export fn efi_event_signaled(event: uint64) -> bool {
+  if (efi_boot == 0) { return false; }
+  return efi_boot.check_event(event) == EFI_SUCCESS;
+}
+
+export fn efi_wait_event(event: uint64) -> uint64 {
+  var index: uint64 = 0;
+  var one: uint64 = event;
+  if (efi_boot == 0) { return EFI_UNSUPPORTED; }
+  efi_status = efi_boot.wait_for_event(1, &one, &index);
+  return efi_status;
+}
+
+export fn efi_wait_any(events: uint64*, count: uint64) -> int64 {
+  var index: uint64 = 0;
+  if (efi_boot == 0) { efi_status = EFI_UNSUPPORTED; return -1; }
+  efi_status = efi_boot.wait_for_event(count, events, &index);
+  if (efi_failed(efi_status)) { return -1; }
+  return (int64)index;
+}
+
+export fn efi_wait_key(microseconds: uint64, key: EfiInputKey*) -> bool {
+  if (efi_boot == 0) { return false; }
+  var input: EfiTextInput* = efi_system.con_in;
+  var events: uint64[2];
+  var timer: uint64 = efi_create_timer(microseconds, false);
+  if (timer == 0) { return false; }
+  events[0] = input.wait_for_key;
+  events[1] = timer;
+  var got: bool = false;
+  while (true) {
+    var which: int64 = efi_wait_any(&events[0], 2);
+    if (which != 0) { break; }
+    if (input.read_key_stroke(input, key) == EFI_SUCCESS) {
+      got = true;
+      break;
+    }
+  }
+  efi_close_event(timer);
+  return got;
+}
+
+export fn efi_read_line(buffer: uint8*, capacity: int64) -> string {
+  var line: string;
+  var n: int64 = 0;
+  line.chars = buffer;
+  line.length = 0;
+  if (capacity <= 1 || efi_boot == 0) { return line; }
+  while (true) {
+    var key: EfiInputKey = efi_read_key();
+    var c: uint32 = (uint32)key.unicode_char;
+    if (c == 13 || c == 10) {
+      efi_print("\n");
+      break;
+    }
+    if (c == 8) {
+      if (n > 0) {
+        n = n - 1;
+        while (n > 0 && ((uint32)buffer[n] & 0xC0) == 0x80) { n = n - 1; }
+        efi_print("\x08 \x08");
+      }
+      continue;
+    }
+    if (c < 32) { continue; }
+    var wide: uint16[2];
+    var bytes: uint8[8];
+    wide[0] = key.unicode_char;
+    wide[1] = 0;
+    var piece: string = efi_narrow(&wide[0], &bytes[0], 8);
+    if (n + piece.length + 1 > capacity) { continue; }
+    for i in 0..piece.length {
+      buffer[n] = bytes[i];
+      n = n + 1;
+    }
+    efi_write(&bytes[0], piece.length);
+  }
+  buffer[n] = 0;
+  line.length = n;
+  return line;
+}
+
+export fn efi_raise_tpl(tpl: uint64) -> uint64 {
+  if (efi_boot == 0) { return EFI_TPL_APPLICATION; }
+  return efi_boot.raise_tpl(tpl);
+}
+
+export fn efi_restore_tpl(tpl: uint64) {
+  if (efi_boot == 0) { return; }
+  efi_boot.restore_tpl(tpl);
+}
+
+export fn efi_pages_for(bytes: uint64) -> uint64 {
+  return (bytes + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE;
+}
+
+export fn efi_allocate_pages_as(kind: uint32, pages: uint64) -> uint64 {
+  var address: uint64 = 0;
+  if (efi_boot == 0) { efi_status = EFI_UNSUPPORTED; return 0; }
+  efi_status = efi_boot.allocate_pages(EFI_ALLOCATE_ANY_PAGES, kind, pages,
+                                       &address);
+  if (efi_failed(efi_status)) {
+    return 0;
+  }
+  return address;
 }
 
 export fn efi_allocate_pages(pages: uint64) -> uint64 {
-  var address: uint64 = 0;
-  var status: uint64 = efi_system.boot_services.allocate_pages(
-      EFI_ALLOCATE_ANY_PAGES, EFI_LOADER_DATA, pages, &address);
-  if (efi_failed(status)) {
+  return efi_allocate_pages_as(EFI_LOADER_DATA, pages);
+}
+
+export fn efi_allocate_pages_at(address: uint64, pages: uint64,
+                                kind: uint32) -> bool {
+  var at: uint64 = address;
+  if (efi_boot == 0) { efi_status = EFI_UNSUPPORTED; return false; }
+  efi_status = efi_boot.allocate_pages(EFI_ALLOCATE_ADDRESS, kind, pages, &at);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_allocate_pages_below(limit: uint64, pages: uint64,
+                                   kind: uint32) -> uint64 {
+  var address: uint64 = limit - 1;
+  if (efi_boot == 0) { efi_status = EFI_UNSUPPORTED; return 0; }
+  efi_status = efi_boot.allocate_pages(EFI_ALLOCATE_MAX_ADDRESS, kind, pages,
+                                       &address);
+  if (efi_failed(efi_status)) {
     return 0;
   }
   return address;
 }
 
 export fn efi_free_pages(address: uint64, pages: uint64) {
-  efi_system.boot_services.free_pages(address, pages);
+  if (efi_boot == 0) { return; }
+  efi_boot.free_pages(address, pages);
 }
 
 export fn efi_allocate(bytes: uint64) -> uint8* {
   var buffer: rawptr = (rawptr)0;
-  var status: uint64 = efi_system.boot_services.allocate_pool(
-      EFI_LOADER_DATA, bytes, &buffer);
-  if (efi_failed(status)) {
+  if (efi_boot == 0) { efi_status = EFI_UNSUPPORTED; return (uint8*)0; }
+  efi_status = efi_boot.allocate_pool(EFI_LOADER_DATA, bytes, &buffer);
+  if (efi_failed(efi_status)) {
     return (uint8*)0;
   }
   return (uint8*)buffer;
 }
 
 export fn efi_free(buffer: uint8*) {
-  efi_system.boot_services.free_pool((rawptr)buffer);
+  if (efi_boot == 0 || buffer == 0) { return; }
+  efi_boot.free_pool((rawptr)buffer);
 }
 
-export fn efi_locate_protocol(guid: EfiGuid*) -> rawptr {
-  var found: rawptr = (rawptr)0;
-  var status: uint64 =
-      efi_system.boot_services.locate_protocol(guid, (rawptr)0, &found);
-  if (efi_failed(status)) {
-    return (rawptr)0;
+export fn efi_copy(destination: rawptr, source: rawptr, bytes: uint64) {
+  var to: uint8* = (uint8*)destination;
+  var from: uint8* = (uint8*)source;
+  var i: uint64 = 0;
+  if ((uint64)to <= (uint64)from || (uint64)to >= (uint64)from + bytes) {
+    while (i + 8 <= bytes) {
+      *((uint64*)(to + i)) = *((uint64*)(from + i));
+      i = i + 8;
+    }
+    while (i < bytes) {
+      to[i] = from[i];
+      i = i + 1;
+    }
+    return;
   }
-  return found;
+  i = bytes;
+  while (i > 0) {
+    i = i - 1;
+    to[i] = from[i];
+  }
 }
 
-export fn efi_loaded_image() -> EfiLoadedImage* {
-  var found: rawptr = (rawptr)0;
-  var status: uint64 = efi_system.boot_services.handle_protocol(
-      efi_image, &EFI_LOADED_IMAGE_GUID, &found);
-  if (efi_failed(status)) {
-    return (EfiLoadedImage*)0;
+export fn efi_fill(destination: rawptr, bytes: uint64, value: uint8) {
+  var to: uint8* = (uint8*)destination;
+  var word: uint64 = (uint64)value * 0x0101010101010101;
+  var i: uint64 = 0;
+  while (i + 8 <= bytes) {
+    *((uint64*)(to + i)) = word;
+    i = i + 8;
   }
-  return (EfiLoadedImage*)found;
+  while (i < bytes) {
+    to[i] = value;
+    i = i + 1;
+  }
+}
+
+export fn efi_crc32(data: rawptr, bytes: uint64) -> uint32 {
+  var crc: uint32 = 0xFFFFFFFF;
+  var p: uint8* = (uint8*)data;
+  var i: uint64 = 0;
+  while (i < bytes) {
+    crc = crc ^ (uint32)p[i];
+    for bit in 0..8 {
+      if ((crc & 1) != 0) {
+        crc = (crc >> 1) ^ 0xEDB88320;
+      } else {
+        crc = crc >> 1;
+      }
+    }
+    i = i + 1;
+  }
+  return crc ^ 0xFFFFFFFF;
 }
 
 export fn efi_guid_equal(a: EfiGuid*, b: EfiGuid*) -> bool {
@@ -452,6 +1185,99 @@ export fn efi_guid_equal(a: EfiGuid*, b: EfiGuid*) -> bool {
   return true;
 }
 
+export fn efi_locate_protocol(guid: EfiGuid*) -> rawptr {
+  var found: rawptr = (rawptr)0;
+  if (efi_boot == 0) { efi_status = EFI_UNSUPPORTED; return (rawptr)0; }
+  efi_status = efi_boot.locate_protocol(guid, (rawptr)0, &found);
+  if (efi_failed(efi_status)) {
+    return (rawptr)0;
+  }
+  return found;
+}
+
+export fn efi_handle_protocol(handle: uint64, guid: EfiGuid*) -> rawptr {
+  var found: rawptr = (rawptr)0;
+  if (efi_boot == 0) { efi_status = EFI_UNSUPPORTED; return (rawptr)0; }
+  efi_status = efi_boot.open_protocol(handle, guid, &found, efi_image, 0,
+                                      EFI_OPEN_GET_PROTOCOL);
+  if (efi_failed(efi_status)) {
+    return (rawptr)0;
+  }
+  return found;
+}
+
+export fn efi_handle_supports(handle: uint64, guid: EfiGuid*) -> bool {
+  var found: rawptr = (rawptr)0;
+  if (efi_boot == 0) { return false; }
+  return !efi_failed(efi_boot.open_protocol(handle, guid, &found, efi_image, 0,
+                                            EFI_OPEN_TEST_PROTOCOL));
+}
+
+export fn efi_locate_handles(guid: EfiGuid*, count: uint64*) -> uint64* {
+  var handles: uint64* = (uint64*)0;
+  *count = 0;
+  if (efi_boot == 0) { efi_status = EFI_UNSUPPORTED; return handles; }
+  if (guid == 0) {
+    efi_status = efi_boot.locate_handle_buffer(EFI_ALL_HANDLES, guid,
+                                               (rawptr)0, count, &handles);
+  } else {
+    efi_status = efi_boot.locate_handle_buffer(EFI_BY_PROTOCOL, guid,
+                                               (rawptr)0, count, &handles);
+  }
+  if (efi_failed(efi_status)) {
+    *count = 0;
+    return (uint64*)0;
+  }
+  return handles;
+}
+
+export fn efi_handle_protocols(handle: uint64, count: uint64*) -> EfiGuid** {
+  var guids: EfiGuid** = (EfiGuid**)0;
+  *count = 0;
+  if (efi_boot == 0) { efi_status = EFI_UNSUPPORTED; return guids; }
+  efi_status = efi_boot.protocols_per_handle(handle, &guids, count);
+  if (efi_failed(efi_status)) {
+    *count = 0;
+    return (EfiGuid**)0;
+  }
+  return guids;
+}
+
+export fn efi_install_protocol(handle: uint64*, guid: EfiGuid*,
+                               interface: rawptr) -> uint64 {
+  if (efi_boot == 0) { return EFI_UNSUPPORTED; }
+  efi_status = efi_boot.install_protocol_interface(handle, guid, 0, interface);
+  return efi_status;
+}
+
+export fn efi_uninstall_protocol(handle: uint64, guid: EfiGuid*,
+                                 interface: rawptr) -> uint64 {
+  if (efi_boot == 0) { return EFI_UNSUPPORTED; }
+  efi_status = efi_boot.uninstall_protocol_interface(handle, guid, interface);
+  return efi_status;
+}
+
+export fn efi_connect_all() {
+  var count: uint64 = 0;
+  var handles: uint64* = efi_locate_handles((EfiGuid*)0, &count);
+  var i: uint64 = 0;
+  while (i < count) {
+    efi_boot.connect_controller(handles[i], (uint64*)0, (rawptr)0, 1);
+    i = i + 1;
+  }
+  efi_free((uint8*)handles);
+}
+
+export fn efi_loaded_image() -> EfiLoadedImage* {
+  return (EfiLoadedImage*)efi_handle_protocol(efi_image, &EFI_LOADED_IMAGE_GUID);
+}
+
+export fn efi_boot_device() -> uint64 {
+  var image: EfiLoadedImage* = efi_loaded_image();
+  if (image == 0) { return 0; }
+  return image.device_handle;
+}
+
 export fn efi_configuration_table(guid: EfiGuid*) -> rawptr {
   var tables: EfiConfigurationTable* = efi_system.configuration_table;
   var i: uint64 = 0;
@@ -464,23 +1290,63 @@ export fn efi_configuration_table(guid: EfiGuid*) -> rawptr {
   return (rawptr)0;
 }
 
+export fn efi_install_configuration_table(guid: EfiGuid*,
+                                          table: rawptr) -> uint64 {
+  if (efi_boot == 0) { return EFI_UNSUPPORTED; }
+  efi_status = efi_boot.install_configuration_table(guid, table);
+  return efi_status;
+}
+
+export fn efi_firmware_vendor(out: uint8*, capacity: int64) -> string {
+  return efi_narrow(efi_system.firmware_vendor, out, capacity);
+}
+
+export fn efi_firmware_revision() -> uint32 {
+  return efi_system.firmware_revision;
+}
+
+export fn efi_specification_major() -> uint32 {
+  return efi_system.hdr.revision >> 16;
+}
+
+export fn efi_specification_minor() -> uint32 {
+  return (efi_system.hdr.revision & 0xFFFF) / 10;
+}
+
 export fn efi_framebuffer() -> EfiFramebuffer {
   var result: EfiFramebuffer = {
-    base: 0, size: 0, width: 0, height: 0, stride: 0, format: 0
+    base: 0, size: 0, width: 0, height: 0, stride: 0, format: 0,
+    red_mask: 0, green_mask: 0, blue_mask: 0
   };
   var gop: EfiGraphicsOutput* =
       (EfiGraphicsOutput*)efi_locate_protocol(&EFI_GRAPHICS_OUTPUT_GUID);
-  if (gop == (EfiGraphicsOutput*)0) {
+  if (gop == 0) {
     return result;
   }
   var mode: EfiGraphicsMode* = gop.mode;
   var info: EfiGraphicsModeInfo* = mode.info;
-  result.base = mode.frame_buffer_base;
-  result.size = mode.frame_buffer_size;
   result.width = info.horizontal_resolution;
   result.height = info.vertical_resolution;
   result.stride = info.pixels_per_scan_line;
   result.format = info.pixel_format;
+  if (info.pixel_format == EFI_PIXEL_BLT_ONLY) {
+    return result;
+  }
+  result.base = mode.frame_buffer_base;
+  result.size = mode.frame_buffer_size;
+  if (info.pixel_format == EFI_PIXEL_RGB) {
+    result.red_mask = 0x000000FF;
+    result.green_mask = 0x0000FF00;
+    result.blue_mask = 0x00FF0000;
+  } else if (info.pixel_format == EFI_PIXEL_BGR) {
+    result.red_mask = 0x00FF0000;
+    result.green_mask = 0x0000FF00;
+    result.blue_mask = 0x000000FF;
+  } else {
+    result.red_mask = info.red_mask;
+    result.green_mask = info.green_mask;
+    result.blue_mask = info.blue_mask;
+  }
   return result;
 }
 
@@ -489,17 +1355,19 @@ export fn efi_memory_map(map: EfiMemoryMap*) -> uint64 {
   var key: uint64 = 0;
   var descriptor_size: uint64 = 0;
   var version: uint32 = 0;
-  var status: uint64 = efi_system.boot_services.get_memory_map(
+  if (efi_boot == 0) { return EFI_UNSUPPORTED; }
+  var status: uint64 = efi_boot.get_memory_map(
       &size, (uint8*)0, &key, &descriptor_size, &version);
   if (status != EFI_BUFFER_TOO_SMALL) {
     return status;
   }
-  size = size + 8 * descriptor_size;
+  size = size + 16 * descriptor_size;
+  var capacity: uint64 = size;
   var buffer: uint8* = efi_allocate(size);
-  if (buffer == (uint8*)0) {
-    return EFI_BUFFER_TOO_SMALL;
+  if (buffer == 0) {
+    return EFI_OUT_OF_RESOURCES;
   }
-  status = efi_system.boot_services.get_memory_map(
+  status = efi_boot.get_memory_map(
       &size, buffer, &key, &descriptor_size, &version);
   if (efi_failed(status)) {
     efi_free(buffer);
@@ -511,7 +1379,15 @@ export fn efi_memory_map(map: EfiMemoryMap*) -> uint64 {
   map.descriptor_size = descriptor_size;
   map.descriptor_version = version;
   map.count = size / descriptor_size;
+  map.capacity = capacity;
   return EFI_SUCCESS;
+}
+
+export fn efi_memory_map_free(map: EfiMemoryMap*) {
+  efi_free(map.buffer);
+  map.buffer = (uint8*)0;
+  map.count = 0;
+  map.size = 0;
 }
 
 export fn efi_memory_descriptor(map: EfiMemoryMap*,
@@ -519,34 +1395,175 @@ export fn efi_memory_descriptor(map: EfiMemoryMap*,
   return (EfiMemoryDescriptor*)(map.buffer + index * map.descriptor_size);
 }
 
+export fn efi_memory_usable_after_exit(kind: uint32) -> bool {
+  return kind == EFI_CONVENTIONAL_MEMORY || kind == EFI_BOOT_SERVICES_CODE ||
+         kind == EFI_BOOT_SERVICES_DATA || kind == EFI_LOADER_CODE ||
+         kind == EFI_LOADER_DATA;
+}
+
+export fn efi_memory_totals(map: EfiMemoryMap*) -> EfiMemoryTotals {
+  var totals: EfiMemoryTotals = {
+    usable_pages: 0, loader_pages: 0, boot_services_pages: 0,
+    runtime_pages: 0, acpi_pages: 0, reserved_pages: 0, device_pages: 0,
+    highest_address: 0
+  };
+  var i: uint64 = 0;
+  while (i < map.count) {
+    var d: EfiMemoryDescriptor* = efi_memory_descriptor(map, i);
+    var pages: uint64 = d.number_of_pages;
+    var end: uint64 = d.physical_start + pages * EFI_PAGE_SIZE;
+    if (d.kind == EFI_CONVENTIONAL_MEMORY) {
+      totals.usable_pages = totals.usable_pages + pages;
+    } else if (d.kind == EFI_LOADER_CODE || d.kind == EFI_LOADER_DATA) {
+      totals.loader_pages = totals.loader_pages + pages;
+    } else if (d.kind == EFI_BOOT_SERVICES_CODE ||
+               d.kind == EFI_BOOT_SERVICES_DATA) {
+      totals.boot_services_pages = totals.boot_services_pages + pages;
+    } else if (d.kind == EFI_RUNTIME_SERVICES_CODE ||
+               d.kind == EFI_RUNTIME_SERVICES_DATA) {
+      totals.runtime_pages = totals.runtime_pages + pages;
+    } else if (d.kind == EFI_ACPI_RECLAIM_MEMORY ||
+               d.kind == EFI_ACPI_MEMORY_NVS) {
+      totals.acpi_pages = totals.acpi_pages + pages;
+    } else if (d.kind == EFI_MEMORY_MAPPED_IO ||
+               d.kind == EFI_MEMORY_MAPPED_IO_PORT_SPACE) {
+      totals.device_pages = totals.device_pages + pages;
+    } else {
+      totals.reserved_pages = totals.reserved_pages + pages;
+    }
+    if (d.kind != EFI_MEMORY_MAPPED_IO &&
+        d.kind != EFI_MEMORY_MAPPED_IO_PORT_SPACE &&
+        d.kind != EFI_RESERVED_MEMORY && end > totals.highest_address) {
+      totals.highest_address = end;
+    }
+    i = i + 1;
+  }
+  return totals;
+}
+
 export fn efi_exit_boot_services(map: EfiMemoryMap*) -> uint64 {
+  if (efi_boot == 0) { return EFI_UNSUPPORTED; }
   var status: uint64 = efi_memory_map(map);
   if (efi_failed(status)) {
     return status;
   }
-  status = efi_system.boot_services.exit_boot_services(efi_image, map.key);
-  if (!efi_failed(status)) {
-    return status;
+  var boot: EfiBootServices* = efi_boot;
+  var attempt: int64 = 0;
+  while (true) {
+    status = boot.exit_boot_services(efi_image, map.key);
+    if (!efi_failed(status)) {
+      break;
+    }
+    attempt = attempt + 1;
+    if (attempt > 4) {
+      return status;
+    }
+    var size: uint64 = map.capacity;
+    var key: uint64 = 0;
+    var descriptor_size: uint64 = 0;
+    var version: uint32 = 0;
+    status = boot.get_memory_map(&size, map.buffer, &key, &descriptor_size,
+                                 &version);
+    if (efi_failed(status)) {
+      return status;
+    }
+    map.size = size;
+    map.key = key;
+    map.descriptor_size = descriptor_size;
+    map.descriptor_version = version;
+    map.count = size / descriptor_size;
   }
-  var size: uint64 = map.size + 8 * map.descriptor_size;
-  var key: uint64 = 0;
-  var descriptor_size: uint64 = 0;
-  var version: uint32 = 0;
-  status = efi_system.boot_services.get_memory_map(
-      &size, map.buffer, &key, &descriptor_size, &version);
-  if (efi_failed(status)) {
-    return status;
+  efi_boot = (EfiBootServices*)0;
+  return EFI_SUCCESS;
+}
+
+export fn efi_set_virtual_address_map(map: EfiMemoryMap*) -> uint64 {
+  efi_status = efi_runtime.set_virtual_address_map(
+      map.size, map.descriptor_size, map.descriptor_version,
+      (EfiMemoryDescriptor*)map.buffer);
+  return efi_status;
+}
+
+export fn efi_get_time(time: EfiTime*) -> uint64 {
+  efi_status = efi_runtime.get_time(time, (EfiTimeCapabilities*)0);
+  return efi_status;
+}
+
+export fn efi_set_time(time: EfiTime*) -> uint64 {
+  efi_status = efi_runtime.set_time(time);
+  return efi_status;
+}
+
+export fn efi_days_from_civil(year: int64, month: int64, day: int64) -> int64 {
+  var y: int64 = year;
+  if (month <= 2) { y = y - 1; }
+  var era: int64 = y / 400;
+  if (y < 0) { era = (y - 399) / 400; }
+  var yoe: int64 = y - era * 400;
+  var shifted: int64 = month + 9;
+  if (month > 2) { shifted = month - 3; }
+  var doy: int64 = (153 * shifted + 2) / 5 + day - 1;
+  var doe: int64 = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + doe - 719468;
+}
+
+export fn efi_time_to_unix(time: EfiTime*) -> int64 {
+  var days: int64 = efi_days_from_civil((int64)time.year, (int64)time.month,
+                                        (int64)time.day);
+  var seconds: int64 = days * 86400 + (int64)time.hour * 3600 +
+                       (int64)time.minute * 60 + (int64)time.second;
+  var zone: int64 = (int64)time.time_zone;
+  if (zone != 2047) {
+    seconds = seconds + zone * 60;
   }
-  map.size = size;
-  map.key = key;
-  map.count = size / descriptor_size;
-  return efi_system.boot_services.exit_boot_services(efi_image, key);
+  return seconds;
+}
+
+export fn efi_unix_time() -> int64 {
+  var time: EfiTime;
+  if (efi_failed(efi_get_time(&time))) { return 0; }
+  return efi_time_to_unix(&time);
+}
+
+export fn efi_monotonic_count() -> uint64 {
+  var count: uint64 = 0;
+  if (efi_boot == 0) { return 0; }
+  efi_boot.get_next_monotonic_count(&count);
+  return count;
+}
+
+export fn efi_set_watchdog(seconds: uint64) -> uint64 {
+  if (efi_boot == 0) { return EFI_UNSUPPORTED; }
+  efi_status = efi_boot.set_watchdog_timer(seconds, 0x10000, 0, (uint16*)0);
+  return efi_status;
+}
+
+export fn efi_exit(status: uint64) {
+  if (efi_boot != 0) {
+    efi_boot.exit(efi_image, status, 0, (uint16*)0);
+  }
+  while (true) {}
 }
 
 export fn efi_reset(kind: uint32) {
-  efi_system.runtime_services.reset_system(kind, EFI_SUCCESS, 0, (rawptr)0);
+  efi_runtime.reset_system(kind, EFI_SUCCESS, 0, (rawptr)0);
+  while (true) {}
 }
 
 export fn efi_shutdown() {
   efi_reset(EFI_RESET_SHUTDOWN);
+}
+
+export fn efi_reboot() {
+  efi_reset(EFI_RESET_COLD);
+}
+
+export fn efi_panic(message: string) {
+  efi_print("\npanic: ");
+  efi_print(message);
+  efi_print("\n");
+  if (efi_boot != 0) {
+    efi_boot.exit(efi_image, EFI_ABORTED, 0, (uint16*)0);
+  }
+  while (true) {}
 }

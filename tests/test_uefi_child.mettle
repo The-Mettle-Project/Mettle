@@ -1,0 +1,12 @@
+import "std/io";
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  print("child argc={argc}:");
+  for i in 0..argc {
+    print(" [");
+    print_cstr(argv[i]);
+    print("]");
+  }
+  println("");
+  return 7;
+}

@@ -5843,7 +5843,8 @@ static int arm64_ir_write_image(const IRProgram *prog, const char *path,
     const IRModuleSymbol *symbol =
         module_function(prog, function ? function->name : NULL);
     if (!function || function->is_kernel ||
-        (symbol && (symbol->is_extern || !symbol->has_body))) {
+        (symbol && (symbol->is_extern || !symbol->has_body) &&
+         !(flat && function->instruction_count > 0))) {
       continue;
     }
     if (function->alignment > 4) {

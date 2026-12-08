@@ -1,0 +1,195 @@
+import "std/uefi";
+import "std/mem";
+
+export const EFI_NETWORK_STOPPED: uint32 = 0;
+export const EFI_NETWORK_STARTED: uint32 = 1;
+export const EFI_NETWORK_INITIALIZED: uint32 = 2;
+
+export const EFI_RECEIVE_UNICAST: uint32 = 0x01;
+export const EFI_RECEIVE_MULTICAST: uint32 = 0x02;
+export const EFI_RECEIVE_BROADCAST: uint32 = 0x04;
+export const EFI_RECEIVE_PROMISCUOUS: uint32 = 0x08;
+
+export const EFI_ETHERTYPE_IPV4: uint16 = 0x0800;
+export const EFI_ETHERTYPE_ARP: uint16 = 0x0806;
+export const EFI_ETHERTYPE_IPV6: uint16 = 0x86DD;
+
+export struct EfiMacAddress {
+  bytes: uint8[32];
+}
+
+export struct EfiNetworkMode {
+  state: uint32;
+  hardware_address_size: uint32;
+  media_header_size: uint32;
+  max_packet_size: uint32;
+  nvram_size: uint32;
+  nvram_access_size: uint32;
+  receive_filter_mask: uint32;
+  receive_filter_setting: uint32;
+  max_multicast_filter_count: uint32;
+  multicast_filter_count: uint32;
+  multicast_filter: EfiMacAddress[16];
+  current_address: EfiMacAddress;
+  broadcast_address: EfiMacAddress;
+  permanent_address: EfiMacAddress;
+  interface_type: uint8;
+  mac_address_changeable: uint8;
+  multiple_transmit_supported: uint8;
+  media_present_supported: uint8;
+  media_present: uint8;
+}
+
+export struct EfiNetwork {
+  revision: uint64;
+  start: fn(EfiNetwork*) -> uint64;
+  stop: fn(EfiNetwork*) -> uint64;
+  initialize: fn(EfiNetwork*, uint64, uint64) -> uint64;
+  reset: fn(EfiNetwork*, uint8) -> uint64;
+  shutdown: fn(EfiNetwork*) -> uint64;
+  receive_filters: fn(EfiNetwork*, uint32, uint32, uint8, uint64, EfiMacAddress*) -> uint64;
+  station_address: fn(EfiNetwork*, uint8, EfiMacAddress*) -> uint64;
+  statistics: fn(EfiNetwork*, uint8, uint64*, rawptr) -> uint64;
+  multicast_ip_to_mac: fn(EfiNetwork*, uint8, rawptr, EfiMacAddress*) -> uint64;
+  nvdata: fn(EfiNetwork*, uint8, uint64, uint64, rawptr) -> uint64;
+  get_status: fn(EfiNetwork*, uint32*, rawptr*) -> uint64;
+  transmit: fn(EfiNetwork*, uint64, uint64, rawptr, EfiMacAddress*, EfiMacAddress*, uint16*) -> uint64;
+  receive: fn(EfiNetwork*, uint64*, uint64*, rawptr, EfiMacAddress*, EfiMacAddress*, uint16*) -> uint64;
+  wait_for_packet: uint64;
+  mode: EfiNetworkMode*;
+}
+
+export var EFI_SIMPLE_NETWORK_GUID: EfiGuid = {
+  data1: 0xA19832B9, data2: 0xAC25, data3: 0x11D3,
+  data4: [0x9A, 0x2D, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D]
+};
+
+export fn efi_network_handles(count: uint64*) -> uint64* {
+  return efi_locate_handles(&EFI_SIMPLE_NETWORK_GUID, count);
+}
+
+export fn efi_network_on(handle: uint64) -> EfiNetwork* {
+  return (EfiNetwork*)efi_handle_protocol(handle, &EFI_SIMPLE_NETWORK_GUID);
+}
+
+export fn efi_network() -> EfiNetwork* {
+  return (EfiNetwork*)efi_locate_protocol(&EFI_SIMPLE_NETWORK_GUID);
+}
+
+export fn efi_network_open(network: EfiNetwork*) -> bool {
+  if (network == 0) { efi_status = EFI_NOT_FOUND; return false; }
+  if (network.mode.state == EFI_NETWORK_STOPPED) {
+    efi_status = network.start(network);
+    if (efi_failed(efi_status)) { return false; }
+  }
+  if (network.mode.state == EFI_NETWORK_STARTED) {
+    efi_status = network.initialize(network, 0, 0);
+    if (efi_failed(efi_status)) { return false; }
+  }
+  efi_status = network.receive_filters(
+      network, EFI_RECEIVE_UNICAST | EFI_RECEIVE_BROADCAST, 0, 0, 0,
+      (EfiMacAddress*)0);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_network_close(network: EfiNetwork*) {
+  if (network == 0) { return; }
+  if (network.mode.state == EFI_NETWORK_INITIALIZED) {
+    network.shutdown(network);
+  }
+  if (network.mode.state == EFI_NETWORK_STARTED) {
+    network.stop(network);
+  }
+}
+
+export fn efi_network_address(network: EfiNetwork*, out: uint8*) -> int64 {
+  var size: int64 = (int64)network.mode.hardware_address_size;
+  if (size > 32) { size = 32; }
+  for i in 0..size {
+    out[i] = network.mode.current_address.bytes[i];
+  }
+  return size;
+}
+
+export fn efi_network_link(network: EfiNetwork*) -> bool {
+  var interrupts: uint32 = 0;
+  if (network.mode.media_present_supported == 0) { return true; }
+  network.get_status(network, &interrupts, (rawptr*)0);
+  return network.mode.media_present != 0;
+}
+
+export fn efi_network_send(network: EfiNetwork*, destination: uint8*,
+                           protocol: uint16, payload: rawptr,
+                           bytes: int64) -> bool {
+  var header: int64 = (int64)network.mode.media_header_size;
+  var size: int64 = header + bytes;
+  var frame: uint8* = (uint8*)malloc(size);
+  var target: EfiMacAddress;
+  var kind: uint16 = protocol;
+  if (frame == 0) { efi_status = EFI_OUT_OF_RESOURCES; return false; }
+  memset((rawptr)&target, 0, 32);
+  for i in 0..(int64)network.mode.hardware_address_size {
+    target.bytes[i] = destination[i];
+  }
+  memcpy((rawptr)(frame + header), payload, bytes);
+  efi_status = network.transmit(network, (uint64)header, (uint64)size,
+                                (rawptr)frame, (EfiMacAddress*)0, &target,
+                                &kind);
+  if (efi_failed(efi_status)) {
+    free((rawptr)frame);
+    return false;
+  }
+  var spins: int64 = 0;
+  while (spins < 100000) {
+    var sent: rawptr = (rawptr)0;
+    var interrupts: uint32 = 0;
+    network.get_status(network, &interrupts, &sent);
+    if (sent == (rawptr)frame) { break; }
+    spins = spins + 1;
+  }
+  free((rawptr)frame);
+  efi_status = EFI_SUCCESS;
+  return true;
+}
+
+export fn efi_network_send_raw(network: EfiNetwork*, frame: rawptr,
+                               bytes: int64) -> bool {
+  efi_status = network.transmit(network, 0, (uint64)bytes, frame,
+                                (EfiMacAddress*)0, (EfiMacAddress*)0,
+                                (uint16*)0);
+  if (efi_failed(efi_status)) { return false; }
+  var spins: int64 = 0;
+  while (spins < 100000) {
+    var sent: rawptr = (rawptr)0;
+    var interrupts: uint32 = 0;
+    network.get_status(network, &interrupts, &sent);
+    if (sent == frame) { break; }
+    spins = spins + 1;
+  }
+  return true;
+}
+
+export fn efi_network_receive(network: EfiNetwork*, frame: rawptr,
+                              capacity: int64) -> int64 {
+  var size: uint64 = (uint64)capacity;
+  var header: uint64 = 0;
+  efi_status = network.receive(network, &header, &size, frame,
+                               (EfiMacAddress*)0, (EfiMacAddress*)0,
+                               (uint16*)0);
+  if (efi_status == EFI_NOT_READY) { return 0; }
+  if (efi_failed(efi_status)) { return -1; }
+  return (int64)size;
+}
+
+export fn efi_network_wait(network: EfiNetwork*, frame: rawptr, capacity: int64,
+                           microseconds: uint64) -> int64 {
+  var waited: uint64 = 0;
+  while (true) {
+    var got: int64 = efi_network_receive(network, frame, capacity);
+    if (got != 0) { return got; }
+    if (waited >= microseconds) { return 0; }
+    efi_stall(1000);
+    waited = waited + 1000;
+  }
+  return 0;
+}

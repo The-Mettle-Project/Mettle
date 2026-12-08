@@ -1,0 +1,771 @@
+import "std/uefi";
+import "std/mem";
+
+export const EFI_BLT_VIDEO_FILL: uint32 = 0;
+export const EFI_BLT_VIDEO_TO_BUFFER: uint32 = 1;
+export const EFI_BLT_BUFFER_TO_VIDEO: uint32 = 2;
+export const EFI_BLT_VIDEO_TO_VIDEO: uint32 = 3;
+
+export struct EfiDisplayMode {
+  index: uint32;
+  width: uint32;
+  height: uint32;
+  stride: uint32;
+  format: uint32;
+}
+
+export struct EfiCanvas {
+  pixels: uint32*;
+  width: int64;
+  height: int64;
+  stride: int64;
+  red_shift: uint32;
+  green_shift: uint32;
+  blue_shift: uint32;
+  red_bits: uint32;
+  green_bits: uint32;
+  blue_bits: uint32;
+  owned: bool;
+}
+
+export struct EfiFont {
+  width: int64;
+  height: int64;
+  first: uint32;
+  count: uint32;
+  row_bytes: int64;
+  glyphs: uint8*;
+  owned: bool;
+}
+
+export struct EfiTextScreen {
+  canvas: EfiCanvas*;
+  font: EfiFont*;
+  left: int64;
+  top: int64;
+  columns: int64;
+  rows: int64;
+  column: int64;
+  row: int64;
+  foreground: uint32;
+  background: uint32;
+  pending: uint32;
+  pending_left: int32;
+}
+
+struct EfiHiiFont {
+  string_to_image: rawptr;
+  string_id_to_image: rawptr;
+  get_glyph: fn(EfiHiiFont*, uint16, rawptr, EfiHiiImage**, uint64*) -> uint64;
+  get_font_info: rawptr;
+}
+
+struct EfiHiiImage {
+  width: uint16;
+  height: uint16;
+  bitmap: uint32*;
+}
+
+export var EFI_HII_FONT_GUID: EfiGuid = {
+  data1: 0xE9CA4775, data2: 0x8657, data3: 0x47FC,
+  data4: [0x97, 0xE7, 0x7E, 0xD6, 0x5A, 0x08, 0x43, 0x24]
+};
+
+var efi_screen_target: EfiTextScreen* = (EfiTextScreen*)0;
+
+export fn efi_graphics() -> EfiGraphicsOutput* {
+  return (EfiGraphicsOutput*)efi_locate_protocol(&EFI_GRAPHICS_OUTPUT_GUID);
+}
+
+export fn efi_graphics_mode_count() -> int64 {
+  var gop: EfiGraphicsOutput* = efi_graphics();
+  if (gop == 0) { return 0; }
+  return (int64)gop.mode.max_mode;
+}
+
+export fn efi_graphics_current_mode() -> int64 {
+  var gop: EfiGraphicsOutput* = efi_graphics();
+  if (gop == 0) { return -1; }
+  return (int64)gop.mode.mode;
+}
+
+export fn efi_graphics_mode(index: int64, out: EfiDisplayMode*) -> bool {
+  var gop: EfiGraphicsOutput* = efi_graphics();
+  var size: uint64 = 0;
+  var info: EfiGraphicsModeInfo* = (EfiGraphicsModeInfo*)0;
+  if (gop == 0) { return false; }
+  efi_status = gop.query_mode(gop, (uint32)index, &size, &info);
+  if (efi_failed(efi_status) || info == 0) { return false; }
+  out.index = (uint32)index;
+  out.width = info.horizontal_resolution;
+  out.height = info.vertical_resolution;
+  out.stride = info.pixels_per_scan_line;
+  out.format = info.pixel_format;
+  efi_free((uint8*)info);
+  return true;
+}
+
+export fn efi_graphics_set_mode(index: int64) -> bool {
+  var gop: EfiGraphicsOutput* = efi_graphics();
+  if (gop == 0) { return false; }
+  efi_status = gop.set_mode(gop, (uint32)index);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_graphics_find_mode(width: uint32, height: uint32) -> int64 {
+  var count: int64 = efi_graphics_mode_count();
+  var mode: EfiDisplayMode;
+  for index in 0..count {
+    if (efi_graphics_mode(index, &mode) && mode.width == width &&
+        mode.height == height && mode.format != EFI_PIXEL_BLT_ONLY) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+export fn efi_graphics_largest_mode() -> int64 {
+  var count: int64 = efi_graphics_mode_count();
+  var mode: EfiDisplayMode;
+  var best: int64 = -1;
+  var best_area: uint64 = 0;
+  for index in 0..count {
+    if (efi_graphics_mode(index, &mode) && mode.format != EFI_PIXEL_BLT_ONLY) {
+      var area: uint64 = (uint64)mode.width * (uint64)mode.height;
+      if (area > best_area) {
+        best_area = area;
+        best = index;
+      }
+    }
+  }
+  return best;
+}
+
+export fn efi_graphics_set_resolution(width: uint32, height: uint32) -> bool {
+  var index: int64 = efi_graphics_find_mode(width, height);
+  if (index < 0) { efi_status = EFI_NOT_FOUND; return false; }
+  if (index == efi_graphics_current_mode()) { return true; }
+  return efi_graphics_set_mode(index);
+}
+
+export fn efi_blt_fill(red: uint8, green: uint8, blue: uint8, x: uint64,
+                       y: uint64, width: uint64, height: uint64) -> bool {
+  var gop: EfiGraphicsOutput* = efi_graphics();
+  var pixel: uint32 = (uint32)blue | ((uint32)green << 8) | ((uint32)red << 16);
+  if (gop == 0) { return false; }
+  efi_status = gop.blt(gop, &pixel, EFI_BLT_VIDEO_FILL, 0, 0, x, y, width,
+                       height, 0);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_blt_draw(pixels: uint32*, x: uint64, y: uint64, width: uint64,
+                       height: uint64) -> bool {
+  var gop: EfiGraphicsOutput* = efi_graphics();
+  if (gop == 0) { return false; }
+  efi_status = gop.blt(gop, pixels, EFI_BLT_BUFFER_TO_VIDEO, 0, 0, x, y, width,
+                       height, 0);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_blt_read(pixels: uint32*, x: uint64, y: uint64, width: uint64,
+                       height: uint64) -> bool {
+  var gop: EfiGraphicsOutput* = efi_graphics();
+  if (gop == 0) { return false; }
+  efi_status = gop.blt(gop, pixels, EFI_BLT_VIDEO_TO_BUFFER, x, y, 0, 0, width,
+                       height, 0);
+  return !efi_failed(efi_status);
+}
+
+fn efi_mask_shift(mask: uint32) -> uint32 {
+  var shift: uint32 = 0;
+  if (mask == 0) { return 0; }
+  while (((mask >> shift) & 1) == 0) { shift = shift + 1; }
+  return shift;
+}
+
+fn efi_mask_bits(mask: uint32) -> uint32 {
+  var bits: uint32 = 0;
+  var value: uint32 = mask;
+  while (value != 0) {
+    bits = bits + (value & 1);
+    value = value >> 1;
+  }
+  return bits;
+}
+
+export fn efi_canvas(screen: EfiFramebuffer*) -> EfiCanvas {
+  var canvas: EfiCanvas;
+  canvas.pixels = (uint32*)screen.base;
+  canvas.width = (int64)screen.width;
+  canvas.height = (int64)screen.height;
+  canvas.stride = (int64)screen.stride;
+  canvas.red_shift = efi_mask_shift(screen.red_mask);
+  canvas.green_shift = efi_mask_shift(screen.green_mask);
+  canvas.blue_shift = efi_mask_shift(screen.blue_mask);
+  canvas.red_bits = efi_mask_bits(screen.red_mask);
+  canvas.green_bits = efi_mask_bits(screen.green_mask);
+  canvas.blue_bits = efi_mask_bits(screen.blue_mask);
+  canvas.owned = false;
+  return canvas;
+}
+
+export fn efi_canvas_like(model: EfiCanvas*, width: int64,
+                          height: int64) -> EfiCanvas {
+  var canvas: EfiCanvas = *model;
+  canvas.width = width;
+  canvas.height = height;
+  canvas.stride = width;
+  canvas.pixels = (uint32*)calloc(width * height, 4);
+  canvas.owned = canvas.pixels != 0;
+  if (canvas.pixels == 0) {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+  return canvas;
+}
+
+export fn efi_canvas_free(canvas: EfiCanvas*) {
+  if (canvas.owned && canvas.pixels != 0) {
+    free((rawptr)canvas.pixels);
+  }
+  canvas.pixels = (uint32*)0;
+  canvas.owned = false;
+}
+
+export fn efi_color(canvas: EfiCanvas*, red: uint8, green: uint8,
+                    blue: uint8) -> uint32 {
+  var r: uint32 = (uint32)red >> (8 - canvas.red_bits);
+  var g: uint32 = (uint32)green >> (8 - canvas.green_bits);
+  var b: uint32 = (uint32)blue >> (8 - canvas.blue_bits);
+  if (canvas.red_bits > 8) { r = (uint32)red << (canvas.red_bits - 8); }
+  if (canvas.green_bits > 8) { g = (uint32)green << (canvas.green_bits - 8); }
+  if (canvas.blue_bits > 8) { b = (uint32)blue << (canvas.blue_bits - 8); }
+  return (r << canvas.red_shift) | (g << canvas.green_shift) |
+         (b << canvas.blue_shift);
+}
+
+export fn efi_pixel(canvas: EfiCanvas*, x: int64, y: int64, color: uint32) {
+  if (x < 0 || y < 0 || x >= canvas.width || y >= canvas.height) { return; }
+  canvas.pixels[y * canvas.stride + x] = color;
+}
+
+export fn efi_pixel_at(canvas: EfiCanvas*, x: int64, y: int64) -> uint32 {
+  if (x < 0 || y < 0 || x >= canvas.width || y >= canvas.height) { return 0; }
+  return canvas.pixels[y * canvas.stride + x];
+}
+
+export fn efi_fill_rect(canvas: EfiCanvas*, x: int64, y: int64, width: int64,
+                        height: int64, color: uint32) {
+  var x0: int64 = x;
+  var y0: int64 = y;
+  var x1: int64 = x + width;
+  var y1: int64 = y + height;
+  if (x0 < 0) { x0 = 0; }
+  if (y0 < 0) { y0 = 0; }
+  if (x1 > canvas.width) { x1 = canvas.width; }
+  if (y1 > canvas.height) { y1 = canvas.height; }
+  if (x0 >= x1 || y0 >= y1) { return; }
+  var wide: uint64 = (uint64)color | ((uint64)color << 32);
+  var row: int64 = y0;
+  while (row < y1) {
+    var line: uint32* = canvas.pixels + row * canvas.stride;
+    var column: int64 = x0;
+    if ((column & 1) != 0 && column < x1) {
+      line[column] = color;
+      column = column + 1;
+    }
+    while (column + 2 <= x1) {
+      *((uint64*)(line + column)) = wide;
+      column = column + 2;
+    }
+    if (column < x1) {
+      line[column] = color;
+    }
+    row = row + 1;
+  }
+}
+
+export fn efi_clear(canvas: EfiCanvas*, color: uint32) {
+  efi_fill_rect(canvas, 0, 0, canvas.width, canvas.height, color);
+}
+
+export fn efi_rect(canvas: EfiCanvas*, x: int64, y: int64, width: int64,
+                   height: int64, color: uint32) {
+  efi_fill_rect(canvas, x, y, width, 1, color);
+  efi_fill_rect(canvas, x, y + height - 1, width, 1, color);
+  efi_fill_rect(canvas, x, y, 1, height, color);
+  efi_fill_rect(canvas, x + width - 1, y, 1, height, color);
+}
+
+export fn efi_line(canvas: EfiCanvas*, x0: int64, y0: int64, x1: int64,
+                   y1: int64, color: uint32) {
+  var x: int64 = x0;
+  var y: int64 = y0;
+  var dx: int64 = x1 - x0;
+  var dy: int64 = y1 - y0;
+  var sx: int64 = 1;
+  var sy: int64 = 1;
+  if (dx < 0) { dx = -dx; sx = -1; }
+  if (dy < 0) { dy = -dy; sy = -1; }
+  var error: int64 = dx - dy;
+  while (true) {
+    efi_pixel(canvas, x, y, color);
+    if (x == x1 && y == y1) { break; }
+    var twice: int64 = error * 2;
+    if (twice > -dy) {
+      error = error - dy;
+      x = x + sx;
+    }
+    if (twice < dx) {
+      error = error + dx;
+      y = y + sy;
+    }
+  }
+}
+
+export fn efi_blit(target: EfiCanvas*, source: EfiCanvas*, x: int64, y: int64) {
+  var sx: int64 = 0;
+  var sy: int64 = 0;
+  var width: int64 = source.width;
+  var height: int64 = source.height;
+  var tx: int64 = x;
+  var ty: int64 = y;
+  if (tx < 0) { sx = -tx; width = width + tx; tx = 0; }
+  if (ty < 0) { sy = -ty; height = height + ty; ty = 0; }
+  if (tx + width > target.width) { width = target.width - tx; }
+  if (ty + height > target.height) { height = target.height - ty; }
+  if (width <= 0 || height <= 0) { return; }
+  for row in 0..height {
+    memmove((rawptr)(target.pixels + (ty + row) * target.stride + tx),
+            (rawptr)(source.pixels + (sy + row) * source.stride + sx),
+            width * 4);
+  }
+}
+
+export fn efi_scroll(canvas: EfiCanvas*, x: int64, y: int64, width: int64,
+                     height: int64, lines: int64, fill: uint32) {
+  if (lines <= 0) { return; }
+  if (lines >= height) {
+    efi_fill_rect(canvas, x, y, width, height, fill);
+    return;
+  }
+  var row: int64 = 0;
+  while (row < height - lines) {
+    memmove((rawptr)(canvas.pixels + (y + row) * canvas.stride + x),
+            (rawptr)(canvas.pixels + (y + row + lines) * canvas.stride + x),
+            width * 4);
+    row = row + 1;
+  }
+  efi_fill_rect(canvas, x, y + height - lines, width, lines, fill);
+}
+
+export fn efi_font_from_firmware() -> EfiFont {
+  var font: EfiFont;
+  var hii: EfiHiiFont* = (EfiHiiFont*)efi_locate_protocol(&EFI_HII_FONT_GUID);
+  font.width = 0;
+  font.height = 0;
+  font.first = 32;
+  font.count = 0;
+  font.row_bytes = 0;
+  font.glyphs = (uint8*)0;
+  font.owned = false;
+  if (hii == 0) { return font; }
+  var probe: EfiHiiImage* = (EfiHiiImage*)0;
+  efi_status = hii.get_glyph(hii, 77, (rawptr)0, &probe, (uint64*)0);
+  if (efi_failed(efi_status) || probe == 0) { return font; }
+  font.width = (int64)probe.width;
+  font.height = (int64)probe.height;
+  efi_free((uint8*)probe.bitmap);
+  efi_free((uint8*)probe);
+  font.row_bytes = (font.width + 7) / 8;
+  font.count = 95;
+  var glyph_bytes: int64 = font.row_bytes * font.height;
+  font.glyphs = (uint8*)calloc((int64)font.count, glyph_bytes);
+  if (font.glyphs == 0) {
+    font.count = 0;
+    efi_status = EFI_OUT_OF_RESOURCES;
+    return font;
+  }
+  font.owned = true;
+  for index in 0..95 {
+    var image: EfiHiiImage* = (EfiHiiImage*)0;
+    var status: uint64 = hii.get_glyph(hii, (uint16)(32 + index), (rawptr)0,
+                                       &image, (uint64*)0);
+    if (efi_failed(status) || image == 0) { continue; }
+    var glyph: uint8* = font.glyphs + index * glyph_bytes;
+    var rows: int64 = (int64)image.height;
+    var columns: int64 = (int64)image.width;
+    if (rows > font.height) { rows = font.height; }
+    if (columns > font.width) { columns = font.width; }
+    for row in 0..rows {
+      for column in 0..columns {
+        var pixel: uint32 = image.bitmap[row * (int64)image.width + column];
+        if ((pixel & 0x00808080) != 0) {
+          glyph[row * font.row_bytes + column / 8] =
+              glyph[row * font.row_bytes + column / 8] |
+              (uint8)(0x80 >> (uint32)(column & 7));
+        }
+      }
+    }
+    efi_free((uint8*)image.bitmap);
+    efi_free((uint8*)image);
+  }
+  efi_status = EFI_SUCCESS;
+  return font;
+}
+
+export fn efi_font_from_psf(data: uint8*, length: int64) -> EfiFont {
+  var font: EfiFont;
+  font.width = 0;
+  font.height = 0;
+  font.first = 0;
+  font.count = 0;
+  font.row_bytes = 0;
+  font.glyphs = (uint8*)0;
+  font.owned = false;
+  if (data == 0 || length < 4) { return font; }
+  if (data[0] == 0x36 && data[1] == 0x04) {
+    var count: uint32 = 256;
+    if ((data[2] & 1) != 0) { count = 512; }
+    var height: int64 = (int64)data[3];
+    if (4 + (int64)count * height > length) { return font; }
+    font.width = 8;
+    font.height = height;
+    font.count = count;
+    font.row_bytes = 1;
+    font.glyphs = data + 4;
+    return font;
+  }
+  if (length >= 32 && data[0] == 0x72 && data[1] == 0xB5 && data[2] == 0x4A &&
+      data[3] == 0x86) {
+    var header: uint32* = (uint32*)data;
+    var header_size: int64 = (int64)header[2];
+    var glyph_count: int64 = (int64)header[4];
+    var glyph_size: int64 = (int64)header[5];
+    var glyph_height: int64 = (int64)header[6];
+    var glyph_width: int64 = (int64)header[7];
+    if (header_size + glyph_count * glyph_size > length || glyph_width <= 0 ||
+        glyph_height <= 0) {
+      return font;
+    }
+    font.width = glyph_width;
+    font.height = glyph_height;
+    font.count = (uint32)glyph_count;
+    font.row_bytes = (glyph_width + 7) / 8;
+    font.glyphs = data + header_size;
+    if (font.row_bytes * glyph_height > glyph_size) {
+      font.count = 0;
+      font.glyphs = (uint8*)0;
+    }
+    return font;
+  }
+  return font;
+}
+
+export fn efi_font_ready(font: EfiFont*) -> bool {
+  return font.glyphs != 0 && font.count != 0;
+}
+
+export fn efi_font_free(font: EfiFont*) {
+  if (font.owned && font.glyphs != 0) {
+    free((rawptr)font.glyphs);
+  }
+  font.glyphs = (uint8*)0;
+  font.count = 0;
+  font.owned = false;
+}
+
+export fn efi_draw_glyph(canvas: EfiCanvas*, font: EfiFont*, x: int64, y: int64,
+                         point: uint32, foreground: uint32, background: uint32,
+                         opaque: bool) {
+  var index: uint32 = point - font.first;
+  var fallback: uint32 = 63;
+  if (point < font.first || index >= font.count) {
+    if (fallback < font.first || fallback - font.first >= font.count) { return; }
+    index = fallback - font.first;
+  }
+  var glyph: uint8* = font.glyphs + (int64)index * font.row_bytes * font.height;
+  var inside: bool = x >= 0 && y >= 0 && x + font.width <= canvas.width &&
+                     y + font.height <= canvas.height;
+  for row in 0..font.height {
+    var bits: uint8* = glyph + row * font.row_bytes;
+    if (inside) {
+      var line: uint32* = canvas.pixels + (y + row) * canvas.stride + x;
+      for column in 0..font.width {
+        if ((bits[column / 8] & (uint8)(0x80 >> (uint32)(column & 7))) != 0) {
+          line[column] = foreground;
+        } else if (opaque) {
+          line[column] = background;
+        }
+      }
+    } else {
+      for column in 0..font.width {
+        if ((bits[column / 8] & (uint8)(0x80 >> (uint32)(column & 7))) != 0) {
+          efi_pixel(canvas, x + column, y + row, foreground);
+        } else if (opaque) {
+          efi_pixel(canvas, x + column, y + row, background);
+        }
+      }
+    }
+  }
+}
+
+export fn efi_draw_text(canvas: EfiCanvas*, font: EfiFont*, x: int64, y: int64,
+                        text: string, color: uint32) -> int64 {
+  var at: int64 = 0;
+  var pen: int64 = x;
+  while (at < text.length) {
+    var point: uint32 = efi_utf8_next(text.chars, text.length, &at);
+    efi_draw_glyph(canvas, font, pen, y, point, color, 0, false);
+    pen = pen + font.width;
+  }
+  return pen;
+}
+
+export fn efi_text_width(font: EfiFont*, text: string) -> int64 {
+  var at: int64 = 0;
+  var count: int64 = 0;
+  while (at < text.length) {
+    efi_utf8_next(text.chars, text.length, &at);
+    count = count + 1;
+  }
+  return count * font.width;
+}
+
+export fn efi_text_screen(canvas: EfiCanvas*, font: EfiFont*) -> EfiTextScreen {
+  var screen: EfiTextScreen;
+  screen.canvas = canvas;
+  screen.font = font;
+  screen.left = 0;
+  screen.top = 0;
+  screen.columns = 0;
+  screen.rows = 0;
+  if (font.width > 0 && font.height > 0) {
+    screen.columns = canvas.width / font.width;
+    screen.rows = canvas.height / font.height;
+  }
+  screen.column = 0;
+  screen.row = 0;
+  screen.foreground = efi_color(canvas, 200, 200, 200);
+  screen.background = efi_color(canvas, 0, 0, 0);
+  screen.pending = 0;
+  screen.pending_left = 0;
+  return screen;
+}
+
+export fn efi_text_screen_in(canvas: EfiCanvas*, font: EfiFont*, x: int64,
+                             y: int64, width: int64,
+                             height: int64) -> EfiTextScreen {
+  var screen: EfiTextScreen = efi_text_screen(canvas, font);
+  screen.left = x;
+  screen.top = y;
+  if (font.width > 0 && font.height > 0) {
+    screen.columns = width / font.width;
+    screen.rows = height / font.height;
+  }
+  return screen;
+}
+
+export fn efi_screen_clear(screen: EfiTextScreen*) {
+  efi_fill_rect(screen.canvas, screen.left, screen.top,
+                screen.columns * screen.font.width,
+                screen.rows * screen.font.height, screen.background);
+  screen.column = 0;
+  screen.row = 0;
+}
+
+export fn efi_screen_colors(screen: EfiTextScreen*, foreground: uint32,
+                            background: uint32) {
+  screen.foreground = foreground;
+  screen.background = background;
+}
+
+export fn efi_screen_move(screen: EfiTextScreen*, column: int64, row: int64) {
+  if (column >= 0 && column < screen.columns) { screen.column = column; }
+  if (row >= 0 && row < screen.rows) { screen.row = row; }
+}
+
+fn efi_screen_line_feed(screen: EfiTextScreen*) {
+  screen.row = screen.row + 1;
+  if (screen.row < screen.rows) { return; }
+  screen.row = screen.rows - 1;
+  efi_scroll(screen.canvas, screen.left, screen.top,
+             screen.columns * screen.font.width,
+             screen.rows * screen.font.height, screen.font.height,
+             screen.background);
+}
+
+export fn efi_screen_put(screen: EfiTextScreen*, point: uint32) {
+  if (screen.columns <= 0 || screen.rows <= 0) { return; }
+  if (point == 10) {
+    screen.column = 0;
+    efi_screen_line_feed(screen);
+    return;
+  }
+  if (point == 13) {
+    screen.column = 0;
+    return;
+  }
+  if (point == 9) {
+    var stop: int64 = (screen.column + 8) & ~(int64)7;
+    while (screen.column < stop && screen.column < screen.columns) {
+      efi_screen_put(screen, 32);
+    }
+    return;
+  }
+  if (point == 8) {
+    if (screen.column > 0) { screen.column = screen.column - 1; }
+    return;
+  }
+  if (point < 32) { return; }
+  if (screen.column >= screen.columns) {
+    screen.column = 0;
+    efi_screen_line_feed(screen);
+  }
+  efi_draw_glyph(screen.canvas, screen.font,
+                 screen.left + screen.column * screen.font.width,
+                 screen.top + screen.row * screen.font.height, point,
+                 screen.foreground, screen.background, true);
+  screen.column = screen.column + 1;
+}
+
+export fn efi_screen_write(screen: EfiTextScreen*, bytes: uint8*,
+                           length: int64) {
+  for i in 0..length {
+    var byte: uint32 = (uint32)bytes[i];
+    if (screen.pending_left > 0) {
+      if ((byte & 0xC0) == 0x80) {
+        screen.pending = (screen.pending << 6) | (byte & 0x3F);
+        screen.pending_left = screen.pending_left - 1;
+        if (screen.pending_left == 0) {
+          efi_screen_put(screen, screen.pending);
+        }
+        continue;
+      }
+      screen.pending_left = 0;
+      efi_screen_put(screen, 0xFFFD);
+    }
+    if (byte < 0x80) {
+      efi_screen_put(screen, byte);
+    } else if (byte >= 0xF0) {
+      screen.pending = byte & 0x07;
+      screen.pending_left = 3;
+    } else if (byte >= 0xE0) {
+      screen.pending = byte & 0x0F;
+      screen.pending_left = 2;
+    } else if (byte >= 0xC0) {
+      screen.pending = byte & 0x1F;
+      screen.pending_left = 1;
+    } else {
+      efi_screen_put(screen, 0xFFFD);
+    }
+  }
+}
+
+export fn efi_screen_print(screen: EfiTextScreen*, text: string) {
+  efi_screen_write(screen, text.chars, text.length);
+}
+
+fn efi_screen_sink(bytes: uint8*, length: int64) {
+  if (efi_screen_target != 0) {
+    efi_screen_write(efi_screen_target, bytes, length);
+  }
+}
+
+export fn efi_console_use_screen(screen: EfiTextScreen*) {
+  efi_screen_target = screen;
+  efi_console_sink = efi_screen_sink;
+}
+
+export fn efi_console_use_firmware() {
+  efi_console_sink = (fn(uint8*, int64) -> void)0;
+}
+
+fn efi_store32(at: uint8*, value: uint32) {
+  at[0] = (uint8)(value & 0xFF);
+  at[1] = (uint8)((value >> 8) & 0xFF);
+  at[2] = (uint8)((value >> 16) & 0xFF);
+  at[3] = (uint8)(value >> 24);
+}
+
+fn efi_load32(at: uint8*) -> uint32 {
+  return (uint32)at[0] | ((uint32)at[1] << 8) | ((uint32)at[2] << 16) |
+         ((uint32)at[3] << 24);
+}
+
+export fn efi_encode_bmp(canvas: EfiCanvas*, length: int64*) -> uint8* {
+  var row_bytes: int64 = (canvas.width * 3 + 3) & ~(int64)3;
+  var total: int64 = 54 + row_bytes * canvas.height;
+  var data: uint8* = (uint8*)calloc(total, 1);
+  *length = 0;
+  if (data == 0) { efi_status = EFI_OUT_OF_RESOURCES; return data; }
+  data[0] = 66;
+  data[1] = 77;
+  efi_store32(data + 2, (uint32)total);
+  efi_store32(data + 10, 54);
+  efi_store32(data + 14, 40);
+  efi_store32(data + 18, (uint32)canvas.width);
+  efi_store32(data + 22, (uint32)canvas.height);
+  data[26] = 1;
+  data[28] = 24;
+  efi_store32(data + 34, (uint32)(row_bytes * canvas.height));
+  var red_scale: uint32 = 8 - canvas.red_bits;
+  var green_scale: uint32 = 8 - canvas.green_bits;
+  var blue_scale: uint32 = 8 - canvas.blue_bits;
+  for row in 0..canvas.height {
+    var line: uint8* = data + 54 + (canvas.height - 1 - row) * row_bytes;
+    var source: uint32* = canvas.pixels + row * canvas.stride;
+    for column in 0..canvas.width {
+      var pixel: uint32 = source[column];
+      line[column * 3] = (uint8)(((pixel >> canvas.blue_shift) &
+                                  ((1 << canvas.blue_bits) - 1)) << blue_scale);
+      line[column * 3 + 1] = (uint8)(((pixel >> canvas.green_shift) &
+                                      ((1 << canvas.green_bits) - 1)) << green_scale);
+      line[column * 3 + 2] = (uint8)(((pixel >> canvas.red_shift) &
+                                      ((1 << canvas.red_bits) - 1)) << red_scale);
+    }
+  }
+  *length = total;
+  return data;
+}
+
+export fn efi_draw_bmp(canvas: EfiCanvas*, data: uint8*, length: int64,
+                       x: int64, y: int64) -> bool {
+  if (data == 0 || length < 54 || data[0] != 66 || data[1] != 77) {
+    efi_status = EFI_UNSUPPORTED;
+    return false;
+  }
+  var offset: int64 = (int64)efi_load32(data + 10);
+  var width: int64 = (int64)(int32)efi_load32(data + 18);
+  var height: int64 = (int64)(int32)efi_load32(data + 22);
+  var bits: int64 = (int64)data[28] | ((int64)data[29] << 8);
+  var compression: uint32 = efi_load32(data + 30);
+  var flipped: bool = true;
+  if (height < 0) {
+    height = -height;
+    flipped = false;
+  }
+  if ((bits != 24 && bits != 32) || (compression != 0 && compression != 3) ||
+      width <= 0 || height <= 0) {
+    efi_status = EFI_UNSUPPORTED;
+    return false;
+  }
+  var step: int64 = bits / 8;
+  var row_bytes: int64 = (width * step + 3) & ~(int64)3;
+  if (offset + row_bytes * height > length) {
+    efi_status = EFI_BAD_BUFFER_SIZE;
+    return false;
+  }
+  for row in 0..height {
+    var source_row: int64 = row;
+    if (flipped) { source_row = height - 1 - row; }
+    var line: uint8* = data + offset + source_row * row_bytes;
+    for column in 0..width {
+      var pixel: uint8* = line + column * step;
+      efi_pixel(canvas, x + column, y + row,
+                efi_color(canvas, pixel[2], pixel[1], pixel[0]));
+    }
+  }
+  efi_status = EFI_SUCCESS;
+  return true;
+}

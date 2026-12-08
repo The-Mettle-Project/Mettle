@@ -1,0 +1,426 @@
+@naked export fn mettle_efi_start() {
+  asm {
+    push rbx
+    push rcx
+    push rdx
+    mov eax, 1
+    cpuid
+    test ecx, 0x04000000
+    jz efi_start_ready
+    test ecx, 0x10000000
+    jz efi_start_ready
+    mov rax, cr4
+    or rax, 0x40600
+    mov cr4, rax
+    xor ecx, ecx
+    xgetbv
+    or eax, 7
+    xsetbv
+  efi_start_ready:
+    pop rdx
+    pop rcx
+    pop rbx
+    jmp mettle_efi_enter
+  }
+}
+
+@naked export fn mettle_efi_enable_vectors() {
+  asm {
+    push rbx
+    mov eax, 1
+    cpuid
+    test ecx, 0x04000000
+    jz efi_vectors_ready
+    test ecx, 0x10000000
+    jz efi_vectors_ready
+    mov rax, cr4
+    or rax, 0x40600
+    mov cr4, rax
+    xor ecx, ecx
+    xgetbv
+    or eax, 7
+    xsetbv
+  efi_vectors_ready:
+    pop rbx
+    ret
+  }
+}
+
+export fn mettle_efi_cpu_ready() -> bool {
+  var leaf1: uint32 = 0;
+  var leaf7: uint32 = 0;
+  var top: uint32 = 0;
+  asm {
+    push rbx
+    xor eax, eax
+    cpuid
+    mov {top}, eax
+    mov eax, 1
+    cpuid
+    mov {leaf1}, ecx
+    pop rbx
+  }
+  if ((leaf1 & 0x18000000) != 0x18000000) {
+    return false;
+  }
+  if (top < 7) {
+    return false;
+  }
+  asm {
+    push rbx
+    mov eax, 7
+    xor ecx, ecx
+    cpuid
+    mov {leaf7}, ebx
+    pop rbx
+  }
+  return (leaf7 & 0x20) != 0;
+}
+
+export fn mettle_efi_cpu_name() -> string {
+  return "x86-64 with AVX2";
+}
+
+export fn mettle_efi_elf_machine() -> uint16 {
+  return 62;
+}
+
+@naked export fn mettle_efi_jump(entry: uint64, argument: uint64, stack: uint64) {
+  asm {
+    cli
+    test r8, r8
+    jz efi_jump_stack_kept
+    mov rsp, r8
+  efi_jump_stack_kept:
+    and rsp, -16
+    mov rax, rcx
+    mov rdi, rdx
+    mov rcx, rdx
+    xor ebp, ebp
+    call rax
+  efi_jump_returned:
+    hlt
+    jmp efi_jump_returned
+  }
+}
+
+@naked export fn mettle_efi_processor_entry() {
+  asm {
+    push rbx
+    push rcx
+    sub rsp, 40
+    mov eax, 1
+    cpuid
+    test ecx, 0x04000000
+    jz efi_processor_ready
+    test ecx, 0x10000000
+    jz efi_processor_ready
+    mov rax, cr4
+    or rax, 0x40600
+    mov cr4, rax
+    xor ecx, ecx
+    xgetbv
+    or eax, 7
+    xsetbv
+  efi_processor_ready:
+    mov rcx, [rsp + 40]
+    call mettle_efi_processor_run
+    add rsp, 40
+    pop rcx
+    pop rbx
+    ret
+  }
+}
+
+export fn mettle_efi_ticks() -> uint64 {
+  var low: uint32 = 0;
+  var high: uint32 = 0;
+  asm {
+    rdtsc
+    mov {low}, eax
+    mov {high}, edx
+  }
+  return ((uint64)high << 32) | (uint64)low;
+}
+
+export fn mettle_efi_tick_rate() -> uint64 {
+  var out: uint32[4];
+  mettle_efi_cpuid(0, 0, &out[0]);
+  if (out[0] < 0x15) {
+    return 0;
+  }
+  mettle_efi_cpuid(0x15, 0, &out[0]);
+  if (out[0] == 0 || out[1] == 0 || out[2] == 0) {
+    return 0;
+  }
+  return (uint64)out[2] * (uint64)out[1] / (uint64)out[0];
+}
+
+export fn mettle_efi_timer_rate() -> uint64 {
+  var best: uint64 = 0;
+  for round in 0..3 {
+    var elapsed: uint64 = mettle_efi_timer_ticks(11932);
+    if (best == 0 || elapsed < best) { best = elapsed; }
+  }
+  return best * 1193182 / 11932;
+}
+
+export fn mettle_efi_pause() {
+  asm {
+    pause
+  }
+}
+
+export fn mettle_efi_halt() {
+  asm {
+    hlt
+  }
+}
+
+export fn mettle_efi_interrupts_off() {
+  asm {
+    cli
+  }
+}
+
+export fn mettle_efi_interrupts_on() {
+  asm {
+    sti
+  }
+}
+
+export fn mettle_efi_hardware_random(out: uint64*) -> bool {
+  var leaf1: uint32 = 0;
+  var value: uint64 = 0;
+  var ok: uint64 = 0;
+  asm {
+    push rbx
+    mov eax, 1
+    cpuid
+    mov {leaf1}, ecx
+    pop rbx
+  }
+  if ((leaf1 & 0x40000000) == 0) {
+    return false;
+  }
+  asm {
+    mov ecx, 16
+  efi_rdrand_again:
+    db 0x48, 0x0F, 0xC7, 0xF0
+    jc efi_rdrand_done
+    dec ecx
+    jnz efi_rdrand_again
+    xor eax, eax
+    mov {ok}, rax
+    jmp efi_rdrand_out
+  efi_rdrand_done:
+    mov {value}, rax
+    mov eax, 1
+    mov {ok}, rax
+  efi_rdrand_out:
+  }
+  *out = value;
+  return ok != 0;
+}
+
+@naked export fn mettle_efi_copy_forward(to: rawptr, from: rawptr, bytes: uint64) {
+  asm {
+    push rdi
+    push rsi
+    mov rdi, rcx
+    mov rsi, rdx
+    mov rcx, r8
+    cld
+    rep movsb
+    pop rsi
+    pop rdi
+    ret
+  }
+}
+
+@naked export fn mettle_efi_copy_backward(to: rawptr, from: rawptr, bytes: uint64) {
+  asm {
+    push rdi
+    push rsi
+    lea rdi, [rcx + r8 - 1]
+    lea rsi, [rdx + r8 - 1]
+    mov rcx, r8
+    std
+    rep movsb
+    cld
+    pop rsi
+    pop rdi
+    ret
+  }
+}
+
+@naked export fn mettle_efi_set(to: rawptr, value: uint64, bytes: uint64) {
+  asm {
+    push rdi
+    mov rdi, rcx
+    mov rax, rdx
+    mov rcx, r8
+    cld
+    rep stosb
+    pop rdi
+    ret
+  }
+}
+
+@naked export fn mettle_efi_exchange(target: uint32*, value: uint32) -> uint32 {
+  asm {
+    mov eax, edx
+    xchg eax, [rcx]
+    ret
+  }
+}
+
+@naked export fn mettle_efi_cpuid(leaf: uint32, subleaf: uint32, out: uint32*) {
+  asm {
+    push rbx
+    mov eax, ecx
+    mov ecx, edx
+    cpuid
+    mov [r8], eax
+    mov [r8 + 4], ebx
+    mov [r8 + 8], ecx
+    mov [r8 + 12], edx
+    pop rbx
+    ret
+  }
+}
+
+@naked export fn mettle_efi_port_in8(port: uint16) -> uint8 {
+  asm {
+    mov edx, ecx
+    xor eax, eax
+    in al, dx
+    ret
+  }
+}
+
+@naked export fn mettle_efi_port_in16(port: uint16) -> uint16 {
+  asm {
+    mov edx, ecx
+    xor eax, eax
+    in ax, dx
+    ret
+  }
+}
+
+@naked export fn mettle_efi_port_in32(port: uint16) -> uint32 {
+  asm {
+    mov edx, ecx
+    in eax, dx
+    ret
+  }
+}
+
+@naked export fn mettle_efi_port_out8(port: uint16, value: uint8) {
+  asm {
+    mov eax, edx
+    mov edx, ecx
+    out dx, al
+    ret
+  }
+}
+
+@naked export fn mettle_efi_port_out16(port: uint16, value: uint16) {
+  asm {
+    mov eax, edx
+    mov edx, ecx
+    out dx, ax
+    ret
+  }
+}
+
+@naked export fn mettle_efi_port_out32(port: uint16, value: uint32) {
+  asm {
+    mov eax, edx
+    mov edx, ecx
+    out dx, eax
+    ret
+  }
+}
+
+@naked export fn mettle_efi_read_msr(index: uint32) -> uint64 {
+  asm {
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    ret
+  }
+}
+
+@naked export fn mettle_efi_write_msr(index: uint32, value: uint64) {
+  asm {
+    mov rax, rdx
+    shr rdx, 32
+    wrmsr
+    ret
+  }
+}
+
+@naked export fn mettle_efi_read_cr0() -> uint64 {
+  asm {
+    mov rax, cr0
+    ret
+  }
+}
+
+@naked export fn mettle_efi_read_cr2() -> uint64 {
+  asm {
+    mov rax, cr2
+    ret
+  }
+}
+
+@naked export fn mettle_efi_read_cr3() -> uint64 {
+  asm {
+    mov rax, cr3
+    ret
+  }
+}
+
+@naked export fn mettle_efi_write_cr3(value: uint64) {
+  asm {
+    mov cr3, rcx
+    ret
+  }
+}
+
+@naked export fn mettle_efi_read_cr4() -> uint64 {
+  asm {
+    mov rax, cr4
+    ret
+  }
+}
+
+@naked export fn mettle_efi_timer_ticks(count: uint32) -> uint64 {
+  asm {
+    mov r8d, ecx
+    in al, 0x61
+    and al, 0xFC
+    or al, 0x01
+    out 0x61, al
+    mov al, 0xB0
+    out 0x43, al
+    mov eax, r8d
+    out 0x42, al
+    mov al, ah
+    out 0x42, al
+    rdtsc
+    shl rdx, 32
+    or rax, rdx
+    mov r9, rax
+  efi_timer_wait:
+    in al, 0x61
+    test al, 0x20
+    jz efi_timer_wait
+    rdtsc
+    shl rdx, 32
+    or rax, rdx
+    sub rax, r9
+    ret
+  }
+}

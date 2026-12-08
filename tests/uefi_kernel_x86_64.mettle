@@ -1,0 +1,29 @@
+fn kernel_out8(port: uint16, value: uint8) {
+  asm {
+    mov dx, {port}
+    mov al, {value}
+    out dx, al
+  }
+}
+
+fn kernel_out16(port: uint16, value: uint16) {
+  asm {
+    mov dx, {port}
+    mov ax, {value}
+    out dx, ax
+  }
+}
+
+fn kernel_putc(c: uint8) {
+  kernel_out8(0x3F8, c);
+}
+
+fn kernel_power_off() {
+  kernel_out16(0xB004, 0x2000);
+  kernel_out16(0x604, 0x2000);
+  while (true) {
+    asm {
+      hlt
+    }
+  }
+}

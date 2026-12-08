@@ -1,0 +1,58 @@
+import "std/io";
+import "std/mem";
+import "std/time";
+import "std/uefi";
+import "std/uefi/cpu";
+import "std/uefi/uart";
+
+struct Sample { id: int64; weight: float64; }
+
+fn main() -> int32 {
+  var uart: EfiUart;
+  if (!efi_uart_find(&uart)) {
+    println("no uart");
+    return 1;
+  }
+  println("uart kind {uart.kind}");
+  var rate: uint64 = efi_tick_rate();
+  if (!efi_heap_reserve(2097152)) {
+    println("heap reserve failed");
+    return 2;
+  }
+  var before: Sample* = new Sample;
+  before.id = 7;
+  var map: EfiMemoryMap;
+  efi_console_use_uart(&uart);
+  println("console on the uart");
+  var status: uint64 = efi_exit_boot_services(&map);
+  if (efi_failed(status)) {
+    println("exit failed");
+    free(before);
+    return 3;
+  }
+  println("left boot services, {map.count} regions, in boot services={efi_in_boot_services()}");
+  var totals: EfiMemoryTotals = efi_memory_totals(&map);
+  println("usable ok={totals.usable_pages > 16384}");
+  var after: Sample* = new Sample;
+  after.id = before.id * 6;
+  after.weight = 0.5;
+  println("allocated after exit: id {after.id} weight {after.weight * 3.0}");
+  var block: uint8* = malloc(1048576);
+  println("large block after exit={block != 0}");
+  var huge: uint8* = malloc(1073741824);
+  println("oversized request refused={huge == 0}");
+  free(huge);
+  free(block);
+  free(after);
+  free(before);
+  var t0: int64 = time_mono_ns();
+  time_sleep_ms(20);
+  var waited: int64 = time_mono_ns() - t0;
+  println("delay after exit ok={waited >= 20000000 && waited < 400000000} rate ok={rate > 1000000}");
+  var now: EfiTime;
+  var clock: uint64 = efi_get_time(&now);
+  println("runtime clock {efi_status_name(clock)} year ok={now.year >= 2024 || efi_failed(clock)}");
+  println("firmware pages refused={efi_allocate_pages(1) == 0}");
+  efi_shutdown();
+  return 0;
+}

@@ -1,0 +1,16 @@
+fn kernel_putc(c: uint8) {
+  var port: uint16 = 0x3F8;
+  asm {
+    mov dx, {port}
+    mov al, {c}
+    out dx, al
+  }
+}
+
+fn kernel_stop() {
+  while (true) {
+    asm {
+      hlt
+    }
+  }
+}

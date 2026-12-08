@@ -1,0 +1,244 @@
+import "std/uefi";
+import "std/mem";
+
+export const EFI_VARIABLE_BOOT: uint32 = 0x07;
+export const EFI_VARIABLE_VOLATILE_BOOT: uint32 = 0x06;
+
+export const EFI_LOAD_OPTION_ACTIVE: uint32 = 0x00000001;
+export const EFI_LOAD_OPTION_FORCE_RECONNECT: uint32 = 0x00000002;
+export const EFI_LOAD_OPTION_HIDDEN: uint32 = 0x00000008;
+
+export const EFI_OS_INDICATIONS_BOOT_TO_FIRMWARE: uint64 = 0x01;
+
+export struct EfiVariableCursor {
+  name: uint16[512];
+  vendor: EfiGuid;
+  started: bool;
+}
+
+export struct EfiVariableSpace {
+  maximum_storage: uint64;
+  remaining_storage: uint64;
+  maximum_variable: uint64;
+}
+
+export struct EfiLoadOption {
+  attributes: uint32;
+  description: uint16*;
+  device_path: rawptr;
+  device_path_bytes: uint16;
+  optional_data: uint8*;
+  optional_bytes: int64;
+}
+
+export fn efi_variable_size(name: string, vendor: EfiGuid*) -> int64 {
+  var wide: uint16[512];
+  var size: uint64 = 0;
+  var attributes: uint32 = 0;
+  efi_wide(name, &wide[0], 512);
+  efi_status = efi_runtime.get_variable(&wide[0], vendor, &attributes, &size,
+                                        (rawptr)0);
+  if (efi_status == EFI_BUFFER_TOO_SMALL) {
+    efi_status = EFI_SUCCESS;
+    return (int64)size;
+  }
+  if (efi_status == EFI_SUCCESS) { return 0; }
+  return -1;
+}
+
+export fn efi_variable_get(name: string, vendor: EfiGuid*, buffer: rawptr,
+                           capacity: int64, attributes: uint32*) -> int64 {
+  var wide: uint16[512];
+  var size: uint64 = (uint64)capacity;
+  var found: uint32 = 0;
+  efi_wide(name, &wide[0], 512);
+  efi_status = efi_runtime.get_variable(&wide[0], vendor, &found, &size, buffer);
+  if (efi_failed(efi_status)) { return -1; }
+  if (attributes != 0) { *attributes = found; }
+  return (int64)size;
+}
+
+export fn efi_variable_read(name: string, vendor: EfiGuid*,
+                            length: int64*) -> uint8* {
+  var size: int64 = efi_variable_size(name, vendor);
+  *length = 0;
+  if (size < 0) { return (uint8*)0; }
+  var data: uint8* = (uint8*)malloc(size + 2);
+  if (data == 0) { efi_status = EFI_OUT_OF_RESOURCES; return data; }
+  var got: int64 = efi_variable_get(name, vendor, (rawptr)data, size,
+                                    (uint32*)0);
+  if (got < 0) {
+    free((rawptr)data);
+    return (uint8*)0;
+  }
+  data[got] = 0;
+  data[got + 1] = 0;
+  *length = got;
+  return data;
+}
+
+export fn efi_variable_set(name: string, vendor: EfiGuid*, attributes: uint32,
+                           data: rawptr, bytes: int64) -> bool {
+  var wide: uint16[512];
+  efi_wide(name, &wide[0], 512);
+  efi_status = efi_runtime.set_variable(&wide[0], vendor, attributes,
+                                        (uint64)bytes, data);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_variable_delete(name: string, vendor: EfiGuid*) -> bool {
+  return efi_variable_set(name, vendor, 0, (rawptr)0, 0);
+}
+
+export fn efi_variable_exists(name: string, vendor: EfiGuid*) -> bool {
+  return efi_variable_size(name, vendor) >= 0;
+}
+
+export fn efi_variable_next(cursor: EfiVariableCursor*) -> bool {
+  var size: uint64 = 1024;
+  if (!cursor.started) {
+    cursor.name[0] = 0;
+    cursor.started = true;
+  }
+  efi_status = efi_runtime.get_next_variable_name(&size, &cursor.name[0],
+                                                  &cursor.vendor);
+  return efi_status == EFI_SUCCESS;
+}
+
+export fn efi_variable_name(cursor: EfiVariableCursor*, out: uint8*,
+                            capacity: int64) -> string {
+  return efi_narrow(&cursor.name[0], out, capacity);
+}
+
+export fn efi_variable_space(attributes: uint32, out: EfiVariableSpace*) -> bool {
+  efi_status = efi_runtime.query_variable_info(
+      attributes, &out.maximum_storage, &out.remaining_storage,
+      &out.maximum_variable);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_global_u8(name: string, value: uint8*) -> bool {
+  return efi_variable_get(name, &EFI_GLOBAL_VARIABLE_GUID, (rawptr)value, 1,
+                          (uint32*)0) == 1;
+}
+
+export fn efi_global_u16(name: string, value: uint16*) -> bool {
+  return efi_variable_get(name, &EFI_GLOBAL_VARIABLE_GUID, (rawptr)value, 2,
+                          (uint32*)0) == 2;
+}
+
+export fn efi_global_u64(name: string, value: uint64*) -> bool {
+  return efi_variable_get(name, &EFI_GLOBAL_VARIABLE_GUID, (rawptr)value, 8,
+                          (uint32*)0) == 8;
+}
+
+export fn efi_secure_boot() -> bool {
+  var enabled: uint8 = 0;
+  var setup: uint8 = 0;
+  if (!efi_global_u8("SecureBoot", &enabled)) { return false; }
+  efi_global_u8("SetupMode", &setup);
+  return enabled == 1 && setup == 0;
+}
+
+export fn efi_boot_current(value: uint16*) -> bool {
+  return efi_global_u16("BootCurrent", value);
+}
+
+export fn efi_boot_next(value: uint16*) -> bool {
+  return efi_global_u16("BootNext", value);
+}
+
+export fn efi_set_boot_next(value: uint16) -> bool {
+  var slot: uint16 = value;
+  return efi_variable_set("BootNext", &EFI_GLOBAL_VARIABLE_GUID,
+                          EFI_VARIABLE_BOOT, (rawptr)&slot, 2);
+}
+
+export fn efi_boot_timeout(seconds: uint16*) -> bool {
+  return efi_global_u16("Timeout", seconds);
+}
+
+export fn efi_boot_order(out: uint16*, capacity: int64) -> int64 {
+  var got: int64 = efi_variable_get("BootOrder", &EFI_GLOBAL_VARIABLE_GUID,
+                                    (rawptr)out, capacity * 2, (uint32*)0);
+  if (got < 0) { return 0; }
+  return got / 2;
+}
+
+export fn efi_set_boot_order(order: uint16*, count: int64) -> bool {
+  return efi_variable_set("BootOrder", &EFI_GLOBAL_VARIABLE_GUID,
+                          EFI_VARIABLE_BOOT, (rawptr)order, count * 2);
+}
+
+export fn efi_boot_option_name(number: uint16, out: uint8*) -> string {
+  var hex: string = "0123456789ABCDEF";
+  var text: string;
+  out[0] = 66;
+  out[1] = 111;
+  out[2] = 111;
+  out[3] = 116;
+  out[4] = hex.chars[((uint32)number >> 12) & 15];
+  out[5] = hex.chars[((uint32)number >> 8) & 15];
+  out[6] = hex.chars[((uint32)number >> 4) & 15];
+  out[7] = hex.chars[(uint32)number & 15];
+  out[8] = 0;
+  text.chars = out;
+  text.length = 8;
+  return text;
+}
+
+export fn efi_load_option_parse(data: uint8*, length: int64,
+                                out: EfiLoadOption*) -> bool {
+  if (data == 0 || length < 8) { return false; }
+  out.attributes = *((uint32*)data);
+  out.device_path_bytes = *((uint16*)(data + 4));
+  out.description = (uint16*)(data + 6);
+  var at: int64 = 6;
+  while (at + 1 < length && (data[at] != 0 || data[at + 1] != 0)) {
+    at = at + 2;
+  }
+  at = at + 2;
+  if (at + (int64)out.device_path_bytes > length) { return false; }
+  out.device_path = (rawptr)(data + at);
+  at = at + (int64)out.device_path_bytes;
+  out.optional_data = data + at;
+  out.optional_bytes = length - at;
+  return true;
+}
+
+export fn efi_boot_option(number: uint16, out: EfiLoadOption*,
+                          length: int64*) -> uint8* {
+  var name: uint8[12];
+  var data: uint8* = efi_variable_read(efi_boot_option_name(number, &name[0]),
+                                       &EFI_GLOBAL_VARIABLE_GUID, length);
+  if (data == 0) { return data; }
+  if (!efi_load_option_parse(data, *length, out)) {
+    free((rawptr)data);
+    efi_status = EFI_COMPROMISED_DATA;
+    return (uint8*)0;
+  }
+  return data;
+}
+
+export fn efi_os_indications_supported() -> uint64 {
+  var value: uint64 = 0;
+  efi_global_u64("OsIndicationsSupported", &value);
+  return value;
+}
+
+export fn efi_reboot_to_firmware() -> bool {
+  var value: uint64 = 0;
+  if ((efi_os_indications_supported() &
+       EFI_OS_INDICATIONS_BOOT_TO_FIRMWARE) == 0) {
+    efi_status = EFI_UNSUPPORTED;
+    return false;
+  }
+  efi_global_u64("OsIndications", &value);
+  value = value | EFI_OS_INDICATIONS_BOOT_TO_FIRMWARE;
+  if (!efi_variable_set("OsIndications", &EFI_GLOBAL_VARIABLE_GUID,
+                        EFI_VARIABLE_BOOT, (rawptr)&value, 8)) {
+    return false;
+  }
+  efi_reset(EFI_RESET_COLD);
+  return true;
+}

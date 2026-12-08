@@ -1,0 +1,9 @@
+import "std/uefi";
+import "std/uefi/rng";
+
+export fn random_os_fill(buf: uint8*, n: int64) -> int64 {
+  if (efi_random_bytes(buf, n)) {
+    return 0;
+  }
+  return -(int64)(efi_status & 0xFF);
+}

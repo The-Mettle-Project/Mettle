@@ -1,0 +1,67 @@
+import "std/rt/uefi_x86_64";
+
+export struct EfiCpuid {
+  eax: uint32;
+  ebx: uint32;
+  ecx: uint32;
+  edx: uint32;
+}
+
+export fn efi_cpuid(leaf: uint32, subleaf: uint32) -> EfiCpuid {
+  var out: EfiCpuid = { eax: 0, ebx: 0, ecx: 0, edx: 0 };
+  mettle_efi_cpuid(leaf, subleaf, (uint32*)&out);
+  return out;
+}
+
+export fn efi_cpu_vendor(out: uint8*) -> string {
+  var id: EfiCpuid = efi_cpuid(0, 0);
+  var text: string;
+  *((uint32*)out) = id.ebx;
+  *((uint32*)(out + 4)) = id.edx;
+  *((uint32*)(out + 8)) = id.ecx;
+  out[12] = 0;
+  text.chars = out;
+  text.length = 12;
+  return text;
+}
+
+export fn efi_cpu_brand(out: uint8*) -> string {
+  var text: string;
+  var n: int64 = 0;
+  text.chars = out;
+  text.length = 0;
+  if (efi_cpuid(0x80000000, 0).eax < 0x80000004) {
+    out[0] = 0;
+    return text;
+  }
+  for part in 0..3 {
+    var id: EfiCpuid = efi_cpuid((uint32)(0x80000002 + part), 0);
+    *((uint32*)(out + part * 16)) = id.eax;
+    *((uint32*)(out + part * 16 + 4)) = id.ebx;
+    *((uint32*)(out + part * 16 + 8)) = id.ecx;
+    *((uint32*)(out + part * 16 + 12)) = id.edx;
+  }
+  out[48] = 0;
+  while (n < 48 && out[n] != 0) { n = n + 1; }
+  while (n > 0 && out[n - 1] == 32) { n = n - 1; }
+  var start: int64 = 0;
+  while (start < n && out[start] == 32) { start = start + 1; }
+  text.chars = out + start;
+  text.length = n - start;
+  return text;
+}
+
+export fn efi_port_in8(port: uint16) -> uint8 { return mettle_efi_port_in8(port); }
+export fn efi_port_in16(port: uint16) -> uint16 { return mettle_efi_port_in16(port); }
+export fn efi_port_in32(port: uint16) -> uint32 { return mettle_efi_port_in32(port); }
+export fn efi_port_out8(port: uint16, value: uint8) { mettle_efi_port_out8(port, value); }
+export fn efi_port_out16(port: uint16, value: uint16) { mettle_efi_port_out16(port, value); }
+export fn efi_port_out32(port: uint16, value: uint32) { mettle_efi_port_out32(port, value); }
+
+export fn efi_read_msr(index: uint32) -> uint64 { return mettle_efi_read_msr(index); }
+export fn efi_write_msr(index: uint32, value: uint64) { mettle_efi_write_msr(index, value); }
+export fn efi_read_cr0() -> uint64 { return mettle_efi_read_cr0(); }
+export fn efi_read_cr2() -> uint64 { return mettle_efi_read_cr2(); }
+export fn efi_read_cr3() -> uint64 { return mettle_efi_read_cr3(); }
+export fn efi_write_cr3(value: uint64) { mettle_efi_write_cr3(value); }
+export fn efi_read_cr4() -> uint64 { return mettle_efi_read_cr4(); }

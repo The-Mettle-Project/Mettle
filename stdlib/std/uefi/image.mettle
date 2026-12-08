@@ -1,0 +1,116 @@
+import "std/uefi";
+import "std/uefi/device_path";
+import "std/mem";
+
+export fn efi_image_info(image: uint64) -> EfiLoadedImage* {
+  return (EfiLoadedImage*)efi_handle_protocol(image, &EFI_LOADED_IMAGE_GUID);
+}
+
+export fn efi_image_base() -> uint64 {
+  var image: EfiLoadedImage* = efi_loaded_image();
+  if (image == 0) { return 0; }
+  return image.image_base;
+}
+
+export fn efi_image_size() -> uint64 {
+  var image: EfiLoadedImage* = efi_loaded_image();
+  if (image == 0) { return 0; }
+  return image.image_size;
+}
+
+export fn efi_image_path(out: uint8*, capacity: int64) -> string {
+  var image: EfiLoadedImage* = efi_loaded_image();
+  if (image == 0) {
+    var empty: string;
+    empty.chars = out;
+    empty.length = 0;
+    return empty;
+  }
+  return efi_path_file_name((EfiDevicePath*)image.file_path, out, capacity);
+}
+
+export fn efi_load_options(out: uint8*, capacity: int64) -> string {
+  var image: EfiLoadedImage* = efi_loaded_image();
+  var text: string;
+  text.chars = out;
+  text.length = 0;
+  if (capacity > 0) { out[0] = 0; }
+  if (image == 0 || image.load_options == 0 || image.load_options_size < 2) {
+    return text;
+  }
+  var units: int64 = (int64)image.load_options_size / 2;
+  var wide: uint16* = (uint16*)malloc((units + 1) * 2);
+  if (wide == 0) { return text; }
+  memcpy((rawptr)wide, image.load_options, units * 2);
+  wide[units] = 0;
+  text = efi_narrow(wide, out, capacity);
+  free((rawptr)wide);
+  return text;
+}
+
+export fn efi_image_load(path: string) -> uint64 {
+  var handle: uint64 = 0;
+  var full: EfiDevicePath* = efi_path_to_file(efi_boot_device(), path);
+  if (full == 0) { return 0; }
+  efi_status = efi_boot.load_image(0, efi_image, (rawptr)full, (rawptr)0, 0,
+                                   &handle);
+  free((rawptr)full);
+  if (efi_failed(efi_status)) { return 0; }
+  return handle;
+}
+
+export fn efi_image_load_from(device: uint64, path: string) -> uint64 {
+  var handle: uint64 = 0;
+  var full: EfiDevicePath* = efi_path_to_file(device, path);
+  if (full == 0) { return 0; }
+  efi_status = efi_boot.load_image(0, efi_image, (rawptr)full, (rawptr)0, 0,
+                                   &handle);
+  free((rawptr)full);
+  if (efi_failed(efi_status)) { return 0; }
+  return handle;
+}
+
+export fn efi_image_load_memory(data: rawptr, bytes: int64) -> uint64 {
+  var handle: uint64 = 0;
+  efi_status = efi_boot.load_image(0, efi_image, (rawptr)0, data,
+                                   (uint64)bytes, &handle);
+  if (efi_failed(efi_status)) { return 0; }
+  return handle;
+}
+
+export fn efi_image_set_options(image: uint64, options: string) -> bool {
+  var info: EfiLoadedImage* = efi_image_info(image);
+  if (info == 0) { return false; }
+  var wide: uint16* = (uint16*)efi_allocate((uint64)(options.length + 1) * 2);
+  if (wide == 0) { return false; }
+  var units: int64 = efi_wide(options, wide, options.length + 1);
+  info.load_options = (rawptr)wide;
+  info.load_options_size = (uint32)((units + 1) * 2);
+  return true;
+}
+
+export fn efi_image_start(image: uint64) -> uint64 {
+  var exit_size: uint64 = 0;
+  var exit_data: uint16* = (uint16*)0;
+  var status: uint64 = efi_boot.start_image(image, &exit_size, &exit_data);
+  if (exit_data != 0) {
+    efi_free((uint8*)exit_data);
+  }
+  efi_status = status;
+  return status;
+}
+
+export fn efi_image_unload(image: uint64) -> bool {
+  efi_status = efi_boot.unload_image(image);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_run(path: string, options: string) -> uint64 {
+  var image: uint64 = efi_image_load(path);
+  if (image == 0) { return efi_status; }
+  if (options.length > 0 && !efi_image_set_options(image, options)) {
+    efi_image_unload(image);
+    return EFI_OUT_OF_RESOURCES;
+  }
+  return efi_image_start(image);
+}

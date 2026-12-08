@@ -1,0 +1,157 @@
+import "std/uefi";
+
+export const EFI_SHIFT_STATE_VALID: uint32 = 0x80000000;
+export const EFI_RIGHT_SHIFT_PRESSED: uint32 = 0x00000001;
+export const EFI_LEFT_SHIFT_PRESSED: uint32 = 0x00000002;
+export const EFI_RIGHT_CONTROL_PRESSED: uint32 = 0x00000004;
+export const EFI_LEFT_CONTROL_PRESSED: uint32 = 0x00000008;
+export const EFI_RIGHT_ALT_PRESSED: uint32 = 0x00000010;
+export const EFI_LEFT_ALT_PRESSED: uint32 = 0x00000020;
+export const EFI_RIGHT_LOGO_PRESSED: uint32 = 0x00000040;
+export const EFI_LEFT_LOGO_PRESSED: uint32 = 0x00000080;
+
+export const EFI_TOGGLE_STATE_VALID: uint8 = 0x80;
+export const EFI_SCROLL_LOCK_ACTIVE: uint8 = 0x01;
+export const EFI_NUM_LOCK_ACTIVE: uint8 = 0x02;
+export const EFI_CAPS_LOCK_ACTIVE: uint8 = 0x04;
+
+export struct EfiKeyData {
+  scan_code: uint16;
+  unicode_char: uint16;
+  shift_state: uint32;
+  toggle_state: uint8;
+}
+
+export struct EfiTextInputEx {
+  reset: fn(EfiTextInputEx*, uint8) -> uint64;
+  read_key_stroke: fn(EfiTextInputEx*, EfiKeyData*) -> uint64;
+  wait_for_key: uint64;
+  set_state: fn(EfiTextInputEx*, uint8*) -> uint64;
+  register_key_notify: fn(EfiTextInputEx*, EfiKeyData*, rawptr, rawptr*) -> uint64;
+  unregister_key_notify: fn(EfiTextInputEx*, rawptr) -> uint64;
+}
+
+export struct EfiPointerMode {
+  resolution_x: uint64;
+  resolution_y: uint64;
+  resolution_z: uint64;
+  left_button: uint8;
+  right_button: uint8;
+}
+
+export struct EfiPointerState {
+  x: int32;
+  y: int32;
+  z: int32;
+  left_button: uint8;
+  right_button: uint8;
+}
+
+export struct EfiPointer {
+  reset: fn(EfiPointer*, uint8) -> uint64;
+  get_state: fn(EfiPointer*, EfiPointerState*) -> uint64;
+  wait_for_input: uint64;
+  mode: EfiPointerMode*;
+}
+
+export struct EfiAbsolutePointerMode {
+  minimum_x: uint64;
+  minimum_y: uint64;
+  minimum_z: uint64;
+  maximum_x: uint64;
+  maximum_y: uint64;
+  maximum_z: uint64;
+  attributes: uint32;
+}
+
+export struct EfiAbsolutePointerState {
+  x: uint64;
+  y: uint64;
+  z: uint64;
+  buttons: uint32;
+}
+
+export struct EfiAbsolutePointer {
+  reset: fn(EfiAbsolutePointer*, uint8) -> uint64;
+  get_state: fn(EfiAbsolutePointer*, EfiAbsolutePointerState*) -> uint64;
+  wait_for_input: uint64;
+  mode: EfiAbsolutePointerMode*;
+}
+
+export var EFI_SIMPLE_TEXT_INPUT_EX_GUID: EfiGuid = {
+  data1: 0xDD9E7534, data2: 0x7762, data3: 0x4698,
+  data4: [0x8C, 0x14, 0xF5, 0x85, 0x17, 0xA6, 0x25, 0xAA]
+};
+
+export var EFI_SIMPLE_POINTER_GUID: EfiGuid = {
+  data1: 0x31878C87, data2: 0x0B75, data3: 0x11D5,
+  data4: [0x9A, 0x4F, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D]
+};
+
+export var EFI_ABSOLUTE_POINTER_GUID: EfiGuid = {
+  data1: 0x8D59D32B, data2: 0xC655, data3: 0x4AE9,
+  data4: [0x9B, 0x15, 0xF2, 0x59, 0x04, 0x99, 0x2A, 0x43]
+};
+
+export fn efi_keyboard() -> EfiTextInputEx* {
+  return (EfiTextInputEx*)efi_handle_protocol(efi_system.console_in_handle,
+                                              &EFI_SIMPLE_TEXT_INPUT_EX_GUID);
+}
+
+export fn efi_keyboard_poll(keyboard: EfiTextInputEx*, key: EfiKeyData*) -> bool {
+  if (keyboard == 0) { return false; }
+  return keyboard.read_key_stroke(keyboard, key) == EFI_SUCCESS;
+}
+
+export fn efi_keyboard_read(keyboard: EfiTextInputEx*, key: EfiKeyData*) -> bool {
+  if (keyboard == 0) { return false; }
+  while (true) {
+    if (efi_failed(efi_wait_event(keyboard.wait_for_key))) { return false; }
+    if (keyboard.read_key_stroke(keyboard, key) == EFI_SUCCESS) { return true; }
+  }
+  return false;
+}
+
+export fn efi_key_shift(key: EfiKeyData*) -> bool {
+  return (key.shift_state & EFI_SHIFT_STATE_VALID) != 0 &&
+         (key.shift_state & (EFI_LEFT_SHIFT_PRESSED |
+                             EFI_RIGHT_SHIFT_PRESSED)) != 0;
+}
+
+export fn efi_key_control(key: EfiKeyData*) -> bool {
+  return (key.shift_state & EFI_SHIFT_STATE_VALID) != 0 &&
+         (key.shift_state & (EFI_LEFT_CONTROL_PRESSED |
+                             EFI_RIGHT_CONTROL_PRESSED)) != 0;
+}
+
+export fn efi_key_alt(key: EfiKeyData*) -> bool {
+  return (key.shift_state & EFI_SHIFT_STATE_VALID) != 0 &&
+         (key.shift_state & (EFI_LEFT_ALT_PRESSED |
+                             EFI_RIGHT_ALT_PRESSED)) != 0;
+}
+
+export fn efi_keyboard_set_locks(keyboard: EfiTextInputEx*, locks: uint8) -> bool {
+  var state: uint8 = locks | EFI_TOGGLE_STATE_VALID;
+  if (keyboard == 0) { return false; }
+  efi_status = keyboard.set_state(keyboard, &state);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_pointer() -> EfiPointer* {
+  return (EfiPointer*)efi_locate_protocol(&EFI_SIMPLE_POINTER_GUID);
+}
+
+export fn efi_pointer_poll(pointer: EfiPointer*, state: EfiPointerState*) -> bool {
+  if (pointer == 0) { return false; }
+  return pointer.get_state(pointer, state) == EFI_SUCCESS;
+}
+
+export fn efi_absolute_pointer() -> EfiAbsolutePointer* {
+  return (EfiAbsolutePointer*)efi_locate_protocol(&EFI_ABSOLUTE_POINTER_GUID);
+}
+
+export fn efi_absolute_pointer_poll(pointer: EfiAbsolutePointer*,
+                                    state: EfiAbsolutePointerState*) -> bool {
+  if (pointer == 0) { return false; }
+  return pointer.get_state(pointer, state) == EFI_SUCCESS;
+}

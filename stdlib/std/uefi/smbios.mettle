@@ -1,0 +1,150 @@
+import "std/uefi";
+
+export const EFI_SMBIOS_FIRMWARE: uint8 = 0;
+export const EFI_SMBIOS_SYSTEM: uint8 = 1;
+export const EFI_SMBIOS_BASEBOARD: uint8 = 2;
+export const EFI_SMBIOS_CHASSIS: uint8 = 3;
+export const EFI_SMBIOS_PROCESSOR: uint8 = 4;
+export const EFI_SMBIOS_MEMORY_ARRAY: uint8 = 16;
+export const EFI_SMBIOS_MEMORY_DEVICE: uint8 = 17;
+export const EFI_SMBIOS_END: uint8 = 127;
+
+export struct EfiSmbiosHeader {
+  kind: uint8;
+  length: uint8;
+  handle: uint16;
+}
+
+export struct EfiSmbios {
+  table: uint8*;
+  size: uint64;
+  major: uint8;
+  minor: uint8;
+}
+
+export fn efi_smbios(out: EfiSmbios*) -> bool {
+  var entry: uint8* = (uint8*)efi_configuration_table(&EFI_SMBIOS3_TABLE_GUID);
+  if (entry != 0) {
+    out.major = entry[7];
+    out.minor = entry[8];
+    out.size = (uint64)*((uint32*)(entry + 12));
+    out.table = (uint8*)*((uint64*)(entry + 16));
+    return out.table != 0;
+  }
+  entry = (uint8*)efi_configuration_table(&EFI_SMBIOS_TABLE_GUID);
+  if (entry == 0) {
+    out.table = (uint8*)0;
+    out.size = 0;
+    return false;
+  }
+  out.major = entry[6];
+  out.minor = entry[7];
+  out.size = (uint64)*((uint16*)(entry + 22));
+  out.table = (uint8*)(uint64)*((uint32*)(entry + 24));
+  return out.table != 0;
+}
+
+export fn efi_smbios_next(smbios: EfiSmbios*,
+                          current: EfiSmbiosHeader*) -> EfiSmbiosHeader* {
+  var end: uint64 = (uint64)smbios.table + smbios.size;
+  var at: uint8* = smbios.table;
+  if (current != 0) {
+    if (current.kind == EFI_SMBIOS_END) { return (EfiSmbiosHeader*)0; }
+    at = (uint8*)current + (uint64)current.length;
+    while ((uint64)at + 1 < end && (at[0] != 0 || at[1] != 0)) {
+      at = at + 1;
+    }
+    at = at + 2;
+  }
+  if ((uint64)at + 4 > end) { return (EfiSmbiosHeader*)0; }
+  var next: EfiSmbiosHeader* = (EfiSmbiosHeader*)at;
+  if (next.length < 4) { return (EfiSmbiosHeader*)0; }
+  return next;
+}
+
+export fn efi_smbios_find(smbios: EfiSmbios*, kind: uint8) -> EfiSmbiosHeader* {
+  var entry: EfiSmbiosHeader* = efi_smbios_next(smbios, (EfiSmbiosHeader*)0);
+  while (entry != 0) {
+    if (entry.kind == kind) { return entry; }
+    entry = efi_smbios_next(smbios, entry);
+  }
+  return (EfiSmbiosHeader*)0;
+}
+
+export fn efi_smbios_string(entry: EfiSmbiosHeader*, number: uint8) -> string {
+  var text: string;
+  text.chars = (uint8*)"".chars;
+  text.length = 0;
+  if (entry == 0 || number == 0) { return text; }
+  var at: uint8* = (uint8*)entry + (uint64)entry.length;
+  var index: uint8 = 1;
+  while (at[0] != 0) {
+    var n: int64 = 0;
+    while (at[n] != 0) { n = n + 1; }
+    if (index == number) {
+      text.chars = at;
+      text.length = n;
+      return text;
+    }
+    at = at + n + 1;
+    index = index + 1;
+  }
+  return text;
+}
+
+export fn efi_smbios_field(entry: EfiSmbiosHeader*, offset: uint8) -> string {
+  if (entry == 0 || offset >= entry.length) {
+    return efi_smbios_string((EfiSmbiosHeader*)0, 0);
+  }
+  return efi_smbios_string(entry, ((uint8*)entry)[offset]);
+}
+
+export fn efi_smbios_firmware_vendor(smbios: EfiSmbios*) -> string {
+  return efi_smbios_field(efi_smbios_find(smbios, EFI_SMBIOS_FIRMWARE), 4);
+}
+
+export fn efi_smbios_firmware_version(smbios: EfiSmbios*) -> string {
+  return efi_smbios_field(efi_smbios_find(smbios, EFI_SMBIOS_FIRMWARE), 5);
+}
+
+export fn efi_smbios_firmware_date(smbios: EfiSmbios*) -> string {
+  return efi_smbios_field(efi_smbios_find(smbios, EFI_SMBIOS_FIRMWARE), 8);
+}
+
+export fn efi_smbios_manufacturer(smbios: EfiSmbios*) -> string {
+  return efi_smbios_field(efi_smbios_find(smbios, EFI_SMBIOS_SYSTEM), 4);
+}
+
+export fn efi_smbios_product(smbios: EfiSmbios*) -> string {
+  return efi_smbios_field(efi_smbios_find(smbios, EFI_SMBIOS_SYSTEM), 5);
+}
+
+export fn efi_smbios_serial(smbios: EfiSmbios*) -> string {
+  return efi_smbios_field(efi_smbios_find(smbios, EFI_SMBIOS_SYSTEM), 7);
+}
+
+export fn efi_smbios_processor(smbios: EfiSmbios*) -> string {
+  return efi_smbios_field(efi_smbios_find(smbios, EFI_SMBIOS_PROCESSOR), 16);
+}
+
+export fn efi_smbios_memory_bytes(smbios: EfiSmbios*) -> uint64 {
+  var total: uint64 = 0;
+  var entry: EfiSmbiosHeader* = efi_smbios_next(smbios, (EfiSmbiosHeader*)0);
+  while (entry != 0) {
+    if (entry.kind == EFI_SMBIOS_MEMORY_DEVICE && entry.length >= 14) {
+      var bytes: uint8* = (uint8*)entry;
+      var size: uint64 = (uint64)bytes[12] | ((uint64)bytes[13] << 8);
+      if (size == 0x7FFF && entry.length >= 32) {
+        total = total + ((uint64)*((uint32*)(bytes + 28)) << 20);
+      } else if (size != 0 && size != 0xFFFF) {
+        if ((size & 0x8000) != 0) {
+          total = total + ((size & 0x7FFF) << 10);
+        } else {
+          total = total + (size << 20);
+        }
+      }
+    }
+    entry = efi_smbios_next(smbios, entry);
+  }
+  return total;
+}

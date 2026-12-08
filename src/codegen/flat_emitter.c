@@ -131,6 +131,16 @@ static const BinarySymbol *flat_find_symbol(const BinaryEmitter *emitter,
   return NULL;
 }
 
+static const BinarySymbol *flat_find_runtime_symbol(
+    const BinaryEmitter *emitter, const char *name) {
+  char runtime_name[160];
+  if ((size_t)snprintf(runtime_name, sizeof(runtime_name), "mettle_efi_%s",
+                       name) >= sizeof(runtime_name)) {
+    return NULL;
+  }
+  return flat_find_symbol(emitter, runtime_name);
+}
+
 static int flat_entry_section(const BinaryEmitter *emitter,
                               const char *entry_symbol, size_t *entry_section,
                               char *error, size_t error_size) {
@@ -338,6 +348,9 @@ static int flat_target_address(const BinaryEmitter *emitter,
       flat_find_symbol(emitter, relocation->symbol_name);
   const FlatPlacement *placed;
   int layout = flat_layout_symbol_index(relocation->symbol_name);
+  if (!symbol) {
+    symbol = flat_find_runtime_symbol(emitter, relocation->symbol_name);
+  }
   if (!symbol && plan->has_symbols && layout >= 0) {
     *target = plan->symbols[layout];
     return 1;

@@ -1,0 +1,84 @@
+import "std/boot/handoff";
+import "uefi_kernel_x86_64" if x86_64;
+import "uefi_kernel_aarch64" if aarch64;
+
+fn _start(info: BootInfo*) {
+  kernel_main(info);
+  kernel_power_off();
+}
+
+fn puts(s: string) {
+  for c in s {
+    if (c == 10) { kernel_putc(13); }
+    kernel_putc(c);
+  }
+}
+
+fn put_int(value: uint64) {
+  var digits: uint8[24];
+  var n: int64 = 0;
+  var v: uint64 = value;
+  while (true) {
+    digits[n] = (uint8)(48 + v % 10);
+    n = n + 1;
+    v = v / 10;
+    if (v == 0) { break; }
+  }
+  while (n > 0) {
+    n = n - 1;
+    kernel_putc(digits[n]);
+  }
+}
+
+fn kernel_main(info: BootInfo*) {
+  puts("kernel entered\n");
+  if (!boot_info_valid(info)) {
+    puts("bad boot info\n");
+    return;
+  }
+  var usable: uint64 = boot_memory_usable_bytes(info) >> 20;
+  if (usable > 64) { puts("kernel memory map ok\n"); }
+  puts("regions ");
+  put_int(boot_memory_region_count(info));
+  puts("\ncommand line [");
+  puts(boot_command_line(info));
+  puts("]\n");
+  if (info.module_size != 0) {
+    var module: string;
+    module.chars = (uint8*)info.module_base;
+    module.length = (int64)info.module_size;
+    puts("module [");
+    puts(module);
+    puts("]\n");
+  }
+  var rsdp: uint8* = (uint8*)info.acpi_rsdp;
+  if (rsdp != 0 && rsdp[0] == 82 && rsdp[1] == 83 && rsdp[2] == 68) {
+    puts("kernel sees acpi\n");
+  }
+  if (info.kernel_base != 0 && info.kernel_entry >= info.kernel_base &&
+      info.kernel_entry < info.kernel_end) {
+    puts("kernel range ok\n");
+  }
+  if (info.framebuffer_base != 0) {
+    var pixels: volatile uint32* = (volatile uint32*)info.framebuffer_base;
+    var stride: uint64 = (uint64)info.framebuffer_stride;
+    var y: uint64 = 0;
+    while (y < 32) {
+      var x: uint64 = 0;
+      while (x < 32) {
+        pixels[y * stride + x] = 0x00C83C28;
+        x = x + 1;
+      }
+      y = y + 1;
+    }
+    if (pixels[5 * stride + 5] == 0x00C83C28) { puts("kernel drew pixels\n"); }
+  }
+  var heap: uint64* = (uint64*)info.heap_base;
+  if (heap != 0 && info.heap_size >= 65536) {
+    heap[0] = 42;
+    heap[8191] = heap[0] + 1;
+    if (heap[8191] == 43) { puts("kernel heap ok\n"); }
+  }
+  var scale: float64 = 1.5;
+  if (scale * 4.0 == 6.0) { puts("kernel float ok\n"); }
+}

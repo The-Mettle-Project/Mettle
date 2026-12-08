@@ -539,7 +539,7 @@ static int print_docs_command(const char *program_name, const char *topic) {
 #define METTLE_HELP_TOPICS                                                     \
   "syntax, build, runtime (alias: heap, gc), interop, stdlib, web, "           \
   "diagnostics (alias: errors), verify, test (alias: trace), pkg, riscv, "     \
-  "bare-metal"
+  "bare-metal, uefi"
 
 static int print_help_topic(const char *program_name, const char *argv0,
                             const char *topic) {
@@ -759,6 +759,23 @@ static int print_help_topic(const char *program_name, const char *argv0,
     printf("  and, on RISC-V, a board named with --board.\n");
     print_doc_reference(argv0, "bare-metal.md");
     print_doc_reference(argv0, "riscv.md");
+    return 0;
+  }
+
+  if (strcmp(topic, "uefi") == 0 || strcmp(topic, "efi") == 0) {
+    printf("uefi - programs UEFI firmware starts\n\n");
+    printf("  A program with main or efi_main, for x86_64-uefi or "
+           "aarch64-uefi:\n");
+    printf("    mettle app.mettle --target x86_64-uefi --emit-efi "
+           "esp/EFI/BOOT/BOOTX64.EFI\n\n");
+    printf("  std/io, std/file, std/fs, std/time, std/random and the heap "
+           "work there.\n");
+    printf("  std/uefi and the modules under it reach the firmware: files, "
+           "the display,\n");
+    printf("  ACPI, variables, disks, PCI, processors, and a kernel "
+           "handoff.\n");
+    print_doc_reference(argv0, "uefi.md");
+    print_doc_reference(argv0, "bare-metal.md");
     return 0;
   }
 
@@ -8194,6 +8211,38 @@ static int compile_program_imports(ASTNode *program, const char *name) {
   return 0;
 }
 
+static int compile_program_defines(ASTNode *program, const char *name) {
+  Program *data = program ? (Program *)program->data : NULL;
+  size_t i;
+  for (i = 0; data && i < data->declaration_count; i++) {
+    ASTNode *node = data->declarations[i];
+    FunctionDeclaration *function;
+    if (!node || node->type != AST_FUNCTION_DECLARATION || !node->data) {
+      continue;
+    }
+    function = (FunctionDeclaration *)node->data;
+    if (function->name && !function->is_extern && function->body &&
+        strcmp(function->name, name) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static size_t compile_uefi_runtime_imports(ASTNode *program,
+                                           const char **auto_imports) {
+  size_t count = 0;
+  if (!mtlc_target_is_uefi(mtlc_target())) {
+    return 0;
+  }
+  auto_imports[count++] = "std/rt/uefi";
+  if (!compile_program_defines(program, "efi_main") &&
+      compile_program_defines(program, "main")) {
+    auto_imports[count++] = "std/rt/uefi_main";
+  }
+  return count;
+}
+
 typedef struct {
   char **paths;
   size_t count;
@@ -8611,6 +8660,8 @@ static void compile_prepend_auto_imports(const CompilerOptions *options,
   auto_import_count += compile_bare_runtime_imports(
       options, auto_imports + auto_import_count, board_module,
       sizeof(board_module));
+  auto_import_count +=
+      compile_uefi_runtime_imports(program, auto_imports + auto_import_count);
   for (size_t ai = 0; ai < auto_import_count; ai++) {
     Program *prog_data = (Program *)program->data;
     SourceLocation auto_loc = {0, 0, NULL};
@@ -9271,6 +9322,7 @@ static int compile_stage_imports(CompileContext *ctx) {
       compile_targets_riscv() || host_target_is_posix();
   import_options.target_is_macos = host_target_is_macho();
   import_options.target_is_bare = compile_targets_bare_runtime();
+  import_options.target_is_uefi = mtlc_target_is_uefi(mtlc_target());
   compile_board_variant_names(options, &import_options);
   import_options.target_riscv_linux_bits =
       mtlc_target_is_riscv_linux(mtlc_target()) ? mtlc_target()->code_bits : 0;
@@ -11730,12 +11782,20 @@ static const char *compile_flat_entry_symbol(const IRProgram *ir_program) {
 
 static const char *compile_image_entry_symbol(const CompileContext *ctx) {
   if (ctx->options->image_container == METTLE_IMAGE_EFI) {
+    const char *entry = NULL;
     for (size_t i = 0; i < ctx->ir_program->function_count; i++) {
       const IRFunction *function = ctx->ir_program->functions[i];
       if (function && function->name &&
-          strcmp(function->name, "efi_main") == 0) {
-        return "efi_main";
+          strcmp(function->name, "mettle_efi_start") == 0) {
+        return "mettle_efi_start";
       }
+      if (function && function->name &&
+          strcmp(function->name, "efi_main") == 0) {
+        entry = "efi_main";
+      }
+    }
+    if (entry) {
+      return entry;
     }
   }
   return compile_flat_entry_symbol(ctx->ir_program);

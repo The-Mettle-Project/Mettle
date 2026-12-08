@@ -1,0 +1,107 @@
+import "std/io";
+import "std/mem";
+import "std/conv";
+import "std/fs";
+import "std/uefi";
+import "std/uefi/file";
+import "std/uefi/image";
+
+fn word(line: string, index: int64) -> string {
+  var at: int64 = 0;
+  var seen: int64 = 0;
+  var out: string;
+  out.chars = line.chars;
+  out.length = 0;
+  while (at < line.length) {
+    while (at < line.length && line[at] == 32) { at = at + 1; }
+    var start: int64 = at;
+    while (at < line.length && line[at] != 32) { at = at + 1; }
+    if (at > start && seen == index) {
+      out.chars = line.chars + start;
+      out.length = at - start;
+      return out;
+    }
+    seen = seen + 1;
+  }
+  return out;
+}
+
+fn list(path: string) {
+  var d: FsDir;
+  var e: FsDirEntry;
+  var target: string = path;
+  if (target.length == 0) { target = "."; }
+  if (fs_dir_open(target, &d) != 0) {
+    println("no such directory");
+    return;
+  }
+  while (fs_dir_next(&d, &e) == 1) {
+    if (e.kind == FS_DIR) {
+      println("       <dir>  {e.name}");
+    } else {
+      println("  {e.name}");
+    }
+  }
+  fs_dir_close(&d);
+}
+
+fn show(path: string) {
+  var text: string = efi_read_text(path);
+  if (text.chars == 0) {
+    println("cannot read {path}: {efi_status_name(efi_status)}");
+    return;
+  }
+  println(text);
+  free((rawptr)text.chars);
+}
+
+fn memory() {
+  var map: EfiMemoryMap;
+  if (efi_failed(efi_memory_map(&map))) { return; }
+  var totals: EfiMemoryTotals = efi_memory_totals(&map);
+  println("{totals.usable_pages >> 8} MiB free in {map.count} regions");
+  efi_memory_map_free(&map);
+}
+
+fn main() -> int32 {
+  var buffer: uint8[512];
+  var cwd: uint8[512];
+  println("Mettle UEFI shell. Commands: ls, cd, cat, mkdir, rm, run, mem, clear, reboot, off, exit.");
+  while (true) {
+    var place: string;
+    place.chars = &cwd[0];
+    place.length = fs_getcwd(&cwd[0], 512);
+    efi_set_colors(EFI_LIGHT_GREEN, EFI_BLACK);
+    print("{place}> ");
+    efi_set_colors(EFI_LIGHT_GRAY, EFI_BLACK);
+    var line: string = efi_read_line(&buffer[0], 512);
+    var command: string = word(line, 0);
+    var argument: string = word(line, 1);
+    if (command.length == 0) { continue; }
+    if (command == "exit") { break; }
+    if (command == "ls") { list(argument); }
+    else if (command == "cd") {
+      if (fs_chdir(argument) != 0) { println("no such directory"); }
+    }
+    else if (command == "cat") { show(argument); }
+    else if (command == "mkdir") {
+      if (fs_mkdir_all(argument, 0) != 0) { println("cannot make {argument}"); }
+    }
+    else if (command == "rm") {
+      if (fs_remove_all(argument) != 0) { println("cannot remove {argument}"); }
+    }
+    else if (command == "run") {
+      var rest: string;
+      rest.chars = argument.chars;
+      rest.length = line.length - (int64)((uint64)argument.chars - (uint64)line.chars);
+      var status: uint64 = efi_run(argument, rest);
+      println("{argument} returned {efi_status_name(status)}");
+    }
+    else if (command == "mem") { memory(); }
+    else if (command == "clear") { efi_clear_screen(); }
+    else if (command == "reboot") { efi_reboot(); }
+    else if (command == "off") { efi_shutdown(); }
+    else { println("unknown command {command}"); }
+  }
+  return 0;
+}

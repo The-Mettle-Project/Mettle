@@ -4790,11 +4790,28 @@ function Find-Qemu {
 }
 
 function Invoke-QemuBoot {
-  param([string]$Qemu, [string[]]$Arguments, [string]$Log, [int]$Seconds = 90)
+  param([string]$Qemu, [string[]]$Arguments, [string]$Log, [int]$Seconds = 90, [switch]$Network, [string]$StopAt = "")
   if (Test-Path $Log) { Remove-Item $Log -Force }
-  $all = @("-display", "none", "-no-reboot", "-net", "none", "-serial", "file:$Log") + $Arguments
+  $net = if ($Network) { @() } else { @("-net", "none") }
+  $all = @("-display", "none", "-no-reboot") + $net + @("-serial", "file:$Log") + $Arguments
   $quoted = $all | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
   $process = Start-Process -FilePath $Qemu -ArgumentList $quoted -PassThru -WindowStyle Hidden
+  if ($StopAt) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while (-not $process.HasExited -and (Get-Date) -lt $deadline) {
+      Start-Sleep -Milliseconds 250
+      if (-not (Test-Path $Log)) { continue }
+      $stream = [System.IO.File]::Open($Log, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+      $reader = New-Object System.IO.StreamReader($stream)
+      $seen = $reader.ReadToEnd()
+      $reader.Dispose()
+      if ($seen.Contains($StopAt)) {
+        $process.Kill()
+        $process.WaitForExit()
+        return $seen
+      }
+    }
+  }
   if (-not $process.WaitForExit($Seconds * 1000)) {
     $process.Kill()
     $text = if (Test-Path $Log) { Get-Content $Log -Raw } else { "" }
@@ -4802,6 +4819,176 @@ function Invoke-QemuBoot {
   }
   if (Test-Path $Log) { return (Get-Content $Log -Raw) }
   return ""
+}
+
+function Get-Crc32 {
+  param([byte[]]$Bytes, [int]$Offset, [int]$Count)
+  if (-not $script:Crc32Table) {
+    $script:Crc32Table = New-Object 'uint32[]' 256
+    for ($n = 0; $n -lt 256; $n++) {
+      [uint32]$c = $n
+      for ($k = 0; $k -lt 8; $k++) {
+        if ($c -band 1) { $c = [uint32]((($c -shr 1) -bxor 0xEDB88320L) -band 0xFFFFFFFFL) } else { $c = $c -shr 1 }
+      }
+      $script:Crc32Table[$n] = $c
+    }
+  }
+  [uint32]$crc = [uint32]::MaxValue
+  for ($i = $Offset; $i -lt $Offset + $Count; $i++) {
+    $crc = [uint32]($script:Crc32Table[($crc -bxor $Bytes[$i]) -band 0xFF] -bxor ($crc -shr 8))
+  }
+  return [uint32](($crc -bxor 0xFFFFFFFFL) -band 0xFFFFFFFFL)
+}
+
+function Set-ImageBytes {
+  param([byte[]]$Image, [long]$At, [byte[]]$Value)
+  [Array]::Copy($Value, 0, $Image, $At, $Value.Length)
+}
+
+function Get-ShortName {
+  param([string]$Name)
+  $base = [System.IO.Path]::GetFileNameWithoutExtension($Name).ToUpperInvariant()
+  $ext = [System.IO.Path]::GetExtension($Name).TrimStart(".").ToUpperInvariant()
+  if ($base.Length -gt 8 -or $ext.Length -gt 3) { throw "'$Name' is not an 8.3 name" }
+  return [System.Text.Encoding]::ASCII.GetBytes($base.PadRight(8) + $ext.PadRight(3))
+}
+
+# Writes a GPT disk with one FAT16 EFI system partition holding the given
+# files, keyed by path inside the partition.
+function New-EfiDisk {
+  param([string]$Path, [hashtable]$Files)
+  $sector = 512
+  $perCluster = 4
+  $partStart = 2048
+  $partSectors = 65536
+  $fatSectors = 64
+  $rootEntries = 512
+  $totalSectors = $partStart + $partSectors + 2048
+  $image = New-Object 'byte[]' ($totalSectors * $sector)
+  $part = [long]$partStart * $sector
+  $fatAt = $part + $sector
+  $rootAt = $fatAt + 2 * $fatSectors * $sector
+  $dataAt = $rootAt + $rootEntries * 32
+  $clusterBytes = $perCluster * $sector
+  $state = @{ Next = 2 }
+  $boot = New-Object 'byte[]' 512
+  Set-ImageBytes $boot 0 ([byte[]](0xEB, 0x3C, 0x90))
+  Set-ImageBytes $boot 3 ([System.Text.Encoding]::ASCII.GetBytes("METTLE  "))
+  Set-ImageBytes $boot 11 ([BitConverter]::GetBytes([uint16]$sector))
+  $boot[13] = $perCluster
+  Set-ImageBytes $boot 14 ([BitConverter]::GetBytes([uint16]1))
+  $boot[16] = 2
+  Set-ImageBytes $boot 17 ([BitConverter]::GetBytes([uint16]$rootEntries))
+  $boot[21] = 0xF8
+  Set-ImageBytes $boot 22 ([BitConverter]::GetBytes([uint16]$fatSectors))
+  Set-ImageBytes $boot 24 ([BitConverter]::GetBytes([uint16]63))
+  Set-ImageBytes $boot 26 ([BitConverter]::GetBytes([uint16]255))
+  Set-ImageBytes $boot 28 ([BitConverter]::GetBytes([uint32]$partStart))
+  Set-ImageBytes $boot 32 ([BitConverter]::GetBytes([uint32]$partSectors))
+  $boot[36] = 0x80
+  $boot[38] = 0x29
+  Set-ImageBytes $boot 39 ([BitConverter]::GetBytes([uint32]0x4D54544C))
+  Set-ImageBytes $boot 43 ([System.Text.Encoding]::ASCII.GetBytes("METTLE     "))
+  Set-ImageBytes $boot 54 ([System.Text.Encoding]::ASCII.GetBytes("FAT16   "))
+  $boot[510] = 0x55
+  $boot[511] = 0xAA
+  Set-ImageBytes $image $part $boot
+  $setFat = {
+    param([int]$Cluster, [int]$Value)
+    foreach ($copy in 0, 1) {
+      Set-ImageBytes $image ($fatAt + $copy * $fatSectors * $sector + $Cluster * 2) ([BitConverter]::GetBytes([uint16]$Value))
+    }
+  }
+  & $setFat 0 0xFFF8
+  & $setFat 1 0xFFFF
+  $allocate = {
+    param([int]$Bytes)
+    $count = [Math]::Max(1, [int][Math]::Ceiling($Bytes / $clusterBytes))
+    $first = $state.Next
+    for ($i = 0; $i -lt $count; $i++) {
+      $value = if ($i -eq $count - 1) { 0xFFFF } else { $first + $i + 1 }
+      & $setFat ($first + $i) $value
+    }
+    $state.Next = $first + $count
+    return $first
+  }
+  $entry = {
+    param([long]$DirectoryAt, [int]$Slot, [byte[]]$Name, [int]$Attributes, [int]$Cluster, [long]$Size)
+    $at = $DirectoryAt + $Slot * 32
+    Set-ImageBytes $image $at $Name
+    $image[$at + 11] = $Attributes
+    Set-ImageBytes $image ($at + 16) ([BitConverter]::GetBytes([uint16]0x5B21))
+    Set-ImageBytes $image ($at + 24) ([BitConverter]::GetBytes([uint16]0x5B21))
+    Set-ImageBytes $image ($at + 26) ([BitConverter]::GetBytes([uint16]$Cluster))
+    Set-ImageBytes $image ($at + 28) ([BitConverter]::GetBytes([uint32]$Size))
+  }
+  $directories = @{ "" = @{ At = $rootAt; Used = 0; Cluster = 0 } }
+  $openDirectory = $null
+  $openDirectory = {
+    param([string]$Directory)
+    if ($directories.ContainsKey($Directory)) { return $directories[$Directory] }
+    $cut = $Directory.LastIndexOf("/")
+    $parentName = if ($cut -lt 0) { "" } else { $Directory.Substring(0, $cut) }
+    $leaf = $Directory.Substring($cut + 1)
+    $parent = & $openDirectory $parentName
+    $cluster = & $allocate 1
+    $at = $dataAt + ($cluster - 2) * $clusterBytes
+    & $entry $parent.At $parent.Used (Get-ShortName $leaf) 0x10 $cluster 0
+    $parent.Used++
+    & $entry $at 0 ([System.Text.Encoding]::ASCII.GetBytes(".          ")) 0x10 $cluster 0
+    & $entry $at 1 ([System.Text.Encoding]::ASCII.GetBytes("..         ")) 0x10 $parent.Cluster 0
+    $directories[$Directory] = @{ At = $at; Used = 2; Cluster = $cluster }
+    return $directories[$Directory]
+  }
+  foreach ($name in ($Files.Keys | Sort-Object)) {
+    $clean = $name.Replace("\", "/")
+    $cut = $clean.LastIndexOf("/")
+    $directoryName = if ($cut -lt 0) { "" } else { $clean.Substring(0, $cut) }
+    $directory = & $openDirectory $directoryName
+    $content = $Files[$name]
+    if ($content -is [string]) { $content = [System.IO.File]::ReadAllBytes($content) }
+    $cluster = 0
+    if ($content.Length -gt 0) {
+      $cluster = & $allocate $content.Length
+      Set-ImageBytes $image ($dataAt + ($cluster - 2) * $clusterBytes) $content
+    }
+    & $entry $directory.At $directory.Used (Get-ShortName $clean.Substring($cut + 1)) 0x20 $cluster $content.Length
+    $directory.Used++
+  }
+  $image[446 + 4] = 0xEE
+  Set-ImageBytes $image (446 + 8) ([BitConverter]::GetBytes([uint32]1))
+  Set-ImageBytes $image (446 + 12) ([BitConverter]::GetBytes([uint32]($totalSectors - 1)))
+  $image[510] = 0x55
+  $image[511] = 0xAA
+  $entries = New-Object 'byte[]' (128 * 128)
+  Set-ImageBytes $entries 0 ([Guid]"C12A7328-F81F-11D2-BA4B-00A0C93EC93B").ToByteArray()
+  Set-ImageBytes $entries 16 ([Guid]"6D657474-6C65-4553-5000-000000000001").ToByteArray()
+  Set-ImageBytes $entries 32 ([BitConverter]::GetBytes([uint64]$partStart))
+  Set-ImageBytes $entries 40 ([BitConverter]::GetBytes([uint64]($partStart + $partSectors - 1)))
+  Set-ImageBytes $entries 56 ([System.Text.Encoding]::Unicode.GetBytes("EFI System"))
+  $entriesCrc = Get-Crc32 $entries 0 $entries.Length
+  foreach ($backup in $false, $true) {
+    $header = New-Object 'byte[]' 512
+    $mine = if ($backup) { $totalSectors - 1 } else { 1 }
+    $other = if ($backup) { 1 } else { $totalSectors - 1 }
+    $table = if ($backup) { $totalSectors - 33 } else { 2 }
+    Set-ImageBytes $header 0 ([System.Text.Encoding]::ASCII.GetBytes("EFI PART"))
+    Set-ImageBytes $header 8 ([BitConverter]::GetBytes([uint32]0x00010000))
+    Set-ImageBytes $header 12 ([BitConverter]::GetBytes([uint32]92))
+    Set-ImageBytes $header 24 ([BitConverter]::GetBytes([uint64]$mine))
+    Set-ImageBytes $header 32 ([BitConverter]::GetBytes([uint64]$other))
+    Set-ImageBytes $header 40 ([BitConverter]::GetBytes([uint64]34))
+    Set-ImageBytes $header 48 ([BitConverter]::GetBytes([uint64]($totalSectors - 34)))
+    Set-ImageBytes $header 56 ([Guid]"6D657474-6C65-4449-534B-000000000001").ToByteArray()
+    Set-ImageBytes $header 72 ([BitConverter]::GetBytes([uint64]$table))
+    Set-ImageBytes $header 80 ([BitConverter]::GetBytes([uint32]128))
+    Set-ImageBytes $header 84 ([BitConverter]::GetBytes([uint32]128))
+    Set-ImageBytes $header 88 ([BitConverter]::GetBytes([uint32]$entriesCrc))
+    Set-ImageBytes $header 16 ([BitConverter]::GetBytes([uint32](Get-Crc32 $header 0 92)))
+    Set-ImageBytes $image ([long]$mine * $sector) $header
+    Set-ImageBytes $image ([long]$table * $sector) $entries
+  }
+  [System.IO.File]::WriteAllBytes($Path, $image)
 }
 
 foreach ($alignMode in @(@(), @("--release"))) {
@@ -4889,7 +5076,7 @@ foreach ($case in $kernelCases) {
     elseif ($case.Target -eq "x86_64-uefi") {
       $firmware = Join-Path $share "edk2-x86_64-code.fd"
       if (-not (Test-Path $firmware)) { throw "no UEFI firmware at $firmware" }
-      $run = @("-m", "256", "-drive", "if=pflash,format=raw,readonly=on,file=$firmware", "-drive", "format=raw,file=fat:rw:$caseDir")
+      $run = @("-cpu", "max", "-m", "256", "-drive", "if=pflash,format=raw,readonly=on,file=$firmware", "-drive", "format=raw,file=fat:rw:$caseDir")
     }
     else {
       $firmware = Join-Path $share "edk2-aarch64-code.fd"
@@ -4897,6 +5084,84 @@ foreach ($case in $kernelCases) {
       $run = @("-M", "virt", "-cpu", "cortex-a72", "-m", "512", "-bios", $firmware, "-drive", "if=none,format=raw,file=fat:rw:$caseDir,id=d", "-device", "virtio-blk-device,drive=d")
     }
     $printed = Invoke-QemuBoot -Qemu $qemu -Arguments $run -Log $log
+    foreach ($line in $case.Expect) {
+      if ($printed -notmatch [regex]::Escape($line)) { throw "missing '$line' in: $printed" }
+    }
+    Write-CaseResult -Name $case.Name -Passed $true
+  }
+  catch {
+    $failed++
+    Write-CaseResult -Name $case.Name -Passed $false -Reason $_.Exception.Message
+  }
+}
+
+# The standard library and std/uefi on UEFI firmware: each program is built for
+# both machines and booted on QEMU with EDK2, with the devices its checks need.
+$uefiHostedLines = @("hosted on uefi", "x = 42 hex 2a f = 5.0 padded [      42]", "list total 1999000", "big[2999999] = 191", "half 4", "sqrt 1.414214", "parsed 1234", "MODE=fast missing=false", "slept ok=true", "year ok=true", "random differs=true", "got: line one", "got: line two", "log=abcdef", "open ok=true wrote 64 then 8 size 108", "read 8 first 60 then 63", "truncate 0 size 10", "map 0 byte 3", "unmap 0 reread 1 value 99", "mkdir_all 0 is_dir true is_file true", "rename 0 chdir 0", "cwd \a\b", "stat 0 size 10 recent=true", "entry moved.bin kind 1", "entries 2 chdir up 0", "rmdir nonempty -145 remove_all 0 exists false missing -2", "volume free ok=true", "heap in use true")
+$uefiGraphicsLines = @("modes ok=true first ok=true", "set 800x600: true", "framebuffer 800x600 base ok=true", "clipped fill ok=true", "line ok=true", "firmware font ok=true", "text advance ok=true pixels lit=true", "text screen 55x", "blit ok=true", "blt read true value b4281e", "blt fill true seen=true", "saved true", "bmp decoded true same=true", "psf font ok=true drawn=true")
+$uefiFirmwareLines = @("spec ok=true", "acpi rsdp=true tables=true fadt valid=true dsdt=true", "acpi processors 4", "smbios maker [QEMU] memory ok=true", "variable set true get 4 value c0ffee attributes 6", "variables listed=true saw ours=true delete true gone=true", "boot order entries=true current=true secure boot false", "boot option described=true active=true path nodes=true", "base ok=true", "boot device path ok=true", "path from text size 22 first kind ACPI", "file path [\EFI\BOOT\NAME.EFI]", "read true mbr true protective=true disk io true signature aa55", "gpt entries 128 used 1 first [EFI System] system=true starts 2048","pci devices ok=true host bridge=true network card=true", "keyboard ex=true key waiting false wait key false", "timer event ok=true rate ok=true", "direct serial write", "serial sent true", "rng protocol=true algorithms ok=true bytes true", "network open true mac 52:54:00 size 6", "arp sent true reply=true ethertype 0806 opcode 2", "child argc=4: [child.efi] [alpha] [two words] [gamma]", "child returned 7 failed=true")
+$uefiExitLines = @("console on the uart", "in boot services=false", "usable ok=true", "allocated after exit: id 42 weight 1.5", "large block after exit=true", "oversized request refused=true", "delay after exit ok=true rate ok=true", "runtime clock success year ok=true", "firmware pages refused=true")
+$uefiLoaderLines = @("kernel loaded at", "leaving boot services", "kernel entered", "kernel memory map ok", "command line [console=serial level=3]", "module [module payload]", "kernel sees acpi", "kernel range ok", "kernel drew pixels", "kernel heap ok", "kernel float ok")
+$uefiDevices = @("-smp", "4", "-device", "virtio-rng-pci", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0")
+$uefiCases = @()
+foreach ($arch in @("x86_64", "aarch64")) {
+  $screen = if ($arch -eq "aarch64") { @("-device", "ramfb") } else { @() }
+  $kernelBase = if ($arch -eq "aarch64") { "0x48000000" } else { "0x2000000" }
+  $processors = if ($arch -eq "aarch64") { @() } else { @("processors 4 info true current 0", "run on all: success counter 3 float sum 9.0", "run on 1: success counter 4") }
+  $uefiCases += @{ Name = "uefi_hosted_$arch"; Source = "tests/test_uefi_hosted.mettle"; Arch = $arch; Extra = @("-device", "virtio-rng-pci"); Aux = @(); Data = @{}; Expect = $uefiHostedLines }
+  $uefiCases += @{ Name = "uefi_graphics_$arch"; Source = "tests/test_uefi_graphics.mettle"; Arch = $arch; Extra = $screen; Aux = @(); Data = @{}; Expect = $uefiGraphicsLines }
+  $uefiCases += @{ Name = "uefi_firmware_$arch"; Source = "tests/test_uefi_firmware.mettle"; Arch = $arch; Extra = $uefiDevices; Network = $true; Aux = @(@{ Source = "tests/test_uefi_child.mettle"; Target = "$arch-uefi"; Emit = "--emit-efi"; Base = $null; File = "child.efi" }); Data = @{}; Expect = $uefiFirmwareLines + $processors }
+  $uefiCases += @{ Name = "uefi_exit_$arch"; Source = "tests/test_uefi_exit.mettle"; Arch = $arch; Extra = @(); Aux = @(); Data = @{}; Expect = $uefiExitLines }
+  $uefiCases += @{ Name = "uefi_loader_$arch"; Source = "tests/test_uefi_loader.mettle"; Arch = $arch; Extra = $screen; Aux = @(@{ Source = "tests/test_uefi_kernel.mettle"; Target = "$arch-none"; Emit = "--emit-elf"; Base = $kernelBase; File = "kernel.elf" }); Data = @{ "module.txt" = "module payload" }; Expect = $uefiLoaderLines }
+}
+$uefiCases += @{ Name = "uefi_refuses_cpu_without_avx2"; Source = "tests/test_uefi_child.mettle"; Arch = "x86_64"; Cpu = "qemu64"; StopAt = "and this one has none"; Extra = @(); Aux = @(); Data = @{}; Expect = @("This image needs a CPU with AVX2") }
+foreach ($case in $uefiCases) {
+  $total++
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+    $caseDir = Join-Path $tmpDir $case.Name
+    if (Test-Path $caseDir) { Remove-Item $caseDir -Recurse -Force }
+    $bootDir = Join-Path $caseDir "EFI\BOOT"
+    New-Item -ItemType Directory -Force $bootDir | Out-Null
+    $bootFile = if ($case.Arch -eq "aarch64") { "BOOTAA64.EFI" } else { "BOOTX64.EFI" }
+    $builds = @(@{ Source = $case.Source; Target = "$($case.Arch)-uefi"; Emit = "--emit-efi"; Base = $null; Path = (Join-Path $bootDir $bootFile) })
+    foreach ($aux in $case.Aux) {
+      $builds += @{ Source = $aux.Source; Target = $aux.Target; Emit = $aux.Emit; Base = $aux.Base; Path = (Join-Path $caseDir $aux.File) }
+    }
+    foreach ($build in $builds) {
+      $buildArgs = @($build.Source, "--target", $build.Target, $build.Emit, $build.Path)
+      if ($build.Base) { $buildArgs += @("--image-base", $build.Base) }
+      $buildOut = & $CompilerPath @buildArgs 2>&1 | ForEach-Object { "$_" } | Out-String
+      if ($LASTEXITCODE -ne 0) { throw "build of $($build.Source) failed: $buildOut" }
+    }
+    $diskFiles = @{ "EFI/BOOT/$bootFile" = $builds[0].Path }
+    foreach ($aux in $case.Aux) {
+      $diskFiles[$aux.File] = (Join-Path $caseDir $aux.File)
+    }
+    foreach ($name in $case.Data.Keys) {
+      $diskFiles[$name] = [System.Text.Encoding]::ASCII.GetBytes($case.Data[$name])
+    }
+    $disk = Join-Path $caseDir "disk.img"
+    New-EfiDisk -Path $disk -Files $diskFiles
+    $qemuName = "qemu-system-$($case.Arch)"
+    $qemu = Find-Qemu $qemuName
+    if (-not $qemu) {
+      Write-Host "[SKIP] $($case.Name) boot ($qemuName not found; images built)"
+      Write-CaseResult -Name $case.Name -Passed $true
+      continue
+    }
+    $share = Join-Path (Split-Path $qemu) "share"
+    $firmware = Join-Path $share "edk2-$($case.Arch)-code.fd"
+    if (-not (Test-Path $firmware)) { throw "no UEFI firmware at $firmware" }
+    if ($case.Arch -eq "x86_64") {
+      $cpu = if ($case.Cpu) { $case.Cpu } else { "max" }
+      $run = @("-cpu", $cpu, "-m", "256", "-drive", "if=pflash,format=raw,readonly=on,file=$firmware", "-drive", "format=raw,file=$disk")
+    }
+    else {
+      $run = @("-M", "virt", "-cpu", "cortex-a72", "-m", "512", "-bios", $firmware, "-drive", "if=none,format=raw,file=$disk,id=d", "-device", "virtio-blk-device,drive=d")
+    }
+    $run += $case.Extra
+    $printed = Invoke-QemuBoot -Qemu $qemu -Arguments $run -Log (Join-Path $caseDir "serial.log") -Seconds 120 -Network:([bool]$case.Network) -StopAt ([string]$case.StopAt)
     foreach ($line in $case.Expect) {
       if ($printed -notmatch [regex]::Escape($line)) { throw "missing '$line' in: $printed" }
     }

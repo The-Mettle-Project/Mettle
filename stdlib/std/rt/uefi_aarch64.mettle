@@ -1,0 +1,201 @@
+import "std/uefi";
+
+extern fn mettle_efi_enter_image(image: uint64, system: EfiSystemTable*) -> uint64 = "mettle_efi_enter";
+
+export fn mettle_efi_start(image: uint64, system: EfiSystemTable*) -> uint64 {
+  return mettle_efi_enter_image(image, system);
+}
+
+export fn mettle_efi_enable_vectors() {
+}
+
+export fn mettle_efi_cpu_ready() -> bool {
+  return true;
+}
+
+export fn mettle_efi_cpu_name() -> string {
+  return "AArch64";
+}
+
+export fn mettle_efi_elf_machine() -> uint16 {
+  return 183;
+}
+
+@naked export fn mettle_efi_jump(entry: uint64, argument: uint64, stack: uint64) {
+  asm {
+    msr daifset, #15
+    cbz x2, efi_jump_stack_kept
+    mov sp, x2
+  efi_jump_stack_kept:
+    mov x9, x0
+    mov x0, x1
+    mov x29, #0
+    mov x30, #0
+    blr x9
+  efi_jump_returned:
+    wfi
+    b efi_jump_returned
+  }
+}
+
+@naked export fn mettle_efi_processor_entry() {
+  asm {
+    b mettle_efi_processor_run
+  }
+}
+
+export fn mettle_efi_ticks() -> uint64 {
+  var ticks: uint64 = 0;
+  asm {
+    mrs x9, cntvct_el0
+    str x9, {ticks}
+  }
+  return ticks;
+}
+
+export fn mettle_efi_tick_rate() -> uint64 {
+  var rate: uint64 = 0;
+  asm {
+    mrs x9, cntfrq_el0
+    str x9, {rate}
+  }
+  return rate;
+}
+
+export fn mettle_efi_port_in8(port: uint16) -> uint8 {
+  return 0xFF;
+}
+
+export fn mettle_efi_port_out8(port: uint16, value: uint8) {
+}
+
+export fn mettle_efi_timer_rate() -> uint64 {
+  return mettle_efi_tick_rate();
+}
+
+export fn mettle_efi_pause() {
+  asm {
+    yield
+  }
+}
+
+export fn mettle_efi_halt() {
+  asm {
+    wfi
+  }
+}
+
+export fn mettle_efi_interrupts_off() {
+  asm {
+    msr daifset, #3
+  }
+}
+
+export fn mettle_efi_interrupts_on() {
+  asm {
+    msr daifclr, #3
+  }
+}
+
+export fn mettle_efi_hardware_random(out: uint64*) -> bool {
+  var feature: uint64 = 0;
+  var value: uint64 = 0;
+  var ok: uint64 = 0;
+  asm {
+    mrs x9, s3_0_c0_c6_0
+    str x9, {feature}
+  }
+  *out = 0;
+  if ((feature >> 60) == 0) {
+    return false;
+  }
+  asm {
+    mrs x9, s3_3_c2_c4_0
+    cset x10, ne
+    str x9, {value}
+    str x10, {ok}
+  }
+  *out = value;
+  return ok != 0;
+}
+
+@naked export fn mettle_efi_copy_forward(to: rawptr, from: rawptr, bytes: uint64) {
+  asm {
+    cmp x2, #16
+    b.lo efi_copy_tail
+  efi_copy_pairs:
+    ldp x9, x10, [x1], #16
+    stp x9, x10, [x0], #16
+    sub x2, x2, #16
+    cmp x2, #16
+    b.hs efi_copy_pairs
+  efi_copy_tail:
+    cbz x2, efi_copy_done
+  efi_copy_bytes:
+    ldrb w9, [x1], #1
+    strb w9, [x0], #1
+    subs x2, x2, #1
+    b.ne efi_copy_bytes
+  efi_copy_done:
+    ret
+  }
+}
+
+@naked export fn mettle_efi_copy_backward(to: rawptr, from: rawptr, bytes: uint64) {
+  asm {
+    add x0, x0, x2
+    add x1, x1, x2
+    cmp x2, #16
+    b.lo efi_back_tail
+  efi_back_pairs:
+    ldp x9, x10, [x1, #-16]!
+    stp x9, x10, [x0, #-16]!
+    sub x2, x2, #16
+    cmp x2, #16
+    b.hs efi_back_pairs
+  efi_back_tail:
+    cbz x2, efi_back_done
+  efi_back_bytes:
+    ldrb w9, [x1, #-1]!
+    strb w9, [x0, #-1]!
+    subs x2, x2, #1
+    b.ne efi_back_bytes
+  efi_back_done:
+    ret
+  }
+}
+
+@naked export fn mettle_efi_set(to: rawptr, value: uint64, bytes: uint64) {
+  asm {
+    and x1, x1, #0xff
+    orr x1, x1, x1, lsl #8
+    orr x1, x1, x1, lsl #16
+    orr x1, x1, x1, lsl #32
+    cmp x2, #16
+    b.lo efi_set_tail
+  efi_set_pairs:
+    stp x1, x1, [x0], #16
+    sub x2, x2, #16
+    cmp x2, #16
+    b.hs efi_set_pairs
+  efi_set_tail:
+    cbz x2, efi_set_done
+  efi_set_bytes:
+    strb w1, [x0], #1
+    subs x2, x2, #1
+    b.ne efi_set_bytes
+  efi_set_done:
+    ret
+  }
+}
+
+@naked export fn mettle_efi_exchange(target: uint32*, value: uint32) -> uint32 {
+  asm {
+  efi_exchange_again:
+    ldaxr w9, [x0]
+    stlxr w10, w1, [x0]
+    cbnz w10, efi_exchange_again
+    mov w0, w9
+    ret
+  }
+}

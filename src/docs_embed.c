@@ -52,6 +52,7 @@
   X(gpu, "gpu.md", "gpu")                                                      \
   X(gpu_architecture, "gpu-architecture.md", "gpu-architecture")               \
   X(bare_metal, "bare-metal.md", "bare-metal")                                 \
+  X(uefi, "uefi.md", "uefi")                                                   \
   X(riscv, "riscv.md", "riscv")                                                \
   X(macos, "macos.md", "macos")                                                \
   X(shared_libraries, "shared-libraries.md", "shared-libraries")               \

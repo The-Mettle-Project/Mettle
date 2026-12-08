@@ -1,0 +1,303 @@
+import "std/uefi";
+import "std/uefi/file";
+import "std/mem";
+
+struct EfiStream {
+  kind: int32;
+  ended: int32;
+  file: EfiFile*;
+}
+
+var g_efi_stdin: EfiStream;
+var g_efi_stdout: EfiStream;
+var g_efi_stderr: EfiStream;
+var g_efi_line: uint8[1024];
+var g_efi_line_length: int64 = 0;
+var g_efi_line_at: int64 = 0;
+
+export fn get_stdin() -> cstring {
+  g_efi_stdin.kind = 1;
+  return (cstring)&g_efi_stdin;
+}
+
+export fn get_stdout() -> cstring {
+  g_efi_stdout.kind = 2;
+  return (cstring)&g_efi_stdout;
+}
+
+export fn get_stderr() -> cstring {
+  g_efi_stderr.kind = 3;
+  return (cstring)&g_efi_stderr;
+}
+
+fn efi_stream_put(stream: EfiStream*, bytes: uint8*, length: int64) -> int64 {
+  if (length <= 0) { return 0; }
+  if (stream.kind == 2) {
+    efi_write(bytes, length);
+    return length;
+  }
+  if (stream.kind == 3) {
+    efi_write_error(bytes, length);
+    return length;
+  }
+  if (stream.kind == 4) {
+    var wrote: int64 = efi_file_write(stream.file, (rawptr)bytes, length);
+    if (wrote < 0) { return 0; }
+    return wrote;
+  }
+  return 0;
+}
+
+fn efi_stdin_fill() -> bool {
+  if (g_efi_line_at < g_efi_line_length) { return true; }
+  if (!efi_in_boot_services()) { return false; }
+  var line: string = efi_read_line(&g_efi_line[0], 1022);
+  g_efi_line[line.length] = 10;
+  g_efi_line_length = line.length + 1;
+  g_efi_line_at = 0;
+  return true;
+}
+
+fn efi_stream_get(stream: EfiStream*, bytes: uint8*, length: int64) -> int64 {
+  if (length <= 0) { return 0; }
+  if (stream.kind == 1) {
+    if (!efi_stdin_fill()) { return 0; }
+    var n: int64 = g_efi_line_length - g_efi_line_at;
+    if (n > length) { n = length; }
+    for i in 0..n {
+      bytes[i] = g_efi_line[g_efi_line_at + i];
+    }
+    g_efi_line_at = g_efi_line_at + n;
+    return n;
+  }
+  if (stream.kind == 4) {
+    var got: int64 = efi_file_read(stream.file, (rawptr)bytes, length);
+    if (got <= 0) {
+      stream.ended = 1;
+      return 0;
+    }
+    return got;
+  }
+  return 0;
+}
+
+export fn fopen(filename: cstring, mode: cstring) -> cstring {
+  var path: string;
+  var n: int64 = 0;
+  if (filename == 0 || mode == 0) { return (cstring)0; }
+  while (filename[n] != 0) { n = n + 1; }
+  path.chars = (uint8*)filename;
+  path.length = n;
+  var kind: uint8 = (uint8)mode[0];
+  var file: EfiFile* = (EfiFile*)0;
+  var update: bool = false;
+  var k: int64 = 1;
+  while (mode[k] != 0) {
+    if (mode[k] == 43) { update = true; }
+    k = k + 1;
+  }
+  if (kind == 114) {
+    if (update) {
+      file = efi_file_open(path, EFI_FILE_MODE_WRITE);
+    } else {
+      file = efi_file_open(path, EFI_FILE_MODE_READ);
+    }
+  } else if (kind == 119) {
+    file = efi_file_create(path);
+  } else if (kind == 97) {
+    file = efi_file_open(path, EFI_FILE_MODE_CREATE);
+    if (file != 0) { efi_file_seek_end(file); }
+  }
+  if (file == 0) { return (cstring)0; }
+  var stream: EfiStream* = (EfiStream*)malloc(sizeof(EfiStream));
+  if (stream == 0) {
+    efi_file_close(file);
+    return (cstring)0;
+  }
+  stream.kind = 4;
+  stream.ended = 0;
+  stream.file = file;
+  return (cstring)stream;
+}
+
+export fn fclose(fp: cstring) -> int32 {
+  var stream: EfiStream* = (EfiStream*)fp;
+  if (stream == 0 || stream.kind != 4) { return -1; }
+  efi_file_close(stream.file);
+  stream.kind = 0;
+  free((rawptr)stream);
+  return 0;
+}
+
+export fn fread(buf: cstring, size: int64, count: int64, fp: cstring) -> int64 {
+  var stream: EfiStream* = (EfiStream*)fp;
+  if (stream == 0 || size <= 0 || count <= 0) { return 0; }
+  var want: int64 = size * count;
+  var done: int64 = 0;
+  while (done < want) {
+    var got: int64 = efi_stream_get(stream, (uint8*)buf + done, want - done);
+    if (got <= 0) { break; }
+    done = done + got;
+    if (stream.kind == 1) { break; }
+  }
+  return done / size;
+}
+
+export fn fwrite(buf: cstring, size: int64, count: int64, fp: cstring) -> int64 {
+  var stream: EfiStream* = (EfiStream*)fp;
+  if (stream == 0 || size <= 0 || count <= 0) { return 0; }
+  return efi_stream_put(stream, (uint8*)buf, size * count) / size;
+}
+
+export fn fputs(s: cstring, fp: cstring) -> int32 {
+  var stream: EfiStream* = (EfiStream*)fp;
+  var n: int64 = 0;
+  if (stream == 0 || s == 0) { return -1; }
+  while (s[n] != 0) { n = n + 1; }
+  if (efi_stream_put(stream, (uint8*)s, n) != n) { return -1; }
+  return 0;
+}
+
+export fn fgets(buf: cstring, size: int32, fp: cstring) -> cstring {
+  var stream: EfiStream* = (EfiStream*)fp;
+  var n: int64 = 0;
+  if (stream == 0 || buf == 0 || size <= 1) { return (cstring)0; }
+  while (n + 1 < (int64)size) {
+    var c: uint8 = 0;
+    if (efi_stream_get(stream, &c, 1) != 1) { break; }
+    buf[n] = c;
+    n = n + 1;
+    if (c == 10) { break; }
+  }
+  if (n == 0) { return (cstring)0; }
+  buf[n] = 0;
+  return buf;
+}
+
+export fn fflush(fp: cstring) -> int32 {
+  var stream: EfiStream* = (EfiStream*)fp;
+  if (stream != 0 && stream.kind == 4) {
+    efi_file_flush(stream.file);
+  }
+  return 0;
+}
+
+export fn feof(fp: cstring) -> int32 {
+  var stream: EfiStream* = (EfiStream*)fp;
+  if (stream == 0) { return 1; }
+  return stream.ended;
+}
+
+export fn fseek(fp: cstring, offset: int64, origin: int32) -> int32 {
+  var stream: EfiStream* = (EfiStream*)fp;
+  if (stream == 0 || stream.kind != 4) { return -1; }
+  var base: int64 = 0;
+  if (origin == 1) { base = (int64)efi_file_tell(stream.file); }
+  if (origin == 2) { base = efi_file_size(stream.file); }
+  if (base + offset < 0) { return -1; }
+  stream.ended = 0;
+  if (!efi_file_seek(stream.file, (uint64)(base + offset))) { return -1; }
+  return 0;
+}
+
+export fn ftell(fp: cstring) -> int64 {
+  var stream: EfiStream* = (EfiStream*)fp;
+  if (stream == 0 || stream.kind != 4) { return -1; }
+  return (int64)efi_file_tell(stream.file);
+}
+
+export fn putchar(c: int32) -> int32 {
+  var byte: uint8 = (uint8)c;
+  efi_write(&byte, 1);
+  return c;
+}
+
+export fn getchar() -> int32 {
+  var c: uint8 = 0;
+  g_efi_stdin.kind = 1;
+  if (efi_stream_get(&g_efi_stdin, &c, 1) != 1) { return -1; }
+  return (int32)c;
+}
+
+export fn print(msg: string) {
+  efi_write(msg.chars, msg.length);
+}
+
+@inline export fn println(msg: string) {
+  print(msg);
+  putchar(10);
+}
+
+export fn print_cstr(s: cstring) {
+  var n: int64 = 0;
+  if (s == 0) { return; }
+  while (s[n] != 0) { n = n + 1; }
+  efi_write((uint8*)s, n);
+}
+
+export fn puts(msg: cstring) -> int32 {
+  print_cstr(msg);
+  putchar(10);
+  return 0;
+}
+
+export fn println_cstr(s: cstring) {
+  puts(s);
+}
+
+export fn newline() {
+  putchar(10);
+}
+
+export fn print_err(msg: string) {
+  efi_write_error(msg.chars, msg.length);
+}
+
+@inline export fn println_err(msg: string) {
+  print_err(msg);
+  print_err("\n");
+}
+
+export fn read_line(buf: cstring, cap: int32, fp: cstring) -> string {
+  var empty: string;
+  empty.chars = buf;
+  empty.length = 0;
+  if (buf == 0 || cap <= 1) {
+    return empty;
+  }
+  buf[0] = 0;
+  if (fgets(buf, cap, fp) == 0) {
+    return empty;
+  }
+  var n: int64 = 0;
+  while (n < (int64)cap && buf[n] != 0) {
+    n = n + 1;
+  }
+  while (n > 0 && (buf[n - 1] == 10 || buf[n - 1] == 13)) {
+    n = n - 1;
+  }
+  var out: string;
+  out.chars = buf;
+  out.length = n;
+  return out;
+}
+
+export fn read_line_stdin(buf: cstring, cap: int32) -> string {
+  return read_line(buf, cap, get_stdin());
+}
+
+export fn cstr(s: string, alloc: fn(int64) -> rawptr) -> cstring {
+  var n: int64 = (int64)s.length;
+  var out: cstring = alloc(n + 1);
+  if (out == 0) {
+    return 0;
+  }
+  var src: cstring = s.chars;
+  var i: int64 = 0;
+  while (i < n) {
+    out[i] = src[i];
+    i = i + 1;
+  }
+  out[n] = 0;
+  return out;
+}

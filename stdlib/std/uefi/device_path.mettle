@@ -1,0 +1,262 @@
+import "std/uefi";
+import "std/mem";
+
+export const EFI_PATH_HARDWARE: uint8 = 0x01;
+export const EFI_PATH_ACPI: uint8 = 0x02;
+export const EFI_PATH_MESSAGING: uint8 = 0x03;
+export const EFI_PATH_MEDIA: uint8 = 0x04;
+export const EFI_PATH_BIOS_BOOT: uint8 = 0x05;
+export const EFI_PATH_END: uint8 = 0x7F;
+
+export const EFI_PATH_HARDWARE_PCI: uint8 = 0x01;
+export const EFI_PATH_HARDWARE_VENDOR: uint8 = 0x04;
+export const EFI_PATH_ACPI_DEVICE: uint8 = 0x01;
+export const EFI_PATH_MESSAGING_SCSI: uint8 = 0x02;
+export const EFI_PATH_MESSAGING_USB: uint8 = 0x05;
+export const EFI_PATH_MESSAGING_MAC: uint8 = 0x0B;
+export const EFI_PATH_MESSAGING_IPV4: uint8 = 0x0C;
+export const EFI_PATH_MESSAGING_SATA: uint8 = 0x12;
+export const EFI_PATH_MESSAGING_NVME: uint8 = 0x17;
+export const EFI_PATH_MEDIA_HARD_DRIVE: uint8 = 0x01;
+export const EFI_PATH_MEDIA_CDROM: uint8 = 0x02;
+export const EFI_PATH_MEDIA_VENDOR: uint8 = 0x03;
+export const EFI_PATH_MEDIA_FILE: uint8 = 0x04;
+export const EFI_PATH_MEDIA_FIRMWARE_FILE: uint8 = 0x06;
+export const EFI_PATH_MEDIA_FIRMWARE_VOLUME: uint8 = 0x07;
+export const EFI_PATH_END_INSTANCE: uint8 = 0x01;
+export const EFI_PATH_END_ENTIRE: uint8 = 0xFF;
+
+export struct EfiDevicePath {
+  kind: uint8;
+  subtype: uint8;
+  length: uint8[2];
+}
+
+struct EfiDevicePathToText {
+  node_to_text: fn(EfiDevicePath*, uint8, uint8) -> uint16*;
+  path_to_text: fn(EfiDevicePath*, uint8, uint8) -> uint16*;
+}
+
+struct EfiDevicePathFromText {
+  node_from_text: fn(uint16*) -> EfiDevicePath*;
+  path_from_text: fn(uint16*) -> EfiDevicePath*;
+}
+
+export var EFI_DEVICE_PATH_TO_TEXT_GUID: EfiGuid = {
+  data1: 0x8B843E20, data2: 0x8132, data3: 0x4852,
+  data4: [0x90, 0xCC, 0x55, 0x1A, 0x4E, 0x4A, 0x7F, 0x1C]
+};
+
+export var EFI_DEVICE_PATH_FROM_TEXT_GUID: EfiGuid = {
+  data1: 0x05C99A21, data2: 0xC70F, data3: 0x4AD2,
+  data4: [0x8A, 0x5F, 0x35, 0xDF, 0x33, 0x43, 0xF5, 0x1E]
+};
+
+export fn efi_path_node_size(node: EfiDevicePath*) -> int64 {
+  return (int64)node.length[0] | ((int64)node.length[1] << 8);
+}
+
+export fn efi_path_is_end(node: EfiDevicePath*) -> bool {
+  return node == 0 ||
+         (node.kind == EFI_PATH_END && node.subtype == EFI_PATH_END_ENTIRE) ||
+         efi_path_node_size(node) < 4;
+}
+
+export fn efi_path_next(node: EfiDevicePath*) -> EfiDevicePath* {
+  if (efi_path_is_end(node)) { return node; }
+  return (EfiDevicePath*)((uint8*)node + efi_path_node_size(node));
+}
+
+export fn efi_path_size(path: EfiDevicePath*) -> int64 {
+  var node: EfiDevicePath* = path;
+  var total: int64 = 0;
+  if (path == 0) { return 0; }
+  while (!efi_path_is_end(node)) {
+    total = total + efi_path_node_size(node);
+    node = efi_path_next(node);
+  }
+  return total + 4;
+}
+
+export fn efi_path_of(handle: uint64) -> EfiDevicePath* {
+  return (EfiDevicePath*)efi_handle_protocol(handle, &EFI_DEVICE_PATH_GUID);
+}
+
+export fn efi_path_of_image() -> EfiDevicePath* {
+  return (EfiDevicePath*)efi_handle_protocol(
+      efi_image, &EFI_LOADED_IMAGE_DEVICE_PATH_GUID);
+}
+
+export fn efi_path_copy(path: EfiDevicePath*) -> EfiDevicePath* {
+  var size: int64 = efi_path_size(path);
+  if (size == 0) { return (EfiDevicePath*)0; }
+  var copy: uint8* = (uint8*)malloc(size);
+  if (copy == 0) { efi_status = EFI_OUT_OF_RESOURCES; return (EfiDevicePath*)0; }
+  memcpy((rawptr)copy, (rawptr)path, size);
+  return (EfiDevicePath*)copy;
+}
+
+export fn efi_path_append(first: EfiDevicePath*,
+                          second: EfiDevicePath*) -> EfiDevicePath* {
+  var head: int64 = efi_path_size(first);
+  var tail: int64 = efi_path_size(second);
+  if (head == 0) { return efi_path_copy(second); }
+  if (tail == 0) { return efi_path_copy(first); }
+  var joined: uint8* = (uint8*)malloc(head - 4 + tail);
+  if (joined == 0) { efi_status = EFI_OUT_OF_RESOURCES; return (EfiDevicePath*)0; }
+  memcpy((rawptr)joined, (rawptr)first, head - 4);
+  memcpy((rawptr)(joined + head - 4), (rawptr)second, tail);
+  return (EfiDevicePath*)joined;
+}
+
+export fn efi_path_file_node(file: string) -> EfiDevicePath* {
+  var units: int64 = 0;
+  var at: int64 = 0;
+  while (at < file.length) {
+    efi_utf8_next(file.chars, file.length, &at);
+    units = units + 1;
+  }
+  var node_size: int64 = 4 + (units + 1) * 2;
+  var path: uint8* = (uint8*)malloc(node_size + 4);
+  if (path == 0) { efi_status = EFI_OUT_OF_RESOURCES; return (EfiDevicePath*)0; }
+  path[0] = EFI_PATH_MEDIA;
+  path[1] = EFI_PATH_MEDIA_FILE;
+  path[2] = (uint8)(node_size & 0xFF);
+  path[3] = (uint8)(node_size >> 8);
+  efi_wide_path(file, (uint16*)(path + 4), units + 1);
+  path[node_size] = EFI_PATH_END;
+  path[node_size + 1] = EFI_PATH_END_ENTIRE;
+  path[node_size + 2] = 4;
+  path[node_size + 3] = 0;
+  return (EfiDevicePath*)path;
+}
+
+export fn efi_path_to_file(device: uint64, file: string) -> EfiDevicePath* {
+  var node: EfiDevicePath* = efi_path_file_node(file);
+  if (node == 0) { return node; }
+  var full: EfiDevicePath* = efi_path_append(efi_path_of(device), node);
+  free((rawptr)node);
+  return full;
+}
+
+export fn efi_path_file_name(path: EfiDevicePath*, out: uint8*,
+                             capacity: int64) -> string {
+  var node: EfiDevicePath* = path;
+  var text: string;
+  var n: int64 = 0;
+  text.chars = out;
+  text.length = 0;
+  if (capacity > 0) { out[0] = 0; }
+  while (!efi_path_is_end(node)) {
+    if (node.kind == EFI_PATH_MEDIA && node.subtype == EFI_PATH_MEDIA_FILE) {
+      var piece: string = efi_narrow((uint16*)((uint8*)node + 4), out + n,
+                                     capacity - n);
+      n = n + piece.length;
+    }
+    node = efi_path_next(node);
+  }
+  text.length = n;
+  return text;
+}
+
+export fn efi_path_kind_name(node: EfiDevicePath*) -> string {
+  if (node.kind == EFI_PATH_HARDWARE) {
+    return switch ((int32)node.subtype) {
+      case 1: "PCI",
+      case 2: "PC card",
+      case 3: "memory mapped",
+      case 4: "vendor hardware",
+      case 5: "controller",
+      default: "hardware",
+    };
+  }
+  if (node.kind == EFI_PATH_ACPI) { return "ACPI"; }
+  if (node.kind == EFI_PATH_MESSAGING) {
+    return switch ((int32)node.subtype) {
+      case 1: "ATAPI",
+      case 2: "SCSI",
+      case 5: "USB",
+      case 11: "MAC address",
+      case 12: "IPv4",
+      case 13: "IPv6",
+      case 14: "UART",
+      case 18: "SATA",
+      case 23: "NVMe",
+      case 24: "URI",
+      case 26: "SD card",
+      case 29: "eMMC",
+      default: "messaging",
+    };
+  }
+  if (node.kind == EFI_PATH_MEDIA) {
+    return switch ((int32)node.subtype) {
+      case 1: "partition",
+      case 2: "CD-ROM",
+      case 3: "vendor media",
+      case 4: "file",
+      case 6: "firmware file",
+      case 7: "firmware volume",
+      default: "media",
+    };
+  }
+  if (node.kind == EFI_PATH_BIOS_BOOT) { return "BIOS boot"; }
+  if (node.kind == EFI_PATH_END) { return "end"; }
+  return "unknown";
+}
+
+export fn efi_path_text(path: EfiDevicePath*, out: uint8*,
+                        capacity: int64) -> string {
+  var text: string;
+  text.chars = out;
+  text.length = 0;
+  if (capacity > 0) { out[0] = 0; }
+  if (path == 0) { return text; }
+  var convert: EfiDevicePathToText* = (EfiDevicePathToText*)efi_locate_protocol(
+      &EFI_DEVICE_PATH_TO_TEXT_GUID);
+  if (convert != 0) {
+    var wide: uint16* = convert.path_to_text(path, 0, 0);
+    if (wide != 0) {
+      text = efi_narrow(wide, out, capacity);
+      efi_free((uint8*)wide);
+      return text;
+    }
+  }
+  var node: EfiDevicePath* = path;
+  var n: int64 = 0;
+  while (!efi_path_is_end(node)) {
+    var name: string = efi_path_kind_name(node);
+    if (n + name.length + 2 >= capacity) { break; }
+    if (n > 0) {
+      out[n] = 47;
+      n = n + 1;
+    }
+    for i in 0..name.length { out[n + i] = name.chars[i]; }
+    n = n + name.length;
+    node = efi_path_next(node);
+  }
+  out[n] = 0;
+  text.length = n;
+  return text;
+}
+
+export fn efi_path_from_text(text: string) -> EfiDevicePath* {
+  var convert: EfiDevicePathFromText* =
+      (EfiDevicePathFromText*)efi_locate_protocol(
+          &EFI_DEVICE_PATH_FROM_TEXT_GUID);
+  if (convert == 0) { return (EfiDevicePath*)0; }
+  var wide: uint16* = (uint16*)malloc((text.length + 1) * 2);
+  if (wide == 0) { efi_status = EFI_OUT_OF_RESOURCES; return (EfiDevicePath*)0; }
+  efi_wide(text, wide, text.length + 1);
+  var path: EfiDevicePath* = convert.path_from_text(wide);
+  free((rawptr)wide);
+  return path;
+}
+
+export fn efi_path_device(path: EfiDevicePath**, protocol: EfiGuid*) -> uint64 {
+  var device: uint64 = 0;
+  var rest: rawptr = (rawptr)*path;
+  efi_status = efi_boot.locate_device_path(protocol, &rest, &device);
+  if (efi_failed(efi_status)) { return 0; }
+  *path = (EfiDevicePath*)rest;
+  return device;
+}

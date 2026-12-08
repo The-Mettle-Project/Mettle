@@ -871,11 +871,36 @@ is a ready allocator.
 
 ## std/uefi
 
-The UEFI system table, boot services, runtime services, text console and
-graphics output as structs of function pointers, with wrappers for printing,
-allocation, the memory map, the framebuffer and leaving boot services. For
-the `x86_64-uefi` and `aarch64-uefi` targets.
-[UEFI applications](bare-metal.md#uefi-applications) lists the wrappers.
+The UEFI system table, boot services and runtime services as structs of
+function pointers, with wrappers for the console, keys, timers, memory, the
+memory map, protocols and leaving boot services. For the `x86_64-uefi` and
+`aarch64-uefi` targets, where `std/io`, `std/file`, `std/fs`, `std/time`,
+`std/random`, `std/env` and the heap also work.
+
+```mermaid
+flowchart LR
+  U[std/uefi] --> F[file]
+  U --> G[graphics]
+  U --> A[acpi, smbios]
+  U --> V[variable]
+  U --> D[device_path, block, pci]
+  U --> I[input, serial, uart]
+  U --> N[rng, net]
+  U --> P[mp, cpu, x86]
+  U --> L[image, elf]
+```
+
+Each box is a module under `std/uefi/`. [UEFI](uefi.md) lists every function.
+
+## std/boot/handoff
+
+`BootInfo`, the record a loader built with `std/uefi/elf` passes to the kernel
+it starts: the memory map, the framebuffer, the ACPI and SMBIOS addresses, a
+module, the command line and a heap region. `boot_info_valid`,
+`boot_memory_region_count`, `boot_memory_region`, `boot_memory_usable_bytes`
+and `boot_command_line` read it. It imports nothing, so a freestanding kernel
+can use it. [Loading a kernel](uefi.md#loading-a-kernel-stduefielf-and-stdboothandoff)
+has both halves.
 
 ## std/boot/multiboot
 

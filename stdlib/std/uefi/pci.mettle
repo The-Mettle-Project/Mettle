@@ -1,0 +1,216 @@
+import "std/uefi";
+
+export const EFI_PCI_WIDTH_8: uint32 = 0;
+export const EFI_PCI_WIDTH_16: uint32 = 1;
+export const EFI_PCI_WIDTH_32: uint32 = 2;
+export const EFI_PCI_WIDTH_64: uint32 = 3;
+
+export const EFI_PCI_COMMAND_IO: uint16 = 0x1;
+export const EFI_PCI_COMMAND_MEMORY: uint16 = 0x2;
+export const EFI_PCI_COMMAND_BUS_MASTER: uint16 = 0x4;
+
+export struct EfiPciAccess {
+  read: fn(EfiPciIo*, uint32, uint8, uint64, uint64, rawptr) -> uint64;
+  write: fn(EfiPciIo*, uint32, uint8, uint64, uint64, rawptr) -> uint64;
+}
+
+export struct EfiPciConfigAccess {
+  read: fn(EfiPciIo*, uint32, uint32, uint64, rawptr) -> uint64;
+  write: fn(EfiPciIo*, uint32, uint32, uint64, rawptr) -> uint64;
+}
+
+export struct EfiPciIo {
+  poll_mem: rawptr;
+  poll_io: rawptr;
+  mem: EfiPciAccess;
+  io: EfiPciAccess;
+  pci: EfiPciConfigAccess;
+  copy_mem: rawptr;
+  map: fn(EfiPciIo*, uint32, rawptr, uint64*, uint64*, rawptr*) -> uint64;
+  unmap: fn(EfiPciIo*, rawptr) -> uint64;
+  allocate_buffer: fn(EfiPciIo*, uint32, uint32, uint64, rawptr*, uint64) -> uint64;
+  free_buffer: fn(EfiPciIo*, uint64, rawptr) -> uint64;
+  flush: fn(EfiPciIo*) -> uint64;
+  get_location: fn(EfiPciIo*, uint64*, uint64*, uint64*, uint64*) -> uint64;
+  attributes: fn(EfiPciIo*, uint32, uint64, uint64*) -> uint64;
+  get_bar_attributes: fn(EfiPciIo*, uint8, uint64*, rawptr*) -> uint64;
+  set_bar_attributes: fn(EfiPciIo*, uint64, uint8, uint64*, uint64*) -> uint64;
+  rom_size: uint64;
+  rom_image: rawptr;
+}
+
+export struct EfiPciDevice {
+  handle: uint64;
+  io: EfiPciIo*;
+  segment: uint16;
+  bus: uint8;
+  device: uint8;
+  function: uint8;
+  vendor_id: uint16;
+  device_id: uint16;
+  revision: uint8;
+  interface: uint8;
+  subclass: uint8;
+  class: uint8;
+  header_type: uint8;
+}
+
+export var EFI_PCI_IO_GUID: EfiGuid = {
+  data1: 0x4CF5B200, data2: 0x68B8, data3: 0x4CA5,
+  data4: [0x9E, 0xEC, 0xB2, 0x3E, 0x3F, 0x50, 0x02, 0x9A]
+};
+
+export fn efi_pci_handles(count: uint64*) -> uint64* {
+  return efi_locate_handles(&EFI_PCI_IO_GUID, count);
+}
+
+export fn efi_pci_read8(io: EfiPciIo*, offset: uint32) -> uint8 {
+  var value: uint8 = 0xFF;
+  efi_status = io.pci.read(io, EFI_PCI_WIDTH_8, offset, 1, (rawptr)&value);
+  return value;
+}
+
+export fn efi_pci_read16(io: EfiPciIo*, offset: uint32) -> uint16 {
+  var value: uint16 = 0xFFFF;
+  efi_status = io.pci.read(io, EFI_PCI_WIDTH_16, offset, 1, (rawptr)&value);
+  return value;
+}
+
+export fn efi_pci_read32(io: EfiPciIo*, offset: uint32) -> uint32 {
+  var value: uint32 = 0xFFFFFFFF;
+  efi_status = io.pci.read(io, EFI_PCI_WIDTH_32, offset, 1, (rawptr)&value);
+  return value;
+}
+
+export fn efi_pci_write8(io: EfiPciIo*, offset: uint32, value: uint8) -> bool {
+  var slot: uint8 = value;
+  efi_status = io.pci.write(io, EFI_PCI_WIDTH_8, offset, 1, (rawptr)&slot);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_pci_write16(io: EfiPciIo*, offset: uint32, value: uint16) -> bool {
+  var slot: uint16 = value;
+  efi_status = io.pci.write(io, EFI_PCI_WIDTH_16, offset, 1, (rawptr)&slot);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_pci_write32(io: EfiPciIo*, offset: uint32, value: uint32) -> bool {
+  var slot: uint32 = value;
+  efi_status = io.pci.write(io, EFI_PCI_WIDTH_32, offset, 1, (rawptr)&slot);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_pci_device(handle: uint64, out: EfiPciDevice*) -> bool {
+  var io: EfiPciIo* = (EfiPciIo*)efi_handle_protocol(handle, &EFI_PCI_IO_GUID);
+  var segment: uint64 = 0;
+  var bus: uint64 = 0;
+  var device: uint64 = 0;
+  var function: uint64 = 0;
+  if (io == 0) { return false; }
+  efi_status = io.get_location(io, &segment, &bus, &device, &function);
+  if (efi_failed(efi_status)) { return false; }
+  out.handle = handle;
+  out.io = io;
+  out.segment = (uint16)segment;
+  out.bus = (uint8)bus;
+  out.device = (uint8)device;
+  out.function = (uint8)function;
+  out.vendor_id = efi_pci_read16(io, 0x00);
+  out.device_id = efi_pci_read16(io, 0x02);
+  out.revision = efi_pci_read8(io, 0x08);
+  out.interface = efi_pci_read8(io, 0x09);
+  out.subclass = efi_pci_read8(io, 0x0A);
+  out.class = efi_pci_read8(io, 0x0B);
+  out.header_type = efi_pci_read8(io, 0x0E);
+  return true;
+}
+
+export fn efi_pci_find(vendor_id: uint16, device_id: uint16,
+                       out: EfiPciDevice*) -> bool {
+  var count: uint64 = 0;
+  var handles: uint64* = efi_pci_handles(&count);
+  var found: bool = false;
+  var i: uint64 = 0;
+  while (i < count && !found) {
+    if (efi_pci_device(handles[i], out) && out.vendor_id == vendor_id &&
+        out.device_id == device_id) {
+      found = true;
+    }
+    i = i + 1;
+  }
+  efi_free((uint8*)handles);
+  return found;
+}
+
+export fn efi_pci_find_class(class: uint8, subclass: uint8,
+                             out: EfiPciDevice*) -> bool {
+  var count: uint64 = 0;
+  var handles: uint64* = efi_pci_handles(&count);
+  var found: bool = false;
+  var i: uint64 = 0;
+  while (i < count && !found) {
+    if (efi_pci_device(handles[i], out) && out.class == class &&
+        out.subclass == subclass) {
+      found = true;
+    }
+    i = i + 1;
+  }
+  efi_free((uint8*)handles);
+  return found;
+}
+
+export fn efi_pci_bar(io: EfiPciIo*, index: uint8) -> uint64 {
+  var offset: uint32 = 0x10 + (uint32)index * 4;
+  var low: uint32 = efi_pci_read32(io, offset);
+  if ((low & 1) != 0) {
+    return (uint64)(low & 0xFFFFFFFC);
+  }
+  if ((low & 6) == 4 && index < 5) {
+    return ((uint64)efi_pci_read32(io, offset + 4) << 32) |
+           (uint64)(low & 0xFFFFFFF0);
+  }
+  return (uint64)(low & 0xFFFFFFF0);
+}
+
+export fn efi_pci_bar_is_io(io: EfiPciIo*, index: uint8) -> bool {
+  return (efi_pci_read32(io, 0x10 + (uint32)index * 4) & 1) != 0;
+}
+
+export fn efi_pci_mem_read32(io: EfiPciIo*, bar: uint8, offset: uint64) -> uint32 {
+  var value: uint32 = 0;
+  efi_status = io.mem.read(io, EFI_PCI_WIDTH_32, bar, offset, 1,
+                           (rawptr)&value);
+  return value;
+}
+
+export fn efi_pci_mem_write32(io: EfiPciIo*, bar: uint8, offset: uint64,
+                              value: uint32) -> bool {
+  var slot: uint32 = value;
+  efi_status = io.mem.write(io, EFI_PCI_WIDTH_32, bar, offset, 1,
+                            (rawptr)&slot);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_pci_class_name(class: uint8) -> string {
+  return switch ((int32)class) {
+    case 0: "unclassified",
+    case 1: "storage",
+    case 2: "network",
+    case 3: "display",
+    case 4: "multimedia",
+    case 5: "memory",
+    case 6: "bridge",
+    case 7: "communication",
+    case 8: "system peripheral",
+    case 9: "input",
+    case 10: "docking station",
+    case 11: "processor",
+    case 12: "serial bus",
+    case 13: "wireless",
+    case 14: "intelligent I/O",
+    case 15: "satellite",
+    case 16: "encryption",
+    case 17: "signal processing",
+    default: "other",
+  };
+}

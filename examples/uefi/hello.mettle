@@ -1,0 +1,24 @@
+import "std/io";
+import "std/time";
+import "std/uefi";
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  var vendor: uint8[128];
+  var now: DateTime = time_now_utc();
+  println("Hello from Mettle on UEFI.");
+  println("Firmware: {efi_firmware_vendor(&vendor[0], 128)}, UEFI {efi_specification_major()}.{efi_specification_minor()}");
+  println("Clock: {now.year}-{now.month:02}-{now.day:02} {now.hour:02}:{now.minute:02} UTC");
+  for i in 0..argc {
+    print("argument {i}: ");
+    print_cstr(argv[i]);
+    println("");
+  }
+  print("Press a key, or wait five seconds. ");
+  var key: EfiInputKey;
+  if (efi_wait_key(5000000, &key)) {
+    println("Key {key.unicode_char}, scan code {key.scan_code}.");
+  } else {
+    println("No key.");
+  }
+  return 0;
+}

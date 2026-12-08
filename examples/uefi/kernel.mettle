@@ -1,0 +1,113 @@
+import "std/boot/handoff";
+import "kernel_x86_64" if x86_64;
+import "kernel_aarch64" if aarch64;
+
+fn _start(info: BootInfo*) {
+  kernel_main(info);
+  kernel_stop();
+}
+
+fn log(text: string) {
+  for c in text {
+    if (c == 10) { kernel_putc(13); }
+    kernel_putc(c);
+  }
+}
+
+fn log_number(value: uint64) {
+  var digits: uint8[24];
+  var n: int64 = 0;
+  var v: uint64 = value;
+  while (true) {
+    digits[n] = (uint8)(48 + v % 10);
+    n = n + 1;
+    v = v / 10;
+    if (v == 0) { break; }
+  }
+  while (n > 0) {
+    n = n - 1;
+    kernel_putc(digits[n]);
+  }
+}
+
+fn shift_of(mask: uint32) -> uint32 {
+  var shift: uint32 = 0;
+  if (mask == 0) { return 0; }
+  while (((mask >> shift) & 1) == 0) { shift = shift + 1; }
+  return shift;
+}
+
+fn paint(info: BootInfo*) {
+  if (info.framebuffer_base == 0) { return; }
+  var pixels: uint32* = (uint32*)info.framebuffer_base;
+  var width: uint64 = (uint64)info.framebuffer_width;
+  var height: uint64 = (uint64)info.framebuffer_height;
+  var stride: uint64 = (uint64)info.framebuffer_stride;
+  var red: uint32 = shift_of(info.framebuffer_red_mask);
+  var green: uint32 = shift_of(info.framebuffer_green_mask);
+  var blue: uint32 = shift_of(info.framebuffer_blue_mask);
+  var y: uint64 = 0;
+  while (y < height) {
+    var level: uint32 = (uint32)(y * 40 / height);
+    var x: uint64 = 0;
+    while (x < width) {
+      var edge: uint32 = (uint32)(x * 24 / width);
+      pixels[y * stride + x] = ((14 + level) << red) | ((15 + edge) << green) |
+                               ((17 + level / 2) << blue);
+      x = x + 1;
+    }
+    y = y + 1;
+  }
+  var count: uint64 = boot_memory_region_count(info);
+  var i: uint64 = 0;
+  var total: uint64 = 0;
+  while (i < count) {
+    total = total + boot_memory_region(info, i).pages;
+    i = i + 1;
+  }
+  var bar_width: uint64 = width - 96;
+  var at: uint64 = 0;
+  i = 0;
+  while (i < count && total != 0) {
+    var region: BootMemoryRegion* = boot_memory_region(info, i);
+    var span: uint64 = region.pages * bar_width / total;
+    var color: uint32 = (176 << red) | (58 << green) | (36 << blue);
+    if (boot_memory_usable(region)) {
+      color = (96 << red) | (104 << green) | (88 << blue);
+    }
+    var row: uint64 = 0;
+    while (row < 24) {
+      var column: uint64 = 0;
+      while (column < span && at + column < bar_width) {
+        pixels[(height - 72 + row) * stride + 48 + at + column] = color;
+        column = column + 1;
+      }
+      row = row + 1;
+    }
+    at = at + span;
+    i = i + 1;
+  }
+}
+
+fn kernel_main(info: BootInfo*) {
+  log("kernel: entered\n");
+  if (!boot_info_valid(info)) {
+    log("kernel: no boot information\n");
+    return;
+  }
+  log("kernel: ");
+  log_number(boot_memory_usable_bytes(info) >> 20);
+  log(" MiB usable in ");
+  log_number(boot_memory_region_count(info));
+  log(" regions\n");
+  log("kernel: options [");
+  log(boot_command_line(info));
+  log("]\n");
+  if (info.module_size != 0) {
+    log("kernel: module of ");
+    log_number(info.module_size);
+    log(" bytes\n");
+  }
+  paint(info);
+  log("kernel: painted the display\n");
+}

@@ -1,0 +1,296 @@
+import "std/uefi";
+
+export const EFI_MADT_LOCAL_APIC: uint8 = 0;
+export const EFI_MADT_IO_APIC: uint8 = 1;
+export const EFI_MADT_INTERRUPT_OVERRIDE: uint8 = 2;
+export const EFI_MADT_LOCAL_APIC_NMI: uint8 = 4;
+export const EFI_MADT_LOCAL_APIC_ADDRESS: uint8 = 5;
+export const EFI_MADT_LOCAL_X2APIC: uint8 = 9;
+export const EFI_MADT_GIC_CPU: uint8 = 11;
+export const EFI_MADT_GIC_DISTRIBUTOR: uint8 = 12;
+export const EFI_MADT_GIC_MSI_FRAME: uint8 = 13;
+export const EFI_MADT_GIC_REDISTRIBUTOR: uint8 = 14;
+export const EFI_MADT_GIC_ITS: uint8 = 15;
+
+export struct EfiAcpiRsdp {
+  signature: uint8[8];
+  checksum: uint8;
+  oem_id: uint8[6];
+  revision: uint8;
+  rsdt_address: uint32;
+  length: uint32;
+  xsdt_address: uint64;
+  extended_checksum: uint8;
+  reserved: uint8[3];
+}
+
+export struct EfiAcpiHeader {
+  signature: uint8[4];
+  length: uint32;
+  revision: uint8;
+  checksum: uint8;
+  oem_id: uint8[6];
+  oem_table_id: uint8[8];
+  oem_revision: uint32;
+  creator_id: uint32;
+  creator_revision: uint32;
+}
+
+export struct EfiMadtEntry {
+  kind: uint8;
+  length: uint8;
+}
+
+export struct EfiMadtLocalApic {
+  kind: uint8;
+  length: uint8;
+  processor_id: uint8;
+  apic_id: uint8;
+  flags: uint32;
+}
+
+export struct EfiMadtIoApic {
+  kind: uint8;
+  length: uint8;
+  id: uint8;
+  reserved: uint8;
+  address: uint32;
+  interrupt_base: uint32;
+}
+
+export struct EfiMadtOverride {
+  kind: uint8;
+  length: uint8;
+  bus: uint8;
+  source: uint8;
+  interrupt: uint32;
+  flags: uint16;
+}
+
+export struct EfiMadtX2Apic {
+  kind: uint8;
+  length: uint8;
+  reserved: uint16;
+  x2apic_id: uint32;
+  flags: uint32;
+  processor_uid: uint32;
+}
+
+export struct EfiEcamRegion {
+  base: uint64;
+  segment: uint16;
+  first_bus: uint8;
+  last_bus: uint8;
+}
+
+export struct EfiGicCpu {
+  cpu_interface: uint32;
+  processor_uid: uint32;
+  flags: uint32;
+  base_address: uint64;
+  redistributor_base: uint64;
+  mpidr: uint64;
+}
+
+fn efi_acpi_read32(at: uint8*) -> uint32 {
+  return (uint32)at[0] | ((uint32)at[1] << 8) | ((uint32)at[2] << 16) |
+         ((uint32)at[3] << 24);
+}
+
+fn efi_acpi_read64(at: uint8*) -> uint64 {
+  return (uint64)efi_acpi_read32(at) | ((uint64)efi_acpi_read32(at + 4) << 32);
+}
+
+export fn efi_acpi_checksum(data: uint8*, length: uint64) -> uint8 {
+  var sum: uint8 = 0;
+  var i: uint64 = 0;
+  while (i < length) {
+    sum = (uint8)((uint32)sum + (uint32)data[i]);
+    i = i + 1;
+  }
+  return sum;
+}
+
+export fn efi_acpi_rsdp() -> EfiAcpiRsdp* {
+  var rsdp: rawptr = efi_configuration_table(&EFI_ACPI_20_TABLE_GUID);
+  if (rsdp == 0) {
+    rsdp = efi_configuration_table(&EFI_ACPI_10_TABLE_GUID);
+  }
+  return (EfiAcpiRsdp*)rsdp;
+}
+
+export fn efi_acpi_valid(table: EfiAcpiHeader*) -> bool {
+  if (table == 0 || table.length < 36) { return false; }
+  return efi_acpi_checksum((uint8*)table, (uint64)table.length) == 0;
+}
+
+fn efi_acpi_root(wide: bool*) -> EfiAcpiHeader* {
+  var rsdp: EfiAcpiRsdp* = efi_acpi_rsdp();
+  *wide = false;
+  if (rsdp == 0) { return (EfiAcpiHeader*)0; }
+  if (rsdp.revision >= 2 && rsdp.xsdt_address != 0) {
+    *wide = true;
+    return (EfiAcpiHeader*)rsdp.xsdt_address;
+  }
+  return (EfiAcpiHeader*)(uint64)rsdp.rsdt_address;
+}
+
+export fn efi_acpi_table_count() -> int64 {
+  var wide: bool = false;
+  var root: EfiAcpiHeader* = efi_acpi_root(&wide);
+  if (root == 0) { return 0; }
+  var width: int64 = 4;
+  if (wide) { width = 8; }
+  return ((int64)root.length - 36) / width;
+}
+
+export fn efi_acpi_table(index: int64) -> EfiAcpiHeader* {
+  var wide: bool = false;
+  var root: EfiAcpiHeader* = efi_acpi_root(&wide);
+  if (root == 0 || index < 0 || index >= efi_acpi_table_count()) {
+    return (EfiAcpiHeader*)0;
+  }
+  var entries: uint8* = (uint8*)root + 36;
+  if (wide) {
+    return (EfiAcpiHeader*)efi_acpi_read64(entries + index * 8);
+  }
+  return (EfiAcpiHeader*)(uint64)efi_acpi_read32(entries + index * 4);
+}
+
+export fn efi_acpi_is(table: EfiAcpiHeader*, signature: string) -> bool {
+  if (table == 0 || signature.length != 4) { return false; }
+  for i in 0..4 {
+    if (table.signature[i] != signature.chars[i]) { return false; }
+  }
+  return true;
+}
+
+export fn efi_acpi_signature(table: EfiAcpiHeader*, out: uint8*) -> string {
+  var text: string;
+  for i in 0..4 { out[i] = table.signature[i]; }
+  out[4] = 0;
+  text.chars = out;
+  text.length = 4;
+  return text;
+}
+
+export fn efi_acpi_find_nth(signature: string, skip: int64) -> EfiAcpiHeader* {
+  var count: int64 = efi_acpi_table_count();
+  var seen: int64 = 0;
+  for index in 0..count {
+    var table: EfiAcpiHeader* = efi_acpi_table(index);
+    if (efi_acpi_is(table, signature)) {
+      if (seen == skip) { return table; }
+      seen = seen + 1;
+    }
+  }
+  return (EfiAcpiHeader*)0;
+}
+
+export fn efi_acpi_find(signature: string) -> EfiAcpiHeader* {
+  return efi_acpi_find_nth(signature, 0);
+}
+
+export fn efi_acpi_dsdt() -> EfiAcpiHeader* {
+  var fadt: EfiAcpiHeader* = efi_acpi_find("FACP");
+  if (fadt == 0) { return fadt; }
+  var bytes: uint8* = (uint8*)fadt;
+  if (fadt.length >= 148) {
+    var wide: uint64 = efi_acpi_read64(bytes + 140);
+    if (wide != 0) { return (EfiAcpiHeader*)wide; }
+  }
+  return (EfiAcpiHeader*)(uint64)efi_acpi_read32(bytes + 40);
+}
+
+export fn efi_madt() -> EfiAcpiHeader* {
+  return efi_acpi_find("APIC");
+}
+
+export fn efi_madt_local_apic_address(madt: EfiAcpiHeader*) -> uint64 {
+  var address: uint64 = (uint64)efi_acpi_read32((uint8*)madt + 36);
+  var entry: EfiMadtEntry* = efi_madt_next(madt, (EfiMadtEntry*)0);
+  while (entry != 0) {
+    if (entry.kind == EFI_MADT_LOCAL_APIC_ADDRESS) {
+      address = efi_acpi_read64((uint8*)entry + 4);
+    }
+    entry = efi_madt_next(madt, entry);
+  }
+  return address;
+}
+
+export fn efi_madt_next(madt: EfiAcpiHeader*,
+                        entry: EfiMadtEntry*) -> EfiMadtEntry* {
+  var end: uint64 = (uint64)madt + (uint64)madt.length;
+  var at: uint64 = (uint64)madt + 44;
+  if (entry != 0) {
+    at = (uint64)entry + (uint64)entry.length;
+  }
+  if (at + 2 > end) { return (EfiMadtEntry*)0; }
+  var next: EfiMadtEntry* = (EfiMadtEntry*)at;
+  if (next.length < 2 || at + (uint64)next.length > end) {
+    return (EfiMadtEntry*)0;
+  }
+  return next;
+}
+
+export fn efi_madt_gic_cpu(entry: EfiMadtEntry*, out: EfiGicCpu*) -> bool {
+  var bytes: uint8* = (uint8*)entry;
+  if (entry == 0 || entry.kind != EFI_MADT_GIC_CPU || entry.length < 76) {
+    return false;
+  }
+  out.cpu_interface = efi_acpi_read32(bytes + 4);
+  out.processor_uid = efi_acpi_read32(bytes + 8);
+  out.flags = efi_acpi_read32(bytes + 12);
+  out.base_address = efi_acpi_read64(bytes + 32);
+  out.redistributor_base = efi_acpi_read64(bytes + 60);
+  out.mpidr = efi_acpi_read64(bytes + 68);
+  return true;
+}
+
+export fn efi_acpi_processor_count() -> int64 {
+  var madt: EfiAcpiHeader* = efi_madt();
+  var count: int64 = 0;
+  if (madt == 0) { return 0; }
+  var entry: EfiMadtEntry* = efi_madt_next(madt, (EfiMadtEntry*)0);
+  while (entry != 0) {
+    var bytes: uint8* = (uint8*)entry;
+    if (entry.kind == EFI_MADT_LOCAL_APIC) {
+      if ((efi_acpi_read32(bytes + 4) & 3) != 0) { count = count + 1; }
+    } else if (entry.kind == EFI_MADT_LOCAL_X2APIC) {
+      if ((efi_acpi_read32(bytes + 8) & 3) != 0) { count = count + 1; }
+    } else if (entry.kind == EFI_MADT_GIC_CPU) {
+      if ((efi_acpi_read32(bytes + 12) & 1) != 0) { count = count + 1; }
+    }
+    entry = efi_madt_next(madt, entry);
+  }
+  return count;
+}
+
+export fn efi_acpi_ecam_count() -> int64 {
+  var mcfg: EfiAcpiHeader* = efi_acpi_find("MCFG");
+  if (mcfg == 0 || mcfg.length < 44) { return 0; }
+  return ((int64)mcfg.length - 44) / 16;
+}
+
+export fn efi_acpi_ecam(index: int64, out: EfiEcamRegion*) -> bool {
+  var mcfg: EfiAcpiHeader* = efi_acpi_find("MCFG");
+  if (mcfg == 0 || index < 0 || index >= efi_acpi_ecam_count()) {
+    return false;
+  }
+  var entry: uint8* = (uint8*)mcfg + 44 + index * 16;
+  out.base = efi_acpi_read64(entry);
+  out.segment = (uint16)entry[8] | ((uint16)entry[9] << 8);
+  out.first_bus = entry[10];
+  out.last_bus = entry[11];
+  return true;
+}
+
+export fn efi_acpi_hpet_address() -> uint64 {
+  var hpet: EfiAcpiHeader* = efi_acpi_find("HPET");
+  if (hpet == 0 || hpet.length < 56) { return 0; }
+  return efi_acpi_read64((uint8*)hpet + 44);
+}
+
+export fn efi_device_tree() -> rawptr {
+  return efi_configuration_table(&EFI_DEVICE_TREE_GUID);
+}

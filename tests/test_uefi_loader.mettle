@@ -1,0 +1,29 @@
+import "std/io";
+import "std/mem";
+import "std/uefi";
+import "std/uefi/file";
+import "std/uefi/elf";
+import "std/boot/handoff";
+
+fn main() -> int32 {
+  var kernel: EfiElfImage;
+  if (!efi_elf_load_file("kernel.elf", &kernel)) {
+    println("kernel did not load: {efi_status_name(efi_status)}");
+    return 1;
+  }
+  println("kernel loaded at {kernel.base:x}, {kernel.pages} pages, entry {kernel.entry:x}");
+  var info: BootInfo* = (BootInfo*)efi_allocate_pages(1);
+  if (info == 0) { return 2; }
+  efi_boot_info(info, &kernel);
+  if (!efi_boot_info_command_line(info, "console=serial level=3")) { return 3; }
+  if (!efi_boot_info_module(info, "module.txt")) {
+    println("no module: {efi_status_name(efi_status)}");
+  }
+  if (!efi_boot_info_heap(info, 1048576)) { return 4; }
+  var words: uint8* = malloc(4096);
+  println("leaving boot services with {efi_heap_in_use()} heap bytes in use");
+  var status: uint64 = efi_handoff(info, 65536);
+  println("handoff failed: {efi_status_name(status)}");
+  free(words);
+  return 5;
+}

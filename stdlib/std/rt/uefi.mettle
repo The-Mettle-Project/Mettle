@@ -1,0 +1,552 @@
+import "std/uefi";
+import "std/rt/string";
+import "std/rt/uefi_x86_64" if x86_64;
+import "std/rt/uefi_aarch64" if aarch64;
+
+extern fn mettle_efi_user_main(image: uint64, system: EfiSystemTable*) -> uint64 = "efi_main";
+
+struct MettleEfiBlock {
+  size: uint64;
+  next: uint64;
+}
+
+const METTLE_EFI_HEADER: uint64 = 16;
+const METTLE_EFI_SMALL: uint64 = 1024;
+const METTLE_EFI_SLAB: uint64 = 65536;
+const METTLE_EFI_GROW: uint64 = 1048576;
+const METTLE_EFI_LIVE: uint64 = 0x6D65666C6976653A;
+
+var g_mettle_efi_bins: uint64[65];
+var g_mettle_efi_large: uint64 = 0;
+var g_mettle_efi_slab_at: uint64 = 0;
+var g_mettle_efi_slab_end: uint64 = 0;
+var g_mettle_efi_lock: uint32 = 0;
+var g_mettle_efi_reserved: uint64 = 0;
+var g_mettle_efi_in_use: uint64 = 0;
+var g_mettle_efi_exit_code: int32 = 0;
+
+export fn mettle_efi_enter(image: uint64, system: EfiSystemTable*) -> uint64 {
+  efi_init(image, system);
+  if (!mettle_efi_cpu_ready()) {
+    efi_print("This image needs a CPU with AVX2, and this one has none.\n");
+    return EFI_UNSUPPORTED;
+  }
+  return mettle_efi_user_main(image, system);
+}
+
+export struct MettleEfiProcessorCall {
+  procedure: fn(rawptr) -> void;
+  argument: rawptr;
+}
+
+export fn mettle_efi_processor_run(context: rawptr) {
+  var call: MettleEfiProcessorCall* = (MettleEfiProcessorCall*)context;
+  call.procedure(call.argument);
+}
+
+fn mettle_efi_heap_lock() {
+  while (mettle_efi_exchange(&g_mettle_efi_lock, 1) != 0) {
+    mettle_efi_pause();
+  }
+}
+
+fn mettle_efi_heap_unlock() {
+  mettle_efi_exchange(&g_mettle_efi_lock, 0);
+}
+
+fn mettle_efi_large_release(address: uint64, size: uint64) {
+  var block: MettleEfiBlock* = (MettleEfiBlock*)address;
+  var previous: uint64 = 0;
+  var next: uint64 = g_mettle_efi_large;
+  block.size = size;
+  while (next != 0 && next < address) {
+    previous = next;
+    next = ((MettleEfiBlock*)next).next;
+  }
+  if (next != 0 && address + METTLE_EFI_HEADER + block.size == next) {
+    var after: MettleEfiBlock* = (MettleEfiBlock*)next;
+    block.size = block.size + METTLE_EFI_HEADER + after.size;
+    next = after.next;
+  }
+  block.next = next;
+  if (previous == 0) {
+    g_mettle_efi_large = address;
+    return;
+  }
+  var before: MettleEfiBlock* = (MettleEfiBlock*)previous;
+  if (previous + METTLE_EFI_HEADER + before.size == address) {
+    before.size = before.size + METTLE_EFI_HEADER + block.size;
+    before.next = next;
+    return;
+  }
+  before.next = address;
+}
+
+fn mettle_efi_large_take(need: uint64) -> uint64 {
+  var previous: uint64 = 0;
+  var at: uint64 = g_mettle_efi_large;
+  while (at != 0) {
+    var block: MettleEfiBlock* = (MettleEfiBlock*)at;
+    if (block.size >= need) {
+      var next: uint64 = block.next;
+      if (block.size - need >= METTLE_EFI_HEADER + METTLE_EFI_SMALL + 16) {
+        var rest: uint64 = at + METTLE_EFI_HEADER + need;
+        var tail: MettleEfiBlock* = (MettleEfiBlock*)rest;
+        tail.size = block.size - need - METTLE_EFI_HEADER;
+        tail.next = next;
+        block.size = need;
+        next = rest;
+      }
+      if (previous == 0) {
+        g_mettle_efi_large = next;
+      } else {
+        ((MettleEfiBlock*)previous).next = next;
+      }
+      block.next = METTLE_EFI_LIVE;
+      return at + METTLE_EFI_HEADER;
+    }
+    previous = at;
+    at = block.next;
+  }
+  return 0;
+}
+
+fn mettle_efi_heap_grow(need: uint64) -> bool {
+  var bytes: uint64 = need + METTLE_EFI_HEADER;
+  if (bytes < METTLE_EFI_GROW) { bytes = METTLE_EFI_GROW; }
+  var pages: uint64 = efi_pages_for(bytes);
+  var region: uint64 = efi_allocate_pages(pages);
+  if (region == 0) {
+    pages = efi_pages_for(need + METTLE_EFI_HEADER);
+    region = efi_allocate_pages(pages);
+  }
+  if (region == 0) { return false; }
+  g_mettle_efi_reserved = g_mettle_efi_reserved + pages * EFI_PAGE_SIZE;
+  mettle_efi_large_release(region, pages * EFI_PAGE_SIZE - METTLE_EFI_HEADER);
+  return true;
+}
+
+fn mettle_efi_large_alloc(need: uint64) -> uint64 {
+  var found: uint64 = mettle_efi_large_take(need);
+  if (found != 0) { return found; }
+  if (!mettle_efi_heap_grow(need)) { return 0; }
+  return mettle_efi_large_take(need);
+}
+
+fn mettle_efi_small_alloc(class: uint64) -> uint64 {
+  var head: uint64 = g_mettle_efi_bins[class];
+  var size: uint64 = class * 16;
+  if (head != 0) {
+    var free_block: MettleEfiBlock* = (MettleEfiBlock*)head;
+    g_mettle_efi_bins[class] = free_block.next;
+    free_block.next = METTLE_EFI_LIVE;
+    return head + METTLE_EFI_HEADER;
+  }
+  if (g_mettle_efi_slab_at + METTLE_EFI_HEADER + size > g_mettle_efi_slab_end) {
+    var slab: uint64 = mettle_efi_large_alloc(METTLE_EFI_SLAB);
+    if (slab == 0) { return 0; }
+    g_mettle_efi_slab_at = slab;
+    g_mettle_efi_slab_end = slab + METTLE_EFI_SLAB;
+  }
+  var block: MettleEfiBlock* = (MettleEfiBlock*)g_mettle_efi_slab_at;
+  g_mettle_efi_slab_at = g_mettle_efi_slab_at + METTLE_EFI_HEADER + size;
+  block.size = size;
+  block.next = METTLE_EFI_LIVE;
+  return (uint64)block + METTLE_EFI_HEADER;
+}
+
+export fn mettle_efi_malloc(size: int64) -> rawptr {
+  if (size < 0) { return (rawptr)0; }
+  var need: uint64 = ((uint64)size + 15) & ~(uint64)15;
+  if (need == 0) { need = 16; }
+  var result: uint64 = 0;
+  mettle_efi_heap_lock();
+  if (need <= METTLE_EFI_SMALL) {
+    result = mettle_efi_small_alloc(need / 16);
+  } else {
+    result = mettle_efi_large_alloc(need);
+  }
+  if (result != 0) {
+    g_mettle_efi_in_use = g_mettle_efi_in_use +
+                          ((MettleEfiBlock*)(result - METTLE_EFI_HEADER)).size;
+  }
+  mettle_efi_heap_unlock();
+  return (rawptr)result;
+}
+
+export fn mettle_efi_free(pointer: rawptr) {
+  if (pointer == 0) { return; }
+  var address: uint64 = (uint64)pointer - METTLE_EFI_HEADER;
+  var block: MettleEfiBlock* = (MettleEfiBlock*)address;
+  if (block.next != METTLE_EFI_LIVE) { return; }
+  mettle_efi_heap_lock();
+  g_mettle_efi_in_use = g_mettle_efi_in_use - block.size;
+  if (block.size <= METTLE_EFI_SMALL) {
+    var class: uint64 = block.size / 16;
+    block.next = g_mettle_efi_bins[class];
+    g_mettle_efi_bins[class] = address;
+  } else {
+    mettle_efi_large_release(address, block.size);
+  }
+  mettle_efi_heap_unlock();
+}
+
+export fn mettle_efi_calloc(count: int64, size: int64) -> rawptr {
+  if (count < 0 || size < 0) { return (rawptr)0; }
+  if (size != 0 && count > 0x7FFFFFFFFFFFFFFF / size) { return (rawptr)0; }
+  var bytes: int64 = count * size;
+  var pointer: rawptr = mettle_efi_malloc(bytes);
+  if (pointer != 0) {
+    mettle_efi_set(pointer, 0, (uint64)bytes);
+  }
+  return pointer;
+}
+
+export fn mettle_efi_realloc(pointer: rawptr, size: int64) -> rawptr {
+  if (pointer == 0) { return mettle_efi_malloc(size); }
+  if (size < 0) { return (rawptr)0; }
+  var block: MettleEfiBlock* =
+      (MettleEfiBlock*)((uint64)pointer - METTLE_EFI_HEADER);
+  if ((uint64)size <= block.size) { return pointer; }
+  var grown: int64 = size;
+  if (block.size > METTLE_EFI_SMALL && (uint64)size < block.size * 2) {
+    grown = (int64)(block.size * 2);
+  }
+  var moved: rawptr = mettle_efi_malloc(grown);
+  if (moved == 0) {
+    moved = mettle_efi_malloc(size);
+    if (moved == 0) { return (rawptr)0; }
+  }
+  mettle_efi_copy_forward(moved, pointer, block.size);
+  mettle_efi_free(pointer);
+  return moved;
+}
+
+export fn mettle_efi_GetProcessHeap() -> rawptr {
+  return (rawptr)1;
+}
+
+export fn mettle_efi_HeapAlloc(heap: rawptr, flags: uint32,
+                               bytes: int64) -> rawptr {
+  if ((flags & 8) != 0) {
+    return mettle_efi_calloc(1, bytes);
+  }
+  return mettle_efi_malloc(bytes);
+}
+
+export fn mettle_efi_HeapFree(heap: rawptr, flags: uint32,
+                              pointer: rawptr) -> int32 {
+  mettle_efi_free(pointer);
+  return 1;
+}
+
+export fn mettle_efi_malloc_trim(pad: int64) -> int32 {
+  return 0;
+}
+
+export fn efi_heap_add(base: uint64, bytes: uint64) {
+  var start: uint64 = (base + 15) & ~(uint64)15;
+  var end: uint64 = (base + bytes) & ~(uint64)15;
+  if (end <= start + METTLE_EFI_HEADER + METTLE_EFI_SMALL + 16) { return; }
+  mettle_efi_heap_lock();
+  g_mettle_efi_reserved = g_mettle_efi_reserved + (end - start);
+  mettle_efi_large_release(start, end - start - METTLE_EFI_HEADER);
+  mettle_efi_heap_unlock();
+}
+
+export fn efi_heap_reserve(bytes: uint64) -> bool {
+  mettle_efi_heap_lock();
+  var grown: bool = mettle_efi_heap_grow(bytes);
+  mettle_efi_heap_unlock();
+  return grown;
+}
+
+export fn efi_heap_reserved() -> uint64 {
+  return g_mettle_efi_reserved;
+}
+
+export fn efi_heap_in_use() -> uint64 {
+  return g_mettle_efi_in_use;
+}
+
+export fn mettle_efi_memcpy(to: rawptr, from: rawptr, bytes: int64) -> rawptr {
+  if (bytes > 0) {
+    mettle_efi_copy_forward(to, from, (uint64)bytes);
+  }
+  return to;
+}
+
+export fn mettle_efi_memmove(to: rawptr, from: rawptr, bytes: int64) -> rawptr {
+  if (bytes <= 0 || to == from) { return to; }
+  if ((uint64)to < (uint64)from || (uint64)to >= (uint64)from + (uint64)bytes) {
+    mettle_efi_copy_forward(to, from, (uint64)bytes);
+  } else {
+    mettle_efi_copy_backward(to, from, (uint64)bytes);
+  }
+  return to;
+}
+
+export fn mettle_efi_memset(to: rawptr, value: int32, bytes: int64) -> rawptr {
+  if (bytes > 0) {
+    mettle_efi_set(to, (uint64)value & 0xFF, (uint64)bytes);
+  }
+  return to;
+}
+
+export fn mettle_efi_memcmp(a: rawptr, b: rawptr, bytes: int64) -> int32 {
+  var left: uint8* = (uint8*)a;
+  var right: uint8* = (uint8*)b;
+  var i: int64 = 0;
+  while (i < bytes) {
+    if (left[i] != right[i]) {
+      if (left[i] < right[i]) { return -1; }
+      return 1;
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+
+export fn mettle_efi_strlen(text: cstring) -> int64 {
+  var n: int64 = 0;
+  if (text == 0) { return 0; }
+  while (text[n] != 0) { n = n + 1; }
+  return n;
+}
+
+export fn mettle_efi_strcmp(a: cstring, b: cstring) -> int32 {
+  var i: int64 = 0;
+  while (a[i] != 0 && a[i] == b[i]) { i = i + 1; }
+  return (int32)(uint8)a[i] - (int32)(uint8)b[i];
+}
+
+var g_mettle_efi_argv: cstring* = (cstring*)0;
+var g_mettle_efi_argc: int32 = -1;
+
+fn mettle_efi_split_arguments(text: uint8*, length: int64) {
+  var slots: int64 = length / 2 + 2;
+  g_mettle_efi_argv = (cstring*)mettle_efi_malloc(slots * 8);
+  g_mettle_efi_argc = 0;
+  if (g_mettle_efi_argv == 0) { return; }
+  var i: int64 = 0;
+  var o: int64 = 0;
+  while (i < length) {
+    while (i < length && (text[i] == 32 || text[i] == 9)) { i = i + 1; }
+    if (i >= length) { break; }
+    g_mettle_efi_argv[g_mettle_efi_argc] = (cstring)(text + o);
+    g_mettle_efi_argc = g_mettle_efi_argc + 1;
+    var quoted: bool = false;
+    while (i < length) {
+      var c: uint8 = text[i];
+      if (c == 34) {
+        quoted = !quoted;
+        i = i + 1;
+        continue;
+      }
+      if (!quoted && (c == 32 || c == 9)) { break; }
+      text[o] = c;
+      o = o + 1;
+      i = i + 1;
+    }
+    i = i + 1;
+    text[o] = 0;
+    o = o + 1;
+  }
+  g_mettle_efi_argv[g_mettle_efi_argc] = (cstring)0;
+}
+
+struct MettleEfiShellParameters {
+  argv: uint16**;
+  argc: uint64;
+}
+
+var g_mettle_efi_shell_guid: EfiGuid = {
+  data1: 0x752F3136, data2: 0x4E16, data3: 0x4FDC,
+  data4: [0xA2, 0x2A, 0xE5, 0xF4, 0x68, 0x12, 0xF4, 0xCA]
+};
+
+fn mettle_efi_shell_arguments() -> bool {
+  var shell: MettleEfiShellParameters* =
+      (MettleEfiShellParameters*)efi_handle_protocol(efi_image,
+                                                     &g_mettle_efi_shell_guid);
+  if (shell == 0 || shell.argc == 0) { return false; }
+  var count: int64 = (int64)shell.argc;
+  var argv: cstring* = (cstring*)mettle_efi_malloc((count + 1) * 8);
+  if (argv == 0) { return false; }
+  for i in 0..count {
+    var units: int64 = efi_wide_length(shell.argv[i]);
+    var text: uint8* = (uint8*)mettle_efi_malloc(units * 3 + 1);
+    if (text == 0) { return false; }
+    efi_narrow(shell.argv[i], text, units * 3 + 1);
+    argv[i] = (cstring)text;
+  }
+  argv[count] = (cstring)0;
+  g_mettle_efi_argv = argv;
+  g_mettle_efi_argc = (int32)count;
+  return true;
+}
+
+export fn mettle_efi_arguments(count: int32*) -> cstring* {
+  if (g_mettle_efi_argc >= 0) {
+    *count = g_mettle_efi_argc;
+    return g_mettle_efi_argv;
+  }
+  if (mettle_efi_shell_arguments()) {
+    *count = g_mettle_efi_argc;
+    return g_mettle_efi_argv;
+  }
+  g_mettle_efi_argc = 0;
+  var image: EfiLoadedImage* = efi_loaded_image();
+  var units: int64 = 0;
+  var wide: uint16* = (uint16*)0;
+  if (image != 0 && image.load_options != 0 &&
+      (image.load_options_size & 1) == 0) {
+    wide = (uint16*)image.load_options;
+    var limit: int64 = (int64)image.load_options_size / 2;
+    while (units < limit && wide[units] != 0) { units = units + 1; }
+    for i in 0..units {
+      if (wide[i] < 9 || (wide[i] > 13 && wide[i] < 32)) { units = 0; break; }
+    }
+  }
+  var text: uint8* = (uint8*)mettle_efi_malloc(units * 3 + 8);
+  if (text == 0) {
+    *count = 0;
+    return (cstring*)0;
+  }
+  var length: int64 = 0;
+  for i in 0..units {
+    var c: uint32 = (uint32)wide[i];
+    if (c < 0x80) {
+      text[length] = (uint8)c;
+      length = length + 1;
+    } else if (c < 0x800) {
+      text[length] = (uint8)(0xC0 | (c >> 6));
+      text[length + 1] = (uint8)(0x80 | (c & 0x3F));
+      length = length + 2;
+    } else {
+      text[length] = (uint8)(0xE0 | (c >> 12));
+      text[length + 1] = (uint8)(0x80 | ((c >> 6) & 0x3F));
+      text[length + 2] = (uint8)(0x80 | (c & 0x3F));
+      length = length + 3;
+    }
+  }
+  text[length] = 0;
+  mettle_efi_split_arguments(text, length);
+  *count = g_mettle_efi_argc;
+  return g_mettle_efi_argv;
+}
+
+var g_mettle_efi_settings: uint8** = (uint8**)0;
+var g_mettle_efi_setting_count: int64 = 0;
+var g_mettle_efi_setting_room: int64 = 0;
+
+fn mettle_efi_setting_named(setting: uint8*, name: uint8*) -> bool {
+  var i: int64 = 0;
+  while (name[i] != 0 && name[i] != 61) {
+    if (setting[i] != name[i]) { return false; }
+    i = i + 1;
+  }
+  return setting[i] == 61;
+}
+
+export fn mettle_efi_getenv(name: uint8*) -> uint8* {
+  if (name == 0) { return (uint8*)0; }
+  for i in 0..g_mettle_efi_setting_count {
+    var setting: uint8* = g_mettle_efi_settings[i];
+    if (mettle_efi_setting_named(setting, name)) {
+      var at: int64 = 0;
+      while (setting[at] != 61) { at = at + 1; }
+      return setting + at + 1;
+    }
+  }
+  return (uint8*)0;
+}
+
+export fn mettle_efi_putenv(setting: uint8*) -> int32 {
+  var equals: int64 = 0;
+  if (setting == 0) { return -1; }
+  while (setting[equals] != 0 && setting[equals] != 61) { equals = equals + 1; }
+  if (equals == 0 || setting[equals] != 61) { return -1; }
+  for i in 0..g_mettle_efi_setting_count {
+    if (mettle_efi_setting_named(g_mettle_efi_settings[i], setting)) {
+      g_mettle_efi_settings[i] = setting;
+      return 0;
+    }
+  }
+  if (g_mettle_efi_setting_count == g_mettle_efi_setting_room) {
+    var room: int64 = g_mettle_efi_setting_room * 2 + 16;
+    var grown: uint8** = (uint8**)mettle_efi_realloc(
+        (rawptr)g_mettle_efi_settings, room * 8);
+    if (grown == 0) { return -1; }
+    g_mettle_efi_settings = grown;
+    g_mettle_efi_setting_room = room;
+  }
+  g_mettle_efi_settings[g_mettle_efi_setting_count] = setting;
+  g_mettle_efi_setting_count = g_mettle_efi_setting_count + 1;
+  return 0;
+}
+
+export fn mettle_efi_mettle_environment_write(buffer: uint8*, size: uint64,
+                                              prefix: uint8*) -> uint64 {
+  var used: uint64 = 0;
+  if (buffer == 0 || size == 0) { return 0; }
+  buffer[0] = 0;
+  for i in 0..g_mettle_efi_setting_count {
+    var setting: uint8* = g_mettle_efi_settings[i];
+    var matches: bool = true;
+    if (prefix != 0) {
+      var k: int64 = 0;
+      while (prefix[k] != 0) {
+        if (setting[k] != prefix[k]) { matches = false; break; }
+        k = k + 1;
+      }
+    }
+    if (!matches) { continue; }
+    var length: uint64 = (uint64)mettle_efi_strlen((cstring)setting);
+    if (used + length + 2 > size) { continue; }
+    mettle_efi_copy_forward((rawptr)(buffer + used), (rawptr)setting, length);
+    used = used + length;
+    buffer[used] = 10;
+    used = used + 1;
+    buffer[used] = 0;
+  }
+  return used;
+}
+
+export fn mettle_efi_atol(text: cstring) -> int64 {
+  var i: int64 = 0;
+  var value: int64 = 0;
+  var negative: bool = false;
+  if (text == 0) { return 0; }
+  while (text[i] == 32 || (text[i] >= 9 && text[i] <= 13)) { i = i + 1; }
+  if (text[i] == 45) { negative = true; i = i + 1; }
+  else if (text[i] == 43) { i = i + 1; }
+  while (text[i] >= 48 && text[i] <= 57) {
+    value = value * 10 + (int64)(text[i] - 48);
+    i = i + 1;
+  }
+  if (negative) { return -value; }
+  return value;
+}
+
+export fn mettle_efi_atoi(text: cstring) -> int32 {
+  return (int32)mettle_efi_atol(text);
+}
+
+export fn mettle_efi_mettle_safety_region_begin(pointer: rawptr, bytes: int64) {
+}
+
+export fn mettle_efi_mettle_safety_region_end(pointer: rawptr) {
+}
+
+export fn mettle_efi_exit(code: int32) {
+  var status: uint64 = EFI_SUCCESS;
+  if (code != 0) {
+    status = EFI_ERROR_BIT | ((uint64)code & 0xFFFFFFFF);
+  }
+  efi_exit(status);
+}
+
+export fn mettle_efi_abort() {
+  efi_panic("the program aborted");
+}

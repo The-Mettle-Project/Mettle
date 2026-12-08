@@ -1,0 +1,157 @@
+import "std/uefi";
+import "std/uefi/acpi";
+import "std/rt/uefi_x86_64" if x86_64;
+import "std/rt/uefi_aarch64" if aarch64;
+
+export const EFI_UART_NONE: int32 = 0;
+export const EFI_UART_16550_PORT: int32 = 1;
+export const EFI_UART_16550_MEMORY: int32 = 2;
+export const EFI_UART_PL011: int32 = 3;
+
+export struct EfiUart {
+  kind: int32;
+  shift: uint32;
+  base: uint64;
+}
+
+var efi_uart_console: EfiUart;
+
+fn efi_uart_in(uart: EfiUart*, index: uint64) -> uint8 {
+  if (uart.kind == EFI_UART_16550_PORT) {
+    return mettle_efi_port_in8((uint16)(uart.base + index));
+  }
+  var at: volatile uint8* = (volatile uint8*)(uart.base + (index << uart.shift));
+  return *at;
+}
+
+fn efi_uart_out(uart: EfiUart*, index: uint64, value: uint8) {
+  if (uart.kind == EFI_UART_16550_PORT) {
+    mettle_efi_port_out8((uint16)(uart.base + index), value);
+    return;
+  }
+  var at: volatile uint8* = (volatile uint8*)(uart.base + (index << uart.shift));
+  *at = value;
+}
+
+export fn efi_uart_from_acpi(out: EfiUart*) -> bool {
+  var table: EfiAcpiHeader* = efi_acpi_find("SPCR");
+  out.kind = EFI_UART_NONE;
+  out.shift = 0;
+  out.base = 0;
+  if (table == 0 || table.length < 52) { return false; }
+  var bytes: uint8* = (uint8*)table;
+  var interface: uint8 = bytes[36];
+  var space: uint8 = bytes[40];
+  var width: uint8 = bytes[41];
+  var base: uint64 = 0;
+  for i in 0..8 {
+    base = base | ((uint64)bytes[44 + i] << (uint64)(i * 8));
+  }
+  if (base == 0) { return false; }
+  out.base = base;
+  if (interface == 3 || interface == 0x0E || interface == 0x0D) {
+    if (space != 0) { return false; }
+    out.kind = EFI_UART_PL011;
+    return true;
+  }
+  if (interface == 0 || interface == 1 || interface == 0x12) {
+    if (space == 1) {
+      out.kind = EFI_UART_16550_PORT;
+      return true;
+    }
+    out.kind = EFI_UART_16550_MEMORY;
+    if (width == 32) { out.shift = 2; }
+    return true;
+  }
+  return false;
+}
+
+export fn efi_uart_probe_port(port: uint16, out: EfiUart*) -> bool {
+  out.kind = EFI_UART_16550_PORT;
+  out.shift = 0;
+  out.base = (uint64)port;
+  var saved: uint8 = efi_uart_in(out, 7);
+  efi_uart_out(out, 7, 0x5A);
+  var first: uint8 = efi_uart_in(out, 7);
+  efi_uart_out(out, 7, 0xA5);
+  var second: uint8 = efi_uart_in(out, 7);
+  efi_uart_out(out, 7, saved);
+  if (first == 0x5A && second == 0xA5) { return true; }
+  out.kind = EFI_UART_NONE;
+  return false;
+}
+
+export fn efi_uart_find(out: EfiUart*) -> bool {
+  if (efi_uart_from_acpi(out)) { return true; }
+  return efi_uart_probe_port(0x3F8, out);
+}
+
+export fn efi_uart_setup(uart: EfiUart*, baud_rate: uint32) {
+  if (uart.kind != EFI_UART_16550_PORT && uart.kind != EFI_UART_16550_MEMORY) {
+    return;
+  }
+  var divisor: uint32 = 1;
+  if (baud_rate != 0 && baud_rate <= 115200) {
+    divisor = (uint32)115200 / baud_rate;
+  }
+  efi_uart_out(uart, 1, 0x00);
+  efi_uart_out(uart, 3, 0x80);
+  efi_uart_out(uart, 0, (uint8)(divisor & 0xFF));
+  efi_uart_out(uart, 1, (uint8)(divisor >> 8));
+  efi_uart_out(uart, 3, 0x03);
+  efi_uart_out(uart, 2, 0xC7);
+  efi_uart_out(uart, 4, 0x03);
+}
+
+export fn efi_uart_put(uart: EfiUart*, byte: uint8) {
+  var spins: int64 = 0;
+  if (uart.kind == EFI_UART_PL011) {
+    var flags: volatile uint32* = (volatile uint32*)(uart.base + 0x18);
+    var data: volatile uint32* = (volatile uint32*)uart.base;
+    while ((*flags & 0x20) != 0 && spins < 1000000) { spins = spins + 1; }
+    *data = (uint32)byte;
+    return;
+  }
+  if (uart.kind == EFI_UART_NONE) { return; }
+  while ((efi_uart_in(uart, 5) & 0x20) == 0 && spins < 1000000) {
+    spins = spins + 1;
+  }
+  efi_uart_out(uart, 0, byte);
+}
+
+export fn efi_uart_ready(uart: EfiUart*) -> bool {
+  if (uart.kind == EFI_UART_PL011) {
+    var flags: volatile uint32* = (volatile uint32*)(uart.base + 0x18);
+    return (*flags & 0x10) == 0;
+  }
+  if (uart.kind == EFI_UART_NONE) { return false; }
+  return (efi_uart_in(uart, 5) & 0x01) != 0;
+}
+
+export fn efi_uart_get(uart: EfiUart*) -> uint8 {
+  if (uart.kind == EFI_UART_PL011) {
+    var data: volatile uint32* = (volatile uint32*)uart.base;
+    return (uint8)(*data & 0xFF);
+  }
+  return efi_uart_in(uart, 0);
+}
+
+export fn efi_uart_write(uart: EfiUart*, bytes: uint8*, length: int64) {
+  for i in 0..length {
+    if (bytes[i] == 10) { efi_uart_put(uart, 13); }
+    efi_uart_put(uart, bytes[i]);
+  }
+}
+
+export fn efi_uart_print(uart: EfiUart*, text: string) {
+  efi_uart_write(uart, text.chars, text.length);
+}
+
+fn efi_uart_sink(bytes: uint8*, length: int64) {
+  efi_uart_write(&efi_uart_console, bytes, length);
+}
+
+export fn efi_console_use_uart(uart: EfiUart*) {
+  efi_uart_console = *uart;
+  efi_console_sink = efi_uart_sink;
+}

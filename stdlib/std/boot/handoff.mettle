@@ -1,0 +1,88 @@
+export const BOOT_INFO_MAGIC: uint64 = 0x544F4F42454C544D;
+
+export const BOOT_MEMORY_LOADER_CODE: uint32 = 1;
+export const BOOT_MEMORY_LOADER_DATA: uint32 = 2;
+export const BOOT_MEMORY_BOOT_CODE: uint32 = 3;
+export const BOOT_MEMORY_BOOT_DATA: uint32 = 4;
+export const BOOT_MEMORY_CONVENTIONAL: uint32 = 7;
+
+export struct BootMemoryRegion {
+  kind: uint32;
+  pad: uint32;
+  physical_start: uint64;
+  virtual_start: uint64;
+  pages: uint64;
+  attribute: uint64;
+}
+
+export struct BootInfo {
+  magic: uint64;
+  memory_map: uint8*;
+  memory_map_size: uint64;
+  memory_descriptor_size: uint64;
+  memory_descriptor_version: uint32;
+  framebuffer_format: uint32;
+  framebuffer_base: uint64;
+  framebuffer_size: uint64;
+  framebuffer_width: uint32;
+  framebuffer_height: uint32;
+  framebuffer_stride: uint32;
+  framebuffer_red_mask: uint32;
+  framebuffer_green_mask: uint32;
+  framebuffer_blue_mask: uint32;
+  acpi_rsdp: uint64;
+  smbios: uint64;
+  device_tree: uint64;
+  system_table: uint64;
+  runtime_services: uint64;
+  kernel_base: uint64;
+  kernel_end: uint64;
+  kernel_entry: uint64;
+  module_base: uint64;
+  module_size: uint64;
+  command_line: uint8*;
+  command_line_length: uint64;
+  heap_base: uint64;
+  heap_size: uint64;
+}
+
+export fn boot_info_valid(info: BootInfo*) -> bool {
+  return info != 0 && info.magic == BOOT_INFO_MAGIC;
+}
+
+export fn boot_memory_region_count(info: BootInfo*) -> uint64 {
+  if (info.memory_descriptor_size == 0) { return 0; }
+  return info.memory_map_size / info.memory_descriptor_size;
+}
+
+export fn boot_memory_region(info: BootInfo*, index: uint64) -> BootMemoryRegion* {
+  return (BootMemoryRegion*)(info.memory_map +
+                             index * info.memory_descriptor_size);
+}
+
+export fn boot_memory_usable(region: BootMemoryRegion*) -> bool {
+  return region.kind == BOOT_MEMORY_CONVENTIONAL ||
+         region.kind == BOOT_MEMORY_BOOT_CODE ||
+         region.kind == BOOT_MEMORY_BOOT_DATA;
+}
+
+export fn boot_memory_usable_bytes(info: BootInfo*) -> uint64 {
+  var total: uint64 = 0;
+  var count: uint64 = boot_memory_region_count(info);
+  var i: uint64 = 0;
+  while (i < count) {
+    var region: BootMemoryRegion* = boot_memory_region(info, i);
+    if (boot_memory_usable(region)) {
+      total = total + region.pages * 4096;
+    }
+    i = i + 1;
+  }
+  return total;
+}
+
+export fn boot_command_line(info: BootInfo*) -> string {
+  var text: string;
+  text.chars = info.command_line;
+  text.length = (int64)info.command_line_length;
+  return text;
+}

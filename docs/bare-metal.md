@@ -563,7 +563,7 @@ Mettle's machine claims rests on, and where the evidence stops.
 | Metal kernels run | The 25 contract kernels, the interpreter's selftests, a Mettle host program and `examples/gpu_inference` on an M4 Pro, listed in [macOS and Metal](macos.md#what-has-run-where) | CI's runners have no Metal 3 device, so CI compiles the kernels with Apple's `metal` and runs none |
 | 16-bit and flat images are correct | Structural validation and the byte layout of the emitted image | No 8086 and no bootloader has been booted from one in the suite |
 | x86-64 and AArch64 kernels boot | A Multiboot kernel on `qemu-system-x86_64`, and a flat and an ELF kernel on `qemu-system-aarch64`'s `virt`, each checked by what it printed on the serial port | No hardware. Where QEMU is missing the suite checks the image's headers and reports the boot skipped |
-| UEFI applications run | One application on QEMU with EDK2 firmware for x86-64 and for AArch64: it prints, reads the memory map, finds ACPI, leaves boot services and shuts the machine down | No firmware but EDK2, and no hardware |
+| UEFI applications run | Six programs on QEMU with EDK2 firmware for x86-64 and for AArch64, booted from a GPT disk: the standard library, files, the display, the firmware tables and devices, what survives leaving boot services, and a loader that hands an ELF kernel the machine ([What has run](uefi.md#what-has-run)) | No firmware but EDK2, no MP services on AArch64, and no hardware |
 | RISC-V code is correct | QEMU's decoder agrees with every word the encoder emits, and compiled programs boot on QEMU's `virt` and return what the same source returns on x86-64, at `-O0` and `--release` | Nothing about a chip ([What has run where](#what-has-run-where)). QEMU allows misaligned accesses that a chip may trap on |
 | A described machine runs | The compile-time interpreter, executing the semantics functions the description names, with `--verify` validating those functions | Nothing about a physical machine; a described machine is one this compiler runs, not one it targets |
 
@@ -744,54 +744,37 @@ address it chooses, so the file carries base relocations and `--image-base`
 is refused. On x86-64 every function uses the Microsoft calling convention,
 which is what the firmware calls and is called with.
 
-The entry is `efi_main`. `std/uefi` declares the firmware's tables as structs
-whose fields are function pointers, and wraps the common calls:
+A UEFI build links a runtime written in Mettle, so the program is an ordinary
+one with `main`, or it defines `efi_main` and takes the firmware's arguments:
 
 ```mettle
 import "std/uefi";
 
 fn efi_main(image: uint64, system: EfiSystemTable*) -> uint64 {
-  efi_init(image, system);
-  efi_print("hello from UEFI\n");
   var screen: EfiFramebuffer = efi_framebuffer();
-  var map: EfiMemoryMap = { buffer: (uint8*)0, size: 0, key: 0,
-                            descriptor_size: 0, descriptor_version: 0, count: 0 };
+  efi_println("hello from UEFI, display {screen.width} by {screen.height}");
+  var map: EfiMemoryMap;
   if (efi_failed(efi_exit_boot_services(&map))) {
-    return 1;
+    return EFI_LOAD_ERROR;
   }
   efi_shutdown();
-  return 0;
+  return EFI_SUCCESS;
 }
 ```
 
 ```bash
 mettle app.mettle --target x86_64-uefi --emit-efi esp/EFI/BOOT/BOOTX64.EFI
-qemu-system-x86_64 -nographic -drive if=pflash,format=raw,readonly=on,file=edk2-x86_64-code.fd \
+qemu-system-x86_64 -cpu max -nographic \
+    -drive if=pflash,format=raw,readonly=on,file=edk2-x86_64-code.fd \
     -drive format=raw,file=fat:rw:esp
 ```
 
-An AArch64 application is named `BOOTAA64.EFI`. These are the wrappers:
+An AArch64 application is named `BOOTAA64.EFI`. x86-64 code uses AVX2, so
+QEMU needs `-cpu max` or a named CPU that has it.
 
-```text
-efi_init(image, system)             efi_failed(status) -> bool
-efi_print(text)                     efi_print_int(value)
-efi_print_hex(value)                efi_print_wide(text)
-efi_clear_screen()                  efi_read_key() -> EfiInputKey
-efi_stall(microseconds)             efi_allocate_pages(pages) -> uint64
-efi_free_pages(address, pages)      efi_allocate(bytes) -> uint8*
-efi_free(buffer)                    efi_locate_protocol(guid) -> rawptr
-efi_loaded_image()                  efi_configuration_table(guid) -> rawptr
-efi_framebuffer() -> EfiFramebuffer efi_memory_map(map) -> uint64
-efi_memory_descriptor(map, index)   efi_exit_boot_services(map) -> uint64
-efi_reset(kind)                     efi_shutdown()
-```
-
-`efi_init` stores the two arguments in `efi_image` and `efi_system` and turns
-the firmware's five-minute watchdog off. `efi_exit_boot_services` reads the
-memory map, leaves boot services and fills `map` with the final map. After it
-the console and the allocator are gone, the memory is the program's, and
-`efi_reset` still works. Any other firmware call goes through the tables:
-`efi_system.boot_services.stall(1000)`.
+[UEFI](uefi.md) covers the runtime, the standard library on firmware, every
+`std/uefi` module, and loading an ELF kernel from a UEFI loader with
+`std/uefi/elf` and `std/boot/handoff`.
 
 ## 16-bit code generation
 

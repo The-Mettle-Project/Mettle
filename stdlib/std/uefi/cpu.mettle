@@ -1,0 +1,100 @@
+import "std/uefi";
+import "std/rt/uefi_x86_64" if x86_64;
+import "std/rt/uefi_aarch64" if aarch64;
+
+var efi_cpu_rate: uint64 = 0;
+var efi_cpu_origin: uint64 = 0;
+
+export fn efi_ticks() -> uint64 {
+  return mettle_efi_ticks();
+}
+
+fn efi_measure_tick_rate() -> uint64 {
+  var rate: uint64 = mettle_efi_tick_rate();
+  if (rate != 0) { return rate; }
+  if (efi_in_boot_services()) {
+    var best: uint64 = 0;
+    for round in 0..2 {
+      var start: uint64 = mettle_efi_ticks();
+      efi_stall(5000);
+      var elapsed: uint64 = mettle_efi_ticks() - start;
+      if (best == 0 || elapsed < best) { best = elapsed; }
+    }
+    return best * 200;
+  }
+  return mettle_efi_timer_rate();
+}
+
+export fn efi_tick_rate() -> uint64 {
+  if (efi_cpu_rate == 0) {
+    efi_cpu_rate = efi_measure_tick_rate();
+    efi_cpu_origin = mettle_efi_ticks();
+  }
+  return efi_cpu_rate;
+}
+
+export fn efi_uptime_ns() -> uint64 {
+  var rate: uint64 = efi_tick_rate();
+  if (rate == 0) { return 0; }
+  var ticks: uint64 = mettle_efi_ticks() - efi_cpu_origin;
+  var whole: uint64 = ticks / rate;
+  var part: uint64 = ticks % rate;
+  return whole * 1000000000 + part * 1000000000 / rate;
+}
+
+export fn efi_delay(microseconds: uint64) {
+  var rate: uint64 = efi_tick_rate();
+  if (rate == 0) { return; }
+  var whole: uint64 = microseconds / 1000000;
+  var part: uint64 = microseconds % 1000000;
+  var wait: uint64 = whole * rate + part * rate / 1000000;
+  var start: uint64 = mettle_efi_ticks();
+  while (mettle_efi_ticks() - start < wait) {
+    mettle_efi_pause();
+  }
+}
+
+export fn efi_pause() {
+  mettle_efi_pause();
+}
+
+export fn efi_halt() {
+  mettle_efi_halt();
+}
+
+export fn efi_halt_forever() {
+  mettle_efi_interrupts_off();
+  while (true) {
+    mettle_efi_halt();
+  }
+}
+
+export fn efi_interrupts_off() {
+  mettle_efi_interrupts_off();
+}
+
+export fn efi_interrupts_on() {
+  mettle_efi_interrupts_on();
+}
+
+export fn efi_hardware_random(out: uint64*) -> bool {
+  return mettle_efi_hardware_random(out);
+}
+
+export fn efi_cpu_name() -> string {
+  return mettle_efi_cpu_name();
+}
+
+export fn efi_lock(lock: uint32*) {
+  while (mettle_efi_exchange(lock, 1) != 0) {
+    mettle_efi_pause();
+  }
+}
+
+export fn efi_try_lock(lock: uint32*) -> bool {
+  return mettle_efi_exchange(lock, 1) == 0;
+}
+
+export fn efi_unlock(lock: uint32*) {
+  mettle_efi_exchange(lock, 0);
+}

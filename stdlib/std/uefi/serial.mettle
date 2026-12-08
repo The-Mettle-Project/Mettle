@@ -1,0 +1,88 @@
+import "std/uefi";
+
+export const EFI_PARITY_DEFAULT: uint32 = 0;
+export const EFI_PARITY_NONE: uint32 = 1;
+export const EFI_PARITY_EVEN: uint32 = 2;
+export const EFI_PARITY_ODD: uint32 = 3;
+
+export const EFI_STOP_BITS_DEFAULT: uint32 = 0;
+export const EFI_STOP_BITS_ONE: uint32 = 1;
+export const EFI_STOP_BITS_TWO: uint32 = 3;
+
+export const EFI_SERIAL_DATA_TERMINAL_READY: uint32 = 0x0001;
+export const EFI_SERIAL_REQUEST_TO_SEND: uint32 = 0x0002;
+export const EFI_SERIAL_CLEAR_TO_SEND: uint32 = 0x0010;
+export const EFI_SERIAL_INPUT_BUFFER_EMPTY: uint32 = 0x0100;
+export const EFI_SERIAL_OUTPUT_BUFFER_EMPTY: uint32 = 0x0200;
+
+export struct EfiSerialMode {
+  control_mask: uint32;
+  timeout: uint32;
+  baud_rate: uint64;
+  receive_fifo_depth: uint32;
+  data_bits: uint32;
+  parity: uint32;
+  stop_bits: uint32;
+}
+
+export struct EfiSerial {
+  revision: uint32;
+  reset: fn(EfiSerial*) -> uint64;
+  set_attributes: fn(EfiSerial*, uint64, uint32, uint32, uint32, uint8, uint32) -> uint64;
+  set_control: fn(EfiSerial*, uint32) -> uint64;
+  get_control: fn(EfiSerial*, uint32*) -> uint64;
+  write: fn(EfiSerial*, uint64*, rawptr) -> uint64;
+  read: fn(EfiSerial*, uint64*, rawptr) -> uint64;
+  mode: EfiSerialMode*;
+}
+
+export var EFI_SERIAL_IO_GUID: EfiGuid = {
+  data1: 0xBB25CF6F, data2: 0xF1D4, data3: 0x11D2,
+  data4: [0x9A, 0x0C, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0xFD]
+};
+
+export fn efi_serial() -> EfiSerial* {
+  return (EfiSerial*)efi_locate_protocol(&EFI_SERIAL_IO_GUID);
+}
+
+export fn efi_serial_ports(count: uint64*) -> uint64* {
+  return efi_locate_handles(&EFI_SERIAL_IO_GUID, count);
+}
+
+export fn efi_serial_port(handle: uint64) -> EfiSerial* {
+  return (EfiSerial*)efi_handle_protocol(handle, &EFI_SERIAL_IO_GUID);
+}
+
+export fn efi_serial_configure(port: EfiSerial*, baud_rate: uint64,
+                               data_bits: uint8, parity: uint32,
+                               stop_bits: uint32) -> bool {
+  efi_status = port.set_attributes(port, baud_rate, 0, 0, parity, data_bits,
+                                   stop_bits);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_serial_send(port: EfiSerial*, data: rawptr, bytes: int64) -> int64 {
+  var size: uint64 = (uint64)bytes;
+  efi_status = port.write(port, &size, data);
+  if (efi_failed(efi_status) && efi_status != EFI_TIMEOUT) { return -1; }
+  return (int64)size;
+}
+
+export fn efi_serial_receive(port: EfiSerial*, data: rawptr,
+                             bytes: int64) -> int64 {
+  var size: uint64 = (uint64)bytes;
+  efi_status = port.read(port, &size, data);
+  if (efi_failed(efi_status) && efi_status != EFI_TIMEOUT) { return -1; }
+  return (int64)size;
+}
+
+export fn efi_serial_print(port: EfiSerial*, text: string) -> bool {
+  return efi_serial_send(port, (rawptr)text.chars, text.length) == text.length;
+}
+
+export fn efi_serial_has_input(port: EfiSerial*) -> bool {
+  var control: uint32 = 0;
+  efi_status = port.get_control(port, &control);
+  if (efi_failed(efi_status)) { return false; }
+  return (control & EFI_SERIAL_INPUT_BUFFER_EMPTY) == 0;
+}

@@ -1,0 +1,429 @@
+import "std/uefi";
+import "std/mem";
+
+export const EFI_FILE_MODE_READ: uint64 = 0x1;
+export const EFI_FILE_MODE_WRITE: uint64 = 0x3;
+export const EFI_FILE_MODE_CREATE: uint64 = 0x8000000000000003;
+
+export const EFI_FILE_READ_ONLY: uint64 = 0x01;
+export const EFI_FILE_HIDDEN: uint64 = 0x02;
+export const EFI_FILE_SYSTEM: uint64 = 0x04;
+export const EFI_FILE_DIRECTORY: uint64 = 0x10;
+export const EFI_FILE_ARCHIVE: uint64 = 0x20;
+
+export struct EfiFile {
+  revision: uint64;
+  open: fn(EfiFile*, EfiFile**, uint16*, uint64, uint64) -> uint64;
+  close: fn(EfiFile*) -> uint64;
+  delete: fn(EfiFile*) -> uint64;
+  read: fn(EfiFile*, uint64*, rawptr) -> uint64;
+  write: fn(EfiFile*, uint64*, rawptr) -> uint64;
+  get_position: fn(EfiFile*, uint64*) -> uint64;
+  set_position: fn(EfiFile*, uint64) -> uint64;
+  get_info: fn(EfiFile*, EfiGuid*, uint64*, rawptr) -> uint64;
+  set_info: fn(EfiFile*, EfiGuid*, uint64, rawptr) -> uint64;
+  flush: fn(EfiFile*) -> uint64;
+}
+
+export struct EfiSimpleFileSystem {
+  revision: uint64;
+  open_volume: fn(EfiSimpleFileSystem*, EfiFile**) -> uint64;
+}
+
+export struct EfiFileInfo {
+  size: uint64;
+  file_size: uint64;
+  physical_size: uint64;
+  create_time: EfiTime;
+  last_access_time: EfiTime;
+  modification_time: EfiTime;
+  attribute: uint64;
+  file_name: uint16[260];
+}
+
+export struct EfiVolumeInfo {
+  size: uint64;
+  read_only: uint8;
+  volume_size: uint64;
+  free_space: uint64;
+  block_size: uint32;
+  volume_label: uint16[130];
+}
+
+export var EFI_SIMPLE_FILE_SYSTEM_GUID: EfiGuid = {
+  data1: 0x964E5B22, data2: 0x6459, data3: 0x11D2,
+  data4: [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]
+};
+
+export var EFI_FILE_INFO_GUID: EfiGuid = {
+  data1: 0x09576E92, data2: 0x6D3F, data3: 0x11D2,
+  data4: [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]
+};
+
+export var EFI_FILE_SYSTEM_INFO_GUID: EfiGuid = {
+  data1: 0x09576E93, data2: 0x6D3F, data3: 0x11D2,
+  data4: [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]
+};
+
+var efi_boot_root: EfiFile* = (EfiFile*)0;
+var efi_working: EfiFile* = (EfiFile*)0;
+var efi_working_text: uint8[1024];
+var efi_working_length: int64 = 0;
+
+export fn efi_volume(device: uint64) -> EfiFile* {
+  var root: EfiFile* = (EfiFile*)0;
+  var system: EfiSimpleFileSystem* = (EfiSimpleFileSystem*)efi_handle_protocol(
+      device, &EFI_SIMPLE_FILE_SYSTEM_GUID);
+  if (system == 0) { return root; }
+  efi_status = system.open_volume(system, &root);
+  if (efi_failed(efi_status)) { return (EfiFile*)0; }
+  return root;
+}
+
+export fn efi_boot_volume() -> EfiFile* {
+  if (efi_boot_root == 0) {
+    efi_boot_root = efi_volume(efi_boot_device());
+  }
+  return efi_boot_root;
+}
+
+export fn efi_volumes(count: uint64*) -> uint64* {
+  return efi_locate_handles(&EFI_SIMPLE_FILE_SYSTEM_GUID, count);
+}
+
+export fn efi_file_open_at(directory: EfiFile*, path: string, mode: uint64,
+                           attributes: uint64) -> EfiFile* {
+  var wide: uint16[520];
+  var file: EfiFile* = (EfiFile*)0;
+  if (directory == 0) { efi_status = EFI_NOT_FOUND; return file; }
+  if (path.length >= 519) { efi_status = EFI_INVALID_PARAMETER; return file; }
+  efi_wide_path(path, &wide[0], 520);
+  efi_status = directory.open(directory, &file, &wide[0], mode, attributes);
+  if (efi_failed(efi_status)) { return (EfiFile*)0; }
+  return file;
+}
+
+export fn efi_working_directory() -> EfiFile* {
+  if (efi_working != 0) { return efi_working; }
+  return efi_boot_volume();
+}
+
+export fn efi_working_path() -> string {
+  var path: string;
+  if (efi_working_length == 0) {
+    efi_working_text[0] = 92;
+    efi_working_text[1] = 0;
+    efi_working_length = 1;
+  }
+  path.chars = &efi_working_text[0];
+  path.length = efi_working_length;
+  return path;
+}
+
+export fn efi_path_resolve(path: string, out: uint8*, capacity: int64) -> int64 {
+  var n: int64 = 0;
+  var i: int64 = 0;
+  var base: string = efi_working_path();
+  if (capacity < 2) { return -1; }
+  if (path.length > 0 && (path.chars[0] == 92 || path.chars[0] == 47)) {
+    out[0] = 92;
+    n = 1;
+  } else {
+    if (base.length + 1 >= capacity) { return -1; }
+    for k in 0..base.length { out[k] = base.chars[k]; }
+    n = base.length;
+  }
+  while (i < path.length) {
+    while (i < path.length && (path.chars[i] == 92 || path.chars[i] == 47)) {
+      i = i + 1;
+    }
+    var start: int64 = i;
+    while (i < path.length && path.chars[i] != 92 && path.chars[i] != 47) {
+      i = i + 1;
+    }
+    var length: int64 = i - start;
+    if (length == 0) { break; }
+    if (length == 1 && path.chars[start] == 46) { continue; }
+    if (length == 2 && path.chars[start] == 46 && path.chars[start + 1] == 46) {
+      while (n > 1 && out[n - 1] != 92) { n = n - 1; }
+      if (n > 1) { n = n - 1; }
+      continue;
+    }
+    if (n + length + 2 >= capacity) { return -1; }
+    if (n > 1) {
+      out[n] = 92;
+      n = n + 1;
+    }
+    for k in 0..length { out[n + k] = path.chars[start + k]; }
+    n = n + length;
+  }
+  out[n] = 0;
+  return n;
+}
+
+export fn efi_change_directory(path: string) -> bool {
+  var resolved: uint8[1024];
+  var target: string;
+  var length: int64 = efi_path_resolve(path, &resolved[0], 1024);
+  if (length < 0) { efi_status = EFI_INVALID_PARAMETER; return false; }
+  target.chars = &resolved[0];
+  target.length = length;
+  var directory: EfiFile* = efi_file_open_at(efi_boot_volume(), target,
+                                             EFI_FILE_MODE_READ, 0);
+  if (directory == 0) { return false; }
+  var info: EfiFileInfo;
+  var size: uint64 = sizeof(EfiFileInfo);
+  if (efi_failed(directory.get_info(directory, &EFI_FILE_INFO_GUID, &size,
+                                    (rawptr)&info)) ||
+      (info.attribute & EFI_FILE_DIRECTORY) == 0) {
+    directory.close(directory);
+    efi_status = EFI_NOT_FOUND;
+    return false;
+  }
+  if (efi_working != 0) { efi_working.close(efi_working); }
+  efi_working = directory;
+  for k in 0..length { efi_working_text[k] = resolved[k]; }
+  efi_working_text[length] = 0;
+  efi_working_length = length;
+  return true;
+}
+
+export fn efi_file_open(path: string, mode: uint64) -> EfiFile* {
+  return efi_file_open_at(efi_working_directory(), path, mode, 0);
+}
+
+export fn efi_file_create(path: string) -> EfiFile* {
+  var file: EfiFile* = efi_file_open_at(efi_working_directory(), path,
+                                        EFI_FILE_MODE_CREATE, 0);
+  if (file == 0) { return file; }
+  var info: EfiFileInfo;
+  var size: uint64 = sizeof(EfiFileInfo);
+  if (!efi_failed(file.get_info(file, &EFI_FILE_INFO_GUID, &size,
+                                (rawptr)&info)) && info.file_size != 0) {
+    info.file_size = 0;
+    file.set_info(file, &EFI_FILE_INFO_GUID, info.size, (rawptr)&info);
+  }
+  return file;
+}
+
+export fn efi_file_close(file: EfiFile*) {
+  if (file == 0) { return; }
+  file.close(file);
+}
+
+export fn efi_file_delete(file: EfiFile*) -> bool {
+  if (file == 0) { return false; }
+  efi_status = file.delete(file);
+  return efi_status == EFI_SUCCESS;
+}
+
+export fn efi_file_read(file: EfiFile*, buffer: rawptr, bytes: int64) -> int64 {
+  var size: uint64 = (uint64)bytes;
+  if (file == 0 || bytes < 0) { efi_status = EFI_INVALID_PARAMETER; return -1; }
+  efi_status = file.read(file, &size, buffer);
+  if (efi_failed(efi_status)) { return -1; }
+  return (int64)size;
+}
+
+export fn efi_file_write(file: EfiFile*, buffer: rawptr, bytes: int64) -> int64 {
+  var size: uint64 = (uint64)bytes;
+  if (file == 0 || bytes < 0) { efi_status = EFI_INVALID_PARAMETER; return -1; }
+  efi_status = file.write(file, &size, buffer);
+  if (efi_failed(efi_status)) { return -1; }
+  return (int64)size;
+}
+
+export fn efi_file_seek(file: EfiFile*, position: uint64) -> bool {
+  efi_status = file.set_position(file, position);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_file_seek_end(file: EfiFile*) -> bool {
+  return efi_file_seek(file, 0xFFFFFFFFFFFFFFFF);
+}
+
+export fn efi_file_tell(file: EfiFile*) -> uint64 {
+  var position: uint64 = 0;
+  efi_status = file.get_position(file, &position);
+  return position;
+}
+
+export fn efi_file_flush(file: EfiFile*) -> bool {
+  efi_status = file.flush(file);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_file_info(file: EfiFile*, info: EfiFileInfo*) -> bool {
+  var size: uint64 = sizeof(EfiFileInfo);
+  if (file == 0) { efi_status = EFI_INVALID_PARAMETER; return false; }
+  efi_status = file.get_info(file, &EFI_FILE_INFO_GUID, &size, (rawptr)info);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_file_set_info(file: EfiFile*, info: EfiFileInfo*) -> bool {
+  efi_status = file.set_info(file, &EFI_FILE_INFO_GUID, info.size,
+                             (rawptr)info);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_file_size(file: EfiFile*) -> int64 {
+  var info: EfiFileInfo;
+  if (!efi_file_info(file, &info)) { return -1; }
+  return (int64)info.file_size;
+}
+
+export fn efi_file_truncate(file: EfiFile*, bytes: uint64) -> bool {
+  var info: EfiFileInfo;
+  if (!efi_file_info(file, &info)) { return false; }
+  info.file_size = bytes;
+  return efi_file_set_info(file, &info);
+}
+
+export fn efi_file_is_directory(file: EfiFile*) -> bool {
+  var info: EfiFileInfo;
+  if (!efi_file_info(file, &info)) { return false; }
+  return (info.attribute & EFI_FILE_DIRECTORY) != 0;
+}
+
+export fn efi_file_name(info: EfiFileInfo*, out: uint8*,
+                        capacity: int64) -> string {
+  return efi_narrow(&info.file_name[0], out, capacity);
+}
+
+export fn efi_directory_open(path: string) -> EfiFile* {
+  var directory: EfiFile* = efi_file_open(path, EFI_FILE_MODE_READ);
+  if (directory == 0) { return directory; }
+  if (!efi_file_is_directory(directory)) {
+    efi_file_close(directory);
+    efi_status = EFI_NOT_FOUND;
+    return (EfiFile*)0;
+  }
+  return directory;
+}
+
+export fn efi_directory_next(directory: EfiFile*, info: EfiFileInfo*) -> bool {
+  var size: uint64 = sizeof(EfiFileInfo);
+  if (directory == 0) { return false; }
+  efi_status = directory.read(directory, &size, (rawptr)info);
+  if (efi_failed(efi_status)) { return false; }
+  return size != 0;
+}
+
+export fn efi_directory_rewind(directory: EfiFile*) -> bool {
+  return efi_file_seek(directory, 0);
+}
+
+export fn efi_make_directory(path: string) -> bool {
+  var directory: EfiFile* = efi_file_open_at(
+      efi_working_directory(), path, EFI_FILE_MODE_CREATE, EFI_FILE_DIRECTORY);
+  if (directory == 0) { return false; }
+  efi_file_close(directory);
+  return true;
+}
+
+export fn efi_file_exists(path: string) -> bool {
+  var file: EfiFile* = efi_file_open(path, EFI_FILE_MODE_READ);
+  if (file == 0) { return false; }
+  efi_file_close(file);
+  return true;
+}
+
+export fn efi_remove(path: string) -> bool {
+  var file: EfiFile* = efi_file_open(path, EFI_FILE_MODE_WRITE);
+  if (file == 0) { return false; }
+  return efi_file_delete(file);
+}
+
+export fn efi_rename(path: string, name: string) -> bool {
+  var file: EfiFile* = efi_file_open(path, EFI_FILE_MODE_WRITE);
+  var info: EfiFileInfo;
+  if (file == 0) { return false; }
+  if (!efi_file_info(file, &info)) {
+    efi_file_close(file);
+    return false;
+  }
+  var units: int64 = efi_wide_path(name, &info.file_name[0], 260);
+  info.size = 80 + (uint64)(units + 1) * 2;
+  var renamed: bool = efi_file_set_info(file, &info);
+  efi_file_close(file);
+  return renamed;
+}
+
+export fn efi_read_all(file: EfiFile*, length: int64*) -> uint8* {
+  var size: int64 = efi_file_size(file);
+  *length = 0;
+  if (size < 0) { return (uint8*)0; }
+  var data: uint8* = (uint8*)malloc(size + 1);
+  if (data == 0) { efi_status = EFI_OUT_OF_RESOURCES; return data; }
+  var done: int64 = 0;
+  efi_file_seek(file, 0);
+  while (done < size) {
+    var got: int64 = efi_file_read(file, (rawptr)(data + done), size - done);
+    if (got <= 0) { break; }
+    done = done + got;
+  }
+  if (done != size) {
+    free((rawptr)data);
+    if (!efi_failed(efi_status)) { efi_status = EFI_END_OF_FILE; }
+    return (uint8*)0;
+  }
+  data[size] = 0;
+  *length = size;
+  return data;
+}
+
+export fn efi_read_file(path: string, length: int64*) -> uint8* {
+  var file: EfiFile* = efi_file_open(path, EFI_FILE_MODE_READ);
+  *length = 0;
+  if (file == 0) { return (uint8*)0; }
+  var data: uint8* = efi_read_all(file, length);
+  efi_file_close(file);
+  return data;
+}
+
+export fn efi_read_text(path: string) -> string {
+  var text: string;
+  var length: int64 = 0;
+  text.chars = efi_read_file(path, &length);
+  text.length = length;
+  return text;
+}
+
+export fn efi_write_file(path: string, data: rawptr, bytes: int64) -> bool {
+  var file: EfiFile* = efi_file_create(path);
+  if (file == 0) { return false; }
+  var wrote: int64 = efi_file_write(file, data, bytes);
+  var status: uint64 = efi_status;
+  efi_file_close(file);
+  efi_status = status;
+  return wrote == bytes;
+}
+
+export fn efi_write_text(path: string, text: string) -> bool {
+  return efi_write_file(path, (rawptr)text.chars, text.length);
+}
+
+export fn efi_append_file(path: string, data: rawptr, bytes: int64) -> bool {
+  var file: EfiFile* = efi_file_open_at(efi_working_directory(), path,
+                                        EFI_FILE_MODE_CREATE, 0);
+  if (file == 0) { return false; }
+  efi_file_seek_end(file);
+  var wrote: int64 = efi_file_write(file, data, bytes);
+  var status: uint64 = efi_status;
+  efi_file_close(file);
+  efi_status = status;
+  return wrote == bytes;
+}
+
+export fn efi_volume_info(root: EfiFile*, info: EfiVolumeInfo*) -> bool {
+  var size: uint64 = sizeof(EfiVolumeInfo);
+  if (root == 0) { efi_status = EFI_INVALID_PARAMETER; return false; }
+  efi_status = root.get_info(root, &EFI_FILE_SYSTEM_INFO_GUID, &size,
+                             (rawptr)info);
+  return !efi_failed(efi_status);
+}
+
+export fn efi_volume_label(info: EfiVolumeInfo*, out: uint8*,
+                           capacity: int64) -> string {
+  return efi_narrow((uint16*)((uint8*)info + 36), out, capacity);
+}

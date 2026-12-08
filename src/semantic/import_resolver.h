@@ -13,6 +13,7 @@ typedef struct {
   int target_is_macos;
   int target_is_arm64;
   int target_is_bare;
+  int target_is_uefi;
   int target_riscv_linux_bits;
   const char *runtime_directory;
   int gpu_provider_metal;

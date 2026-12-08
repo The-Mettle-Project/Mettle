@@ -55,6 +55,9 @@ frontend can drive instead. The documentation is organized the same way.
   `@interrupt`, cross-compilation, a described calling convention, a described
   instruction set, a chosen link address, 16-bit code, and one table of what
   was proven on which machine.
+- [UEFI](uefi.md): programs firmware starts, the standard library there,
+  files, the display, firmware tables, devices, processors, and a loader that
+  hands a kernel the machine.
 - [RISC-V](riscv.md): a first program, boards, Linux executables, the
   instruction set, floating point and calling conventions, size against speed,
   debugging, and how the output compares with clang's and gcc's.

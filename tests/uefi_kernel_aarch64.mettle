@@ -1,0 +1,17 @@
+fn kernel_putc(c: uint8) {
+  var uart: volatile uint32* = (volatile uint32*)0x09000000;
+  *uart = (uint32)c;
+}
+
+fn kernel_power_off() {
+  asm {
+    movz x0, #0x0008
+    movk x0, #0x8400, lsl #16
+    hvc #0
+  }
+  while (true) {
+    asm {
+      wfi
+    }
+  }
+}

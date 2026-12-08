@@ -1,0 +1,260 @@
+import "std/uefi";
+import "std/uefi/file";
+import "std/boot/handoff";
+import "std/mem";
+import "std/rt/uefi_x86_64" if x86_64;
+import "std/rt/uefi_aarch64" if aarch64;
+
+export const EFI_ELF_MACHINE_X86_64: uint16 = 62;
+export const EFI_ELF_MACHINE_AARCH64: uint16 = 183;
+export const EFI_ELF_EXECUTABLE: uint16 = 2;
+export const EFI_ELF_SHARED: uint16 = 3;
+export const EFI_ELF_LOAD: uint32 = 1;
+
+export struct EfiElfHeader {
+  ident: uint8[16];
+  kind: uint16;
+  machine: uint16;
+  version: uint32;
+  entry: uint64;
+  program_offset: uint64;
+  section_offset: uint64;
+  flags: uint32;
+  header_size: uint16;
+  program_entry_size: uint16;
+  program_count: uint16;
+  section_entry_size: uint16;
+  section_count: uint16;
+  section_names: uint16;
+}
+
+export struct EfiElfProgram {
+  kind: uint32;
+  flags: uint32;
+  offset: uint64;
+  virtual_address: uint64;
+  physical_address: uint64;
+  file_size: uint64;
+  memory_size: uint64;
+  align: uint64;
+}
+
+export struct EfiElfImage {
+  entry: uint64;
+  base: uint64;
+  end: uint64;
+  pages: uint64;
+  bias: uint64;
+  machine: uint16;
+}
+
+export fn efi_elf_machine() -> uint16 {
+  return mettle_efi_elf_machine();
+}
+
+export fn efi_elf_valid(data: uint8*, bytes: int64) -> bool {
+  var header: EfiElfHeader* = (EfiElfHeader*)data;
+  if (data == 0 || bytes < 64) { return false; }
+  if (data[0] != 0x7F || data[1] != 69 || data[2] != 76 || data[3] != 70) {
+    return false;
+  }
+  if (data[4] != 2 || data[5] != 1) { return false; }
+  if (header.kind != EFI_ELF_EXECUTABLE && header.kind != EFI_ELF_SHARED) {
+    return false;
+  }
+  if (header.program_entry_size < 56 || header.program_count == 0) {
+    return false;
+  }
+  var table_end: uint64 = header.program_offset +
+      (uint64)header.program_count * (uint64)header.program_entry_size;
+  return table_end <= (uint64)bytes;
+}
+
+export fn efi_elf_program(data: uint8*, index: int64) -> EfiElfProgram* {
+  var header: EfiElfHeader* = (EfiElfHeader*)data;
+  return (EfiElfProgram*)(data + header.program_offset +
+                          (uint64)index * (uint64)header.program_entry_size);
+}
+
+fn efi_elf_address(program: EfiElfProgram*) -> uint64 {
+  if (program.physical_address != 0) { return program.physical_address; }
+  return program.virtual_address;
+}
+
+export fn efi_elf_load(data: uint8*, bytes: int64, out: EfiElfImage*) -> bool {
+  var header: EfiElfHeader* = (EfiElfHeader*)data;
+  var low: uint64 = 0xFFFFFFFFFFFFFFFF;
+  var high: uint64 = 0;
+  if (!efi_elf_valid(data, bytes)) {
+    efi_status = EFI_LOAD_ERROR;
+    return false;
+  }
+  if (header.machine != efi_elf_machine()) {
+    efi_status = EFI_UNSUPPORTED;
+    return false;
+  }
+  var count: int64 = (int64)header.program_count;
+  for index in 0..count {
+    var program: EfiElfProgram* = efi_elf_program(data, index);
+    if (program.kind != EFI_ELF_LOAD || program.memory_size == 0) { continue; }
+    if (program.offset + program.file_size > (uint64)bytes ||
+        program.file_size > program.memory_size) {
+      efi_status = EFI_LOAD_ERROR;
+      return false;
+    }
+    var start: uint64 = efi_elf_address(program);
+    if (start < low) { low = start; }
+    if (start + program.memory_size > high) {
+      high = start + program.memory_size;
+    }
+  }
+  if (high == 0) {
+    efi_status = EFI_LOAD_ERROR;
+    return false;
+  }
+  var base: uint64 = low & ~(EFI_PAGE_SIZE - 1);
+  var pages: uint64 = efi_pages_for(high - base);
+  var placed: uint64 = base;
+  if (!efi_allocate_pages_at(base, pages, EFI_LOADER_CODE)) {
+    if (header.kind != EFI_ELF_SHARED) { return false; }
+    placed = efi_allocate_pages_as(EFI_LOADER_CODE, pages);
+    if (placed == 0) { return false; }
+  }
+  var bias: uint64 = placed - base;
+  memset((rawptr)placed, 0, (int64)(pages * EFI_PAGE_SIZE));
+  for index in 0..count {
+    var program: EfiElfProgram* = efi_elf_program(data, index);
+    if (program.kind != EFI_ELF_LOAD || program.memory_size == 0) { continue; }
+    memcpy((rawptr)(efi_elf_address(program) + bias),
+           (rawptr)(data + program.offset), (int64)program.file_size);
+  }
+  out.entry = header.entry + bias;
+  out.base = placed;
+  out.end = placed + pages * EFI_PAGE_SIZE;
+  out.pages = pages;
+  out.bias = bias;
+  out.machine = header.machine;
+  efi_status = EFI_SUCCESS;
+  return true;
+}
+
+export fn efi_elf_load_file(path: string, out: EfiElfImage*) -> bool {
+  var length: int64 = 0;
+  var data: uint8* = efi_read_file(path, &length);
+  if (data == 0) { return false; }
+  var loaded: bool = efi_elf_load(data, length, out);
+  var status: uint64 = efi_status;
+  free((rawptr)data);
+  efi_status = status;
+  return loaded;
+}
+
+export fn efi_elf_unload(image: EfiElfImage*) {
+  if (image.pages != 0) {
+    efi_free_pages(image.base, image.pages);
+  }
+  image.pages = 0;
+}
+
+export fn efi_boot_info(info: BootInfo*, kernel: EfiElfImage*) {
+  var screen: EfiFramebuffer = efi_framebuffer();
+  memset((rawptr)info, 0, sizeof(BootInfo));
+  info.magic = BOOT_INFO_MAGIC;
+  info.framebuffer_format = screen.format;
+  info.framebuffer_base = screen.base;
+  info.framebuffer_size = screen.size;
+  info.framebuffer_width = screen.width;
+  info.framebuffer_height = screen.height;
+  info.framebuffer_stride = screen.stride;
+  info.framebuffer_red_mask = screen.red_mask;
+  info.framebuffer_green_mask = screen.green_mask;
+  info.framebuffer_blue_mask = screen.blue_mask;
+  info.acpi_rsdp = (uint64)efi_configuration_table(&EFI_ACPI_20_TABLE_GUID);
+  if (info.acpi_rsdp == 0) {
+    info.acpi_rsdp = (uint64)efi_configuration_table(&EFI_ACPI_10_TABLE_GUID);
+  }
+  info.smbios = (uint64)efi_configuration_table(&EFI_SMBIOS3_TABLE_GUID);
+  if (info.smbios == 0) {
+    info.smbios = (uint64)efi_configuration_table(&EFI_SMBIOS_TABLE_GUID);
+  }
+  info.device_tree = (uint64)efi_configuration_table(&EFI_DEVICE_TREE_GUID);
+  info.system_table = (uint64)efi_system;
+  info.runtime_services = (uint64)efi_runtime;
+  if (kernel != 0) {
+    info.kernel_base = kernel.base;
+    info.kernel_end = kernel.end;
+    info.kernel_entry = kernel.entry;
+  }
+}
+
+export fn efi_boot_info_command_line(info: BootInfo*, text: string) -> bool {
+  var copy: uint8* = efi_allocate((uint64)text.length + 1);
+  if (copy == 0) { return false; }
+  memcpy((rawptr)copy, (rawptr)text.chars, text.length);
+  copy[text.length] = 0;
+  info.command_line = copy;
+  info.command_line_length = (uint64)text.length;
+  return true;
+}
+
+export fn efi_boot_info_module(info: BootInfo*, path: string) -> bool {
+  var file: EfiFile* = efi_file_open(path, EFI_FILE_MODE_READ);
+  if (file == 0) { return false; }
+  var size: int64 = efi_file_size(file);
+  if (size < 0) {
+    efi_file_close(file);
+    return false;
+  }
+  var pages: uint64 = efi_pages_for((uint64)size + 1);
+  var base: uint64 = efi_allocate_pages(pages);
+  if (base == 0) {
+    efi_file_close(file);
+    return false;
+  }
+  var done: int64 = 0;
+  while (done < size) {
+    var got: int64 = efi_file_read(file, (rawptr)(base + (uint64)done),
+                                   size - done);
+    if (got <= 0) { break; }
+    done = done + got;
+  }
+  efi_file_close(file);
+  if (done != size) {
+    efi_free_pages(base, pages);
+    efi_status = EFI_END_OF_FILE;
+    return false;
+  }
+  info.module_base = base;
+  info.module_size = (uint64)size;
+  return true;
+}
+
+export fn efi_boot_info_heap(info: BootInfo*, bytes: uint64) -> bool {
+  var pages: uint64 = efi_pages_for(bytes);
+  var base: uint64 = efi_allocate_pages(pages);
+  if (base == 0) { return false; }
+  info.heap_base = base;
+  info.heap_size = pages * EFI_PAGE_SIZE;
+  return true;
+}
+
+export fn efi_handoff(info: BootInfo*, stack_bytes: uint64) -> uint64 {
+  var map: EfiMemoryMap;
+  var stack_pages: uint64 = efi_pages_for(stack_bytes);
+  var stack: uint64 = 0;
+  if (info.kernel_entry == 0) { return EFI_INVALID_PARAMETER; }
+  if (stack_pages != 0) {
+    stack = efi_allocate_pages(stack_pages);
+    if (stack == 0) { return EFI_OUT_OF_RESOURCES; }
+  }
+  var status: uint64 = efi_exit_boot_services(&map);
+  if (efi_failed(status)) { return status; }
+  info.memory_map = map.buffer;
+  info.memory_map_size = map.size;
+  info.memory_descriptor_size = map.descriptor_size;
+  info.memory_descriptor_version = map.descriptor_version;
+  var top: uint64 = 0;
+  if (stack != 0) { top = stack + stack_pages * EFI_PAGE_SIZE; }
+  mettle_efi_jump(info.kernel_entry, (uint64)info, top);
+  return EFI_LOAD_ERROR;
+}

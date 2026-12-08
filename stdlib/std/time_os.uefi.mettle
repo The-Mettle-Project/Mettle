@@ -1,0 +1,24 @@
+import "std/uefi";
+import "std/uefi/cpu";
+
+export fn time_unix_ns() -> int64 {
+  var now: EfiTime;
+  if (efi_failed(efi_get_time(&now))) {
+    return 0;
+  }
+  return efi_time_to_unix(&now) * (int64)1000000000 + (int64)now.nanosecond;
+}
+
+export fn time_mono_ns() -> int64 {
+  return (int64)efi_uptime_ns();
+}
+
+export fn time_sleep_ns(ns: int64) {
+  if (ns <= (int64)0) { return; }
+  var microseconds: uint64 = (uint64)((ns + (int64)999) / (int64)1000);
+  if (efi_in_boot_services()) {
+    efi_stall(microseconds);
+    return;
+  }
+  efi_delay(microseconds);
+}

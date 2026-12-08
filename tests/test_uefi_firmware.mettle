@@ -1,0 +1,195 @@
+import "std/io";
+import "std/mem";
+import "std/uefi";
+import "std/uefi/acpi";
+import "std/uefi/smbios";
+import "std/uefi/variable";
+import "std/uefi/device_path";
+import "std/uefi/block";
+import "std/uefi/image";
+import "std/uefi/mp";
+import "std/uefi/pci";
+import "std/uefi/input";
+import "std/uefi/serial";
+import "std/uefi/rng";
+import "std/uefi/net";
+import "std/uefi/cpu";
+
+var g_counter: uint32 = 0;
+var g_lock: uint32 = 0;
+var g_float_sum: float64 = 0.0;
+
+fn on_processor(argument: rawptr) {
+  var weight: float64 = 1.5;
+  efi_lock(&g_lock);
+  g_counter = g_counter + 1;
+  g_float_sum = g_float_sum + weight * 2.0;
+  efi_unlock(&g_lock);
+}
+
+fn check_tables() {
+  var vendor: uint8[128];
+  println("firmware [{efi_firmware_vendor(&vendor[0], 128)}] spec ok={efi_specification_major() >= 2}");
+  println("acpi rsdp={efi_acpi_rsdp() != 0} tables={efi_acpi_table_count() > 3} fadt valid={efi_acpi_valid(efi_acpi_find("FACP"))} dsdt={efi_acpi_is(efi_acpi_dsdt(), "DSDT")}");
+  println("acpi processors {efi_acpi_processor_count()}");
+  var smbios: EfiSmbios;
+  if (efi_smbios(&smbios)) {
+    println("smbios maker [{efi_smbios_manufacturer(&smbios)}] memory ok={efi_smbios_memory_bytes(&smbios) >= 67108864}");
+  }
+}
+
+fn check_variables() {
+  var own: EfiGuid = { data1: 0x4D54544C, data2: 0x1, data3: 0x2, data4: [1, 2, 3, 4, 5, 6, 7, 8] };
+  var value: uint32 = 0xC0FFEE;
+  var back: uint32 = 0;
+  var attributes: uint32 = 0;
+  var stored: bool = efi_variable_set("MettleProbe", &own, EFI_VARIABLE_VOLATILE_BOOT, (rawptr)&value, 4);
+  var got: int64 = efi_variable_get("MettleProbe", &own, (rawptr)&back, 4, &attributes);
+  println("variable set {stored} get {got} value {back:x} attributes {attributes}");
+  var cursor: EfiVariableCursor;
+  var names: int64 = 0;
+  var saw: bool = false;
+  var name: uint8[256];
+  cursor.started = false;
+  while (efi_variable_next(&cursor)) {
+    names = names + 1;
+    if (efi_variable_name(&cursor, &name[0], 256) == "MettleProbe") { saw = true; }
+  }
+  println("variables listed={names > 3} saw ours={saw} delete {efi_variable_delete("MettleProbe", &own)} gone={!efi_variable_exists("MettleProbe", &own)}");
+  var order: uint16[32];
+  var current: uint16 = 0;
+  var entries: int64 = efi_boot_order(&order[0], 32);
+  println("boot order entries={entries > 0} current={efi_boot_current(&current)} secure boot {efi_secure_boot()}");
+  var option: EfiLoadOption;
+  var option_bytes: int64 = 0;
+  var option_data: uint8* = efi_boot_option(current, &option, &option_bytes);
+  var text: uint8[512];
+  if (option_data != 0) {
+    var described: string = efi_narrow(option.description, &text[0], 512);
+    println("boot option described={described.length > 0} active={(option.attributes & EFI_LOAD_OPTION_ACTIVE) != 0} path nodes={efi_path_size((EfiDevicePath*)option.device_path) > 4}");
+    free((rawptr)option_data);
+  }
+}
+
+fn check_paths_and_disks() {
+  var text: uint8[512];
+  println("image path [{efi_image_path(&text[0], 512)}] base ok={efi_image_base() != 0}");
+  var boot_path: string = efi_path_text(efi_path_of(efi_boot_device()), &text[0], 512);
+  println("boot device path ok={boot_path.length > 8}");
+  var round: EfiDevicePath* = efi_path_from_text("PciRoot(0x0)/Pci(0x1,0x1)");
+  println("path from text size {efi_path_size(round)} first kind {efi_path_kind_name(round)}");
+  var to_file: EfiDevicePath* = efi_path_to_file(efi_boot_device(), "/EFI/BOOT/NAME.EFI");
+  println("file path [{efi_path_file_name(to_file, &text[0], 512)}]");
+  free((rawptr)to_file);
+  var block_count: uint64 = 0;
+  var blocks: uint64* = efi_block_devices(&block_count);
+  var i: uint64 = 0;
+  while (i < block_count) {
+    var block: EfiBlockIo* = efi_block_io(blocks[i]);
+    if (block != 0 && block.media.present != 0 && !efi_block_is_partition(block)) {
+      var sector: uint8* = (uint8*)malloc((int64)efi_block_size(block));
+      var parts: EfiMbrPartition[4];
+      var signature: uint16 = 0;
+      var read: bool = efi_block_read(block, 0, 1, (rawptr)sector);
+      var mbr: bool = efi_mbr_read(block, &parts[0]);
+      var disk: bool = efi_disk_read(blocks[i], 510, 2, (rawptr)&signature);
+      println("disk block {efi_block_size(block)} read {read} mbr {mbr} protective={parts[0].kind == 0xEE} disk io {disk} signature {signature:x}");
+      free((rawptr)sector);
+      var header: EfiGptHeader;
+      if (efi_gpt_read(block, &header)) {
+        var table: uint8* = efi_gpt_entries(block, &header);
+        var first: EfiGptEntry* = efi_gpt_entry(&header, table, 0);
+        var label: uint8[128];
+        var used: int64 = 0;
+        for index in 0..(int64)header.entry_count {
+          if (efi_gpt_entry_used(efi_gpt_entry(&header, table, (uint32)index))) { used = used + 1; }
+        }
+        println("gpt entries {header.entry_count} used {used} first [{efi_gpt_entry_name(first, &label[0], 128)}] system={efi_guid_equal(&first.type_guid, &EFI_PART_TYPE_SYSTEM_GUID)} starts {first.first_lba}");
+        free((rawptr)table);
+      } else {
+        println("no gpt: {efi_status_name(efi_status)}");
+      }
+      break;
+    }
+    i = i + 1;
+  }
+  efi_free((uint8*)blocks);
+}
+
+fn check_processors() {
+  var info: EfiProcessorInfo;
+  var count: int64 = efi_processor_count();
+  if (efi_mp() == 0) {
+    println("no MP services in this firmware");
+    return;
+  }
+  println("processors {count} info {efi_processor_info(0, &info)} current {efi_processor_current()}");
+  var ran: uint64 = efi_run_on_all(on_processor, (rawptr)0, false, 5000000);
+  println("run on all: {efi_status_name(ran)} counter {g_counter} float sum {g_float_sum}");
+  println("run on 1: {efi_status_name(efi_run_on(1, on_processor, (rawptr)0, 5000000))} counter {g_counter}");
+}
+
+fn check_devices() {
+  var pci_count: uint64 = 0;
+  var pci: uint64* = efi_pci_handles(&pci_count);
+  var device: EfiPciDevice;
+  var bridge: bool = pci_count > 0 && efi_pci_device(pci[0], &device);
+  println("pci devices ok={pci_count >= 3} host bridge={bridge && device.class == 6} network card={efi_pci_find_class(2, 0, &device)}");
+  efi_free((uint8*)pci);
+  var keyboard: EfiTextInputEx* = efi_keyboard();
+  var key: EfiKeyData;
+  var plain: EfiInputKey;
+  println("keyboard ex={keyboard != 0} key waiting {efi_keyboard_poll(keyboard, &key)} wait key {efi_wait_key(50000, &plain)}");
+  var rate: uint64 = efi_tick_rate();
+  var timer: uint64 = efi_create_timer(50000, false);
+  var t0: uint64 = efi_uptime_ns();
+  efi_wait_event(timer);
+  var waited: uint64 = efi_uptime_ns() - t0;
+  efi_close_event(timer);
+  println("timer event ok={waited > 30000000 && waited < 2000000000} rate ok={rate > 1000000}");
+  var port: EfiSerial* = efi_serial();
+  if (port != 0) {
+    println("serial sent {efi_serial_print(port, "direct serial write\r\n")}");
+  }
+  var algorithms: EfiGuid[8];
+  var random: uint64 = 0;
+  println("rng protocol={efi_rng() != 0} algorithms ok={efi_rng_algorithms(&algorithms[0], 8) > 0} bytes {efi_random_u64(&random)}");
+}
+
+fn check_network() {
+  var network: EfiNetwork* = efi_network();
+  var mac: uint8[32];
+  var broadcast: uint8[6];
+  var arp: uint8[28];
+  var frame: uint8[1600];
+  if (network == 0) {
+    println("network absent");
+    return;
+  }
+  var opened: bool = efi_network_open(network);
+  var size: int64 = efi_network_address(network, &mac[0]);
+  println("network open {opened} mac {mac[0]:02x}:{mac[1]:02x}:{mac[2]:02x} size {size}");
+  for b in 0..6 { broadcast[b] = 255; }
+  memset((rawptr)&arp[0], 0, 28);
+  arp[1] = 1; arp[2] = 8; arp[4] = 6; arp[5] = 4; arp[7] = 1;
+  for b in 0..6 { arp[8 + b] = mac[b]; }
+  arp[14] = 10; arp[15] = 0; arp[16] = 2; arp[17] = 15;
+  arp[24] = 10; arp[25] = 0; arp[26] = 2; arp[27] = 2;
+  var sent: bool = efi_network_send(network, &broadcast[0], EFI_ETHERTYPE_ARP, (rawptr)&arp[0], 28);
+  var got: int64 = efi_network_wait(network, (rawptr)&frame[0], 1600, 3000000);
+  println("arp sent {sent} reply={got > 0} ethertype {frame[12]:02x}{frame[13]:02x} opcode {frame[21]}");
+  efi_network_close(network);
+}
+
+fn main() -> int32 {
+  check_tables();
+  check_variables();
+  check_paths_and_disks();
+  check_processors();
+  check_devices();
+  check_network();
+  var status: uint64 = efi_run("child.efi", "child.efi alpha \"two words\" gamma");
+  println("child returned {status & 0xFF} failed={efi_failed(status)}");
+  efi_shutdown();
+  return 0;
+}

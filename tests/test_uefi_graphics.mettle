@@ -1,0 +1,83 @@
+import "std/io";
+import "std/mem";
+import "std/uefi";
+import "std/uefi/file";
+import "std/uefi/graphics";
+
+fn main() -> int32 {
+  var count: int64 = efi_graphics_mode_count();
+  var mode: EfiDisplayMode;
+  println("modes ok={count > 0} first ok={efi_graphics_mode(0, &mode) && mode.width >= 640}");
+  println("set 800x600: {efi_graphics_set_resolution(800, 600)}");
+  var fb: EfiFramebuffer = efi_framebuffer();
+  println("framebuffer {fb.width}x{fb.height} base ok={fb.base != 0}");
+  var screen: EfiCanvas = efi_canvas(&fb);
+  var back: EfiCanvas = efi_canvas_like(&screen, screen.width, screen.height);
+  var red: uint32 = efi_color(&back, 180, 40, 30);
+  efi_clear(&back, efi_color(&back, 12, 14, 18));
+  efi_fill_rect(&back, 40, 40, 200, 120, red);
+  efi_rect(&back, 30, 30, 220, 140, efi_color(&back, 230, 230, 230));
+  efi_line(&back, 0, 0, 799, 599, efi_color(&back, 60, 200, 90));
+  efi_fill_rect(&back, -20, 580, 60, 60, red);
+  println("clipped fill ok={efi_pixel_at(&back, 10, 590) == red && efi_pixel_at(&back, 45, 590) != red}");
+  println("line ok={efi_pixel_at(&back, 400, 300) == efi_color(&back, 60, 200, 90)}");
+  var font: EfiFont = efi_font_from_firmware();
+  println("firmware font ok={efi_font_ready(&font) && font.width >= 8 && font.height >= 8} glyphs {font.count}");
+  if (efi_font_ready(&font)) {
+    var white: uint32 = efi_color(&back, 255, 255, 255);
+    var end: int64 = efi_draw_text(&back, &font, 300, 60, "Mettle", white);
+    var lit: int64 = 0;
+    for y in 0..font.height {
+      for x in 0..(end - 300) {
+        if (efi_pixel_at(&back, 300 + x, 60 + y) == white) { lit = lit + 1; }
+      }
+    }
+    println("text advance ok={end == 300 + 6 * font.width} pixels lit={lit > 40}");
+    var term: EfiTextScreen = efi_text_screen_in(&back, &font, 300, 100, 440, 190);
+    efi_screen_clear(&term);
+    efi_console_use_screen(&term);
+    for i in 0..14 {
+      println("line {i} goes to the canvas");
+    }
+    print("tab\there");
+    efi_console_use_firmware();
+    println("text screen {term.columns}x{term.rows} cursor {term.column},{term.row}");
+  }
+  efi_blit(&screen, &back, 0, 0);
+  println("blit ok={efi_pixel_at(&screen, 50, 50) == efi_color(&screen, 180, 40, 30)}");
+  var readback: uint32[4];
+  println("blt read {efi_blt_read(&readback[0], 50, 50, 2, 2)} value {readback[0] & 0xFFFFFF:x}");
+  println("blt fill {efi_blt_fill(255, 200, 0, 600, 400, 100, 100)} seen={efi_pixel_at(&screen, 650, 450) == efi_color(&screen, 255, 200, 0)}");
+  var patch: EfiCanvas = efi_canvas_like(&screen, 64, 48);
+  efi_clear(&patch, efi_color(&patch, 10, 20, 30));
+  efi_fill_rect(&patch, 8, 8, 16, 16, red);
+  var length: int64 = 0;
+  var bmp: uint8* = efi_encode_bmp(&patch, &length);
+  println("bmp bytes {length} saved {efi_write_file("patch.bmp", (rawptr)bmp, length)}");
+  free((rawptr)bmp);
+  var loaded: int64 = 0;
+  var file: uint8* = efi_read_file("patch.bmp", &loaded);
+  var again: EfiCanvas = efi_canvas_like(&screen, 64, 48);
+  println("bmp decoded {efi_draw_bmp(&again, file, loaded, 0, 0)} same={efi_pixel_at(&again, 10, 10) == red && efi_pixel_at(&again, 40, 40) == efi_color(&again, 10, 20, 30)}");
+  var psf: uint8[48];
+  memset((rawptr)&psf[0], 0, 48);
+  psf[0] = 0x72; psf[1] = 0xB5; psf[2] = 0x4A; psf[3] = 0x86;
+  psf[8] = 32;
+  psf[16] = 2;
+  psf[20] = 8;
+  psf[24] = 8;
+  psf[28] = 8;
+  for i in 0..8 { psf[40 + i] = 0xFF; }
+  var tiny: EfiFont = efi_font_from_psf(&psf[0], 48);
+  efi_clear(&again, 0);
+  efi_draw_glyph(&again, &tiny, 4, 4, 1, red, 0, true);
+  efi_draw_glyph(&again, &tiny, 20, 4, 0, red, 0, true);
+  println("psf font ok={efi_font_ready(&tiny) && tiny.count == 2} drawn={efi_pixel_at(&again, 5, 5) == red && efi_pixel_at(&again, 21, 5) == 0}");
+  efi_remove("patch.bmp");
+  efi_canvas_free(&again);
+  efi_canvas_free(&patch);
+  efi_canvas_free(&back);
+  efi_font_free(&font);
+  efi_shutdown();
+  return 0;
+}

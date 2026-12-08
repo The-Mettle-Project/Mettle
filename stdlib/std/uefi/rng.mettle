@@ -1,0 +1,67 @@
+import "std/uefi";
+import "std/uefi/cpu";
+
+export struct EfiRng {
+  get_info: fn(EfiRng*, uint64*, EfiGuid*) -> uint64;
+  get_rng: fn(EfiRng*, EfiGuid*, uint64, uint8*) -> uint64;
+}
+
+export var EFI_RNG_GUID: EfiGuid = {
+  data1: 0x3152BCA5, data2: 0xEADE, data3: 0x433D,
+  data4: [0x86, 0x2E, 0xC0, 0x1C, 0xDC, 0x29, 0x1F, 0x44]
+};
+
+export var EFI_RNG_ALGORITHM_RAW_GUID: EfiGuid = {
+  data1: 0xE43176D7, data2: 0xB6E8, data3: 0x4827,
+  data4: [0xB7, 0x84, 0x7F, 0xFD, 0xC4, 0xB6, 0x85, 0x61]
+};
+
+var efi_rng_protocol: EfiRng* = (EfiRng*)0;
+var efi_rng_looked: bool = false;
+
+export fn efi_rng() -> EfiRng* {
+  if (!efi_rng_looked && efi_in_boot_services()) {
+    efi_rng_protocol = (EfiRng*)efi_locate_protocol(&EFI_RNG_GUID);
+    efi_rng_looked = true;
+  }
+  if (!efi_in_boot_services()) { return (EfiRng*)0; }
+  return efi_rng_protocol;
+}
+
+export fn efi_rng_algorithms(out: EfiGuid*, capacity: int64) -> int64 {
+  var rng: EfiRng* = efi_rng();
+  var size: uint64 = (uint64)capacity * 16;
+  if (rng == 0) { return 0; }
+  efi_status = rng.get_info(rng, &size, out);
+  if (efi_failed(efi_status)) { return 0; }
+  return (int64)(size / 16);
+}
+
+export fn efi_random_bytes(buffer: uint8*, bytes: int64) -> bool {
+  var rng: EfiRng* = efi_rng();
+  if (bytes <= 0) { return true; }
+  if (rng != 0) {
+    efi_status = rng.get_rng(rng, (EfiGuid*)0, (uint64)bytes, buffer);
+    if (!efi_failed(efi_status)) { return true; }
+  }
+  var done: int64 = 0;
+  while (done < bytes) {
+    var value: uint64 = 0;
+    if (!efi_hardware_random(&value)) {
+      efi_status = EFI_UNSUPPORTED;
+      return false;
+    }
+    var k: int64 = 0;
+    while (k < 8 && done < bytes) {
+      buffer[done] = (uint8)(value >> (uint64)(k * 8));
+      done = done + 1;
+      k = k + 1;
+    }
+  }
+  efi_status = EFI_SUCCESS;
+  return true;
+}
+
+export fn efi_random_u64(out: uint64*) -> bool {
+  return efi_random_bytes((uint8*)out, 8);
+}

@@ -1,0 +1,15 @@
+import "std/rt/uefi";
+
+export fn env_os_args(out: string*, max: int32) -> int32 {
+  var count: int32 = 0;
+  var argv: cstring* = mettle_efi_arguments(&count);
+  for i in 0..count {
+    if (i < max) {
+      var n: int64 = 0;
+      while (argv[i][n] != 0) { n = n + 1; }
+      out[i].chars = (uint8*)argv[i];
+      out[i].length = n;
+    }
+  }
+  return count;
+}
