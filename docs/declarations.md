@@ -268,12 +268,12 @@ A plain enum names integer values:
 enum Color { Red = 1, Green = 2, Blue = 3 }
 ```
 
-A tagged enum gives variants a payload, at most one value each:
+A tagged enum gives variants a payload of one value or several:
 
 ```mettle
 enum Shape {
   Circle(float64),
-  Square(int32),
+  Rect(int32, int32),
   Empty
 }
 ```

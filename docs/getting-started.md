@@ -134,12 +134,13 @@ for i in 0..2 {
 
 ### Tagged enums and match
 
-A variant may carry one payload. `match` binds it and must cover every case:
+A variant may carry values. `match` binds them and must cover every case:
 
 ```mettle
 enum Parsed {
   Number(int64),
-  Word(string)
+  Word(string),
+  Pair(int64, int64)
 }
 ```
 
@@ -147,6 +148,7 @@ enum Parsed {
 match (classify("42")) {
   case Number(n): { println("number {n}"); }
   case Word(w): { println("word {w}"); }
+  case Pair(a, b): { println("pair {a} {b}"); }
 }
 ```
 

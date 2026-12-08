@@ -216,6 +216,7 @@ Every rule in the standard, in chapter order. `tools/spec/check.py --write` gene
 - `stmt.match.select` in [7. Statements](07-statements.md)
 - `stmt.match.exhaustive` in [7. Statements](07-statements.md)
 - `stmt.match.operand` in [7. Statements](07-statements.md)
+- `stmt.match.values` in [7. Statements](07-statements.md)
 - `stmt.return.value` in [7. Statements](07-statements.md)
 - `stmt.return.missing` in [7. Statements](07-statements.md)
 - `stmt.return.panic` in [7. Statements](07-statements.md)

@@ -743,13 +743,14 @@ green
 
 ```ebnf
 match-statement = "match" condition "{" { match-case } "}" ;
-match-case = ( "case" name [ "(" name ")" ] | "default" ) ":" { statement } ;
+match-case = ( "case" name [ "(" name { "," name } ")" ] | "default" ) ":" { statement } ;
 ```
 
 `stmt.match.select` `match` evaluates its operand, a tagged enum, once and
 runs the case that names the operand's variant. A case written
 `Variant(name)` binds `name` to a copy of the payload for the duration of the
-case body.
+case body. A variant that carries several values binds one name per value, in
+order, and a name written `_` binds nothing.
 
 ```mettle run
 import "std/io";
@@ -805,8 +806,47 @@ fn main() -> int32 {
 }
 ```
 
+`stmt.match.values` A case binds as many names as its variant carries values.
+Any other count is ill-formed.
+
+```mettle reject E0003
+enum Shape { Rect(int32, int32), Empty }
+
+fn main() -> int32 {
+  var s: Shape = Rect(3, 4);
+  match (s) {
+    case Rect(w): { return w; }
+    case Empty: { return 0; }
+  }
+  return 0;
+}
+```
+
+```mettle run
+import "std/io";
+
+enum Shape { Rect(int32, int32), Labeled(string, int32), Empty }
+
+fn main() -> int32 {
+  var shapes: Shape[3] = [Rect(3, 4), Labeled("unit", 1), Empty];
+  for i in 0..3 {
+    match (shapes[i]) {
+      case Rect(w, h): { print("{w * h} "); }
+      case Labeled(_, n): { print("{n} "); }
+      case Empty: { print("none"); }
+    }
+  }
+  println("");
+  return 0;
+}
+```
+
+```text
+12 1 none
+```
+
 > There are no nested patterns, guards or literal patterns. A case names one
-> variant and binds at most one payload.
+> variant and binds its values by position.
 
 ## 7.7 return
 
@@ -1024,7 +1064,7 @@ jump = ( "return" | "break" | "continue" ) [ ! "," ! "}" ! end-of-line expressio
 switch-expression = "switch" condition "{" { switch-arm } "}" ;
 switch-arm = ( "case" case-label { "," case-label } | "default" ) ":" arm [ "," | ";" ] ;
 match-expression = "match" condition "{" { match-arm } "}" ;
-match-arm = ( "case" name [ "(" name ")" ] | "default" ) ":" arm [ "," | ";" ] ;
+match-arm = ( "case" name [ "(" name { "," name } ")" ] | "default" ) ":" arm [ "," | ";" ] ;
 loop-expression = [ name ":" ] ( while-statement | for-statement ) ;
 ```
 

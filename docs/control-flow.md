@@ -53,7 +53,7 @@ var name = switch (code) {
 
 var area = match (s) {
   case Circle(r): 3.0 * r * r,
-  case Square(w): (float64)(w * w),
+  case Rect(w, h): (float64)(w * h),
   case Empty: 0.0,
 };
 
@@ -325,13 +325,13 @@ switch ((int32)c) {
 
 ## match
 
-`match` reads a tagged enum. Each `case` names a variant, binds its payload,
+`match` reads a tagged enum. Each `case` names a variant, binds its values,
 and takes a body, in braces or as one statement:
 
 ```mettle
 enum Shape {
   Circle(float64),
-  Square(int32),
+  Rect(int32, int32),
   Empty
 }
 ```
@@ -339,9 +339,16 @@ enum Shape {
 ```mettle
 match (s) {
   case Circle(r): { return 3.0 * r * r; }
-  case Square(w): { return (float64)(w * w); }
+  case Rect(w, h): { return (float64)(w * h); }
   case Empty: { return 0.0; }
 }
+```
+
+A case binds one name per value the variant carries, and `_` skips one:
+`case Rect(_, h)`. A different count is an error:
+
+```text
+error[E0003]: Variant 'Rect' carries 2 values, and this pattern binds 1
 ```
 
 Every variant must have a case, or the match must end with `default`. Leaving
@@ -369,7 +376,7 @@ match (half(8)) {
 ```
 
 When two enums in scope share a variant name, qualify the constructor:
-`Shape.Square(4)`. The `case` labels stay bare.
+`Shape.Rect(3, 4)`. The `case` labels stay bare.
 
 ## return
 

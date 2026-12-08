@@ -605,33 +605,45 @@ fn main() -> int32 {
 
 ```ebnf
 enum-declaration = "enum" declared-name [ "<" name { "," name } ">" ] "{" { variant [ "," ] } "}" ;
-variant = declared-name [ "(" type ")" ] [ "=" expression ] ;
+variant = declared-name [ "(" type { "," type } ")" ] [ "=" expression ] ;
 ```
 
 `decl.enum.variants` The variants of an enum have distinct names. A plain
-variant is named `E.V`. The constructor of a tagged variant is written `V(e)`
-or `E.V(e)`, and a variant without a payload in a tagged enum is written `V`
-or `E.V`.
+variant is named `E.V`. The constructor of a tagged variant is written
+`V(e1, ..., en)` or `E.V(e1, ..., en)` with one argument per value the variant
+carries, and a variant without a payload in a tagged enum is written `V` or
+`E.V`.
 
 ```mettle run
 import "std/io";
 
 enum Color { Red = 1, Green = 2 }
-enum Shape { Circle(float64), Empty }
+enum Shape { Circle(float64), Rect(int32, int32), Empty }
 
 fn main() -> int32 {
   var c: Color = Color.Green;
   var a: Shape = Circle(2.0);
   var b: Shape = Shape.Empty;
-  match (a) { case Circle(r): { print("{r} "); } case Empty: { } }
-  match (b) { case Circle(r): { print("{r} "); } case Empty: { print("empty "); } }
+  var r: Shape = Shape.Rect(3, 4);
+  match (a) { case Circle(r): { print("{r} "); } default: { } }
+  match (b) { case Empty: { print("empty "); } default: { } }
+  match (r) { case Rect(w, h): { print("{w * h} "); } default: { } }
   println("{(int32)c}");
   return 0;
 }
 ```
 
 ```text
-2.0 empty 2
+2.0 empty 12 2
+```
+
+```mettle reject E0003
+enum Shape { Rect(int32, int32), Empty }
+
+fn main() -> int32 {
+  var s: Shape = Rect(3);
+  return 0;
+}
 ```
 
 ```mettle reject E0003

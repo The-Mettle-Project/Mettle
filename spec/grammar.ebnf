@@ -94,7 +94,7 @@ struct-member = "method" name "(" [ parameters ] ")" [ ( "->" | ":" ) type ] { e
               | ";" ;
 
 enum-declaration = "enum" declared-name [ "<" name { "," name } ">" ] "{" { variant [ "," ] } "}" ;
-variant = declared-name [ "(" type ")" ] [ "=" expression ] ;
+variant = declared-name [ "(" type { "," type } ")" ] [ "=" expression ] ;
 
 (* 6. Expressions *)
 
@@ -186,7 +186,7 @@ case-bound = ( number | char-literal | type-name ) ! ! ( ":" | "," | ".." ) | ex
 fallthrough-statement = "fallthrough" end ;
 
 match-statement = "match" condition "{" { match-case } "}" ;
-match-case = ( "case" name [ "(" name ")" ] | "default" ) ":" { statement } ;
+match-case = ( "case" name [ "(" name { "," name } ")" ] | "default" ) ":" { statement } ;
 
 return-statement = "return" [ ! end-of-line expression ] end ;
 
@@ -199,7 +199,7 @@ jump = ( "return" | "break" | "continue" ) [ ! "," ! "}" ! end-of-line expressio
 switch-expression = "switch" condition "{" { switch-arm } "}" ;
 switch-arm = ( "case" case-label { "," case-label } | "default" ) ":" arm [ "," | ";" ] ;
 match-expression = "match" condition "{" { match-arm } "}" ;
-match-arm = ( "case" name [ "(" name ")" ] | "default" ) ":" arm [ "," | ";" ] ;
+match-arm = ( "case" name [ "(" name { "," name } ")" ] | "default" ) ":" arm [ "," | ";" ] ;
 loop-expression = [ name ":" ] ( while-statement | for-statement ) ;
 
 (* 8. Generics and traits *)

@@ -399,21 +399,26 @@ enum Color { Red = 1, Green = 2, Blue = 3 }
 Name a variant through its type, `Color.Green`. To use one as a number, cast
 it: `(int32)c`. Branch on it with [`switch`](control-flow.md).
 
-A tagged enum gives variants a payload. Each variant carries at most one
-value:
+A tagged enum gives variants a payload of one value or several:
 
 ```mettle
 enum Shape {
   Circle(float64),
-  Square(int32),
+  Rect(int32, int32),
   Empty
 }
 ```
 
-Build one by calling the variant, `Square(4)`. When two enums in scope share a
-variant name, qualify it, `Shape.Square(4)`. Read one with
-[`match`](control-flow.md), which binds the payload and must cover every
-variant.
+Build one by calling the variant with one argument per value, `Rect(3, 4)`.
+When two enums in scope share a variant name, qualify it, `Shape.Rect(3, 4)`.
+Read one with [`match`](control-flow.md), which binds the values and must
+cover every variant.
+
+A variant's values sit in order the way a struct's fields do, and the enum is
+as large as its tag plus its largest payload. A payload may hold its own enum
+through a pointer, `Cons(int64, List*)`, and a struct may point at an enum
+that holds the struct. Holding one by value inside the other has no size and
+is an error that says which pointer to add.
 
 ## Result and Option
 

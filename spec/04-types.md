@@ -685,7 +685,9 @@ fn main() -> int32 {
 
 `type.enum.tagged` An enum with at least one variant that carries a payload
 is a tagged enum. A value of a tagged enum holds a tag that says which variant
-it is, and the payload of that variant. A variant carries at most one value.
+it is, and the payload of that variant. A variant carries one value or several,
+and a variant with several holds them in order, laid out like a struct with
+one field per value.
 
 ```mettle run
 import "std/io";
