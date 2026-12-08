@@ -4285,6 +4285,9 @@ static int import_platform_matches(const char *guard,
   if (!guard) {
     return 1;
   }
+  if (options && options->target_riscv_bare) {
+    return 0;
+  }
   /* The architecture guards let a file pick per-CPU data, such as Linux
      system call numbers, which differ between x86-64 and AArch64. */
   if (options && options->target_riscv_linux_bits &&
@@ -4331,6 +4334,25 @@ static void take_carried_rewrites(ImportContext *child,
   free_name_rewrites(child->carried_rewrites, child->carried_rewrite_count);
   child->carried_rewrites = NULL;
   child->carried_rewrite_count = 0;
+}
+
+static size_t drop_declared_rewrites(const Program *prog, NameRewrite *rewrites,
+                                     size_t count) {
+  size_t kept = 0;
+  for (size_t r = 0; r < count; r++) {
+    int declared = 0;
+    for (size_t j = 0; prog && !declared && j < prog->declaration_count; j++) {
+      const char *name = get_declaration_name(prog->declarations[j]);
+      declared = name && strcmp(name, rewrites[r].old_name) == 0;
+    }
+    if (declared) {
+      free(rewrites[r].old_name);
+      free(rewrites[r].new_name);
+      continue;
+    }
+    rewrites[kept++] = rewrites[r];
+  }
+  return kept;
 }
 
 static void hand_rewrites_to_importer(ImportContext *ctx, int is_nested,
@@ -4945,6 +4967,8 @@ process_imports_cleanup:
 
   free_namespace_bindings(namespace_bindings, namespace_binding_count);
 
+  importer_rewrite_count = drop_declared_rewrites(prog_data, importer_rewrites,
+                                                  importer_rewrite_count);
   if (importer_rewrite_count > 0 &&
       !rewrite_program_names(program, importer_rewrites,
                              importer_rewrite_count, NULL, 0, NULL, 0)) {

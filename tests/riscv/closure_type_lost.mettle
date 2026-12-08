@@ -1,0 +1,29 @@
+struct Box<T> { v: T; }
+struct Maker { base: int64; }
+
+fn wrap<T>(v: T) -> Box<T> {
+  var b: Box<T>;
+  b.v = v;
+  return b;
+}
+
+fn getf() -> Fn(Fn(int64) -> int64) -> int64 {
+  return fn(h: Fn(int64) -> int64) -> int64 { return h(10); };
+}
+
+fn Maker_get(m: Maker) -> Fn(Fn(int64) -> int64) -> int64 {
+  return fn(h: Fn(int64) -> int64) -> int64 { return h(20); };
+}
+
+fn main() -> int64 {
+  var k: int64 = 3;
+  var f: Fn(int64) -> int64 = fn(x: int64) -> int64 { return x * k; };
+  var bf: Box<Fn(int64) -> int64> = wrap(f);
+  var add: Fn(int64, int64) -> int64 = fn(x: int64, y: int64) -> int64 { return x + y * 10; };
+  var m: Maker;
+  m.base = 1;
+  var a: int64 = bf.v(4294967298);
+  var b: int64 = getf()(fn(z: int64) -> int64 { return z + 4294967296; });
+  var c: int64 = m.get()(fn(z: int64) -> int64 { return z - 2; });
+  return (a + b * 7 + c * 11 + add(1, 2)) % 251;
+}

@@ -1,0 +1,100 @@
+import "std/io";
+import "std/mem";
+
+struct Header {
+  length: int64;
+  kind: int32;
+  stream: int32;
+  flags: int32;
+}
+
+struct Frame {
+  header: Header;
+  payload: uint8*;
+}
+
+struct Conn {
+  table: int64[220];
+  open: int64*;
+}
+
+struct Event {
+  kind: int32;
+  id: int32;
+  code: int64;
+  user: int64*;
+}
+
+fn get32(p: uint8*) -> int64 {
+  return ((int64)p[0] << 24) | ((int64)p[1] << 16) | ((int64)p[2] << 8) | (int64)p[3];
+}
+
+fn parse(h: Header, payload: uint8*, code: int64*) -> int32 {
+  if (h.stream == 0) {
+    return 1;
+  }
+  if (h.length != 4) {
+    return 6;
+  }
+  *code = get32(payload);
+  return 0;
+}
+
+@noinline fn fail(c: Conn*, e: int64) {
+  c->table[0] = e;
+}
+
+@noinline fn find(c: Conn*, id: int32) -> int64* {
+  if (id > 7) {
+    return (int64*)0;
+  }
+  return c->open;
+}
+
+@noinline fn remove(c: Conn*, s: int64*) {
+  if (c->open == s) {
+    c->open = (int64*)0;
+  }
+  free(s);
+}
+
+@noinline fn on_reset(c: Conn*, fr: Frame*, ev: Event*) -> int32 {
+  var code: int64 = 0;
+  var e: int32 = parse(fr->header, fr->payload, &code);
+  if (e != 0) {
+    fail(c, (int64)e);
+    return 0;
+  }
+  var id: int32 = fr->header.stream;
+  var s: int64* = find(c, id);
+  if (s == (int64*)0) {
+    fail(c, 1);
+    return 0;
+  }
+  ev->user = (int64*)0;
+  remove(c, s);
+  ev->kind = 6;
+  ev->id = id;
+  ev->code = code;
+  return 6;
+}
+
+fn main() -> int32 {
+  var c: Conn;
+  var fr: Frame;
+  var ev: Event;
+  var bytes: uint8[4];
+  bytes[0] = (uint8)0;
+  bytes[1] = (uint8)0;
+  bytes[2] = (uint8)1;
+  bytes[3] = (uint8)2;
+  c.open = (int64*)malloc(8);
+  fr.header.length = 4;
+  fr.header.kind = 3;
+  fr.header.stream = 5;
+  fr.header.flags = 0;
+  fr.payload = &bytes[0];
+  var r: int32 = on_reset(&c, &fr, &ev);
+  println("{r} {ev.code}");
+  return 0;
+}

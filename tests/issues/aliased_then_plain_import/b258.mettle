@@ -1,0 +1,6 @@
+import "std/math";
+import "c258";
+
+export fn b1(x: float64) -> float64 {
+  return sqrt(c1(x));
+}

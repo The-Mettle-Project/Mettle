@@ -1,0 +1,23 @@
+// A test on the left of && or || that leaves a pointer null for the right side
+// makes a read there a read through null, one error per function.
+
+struct Box {
+  n: uint32;
+}
+
+fn and_null() -> bool {
+  var p: Box* = 0;
+  return p == 0 && p->n == 1;
+}
+
+fn or_null() -> bool {
+  var q: Box* = 0;
+  return q != 0 || q->n == 1;
+}
+
+fn main() -> int32 {
+  if (and_null() || or_null()) {
+    return 1;
+  }
+  return 0;
+}

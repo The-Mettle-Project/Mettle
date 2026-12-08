@@ -1,0 +1,21 @@
+var trace: int32 = 0;
+
+fn add(base: int32, xs: int32[..]) -> int32 {
+  var t: int32 = base;
+  for x in xs { t = t + x; }
+  trace = trace + t;
+  return t;
+}
+
+fn run() -> int32 {
+  var a: int32 = 1;
+  defer add(100, a, 2, 3);
+  defer add(0);
+  a = 40;
+  return 0;
+}
+
+fn main() -> int32 {
+  run();
+  return trace;
+}

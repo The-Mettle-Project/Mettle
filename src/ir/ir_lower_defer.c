@@ -46,6 +46,37 @@ void ir_defer_stack_free(IRDeferStack *stack) {
   stack->capacity = 0;
 }
 
+static int ir_defer_capture_as_slice(IRLoweringContext *context,
+                                     IRFunction *function, Symbol *callee,
+                                     size_t index, ASTNode *argument,
+                                     char **temp_name,
+                                     SourceLocation location) {
+  if (!callee || callee->kind != SYMBOL_FUNCTION ||
+      index >= callee->data.function.parameter_count) {
+    return 1;
+  }
+  Type *param_type = callee->data.function.parameter_types[index];
+  if (!ir_should_build_slice_from_array(param_type, argument)) {
+    return 1;
+  }
+  IROperand value = ir_operand_symbol(*temp_name);
+  if (!value.name ||
+      !ir_build_slice_operand_from_array(context, function, &value,
+                                         argument->resolved_type, param_type,
+                                         location)) {
+    ir_operand_destroy(&value);
+    return 0;
+  }
+  char *slice_name = value.name ? strdup(value.name) : NULL;
+  ir_operand_destroy(&value);
+  if (!slice_name) {
+    return 0;
+  }
+  free(*temp_name);
+  *temp_name = slice_name;
+  return 1;
+}
+
 int ir_defer_capture_call(IRLoweringContext *context,
                                  IRFunction *function, ASTNode *defer_node,
                                  char **out_call_name, char ***out_temps,
@@ -79,6 +110,10 @@ int ir_defer_capture_call(IRLoweringContext *context,
     }
   }
 
+  Symbol *callee = context->symbol_table
+                       ? symbol_table_lookup(context->symbol_table,
+                                             call->function_name)
+                       : NULL;
   char **temps = calloc(call->argument_count, sizeof(char *));
   if (!temps) {
     ir_set_error(context, "Out of memory capturing deferred call arguments");
@@ -105,6 +140,20 @@ int ir_defer_capture_call(IRLoweringContext *context,
     }
     ir_operand_destroy(&decl.dest);
 
+    if (call->arguments[i]->type == AST_AGGREGATE_LITERAL) {
+      if (!ir_emit_aggregate_literal_copy_to_symbol(
+              context, function, temp_name, call->arguments[i],
+              call->arguments[i]->resolved_type, defer_node->location)) {
+        goto fail;
+      }
+      if (!ir_defer_capture_as_slice(context, function, callee, i,
+                                     call->arguments[i], &temps[i],
+                                     defer_node->location)) {
+        goto fail;
+      }
+      continue;
+    }
+
     IROperand value = ir_operand_none();
     if (!ir_lower_expression(context, function, call->arguments[i], &value)) {
       goto fail;
@@ -123,6 +172,11 @@ int ir_defer_capture_call(IRLoweringContext *context,
     }
     ir_operand_destroy(&assign.dest);
     ir_operand_destroy(&value);
+    if (!ir_defer_capture_as_slice(context, function, callee, i,
+                                   call->arguments[i], &temps[i],
+                                   defer_node->location)) {
+      goto fail;
+    }
   }
 
   *out_call_name = strdup(call->function_name);

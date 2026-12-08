@@ -9326,6 +9326,8 @@ static int compile_stage_imports(CompileContext *ctx) {
   compile_board_variant_names(options, &import_options);
   import_options.target_riscv_linux_bits =
       mtlc_target_is_riscv_linux(mtlc_target()) ? mtlc_target()->code_bits : 0;
+  import_options.target_riscv_bare =
+      compile_targets_riscv() && !mtlc_target_is_riscv_linux(mtlc_target());
   import_options.runtime_directory =
       options ? options->runtime_directory : NULL;
   import_options.target_is_arm64 =
@@ -10551,8 +10553,15 @@ static int compile_path_ends_with(const char *path, const char *suffix) {
   return length >= tail && strcmp(path + length - tail, suffix) == 0;
 }
 
-static void compile_board_container(const MtlcBoardDescription *board,
-                                    const char *output, FlatLayout *layout) {
+static int compile_board_container(const MtlcBoardDescription *board,
+                                   const char *output, FlatLayout *layout) {
+  if (!board_desc_is_uf2(board) && compile_path_ends_with(output, ".uf2")) {
+    fprintf(stderr,
+            "Error: '%s' names a UF2 file, but board '%s' has no UF2 family; "
+            "write a .bin or .hex image instead\n",
+            output, board->name);
+    return 0;
+  }
   memcpy(layout->header, board->header, sizeof(layout->header));
   layout->header_count = board->header_count;
   layout->has_entry_word = board->header_entry_word != MTLC_BOARD_DESC_NONE;
@@ -10568,6 +10577,7 @@ static void compile_board_container(const MtlcBoardDescription *board,
       layout->container = FLAT_CONTAINER_UF2;
     }
   }
+  return 1;
 }
 
 static int compile_riscv_isa_text(const char *text, const char *what,
@@ -10782,8 +10792,7 @@ static int compile_riscv_layout(const CompilerOptions *options,
   layout->ram_base = board.ram_base;
   layout->ram_size = board.ram_size;
   layout->stack_size = board.stack_size;
-  compile_board_container(&board, options->flat_output, layout);
-  return 1;
+  return compile_board_container(&board, options->flat_output, layout);
 }
 
 static int compile_riscv_library_extras(ASTNode *program,
@@ -11882,6 +11891,8 @@ static int compile_write_object(CompileContext *ctx) {
 
 static int compile_write_arm64_object(CompileContext *ctx) {
   char arm64_error[512] = {0};
+  ctx->ir_program->traced_traps =
+      ctx->options && ctx->options->generate_stack_trace_support;
   if (ctx->options->flat_output &&
       ctx->options->image_container != METTLE_IMAGE_FLAT) {
     BinaryEmitter *emitter = arm64_ir_build_image(

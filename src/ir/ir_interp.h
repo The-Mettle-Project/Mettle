@@ -134,6 +134,8 @@ size_t ir_interp_buffer_alloc_line(const IRInterpMachine *machine,
                                    size_t index);
 SourceLocation ir_interp_buffer_alloc_location(const IRInterpMachine *machine,
                                                size_t index);
+size_t ir_interp_input_slot(const IRInterpMachine *machine, size_t nth);
+size_t ir_interp_input_count(const IRInterpMachine *machine);
 int ir_interp_buffer_freed(const IRInterpMachine *machine, size_t index);
 
 typedef void (*IRInterpValueHook)(void *ctx, size_t line, const char *name,

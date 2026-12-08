@@ -3065,7 +3065,7 @@ static BoundsValue merged(Enc *e, SmtTerm when, BoundsValue a, BoundsValue b) {
 
 static void keep_one_side(Enc *e, Cells *out, Cell cell, SmtTerm when,
                           int from_edge) {
-  if (cell.at || cell.size != 8 || cell.value.object == BOUNDS_NO_OBJECT) {
+  if (cell.at || cell.size != 8) {
     return;
   }
   int unknown = add_object(e, BOUNDS_DEREF, 0, NULL);

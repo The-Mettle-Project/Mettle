@@ -1043,8 +1043,11 @@ then run on routines written in Mettle (`stdlib/std/rt/softfloat.mettle`), and
 an image carries only the routines its program reaches. Results follow IEEE
 754, round to nearest even, and match an x86-64 build with two exceptions,
 where the answer is the one a RISC-V F or D unit gives. A NaN result is the
-positive quiet NaN, and a conversion to an integer that cannot hold the value
-saturates.
+positive quiet NaN. A conversion to an integer goes through `int64`, and a
+narrower integer keeps the low bits, as on x86-64. A NaN or a value outside the
+`int64` range saturates in that step, so `(int64)1.0e19` is
+9223372036854775807 and `(int32)` of a NaN is -1, where x86-64 gives the
+values -9223372036854775808 and 0.
 
 With `f` in the ISA (`--isa rv32imafc`) `float32` uses F instructions. With `d`
 as well (`--isa rv32imafdc`, which `qemu-virt` takes) `float64` uses D

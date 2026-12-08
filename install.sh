@@ -1,7 +1,7 @@
 #!/bin/sh
 # Mettle installer.
 #
-#   curl -fsSL https://raw.githubusercontent.com/suidvandiewereld/Mettle/master/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/The-Mettle-Project/Mettle/master/install.sh | sh
 #
 # Downloads the latest Mettle release for this platform, installs it under
 # ~/.mettle, and adds the compiler to your PATH. No root required.
@@ -15,7 +15,7 @@
 
 set -eu
 
-REPO="suidvandiewereld/Mettle"
+REPO="The-Mettle-Project/Mettle"
 INSTALL_DIR="${METTLE_INSTALL_DIR:-$HOME/.mettle}"
 VERSION="${METTLE_VERSION:-}"
 NO_MODIFY_PATH="${METTLE_NO_MODIFY_PATH:-}"
@@ -71,14 +71,16 @@ arch="$(uname -m)"
 case "$os" in
   Linux) platform="linux" ;;
   Darwin)
-    die "macOS is not supported yet: Mettle's native backend emits ELF (Linux) and COFF (Windows), not Mach-O. Follow https://github.com/$REPO for macOS progress."
+    die "no release build for macOS. Build Mettle from source:
+  https://github.com/$REPO/blob/master/docs/macos.md"
     ;;
-  *) die "unsupported OS '$os'. Mettle ships Linux and Windows builds." ;;
+  *) die "unsupported OS '$os'. Releases are built for Linux and Windows on x86-64." ;;
 esac
 
 case "$arch" in
   x86_64|amd64) arch="x64" ;;
-  *) die "unsupported architecture '$arch'. Mettle currently targets x86-64." ;;
+  *) die "no release build for $arch. Build Mettle from source:
+  https://github.com/$REPO#install" ;;
 esac
 
 target="${platform}-${arch}"
@@ -183,15 +185,16 @@ else
 fi
 
 # --- toolchain check (detect + guide; do not auto-install) ------------------
-printf '\n%sChecking the C toolchain Mettle links with...%s\n' "$DIM" "$RESET"
+printf '\n%sChecking for the optional C toolchain...%s\n' "$DIM" "$RESET"
 missing=""
 need ld || missing="ld"
 need cc || need gcc || missing="${missing:+$missing }cc/gcc"
 
 if [ -n "$missing" ]; then
   warn "Missing: $missing"
-  printf '  Mettle compiles to native code but links the final executable with the\n'
-  printf '  system linker. Install a C toolchain:\n'
+  printf '  Mettle links programs with its own linker, so builds work without these.\n'
+  printf '  --link-arg needs gcc, and ld and gcc are the fallback if that linker fails.\n'
+  printf '  To install them:\n'
   if need apt-get; then
     printf '    %ssudo apt-get install build-essential%s\n' "$BOLD" "$RESET"
   elif need dnf; then

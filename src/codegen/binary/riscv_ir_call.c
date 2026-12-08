@@ -390,6 +390,50 @@ static int rv_plain_field_call(RvFunc *f, const IRInstruction *in,
          in->argument_count == fp->fn_param_count + ret;
 }
 
+static const MtlcType *rv_operand_type(RvFunc *f, const IROperand *op) {
+  const IRInstruction *def;
+  const IRModuleSymbol *callee;
+  RvValue *v;
+  if (!op->name) {
+    return NULL;
+  }
+  if (op->kind == IR_OPERAND_TEMP) {
+    def = rv_temp_def(f, op->name);
+    if (!def) {
+      return NULL;
+    }
+    if (def->value_type) {
+      return def->value_type;
+    }
+    callee = def->op == IR_OP_CALL ? rv_module_function(f->p, def->text) : NULL;
+    return callee ? callee->return_type : NULL;
+  }
+  if (op->kind != IR_OPERAND_SYMBOL) {
+    return NULL;
+  }
+  v = rv_value(f, op->name);
+  return v ? v->type : NULL;
+}
+
+static const MtlcType *rv_env_code_type(const MtlcType *env) {
+  const MtlcType *s;
+  const MtlcType *code;
+  if (!env || env->kind != MTLC_TYPE_POINTER || !env->base_type) {
+    return NULL;
+  }
+  s = env->base_type;
+  if (s->kind != MTLC_TYPE_STRUCT || s->field_count == 0 || !s->field_types ||
+      !s->field_offsets || s->field_offsets[0] != 0) {
+    return NULL;
+  }
+  code = s->field_types[0];
+  if (!code || code->kind != MTLC_TYPE_FUNCTION_POINTER || code->closure_env ||
+      code->fn_param_count == 0 || !code->fn_param_types) {
+    return NULL;
+  }
+  return code;
+}
+
 static int rv_indirect_signature(RvFunc *f, const IRInstruction *in,
                                  RvIndirectSig *sig) {
   static const MtlcType env_pointer = {.kind = MTLC_TYPE_POINTER};
@@ -418,6 +462,13 @@ static int rv_indirect_signature(RvFunc *f, const IRInstruction *in,
   if (load) {
     fp = rv_operand_fn_type(f, &load->lhs);
     if (!fp || !fp->closure_env) {
+      fp = rv_env_code_type(rv_operand_type(f, &load->lhs));
+      if (fp) {
+        sig->params = fp->fn_param_types;
+        sig->count = fp->fn_param_count;
+        sig->ret = fp->fn_return_type;
+        return sig->known = 1;
+      }
       sig->env = &env_pointer;
       return 0;
     }
