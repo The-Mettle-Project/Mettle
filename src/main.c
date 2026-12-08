@@ -6595,6 +6595,10 @@ static int compile_resolve_imports(ASTNode *program, const char *input_filename,
 
 static int compile_monomorphize(ASTNode *program,
                                 ErrorReporter *error_reporter) {
+  if (!static_init_wrap_program(program, error_reporter)) {
+    error_reporter_print_errors(error_reporter);
+    return 0;
+  }
   if (!monomorphize_program(program, error_reporter)) {
     if (error_reporter_has_errors(error_reporter)) {
       error_reporter_print_errors(error_reporter);

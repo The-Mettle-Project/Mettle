@@ -2170,6 +2170,7 @@ static int type_checker_check_global_initializer(
   }
 
   if (!poisoned && var_decl->initializer && !var_decl->is_extern && var_type &&
+      !var_decl->computed_initializer &&
       var_type->kind != TYPE_STRUCT && var_type->kind != TYPE_ARRAY &&
       (!current_scope || current_scope->type == SCOPE_GLOBAL) &&
        !(var_decl->is_const && type_checker_is_numeric_type(var_type)) &&
@@ -2204,7 +2205,8 @@ if (var_decl->is_const) {
         "Constant '%s' must have an initializer", var_decl->name);
     return 0;
   }
-  if (!poisoned && type_checker_is_numeric_type(var_type)) {
+  if (!poisoned && type_checker_is_numeric_type(var_type) &&
+      !var_decl->computed_initializer) {
     long long const_value = 0;
     double float_value = 0.0;
     int is_float = type_checker_is_floating_type(var_type);

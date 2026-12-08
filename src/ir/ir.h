@@ -18,6 +18,7 @@
 #define IR_SIMD_MARKER_PREFIX "@@simd:"
 #define IR_UNROLL_MARKER_PREFIX "@@unroll:"
 #define IR_PARALLEL_MARKER_PREFIX "@@parallel:"
+#define IR_GLOBAL_INIT_PREFIX "mettle_global_init_"
 #define IR_BOUNDS_MARKER_COUNT "@@bounds:count"
 #define IR_BOUNDS_MARKER_RECORD "@@bounds:record"
 
@@ -425,6 +426,7 @@ typedef struct {
   char *string;
   size_t string_length;
   int string_wants_record;
+  long long addend;
 } IRInitReloc;
 
 typedef struct {
@@ -443,6 +445,7 @@ typedef struct {
   char *init_string;
   size_t init_string_length;
   char *init_symbol_ref;
+  long long init_symbol_addend;
   unsigned char *init_bytes;
   size_t init_bytes_size;
   IRInitReloc *init_relocs;

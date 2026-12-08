@@ -3992,6 +3992,10 @@ static void dangling(Enc *e, int local, const char *how) {
 
 static void check_dangling(Enc *e, BoundsValue result, int by_value) {
   const BoundsObject *objects = e->out->objects;
+  if (e->fn->name && strncmp(e->fn->name, IR_GLOBAL_INIT_PREFIX,
+                             strlen(IR_GLOBAL_INIT_PREFIX)) == 0) {
+    return;
+  }
   if (result.object != BOUNDS_NO_OBJECT &&
       objects[result.object].kind == BOUNDS_LOCAL && !by_value &&
       returns_pointer_type(e->fn)) {

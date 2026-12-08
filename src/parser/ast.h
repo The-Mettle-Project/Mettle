@@ -153,6 +153,7 @@ typedef struct {
   AstAddressSpace address_space;
   ASTNode *composed_name;
   unsigned long long alignment;
+  int computed_initializer;
 } VarDeclaration;
 
 typedef struct {

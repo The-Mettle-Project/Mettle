@@ -5130,7 +5130,8 @@ static int build_data_image(Arm64Data *d, const IRProgram *prog, Arm64Emit *e) {
       continue;
     }
 
-    if (s->type->kind == MTLC_TYPE_STRUCT || s->type->kind == MTLC_TYPE_ARRAY) {
+    if (s->type->kind == MTLC_TYPE_STRUCT || s->type->kind == MTLC_TYPE_ARRAY ||
+        s->type->kind == MTLC_TYPE_TAGGED_ENUM) {
       if (!s->init_bytes || s->init_bytes_size == 0) continue;
       size_t size = mtlc_type_size(s->type);
       size_t n = s->init_bytes_size < size ? s->init_bytes_size : size;
@@ -5140,6 +5141,18 @@ static int build_data_image(Arm64Data *d, const IRProgram *prog, Arm64Emit *e) {
         uint64_t address = 0;
         if (reloc->symbol) {
           long target = data_offset_of(d, reloc->symbol);
+          if (target < 0 && prog &&
+              ir_program_lookup_symbol(prog, reloc->symbol) &&
+              ir_program_lookup_symbol(prog, reloc->symbol)->kind ==
+                  IR_MODSYM_FUNCTION) {
+            if (!data_add_fn_fixup(d, reloc->symbol,
+                                   (size_t)base + reloc->offset)) {
+              arm64_fail(e, "out of memory noting '%s' points at code",
+                         s->name);
+              return 0;
+            }
+            continue;
+          }
           if (target < 0) {
             arm64_fail(e,
                        "global '%s' points at '%s', which the self-contained "
@@ -5147,7 +5160,8 @@ static int build_data_image(Arm64Data *d, const IRProgram *prog, Arm64Emit *e) {
                        s->name, reloc->symbol);
             return 0;
           }
-          address = (uint64_t)ELF_DATA_VADDR + (uint64_t)target;
+          address = (uint64_t)ELF_DATA_VADDR + (uint64_t)target +
+                    (uint64_t)reloc->addend;
         } else {
           size_t length = reloc->string ? reloc->string_length : 0;
           size_t chars = data_reserve(d, length + 1, 1);
@@ -5190,7 +5204,10 @@ static int build_data_image(Arm64Data *d, const IRProgram *prog, Arm64Emit *e) {
           s->init_symbol_ref ? s->init_symbol_ref : s->init_relocs[0].symbol;
       long toff = data_offset_of(d, target);
       if (toff >= 0) {
-        uint64_t address = (uint64_t)ELF_DATA_VADDR + (uint64_t)toff;
+        uint64_t address =
+            (uint64_t)ELF_DATA_VADDR + (uint64_t)toff +
+            (uint64_t)(s->init_symbol_ref ? s->init_symbol_addend
+                                          : s->init_relocs[0].addend);
         memcpy(slot, &address, 8);
       } else if (prog && ir_program_lookup_symbol(prog, target) &&
                  ir_program_lookup_symbol(prog, target)->kind ==
@@ -5553,7 +5570,8 @@ static int arm64_object_emit_aggregate(Arm64ObjectContext *object,
 
     if (!binary_emitter_add_relocation(emitter, data_section,
                                        offset + reloc->offset,
-                                       BINARY_RELOCATION_ADDR64, target, 0)) {
+                                       BINARY_RELOCATION_ADDR64, target,
+                                       (int32_t)reloc->addend)) {
       return 0;
     }
   }
@@ -5661,7 +5679,8 @@ static int arm64_object_emit_global(Arm64ObjectContext *object,
     if (!binary_emitter_align_section(emitter, data_section, 8, 0) ||
         !binary_emitter_append_zeros(emitter, data_section, 8, &slot) ||
         !binary_emitter_add_relocation(emitter, data_section, slot,
-                                       BINARY_RELOCATION_ADDR64, target, 0)) {
+                                       BINARY_RELOCATION_ADDR64, target,
+                                       (int32_t)symbol->init_symbol_addend)) {
       return 0;
     }
     return binary_emitter_define_symbol(emitter, link_name,

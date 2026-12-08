@@ -886,15 +886,6 @@ $cases = @(
     Args          = @("-O")
   },
   @{
-    # A `const` is laid out before any code runs: a call in one of its elements
-    # has no bytes to lay out, and there is no module initializer to run it in.
-    # A local's literal takes the same call as a store.
-    Name          = "err_aggregate_literal_runtime"
-    Path          = "tests/err_aggregate_literal_runtime.mettle"
-    ShouldSucceed = $false
-    Pattern       = 'laid out before the program runs'
-  },
-  @{
     # Shape check: too many elements do not spill past the array's end.
     Name          = "err_aggregate_literal_shape"
     Path          = "tests/err_aggregate_literal_shape.mettle"
@@ -2076,22 +2067,10 @@ $cases = @(
   @{ Name = "err_comptime_ident_in_type"; Path = "tests/err_comptime_ident_in_type.mettle"; ShouldSucceed = $false
      Pattern = "composes a declaration's name, not a type"
      OutputMustNotMatch = @("internal compiler error") },
-  # A global is laid out at compile time and there is no module initializer, so a
-  # run-time initializer must be a diagnostic with a source location - it used to
-  # reach the direct-object backend and abort as an internal compiler error.
   @{ Name = "err_global_init_extern_call"; Path = "tests/err_global_init_extern_call.mettle"; ShouldSucceed = $false
-     Pattern = "a global's initializer must be known at compile time"
-     OutputMustNotMatch = @("internal compiler error") },
-  @{ Name = "err_global_init_new"; Path = "tests/err_global_init_new.mettle"; ShouldSucceed = $false
-     Pattern = "a global's initializer must be known at compile time"
+     Pattern = "it calls 'host_seed', which is outside the program"
      OutputMustNotMatch = @("internal compiler error") },
   @{ Name = "err_global_init_extern"; Path = "tests/err_global_init_extern.mettle"; ShouldSucceed = $false
-     Pattern = "a global's initializer must be known at compile time"
-     OutputMustNotMatch = @("internal compiler error") },
-  @{ Name = "err_global_init_string_concat"; Path = "tests/err_global_init_string_concat.mettle"; ShouldSucceed = $false
-     Pattern = "a global's initializer must be known at compile time"
-     OutputMustNotMatch = @("internal compiler error") },
-  @{ Name = "err_global_init_address_arith"; Path = "tests/err_global_init_address_arith.mettle"; ShouldSucceed = $false
      Pattern = "a global's initializer must be known at compile time"
      OutputMustNotMatch = @("internal compiler error") },
   @{ Name = "err_import_guard_bad_platform"; Path = "tests/err_import_guard_bad_platform.mettle"; ShouldSucceed = $false; Pattern = "Import guard must be 'windows', 'linux', 'macos', 'posix', 'x86_64' or 'aarch64'" },
@@ -3179,6 +3158,9 @@ $cases = @(
      OutputMustMatch = @("'Pair' carries 2 values, and this call passes 1",
                          "Variant 'Pair' carries 2 values, and this pattern binds 1",
                          "due to 2 previous errors") },
+  @{ Name = "err_global_init_effects"; Path = "tests/err_global_init_effects.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @("the initializer of global 'A' could not be computed while compiling: it writes 'counter'",
+                         "the initializer of global 'B' could not be computed while compiling: it calls 'outside_value'") },
   @{ Name = "err_enum_variant_cycle"; Path = "tests/err_enum_variant_cycle.mettle"; ShouldSucceed = $false
      OutputMustMatch = @("'Loop' stores a value of itself in variant 'Again', so it has no size. Hold it by pointer: 'Loop\*'") },
   @{ Name = "err_struct_duplicate_field"; Path = "tests/err_struct_duplicate_field.mettle"; ShouldSucceed = $false; Pattern = "declares the field 'x' twice" },
@@ -3186,8 +3168,6 @@ $cases = @(
   @{ Name = "err_struct_value_cycle";Path = "tests/err_struct_value_cycle.mettle"; ShouldSucceed = $false; Pattern = "each store a value of the other" },
   @{ Name = "err_generic_infer_unknown"; Path = "tests/err_generic_infer_unknown.mettle"; ShouldSucceed = $false; Pattern = "Nothing in this call says what" },
   @{ Name = "err_generic_infer_conflict"; Path = "tests/err_generic_infer_conflict.mettle"; ShouldSucceed = $false; Pattern = "asks for a different type parameter" },
-  @{ Name = "err_const_aggregate_runtime"; Path = "tests/err_const_aggregate_runtime.mettle"; ShouldSucceed = $false; Pattern = "laid out before the program runs" },
-  @{ Name = "err_global_aggregate_runtime"; Path = "tests/err_global_aggregate_runtime.mettle"; ShouldSucceed = $false; Pattern = "laid out before the program runs" },
   @{ Name = "err_fallthrough_last_case"; Path = "tests/err_fallthrough_last_case.mettle"; ShouldSucceed = $false; Pattern = "has no case to fall into" },
   @{ Name = "err_fallthrough_outside_switch"; Path = "tests/err_fallthrough_outside_switch.mettle"; ShouldSucceed = $false; Pattern = "only be used inside a switch case" },
   @{ Name = "err_comptime_table_not_const"; Path = "tests/err_comptime_table_not_const.mettle"; ShouldSucceed = $false; Pattern = "is not a constant table" },
@@ -22449,6 +22429,8 @@ $runFixtures = @(
      What = "a codegen check failed" },
   @{ Name = "tagged_enum_aggregate"; Path = "tests/codegen/tagged_enum_aggregate.mettle"
      What = "a tagged enum copied as one word and left its payload behind" },
+  @{ Name = "computed_globals"; Path = "tests/codegen/computed_globals.mettle"
+     What = "a global computed while compiling, the heap blocks it built, or a pointer into another global landed wrong" },
   @{ Name = "literal_closure_surface"; Path = "tests/codegen/literal_closure_surface.mettle"
      What = "a cast-typed literal, a closure inside a literal, a function value adapted to a closure, or an effect clause on its own line answered wrong" },
   @{ Name = "enum_variant_values"; Path = "tests/codegen/enum_variant_values.mettle"

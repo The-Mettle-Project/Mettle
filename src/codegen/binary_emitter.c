@@ -747,6 +747,21 @@ int binary_emitter_add_relocation(BinaryEmitter *emitter, size_t section_index,
   relocation->offset = offset;
   relocation->kind = kind;
   relocation->addend = addend;
+  if (emitter->target_format == BINARY_TARGET_FORMAT_COFF_WIN64 &&
+      kind == BINARY_RELOCATION_ADDR64 && addend != 0) {
+    BinarySection *section = binary_emitter_get_section(emitter, section_index);
+    int64_t implicit = 0;
+    if (!section || !section->data ||
+        offset + sizeof(implicit) > section->size) {
+      binary_emitter_set_error(emitter,
+                               "A relocation addend points past its section");
+      return 0;
+    }
+    memcpy(&implicit, section->data + offset, sizeof(implicit));
+    implicit += addend;
+    memcpy(section->data + offset, &implicit, sizeof(implicit));
+    relocation->addend = 0;
+  }
   emitter->relocation_count++;
   return 1;
 }

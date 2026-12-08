@@ -109,6 +109,7 @@ static ASTNode *ast_clone_var_declaration(ASTNode *clone, const ASTNode *node) {
   dst->is_extern = src->is_extern;
   dst->is_exported = src->is_exported;
   dst->is_const = src->is_const;
+  dst->computed_initializer = src->computed_initializer;
   dst->structural_type = src->structural_type;
   dst->type_is_inferred = src->type_is_inferred;
   dst->capture_type = src->capture_type;
@@ -2068,6 +2069,7 @@ ASTNode *ast_create_var_declaration(const char *name, const char *type_name,
   var_decl->composed_name = NULL;
   var_decl->alignment = 0;
   var_decl->type_is_inferred = 0;
+  var_decl->computed_initializer = 0;
   node->data = var_decl;
 
   if (initializer) {

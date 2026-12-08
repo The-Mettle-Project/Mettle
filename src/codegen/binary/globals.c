@@ -355,7 +355,8 @@ static int code_generator_binary_emit_global_aggregate_image(
 
     if (!binary_emitter_add_relocation(emitter, data_section,
                                        image_offset + reloc->offset,
-                                       BINARY_RELOCATION_ADDR64, target, 0)) {
+                                       BINARY_RELOCATION_ADDR64, target,
+                                       (int32_t)reloc->addend)) {
       code_generator_binary_emitter_error(
         generator, emitter, "Failed to emit aggregate relocation");
       free(chars_label);
@@ -587,7 +588,8 @@ int code_generator_emit_binary_global_variable(CodeGenerator *generator,
       return 0;
     }
     if (!binary_emitter_add_relocation(emitter, ref_section, ref_offset,
-                                       BINARY_RELOCATION_ADDR64, target, 0)) {
+                                       BINARY_RELOCATION_ADDR64, target,
+                                       (int32_t)sym->init_symbol_addend)) {
       code_generator_binary_emitter_error(
         generator, emitter, "Failed to emit global pointer relocation");
       return 0;

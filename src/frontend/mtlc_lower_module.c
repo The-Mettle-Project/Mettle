@@ -699,15 +699,162 @@ static int fold_bytes_hold_address(IRInterpMachine *machine,
   return 0;
 }
 
-static int fold_pointer_slot(IRInterpMachine *machine, unsigned char *image,
-                             size_t size, size_t offset, int string_chars,
-                             FoldRelocs *list) {
-  size_t width = ir_interp_pointer_bytes(machine);
-  unsigned long long address = 0;
+typedef struct {
+  IRProgram *program;
+  IRInterpMachine *machine;
+  const Type *byte_type;
+  const char *owner;
+  const char *source_file;
+  int immutable;
+  size_t *blocks;
+  char **names;
+  size_t count;
+  size_t capacity;
+} FoldStatics;
+
+static void fold_statics_free(FoldStatics *fs) {
+  for (size_t i = 0; i < fs->count; i++) {
+    free(fs->names[i]);
+  }
+  free(fs->names);
+  free(fs->blocks);
+  fs->names = NULL;
+  fs->blocks = NULL;
+  fs->count = 0;
+  fs->capacity = 0;
+}
+
+static int fold_value_in(FoldStatics *fs, const Type *type,
+                         unsigned char *image, size_t size, size_t offset,
+                         FoldRelocs *list, int depth);
+
+static int fold_untyped(FoldStatics *fs, unsigned char *image, size_t size,
+                        FoldRelocs *list, int depth);
+
+static const char *fold_static_block(FoldStatics *fs, size_t block,
+                                     const unsigned char *data, long long size,
+                                     const Type *element, int depth) {
+  char name[256];
+  size_t index;
+  size_t bytes = size > 0 ? (size_t)size : 1;
+  unsigned char *image;
+  FoldRelocs relocs = {NULL, 0, 0};
+  IRModuleSymbol entry;
+  int ok = 1;
+  for (size_t i = 0; i < fs->count; i++) {
+    if (fs->blocks[i] == block) {
+      return fs->names[i];
+    }
+  }
+  if (size < 0) {
+    return NULL;
+  }
+  if (fs->count == fs->capacity) {
+    size_t grown = fs->capacity ? fs->capacity * 2 : 8;
+    size_t *blocks = realloc(fs->blocks, grown * sizeof(size_t));
+    char **names = blocks ? realloc(fs->names, grown * sizeof(char *)) : NULL;
+    if (!blocks || !names) {
+      if (blocks) {
+        fs->blocks = blocks;
+      }
+      return NULL;
+    }
+    fs->blocks = blocks;
+    fs->names = names;
+    fs->capacity = grown;
+  }
+  snprintf(name, sizeof(name), "mettle_static_%s_%zu", fs->owner, fs->count);
+  index = fs->count;
+  fs->blocks[index] = block;
+  fs->names[index] = mettle_strdup(name);
+  if (!fs->names[index]) {
+    return NULL;
+  }
+  fs->count++;
+  image = calloc(bytes, 1);
+  if (!image) {
+    return NULL;
+  }
+  if (size > 0) {
+    memcpy(image, data, (size_t)size);
+  }
+  if (element && element->size > 0 && !element->meta_layout &&
+      bytes % element->size == 0) {
+    for (size_t at = 0; ok && at < bytes; at += element->size) {
+      ok = fold_value_in(fs, element, image, bytes, at, &relocs, depth + 1);
+    }
+  } else {
+    ok = fold_untyped(fs, image, bytes, &relocs, depth + 1);
+  }
+  if (ok) {
+    memset(&entry, 0, sizeof(entry));
+    entry.name = fs->names[index];
+    entry.kind = IR_MODSYM_VARIABLE;
+    entry.type = (MtlcType *)mtlc_type_array(
+        mtlc_type_scalar(MTLC_TYPE_UINT8), bytes);
+    entry.is_immutable = fs->immutable;
+    entry.alignment = 16;
+    entry.source_file = fs->source_file;
+    entry.init_bytes = image;
+    entry.init_bytes_size = bytes;
+    entry.init_relocs = relocs.relocs;
+    entry.init_reloc_count = relocs.count;
+    ok = entry.type && ir_program_add_symbol(fs->program, &entry) != NULL;
+  }
+  free(image);
+  free(relocs.relocs);
+  return ok ? fs->names[index] : NULL;
+}
+
+static int fold_address(FoldStatics *fs, unsigned long long address,
+                        const Type *pointee, IRInitReloc *reloc, int depth) {
   const char *text = NULL;
   const char *function = NULL;
+  const char *global = NULL;
+  const char *made = NULL;
+  const unsigned char *data = NULL;
   size_t length = 0;
+  size_t block = 0;
+  long long offset = 0;
+  long long size = 0;
   int is_record = 0;
+  if (ir_interp_literal_at(fs->machine, address, &text, &length,
+                           &is_record)) {
+    if (is_record) {
+      return 0;
+    }
+    reloc->string = (char *)text;
+    reloc->string_length = length;
+    return 1;
+  }
+  function = ir_interp_function_at(fs->machine, address);
+  if (function) {
+    reloc->symbol = (char *)function;
+    return 1;
+  }
+  if (!ir_interp_address_block(fs->machine, address, &block, &offset, &data,
+                               &size, &global)) {
+    return 0;
+  }
+  if (global) {
+    reloc->symbol = (char *)global;
+    reloc->addend = offset;
+    return 1;
+  }
+  made = fold_static_block(fs, block, data, size, pointee, depth);
+  if (!made) {
+    return 0;
+  }
+  reloc->symbol = (char *)made;
+  reloc->addend = offset;
+  return 1;
+}
+
+static int fold_slot(FoldStatics *fs, unsigned char *image, size_t size,
+                     size_t offset, const Type *pointee, FoldRelocs *list,
+                     int depth) {
+  size_t width = ir_interp_pointer_bytes(fs->machine);
+  unsigned long long address = 0;
   IRInitReloc reloc;
   if (offset + width > size) {
     return 0;
@@ -718,25 +865,41 @@ static int fold_pointer_slot(IRInterpMachine *machine, unsigned char *image,
   }
   memset(&reloc, 0, sizeof(reloc));
   reloc.offset = offset;
-  if (ir_interp_literal_at(machine, address, &text, &length, &is_record) &&
-      !(string_chars && is_record)) {
-    reloc.string = (char *)text;
-    reloc.string_length = length;
-    reloc.string_wants_record = is_record;
-  } else if (!string_chars &&
-             (function = ir_interp_function_at(machine, address)) != NULL) {
-    reloc.symbol = (char *)function;
-  } else {
+  if (!fold_address(fs, address, pointee, &reloc, depth)) {
     return 0;
   }
   memset(image + offset, 0, width);
   return fold_reloc_add(list, &reloc);
 }
 
-static int fold_pointers_in(IRInterpMachine *machine, const Type *type,
-                            unsigned char *image, size_t size, size_t offset,
-                            FoldRelocs *list, int depth) {
-  if (!type || depth > 32 || offset > size) {
+static int fold_word_is_address(FoldStatics *fs, unsigned long long word) {
+  const char *text = NULL;
+  size_t length = 0;
+  int is_record = 0;
+  return word && (ir_interp_value_is_address(fs->machine, word) ||
+                  ir_interp_function_at(fs->machine, word) ||
+                  ir_interp_literal_at(fs->machine, word, &text, &length,
+                                       &is_record));
+}
+
+static int fold_untyped(FoldStatics *fs, unsigned char *image, size_t size,
+                        FoldRelocs *list, int depth) {
+  size_t width = ir_interp_pointer_bytes(fs->machine);
+  for (size_t at = 0; at + width <= size; at += width) {
+    unsigned long long word = 0;
+    memcpy(&word, image + at, width);
+    if (fold_word_is_address(fs, word) &&
+        !fold_slot(fs, image, size, at, NULL, list, depth)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int fold_value_in(FoldStatics *fs, const Type *type,
+                         unsigned char *image, size_t size, size_t offset,
+                         FoldRelocs *list, int depth) {
+  if (!type || offset > size) {
     return 0;
   }
   if (!frontend_type_holds_pointer(type, 0)) {
@@ -744,19 +907,23 @@ static int fold_pointers_in(IRInterpMachine *machine, const Type *type,
   }
   switch (type->kind) {
   case TYPE_POINTER:
+    return fold_slot(fs, image, size, offset,
+                     type->closure_env ? NULL : type->base_type, list, depth);
   case TYPE_FUNCTION_POINTER:
-    return fold_pointer_slot(machine, image, size, offset, 0, list);
+    return fold_slot(fs, image, size, offset, NULL, list, depth);
   case TYPE_STRING:
     return type->field_count > 0 && type->field_offsets &&
-           fold_pointer_slot(machine, image, size,
-                             offset + type->field_offsets[0], 1, list);
+           fold_slot(fs, image, size, offset + type->field_offsets[0],
+                     fs->byte_type, list, depth);
+  case TYPE_SLICE:
+    return fold_slot(fs, image, size, offset, type->base_type, list, depth);
   case TYPE_ARRAY:
     if (type->base_type && !type->base_type->meta_layout &&
         type->base_type->size > 0) {
       for (size_t i = 0; i < type->array_size; i++) {
-        if (!fold_pointers_in(machine, type->base_type, image, size,
-                              offset + i * type->base_type->size, list,
-                              depth + 1)) {
+        if (!fold_value_in(fs, type->base_type, image, size,
+                           offset + i * type->base_type->size, list,
+                           depth)) {
           return 0;
         }
       }
@@ -766,20 +933,32 @@ static int fold_pointers_in(IRInterpMachine *machine, const Type *type,
   case TYPE_STRUCT:
     if (!type->meta_layout && type->field_offsets) {
       for (size_t f = 0; f < type->field_count; f++) {
-        if (!fold_pointers_in(machine, type->field_types[f], image, size,
-                              offset + type->field_offsets[f], list,
-                              depth + 1)) {
+        if (!fold_value_in(fs, type->field_types[f], image, size,
+                           offset + type->field_offsets[f], list, depth)) {
           return 0;
         }
       }
       return 1;
     }
     break;
+  case TYPE_TAGGED_ENUM: {
+    int32_t tag = 0;
+    if (offset + 4 > size) {
+      return 0;
+    }
+    memcpy(&tag, image + offset, 4);
+    if (tag < 0 || (size_t)tag >= type->tagged_variant_count ||
+        !type->tagged_variant_payloads[tag]) {
+      return 1;
+    }
+    return fold_value_in(fs, type->tagged_variant_payloads[tag], image, size,
+                         offset + type->tagged_data_offset, list, depth);
+  }
   default:
     break;
   }
   return type->size <= size - offset &&
-         !fold_bytes_hold_address(machine, image + offset, type->size);
+         !fold_bytes_hold_address(fs->machine, image + offset, type->size);
 }
 
 static void fold_pointer_refused(TypeChecker *tc, const char *name,
@@ -789,38 +968,81 @@ static void fold_pointer_refused(TypeChecker *tc, const char *name,
     return;
   }
   snprintf(message, sizeof(message),
-           "the initializer of global '%s' holds a pointer to memory the "
-           "compile-time interpreter allocated, which has no place in the "
-           "program's image; a pointer computed at compile time can name a "
-           "string literal, or a function from inside a struct or an array, "
-           "nothing else. Move it into a function",
+           "the initializer of global '%s' holds a pointer to memory that is "
+           "gone by the time the program starts: a block it freed, a local "
+           "of a function that returned, or memory an extern handed back. "
+           "Keep the memory alive until the initializer returns",
            name ? name : "?");
   error_reporter_add_error(tc->error_reporter, ERROR_SEMANTIC, location,
                            message);
 }
 
-static int fold_pointer_value(IRModuleSymbol *entry, IRInterpMachine *machine,
-                              unsigned long long address) {
-  const char *text = NULL;
-  size_t length = 0;
-  int is_record = 0;
+static int fold_pointer_value(FoldStatics *fs, IRModuleSymbol *entry,
+                              unsigned long long address,
+                              const Type *pointee) {
+  IRInitReloc reloc;
   if (!address) {
     entry->init_bits = 0;
     return 1;
   }
-  if (entry->type->kind == MTLC_TYPE_POINTER &&
-      ir_interp_literal_at(machine, address, &text, &length, &is_record) &&
-      !is_record) {
-    entry->init_string = (char *)text;
-    entry->init_string_length = length;
+  memset(&reloc, 0, sizeof(reloc));
+  if (!fold_address(fs, address, pointee, &reloc, 0)) {
+    return 0;
+  }
+  if (reloc.string) {
+    if (entry->type->kind != MTLC_TYPE_POINTER) {
+      return 0;
+    }
+    entry->init_string = reloc.string;
+    entry->init_string_length = reloc.string_length;
     return 1;
   }
-  return 0;
+  entry->init_symbol_ref = reloc.symbol;
+  entry->init_symbol_addend = reloc.addend;
+  return 1;
+}
+
+static int populate_computed_string(IRProgram *program, TypeChecker *tc,
+                                    SymbolTable *st, FoldStatics *fs,
+                                    IRModuleSymbol *entry,
+                                    ASTNode *initializer) {
+  IRInterpValue answered;
+  IRInterpMachine *machine = NULL;
+  unsigned long long chars = 0;
+  long long length = 0;
+  char *text = NULL;
+  (void)fs;
+  if (!const_call_run(program, tc, st, initializer, &answered, &machine)) {
+    return 0;
+  }
+  chars = ir_interp_read_pointer(machine, (unsigned long long)answered.i);
+  if (ir_interp_read_bytes(machine, (unsigned long long)answered.i + 8,
+                           (unsigned char *)&length, 8) != 8 ||
+      length < 0) {
+    ir_interp_destroy(machine);
+    return 0;
+  }
+  text = malloc((size_t)length + 1);
+  if (!text || (length > 0 && ir_interp_read_bytes(machine, chars,
+                                                    (unsigned char *)text,
+                                                    (size_t)length) != length)) {
+    free(text);
+    ir_interp_destroy(machine);
+    return 0;
+  }
+  text[length] = '\0';
+  ir_interp_destroy(machine);
+  entry->has_initializer = 1;
+  entry->init_string = text;
+  entry->init_string_length = (size_t)length;
+  return 1;
 }
 
 static void populate_scalar_initializer(IRProgram *program, TypeChecker *tc,
-                                        SymbolTable *st, IRModuleSymbol *entry,
-                                        ASTNode *initializer) {
+                                        SymbolTable *st, FoldStatics *fs,
+                                        IRModuleSymbol *entry,
+                                        ASTNode *initializer,
+                                        const Type *vtype) {
   NumConst c = {0};
   const char *addressed;
 
@@ -830,7 +1052,8 @@ static void populate_scalar_initializer(IRProgram *program, TypeChecker *tc,
       entry->has_initializer = 1;
       entry->init_string = lit && lit->value ? lit->value : "";
       entry->init_string_length = lit && lit->value ? lit->length : 0;
-    } else {
+    } else if (!populate_computed_string(program, tc, st, fs, entry,
+                                         initializer)) {
       entry->has_unfoldable_initializer = 1;
     }
     return;
@@ -868,15 +1091,21 @@ static void populate_scalar_initializer(IRProgram *program, TypeChecker *tc,
          entry->type->kind == MTLC_TYPE_FUNCTION_POINTER);
     if (holds_pointer &&
         const_call_run(program, tc, st, initializer, &answered, &machine)) {
-      int folded = !answered.is_float &&
-                   fold_pointer_value(entry, machine,
-                                      (unsigned long long)answered.i);
+      int folded;
+      fs->machine = machine;
+      folded = !answered.is_float &&
+               fold_pointer_value(
+                   fs, entry, (unsigned long long)answered.i,
+                   vtype && vtype->kind == TYPE_POINTER && !vtype->closure_env
+                       ? vtype->base_type
+                       : NULL);
+      fs->machine = NULL;
       ir_interp_destroy(machine);
       if (!folded) {
         fold_pointer_refused(tc, entry->name, initializer->location);
         return;
       }
-      entry->has_initializer = 1;
+      entry->has_initializer = !entry->init_symbol_ref;
       return;
     }
     if (!holds_pointer &&
@@ -895,16 +1124,20 @@ static void populate_scalar_initializer(IRProgram *program, TypeChecker *tc,
   }
 }
 
-static int populate_computed_array(IRProgram *program, TypeChecker *tc,
-                                   SymbolTable *st, IRModuleSymbol *entry,
-                                   ASTNode *initializer, const Type *vtype) {
+static int populate_computed_aggregate(IRProgram *program, TypeChecker *tc,
+                                       SymbolTable *st, FoldStatics *fs,
+                                       IRModuleSymbol *entry,
+                                       ASTNode *initializer,
+                                       const Type *vtype) {
   IRInterpValue answered;
   IRInterpMachine *machine = NULL;
   FoldRelocs relocs = {NULL, 0, 0};
   size_t bytes;
   unsigned char *image;
+  int folded;
   if (!vtype || vtype->size == 0 ||
-      (vtype->kind != TYPE_ARRAY && vtype->kind != TYPE_STRUCT)) {
+      (vtype->kind != TYPE_ARRAY && vtype->kind != TYPE_STRUCT &&
+       vtype->kind != TYPE_TAGGED_ENUM && vtype->kind != TYPE_SLICE)) {
     return 0;
   }
   if (!const_call_run(program, tc, st, initializer, &answered, &machine)) {
@@ -916,22 +1149,21 @@ static int populate_computed_array(IRProgram *program, TypeChecker *tc,
     ir_interp_destroy(machine);
     return 0;
   }
-  {
-    long long got = ir_interp_read_bytes(
-        machine, (unsigned long long)answered.i, image, bytes);
-    if (got != (long long)bytes) {
-      free(image);
-      ir_interp_destroy(machine);
-      return 0;
-    }
-  }
-  if (!fold_pointers_in(machine, vtype, image, bytes, 0, &relocs, 0)) {
-    free(relocs.relocs);
+  if (ir_interp_read_bytes(machine, (unsigned long long)answered.i, image,
+                           bytes) != (long long)bytes) {
     free(image);
     ir_interp_destroy(machine);
+    return 0;
+  }
+  fs->machine = machine;
+  folded = fold_value_in(fs, vtype, image, bytes, 0, &relocs, 0);
+  fs->machine = NULL;
+  ir_interp_destroy(machine);
+  if (!folded) {
+    free(relocs.relocs);
+    free(image);
     return -1;
   }
-  ir_interp_destroy(machine);
   entry->init_bytes = image;
   entry->init_bytes_size = bytes;
   entry->init_relocs = relocs.relocs;
@@ -945,7 +1177,16 @@ static void populate_variable_symbol(IRProgram *program, TypeChecker *tc,
   Symbol *s = symbol_table_lookup(st, vd->name);
   IRModuleSymbol entry = {0};
   IRInitReloc *aggregate_relocs = NULL;
+  unsigned char *computed_image = NULL;
+  char *computed_string = NULL;
+  FoldStatics fs;
 
+  memset(&fs, 0, sizeof(fs));
+  fs.program = program;
+  fs.owner = vd->name;
+  fs.source_file = source_file;
+  fs.immutable = vd->is_const;
+  fs.byte_type = tc ? type_checker_get_type_by_name(tc, "uint8") : NULL;
   entry.name = vd->name;
   entry.is_extern = vd->is_extern;
   entry.source_file = source_file;
@@ -968,22 +1209,34 @@ static void populate_variable_symbol(IRProgram *program, TypeChecker *tc,
     entry.type = mtlc_type_from_frontend(vtype);
     entry.is_volatile = vtype && vtype->is_volatile ? 1 : 0;
     entry.alignment = vd->alignment;
+    if (vd->computed_initializer) {
+      ir_program_add_symbol(program, &entry);
+      return;
+    }
     if (!vd->is_extern && vd->initializer) {
       if (vd->initializer->type == AST_AGGREGATE_LITERAL) {
         aggregate_relocs =
             populate_aggregate_initializer(&entry, vd->initializer);
       } else if (vtype && (vtype->kind == TYPE_ARRAY ||
-                           vtype->kind == TYPE_STRUCT)) {
-        int computed = populate_computed_array(program, tc, st, &entry,
-                                               vd->initializer, vtype);
+                           vtype->kind == TYPE_STRUCT ||
+                           vtype->kind == TYPE_TAGGED_ENUM ||
+                           vtype->kind == TYPE_SLICE)) {
+        int computed = populate_computed_aggregate(
+            program, tc, st, &fs, &entry, vd->initializer, vtype);
         aggregate_relocs = entry.init_relocs;
+        computed_image = entry.init_bytes;
         if (computed < 0) {
           fold_pointer_refused(tc, vd->name, vd->initializer->location);
         } else if (!computed) {
           entry.has_unfoldable_initializer = 1;
         }
       } else {
-        populate_scalar_initializer(program, tc, st, &entry, vd->initializer);
+        populate_scalar_initializer(program, tc, st, &fs, &entry,
+                                    vd->initializer, vtype);
+        if (entry.type && entry.type->kind == MTLC_TYPE_STRING &&
+            vd->initializer->type != AST_STRING_LITERAL) {
+          computed_string = entry.init_string;
+        }
       }
       if (entry.has_unfoldable_initializer && tc && tc->error_reporter) {
         char message[512];
@@ -999,6 +1252,233 @@ static void populate_variable_symbol(IRProgram *program, TypeChecker *tc,
   }
   ir_program_add_symbol(program, &entry);
   free(aggregate_relocs);
+  free(computed_image);
+  free(computed_string);
+  fold_statics_free(&fs);
+}
+
+static IRModuleSymbol *module_symbol_named(IRProgram *program,
+                                           const char *name) {
+  for (size_t i = 0; i < program->module_symbol_count; i++) {
+    if (program->module_symbols[i].name &&
+        strcmp(program->module_symbols[i].name, name) == 0) {
+      return &program->module_symbols[i];
+    }
+  }
+  return NULL;
+}
+
+static void static_init_refused(TypeChecker *tc, const VarDeclaration *vd,
+                                const char *why) {
+  char message[768];
+  if (!tc || !tc->error_reporter) {
+    return;
+  }
+  snprintf(message, sizeof(message),
+           "the initializer of global '%s' could not be computed while "
+           "compiling: %s",
+           vd->name, why);
+  error_reporter_add_error(tc->error_reporter, ERROR_SEMANTIC,
+                           vd->initializer->location, message);
+}
+
+static int static_init_fold(IRProgram *program, TypeChecker *tc,
+                            SymbolTable *st, IRInterpMachine *machine,
+                            const VarDeclaration *vd,
+                            const char *source_file) {
+  Symbol *s = symbol_table_lookup(st, vd->name);
+  const Type *vtype = s ? s->type : NULL;
+  IRModuleSymbol *entry = module_symbol_named(program, vd->name);
+  FoldStatics fs;
+  int ok = 1;
+  if (!entry || !vtype) {
+    return 0;
+  }
+  memset(&fs, 0, sizeof(fs));
+  fs.program = program;
+  fs.machine = machine;
+  fs.owner = vd->name;
+  fs.source_file = source_file;
+  fs.immutable = vd->is_const;
+  fs.byte_type = type_checker_get_type_by_name(tc, "uint8");
+  if (vtype->kind == TYPE_ARRAY || vtype->kind == TYPE_STRUCT ||
+      vtype->kind == TYPE_TAGGED_ENUM || vtype->kind == TYPE_SLICE) {
+    unsigned long long address = ir_interp_global_address(machine, vd->name);
+    size_t bytes = vtype->size;
+    unsigned char *image = calloc(bytes ? bytes : 1, 1);
+    FoldRelocs relocs = {NULL, 0, 0};
+    ok = image && address &&
+         ir_interp_read_bytes(machine, address, image, bytes) ==
+             (long long)bytes &&
+         fold_value_in(&fs, vtype, image, bytes, 0, &relocs, 0);
+    entry = module_symbol_named(program, vd->name);
+    if (ok && entry) {
+      entry->init_bytes = image;
+      entry->init_bytes_size = bytes;
+      entry->init_relocs = relocs.relocs;
+      entry->init_reloc_count = relocs.count;
+      for (size_t r = 0; r < relocs.count; r++) {
+        relocs.relocs[r].symbol = relocs.relocs[r].symbol
+                                      ? mettle_strdup(relocs.relocs[r].symbol)
+                                      : NULL;
+        relocs.relocs[r].string =
+            relocs.relocs[r].string
+                ? ir_copy_literal_bytes(relocs.relocs[r].string,
+                                        relocs.relocs[r].string_length)
+                : NULL;
+      }
+    } else {
+      free(image);
+      free(relocs.relocs);
+    }
+  } else {
+    IRInterpValue value = ir_interp_global_content(machine, vd->name);
+    if (vtype->kind == TYPE_STRING) {
+      unsigned long long record = (unsigned long long)value.i;
+      unsigned long long chars =
+          record ? ir_interp_read_pointer(machine, record) : 0;
+      long long length = 0;
+      char *text = NULL;
+      ok = !record ||
+           ir_interp_read_bytes(machine, record + 8, (unsigned char *)&length,
+                                8) == 8;
+      ok = ok && length >= 0;
+      text = ok ? malloc((size_t)length + 1) : NULL;
+      ok = text && (length == 0 ||
+                    ir_interp_read_bytes(machine, chars, (unsigned char *)text,
+                                         (size_t)length) == length);
+      if (ok) {
+        text[length] = '\0';
+        entry->has_initializer = 1;
+        entry->init_string = text;
+        entry->init_string_length = (size_t)length;
+      } else {
+        free(text);
+      }
+    } else if (vtype->kind == TYPE_POINTER ||
+               vtype->kind == TYPE_FUNCTION_POINTER) {
+      IRModuleSymbol folded;
+      memset(&folded, 0, sizeof(folded));
+      folded.type = entry->type;
+      ok = !value.is_float &&
+           fold_pointer_value(&fs, &folded, (unsigned long long)value.i,
+                              vtype->kind == TYPE_POINTER && !vtype->closure_env
+                                  ? vtype->base_type
+                                  : NULL);
+      entry = module_symbol_named(program, vd->name);
+      if (ok && entry) {
+        if (folded.init_string) {
+          entry->has_initializer = 1;
+          entry->init_string = ir_copy_literal_bytes(
+              folded.init_string, folded.init_string_length);
+          entry->init_string_length = folded.init_string_length;
+        } else if (folded.init_symbol_ref) {
+          entry->init_symbol_ref = mettle_strdup(folded.init_symbol_ref);
+          entry->init_symbol_addend = folded.init_symbol_addend;
+        } else {
+          entry->has_initializer = 1;
+          entry->init_bits = 0;
+        }
+      }
+    } else {
+      entry->has_initializer = 1;
+      entry->init_is_float = value.is_float;
+      if (value.is_float) {
+        memcpy(&entry->init_bits, &value.f, sizeof(double));
+      } else {
+        entry->init_bits = value.i;
+      }
+    }
+  }
+  fold_statics_free(&fs);
+  return ok;
+}
+
+static void run_static_initializers(IRProgram *program, TypeChecker *tc,
+                                    SymbolTable *st, Program *pdata) {
+  IRInterpMachine *machine = NULL;
+  for (size_t i = 0; i < pdata->declaration_count; i++) {
+    ASTNode *decl = pdata->declarations[i];
+    VarDeclaration *vd = decl && decl->type == AST_VAR_DECLARATION
+                             ? (VarDeclaration *)decl->data
+                             : NULL;
+    const CallExpression *call = NULL;
+    IRFunction *fn = NULL;
+    IRInterpValue result;
+    IRInterpStatus status;
+    size_t externs = 0;
+    const char *written = NULL;
+    if (!vd || !vd->computed_initializer || !vd->initializer) {
+      continue;
+    }
+    fn = const_call_target(program, vd->initializer, &call);
+    if (!machine) {
+      machine = ir_interp_create(program);
+      ir_interp_keep_outer_frame(machine, 1);
+    }
+    if (!fn || !machine) {
+      static_init_refused(tc, vd, "the compiler lost the function that "
+                                  "computes it");
+      continue;
+    }
+    externs = ir_interp_extern_trace_count(machine);
+    ir_interp_clear_global_writes(machine);
+    memset(&result, 0, sizeof(result));
+    status = ir_interp_run(machine, fn, NULL, 0, &result,
+                           MTLC_CONST_CALL_FUEL);
+    g_const_call_steps +=
+        MTLC_CONST_CALL_FUEL - ir_interp_fuel_remaining(machine);
+    if (status != IR_INTERP_OK) {
+      char why[512];
+      snprintf(why, sizeof(why), "%s",
+               status == IR_INTERP_FUEL
+                   ? "it did not finish within the compile-time step budget"
+                   : ir_interp_status_detail(machine));
+      static_init_refused(tc, vd, why);
+      ir_interp_destroy(machine);
+      machine = NULL;
+      continue;
+    }
+    {
+      const IRInterpExternCall *outside = NULL;
+      for (size_t t = externs;
+           !outside && t < ir_interp_extern_trace_count(machine); t++) {
+        const IRInterpExternCall *call_made = ir_interp_extern_trace(machine, t);
+        if (call_made && !call_made->modelled) {
+          outside = call_made;
+        }
+      }
+      if (outside) {
+        char why[512];
+        snprintf(why, sizeof(why),
+                 "it calls '%s', which is outside the program and does not "
+                 "run while compiling",
+                 outside->name ? outside->name : "an extern");
+        static_init_refused(tc, vd, why);
+        continue;
+      }
+    }
+    written = ir_interp_global_written(machine);
+    if (written) {
+      char why[512];
+      snprintf(why, sizeof(why),
+               "it writes '%s'; an initializer gives its own global a value "
+               "and changes nothing else",
+               written);
+      static_init_refused(tc, vd, why);
+      continue;
+    }
+    if (!ir_interp_store_global(machine, vd->name, &result) ||
+        !static_init_fold(program, tc, st, machine, vd,
+                          decl->location.filename)) {
+      static_init_refused(tc, vd,
+                          "its value holds a pointer to memory that is gone "
+                          "by the time the program starts");
+    }
+  }
+  if (machine) {
+    ir_interp_destroy(machine);
+  }
 }
 
 static void populate_named_type_symbol(IRProgram *program, TypeChecker *tc,
@@ -1051,6 +1531,7 @@ static void populate_module_symbols(IRProgram *program, ASTNode *ast_program,
     }
   }
   fn_body_set_free(&body_set);
+  run_static_initializers(program, tc, st, pdata);
 }
 
 static void populate_main_flag(IRProgram *program) {

@@ -95,6 +95,18 @@ IRInterpValue ir_interp_global_content(IRInterpMachine *machine,
 
 int ir_interp_value_is_address(const IRInterpMachine *machine,
                                unsigned long long value);
+int ir_interp_address_block(IRInterpMachine *machine,
+                            unsigned long long address, size_t *out_block,
+                            long long *out_offset,
+                            const unsigned char **out_data,
+                            long long *out_size, const char **out_global);
+void ir_interp_keep_outer_frame(IRInterpMachine *machine, int on);
+void ir_interp_clear_global_writes(IRInterpMachine *machine);
+const char *ir_interp_global_written(const IRInterpMachine *machine);
+int ir_interp_store_global(IRInterpMachine *machine, const char *name,
+                           const IRInterpValue *value);
+unsigned long long ir_interp_global_address(IRInterpMachine *machine,
+                                            const char *name);
 long long ir_interp_pointee_window(IRInterpMachine *machine,
                                    unsigned long long value,
                                    unsigned char *out, size_t capacity);

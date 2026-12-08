@@ -2666,6 +2666,7 @@ IRModuleSymbol *ir_program_add_symbol(IRProgram *program,
                                          : 0;
         dst->init_relocs[r].string_wants_record =
             proto->init_relocs[r].string_wants_record;
+        dst->init_relocs[r].addend = proto->init_relocs[r].addend;
       }
       dst->init_reloc_count = proto->init_reloc_count;
     }

@@ -142,10 +142,15 @@ static size_t rv_init_section(RvGlobalOut *g, int has_data) {
   return g->symbol->is_immutable ? g->p->rodata : g->p->data;
 }
 
-static int rv_add_reloc(RvGlobalOut *g, size_t at, const char *target) {
+static int rv_add_reloc_at(RvGlobalOut *g, size_t at, const char *target,
+                           long long addend) {
   return binary_emitter_add_relocation(g->p->emitter, g->section,
                                        g->offset + at, g->p->addr_reloc,
-                                       target, 0);
+                                       target, (int32_t)addend);
+}
+
+static int rv_add_reloc(RvGlobalOut *g, size_t at, const char *target) {
+  return rv_add_reloc_at(g, at, target, 0);
 }
 
 static int rv_emit_aggregate(RvGlobalOut *g, size_t size, size_t alignment) {
@@ -166,7 +171,8 @@ static int rv_emit_aggregate(RvGlobalOut *g, size_t size, size_t alignment) {
   for (i = 0; i < s->init_reloc_count; i++) {
     char target[160];
     if (!rv_reloc_target(g, &s->init_relocs[i], target, sizeof(target)) ||
-        !rv_add_reloc(g, s->init_relocs[i].offset, target)) {
+        !rv_add_reloc_at(g, s->init_relocs[i].offset, target,
+                         s->init_relocs[i].addend)) {
       return 0;
     }
   }
@@ -206,7 +212,8 @@ static int rv_emit_pointer_init(RvGlobalOut *g) {
   }
   return rv_place(g, rv_init_section(g, 1), rv_word(g->p), zero,
                   rv_word(g->p)) &&
-         rv_add_reloc(g, 0, target);
+         rv_add_reloc_at(g, 0, target,
+                         s->init_string ? 0 : s->init_symbol_addend);
 }
 
 static int rv_emit_scalar(RvGlobalOut *g, size_t size, size_t alignment) {

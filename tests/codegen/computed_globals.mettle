@@ -1,0 +1,96 @@
+struct Node { value: int64; next: Node*; }
+
+struct Pair { a: int32; b: int32; }
+
+enum Shape { Circle(float64), Rect(int32, int32), Empty }
+
+fn square(x: int32) -> int32 {
+  var r = 0;
+  for i in 0..x { r = r + x; }
+  return r;
+}
+
+fn fib(n: int64) -> int64 {
+  if (n < 2) { return n; }
+  return fib(n - 1) + fib(n - 2);
+}
+
+fn build_list(n: int64) -> Node* {
+  var head: Node* = 0;
+  for i in 0..n {
+    var node: Node* = new Node;
+    node.value = i * i;
+    node.next = head;
+    head = node;
+  }
+  return head;
+}
+
+fn squares(n: int64) -> int64[] {
+  var out = new int64[n];
+  for i in 0..n { out[i] = i * i; }
+  return out;
+}
+
+fn label(n: int32) -> string { return "item {n}"; }
+
+var g_square: int32 = square(7);
+const C_TRIPLE: int64 = (int64)square(5) * 3;
+const PAIR: Pair = { a: square(3), b: 4 };
+const ORIGIN: Shape = Rect(0, 5);
+var LIST: Node* = build_list(5);
+const SQ: int64[] = squares(6);
+const NAME: string = label(42);
+var TABLE: int32[4] = [1, 2, 3, 4];
+var THIRD: int32* = &TABLE[2];
+var HOLDER: Pair = { a: 1, b: 2 };
+var SECOND: int32* = &HOLDER.b;
+const SHAPES: Shape[3] = [Circle(1.5), Rect(3, 4), Empty];
+const COUNT_TWICE: int64 = SQ.length * 2;
+const FIB_A: int64 = fib(20);
+const FIB_B: int64 = FIB_A * 2 + fib(10);
+const FIBS: int64[] = [FIB_A, FIB_B];
+var ADDER: Fn(int32) -> int32 = fn(x: int32) -> int32 { return x + 100; };
+fn side() -> int32 { return 3; }
+const CALLED_TABLE: int32[3] = [1, side(), 2];
+var GREETING: string = "hello, " + "world";
+var SLOT: int32 = 7;
+var PAST_END: int32* = &SLOT + 1;
+var ROOT: Node* = new Node;
+
+fn main() -> int32 {
+  if (g_square != 49) { return 1; }
+  if (C_TRIPLE != 75) { return 2; }
+  if (PAIR.a != 9 || PAIR.b != 4) { return 3; }
+  match (ORIGIN) {
+    case Rect(w, h): { if (w != 0 || h != 5) { return 4; } }
+    default: { return 5; }
+  }
+  var total: int64 = 0;
+  var at = LIST;
+  while (at != 0) { total = total + at.value; at = at.next; }
+  if (total != 30) { return 6; }
+  var s: int64 = 0;
+  for i in 0..SQ.length { s = s + SQ[i]; }
+  if (SQ.length != 6 || s != 55) { return 7; }
+  if (NAME != "item 42") { return 8; }
+  *THIRD = 30;
+  if (TABLE[2] != 30) { return 9; }
+  *SECOND = 20;
+  if (HOLDER.a != 1 || HOLDER.b != 20) { return 10; }
+  match (SHAPES[1]) {
+    case Rect(w, h): { if (w != 3 || h != 4) { return 11; } }
+    default: { return 12; }
+  }
+  if (COUNT_TWICE != 12) { return 13; }
+  if (FIB_A != 6765 || FIB_B != 13585) { return 14; }
+  if (FIBS.length != 2 || FIBS[1] != 13585) { return 15; }
+  if (ADDER(5) != 105) { return 16; }
+  if (CALLED_TABLE[1] != 3 || CALLED_TABLE[2] != 2) { return 17; }
+  if (GREETING != "hello, world") { return 18; }
+  if (PAST_END != &SLOT + 1) { return 19; }
+  if (ROOT == 0 || ROOT.value != 0 || ROOT.next != 0) { return 20; }
+  ROOT.value = 4;
+  if (ROOT.value != 4) { return 21; }
+  return 0;
+}

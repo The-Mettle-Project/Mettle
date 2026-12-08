@@ -1,0 +1,14 @@
+var counter: int32 = 0;
+
+fn bump() -> int32 {
+  counter = counter + 1;
+  return counter;
+}
+
+var A: int32 = bump();
+
+extern fn outside_value() -> int32;
+
+var B: int32 = outside_value() + 1;
+
+fn main() -> int32 { return 0; }

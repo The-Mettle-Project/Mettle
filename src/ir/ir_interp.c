@@ -69,6 +69,8 @@ typedef struct {
   uint32_t *shadow;
   size_t head;
   int continuation;
+  const char *global_owner;
+  int global_written;
 } IIBuffer;
 
 typedef struct {
@@ -93,6 +95,7 @@ typedef struct {
   int value_is_unsigned;
   unsigned long long string_record;
   unsigned char is_cstring;
+  unsigned char written;
 } IIVar;
 
 typedef struct {
@@ -403,6 +406,7 @@ struct IRInterpMachine {
   const char *pure_fn;
   int pure_declared;
   int recheck_inferred_purity;
+  int keep_outer_frame;
 
   IIGpuGrid gpu;
   IIGpuThread *gpu_current;
@@ -878,6 +882,9 @@ static void ii_reclaim_buffer(IRInterpMachine *machine, size_t index) {
 
 static void ii_mark_bytes(IIBuffer *buf, long long offset, long long length,
                           unsigned char known) {
+  if (buf && known && buf->global_owner) {
+    buf->global_written = 1;
+  }
   if (!buf || !buf->init_map || offset < 0 || length <= 0 ||
       offset + length > buf->size) {
     return;
@@ -943,6 +950,8 @@ static unsigned long long ii_add_buffer_ex(IRInterpMachine *machine,
   buf->shadow = NULL;
   buf->head = index;
   buf->continuation = 0;
+  buf->global_owner = NULL;
+  buf->global_written = 0;
   buf->device_space = MTLC_ADDRESS_SPACE_DEFAULT;
   buf->lazy = size >= II_LAZY_BYTES;
   if (buf->lazy) {
@@ -2010,6 +2019,9 @@ static IIVar *ii_global_touch(IRInterpMachine *machine, const char *name) {
     if (!token) {
       token = ii_global_storage(machine, sym->init_symbol_ref);
     }
+    if (token) {
+      token += (unsigned long long)sym->init_symbol_addend;
+    }
     var = ii_env_upsert(&machine->globals, name);
     if (var) {
       var->value = ii_int_value((long long)token);
@@ -2158,6 +2170,7 @@ static unsigned long long ii_global_storage(IRInterpMachine *machine,
                 "aggregate initializer references unplaceable symbol");
         return 0;
       }
+      value += (unsigned long long)reloc->addend;
     }
     long long offset = 0;
     IIBuffer *buf = ii_addr_to_buffer(machine, addr + reloc->offset, 8,
@@ -2167,6 +2180,8 @@ static unsigned long long ii_global_storage(IRInterpMachine *machine,
     }
     memcpy(buf->data + offset, &value, 8);
   }
+  machine->buffers[ii_slot(machine, addr)].global_owner =
+      ii_symbol(machine, name) ? ii_symbol(machine, name)->name : NULL;
   return addr;
 }
 
@@ -2282,6 +2297,9 @@ static int ii_store_dest(IRInterpMachine *machine, IIFrame *frame,
   if (!var) {
     ii_fail(machine, IR_INTERP_TRAP, "out of memory");
     return 0;
+  }
+  if (dest->kind == IR_OPERAND_SYMBOL && !ii_env_find(&frame->env, dest->name)) {
+    var->written = 1;
   }
   return ii_var_write(machine, var, value);
 }
@@ -2787,6 +2805,75 @@ int ir_interp_value_is_address(const IRInterpMachine *machine,
                                unsigned long long value) {
   return machine && value >= machine->addr_base &&
          ii_slot(machine, value) < machine->buffer_count;
+}
+
+int ir_interp_address_block(IRInterpMachine *machine,
+                            unsigned long long address, size_t *out_block,
+                            long long *out_offset,
+                            const unsigned char **out_data,
+                            long long *out_size, const char **out_global) {
+  long long offset = 0;
+  IIBuffer *buf = NULL;
+  if (!machine || !ir_interp_value_is_address(machine, address)) {
+    return 0;
+  }
+  buf = ii_addr_to_buffer(machine, address, 0, &offset);
+  if (!buf || buf->freed) {
+    return 0;
+  }
+  *out_block = (size_t)(buf - machine->buffers);
+  *out_offset = offset;
+  *out_data = buf->data;
+  *out_size = buf->size;
+  *out_global = buf->global_owner;
+  return 1;
+}
+
+void ir_interp_keep_outer_frame(IRInterpMachine *machine, int on) {
+  if (machine) {
+    machine->keep_outer_frame = on;
+  }
+}
+
+void ir_interp_clear_global_writes(IRInterpMachine *machine) {
+  if (!machine) {
+    return;
+  }
+  for (size_t i = 0; i < machine->globals.capacity; i++) {
+    machine->globals.vars[i].written = 0;
+  }
+  for (size_t i = 0; i < machine->buffer_count; i++) {
+    machine->buffers[i].global_written = 0;
+  }
+}
+
+const char *ir_interp_global_written(const IRInterpMachine *machine) {
+  if (!machine) {
+    return NULL;
+  }
+  for (size_t i = 0; i < machine->globals.capacity; i++) {
+    if (machine->globals.vars[i].key && machine->globals.vars[i].written) {
+      return machine->globals.vars[i].key;
+    }
+  }
+  for (size_t i = 0; i < machine->buffer_count; i++) {
+    if (machine->buffers[i].global_owner &&
+        machine->buffers[i].global_written) {
+      return machine->buffers[i].global_owner;
+    }
+  }
+  return NULL;
+}
+
+int ir_interp_store_global(IRInterpMachine *machine, const char *name,
+                           const IRInterpValue *value) {
+  IIVar *var = machine && name ? ii_global_touch(machine, name) : NULL;
+  return var && ii_var_write(machine, var, value);
+}
+
+unsigned long long ir_interp_global_address(IRInterpMachine *machine,
+                                            const char *name) {
+  return machine && name ? ii_global_storage(machine, name) : 0;
 }
 
 long long ir_interp_pointee_window(IRInterpMachine *machine,
@@ -7444,7 +7531,8 @@ static void ii_close_frame(IRInterpMachine *machine, IIFrame *frame,
     if (buf->freed) {
       continue;
     }
-    if (returned_address && buf->base == returned_address) {
+    if ((returned_address && buf->base == returned_address) ||
+        (machine->keep_outer_frame && machine->depth == 1)) {
       buf->escaped_local = 1;
       continue;
     }

@@ -694,7 +694,7 @@ static const char *ir_devirtualize_table_entry(const IRFunction *function,
   }
   for (size_t r = 0; r < table->init_reloc_count; r++) {
     if ((long long)table->init_relocs[r].offset == offset &&
-        table->init_relocs[r].symbol) {
+        table->init_relocs[r].symbol && table->init_relocs[r].addend == 0) {
       return table->init_relocs[r].symbol;
     }
   }

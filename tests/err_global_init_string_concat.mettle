@@ -1,8 +1,0 @@
-// A string global stores a pointer to one literal's storage; concatenation
-// needs to run somewhere.
-
-var greeting: string = "hello, " + "world";
-
-fn main() -> int32 {
-  return 0;
-}

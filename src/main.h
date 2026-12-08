@@ -15,6 +15,7 @@
 #include "semantic/register_allocator.h"
 #include "semantic/symbol_table.h"
 #include "semantic/monomorphize.h"
+#include "semantic/static_init.h"
 #include "semantic/type_checker.h"
 #include <stddef.h>
 
