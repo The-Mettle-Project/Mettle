@@ -1462,6 +1462,7 @@ IRFunction *ir_function_create(const char *name) {
   function->is_swappable = 0;
   function->is_naked = 0;
   function->is_interrupt = 0;
+  function->alignment = 0;
   function->has_volatile_access = 0;
   function->is_kernel = 0;
   function->rewrite_role = 0;

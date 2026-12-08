@@ -113,6 +113,7 @@ static ASTNode *ast_clone_var_declaration(ASTNode *clone, const ASTNode *node) {
   dst->type_is_inferred = src->type_is_inferred;
   dst->capture_type = src->capture_type;
   dst->address_space = src->address_space;
+  dst->alignment = src->alignment;
   dst->link_name = ast_copy_string(src->link_name);
   dst->initializer =
       src->initializer ? ast_clone_node(src->initializer) : NULL;
@@ -209,6 +210,7 @@ static ASTNode *ast_clone_method_declaration(ASTNode *clone, const ASTNode *node
   dst->is_swappable = src->is_swappable;
   dst->is_naked = src->is_naked;
   dst->is_interrupt = src->is_interrupt;
+  dst->alignment = src->alignment;
   dst->is_rule = src->is_rule;
   dst->rewrite_role = src->rewrite_role;
   dst->theorem_script =
@@ -2060,6 +2062,7 @@ ASTNode *ast_create_var_declaration(const char *name, const char *type_name,
   var_decl->address_space = AST_ADDRESS_SPACE_DEFAULT;
   var_decl->link_name = NULL;
   var_decl->composed_name = NULL;
+  var_decl->alignment = 0;
   var_decl->type_is_inferred = 0;
   node->data = var_decl;
 
@@ -2124,6 +2127,7 @@ ASTNode *ast_create_function_declaration(const char *name, char **param_names,
   func_decl->is_swappable = 0;
   func_decl->is_naked = 0;
   func_decl->is_interrupt = 0;
+  func_decl->alignment = 0;
   func_decl->is_rule = 0;
   func_decl->meta_decorators = NULL;
   func_decl->meta_decorator_count = 0;
