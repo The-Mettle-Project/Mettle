@@ -626,14 +626,19 @@ fn work(n: int32) -> int32 {
 
 A `defer` inside a loop body runs at the end of each iteration.
 
-A deferred call evaluates its arguments where the `defer` is written. `defer
-drop(x);` is the exception: it drops whatever `x` holds when the scope ends,
-and nothing if `x` has moved by then. The compiler writes `defer drop(x);`
-after each local that owns a resource; see [Ownership](ownership.md).
+A deferred call evaluates its arguments, the function value it calls through,
+and its method receiver where the `defer` is written. A receiver such as
+`items[i]` stays that element even if `i` changes later, and the method sees
+the element as it is when the scope ends. `defer drop(x);` is the exception:
+it drops whatever `x` holds when the scope ends, and nothing if `x` has moved
+by then. The compiler writes `defer drop(x);` after each local that owns a
+resource; see [Ownership](ownership.md).
 
-`errdefer` runs only when the function returns an error, which means an `Err`
-arm of a [`Result`](types.md). Use it to undo work a failed call leaves
-behind:
+`errdefer` runs only when the function returns an error: an `Err` arm of a
+[`Result`](types.md), a nonzero integer, or a null pointer, as
+[Control flow](control-flow.md) lists. An `errdefer` inside a block runs only
+for an error return from inside that block. Use it to undo work a failed call
+leaves behind:
 
 ```mettle
 fn step(n: int32) -> Result<int32, string> {

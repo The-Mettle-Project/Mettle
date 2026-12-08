@@ -714,6 +714,38 @@ int type_checker_desugar_struct_method_call(TypeChecker *checker,
     return 0;
   }
 
+  if (receiver_type->kind == TYPE_POINTER &&
+      !type_is_element_ref(receiver_type)) {
+    Symbol *method = symbol_table_lookup(checker->symbol_table, mangled_name);
+    Type *self = method && method->kind == SYMBOL_FUNCTION &&
+                         method->data.function.parameter_count > 0
+                     ? method->data.function.parameter_types[0]
+                     : NULL;
+    if (self && self->kind == TYPE_STRUCT) {
+      ASTNode *object = call->object;
+      ASTNode *deref =
+          ast_create_unary_expression("*", object, object->location);
+      if (!deref) {
+        free(mangled_name);
+        type_checker_set_error_at_location(
+            checker, expression->location,
+            "Out of memory while resolving struct method call");
+        return 0;
+      }
+      for (size_t i = 0; i < expression->child_count; i++) {
+        if (expression->children[i] == object) {
+          expression->children[i] = deref;
+          break;
+        }
+      }
+      call->object = deref;
+      if (!type_checker_infer_type(checker, deref)) {
+        free(mangled_name);
+        return 0;
+      }
+    }
+  }
+
   new_args = malloc((call->argument_count + 1) * sizeof(ASTNode *));
   if (!new_args) {
     free(mangled_name);

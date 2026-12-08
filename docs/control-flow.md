@@ -428,8 +428,13 @@ body 1
 end 1
 ```
 
+A deferred call takes its arguments, the function value it calls through and
+its method receiver when the `defer` runs. `defer items[i].close()` closes the
+element `i` named at that point.
+
 `errdefer` runs only on the error path. It pairs with `defer` for work that has
-to be undone when a step fails. [Declarations](declarations.md) shows both
+to be undone when a step fails. An `errdefer` inside a block runs only for an
+error return from inside that block. [Declarations](declarations.md) shows both
 together.
 
 What counts as the error path depends on what the function returns:

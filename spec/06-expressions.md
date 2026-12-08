@@ -911,6 +911,8 @@ fn main() -> int32 {
 the type of `a`, with `a` as the first argument. `p->m(args)` calls the
 function named `T_m__ptr` with the pointer `p` as the first argument. Where
 `a` is a place and only `T_m__ptr` exists, `a.m(args)` calls it with `&a`.
+Where `a` is a pointer to `T`, `a.m(args)` calls `T_m` with `*a`, or
+`T_m__ptr` with `a` when only that one exists.
 
 ```mettle run
 import "std/io";
@@ -925,13 +927,14 @@ fn main() -> int32 {
   var p: Counter* = &c;
   p->bump(2);
   c.bump(4);
-  println("{c.get()}");
+  p.bump(1);
+  println("{c.get()} {p.get()}");
   return 0;
 }
 ```
 
 ```text
-7
+8 8
 ```
 
 ## 6.10 Aggregate literals

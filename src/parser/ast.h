@@ -650,6 +650,8 @@ typedef struct {
 
 typedef struct {
   ASTNode *statement;
+  int operands_checked;
+  int operands_held;
 } DeferStatement;
 
 ASTNode *ast_create_node(ASTNodeType type, SourceLocation location);

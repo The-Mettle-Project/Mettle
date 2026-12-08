@@ -1,0 +1,89 @@
+struct Counter {
+  total: int64;
+  method add(n: int64) { this.total = this.total + n; }
+  method report(tag: int64) { log = log * 100 + this.total * 10 + tag; }
+}
+
+var log: int64 = 0;
+var undone: int32 = 0;
+
+fn record(n: int64) { log = log * 10 + n; }
+
+fn other(n: int64) { log = log * 10 + n + 1; }
+
+fn undo(n: int32) { undone = undone * 10 + n; }
+
+fn step(fail: int32) -> int32 {
+  errdefer undo(1);
+  if (fail > 0) {
+    errdefer undo(2);
+    if (fail > 1) { return -1; }
+  }
+  return 0;
+}
+
+fn later(fail: int32) -> int32 {
+  errdefer undo(1);
+  {
+    errdefer undo(2);
+    if (fail == 2) { return -1; }
+  }
+  for (var i: int32 = 0; i < 3; i = i + 1) {
+    errdefer undo(3);
+    if (fail == 3 && i == 1) { return -1; }
+  }
+  if (fail == 1) { return -1; }
+  return 0;
+}
+
+fn main() -> int32 {
+  var c: Counter = { total: 0 };
+  var k: int64 = 1;
+  var hook: fn(int64) -> void = &record;
+  var counters: Counter[2];
+  var i: int64 = 0;
+  {
+    defer c.add(k);
+    defer hook(k);
+    defer counters[i].add(k + 4);
+    k = 5;
+    i = 1;
+    hook = &other;
+  }
+  if (c.total != 1) { return 1; }
+  if (log != 1) { return 2; }
+  if (counters[0].total != 5 || counters[1].total != 0) { return 3; }
+  log = 0;
+  var pc: Counter* = &counters[0];
+  i = 0;
+  {
+    defer counters[i].report(i + 1);
+    defer pc.report(2);
+    defer pc.add(1);
+    counters[0].total = 7;
+    i = 1;
+    pc = &counters[1];
+  }
+  if (log != 8281) { return 11; }
+  if (counters[0].total != 8 || counters[1].total != 0) { return 12; }
+  log = 0;
+  step(0);
+  if (undone != 0) { return 4; }
+  step(1);
+  if (undone != 0) { return 5; }
+  step(2);
+  if (undone != 21) { return 6; }
+  undone = 0;
+  later(1);
+  if (undone != 1) { return 7; }
+  undone = 0;
+  later(2);
+  if (undone != 21) { return 8; }
+  undone = 0;
+  later(3);
+  if (undone != 31) { return 9; }
+  undone = 0;
+  later(0);
+  if (undone != 0) { return 10; }
+  return 0;
+}

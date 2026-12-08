@@ -1069,6 +1069,8 @@ static ASTNode *ast_clone_defer_statement(ASTNode *clone, const ASTNode *node) {
     return NULL;
   }
   dst->statement = src->statement ? ast_clone_node(src->statement) : NULL;
+  dst->operands_checked = src->operands_checked;
+  dst->operands_held = src->operands_held;
   if (dst->statement)
     ast_add_child(clone, dst->statement);
   clone->data = dst;
@@ -1355,6 +1357,8 @@ ASTNode *ast_create_errdefer_statement(ASTNode *statement,
   }
 
   defer_statement->statement = statement;
+  defer_statement->operands_checked = 0;
+  defer_statement->operands_held = 0;
   node->data = defer_statement;
   ast_add_child(node, statement);
 
@@ -3586,6 +3590,8 @@ ASTNode *ast_create_defer_statement(ASTNode *statement,
     return NULL;
   }
   defer_stmt->statement = statement;
+  defer_stmt->operands_checked = 0;
+  defer_stmt->operands_held = 0;
   node->data = defer_stmt;
   if (statement) {
     ast_add_child(node, statement);

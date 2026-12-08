@@ -55,7 +55,7 @@ int ir_defer_capture_call(IRLoweringContext *context,
   *out_count = 0;
 
   DeferStatement *defer_stmt = (DeferStatement *)defer_node->data;
-  if (!defer_stmt || !defer_stmt->statement ||
+  if (!defer_stmt || !defer_stmt->statement || defer_stmt->operands_held ||
       defer_stmt->statement->type != AST_FUNCTION_CALL) {
     return 0;
   }

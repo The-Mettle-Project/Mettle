@@ -971,17 +971,39 @@ fn main() -> int32 {
 > `tests/test_defer_global_assignment.mettle` asserts this. It sat failing
 > and unregistered until `tests/run_fixture_manifest.py` was added.
 
-`stmt.defer.arguments` A deferred call evaluates its arguments when the
-`defer` statement executes, and performs the call at scope exit.
-`defer drop(x)` is the exception (`own.drop.defer`).
+`stmt.defer.arguments` A deferred call evaluates its operands when the
+`defer` statement executes, and performs the call at scope exit. The
+operands are the arguments, the function value of a call through a variable,
+and the receiver of a method call. A receiver that names a place, such as
+`a[i]` or `p.field`, is fixed to that place when the `defer` executes, with
+any index or pointer in it read then; the method reads and writes the place
+at scope exit. `defer drop(x)` is the exception (`own.drop.defer`).
 
 ```mettle run
 import "std/io";
 
+struct Tally {
+  n: int32;
+  method show(tag: int32) { println("tally {tag} holds {this.n}"); }
+}
+
+fn first(n: int32) { println("first saw {n}"); }
+fn second(n: int32) { println("second saw {n}"); }
+
 fn main() -> int32 {
   var n: int32 = 1;
+  var tallies: Tally[2];
+  tallies[0].n = 10;
+  tallies[1].n = 20;
+  var i: int32 = 0;
+  var call: fn(int32) -> void = &first;
   defer println("deferred saw {n}");
+  defer tallies[i].show(n);
+  defer call(n);
   n = 2;
+  i = 1;
+  call = &second;
+  tallies[0].n = 11;
   println("body saw {n}");
   return 0;
 }
@@ -989,6 +1011,8 @@ fn main() -> int32 {
 
 ```text
 body saw 2
+first saw 1
+tally 1 holds 11
 deferred saw 1
 ```
 
@@ -1013,7 +1037,9 @@ panic: stopped
 of the function. The error path is a `return` whose value is: the `Err`
 variant, for a function returning `Result`; nonzero, for an integer or `bool`
 result; the null pointer, for a pointer result. A function with a float,
-struct, array or no result has no error path.
+struct, array or no result has no error path. An `errdefer` belongs to the
+block that registers it: it runs for an error `return` that leaves that
+block, and is dropped when the block ends any other way.
 
 ```mettle run
 import "std/io";

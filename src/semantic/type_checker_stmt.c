@@ -1836,6 +1836,178 @@ static int type_checker_check_asm_bindings(TypeChecker *checker,
   return 1;
 }
 
+static int defer_names_value(TypeChecker *checker, const char *name) {
+  Symbol *symbol =
+      name ? symbol_table_lookup(checker->symbol_table, name) : NULL;
+  return symbol && (symbol->kind == SYMBOL_VARIABLE ||
+                    symbol->kind == SYMBOL_PARAMETER);
+}
+
+static int defer_is_place(TypeChecker *checker, const ASTNode *node) {
+  if (!node) {
+    return 0;
+  }
+  if (node->type == AST_IDENTIFIER && node->data) {
+    return defer_names_value(checker, ((const Identifier *)node->data)->name);
+  }
+  if (node->type == AST_MEMBER_ACCESS && node->data) {
+    return defer_is_place(checker, ((const MemberAccess *)node->data)->object);
+  }
+  if (node->type == AST_INDEX_EXPRESSION) {
+    return 1;
+  }
+  if (node->type == AST_UNARY_EXPRESSION && node->data) {
+    const UnaryExpression *unary = (const UnaryExpression *)node->data;
+    return unary->operator && strcmp(unary->operator, "*") == 0;
+  }
+  return 0;
+}
+
+static ASTNode *defer_hold(TypeChecker *checker, ASTNode *value,
+                           SourceLocation at, ASTNode ***held,
+                           size_t *held_count, size_t *held_capacity) {
+  char name[64];
+  ASTNode *declaration = NULL;
+  if (*held_count == *held_capacity) {
+    size_t grown = *held_capacity ? *held_capacity * 2 : 4;
+    ASTNode **bigger = realloc(*held, grown * sizeof(ASTNode *));
+    if (!bigger) {
+      return NULL;
+    }
+    *held = bigger;
+    *held_capacity = grown;
+  }
+  snprintf(name, sizeof(name), "__defer_%zu", checker->defer_snapshots++);
+  declaration = ast_create_var_declaration(name, NULL, value, at);
+  if (!declaration) {
+    return NULL;
+  }
+  (*held)[(*held_count)++] = declaration;
+  return ast_create_identifier(name, at);
+}
+
+static int defer_snapshot_operands(TypeChecker *checker, ASTNode *block,
+                                   size_t index) {
+  Program *program = (Program *)block->data;
+  ASTNode *defer_node = block->children[index];
+  DeferStatement *deferred = (DeferStatement *)defer_node->data;
+  ASTNode *call_node = deferred ? deferred->statement : NULL;
+  CallExpression *call = call_node && call_node->type == AST_FUNCTION_CALL
+                             ? (CallExpression *)call_node->data
+                             : NULL;
+  ASTNode **held = NULL;
+  size_t held_count = 0;
+  size_t held_capacity = 0;
+  int through_value = 0;
+  if (!deferred || deferred->operands_checked) {
+    return 1;
+  }
+  deferred->operands_checked = 1;
+  if (!call || !call->function_name || !program ||
+      program->declaration_count != block->child_count ||
+      strcmp(call->function_name, "drop") == 0 ||
+      strcmp(call->function_name, "forget") == 0) {
+    return 1;
+  }
+  through_value = !call->object && defer_names_value(checker,
+                                                     call->function_name);
+  if (!call->object && !through_value) {
+    return 1;
+  }
+  if (call->object && defer_is_place(checker, call->object)) {
+    Type *receiver = type_checker_infer_type(checker, call->object);
+    ASTNode *address =
+        receiver && receiver->kind == TYPE_POINTER
+            ? call->object
+            : ast_create_unary_expression("&", call->object,
+                                          call->object->location);
+    ASTNode *name = address ? defer_hold(checker, address,
+                                         defer_node->location, &held,
+                                         &held_count, &held_capacity)
+                            : NULL;
+    if (!name) {
+      free(held);
+      return 0;
+    }
+    ast_replace_child(call_node, call->object, name);
+    call->object = name;
+  } else if (call->object && call->object->type != AST_IDENTIFIER) {
+    ASTNode *name = defer_hold(checker, call->object, defer_node->location,
+                               &held, &held_count, &held_capacity);
+    if (!name) {
+      free(held);
+      return 0;
+    }
+    ast_replace_child(call_node, call->object, name);
+    call->object = name;
+  } else if (call->object) {
+    return 1;
+  }
+  if (through_value) {
+    ASTNode *callee = ast_create_identifier(call->function_name,
+                                            call_node->location);
+    ASTNode *name = callee ? defer_hold(checker, callee, defer_node->location,
+                                        &held, &held_count, &held_capacity)
+                           : NULL;
+    if (!name) {
+      free(held);
+      return 0;
+    }
+    call->function_name =
+        (char *)string_intern(((Identifier *)name->data)->name);
+    ast_destroy_node(name);
+  }
+  for (size_t a = 0; a < call->argument_count; a++) {
+    ASTNode *argument = call->arguments[a];
+    ASTNode *name = NULL;
+    if (!argument || argument->type == AST_NUMBER_LITERAL ||
+        argument->type == AST_STRING_LITERAL) {
+      continue;
+    }
+    name = defer_hold(checker, argument, defer_node->location, &held,
+                      &held_count, &held_capacity);
+    if (!name) {
+      free(held);
+      return 0;
+    }
+    ast_replace_child(call_node, argument, name);
+    call->arguments[a] = name;
+  }
+  if (held_count == 0) {
+    free(held);
+    return 1;
+  }
+  {
+    size_t total = block->child_count + held_count;
+    ASTNode **children = malloc(total * sizeof(ASTNode *));
+    ASTNode **statements = malloc(total * sizeof(ASTNode *));
+    if (!children || !statements) {
+      free(children);
+      free(statements);
+      free(held);
+      return 0;
+    }
+    memcpy(children, block->children, index * sizeof(ASTNode *));
+    memcpy(children + index, held, held_count * sizeof(ASTNode *));
+    memcpy(children + index + held_count, block->children + index,
+           (block->child_count - index) * sizeof(ASTNode *));
+    memcpy(statements, children, total * sizeof(ASTNode *));
+    if (block->children == block->child_capacity_owner) {
+      free(block->children);
+    }
+    free(program->declarations);
+    block->children = children;
+    block->child_count = total;
+    block->child_capacity = total;
+    block->child_capacity_owner = children;
+    program->declarations = statements;
+    program->declaration_count = total;
+  }
+  deferred->operands_held = 1;
+  free(held);
+  return 1;
+}
+
 static int type_checker_check_block(TypeChecker *checker, ASTNode *statement) {
     Program *block = (Program *)statement->data;
     if (block) {
@@ -1884,6 +2056,12 @@ static int type_checker_check_block(TypeChecker *checker, ASTNode *statement) {
         }
         if (!child || child->type == AST_COMPTIME_FOR) {
           continue;
+        }
+        if (child->type == AST_DEFER_STATEMENT) {
+          if (!defer_snapshot_operands(checker, statement, i)) {
+            block_ok = 0;
+          }
+          child = statement->children[i];
         }
         reached_terminator =
             type_checker_warn_unreachable(checker, child, reached_terminator,

@@ -22419,6 +22419,8 @@ $runFixtures = @(
      What = "a codegen check failed" },
   @{ Name = "tagged_enum_aggregate"; Path = "tests/codegen/tagged_enum_aggregate.mettle"
      What = "a tagged enum copied as one word and left its payload behind" },
+  @{ Name = "defer_operands"; Path = "tests/codegen/defer_operands.mettle"
+     What = "a deferred method or pointer call read its operands at scope exit, or an errdefer fired from a block that had already ended" },
   @{ Name = "schedule_rows"; Path = "tests/codegen/schedule_rows.mettle"
      What = "a schedule with computed rows, its joins or its generated runner lost frames" },
   @{ Name = "comptime_sequences"; Path = "tests/codegen/comptime_sequences.mettle"

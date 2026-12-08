@@ -150,6 +150,7 @@ typedef struct TypeChecker {
   int layouts_in_progress;
   int layouts_draining;
   int pointee_depth;
+  size_t defer_snapshots;
   SourceLocation layout_location;
   int monotone_busy;
   int movement_unsettled;

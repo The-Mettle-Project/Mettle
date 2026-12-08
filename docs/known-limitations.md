@@ -422,28 +422,6 @@ The backend report lists each function and whether its values got registers.
 It has no per-loop machine cost, because the AArch64 backend has no cycle
 model; the x86-64 report has one.
 
-## Struct ABI
-
-Struct-by-value arguments and returns work in both directions on both
-platforms, under the Microsoft x64 rule on Windows and System V's eightbyte
-classification on Linux. See
-[C interoperability](c-interop.md).
-
-## Deferred calls
-
-A deferred direct call, `defer f(args)`, captures its argument values at the
-defer point and replays them at scope exit.
-
-A deferred method call, `defer obj.m(...)`, and a deferred call through a
-function pointer re-evaluate their operands at scope exit. Snapshot into a
-local first when you need the value from the defer point.
-
-`defer drop(x)` is evaluated at scope exit on purpose: it drops whatever `x`
-holds then, and nothing if `x` has moved.
-
-`errdefer` is function-only and convention-based: any non-zero explicit return
-is treated as an error.
-
 ## Platform
 
 Shared libraries are ELF `.so` and Windows DLL. On Windows `--build --shared`
