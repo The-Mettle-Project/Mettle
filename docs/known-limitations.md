@@ -3,42 +3,6 @@
 What does not work yet, verified against the compiler in this checkout. Each
 entry is something a reader would otherwise hit and have to work out.
 
-## Language
-
-A `T[N]` has its length in its type, so `N` has to be a constant. A length the
-program computes belongs to a [slice](types.md), `T[]`.
-
-Two types that store each other by value have no size, and that is reported:
-
-```text
-error[E0003]: 'A' and 'B' each store a value of the other, so neither has a
-size. Hold one of them by pointer: 'B*'
-```
-
-Pointing at each other is fine, in a cycle of any length.
-
-## Aggregate literals
-
-An element of a literal initializing a local may be any expression the field
-would accept in an assignment, computed values included. What is known while
-compiling is laid out in the object file and copied in; what is not becomes a
-store into that image at the element's own offset, so the two mix freely inside
-one literal.
-
-A `const` and a module-scope `var` are laid out before any code runs, so their
-elements have to be constants: literals, other constants, `sizeof`, arithmetic
-over those, `&function`, `&global`, `0`, string literals, and nested literals.
-An element that is not reports where it sits:
-
-```text
-error[E0003]: a constant and a module-scope variable are laid out before the
-program runs, so every element has to be known while compiling, and this one is
-not. Make it a constant, or build the value in a function
-```
-
-Omitted struct fields and short array literals leave the rest zero. Extra
-elements, unknown field names, and repeated field names are errors.
-
 ## What ran what
 
 [Bare metal](bare-metal.md) carries one table of every machine claim, what

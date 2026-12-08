@@ -119,6 +119,7 @@ Every rule in the standard, in chapter order. `tools/spec/check.py --write` gene
 - `decl.var.global` in [5. Declarations](05-declarations.md)
 - `decl.const.form` in [5. Declarations](05-declarations.md)
 - `decl.const.expression` in [5. Declarations](05-declarations.md)
+- `decl.const.evaluated` in [5. Declarations](05-declarations.md)
 - `decl.const.aggregate` in [5. Declarations](05-declarations.md)
 - `decl.fn.parameters` in [5. Declarations](05-declarations.md)
 - `decl.fn.result` in [5. Declarations](05-declarations.md)

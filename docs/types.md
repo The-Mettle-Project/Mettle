@@ -322,7 +322,8 @@ proven one buys is in [GPU offload](gpu.md#uniformity-as-a-declared-type).
 ## Arrays
 
 `T[N]` is N elements laid out end to end. The size is part of the type, and it
-must be a compile-time constant.
+must be a compile-time constant, a computed `const` included. A length the
+program works out while running belongs to a [slice](#slices), `T[]`.
 
 ```mettle
 var xs: int32[3] = [10, 20, 30];
@@ -370,8 +371,9 @@ struct Range {
 }
 ```
 
-A struct literal names its fields in braces. A local struct with no
-initializer starts zeroed:
+A struct literal names its fields in braces. Fields it leaves out are zero, a
+short array literal zeroes the rest, and an unknown, repeated or extra element
+is an error. A local struct with no initializer starts zeroed:
 
 ```mettle
 var r: Range = { lo: 5, hi: 7 };
@@ -394,6 +396,10 @@ println("{((Range){ lo: 1, hi: 4 }).hi}");
 
 Structs pass and return by value. [Declarations](declarations.md) covers
 attaching methods to one.
+
+Two types that hold each other by value have no size, and the error says which
+one to hold by pointer. Types that point at each other work in a cycle of any
+length.
 
 ## Enums
 

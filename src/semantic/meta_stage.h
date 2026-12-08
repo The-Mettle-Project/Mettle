@@ -22,6 +22,10 @@ int meta_stage_run(ASTNode *program, ErrorReporter *reporter,
                    const char *target, long long fuel,
                    MetaStageReport *report);
 
+int meta_stage_fold_constants(ASTNode *program, ErrorReporter *reporter,
+                              const char *root_file, const char *source,
+                              const char *target, MetaStageReport *report);
+
 void meta_stage_print_report(const MetaStageReport *report, FILE *out);
 void meta_stage_print_pass_report(const MetaStageReport *report, FILE *out);
 

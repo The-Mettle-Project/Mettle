@@ -5,7 +5,7 @@
 
 static int static_init_builtin(const char *name) {
   static const char *const builtins[] = {"sizeof", "offsetof", "alignof",
-                                         "typeof"};
+                                         "typeof", "textof"};
   for (size_t i = 0; i < sizeof(builtins) / sizeof(builtins[0]); i++) {
     if (strcmp(name, builtins[i]) == 0) {
       return 1;
@@ -14,7 +14,7 @@ static int static_init_builtin(const char *name) {
   return 0;
 }
 
-static int static_init_runs_code(const ASTNode *node) {
+static int static_init_runs_code(const ASTNode *node, int values_run) {
   if (!node) {
     return 0;
   }
@@ -30,13 +30,17 @@ static int static_init_runs_code(const ASTNode *node) {
   case AST_FUNC_PTR_CALL:
   case AST_NEW_EXPRESSION:
   case AST_LAMBDA_EXPRESSION:
-  case AST_VALUE_SCOPE:
     return 1;
+  case AST_VALUE_SCOPE:
+    if (values_run) {
+      return 1;
+    }
+    break;
   default:
     break;
   }
   for (size_t i = 0; i < node->child_count; i++) {
-    if (static_init_runs_code(node->children[i])) {
+    if (static_init_runs_code(node->children[i], values_run)) {
       return 1;
     }
   }
@@ -87,7 +91,7 @@ static int static_init_plain(const ASTNode *node, int top) {
            member->object->type == AST_IDENTIFIER;
   }
   case AST_FUNCTION_CALL:
-    return !static_init_runs_code(node);
+    return !static_init_runs_code(node, 1);
   default:
     return 0;
   }
@@ -120,18 +124,29 @@ static int static_init_wanted(const VarDeclaration *var,
       "int8",    "int16",   "int32",   "int64",   "uint8",  "uint16",
       "uint32",  "uint64",  "float16", "bfloat16", "float32", "float64",
       "bool",    "char"};
+  static const char *const compile_time_only[] = {"Type", "Field", "Row",
+                                                  "Sequence"};
   int numeric = 0;
-  if (static_init_runs_code(var->initializer) ||
-      static_init_reads(var->initializer, computed, count)) {
-    return 1;
+  for (size_t i = 0;
+       i < sizeof(compile_time_only) / sizeof(compile_time_only[0]); i++) {
+    if (strcmp(var->type_name, compile_time_only[i]) == 0) {
+      return 0;
+    }
   }
   for (size_t i = 0; i < sizeof(numbers) / sizeof(numbers[0]); i++) {
     numeric |= strcmp(var->type_name, numbers[i]) == 0;
   }
+  if (static_init_runs_code(var->initializer, !(numeric && var->is_const)) ||
+      static_init_reads(var->initializer, computed, count)) {
+    return 1;
+  }
   if (strcmp(var->type_name, "string") == 0) {
     return !var->is_const && var->initializer->type != AST_STRING_LITERAL;
   }
-  return !numeric && !static_init_plain(var->initializer, 1);
+  if (numeric) {
+    return !var->is_const && !static_init_plain(var->initializer, 1);
+  }
+  return !static_init_plain(var->initializer, 1);
 }
 
 static int static_init_append(ASTNode *program, Program *data, ASTNode *decl) {

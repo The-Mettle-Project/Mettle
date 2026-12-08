@@ -285,24 +285,51 @@ fn main() -> int32 {
 257 64
 ```
 
-```mettle reject E0003
+`decl.const.evaluated` The initializer of a module-scope `const` or `var`
+that is not a constant expression is evaluated during translation, in
+declaration order, and the program starts from the values those evaluations
+leave. A scalar `const` evaluated this way is a constant expression
+afterwards, so it may size an array. An initializer that writes a global
+other than its own, or calls a function with no body in the program, is
+ill-formed.
+
+```mettle run
+import "std/io";
+
 fn nine() -> int32 { return 9; }
 
 const A: int32 = nine();
+const B: int64 = (int64)A * 2;
+
+var cells: int32[B];
 
 fn main() -> int32 {
-  return A;
+  println("{A} {cells.length}");
+  return 0;
 }
 ```
 
-> The last example is an inconsistency in 0.18.0 that the standard records
-> as it stands. A module-scope `var` accepts a call (`decl.var.global`), and
-> so does a `const` of array type (`decl.const.aggregate`), but a scalar
-> `const` does not.
+```text
+9 18
+```
+
+```mettle reject E0003
+var count: int32 = 0;
+
+fn next() -> int32 {
+  count = count + 1;
+  return count;
+}
+
+var first: int32 = next();
+
+fn main() -> int32 {
+  return first;
+}
+```
 
 `decl.const.aggregate` A `const` of array or struct type holds an aggregate
-literal whose elements are constant expressions, or the result of a call
-evaluated during translation.
+literal, and any of its elements may be evaluated during translation.
 
 ```mettle run
 import "std/io";

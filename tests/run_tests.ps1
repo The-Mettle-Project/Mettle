@@ -685,12 +685,6 @@ $cases = @(
     Pattern       = "Array size 'COUNT' in 'int32\[COUNT\]' is not an integer constant"
   },
   @{
-    Name          = "err_const_float_nonconst"
-    Path          = "tests/err_const_float_nonconst.mettle"
-    ShouldSucceed = $false
-    Pattern       = "initializer must be a compile-time constant expression"
-  },
-  @{
     Name          = "err_multiple_returns_count"
     Path          = "tests/err_multiple_returns_count.mettle"
     ShouldSucceed = $false
@@ -1909,7 +1903,6 @@ $cases = @(
   @{ Name = "err_missing_return"; Path = "tests/err_missing_return.mettle"; ShouldSucceed = $false; Pattern = "non-void return type .* but contains no return statement" },
   @{ Name = "err_const_no_init"; Path = "tests/err_const_no_init.mettle"; ShouldSucceed = $false; Pattern = "Constant declaration requires an initializer" },
   @{ Name = "err_const_assign"; Path = "tests/err_const_assign.mettle"; ShouldSucceed = $false; Pattern = "is a constant and cannot be assigned to" },
-  @{ Name = "err_const_nonconst"; Path = "tests/err_const_nonconst.mettle"; ShouldSucceed = $false; Pattern = "compile-time integer constant expression" },
   @{ Name = "err_narrow_wide_value"; Path = "tests/err_narrow_wide_value.mettle"; ShouldSucceed = $false
      OutputMustMatch = @(
        "Narrowing conversion from 'int64' to 'int8' needs a cast",

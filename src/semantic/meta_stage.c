@@ -2644,6 +2644,249 @@ int meta_stage_run(ASTNode *program, ErrorReporter *reporter,
   return 0;
 }
 
+static int constant_type_is_numeric(const char *type) {
+  static const char *const numbers[] = {
+      "int8",    "int16",   "int32",    "int64",   "uint8",   "uint16",
+      "uint32",  "uint64",  "float16",  "bfloat16", "float32", "float64",
+      "bool",    "char"};
+  for (size_t i = 0; type && i < sizeof(numbers) / sizeof(numbers[0]); i++) {
+    if (strcmp(type, numbers[i]) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int constant_is_target(const ASTNode *decl) {
+  const VarDeclaration *var = decl && decl->type == AST_VAR_DECLARATION
+                                  ? (const VarDeclaration *)decl->data
+                                  : NULL;
+  return var && var->is_const && var->computed_initializer &&
+         constant_type_is_numeric(var->type_name);
+}
+
+static const char *constant_init_name(const VarDeclaration *var,
+                                      char *buffer, size_t size) {
+  snprintf(buffer, size, "%s%s", IR_GLOBAL_INIT_PREFIX, var->name);
+  return string_intern(buffer);
+}
+
+static void constant_close_names(const Program *program, NameSet *names,
+                                 NameSet *types) {
+  size_t before = 0;
+  while (before != names->count) {
+    before = names->count;
+    close_over_functions(program, names, types);
+    for (size_t i = 0; i < program->declaration_count; i++) {
+      const ASTNode *decl = program->declarations[i];
+      const VarDeclaration *var = decl && decl->type == AST_VAR_DECLARATION
+                                      ? (const VarDeclaration *)decl->data
+                                      : NULL;
+      char buffer[512];
+      if (!var || !var->name || name_set_find(names, var->name) < 0) {
+        continue;
+      }
+      type_words_add(types, var->type_name, 0);
+      collect_names(var->initializer, names, types, 0);
+      if (var->computed_initializer) {
+        name_set_add(names, constant_init_name(var, buffer, sizeof(buffer)),
+                     0);
+      }
+    }
+  }
+}
+
+static int constant_text_names(const char *text, const NameSet *targets) {
+  NameSet words;
+  int found = 0;
+  memset(&words, 0, sizeof(words));
+  type_words_add(&words, text, 0);
+  for (size_t i = 0; i < words.count && !found; i++) {
+    found = name_set_find(targets, words.names[i]) >= 0;
+  }
+  name_set_free(&words);
+  return found;
+}
+
+static int constant_decl_sized_by(const ASTNode *decl,
+                                  const NameSet *targets) {
+  if (decl->type == AST_STRUCT_DECLARATION && decl->data) {
+    const StructDeclaration *sd = (const StructDeclaration *)decl->data;
+    for (size_t f = 0; f < sd->field_count; f++) {
+      if (constant_text_names(sd->field_types[f], targets)) {
+        return 1;
+      }
+    }
+  } else if (decl->type == AST_ENUM_DECLARATION && decl->data) {
+    const EnumDeclaration *ed = (const EnumDeclaration *)decl->data;
+    for (size_t v = 0; v < ed->variant_count; v++) {
+      if (constant_text_names(ed->variants[v].payload_type, targets)) {
+        return 1;
+      }
+    }
+  } else if (decl->type == AST_TYPE_DECLARATION && decl->data) {
+    return constant_text_names(((const TypeDeclaration *)decl->data)->base_type,
+                               targets);
+  }
+  return 0;
+}
+
+static void constant_prune(Program *clone, const NameSet *names,
+                           const NameSet *types, const NameSet *targets) {
+  size_t kept = 0;
+  for (size_t i = 0; i < clone->declaration_count; i++) {
+    ASTNode *decl = clone->declarations[i];
+    int retain = 1;
+    if (!decl) {
+      continue;
+    }
+    if (decl->type == AST_FUNCTION_DECLARATION && decl->data) {
+      const FunctionDeclaration *fd = (const FunctionDeclaration *)decl->data;
+      retain = !(fd->is_test || fd->is_rule || fd->rewrite_role) &&
+               (!fd->body || (fd->name && name_set_find(names, fd->name) >= 0));
+    } else if (decl->type == AST_VAR_DECLARATION && decl->data) {
+      const VarDeclaration *var = (const VarDeclaration *)decl->data;
+      retain = var->name && name_set_find(names, var->name) >= 0;
+    } else if (decl->type == AST_STRUCT_DECLARATION ||
+               decl->type == AST_ENUM_DECLARATION ||
+               decl->type == AST_TYPE_DECLARATION) {
+      retain = !constant_decl_sized_by(decl, targets);
+    }
+    if (retain) {
+      clone->declarations[kept++] = decl;
+    }
+  }
+  clone->declaration_count = kept;
+}
+
+static void constant_drop_function(ASTNode *program, const char *name) {
+  Program *data = (Program *)program->data;
+  size_t kept = 0;
+  ASTNode *dropped = NULL;
+  for (size_t i = 0; i < data->declaration_count; i++) {
+    ASTNode *decl = data->declarations[i];
+    if (!dropped && decl && decl->type == AST_FUNCTION_DECLARATION &&
+        decl->data && ((FunctionDeclaration *)decl->data)->name &&
+        strcmp(((FunctionDeclaration *)decl->data)->name, name) == 0) {
+      dropped = decl;
+      continue;
+    }
+    data->declarations[kept++] = decl;
+  }
+  data->declaration_count = kept;
+  if (!dropped) {
+    return;
+  }
+  kept = 0;
+  for (size_t i = 0; i < program->child_count; i++) {
+    if (program->children[i] != dropped) {
+      program->children[kept++] = program->children[i];
+    }
+  }
+  program->child_count = kept;
+  ast_destroy_node(dropped);
+}
+
+int meta_stage_fold_constants(ASTNode *program, ErrorReporter *reporter,
+                              const char *root_file, const char *source,
+                              const char *target, MetaStageReport *report) {
+  Program *data = program && program->type == AST_PROGRAM
+                      ? (Program *)program->data
+                      : NULL;
+  NameSet names;
+  NameSet types;
+  NameSet targets;
+  StageBuild build;
+  char *lower_error = NULL;
+  int checked;
+  (void)target;
+  memset(&names, 0, sizeof(names));
+  memset(&types, 0, sizeof(types));
+  memset(&targets, 0, sizeof(targets));
+  memset(&build, 0, sizeof(build));
+  for (size_t i = 0; data && i < data->declaration_count; i++) {
+    if (constant_is_target(data->declarations[i])) {
+      const VarDeclaration *var =
+          (const VarDeclaration *)data->declarations[i]->data;
+      name_set_add(&targets, var->name, 0);
+      name_set_add(&names, var->name, 0);
+    }
+  }
+  if (targets.count == 0) {
+    return 1;
+  }
+  (void)reporter;
+  constant_close_names(data, &names, &types);
+  build.clone = ast_clone_node(program);
+  if (build.clone) {
+    clear_clone_roles((Program *)build.clone->data);
+    constant_prune((Program *)build.clone->data, &names, &types, &targets);
+  }
+  build.reporter = error_reporter_create(root_file, source);
+  build.symbols = symbol_table_create();
+  build.checker = build.reporter && build.symbols
+                      ? type_checker_create_with_error_reporter(build.symbols,
+                                                                 build.reporter)
+                      : NULL;
+  if (!build.clone || !build.checker) {
+    name_set_free(&names);
+    name_set_free(&types);
+    name_set_free(&targets);
+    return 0;
+  }
+  build.checker->defer_unresolved_comptime = 1;
+  if (report) {
+    report->stage_builds++;
+  }
+  type_checker_reset_declared_type_templates();
+  checked = type_checker_check_program(build.checker, build.clone);
+  type_checker_reset_declared_type_templates();
+  build.ir = checked ? ir_lower_program(build.clone, build.checker,
+                                        build.symbols, &lower_error, 0, 0)
+                     : NULL;
+  for (size_t i = 0; build.ir && i < data->declaration_count; i++) {
+    ASTNode *decl = data->declarations[i];
+    VarDeclaration *var = NULL;
+    const IRModuleSymbol *folded = NULL;
+    ASTNode *literal = NULL;
+    char buffer[512];
+    if (!constant_is_target(decl)) {
+      continue;
+    }
+    var = (VarDeclaration *)decl->data;
+    folded = ir_program_lookup_symbol(build.ir, var->name);
+    if (!folded || !folded->has_initializer || folded->init_symbol_ref ||
+        folded->init_string) {
+      continue;
+    }
+    if (folded->init_is_float) {
+      double value = 0.0;
+      memcpy(&value, &folded->init_bits, sizeof(value));
+      literal = ast_create_float_literal(value, var->initializer->location);
+    } else {
+      literal = ast_create_number_literal(folded->init_bits,
+                                          var->initializer->location, 10);
+    }
+    if (!literal) {
+      continue;
+    }
+    for (size_t c = 0; c < decl->child_count; c++) {
+      if (decl->children[c] == var->initializer) {
+        decl->children[c] = literal;
+      }
+    }
+    ast_destroy_node(var->initializer);
+    var->initializer = literal;
+    var->computed_initializer = 0;
+    constant_drop_function(program, constant_init_name(var, buffer,
+                                                       sizeof(buffer)));
+  }
+  name_set_free(&names);
+  name_set_free(&types);
+  name_set_free(&targets);
+  return 1;
+}
+
 void meta_stage_print_report(const MetaStageReport *report, FILE *out) {
   if (!report->layouts && !report->generators && !g_late_pass_count &&
       !report->stage_builds) {

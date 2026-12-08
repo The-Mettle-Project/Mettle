@@ -9388,6 +9388,12 @@ static int compile_stage_metaprograms(CompileContext *ctx) {
     error_reporter_print_errors(ctx->error_reporter);
     return 1;
   }
+  if (!meta_stage_fold_constants(ctx->program, ctx->error_reporter,
+                                 ctx->input_filename, ctx->source,
+                                 mtlc_target()->triple, &ctx->meta_report)) {
+    error_reporter_print_errors(ctx->error_reporter);
+    return 1;
+  }
   return COMPILE_CONTINUE;
 }
 

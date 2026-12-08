@@ -119,6 +119,32 @@ fn bump() {
 }
 ```
 
+An initializer may run any code in the program. The compiler runs every such
+initializer while compiling, in the order the globals are declared, and the
+program starts from the values they left. Memory an initializer allocates
+becomes part of the program's image, so a global can hold a list, a table or
+a closure built by ordinary functions:
+
+```mettle
+fn build_list(n: int64) -> Node* { ... }
+
+var LIST: Node* = build_list(5);
+const PRIMES: int64[] = sieve(100);
+const LIMIT: int64 = PRIMES.length * 2;
+var THIRD: int32* = &table[2];
+```
+
+A computed numeric `const` is a constant like any other, so `LIMIT` can size
+an array. An initializer gives its own global a value and nothing else: one
+that writes another global, or calls something outside the program, is an
+error that names what it did:
+
+```text
+error[E0003]: the initializer of global 'A' could not be computed while
+compiling: it writes 'counter'; an initializer gives its own global a value
+and changes nothing else
+```
+
 ## Structs
 
 Fields are separated by semicolons:
@@ -148,8 +174,8 @@ fn make(width: int32, height: int32) -> Point {
 }
 ```
 
-A `const` and a module-scope `var` are the exception: both are laid out before
-any code runs, so every element of theirs has to be known while compiling.
+The same holds in a `const` or a module-scope `var`, where the elements are
+computed while compiling ([Globals](#globals)).
 
 ## Gathered parameters
 
