@@ -78,6 +78,16 @@ int type_checker_check_match_statement(TypeChecker *checker,
           free(covered);
           return 0;
         }
+        size_t carried = payload->variant_values ? payload->variant_values : 1;
+        size_t bound = arm->binding_count;
+        if (bound != 0 && bound != carried) {
+          type_checker_set_error_at_location(
+              checker, statement->location,
+              "Variant '%s' carries %zu value%s, and this pattern binds %zu",
+              arm->variant_name, carried, carried == 1 ? "" : "s", bound);
+          free(covered);
+          return 0;
+        }
         if (!symbol_table_enter_scope(checker->symbol_table, SCOPE_BLOCK)) {
           type_checker_set_error_at_location(
               checker, statement->location,

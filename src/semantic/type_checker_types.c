@@ -1,5 +1,6 @@
 #include "type_checker_internal.h"
 #include "codegen/target.h"
+#include "monomorphize.h"
 #include "string_intern.h"
 
 Type *type_checker_closure_env_sentinel(void) {
@@ -865,7 +866,9 @@ Type *type_checker_parse_pointer_type(TypeChecker *checker,
   memcpy(base_name, name, plain_len);
   base_name[plain_len] = '\0';
 
+  checker->pointee_depth++;
   Type *base_type = type_checker_get_type_by_name(checker, base_name);
+  checker->pointee_depth--;
   free(base_name);
   if (!base_type) {
     free(qualifiers);
@@ -1602,7 +1605,9 @@ static int type_checker_parse_slice(TypeChecker *checker, const char *name, Type
     }
     memcpy(element_name, name, length - 4);
     element_name[length - 4] = '\0';
+    checker->pointee_depth++;
     element = type_checker_get_type_by_name(checker, element_name);
+    checker->pointee_depth--;
     free(element_name);
     *out = element ? type_checker_slice_of(checker, element) : NULL;
     return 1;
@@ -1632,7 +1637,9 @@ static int type_checker_parse_slice(TypeChecker *checker, const char *name, Type
         return 1;
       }
     }
+    checker->pointee_depth++;
     element = type_checker_get_type_by_name(checker, element_name);
+    checker->pointee_depth--;
     free(element_name);
     slice = element ? type_checker_device_slice_of(checker, element, space,
                                                    align, qualifiers)
@@ -1785,6 +1792,10 @@ Type *type_checker_get_type_by_name(TypeChecker *checker, const char *name) {
   Symbol *struct_symbol = symbol_table_lookup(checker->symbol_table, name);
   if (struct_symbol && (struct_symbol->kind == SYMBOL_STRUCT ||
                         struct_symbol->kind == SYMBOL_ENUM)) {
+    if (struct_symbol->type && struct_symbol->type->layout_state == 1 &&
+        checker->pointee_depth == 0) {
+      type_checker_lay_out_now(checker, struct_symbol->type);
+    }
     return struct_symbol->type;
   }
 
@@ -1807,6 +1818,17 @@ Type *type_checker_get_type_by_name(TypeChecker *checker, const char *name) {
         if (!result) {
           result =
               type_checker_instantiate_generic_enum(checker, base_name, arg_str);
+        }
+        if (!result) {
+          char *instance = mono_instance_type_name(name);
+          Symbol *instance_symbol =
+              instance && strcmp(instance, name) != 0
+                  ? symbol_table_lookup(checker->symbol_table, instance)
+                  : NULL;
+          if (instance_symbol && instance_symbol->kind == SYMBOL_STRUCT) {
+            result = instance_symbol->type;
+          }
+          free(instance);
         }
         free(arg_str);
         free(base_name);

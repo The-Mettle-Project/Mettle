@@ -1,0 +1,137 @@
+var drops: int32 = 0;
+
+struct Res {
+  id: int32;
+  method drop() {
+    if (this.id > 0) { drops = drops + this.id; }
+  }
+}
+
+enum Shape {
+  Circle(float64),
+  Pair(int32, int32),
+  Labeled(string, int64, float64),
+  Empty
+}
+
+enum Either<A, B> { Both(A, B), Left(A), Neither }
+
+enum List<T> { Cons(T, List<T>*), Nil }
+
+struct Branch { weight: int64; rest: Tree*; }
+
+enum Tree { Leaf(int64), Node(Branch, int32) }
+
+enum Msg { Two(Res, Res), Tagged(Res, int32), Quit }
+
+enum Box<T> { Ptr(T*), Held(Pair2<T>), Gone }
+
+struct Pair2<T> { a: T; b: T; }
+
+@noinline fn area(s: Shape) -> float64 {
+  return match (s) {
+    case Circle(r): 3.0 * r * r,
+    case Pair(a, b): (float64)(a * b),
+    case Labeled(_, n, f): (float64)n * f,
+    case Empty: 0.0,
+  };
+}
+
+@noinline fn pair(a: int32, b: int32) -> Shape { return Pair(a, b); }
+
+@noinline fn sum(l: List<int64>*) -> int64 {
+  var total: int64 = 0;
+  var at = l;
+  while (true) {
+    match (*at) {
+      case Cons(v, next): { total = total + v; at = next; }
+      case Nil: { return total; }
+    }
+  }
+  return total;
+}
+
+@noinline fn either(e: Either<int32, float64>) -> float64 {
+  return match (e) {
+    case Both(a, b): (float64)a + b,
+    case Left(a): (float64)a,
+    case Neither: -1.0,
+  };
+}
+
+@noinline fn weigh(t: Tree*) -> int64 {
+  match (*t) {
+    case Leaf(w): { return w; }
+    case Node(b, extra): { return b.weight + (int64)extra + weigh(b.rest); }
+  }
+  return 0;
+}
+
+@noinline fn take(r: Res) -> int32 { return r.id; }
+
+fn main() -> int32 {
+  var shapes: Shape[4] = [Circle(1.0), Pair(3, 4), Labeled("x", 2, 2.5), Empty];
+  if (area(shapes[0]) != 3.0) { return 1; }
+  if (area(shapes[1]) != 12.0) { return 2; }
+  if (area(shapes[2]) != 5.0) { return 3; }
+  if (area(shapes[3]) != 0.0) { return 4; }
+  match (shapes[2]) {
+    case Labeled(name, n, f): {
+      if (name != "x" || n != 2 || f != 2.5) { return 5; }
+    }
+    default: { return 6; }
+  }
+  var q = Shape.Pair(7, 8);
+  match (q) {
+    case Pair(x, y): { if (x != 7 || y != 8) { return 7; } }
+    default: { return 8; }
+  }
+  match (pair(-5, 9)) {
+    case Pair(x, y): { if (x != -5 || y != 9) { return 9; } }
+    default: { return 10; }
+  }
+
+  var nil: List<int64> = Nil;
+  var c: List<int64> = Cons(3, &nil);
+  var b: List<int64> = Cons(4, &c);
+  var a: List<int64> = Cons(5, &b);
+  if (sum(&a) != 12) { return 11; }
+
+  if (either(Both(2, 0.5)) != 2.5) { return 12; }
+  if (either(Left(7)) != 7.0) { return 13; }
+  if (either(Neither) != -1.0) { return 14; }
+
+  var leaf: Tree = Leaf(10);
+  var node: Tree = Node({ weight: 5, rest: &leaf }, 2);
+  if (weigh(&node) != 17) { return 15; }
+
+  var x: int32 = 41;
+  var p: Box<int32> = Ptr(&x);
+  match (p) {
+    case Ptr(at): { if (*at != 41) { return 16; } }
+    default: { return 17; }
+  }
+  var h: Box<int32> = Held({ a: 3, b: 4 });
+  match (h) {
+    case Held(two): { if (two.a + two.b != 7) { return 18; } }
+    default: { return 19; }
+  }
+
+  {
+    var m: Msg = Two({ id: 1 }, { id: 2 });
+    match (m) {
+      case Two(r1, r2): { if (take(r1) != 1 || r2.id != 2) { return 20; } }
+      default: { return 21; }
+    }
+  }
+  if (drops != 3) { return 22; }
+  {
+    var t: Msg = Tagged({ id: 5 }, 9);
+    match (t) {
+      case Tagged(_, n): { if (n != 9) { return 23; } }
+      default: { return 24; }
+    }
+  }
+  if (drops != 8) { return 25; }
+  return 0;
+}

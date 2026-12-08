@@ -298,6 +298,9 @@ static ASTNode *ast_clone_struct_declaration(ASTNode *clone, const ASTNode *node
   dst->meta_layout = src->meta_layout;
   dst->meta_ref_hint = src->meta_ref_hint;
   dst->drop_function = ast_intern_string(src->drop_function);
+  dst->variant_values = src->variant_values;
+  dst->variant_enum = ast_intern_string(src->variant_enum);
+  dst->variant_name = ast_intern_string(src->variant_name);
   dst->name = ast_intern_string(src->name);
   dst->field_count = src->field_count;
   dst->method_count = src->method_count;
@@ -1252,6 +1255,7 @@ static ASTNode *ast_clone_match_statement(ASTNode *clone, const ASTNode *node) {
       dst->arms[i].binding_name =
           ast_intern_string(src->arms[i].binding_name);
       dst->arms[i].is_default = src->arms[i].is_default;
+      dst->arms[i].binding_count = src->arms[i].binding_count;
       dst->arms[i].body =
           src->arms[i].body ? ast_clone_node(src->arms[i].body) : NULL;
       if (dst->arms[i].body) {
@@ -2211,6 +2215,9 @@ ASTNode *ast_create_struct_declaration(const char *name, char **field_names,
   struct_decl->meta_layout = NULL;
   struct_decl->meta_ref_hint = 0;
   struct_decl->drop_function = NULL;
+  struct_decl->variant_values = 0;
+  struct_decl->variant_enum = NULL;
+  struct_decl->variant_name = NULL;
 
   if (field_count > 0) {
     struct_decl->field_names = malloc(field_count * sizeof(char *));
@@ -2344,6 +2351,7 @@ ASTNode *ast_create_match_statement(ASTNode *expression, MatchArm *arms,
       match->arms[i].binding_name = ast_intern_string(arms[i].binding_name);
       match->arms[i].body = arms[i].body;
       match->arms[i].is_default = arms[i].is_default;
+      match->arms[i].binding_count = arms[i].binding_count;
       if (arms[i].body)
         ast_add_child(node, arms[i].body);
     }

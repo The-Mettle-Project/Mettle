@@ -61,6 +61,8 @@ typedef struct {
   size_t generic_method_rewrites;
   size_t unknown_receivers;
   size_t bindings_stated;
+  const char **enum_uses;
+  size_t enum_use_count;
 } MonoContext;
 
 static char *substitute_type_string(const char *type_str, char **param_names,
@@ -808,6 +810,79 @@ static int parse_generic_type_name(const char *type_str, char **out_base,
 }
 
 static void record_generic_type_use(MonoContext *ctx, const char *type_name,
+                                    SourceLocation location);
+
+static char *mono_substitute_written(const char *text, char **params,
+                                     char **args, size_t count);
+
+static void mono_record_enum_payload_uses(MonoContext *ctx, const char *base,
+                                          char **args, size_t arg_count,
+                                          SourceLocation location) {
+  const EnumDeclaration *found = NULL;
+  const char *key = NULL;
+  char *joined = NULL;
+  size_t length = strlen(base) + 3;
+  const char **grown = NULL;
+  if (!ctx->module) {
+    return;
+  }
+  for (size_t i = 0; i < ctx->module->declaration_count && !found; i++) {
+    const ASTNode *decl = ctx->module->declarations[i];
+    const EnumDeclaration *ed =
+        decl && decl->type == AST_ENUM_DECLARATION
+            ? (const EnumDeclaration *)decl->data
+            : NULL;
+    if (ed && ed->name && ed->type_param_count == arg_count &&
+        strcmp(ed->name, base) == 0) {
+      found = ed;
+    }
+  }
+  if (!found) {
+    return;
+  }
+  for (size_t i = 0; i < arg_count; i++) {
+    length += strlen(args[i]) + 1;
+  }
+  joined = malloc(length);
+  if (!joined) {
+    return;
+  }
+  {
+    size_t used = (size_t)snprintf(joined, length, "%s<", base);
+    for (size_t i = 0; i < arg_count; i++) {
+      used += (size_t)snprintf(joined + used, length - used, "%s%s",
+                               i ? "," : "", args[i]);
+    }
+    snprintf(joined + used, length - used, ">");
+  }
+  key = string_intern(joined);
+  free(joined);
+  for (size_t i = 0; i < ctx->enum_use_count; i++) {
+    if (ctx->enum_uses[i] == key) {
+      return;
+    }
+  }
+  grown = realloc(ctx->enum_uses, (ctx->enum_use_count + 1) * sizeof(char *));
+  if (!grown) {
+    return;
+  }
+  ctx->enum_uses = grown;
+  ctx->enum_uses[ctx->enum_use_count++] = key;
+  for (size_t v = 0; v < found->variant_count; v++) {
+    char *payload = NULL;
+    if (!found->variants[v].payload_type) {
+      continue;
+    }
+    payload = mono_substitute_written(found->variants[v].payload_type,
+                                      found->type_params, args, arg_count);
+    if (payload) {
+      record_generic_type_use(ctx, payload, location);
+      free(payload);
+    }
+  }
+}
+
+static void record_generic_type_use(MonoContext *ctx, const char *type_name,
                                     SourceLocation location) {
   char *base = NULL;
   char **args = NULL;
@@ -826,6 +901,7 @@ static void record_generic_type_use(MonoContext *ctx, const char *type_name,
   }
 
   mono_add_instantiation(ctx, base, args, arg_count, location);
+  mono_record_enum_payload_uses(ctx, base, args, arg_count, location);
   free(base);
   free_string_array(args, arg_count);
 }
@@ -1721,6 +1797,19 @@ static void rewrite_generic_type_name_in_place(char **slot,
 }
 
 static void rewrite_generic_references(ASTNode *node, MonoContext *ctx);
+
+char *mono_instance_type_name(const char *written) {
+  char *slot = written ? strdup(written) : NULL;
+  if (slot) {
+    rewrite_generic_type_name_in_place(&slot, NULL, NULL, 0, NULL);
+  }
+  return slot;
+}
+
+char *mono_substitute_type_params(const char *text, char **params,
+                                  char **args, size_t count) {
+  return text ? mono_substitute_written(text, params, args, count) : NULL;
+}
 
 static void rewrite_function_references(ASTNode *node, MonoContext *ctx) {
   FunctionDeclaration *fd = (FunctionDeclaration *)node->data;
@@ -6720,6 +6809,7 @@ cleanup:
     free(ctx.instances[i].type_args);
   }
   free(ctx.instances);
+  free(ctx.enum_uses);
 
   return success && !ctx.had_error;
 }

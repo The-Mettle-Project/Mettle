@@ -119,6 +119,10 @@ typedef struct Type {
   const struct TypeMetaLayout *meta_layout;
   int columnar_hint;
   int is_element_ref;
+  size_t variant_values;
+  const char *variant_enum;
+  const char *variant_name;
+  unsigned char layout_state;
 
   char **tagged_variant_names;
   int *tagged_variant_tags;

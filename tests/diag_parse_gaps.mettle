@@ -17,10 +17,4 @@ fn four() -> int32 {
   5 = a;
   return a;
 }
-fn five(s: Shape) -> int32 {
-  match (s) {
-    case Circle(r, q): return 1;
-    case Empty: return 0;
-  }
-}
 fun main() -> int32 { return 0; }

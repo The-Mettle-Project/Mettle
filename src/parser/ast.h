@@ -253,6 +253,9 @@ typedef struct {
   struct TypeMetaLayout *meta_layout;
   int meta_ref_hint;
   char *drop_function;
+  size_t variant_values;
+  char *variant_enum;
+  char *variant_name;
 } StructDeclaration;
 
 typedef struct {
@@ -291,6 +294,7 @@ typedef struct {
   char *binding_name;
   ASTNode *body;
   int is_default;
+  size_t binding_count;
 } MatchArm;
 
 typedef struct {

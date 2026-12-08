@@ -36,8 +36,9 @@ typedef struct {
   size_t pending_composed_count;
   int expression_depth;
   int type_depth;
-  ASTNode *extra_declarations[64];
+  ASTNode **extra_declarations;
   size_t extra_declaration_count;
+  size_t extra_declaration_capacity;
   int next_value_scope;
   const char **active_labels;
   size_t active_label_count;

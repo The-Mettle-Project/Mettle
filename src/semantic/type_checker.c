@@ -239,6 +239,8 @@ void type_checker_destroy(TypeChecker *checker) {
     type_destroy(checker->builtin_sequence);
     free(checker->type_table);
     free(checker->struct_placeholders);
+    free(checker->struct_placeholder_decls);
+    type_checker_lazy_enums_destroy(checker);
     type_checker_expansions_destroy(checker->expansions);
     free(checker->comptime_bindings);
     type_checker_sequences_destroy(checker->sequences);
@@ -639,11 +641,42 @@ static int type_checker_report_type_cycles(TypeChecker *checker,
           !type_decl_holds_by_value(prog->declarations[j], self)) {
         continue;
       }
-      type_checker_set_error_at_location(
-          checker, prog->declarations[i]->location,
-          "'%s' and '%s' each store a value of the other, so neither has "
-          "a size. Hold one of them by pointer: '%s*'",
-          self, other, other);
+      {
+        const ASTNode *values = NULL;
+        const char *owner = NULL;
+        if (prog->declarations[j]->type == AST_STRUCT_DECLARATION &&
+            ((const StructDeclaration *)prog->declarations[j]->data)
+                ->variant_enum &&
+            strcmp(((const StructDeclaration *)prog->declarations[j]->data)
+                       ->variant_enum,
+                   self) == 0) {
+          values = prog->declarations[j];
+          owner = self;
+        } else if (prog->declarations[i]->type == AST_STRUCT_DECLARATION &&
+                   ((const StructDeclaration *)prog->declarations[i]->data)
+                       ->variant_enum &&
+                   strcmp(((const StructDeclaration *)prog->declarations[i]
+                               ->data)
+                              ->variant_enum,
+                          other) == 0) {
+          values = prog->declarations[i];
+          owner = other;
+        }
+        if (values) {
+          type_checker_set_error_at_location(
+              checker, prog->declarations[i]->location,
+              "'%s' stores a value of itself in variant '%s', so it has no "
+              "size. Hold it by pointer: '%s*'",
+              owner, ((const StructDeclaration *)values->data)->variant_name,
+              owner);
+        } else {
+          type_checker_set_error_at_location(
+              checker, prog->declarations[i]->location,
+              "'%s' and '%s' each store a value of the other, so neither has "
+              "a size. Hold one of them by pointer: '%s*'",
+              self, other, other);
+        }
+      }
       ok = 0;
       pending[i] = 0;
       pending[j] = 0;
@@ -653,7 +686,8 @@ static int type_checker_report_type_cycles(TypeChecker *checker,
   }
   for (i = 0; i < prog->declaration_count; i++) {
     if (pending[i] &&
-        prog->declarations[i]->type == AST_STRUCT_DECLARATION) {
+        (prog->declarations[i]->type == AST_STRUCT_DECLARATION ||
+         prog->declarations[i]->type == AST_ENUM_DECLARATION)) {
       type_checker_declare_struct_placeholder(checker,
                                               prog->declarations[i]);
     }
@@ -700,12 +734,25 @@ static int type_checker_settle_one(TypeChecker *checker, ASTNode *decl) {
   return ok;
 }
 
+int type_checker_settle_declaration(TypeChecker *checker, ASTNode *decl) {
+  if (!checker || !decl || decl->type_registered) {
+    return 1;
+  }
+  return type_checker_settle_one(checker, decl);
+}
+
 static void type_checker_settle_types(TypeChecker *checker, Program *prog,
                                       char *pending, size_t *remaining,
                                       int by_value_only, int *ok) {
   while (*remaining > 0) {
     size_t settled = 0;
     for (size_t i = 0; i < prog->declaration_count; i++) {
+      if (pending[i] && prog->declarations[i]->type_registered) {
+        pending[i] = 0;
+        (*remaining)--;
+        settled++;
+        continue;
+      }
       if (!pending[i] || type_decl_waiting(prog, pending, i, by_value_only)) {
         continue;
       }
@@ -768,8 +815,9 @@ static int type_checker_register_types(TypeChecker *checker, Program *prog,
       continue;
     }
     decl = prog->declarations[i];
-    if (!decl || (decl->type != AST_STRUCT_DECLARATION &&
-                  decl->type != AST_ENUM_DECLARATION)) {
+    if (!decl || decl->type_registered ||
+        (decl->type != AST_STRUCT_DECLARATION &&
+         decl->type != AST_ENUM_DECLARATION)) {
       continue;
     }
     type_checker_enter_expansion_decl(checker, decl, &expansion);

@@ -2782,6 +2782,64 @@ Type *type_checker_infer_type(TypeChecker *checker, ASTNode *expression) {
   return type;
 }
 
+static int type_checker_gather_variant_values(ASTNode *expression,
+                                              CallExpression *call) {
+  size_t count = call->argument_count;
+  ASTNode **elements = malloc(count * sizeof(ASTNode *));
+  char **fields = malloc(count * sizeof(char *));
+  ASTNode **arguments = malloc(sizeof(ASTNode *));
+  ASTNode *literal = NULL;
+  size_t kept = 0;
+  if (!elements || !fields || !arguments) {
+    free(elements);
+    free(fields);
+    free(arguments);
+    return 0;
+  }
+  for (size_t i = 0; i < count; i++) {
+    char name[32];
+    snprintf(name, sizeof(name), "_%zu", i);
+    elements[i] = call->arguments[i];
+    fields[i] = (char *)string_intern(name);
+  }
+  literal = ast_create_aggregate_literal(1, elements, fields, count, NULL,
+                                         expression->location);
+  if (!literal) {
+    free(elements);
+    free(fields);
+    free(arguments);
+    return 0;
+  }
+  for (size_t c = 0; c < expression->child_count; c++) {
+    ASTNode *child = expression->children[c];
+    int is_value = 0;
+    for (size_t i = 0; i < count; i++) {
+      is_value |= child == elements[i];
+    }
+    if (child == elements[0]) {
+      expression->children[kept++] = literal;
+    } else if (!is_value) {
+      expression->children[kept++] = child;
+    }
+  }
+  expression->child_count = kept;
+  if (call->argument_names) {
+    for (size_t i = 0; i < count; i++) {
+      if (call->argument_names[i] &&
+          !string_is_interned(call->argument_names[i])) {
+        free(call->argument_names[i]);
+      }
+    }
+    free(call->argument_names);
+    call->argument_names = NULL;
+  }
+  free(call->arguments);
+  arguments[0] = literal;
+  call->arguments = arguments;
+  call->argument_count = 1;
+  return 1;
+}
+
 static Symbol *type_checker_retarget_constructor(TypeChecker *checker,
                                                  Symbol *ctor, Type *target,
                                                  const char *variant,
@@ -4318,6 +4376,24 @@ static Type *type_checker_infer_user_call(TypeChecker *checker,
     Type *enum_type = func_symbol->data.constructor.enum_type;
     Type *payload_type = func_symbol->data.constructor.payload_type;
     size_t expected_args = payload_type ? 1 : 0;
+
+    if (payload_type && payload_type->variant_values >= 2 &&
+        !(call->argument_count == 1 && call->arguments[0] &&
+          call->arguments[0]->type == AST_AGGREGATE_LITERAL)) {
+      if (call->argument_count != payload_type->variant_values) {
+        type_checker_set_error_at_location(
+            checker, expression->location,
+            "'%s' carries %zu values, and this call passes %zu",
+            call->function_name, payload_type->variant_values,
+            call->argument_count);
+        return NULL;
+      }
+      if (!type_checker_gather_variant_values(expression, call)) {
+        type_checker_set_error_at_location(checker, expression->location,
+                                           "Out of memory");
+        return NULL;
+      }
+    }
 
     if (call->argument_count != expected_args) {
       char error_msg[512];

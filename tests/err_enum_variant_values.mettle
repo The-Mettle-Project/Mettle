@@ -1,0 +1,12 @@
+enum Shape { Circle(float64), Pair(int32, int32), Empty }
+
+fn short() -> Shape { return Pair(1); }
+
+fn binds(s: Shape) -> int32 {
+  match (s) {
+    case Pair(a): { return 1; }
+    default: { return 0; }
+  }
+}
+
+fn main() -> int32 { return 0; }

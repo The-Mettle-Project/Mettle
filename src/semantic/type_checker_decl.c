@@ -1,5 +1,6 @@
 #include "type_checker_internal.h"
 #include "codegen/target.h"
+#include "monomorphize.h"
 
 static Type *type_checker_narrow_to_target_word(TypeChecker *checker,
                                                Type *type) {
@@ -197,9 +198,30 @@ static int type_checker_claim_struct_placeholder(TypeChecker *checker,
   }
   for (i = 0; i < checker->struct_placeholder_count; i++) {
     if (checker->struct_placeholders[i] == type) {
-      checker->struct_placeholders[i] =
-          checker->struct_placeholders[checker->struct_placeholder_count - 1];
+      size_t last = checker->struct_placeholder_count - 1;
+      checker->struct_placeholders[i] = checker->struct_placeholders[last];
+      checker->struct_placeholder_decls[i] =
+          checker->struct_placeholder_decls[last];
       checker->struct_placeholder_count--;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+ASTNode *type_checker_placeholder_declaration(TypeChecker *checker,
+                                              const Type *type) {
+  for (size_t i = 0; checker && i < checker->struct_placeholder_count; i++) {
+    if (checker->struct_placeholders[i] == type) {
+      return checker->struct_placeholder_decls[i];
+    }
+  }
+  return NULL;
+}
+
+static int type_checker_enum_is_tagged(const EnumDeclaration *decl) {
+  for (size_t i = 0; decl && i < decl->variant_count; i++) {
+    if (decl->variants[i].payload_type) {
       return 1;
     }
   }
@@ -208,37 +230,56 @@ static int type_checker_claim_struct_placeholder(TypeChecker *checker,
 
 int type_checker_declare_struct_placeholder(TypeChecker *checker,
                                             ASTNode *struct_decl) {
-  StructDeclaration *decl;
-  Type *struct_type;
-  Symbol *struct_symbol;
+  const char *name = NULL;
+  Type *placeholder_type;
+  Symbol *placeholder_symbol;
   Type **grown;
+  ASTNode **grown_decls;
 
-  if (!checker || !struct_decl ||
-      struct_decl->type != AST_STRUCT_DECLARATION) {
+  if (!checker || !struct_decl) {
     return 0;
   }
-  decl = (StructDeclaration *)struct_decl->data;
-  if (!decl || !decl->name || decl->type_param_count > 0) {
+  if (struct_decl->type == AST_STRUCT_DECLARATION) {
+    StructDeclaration *decl = (StructDeclaration *)struct_decl->data;
+    if (!decl || !decl->name || decl->type_param_count > 0) {
+      return 1;
+    }
+    name = decl->name;
+    placeholder_type = type_create(TYPE_STRUCT, name);
+    if (placeholder_type) {
+      placeholder_type->columnar_hint =
+          decl->meta_ref_hint ||
+          (decl->meta_layout && decl->meta_layout->region_count > 1);
+    }
+  } else if (struct_decl->type == AST_ENUM_DECLARATION) {
+    EnumDeclaration *decl = (EnumDeclaration *)struct_decl->data;
+    if (!decl || !decl->name || decl->type_param_count > 0 ||
+        !type_checker_enum_is_tagged(decl)) {
+      return 1;
+    }
+    name = decl->name;
+    placeholder_type = type_create(TYPE_TAGGED_ENUM, name);
+  } else {
     return 1;
   }
-  if (symbol_table_lookup_current_scope(checker->symbol_table, decl->name)) {
+  if (!placeholder_type) {
+    return 0;
+  }
+  if (symbol_table_lookup_current_scope(checker->symbol_table, name)) {
+    type_destroy(placeholder_type);
     return 1;
   }
-
-  struct_type = type_create(TYPE_STRUCT, decl->name);
-  if (!struct_type) {
+  placeholder_type->layout_state = 1;
+  placeholder_symbol = symbol_create(
+      name,
+      struct_decl->type == AST_STRUCT_DECLARATION ? SYMBOL_STRUCT : SYMBOL_ENUM,
+      placeholder_type);
+  if (!placeholder_symbol) {
+    type_destroy(placeholder_type);
     return 0;
   }
-  struct_type->columnar_hint =
-      decl->meta_ref_hint ||
-      (decl->meta_layout && decl->meta_layout->region_count > 1);
-  struct_symbol = symbol_create(decl->name, SYMBOL_STRUCT, struct_type);
-  if (!struct_symbol) {
-    type_destroy(struct_type);
-    return 0;
-  }
-  if (!symbol_table_declare(checker->symbol_table, struct_symbol)) {
-    symbol_destroy(struct_symbol);
+  if (!symbol_table_declare(checker->symbol_table, placeholder_symbol)) {
+    symbol_destroy(placeholder_symbol);
     return 0;
   }
 
@@ -252,10 +293,18 @@ int type_checker_declare_struct_placeholder(TypeChecker *checker,
       return 0;
     }
     checker->struct_placeholders = grown;
+    grown_decls = realloc(checker->struct_placeholder_decls,
+                          capacity * sizeof(ASTNode *));
+    if (!grown_decls) {
+      return 0;
+    }
+    checker->struct_placeholder_decls = grown_decls;
     checker->struct_placeholder_capacity = capacity;
   }
-  checker->struct_placeholders[checker->struct_placeholder_count++] =
-      struct_type;
+  checker->struct_placeholders[checker->struct_placeholder_count] =
+      placeholder_type;
+  checker->struct_placeholder_decls[checker->struct_placeholder_count++] =
+      struct_decl;
   return 1;
 }
 
@@ -276,8 +325,34 @@ static int type_checker_struct_fields_are_distinct(
   return 1;
 }
 
+static int type_checker_lay_out_struct(TypeChecker *checker,
+                                       ASTNode *struct_decl);
+
+static int type_checker_holds_variant_of(const Type *values, const Type *te);
+
 int type_checker_process_struct_declaration(TypeChecker *checker,
                                             ASTNode *struct_decl) {
+  int ok;
+  int saved_pointee_depth;
+  SourceLocation saved_location;
+  if (!checker || !struct_decl) {
+    return 0;
+  }
+  saved_pointee_depth = checker->pointee_depth;
+  saved_location = checker->layout_location;
+  checker->pointee_depth = 0;
+  checker->layout_location = struct_decl->location;
+  checker->layouts_in_progress++;
+  ok = type_checker_lay_out_struct(checker, struct_decl);
+  checker->layouts_in_progress--;
+  checker->pointee_depth = saved_pointee_depth;
+  type_checker_drain_layouts(checker);
+  checker->layout_location = saved_location;
+  return ok;
+}
+
+static int type_checker_lay_out_struct(TypeChecker *checker,
+                                       ASTNode *struct_decl) {
   if (!checker || !struct_decl || struct_decl->type != AST_STRUCT_DECLARATION) {
     return 0;
   }
@@ -326,6 +401,10 @@ int type_checker_process_struct_declaration(TypeChecker *checker,
       return 0;
     }
   }
+  struct_type->layout_state = 2;
+  struct_type->variant_values = decl->variant_values;
+  struct_type->variant_enum = decl->variant_enum;
+  struct_type->variant_name = decl->variant_name;
 
   if (!type_checker_struct_fields_are_distinct(checker, struct_decl, decl)) {
     return 0;
@@ -337,8 +416,18 @@ int type_checker_process_struct_declaration(TypeChecker *checker,
   }
 
   for (size_t i = 0; i < decl->field_count; i++) {
+    int errors_before =
+        checker->error_reporter
+            ? error_reporter_get_error_count(checker->error_reporter)
+            : 0;
     field_types[i] =
         type_checker_get_type_by_name(checker, decl->field_types[i]);
+    if (!field_types[i] && checker->error_reporter &&
+        error_reporter_get_error_count(checker->error_reporter) >
+            errors_before) {
+      free(field_types);
+      return 0;
+    }
     if (!field_types[i]) {
       char error_msg[512];
       snprintf(error_msg, sizeof(error_msg),
@@ -367,6 +456,27 @@ int type_checker_process_struct_declaration(TypeChecker *checker,
                decl->name, decl->field_names[i], decl->name);
       type_checker_set_error_at_location(checker, struct_decl->location,
                                          error_msg);
+      free(field_types);
+      return 0;
+    }
+    if (field_base && field_base->layout_state == 2 &&
+        type_checker_holds_variant_of(struct_type, field_base)) {
+      type_checker_set_error_at_location(
+          checker, struct_decl->location,
+          "'%s' stores a value of itself in variant '%s', so it has no size. "
+          "Hold it by pointer: '%s*'",
+          type_written_name(field_base->name), decl->variant_name,
+          type_written_name(field_base->name));
+      free(field_types);
+      return 0;
+    }
+    if (field_base && field_base->layout_state == 2) {
+      type_checker_set_error_at_location(
+          checker, struct_decl->location,
+          "'%s' and '%s' each store a value of the other, so neither has a "
+          "size. Hold one of them by pointer: '%s*'",
+          type_written_name(decl->name), type_written_name(field_base->name),
+          type_written_name(field_base->name));
       free(field_types);
       return 0;
     }
@@ -409,6 +519,7 @@ int type_checker_process_struct_declaration(TypeChecker *checker,
     return 0;
   }
   free(field_types);
+  struct_type->layout_state = 0;
   type_checker_intern_type(checker, struct_type);
   type_checker_set_qualified_name(checker, struct_type,
                                   struct_decl->location.filename);
@@ -429,34 +540,72 @@ static int type_checker_payload_is_self_pointer(const char *payload_type,
          strncmp(payload_type, type_name, base_length) == 0;
 }
 
-Type *type_checker_build_tagged_enum_type(TypeChecker *checker,
-                                                  const char *type_name,
-                                                  EnumDeclaration *enum_decl) {
-  if (!checker || !type_name || !enum_decl)
-    return NULL;
+static int type_checker_holds_variant_of(const Type *values, const Type *te) {
+  return values && te && values->variant_enum &&
+         ((te->name && strcmp(values->variant_enum, te->name) == 0) ||
+          (te->generic_template_name &&
+           strcmp(values->variant_enum, te->generic_template_name) == 0));
+}
 
+static int type_checker_fill_tagged_enum_type(TypeChecker *checker, Type *te,
+                                              EnumDeclaration *enum_decl) {
+  const char *type_name = te->name;
+  size_t count = enum_decl->variant_count;
   size_t max_payload_size = 0;
   size_t max_payload_align = 1;
-  for (size_t i = 0; i < enum_decl->variant_count; i++) {
+  int ok = 1;
+  Type **payloads = calloc(count ? count : 1, sizeof(Type *));
+  if (!payloads) {
+    return 0;
+  }
+  int saved_pointee_depth = checker->pointee_depth;
+  checker->pointee_depth = 0;
+  te->layout_state = 2;
+  checker->layouts_in_progress++;
+  for (size_t i = 0; i < count && ok; i++) {
     const char *pt = enum_decl->variants[i].payload_type;
+    const Type *base = NULL;
+    Type *payload_ty = NULL;
     if (!pt)
       continue;
-    Type *payload_ty = type_checker_get_type_by_name(checker, pt);
+    payload_ty = type_checker_get_type_by_name(checker, pt);
+    if (!payload_ty && type_checker_payload_is_self_pointer(pt, type_name)) {
+      payload_ty = type_checker_pointer_to(checker, te);
+    }
     if (!payload_ty) {
-      if (type_checker_payload_is_self_pointer(pt, type_name)) {
-        size_t pointer_bytes = mtlc_target_pointer_bytes();
-        if (pointer_bytes > max_payload_size)
-          max_payload_size = pointer_bytes;
-        if (pointer_bytes > max_payload_align)
-          max_payload_align = pointer_bytes;
-      }
       continue;
     }
+    base = payload_ty;
+    while (base && base->kind == TYPE_ARRAY) {
+      base = base->base_type;
+    }
+    if (base == te ||
+        (base && base->layout_state == 2 &&
+         type_checker_holds_variant_of(base, te))) {
+      type_checker_set_error_at_location(
+          checker, checker->layout_location,
+          "'%s' stores a value of itself in variant '%s', so it has no size. "
+          "Hold it by pointer: '%s*'",
+          type_written_name(type_name), enum_decl->variants[i].name,
+          type_written_name(type_name));
+      ok = 0;
+    } else if (base && base->layout_state == 2) {
+      type_checker_set_error_at_location(
+          checker, checker->layout_location,
+          "'%s' and '%s' each store a value of the other through variant "
+          "'%s', so neither has a size. Hold one of them by pointer: '%s*'",
+          type_written_name(type_name), type_written_name(base->name),
+          enum_decl->variants[i].name, type_written_name(base->name));
+      ok = 0;
+    }
+    payloads[i] = payload_ty;
     if (payload_ty->size > max_payload_size)
       max_payload_size = payload_ty->size;
     if (payload_ty->alignment > max_payload_align)
       max_payload_align = payload_ty->alignment;
   }
+  checker->layouts_in_progress--;
+  checker->pointee_depth = saved_pointee_depth;
 
   size_t data_align = max_payload_align < 4 ? 4 : max_payload_align;
   size_t data_offset = (4 + data_align - 1) & ~(data_align - 1);
@@ -465,42 +614,44 @@ Type *type_checker_build_tagged_enum_type(TypeChecker *checker,
   total_size = (total_size + data_align - 1) & ~(data_align - 1);
   if (total_size < 8) total_size = 8;
 
-  Type *te = type_create(TYPE_TAGGED_ENUM, type_name);
-  if (!te)
-    return NULL;
-
-  te->size = total_size;
-  te->alignment = data_align;
-  te->tagged_variant_count = enum_decl->variant_count;
-  te->tagged_data_offset = data_offset;
-  te->tagged_data_size = max_payload_size;
-
-  te->tagged_variant_names =
-      malloc(enum_decl->variant_count * sizeof(char *));
-  te->tagged_variant_tags =
-      malloc(enum_decl->variant_count * sizeof(int));
-  te->tagged_variant_payloads =
-      malloc(enum_decl->variant_count * sizeof(Type *));
-
-  if (!te->tagged_variant_names || !te->tagged_variant_tags ||
-      !te->tagged_variant_payloads) {
-    type_destroy(te);
-    return NULL;
+  if (ok) {
+    te->size = total_size;
+    te->alignment = data_align;
+    te->tagged_variant_count = count;
+    te->tagged_data_offset = data_offset;
+    te->tagged_data_size = max_payload_size;
+    te->tagged_variant_names = malloc((count ? count : 1) * sizeof(char *));
+    te->tagged_variant_tags = malloc((count ? count : 1) * sizeof(int));
+    te->tagged_variant_payloads = malloc((count ? count : 1) * sizeof(Type *));
+    ok = te->tagged_variant_names && te->tagged_variant_tags &&
+         te->tagged_variant_payloads;
   }
-
-  for (size_t i = 0; i < enum_decl->variant_count; i++) {
+  for (size_t i = 0; ok && i < count; i++) {
     te->tagged_variant_names[i] =
         (char *)string_intern(enum_decl->variants[i].name);
     te->tagged_variant_tags[i] = (int)i;
-    const char *pt = enum_decl->variants[i].payload_type;
-    te->tagged_variant_payloads[i] =
-        pt ? type_checker_get_type_by_name(checker, pt) : NULL;
-    if (pt && !te->tagged_variant_payloads[i] &&
-        type_checker_payload_is_self_pointer(pt, type_name)) {
-      te->tagged_variant_payloads[i] = type_checker_pointer_to(checker, te);
-    }
+    te->tagged_variant_payloads[i] = payloads[i];
   }
+  if (ok) {
+    te->layout_state = 0;
+  }
+  free(payloads);
+  type_checker_drain_layouts(checker);
+  return ok;
+}
 
+Type *type_checker_build_tagged_enum_type(TypeChecker *checker,
+                                          const char *type_name,
+                                          EnumDeclaration *enum_decl) {
+  if (!checker || !type_name || !enum_decl)
+    return NULL;
+  Type *te = type_create(TYPE_TAGGED_ENUM, type_name);
+  if (!te)
+    return NULL;
+  if (!type_checker_fill_tagged_enum_type(checker, te, enum_decl)) {
+    type_destroy(te);
+    return NULL;
+  }
   type_checker_intern_type(checker, te);
   return te;
 }
@@ -508,9 +659,27 @@ Type *type_checker_build_tagged_enum_type(TypeChecker *checker,
 int type_checker_process_tagged_enum(TypeChecker *checker,
                                             ASTNode *enum_decl_node) {
   EnumDeclaration *enum_decl = (EnumDeclaration *)enum_decl_node->data;
+  Symbol *existing =
+      symbol_table_lookup_current_scope(checker->symbol_table, enum_decl->name);
+  SourceLocation saved_location = checker->layout_location;
+  Type *te = NULL;
+  int declared = 0;
 
-  Type *te =
-      type_checker_build_tagged_enum_type(checker, enum_decl->name, enum_decl);
+  checker->layout_location = enum_decl_node->location;
+  if (existing && existing->kind == SYMBOL_ENUM &&
+      type_checker_claim_struct_placeholder(checker, existing->type)) {
+    te = existing->type;
+    declared = 1;
+    if (!type_checker_fill_tagged_enum_type(checker, te, enum_decl)) {
+      checker->layout_location = saved_location;
+      return 0;
+    }
+    type_checker_intern_type(checker, te);
+  } else {
+    te = type_checker_build_tagged_enum_type(checker, enum_decl->name,
+                                             enum_decl);
+  }
+  checker->layout_location = saved_location;
   type_checker_set_qualified_name(checker, te,
                                   enum_decl_node->location.filename);
   if (te && enum_decl->type_param_count == 0) {
@@ -533,15 +702,16 @@ int type_checker_process_tagged_enum(TypeChecker *checker,
     return 0;
   }
 
-  Symbol *enum_sym =
-      symbol_create(enum_decl->name, SYMBOL_ENUM, te);
-  if (!enum_sym) {
-    type_destroy(te);
-    return 0;
-  }
-  if (!symbol_table_declare(checker->symbol_table, enum_sym)) {
-    symbol_destroy(enum_sym);
-    return 0;
+  if (!declared) {
+    Symbol *enum_sym = symbol_create(enum_decl->name, SYMBOL_ENUM, te);
+    if (!enum_sym) {
+      type_destroy(te);
+      return 0;
+    }
+    if (!symbol_table_declare(checker->symbol_table, enum_sym)) {
+      symbol_destroy(enum_sym);
+      return 0;
+    }
   }
 
   for (size_t i = 0; i < enum_decl->variant_count; i++) {
@@ -751,14 +921,8 @@ Type *type_checker_instantiate_generic_enum(TypeChecker *checker,
   for (size_t i = 0; i < tmpl->variant_count; i++) {
     concrete_variants[i].name = tmpl->variants[i].name;
     concrete_variants[i].value = NULL;
-    const char *orig_pt = tmpl->variants[i].payload_type;
-    concrete_variants[i].payload_type = (char *)orig_pt;
-    for (size_t k = 0; orig_pt && k < arg_count; k++) {
-      if (strcmp(orig_pt, tmpl->type_params[k]) == 0) {
-        concrete_variants[i].payload_type = args[k];
-        break;
-      }
-    }
+    concrete_variants[i].payload_type = mono_substitute_type_params(
+        tmpl->variants[i].payload_type, tmpl->type_params, args, arg_count);
   }
 
   EnumDeclaration concrete_decl;
@@ -769,34 +933,133 @@ Type *type_checker_instantiate_generic_enum(TypeChecker *checker,
   concrete_decl.type_params = NULL;
   concrete_decl.type_param_count = 0;
 
-  Type *te =
-      type_checker_build_tagged_enum_type(checker, mangled, &concrete_decl);
-  free(concrete_variants);
+  Type *te = type_create(TYPE_TAGGED_ENUM, mangled);
+  Symbol *enum_sym = te ? symbol_create(mangled, SYMBOL_ENUM, te) : NULL;
+  TypeCheckerLazyEnum *grown = NULL;
+  if (te) {
+    te->generic_template_name = (char *)string_intern(generic_name);
+  }
   for (size_t i = 0; i < arg_count; i++) free(args[i]);
   free(args);
-
-  if (!te) {
-    free(mangled);
+  free(mangled);
+  if (!enum_sym || (checker->lazy_enum_count == checker->lazy_enum_capacity &&
+                    !(grown = realloc(checker->lazy_enums,
+                                      (checker->lazy_enum_capacity
+                                           ? checker->lazy_enum_capacity * 2
+                                           : 8) *
+                                          sizeof(TypeCheckerLazyEnum))))) {
+    for (size_t i = 0; i < tmpl->variant_count; i++) {
+      free(concrete_variants[i].payload_type);
+    }
+    free(concrete_variants);
+    symbol_destroy(enum_sym);
+    if (te && !enum_sym) {
+      type_destroy(te);
+    }
     return NULL;
   }
-
-  Symbol *enum_sym = symbol_create(mangled, SYMBOL_ENUM, te);
-  free(mangled);
-  if (!enum_sym) {
-    type_destroy(te);
-    return NULL;
+  if (grown) {
+    checker->lazy_enums = grown;
+    checker->lazy_enum_capacity =
+        checker->lazy_enum_capacity ? checker->lazy_enum_capacity * 2 : 8;
   }
   symbol_table_insert(checker->symbol_table, enum_sym);
+  te->layout_state = 1;
+  type_checker_intern_type(checker, te);
+  concrete_decl.name = te->name;
+  checker->lazy_enums[checker->lazy_enum_count].te = te;
+  checker->lazy_enums[checker->lazy_enum_count].decl = concrete_decl;
+  checker->lazy_enum_count++;
 
-  for (size_t i = 0; i < tmpl->variant_count; i++) {
-    if (!type_checker_register_variant_constructor(
-            checker, te, te->name, tmpl->variants[i].name, i, 1)) {
-      type_destroy(te);
+  if (checker->pointee_depth == 0 || checker->layouts_in_progress == 0) {
+    type_checker_lay_out_now(checker, te);
+    if (te->layout_state != 0) {
       return NULL;
     }
   }
-
   return te;
+}
+
+static size_t type_checker_find_lazy_enum(TypeChecker *checker,
+                                          const Type *type) {
+  for (size_t i = 0; i < checker->lazy_enum_count; i++) {
+    if (checker->lazy_enums[i].te == type) {
+      return i;
+    }
+  }
+  return (size_t)-1;
+}
+
+static void type_checker_free_lazy_enum(TypeCheckerLazyEnum *lazy) {
+  for (size_t i = 0; i < lazy->decl.variant_count; i++) {
+    free(lazy->decl.variants[i].payload_type);
+  }
+  free(lazy->decl.variants);
+}
+
+static int type_checker_fill_lazy_enum(TypeChecker *checker, size_t index) {
+  TypeCheckerLazyEnum lazy = checker->lazy_enums[index];
+  int ok;
+  checker->lazy_enums[index] = checker->lazy_enums[--checker->lazy_enum_count];
+  ok = type_checker_fill_tagged_enum_type(checker, lazy.te, &lazy.decl);
+  for (size_t i = 0; ok && i < lazy.decl.variant_count; i++) {
+    if (lazy.decl.variants[i].payload_type &&
+        !lazy.te->tagged_variant_payloads[i]) {
+      type_checker_set_error_at_location(
+          checker, checker->layout_location,
+          "Variant '%s' of '%s' carries a payload of unknown type '%s'",
+          lazy.decl.variants[i].name, type_written_name(lazy.te->name),
+          lazy.decl.variants[i].payload_type);
+      lazy.te->layout_state = 2;
+      ok = 0;
+    }
+  }
+  for (size_t i = 0; ok && i < lazy.decl.variant_count; i++) {
+    ok = type_checker_register_variant_constructor(
+        checker, lazy.te, lazy.te->name, lazy.decl.variants[i].name, i, 1);
+  }
+  type_checker_free_lazy_enum(&lazy);
+  return ok;
+}
+
+void type_checker_lay_out_now(TypeChecker *checker, Type *type) {
+  size_t lazy;
+  ASTNode *decl;
+  if (!checker || !type || type->layout_state != 1) {
+    return;
+  }
+  lazy = type_checker_find_lazy_enum(checker, type);
+  if (lazy != (size_t)-1) {
+    type_checker_fill_lazy_enum(checker, lazy);
+    return;
+  }
+  decl = type_checker_placeholder_declaration(checker, type);
+  if (decl && !decl->type_registered) {
+    type_checker_settle_declaration(checker, decl);
+  }
+}
+
+void type_checker_drain_layouts(TypeChecker *checker) {
+  if (!checker || checker->layouts_in_progress > 0 ||
+      checker->layouts_draining) {
+    return;
+  }
+  checker->layouts_draining = 1;
+  while (checker->lazy_enum_count > 0) {
+    type_checker_fill_lazy_enum(checker, checker->lazy_enum_count - 1);
+  }
+  checker->layouts_draining = 0;
+}
+
+void type_checker_lazy_enums_destroy(TypeChecker *checker) {
+  for (size_t i = 0; checker && i < checker->lazy_enum_count; i++) {
+    type_checker_free_lazy_enum(&checker->lazy_enums[i]);
+  }
+  if (checker) {
+    free(checker->lazy_enums);
+    checker->lazy_enums = NULL;
+    checker->lazy_enum_count = 0;
+  }
 }
 
 int type_checker_predicate_is_uniform(ASTNode *predicate,
@@ -1163,7 +1426,14 @@ int type_checker_process_enum_declaration(TypeChecker *checker,
     }
   }
 
-  if (type_checker_get_type_by_name(checker, enum_decl->name)) {
+  Symbol *own =
+      symbol_table_lookup_current_scope(checker->symbol_table, enum_decl->name);
+  int has_placeholder =
+      own && own->kind == SYMBOL_ENUM &&
+      type_checker_placeholder_declaration(checker, own->type) ==
+          enum_decl_node;
+  if (!has_placeholder &&
+      type_checker_get_type_by_name(checker, enum_decl->name)) {
     type_checker_set_error_at_location(checker, enum_decl_node->location,
                                        "Type '%s' already declared",
                                        enum_decl->name);

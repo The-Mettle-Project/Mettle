@@ -141,8 +141,16 @@ typedef struct {
   int kernel_scan_found;
   int device_module;
   Type **struct_placeholders;
+  struct ASTNode **struct_placeholder_decls;
   size_t struct_placeholder_count;
   size_t struct_placeholder_capacity;
+  struct TypeCheckerLazyEnum *lazy_enums;
+  size_t lazy_enum_count;
+  size_t lazy_enum_capacity;
+  int layouts_in_progress;
+  int layouts_draining;
+  int pointee_depth;
+  SourceLocation layout_location;
   int monotone_busy;
   int movement_unsettled;
   const struct ASTNode *block_statement;

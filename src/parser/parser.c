@@ -225,8 +225,9 @@ Parser *parser_create_with_error_reporter(Lexer *lexer,
   parser->pending_composed_count = 0;
   parser->expression_depth = 0;
   parser->type_depth = 0;
-  memset(parser->extra_declarations, 0, sizeof(parser->extra_declarations));
+  parser->extra_declarations = NULL;
   parser->extra_declaration_count = 0;
+  parser->extra_declaration_capacity = 0;
   parser->next_value_scope = 0;
   parser->active_labels = NULL;
   parser->active_label_count = 0;
@@ -253,6 +254,7 @@ void parser_destroy(Parser *parser) {
     for (size_t i = 0; i < parser->extra_declaration_count; i++) {
       ast_destroy_node(parser->extra_declarations[i]);
     }
+    free(parser->extra_declarations);
     free(parser->active_labels);
     free(parser->error_message);
     free(parser);
@@ -1047,6 +1049,23 @@ int parser_is_unary_operator(TokenType type) {
   }
 }
 
+static int parser_push_extra_declaration(Parser *parser, ASTNode *node) {
+  if (parser->extra_declaration_count == parser->extra_declaration_capacity) {
+    size_t grown = parser->extra_declaration_capacity < 8
+                       ? 8
+                       : parser->extra_declaration_capacity * 2;
+    ASTNode **slots =
+        realloc(parser->extra_declarations, grown * sizeof(ASTNode *));
+    if (!slots) {
+      return 0;
+    }
+    parser->extra_declarations = slots;
+    parser->extra_declaration_capacity = grown;
+  }
+  parser->extra_declarations[parser->extra_declaration_count++] = node;
+  return 1;
+}
+
 ASTNode *parser_parse_program(Parser *parser) {
   if (!parser)
     return NULL;
@@ -1090,9 +1109,15 @@ ASTNode *parser_parse_program(Parser *parser) {
         }
       }
       parser->extra_declaration_count = 0;
-    } else if (!parser->has_error) {
-      parser_set_error(parser, "Failed to parse declaration");
-      parser_advance(parser);
+    } else {
+      for (size_t e = 0; e < parser->extra_declaration_count; e++) {
+        ast_destroy_node(parser->extra_declarations[e]);
+      }
+      parser->extra_declaration_count = 0;
+      if (!parser->has_error) {
+        parser_set_error(parser, "Failed to parse declaration");
+        parser_advance(parser);
+      }
     }
 
     if (parser->has_error) {
@@ -2304,15 +2329,16 @@ static ASTNode *parser_parse_rewrite_declaration(Parser *parser) {
     parser_set_error(parser, "Out of memory while building a 'rewrite' rule");
     return NULL;
   }
-  parser->extra_declarations[0] = to_decl;
-  parser->extra_declaration_count = 1;
-  if (where_decl) {
-    parser->extra_declarations[1] = where_decl;
-    parser->extra_declaration_count = 2;
+  parser->extra_declaration_count = 0;
+  int pushed = parser_push_extra_declaration(parser, to_decl);
+  if (pushed && where_decl) {
+    pushed = parser_push_extra_declaration(parser, where_decl);
   }
-  for (size_t i = 0; i < proof_count; i++) {
-    parser->extra_declarations[parser->extra_declaration_count++] =
-        proof_decls[i];
+  for (size_t i = 0; pushed && i < proof_count; i++) {
+    pushed = parser_push_extra_declaration(parser, proof_decls[i]);
+  }
+  if (!pushed) {
+    parser_set_error(parser, "Out of memory while building a 'rewrite' rule");
   }
   return from_decl;
 }
@@ -2693,12 +2719,11 @@ static ASTNode *parser_parse_theorem_declaration(Parser *parser) {
           thm.param_count, "bool", where, location, IR_THEOREM_ROLE_WHERE);
       where = NULL;
     }
-    if (!claim_decl || (thm.script.length == 0) ||
-        thm.term_count + 1 > sizeof(parser->extra_declarations) /
-                                 sizeof(parser->extra_declarations[0])) {
+    if (!claim_decl || (thm.script.length == 0)) {
       if (!parser->has_error) {
-        parser_set_error(parser, "A theorem's proof refers to too many "
-                                 "expressions");
+        parser_set_error(parser,
+                         claim_decl ? "A 'proof' block needs at least one step"
+                                    : "Out of memory while building a theorem");
       }
       ok = 0;
     }
@@ -2707,16 +2732,15 @@ static ASTNode *parser_parse_theorem_declaration(Parser *parser) {
     ((FunctionDeclaration *)claim_decl->data)->theorem_script =
         thm.script.text;
     thm.script.text = NULL;
-    size_t extra = 0;
-    if (where_decl) {
-      parser->extra_declarations[extra++] = where_decl;
+    parser->extra_declaration_count = 0;
+    if (where_decl && parser_push_extra_declaration(parser, where_decl)) {
       where_decl = NULL;
     }
     for (size_t i = 0; i < thm.term_count; i++) {
-      parser->extra_declarations[extra++] = thm.terms[i];
-      thm.terms[i] = NULL;
+      if (parser_push_extra_declaration(parser, thm.terms[i])) {
+        thm.terms[i] = NULL;
+      }
     }
-    parser->extra_declaration_count = extra;
   }
   ast_destroy_node(claim);
   ast_destroy_node(where);
@@ -8586,6 +8610,79 @@ impl_cleanup:
   return impl_decl;
 }
 
+static char *parser_variant_values_struct(Parser *parser, const char *enum_name,
+                                          const char *variant_name,
+                                          char **type_params,
+                                          size_t type_param_count,
+                                          char **value_types,
+                                          size_t value_count,
+                                          SourceLocation location) {
+  size_t name_length = strlen(enum_name) + strlen(variant_name) + 11;
+  char *struct_name = malloc(name_length);
+  char **field_names = calloc(value_count, sizeof(char *));
+  ASTNode *decl = NULL;
+  char *payload = NULL;
+  if (!struct_name || !field_names) {
+    free(struct_name);
+    free(field_names);
+    return NULL;
+  }
+  snprintf(struct_name, name_length, "%s__%s__values", enum_name,
+           variant_name);
+  for (size_t i = 0; i < value_count; i++) {
+    char field[32];
+    snprintf(field, sizeof(field), "_%zu", i);
+    field_names[i] = strdup(field);
+  }
+  decl = ast_create_struct_declaration(struct_name, field_names, value_types,
+                                       value_count, NULL, 0, location);
+  for (size_t i = 0; i < value_count; i++) {
+    free(field_names[i]);
+  }
+  free(field_names);
+  if (!decl) {
+    free(struct_name);
+    return NULL;
+  }
+  StructDeclaration *sd = (StructDeclaration *)decl->data;
+  sd->variant_values = value_count;
+  sd->variant_enum = (char *)string_intern(enum_name);
+  sd->variant_name = (char *)string_intern(variant_name);
+  if (type_param_count > 0) {
+    size_t length = strlen(struct_name) + 3;
+    sd->type_params = malloc(type_param_count * sizeof(char *));
+    sd->type_param_traits = calloc(type_param_count, sizeof(char *));
+    if (!sd->type_params || !sd->type_param_traits) {
+      ast_destroy_node(decl);
+      free(struct_name);
+      return NULL;
+    }
+    sd->type_param_count = type_param_count;
+    for (size_t i = 0; i < type_param_count; i++) {
+      sd->type_params[i] = (char *)string_intern(type_params[i]);
+      length += strlen(type_params[i]) + 2;
+    }
+    payload = malloc(length);
+    if (payload) {
+      size_t used = (size_t)snprintf(payload, length, "%s<", struct_name);
+      for (size_t i = 0; i < type_param_count; i++) {
+        used += (size_t)snprintf(payload + used, length - used, "%s%s",
+                                 i ? ", " : "", type_params[i]);
+      }
+      snprintf(payload + used, length - used, ">");
+    }
+    free(struct_name);
+  } else {
+    payload = struct_name;
+  }
+  if (!payload || !parser_push_extra_declaration(parser, decl)) {
+    ast_destroy_node(decl);
+    free(payload);
+    return NULL;
+  }
+  return payload;
+}
+
 ASTNode *parser_parse_enum_declaration(Parser *parser) {
   if (!parser)
     return NULL;
@@ -8662,34 +8759,60 @@ ASTNode *parser_parse_enum_declaration(Parser *parser) {
 
     char *payload_type = NULL;
     if (parser->current_token.type == TOKEN_LPAREN) {
+      char **value_types = NULL;
+      size_t value_count = 0;
+      int values_ok = 1;
       parser_advance(parser);
-      if (!parser_is_identifier_like(parser->current_token.type) &&
-          !parser_is_type_keyword(parser->current_token.type)) {
-        parser_set_error(parser, "Expected payload type in variant");
-        free(variant_name);
-        break;
+      while (values_ok) {
+        char *value_type = NULL;
+        char **grown = NULL;
+        if (!parser_is_identifier_like(parser->current_token.type) &&
+            !parser_is_type_keyword(parser->current_token.type)) {
+          parser_set_error(parser, "Expected payload type in variant");
+          values_ok = 0;
+          break;
+        }
+        value_type = parser_parse_type_annotation(parser);
+        if (!value_type) {
+          if (!parser->has_error)
+            parser_set_error(parser, "Expected payload type in variant");
+          values_ok = 0;
+          break;
+        }
+        grown = realloc(value_types, (value_count + 1) * sizeof(char *));
+        if (!grown) {
+          free(value_type);
+          parser_set_error(parser, "Out of memory in enum variant");
+          values_ok = 0;
+          break;
+        }
+        value_types = grown;
+        value_types[value_count++] = value_type;
+        if (parser->current_token.type != TOKEN_COMMA) {
+          break;
+        }
+        parser_advance(parser);
       }
-      payload_type = parser_parse_type_annotation(parser);
-      if (!payload_type) {
-        parser_set_error(parser, "Expected payload type in variant");
-        free(variant_name);
-        break;
+      if (values_ok && !parser_expect(parser, TOKEN_RPAREN)) {
+        values_ok = 0;
       }
-      if (parser->current_token.type == TOKEN_COMMA) {
-        char help[PARSER_ERROR_BUF_SIZE];
-        snprintf(help, sizeof(help),
-                 "declare a struct for the values and carry that: 'struct "
-                 "%sData { ... }' and '%s(%sData)'",
-                 variant_name, variant_name, variant_name);
-        parser_set_error_with_suggestion(
-            parser, "A variant carries one value, and this one lists more",
-            help);
-        free(payload_type);
-        free(variant_name);
-        break;
+      if (values_ok && value_count == 1) {
+        payload_type = value_types[0];
+        value_types[0] = NULL;
+      } else if (values_ok) {
+        payload_type = parser_variant_values_struct(
+            parser, enum_name, variant_name, type_params, type_param_count,
+            value_types, value_count, location);
+        if (!payload_type) {
+          parser_set_error(parser, "Out of memory in enum variant");
+          values_ok = 0;
+        }
       }
-      if (!parser_expect(parser, TOKEN_RPAREN)) {
-        free(payload_type);
+      for (size_t i = 0; i < value_count; i++) {
+        free(value_types[i]);
+      }
+      free(value_types);
+      if (!values_ok) {
         free(variant_name);
         break;
       }
@@ -11052,6 +11175,106 @@ static ASTNode *parser_parse_switch_core(Parser *parser, int as_value) {
   return switch_node;
 }
 
+static void parser_free_value_names(char **names, size_t count) {
+  for (size_t i = 0; i < count; i++) {
+    free(names[i]);
+  }
+  free(names);
+}
+
+static ASTNode *parser_spread_match_values(ASTNode *body, const char *payload,
+                                           char **names, size_t count) {
+  SourceLocation location = body->location;
+  ASTNode **decls = calloc(count, sizeof(ASTNode *));
+  ASTNode *block = body;
+  Program *program = NULL;
+  size_t made = 0;
+  if (!decls) {
+    return NULL;
+  }
+  for (size_t i = 0; i < count; i++) {
+    char field[32];
+    ASTNode *object = NULL;
+    ASTNode *access = NULL;
+    if (strcmp(names[i], "_") == 0) {
+      continue;
+    }
+    snprintf(field, sizeof(field), "_%zu", i);
+    object = ast_create_identifier(payload, location);
+    access = object ? ast_create_member_access(object, field, location) : NULL;
+    decls[made] =
+        access ? ast_create_var_declaration(names[i], NULL, access, location)
+               : NULL;
+    if (!decls[made]) {
+      ast_destroy_node(access ? access : object);
+      for (size_t d = 0; d < made; d++) {
+        ast_destroy_node(decls[d]);
+      }
+      free(decls);
+      return NULL;
+    }
+    made++;
+  }
+  if (block->type != AST_PROGRAM) {
+    block = ast_create_program();
+    program = block ? (Program *)block->data : NULL;
+    if (!program) {
+      ast_destroy_node(block);
+      for (size_t d = 0; d < made; d++) {
+        ast_destroy_node(decls[d]);
+      }
+      free(decls);
+      return NULL;
+    }
+    block->location = location;
+    program->declarations = malloc(sizeof(ASTNode *));
+    if (!program->declarations) {
+      ast_destroy_node(block);
+      for (size_t d = 0; d < made; d++) {
+        ast_destroy_node(decls[d]);
+      }
+      free(decls);
+      return NULL;
+    }
+    program->declarations[0] = body;
+    program->declaration_count = 1;
+    ast_add_child(block, body);
+  }
+  program = (Program *)block->data;
+  {
+    size_t total = made + program->declaration_count;
+    size_t children = made + block->child_count;
+    ASTNode **statements = malloc((total ? total : 1) * sizeof(ASTNode *));
+    ASTNode **kids = malloc((children ? children : 1) * sizeof(ASTNode *));
+    if (!statements || !kids) {
+      free(statements);
+      free(kids);
+      for (size_t d = 0; d < made; d++) {
+        ast_destroy_node(decls[d]);
+      }
+      free(decls);
+      return NULL;
+    }
+    memcpy(statements, decls, made * sizeof(ASTNode *));
+    memcpy(statements + made, program->declarations,
+           program->declaration_count * sizeof(ASTNode *));
+    memcpy(kids, decls, made * sizeof(ASTNode *));
+    memcpy(kids + made, block->children, block->child_count * sizeof(ASTNode *));
+    free(program->declarations);
+    if (block->children == block->child_capacity_owner) {
+      free(block->children);
+    }
+    program->declarations = statements;
+    program->declaration_count = total;
+    block->children = kids;
+    block->child_count = children;
+    block->child_capacity = children;
+    block->child_capacity_owner = kids;
+  }
+  free(decls);
+  return block;
+}
+
 static ASTNode *parser_parse_match_core(Parser *parser, int is_expression) {
   if (!parser)
     return NULL;
@@ -11083,6 +11306,8 @@ static ASTNode *parser_parse_match_core(Parser *parser, int is_expression) {
       break;
 
     MatchArm arm = {0};
+    char **value_names = NULL;
+    size_t value_name_count = 0;
 
     if (parser->current_token.type == TOKEN_DEFAULT) {
       if (seen_default) {
@@ -11114,23 +11339,36 @@ static ASTNode *parser_parse_match_core(Parser *parser, int is_expression) {
           break;
         }
         arm.binding_name = strdup(parser->current_token.value);
+        arm.binding_count = 1;
         parser_advance(parser);
-        if (parser->current_token.type == TOKEN_COMMA) {
-          char help[PARSER_ERROR_BUF_SIZE];
-          snprintf(help, sizeof(help),
-                   "a variant carries one value: bind it once, as in 'case "
-                   "%s(%s):', and declare the variant with a struct payload "
-                   "to carry several",
-                   arm.variant_name, arm.binding_name);
-          parser_set_error_with_suggestion(
-              parser, "A variant pattern binds one name, and this one lists "
-                      "more",
-              help);
-          free(arm.binding_name);
-          free(arm.variant_name);
-          break;
+        while (parser->current_token.type == TOKEN_COMMA) {
+          char **grown = NULL;
+          parser_advance(parser);
+          if (!parser_is_identifier_like(parser->current_token.type)) {
+            parser_set_error(parser, "Expected binding name in match arm");
+            break;
+          }
+          if (value_name_count == 0) {
+            value_names = malloc(sizeof(char *));
+            if (!value_names) {
+              parser_set_error(parser, "Out of memory in match arm");
+              break;
+            }
+            value_names[value_name_count++] = arm.binding_name;
+            arm.binding_name = strdup("__values");
+          }
+          grown = realloc(value_names, (value_name_count + 1) * sizeof(char *));
+          if (!grown) {
+            parser_set_error(parser, "Out of memory in match arm");
+            break;
+          }
+          value_names = grown;
+          value_names[value_name_count++] = strdup(parser->current_token.value);
+          arm.binding_count = value_name_count;
+          parser_advance(parser);
         }
-        if (!parser_expect(parser, TOKEN_RPAREN)) {
+        if (parser->has_error || !parser_expect(parser, TOKEN_RPAREN)) {
+          parser_free_value_names(value_names, value_name_count);
           free(arm.binding_name);
           free(arm.variant_name);
           break;
@@ -11146,6 +11384,7 @@ static ASTNode *parser_parse_match_core(Parser *parser, int is_expression) {
     }
 
     if (!parser_expect(parser, TOKEN_COLON)) {
+      parser_free_value_names(value_names, value_name_count);
       free(arm.binding_name);
       free(arm.variant_name);
       break;
@@ -11155,9 +11394,23 @@ static ASTNode *parser_parse_match_core(Parser *parser, int is_expression) {
     if (!arm.body) {
       if (!parser->has_error)
         parser_set_error(parser, "Expected a body in match arm");
+      parser_free_value_names(value_names, value_name_count);
       free(arm.binding_name);
       free(arm.variant_name);
       break;
+    }
+    if (value_name_count > 0) {
+      ASTNode *spread = parser_spread_match_values(
+          arm.body, arm.binding_name, value_names, value_name_count);
+      parser_free_value_names(value_names, value_name_count);
+      if (!spread) {
+        parser_set_error(parser, "Out of memory in match arm");
+        ast_destroy_node(arm.body);
+        free(arm.binding_name);
+        free(arm.variant_name);
+        break;
+      }
+      arm.body = spread;
     }
 
     MatchArm *new_arms = realloc(arms, (arm_count + 1) * sizeof(MatchArm));

@@ -17,6 +17,11 @@ int monomorphize_generated(ASTNode *fragment, ASTNode *whole,
 
 int monomorphize_revisit(ASTNode *whole, ErrorReporter *reporter);
 
+char *mono_instance_type_name(const char *written);
+
+char *mono_substitute_type_params(const char *text, char **params,
+                                  char **args, size_t count);
+
 int closure_convert_program(ASTNode *program, ErrorReporter *reporter);
 
 int closure_adapt_program(ASTNode *program, ErrorReporter *reporter);

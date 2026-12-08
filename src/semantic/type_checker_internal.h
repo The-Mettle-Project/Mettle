@@ -379,6 +379,22 @@ Type *type_checker_build_tagged_enum_type(TypeChecker *checker,
                                                   const char *type_name,
                                                   EnumDeclaration *enum_decl);
 
+typedef struct TypeCheckerLazyEnum {
+  Type *te;
+  EnumDeclaration decl;
+} TypeCheckerLazyEnum;
+
+void type_checker_drain_layouts(TypeChecker *checker);
+
+void type_checker_lay_out_now(TypeChecker *checker, Type *type);
+
+void type_checker_lazy_enums_destroy(TypeChecker *checker);
+
+ASTNode *type_checker_placeholder_declaration(TypeChecker *checker,
+                                              const Type *type);
+
+int type_checker_settle_declaration(TypeChecker *checker, ASTNode *decl);
+
 int type_checker_process_tagged_enum(TypeChecker *checker,
                                             ASTNode *enum_decl_node);
 

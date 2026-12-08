@@ -3175,6 +3175,12 @@ $cases = @(
   @{ Name = "err_null_deref_const"; Path = "tests/err_null_deref_const.mettle"; ShouldSucceed = $false; Pattern = "Null pointer dereference" },
   @{ Name = "member_through_ptr"; Path = "tests/err_codegen_member_expr.mettle"; ShouldSucceed = $true },
   @{ Name = "err_enum_payload_unknown"; Path = "tests/err_enum_payload_unknown.mettle"; ShouldSucceed = $false; Pattern = "carries a payload of unknown type" },
+  @{ Name = "err_enum_variant_values"; Path = "tests/err_enum_variant_values.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @("'Pair' carries 2 values, and this call passes 1",
+                         "Variant 'Pair' carries 2 values, and this pattern binds 1",
+                         "due to 2 previous errors") },
+  @{ Name = "err_enum_variant_cycle"; Path = "tests/err_enum_variant_cycle.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @("'Loop' stores a value of itself in variant 'Again', so it has no size. Hold it by pointer: 'Loop\*'") },
   @{ Name = "err_struct_duplicate_field"; Path = "tests/err_struct_duplicate_field.mettle"; ShouldSucceed = $false; Pattern = "declares the field 'x' twice" },
   @{ Name = "err_number_two_points"; Path = "tests/err_number_two_points.mettle"; ShouldSucceed = $false; Pattern = "A number has at most one '.'" },
   @{ Name = "err_struct_value_cycle";Path = "tests/err_struct_value_cycle.mettle"; ShouldSucceed = $false; Pattern = "each store a value of the other" },
@@ -3550,9 +3556,8 @@ $cases = @(
        "'match' is a keyword, so it cannot name a declaration",
        "A call's result has no storage, so it cannot be assigned to",
        "A literal cannot be assigned to",
-       "A variant pattern binds one name, and this one lists more",
        "'fun' is not a keyword; the nearest one is 'fn'",
-       "due to 6 previous errors") },
+       "due to 5 previous errors") },
   @{ Name = "diag_semantic_gaps"; Path = "tests/diag_semantic_gaps.mettle"; ShouldSucceed = $false
      OutputMustMatch = @(
        "Enum 'Shape' has no variant 'Circl'",
@@ -22444,6 +22449,8 @@ $runFixtures = @(
      What = "a codegen check failed" },
   @{ Name = "tagged_enum_aggregate"; Path = "tests/codegen/tagged_enum_aggregate.mettle"
      What = "a tagged enum copied as one word and left its payload behind" },
+  @{ Name = "enum_variant_values"; Path = "tests/codegen/enum_variant_values.mettle"
+     What = "a variant with several values, a generic payload built from its type parameter, or a struct and enum pointing at each other answered wrong" },
   @{ Name = "global_counter_promotion"; Path = "tests/codegen/global_counter_promotion.mettle"
      What = "a register-promoted global counter lost its writes" },
   @{ Name = "scoped_shadowing"; Path = "tests/codegen/scoped_shadowing.mettle"

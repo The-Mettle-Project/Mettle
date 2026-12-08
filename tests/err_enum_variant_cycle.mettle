@@ -1,0 +1,3 @@
+enum Loop { Again(int32, Loop), Stop }
+
+fn main() -> int32 { return 0; }
