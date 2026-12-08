@@ -3087,7 +3087,7 @@ $cases = @(
 
   @{ Name = "err_unknown_char"; Path = "tests/err_unknown_char.mettle"; ShouldSucceed = $false; Pattern = "Lexical error|error" },
   @{ Name = "err_unknown_fnptr_return_type"; Path = "tests/err_unknown_fnptr_return_type.mettle"; ShouldSucceed = $false; Pattern = "Unknown type|no_such_type" },
-  @{ Name = "err_invalid_hex"; Path = "tests/err_invalid_hex.mettle"; ShouldSucceed = $false; Pattern = "Invalid hexadecimal literal" },
+  @{ Name = "err_invalid_hex"; Path = "tests/err_invalid_hex.mettle"; ShouldSucceed = $false; Pattern = "'0x' starts a hexadecimal number" },
   @{ Name = "err_invalid_bin"; Path = "tests/err_invalid_bin.mettle"; ShouldSucceed = $false; Pattern = "Invalid binary literal" },
   @{ Name = "err_missing_brace"; Path = "tests/err_missing_brace.mettle"; ShouldSucceed = $false },
   @{ Name = "err_undefined_var"; Path = "tests/err_undefined_var.mettle"; ShouldSucceed = $false; Pattern = "Undefined variable" },
@@ -3533,6 +3533,36 @@ $cases = @(
      OutputMustMatch = @('a string uses double quotes: "hello"', "due to 1 previous error") },
   @{ Name = "diag_lex_include"; Path = "tests/diag_lex_include.mettle"; ShouldSucceed = $false
      OutputMustMatch = @("Mettle has no preprocessor", 'import "std/io";') },
+  @{ Name = "diag_lex_digit_name"; Path = "tests/diag_lex_digit_name.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @("'12abc' is neither a number nor a name", "due to 1 previous error") },
+  @{ Name = "diag_lint_warnings"; Path = "tests/diag_lint_warnings.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @(
+       "warning\[M0135\]: Every path through 'spin' calls 'spin' again",
+       'warning\[M0132\]: This comparison is always true: a `uint32` holds 0 to 4294967295, and it is tested `>= 0`',
+       'warning\[M0133\]: `a = a` assigns `a` to itself',
+       'warning\[M0131\]: `a == a` compares `a` with itself, so it is always true',
+       "warning\[M0134\]: This divides two integers, so it gives 0 before the result becomes 'float64'",
+       'warning\[M0132\]: This comparison is always false: a `uint8` holds 0 to 255, and it is tested `> 300`',
+       "due to 1 previous error; 6 warnings emitted") },
+  @{ Name = "diag_parse_gaps"; Path = "tests/diag_parse_gaps.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @(
+       "'retrun' is not a keyword; the nearest one is 'return'",
+       "'match' is a keyword, so it cannot name a declaration",
+       "A call's result has no storage, so it cannot be assigned to",
+       "A literal cannot be assigned to",
+       "A variant pattern binds one name, and this one lists more",
+       "'fun' is not a keyword; the nearest one is 'fn'",
+       "due to 6 previous errors") },
+  @{ Name = "diag_semantic_gaps"; Path = "tests/diag_semantic_gaps.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @(
+       "Enum 'Shape' has no variant 'Circl'",
+       "did you mean 'Shape\.Circle'\?",
+       "'%' takes integers, and this side is 'float64'",
+       "This call returns no value, and 'int32' is needed here",
+       'error\[M0116\]: Division by `z`, which holds 0 on every path to here',
+       "error\[M0117\]: This call passes n = 5, so 'fill' runs 'i' up to 4",
+       "'xs\[i\]' is read or written here",
+       "due to 5 previous errors") },
   @{ Name = "diag_lex_ternary"; Path = "tests/diag_lex_ternary.mettle"; ShouldSucceed = $false
      OutputMustMatch = @('a conditional value is written `if \(condition\) a else b`') },
   @{ Name = "diag_unclosed_brace"; Path = "tests/diag_unclosed_brace.mettle"; ShouldSucceed = $false

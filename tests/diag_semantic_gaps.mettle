@@ -1,0 +1,15 @@
+enum Shape { Circle(float64), Square(float64), Empty }
+fn hello() { }
+fn fill(xs: int32[4], n: int32) {
+  for i in 0..n { xs[i] = 0; }
+}
+fn main() -> int32 {
+  var s: Shape = Shape.Circl(1.0);
+  var r: float64 = 5.5 % 2;
+  var v: int32 = hello();
+  var z: int32 = 0;
+  var q: int32 = 10 / z;
+  var xs: int32[4];
+  fill(xs, 5);
+  return q;
+}

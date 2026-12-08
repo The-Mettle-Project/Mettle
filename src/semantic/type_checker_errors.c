@@ -1164,6 +1164,51 @@ static const char *foreign_spelling_help(const char *name,
   return NULL;
 }
 
+void type_checker_report_missing_variant(TypeChecker *checker,
+                                         SourceLocation location,
+                                         const Type *enum_type,
+                                         const char *enum_name,
+                                         const char *variant) {
+  const char *const *names = NULL;
+  size_t count = 0;
+  char message[512];
+  char help[512];
+  char listed[320];
+  size_t used = 0;
+  if (enum_type && enum_type->kind == TYPE_TAGGED_ENUM) {
+    names = (const char *const *)enum_type->tagged_variant_names;
+    count = enum_type->tagged_variant_count;
+  } else if (enum_type && enum_type->kind == TYPE_ENUM) {
+    names = (const char *const *)enum_type->enum_member_names;
+    count = enum_type->enum_member_count;
+  }
+  listed[0] = '\0';
+  for (size_t i = 0; names && i < count && used + 4 < sizeof(listed); i++) {
+    if (!names[i])
+      continue;
+    int wrote = snprintf(listed + used, sizeof(listed) - used, "%s%s",
+                         used ? ", " : "", names[i]);
+    if (wrote < 0)
+      break;
+    used += (size_t)wrote;
+    if (used >= sizeof(listed))
+      used = sizeof(listed) - 1;
+  }
+  char *closest =
+      names ? error_reporter_closest_candidate(variant, names, count) : NULL;
+  snprintf(message, sizeof(message), "Enum '%s' has no variant '%s'",
+           enum_name, variant);
+  if (closest) {
+    snprintf(help, sizeof(help), "did you mean '%s.%s'? Its variants are %s",
+             enum_name, closest, listed);
+  } else {
+    snprintf(help, sizeof(help), "its variants are %s", listed);
+  }
+  type_checker_error_help(checker, location, variant, message,
+                          closest ? "no such variant" : "not a variant", help);
+  free(closest);
+}
+
 void type_checker_report_undefined_symbol(TypeChecker *checker,
                                           SourceLocation location,
                                           const char *symbol_name,

@@ -1,0 +1,21 @@
+struct Point { x: int32; y: int32; }
+fn spin(n: int32) -> int32 {
+  return spin(n - 1) + 1;
+}
+fn drain(n: uint32) -> int32 {
+  var i: uint32 = n;
+  var steps: int32 = 0;
+  while (i >= 0) { steps = steps + 1; i = i - 1; }
+  return steps;
+}
+fn main() -> int32 {
+  var a: int32 = 3;
+  a = a;
+  if (a == a) { a = 4; }
+  var half: float64 = 1 / 2;
+  var p: Point = { x: 1, y: 2 };
+  var small: uint8 = 5;
+  if (small > 300) { return 1; }
+  var bad: int32 = "x";
+  return a + p.x + (int32)half;
+}

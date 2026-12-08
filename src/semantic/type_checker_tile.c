@@ -119,11 +119,13 @@ static int tile_element_kind_in(const Type *element, const TypeKind *kinds,
   return 0;
 }
 
+static const TypeKind operand_elements[] = {TYPE_FLOAT16, TYPE_BFLOAT16};
+static const TypeKind accumulator_elements[] = {TYPE_FLOAT32, TYPE_INT32,
+                                                TYPE_BOOL};
+static const char *const tile_memory_options[] = {"ld", "rows"};
+
 int type_checker_check_tile_type(TypeChecker *checker, Type *type,
                                  SourceLocation location) {
-  static const TypeKind operand_elements[] = {TYPE_FLOAT16, TYPE_BFLOAT16};
-  static const TypeKind accumulator_elements[] = {TYPE_FLOAT32, TYPE_INT32,
-                                                  TYPE_BOOL};
   size_t rows;
   size_t columns;
   if (!type_checker_is_tile(type)) {
@@ -627,13 +629,12 @@ static int tile_check_memory(TypeChecker *checker, ASTNode *node, Type *type,
 
 static Type *tile_load_store(TypeChecker *checker, ASTNode *expression,
                              CallExpression *call, int store) {
-  static const char *const options[] = {"ld", "rows"};
   ASTNode *tile_node;
   ASTNode *memory_node;
   Type *tile;
   Type *memory;
   ASTNode *ld;
-  if (!tile_check_named_arguments(checker, call, 2, options, 2)) {
+  if (!tile_check_named_arguments(checker, call, 2, tile_memory_options, 2)) {
     return NULL;
   }
   tile_node = call->arguments[store ? 1 : 0];

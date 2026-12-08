@@ -4270,6 +4270,8 @@ for (size_t i = 0; i < fixed_count; i++) {
 
 type_checker_warn_recv_buffer_bounds(checker, call);
 type_checker_warn_memcpy_buffer_bounds(checker, call);
+type_checker_check_call_loop_bounds(checker, call, func_symbol,
+                                    expression->location);
   return 1;
 }
 
@@ -4549,6 +4551,14 @@ static Type *type_checker_infer_call(TypeChecker *checker,
               free(call->function_name);
             }
             call->function_name = (char *)string_intern(qualified);
+          } else if (!symbol_table_lookup(checker->symbol_table,
+                                          call->function_name) &&
+                     recv_sym->type) {
+            free(qualified);
+            type_checker_report_missing_variant(checker, expression->location,
+                                                recv_sym->type, enum_name,
+                                                call->function_name);
+            return NULL;
           }
           free(qualified);
           call->object = NULL;
@@ -4691,9 +4701,9 @@ static Type *type_checker_infer_enum_member(TypeChecker *checker,
               variant_sym->type == enum_ty) {
             return enum_ty;
           }
-          type_checker_set_error_at_location(
-              checker, expression->location,
-              "Enum '%s' has no variant '%s'", obj_id->name, member->member);
+          type_checker_report_missing_variant(checker, expression->location,
+                                              enum_ty, obj_id->name,
+                                              member->member);
           return NULL;
         }
         if (enum_ty->kind == TYPE_TAGGED_ENUM) {
@@ -4705,10 +4715,9 @@ static Type *type_checker_infer_enum_member(TypeChecker *checker,
               return enum_ty;
             }
           }
-          type_checker_set_error_at_location(
-              checker, expression->location,
-              "Tagged enum '%s' has no variant '%s'", obj_id->name,
-              member->member);
+          type_checker_report_missing_variant(checker, expression->location,
+                                              enum_ty, obj_id->name,
+                                              member->member);
           return NULL;
         }
       }
@@ -5708,8 +5717,11 @@ static Type *binary_bits_type(TypeChecker *checker, BinaryExpression *binop,
 
 static int binary_operand_types(TypeChecker *checker, BinaryExpression *binop,
                                 Type **left_type, Type **right_type) {
+  int conjunction = binop->operator && strcmp(binop->operator, "&&") == 0;
+  type_checker_range_test_depth(conjunction);
   *left_type = type_checker_infer_type(checker, binop->left);
   *right_type = type_checker_infer_type(checker, binop->right);
+  type_checker_range_test_depth(-conjunction);
   if (!*left_type || !*right_type) {
     return 0;
   }
@@ -5877,18 +5889,32 @@ Type *type_checker_check_binary_expression(TypeChecker *checker,
       return NULL;
     }
 
-    if (strcmp(op, "%") == 0) {
-      if (!type_checker_is_integer_type(left_type)) {
-        type_checker_report_type_mismatch(checker, binop->left->location,
-                                          "integer type", left_type->name);
-        return NULL;
+    if (strcmp(op, "%") == 0 && (!type_checker_is_integer_type(left_type) ||
+                                 !type_checker_is_integer_type(right_type))) {
+      int left_float = !type_checker_is_integer_type(left_type);
+      ASTNode *bad = left_float ? binop->left : binop->right;
+      Type *bad_type = left_float ? left_type : right_type;
+      char message[256];
+      snprintf(message, sizeof(message),
+               "'%%' takes integers, and this side is '%s'",
+               bad_type && bad_type->name ? bad_type->name : "a float");
+      checker->has_error = 1;
+      free(checker->error_message);
+      checker->error_message = strdup(message);
+      if (checker->error_reporter) {
+        error_reporter_add_error_with_span_and_suggestion(
+            checker->error_reporter, ERROR_TYPE,
+            source_span_from_location(bad->location, 1), message,
+            "for the remainder of a float division call math.fmod(x, y) "
+            "after 'import \"std/math\" as math;'");
+        error_reporter_set_last_label(checker->error_reporter,
+                                      "not an integer");
       }
-
-      if (!type_checker_is_integer_type(right_type)) {
-        type_checker_report_type_mismatch(checker, binop->right->location,
-                                          "integer type", right_type->name);
-        return NULL;
-      }
+      return NULL;
+    }
+    if (!type_checker_reject_known_zero_divisor(checker, op, binop,
+                                                right_type)) {
+      return NULL;
     }
 
     return type_checker_promote_types(checker, left_type, right_type, op);

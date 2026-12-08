@@ -1,0 +1,4 @@
+fn main() -> int32 {
+  var a: int32 = 12abc;
+  return a;
+}

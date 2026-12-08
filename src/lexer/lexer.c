@@ -517,7 +517,8 @@ static Token lexer_lex_number(Lexer *lexer) {
     }
     if (lexer->position == digits_start) {
       token.type = TOKEN_ERROR;
-      token.value = strdup("Invalid hexadecimal literal");
+      token.value = strdup("'0x' starts a hexadecimal number, and no hex "
+                           "digits follow it: write 0x1F");
       lexer_set_error(lexer, token.value);
       return token;
     }
@@ -582,6 +583,29 @@ static Token lexer_lex_number(Lexer *lexer) {
           lexer->column++;
         }
       }
+    }
+
+    if (lexer->position < lexer->length &&
+        (isalpha((unsigned char)lexer->source[lexer->position]) ||
+         lexer->source[lexer->position] == '_')) {
+      while (lexer->position < lexer->length &&
+             (isalnum((unsigned char)lexer->source[lexer->position]) ||
+              lexer->source[lexer->position] == '_')) {
+        lexer->position++;
+        lexer->column++;
+      }
+      char message[192];
+      int shown = (int)(lexer->position - start);
+      if (shown > 40)
+        shown = 40;
+      snprintf(message, sizeof(message),
+               "'%.*s' is neither a number nor a name: a name cannot start "
+               "with a digit, and a number takes no letters",
+               shown, &lexer->source[start]);
+      token.type = TOKEN_ERROR;
+      token.value = strdup(message);
+      lexer_set_error(lexer, token.value);
+      return token;
     }
 
     if (lexer_reject_leading_zero(lexer, start, &token)) {

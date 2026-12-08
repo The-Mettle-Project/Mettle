@@ -215,6 +215,22 @@ void type_checker_warn_mixed_sign_compare(TypeChecker *checker,
                                           const char *op, ASTNode *left,
                                           Type *left_type,
                                           ASTNode *right, Type *right_type);
+void type_checker_check_call_loop_bounds(TypeChecker *checker,
+                                         CallExpression *call,
+                                         Symbol *func_symbol,
+                                         SourceLocation call_location);
+int type_checker_reject_known_zero_divisor(TypeChecker *checker,
+                                           const char *op,
+                                           BinaryExpression *binary,
+                                           Type *right_type);
+void type_checker_warn_self_assignment(TypeChecker *checker, ASTNode *statement,
+                                       Assignment *assignment);
+void type_checker_warn_integer_division(TypeChecker *checker, Type *target,
+                                        ASTNode *value);
+void type_checker_warn_unconditional_recursion(TypeChecker *checker,
+                                               ASTNode *declaration,
+                                               FunctionDeclaration *func);
+void type_checker_range_test_depth(int delta);
 void type_checker_warn_decided_compare(TypeChecker *checker,
                                        SourceLocation location, const char *op,
                                        ASTNode *left, Type *left_type,

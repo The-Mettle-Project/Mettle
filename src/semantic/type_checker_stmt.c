@@ -1176,11 +1176,12 @@ int type_checker_check_for_statement(TypeChecker *checker,
   }
 
   if (for_stmt->condition) {
-    int range_header = for_stmt->initializer &&
-                       for_stmt->initializer->type == AST_VAR_DECLARATION &&
-                       for_stmt->initializer->data &&
-                       ((VarDeclaration *)for_stmt->initializer->data)
-                           ->structural_type;
+    int range_header = for_stmt->is_range ||
+                       (for_stmt->initializer &&
+                        for_stmt->initializer->type == AST_VAR_DECLARATION &&
+                        for_stmt->initializer->data &&
+                        ((VarDeclaration *)for_stmt->initializer->data)
+                            ->structural_type);
     type_checker_sign_compare_quiet(range_header ? 1 : 0);
     Type *cond_type = type_checker_infer_type(checker, for_stmt->condition);
     type_checker_sign_compare_quiet(range_header ? -1 : 0);
@@ -2096,6 +2097,7 @@ static int type_checker_check_return(TypeChecker *checker, ASTNode *statement) {
                                               func_return_type, value_type);
           return 0;
         }
+        type_checker_warn_integer_division(checker, func_return_type, value);
 
         if (checker->current_function_decl &&
             checker->errdefer_scan_decl != checker->current_function_decl) {

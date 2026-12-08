@@ -351,6 +351,11 @@ void type_checker_report_undefined_symbol(TypeChecker *checker,
                                           SourceLocation location,
                                           const char *symbol_name,
                                           const char *symbol_type);
+void type_checker_report_missing_variant(TypeChecker *checker,
+                                         SourceLocation location,
+                                         const Type *enum_type,
+                                         const char *enum_name,
+                                         const char *variant);
 void type_checker_report_duplicate_declaration(TypeChecker *checker,
                                                SourceLocation location,
                                                const char *symbol_name);

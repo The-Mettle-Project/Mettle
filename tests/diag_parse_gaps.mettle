@@ -1,0 +1,26 @@
+fn f() -> int32 { return 1; }
+enum Shape { Circle(float64), Empty }
+fn one() -> int32 {
+  var a: int32 = 1;
+  retrun a;
+}
+fn two() -> int32 {
+  var match: int32 = 1;
+  return 0;
+}
+fn three() -> int32 {
+  f() = 3;
+  return 0;
+}
+fn four() -> int32 {
+  var a: int32 = 1;
+  5 = a;
+  return a;
+}
+fn five(s: Shape) -> int32 {
+  match (s) {
+    case Circle(r, q): return 1;
+    case Empty: return 0;
+  }
+}
+fun main() -> int32 { return 0; }

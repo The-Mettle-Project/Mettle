@@ -2818,6 +2818,43 @@ static int parser_is_assignment_target(ASTNode *target) {
   return 0;
 }
 
+static void parser_report_bad_target(Parser *parser, ASTNode *target) {
+  const char *message = "This expression has no storage, so it cannot be "
+                        "assigned to";
+  const char *help = "the left of '=' names a variable, a field, an element "
+                     "or '*pointer'";
+  const char *label = "cannot assign to the left side";
+  switch (target ? target->type : AST_PROGRAM) {
+  case AST_FUNCTION_CALL:
+  case AST_FUNC_PTR_CALL:
+    message = "A call's result has no storage, so it cannot be assigned to";
+    help = "assign to a variable, a field or an element; to write through "
+           "the result, have the function return a pointer and write "
+           "'*f() = value'";
+    break;
+  case AST_NUMBER_LITERAL:
+  case AST_STRING_LITERAL:
+    message = "A literal cannot be assigned to";
+    help = "the variable goes on the left of '=' and the value on the "
+           "right: 'a = 5'";
+    break;
+  case AST_BINARY_EXPRESSION:
+    message = "An operator's result has no storage, so it cannot be "
+              "assigned to";
+    help = "to compare two values, write '=='";
+    break;
+  case AST_CAST_EXPRESSION:
+    message = "A cast's result has no storage, so it cannot be assigned to";
+    help = "cast the value on the right instead: 'a = (int32)b'";
+    break;
+  default:
+    break;
+  }
+  parser_set_error_with_suggestion(parser, message, help);
+  if (parser->error_reporter)
+    error_reporter_set_last_label(parser->error_reporter, label);
+}
+
 static const char *parser_compound_assign_op(TokenType type) {
   switch (type) {
   case TOKEN_PLUS_EQUALS:    return "+";
@@ -2864,7 +2901,7 @@ static ASTNode *parser_parse_assignment_from_target(Parser *parser,
   }
 
   if (!parser_is_assignment_target(target)) {
-    parser_set_error(parser, "Invalid assignment target");
+    parser_report_bad_target(parser, target);
     ast_destroy_node(target);
     return NULL;
   }
@@ -2943,7 +2980,7 @@ static ASTNode *parser_parse_prefix_increment(Parser *parser) {
     return NULL;
   }
   if (!parser_is_assignment_target(target)) {
-    parser_set_error(parser, "Invalid assignment target");
+    parser_report_bad_target(parser, target);
     ast_destroy_node(target);
     return NULL;
   }
@@ -8638,6 +8675,19 @@ ASTNode *parser_parse_enum_declaration(Parser *parser) {
         free(variant_name);
         break;
       }
+      if (parser->current_token.type == TOKEN_COMMA) {
+        char help[PARSER_ERROR_BUF_SIZE];
+        snprintf(help, sizeof(help),
+                 "declare a struct for the values and carry that: 'struct "
+                 "%sData { ... }' and '%s(%sData)'",
+                 variant_name, variant_name, variant_name);
+        parser_set_error_with_suggestion(
+            parser, "A variant carries one value, and this one lists more",
+            help);
+        free(payload_type);
+        free(variant_name);
+        break;
+      }
       if (!parser_expect(parser, TOKEN_RPAREN)) {
         free(payload_type);
         free(variant_name);
@@ -11065,6 +11115,21 @@ static ASTNode *parser_parse_match_core(Parser *parser, int is_expression) {
         }
         arm.binding_name = strdup(parser->current_token.value);
         parser_advance(parser);
+        if (parser->current_token.type == TOKEN_COMMA) {
+          char help[PARSER_ERROR_BUF_SIZE];
+          snprintf(help, sizeof(help),
+                   "a variant carries one value: bind it once, as in 'case "
+                   "%s(%s):', and declare the variant with a struct payload "
+                   "to carry several",
+                   arm.variant_name, arm.binding_name);
+          parser_set_error_with_suggestion(
+              parser, "A variant pattern binds one name, and this one lists "
+                      "more",
+              help);
+          free(arm.binding_name);
+          free(arm.variant_name);
+          break;
+        }
         if (!parser_expect(parser, TOKEN_RPAREN)) {
           free(arm.binding_name);
           free(arm.variant_name);

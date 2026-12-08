@@ -195,28 +195,60 @@ static const ErrorCodeDoc DOCS[] = {
      "\n"
      "Only reported when the null value and the use are provably on the\n"
      "same path, so this is a fact rather than a suspicion.\n"},
-    {"M0127", "A value compared with itself",
+    {"M0133", "A variable assigned to itself",
+     "The statement writes a variable's own value back into it, so nothing\n"
+     "changes.\n"
+     "\n"
+     "Example:\n"
+     "    width = width;      // M0133\n"
+     "\n"
+     "Fix: name the value the assignment was written for.\n"
+     "    width = new_width;\n"},
+    {"M0134", "Integer division stored as a float",
+     "Both sides of '/' are integers, so the division drops the fraction.\n"
+     "The truncated result is converted to the float afterwards.\n"
+     "\n"
+     "Example:\n"
+     "    var half: float64 = 1 / 2;            // M0134: 0.0\n"
+     "    var mean: float64 = total / count;    // M0134: fraction lost\n"
+     "\n"
+     "Fix: make one side a float before dividing.\n"
+     "    var half: float64 = 1.0 / 2;\n"
+     "    var mean: float64 = (float64)total / count;\n"},
+    {"M0135", "Recursion with no way out",
+     "Every path through the function reaches a call to itself before any\n"
+     "return, so each call makes another and the stack overflows.\n"
+     "\n"
+     "Example:\n"
+     "    fn count(n: int32) -> int32 { return count(n - 1) + 1; }  // M0135\n"
+     "\n"
+     "Fix: test for the base case and return before the recursive call.\n"
+     "    fn count(n: int32) -> int32 {\n"
+     "      if (n == 0) { return 0; }\n"
+     "      return count(n - 1) + 1;\n"
+     "    }\n"},
+    {"M0131", "A value compared with itself",
      "Both sides of the comparison name the same integer variable, so the\n"
      "result is known before the program runs.\n"
      "\n"
      "Example:\n"
-     "    if (width == width) { ... }   // M0127: always true\n"
+     "    if (width == width) { ... }   // M0131: always true\n"
      "\n"
      "Fix: name the value the test was written for.\n"
      "    if (width == height) { ... }\n"
      "\n"
      "A float compared with itself is left alone: `x != x` tests for NaN.\n"},
-    {"M0128", "A comparison the type decides",
+    {"M0132", "A comparison the type decides",
      "One side is a constant outside the range the other side's type can\n"
      "hold, or at its edge, so the test has one answer for every value.\n"
      "\n"
      "Example:\n"
      "    fn drain(n: uint32) {\n"
      "      var i: uint32 = n;\n"
-     "      while (i >= 0) { i = i - 1; }   // M0128: always true, never ends\n"
+     "      while (i >= 0) { i = i - 1; }   // M0132: always true, never ends\n"
      "    }\n"
      "    var b: uint8 = read();\n"
-     "    if (b > 300) { ... }              // M0128: always false\n"
+     "    if (b > 300) { ... }              // M0132: always false\n"
      "\n"
      "Fix: give the variable a type that holds the constant, or a signed type\n"
      "when the loop counts down past zero.\n"

@@ -139,8 +139,8 @@ Memory and range diagnostics:
 | M0113 | Dereference of a null pointer |
 | M0114 | Dereference of an unmapped constant address |
 | M0115 | Shift count at or past the operand width |
-| M0116 | Division or modulo by a constant zero |
-| M0117 | Loop goes out of bounds |
+| M0116 | Division or modulo by zero: a constant, or a variable that holds 0 |
+| M0117 | Loop goes out of bounds, in this function or in a callee given a constant bound |
 | M0118 | Integer out of range for its destination |
 | M0119 | Narrowing conversion needs a cast |
 | M0120 | Pointer cast to an integer and back to a pointer |
@@ -153,6 +153,12 @@ Memory and range diagnostics:
 | M0127 | Reading a `malloc` block before anything wrote to it |
 | M0128 | Two passes of a `@parallel` loop touching the same memory |
 | M0129 | Reading a local before anything wrote to it |
+| M0130 | A write to a parameter's copy that nothing reads |
+| M0131 | An integer compared with itself |
+| M0132 | A comparison the operand's type decides |
+| M0133 | A variable assigned to itself |
+| M0134 | Integer division stored as a float |
+| M0135 | Recursion that every path repeats before returning |
 
 [Memory safety](memory-safety.md) and [Borrow checker](borrow-checker.md)
 cover the M codes in context.

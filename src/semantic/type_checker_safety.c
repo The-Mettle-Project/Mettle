@@ -1831,6 +1831,12 @@ void type_checker_warn_mixed_sign_compare(TypeChecker *checker,
   error_reporter_set_last_code(checker->error_reporter, "M0125");
 }
 
+static int g_range_test_depth;
+
+void type_checker_range_test_depth(int delta) {
+  g_range_test_depth += delta;
+}
+
 static const char *type_checker_flip_compare(const char *op) {
   if (strcmp(op, "<") == 0)
     return ">";
@@ -1841,6 +1847,19 @@ static const char *type_checker_flip_compare(const char *op) {
   if (strcmp(op, ">=") == 0)
     return "<=";
   return op;
+}
+
+static int type_checker_is_number_literal(const ASTNode *node) {
+  if (!node)
+    return 0;
+  if (node->type == AST_NUMBER_LITERAL)
+    return 1;
+  if (node->type == AST_UNARY_EXPRESSION && node->data) {
+    const UnaryExpression *unary = (const UnaryExpression *)node->data;
+    return unary->operator && strcmp(unary->operator, "-") == 0 &&
+           unary->operand && unary->operand->type == AST_NUMBER_LITERAL;
+  }
+  return 0;
 }
 
 static int type_checker_constant_of(TypeChecker *checker, ASTNode *node,
@@ -1895,7 +1914,7 @@ void type_checker_warn_decided_compare(TypeChecker *checker,
       error_reporter_add_warning_with_suggestion(
           checker->error_reporter, ERROR_SEMANTIC, location, message,
           "one side was meant to be a different name");
-      error_reporter_set_last_code(checker->error_reporter, "M0127");
+      error_reporter_set_last_code(checker->error_reporter, "M0131");
       return;
     }
   }
@@ -1903,7 +1922,21 @@ void type_checker_warn_decided_compare(TypeChecker *checker,
   Type *constant_type = right_type;
   int constant_bits = 0;
   int constant_signed = 0;
-  if (type_checker_constant_of(checker, right, &constant)) {
+  int right_literal = type_checker_is_number_literal(right);
+  int left_literal = type_checker_is_number_literal(left);
+  if (right_literal && !left_literal) {
+    if (!type_checker_constant_of(checker, right, &constant))
+      return;
+  } else if (left_literal && !right_literal) {
+    if (!type_checker_constant_of(checker, left, &constant))
+      return;
+    typed_side = right;
+    typed_type = right_type;
+    constant_type = left_type;
+    op = type_checker_flip_compare(op);
+  } else if (left_literal && right_literal) {
+    return;
+  } else if (type_checker_constant_of(checker, right, &constant)) {
     if (type_checker_constant_of(checker, left, &other))
       return;
   } else if (type_checker_constant_of(checker, left, &constant)) {
@@ -1924,6 +1957,9 @@ void type_checker_warn_decided_compare(TypeChecker *checker,
   }
   if (constant < 0 && (!is_signed || !constant_signed))
     return;
+  int constant_is_literal = typed_side == left ? right_literal : left_literal;
+  int unsigned_mix = is_signed != constant_signed &&
+                     type_checker_compare_is_unsigned(left_type, right_type);
   if (is_signed) {
     if (bits == 64)
       return;
@@ -1933,6 +1969,11 @@ void type_checker_warn_decided_compare(TypeChecker *checker,
     has_type_max = 0;
   } else {
     type_max = (1LL << bits) - 1;
+  }
+  if (unsigned_mix &&
+      (!constant_is_literal || constant < type_min ||
+       (has_type_max && constant > type_max))) {
+    return;
   }
 
   if (strcmp(op, "<") == 0) {
@@ -1962,7 +2003,7 @@ void type_checker_warn_decided_compare(TypeChecker *checker,
     if (constant < type_min || (has_type_max && constant > type_max))
       decided = 1;
   }
-  if (decided < 0)
+  if (decided < 0 || (decided == 1 && g_range_test_depth > 0))
     return;
 
   (void)typed_side;
@@ -1989,7 +2030,7 @@ void type_checker_warn_decided_compare(TypeChecker *checker,
   error_reporter_add_warning_with_suggestion(checker->error_reporter,
                                              ERROR_SEMANTIC, location, message,
                                              help);
-  error_reporter_set_last_code(checker->error_reporter, "M0128");
+  error_reporter_set_last_code(checker->error_reporter, "M0132");
 }
 
 void type_checker_warn_recv_buffer_bounds(TypeChecker *checker,
@@ -2161,5 +2202,570 @@ int type_checker_statement_guarantees_termination(ASTNode *statement) {
   }
   default:
     return 0;
+  }
+}
+
+void type_checker_warn_self_assignment(TypeChecker *checker, ASTNode *statement,
+                                       Assignment *assignment) {
+  char message[512];
+  if (!checker || !checker->error_reporter || !assignment ||
+      assignment->compound || !assignment->variable_name || !assignment->value ||
+      assignment->value->type != AST_IDENTIFIER || !assignment->value->data) {
+    return;
+  }
+  const char *read = ((Identifier *)assignment->value->data)->name;
+  if (!read || strcmp(read, assignment->variable_name) != 0)
+    return;
+  snprintf(message, sizeof(message),
+           "`%s = %s` assigns `%s` to itself and changes nothing", read, read,
+           read);
+  error_reporter_add_warning_with_suggestion(
+      checker->error_reporter, ERROR_SEMANTIC, statement->location, message,
+      "one side was meant to be a different name");
+  error_reporter_set_last_code(checker->error_reporter, "M0133");
+}
+
+void type_checker_warn_integer_division(TypeChecker *checker, Type *target,
+                                        ASTNode *value) {
+  char message[512];
+  char help[256];
+  int bits = 0;
+  int is_signed = 0;
+  long long result = 0;
+  if (!checker || !checker->error_reporter || !target || !value ||
+      !type_checker_is_floating_type(target) ||
+      value->type != AST_BINARY_EXPRESSION || !value->data) {
+    return;
+  }
+  BinaryExpression *binary = (BinaryExpression *)value->data;
+  if (!binary->operator || strcmp(binary->operator, "/") != 0 ||
+      !binary->left || !binary->right) {
+    return;
+  }
+  Type *left_type = type_checker_infer_type(checker, binary->left);
+  Type *right_type = type_checker_infer_type(checker, binary->right);
+  if (!type_checker_integer_type_shape(left_type, &bits, &is_signed) ||
+      !type_checker_integer_type_shape(right_type, &bits, &is_signed)) {
+    return;
+  }
+  if (type_checker_constant_of(checker, value, &result)) {
+    snprintf(message, sizeof(message),
+             "This divides two integers, so it gives %lld before the result "
+             "becomes '%s'",
+             result, target->name ? target->name : "a float");
+  } else {
+    snprintf(message, sizeof(message),
+             "This divides two integers and drops the fraction before the "
+             "result becomes '%s'",
+             target->name ? target->name : "a float");
+  }
+  snprintf(help, sizeof(help),
+           "make one side a float to keep the fraction: a literal as 1.0, a "
+           "variable as (%s)x",
+           target->name ? target->name : "float64");
+  error_reporter_add_warning_with_suggestion(checker->error_reporter,
+                                             ERROR_SEMANTIC, value->location,
+                                             message, help);
+  error_reporter_set_last_code(checker->error_reporter, "M0134");
+}
+
+static int type_checker_names_self_call(const ASTNode *node, const char *name) {
+  if (!node || node->type != AST_FUNCTION_CALL || !node->data)
+    return 0;
+  const CallExpression *call = (const CallExpression *)node->data;
+  return !call->object && call->function_name &&
+         strcmp(call->function_name, name) == 0;
+}
+
+static int type_checker_always_calls(const ASTNode *node, const char *name) {
+  if (!node)
+    return 0;
+  switch (node->type) {
+  case AST_LAMBDA_EXPRESSION:
+  case AST_CLOSURE_ADAPT_EXPRESSION:
+  case AST_IF_STATEMENT:
+  case AST_WHILE_STATEMENT:
+  case AST_FOR_STATEMENT:
+  case AST_SWITCH_STATEMENT:
+  case AST_MATCH_STATEMENT:
+  case AST_COMPTIME_FOR:
+  case AST_VALUE_SCOPE:
+  case AST_DEFER_STATEMENT:
+  case AST_ERRDEFER_STATEMENT:
+  case AST_FUNCTION_DECLARATION:
+    return 0;
+  case AST_BINARY_EXPRESSION: {
+    const BinaryExpression *binary = (const BinaryExpression *)node->data;
+    if (binary && binary->operator &&
+        (strcmp(binary->operator, "&&") == 0 ||
+         strcmp(binary->operator, "||") == 0 ||
+         strcmp(binary->operator, "??") == 0)) {
+      return type_checker_always_calls(binary->left, name);
+    }
+    break;
+  }
+  default:
+    break;
+  }
+  if (type_checker_names_self_call(node, name))
+    return 1;
+  for (size_t i = 0; i < node->child_count; i++) {
+    if (type_checker_always_calls(node->children[i], name))
+      return 1;
+  }
+  return 0;
+}
+
+static int type_checker_calls_noreturn(TypeChecker *checker,
+                                       const ASTNode *node);
+
+static int type_checker_may_leave(TypeChecker *checker, const ASTNode *node) {
+  if (!node)
+    return 0;
+  switch (node->type) {
+  case AST_RETURN_STATEMENT:
+  case AST_BREAK_STATEMENT:
+  case AST_YIELD_STATEMENT:
+  case AST_INLINE_ASM:
+  case AST_FUNC_PTR_CALL:
+  case AST_SWITCH_STATEMENT:
+  case AST_MATCH_STATEMENT:
+  case AST_COMPTIME_FOR:
+  case AST_VALUE_SCOPE:
+    return 1;
+  case AST_LAMBDA_EXPRESSION:
+  case AST_CLOSURE_ADAPT_EXPRESSION:
+  case AST_FUNCTION_DECLARATION:
+    return 0;
+  default:
+    break;
+  }
+  if (node->type == AST_FUNCTION_CALL)
+    return 1;
+  for (size_t i = 0; i < node->child_count; i++) {
+    if (type_checker_may_leave(checker, node->children[i]))
+      return 1;
+  }
+  if (node->type == AST_IF_STATEMENT && node->data) {
+    const IfStatement *s = (const IfStatement *)node->data;
+    if (type_checker_may_leave(checker, s->condition) ||
+        type_checker_may_leave(checker, s->then_branch) ||
+        type_checker_may_leave(checker, s->else_branch)) {
+      return 1;
+    }
+    for (size_t i = 0; i < s->else_if_count; i++) {
+      if (type_checker_may_leave(checker, s->else_ifs[i].condition) ||
+          type_checker_may_leave(checker, s->else_ifs[i].body)) {
+        return 1;
+      }
+    }
+  } else if (node->type == AST_WHILE_STATEMENT && node->data) {
+    const WhileStatement *s = (const WhileStatement *)node->data;
+    return type_checker_may_leave(checker, s->condition) ||
+           type_checker_may_leave(checker, s->body);
+  } else if (node->type == AST_FOR_STATEMENT && node->data) {
+    const ForStatement *s = (const ForStatement *)node->data;
+    return type_checker_may_leave(checker, s->initializer) ||
+           type_checker_may_leave(checker, s->condition) ||
+           type_checker_may_leave(checker, s->increment) ||
+           type_checker_may_leave(checker, s->body);
+  }
+  return 0;
+}
+
+static int type_checker_is_control_statement(const ASTNode *node) {
+  switch (node->type) {
+  case AST_IF_STATEMENT:
+  case AST_WHILE_STATEMENT:
+  case AST_FOR_STATEMENT:
+  case AST_SWITCH_STATEMENT:
+  case AST_MATCH_STATEMENT:
+  case AST_COMPTIME_FOR:
+  case AST_VALUE_SCOPE:
+  case AST_PROGRAM:
+  case AST_INLINE_ASM:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+static int type_checker_calls_noreturn(TypeChecker *checker,
+                                       const ASTNode *node) {
+  if (!node)
+    return 0;
+  if ((node->type == AST_FUNCTION_CALL) && node->data) {
+    const CallExpression *call = (const CallExpression *)node->data;
+    if (call->function_name) {
+      Symbol *symbol =
+          symbol_table_lookup(checker->symbol_table, call->function_name);
+      if (!symbol || symbol->kind != SYMBOL_FUNCTION || symbol->is_noreturn) {
+        return 1;
+      }
+      if (strcmp(call->function_name, "exit") == 0 ||
+          strcmp(call->function_name, "abort") == 0 ||
+          strcmp(call->function_name, "panic") == 0) {
+        return 1;
+      }
+    }
+  }
+  for (size_t i = 0; i < node->child_count; i++) {
+    if (type_checker_calls_noreturn(checker, node->children[i]))
+      return 1;
+  }
+  return 0;
+}
+
+void type_checker_warn_unconditional_recursion(TypeChecker *checker,
+                                               ASTNode *declaration,
+                                               FunctionDeclaration *func) {
+  char message[512];
+  if (!checker || !checker->error_reporter || !declaration || !func ||
+      !func->name || !func->body || func->is_generic_instance) {
+    return;
+  }
+  ASTNode *body = func->body;
+  ASTNode **statements = body->children;
+  size_t count = body->child_count;
+  if (body->type == AST_PROGRAM && body->data) {
+    Program *program = (Program *)body->data;
+    statements = program->declarations;
+    count = program->declaration_count;
+  }
+  for (size_t i = 0; i < count; i++) {
+    ASTNode *statement = statements[i];
+    if (!statement || statement->type == AST_DEFER_STATEMENT ||
+        statement->type == AST_ERRDEFER_STATEMENT) {
+      continue;
+    }
+    if (type_checker_is_control_statement(statement)) {
+      if (type_checker_may_leave(checker, statement))
+        return;
+      continue;
+    }
+    if (type_checker_always_calls(statement, func->name)) {
+      snprintf(message, sizeof(message),
+               "Every path through '%s' calls '%s' again before it returns, "
+               "so the recursion never ends and the stack overflows",
+               func->name, func->name);
+      error_reporter_add_warning_with_suggestion(
+          checker->error_reporter, ERROR_SEMANTIC, statement->location,
+          message,
+          "test for the base case first and return before the recursive "
+          "call");
+      error_reporter_set_last_code(checker->error_reporter, "M0135");
+      return;
+    }
+    if (statement->type == AST_RETURN_STATEMENT ||
+        statement->type == AST_BREAK_STATEMENT ||
+        type_checker_calls_noreturn(checker, statement)) {
+      return;
+    }
+  }
+}
+
+int type_checker_reject_known_zero_divisor(TypeChecker *checker,
+                                           const char *op,
+                                           BinaryExpression *binary,
+                                           Type *right_type) {
+  long long value = 1;
+  char message[512];
+  char help[256];
+  if (!checker || !op || !binary || !binary->right ||
+      (strcmp(op, "/") != 0 && strcmp(op, "%") != 0) ||
+      binary->right->type != AST_IDENTIFIER || !binary->right->data ||
+      !type_checker_is_integer_type(right_type) ||
+      !type_checker_constant_of(checker, binary->right, &value) || value != 0) {
+    return 1;
+  }
+  const char *name = ((Identifier *)binary->right->data)->name;
+  snprintf(message, sizeof(message),
+           "%s by `%s`, which holds 0 on every path to here; this traps the "
+           "moment it executes",
+           strcmp(op, "/") == 0 ? "Division" : "Modulo", name);
+  snprintf(help, sizeof(help),
+           "give `%s` its value before this line, or test `%s != 0` first",
+           name, name);
+  if (!checker->error_reporter)
+    return 1;
+  SourceLocation none = {0};
+  return !type_checker_report_memory(checker, 1, "M0116",
+                                     binary->right->location, "always 0 here",
+                                     none, NULL, help, message);
+}
+
+static ASTNode **type_checker_block_statements(ASTNode *block, size_t *count) {
+  *count = 0;
+  if (!block)
+    return NULL;
+  if (block->type == AST_PROGRAM && block->data) {
+    Program *program = (Program *)block->data;
+    *count = program->declaration_count;
+    return program->declarations;
+  }
+  *count = block->child_count;
+  return block->children;
+}
+
+static int type_checker_param_index(FunctionDeclaration *func,
+                                    const ASTNode *node) {
+  if (!node || node->type != AST_IDENTIFIER || !node->data)
+    return -1;
+  const char *name = ((const Identifier *)node->data)->name;
+  for (size_t i = 0; name && i < func->parameter_count; i++) {
+    if (func->parameter_names[i] && strcmp(func->parameter_names[i], name) == 0)
+      return (int)i;
+  }
+  return -1;
+}
+
+static int type_checker_writes_name(const ASTNode *node, const char *name) {
+  if (!node)
+    return 0;
+  if (node->type == AST_ASSIGNMENT && node->data) {
+    const Assignment *assignment = (const Assignment *)node->data;
+    if (assignment->variable_name &&
+        strcmp(assignment->variable_name, name) == 0) {
+      return 1;
+    }
+  }
+  if (node->type == AST_VAR_DECLARATION && node->data) {
+    const VarDeclaration *decl = (const VarDeclaration *)node->data;
+    if (decl->name && strcmp(decl->name, name) == 0)
+      return 1;
+  }
+  if (node->type == AST_UNARY_EXPRESSION && node->data) {
+    const UnaryExpression *unary = (const UnaryExpression *)node->data;
+    if (unary->operator && strcmp(unary->operator, "&") == 0)
+      return 1;
+  }
+  for (size_t i = 0; i < node->child_count; i++) {
+    if (type_checker_writes_name(node->children[i], name))
+      return 1;
+  }
+  if (node->type == AST_IF_STATEMENT && node->data) {
+    const IfStatement *s = (const IfStatement *)node->data;
+    if (type_checker_writes_name(s->then_branch, name) ||
+        type_checker_writes_name(s->else_branch, name))
+      return 1;
+    for (size_t i = 0; i < s->else_if_count; i++) {
+      if (type_checker_writes_name(s->else_ifs[i].body, name))
+        return 1;
+    }
+  } else if (node->type == AST_WHILE_STATEMENT && node->data) {
+    const WhileStatement *s = (const WhileStatement *)node->data;
+    return type_checker_writes_name(s->body, name);
+  } else if (node->type == AST_FOR_STATEMENT && node->data) {
+    const ForStatement *s = (const ForStatement *)node->data;
+    return type_checker_writes_name(s->initializer, name) ||
+           type_checker_writes_name(s->increment, name) ||
+           type_checker_writes_name(s->body, name);
+  }
+  return 0;
+}
+
+static const ASTNode *type_checker_always_indexes(const ASTNode *node,
+                                                  FunctionDeclaration *func,
+                                                  const char *counter,
+                                                  int *array_param) {
+  if (!node)
+    return NULL;
+  switch (node->type) {
+  case AST_LAMBDA_EXPRESSION:
+  case AST_CLOSURE_ADAPT_EXPRESSION:
+  case AST_IF_STATEMENT:
+  case AST_WHILE_STATEMENT:
+  case AST_FOR_STATEMENT:
+  case AST_SWITCH_STATEMENT:
+  case AST_MATCH_STATEMENT:
+  case AST_COMPTIME_FOR:
+  case AST_VALUE_SCOPE:
+  case AST_DEFER_STATEMENT:
+  case AST_ERRDEFER_STATEMENT:
+    return NULL;
+  case AST_BINARY_EXPRESSION: {
+    const BinaryExpression *binary = (const BinaryExpression *)node->data;
+    if (binary && binary->operator &&
+        (strcmp(binary->operator, "&&") == 0 ||
+         strcmp(binary->operator, "||") == 0 ||
+         strcmp(binary->operator, "??") == 0)) {
+      return type_checker_always_indexes(binary->left, func, counter,
+                                         array_param);
+    }
+    break;
+  }
+  case AST_INDEX_EXPRESSION: {
+    const ArrayIndexExpression *index =
+        (const ArrayIndexExpression *)node->data;
+    if (index && index->index && index->index->type == AST_IDENTIFIER &&
+        index->index->data &&
+        strcmp(((const Identifier *)index->index->data)->name, counter) == 0) {
+      int param = type_checker_param_index(func, index->array);
+      if (param >= 0) {
+        *array_param = param;
+        return node;
+      }
+    }
+    break;
+  }
+  default:
+    break;
+  }
+  for (size_t i = 0; i < node->child_count; i++) {
+    const ASTNode *found =
+        type_checker_always_indexes(node->children[i], func, counter,
+                                    array_param);
+    if (found)
+      return found;
+  }
+  return NULL;
+}
+
+static FunctionDeclaration *type_checker_find_function(TypeChecker *checker,
+                                                       const char *name) {
+  size_t count = 0;
+  ASTNode **declarations =
+      type_checker_block_statements(checker->module_program, &count);
+  for (size_t i = 0; i < count; i++) {
+    ASTNode *declaration = declarations[i];
+    if (declaration && declaration->type == AST_FUNCTION_DECLARATION &&
+        declaration->data) {
+      FunctionDeclaration *func = (FunctionDeclaration *)declaration->data;
+      if (func->name && strcmp(func->name, name) == 0)
+        return func;
+    }
+  }
+  return NULL;
+}
+
+void type_checker_check_call_loop_bounds(TypeChecker *checker,
+                                         CallExpression *call,
+                                         Symbol *func_symbol,
+                                         SourceLocation call_location) {
+  char message[512];
+  char note[256];
+  char suggestion[256];
+  int has_array = 0;
+  if (!checker || !checker->error_reporter || !call || !func_symbol ||
+      call->object || !call->function_name ||
+      func_symbol->kind != SYMBOL_FUNCTION ||
+      func_symbol->data.function.parameter_count != call->argument_count) {
+    return;
+  }
+  Type **types = func_symbol->data.function.parameter_types;
+  for (size_t i = 0; types && i < call->argument_count; i++) {
+    if (types[i] && types[i]->kind == TYPE_ARRAY && types[i]->array_size > 0)
+      has_array = 1;
+  }
+  if (!has_array)
+    return;
+  FunctionDeclaration *func =
+      type_checker_find_function(checker, call->function_name);
+  if (!func || !func->body || func->parameter_count != call->argument_count)
+    return;
+
+  size_t count = 0;
+  ASTNode **statements = type_checker_block_statements(func->body, &count);
+  for (size_t s = 0; s < count; s++) {
+    ASTNode *statement = statements[s];
+    if (!statement)
+      continue;
+    if (statement->type != AST_FOR_STATEMENT || !statement->data ||
+        !((ForStatement *)statement->data)->is_range) {
+      if (statement->type == AST_RETURN_STATEMENT ||
+          type_checker_may_leave(checker, statement)) {
+        return;
+      }
+      continue;
+    }
+    ForStatement *loop = (ForStatement *)statement->data;
+    if (!loop->initializer || loop->initializer->type != AST_VAR_DECLARATION ||
+        !loop->condition || loop->condition->type != AST_BINARY_EXPRESSION) {
+      return;
+    }
+    VarDeclaration *counter = (VarDeclaration *)loop->initializer->data;
+    BinaryExpression *test = (BinaryExpression *)loop->condition->data;
+    long long start = 0;
+    if (!counter || !counter->name || !counter->initializer ||
+        counter->initializer->type != AST_NUMBER_LITERAL ||
+        ((NumberLiteral *)counter->initializer->data)->is_float || !test) {
+      return;
+    }
+    start = ((NumberLiteral *)counter->initializer->data)->int_value;
+    int bound_param = type_checker_param_index(func, test->right);
+    if (bound_param < 0)
+      return;
+    size_t body_count = 0;
+    ASTNode **body = type_checker_block_statements(loop->body, &body_count);
+    const ASTNode *access = NULL;
+    int array_param = -1;
+    for (size_t b = 0; b < body_count && !access; b++) {
+      ASTNode *inner = body[b];
+      if (!inner)
+        continue;
+      if (type_checker_is_control_statement(inner)) {
+        if (type_checker_may_leave(checker, inner) ||
+            type_checker_ast_contains_node_type(inner,
+                                                AST_CONTINUE_STATEMENT)) {
+          return;
+        }
+        continue;
+      }
+      access = type_checker_always_indexes(inner, func, counter->name,
+                                           &array_param);
+      if (!access && (inner->type == AST_RETURN_STATEMENT ||
+                      inner->type == AST_CONTINUE_STATEMENT ||
+                      type_checker_may_leave(checker, inner))) {
+        return;
+      }
+    }
+    if (!access || array_param < 0 || !types[array_param] ||
+        types[array_param]->kind != TYPE_ARRAY) {
+      return;
+    }
+    const char *bound_name = func->parameter_names[bound_param];
+    const char *array_name = func->parameter_names[array_param];
+    for (size_t p = 0; p < s; p++) {
+      if (type_checker_writes_name(statements[p], bound_name))
+        return;
+    }
+    if (type_checker_writes_name(loop->body, bound_name) ||
+        type_checker_writes_name(loop->body, counter->name)) {
+      return;
+    }
+    long long size = (long long)types[array_param]->array_size;
+    int has_min = 0;
+    int has_max = 0;
+    long long min = 0;
+    long long max = 0;
+    if (!type_checker_expression_range(checker,
+                                       call->arguments[bound_param], &has_min,
+                                       &min, &has_max, &max) ||
+        !has_min) {
+      return;
+    }
+    long long last = test->operator && strcmp(test->operator, "<=") == 0
+                         ? min
+                         : min - 1;
+    if (start < 0 || start > size || last < size)
+      return;
+    snprintf(message, sizeof(message),
+             "This call passes %s = %lld, so '%s' runs '%s' up to %lld and "
+             "indexes '%s' at %lld, but '%s' holds %lld element%s",
+             bound_name, min, func->name, counter->name, last, array_name,
+             size, array_name, size, size == 1 ? "" : "s");
+    snprintf(note, sizeof(note), "'%s[%s]' is read or written here",
+             array_name, counter->name);
+    snprintf(suggestion, sizeof(suggestion),
+             "pass at most %lld for '%s', or give '%s' room for %lld elements",
+             test->operator && strcmp(test->operator, "<=") == 0 ? size - 1
+                                                                  : size,
+             bound_name, array_name, last + 1);
+    type_checker_report_memory(checker, 1, "M0117",
+                               call->arguments[bound_param]->location,
+                               "past the end", access->location, note,
+                               suggestion, message);
+    (void)call_location;
+    return;
   }
 }

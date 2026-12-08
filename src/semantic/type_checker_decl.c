@@ -1736,6 +1736,9 @@ static int type_checker_check_variable_initializer(
             checker, var_decl->initializer,
             var_decl->initializer->location, var_type, init_type);
         poisoned = 1;
+      } else {
+        type_checker_warn_integer_division(checker, var_type,
+                                           var_decl->initializer);
       }
     } else if (poisoned) {
     } else if (var_decl->structural_type ||
@@ -3014,6 +3017,7 @@ static int type_checker_process_function(TypeChecker *checker,
                                          return_type)) {
       return 0;
     }
+    type_checker_warn_unconditional_recursion(checker, declaration, func_decl);
     if (func_symbol && func_symbol->post_state == 1) {
       func_symbol->post_state = 2;
     }
@@ -3444,6 +3448,9 @@ static int type_checker_process_assignment(TypeChecker *checker,
                                           var_symbol->type, value_type);
       return 0;
     }
+    type_checker_warn_self_assignment(checker, declaration, assignment);
+    type_checker_warn_integer_division(checker, var_symbol->type,
+                                       assignment->value);
 
     if (checker->current_function && var_symbol->scope &&
         var_symbol->scope->type != SCOPE_GLOBAL) {
