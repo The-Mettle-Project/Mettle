@@ -2552,6 +2552,59 @@ static int mono_rewrite_generic_method_call(MonoContext *ctx, ASTNode *node,
   return 1;
 }
 
+static int mono_impl_method_takes_pointer(TraitImpl *impl, const char *name) {
+  ASTNode *method =
+      mono_find_function_method(impl->methods, impl->method_count, name);
+  FunctionDeclaration *decl =
+      method ? (FunctionDeclaration *)method->data : NULL;
+  const char *self = decl && decl->parameter_count > 0 && decl->parameter_types
+                         ? decl->parameter_types[0]
+                         : NULL;
+  size_t length = self ? strlen(self) : 0;
+  if (length < 2 || self[length - 1] != '*') {
+    return 0;
+  }
+  return strcmp(self, "Self*") == 0 ||
+         (strlen(impl->for_type_name) == length - 1 &&
+          strncmp(self, impl->for_type_name, length - 1) == 0);
+}
+
+static int mono_address_trait_receiver(ASTNode *node, CallExpression *call) {
+  ASTNode *object = call->object;
+  ASTNode *receiver = NULL;
+  int dereferenced = 0;
+  UnaryExpression *unary = object->type == AST_UNARY_EXPRESSION
+                               ? (UnaryExpression *)object->data
+                               : NULL;
+  if (unary && unary->operator && strcmp(unary->operator, "*") == 0 &&
+      unary->operand) {
+    receiver = unary->operand;
+    unary->operand = NULL;
+    object->child_count = 0;
+    dereferenced = 1;
+  } else if (object->type == AST_IDENTIFIER ||
+             object->type == AST_MEMBER_ACCESS ||
+             object->type == AST_INDEX_EXPRESSION) {
+    receiver = ast_create_unary_expression("&", object, object->location);
+    if (!receiver) {
+      return 0;
+    }
+  } else {
+    return 1;
+  }
+  for (size_t i = 0; i < node->child_count; i++) {
+    if (node->children[i] == object) {
+      node->children[i] = receiver;
+      break;
+    }
+  }
+  if (dereferenced) {
+    ast_destroy_node(object);
+  }
+  call->object = receiver;
+  return 1;
+}
+
 static int mono_rewrite_trait_method_call(MonoContext *ctx, ASTNode *node,
                                           MonoVarEnv *env) {
   CallExpression *call = NULL;
@@ -2596,6 +2649,12 @@ static int mono_rewrite_trait_method_call(MonoContext *ctx, ASTNode *node,
     return 1;
   }
 
+  if (mono_impl_method_takes_pointer(impl, call->function_name) &&
+      !mono_address_trait_receiver(node, call)) {
+    mono_report_error(ctx, node->location,
+                      "Failed to rewrite trait method call");
+    return 0;
+  }
   mangled = mono_mangle_impl_method_name(impl->trait_name, impl->for_type_name,
                                          call->function_name);
   self_arg = call->object->type == AST_IDENTIFIER ? ast_clone_node(call->object)

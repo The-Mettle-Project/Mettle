@@ -15,6 +15,7 @@ typedef struct {
   int target_is_bare;
   int target_is_uefi;
   int target_riscv_linux_bits;
+  int target_riscv_bare;
   const char *runtime_directory;
   int gpu_provider_metal;
   const char *board;

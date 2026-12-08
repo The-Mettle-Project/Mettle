@@ -1,0 +1,65 @@
+import "std/mem";
+
+var g_a: uint8[64];
+var g_b: uint8[64];
+var g_want: uint8[64];
+
+fn reset() {
+  for i in 0..64 {
+    g_a[i] = (uint8)(i * 7 + 1);
+    g_b[i] = (uint8)(i * 13 + 5);
+    g_want[i] = g_b[i];
+  }
+}
+
+fn same() -> int64 {
+  for i in 0..64 {
+    if (g_b[i] != g_want[i]) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+fn main() -> int64 {
+  var good: int64 = 0;
+  var sum: int64 = 0;
+  for d in 0..8 {
+    for s in 0..8 {
+      for n in 0..21 {
+        reset();
+        mem_copy((cstring)&g_b[d], (cstring)&g_a[s], (int64)n);
+        for k in 0..n {
+          g_want[d + k] = g_a[s + k];
+        }
+        good = good + same();
+        sum = sum + (int64)mem_equal((cstring)&g_b[d], (cstring)&g_a[s], (int64)n);
+        g_b[d + n / 2] = (uint8)(g_b[d + n / 2] + 1);
+        sum = sum + (int64)mem_compare((cstring)&g_b[d], (cstring)&g_a[s], (int64)n);
+        reset();
+        mem_move((cstring)&g_b[d + 3], (cstring)&g_b[d], (int64)n);
+        for k in 0..n {
+          g_want[d + 3 + n - 1 - k] = g_want[d + n - 1 - k];
+        }
+        good = good + same();
+        reset();
+        mem_move((cstring)&g_b[d], (cstring)&g_b[d + s], (int64)n);
+        for k in 0..n {
+          g_want[d + k] = g_want[d + s + k];
+        }
+        good = good + same();
+      }
+    }
+    for n in 0..21 {
+      reset();
+      mem_zero((cstring)&g_b[d], (int64)n);
+      mem_fill((cstring)&g_b[d + 30], 0xA5, (int64)n);
+      for k in 0..n {
+        g_want[d + k] = 0;
+        g_want[d + 30 + k] = 0xA5;
+      }
+      good = good + same();
+    }
+  }
+  return (good * 7 + sum) % 251;
+}

@@ -1,0 +1,8 @@
+import "std/io";
+import "a258";
+import "b258";
+
+fn main() -> int32 {
+  println("{a1(-1.5)} {b1(9.7)}");
+  return 0;
+}

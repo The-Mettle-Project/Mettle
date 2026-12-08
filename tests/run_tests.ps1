@@ -458,6 +458,7 @@ $cases = @(
     )
   },
   @{ Name = "only_struct"; Path = "tests/only_struct.mettle"; ShouldSucceed = $true },
+  @{ Name = "alias_const_array_size"; Path = "tests/test_alias_const_array_size.mettle"; ShouldSucceed = $true },
   @{
     Name          = "inline_asm"
     Path          = "tests/test_inline_asm.mettle"
@@ -555,6 +556,16 @@ $cases = @(
     Args          = @("--target", "riscv64-none", "--board", "qemu-virt", "--emit-flat", (Join-Path $tmpDir "irq_module_rv64.bin"))
     SkipBinaryCheck = $true
     SkipRunDiff   = $true
+  },
+  @{
+    Name          = "uf2_output_needs_a_uf2_board"
+    Path          = "tests/riscv/compound_assign_once.mettle"
+    ShouldSucceed = $false
+    Args          = @(
+      "--target", "riscv32-none", "--board", "qemu-virt",
+      "--emit-flat", (Join-Path $tmpDir "no_uf2_board.uf2")
+    )
+    Pattern       = "names a UF2 file, but board 'qemu-virt' has no UF2 family"
   },
   @{
     Name          = "trap_handler_missing_explained"
@@ -1200,6 +1211,13 @@ $cases = @(
     Path          = "tests/no_warn_unwritten_clean.mettle"
     ShouldSucceed = $true
     OutputMustNotMatch = @('\[M0129\]', '\[M0127\]')
+  },
+  @{
+    Name          = "riscv32_validation_large_inputs"
+    Path          = "tests/issues/riscv32_validation_large_inputs.mettle"
+    Args          = @("--release", "--target", "riscv32-linux")
+    ShouldSucceed = $true
+    OutputMustNotMatch = @('MISCOMPILE')
   },
   @{
     # Frees, nulls, unwritten reads, leaks and stack addresses the solver
@@ -1886,6 +1904,18 @@ $cases = @(
   @{ Name = "err_break_value_nowhere"; Path = "tests/err_break_value_nowhere.mettle"; ShouldSucceed = $false; Pattern = "the loop's value goes nowhere" },
   @{ Name = "err_tail_reaches_end"; Path = "tests/err_tail_reaches_end.mettle"; ShouldSucceed = $false; Pattern = "can reach its end without a value" },
   @{ Name = "err_value_refinement"; Path = "tests/err_value_refinement.mettle"; ShouldSucceed = $false; Pattern = "cannot prove" },
+  @{
+    Name          = "err_refine_message_parentheses"
+    Path          = "tests/err_refine_message_parentheses.mettle"
+    ShouldSucceed = $false
+    Pattern       = "cannot prove"
+    OutputMustMatch = @(
+      'cannot prove `\(pin - 1\) % 4 == 0`',
+      'cannot prove `\(pin & 3\) == 1`',
+      'cannot prove `\(pin \+ 4\) / 8 % 2 == 0`',
+      'cannot prove `pin - \(pin - 2\) \* 3 > 0 - \(1 - pin\)`'
+    )
+  },
   @{ Name = "err_value_pointer_to_local"; Path = "tests/err_value_pointer_to_local.mettle"; ShouldSucceed = $false; Pattern = "Returning the address of stack local" },
   @{ Name = "const_top_level"; Path = "tests/test_const_top_level.mettle"; ShouldSucceed = $true },
   @{ Name = "lambda"; Path = "tests/test_lambda.mettle"; ShouldSucceed = $true },
@@ -2419,6 +2449,11 @@ $cases = @(
   @{ Name = "traits_generic_bound"; Path = "tests/test_traits_generic_bound.mettle"; ShouldSucceed = $true },
   @{ Name = "traits_multiple_where_bounds"; Path = "tests/test_traits_multiple_where_bounds.mettle"; ShouldSucceed = $true },
   @{ Name = "trait_methods_generic_dispatch"; Path = "tests/test_trait_methods_generic_dispatch.mettle"; ShouldSucceed = $true },
+  @{
+    Name = "trait_pointer_receiver"
+    Path = "tests/test_trait_pointer_receiver.mettle"
+    ShouldSucceed = $true
+  },
   @{ Name = "generic_function"; Path = "tests/test_generic_function.mettle"; ShouldSucceed = $true },
   @{ Name = "generic_struct"; Path = "tests/test_generic_struct.mettle"; ShouldSucceed = $true },
   @{ Name = "generics_full"; Path = "tests/test_generics_full.mettle"; ShouldSucceed = $true },
@@ -3605,6 +3640,13 @@ $cases = @(
        'warning\[M0102\]: `d` may already be freed here',
        'warning\[M0107\]: `lost` leaks on this return')
      OutputMustNotMatch = @('`a`', '`b`', '`c`', '`e`', '`f`', '`g`', 'error\[') },
+  @{ Name = "mem_null_short_circuit"; Path = "tests/mem_null_short_circuit.mettle"; ShouldSucceed = $true
+     OutputMustNotMatch = @('\[M0113\]') },
+  @{ Name = "err_mem_null_short_circuit"; Path = "tests/err_mem_null_short_circuit.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @(
+       'error\[M0113\]: `p` is null here: this code runs only when the test at line 10',
+       'error\[M0113\]: `q` is null here: this code runs only when the test at line 15',
+       'due to 2 previous errors') },
   @{ Name = "diag_for_step_undeclared"; Path = "tests/diag_for_step_undeclared.mettle"; ShouldSucceed = $false
      Pattern = "'nosuch' is assigned here but was never declared"
      OutputMustNotMatch = @("internal compiler error") },
@@ -5330,6 +5372,27 @@ catch {
   $failed++
   Write-CaseResult -Name "meta_ledger_and_columns" -Passed $false -Reason $_.Exception.Message
 }
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $flat = Join-Path $tmpDir "riscv_byte_stores_stay_bytes.bin"
+  $rvArgs = @("--release", "--dump-ir", "tests/issues/riscv_byte_stores_stay_bytes.mettle",
+    "--target", "riscv32-none", "--board", "qemu-virt", "--emit-flat", $flat)
+  $built = & $CompilerPath @rvArgs 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "build failed: $built" }
+  $main = [regex]::Match((Get-Content "$flat.ir" -Raw), '(?s)function main \{.*?\n\}').Value
+  if (-not $main) { throw "no main in the IR dump" }
+  $joined = ': \*\S+ <- \S+ \[[248]\]'
+  if ($main -match $joined) { throw "byte stores were joined into a wider store" }
+  $bytes = @([regex]::Matches($main, ': \*\S+ <- \S+ \[1\]')).Count
+  if ($bytes -ne 6) { throw "expected 6 byte stores in main, found $bytes" }
+  Write-CaseResult -Name "riscv_byte_stores_stay_bytes" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "riscv_byte_stores_stay_bytes" -Passed $false -Reason $_.Exception.Message
+}
+
 
 # What a generator writes prints as Mettle, and a generator that states no
 # relation is named. A call through a known table is direct.
@@ -10763,6 +10826,11 @@ try {
     @{ Path = "tests/test_method_pointer_receiver.mettle"; ExitCode = 42; Label = "pointer-receiver" },
     @{ Path = "tests/test_generics_struct_field.mettle"; ExitCode = 42; Label = "struct-field-ordering" },
     @{ Path = "tests/test_trait_methods_generic_dispatch.mettle"; ExitCode = 42; Label = "trait-dispatch" },
+    @{
+      Path = "tests/test_trait_pointer_receiver.mettle"
+      ExitCode = 0
+      Label = "trait-pointer-receiver"
+    },
     @{ Path = "tests/test_generics_generic_enum_signature.mettle"; ExitCode = 0; Label = "generic-enum-signature" }
   )
 
@@ -11769,6 +11837,26 @@ catch {
   $failed++
   Write-CaseResult -Name "defer_by_value_runtime" -Passed $false -Reason $_.Exception.Message
 }
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $exePath = Join-Path $tmpDir "defer_gathered_args.exe"
+  $deferArgs = @("--build", "tests/test_defer_gathered_args.mettle", "-o", $exePath)
+  $buildOut = & $CompilerPath @deferArgs 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) {
+    throw "Defer gathered-args build failed: $buildOut"
+  }
+  & $exePath 2>&1 | Out-Null
+  if ($LASTEXITCODE -ne 106) {
+    throw "Defer gathered-args exited with $LASTEXITCODE (expected 106)"
+  }
+  Write-CaseResult -Name "defer_gathered_args_runtime" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "defer_gathered_args_runtime" -Passed $false -Reason $_.Exception.Message
+}
+
 
 # Bundled stdlib resolution test: compile from a project directory with no local stdlib.
 $total++
@@ -24273,6 +24361,18 @@ $issueRegressions = @(
   @{ Name = "issue_lambda_in_generic_and_reference_to_instance_release"; Entry = "tests/issues/issue_100.mettle"; Args = @("--release"); Expect = @("4 2.5 9 4 1.5 7") },
   @{ Name = "issue_module_imported_as_same_alias_twice_is_one_module"; Entry = "tests/issues/alias_twice/main.mettle"; Args = @(); Expect = @("counter=2") },
   @{ Name = "issue_selective_and_plain_import_share_globals"; Entry = "tests/issues/selective_plain/main.mettle"; Args = @(); Expect = @("len=6 count=2") },
+  @{
+    Name = "aliased_then_plain_import"
+    Entry = "tests/issues/aliased_then_plain_import/main.mettle"
+    Args = @()
+    Expect = @("1.5 3.0")
+  },
+  @{
+    Name = "aliased_then_plain_import_release"
+    Entry = "tests/issues/aliased_then_plain_import/main.mettle"
+    Args = @("--release")
+    Expect = @("1.5 3.0")
+  },
   @{ Name = "issue_string_index_is_bounds_checked"; Entry = "tests/issues/string_index_oob.mettle"; Args = @(); Expect = @("Slice index out of bounds") },
   @{ Name = "issue_safe_uaf_msg"; Entry = "tests/issues/safe_use_after_free.mettle"; Args = @("--safe", "--allow-faults"); Expect = @("it was freed: 4 bytes at offset 0 (line 9)") },
   @{ Name = "issue_safe_dbl_msg"; Entry = "tests/issues/safe_double_free.mettle"; Args = @("--safe", "--allow-faults"); Expect = @("free of memory after it was freed: a 16 byte") },
@@ -24325,6 +24425,8 @@ $issueRegressions = @(
   @{ Name = "odd_aggregate_through_indirect_calls_release"; Entry = "tests/issues/odd_aggregate_indirect.mettle"; Args = @("--release"); Expect = @("-5 200 7 7 200 -5 5 7 qr 9") },
   @{ Name = "indirect_call_returning_struct_is_returned"; Entry = "tests/issues/indirect_call_returns_struct.mettle"; Args = @(); Expect = @("3 3 2") },
   @{ Name = "indirect_call_returning_struct_is_returned_release"; Entry = "tests/issues/indirect_call_returns_struct.mettle"; Args = @("--release"); Expect = @("3 3 2") },
+  @{ Name = "indirect_call_returning_array_is_returned"; Entry = "tests/issues/indirect_call_returns_array.mettle"; Args = @(); Expect = @("7 2 2 5 15 21") },
+  @{ Name = "indirect_call_returning_array_is_returned_release"; Entry = "tests/issues/indirect_call_returns_array.mettle"; Args = @("--release"); Expect = @("7 2 2 5 15 21") },
   @{ Name = "string_local_released_only_when_nothing_keeps_it"; Entry = "tests/issues/string_local_release.mettle"; Args = @(); Expect = @("ret1", "field3", "global4", "alias5", "54", "clo7", "n81", "abc7 abc7x", "1113", "deferred e2", "2 3", "k5 k5", "45777780") },
   @{ Name = "string_local_released_only_when_nothing_keeps_it_release"; Entry = "tests/issues/string_local_release.mettle"; Args = @("--release"); Expect = @("ret1", "field3", "global4", "alias5", "54", "clo7", "n81", "abc7 abc7x", "1113", "deferred e2", "2 3", "k5 k5", "45777780") },
   @{ Name = "unsigned_constant_compare_folds_unsigned"; Entry = "tests/issues/unsigned_constant_compare.mettle"; Args = @(); Expect = @("true", "true", "9223372036854775680", "5", "1152921504606846960", "true", "2147483647", "268435455", "true", "true", "1", "0", "100") },
@@ -24351,6 +24453,18 @@ $issueRegressions = @(
   @{ Name = "safe_runtime_strings_are_tracked"; Entry = "tests/issues/safe_runtime_strings.mettle"; Args = @("--safe"); Expect = @("97 597 120 756 1452 x12yabczabcdef12", "2.5 true q 50 116 113") },
   @{ Name = "safe_runtime_strings_are_tracked_release"; Entry = "tests/issues/safe_runtime_strings.mettle"; Args = @("--safe", "--release"); Expect = @("97 597 120 756 1452 x12yabczabcdef12", "2.5 true q 50 116 113") },
   @{ Name = "safe_string_read_after_free_traps"; Entry = "tests/issues/safe_string_after_free.mettle"; Args = @("--safe", "--allow-faults"); Expect = @("use of memory after it was freed") },
+  @{
+    Name = "freed_pointer_set_through_address"
+    Entry = "tests/issues/freed_pointer_set_through_address.mettle"
+    Args = @()
+    Expect = @("7")
+  },
+  @{
+    Name = "freed_pointer_set_through_address_release"
+    Entry = "tests/issues/freed_pointer_set_through_address.mettle"
+    Args = @("--release")
+    Expect = @("7")
+  },
   @{ Name = "safe_env_get_reads_the_environment"; Entry = "tests/issues/safe_env_get.mettle"; Args = @("--safe"); Expect = @("fallback", "true") },
   @{ Name = "safe_index_from_hashed_pointer"; Entry = "tests/issues/issue_199.mettle"; Args = @("--safe"); Expect = @("ok") },
   @{ Name = "safe_region_from_another_module"; Entry = "tests/issues/region_module/main.mettle"; Args = @("--safe"); Expect = @("7") },
@@ -24369,6 +24483,18 @@ $issueRegressions = @(
   @{ Name = "runtime_sized_copy_release"; Entry = "tests/issues/runtime_sized_copy.mettle"; Args = @("--release"); Expect = @("bad 0", "13 130 1365", "26 260 4420", "39 390 9165", "seen 390") },
   @{ Name = "load_cse_keeps_paths_apart_release"; Entry = "tests/issues/load_cse_at_a_join.mettle"; Args = @("--release"); Expect = @("7 9") },
   @{ Name = "load_through_itself"; Entry = "tests/issues/load_through_itself.mettle"; Args = @(); Expect = @("23 3123") },
+  @{
+    Name = "realloc_in_branch_is_not_null"
+    Entry = "tests/issues/realloc_in_branch_is_not_null.mettle"
+    Args = @()
+    Expect = @("100 990")
+  },
+  @{
+    Name = "realloc_in_branch_is_not_null_release"
+    Entry = "tests/issues/realloc_in_branch_is_not_null.mettle"
+    Args = @("--release")
+    Expect = @("100 990")
+  },
   @{ Name = "load_through_itself_release"; Entry = "tests/issues/load_through_itself.mettle"; Args = @("--release"); Expect = @("23 3123") },
   @{ Name = "param_only_in_dead_code"; Entry = "tests/issues/param_only_in_dead_code.mettle"; Args = @(); Expect = @("0") },
   @{ Name = "param_only_in_dead_code_release"; Entry = "tests/issues/param_only_in_dead_code.mettle"; Args = @("--release"); Expect = @("0") },

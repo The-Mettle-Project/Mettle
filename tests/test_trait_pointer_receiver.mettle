@@ -1,0 +1,34 @@
+trait Blk {
+  fn rd(self: Self*) -> int32;
+  fn peek(self: Self) -> int32;
+}
+
+struct Ram { n: int32; }
+
+impl Blk for Ram {
+  fn rd(self: Self*) -> int32 {
+    self->n = self->n + 1;
+    return self->n;
+  }
+  fn peek(self: Self) -> int32 { return self.n; }
+}
+
+fn get<D: Blk>(d: D*) -> int32 { return d->rd() * 10 + d->peek(); }
+
+fn get_local<D: Blk>(d: D) -> int32 {
+  var copy: D = d;
+  copy.rd();
+  return copy.rd() + d.peek();
+}
+
+fn plain(d: Ram*) -> int32 { return d->rd() + d->peek(); }
+
+fn main() -> int32 {
+  var bad: int32 = 0;
+  var r: Ram = { n: 2 };
+  if (get(&r) != 33 || r.n != 3) { bad = bad + 1; }
+  if (plain(&r) != 8 || r.n != 4) { bad = bad + 2; }
+  if (r.rd() != 5 || r.peek() != 5) { bad = bad + 4; }
+  if (get_local(r) != 12 || r.n != 5) { bad = bad + 8; }
+  return bad;
+}
