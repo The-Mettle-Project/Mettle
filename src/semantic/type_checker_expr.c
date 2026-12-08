@@ -5576,6 +5576,8 @@ static Type *type_checker_comparison_result(TypeChecker *checker,
   (void)is_equality;
   type_checker_warn_mixed_sign_compare(checker, location, op, binop->left,
                                        left_type, binop->right, right_type);
+  type_checker_warn_decided_compare(checker, location, op, binop->left,
+                                    left_type, binop->right, right_type);
 
   if (left_type->kind == TYPE_STRUCT || left_type->kind == TYPE_ARRAY ||
       left_type->kind == TYPE_TAGGED_ENUM || left_type->kind == TYPE_SLICE) {

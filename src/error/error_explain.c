@@ -195,6 +195,33 @@ static const ErrorCodeDoc DOCS[] = {
      "\n"
      "Only reported when the null value and the use are provably on the\n"
      "same path, so this is a fact rather than a suspicion.\n"},
+    {"M0127", "A value compared with itself",
+     "Both sides of the comparison name the same integer variable, so the\n"
+     "result is known before the program runs.\n"
+     "\n"
+     "Example:\n"
+     "    if (width == width) { ... }   // M0127: always true\n"
+     "\n"
+     "Fix: name the value the test was written for.\n"
+     "    if (width == height) { ... }\n"
+     "\n"
+     "A float compared with itself is left alone: `x != x` tests for NaN.\n"},
+    {"M0128", "A comparison the type decides",
+     "One side is a constant outside the range the other side's type can\n"
+     "hold, or at its edge, so the test has one answer for every value.\n"
+     "\n"
+     "Example:\n"
+     "    fn drain(n: uint32) {\n"
+     "      var i: uint32 = n;\n"
+     "      while (i >= 0) { i = i - 1; }   // M0128: always true, never ends\n"
+     "    }\n"
+     "    var b: uint8 = read();\n"
+     "    if (b > 300) { ... }              // M0128: always false\n"
+     "\n"
+     "Fix: give the variable a type that holds the constant, or a signed type\n"
+     "when the loop counts down past zero.\n"
+     "    var i: int64 = (int64)n;\n"
+     "    while (i >= 0) { i = i - 1; }\n"},
     {"M0126", "Freeing memory that malloc did not return",
      "`free` and `realloc` take only the start of a block that `malloc`,\n"
      "`calloc` or `realloc` returned. Handing them anything else corrupts\n"

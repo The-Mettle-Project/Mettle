@@ -1831,6 +1831,167 @@ void type_checker_warn_mixed_sign_compare(TypeChecker *checker,
   error_reporter_set_last_code(checker->error_reporter, "M0125");
 }
 
+static const char *type_checker_flip_compare(const char *op) {
+  if (strcmp(op, "<") == 0)
+    return ">";
+  if (strcmp(op, "<=") == 0)
+    return ">=";
+  if (strcmp(op, ">") == 0)
+    return "<";
+  if (strcmp(op, ">=") == 0)
+    return "<=";
+  return op;
+}
+
+static int type_checker_constant_of(TypeChecker *checker, ASTNode *node,
+                                    long long *value) {
+  int has_min = 0;
+  int has_max = 0;
+  long long min = 0;
+  long long max = 0;
+  if (!node ||
+      !type_checker_expression_range(checker, node, &has_min, &min, &has_max,
+                                     &max) ||
+      !has_min || !has_max || min != max) {
+    return 0;
+  }
+  *value = min;
+  return 1;
+}
+
+void type_checker_warn_decided_compare(TypeChecker *checker,
+                                       SourceLocation location, const char *op,
+                                       ASTNode *left, Type *left_type,
+                                       ASTNode *right, Type *right_type) {
+  char message[512];
+  char help[512];
+  int bits = 0;
+  int is_signed = 0;
+  long long constant = 0;
+  long long other = 0;
+  long long type_min = 0;
+  long long type_max = 0;
+  int has_type_max = 1;
+  int decided = -1;
+  ASTNode *typed_side = left;
+  Type *typed_type = left_type;
+
+  if (!checker || !checker->error_reporter || g_sign_compare_quiet > 0 ||
+      !op || !left || !right || !left_type || !right_type) {
+    return;
+  }
+
+  if (left->type == AST_IDENTIFIER && right->type == AST_IDENTIFIER &&
+      left->data && right->data &&
+      type_checker_integer_type_shape(left_type, &bits, &is_signed)) {
+    const char *a = ((Identifier *)left->data)->name;
+    const char *b = ((Identifier *)right->data)->name;
+    if (a && b && strcmp(a, b) == 0) {
+      int truth = strcmp(op, "==") == 0 || strcmp(op, "<=") == 0 ||
+                  strcmp(op, ">=") == 0;
+      snprintf(message, sizeof(message),
+               "`%s %s %s` compares `%s` with itself, so it is always %s", a,
+               op, a, a, truth ? "true" : "false");
+      error_reporter_add_warning_with_suggestion(
+          checker->error_reporter, ERROR_SEMANTIC, location, message,
+          "one side was meant to be a different name");
+      error_reporter_set_last_code(checker->error_reporter, "M0127");
+      return;
+    }
+  }
+
+  Type *constant_type = right_type;
+  int constant_bits = 0;
+  int constant_signed = 0;
+  if (type_checker_constant_of(checker, right, &constant)) {
+    if (type_checker_constant_of(checker, left, &other))
+      return;
+  } else if (type_checker_constant_of(checker, left, &constant)) {
+    typed_side = right;
+    typed_type = right_type;
+    constant_type = left_type;
+    op = type_checker_flip_compare(op);
+  } else {
+    return;
+  }
+  if (!type_checker_integer_type_shape(typed_type, &bits, &is_signed) ||
+      bits <= 0 || bits > 64) {
+    return;
+  }
+  if (!type_checker_integer_type_shape(constant_type, &constant_bits,
+                                       &constant_signed)) {
+    return;
+  }
+  if (constant < 0 && (!is_signed || !constant_signed))
+    return;
+  if (is_signed) {
+    if (bits == 64)
+      return;
+    type_max = (1LL << (bits - 1)) - 1;
+    type_min = -type_max - 1;
+  } else if (bits >= 63) {
+    has_type_max = 0;
+  } else {
+    type_max = (1LL << bits) - 1;
+  }
+
+  if (strcmp(op, "<") == 0) {
+    if (constant <= type_min)
+      decided = 0;
+    else if (has_type_max && constant > type_max)
+      decided = 1;
+  } else if (strcmp(op, "<=") == 0) {
+    if (constant < type_min)
+      decided = 0;
+    else if (has_type_max && constant >= type_max)
+      decided = 1;
+  } else if (strcmp(op, ">") == 0) {
+    if (has_type_max && constant >= type_max)
+      decided = 0;
+    else if (constant < type_min)
+      decided = 1;
+  } else if (strcmp(op, ">=") == 0) {
+    if (constant <= type_min)
+      decided = 1;
+    else if (has_type_max && constant > type_max)
+      decided = 0;
+  } else if (strcmp(op, "==") == 0) {
+    if (constant < type_min || (has_type_max && constant > type_max))
+      decided = 0;
+  } else if (strcmp(op, "!=") == 0) {
+    if (constant < type_min || (has_type_max && constant > type_max))
+      decided = 1;
+  }
+  if (decided < 0)
+    return;
+
+  (void)typed_side;
+  if (has_type_max) {
+    snprintf(message, sizeof(message),
+             "This comparison is always %s: a `%s` holds %lld to %lld, and it "
+             "is tested `%s %lld`",
+             decided ? "true" : "false", typed_type->name, type_min, type_max,
+             op, constant);
+  } else {
+    snprintf(message, sizeof(message),
+             "This comparison is always %s: a `%s` is never negative, and it "
+             "is tested `%s %lld`",
+             decided ? "true" : "false", typed_type->name, op, constant);
+  }
+  if (!is_signed && constant <= 0) {
+    snprintf(help, sizeof(help),
+             "a countdown that stops below zero needs a signed counter; an "
+             "unsigned one wraps to its largest value");
+  } else {
+    snprintf(help, sizeof(help),
+             "widen the variable's type or correct the constant");
+  }
+  error_reporter_add_warning_with_suggestion(checker->error_reporter,
+                                             ERROR_SEMANTIC, location, message,
+                                             help);
+  error_reporter_set_last_code(checker->error_reporter, "M0128");
+}
+
 void type_checker_warn_recv_buffer_bounds(TypeChecker *checker,
                                                  CallExpression *call) {
   if (!checker || !checker->error_reporter || !call || !call->function_name) {

@@ -217,8 +217,14 @@ static void type_checker_report_type_mismatch_span(TypeChecker *checker,
   actual = type_written_name(actual);
 
   char error_msg[512];
-  snprintf(error_msg, sizeof(error_msg),
-           "Type mismatch: expected '%s', found '%s'", expected, actual);
+  int found_nothing = strcmp(actual, "void") == 0;
+  if (found_nothing) {
+    snprintf(error_msg, sizeof(error_msg),
+             "This call returns no value, and '%s' is needed here", expected);
+  } else {
+    snprintf(error_msg, sizeof(error_msg),
+             "Type mismatch: expected '%s', found '%s'", expected, actual);
+  }
 
   checker->has_error = 1;
   free(checker->error_message);
@@ -237,8 +243,13 @@ static void type_checker_report_type_mismatch_span(TypeChecker *checker,
                                          span, error_msg);
     }
     char label[192];
-    snprintf(label, sizeof(label), "expected '%s', found '%s'", expected,
-             actual);
+    if (found_nothing) {
+      snprintf(label, sizeof(label),
+               "its function declares no '-> %s' result", expected);
+    } else {
+      snprintf(label, sizeof(label), "expected '%s', found '%s'", expected,
+               actual);
+    }
     error_reporter_set_last_label(checker->error_reporter, label);
   }
 }

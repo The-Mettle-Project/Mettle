@@ -3232,6 +3232,19 @@ static int parser_parse_declaration_name(Parser *parser, const char *expected,
   }
 
   if (!parser_is_identifier_like(parser->current_token.type)) {
+    const char *word = parser->current_token.value;
+    if (word && ((word[0] >= 'a' && word[0] <= 'z') || word[0] == '_') &&
+        parser->current_token.type != TOKEN_STRING) {
+      char message[PARSER_ERROR_BUF_SIZE];
+      char help[PARSER_ERROR_BUF_SIZE];
+      snprintf(message, sizeof(message),
+               "'%s' is a keyword, so it cannot name a declaration", word);
+      snprintf(help, sizeof(help), "pick another name, such as '%s_'", word);
+      parser_set_error_with_suggestion(parser, message, help);
+      if (parser->error_reporter)
+        error_reporter_set_last_label(parser->error_reporter, "keyword");
+      return 0;
+    }
     parser_set_error(parser, expected);
     return 0;
   }
@@ -3388,6 +3401,11 @@ static ASTNode *parser_parse_comptime_for(Parser *parser, int declarations) {
   }
   return node;
 }
+
+static const char *const kKeywordSpellings[] = {
+    "return", "fn",    "var",      "const", "struct", "enum",
+    "while",  "for",   "if",       "else",  "switch", "match",
+    "import", "break", "continue", "defer", "trait",  "impl"};
 
 static const struct {
   const char *word;
@@ -3561,6 +3579,32 @@ static int parser_reject_foreign_declaration(Parser *parser) {
 
   char message[PARSER_ERROR_BUF_SIZE];
   char help[PARSER_ERROR_BUF_SIZE];
+  const char *nearest = NULL;
+  size_t nearest_distance = 3;
+  size_t word_length = strlen(word);
+  for (size_t i = 0;
+       i < sizeof(kKeywordSpellings) / sizeof(*kKeywordSpellings); i++) {
+    size_t keyword_length = strlen(kKeywordSpellings[i]);
+    size_t limit = keyword_length <= 3 ? 1 : 2;
+    size_t distance =
+        error_reporter_edit_distance(word, kKeywordSpellings[i]);
+    if (word_length >= 2 && distance <= limit && distance < nearest_distance) {
+      nearest = kKeywordSpellings[i];
+      nearest_distance = distance;
+    }
+  }
+  if (nearest) {
+    snprintf(message, sizeof(message),
+             "'%s' is not a keyword; the nearest one is '%s'", word, nearest);
+    snprintf(help, sizeof(help), "write '%s' here", nearest);
+    parser_set_error_with_suggestion(parser, message, help);
+    if (parser->error_reporter) {
+      char label[96];
+      snprintf(label, sizeof(label), "did you mean '%s'?", nearest);
+      error_reporter_set_last_label(parser->error_reporter, label);
+    }
+    return 1;
+  }
   snprintf(message, sizeof(message),
            "Expected an operator or the end of the statement after '%s', found "
            "the name '%s'",
