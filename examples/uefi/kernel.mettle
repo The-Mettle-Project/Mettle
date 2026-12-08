@@ -37,6 +37,11 @@ fn shift_of(mask: uint32) -> uint32 {
   return shift;
 }
 
+fn holds_memory(region: BootMemoryRegion*) -> bool {
+  return region.kind != 0 && region.kind != 8 && region.kind != 11 &&
+         region.kind != 12;
+}
+
 fn paint(info: BootInfo*) {
   if (info.framebuffer_base == 0) { return; }
   var pixels: uint32* = (uint32*)info.framebuffer_base;
@@ -46,14 +51,12 @@ fn paint(info: BootInfo*) {
   var red: uint32 = shift_of(info.framebuffer_red_mask);
   var green: uint32 = shift_of(info.framebuffer_green_mask);
   var blue: uint32 = shift_of(info.framebuffer_blue_mask);
+  var field: uint32 = (14 << red) | (15 << green) | (17 << blue);
   var y: uint64 = 0;
   while (y < height) {
-    var level: uint32 = (uint32)(y * 40 / height);
     var x: uint64 = 0;
     while (x < width) {
-      var edge: uint32 = (uint32)(x * 24 / width);
-      pixels[y * stride + x] = ((14 + level) << red) | ((15 + edge) << green) |
-                               ((17 + level / 2) << blue);
+      pixels[y * stride + x] = field;
       x = x + 1;
     }
     y = y + 1;
@@ -62,30 +65,34 @@ fn paint(info: BootInfo*) {
   var i: uint64 = 0;
   var total: uint64 = 0;
   while (i < count) {
-    total = total + boot_memory_region(info, i).pages;
+    if (holds_memory(boot_memory_region(info, i))) {
+      total = total + boot_memory_region(info, i).pages;
+    }
     i = i + 1;
   }
   var bar_width: uint64 = width - 96;
-  var at: uint64 = 0;
+  var seen: uint64 = 0;
   i = 0;
   while (i < count && total != 0) {
     var region: BootMemoryRegion* = boot_memory_region(info, i);
-    var span: uint64 = region.pages * bar_width / total;
+    i = i + 1;
+    if (!holds_memory(region)) { continue; }
+    var from: uint64 = seen * bar_width / total;
+    seen = seen + region.pages;
+    var to: uint64 = seen * bar_width / total;
     var color: uint32 = (176 << red) | (58 << green) | (36 << blue);
     if (boot_memory_usable(region)) {
       color = (96 << red) | (104 << green) | (88 << blue);
     }
     var row: uint64 = 0;
     while (row < 24) {
-      var column: uint64 = 0;
-      while (column < span && at + column < bar_width) {
-        pixels[(height - 72 + row) * stride + 48 + at + column] = color;
+      var column: uint64 = from;
+      while (column < to) {
+        pixels[(height - 72 + row) * stride + 48 + column] = color;
         column = column + 1;
       }
       row = row + 1;
     }
-    at = at + span;
-    i = i + 1;
   }
 }
 
