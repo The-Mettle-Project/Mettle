@@ -10,7 +10,9 @@ typedef struct {
   size_t generated;
 } ScheduleStats;
 
-int schedule_expand(ASTNode *program, ErrorReporter *reporter,
-                    ScheduleStats *stats);
+struct TypeChecker;
+
+int schedule_expand(struct TypeChecker *checker, ASTNode *program,
+                    ErrorReporter *reporter, ScheduleStats *stats);
 
 #endif

@@ -337,6 +337,20 @@ static int aggregate_fold_scalar(TypeChecker *checker, ASTNode *element,
                      (strcmp(type->base_type->name, "int8") == 0 ||
                       strcmp(type->base_type->name, "uint8") == 0) &&
                      element->type == AST_STRING_LITERAL;
+  ComptimeValue folded_text = comptime_none();
+  if (!byte_pointer && type_checker_is_cstring_type(type) == 0 &&
+      type->kind == TYPE_STRING && element->type != AST_STRING_LITERAL &&
+      type_checker_eval_comptime(checker, element, &folded_text) &&
+      folded_text.kind == COMPTIME_STRING && folded_text.as.string.value) {
+    char *copy = strdup(folded_text.as.string.value);
+    if (!copy) {
+      type_checker_set_error_at_location(checker, element->location,
+                                         "Out of memory folding aggregate "
+                                         "literal");
+      return 0;
+    }
+    return aggregate_image_add_reloc(out, offset, NULL, copy, strlen(copy), 1);
+  }
   if (type->kind == TYPE_STRING || type_checker_is_cstring_type(type) ||
       byte_pointer) {
     if (element->type != AST_STRING_LITERAL) {

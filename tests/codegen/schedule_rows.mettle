@@ -1,0 +1,29 @@
+import "std/thread";
+import "std/schedule";
+
+effect Sim;
+effect Render;
+
+const WORKER: int64 = 1;
+const SIM_NAME: string = "sim";
+
+var ticks: int32 = 0;
+var draws: int32 = 0;
+
+fn step_world() requires Sim { ticks = ticks + 1; }
+
+fn draw_world() requires Render { draws = draws + 1; }
+
+const FRAME: Schedule[2] = [
+  { phase: SIM_NAME, effect: "Sim", entry: "step_" + "world", thread: WORKER, joins: true },
+  { phase: "draw", effect: "Render", entry: "draw_world", thread: WORKER - 1, joins: 1 == 1 },
+];
+
+fn main() -> int32 {
+  FRAME_run(300);
+  if (ticks != 300) { return 1; }
+  if (draws != 300) { return 2; }
+  FRAME_run(5);
+  if (ticks != 305 || draws != 305) { return 3; }
+  return 0;
+}

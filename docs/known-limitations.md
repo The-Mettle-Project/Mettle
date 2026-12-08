@@ -82,27 +82,6 @@ into its header before an enclosing loop is measured. A loop whose body's
 longest path depends on which iteration it is on is costed at its worst
 iteration for every iteration.
 
-## Schedules
-
-A schedule's rows are literals, read before the program runs, so nothing in
-one can be computed: no constant folded from another constant, no phase count
-that depends on the target. A phase's entry is named as a string and has to be
-a function of the same module; a function reached through an import is not
-found by that name.
-
-A dispatcher runs its thread's phases for as many frames as its argument
-says, so the loop count comes from the program and not from the compiler. It
-still does not start the other threads: the program hands `&FRAME_thread_1` to
-whatever spawns threads, because which threading interface to use is a choice
-the compiler does not make for anyone.
-
-A phase with `joins: true` ends where the threads meet. A phase without one
-does not, and two dispatchers running at once reach their own boundaries
-independently. The counter behind a join is an `int32`, so a program runs at
-most two billion frames divided by its thread count before it wraps. A join
-spins rather than sleeping, which is right for a frame boundary two threads
-reach at nearly the same time and wrong for one they reach minutes apart.
-
 ## Declared types
 
 The prover behind `type Name = Base where predicate;` is deliberately cheap.

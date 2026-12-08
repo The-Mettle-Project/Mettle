@@ -1,14 +1,11 @@
 #include "schedule_expand.h"
-
-#define SCHEDULE_MAX_THREADS 1024
+#include "type_checker_internal.h"
 #include "../lexer/lexer.h"
 #include "../parser/parser.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#define SCHEDULE_MAX_PHASES 64
 
 typedef struct {
   const char *phase;
@@ -175,7 +172,93 @@ static int module_declares_function(const Program *program, const char *name) {
   return 0;
 }
 
-static int read_phase(ErrorReporter *reporter, ASTNode *row,
+static ASTNode *module_constant(const Program *program, ASTNode *node) {
+  const char *name = node && node->type == AST_IDENTIFIER && node->data
+                         ? ((const Identifier *)node->data)->name
+                         : NULL;
+  for (size_t i = 0; name && i < program->declaration_count; i++) {
+    const ASTNode *declaration = program->declarations[i];
+    const VarDeclaration *variable =
+        declaration && declaration->type == AST_VAR_DECLARATION
+            ? (const VarDeclaration *)declaration->data
+            : NULL;
+    if (variable && variable->is_const && variable->name &&
+        strcmp(variable->name, name) == 0) {
+      return variable->initializer;
+    }
+  }
+  return NULL;
+}
+
+static const char *row_string(TypeChecker *checker, const Program *program,
+                              ASTNode *node, size_t depth) {
+  const char *text = literal_string(node);
+  ComptimeValue value = comptime_none();
+  if (text) {
+    return text;
+  }
+  if (checker && type_checker_eval_comptime(checker, node, &value) &&
+      value.kind == COMPTIME_STRING) {
+    return value.as.string.value;
+  }
+  if (depth < program->declaration_count && module_constant(program, node)) {
+    return row_string(checker, program, module_constant(program, node),
+                      depth + 1);
+  }
+  return NULL;
+}
+
+static int row_integer(TypeChecker *checker, const Program *program,
+                       ASTNode *node, long long *out, size_t depth) {
+  if (literal_integer(node, out)) {
+    return 1;
+  }
+  if (checker &&
+      type_checker_eval_integer_constant_with_checker(checker, node, out)) {
+    return 1;
+  }
+  if (depth < program->declaration_count && module_constant(program, node)) {
+    return row_integer(checker, program, module_constant(program, node), out,
+                       depth + 1);
+  }
+  return 0;
+}
+
+static int row_bool(TypeChecker *checker, const Program *program,
+                    ASTNode *node, int *out) {
+  long long number = 0;
+  if (literal_bool(node, out)) {
+    return 1;
+  }
+  if (row_integer(checker, program, node, &number, 0)) {
+    *out = number != 0;
+    return 1;
+  }
+  return 0;
+}
+
+static const char *imported_name(const char *written) {
+  const char *dot = written ? strchr(written, '.') : NULL;
+  size_t length = 0;
+  char *qualified = NULL;
+  const char *interned = NULL;
+  if (!dot) {
+    return written;
+  }
+  length = strlen(written) + 2;
+  qualified = malloc(length);
+  if (!qualified) {
+    return written;
+  }
+  snprintf(qualified, length, "%.*s__%s", (int)(dot - written), written,
+           dot + 1);
+  interned = string_intern(qualified);
+  free(qualified);
+  return interned;
+}
+
+static int read_phase(TypeChecker *checker, const Program *program,
+                      ErrorReporter *reporter, ASTNode *row,
                       SchedulePhase *out) {
   AggregateLiteral *literal =
       row && row->type == AST_AGGREGATE_LITERAL ? (AggregateLiteral *)row->data
@@ -198,15 +281,15 @@ static int read_phase(ErrorReporter *reporter, ASTNode *row,
       continue;
     }
     if (strcmp(field, "phase") == 0) {
-      out->phase = literal_string(value);
+      out->phase = row_string(checker, program, value, 0);
     } else if (strcmp(field, "effect") == 0) {
-      out->effect = literal_string(value);
+      out->effect = row_string(checker, program, value, 0);
     } else if (strcmp(field, "entry") == 0) {
-      out->entry = literal_string(value);
+      out->entry = row_string(checker, program, value, 0);
     } else if (strcmp(field, "thread") == 0) {
-      literal_integer(value, &out->thread);
+      row_integer(checker, program, value, &out->thread, 0);
     } else if (strcmp(field, "joins") == 0) {
-      if (!literal_bool(value, &out->barrier)) {
+      if (!row_bool(checker, program, value, &out->barrier)) {
         schedule_error(reporter, out->location, "H0001",
                        "a joining phase is written `joins: true`",
                        "the 'joins' of a phase is not true or false");
@@ -214,6 +297,8 @@ static int read_phase(ErrorReporter *reporter, ASTNode *row,
       }
     }
   }
+  out->entry = imported_name(out->entry);
+  out->effect = imported_name(out->effect);
   if (!out->phase || !*out->phase || !out->effect || !*out->effect ||
       !out->entry || !*out->entry) {
     schedule_error(reporter, out->location, "H0001",
@@ -229,14 +314,6 @@ static int read_phase(ErrorReporter *reporter, ASTNode *row,
                    "phase '%s' runs on thread %lld, and a thread is numbered "
                    "from zero",
                    out->phase, out->thread);
-    return 0;
-  }
-  if (out->thread >= SCHEDULE_MAX_THREADS) {
-    schedule_error(reporter, out->location, "H0001",
-                   "number the threads from zero, without gaps",
-                   "phase '%s' runs on thread %lld, and a schedule holds at "
-                   "most %d threads",
-                   out->phase, out->thread, SCHEDULE_MAX_THREADS);
     return 0;
   }
   return 1;
@@ -300,22 +377,55 @@ static int check_phases(ErrorReporter *reporter, const Program *program,
 
 static int build_barrier(SourceBuffer *buffer, const char *schedule,
                          const SchedulePhase *phase, long long threads,
-                         size_t *generated) {
-  if (!buffer_add(buffer, "var ") || !buffer_add(buffer, schedule) ||
-      !buffer_add(buffer, "_arrived_") || !buffer_add(buffer, phase->phase) ||
-      !buffer_add(buffer, ": volatile int32 = 0;\n")) {
+                         int sleeps_on_address, size_t *generated) {
+  char arrived[256];
+  char round[256];
+  snprintf(arrived, sizeof(arrived), "%s_arrived_%s", schedule, phase->phase);
+  snprintf(round, sizeof(round), "%s_round_%s", schedule, phase->phase);
+  if (!buffer_add(buffer, "var ") || !buffer_add(buffer, arrived) ||
+      !buffer_add(buffer, ": volatile int32 = 0;\nvar ") ||
+      !buffer_add(buffer, round) ||
+      !buffer_add(buffer, ": volatile int32 = 0;\nfn ") ||
+      !buffer_add(buffer, schedule) || !buffer_add(buffer, "_wait_") ||
+      !buffer_add(buffer, phase->phase) ||
+      !buffer_add(buffer, "() {\n  var seen: int32 = ") ||
+      !buffer_add(buffer, round) ||
+      !buffer_add(buffer, ";\n  if (atomic_inc_i32(&") ||
+      !buffer_add(buffer, arrived) || !buffer_add(buffer, ") == ") ||
+      !buffer_add_index(buffer, threads) || !buffer_add(buffer, ") {\n    ") ||
+      !buffer_add(buffer, arrived) ||
+      !buffer_add(buffer, " = 0;\n    atomic_inc_i32(&") ||
+      !buffer_add(buffer, round) || !buffer_add(buffer, ");\n")) {
     return 0;
   }
-  if (!buffer_add(buffer, "fn ") || !buffer_add(buffer, schedule) ||
-      !buffer_add(buffer, "_wait_") || !buffer_add(buffer, phase->phase) ||
-      !buffer_add(buffer, "(generation: int32) {\n  atomic_inc_i32(&") ||
-      !buffer_add(buffer, schedule) || !buffer_add(buffer, "_arrived_") ||
-      !buffer_add(buffer, phase->phase) ||
-      !buffer_add(buffer, ");\n  while (") || !buffer_add(buffer, schedule) ||
-      !buffer_add(buffer, "_arrived_") || !buffer_add(buffer, phase->phase) ||
-      !buffer_add(buffer, " < generation * ") ||
-      !buffer_add_index(buffer, threads) ||
-      !buffer_add(buffer, ") { }\n}\n")) {
+  if (sleeps_on_address &&
+      (!buffer_add(buffer, "    sync_os_wake(&") ||
+       !buffer_add(buffer, round) || !buffer_add(buffer, ", true);\n"))) {
+    return 0;
+  }
+  if (!buffer_add(buffer, "    return;\n  }\n  var spins: int32 = 0;\n"
+                          "  while (") ||
+      !buffer_add(buffer, round) ||
+      !buffer_add(buffer, " == seen) {\n    if (spins < 4096) {\n"
+                          "      spins = spins + 1;\n    } else {\n")) {
+    return 0;
+  }
+  if (sleeps_on_address) {
+    if (!buffer_add(buffer, "      sync_os_wait(&") ||
+        !buffer_add(buffer, round) ||
+        !buffer_add(buffer, ", seen, -1);\n")) {
+      return 0;
+    }
+  } else if (!buffer_add(buffer,
+                         "      if (spins < 8192) {\n"
+                         "        spins = spins + 1;\n"
+                         "        thread_sleep_ms((uint32)0);\n"
+                         "      } else {\n"
+                         "        thread_sleep_ms((uint32)1);\n"
+                         "      }\n")) {
+    return 0;
+  }
+  if (!buffer_add(buffer, "    }\n  }\n}\n")) {
     return 0;
   }
   (*generated)++;
@@ -324,7 +434,8 @@ static int build_barrier(SourceBuffer *buffer, const char *schedule,
 
 static int build_source(SourceBuffer *buffer, const char *schedule,
                         const SchedulePhase *phases, size_t count,
-                        long long threads, size_t *generated) {
+                        long long threads, int sleeps_on_address,
+                        size_t *generated) {
   for (size_t i = 0; i < count; i++) {
     if (!buffer_add(buffer, "fn ") || !buffer_add(buffer, schedule) ||
         !buffer_add(buffer, "_phase_") || !buffer_add(buffer, phases[i].phase) ||
@@ -335,7 +446,8 @@ static int build_source(SourceBuffer *buffer, const char *schedule,
     }
     (*generated)++;
     if (phases[i].barrier &&
-        !build_barrier(buffer, schedule, &phases[i], threads, generated)) {
+        !build_barrier(buffer, schedule, &phases[i], threads,
+                       sleeps_on_address, generated)) {
       return 0;
     }
   }
@@ -343,8 +455,8 @@ static int build_source(SourceBuffer *buffer, const char *schedule,
     if (!buffer_add(buffer, "fn ") || !buffer_add(buffer, schedule) ||
         !buffer_add(buffer, "_thread_") || !buffer_add_index(buffer, thread) ||
         !buffer_add(buffer, "(arg: cstring) -> uint32 {\n") ||
-        !buffer_add(buffer, "  var frames: int32 = (int32)(int64)arg;\n") ||
-        !buffer_add(buffer, "  var frame: int32 = 0;\n") ||
+        !buffer_add(buffer, "  var frames: int64 = (int64)arg;\n") ||
+        !buffer_add(buffer, "  var frame: int64 = 0;\n") ||
         !buffer_add(buffer, "  while (frame < frames) {\n")) {
       return 0;
     }
@@ -361,7 +473,7 @@ static int build_source(SourceBuffer *buffer, const char *schedule,
         if (!buffer_add(buffer, "    ") || !buffer_add(buffer, schedule) ||
             !buffer_add(buffer, "_wait_") ||
             !buffer_add(buffer, phases[i].phase) ||
-            !buffer_add(buffer, "(frame + 1);\n")) {
+            !buffer_add(buffer, "();\n")) {
           return 0;
         }
       }
@@ -371,6 +483,42 @@ static int build_source(SourceBuffer *buffer, const char *schedule,
     }
     (*generated)++;
   }
+  return 1;
+}
+
+static int build_runner(SourceBuffer *buffer, const char *schedule,
+                        long long threads, size_t *generated) {
+  if (!buffer_add(buffer, "fn ") || !buffer_add(buffer, schedule) ||
+      !buffer_add(buffer, "_run(frames: int64) {\n"
+                          "  var count: cstring = (cstring)frames;\n")) {
+    return 0;
+  }
+  for (long long thread = 1; thread < threads; thread++) {
+    if (!buffer_add(buffer, "  var worker_") ||
+        !buffer_add_index(buffer, thread) ||
+        !buffer_add(buffer, ": int64 = CreateThread((cstring)0, (uint64)0, &") ||
+        !buffer_add(buffer, schedule) || !buffer_add(buffer, "_thread_") ||
+        !buffer_add_index(buffer, thread) ||
+        !buffer_add(buffer, ", count, (uint32)0, (uint32*)0);\n")) {
+      return 0;
+    }
+  }
+  if (!buffer_add(buffer, "  ") || !buffer_add(buffer, schedule) ||
+      !buffer_add(buffer, "_thread_0(count);\n")) {
+    return 0;
+  }
+  for (long long thread = 1; thread < threads; thread++) {
+    if (!buffer_add(buffer, "  thread_join_infinite(worker_") ||
+        !buffer_add_index(buffer, thread) ||
+        !buffer_add(buffer, ");\n  thread_close(worker_") ||
+        !buffer_add_index(buffer, thread) || !buffer_add(buffer, ");\n")) {
+      return 0;
+    }
+  }
+  if (!buffer_add(buffer, "}\n")) {
+    return 0;
+  }
+  (*generated)++;
   return 1;
 }
 
@@ -420,12 +568,13 @@ static int append_declarations(ASTNode *program_node, ASTNode *generated,
   return 1;
 }
 
-static int expand_one(ASTNode *program_node, ASTNode *declaration,
-                      ErrorReporter *reporter, ScheduleStats *stats) {
+static int expand_one(TypeChecker *checker, ASTNode *program_node,
+                      ASTNode *declaration, ErrorReporter *reporter,
+                      ScheduleStats *stats) {
   Program *program = (Program *)program_node->data;
   VarDeclaration *variable = (VarDeclaration *)declaration->data;
   AggregateLiteral *rows = NULL;
-  SchedulePhase phases[SCHEDULE_MAX_PHASES];
+  SchedulePhase *phases = NULL;
   size_t count = 0;
   long long threads = 0;
   SourceBuffer buffer = {0};
@@ -454,15 +603,19 @@ static int expand_one(ASTNode *program_node, ASTNode *declaration,
                    variable->name ? variable->name : "?");
     return 0;
   }
-  if (rows->element_count == 0 || rows->element_count > SCHEDULE_MAX_PHASES) {
+  if (rows->element_count == 0) {
     schedule_error(reporter, declaration->location, "H0001",
-                   "a schedule runs between one and 64 phases",
-                   "'%s' has %zu phases", variable->name ? variable->name : "?",
-                   rows->element_count);
+                   "a schedule runs at least one phase",
+                   "'%s' has no phases", variable->name ? variable->name : "?");
+    return 0;
+  }
+  phases = calloc(rows->element_count, sizeof(SchedulePhase));
+  if (!phases) {
     return 0;
   }
   for (size_t i = 0; i < rows->element_count; i++) {
-    if (!read_phase(reporter, rows->elements[i], &phases[count])) {
+    if (!read_phase(checker, program, reporter, rows->elements[i],
+                    &phases[count])) {
       ok = 0;
       continue;
     }
@@ -471,17 +624,20 @@ static int expand_one(ASTNode *program_node, ASTNode *declaration,
     }
     count++;
   }
-  if (!ok) {
-    return 0;
-  }
-  if (!check_phases(reporter, program, phases, count, variable->name)) {
+  if (!ok || !check_phases(reporter, program, phases, count, variable->name)) {
+    free(phases);
     return 0;
   }
   stats->schedules++;
   stats->phases += count;
   if (!build_source(&buffer, variable->name, phases, count, threads,
-                    &stats->generated)) {
+                    module_declares_function(program, "sync_os_wait"),
+                    &stats->generated) ||
+      (module_declares_function(program, "CreateThread") &&
+       module_declares_function(program, "thread_join_infinite") &&
+       !build_runner(&buffer, variable->name, threads, &stats->generated))) {
     free(buffer.data);
+    free(phases);
     return 0;
   }
   lexer = buffer.data ? lexer_create(buffer.data) : NULL;
@@ -505,11 +661,12 @@ static int expand_one(ASTNode *program_node, ASTNode *declaration,
     lexer_destroy(lexer);
   }
   free(buffer.data);
+  free(phases);
   return ok;
 }
 
-int schedule_expand(ASTNode *program_node, ErrorReporter *reporter,
-                    ScheduleStats *stats) {
+int schedule_expand(TypeChecker *checker, ASTNode *program_node,
+                    ErrorReporter *reporter, ScheduleStats *stats) {
   Program *program = NULL;
   ScheduleStats local = {0};
   size_t written = 0;
@@ -535,7 +692,7 @@ int schedule_expand(ASTNode *program_node, ErrorReporter *reporter,
     if (!variable || !variable->name || !names_schedule(variable->type_name)) {
       continue;
     }
-    if (!expand_one(program_node, declaration, reporter, stats)) {
+    if (!expand_one(checker, program_node, declaration, reporter, stats)) {
       ok = 0;
     }
   }

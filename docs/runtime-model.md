@@ -251,8 +251,8 @@ fn FRAME_phase_sim() provides Sim { step_world(); }
 fn FRAME_phase_render() provides Render { draw_world(); }
 
 fn FRAME_thread_0(arg: cstring) -> uint32 {
-  var frames: int32 = (int32)(int64)arg;
-  var frame: int32 = 0;
+  var frames: int64 = (int64)arg;
+  var frame: int64 = 0;
   while (frame < frames) {
     FRAME_phase_input();
     quiesce;
@@ -264,8 +264,8 @@ fn FRAME_thread_0(arg: cstring) -> uint32 {
 }
 
 fn FRAME_thread_1(arg: cstring) -> uint32 {
-  var frames: int32 = (int32)(int64)arg;
-  var frame: int32 = 0;
+  var frames: int64 = (int64)arg;
+  var frame: int64 = 0;
   while (frame < frames) {
     FRAME_phase_sim();
     quiesce;
@@ -274,6 +274,11 @@ fn FRAME_thread_1(arg: cstring) -> uint32 {
   return 0;
 }
 ```
+
+A row is read while compiling, so any field may be a compile-time
+expression: a constant, a string joined from constants, a thread number
+worked out from another constant. An entry or an effect from a module imported
+under a name is written with that name, `"phys.step_world"`.
 
 A dispatcher runs for as many frames as its argument says, which is why the
 loop is not control flow at a point nobody wrote: the count came from the
@@ -288,13 +293,13 @@ sits at a phase boundary the program named, which is where a staged swap lands
 and where a frame is allowed to end.
 
 A thread's dispatcher takes the `cstring` and returns the `uint32` a thread
-entry point takes, so the program starts the others itself and keeps the
-handles:
+entry point takes, so a program with its own threads hands
+`&FRAME_thread_1` to them. A module that imports `std/thread` also gets
+`FRAME_run(frames)`, which starts every other thread through `std/thread`,
+runs thread 0 on the caller, and joins the rest:
 
 ```mettle
-var worker: int64 = CreateThread(0, 0, &FRAME_thread_1, (cstring)60, 0, 0);
-FRAME_thread_0((cstring)60);
-thread_join_infinite(worker);
+FRAME_run(60);
 ```
 
 ## Where the threads meet
@@ -310,22 +315,44 @@ const FRAME: Schedule[2] = [
 ```
 
 Every thread calls the wait, whether or not it runs that phase, because a
-barrier the threads that skip the phase walk past is not one. The counter
-behind it only ever rises: a thread arriving for frame `g` leaves the count at
-`g` times the number of threads, so there is nothing to reset and nothing to
-race over, and it is `volatile`, so the spin reads memory every time round.
+barrier the threads that skip the phase walk past is not one. The last thread
+to arrive resets the count and moves the round on; the others wait for the
+round to change. A round is compared for equality, so it may wrap, and a
+schedule runs for any number of frames.
 
 ```mettle
 var FRAME_arrived_simulate: volatile int32 = 0;
+var FRAME_round_simulate: volatile int32 = 0;
 
-fn FRAME_wait_simulate(generation: int32) {
-  atomic_inc_i32(&FRAME_arrived_simulate);
-  while (FRAME_arrived_simulate < generation * 2) { }
+fn FRAME_wait_simulate() {
+  var seen: int32 = FRAME_round_simulate;
+  if (atomic_inc_i32(&FRAME_arrived_simulate) == 2) {
+    FRAME_arrived_simulate = 0;
+    atomic_inc_i32(&FRAME_round_simulate);
+    return;
+  }
+  var spins: int32 = 0;
+  while (FRAME_round_simulate == seen) {
+    if (spins < 4096) {
+      spins = spins + 1;
+    } else {
+      if (spins < 8192) {
+        spins = spins + 1;
+        thread_sleep_ms((uint32)0);
+      } else {
+        thread_sleep_ms((uint32)1);
+      }
+    }
+  }
 }
 ```
 
-That comes out of `std/thread`, so a schedule with a join in it needs the
-module to import one; `H0007` says so when it does not. A schedule with no
+A wait spins first, which suits threads that arrive close together, then
+yields, then sleeps. A module that imports `std/sync` sleeps on the round's
+address instead, and the last thread to arrive wakes the rest.
+
+The atomics come out of `std/thread`, so a schedule with a join in it needs
+the module to import it; `H0007` says so when it does not. A schedule with no
 `joins` generates none of this and the threads run independently, which is
 what the shape without a join means.
 

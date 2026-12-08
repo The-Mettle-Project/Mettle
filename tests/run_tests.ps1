@@ -22419,6 +22419,8 @@ $runFixtures = @(
      What = "a codegen check failed" },
   @{ Name = "tagged_enum_aggregate"; Path = "tests/codegen/tagged_enum_aggregate.mettle"
      What = "a tagged enum copied as one word and left its payload behind" },
+  @{ Name = "schedule_rows"; Path = "tests/codegen/schedule_rows.mettle"
+     What = "a schedule with computed rows, its joins or its generated runner lost frames" },
   @{ Name = "comptime_sequences"; Path = "tests/codegen/comptime_sequences.mettle"
      What = "an enum's variants, a literal sequence, a type named from a binding, or compile-time string work answered wrong" },
   @{ Name = "computed_globals"; Path = "tests/codegen/computed_globals.mettle"

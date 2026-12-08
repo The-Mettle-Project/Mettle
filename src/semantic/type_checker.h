@@ -41,7 +41,7 @@ typedef struct TypeCheckerEffectObligation {
   SourceLocation location;
 } TypeCheckerEffectObligation;
 
-typedef struct {
+typedef struct TypeChecker {
   SymbolTable *symbol_table;
   int has_error;
   int defer_unresolved_comptime;

@@ -906,14 +906,14 @@ int type_checker_prepare_directives(TypeChecker *checker, ASTNode *program) {
       checker->user_declares_kind = 1;
   }
 
-  if (!schedule_expand(program, checker->error_reporter,
+  type_checker_predeclare_integer_constants(checker, prog);
+  if (!schedule_expand(checker, program, checker->error_reporter,
                        &checker->schedule_stats)) {
     ok = 0;
   }
   if (!type_checker_register_effects(checker, program)) {
     ok = 0;
   }
-  type_checker_predeclare_integer_constants(checker, prog);
   if (!type_checker_register_types(checker, prog, 0)) {
     ok = 0;
   }
