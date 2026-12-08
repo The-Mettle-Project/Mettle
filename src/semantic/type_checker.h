@@ -192,10 +192,15 @@ typedef struct TypeCheckerBorrowFact {
   unsigned handed_back;
   unsigned stores_elsewhere;
   int returns_fresh;
+  int returns_holding;
 } TypeCheckerBorrowFact;
 
 int type_checker_callee_returns_fresh(const TypeChecker *checker,
                                       const char *callee);
+int type_checker_callee_returns_holding(const TypeChecker *checker,
+                                        const char *callee);
+int type_checker_lambda_holds(TypeChecker *checker, const struct ASTNode *node,
+                              const char **what);
 
 int type_checker_callee_borrows(const TypeChecker *checker, const char *callee,
                                 size_t index);

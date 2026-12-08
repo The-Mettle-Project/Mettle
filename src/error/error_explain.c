@@ -1126,13 +1126,17 @@ static const ErrorCodeDoc DOCS[] = {
      "itself, so the name cannot mean anything else.\n"
      "\n"
      "Fix: rename the function.\n"},
-    {"O0013", "A closure that captures an owned value",
-     "A closure copies what it captures into a heap environment, and that\n"
-     "environment is never dropped. A captured owning value would be\n"
-     "dropped where it was declared while the closure still held a copy.\n"
+    {"O0013", "A closure holding an owned value goes where nothing drops it",
+     "A closure moves what it captures into a heap environment, and the\n"
+     "environment is dropped with what it holds where the closure is\n"
+     "dropped: at the end of the scope of the local holding it, at the end\n"
+     "of the statement for a closure passed to a function that only calls\n"
+     "it, and in the caller for a closure returned from a function. A\n"
+     "closure stored in a struct field, a global, or a function that keeps\n"
+     "it is never dropped, so one holding an owned value cannot go there.\n"
      "\n"
-     "Fix: capture a pointer to it: `var held = &name;` before the lambda,\n"
-     "and `*held` inside.\n"},
+     "Fix: keep the closure in a local, or capture a pointer to the value:\n"
+     "`var held = &name;` before the lambda, and `*held` inside.\n"},
     {"O0014", "An owned value passed to a gathered parameter",
      "A last parameter written `T[..]` collects the extra arguments into a\n"
      "slice. A slice owns nothing, so an owning value passed there would\n"

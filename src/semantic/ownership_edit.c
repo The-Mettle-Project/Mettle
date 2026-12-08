@@ -392,7 +392,11 @@ static int own_insert_scope_drop(OwnWalker *w, OwnBinding *binding) {
       return 0;
     }
     snprintf(reason, sizeof(reason),
-             binding->is_string
+             binding->is_closure
+                 ? "`%s` holds a closure this function built, so its "
+                   "environment is dropped when its scope ends, unless it "
+                   "has moved"
+             : binding->is_view
                  ? "`%s` holds a string this function built, so it is "
                    "dropped when its scope ends, unless it has moved"
                  : "`%s` owns a resource, so it is dropped when its scope "
@@ -757,6 +761,12 @@ static int own_name_temporary(OwnWalker *w, OwnObligation *ob) {
              "the string this %s builds is not kept, so it is held in `%s` "
              "until the statement ends and dropped there",
              built, name);
+  } else if (own_is_closure_type(ob->node->resolved_type) &&
+             ob->node->type != AST_FUNCTION_CALL) {
+    snprintf(reason, sizeof(reason),
+             "the closure built here is not kept, so it is held in `%s` "
+             "until the statement ends and its environment is dropped there",
+             name);
   } else {
     snprintf(reason, sizeof(reason),
              "the value %s returns is not kept, so it is held in `%s` until "
@@ -985,6 +995,15 @@ static void own_explicit_one(OwnWalker *w, OwnObligation *ob) {
                "the string this %s builds is used without a name, and "
                "`@explicit` code drops nothing on its own",
                built);
+      snprintf(help, sizeof(help),
+               "put it in a variable first, as `var %s = ...;`, and drop it "
+               "when the statement is done%s",
+               holder, statement_level ? "; --fix writes it" : "");
+    } else if (own_is_closure_type(ob->node->resolved_type) &&
+               ob->node->type != AST_FUNCTION_CALL) {
+      snprintf(message, sizeof(message),
+               "the closure built here is used without a name, and "
+               "`@explicit` code drops nothing on its own");
       snprintf(help, sizeof(help),
                "put it in a variable first, as `var %s = ...;`, and drop it "
                "when the statement is done%s",

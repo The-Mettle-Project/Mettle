@@ -109,7 +109,8 @@ static LeakKind leak_classify(const IRInstruction *insn) {
   if (count == 2 && strcmp(name, "realloc") == 0) {
     return LEAK_REALLOC;
   }
-  if (count == 1 && strcmp(name, "free") == 0) {
+  if (count == 1 && (strcmp(name, "free") == 0 ||
+                     strcmp(name, "__closure_free") == 0)) {
     return LEAK_FREE;
   }
   if (count == 1 && strcmp(name, "mettle_string_free") == 0) {

@@ -1098,8 +1098,9 @@ fn main() -> int32 {
 
 `expr.lambda.capture` Where the value of a lambda has an `Fn` type, each
 local of the enclosing function that the body names is copied into the
-closure when the lambda is evaluated. A later assignment to the local does
-not change the copy.
+closure when the lambda is evaluated, and a local of owning type moves there
+(`own.closure.capture`). A later assignment to the local does not change the
+copy.
 
 ```mettle run
 import "std/io";

@@ -84,7 +84,9 @@ drop 1
 ```
 
 `own.drop.assign` Assigning to a live owning variable computes the new
-value, drops the old one, then stores.
+value, drops the old one, then stores. An assignment to an owning place
+reached through a pointer or an index drops the value there first, unless the
+statement before it is `drop` or `forget` of the same place.
 
 ```mettle run
 import "std/io";
@@ -430,7 +432,78 @@ fn main() -> int32 {
 }
 ```
 
-## 9.6 Explicit functions
+## 9.6 Closures
+
+`own.closure.environment` A closure value of an `Fn` type owns its
+environment when the function built it, by a lambda that captures, by a
+function value adapted to a closure type, or by a call that returns a fresh
+closure, and the value has no second holder, under the conditions of
+`own.string.local`. An owned environment is dropped at scope exit, before an
+assignment replaces it, and at the end of the statement for a closure no
+variable receives. Dropping an environment drops what the closure captured.
+
+```mettle run
+import "std/io";
+
+struct Lamp {
+  id: int32;
+  method drop() { println("lamp {this.id} off"); }
+}
+
+fn main() -> int32 {
+  {
+    var lamp: Lamp = { id: 1 };
+    var show: Fn() -> void = fn() -> void { println("lamp {lamp.id} on"); };
+    show();
+  }
+  println("done");
+  return 0;
+}
+```
+
+```text
+lamp 1 on
+lamp 1 off
+done
+```
+
+`own.closure.capture` A lambda that captures a local of owning type moves the
+local into the closure, so a later use of the local is a use after a move.
+
+```mettle reject O0001
+struct Lamp {
+  id: int32;
+  method drop() { }
+}
+
+fn main() -> int32 {
+  var lamp: Lamp = { id: 1 };
+  var show: Fn() -> int32 = fn() -> int32 { return lamp.id; };
+  return show() + lamp.id;
+}
+```
+
+`own.closure.escape` A closure that holds a value of owning type, stored
+where no owned environment receives it, is ill-formed: in a field, a global,
+an aggregate, or an argument the callee keeps.
+
+```mettle reject O0013
+struct Lamp {
+  id: int32;
+  method drop() { }
+}
+
+struct Panel { press: Fn() -> int32; }
+
+fn main() -> int32 {
+  var lamp: Lamp = { id: 1 };
+  var panel: Panel;
+  panel.press = fn() -> int32 { return lamp.id; };
+  return panel.press();
+}
+```
+
+## 9.7 Explicit functions
 
 `own.explicit.insert` In a function marked `@explicit` the implementation
 inserts no drops. A value that would have been dropped and is not is

@@ -17,6 +17,53 @@ int own_is_string_type(struct Type *type) {
   return type && type->kind == TYPE_STRING;
 }
 
+int own_is_closure_type(struct Type *type) {
+  while (type && type->refined_base) {
+    type = type->refined_base;
+  }
+  return type && type->kind == TYPE_FUNCTION_POINTER && type->closure_env;
+}
+
+int own_is_view_type(struct Type *type) {
+  return own_is_string_type(type) || own_is_closure_type(type);
+}
+
+int own_closure_owned(TypeChecker *checker, ASTNode *node) {
+  if (!checker || !node) {
+    return 0;
+  }
+  if (node->type == AST_CLOSURE_ADAPT_EXPRESSION) {
+    return 1;
+  }
+  if (node->type == AST_LAMBDA_EXPRESSION) {
+    const FunctionDeclaration *lambda = (const FunctionDeclaration *)node->data;
+    return lambda && lambda->captured_count > 0 &&
+           own_is_closure_type(own_string_type_of(checker, node));
+  }
+  if (node->type != AST_FUNCTION_CALL ||
+      !own_is_closure_type(own_string_type_of(checker, node))) {
+    return 0;
+  }
+  CallExpression *call = (CallExpression *)node->data;
+  if (!call || !call->function_name || call->object || call->is_indirect_call ||
+      call->callee_closure_env) {
+    return 0;
+  }
+  if (type_checker_callee_returns_fresh(checker, call->function_name)) {
+    return 1;
+  }
+  for (size_t i = 0; call->arguments && i < call->argument_count; i++) {
+    if (type_checker_callee_hands_back(checker, call->function_name, i)) {
+      return own_closure_owned(checker, call->arguments[i]);
+    }
+  }
+  return 0;
+}
+
+int own_view_owned(TypeChecker *checker, ASTNode *node) {
+  return own_string_owned(checker, node) || own_closure_owned(checker, node);
+}
+
 static int own_interp_owned(TypeChecker *checker, ASTNode *argument) {
   struct Type *type = own_string_type_of(checker, argument);
   if (!type) {
@@ -318,9 +365,13 @@ static int own_expression_keeps(OwnKeep *k, const ASTNode *node) {
     return own_call_keeps(k, node);
   case AST_FUNC_PTR_CALL: {
     const FuncPtrCall *call = (const FuncPtrCall *)node->data;
-    return own_expression_keeps(k, call->function) &&
+    return (own_names_exactly(call->function, k->name) ||
+            own_expression_keeps(k, call->function)) &&
            own_list_keeps(k, call->arguments, call->argument_count);
   }
+  case AST_CLOSURE_ADAPT_EXPRESSION:
+    return own_expression_keeps(k,
+                                ((const ClosureAdapt *)node->data)->inner);
   case AST_AGGREGATE_LITERAL: {
     const AggregateLiteral *literal = (const AggregateLiteral *)node->data;
     return own_list_keeps(k, literal->elements, literal->element_count) &&
@@ -500,7 +551,7 @@ static int own_hands_over(TypeChecker *checker, const ASTNode *node,
     VarDeclaration *decl = (VarDeclaration *)node->data;
     return decl->name && strcmp(decl->name, name) != 0 && !decl->is_const &&
            !decl->is_extern &&
-           own_is_string_type(own_declared_type(checker, decl)) &&
+           own_is_view_type(own_declared_type(checker, decl)) &&
            own_names_exactly(decl->initializer, name);
   }
   return 0;
@@ -571,8 +622,9 @@ int own_string_local_is_tracked(TypeChecker *checker, ASTNode *block,
     return 0;
   }
   keep.name = decl->name;
-  owned = handed || own_string_owned(checker, decl->initializer);
-  if (!owned && decl->initializer->type != AST_STRING_LITERAL) {
+  owned = handed || own_view_owned(checker, decl->initializer);
+  if (!owned && (decl->initializer->type != AST_STRING_LITERAL ||
+                 own_is_closure_type(own_declared_type(checker, decl)))) {
     return 0;
   }
   for (size_t i = index + 1; i < program->declaration_count; i++) {

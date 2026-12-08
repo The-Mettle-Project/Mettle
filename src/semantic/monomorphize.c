@@ -1044,10 +1044,13 @@ static char *substitute_type_string(const char *type_str, char **param_names,
   for (size_t i = 0; i < count; i++) {
     if (strcmp(core, param_names[i]) == 0) {
       free(core);
+      int grouped = (ptr_count > 0 || array_suffix) &&
+                    (strncmp(arg_names[i], "fn(", 3) == 0 ||
+                     strncmp(arg_names[i], "Fn(", 3) == 0);
       size_t result_len = strlen(arg_names[i]) + ptr_count +
-                          (array_suffix ? strlen(array_suffix) : 0) + 1;
+                          (array_suffix ? strlen(array_suffix) : 0) + 3;
       char *result = malloc(result_len);
-      strcpy(result, arg_names[i]);
+      snprintf(result, result_len, grouped ? "(%s)" : "%s", arg_names[i]);
       for (size_t j = 0; j < ptr_count; j++)
         strcat(result, "*");
       if (array_suffix) {
@@ -3184,14 +3187,24 @@ static char *mono_substitute_written(const char *text, char **params,
           replacement = args[i];
         }
       }
+      int grouped = replacement && (p[run] == '*' || p[run] == '[') &&
+                    (strncmp(replacement, "fn(", 3) == 0 ||
+                     strncmp(replacement, "Fn(", 3) == 0);
       if (run == 0) {
         run = 1;
       }
       copied = replacement ? strlen(replacement) : run;
       if (out) {
-        memcpy(out + used, replacement ? replacement : p, copied);
+        if (grouped) {
+          out[used] = '(';
+        }
+        memcpy(out + used + (grouped ? 1 : 0), replacement ? replacement : p,
+               copied);
+        if (grouped) {
+          out[used + copied + 1] = ')';
+        }
       }
-      used += copied;
+      used += copied + (grouped ? 2 : 0);
       p += run;
     }
     if (out) {
@@ -3681,10 +3694,15 @@ static char *mono_new_expression_type(const NewExpression *ne) {
   if (!ne || !ne->type_name || ne->extent_count > 0) {
     return NULL;
   }
-  len = strlen(ne->type_name) + 3;
+  int grouped = strncmp(ne->type_name, "fn(", 3) == 0 ||
+                strncmp(ne->type_name, "Fn(", 3) == 0;
+  len = strlen(ne->type_name) + 5;
   text = malloc(len);
   if (text) {
-    snprintf(text, len, ne->count ? "%s[]" : "%s*", ne->type_name);
+    snprintf(text, len,
+             ne->count ? (grouped ? "(%s)[]" : "%s[]")
+                       : (grouped ? "(%s)*" : "%s*"),
+             ne->type_name);
   }
   return text;
 }
@@ -5003,6 +5021,72 @@ static void cc_rewrite_captures(ASTNode *node, const CCEnv *caps) {
 static int g_cc_counter;
 static int g_closures_continue = 0;
 static Program *g_adapt_whole = NULL;
+static ASTNode *g_release_program = NULL;
+
+static int cc_append_source(const char *text, ASTNode *program, Program *prog) {
+  Lexer *lx = lexer_create(text);
+  Parser *ps = lx ? parser_create(lx) : NULL;
+  ASTNode *sub = ps ? parser_parse_program(ps) : NULL;
+  Program *subp =
+      (sub && sub->type == AST_PROGRAM) ? (Program *)sub->data : NULL;
+  if (!subp) {
+    return 0;
+  }
+  for (size_t i = 0; i < subp->declaration_count; i++) {
+    ASTNode *d = subp->declarations[i];
+    ASTNode **grown = realloc(prog->declarations,
+                              (prog->declaration_count + 1) * sizeof(ASTNode *));
+    if (!grown) {
+      return 0;
+    }
+    prog->declarations = grown;
+    prog->declarations[prog->declaration_count++] = d;
+    ast_add_child(program, d);
+  }
+  return 1;
+}
+
+static int cc_ensure_release(ASTNode *program, Program *prog) {
+  if (g_release_program == program) {
+    return 1;
+  }
+  for (size_t i = 0; i < prog->declaration_count; i++) {
+    ASTNode *d = prog->declarations[i];
+    FunctionDeclaration *fd = d && d->type == AST_FUNCTION_DECLARATION
+                                  ? (FunctionDeclaration *)d->data
+                                  : NULL;
+    if (fd && fd->name && strcmp(fd->name, "__closure_release") == 0) {
+      g_release_program = program;
+      return 1;
+    }
+  }
+  if (!cc_append_source(
+          "extern fn __closure_free(ptr: rawptr) = \"free\";\n"
+          "struct __ClosHead {\n"
+          "  __code: rawptr;\n"
+          "  __drop: fn(__ClosHead*) -> void;\n"
+          "}\n"
+          "fn __closure_release(e: __ClosHead*) {\n"
+          "  if (e != (__ClosHead*)0) {\n"
+          "    var d: fn(__ClosHead*) -> void = e.__drop;\n"
+          "    d(e);\n"
+          "  }\n"
+          "}\n",
+          program, prog)) {
+    return 0;
+  }
+  g_release_program = program;
+  return 1;
+}
+
+static void cc_add_env_drop(CCBuf *src, const char *drop_name,
+                            const char *env_name) {
+  cc_buf_add(src, "fn ");
+  cc_buf_add(src, drop_name);
+  cc_buf_add(src, "(__e: ");
+  cc_buf_add(src, env_name);
+  cc_buf_add(src, "*) {\n  drop(*__e);\n  __closure_free((rawptr)__e);\n}\n");
+}
 
 static void cc_emit_capturing(ASTNode *lambda, FunctionDeclaration *fd,
                               CCEnv *caps, ASTNode *program, Program *prog,
@@ -5023,11 +5107,20 @@ static void cc_emit_capturing(ASTNode *lambda, FunctionDeclaration *fd,
     }
   }
 
+  if (!cc_ensure_release(program, prog)) {
+    if (reporter)
+      error_reporter_add_error(reporter, ERROR_SEMANTIC, lambda->location,
+                               "internal: failed to synthesize closure");
+    *had_error = 1;
+    return;
+  }
+
   int id = g_cc_counter++;
-  char env_name[32], lam_name[32], make_name[32];
+  char env_name[32], lam_name[32], make_name[32], drop_name[32];
   snprintf(env_name, sizeof(env_name), "__ClosEnv_%d", id);
   snprintf(lam_name, sizeof(lam_name), "__lam_%d", id);
   snprintf(make_name, sizeof(make_name), "__make_lam_%d", id);
+  snprintf(drop_name, sizeof(drop_name), "__drop_lam_%d", id);
   const char *ret = fd->return_type ? fd->return_type : "void";
 
   CCBuf src = {0};
@@ -5042,7 +5135,9 @@ static void cc_emit_capturing(ASTNode *lambda, FunctionDeclaration *fd,
   }
   cc_buf_add(&src, ") -> ");
   cc_buf_add(&src, ret);
-  cc_buf_add(&src, ";\n");
+  cc_buf_add(&src, ";\n  __drop: fn(");
+  cc_buf_add(&src, env_name);
+  cc_buf_add(&src, "*) -> void;\n");
   for (size_t i = 0; i < caps->count; i++) {
     cc_buf_add(&src, "  ");
     cc_buf_add_num(&src, "__cap", i);
@@ -5085,15 +5180,20 @@ static void cc_emit_capturing(ASTNode *lambda, FunctionDeclaration *fd,
   cc_buf_add(&src, env_name);
   cc_buf_add(&src, ";\n  __e.__code = &");
   cc_buf_add(&src, lam_name);
+  cc_buf_add(&src, ";\n  __e.__drop = &");
+  cc_buf_add(&src, drop_name);
   cc_buf_add(&src, ";\n");
   for (size_t i = 0; i < caps->count; i++) {
-    cc_buf_add(&src, "  __e.");
+    cc_buf_add(&src, "  forget(__e.");
+    cc_buf_add_num(&src, "__cap", i);
+    cc_buf_add(&src, ");\n  __e.");
     cc_buf_add_num(&src, "__cap", i);
     cc_buf_add(&src, " = ");
     cc_buf_add_num(&src, "__arg", i);
     cc_buf_add(&src, ";\n");
   }
   cc_buf_add(&src, "  return __e;\n}\n");
+  cc_add_env_drop(&src, drop_name, env_name);
 
   if (!src.data) {
     *had_error = 1;
@@ -5469,11 +5569,16 @@ static const char *adapt_emit_adapter(char **param_types, size_t param_count,
                                       const char *return_type,
                                       ASTNode *program, Program *prog,
                                       int *had_error) {
+  if (!cc_ensure_release(program, prog)) {
+    *had_error = 1;
+    return NULL;
+  }
   int id = g_adapt_counter++;
-  char struct_name[32], thunk_name[32], make_name[32];
+  char struct_name[32], thunk_name[32], make_name[32], drop_name[32];
   snprintf(struct_name, sizeof(struct_name), "__Adapt_%d", id);
   snprintf(thunk_name, sizeof(thunk_name), "__athunk_%d", id);
   snprintf(make_name, sizeof(make_name), "__amake_%d", id);
+  snprintf(drop_name, sizeof(drop_name), "__adrop_%d", id);
   const char *ret = return_type ? return_type : "void";
 
   CCBuf src = {0};
@@ -5488,7 +5593,9 @@ static const char *adapt_emit_adapter(char **param_types, size_t param_count,
   }
   cc_buf_add(&src, ") -> ");
   cc_buf_add(&src, ret);
-  cc_buf_add(&src, ";\n  __real: fn(");
+  cc_buf_add(&src, ";\n  __drop: fn(");
+  cc_buf_add(&src, struct_name);
+  cc_buf_add(&src, "*) -> void;\n  __real: fn(");
   for (size_t i = 0; i < param_count; i++) {
     if (i > 0)
       cc_buf_add(&src, ", ");
@@ -5539,7 +5646,10 @@ static const char *adapt_emit_adapter(char **param_types, size_t param_count,
   cc_buf_add(&src, struct_name);
   cc_buf_add(&src, ";\n  __e.__code = &");
   cc_buf_add(&src, thunk_name);
+  cc_buf_add(&src, ";\n  __e.__drop = &");
+  cc_buf_add(&src, drop_name);
   cc_buf_add(&src, ";\n  __e.__real = __real;\n  return __e;\n}\n");
+  cc_add_env_drop(&src, drop_name, struct_name);
 
   if (!src.data) {
     *had_error = 1;

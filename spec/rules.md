@@ -261,6 +261,9 @@ Every rule in the standard, in chapter order. `tools/spec/check.py --write` gene
 - `own.drop.defer` in [9. Ownership](09-ownership.md)
 - `own.string.local` in [9. Ownership](09-ownership.md)
 - `own.string.foreign` in [9. Ownership](09-ownership.md)
+- `own.closure.environment` in [9. Ownership](09-ownership.md)
+- `own.closure.capture` in [9. Ownership](09-ownership.md)
+- `own.closure.escape` in [9. Ownership](09-ownership.md)
 - `own.explicit.insert` in [9. Ownership](09-ownership.md)
 
 ## 10. Declared types and deadlines

@@ -1211,7 +1211,7 @@ static int own_node_involves_ownership(TypeChecker *checker,
   if (node->resolved_type && own_type_owns(checker, node->resolved_type)) {
     return 1;
   }
-  if (own_string_owned(checker, (ASTNode *)node)) {
+  if (own_view_owned(checker, (ASTNode *)node)) {
     return 1;
   }
   if (node->type == AST_VAR_DECLARATION && node->data &&

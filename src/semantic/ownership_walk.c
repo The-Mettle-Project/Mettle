@@ -346,7 +346,7 @@ static void own_prescan_declare(OwnWalker *w, OwnNames *names,
     return;
   }
   type = own_declared_type(w->checker, decl);
-  if (block && own_is_string_type(type)) {
+  if (block && own_is_view_type(type)) {
     int source = decl->initializer &&
                          decl->initializer->type == AST_IDENTIFIER &&
                          decl->initializer->data
@@ -354,14 +354,15 @@ static void own_prescan_declare(OwnWalker *w, OwnNames *names,
                            names,
                            ((Identifier *)decl->initializer->data)->name)
                      : -1;
-    int handed = source >= 0 && w->bindings[source].is_string;
+    int handed = source >= 0 && w->bindings[source].is_view;
     string_local = own_string_local_is_tracked(w->checker, block, index, decl,
                                                handed);
   }
   if (own_type_owns(w->checker, type) || string_local) {
     binding = own_new_binding(w, decl->name, type, OWN_BIND_LOCAL, node,
                               block, node->location);
-    w->bindings[binding].is_string = string_local;
+    w->bindings[binding].is_view = string_local;
+    w->bindings[binding].is_closure = string_local && own_is_closure_type(type);
     own_map_put(&w->declarations, node, binding);
   }
   own_names_add(names, decl->name, binding);
@@ -500,6 +501,30 @@ static void own_prescan_switch(OwnWalker *w, OwnNames *names, ASTNode *node) {
   }
 }
 
+static void own_prescan_lambda(OwnWalker *w, OwnNames *names, ASTNode *node) {
+  FunctionDeclaration *lambda = (FunctionDeclaration *)node->data;
+  size_t start = w->capture_count;
+  if (!lambda || lambda->captured_count == 0 || !lambda->captured_names) {
+    return;
+  }
+  for (size_t i = 0; i < lambda->captured_count; i++) {
+    ASTNode *ident = NULL;
+    ASTNode **grown = own_reserve(w->captures, &w->capture_capacity,
+                                  w->capture_count, sizeof(*w->captures));
+    if (!grown) {
+      return;
+    }
+    w->captures = grown;
+    ident = ast_create_identifier(lambda->captured_names[i], node->location);
+    if (!ident) {
+      return;
+    }
+    w->captures[w->capture_count++] = ident;
+    own_prescan_identifier(w, names, ident);
+  }
+  own_map_put(&w->lambdas, node, (int)start);
+}
+
 static void own_prescan(OwnWalker *w, OwnNames *names, ASTNode *node) {
   if (!node) {
     return;
@@ -540,6 +565,7 @@ static void own_prescan(OwnWalker *w, OwnNames *names, ASTNode *node) {
     own_prescan(w, names, ((ValueScope *)node->data)->body);
     return;
   case AST_LAMBDA_EXPRESSION:
+    own_prescan_lambda(w, names, node);
     return;
   default:
     own_prescan_list(w, names, node->children, node->child_count);
@@ -709,7 +735,7 @@ static void own_report_moved_use(OwnWalker *w, int place, ASTNode *node,
 }
 
 static int own_place_is_string(const OwnWalker *w, int place) {
-  return place >= 0 && w->bindings[w->places[place].binding].is_string;
+  return place >= 0 && w->bindings[w->places[place].binding].is_view;
 }
 
 static void own_use(OwnWalker *w, int place, ASTNode *node, int whole,
@@ -790,7 +816,7 @@ static void own_move(OwnWalker *w, int place, ASTNode *node) {
 static int own_string_source(OwnWalker *w, ASTNode *node) {
   int binding = node && node->type == AST_IDENTIFIER ? own_root_binding(w, node)
                                                      : -1;
-  return binding >= 0 && w->bindings[binding].is_string
+  return binding >= 0 && w->bindings[binding].is_view
              ? w->bindings[binding].root
              : -1;
 }
@@ -1242,10 +1268,61 @@ static OwnFrame *own_find_value_frame(OwnWalker *w, int scope_id) {
   return NULL;
 }
 
+static int own_closure_holds(OwnWalker *w, ASTNode *node, const char **what,
+                             int *returned) {
+  *what = NULL;
+  *returned = 0;
+  if (!node || !own_is_closure_type(node->resolved_type)) {
+    return 0;
+  }
+  if (node->type == AST_LAMBDA_EXPRESSION) {
+    return type_checker_lambda_holds(w->checker, node, what);
+  }
+  if (node->type == AST_FUNCTION_CALL && node->data) {
+    CallExpression *call = (CallExpression *)node->data;
+    if (call->function_name && !call->object && !call->callee_closure_env &&
+        type_checker_callee_returns_holding(w->checker, call->function_name)) {
+      *what = call->function_name;
+      *returned = 1;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void own_check_closure_kept(OwnWalker *w, ASTNode *node) {
+  const char *what = NULL;
+  int returned = 0;
+  if (node == w->dropping_consumer ||
+      !own_closure_holds(w, node, &what, &returned)) {
+    return;
+  }
+  if (returned) {
+    own_error(w, "O0013", node->location,
+              "keep the closure in a local, hand it to a function that only "
+              "calls it, or return it; a closure stored in a field, a global "
+              "or a function that keeps it is never dropped",
+              "the closure `%s` returns holds a resource, and it goes where "
+              "nothing drops it",
+              what ? what : "?");
+    return;
+  }
+  own_error(w, "O0013", node->location,
+            "keep the closure in a local, hand it to a function that only "
+            "calls it, or return it; a closure stored in a field, a global "
+            "or a function that keeps it is never dropped",
+            "this closure holds `%s`, which owns a resource, and it goes "
+            "where nothing drops it",
+            what ? what : "?");
+}
+
 static void own_rvalue(OwnWalker *w, ASTNode *node, OwnCtx ctx) {
   int owning = own_node_owns(w, node);
+  if (ctx == OWN_CTX_CONSUMED) {
+    own_check_closure_kept(w, node);
+  }
   if (ctx == OWN_CTX_MOVE || ctx == OWN_CTX_CONSUMED ||
-      (!owning && !own_string_owned(w->checker, node))) {
+      (!owning && !own_view_owned(w->checker, node))) {
     return;
   }
   if (ctx == OWN_CTX_DISCARD) {
@@ -1259,7 +1336,7 @@ static OwnCtx own_value_ctx(OwnWalker *w, struct Type *type) {
   if (own_type_owns(w->checker, type)) {
     return OWN_CTX_MOVE;
   }
-  return own_is_string_type(type) ? OWN_CTX_CONSUMED : OWN_CTX_READ;
+  return own_is_view_type(type) ? OWN_CTX_CONSUMED : OWN_CTX_READ;
 }
 
 static OwnCtx own_node_value_ctx(OwnWalker *w, ASTNode *node) {
@@ -1297,6 +1374,16 @@ static int own_place_of(OwnWalker *w, ASTNode *node, int *exact) {
 
 static void own_not_built_string(OwnWalker *w, ASTNode *arg) {
   char subject[200];
+  if (own_is_closure_type(arg->resolved_type)) {
+    own_error(w, "O0015", arg->location,
+              "drop a closure where it holds what a lambda or a function "
+              "that builds one gave it; a closure handed to this function "
+              "is not yours to drop",
+              "`%s` holds no closure this function built, so there is "
+              "nothing to drop",
+              own_place_text(arg, subject, sizeof(subject)));
+    return;
+  }
   own_error(w, "O0015", arg->location,
             "drop a string where it holds what interpolation, `+` or a "
             "function that builds one returned; a literal or a view of "
@@ -1360,10 +1447,10 @@ static void own_drop_call(OwnWalker *w, ASTNode *node, CallExpression *call,
     own_drop_tracked(w, node, arg, place, forget);
     return;
   }
-  if (own_is_string_type(arg->resolved_type)) {
-    if (own_string_owned(w->checker, arg)) {
+  if (own_is_view_type(arg->resolved_type)) {
+    if (own_view_owned(w->checker, arg)) {
       own_expr(w, arg, OWN_CTX_MOVE);
-    } else if (own_in_generic_instance(w)) {
+    } else if (own_in_generic_instance(w) || forget) {
       own_expr(w, arg, OWN_CTX_READ);
     } else {
       own_not_built_string(w, arg);
@@ -1396,7 +1483,7 @@ static OwnCtx own_arg_ctx(OwnWalker *w, CallExpression *call, ASTNode *arg,
   if (own_node_owns(w, arg)) {
     return OWN_CTX_MOVE;
   }
-  if (!arg || !own_is_string_type(arg->resolved_type)) {
+  if (!arg || !own_is_view_type(arg->resolved_type)) {
     return OWN_CTX_READ;
   }
   if (w->in_capture) {
@@ -1652,26 +1739,29 @@ static void own_func_ptr_call(OwnWalker *w, ASTNode *node, OwnCtx ctx) {
   own_rvalue(w, node, ctx);
 }
 
-static void own_lambda(OwnWalker *w, ASTNode *node) {
+static void own_lambda(OwnWalker *w, ASTNode *node, OwnCtx ctx) {
   FunctionDeclaration *lambda = (FunctionDeclaration *)node->data;
-  for (size_t i = 0; lambda && i < lambda->captured_count; i++) {
-    struct Type *type =
-        lambda->captured_types && lambda->captured_types[i]
-            ? type_checker_get_type_by_name(w->checker,
-                                            lambda->captured_types[i])
-            : NULL;
-    if (!own_type_owns(w->checker, type)) {
-      continue;
+  int start = -1;
+  if (lambda && own_map_get(&w->lambdas, node, &start) && start >= 0 &&
+      (size_t)start + lambda->captured_count <= w->capture_count) {
+    for (size_t i = 0; i < lambda->captured_count; i++) {
+      struct Type *type =
+          lambda->captured_types && lambda->captured_types[i]
+              ? type_checker_get_type_by_name(w->checker,
+                                              lambda->captured_types[i])
+              : NULL;
+      own_identifier(w, w->captures[(size_t)start + i],
+                     own_type_owns(w->checker, type) ? OWN_CTX_MOVE
+                                                     : OWN_CTX_READ);
     }
-    own_error(w, "O0013", node->location,
-              "capture a pointer instead: `var held = &name;` before the "
-              "lambda, and use `*held` inside it",
-              "this closure would copy `%s`, which owns a resource, into an "
-              "environment that is never dropped",
-              lambda->captured_names && lambda->captured_names[i]
-                  ? lambda->captured_names[i]
-                  : "?");
   }
+  own_rvalue(w, node, ctx);
+}
+
+static void own_closure_adapt(OwnWalker *w, ASTNode *node, OwnCtx ctx) {
+  ClosureAdapt *adapt = (ClosureAdapt *)node->data;
+  own_expr(w, adapt ? adapt->inner : NULL, OWN_CTX_READ);
+  own_rvalue(w, node, ctx);
 }
 
 static void own_expr(OwnWalker *w, ASTNode *node, OwnCtx ctx) {
@@ -1710,7 +1800,10 @@ static void own_expr(OwnWalker *w, ASTNode *node, OwnCtx ctx) {
     own_value_scope(w, node, ctx);
     return;
   case AST_LAMBDA_EXPRESSION:
-    own_lambda(w, node);
+    own_lambda(w, node, ctx);
+    return;
+  case AST_CLOSURE_ADAPT_EXPRESSION:
+    own_closure_adapt(w, node, ctx);
     return;
   case AST_NUMBER_LITERAL:
   case AST_STRING_LITERAL:
@@ -1737,12 +1830,19 @@ static void own_var_declaration(OwnWalker *w, ASTNode *node) {
   if (!decl) {
     return;
   }
-  source = own_is_string_type(type) ? own_string_source(w, decl->initializer)
-                                    : -1;
+  source = own_is_view_type(type) ? own_string_source(w, decl->initializer)
+                                  : -1;
   if (source >= 0) {
     before = w->state.dead ? 0 : own_effective(w, &w->state, source);
   } else {
+    ASTNode *saved = w->dropping_consumer;
+    int tracked = -1;
+    if (own_map_get(&w->declarations, node, &tracked) && tracked >= 0 &&
+        w->bindings[tracked].is_view) {
+      w->dropping_consumer = decl->initializer;
+    }
     own_expr(w, decl->initializer, own_value_ctx(w, type));
+    w->dropping_consumer = saved;
   }
   if (own_map_get(&w->declarations, node, &binding) && binding >= 0) {
     if (!w->statement_block && w->mode == OWN_MODE_CHECK) {
@@ -1753,11 +1853,11 @@ static void own_var_declaration(OwnWalker *w, ASTNode *node) {
                 decl->name);
     }
     own_declare(w, binding);
-    kept = w->bindings[binding].is_string;
+    kept = w->bindings[binding].is_view;
     if (kept && source >= 0) {
       own_take_string(w, w->bindings[binding].root, before, source);
     } else if (kept && !w->state.dead &&
-               !own_string_owned(w->checker, decl->initializer)) {
+               !own_view_owned(w->checker, decl->initializer)) {
       own_set_subtree(w, &w->state, w->bindings[binding].root, OWN_MOVED);
       own_event(w, w->bindings[binding].root, 0);
     }
@@ -1781,7 +1881,8 @@ static int own_previous_drops(OwnWalker *w, ASTNode *target) {
                              ? (CallExpression *)previous->data
                              : NULL;
   return call && call->function_name && !call->object &&
-         strcmp(call->function_name, "drop") == 0 &&
+         (strcmp(call->function_name, "drop") == 0 ||
+          strcmp(call->function_name, "forget") == 0) &&
          call->argument_count == 1 &&
          own_places_equal(call->arguments[0], target);
 }
@@ -1802,7 +1903,7 @@ static void own_assign_tracked(OwnWalker *w, ASTNode *node, ASTNode *target,
   if (source >= 0) {
     own_take_string(w, place, before, source);
   } else if (!w->state.dead &&
-             !own_string_owned(w->checker, assign ? assign->value : NULL)) {
+             !own_view_owned(w->checker, assign ? assign->value : NULL)) {
     own_set_subtree(w, &w->state, place, OWN_MOVED);
     own_event(w, place, 0);
   }
@@ -1863,7 +1964,7 @@ static void own_assignment(OwnWalker *w, ASTNode *node) {
     own_assign_tracked(w, node, NULL, w->bindings[binding].root, source,
                        before);
     own_hand_over(w, source, assign->value, assign->variable_name,
-                  w->bindings[binding].is_string);
+                  w->bindings[binding].is_view);
     return;
   }
   place = own_place_of(w, target, &exact);
@@ -1894,7 +1995,10 @@ static void own_return(OwnWalker *w, ASTNode *node) {
       own_expr(w, ret->values[i], own_node_value_ctx(w, ret->values[i]));
     }
   } else if (ret && ret->value) {
+    ASTNode *saved = w->dropping_consumer;
+    w->dropping_consumer = ret->value;
     own_expr(w, ret->value, own_node_value_ctx(w, ret->value));
+    w->dropping_consumer = saved;
   }
   own_exit_to(w, node, 0, NULL);
 }
@@ -2203,8 +2307,8 @@ static void own_defer_drop(OwnWalker *w, ASTNode *node, ASTNode *call_node,
                         call_node, place);
     return;
   }
-  if (arg && own_is_string_type(arg->resolved_type) &&
-      !own_in_generic_instance(w)) {
+  if (arg && own_is_view_type(arg->resolved_type) &&
+      !own_in_generic_instance(w) && !forget) {
     own_not_built_string(w, arg);
     return;
   }
@@ -2426,6 +2530,7 @@ void own_walker_init(OwnWalker *walker, TypeChecker *checker,
   own_map_init(&walker->idents);
   own_map_init(&walker->declarations);
   own_map_init(&walker->assigns);
+  own_map_init(&walker->lambdas);
 }
 
 void own_walker_free(OwnWalker *walker) {
@@ -2437,6 +2542,11 @@ void own_walker_free(OwnWalker *walker) {
   own_map_free(&walker->idents);
   own_map_free(&walker->declarations);
   own_map_free(&walker->assigns);
+  own_map_free(&walker->lambdas);
+  for (size_t i = 0; i < walker->capture_count; i++) {
+    ast_destroy_node(walker->captures[i]);
+  }
+  free(walker->captures);
   for (size_t i = 0; i < walker->pending_count; i++) {
     free(walker->pending[i].steps);
   }
@@ -2507,7 +2617,10 @@ static void own_assign_bits(OwnWalker *w) {
     binding = &w->bindings[w->places[i].binding];
     w->places[i].bit = own_new_bit(w->places[i].path, binding->location.line);
     snprintf(note, sizeof(note),
-             binding->is_string
+             binding->is_closure
+                 ? "`%s` holds a closure this function built on some paths "
+                   "only, so the live bit %s records whether it holds one"
+             : binding->is_view
                  ? "`%s` holds a string this function built on some paths "
                    "only, so the live bit %s records whether it holds one"
                  : "`%s` moves on some paths only, so the live bit %s "
@@ -2522,7 +2635,11 @@ static void own_assign_bits(OwnWalker *w) {
                    w->bindings[w->places[i].binding].location,
                    own_function_name(w), w->places[i].path, w->places[i].type,
                    NULL,
-                   binding->is_string
+                   binding->is_closure
+                       ? "holds a closure this function built on some paths "
+                         "and not others, so a live bit decides at each drop "
+                         "whether there is one to free"
+                   : binding->is_view
                        ? "holds a string this function built on some paths "
                          "and not others, so a live bit decides at each drop "
                          "whether there is one to free"

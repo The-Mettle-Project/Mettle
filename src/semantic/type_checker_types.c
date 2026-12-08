@@ -597,8 +597,10 @@ Type *type_checker_device_pointer_to(TypeChecker *checker, Type *base,
     return NULL;
   }
   snprintf(pointer_name, pointer_name_len,
-           type_needs_element_ref(base) ? "%s%s__first*" : "%s%s*", base_name,
-           qualifiers);
+           type_needs_element_ref(base)          ? "%s%s__first*"
+           : base->kind == TYPE_FUNCTION_POINTER ? "(%s)%s*"
+                                                 : "%s%s*",
+           base_name, qualifiers);
 
   Type *existing = type_checker_get_type_by_name(checker, pointer_name);
   if (existing) {
@@ -888,14 +890,16 @@ Type *type_checker_parse_pointer_type(TypeChecker *checker,
     const char *current_name = current && current->name ? current->name : "ptr";
     const char *qualifier_text = (i == 0 && qualifiers) ? qualifiers : "";
     size_t pointer_name_len =
-        strlen(current_name) + strlen(qualifier_text) + 2;
+        strlen(current_name) + strlen(qualifier_text) + 4;
     char *pointer_name = malloc(pointer_name_len);
     if (!pointer_name) {
       free(qualifiers);
       return NULL;
     }
-    snprintf(pointer_name, pointer_name_len, "%s%s*", current_name,
-             qualifier_text);
+    snprintf(pointer_name, pointer_name_len,
+             current && current->kind == TYPE_FUNCTION_POINTER ? "(%s)%s*"
+                                                               : "%s%s*",
+             current_name, qualifier_text);
 
     Type *pointer_type = type_create(TYPE_POINTER, pointer_name);
     free(pointer_name);

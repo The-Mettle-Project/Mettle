@@ -1,5 +1,6 @@
 
 #include "type_checker_internal.h"
+#include "ownership.h"
 #include "../ir/ir_explain_memory.h"
 #include "codegen/target.h"
 #include "../proof/smt.h"
@@ -147,7 +148,8 @@ static int mem_type_is_pointer(const char *type_name) {
   }
   return strcmp(type_name, "cstring") == 0 ||
          strcmp(type_name, "rawptr") == 0 ||
-         strcmp(type_name, "string") == 0;
+         strcmp(type_name, "string") == 0 ||
+         strncmp(type_name, "Fn(", 3) == 0;
 }
 
 static long long mem_scalar_size(MemCtx *ctx, const char *type_name) {
@@ -3804,7 +3806,8 @@ static void mem_ctx_init(MemCtx *ctx, TypeChecker *checker, ASTNode *decl,
   ctx->next_alias_group = 1;
   ctx->returns_all_fresh = 1;
   ctx->fn_returns_pointer = fn->return_type &&
-                            mem_type_is_pointer(fn->return_type);
+                            mem_type_is_pointer(fn->return_type) &&
+                            strncmp(fn->return_type, "Fn(", 3) != 0;
   for (size_t i = 0; i < fn->parameter_count; i++) {
     mem_add_local(ctx, fn->parameter_names[i], fn->parameter_types[i],
                   decl->location, (int)i);
@@ -3865,13 +3868,27 @@ static int mem_fn_may_return_fresh(const ASTNode *decl) {
           ? (const FunctionDeclaration *)decl->data
           : NULL;
   return fn && fn->body && fn->return_type &&
-         strcmp(fn->return_type, "string") == 0 && !fn->is_extern;
+         (strcmp(fn->return_type, "string") == 0 ||
+          strncmp(fn->return_type, "Fn(", 3) == 0) &&
+         !fn->is_extern;
+}
+
+static int mem_is_closure(const Type *type) {
+  return type && type->kind == TYPE_FUNCTION_POINTER && type->closure_env;
 }
 
 static int mem_string_expr_is_fresh(const TypeChecker *checker,
                                     const ASTNode *expr) {
   if (!expr) {
     return 0;
+  }
+  if (expr->type == AST_CLOSURE_ADAPT_EXPRESSION) {
+    return 1;
+  }
+  if (expr->type == AST_LAMBDA_EXPRESSION) {
+    const FunctionDeclaration *lambda = (const FunctionDeclaration *)expr->data;
+    return lambda && lambda->captured_count > 0 &&
+           mem_is_closure(expr->resolved_type);
   }
   if (expr->type == AST_BINARY_EXPRESSION && expr->data) {
     const BinaryExpression *binary = (const BinaryExpression *)expr->data;
@@ -4011,6 +4028,75 @@ static int mem_returns_are_fresh(const TypeChecker *checker,
   return 1;
 }
 
+int type_checker_lambda_holds(TypeChecker *checker, const ASTNode *node,
+                              const char **what) {
+  const FunctionDeclaration *lambda =
+      node && node->type == AST_LAMBDA_EXPRESSION
+          ? (const FunctionDeclaration *)node->data
+          : NULL;
+  for (size_t i = 0; lambda && lambda->captured_types && i < lambda->captured_count;
+       i++) {
+    Type *type = lambda->captured_types[i]
+                     ? type_checker_get_type_by_name(checker,
+                                                     lambda->captured_types[i])
+                     : NULL;
+    if (type && ownership_type_owns(checker, type)) {
+      if (what) {
+        *what = lambda->captured_names ? lambda->captured_names[i] : NULL;
+      }
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int mem_returns_hold(TypeChecker *checker, const ASTNode *node) {
+  if (!node || node->type == AST_LAMBDA_EXPRESSION) {
+    return 0;
+  }
+  if (node->type == AST_RETURN_STATEMENT) {
+    const ReturnStatement *ret = (const ReturnStatement *)node->data;
+    const ASTNode *value = ret ? ret->value : NULL;
+    if (type_checker_lambda_holds(checker, value, NULL)) {
+      return 1;
+    }
+    if (value && value->type == AST_FUNCTION_CALL && value->data) {
+      const CallExpression *call = (const CallExpression *)value->data;
+      if (call->function_name && !call->object && !call->callee_closure_env &&
+          type_checker_callee_returns_holding(checker, call->function_name)) {
+        return 1;
+      }
+    }
+  }
+  for (size_t i = 0; i < node->child_count; i++) {
+    if (mem_returns_hold(checker, node->children[i])) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void mem_settle_returns_holding(TypeChecker *checker, ASTNode **decls,
+                                       size_t count) {
+  int changed = 1;
+  while (changed) {
+    changed = 0;
+    size_t k = 0;
+    for (size_t i = 0; i < count; i++) {
+      if (!decls[i]) {
+        continue;
+      }
+      TypeCheckerBorrowFact *fact = &checker->borrow_facts[k++];
+      const FunctionDeclaration *fn = (const FunctionDeclaration *)decls[i]->data;
+      if (fact->returns_fresh && !fact->returns_holding &&
+          mem_returns_hold(checker, fn->body)) {
+        fact->returns_holding = 1;
+        changed = 1;
+      }
+    }
+  }
+}
+
 static void mem_settle_returns_fresh(TypeChecker *checker, ASTNode **decls,
                                      size_t count) {
   int changed = 1;
@@ -4126,6 +4212,7 @@ int type_checker_check_program_memory(TypeChecker *checker, ASTNode *program) {
     }
     mem_index_facts(checker);
     mem_settle_returns_fresh(checker, decls, table.count);
+    mem_settle_returns_holding(checker, decls, table.count);
   }
 
   for (size_t i = 0; i < table.count; i++) {
@@ -4177,6 +4264,12 @@ int type_checker_callee_returns_fresh(const TypeChecker *checker,
                                       const char *callee) {
   const TypeCheckerBorrowFact *fact = mem_find_fact(checker, callee);
   return fact && fact->returns_fresh;
+}
+
+int type_checker_callee_returns_holding(const TypeChecker *checker,
+                                        const char *callee) {
+  const TypeCheckerBorrowFact *fact = mem_find_fact(checker, callee);
+  return fact && fact->returns_holding;
 }
 
 int type_checker_callee_hands_back(const TypeChecker *checker,

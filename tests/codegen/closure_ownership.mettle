@@ -1,0 +1,71 @@
+import "std/collections";
+
+var closed: int32 = 0;
+
+struct File {
+  fd: int32;
+  method drop() { if (this.fd > 0) { closed = closed + this.fd; } }
+}
+
+fn apply(f: Fn(int32) -> int32, v: int32) -> int32 { return f(v); }
+
+fn reader(fd: int32) -> Fn(int32) -> int32 {
+  var file: File = { fd: fd };
+  return fn(x: int32) -> int32 { return x + file.fd; };
+}
+
+fn forward(fd: int32) -> Fn(int32) -> int32 { return reader(fd); }
+
+fn scoped() -> int32 {
+  var file: File = { fd: 1 };
+  var peek: Fn(int32) -> int32 = fn(x: int32) -> int32 { return x + file.fd; };
+  return apply(peek, 5);
+}
+
+fn looped() -> int32 {
+  var total: int32 = 0;
+  for (var i: int32 = 0; i < 3; i = i + 1) {
+    var file: File = { fd: 10 };
+    var each: Fn(int32) -> int32 = fn(x: int32) -> int32 { return x + file.fd; };
+    total = total + each(i);
+  }
+  return total;
+}
+
+fn handed() -> int32 {
+  var file: File = { fd: 1000 };
+  var first: Fn(int32) -> int32 = fn(x: int32) -> int32 { return x + file.fd; };
+  var second: Fn(int32) -> int32 = first;
+  return second(1);
+}
+
+fn main() -> int32 {
+  var k: int32 = 10;
+  if (apply(fn(x: int32) -> int32 { return x * k; }, 3) != 30) { return 1; }
+  if (scoped() != 6 || closed != 1) { return 2; }
+  if (looped() != 33 || closed != 31) { return 3; }
+  {
+    var r: Fn(int32) -> int32 = reader(100);
+    if (r(1) != 101 || closed != 31) { return 4; }
+  }
+  if (closed != 131) { return 5; }
+  {
+    var r: Fn(int32) -> int32 = forward(200);
+    if (r(2) != 202) { return 6; }
+  }
+  if (closed != 331) { return 7; }
+  if (handed() != 1001 || closed != 1331) { return 8; }
+  var fns: List<Fn(int32) -> int32>;
+  for (var i: int32 = 0; i < 3; i = i + 1) {
+    var step: int32 = i * 100;
+    var f: Fn(int32) -> int32 = fn(x: int32) -> int32 { return x + step; };
+    list_push<Fn(int32) -> int32>(&fns, f);
+  }
+  var sum: int32 = 0;
+  for (var i: int64 = 0; i < fns.length; i = i + 1) {
+    var g: Fn(int32) -> int32 = fns.data[i];
+    sum = sum + g(1);
+  }
+  if (sum != 303) { return 9; }
+  return 0;
+}

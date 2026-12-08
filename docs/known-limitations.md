@@ -184,11 +184,6 @@ The run-time check keeps one effect frame per function that declares a
 clause, on a stack of at most 4096 frames per thread and 256 threads, in
 `--check-effects` and `mettle test` only.
 
-## Closures
-
-A closure cannot capture a value that owns a resource, because its environment
-is never dropped. Capture a pointer to it.
-
 ## Ownership
 
 The compiler follows locals, parameters, match payloads and their fields.
@@ -203,11 +198,13 @@ generic function rather than at the call.
 A `for` header cannot declare a value that owns a resource, and a gathered
 `T[..]` parameter cannot take one.
 
-A built string that leaves the function's view is never freed: one returned
-from a function the compiler cannot prove returns fresh strings, put in a
-struct, stored through a pointer or in a global, or passed to a function that
-keeps its argument. A string handed from one local to another inside a loop
-counts as leaving, and so does one a `defer` reads before the hand-over.
+A built string or a closure environment that leaves the function's view is
+never freed: one returned from a function the compiler cannot prove returns
+fresh values, put in a struct, stored through a pointer or in a global, or
+passed to a function that keeps its argument. A value handed from one local to
+another inside a loop counts as leaving, and so does one a `defer` reads before
+the hand-over. A closure holding an owning value is refused in those places
+(`O0013`).
 
 ## Borrow analysis
 

@@ -1,0 +1,28 @@
+struct File {
+  fd: int32;
+  method drop() { }
+}
+
+struct Holder { step: Fn(int32) -> int32; }
+
+var kept: Fn(int32) -> int32;
+
+fn stash(f: Fn(int32) -> int32) { kept = f; }
+
+fn opener(fd: int32) -> Fn(int32) -> int32 {
+  var file: File = { fd: fd };
+  return fn(x: int32) -> int32 { return x + file.fd; };
+}
+
+fn main() -> int32 {
+  var file: File = { fd: 7 };
+  var h: Holder;
+  h.step = fn(x: int32) -> int32 { return x + file.fd; };
+  var other: File = { fd: 8 };
+  stash(fn(x: int32) -> int32 { return x + other.fd; });
+  h.step = opener(9);
+  var third: File = { fd: 9 };
+  var f: Fn(int32) -> int32 = fn(x: int32) -> int32 { return x + third.fd; };
+  var after: int32 = third.fd;
+  return f(after);
+}

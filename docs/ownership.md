@@ -221,6 +221,41 @@ statement ends.
 Generic code is the exception: `drop(key)` inside `HashMap<string, V>` does
 nothing, because the map never owned the key's bytes.
 
+## Closures
+
+A closure carries an environment on the heap holding what it captured. The
+environment follows the rule a built string follows. A closure owns it when
+this function built the closure, with a lambda that captures, a function
+adapted to an `Fn` type, or a call that returns a fresh closure, and nothing
+keeps a second copy. An owned environment is dropped at the end of its scope,
+on every early exit, before an assignment replaces it, and at the end of the
+statement for a closure passed straight to a function that only calls it.
+
+A lambda that captures an owning value moves it into the environment, and the
+value is dropped when the environment is:
+
+```mettle
+fn reader(fd: int32) -> Fn(int32) -> int32 {
+  var file = open(fd);
+  return fn(n: int32) -> int32 { return read(file, n); };
+}
+
+fn main() -> int32 {
+  var r = reader(3);
+  r(64);
+  return 0;
+}
+```
+
+`file` moves into the closure `reader` returns. `main` drops `r` when it
+returns, and that drops `file`. `mettle expand --focus` prints the
+`defer drop(r);`.
+
+A closure stored in a struct field, a global, or a function that keeps it is
+never dropped, the same as a built string there. One holding an owning value
+cannot go there (`O0013`): keep it in a local, or capture a pointer to the
+value instead.
+
 ## drop and forget
 
 `drop(x)` runs `x`'s destructor and its fields' destructors and marks `x` gone.
@@ -231,6 +266,10 @@ does that and knows the value is gone afterwards.
 
 `defer drop(x);` drops whatever `x` holds when the scope ends, so it sees a
 reassignment, and it skips a value that has moved by then.
+
+An assignment to a place reached through a pointer or an index drops the
+value there first. Write `forget(p->slot);` on the line before to keep it
+from doing so, as when the memory was just allocated and holds zeros.
 
 ## @explicit
 
@@ -317,7 +356,7 @@ instead of writing it.
 - `O0010`: an owning value declared in a `for` header.
 - `O0011`: a destructor with the wrong shape.
 - `O0012`: a function named `drop` or `forget`.
-- `O0013`: a closure that captures an owning value.
+- `O0013`: a closure holding an owning value goes where nothing drops it.
 - `O0014`: an owning value passed to a gathered `T[..]` parameter.
 - `O0015`: a drop of a string the function did not build.
 - `O0020` to `O0023`: what `@explicit` code is missing.

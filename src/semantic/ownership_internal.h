@@ -22,7 +22,8 @@ typedef struct {
   int needs_drop;
   int reported;
   int declared;
-  int is_string;
+  int is_view;
+  int is_closure;
 } OwnBinding;
 
 typedef struct {
@@ -137,6 +138,10 @@ typedef struct OwnWalker {
   OwnNodeMap idents;
   OwnNodeMap declarations;
   OwnNodeMap assigns;
+  OwnNodeMap lambdas;
+  ASTNode **captures;
+  size_t capture_count;
+  size_t capture_capacity;
   OwnScope *scopes;
   size_t scope_count;
   size_t scope_capacity;
@@ -163,6 +168,7 @@ typedef struct OwnWalker {
   int in_errdefer;
   int in_deferred;
   int in_capture;
+  ASTNode *dropping_consumer;
   int errors;
   int internal_errors;
 } OwnWalker;
@@ -225,8 +231,12 @@ void own_require_glue(TypeChecker *checker, struct Type *type,
                       SourceLocation site);
 
 int own_is_string_type(struct Type *type);
+int own_is_closure_type(struct Type *type);
+int own_is_view_type(struct Type *type);
 int own_is_interp_call(const ASTNode *node);
 int own_string_owned(TypeChecker *checker, ASTNode *node);
+int own_closure_owned(TypeChecker *checker, ASTNode *node);
+int own_view_owned(TypeChecker *checker, ASTNode *node);
 int own_callee_borrows(TypeChecker *checker, CallExpression *call,
                        size_t index);
 int own_string_local_is_tracked(TypeChecker *checker, ASTNode *block,

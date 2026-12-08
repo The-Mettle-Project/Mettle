@@ -318,7 +318,9 @@ var dbl: fn(int32) -> int32 = fn(x: int32) -> int32 { return x * 2; };
 ```
 
 `Fn(...) -> R` is a closure. It captures the locals it names, by value, into a
-heap environment allocated where the lambda is written:
+heap environment allocated where the lambda is written. The environment is
+dropped with the closure, under the rule in
+[Ownership](ownership.md#closures):
 
 ```mettle
 fn apply(f: Fn(int32) -> int32, v: int32) -> int32 {

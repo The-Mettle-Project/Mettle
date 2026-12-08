@@ -139,9 +139,17 @@ static void ir_own_note(const ASTNode *expression, const OwnDropStep *steps,
   ownership_note_compiled(expression, text);
 }
 
-static int ir_own_drop_string(IRLoweringContext *context, IRFunction *function,
-                              ASTNode *expression, ASTNode *arg,
-                              const OwnDropPlan *plan, SourceLocation at) {
+static int ir_own_release_closure(IRLoweringContext *context,
+                                  IRFunction *function, const IROperand *value,
+                                  SourceLocation at, ASTNode *drop_call) {
+  return ir_own_call(context, function, "__closure_release", value, at,
+                     drop_call);
+}
+
+static int ir_own_drop_view(IRLoweringContext *context, IRFunction *function,
+                            ASTNode *expression, ASTNode *arg,
+                            const OwnDropPlan *plan, SourceLocation at,
+                            int closure) {
   IROperand value = ir_operand_none();
   char *skip = NULL;
   int guard = plan && plan->step_count > 0 ? plan->steps[0].guard : -1;
@@ -165,22 +173,36 @@ static int ir_own_drop_string(IRLoweringContext *context, IRFunction *function,
     ok = skip && branch.lhs.name && ir_emit(context, function, &branch);
     ir_operand_destroy(&branch.lhs);
   }
-  ok = ok && ir_emit_string_free(context, function, &value, at);
+  ok = ok && (closure ? ir_own_release_closure(context, function, &value, at,
+                                               expression)
+                      : ir_emit_string_free(context, function, &value, at));
   ir_operand_destroy(&value);
   if (skip) {
     ok = ok && ir_emit_label_instruction(context, function, skip, at);
     free(skip);
   }
-  ownership_note_compiled(expression,
-                          guard >= 0 ? "1 call to mettle_string_free, behind "
-                                       "a live bit"
-                                     : "1 call to mettle_string_free");
+  if (closure) {
+    ownership_note_compiled(expression,
+                            guard >= 0 ? "1 call to __closure_release, behind "
+                                         "a live bit"
+                                       : "1 call to __closure_release");
+  } else {
+    ownership_note_compiled(expression,
+                            guard >= 0 ? "1 call to mettle_string_free, behind "
+                                         "a live bit"
+                                       : "1 call to mettle_string_free");
+  }
   return ok;
 }
 
 static int ir_own_is_string(Type *type) {
   type = ir_own_strip(type);
   return type && type->kind == TYPE_STRING;
+}
+
+static int ir_own_is_closure(Type *type) {
+  type = ir_own_strip(type);
+  return type && type->kind == TYPE_FUNCTION_POINTER && type->closure_env;
 }
 
 int ir_lower_drop_call(IRLoweringContext *context, IRFunction *function,
@@ -209,7 +231,7 @@ int ir_lower_drop_call(IRLoweringContext *context, IRFunction *function,
   }
   if (strcmp(call->function_name, "forget") == 0 ||
       (!ownership_type_owns(context->type_checker, type) &&
-       !ir_own_is_string(type))) {
+       !ir_own_is_string(type) && !ir_own_is_closure(type))) {
     return ir_own_is_place(arg) ? 1 : ir_own_discard(context, function, arg);
   }
   plan = ownership_drop_plan(expression, exit);
@@ -219,8 +241,9 @@ int ir_lower_drop_call(IRLoweringContext *context, IRFunction *function,
                  expression->location.line);
     return 0;
   }
-  if (ir_own_is_string(type)) {
-    return ir_own_drop_string(context, function, expression, arg, plan, at);
+  if (ir_own_is_string(type) || ir_own_is_closure(type)) {
+    return ir_own_drop_view(context, function, expression, arg, plan, at,
+                            ir_own_is_closure(type));
   }
   memset(&whole, 0, sizeof(whole));
   whole.type = type;

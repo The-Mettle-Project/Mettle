@@ -3153,6 +3153,11 @@ $cases = @(
                          "the initializer of global 'B' could not be computed while compiling: it calls 'outside_value'") },
   @{ Name = "err_enum_variant_cycle"; Path = "tests/err_enum_variant_cycle.mettle"; ShouldSucceed = $false
      OutputMustMatch = @("'Loop' stores a value of itself in variant 'Again', so it has no size. Hold it by pointer: 'Loop\*'") },
+  @{ Name = "err_closure_holds_escape"; Path = "tests/err_closure_holds_escape.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @("this closure holds ``file``, which owns a resource, and it goes where nothing drops it",
+                         "this closure holds ``other``, which owns a resource, and it goes where nothing drops it",
+                         "the closure ``opener`` returns holds a resource, and it goes where nothing drops it",
+                         "use of ``third`` after it moved") },
   @{ Name = "err_struct_duplicate_field"; Path = "tests/err_struct_duplicate_field.mettle"; ShouldSucceed = $false; Pattern = "declares the field 'x' twice" },
   @{ Name = "err_number_two_points"; Path = "tests/err_number_two_points.mettle"; ShouldSucceed = $false; Pattern = "A number has at most one '.'" },
   @{ Name = "err_struct_value_cycle";Path = "tests/err_struct_value_cycle.mettle"; ShouldSucceed = $false; Pattern = "each store a value of the other" },
@@ -7236,7 +7241,7 @@ try {
   $out = & $CompilerPath --build "tests/test_schedule_joins.mettle" -o $exe --report-expansion 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) { throw "a joining schedule was refused: $out" }
   $flat = $out -replace ("[" + [char]13 + [char]10 + "]"), ""
-  if ($flat -notmatch "schedules: 1 read as data, 2 phases, 6 functions generated") { throw "the joins were not generated: $out" }
+  if ($flat -notmatch "schedules: 1 read as data, 2 phases, 7 functions generated") { throw "the joins were not generated: $out" }
   for ($k = 0; $k -lt 5; $k++) {
     $run = & $exe 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) { throw "the joining frame did not finish: $run" }
@@ -22419,6 +22424,8 @@ $runFixtures = @(
      What = "a codegen check failed" },
   @{ Name = "tagged_enum_aggregate"; Path = "tests/codegen/tagged_enum_aggregate.mettle"
      What = "a tagged enum copied as one word and left its payload behind" },
+  @{ Name = "closure_ownership"; Path = "tests/codegen/closure_ownership.mettle"
+     What = "a closure environment, or the owned value a closure captured, was not dropped where the closure was, or was dropped while still in use" },
   @{ Name = "defer_operands"; Path = "tests/codegen/defer_operands.mettle"
      What = "a deferred method or pointer call read its operands at scope exit, or an errdefer fired from a block that had already ended" },
   @{ Name = "schedule_rows"; Path = "tests/codegen/schedule_rows.mettle"
