@@ -4784,9 +4784,25 @@ function Find-Qemu {
   param([string]$Name)
   $found = Get-Command $Name -ErrorAction SilentlyContinue
   if ($found) { return $found.Source }
+  if (-not $env:ProgramFiles) { return $null }
   $installed = Join-Path $env:ProgramFiles "qemu\$Name.exe"
   if (Test-Path $installed) { return $installed }
   return $null
+}
+
+function Find-UefiFirmware {
+  param([string]$Qemu, [string]$Arch)
+  $candidates = @((Join-Path (Join-Path (Split-Path $Qemu) "share") "edk2-$Arch-code.fd"), "/usr/share/qemu/edk2-$Arch-code.fd")
+  if ($Arch -eq "x86_64") {
+    $candidates += @("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/edk2/x64/OVMF_CODE.fd")
+  }
+  else {
+    $candidates += @("/usr/share/qemu-efi-aarch64/QEMU_EFI.fd", "/usr/share/AAVMF/AAVMF_CODE.fd", "/usr/share/edk2/aarch64/QEMU_EFI.fd")
+  }
+  foreach ($candidate in $candidates) {
+    if (Test-Path $candidate) { return $candidate }
+  }
+  throw "no UEFI firmware for $Arch; looked at $($candidates -join ', ')"
 }
 
 function Invoke-QemuBoot {
@@ -4795,7 +4811,9 @@ function Invoke-QemuBoot {
   $net = if ($Network) { @() } else { @("-net", "none") }
   $all = @("-display", "none", "-no-reboot") + $net + @("-serial", "file:$Log") + $Arguments
   $quoted = $all | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
-  $process = Start-Process -FilePath $Qemu -ArgumentList $quoted -PassThru -WindowStyle Hidden
+  $start = @{ FilePath = $Qemu; ArgumentList = $quoted; PassThru = $true }
+  if (-not ($IsLinux -or $IsMacOS)) { $start.WindowStyle = "Hidden" }
+  $process = Start-Process @start
   if ($StopAt) {
     $deadline = (Get-Date).AddSeconds($Seconds)
     while (-not $process.HasExited -and (Get-Date) -lt $deadline) {
@@ -5037,7 +5055,7 @@ foreach ($case in $kernelCases) {
   try {
     if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
     $caseDir = Join-Path $tmpDir $case.Name
-    $bootDir = Join-Path $caseDir "EFI\BOOT"
+    $bootDir = Join-Path (Join-Path $caseDir "EFI") "BOOT"
     New-Item -ItemType Directory -Force $bootDir | Out-Null
     $isEfi = $case.Emit -eq "--emit-efi"
     $imagePath = if ($isEfi) { Join-Path $bootDir $case.File } else { Join-Path $caseDir $case.File }
@@ -5065,7 +5083,6 @@ foreach ($case in $kernelCases) {
       Write-CaseResult -Name $case.Name -Passed $true
       continue
     }
-    $share = Join-Path (Split-Path $qemu) "share"
     $log = Join-Path $caseDir "serial.log"
     if ($case.Target -eq "x86_64-none") {
       $run = @("-cpu", "max", "-m", "256", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-kernel", $imagePath)
@@ -5074,13 +5091,11 @@ foreach ($case in $kernelCases) {
       $run = @("-M", "virt", "-cpu", "cortex-a72", "-kernel", $imagePath)
     }
     elseif ($case.Target -eq "x86_64-uefi") {
-      $firmware = Join-Path $share "edk2-x86_64-code.fd"
-      if (-not (Test-Path $firmware)) { throw "no UEFI firmware at $firmware" }
+      $firmware = Find-UefiFirmware -Qemu $qemu -Arch "x86_64"
       $run = @("-cpu", "max", "-m", "256", "-drive", "if=pflash,format=raw,readonly=on,file=$firmware", "-drive", "format=raw,file=fat:rw:$caseDir")
     }
     else {
-      $firmware = Join-Path $share "edk2-aarch64-code.fd"
-      if (-not (Test-Path $firmware)) { throw "no UEFI firmware at $firmware" }
+      $firmware = Find-UefiFirmware -Qemu $qemu -Arch "aarch64"
       $run = @("-M", "virt", "-cpu", "cortex-a72", "-m", "512", "-bios", $firmware, "-drive", "if=none,format=raw,file=fat:rw:$caseDir,id=d", "-device", "virtio-blk-device,drive=d")
     }
     $printed = Invoke-QemuBoot -Qemu $qemu -Arguments $run -Log $log
@@ -5110,18 +5125,18 @@ foreach ($arch in @("x86_64", "aarch64")) {
   $processors = if ($arch -eq "aarch64") { @() } else { @("processors 4 info true current 0", "run on all: success counter 3 float sum 9.0", "run on 1: success counter 4") }
   $uefiCases += @{ Name = "uefi_hosted_$arch"; Source = "tests/test_uefi_hosted.mettle"; Arch = $arch; Extra = @("-device", "virtio-rng-pci"); Aux = @(); Data = @{}; Expect = $uefiHostedLines }
   $uefiCases += @{ Name = "uefi_graphics_$arch"; Source = "tests/test_uefi_graphics.mettle"; Arch = $arch; Extra = $screen; Aux = @(); Data = @{}; Expect = $uefiGraphicsLines }
-  $uefiCases += @{ Name = "uefi_firmware_$arch"; Source = "tests/test_uefi_firmware.mettle"; Arch = $arch; Extra = $uefiDevices; Network = $true; Aux = @(@{ Source = "tests/test_uefi_child.mettle"; Target = "$arch-uefi"; Emit = "--emit-efi"; Base = $null; File = "child.efi" }); Data = @{}; Expect = $uefiFirmwareLines + $processors }
+  $uefiCases += @{ Name = "uefi_firmware_$arch"; Source = "tests/test_uefi_firmware.mettle"; Arch = $arch; Extra = $uefiDevices; Network = $true; Aux = @(@{ Source = "tests/uefi_child.mettle"; Target = "$arch-uefi"; Emit = "--emit-efi"; Base = $null; File = "child.efi" }); Data = @{}; Expect = $uefiFirmwareLines + $processors }
   $uefiCases += @{ Name = "uefi_exit_$arch"; Source = "tests/test_uefi_exit.mettle"; Arch = $arch; Extra = @(); Aux = @(); Data = @{}; Expect = $uefiExitLines }
   $uefiCases += @{ Name = "uefi_loader_$arch"; Source = "tests/test_uefi_loader.mettle"; Arch = $arch; Extra = $screen; Aux = @(@{ Source = "tests/test_uefi_kernel.mettle"; Target = "$arch-none"; Emit = "--emit-elf"; Base = $kernelBase; File = "kernel.elf" }); Data = @{ "module.txt" = "module payload" }; Expect = $uefiLoaderLines }
 }
-$uefiCases += @{ Name = "uefi_refuses_cpu_without_avx2"; Source = "tests/test_uefi_child.mettle"; Arch = "x86_64"; Cpu = "qemu64"; StopAt = "and this one has none"; Extra = @(); Aux = @(); Data = @{}; Expect = @("This image needs a CPU with AVX2") }
+$uefiCases += @{ Name = "uefi_refuses_cpu_without_avx2"; Source = "tests/uefi_child.mettle"; Arch = "x86_64"; Cpu = "qemu64"; StopAt = "and this one has none"; Extra = @(); Aux = @(); Data = @{}; Expect = @("This image needs a CPU with AVX2") }
 foreach ($case in $uefiCases) {
   $total++
   try {
     if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
     $caseDir = Join-Path $tmpDir $case.Name
     if (Test-Path $caseDir) { Remove-Item $caseDir -Recurse -Force }
-    $bootDir = Join-Path $caseDir "EFI\BOOT"
+    $bootDir = Join-Path (Join-Path $caseDir "EFI") "BOOT"
     New-Item -ItemType Directory -Force $bootDir | Out-Null
     $bootFile = if ($case.Arch -eq "aarch64") { "BOOTAA64.EFI" } else { "BOOTX64.EFI" }
     $builds = @(@{ Source = $case.Source; Target = "$($case.Arch)-uefi"; Emit = "--emit-efi"; Base = $null; Path = (Join-Path $bootDir $bootFile) })
@@ -5150,9 +5165,7 @@ foreach ($case in $uefiCases) {
       Write-CaseResult -Name $case.Name -Passed $true
       continue
     }
-    $share = Join-Path (Split-Path $qemu) "share"
-    $firmware = Join-Path $share "edk2-$($case.Arch)-code.fd"
-    if (-not (Test-Path $firmware)) { throw "no UEFI firmware at $firmware" }
+    $firmware = Find-UefiFirmware -Qemu $qemu -Arch $case.Arch
     if ($case.Arch -eq "x86_64") {
       $cpu = if ($case.Cpu) { $case.Cpu } else { "max" }
       $run = @("-cpu", $cpu, "-m", "256", "-drive", "if=pflash,format=raw,readonly=on,file=$firmware", "-drive", "format=raw,file=$disk")

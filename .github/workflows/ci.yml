@@ -274,7 +274,7 @@ jobs:
       - name: Native ELF backend tests
         run: bash tools/test-elf-native.sh
 
-      - name: Install QEMU for the RISC-V cases
+      - name: Install QEMU for the RISC-V, kernel and UEFI cases
         run: |
           sudo apt-get update
           if apt-cache show qemu-system-riscv >/dev/null 2>&1; then
@@ -282,7 +282,7 @@ jobs:
           else
             system=qemu-system-misc
           fi
-          sudo apt-get install -y "$system" qemu-user
+          sudo apt-get install -y "$system" qemu-user qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64
 
       # The same tests/run_tests.ps1 the Windows job gates on. PowerShell Core
       # is preinstalled on ubuntu-latest, so Linux and Windows assert against
