@@ -55,13 +55,8 @@ static uintptr_t g_runtime_image_end = 0;
 static volatile sig_atomic_t g_runtime_debug_handler_installed = 0;
 #endif
 
-/* The thread writing a crash report, or 0. A thread id, not a thread-local
-   flag, because this object is also linked into shared objects, which may
-   not use thread-local storage. */
 static volatile uintptr_t g_runtime_debug_owner = 0;
 
-/* The calling thread's id, never 0. Asked of the system directly, so this
-   file needs nothing from the rest of the runtime. */
 static uintptr_t mettle_crash_thread_id(void) {
 #if defined(_WIN32) || defined(_WIN64)
   return (uintptr_t)GetCurrentThreadId();
@@ -79,10 +74,6 @@ static uintptr_t mettle_crash_thread_id(void) {
 #endif
 }
 
-/* Begins handling a crash. One thread reports at a time: a crash on another
-   thread waits its turn instead of ending the process, so each can be
-   recovered. Returns 0 for a crash inside the handler on the same thread,
-   which must end the process. */
 static int mettle_crash_handler_enter(void) {
   uintptr_t self = mettle_crash_thread_id();
   if (__atomic_load_n(&g_runtime_debug_owner, __ATOMIC_ACQUIRE) == self) {
@@ -97,7 +88,6 @@ static int mettle_crash_handler_enter(void) {
   }
 }
 
-/* Ends handling a crash that is being recovered. */
 static void mettle_crash_handler_leave(void) {
   __atomic_store_n(&g_runtime_debug_owner, 0, __ATOMIC_RELEASE);
 }
@@ -392,7 +382,6 @@ static int64_t (*g_live_resume_point)(int64_t stack) = NULL;
 static int64_t (*g_live_recover_wait)(int64_t slot) = NULL;
 static void (*g_live_resume_jump)(int64_t slot) = NULL;
 
-/* Quiet recovery: ask the hook first, and print no report if it resumes. */
 static int g_crash_quiet_recovery = 0;
 
 void mettle_crash_set_quiet_recovery(int32_t on) { g_crash_quiet_recovery = on != 0; }

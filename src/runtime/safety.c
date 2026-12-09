@@ -421,9 +421,6 @@ static uint64_t safety_identity_span(const void *pointer, uint64_t identity) {
   return region.size - ((uintptr_t)pointer - region.start);
 }
 
-/* A realloc that moves has already handed the old block back, so another thread
-   may own that address by now. Only the identity read before the call may be
-   retired. */
 void mettle_safety_reregister_held(void *old_pointer, void *new_pointer,
                                    uint64_t size, uint64_t old_identity) {
   if (!new_pointer && size != 0) {

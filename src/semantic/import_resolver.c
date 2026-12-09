@@ -1682,7 +1682,6 @@ static int rewrite_statement_names(ASTNode *node, const NameRewrite *rewrites,
                               binding_count, scope);
 }
 
-
 static int rewrite_operator_names(ASTNode *node, const NameRewrite *rewrites,
                               size_t rewrite_count,
                               const NamespaceBinding *bindings,
@@ -1997,7 +1996,6 @@ static int rewrite_call_names(ASTNode *node, const NameRewrite *rewrites,
                               binding_count, scope);
 }
 
-
 static int rewrite_node_names(ASTNode *node, const NameRewrite *rewrites,
                               size_t rewrite_count,
                               const NamespaceBinding *bindings,
@@ -2081,9 +2079,6 @@ static int rewrite_node_names(ASTNode *node, const NameRewrite *rewrites,
   return rewrite_call_names(node, rewrites, rewrite_count, bindings,
                             binding_count, scope);
 }
-
-
-
 
 static int rewrite_declaration_names(ASTNode *node,
                                      const NameRewrite *rewrites,
@@ -4285,8 +4280,6 @@ static int import_platform_matches(const char *guard,
   if (!guard) {
     return 1;
   }
-  /* The architecture guards let a file pick per-CPU data, such as Linux
-     system call numbers, which differ between x86-64 and AArch64. */
   if (options && options->target_riscv_linux_bits &&
       strcmp(guard, "x86_64") == 0) {
     return 0;

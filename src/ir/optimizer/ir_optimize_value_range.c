@@ -172,10 +172,6 @@ static int vr_ctx_populate(IRValueRangeCtx *ctx) {
       return 0;
     }
   }
-  /* A temp written exactly once carries that instruction's value wherever it
-     is read, so a reader in another block can still see it. The loop bound a
-     scanner compares against is loaded in the entry block, and without this
-     nothing downstream knows it is an int32. */
   for (size_t i = 0; i < fn->instruction_count; i++) {
     const IRInstruction *in = &fn->instructions[i];
     if (!ir_instruction_writes_destination(in) ||
@@ -1221,9 +1217,6 @@ static int vr_try_resolve_branch(IRValueRangeCtx *ctx, size_t at,
 static int vr_oracle_bounds_fit(long long lo, long long hi, int bits,
                                 int is_unsigned);
 
-/* A cast that re-canonicalizes a value already inside the target type is the
-   identity, and in a scanner it sits in the loop's recurrence: the address of
-   the next byte waits on it. */
 static int vr_operand_is_unsigned(IRValueRangeCtx *ctx,
                                   const IROperand *operand) {
   int bits = 0;

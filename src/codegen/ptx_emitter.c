@@ -1794,9 +1794,6 @@ static void ptx_emit_async_copy(PtxFn *fn, const IRInstruction *in) {
   char destination_wide[24], destination_base[24], source_base[24];
   use_as(fn, &in->arguments[0], PC_B64, destination_wide);
   use_as(fn, &in->arguments[1], PC_B64, source_base);
-  // Workgroup addresses fit 32 bits: the narrow form lets ptxas keep the
-  // whole destination computation in one register instead of a pair, which
-  // matters when copies are issued among a tile's live accumulators.
   reg_name(PC_B32, new_reg(fn, PC_B32), destination_base);
   sb_printf(&fn->body, "\tcvt.u32.u64 %s, %s;\n", destination_base,
             destination_wide);
@@ -2356,10 +2353,6 @@ static int ptx_tensor_uses_narrow_float(const MtlcTensorMmaDesc *desc) {
           desc->b_element <= MTLC_TENSOR_ELEMENT_FLOAT4_E2M1);
 }
 
-// 8-bit integer A and B whose blocks carry floating-point scales: the
-// block dot products are exact in int32, then scaled per (row, column) in
-// f32 -- the shape of a quantized weight block against quantized
-// activations.
 static int ptx_tensor_is_float_scaled_int8(const MtlcTensorMmaDesc *desc) {
   if (!desc) return 0;
   int a_int8 = desc->a_element == MTLC_TENSOR_ELEMENT_INT8 ||
@@ -2380,10 +2373,6 @@ static int ptx_tensor_is_float_scaled_int8(const MtlcTensorMmaDesc *desc) {
   return a_int8 && b_int8 && (a_float_scale || b_float_scale);
 }
 
-// A dense, unscaled f16 or bf16 tile with f32 accumulation that stable
-// WMMA cannot take in one operation -- K above 16 -- runs on the native
-// m16n8k16 MMA the C row scale uses, unrolled over K with its accumulators
-// in registers, rather than being refused. K = 16 tiles keep WMMA.
 static int ptx_tensor_is_f16_native(const MtlcTensorMmaDesc *desc) {
   return desc && desc->c_scale_mode == MTLC_TENSOR_SCALE_NONE &&
          desc->sparsity == MTLC_TENSOR_SPARSITY_DENSE &&
@@ -2583,8 +2572,6 @@ static int ptx_select_mma_profile(PtxFn *fn,
     profile->a_type = desc->a_element == MTLC_TENSOR_ELEMENT_INT8 ? "s8" : "u8";
     profile->b_type = desc->b_element == MTLC_TENSOR_ELEMENT_INT8 ? "s8" : "u8";
     if (b_nibbles) {
-      // Widened to bytes in registers: signed nibbles and offset ones
-      // become s8; plain unsigned nibbles stay u8.
       profile->b_halves = 1;
       profile->b_signed4 = desc->b_element == MTLC_TENSOR_ELEMENT_INT4;
       profile->b_zero_point = desc->b_zero_point;
@@ -3977,12 +3964,6 @@ static void ptx_emit_mma_sparse_f16_subtile(
   }
 }
 
-// Fragment addressing for the block-scaled i8 tile. A lane pointer is
-// base + index * coefficient * stride + bytes * byte_coefficient for the
-// lane's group or thread, computed once per tile; every fragment or scale
-// the lane loads is then that pointer plus a constant -- an immediate
-// offset when the leading dimension is static. Shared-memory pointers
-// narrow to 32 bits.
 typedef struct {
   char reg[24];
   int narrow;
@@ -4000,8 +3981,6 @@ static int ptx_parse_u32(const char *text, unsigned *out) {
   return 1;
 }
 
-// A leading dimension as ptx_lane_pointer wants it: the descriptor's
-// static value as a decimal immediate, else the runtime register.
 static const char *ptx_static_ld(uint32_t static_value, const char *reg,
                                  char out[24]) {
   if (static_value == 0) return reg;
@@ -4053,7 +4032,6 @@ static void ptx_lane_pointer(PtxFn *fn, const char *base, const char *space,
   }
 }
 
-// The lane pointer plus index * stride + bytes, as a PTX address operand.
 static void ptx_lane_address(PtxFn *fn, const PtxLanePointer *pointer,
                              unsigned index, unsigned bytes,
                              char address[48]) {
@@ -4103,46 +4081,6 @@ static void ptx_lane_load_scale(PtxFn *fn, const PtxLanePointer *pointer,
   }
 }
 
-// Block-scaled i8 tile, whole: K is any multiple of 32, one scale block per
-// 32. For each K32 block, each m16 A fragment and n8 B fragment is loaded
-// once and serves every subtile it meets, and each row's and column's scale
-// is loaded once. Per subtile, mma.sync forms the exact int32 dot of the
-// block, and the result is added to its f32 accumulator times
-// scale_A[row] * scale_B[column]. Row-major A and column-major B
-// (untransposed) load four consecutive K bytes per 32-bit read -- a runtime
-// precondition, like WMMA's: base addresses and leading dimensions of 8-bit
-// operands are multiples of 4. Other layouts load bytes.
-//
-// Workgroup operands with static leading dimensions that keep every row
-// 16-byte aligned load through ldmatrix instead: one x4 per m16 A fragment
-// (rows 0-7 / 8-15 by K bytes 0-15 / 16-31 are exactly a0..a3), and for a
-// halves-packed B one x4 per n8 column group and four K blocks (the lane's
-// word of each 16-byte group is its nibble word for that block) -- or, with
-// exactly four column groups, one x4 per K block across them, loaded where
-// that block starts, so only one block's words are ever live.
-//
-// The block dot starts from the bits of a float whose unit in the last
-// place is 1 (1.5 * 2^23), so its bits read as that float plus the dot, and
-// one exact subtraction replaces the quarter-rate cvt.rn.f32.s32. A
-// halves-packed 4-bit B with zero point 8 (or signed nibbles) instead keeps
-// each nibble in the high half of its byte: the byte is 16 * (q - 8)
-// exactly, three bit operations per 32-bit word instead of seven, and the
-// dot is 16 times the block dot -- which a start of 1.5 * 2^19, where the
-// float step is 1/16, reads back as the block dot itself.
-//
-// When B's scales are f16 -- stored so, or f32 declared (b_scale_values)
-// to hold f16 or bf16 values -- -start * scale_B is exact in f32 (two
-// significant bits times eleven), so fma(dot bits, scale_B, -start *
-// scale_B) is the block dot times scale_B with one rounding, and a second
-// fma adds that times scale_A: two operations per element and block. f16 A
-// scales take the mirror form; otherwise the subtraction, the scale
-// product and an fma. Widened scales skip the per-block conversion.
-//
-// A swizzled operand (a tensor-map load's layout) loads through ldmatrix at
-// lane address p ^ key, key = ((p >> 7) & (S/16 - 1)) << 4. Its rows are S
-// bytes and K stays inside one, so bits 7 and up of a lane's address do not
-// move with K, and 16 rows (A) or 8 columns (B) on are 2^9 bytes or more
-// on: the key is one per lane, and each K step costs an add and an xor.
 static void ptx_mma_swizzle_key(PtxFn *fn, const char *address,
                                 unsigned swizzle, char key[24]) {
   unsigned bits = swizzle == 128u ? 3u : (swizzle == 64u ? 2u : 1u);
@@ -4201,9 +4139,6 @@ static void ptx_mma_store_f32_accumulator_tile(
   }
 }
 
-// A ring of four dot tuples: each block dot's epilogue runs three MMAs
-// later, so the tensor pipe has the next products queued meanwhile (two
-// measured ~0.4% slower on the int8 TMA GEMM, four ~0.5%).
 enum { DOT_RING = 4, DOT_LAG = 3 };
 
 typedef struct {
@@ -4254,9 +4189,6 @@ static void ptx_s8_scaled_a_lane(PtxS8ScaledTile *tile) {
   const MtlcTensorMmaDesc *desc = tile->desc;
   const PtxMmaTileMemory *memory = tile->memory;
   const char *lane_id = tile->lane_id;
-  // A: per-lane pointers. The ldmatrix lane addresses row (l / 8 & 1) * 8
-  // + l % 8, K bytes (l / 16) * 16; the plain path reads rows group (+8),
-  // K bytes 4 * thread (+16).
   char lda_text[24];
   const char *lda = ptx_static_ld(desc->a_leading_dimension,
                                   memory->strides[0], lda_text);
@@ -4295,9 +4227,6 @@ static void ptx_s8_scaled_b_lanes(PtxS8ScaledTile *tile) {
   const MtlcTensorMmaDesc *desc = tile->desc;
   const PtxMmaTileMemory *memory = tile->memory;
   const char *lane_id = tile->lane_id;
-  // B: per-lane pointers. Halves-packed column n is a run of 16-byte
-  // groups at n * ldb / 2 bytes; the ldmatrix lane addresses column l % 8,
-  // group l / 8 (K blocks 4j .. 4j + 3 per x4).
   char ldb_text[24];
   const char *ldb = ptx_static_ld(desc->b_leading_dimension,
                                   memory->strides[1], ldb_text);
@@ -4330,7 +4259,7 @@ static void ptx_s8_scaled_preload_nibbles(PtxS8ScaledTile *tile) {
   const PtxLanePointer *nibble_lane = &tile->nibble_lane;
   int n_tiles = tile->n_tiles, k_blocks = tile->k_blocks;
   int raw_base = tile->raw_base;
-  char b_swizzled[8][24];  // per K step, shared by every column group
+  char b_swizzled[8][24];
   for (int nt = 0; nt < n_tiles; nt++) {
     int kb = 0;
     while (kb < k_blocks) {
@@ -4380,12 +4309,6 @@ static void ptx_s8_scaled_raw_nibbles(PtxS8ScaledTile *tile) {
   PtxFn *fn = tile->fn;
   const MtlcTensorMmaDesc *desc = tile->desc;
   const PtxMmaTileMemory *memory = tile->memory;
-  // Raw nibble words, [n_tile][block] -- or, with four column tiles on
-  // ldmatrix, one K block's words at a time ([n_tile], reloaded every
-  // block): an x4 load whose four matrices are the four tiles, the lane
-  // addressing column l of the 32. Holding every block's words from the
-  // start cost 3 * n_tiles registers more for the whole tile, and the int8
-  // TMA GEMM ~2.5% (91.3 -> 93.6 TOPS at its widest shape).
   tile->raw_base = -1;
   tile->raw_per_kb = tile->profile->b_halves && tile->b_ldsm &&
                      tile->n_tiles == 4 && tile->k_blocks > 1;
@@ -4409,8 +4332,6 @@ static void ptx_s8_scaled_scale_lanes(PtxS8ScaledTile *tile) {
   const MtlcTensorMmaDesc *desc = tile->desc;
   const PtxMmaTileMemory *memory = tile->memory;
   int k_blocks = tile->k_blocks;
-  // Scales: A is row-major [M, blocks], B column-major [blocks, N]. The
-  // lane's rows are group + const, its columns 2 * thread + const.
   unsigned sa_bytes =
       desc->a_scale_element == MTLC_TENSOR_ELEMENT_FLOAT16 ? 2u : 4u;
   unsigned sb_bytes =
@@ -4439,8 +4360,6 @@ static void ptx_s8_scaled_load_a(PtxS8ScaledTile *tile, unsigned k0) {
   char a_swizzled[24];
   if (desc->a_swizzle)
     ptx_mma_swizzled_address(fn, a_lane->reg, tile->a_key, k0, a_swizzled);
-  // A fragments for this block: register r holds rows group + 8*(r&1),
-  // K k0 + 16*(r>>1) + 4*thread .. +3.
   for (int mt = 0; mt < tile->m_tiles; mt++) {
     if (tile->a_ldsm) {
       char address[48], r0[24], r1[24], r2[24], r3[24];
@@ -4510,8 +4429,6 @@ static void ptx_s8_scaled_unpack_nibbles(PtxS8ScaledTile *tile, int kb,
                             : tile->raw_base + nt * tile->k_blocks + kb,
            word);
   if (tile->x16) {
-    // High nibbles stay put, low ones move up a nibble; ^ 8 per
-    // nibble subtracts the zero point (signed nibbles need none).
     const char *flip = profile->b_signed4 ? "0x00000000" : "0x88888888";
     const char *flip_lo = profile->b_signed4 ? "0x00000000" : "0x80808080";
     char shifted[24];
@@ -4595,7 +4512,6 @@ static void ptx_s8_scaled_load_scales(PtxS8ScaledTile *tile, int dkb) {
   PtxFn *fn = tile->fn;
   const MtlcTensorMmaDesc *desc = tile->desc;
   const PtxMmaTileMemory *memory = tile->memory;
-  // Block dkb's scales, and the exact prefactors -start * scale.
   for (int mt = 0; mt < tile->m_tiles; mt++) {
     for (int h = 0; h < 2; h++) {
       ptx_lane_load_scale(fn, &tile->sa_lane, memory->spaces[4],
@@ -4668,11 +4584,6 @@ static void ptx_s8_scaled_epilogue(PtxS8ScaledTile *tile, int mt, int nt,
 
 static void ptx_s8_scaled_block_steps(PtxS8ScaledTile *tile, int kb) {
   int n_tiles = tile->n_tiles;
-  // This block's dots, DOT_LAG MMAs ahead of their epilogues. The ring
-  // runs on across blocks: a block's scales are loaded where its first
-  // epilogue is due, after the previous block's last ones, so those sit
-  // among this block's first MMAs instead of draining the tensor pipe at
-  // every block boundary (~0.4% on the int8 TMA GEMM).
   int pairs = tile->m_tiles * n_tiles;
   int g0 = kb * pairs;
   int steps = kb == tile->k_blocks - 1 ? pairs + DOT_LAG : pairs;
@@ -4693,8 +4604,6 @@ static void ptx_s8_scaled_block(PtxS8ScaledTile *tile, int kb) {
   unsigned k0 = (unsigned)kb * 32u;
   ptx_s8_scaled_load_a(tile, k0);
 
-  // B fragments: register r holds column group, K k0 + 16*r + 4*thread
-  // .. +3.
   if (tile->raw_per_kb) ptx_s8_scaled_load_block_nibbles(tile, kb);
   ptx_s8_scaled_load_b(tile, kb, k0);
 
@@ -4742,12 +4651,9 @@ static void ptx_emit_mma_s8_scaled_tile(
   }
   tile.x16 = profile->b_halves &&
              (profile->b_signed4 || profile->b_zero_point == 8);
-  // -start, for the exact prefactor: f32 bits and hex text.
   const char *start_bits = tile.x16 ? "0x49400000" : "0x4B400000";
   tile.start_float = tile.x16 ? "0f49400000" : "0f4B400000";
   tile.neg_start = tile.x16 ? "0fC9400000" : "0fCB400000";
-  // Scales with at most 11 significant bits (f16, or f32 declared to hold
-  // f16 or bf16 values) make -start * scale exact.
   tile.prefactor_b =
       ir_tensor_block_scale_order(desc) == IR_BLOCK_SCALE_B_FIRST;
   tile.prefactor_a =
@@ -4771,10 +4677,6 @@ static void ptx_emit_mma_s8_scaled_tile(
   sb_printf(&fn->body, "\tmov.b32 %s, %s;\n", tile.bias, start_bits);
   tile.dot_base = ptx_mma_reserve_registers(fn, PC_B32, DOT_RING * 4);
 
-  // Fragment, scale and prefactor registers are named once and reused by
-  // every block: the reuse keeps ptxas from hoisting all the blocks' loads
-  // ahead of their MMAs (measured: ~40 more live registers and a register
-  // shuffle per MMA when each block had fresh names).
   tile.a_base = ptx_mma_reserve_registers(fn, PC_B32, m_tiles * 4);
   tile.b_base = ptx_mma_reserve_registers(fn, PC_B32, n_tiles * 2);
   tile.shift_base = ptx_mma_reserve_registers(fn, PC_B32, n_tiles);
@@ -4791,19 +4693,6 @@ static void ptx_emit_mma_s8_scaled_tile(
                                        accumulator_base);
 }
 
-// f16/bf16 tile with a C row scale: mma.sync m16n8k16 with the documented
-// fragment layouts, since scaling rows needs to know which rows a lane
-// holds (WMMA accumulators are opaque). C/D element e of an m16n8 subtile
-// sits at row group + 8 * (e >= 2), column 2 * thread + (e & 1): C (or the
-// resident accumulator) is multiplied by c_scale[row] before the K steps.
-// A register r holds row group + 8 * (r & 1), K 2 * thread + 8 * (r >> 1)
-// and the next K; B register r holds column group, K 2 * thread + 8 * r and
-// the next. Row-major A and column-major B load those pairs as single
-// 32-bit reads (a runtime precondition, as for WMMA: 4-byte aligned bases
-// and even leading dimensions); row-major B in workgroup memory with a
-// static leading dimension that keeps rows 16-byte aligned comes in four
-// 8x8 transposed blocks per ldmatrix, two n8 subtiles a K step. Anything
-// else loads halves.
 static void ptx_f16_load_pair(PtxFn *fn, const char *base,
                               const char *leading_dimension,
                               MtlcTensorLayout layout, int transpose,
@@ -4860,9 +4749,6 @@ static void ptx_f16_tile_matrix_b_pointer(PtxFn *fn,
                                           const char *thread,
                                           unsigned ldb_static,
                                           char matrix_ptr[24]) {
-  // Lane l addresses row (l / 8 & 1) * 8 + l % 8 of the K step at column
-  // (l / 16) * 8 of the subtile pair: blocks (K 0-7, n8 0), (K 8-15,
-  // n8 0), (K 0-7, n8 1), (K 8-15, n8 1) -- b0/b1 of two subtiles.
   char lane_id[24], quad[24], rowsel[24], offset[24], narrow[24];
   reg_name(PC_B32, new_reg(fn, PC_B32), lane_id);
   reg_name(PC_B32, new_reg(fn, PC_B32), quad);
@@ -5107,11 +4993,6 @@ static void ptx_emit_mma_f16_tile(
   if (matrix_b)
     ptx_f16_tile_matrix_b_pointer(fn, memory, group, thread, ldb_static,
                                   matrix_ptr);
-  // ldmatrix for a row-major A and a column-major B in workgroup memory
-  // whose rows are whole 16-byte groups: one x4 brings a 16 x 16 A fragment
-  // (rows (l / 8 & 1) * 8 + l % 8, K (l / 16) * 8) or the b0/b1 pairs of
-  // two n8 columns (columns (l / 16) * 8 + l % 8, K (l / 8 & 1) * 8), in the
-  // register order the word loads below give -- a quarter of the loads.
   unsigned lda_static = desc->a_leading_dimension;
   int ldsm_ok = fn->target_arch >= 75 && ptx_version_at_least(fn, 6, 5);
   int a_ldsm = ldsm_ok && fast_a && memory->spaces[0] &&
@@ -8889,8 +8770,6 @@ int ptx_emit_program(IRProgram *program, CodeGenerator *generator, FILE *out,
           !in->value_type->base_type) {
         continue;
       }
-      // A declared align(N) on the workgroup pointer raises the storage's
-      // alignment: tensor-map tiles and their swizzles want up to 1024.
       size_t candidate = mtlc_type_alignment(in->value_type->base_type);
       if (in->value_type->pointee_align > candidate)
         candidate = in->value_type->pointee_align;
@@ -9045,8 +8924,6 @@ static void ptx_emit_device(IRProgram *program, IRFunction *func, PtxFn *fn,
     } else if (in->role_size) {
       ptx_emit_role_barrier(fn, in);
     } else if (in->memory_scope == MTLC_MEMORY_SCOPE_SUBGROUP) {
-      // The whole warp; bar.warp.sync also orders the participating
-      // threads' memory accesses.
       sb_puts(&fn->body, "\tbar.warp.sync -1;\n");
     } else {
       sb_puts(&fn->body, "\tbar.sync 0;\n");
@@ -9966,9 +9843,6 @@ static void ptx_emit_atomic_intrinsic(IRProgram *program, IRFunction *func,
   }
 }
 
-// A workgroup pointer operand as a 32-bit shared-window address. Only
-// pointers whose type names workgroup memory qualify: a generic pointer
-// would need a run-time conversion these instructions do not take.
 static int ptx_shared_address_u32(PtxFn *fn, const IROperand *operand,
                                   const char *what, char out[24]) {
   PtxVal desc = operand_desc(fn, operand);
@@ -9987,21 +9861,6 @@ static int ptx_shared_address_u32(PtxFn *fn, const IROperand *operand,
   return 1;
 }
 
-// Transaction barriers (mbarrier) and tensor-map tile loads, the
-// asynchronous staging of sm_90 and newer:
-//   mbarrier_init(bar, count)             arrivals that complete a phase
-//   fence_mbarrier_init()                 publish inits to the async proxy
-//   mbarrier_arrive_expect_tx(bar, bytes) one arrival, `bytes` to come
-//   mbarrier_wait_parity(bar, parity)     block until that phase completes
-//   tma_load_2d(dst, map, c0, c1, bar)    one tile of the tensor map's box
-//                                         at element coordinates (c0, c1),
-//                                         completing `bar`'s transaction
-//   fence_proxy_async()                   order generic workgroup accesses
-//                                         before later async-proxy ones
-//   tensormap_acquire(map)                acquire a tensor map in global
-//                                         memory for the tensor-map proxy
-// bar is a uint64 in workgroup memory; map a CUtensorMap in global memory,
-// 64-byte aligned. Waiting is acquire, arrival release, at CTA scope.
 static void ptx_emit_async_barrier_intrinsic(PtxFn *fn,
                                              const IRInstruction *in,
                                              MtlcIntrinsic intrinsic) {
@@ -10057,11 +9916,6 @@ static void ptx_emit_async_barrier_intrinsic(PtxFn *fn,
     use_as(fn, &in->arguments[1], PC_B64, map);
     use_as(fn, &in->arguments[2], PC_B32, c0);
     use_as(fn, &in->arguments[3], PC_B32, c1);
-    // The CTA-local destination form (PTX 8.6) where there is one: with a
-    // shared::cluster destination ptxas guards every load with a check of
-    // the address's CTA rank and a called slow path for a remote CTA, and
-    // the call made ptxas spill and shuffle the registers of everything
-    // live around it (measured: ~3 moves per MMA in a GEMM's K loop).
     sb_printf(&fn->body,
               "\tcp.async.bulk.tensor.2d.%s.global.tile.mbarrier::complete_tx::bytes [%s], [%s, {%s, %s}], [%s];\n",
               ptx_version_at_least(fn, 8, 6) ? "shared::cta" : "shared::cluster",
@@ -12315,8 +12169,6 @@ static void emit_binary(PtxFn *fn, const IRInstruction *in) {
   const char *ts = type_suffix_for_class(dv.cls, dv.is_unsigned);
   const char *bts = (dv.cls == PC_B64) ? "b64" : "b32";
 
-  // An integer divisor known here goes in as an immediate rather than
-  // through a mov.
   char divisor[32];
   const char *db = b;
   int is_integer = dv.cls != PC_F32 && dv.cls != PC_F64;
@@ -12327,15 +12179,6 @@ static void emit_binary(PtxFn *fn, const IRInstruction *in) {
     db = divisor;
   }
 
-  // Remainder by a power of two, and unsigned division by one, become
-  // masks and shifts -- the remainder with the toward-zero correction for
-  // signed operands, which adds 2^k - 1 to a negative dividend first.
-  // ptxas keeps its general reciprocal routine for div/rem even when the
-  // divisor is an immediate 4. Signed division stays div: as straight-line
-  // shifts it lets ptxas hoist every loop-invariant fragment address of a
-  // runtime-K tensor loop (the GB10 MXFP4/NVFP4 fixtures went from 42 and
-  // 56 registers to 255); the IR rewrites already turn a provably
-  // non-negative x / 2^k into a shift.
   int bits = dv.cls == PC_B64 ? 64 : 32;
   int log2 = -1;
   if (is_integer && db != b &&

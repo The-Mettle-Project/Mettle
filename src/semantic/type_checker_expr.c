@@ -2154,7 +2154,6 @@ static int type_checker_tensor_scale_option(TypeChecker *checker,
   return 1;
 }
 
-
 static int type_checker_tensor_mode_option(TypeChecker *checker,
                                       CallExpression *call, size_t i,
                                       MtlcTensorMmaDesc *desc,
@@ -2218,7 +2217,6 @@ static int type_checker_tensor_mode_option(TypeChecker *checker,
   }
   return 1;
 }
-
 
 static int type_checker_tensor_type_option(TypeChecker *checker,
                                       CallExpression *call, size_t i,
@@ -2284,8 +2282,6 @@ static int type_checker_tensor_type_option(TypeChecker *checker,
         : slot == 2 ? &call->tensor_c_stride_argument
                     : &call->tensor_d_stride_argument;
     have->stride[slot] = 1;
-    // A named constant is as static as a literal: fold it, so the backend
-    // sees the stride (immediate offsets, ldmatrix eligibility).
     if (type_checker_eval_integer_constant_with_checker(checker, value,
                                                         &constant)) {
       if (constant <= 0 || (unsigned long long)constant > UINT32_MAX) {
@@ -2374,8 +2370,6 @@ static int type_checker_tensor_option(TypeChecker *checker,
   }
   return 1;
 }
-
-
 
 static int type_checker_tensor_required(TypeChecker *checker,
                                         ASTNode *expression,

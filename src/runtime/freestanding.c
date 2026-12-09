@@ -3030,7 +3030,6 @@ static int mt_vdso_version_is(const MtElfVerdef *definition, mt_u32 index,
   }
 }
 
-/* Finds a function in the vDSO image by name and version, or returns null. */
 static void *mt_vdso_find(const mt_u8 *image, const char *name,
                           const char *version) {
   if (image[0] != 0x7f || image[1] != 'E' || image[2] != 'L' ||
@@ -3076,7 +3075,6 @@ static void *mt_vdso_find(const mt_u8 *image, const char *name,
   }
   if (!symbols || !strings || (!hash && !gnu_hash)) return MT_NULL;
 
-  /* The symbol table has no length field; take it from the hash table. */
   mt_u32 count = 0;
   if (hash) {
     count = hash[1];
@@ -3126,7 +3124,6 @@ static void mt_vdso_init(mt_i64 argc, char **argv) {
   }
 }
 
-/* Reads through the vDSO; on any error, redoes it as a real call. */
 static int mt_clock_read(int clock_id, void *timespec_value) {
   if (mt_vdso_clock_gettime && mt_vdso_clock_gettime(clock_id,
                                                       timespec_value) == 0) {
@@ -3894,7 +3891,6 @@ static volatile int mt_heap_lock;
 #if defined(MT_HOSTED) || defined(MT_SHARED_RUNTIME)
 #define MT_HEAP_CACHED 0
 #else
-/* Classes 0..8 (16 to 4096 bytes) get a per-thread cache. */
 #define MT_HEAP_CACHED 9
 typedef struct MtHeapBin {
   mt_u64 *head;
@@ -3932,7 +3928,6 @@ static void mt_heap_release(void) {
   __atomic_store_n(&mt_heap_lock, 0, __ATOMIC_RELEASE);
 }
 
-/* Counts are kept per thread and added to the totals every 256 calls. */
 static inline __attribute__((always_inline)) void mt_heap_count_alloc(void) {
 #if MT_HEAP_CACHED
   if (++mt_heap_allocs_local == MT_HEAP_COUNT_STEP) {
@@ -5292,11 +5287,6 @@ int mettle_thread_close(mt_i64 handle) {
   return 1;
 }
 
-/* The kernel thread id, read once per thread and kept in thread-local
-   storage: a gettid system call costs about 40 times a compare-and-swap,
-   and recursive locks ask for the id on every lock. A child made by a raw
-   fork keeps its parent thread's cached id, which is fine for std/process,
-   whose child only calls execve. */
 static __thread mt_u32 mt_cached_thread_id;
 
 mt_u32 mettle_thread_current_id(void) {
@@ -5346,9 +5336,6 @@ mt_u32 mettle_mutex_wait(mt_i64 handle, mt_u32 milliseconds) {
   if (!mutex) {
     return MT_WAIT_FAILED;
   }
-  /* state is 0 free, 1 locked, 2 locked with waiters. One deadline covers
-     the whole call: a waiter woken by an unlock that another thread wins
-     waits again only for the time that is left. */
   int expected = 0;
   if (__atomic_compare_exchange_n(&mutex->state, &expected, 1, 0,
                                   __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
@@ -5387,7 +5374,6 @@ int mettle_mutex_release(mt_i64 handle) {
   if (!mutex) {
     return 0;
   }
-  /* Only a contended lock has anyone to wake. */
   if (__atomic_exchange_n(&mutex->state, 0, __ATOMIC_RELEASE) == 2) {
     mt_futex(&mutex->state, MT_FUTEX_WAKE, 1, MT_NULL);
   }

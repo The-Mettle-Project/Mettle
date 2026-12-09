@@ -365,11 +365,6 @@ static int tensor_control_transfer(const IRInstruction *instruction) {
           instruction->op == IR_OP_BRANCH_EQ);
 }
 
-// Whether a region starting at `start` whose commit is inserted before
-// `end` has the start as its only entry and the commit as its only exit.
-// targets[j] is the label index control transfer j goes to (SIZE_MAX for
-// other instructions). A transfer from inside to a run of labels beginning
-// at `end` stays legal by retargeting it to a commit label (*needs_label).
 static int tensor_region_control_valid(const IRFunction *function,
                                        const size_t *targets, size_t start,
                                        size_t end, int *needs_label) {
@@ -465,11 +460,6 @@ static int tensor_region_transfer_targets(const IRFunction *function,
   return 1;
 }
 
-// The general form: one start, any number of connected updates anywhere
-// in a single-entry, single-exit stretch of code -- loops, branches,
-// barriers, asynchronous copies, and loads and stores that provably do not
-// reach D (ir_tensor_region_instruction_allowed). The commit goes on the
-// one exit.
 static int tensor_try_form_region_residency(IRFunction *function,
                                             size_t first_index,
                                             uint32_t *next_group_id,
@@ -564,8 +554,6 @@ static int tensor_try_form_region_residency(IRFunction *function,
   first->tensor_residency_scope = IR_TENSOR_RESIDENCY_SCOPE_REGION;
   for (size_t i = first_index + 1; i < end; i++) {
     IRInstruction *update = &function->instructions[i];
-    // Only the MMAs that join this accumulator: another tensor op in the
-    // region (its own tile, disjoint from D) stays outside the group.
     int joins_as_mma =
         update->op == IR_OP_TENSOR_MMA &&
         update->tensor_residency_role == IR_TENSOR_RESIDENCY_NONE &&

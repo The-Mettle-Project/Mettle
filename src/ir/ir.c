@@ -551,7 +551,6 @@ int mtlc_tensor_mma_desc_is_valid(const MtlcTensorMmaDesc *desc) {
                              desc->b_scale_leading_dimension, desc->k)) {
     return 0;
   }
-  // Scale values narrower than their f32 storage: block scales only.
   if ((desc->a_scale_values &&
        ((desc->a_scale_values != MTLC_TENSOR_ELEMENT_FLOAT16 &&
          desc->a_scale_values != MTLC_TENSOR_ELEMENT_BFLOAT16) ||
@@ -563,9 +562,6 @@ int mtlc_tensor_mma_desc_is_valid(const MtlcTensorMmaDesc *desc) {
         desc->b_scale_mode == MTLC_TENSOR_SCALE_NONE ||
         desc->b_scale_element != MTLC_TENSOR_ELEMENT_FLOAT32)))
     return 0;
-  // A swizzled operand is whole swizzle rows: 8-bit row-major A with S-byte
-  // rows, or halves-packed column-major B with S-byte columns, K filling at
-  // most a row.
   if ((desc->a_swizzle &&
        (desc->a_swizzle != 32 && desc->a_swizzle != 64 &&
         desc->a_swizzle != 128)) ||
@@ -2903,7 +2899,6 @@ const char *ir_opcode_name(IROpcode op) {
              : "unknown";
 }
 
-
 static void ir_format_operand(const IROperand *operand, char *buffer,
                               size_t buffer_size) {
   if (!buffer || buffer_size == 0) {
@@ -4716,11 +4711,6 @@ static MtlcAddressSpace ir_gpu_operand_address_space(
   return ir_gpu_operand_address_space_impl(program, function, operand, 0);
 }
 
-// The kernel pointer parameters `operand` may derive from through copies,
-// casts and pointer +/- offset, over every definition: a pointer chosen
-// from several parameters (say Q, K or V by block index) roots in all of
-// them. Returns 0 when that is not known -- no parameter found, more than
-// IR_GPU_ROOTS_MAX, or a pointer from anywhere else.
 #define IR_GPU_ROOTS_MAX 8
 
 typedef struct {
@@ -4751,8 +4741,6 @@ static int ir_gpu_offset_parameter_roots(const IRProgram *program,
   int rhs_self = producer->rhs.name &&
                  strcmp(producer->rhs.name, operand->name) == 0;
   if (lhs_self && rhs_self) return 0;
-  // Exactly one side is the pointer; the other, the offset, has no
-  // parameter root (p = p +/- offset keeps p's roots).
   IRGpuRoots lhs = {{0}, 0}, rhs = {{0}, 0};
   int lhs_known = !lhs_self &&
                   ir_gpu_operand_parameter_roots(program, function,
@@ -4836,13 +4824,6 @@ static int ir_gpu_address_space_known(MtlcAddressSpace space) {
          space != MTLC_ADDRESS_SPACE_GENERIC;
 }
 
-// Whether a memory access through `pointer` inside a tensor region leaves
-// the region's accumulator D (`output`) alone. A write must be proved
-// disjoint: a different address space. A read may also come from other
-// kernel pointer parameters than D's -- the assumption the loop and
-// pipeline forms already make for MMA operands and asynchronous copy
-// sources: D's tile is not read through a second parameter while the
-// accumulator is resident.
 static int ir_tensor_region_access_disjoint(const IRProgram *program,
                                             const IRFunction *function,
                                             const IROperand *pointer,
@@ -4873,9 +4854,6 @@ static int ir_tensor_region_access_disjoint(const IRProgram *program,
 static int ir_gpu_tensor_residency_mentions_operand(
     const IRInstruction *instruction, const IROperand *operand);
 
-// Whether a tensor MMA or matmul outside any residency group leaves a
-// region's D alone: its own D is written, so it must be provably elsewhere
-// (another address space); its A, B, C, metadata and scales are read.
 static int ir_tensor_region_tensor_op_disjoint(const IRProgram *program,
                                                const IRFunction *function,
                                                const IRInstruction *op,
@@ -4928,8 +4906,6 @@ static int ir_tensor_region_call_allowed(const IRProgram *program,
                program, function, &instruction->arguments[0], output, 1) &&
            ir_tensor_region_access_disjoint(
                program, function, &instruction->arguments[1], output, 1);
-  // A tile load writes its workgroup destination (and its barrier); the
-  // barrier operations write only the barrier object.
   if (instruction->intrinsic == MTLC_INTRINSIC_GPU_TMA_LOAD_2D ||
       instruction->intrinsic == MTLC_INTRINSIC_GPU_TMA_LOAD_1D ||
       instruction->intrinsic == MTLC_INTRINSIC_GPU_TMA_LOAD_3D) {
@@ -4980,9 +4956,6 @@ int ir_tensor_barrier_publishes(const IRProgram *program,
   }
 }
 
-// Whether `instruction` may sit between a region-resident accumulator's
-// start and commit: it neither names D nor reaches D's memory, and it
-// leaves control inside the function (no call, return or launch).
 int ir_tensor_region_instruction_allowed(const IRProgram *program,
                                          const IRFunction *function,
                                          const IRInstruction *instruction,
@@ -5045,8 +5018,6 @@ int ir_tensor_region_instruction_allowed(const IRProgram *program,
   }
 }
 
-// A region update names D only as its C and D operands (and their
-// strides): A, B and the scales never read the accumulator's memory.
 int ir_tensor_region_update_operands_clean(const IRInstruction *update,
                                            const IROperand *output) {
   if (!update || !output || update->op != IR_OP_TENSOR_MMA ||
@@ -5589,12 +5560,6 @@ static int ir_gpu_tensor_pipeline_barrier(const IRProgram *program,
           instruction->memory_order == MTLC_MEMORY_ORDER_SEQ_CST);
 }
 
-// A region group: the start is the only way in and the commit the only
-// way out. Every block that begins strictly inside (start, commit] is
-// entered only from blocks ending in [start, commit), and every block
-// ending in [start, commit) leaves only to blocks beginning in
-// (start, commit]. Everything between is an update of the group or an
-// instruction that cannot observe D.
 int ir_tensor_scale_rows_joins(const IRProgram *program,
                                const IRFunction *function,
                                const IRInstruction *start,
@@ -6207,8 +6172,6 @@ static unsigned char ir_gpu_intrinsic_result_uniformity(
     return ir_gpu_uniform_arguments(map, instruction);
   case MTLC_INTRINSIC_GPU_WORKGROUP_UNIFORM_U32:
   case MTLC_INTRINSIC_GPU_UNIFORM_WORKGROUP:
-    /* The programmer's assertion: e.g. a count every thread loads from one
-       address that nothing writes during the launch. */
     return IR_GPU_UNIFORM_WORKGROUP;
   case MTLC_INTRINSIC_GPU_UNIFORM_SUBGROUP: {
     unsigned char rank = ir_gpu_uniform_arguments(map, instruction);
@@ -6221,7 +6184,6 @@ static unsigned char ir_gpu_intrinsic_result_uniformity(
              ? IR_GPU_INTRINSIC_UNIFORMITY[instruction->intrinsic]
              : IR_GPU_UNIFORM_VARYING;
 }
-
 
 static const IRFunction *ir_gpu_find_callee(const IRProgram *program,
                                             const char *name) {

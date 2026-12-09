@@ -9660,7 +9660,6 @@ static int mir_count_vreg_uses_defs(const MirFunction *fn, int **uses_out,
   return 1;
 }
 
-
 static void mir_fuse_extend_then_mov(MirFunction *fn) {
   int *uses = NULL;
   int *defs = NULL;
@@ -9711,14 +9710,6 @@ static void mir_fuse_extend_then_mov(MirFunction *fn) {
   free(defs);
 }
 
-
-/* `(1 << c) & mask` tested against zero is a bit test. x86 has one: BT reads
-   the bit the second operand names out of the first, so the shift, the mask
-   and the compare collapse into one instruction plus a branch on carry. The
-   mask becomes a vreg of its own so the constant pool can hoist it out of the
-   loop; left as an immediate it is a ten-byte movabs per iteration, which is
-   what a character-class test in a scanner pays today. SHL already takes its
-   count modulo 64 and so does BT, so the two agree on an out-of-range c. */
 typedef struct {
   MirInst *shl;
   MirInst *and_op;
@@ -11712,10 +11703,6 @@ static int mir_insert_at(MirFunction *fn, size_t at, const MirInst *inst) {
 
 static size_t mir_label_index(const MirFunction *fn, const char *name);
 
-/* How many places control can go from `at`, and which. Only MIR_RET ends a
-   path; everything else either branches or falls through, and a shape this
-   cannot read (a table with no aux, inline asm that may branch) fails the
-   whole analysis rather than under-reporting an edge. */
 static size_t mir_succ_count(const MirFunction *fn, size_t at) {
   const MirInst *in = &fn->insns[at];
   size_t fall = (at + 1 < fn->insn_count) ? 1u : 0u;
@@ -11738,12 +11725,6 @@ static size_t mir_succ_count(const MirFunction *fn, size_t at) {
   return fall;
 }
 
-/* Everything that can reach one of the back edges without passing through the
-   header, which is the loop's body. A header test whose target lands in there
-   does not leave the loop, and rotating on it would drop the rest of the
-   condition: an or-chain header branches to the body on its first disjunct.
-   Position cannot answer this, because the exit block is free to sit between
-   two back edges, which is exactly where json_parse puts it. */
 typedef struct {
   size_t *start;
   size_t *edge;

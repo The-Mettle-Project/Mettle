@@ -509,7 +509,6 @@ typedef enum {
 typedef struct {
   unsigned memory_regions;
   AstMemoryOrder memory_order;
-  /* Execution scope: 0 for the whole workgroup, 1 for the subgroup. */
   int subgroup;
   int role_first;
   int role_size;

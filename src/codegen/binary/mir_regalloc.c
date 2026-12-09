@@ -1567,11 +1567,6 @@ static int mir_vreg_is_param_in_reg(const MirFunction *fn, MirVregId v,
   if (ai < 0) {
     return 0;
   }
-  /* Only where the function calls nothing. A parameter that dies AT a call
-     does not cross it, so nothing else stops it sitting in an argument
-     register -- and then marshalling the outgoing arguments overwrites it
-     while it is still live. `invoke(cb, v)` placed v in RCX over cb and
-     called v. */
   if (mir_fn_has_real_calls(fn)) {
     return 0;
   }
@@ -1629,12 +1624,6 @@ static uint32_t mir_color_reg_mask(const MirFunction *fn, MirVregId v,
       }
       if (vr->entry_live) {
         int ai = mir_reg_arg_index(reg);
-        /* An incoming argument register is barred from holding a value that
-           is live at entry, because the prologue would have to shuffle the
-           arguments past each other to place it. The one register that needs
-           no shuffle is the one this parameter already arrives in: leaving it
-           there costs nothing and spares a callee-saved register, which is a
-           store in the prologue and a load at every exit on every call. */
         if (ai >= 0 && (size_t)ai < incoming &&
             !mir_vreg_is_param_in_reg(fn, v, reg)) {
           continue;

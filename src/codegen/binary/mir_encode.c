@@ -1391,7 +1391,6 @@ static int mir_emit_store_sib(BinaryCodeBuffer *code, int width,
                                        displacement);
 }
 
-
 static int mir_indexed_mem_regs(MirFunction *fn, const MirInst *in,
                                 const MirMem *mem, BinaryGpRegister *base,
                                 BinaryGpRegister *index, int *disp) {
@@ -3236,8 +3235,6 @@ static int mir_emit_label_branch(MirEncodeState *st, unsigned char cc,
                                label, fixup);
 }
 
-/* Every return but the last jumps forward into the final copy, so the shared
-   epilogue is a taken forward branch and never a backward one. */
 static int mir_encode_return(MirEncodeState *st, const MirInst *in) {
   MirFunction *fn = st->fn;
   BinaryFunctionContext *ctx = fn->context;
@@ -4886,8 +4883,6 @@ int mir_encode(MirFunction *fn) {
     }
   }
   free(align_label);
-  /* A referenced-but-undefined label means the last return was unreachable in
-     layout order; land the shared copy here so no jump dangles. */
   if (ok && st.epilogue_label[0] && !st.epilogue_defined &&
       st.epilogue_referenced) {
     ok = binary_label_table_define(&ctx->labels, st.epilogue_label,

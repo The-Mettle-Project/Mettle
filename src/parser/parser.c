@@ -459,7 +459,6 @@ static const char *token_type_to_string(TokenType type) {
              : "unknown";
 }
 
-
 int parser_expect_statement_end(Parser *parser) {
   if (parser_match(parser, TOKEN_SEMICOLON) ||
       parser_match(parser, TOKEN_NEWLINE)) {
@@ -7581,7 +7580,6 @@ ASTNode *parser_parse_barrier_statement(Parser *parser) {
       continue;
     }
     if (strcmp(item, "subgroup") == 0) {
-      // Execution scope, not a memory region: only the subgroup waits.
       if (subgroup || role) {
         parser_set_error(parser, "Duplicate barrier execution scope");
         return NULL;

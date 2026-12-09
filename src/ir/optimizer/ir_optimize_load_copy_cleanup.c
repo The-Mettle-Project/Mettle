@@ -352,20 +352,13 @@ static int ir_hoist_temp_escapes(const IRFunction *function, size_t lo,
   return 0;
 }
 
-/* Whether `temp` is written by exactly one instruction in the function.
- * The rename below replaces every read of the temp in the loop with the
- * hoisted global base, which is only sound when the ADDRESS_OF is the
- * temp's sole definition. An inlined call that returns a pointer writes
- * its result temp on each return path -- `if (k == cur) return &A;
- * return &arr[k].st;` assigns one temp in both branches -- and renaming
- * those reads made every path read &A. */
 static int ir_hoist_temp_single_def(const IRFunction *function,
                                     const char *temp) {
   int defs = 0;
   for (size_t i = 0; i < function->instruction_count; i++) {
     const IRInstruction *ins = &function->instructions[i];
     if (ins->op == IR_OP_STORE) {
-      continue; /* dest is the address stored through, not a write */
+      continue;
     }
     if (ir_operand_is_temp_named(&ins->dest, temp) && ++defs > 1) {
       return 0;
@@ -3939,11 +3932,6 @@ static int ir_guard_header_entry_is_sole(const IRFunction *function,
   return 1;
 }
 
-/* A load whose address is already loop invariant still costs one access per
-   iteration, and in a byte compare that is a third of the body. Moving it to
-   the preheader would read memory a zero-trip loop never touched, so copy the
-   loop's own entry test in front of it: the read then happens exactly when the
-   first iteration would have made it. */
 typedef struct {
   const char *header_label;
   const IRInstruction *test;

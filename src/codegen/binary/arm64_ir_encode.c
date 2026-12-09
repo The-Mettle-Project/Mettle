@@ -1010,9 +1010,6 @@ static void emit_string_literal_address(Arm64Emit *e, Arm64ObjectContext *object
 static const IRModuleSymbol *module_function(const IRProgram *program,
                                              const char *name);
 
-/* A call names an extern by its Mettle name; the stub table is keyed by the
-   link name the extern gives (`memory_region = "mettle_safety_region_begin"`),
-   so look the stub up under both. */
 static int call_stub_index(const IRProgram *prog, const char *name) {
   int stub = runtime_stub_index(name);
   if (stub >= 0) return stub;
@@ -3052,7 +3049,6 @@ static int encode_runtime_instruction(const Arm64Scope *scope,
   return 1;
 }
 
-
 typedef struct {
   const IRFunction *fn;
   const IRProgram *prog;
@@ -5006,8 +5002,6 @@ static void emit_runtime_stub(Arm64Emit *e, int id, int malloc_label) {
   case STUB_STR_FROM_CHAR: emit_string_from_char(e, malloc_label); break;
   case STUB_STR_EQ: emit_string_eq(e); break;
   case STUB_STR_FREE: emit_stub_free(e); break;
-  /* memory_region and memory_region_end mark a region for the safety
-     runtime, which a self-contained ELF does not carry: they do nothing. */
   case STUB_REGION_BEGIN: emit_stub_free(e); break;
   case STUB_REGION_END: emit_stub_free(e); break;
   default: arm64_fail(e, "internal: no runtime stub %d", id); break;

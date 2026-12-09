@@ -906,11 +906,6 @@ static int irv_address_pointees_agree(IRInterpMachine *before,
                                       unsigned long long address_a,
                                       unsigned long long address_b, int depth);
 
-/* Two runs lay their allocations out in a different order when a pass adds or
-   removes one, so a word holding an interpreter address differs in its bits
-   and still means the same thing. Such a word agrees when both words point at
-   memory that agrees. Returns the offset of the first byte that does not, or
-   -1. */
 static long long irv_first_difference(IRInterpMachine *before,
                                       IRInterpMachine *after,
                                       const unsigned char *a,
