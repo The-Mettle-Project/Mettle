@@ -1,0 +1,32 @@
+effect Render;
+effect Sim;
+effect Log;
+
+extern fn paint(x: int32) -> int32 with Render = "abs";
+
+fn draw() with Render { }
+
+fn quiet(x: int32) -> int32 { return x + 1; }
+
+fn noisy(x: int32) -> int32 { draw(); return x; }
+
+fn noisy_extern(x: int32) -> int32 { return paint(x); }
+
+fn apply(f: fn(int32) -> int32, x: int32) -> int32 forbids Render { return f(x); }
+
+fn leaf() requires Sim { }
+
+fn inner() provides Sim { leaf(); }
+
+fn down(n: int32) requires Log {
+  if (n > 0) { down(n - 1); } else { inner(); }
+}
+
+fn deep() provides Log { down(6000); }
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  deep();
+  if (argc == 2) { return apply(&noisy, 1); }
+  if (argc == 3) { return apply(&noisy_extern, 1); }
+  return apply(&quiet, 1) - 2;
+}

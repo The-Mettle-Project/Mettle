@@ -5408,8 +5408,11 @@ static ASTNode *parser_parse_lambda_expression(Parser *parser) {
     return_type = strdup("void");
   }
 
+  ParsedEffectClauses effect_clauses;
   ASTNode *body = NULL;
-  if (parser->current_token.type == TOKEN_EQUALS) {
+  if (!parser_parse_effect_clauses(parser, &effect_clauses)) {
+    memset(&effect_clauses, 0, sizeof(effect_clauses));
+  } else if (parser->current_token.type == TOKEN_EQUALS) {
     parser_advance(parser);
     body = parser_parse_expression_body(parser);
   } else if (parser->current_token.type == TOKEN_LBRACE) {
@@ -5425,6 +5428,7 @@ static ASTNode *parser_parse_lambda_expression(Parser *parser) {
     free(param_names);
     free(param_types);
     free(return_type);
+    parser_free_effect_clauses(&effect_clauses);
     return NULL;
   }
 
@@ -5442,9 +5446,15 @@ static ASTNode *parser_parse_lambda_expression(Parser *parser) {
   free(return_type);
   if (!node) {
     ast_destroy_node(body);
+    parser_free_effect_clauses(&effect_clauses);
     return NULL;
   }
   ((FunctionDeclaration *)node->data)->tail_must_yield = must_yield;
+  if (!parser_apply_effect_clauses((FunctionDeclaration *)node->data,
+                                   &effect_clauses)) {
+    ast_destroy_node(node);
+    return NULL;
+  }
   node->type = AST_LAMBDA_EXPRESSION;
   return node;
 }

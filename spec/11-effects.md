@@ -165,6 +165,56 @@ fn main() -> int32 {
 }
 ```
 
+`eff.type.open` A call through a value of open type reaches functions the
+implementation does not name. A `forbids` clause on the calling function, and
+a closed type the calling function is handed to, are checked when the call
+runs under `--check-effects` and `mettle test`, and the build is not refused
+for the call.
+
+```mettle run
+import "std/io";
+
+effect Render;
+
+fn plus_one(x: int32) -> int32 { return x + 1; }
+
+fn apply(f: fn(int32) -> int32, x: int32) -> int32 forbids Render {
+  return f(x);
+}
+
+fn main() -> int32 {
+  println("{apply(&plus_one, 1)}");
+  return 0;
+}
+```
+
+```text
+2
+```
+
+`eff.lambda.clause` A lambda takes `with`, `forbids`, `requires` and
+`provides` clauses after its return type, with the meaning they have on a
+function.
+
+```mettle run
+import "std/io";
+
+effect Sim;
+
+fn tick() requires Sim { println("tick"); }
+
+fn run(job: Fn() -> void requires Sim) provides Sim { job(); }
+
+fn main() -> int32 {
+  run(fn() -> void requires Sim { tick(); });
+  return 0;
+}
+```
+
+```text
+tick
+```
+
 `eff.type.no-body` `forbids` and `provides` describe a body and do not
 appear in a function type.
 

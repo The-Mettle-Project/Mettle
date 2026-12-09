@@ -5404,6 +5404,29 @@ catch {
   Write-CaseResult -Name "expand_shows_generated_declarations" -Passed $false -Reason $_.Exception.Message
 }
 
+# A call through an open function type in a function that forbids an effect
+# builds, and the run-time check traps when the call reaches the effect, from a
+# function that declares it or from an extern that does. A provider pushed
+# 6000 frames deep is still found.
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $exe = Join-Path $tmpDir "test_effects_open_calls.exe"
+  $out = & $CompilerPath --check-effects --build "tests/test_effects_open_calls.mettle" -o $exe 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "a call through an open type was refused: $out" }
+  $run = & $exe 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "the quiet call or the deep provider failed: $run" }
+  $run = & $exe one 2>&1 | Out-String
+  if ($run -notmatch "``draw`` performs ``Render``, which ``apply`` forbids") { throw "the forbidden effect was not trapped: $run" }
+  $run = & $exe one two 2>&1 | Out-String
+  if ($run -notmatch "``noisy_extern`` performs ``Render``, which ``apply`` forbids") { throw "the extern's effect was not trapped: $run" }
+  Write-CaseResult -Name "effects_open_calls" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "effects_open_calls" -Passed $false -Reason $_.Exception.Message
+}
+
 # A built string whose bytes reach an extern the compiler does not know is kept,
 # so it gets no drop; one handed to fwrite is lent and dropped, and --explain
 # names fwrite as taken at its word.
@@ -8072,16 +8095,17 @@ catch {
 }
 
 # A call through an untyped function pointer is a call the compiler cannot
-# follow, and a forbidding function that makes one is refused; the same call
-# through `fn() -> void with none` is fine.
+# follow. A forbidding function that makes one builds, and --explain lists the
+# call as taken on trust; the same call through `fn() -> void with none` is
+# not listed.
 $total++
 try {
   if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
   $out = & $CompilerPath --build "tests/test_effect_unknown_call.mettle" -o (Join-Path $tmpDir "effect_unknown.exe") 2>&1 | Out-String
-  if ($LASTEXITCODE -eq 0) { throw "a call the compiler cannot follow was accepted under forbids" }
-  if ($out -notmatch "error\[F0001\]: 'probe' forbids an effect but reaches a call the compiler cannot follow") { throw "the unknown call is not named: $out" }
-  if ($out -notmatch "write ``fn\(\.\.\.\) with \.\.\.`` on the type") { throw "the fix is not suggested: $out" }
-  if ($out -match "'bounded'") { throw "a call through a closed type was refused: $out" }
+  if ($LASTEXITCODE -ne 0) { throw "a call the compiler cannot follow was refused under forbids: $out" }
+  $out = & $CompilerPath --explain "tests/test_effect_unknown_call.mettle" 2>&1 | Out-String
+  if ($out -notmatch "``probe`` calls through an open function type") { throw "the unknown call is not listed: $out" }
+  if ($out -match "``bounded`` calls through an open function type") { throw "a call through a closed type was listed: $out" }
   Write-CaseResult -Name "effects_unknown_call" -Passed $true
 }
 catch {

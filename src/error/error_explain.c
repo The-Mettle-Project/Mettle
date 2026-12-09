@@ -658,9 +658,10 @@ static const ErrorCodeDoc DOCS[] = {
      "callees perform. `alloc`, `asm` and `syscall` are built in, with\n"
      "`new`, allocator calls, string concatenation, inline assembly and the\n"
      "`syscall` built-in as their sources. A call outside the program with\n"
-     "no `with` clause may allocate; a call through a function type with no\n"
-     "`with` clause may perform anything, and a forbidding function that\n"
-     "reaches one is refused for that reason.\n"
+     "no `with` clause may allocate. A call through a function type with no\n"
+     "`with` clause reaches functions the compiler cannot name, so the\n"
+     "`forbids` clause is checked for it when it runs, under --check-effects\n"
+     "and mettle test.\n"
      "\n"
      "Fix: remove the effect from the path, declare the extern `with none`\n"
      "or `with` what it does, or give the function type a `with` clause.\n"},

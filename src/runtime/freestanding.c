@@ -6416,9 +6416,6 @@ void mettle_crash_write_stderr(const char *text) {
   mettle_crash_write_stderr_bytes(text, strlen(text));
 }
 
-#define MT_EFFECT_THREADS 256
-#define MT_EFFECT_FRAMES 4096
-
 typedef struct {
   const char *name;
   const char *forbids;
@@ -6427,11 +6424,15 @@ typedef struct {
 
 typedef struct {
   mt_u32 thread;
+  mt_u32 used;
   mt_u32 depth;
+  mt_u32 capacity;
   MtEffectFrame *frames;
 } MtEffectStack;
 
-static MtEffectStack mt_effect_stacks[MT_EFFECT_THREADS];
+static MtEffectStack *mt_effect_stacks;
+static mt_size mt_effect_stack_slots;
+static mt_size mt_effect_stack_count;
 static volatile int mt_effect_lock;
 static volatile int mt_effects_active;
 
@@ -6444,26 +6445,77 @@ static void mt_effects_release(void) {
   __atomic_store_n(&mt_effect_lock, 0, __ATOMIC_RELEASE);
 }
 
+static MtEffectStack *mt_effect_slot(MtEffectStack *table, mt_size slots,
+                                     mt_u32 thread) {
+  mt_size at = ((mt_size)thread * 2654435761u) & (slots - 1);
+  while (table[at].used && table[at].thread != thread) {
+    at = (at + 1) & (slots - 1);
+  }
+  return &table[at];
+}
+
+static int mt_effect_grow_table(void) {
+  mt_size slots = mt_effect_stack_slots ? mt_effect_stack_slots * 2 : 64;
+  MtEffectStack *table = (MtEffectStack *)calloc(slots, sizeof(MtEffectStack));
+  if (!table) {
+    return 0;
+  }
+  for (mt_size i = 0; i < mt_effect_stack_slots; i++) {
+    if (mt_effect_stacks[i].used) {
+      *mt_effect_slot(table, slots, mt_effect_stacks[i].thread) =
+          mt_effect_stacks[i];
+    }
+  }
+  free(mt_effect_stacks);
+  mt_effect_stacks = table;
+  mt_effect_stack_slots = slots;
+  return 1;
+}
+
 static MtEffectStack *mt_effect_stack(int create) {
   mt_u32 thread = mettle_thread_current_id();
-  MtEffectStack *free_slot = MT_NULL;
-  for (mt_size i = 0; i < MT_EFFECT_THREADS; i++) {
-    MtEffectStack *stack = &mt_effect_stacks[i];
-    if (stack->frames && stack->thread == thread) {
+  MtEffectStack *stack = MT_NULL;
+  if (mt_effect_stack_slots) {
+    stack = mt_effect_slot(mt_effect_stacks, mt_effect_stack_slots, thread);
+    if (stack->used) {
       return stack;
     }
-    if (!stack->frames && !free_slot) {
-      free_slot = stack;
-    }
   }
-  if (!create || !free_slot) {
+  if (!create) {
     return MT_NULL;
   }
-  free_slot->frames =
-      (MtEffectFrame *)malloc(MT_EFFECT_FRAMES * sizeof(MtEffectFrame));
-  free_slot->thread = thread;
-  free_slot->depth = 0;
-  return free_slot->frames ? free_slot : MT_NULL;
+  if ((mt_effect_stack_count + 1) * 2 > mt_effect_stack_slots) {
+    if (!mt_effect_grow_table()) {
+      return MT_NULL;
+    }
+  }
+  stack = mt_effect_slot(mt_effect_stacks, mt_effect_stack_slots, thread);
+  stack->used = 1;
+  stack->thread = thread;
+  stack->depth = 0;
+  stack->capacity = 0;
+  stack->frames = MT_NULL;
+  mt_effect_stack_count++;
+  return stack;
+}
+
+static int mt_effect_push(MtEffectStack *stack, const char *name,
+                          const char *forbids, const char *provides) {
+  if (stack->depth == stack->capacity) {
+    mt_u32 capacity = stack->capacity ? stack->capacity * 2 : 64;
+    MtEffectFrame *frames = (MtEffectFrame *)realloc(
+        stack->frames, (mt_size)capacity * sizeof(MtEffectFrame));
+    if (!frames) {
+      return 0;
+    }
+    stack->frames = frames;
+    stack->capacity = capacity;
+  }
+  stack->frames[stack->depth].name = name;
+  stack->frames[stack->depth].forbids = forbids;
+  stack->frames[stack->depth].provides = provides;
+  stack->depth++;
+  return 1;
 }
 
 static int mt_effect_list_has(const char *list, const char *effect,
@@ -6542,11 +6594,11 @@ void mettle_effects_enter(const char *name, const char *with,
   stack = mt_effect_stack(1);
   mt_effects_check_list(stack, with, name, 0);
   mt_effects_check_list(stack, requires, name, 1);
-  if (stack && stack->depth < MT_EFFECT_FRAMES) {
-    stack->frames[stack->depth].name = name;
-    stack->frames[stack->depth].forbids = forbids;
-    stack->frames[stack->depth].provides = provides;
-    stack->depth++;
+  if (!stack || !mt_effect_push(stack, name, forbids, provides)) {
+    mt_effects_release();
+    mettle_crash_write_stderr(
+        "Fatal error: out of memory recording an effect frame\n");
+    _exit(1);
   }
   mt_effects_release();
 }

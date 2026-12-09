@@ -160,30 +160,6 @@ sets counts as the thing that orders them, because whoever provides it runs
 them one at a time; the compiler does not ask whether that effect is a lock,
 a phase or an initialised subsystem.
 
-A function type with no `with` clause is open, so a call through it performs
-`unknown`, and a function that `forbids` any effect cannot make one. Give the
-type a `with` clause; `with none` is the closed empty set.
-
-A call outside the program with no `with` clause is taken to perform `alloc`
-and nothing else. It may in truth perform a user effect, and the compiler
-cannot know; declare the extern `with` what it does.
-
-A closed `with` clause on a function type includes the built-in effects, so a
-function that prints does not fit `fn() -> void with Sim`; the type has to say
-`with Sim, alloc`.
-
-`main`, `@interrupt` and `@naked` functions, kernels, tests and the exports of
-a `--shared` library are the entry points where requirements have to be
-settled. A function whose address is taken and called from outside the
-program through some other route is not seen as an entry point.
-
-A method's clauses are checked like a function's. A lambda's effects are
-inferred; a lambda cannot declare a clause.
-
-The run-time check keeps one effect frame per function that declares a
-clause, on a stack of at most 4096 frames per thread and 256 threads, in
-`--check-effects` and `mettle test` only.
-
 ## Ownership
 
 A built string or a closure environment that leaves the function's view is

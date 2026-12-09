@@ -158,6 +158,9 @@ int ir_program_declares_effects(const IRProgram *program) {
 
 static const char *display_name(const char *name) {
   const char *p = name ? name : "?";
+  if (strncmp(p, "__lam_", 6) == 0 || strncmp(p, "__make_lam_", 11) == 0) {
+    return "lambda";
+  }
   while (strncmp(p, "__import_", 9) == 0) {
     const char *rest = p + 9;
     while (*rest && *rest != '_') {
@@ -1027,16 +1030,21 @@ static int check_forbids(Ctx *ctx) {
       if (!forbidden) {
         continue;
       }
+      if (unknown) {
+        char what[192];
+        snprintf(what, sizeof(what), "`%s` calls through an open function type",
+                 name);
+        ir_explain_belief(what,
+                          "the compiler cannot say what the call reaches, so "
+                          "its `forbids` clause is checked when the call runs "
+                          "under --check-effects and mettle test");
+        continue;
+      }
       if (!trace_chain(ctx, i, bit, 0, &hops, &length)) {
         return 0;
       }
       describe_chain(chain, sizeof(chain), ctx, hops, length);
-      if (unknown) {
-        snprintf(message, sizeof(message),
-                 "'%s' forbids an effect but reaches a call the compiler "
-                 "cannot follow: %s",
-                 name, chain);
-      } else if (length <= 1) {
+      if (length <= 1) {
         snprintf(message, sizeof(message), "'%s' forbids '%s' and performs it",
                  name, effect_name(ctx, bit));
       } else {
@@ -1193,24 +1201,27 @@ static int check_obligations(Ctx *ctx) {
       char chain[512];
       char message[768];
       const char *name = display_name(efn->fn->name);
-      if (closed && bit_test(efn->performs, bit) && !bit_test(with, bit)) {
+      if (closed && bit + 1 == ctx->bit_count &&
+          bit_test(efn->performs, bit) && !bit_test(with, bit)) {
+        char what[192];
+        snprintf(what, sizeof(what), "`%s` calls through an open function type",
+                 name);
+        ir_explain_belief(what,
+                          "the compiler cannot say what the call reaches, so "
+                          "the type it is handed to is checked when the call "
+                          "runs under --check-effects and mettle test");
+      } else if (closed && bit_test(efn->performs, bit) &&
+                 !bit_test(with, bit)) {
         if (!trace_chain(ctx, index, bit, 0, &hops, &length)) {
           free(with);
           free(requires);
           return 0;
         }
         describe_chain(chain, sizeof(chain), ctx, hops, length);
-        if (bit + 1 == ctx->bit_count) {
-          snprintf(message, sizeof(message),
-                   "'%s' is handed to a type declaring `%s`, but it calls "
-                   "through a function type the compiler cannot follow: %s",
-                   name, ob->signature, chain);
-        } else {
-          snprintf(message, sizeof(message),
-                   "'%s' is handed to a type declaring `%s`, but it may "
-                   "perform '%s': %s",
-                   name, ob->signature, effect_name(ctx, bit), chain);
-        }
+        snprintf(message, sizeof(message),
+                 "'%s' is handed to a type declaring `%s`, but it may "
+                 "perform '%s': %s",
+                 name, ob->signature, effect_name(ctx, bit), chain);
         report(ctx, source_span_from_location(ob->location, strlen(name)),
                message, "its effects do not fit the type", "F0003");
         note_hops(ctx, hops, length);
@@ -1395,6 +1406,7 @@ static int instrument_function(Ctx *ctx, EFn *efn) {
     const IRInstruction *insn = &fn->instructions[i - 1];
     const char *effect = NULL;
     const char *texts[2];
+    char clause[512];
     if (insn->op == IR_OP_NEW || insn->allocates ||
         (insn->op == IR_OP_CALL && insn->text &&
          ir_effects_name_is_allocator(insn->text))) {
@@ -1404,6 +1416,28 @@ static int instrument_function(Ctx *ctx, EFn *efn) {
     } else if (insn->op == IR_OP_CALL && insn->text &&
                strcmp(insn->text, IR_SYSCALL_CALL_NAME) == 0) {
       effect = syscall_bit >= 0 ? "syscall" : NULL;
+    } else if (insn->op == IR_OP_CALL && insn->text) {
+      EFn *callee = find_fn(ctx, insn->text);
+      const IRModuleSymbol *symbol =
+          ir_program_lookup_symbol(ctx->program, insn->text);
+      clause[0] = '\0';
+      if (!callee_is_defined(callee)) {
+        if (callee && callee->fn->effects_with_count > 0) {
+          join_names(clause, sizeof(clause),
+                     (const char **)callee->fn->effects_with,
+                     callee->fn->effects_with_count);
+        } else if (symbol && symbol->effect_clause) {
+          size_t used = 0;
+          for (const char *c = symbol->effect_clause;
+               *c && used + 1 < sizeof(clause); c++) {
+            if (*c != ' ' && *c != '\t') {
+              clause[used++] = *c;
+            }
+          }
+          clause[used] = '\0';
+        }
+      }
+      effect = clause[0] && strcmp(clause, "none") != 0 ? clause : NULL;
     }
     if (!effect) {
       continue;

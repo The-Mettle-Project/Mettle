@@ -154,7 +154,11 @@ function must not run without is an effect it requires, and the one place that
 establishes it provides it. The places where requirements have to be settled
 are the entry points, where nothing is provided: `main`, an `@interrupt` or
 `@naked` function, a `kernel`, a `@test`, and an exported function of a
-`--shared` library.
+`--shared` library. A function handed to foreign code, such as a thread start
+or a callback a C library keeps, is checked where it actually runs: under
+`--check-effects` its requirements are looked up on the effect frames of the
+thread that calls it, so one started on a new thread fails and one called back
+from inside its provider's own call does not.
 
 ## Two threads writing one object
 
@@ -253,7 +257,10 @@ fn on_ui(job: fn() -> void requires MainThread) provides MainThread { job(); }
 ```
 
 A type with a `with` clause is closed: a value of it performs those effects and
-nothing else, so a call through it is as good as a direct call. A function
+nothing else, so a call through it is as good as a direct call. The built-in
+effects count too, so a function that prints fits `fn() -> void with Sim,
+alloc` and not `fn() -> void with Sim`, and `with none` admits a function that
+allocates nothing. A function
 passed by name is checked against the clause, and its inferred effects have to
 fit:
 
@@ -262,10 +269,12 @@ error[F0003]: 'paint' is handed to a type declaring `with Sim`, but it may
 perform 'Render': paint
 ```
 
-`with none` is the closed empty set. A type with no `with` clause is open: a
-call through it may perform anything, which is why a function that `forbids`
-an effect cannot call through one, and why a value of an open type cannot flow
-into a closed one. The compiler has nothing to check it against.
+`with none` is the closed empty set. A type with no `with` clause is open: the
+compiler cannot say what a call through it reaches, so a value of an open type
+cannot flow into a closed one. A function that `forbids` an effect may still
+call through one, and so may a function handed to a closed type. The clause is
+then checked when the call runs, under `--check-effects` and `mettle test`,
+and `--explain` lists the call among what the compiler took on trust.
 
 `requires` on a type says what a caller through it must provide. A function
 that requires `MainThread` cannot be handed to a `fn() -> void`, because
@@ -274,7 +283,12 @@ say `requires MainThread`. This is what keeps a thread entry honest: the
 function you spawn is the one that `provides` the thread's effect to
 everything it calls.
 
-Closures, `Fn(...) -> R`, take the same clauses.
+Closures, `Fn(...) -> R`, take the same clauses. A lambda declares them after
+its return type, as a function does:
+
+```mettle
+var job: Fn() -> void requires Sim = fn() -> void requires Sim { tick(); };
+```
 
 ## Effects a module exports
 
@@ -297,7 +311,10 @@ requires `AudioThread`. See [Rules](rules.md).
 
 Under `mettle test`, `mettle trace` and `--verify`, every function with a
 clause maintains an effect frame as it runs, every source of a built-in
-effect announces itself, and a violation traps with the two names involved:
+effect and every call to an extern declaring `with` announces itself, and a
+violation traps with the two names involved. Each thread's frames live in a
+stack that grows with the call depth, so nothing bounds how deep or how many
+threads the check follows:
 
 ```text
 Fatal error: effect violation: `quiet` performs `alloc`, which `mix` forbids

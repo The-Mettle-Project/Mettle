@@ -288,6 +288,8 @@ Every rule in the standard, in chapter order. `tools/spec/check.py --write` gene
 - `eff.require.provide` in [11. Effects](11-effects.md)
 - `eff.share.order` in [11. Effects](11-effects.md)
 - `eff.type.closed` in [11. Effects](11-effects.md)
+- `eff.type.open` in [11. Effects](11-effects.md)
+- `eff.lambda.clause` in [11. Effects](11-effects.md)
 - `eff.type.no-body` in [11. Effects](11-effects.md)
 
 ## 12. Compile-time evaluation

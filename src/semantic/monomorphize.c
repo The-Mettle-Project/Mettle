@@ -5095,6 +5095,21 @@ static int cc_ensure_release(ASTNode *program, Program *prog) {
   return 1;
 }
 
+static int cc_copy_effects(const FunctionDeclaration *from,
+                           FunctionDeclaration *to) {
+  return ast_function_set_effects(to, AST_EFFECT_CLAUSE_WITH, from->effects_with,
+                                  from->effects_with_count) &&
+         ast_function_set_effects(to, AST_EFFECT_CLAUSE_FORBIDS,
+                                  from->effects_forbids,
+                                  from->effects_forbids_count) &&
+         ast_function_set_effects(to, AST_EFFECT_CLAUSE_REQUIRES,
+                                  from->effects_requires,
+                                  from->effects_requires_count) &&
+         ast_function_set_effects(to, AST_EFFECT_CLAUSE_PROVIDES,
+                                  from->effects_provides,
+                                  from->effects_provides_count);
+}
+
 static void cc_add_env_drop(CCBuf *src, const char *drop_name,
                             const char *env_name) {
   cc_buf_add(src, "fn ");
@@ -5242,6 +5257,10 @@ static void cc_emit_capturing(ASTNode *lambda, FunctionDeclaration *fd,
       }
     }
   }
+  if (lifted && lifted->type == AST_FUNCTION_DECLARATION &&
+      !cc_copy_effects(fd, (FunctionDeclaration *)lifted->data)) {
+    *had_error = 1;
+  }
   if (body && body->type == AST_PROGRAM && lifted &&
       lifted->type == AST_FUNCTION_DECLARATION) {
     FunctionDeclaration *lf = (FunctionDeclaration *)lifted->data;
@@ -5340,6 +5359,9 @@ static void cc_lift_lambda(ASTNode *lambda, ASTNode *program, Program *prog,
     if (body)
       ast_destroy_node(body);
     return;
+  }
+  if (!cc_copy_effects(fd, (FunctionDeclaration *)fn->data)) {
+    *had_error = 1;
   }
 
   ASTNode **grown =
