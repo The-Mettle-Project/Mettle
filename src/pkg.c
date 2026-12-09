@@ -2028,7 +2028,7 @@ static int pkg_cmd_pack(int argc, char **argv) {
 }
 
 static int pkg_usage(void) {
-  printf("mettle pkg - packages from the Mettle registry\n\n"
+  printf("mettle pkg: packages from the Mettle registry\n\n"
          "  mettle pkg add <name>[@version]...   require packages and install them\n"
          "  mettle pkg remove <name>...          stop requiring packages\n"
          "  mettle pkg install [--frozen]        install what mettle.lock names\n"

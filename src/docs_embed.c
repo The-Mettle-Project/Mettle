@@ -69,6 +69,7 @@
   X(translation_validation, "translation-validation.md",                       \
     "translation-validation")                                                  \
   X(known_limitations, "known-limitations.md", "known-limitations")            \
+  X(environment, "environment.md", "environment")                              \
   X(architecture, "ARCHITECTURE.md", "architecture")                           \
   X(mettle_and_libmtlc, "mettle-and-libmtlc.md", "mettle-and-libmtlc")         \
   X(ideology, "ideology.md", "ideology")                                       \

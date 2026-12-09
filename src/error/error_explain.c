@@ -82,9 +82,9 @@ static const ErrorCodeDoc DOCS[] = {
      "output directory is writable. Import search paths can be extended\n"
      "with -I <dir>.\n"},
     {"E0007", "Internal compiler error",
-     "The compiler itself hit a bug - this is never your program's fault.\n"
-     "Re-run with --debug-compiler for a detailed report, and please file\n"
-     "the reproducing source at the Mettle issue tracker.\n"},
+     "The compiler hit a bug of its own; your program did not cause it.\n"
+     "Run again with --debug-compiler for a detailed report, and file the\n"
+     "source that reproduces it at the Mettle issue tracker.\n"},
     {"M0101", "Use after free",
      "A heap pointer is used after `free(p)`. The memory may already be\n"
      "reused; reads are garbage and writes corrupt other data.\n"
@@ -152,8 +152,8 @@ static const ErrorCodeDoc DOCS[] = {
      "allocation covers early returns), or hand ownership out.\n"},
     {"M0108", "Use after call-freed pointer",
      "A pointer is used after being passed to a function that frees it\n"
-     "(directly or transitively - ownership summaries are inferred over\n"
-     "the whole call graph).\n"
+     "directly or through further calls. Ownership summaries are inferred\n"
+     "over the whole call graph.\n"
      "\n"
      "Fix: treat the pointer as consumed by that call; don't touch it\n"
      "afterwards.\n"},
@@ -172,7 +172,7 @@ static const ErrorCodeDoc DOCS[] = {
     {"M0111", "Borrowed pointer invalidated by realloc",
      "A pointer into a heap buffer is used after the buffer was passed to\n"
      "realloc. realloc may move the allocation, leaving every old interior\n"
-     "pointer dangling - even when the call \"usually\" grows in place.\n"
+     "pointer dangling, even when the call usually grows in place.\n"
      "\n"
      "Fix: recompute interior pointers from the (new) base pointer after\n"
      "every realloc.\n"},
@@ -681,7 +681,7 @@ static const ErrorCodeDoc DOCS[] = {
      "make the entry point provide it because it really does.\n"},
     {"F0003", "A function value does not fit the effects its type declares",
      "A function is handed to a function type that declares `with ...` or\n"
-     "`requires ...`, and what the function actually performs or requires\n"
+     "`requires ...`, and what the function performs or requires\n"
      "does not fit. A type with a `with` clause is a closed promise: a value\n"
      "of it performs those effects and nothing else, so a call through it\n"
      "is as good as a direct call. A value with no such clause could be\n"
@@ -707,7 +707,7 @@ static const ErrorCodeDoc DOCS[] = {
      "An encoding is pairs of hex digits and operand slots, it starts with at\n"
      "least one fixed byte, and no two instructions share their fixed prefix,\n"
      "because that prefix is what a decoder matches on. `reads` and `writes`\n"
-     "may only name operands the encoding actually carries. A semantics\n"
+     "may only name operands the encoding carries. A semantics\n"
      "function takes the three operand slots and returns the next instruction\n"
      "index or -1.\n"},
     {"N0002", "A described machine has no program to run",
@@ -753,7 +753,7 @@ static const ErrorCodeDoc DOCS[] = {
      "    }\n"
      "\n"
      "`--report-deadlines` prints the path block by block with what each one\n"
-     "costs, which is where the work actually is.\n"
+     "costs.\n"
      "\n"
      "The model costs the IR as lowered, before the optimizer runs, so the\n"
      "number is an upper bound on the work the program asked for rather than\n"

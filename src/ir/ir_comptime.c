@@ -225,7 +225,7 @@ int ir_comptime_run_tests(IRProgram *program, ErrorReporter *reporter,
       }
       if (unmodelled) {
         printf("test %s ... %sskipped%s (calls C function '%s'; the "
-               "interpreter cannot - run it natively via a main() + "
+               "interpreter cannot; call it from main() and run it with "
                "--build)\n",
                display, dim, reset, unmodelled);
         totals.skipped++;
@@ -263,8 +263,8 @@ int ir_comptime_run_tests(IRProgram *program, ErrorReporter *reporter,
         printf("test %s ... %sFAILED%s (crashed: %s)\n", display, red, reset,
                detail);
       } else {
-        printf("test %s ... %sFAILED%s (crashed: runtime guard trap - null "
-               "dereference or out-of-bounds)\n",
+        printf("test %s ... %sFAILED%s (crashed: a runtime guard trapped on "
+               "a null dereference or an out of bounds access)\n",
                display, red, reset);
       }
       totals.failed++;
@@ -282,8 +282,8 @@ int ir_comptime_run_tests(IRProgram *program, ErrorReporter *reporter,
       totals.failed++;
       break;
     default:
-      printf("test %s ... %sskipped%s (uses '%s'; not interpretable - run it "
-             "natively via a main() + --build)\n",
+      printf("test %s ... %sskipped%s (uses '%s', which the interpreter "
+             "cannot run; call it from main() and run it with --build)\n",
              display, dim, reset, ir_interp_status_detail(machine));
       totals.skipped++;
       break;
@@ -654,8 +654,8 @@ int ir_comptime_trace(IRProgram *program, ErrorReporter *reporter,
       named++;
     }
     if (named > 0) {
-      printf(" -- each answered 0, so the values below may differ from a"
-             " real run\n\n");
+      printf("; each answered 0, so the values below may differ from a"
+             " native run\n\n");
     }
   }
   switch (status) {
@@ -663,10 +663,9 @@ int ir_comptime_trace(IRProgram *program, ErrorReporter *reporter,
     char value[48];
     ict_format_value(&result, value, sizeof(value));
     if (result.undefined || ir_interp_branched_on_undefined(machine)) {
-      printf("%sno answer%s: the result depends on something this run could"
-             " not know -- memory nothing had written, or a call with no"
-             " model above. It computed %s; a real run would compute"
-             " something else\n",
+      printf("%sno answer%s: the result depends on memory nothing had"
+             " written or on a call with no model above. This run computed"
+             " %s; a native run may compute another value\n",
              bold, reset, value);
       ir_interp_destroy(machine);
       return 0;

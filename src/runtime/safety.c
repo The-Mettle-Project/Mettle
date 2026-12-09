@@ -922,7 +922,7 @@ void mettle_safety_deadline_leave(void) {
                 "Fatal error: the path '");
   safety_append(g_deadline_message, capacity, &at,
                 frame->name ? frame->name : "?");
-  safety_append(g_deadline_message, capacity, &at, "' actually took cost ");
+  safety_append(g_deadline_message, capacity, &at, "' took cost ");
   safety_append_signed(g_deadline_message, capacity, &at, frame->spent);
   safety_append(g_deadline_message, capacity, &at,
                 ", more than the longest path the compiler proved (");

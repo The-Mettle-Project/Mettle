@@ -539,7 +539,7 @@ static int print_docs_command(const char *program_name, const char *topic) {
 }
 
 #define METTLE_HELP_TOPICS                                                     \
-  "syntax, build, runtime (alias: heap, gc), interop, stdlib, web, "           \
+  "syntax, build, runtime (alias: heap, gc), interop, stdlib, "                \
   "diagnostics (alias: errors), verify, test (alias: trace), pkg, riscv, "     \
   "bare-metal, uefi"
 
@@ -551,16 +551,15 @@ static int print_help_topic(const char *program_name, const char *argv0,
   }
 
   if (strcmp(topic, "all") == 0) {
-    printf("Mettle help topics\n\n");
-    print_help_topic(program_name, argv0, "build");
-    printf("\n");
-    print_help_topic(program_name, argv0, "runtime");
-    printf("\n");
-    print_help_topic(program_name, argv0, "interop");
-    printf("\n");
-    print_help_topic(program_name, argv0, "stdlib");
-    printf("\n");
-    print_help_topic(program_name, argv0, "web");
+    static const char *const topics[] = {
+        "build",   "runtime", "interop", "stdlib",     "diagnostics",
+        "verify",  "test",    "pkg",     "riscv",      "bare-metal",
+        "uefi",    "syntax"};
+    printf("Mettle help topics\n");
+    for (size_t i = 0; i < sizeof(topics) / sizeof(topics[0]); i++) {
+      printf("\n");
+      print_help_topic(program_name, argv0, topics[i]);
+    }
     return 0;
   }
 
@@ -583,7 +582,7 @@ static int print_help_topic(const char *program_name, const char *argv0,
     const char *format = "an ELF object and links it with Mettle's own ELF "
                          "linker, so no other tool is needed";
 #endif
-    printf("build - compile and link an executable\n\n");
+    printf("build: compile and link an executable\n\n");
     printf("  mettle check app.mettle\n"
            "      report errors and warnings and write nothing\n");
     printf("  mettle --build app.mettle -o %s\n"
@@ -608,34 +607,33 @@ static int print_help_topic(const char *program_name, const char *argv0,
 
   if (strcmp(topic, "runtime") == 0 || strcmp(topic, "heap") == 0 ||
       strcmp(topic, "gc") == 0) {
-    printf("runtime - Mettle's owned freestanding runtime\n\n");
-    printf("  No GC, C runtime, compiler runtime, async scheduler, or thread "
-           "pool.\n");
-    printf("  Startup, heap, files, text conversion, clocks, threads, sockets, "
+    printf("runtime: Mettle's own freestanding runtime\n\n");
+    printf("  There is no GC, C runtime, compiler runtime, async scheduler or "
+           "thread pool.\n");
+    printf("  Startup, heap, files, text conversion, clocks, threads, sockets "
            "and process calls\n");
-    printf("  use Mettle code and direct OS calls. Linked executables are "
-           "checked before success.\n\n");
-    printf("  Optional owned helper objects are linked only when referenced:\n");
-    printf("    crash_handler.o - symbolized backtraces; linked when an object "
-           "references mettle_crash_*\n");
-    printf("                      (compiled with -d, -s, -g, or with IR "
-           "null/bounds traps active).\n");
-    printf("    atomics.o       - Win32/__sync_* wrappers; linked when an "
-           "object references mettle_atomic_*\n");
-    printf("                      (any use of std/thread interlocked atomic "
-           "helpers).\n");
+    printf("  use Mettle code and direct OS calls.\n\n");
+    printf("  Two helper objects are linked only when an object refers to "
+           "them:\n");
+    printf("    crash_handler.o   symbolized backtraces, for mettle_crash_* "
+           "(builds with -d, -s, -g,\n");
+    printf("                      or with null and bounds traps on)\n");
+    printf("    atomics.o         Win32 and __sync_* wrappers, for "
+           "mettle_atomic_* (the interlocked\n");
+    printf("                      helpers in std/thread)\n");
     print_doc_reference(argv0, "runtime-model.md");
     return 0;
   }
 
   if (strcmp(topic, "test") == 0 || strcmp(topic, "tests") == 0 ||
       strcmp(topic, "trace") == 0) {
-    printf("test / trace - compile-time execution (no codegen, no linking)\n\n");
+    printf("test and trace: run code in the compiler, with no machine code "
+           "and no link\n\n");
     printf("  mettle test app.mettle [--filter=SUBSTR]\n");
     printf("      Run every @test function in the compiler's interpreter.\n");
-    printf("      assert(cond) / assert_eq(left, right) failures render as\n");
-    printf("      diagnostics with the actual values; unfreed allocations and\n");
-    printf("      null/out-of-bounds accesses fail or flag the test. @test\n");
+    printf("      A failed assert(cond) or assert_eq(left, right) prints as a\n");
+    printf("      diagnostic with both values; unfreed allocations and null\n");
+    printf("      or out of bounds accesses fail or flag the test. @test\n");
     printf("      functions are type-checked in every build but compiled out\n");
     printf("      of normal binaries.\n\n");
     printf("  mettle trace app.mettle sum_range 0 10\n");
@@ -653,14 +651,14 @@ static int print_help_topic(const char *program_name, const char *argv0,
   }
 
   if (strcmp(topic, "verify") == 0 || strcmp(topic, "validation") == 0) {
-    printf("verify - per-pass translation validation (self-verifying optimizer)\n\n");
+    printf("verify: check each optimizer pass against its input\n\n");
     printf("  mettle --verify app.mettle\n\n");
-    printf("  After every optimization pass, each changed function's before/after IR\n");
-    printf("  is executed on generated inputs and compared: return value, buffer\n");
-    printf("  bytes, extern-call trace, globals. A diverging pass is reported with a\n");
-    printf("  concrete counterexample, quarantined for that function, and the build\n");
-    printf("  continues from the validated pre-pass IR - the binary is always built\n");
-    printf("  from IR that passed validation.\n\n");
+    printf("  After every optimization pass, the IR of each changed function runs\n");
+    printf("  before and after the pass on generated inputs, and the two runs are\n");
+    printf("  compared on return value, buffer bytes, extern call trace and globals.\n");
+    printf("  A pass that changes the result is reported with the input that shows\n");
+    printf("  it and dropped for that function, and the build goes on from the IR\n");
+    printf("  before that pass.\n\n");
     printf("  mettle --verify-stages app.mettle\n\n");
     printf("  Checks each optimizer stage instead of each pass: one SMT query per\n");
     printf("  function and stage, the execution check when the query is out of reach,\n");
@@ -668,9 +666,8 @@ static int print_help_topic(const char *program_name, const char *argv0,
     printf("  are kept in proofs.bin in the Mettle cache directory (METTLE_PROOF_CACHE\n");
     printf("  names another file, 0 keeps none), so an unchanged function costs nothing\n");
     printf("  on the next build. Builds run neither check unless asked.\n\n");
-    printf("  METTLE_VERIFY_BREAK=pass[:fn]  sabotage self-test (corrupts one\n");
-    printf("                                 constant after the named pass; --verify\n");
-    printf("                                 must catch and heal it)\n\n");
+    printf("  METTLE_VERIFY_BREAK=pass[:fn]  corrupt one constant after the named\n");
+    printf("                                 pass, to test that --verify catches it\n\n");
     printf("  Three modes record a claim without establishing it. Each warns when\n");
     printf("  set, and --verify refuses to run beside one.\n");
     printf("  METTLE_TRUST_REFINEMENTS=1     accept every declared-type conversion\n");
@@ -683,7 +680,7 @@ static int print_help_topic(const char *program_name, const char *argv0,
 
   if (strcmp(topic, "diagnostics") == 0 || strcmp(topic, "errors") == 0 ||
       strcmp(topic, "warnings") == 0) {
-    printf("diagnostics - compile errors, warnings, and tooling output\n\n");
+    printf("diagnostics: errors, warnings and the formats they print in\n\n");
     printf("  Every diagnostic carries a stable code (E0001..E0007, "
            "M0101..M0124, R0001..R0005,\n");
     printf("  P0001..P0004, V0001, and more: mettle explain list), a source "
@@ -691,20 +688,21 @@ static int print_help_topic(const char *program_name, const char *argv0,
     printf("  with the offending range underlined, and a help suggestion. The "
            "compiler recovers after\n");
     printf("  errors, so one compile reports every problem in the file.\n\n");
-    printf("  mettle explain <CODE>       extended docs for a code (try: "
-           "mettle explain E0004)\n");
+    printf("  mettle explain <CODE>       the long text for a code, such as "
+           "mettle explain E0004\n");
     printf("  mettle explain list         index of every code\n");
     printf("  mettle explain app.mettle   build it with --release and browse "
            "what the compiler did\n");
     printf("  --error-format=json         one JSON object per diagnostic on "
-           "stderr, for editors/CI\n");
+           "stderr, for editors and CI\n");
     printf("  --error-format=short        one line per diagnostic and one for "
            "its help\n");
-    printf("  NO_COLOR / CLICOLOR_FORCE   disable / force ANSI colors\n\n");
-    printf("  Warnings include unused variables (prefix a name with '_' to "
-           "opt out), unreachable code,\n");
-    printf("  and compile-time memory-safety findings (use-after-free, leaks, "
-           "double free, ...).\n\n");
+    printf("  NO_COLOR                    turn ANSI colors off\n");
+    printf("  CLICOLOR_FORCE              turn ANSI colors on\n\n");
+    printf("  Warnings cover unused variables (a name that starts with '_' is "
+           "exempt), unreachable\n");
+    printf("  code, and memory faults the compiler finds, such as use after "
+           "free, leaks and double free.\n\n");
     printf("  `explain` also covers the optimizer's decision codes, the ids "
            "--explain prints in\n");
     printf("  brackets after each verdict: mettle explain "
@@ -714,7 +712,7 @@ static int print_help_topic(const char *program_name, const char *argv0,
   }
 
   if (strcmp(topic, "interop") == 0 || strcmp(topic, "c") == 0) {
-    printf("interop - calling C and OS APIs\n\n");
+    printf("interop: calling C and OS APIs\n\n");
     printf("  Declare external C functions with extern fn.\n");
     printf("  Prefer std/win32 for common Windows OS APIs.\n");
     printf("  Use --link-arg for extra linker libraries in --build mode.\n");
@@ -728,18 +726,16 @@ static int print_help_topic(const char *program_name, const char *argv0,
   }
 
   if (strcmp(topic, "stdlib") == 0) {
-    printf("stdlib - standard library resolution\n\n");
-    printf("  std/... imports resolve against the bundled stdlib by "
-           "default.\n");
-    printf("  No project-local stdlib/ folder is required.\n");
-    printf("  Override with --stdlib <dir> only when you need a custom "
-           "root.\n");
+    printf("stdlib: where std/ imports come from\n\n");
+    printf("  An import of std/... resolves against the standard library that "
+           "ships with\n");
+    printf("  the compiler. --stdlib <dir> names another root.\n");
     print_doc_reference(argv0, "standard-library.md");
     return 0;
   }
 
   if (strcmp(topic, "riscv") == 0 || strcmp(topic, "risc-v") == 0) {
-    printf("riscv - RISC-V boards and RISC-V Linux\n\n");
+    printf("riscv: RISC-V boards and RISC-V Linux\n\n");
     printf("  A board image (riscv64-none, riscv32-none):\n");
     printf("    mettle --release app.mettle --target riscv32-none --board "
            "qemu-virt --emit-flat app.bin\n");
@@ -753,7 +749,7 @@ static int print_help_topic(const char *program_name, const char *argv0,
   }
 
   if (strcmp(topic, "bare-metal") == 0 || strcmp(topic, "baremetal") == 0) {
-    printf("bare-metal - programs with no operating system\n\n");
+    printf("bare-metal: programs with no operating system\n\n");
     printf("  The -none targets (x86_64, aarch64, i386, i8086, riscv64, "
            "riscv32): volatile\n");
     printf("  globals, @naked and @interrupt functions, asm blocks, flat "
@@ -765,7 +761,7 @@ static int print_help_topic(const char *program_name, const char *argv0,
   }
 
   if (strcmp(topic, "uefi") == 0 || strcmp(topic, "efi") == 0) {
-    printf("uefi - programs UEFI firmware starts\n\n");
+    printf("uefi: programs that UEFI firmware starts\n\n");
     printf("  A program with main or efi_main, for x86_64-uefi or "
            "aarch64-uefi:\n");
     printf("    mettle app.mettle --target x86_64-uefi --emit-efi "
@@ -778,14 +774,6 @@ static int print_help_topic(const char *program_name, const char *argv0,
            "handoff.\n");
     print_doc_reference(argv0, "uefi.md");
     print_doc_reference(argv0, "bare-metal.md");
-    return 0;
-  }
-
-  if (strcmp(topic, "web") == 0) {
-    printf("web - the demo web server example\n\n");
-    printf("  Build it with .\\web\\build.bat\n");
-    printf("  That delegates to mettle --build with --link-arg -lws2_32.\n");
-    print_doc_reference(argv0, "compilation.md");
     return 0;
   }
 
@@ -4211,7 +4199,7 @@ static int write_kernel_declarations(ASTNode *program, const char *path,
   fprintf(out,
           "// Generated by `mettle --emit-kernel-decls` from %s.\n"
           "// Import this from the host so `dispatch` checks every launch\n"
-          "// against the kernel as it was actually compiled. Do not edit:\n"
+          "// against the kernel as it was compiled. Do not edit:\n"
           "// re-emit it whenever the kernels change.\n\n",
           source_name ? source_name : "a GPU module");
 
@@ -12213,12 +12201,12 @@ void print_usage(const char *program_name) {
   printf("  --error-format=F    Diagnostic output format: human (default), short\n"
          "                      (one line per diagnostic and one for its help) or json\n"
          "                      (one JSON object per diagnostic on stderr, for tooling)\n");
-  printf("  --pgo               Zero-run profile-guided optimization: interpret main()\n"
-         "                      at compile time (deterministic, sandboxed) and feed the\n"
-         "                      measured call frequencies to the optimizer - a hot\n"
-         "                      callee bypasses the inliner's static size budget like an\n"
-         "                      explicit @inline. No instrumented build, no training\n"
-         "                      run. Implies -O. METTLE_PGO_HOT sets the threshold.\n");
+  printf("  --pgo               Run main() in the compiler's interpreter, sandboxed and\n"
+         "                      deterministic, and give the call counts it measured to\n"
+         "                      the optimizer. A hot callee skips the inliner's size\n"
+         "                      budget as if marked @inline. Needs no instrumented build\n"
+         "                      and no training run. Implies -O. METTLE_PGO_HOT sets the\n"
+         "                      threshold.\n");
   printf("  --pgo-gen           Instrument basic blocks for a measured profile.\n"
          "                      Run the program, then feed the sidecar back with\n"
          "                      --pgo-use. METTLE_PROFILE_OUT names the sidecar.\n");
@@ -12393,7 +12381,7 @@ void print_usage(const char *program_name) {
          "                      run that --record-trace wrote down\n");
   printf("  --report-deadlines  Print each `where cycles < N` deadline, what its longest\n"
          "                      path costs, and whether it was proven or measured\n");
-  printf("  --check-deadlines   Count what a path actually costs while the program runs and\n"
+  printf("  --check-deadlines   Count what a path costs while the program runs and\n"
          "                      trap when it passes the longest path the compiler proved\n");
   printf("  --check-effects     Trap at run time when an effect the compiler proved absent\n"
          "                      is performed, or one it proved provided is not (survives\n"
