@@ -43,7 +43,7 @@ int main(void) {
     uint64_t t0 = bench_time_us();
     int64_t bench_sum = 0;
     for (int p = 0; p < passes; p++) {
-        bench_sum += reverse_copy(src, dst, n);
+        bench_sum += reverse_copy(src, dst, n - p);
     }
     uint64_t elapsed_us = bench_time_us() - t0;
 

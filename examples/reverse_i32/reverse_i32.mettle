@@ -37,7 +37,7 @@ fn main() -> int32 {
   var bench_sum: int64 = 0;
   var p: int32 = 0;
   while (p < passes) {
-    bench_sum = bench_sum + reverse_copy(src, dst, n);
+    bench_sum = bench_sum + reverse_copy(src, dst, n - (int64)p);
     p = p + 1;
   }
   var elapsed_us: int64 = bench_time_us() - t0;

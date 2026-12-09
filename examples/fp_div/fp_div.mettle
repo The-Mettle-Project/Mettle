@@ -3,8 +3,8 @@ import "std/bench";
 
 const N = 20000000;
 
-fn div_chain() -> float64 {
-  var acc: float64 = 1000000.0;
+fn div_chain(seed: float64) -> float64 {
+  var acc: float64 = 1000000.0 + seed;
   var i: int32 = 1;
   while (i <= N) {
     var d: float64 = (float64)(i & 255) + 1.5;
@@ -22,7 +22,7 @@ fn main() -> int32 {
   var acc: float64 = 0.0;
   var p: int32 = 0;
   while (p < passes) {
-    acc = acc + div_chain();
+    acc = acc + div_chain((float64)p);
     p = p + 1;
   }
   var elapsed_us: int64 = bench_time_us() - t0;

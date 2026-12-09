@@ -51,6 +51,7 @@ int main(void) {
     uint64_t t0 = bench_time_us();
     double bench_sum = 0.0;
     for (int p = 0; p < passes; p++) {
+        vec[p & 511] += 1.0;
         matvec(mat, vec, out, dim);
         bench_sum += out[0] + out[dim - 1];
     }

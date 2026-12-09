@@ -18,12 +18,10 @@ int main(void) {
     const int passes = 5;
     printf("Recursive fib(34) x 5 passes\n");
 
-    volatile int arg = 34;
-
     uint64_t t0 = bench_time_us();
     int64_t acc = 0;
     for (int p = 0; p < passes; p++) {
-        acc += fib(arg);
+        acc += fib(34 - (p & 1));
     }
     uint64_t elapsed_us = bench_time_us() - t0;
 

@@ -48,6 +48,7 @@ fn main() -> int32 {
   var bench_sum: float64 = 0.0;
   var p: int32 = 0;
   while (p < passes) {
+    vec[p & 511] = vec[p & 511] + 1.0;
     matvec(mat, vec, out, dim);
     bench_sum = bench_sum + out[0] + out[dim - 1];
     p = p + 1;
