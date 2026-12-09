@@ -43,6 +43,7 @@ OTHER_PASSES = [
     "eliminate_single_use_float_symbol_copies", "sroa",
     "common_subexpression_elimination", "constant_and_branch_simplify",
     "eliminate_dead_temp_writes", "thread_jump_targets", "null_check_licm",
+    "null_check_repeat",
     "hoist_pure_calls", "induction_pointer", "prefix_sum_i32",
     "lower_bound_i32", "detect_shift_loops", "eliminate_congruent_ivs",
     "memcpy_inline", "eliminate_load_symbol_copy", "fuse_rotate_add",
