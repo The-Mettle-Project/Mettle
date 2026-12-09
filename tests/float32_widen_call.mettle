@@ -1,0 +1,23 @@
+fn widen(v: float64) -> float64 {
+    return v;
+}
+
+fn widen_sum(a: float64, b: float64) -> float64 {
+    return a + b;
+}
+
+fn lift(h: float32) -> float64 {
+    return h;
+}
+
+fn main() -> int32 {
+    var h: float32 = (float32)1.5;
+    var q: float32 = (float32)0.25;
+    var code: int32 = 0;
+    if (widen(h) != 1.5) { code = code + 1; }
+    if (widen_sum(h, q) != 1.75) { code = code + 2; }
+    var d: float64 = h;
+    if (d != 1.5) { code = code + 4; }
+    if (lift(q) != 0.25) { code = code + 8; }
+    return code;
+}

@@ -1544,6 +1544,20 @@ $cases = @(
     Pattern       = 'theorem `abs_is_nonnegative`: auto could not close the goal; .*fails at x = -2147483648'
   },
   @{
+    Name          = "err_theorem_float32_widen"
+    Path          = "tests/err_theorem_float32_widen.mettle"
+    ShouldSucceed = $false
+    Args          = @()
+    Pattern       = 'theorem `step_stays_small`: auto could not close the goal; it fails at x = '
+  },
+  @{
+    Name          = "err_theorem_smt_unexpanded"
+    Path          = "tests/err_theorem_smt_unexpanded.mettle"
+    ShouldSucceed = $false
+    Args          = @()
+    Pattern       = 'theorem `finite_cancels`: smt could not close the goal; smt does not expand `is_finite`, so the solver treated it as unknown and picked x = [^,]+, which the where clause rules out when it runs; use auto or unfold is_finite'
+  },
+  @{
     Name          = "err_theorem_nontermination"
     Path          = "tests/err_theorem_nontermination.mettle"
     ShouldSucceed = $false
@@ -10863,6 +10877,24 @@ foreach ($prog in $nativeHeapParityPrograms) {
     $failed++
     Write-CaseResult -Name $caseName -Passed $false -Reason $_.Exception.Message
   }
+}
+
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  foreach ($opt in @(@(), @("-O"))) {
+    $label = if ($opt.Count) { "O" } else { "O0" }
+    $exePath = Join-Path $tmpDir "float32_widen_call_$label.exe"
+    $buildOut = & $CompilerPath @opt --build "tests/float32_widen_call.mettle" -o $exePath 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "float32_widen_call $label build failed: $buildOut" }
+    & $exePath 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "float32_widen_call $label exited with $LASTEXITCODE" }
+  }
+  Write-CaseResult -Name "float32_widen_call" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "float32_widen_call" -Passed $false -Reason $_.Exception.Message
 }
 
 # Generics runtime: compile with --build and verify monomorphized return values.

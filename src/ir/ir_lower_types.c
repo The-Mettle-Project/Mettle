@@ -121,6 +121,53 @@ static int ir_convert_integer_to_float(IRLoweringContext *context,
   return 1;
 }
 
+static int ir_type_is_float_kind(const Type *type) {
+  return type->kind == TYPE_FLOAT32 || type->kind == TYPE_FLOAT64 ||
+         type->kind == TYPE_FLOAT16 || type->kind == TYPE_BFLOAT16;
+}
+
+static int ir_convert_float_width(IRLoweringContext *context,
+                                  IRFunction *function, Type *target_type,
+                                  Type *source, IROperand *value,
+                                  SourceLocation location) {
+  int bits = ir_type_float_bits(target_type);
+  int from = ir_type_float_bits(source);
+  if (bits == from) {
+    return 1;
+  }
+  if (value->kind == IR_OPERAND_FLOAT) {
+    double exact = value->float_value;
+    ir_operand_destroy(value);
+    *value = ir_operand_float_sized(bits == 32 ? (double)(float)exact : exact,
+                                    bits);
+    return 1;
+  }
+  if (value->kind != IR_OPERAND_TEMP && value->kind != IR_OPERAND_SYMBOL) {
+    return 1;
+  }
+  IROperand converted = ir_operand_none();
+  if (!ir_make_temp_operand(context, &converted)) {
+    return 0;
+  }
+  converted.float_bits = bits;
+  IRInstruction cast = {0};
+  cast.op = IR_OP_CAST;
+  cast.location = location;
+  cast.dest = converted;
+  cast.lhs = *value;
+  cast.text = (char *)ir_backend_type_name(target_type->name);
+  cast.value_type = mtlc_type_from_frontend(target_type);
+  cast.is_float = 1;
+  cast.float_bits = from;
+  if (!ir_emit(context, function, &cast)) {
+    ir_operand_destroy(&converted);
+    return 0;
+  }
+  ir_operand_destroy(value);
+  *value = converted;
+  return 1;
+}
+
 int ir_convert_to_target(IRLoweringContext *context, IRFunction *function,
                          Type *target_type, ASTNode *value_expression,
                          IROperand *value, SourceLocation location) {
@@ -141,6 +188,10 @@ int ir_convert_to_target(IRLoweringContext *context, IRFunction *function,
                : ir_infer_expression_type(context, value_expression);
   while (source && source->refined_base) {
     source = source->refined_base;
+  }
+  if (source && ir_type_is_float_kind(source)) {
+    return ir_convert_float_width(context, function, target_type, source,
+                                  value, location);
   }
   if (!source || !type_checker_is_integer_type(source) ||
       value->kind == IR_OPERAND_FLOAT) {

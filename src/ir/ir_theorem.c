@@ -11,6 +11,7 @@
 #define THM_MAX_VARS 16u
 #define THM_MAX_CANDIDATES 96u
 #define THM_SMT_LIMIT 200000u
+#define THM_MAX_UNEXPANDED 8u
 
 enum { DEF_UNBUILT, DEF_BUILDING, DEF_DEFINED, DEF_OPAQUE };
 
@@ -812,6 +813,11 @@ static int name_listed(const char *name, char **names, size_t count) {
   return 0;
 }
 
+static int term_id_order(const void *a, const void *b) {
+  SmtTerm x = *(const SmtTerm *)a, y = *(const SmtTerm *)b;
+  return (x > y) - (x < y);
+}
+
 static size_t goal_unfold(Prover *p, ThmGoal *g, char **names, size_t count,
                           int recursive) {
   SmtCtx *ctx = p->ctx;
@@ -819,6 +825,7 @@ static size_t goal_unfold(Prover *p, ThmGoal *g, char **names, size_t count,
   goal_apps(p, g, &apps, 0);
   SmtTerm *from = malloc((apps.count + 1) * sizeof(SmtTerm));
   SmtTerm *to = malloc((apps.count + 1) * sizeof(SmtTerm));
+  qsort(apps.items, apps.count, sizeof(SmtTerm), term_id_order);
   size_t n = 0;
   for (size_t i = 0; i < apps.count; i++) {
     char name[256];
@@ -839,6 +846,9 @@ static size_t goal_unfold(Prover *p, ThmGoal *g, char **names, size_t count,
     SmtTerm args[16];
     for (unsigned k = 0; k < na; k++) {
       args[k] = smt_term_arg(ctx, apps.items[i], k);
+      if (n) {
+        args[k] = smt_replace(ctx, args[k], (unsigned)n, from, to);
+      }
     }
     from[n] = apps.items[i];
     to[n] = smt_subst(ctx, is_trap ? d->trap : d->value, na, d->params, args);
@@ -1206,7 +1216,7 @@ static int witness_replay(Prover *p, const SourceLocation *site) {
       return -1;
     }
     if (result.i == 0) {
-      return 0;
+      return 2;
     }
   }
   IRInterpMachine *m = ir_interp_create(p->program);
@@ -1388,15 +1398,71 @@ static void note_attempt(Prover *p, const SmtAttempt *attempt) {
   memcpy(p->last_have, attempt->have, sizeof(p->last_have));
 }
 
-static void report_failed_goal(Prover *p, const char *tactic) {
+static size_t goal_unexpanded(Prover *p, const ThmGoal *g, char *quoted,
+                               char *plain, size_t cap) {
+  TermList apps = {NULL, 0, 0};
+  goal_apps(p, g, &apps, 0);
+  char seen[THM_MAX_UNEXPANDED][256];
+  size_t n = 0;
+  quoted[0] = 0;
+  plain[0] = 0;
+  for (size_t i = 0; i < apps.count && n < THM_MAX_UNEXPANDED; i++) {
+    char name[256];
+    int is_trap;
+    if (!app_def_name(p, apps.items[i], name, sizeof(name), &is_trap)) {
+      continue;
+    }
+    int dup = 0;
+    for (size_t k = 0; k < n; k++) {
+      dup |= strcmp(seen[k], name) == 0;
+    }
+    if (dup || def_get(p, name)->state != DEF_DEFINED) {
+      continue;
+    }
+    snprintf(seen[n++], sizeof(seen[0]), "%s", name);
+  }
+  free(apps.items);
+  for (size_t k = 0; k < n; k++) {
+    const char *join = k == 0 ? "" : k + 1 == n ? " and " : ", ";
+    size_t q = strlen(quoted), s = strlen(plain);
+    snprintf(quoted + q, cap - q, "%s`%s`", join, seen[k]);
+    snprintf(plain + s, cap - s, "%s%s", k ? ", " : "", seen[k]);
+  }
+  return n;
+}
+
+static void report_failed_goal(Prover *p, const char *tactic,
+                               const ThmGoal *solved) {
   if (p->last_result != SMT_SAT) {
     prover_error(p, "%s could not close the goal: %s", tactic, p->last_detail);
     return;
   }
   int verdict = witness_replay(p, NULL);
-  if (verdict == 1) {
+  char quoted[1024], plain[1024];
+  size_t unexpanded =
+      verdict != 1 && solved
+          ? goal_unexpanded(p, solved, quoted, plain, sizeof(quoted))
+          : 0;
+  if (unexpanded) {
+    prover_error(p,
+                 "%s could not close the goal; %s does not expand %s, so the "
+                 "solver treated %s as unknown and picked %s%s; use auto or "
+                 "unfold %s",
+                 tactic, tactic, quoted, unexpanded == 1 ? "it" : "them",
+                 p->last_detail,
+                 verdict == 2   ? ", which the where clause rules out when it runs"
+                 : verdict == 0 ? ", where the claim holds when it runs"
+                                : "",
+                 plain);
+  } else if (verdict == 1) {
     prover_error(p, "%s could not close the goal; it fails at %s", tactic,
                  p->last_detail);
+  } else if (verdict == 2) {
+    prover_error(p,
+                 "%s could not close the goal; the where clause rules out %s "
+                 "when it runs, so the proof needs a lemma or a definition "
+                 "the prover can unfold",
+                 tactic, p->last_detail);
   } else if (verdict == 0) {
     prover_error(p,
                  "%s could not close the goal; the claim holds at %s when it "
@@ -1438,7 +1504,7 @@ static int tactic_auto(Prover *p, char **names, size_t count, int quiet) {
   goal_free(&backup);
   note_attempt(p, &attempt);
   if (!quiet) {
-    report_failed_goal(p, "auto");
+    report_failed_goal(p, "auto", NULL);
   }
   return 0;
 }
@@ -1530,7 +1596,7 @@ static int run_tactic(Prover *p, char *line) {
       return 1;
     }
     note_attempt(p, &attempt);
-    report_failed_goal(p, "smt");
+    report_failed_goal(p, "smt", g);
     return 0;
   }
   if (strcmp(tactic, "auto") == 0) {

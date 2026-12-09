@@ -1,6 +1,24 @@
+import "std/math";
+
 fn root(x: float64) -> float64 {
     return __mtl_sqrt(x);
 }
+
+fn widen(v: float64) -> float64 {
+    return v;
+}
+
+fn step(x: float32, vx: float32) -> float32 {
+    return x + vx + 1.0;
+}
+
+theorem finite_float32_cancels(x: float32) where is_finite(x) == 1 {
+    x - x == 0.0
+} by auto;
+
+theorem widened_step_is_large(x: float32, vx: float32) where x >= 0.0 && x <= 1.0 && vx >= 0.0 && vx <= 1.0 {
+    widen(step(x, vx)) > 0.5
+} by auto;
 
 theorem half_is_divide(x: float64) {
     x * 0.5 == x / 2.0 || x != x

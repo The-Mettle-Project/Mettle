@@ -1,0 +1,7 @@
+import "std/math";
+
+theorem finite_cancels(x: float32) where is_finite(x) == 1 {
+    x - x == 0.0
+} by smt;
+
+fn main() -> int32 { return 0; }

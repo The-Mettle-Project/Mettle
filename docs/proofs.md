@@ -310,6 +310,14 @@ the message says what the run showed instead:
 error: theorem `reaches_one`: auto could not close the goal; the claim holds at n = 1 when it runs, so the proof needs a lemma, an induction or a definition the prover can unfold
 ```
 
+If the run shows the `where` clause false at those values, the message says
+the `where` clause rules them out. `smt` expands no calls, so when it fails on
+a goal that still calls a defined function, the message names each one:
+
+```text
+error: theorem `finite_cancels`: smt could not close the goal; smt does not expand `is_finite`, so the solver treated it as unknown and picked x = inf, which the where clause rules out when it runs; use auto or unfold is_finite
+```
+
 When the run cannot finish, for a pointer argument whose memory the run cannot
 rebuild or a loop past the step budget, the message says "it may fail at". A
 `prove` inside a function is replayed the same way, by running the function. A

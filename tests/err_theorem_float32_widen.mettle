@@ -1,0 +1,13 @@
+fn widen(v: float64) -> float64 {
+    return v;
+}
+
+fn step(x: float32, vx: float32) -> float32 {
+    return x + vx + 1.0;
+}
+
+theorem step_stays_small(x: float32, vx: float32) where x >= 0.0 && x <= 1.0 && vx >= 0.0 && vx <= 1.0 {
+    widen(step(x, vx)) < 0.5
+} by auto;
+
+fn main() -> int32 { return 0; }
