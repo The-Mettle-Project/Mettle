@@ -2124,7 +2124,7 @@ $cases = @(
   @{ Name = "err_global_init_address_arith"; Path = "tests/err_global_init_address_arith.mettle"; ShouldSucceed = $false
      Pattern = "a global's initializer must be known at compile time"
      OutputMustNotMatch = @("internal compiler error") },
-  @{ Name = "err_import_guard_bad_platform"; Path = "tests/err_import_guard_bad_platform.mettle"; ShouldSucceed = $false; Pattern = "Import guard must be 'windows', 'linux', 'macos', 'posix', 'x86_64' or 'aarch64'" },
+  @{ Name = "err_import_guard_bad_platform"; Path = "tests/err_import_guard_bad_platform.mettle"; ShouldSucceed = $false; Pattern = "Import guard must be 'windows', 'linux', 'macos', 'posix', 'x86_64', 'aarch64', 'riscv64' or 'riscv32'" },
   @{ Name = "block_comment"; Path = "tests/test_block_comment.mettle"; ShouldSucceed = $true },
   @{ Name = "compound_assign"; Path = "tests/test_compound_assign.mettle"; ShouldSucceed = $true },
   @{ Name = "compound_assign_for"; Path = "tests/test_compound_assign_for.mettle"; ShouldSucceed = $true },
@@ -18662,6 +18662,30 @@ try {
 catch {
   $failed++
   Write-CaseResult -Name "riscv_source" -Passed $false -Reason $_.Exception.Message
+}
+
+# The riscv64 and riscv32 import guards take the file of the target's width,
+# on Linux and on a board: tests/test_import_guard_riscv.mettle returns the
+# number of the file it took.
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $guardExe = Join-Path $tmpDir "import_guard_riscv64"
+  $out = & $CompilerPath --build tests/test_import_guard_riscv.mettle --target riscv64-linux `
+    -o $guardExe 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "riscv64-linux build failed: $out" }
+  $out = & $CompilerPath tests/test_import_guard_riscv.mettle --target riscv32-none `
+    --board qemu-virt --emit-flat (Join-Path $tmpDir "import_guard_riscv32.bin") 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "riscv32-none build failed: $out" }
+  if (Get-Command qemu-riscv64 -ErrorAction SilentlyContinue) {
+    & qemu-riscv64 $guardExe
+    if ($LASTEXITCODE -ne 3) { throw "riscv64-linux took file $LASTEXITCODE, not 3" }
+  }
+  Write-CaseResult -Name "import_guard_riscv" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "import_guard_riscv" -Passed $false -Reason $_.Exception.Message
 }
 
 # General reduction-unrolling vectorizer: correctness on non-benchmark

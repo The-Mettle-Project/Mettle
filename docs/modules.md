@@ -57,8 +57,9 @@ macOS. An import for another platform is dropped before the path is resolved,
 so that file need not exist on this machine. Guards work on all three import
 forms.
 
-Two more guards pick a CPU: `x86_64` and `aarch64`. They are for data that
-differs by architecture, such as Linux system call numbers:
+Four more guards pick a CPU: `x86_64`, `aarch64`, `riscv64` and `riscv32`.
+They are for data that differs by architecture, such as Linux system call
+numbers. The RISC-V guards also hold on a board:
 
 ```mettle
 import "std/linux_sys_x86_64" if x86_64;

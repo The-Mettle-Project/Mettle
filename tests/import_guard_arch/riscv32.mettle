@@ -1,0 +1,2 @@
+// Taken only on 32-bit RISC-V targets.
+export const GUARD_ARCH = 4;

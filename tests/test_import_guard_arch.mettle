@@ -1,9 +1,11 @@
-// The x86_64 and aarch64 import guards take exactly one of the two files:
-// both would be a duplicate GUARD_ARCH, neither an undefined one.
+// The architecture import guards take exactly one of the four files: two would
+// be a duplicate GUARD_ARCH, none an undefined one.
 import "import_guard_arch/x86_64" if x86_64;
 import "import_guard_arch/aarch64" if aarch64;
+import "import_guard_arch/riscv64" if riscv64;
+import "import_guard_arch/riscv32" if riscv32;
 
 fn main() -> int32 {
-  if (GUARD_ARCH == 1 || GUARD_ARCH == 2) { return 0; }
+  if (GUARD_ARCH >= 1 && GUARD_ARCH <= 4) { return 0; }
   return 1;
 }

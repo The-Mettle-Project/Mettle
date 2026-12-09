@@ -4285,6 +4285,11 @@ static int import_platform_matches(const char *guard,
   if (!guard) {
     return 1;
   }
+  /* A CPU guard holds on a board too, as the register width is known there. */
+  if (strcmp(guard, "riscv64") == 0 || strcmp(guard, "riscv32") == 0) {
+    int bits = options ? options->target_riscv_bits : 0;
+    return bits == (strcmp(guard, "riscv64") == 0 ? 64 : 32);
+  }
   if (options && options->target_riscv_bare) {
     return 0;
   }
