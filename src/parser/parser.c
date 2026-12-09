@@ -234,6 +234,9 @@ Parser *parser_create_with_error_reporter(Lexer *lexer,
   parser->loop_else_blocked = 0;
   parser->bare_value_arm = 0;
   parser->in_case_label = 0;
+  parser->failed_types = NULL;
+  parser->failed_type_cap = 0;
+  parser->failed_type_count = 0;
 
   if (parser->current_token.type == TOKEN_ERROR) {
     parser_report_lexer_token_error(parser, &parser->current_token);
@@ -256,6 +259,7 @@ void parser_destroy(Parser *parser) {
     }
     free(parser->extra_declarations);
     free(parser->active_labels);
+    free(parser->failed_types);
     free(parser->error_message);
     free(parser);
   }
@@ -4007,11 +4011,19 @@ ASTNode *parser_parse_errdefer_statement(Parser *parser) {
   return parser_parse_defer_or_errdefer(parser, TOKEN_ERRDEFER);
 }
 
+int parser_max_depth = 4096;
+
+void parser_set_stack_bytes(size_t bytes) {
+  size_t levels = bytes / PARSER_STACK_BYTES_PER_LEVEL;
+  parser_max_depth = levels > 4096u ? (int)levels : 4096;
+}
+
 void parser_report_expression_too_deep(Parser *parser) {
   char message[PARSER_ERROR_BUF_SIZE];
   snprintf(message, sizeof(message),
-           "Expression nests more than %d levels deep",
-           PARSER_MAX_EXPRESSION_DEPTH);
+           "Expression nests more than %d levels deep, the most the "
+           "compiler's stack holds",
+           parser_max_depth);
   parser_set_error_with_suggestion(
       parser, message,
       "split it into named parts: each `var` holding a sub-expression is one "
@@ -4021,7 +4033,7 @@ void parser_report_expression_too_deep(Parser *parser) {
 void parser_report_block_too_deep(Parser *parser) {
   char message[PARSER_ERROR_BUF_SIZE];
   snprintf(message, sizeof(message), "Blocks nest more than %d levels deep",
-           PARSER_MAX_EXPRESSION_DEPTH);
+           parser_max_depth);
   parser_set_error_with_suggestion(
       parser, message,
       "lift the inner blocks into functions of their own");
@@ -4030,7 +4042,7 @@ void parser_report_block_too_deep(Parser *parser) {
 static void parser_report_type_too_deep(Parser *parser) {
   char message[PARSER_ERROR_BUF_SIZE];
   snprintf(message, sizeof(message), "Type nests more than %d levels deep",
-           PARSER_MAX_EXPRESSION_DEPTH);
+           parser_max_depth);
   parser_set_error_with_suggestion(
       parser, message, "name the inner part with a `type` declaration");
 }
@@ -4039,7 +4051,7 @@ ASTNode *parser_parse_expression(Parser *parser) {
   if (!parser)
     return NULL;
 
-  if (parser->expression_depth >= PARSER_MAX_EXPRESSION_DEPTH) {
+  if (parser->expression_depth >= parser_max_depth) {
     parser_report_expression_too_deep(parser);
     return NULL;
   }
@@ -5086,18 +5098,75 @@ static char *parser_parse_type_layers(Parser *parser, int allow_array) {
   return allow_array ? parser_parse_array_suffix(parser, type_name) : type_name;
 }
 
+static size_t parser_failed_type_slot(const Parser *parser, size_t key) {
+  uint64_t h = (uint64_t)key * 0x9e3779b97f4a7c15ull;
+  return (size_t)(h >> 32) & (parser->failed_type_cap - 1u);
+}
+
+static int parser_type_failed_before(const Parser *parser, size_t key) {
+  if (!parser->failed_type_cap) {
+    return 0;
+  }
+  for (size_t at = parser_failed_type_slot(parser, key);
+       parser->failed_types[at]; at = (at + 1u) & (parser->failed_type_cap - 1u)) {
+    if (parser->failed_types[at] == key) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void parser_note_failed_type(Parser *parser, size_t key) {
+  if ((parser->failed_type_count + 1u) * 2u > parser->failed_type_cap) {
+    size_t old_cap = parser->failed_type_cap;
+    size_t *old = parser->failed_types;
+    parser->failed_type_cap = old_cap ? old_cap * 2u : 64u;
+    parser->failed_types = calloc(parser->failed_type_cap, sizeof(size_t));
+    if (!parser->failed_types) {
+      parser->failed_types = old;
+      parser->failed_type_cap = old_cap;
+      return;
+    }
+    for (size_t i = 0; i < old_cap; i++) {
+      if (old[i]) {
+        size_t at = parser_failed_type_slot(parser, old[i]);
+        while (parser->failed_types[at]) {
+          at = (at + 1u) & (parser->failed_type_cap - 1u);
+        }
+        parser->failed_types[at] = old[i];
+      }
+    }
+    free(old);
+  }
+  size_t at = parser_failed_type_slot(parser, key);
+  while (parser->failed_types[at] && parser->failed_types[at] != key) {
+    at = (at + 1u) & (parser->failed_type_cap - 1u);
+  }
+  parser->failed_type_count += parser->failed_types[at] == 0;
+  parser->failed_types[at] = key;
+}
+
 static char *parser_parse_type_annotation_ex(Parser *parser, int allow_array) {
   if (!parser)
     return NULL;
 
-  if (parser->type_depth >= PARSER_MAX_EXPRESSION_DEPTH) {
+  if (parser->type_depth >= parser_max_depth) {
     parser_report_type_too_deep(parser);
     return NULL;
   }
 
+  int speculating = parser->error_reporter == NULL;
+  size_t key = (parser->lexer->position * 2u + (allow_array ? 1u : 0u)) + 1u;
+  if (speculating && parser_type_failed_before(parser, key)) {
+    parser->has_error = 1;
+    return NULL;
+  }
   parser->type_depth++;
   char *type_name = parser_parse_type_layers(parser, allow_array);
   parser->type_depth--;
+  if (speculating && (!type_name || parser->has_error)) {
+    parser_note_failed_type(parser, key);
+  }
   return type_name;
 }
 
@@ -6418,7 +6487,7 @@ ASTNode *parser_parse_unary_expression(Parser *parser) {
 
   SourceLocation location = parser_current_location(parser);
 
-  if (parser->expression_depth >= PARSER_MAX_EXPRESSION_DEPTH) {
+  if (parser->expression_depth >= parser_max_depth) {
     parser_report_expression_too_deep(parser);
     return NULL;
   }
@@ -6998,7 +7067,7 @@ static ASTNode *parser_parse_binary_from(Parser *parser, ASTNode *left,
     if (precedence < min_precedence)
       break;
 
-    if (parser->expression_depth >= PARSER_MAX_EXPRESSION_DEPTH) {
+    if (parser->expression_depth >= parser_max_depth) {
       parser->expression_depth = enclosing_depth;
       ast_destroy_node(left);
       parser_report_expression_too_deep(parser);
@@ -11567,7 +11636,7 @@ ASTNode *parser_parse_block(Parser *parser) {
     return NULL;
   }
 
-  if (parser->brace_depth >= PARSER_MAX_EXPRESSION_DEPTH) {
+  if (parser->brace_depth >= parser_max_depth) {
     parser_report_block_too_deep(parser);
     return NULL;
   }

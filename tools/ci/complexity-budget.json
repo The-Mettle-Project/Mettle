@@ -172,7 +172,7 @@
     "src/linker/symbol_resolve.c::link_resolution_gc_sections": 58,
     "src/live_driver.c::mettle_live_main": 50,
     "src/main.c::compile_optimize_ir": 46,
-    "src/main.c::main": 124,
+    "src/main.c::compiler_main": 124,
     "src/main.c::parse_flag_checks": 41,
     "src/main.c::parse_flag_diagnostics": 42,
     "src/main.c::write_kernel_declarations": 50,

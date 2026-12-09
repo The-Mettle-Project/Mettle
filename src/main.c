@@ -3,6 +3,7 @@
 #endif
 #include "main.h"
 #include "common.h"
+#include "compiler/compiler_stack.h"
 #include "parser/ast_dump.h"
 #include "parser/ast_print.h"
 #include "codegen/binary/startup.h"
@@ -129,6 +130,7 @@ __declspec(dllimport) int __stdcall QueryPerformanceCounter(MettleQpcTicks *coun
 #define PROFILE_PHASE_MONOMORPHIZE METTLE_COMPILER_PHASE_MONOMORPHIZE
 #define PROFILE_PHASE_TYPE_CHECK METTLE_COMPILER_PHASE_TYPE_CHECK
 #define PROFILE_PHASE_IR_LOWERING METTLE_COMPILER_PHASE_IR_LOWERING
+#define PROFILE_PHASE_MEMORY_ANALYSIS METTLE_COMPILER_PHASE_MEMORY_ANALYSIS
 #define PROFILE_PHASE_IR_OPTIMIZATION METTLE_COMPILER_PHASE_IR_OPTIMIZATION
 #define PROFILE_PHASE_IR_DUMP METTLE_COMPILER_PHASE_IR_DUMP
 #define PROFILE_PHASE_CODEGEN METTLE_COMPILER_PHASE_CODEGEN
@@ -6046,8 +6048,16 @@ static void mettle_name_riscv_flat_sidecars(CompilerOptions *options,
   }
 }
 
+static int compiler_main(int argc, char *argv[]);
+
 int main(int argc, char *argv[]) {
+  return mettle_compiler_run_on_stack(compiler_main, argc, argv,
+                                      METTLE_COMPILER_STACK_BYTES);
+}
+
+static int compiler_main(int argc, char *argv[]) {
   CompilerOptions options = {0};
+  parser_set_stack_bytes(mettle_compiler_stack_bytes());
   g_compiler_argc = argc;
   g_compiler_argv = argv;
   mettle_compiler_crash_install(argc, argv);
@@ -7183,6 +7193,7 @@ static void compile_report_bounds(void *context,
 }
 
 static int g_compile_drop_proven_bounds = 0;
+static double g_memory_analysis_ms = 0.0;
 
 static int compile_check_bounds(TypeChecker *type_checker,
                                 IRProgram *program) {
@@ -7232,7 +7243,11 @@ static int compile_lower_to_ir(ASTNode *program, TypeChecker *type_checker,
     error_reporter_print_errors(type_checker->error_reporter);
     return 0;
   }
-  if (check_bounds && !compile_check_bounds(type_checker, *out_ir_program)) {
+  double analysis_started = compiler_profile_now_ms();
+  int bounds_ok =
+      !check_bounds || compile_check_bounds(type_checker, *out_ir_program);
+  g_memory_analysis_ms += compiler_profile_now_ms() - analysis_started;
+  if (!bounds_ok) {
     error_reporter_print_errors(type_checker->error_reporter);
     return 0;
   }
@@ -9820,6 +9835,7 @@ static int compile_stage_lower_ir(CompileContext *ctx) {
                              compile_riscv_safe_map(options));
   compiler_set_phase(PROFILE_PHASE_IR_LOWERING);
   ctx->phase_start = compiler_profile_begin(&ctx->profile);
+  g_memory_analysis_ms = 0.0;
   ir_ok = compile_lower_to_ir(ctx->program, ctx->type_checker,
                               ctx->symbol_table, emit_runtime_checks,
                               ctx->emit_safety_checks,
@@ -9828,6 +9844,11 @@ static int compile_stage_lower_ir(CompileContext *ctx) {
                               &ctx->ir_program, &ctx->ir_error_message);
   compiler_profile_add(&ctx->profile, PROFILE_PHASE_IR_LOWERING,
                        ctx->phase_start);
+  if (ctx->profile.enabled) {
+    ctx->profile.phases_ms[PROFILE_PHASE_IR_LOWERING] -= g_memory_analysis_ms;
+    ctx->profile.phases_ms[PROFILE_PHASE_MEMORY_ANALYSIS] +=
+        g_memory_analysis_ms;
+  }
   if (g_theorem_status >= 0) {
     return g_theorem_status;
   }

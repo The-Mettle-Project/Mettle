@@ -70,6 +70,8 @@ struct SmtCtx {
   uint32_t *mark;
   uint32_t mark_cap;
   uint32_t mark_stamp;
+  uint32_t *var_classes;
+  uint32_t var_class_cap;
   SmtTerm bool_true;
   SmtTerm bool_false;
   SmtSort sort_bool;

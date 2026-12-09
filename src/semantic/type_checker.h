@@ -98,6 +98,8 @@ typedef struct TypeChecker {
   Type **type_table;
   size_t type_table_count;
   size_t type_table_capacity;
+  uint32_t *type_slots;
+  size_t type_slot_capacity;
 
   ComptimeExpansionTable *expansions;
 

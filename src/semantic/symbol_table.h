@@ -138,6 +138,7 @@ typedef struct Type {
   char *generic_template_name;
 
   uint32_t type_table_index;
+  uint64_t canon_hash;
 
   char *qualified_name;
   struct Type *refined_base;

@@ -93,6 +93,8 @@ type_checker_create_with_error_reporter(SymbolTable *symbol_table,
   checker->type_table = NULL;
   checker->type_table_count = 0;
   checker->type_table_capacity = 0;
+  checker->type_slots = NULL;
+  checker->type_slot_capacity = 0;
   checker->expansions = NULL;
   checker->comptime_bindings = NULL;
   checker->comptime_binding_count = 0;
@@ -238,6 +240,7 @@ void type_checker_destroy(TypeChecker *checker) {
     type_destroy(checker->builtin_row);
     type_destroy(checker->builtin_sequence);
     free(checker->type_table);
+    free(checker->type_slots);
     free(checker->struct_placeholders);
     free(checker->struct_placeholder_decls);
     type_checker_lazy_enums_destroy(checker);

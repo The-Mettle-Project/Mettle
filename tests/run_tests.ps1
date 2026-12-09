@@ -12011,7 +12011,7 @@ try {
   }
 
   $blockSrc = Join-Path $deepDir "deep_blocks.mettle"
-  $nest = 60000
+  $nest = 70000
   [System.IO.File]::WriteAllText($blockSrc,
     "fn main() -> int32 {`n" + ("if (1) {`n" * $nest) + "  var z: int32 = 1;`n" +
     ("}`n" * $nest) + "  return 0;`n}`n")

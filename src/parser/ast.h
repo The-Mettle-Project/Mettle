@@ -76,7 +76,50 @@ typedef struct ASTNode {
   int conflict_free_mode;
   int check_only;
   const struct ComptimeExpansionOrigin *expansion_origin;
+  unsigned char flow_memo;
+  int flow_memo_type;
+  const void *flow_memo_data;
+  size_t flow_memo_children;
 } ASTNode;
+
+#define AST_FLOW_TERMINATES_KNOWN 1u
+#define AST_FLOW_TERMINATES 2u
+#define AST_FLOW_ENDS_KNOWN 4u
+#define AST_FLOW_ENDS 8u
+#define AST_FLOW_VALUE_SCOPE_KNOWN 16u
+#define AST_FLOW_VALUE_SCOPE 32u
+#define AST_FLOW_ASSIGNS_KNOWN 64u
+#define AST_FLOW_ASSIGNS 128u
+
+static inline int ast_has_child(const ASTNode *node, const ASTNode *part) {
+  for (size_t i = 0; part && i < node->child_count; i++) {
+    if (node->children[i] == part) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static inline unsigned ast_flow_memo(const ASTNode *node) {
+  return node->flow_memo_type == (int)node->type &&
+                 node->flow_memo_data == node->data &&
+                 node->flow_memo_children == node->child_count
+             ? node->flow_memo
+             : 0u;
+}
+
+static inline void ast_flow_remember(ASTNode *node, unsigned known,
+                                     unsigned value, int holds) {
+  if (node->flow_memo_type != (int)node->type ||
+      node->flow_memo_data != node->data ||
+      node->flow_memo_children != node->child_count) {
+    node->flow_memo = 0;
+    node->flow_memo_type = (int)node->type;
+    node->flow_memo_data = node->data;
+    node->flow_memo_children = node->child_count;
+  }
+  node->flow_memo |= (unsigned char)(known | (holds ? value : 0u));
+}
 
 typedef struct ComptimeExpansionOrigin {
   const char *binding_name;

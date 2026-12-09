@@ -145,6 +145,11 @@ BoundsSummary *bounds_summary_of(BoundsSummaries *all, const char *name) {
   return NULL;
 }
 
+static size_t map_slot(SmtTerm key, size_t cap) {
+  uint64_t h = (uint64_t)key * 0x9e3779b97f4a7c15ull;
+  return (size_t)(h >> 32) & (cap - 1u);
+}
+
 void bounds_map_put(BoundsTermMap *map, SmtTerm from, SmtTerm to) {
   if ((map->count + 1u) * 2u > map->cap) {
     size_t cap = map->cap ? map->cap * 2u : 32u;
@@ -152,7 +157,7 @@ void bounds_map_put(BoundsTermMap *map, SmtTerm from, SmtTerm to) {
     SmtTerm *values = calloc(cap, sizeof(SmtTerm));
     for (size_t i = 0; i < map->cap; i++) {
       if (map->from[i]) {
-        size_t at = map->from[i] & (cap - 1u);
+        size_t at = map_slot(map->from[i], cap);
         while (keys[at]) {
           at = (at + 1u) & (cap - 1u);
         }
@@ -166,7 +171,7 @@ void bounds_map_put(BoundsTermMap *map, SmtTerm from, SmtTerm to) {
     map->to = values;
     map->cap = cap;
   }
-  size_t at = from & (map->cap - 1u);
+  size_t at = map_slot(from, map->cap);
   while (map->from[at] && map->from[at] != from) {
     at = (at + 1u) & (map->cap - 1u);
   }
@@ -176,7 +181,7 @@ void bounds_map_put(BoundsTermMap *map, SmtTerm from, SmtTerm to) {
 }
 
 static SmtTerm map_get(const BoundsTermMap *map, SmtTerm from) {
-  size_t at = map->cap ? from & (map->cap - 1u) : 0;
+  size_t at = map->cap ? map_slot(from, map->cap) : 0;
   while (map->cap && map->from[at]) {
     if (map->from[at] == from) {
       return map->to[at];
@@ -187,7 +192,7 @@ static SmtTerm map_get(const BoundsTermMap *map, SmtTerm from) {
 }
 
 int bounds_map_has(const BoundsTermMap *map, SmtTerm from) {
-  size_t at = map->cap ? from & (map->cap - 1u) : 0;
+  size_t at = map->cap ? map_slot(from, map->cap) : 0;
   while (map->cap && map->from[at]) {
     if (map->from[at] == from) {
       return 1;
@@ -313,7 +318,22 @@ int bounds_var_is(const SmtCtx *ctx, SmtTerm t, const char *prefix) {
   return name && strncmp(name, prefix, strlen(prefix)) == 0;
 }
 
+static uint32_t bounds_prefix_class(const char *prefix) {
+  if (prefix && prefix[0] >= 'a' && prefix[0] <= 'z' && prefix[1] == ':' &&
+      prefix[2] == 0) {
+    return 1u << (prefix[0] - 'a');
+  }
+  return 0;
+}
+
 int bounds_vars_within(SmtCtx *ctx, SmtTerm t, const char *a, const char *b) {
+  uint32_t allowed = bounds_prefix_class(a) | bounds_prefix_class(b);
+  if (allowed && (!b || bounds_prefix_class(b))) {
+    uint32_t classes = smt_term_var_classes(ctx, t);
+    if (!(classes & SMT_VAR_CLASS_BINDER)) {
+      return (classes & ~allowed) == 0;
+    }
+  }
   SmtTerm *vars;
   unsigned n = bounds_free_vars(ctx, t, &vars);
   int within = 1;
@@ -1536,7 +1556,7 @@ static void write_finding(const Query *q, int certain, IRBoundsFinding *f) {
 }
 
 static void hold_call(Bounds *b, SourceLocation at, const IRBoundsFinding *f) {
-  b->held = realloc(b->held, (b->held_count + 1u) * sizeof(BoundsHeld));
+  b->held = bounds_room(b->held, b->held_count, sizeof(BoundsHeld));
   BoundsHeld *h = &b->held[b->held_count++];
   h->finding = *f;
   h->file = at.filename;
@@ -1547,7 +1567,7 @@ static void defer_action(const Query *q, int hold, const IRBoundsFinding *f,
                          SourceLocation at, const char *text, int bounds) {
   BoundsWork *w = q->work;
   BoundsAction *grown =
-      realloc(w->actions, (w->action_count + 1u) * sizeof(BoundsAction));
+      bounds_room(w->actions, w->action_count, sizeof(BoundsAction));
   if (!grown) {
     return;
   }
@@ -2058,7 +2078,7 @@ static void carry_site(Query *q, BoundsSummary *s, const BoundsSite *site) {
     }
     push(&passes, q->f->loops[id - 1u].pass);
   }
-  s->sites = realloc(s->sites, (s->site_count + 1u) * sizeof(*s->sites));
+  s->sites = bounds_room(s->sites, s->site_count, sizeof(*s->sites));
   BoundsSummarySite *out = &s->sites[s->site_count++];
   memset(out, 0, sizeof(*out));
   BoundsTermMap map = {0};

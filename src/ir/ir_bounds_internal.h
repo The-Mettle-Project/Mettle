@@ -3,9 +3,17 @@
 
 #include "../proof/smt.h"
 #include "ir_bounds.h"
+#include <stdlib.h>
 
 #define BOUNDS_MARKER_PREFIX "@@bounds:"
 #define BOUNDS_NO_OBJECT (-1)
+
+static inline void *bounds_room(void *items, size_t count, size_t size) {
+  if (count == 0 || (count >= 8u && (count & (count - 1u)) == 0)) {
+    return realloc(items, (count ? count * 2u : 8u) * size);
+  }
+  return items;
+}
 
 enum {
   BOUNDS_LOCAL,

@@ -1361,18 +1361,78 @@ void ir_mark_branch_conditions_uniform(IRFunction *function, size_t from) {
   }
 }
 
+static int ir_is_divergence_site(const IRInstruction *instruction) {
+  return instruction->op == IR_OP_CALL ||
+         instruction->op == IR_OP_CALL_INDIRECT ||
+         instruction->op == IR_OP_BARRIER;
+}
+
+typedef struct {
+  const IRFunction *function;
+  size_t scanned;
+  size_t *sites;
+  size_t count;
+  size_t cap;
+} IRDivergenceSites;
+
+static MTLC_THREAD_LOCAL IRDivergenceSites g_divergence_sites;
+
+static void ir_divergence_sites_extend(IRFunction *function, int stale) {
+  IRDivergenceSites *s = &g_divergence_sites;
+  if (stale || s->function != function ||
+      s->scanned > function->instruction_count) {
+    s->function = function;
+    s->scanned = 0;
+    s->count = 0;
+  }
+  for (; s->scanned < function->instruction_count; s->scanned++) {
+    if (!ir_is_divergence_site(&function->instructions[s->scanned])) {
+      continue;
+    }
+    if (s->count == s->cap) {
+      size_t cap = s->cap ? s->cap * 2u : 64u;
+      size_t *grown = realloc(s->sites, cap * sizeof(size_t));
+      if (!grown) {
+        return;
+      }
+      s->sites = grown;
+      s->cap = cap;
+    }
+    s->sites[s->count++] = s->scanned;
+  }
+}
+
+static size_t ir_first_site_from(const IRDivergenceSites *s, size_t from) {
+  size_t low = 0, high = s->count;
+  while (low < high) {
+    size_t mid = low + (high - low) / 2u;
+    if (s->sites[mid] < from) {
+      low = mid + 1u;
+    } else {
+      high = mid;
+    }
+  }
+  return low;
+}
+
 void ir_mark_calls_divergent(IRFunction *function, size_t from, int level) {
   if (!function) {
     return;
   }
-  for (size_t i = from; i < function->instruction_count; i++) {
-    IRInstruction *instruction = &function->instructions[i];
-    if (instruction->op == IR_OP_CALL ||
-        instruction->op == IR_OP_CALL_INDIRECT ||
-        instruction->op == IR_OP_BARRIER) {
-      if (instruction->divergent_call != IR_DIVERGENT_FULL) {
-        instruction->divergent_call = (unsigned char)level;
-      }
+  IRDivergenceSites *s = &g_divergence_sites;
+  ir_divergence_sites_extend(function, 0);
+  size_t first = ir_first_site_from(s, from);
+  for (size_t k = first; k < s->count; k++) {
+    if (!ir_is_divergence_site(&function->instructions[s->sites[k]])) {
+      ir_divergence_sites_extend(function, 1);
+      first = ir_first_site_from(s, from);
+      break;
+    }
+  }
+  for (size_t k = first; k < s->count; k++) {
+    IRInstruction *instruction = &function->instructions[s->sites[k]];
+    if (instruction->divergent_call != IR_DIVERGENT_FULL) {
+      instruction->divergent_call = (unsigned char)level;
     }
   }
 }

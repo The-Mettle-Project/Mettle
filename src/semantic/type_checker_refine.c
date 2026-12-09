@@ -4979,8 +4979,34 @@ static void join_drop_inner_names(const ASTNode *statement, Join *join) {
   join->count = kept;
 }
 
-static void join_names(TypeChecker *checker, const ASTNode *node, Join *join) {
+static int subtree_assigns(ASTNode *node) {
   if (!node) {
+    return 0;
+  }
+  if (node->type == AST_ASSIGNMENT) {
+    return 1;
+  }
+  unsigned memo = ast_flow_memo(node);
+  if (memo & AST_FLOW_ASSIGNS_KNOWN) {
+    return (memo & AST_FLOW_ASSIGNS) != 0;
+  }
+  int holds = 0;
+  if (node->type == AST_MATCH_STATEMENT && node->data) {
+    const MatchStatement *match = (const MatchStatement *)node->data;
+    for (size_t i = 0; i < match->arm_count && !holds; i++) {
+      holds = subtree_assigns(match->arms[i].body);
+    }
+  }
+  for (size_t i = 0; i < node->child_count && !holds; i++) {
+    holds = subtree_assigns(node->children[i]);
+  }
+  ast_flow_remember(node, AST_FLOW_ASSIGNS_KNOWN, AST_FLOW_ASSIGNS, holds);
+  return holds;
+}
+
+static void join_names(TypeChecker *checker, const ASTNode *node, Join *join) {
+  if (!node || join->count == JOIN_NAMES ||
+      !subtree_assigns((ASTNode *)node)) {
     return;
   }
   if (node->type == AST_ASSIGNMENT && node->data) {
@@ -5004,7 +5030,9 @@ static void join_names(TypeChecker *checker, const ASTNode *node, Join *join) {
   if (node->type == AST_MATCH_STATEMENT && node->data) {
     const MatchStatement *match = (const MatchStatement *)node->data;
     for (size_t i = 0; i < match->arm_count; i++) {
-      join_names(checker, match->arms[i].body, join);
+      if (!ast_has_child(node, match->arms[i].body)) {
+        join_names(checker, match->arms[i].body, join);
+      }
     }
   }
   for (size_t i = 0; i < node->child_count; i++) {

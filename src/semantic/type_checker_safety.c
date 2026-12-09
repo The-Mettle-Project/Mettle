@@ -2294,10 +2294,33 @@ void type_checker_warn_memcpy_buffer_bounds(TypeChecker *checker,
   }
 }
 
+int type_checker_ast_contains_value_scope(ASTNode *node) {
+  if (!node) {
+    return 0;
+  }
+  if (node->type == AST_VALUE_SCOPE) {
+    return 1;
+  }
+  unsigned memo = ast_flow_memo(node);
+  if (memo & AST_FLOW_VALUE_SCOPE_KNOWN) {
+    return (memo & AST_FLOW_VALUE_SCOPE) != 0;
+  }
+  int holds = 0;
+  for (size_t i = 0; i < node->child_count && !holds; i++) {
+    holds = type_checker_ast_contains_value_scope(node->children[i]);
+  }
+  ast_flow_remember(node, AST_FLOW_VALUE_SCOPE_KNOWN, AST_FLOW_VALUE_SCOPE,
+                    holds);
+  return holds;
+}
+
 int type_checker_ast_contains_node_type(ASTNode *node,
                                                ASTNodeType target_type) {
   if (!node) {
     return 0;
+  }
+  if (target_type == AST_VALUE_SCOPE) {
+    return type_checker_ast_contains_value_scope(node);
   }
   if (node->type == target_type) {
     return 1;
@@ -2344,11 +2367,23 @@ int type_checker_takes_null(const Type *type, ASTNode *value) {
   return 1;
 }
 
+static int statement_terminates(ASTNode *statement);
+
 int type_checker_statement_guarantees_termination(ASTNode *statement) {
   if (!statement) {
     return 0;
   }
+  unsigned memo = ast_flow_memo(statement);
+  if (memo & AST_FLOW_TERMINATES_KNOWN) {
+    return (memo & AST_FLOW_TERMINATES) != 0;
+  }
+  int holds = statement_terminates(statement);
+  ast_flow_remember(statement, AST_FLOW_TERMINATES_KNOWN, AST_FLOW_TERMINATES,
+                    holds);
+  return holds;
+}
 
+static int statement_terminates(ASTNode *statement) {
   switch (statement->type) {
   case AST_RETURN_STATEMENT:
   case AST_BREAK_STATEMENT:
@@ -2504,6 +2539,13 @@ static int type_checker_always_calls(const ASTNode *node, const char *name) {
 static int type_checker_calls_noreturn(TypeChecker *checker,
                                        const ASTNode *node);
 
+static int type_checker_may_leave(TypeChecker *checker, const ASTNode *node);
+
+static int may_leave_part(TypeChecker *checker, const ASTNode *node,
+                          const ASTNode *part) {
+  return !ast_has_child(node, part) && type_checker_may_leave(checker, part);
+}
+
 static int type_checker_may_leave(TypeChecker *checker, const ASTNode *node) {
   if (!node)
     return 0;
@@ -2533,27 +2575,27 @@ static int type_checker_may_leave(TypeChecker *checker, const ASTNode *node) {
   }
   if (node->type == AST_IF_STATEMENT && node->data) {
     const IfStatement *s = (const IfStatement *)node->data;
-    if (type_checker_may_leave(checker, s->condition) ||
-        type_checker_may_leave(checker, s->then_branch) ||
-        type_checker_may_leave(checker, s->else_branch)) {
+    if (may_leave_part(checker, node, s->condition) ||
+        may_leave_part(checker, node, s->then_branch) ||
+        may_leave_part(checker, node, s->else_branch)) {
       return 1;
     }
     for (size_t i = 0; i < s->else_if_count; i++) {
-      if (type_checker_may_leave(checker, s->else_ifs[i].condition) ||
-          type_checker_may_leave(checker, s->else_ifs[i].body)) {
+      if (may_leave_part(checker, node, s->else_ifs[i].condition) ||
+          may_leave_part(checker, node, s->else_ifs[i].body)) {
         return 1;
       }
     }
   } else if (node->type == AST_WHILE_STATEMENT && node->data) {
     const WhileStatement *s = (const WhileStatement *)node->data;
-    return type_checker_may_leave(checker, s->condition) ||
-           type_checker_may_leave(checker, s->body);
+    return may_leave_part(checker, node, s->condition) ||
+           may_leave_part(checker, node, s->body);
   } else if (node->type == AST_FOR_STATEMENT && node->data) {
     const ForStatement *s = (const ForStatement *)node->data;
-    return type_checker_may_leave(checker, s->initializer) ||
-           type_checker_may_leave(checker, s->condition) ||
-           type_checker_may_leave(checker, s->increment) ||
-           type_checker_may_leave(checker, s->body);
+    return may_leave_part(checker, node, s->initializer) ||
+           may_leave_part(checker, node, s->condition) ||
+           may_leave_part(checker, node, s->increment) ||
+           may_leave_part(checker, node, s->body);
   }
   return 0;
 }
@@ -2704,6 +2746,13 @@ static int type_checker_param_index(FunctionDeclaration *func,
   return -1;
 }
 
+static int type_checker_writes_name(const ASTNode *node, const char *name);
+
+static int writes_name_part(const ASTNode *node, const ASTNode *part,
+                            const char *name) {
+  return !ast_has_child(node, part) && type_checker_writes_name(part, name);
+}
+
 static int type_checker_writes_name(const ASTNode *node, const char *name) {
   if (!node)
     return 0;
@@ -2730,21 +2779,21 @@ static int type_checker_writes_name(const ASTNode *node, const char *name) {
   }
   if (node->type == AST_IF_STATEMENT && node->data) {
     const IfStatement *s = (const IfStatement *)node->data;
-    if (type_checker_writes_name(s->then_branch, name) ||
-        type_checker_writes_name(s->else_branch, name))
+    if (writes_name_part(node, s->then_branch, name) ||
+        writes_name_part(node, s->else_branch, name))
       return 1;
     for (size_t i = 0; i < s->else_if_count; i++) {
-      if (type_checker_writes_name(s->else_ifs[i].body, name))
+      if (writes_name_part(node, s->else_ifs[i].body, name))
         return 1;
     }
   } else if (node->type == AST_WHILE_STATEMENT && node->data) {
     const WhileStatement *s = (const WhileStatement *)node->data;
-    return type_checker_writes_name(s->body, name);
+    return writes_name_part(node, s->body, name);
   } else if (node->type == AST_FOR_STATEMENT && node->data) {
     const ForStatement *s = (const ForStatement *)node->data;
-    return type_checker_writes_name(s->initializer, name) ||
-           type_checker_writes_name(s->increment, name) ||
-           type_checker_writes_name(s->body, name);
+    return writes_name_part(node, s->initializer, name) ||
+           writes_name_part(node, s->increment, name) ||
+           writes_name_part(node, s->body, name);
   }
   return 0;
 }

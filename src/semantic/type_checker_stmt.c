@@ -1340,25 +1340,88 @@ static void type_checker_push_case_guard(TypeChecker *checker,
       high);
 }
 
+static int case_value_order(const void *a, const void *b) {
+  long long x = *(const long long *)a, y = *(const long long *)b;
+  return x < y ? -1 : x > y;
+}
+
+static int case_value_listed(const long long *sorted, size_t count,
+                             long long value) {
+  size_t low = 0, high = count;
+  while (low < high) {
+    size_t mid = low + (high - low) / 2u;
+    if (sorted[mid] < value) {
+      low = mid + 1u;
+    } else {
+      high = mid;
+    }
+  }
+  return low < count && sorted[low] == value;
+}
+
+typedef struct {
+  long long *values;
+  unsigned char *used;
+  size_t mask;
+} CaseValueSet;
+
+static size_t case_value_set_room(size_t count) {
+  size_t cap = 16;
+  while (cap < count * 2u + 2u) {
+    cap *= 2u;
+  }
+  return cap;
+}
+
+static long long *case_values_with_set(size_t count, CaseValueSet *set) {
+  size_t cap = case_value_set_room(count);
+  long long *values =
+      malloc(count * sizeof(long long) + cap * sizeof(long long) + cap);
+  if (!values) {
+    return NULL;
+  }
+  set->values = values + count;
+  set->used = (unsigned char *)(values + count + cap);
+  set->mask = cap - 1u;
+  memset(set->used, 0, cap);
+  return values;
+}
+
+static int case_value_set_add(CaseValueSet *set, long long value) {
+  uint64_t h = (uint64_t)value * 0x9e3779b97f4a7c15ull;
+  size_t at = (size_t)(h >> 32) & set->mask;
+  while (set->used[at]) {
+    if (set->values[at] == value) {
+      return 0;
+    }
+    at = (at + 1u) & set->mask;
+  }
+  set->used[at] = 1;
+  set->values[at] = value;
+  return 1;
+}
+
 static int type_checker_check_switch_exhaustive(
     TypeChecker *checker, ASTNode *statement, Type *switch_type,
     int seen_default, const long long *case_values,
     size_t case_value_count) {
   if (switch_type->kind == TYPE_ENUM && !seen_default) {
     Scope *global = checker->symbol_table->global_scope;
+    long long *sorted = malloc((case_value_count + 1u) * sizeof(long long));
+    if (!sorted) {
+      return 0;
+    }
+    memcpy(sorted, case_values, case_value_count * sizeof(long long));
+    qsort(sorted, case_value_count, sizeof(long long), case_value_order);
     for (size_t i = 0; i < global->symbol_count; i++) {
       Symbol *sym = global->symbols[i];
       if (!sym || sym->kind != SYMBOL_CONSTANT || sym->type != switch_type) {
         continue;
       }
-      int covered = 0;
-      for (size_t j = 0; j < case_value_count; j++) {
-        if (case_values[j] == sym->data.constant.value) {
-          covered = 1;
-          break;
-        }
-      }
+      int covered = case_value_listed(sorted, case_value_count,
+                                      sym->data.constant.value);
       if (!covered) {
+        free(sorted);
         type_checker_set_error_at_location(
             checker, statement->location,
             "Non-exhaustive switch on '%s': variant '%s' not covered; "
@@ -1367,6 +1430,7 @@ static int type_checker_check_switch_exhaustive(
         return 0;
       }
     }
+    free(sorted);
   }
 
   if (switch_type->kind == TYPE_BOOL && !seen_default) {
@@ -1426,9 +1490,11 @@ int type_checker_check_switch_statement(TypeChecker *checker,
   long long *case_values = NULL;
   size_t case_value_count = 0;
   int seen_default = 0;
+  CaseValueSet seen_values;
+  memset(&seen_values, 0, sizeof(seen_values));
 
   if (switch_stmt->case_count > 0) {
-    case_values = malloc(switch_stmt->case_count * sizeof(long long));
+    case_values = case_values_with_set(switch_stmt->case_count, &seen_values);
     if (!case_values) {
       type_checker_set_error_at_location(
           checker, statement->location,
@@ -1604,16 +1670,14 @@ int type_checker_check_switch_statement(TypeChecker *checker,
           return 0;
         }
       } else {
-        for (size_t j = 0; j < case_value_count; j++) {
-          if (case_values[j] == case_value) {
-            type_checker_set_error_at_location(
-                checker, case_clause->value->location,
-                "Duplicate case value '%lld' in switch", case_value);
-            checker->switch_depth--;
-            free(init_snapshot);
-            free(case_values);
-            return 0;
-          }
+        if (!case_value_set_add(&seen_values, case_value)) {
+          type_checker_set_error_at_location(
+              checker, case_clause->value->location,
+              "Duplicate case value '%lld' in switch", case_value);
+          checker->switch_depth--;
+          free(init_snapshot);
+          free(case_values);
+          return 0;
         }
         case_values[case_value_count++] = case_value;
       }
@@ -1679,13 +1743,31 @@ static int type_checker_check_defer_statement(TypeChecker *checker,
 static int type_checker_check_statement_body(TypeChecker *checker,
                                              ASTNode *statement);
 
+static int statement_never_falls_through(TypeChecker *checker,
+                                         ASTNode *statement);
+
 static int type_checker_never_falls_through(TypeChecker *checker,
                                             ASTNode *statement) {
   if (!statement) {
     return 0;
   }
-  if (type_checker_statement_guarantees_termination(statement) ||
-      type_checker_call_never_returns(checker, statement)) {
+  unsigned memo = ast_flow_memo(statement);
+  if (memo & AST_FLOW_ENDS_KNOWN) {
+    return (memo & AST_FLOW_ENDS) != 0;
+  }
+  int holds = statement_never_falls_through(checker, statement);
+  ast_flow_remember(statement, AST_FLOW_ENDS_KNOWN, AST_FLOW_ENDS, holds);
+  return holds;
+}
+
+static int statement_never_falls_through(TypeChecker *checker,
+                                         ASTNode *statement) {
+  if (statement->type != AST_PROGRAM &&
+      statement->type != AST_IF_STATEMENT &&
+      type_checker_statement_guarantees_termination(statement)) {
+    return 1;
+  }
+  if (type_checker_call_never_returns(checker, statement)) {
     return 1;
   }
   if (statement->type == AST_PROGRAM) {

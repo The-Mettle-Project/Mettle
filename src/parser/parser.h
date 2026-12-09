@@ -45,9 +45,15 @@ typedef struct {
   int loop_else_blocked;
   int bare_value_arm;
   int in_case_label;
+  size_t *failed_types;
+  size_t failed_type_cap;
+  size_t failed_type_count;
 } Parser;
 
-#define PARSER_MAX_EXPRESSION_DEPTH 4096
+#define PARSER_STACK_BYTES_PER_LEVEL 16384
+
+extern int parser_max_depth;
+void parser_set_stack_bytes(size_t bytes);
 
 Parser *parser_create(Lexer *lexer);
 Parser *parser_create_with_error_reporter(Lexer *lexer,

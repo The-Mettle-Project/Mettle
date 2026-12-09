@@ -1524,6 +1524,7 @@ static int type_checker_parse_view_layout(TypeChecker *checker, const char *name
     *laid_out = *base;
     laid_out->name = (char *)string_intern(name);
     laid_out->type_table_index = UINT32_MAX;
+    laid_out->canon_hash = 0;
     laid_out->view_layout = layout;
     laid_out->view_layout_param = parameter;
     if (type_checker_intern_type(checker, laid_out) == UINT32_MAX) {
@@ -2650,6 +2651,107 @@ Type *type_checker_default_integer_literal_type(TypeChecker *checker,
                                     : checker->builtin_int64;
 }
 
+static uint64_t type_mix(uint64_t h, uint64_t v) {
+  h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+  return h * 0xff51afd7ed558ccdull;
+}
+
+static uint64_t type_text_hash(const char *text) {
+  uint64_t h = 0xcbf29ce484222325ull;
+  while (text && *text) {
+    h = (h ^ (unsigned char)*text++) * 0x100000001b3ull;
+  }
+  return h;
+}
+
+static uint64_t type_structural_hash(const Type *type) {
+  if (!type) {
+    return 1;
+  }
+  if (type->canon_hash) {
+    return type->canon_hash;
+  }
+  if (type->refined_base) {
+    return type_mix(type_mix(0x5ef1, type_text_hash(type->name)),
+                    type_text_hash(type->qualified_name));
+  }
+  uint64_t h = type_mix(0x7e9e, (uint64_t)type->kind);
+  switch (type->kind) {
+  case TYPE_POINTER:
+    h = type_mix(h, type->device_space);
+    h = type_mix(h, type->cache_policy);
+    h = type_mix(h, type->declared_align);
+    return type_mix(h, type_structural_hash(type->base_type));
+  case TYPE_SLICE:
+    h = type_mix(h, type_view_rank(type));
+    h = type_mix(h, type->device_space);
+    h = type_mix(h, type->declared_align);
+    h = type_mix(h, (uint64_t)type->view_layout);
+    h = type_mix(h, type->view_layout_param);
+    for (int i = 0; i < 4; i++) {
+      h = type_mix(h, type->view_extents[i]);
+    }
+    return type_mix(h, type_structural_hash(type->base_type));
+  case TYPE_ARRAY:
+    h = type_mix(h, type->array_size);
+    return type_mix(h, type_structural_hash(type->base_type));
+  case TYPE_STRUCT:
+  case TYPE_ENUM:
+  case TYPE_TAGGED_ENUM:
+    return type_mix(h, type_text_hash(type->name));
+  case TYPE_FUNCTION_POINTER:
+    h = type_mix(h, type->fn_param_count);
+    h = type_mix(h, (uint64_t)type->fn_c_variadic);
+    h = type_mix(h, type_structural_hash(type->fn_return_type));
+    for (size_t i = 0; i < type->fn_param_count; i++) {
+      h = type_mix(h, type_structural_hash(type->fn_param_types[i]));
+    }
+    return h;
+  default:
+    return h;
+  }
+}
+
+static int type_canon_same(const Type *a, const Type *b) {
+  if (a->refined_base || b->refined_base || a->kind != b->kind ||
+      !a->base_type || a->base_type != b->base_type) {
+    return type_checker_types_equal(a, b);
+  }
+  if (a->kind == TYPE_POINTER) {
+    return a->device_space == b->device_space &&
+           a->cache_policy == b->cache_policy &&
+           a->declared_align == b->declared_align;
+  }
+  if (a->kind == TYPE_ARRAY) {
+    return a->array_size == b->array_size;
+  }
+  return type_checker_types_equal(a, b);
+}
+
+static int type_slot_grow(TypeChecker *checker) {
+  size_t next = checker->type_slot_capacity ? checker->type_slot_capacity * 2
+                                            : 64;
+  uint32_t *slots = calloc(next, sizeof(uint32_t));
+  if (!slots) {
+    return 0;
+  }
+  for (size_t i = 0; i < checker->type_table_count; i++) {
+    Type *t = checker->type_table[i];
+    if (!t) {
+      continue;
+    }
+    size_t at = (size_t)t->canon_hash & (next - 1);
+    while (slots[at]) {
+      at = (at + 1) & (next - 1);
+    }
+    slots[at] = (uint32_t)i + 1u;
+  }
+  free(checker->type_slots);
+  checker->type_slots = slots;
+  checker->type_slot_capacity = next;
+  return 1;
+}
+
 Type *type_checker_canon_type(TypeChecker *checker, Type *type) {
   if (!checker || !type) {
     return type;
@@ -2657,22 +2759,32 @@ Type *type_checker_canon_type(TypeChecker *checker, Type *type) {
   if (type->type_table_index != UINT32_MAX) {
     return type;
   }
-  for (size_t i = 0; i < checker->type_table_count; i++) {
-    Type *existing = checker->type_table[i];
-    if (!existing || existing == type ||
-        !type_checker_types_equal(existing, type)) {
+  uint64_t h = type_structural_hash(type);
+  h = h ? h : 1;
+  Type *found = NULL;
+  size_t found_index = SIZE_MAX;
+  size_t mask = checker->type_slot_capacity - 1;
+  for (size_t at = (size_t)h & mask; checker->type_slot_capacity &&
+                                     checker->type_slots[at];
+       at = (at + 1) & mask) {
+    size_t index = checker->type_slots[at] - 1u;
+    Type *existing = checker->type_table[index];
+    if (!existing || existing == type || existing->canon_hash != h ||
+        index >= found_index) {
       continue;
     }
-    if (existing->name && type->name &&
-        strcmp(existing->name, type->name) != 0) {
+    if (!type_canon_same(existing, type) || (existing->name && type->name &&
+                  strcmp(existing->name, type->name) != 0)) {
       continue;
     }
+    found = existing;
+    found_index = index;
+  }
+  if (found) {
     type_destroy(type);
-    return existing;
+    return found;
   }
-  if (type_checker_intern_type(checker, type) == UINT32_MAX) {
-    return type;
-  }
+  type_checker_intern_type(checker, type);
   return type;
 }
 
@@ -2697,9 +2809,25 @@ uint32_t type_checker_intern_type(TypeChecker *checker, Type *type) {
   if (checker->type_table_count > UINT32_MAX) {
     return UINT32_MAX;
   }
+  uint64_t h = type_structural_hash(type);
+  type->canon_hash = h ? h : 1;
   uint32_t index = (uint32_t)checker->type_table_count;
   checker->type_table[checker->type_table_count++] = type;
   type->type_table_index = index;
+  if (checker->type_table_count * 2 > checker->type_slot_capacity) {
+    if (!type_slot_grow(checker)) {
+      checker->type_table_count--;
+      type->type_table_index = UINT32_MAX;
+      return UINT32_MAX;
+    }
+    return index;
+  }
+  size_t mask = checker->type_slot_capacity - 1;
+  size_t at = (size_t)type->canon_hash & mask;
+  while (checker->type_slots[at]) {
+    at = (at + 1) & mask;
+  }
+  checker->type_slots[at] = index + 1u;
   return index;
 }
 

@@ -72,6 +72,10 @@ ASTNode *ast_create_node(ASTNodeType type, SourceLocation location) {
   node->conflict_free_mode = 0;
   node->check_only = 0;
   node->expansion_origin = NULL;
+  node->flow_memo = 0;
+  node->flow_memo_type = -1;
+  node->flow_memo_data = NULL;
+  node->flow_memo_children = 0;
 
   return node;
 }

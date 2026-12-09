@@ -538,29 +538,6 @@ static void mir_fold_one_shared_address(MirFunction *fn, const MirCfg *cfg,
   mir_make_nop(add);
 }
 
-static void mir_replace_reads(MirFunction *fn, MirVregId from, MirVregId to) {
-  for (size_t i = 0; i < fn->insn_count; i++) {
-    MirInst *in = &fn->insns[i];
-    MirOperand *ops[3] = {&in->a, &in->b, &in->dst};
-    if (in->op == MIR_NOP) {
-      continue;
-    }
-    for (int k = 0; k < 3; k++) {
-      MirOperand *op = ops[k];
-      if (op->kind == MIR_OPK_VREG && op->vreg == from && k != 2) {
-        op->vreg = to;
-      } else if (op->kind == MIR_OPK_MEM) {
-        if (op->mem.base == from) {
-          op->mem.base = to;
-        }
-        if (op->mem.index == from) {
-          op->mem.index = to;
-        }
-      }
-    }
-  }
-}
-
 static int mir_copy_follows_its_add(const MirFunction *fn, size_t copy_at,
                                     MirVregId t, MirVregId copy) {
   for (size_t back = 1; back <= 16 && back <= copy_at; back++) {
@@ -580,19 +557,33 @@ static int mir_copy_follows_its_add(const MirFunction *fn, size_t copy_at,
   return 0;
 }
 
+static MirVregId mir_forwarded(const MirVregId *forward, MirVregId v) {
+  return v >= 0 && forward[v] >= 0 ? forward[v] : v;
+}
+
 static void mir_forward_address_copies(MirFunction *fn, int *defs) {
+  MirVregId *forward = (MirVregId *)malloc(fn->vreg_count * sizeof(MirVregId));
+  int any = 0;
+  if (!forward) {
+    fn->has_error = 1;
+    return;
+  }
+  for (size_t v = 0; v < fn->vreg_count; v++) {
+    forward[v] = -1;
+  }
   for (size_t i = 0; i < fn->insn_count; i++) {
     MirInst *in = &fn->insns[i];
     if (in->op != MIR_MOV || in->is_float || in->width != 8 ||
-        in->dst.kind != MIR_OPK_VREG || in->a.kind != MIR_OPK_VREG ||
-        in->dst.vreg == in->a.vreg || defs[in->dst.vreg] != 1 ||
-        defs[in->a.vreg] != 1 || fn->vregs[in->dst.vreg].address_taken ||
-        fn->vregs[in->a.vreg].address_taken ||
-        fn->vregs[in->dst.vreg].rclass != MIR_RC_GP) {
+        in->dst.kind != MIR_OPK_VREG || in->a.kind != MIR_OPK_VREG) {
       continue;
     }
     MirVregId copy = in->dst.vreg;
-    MirVregId t = in->a.vreg;
+    MirVregId t = mir_forwarded(forward, in->a.vreg);
+    if (copy == t || defs[copy] != 1 || defs[t] != 1 ||
+        fn->vregs[copy].address_taken || fn->vregs[t].address_taken ||
+        fn->vregs[copy].rclass != MIR_RC_GP) {
+      continue;
+    }
     int is_param = 0;
     for (size_t p = 0; p < fn->param_count; p++) {
       is_param |= fn->params[p].vreg == copy ||
@@ -602,9 +593,27 @@ static void mir_forward_address_copies(MirFunction *fn, int *defs) {
       continue;
     }
     mir_make_nop(in);
-    mir_replace_reads(fn, copy, t);
+    forward[copy] = t;
     defs[copy] = 0;
+    any = 1;
   }
+  for (size_t i = 0; any && i < fn->insn_count; i++) {
+    MirInst *in = &fn->insns[i];
+    MirOperand *ops[3] = {&in->a, &in->b, &in->dst};
+    if (in->op == MIR_NOP) {
+      continue;
+    }
+    for (int k = 0; k < 3; k++) {
+      MirOperand *op = ops[k];
+      if (op->kind == MIR_OPK_VREG && k != 2) {
+        op->vreg = mir_forwarded(forward, op->vreg);
+      } else if (op->kind == MIR_OPK_MEM) {
+        op->mem.base = mir_forwarded(forward, op->mem.base);
+        op->mem.index = mir_forwarded(forward, op->mem.index);
+      }
+    }
+  }
+  free(forward);
 }
 
 void mir_fold_shared_address(MirFunction *fn) {
@@ -984,36 +993,50 @@ static int mir_test_flow_changed(MirTestState *states, int to, MirTestState out)
   return 1;
 }
 
-static int mir_test_flow_block(const MirCfg *cfg, const MirTestHeader *h,
-                               MirTestState *states, int b) {
-  const MirFunction *fn = cfg->fn;
-  int changed = 0;
-  if (states[b] == MIR_TEST_UNSEEN) {
-    return 0;
+static void mir_test_push(int *queue, size_t *count, unsigned char *queued,
+                          int b) {
+  if (!queued[b]) {
+    queued[b] = 1;
+    queue[(*count)++] = b;
   }
-  if (b == h->block) {
-    changed |= mir_test_flow_changed(states, h->fall_block, MIR_TEST_FALLS);
-    changed |= mir_test_flow_changed(states, h->taken_block, MIR_TEST_TAKEN);
-    return changed;
-  }
-  MirTestState out = mir_test_block_effect(fn, &cfg->blocks[b], h, states[b]);
-  for (int e = cfg->blocks[b].succ_head; e >= 0; e = cfg->edge_next[e]) {
-    changed |= mir_test_flow_changed(states, cfg->edge_to[e], out);
-  }
-  return changed;
 }
 
 static void mir_test_solve(const MirCfg *cfg, const MirTestHeader *h,
                            MirTestState *states) {
-  int changed = 1;
-  memset(states, 0, cfg->block_count * sizeof(MirTestState));
+  size_t n = cfg->block_count;
+  int *queue = (int *)malloc((n + 1u) * sizeof(int));
+  unsigned char *queued = (unsigned char *)calloc(n + 1u, 1);
+  size_t count = 0;
+  memset(states, 0, n * sizeof(MirTestState));
+  if (!queue || !queued) {
+    free(queue);
+    free(queued);
+    return;
+  }
   states[0] = MIR_TEST_ANY;
-  while (changed) {
-    changed = 0;
-    for (size_t k = 0; k < cfg->rpo_count; k++) {
-      changed |= mir_test_flow_block(cfg, h, states, cfg->rpo_order[k]);
+  mir_test_push(queue, &count, queued, 0);
+  while (count) {
+    int b = queue[--count];
+    queued[b] = 0;
+    if (b == h->block) {
+      if (mir_test_flow_changed(states, h->fall_block, MIR_TEST_FALLS)) {
+        mir_test_push(queue, &count, queued, h->fall_block);
+      }
+      if (mir_test_flow_changed(states, h->taken_block, MIR_TEST_TAKEN)) {
+        mir_test_push(queue, &count, queued, h->taken_block);
+      }
+      continue;
+    }
+    MirTestState out =
+        mir_test_block_effect(cfg->fn, &cfg->blocks[b], h, states[b]);
+    for (int e = cfg->blocks[b].succ_head; e >= 0; e = cfg->edge_next[e]) {
+      if (mir_test_flow_changed(states, cfg->edge_to[e], out)) {
+        mir_test_push(queue, &count, queued, cfg->edge_to[e]);
+      }
     }
   }
+  free(queue);
+  free(queued);
 }
 
 static size_t mir_test_shape(const MirFunction *fn, size_t label) {

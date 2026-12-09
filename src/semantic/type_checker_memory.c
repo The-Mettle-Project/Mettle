@@ -134,6 +134,10 @@ typedef struct {
   MemArmNull arm_null;
   SmtCtx *smt;
   SmtTerm path;
+  const ASTNode **name_memo_nodes;
+  size_t *name_memo_values;
+  size_t name_memo_cap;
+  size_t name_memo_count;
   MemLocal locals[MEM_MAX_LOCALS];
 } MemCtx;
 
@@ -266,20 +270,94 @@ static MemLocal *mem_find_local(MemCtx *ctx, const char *name) {
   return NULL;
 }
 
-static int mem_names_local(MemCtx *ctx, const ASTNode *node) {
-  if (!node) {
+static size_t mem_name_memo_slot(const MemCtx *ctx, const ASTNode *node) {
+  uint64_t h = (uint64_t)(uintptr_t)node * 0x9e3779b97f4a7c15ull;
+  return (size_t)(h >> 32) & (ctx->name_memo_cap - 1u);
+}
+
+static int mem_name_memo_get(const MemCtx *ctx, const ASTNode *node,
+                             int *out) {
+  if (!ctx->name_memo_cap) {
     return 0;
   }
-  if (node->type == AST_IDENTIFIER && node->data &&
-      mem_find_local(ctx, ((const Identifier *)node->data)->name)) {
-    return 1;
-  }
-  for (size_t i = 0; i < node->child_count; i++) {
-    if (mem_names_local(ctx, node->children[i])) {
+  for (size_t at = mem_name_memo_slot(ctx, node); ctx->name_memo_nodes[at];
+       at = (at + 1u) & (ctx->name_memo_cap - 1u)) {
+    if (ctx->name_memo_nodes[at] == node) {
+      size_t value = ctx->name_memo_values[at];
+      if ((value >> 1) != ctx->local_count) {
+        return 0;
+      }
+      *out = (int)(value & 1u);
       return 1;
     }
   }
   return 0;
+}
+
+static void mem_name_memo_put(MemCtx *ctx, const ASTNode *node, int holds) {
+  if ((ctx->name_memo_count + 1u) * 2u > ctx->name_memo_cap) {
+    size_t old_cap = ctx->name_memo_cap;
+    const ASTNode **old_nodes = ctx->name_memo_nodes;
+    size_t *old_values = ctx->name_memo_values;
+    size_t cap = old_cap ? old_cap * 2u : 256u;
+    const ASTNode **nodes = calloc(cap, sizeof(*nodes));
+    size_t *values = malloc(cap * sizeof(*values));
+    if (!nodes || !values) {
+      free(nodes);
+      free(values);
+      return;
+    }
+    ctx->name_memo_nodes = nodes;
+    ctx->name_memo_values = values;
+    ctx->name_memo_cap = cap;
+    for (size_t i = 0; i < old_cap; i++) {
+      if (old_nodes[i]) {
+        size_t at = mem_name_memo_slot(ctx, old_nodes[i]);
+        while (nodes[at]) {
+          at = (at + 1u) & (cap - 1u);
+        }
+        nodes[at] = old_nodes[i];
+        values[at] = old_values[i];
+      }
+    }
+    free(old_nodes);
+    free(old_values);
+  }
+  size_t at = mem_name_memo_slot(ctx, node);
+  while (ctx->name_memo_nodes[at] && ctx->name_memo_nodes[at] != node) {
+    at = (at + 1u) & (ctx->name_memo_cap - 1u);
+  }
+  ctx->name_memo_count += ctx->name_memo_nodes[at] == NULL;
+  ctx->name_memo_nodes[at] = node;
+  ctx->name_memo_values[at] = (ctx->local_count << 1) | (holds ? 1u : 0u);
+}
+
+static int mem_names_local(MemCtx *ctx, const ASTNode *node) {
+  if (!node) {
+    return 0;
+  }
+  if (node->type == AST_IDENTIFIER) {
+    return node->data &&
+           mem_find_local(ctx, ((const Identifier *)node->data)->name) != NULL;
+  }
+  int holds = 0;
+  if (mem_name_memo_get(ctx, node, &holds)) {
+    return holds;
+  }
+  for (size_t i = 0; i < node->child_count && !holds; i++) {
+    holds = mem_names_local(ctx, node->children[i]);
+  }
+  mem_name_memo_put(ctx, node, holds);
+  return holds;
+}
+
+static void mem_ctx_release(MemCtx *ctx) {
+  free(ctx->name_memo_nodes);
+  free(ctx->name_memo_values);
+  ctx->name_memo_nodes = NULL;
+  ctx->name_memo_values = NULL;
+  ctx->name_memo_cap = 0;
+  ctx->name_memo_count = 0;
 }
 
 static int mem_eval_constant(MemCtx *ctx, ASTNode *expression,
@@ -363,7 +441,8 @@ static int mem_ast_takes_address(MemCtx *ctx, const ASTNode *node,
         strcmp(((const Identifier *)root->data)->name, name) == 0) {
       return 1;
     }
-    if (mem_ast_takes_address(ctx, unary->operand, name)) {
+    if (mem_visit_part(ctx, node, unary->operand, mem_ast_takes_address,
+                       name)) {
       return 1;
     }
   }
@@ -3906,6 +3985,7 @@ int type_checker_check_function_memory(TypeChecker *checker,
   ctx.path = smt_true(ctx.smt);
   mem_walk_block(&ctx, fn->body);
   smt_ctx_free(ctx.smt);
+  mem_ctx_release(&ctx);
   return ctx.had_error ? 0 : 1;
 }
 
@@ -3926,6 +4006,7 @@ static int mem_collect_summary(TypeChecker *checker, ASTNode *decl,
   MemCtx ctx;
   mem_ctx_init(&ctx, checker, decl, fn, MEM_MODE_SUMMARY, table, summary);
   mem_walk_block(&ctx, fn->body);
+  mem_ctx_release(&ctx);
 
   int fresh = ctx.fn_returns_pointer && ctx.saw_value_return &&
               ctx.returns_all_fresh;
@@ -4299,6 +4380,7 @@ int type_checker_check_program_memory(TypeChecker *checker, ASTNode *program) {
     mem_ctx_init(&ctx, checker, decls[i], fn, MEM_MODE_INTERPROC, &table,
                  NULL);
     mem_walk_block(&ctx, fn->body);
+    mem_ctx_release(&ctx);
 
     if (strcmp(fn->name, "main") != 0) {
       for (size_t j = 0; j < ctx.local_count; j++) {

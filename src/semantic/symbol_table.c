@@ -449,6 +449,7 @@ Type *type_create(TypeKind kind, const char *name) {
   type->tagged_data_size = 0;
   type->generic_template_name = NULL;
   type->type_table_index = UINT32_MAX;
+  type->canon_hash = 0;
   type->qualified_name = NULL;
   type->refined_base = NULL;
   type->refinement = NULL;

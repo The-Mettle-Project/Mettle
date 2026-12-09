@@ -171,6 +171,10 @@ SmtTerm smt_replace(SmtCtx *ctx, SmtTerm t, unsigned n, const SmtTerm *from,
 SmtTerm smt_term_rebuild(SmtCtx *ctx, SmtTerm t, const SmtTerm *args);
 int smt_term_contains(SmtCtx *ctx, SmtTerm t, SmtTerm sub);
 int smt_term_has_quantifier(SmtCtx *ctx, SmtTerm t);
+#define SMT_VAR_CLASS_OTHER (1u << 26)
+#define SMT_VAR_CLASS_BINDER (1u << 27)
+#define SMT_VAR_CLASS_DONE (1u << 31)
+uint32_t smt_term_var_classes(SmtCtx *ctx, SmtTerm t);
 unsigned smt_term_free_vars(SmtCtx *ctx, SmtTerm t, SmtTerm *out,
                             unsigned capacity);
 

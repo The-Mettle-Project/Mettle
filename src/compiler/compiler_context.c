@@ -100,7 +100,8 @@ const char *mettle_compiler_phase_name(MettleCompilerPhase phase) {
       "read input",       "lexical validation", "init",
       "parse",            "prelude injection",  "imports",
       "monomorphize",     "type check",         "IR lowering",
-      "IR optimization",  "IR dump",            "codegen",
+      "memory analysis",  "IR optimization",    "IR dump",
+      "codegen",
       "write output",     "debug info",         "cleanup",
   };
 

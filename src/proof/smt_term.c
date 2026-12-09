@@ -320,6 +320,7 @@ void smt_ctx_free(SmtCtx *ctx) {
   free(ctx->funcs);
   free(ctx->func_domains);
   free(ctx->mark);
+  free(ctx->var_classes);
   free(ctx);
 }
 
@@ -1563,6 +1564,69 @@ unsigned smt_term_free_vars(SmtCtx *ctx, SmtTerm t, SmtTerm *out,
   fv.stamp = smt_mark_begin(ctx);
   smt_free_vars_rec(ctx, t, &fv);
   return fv.count;
+}
+
+static uint32_t smt_var_class_of_name(const char *name) {
+  if (name && name[0] >= 'a' && name[0] <= 'z' && name[1] == ':') {
+    return 1u << (name[0] - 'a');
+  }
+  return SMT_VAR_CLASS_OTHER;
+}
+
+uint32_t smt_term_var_classes(SmtCtx *ctx, SmtTerm t) {
+  if (ctx->var_class_cap < ctx->node_count) {
+    uint32_t old = ctx->var_class_cap;
+    ctx->var_classes = smt_grow(ctx->var_classes, sizeof(uint32_t),
+                                &ctx->var_class_cap, ctx->node_count + 1024u);
+    memset(ctx->var_classes + old, 0,
+           (ctx->var_class_cap - old) * sizeof(uint32_t));
+  }
+  if (ctx->var_classes[t] & SMT_VAR_CLASS_DONE) {
+    return ctx->var_classes[t] & ~SMT_VAR_CLASS_DONE;
+  }
+  SmtTerm *stack = malloc(64 * sizeof(SmtTerm));
+  size_t count = 0, cap = 64;
+  stack[count++] = t;
+  while (count) {
+    SmtTerm at = stack[count - 1];
+    if (ctx->var_classes[at] & SMT_VAR_CLASS_DONE) {
+      count--;
+      continue;
+    }
+    const SmtNode *n = &ctx->nodes[at];
+    if (n->kind == SMT_K_VAR) {
+      ctx->var_classes[at] =
+          smt_var_class_of_name(smt_term_name(ctx, at)) | SMT_VAR_CLASS_DONE;
+      count--;
+      continue;
+    }
+    int ready = 1;
+    for (unsigned i = 0; i < n->nargs; i++) {
+      SmtTerm arg = smt_arg(ctx, at, i);
+      if (!(ctx->var_classes[arg] & SMT_VAR_CLASS_DONE)) {
+        if (count == cap) {
+          cap *= 2;
+          stack = realloc(stack, cap * sizeof(SmtTerm));
+        }
+        stack[count++] = arg;
+        ready = 0;
+      }
+    }
+    if (!ready) {
+      continue;
+    }
+    uint32_t mask = 0;
+    for (unsigned i = 0; i < n->nargs; i++) {
+      mask |= ctx->var_classes[smt_arg(ctx, at, i)];
+    }
+    if (n->kind == SMT_K_FORALL || n->kind == SMT_K_EXISTS) {
+      mask |= SMT_VAR_CLASS_BINDER;
+    }
+    ctx->var_classes[at] = mask | SMT_VAR_CLASS_DONE;
+    count--;
+  }
+  free(stack);
+  return ctx->var_classes[t] & ~SMT_VAR_CLASS_DONE;
 }
 
 typedef struct {

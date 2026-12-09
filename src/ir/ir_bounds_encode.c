@@ -132,6 +132,17 @@ typedef struct {
 } Counters;
 
 typedef struct {
+  int ready;
+  unsigned char *written;
+  size_t written_count;
+  int changes;
+  int *targets;
+  size_t target_count;
+  Counters counters;
+  int region_changes;
+} LoopFacts;
+
+typedef struct {
   BoundsFunction *out;
   SmtCtx *ctx;
   const IRFunction *fn;
@@ -188,6 +199,10 @@ typedef struct {
   int replaying;
   size_t replay_end;
   int failed;
+  size_t *write_pcs;
+  size_t *write_start;
+  size_t indexed_vars;
+  LoopFacts *loop_facts;
 } Enc;
 
 static SmtTerm word(Enc *e, uint64_t v) { return smt_bv_u64(e->ctx, 64, v); }
@@ -361,8 +376,7 @@ static uint64_t aggregate_size(Enc *e, const char *type,
 
 static int add_object(Enc *e, int kind, SmtTerm size, const char *name) {
   BoundsFunction *f = e->out;
-  f->objects =
-      realloc(f->objects, (f->object_count + 1u) * sizeof(BoundsObject));
+  f->objects = bounds_room(f->objects, f->object_count, sizeof(BoundsObject));
   BoundsObject *o = &f->objects[f->object_count];
   memset(o, 0, sizeof(*o));
   o->kind = kind;
@@ -437,7 +451,7 @@ static void record_event(Enc *e, int uses, int object, SmtTerm reach) {
       return;
     }
   }
-  *list = realloc(*list, (*count + 1u) * sizeof(BoundsPathEvent));
+  *list = bounds_room(*list, *count, sizeof(BoundsPathEvent));
   BoundsPathEvent *ev = &(*list)[(*count)++];
   memset(ev, 0, sizeof(*ev));
   ev->path = path;
@@ -1542,7 +1556,74 @@ static void note_marker(Enc *e, const IRInstruction *insn) {
   site->marker = e->pc + 1u;
 }
 
+static int writer(const IRInstruction *insn) {
+  return insn->op != IR_OP_STORE && is_name(&insn->dest);
+}
+
+static void index_writes(Enc *e) {
+  size_t n = e->var_count;
+  e->write_start = calloc(n + 2u, sizeof(size_t));
+  size_t total = 0;
+  for (size_t pc = 0; pc < e->count; pc++) {
+    if (writer(&e->insns[pc])) {
+      size_t id = find_var(e, e->insns[pc].dest.name);
+      if (id < n) {
+        e->write_start[id + 2u]++;
+        total++;
+      }
+    }
+  }
+  for (size_t i = 2; i < n + 2u; i++) {
+    e->write_start[i] += e->write_start[i - 1u];
+  }
+  e->write_pcs = malloc((total + 1u) * sizeof(size_t));
+  for (size_t pc = 0; pc < e->count; pc++) {
+    if (writer(&e->insns[pc])) {
+      size_t id = find_var(e, e->insns[pc].dest.name);
+      if (id < n) {
+        e->write_pcs[e->write_start[id + 1u]++] = pc;
+      }
+    }
+  }
+  e->indexed_vars = n;
+}
+
+static int writes_of(Enc *e, const char *name, const size_t **first,
+                     const size_t **last) {
+  size_t id = find_var(e, name);
+  if (id >= e->indexed_vars) {
+    return 0;
+  }
+  *first = e->write_pcs + (id ? e->write_start[id] : 0);
+  *last = e->write_pcs + e->write_start[id + 1u];
+  return 1;
+}
+
+static const size_t *first_write_at(const size_t *first, const size_t *last,
+                                    size_t pc) {
+  while (first < last) {
+    const size_t *mid = first + (last - first) / 2;
+    if (*mid < pc) {
+      first = mid + 1;
+    } else {
+      last = mid;
+    }
+  }
+  return first;
+}
+
 static size_t temp_def(Enc *e, size_t lo, size_t hi, const char *name) {
+  const size_t *first, *last;
+  if (writes_of(e, name, &first, &last)) {
+    const size_t *at = first_write_at(first, last, hi);
+    while (at > first && at[-1] >= lo) {
+      at--;
+      if (e->insns[*at].dest.kind == IR_OPERAND_TEMP) {
+        return *at;
+      }
+    }
+    return (size_t)-1;
+  }
   for (size_t pc = hi; pc > lo; pc--) {
     const IRInstruction *insn = &e->insns[pc - 1u];
     if (insn->op != IR_OP_STORE && insn->dest.kind == IR_OPERAND_TEMP &&
@@ -1631,6 +1712,14 @@ static int runs_every_pass(Enc *e, size_t header, size_t end, size_t write) {
 
 static size_t writes_between(Enc *e, size_t lo, size_t hi, const char *name) {
   size_t count = 0;
+  const size_t *first, *last;
+  if (writes_of(e, name, &first, &last)) {
+    for (const size_t *at = first_write_at(first, last, lo);
+         at < last && *at <= hi; at++) {
+      count += e->insns[*at].op != IR_OP_NOP;
+    }
+    return count;
+  }
   for (size_t pc = lo; pc <= hi; pc++) {
     const IRInstruction *insn = &e->insns[pc];
     count += insn->op != IR_OP_STORE && insn->op != IR_OP_NOP &&
@@ -1664,8 +1753,33 @@ static void find_counters(Enc *e, size_t header, size_t end, Counters *out) {
     Counter *c = &out->items[out->count++];
     c->var = id;
     c->step = step;
-    c->entry = read_symbol(e, id, 1);
   }
+}
+
+static void regions_written(Enc *e, size_t lo, size_t hi,
+                            unsigned char *written, int *changes,
+                            int **targets, size_t *target_count);
+static int region_changes(Enc *e, size_t lo, size_t hi);
+
+static const LoopFacts *loop_facts_of(Enc *e, size_t header, size_t end) {
+  if (!e->loop_facts) {
+    e->loop_facts = calloc(e->count + 1u, sizeof(LoopFacts));
+  }
+  LoopFacts *facts = &e->loop_facts[header];
+  if (facts->ready && facts->written_count == e->var_count) {
+    return facts;
+  }
+  free(facts->written);
+  free(facts->targets);
+  memset(facts, 0, sizeof(*facts));
+  facts->written_count = e->var_count;
+  facts->written = malloc(e->var_count ? e->var_count : 1u);
+  regions_written(e, header, end, facts->written, &facts->changes,
+                  &facts->targets, &facts->target_count);
+  find_counters(e, header, end, &facts->counters);
+  facts->region_changes = region_changes(e, header, end);
+  facts->ready = 1;
+  return facts;
 }
 
 static const Counter *counter_of(const Counters *all, size_t id) {
@@ -2044,7 +2158,7 @@ static void havoc_status(Enc *e, size_t header, size_t end) {
     return;
   }
   SmtCtx *ctx = e->ctx;
-  int changes = region_changes(e, header, end);
+  int changes = loop_facts_of(e, header, end)->region_changes;
   for (size_t i = 0; changes && i < e->status.count; i++) {
     Status *s = &e->status.items[i];
     const BoundsObject *o = &e->out->objects[s->object];
@@ -2225,7 +2339,7 @@ static void note_latch(Enc *e, size_t target, SmtTerm reach) {
         at++;
       }
       if (at == here->latched_count) {
-        here->latched = realloc(here->latched, (at + 1u) * sizeof(Latched));
+        here->latched = bounds_room(here->latched, at, sizeof(Latched));
         here->latched[at].object = s->object;
         here->latched[at].reach = when;
         here->latched[at].at = s->freed_at;
@@ -2546,6 +2660,17 @@ static void every_pass_cells(Enc *e, size_t header, size_t end, SmtTerm pass,
 static int last_write(Enc *e, size_t header, size_t end, const char *name,
                       size_t *at) {
   int found = 0;
+  const size_t *first, *last;
+  if (writes_of(e, name, &first, &last)) {
+    for (const size_t *w = first_write_at(first, last, header);
+         w < last && *w <= end && *w < e->count; w++) {
+      if (e->insns[*w].op != IR_OP_NOP) {
+        *at = *w;
+        found = 1;
+      }
+    }
+    return found;
+  }
   for (size_t pc = header; pc <= end && pc < e->count; pc++) {
     const IRInstruction *insn = &e->insns[pc];
     if (insn->op != IR_OP_STORE && insn->op != IR_OP_NOP &&
@@ -2559,7 +2684,7 @@ static int last_write(Enc *e, size_t header, size_t end, const char *name,
 
 static void enter_loop(Enc *e, size_t header, size_t end) {
   BoundsFunction *f = e->out;
-  f->loops = realloc(f->loops, (f->loop_count + 1u) * sizeof(BoundsLoop));
+  f->loops = bounds_room(f->loops, f->loop_count, sizeof(BoundsLoop));
   size_t id = ++f->loop_count;
   memset(&f->loops[id - 1u], 0, sizeof(BoundsLoop));
   f->loops[id - 1u].entry_reach = e->reach;
@@ -2599,15 +2724,18 @@ static void enter_loop(Enc *e, size_t header, size_t end) {
     }
   }
 
-  unsigned char *written = malloc(e->var_count ? e->var_count : 1u);
-  int *targets = NULL;
-  LoopKill kill = {written, 0, NULL, 0};
-  regions_written(e, header, end, written, &kill.changes, &targets,
-                  &kill.target_count);
-  kill.targets = targets;
-  Counters counters;
-  memset(&counters, 0, sizeof(counters));
-  find_counters(e, header, end, &counters);
+  const LoopFacts *facts = loop_facts_of(e, header, end);
+  unsigned char *written = calloc(e->var_count ? e->var_count : 1u, 1);
+  memcpy(written, facts->written,
+         facts->written_count < e->var_count ? facts->written_count
+                                             : e->var_count);
+  int *targets = malloc((facts->target_count + 1u) * sizeof(int));
+  memcpy(targets, facts->targets, facts->target_count * sizeof(int));
+  LoopKill kill = {written, facts->changes, targets, facts->target_count};
+  Counters counters = facts->counters;
+  for (size_t i = 0; i < counters.count; i++) {
+    counters.items[i].entry = read_symbol(e, counters.items[i].var, 1);
+  }
   size_t entered = e->var_count;
   BoundsValue *entry = malloc((entered + 1u) * sizeof(BoundsValue));
   memcpy(entry, e->values, entered * sizeof(BoundsValue));
@@ -2777,7 +2905,7 @@ static void leave_loops(Enc *e, size_t pc) {
 
 static void loop_exit(Enc *e, size_t id, SmtTerm reach) {
   BoundsLoop *l = &e->out->loops[id - 1u];
-  l->exits = realloc(l->exits, (l->exit_count + 1u) * sizeof(SmtTerm));
+  l->exits = bounds_room(l->exits, l->exit_count, sizeof(SmtTerm));
   l->exits[l->exit_count++] = reach;
 }
 
@@ -4254,8 +4382,7 @@ static void record_keeps(Enc *e, const IRInstruction *insn) {
       f->keeps[k].reach = smt_or(e->ctx, f->keeps[k].reach, ev.reach);
       continue;
     }
-    f->keeps =
-        realloc(f->keeps, (f->keep_count + 1u) * sizeof(BoundsPathEvent));
+    f->keeps = bounds_room(f->keeps, f->keep_count, sizeof(BoundsPathEvent));
     f->keeps[f->keep_count++] = ev;
   }
 }
@@ -4271,8 +4398,7 @@ static void step_return(Enc *e, const IRInstruction *insn) {
                            : read_operand(e, &insn->lhs);
   check_returned_memory(e, result);
   check_return_leaks(e, result, insn);
-  f->returns =
-      realloc(f->returns, (f->return_count + 1u) * sizeof(BoundsReturn));
+  f->returns = bounds_room(f->returns, f->return_count, sizeof(BoundsReturn));
   BoundsReturn *r = &f->returns[f->return_count++];
   r->reach = e->reach;
   r->value = result;
@@ -4880,6 +5006,13 @@ static void free_enc(Enc *e) {
     }
   }
   free(e->edges);
+  free(e->write_pcs);
+  free(e->write_start);
+  for (size_t i = 0; e->loop_facts && i < e->count; i++) {
+    free(e->loop_facts[i].written);
+    free(e->loop_facts[i].targets);
+  }
+  free(e->loop_facts);
   free(e->cells.items);
   free(e->status.items);
   free(e->tested);
@@ -4937,6 +5070,7 @@ int bounds_encode(BoundsFunction *f) {
   }
   index_labels(&e);
   prepare_vars(&e);
+  index_writes(&e);
   e.values = calloc(e.var_cap + 1u, sizeof(BoundsValue));
   for (size_t i = 0; i < e.var_count; i++) {
     e.values[i].object = BOUNDS_NO_OBJECT;
