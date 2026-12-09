@@ -45,19 +45,37 @@ export fn mem_fill(p: cstring, value: int32, n: int64) -> cstring {
   return p;
 }
 
-export fn mem_copy(dst: cstring, src: cstring, n: int64) -> cstring {
+@inline export fn mem_copy(dst: cstring, src: cstring, n: int64) -> cstring {
   if (n <= (int64)0 || dst == src) { return dst; }
   var d: int64 = (int64)dst;
   var s: int64 = (int64)src;
-  var i: int64 = (int64)0;
-  var words: int64 = n & ~(int64)7;
-  while (i < words) {
-    *((int64*)(d + i)) = *((int64*)(s + i));
-    i = i + (int64)8;
+  if (n >= (int64)16) {
+    // the last 16 bytes are read before any store, so mem_move's forward overlap stays right
+    var e: int64 = *((int64*)(s + n - (int64)16));
+    var f: int64 = *((int64*)(s + n - (int64)8));
+    var i: int64 = (int64)0;
+    while (i + (int64)16 < n) {
+      var a: int64 = *((int64*)(s + i));
+      var b: int64 = *((int64*)(s + i + (int64)8));
+      *((int64*)(d + i)) = a;
+      *((int64*)(d + i + (int64)8)) = b;
+      i = i + (int64)16;
+    }
+    *((int64*)(d + n - (int64)16)) = e;
+    *((int64*)(d + n - (int64)8)) = f;
+    return dst;
   }
-  while (i < n) {
-    *((int8*)(d + i)) = *((int8*)(s + i));
-    i = i + (int64)1;
+  if (n >= (int64)8) {
+    var g: int64 = *((int64*)s);
+    var h: int64 = *((int64*)(s + n - (int64)8));
+    *((int64*)d) = g;
+    *((int64*)(d + n - (int64)8)) = h;
+    return dst;
+  }
+  var k: int64 = (int64)0;
+  while (k < n) {
+    *((int8*)(d + k)) = *((int8*)(s + k));
+    k = k + (int64)1;
   }
   return dst;
 }
