@@ -99,14 +99,25 @@ jobs:
           echo "setup=$setup" >> $env:GITHUB_OUTPUT
           Write-Host "Built $setup"
 
+      - name: Write checksums
+        shell: pwsh
+        run: |
+          foreach ($asset in @("${{ steps.stage.outputs.zip }}", "${{ steps.libmtlc.outputs.zip }}", "${{ steps.installer.outputs.setup }}")) {
+            $hash = (Get-FileHash -Algorithm SHA256 $asset).Hash.ToLowerInvariant()
+            [IO.File]::WriteAllText("$asset.sha256", "$hash  $asset`n")
+          }
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v6
         with:
           name: mettle-windows-x64
           path: |
             ${{ steps.stage.outputs.zip }}
+            ${{ steps.stage.outputs.zip }}.sha256
             ${{ steps.libmtlc.outputs.zip }}
+            ${{ steps.libmtlc.outputs.zip }}.sha256
             ${{ steps.installer.outputs.setup }}
+            ${{ steps.installer.outputs.setup }}.sha256
           retention-days: 30
 
       - name: Attach to GitHub Release
@@ -115,8 +126,11 @@ jobs:
         with:
           files: |
             ${{ steps.stage.outputs.zip }}
+            ${{ steps.stage.outputs.zip }}.sha256
             ${{ steps.libmtlc.outputs.zip }}
+            ${{ steps.libmtlc.outputs.zip }}.sha256
             ${{ steps.installer.outputs.setup }}
+            ${{ steps.installer.outputs.setup }}.sha256
           generate_release_notes: true
 
   package-linux:
@@ -182,13 +196,22 @@ jobs:
           echo "tar=$tar" >> "$GITHUB_OUTPUT"
           echo "Packaged $tar"
 
+      - name: Write checksums
+        shell: bash
+        run: |
+          for asset in "${{ steps.stage.outputs.tar }}" "${{ steps.libmtlc.outputs.tar }}"; do
+            sha256sum "$asset" > "$asset.sha256"
+          done
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v6
         with:
           name: ${{ steps.stage.outputs.tar }}
           path: |
             ${{ steps.stage.outputs.tar }}
+            ${{ steps.stage.outputs.tar }}.sha256
             ${{ steps.libmtlc.outputs.tar }}
+            ${{ steps.libmtlc.outputs.tar }}.sha256
           retention-days: 30
 
       - name: Attach to GitHub Release
@@ -197,7 +220,9 @@ jobs:
         with:
           files: |
             ${{ steps.stage.outputs.tar }}
+            ${{ steps.stage.outputs.tar }}.sha256
             ${{ steps.libmtlc.outputs.tar }}
+            ${{ steps.libmtlc.outputs.tar }}.sha256
           # Notes are generated once by the windows job; regenerating here would
           # append a duplicate auto-notes block to the release body.
           generate_release_notes: false

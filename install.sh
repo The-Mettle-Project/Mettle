@@ -1,10 +1,11 @@
 #!/bin/sh
 # Mettle installer.
 #
-#   curl -fsSL https://raw.githubusercontent.com/suidvandiewereld/Mettle/master/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/The-Mettle-Project/Mettle/master/install.sh | sh
 #
-# Downloads the latest Mettle release for this platform, installs it under
-# ~/.mettle, and adds the compiler to your PATH. No root required.
+# Downloads the latest Mettle release for this platform, checks it against the
+# release's SHA-256 file, installs it under ~/.mettle, and adds the compiler to
+# your PATH. No root required.
 #
 # Environment overrides:
 #   METTLE_VERSION      install a specific tag (e.g. v0.13.0) instead of latest
@@ -15,7 +16,7 @@
 
 set -eu
 
-REPO="suidvandiewereld/Mettle"
+REPO="The-Mettle-Project/Mettle"
 INSTALL_DIR="${METTLE_INSTALL_DIR:-$HOME/.mettle}"
 VERSION="${METTLE_VERSION:-}"
 NO_MODIFY_PATH="${METTLE_NO_MODIFY_PATH:-}"
@@ -71,7 +72,7 @@ arch="$(uname -m)"
 case "$os" in
   Linux) platform="linux" ;;
   Darwin)
-    die "macOS is not supported yet: Mettle's native backend emits ELF (Linux) and COFF (Windows), not Mach-O. Follow https://github.com/$REPO for macOS progress."
+    die "releases ship Linux and Windows builds only. On macOS, build from source: git clone https://github.com/$REPO && cd Mettle && make -j\"\$(sysctl -n hw.ncpu)\""
     ;;
   *) die "unsupported OS '$os'. Mettle ships Linux and Windows builds." ;;
 esac
@@ -124,6 +125,22 @@ if ! dl "$url" "$tmp/mettle.tar.gz"; then
   die "download failed. Does $VERSION ship a $target build? See https://github.com/$REPO/releases."
 fi
 [ -s "$tmp/mettle.tar.gz" ] || die "downloaded archive is empty."
+
+say "Verifying $bundle.tar.gz against its SHA-256 file"
+if ! dl "$url.sha256" "$tmp/mettle.tar.gz.sha256"; then
+  die "could not download $url.sha256, so the archive cannot be verified. Nothing was installed."
+fi
+expected="$(cut -d' ' -f1 < "$tmp/mettle.tar.gz.sha256")"
+if need sha256sum; then
+  actual="$(sha256sum "$tmp/mettle.tar.gz" | cut -d' ' -f1)"
+elif need shasum; then
+  actual="$(shasum -a 256 "$tmp/mettle.tar.gz" | cut -d' ' -f1)"
+else
+  die "need sha256sum or shasum to verify the download."
+fi
+[ -n "$expected" ] && [ "$expected" = "$actual" ] || \
+  die "checksum mismatch: the release lists $expected and the download hashes to $actual. Nothing was installed."
+ok "Checksum matches"
 
 say "Unpacking..."
 tar -xzf "$tmp/mettle.tar.gz" -C "$tmp" || die "failed to unpack the archive."

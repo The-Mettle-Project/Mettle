@@ -3,14 +3,15 @@
   Mettle installer for Windows.
 
 .DESCRIPTION
-  Downloads the latest Mettle release, installs it under %LOCALAPPDATA%\Mettle,
-  and adds the compiler to your user PATH. No administrator rights required.
+  Downloads the latest Mettle release, checks it against the release's SHA-256
+  file, installs it under %LOCALAPPDATA%\Mettle, and adds the compiler to your
+  user PATH. No administrator rights required.
 
   One-liner:
-    irm https://raw.githubusercontent.com/suidvandiewereld/Mettle/master/install.ps1 | iex
+    irm https://raw.githubusercontent.com/The-Mettle-Project/Mettle/master/install.ps1 | iex
 
   Pin a version or change the location:
-    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/suidvandiewereld/Mettle/master/install.ps1))) -Version v0.13.0
+    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/The-Mettle-Project/Mettle/master/install.ps1))) -Version v0.13.0
 
 .PARAMETER Version
   Release tag to install (default: latest).
@@ -30,7 +31,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Repo = 'suidvandiewereld/Mettle'
+$Repo = 'The-Mettle-Project/Mettle'
 
 function Say  { param($m) Write-Host $m -ForegroundColor Blue }
 function Ok   { param($m) Write-Host "[ok] $m" -ForegroundColor Green }
@@ -87,6 +88,20 @@ try {
   if (-not (Test-Path $zip) -or (Get-Item $zip).Length -eq 0) {
     Die "downloaded archive is empty."
   }
+
+  Say "Verifying $bundle.zip against its SHA-256 file"
+  $sums = Join-Path $tmp 'mettle.zip.sha256'
+  try {
+    Invoke-WebRequest -Uri "$url.sha256" -OutFile $sums -UseBasicParsing -Headers @{ 'User-Agent' = 'mettle-installer' }
+  } catch {
+    Die "could not download $url.sha256, so the archive cannot be verified. Nothing was installed."
+  }
+  $expected = ((Get-Content -Raw $sums).Trim() -split '\s+')[0].ToLowerInvariant()
+  $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+  if (-not $expected -or $expected -ne $actual) {
+    Die "checksum mismatch: the release lists $expected and the download hashes to $actual. Nothing was installed."
+  }
+  Say 'Checksum matches'
 
   Say 'Unpacking...'
   $unzip = Join-Path $tmp 'unzipped'
