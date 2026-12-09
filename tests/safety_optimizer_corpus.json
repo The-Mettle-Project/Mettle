@@ -1081,14 +1081,14 @@
     },
     {
       "source": "examples/dot_product/dot_product.mettle",
-      "sha256": "63ef7587881b5376c35fa85327a8a4d29a97832af441dc6c20bfdf8e07e59f0a",
+      "sha256": "7d5277b0d2431f72f79e489551e0dc3b32b82be37abd1e3c9ada16c363b7485f",
       "baseline": {
-        "accesses": 34,
+        "accesses": 6,
         "proved": 0,
         "hoisted": 6,
-        "spanned": 26,
+        "spanned": 0,
         "extentTests": 0,
-        "regionCalls": 2
+        "regionCalls": 0
       },
       "runs": [
         {
@@ -1138,14 +1138,14 @@
     },
     {
       "source": "examples/crc32/crc32.mettle",
-      "sha256": "867993f4e9bfebff4a9a28c0f01420a493a73edb497e16c79ac7c10711c53938",
+      "sha256": "193352cf06e144e04477e5bfd1d0d274bffa9c0e81bac7834c6448df960f0951",
       "baseline": {
-        "accesses": 31,
+        "accesses": 3,
         "proved": 0,
         "hoisted": 3,
-        "spanned": 26,
+        "spanned": 0,
         "extentTests": 0,
-        "regionCalls": 2
+        "regionCalls": 0
       },
       "runs": [
         {
@@ -1157,14 +1157,14 @@
     },
     {
       "source": "examples/binary_search/binary_search.mettle",
-      "sha256": "de32ebd384bd5c70f303604599b0596a2a686b4874e1124b8b74f1f57343b4a7",
+      "sha256": "8f4a8b0f270da0d7624204d14de1d5945d51fbf861dfce7ecf59f5c605694d48",
       "baseline": {
-        "accesses": 33,
+        "accesses": 5,
         "proved": 0,
-        "hoisted": 3,
-        "spanned": 27,
+        "hoisted": 1,
+        "spanned": 3,
         "extentTests": 0,
-        "regionCalls": 3
+        "regionCalls": 1
       },
       "runs": [
         {
