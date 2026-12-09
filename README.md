@@ -33,7 +33,7 @@ checksum (loop @ line 3): vectorized -> vpsadbw, 32-wide byte sum (AVX2)
 
 ## Speed
 
-Over 16 whole programs Mettle runs in 1.04× the time of `clang -O3`, with the same answers on all 16. Run them with `tools/benchmark/suite3_exhibit.ps1`, or read the [benchmarks](docs/benchmarks/README.md).
+Over 16 whole programs Mettle takes 1.04 times as long as `clang -O3` and 1.09 times as long as `clang -O3 -march=native`, geometric mean, and prints the same answers as `-O3` on all 16. It is faster on three, `bytecode_vm` at 0.44, `sudoku_solve` at 0.73 and `regex_match` at 0.98, and slower on the other thirteen by up to 1.27. Run them with `tools/benchmark/suite3_exhibit.ps1`, or read the [benchmarks](docs/benchmarks/README.md).
 
 [Potentia](https://systm.co.za/), an LLM engine written in Mettle, reaches the first token 1.7 to 2.4 times sooner than llama.cpp on the same card.
 
