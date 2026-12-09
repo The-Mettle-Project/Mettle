@@ -188,20 +188,15 @@ See [Borrow checker](borrow-checker.md).
 
 ## Null and bounds checks
 
-Constant null dereferences are diagnosed while compiling. Run-time null checks
-are emitted for dynamic dereferences in normal builds and dropped under
-`--release`.
+A release build checks a pointer for null where the access lies past the first
+4096 bytes at a known offset, and leaves a nearer access to the hardware fault
+on the empty first page. An index the compiler does not know through a null
+pointer is unchecked in release: checking it slowed the 67 benchmarks by 28%
+geomean, and the rule above costs 0.3%. Debug builds and `--safe` check it.
 
-Fixed-size array indexing is checked at compile time for constant indices and
-guarded at run time in normal builds, and those guards are dropped under
-`--release`. Use [`--safe`](memory-safety.md) to keep them, including under
-`--release`.
-
-Pointer indexing is never bounds-checked, because the compiler does not know
-the pointee's extent. A slice does carry one, so `T[]` indexing is checked
-against the length the value holds, under the same rule: guarded in normal
-builds, dropped under `--release`, kept under `--safe`. Pointers arriving from
-C or from inline assembly can be invalid in ways nothing can prove.
+A pointer carries no extent, so a pointer index is checked at run time only
+under `--safe`. The solver still refuses an index it proves out of bounds,
+through calls and pointer arithmetic, in every build.
 
 ## Device address spaces and alignment
 

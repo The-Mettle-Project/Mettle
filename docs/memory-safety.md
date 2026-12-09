@@ -470,6 +470,11 @@ the program with `Fatal error: array index out of bounds` or
 `Fatal error: Slice index out of bounds`. `--no-bounds-checks` drops the
 checks the solver could not prove.
 
+A release build also checks a pointer for null where the access lies past the
+first 4096 bytes at a known offset, a field deep in a large struct or a large
+constant index. A nearer access faults on the empty first page, and the crash
+handler names it a null pointer.
+
 The solver asks the same question at each index as for the diagnostics above:
 can any path reach this line with the index outside the extent. When the
 answer is no, the release build drops that check. The proof does not lean on

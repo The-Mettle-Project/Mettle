@@ -12,6 +12,8 @@ typedef struct {
   size_t compare;
   size_t low;
   const IROperand *extent;
+  size_t null_branch;
+  size_t null_ok;
 } Covered;
 
 typedef struct {
@@ -532,6 +534,33 @@ static void find_covered(Version *v) {
     v->covered[v->covered_count].compare = k;
     v->covered[v->covered_count].low = lo;
     v->covered[v->covered_count].extent = &high->rhs;
+    v->covered[v->covered_count].null_branch = NO_INDEX;
+    v->covered[v->covered_count].null_ok = NO_INDEX;
+    v->covered_count++;
+  }
+  for (size_t k = v->exit + 1u; k < v->latch; k++) {
+    const IRInstruction *branch = &f->instructions[k];
+    if (branch->op != IR_OP_BRANCH_ZERO || !starts(branch->text, "ir_trap_null") ||
+        !invariant(v, &branch->lhs, 0)) {
+      continue;
+    }
+    size_t jump = next_real(f, k);
+    size_t trap = jump == NO_INDEX ? NO_INDEX : next_real(f, jump);
+    if (trap == NO_INDEX || f->instructions[jump].op != IR_OP_JUMP ||
+        f->instructions[trap].op != IR_OP_LABEL ||
+        strcmp(f->instructions[trap].text, branch->text) != 0) {
+      continue;
+    }
+    size_t ok = label_at(f, f->instructions[jump].text);
+    if (ok == NO_INDEX || ok <= trap || ok >= v->latch) {
+      continue;
+    }
+    v->covered = realloc(v->covered, (v->covered_count + 1u) * sizeof(Covered));
+    v->covered[v->covered_count].compare = NO_INDEX;
+    v->covered[v->covered_count].low = NO_INDEX;
+    v->covered[v->covered_count].extent = &branch->lhs;
+    v->covered[v->covered_count].null_branch = k;
+    v->covered[v->covered_count].null_ok = ok;
     v->covered_count++;
   }
 }
@@ -539,6 +568,12 @@ static void find_covered(Version *v) {
 static int covered_branch(const Version *v, size_t at) {
   const IRFunction *f = v->f;
   for (size_t i = 0; i < v->covered_count; i++) {
+    if (v->covered[i].null_branch != NO_INDEX) {
+      if (at >= v->covered[i].null_branch && at < v->covered[i].null_ok) {
+        return 1;
+      }
+      continue;
+    }
     size_t compare = v->covered[i].compare;
     size_t low = v->covered[i].low;
     size_t b1 = next_real(f, compare);
@@ -732,30 +767,39 @@ static void restate_start(Version *v) {
 
 static int build_guard(Version *v, const char *slow) {
   IRFunction *f = v->f;
-  const IRInstruction *low = &f->instructions[v->covered[0].low];
-  IROperand counter, zero;
-  if (!ir_operand_clone(v->counter, &counter) ||
-      !ir_operand_clone(&low->rhs, &zero)) {
-    return 0;
+  size_t first_bounds = NO_INDEX;
+  for (size_t i = 0; i < v->covered_count && first_bounds == NO_INDEX; i++) {
+    if (v->covered[i].null_branch == NO_INDEX) {
+      first_bounds = i;
+    }
   }
-  guard_compare(v, low, ">=", counter, zero, slow);
-  long long most = 0;
-  if (!counter_most(f, v->counter->name, &most)) {
-    return 0;
-  }
-  if (most) {
-    IROperand bound;
-    if (!hoist(v, v->bound, &bound, 0)) {
+  if (first_bounds != NO_INDEX) {
+    const IRInstruction *low = &f->instructions[v->covered[first_bounds].low];
+    IROperand counter, zero;
+    if (!ir_operand_clone(v->counter, &counter) ||
+        !ir_operand_clone(&low->rhs, &zero)) {
       return 0;
     }
-    guard_compare(v, &f->instructions[v->test], "<=", bound,
-                  ir_operand_int(most), slow);
+    guard_compare(v, low, ">=", counter, zero, slow);
+    long long most = 0;
+    if (!counter_most(f, v->counter->name, &most)) {
+      return 0;
+    }
+    if (most) {
+      IROperand bound;
+      if (!hoist(v, v->bound, &bound, 0)) {
+        return 0;
+      }
+      guard_compare(v, &f->instructions[v->test], "<=", bound,
+                    ir_operand_int(most), slow);
+    }
   }
   IROperand *done = calloc(v->covered_count, sizeof(IROperand));
   size_t done_count = 0;
   int ok = 1;
   for (size_t i = 0; i < v->covered_count && ok; i++) {
     IROperand extent, bound;
+    int is_null = v->covered[i].null_branch != NO_INDEX;
     memset(&extent, 0, sizeof(extent));
     memset(&bound, 0, sizeof(bound));
     if (!hoist(v, v->covered[i].extent, &extent, 0)) {
@@ -770,15 +814,20 @@ static int build_guard(Version *v, const char *slow) {
       ir_operand_destroy(&extent);
       continue;
     }
-    if (!hoist(v, v->bound, &bound, 0) ||
+    if ((!is_null && !hoist(v, v->bound, &bound, 0)) ||
         !ir_operand_clone(&extent, &done[done_count])) {
       ir_operand_destroy(&extent);
       ok = 0;
       break;
     }
     done_count++;
-    guard_compare(v, &f->instructions[v->covered[i].compare], "<=", bound,
-                  extent, slow);
+    if (is_null) {
+      guard_compare(v, &f->instructions[v->covered[i].null_branch], "!=",
+                    extent, ir_operand_int(0), slow);
+    } else {
+      guard_compare(v, &f->instructions[v->covered[i].compare], "<=", bound,
+                    extent, slow);
+    }
   }
   for (size_t j = 0; j < done_count; j++) {
     ir_operand_destroy(&done[j]);
@@ -903,6 +952,7 @@ static size_t splice(Version *v, IRInstruction *copy, size_t copy_count,
   size_t total = f->instruction_count + decls + v->pre_count + copy_count + 1u;
   IRInstruction *all = calloc(total, sizeof(IRInstruction));
   size_t n = v->head;
+  SourceLocation at = f->instructions[v->head].location;
   memcpy(all, f->instructions, v->head * sizeof(IRInstruction));
   for (size_t k = v->head; k <= v->latch; k++) {
     if (f->instructions[k].op == IR_OP_DECLARE_LOCAL) {
@@ -922,7 +972,7 @@ static size_t splice(Version *v, IRInstruction *copy, size_t copy_count,
   n += f->instruction_count - v->end;
   all[n].op = IR_OP_LABEL;
   all[n].text = mettle_strdup(slow);
-  all[n].location = f->instructions[v->head].location;
+  all[n].location = at;
   n++;
   memcpy(&all[n], &f->instructions[v->head],
          (v->latch + 1u - v->head) * sizeof(IRInstruction));

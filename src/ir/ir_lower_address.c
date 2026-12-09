@@ -1784,9 +1784,19 @@ static int ir_compute_lvalue_address(IRLoweringContext *context,
             "fire; consumed by lowering, which decides check emission per "
             "access");
       }
+      long long element_bytes =
+          array_type->base_type && array_type->base_type->size
+              ? (long long)array_type->base_type->size
+              : 8;
+      long long reach =
+          index.kind == IR_OPERAND_INT && index.int_value >= 0 &&
+                  index.int_value < (1ll << 40)
+              ? (index.int_value + 1) * element_bytes
+              : -1;
       if (array_type->kind == TYPE_POINTER && !is_address_space_allocation &&
           !base_never_null &&
-          !ir_emit_null_check(context, function, expression->location, &base)) {
+          !ir_emit_null_check(context, function, expression->location, &base,
+                              reach)) {
         ir_operand_destroy(&base);
         ir_operand_destroy(&index);
         return 0;
@@ -1930,8 +1940,11 @@ static int ir_compute_lvalue_address(IRLoweringContext *context,
         ir_operand_destroy(&pointer_value);
         return 0;
       }
-    } else if (!ir_emit_null_check(context, function, expression->location,
-                                   &pointer_value)) {
+    } else if (!ir_emit_null_check(
+                   context, function, expression->location, &pointer_value,
+                   operand_type && operand_type->base_type
+                       ? (long long)operand_type->base_type->size
+                       : -1)) {
       ir_operand_destroy(&pointer_value);
       return 0;
     }
@@ -2203,7 +2216,7 @@ static int ir_column_access_from_ref(IRLoweringContext *context,
   }
   out->slice_address = ref_address;
   if (!context->emit_safety_checks &&
-      !ir_emit_null_check(context, function, location, &out->base)) {
+      !ir_emit_null_check(context, function, location, &out->base, -1)) {
     return 0;
   }
   if (index_node) {
@@ -3109,11 +3122,21 @@ static int ir_lower_member_address_any(IRLoweringContext *context,
       return 0;
     }
     base_is_pointer = 1;
-    if (!context->emit_safety_checks &&
-        !ir_emit_null_check(context, function, expression->location,
-                            &object_address)) {
-      ir_operand_destroy(&object_address);
-      return 0;
+    {
+      Type *pointee = object_type->base_type;
+      Type *field = pointee ? type_get_field_type(pointee, member->member)
+                            : NULL;
+      size_t offset =
+          pointee ? type_get_field_offset(pointee, member->member) : (size_t)-1;
+      long long reach = field && offset != (size_t)-1
+                            ? (long long)(offset + field->size)
+                            : -1;
+      if (!context->emit_safety_checks &&
+          !ir_emit_null_check(context, function, expression->location,
+                              &object_address, reach)) {
+        ir_operand_destroy(&object_address);
+        return 0;
+      }
     }
     object_type = object_type->base_type;
   } else {

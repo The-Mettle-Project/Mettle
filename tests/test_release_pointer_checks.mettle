@@ -1,0 +1,15 @@
+struct Big { pad: uint8[8192]; tail: int32; }
+
+@noinline fn far(p: Big*) -> int32 { return p.tail; }
+
+@noinline fn deep(p: int32*) -> int32 { return p[2000]; }
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  if (argc == 2) { return far((Big*)0); }
+  if (argc == 3) { return deep((int32*)0); }
+  var b: Big;
+  b.tail = 3;
+  var values: int32[2001];
+  values[2000] = 4;
+  return far(&b) + deep(&values[0]) - 7;
+}

@@ -5416,6 +5416,27 @@ catch {
   Write-CaseResult -Name "expand_shows_generated_declarations" -Passed $false -Reason $_.Exception.Message
 }
 
+# A release build keeps the null check on an access past the first 4096 bytes
+# at a known offset: a field deep in a large struct and a large constant index.
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $exe = Join-Path $tmpDir "test_release_pointer_checks.exe"
+  $out = & $CompilerPath --release --allow-faults --build "tests/test_release_pointer_checks.mettle" -o $exe 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "the release pointer checks did not build: $out" }
+  $run = & $exe 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "the in-bounds accesses failed: $run" }
+  $run = & $exe one 2>&1 | Out-String
+  if ($run -notmatch "null pointer dereference") { throw "a far field through null was not checked: $run" }
+  $run = & $exe one two 2>&1 | Out-String
+  if ($run -notmatch "null pointer dereference") { throw "a far constant index through null was not checked: $run" }
+  Write-CaseResult -Name "release_pointer_checks" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "release_pointer_checks" -Passed $false -Reason $_.Exception.Message
+}
+
 # A call through an open function type in a function that forbids an effect
 # builds, and the run-time check traps when the call reaches the effect, from a
 # function that declares it or from an extern that does. A provider pushed

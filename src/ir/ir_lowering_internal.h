@@ -390,8 +390,11 @@ int ir_emit_overflow_check_wide(IRLoweringContext *context,
 extern size_t g_ir_overflow_emitted;
 extern size_t g_ir_overflow_proved;
 
+#define IR_NULL_GUARD_BYTES 4096
+
 int ir_emit_null_check(IRLoweringContext *context, IRFunction *function,
-                              SourceLocation location, const IROperand *value);
+                       SourceLocation location, const IROperand *value,
+                       long long reach);
 
 int ir_small_float_local(IRLoweringContext *context, IRFunction *function,
                          const char *source_name, const char *ir_name,

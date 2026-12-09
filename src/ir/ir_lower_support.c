@@ -224,11 +224,13 @@ int ir_emit_runtime_trap_ex(IRLoweringContext *context,
 }
 
 int ir_emit_null_check(IRLoweringContext *context, IRFunction *function,
-                              SourceLocation location, const IROperand *value) {
+                       SourceLocation location, const IROperand *value,
+                       long long reach) {
   if (!context || !function || !value) {
     return 0;
   }
-  if (!context->emit_runtime_checks) {
+  if (!context->emit_runtime_checks &&
+      (!context->emit_bounds_checks || reach <= IR_NULL_GUARD_BYTES)) {
     return 1;
   }
 
