@@ -891,7 +891,6 @@ static void sc_vloop(Sc *sc, const IRInstruction *insn) {
   long long n_arrays = insn->arguments[1].int_value;
   long long n_nodes = insn->arguments[2].int_value;
   long long root = insn->arguments[3].int_value;
-  long long n_consts = insn->arguments[4].int_value;
   long long n_scalars = insn->arguments[5].int_value;
   int is_int = insn->op == IR_OP_SIMD_VLOOP_I32;
   int is_f32 = !is_int && insn->float_bits == 32;

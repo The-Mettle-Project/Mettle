@@ -124,7 +124,7 @@ static LeakKind leak_classify(const IRInstruction *insn) {
   return LEAK_NONE;
 }
 
-static const char *leak_kind_text(LeakKind kind, const IRInstruction *insn) {
+static const char *leak_kind_text(LeakKind kind) {
   switch (kind) {
   case LEAK_NEW:
     return "new";
@@ -378,7 +378,7 @@ static int leak_instrument_function(LeakPass *pass, IRFunction *fn) {
     int ok = 1;
     if (kind != LEAK_NONE || tagged) {
       site.site = ++pass->next_site;
-      site.kind = leak_kind_text(kind, insn);
+      site.kind = leak_kind_text(kind);
       leak_file_text(pass, insn->location.filename ? insn->location.filename
                                                    : fn->location.filename,
                      site.file, sizeof(site.file));

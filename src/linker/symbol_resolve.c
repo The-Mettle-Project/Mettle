@@ -565,10 +565,10 @@ static int link_resolution_gc_sections(LinkResolution *resolution,
             section->size_of_raw_data == 0u) {
           continue;
         }
-        fprintf(stderr, "gc %s %s %s %u\n",
+        fprintf(stderr, "gc %s %s %s %llu\n",
                 input->section_gc_dead[i] ? "dead" : "live",
                 input->path ? input->path : "<unknown>", section->name,
-                section->size_of_raw_data);
+                (unsigned long long)section->size_of_raw_data);
       }
     }
   }
@@ -1157,7 +1157,6 @@ static int link_resolution_bind_shared_libraries(
 static int link_resolution_validate_externals(
     LinkResolution *resolution, const LinkResolutionOptions *options,
     char **error_message_out) {
-  size_t symbol_index = 0;
   const char *entry_name = NULL;
 
   if (!resolution) {
