@@ -1,0 +1,8 @@
+import "std/io";
+import { Shape, area } from "./shape";
+
+fn main() -> int32 {
+  var r: Shape = Rect(6, 7);
+  println("{area(r)}");
+  return 0;
+}
