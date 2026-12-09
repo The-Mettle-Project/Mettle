@@ -65,6 +65,8 @@ static void rv_fx_reg(RvAsmFx *fx, int reg, int write) {
   fx->names |= 1u << reg;
   if (write) {
     fx->writes |= 1u << reg;
+  } else if (reg == RISCV_RA) {
+    fx->ra_read = 1;
   }
 }
 
@@ -419,10 +421,12 @@ static char *rv_inline_text(const char *text, int rets) {
   return out;
 }
 
+/* Asm that reads ra, other than to return, sees its own call's return address,
+   which a copy inlined into the caller would not: a saved recovery point. */
 static int rv_fx_inlinable(const RvAsmFx *fx) {
   unsigned frame = (1u << RISCV_RA) | (1u << RISCV_SP);
   return !fx->unknown && !fx->leaves && !fx->floats && !fx->functions &&
-         fx->rets > 0 && !(fx->writes & frame) &&
+         !fx->ra_read && fx->rets > 0 && !(fx->writes & frame) &&
          fx->count - fx->rets <= RV_FX_INLINE_MAX;
 }
 

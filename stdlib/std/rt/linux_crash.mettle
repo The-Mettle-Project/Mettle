@@ -1,13 +1,95 @@
 import "std/rt/linux";
 import "std/rt/crash_table";
 
+extern fn mettle_crash_cas(target: int32*, exchange: int32,
+    comparand: int32) -> int32 with none = "mettle_atomic_compare_exchange_i32";
+extern fn mettle_crash_xchg(target: int32*,
+    value: int32) -> int32 with none = "mettle_atomic_exchange_i32";
+
+// the thread writing a report, 0 for none: one report at a time, and a crash
+// inside a thread's own report ends the program.
 var g_mettle_crash_busy: int32 = 0;
 
+// the program's recovery hooks (mettle_crash_set_live_recovery): which point
+// covers a stack, whether to take it, and the jump there.
+var g_mettle_live_point: int64 = 0;
+var g_mettle_live_wait: int64 = 0;
+var g_mettle_live_jump: int64 = 0;
+var g_mettle_crash_quiet: int32 = 0;
+
 fn mettle_crash_enter(status: int32) {
-  if (g_mettle_crash_busy != 0) {
+  var me: int32 = (int32)syscall((int64)178);
+  if (g_mettle_crash_busy == me) {
     mettle_linux_exit(status);
   }
-  g_mettle_crash_busy = 1;
+  while (mettle_crash_cas(&g_mettle_crash_busy, me, 0) != 0) {
+  }
+}
+
+fn mettle_crash_leave() {
+  mettle_crash_xchg(&g_mettle_crash_busy, 0);
+}
+
+export fn mettle_crash_set_live_recovery(point: int64, wait: int64, jump: int64) {
+  g_mettle_live_point = point;
+  g_mettle_live_wait = wait;
+  g_mettle_live_jump = jump;
+}
+
+export fn mettle_crash_set_quiet_recovery(on: int32) {
+  g_mettle_crash_quiet = on;
+}
+
+// the recovery point that covers stack when the program set one and takes it, 0 if not.
+fn mettle_crash_live_slot(stack: int64) -> int64 {
+  if (g_mettle_live_point == 0 || g_mettle_live_wait == 0 || g_mettle_live_jump == 0 ||
+      stack == 0) {
+    return 0;
+  }
+  var point: fn(int64) -> int64 = (fn(int64) -> int64)g_mettle_live_point;
+  var slot: int64 = point(stack);
+  if (slot == 0) {
+    return 0;
+  }
+  var wait: fn(int64) -> int64 = (fn(int64) -> int64)g_mettle_live_wait;
+  if (wait(slot) == 0) {
+    return 0;
+  }
+  return slot;
+}
+
+// resumes at the recovery point for stack when there is one: it does not return then.
+fn mettle_crash_resume(stack: int64, reported: bool) {
+  var slot: int64 = mettle_crash_live_slot(stack);
+  if (slot != 0) {
+    if (reported) {
+      mettle_crash_leave();
+    }
+    var jump: fn(int64) -> void = (fn(int64) -> void)g_mettle_live_jump;
+    jump(slot);
+  }
+}
+
+// points a signal's saved registers at the recovery point for its stack, so the
+// handler's return resumes there with a0 = 1. a slot holds s0 to s11, sp and the pc.
+fn mettle_crash_signal_resume(regs: uint8*) -> bool {
+  var w: int64 = (int64)sizeof(rawptr);
+  var slot: int64 = mettle_crash_live_slot((int64)mettle_crash_word(regs + 2 * w));
+  if (slot == 0) {
+    return false;
+  }
+  var saved: int64* = (int64*)slot;
+  mettle_crash_store(regs, (uint64)saved[13]);
+  mettle_crash_store(regs + 2 * w, (uint64)saved[12]);
+  mettle_crash_store(regs + 8 * w, (uint64)saved[0]);
+  mettle_crash_store(regs + 9 * w, (uint64)saved[1]);
+  mettle_crash_store(regs + 10 * w, (uint64)1);
+  var i: int64 = 2;
+  while (i < 12) {
+    mettle_crash_store(regs + (16 + i) * w, (uint64)saved[i]);
+    i = i + 1;
+  }
+  return true;
 }
 
 export fn mettle_crash_putc(byte: uint8) {
@@ -45,8 +127,15 @@ fn mettle_crash_signal_name(signo: int32) -> cstring {
 }
 
 export fn mettle_crash_signal(signo: int32, info: uint8*, context: uint8*) {
-  mettle_crash_enter(128 + signo);
   var w: int64 = (int64)sizeof(rawptr);
+  var saved: uint8* = context + 176;
+  if (w == 4) {
+    saved = context + 160;
+  }
+  if (g_mettle_crash_quiet != 0 && mettle_crash_signal_resume(saved)) {
+    return;
+  }
+  mettle_crash_enter(128 + signo);
   mettle_crash_put("Unhandled runtime signal ");
   mettle_crash_decimal((uint32)signo);
   mettle_crash_put(" (");
@@ -61,10 +150,7 @@ export fn mettle_crash_signal(signo: int32, info: uint8*, context: uint8*) {
     }
     mettle_crash_put("\n");
   }
-  var regs: uint8* = context + 176;
-  if (w == 4) {
-    regs = context + 160;
-  }
+  var regs: uint8* = saved;
   var pc: uint64 = mettle_crash_word(regs);
   mettle_crash_put("Fault instruction: ");
   mettle_crash_hex(pc);
@@ -72,6 +158,10 @@ export fn mettle_crash_signal(signo: int32, info: uint8*, context: uint8*) {
   mettle_crash_fault_at(pc, mettle_crash_word(regs + 2 * w),
                         mettle_crash_word(regs + w));
   mettle_crash_report();
+  if (g_mettle_crash_quiet == 0 && mettle_crash_signal_resume(regs)) {
+    mettle_crash_leave();
+    return;
+  }
   mettle_linux_exit(128 + signo);
 }
 
@@ -84,7 +174,9 @@ export fn mettle_crash_install() {
     i = i + 1;
   }
   mettle_crash_store(&action[0], (uint64)(rawptr)&mettle_crash_signal);
-  mettle_crash_store(&action[0] + w, (uint64)0x80000004);
+  // SA_SIGINFO: the handler stays for the next crash, and one inside it is fatal as its
+  // signal is blocked there.
+  mettle_crash_store(&action[0] + w, (uint64)4);
   mettle_crash_sigaction((int64)11, (rawptr)&action[0]);
   mettle_crash_sigaction((int64)7, (rawptr)&action[0]);
   mettle_crash_sigaction((int64)4, (rawptr)&action[0]);
@@ -118,6 +210,10 @@ export fn mettle_crash_panic(message: rawptr, length: uint64) {
 
 export fn mettle_crash_trap_ex(kind: uint32, message: cstring, first: uint64,
                                second: uint64) {
+  var here: int64 = 0;
+  if (g_mettle_crash_quiet != 0) {
+    mettle_crash_resume((int64)&here, false);
+  }
   if (kind == (uint32)5) {
     mettle_linux_complain("Fatal error: integer divide by zero\n");
   } else if (message != 0) {
@@ -127,6 +223,9 @@ export fn mettle_crash_trap_ex(kind: uint32, message: cstring, first: uint64,
   mettle_crash_here();
   mettle_crash_skip_runtime();
   mettle_crash_report();
+  if (g_mettle_crash_quiet == 0) {
+    mettle_crash_resume((int64)&here, true);
+  }
   if (kind == (uint32)5) {
     mettle_linux_exit(136);
   }
@@ -135,6 +234,9 @@ export fn mettle_crash_trap_ex(kind: uint32, message: cstring, first: uint64,
 
 export fn mettle_crash_check_at(pc: rawptr, sp: rawptr, ra: rawptr,
                                 kind: int32) {
+  if (g_mettle_crash_quiet != 0) {
+    mettle_crash_resume((int64)sp, false);
+  }
   if (kind == 1) {
     mettle_linux_puts("Fatal error: null pointer dereference");
   } else if (kind == 3) {
@@ -145,6 +247,9 @@ export fn mettle_crash_check_at(pc: rawptr, sp: rawptr, ra: rawptr,
   mettle_crash_enter(1);
   mettle_crash_site_at(pc, sp, ra);
   mettle_crash_report();
+  if (g_mettle_crash_quiet == 0) {
+    mettle_crash_resume((int64)sp, true);
+  }
   if (kind == 3) {
     mettle_linux_exit(136);
   }

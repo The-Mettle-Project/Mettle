@@ -1,3 +1,6 @@
+// the C runtime defines the recovery hook; the RISC-V one is Mettle and needs no declaration.
+export extern fn mettle_crash_set_live_recovery(point: int64, wait: int64, jump: int64) with none;
+
 export const SLOT_WORDS: int64 = 10;
 
 @naked export fn save_point(regs: int64*) -> int64 {
