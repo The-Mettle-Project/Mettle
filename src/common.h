@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdarg.h>
 
+int mettle_env_flag(const char *name);
+int mettle_trust_mode_set(const char *name);
 int mettle_trust_mode_active(const char **name_out);
 void mettle_trust_mode_announce(void);
 const char *mettle_path_find(const char *path, const char *part);

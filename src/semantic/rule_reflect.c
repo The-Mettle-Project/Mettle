@@ -1,3 +1,4 @@
+#include "../common.h"
 #include "rule_reflect.h"
 #include "../codegen/gpu_structure.h"
 #include "../ir/ir_machine.h"
@@ -2813,7 +2814,7 @@ int rule_reflect_build(TypeChecker *checker, ASTNode *program,
   if (ok) {
     attach_effects(&reflect, effects);
   }
-  if (ok && getenv("METTLE_DUMP_RULE_PROGRAM")) {
+  if (ok && mettle_env_flag("METTLE_DUMP_RULE_PROGRAM")) {
     dump_program(&reflect);
   }
   if (ok) {

@@ -585,7 +585,7 @@ static int deadline_fold_loop(Ctx *ctx, IRFunction *fn,
   if (measured) {
     *evidence = 1;
   }
-  if (getenv("METTLE_TRUST_DEADLINES")) {
+  if (mettle_trust_mode_set("METTLE_TRUST_DEADLINES")) {
     trips = 1;
   }
   work->weight[header] += body * (trips - 1);

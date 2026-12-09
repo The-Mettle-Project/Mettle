@@ -7760,7 +7760,7 @@ int ir_program_eliminate_dead_functions(IRProgram *program, int keep_exports) {
 
   static int full_cleanup = -1;
   if (full_cleanup < 0) {
-    full_cleanup = getenv("METTLE_FULL_CLEANUP") ? 1 : 0;
+    full_cleanup = mettle_env_flag("METTLE_FULL_CLEANUP");
   }
   for (size_t i = 0; i < n; i++) {
     if (live[i]) {

@@ -146,7 +146,7 @@ static int rm_param_known(RmSel *s, const RvArgType *t, size_t k, int *reg) {
       (value < 0 || value >= ((int64_t)1 << (8 * t->size - 1)))) {
     return 1;
   }
-  if (!g_rm_fixed_forced && !getenv("METTLE_RISCV_CONSTANT_ARGS")) {
+  if (!g_rm_fixed_forced && !mettle_env_flag("METTLE_RISCV_CONSTANT_ARGS")) {
     if (k < RM_ARG_FACTS && s->m->args.vreg[k] == *reg) {
       s->m->args.fixed[k] = value;
       s->m->args.known |= (unsigned char)(1u << k);

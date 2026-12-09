@@ -1121,8 +1121,7 @@ int type_checker_check_program(TypeChecker *checker, ASTNode *program) {
   if (!ok)
     return 0;
 
-  if (!getenv("METTLE_NO_MEM_INTERPROC") &&
-      !type_checker_check_program_memory(checker, program)) {
+  if (!type_checker_check_program_memory(checker, program)) {
     return 0;
   }
 

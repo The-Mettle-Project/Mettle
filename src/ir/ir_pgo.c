@@ -334,7 +334,7 @@ int ir_pgo_load_profile(const char *path, IRProgram *program) {
   free(counts);
   snprintf(g_run_status, sizeof(g_run_status), "loaded");
   g_profile_valid = g_total_steps > 0;
-  if (g_profile_valid && getenv("METTLE_PGO_SUMMARY")) {
+  if (g_profile_valid && mettle_env_flag("METTLE_PGO_SUMMARY")) {
     fprintf(stderr, "pgo: %zu functions, %zu sites, %lld steps, hottest %lld\n",
             g_entry_count, g_site_count, g_total_steps, g_max_block_count);
     for (size_t i = 0; i < g_entry_count; i++) {

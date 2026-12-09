@@ -252,7 +252,7 @@ static void compiler_profile_print_compile(const CompilerProfile *profile,
             mettle_compiler_phase_name((MettleCompilerPhase)i), ms, percent);
   }
   fprintf(stderr, "  %-20s %9.3f ms  %6.2f%%\n", "total", total_ms, 100.0);
-  if (getenv("METTLE_ALLOC_REPORT")) {
+  if (mettle_env_flag("METTLE_ALLOC_REPORT")) {
     mettle_alloc_report();
   }
 }
@@ -6556,7 +6556,7 @@ static int compiler_main(int argc, char *argv[]) {
   free(auto_runtime_directory);
   free(build_output_filename);
   free(object_output_filename);
-  if (getenv("METTLE_FULL_CLEANUP")) {
+  if (mettle_env_flag("METTLE_FULL_CLEANUP")) {
     string_intern_clear();
   }
   mettle_compiler_self_profile_report();
@@ -7208,7 +7208,7 @@ static int compile_check_bounds(TypeChecker *type_checker,
     errors = error_reporter_get_error_count(reporter) > before;
   }
   ir_bounds_strip(program, use);
-  if (use && getenv("METTLE_BOUNDS_PROOFS")) {
+  if (use && mettle_env_flag("METTLE_BOUNDS_PROOFS")) {
     fprintf(stderr,
             "bounds checks: %zu indexed accesses, %zu proven safe, %zu "
             "checks removed, %zu by every caller; unproven: %zu unseen, %zu "
@@ -9016,7 +9016,7 @@ static void compile_session_close(CompileContext *ctx) {
   ctx->twin_snapshots = NULL;
   compiler_set_phase(PROFILE_PHASE_CLEANUP);
   ctx->phase_start = compiler_profile_begin(&ctx->profile);
-  if (getenv("METTLE_FULL_CLEANUP")) {
+  if (mettle_env_flag("METTLE_FULL_CLEANUP")) {
     if (ctx->program)
       ast_destroy_node(ctx->program);
     if (ctx->ir_program)

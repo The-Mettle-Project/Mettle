@@ -1,3 +1,4 @@
+#include "../../common.h"
 #include "codegen/binary/mir.h"
 #include "codegen/binary/mir_machine.h"
 #include "internal.h"
@@ -37,7 +38,7 @@ typedef struct {
 int mir_regalloc_verify_enabled(void) {
   static int cached = -1;
   if (cached < 0) {
-    cached = getenv("METTLE_REGALLOC_VERIFY") ? 1 : 0;
+    cached = mettle_env_flag("METTLE_REGALLOC_VERIFY");
   }
   return cached;
 }
@@ -45,7 +46,7 @@ int mir_regalloc_verify_enabled(void) {
 int mir_regalloc_verify_sabotage_enabled(void) {
   static int cached = -1;
   if (cached < 0) {
-    cached = getenv("METTLE_REGALLOC_VERIFY_BREAK") ? 1 : 0;
+    cached = mettle_env_flag("METTLE_REGALLOC_VERIFY_BREAK");
   }
   return cached;
 }
@@ -728,7 +729,7 @@ int mir_regalloc_verify(MirFunction *fn) {
   for (size_t i = 0; ok && i < fn->insn_count; i++) {
     ok = mir_verify_check_insn(&st, i);
   }
-  if (ok && getenv("METTLE_REGALLOC_TRACE")) {
+  if (ok && mettle_env_flag("METTLE_REGALLOC_TRACE")) {
     fprintf(stderr, "RA-VERIFY\t%s\tOK\n", mir_verify_fn_name(fn));
   }
   mir_verify_free(&st);

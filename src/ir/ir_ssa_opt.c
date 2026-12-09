@@ -25,7 +25,7 @@ static int ir_ssa_opt_enabled(void) {
 static int ir_ssa_opt_stats_enabled(void) {
   static int cached = -1;
   if (cached < 0) {
-    cached = getenv("METTLE_SSA_STATS") ? 1 : 0;
+    cached = mettle_env_flag("METTLE_SSA_STATS");
   }
   return cached;
 }
@@ -467,7 +467,7 @@ static int ir_repair_incomings_agree(const IRInstruction *phi) {
 static void ir_repair_report_missing(const IRBasicBlock *block,
                                      const IRInstruction *phi, size_t wanted,
                                      size_t old_pairs, const char *want) {
-  if (!getenv("METTLE_SSA_REPAIR_DEBUG")) {
+  if (!mettle_env_flag("METTLE_SSA_REPAIR_DEBUG")) {
     return;
   }
   fprintf(stderr,

@@ -240,7 +240,7 @@ static int mir_pick_scratch(const MirFunction *fn, size_t idx,
 static int mir_env_addr_store(void) {
   static int cached = -1;
   if (cached < 0) {
-    cached = getenv("METTLE_MIR_ADDR_STORE") ? 1 : 0;
+    cached = mettle_env_flag("METTLE_MIR_ADDR_STORE");
   }
   return cached;
 }

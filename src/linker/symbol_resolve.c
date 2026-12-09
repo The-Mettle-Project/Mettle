@@ -549,7 +549,7 @@ static int link_resolution_gc_sections(LinkResolution *resolution,
     }
   }
 
-  if (getenv("METTLE_LINK_GC_REPORT")) {
+  if (mettle_env_flag("METTLE_LINK_GC_REPORT")) {
     for (object_index = 0; object_index < resolution->object_count;
          object_index++) {
       const LinkedInputObject *input = &resolution->objects[object_index];

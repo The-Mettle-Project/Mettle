@@ -2270,7 +2270,7 @@ static int publish_decoded(const AnnotFunc *f, const AnnotInsn *r,
     at += (size_t)length;
   }
   if (n != r->len || at != n) {
-    if (getenv("METTLE_DISASM_CHECK")) {
+    if (mettle_env_flag("METTLE_DISASM_CHECK")) {
       size_t shown = r->bytes && strlen(r->bytes) > at * 3 ? at * 3 : 0;
       fprintf(stderr, "disasm check: %s+%zu not decoded at +%zu: %s [%.48s]\n",
               f->name, r->off, at, r->intel ? r->intel : "?",
@@ -2279,7 +2279,7 @@ static int publish_decoded(const AnnotFunc *f, const AnnotInsn *r,
     free(code);
     return 0;
   }
-  if (getenv("METTLE_DISASM_CHECK") && r->mir_index >= 0 && r->intel &&
+  if (mettle_env_flag("METTLE_DISASM_CHECK") && r->mir_index >= 0 && r->intel &&
       r->intel[0] != '<') {
     size_t want = 0;
     while (r->intel[want] && r->intel[want] != ' ') want++;

@@ -25,7 +25,7 @@ static size_t g_mir_gate_fn_size = 0;
 static int mir_env_trace(void) {
   static int cached = -1;
   if (cached < 0) {
-    cached = getenv("METTLE_MIR_TRACE") ? 1 : 0;
+    cached = mettle_env_flag("METTLE_MIR_TRACE");
   }
   return cached;
 }
@@ -14082,7 +14082,7 @@ int code_generator_binary_emit_function_via_mir(
   {
     static int fpo = -1;
     if (fpo < 0) {
-      fpo = getenv("METTLE_FPO") ? 1 : 0;
+      fpo = mettle_env_flag("METTLE_FPO");
     }
     context->omit_frame_pointer = fpo;
   }

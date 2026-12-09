@@ -1,3 +1,4 @@
+#include "../../common.h"
 #include "codegen/binary/riscv_facts.h"
 #include "codegen/binary/riscv_core.h"
 #include "codegen/binary/riscv_mir_objective.h"
@@ -800,7 +801,7 @@ static int rm_choice_joint(RmChoice *ch) {
     }
   }
   ok = 1;
-  if (moved < 2 || getenv("METTLE_RISCV_ALTERNATIVES")) {
+  if (moved < 2 || mettle_env_flag("METTLE_RISCV_ALTERNATIVES")) {
     goto revert;
   }
   ok = rm_choice_measure_all(ch, &trial, now, NULL);

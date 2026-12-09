@@ -42,6 +42,7 @@ frontend can drive instead. The documentation is organized the same way.
 ## Building and tooling
 
 - [Compilation](compilation.md): the driver and every option.
+- [Environment variables](environment.md): every `METTLE_*` variable the compiler reads.
 - [Diagnostics](diagnostics.md): reading errors, the code index, JSON output.
 - [Packages](packages.md): `mettle pkg`, the registry, and publishing.
 - [Compile-time execution](testing.md): `mettle test` and `mettle trace`.

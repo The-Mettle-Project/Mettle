@@ -2942,7 +2942,7 @@ static int re_prom_trace(void) {
   static int cached = -1;
 
   if (cached < 0) {
-    cached = getenv("METTLE_PROM_TRACE") ? 1 : 0;
+    cached = mettle_env_flag("METTLE_PROM_TRACE");
   }
   return cached;
 }
@@ -3792,7 +3792,7 @@ static void bp_expand(const IRFunction *function, const REDefs *defs,
 }
 
 static void bp_trace(const char *why, size_t at, int detail) {
-  if (getenv("METTLE_BP_TRACE")) {
+  if (mettle_env_flag("METTLE_BP_TRACE")) {
     fprintf(stderr, "[bp] %zu bail=%s detail=%d\n", at, why, detail);
   }
 }

@@ -1,3 +1,4 @@
+#include "../common.h"
 #include "msl_emitter.h"
 #include "gpu_structure.h"
 #include "ir/ir_device_report.h"
@@ -212,7 +213,7 @@ static void mod_error(MslMod *m, const char *format, ...) {
     size_t used = strlen(buffer);
     char dump[256];
     dump[0] = 0;
-    if (getenv("METTLE_METAL_DEBUG")) {
+    if (mettle_env_flag("METTLE_METAL_DEBUG")) {
       ir_instruction_dump(m->current, dump, sizeof(dump));
     }
     snprintf(buffer + used, sizeof(buffer) - used, " (line %zu%s%s)",

@@ -1,3 +1,4 @@
+#include "../../common.h"
 #include "codegen/binary/riscv_ir_internal.h"
 
 #include <stdlib.h>
@@ -875,7 +876,7 @@ int riscv_float_regs_note(const IRProgram *prog, int xlen,
   g_rf_ext = extensions;
   g_rf_indirect = 1;
   if (!(extensions & RISCV_EXT_F) ||
-      (extensions & RISCV_EXT_ZFINX) || getenv("METTLE_RISCV_INT_FLOAT_ARGS")) {
+      (extensions & RISCV_EXT_ZFINX) || mettle_env_flag("METTLE_RISCV_INT_FLOAT_ARGS")) {
     return rf_tag_calls((IRProgram *)prog, -1);
   }
   g_rf_cap = 64;

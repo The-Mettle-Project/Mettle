@@ -23,7 +23,7 @@ static size_t g_cg_time_count;
 int cg_time_enabled(void) {
   static int cached = -1;
   if (cached < 0) {
-    cached = getenv("METTLE_TIME_CODEGEN") ? 1 : 0;
+    cached = mettle_env_flag("METTLE_TIME_CODEGEN");
   }
   return cached;
 }

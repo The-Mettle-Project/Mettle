@@ -1,3 +1,4 @@
+#include "../../common.h"
 #include "ir_optimize_internal.h"
 
 static int ir_find_next_significant(const IRFunction *function,
@@ -154,7 +155,7 @@ int ir_detect_shift_loops_pass(IRFunction *function, int *changed) {
   {
     static int enabled = -1;
     if (enabled < 0) {
-      enabled = getenv("METTLE_SHIFT_DEBUG") ? 1 : 0;
+      enabled = mettle_env_flag("METTLE_SHIFT_DEBUG");
     }
     if (!enabled) {
       return 1;

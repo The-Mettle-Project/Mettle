@@ -1,3 +1,4 @@
+#include "../../common.h"
 #include "ir_optimize_internal.h"
 #include "../ir_optimize.h"
 
@@ -1030,7 +1031,7 @@ void ir_alias_facts_build(IRProgram *program) {
   }
   alias_build_type_facts(&g_alias);
   g_alias.valid = 1;
-  if (getenv("METTLE_ALIAS_TRACE")) {
+  if (mettle_env_flag("METTLE_ALIAS_TRACE")) {
     fprintf(stderr, "[alias] punned:");
     for (int c = 1; c < ALIAS_CLASS_COUNT; c++) {
       if (g_alias_punned[c]) {
@@ -1039,7 +1040,7 @@ void ir_alias_facts_build(IRProgram *program) {
     }
     fprintf(stderr, "\n");
   }
-  if (getenv("METTLE_ALIAS_TRACE")) {
+  if (mettle_env_flag("METTLE_ALIAS_TRACE")) {
     for (size_t f = 0; f < g_alias.function_count; f++) {
       IRFunction *fn = program->functions[f];
       if (!fn || g_alias.functions[f].param_count == 0) {

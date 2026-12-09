@@ -115,7 +115,7 @@ int rm_trial_forced(const char *name) {
 }
 
 void rm_pass_changed(const char *name) {
-  if (getenv("METTLE_RISCV_TRACE")) {
+  if (mettle_env_flag("METTLE_RISCV_TRACE")) {
     fprintf(stderr, "riscv-pass %s\n", name);
   }
 }
@@ -145,7 +145,7 @@ static MTLC_THREAD_LOCAL double g_rm_pass_ticks = 0;
 static MTLC_THREAD_LOCAL double g_rm_allocation_ticks = 0;
 static MTLC_THREAD_LOCAL double g_rm_improve_ticks = 0;
 
-static int rm_timing(void) { return getenv("METTLE_RISCV_TIMES") != NULL; }
+static int rm_timing(void) { return mettle_env_flag("METTLE_RISCV_TIMES"); }
 
 void rm_time_allocation(int finished) {
   if (!rm_timing()) {

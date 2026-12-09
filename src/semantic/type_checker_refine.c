@@ -6225,7 +6225,7 @@ static int prove_refinement_now(TypeChecker *checker, Type *refined,
   }
   free(checker->refine_failure);
   checker->refine_failure = NULL;
-  if (getenv("METTLE_TRUST_REFINEMENTS")) {
+  if (mettle_trust_mode_set("METTLE_TRUST_REFINEMENTS")) {
     expr->proven_refinement = refined;
     type_checker_bind_predicate_check(checker, refined, expr);
     return 1;

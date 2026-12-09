@@ -1033,7 +1033,7 @@ static size_t g_analysis_queries = 0;
 static size_t g_analysis_rebuilds = 0;
 
 void ir_analysis_report_stats(void) {
-  if (!getenv("METTLE_ANALYSIS_STATS")) {
+  if (!mettle_env_flag("METTLE_ANALYSIS_STATS")) {
     return;
   }
   fprintf(stderr, "mettle: analysis queries %zu rebuilds %zu\n",

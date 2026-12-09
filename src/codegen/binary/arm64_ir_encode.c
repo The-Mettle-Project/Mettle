@@ -1,3 +1,4 @@
+#include "../../common.h"
 #include "codegen/binary/arm64_ir.h"
 #include "codegen/asm/arm64_asm.h"
 #include "codegen/binary/strength_rules.h"
@@ -4096,7 +4097,7 @@ static void assign_homes(const IRFunction *fn, const IRProgram *prog,
   NameIndex ix = {0};
   HomeCandidate *c;
   if (disabled < 0) {
-    disabled = getenv("METTLE_ARM64_NO_HOMES") ? 1 : 0;
+    disabled = mettle_env_flag("METTLE_ARM64_NO_HOMES");
   }
   if (disabled || !prog) {
     return;

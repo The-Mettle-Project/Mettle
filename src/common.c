@@ -10,10 +10,12 @@ static const char *const g_trust_modes[] = {
     "METTLE_TRUST_DEADLINES",
 };
 
-static int mettle_trust_mode_set(const char *name) {
+int mettle_env_flag(const char *name) {
   const char *value = getenv(name);
   return value && value[0] && !(value[0] == '0' && value[1] == 0);
 }
+
+int mettle_trust_mode_set(const char *name) { return mettle_env_flag(name); }
 
 int mettle_trust_mode_active(const char **name_out) {
   size_t i;

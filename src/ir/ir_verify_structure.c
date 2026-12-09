@@ -545,7 +545,7 @@ void ir_structure_check_after_pass(const IRFunction *function,
     }
   }
 
-  if (getenv("METTLE_IR_DOMCHECK")) {
+  if (mettle_env_flag("METTLE_IR_DOMCHECK")) {
     char dom_why[512];
     dom_why[0] = 0;
     const size_t dominance =

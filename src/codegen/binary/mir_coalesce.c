@@ -1,3 +1,4 @@
+#include "../../common.h"
 #include "codegen/binary/mir_color.h"
 #include "codegen/target.h"
 
@@ -30,7 +31,7 @@ MirVregId mir_color_find(const MirColorState *st, MirVregId v) {
 static int mir_coalesce_aggressive(void) {
   static int cached = -1;
   if (cached < 0) {
-    cached = getenv("METTLE_RA_COALESCE_AGGRESSIVE") ? 1 : 0;
+    cached = mettle_env_flag("METTLE_RA_COALESCE_AGGRESSIVE");
   }
   return cached;
 }
@@ -38,7 +39,7 @@ static int mir_coalesce_aggressive(void) {
 static int mir_coalesce_trace(void) {
   static int cached = -1;
   if (cached < 0) {
-    cached = getenv("METTLE_REGALLOC_TRACE") ? 1 : 0;
+    cached = mettle_env_flag("METTLE_REGALLOC_TRACE");
   }
   return cached;
 }

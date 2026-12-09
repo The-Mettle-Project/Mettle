@@ -1,3 +1,4 @@
+#include "../../common.h"
 #include "ir_optimize_internal.h"
 #include "ir_optimize_explain_internal.h"
 #include "../ir_verify.h"
@@ -880,7 +881,7 @@ static int ir_time_functions_enabled(void) {
   static int cached = -1;
 
   if (cached < 0) {
-    cached = getenv("METTLE_TIME_FUNCTIONS") != NULL;
+    cached = mettle_env_flag("METTLE_TIME_FUNCTIONS");
   }
   return cached;
 }
@@ -1425,7 +1426,7 @@ int ir_optimize_program_pipeline(IRProgram *program,
       return 0;
     }
     ir_pass_time_end("pre_inline [stage]", t0);
-    if (getenv("METTLE_DUMP_PRE_INLINE")) {
+    if (mettle_env_flag("METTLE_DUMP_PRE_INLINE")) {
       ir_program_dump(program, stderr);
     }
   }

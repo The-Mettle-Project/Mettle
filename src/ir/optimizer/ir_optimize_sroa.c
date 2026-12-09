@@ -1,3 +1,4 @@
+#include "../../common.h"
 #include "ir_optimize_internal.h"
 #include "codegen/target.h"
 
@@ -1021,7 +1022,7 @@ static int ir_sroa_round(IRFunction *function, int *changed,
   }
   static int sroa_debug = -1;
   if (sroa_debug < 0) {
-    sroa_debug = getenv("METTLE_SROA_DEBUG") ? 1 : 0;
+    sroa_debug = mettle_env_flag("METTLE_SROA_DEBUG");
   }
   if (sroa_debug) {
     for (size_t r = 0; r < rec_count; r++) {

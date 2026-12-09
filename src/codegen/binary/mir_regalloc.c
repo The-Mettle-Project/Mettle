@@ -351,7 +351,7 @@ static int mir_collect_back_edges(const MirFunction *fn,
     size_t h = mettle_fnv1a_hash(in->dst.sym) & mask;
     while (slots[h]) {
       if (strcmp(fn->insns[slots[h] - 1].dst.sym, in->dst.sym) == 0) {
-        if (getenv("METTLE_MIR_DUPLABEL")) {
+        if (mettle_env_flag("METTLE_MIR_DUPLABEL")) {
           fprintf(stderr, "MIR-DUPLABEL %s at %zu (first at %zu)\n",
                   in->dst.sym, i, slots[h] - 1);
         }
@@ -1475,7 +1475,7 @@ static int mir_ra_facts_build(MirRaFacts *facts, MirFunction *fn) {
   static int interval_only = -1;
   memset(facts, 0, sizeof(*facts));
   if (interval_only < 0) {
-    interval_only = getenv("METTLE_INTERVAL_INTERFERENCE") ? 1 : 0;
+    interval_only = mettle_env_flag("METTLE_INTERVAL_INTERFERENCE");
   }
   if (interval_only || !mir_cfg_build_defined(&facts->cfg, fn)) {
     return 0;
@@ -1789,7 +1789,7 @@ const char *g_mir_ra_trace_name = NULL;
 static int mir_env_no_coalesce(void) {
   static int cached = -1;
   if (cached < 0) {
-    cached = getenv("METTLE_RA_NO_COALESCE") ? 1 : 0;
+    cached = mettle_env_flag("METTLE_RA_NO_COALESCE");
   }
   return cached;
 }
@@ -1797,7 +1797,7 @@ static int mir_env_no_coalesce(void) {
 static int mir_env_regalloc_trace(void) {
   static int cached = -1;
   if (cached < 0) {
-    cached = getenv("METTLE_REGALLOC_TRACE") ? 1 : 0;
+    cached = mettle_env_flag("METTLE_REGALLOC_TRACE");
   }
   return cached;
 }
@@ -3049,7 +3049,7 @@ int mir_regalloc(MirFunction *fn) {
   {
     static int linear = -1;
     if (linear < 0) {
-      linear = getenv("METTLE_LINEAR_ALLOC") ? 1 : 0;
+      linear = mettle_env_flag("METTLE_LINEAR_ALLOC");
     }
     if (!linear) {
       int colored = mir_regalloc_color(fn);

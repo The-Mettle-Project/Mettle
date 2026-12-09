@@ -2521,7 +2521,7 @@ static int effects_analyze(Ctx *ctx, const IREffectInput *input,
       ok = scan_globals(ctx, i);
     }
   }
-  if (ok && !getenv("METTLE_TRUST_EFFECTS")) {
+  if (ok && !mettle_trust_mode_set("METTLE_TRUST_EFFECTS")) {
     ok = check_forbids(ctx) && check_roots(ctx) && check_obligations(ctx) &&
          check_races(ctx);
   }

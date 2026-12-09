@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../common.h"
 #include "ml_obs.h"
 
 #define NKIND 10
@@ -1550,7 +1551,7 @@ static void gnn_run_model(GnnJob *job) {
   const int n = job->n;
   const char *rt = getenv("METTLE_ML_RISK");
   job->action = malloc(n * sizeof(int));
-  job->want_ptr = (G.flags & MLW_FLAG_PTR) && getenv("METTLE_ML_PTR") &&
+  job->want_ptr = (G.flags & MLW_FLAG_PTR) && mettle_env_flag("METTLE_ML_PTR") &&
                   getenv("METTLE_ML_PTR")[0] != '0';
   job->risk_thresh = -1.0;
   if (rt && rt[0] && (G.flags & MLW_FLAG_AUX)) job->risk_thresh = atof(rt);
@@ -1561,7 +1562,7 @@ static void gnn_run_model(GnnJob *job) {
   gnn_score_risk(job);
   gnn_dump_actions(job);
   job->collapse_flag = calloc(n, sizeof(int));
-  if (getenv("METTLE_ML_COLLAPSE_ALL")) {
+  if (mettle_env_flag("METTLE_ML_COLLAPSE_ALL")) {
     for (int i = 0; i < n; i++) job->collapse_flag[i] = 1;
   } else {
     for (int i = 0; i < n; i++) job->collapse_flag[i] = (job->action[i] == COLLAPSE_CLASS);
@@ -1729,7 +1730,7 @@ static void gnn_build_gvn(GnnJob *job) {
 static void gnn_build_affine(GnnJob *job) {
   job->aff_kind = calloc(job->n, sizeof(int));
   job->aff_arg = calloc(job->n, sizeof(char *));
-  if (!getenv("METTLE_ML_AFFINE")) return;
+  if (!mettle_env_flag("METTLE_ML_AFFINE")) return;
   infer_params(job->texts, job->n, &job->params);
   affine_run(job->texts, job->n, &job->params, job->aff_kind, job->aff_arg);
 }

@@ -6205,6 +6205,11 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "--check-proofs failed the build: $out" }
   $run = & $checked 2>&1 | Out-String
   if ($run -notmatch "g 7 0") { throw "the checked program did not run: $run" }
+  $env:METTLE_TRUST_REFINEMENTS = "0"
+  $out = & $CompilerPath --build "tests/test_refine_relation_bad.mettle" -o (Join-Path $tmpDir "refine_relation_zero.exe") 2>&1 | Out-String
+  $zeroExit = $LASTEXITCODE
+  Remove-Item Env:METTLE_TRUST_REFINEMENTS
+  if ($zeroExit -eq 0) { throw "METTLE_TRUST_REFINEMENTS=0 switched the check off: $out" }
   $env:METTLE_TRUST_REFINEMENTS = "1"
   $bad = Join-Path $tmpDir "refine_relation_bad.exe"
   $out = & $CompilerPath --build --check-proofs "tests/test_refine_relation_bad.mettle" -o $bad 2>&1 | Out-String

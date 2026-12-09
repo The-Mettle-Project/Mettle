@@ -830,7 +830,7 @@ int rm_graph(RmFunc *m) {
        rm_renumber(&trial);
   if (ok && !rg_verify(&trial)) {
     rm_pass_changed("graph-refused");
-    ok = getenv("METTLE_RISCV_CHECK") != NULL;
+    ok = mettle_env_flag("METTLE_RISCV_CHECK");
   }
   if (!ok) {
     rm_free(&trial);

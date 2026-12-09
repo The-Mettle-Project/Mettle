@@ -1,3 +1,4 @@
+#include "../common.h"
 #include "compiler_crash.h"
 #include "compiler_context.h"
 #include "../runtime/crash_handler.h"
@@ -298,7 +299,7 @@ const char *mettle_compiler_ice_bundle_dir(void) {
     return g_ice_bundle_state > 0 ? g_ice_bundle_dir : NULL;
   }
   g_ice_bundle_state = -1;
-  if (getenv("METTLE_NO_ICE_BUNDLE")) {
+  if (mettle_env_flag("METTLE_NO_ICE_BUNDLE")) {
     return NULL;
   }
   base = mettle_ice_base_dir();

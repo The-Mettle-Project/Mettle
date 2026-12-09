@@ -1,3 +1,4 @@
+#include "../../common.h"
 #include "codegen/binary/mir.h"
 #include "codegen/binary/mir_cfg.h"
 #include "codegen/binary/mir_machine.h"
@@ -20,7 +21,7 @@ typedef struct {
 int mir_verify_enabled(void) {
   static int cached = -1;
   if (cached < 0) {
-    cached = getenv("METTLE_MIR_VERIFY") ? 1 : 0;
+    cached = mettle_env_flag("METTLE_MIR_VERIFY");
   }
   return cached;
 }
@@ -28,7 +29,7 @@ int mir_verify_enabled(void) {
 int mir_verify_sabotage_enabled(void) {
   static int cached = -1;
   if (cached < 0) {
-    cached = getenv("METTLE_MIR_VERIFY_BREAK") ? 1 : 0;
+    cached = mettle_env_flag("METTLE_MIR_VERIFY_BREAK");
   }
   return cached;
 }

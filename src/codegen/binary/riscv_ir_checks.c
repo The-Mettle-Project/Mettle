@@ -216,18 +216,12 @@ static int rv_is_cold_label(const char *text) {
   return 0;
 }
 
-static size_t rv_cold_branches(IRFunction *fn, int drop) {
+static size_t rv_cold_branches(const IRFunction *fn) {
   size_t i;
   size_t n = 0;
   for (i = 0; i < fn->instruction_count; i++) {
-    IRInstruction *in = &fn->instructions[i];
-    if (in->op == IR_OP_LABEL || !rv_is_cold_label(in->text)) {
-      continue;
-    }
-    n++;
-    if (drop) {
-      rv_make_nop(in);
-    }
+    const IRInstruction *in = &fn->instructions[i];
+    n += in->op != IR_OP_LABEL && rv_is_cold_label(in->text);
   }
   return n;
 }
@@ -245,7 +239,7 @@ static int rv_has_body(const IRProgram *prog, const char *name) {
   return 0;
 }
 
-static int rv_compact_function(IRFunction *fn, int drop) {
+static int rv_compact_function(IRFunction *fn) {
   RvTraps t;
   int ok = 1;
   int kind;
@@ -255,8 +249,8 @@ static int rv_compact_function(IRFunction *fn, int drop) {
   }
   if (t.count > 0 && rv_ends_closed(fn)) {
     rv_retarget(fn, &t);
-    g_rv_checks_emitted += rv_cold_branches(fn, drop);
-    for (kind = 0; kind < RV_KINDS && ok && !drop; kind++) {
+    g_rv_checks_emitted += rv_cold_branches(fn);
+    for (kind = 0; kind < RV_KINDS && ok; kind++) {
       ok = !t.used[kind] || rv_append_cold(fn, kind);
     }
   }
@@ -591,10 +585,9 @@ int rv_compact_checks(const IRProgram *prog) {
       return 0;
     }
   }
-  if (getenv("METTLE_RISCV_FULL_CHECKS")) {
+  if (mettle_env_flag("METTLE_RISCV_FULL_CHECKS")) {
     return 1;
   }
-  int drop = getenv("METTLE_RISCV_NO_CHECKS") != NULL;
   if (!rv_strip_fault_path(prog)) {
     return 0;
   }
@@ -618,13 +611,13 @@ int rv_compact_checks(const IRProgram *prog) {
   g_rv_checks_emitted = 0;
   for (i = 0; i < prog->function_count; i++) {
     IRFunction *fn = prog->functions[i];
-    if (fn && fn->instruction_count && !rv_compact_function(fn, drop)) {
+    if (fn && fn->instruction_count && !rv_compact_function(fn)) {
       return 0;
     }
   }
   if (g_rv_checks_emitted) {
     long long count = (long long)g_rv_checks_emitted;
-    rv_fact(getenv("METTLE_RISCV_REPORT") != NULL, RV_FACT_CHECKS, NULL, NULL,
+    rv_fact(mettle_env_flag("METTLE_RISCV_REPORT"), RV_FACT_CHECKS, NULL, NULL,
             &count, 1, "riscv-checks emitted=%zu\n", g_rv_checks_emitted);
   }
   return 1;
