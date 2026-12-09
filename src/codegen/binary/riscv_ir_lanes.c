@@ -38,15 +38,7 @@ typedef struct {
 
 static RvlProg rvl_prog;
 
-static int rvl_op_known(int op) {
-  switch (op) {
-  case LANE_CARRY:
-  case LANE_OP_COUNT:
-    return 0;
-  default:
-    return op >= LANE_LOAD && op < LANE_OP_COUNT;
-  }
-}
+static int rvl_op_known(int op) { return ir_lanes_op_allowed(op, 0); }
 
 static int rvl_has_value(int op) {
   return op != LANE_STORE && op != LANE_MSTORE && op != LANE_REDUCE;
@@ -235,7 +227,8 @@ int riscv_lanes_float(const IRInstruction *in) {
 }
 
 int riscv_lanes_ok(const IRInstruction *in, int xlen) {
-  return rvl_prepare(&rvl_prog, in) &&
+  LaneLayout L;
+  return ir_lanes_layout(in, &L) && !L.wide && rvl_prepare(&rvl_prog, in) &&
          (xlen == 64 || !rvl_wide_scalar(&rvl_prog));
 }
 

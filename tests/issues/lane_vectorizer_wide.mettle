@@ -1,0 +1,183 @@
+import "std/io";
+import "std/math";
+
+@noinline fn shape(x: float64*, y: float64*, n: int64) { for i: int64 in 0..n { y[i] = sqrt(x[i]) * x[i] - x[i] / 3.0; } }
+@noinline fn shape_r(x: float64*, y: float64*, n: int64) { var i: int64 = n - 1; while (i >= 0) { y[i] = sqrt(x[i]) * x[i] - x[i] / 3.0; i = i - 1; } }
+
+@noinline fn limit_to(x: float64*, y: float64*, n: int64) { for i: int64 in 0..n { var v: float64 = x[i]; if (v < -2.5) { v = -2.5; } if (v > 7.0) { v = 7.0; } y[i] = -v; } }
+@noinline fn limit_to_r(x: float64*, y: float64*, n: int64) { var i: int64 = n - 1; while (i >= 0) { var v: float64 = x[i]; if (v < -2.5) { v = -2.5; } if (v > 7.0) { v = 7.0; } y[i] = -v; i = i - 1; } }
+
+@noinline fn to_double(a: int64*, y: float64*, n: int64) { for i: int64 in 0..n { y[i] = (float64)a[i]; } }
+@noinline fn to_double_r(a: int64*, y: float64*, n: int64) { var i: int64 = n - 1; while (i >= 0) { y[i] = (float64)a[i]; i = i - 1; } }
+
+@noinline fn unsigned_to_double(u: uint64*, y: float64*, n: int64) { for i: int64 in 0..n { y[i] = (float64)u[i]; } }
+@noinline fn unsigned_to_double_r(u: uint64*, y: float64*, n: int64) { var i: int64 = n - 1; while (i >= 0) { y[i] = (float64)u[i]; i = i - 1; } }
+
+@noinline fn to_long(x: float64*, a: int64*, n: int64) { for i: int64 in 0..n { a[i] = (int64)(x[i] * 3.0); } }
+@noinline fn to_long_r(x: float64*, a: int64*, n: int64) { var i: int64 = n - 1; while (i >= 0) { a[i] = (int64)(x[i] * 3.0); i = i - 1; } }
+
+@noinline fn to_int(x: float64*, k: int32*, n: int64) { for i: int64 in 0..n { k[i] = (int32)x[i]; } }
+@noinline fn to_int_r(x: float64*, k: int32*, n: int64) { var i: int64 = n - 1; while (i >= 0) { k[i] = (int32)x[i]; i = i - 1; } }
+
+@noinline fn from_int(k: int32*, y: float64*, n: int64) { for i: int64 in 0..n { y[i] = (float64)k[i] * 0.25 + (float64)i; } }
+@noinline fn from_int_r(k: int32*, y: float64*, n: int64) { var i: int64 = n - 1; while (i >= 0) { y[i] = (float64)k[i] * 0.25 + (float64)i; i = i - 1; } }
+
+@noinline fn from_uint(w: uint32*, y: float64*, n: int64) { for i: int64 in 0..n { y[i] = (float64)w[i] - 1.5; } }
+@noinline fn from_uint_r(w: uint32*, y: float64*, n: int64) { var i: int64 = n - 1; while (i >= 0) { y[i] = (float64)w[i] - 1.5; i = i - 1; } }
+
+@noinline fn mix(a: int64*, b: int64*, c: int64*, n: int64) { for i: int64 in 0..n { var u: int64 = a[i]; var v: int64 = b[i]; c[i] = ((u * 7) ^ (v >> 3)) + (if (u < v) u else v) - (u * v); } }
+@noinline fn mix_r(a: int64*, b: int64*, c: int64*, n: int64) { var i: int64 = n - 1; while (i >= 0) { var u: int64 = a[i]; var v: int64 = b[i]; c[i] = ((u * 7) ^ (v >> 3)) + (if (u < v) u else v) - (u * v); i = i - 1; } }
+
+@noinline fn shifts(a: int64*, b: int64*, c: int64*, n: int64) { for i: int64 in 0..n { var u: int64 = a[i]; var s: int64 = b[i]; c[i] = (u << s) + (u >> s) - (u >> 61) + (u << 13); } }
+@noinline fn shifts_r(a: int64*, b: int64*, c: int64*, n: int64) { var i: int64 = n - 1; while (i >= 0) { var u: int64 = a[i]; var s: int64 = b[i]; c[i] = (u << s) + (u >> s) - (u >> 61) + (u << 13); i = i - 1; } }
+
+@noinline fn ushifts(u: uint64*, w: uint64*, n: int64) { for i: int64 in 0..n { var v: uint64 = u[i]; w[i] = (v >> (uint64)7) ^ (v >> (v & (uint64)63)) + (if (v > (uint64)0x8000000000000000) v else (uint64)5); } }
+@noinline fn ushifts_r(u: uint64*, w: uint64*, n: int64) { var i: int64 = n - 1; while (i >= 0) { var v: uint64 = u[i]; w[i] = (v >> (uint64)7) ^ (v >> (v & (uint64)63)) + (if (v > (uint64)0x8000000000000000) v else (uint64)5); i = i - 1; } }
+
+@noinline fn narrow_local(a: int64*, c: int64*, n: int64) { for i: int64 in 0..n { var t: int32 = (int32)a[i]; t = t * 3 + 1; var h: int16 = (int16)a[i]; c[i] = (int64)t + (int64)h; } }
+@noinline fn narrow_local_r(a: int64*, c: int64*, n: int64) { var i: int64 = n - 1; while (i >= 0) { var t: int32 = (int32)a[i]; t = t * 3 + 1; var h: int16 = (int16)a[i]; c[i] = (int64)t + (int64)h; i = i - 1; } }
+
+@noinline fn guarded(x: float64*, y: float64*, z: float64*, n: int64) { for i: int64 in 0..n { if (x[i] > 1.0) { y[i] = x[i] * 2.0; if (x[i] < 50.0) { z[i] = y[i] + z[i]; } } else { z[i] = -1.0; } } }
+@noinline fn guarded_r(x: float64*, y: float64*, z: float64*, n: int64) { var i: int64 = n - 1; while (i >= 0) { if (x[i] > 1.0) { y[i] = x[i] * 2.0; if (x[i] < 50.0) { z[i] = y[i] + z[i]; } } else { z[i] = -1.0; } i = i - 1; } }
+
+@noinline fn bits(x: float64*, a: int64*, n: int64) { for i: int64 in 0..n { a[i] = f64_bits(x[i]) & 0x7FFFFFFFFFFFFFFF; } }
+@noinline fn bits_r(x: float64*, a: int64*, n: int64) { var i: int64 = n - 1; while (i >= 0) { a[i] = f64_bits(x[i]) & 0x7FFFFFFFFFFFFFFF; i = i - 1; } }
+
+@noinline fn positive_sum(a: int64*, n: int64) -> int64 { var s: int64 = 0; for i: int64 in 0..n { if (a[i] > 0) { s = s + (a[i] >> 4); } } return s; }
+@noinline fn positive_sum_r(a: int64*, n: int64) -> int64 { var s: int64 = 0; var i: int64 = n - 1; while (i >= 0) { if (a[i] > 0) { s = s + (a[i] >> 4); } i = i - 1; } return s; }
+
+@noinline fn wrapped_sum(a: int64*, n: int64) -> int32 { var s: int32 = 0; for i: int64 in 0..n { s = s + (int32)(a[i] >> 20); } return s; }
+@noinline fn wrapped_sum_r(a: int64*, n: int64) -> int32 { var s: int32 = 0; var i: int64 = n - 1; while (i >= 0) { s = s + (int32)(a[i] >> 20); i = i - 1; } return s; }
+
+@noinline fn counted(start: int64, n: int64) -> int64 { var acc: int64 = 0; for i: int64 in 0..n { var f: float64 = (float64)(i + start) * 0.5 + 1.0; acc = acc + (int64)(f * 1.25 - 0.5); } return acc; }
+@noinline fn counted_r(start: int64, n: int64) -> int64 { var acc: int64 = 0; var i: int64 = n - 1; while (i >= 0) { var f: float64 = (float64)(i + start) * 0.5 + 1.0; acc = acc + (int64)(f * 1.25 - 0.5); i = i - 1; } return acc; }
+
+@noinline fn last_value(x: float64*, y: float64*, n: int64) -> float64 { var t: float64 = 0.0; for i: int64 in 0..n { t = x[i] * 2.0; t = t + 1.0; y[i] = t; } return t; }
+
+fn next(state: uint64*) -> uint64 {
+  *state = *state * (uint64)6364136223846793005 + (uint64)1442695040888963407;
+  return *state;
+}
+
+fn unit(state: uint64*) -> float64 {
+  return (float64)(next(state) >> (uint64)11) / 9007199254740992.0;
+}
+
+fn fill(x: float64*, a: int64*, u: uint64*, k: int32*, w: uint32*, n: int64, seed: uint64) {
+  var s: uint64 = seed;
+  for i: int64 in 0..n {
+    var r: uint64 = next(&s);
+    x[i] = unit(&s) * 200.0 - 100.0;
+    a[i] = (int64)r;
+    u[i] = next(&s);
+    k[i] = (int32)(next(&s) >> (uint64)32);
+    w[i] = (uint32)(next(&s) >> (uint64)32);
+    if ((r & (uint64)3) == (uint64)0) { a[i] = a[i] >> (int64)(r >> (uint64)58); }
+  }
+  x[0] = f64_from_bits(0x7FF8000000000000);
+  x[1] = -0.0;
+  x[2] = f64_from_bits(0x7FF0000000000000);
+  x[3] = 4.9e-324;
+  x[4] = 9223372036854775808.0;
+  x[5] = -9223372036854775808.0;
+  x[6] = 4503599627370495.5;
+  x[7] = -2251799813685248.5;
+  x[8] = 3.0e300;
+  x[9] = -0.75;
+  x[10] = 2147483648.5;
+  x[11] = 2251799813685247.75;
+  a[0] = 0x7FFFFFFFFFFFFFFF;
+  a[1] = -9223372036854775807 - 1;
+  a[2] = 9007199254740993;
+  a[3] = -9007199254740993;
+  a[4] = -1;
+  a[5] = 0x4000000000000001;
+  u[0] = (uint64)0xFFFFFFFFFFFFFFFF;
+  u[1] = (uint64)0x8000000000000001;
+  u[2] = (uint64)0x20000000000001;
+  u[3] = (uint64)0;
+  w[0] = (uint32)0xFFFFFFFF;
+}
+
+fn same(a: float64*, b: float64*, n: int64) -> bool {
+  for i: int64 in 0..n { if (f64_bits(a[i]) != f64_bits(b[i])) { return false; } }
+  return true;
+}
+
+fn samel(a: int64*, b: int64*, n: int64) -> bool {
+  for i: int64 in 0..n { if (a[i] != b[i]) { return false; } }
+  return true;
+}
+
+fn sameu(a: uint64*, b: uint64*, n: int64) -> bool {
+  for i: int64 in 0..n { if (a[i] != b[i]) { return false; } }
+  return true;
+}
+
+fn samei(a: int32*, b: int32*, n: int64) -> bool {
+  for i: int64 in 0..n { if (a[i] != b[i]) { return false; } }
+  return true;
+}
+
+fn main() -> int32 {
+  var x: float64[64];
+  var x2: float64[64];
+  var y: float64[64];
+  var z: float64[64];
+  var y2: float64[64];
+  var z2: float64[64];
+  var a: int64[64];
+  var a2: int64[64];
+  var c: int64[64];
+  var c2: int64[64];
+  var u: uint64[64];
+  var u2: uint64[64];
+  var v: uint64[64];
+  var v2: uint64[64];
+  var k: int32[64];
+  var k2: int32[64];
+  var w: uint32[64];
+  var w2: uint32[64];
+  var bad: int32 = 0;
+  for n: int64 in 0..41 {
+    for off: int64 in 0..3 {
+      fill(&x[0], &a[0], &u[0], &k[0], &w[0], 64, (uint64)(n * 7 + off + 1));
+      fill(&x2[0], &a2[0], &u2[0], &k2[0], &w2[0], 64, (uint64)(n * 13 + off + 5));
+      var xp: float64* = &x[off];
+      shape(xp, &y[0], n); shape_r(xp, &z[0], n); if (!same(&y[0], &z[0], n)) { println("shape {n} {off}"); bad = bad + 1; }
+      limit_to(xp, &y[0], n); limit_to_r(xp, &z[0], n); if (!same(&y[0], &z[0], n)) { println("limit_to {n} {off}"); bad = bad + 1; }
+      to_double(&a[off], &y[0], n); to_double_r(&a[off], &z[0], n); if (!same(&y[0], &z[0], n)) { println("to_double {n} {off}"); bad = bad + 1; }
+      unsigned_to_double(&u[off], &y[0], n); unsigned_to_double_r(&u[off], &z[0], n); if (!same(&y[0], &z[0], n)) { println("unsigned_to_double {n} {off}"); bad = bad + 1; }
+      to_long(xp, &c[0], n); to_long_r(xp, &c2[0], n); if (!samel(&c[0], &c2[0], n)) { println("to_long {n} {off}"); bad = bad + 1; }
+      to_int(xp, &k[0], n); to_int_r(xp, &k2[0], n); if (!samei(&k[0], &k2[0], n)) { println("to_int {n} {off}"); bad = bad + 1; }
+      from_int(&k2[off], &y[0], n); from_int_r(&k2[off], &z[0], n); if (!same(&y[0], &z[0], n)) { println("from_int {n} {off}"); bad = bad + 1; }
+      from_uint(&w[off], &y[0], n); from_uint_r(&w[off], &z[0], n); if (!same(&y[0], &z[0], n)) { println("from_uint {n} {off}"); bad = bad + 1; }
+      mix(&a[off], &a2[0], &c[0], n); mix_r(&a[off], &a2[0], &c2[0], n); if (!samel(&c[0], &c2[0], n)) { println("mix {n} {off}"); bad = bad + 1; }
+      shifts(&a[off], &a2[0], &c[0], n); shifts_r(&a[off], &a2[0], &c2[0], n); if (!samel(&c[0], &c2[0], n)) { println("shifts {n} {off}"); bad = bad + 1; }
+      ushifts(&u[off], &v[0], n); ushifts_r(&u[off], &v2[0], n); if (!sameu(&v[0], &v2[0], n)) { println("ushifts {n} {off}"); bad = bad + 1; }
+      narrow_local(&a[off], &c[0], n); narrow_local_r(&a[off], &c2[0], n); if (!samel(&c[0], &c2[0], n)) { println("narrow_local {n} {off}"); bad = bad + 1; }
+      bits(xp, &c[0], n); bits_r(xp, &c2[0], n); if (!samel(&c[0], &c2[0], n)) { println("bits {n} {off}"); bad = bad + 1; }
+      for i: int64 in 0..64 { y[i] = x2[i]; z[i] = x[i]; y2[i] = x2[i]; z2[i] = x[i]; }
+      guarded(xp, &y[0], &z[0], n); guarded_r(xp, &y2[0], &z2[0], n);
+      if (!same(&y[0], &y2[0], 64) || !same(&z[0], &z2[0], 64)) { println("guarded {n} {off}"); bad = bad + 1; }
+      if (positive_sum(&a[off], n) != positive_sum_r(&a[off], n)) { println("positive_sum {n} {off}"); bad = bad + 1; }
+      if (wrapped_sum(&a[off], n) != wrapped_sum_r(&a[off], n)) { println("wrapped_sum {n} {off}"); bad = bad + 1; }
+      for s: int64 in 0..4 {
+        var st: int64 = if (s == 0) 0 else if (s == 1) -1000 else if (s == 2) 4503599627370000 else -9007199254740000;
+        if (counted(st + off, n) != counted_r(st + off, n)) { println("counted {n} {off} {s}"); bad = bad + 1; }
+      }
+      var t: float64 = last_value(xp, &y[0], n);
+      var want: float64 = if (n > 0) x[off + n - 1] * 2.0 + 1.0 else 0.0;
+      if (f64_bits(t) != f64_bits(want)) { println("last_value {n} {off}"); bad = bad + 1; }
+      for i: int64 in 0..64 { y[i] = x[i]; z[i] = x[i]; }
+      limit_to(&y[off], &y[off], n); limit_to_r(&z[off], &z[off], n); if (!same(&y[0], &z[0], 64)) { println("limit_to in place {n} {off}"); bad = bad + 1; }
+      for i: int64 in 0..64 { y[i] = x[i]; z[i] = x[i]; }
+      last_value(&y[0], &y[off + 1], n);
+      var j: int64 = 0;
+      while (j < n) { z[off + 1 + j] = z[j] * 2.0 + 1.0; j = j + 1; }
+      if (!same(&y[0], &z[0], 64)) { println("overlap {n} {off}"); bad = bad + 1; }
+    }
+  }
+  println("bad {bad}");
+  return 0;
+}

@@ -5402,40 +5402,6 @@ static int ii_exec_float_map(IRInterpMachine *machine, IIFrame *frame,
     return 1;
   }
 
-  case IR_OP_SIMD_I2F_REDUCE_F64: {
-    if (insn->argument_count < 1) {
-      ii_fail(machine, IR_INTERP_UNSUPPORTED, "i2f_reduce arity");
-      return 0;
-    }
-    long long trip = insn->arguments[0].int_value;
-    IRInterpValue acc;
-    if (!ii_fetch(machine, frame, &insn->dest, &acc)) {
-      return 0;
-    }
-    long long sum = ii_as_int(&acc);
-    for (long long i = 0; i < trip; i++) {
-      double x = (double)i;
-      for (size_t s = 1; s + 1 < insn->argument_count; s += 2) {
-        long long code = insn->arguments[s].int_value;
-        double k = insn->arguments[s + 1].float_value;
-        switch (code) {
-        case 0: x = x * k; break;
-        case 1: x = x + k; break;
-        case 2: x = x - k; break;
-        case 3: x = k - x; break;
-        case 4: x = x / k; break;
-        default:
-          ii_fail(machine, IR_INTERP_UNSUPPORTED, "i2f step code");
-          return 0;
-        }
-      }
-      sum += (long long)x;
-    }
-    machine->fuel -= trip;
-    IRInterpValue out = ii_int_value(sum);
-    return ii_store_dest(machine, frame, &insn->dest, &out);
-  }
-
   default:
     *handled = 0;
     break;

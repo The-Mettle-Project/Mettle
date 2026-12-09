@@ -1,7 +1,7 @@
 #include "ir_optimize_internal.h"
 #include "../ir_lanes.h"
 
-enum { LK_F32 = 1, LK_INT = 2, LK_MASK = 3 };
+enum { LK_F32 = 1, LK_INT = 2, LK_MASK = 3, LK_F64 = 4 };
 enum { LX_S = 1, LX_U = 2 };
 
 #define LANE_NONE (-2)
@@ -47,8 +47,14 @@ typedef struct {
   const char *scalars[LANES_MAX_SCALARS];
   int scalar_is_temp[LANES_MAX_SCALARS];
   int n_scalars;
-  uint32_t consts[LANES_MAX_CONSTS];
+  uint64_t consts[LANES_MAX_CONSTS];
   int n_consts;
+  int wide;
+  int saw_wide;
+  int why_wide;
+  int elem[LANES_MAX_BASES];
+  unsigned loaded_bases;
+  unsigned unsigned_bases;
   const char *carried[LANES_MAX_REDUCE];
   int n_carried;
   int depth;
@@ -80,6 +86,7 @@ static void lane_why(LaneBuild *B, int why, const char *reason,
   if (B->why != LANE_WHY_NONE) {
     return;
   }
+  B->why_wide = B->saw_wide && why != LANE_WHY_CARRIED;
   B->why = why;
   snprintf(B->why_reason, sizeof(B->why_reason), "%s", reason);
   snprintf(B->why_fix, sizeof(B->why_fix), "%s", fix);
@@ -191,8 +198,20 @@ static int lane_env_copy(LaneEnv *dst, const LaneEnv *src) {
   return 1;
 }
 
+static int lane_float_kind(const LaneBuild *B) {
+  return B->wide ? LK_F64 : LK_F32;
+}
+
+static int lane_is_float_kind(int kind) {
+  return kind == LK_F32 || kind == LK_F64;
+}
+
 static int lane_add(LaneBuild *B, int op, int a, int b, int c, int kind,
                     int ext) {
+  if (kind == (B->wide ? LK_F32 : LK_F64)) {
+    B->saw_wide |= !B->wide;
+    return -1;
+  }
   int unique = op == LANE_STORE || op == LANE_REDUCE || op == LANE_MSTORE;
   if (op == LANE_LOAD || op == LANE_MLOAD) {
     c = B->epoch;
@@ -217,7 +236,7 @@ static int lane_add(LaneBuild *B, int op, int a, int b, int c, int kind,
   return B->n++;
 }
 
-static int lane_const_node(LaneBuild *B, uint32_t bits, int kind, int ext) {
+static int lane_const_node(LaneBuild *B, uint64_t bits, int kind, int ext) {
   int at = -1;
   for (int i = 0; i < B->n_consts; i++) {
     if (B->consts[i] == bits) {
@@ -236,14 +255,28 @@ static int lane_const_node(LaneBuild *B, uint32_t bits, int kind, int ext) {
 }
 
 static int lane_float_const(LaneBuild *B, double value) {
+  if (B->wide) {
+    uint64_t wide_bits;
+    memcpy(&wide_bits, &value, sizeof(wide_bits));
+    return lane_const_node(B, wide_bits, LK_F64, 0);
+  }
   float f = (float)value;
   uint32_t bits;
   memcpy(&bits, &f, sizeof(bits));
   return lane_const_node(B, bits, LK_F32, 0);
 }
 
+static int lane_sign_const(LaneBuild *B, int kind) {
+  return B->wide ? lane_const_node(B, 0x8000000000000000ull, kind, 0)
+                 : lane_const_node(B, 0x80000000u, kind,
+                                   kind == LK_INT ? LX_U : 0);
+}
+
 static int lane_int_const(LaneBuild *B, long long value) {
   int ext = 0;
+  if (B->wide) {
+    return lane_const_node(B, (uint64_t)value, LK_INT, 0);
+  }
   if (value >= 0 && value <= 0x7FFFFFFFLL) {
     ext = LX_S | LX_U;
   } else if (value < 0 && value >= -0x80000000LL) {
@@ -251,6 +284,7 @@ static int lane_int_const(LaneBuild *B, long long value) {
   } else if (value > 0x7FFFFFFFLL && value <= 0xFFFFFFFFLL) {
     ext = LX_U;
   } else {
+    B->saw_wide = 1;
     return -1;
   }
   return lane_const_node(B, (uint32_t)value, LK_INT, ext);
@@ -274,8 +308,8 @@ static int lane_type_kind(const char *type, int *kind, int *ext) {
   if (!type) {
     return 0;
   }
-  if (strcmp(type, "float32") == 0) {
-    *kind = LK_F32;
+  if (strcmp(type, "float32") == 0 || strcmp(type, "float64") == 0) {
+    *kind = type[5] == '3' ? LK_F32 : LK_F64;
     *ext = 0;
     return 1;
   }
@@ -304,6 +338,7 @@ static int lane_type_kind(const char *type, int *kind, int *ext) {
 static int lane_temp_kind_at(const IRFunction *fn, size_t before,
                              const char *name, int *kind, int *ext, int depth);
 static int lane_is_comparison(const char *op);
+static int lane_depends_on(const LaneBuild *B, int node, int target);
 
 static int lane_operand_kind(const IRFunction *fn, size_t before,
                              const IROperand *op, int *kind, int *ext,
@@ -383,14 +418,12 @@ static int lane_temp_kind_at(const IRFunction *fn, size_t before,
     return lane_operand_kind(fn, (size_t)(def - fn->instructions), &def->lhs,
                              kind, ext, depth);
   }
-  if (def->is_float && def->float_bits == 32 && def->op != IR_OP_BINARY) {
-    *kind = LK_F32;
-    *ext = 0;
-    return 1;
-  }
-  if (def->op == IR_OP_BINARY && def->is_float && def->float_bits == 32 &&
-      def->text && strchr("+-*/", def->text[0]) && def->text[1] == '\0') {
-    *kind = LK_F32;
+  int float_def = def->is_float && def->op != IR_OP_CAST &&
+                  (def->float_bits == 32 || def->float_bits == 64);
+  if (float_def && (def->op != IR_OP_BINARY ||
+                    (def->text && strchr("+-*/", def->text[0]) &&
+                     def->text[1] == '\0'))) {
+    *kind = def->float_bits == 32 ? LK_F32 : LK_F64;
     *ext = 0;
     return 1;
   }
@@ -479,7 +512,8 @@ static int lane_value(LaneBuild *B, const LaneEnv *env, const IROperand *op) {
       return bound;
     }
     if (op->kind == IR_OPERAND_SYMBOL && strcmp(op->name, B->iv) == 0) {
-      return lane_add(B, LANE_IOTA, 0, 0, 0, LK_INT, LX_S | LX_U);
+      return lane_add(B, LANE_IOTA, 0, 0, 0, LK_INT,
+                      B->wide ? 0 : (LX_S | LX_U));
     }
     if (op->kind == IR_OPERAND_SYMBOL &&
         lane_names_contain(B->written, B->written_count, op->name)) {
@@ -502,9 +536,15 @@ static int lane_as_int(LaneBuild *B, int node) {
   return B->nodes[node].kind == LK_INT ? node : -1;
 }
 
+static int lane_ones(LaneBuild *B) {
+  return B->wide ? lane_int_const(B, -1)
+                 : lane_const_node(B, 0xFFFFFFFFu, LK_INT, LX_S);
+}
+
 static int lane_not(LaneBuild *B, int mask) {
-  int ones = lane_const_node(B, 0xFFFFFFFFu, LK_INT, LX_S);
-  return ones < 0 ? -1 : lane_add(B, LANE_XOR, mask, ones, 0, LK_MASK, 0);
+  int ones = lane_ones(B);
+  return ones < 0 || mask < 0 ? -1
+                              : lane_add(B, LANE_XOR, mask, ones, 0, LK_MASK, 0);
 }
 
 static int lane_condition(LaneBuild *B, int node, int *inverted) {
@@ -541,12 +581,13 @@ static int lane_select(LaneBuild *B, int mask, int on, int off) {
     kind = LK_INT;
   }
   const LaneNode *m = &B->nodes[mask];
-  if (kind == LK_F32 && m->op == LANE_FCMP && m->c == LANE_CMP_LT) {
+  if (lane_is_float_kind(kind) && m->op == LANE_FCMP &&
+      m->c == LANE_CMP_LT) {
     if (m->a == on && m->b == off) {
-      return lane_add(B, LANE_FMIN, on, off, 0, LK_F32, 0);
+      return lane_add(B, LANE_FMIN, on, off, 0, kind, 0);
     }
     if (m->a == off && m->b == on) {
-      return lane_add(B, LANE_FMAX, on, off, 0, LK_F32, 0);
+      return lane_add(B, LANE_FMAX, on, off, 0, kind, 0);
     }
   }
   int ext = B->nodes[on].ext & B->nodes[off].ext;
@@ -554,7 +595,8 @@ static int lane_select(LaneBuild *B, int mask, int on, int off) {
 }
 
 static int lane_float_binary(LaneBuild *B, const char *op, int a, int b) {
-  if (B->nodes[a].kind != LK_F32 || B->nodes[b].kind != LK_F32) {
+  int fk = lane_float_kind(B);
+  if (B->nodes[a].kind != fk || B->nodes[b].kind != fk) {
     return -1;
   }
   int code = op[1] ? 0
@@ -564,7 +606,7 @@ static int lane_float_binary(LaneBuild *B, const char *op, int a, int b) {
              : op[0] == '/' ? LANE_FDIV
                             : 0;
   if (code) {
-    return lane_add(B, code, a, b, 0, LK_F32, 0);
+    return lane_add(B, code, a, b, 0, fk, 0);
   }
   if (strcmp(op, "<") == 0) return lane_add(B, LANE_FCMP, a, b, LANE_CMP_LT, LK_MASK, 0);
   if (strcmp(op, ">") == 0) return lane_add(B, LANE_FCMP, b, a, LANE_CMP_LT, LK_MASK, 0);
@@ -578,7 +620,8 @@ static int lane_float_binary(LaneBuild *B, const char *op, int a, int b) {
 static int lane_clamp_against_iota(LaneBuild *B, int value, int other,
                                    int is_unsigned) {
   const LaneNode *n = &B->nodes[value];
-  if (B->nodes[other].op != LANE_IOTA || n->op != LANE_SCALAR || n->ext != 0 ||
+  if (B->wide || B->nodes[other].op != LANE_IOTA || n->op != LANE_SCALAR ||
+      n->ext != 0 ||
       n->kind != LK_INT || n->c != 0) {
     return value;
   }
@@ -650,7 +693,7 @@ static int lane_int_binary(LaneBuild *B, const IRInstruction *ins, int a,
       return -1;
     }
     if (count->op == LANE_CONST) {
-      uint32_t k = B->consts[count->a];
+      uint64_t k = B->consts[count->a];
       if (k > 31) {
         return -1;
       }
@@ -667,6 +710,104 @@ static int lane_int_binary(LaneBuild *B, const IRInstruction *ins, int a,
   return -1;
 }
 
+static int lane_wide_op(LaneBuild *B, int op, int a, int b) {
+  return a < 0 || b < 0 ? -1 : lane_add(B, op, a, b, 0, LK_INT, 0);
+}
+
+static int lane_wide_shift(LaneBuild *B, int op, int a, int k) {
+  return a < 0 ? -1 : k == 0 ? a : lane_add(B, op, a, k, 0, LK_INT, 0);
+}
+
+static int lane_wide_sar(LaneBuild *B, int a, int k) {
+  if (k == 0 || a < 0) {
+    return a;
+  }
+  int m = lane_int_const(B, (long long)(1ull << (63 - k)));
+  return lane_wide_op(
+      B, LANE_ISUB,
+      lane_wide_op(B, LANE_XOR, lane_wide_shift(B, LANE_SHRI, a, k), m), m);
+}
+
+static int lane_wide_sarv(LaneBuild *B, int a, int count) {
+  int m = lane_wide_op(B, LANE_SHRV, lane_sign_const(B, LK_INT), count);
+  return lane_wide_op(
+      B, LANE_ISUB,
+      lane_wide_op(B, LANE_XOR, lane_wide_op(B, LANE_SHRV, a, count), m), m);
+}
+
+static int lane_wide_low_const(const LaneBuild *B, int node) {
+  return node >= 0 && B->nodes[node].op == LANE_CONST &&
+         B->consts[B->nodes[node].a] <= 0xFFFFFFFFull;
+}
+
+static int lane_wide_mul(LaneBuild *B, int a, int b) {
+  if (lane_wide_low_const(B, a)) {
+    int t = a;
+    a = b;
+    b = t;
+  }
+  int low = lane_wide_op(B, LANE_MULU32, a, b);
+  int cross = lane_wide_op(B, LANE_MULU32, lane_wide_shift(B, LANE_SHRI, a, 32),
+                           b);
+  if (!lane_wide_low_const(B, b)) {
+    cross = lane_wide_op(
+        B, LANE_IADD, cross,
+        lane_wide_op(B, LANE_MULU32, a, lane_wide_shift(B, LANE_SHRI, b, 32)));
+  }
+  return lane_wide_op(B, LANE_IADD, low,
+                      lane_wide_shift(B, LANE_SHLI, cross, 32));
+}
+
+static int lane_wide_compare(LaneBuild *B, const char *op, int a, int b,
+                             int is_unsigned) {
+  if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0) {
+    int eq = lane_add(B, LANE_ICMPEQ, a, b, 0, LK_MASK, 0);
+    return op[0] == '=' ? eq : lane_not(B, eq);
+  }
+  if (is_unsigned) {
+    int bias = lane_sign_const(B, LK_INT);
+    a = lane_wide_op(B, LANE_XOR, a, bias);
+    b = lane_wide_op(B, LANE_XOR, b, bias);
+    if (a < 0 || b < 0) {
+      return -1;
+    }
+  }
+  int strict = op[1] == '\0';
+  int greater = (op[0] == '<') == strict
+                    ? lane_add(B, LANE_ICMPGT, b, a, 0, LK_MASK, 0)
+                    : lane_add(B, LANE_ICMPGT, a, b, 0, LK_MASK, 0);
+  return strict ? greater : lane_not(B, greater);
+}
+
+static int lane_wide_int_binary(LaneBuild *B, const IRInstruction *ins, int a,
+                                int b) {
+  const char *op = ins->text;
+  if (lane_is_comparison(op)) {
+    return lane_wide_compare(B, op, a, b, ins->is_unsigned);
+  }
+  if (strcmp(op, "+") == 0) return lane_wide_op(B, LANE_IADD, a, b);
+  if (strcmp(op, "-") == 0) return lane_wide_op(B, LANE_ISUB, a, b);
+  if (strcmp(op, "*") == 0) return lane_wide_mul(B, a, b);
+  if (strcmp(op, "&") == 0) return lane_wide_op(B, LANE_AND, a, b);
+  if (strcmp(op, "|") == 0) return lane_wide_op(B, LANE_OR, a, b);
+  if (strcmp(op, "^") == 0) return lane_wide_op(B, LANE_XOR, a, b);
+  if (strcmp(op, "<<") != 0 && strcmp(op, ">>") != 0) {
+    return -1;
+  }
+  int left = op[0] == '<';
+  int logical = !left && ins->is_unsigned;
+  if (B->nodes[b].op == LANE_CONST) {
+    int k = (int)(B->consts[B->nodes[b].a] & 63u);
+    return left      ? lane_wide_shift(B, LANE_SHLI, a, k)
+           : logical ? lane_wide_shift(B, LANE_SHRI, a, k)
+                     : lane_wide_sar(B, a, k);
+  }
+  int count = lane_wide_op(B, LANE_AND, b, lane_int_const(B, 63));
+  return left      ? lane_wide_op(B, LANE_SHLV, a, count)
+         : logical ? lane_wide_op(B, LANE_SHRV, a, count)
+                   : lane_wide_sarv(B, a, count);
+}
+
 static int lane_binary(LaneBuild *B, const LaneEnv *env,
                        const IRInstruction *ins) {
   if (!ins->text) {
@@ -678,14 +819,21 @@ static int lane_binary(LaneBuild *B, const LaneEnv *env,
     return -1;
   }
   if (ins->is_float) {
-    return ins->float_bits == 32 ? lane_float_binary(B, ins->text, a, b) : -1;
+    if (ins->float_bits != 32 && !B->wide) {
+      B->saw_wide = 1;
+      return -1;
+    }
+    return (ins->float_bits == 32) != B->wide
+               ? lane_float_binary(B, ins->text, a, b)
+               : -1;
   }
   a = lane_as_int(B, a);
   b = lane_as_int(B, b);
   if (a < 0 || b < 0) {
     return -1;
   }
-  return lane_int_binary(B, ins, a, b);
+  return B->wide ? lane_wide_int_binary(B, ins, a, b)
+                 : lane_int_binary(B, ins, a, b);
 }
 
 static int lane_unary(LaneBuild *B, const LaneEnv *env,
@@ -696,15 +844,21 @@ static int lane_unary(LaneBuild *B, const LaneEnv *env,
     return -1;
   }
   int kind = B->nodes[a].kind;
-  if (strcmp(op, "-") == 0 && kind == LK_F32) {
-    int sign = lane_const_node(B, 0x80000000u, LK_F32, 0);
-    return lane_add(B, LANE_XOR, a, sign, 0, LK_F32, 0);
+  if (strcmp(op, "-") == 0 && lane_is_float_kind(kind)) {
+    int sign = lane_sign_const(B, kind);
+    return sign < 0 ? -1 : lane_add(B, LANE_XOR, a, sign, 0, kind, 0);
   }
-  if (strcmp(op, "sqrt") == 0 && kind == LK_F32) {
-    return lane_add(B, LANE_FSQRT, a, 0, 0, LK_F32, 0);
+  if (strcmp(op, "sqrt") == 0 && lane_is_float_kind(kind)) {
+    return lane_add(B, LANE_FSQRT, a, 0, 0, kind, 0);
   }
   if (strcmp(op, "f32bits") == 0 && kind == LK_F32) {
     return lane_add(B, LANE_COPY, a, 0, 0, LK_INT, LX_U);
+  }
+  if (strcmp(op, "f64bits") == 0 && kind == LK_F64) {
+    return lane_add(B, LANE_COPY, a, 0, 0, LK_INT, 0);
+  }
+  if (strcmp(op, "bitsf") == 0 && ins->float_bits == 64 && kind == LK_INT) {
+    return lane_add(B, LANE_COPY, a, 0, 0, LK_F64, 0);
   }
   if (strcmp(op, "bitsf") == 0 && ins->float_bits == 32 && kind == LK_INT) {
     return lane_add(B, LANE_COPY, a, 0, 0, LK_F32, 0);
@@ -725,8 +879,10 @@ static int lane_unary(LaneBuild *B, const LaneEnv *env,
     return lane_add(B, LANE_ISUB, lane_int_const(B, 0), a, 0, LK_INT, 0);
   }
   if (strcmp(op, "~") == 0) {
-    int ones = lane_const_node(B, 0xFFFFFFFFu, LK_INT, LX_S);
-    return lane_add(B, LANE_XOR, a, ones, 0, LK_INT, B->nodes[a].ext);
+    int ones = lane_ones(B);
+    return ones < 0 ? -1
+                    : lane_add(B, LANE_XOR, a, ones, 0, LK_INT,
+                               B->nodes[a].ext);
   }
   return -1;
 }
@@ -767,11 +923,117 @@ static int lane_float_to_int_bits(LaneBuild *B, int f) {
   return lane_add(B, LANE_SELECT, bad, wrapped, fast, LK_INT, 0);
 }
 
+static int lane_int_type_bits(const char *type, int *bits, int *is_signed) {
+  static const struct {
+    const char *name;
+    int bits;
+    int is_signed;
+  } table[] = {{"int64", 64, 1}, {"uint64", 64, 0}, {"int32", 32, 1},
+               {"uint32", 32, 0}, {"int16", 16, 1}, {"uint16", 16, 0},
+               {"int8", 8, 1},   {"uint8", 8, 0},   {"char", 8, 0}};
+  for (size_t t = 0; type && t < sizeof(table) / sizeof(table[0]); t++) {
+    if (strcmp(type, table[t].name) == 0) {
+      *bits = table[t].bits;
+      *is_signed = table[t].is_signed;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int lane_wide_narrow(LaneBuild *B, int a, int bits, int is_signed) {
+  if (bits == 64 || a < 0) {
+    return a;
+  }
+  if (!is_signed) {
+    return lane_wide_op(B, LANE_AND, a,
+                        lane_int_const(B, (long long)((1ull << bits) - 1)));
+  }
+  return lane_wide_sar(B, lane_wide_shift(B, LANE_SHLI, a, 64 - bits),
+                       64 - bits);
+}
+
+static int lane_counter_offset(LaneBuild *B, int a) {
+  const LaneNode *n = &B->nodes[a];
+  if (n->op == LANE_IOTA) {
+    return lane_int_const(B, 0);
+  }
+  if (n->op != LANE_IADD && n->op != LANE_ISUB) {
+    return -1;
+  }
+  int iota = B->nodes[n->a].op == LANE_IOTA                        ? n->a
+             : n->op == LANE_IADD && B->nodes[n->b].op == LANE_IOTA ? n->b
+                                                                    : -1;
+  int other = iota == n->a ? n->b : n->a;
+  if (iota < 0 || (B->nodes[other].op != LANE_SCALAR &&
+                   B->nodes[other].op != LANE_CONST)) {
+    return -1;
+  }
+  if (n->op == LANE_IADD) {
+    return other;
+  }
+  return B->nodes[other].op == LANE_CONST
+             ? lane_int_const(B,
+                              (long long)(0ull - B->consts[B->nodes[other].a]))
+             : -1;
+}
+
+static int lane_counter_to_double(LaneBuild *B, int a) {
+  int offset = lane_counter_offset(B, a);
+  if (offset < 0) {
+    return -1;
+  }
+  for (int i = 0; i < B->n; i++) {
+    if (B->nodes[i].op == LANE_FIOTA && B->nodes[i].b != offset) {
+      return -1;
+    }
+  }
+  return lane_add(B, LANE_FIOTA, 0, offset, 0, LK_F64, 0);
+}
+
+static int lane_wide_cast(LaneBuild *B, int a, const IRInstruction *ins) {
+  const char *to = ins->text;
+  int kind = B->nodes[a].kind;
+  if (strcmp(to, "float64") == 0) {
+    if (kind == LK_F64) {
+      return a;
+    }
+    a = lane_as_int(B, a);
+    if (a < 0) {
+      return -1;
+    }
+    int counter = ins->is_unsigned ? -1 : lane_counter_to_double(B, a);
+    return counter >= 0 ? counter
+                        : lane_add(B, LANE_CVTI2F, a, ins->is_unsigned != 0,
+                                   0, LK_F64, 0);
+  }
+  int bits = 0;
+  int is_signed = 0;
+  if (!lane_int_type_bits(to, &bits, &is_signed)) {
+    return -1;
+  }
+  if (kind == LK_F64) {
+    return is_signed ? lane_wide_narrow(B,
+                                        lane_add(B, LANE_CVTF2I, a, 0, 0,
+                                                 LK_INT, 0),
+                                        bits, 1)
+                     : -1;
+  }
+  return lane_wide_narrow(B, lane_as_int(B, a), bits, is_signed);
+}
+
 static int lane_cast(LaneBuild *B, const LaneEnv *env,
                      const IRInstruction *ins) {
   int a = lane_value(B, env, &ins->lhs);
   const char *to = ins->text;
   if (a < 0 || !to) {
+    return -1;
+  }
+  if (B->wide) {
+    return lane_wide_cast(B, a, ins);
+  }
+  if (strcmp(to, "float64") == 0) {
+    B->saw_wide = 1;
     return -1;
   }
   int kind = B->nodes[a].kind;
@@ -806,7 +1068,8 @@ static int lane_cast(LaneBuild *B, const LaneEnv *env,
 }
 
 static int lane_decode_address(LaneBuild *B, size_t before,
-                               const IROperand *addr, const char **base_out) {
+                               const IROperand *addr, long long size,
+                               const char **base_out) {
   if (addr->kind != IR_OPERAND_TEMP || !addr->name) {
     return 0;
   }
@@ -831,7 +1094,9 @@ static int lane_decode_address(LaneBuild *B, size_t before,
   if (!shl || shl->op != IR_OP_BINARY || shl->is_float || !shl->text ||
       strcmp(shl->text, "<<") != 0 ||
       !ir_operand_is_symbol_named(&shl->lhs, B->iv) ||
-      shl->rhs.kind != IR_OPERAND_INT || shl->rhs.int_value != 2) {
+      shl->rhs.kind != IR_OPERAND_INT ||
+      (shl->rhs.int_value != 2 && shl->rhs.int_value != 3) ||
+      size != 1LL << shl->rhs.int_value) {
     return 0;
   }
   const char *type = lane_symbol_type(B->fn, base->name);
@@ -854,6 +1119,7 @@ static int lane_base_index(LaneBuild *B, const char *base) {
     return -1;
   }
   B->forward[B->n_bases] = -1;
+  B->elem[B->n_bases] = 0;
   B->bases[B->n_bases] = base;
   return B->n_bases++;
 }
@@ -877,7 +1143,7 @@ static void lane_refuse_address(LaneBuild *B, const IRInstruction *ins,
   char reason[320];
   snprintf(reason, sizeof(reason),
            "line %zu %s memory at an address other than `base[i]`; the lanes "
-           "read and write only 4-byte elements indexed by the loop counter, "
+           "read and write only elements indexed by the loop counter, "
            "through a pointer the loop does not change",
            (size_t)ins->location.line, verb);
   lane_why(B, LANE_WHY_ADDRESS, reason,
@@ -885,26 +1151,87 @@ static void lane_refuse_address(LaneBuild *B, const IRInstruction *ins,
            "offset to a pointer before the loop");
 }
 
+static void lane_refuse_wide_width(LaneBuild *B, const IRInstruction *ins,
+                                   const char *verb, long long size,
+                                   int masked) {
+  char reason[320];
+  snprintf(reason, sizeof(reason),
+           size == 4 && ins->is_float
+               ? "line %zu %s float32 elements, and this loop also needs "
+                 "64-bit lanes, which hold float64 and integers"
+           : size == 4 && masked
+               ? "line %zu %s 4-byte elements under a condition, and the "
+                 "64-bit lanes mask only 8-byte elements"
+               : "line %zu %s %lld-byte elements, and the 64-bit lanes take "
+                 "8-byte elements and 4-byte integers",
+           (size_t)ins->location.line, verb, size);
+  lane_why(B, LANE_WHY_WIDTH, reason,
+           size == 4 && ins->is_float
+               ? "keep one loop in float32 or float64, and convert in a loop "
+                 "of its own"
+               : "");
+}
+
+static int lane_access_width(LaneBuild *B, const IRInstruction *ins,
+                             const char *verb, int masked) {
+  long long size = ins->rhs.kind == IR_OPERAND_INT ? ins->rhs.int_value : 0;
+  if (!B->wide) {
+    if (size == 4) {
+      return 4;
+    }
+    B->saw_wide |= size == 8;
+    lane_refuse_width(B, ins, verb);
+    return 0;
+  }
+  if (size == 8 || (size == 4 && !ins->is_float && !masked)) {
+    return (int)size;
+  }
+  lane_refuse_wide_width(B, ins, verb, size, masked);
+  return 0;
+}
+
+static int lane_base_width(LaneBuild *B, int bi, int size, int load,
+                           int is_unsigned) {
+  unsigned bit = 1u << bi;
+  if (B->elem[bi] != 0 && B->elem[bi] != size) {
+    return 0;
+  }
+  B->elem[bi] = size;
+  if (!load || size != 4 || !B->wide) {
+    return 1;
+  }
+  if (B->loaded_bases & bit) {
+    return ((B->unsigned_bases & bit) != 0) == (is_unsigned != 0);
+  }
+  B->loaded_bases |= bit;
+  B->unsigned_bases |= is_unsigned ? bit : 0u;
+  return 1;
+}
+
 static int lane_load(LaneBuild *B, const IRInstruction *ins, size_t at) {
   const char *base = NULL;
-  lane_refuse_width(B, ins, "reads");
-  if (ins->rhs.kind != IR_OPERAND_INT || ins->rhs.int_value != 4) {
+  int size = lane_access_width(B, ins, "reads", B->path >= 0);
+  if (!size) {
     return -1;
   }
-  if (!lane_decode_address(B, at, &ins->lhs, &base)) {
+  if (!lane_decode_address(B, at, &ins->lhs, size, &base)) {
     lane_refuse_address(B, ins, "reads");
     return -1;
   }
   int bi = lane_base_index(B, base);
-  if (bi < 0) {
+  if (bi < 0 || !lane_base_width(B, bi, size, 1, ins->is_unsigned)) {
     return -1;
   }
   if (B->forward[bi] >= 0) {
-    return B->forward[bi];
+    return B->wide && size == 4
+               ? lane_wide_narrow(B, lane_as_int(B, B->forward[bi]), 32,
+                                  !ins->is_unsigned)
+               : B->forward[bi];
   }
-  int kind = ins->is_float ? LK_F32 : LK_INT;
-  int ext = ins->is_float ? 0 : (ins->is_unsigned ? LX_U : LX_S);
-  if (ins->is_float && ins->float_bits != 32 && ins->float_bits != 0) {
+  int kind = !ins->is_float ? LK_INT : B->wide ? LK_F64 : LK_F32;
+  int ext = ins->is_float || B->wide ? 0 : (ins->is_unsigned ? LX_U : LX_S);
+  if (ins->is_float && ins->float_bits != 0 &&
+      ins->float_bits != (B->wide ? 64 : 32)) {
     return -1;
   }
   if (B->path >= 0 && !(B->plain_access & (1u << bi))) {
@@ -917,18 +1244,20 @@ static int lane_load(LaneBuild *B, const IRInstruction *ins, size_t at) {
 static int lane_store(LaneBuild *B, const LaneEnv *env,
                       const IRInstruction *ins, size_t at) {
   const char *base = NULL;
-  lane_refuse_width(B, ins, "writes");
-  if ((B->depth && B->path < 0) || ins->rhs.kind != IR_OPERAND_INT ||
-      ins->rhs.int_value != 4) {
+  if (B->depth && B->path < 0) {
     return 0;
   }
-  if (!lane_decode_address(B, at, &ins->dest, &base)) {
+  int size = lane_access_width(B, ins, "writes", B->path >= 0);
+  if (!size) {
+    return 0;
+  }
+  if (!lane_decode_address(B, at, &ins->dest, size, &base)) {
     lane_refuse_address(B, ins, "writes");
     return 0;
   }
   int value = lane_value(B, env, &ins->lhs);
   int bi = lane_base_index(B, base);
-  if (value < 0 || bi < 0) {
+  if (value < 0 || bi < 0 || !lane_base_width(B, bi, size, 0, 0)) {
     return 0;
   }
   if (B->nodes[value].kind == LK_MASK) {
@@ -1075,11 +1404,10 @@ static int lane_branch_masks(LaneBuild *B, const LaneEnv *env,
                              const IRInstruction *br, int *mask,
                              int *inverted, int *then_mask, int *else_mask) {
   *mask = lane_condition(B, lane_value(B, env, &br->lhs), inverted);
-  int ones = lane_int_const(B, 0xFFFFFFFFLL);
-  if (*mask < 0 || ones < 0) {
+  if (*mask < 0) {
     return 0;
   }
-  int flipped = lane_add(B, LANE_XOR, *mask, ones, 0, LK_MASK, 0);
+  int flipped = lane_not(B, *mask);
   *then_mask = *inverted ? flipped : *mask;
   *else_mask = *inverted ? *mask : flipped;
   if (B->path >= 0 && flipped >= 0) {
@@ -1160,8 +1488,42 @@ static int lane_declare(LaneBuild *B, LaneEnv *env, const IRInstruction *ins) {
   if (!ins->dest.name || !lane_type_kind(ins->text, &kind, &ext)) {
     return 0;
   }
-  int zero = kind == LK_F32 ? lane_float_const(B, 0.0) : lane_int_const(B, 0);
+  if (lane_is_float_kind(kind) && kind != lane_float_kind(B)) {
+    B->saw_wide |= kind == LK_F64;
+    return 0;
+  }
+  int zero = lane_is_float_kind(kind) ? lane_float_const(B, 0.0)
+                                      : lane_int_const(B, 0);
   return zero >= 0 && lane_env_set(env, ins->dest.name, zero);
+}
+
+static int lane_carry_node(const LaneBuild *B, const char *name) {
+  for (int r = 0; r < B->n_carried; r++) {
+    if (strcmp(B->carried[r], name) != 0) {
+      continue;
+    }
+    for (int i = 0; i < B->n; i++) {
+      if (B->nodes[i].op == LANE_CARRY && B->nodes[i].a == r) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+static int lane_bind(LaneBuild *B, LaneEnv *env, const IROperand *dest,
+                     int value) {
+  int bits = 64;
+  int is_signed = 0;
+  if (B->wide && value >= 0 && dest->kind == IR_OPERAND_SYMBOL &&
+      B->nodes[value].kind == LK_INT &&
+      lane_int_type_bits(lane_symbol_type(B->fn, dest->name), &bits,
+                         &is_signed) &&
+      bits < 64 &&
+      !lane_depends_on(B, value, lane_carry_node(B, dest->name))) {
+    value = lane_wide_narrow(B, value, bits, is_signed);
+  }
+  return value >= 0 && lane_env_set(env, dest->name, value);
 }
 
 static int lane_assign(LaneBuild *B, LaneEnv *env, const IRInstruction *ins) {
@@ -1171,14 +1533,15 @@ static int lane_assign(LaneBuild *B, LaneEnv *env, const IRInstruction *ins) {
     int ext = 0;
     if (!lane_type_kind(lane_symbol_type(B->fn, ins->dest.name), &kind,
                         &ext) ||
-        kind != LK_F32) {
+        kind != lane_float_kind(B)) {
+      B->saw_wide |= kind == LK_F64;
       return 0;
     }
     value = lane_float_const(B, ins->lhs.float_value);
   } else {
     value = lane_value(B, env, &ins->lhs);
   }
-  return value >= 0 && lane_env_set(env, ins->dest.name, value);
+  return lane_bind(B, env, &ins->dest, value);
 }
 
 static void lane_source_name(const char *raw, char *out, size_t cap) {
@@ -1276,8 +1639,8 @@ static int lane_refuse_operand(LaneBuild *B, const LaneEnv *env,
     lane_source_name(pointer, name, sizeof(name));
     snprintf(reason, sizeof(reason),
              "line %zu computes an address from `%s` other than `base[i]`; "
-             "the lanes read and write only 4-byte elements indexed by the "
-             "loop counter",
+             "the lanes read and write only elements indexed by the loop "
+             "counter",
              line, name);
     lane_why(B, LANE_WHY_ADDRESS, reason,
              "index each array by the counter alone, and bind any row, field "
@@ -1288,12 +1651,16 @@ static int lane_refuse_operand(LaneBuild *B, const LaneEnv *env,
     const char *type = lane_symbol_type(B->fn, op->name);
     lane_source_name(op->name, name, sizeof(name));
     snprintf(reason, sizeof(reason),
-             "line %zu reads `%s`, a %s, and a 32-bit lane holds only "
-             "float32 and integers of 32 bits or fewer",
+             B->wide ? "line %zu reads `%s`, a %s, and a 64-bit lane holds "
+                       "only float64 and integers"
+                     : "line %zu reads `%s`, a %s, and a 32-bit lane holds "
+                       "only float32 and integers of 32 bits or fewer",
              line, name, type ? type : "value of unknown type");
     lane_why(B, LANE_WHY_WIDTH, reason,
-             "keep the values the loop computes with in float32 or 32-bit "
-             "integers");
+             B->wide ? "keep one loop in float32 or float64, and convert in a "
+                       "loop of its own"
+                     : "keep the values the loop computes with in float32 or "
+                       "32-bit integers");
     return 1;
   }
   return 0;
@@ -1320,7 +1687,7 @@ static int lane_wide_operand(LaneBuild *B, const LaneEnv *env,
 static int lane_refuse_int_op(LaneBuild *B, const LaneEnv *env,
                               const IRInstruction *ins, char *reason,
                               size_t reason_cap, char *fix, size_t fix_cap) {
-  if (ins->op != IR_OP_BINARY || ins->is_float || !ins->text) {
+  if (B->wide || ins->op != IR_OP_BINARY || ins->is_float || !ins->text) {
     return 0;
   }
   const char *op = ins->text;
@@ -1396,7 +1763,32 @@ static void lane_refuse_op(LaneBuild *B, const LaneEnv *env,
   }
   int divides = ins->op == IR_OP_BINARY && !ins->is_float && ins->text &&
                 (strcmp(ins->text, "/") == 0 || strcmp(ins->text, "%") == 0);
-  if (ins->is_float && ins->float_bits == 64) {
+  int casts = ins->op == IR_OP_CAST;
+  int source = casts ? lane_value(B, env, &ins->lhs) : -1;
+  int from_float = source >= 0 && lane_is_float_kind(B->nodes[source].kind);
+  int narrow_float = casts ? strcmp(text, "float32") == 0
+                           : ins->is_float && ins->float_bits == 32;
+  if (B->wide && narrow_float) {
+    snprintf(reason, sizeof(reason),
+             "line %zu works in float32, and this loop also needs 64-bit "
+             "lanes, which hold float64 and integers",
+             line);
+    snprintf(fix, sizeof(fix), "keep one loop in float32 or float64, and "
+                               "convert in a loop of its own");
+  } else if (B->wide && casts && from_float) {
+    snprintf(reason, sizeof(reason),
+             "line %zu converts float64 to `%s`; the 64-bit lanes convert "
+             "float64 only to signed integers, whose out-of-range result "
+             "the lanes reproduce bit for bit",
+             line, text);
+    snprintf(fix, sizeof(fix), "convert to int64 inside the loop, and to "
+                               "the unsigned type after it");
+  } else if (B->wide && casts) {
+    snprintf(reason, sizeof(reason),
+             "line %zu converts to `%s`, a type the 64-bit lanes do not hold",
+             line, text);
+    fix[0] = '\0';
+  } else if (ins->is_float && ins->float_bits == 64) {
     snprintf(reason, sizeof(reason),
              "line %zu computes `%s` in float64, and the lane vectorizer runs "
              "eight 32-bit lanes; the float64 kernels take a sum, a dot "
@@ -1488,7 +1880,7 @@ static int lane_eval_one(LaneBuild *B, LaneEnv *env, size_t i) {
        ins->dest.kind != IR_OPERAND_SYMBOL)) {
     return 0;
   }
-  return lane_env_set(env, ins->dest.name, value);
+  return lane_bind(B, env, &ins->dest, value);
 }
 
 static int lane_eval_range(LaneBuild *B, LaneEnv *env, size_t lo, size_t hi,
@@ -1629,8 +2021,10 @@ static int lane_depends_on(const LaneBuild *B, int node, int target) {
 
 static int lane_negate(LaneBuild *B, int value, int is_float) {
   if (is_float) {
-    int sign = lane_const_node(B, 0x80000000u, LK_INT, LX_U);
-    return sign < 0 ? -1 : lane_add(B, LANE_XOR, value, sign, 0, LK_F32, 0);
+    int sign = lane_sign_const(B, LK_INT);
+    return sign < 0 ? -1
+                    : lane_add(B, LANE_XOR, value, sign, 0, lane_float_kind(B),
+                               0);
   }
   int zero = lane_int_const(B, 0);
   return zero < 0 ? -1 : lane_add(B, LANE_ISUB, zero, value, 0, LK_INT, 0);
@@ -1666,7 +2060,7 @@ static int lane_addend(LaneBuild *B, int node, int carry, int *op) {
   if (inner != carry && rest < 0) {
     return -1;
   }
-  int kind = is_float ? LK_F32 : LK_INT;
+  int kind = is_float ? lane_float_kind(B) : LK_INT;
   if (!adds) {
     return rest < 0 ? lane_negate(B, other, is_float)
                     : lane_add(B, n.op, rest, other, 0, kind, 0);
@@ -1718,8 +2112,6 @@ static const char *lane_op_name(int op) {
 
 enum { LANE_CARRY_CHAIN, LANE_CARRY_WIDE_SUM, LANE_CARRY_LAST_MATCH,
        LANE_CARRY_PREVIOUS, LANE_CARRY_FLAG, LANE_CARRY_EXTREMUM };
-
-static int lane_depends_on(const LaneBuild *B, int node, int target);
 
 static int lane_chain_op(const LaneBuild *B, int node, int carry) {
   while (node >= 0 && node != carry) {
@@ -1804,6 +2196,19 @@ static void lane_refuse_carried(LaneBuild *B, int r, int final, int shape,
   lane_why(B, LANE_WHY_CARRIED, reason, fix);
 }
 
+static int lane_sum_type(const LaneBuild *B, const char *type, int is_float) {
+  int bits = 0;
+  int is_signed = 0;
+  if (!type) {
+    return 0;
+  }
+  if (is_float) {
+    return strcmp(type, B->wide ? "float64" : "float32") == 0;
+  }
+  return B->wide ? lane_int_type_bits(type, &bits, &is_signed)
+                 : strcmp(type, "int32") == 0 || strcmp(type, "uint32") == 0;
+}
+
 static int lane_reduction(LaneBuild *B, int r, int final, int *kind_out) {
   int carry = -1;
   for (int i = 0; i < B->n; i++) {
@@ -1822,7 +2227,7 @@ static int lane_reduction(LaneBuild *B, int r, int final, int *kind_out) {
     op = 0;
     int on = s.b == carry ? -1 : lane_addend(B, s.b, carry, &op);
     int off = s.c == carry ? -1 : lane_addend(B, s.c, carry, &op);
-    int identity = op == LANE_FADD ? lane_const_node(B, 0x80000000u, LK_F32, 0)
+    int identity = op == LANE_FADD ? lane_sign_const(B, lane_float_kind(B))
                                    : lane_int_const(B, 0);
     if (on >= 0 && s.c == carry) {
       value = lane_select(B, s.a, on, identity);
@@ -1833,9 +2238,8 @@ static int lane_reduction(LaneBuild *B, int r, int final, int *kind_out) {
     }
   }
   const char *type = lane_symbol_type(B->fn, B->carried[r]);
-  int fsum = op == LANE_FADD && type && strcmp(type, "float32") == 0;
-  int isum = op == LANE_IADD && type &&
-             (strcmp(type, "int32") == 0 || strcmp(type, "uint32") == 0);
+  int fsum = op == LANE_FADD && lane_sum_type(B, type, 1);
+  int isum = op == LANE_IADD && lane_sum_type(B, type, 0);
   if (value < 0 || (!fsum && !isum) || lane_depends_on(B, value, carry)) {
     const LaneNode *f = &B->nodes[final];
     int picks = f->op == LANE_SELECT && (f->b == carry || f->c == carry);
@@ -1893,7 +2297,7 @@ static int lane_serialize(const LaneBuild *B, const LanePlan *plan,
   int remap[LANES_MAX_OPS];
   int const_map[LANES_MAX_CONSTS];
   int scalar_map[LANES_MAX_SCALARS];
-  uint32_t consts[LANES_MAX_CONSTS];
+  uint64_t consts[LANES_MAX_CONSTS];
   int scalars[LANES_MAX_SCALARS];
   int n_ops = 0;
   int n_consts = 0;
@@ -1939,8 +2343,17 @@ static int lane_serialize(const LaneBuild *B, const LanePlan *plan,
   a[k++] = ir_operand_int(n_ops);
   a[k++] = ir_operand_int(plan->n_reduce);
   a[k++] = ir_operand_int(B->stored);
-  a[k++] = ir_operand_int((uses_iota ? LANES_FLAG_IOTA : 0) |
-                          (B->keep_last ? LANES_FLAG_KEEP_LAST : 0));
+  unsigned narrow_bases = 0;
+  for (int i = 0; B->wide && i < B->n_bases; i++) {
+    narrow_bases |= B->elem[i] == 4 ? 1u << i : 0u;
+  }
+  a[k++] = ir_operand_int(
+      (uses_iota ? LANES_FLAG_IOTA : 0) |
+      (B->keep_last ? LANES_FLAG_KEEP_LAST : 0) |
+      (B->wide ? LANES_FLAG_WIDE : 0) |
+      (long long)(narrow_bases << LANES_NARROW_BASE_SHIFT) |
+      (long long)((B->unsigned_bases & narrow_bases)
+                  << LANES_UNSIGNED_BASE_SHIFT));
   for (int i = 0; i < B->n_bases; i++) {
     a[k++] = ir_operand_symbol(B->bases[i]);
   }
@@ -1980,7 +2393,7 @@ static int lane_serialize(const LaneBuild *B, const LanePlan *plan,
     }
     if (n.op == LANE_CONST || n.op == LANE_SCALAR || n.op == LANE_LOAD ||
         n.op == LANE_IOTA) {
-      n.b = n.kind == LK_F32;
+      n.b = lane_is_float_kind(n.kind);
     }
     a[k++] = ir_operand_int(n.op);
     a[k++] = ir_operand_int(n.a);
@@ -2007,7 +2420,8 @@ static int lane_install_partial(LaneBuild *B, size_t *at, int r, int fsum) {
   decl.location = where;
   snprintf(name, sizeof(name), "__lanes_%zu_s%d", B->tag, r);
   decl.dest = ir_operand_symbol(name);
-  decl.text = mettle_strdup(fsum ? "float32" : "int32");
+  decl.text = mettle_strdup(B->wide ? (fsum ? "float64" : "int64")
+                                    : (fsum ? "float32" : "int32"));
   IRInstruction take = {0};
   take.op = IR_OP_ADDRESS_OF;
   take.location = where;
@@ -2035,9 +2449,9 @@ static int lane_install_fold(LaneBuild *B, size_t *at, int r, int fsum) {
   load.location = where;
   load.lhs = ir_operand_temp(addr);
   load.dest = ir_operand_temp(value);
-  load.rhs = ir_operand_int(4);
+  load.rhs = ir_operand_int(B->wide ? 8 : 4);
   load.is_float = fsum;
-  load.float_bits = fsum ? 32 : 0;
+  load.float_bits = fsum ? (B->wide ? 64 : 32) : 0;
   load.dest.float_bits = load.float_bits;
   IRInstruction add = {0};
   add.op = IR_OP_BINARY;
@@ -2085,7 +2499,7 @@ static int lane_install(LaneBuild *B, const LanePlan *plan,
   fused.op = IR_OP_SIMD_LANES;
   fused.location = B->fn->instructions[at].location;
   fused.dest = ir_operand_symbol(B->iv);
-  fused.float_bits = 32;
+  fused.float_bits = B->wide ? 64 : 32;
   if (!ir_operand_clone(bound, &fused.lhs) ||
       !lane_serialize(B, plan, &fused)) {
     ir_instruction_destroy_storage(&fused);
@@ -2425,34 +2839,76 @@ static int lane_computes(const LaneBuild *B) {
   return 0;
 }
 
-static int lane_try_at(IRFunction *fn, size_t header, int install,
-                       size_t *inserted) {
-  LaneBuild *B = calloc(1, sizeof(LaneBuild));
-  LaneEnv env = {0};
-  LanePlan plan = {{0}, 0};
-  IROperand bound = ir_operand_none();
-  int ok = 1;
-  *inserted = 0;
-  if (!B) {
+typedef struct {
+  LaneBuild *B;
+  LaneEnv env;
+  LanePlan plan;
+  IROperand bound;
+  int planned;
+} LaneAttempt;
+
+static int lane_attempt(LaneAttempt *t, IRFunction *fn, size_t header,
+                        int wide) {
+  memset(t, 0, sizeof(*t));
+  t->bound = ir_operand_none();
+  t->B = calloc(1, sizeof(LaneBuild));
+  if (!t->B) {
     return 0;
   }
-  B->fn = fn;
-  int planned = lane_plan_loop(B, &env, &plan, header, &bound);
-  if (B->why != LANE_WHY_NONE) {
-    lane_record_verdict(B, header);
+  t->B->fn = fn;
+  t->B->wide = wide;
+  t->planned = lane_plan_loop(t->B, &t->env, &t->plan, header, &t->bound);
+  return 1;
+}
+
+static void lane_attempt_free(LaneAttempt *t) {
+  if (!t->B) {
+    return;
   }
-  if (planned && install) {
+  ir_operand_destroy(&t->bound);
+  free(t->env.items);
+  free(t->B->written);
+  free(t->B->address_temps);
+  free(t->B);
+  t->B = NULL;
+}
+
+static int lane_try_at(IRFunction *fn, size_t header, int install,
+                       size_t *inserted) {
+  LaneAttempt narrow;
+  LaneAttempt wide;
+  wide.B = NULL;
+  *inserted = 0;
+  if (!lane_attempt(&narrow, fn, header, 0)) {
+    return 0;
+  }
+  LaneAttempt *use = &narrow;
+  if (!narrow.planned && narrow.B->saw_wide) {
+    if (!lane_attempt(&wide, fn, header, 1)) {
+      lane_attempt_free(&narrow);
+      return 0;
+    }
+    use = &wide;
+  }
+  LaneBuild *B = use->B;
+  int narrow_told = narrow.B->why != LANE_WHY_NONE && !narrow.B->why_wide;
+  const LaneBuild *told =
+      use->planned ? B
+      : use == &wide && !narrow_told && B->why != LANE_WHY_NONE ? B
+                                                                 : narrow.B;
+  if (told->why != LANE_WHY_NONE) {
+    lane_record_verdict(told, header);
+  }
+  int ok = 1;
+  if (use->planned && install) {
     lane_hoist_prefix(B);
     B->tag = lane_pick_tag(B);
-    ok = lane_install(B, &plan, &bound, inserted);
+    ok = lane_install(B, &use->plan, &use->bound, inserted);
     *inserted += B->header - header;
   }
-  int owned = planned && lane_computes(B);
-  ir_operand_destroy(&bound);
-  free(env.items);
-  free(B->written);
-  free(B->address_temps);
-  free(B);
+  int owned = use->planned && lane_computes(B);
+  lane_attempt_free(&narrow);
+  lane_attempt_free(&wide);
   return install ? ok : owned;
 }
 

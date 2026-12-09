@@ -8,6 +8,7 @@
 #include "../ir_explain_ownership.h"
 #include "../ir_explain_safety.h"
 #include "../ir_explain_ledger.h"
+#include "../ir_lanes.h"
 #include "../../error/diag_style.h"
 
 #include <stdarg.h>
@@ -5360,7 +5361,6 @@ static const char *const IR_KERNEL_DESC[IR_OP_KIND_COUNT] = {
     [IR_OP_SIMD_AFFINE_MAP_F32] = "vfmadd231ps, 8-wide float32 affine map",
     [IR_OP_SIMD_EXP_F32] = "8-wide float32 exp (Cephes polynomial, AVX2)",
     [IR_OP_SIMD_SILU_F32] = "8-wide float32 SiLU and SwiGLU gate (AVX2 exp poly)",
-    [IR_OP_SIMD_I2F_REDUCE_F64] = "4-wide float64 counter reduction (AVX2)",
     [IR_OP_SIMD_MATMUL_N32] = "32x32 int32 matrix-multiply kernel",
     [IR_OP_SIMD_INSERTION_SORT_I32] = "accelerated int32 insertion sort",
 };
@@ -5386,13 +5386,18 @@ static void ir_explain_lanes_desc(const IRInstruction *ins, char *buf,
   } else {
     snprintf(work, sizeof(work), "%lld %s", sums, sums == 1 ? "sum" : "sums");
   }
-  int keep_last = ins->argument_count > 6 && (ins->arguments[6].int_value & 2);
+  long long flags = ins->argument_count > 6 ? ins->arguments[6].int_value : 0;
+  int keep_last = (flags & LANES_FLAG_KEEP_LAST) != 0;
+  int wide = (flags & LANES_FLAG_WIDE) != 0;
   snprintf(buf, cap,
-           "8 lanes of 32 bits, %lld ops, %s (AVX2 lane vectorizer; the "
-           "scalar loop finishes the last %s)",
-           ops, work,
-           keep_last ? "1 to 8, so values read after the loop come from it"
-                     : "7 or fewer");
+           "%s, %lld ops, %s (AVX2 lane vectorizer; the scalar loop finishes "
+           "the last %s)",
+           wide ? "4 lanes of 64 bits" : "8 lanes of 32 bits", ops, work,
+           keep_last ? (wide ? "1 to 4, so values read after the loop come "
+                               "from it"
+                             : "1 to 8, so values read after the loop come "
+                               "from it")
+                     : (wide ? "3 or fewer" : "7 or fewer"));
 }
 
 static int ir_explain_widened_dot_desc(const IRInstruction *ins, char *buf,

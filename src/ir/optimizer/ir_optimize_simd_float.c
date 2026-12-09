@@ -1300,21 +1300,9 @@ int ir_simd_affine_map_float_pass(IRFunction *function, int *changed) {
   return 1;
 }
 
-#define I2F_STEP_MUL 0
-#define I2F_STEP_ADD 1
-#define I2F_STEP_SUBR 2
-#define I2F_STEP_SUBL 3
-#define I2F_STEP_DIVR 4
-#define I2F_MAX_STEPS 8
-
-typedef struct {
-  int op_code;
-  double k;
-} I2fChainStep;
-
-static const IRInstruction *ir_i2f_resolve_producer(IRFunction *function,
-                                                    size_t before,
-                                                    const IROperand *op) {
+static const IRInstruction *ir_resolve_producer(IRFunction *function,
+                                                size_t before,
+                                                const IROperand *op) {
   if (!op || !op->name) {
     return NULL;
   }
@@ -1329,335 +1317,6 @@ static const IRInstruction *ir_i2f_resolve_producer(IRFunction *function,
     }
   }
   return NULL;
-}
-
-static int ir_i2f_operand_is_f64_const(const IROperand *op, double *value_out) {
-  if (!op || op->kind != IR_OPERAND_FLOAT || op->float_bits != 64) {
-    return 0;
-  }
-  *value_out = op->float_value;
-  return 1;
-}
-
-static int ir_i2f_extract_chain(IRFunction *function, size_t before,
-                                const IROperand *op, const char *iv,
-                                I2fChainStep *steps, int *nsteps) {
-  const IRInstruction *p = ir_i2f_resolve_producer(function, before, op);
-  if (!p) {
-    return 0;
-  }
-  if (p->op == IR_OP_CAST && !p->is_float && p->text &&
-      strcmp(p->text, "float64") == 0 &&
-      ir_operand_is_symbol_named(&p->lhs, iv)) {
-    return 1;
-  }
-  if (p->op != IR_OP_BINARY || !p->is_float || !p->text) {
-    return 0;
-  }
-
-  double k = 0.0;
-  int l_const = ir_i2f_operand_is_f64_const(&p->lhs, &k);
-  double kr = 0.0;
-  int r_const = ir_i2f_operand_is_f64_const(&p->rhs, &kr);
-  const IROperand *inner = NULL;
-  int code = -1;
-
-  if (r_const && !l_const) {
-    inner = &p->lhs;
-    k = kr;
-    if (strcmp(p->text, "+") == 0) {
-      code = I2F_STEP_ADD;
-    } else if (strcmp(p->text, "-") == 0) {
-      code = I2F_STEP_SUBR;
-    } else if (strcmp(p->text, "*") == 0) {
-      code = I2F_STEP_MUL;
-    } else if (strcmp(p->text, "/") == 0) {
-      code = I2F_STEP_DIVR;
-    } else {
-      return 0;
-    }
-  } else if (l_const && !r_const) {
-    inner = &p->rhs;
-    if (strcmp(p->text, "+") == 0) {
-      code = I2F_STEP_ADD;
-    } else if (strcmp(p->text, "*") == 0) {
-      code = I2F_STEP_MUL;
-    } else if (strcmp(p->text, "-") == 0) {
-      code = I2F_STEP_SUBL;
-    } else {
-      return 0;
-    }
-  } else {
-    return 0;
-  }
-
-  size_t pidx = (size_t)(p - function->instructions);
-  if (!ir_i2f_extract_chain(function, pidx, inner, iv, steps, nsteps)) {
-    return 0;
-  }
-  if (*nsteps >= I2F_MAX_STEPS) {
-    return 0;
-  }
-  steps[*nsteps].op_code = code;
-  steps[*nsteps].k = k;
-  (*nsteps)++;
-  return 1;
-}
-
-static double ir_i2f_eval_chain(const I2fChainStep *steps, int nsteps,
-                                double i) {
-  double x = i;
-  for (int s = 0; s < nsteps; s++) {
-    double k = steps[s].k;
-    switch (steps[s].op_code) {
-    case I2F_STEP_MUL: x = x * k; break;
-    case I2F_STEP_ADD: x = x + k; break;
-    case I2F_STEP_SUBR: x = x - k; break;
-    case I2F_STEP_SUBL: x = k - x; break;
-    case I2F_STEP_DIVR: x = x / k; break;
-    default: break;
-    }
-  }
-  return x;
-}
-
-static int ir_i2f_resolve_const_bound(IRFunction *function, size_t before,
-                                      const IROperand *rhs, long long *out) {
-  if (!rhs) {
-    return 0;
-  }
-  if (rhs->kind == IR_OPERAND_INT) {
-    *out = rhs->int_value;
-    return 1;
-  }
-  if (rhs->kind == IR_OPERAND_TEMP && rhs->name) {
-    const IRInstruction *p =
-        ir_find_temp_producer_before(function, before, rhs->name);
-    if (p && p->op == IR_OP_CAST && p->lhs.kind == IR_OPERAND_INT) {
-      *out = p->lhs.int_value;
-      return 1;
-    }
-  }
-  return 0;
-}
-
-static int ir_i2f_body_is_safe(IRFunction *function, size_t lo, size_t hi) {
-  for (size_t i = lo; i < hi; i++) {
-    switch (function->instructions[i].op) {
-    case IR_OP_STORE:
-    case IR_OP_CALL:
-    case IR_OP_CALL_INDIRECT:
-    case IR_OP_BRANCH_ZERO:
-    case IR_OP_BRANCH_EQ:
-    case IR_OP_JUMP:
-    case IR_OP_LABEL:
-    case IR_OP_INLINE_ASM:
-    case IR_OP_MEMCPY_INLINE:
-    case IR_OP_NEW:
-    case IR_OP_ADDRESS_OF:
-    case IR_OP_RETURN:
-      return 0;
-    default:
-      break;
-    }
-  }
-  return 1;
-}
-
-static int ir_try_vectorize_i2f_reduce_at(IRFunction *function,
-                                          size_t header_index, int *changed) {
-  size_t compare_index = 0;
-  size_t branch_index = (size_t)-1;
-  size_t jump_index = (size_t)-1;
-  size_t increment_index = 0;
-  const char *iv_symbol = NULL;
-  const char *acc_symbol = NULL;
-  const char *loop_label = NULL;
-  const char *exit_label = NULL;
-  long long bound = 0;
-  I2fChainStep steps[I2F_MAX_STEPS];
-  int nsteps = 0;
-  int found = 0;
-  IRInstruction fused = {0};
-
-  if (!function || header_index + 4 >= function->instruction_count) {
-    return 1;
-  }
-  IRInstruction *header = &function->instructions[header_index];
-  if (header->op != IR_OP_LABEL || !ir_label_is_while_header(header->text)) {
-    return 1;
-  }
-  loop_label = header->text;
-
-  for (size_t i = header_index + 1; i < function->instruction_count; i++) {
-    IROpcode op = function->instructions[i].op;
-    if (op == IR_OP_BRANCH_ZERO) {
-      branch_index = i;
-      break;
-    }
-    if (op == IR_OP_JUMP || op == IR_OP_LABEL || op == IR_OP_BRANCH_EQ) {
-      break;
-    }
-  }
-  if (branch_index == (size_t)-1) {
-    return 1;
-  }
-  const IRInstruction *branch = &function->instructions[branch_index];
-  if (!branch->text || branch->lhs.kind != IR_OPERAND_TEMP || !branch->lhs.name) {
-    return 1;
-  }
-  const IRInstruction *compare =
-      ir_find_temp_producer_before(function, branch_index, branch->lhs.name);
-  if (!compare || compare->op != IR_OP_BINARY || compare->is_float ||
-      !compare->text || strcmp(compare->text, "<") != 0 ||
-      compare->lhs.kind != IR_OPERAND_SYMBOL || !compare->lhs.name) {
-    return 1;
-  }
-  compare_index = (size_t)(compare - function->instructions);
-  iv_symbol = compare->lhs.name;
-  exit_label = branch->text;
-
-  if (!ir_i2f_resolve_const_bound(function, compare_index, &compare->rhs,
-                                  &bound) ||
-      bound < 1) {
-    return 1;
-  }
-
-  for (size_t i = branch_index + 1; i < function->instruction_count; i++) {
-    if (function->instructions[i].op == IR_OP_JUMP &&
-        function->instructions[i].text &&
-        strcmp(function->instructions[i].text, loop_label) == 0) {
-      jump_index = i;
-      break;
-    }
-    if (function->instructions[i].op == IR_OP_LABEL &&
-        function->instructions[i].text &&
-        strcmp(function->instructions[i].text, exit_label) == 0) {
-      break;
-    }
-  }
-  if (jump_index == (size_t)-1) {
-    return 1;
-  }
-  if (!ir_fused_loop_exit_is_adjacent(function, jump_index, exit_label)) {
-    return 1;
-  }
-  if (ir_loop_body_is_unclaimable(function, branch_index + 1, jump_index)) {
-    return 1;
-  }
-  if (!ir_i2f_body_is_safe(function, branch_index + 1, jump_index)) {
-    return 1;
-  }
-
-  increment_index = jump_index;
-  while (increment_index > branch_index + 1) {
-    increment_index--;
-    if (function->instructions[increment_index].op != IR_OP_NOP) {
-      break;
-    }
-  }
-  if (!ir_try_parse_direct_unit_increment(
-          &function->instructions[increment_index], iv_symbol)) {
-    return 1;
-  }
-  if (!ir_iv_zero_at_header(function, header_index, iv_symbol)) {
-    return 1;
-  }
-
-  for (size_t i = branch_index + 1; i < jump_index; i++) {
-    const IRInstruction *ins = &function->instructions[i];
-    const IRInstruction *cast = NULL;
-    const char *t = NULL;
-    int local_nsteps = 0;
-    if (!(ins->op == IR_OP_BINARY && !ins->is_float && ins->text &&
-          strcmp(ins->text, "+") == 0 && ins->dest.kind == IR_OPERAND_SYMBOL &&
-          ins->dest.name &&
-          ir_operand_is_symbol_named(&ins->lhs, ins->dest.name) &&
-          ir_operand_is_temp(&ins->rhs))) {
-      continue;
-    }
-    t = ins->dest.name;
-    if (strcmp(t, iv_symbol) == 0) {
-      continue;
-    }
-    cast = ir_find_temp_producer_before(function, i, ins->rhs.name);
-    if (!cast || cast->op != IR_OP_CAST || !cast->is_float || !cast->text ||
-        strcmp(cast->text, "int64") != 0) {
-      continue;
-    }
-    if (!ir_i2f_extract_chain(function, i, &cast->lhs, iv_symbol, steps,
-                              &local_nsteps) ||
-        local_nsteps < 1) {
-      continue;
-    }
-    acc_symbol = ins->dest.name;
-    nsteps = local_nsteps;
-    found = 1;
-  }
-
-  if (!found || !acc_symbol) {
-    return 1;
-  }
-  {
-    const char *acc_type = ir_function_local_declared_type(function, acc_symbol);
-    if (!acc_type || strcmp(acc_type, "int64") != 0) {
-      return 1;
-    }
-  }
-  if (ir_symbol_live_after_loop(function, jump_index + 1, iv_symbol)) {
-    return 1;
-  }
-
-  {
-    double v0 = ir_i2f_eval_chain(steps, nsteps, 0.0);
-    double vN = ir_i2f_eval_chain(steps, nsteps, (double)(bound - 1));
-    double vmax = v0 > vN ? v0 : vN;
-    double vmin = v0 < vN ? v0 : vN;
-    double abs_max = vmax > -vmin ? vmax : -vmin;
-    if (!(vmin == vmin) || !(vmax == vmax)) {
-      return 1;
-    }
-    if (abs_max >= 2147483647.0) {
-      return 1;
-    }
-    if (abs_max * (double)bound >= 4503599627370496.0 ) {
-      return 1;
-    }
-  }
-
-  fused.op = IR_OP_SIMD_I2F_REDUCE_F64;
-  fused.location = function->instructions[header_index].location;
-  fused.is_float = 0;
-  fused.dest = ir_operand_symbol(acc_symbol);
-  fused.argument_count = (size_t)(1 + 2 * nsteps);
-  fused.arguments = calloc(fused.argument_count, sizeof(IROperand));
-  if (!fused.arguments) {
-    ir_instruction_destroy_storage(&fused);
-    return 0;
-  }
-  fused.arguments[0] = ir_operand_int(bound);
-  for (int s = 0; s < nsteps; s++) {
-    fused.arguments[1 + 2 * s] = ir_operand_int(steps[s].op_code);
-    fused.arguments[2 + 2 * s] = ir_operand_float_sized(steps[s].k, 64);
-  }
-  ir_install_fused_reduction(function, header_index, jump_index, &fused,
-                             changed);
-  return 1;
-}
-
-int ir_simd_i2f_reduce_pass(IRFunction *function, int *changed) {
-  if (!function) {
-    return 0;
-  }
-  for (size_t i = 0; i < function->instruction_count; i++) {
-    if (function->instructions[i].op == IR_OP_LABEL &&
-        ir_label_is_while_header(function->instructions[i].text)) {
-      if (!ir_try_vectorize_i2f_reduce_at(function, i, changed)) {
-        return 0;
-      }
-    }
-  }
-  return 1;
 }
 
 #define VLOOP_VN_LOAD 0
@@ -1902,7 +1561,7 @@ static int vloop_build(IRFunction *function, size_t before, const IROperand *op,
       return si < 0 ? -1 : vloop_add_node(d, VLOOP_VN_SCALAR, si, 0);
     }
   }
-  const IRInstruction *p = ir_i2f_resolve_producer(function, before, op);
+  const IRInstruction *p = ir_resolve_producer(function, before, op);
   if (!p) {
     return -1;
   }
@@ -1917,7 +1576,7 @@ static int vloop_build(IRFunction *function, size_t before, const IROperand *op,
       vloop_text_is_float_width(p->text, d->width_bits) && d->iota_bound_known &&
       d->iota_bound > 0 &&
       (p->lhs.kind == IR_OPERAND_TEMP || p->lhs.kind == IR_OPERAND_SYMBOL)) {
-    const IRInstruction *q = ir_i2f_resolve_producer(function, pidx, &p->lhs);
+    const IRInstruction *q = ir_resolve_producer(function, pidx, &p->lhs);
     if (q && q->op == IR_OP_BINARY && !q->is_float && q->text &&
         (strcmp(q->text, "+") == 0 || strcmp(q->text, "-") == 0)) {
       int is_sub = strcmp(q->text, "-") == 0;
@@ -4025,7 +3684,7 @@ static int vloop_build_int(IRFunction *function, size_t before,
       }
     }
   }
-  const IRInstruction *p = ir_i2f_resolve_producer(function, before, op);
+  const IRInstruction *p = ir_resolve_producer(function, before, op);
   if (!p) {
     return -1;
   }
@@ -5183,7 +4842,7 @@ static int ol_contains_symbol(IRFunction *fn, size_t before, const IROperand *op
       !op->name) {
     return 0;
   }
-  const IRInstruction *p = ir_i2f_resolve_producer(fn, before, op);
+  const IRInstruction *p = ir_resolve_producer(fn, before, op);
   if (!p) {
     return 0;
   }
@@ -5209,7 +4868,7 @@ static int ol_build_uniform(IRFunction *fn, size_t before, const IROperand *op,
       !op->name) {
     return 0;
   }
-  const IRInstruction *p = ir_i2f_resolve_producer(fn, before, op);
+  const IRInstruction *p = ir_resolve_producer(fn, before, op);
   if (!p) {
     return 0;
   }
@@ -5317,7 +4976,7 @@ static int ol_build_chain(IRFunction *fn, size_t before, const IROperand *op,
       !op->name) {
     return 0;
   }
-  const IRInstruction *p = ir_i2f_resolve_producer(fn, before, op);
+  const IRInstruction *p = ir_resolve_producer(fn, before, op);
   if (!p || p->op != IR_OP_BINARY || !p->is_float || !p->text) {
     return 0;
   }

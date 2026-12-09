@@ -169,7 +169,6 @@ static const IROptNamedPass g_ir_recognizer_passes[] = {
     {"simd_exp_f32", ir_simd_exp_f32_pass, IR_GATE_LOOP},
     {"simd_silu_f32", ir_simd_silu_f32_pass, IR_GATE_LOOP},
     {"simd_lcg", ir_simd_lcg_pass, IR_GATE_LOOP},
-    {"simd_i2f_reduce", ir_simd_i2f_reduce_pass, IR_GATE_LOOP},
     {"simd_dot_float", ir_simd_dot_float_pass, IR_GATE_LOOP_LOAD},
     {"simd_sum_float", ir_simd_sum_float_pass, IR_GATE_LOOP_LOAD},
     {"auto_vectorize", ir_auto_vectorize_pass, IR_GATE_LOOP},

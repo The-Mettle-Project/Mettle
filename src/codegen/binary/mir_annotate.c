@@ -428,6 +428,29 @@ static int same_reg(const MirFunction *fn, const MirOperand *x,
   return xp >= 0 && xp == yp;
 }
 
+static void render_decoded(const MirInst *in, const unsigned char *bytes,
+                           size_t byte_len, Sb *out, Sb *copy) {
+  size_t at = 0;
+  int count = 0;
+  while (bytes && at < byte_len && count < 4) {
+    X86DisasmInsn d;
+    if (!x86_disasm_one(bytes + at, byte_len - at, 0, &d) || d.length <= 0 ||
+        d.is_branch) {
+      break;
+    }
+    sb_puts(out, at ? "; " : "");
+    sb_puts(out, d.text);
+    at += (size_t)d.length;
+    count++;
+  }
+  if (at == 0 || at != byte_len || count > 3) {
+    free(out->data);
+    *out = (Sb){0};
+    sb_putf(out, "<%s>", mir_opcode_name(in->op));
+  }
+  sb_puts(copy, out->data ? out->data : "");
+}
+
 static void render_inst(const MirFunction *fn, const MirInst *in,
                         const unsigned char *bytes, size_t byte_len,
                         char **intel, char **att) {
@@ -481,25 +504,7 @@ static void render_inst(const MirFunction *fn, const MirInst *in,
   }
 
   if (!mn) {
-    size_t at = 0;
-    int count = 0;
-    while (bytes && at < byte_len && count < 4) {
-      X86DisasmInsn d;
-      if (!x86_disasm_one(bytes + at, byte_len - at, 0, &d) || d.length <= 0 ||
-          d.is_branch) {
-        break;
-      }
-      sb_puts(&bi, at ? "; " : "");
-      sb_puts(&bi, d.text);
-      at += (size_t)d.length;
-      count++;
-    }
-    if (at == 0 || at != byte_len || count > 3) {
-      free(bi.data);
-      bi = (Sb){0};
-      sb_putf(&bi, "<%s>", mir_opcode_name(in->op));
-    }
-    sb_puts(&ba, bi.data ? bi.data : "");
+    render_decoded(in, bytes, byte_len, &bi, &ba);
     goto done;
   }
 

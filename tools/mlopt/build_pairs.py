@@ -54,7 +54,7 @@ SKIP_ALL_PASSES = ",".join([
     # post-fixpoint / pre-inline named passes
     "simd_minmax_i32", "prefix_sum_i32", "induction_pointer", "lower_bound_i32",
     "simd_fill", "simd_affine_map_float", "simd_exp_f32", "simd_silu_f32",
-    "simd_lcg", "simd_i2f_reduce", "simd_dot_float", "simd_sum_float",
+    "simd_lcg", "simd_lanes", "simd_dot_float", "simd_sum_float",
     "auto_vectorize", "auto_vectorize_int", "auto_vectorize_find",
     "outer_vectorize", "simd_memory_map", "detect_shift_loops",
     "eliminate_congruent_ivs",

@@ -1281,14 +1281,6 @@ static const DecisionDoc DECISIONS[] = {
      "\n"
      "The missing kernel is the compiler's gap; the loop is fine. The report\n"
      "simulates the widening and names the kernel you would get.\n"},
-    {"int64-elements", DECISION_VECTOR_REFUSAL,
-     "64-bit integer elements have no kernel",
-     "The loop loads or stores int64 or uint64. There is no 64-bit integer kernel\n"
-     "yet, so the loop stays scalar.\n"
-     "\n"
-     "Fix: use int32 where the range allows it. Four lanes per vector become\n"
-     "eight. Where the values genuinely need 64 bits, this loop is at its\n"
-     "floor for now.\n"},
     {"reloaded-base", DECISION_VECTOR_REFUSAL,
      "The base pointer is re-read every iteration",
      "The array the loop indexes is reached through a pointer stored in a\n"
@@ -1419,25 +1411,27 @@ static const DecisionDoc DECISIONS[] = {
      "iteration the access really strides, and the report says so and gives\n"
      "no advice.\n"},
     {"lane-operation", DECISION_VECTOR_REFUSAL,
-     "An operation the 32-bit lanes cannot do exactly",
-     "The lane vectorizer runs any counted loop over 32-bit elements as eight\n"
-     "lanes of float32, int32 or uint32, including branches, selects,\n"
-     "conversions and bit casts. It stopped at one operation, which the\n"
-     "remark names by line:\n"
+     "An operation the lanes cannot do exactly",
+     "The lane vectorizer runs a counted loop as eight 32-bit lanes when every\n"
+     "value fits float32, int32 or uint32, and as four 64-bit lanes when the\n"
+     "loop needs float64 or all 64 bits of an integer. Both widths take\n"
+     "branches, selects, conversions and bit casts. It stopped at one\n"
+     "operation, which the remark names by line:\n"
      "\n"
-     "  - Arithmetic in float64. Lanes are 32 bits wide.\n"
+     "  - float32 and float64 in one loop. A loop runs at one lane width.\n"
      "  - Integer division or remainder. AVX2 has no integer divide and no\n"
      "    multiply-high to build a constant divide from.\n"
-     "  - A value whose full 64 bits matter, such as an int64 compared or\n"
-     "    shifted right. Lanes keep the low 32 bits.\n"
-     "  - A shift by more than 31, or by a count that may be negative.\n"
-     "  - A constant or a variable with no 32-bit lane form.\n"
+     "  - A conversion from float64 to an unsigned integer. The scalar code\n"
+     "    and the interpreter give different results out of range, so the\n"
+     "    lanes take neither.\n"
+     "  - In the 32-bit lanes, a shift by more than 31 or by a count that may\n"
+     "    be negative.\n"
      "  - Pointer arithmetic other than `base[i]`, such as a struct field\n"
      "    `b[i].x` or an address taken with `&a[i]`.\n"
      "\n"
-     "Adding, subtracting and multiplying int64 values is not on the list:\n"
-     "the lanes compute the low 32 bits exactly, and a store into a 32-bit\n"
-     "element keeps only those.\n"},
+     "The 32-bit lanes add, subtract and multiply int64 values when only the\n"
+     "low 32 bits reach memory. A loop that needs all 64 bits runs in the\n"
+     "64-bit lanes.\n"},
     {"scalar-target", DECISION_VECTOR_REFUSAL,
      "A target this compiler emits no vector code for",
      "The build targets AArch64 or RISC-V. Mettle's loop vectorizers write\n"
@@ -1617,9 +1611,10 @@ static const DecisionDoc DECISIONS[] = {
      "`g[i]` and `b[i]`, three loops that all vectorize.\n"},
     {"unbounded-shift", DECISION_VECTOR_REFUSAL,
      "A right shift whose input cannot be bounded",
-     "Integer lanes are 32 bits wide. `+ - * & | ^ <<` are congruent mod 2^32,\n"
-     "so the low 32 bits of a result depend only on the low 32 bits of its\n"
-     "inputs and a lane reproduces them whatever width the scalar code used.\n"
+     "Over 32-bit elements the integer lanes are 32 bits wide. `+ - * & | ^`\n"
+     "and `<<` are congruent mod 2^32, so the low 32 bits of a result depend\n"
+     "only on the low 32 bits of its inputs, and a lane reproduces them\n"
+     "whatever width the scalar code used.\n"
      "`>>` is the exception: it moves high bits down, so a lane that wrapped\n"
      "where the scalar did not would shift different bits in.\n"
      "\n"

@@ -274,7 +274,6 @@ static int rvk_kernel(IROpcode op) {
   case IR_OP_SIMD_AFFINE_MAP_F32:
   case IR_OP_SIMD_EXP_F32:
   case IR_OP_SIMD_SILU_F32:
-  case IR_OP_SIMD_I2F_REDUCE_F64:
   case IR_OP_SIMD_VLOOP_F64:
   case IR_OP_SIMD_VLOOP_I32:
   case IR_OP_SIMD_FIND:

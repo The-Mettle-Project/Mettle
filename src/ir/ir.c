@@ -2884,7 +2884,6 @@ static const char *const IR_OPCODE_NAMES[IR_OP_KIND_COUNT] = {
     [IR_OP_SIMD_AFFINE_MAP_F64] = "simd_affine_map_f64",
     [IR_OP_SIMD_AFFINE_MAP_F32] = "simd_affine_map_f32",
     [IR_OP_SIMD_EXP_F32] = "simd_exp_f32",
-    [IR_OP_SIMD_I2F_REDUCE_F64] = "simd_i2f_reduce_f64",
     [IR_OP_SIMD_LCG_U32] = "simd_lcg_u32",
     [IR_OP_SIMD_SILU_F32] = "simd_silu_f32",
     [IR_OP_SIMD_VLOOP_F64] = "simd_vloop_f64",
@@ -3672,18 +3671,6 @@ static int ir_format_simd_float_line(const IRInstruction *instruction,
                       len, sizeof(len));
     written = snprintf(buffer, buffer_size, "%s += %s(a=%s, b=%s, len=%s)", dest,
                        ir_opcode_name(instruction->op), lhs, rhs, len);
-    break;
-  }
-  case IR_OP_SIMD_I2F_REDUCE_F64: {
-    char trip[128];
-    ir_format_operand(instruction->argument_count > 0 ? &instruction->arguments[0]
-                                                      : NULL,
-                      trip, sizeof(trip));
-    written = snprintf(buffer, buffer_size, "%s += %s(n=%s, steps=%zu)", dest,
-                       ir_opcode_name(instruction->op), trip,
-                       instruction->argument_count > 0
-                           ? (instruction->argument_count - 1) / 2
-                           : 0);
     break;
   }
   case IR_OP_SIMD_VLOOP_F64:

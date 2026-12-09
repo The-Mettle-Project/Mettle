@@ -665,31 +665,13 @@ static void sc_lanes(Sc *sc, const IRInstruction *insn) {
   for (int r = 0; r < layout.n_reduce; r++) {
     int fsum = insn->arguments[layout.kinds_at + r].int_value ==
                LANE_REDUCE_FSUM;
-    IROperand identity = ir_operand_int(fsum ? 0x80000000LL : 0);
-    sc_store(sc, &insn->arguments[layout.partials_at + r], &identity, 4, 0);
+    long long sign = layout.wide ? (long long)0x8000000000000000ull
+                                 : 0x80000000LL;
+    IROperand identity = ir_operand_int(fsum ? sign : 0);
+    sc_store(sc, &insn->arguments[layout.partials_at + r], &identity,
+             layout.wide ? 8 : 4, 0);
     ir_operand_destroy(&identity);
   }
-}
-
-static void sc_i2f_reduce(Sc *sc, const IRInstruction *insn) {
-  ScLoop loop = sc_loop(sc, &insn->arguments[0]);
-  IROperand x = sc_cast(sc, "float64", &loop.index);
-  for (size_t s = 1; s + 1 < insn->argument_count; s += 2) {
-    long long code = insn->arguments[s].int_value;
-    const IROperand *k = &insn->arguments[s + 1];
-    IROperand next = code == 0   ? sc_op(sc, "*", &x, k, 64)
-                     : code == 1 ? sc_op(sc, "+", &x, k, 64)
-                     : code == 2 ? sc_op(sc, "-", &x, k, 64)
-                     : code == 3 ? sc_op(sc, "-", k, &x, 64)
-                                 : sc_op(sc, "/", &x, k, 64);
-    ir_operand_destroy(&x);
-    x = next;
-  }
-  IROperand whole = sc_cast(sc, "int64", &x);
-  sc_binary(sc, &insn->dest, "+", &insn->dest, &whole, 0, 0);
-  ir_operand_destroy(&x);
-  ir_operand_destroy(&whole);
-  sc_loop_end(sc, &loop, 1);
 }
 
 static void sc_slp_mac(Sc *sc, const IRInstruction *insn) {
@@ -1134,7 +1116,6 @@ int ir_scalarize_opcode_is_kernel(IROpcode op) {
   case IR_OP_SIMD_AFFINE_MAP_F32:
   case IR_OP_SIMD_EXP_F32:
   case IR_OP_SIMD_SILU_F32:
-  case IR_OP_SIMD_I2F_REDUCE_F64:
   case IR_OP_SIMD_VLOOP_F64:
   case IR_OP_SIMD_VLOOP_I32:
   case IR_OP_SIMD_FIND:
@@ -1221,9 +1202,6 @@ static int sc_expand(Sc *sc, const IRInstruction *insn, char *why,
   case IR_OP_SIMD_EXP_F32:
   case IR_OP_SIMD_SILU_F32:
     sc_float_map(sc, insn);
-    return 1;
-  case IR_OP_SIMD_I2F_REDUCE_F64:
-    sc_i2f_reduce(sc, insn);
     return 1;
   case IR_OP_SIMD_VLOOP_F64:
   case IR_OP_SIMD_VLOOP_I32:

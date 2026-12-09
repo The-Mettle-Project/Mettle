@@ -55,8 +55,6 @@ static const MirIrKernel kMirIrKernels[] = {
 
     {IR_OP_SIMD_INSERTION_SORT_I32, "simd_insertion_sort_i32",
      code_generator_binary_emit_simd_insertion_sort_i32, 0, 0},
-    {IR_OP_SIMD_I2F_REDUCE_F64, "simd_i2f_reduce_f64",
-     code_generator_binary_emit_simd_i2f_reduce_f64, 0, 0},
     {IR_OP_SIMD_EXP_F32, "simd_exp_f32",
      code_generator_binary_emit_simd_exp_f32, 0, 0},
     {IR_OP_SIMD_AFFINE_MAP_F32, "simd_affine_map_f32",

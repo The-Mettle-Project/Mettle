@@ -15,6 +15,9 @@
 
 #define LANES_FLAG_IOTA 1
 #define LANES_FLAG_KEEP_LAST 2
+#define LANES_FLAG_WIDE 4
+#define LANES_NARROW_BASE_SHIFT 8
+#define LANES_UNSIGNED_BASE_SHIFT 16
 
 typedef enum {
   LANE_LOAD = 1,
@@ -57,6 +60,8 @@ typedef enum {
   LANE_REDUCE,
   LANE_MLOAD,
   LANE_MSTORE,
+  LANE_MULU32,
+  LANE_FIOTA,
   LANE_OP_COUNT
 } LaneOp;
 
@@ -85,6 +90,10 @@ typedef struct {
   unsigned store_mask;
   int uses_iota;
   int keep_last;
+  int wide;
+  int lanes;
+  unsigned narrow_bases;
+  unsigned unsigned_bases;
   size_t bases_at;
   size_t scalars_at;
   size_t partials_at;
@@ -96,6 +105,7 @@ typedef struct {
 int ir_lanes_layout(const IRInstruction *instruction, LaneLayout *layout);
 int ir_lanes_operand_fields(int op, int fields[3]);
 int ir_lanes_operands(const LaneInsn *insn, int out[3]);
+int ir_lanes_op_allowed(int op, int wide);
 LaneInsn ir_lanes_insn(const IRInstruction *instruction,
                        const LaneLayout *layout, int index);
 

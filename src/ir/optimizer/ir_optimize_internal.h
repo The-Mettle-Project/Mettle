@@ -796,7 +796,6 @@ typedef enum {
   IR_SIMD_BAIL_CONTROL_FLOW,
   IR_SIMD_BAIL_EARLY_EXIT,
   IR_SIMD_BAIL_INT16_ELEMENTS,
-  IR_SIMD_BAIL_INT64_ELEMENTS,
   IR_SIMD_BAIL_SERIAL_RECURRENCE,
   IR_SIMD_BAIL_MIXED_FLOAT_WIDTHS,
   IR_SIMD_BAIL_BYTE_SUM_NARROW_ACC,
@@ -890,7 +889,6 @@ int ir_run_fixpoint_pass(IRFunction *function, IROptPassId pass_id,
 int ir_simd_affine_map_float_pass(IRFunction *function, int *changed);
 int ir_simd_exp_f32_pass(IRFunction *function, int *changed);
 int ir_simd_silu_f32_pass(IRFunction *function, int *changed);
-int ir_simd_i2f_reduce_pass(IRFunction *function, int *changed);
 int ir_auto_vectorize_pass(IRFunction *function, int *changed);
 int ir_auto_vectorize_int_pass(IRFunction *function, int *changed);
 int ir_auto_vectorize_find_pass(IRFunction *function, int *changed);

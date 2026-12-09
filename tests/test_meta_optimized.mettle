@@ -228,7 +228,7 @@ fn clamp1(v: int32, lo: int32, hi: int32) -> int32 {
   return count;
 }
 
-@kernel_copy(simd_i2f_reduce_f64) fn k_i2f() -> int64 {
+@kernel_copy(simd_lanes) fn k_i2f() -> int64 {
   var acc: int64 = 0;
   var i: int64 = 0;
   while (i < 100) {

@@ -15,7 +15,7 @@ to a real past bug class or a SIMD recognizer:
     float32-returning helpers (the float32-narrowing-return shape)
   - float32/float64 arrays with fill + affine-map / div / sum / dot loops
     (simd_affine_map_float, simd_sum_float, simd_dot_float, auto_vectorize)
-  - counter->float64 chain->(int64) trunc reductions (simd_i2f_reduce)
+  - counter->float64 chain->(int64) trunc reductions (simd_lanes)
   - int32 arrays with sum (incl. the cast-free int32->int64 reduction),
     and int32 dot loops (simd_sum_i32, simd_dot_i32)
   - uint8 arrays with const-op byte map chains, byte sums, and
@@ -322,7 +322,7 @@ class Gen:
         acc = self.ensure_acc()
         if self.rng.random() < 0.5:
             # counter -> float64 chain -> (int64) trunc reduction
-            # (the simd_i2f_reduce shape; needs a constant bound)
+            # (the simd_lanes float counter shape)
             f = self.fresh("fs")
             n = self.rng.randint(4, 40)
             k = self.rng.randint(1, 9)

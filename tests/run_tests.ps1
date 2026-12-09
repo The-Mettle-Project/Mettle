@@ -726,13 +726,10 @@ $cases = @(
     Pattern       = "@simd! loop was not vectorized: no vectorizer recognized this loop's shape"
   },
   @{
-    # Element-type detection: a 64-bit-int loop reports the precise cause, not
-    # the generic shape fallback.
-    Name          = "err_simd_contract_i64"
-    Path          = "tests/err_simd_contract_i64.mettle"
-    ShouldSucceed = $false
+    Name          = "simd_contract_i64"
+    Path          = "tests/simd_contract_i64.mettle"
+    ShouldSucceed = $true
     Args          = @("-O")
-    Pattern       = "@simd! loop was not vectorized: the loop accesses 64-bit integers"
   },
   @{
     # Function-level `@simd!` is a hard contract on every counted body loop.
@@ -1818,9 +1815,8 @@ $cases = @(
       # usually written. Iteration 0 compares the seed with itself, so the
       # counter is reset to 0 and the kernel claims it.
       'extent_from_first \(loop @ line 24\): vectorized -> 4-wide float64 vmaxpd',
-      'count_above \(loop @ line 36\): NOT vectorized  \[predicated-count\]',
-      'with 64-bit elements there is nothing to change here',
-      'clamp_all \(loop @ line 46\): NOT vectorized  \[clamp-store\]',
+      'count_above \(loop @ line 36\): vectorized -> 4 lanes of 64 bits',
+      'clamp_all \(loop @ line 46\): vectorized -> 4 lanes of 64 bits',
       'green_sum \(loop @ line 60\): NOT vectorized  \[strided-access\]',
       'the loop steps 3 elements at a time',
       'row_sum \(loop @ line 71\): NOT vectorized  \[dot-shape-address\]',
@@ -14330,7 +14326,6 @@ $fixAdvicePairs = @(
   @{ Name = "bytedot";   Id = "byte-dot-shape" },
   @{ Name = "bytefloat"; Id = "byte-dot-shape" },
   @{ Name = "i16";       Id = "int16-elements" },
-  @{ Name = "i64";       Id = "int64-elements" },
   @{ Name = "dot";       Id = "dot-shape-address" },
   @{ Name = "extremum";  Id = "extremum-shape" },
   @{ Name = "fill";      Id = "store-only-fill" },
@@ -24714,6 +24709,10 @@ $issueRegressions = @(
   @{ Name = "lane_vectorizer_O"; Entry = "tests/issues/lane_vectorizer.mettle"; Args = @("-O"); Expect = @("bad 0") },
   @{ Name = "lane_vectorizer_release"; Entry = "tests/issues/lane_vectorizer.mettle"; Args = @("--release"); Expect = @("bad 0") },
   @{ Name = "lane_vectorizer_verify"; Command = @("--verify", "--release", "--build", "tests/issues/lane_vectorizer.mettle", "-o", ".tmp/issue_lanes_v.exe"); Refuse = @("MISCOMPILE"); Expect = @("Built executable") },
+  @{ Name = "lane_vectorizer_wide"; Entry = "tests/issues/lane_vectorizer_wide.mettle"; Args = @(); Expect = @("bad 0") },
+  @{ Name = "lane_vectorizer_wide_O"; Entry = "tests/issues/lane_vectorizer_wide.mettle"; Args = @("-O"); Expect = @("bad 0") },
+  @{ Name = "lane_vectorizer_wide_release"; Entry = "tests/issues/lane_vectorizer_wide.mettle"; Args = @("--release"); Expect = @("bad 0") },
+  @{ Name = "lane_vectorizer_wide_verify"; Command = @("--verify", "--release", "--build", "tests/issues/lane_vectorizer_wide.mettle", "-o", ".tmp/issue_lanes_wide_v.exe"); Refuse = @("MISCOMPILE"); Expect = @("Built executable") },
   @{ Name = "lane_remarks"; Command = @("--release", "--explain", "tests/issues/lane_remarks.mettle", "-o", ".tmp/issue_lanes_r.obj"); Refuse = @("store under", "dot-shape-address", "serial-recurrence"); Expect = @("divides integers", "through ``*``", "condition held", "sum in int64", "select_only (loop @ line 24): vectorized", "[strided-access]") },
   @{ Name = "mixed_width_bitwise"; Entry = "tests/issues/mixed_width_bitwise.mettle"; Args = @(); Expect = @("4294967301 4294967301 0.75 2.5 2.5 7 0", "3988292427 1994146213", "11 160 17100.0 858993459200 160", "-307 -24465 -150.0") },
   @{ Name = "mixed_sign_narrow_ops"; Entry = "tests/issues/mixed_sign_narrow_ops.mettle"; Args = @(); Expect = @("44184 0") },

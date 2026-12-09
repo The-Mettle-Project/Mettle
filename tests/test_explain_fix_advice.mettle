@@ -65,20 +65,6 @@ fn i16_after(a: int32*, n: int64) -> int64 {
   return s;
 }
 
-// ---- int64-elements: use int32 arrays if the values fit -------------------
-fn i64_before(a: int64*, n: int64) -> int64 {
-  var s: int64 = 0;
-  var i: int64 = 0;
-  while (i < n) { s = s + a[i]; i = i + 1; }
-  return s;
-}
-fn i64_after(a: int32*, n: int64) -> int64 {
-  var s: int64 = 0;
-  var i: int64 = 0;
-  while (i < n) { s = s + (int64)a[i]; i = i + 1; }
-  return s;
-}
-
 // ---- dot-shape-address: hoist the index math into a pointer ---------------
 fn dot_before(m: float32*, v: float32*, r: int64, cols: int64) -> float32 {
   var s: float32 = 0.0;

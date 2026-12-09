@@ -33,7 +33,7 @@ SIMD_PASSES = [
     "simd_sum_i32", "simd_sum_u8", "simd_byte_map", "simd_dot_i32",
     "simd_dot_i8", "simd_slp_mac_i32", "simd_slp_mac_i8",
     "simd_insertion_sort_i32", "simd_minmax_i32", "simd_affine_map_float",
-    "simd_exp_f32", "simd_i2f_reduce", "simd_dot_float", "simd_sum_float",
+    "simd_exp_f32", "simd_lanes", "simd_dot_float", "simd_sum_float",
     "auto_vectorize", "outer_vectorize", "simd_memory_map",
 ]
 OTHER_PASSES = [

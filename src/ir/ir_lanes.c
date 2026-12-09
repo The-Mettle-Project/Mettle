@@ -14,6 +14,15 @@ int ir_lanes_layout(const IRInstruction *instruction, LaneLayout *layout) {
   layout->store_mask = (unsigned)args[5].int_value;
   layout->uses_iota = (args[6].int_value & LANES_FLAG_IOTA) != 0;
   layout->keep_last = (args[6].int_value & LANES_FLAG_KEEP_LAST) != 0;
+  layout->wide = (args[6].int_value & LANES_FLAG_WIDE) != 0;
+  layout->lanes = layout->wide ? 4 : 8;
+  layout->narrow_bases =
+      (unsigned)(args[6].int_value >> LANES_NARROW_BASE_SHIFT) & 0xFFu;
+  layout->unsigned_bases =
+      (unsigned)(args[6].int_value >> LANES_UNSIGNED_BASE_SHIFT) & 0xFFu;
+  if (!layout->wide && (layout->narrow_bases || layout->unsigned_bases)) {
+    return 0;
+  }
   if (layout->n_bases < 0 || layout->n_bases > LANES_MAX_BASES ||
       layout->n_scalars < 0 || layout->n_scalars > LANES_MAX_SCALARS ||
       layout->n_consts < 0 || layout->n_consts > LANES_MAX_CONSTS ||
@@ -52,6 +61,7 @@ int ir_lanes_operand_fields(int op, int fields[3]) {
   case LANE_STORE:
   case LANE_REDUCE:
   case LANE_MLOAD:
+  case LANE_FIOTA:
     fields[0] = 1;
     return 1;
   case LANE_MSTORE:
@@ -78,6 +88,26 @@ int ir_lanes_operands(const LaneInsn *insn, int out[3]) {
     out[q] = values[fields[q]];
   }
   return count;
+}
+
+int ir_lanes_op_allowed(int op, int wide) {
+  switch (op) {
+  case LANE_CARRY:
+    return 0;
+  case LANE_MULU32:
+  case LANE_FIOTA:
+    return wide;
+  case LANE_SARI:
+  case LANE_SARV:
+  case LANE_IMUL:
+  case LANE_IMIN:
+  case LANE_IMAX:
+  case LANE_UMIN:
+  case LANE_UMAX:
+    return !wide;
+  default:
+    return op >= LANE_LOAD && op < LANE_OP_COUNT;
+  }
 }
 
 LaneInsn ir_lanes_insn(const IRInstruction *instruction,

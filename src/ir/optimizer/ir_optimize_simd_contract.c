@@ -560,7 +560,7 @@ static const char *ir_simd_bail_reason(const IRFunction *function, size_t begin,
   static char reason_buffer[512];
   int has_call = 0, has_new = 0, has_asm = 0;
   int branch_count = 0, jump_count = 0;
-  int has_i16 = 0, has_i64 = 0;
+  int has_i16 = 0;
   int past_header = 0;
   for (size_t i = begin + 1; i < end; i++) {
     const IRInstruction *ins = &function->instructions[i];
@@ -601,13 +601,7 @@ static const char *ir_simd_bail_reason(const IRFunction *function, size_t begin,
     case IR_OP_LOAD:
     case IR_OP_STORE: {
       long long sz = (ins->rhs.kind == IR_OPERAND_INT) ? ins->rhs.int_value : 4;
-      if (!ins->is_float) {
-        if (sz == 2) {
-          has_i16 = 1;
-        } else if (sz == 8) {
-          has_i64 = 1;
-        }
-      }
+      has_i16 |= !ins->is_float && sz == 2;
       break;
     }
     default:
@@ -648,15 +642,11 @@ static const char *ir_simd_bail_reason(const IRFunction *function, size_t begin,
   if (branch_count > 1 || jump_count > 1) {
     IR_SIMD_BAIL("the loop body branches on data; the lane vectorizer runs "
                  "branches as masks only when the counter steps by one up to "
-                 "a bound and every element is a 32-bit `base[i]`");
+                 "a bound and every element is a `base[i]` of 4 or 8 bytes");
   }
   if (has_i16) {
     return "the loop accesses 16-bit integers, which no vectorizer takes; "
-           "use int32, int8, float32 or float64";
-  }
-  if (has_i64) {
-    return "the loop accesses 64-bit integers, which no vectorizer takes; "
-           "use int32, int8, float32 or float64";
+           "use int32, int64, int8, float32 or float64";
   }
   {
     const char *ops[6];
@@ -708,7 +698,6 @@ const char *ir_simd_bail_id_name(int id) {
   case IR_SIMD_BAIL_CONTROL_FLOW:        return "control-flow";
   case IR_SIMD_BAIL_EARLY_EXIT:          return "early-exit";
   case IR_SIMD_BAIL_INT16_ELEMENTS:      return "int16-elements";
-  case IR_SIMD_BAIL_INT64_ELEMENTS:      return "int64-elements";
   case IR_SIMD_BAIL_RELOADED_BASE:       return "reloaded-base";
   case IR_SIMD_BAIL_SERIAL_RECURRENCE:   return "serial-recurrence";
   case IR_SIMD_BAIL_MIXED_FLOAT_WIDTHS:  return "mixed-float-widths";
@@ -939,7 +928,6 @@ typedef struct {
   size_t branch_target_count;
   int has_return_in_body;
   int has_i16;
-  int has_i64;
   int has_f32;
   int has_f64;
   int has_byte_load;
@@ -1007,8 +995,6 @@ static void ir_simd_scan_memory(IrSimdBail *d, const IRInstruction *ins,
         if (!d->reloaded_base_sym) {
           d->reloaded_base_sym = base;
         }
-      } else {
-        d->has_i64 = 1;
       }
     }
   }
@@ -1485,18 +1471,6 @@ static int ir_simd_bail_int16_elements(IrSimdBail *d) {
       snprintf(d->fix, d->fix_cap, "use int32 (or int8 if the values fit)");
     }
     ir_simd_diag(d, IR_SIMD_BAIL_INT16_ELEMENTS);
-    return 1;
-  }
-  return 0;
-}
-
-static int ir_simd_bail_int64_elements(IrSimdBail *d) {
-  if (d->has_i64) {
-    snprintf(d->reason, d->reason_cap,
-             "the loop reads or writes 64-bit integers, and no 64-bit "
-             "integer kernels exist");
-    snprintf(d->fix, d->fix_cap, "use int32 arrays if the values fit");
-    ir_simd_diag(d, IR_SIMD_BAIL_INT64_ELEMENTS);
     return 1;
   }
   return 0;
@@ -2413,7 +2387,6 @@ static const IrSimdBailRule IR_SIMD_BAIL_RULES[] = {
     ir_simd_bail_chosen_index,
     ir_simd_bail_control_flow,
     ir_simd_bail_int16_elements,
-    ir_simd_bail_int64_elements,
     ir_simd_bail_reloaded_base,
     ir_simd_bail_mixed_float_widths,
     ir_simd_bail_byte_dot_shape,
@@ -2591,11 +2564,6 @@ static int ir_simd_retype_int_elems_to_i32(IRFunction *clone, size_t begin,
 static int ir_simd_mutate_int16_to_i32(IRFunction *clone, size_t begin,
                                        size_t end) {
   return ir_simd_retype_int_elems_to_i32(clone, begin, end, 2, 1);
-}
-
-static int ir_simd_mutate_int64_to_i32(IRFunction *clone, size_t begin,
-                                       size_t end) {
-  return ir_simd_retype_int_elems_to_i32(clone, begin, end, 8, 3);
 }
 
 static long long ir_simd_majority_float_width(const IRFunction *function,
@@ -2960,7 +2928,6 @@ static const struct {
     {IR_SIMD_BAIL_BYTE_SUM_NARROW_ACC, ir_simd_mutate_byte_sum_int64, NULL},
     {IR_SIMD_BAIL_I32_SUM_NARROW_ACC, ir_simd_mutate_i32_sum_int64, NULL},
     {IR_SIMD_BAIL_INT16_ELEMENTS, ir_simd_mutate_int16_to_i32, NULL},
-    {IR_SIMD_BAIL_INT64_ELEMENTS, ir_simd_mutate_int64_to_i32, NULL},
     {IR_SIMD_BAIL_STORE_ONLY_FILL, ir_simd_mutate_fill_base_pointer, NULL},
     {IR_SIMD_BAIL_MIXED_FLOAT_WIDTHS, ir_simd_mutate_single_float_width, NULL},
     {IR_SIMD_BAIL_BODY_LOCAL, ir_simd_mutate_hoist_body_local, NULL},
