@@ -1878,6 +1878,18 @@ int binary_emit_cvttsd2si_reg_xmm(BinaryCodeBuffer *buffer,
   return 1;
 }
 
+static int binary_emit_xmm_zero_idiom(BinaryCodeBuffer *buffer,
+                                      BinaryXmmRegister destination) {
+  if (destination >= 8 && !binary_code_buffer_append_u8(buffer, 0x45)) {
+    return 0;
+  }
+  return binary_code_buffer_append_u8(buffer, 0x0F) &&
+         binary_code_buffer_append_u8(buffer, 0x57) &&
+         binary_code_buffer_append_u8(
+             buffer, (unsigned char)(0xC0 | ((destination & 7) << 3) |
+                                     (destination & 7)));
+}
+
 int binary_emit_cvtsi2sd_xmm_reg(BinaryCodeBuffer *buffer,
                                         BinaryXmmRegister destination,
                                         BinaryGpRegister source) {
@@ -1885,7 +1897,8 @@ int binary_emit_cvtsi2sd_xmm_reg(BinaryCodeBuffer *buffer,
     return 0;
   }
 
-  if (!binary_code_buffer_append_u8(buffer, 0xF2) ||
+  if (!binary_emit_xmm_zero_idiom(buffer, destination) ||
+      !binary_code_buffer_append_u8(buffer, 0xF2) ||
       !binary_emit_rex(buffer, 1, destination >> 3, 0, source >> 3) ||
       !binary_code_buffer_append_u8(buffer, 0x0F) ||
       !binary_code_buffer_append_u8(buffer, 0x2A) ||
@@ -2011,7 +2024,8 @@ int binary_emit_cvtsi2ss_xmm_reg(BinaryCodeBuffer *buffer,
     return 0;
   }
 
-  if (!binary_code_buffer_append_u8(buffer, 0xF3) ||
+  if (!binary_emit_xmm_zero_idiom(buffer, destination) ||
+      !binary_code_buffer_append_u8(buffer, 0xF3) ||
       !binary_emit_rex(buffer, 1, destination >> 3, 0, source >> 3) ||
       !binary_code_buffer_append_u8(buffer, 0x0F) ||
       !binary_code_buffer_append_u8(buffer, 0x2A) ||
@@ -2027,14 +2041,18 @@ int binary_emit_cvtsi2ss_xmm_reg(BinaryCodeBuffer *buffer,
 int binary_emit_cvtss2sd_xmm_xmm(BinaryCodeBuffer *buffer,
                                         BinaryXmmRegister destination,
                                         BinaryXmmRegister source) {
-  return binary_emit_sse_reg_reg(buffer, 0xF3, 0, 0x0F, 0x5A, destination,
+  return (destination == source || !buffer ||
+          binary_emit_xmm_zero_idiom(buffer, destination)) &&
+         binary_emit_sse_reg_reg(buffer, 0xF3, 0, 0x0F, 0x5A, destination,
                                  source);
 }
 
 int binary_emit_cvtsd2ss_xmm_xmm(BinaryCodeBuffer *buffer,
                                         BinaryXmmRegister destination,
                                         BinaryXmmRegister source) {
-  return binary_emit_sse_reg_reg(buffer, 0xF2, 0, 0x0F, 0x5A, destination,
+  return (destination == source || !buffer ||
+          binary_emit_xmm_zero_idiom(buffer, destination)) &&
+         binary_emit_sse_reg_reg(buffer, 0xF2, 0, 0x0F, 0x5A, destination,
                                  source);
 }
 

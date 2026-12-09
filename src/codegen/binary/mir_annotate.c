@@ -428,8 +428,9 @@ static int same_reg(const MirFunction *fn, const MirOperand *x,
   return xp >= 0 && xp == yp;
 }
 
-static void render_inst(const MirFunction *fn, const MirInst *in, char **intel,
-                        char **att) {
+static void render_inst(const MirFunction *fn, const MirInst *in,
+                        const unsigned char *bytes, size_t byte_len,
+                        char **intel, char **att) {
   Sb bi = {0}, ba = {0};
   const char *mn = scalar_mnemonic(in);
 
@@ -480,9 +481,25 @@ static void render_inst(const MirFunction *fn, const MirInst *in, char **intel,
   }
 
   if (!mn) {
-    const char *nm = mir_opcode_name(in->op);
-    sb_putf(&bi, "<%s>", nm);
-    sb_putf(&ba, "<%s>", nm);
+    size_t at = 0;
+    int count = 0;
+    while (bytes && at < byte_len && count < 4) {
+      X86DisasmInsn d;
+      if (!x86_disasm_one(bytes + at, byte_len - at, 0, &d) || d.length <= 0 ||
+          d.is_branch) {
+        break;
+      }
+      sb_puts(&bi, at ? "; " : "");
+      sb_puts(&bi, d.text);
+      at += (size_t)d.length;
+      count++;
+    }
+    if (at == 0 || at != byte_len || count > 3) {
+      free(bi.data);
+      bi = (Sb){0};
+      sb_putf(&bi, "<%s>", mir_opcode_name(in->op));
+    }
+    sb_puts(&ba, bi.data ? bi.data : "");
     goto done;
   }
 
@@ -1435,7 +1452,7 @@ void mir_annotate_record(const MirFunction *fn, const MirInst *in, int mir_index
   r->len = byte_len;
   r->bytes = bytes_to_hex(bytes, byte_len);
   r->mir = dupstr(mir_opcode_name(in->op));
-  render_inst(fn, in, &r->intel, &r->att);
+  render_inst(fn, in, bytes, byte_len, &r->intel, &r->att);
   classify(fn, in, &r->tag, &r->note);
   int kern = 0;
   cost_model(fn, in, &r->lat, r->press, &r->flex_alu, &r->rthru, &r->kind,
