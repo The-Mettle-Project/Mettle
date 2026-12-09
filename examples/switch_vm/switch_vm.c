@@ -42,6 +42,7 @@ int main(void) {
     uint64_t t0 = bench_time_us();
     int64_t acc = 0;
     for (int p = 0; p < passes; p++) {
+        args[p & 4095] += 1;
         acc ^= run(ops, args);
     }
     uint64_t elapsed_us = bench_time_us() - t0;

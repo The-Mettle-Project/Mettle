@@ -11,7 +11,7 @@
 #define H 400
 #define MAXIT 256
 
-static int64_t mandel_sum(void) {
+static int64_t mandel_sum(int limit) {
     int64_t total = 0;
     for (int py = 0; py < H; py++) {
         double y0 = ((double)py / (double)H) * 2.0 - 1.0;
@@ -19,11 +19,11 @@ static int64_t mandel_sum(void) {
             double x0 = ((double)px / (double)W) * 3.0 - 2.0;
             double x = 0.0, y = 0.0;
             int it = 0;
-            while (it < MAXIT) {
+            while (it < limit) {
                 double x2 = x * x;
                 double y2 = y * y;
                 if (x2 + y2 > 4.0) {
-                    it = MAXIT;
+                    it = limit;
                 } else {
                     double xt = x2 - y2 + x0;
                     y = 2.0 * x * y + y0;
@@ -44,7 +44,7 @@ int main(void) {
     uint64_t t0 = bench_time_us();
     int64_t acc = 0;
     for (int p = 0; p < passes; p++) {
-        acc += mandel_sum();
+        acc += mandel_sum(MAXIT - (p & 3));
     }
     uint64_t elapsed_us = bench_time_us() - t0;
 

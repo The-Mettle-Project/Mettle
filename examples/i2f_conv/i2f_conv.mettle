@@ -3,11 +3,11 @@ import "std/bench";
 
 const N = 30000000;
 
-fn run() -> int64 {
+fn run(start: int64) -> int64 {
   var acc: int64 = 0;
   var i: int64 = 0;
   while (i < (int64)N) {
-    var f: float64 = (float64)i * 0.5 + 1.0;
+    var f: float64 = (float64)(i + start) * 0.5 + 1.0;
     var g: float64 = f * 1.25 - 0.5;
     acc = acc + (int64)g;
     i = i + 1;
@@ -23,7 +23,7 @@ fn main() -> int32 {
   var acc: int64 = 0;
   var p: int32 = 0;
   while (p < passes) {
-    acc = acc + run();
+    acc = acc + run((int64)p);
     p = p + 1;
   }
   var elapsed_us: int64 = bench_time_us() - t0;

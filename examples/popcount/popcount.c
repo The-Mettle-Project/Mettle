@@ -56,7 +56,7 @@ int main(void) {
     uint64_t t0 = bench_time_us();
     int64_t bench_sum = 0;
     for (int p = 0; p < passes; p++) {
-        bench_sum += popcount_buffer(buf, buf_size);
+        bench_sum += popcount_buffer(buf, buf_size - p);
     }
     uint64_t elapsed_us = bench_time_us() - t0;
 

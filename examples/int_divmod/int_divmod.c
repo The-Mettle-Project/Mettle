@@ -9,9 +9,9 @@
 
 #define N 2000000
 
-static uint64_t divmod_sum(void) {
+static uint64_t divmod_sum(uint64_t seed) {
     uint64_t acc = 0;
-    uint64_t x = 1469598103934665603ULL;
+    uint64_t x = 1469598103934665603ULL + seed;
     for (uint64_t i = 1; i <= (uint64_t)N; i++) {
         uint64_t d = (i & 1023) + 3;
         acc += x % d;
@@ -28,7 +28,7 @@ int main(void) {
     uint64_t t0 = bench_time_us();
     uint64_t acc = 0;
     for (int p = 0; p < passes; p++) {
-        acc += divmod_sum();
+        acc += divmod_sum((uint64_t)p);
     }
     uint64_t elapsed_us = bench_time_us() - t0;
 

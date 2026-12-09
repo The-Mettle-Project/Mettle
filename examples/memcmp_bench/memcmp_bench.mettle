@@ -67,6 +67,8 @@ fn main() -> int32 {
   var bench_sum: int64 = 0;
   var p: int32 = 0;
   while (p < passes) {
+    var flip: int64 = (int64)p * 1024;
+    a[flip] = (uint8)((int64)(uint8)a[flip] + 1);
     bench_sum = bench_sum + compare_chunks(a, b, buf_size, chunk);
     p = p + 1;
   }

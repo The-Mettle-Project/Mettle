@@ -3,9 +3,9 @@ import "std/bench";
 
 const N = 20000000;
 
-fn run() -> int64 {
+fn run(seed: int64) -> int64 {
   var acc: int64 = 0;
-  var x: int64 = 123456789;
+  var x: int64 = 123456789 + seed;
   var i: int64 = 0;
   while (i < (int64)N) {
     acc = acc + (x % 7) + (x / 9) + (x % 100) + (x / 13);
@@ -23,7 +23,7 @@ fn main() -> int32 {
   var acc: int64 = 0;
   var p: int32 = 0;
   while (p < passes) {
-    acc = acc + run();
+    acc = acc + run((int64)p);
     p = p + 1;
   }
   var elapsed_us: int64 = bench_time_us() - t0;

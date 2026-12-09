@@ -5,7 +5,7 @@ const W = 600;
 const H = 400;
 const MAXIT = 256;
 
-fn mandel_sum() -> int64 {
+fn mandel_sum(limit: int32) -> int64 {
   var total: int64 = 0;
   var py: int32 = 0;
   while (py < H) {
@@ -16,11 +16,11 @@ fn mandel_sum() -> int64 {
       var x: float64 = 0.0;
       var y: float64 = 0.0;
       var it: int32 = 0;
-      while (it < MAXIT) {
+      while (it < limit) {
         var x2: float64 = x * x;
         var y2: float64 = y * y;
         if (x2 + y2 > 4.0) {
-          it = MAXIT;
+          it = limit;
         } else {
           var xt: float64 = x2 - y2 + x0;
           y = 2.0 * x * y + y0;
@@ -44,7 +44,7 @@ fn main() -> int32 {
   var acc: int64 = 0;
   var p: int32 = 0;
   while (p < passes) {
-    acc = acc + mandel_sum();
+    acc = acc + mandel_sum(MAXIT - (p & 3));
     p = p + 1;
   }
   var elapsed_us: int64 = bench_time_us() - t0;

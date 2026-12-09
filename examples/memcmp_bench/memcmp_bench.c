@@ -67,6 +67,7 @@ int main(void) {
     uint64_t t0 = bench_time_us();
     int64_t bench_sum = 0;
     for (int p = 0; p < passes; p++) {
+        a[(int64_t)p * 1024] += 1;
         bench_sum += compare_chunks(a, b, buf_size, chunk);
     }
     uint64_t elapsed_us = bench_time_us() - t0;

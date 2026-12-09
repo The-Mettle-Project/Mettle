@@ -31,12 +31,11 @@ int main(void) {
     const int passes = 200;
     printf("Benchmark: 200 passes (sum_squares 100000 each)\n");
 
-    volatile int64_t bench_n = 100000;
 
     uint64_t t0 = bench_time_us();
     int64_t bench_sum = 0;
     for (int p = 0; p < passes; p++) {
-        bench_sum += sum_squares(bench_n);
+        bench_sum += sum_squares(100000 - p);
     }
     uint64_t elapsed_us = bench_time_us() - t0;
 

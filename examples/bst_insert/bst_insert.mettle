@@ -3,75 +3,54 @@ import "std/mem";
 import "std/bench";
 
 const NODE_COUNT: int32 = 4096;
-const NODE_BYTES: int64 = 12;
 
-fn node_value(pool: cstring, idx: int32) -> int32 {
-  return *(int32*)(pool + (int64)idx * NODE_BYTES);
+struct Node {
+  value: int32;
+  left: int32;
+  right: int32;
 }
 
-fn set_node_value(pool: cstring, idx: int32, v: int32) {
-  *(int32*)(pool + (int64)idx * NODE_BYTES) = v;
-}
-
-fn node_left(pool: cstring, idx: int32) -> int32 {
-  return *(int32*)(pool + (int64)idx * NODE_BYTES + 4);
-}
-
-fn set_node_left(pool: cstring, idx: int32, v: int32) {
-  *(int32*)(pool + (int64)idx * NODE_BYTES + 4) = v;
-}
-
-fn node_right(pool: cstring, idx: int32) -> int32 {
-  return *(int32*)(pool + (int64)idx * NODE_BYTES + 8);
-}
-
-fn set_node_right(pool: cstring, idx: int32, v: int32) {
-  *(int32*)(pool + (int64)idx * NODE_BYTES + 8) = v;
-}
-
-fn bst_insert(pool: cstring, root: int32, new_idx: int32, value: int32) -> int32 {
+fn bst_insert(pool: Node*, root: int32, new_idx: int32, value: int32) -> int32 {
   if (root < 0) {
     return new_idx;
   }
-  if (value < node_value(pool, root)) {
-    set_node_left(pool, root, bst_insert(pool, node_left(pool, root), new_idx, value));
+  if (value < pool[root].value) {
+    pool[root].left = bst_insert(pool, pool[root].left, new_idx, value);
   } else {
-    set_node_right(pool, root, bst_insert(pool, node_right(pool, root), new_idx, value));
+    pool[root].right = bst_insert(pool, pool[root].right, new_idx, value);
   }
   return root;
 }
 
-fn build_tree(pool: cstring, count: int32) -> int32 {
+fn build_tree(pool: Node*, count: int32) -> int32 {
   var state: uint32 = 2246822519;
   var root: int32 = -1;
-  var i: int32 = 0;
-  while (i < count) {
+  for i in 0..count {
     state = state ^ (state << 13);
     state = state ^ (state >> 17);
     state = state ^ (state << 5);
     var v: int32 = (int32)(state % 1000000);
-    set_node_value(pool, i, v);
-    set_node_left(pool, i, -1);
-    set_node_right(pool, i, -1);
+    pool[i].value = v;
+    pool[i].left = -1;
+    pool[i].right = -1;
     root = bst_insert(pool, root, i, v);
-    i = i + 1;
   }
   return root;
 }
 
-fn inorder_sum(pool: cstring, idx: int32) -> int64 {
+fn inorder_sum(pool: Node*, idx: int32) -> int64 {
   if (idx < 0) {
     return 0;
   }
-  var left_sum: int64 = inorder_sum(pool, node_left(pool, idx));
-  var here: int64 = (int64)node_value(pool, idx);
-  var right_sum: int64 = inorder_sum(pool, node_right(pool, idx));
+  var left_sum: int64 = inorder_sum(pool, pool[idx].left);
+  var here: int64 = (int64)pool[idx].value;
+  var right_sum: int64 = inorder_sum(pool, pool[idx].right);
   return left_sum + here + right_sum;
 }
 
 fn main() -> int32 {
   var count: int32 = NODE_COUNT;
-  var pool: cstring = malloc((int64)count * NODE_BYTES);
+  var pool: Node* = malloc((int64)count * sizeof(Node));
   if (pool == 0) {
     println("malloc failed");
     return 1;
@@ -82,31 +61,22 @@ fn main() -> int32 {
   println("BST insert + in-order traversal: 4096 nodes");
 
   var check: int64 = inorder_sum(pool, root);
-  print("Checksum = ");
-  println("{check}");
+  println("Checksum = {check}");
 
   var passes: int32 = 200;
-  println("Benchmark: 200 passes (bst_insert)");
+  println("Benchmark: {passes} passes (bst_insert)");
 
   var t0: int64 = bench_time_us();
   var bench_sum: int64 = 0;
-  var p: int32 = 0;
-  while (p < passes) {
+  for p in 0..passes {
+    pool[p].value = pool[p].value + 1;
     bench_sum = bench_sum + inorder_sum(pool, root);
-    p = p + 1;
   }
   var elapsed_us: int64 = bench_time_us() - t0;
 
-  print("Bench sum = ");
-  println("{bench_sum}");
-  print("Time: ");
-  print("{elapsed_us}");
-  println(" us");
-
-  var per_pass: int64 = elapsed_us / passes;
-  print("Per pass: ~");
-  print("{per_pass}");
-  println(" us");
+  println("Bench sum = {bench_sum}");
+  println("Time: {elapsed_us} us");
+  println("Per pass: ~{elapsed_us / passes} us");
 
   free(pool);
   return 0;

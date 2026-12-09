@@ -58,6 +58,7 @@ fn main() -> int32 {
   var acc: int64 = 0;
   var p: int32 = 0;
   while (p < passes) {
+    args[p & 4095] = args[p & 4095] + 1;
     acc = acc ^ run(ops, args);
     p = p + 1;
   }

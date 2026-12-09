@@ -82,6 +82,7 @@ int main(void) {
     uint64_t t0 = bench_time_us();
     int64_t bench_sum = 0;
     for (int p = 0; p < passes; p++) {
+        pool[p].value += 1;
         bench_sum += inorder_sum(pool, root);
     }
     uint64_t elapsed_us = bench_time_us() - t0;

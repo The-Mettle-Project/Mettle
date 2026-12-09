@@ -65,7 +65,7 @@ int main(void) {
     uint64_t t0 = bench_time_us();
     int64_t total = 0;
     for (int p = 0; p < passes; p++) {
-        total += word_count(buf, buf_size);
+        total += word_count(buf, buf_size - p);
     }
     uint64_t elapsed_us = bench_time_us() - t0;
 

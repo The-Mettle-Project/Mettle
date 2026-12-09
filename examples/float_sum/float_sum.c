@@ -34,12 +34,11 @@ int main(void) {
     const int passes = 4000;
     printf("float64 sum reduction: 65536 elems x 4000 passes\n");
 
-    volatile int bench_n = N;
 
     uint64_t t0 = bench_time_us();
     double acc = 0.0;
     for (int p = 0; p < passes; p++) {
-        acc += sum_array(a, bench_n);
+        acc += sum_array(a, N - p);
     }
     uint64_t elapsed_us = bench_time_us() - t0;
 
