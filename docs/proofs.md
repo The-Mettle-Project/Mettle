@@ -422,8 +422,9 @@ the
 conversions to and from integers and between the two widths are built as
 bit-vector circuits in `src/proof/smt_fp.c` and round to nearest, ties to
 even. Subnormals, signed zeros and infinities follow the standard, and a
-conversion to an integer that is out of range or not a number gives
-`INT64_MIN` as the interpreter does. An operation that produces NaN gives
+conversion to an integer follows the cast rule in [Types](types.md): a value
+out of range or not a number gives `INT64_MIN`, and a cast to `uint64` keeps
+every value from 0 up to 2^64. An operation that produces NaN gives
 some quiet NaN chosen by an unknown function of its operands, since the
 payload x86 keeps depends on operand order. When two versions of a function
 that returns a float are compared, for a rewrite rule or a pass, two NaN

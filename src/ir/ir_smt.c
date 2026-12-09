@@ -1172,6 +1172,9 @@ static SmtTerm irs_float_cast(IrsEnc *e, SmtTerm a, int bits, const char *type,
                          size, is_unsigned);
   }
   SmtTerm invalid = smt_bv_u64(ctx, 64, 0x8000000000000000ull);
+  if (!signed_result) {
+    invalid = smt_fp_to_int(ctx, eb, sb, x, 1, invalid);
+  }
   SmtTerm v = smt_fp_to_int(ctx, eb, sb, x, signed_result, invalid);
   return ir_smt_narrow(ctx, v, size, is_unsigned);
 }

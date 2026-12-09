@@ -88,6 +88,11 @@ static double aggregate_number_as_double(const AggregateNumber *value) {
   return value->is_float ? value->float_value : (double)value->int_value;
 }
 
+static long long aggregate_float_to_integer(double value, const Type *target) {
+  return (long long)mettle_float_to_integer_bits(
+      value, target && target->kind == TYPE_UINT64);
+}
+
 static int aggregate_fold_binary(TypeChecker *checker, ASTNode *expression,
                                  AggregateNumber *out);
 
@@ -199,8 +204,10 @@ static int aggregate_fold_number(TypeChecker *checker, ASTNode *expression,
       out->int_value = (long long)out->float_value;
     } else {
       out->is_float = 0;
-      out->int_value = operand.is_float ? (long long)operand.float_value
-                                        : operand.int_value;
+      out->int_value = operand.is_float
+                           ? aggregate_float_to_integer(operand.float_value,
+                                                        target)
+                           : operand.int_value;
       out->float_value = (double)out->int_value;
     }
     return 1;

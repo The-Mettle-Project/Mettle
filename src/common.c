@@ -314,6 +314,16 @@ uint16_t mettle_f64bits_to_bf16bits(uint64_t u) {
   return mettle_f32bits_to_bf16bits(b);
 }
 
+uint64_t mettle_float_to_integer_bits(double value, int to_uint64) {
+  if (to_uint64 && value > -1.0 && value < 18446744073709551616.0) {
+    return (uint64_t)value;
+  }
+  if (value >= -9223372036854775808.0 && value < 9223372036854775808.0) {
+    return (uint64_t)(int64_t)value;
+  }
+  return 0x8000000000000000ull;
+}
+
 int mettle_f64_is_exact_f16(double d) {
   uint64_t u;
   uint16_t h;

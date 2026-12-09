@@ -1642,7 +1642,9 @@ static long long ii_as_int(const IRInterpValue *value) {
   if (g_ii_symbolic && value->term) {
     ii_misuse();
   }
-  return value->is_float ? (long long)value->f : value->i;
+  return value->is_float
+             ? (long long)mettle_float_to_integer_bits(value->f, 0)
+             : value->i;
 }
 
 static double ii_as_float(const IRInterpValue *value) {
@@ -2614,15 +2616,9 @@ static long long ii_cast_to_integer(const IRInterpValue *in, int size,
 
   if (!in->is_float) {
     v = in->i;
-  } else if (size == 8 && target_unsigned) {
-    v = (in->f >= 0.0 && in->f < 18446744073709551616.0)
-            ? (long long)(unsigned long long)in->f
-            : LLONG_MIN;
-  } else if (in->f >= -9223372036854775808.0 &&
-             in->f < 9223372036854775808.0) {
-    v = (long long)in->f;
   } else {
-    v = LLONG_MIN;
+    v = (long long)mettle_float_to_integer_bits(in->f,
+                                                size == 8 && target_unsigned);
   }
   if (size < 8) {
     int shift = 64 - size * 8;

@@ -410,9 +410,6 @@ SmtTerm smt_fp_to_int(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x,
   SmtTerm finite = smt_not(ctx, smt_or(ctx, a.nan, a.inf));
   SmtTerm small = slt(ctx, a.e, ks(ctx, f.ew, (int64_t)limit));
   SmtTerm valid = smt_and(ctx, finite, smt_or(ctx, a.zero, small));
-  if (!is_signed) {
-    valid = smt_and(ctx, valid, smt_or(ctx, smt_not(ctx, a.sign), a.zero));
-  }
   SmtTerm s = resize_u(ctx, a.s, w);
   SmtTerm top = ks(ctx, f.ew, (int64_t)sb - 1);
   SmtTerm left = resize_u(ctx, sub(ctx, a.e, top), w);
@@ -424,6 +421,11 @@ SmtTerm smt_fp_to_int(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x,
   magnitude =
       smt_ite(ctx, slt(ctx, a.e, ks(ctx, f.ew, 0)), k(ctx, w, 0), magnitude);
   magnitude = smt_ite(ctx, a.zero, k(ctx, w, 0), magnitude);
+  if (!is_signed) {
+    valid = smt_and(ctx, valid,
+                    smt_or(ctx, smt_not(ctx, a.sign),
+                           smt_eq(ctx, magnitude, k(ctx, w, 0))));
+  }
   SmtTerm value =
       smt_ite(ctx, a.sign, smt_mk1(ctx, SMT_K_BVNEG, magnitude), magnitude);
   return smt_ite(ctx, valid, value, invalid_value);

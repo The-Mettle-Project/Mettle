@@ -482,7 +482,9 @@ static int type_checker_eval_cast(TypeChecker *checker, ASTNode *expression,
   type_checker_constant_from_int(
       out_value,
       type_checker_wrap_integer(operand.is_float
-                                    ? (long long)operand.float_value
+                                    ? (long long)mettle_float_to_integer_bits(
+                                          operand.float_value,
+                                          bits == 64 && !is_signed)
                                     : operand.int_value,
                                 bits, is_signed));
   return 1;

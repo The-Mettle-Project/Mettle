@@ -1,0 +1,94 @@
+import "std/io";
+import "std/math";
+
+@noinline fn to_u64(x: float64) -> uint64 { return (uint64)x; }
+@noinline fn to_i64(x: float64) -> int64 { return (int64)x; }
+@noinline fn to_u32(x: float64) -> uint32 { return (uint32)x; }
+@noinline fn to_i32(x: float64) -> int32 { return (int32)x; }
+@noinline fn f32_to_u64(x: float32) -> uint64 { return (uint64)x; }
+
+@noinline fn map_u64(x: float64*, y: uint64*, n: int64) { for i: int64 in 0..n { y[i] = (uint64)x[i]; } }
+@noinline fn map_u32(x: float64*, y: uint32*, n: int64) { for i: int64 in 0..n { y[i] = (uint32)x[i]; } }
+
+fn input(k: int64) -> float64 {
+  if (k == 0) { return f64_from_bits(0x7FF8000000000000); }
+  if (k == 1) { return f64_from_bits(0x7FF0000000000000); }
+  if (k == 2) { return f64_from_bits(-4503599627370496); }
+  if (k == 3) { return -0.0; }
+  if (k == 4) { return -0.5; }
+  if (k == 5) { return -1.0; }
+  if (k == 6) { return -1.5; }
+  if (k == 7) { return 0.75; }
+  if (k == 8) { return 9223372036854775808.0; }
+  if (k == 9) { return 9223372036854777856.0; }
+  if (k == 10) { return 18446744073709549568.0; }
+  if (k == 11) { return 18446744073709551616.0; }
+  if (k == 12) { return 1.0e300; }
+  if (k == 13) { return -9223372036854775808.0; }
+  if (k == 14) { return -9223372036854777856.0; }
+  if (k == 15) { return 4294967296.5; }
+  if (k == 16) { return 3.0e9; }
+  return -3.0e9;
+}
+
+fn want_u64(k: int64) -> uint64 {
+  if (k == 5 || k == 6) { return (uint64)0xFFFFFFFFFFFFFFFF; }
+  if (k == 3 || k == 4 || k == 7) { return (uint64)0; }
+  if (k == 8) { return (uint64)0x8000000000000000; }
+  if (k == 9) { return (uint64)0x8000000000000800; }
+  if (k == 10) { return (uint64)0xFFFFFFFFFFFFF800; }
+  if (k == 15) { return (uint64)4294967296; }
+  if (k == 16) { return (uint64)3000000000; }
+  if (k == 17) { return (uint64)0xFFFFFFFF4D2FA200; }
+  return (uint64)0x8000000000000000;
+}
+
+fn want_i64(k: int64) -> int64 {
+  if (k == 5 || k == 6) { return -1; }
+  if (k == 3 || k == 4 || k == 7) { return 0; }
+  if (k == 15) { return 4294967296; }
+  if (k == 16) { return 3000000000; }
+  if (k == 17) { return -3000000000; }
+  return -9223372036854775807 - 1;
+}
+
+fn want_u32(k: int64) -> uint32 { return (uint32)want_i64(k); }
+fn want_i32(k: int64) -> int32 { return (int32)want_i64(k); }
+
+fn check() -> int32 {
+  var bad: int32 = 0;
+  for k: int64 in 0..18 {
+    var x: float64 = input(k);
+    if (to_u64(x) != want_u64(k)) { println("to_u64 {k}"); bad = bad + 1; }
+    if (to_i64(x) != want_i64(k)) { println("to_i64 {k}"); bad = bad + 1; }
+    if (to_u32(x) != want_u32(k)) { println("to_u32 {k}"); bad = bad + 1; }
+    if (to_i32(x) != want_i32(k)) { println("to_i32 {k}"); bad = bad + 1; }
+  }
+  if ((uint64)18446744073709549568.0 != (uint64)0xFFFFFFFFFFFFF800) { println("fold big"); bad = bad + 1; }
+  if ((uint64)18446744073709551616.0 != (uint64)0x8000000000000000) { println("fold 2^64"); bad = bad + 1; }
+  if ((uint64)-1.0 != (uint64)0xFFFFFFFFFFFFFFFF) { println("fold -1"); bad = bad + 1; }
+  if ((uint64)-0.5 != (uint64)0) { println("fold -0.5"); bad = bad + 1; }
+  if (f32_to_u64(f32_from_bits((uint32)0x5F000000)) != (uint64)0x8000000000000000) { println("f32 2^63"); bad = bad + 1; }
+  if (f32_to_u64(f32_from_bits((uint32)0x5F7FFFFF)) != (uint64)0xFFFFFF0000000000) { println("f32 big"); bad = bad + 1; }
+  if (f32_to_u64(f32_from_bits((uint32)0x5F800000)) != (uint64)0x8000000000000000) { println("f32 2^64"); bad = bad + 1; }
+  if (f32_to_u64(f32_from_bits((uint32)0x7FC00000)) != (uint64)0x8000000000000000) { println("f32 nan"); bad = bad + 1; }
+  if (f32_to_u64(-1.0) != (uint64)0xFFFFFFFFFFFFFFFF) { println("f32 -1"); bad = bad + 1; }
+  var xs: float64[72];
+  var ys: uint64[72];
+  var zs: uint32[72];
+  for i: int64 in 0..72 { xs[i] = input(i % 18); }
+  for off: int64 in 0..3 {
+    for n: int64 in 0..69 {
+      map_u64(&xs[off], &ys[0], n);
+      map_u32(&xs[off], &zs[0], n);
+      for i: int64 in 0..n {
+        if (ys[i] != want_u64((i + off) % 18)) { println("map_u64 {n} {off} {i}"); bad = bad + 1; }
+        if (zs[i] != want_u32((i + off) % 18)) { println("map_u32 {n} {off} {i}"); bad = bad + 1; }
+      }
+    }
+  }
+  return bad;
+}
+
+@test fn float_to_integer() -> int32 { return check(); }
+fn main() -> int32 { println("convert bad {check()}"); return 0; }

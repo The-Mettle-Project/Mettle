@@ -119,6 +119,11 @@ static void num_from_double(NumConst *c, double v) {
   c->float_value = v;
 }
 
+static long long frontend_float_to_integer(double value, const Type *target) {
+  return (long long)mettle_float_to_integer_bits(
+      value, target && target->kind == TYPE_UINT64);
+}
+
 static int frontend_type_float_bits(const Type *t) {
   if (!t) {
     return 0;
@@ -379,8 +384,10 @@ static int eval_numeric(const IRProgram *program, TypeChecker *tc,
       num_from_double(out, operand.is_float ? operand.float_value
                                             : (double)operand.int_value);
     } else {
-      num_from_int(out, operand.is_float ? (long long)operand.float_value
-                                         : operand.int_value);
+      num_from_int(out, operand.is_float
+                            ? frontend_float_to_integer(
+                                  operand.float_value, expression->resolved_type)
+                            : operand.int_value);
     }
     return 1;
   }

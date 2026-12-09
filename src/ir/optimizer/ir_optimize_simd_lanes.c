@@ -1013,11 +1013,10 @@ static int lane_wide_cast(LaneBuild *B, int a, const IRInstruction *ins) {
     return -1;
   }
   if (kind == LK_F64) {
-    return is_signed ? lane_wide_narrow(B,
-                                        lane_add(B, LANE_CVTF2I, a, 0, 0,
-                                                 LK_INT, 0),
-                                        bits, 1)
-                     : -1;
+    int to_uint64 = bits == 64 && !is_signed;
+    return lane_wide_narrow(
+        B, lane_add(B, LANE_CVTF2I, a, to_uint64, 0, LK_INT, 0), bits,
+        is_signed);
   }
   return lane_wide_narrow(B, lane_as_int(B, a), bits, is_signed);
 }
@@ -1764,8 +1763,6 @@ static void lane_refuse_op(LaneBuild *B, const LaneEnv *env,
   int divides = ins->op == IR_OP_BINARY && !ins->is_float && ins->text &&
                 (strcmp(ins->text, "/") == 0 || strcmp(ins->text, "%") == 0);
   int casts = ins->op == IR_OP_CAST;
-  int source = casts ? lane_value(B, env, &ins->lhs) : -1;
-  int from_float = source >= 0 && lane_is_float_kind(B->nodes[source].kind);
   int narrow_float = casts ? strcmp(text, "float32") == 0
                            : ins->is_float && ins->float_bits == 32;
   if (B->wide && narrow_float) {
@@ -1775,14 +1772,6 @@ static void lane_refuse_op(LaneBuild *B, const LaneEnv *env,
              line);
     snprintf(fix, sizeof(fix), "keep one loop in float32 or float64, and "
                                "convert in a loop of its own");
-  } else if (B->wide && casts && from_float) {
-    snprintf(reason, sizeof(reason),
-             "line %zu converts float64 to `%s`; the 64-bit lanes convert "
-             "float64 only to signed integers, whose out-of-range result "
-             "the lanes reproduce bit for bit",
-             line, text);
-    snprintf(fix, sizeof(fix), "convert to int64 inside the loop, and to "
-                               "the unsigned type after it");
   } else if (B->wide && casts) {
     snprintf(reason, sizeof(reason),
              "line %zu converts to `%s`, a type the 64-bit lanes do not hold",

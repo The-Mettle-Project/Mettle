@@ -5090,6 +5090,7 @@ $kernelCases = @(
   @{ Name = "kernel_multiboot_x86_64"; Source = "tests/test_kernel_multiboot.mettle"; Target = "x86_64-none"; Emit = "--emit-flat"; Base = "0x100000"; File = "kernel_mb.bin"; Qemu = "qemu-system-x86_64"; Expect = @("mettle multiboot kernel", "usable MiB 255", "float ok", "apic reachable") },
   @{ Name = "kernel_elf_aarch64"; Source = "tests/test_kernel_aarch64.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_a64.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 kernel", "data and bss ok") },
   @{ Name = "kernel_flat_aarch64"; Source = "tests/test_kernel_aarch64.mettle"; Target = "aarch64-none"; Emit = "--emit-flat"; Base = "0x40080000"; File = "kernel_a64.bin"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 kernel", "data and bss ok") },
+  @{ Name = "kernel_float_aarch64"; Source = "tests/test_kernel_aarch64_float.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_float.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 float casts", "float casts ok") },
   @{ Name = "kernel_interrupts_aarch64"; Source = "tests/test_kernel_aarch64_interrupts.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_irq.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 interrupts", "page aligned", "exception handled", "timer interrupt handled") },
   @{ Name = "uefi_app_x86_64"; Source = "tests/test_uefi_app.mettle"; Target = "x86_64-uefi"; Emit = "--emit-efi"; Base = $null; File = "BOOTX64.EFI"; Qemu = "qemu-system-x86_64"; Expect = @("mettle uefi", "memory map ok", "acpi found", "pages at 0x") },
   @{ Name = "uefi_app_aarch64"; Source = "tests/test_uefi_app.mettle"; Target = "aarch64-uefi"; Emit = "--emit-efi"; Base = $null; File = "BOOTAA64.EFI"; Qemu = "qemu-system-aarch64"; Expect = @("mettle uefi", "memory map ok", "acpi found", "pages at 0x") }
@@ -24709,6 +24710,10 @@ $issueRegressions = @(
   @{ Name = "lane_vectorizer_O"; Entry = "tests/issues/lane_vectorizer.mettle"; Args = @("-O"); Expect = @("bad 0") },
   @{ Name = "lane_vectorizer_release"; Entry = "tests/issues/lane_vectorizer.mettle"; Args = @("--release"); Expect = @("bad 0") },
   @{ Name = "lane_vectorizer_verify"; Command = @("--verify", "--release", "--build", "tests/issues/lane_vectorizer.mettle", "-o", ".tmp/issue_lanes_v.exe"); Refuse = @("MISCOMPILE"); Expect = @("Built executable") },
+  @{ Name = "float_to_integer"; Entry = "tests/issues/float_to_integer.mettle"; Args = @(); Expect = @("convert bad 0") },
+  @{ Name = "float_to_integer_release"; Entry = "tests/issues/float_to_integer.mettle"; Args = @("--release"); Expect = @("convert bad 0") },
+  @{ Name = "float_to_integer_interp"; Command = @("test", "tests/issues/float_to_integer.mettle"); Refuse = @("failed"); Expect = @("1 passed") },
+  @{ Name = "float_to_integer_verify"; Command = @("--verify", "--release", "--build", "tests/issues/float_to_integer.mettle", "-o", ".tmp/issue_float_to_integer_v.exe"); Refuse = @("MISCOMPILE"); Expect = @("Built executable") },
   @{ Name = "lane_vectorizer_wide"; Entry = "tests/issues/lane_vectorizer_wide.mettle"; Args = @(); Expect = @("bad 0") },
   @{ Name = "lane_vectorizer_wide_O"; Entry = "tests/issues/lane_vectorizer_wide.mettle"; Args = @("-O"); Expect = @("bad 0") },
   @{ Name = "lane_vectorizer_wide_release"; Entry = "tests/issues/lane_vectorizer_wide.mettle"; Args = @("--release"); Expect = @("bad 0") },

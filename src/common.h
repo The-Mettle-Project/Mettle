@@ -63,6 +63,7 @@ float mettle_fmaf_exact(float a, float b, float c);
 uint16_t mettle_f32_to_bf16bits(float f);
 uint16_t mettle_f64bits_to_f16bits(uint64_t u);
 uint16_t mettle_f64bits_to_bf16bits(uint64_t u);
+uint64_t mettle_float_to_integer_bits(double value, int to_uint64);
 int mettle_f64_is_exact_f16(double d);
 int mettle_f64_is_exact_bf16(double d);
 int mettle_f32_is_exact_f16(float f);

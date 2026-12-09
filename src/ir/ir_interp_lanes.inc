@@ -450,13 +450,9 @@ static int ii_wide_step(IRInterpMachine *machine, IIWideRun *run, int i) {
     case LANE_CVTI2F:
       out->lane[l] = ii_wide_bits(n.b ? (double)x : (double)(int64_t)x);
       break;
-    case LANE_CVTF2I: {
-      double f = ii_wide_f(x);
-      out->lane[l] = f >= -9223372036854775808.0 && f < 9223372036854775808.0
-                         ? (uint64_t)(int64_t)f
-                         : 0x8000000000000000ull;
+    case LANE_CVTF2I:
+      out->lane[l] = mettle_float_to_integer_bits(ii_wide_f(x), n.b != 0);
       break;
-    }
     case LANE_MASK01:
       out->lane[l] = x >> 63;
       break;

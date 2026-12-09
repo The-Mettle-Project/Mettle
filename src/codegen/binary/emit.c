@@ -1715,7 +1715,7 @@ int code_generator_binary_emit_float_to_unsigned_int(
     return 0;
   }
   if (!binary_emit_mov_reg_imm64(&context->code, work, 0x8000000000000000ull) ||
-      !binary_emit_alu_reg_reg(&context->code, 0x31, destination, work) ||
+      !binary_emit_alu_reg_reg(&context->code, 0x09, destination, work) ||
       !binary_emit_jmp_placeholder(&context->code, &to_done) ||
       !binary_function_context_patch_rel32(context, to_small,
                                            context->code.size)) {

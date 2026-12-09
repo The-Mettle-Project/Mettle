@@ -589,6 +589,27 @@ static void emit_imm(Arm64Emit *e, Arm64Reg rd, uint64_t v) {
     arm64_emit_word(e, arm64_movk(1, rd, (uint16_t)((v >> 48) & 0xFFFF), 3));
 }
 
+static void emit_float_to_integer(Arm64Emit *e, int d, int to_u64) {
+  arm64_emit_word(e, arm64_fcvtzs(d, R_RES, 0));
+  emit_imm(e, R_AUX, 0x8000000000000000ull);
+  arm64_emit_word(e, arm64_fcmp(d, 0, 0));
+  arm64_emit_word(e, arm64_csel(1, R_RES, R_AUX, R_RES, ARM64_VS));
+  arm64_emit_word(e, arm64_sub_imm(1, R_RHS, R_AUX, 1, 0));
+  arm64_emit_word(e, arm64_cmp_reg(1, R_RES, R_RHS));
+  arm64_emit_word(e, arm64_csel(1, R_RES, R_AUX, R_RES, ARM64_EQ));
+  if (!to_u64) {
+    return;
+  }
+  arm64_emit_word(e, arm64_fcvtzu(d, R_RHS, 0));
+  arm64_emit_word(e, arm64_add_imm(1, R_AUX, R_RHS, 1, 0));
+  arm64_emit_word(e, arm64_cmp_imm(1, R_AUX, 0, 0));
+  arm64_emit_word(e, arm64_csel(1, R_RHS, R_RES, R_RHS, ARM64_EQ));
+  emit_imm(e, R_AUX, d ? 0xBFF0000000000000ull : 0xBF800000ull);
+  arm64_emit_word(e, arm64_fmov_gp(d, 1, R_AUX));
+  arm64_emit_word(e, arm64_fcmp(d, 0, 1));
+  arm64_emit_word(e, arm64_csel(1, R_RES, R_RHS, R_RES, ARM64_GT));
+}
+
 typedef struct StrSet {
   const char **names;
   int *bits;
@@ -911,6 +932,28 @@ static int type_text_is_unsigned(const char *t) {
   if (strchr(t, '*') != NULL) return 1;
   return type_text_base_is(t, "uint8") || type_text_base_is(t, "uint16") ||
          type_text_base_is(t, "uint32") || type_text_base_is(t, "uint64");
+}
+
+static int cast_integer_width(const IRProgram *prog, const IRInstruction *in,
+                              int *is_unsigned) {
+  const MtlcType *tt =
+      prog && in->text && !strchr(in->text, '[') && !strchr(in->text, '*')
+          ? ir_program_lookup_type(prog, in->text)
+          : NULL;
+  *is_unsigned = tt ? type_is_unsigned(tt) : type_text_is_unsigned(in->text);
+  if ((tt && type_is_aggregate(tt)) || (in->text && strchr(in->text, '*'))) {
+    return 8;
+  }
+  return tt ? (int)mtlc_type_size(tt) : type_elem_size(in->text);
+}
+
+static void emit_integer_narrow(Arm64Emit *e, int width, int is_unsigned,
+                                Arm64Reg rd, Arm64Reg src) {
+  arm64_emit_word(
+      e, width == 1 ? (is_unsigned ? arm64_uxtb(rd, src) : arm64_sxtb(rd, src))
+         : width == 2
+             ? (is_unsigned ? arm64_uxth(rd, src) : arm64_sxth(rd, src))
+             : (is_unsigned ? arm64_mov_reg(0, rd, src) : arm64_sxtw(rd, src)));
 }
 
 static void build_unsigned_set(const IRFunction *fn, StrSet *us) {
@@ -2454,8 +2497,12 @@ static int encode_cast_instruction(const Arm64Scope *scope,
       int to_u64 = in->text && strcmp(in->text, "uint64") == 0;
       arm64_emit_word(e, arm64_fmov_gp(d, 0, operand_reg(e, slots, &in->lhs,
                                                          R_LHS)));
-      arm64_emit_word(e, to_u64 ? arm64_fcvtzu(d, R_RES, 0)
-                                : arm64_fcvtzs(d, R_RES, 0));
+      emit_float_to_integer(e, d, to_u64);
+      int tu = 0;
+      int tw = cast_integer_width(prog, in, &tu);
+      if (tw == 1 || tw == 2 || tw == 4) {
+        emit_integer_narrow(e, tw, tu, R_RES, R_RES);
+      }
       store_dest(e, slots, &in->dest, R_RES);
     } else if (!srcf && dstf) {
       int d = dst_bits != 32;
@@ -2492,25 +2539,10 @@ static int encode_cast_instruction(const Arm64Scope *scope,
     } else {
       Arm64Reg src = operand_reg(e, slots, &in->lhs, R_LHS);
       Arm64Reg rd = dest_reg(slots, &in->dest, R_RES);
-      const MtlcType *tt =
-          prog && in->text && !strchr(in->text, '[') && !strchr(in->text, '*')
-              ? ir_program_lookup_type(prog, in->text)
-              : NULL;
-      int tw = tt ? (int)mtlc_type_size(tt) : type_elem_size(in->text);
-      int tu = tt ? type_is_unsigned(tt) : type_text_is_unsigned(in->text);
-      if (tt && type_is_aggregate(tt)) {
-        tw = 8;
-      }
-      if (in->text && strchr(in->text, '*')) {
-        tw = 8;
-      }
+      int tu = 0;
+      int tw = cast_integer_width(prog, in, &tu);
       if (tw == 1 || tw == 2 || tw == 4) {
-        arm64_emit_word(
-            e, tw == 1 ? (tu ? arm64_uxtb(rd, src) : arm64_sxtb(rd, src))
-               : tw == 2
-                   ? (tu ? arm64_uxth(rd, src) : arm64_sxth(rd, src))
-                   : (tu ? arm64_mov_reg(0, rd, src)
-                         : arm64_sxtw(rd, src)));
+        emit_integer_narrow(e, tw, tu, rd, src);
         finish_dest(e, slots, &in->dest, rd);
       } else {
         store_dest(e, slots, &in->dest, src);

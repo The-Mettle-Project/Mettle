@@ -1325,6 +1325,14 @@ error[M0118]: Integer 300 is out of range for 'int8'
 `(T)expr` is the cast. It converts between integer widths, between integers
 and floats, between `char` and integers, and between pointer types.
 
+A cast from a float to an integer truncates toward zero. When the result does
+not fit `int64`, or the float is NaN, the cast gives `INT64_MIN`, and a
+narrower target keeps the low bits of that `int64`: `(int32)3.0e9` is
+-1294967296. A cast to `uint64` keeps every value from 0 up to 2^64 exactly
+and otherwise gives what the `int64` cast gives, so `(uint64)-1.0` is
+18446744073709551615 and `(uint64)1.0e30` is 9223372036854775808. RISC-V
+targets saturate instead, as [Bare metal](bare-metal.md) describes.
+
 ## Compile-time types
 
 `typeof(T)` yields a `Type`, a value the compiler can ask questions of while

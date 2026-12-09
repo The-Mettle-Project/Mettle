@@ -1,0 +1,72 @@
+var stack: uint64[2048];
+
+@naked fn _start() {
+    asm {
+        adrp x9, __mettle_bss_end
+        add x9, x9, :lo12:__mettle_bss_end
+        mov sp, x9
+        movz x0, #0x30, lsl #16
+        msr cpacr_el1, x0
+        isb
+        bl kernel_main
+    park:
+        wfe
+        b park
+    }
+}
+
+fn putc(c: uint8) {
+  var uart: volatile uint32* = (volatile uint32*)0x09000000;
+  *uart = (uint32)c;
+}
+
+fn puts(s: string) {
+  for c in s { putc(c); }
+}
+
+fn power_off() {
+  asm {
+    movz x0, #0x0008
+    movk x0, #0x8400, lsl #16
+    hvc #0
+  }
+}
+
+@noinline fn to_u64(x: float64) -> uint64 { return (uint64)x; }
+@noinline fn to_i64(x: float64) -> int64 { return (int64)x; }
+@noinline fn to_u32(x: float64) -> uint32 { return (uint32)x; }
+@noinline fn to_i32(x: float64) -> int32 { return (int32)x; }
+@noinline fn f32_to_u64(x: float32) -> uint64 { return (uint64)x; }
+
+@noinline fn bits(b: int64) -> float64 { return __mtl_f64_from_bits(b); }
+
+fn kernel_main() {
+  puts("mettle aarch64 float casts\n");
+  var bad: int64 = 0;
+  var minimum: uint64 = (uint64)0x8000000000000000;
+  if (to_u64(bits(0x7FF8000000000000)) != minimum) { bad = bad | 1; }
+  if (to_u64(bits(0x7FF0000000000000)) != minimum) { bad = bad | 2; }
+  if (to_u64(-1.0) != (uint64)0xFFFFFFFFFFFFFFFF) { bad = bad | 4; }
+  if (to_u64(-0.5) != (uint64)0) { bad = bad | 8; }
+  if (to_u64(18446744073709549568.0) != (uint64)0xFFFFFFFFFFFFF800) { bad = bad | 16; }
+  if (to_u64(18446744073709551616.0) != minimum) { bad = bad | 32; }
+  if (to_u64(9223372036854775808.0) != minimum) { bad = bad | 64; }
+  if (to_i64(bits(0x7FF8000000000000)) != -9223372036854775807 - 1) { bad = bad | 128; }
+  if (to_i64(9223372036854775808.0) != -9223372036854775807 - 1) { bad = bad | 256; }
+  if (to_i64(-3.0e9) != -3000000000) { bad = bad | 512; }
+  if (to_u32(-3.0e9) != (uint32)1294967296) { bad = bad | 1024; }
+  if (to_u32(1.0e30) != (uint32)0) { bad = bad | 2048; }
+  if (f32_to_u64(-1.0) != (uint64)0xFFFFFFFFFFFFFFFF) { bad = bad | 4096; }
+  if (to_i32(-3.0e9) != (int32)1294967296) { bad = bad | 8192; }
+  if (to_i32(bits(0x7FF8000000000000)) != 0) { bad = bad | 16384; }
+  if (bad == 0) {
+    puts("float casts ok\n");
+  } else {
+    puts("float casts bad ");
+    for check: int64 in 0..15 {
+      putc((uint8)(48 + ((bad >> check) & 1)));
+    }
+    puts("\n");
+  }
+  power_off();
+}

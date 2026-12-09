@@ -17,19 +17,22 @@ enum {
   KC_ABS,
   KC_LIMIT51,
   KC_ROUND52,
+  KC_TWO63,
   KC_COUNT
 };
 
 static const uint64_t kLaneFixed[KC_COUNT] = {
     0x00000000FFFFFFFFull, 0x4330000000000000ull, 0x4530000080000000ull,
     0x4530000080100000ull, 0x4530000000000000ull, 0x4530000000100000ull,
-    0x7FFFFFFFFFFFFFFFull, 0x4320000000000000ull, 0x4338000000000000ull};
+    0x7FFFFFFFFFFFFFFFull, 0x4320000000000000ull, 0x4338000000000000ull,
+    0x43E0000000000000ull};
 
 typedef struct {
   size_t patch;
   size_t back;
   int src;
   int dst;
+  int to_uint64;
 } LaneSlow;
 
 static const BinaryGpRegister kLaneBases[LANES_MAX_BASES] = {
@@ -515,7 +518,7 @@ static int lane_emit_int_to_double(LaneGen *k, const LaneInsn *n, int src,
          lane_op1(k, 1, 1, 0x58, d, d, lane_reg_rm(SCRATCH_B));
 }
 
-static int lane_emit_double_to_int(LaneGen *k, int src, int d) {
+static int lane_emit_double_to_int(LaneGen *k, int src, int d, int to_uint64) {
   BinaryCodeBuffer *b = k->b;
   if (!lane_op1(k, 1, 1, 0x54, SCRATCH_B, src, lane_fixed(k, KC_ABS)) ||
       !lane_op1_imm(k, 1, 1, 0xC2, SCRATCH_B, SCRATCH_B,
@@ -526,6 +529,7 @@ static int lane_emit_double_to_int(LaneGen *k, int src, int d) {
     LaneSlow *s = &k->slow[k->n_slow];
     s->src = src;
     s->dst = d;
+    s->to_uint64 = to_uint64;
     if (k->n_slow == LANES_MAX_OPS ||
         !lane_vex(b, 1, 1, 0, 1, 0x50, BINARY_GP_RAX, 0,
                   lane_reg_rm(SCRATCH_B)) ||
@@ -545,6 +549,21 @@ static int lane_emit_double_to_int(LaneGen *k, int src, int d) {
   return 1;
 }
 
+static int lane_emit_high_unsigned(LaneGen *k, LaneRm lane) {
+  BinaryCodeBuffer *b = k->b;
+  LaneRm two63 = lane_fixed(k, KC_TWO63);
+  size_t below = 0;
+  return lane_vex(b, 1, 3, 0, 0, 0x10, SCRATCH_B, 0, lane) &&
+         lane_vex(b, 1, 1, 0, 0, 0x2E, SCRATCH_B, 0, two63) &&
+         wcs_jcc(b, 0x82, &below) &&
+         lane_vex(b, 1, 3, 0, 0, 0x5C, SCRATCH_B, SCRATCH_B, two63) &&
+         lane_vex(b, 1, 3, 1, 0, 0x2C, BINARY_GP_RAX, 0,
+                  lane_reg_rm(SCRATCH_B)) &&
+         binary_emit_mov_reg_imm64(b, BINARY_GP_RBX, 0x8000000000000000ull) &&
+         binary_emit_alu_reg_reg(b, 0x09, BINARY_GP_RAX, BINARY_GP_RBX) &&
+         wcs_patch_here(b, below);
+}
+
 static int lane_emit_slow_paths(LaneGen *k) {
   BinaryCodeBuffer *b = k->b;
   int slot = lane_slot_disp(k->convert_slot);
@@ -556,8 +575,9 @@ static int lane_emit_slow_paths(LaneGen *k) {
       return 0;
     }
     for (int j = 0; j < 4; j++) {
-      if (!lane_vex(b, 1, 3, 1, 0, 0x2C, BINARY_GP_RAX, 0,
-                    lane_mem(BINARY_GP_RSP, -1, slot + 8 * j)) ||
+      LaneRm lane = lane_mem(BINARY_GP_RSP, -1, slot + 8 * j);
+      if (!lane_vex(b, 1, 3, 1, 0, 0x2C, BINARY_GP_RAX, 0, lane) ||
+          (p->to_uint64 && !lane_emit_high_unsigned(k, lane)) ||
           !binary_emit_mov_mem_reg(b, BINARY_GP_RSP, slot + 8 * j,
                                    BINARY_GP_RAX)) {
         return 0;
@@ -598,7 +618,7 @@ static int lane_emit_unary(LaneGen *k, int i) {
     case LANE_CVTI2F:
       return lane_emit_int_to_double(k, &n, r, d);
     case LANE_CVTF2I:
-      return lane_emit_double_to_int(k, r, d);
+      return lane_emit_double_to_int(k, r, d, n.b != 0);
     case LANE_FSQRT:
       return lane_op1(k, 1, 1, 0x51, d, 0, src);
     case LANE_MASK01:
