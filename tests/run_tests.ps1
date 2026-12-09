@@ -25310,6 +25310,12 @@ $issueRegressions = @(
     Args = @()
     Expect = @("14")
   },
+  @{
+    Name = "return_slice_struct_literal"
+    Entry = "tests/issues/return_slice_struct_literal.mettle"
+    Args = @()
+    Expect = @("5 101 2 108")
+  },
   @{ Name = "issue_comptime_for_local_const"; Entry = "tests/issues/comptime_for_local_const.mettle"; Args = @(); Expect = @("6 45 414") },
   @{ Name = "issue_param_shadows_const"; Entry = "tests/issues/shadowing/const_param.mettle"; Args = @(); Expect = @("9 (want 9)") },
   @{ Name = "issue_local_shadows_const"; Entry = "tests/issues/shadowing/local_const.mettle"; Args = @(); Expect = @("9 (want 9)") },
