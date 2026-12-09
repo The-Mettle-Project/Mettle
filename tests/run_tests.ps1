@@ -4783,9 +4783,12 @@ try {
   Set-Content -Path $sheetSource -Value $program -Encoding ascii
   $sheetBuild = & $CompilerPath --build --leaks $sheetSource -o $sheetExe 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) { throw "the syntax page's program does not build: $sheetBuild" }
-  $sheetRun = (@(& $sheetExe 2>&1 | ForEach-Object { "$_" }) -join "`n")
+  # stdout and stderr arrive on separate pipes in no fixed order, so each is read on its own
+  $sheetErrFile = Join-Path $checkDir "sheet.err"
+  $sheetRun = (@(& $sheetExe 2> $sheetErrFile | ForEach-Object { "$_" }) -join "`n")
+  $sheetErr = Get-Content -Raw $sheetErrFile
   if (-not $sheetRun.StartsWith($expected)) { throw "the syntax page's program printed: $sheetRun" }
-  if ($sheetRun -notmatch "leaks: none") { throw "the syntax page's program leaks: $sheetRun" }
+  if ($sheetErr -notmatch "leaks: none") { throw "the syntax page's program leaks: $sheetErr" }
   $interpOut = & $CompilerPath test tests/test_format_interp.mettle 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0 -or $interpOut -notmatch "1 passed") { throw "interpreter formats: $interpOut" }
   $copyOut = @(& $CompilerPath check --error-format=short tests/warn_copy_write.mettle 2>&1 | ForEach-Object { "$_" })
