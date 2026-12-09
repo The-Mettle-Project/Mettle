@@ -3,7 +3,11 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
-#include <pthread.h>
+long long mtlc_host_thread_create(void *attributes, unsigned long long stack,
+                                  unsigned (*start)(void *), void *argument,
+                                  unsigned flags, unsigned *thread_id);
+unsigned mtlc_host_thread_wait(long long handle, unsigned milliseconds);
+int mtlc_host_thread_close(long long handle);
 #endif
 
 typedef struct {
@@ -24,10 +28,10 @@ static DWORD WINAPI stack_call_entry(LPVOID context) {
   return 0;
 }
 #else
-static void *stack_call_entry(void *context) {
+static unsigned stack_call_entry(void *context) {
   StackCall *call = (StackCall *)context;
   call->result = call->body(call->argc, call->argv);
-  return NULL;
+  return 0;
 }
 #endif
 
@@ -44,16 +48,13 @@ int mettle_compiler_run_on_stack(MettleCompilerBody body, int argc,
     return call.result;
   }
 #else
-  pthread_attr_t attributes;
-  pthread_t thread;
-  if (pthread_attr_init(&attributes) == 0) {
-    int ok = pthread_attr_setstacksize(&attributes, bytes) == 0 &&
-             pthread_create(&thread, &attributes, stack_call_entry, &call) == 0;
-    pthread_attr_destroy(&attributes);
-    if (ok) {
-      pthread_join(thread, NULL);
-      return call.result;
-    }
+  unsigned id = 0;
+  long long thread =
+      mtlc_host_thread_create(NULL, bytes, stack_call_entry, &call, 0, &id);
+  if (thread) {
+    mtlc_host_thread_wait(thread, 0xffffffffu);
+    mtlc_host_thread_close(thread);
+    return call.result;
   }
 #endif
   g_stack_bytes = METTLE_COMPILER_MAIN_STACK_BYTES;

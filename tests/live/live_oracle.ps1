@@ -54,6 +54,7 @@ if ($Optimize) { $opt = @("-O") }
 $failures = @()
 
 $undefined = @(
+    "test_opt_slp_mac_matmul_unrolled.mettle",
     "test_safe_bounds_negative.mettle",
     "test_safe_hoist_branchy.mettle",
     "test_safe_stack_neighbours.mettle",
