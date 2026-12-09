@@ -4637,6 +4637,35 @@ foreach ($hoistCase in @(
   }
 }
 
+# the null tests each read of a struct over 4096 bytes keeps, read from the mir.
+# the fixture's answers stay right with a test too many.
+foreach ($nullCase in @(
+    @{ Fn = "near_fields"; Tests = 0 },
+    @{ Fn = "far_field"; Tests = 1 },
+    @{ Fn = "far_fields"; Tests = 1 },
+    @{ Fn = "far_moved"; Tests = 2 })) {
+  $total++
+  $nullName = "null_tests_$($nullCase.Fn)"
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+    $exePath = Join-Path $tmpDir "$nullName.exe"
+    $env:METTLE_MIR_DUMP = $nullCase.Fn
+    $dump = & $CompilerPath --build --release "tests/codegen/large_struct_null_checks.mettle" -o $exePath 2>&1 | Out-String
+    Remove-Item Env:METTLE_MIR_DUMP
+    if ($dump -notmatch "; MIR function $($nullCase.Fn)") { throw "no mir for $($nullCase.Fn)" }
+    $tests = ([regex]::Matches($dump, "null pointer dereference")).Count
+    if ($tests -ne $nullCase.Tests) {
+      throw "$($nullCase.Fn) keeps $tests null tests where it should keep $($nullCase.Tests)"
+    }
+    Write-CaseResult -Name $nullName -Passed $true
+  }
+  catch {
+    Remove-Item Env:METTLE_MIR_DUMP -ErrorAction SilentlyContinue
+    $failed++
+    Write-CaseResult -Name $nullName -Passed $false -Reason $_.Exception.Message
+  }
+}
+
 # A reference to an element checks its count in every build and its identity
 # under --safe.
 foreach ($refCase in @(
@@ -22618,6 +22647,8 @@ $runFixtures = @(
      What = "a local took the type of a global or function that shares its name" },
   @{ Name = "hoist_through_parameter"; Path = "tests/codegen/hoist_through_parameter.mettle"
      What = "a load through a pointer parameter moved out of a loop read memory the loop never touched, or a value the loop changed" },
+  @{ Name = "large_struct_null_checks"; Path = "tests/codegen/large_struct_null_checks.mettle"
+     What = "a field of a struct over 4096 bytes read through a pointer, or one read again after the pointer changed, answered wrong" },
   @{ Name = "conversion_surface"; Path = "tests/codegen/conversion_surface.mettle"
      What = "a cast, a named rounding, or a literal read at its destination's width answered wrong" },
   @{ Name = "increment_narrow_agrees"; Path = "tests/codegen/increment_narrow_agrees.mettle"

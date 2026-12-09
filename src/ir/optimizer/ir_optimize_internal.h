@@ -333,6 +333,7 @@ typedef struct {
   X(ELIMINATE_DEAD_TEMP_WRITES, "eliminate_dead_temp_writes")                \
   X(THREAD_JUMP_TARGETS, "thread_jump_targets")                              \
   X(NULL_CHECK_LICM, "null_check_licm")                                      \
+  X(NULL_CHECK_REPEAT, "null_check_repeat")                                  \
   X(REMOVE_EMPTY_CONDITIONAL_DIAMONDS, "remove_empty_conditional_diamonds")  \
   X(REMOVE_REDUNDANT_FALLTHROUGH_BRANCHES,                                    \
     "remove_redundant_fallthrough_branches")                                 \
@@ -674,6 +675,7 @@ const char *ir_name_map_get_or_create(IRNameMap *map, const char *from,
 
 const char *ir_name_map_lookup(const IRNameMap *map, const char *from);
 int ir_null_check_licm_pass(IRFunction *function, int *changed);
+int ir_null_check_repeat_pass(IRFunction *function, int *changed);
 int ir_operand_clone(const IROperand *source, IROperand *out);
 int ir_operand_equals(const IROperand *lhs, const IROperand *rhs);
 int ir_operand_is_int_value(const IROperand *operand,

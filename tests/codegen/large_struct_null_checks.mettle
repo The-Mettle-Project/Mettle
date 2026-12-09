@@ -1,0 +1,58 @@
+// reads fields of a struct over 4096 bytes through a pointer, below 4096 and past it.
+
+struct Big {
+  a: int64;
+  b: int64;
+  c: int64;
+  rest: int64[1024];
+  far: int64;
+  tail: int64;
+}
+
+var g_one: Big;
+var g_two: Big;
+
+@noinline fn near_fields(p: Big*) -> int64 {
+  return p->a + p->b + p->c;
+}
+
+@noinline fn far_field(p: Big*) -> int64 {
+  return p->far;
+}
+
+@noinline fn far_fields(p: Big*) -> int64 {
+  return p->far + p->tail;
+}
+
+@noinline fn pick(p: Big*, q: Big*, second: bool) -> Big* {
+  return if (second) q else p;
+}
+
+@noinline fn far_moved(p: Big*, q: Big*) -> int64 {
+  var r: Big* = pick(p, q, false);
+  var x: int64 = r->far;
+  r = pick(p, q, true);
+  return x + r->far;
+}
+
+fn main() -> int32 {
+  g_one.a = 1;
+  g_one.b = 2;
+  g_one.c = 3;
+  g_one.far = 40;
+  g_one.tail = 2;
+  g_two.far = 500;
+  if (near_fields(&g_one) != 6) {
+    return 1;
+  }
+  if (far_field(&g_one) != 40) {
+    return 2;
+  }
+  if (far_fields(&g_one) != 42) {
+    return 3;
+  }
+  if (far_moved(&g_one, &g_two) != 540) {
+    return 4;
+  }
+  return 0;
+}
