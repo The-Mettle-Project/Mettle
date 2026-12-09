@@ -155,7 +155,7 @@ establishes it provides it. The places where requirements have to be settled
 are the entry points, where nothing is provided: `main`, an `@interrupt` or
 `@naked` function, a `kernel`, a `@test`, and an exported function of a
 `--shared` library. A function handed to foreign code, such as a thread start
-or a callback a C library keeps, is checked where it actually runs: under
+or a callback a C library keeps, is checked where it runs: under
 `--check-effects` its requirements are looked up on the effect frames of the
 thread that calls it, so one started on a new thread fails and one called back
 from inside its provider's own call does not.

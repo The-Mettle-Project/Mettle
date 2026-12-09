@@ -6,7 +6,7 @@ entry is something a reader would otherwise hit and have to work out.
 ## What ran what
 
 [Bare metal](bare-metal.md) carries one table of every machine claim, what
-actually ran it, and where the evidence stops. The full AArch64 fixture set runs
+ran it, and where the evidence stops. The full AArch64 fixture set runs
 on a user-mode emulator, and a smaller set runs on ARM hardware. The suite checks
 PTX and SPIR-V for form and runs neither. Metal kernels have run on an M4 Pro.
 The 16-bit image is proven by its bytes and not by a boot. RISC-V code has run
@@ -261,9 +261,9 @@ verdict on the others.
 
 ## Device types on real hardware
 
-The four device type items -- address spaces and alignment in the pointer type,
-layouts as types, uniformity as a declared type, and the collective effects --
-are proven by the compiler's own tests, by the grid runner in
+The four device type items are address spaces and alignment in the pointer
+type, layouts as types, uniformity as a declared type, and the collective
+effects. They are proven by the compiler's own tests, by the grid runner in
 `mettle test`, and by `ptxas` and `nvdisasm` on the emitted module, and have
 not been executed on a GB10.
 
@@ -395,8 +395,8 @@ system log.
 ## Narrow targets
 
 The 16- and 32-bit x86 targets compute in one register's worth of value. A value
-wider than a word -- `int32` in 16-bit code, `int64` or a float in either -- is
-a compile error naming the declaration. A struct or an array is a frame region
+wider than a word is a compile error naming the declaration: `int32` in 16-bit
+code, and `int64` or a float in either. A struct or an array is a frame region
 reached by address, so both work; strings do not travel through these targets
 at all. Pointers are near.
 

@@ -43,7 +43,7 @@ This directory is the backend reference. Read it in this order the first time:
 | [API reference](api.md) | Every public function and type in `include/mtlc/`, with ownership, lifetime, error, and thread-safety contracts. |
 | [The IR model](ir.md) | Values, storage, instructions, control flow, module tables, and the IR shape each consumer requires. |
 | [The type system](types.md) | `MtlcType` in full: kinds, layout, canonical constructors, and the immortality contract. |
-| [The pipeline](pipeline.md) | What the optimizer actually does, the ML-opt validation gate, each code generator's product and limits, and how linking works. |
+| [The pipeline](pipeline.md) | What the optimizer does, the ML-opt validation gate, each code generator's product and limits, and how linking works. |
 | [Internals](internals.md) | Source layout, how the library is assembled, the invariants that keep it frontend-agnostic, and the test gates that enforce them. |
 
 Two consumers ship in this repository and double as living documentation:

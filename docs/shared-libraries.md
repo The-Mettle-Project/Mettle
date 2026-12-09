@@ -37,7 +37,7 @@ A library search follows `-L` in order, then `/usr/local/lib/x86_64-linux-gnu`,
 be an `ld` script rather than an ELF file is followed to the shared object it
 names, which is how `-lc` and `-lm` resolve on Debian and Ubuntu.
 
-Only libraries something actually needs reach `DT_NEEDED`. Naming one no symbol
+Only libraries something needs reach `DT_NEEDED`. Naming one no symbol
 comes from costs nothing.
 
 ### A worked example

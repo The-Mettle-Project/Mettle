@@ -1,6 +1,6 @@
 # The libmtlc pipeline
 
-What actually happens between `mtlc_builder_finish` and a running binary. The
+What happens between `mtlc_builder_finish` and a running binary. The
 stages are independent library calls (see the [API reference](api.md#pipelineh));
 this document is what each one does inside.
 

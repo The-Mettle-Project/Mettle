@@ -123,7 +123,7 @@ unchecked, which is an error: an unchecked rule is never applied.
 The same rule over `int64` fails its check at a negative `x`, because `%`
 keeps the sign of its left operand and `&` does not. The guard cannot help,
 since `x` is not a constant at the sites the rule is for. Widening the rule to
-what is actually true, unsigned operands, is the fix.
+what is true, unsigned operands, is the fix.
 
 ## When rules run
 

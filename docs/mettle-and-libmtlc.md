@@ -104,12 +104,11 @@ make install-libmtlc          # headers + archive + libmtlc.pc
 make dist-libmtlc             # staged into dist/libmtlc, no root needed
 ```
 
-That archive is the whole point of keeping the line clean: it carries no
-frontend at all, and any frontend that lowers into the IR can drive it.
-[`examples/calc`](../examples/calc) is a small non-Mettle frontend that does
-exactly that, through the public API alone.
+The archive carries no frontend, and any frontend that lowers into the IR can
+drive it. [`examples/calc`](../examples/calc) is a small frontend in C that
+does so through the public API alone.
 
-The build checks this rather than trusting it. After archiving, it relocatably
+The build checks this. After archiving, it relocatably
 links the archive and fails if a single non-OS symbol is left unresolved. It is a
 backend that had picked up a frontend dependency would not survive that.
 

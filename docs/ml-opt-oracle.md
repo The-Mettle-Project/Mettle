@@ -11,7 +11,7 @@ action classes, d=384, 8 layers, ~10.8M parameters. It works, it is verifier
 gated, and it has a specific set of ceilings. `gnn_oracle` addresses four of
 them, each as an independently ablatable change.
 
-## What is actually new here
+## What is new here
 
 Two claims, and they depend on each other:
 
@@ -30,7 +30,7 @@ Two claims, and they depend on each other:
    semantic-only candidates straight to the interpreter gate across 429 compiled
    programs: of the 112 proposals the gate could rule on, **111 were validated as
    behaviour-preserving and 1 was rejected**, and the 47 affected programs all
-   produce byte-identical output when actually run. Not one of the 405 proposals
+   produce byte-identical output when run. Not one of the 405 proposals
    overlapped a rewrite the shipped pass already makes. Those are sound
    optimizations that survived the classical optimizer and that the shipped
    model's graph cannot represent.
@@ -239,7 +239,7 @@ idea fails:
 |---|---|---|
 | 0 | all 0 | `x == y` is 1 here and the literal `0` is not |
 | 1 | all 1 | equality can never be confused with zero |
-| 2 to 4 | small, mod 4 | orderings and divisions actually vary |
+| 2 to 4 | small, mod 4 | orderings and divisions vary |
 | 5 to 7 | full 64-bit | discriminating power against false positives |
 
 Uniform 64-bit leaves alone do not work. Two random 64-bit values are never
@@ -270,7 +270,7 @@ This is a feature, never a proof. Fingerprint agreement is evidence of value
 equality. The interpreter gate remains the sole authority on whether any proposal
 is sound, exactly as it is today.
 
-#### How much does syntax actually miss?
+#### How much does syntax miss?
 
 Measured over all real IR harvested from the repository, counting dominating
 pairs that a sound GVN would consider (`tools/mlopt/obs_gap.py`):
@@ -322,7 +322,7 @@ semantic-only reuse candidates, adjudicated by the interpreter gate
   REJECTED             : 1
   proven-only          : 0
   skipped (declined / function unverifiable): 132
-  of the 100 the gate actually ruled on: 99.0% validated
+  of the 100 the gate ruled on: 99.0% validated
 ```
 
 Every one of these proposals sits at an instruction the shipped `--ml-opt` pass
@@ -714,7 +714,7 @@ Not done:
 
 - the pointer head is wired but off by default (`METTLE_ML_PTR=1`). It was
   blocked on the provenance fix above, which is now in. Enabling it by default
-  waits on evidence from `ptr_probe.py` that the targets it names actually clear
+  waits on evidence from `ptr_probe.py` that the targets it names clear
   the gate.
 - true DAgger converged after one round, with no gain. `dagger_round.py` did
   the real thing, exported variant C, compiled the corpus with it in the loop,
@@ -733,7 +733,7 @@ Not done:
   rather than a broken mechanism.
 
   That points at a genuine limitation of the loop rather than a tuning problem:
-  the harvest only labels sites the model actually proposed, so it can teach
+  the harvest only labels sites the model proposed, so it can teach
   precision and never recall. No number of rounds will surface a sound rewrite
   the model declines to propose, and the semantic probe shows 111 of those exist.
   Going further needs *exploration* during harvesting, proposing past the

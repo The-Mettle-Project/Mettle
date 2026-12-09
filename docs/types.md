@@ -279,7 +279,7 @@ free. The other direction is a claim, so it is an explicit cast the interpreter
 re-checks; a pointer in one named space never becomes a pointer in another.
 
 `align(N)` claims the address is N-byte aligned, with N a power of two up to
-4096. The claim is proven where the pointer is built -- from a `shared`
+4096. The claim is proven where the pointer is built: from a `shared`
 declaration, from a pointer that already carried an alignment, or from the
 arithmetic of the offset, which a declared type such as
 `type Quad = int32 where value % 4 == 0;` can carry through a local. An
@@ -474,8 +474,8 @@ fn total(xs: int32[]) -> int64 {
 }
 ```
 
-A `T[N]` converts to `T[]` wherever one is expected -- a binding, an argument,
-a return -- and the length the type carried becomes the length the value
+A `T[N]` converts to `T[]` wherever one is expected, in a binding, an argument
+or a return, and the length the type carried becomes the length the value
 carries. `.length` reads it and `.data` is the pointer, which is what a C
 boundary takes.
 
@@ -590,7 +590,7 @@ fn on_ui(job: Fn() -> void requires MainThread) provides MainThread { job(); }
 
 A type with a `with` clause is closed, so a function handed to it has to
 perform nothing outside the clause, and the compiler checks that against what
-the function actually reaches. [Effects](effects.md) covers the clauses.
+the function reaches. [Effects](effects.md) covers the clauses.
 
 ## Generic types and functions
 

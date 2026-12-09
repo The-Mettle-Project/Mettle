@@ -108,7 +108,7 @@ branch is a compile error naming the line inside the block.
 A function containing an `asm` block is emitted by the baseline code generator
 rather than the register allocator, and nothing is promoted to a register
 across it. That is the price of letting the block clobber registers freely and
-of `{x}` resolving to a stack home that actually exists.
+of `{x}` resolving to a stack home that exists.
 
 ### AArch64 blocks
 
@@ -202,10 +202,9 @@ vga[0] = 0x0F41
 
 The guarantee is enforced twice. Each optimization pass that could move or drop
 a memory access is taught to leave volatile ones alone, and the pass driver
-takes a signature of the function's volatile accesses -- how many, in what
-order, at what width -- before and after every pass. A pass that changes it
-fails the compile naming itself, so a missed guard is a loud error rather than a
-silent miscompile.
+records how many volatile accesses each function makes, in what order and at
+what width, before and after every pass. A pass that changes that record fails
+the compile and names itself.
 
 A function holding a volatile access is emitted by the baseline code generator,
 for the same reason an `asm` block is: the register allocator's job is to keep
@@ -601,8 +600,8 @@ it is placed at offset zero. At image base `0x7c00` the compiler recognizes a
 boot sector: the image is padded to 512 bytes and signed `0x55AA`.
 
 A flat image links no library, so every name it uses has to be defined in it.
-A program that reaches the runtime -- string formatting, the allocator --
-names symbols nothing in the image provides, and the compiler says which
+A program that reaches the runtime, such as string formatting or the
+allocator, names symbols nothing in the image provides, and the compiler says which
 section referenced what. Define them yourself, or keep the image to code that
 does not need them. A freestanding x86 or AArch64 target emits no
 null-pointer check, so an ordinary dereference costs the image nothing. A

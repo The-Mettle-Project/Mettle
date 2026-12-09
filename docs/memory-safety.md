@@ -366,6 +366,39 @@ and then frees it, like most `close` functions, is a read followed by a free.
 A function that returns a block it just allocated, such as a wrapper around
 `malloc`, hands each caller a block of its own.
 
+The summary also records the pointers a function leaves behind when it
+returns: a parameter stored into memory the caller reaches, and the address of
+one of the function's own locals stored there or returned inside a struct or a
+slice. A store only counts when every return leaves the same pointer in the
+same place. The caller then knows that `h.p` holds the pointer it passed, so a
+block freed through a later call is the block read through `h.p`, and a read
+through a pointer to the callee's dead frame is an error:
+
+```mettle
+fn leave_local(out: int32**) {
+  var x: int32 = 5;
+  *out = &x;
+}
+
+fn main() -> int32 {
+  var p: int32*;
+  leave_local(&p);
+  return *p;
+}
+```
+
+```text
+error[M0110]: This reads `x`, a local of `leave_local` that died when
+`leave_local` returned at line 1
+```
+
+`realloc` hands back a new block, and frees the old one on the path where the
+result is not null. A pointer into the old block read after the call is
+reported, and the old block stays usable on the branch that tests the result
+for null, which is how C code keeps it when memory runs out. A copy of a
+struct or a slice copies the pointers inside it, so a slice of a local array
+returned inside a struct is the same dead local.
+
 A loop that frees a block on one pass and reads it on the next is reported at
 the read:
 
@@ -613,6 +646,7 @@ These checks do not yet establish complete memory safety for every program.
 
 | Case | Current limit |
 |------|---------------|
+| Raw pointer indexes | Debug and release builds check array, slice and string indexes. An index through a raw pointer, such as `p[i]` on a block from `malloc`, is reported only when the solver can decide it, and is checked at run time only under `--safe`. A use after free or a dangling read the solver cannot decide is the same: no report and no run-time check outside `--safe`. |
 | Concurrent access and free | Registry writes take a lock. Reads take none and retry on a record that changed under them. Nothing holds the allocation live between the check and the machine access. The program must synchronize its accesses and lifetimes. |
 | Concurrent value and metadata writes | The machine store and its metadata update are separate operations. Data races can make them disagree. |
 | Foreign code, assembly and callbacks | Their accesses and lifetime changes need a trusted contract. A function entered from unchecked code, a thread entry point for one, resolves each pointer argument by address: one inside a live tracked allocation gets that allocation's identity, and any other has none. |

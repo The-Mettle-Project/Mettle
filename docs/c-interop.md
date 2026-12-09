@@ -138,24 +138,23 @@ var r: float64 = sqrt(16.0);      // 4.0
 var p: float64 = pow(2.0, 10.0);  // 1024.0
 ```
 
-`std/math` exports its constants as functions - `PI()`, `TAU()`, `E()` and
-nine more - so they occupy those names. Declaring a `var TAU` of your own
-beside the import collides with one.
+`std/math` exports its constants as functions, `PI()`, `TAU()`, `E()` and nine
+more, so they occupy those names. Declaring a `var TAU` of your own beside the
+import collides with one.
 
 ### Where to go instead
 
-| Wanted | Not this | This |
+| Wanted | Avoid | Use |
 |---|---|---|
 | Double-precision math | `extern fn sqrt(...) = "sqrt"` | `import "std/math"` |
 | Wall clock, an RNG seed | `extern fn time(...) = "time"` | `bench_time_us()` from `std/bench` |
 | Win32 calls | a raw `extern` per entry | `import "std/win32"` |
 | Sockets | `extern` per platform | `import "std/net"` |
-| `rand`, `srand`, `exit` | — | `import "std/process"` (these *are* owned) |
+| `rand`, `srand`, `exit` | | `import "std/process"`, which owns all three |
 
-`time` is the one that bites, because seeding an RNG from it is such a common
-habit. It is a C-library name, not a Win32 one, so on Windows the DLL probe
-never sees it and MSVCRT is excluded; on Linux nothing provides it either.
-`clock` and `gettimeofday` *are* owned on both, if you want them raw.
+`time` is a C-library name. On Windows the DLL probe looks only at Win32
+names and MSVCRT is excluded, and on Linux nothing provides it, so an `extern`
+for it fails to link on both. `clock` and `gettimeofday` are owned on both.
 
 Linking a C runtime to fill the gap is not the way out. The build refuses
 the argument outright:
@@ -330,9 +329,9 @@ var written: int64 = syscall(1, 1, &message[0], 12);   // Linux write(2)
 ```
 
 The first operand is the system-call number and the rest are its arguments. An
-argument is an integer, a boolean, a character, or a pointer - whatever fits
-one register. A float or a struct is refused rather than reinterpreted, and a
-`string` is a two-word record, so pass `&text[0]` or a `cstring`.
+argument is anything that fits one register: an integer, a boolean, a
+character or a pointer. A float or a struct is refused, and a `string` is a
+two-word record, so pass `&text[0]` or a `cstring`.
 
 The result is the whole register the kernel returns, which is a count or a
 negative errno on Linux and an NTSTATUS on Windows.

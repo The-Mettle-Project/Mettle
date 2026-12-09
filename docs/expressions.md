@@ -143,10 +143,9 @@ Each has an `_i64` sibling, and each is `@inline`, so it costs a call site
 nothing over writing the same arithmetic by hand.
 
 A pointer cast to an integer and straight back to a pointer is reported as
-M0120. Both halves are legitimate alone -- an operating-system handle becomes a
-pointer, a pointer becomes an integer to be printed or aligned -- but the round
-trip drops the provenance the borrow checker and `--verify` follow, in exchange
-for nothing.
+M0120. Each half is fine alone: an operating-system handle becomes a pointer,
+and a pointer becomes an integer to print or align. The round trip drops the
+provenance the borrow checker and `--verify` follow.
 
 ## Member access and indexing
 

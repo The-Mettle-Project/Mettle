@@ -76,7 +76,7 @@ want `--pgo` to be worth turning on.
 ## Measuring a real run instead
 
 Where `--pgo` guesses from an interpreted `main()`, `--pgo-gen` and
-`--pgo-use` measure the program actually running on real input.
+`--pgo-use` measure the program running on real input.
 
 ```bash
 mettle --release --pgo-gen --build program.mettle -o train.exe

@@ -84,7 +84,7 @@ const HALF: float32 = 0.5;
 ```
 
 `export const` puts a constant on the module's public surface, where an
-importer can use it wherever a constant goes -- an array size included:
+importer can use it wherever a constant goes, including an array size:
 
 ```mettle
 export const MAX_CARGO = 24;
@@ -610,7 +610,7 @@ Two rules, both because the definition lives on the other side:
   ```
 
 [C interoperability](c-interop.md) covers the calling convention, the types
-that cross the boundary, and which names actually resolve.
+that cross the boundary, and which names resolve.
 
 ## defer and errdefer
 

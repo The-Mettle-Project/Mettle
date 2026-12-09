@@ -155,8 +155,8 @@ A brace that does not enclose a bare name is PTX's own, as in the vector
 operands above or a `{ .reg .pred p; ... }` scope. The block ends at its
 matching brace, counted with `;` starting a comment to the end of the line
 (the x86 rule), so a PTX scope closes on a line of its own. A name that is not
-a register-held scalar -- an array, a record, a local whose address is taken,
-or nothing at all -- is an error naming it. The target, the register classes
+a register-held scalar, such as an array, a record, a local whose address is
+taken, or a name that does not exist, is an error naming it. The target, the register classes
 and every instruction's validity are ptxas's to check.
 
 ### Records
@@ -326,11 +326,10 @@ checks. A kernel parameter cannot be `shared` or `local`: a launch has no
 workgroup tile and no work-item frame to hand over, and the compiler says so.
 
 `align(N)` is the second half of the type: `float32 global align(16)*` says the
-address is 16-byte aligned. It is a proof, not an annotation. A cast to an
-aligned type is accepted only where the compiler can already see the
-alignment -- from a `shared` declaration, from a pointer that already declared
-one, or from the arithmetic of the offset -- and refused with the alignment the
-expression actually reached:
+address is 16-byte aligned. A cast to an aligned type is accepted only where
+the compiler can already see the alignment: from a `shared` declaration, from
+a pointer that already declared one, or from the arithmetic of the offset.
+Anywhere else it is refused with the alignment the expression reached:
 
 ```
 error: this address is 4-byte aligned and the cast claims 16; the offset it is
@@ -415,10 +414,9 @@ workgroup var tile: float32[32, 32] layout swizzle128;
 
 `T[E0, E1]` is a view whose shape is in its type. It is one pointer: nothing
 travels beside the data, because the extents are already known. Every index
-into one is proven against the extent rather than tested at run time, by the
-routes a declared type uses -- a constant, a declared type's range, a
-dominating test, or the launch's own block shape where the index is a work-item
-index. An index the compiler cannot bound is refused:
+into one is proven against the extent at compile time, by the routes a
+declared type uses: a constant, a declared type's range, a dominating test, or
+the launch's own block shape where the index is a work-item index. An index the compiler cannot bound is refused:
 
 ```text
 error[E0003]: this index is not bounded to 0..31, which
@@ -1366,8 +1364,8 @@ The block-scaled profiles require PTX 8.8 and an architecture- or family-specifi
 `sm_120a`/`sm_121a` target. Raw `sm_121` is deliberately rejected because it
 does not promise architecture-specific instructions.
 
-Dense f16 and bf16 tiles that stable WMMA cannot take in one operation --
-K above 16 -- and any tile with a per-row C scale (`c_scale_mode: per_row`,
+Dense f16 and bf16 tiles with K above 16, which stable WMMA cannot take in one
+operation, and any tile with a per-row C scale (`c_scale_mode: per_row`,
 D = diag(s) C + A B) run on the native `m16n8k16` MMA instead, unrolled
 over K with the accumulators in registers; they need PTX 7.0 and sm_80+.
 Operands in workgroup memory whose rows are whole 16-byte groups load
@@ -1387,9 +1385,9 @@ default rounding with wrap overflow. The block dot starts from the bits of
 K32 dot is below 2^22 in magnitude) and one exact `sub.f32` replaces the
 quarter-rate `cvt.rn.f32.s32`. Row-major A and column-major B load four K
 bytes per 32-bit read through a per-lane pointer with constant offsets. A
-halves-packed 4-bit B costs one 32-bit load per n8 subtile -- the lane's word
+halves-packed 4-bit B costs one 32-bit load per n8 subtile. The lane's word
 holds its K `4t..4t+3` in the low nibbles and `16+4t..16+4t+3` in the high
-ones -- widened in registers: `(x + 0x80 - z) ^ 0x80` per byte subtracts the
+ones, and is widened in registers: `(x + 0x80 - z) ^ 0x80` per byte subtracts the
 zero point `z` without carries, and signed nibbles take `x ^ 8` first.
 
 A tile works through K one K32 block at a time. The block dots run as a ring
@@ -1575,17 +1573,17 @@ the complete copy/tensor pipeline without frontend-private metadata and
 receives the same optimization.
 
 The most general form is a region: one start and any number of connected
-updates in a single-entry, single-exit stretch of code -- typically a K loop
-that stages its tiles through workgroup memory with asynchronous copies,
-plain loads and stores, and barriers. Nothing in the region may name D or
+updates in a single-entry, single-exit stretch of code, such as a K loop that
+stages its tiles through workgroup memory with asynchronous copies, plain loads
+and stores, and barriers. Nothing in the region may name D or
 reach its memory: every store, asynchronous copy destination, and 4-wide
 store must be in a different address space from D, and every load or copy
 source must be in a different address space or derive only from other
 kernel pointer parameters than D does (the same assumption the loop and
 pipeline forms make for MMA operands and copy sources); calls other than
 non-atomic intrinsics, returns, launches, and other tensor operations end the
-region. The commit goes on its only exit -- control transfers that leave
-the region are retargeted to a commit label in front of their destination.
+region. The commit goes on its only exit: control transfers that leave the
+region are retargeted to a commit label in front of their destination.
 The verifier rebuilds the CFG and rechecks that every block beginning inside
 the region is entered only from inside it, that every block ending inside
 it leaves only to blocks inside it or to the commit, and the operand rules.
@@ -2030,10 +2028,9 @@ attention, general quantized matmul
 generation, low-precision scalar types, measurement collection/autotuning, and
 GB10 benchmark evidence remain required.
 
-A worked example of the whole path -- kernels, generated declarations, a
-checked result, and a captured launch graph -- is
-[`examples/gpu_inference/`](../examples/gpu_inference/), which runs one
-transformer feed-forward block on the GPU.
+[`examples/gpu_inference/`](../examples/gpu_inference/) runs one transformer
+feed-forward block on the GPU through the whole path: kernels, generated
+declarations, a checked result and a captured launch graph.
 
 ### What the four items cost and buy
 
@@ -2222,9 +2219,9 @@ import "std/gpu";
 import "kernel_decls";
 ```
 
-Every launch is now checked against the kernels as they were actually
-compiled, block shape included. Change a kernel's signature, re-emit, and the
-host stops compiling until it agrees -- which is the whole point. With no
+Every launch is checked against the kernels as they were compiled, block shape
+included. Change a kernel's signature, re-emit, and the host stops compiling
+until it agrees. With no
 `=path`, the declarations land beside the PTX as `<output>.mettle`.
 
 ### When something goes wrong
@@ -2257,7 +2254,7 @@ wants to decide what a failure means; `gpu_jit_log` hands back the last log;
 ### Asking the device about itself
 
 The same facts `--gpu-info` prints at build time are available at run time, so
-a server can size its launches to the card it actually landed on:
+a server can size its launches to the card it landed on:
 
 ```mettle
 var buffer: uint8[128];
