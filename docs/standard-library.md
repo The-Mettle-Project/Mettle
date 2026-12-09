@@ -1199,8 +1199,7 @@ The Winsock constants are functions: `AF_INET()`, `SOCK_STREAM()`,
 
 HTTP/1.1 (RFC 9110, RFC 9112): head parsers, body framing, a chunked decoder,
 URLs and queries, writers, and a small blocking client. Importing it also
-brings in `std/socket`. `http_fetch_to_file(url, path)` is the older helper
-that runs `curl`; it is unchanged.
+brings in `std/socket`.
 
 The parsers work on a buffer you own. They allocate nothing, and every string
 they give back is a view into that buffer, so keep the buffer alive while you

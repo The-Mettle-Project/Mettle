@@ -4,60 +4,14 @@
 // The parsers are pure functions over a buffer you own. They allocate nothing
 // and every string they return is a view into that buffer, so keep the buffer
 // alive while you use the result. They are strict, for untrusted input: see
-// http_parse_request. http_fetch_to_file, below, is older and stands alone.
+// http_parse_request.
 
 import "std/core";
 import "std/arena";
 import "std/strbuf";
 import "std/socket";
-import "std/system";
 import "std/conv";
 import "std/mem";
-
-var CURL_CMD_PREFIX: string = "curl -sL ";
-var CURL_CMD_MID: string = " -o ";
-
-export fn http_fetch_to_file(url: cstring, output_path: cstring) -> int32 {
-  var url_len: int64 = cstr_len(url);
-  var path_len: int64 = cstr_len(output_path);
-  var total: int64 = 8 + 1 + url_len + 4 + 1 + path_len + 1;
-  if (total > 4096) {
-    return -1;
-  }
-  var buf: cstring = malloc(total);
-  if (buf == 0) {
-    return -1;
-  }
-  var pos: int64 = 0;
-  var i: int64 = 0;
-  while (i < CURL_CMD_PREFIX.length) {
-    buf[pos] = CURL_CMD_PREFIX.chars[i];
-    pos = pos + 1;
-    i = i + 1;
-  }
-  i = 0;
-  while (url[i] != 0) {
-    buf[pos] = url[i];
-    pos = pos + 1;
-    i = i + 1;
-  }
-  i = 0;
-  while (i < CURL_CMD_MID.length) {
-    buf[pos] = CURL_CMD_MID.chars[i];
-    pos = pos + 1;
-    i = i + 1;
-  }
-  i = 0;
-  while (output_path[i] != 0) {
-    buf[pos] = output_path[i];
-    pos = pos + 1;
-    i = i + 1;
-  }
-  buf[pos] = 0;
-  var result: int32 = system(buf);
-  free(buf);
-  return result;
-}
 
 // ---- Limits and error codes ----
 
