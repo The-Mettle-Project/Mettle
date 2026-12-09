@@ -811,7 +811,8 @@ static int ir_lower_var_declaration(IRLoweringContext *context, IRFunction *func
   }
 
   if (declaration->initializer &&
-      declaration->initializer->type == AST_AGGREGATE_LITERAL) {
+      declaration->initializer->type == AST_AGGREGATE_LITERAL &&
+      !ir_should_build_slice_from_array(decl_type, declaration->initializer)) {
     return ir_emit_aggregate_literal_copy_to_symbol(
         context, function, local_name, declaration->initializer,
         decl_type, statement->location);
@@ -964,6 +965,24 @@ static int ir_lower_value_assignment(IRLoweringContext *context,
                                      IRFunction *function, ASTNode *statement,
                                      Assignment *assignment);
 
+static int ir_assignment_literal_builds_slice(IRLoweringContext *context,
+                                              Assignment *assignment) {
+  Type *target = NULL;
+  if (assignment->variable_name) {
+    const IRLocalBinding *binding =
+        ir_local_binding_find(context, assignment->variable_name);
+    target = binding ? (binding->type_text
+                            ? ir_resolve_named_type(context, binding->type_text)
+                            : NULL)
+                     : ir_lookup_symbol_type(context, assignment->variable_name);
+  } else if (assignment->target) {
+    target = assignment->target->resolved_type
+                 ? assignment->target->resolved_type
+                 : ir_infer_expression_type(context, assignment->target);
+  }
+  return ir_should_build_slice_from_array(target, assignment->value);
+}
+
 static int ir_lower_assignment(IRLoweringContext *context, IRFunction *function,
                                    ASTNode *statement) {
   Assignment *assignment = (Assignment *)statement->data;
@@ -984,7 +1003,8 @@ static int ir_lower_assignment(IRLoweringContext *context, IRFunction *function,
                                          statement->location);
   }
 
-  if (assignment->value->type == AST_AGGREGATE_LITERAL) {
+  if (assignment->value->type == AST_AGGREGATE_LITERAL &&
+      !ir_assignment_literal_builds_slice(context, assignment)) {
     Type *literal_type = assignment->value->resolved_type;
     if (assignment->variable_name) {
       const IRLocalBinding *binding =

@@ -1,0 +1,44 @@
+struct Holder { names: string[]; nums: int32[]; }
+
+fn count(xs: int64[]) -> int64 { return xs.length; }
+
+fn sum(xs: int32[]) -> int64 {
+  var total: int64 = 0;
+  for x in xs { total = total + (int64)x; }
+  return total;
+}
+
+fn main() -> int32 {
+  var words: string[] = ["aa", "bbb", "c"];
+  if (words.length != 3) { return 1; }
+  if (words[1].length != 3 || words[2].length != 1) { return 2; }
+
+  var n: int32[] = [5, 6, 7];
+  if (n.length != 3 || n[2] != 7) { return 3; }
+
+  n = [9, 8];
+  if (n.length != 2 || n[0] != 9 || n[1] != 8) { return 4; }
+
+  var wide: int64[] = [40, 41];
+  if (wide.length != 2 || wide[1] != 41) { return 5; }
+
+  var h: Holder;
+  h.names = ["p", "q", "r", "s"];
+  h.nums = [3];
+  if (h.names.length != 4 || h.names[3].length != 1) { return 6; }
+  if (h.nums.length != 1 || h.nums[0] != 3) { return 7; }
+
+  if (count([1, 2, 3, 4, 5]) != 5) { return 8; }
+  if (sum([10, 20, 30]) != 60) { return 9; }
+
+  var rep: int32[] = [7; 4];
+  if (rep.length != 4 || rep[3] != 7) { return 10; }
+
+  var seen: int64 = 0;
+  for w in words { seen = seen + w.length; }
+  if (seen != 6) { return 11; }
+
+  n[0] = 1;
+  if (n[0] != 1 || n.length != 2) { return 12; }
+  return 0;
+}

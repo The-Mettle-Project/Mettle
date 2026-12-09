@@ -5,6 +5,7 @@
 #include "../ir/ir_explain_ledger.h"
 #include "codegen/target.h"
 #include "../proof/smt.h"
+#include "static_init.h"
 #include <stdlib.h>
 #include <stdio.h>
 
@@ -2795,6 +2796,14 @@ static void mem_note_value_origin(MemCtx *ctx, MemLocal *local,
     local->slice_length = count;
     return;
   }
+  if (length > 2 && strcmp(local->type_name + length - 2, "[]") == 0 &&
+      value && value->type == AST_AGGREGATE_LITERAL && value->resolved_type &&
+      value->resolved_type->kind == TYPE_ARRAY && value->resolved_type->name &&
+      mem_array_extent(ctx, value->resolved_type->name, &count, &element)) {
+    local->slice_of_stack = local->name;
+    local->slice_length = count;
+    return;
+  }
   local->holds_stack_address = mem_stack_address_in(ctx, value);
 }
 
@@ -3428,6 +3437,22 @@ static void mem_check_returned_storage(MemCtx *ctx, ASTNode *value) {
   MemLocal *local = mem_expr_as_local(ctx, value);
   const char *help = "Allocate the memory (`new` / `malloc`) or have the "
                      "caller pass a buffer in";
+  int static_init = ctx->fn->name &&
+                    strncmp(ctx->fn->name, STATIC_INIT_PREFIX,
+                            strlen(STATIC_INIT_PREFIX)) == 0;
+  if (!static_init && length > 2 &&
+      strcmp(return_type + length - 2, "[]") == 0 && value &&
+      value->type == AST_AGGREGATE_LITERAL) {
+    mem_fail(ctx, MEM_MODE_LOCAL, "M0103", value->location,
+             "a view of this frame", value->location,
+             "the literal's elements live in this function's frame",
+             "allocate the elements with `new T[n]` and return that slice, "
+             "or have the caller pass the array in",
+             "Returning a slice of an array literal built in this frame; the "
+             "frame is destroyed when this function returns, so the caller's "
+             "slice points at dead storage");
+    return;
+  }
   if (length > 2 && strcmp(return_type + length - 2, "[]") == 0 && local) {
     const char *array = NULL;
     SourceLocation array_loc = local->decl_loc;
@@ -3438,6 +3463,19 @@ static void mem_check_returned_storage(MemCtx *ctx, ASTNode *value) {
       MemLocal *source = mem_find_local(ctx, local->slice_of_stack);
       array = local->slice_of_stack;
       array_loc = source ? source->decl_loc : local->decl_loc;
+    }
+    if (array && local->slice_of_stack &&
+        strcmp(local->slice_of_stack, local->name) == 0) {
+      mem_fail(ctx, MEM_MODE_LOCAL, "M0103", value->location,
+               "a view of this frame", array_loc,
+               "the literal's elements live in this function's frame",
+               "allocate the elements with `new T[n]` and return that slice, "
+               "or have the caller pass the array in",
+               "Returning `%s`, a slice of an array literal built in this "
+               "frame; the frame is destroyed when this function returns, so "
+               "the caller's slice points at dead storage",
+               array);
+      return;
     }
     if (array) {
       mem_fail(ctx, MEM_MODE_LOCAL, "M0103", value->location,

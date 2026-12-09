@@ -1,0 +1,9 @@
+fn names() -> string[] {
+    var s: string[] = ["p", "q"];
+    return s;
+}
+
+fn main() -> int32 {
+    var v: string[] = names();
+    return (int32)v.length;
+}

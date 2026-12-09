@@ -902,6 +902,18 @@ $cases = @(
     Pattern       = 'error\[M0103\]: Returning the address of stack local `values`'
   },
   @{
+    Name          = "err_mem_return_slice_literal"
+    Path          = "tests/err_mem_return_slice_literal.mettle"
+    ShouldSucceed = $false
+    Pattern       = 'error\[M0103\]: Returning `s`, a slice of an array literal built in this frame'
+  },
+  @{
+    Name          = "err_mem_return_slice_literal_direct"
+    Path          = "tests/err_mem_return_slice_literal_direct.mettle"
+    ShouldSucceed = $false
+    Pattern       = 'error\[M0103\]: Returning a slice of an array literal built in this frame'
+  },
+  @{
     # Memory diagnostics: constant index past a stack array's end is an error
     # (the buffer-extent layer catches the direct form; type_checker_memory
     # backstops forms it misses).
@@ -22627,6 +22639,8 @@ $runFixtures = @(
      What = "a declaration generated from a constant table came out wrong" },
   @{ Name = "slices"; Path = "tests/codegen/slices.mettle"
      What = "a slice lost its extent or read the wrong element" },
+  @{ Name = "slice_literals"; Path = "tests/codegen/slice_literals.mettle"
+     What = "a slice built from an array literal had the wrong length or elements" },
   @{ Name = "variadic"; Path = "tests/codegen/variadic.mettle"
      What = "a gathered parameter did not receive what the call passed" },
   @{ Name = "ownership_paths"; Path = "tests/codegen/ownership_paths.mettle"
