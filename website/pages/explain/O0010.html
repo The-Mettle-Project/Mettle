@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>O0010: An owning value declared in a loop header | Mettle</title>
-<meta name="description" content="O0010: An owning value declared in a loop header" />
+<title>O0010: An owning value declared in a loop header of @explicit code | Mettle</title>
+<meta name="description" content="O0010: An owning value declared in a loop header of @explicit code" />
 <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -17,12 +17,12 @@
   <nav><a href="../index.html">Home</a><a href="../internals.html">Internals</a><a href="../reading-diagnostics.html">Diagnostics</a><a href="../reading-the-report.html">The report</a><a href="index.html" aria-current="page">Codes</a></nav>
 </div></header>
 <main class="wrap">
-<h1><span class="code">O0010</span>An owning value declared in a loop header</h1>
+<h1><span class="code">O0010</span>An owning value declared in a loop header of @explicit code</h1>
 <p class="lede">Reported by the compiler as an error or warning.</p>
 <pre><code>mettle explain O0010</code></pre>
 
-<p>A <code>for</code> header has no block of its own to drop the value at the end of.</p>
-<p>Fix: declare it before the loop.</p>
+<p>A value declared in a <code>for</code> header lives until the loop ends. Outside <code>@explicit</code> code the compiler moves the declaration into a block around the loop and drops it there. <code>@explicit</code> code drops nothing on its own, and a <code>for</code> header has no place to write the drop.</p>
+<p>Fix: declare it in a block before the loop and write the drop there.</p>
 
 <h2>Related</h2>
 <ul class="codelist"><li><a href="E0001.html"><span class="c">E0001</span><span class="t">Lexical error</span></a></li><li><a href="E0002.html"><span class="c">E0002</span><span class="t">Syntax error</span></a></li><li><a href="E0003.html"><span class="c">E0003</span><span class="t">Semantic error</span></a></li><li><a href="E0004.html"><span class="c">E0004</span><span class="t">Type mismatch</span></a></li><li><a href="E0005.html"><span class="c">E0005</span><span class="t">Scope error</span></a></li><li><a href="E0006.html"><span class="c">E0006</span><span class="t">I/O error</span></a></li><li><a href="E0007.html"><span class="c">E0007</span><span class="t">Internal compiler error</span></a></li><li><a href="M0101.html"><span class="c">M0101</span><span class="t">Use after free</span></a></li></ul>
