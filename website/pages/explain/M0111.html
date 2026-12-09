@@ -21,7 +21,7 @@
 <p class="lede">Reported by the compiler as an error or warning.</p>
 <pre><code>mettle explain M0111</code></pre>
 
-<p>A pointer into a heap buffer is used after the buffer was passed to realloc. realloc may move the allocation, leaving every old interior pointer dangling - even when the call &quot;usually&quot; grows in place.</p>
+<p>A pointer into a heap buffer is used after the buffer was passed to realloc. realloc may move the allocation, leaving every old interior pointer dangling, even when the call usually grows in place.</p>
 <p>Fix: recompute interior pointers from the (new) base pointer after every realloc.</p>
 
 <h2>Related</h2>
@@ -30,7 +30,7 @@
 </main>
 <footer class="foot"><div class="wrap">
   <span>Generated from <code>src/error/error_explain.c</code>.</span>
-  <span class="sp"><a href="https://github.com/suidvandiewereld/Mettle">GitHub</a></span>
+  <span class="sp"><a href="https://github.com/The-Mettle-Project/Mettle">GitHub</a></span>
 </div></footer>
 </body>
 </html>

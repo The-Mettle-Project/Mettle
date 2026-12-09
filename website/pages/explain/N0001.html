@@ -27,7 +27,7 @@
   { name: &quot;addi&quot;, encoding: &quot;10 %0 %1&quot;, operands: 2,
     reads: &quot;%1&quot;, writes: &quot;%0&quot;, semantics: &quot;ins_addi&quot; },
 ];</code></pre>
-<p>An encoding is pairs of hex digits and operand slots, it starts with at least one fixed byte, and no two instructions share their fixed prefix, because that prefix is what a decoder matches on. <code>reads</code> and <code>writes</code> may only name operands the encoding actually carries. A semantics function takes the three operand slots and returns the next instruction index or -1.</p>
+<p>An encoding is pairs of hex digits and operand slots, it starts with at least one fixed byte, and no two instructions share their fixed prefix, because that prefix is what a decoder matches on. <code>reads</code> and <code>writes</code> may only name operands the encoding carries. A semantics function takes the three operand slots and returns the next instruction index or -1.</p>
 
 <h2>Related</h2>
 <ul class="codelist"><li><a href="E0001.html"><span class="c">E0001</span><span class="t">Lexical error</span></a></li><li><a href="E0002.html"><span class="c">E0002</span><span class="t">Syntax error</span></a></li><li><a href="E0003.html"><span class="c">E0003</span><span class="t">Semantic error</span></a></li><li><a href="E0004.html"><span class="c">E0004</span><span class="t">Type mismatch</span></a></li><li><a href="E0005.html"><span class="c">E0005</span><span class="t">Scope error</span></a></li><li><a href="E0006.html"><span class="c">E0006</span><span class="t">I/O error</span></a></li><li><a href="E0007.html"><span class="c">E0007</span><span class="t">Internal compiler error</span></a></li><li><a href="M0101.html"><span class="c">M0101</span><span class="t">Use after free</span></a></li></ul>
@@ -35,7 +35,7 @@
 </main>
 <footer class="foot"><div class="wrap">
   <span>Generated from <code>src/error/error_explain.c</code>.</span>
-  <span class="sp"><a href="https://github.com/suidvandiewereld/Mettle">GitHub</a></span>
+  <span class="sp"><a href="https://github.com/The-Mettle-Project/Mettle">GitHub</a></span>
 </div></footer>
 </body>
 </html>

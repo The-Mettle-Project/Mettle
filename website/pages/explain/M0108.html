@@ -21,7 +21,7 @@
 <p class="lede">Reported by the compiler as an error or warning.</p>
 <pre><code>mettle explain M0108</code></pre>
 
-<p>A pointer is used after being passed to a function that frees it (directly or transitively - ownership summaries are inferred over the whole call graph).</p>
+<p>A pointer is used after being passed to a function that frees it directly or through further calls. Ownership summaries are inferred over the whole call graph.</p>
 <p>Fix: treat the pointer as consumed by that call; don&#x27;t touch it afterwards.</p>
 
 <h2>Related</h2>
@@ -30,7 +30,7 @@
 </main>
 <footer class="foot"><div class="wrap">
   <span>Generated from <code>src/error/error_explain.c</code>.</span>
-  <span class="sp"><a href="https://github.com/suidvandiewereld/Mettle">GitHub</a></span>
+  <span class="sp"><a href="https://github.com/The-Mettle-Project/Mettle">GitHub</a></span>
 </div></footer>
 </body>
 </html>

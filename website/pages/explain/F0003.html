@@ -21,7 +21,7 @@
 <p class="lede">Reported by the compiler as an error or warning.</p>
 <pre><code>mettle explain F0003</code></pre>
 
-<p>A function is handed to a function type that declares <code>with ...</code> or <code>requires ...</code>, and what the function actually performs or requires does not fit. A type with a <code>with</code> clause is a closed promise: a value of it performs those effects and nothing else, so a call through it is as good as a direct call. A value with no such clause could be anything, which is why it cannot flow into a type that has one.</p>
+<p>A function is handed to a function type that declares <code>with ...</code> or <code>requires ...</code>, and what the function performs or requires does not fit. A type with a <code>with</code> clause is a closed promise: a value of it performs those effects and nothing else, so a call through it is as good as a direct call. A value with no such clause could be anything, which is why it cannot flow into a type that has one.</p>
 <p>Passing a function by name lets the compiler check its inferred effects against the type. A value already in a function-typed variable carries only what its own type says.</p>
 <p>Fix: widen the type&#x27;s <code>with</code> clause, remove the effect from the function, or pass the function by name.</p>
 
@@ -31,7 +31,7 @@
 </main>
 <footer class="foot"><div class="wrap">
   <span>Generated from <code>src/error/error_explain.c</code>.</span>
-  <span class="sp"><a href="https://github.com/suidvandiewereld/Mettle">GitHub</a></span>
+  <span class="sp"><a href="https://github.com/The-Mettle-Project/Mettle">GitHub</a></span>
 </div></footer>
 </body>
 </html>

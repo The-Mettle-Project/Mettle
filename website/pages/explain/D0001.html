@@ -28,7 +28,7 @@
   while (i &lt; 8) { seed = mix(seed); i = i + 1; }
   return seed;
 }</code></pre>
-<p><code>--report-deadlines</code> prints the path block by block with what each one costs, which is where the work actually is.</p>
+<p><code>--report-deadlines</code> prints the path block by block with what each one costs.</p>
 <p>The model costs the IR as lowered, before the optimizer runs, so the number is an upper bound on the work the program asked for rather than a prediction of a particular machine&#x27;s cycles.</p>
 <h3>Fixes</h3>
 <ul><li><p>raise the deadline to what the path costs</p></li><li><p>take work off the longest path, which the report names</p></li></ul>
@@ -39,7 +39,7 @@
 </main>
 <footer class="foot"><div class="wrap">
   <span>Generated from <code>src/error/error_explain.c</code>.</span>
-  <span class="sp"><a href="https://github.com/suidvandiewereld/Mettle">GitHub</a></span>
+  <span class="sp"><a href="https://github.com/The-Mettle-Project/Mettle">GitHub</a></span>
 </div></footer>
 </body>
 </html>
