@@ -1,0 +1,11 @@
+fn collatz(n: uint64) -> uint64 {
+    if (n <= 1) { return 1; }
+    if ((n & 1) == 0) { return collatz(n >> 1); }
+    return collatz(n * 3 + 1);
+}
+
+theorem reaches_one(n: uint64) where n > 0 && n < 1000 {
+    collatz(n) == 1
+}
+
+fn main() -> int32 { return (int32)collatz(27); }

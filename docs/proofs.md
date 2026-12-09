@@ -116,10 +116,10 @@ fn sum_below(n: uint64) -> uint64 {
 
 After the loop the prover knows `i <= n` from the invariant and `!(i < n)`
 from the test, derives `i == n`, substitutes it, and the `prove` follows. An
-invariant that the body breaks is reported with the values that break it:
+invariant that one pass of the body can break is reported as not kept:
 
 ```text
-loop.mettle:5:18: error: invariant in `double_up` does not hold (the invariant after an iteration); it may fail at n = 4294967294
+loop.mettle:5:18: error: invariant in `double_up` is not kept by the loop: a pass that starts with it true and the loop test true can end with it false
 ```
 
 Simple invariants are found without being written. For every variable the
@@ -291,19 +291,30 @@ A proof that ends with goals left is an error, and so is a tactic that fails.
 
 ## Failed proofs
 
-A failing `smt` or `auto` reports the goal it could not close and, when the
-solver found one, the parameter values where the goal fails:
+A failing `smt` or `auto` reports the goal it could not close. When the solver
+finds parameter values where the goal fails, the compiler runs the claim at
+those values in its interpreter before it reports them:
 
 ```text
-abs.mettle:8:6: error: theorem `abs_is_nonnegative`: auto could not close the goal; with the definitions unfolded so far it fails at x = -2147483648
+abs.mettle:8:6: error: theorem `abs_is_nonnegative`: auto could not close the goal; it fails at x = -2147483648
   remaining goals:
     goal 1 of 1 (x: int32)
       |- (0 <= ((x < 0) ? (int32)(-x) : x))
 ```
 
-The values are exact when every function in the goal has been unfolded. A
-call that is still folded can make the failure spurious, which is why the
-message says "with the definitions unfolded so far".
+"It fails at" means the claim returned false or trapped at those values. A
+call the prover has not unfolded can make the solver's values wrong, and then
+the message says what the run showed instead:
+
+```text
+error: theorem `reaches_one`: auto could not close the goal; the claim holds at n = 1 when it runs, so the proof needs a lemma, an induction or a definition the prover can unfold
+```
+
+When the run cannot finish, for a pointer argument whose memory the run cannot
+rebuild or a loop past the step budget, the message says "it may fail at". A
+`prove` inside a function is replayed the same way, by running the function. A
+`where` clause that no value satisfies is an error, since the theorem would
+then say nothing.
 
 ## mettle prove
 

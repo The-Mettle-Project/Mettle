@@ -1,0 +1,5 @@
+theorem nothing_follows(x: int64) where x > 5 && x < 3 {
+    x == x + 1
+} by smt;
+
+fn main() -> int32 { return 0; }

@@ -433,6 +433,8 @@ struct IRInterpMachine {
 
   int touched_host;
   int host_denied;
+  int check_proves;
+  const IRInstruction *failed_prove;
   unsigned long long clock_reads;
 
   struct {
@@ -6531,6 +6533,27 @@ static int ii_gpu_barrier_wait(IRInterpMachine *machine, IIFrame *frame,
   return ii_store_dest(machine, frame, &insn->dest, &polled);
 }
 
+static int ii_check_prove(IRInterpMachine *machine, IIFrame *frame,
+                          const IRInstruction *insn) {
+  IRInterpValue held;
+  if (!machine->check_proves || insn->argument_count < 1u) {
+    return 1;
+  }
+  if (!ii_fetch(machine, frame, &insn->arguments[0], &held)) {
+    return 0;
+  }
+  if (held.undefined) {
+    ii_fail(machine, IR_INTERP_UNSUPPORTED, "prove on an undefined value");
+    return 0;
+  }
+  if (held.is_float ? held.f == 0.0 : held.i == 0) {
+    machine->failed_prove = insn;
+    ii_fail(machine, IR_INTERP_ASSERT_FAIL, "prove does not hold");
+    return 0;
+  }
+  return 1;
+}
+
 static int ii_op_call(IRInterpMachine *machine, IIFrame *frame,
                        const IRInstruction *insn) {
   if (!insn->text) {
@@ -6539,7 +6562,7 @@ static int ii_op_call(IRInterpMachine *machine, IIFrame *frame,
   }
   if (strcmp(insn->text, "__mettle_prove") == 0 ||
       strcmp(insn->text, "__mettle_invariant") == 0) {
-    return 1;
+    return ii_check_prove(machine, frame, insn);
   }
   int is_syscall = strcmp(insn->text, IR_SYSCALL_CALL_NAME) == 0;
   IRInterpValue call_args[32];
@@ -8245,6 +8268,16 @@ void ir_interp_deny_host(IRInterpMachine *machine) {
   if (machine) {
     machine->host_denied = 1;
   }
+}
+
+void ir_interp_check_proves(IRInterpMachine *machine, int on) {
+  if (machine) {
+    machine->check_proves = on;
+  }
+}
+
+const IRInstruction *ir_interp_failed_prove(const IRInterpMachine *machine) {
+  return machine ? machine->failed_prove : NULL;
 }
 
 int ir_interp_touched_host(const IRInterpMachine *machine) {

@@ -1492,14 +1492,14 @@ $cases = @(
     Path          = "tests/err_prove_escaped_local.mettle"
     ShouldSucceed = $false
     Args          = @()
-    Pattern       = 'prove in `hidden_write` does not hold; it fails for some contents of memory'
+    Pattern       = 'prove in `hidden_write` does not hold; it fails when `hidden_write` runs from the program''s initial state'
   },
   @{
     Name          = "err_loop_invariant"
     Path          = "tests/err_loop_invariant.mettle"
     ShouldSucceed = $false
     Args          = @()
-    Pattern       = 'invariant in `double_up` does not hold \(the invariant after an iteration\); it may fail at'
+    Pattern       = 'invariant in `double_up` is not kept by the loop: a pass that starts with it true and the loop test true can end with it false'
   },
   @{
     Name          = "err_prove_global_call"
@@ -1521,6 +1521,20 @@ $cases = @(
     ShouldSucceed = $false
     Args          = @()
     Pattern       = 'prove in `halve` does not hold; it fails at x = '
+  },
+  @{
+    Name          = "err_theorem_vacuous_where"
+    Path          = "tests/err_theorem_vacuous_where.mettle"
+    ShouldSucceed = $false
+    Args          = @()
+    Pattern       = 'theorem `nothing_follows`: the `where` clause holds for no value of the parameters'
+  },
+  @{
+    Name          = "err_theorem_candidate_holds"
+    Path          = "tests/err_theorem_candidate_holds.mettle"
+    ShouldSucceed = $false
+    Args          = @()
+    Pattern       = 'theorem `reaches_one`: auto could not close the goal; the claim holds at n = \d+ when it runs'
   },
   @{
     Name          = "err_theorem_counterexample"

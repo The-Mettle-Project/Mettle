@@ -1,5 +1,6 @@
 #include "ir_theorem.h"
 #include "../common.h"
+#include "ir_interp.h"
 #include "ir_smt.h"
 #include "optimizer/ir_optimize_internal.h"
 #include <stdarg.h>
@@ -71,6 +72,8 @@ typedef struct {
   uint64_t lemmas;
   SmtResult last_result;
   char last_detail[400];
+  uint64_t last_values[THM_MAX_VARS];
+  unsigned char last_have[THM_MAX_VARS];
   const char *building[64];
   size_t building_depth;
 } Prover;
@@ -875,6 +878,8 @@ static void collect_candidates(Prover *p, const ThmGoal *g, TermList *out) {
 typedef struct {
   SmtResult result;
   char detail[400];
+  uint64_t values[THM_MAX_VARS];
+  unsigned char have[THM_MAX_VARS];
 } SmtAttempt;
 
 static int pattern_match(Prover *p, SmtTerm pat, SmtTerm ground,
@@ -1056,6 +1061,7 @@ static void goal_solve(Prover *p, SmtTerm claim, uint64_t limit,
   smt_solver_stats(solver, &st);
   p->lemmas += st.lemmas_checked;
   attempt->detail[0] = 0;
+  memset(attempt->have, 0, sizeof(attempt->have));
   if (attempt->result == SMT_SAT && p->current) {
     size_t at = 0;
     for (size_t v = 0; v < p->current->nvars; v++) {
@@ -1066,6 +1072,8 @@ static void goal_solve(Prover *p, SmtTerm claim, uint64_t limit,
       if (!smt_solver_value(solver, nv, w)) {
         continue;
       }
+      attempt->values[v] = w[0];
+      attempt->have[v] = 1;
       const char *type = p->current->var_types[v];
       int is_f64 = type && strcmp(type, "float64") == 0;
       int is_f32 = type && strcmp(type, "float32") == 0;
@@ -1102,6 +1110,140 @@ static void goal_solve(Prover *p, SmtTerm claim, uint64_t limit,
                                        : "the solver gave up");
   }
   smt_solver_free(solver);
+}
+
+#define THM_REPLAY_FUEL 20000000LL
+
+static int witness_is_pointer(const char *type) {
+  size_t n = type ? strlen(type) : 0;
+  return n && (type[n - 1u] == '*' || strcmp(type, "rawptr") == 0);
+}
+
+static int witness_args(const Prover *p, IRInterpMachine *m,
+                        IRInterpValue *args) {
+  const ThmEntry *t = p->current;
+  if (!t || !t->claim || t->claim->parameter_count != t->nvars) {
+    return 0;
+  }
+  uint64_t low = UINT64_MAX, high = 0;
+  for (size_t v = 0; v < t->nvars; v++) {
+    if (witness_is_pointer(t->var_types[v]) && p->last_have[v] &&
+        p->last_values[v] != 0) {
+      low = p->last_values[v] < low ? p->last_values[v] : low;
+      high = p->last_values[v] > high ? p->last_values[v] : high;
+    }
+  }
+  unsigned long long base = 0;
+  if (low != UINT64_MAX) {
+    if (high - low > (1u << 20)) {
+      return 0;
+    }
+    long long size = (long long)(high - low) + 8192;
+    void *zero = calloc((size_t)size, 1);
+    base = zero ? ir_interp_add_buffer(m, zero, size) : 0;
+    free(zero);
+    if (!base) {
+      return 0;
+    }
+    base += 4096u;
+  }
+  for (size_t v = 0; v < t->nvars; v++) {
+    if (witness_is_pointer(t->var_types[v])) {
+      memset(&args[v], 0, sizeof(args[v]));
+      if (!p->last_have[v]) {
+        return 0;
+      }
+      uint64_t at = p->last_values[v];
+      args[v].i = at == 0 ? 0 : (long long)(base + (at - low));
+      continue;
+    }
+    const char *type = t->var_types[v];
+    int size = 8, is_unsigned = 0;
+    memset(&args[v], 0, sizeof(args[v]));
+    if (!p->last_have[v]) {
+      return 0;
+    }
+    uint64_t bits = p->last_values[v];
+    if (type && strcmp(type, "float64") == 0) {
+      args[v].is_float = 1;
+      memcpy(&args[v].f, &bits, sizeof(double));
+    } else if (type && strcmp(type, "float32") == 0) {
+      uint32_t raw = (uint32_t)bits;
+      float narrow;
+      memcpy(&narrow, &raw, sizeof(narrow));
+      args[v].is_float = 1;
+      args[v].f = (double)narrow;
+    } else if (type && ir_smt_parse_scalar(type, &size, &is_unsigned)) {
+      args[v].i = (long long)bits;
+    } else {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int witness_replay(Prover *p, const SourceLocation *site) {
+  IRInterpValue args[THM_MAX_VARS];
+  if (p->last_result != SMT_SAT) {
+    return -1;
+  }
+  const ThmEntry *t = p->current;
+  IRInterpValue result;
+  memset(&result, 0, sizeof(result));
+  if (!site && t->where) {
+    IRInterpMachine *m = ir_interp_create(p->program);
+    if (!m) {
+      return -1;
+    }
+    ir_interp_deny_host(m);
+    IRInterpStatus s = IR_INTERP_UNSUPPORTED;
+    if (witness_args(p, m, args)) {
+      s = ir_interp_run(m, (IRFunction *)t->where, args, t->nvars, &result,
+                        THM_REPLAY_FUEL);
+    }
+    ir_interp_destroy(m);
+    if (s != IR_INTERP_OK || result.undefined) {
+      return -1;
+    }
+    if (result.i == 0) {
+      return 0;
+    }
+  }
+  IRInterpMachine *m = ir_interp_create(p->program);
+  if (!m) {
+    return -1;
+  }
+  if (!witness_args(p, m, args)) {
+    ir_interp_destroy(m);
+    return -1;
+  }
+  ir_interp_deny_host(m);
+  ir_interp_check_proves(m, site != NULL);
+  IRInterpStatus s = ir_interp_run(m, (IRFunction *)t->claim, args, t->nvars,
+                                   &result, THM_REPLAY_FUEL);
+  int verdict = -1;
+  if (site) {
+    if (s == IR_INTERP_ASSERT_FAIL) {
+      const IRInstruction *failed = ir_interp_failed_prove(m);
+      verdict = failed && failed->location.line == site->line &&
+                        failed->location.column == site->column
+                    ? 1
+                    : -1;
+    } else if (s == IR_INTERP_OK) {
+      verdict = 0;
+    }
+  } else if (s == IR_INTERP_TRAP) {
+    verdict = 1;
+  } else if (s == IR_INTERP_OK && !result.undefined) {
+    verdict = result.i == 0 ? 1 : 0;
+  }
+  ir_interp_destroy(m);
+  for (size_t v = 0; verdict == 0 && v < t->nvars; v++) {
+    if (witness_is_pointer(t->var_types[v])) {
+      verdict = -1;
+    }
+  }
+  return verdict;
 }
 
 static void goals_replace_head(Prover *p, ThmGoal *with, size_t count) {
@@ -1239,6 +1381,34 @@ static size_t induction_candidates(Prover *p, const ThmGoal *g, size_t *out,
 static int tactic_auto_once(Prover *p, char **names, size_t count,
                             SmtAttempt *attempt);
 
+static void note_attempt(Prover *p, const SmtAttempt *attempt) {
+  p->last_result = attempt->result;
+  snprintf(p->last_detail, sizeof(p->last_detail), "%s", attempt->detail);
+  memcpy(p->last_values, attempt->values, sizeof(p->last_values));
+  memcpy(p->last_have, attempt->have, sizeof(p->last_have));
+}
+
+static void report_failed_goal(Prover *p, const char *tactic) {
+  if (p->last_result != SMT_SAT) {
+    prover_error(p, "%s could not close the goal: %s", tactic, p->last_detail);
+    return;
+  }
+  int verdict = witness_replay(p, NULL);
+  if (verdict == 1) {
+    prover_error(p, "%s could not close the goal; it fails at %s", tactic,
+                 p->last_detail);
+  } else if (verdict == 0) {
+    prover_error(p,
+                 "%s could not close the goal; the claim holds at %s when it "
+                 "runs, so the proof needs a lemma, an induction or a "
+                 "definition the prover can unfold",
+                 tactic, p->last_detail);
+  } else {
+    prover_error(p, "%s could not close the goal; it may fail at %s", tactic,
+                 p->last_detail);
+  }
+}
+
 static int tactic_auto(Prover *p, char **names, size_t count, int quiet) {
   SmtAttempt attempt;
   ThmGoal backup;
@@ -1266,17 +1436,9 @@ static int tactic_auto(Prover *p, char **names, size_t count, int quiet) {
     }
   }
   goal_free(&backup);
-  p->last_result = attempt.result;
-  snprintf(p->last_detail, sizeof(p->last_detail), "%s", attempt.detail);
+  note_attempt(p, &attempt);
   if (!quiet) {
-    if (attempt.result == SMT_SAT) {
-      prover_error(p,
-                   "auto could not close the goal; with the definitions "
-                   "unfolded so far it fails at %s",
-                   attempt.detail);
-    } else {
-      prover_error(p, "auto could not close the goal: %s", attempt.detail);
-    }
+    report_failed_goal(p, "auto");
   }
   return 0;
 }
@@ -1367,12 +1529,8 @@ static int run_tactic(Prover *p, char *line) {
       p->ngoals--;
       return 1;
     }
-    if (attempt.result == SMT_SAT) {
-      prover_error(p, "smt could not close the goal; it fails at %s",
-                   attempt.detail);
-    } else {
-      prover_error(p, "smt could not close the goal: %s", attempt.detail);
-    }
+    note_attempt(p, &attempt);
+    report_failed_goal(p, "smt");
     return 0;
   }
   if (strcmp(tactic, "auto") == 0) {
@@ -1606,6 +1764,14 @@ static int prove_theorem(Prover *p, ThmEntry *t, const char *script) {
       return 0;
     }
     t->assume = truth_of(ctx, &w);
+    SmtAttempt empty;
+    goal_solve(p, smt_not(ctx, t->assume), THM_SMT_LIMIT, &empty);
+    if (empty.result == SMT_UNSAT) {
+      prover_error(p,
+                   "the `where` clause holds for no value of the parameters, "
+                   "so the theorem states nothing");
+      return 0;
+    }
   }
   for (size_t i = 0; i < p->ngoals; i++) {
     goal_free(&p->goals[i]);
@@ -1806,15 +1972,33 @@ static int check_prove_sites(Prover *p, const IRFunction *f, int *checked) {
       continue;
     }
     ok = 0;
-    char fmt[200];
-    if (p->last_result == SMT_SAT && !p->last_detail[0]) {
+    char fmt[300];
+    int verdict =
+        p->last_result == SMT_SAT ? witness_replay(p, &site->location) : -1;
+    int step = site->kind == IR_SMT_SITE_INVARIANT_STEP;
+    if (p->last_result == SMT_SAT && verdict == 1 && !p->last_detail[0]) {
       snprintf(fmt, sizeof(fmt),
-               "does not hold%s; it fails for some contents of memory, "
-               "value of a global, or result of a call%%s",
+               "does not hold%s; it fails when `%s` runs from the program's "
+               "initial state%%s",
+               kind, f->name);
+    } else if (p->last_result == SMT_SAT && verdict == 1) {
+      snprintf(fmt, sizeof(fmt), "does not hold%s; it fails at %%s", kind);
+    } else if (p->last_result == SMT_SAT && step) {
+      snprintf(fmt, sizeof(fmt),
+               "is not kept by the loop: a pass that starts with it true "
+               "and the loop test true can end with it false%%.0s");
+    } else if (p->last_result == SMT_SAT && !p->last_detail[0]) {
+      snprintf(fmt, sizeof(fmt),
+               "could not be proved%s; it may fail for some contents of "
+               "memory, value of a global, or result of a call%%s",
                kind);
+    } else if (p->last_result == SMT_SAT && verdict == 0) {
+      snprintf(fmt, sizeof(fmt),
+               "could not be proved%s; it holds at %%s when `%s` runs", kind,
+               f->name);
     } else if (p->last_result == SMT_SAT) {
-      snprintf(fmt, sizeof(fmt), "does not hold%s; it %s at %%s", kind,
-               loops ? "may fail" : "fails");
+      snprintf(fmt, sizeof(fmt), "could not be proved%s; it may fail at %%s",
+               kind);
     } else {
       snprintf(fmt, sizeof(fmt), "could not be proved%s: %%s", kind);
     }

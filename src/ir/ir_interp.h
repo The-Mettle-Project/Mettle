@@ -77,6 +77,8 @@ IRInterpStatus ir_interp_run(IRInterpMachine *machine, IRFunction *function,
 
 void ir_interp_detect_cycles(IRInterpMachine *machine, int on);
 void ir_interp_deny_host(IRInterpMachine *machine);
+void ir_interp_check_proves(IRInterpMachine *machine, int on);
+const IRInstruction *ir_interp_failed_prove(const IRInterpMachine *machine);
 int ir_interp_touched_host(const IRInterpMachine *machine);
 size_t ir_interp_buffer_count(const IRInterpMachine *machine);
 const unsigned char *ir_interp_buffer_data(const IRInterpMachine *machine,
