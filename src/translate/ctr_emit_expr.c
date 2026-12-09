@@ -802,6 +802,22 @@ static char *incdec_value(CtrNode *node, int prec) {
   return paren(ctr_buf_take(&b), prec, PREC_BLOCK);
 }
 
+static int is_int_literal_arm(CtrNode *n) {
+  n = strip_macro(n);
+  while (n->kind == ND_CAST && n->implicit) {
+    n = strip_macro(n->lhs);
+  }
+  return n->kind == ND_NUM && !n->is_float_lit && !n->var;
+}
+
+static int cond_arms_need_type(CtrNode *node) {
+  CtrType *ty = node->ty;
+  if (!ctr_is_integer(ty) || ty->kind == TY_BOOL || (ty->size == 4 && !ty->is_unsigned)) {
+    return 0;
+  }
+  return is_int_literal_arm(node->then) && is_int_literal_arm(node->els);
+}
+
 static char *cond_expr_text(CtrNode *node, int prec) {
   int64_t known;
   if (node->op != 1 && node->ty->kind != TY_VOID && !ctr_has_side_effects(node->cond) &&
@@ -823,7 +839,11 @@ static char *cond_expr_text(CtrNode *node, int prec) {
   char *c = ctr_cond_text(node->cond);
   char *a = ctr_value_text(node->then, node->ty, PREC_LOWEST);
   char *b = ctr_value_text(node->els, node->ty, PREC_LOWEST);
-  return paren(ctr_format("if (%s) %s else %s", c, a, b), prec, PREC_IFEXPR + 1);
+  char *text = ctr_format("if (%s) %s else %s", c, a, b);
+  if (cond_arms_need_type(node)) {
+    return paren(ctr_format("(%s)(%s)", ctr_type_text(node->ty), text), prec, PREC_UNARY);
+  }
+  return paren(text, prec, PREC_IFEXPR + 1);
 }
 
 static char *comma_text(CtrNode *node, int prec) {

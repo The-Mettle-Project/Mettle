@@ -1987,6 +1987,9 @@ int type_checker_compare_is_unsigned(const Type *left, const Type *right) {
   int right_int =
       type_checker_integer_type_shape(right, &right_bits, &right_signed);
   if (left_int && right_int && left_signed != right_signed) {
+    if (left->kind == TYPE_CHAR || right->kind == TYPE_CHAR) {
+      return 0;
+    }
     int signed_bits = left_signed ? left_bits : right_bits;
     int unsigned_bits = left_signed ? right_bits : left_bits;
     return signed_bits <= unsigned_bits;

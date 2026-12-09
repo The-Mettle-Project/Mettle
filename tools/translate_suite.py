@@ -32,15 +32,21 @@ def normalize(text):
     return text.replace("\r\n", "\n")
 
 
+def expected_file(path):
+    own = path + (".windows" if os.name == "nt" else ".linux")
+    return own if os.path.exists(own) else path
+
+
 def translate(source, work):
     if os.path.isdir(source):
         files = sorted(os.path.join(source, f) for f in os.listdir(source) if f.endswith(".c"))
         code, _, err = run([METTLE, "translate"] + files + ["-o", work], work, 120)
-        return code, err, os.path.join(work, "main.mettle"), os.path.join(source, "expected")
+        expected = expected_file(os.path.join(source, "expected"))
+        return code, err, os.path.join(work, "main.mettle"), expected
     name = os.path.splitext(os.path.basename(source))[0]
     out = os.path.join(work, name + ".mettle")
     code, _, err = run([METTLE, "translate", source, "-o", out], work, 120)
-    return code, err, out, source + ".expected"
+    return code, err, out, expected_file(source + ".expected")
 
 
 def check(source, keep):

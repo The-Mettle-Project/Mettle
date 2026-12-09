@@ -3071,16 +3071,26 @@ static int ir_widen_unsigned_compare_operand(IRLoweringContext *context,
                                              const IROperand *other_value) {
   Type *type = ir_infer_expression_type(context, node);
   Type *other_type = ir_infer_expression_type(context, other);
+  int is_char = type && type->kind == TYPE_CHAR;
   IROperand widened = ir_operand_none();
   IRInstruction cast = {0};
   int emitted;
-  if (!ir_type_is_unsigned_integer(type) || !other_type ||
+  if (!(ir_type_is_unsigned_integer(type) || is_char) || !other_type ||
       (other_type->kind != TYPE_INT16 && other_type->kind != TYPE_INT32 &&
-       other_type->kind != TYPE_INT64) ||
+       other_type->kind != TYPE_INT64 &&
+       !(is_char && other_type->kind == TYPE_INT8)) ||
       type_checker_compare_is_unsigned(type, other_type) ||
       value->kind == IR_OPERAND_INT ||
       (other_value->kind == IR_OPERAND_INT && other_value->int_value >= 0)) {
     return 1;
+  }
+  if (other_type->kind == TYPE_INT8) {
+    other_type = context->type_checker
+                     ? type_checker_get_type_by_name(context->type_checker, "int32")
+                     : NULL;
+    if (!other_type) {
+      return 1;
+    }
   }
   if (!ir_make_temp_operand(context, &widened)) {
     return 0;

@@ -4,10 +4,21 @@
  * keeps the write end open and the reader never reaches end-of-file. _pclose
  * waits for the child and reports what it exited with.
  *
- * Every command here is a cmd.exe builtin, so the test needs nothing installed.
+ * Every command here is a cmd.exe or sh builtin, so the test needs nothing
+ * installed.
  */
 #include <stdio.h>
 #include <string.h>
+
+#ifdef _WIN32
+#define SEVERAL "echo one& echo two& echo three& exit /b 3"
+#define MISSING "this_command_does_not_exist_xyz 2>nul"
+#else
+#define _popen popen
+#define _pclose(p) ((pclose(p) >> 8) & 0xff)
+#define SEVERAL "echo one; echo two; echo three; exit 3"
+#define MISSING "this_command_does_not_exist_xyz 2>/dev/null"
+#endif
 
 static int drain(FILE *p) {
   char line[256];
@@ -40,13 +51,13 @@ int main(void) {
   printf("%d %d\n", n, rc);
 
   /* several lines, and an exit code that has to come back */
-  p = _popen("echo one& echo two& echo three& exit /b 3", "r");
+  p = _popen(SEVERAL, "r");
   n = drain(p);
   rc = _pclose(p);
   printf("%d %d\n", n, rc);
 
   /* a command that does not exist: the pipe opens, the shell fails */
-  p = _popen("this_command_does_not_exist_xyz 2>nul", "r");
+  p = _popen(MISSING, "r");
   n = drain(p);
   rc = _pclose(p);
   printf("%d %d\n", n, rc != 0);

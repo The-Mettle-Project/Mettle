@@ -789,6 +789,19 @@ static int binary_written_set_contains(const BinaryWrittenSet *set,
 
 static int binary_written_set_build(BinaryWrittenSet *set,
                                     const IRProgram *ir_program) {
+  for (size_t sym_i = 0; sym_i < ir_program->module_symbol_count; sym_i++) {
+    const IRModuleSymbol *sym = &ir_program->module_symbols[sym_i];
+    if (sym->init_symbol_ref &&
+        !binary_written_set_add(set, sym->init_symbol_ref)) {
+      return 0;
+    }
+    for (size_t r = 0; r < sym->init_reloc_count; r++) {
+      if (sym->init_relocs[r].symbol &&
+          !binary_written_set_add(set, sym->init_relocs[r].symbol)) {
+        return 0;
+      }
+    }
+  }
   for (size_t fn_i = 0; fn_i < ir_program->function_count; fn_i++) {
     const IRFunction *function = ir_program->functions[fn_i];
     if (!function) {
