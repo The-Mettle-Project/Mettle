@@ -1,14 +1,17 @@
 # raylib bindings
 
-Pure-Mettle bindings for [raylib](https://www.raylib.com) 5.5, plus a rotating
-sphere demo that reports its own frame statistics.
+Bindings for [raylib](https://www.raylib.com) 5.5 written in Mettle, and a
+rotating sphere demo that reports its own frame statistics.
 
-- [`raylib.mettle`](raylib.mettle) — the bindings: raylib's structs declared field for field, and ~70 `extern fn` declarations bound to the DLL's exports.
-- [`sphere.mettle`](sphere.mettle) — the demo: a UV sphere generated in Mettle, uploaded once, drawn with a model matrix built in Mettle.
-- [`sphere.vs`](sphere.vs) / [`sphere.fs`](sphere.fs) — GLSL, embedded at compile time with `import_str`.
+[`raylib.mettle`](raylib.mettle) declares raylib's structs field for field and
+about 70 `extern fn` bindings to the DLL's exports.
+[`sphere.mettle`](sphere.mettle) builds a UV sphere, uploads it once and draws
+it with a model matrix it computes itself. The GLSL in
+[`sphere.vs`](sphere.vs) and [`sphere.fs`](sphere.fs) is embedded at compile
+time with `import_str`.
 
-No C shim, no import library, no C runtime. The internal PE linker resolves the
-imports by probing `libraylib.dll`'s export table:
+The build needs no C shim, import library or C runtime. The internal PE linker
+resolves the imports from `libraylib.dll`'s export table:
 
 ```bat
 examples\raylib\build.bat
@@ -18,11 +21,10 @@ examples\raylib\sphere.exe
 `build.bat` takes the directory holding the DLL as its first argument, or reads
 `RAYLIB_DIR`, or finds it on `PATH`.
 
-## What makes it work
+## Structs passed by value
 
-raylib passes small structs by value everywhere, which is the part of a C ABI a
-new language usually has to punt on. Mettle applies the Microsoft x64 aggregate
-rule to `extern` callees, so the declarations need no help:
+raylib passes small structs by value everywhere. Mettle applies the Microsoft
+x64 aggregate rule to `extern` callees, so the declarations need nothing extra:
 
 | raylib type | size | how it travels |
 |---|---|---|
@@ -59,10 +61,10 @@ RTX 5060 Ti, 1280x720, 4x MSAA, no vsync, one sphere of 16,641 vertices and
 | 256 spheres, 8.4M triangles (`--spheres=16`) | 1,206 | 0.748 ms |
 | `--vsync` | 60.5 | 16.677 ms |
 
-The sphere is close to free: 512 triangles and 129,032 triangles run at the same
-rate, and drawing nothing at all only buys another ~10%. What the frame costs is
-raylib's own per-frame work — `EndDrawing` polls input and swaps buffers — at
-roughly 90 microseconds. Loading the GPU takes hundreds of spheres.
+512 triangles and 129,032 triangles run at the same rate, and drawing nothing
+is about 10% faster. Most of the frame is raylib's own work in `EndDrawing`,
+which polls input and swaps buffers in about 90 microseconds. The GPU becomes
+the limit only at hundreds of spheres.
 
 ## Flags
 

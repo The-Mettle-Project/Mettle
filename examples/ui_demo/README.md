@@ -1,56 +1,36 @@
 # UI Demo
 
-Native Windows documentation browser for Mettle. At runtime it scans the repository `docs/` tree, lists every Markdown file, and shows the selected document in a native read-only viewer with converted, wrapped text.
+A Windows viewer for Mettle's documentation. It scans the repository's `docs/`
+tree for Markdown files, lists them in a sidebar, and shows the selected file
+as wrapped plain text in a read-only control.
 
-## Prerequisites
+## Build and run
 
-- Windows
-- Mettle built (`bin\mettle.exe`)
-- `gcc` (compiles `stdlib/dir_helpers.c` for directory scanning)
-
-## Build
-
-From the repository root:
+Build `bin\mettle.exe` first, then from the repository root:
 
 ```bat
 examples\ui_demo\build.bat
-```
-
-This links `stdlib/dir_helpers.c` for `dir_list_md_files` and builds with the internal PE linker (`user32` + `gdi32` + CRT file I/O).
-
-## Run
-
-Run from the **repository root** so the app can resolve `docs/` (it looks for `docs/LANGUAGE.md`):
-
-```bat
 examples\ui_demo\ui_demo.exe
 ```
 
-If launched from another working directory, the demo also tries `../docs`, `../../docs`, and `<cwd>/docs`.
+The build uses the internal PE linker with `user32` and `gdi32`. Run it from the
+repository root; it finds `docs/` by looking for `docs/LANGUAGE.md`, and also
+tries `../docs`, `../../docs` and `<cwd>/docs`.
 
-## Features
+## What it does
 
-| Area | What it demonstrates |
-|------|----------------------|
-| **Dynamic catalog** | `dir_list_md_files` recursively scans `docs/`; entries sorted alphabetically |
-| **Reliable navigation** | Fixed-size path table keeps sidebar labels aligned with loaded files |
-| **File loading** | `fopen` / `fread` loads Markdown on selection |
-| **Readable rendering** | Markdown converted to plain text (headings, lists, code blocks, rules) in a native multiline viewer with word wrap and scroll |
-| **Chrome** | Hero banner, accent themes, status bar, File menu |
+`dir_list_md_files` in `std/dir` scans `docs/` recursively and the sidebar lists
+the files in alphabetical order. Selecting one reads it with `fopen` and
+`fread` and converts headings, lists, code blocks and rules to plain text. The
+window has a banner, a choice of three accent colors, a status bar and a File
+menu.
 
-## Keyboard shortcuts
-
-| Key | Action |
-|-----|--------|
-| **F5** | Rescan `docs/` and reload catalog |
-| **Esc** | Exit |
-
-The document viewer uses native scrolling (mouse wheel, scrollbar, keyboard when focused).
+F5 rescans `docs/` and Esc exits. The viewer scrolls with the mouse wheel, the
+scroll bar, or the keyboard when it has focus.
 
 ## Source
 
-- [`ui_demo.mettle`](ui_demo.mettle) — UI shell, Markdown layout, file I/O
-- [`stdlib/std/dir.mettle`](../../stdlib/std/dir.mettle) — `dir_list_md_files`
-- [`stdlib/std/ui.mettle`](../../stdlib/std/ui.mettle) — Win32 UI layer
-
-See [`docs/standard-library.md`](../../docs/standard-library.md) for the full `std/ui` and `std/dir` APIs.
+The demo is [`ui_demo.mettle`](ui_demo.mettle). It uses
+[`std/dir`](../../stdlib/std/dir.mettle) and the Win32 layer in
+[`std/ui`](../../stdlib/std/ui.mettle); both are described in
+[`docs/standard-library.md`](../../docs/standard-library.md).
