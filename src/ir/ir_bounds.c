@@ -1833,6 +1833,21 @@ static void write_temporal(const Query *q, int certain, IRBoundsFinding *f) {
   case BOUNDS_CHECK_FREED_USE:
     f->suggestion = "Free the block after its last use, or point the pointer at "
                     "a live block before using it again";
+    if (site->object != BOUNDS_NO_OBJECT &&
+        q->f->objects[site->object].frame) {
+      const BoundsObject *dead = &q->f->objects[site->object];
+      f->code = "M0110";
+      f->suggestion = "Allocate the value on the heap, or keep it in the "
+                      "caller and pass its address down";
+      snprintf(f->message, sizeof(f->message),
+               certain ? "This %s `%s`, a local of `%s` that died when `%s` "
+                         "returned at line %zu"
+                       : "This %s a pointer that a path to this line leaves "
+                         "at `%s`, a local of `%s` that died when `%s` "
+                         "returned at line %zu",
+               verb, dead->name, dead->frame, dead->frame, origin);
+      break;
+    }
     if (callee) {
       f->code = "M0108";
       snprintf(f->message, sizeof(f->message),
@@ -2123,6 +2138,8 @@ static void carry_fields(Query *q, BoundsSummary *s) {
       for (int j = 0; j < r->field_count && !found; j++) {
         const BoundsField *other = &r->fields[j];
         if (other->offset != field->offset ||
+            (other->dead == NULL) != (field->dead == NULL) ||
+            (field->dead && strcmp(other->dead, field->dead) != 0) ||
             other->path.parameter != field->path.parameter ||
             other->path.global != field->path.global ||
             other->path.depth != field->path.depth ||

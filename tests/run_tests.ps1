@@ -1199,6 +1199,30 @@ $cases = @(
     OutputMustNotMatch = @('\[M0129\]', '\[M0127\]')
   },
   @{
+    Name          = "warn_callee_memory"
+    Path          = "tests/warn_callee_memory.mettle"
+    Args          = @("--allow-faults")
+    ShouldSucceed = $true
+    OutputMustMatch = @(
+      'warning\[M0101\]: This reads memory freed at line 18',
+      'warning\[M0110\]: This reads `x`, a local of `leave_local` that died when `leave_local` returned',
+      'warning\[M0110\]: This reads `xs`, a local of `view_of_local` that died when `view_of_local` returned',
+      'warning\[M0101\]: This writes memory that a path to this line frees at line 57'
+    )
+  },
+  @{
+    Name          = "err_callee_memory"
+    Path          = "tests/warn_callee_memory.mettle"
+    ShouldSucceed = $false
+    Pattern       = 'error\[M0110\]: This reads `x`, a local of `leave_local`'
+  },
+  @{
+    Name          = "no_warn_callee_memory"
+    Path          = "tests/no_warn_callee_memory.mettle"
+    ShouldSucceed = $true
+    OutputMustNotMatch = @('\[M0101\]', '\[M0102\]', '\[M0107\]', '\[M0110\]', '\[M0113\]')
+  },
+  @{
     # Frees, nulls, unwritten reads, leaks and stack addresses the solver
     # decides, through struct fields, copies, globals, methods and calls.
     Name          = "warn_temporal_solver"
@@ -5498,7 +5522,7 @@ try {
     if ($out -notmatch [regex]::Escape($expected)) { throw "missing '$expected' in: $out" }
   }
   $safeExe = Join-Path $tmpDir "test_var_inferred_safe_oob.exe"
-  & $CompilerPath --build --safe --release "tests/test_var_inferred_safe_oob.mettle" -o $safeExe 2>&1 | Out-Null
+  & $CompilerPath --build --safe --release --allow-faults "tests/test_var_inferred_safe_oob.mettle" -o $safeExe 2>&1 | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "--safe build failed" }
   $safeOut = & $safeExe 2>&1 | Out-String
   if ($LASTEXITCODE -eq 0) { throw "the access ran to completion under --safe" }

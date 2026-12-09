@@ -1,0 +1,66 @@
+import "std/io";
+import "std/mem";
+
+struct Holder { p: int32*; }
+struct View { s: int32[]; }
+struct Vec { data: int32*; len: int64; cap: int64; }
+
+fn stash(h: Holder*, p: int32*) { h->p = p; }
+
+fn release(p: int32*) { free(p); }
+
+fn stored_then_freed() -> int32 {
+  var h: Holder;
+  var a: int32* = malloc(64);
+  if (a == 0) { return 0; }
+  a[0] = 41;
+  stash(&h, a);
+  release(a);
+  return h.p[0];
+}
+
+fn leave_local(out: int32**) {
+  var x: int32 = 5;
+  *out = &x;
+}
+
+fn out_parameter() -> int32 {
+  var p: int32*;
+  leave_local(&p);
+  return *p;
+}
+
+fn view_of_local(seed: int32) -> View {
+  var xs: int32[4] = [seed, 2, 3, 4];
+  var v: View;
+  v.s = xs;
+  return v;
+}
+
+fn returned_view() -> int32 {
+  var v: View = view_of_local(11);
+  return v.s[0];
+}
+
+fn grow(v: Vec*) {
+  v->data = realloc(v->data, 64);
+}
+
+fn grown_under_a_pointer() -> int32 {
+  var v: Vec;
+  v.cap = 2;
+  v.len = 0;
+  v.data = malloc(8);
+  if (v.data == 0) { return 0; }
+  v.data[0] = 1;
+  var first: int32* = &v.data[0];
+  grow(&v);
+  *first = 99;
+  free(v.data);
+  return 0;
+}
+
+fn main() -> int32 {
+  println("{stored_then_freed()} {out_parameter()} {returned_view()} {grown_under_a_pointer()}");
+  return 0;
+}

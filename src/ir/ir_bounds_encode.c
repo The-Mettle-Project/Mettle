@@ -925,32 +925,6 @@ static int holds_privately(Enc *e, int object) {
   return o->kind == BOUNDS_LOCAL && o->is_private;
 }
 
-static void note_keep(Enc *e, BoundsValue address, BoundsValue value) {
-  uint64_t words[4] = {0};
-  if (e->quiet || e->replaying || address.object == BOUNDS_NO_OBJECT ||
-      value.object == BOUNDS_NO_OBJECT) {
-    return;
-  }
-  const BoundsObject *to = &e->out->objects[address.object];
-  const BoundsObject *from = &e->out->objects[value.object];
-  if (to->kind != BOUNDS_GLOBAL || !to->name ||
-      from->kind != BOUNDS_PARAMETER ||
-      !smt_term_const_words(e->ctx, address.term, words) ||
-      !smt_term_is_const(e->ctx, address.term)) {
-    return;
-  }
-  BoundsFunction *f = e->out;
-  f->keeps = realloc(f->keeps, (f->keep_count + 1u) * sizeof(BoundsPathEvent));
-  BoundsPathEvent *ev = &f->keeps[f->keep_count++];
-  memset(ev, 0, sizeof(*ev));
-  ev->path.parameter = (int)from->parameter;
-  ev->global = to->name;
-  ev->offset = (long long)words[0];
-  ev->reach = e->reach;
-  ev->location = e->insns[e->pc].location;
-  ev->function = e->fn->name;
-}
-
 static void store_through(Enc *e, int object) {
   const BoundsObject *o = &e->out->objects[object];
   if (o->kind == BOUNDS_UNION) {
@@ -979,7 +953,6 @@ static void settle_suspects(Enc *e, BoundsValue address) {
 static void store_cell(Enc *e, BoundsValue address, int size,
                        BoundsValue value) {
   uint64_t words[4] = {0};
-  note_keep(e, address, value);
   note_write(e, address.object);
   if (!e->quiet && address.object != BOUNDS_NO_OBJECT &&
       value.object != BOUNDS_NO_OBJECT &&
@@ -1040,6 +1013,46 @@ static void copy_cells(Enc *e, int to, BoundsValue from, uint64_t size) {
     cell_insert(&e->cells, held.items[i]);
   }
   free(held.items);
+}
+
+static int copy_cells_at(Enc *e, BoundsValue to, BoundsValue from,
+                         long long size) {
+  uint64_t words[4] = {0};
+  if (to.object == BOUNDS_NO_OBJECT || from.object == BOUNDS_NO_OBJECT ||
+      e->out->objects[to.object].kind >= BOUNDS_DEREF ||
+      !smt_term_is_const(e->ctx, to.term) ||
+      !smt_term_const_words(e->ctx, to.term, words)) {
+    return 0;
+  }
+  long long at = (long long)words[0];
+  if (!smt_term_is_const(e->ctx, from.term) ||
+      !smt_term_const_words(e->ctx, from.term, words)) {
+    return 0;
+  }
+  long long base = (long long)words[0];
+  Cells held = {0};
+  for (size_t i = 0; i < e->cells.count; i++) {
+    Cell cell = e->cells.items[i];
+    if (cell.object == from.object && !cell.at && cell.offset >= base &&
+        cell.offset + cell.size <= base + size) {
+      cell.object = to.object;
+      cell.offset = cell.offset - base + at;
+      cell_insert(&held, cell);
+    }
+  }
+  note_write(e, to.object);
+  mark_written_at(e, to, (int)size);
+  settle_suspects(e, to);
+  kill_objects(e, dies_by_alias, &to.object);
+  kill_range(e, to.object, at, (int)size);
+  for (size_t i = 0; i < held.count; i++) {
+    if (!holds_privately(e, to.object)) {
+      mark_escaped(e, held.items[i].value.object);
+    }
+    cell_insert(&e->cells, held.items[i]);
+  }
+  free(held.items);
+  return 1;
 }
 
 static void check_leak(Enc *e, int object, SmtTerm reach, const char *how);
@@ -1376,6 +1389,24 @@ static SmtTerm without_offset(Enc *e, SmtTerm t) {
   return t;
 }
 
+static SmtTerm armed_null(Enc *e, SmtTerm t) {
+  uint64_t words[4] = {0};
+  if (smt_term_is_const(e->ctx, t)) {
+    return smt_term_const_words(e->ctx, t, words) && words[0] < 4096u
+               ? smt_true(e->ctx)
+               : smt_false(e->ctx);
+  }
+  if (smt_term_kind(e->ctx, t) == SMT_K_ITE) {
+    return smt_ite(e->ctx, smt_term_arg(e->ctx, t, 0),
+                   armed_null(e, smt_term_arg(e->ctx, t, 1)),
+                   armed_null(e, smt_term_arg(e->ctx, t, 2)));
+  }
+  if (tested_holds(e, t)) {
+    return smt_eq(e->ctx, t, word(e, 0));
+  }
+  return smt_false(e->ctx);
+}
+
 static SmtTerm null_fault(Enc *e, BoundsValue address) {
   SmtTerm base;
   if (address.object != BOUNDS_NO_OBJECT) {
@@ -1399,7 +1430,10 @@ static SmtTerm null_fault(Enc *e, BoundsValue address) {
       return 0;
     }
   }
-  return smt_eq(e->ctx, base, word(e, 0));
+  if (tested_holds(e, base)) {
+    return smt_eq(e->ctx, base, word(e, 0));
+  }
+  return armed_null(e, base);
 }
 
 static void note_loop_use(Enc *e, int object, int kind, const char *what);
@@ -3342,6 +3376,7 @@ static void step_store(Enc *e, const IRInstruction *insn) {
   long long size = access_size(insn);
   BoundsValue address = read_operand(e, &insn->dest);
   BoundsValue value = read_operand(e, &insn->lhs);
+  BoundsValue source = value;
   if (is_name(&insn->lhs) && value.object != BOUNDS_NO_OBJECT &&
       var_of(e, insn->lhs.name)->object == value.object) {
     value = plain(opaque(e, "o:copy"));
@@ -3351,6 +3386,10 @@ static void step_store(Enc *e, const IRInstruction *insn) {
   note_touch(e, address, size, 1);
   settle_copies(e, &insn->lhs);
   if (insn->is_float || (size != 1 && size != 2 && size != 4 && size != 8)) {
+    if (!insn->is_float && size > 8 &&
+        copy_cells_at(e, address, source, size)) {
+      return;
+    }
     settle_suspects(e, address);
     mark_written(e, address.object);
     note_write(e, address.object);
@@ -3465,6 +3504,15 @@ static BoundsValue summary_fields(Enc *e, const BoundsSummary *s,
   }
   for (int i = 0; i < s->field_count; i++) {
     const BoundsField *field = &s->fields[i];
+    if (field->dead) {
+      int dead = add_object(e, BOUNDS_HEAP, 0, field->dead);
+      e->out->objects[dead].frame = field->frame;
+      e->out->objects[dead].location = field->location;
+      free_under(e, dead, smt_true(e->ctx), field->location);
+      Cell cell = {record, 8, field->offset, pointing(dead, word(e, 0)), 0};
+      cell_insert(&e->cells, cell);
+      continue;
+    }
     BoundsValue v = resolve_path(e, &field->path, args, count);
     if (v.object == BOUNDS_NO_OBJECT) {
       continue;
@@ -3596,6 +3644,46 @@ static void note_allocation(Enc *e, int object, const IRInstruction *insn,
   }
 }
 
+static void step_realloc(Enc *e, const IRInstruction *insn,
+                         const BoundsValue *args) {
+  BoundsValue old = args[0];
+  int object = add_object(e, BOUNDS_HEAP, as_word(e, args[1]), NULL);
+  note_allocation(e, object, insn, 0);
+  e->out->objects[object].allocator = insn->text;
+  if (e->quiet) {
+    write_operand(e, &insn->dest, pointing(object, word(e, 0)));
+    return;
+  }
+  SmtTerm moved = smt_fresh(e->ctx, "c:resized", smt_bool_sort(e->ctx));
+  status_of(e, object)->live = moved;
+  if (old.object != BOUNDS_NO_OBJECT) {
+    const BoundsObject *o = &e->out->objects[old.object];
+    if (o->kind == BOUNDS_LOCAL || o->kind == BOUNDS_GLOBAL ||
+        o->kind == BOUNDS_LITERAL) {
+      add_check(e, BOUNDS_CHECK_BAD_FREE, smt_true(e->ctx), old.object);
+    } else {
+      SmtTerm freed = freed_of(e, old.object);
+      if (o->kind == BOUNDS_PARAMETER || o->kind == BOUNDS_DEREF ||
+          o->kind == BOUNDS_UNION) {
+        freed = smt_and(e->ctx, freed,
+                        smt_fresh(e->ctx, "c:nonnull", smt_bool_sort(e->ctx)));
+      }
+      BoundsSite *site =
+          add_check(e, BOUNDS_CHECK_DOUBLE_FREE, freed, old.object);
+      if (site) {
+        site->origin = freed_where(e, old.object);
+      }
+      note_loop_use(e, old.object, BOUNDS_CHECK_DOUBLE_FREE, NULL);
+      free_under(e, old.object, moved, insn->location);
+      record_event(e, 0, old.object, smt_and(e->ctx, e->reach, moved));
+      free_entry_value(e, old.object, moved);
+    }
+  }
+  write_operand(e, &insn->dest,
+                merged(e, moved, pointing(object, word(e, 0)),
+                       plain(word(e, 0))));
+}
+
 static int step_allocation(Enc *e, const IRInstruction *insn,
                            const BoundsValue *args) {
   SmtTerm size = 0;
@@ -3606,6 +3694,10 @@ static int step_allocation(Enc *e, const IRInstruction *insn,
   } else if (strcmp(insn->text, "calloc") == 0 && insn->argument_count == 2u) {
     size = smt_mk2(e->ctx, SMT_K_BVMUL, as_word(e, args[0]),
                    as_word(e, args[1]));
+  } else if (strcmp(insn->text, "realloc") == 0 &&
+             insn->argument_count == 2u) {
+    step_realloc(e, insn, args);
+    return 1;
   } else {
     if (strcmp(insn->text, "free") != 0) {
       return 0;
@@ -3837,19 +3929,42 @@ static void apply_keeps(Enc *e, const BoundsSummary *s,
                         const IRInstruction *insn, const BoundsValue *args) {
   for (size_t i = 0; i < s->keep_count; i++) {
     const BoundsPathEvent *ev = &s->keeps[i];
-    if (ev->maybe || ev->reach != smt_true(s->ctx) ||
-        (size_t)ev->path.parameter >= insn->argument_count ||
-        args[ev->path.parameter].object == BOUNDS_NO_OBJECT) {
+    if (ev->maybe || ev->reach != smt_true(s->ctx)) {
       continue;
     }
-    Var *g = var_of(e, ev->global);
-    const IRModuleSymbol *sym = NULL;
-    int object = g->declared || g->parameter ? BOUNDS_NO_OBJECT
-                                             : global_object(e, g, &sym);
-    if (object != BOUNDS_NO_OBJECT) {
-      store_cell(e, pointing(object, smt_bv_i64(e->ctx, 64, ev->offset)), 8,
-                 args[ev->path.parameter]);
+    BoundsValue into = plain(0);
+    if (ev->global) {
+      Var *g = var_of(e, ev->global);
+      const IRModuleSymbol *sym = NULL;
+      int object = g->declared || g->parameter ? BOUNDS_NO_OBJECT
+                                               : global_object(e, g, &sym);
+      into = object == BOUNDS_NO_OBJECT ? plain(0)
+                                        : pointing(object, word(e, 0));
+    } else {
+      into = resolve_path(e, &ev->path, args, insn->argument_count);
     }
+    if (into.object == BOUNDS_NO_OBJECT) {
+      continue;
+    }
+    BoundsValue value;
+    if (ev->dead) {
+      int dead = add_object(e, BOUNDS_HEAP, 0, ev->dead);
+      e->out->objects[dead].frame = ev->function;
+      e->out->objects[dead].location = ev->location;
+      free_under(e, dead, smt_true(e->ctx), ev->location);
+      value = pointing(dead, word(e, 0));
+    } else {
+      if ((size_t)ev->source >= insn->argument_count ||
+          args[ev->source].object == BOUNDS_NO_OBJECT) {
+        continue;
+      }
+      value = args[ev->source];
+      value.term = smt_mk2(e->ctx, SMT_K_BVADD, value.term,
+                           smt_bv_i64(e->ctx, 64, ev->source_offset));
+    }
+    into.term = smt_mk2(e->ctx, SMT_K_BVADD, into.term,
+                        smt_bv_i64(e->ctx, 64, ev->offset));
+    store_cell(e, into, 8, value);
   }
 }
 
@@ -4072,6 +4187,79 @@ static void check_return_leaks(Enc *e, BoundsValue result,
   }
 }
 
+static int same_keep(const BoundsPathEvent *a, const BoundsPathEvent *b) {
+  if (a->offset != b->offset || a->source != b->source ||
+      a->source_offset != b->source_offset) {
+    return 0;
+  }
+  if ((a->global == NULL) != (b->global == NULL) ||
+      (a->global && strcmp(a->global, b->global) != 0)) {
+    return 0;
+  }
+  if ((a->dead == NULL) != (b->dead == NULL) ||
+      (a->dead && strcmp(a->dead, b->dead) != 0)) {
+    return 0;
+  }
+  return a->global || same_path(&a->path, &b->path);
+}
+
+static void record_keeps(Enc *e, const IRInstruction *insn) {
+  BoundsFunction *f = e->out;
+  const BoundsObject *objects = f->objects;
+  uint64_t words[4] = {0};
+  if (e->quiet || !e->fn->name ||
+      strncmp(e->fn->name, IR_GLOBAL_INIT_PREFIX,
+              strlen(IR_GLOBAL_INIT_PREFIX)) == 0) {
+    return;
+  }
+  for (size_t i = 0; i < e->cells.count; i++) {
+    const Cell *c = &e->cells.items[i];
+    int value = c->value.object;
+    if (c->at || c->size != 8 || value == BOUNDS_NO_OBJECT) {
+      continue;
+    }
+    BoundsPathEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    const BoundsObject *to = &objects[c->object];
+    if (to->kind == BOUNDS_GLOBAL && to->name) {
+      ev.global = to->name;
+      ev.path.parameter = -1;
+    } else if ((to->kind != BOUNDS_PARAMETER && to->kind != BOUNDS_DEREF) ||
+               !path_of(e, c->object, &ev.path)) {
+      continue;
+    }
+    const BoundsObject *from = &objects[value];
+    if (from->kind == BOUNDS_PARAMETER) {
+      if (!smt_term_is_const(e->ctx, c->value.term) ||
+          !smt_term_const_words(e->ctx, c->value.term, words)) {
+        continue;
+      }
+      ev.source = (int)from->parameter;
+      ev.source_offset = (long long)words[0];
+    } else if (from->kind == BOUNDS_LOCAL) {
+      ev.source = -1;
+      ev.dead = from->name ? from->name : "a local";
+    } else {
+      continue;
+    }
+    ev.offset = c->offset;
+    ev.reach = e->reach;
+    ev.location = insn->location;
+    ev.function = e->fn->name;
+    size_t k = 0;
+    while (k < f->keep_count && !same_keep(&f->keeps[k], &ev)) {
+      k++;
+    }
+    if (k < f->keep_count) {
+      f->keeps[k].reach = smt_or(e->ctx, f->keeps[k].reach, ev.reach);
+      continue;
+    }
+    f->keeps =
+        realloc(f->keeps, (f->keep_count + 1u) * sizeof(BoundsPathEvent));
+    f->keeps[f->keep_count++] = ev;
+  }
+}
+
 static void step_return(Enc *e, const IRInstruction *insn) {
   BoundsFunction *f = e->out;
   if (e->replaying) {
@@ -4095,15 +4283,29 @@ static void step_return(Enc *e, const IRInstruction *insn) {
     for (size_t i = 0; i < e->cells.count; i++) {
       const Cell *c = &e->cells.items[i];
       BoundsPath path;
+      memset(&path, 0, sizeof(path));
       if (c->object != result.object || c->at || c->size != 8 ||
           c->value.object == BOUNDS_NO_OBJECT ||
-          r->field_count == BOUNDS_RESULT_FIELDS ||
-          !path_of(e, c->value.object, &path)) {
+          r->field_count == BOUNDS_RESULT_FIELDS) {
+        continue;
+      }
+      const BoundsObject *held = &f->objects[c->value.object];
+      int dead = held->kind == BOUNDS_LOCAL &&
+                 c->value.object != result.object && e->fn->name;
+      if (!dead && !path_of(e, c->value.object, &path)) {
         continue;
       }
       BoundsField *field = &r->fields[r->field_count++];
+      memset(field, 0, sizeof(*field));
       field->offset = c->offset;
       field->path = path;
+      if (dead) {
+        field->dead = held->name ? held->name : "a local";
+        field->frame = e->fn->name;
+        field->location = insn->location;
+        field->term = 0;
+        continue;
+      }
       field->term = bounds_vars_within(e->ctx, c->value.term, "p:", NULL)
                         ? c->value.term
                         : 0;
@@ -4113,6 +4315,7 @@ static void step_return(Enc *e, const IRInstruction *insn) {
              f->objects[result.object].allocated &&
              freed_of(e, result.object) == smt_false(e->ctx) &&
              escaped_of(e, result.object) == smt_false(e->ctx);
+  record_keeps(e, insn);
   jump_out(e, e->count, e->reach);
   e->reach = smt_false(e->ctx);
 }

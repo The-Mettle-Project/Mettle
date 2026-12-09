@@ -62,6 +62,7 @@ typedef struct {
   int or_else;
   SmtTerm when;
   SourceLocation location;
+  const char *frame;
 } BoundsObject;
 
 typedef struct {
@@ -118,6 +119,9 @@ typedef struct {
   long long offset;
   BoundsPath path;
   SmtTerm term;
+  const char *dead;
+  const char *frame;
+  SourceLocation location;
 } BoundsField;
 
 typedef struct {
@@ -174,6 +178,9 @@ typedef struct BoundsPathEvent {
   unsigned var_count;
   SourceLocation location;
   const char *function;
+  int source;
+  long long source_offset;
+  const char *dead;
 } BoundsPathEvent;
 
 typedef struct {

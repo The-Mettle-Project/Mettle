@@ -1,0 +1,120 @@
+import "std/io";
+import "std/mem";
+
+struct Holder { p: int32*; }
+struct Span { s: int32*; n: int64; }
+struct Vec { data: int32*; len: int64; cap: int64; }
+
+fn keep_old_on_failure() -> int32 {
+  var p: int32* = malloc(8);
+  if (p == 0) { return 1; }
+  p[0] = 5;
+  var q: int32* = realloc(p, 64);
+  if (q == 0) {
+    p[0] = 1;
+    free(p);
+    return 1;
+  }
+  q[0] = 2;
+  var r: int32 = q[0];
+  free(q);
+  return r;
+}
+
+fn pick(h: Holder*, a: int32*, b: int32*, c: int32) {
+  h->p = a;
+  if (c > 0) { h->p = b; }
+}
+
+fn conditional_store(c: int32) -> int32 {
+  var h: Holder;
+  var a: int32* = malloc(8);
+  var b: int32* = malloc(8);
+  if (a == 0 || b == 0) { return 1; }
+  a[0] = 1;
+  b[0] = 2;
+  pick(&h, a, b, c);
+  var seen: int32 = h.p[0];
+  free(a);
+  free(b);
+  return seen;
+}
+
+fn leave_local(out: int32**) {
+  var x: int32 = 5;
+  *out = &x;
+}
+
+fn overwritten_out_parameter() -> int32 {
+  var y: int32 = 9;
+  var p: int32*;
+  leave_local(&p);
+  p = &y;
+  return *p;
+}
+
+fn heap_span(n: int64) -> Span {
+  var v: Span;
+  v.s = malloc(n * 4);
+  v.n = n;
+  return v;
+}
+
+fn returned_heap_span() -> int32 {
+  var v: Span = heap_span(4);
+  if (v.s == 0) { return 1; }
+  v.s[0] = 3;
+  var r: int32 = v.s[0];
+  free(v.s);
+  return r;
+}
+
+fn push(v: Vec*, x: int32) -> int32 {
+  if (v->len == v->cap) {
+    var n: int32* = realloc(v->data, v->cap * 8);
+    if (n == 0) { return 1; }
+    v->data = n;
+    v->cap = v->cap * 2;
+  }
+  v->data[v->len] = x;
+  v->len = v->len + 1;
+  return 0;
+}
+
+fn growing_vector() -> int64 {
+  var v: Vec;
+  v.cap = 2;
+  v.len = 0;
+  v.data = malloc(8);
+  if (v.data == 0) { return 1; }
+  for i in 0..1000 {
+    if (push(&v, i) != 0) {
+      free(v.data);
+      return 1;
+    }
+  }
+  var s: int64 = 0;
+  for i in 0..1000 { s = s + v.data[i]; }
+  free(v.data);
+  return s;
+}
+
+fn tested_union(d: int32*, e: int32*, c: int64, c2: int64) -> int32 {
+  var p: int32* = d;
+  var n: int32* = 0;
+  if (c2 > 0) { n = e; }
+  if (c > 3) {
+    if (n == 0) { return 1; }
+    p = n;
+  }
+  p[0] = 1;
+  return 0;
+}
+
+fn main(argc: int32, argv: uint8**) -> int32 {
+  var x: int32 = 0;
+  var y: int32 = 0;
+  var u: int32 = tested_union(&x, &y, (int64)argc, (int64)argc);
+  println("{keep_old_on_failure()} {conditional_store(argc)} {overwritten_out_parameter()} {returned_heap_span()} {growing_vector()} {u}");
+  return 0;
+}
