@@ -71,22 +71,23 @@ fn mettle_crash_resume(stack: int64, reported: bool) {
 }
 
 // points a signal's saved registers at the recovery point for its stack, so the
-// handler's return resumes there with a0 = 1. a slot holds s0 to s11, sp and the pc.
+// handler's return resumes there with a0 = 1. a slot holds s0 to s11, sp and the pc,
+// each a pointer wide.
 fn mettle_crash_signal_resume(regs: uint8*) -> bool {
   var w: int64 = (int64)sizeof(rawptr);
   var slot: int64 = mettle_crash_live_slot((int64)mettle_crash_word(regs + 2 * w));
   if (slot == 0) {
     return false;
   }
-  var saved: int64* = (int64*)slot;
-  mettle_crash_store(regs, (uint64)saved[13]);
-  mettle_crash_store(regs + 2 * w, (uint64)saved[12]);
-  mettle_crash_store(regs + 8 * w, (uint64)saved[0]);
-  mettle_crash_store(regs + 9 * w, (uint64)saved[1]);
+  var saved: uint8* = (uint8*)slot;
+  mettle_crash_store(regs, mettle_crash_word(saved + 13 * w));
+  mettle_crash_store(regs + 2 * w, mettle_crash_word(saved + 12 * w));
+  mettle_crash_store(regs + 8 * w, mettle_crash_word(saved));
+  mettle_crash_store(regs + 9 * w, mettle_crash_word(saved + w));
   mettle_crash_store(regs + 10 * w, (uint64)1);
   var i: int64 = 2;
   while (i < 12) {
-    mettle_crash_store(regs + (16 + i) * w, (uint64)saved[i]);
+    mettle_crash_store(regs + (16 + i) * w, mettle_crash_word(saved + i * w));
     i = i + 1;
   }
   return true;

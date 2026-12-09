@@ -18688,26 +18688,28 @@ catch {
   Write-CaseResult -Name "import_guard_riscv" -Passed $false -Reason $_.Exception.Message
 }
 
-# On riscv64 Linux the runtime takes a thread back from a trapped check and
+# On RISC-V Linux the runtime takes a thread back from a trapped check and
 # from a signal through mettle_crash_set_live_recovery, eight threads at once.
-$total++
-try {
-  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
-  $crashExe = Join-Path $tmpDir "concurrent_crash_riscv64"
-  $out = & $CompilerPath --build -s tests/concurrent_crash_recovery.mettle --target riscv64-linux `
-    -o $crashExe 2>&1 | Out-String
-  if ($LASTEXITCODE -ne 0) { throw "riscv64-linux build failed: $out" }
-  if (Get-Command qemu-riscv64 -ErrorAction SilentlyContinue) {
-    $run = & qemu-riscv64 $crashExe 2>$null | Out-String
-    if ($LASTEXITCODE -ne 0 -or $run -notmatch "CONCURRENT CRASH OK") {
-      throw "riscv64-linux recovery failed ($LASTEXITCODE): $run"
+foreach ($rvArch in @("riscv64", "riscv32")) {
+  $total++
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+    $crashExe = Join-Path $tmpDir "concurrent_crash_$rvArch"
+    $out = & $CompilerPath --build -s tests/concurrent_crash_recovery.mettle `
+      --target "$rvArch-linux" -o $crashExe 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "$rvArch-linux build failed: $out" }
+    if (Get-Command "qemu-$rvArch" -ErrorAction SilentlyContinue) {
+      $run = & "qemu-$rvArch" $crashExe 2>$null | Out-String
+      if ($LASTEXITCODE -ne 0 -or $run -notmatch "CONCURRENT CRASH OK") {
+        throw "$rvArch-linux recovery failed ($LASTEXITCODE): $run"
+      }
     }
+    Write-CaseResult -Name "concurrent_crash_$rvArch" -Passed $true
   }
-  Write-CaseResult -Name "concurrent_crash_riscv64" -Passed $true
-}
-catch {
-  $failed++
-  Write-CaseResult -Name "concurrent_crash_riscv64" -Passed $false -Reason $_.Exception.Message
+  catch {
+    $failed++
+    Write-CaseResult -Name "concurrent_crash_$rvArch" -Passed $false -Reason $_.Exception.Message
+  }
 }
 
 # General reduction-unrolling vectorizer: correctness on non-benchmark

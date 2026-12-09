@@ -12,6 +12,7 @@ import "std/thread";
 import "import_fixtures/concurrent_crash_x86_64" if x86_64;
 import "import_fixtures/concurrent_crash_aarch64" if aarch64;
 import "import_fixtures/concurrent_crash_riscv64" if riscv64;
+import "import_fixtures/concurrent_crash_riscv32" if riscv32;
 
 const THREADS: int64 = 8;
 const ROUNDS: int64 = 40;
@@ -19,8 +20,8 @@ const SPAN: int64 = 262144;  // stack below the recovery point that counts as th
 
 // One thread's recovery point. regs follows the layout the runtime
 // restores: on x86-64 rbx, rbp, (unused), (unused), r12, r13, r14, r15, rsp,
-// rip; on AArch64 x19 to x28, x29, sp, pc, d8 to d15; on riscv64 s0 to s11,
-// sp, pc.
+// rip; on AArch64 x19 to x28, x29, sp, pc, d8 to d15; on RISC-V s0 to s11,
+// sp, pc, a pointer wide each.
 struct Slot {
   regs: int64[SLOT_WORDS];
   lo: int64;
