@@ -1176,14 +1176,14 @@
     },
     {
       "source": "examples/sort_insertion/sort_insertion.mettle",
-      "sha256": "d81264eea780e21bd13709fb1054a3a6ce7ec7abb94a4ee08649df8b48246e5a",
+      "sha256": "87fe9822298c53fe3435a726cf46b04a33d185cf0005083c9e5576033349166e",
       "baseline": {
-        "accesses": 45,
-        "proved": 9,
-        "hoisted": 2,
-        "spanned": 28,
+        "accesses": 29,
+        "proved": 12,
+        "hoisted": 8,
+        "spanned": 9,
         "extentTests": 0,
-        "regionCalls": 6
+        "regionCalls": 0
       },
       "runs": [
         {

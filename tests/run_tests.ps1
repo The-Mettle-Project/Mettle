@@ -2951,7 +2951,7 @@ $cases = @(
   # quiet 3x slowdown on the next benchmark run.
   @{
     Name            = "antirot_matmul_slp_mac"
-    Path            = "examples/matrix_mul/matrix_mul.mettle"
+    Path            = "tests/test_opt_slp_mac_matmul_unrolled.mettle"
     ShouldSucceed   = $true
     Args            = @("--build", "--emit-obj", "--linker", "internal", "--release", "--dump-ir")
     IrMustMatch     = @("slp_mac_i32\(")

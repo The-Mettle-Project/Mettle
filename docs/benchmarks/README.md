@@ -12,7 +12,7 @@ Each example under `examples/` ships a matched triple: `.mettle`, `.c`, and `.rs
 
 | Name | Workload |
 |------|----------|
-| `fib` | fib(35) × 10M (Mettle uses an unrolled hot loop) |
+| `fib` | fib(30..37), cycling with the loop counter, × 10M |
 | `word_count` | Count words in a 256 KB buffer × 500 |
 | `grep` | Count lines containing `ERROR` in 1 MiB × 200 |
 | `sum_squares` | Sum 1²…100000² × 200 |
@@ -106,17 +106,16 @@ are honest kernels, both are now in Suite 2, and neither is a Suite 3 program.
 | `link_resolve` | Parse 1200 object records, intern 48000 symbols, resolve cross-unit references, apply relocations to a 1 MB image × 5 | Byte-stream parsing, string interning, probe chains |
 | `csv_query` | Parse 60000 generated rows, hash group-by into 4096 groups, quicksort by value × 12 | Integer parsing, open addressing, a comparison sort on records |
 
-`voxel_trace` is written without `sqrt` on purpose. Mettle's `std/math` `sqrt`
-is a Newton-Raphson iteration and C's is the hardware instruction, so the two
-do not agree bit for bit and a checksum over their results would fork. Axis-
-aligned normals and a slab traversal need no roots, which keeps rule 6 intact
-while still putting float64 arithmetic and division on the clock.
+`voxel_trace` uses axis-aligned normals and a slab traversal, so it needs no
+roots and its checksum depends only on addition, multiplication and division.
+Both compilers emit `sqrtsd` for `sqrt`, so a program that takes roots would
+also agree bit for bit.
 
 ### The rules Suite 3 is written to
 
 A microbenchmark rewards a compiler for recognizing one loop. These programs are
 built so that recognizing one loop buys almost nothing, while everything an
-application actually spends time on is on the clock.
+application spends time on is on the clock.
 
 1. Three phases at least. Each program generates its input, transforms it,
    and checks the result, so no single loop owns the measurement. Generation
@@ -204,7 +203,7 @@ takes `--suite 3`, `--benchmark fib,grep`, `--runs`, and `--warmup`.
 
 ## Output
 
-- `docs/benchmarks/latest.json`: canonical results (includes per-run timings, host info, summary stats)
-- `web/benchmarks.json`: mirror for the site (created on first run)
+- `docs/benchmarks/latest.json`: the last local run, with per-run timings, host info and summary stats. It is not committed.
+- `web/benchmarks.json`: a copy for the site, also local.
 
 C benchmarks compile with `-O3` by default (see `defaults.c_flags` in `harness.json`).

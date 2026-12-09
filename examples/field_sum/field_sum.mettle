@@ -51,7 +51,7 @@ fn main() -> int32 {
 
   build_records(pool, count);
 
-  println("Field-selective walk: 1048576 records (32B), field 0 only");
+  println("Field-selective AoS walk: 1048576 records (32B), field 0 only");
 
   var check: int64 = sum_field0(pool, count, 0);
   print("Checksum = ");

@@ -26,7 +26,7 @@
       "name": "fib",
       "kind": "runtime",
       "suite": 1,
-      "description": "Fibonacci fib(35) x 10M (Mettle unrolled hot loop)",
+      "description": "Fibonacci fib(30..37) x 10M",
       "mettle_source": "examples/fib/fib.mettle",
       "mettle_exe": "examples/fib/fib.exe",
       "c_source": "examples/fib/fib.c",
@@ -116,7 +116,7 @@
     {
       "name": "matrix_mul",
       "kind": "runtime",
-      "description": "32x32 int32 matrix multiply x 200 (Mettle: 4-unrolled pointers; C: naive mat_idx -- GCC -O3 vectorizes C heavily)",
+      "description": "32x32 int32 matrix multiply x 200",
       "track_asm": true,
       "mettle_source": "examples/matrix_mul/matrix_mul.mettle",
       "mettle_exe": "examples/matrix_mul/matrix_mul.exe",

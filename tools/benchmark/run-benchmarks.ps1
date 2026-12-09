@@ -697,11 +697,15 @@ function Measure-BenchmarkExe {
     }
 
     $values = @()
+    $answers = $null
     for ($i = 0; $i -lt $RunCount; $i++) {
         $run = Invoke-CapturedProcess -FilePath $ExePath
         if ($run.ExitCode -ne 0) {
             return $null
         }
+        $answers = (($run.Output -split "`r?`n") |
+            Where-Object { $_ -notmatch "(?i)time|per (call|pass|iter)|\bus\b|\bms\b" } |
+            ForEach-Object { $_.Trim() }) -join "`n"
 
         $reportedUs = Parse-TimeUs $run.Output
         if ($null -ne $reportedUs) {
@@ -723,6 +727,7 @@ function Measure-BenchmarkExe {
         median_us = [double]$median
         runs_us = @($values | ForEach-Object { [uint64][math]::Round([double]$_, 0) })
         stats = Get-TimingStats -Values $values
+        answers = $answers
     }
 }
 
@@ -869,7 +874,6 @@ if ($null -ne $config.benchmarks -and $config.benchmarks.Count -gt 0) {
 
             $mettleUs = $null
             $cUs = $null
-            $cNoinlineUs = $null
             $mettleRunsUs = $null
             $cRunsUs = $null
             $mettleStats = $null
@@ -887,17 +891,13 @@ if ($null -ne $config.benchmarks -and $config.benchmarks.Count -gt 0) {
                     $cRunsUs = $cMeasure.runs_us
                     $cStats = $cMeasure.stats
                 }
-                if ($name -eq "matrix_mul" -and $CFlags.Count -eq 0) {
-                    $cNoinlineExe = Get-FullPath ($cExe -replace "_c\.exe$", "_c_noinline.exe")
-                    try {
-                        Compile-CBenchmarkWithFlags -SourcePath $cSource -ExePath $cNoinlineExe -BenchmarkName "${name}_noinline" -Flags @("-O3", "-fno-inline", "-lkernel32") -CCompiler $cCompiler | Out-Null
-                        $cNoinlineMeasure = Measure-BenchmarkExe -ExePath $cNoinlineExe -WarmupCount $effectiveWarmup -RunCount $effectiveRuns
-                        if ($null -ne $cNoinlineMeasure) {
-                            $cNoinlineUs = $cNoinlineMeasure.median_us
-                        }
-                    } catch {
-                        Write-Log "  optional C -fno-inline baseline skipped: $($_.Exception.Message)"
-                    }
+                if ($null -ne $mettleMeasure -and $null -ne $cMeasure -and
+                    $mettleMeasure.answers -ne $cMeasure.answers) {
+                    Write-Log "  ${name}: Mettle and C print different answers; the pair is not compared"
+                    Write-Log "    mettle: $($mettleMeasure.answers -replace "`n", ' | ')"
+                    Write-Log "    c:      $($cMeasure.answers -replace "`n", ' | ')"
+                    $mettleUs = $null
+                    $cUs = $null
                 }
             }
 
@@ -916,7 +916,6 @@ if ($null -ne $config.benchmarks -and $config.benchmarks.Count -gt 0) {
                 description = $description
                 mettle_us = if ($null -ne $mettleUs) { [uint64][math]::Round($mettleUs, 0) } else { $null }
                 c_us = if ($null -ne $cUs) { [uint64][math]::Round($cUs, 0) } else { $null }
-                c_noinline_us = if ($null -ne $cNoinlineUs) { [uint64][math]::Round($cNoinlineUs, 0) } else { $null }
                 mettle_runs_us = $mettleRunsUs
                 c_runs_us = $cRunsUs
                 mettle_stats = $mettleStats

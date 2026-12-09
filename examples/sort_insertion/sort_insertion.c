@@ -17,7 +17,7 @@ static volatile int64_t g_bench_sink;
 
 static void fill_data(int32_t *data, int seed) {
     for (int i = 0; i < DATA_LEN; i++) {
-        data[i] = (int32_t)((i * 1103515245 + seed + 12345) % 1024);
+        data[i] = (int32_t)((uint32_t)i * 1103515245u + (uint32_t)seed + 12345u) % 1024;
     }
 }
 

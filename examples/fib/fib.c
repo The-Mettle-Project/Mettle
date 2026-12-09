@@ -1,7 +1,7 @@
 /*
  * C Fibonacci benchmark - counterpart to fib.mettle
  *
- * Prints fib(0)..fib(35) in one forward pass, then benchmarks fib(35) x 10M.
+ * Prints fib(0)..fib(35) in one forward pass, then benchmarks fib(30..37) x 10M.
  *
  * Build: build.bat (or: gcc -O2 -o fib_c.exe fib.c -lkernel32)
  * Run: fib_c.exe
@@ -33,7 +33,7 @@ int main(void) {
     uint64_t t0 = bench_time_us();
     int64_t bench_sum = 0;
     for (int32_t j = 0; j < iter; j++) {
-        bench_sum += fib(35);
+        bench_sum += fib(30 + (j & 7));
     }
     uint64_t elapsed_us = bench_time_us() - t0;
 
@@ -52,9 +52,9 @@ int main(void) {
     }
     printf("\n");
 
-    printf("Benchmark: fib(35) x 10,000,000\n");
+    printf("Benchmark: fib(30..37) x 10,000,000\n");
     printf("fib(35) = %" PRId64 "\n", check);
-    printf("Bench sum mod check = %" PRId64 "\n", bench_sum % check);
+    printf("Bench sum = %" PRId64 "\n", bench_sum);
     printf("Time: %" PRIu64 " us\n", elapsed_us);
 
     uint64_t per_call = elapsed_us * 1000 / (uint64_t)iter;
