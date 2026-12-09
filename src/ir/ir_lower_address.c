@@ -1526,6 +1526,34 @@ static long long ir_field_reach(Type *pointee, const char *member) {
                                        : -1;
 }
 
+static long long ir_member_deref_reach(IRLoweringContext *context,
+                                       const MemberAccess *member) {
+  const ASTNode *object = member->object;
+  const UnaryExpression *unary =
+      object->type == AST_UNARY_EXPRESSION
+          ? (const UnaryExpression *)object->data
+          : NULL;
+  if (!unary || !unary->operator || strcmp(unary->operator, "*") != 0 ||
+      !unary->operand) {
+    return 0;
+  }
+  Type *pointer = ir_infer_expression_type(context, unary->operand);
+  if (!pointer || pointer->kind != TYPE_POINTER || !pointer->base_type ||
+      pointer->base_type->kind != TYPE_STRUCT) {
+    return 0;
+  }
+  long long reach = ir_field_reach(pointer->base_type, member->member);
+  return reach > 0 ? reach : 0;
+}
+
+static long long ir_take_deref_reach(IRLoweringContext *context,
+                                     const Type *pointer_type) {
+  long long reach = context->deref_reach > 0 ? context->deref_reach
+                                             : ir_pointee_reach(pointer_type);
+  context->deref_reach = 0;
+  return reach;
+}
+
 int ir_lower_lvalue_address(IRLoweringContext *context, IRFunction *function,
                             ASTNode *expression, IROperand *out_address,
                             Type **out_type) {
@@ -1931,6 +1959,7 @@ static int ir_compute_lvalue_address(IRLoweringContext *context,
       ir_set_error(context, "Dereference lvalue requires pointer operand");
       return 0;
     }
+    long long reach = ir_take_deref_reach(context, operand_type);
 
     IROperand pointer_value = ir_operand_none();
     if (!ir_lower_expression(context, function, unary->operand,
@@ -1956,8 +1985,7 @@ static int ir_compute_lvalue_address(IRLoweringContext *context,
         return 0;
       }
     } else if (!ir_emit_null_check(context, function, expression->location,
-                                   &pointer_value,
-                                   ir_pointee_reach(operand_type))) {
+                                   &pointer_value, reach)) {
       ir_operand_destroy(&pointer_value);
       return 0;
     }
@@ -3145,8 +3173,11 @@ static int ir_lower_member_address_any(IRLoweringContext *context,
     }
     object_type = object_type->base_type;
   } else {
-    if (!ir_lower_lvalue_address(context, function, member->object,
-                                 &object_address, &object_type)) {
+    context->deref_reach = ir_member_deref_reach(context, member);
+    int lowered = ir_lower_lvalue_address(context, function, member->object,
+                                          &object_address, &object_type);
+    context->deref_reach = 0;
+    if (!lowered) {
       return 0;
     }
   }
