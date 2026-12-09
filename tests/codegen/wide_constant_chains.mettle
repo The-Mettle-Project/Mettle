@@ -1,0 +1,223 @@
+// 1 to 10 interleaved chains of x = x * C1 + C2, x ^= x >> 29 with 64-bit C1 and C2, and one
+// chain beside 12 accumulators; with any argument it prints ns per call of 200 steps for each
+import "std/io";
+import "std/time";
+
+@noinline fn chains1(seed: uint64, steps: int64) -> uint64 {
+  var x0: uint64 = seed + 0;
+  for i in 0..steps {
+    x0 = x0 * 6364136223846793005 + 1442695040888963407;
+    x0 = x0 ^ (x0 >> 29);
+  }
+  return x0;
+}
+
+@noinline fn chains2(seed: uint64, steps: int64) -> uint64 {
+  var x0: uint64 = seed + 0;
+  var x1: uint64 = seed + 1;
+  for i in 0..steps {
+    x0 = x0 * 6364136223846793005 + 1442695040888963407;
+    x0 = x0 ^ (x0 >> 29);
+    x1 = x1 * 6364136223846793005 + 1442695040888963407;
+    x1 = x1 ^ (x1 >> 29);
+  }
+  return x0 ^ x1;
+}
+
+@noinline fn chains4(seed: uint64, steps: int64) -> uint64 {
+  var x0: uint64 = seed + 0;
+  var x1: uint64 = seed + 1;
+  var x2: uint64 = seed + 2;
+  var x3: uint64 = seed + 3;
+  for i in 0..steps {
+    x0 = x0 * 6364136223846793005 + 1442695040888963407;
+    x0 = x0 ^ (x0 >> 29);
+    x1 = x1 * 6364136223846793005 + 1442695040888963407;
+    x1 = x1 ^ (x1 >> 29);
+    x2 = x2 * 6364136223846793005 + 1442695040888963407;
+    x2 = x2 ^ (x2 >> 29);
+    x3 = x3 * 6364136223846793005 + 1442695040888963407;
+    x3 = x3 ^ (x3 >> 29);
+  }
+  return x0 ^ x1 ^ x2 ^ x3;
+}
+
+@noinline fn chains6(seed: uint64, steps: int64) -> uint64 {
+  var x0: uint64 = seed + 0;
+  var x1: uint64 = seed + 1;
+  var x2: uint64 = seed + 2;
+  var x3: uint64 = seed + 3;
+  var x4: uint64 = seed + 4;
+  var x5: uint64 = seed + 5;
+  for i in 0..steps {
+    x0 = x0 * 6364136223846793005 + 1442695040888963407;
+    x0 = x0 ^ (x0 >> 29);
+    x1 = x1 * 6364136223846793005 + 1442695040888963407;
+    x1 = x1 ^ (x1 >> 29);
+    x2 = x2 * 6364136223846793005 + 1442695040888963407;
+    x2 = x2 ^ (x2 >> 29);
+    x3 = x3 * 6364136223846793005 + 1442695040888963407;
+    x3 = x3 ^ (x3 >> 29);
+    x4 = x4 * 6364136223846793005 + 1442695040888963407;
+    x4 = x4 ^ (x4 >> 29);
+    x5 = x5 * 6364136223846793005 + 1442695040888963407;
+    x5 = x5 ^ (x5 >> 29);
+  }
+  return x0 ^ x1 ^ x2 ^ x3 ^ x4 ^ x5;
+}
+
+@noinline fn chains8(seed: uint64, steps: int64) -> uint64 {
+  var x0: uint64 = seed + 0;
+  var x1: uint64 = seed + 1;
+  var x2: uint64 = seed + 2;
+  var x3: uint64 = seed + 3;
+  var x4: uint64 = seed + 4;
+  var x5: uint64 = seed + 5;
+  var x6: uint64 = seed + 6;
+  var x7: uint64 = seed + 7;
+  for i in 0..steps {
+    x0 = x0 * 6364136223846793005 + 1442695040888963407;
+    x0 = x0 ^ (x0 >> 29);
+    x1 = x1 * 6364136223846793005 + 1442695040888963407;
+    x1 = x1 ^ (x1 >> 29);
+    x2 = x2 * 6364136223846793005 + 1442695040888963407;
+    x2 = x2 ^ (x2 >> 29);
+    x3 = x3 * 6364136223846793005 + 1442695040888963407;
+    x3 = x3 ^ (x3 >> 29);
+    x4 = x4 * 6364136223846793005 + 1442695040888963407;
+    x4 = x4 ^ (x4 >> 29);
+    x5 = x5 * 6364136223846793005 + 1442695040888963407;
+    x5 = x5 ^ (x5 >> 29);
+    x6 = x6 * 6364136223846793005 + 1442695040888963407;
+    x6 = x6 ^ (x6 >> 29);
+    x7 = x7 * 6364136223846793005 + 1442695040888963407;
+    x7 = x7 ^ (x7 >> 29);
+  }
+  return x0 ^ x1 ^ x2 ^ x3 ^ x4 ^ x5 ^ x6 ^ x7;
+}
+
+@noinline fn chains10(seed: uint64, steps: int64) -> uint64 {
+  var x0: uint64 = seed + 0;
+  var x1: uint64 = seed + 1;
+  var x2: uint64 = seed + 2;
+  var x3: uint64 = seed + 3;
+  var x4: uint64 = seed + 4;
+  var x5: uint64 = seed + 5;
+  var x6: uint64 = seed + 6;
+  var x7: uint64 = seed + 7;
+  var x8: uint64 = seed + 8;
+  var x9: uint64 = seed + 9;
+  for i in 0..steps {
+    x0 = x0 * 6364136223846793005 + 1442695040888963407;
+    x0 = x0 ^ (x0 >> 29);
+    x1 = x1 * 6364136223846793005 + 1442695040888963407;
+    x1 = x1 ^ (x1 >> 29);
+    x2 = x2 * 6364136223846793005 + 1442695040888963407;
+    x2 = x2 ^ (x2 >> 29);
+    x3 = x3 * 6364136223846793005 + 1442695040888963407;
+    x3 = x3 ^ (x3 >> 29);
+    x4 = x4 * 6364136223846793005 + 1442695040888963407;
+    x4 = x4 ^ (x4 >> 29);
+    x5 = x5 * 6364136223846793005 + 1442695040888963407;
+    x5 = x5 ^ (x5 >> 29);
+    x6 = x6 * 6364136223846793005 + 1442695040888963407;
+    x6 = x6 ^ (x6 >> 29);
+    x7 = x7 * 6364136223846793005 + 1442695040888963407;
+    x7 = x7 ^ (x7 >> 29);
+    x8 = x8 * 6364136223846793005 + 1442695040888963407;
+    x8 = x8 ^ (x8 >> 29);
+    x9 = x9 * 6364136223846793005 + 1442695040888963407;
+    x9 = x9 ^ (x9 >> 29);
+  }
+  return x0 ^ x1 ^ x2 ^ x3 ^ x4 ^ x5 ^ x6 ^ x7 ^ x8 ^ x9;
+}
+
+@noinline fn crowded(seed: uint64, steps: int64) -> uint64 {
+  var x: uint64 = seed;
+  var a0: uint64 = seed + 0;
+  var a1: uint64 = seed + 1;
+  var a2: uint64 = seed + 2;
+  var a3: uint64 = seed + 3;
+  var a4: uint64 = seed + 4;
+  var a5: uint64 = seed + 5;
+  var a6: uint64 = seed + 6;
+  var a7: uint64 = seed + 7;
+  var a8: uint64 = seed + 8;
+  var a9: uint64 = seed + 9;
+  var a10: uint64 = seed + 10;
+  var a11: uint64 = seed + 11;
+  for i in 0..steps {
+    x = x * 6364136223846793005 + 1442695040888963407;
+    x = x ^ (x >> 29);
+    a0 = (a0 + x) ^ (a0 >> 1);
+    a1 = (a1 + x) ^ (a1 >> 2);
+    a2 = (a2 + x) ^ (a2 >> 3);
+    a3 = (a3 + x) ^ (a3 >> 4);
+    a4 = (a4 + x) ^ (a4 >> 5);
+    a5 = (a5 + x) ^ (a5 >> 6);
+    a6 = (a6 + x) ^ (a6 >> 7);
+    a7 = (a7 + x) ^ (a7 >> 8);
+    a8 = (a8 + x) ^ (a8 >> 9);
+    a9 = (a9 + x) ^ (a9 >> 10);
+    a10 = (a10 + x) ^ (a10 >> 11);
+    a11 = (a11 + x) ^ (a11 >> 12);
+  }
+  var all: uint64 = x;
+  all = all ^ a0;
+  all = all ^ a1;
+  all = all ^ a2;
+  all = all ^ a3;
+  all = all ^ a4;
+  all = all ^ a5;
+  all = all ^ a6;
+  all = all ^ a7;
+  all = all ^ a8;
+  all = all ^ a9;
+  all = all ^ a10;
+  all = all ^ a11;
+  return all;
+}
+
+fn run(which: int32, seed: uint64, steps: int64) -> uint64 {
+  if (which == 0) { return chains1(seed, steps); }
+  if (which == 1) { return chains2(seed, steps); }
+  if (which == 2) { return chains4(seed, steps); }
+  if (which == 3) { return chains6(seed, steps); }
+  if (which == 4) { return chains8(seed, steps); }
+  if (which == 5) { return chains10(seed, steps); }
+  return crowded(seed, steps);
+}
+
+fn bench(which: int32, name: cstring) {
+  var sink: uint64 = 0;
+  var best: int64 = 1000000000000;
+  for r in 0..7 {
+    var start: int64 = time_mono_ns();
+    for k in 0..20000 {
+      sink = sink ^ run(which, sink + (uint64)k, 200);
+    }
+    var took: int64 = time_mono_ns() - start;
+    if (took < best) { best = took; }
+  }
+  println("{name} {best / 20000} ns {sink & 1}");
+}
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  if (chains1(7, 1000) != 5198310758018947986) { return 1; }
+  if (chains2(7, 1000) != 9702996315177901910) { return 2; }
+  if (chains4(7, 1000) != 9823165547921613425) { return 3; }
+  if (chains6(7, 1000) != 2513646652720904976) { return 4; }
+  if (chains8(7, 1000) != 3519761366026256364) { return 5; }
+  if (chains10(7, 1000) != 10455896017429944773) { return 6; }
+  if (crowded(7, 1000) != 7692981510737879481) { return 7; }
+  if (argc > 1) {
+    bench(0, "chains1");
+    bench(1, "chains2");
+    bench(2, "chains4");
+    bench(3, "chains6");
+    bench(4, "chains8");
+    bench(5, "chains10");
+    bench(6, "crowded");
+  }
+  return 0;
+}

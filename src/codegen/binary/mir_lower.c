@@ -12798,6 +12798,366 @@ static void mir_place_const_pool(MirFunction *fn) {
   free(skip);
 }
 
+static int mir_wide_imm_use(const MirInst *in) {
+  if (in->is_float || in->width != 8 || in->b.kind != MIR_OPK_IMM ||
+      (in->b.imm >= INT32_MIN && in->b.imm <= INT32_MAX)) {
+    return 0;
+  }
+  switch (in->op) {
+  case MIR_ADD:
+  case MIR_SUB:
+  case MIR_OR:
+  case MIR_XOR:
+  case MIR_IMUL:
+  case MIR_CMP:
+  case MIR_SETCC:
+  case MIR_CMPBR:
+    return 1;
+  case MIR_AND:
+  case MIR_TEST:
+    return (unsigned long long)in->b.imm > 0xFFFFFFFFULL;
+  default:
+    return 0;
+  }
+}
+
+typedef struct {
+  size_t head;
+  size_t end;
+  size_t insert;
+  size_t target;
+  size_t uses;
+  size_t first;
+} MirWideLoop;
+
+typedef struct {
+  size_t *low;
+  size_t *high;
+  size_t *reach_low;
+  size_t *reach_high;
+  size_t *leader;
+  size_t *calls;
+  size_t *owner;
+  size_t *open;
+  size_t *at;
+  long long *values;
+  MirVregId *regs;
+  MirInst *out;
+  MirWideLoop *loops;
+} MirWideScratch;
+
+static void mir_wide_scratch_free(MirWideScratch *s) {
+  free(s->low);
+  free(s->high);
+  free(s->reach_low);
+  free(s->reach_high);
+  free(s->leader);
+  free(s->calls);
+  free(s->owner);
+  free(s->open);
+  free(s->at);
+  free(s->values);
+  free(s->regs);
+  free(s->out);
+  free(s->loops);
+}
+
+static int mir_wide_scratch_init(MirWideScratch *s, size_t n, size_t uses) {
+  s->low = (size_t *)malloc(n * sizeof(size_t));
+  s->high = (size_t *)malloc(n * sizeof(size_t));
+  s->reach_low = (size_t *)malloc(n * sizeof(size_t));
+  s->reach_high = (size_t *)malloc(n * sizeof(size_t));
+  s->leader = (size_t *)malloc(n * sizeof(size_t));
+  s->calls = (size_t *)malloc((n + 1) * sizeof(size_t));
+  s->owner = (size_t *)malloc(n * sizeof(size_t));
+  s->open = (size_t *)malloc(n * sizeof(size_t));
+  s->at = (size_t *)malloc(uses * sizeof(size_t));
+  s->values = (long long *)malloc(uses * sizeof(long long));
+  s->regs = (MirVregId *)malloc(uses * sizeof(MirVregId));
+  s->out = (MirInst *)malloc((n + uses) * sizeof(MirInst));
+  s->loops = (MirWideLoop *)malloc(n * sizeof(MirWideLoop));
+  return s->low && s->high && s->reach_low && s->reach_high && s->leader && s->calls && s->owner && s->open && s->at && s->values &&
+         s->regs && s->out && s->loops;
+}
+
+static void mir_wide_note(const MirFunction *fn, size_t *low, size_t *high, const char *sym,
+                          size_t from_low, size_t from_high) {
+  size_t t = mir_label_index(fn, sym);
+  if (t == (size_t)-1) {
+    return;
+  }
+  if (low[t] == (size_t)-1 || from_low < low[t]) {
+    low[t] = from_low;
+  }
+  if (high[t] == (size_t)-1 || from_high > high[t]) {
+    high[t] = from_high;
+  }
+}
+
+static void mir_wide_note_targets(const MirFunction *fn, size_t i, size_t *low, size_t *high,
+                                  size_t from_low, size_t from_high) {
+  const MirInst *in = &fn->insns[i];
+  if (mir_op_has(in->op, MIR_OPF_LABEL_BRANCH) && in->dst.kind == MIR_OPK_LABEL &&
+      in->dst.sym) {
+    mir_wide_note(fn, low, high, in->dst.sym, from_low, from_high);
+  }
+  if (in->op == MIR_JMP_TABLE && in->aux) {
+    const MirJumpTable *table = (const MirJumpTable *)in->aux;
+    for (size_t k = 0; k < table->count; k++) {
+      if (table->labels[k]) {
+        mir_wide_note(fn, low, high, table->labels[k], from_low, from_high);
+      }
+    }
+  }
+}
+
+static int mir_wide_jumped_block(const MirFunction *fn, const MirWideScratch *s, size_t i) {
+  size_t a = s->leader[i];
+  if (a == (size_t)-1 || a == 0 || s->low[a] == (size_t)-1 || s->calls[i + 1] != s->calls[a]) {
+    return 0;
+  }
+  MirOpcode before = fn->insns[a - 1].op;
+  return before == MIR_JMP || before == MIR_RET || before == MIR_TRAP;
+}
+
+static void mir_wide_scan_branches(const MirFunction *fn, MirWideScratch *s) {
+  size_t n = fn->insn_count;
+  size_t leader = (size_t)-1;
+  s->calls[0] = 0;
+  for (size_t i = 0; i < n; i++) {
+    s->low[i] = (size_t)-1;
+    s->high[i] = (size_t)-1;
+    s->reach_low[i] = (size_t)-1;
+    s->reach_high[i] = (size_t)-1;
+    s->owner[i] = (size_t)-1;
+  }
+  for (size_t i = 0; i < n; i++) {
+    const MirInst *in = &fn->insns[i];
+    s->calls[i + 1] = s->calls[i] + (mir_op_has(in->op, MIR_OPF_CALL_BARRIER) ? 1u : 0u);
+    leader = in->op == MIR_LABEL ? i : leader;
+    s->leader[i] = leader;
+    mir_wide_note_targets(fn, i, s->low, s->high, i, i);
+  }
+  for (size_t i = 0; i < n; i++) {
+    if (mir_wide_jumped_block(fn, s, i)) {
+      size_t a = s->leader[i];
+      mir_wide_note_targets(fn, i, s->reach_low, s->reach_high, s->low[a], s->high[a]);
+    } else {
+      mir_wide_note_targets(fn, i, s->reach_low, s->reach_high, i, i);
+    }
+  }
+}
+
+static int mir_wide_single_entry(const MirWideScratch *s, size_t lo, size_t hi) {
+  for (size_t k = lo + 1; k <= hi; k++) {
+    if (s->reach_low[k] != (size_t)-1 && (s->reach_low[k] < lo || s->reach_high[k] > hi)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static size_t mir_wide_find_loops(const MirFunction *fn, MirWideScratch *s) {
+  size_t count = 0;
+  size_t depth = 0;
+  for (size_t h = 0; h < fn->insn_count; h++) {
+    if (s->reach_high[h] == (size_t)-1 || s->reach_high[h] <= h || s->reach_low[h] < h) {
+      continue;
+    }
+    MirWideLoop *loop = &s->loops[count];
+    loop->head = h;
+    loop->end = s->reach_high[h];
+    loop->insert = mir_preheader_insert_index(fn, h);
+    loop->target = (size_t)-1;
+    loop->uses = 0;
+    while (depth > 0 && s->loops[s->open[depth - 1]].end < h) {
+      depth--;
+    }
+    size_t parent = (size_t)-1;
+    if (depth > 0 && s->loops[s->open[depth - 1]].end >= loop->end) {
+      parent = s->open[depth - 1];
+    }
+    if (mir_insert_point_is_reached(fn, loop->insert) &&
+        s->calls[loop->end + 1] == s->calls[loop->insert] &&
+        mir_wide_single_entry(s, loop->insert, loop->end)) {
+      loop->target = count;
+      if (parent != (size_t)-1 && s->loops[parent].target != (size_t)-1) {
+        loop->target = s->loops[parent].target;
+      }
+    }
+    for (size_t k = loop->head; k <= loop->end; k++) {
+      s->owner[k] = count;
+    }
+    s->open[depth++] = count;
+    count++;
+  }
+  return count;
+}
+
+static size_t mir_wide_use_target(const MirFunction *fn, const MirWideScratch *s, size_t i) {
+  if (s->owner[i] == (size_t)-1 || !mir_wide_imm_use(&fn->insns[i])) {
+    return (size_t)-1;
+  }
+  return s->loops[s->owner[i]].target;
+}
+
+static void mir_wide_group_uses(const MirFunction *fn, MirWideScratch *s, size_t loops) {
+  for (size_t i = 0; i < fn->insn_count; i++) {
+    size_t t = mir_wide_use_target(fn, s, i);
+    if (t != (size_t)-1) {
+      s->loops[t].uses++;
+    }
+  }
+  size_t offset = 0;
+  for (size_t l = 0; l < loops; l++) {
+    s->loops[l].first = offset;
+    offset += s->loops[l].uses;
+    s->loops[l].uses = 0;
+  }
+  for (size_t i = 0; i < fn->insn_count; i++) {
+    size_t t = mir_wide_use_target(fn, s, i);
+    if (t != (size_t)-1) {
+      s->at[s->loops[t].first + s->loops[t].uses++] = i;
+    }
+  }
+}
+
+static int mir_wide_compare(const void *left, const void *right) {
+  long long a = *(const long long *)left;
+  long long b = *(const long long *)right;
+  return a < b ? -1 : a > b;
+}
+
+static size_t mir_wide_unique(long long *values, size_t count) {
+  qsort(values, count, sizeof(long long), mir_wide_compare);
+  size_t kept = 0;
+  for (size_t k = 0; k < count; k++) {
+    if (kept == 0 || values[kept - 1] != values[k]) {
+      values[kept++] = values[k];
+    }
+  }
+  return kept;
+}
+
+static long long mir_wide_negate(long long value) {
+  return (long long)(0ULL - (unsigned long long)value);
+}
+
+static size_t mir_wide_find(const long long *values, size_t count, long long value) {
+  const long long *hit =
+      (const long long *)bsearch(&value, values, count, sizeof(long long), mir_wide_compare);
+  return hit ? (size_t)(hit - values) : (size_t)-1;
+}
+
+static size_t mir_wide_loop_values(const MirFunction *fn, const size_t *at, size_t uses,
+                                   long long *values) {
+  size_t count = 0;
+  for (size_t k = 0; k < uses; k++) {
+    if (fn->insns[at[k]].op != MIR_SUB) {
+      values[count++] = fn->insns[at[k]].b.imm;
+    }
+  }
+  size_t plain = mir_wide_unique(values, count);
+  count = plain;
+  for (size_t k = 0; k < uses; k++) {
+    long long value = fn->insns[at[k]].b.imm;
+    if (fn->insns[at[k]].op == MIR_SUB &&
+        mir_wide_find(values, plain, mir_wide_negate(value)) == (size_t)-1) {
+      values[count++] = value;
+    }
+  }
+  return mir_wide_unique(values, count);
+}
+
+static void mir_wide_rewrite(MirInst *in, const long long *values, const MirVregId *regs,
+                             size_t count) {
+  size_t k = mir_wide_find(values, count, in->b.imm);
+  if (k == (size_t)-1 && in->op == MIR_SUB) {
+    k = mir_wide_find(values, count, mir_wide_negate(in->b.imm));
+    in->op = MIR_ADD;
+  }
+  in->b = mir_op_vreg(regs[k]);
+}
+
+static size_t mir_wide_plan(MirFunction *fn, MirWideScratch *s, size_t loops, size_t *before) {
+  size_t loads = 0;
+  for (size_t l = 0; l < loops; l++) {
+    const MirWideLoop *loop = &s->loops[l];
+    if (loop->uses == 0) {
+      continue;
+    }
+    long long *values = &s->values[loads];
+    MirVregId *regs = &s->regs[loads];
+    size_t count = mir_wide_loop_values(fn, &s->at[loop->first], loop->uses, values);
+    for (size_t k = 0; k < count; k++) {
+      regs[k] = mir_new_vreg(fn, MIR_RC_GP, 8);
+      if (regs[k] == MIR_VREG_NONE) {
+        return (size_t)-1;
+      }
+      before[loads + k] = loop->insert;
+    }
+    for (size_t k = 0; k < loop->uses; k++) {
+      mir_wide_rewrite(&fn->insns[s->at[loop->first + k]], values, regs, count);
+    }
+    loads += count;
+  }
+  return loads;
+}
+
+static void mir_wide_place_loads(MirFunction *fn, MirWideScratch *s, const size_t *before,
+                                 size_t loads) {
+  size_t w = 0;
+  size_t k = 0;
+  for (size_t i = 0; i < fn->insn_count; i++) {
+    for (; k < loads && before[k] == i; k++) {
+      MirInst *load = &s->out[w++];
+      memset(load, 0, sizeof(*load));
+      load->op = MIR_MOV;
+      load->dst = mir_op_vreg(s->regs[k]);
+      load->a = mir_op_imm(s->values[k]);
+      load->b = mir_op_none();
+      load->width = 8;
+      load->ir_index = -1;
+    }
+    s->out[w++] = fn->insns[i];
+  }
+  free(fn->insns);
+  fn->insns = s->out;
+  fn->insn_count = w;
+  fn->insn_capacity = w;
+  s->out = NULL;
+}
+
+static void mir_hoist_wide_immediates(MirFunction *fn) {
+  if (!fn || fn->insn_count == 0) {
+    return;
+  }
+  size_t uses = 0;
+  for (size_t i = 0; i < fn->insn_count; i++) {
+    uses += (size_t)mir_wide_imm_use(&fn->insns[i]);
+  }
+  if (uses == 0) {
+    return;
+  }
+  MirWideScratch s;
+  size_t *before = (size_t *)malloc(uses * sizeof(size_t));
+  if (!mir_wide_scratch_init(&s, fn->insn_count, uses) || !before) {
+    mir_wide_scratch_free(&s);
+    free(before);
+    return;
+  }
+  mir_wide_scan_branches(fn, &s);
+  size_t loops = mir_wide_find_loops(fn, &s);
+  mir_wide_group_uses(fn, &s, loops);
+  size_t loads = mir_wide_plan(fn, &s, loops, before);
+  if (loads != (size_t)-1 && loads > 0) {
+    mir_wide_place_loads(fn, &s, before, loads);
+    memo_generation++;
+  }
+  mir_wide_scratch_free(&s);
+  free(before);
+}
+
 static void mir_thread_branch_over_jump(MirFunction *fn) {
   if (!fn || fn->insn_count < 3) {
     return;
@@ -13972,6 +14332,7 @@ static const MirPass MIR_PASSES[] = {
     {"mir_place_const_pool", 0, mir_place_const_pool},
     {"mir_sink_cold_exits", 1, mir_sink_cold_exits},
     {"mir_guard_counter_wrap", 1, mir_guard_counter_wrap},
+    {"mir_hoist_wide_immediates", 1, mir_hoist_wide_immediates},
 };
 
 static int mir_run_passes(MirFunction *fn) {
