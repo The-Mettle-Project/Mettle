@@ -698,7 +698,7 @@ def find_open_issue():
 
 
 def ensure_label():
-    run_gh(["label", "create", ISSUE_LABEL, "--color", "B60205",
+    run_gh(["label", "create", ISSUE_LABEL, "--force", "--color", "B60205",
             "--description", "Raised by the cyclomatic complexity gate"], True)
 
 
