@@ -145,13 +145,14 @@ named, and does not see the predicate itself.
 
 ## Effects
 
-A global written from two places is checked against the effects each writer
-needs, and so is the object a global names: `g_jobs[i] = v` writes `g_jobs`,
-and `g_buf[i] = v` writes the block `g_buf` points at, which the ledger calls
-`*g_buf`. What is still not answered is the aliasing question itself. Two
-different globals pointing at one allocation are two objects here, a pointer
-passed in as a parameter is not traced back to whatever global it came from,
-and an allocation reached only through a local is not named at all.
+Writes are matched to objects by a whole-program points-to pass that does not
+tell one field of a struct from another. A pointer into one field of a shared
+struct and a pointer into another field of it count as writes to one object,
+so the ledger lists them as `may share` and nothing is refused. A write
+through a pointer that came back from an external function, or that was loaded
+from memory an external function could write, is not attributed to any
+object. A helper reached only through a function pointer has its writes
+listed as `may share` against every object its parameter can reach.
 
 The check needs both writers to need an effect something `provides`. One
 writer with no placed requirement means the program has not said where that

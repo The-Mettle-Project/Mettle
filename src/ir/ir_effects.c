@@ -1,5 +1,6 @@
 #include "ir_effects.h"
 #include "ir_explain_ledger.h"
+#include "ir_points_to.h"
 #include "../common.h"
 #include "codegen/target.h"
 #include <stdio.h>
@@ -40,6 +41,7 @@ typedef struct {
   const char *name;
   size_t *writers;
   size_t *sites;
+  unsigned char *may;
   size_t writer_count;
   size_t writer_capacity;
 } EGlobal;
@@ -61,11 +63,21 @@ typedef struct {
   EGlobal *globals;
   size_t global_count;
   size_t global_capacity;
+  size_t *global_slots;
+  size_t global_slot_capacity;
   char **owned;
   size_t owned_count;
   size_t owned_capacity;
   Word *group_mask;
   Word *block_mask;
+  IRPointsTo *pt;
+  unsigned char *relevant;
+  size_t *param_write_fn;
+  size_t *param_write_index;
+  size_t *param_write_site;
+  size_t param_write_count;
+  size_t param_write_capacity;
+  int writes_placed;
 } Ctx;
 
 struct IREffectResults {
@@ -479,11 +491,60 @@ int ir_instruction_writes_symbol(const IRInstruction *instruction);
 const char *ir_function_local_declared_type(const IRFunction *function,
                                             const char *name);
 
-static const char *intern_object(Ctx *ctx, const char *name) {
-  for (size_t i = 0; i < ctx->global_count; i++) {
-    if (strcmp(ctx->globals[i].name, name) == 0) {
-      return ctx->globals[i].name;
+static size_t object_hash(const char *name) {
+  size_t hash = 1469598103934665603ull;
+  for (const unsigned char *c = (const unsigned char *)name; *c; c++) {
+    hash = (hash ^ *c) * 1099511628211ull;
+  }
+  return hash;
+}
+
+static long find_object(const Ctx *ctx, const char *name, size_t *slot_out) {
+  size_t mask = ctx->global_slot_capacity - 1;
+  if (!ctx->global_slot_capacity) {
+    return -1;
+  }
+  for (size_t i = object_hash(name) & mask;; i = (i + 1) & mask) {
+    size_t slot = ctx->global_slots[i];
+    if (!slot) {
+      if (slot_out) {
+        *slot_out = i;
+      }
+      return -1;
     }
+    if (strcmp(ctx->globals[slot - 1].name, name) == 0) {
+      return (long)(slot - 1);
+    }
+  }
+}
+
+static int index_object(Ctx *ctx, size_t entry) {
+  size_t slot = 0;
+  if (ctx->global_count * 2 > ctx->global_slot_capacity) {
+    size_t capacity =
+        ctx->global_slot_capacity ? ctx->global_slot_capacity * 2 : 64;
+    size_t *slots = calloc(capacity, sizeof(size_t));
+    if (!slots) {
+      return 0;
+    }
+    free(ctx->global_slots);
+    ctx->global_slots = slots;
+    ctx->global_slot_capacity = capacity;
+    for (size_t g = 0; g < ctx->global_count; g++) {
+      find_object(ctx, ctx->globals[g].name, &slot);
+      ctx->global_slots[slot] = g + 1;
+    }
+    return 1;
+  }
+  find_object(ctx, ctx->globals[entry].name, &slot);
+  ctx->global_slots[slot] = entry + 1;
+  return 1;
+}
+
+static const char *intern_object(Ctx *ctx, const char *name) {
+  long found = find_object(ctx, name, NULL);
+  if (found >= 0) {
+    return ctx->globals[found].name;
   }
   if (name[0] != '*') {
     return name;
@@ -511,15 +572,12 @@ static const char *intern_object(Ctx *ctx, const char *name) {
 }
 
 static int note_global_writer(Ctx *ctx, const char *name, size_t writer,
-                              size_t site) {
+                              size_t site, int may) {
   EGlobal *entry = NULL;
-  for (size_t i = 0; i < ctx->global_count; i++) {
-    if (strcmp(ctx->globals[i].name, name) == 0) {
-      entry = &ctx->globals[i];
-      break;
-    }
-  }
-  if (!entry) {
+  long found = find_object(ctx, name, NULL);
+  if (found >= 0) {
+    entry = &ctx->globals[found];
+  } else {
     if (ctx->global_count == ctx->global_capacity) {
       size_t grown = ctx->global_capacity ? ctx->global_capacity * 2 : 16;
       EGlobal *table = realloc(ctx->globals, grown * sizeof(EGlobal));
@@ -532,9 +590,16 @@ static int note_global_writer(Ctx *ctx, const char *name, size_t writer,
     entry = &ctx->globals[ctx->global_count++];
     memset(entry, 0, sizeof(*entry));
     entry->name = name;
+    if (!index_object(ctx, ctx->global_count - 1)) {
+      return 0;
+    }
   }
   for (size_t i = 0; i < entry->writer_count; i++) {
     if (entry->writers[i] == writer) {
+      if (entry->may[i] && !may) {
+        entry->may[i] = 0;
+        entry->sites[i] = site;
+      }
       return 1;
     }
   }
@@ -542,6 +607,7 @@ static int note_global_writer(Ctx *ctx, const char *name, size_t writer,
     size_t grown = entry->writer_capacity ? entry->writer_capacity * 2 : 4;
     size_t *writers = realloc(entry->writers, grown * sizeof(size_t));
     size_t *sites = NULL;
+    unsigned char *mays = NULL;
     if (!writers) {
       return 0;
     }
@@ -551,9 +617,15 @@ static int note_global_writer(Ctx *ctx, const char *name, size_t writer,
       return 0;
     }
     entry->sites = sites;
+    mays = realloc(entry->may, grown * sizeof(unsigned char));
+    if (!mays) {
+      return 0;
+    }
+    entry->may = mays;
     entry->writer_capacity = grown;
   }
   entry->sites[entry->writer_count] = site;
+  entry->may[entry->writer_count] = may ? 1 : 0;
   entry->writers[entry->writer_count++] = writer;
   return 1;
 }
@@ -599,6 +671,34 @@ static const char *store_base_global(const IRProgram *program,
   return NULL;
 }
 
+static int note_param_write(Ctx *ctx, size_t fn, size_t param, size_t site) {
+  if (ctx->param_write_count == ctx->param_write_capacity) {
+    size_t grown = ctx->param_write_capacity ? ctx->param_write_capacity * 2
+                                             : 16;
+    size_t *fns = realloc(ctx->param_write_fn, grown * sizeof(size_t));
+    if (!fns) {
+      return 0;
+    }
+    ctx->param_write_fn = fns;
+    size_t *indexes = realloc(ctx->param_write_index, grown * sizeof(size_t));
+    if (!indexes) {
+      return 0;
+    }
+    ctx->param_write_index = indexes;
+    size_t *sites = realloc(ctx->param_write_site, grown * sizeof(size_t));
+    if (!sites) {
+      return 0;
+    }
+    ctx->param_write_site = sites;
+    ctx->param_write_capacity = grown;
+  }
+  ctx->param_write_fn[ctx->param_write_count] = fn;
+  ctx->param_write_index[ctx->param_write_count] = param;
+  ctx->param_write_site[ctx->param_write_count] = site;
+  ctx->param_write_count++;
+  return 1;
+}
+
 static const char *store_object_name(Ctx *ctx, const IRFunction *fn, size_t at,
                                      char *storage, size_t capacity) {
   const char *base = store_base_global(ctx->program, fn, at);
@@ -616,6 +716,7 @@ static const char *store_object_name(Ctx *ctx, const IRFunction *fn, size_t at,
 
 static int scan_globals(Ctx *ctx, size_t index) {
   const IRFunction *fn = ctx->fns[index].fn;
+  IRPointsTo *pt = ctx->relevant && ctx->relevant[index] ? ctx->pt : NULL;
   if (fn->is_rule || fn->rewrite_role) {
     return 1;
   }
@@ -625,9 +726,37 @@ static int scan_globals(Ctx *ctx, size_t index) {
       char storage[128];
       const char *object = store_object_name(ctx, fn, i, storage,
                                              sizeof(storage));
-      if (object && !note_global_writer(ctx, intern_object(ctx, object), index,
-                                        i)) {
-        return 0;
+      const int *targets = NULL;
+      int exact = 0;
+      size_t count =
+          pt ? ir_points_to_store_targets(pt, index, i, &targets, &exact) : 0;
+      if (pt && !(object && object[0] != '*') && exact) {
+        object = ir_points_to_object_name(pt, targets[0]);
+      }
+      if (object) {
+        if (!note_global_writer(ctx, intern_object(ctx, object), index, i,
+                                0)) {
+          return 0;
+        }
+        continue;
+      }
+      long param = pt ? ir_points_to_operand_param(pt, index, &insn->dest) : -1;
+      if (param >= 0) {
+        if (!note_param_write(ctx, index, (size_t)param, i)) {
+          return 0;
+        }
+        continue;
+      }
+      for (size_t t = 0; t < count; t++) {
+        if (ir_points_to_object_is_unknown(pt, targets[t])) {
+          continue;
+        }
+        if (!note_global_writer(
+                ctx,
+                intern_object(ctx, ir_points_to_object_name(pt, targets[t])),
+                index, i, 1)) {
+          return 0;
+        }
       }
       continue;
     }
@@ -637,7 +766,7 @@ static int scan_globals(Ctx *ctx, size_t index) {
     if (!symbol_is_global(fn, insn->dest.name)) {
       continue;
     }
-    if (!note_global_writer(ctx, insn->dest.name, index, i)) {
+    if (!note_global_writer(ctx, insn->dest.name, index, i, 0)) {
       return 0;
     }
   }
@@ -1282,6 +1411,344 @@ static size_t first_placed_bit(Ctx *ctx, const Word *needs,
   return ctx->bit_count;
 }
 
+
+typedef struct {
+  size_t fn;
+  size_t param;
+  size_t writer;
+  size_t writer_site;
+  size_t site;
+} ParamWalk;
+
+typedef struct {
+  ParamWalk *items;
+  size_t count;
+  size_t capacity;
+  size_t next;
+  size_t *slots;
+  size_t slot_capacity;
+} WalkQueue;
+
+typedef struct {
+  size_t *start;
+  size_t *caller;
+  size_t *site;
+} CallIndex;
+
+static int fn_placed(Ctx *ctx, size_t f, const Word *placed) {
+  return first_placed_bit(ctx, ctx->fns[f].needs, placed) != ctx->bit_count;
+}
+
+static size_t walk_hash(size_t fn, size_t param, size_t writer) {
+  size_t hash = fn * 0x9E3779B97F4A7C15ull;
+  hash ^= (param + 1) * 0xC2B2AE3D27D4EB4Full;
+  hash ^= (writer + 1) * 0x165667B19E3779F9ull;
+  return hash ^ (hash >> 29);
+}
+
+static int walk_seen(const WalkQueue *queue, size_t fn, size_t param,
+                     size_t writer, size_t *slot_out) {
+  size_t mask = queue->slot_capacity - 1;
+  for (size_t i = walk_hash(fn, param, writer) & mask;; i = (i + 1) & mask) {
+    size_t slot = queue->slots[i];
+    if (!slot) {
+      *slot_out = i;
+      return 0;
+    }
+    const ParamWalk *item = &queue->items[slot - 1];
+    if (item->fn == fn && item->param == param && item->writer == writer) {
+      return 1;
+    }
+  }
+}
+
+static int walk_push(WalkQueue *queue, ParamWalk item) {
+  size_t slot = 0;
+  if ((queue->count + 1) * 2 > queue->slot_capacity) {
+    size_t capacity = queue->slot_capacity ? queue->slot_capacity * 2 : 64;
+    size_t *slots = calloc(capacity, sizeof(size_t));
+    if (!slots) {
+      return 0;
+    }
+    free(queue->slots);
+    queue->slots = slots;
+    queue->slot_capacity = capacity;
+    for (size_t i = 0; i < queue->count; i++) {
+      walk_seen(queue, queue->items[i].fn, queue->items[i].param,
+                queue->items[i].writer, &slot);
+      queue->slots[slot] = i + 1;
+    }
+  }
+  if (walk_seen(queue, item.fn, item.param, item.writer, &slot)) {
+    return 1;
+  }
+  if (queue->count == queue->capacity) {
+    size_t capacity = queue->capacity ? queue->capacity * 2 : 32;
+    ParamWalk *items = realloc(queue->items, capacity * sizeof(ParamWalk));
+    if (!items) {
+      return 0;
+    }
+    queue->items = items;
+    queue->capacity = capacity;
+  }
+  queue->items[queue->count++] = item;
+  queue->slots[slot] = queue->count;
+  return 1;
+}
+
+static int note_targets(Ctx *ctx, size_t count, const int *objects, int exact,
+                        size_t writer, size_t site) {
+  int ok = 1;
+  for (size_t t = 0; ok && t < count; t++) {
+    if (!ir_points_to_object_is_unknown(ctx->pt, objects[t])) {
+      ok = note_global_writer(
+          ctx,
+          intern_object(ctx, ir_points_to_object_name(ctx->pt, objects[t])),
+          writer, site, !exact);
+    }
+  }
+  return ok;
+}
+
+static int build_call_index(Ctx *ctx, CallIndex *index) {
+  size_t n = ctx->fn_count;
+  size_t total = 0;
+  size_t *fill = calloc(n ? n : 1, sizeof(size_t));
+  index->start = calloc(n + 1, sizeof(size_t));
+  if (!fill || !index->start) {
+    free(fill);
+    return 0;
+  }
+  for (size_t y = 0; y < n; y++) {
+    const IRFunction *fn = ctx->fns[y].fn;
+    for (size_t s = 0; fn && s < fn->instruction_count; s++) {
+      const IRInstruction *in = &fn->instructions[s];
+      EFn *callee = in->op == IR_OP_CALL ? find_fn(ctx, in->text) : NULL;
+      if (callee) {
+        index->start[(size_t)(callee - ctx->fns) + 1]++;
+        total++;
+      }
+    }
+  }
+  for (size_t f = 0; f < n; f++) {
+    index->start[f + 1] += index->start[f];
+  }
+  index->caller = calloc(total ? total : 1, sizeof(size_t));
+  index->site = calloc(total ? total : 1, sizeof(size_t));
+  if (!index->caller || !index->site) {
+    free(fill);
+    return 0;
+  }
+  for (size_t y = 0; y < n; y++) {
+    const IRFunction *fn = ctx->fns[y].fn;
+    for (size_t s = 0; fn && s < fn->instruction_count; s++) {
+      const IRInstruction *in = &fn->instructions[s];
+      EFn *callee = in->op == IR_OP_CALL ? find_fn(ctx, in->text) : NULL;
+      if (callee) {
+        size_t x = (size_t)(callee - ctx->fns);
+        size_t at = index->start[x] + fill[x]++;
+        index->caller[at] = y;
+        index->site[at] = s;
+      }
+    }
+  }
+  free(fill);
+  return 1;
+}
+
+static int resolve_param_writes(Ctx *ctx, const Word *placed) {
+  CallIndex index = {0};
+  WalkQueue queue = {0};
+  int ok = 1;
+  if (!ctx->pt || ctx->param_write_count == 0) {
+    return 1;
+  }
+  ok = build_call_index(ctx, &index);
+  for (size_t w = 0; ok && w < ctx->param_write_count; w++) {
+    size_t f = ctx->param_write_fn[w];
+    int f_placed = fn_placed(ctx, f, placed);
+    ParamWalk item = {f, ctx->param_write_index[w], f_placed ? f : NO_SITE,
+                      ctx->param_write_site[w], ctx->param_write_site[w]};
+    ok = walk_push(&queue, item);
+  }
+  while (ok && queue.next < queue.count) {
+    ParamWalk item = queue.items[queue.next++];
+    const IRFunction *fn = ctx->fns[item.fn].fn;
+    for (size_t e = index.start[item.fn]; ok && e < index.start[item.fn + 1];
+         e++) {
+      size_t y = index.caller[e];
+      size_t s = index.site[e];
+      const IRInstruction *call = &ctx->fns[y].fn->instructions[s];
+      if (item.param >= call->argument_count) {
+        continue;
+      }
+      const IROperand *argument = &call->arguments[item.param];
+      long passed = ir_points_to_operand_param(ctx->pt, y, argument);
+      if (passed >= 0) {
+        int inherited = item.writer != NO_SITE;
+        ParamWalk next = {y, (size_t)passed,
+                          inherited ? item.writer
+                          : fn_placed(ctx, y, placed) ? y
+                                                      : NO_SITE,
+                          inherited ? item.writer_site : s, s};
+        ok = walk_push(&queue, next);
+        continue;
+      }
+      const int *objects = NULL;
+      int exact = 0;
+      size_t count =
+          ir_points_to_operand_targets(ctx->pt, y, argument, &objects, &exact);
+      ok = note_targets(ctx, count, objects, exact,
+                        item.writer != NO_SITE ? item.writer : y,
+                        item.writer != NO_SITE ? item.writer_site : s);
+    }
+    if (ok && ir_points_to_function_is_open(ctx->pt, item.fn) && fn &&
+        item.param < fn->parameter_count) {
+      IROperand self = {0};
+      const int *objects = NULL;
+      int exact = 0;
+      self.kind = IR_OPERAND_SYMBOL;
+      self.name = fn->parameter_names[item.param];
+      size_t count = ir_points_to_operand_targets(ctx->pt, item.fn, &self,
+                                                  &objects, &exact);
+      ok = note_targets(ctx, count, objects, 0,
+                        item.writer != NO_SITE ? item.writer : item.fn,
+                        item.writer != NO_SITE ? item.writer_site : item.site);
+    }
+  }
+  free(index.start);
+  free(index.caller);
+  free(index.site);
+  free(queue.items);
+  free(queue.slots);
+  return ok;
+}
+
+static int place_unplaced_writers(Ctx *ctx, const Word *placed) {
+  size_t n = ctx->fn_count;
+  size_t *start = NULL;
+  size_t *from = NULL;
+  size_t *at = NULL;
+  size_t *seen = NULL;
+  size_t *queue = NULL;
+  size_t *lift_start = NULL;
+  size_t *lift_count = NULL;
+  size_t *lift_fn = NULL;
+  size_t *lift_site = NULL;
+  size_t lifted = 0;
+  size_t lift_capacity = 0;
+  size_t edges = 0;
+  size_t generation = 0;
+  int ok = 1;
+  if (ctx->writes_placed) {
+    return 1;
+  }
+  ctx->writes_placed = 1;
+  if (!resolve_param_writes(ctx, placed)) {
+    return 0;
+  }
+  start = calloc(n + 1, sizeof(size_t));
+  seen = calloc(n ? n : 1, sizeof(size_t));
+  queue = calloc(n ? n : 1, sizeof(size_t));
+  lift_start = calloc(n ? n : 1, sizeof(size_t));
+  lift_count = calloc(n ? n : 1, sizeof(size_t));
+  ok = start && seen && queue && lift_start && lift_count;
+  for (size_t f = 0; ok && f < n; f++) {
+    lift_start[f] = NO_SITE;
+  }
+  for (size_t c = 0; ok && c < n; c++) {
+    for (size_t k = 0; k < ctx->fns[c].callee_count; k++) {
+      start[ctx->fns[c].callees[k] + 1]++;
+      edges++;
+    }
+  }
+  for (size_t f = 0; ok && f < n; f++) {
+    start[f + 1] += start[f];
+  }
+  from = ok ? calloc(edges ? edges : 1, sizeof(size_t)) : NULL;
+  at = ok ? calloc(edges ? edges : 1, sizeof(size_t)) : NULL;
+  ok = ok && from && at;
+  if (ok) {
+    size_t *fill = calloc(n ? n : 1, sizeof(size_t));
+    ok = fill != NULL;
+    for (size_t c = 0; ok && c < n; c++) {
+      for (size_t k = 0; k < ctx->fns[c].callee_count; k++) {
+        size_t callee = ctx->fns[c].callees[k];
+        size_t slot = start[callee] + fill[callee]++;
+        from[slot] = c;
+        at[slot] = ctx->fns[c].callee_sites[k];
+      }
+    }
+    free(fill);
+  }
+  for (size_t g = 0; ok && g < ctx->global_count; g++) {
+    size_t original = ctx->globals[g].writer_count;
+    for (size_t a = 0; ok && a < original; a++) {
+      size_t writer = ctx->globals[g].writers[a];
+      int may = ctx->globals[g].may[a];
+      if (fn_placed(ctx, writer, placed)) {
+        continue;
+      }
+      if (lift_start[writer] == NO_SITE) {
+        size_t head = 0;
+        size_t tail = 0;
+        generation++;
+        lift_start[writer] = lifted;
+        seen[writer] = generation;
+        queue[tail++] = writer;
+        while (ok && head < tail) {
+          size_t x = queue[head++];
+          for (size_t e = start[x]; ok && e < start[x + 1]; e++) {
+            size_t caller = from[e];
+            if (seen[caller] == generation) {
+              continue;
+            }
+            seen[caller] = generation;
+            if (!fn_placed(ctx, caller, placed)) {
+              queue[tail++] = caller;
+              continue;
+            }
+            if (lifted == lift_capacity) {
+              size_t capacity = lift_capacity ? lift_capacity * 2 : 64;
+              size_t *fns = realloc(lift_fn, capacity * sizeof(size_t));
+              size_t *sites = fns ? realloc(lift_site, capacity * sizeof(size_t))
+                                  : NULL;
+              if (fns) {
+                lift_fn = fns;
+              }
+              if (!sites) {
+                ok = 0;
+                break;
+              }
+              lift_site = sites;
+              lift_capacity = capacity;
+            }
+            lift_fn[lifted] = caller;
+            lift_site[lifted] = at[e];
+            lifted++;
+          }
+        }
+        lift_count[writer] = lifted - lift_start[writer];
+      }
+      for (size_t l = 0; ok && l < lift_count[writer]; l++) {
+        ok = note_global_writer(ctx, ctx->globals[g].name,
+                                lift_fn[lift_start[writer] + l],
+                                lift_site[lift_start[writer] + l], may);
+      }
+    }
+  }
+  free(start);
+  free(from);
+  free(at);
+  free(seen);
+  free(queue);
+  free(lift_start);
+  free(lift_count);
+  free(lift_fn);
+  free(lift_site);
+  return ok;
+}
+
 static int check_races(Ctx *ctx) {
   Word *placed = words_new(ctx);
   if (!placed) {
@@ -1296,19 +1763,23 @@ static int check_races(Ctx *ctx) {
     free(placed);
     return 1;
   }
+  if (!place_unplaced_writers(ctx, placed)) {
+    free(placed);
+    return 0;
+  }
   for (size_t g = 0; g < ctx->global_count; g++) {
     EGlobal *entry = &ctx->globals[g];
     for (size_t a = 0; a + 1 < entry->writer_count; a++) {
       EFn *left = &ctx->fns[entry->writers[a]];
       size_t left_bit = first_placed_bit(ctx, left->needs, placed);
-      if (left_bit == ctx->bit_count) {
+      if (left_bit == ctx->bit_count || entry->may[a]) {
         continue;
       }
       for (size_t b = a + 1; b < entry->writer_count; b++) {
         EFn *right = &ctx->fns[entry->writers[b]];
         size_t right_bit = first_placed_bit(ctx, right->needs, placed);
         char message[768];
-        if (right_bit == ctx->bit_count ||
+        if (right_bit == ctx->bit_count || entry->may[b] ||
             words_meet(left->needs, right->needs, ctx->words)) {
           continue;
         }
@@ -1638,10 +2109,18 @@ static void ctx_free(Ctx *ctx) {
   for (size_t i = 0; i < ctx->global_count; i++) {
     free(ctx->globals[i].writers);
     free(ctx->globals[i].sites);
+    free(ctx->globals[i].may);
   }
   for (size_t i = 0; i < ctx->owned_count; i++) {
     free(ctx->owned[i]);
   }
+  ir_points_to_free(ctx->pt);
+  ctx->pt = NULL;
+  free(ctx->param_write_fn);
+  free(ctx->param_write_index);
+  free(ctx->param_write_site);
+  free(ctx->global_slots);
+  free(ctx->relevant);
   free(ctx->owned);
   free(ctx->globals);
   free(ctx->fns);
@@ -1795,6 +2274,9 @@ static void report_effects(Ctx *ctx, FILE *out) {
         placed[w] |= ctx->fns[i].provides[w];
       }
     }
+    if (placed && words_any(placed, ctx->words)) {
+      place_unplaced_writers(ctx, placed);
+    }
     for (size_t g = 0; placed && g < ctx->global_count; g++) {
       EGlobal *entry = &ctx->globals[g];
       char writers[512];
@@ -1831,10 +2313,23 @@ static void report_effects(Ctx *ctx, FILE *out) {
           covered = words_meet(left->needs, right->needs, ctx->words);
         }
       }
+      int maybe = 0;
+      for (size_t a = 0; a < entry->writer_count; a++) {
+        maybe |= entry->may[a] &&
+                 first_placed_bit(ctx, ctx->fns[entry->writers[a]].needs,
+                                  placed) != ctx->bit_count;
+      }
       ordered += covered ? 1 : 0;
-      fprintf(out, "shared %s: %s, %s\n", display_name(entry->name), writers,
-              covered ? "ordered by an effect both require"
-                      : "nothing orders the writes");
+      if (maybe) {
+        fprintf(out, "may share %s: %s, %s\n", display_name(entry->name),
+                writers,
+                covered ? "ordered by an effect both require"
+                        : "not proven one object, so nothing is claimed");
+      } else {
+        fprintf(out, "shared %s: %s, %s\n", display_name(entry->name), writers,
+                covered ? "ordered by an effect both require"
+                        : "nothing orders the writes");
+      }
     }
     fprintf(out, "shared globals: %zu written from more than one place, %zu "
                  "ordered\n",
@@ -1953,19 +2448,78 @@ static int effects_build(Ctx *ctx, const IREffectInput *input,
   return 1;
 }
 
+static int prepare_points_to(Ctx *ctx, const IREffectInput *input) {
+  size_t n = ctx->fn_count;
+  Word *placed = words_new(ctx);
+  Word *common = words_new(ctx);
+  size_t *queue = NULL;
+  size_t tail = 0;
+  int any = 0;
+  int stores = 0;
+  int ok = placed && common;
+  for (size_t f = 0; ok && f < n; f++) {
+    for (size_t w = 0; w < ctx->words; w++) {
+      placed[w] |= ctx->fns[f].provides[w];
+    }
+  }
+  if (ok && words_any(placed, ctx->words)) {
+    ctx->relevant = calloc(n ? n : 1, 1);
+    queue = calloc(n ? n : 1, sizeof(size_t));
+    ok = ctx->relevant && queue;
+  }
+  for (size_t f = 0; ok && queue && f < n; f++) {
+    if (!ctx->fns[f].fn || !fn_placed(ctx, f, placed)) {
+      continue;
+    }
+    for (size_t w = 0; w < ctx->words; w++) {
+      common[w] = any ? common[w] & ctx->fns[f].needs[w]
+                      : ctx->fns[f].needs[w];
+    }
+    any = 1;
+    ctx->relevant[f] = 1;
+    queue[tail++] = f;
+  }
+  for (size_t head = 0; ok && queue && head < tail; head++) {
+    const EFn *efn = &ctx->fns[queue[head]];
+    for (size_t k = 0; k < efn->callee_count; k++) {
+      if (!ctx->relevant[efn->callees[k]]) {
+        ctx->relevant[efn->callees[k]] = 1;
+        queue[tail++] = efn->callees[k];
+      }
+    }
+    for (size_t i = 0; !stores && efn->fn && i < efn->fn->instruction_count;
+         i++) {
+      stores = efn->fn->instructions[i].op == IR_OP_STORE;
+    }
+  }
+  if (ok && stores &&
+      (input->report || (any && !words_any(common, ctx->words)))) {
+    ctx->pt = ir_points_to_build(ctx->program);
+  }
+  free(placed);
+  free(common);
+  free(queue);
+  return ok;
+}
+
 static int effects_analyze(Ctx *ctx, const IREffectInput *input,
                           IREffectResults **out_results) {
   int ok = 1;
 
   for (size_t i = 0; i < ctx->fn_count && ok; i++) {
-    if (!ctx->fns[i].fn) {
-      continue;
+    if (ctx->fns[i].fn) {
+      ok = scan_function(ctx, i);
     }
-    ok = scan_function(ctx, i) && scan_globals(ctx, i);
   }
   if (ok) {
     propagate(ctx);
     ok = !ctx->failed;
+  }
+  ok = ok && prepare_points_to(ctx, input);
+  for (size_t i = 0; i < ctx->fn_count && ok; i++) {
+    if (ctx->fns[i].fn) {
+      ok = scan_globals(ctx, i);
+    }
   }
   if (ok && !getenv("METTLE_TRUST_EFFECTS")) {
     ok = check_forbids(ctx) && check_roots(ctx) && check_obligations(ctx) &&

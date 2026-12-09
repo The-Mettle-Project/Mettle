@@ -1,0 +1,40 @@
+import "std/io";
+import "std/thread";
+
+effect Sim;
+effect Render;
+
+var g_world: int32[8];
+
+fn fill(p: int32*, v: int32) {
+  p[0] = v;
+}
+
+fn tick() requires Sim {
+  fill(&g_world[0], 1);
+}
+
+fn draw() requires Render {
+  g_world[1] = 2;
+}
+
+fn sim_main(arg: cstring) -> uint32 provides Sim {
+  tick();
+  return 0;
+}
+
+fn render_main(arg: cstring) -> uint32 provides Render {
+  draw();
+  return 0;
+}
+
+fn main() -> int32 {
+  var a: int64 = CreateThread(0, 0, &sim_main, 0, 0, 0);
+  var b: int64 = CreateThread(0, 0, &render_main, 0, 0, 0);
+  thread_join_infinite(a);
+  thread_join_infinite(b);
+  thread_close(a);
+  thread_close(b);
+  println("world {g_world[0]} {g_world[1]}");
+  return 0;
+}

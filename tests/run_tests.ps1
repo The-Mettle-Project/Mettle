@@ -7408,6 +7408,22 @@ try {
   $run = & $exe 2>&1 | Out-String
   if ($run -notmatch "buf 1 7") { throw "the locked heap program did not run: $run" }
 
+  $out = & $CompilerPath --build "tests/test_race_alias.mettle" -o (Join-Path $tmpDir "race_alias.exe") 2>&1 | Out-String
+  if ($LASTEXITCODE -eq 0) { throw "one allocation written through two globals built" }
+  $flat = $out -replace ("[" + [char]13 + [char]10 + "]"), ""
+  if ($flat -notmatch "error\[F0006\]: 'the block main allocates at line 30' is written by") { throw "the refusal does not name the allocation both globals hold: $out" }
+
+  $out = & $CompilerPath --build "tests/test_race_param.mettle" -o (Join-Path $tmpDir "race_param.exe") 2>&1 | Out-String
+  if ($LASTEXITCODE -eq 0) { throw "a write through a parameter that lands on a global another thread writes built" }
+  $flat = $out -replace ("[" + [char]13 + [char]10 + "]"), ""
+  if ($flat -notmatch "error\[F0006\]: 'g_world' is written by 'tick'") { throw "the write through the parameter was not traced to the caller's global: $out" }
+
+  $exe = Join-Path $tmpDir "race_param_split.exe"
+  $out = & $CompilerPath --build "tests/test_race_param_split.mettle" -o $exe 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "a helper written through on behalf of two different globals was refused: $out" }
+  $run = & $exe 2>&1 | Out-String
+  if ($run -notmatch "x 1 y 2 z 9") { throw "the split parameter program did not run: $run" }
+
   Write-CaseResult -Name "two_threads_writing_one_global" -Passed $true
 }
 catch {

@@ -1,0 +1,41 @@
+import "std/io";
+import "std/mem";
+import "std/thread";
+
+effect Sim;
+effect Render;
+
+var g_a: int32* = 0;
+var g_b: int32* = 0;
+
+fn tick() requires Sim {
+  g_a[0] = 3;
+}
+
+fn draw() requires Render {
+  g_b[1] = 4;
+}
+
+fn sim_main(arg: cstring) -> uint32 provides Sim {
+  tick();
+  return 0;
+}
+
+fn render_main(arg: cstring) -> uint32 provides Render {
+  draw();
+  return 0;
+}
+
+fn main() -> int32 {
+  g_a = (int32*)malloc(64);
+  g_b = g_a;
+  var a: int64 = CreateThread(0, 0, &sim_main, 0, 0, 0);
+  var b: int64 = CreateThread(0, 0, &render_main, 0, 0, 0);
+  thread_join_infinite(a);
+  thread_join_infinite(b);
+  thread_close(a);
+  thread_close(b);
+  println("buf {g_a[0]} {g_b[1]}");
+  free(g_a);
+  return 0;
+}

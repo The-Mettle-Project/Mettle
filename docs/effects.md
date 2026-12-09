@@ -204,10 +204,29 @@ provided, and by 'tick', which runs where 'Sim' is provided, and nothing
 either one needs orders the two writes
 ```
 
-That is not an answer to the aliasing question, and it does not need to be:
-the address came out of a global, so which object it names is a fact rather
-than a guess. Two different globals pointing at one allocation are still two
-objects here.
+An address that does not come straight out of a global is traced by a
+whole-program points-to pass. Two globals holding one allocation name the same
+block, so a write through `g_a` and a write through `g_b` land on one object:
+
+```text
+error[F0006]: 'the block main allocates at line 30' is written by 'draw',
+which runs where 'Render' is provided, and by 'tick', which runs where 'Sim'
+is provided, and nothing either one needs orders the two writes
+```
+
+A helper that writes through its parameter writes whatever each caller passed
+in. `fill(&g_world[0], 1)` called from `tick` counts as `tick` writing
+`g_world`, through any chain of helpers that hand the pointer along. A helper
+called with `g_x` from one thread and with `g_y` from another makes two
+separate writes, and nothing is refused.
+
+An error needs one proven object. A pointer that can reach two objects, a
+parameter the helper reassigns, and memory an external function could have
+written show up in the ledger as `may share` lines and are never refused.
+Memory the compiler cannot name at all, such as a block an external function
+returned, is left out. The pass runs only when two placed functions need
+disjoint effects and one of them, or a function it calls, stores through a
+pointer, so a program with one thread pays nothing for it.
 
 The claim is only ever made about effects a function somewhere `provides`. A
 program that declares none is not saying where its code runs, and this says
