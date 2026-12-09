@@ -6,6 +6,7 @@ long long mir_encode_last_spills = 0;
 #include "codegen/binary/mir_relax.h"
 #include "ir/ir_optimize.h"
 #include "codegen/binary/simd_internal.h"
+#include "codegen/binary/x86_disasm.h"
 #include "codegen/code_generator_internal.h"
 #include "common.h"
 
@@ -3727,6 +3728,30 @@ static int mir_encode_string_op(MirEncodeState *st, const MirInst *in) {
   return ok;
 }
 
+static int mir_kernel_undeclared_xmm(const MirIrKernel *kern,
+                                     const unsigned char *code, size_t size) {
+  const BinaryAbi *abi = code_generator_binary_active_abi();
+  unsigned watched = (abi ? abi->xmm_callee_saved : 0u) & ~kern->xmm_clobbers;
+  X86DisasmInsn insn;
+  for (size_t at = 0; watched && at < size;) {
+    int length = x86_disasm_one(code + at, size - at, (long long)at, &insn);
+    if (length <= 0) {
+      return -1;
+    }
+    for (const char *p = strstr(insn.text, "mm"); p; p = strstr(p + 2, "mm")) {
+      if (p > insn.text && (p[-1] == 'x' || p[-1] == 'y') && p[2] >= '0' &&
+          p[2] <= '9') {
+        int reg = atoi(p + 2);
+        if (reg < 16 && (watched & (1u << (unsigned)reg))) {
+          return reg;
+        }
+      }
+    }
+    at += (size_t)length;
+  }
+  return -1;
+}
+
 static int mir_encode_kernel(MirEncodeState *st, const MirInst *in) {
   MirFunction *fn = st->fn;
   BinaryFunctionContext *ctx = fn->context;
@@ -3804,10 +3829,22 @@ static int mir_encode_kernel(MirEncodeState *st, const MirInst *in) {
             frame_disp(fn, -sv->spill_offset);
       }
       ctx->marshaled_operand_count = (size_t)ka->operand_count;
+      size_t kernel_start = ctx->code.size;
       int kok = kern->emit(fn->generator, ctx, ka->ir);
       ctx->marshaled_operand_count = 0;
       if (!kok) {
         ok = enc_err(fn, "failed to emit inline kernel");
+        break;
+      }
+      int undeclared = mir_kernel_undeclared_xmm(
+          kern, ctx->code.data + kernel_start, ctx->code.size - kernel_start);
+      if (undeclared >= 0) {
+        char message[160];
+        snprintf(message, sizeof(message),
+                 "inline kernel %s uses xmm%d without declaring it, so the "
+                 "prologue would not save it",
+                 kern->name, undeclared);
+        ok = enc_err(fn, message);
         break;
       }
       fn->used_inline_vector = 1;
