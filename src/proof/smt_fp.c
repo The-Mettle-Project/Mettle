@@ -1,4 +1,7 @@
 #include "smt.h"
+#include "smt_stamp.h"
+
+SMT_SOURCE_STAMP(fp);
 
 typedef struct {
   SmtCtx *ctx;

@@ -1,6 +1,9 @@
 #include "smt_internal.h"
+#include "smt_stamp.h"
 #include <stdlib.h>
 #include <string.h>
+
+SMT_SOURCE_STAMP(interval);
 
 typedef __int128 Wide;
 
@@ -689,6 +692,9 @@ static void assert_term(Ranges *r, SmtTerm t, int pol, unsigned depth) {
     int open = -1;
     for (unsigned i = 0; i < n->nargs; i++) {
       int v = truth(r, smt_arg(ctx, t, i), depth);
+      if (v == pol) {
+        return;
+      }
       if (v < 0) {
         if (open >= 0) {
           return;

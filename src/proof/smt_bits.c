@@ -1,6 +1,9 @@
 #include "smt_internal.h"
 #include "../common.h"
+#include "smt_stamp.h"
 #include <string.h>
+
+SMT_SOURCE_STAMP(bits);
 
 double smt_now_seconds(void) { return mettle_now_ms() / 1000.0; }
 

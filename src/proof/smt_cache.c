@@ -1,10 +1,11 @@
 #include "smt_internal.h"
+#include "smt_stamp.h"
 #include "runtime/owned.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define CACHE_FORMAT 1u
+#define CACHE_FORMAT 2u
 
 typedef struct {
   uint64_t a;
@@ -56,6 +57,18 @@ static void hash_text(Hasher *h, const char *text) {
   hash_word(h, n);
 }
 
+static void hash_solver_build(Hasher *h) {
+  static const char *const stamps[] = {
+      smt_stamp_term,      smt_stamp_bits,     smt_stamp_blast,
+      smt_stamp_sat,       smt_stamp_drup,     smt_stamp_solver,
+      smt_stamp_normalize, smt_stamp_interval, smt_stamp_layout,
+      smt_stamp_fp};
+  for (size_t i = 0; i < sizeof(stamps) / sizeof(stamps[0]); i++) {
+    hash_text(h, stamps[i]);
+  }
+  hash_text(h, __DATE__ " " __TIME__);
+}
+
 static void hash_sort(Hasher *h, const SmtCtx *ctx, SmtSort sort) {
   const SmtSortInfo *s = &ctx->sorts[sort];
   hash_word(h, ((uint64_t)s->kind << 32) | s->width);
@@ -103,6 +116,7 @@ int smt_cache_key(SmtCtx *ctx, SmtTerm root, SmtCacheKey *key) {
   uint32_t next = 0;
   Hasher h = {0xCBF29CE484222325ULL ^ CACHE_FORMAT,
               0x2545F4914F6CDD1DULL + SMT_K_COUNT, 0};
+  hash_solver_build(&h);
   stack[depth++] = root;
   while (depth) {
     SmtTerm t = stack[depth - 1u];
@@ -241,7 +255,6 @@ static void cache_load(ProofCache *c) {
 void smt_cache_undecided_key(const SmtCacheKey *key, uint64_t conflicts,
                               uint64_t propagations, SmtCacheKey *out) {
   Hasher h = {key->a, key->b, 0};
-  hash_text(&h, __DATE__ " " __TIME__);
   hash_word(&h, conflicts);
   hash_word(&h, propagations);
   out->a = h.a;

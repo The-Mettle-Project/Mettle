@@ -1,7 +1,10 @@
 #include "smt_sat.h"
+#include "smt_stamp.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+SMT_SOURCE_STAMP(sat);
 
 #define CREF_NONE 0xffffffffu
 #define WATCH_BINARY 0x80000000u
@@ -312,8 +315,11 @@ static uint32_t clause_alloc(SatSolver *s, const SatLit *lits, uint32_t n,
       cap += cap / 2u;
     }
     if (need > ARENA_LIMIT) {
-      fprintf(stderr, "smt: the SAT clause store passed 4 GB\n");
+      fprintf(stderr, "smt: the SAT clause store passed 8 GB\n");
       abort();
+    }
+    if (cap > ARENA_LIMIT) {
+      cap = ARENA_LIMIT;
     }
     s->arena = sat_grow(s->arena, cap * sizeof(uint32_t));
     s->arena_cap = cap;
@@ -1649,6 +1655,7 @@ int sat_solve(SatSolver *s, uint64_t conflict_limit) {
   }
   uint64_t start_conflicts = s->stats.conflicts;
   uint64_t start_propagations = s->stats.propagations;
+  s->propagations_spent = 0;
   if (!s->watched) {
     attach_all(s);
   }

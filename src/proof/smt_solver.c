@@ -1,7 +1,10 @@
 #include "smt_blast.h"
+#include "smt_stamp.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+SMT_SOURCE_STAMP(solver);
 
 typedef struct {
   SmtTerm array;
@@ -13,6 +16,7 @@ typedef struct {
   SmtFunc func;
   uint32_t args;
   SmtTerm value;
+  uint32_t next;
 } AppEntry;
 
 #define READ_EXPANSION_LIMIT 400000u
@@ -24,7 +28,7 @@ typedef struct {
   SmtMap memo;
   SmtLayout *layout;
   SmtPairMap read_memo;
-  SmtPairMap unary_apps;
+  SmtPairMap app_index;
   uint32_t expansions;
   ReadEntry *reads;
   uint32_t read_count;
@@ -158,21 +162,19 @@ static SmtTerm lower_apply(Lower *l, SmtTerm t) {
     lower_fail(l, "array-valued functions are not supported");
     return ctx->bool_false;
   }
+  uint64_t h = 0x9E3779B97F4A7C15ULL;
   for (unsigned i = 0; i < na; i++) {
     args[i] = lower(l, smt_arg(ctx, t, i));
+    h = (h ^ args[i]) * 0xBF58476D1CE4E5B9ULL;
+    h ^= h >> 31;
   }
-  if (na == 1u) {
-    SmtTerm known = smt_pair_get(&l->unary_apps, func, args[0]);
-    if (known) {
-      return known;
-    }
-  } else {
-    for (uint32_t i = 0; i < l->app_count; i++) {
-      AppEntry *e = &l->apps[i];
-      if (e->func == func &&
-          memcmp(&l->app_args[e->args], args, na * sizeof(SmtTerm)) == 0) {
-        return e->value;
-      }
+  uint32_t bucket = (uint32_t)(h ^ (h >> 32)) | 1u;
+  uint32_t head = smt_pair_get(&l->app_index, func, bucket);
+  for (uint32_t i = head; i; i = l->apps[i - 1u].next) {
+    AppEntry *e = &l->apps[i - 1u];
+    if (e->func == func &&
+        memcmp(&l->app_args[e->args], args, na * sizeof(SmtTerm)) == 0) {
+      return e->value;
     }
   }
   if (l->app_count == l->app_cap) {
@@ -191,9 +193,8 @@ static SmtTerm lower_apply(Lower *l, SmtTerm t) {
   memcpy(&l->app_args[l->app_arg_count], args, na * sizeof(SmtTerm));
   l->app_arg_count += na;
   e->value = smt_fresh(ctx, smt_func_name(ctx, func), sort);
-  if (na == 1u) {
-    smt_pair_put(&l->unary_apps, func, args[0], e->value);
-  }
+  e->next = head;
+  smt_pair_put(&l->app_index, func, bucket, l->app_count);
   return e->value;
 }
 
@@ -333,14 +334,28 @@ typedef struct {
   uint32_t cap;
 } Substitutions;
 
-static void collect_conjuncts(SmtCtx *ctx, SmtTerm t, SmtTerm *out,
-                              uint32_t *n, uint32_t cap) {
+typedef struct {
+  SmtTerm *items;
+  uint32_t count;
+  uint32_t cap;
+} ConjList;
+
+static void conj_push(ConjList *c, SmtTerm t) {
+  if (c->count == c->cap) {
+    c->cap = c->cap ? c->cap * 2u : 256u;
+    c->items = realloc(c->items, c->cap * sizeof(SmtTerm));
+  }
+  c->items[c->count++] = t;
+}
+
+static void collect_conjuncts(SmtCtx *ctx, SmtTerm t, ConjList *out) {
   size_t room = 64;
   size_t depth = 0;
   uint32_t stamp = smt_mark_begin(ctx);
   SmtTerm *stack = malloc(room * sizeof(SmtTerm));
+  out->count = 0;
   stack[depth++] = t;
-  while (depth && *n < cap) {
+  while (depth) {
     t = stack[--depth];
     if (smt_mark_test_set(ctx, t, stamp)) {
       continue;
@@ -360,7 +375,7 @@ static void collect_conjuncts(SmtCtx *ctx, SmtTerm t, SmtTerm *out,
       stack[depth++] = right;
       stack[depth++] = left;
     } else {
-      out[(*n)++] = t;
+      conj_push(out, t);
     }
   }
   free(stack);
@@ -389,30 +404,34 @@ static int bound_pair(SmtCtx *ctx, SmtTerm c, int *is_signed, SmtTerm *lo,
 }
 
 static SmtTerm derive_equalities(SmtCtx *ctx, SmtTerm formula,
-                                 const SmtTerm *conj, uint32_t n) {
-  for (uint32_t i = 0; i < n; i++) {
+                                 const ConjList *conj) {
+  SmtPairMap seen[2];
+  SmtMap present;
+  memset(seen, 0, sizeof(seen));
+  smt_map_init(&present);
+  for (uint32_t i = 0; i < conj->count; i++) {
+    smt_map_put(&present, conj->items[i], 1u);
+  }
+  SmtTerm out = formula;
+  for (uint32_t i = 0; i < conj->count; i++) {
     int si;
     SmtTerm lo, hi;
-    if (!bound_pair(ctx, conj[i], &si, &lo, &hi)) {
+    if (!bound_pair(ctx, conj->items[i], &si, &lo, &hi)) {
       continue;
     }
-    for (uint32_t j = i + 1; j < n; j++) {
-      int sj;
-      SmtTerm lo2, hi2;
-      if (bound_pair(ctx, conj[j], &sj, &lo2, &hi2) && si == sj &&
-          lo2 == hi && hi2 == lo) {
-        SmtTerm eq = smt_eq(ctx, lo, hi);
-        int present = 0;
-        for (uint32_t k = 0; k < n && !present; k++) {
-          present = conj[k] == eq;
-        }
-        if (!present) {
-          return smt_and(ctx, formula, eq);
-        }
+    if (smt_pair_get(&seen[si], hi, lo)) {
+      SmtTerm eq = smt_eq(ctx, hi, lo);
+      if (!smt_map_get(&present, eq)) {
+        smt_map_put(&present, eq, 1u);
+        out = smt_and(ctx, out, eq);
       }
     }
+    smt_pair_put(&seen[si], lo, hi, 1u);
   }
-  return formula;
+  smt_pair_free(&seen[0]);
+  smt_pair_free(&seen[1]);
+  smt_map_free(&present);
+  return out;
 }
 
 typedef struct {
@@ -468,20 +487,26 @@ static int batch_take(SmtCtx *ctx, Batch *b, SmtTerm var, SmtTerm value) {
 
 static SmtTerm eliminate_equalities(SmtCtx *ctx, SmtTerm formula,
                                     Substitutions *subs) {
-  SmtTerm conj[4096];
+  ConjList list = {NULL, 0, 0};
+  SmtTerm *vars = NULL, *values = NULL;
+  uint32_t room = 0;
   Batch batch;
   batch.cap = 256u;
   batch.stack = malloc(batch.cap * sizeof(SmtTerm));
   for (int round = 0; round < 64; round++) {
-    uint32_t n = 0;
-    collect_conjuncts(ctx, formula, conj, &n, 4096);
-    SmtTerm derived = derive_equalities(ctx, formula, conj, n);
+    collect_conjuncts(ctx, formula, &list);
+    SmtTerm derived = derive_equalities(ctx, formula, &list);
     if (derived != formula) {
       formula = derived;
-      n = 0;
-      collect_conjuncts(ctx, formula, conj, &n, 4096);
+      collect_conjuncts(ctx, formula, &list);
     }
-    SmtTerm vars[4096], values[4096];
+    const SmtTerm *conj = list.items;
+    uint32_t n = list.count;
+    if (room < n) {
+      room = n;
+      vars = realloc(vars, room * sizeof(SmtTerm));
+      values = realloc(values, room * sizeof(SmtTerm));
+    }
     uint32_t m = 0;
     smt_map_init(&batch.chosen);
     smt_map_init(&batch.state);
@@ -543,6 +568,9 @@ static SmtTerm eliminate_equalities(SmtCtx *ctx, SmtTerm formula,
     formula = smt_subst(ctx, formula, m, vars, values);
   }
   free(batch.stack);
+  free(list.items);
+  free(vars);
+  free(values);
   return formula;
 }
 
@@ -751,9 +779,10 @@ static SmtTerm replace_terms(SmtCtx *ctx, SmtTerm root, const SmtMap *facts) {
 }
 
 static SmtTerm propagate_facts(SmtCtx *ctx, SmtTerm formula) {
-  SmtTerm conj[4096];
-  uint32_t n = 0;
-  collect_conjuncts(ctx, formula, conj, &n, 4096);
+  ConjList list = {NULL, 0, 0};
+  collect_conjuncts(ctx, formula, &list);
+  SmtTerm *conj = list.items;
+  uint32_t n = list.count;
   SmtMap facts;
   smt_map_init(&facts);
   uint32_t kept = 0;
@@ -769,6 +798,7 @@ static SmtTerm propagate_facts(SmtCtx *ctx, SmtTerm formula) {
   }
   if (!kept) {
     smt_map_free(&facts);
+    free(list.items);
     return formula;
   }
   SmtTerm out = replace_terms(ctx, formula, &facts);
@@ -776,6 +806,7 @@ static SmtTerm propagate_facts(SmtCtx *ctx, SmtTerm formula) {
   for (uint32_t i = 0; i < kept; i++) {
     out = smt_and(ctx, out, conj[i]);
   }
+  free(list.items);
   return out;
 }
 
@@ -931,28 +962,56 @@ static uint64_t entry_width(const Lower *l, uint32_t entry) {
   return w;
 }
 
+typedef struct {
+  uint64_t owner;
+  uint32_t entry;
+} OwnedEntry;
+
+static int owned_entry_order(const void *x, const void *y) {
+  const OwnedEntry *a = x, *b = y;
+  if (a->owner != b->owner) {
+    return a->owner < b->owner ? -1 : 1;
+  }
+  return a->entry < b->entry ? -1 : a->entry > b->entry;
+}
+
 static SmtTerm eager_congruences(const Lower *l, uint64_t budget) {
   SmtCtx *ctx = l->ctx;
   uint32_t n = l->read_count + l->app_count;
+  OwnedEntry *sorted = malloc((n ? n : 1u) * sizeof(OwnedEntry));
+  uint32_t *at = malloc((n ? n : 1u) * sizeof(uint32_t));
+  for (uint32_t a = 0; a < n; a++) {
+    sorted[a].owner = entry_owner(l, a);
+    sorted[a].entry = a;
+  }
+  qsort(sorted, n, sizeof(OwnedEntry), owned_entry_order);
+  for (uint32_t k = 0; k < n; k++) {
+    at[sorted[k].entry] = k;
+  }
   uint64_t cost = 0;
   for (uint32_t a = 0; a < n && cost <= budget; a++) {
-    for (uint32_t b = a + 1u; b < n && cost <= budget; b++) {
-      if (!entries_apart(l, a, b)) {
+    for (uint32_t k = at[a] + 1u;
+         k < n && sorted[k].owner == sorted[at[a]].owner && cost <= budget;
+         k++) {
+      if (!entries_apart(l, a, sorted[k].entry)) {
         cost += 2u * entry_width(l, a);
       }
     }
   }
-  if (cost > budget) {
-    return 0;
-  }
-  SmtTerm out = ctx->bool_true;
-  for (uint32_t a = 0; a < n; a++) {
-    for (uint32_t b = a + 1u; b < n; b++) {
-      if (!entries_apart(l, a, b)) {
-        out = smt_and(ctx, out, congruence_lemma(l, a, b));
+  SmtTerm out = 0;
+  if (cost <= budget) {
+    out = ctx->bool_true;
+    for (uint32_t a = 0; a < n; a++) {
+      for (uint32_t k = at[a] + 1u;
+           k < n && sorted[k].owner == sorted[at[a]].owner; k++) {
+        if (!entries_apart(l, a, sorted[k].entry)) {
+          out = smt_and(ctx, out, congruence_lemma(l, a, sorted[k].entry));
+        }
       }
     }
   }
+  free(sorted);
+  free(at);
   return out;
 }
 
@@ -1058,7 +1117,7 @@ SmtResult smt_solver_check(SmtSolver *s) {
   smt_map_free(&l.memo);
   smt_layout_free(l.layout);
   smt_pair_free(&l.read_memo);
-  smt_pair_free(&l.unary_apps);
+  smt_pair_free(&l.app_index);
   free(l.reads);
   free(l.apps);
   free(l.app_args);
@@ -1204,6 +1263,13 @@ struct SmtSession {
   Blaster blaster;
 };
 
+static void session_start(SmtSession *x) {
+  x->sat = sat_new();
+  sat_set_preprocess(x->sat, 0);
+  sat_set_scope_until(x->sat, INPUT_DECISION_CONFLICTS);
+  blast_init(&x->blaster, x->solver->ctx, x->sat);
+}
+
 SmtSession *smt_session_new(SmtCtx *ctx, uint64_t conflict_limit) {
   SmtSession *x = calloc(1, sizeof(SmtSession));
   if (!x) {
@@ -1211,10 +1277,14 @@ SmtSession *smt_session_new(SmtCtx *ctx, uint64_t conflict_limit) {
   }
   x->solver = smt_solver_new(ctx);
   smt_solver_set_conflict_limit(x->solver, conflict_limit);
-  x->sat = sat_new();
-  sat_set_preprocess(x->sat, 0);
-  blast_init(&x->blaster, ctx, x->sat);
+  session_start(x);
   return x;
+}
+
+static void session_restart(SmtSession *x) {
+  blast_free(&x->blaster);
+  sat_free(x->sat);
+  session_start(x);
 }
 
 void smt_session_free(SmtSession *x) {
@@ -1286,8 +1356,7 @@ SmtResult smt_session_prove(SmtSession *x, SmtTerm formula) {
   SmtSolver *s = x->solver;
   SmtCtx *ctx = s->ctx;
   s->has_model = 0;
-  if (smt_ctx_error(ctx, NULL) || x->blaster.failed ||
-      sat_is_unsat(x->sat)) {
+  if (smt_ctx_error(ctx, NULL)) {
     return SMT_UNKNOWN;
   }
   SmtTerm goal = smt_not(ctx, formula);
@@ -1296,6 +1365,15 @@ SmtResult smt_session_prove(SmtSession *x, SmtTerm formula) {
   }
   Substitutions subs = {NULL, NULL, 0, 0};
   SmtTerm whole = simplify_rounds(s, goal, &subs);
+  if (circuit_too_large(s, whole)) {
+    free(subs.vars);
+    free(subs.values);
+    return SMT_UNKNOWN;
+  }
+  if (x->blaster.failed || sat_is_unsat(x->sat) ||
+      (g_propagation_cap && x->blaster.gate_count > g_propagation_cap / 4u)) {
+    session_restart(x);
+  }
   blast_term(&x->blaster, whole);
   if (x->blaster.failed) {
     free(subs.vars);

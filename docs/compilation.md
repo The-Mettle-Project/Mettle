@@ -144,7 +144,8 @@ query per function and stage, the execution check when the query is out of
 reach, and the stage rerun pass by pass when either finds a difference.
 Proofs are kept in `proofs.bin` in the Mettle cache directory
 (`METTLE_PROOF_CACHE` names another file, `0` keeps none), so an unchanged
-function costs nothing on the next build. It implies `-O`. A build runs
+function costs nothing on the next build by the same compiler. A compiler
+built from changed solver sources starts its proofs afresh. It implies `-O`. A build runs
 neither check unless asked.
 
 `--ml-opt` runs a learned optimizer after the classical passes. Every rewrite

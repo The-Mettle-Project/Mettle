@@ -1,6 +1,9 @@
 #include "smt_internal.h"
+#include "smt_stamp.h"
 #include <stdlib.h>
 #include <string.h>
+
+SMT_SOURCE_STAMP(layout);
 
 enum { FACT_NONE, FACT_SPAN, FACT_APART, FACT_NONZERO };
 

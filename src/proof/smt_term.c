@@ -1,8 +1,11 @@
 #include "smt_internal.h"
+#include "smt_stamp.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+SMT_SOURCE_STAMP(term);
 
 static void *smt_grow(void *ptr, size_t elem, uint32_t *cap, size_t need) {
   if (need <= *cap) {
@@ -97,7 +100,11 @@ static uint32_t smt_intern(SmtCtx *ctx, const char *name) {
 
 static SmtSort smt_sort_find(SmtCtx *ctx, uint32_t kind, uint32_t width,
                              uint32_t a, uint32_t b) {
-  for (uint32_t i = 1; i < ctx->sort_count; i++) {
+  int bv = kind == SMT_SORT_BV && width <= SMT_MAX_WIDTH;
+  if (bv && ctx->bv_sorts[width]) {
+    return ctx->bv_sorts[width];
+  }
+  for (uint32_t i = 1; i < ctx->sort_count && !bv; i++) {
     const SmtSortInfo *s = &ctx->sorts[i];
     if (s->kind == kind && s->width == width && s->a == a && s->b == b) {
       return i;
@@ -110,6 +117,9 @@ static SmtSort smt_sort_find(SmtCtx *ctx, uint32_t kind, uint32_t width,
   s->width = width;
   s->a = a;
   s->b = b;
+  if (bv) {
+    ctx->bv_sorts[width] = ctx->sort_count;
+  }
   return ctx->sort_count++;
 }
 
@@ -319,6 +329,7 @@ void smt_ctx_free(SmtCtx *ctx) {
   free(ctx->consts);
   free(ctx->funcs);
   free(ctx->func_domains);
+  free(ctx->func_by_name);
   free(ctx->mark);
   free(ctx->var_classes);
   free(ctx);
@@ -466,9 +477,16 @@ int smt_term_const_words(const SmtCtx *ctx, SmtTerm t, uint64_t *words) {
 SmtFunc smt_func(SmtCtx *ctx, const char *name, unsigned nargs,
                  const SmtSort *domain, SmtSort range) {
   uint32_t name_id = smt_intern(ctx, name);
-  for (uint32_t i = 1; i < ctx->func_count; i++) {
+  if (ctx->func_by_name_cap <= name_id) {
+    uint32_t old = ctx->func_by_name_cap;
+    ctx->func_by_name = smt_grow(ctx->func_by_name, sizeof(uint32_t),
+                                 &ctx->func_by_name_cap, name_id + 1u);
+    memset(ctx->func_by_name + old, 0,
+           (ctx->func_by_name_cap - old) * sizeof(uint32_t));
+  }
+  for (uint32_t i = ctx->func_by_name[name_id]; i; i = ctx->funcs[i].next) {
     SmtFuncInfo *f = &ctx->funcs[i];
-    if (f->name == name_id && f->arity == nargs && f->range == range &&
+    if (f->arity == nargs && f->range == range &&
         memcmp(&ctx->func_domains[f->domain], domain,
                nargs * sizeof(uint32_t)) == 0) {
       return i;
@@ -484,6 +502,8 @@ SmtFunc smt_func(SmtCtx *ctx, const char *name, unsigned nargs,
   f->arity = nargs;
   f->range = range;
   f->domain = ctx->func_domain_count;
+  f->next = ctx->func_by_name[name_id];
+  ctx->func_by_name[name_id] = ctx->func_count;
   if (nargs) {
     memcpy(&ctx->func_domains[ctx->func_domain_count], domain,
            nargs * sizeof(uint32_t));
@@ -493,10 +513,17 @@ SmtFunc smt_func(SmtCtx *ctx, const char *name, unsigned nargs,
 }
 
 SmtFunc smt_func_lookup(const SmtCtx *ctx, const char *name) {
-  for (uint32_t i = ctx->func_count; i-- > 1;) {
-    if (strcmp(ctx->names[ctx->funcs[i].name], name) == 0) {
-      return i;
+  uint32_t h = smt_hash_string(name);
+  if (!ctx->name_bucket_cap) {
+    return 0;
+  }
+  uint32_t slot = h & (ctx->name_bucket_cap - 1u);
+  while (ctx->name_buckets[slot]) {
+    uint32_t id = ctx->name_buckets[slot] - 1u;
+    if (ctx->name_hash[id] == h && strcmp(ctx->names[id], name) == 0) {
+      return id < ctx->func_by_name_cap ? ctx->func_by_name[id] : 0;
     }
+    slot = (slot + 1u) & (ctx->name_bucket_cap - 1u);
   }
   return 0;
 }
@@ -1514,15 +1541,26 @@ typedef struct {
   SmtTerm *out;
   unsigned count;
   unsigned capacity;
-  SmtTerm bound[64];
+  SmtTerm *bound;
+  SmtMap *seen;
   unsigned bound_count;
+  unsigned bound_cap;
+  SmtMap added;
   uint32_t stamp;
 } SmtFreeVars;
 
 static void smt_free_vars_rec(SmtCtx *ctx, SmtTerm t, SmtFreeVars *fv) {
   const SmtNode *n = &ctx->nodes[t];
-  if (fv->bound_count == 0 && smt_mark_test_set(ctx, t, fv->stamp)) {
-    return;
+  if (fv->bound_count == 0) {
+    if (smt_mark_test_set(ctx, t, fv->stamp)) {
+      return;
+    }
+  } else {
+    SmtMap *seen = &fv->seen[fv->bound_count - 1u];
+    if (smt_map_get(seen, t)) {
+      return;
+    }
+    smt_map_put(seen, t, 1);
   }
   if (n->kind == SMT_K_VAR) {
     for (unsigned i = 0; i < fv->bound_count; i++) {
@@ -1530,11 +1568,10 @@ static void smt_free_vars_rec(SmtCtx *ctx, SmtTerm t, SmtFreeVars *fv) {
         return;
       }
     }
-    for (unsigned i = 0; i < fv->count && i < fv->capacity; i++) {
-      if (fv->out[i] == t) {
-        return;
-      }
+    if (smt_map_get(&fv->added, t)) {
+      return;
     }
+    smt_map_put(&fv->added, t, 1);
     if (fv->count < fv->capacity) {
       fv->out[fv->count] = t;
     }
@@ -1542,11 +1579,17 @@ static void smt_free_vars_rec(SmtCtx *ctx, SmtTerm t, SmtFreeVars *fv) {
     return;
   }
   if (n->kind == SMT_K_FORALL || n->kind == SMT_K_EXISTS) {
-    if (fv->bound_count < 64u) {
-      fv->bound[fv->bound_count++] = smt_arg(ctx, t, 0);
-      smt_free_vars_rec(ctx, smt_arg(ctx, t, 1), fv);
-      fv->bound_count--;
+    if (fv->bound_count == fv->bound_cap) {
+      fv->bound_cap = fv->bound_cap ? fv->bound_cap * 2u : 8u;
+      fv->bound = realloc(fv->bound, fv->bound_cap * sizeof(SmtTerm));
+      fv->seen = realloc(fv->seen, fv->bound_cap * sizeof(SmtMap));
     }
+    fv->bound[fv->bound_count] = smt_arg(ctx, t, 0);
+    smt_map_init(&fv->seen[fv->bound_count]);
+    fv->bound_count++;
+    smt_free_vars_rec(ctx, smt_arg(ctx, t, 1), fv);
+    fv->bound_count--;
+    smt_map_free(&fv->seen[fv->bound_count]);
     return;
   }
   for (unsigned i = 0; i < n->nargs; i++) {
@@ -1560,9 +1603,16 @@ unsigned smt_term_free_vars(SmtCtx *ctx, SmtTerm t, SmtTerm *out,
   fv.out = out;
   fv.count = 0;
   fv.capacity = capacity;
+  fv.bound = NULL;
+  fv.seen = NULL;
   fv.bound_count = 0;
+  fv.bound_cap = 0;
+  smt_map_init(&fv.added);
   fv.stamp = smt_mark_begin(ctx);
   smt_free_vars_rec(ctx, t, &fv);
+  free(fv.bound);
+  free(fv.seen);
+  smt_map_free(&fv.added);
   return fv.count;
 }
 
@@ -1668,10 +1718,11 @@ static SmtTerm smt_subst_quantifier(SmtSubst *s, SmtTerm t) {
   SmtCtx *ctx = s->ctx;
   SmtTerm var = smt_arg(ctx, t, 0);
   SmtTerm body = smt_arg(ctx, t, 1);
-  SmtTerm vars[64], values[64];
+  SmtTerm *vars = malloc((s->n + 1u) * sizeof(SmtTerm));
+  SmtTerm *values = malloc((s->n + 1u) * sizeof(SmtTerm));
   unsigned m = 0;
   int capture = 0;
-  for (unsigned i = 0; i < s->n && m < 64u; i++) {
+  for (unsigned i = 0; i < s->n; i++) {
     if (s->vars[i] == var || !smt_term_contains(ctx, body, s->vars[i])) {
       continue;
     }
@@ -1683,6 +1734,8 @@ static SmtTerm smt_subst_quantifier(SmtSubst *s, SmtTerm t) {
     m++;
   }
   if (m == 0) {
+    free(vars);
+    free(values);
     return t;
   }
   SmtTerm bound = var;
@@ -1694,6 +1747,8 @@ static SmtTerm smt_subst_quantifier(SmtSubst *s, SmtTerm t) {
   }
   int is_forall = ctx->nodes[t].kind == SMT_K_FORALL;
   SmtTerm nb = smt_subst(ctx, body, m, vars, values);
+  free(vars);
+  free(values);
   return is_forall ? smt_forall(ctx, bound, nb) : smt_exists(ctx, bound, nb);
 }
 
@@ -2068,6 +2123,7 @@ void smt_model_free(SmtModel *m) {
   free(m->values);
   for (uint32_t i = 0; i < m->array_count; i++) {
     free(m->arrays[i].entries);
+    free(m->arrays[i].slots);
   }
   free(m->arrays);
   for (uint32_t i = 0; i < m->func_count; i++) {
@@ -2075,9 +2131,118 @@ void smt_model_free(SmtModel *m) {
       free(m->funcs[i].entries[j].args);
     }
     free(m->funcs[i].entries);
+    free(m->funcs[i].slots);
   }
   free(m->funcs);
+  free(m->array_slots);
+  free(m->func_slots);
   memset(m, 0, sizeof(*m));
+}
+
+static uint32_t mix_hash(uint64_t h) {
+  h ^= h >> 33;
+  h *= 0xFF51AFD7ED558CCDULL;
+  h ^= h >> 33;
+  return (uint32_t)h;
+}
+
+static uint32_t bits_hash(const SmtBits *b, unsigned n) {
+  uint64_t h = 0x9E3779B97F4A7C15ULL;
+  for (unsigned i = 0; i < n; i++) {
+    for (unsigned w = 0; w < SMT_WORDS; w++) {
+      h = (h ^ b[i].w[w]) * 0xBF58476D1CE4E5B9ULL;
+      h ^= h >> 31;
+    }
+  }
+  return mix_hash(h);
+}
+
+static void slots_put(uint32_t *slots, uint32_t cap, uint32_t h,
+                      uint32_t value) {
+  uint32_t i = h & (cap - 1u);
+  while (slots[i]) {
+    i = (i + 1u) & (cap - 1u);
+  }
+  slots[i] = value;
+}
+
+static uint32_t *slots_regrow(uint32_t *old, uint32_t *cap, uint32_t count) {
+  if (*cap && (count + 1u) * 2u <= *cap) {
+    return old;
+  }
+  free(old);
+  *cap = *cap ? *cap * 2u : 16u;
+  while ((count + 1u) * 2u > *cap) {
+    *cap *= 2u;
+  }
+  return calloc(*cap, sizeof(uint32_t));
+}
+
+static const SmtArrayModel *model_array_find(const SmtModel *m,
+                                             SmtTerm var) {
+  if (!m->array_slot_cap) {
+    return NULL;
+  }
+  uint32_t mask = m->array_slot_cap - 1u;
+  for (uint32_t i = mix_hash(var) & mask; m->array_slots[i];
+       i = (i + 1u) & mask) {
+    const SmtArrayModel *a = &m->arrays[m->array_slots[i] - 1u];
+    if (a->term == var) {
+      return a;
+    }
+  }
+  return NULL;
+}
+
+static const SmtFuncModel *model_func_find(const SmtModel *m, SmtFunc f) {
+  if (!m->func_slot_cap) {
+    return NULL;
+  }
+  uint32_t mask = m->func_slot_cap - 1u;
+  for (uint32_t i = mix_hash(f) & mask; m->func_slots[i];
+       i = (i + 1u) & mask) {
+    const SmtFuncModel *fm = &m->funcs[m->func_slots[i] - 1u];
+    if (fm->func == f) {
+      return fm;
+    }
+  }
+  return NULL;
+}
+
+static SmtArrayEntry *array_entry_find(const SmtArrayModel *a,
+                                       const SmtBits *index) {
+  if (!a->slot_cap) {
+    return NULL;
+  }
+  uint32_t mask = a->slot_cap - 1u;
+  for (uint32_t i = bits_hash(index, 1) & mask; a->slots[i];
+       i = (i + 1u) & mask) {
+    SmtArrayEntry *e = &a->entries[a->slots[i] - 1u];
+    if (smt_bits_eq(&e->index, index)) {
+      return e;
+    }
+  }
+  return NULL;
+}
+
+static SmtFuncEntry *func_entry_find(const SmtFuncModel *f, unsigned arity,
+                                     const SmtBits *args) {
+  if (!f->slot_cap) {
+    return NULL;
+  }
+  uint32_t mask = f->slot_cap - 1u;
+  for (uint32_t i = bits_hash(args, arity) & mask; f->slots[i];
+       i = (i + 1u) & mask) {
+    SmtFuncEntry *e = &f->entries[f->slots[i] - 1u];
+    int same = 1;
+    for (unsigned j = 0; j < arity && same; j++) {
+      same = smt_bits_eq(&e->args[j], &args[j]);
+    }
+    if (same) {
+      return e;
+    }
+  }
+  return NULL;
 }
 
 static uint32_t model_slot(SmtTerm var, uint32_t cap) {
@@ -2139,9 +2304,17 @@ void smt_model_set(SmtModel *m, SmtTerm var, const SmtBits *value) {
 }
 
 SmtArrayModel *smt_model_array(SmtModel *m, SmtTerm var) {
-  for (uint32_t i = 0; i < m->array_count; i++) {
-    if (m->arrays[i].term == var) {
-      return &m->arrays[i];
+  const SmtArrayModel *found = model_array_find(m, var);
+  if (found) {
+    return &m->arrays[found - m->arrays];
+  }
+  uint32_t before = m->array_slot_cap;
+  m->array_slots =
+      slots_regrow(m->array_slots, &m->array_slot_cap, m->array_count);
+  if (m->array_slot_cap != before) {
+    for (uint32_t i = 0; i < m->array_count; i++) {
+      slots_put(m->array_slots, m->array_slot_cap,
+                mix_hash(m->arrays[i].term), i + 1u);
     }
   }
   m->arrays = smt_grow(m->arrays, sizeof(SmtArrayModel), &m->array_cap,
@@ -2149,13 +2322,21 @@ SmtArrayModel *smt_model_array(SmtModel *m, SmtTerm var) {
   SmtArrayModel *a = &m->arrays[m->array_count++];
   memset(a, 0, sizeof(*a));
   a->term = var;
+  slots_put(m->array_slots, m->array_slot_cap, mix_hash(var), m->array_count);
   return a;
 }
 
 SmtFuncModel *smt_model_func(SmtModel *m, SmtFunc f) {
-  for (uint32_t i = 0; i < m->func_count; i++) {
-    if (m->funcs[i].func == f) {
-      return &m->funcs[i];
+  const SmtFuncModel *found = model_func_find(m, f);
+  if (found) {
+    return &m->funcs[found - m->funcs];
+  }
+  uint32_t before = m->func_slot_cap;
+  m->func_slots = slots_regrow(m->func_slots, &m->func_slot_cap, m->func_count);
+  if (m->func_slot_cap != before) {
+    for (uint32_t i = 0; i < m->func_count; i++) {
+      slots_put(m->func_slots, m->func_slot_cap, mix_hash(m->funcs[i].func),
+                i + 1u);
     }
   }
   m->funcs = smt_grow(m->funcs, sizeof(SmtFuncModel), &m->func_cap,
@@ -2163,15 +2344,23 @@ SmtFuncModel *smt_model_func(SmtModel *m, SmtFunc f) {
   SmtFuncModel *fm = &m->funcs[m->func_count++];
   memset(fm, 0, sizeof(*fm));
   fm->func = f;
+  slots_put(m->func_slots, m->func_slot_cap, mix_hash(f), m->func_count);
   return fm;
 }
 
 void smt_model_array_put(SmtArrayModel *a, const SmtBits *index,
                          const SmtBits *value) {
-  for (uint32_t i = 0; i < a->count; i++) {
-    if (smt_bits_eq(&a->entries[i].index, index)) {
-      a->entries[i].value = *value;
-      return;
+  SmtArrayEntry *known = array_entry_find(a, index);
+  if (known) {
+    known->value = *value;
+    return;
+  }
+  uint32_t before = a->slot_cap;
+  a->slots = slots_regrow(a->slots, &a->slot_cap, a->count);
+  if (a->slot_cap != before) {
+    for (uint32_t i = 0; i < a->count; i++) {
+      slots_put(a->slots, a->slot_cap, bits_hash(&a->entries[i].index, 1),
+                i + 1u);
     }
   }
   a->entries =
@@ -2179,18 +2368,23 @@ void smt_model_array_put(SmtArrayModel *a, const SmtBits *index,
   a->entries[a->count].index = *index;
   a->entries[a->count].value = *value;
   a->count++;
+  slots_put(a->slots, a->slot_cap, bits_hash(index, 1), a->count);
 }
 
 void smt_model_func_put(SmtFuncModel *f, unsigned arity, const SmtBits *args,
                         const SmtBits *value) {
-  for (uint32_t i = 0; i < f->count; i++) {
-    int same = 1;
-    for (unsigned j = 0; j < arity && same; j++) {
-      same = smt_bits_eq(&f->entries[i].args[j], &args[j]);
-    }
-    if (same) {
-      f->entries[i].value = *value;
-      return;
+  f->arity = arity;
+  SmtFuncEntry *known = func_entry_find(f, arity, args);
+  if (known) {
+    known->value = *value;
+    return;
+  }
+  uint32_t before = f->slot_cap;
+  f->slots = slots_regrow(f->slots, &f->slot_cap, f->count);
+  if (f->slot_cap != before) {
+    for (uint32_t i = 0; i < f->count; i++) {
+      slots_put(f->slots, f->slot_cap, bits_hash(f->entries[i].args, arity),
+                i + 1u);
     }
   }
   f->entries =
@@ -2199,6 +2393,7 @@ void smt_model_func_put(SmtFuncModel *f, unsigned arity, const SmtBits *args,
   e->args = malloc((arity ? arity : 1u) * sizeof(SmtBits));
   memcpy(e->args, args, arity * sizeof(SmtBits));
   e->value = *value;
+  slots_put(f->slots, f->slot_cap, bits_hash(args, arity), f->count);
 }
 
 void smt_eval_init(SmtEval *e, SmtCtx *ctx, const SmtModel *model) {
@@ -2249,19 +2444,11 @@ static int smt_eval_select(SmtEval *e, SmtTerm array, const SmtBits *index,
     }
     if (n->kind == SMT_K_VAR) {
       smt_bits_zero(out);
-      if (e->model) {
-        for (uint32_t i = 0; i < e->model->array_count; i++) {
-          const SmtArrayModel *a = &e->model->arrays[i];
-          if (a->term != array) {
-            continue;
-          }
-          for (uint32_t k = 0; k < a->count; k++) {
-            if (smt_bits_eq(&a->entries[k].index, index)) {
-              *out = a->entries[k].value;
-              return 1;
-            }
-          }
-        }
+      const SmtArrayModel *a = e->model ? model_array_find(e->model, array)
+                                        : NULL;
+      const SmtArrayEntry *hit = a ? array_entry_find(a, index) : NULL;
+      if (hit) {
+        *out = hit->value;
       }
       return 1;
     }
@@ -2398,23 +2585,10 @@ int smt_eval(SmtEval *e, SmtTerm t, SmtBits *out) {
         return 0;
       }
     }
-    if (e->model) {
-      for (uint32_t i = 0; i < e->model->func_count; i++) {
-        const SmtFuncModel *f = &e->model->funcs[i];
-        if (f->func != n->p0) {
-          continue;
-        }
-        for (uint32_t j = 0; j < f->count; j++) {
-          int same = 1;
-          for (unsigned q = 0; q < n->nargs && same; q++) {
-            same = smt_bits_eq(&f->entries[j].args[q], &args[q]);
-          }
-          if (same) {
-            r = f->entries[j].value;
-            break;
-          }
-        }
-      }
+    const SmtFuncModel *f = e->model ? model_func_find(e->model, n->p0) : NULL;
+    const SmtFuncEntry *hit = f ? func_entry_find(f, n->nargs, args) : NULL;
+    if (hit) {
+      r = hit->value;
     }
     break;
   }

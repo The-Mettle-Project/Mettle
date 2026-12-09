@@ -510,7 +510,8 @@ handler names it a null pointer.
 
 The solver asks the same question at each index as for the diagnostics above:
 can any path reach this line with the index outside the extent. When the
-answer is no, the release build drops that check. The proof does not lean on
+answer is no and the proof checker accepts the solver's refutation, the
+release build drops that check. The proof does not lean on
 the check itself or on any other check. A check inside a function also goes
 when every direct call to the function proves the index inside its bounds and
 nothing takes the function's address, exports it or names it from assembly.

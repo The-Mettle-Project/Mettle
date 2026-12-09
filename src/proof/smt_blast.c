@@ -1,6 +1,9 @@
 #include "smt_blast.h"
+#include "smt_stamp.h"
 #include <stdlib.h>
 #include <string.h>
+
+SMT_SOURCE_STAMP(blast);
 
 enum { GATE_AND = 1, GATE_XOR = 2, GATE_MUX = 3 };
 

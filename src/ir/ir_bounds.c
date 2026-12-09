@@ -1702,6 +1702,9 @@ static void check_site(Query *q) {
   SmtSolver *model = NULL;
   SmtTerm bad = smt_and(ctx, close, q->fault);
   SmtResult first = ask(q, smt_not(ctx, bad), &model, 0);
+  if (first == SMT_UNSAT && ask(q, smt_not(ctx, bad), NULL, 1) != SMT_UNSAT) {
+    first = SMT_UNKNOWN;
+  }
   if (first == SMT_UNSAT) {
     push(&q->safe, key);
   }

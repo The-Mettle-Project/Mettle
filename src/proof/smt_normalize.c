@@ -1,6 +1,9 @@
 #include "smt_internal.h"
+#include "smt_stamp.h"
 #include <stdlib.h>
 #include <string.h>
+
+SMT_SOURCE_STAMP(normalize);
 
 #define NORM_MAX_FACTORS 8u
 #define NORM_MAX_MONOS 64u

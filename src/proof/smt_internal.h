@@ -34,6 +34,7 @@ typedef struct {
   uint32_t range;
   uint32_t domain;
   uint32_t arity;
+  uint32_t next;
 } SmtFuncInfo;
 
 struct SmtCtx {
@@ -63,6 +64,9 @@ struct SmtCtx {
   uint32_t *func_domains;
   uint32_t func_domain_count;
   uint32_t func_domain_cap;
+  uint32_t *func_by_name;
+  uint32_t func_by_name_cap;
+  SmtSort bv_sorts[SMT_MAX_WIDTH + 1u];
   uint32_t fresh_counter;
   int simplify;
   int error;
@@ -87,6 +91,8 @@ typedef struct {
   SmtArrayEntry *entries;
   uint32_t count;
   uint32_t cap;
+  uint32_t *slots;
+  uint32_t slot_cap;
 } SmtArrayModel;
 
 typedef struct {
@@ -99,6 +105,9 @@ typedef struct {
   SmtFuncEntry *entries;
   uint32_t count;
   uint32_t cap;
+  uint32_t *slots;
+  uint32_t slot_cap;
+  unsigned arity;
 } SmtFuncModel;
 
 typedef struct {
@@ -112,6 +121,10 @@ typedef struct {
   SmtFuncModel *funcs;
   uint32_t func_count;
   uint32_t func_cap;
+  uint32_t *array_slots;
+  uint32_t array_slot_cap;
+  uint32_t *func_slots;
+  uint32_t func_slot_cap;
 } SmtModel;
 
 typedef struct {

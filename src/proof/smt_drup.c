@@ -1,7 +1,10 @@
 #include "smt_sat.h"
+#include "smt_stamp.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+SMT_SOURCE_STAMP(drup);
 
 struct SatChecker {
   uint32_t *where;
