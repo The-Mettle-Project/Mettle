@@ -149,8 +149,9 @@ static uint32_t safety_region_acquire(uintptr_t start, uint64_t size,
   if (block >= SAFETY_MAX_BLOCKS) {
     return 0;
   }
-  if (!g_safety_blocks[block]) {
-    SafetyRegion *entries =
+  SafetyRegion *entries = g_safety_blocks[block];
+  if (!entries) {
+    entries =
         (SafetyRegion *)safety_map(SAFETY_BLOCK_SIZE * sizeof(SafetyRegion));
     if (!entries) {
       return 0;
@@ -158,7 +159,8 @@ static uint32_t safety_region_acquire(uintptr_t start, uint64_t size,
     __atomic_store_n(&g_safety_blocks[block], entries, __ATOMIC_RELEASE);
   }
   g_safety_region_next = id + 1;
-  safety_region_publish(safety_region(id), id, start, size, heap);
+  safety_region_publish(&entries[id & (SAFETY_BLOCK_SIZE - 1)], id, start,
+                        size, heap);
   return id;
 }
 

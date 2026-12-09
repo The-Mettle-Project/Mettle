@@ -629,17 +629,6 @@ static int binary_debug_append_cstring(BinaryCodeBuffer *buffer,
   return binary_code_buffer_append_bytes(buffer, value, strlen(value) + 1u);
 }
 
-static int binary_debug_append_section(BinaryEmitter *emitter, const char *name,
-                                       const BinaryCodeBuffer *buffer) {
-  size_t section = binary_emitter_get_or_create_section(
-      emitter, name, BINARY_SECTION_DEBUG, 0, 1);
-  if (section == (size_t)-1) {
-    return 0;
-  }
-  return binary_emitter_append_bytes(emitter, section, buffer->data,
-                                     buffer->size, NULL);
-}
-
 typedef struct {
   size_t offset;
   BinaryRelocationKind kind;

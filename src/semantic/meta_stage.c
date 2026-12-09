@@ -1424,18 +1424,6 @@ static char *generator_driver_text(const Program *program, const GenList *list) 
   return text;
 }
 
-static const StructDeclaration *find_struct_decl(const Program *program,
-                                                 const char *name) {
-  for (size_t i = 0; i < program->declaration_count; i++) {
-    const ASTNode *decl = program->declarations[i];
-    if (decl && decl->type == AST_STRUCT_DECLARATION && decl->data &&
-        strcmp(((const StructDeclaration *)decl->data)->name, name) == 0) {
-      return (const StructDeclaration *)decl->data;
-    }
-  }
-  return NULL;
-}
-
 static int apply_generated(MetaStage *stage, GenWork *work, const char *text,
                            const char *name) {
   Program *program = (Program *)stage->program->data;
@@ -2732,7 +2720,7 @@ static int constant_decl_sized_by(const ASTNode *decl,
 }
 
 static void constant_prune(Program *clone, const NameSet *names,
-                           const NameSet *types, const NameSet *targets) {
+                           const NameSet *targets) {
   size_t kept = 0;
   for (size_t i = 0; i < clone->declaration_count; i++) {
     ASTNode *decl = clone->declarations[i];
@@ -2820,7 +2808,7 @@ int meta_stage_fold_constants(ASTNode *program, ErrorReporter *reporter,
   build.clone = ast_clone_node(program);
   if (build.clone) {
     clear_clone_roles((Program *)build.clone->data);
-    constant_prune((Program *)build.clone->data, &names, &types, &targets);
+    constant_prune((Program *)build.clone->data, &names, &targets);
   }
   build.reporter = error_reporter_create(root_file, source);
   build.symbols = symbol_table_create();
