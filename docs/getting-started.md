@@ -7,13 +7,13 @@ Install the compiler, build a program, and take a short tour of the language.
 Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/suidvandiewereld/Mettle/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/The-Mettle-Project/Mettle/master/install.sh | sh
 ```
 
 Windows, in PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/suidvandiewereld/Mettle/master/install.ps1 | iex
+irm https://raw.githubusercontent.com/The-Mettle-Project/Mettle/master/install.ps1 | iex
 ```
 
 It installs to `~/.mettle` or `%LOCALAPPDATA%\Mettle` and adds that to your
@@ -90,12 +90,6 @@ working directory. `--stdlib <dir>` overrides that.
 [Modules and imports](modules.md) covers the full search order.
 
 `--prelude` imports the common modules for you, so `println` needs no `import`.
-
-## Editor support
-
-The VS Code and Cursor extension, `mettle-syntax`, and the IntelliJ plugin,
-`clion-plugin`, live in the
-[MettleMisc](https://github.com/suidvandiewereld/MettleMisc) repository.
 
 ## A short tour
 

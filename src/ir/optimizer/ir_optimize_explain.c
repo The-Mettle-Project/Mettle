@@ -1839,7 +1839,7 @@ static int ir_explain_remark_compare(const void *a, const void *b) {
   return 0;
 }
 
-#define IR_EXPLAIN_DOCS_BASE "https://suidvandiewereld.github.io/Mettle"
+#define IR_EXPLAIN_DOCS_BASE "https://the-mettle-project.github.io/Mettle"
 #define IR_EXPLAIN_GROUP_MIN 4
 #define IR_EXPLAIN_GROUP_LIST_MAX 6
 

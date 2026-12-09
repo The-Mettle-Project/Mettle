@@ -20,7 +20,7 @@ import re
 import subprocess
 import sys
 
-BASE_URL = "https://suidvandiewereld.github.io/Mettle"
+BASE_URL = "https://the-mettle-project.github.io/Mettle"
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT_DIR = os.path.join(ROOT, "website", "pages", "explain")
@@ -88,7 +88,7 @@ def page_shell(title, description, body, nav_current, depth=1, extra_head=""):
 </main>
 <footer class="foot"><div class="wrap">
   <span>Generated from <code>src/error/error_explain.c</code>.</span>
-  <span class="sp"><a href="https://github.com/suidvandiewereld/Mettle">GitHub</a></span>
+  <span class="sp"><a href="https://github.com/The-Mettle-Project/Mettle">GitHub</a></span>
 </div></footer>
 </body>
 </html>

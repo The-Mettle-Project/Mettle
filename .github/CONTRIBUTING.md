@@ -57,9 +57,6 @@ examples/       runnable samples and benchmarks
 docs/           language and tooling reference
 ```
 
-The VS Code and JetBrains extensions live in
-[MettleMisc](https://github.com/suidvandiewereld/MettleMisc).
-
 ## Building the compiler
 
 Everything builds from this checkout. There is nothing to fetch. The build needs
