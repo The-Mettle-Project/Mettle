@@ -1502,6 +1502,30 @@ static int ir_compute_lvalue_address(IRLoweringContext *context,
                                      IRFunction *function, ASTNode *expression,
                                      IROperand *out_address, Type **out_type);
 
+static long long ir_index_reach(const Type *array_type, const IROperand *index) {
+  long long element_bytes =
+      array_type->base_type && array_type->base_type->size
+          ? (long long)array_type->base_type->size
+          : 8;
+  return index->kind == IR_OPERAND_INT && index->int_value >= 0 &&
+                 index->int_value < (1ll << 40)
+             ? (index->int_value + 1) * element_bytes
+             : -1;
+}
+
+static long long ir_pointee_reach(const Type *pointer_type) {
+  return pointer_type && pointer_type->base_type
+             ? (long long)pointer_type->base_type->size
+             : -1;
+}
+
+static long long ir_field_reach(Type *pointee, const char *member) {
+  Type *field = pointee ? type_get_field_type(pointee, member) : NULL;
+  size_t offset = pointee ? type_get_field_offset(pointee, member) : (size_t)-1;
+  return field && offset != (size_t)-1 ? (long long)(offset + field->size)
+                                       : -1;
+}
+
 int ir_lower_lvalue_address(IRLoweringContext *context, IRFunction *function,
                             ASTNode *expression, IROperand *out_address,
                             Type **out_type) {
@@ -1784,19 +1808,10 @@ static int ir_compute_lvalue_address(IRLoweringContext *context,
             "fire; consumed by lowering, which decides check emission per "
             "access");
       }
-      long long element_bytes =
-          array_type->base_type && array_type->base_type->size
-              ? (long long)array_type->base_type->size
-              : 8;
-      long long reach =
-          index.kind == IR_OPERAND_INT && index.int_value >= 0 &&
-                  index.int_value < (1ll << 40)
-              ? (index.int_value + 1) * element_bytes
-              : -1;
       if (array_type->kind == TYPE_POINTER && !is_address_space_allocation &&
           !base_never_null &&
           !ir_emit_null_check(context, function, expression->location, &base,
-                              reach)) {
+                              ir_index_reach(array_type, &index))) {
         ir_operand_destroy(&base);
         ir_operand_destroy(&index);
         return 0;
@@ -1940,11 +1955,9 @@ static int ir_compute_lvalue_address(IRLoweringContext *context,
         ir_operand_destroy(&pointer_value);
         return 0;
       }
-    } else if (!ir_emit_null_check(
-                   context, function, expression->location, &pointer_value,
-                   operand_type && operand_type->base_type
-                       ? (long long)operand_type->base_type->size
-                       : -1)) {
+    } else if (!ir_emit_null_check(context, function, expression->location,
+                                   &pointer_value,
+                                   ir_pointee_reach(operand_type))) {
       ir_operand_destroy(&pointer_value);
       return 0;
     }
@@ -3122,21 +3135,13 @@ static int ir_lower_member_address_any(IRLoweringContext *context,
       return 0;
     }
     base_is_pointer = 1;
-    {
-      Type *pointee = object_type->base_type;
-      Type *field = pointee ? type_get_field_type(pointee, member->member)
-                            : NULL;
-      size_t offset =
-          pointee ? type_get_field_offset(pointee, member->member) : (size_t)-1;
-      long long reach = field && offset != (size_t)-1
-                            ? (long long)(offset + field->size)
-                            : -1;
-      if (!context->emit_safety_checks &&
-          !ir_emit_null_check(context, function, expression->location,
-                              &object_address, reach)) {
-        ir_operand_destroy(&object_address);
-        return 0;
-      }
+    if (!context->emit_safety_checks &&
+        !ir_emit_null_check(context, function, expression->location,
+                            &object_address,
+                            ir_field_reach(object_type->base_type,
+                                           member->member))) {
+      ir_operand_destroy(&object_address);
+      return 0;
     }
     object_type = object_type->base_type;
   } else {

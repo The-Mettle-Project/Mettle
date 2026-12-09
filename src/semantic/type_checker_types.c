@@ -1696,6 +1696,11 @@ static int type_checker_parse_slice(TypeChecker *checker, const char *name, Type
   return 0;
 }
 
+static int type_checker_parenthesized_type(TypeChecker *checker,
+                                           const char *name, Type **out);
+static Type *type_checker_generic_instance_type(TypeChecker *checker,
+                                                const char *name);
+
 Type *type_checker_get_type_by_name(TypeChecker *checker, const char *name) {
   Type *named = NULL;
   if (!checker || !name)
@@ -1735,34 +1740,8 @@ Type *type_checker_get_type_by_name(TypeChecker *checker, const char *name) {
     return named;
   }
 
-  if (name[0] == '(') {
-    const char *scan;
-    const char *close = NULL;
-    int depth = 0;
-    for (scan = name; *scan; scan++) {
-      if (*scan == '(') {
-        depth++;
-      } else if (*scan == ')') {
-        depth--;
-        if (depth == 0) {
-          close = scan;
-          break;
-        }
-      }
-    }
-    if (close && close[1] == '\0') {
-      size_t inner_len = (size_t)(close - name) - 1;
-      char *inner = malloc(inner_len + 1);
-      Type *inner_type;
-      if (!inner) {
-        return NULL;
-      }
-      memcpy(inner, name + 1, inner_len);
-      inner[inner_len] = '\0';
-      inner_type = type_checker_get_type_by_name(checker, inner);
-      free(inner);
-      return inner_type;
-    }
+  if (type_checker_parenthesized_type(checker, name, &named)) {
+    return named;
   }
 
   if (strncmp(name, "fn(", 3) == 0 || strncmp(name, "Fn(", 3) == 0) {
@@ -1804,48 +1783,74 @@ Type *type_checker_get_type_by_name(TypeChecker *checker, const char *name) {
     return struct_symbol->type;
   }
 
-  const char *lt = strchr(name, '<');
-  if (lt && name[strlen(name) - 1] == '>') {
-    size_t base_len = (size_t)(lt - name);
-    char *base_name = malloc(base_len + 1);
-    if (base_name) {
-      memcpy(base_name, name, base_len);
-      base_name[base_len] = '\0';
-      const char *arg_start = lt + 1;
-      const char *arg_end = name + strlen(name) - 1;
-      size_t arg_len = (size_t)(arg_end - arg_start);
-      char *arg_str = malloc(arg_len + 1);
-      if (arg_str) {
-        memcpy(arg_str, arg_start, arg_len);
-        arg_str[arg_len] = '\0';
-        Type *result =
-            type_checker_instantiate_declared_type(checker, base_name, arg_str);
-        if (!result) {
-          result =
-              type_checker_instantiate_generic_enum(checker, base_name, arg_str);
-        }
-        if (!result) {
-          char *instance = mono_instance_type_name(name);
-          Symbol *instance_symbol =
-              instance && strcmp(instance, name) != 0
-                  ? symbol_table_lookup(checker->symbol_table, instance)
-                  : NULL;
-          if (instance_symbol && instance_symbol->kind == SYMBOL_STRUCT) {
-            result = instance_symbol->type;
-          }
-          free(instance);
-        }
-        free(arg_str);
-        free(base_name);
-        if (result)
-          return result;
-      } else {
-        free(base_name);
-      }
+  return type_checker_generic_instance_type(checker, name);
+}
+
+static int type_checker_parenthesized_type(TypeChecker *checker,
+                                           const char *name, Type **out) {
+  const char *close = NULL;
+  int depth = 0;
+  if (name[0] != '(') {
+    return 0;
+  }
+  for (const char *scan = name; *scan && !close; scan++) {
+    depth += *scan == '(';
+    depth -= *scan == ')';
+    if (*scan == ')' && depth == 0) {
+      close = scan;
     }
   }
+  if (!close || close[1] != '\0') {
+    return 0;
+  }
+  size_t inner_len = (size_t)(close - name) - 1;
+  char *inner = malloc(inner_len + 1);
+  *out = NULL;
+  if (inner) {
+    memcpy(inner, name + 1, inner_len);
+    inner[inner_len] = '\0';
+    *out = type_checker_get_type_by_name(checker, inner);
+    free(inner);
+  }
+  return 1;
+}
 
-  return NULL;
+static Type *type_checker_generic_instance_type(TypeChecker *checker,
+                                                const char *name) {
+  const char *lt = strchr(name, '<');
+  size_t length = strlen(name);
+  if (!lt || name[length - 1] != '>') {
+    return NULL;
+  }
+  size_t base_len = (size_t)(lt - name);
+  size_t arg_len = length - base_len - 2;
+  char *base_name = malloc(base_len + 1);
+  char *arg_str = malloc(arg_len + 1);
+  Type *result = NULL;
+  if (base_name && arg_str) {
+    memcpy(base_name, name, base_len);
+    base_name[base_len] = '\0';
+    memcpy(arg_str, lt + 1, arg_len);
+    arg_str[arg_len] = '\0';
+    result = type_checker_instantiate_declared_type(checker, base_name, arg_str);
+    if (!result) {
+      result = type_checker_instantiate_generic_enum(checker, base_name, arg_str);
+    }
+  }
+  if (base_name && arg_str && !result) {
+    char *instance = mono_instance_type_name(name);
+    Symbol *instance_symbol =
+        instance && strcmp(instance, name) != 0
+            ? symbol_table_lookup(checker->symbol_table, instance)
+            : NULL;
+    if (instance_symbol && instance_symbol->kind == SYMBOL_STRUCT) {
+      result = instance_symbol->type;
+    }
+    free(instance);
+  }
+  free(arg_str);
+  free(base_name);
+  return result;
 }
 
 int type_checker_is_integer_type(Type *type) {

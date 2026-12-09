@@ -5072,11 +5072,8 @@ static int data_name(Arm64Data *d, const char *name, size_t off) {
   return 1;
 }
 
-static int build_data_image(Arm64Data *d, const IRProgram *prog, Arm64Emit *e) {
-  if (data_reserve(d, DATA_RESERVED, 8) == (size_t)-1) {
-    arm64_fail(e, "out of memory building the data image");
-    return 0;
-  }
+static int data_reserve_globals(Arm64Data *d, const IRProgram *prog,
+                                Arm64Emit *e) {
   for (size_t i = 0; i < prog->module_symbol_count; i++) {
     const IRModuleSymbol *s = &prog->module_symbols[i];
     if (s->kind != IR_MODSYM_VARIABLE || s->is_extern) continue;
@@ -5106,147 +5103,158 @@ static int build_data_image(Arm64Data *d, const IRProgram *prog, Arm64Emit *e) {
       return 0;
     }
   }
+  return 1;
+}
 
+static int data_store_text(Arm64Data *d, Arm64Emit *e,
+                           const IRModuleSymbol *s, const char *text,
+                           size_t length, uint64_t *address) {
+  size_t chars = data_reserve(d, length + 1, 1);
+  if (chars == (size_t)-1) {
+    arm64_fail(e, "out of memory storing the text of global '%s'", s->name);
+    return 0;
+  }
+  memcpy(d->bytes + chars, text ? text : "", length + 1);
+  *address = (uint64_t)ELF_DATA_VADDR + (uint64_t)chars;
+  return 1;
+}
+
+static int data_point_at(Arm64Data *d, const IRProgram *prog, Arm64Emit *e,
+                         const IRModuleSymbol *s, const char *target,
+                         long long addend, size_t at) {
+  long toff = data_offset_of(d, target);
+  if (toff >= 0) {
+    uint64_t address =
+        (uint64_t)ELF_DATA_VADDR + (uint64_t)toff + (uint64_t)addend;
+    memcpy(d->bytes + at, &address, 8);
+    return 1;
+  }
+  const IRModuleSymbol *named = ir_program_lookup_symbol(prog, target);
+  if (named && named->kind == IR_MODSYM_FUNCTION) {
+    if (!data_add_fn_fixup(d, target, at)) {
+      arm64_fail(e, "out of memory noting '%s' points at code", s->name);
+      return 0;
+    }
+    return 1;
+  }
+  arm64_fail(e, "global '%s' points at '%s', which the self-contained "
+                "AArch64 executable cannot address",
+             s->name, target);
+  return 0;
+}
+
+static int data_fill_aggregate(Arm64Data *d, const IRProgram *prog,
+                               Arm64Emit *e, const IRModuleSymbol *s,
+                               size_t base) {
+  if (!s->init_bytes || s->init_bytes_size == 0) return 1;
+  size_t size = mtlc_type_size(s->type);
+  size_t n = s->init_bytes_size < size ? s->init_bytes_size : size;
+  memcpy(d->bytes + base, s->init_bytes, n);
+  for (size_t r = 0; r < s->init_reloc_count; r++) {
+    const IRInitReloc *reloc = &s->init_relocs[r];
+    if (reloc->symbol) {
+      if (reloc->offset + 8 <= size &&
+          !data_point_at(d, prog, e, s, reloc->symbol, reloc->addend,
+                         base + reloc->offset)) {
+        return 0;
+      }
+      continue;
+    }
+    size_t length = reloc->string ? reloc->string_length : 0;
+    uint64_t address = 0;
+    if (!data_store_text(d, e, s, reloc->string, length, &address)) {
+      return 0;
+    }
+    if (reloc->string_wants_record && reloc->offset + 16 <= size) {
+      uint64_t encoded_length = (uint64_t)length;
+      memcpy(d->bytes + base + reloc->offset + 8, &encoded_length, 8);
+    }
+    if (reloc->offset + 8 <= size) {
+      memcpy(d->bytes + base + reloc->offset, &address, 8);
+    }
+  }
+  return 1;
+}
+
+static int data_fill_scalar(Arm64Emit *e, const IRModuleSymbol *s,
+                            unsigned char *slot) {
+  size_t size = mtlc_type_size(s->type);
+  if (size == 0 || size > 8) {
+    arm64_fail(e, "global '%s' has an unsupported scalar size %u", s->name,
+               (unsigned)size);
+    return 0;
+  }
+  unsigned char bytes[8] = {0};
+  if (s->init_is_float) {
+    double value = 0.0;
+    memcpy(&value, &s->init_bits, 8);
+    if (s->type->kind == MTLC_TYPE_FLOAT32) {
+      float narrowed = (float)value;
+      memcpy(bytes, &narrowed, 4);
+    } else {
+      memcpy(bytes, &value, 8);
+    }
+  } else {
+    uint64_t bits = (uint64_t)s->init_bits;
+    memcpy(bytes, &bits, size);
+  }
+  memcpy(slot, bytes, size);
+  return 1;
+}
+
+static int data_fill_global(Arm64Data *d, const IRProgram *prog, Arm64Emit *e,
+                            const IRModuleSymbol *s, size_t base) {
+  uint64_t address = 0;
+  MtlcTypeKind kind = s->type->kind;
+  if (kind == MTLC_TYPE_STRING) {
+    if (!s->has_initializer || !s->init_string) return 1;
+    uint64_t encoded_length = (uint64_t)s->init_string_length;
+    if (!data_store_text(d, e, s, s->init_string, s->init_string_length,
+                         &address)) {
+      return 0;
+    }
+    memcpy(d->bytes + base, &address, 8);
+    memcpy(d->bytes + base + 8, &encoded_length, 8);
+    return 1;
+  }
+  if (kind == MTLC_TYPE_STRUCT || kind == MTLC_TYPE_ARRAY ||
+      kind == MTLC_TYPE_TAGGED_ENUM) {
+    return data_fill_aggregate(d, prog, e, s, base);
+  }
+  if (kind == MTLC_TYPE_POINTER && s->has_initializer && s->init_string) {
+    if (!data_store_text(d, e, s, s->init_string, s->init_string_length,
+                         &address)) {
+      return 0;
+    }
+    memcpy(d->bytes + base, &address, 8);
+    return 1;
+  }
+  if (s->init_symbol_ref) {
+    return data_point_at(d, prog, e, s, s->init_symbol_ref,
+                         s->init_symbol_addend, base);
+  }
+  if (s->init_reloc_count > 0 && s->init_relocs[0].symbol) {
+    return data_point_at(d, prog, e, s, s->init_relocs[0].symbol,
+                         s->init_relocs[0].addend, base);
+  }
+  return !s->has_initializer || data_fill_scalar(e, s, d->bytes + base);
+}
+
+static int build_data_image(Arm64Data *d, const IRProgram *prog, Arm64Emit *e) {
+  if (data_reserve(d, DATA_RESERVED, 8) == (size_t)-1) {
+    arm64_fail(e, "out of memory building the data image");
+    return 0;
+  }
+  if (!data_reserve_globals(d, prog, e)) {
+    return 0;
+  }
   for (size_t i = 0; i < prog->module_symbol_count; i++) {
     const IRModuleSymbol *s = &prog->module_symbols[i];
     if (s->kind != IR_MODSYM_VARIABLE || s->is_extern) continue;
     long base = data_offset_of(d, module_link_name(s));
-    if (base < 0) continue;
-    unsigned char *slot = d->bytes + base;
-
-    if (s->type->kind == MTLC_TYPE_STRING) {
-      if (!s->has_initializer || !s->init_string) continue;
-      size_t length = s->init_string_length;
-      size_t chars = data_reserve(d, length + 1, 1);
-      if (chars == (size_t)-1) {
-        arm64_fail(e, "out of memory storing the text of global '%s'", s->name);
-        return 0;
-      }
-      memcpy(d->bytes + chars, s->init_string, length + 1);
-      slot = d->bytes + base;
-      uint64_t address = (uint64_t)ELF_DATA_VADDR + (uint64_t)chars;
-      uint64_t encoded_length = (uint64_t)length;
-      memcpy(slot, &address, 8);
-      memcpy(slot + 8, &encoded_length, 8);
-      continue;
-    }
-
-    if (s->type->kind == MTLC_TYPE_STRUCT || s->type->kind == MTLC_TYPE_ARRAY ||
-        s->type->kind == MTLC_TYPE_TAGGED_ENUM) {
-      if (!s->init_bytes || s->init_bytes_size == 0) continue;
-      size_t size = mtlc_type_size(s->type);
-      size_t n = s->init_bytes_size < size ? s->init_bytes_size : size;
-      memcpy(slot, s->init_bytes, n);
-      for (size_t r = 0; r < s->init_reloc_count; r++) {
-        const IRInitReloc *reloc = &s->init_relocs[r];
-        uint64_t address = 0;
-        if (reloc->symbol) {
-          long target = data_offset_of(d, reloc->symbol);
-          if (target < 0 && prog &&
-              ir_program_lookup_symbol(prog, reloc->symbol) &&
-              ir_program_lookup_symbol(prog, reloc->symbol)->kind ==
-                  IR_MODSYM_FUNCTION) {
-            if (!data_add_fn_fixup(d, reloc->symbol,
-                                   (size_t)base + reloc->offset)) {
-              arm64_fail(e, "out of memory noting '%s' points at code",
-                         s->name);
-              return 0;
-            }
-            continue;
-          }
-          if (target < 0) {
-            arm64_fail(e,
-                       "global '%s' points at '%s', which the self-contained "
-                       "AArch64 executable cannot address",
-                       s->name, reloc->symbol);
-            return 0;
-          }
-          address = (uint64_t)ELF_DATA_VADDR + (uint64_t)target +
-                    (uint64_t)reloc->addend;
-        } else {
-          size_t length = reloc->string ? reloc->string_length : 0;
-          size_t chars = data_reserve(d, length + 1, 1);
-          if (chars == (size_t)-1) {
-            arm64_fail(e, "out of memory storing a string in global '%s'",
-                       s->name);
-            return 0;
-          }
-          memcpy(d->bytes + chars, reloc->string ? reloc->string : "",
-                 length + 1);
-          address = (uint64_t)ELF_DATA_VADDR + (uint64_t)chars;
-          if (reloc->string_wants_record && reloc->offset + 16 <= size) {
-            uint64_t encoded_length = (uint64_t)length;
-            memcpy(d->bytes + base + reloc->offset + 8, &encoded_length, 8);
-          }
-        }
-        if (reloc->offset + 8 > size) continue;
-        memcpy(d->bytes + base + reloc->offset, &address, 8);
-      }
-      continue;
-    }
-
-    if (s->type->kind == MTLC_TYPE_POINTER && s->has_initializer &&
-        s->init_string) {
-      size_t length = s->init_string_length;
-      size_t chars = data_reserve(d, length + 1, 1);
-      if (chars == (size_t)-1) {
-        arm64_fail(e, "out of memory storing the text of global '%s'", s->name);
-        return 0;
-      }
-      memcpy(d->bytes + chars, s->init_string, length + 1);
-      uint64_t address = (uint64_t)ELF_DATA_VADDR + (uint64_t)chars;
-      memcpy(d->bytes + base, &address, 8);
-      continue;
-    }
-
-    if (s->init_symbol_ref ||
-        (s->init_reloc_count > 0 && s->init_relocs[0].symbol)) {
-      const char *target =
-          s->init_symbol_ref ? s->init_symbol_ref : s->init_relocs[0].symbol;
-      long toff = data_offset_of(d, target);
-      if (toff >= 0) {
-        uint64_t address =
-            (uint64_t)ELF_DATA_VADDR + (uint64_t)toff +
-            (uint64_t)(s->init_symbol_ref ? s->init_symbol_addend
-                                          : s->init_relocs[0].addend);
-        memcpy(slot, &address, 8);
-      } else if (prog && ir_program_lookup_symbol(prog, target) &&
-                 ir_program_lookup_symbol(prog, target)->kind ==
-                     IR_MODSYM_FUNCTION) {
-        if (!data_add_fn_fixup(d, target, (size_t)base)) {
-          arm64_fail(e, "out of memory noting '%s' points at code", s->name);
-          return 0;
-        }
-      } else {
-        arm64_fail(e, "global '%s' points at '%s', which the self-contained "
-                      "AArch64 executable cannot address",
-                   s->name, target);
-        return 0;
-      }
-      continue;
-    }
-    if (!s->has_initializer) continue;
-    size_t size = mtlc_type_size(s->type);
-    if (size == 0 || size > 8) {
-      arm64_fail(e, "global '%s' has an unsupported scalar size %u", s->name,
-                 (unsigned)size);
+    if (base >= 0 && !data_fill_global(d, prog, e, s, (size_t)base)) {
       return 0;
     }
-    unsigned char bytes[8] = {0};
-    if (s->init_is_float) {
-      double value = 0.0;
-      memcpy(&value, &s->init_bits, 8);
-      if (s->type->kind == MTLC_TYPE_FLOAT32) {
-        float narrowed = (float)value;
-        memcpy(bytes, &narrowed, 4);
-      } else {
-        memcpy(bytes, &value, 8);
-      }
-    } else {
-      uint64_t bits = (uint64_t)s->init_bits;
-      memcpy(bytes, &bits, size);
-    }
-    memcpy(slot, bytes, size);
   }
   return 1;
 }

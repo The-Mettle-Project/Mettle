@@ -1624,22 +1624,110 @@ static int resolve_param_writes(Ctx *ctx, const Word *placed) {
   return ok;
 }
 
+typedef struct {
+  size_t *start;
+  size_t *from;
+  size_t *at;
+} CallerIndex;
+
+typedef struct {
+  size_t *start;
+  size_t *count;
+  size_t *fn;
+  size_t *site;
+  size_t used;
+  size_t capacity;
+  size_t *seen;
+  size_t *queue;
+  size_t generation;
+} WriterLifts;
+
+static int build_caller_index(const Ctx *ctx, CallerIndex *index) {
+  size_t n = ctx->fn_count;
+  size_t edges = 0;
+  index->start = calloc(n + 1, sizeof(size_t));
+  if (!index->start) {
+    return 0;
+  }
+  for (size_t c = 0; c < n; c++) {
+    for (size_t k = 0; k < ctx->fns[c].callee_count; k++) {
+      index->start[ctx->fns[c].callees[k] + 1]++;
+      edges++;
+    }
+  }
+  for (size_t f = 0; f < n; f++) {
+    index->start[f + 1] += index->start[f];
+  }
+  index->from = calloc(edges ? edges : 1, sizeof(size_t));
+  index->at = calloc(edges ? edges : 1, sizeof(size_t));
+  size_t *fill = calloc(n ? n : 1, sizeof(size_t));
+  if (!index->from || !index->at || !fill) {
+    free(fill);
+    return 0;
+  }
+  for (size_t c = 0; c < n; c++) {
+    for (size_t k = 0; k < ctx->fns[c].callee_count; k++) {
+      size_t callee = ctx->fns[c].callees[k];
+      size_t slot = index->start[callee] + fill[callee]++;
+      index->from[slot] = c;
+      index->at[slot] = ctx->fns[c].callee_sites[k];
+    }
+  }
+  free(fill);
+  return 1;
+}
+
+static int add_writer_lift(WriterLifts *lifts, size_t fn, size_t site) {
+  if (lifts->used == lifts->capacity) {
+    size_t capacity = lifts->capacity ? lifts->capacity * 2 : 64;
+    size_t *fns = realloc(lifts->fn, capacity * sizeof(size_t));
+    if (fns) {
+      lifts->fn = fns;
+    }
+    size_t *sites = fns ? realloc(lifts->site, capacity * sizeof(size_t)) : NULL;
+    if (!sites) {
+      return 0;
+    }
+    lifts->site = sites;
+    lifts->capacity = capacity;
+  }
+  lifts->fn[lifts->used] = fn;
+  lifts->site[lifts->used] = site;
+  lifts->used++;
+  return 1;
+}
+
+static int lift_writer(Ctx *ctx, const Word *placed, const CallerIndex *index,
+                       WriterLifts *lifts, size_t writer) {
+  size_t head = 0;
+  size_t tail = 0;
+  lifts->generation++;
+  lifts->start[writer] = lifts->used;
+  lifts->seen[writer] = lifts->generation;
+  lifts->queue[tail++] = writer;
+  while (head < tail) {
+    size_t x = lifts->queue[head++];
+    for (size_t e = index->start[x]; e < index->start[x + 1]; e++) {
+      size_t caller = index->from[e];
+      if (lifts->seen[caller] == lifts->generation) {
+        continue;
+      }
+      lifts->seen[caller] = lifts->generation;
+      if (!fn_placed(ctx, caller, placed)) {
+        lifts->queue[tail++] = caller;
+      } else if (!add_writer_lift(lifts, caller, index->at[e])) {
+        return 0;
+      }
+    }
+  }
+  lifts->count[writer] = lifts->used - lifts->start[writer];
+  return 1;
+}
+
 static int place_unplaced_writers(Ctx *ctx, const Word *placed) {
   size_t n = ctx->fn_count;
-  size_t *start = NULL;
-  size_t *from = NULL;
-  size_t *at = NULL;
-  size_t *seen = NULL;
-  size_t *queue = NULL;
-  size_t *lift_start = NULL;
-  size_t *lift_count = NULL;
-  size_t *lift_fn = NULL;
-  size_t *lift_site = NULL;
-  size_t lifted = 0;
-  size_t lift_capacity = 0;
-  size_t edges = 0;
-  size_t generation = 0;
-  int ok = 1;
+  CallerIndex index = {0};
+  WriterLifts lifts = {0};
   if (ctx->writes_placed) {
     return 1;
   }
@@ -1647,39 +1735,14 @@ static int place_unplaced_writers(Ctx *ctx, const Word *placed) {
   if (!resolve_param_writes(ctx, placed)) {
     return 0;
   }
-  start = calloc(n + 1, sizeof(size_t));
-  seen = calloc(n ? n : 1, sizeof(size_t));
-  queue = calloc(n ? n : 1, sizeof(size_t));
-  lift_start = calloc(n ? n : 1, sizeof(size_t));
-  lift_count = calloc(n ? n : 1, sizeof(size_t));
-  ok = start && seen && queue && lift_start && lift_count;
+  lifts.seen = calloc(n ? n : 1, sizeof(size_t));
+  lifts.queue = calloc(n ? n : 1, sizeof(size_t));
+  lifts.start = calloc(n ? n : 1, sizeof(size_t));
+  lifts.count = calloc(n ? n : 1, sizeof(size_t));
+  int ok = lifts.seen && lifts.queue && lifts.start && lifts.count &&
+           build_caller_index(ctx, &index);
   for (size_t f = 0; ok && f < n; f++) {
-    lift_start[f] = NO_SITE;
-  }
-  for (size_t c = 0; ok && c < n; c++) {
-    for (size_t k = 0; k < ctx->fns[c].callee_count; k++) {
-      start[ctx->fns[c].callees[k] + 1]++;
-      edges++;
-    }
-  }
-  for (size_t f = 0; ok && f < n; f++) {
-    start[f + 1] += start[f];
-  }
-  from = ok ? calloc(edges ? edges : 1, sizeof(size_t)) : NULL;
-  at = ok ? calloc(edges ? edges : 1, sizeof(size_t)) : NULL;
-  ok = ok && from && at;
-  if (ok) {
-    size_t *fill = calloc(n ? n : 1, sizeof(size_t));
-    ok = fill != NULL;
-    for (size_t c = 0; ok && c < n; c++) {
-      for (size_t k = 0; k < ctx->fns[c].callee_count; k++) {
-        size_t callee = ctx->fns[c].callees[k];
-        size_t slot = start[callee] + fill[callee]++;
-        from[slot] = c;
-        at[slot] = ctx->fns[c].callee_sites[k];
-      }
-    }
-    free(fill);
+    lifts.start[f] = NO_SITE;
   }
   for (size_t g = 0; ok && g < ctx->global_count; g++) {
     size_t original = ctx->globals[g].writer_count;
@@ -1689,63 +1752,25 @@ static int place_unplaced_writers(Ctx *ctx, const Word *placed) {
       if (fn_placed(ctx, writer, placed)) {
         continue;
       }
-      if (lift_start[writer] == NO_SITE) {
-        size_t head = 0;
-        size_t tail = 0;
-        generation++;
-        lift_start[writer] = lifted;
-        seen[writer] = generation;
-        queue[tail++] = writer;
-        while (ok && head < tail) {
-          size_t x = queue[head++];
-          for (size_t e = start[x]; ok && e < start[x + 1]; e++) {
-            size_t caller = from[e];
-            if (seen[caller] == generation) {
-              continue;
-            }
-            seen[caller] = generation;
-            if (!fn_placed(ctx, caller, placed)) {
-              queue[tail++] = caller;
-              continue;
-            }
-            if (lifted == lift_capacity) {
-              size_t capacity = lift_capacity ? lift_capacity * 2 : 64;
-              size_t *fns = realloc(lift_fn, capacity * sizeof(size_t));
-              size_t *sites = fns ? realloc(lift_site, capacity * sizeof(size_t))
-                                  : NULL;
-              if (fns) {
-                lift_fn = fns;
-              }
-              if (!sites) {
-                ok = 0;
-                break;
-              }
-              lift_site = sites;
-              lift_capacity = capacity;
-            }
-            lift_fn[lifted] = caller;
-            lift_site[lifted] = at[e];
-            lifted++;
-          }
-        }
-        lift_count[writer] = lifted - lift_start[writer];
+      if (lifts.start[writer] == NO_SITE) {
+        ok = lift_writer(ctx, placed, &index, &lifts, writer);
       }
-      for (size_t l = 0; ok && l < lift_count[writer]; l++) {
+      for (size_t l = 0; ok && l < lifts.count[writer]; l++) {
         ok = note_global_writer(ctx, ctx->globals[g].name,
-                                lift_fn[lift_start[writer] + l],
-                                lift_site[lift_start[writer] + l], may);
+                                lifts.fn[lifts.start[writer] + l],
+                                lifts.site[lifts.start[writer] + l], may);
       }
     }
   }
-  free(start);
-  free(from);
-  free(at);
-  free(seen);
-  free(queue);
-  free(lift_start);
-  free(lift_count);
-  free(lift_fn);
-  free(lift_site);
+  free(index.start);
+  free(index.from);
+  free(index.at);
+  free(lifts.seen);
+  free(lifts.queue);
+  free(lifts.start);
+  free(lifts.count);
+  free(lifts.fn);
+  free(lifts.site);
   return ok;
 }
 

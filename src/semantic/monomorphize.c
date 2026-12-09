@@ -5119,6 +5119,13 @@ static void cc_add_env_drop(CCBuf *src, const char *drop_name,
   cc_buf_add(src, "*) {\n  drop(*__e);\n  __closure_free((rawptr)__e);\n}\n");
 }
 
+static CCBuf cc_closure_source(const FunctionDeclaration *fd,
+                               const CCEnv *caps, const char *env_name,
+                               const char *lam_name, const char *make_name,
+                               const char *drop_name);
+static void cc_move_lambda_body(ASTNode *lambda, FunctionDeclaration *fd,
+                                ASTNode *lifted, CCEnv *caps, int *had_error);
+
 static void cc_emit_capturing(ASTNode *lambda, FunctionDeclaration *fd,
                               CCEnv *caps, ASTNode *program, Program *prog,
                               ErrorReporter *reporter, int *had_error) {
@@ -5152,8 +5159,61 @@ static void cc_emit_capturing(ASTNode *lambda, FunctionDeclaration *fd,
   snprintf(lam_name, sizeof(lam_name), "__lam_%d", id);
   snprintf(make_name, sizeof(make_name), "__make_lam_%d", id);
   snprintf(drop_name, sizeof(drop_name), "__drop_lam_%d", id);
-  const char *ret = fd->return_type ? fd->return_type : "void";
+  CCBuf src =
+      cc_closure_source(fd, caps, env_name, lam_name, make_name, drop_name);
 
+  if (!src.data) {
+    *had_error = 1;
+    return;
+  }
+
+  Lexer *lx = lexer_create(src.data);
+  Parser *ps = lx ? parser_create(lx) : NULL;
+  ASTNode *sub = ps ? parser_parse_program(ps) : NULL;
+  Program *subp = (sub && sub->type == AST_PROGRAM) ? (Program *)sub->data : NULL;
+  if (!subp || subp->declaration_count < 3) {
+    if (reporter)
+      error_reporter_add_error(reporter, ERROR_SEMANTIC, lambda->location,
+                               "internal: failed to synthesize closure");
+    *had_error = 1;
+    free(src.data);
+    return;
+  }
+
+  cc_move_lambda_body(lambda, fd, subp->declarations[1], caps, had_error);
+
+  for (size_t i = 0; i < subp->declaration_count; i++) {
+    ASTNode *d = subp->declarations[i];
+    ASTNode **grown =
+        realloc(prog->declarations,
+                (prog->declaration_count + 1) * sizeof(ASTNode *));
+    if (!grown) {
+      *had_error = 1;
+      break;
+    }
+    prog->declarations = grown;
+    prog->declarations[prog->declaration_count++] = d;
+    ast_add_child(program, d);
+  }
+
+  fd->name = (char *)string_intern(make_name);
+  fd->env_struct_name = (char *)string_intern(env_name);
+  fd->captured_count = caps->count;
+  fd->captured_names = malloc(caps->count * sizeof(char *));
+  fd->captured_types = malloc(caps->count * sizeof(char *));
+  for (size_t i = 0; i < caps->count; i++) {
+    fd->captured_names[i] = (char *)string_intern(caps->names[i]);
+    fd->captured_types[i] = (char *)string_intern(caps->types[i]);
+  }
+
+  free(src.data);
+}
+
+static CCBuf cc_closure_source(const FunctionDeclaration *fd,
+                               const CCEnv *caps, const char *env_name,
+                               const char *lam_name, const char *make_name,
+                               const char *drop_name) {
+  const char *ret = fd->return_type ? fd->return_type : "void";
   CCBuf src = {0};
   cc_buf_add(&src, "struct ");
   cc_buf_add(&src, env_name);
@@ -5225,26 +5285,11 @@ static void cc_emit_capturing(ASTNode *lambda, FunctionDeclaration *fd,
   }
   cc_buf_add(&src, "  return __e;\n}\n");
   cc_add_env_drop(&src, drop_name, env_name);
+  return src;
+}
 
-  if (!src.data) {
-    *had_error = 1;
-    return;
-  }
-
-  Lexer *lx = lexer_create(src.data);
-  Parser *ps = lx ? parser_create(lx) : NULL;
-  ASTNode *sub = ps ? parser_parse_program(ps) : NULL;
-  Program *subp = (sub && sub->type == AST_PROGRAM) ? (Program *)sub->data : NULL;
-  if (!subp || subp->declaration_count < 3) {
-    if (reporter)
-      error_reporter_add_error(reporter, ERROR_SEMANTIC, lambda->location,
-                               "internal: failed to synthesize closure");
-    *had_error = 1;
-    free(src.data);
-    return;
-  }
-
-  ASTNode *lifted = subp->declarations[1];
+static void cc_move_lambda_body(ASTNode *lambda, FunctionDeclaration *fd,
+                                ASTNode *lifted, CCEnv *caps, int *had_error) {
   ASTNode *body = fd->body;
   fd->body = NULL;
   if (body) {
@@ -5287,32 +5332,6 @@ static void cc_emit_capturing(ASTNode *lambda, FunctionDeclaration *fd,
   }
   if (body)
     ast_destroy_node(body);
-
-  for (size_t i = 0; i < subp->declaration_count; i++) {
-    ASTNode *d = subp->declarations[i];
-    ASTNode **grown =
-        realloc(prog->declarations,
-                (prog->declaration_count + 1) * sizeof(ASTNode *));
-    if (!grown) {
-      *had_error = 1;
-      break;
-    }
-    prog->declarations = grown;
-    prog->declarations[prog->declaration_count++] = d;
-    ast_add_child(program, d);
-  }
-
-  fd->name = (char *)string_intern(make_name);
-  fd->env_struct_name = (char *)string_intern(env_name);
-  fd->captured_count = caps->count;
-  fd->captured_names = malloc(caps->count * sizeof(char *));
-  fd->captured_types = malloc(caps->count * sizeof(char *));
-  for (size_t i = 0; i < caps->count; i++) {
-    fd->captured_names[i] = (char *)string_intern(caps->names[i]);
-    fd->captured_types[i] = (char *)string_intern(caps->types[i]);
-  }
-
-  free(src.data);
 }
 
 static void cc_lift_lambda(ASTNode *lambda, ASTNode *program, Program *prog,

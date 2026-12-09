@@ -4491,21 +4491,8 @@ int ir_lower_expression(IRLoweringContext *context, IRFunction *function,
   return 1;
 }
 
-static int ir_lower_expression_inner(IRLoweringContext *context,
-                                     IRFunction *function,
-                                     ASTNode *expression,
-                                     IROperand *out_value) {
-  if (!context || !function || !expression || !out_value) {
-    return 0;
-  }
-  if (expression->resolved_type &&
-      type_checker_is_tile(expression->resolved_type)) {
-    return ir_lower_tile_expression(context, function, expression, NULL,
-                                    out_value);
-  }
-
-  *out_value = ir_operand_none();
-
+static int ir_runtime_value_allowed(IRLoweringContext *context,
+                                    const ASTNode *expression) {
   if (expression->resolved_type &&
       type_is_comptime_only(expression->resolved_type)) {
     if (context->type_checker) {
@@ -4520,9 +4507,8 @@ static int ir_lower_expression_inner(IRLoweringContext *context,
                      : "Type");
     return 0;
   }
-
   if (expression->type == AST_MEMBER_ACCESS) {
-    MemberAccess *member = (MemberAccess *)expression->data;
+    const MemberAccess *member = (const MemberAccess *)expression->data;
     if (member && member->object && member->object->resolved_type &&
         type_is_comptime_only(member->object->resolved_type)) {
       ir_set_error(context,
@@ -4531,10 +4517,13 @@ static int ir_lower_expression_inner(IRLoweringContext *context,
       return 0;
     }
   }
+  return 1;
+}
 
-  switch (expression->type) {
-  case AST_NUMBER_LITERAL: {
-    NumberLiteral *literal = (NumberLiteral *)expression->data;
+static int ir_lower_literal_value(IRLoweringContext *context,
+                                  ASTNode *expression, IROperand *out_value) {
+  if (expression->type == AST_NUMBER_LITERAL) {
+    const NumberLiteral *literal = (const NumberLiteral *)expression->data;
     if (!literal) {
       ir_set_error(context, "Malformed number literal");
       return 0;
@@ -4550,20 +4539,42 @@ static int ir_lower_expression_inner(IRLoweringContext *context,
     }
     return 1;
   }
-
-  case AST_STRING_LITERAL: {
-    StringLiteral *literal = (StringLiteral *)expression->data;
-    if (!literal || !literal->value) {
-      ir_set_error(context, "Malformed string literal");
-      return 0;
-    }
-    *out_value = ir_operand_string_n(literal->value, literal->length);
-    if (!out_value->name) {
-      ir_set_error(context, "Out of memory while lowering string literal");
-      return 0;
-    }
-    return 1;
+  const StringLiteral *literal = (const StringLiteral *)expression->data;
+  if (!literal || !literal->value) {
+    ir_set_error(context, "Malformed string literal");
+    return 0;
   }
+  *out_value = ir_operand_string_n(literal->value, literal->length);
+  if (!out_value->name) {
+    ir_set_error(context, "Out of memory while lowering string literal");
+    return 0;
+  }
+  return 1;
+}
+
+static int ir_lower_expression_inner(IRLoweringContext *context,
+                                     IRFunction *function,
+                                     ASTNode *expression,
+                                     IROperand *out_value) {
+  if (!context || !function || !expression || !out_value) {
+    return 0;
+  }
+  if (expression->resolved_type &&
+      type_checker_is_tile(expression->resolved_type)) {
+    return ir_lower_tile_expression(context, function, expression, NULL,
+                                    out_value);
+  }
+
+  *out_value = ir_operand_none();
+
+  if (!ir_runtime_value_allowed(context, expression)) {
+    return 0;
+  }
+
+  switch (expression->type) {
+  case AST_NUMBER_LITERAL:
+  case AST_STRING_LITERAL:
+    return ir_lower_literal_value(context, expression, out_value);
 
   case AST_IDENTIFIER:
     return ir_lower_identifier_value(context, function, expression, out_value);

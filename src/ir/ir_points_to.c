@@ -746,39 +746,32 @@ static void pt_mark_taken(IRPointsTo *pt, unsigned char *addressed,
   }
 }
 
-static void pt_count_runs(IRPointsTo *pt) {
+typedef struct {
+  size_t *calls;
+  size_t *caller;
+  size_t *site;
+  unsigned char *addressed;
+  unsigned char *site_in_loop;
+} PTCallFacts;
+
+static void pt_gather_calls(IRPointsTo *pt, PTCallFacts *facts) {
   IRProgram *program = pt->program;
-  size_t count = program->function_count;
-  size_t *calls = calloc(count ? count : 1, sizeof(size_t));
-  size_t *caller = calloc(count ? count : 1, sizeof(size_t));
-  size_t *site = calloc(count ? count : 1, sizeof(size_t));
-  unsigned char *addressed = calloc(count ? count : 1, 1);
-  pt->once = calloc(count ? count : 1, 1);
-  pt->open = calloc(count ? count : 1, 1);
-  if (!calls || !caller || !site || !addressed || !pt->once || !pt->open) {
-    pt->failed = 1;
-    free(calls);
-    free(caller);
-    free(site);
-    free(addressed);
-    return;
-  }
-  for (size_t f = 0; f < count; f++) {
+  for (size_t f = 0; f < program->function_count; f++) {
     const IRFunction *fn = program->functions[f];
     for (size_t k = 0; fn && k < fn->instruction_count; k++) {
       const IRInstruction *in = &fn->instructions[k];
       if (in->op == IR_OP_CALL) {
         size_t callee = pt_function_index(pt, in->text);
         if (callee != PT_NONE) {
-          calls[callee]++;
-          caller[callee] = f;
-          site[callee] = k;
+          facts->calls[callee]++;
+          facts->caller[callee] = f;
+          facts->site[callee] = k;
         }
       }
-      pt_mark_taken(pt, addressed, &in->lhs);
-      pt_mark_taken(pt, addressed, &in->rhs);
+      pt_mark_taken(pt, facts->addressed, &in->lhs);
+      pt_mark_taken(pt, facts->addressed, &in->rhs);
       for (size_t a = 0; a < in->argument_count; a++) {
-        pt_mark_taken(pt, addressed, &in->arguments[a]);
+        pt_mark_taken(pt, facts->addressed, &in->arguments[a]);
       }
     }
   }
@@ -786,62 +779,119 @@ static void pt_count_runs(IRPointsTo *pt) {
     const IRModuleSymbol *symbol = &program->module_symbols[i];
     size_t taken = pt_function_index(pt, symbol->init_symbol_ref);
     if (taken != PT_NONE) {
-      addressed[taken] = 1;
+      facts->addressed[taken] = 1;
     }
     for (size_t r = 0; r < symbol->init_reloc_count; r++) {
       taken = pt_function_index(pt, symbol->init_relocs[r].symbol);
       if (taken != PT_NONE) {
-        addressed[taken] = 1;
+        facts->addressed[taken] = 1;
       }
     }
   }
+}
+
+static int pt_mark_sites_in_loop(IRPointsTo *pt, PTCallFacts *facts) {
+  IRProgram *program = pt->program;
+  size_t count = program->function_count;
   unsigned char **marks = calloc(count ? count : 1, sizeof(unsigned char *));
-  unsigned char *site_in_loop = calloc(count ? count : 1, 1);
-  for (size_t f = 0; marks && site_in_loop && f < count; f++) {
-    pt->open[f] = addressed[f] || calls[f] == 0;
-    if (calls[f] != 1 || !program->functions[caller[f]]) {
+  if (!marks) {
+    return 0;
+  }
+  for (size_t f = 0; f < count; f++) {
+    size_t from = facts->caller[f];
+    pt->open[f] = facts->addressed[f] || facts->calls[f] == 0;
+    if (facts->calls[f] != 1 || !program->functions[from]) {
       continue;
     }
-    if (!marks[caller[f]]) {
-      marks[caller[f]] = pt_loop_marks(program->functions[caller[f]]);
+    if (!marks[from]) {
+      marks[from] = pt_loop_marks(program->functions[from]);
     }
-    site_in_loop[f] = !marks[caller[f]] || marks[caller[f]][site[f]];
+    facts->site_in_loop[f] = !marks[from] || marks[from][facts->site[f]];
   }
-  for (size_t round = 0; site_in_loop && round < count; round++) {
-    int changed = 0;
-    for (size_t f = 0; f < count; f++) {
-      const IRFunction *fn = program->functions[f];
-      int once = 0;
-      if (pt->once[f] || !fn || !fn->name) {
-        continue;
-      }
-      if (strcmp(fn->name, "main") == 0) {
-        once = calls[f] == 0 && !addressed[f];
-      } else {
-        once = calls[f] == 1 && !addressed[f] && caller[f] != f &&
-               pt->once[caller[f]] && !site_in_loop[f];
-      }
-      if (once) {
-        pt->once[f] = 1;
-        changed = 1;
-      }
-    }
-    if (!changed) {
-      break;
-    }
-  }
-  if (!marks || !site_in_loop) {
-    pt->failed = 1;
-  }
-  for (size_t f = 0; marks && f < count; f++) {
+  for (size_t f = 0; f < count; f++) {
     free(marks[f]);
   }
   free(marks);
-  free(site_in_loop);
-  free(calls);
-  free(caller);
-  free(site);
-  free(addressed);
+  return 1;
+}
+
+enum { PT_ONCE_UNKNOWN, PT_ONCE_WALKING, PT_ONCE_YES, PT_ONCE_NO };
+
+static unsigned char pt_once_alone(const IRPointsTo *pt,
+                                   const PTCallFacts *facts, size_t f) {
+  const IRFunction *fn = pt->program->functions[f];
+  if (!fn || !fn->name) {
+    return PT_ONCE_NO;
+  }
+  if (strcmp(fn->name, "main") == 0) {
+    return facts->calls[f] == 0 && !facts->addressed[f] ? PT_ONCE_YES
+                                                         : PT_ONCE_NO;
+  }
+  return facts->calls[f] == 1 && !facts->addressed[f] &&
+                 facts->caller[f] != f && !facts->site_in_loop[f]
+             ? PT_ONCE_UNKNOWN
+             : PT_ONCE_NO;
+}
+
+static int pt_solve_once(IRPointsTo *pt, const PTCallFacts *facts) {
+  size_t count = pt->program->function_count;
+  unsigned char *state = calloc(count ? count : 1, 1);
+  size_t *chain = calloc(count ? count : 1, sizeof(size_t));
+  if (!state || !chain) {
+    free(state);
+    free(chain);
+    return 0;
+  }
+  for (size_t f = 0; f < count; f++) {
+    size_t depth = 0;
+    size_t x = f;
+    while (state[x] == PT_ONCE_UNKNOWN) {
+      unsigned char alone = pt_once_alone(pt, facts, x);
+      if (alone != PT_ONCE_UNKNOWN) {
+        state[x] = alone;
+        break;
+      }
+      state[x] = PT_ONCE_WALKING;
+      chain[depth++] = x;
+      x = facts->caller[x];
+    }
+    unsigned char answer = state[x] == PT_ONCE_YES ? PT_ONCE_YES : PT_ONCE_NO;
+    while (depth > 0) {
+      state[chain[--depth]] = answer;
+    }
+  }
+  for (size_t f = 0; f < count; f++) {
+    pt->once[f] = state[f] == PT_ONCE_YES;
+  }
+  free(state);
+  free(chain);
+  return 1;
+}
+
+static void pt_count_runs(IRPointsTo *pt) {
+  size_t count = pt->program->function_count;
+  PTCallFacts facts;
+  facts.calls = calloc(count ? count : 1, sizeof(size_t));
+  facts.caller = calloc(count ? count : 1, sizeof(size_t));
+  facts.site = calloc(count ? count : 1, sizeof(size_t));
+  facts.addressed = calloc(count ? count : 1, 1);
+  facts.site_in_loop = calloc(count ? count : 1, 1);
+  pt->once = calloc(count ? count : 1, 1);
+  pt->open = calloc(count ? count : 1, 1);
+  if (!facts.calls || !facts.caller || !facts.site || !facts.addressed ||
+      !facts.site_in_loop || !pt->once || !pt->open) {
+    pt->failed = 1;
+  } else {
+    pt_gather_calls(pt, &facts);
+    if (!pt_mark_sites_in_loop(pt, &facts) || !pt_solve_once(pt, &facts)) {
+      pt->failed = 1;
+    }
+  }
+  free(facts.calls);
+  free(facts.caller);
+  free(facts.site);
+  free(facts.addressed);
+  free(facts.site_in_loop);
 }
 
 static int pt_defines_dest(const IRInstruction *in) {
@@ -918,6 +968,84 @@ static int pt_library_call(IRPointsTo *pt, size_t f, const IRInstruction *in,
   return 0;
 }
 
+static void pt_address_of(IRPointsTo *pt, size_t f, size_t k,
+                          const IRInstruction *in) {
+  int object = -1;
+  size_t dest = pt_operand_node(pt, f, &in->dest);
+  if (in->lhs.kind == IR_OPERAND_SYMBOL && in->lhs.name) {
+    if (pt_is_local(pt, f, in->lhs.name)) {
+      object = pt_object(pt, PT_LOCAL, in->lhs.name, f, k, in->location,
+                         pt->once[f]);
+    } else if (pt_function_index(pt, in->lhs.name) == PT_NONE) {
+      object = pt_object(pt, PT_GLOBAL, in->lhs.name, f, k, in->location, 1);
+    }
+  } else {
+    pt_edge(pt, pt_operand_node(pt, f, &in->lhs), dest);
+  }
+  pt_base(pt, dest, object);
+}
+
+static void pt_call(IRPointsTo *pt, size_t f, size_t k, IRInstruction *in,
+                    unsigned char **loops) {
+  size_t callee =
+      in->op == IR_OP_CALL ? pt_function_index(pt, in->text) : PT_NONE;
+  size_t dest = pt_operand_node(pt, f, &in->dest);
+  if (in->op == IR_OP_NEW ||
+      (in->text && ir_effects_name_is_allocator(in->text))) {
+    if (!*loops) {
+      *loops = pt_loop_marks(pt->program->functions[f]);
+    }
+    pt_base(pt, dest,
+            pt_object(pt, PT_SITE, NULL, f, k, in->location,
+                      pt->once[f] && *loops && !(*loops)[k]));
+    for (size_t a = 0; a < in->argument_count; a++) {
+      pt_content_copy(pt, f, &in->arguments[a], dest);
+    }
+    return;
+  }
+  if (callee != PT_NONE) {
+    IRFunction *target = pt->program->functions[callee];
+    for (size_t a = 0; a < in->argument_count; a++) {
+      if (a < target->parameter_count && target->parameter_names[a]) {
+        pt_edge(pt, pt_operand_node(pt, f, &in->arguments[a]),
+                pt_local_node(pt, callee, target->parameter_names[a]));
+      } else {
+        pt_escape(pt, f, &in->arguments[a]);
+      }
+    }
+    pt_edge(pt, pt->returns[callee], dest);
+    return;
+  }
+  if (pt_library_call(pt, f, in, dest)) {
+    return;
+  }
+  for (size_t a = 0; a < in->argument_count; a++) {
+    pt_escape(pt, f, &in->arguments[a]);
+  }
+  pt_base(pt, dest, 0);
+}
+
+static void pt_join(IRPointsTo *pt, size_t f, const IRInstruction *in) {
+  size_t dest = pt_operand_node(pt, f, &in->dest);
+  pt_edge(pt, pt_operand_node(pt, f, &in->lhs), dest);
+  pt_edge(pt, pt_operand_node(pt, f, &in->rhs), dest);
+  for (size_t a = 0; a < in->argument_count; a++) {
+    pt_edge(pt, pt_operand_node(pt, f, &in->arguments[a]), dest);
+  }
+}
+
+static void pt_opaque_call(IRPointsTo *pt, size_t f, const IRInstruction *in) {
+  pt_escape(pt, f, &in->lhs);
+  for (size_t a = 0; a < in->argument_count; a++) {
+    pt_escape(pt, f, &in->arguments[a]);
+  }
+  if (in->dest.name &&
+      (in->dest.kind == IR_OPERAND_TEMP || in->dest.kind == IR_OPERAND_SYMBOL) &&
+      in->op != IR_OP_GPU_LAUNCH) {
+    pt_base(pt, pt_operand_node(pt, f, &in->dest), 0);
+  }
+}
+
 static void pt_constraints(IRPointsTo *pt, size_t f) {
   IRFunction *fn = pt->program->functions[f];
   unsigned char *loops = NULL;
@@ -942,23 +1070,9 @@ static void pt_constraints(IRPointsTo *pt, size_t f) {
       continue;
     }
     switch (in->op) {
-    case IR_OP_ADDRESS_OF: {
-      int object = -1;
-      dest = pt_operand_node(pt, f, &in->dest);
-      if (in->lhs.kind == IR_OPERAND_SYMBOL && in->lhs.name) {
-        if (pt_is_local(pt, f, in->lhs.name)) {
-          object = pt_object(pt, PT_LOCAL, in->lhs.name, f, k, in->location,
-                             pt->once[f]);
-        } else if (pt_function_index(pt, in->lhs.name) == PT_NONE) {
-          object = pt_object(pt, PT_GLOBAL, in->lhs.name, f, k, in->location,
-                             1);
-        }
-      } else {
-        pt_edge(pt, pt_operand_node(pt, f, &in->lhs), dest);
-      }
-      pt_base(pt, dest, object);
+    case IR_OP_ADDRESS_OF:
+      pt_address_of(pt, f, k, in);
       break;
-    }
     case IR_OP_ASSIGN:
     case IR_OP_CAST:
     case IR_OP_UNARY:
@@ -975,12 +1089,7 @@ static void pt_constraints(IRPointsTo *pt, size_t f) {
       break;
     case IR_OP_SELECT:
     case IR_OP_PHI:
-      dest = pt_operand_node(pt, f, &in->dest);
-      pt_edge(pt, pt_operand_node(pt, f, &in->lhs), dest);
-      pt_edge(pt, pt_operand_node(pt, f, &in->rhs), dest);
-      for (size_t a = 0; a < in->argument_count; a++) {
-        pt_edge(pt, pt_operand_node(pt, f, &in->arguments[a]), dest);
-      }
+      pt_join(pt, f, in);
       break;
     case IR_OP_LOAD:
       pt_load(pt, pt_operand_node(pt, f, &in->lhs),
@@ -995,60 +1104,16 @@ static void pt_constraints(IRPointsTo *pt, size_t f) {
       }
       break;
     case IR_OP_NEW:
-    case IR_OP_CALL: {
-      size_t callee =
-          in->op == IR_OP_CALL ? pt_function_index(pt, in->text) : PT_NONE;
-      dest = pt_operand_node(pt, f, &in->dest);
-      if (in->op == IR_OP_NEW ||
-          (in->text && ir_effects_name_is_allocator(in->text))) {
-        if (!loops) {
-          loops = pt_loop_marks(fn);
-        }
-        pt_base(pt, dest,
-                pt_object(pt, PT_SITE, NULL, f, k, in->location,
-                          pt->once[f] && loops && !loops[k]));
-        for (size_t a = 0; a < in->argument_count; a++) {
-          pt_content_copy(pt, f, &in->arguments[a], dest);
-        }
-        break;
-      }
-      if (callee != PT_NONE) {
-        IRFunction *target = pt->program->functions[callee];
-        for (size_t a = 0; a < in->argument_count; a++) {
-          if (a < target->parameter_count && target->parameter_names[a]) {
-            pt_edge(pt, pt_operand_node(pt, f, &in->arguments[a]),
-                    pt_local_node(pt, callee, target->parameter_names[a]));
-          } else {
-            pt_escape(pt, f, &in->arguments[a]);
-          }
-        }
-        pt_edge(pt, pt->returns[callee], dest);
-        break;
-      }
-      if (pt_library_call(pt, f, in, dest)) {
-        break;
-      }
-      for (size_t a = 0; a < in->argument_count; a++) {
-        pt_escape(pt, f, &in->arguments[a]);
-      }
-      pt_base(pt, dest, 0);
+    case IR_OP_CALL:
+      pt_call(pt, f, k, in, &loops);
       break;
-    }
     case IR_OP_RETURN:
       pt_edge(pt, pt_operand_node(pt, f, &in->lhs), pt->returns[f]);
       break;
     case IR_OP_CALL_INDIRECT:
     case IR_OP_GPU_LAUNCH:
     case IR_OP_INLINE_ASM:
-      pt_escape(pt, f, &in->lhs);
-      for (size_t a = 0; a < in->argument_count; a++) {
-        pt_escape(pt, f, &in->arguments[a]);
-      }
-      if (in->dest.name && (in->dest.kind == IR_OPERAND_TEMP ||
-                            in->dest.kind == IR_OPERAND_SYMBOL) &&
-          in->op != IR_OP_GPU_LAUNCH) {
-        pt_base(pt, pt_operand_node(pt, f, &in->dest), 0);
-      }
+      pt_opaque_call(pt, f, in);
       break;
     case IR_OP_MEMCPY_INLINE:
     case IR_OP_SIMD_COPY:

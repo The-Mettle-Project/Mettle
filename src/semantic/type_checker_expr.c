@@ -566,6 +566,64 @@ static int type_checker_auto_address_receiver(TypeChecker *checker,
   return 1;
 }
 
+static void type_checker_report_method_without_struct(TypeChecker *checker,
+                                                      ASTNode *expression,
+                                                      CallExpression *call,
+                                                      Type *receiver_type) {
+  const char *receiver_name =
+      (receiver_type && receiver_type->name) ? receiver_type->name : "unknown";
+  int is_sequence = receiver_type && (receiver_type->kind == TYPE_ARRAY ||
+                                      receiver_type->kind == TYPE_SLICE ||
+                                      receiver_type->kind == TYPE_STRING);
+  int asks_length = strcmp(call->function_name, "len") == 0 ||
+                    strcmp(call->function_name, "length") == 0 ||
+                    strcmp(call->function_name, "size") == 0 ||
+                    strcmp(call->function_name, "count") == 0;
+  char message[512];
+  snprintf(message, sizeof(message),
+           "'.%s()' calls a method, and methods belong to structs; this "
+           "value has type '%s'",
+           call->function_name, receiver_name);
+  type_checker_error_help(
+      checker, expression->location, call->function_name, message,
+      "no methods here",
+      is_sequence && asks_length
+          ? "the length is a field: write `.length` with no parentheses"
+          : "call a function with the value as its argument: "
+            "`name(value)`");
+}
+
+static int type_checker_call_through_field(TypeChecker *checker,
+                                           ASTNode *expression,
+                                           CallExpression *call) {
+  ASTNode **args = call->arguments;
+  size_t argc = call->argument_count;
+  ASTNode *member = ast_create_member_access(call->object, call->function_name,
+                                             expression->location);
+  FuncPtrCall *fp = member ? malloc(sizeof(FuncPtrCall)) : NULL;
+  if (!fp) {
+    type_checker_set_error_at_location(
+        checker, expression->location,
+        "Out of memory while resolving field call");
+    return 0;
+  }
+  fp->function = member;
+  fp->arguments = args;
+  fp->argument_count = argc;
+  fp->effect_signature = NULL;
+  expression->child_count = 0;
+  expression->type = AST_FUNC_PTR_CALL;
+  expression->data = fp;
+  expression->resolved_type = NULL;
+  ast_add_child(expression, member);
+  for (size_t i = 0; i < argc; i++) {
+    if (args[i]) {
+      ast_add_child(expression, args[i]);
+    }
+  }
+  return 1;
+}
+
 int type_checker_desugar_struct_method_call(TypeChecker *checker,
                                                    ASTNode *expression,
                                                    CallExpression *call) {
@@ -584,27 +642,8 @@ int type_checker_desugar_struct_method_call(TypeChecker *checker,
   receiver_type = type_checker_infer_type(checker, call->object);
   struct_type = type_checker_method_receiver_struct_type(receiver_type);
   if (!struct_type || !struct_type->name) {
-    const char *receiver_name =
-        (receiver_type && receiver_type->name) ? receiver_type->name : "unknown";
-    int is_sequence = receiver_type && (receiver_type->kind == TYPE_ARRAY ||
-                                        receiver_type->kind == TYPE_SLICE ||
-                                        receiver_type->kind == TYPE_STRING);
-    int asks_length = strcmp(call->function_name, "len") == 0 ||
-                      strcmp(call->function_name, "length") == 0 ||
-                      strcmp(call->function_name, "size") == 0 ||
-                      strcmp(call->function_name, "count") == 0;
-    char message[512];
-    snprintf(message, sizeof(message),
-             "'.%s()' calls a method, and methods belong to structs; this "
-             "value has type '%s'",
-             call->function_name, receiver_name);
-    type_checker_error_help(
-        checker, expression->location, call->function_name, message,
-        "no methods here",
-        is_sequence && asks_length
-            ? "the length is a field: write `.length` with no parentheses"
-            : "call a function with the value as its argument: "
-              "`name(value)`");
+    type_checker_report_method_without_struct(checker, expression, call,
+                                              receiver_type);
     return 0;
   }
 
@@ -673,39 +712,7 @@ int type_checker_desugar_struct_method_call(TypeChecker *checker,
     Type *field_type = type_get_field_type(struct_type, call->function_name);
     if (field_type && field_type->kind == TYPE_FUNCTION_POINTER) {
       free(mangled_name);
-      ASTNode *obj = call->object;
-      ASTNode **args = call->arguments;
-      size_t argc = call->argument_count;
-      ASTNode *member = ast_create_member_access(obj, call->function_name,
-                                                 expression->location);
-      if (!member) {
-        type_checker_set_error_at_location(
-            checker, expression->location,
-            "Out of memory while resolving field call");
-        return 0;
-      }
-      FuncPtrCall *fp = malloc(sizeof(FuncPtrCall));
-      if (!fp) {
-        type_checker_set_error_at_location(
-            checker, expression->location,
-            "Out of memory while resolving field call");
-        return 0;
-      }
-      fp->function = member;
-      fp->arguments = args;
-      fp->argument_count = argc;
-      fp->effect_signature = NULL;
-      expression->child_count = 0;
-      expression->type = AST_FUNC_PTR_CALL;
-      expression->data = fp;
-      expression->resolved_type = NULL;
-      ast_add_child(expression, member);
-      for (size_t i = 0; i < argc; i++) {
-        if (args[i]) {
-          ast_add_child(expression, args[i]);
-        }
-      }
-      return 1;
+      return type_checker_call_through_field(checker, expression, call);
     }
 
     type_checker_report_undefined_method(checker, expression, call,
@@ -4378,6 +4385,16 @@ type_checker_check_call_loop_bounds(checker, call, func_symbol,
   return 1;
 }
 
+static Type *type_checker_infer_constructor_call(TypeChecker *checker,
+                                                 ASTNode *expression,
+                                                 CallExpression *call,
+                                                 Symbol *func_symbol,
+                                                 Type *call_target);
+static int type_checker_call_allowed_here(TypeChecker *checker,
+                                          ASTNode *expression,
+                                          CallExpression *call,
+                                          Symbol *func_symbol);
+
 static Type *type_checker_infer_user_call(TypeChecker *checker,
                                           ASTNode *expression,
                                           CallExpression *call,
@@ -4415,60 +4432,8 @@ static Type *type_checker_infer_user_call(TypeChecker *checker,
   }
 
   if (func_symbol->kind == SYMBOL_TAGGED_ENUM_CONSTRUCTOR) {
-    func_symbol = type_checker_retarget_constructor(
-        checker, func_symbol, call_target, call->function_name,
-        &call->function_name);
-    Type *enum_type = func_symbol->data.constructor.enum_type;
-    Type *payload_type = func_symbol->data.constructor.payload_type;
-    size_t expected_args = payload_type ? 1 : 0;
-
-    if (payload_type && payload_type->variant_values >= 2 &&
-        !(call->argument_count == 1 && call->arguments[0] &&
-          call->arguments[0]->type == AST_AGGREGATE_LITERAL)) {
-      if (call->argument_count != payload_type->variant_values) {
-        type_checker_set_error_at_location(
-            checker, expression->location,
-            "'%s' carries %zu values, and this call passes %zu",
-            call->function_name, payload_type->variant_values,
-            call->argument_count);
-        return NULL;
-      }
-      if (!type_checker_gather_variant_values(expression, call)) {
-        type_checker_set_error_at_location(checker, expression->location,
-                                           "Out of memory");
-        return NULL;
-      }
-    }
-
-    if (call->argument_count != expected_args) {
-      char error_msg[512];
-      snprintf(error_msg, sizeof(error_msg),
-               "Constructor '%s' expects %llu arguments, got %llu",
-               call->function_name, (unsigned long long)expected_args,
-               (unsigned long long)call->argument_count);
-      type_checker_set_error_at_location(checker, expression->location,
-                                         error_msg);
-      return NULL;
-    }
-
-    if (payload_type && call->argument_count == 1) {
-      Type *saved_target = checker->aggregate_target_type;
-      checker->aggregate_target_type = payload_type;
-      Type *arg_type = type_checker_infer_type(checker, call->arguments[0]);
-      checker->aggregate_target_type = saved_target;
-      if (!arg_type) {
-        return NULL;
-      }
-      if (!type_checker_is_assignable_from(checker, payload_type, arg_type,
-                                           call->arguments[0])) {
-        type_checker_report_assign_mismatch(checker, call->arguments[0],
-                                            call->arguments[0]->location,
-                                            payload_type, arg_type);
-        return NULL;
-      }
-    }
-
-    return enum_type;
+    return type_checker_infer_constructor_call(checker, expression, call,
+                                               func_symbol, call_target);
   }
 
   if (func_symbol->kind != SYMBOL_FUNCTION) {
@@ -4476,6 +4441,104 @@ static Type *type_checker_infer_user_call(TypeChecker *checker,
     return NULL;
   }
 
+  if (!type_checker_call_allowed_here(checker, expression, call,
+                                      func_symbol) ||
+      !type_checker_check_call_arguments(checker, expression, call,
+                                         func_symbol)) {
+    return NULL;
+  }
+
+  return func_symbol->data.function.return_type;
+}
+
+static Type *type_checker_infer_constructor_call(TypeChecker *checker,
+                                                 ASTNode *expression,
+                                                 CallExpression *call,
+                                                 Symbol *func_symbol,
+                                                 Type *call_target) {
+  func_symbol = type_checker_retarget_constructor(
+      checker, func_symbol, call_target, call->function_name,
+      &call->function_name);
+  Type *enum_type = func_symbol->data.constructor.enum_type;
+  Type *payload_type = func_symbol->data.constructor.payload_type;
+  size_t expected_args = payload_type ? 1 : 0;
+
+  if (payload_type && payload_type->variant_values >= 2 &&
+      !(call->argument_count == 1 && call->arguments[0] &&
+        call->arguments[0]->type == AST_AGGREGATE_LITERAL)) {
+    if (call->argument_count != payload_type->variant_values) {
+      type_checker_set_error_at_location(
+          checker, expression->location,
+          "'%s' carries %zu values, and this call passes %zu",
+          call->function_name, payload_type->variant_values,
+          call->argument_count);
+      return NULL;
+    }
+    if (!type_checker_gather_variant_values(expression, call)) {
+      type_checker_set_error_at_location(checker, expression->location,
+                                         "Out of memory");
+      return NULL;
+    }
+  }
+
+  if (call->argument_count != expected_args) {
+    char error_msg[512];
+    snprintf(error_msg, sizeof(error_msg),
+             "Constructor '%s' expects %llu arguments, got %llu",
+             call->function_name, (unsigned long long)expected_args,
+             (unsigned long long)call->argument_count);
+    type_checker_set_error_at_location(checker, expression->location,
+                                       error_msg);
+    return NULL;
+  }
+
+  if (payload_type && call->argument_count == 1) {
+    Type *saved_target = checker->aggregate_target_type;
+    checker->aggregate_target_type = payload_type;
+    Type *arg_type = type_checker_infer_type(checker, call->arguments[0]);
+    checker->aggregate_target_type = saved_target;
+    if (!arg_type) {
+      return NULL;
+    }
+    if (!type_checker_is_assignable_from(checker, payload_type, arg_type,
+                                         call->arguments[0])) {
+      type_checker_report_assign_mismatch(checker, call->arguments[0],
+                                          call->arguments[0]->location,
+                                          payload_type, arg_type);
+      return NULL;
+    }
+  }
+
+  return enum_type;
+}
+
+static void type_checker_report_call_site(TypeChecker *checker,
+                                          ASTNode *expression,
+                                          const CallExpression *call,
+                                          const char *message,
+                                          const char *suggestion) {
+  checker->has_error = 1;
+  free(checker->error_message);
+  checker->error_message = strdup(message);
+  if (checker->error_reporter) {
+    SourceSpan span = source_span_from_location(expression->location,
+                                                strlen(call->function_name));
+    span = error_reporter_span_snap_to_token(checker->error_reporter, span,
+                                             call->function_name);
+    error_reporter_add_error_with_span_and_suggestion(
+        checker->error_reporter, ERROR_SEMANTIC, span, message, suggestion);
+  }
+}
+
+static int type_checker_call_allowed_here(TypeChecker *checker,
+                                          ASTNode *expression,
+                                          CallExpression *call,
+                                          Symbol *func_symbol) {
+  FunctionDeclaration *caller =
+      checker->current_function_decl && checker->current_function_decl->data
+          ? (FunctionDeclaration *)checker->current_function_decl->data
+          : NULL;
+  char error_msg[256];
   if (func_symbol->is_kernel) {
     type_checker_set_error_at_location(
         checker, expression->location,
@@ -4485,73 +4548,35 @@ static Type *type_checker_infer_user_call(TypeChecker *checker,
             ? checker->current_function->name
             : "this module",
         func_symbol->name);
-    return NULL;
+    return 0;
   }
-
-  if (func_symbol->is_rule) {
-    FunctionDeclaration *caller =
-        checker->current_function_decl && checker->current_function_decl->data
-            ? (FunctionDeclaration *)checker->current_function_decl->data
-            : NULL;
-    if (!caller || (!caller->is_rule && !caller->meta_role)) {
-      char error_msg[256];
-      snprintf(error_msg, sizeof(error_msg),
-               "'%s' is a %s: it runs while compiling and is not part of "
-               "the program, so the program cannot call it",
-               call->function_name,
-               func_symbol->is_meta ? "metafunction" : "@rule");
-      checker->has_error = 1;
-      free(checker->error_message);
-      checker->error_message = strdup(error_msg);
-      if (checker->error_reporter) {
-        SourceSpan span = source_span_from_location(
-            expression->location, strlen(call->function_name));
-        span = error_reporter_span_snap_to_token(checker->error_reporter,
-                                                 span, call->function_name);
-        error_reporter_add_error_with_span_and_suggestion(
-            checker->error_reporter, ERROR_SEMANTIC, span, error_msg,
-            "move the shared logic into an ordinary function both can call");
-      }
-      return NULL;
-    }
+  if (func_symbol->is_rule &&
+      (!caller || (!caller->is_rule && !caller->meta_role))) {
+    snprintf(error_msg, sizeof(error_msg),
+             "'%s' is a %s: it runs while compiling and is not part of "
+             "the program, so the program cannot call it",
+             call->function_name,
+             func_symbol->is_meta ? "metafunction" : "@rule");
+    type_checker_report_call_site(
+        checker, expression, call, error_msg,
+        "move the shared logic into an ordinary function both can call");
+    return 0;
   }
-
   if (func_symbol->is_builtin &&
       (strcmp(call->function_name, "assert") == 0 ||
-       strcmp(call->function_name, "assert_eq") == 0)) {
-    FunctionDeclaration *current_fn =
-        checker->current_function_decl && checker->current_function_decl->data
-            ? (FunctionDeclaration *)checker->current_function_decl->data
-            : NULL;
-    if (!current_fn || !current_fn->is_test) {
-      char error_msg[256];
-      snprintf(error_msg, sizeof(error_msg),
-               "'%s' is a compile-time test builtin and can only be called "
-               "inside a @test function",
-               call->function_name);
-      checker->has_error = 1;
-      free(checker->error_message);
-      checker->error_message = strdup(error_msg);
-      if (checker->error_reporter) {
-        SourceSpan span = source_span_from_location(
-            expression->location, strlen(call->function_name));
-        span = error_reporter_span_snap_to_token(checker->error_reporter,
-                                                 span, call->function_name);
-        error_reporter_add_error_with_span_and_suggestion(
-            checker->error_reporter, ERROR_SEMANTIC, span, error_msg,
-            "mark the enclosing function @test and run it with `mettle "
-            "test`, or use an if + return instead");
-      }
-      return NULL;
-    }
+       strcmp(call->function_name, "assert_eq") == 0) &&
+      (!caller || !caller->is_test)) {
+    snprintf(error_msg, sizeof(error_msg),
+             "'%s' is a compile-time test builtin and can only be called "
+             "inside a @test function",
+             call->function_name);
+    type_checker_report_call_site(
+        checker, expression, call, error_msg,
+        "mark the enclosing function @test and run it with `mettle "
+        "test`, or use an if + return instead");
+    return 0;
   }
-
-  if (!type_checker_check_call_arguments(checker, expression, call,
-                                        func_symbol)) {
-    return NULL;
-  }
-
-  return func_symbol->data.function.return_type;
+  return 1;
 }
 
 static Type *type_checker_infer_call(TypeChecker *checker,

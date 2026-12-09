@@ -1124,6 +1124,18 @@ static int comptime_is_space(char c) {
          c == '\f';
 }
 
+static int comptime_is_std_conv(const Symbol *callee) {
+  const char *home = callee ? callee->decl_file : NULL;
+  size_t home_length = home ? strlen(home) : 0;
+  return callee && callee->kind == SYMBOL_FUNCTION && home_length >= 15 &&
+         strcmp(home + home_length - 11, "conv.mettle") == 0 &&
+         (strncmp(home + home_length - 15, "std/", 4) == 0 ||
+          strncmp(home + home_length - 15, "std\\", 4) == 0);
+}
+
+static int comptime_text_pair(const char *name, const char *text,
+                              const char *other, ComptimeValue *out_value);
+
 static int comptime_string_call(TypeChecker *checker,
                                 const CallExpression *call,
                                 ComptimeValue *out_value) {
@@ -1134,15 +1146,8 @@ static int comptime_string_call(TypeChecker *checker,
   long long length = 0;
   Symbol *callee = name ? symbol_table_lookup(checker->symbol_table, name)
                         : NULL;
-  const char *home = callee ? callee->decl_file : NULL;
-  size_t home_length = home ? strlen(home) : 0;
-  if (!callee || callee->kind != SYMBOL_FUNCTION || home_length < 15 ||
-      strcmp(home + home_length - 11, "conv.mettle") != 0 ||
-      (strncmp(home + home_length - 15, "std/", 4) != 0 &&
-       strncmp(home + home_length - 15, "std\\", 4) != 0)) {
-    return 0;
-  }
-  if (call->object || !comptime_text_argument(checker, call, 0, &text)) {
+  if (!comptime_is_std_conv(callee) || call->object ||
+      !comptime_text_argument(checker, call, 0, &text)) {
     return 0;
   }
   size_t size = strlen(text);
@@ -1177,6 +1182,12 @@ static int comptime_string_call(TypeChecker *checker,
       !comptime_text_argument(checker, call, 1, &other)) {
     return 0;
   }
+  return comptime_text_pair(name, text, other, out_value);
+}
+
+static int comptime_text_pair(const char *name, const char *text,
+                              const char *other, ComptimeValue *out_value) {
+  size_t size = strlen(text);
   size_t other_size = strlen(other);
   if (strcmp(name, "str_compare") == 0) {
     int order = strcmp(text, other);
@@ -1287,6 +1298,11 @@ static int comptime_binary(TypeChecker *checker, ASTNode *expression,
   return 0;
 }
 
+static int comptime_call(TypeChecker *checker, ASTNode *expression,
+                         ComptimeValue *out_value);
+static int comptime_index(TypeChecker *checker, ASTNode *expression,
+                          ComptimeValue *out_value);
+
 int type_checker_eval_comptime(TypeChecker *checker, ASTNode *expression,
                                ComptimeValue *out_value) {
   if (!checker || !expression || !out_value) {
@@ -1338,72 +1354,8 @@ int type_checker_eval_comptime(TypeChecker *checker, ASTNode *expression,
     return 0;
   }
 
-  case AST_FUNCTION_CALL: {
-    CallExpression *call = (CallExpression *)expression->data;
-    if (!call || !call->function_name) {
-      return 0;
-    }
-    if (strcmp(call->function_name, "offsetof") == 0) {
-      long long offset = 0;
-      if (!type_checker_eval_offsetof(checker, call, expression->location,
-                                      &offset)) {
-        return 0;
-      }
-      *out_value = comptime_int(offset);
-      return 1;
-    }
-    if (strcmp(call->function_name, "typeof") == 0) {
-      Type *referred = type_checker_resolve_typeof_argument(
-          checker, call, expression->location);
-      if (!referred) {
-        return 0;
-      }
-      uint32_t index = type_checker_intern_type(checker, referred);
-      if (index == UINT32_MAX) {
-        return 0;
-      }
-      *out_value = comptime_type_ref(index);
-      return 1;
-    }
-    if (strcmp(call->function_name, "sizeof") == 0) {
-      Type *sized = type_checker_resolve_sizeof_argument(
-          checker, call, expression->location);
-      if (!sized) {
-        return 0;
-      }
-      *out_value = comptime_int((long long)sized->size);
-      return 1;
-    }
-    if (strcmp(call->function_name, "fieldof") == 0) {
-      return type_checker_eval_fieldof(checker, call, expression->location,
-                                       out_value);
-    }
-    if (strcmp(call->function_name, "layoutof") == 0) {
-      long long digest = 0;
-      if (!type_checker_eval_layoutof(checker, call, expression->location,
-                                      &digest)) {
-        return 0;
-      }
-      *out_value = comptime_int(digest);
-      return 1;
-    }
-    if (strcmp(call->function_name, "textof") == 0 &&
-        call->argument_count == 1) {
-      ComptimeValue inner = comptime_none();
-      const char *text;
-      if (!type_checker_eval_comptime(checker, call->arguments[0], &inner)) {
-        return 0;
-      }
-      text = comptime_text_of(checker, inner);
-      if (!text) {
-        return 0;
-      }
-      *out_value = comptime_string(string_intern(text));
-      checker->comptime_text_bytes += strlen(text);
-      return out_value->as.string.value != NULL;
-    }
-    return comptime_string_call(checker, call, out_value);
-  }
+  case AST_FUNCTION_CALL:
+    return comptime_call(checker, expression, out_value);
 
   case AST_BINARY_EXPRESSION:
     return comptime_binary(checker, expression, out_value);
@@ -1411,38 +1363,110 @@ int type_checker_eval_comptime(TypeChecker *checker, ASTNode *expression,
   case AST_MEMBER_ACCESS:
     return type_checker_eval_comptime_member(checker, expression, out_value);
 
-  case AST_INDEX_EXPRESSION: {
-    ArrayIndexExpression *index_expr =
-        (ArrayIndexExpression *)expression->data;
-    if (!index_expr || !index_expr->array || !index_expr->index) {
-      return 0;
-    }
-    ComptimeValue sequence = comptime_none();
-    ComptimeValue subscript = comptime_none();
-    if (!type_checker_eval_comptime(checker, index_expr->array, &sequence) ||
-        (sequence.kind != COMPTIME_SEQUENCE &&
-         sequence.kind != COMPTIME_STRING) ||
-        !type_checker_eval_comptime(checker, index_expr->index, &subscript) ||
-        subscript.kind != COMPTIME_INT) {
-      return 0;
-    }
-    if (sequence.kind == COMPTIME_STRING) {
-      const char *text = sequence.as.string.value;
-      if (!text || subscript.as.int_value < 0 ||
-          (size_t)subscript.as.int_value >= strlen(text)) {
-        return 0;
-      }
-      *out_value =
-          comptime_int((unsigned char)text[subscript.as.int_value]);
-      return 1;
-    }
-    return type_checker_eval_sequence_index(sequence, subscript.as.int_value,
-                                            out_value);
-  }
+  case AST_INDEX_EXPRESSION:
+    return comptime_index(checker, expression, out_value);
 
   default:
     return 0;
   }
+}
+
+static int comptime_call(TypeChecker *checker, ASTNode *expression,
+                         ComptimeValue *out_value) {
+  CallExpression *call = (CallExpression *)expression->data;
+  if (!call || !call->function_name) {
+    return 0;
+  }
+  if (strcmp(call->function_name, "offsetof") == 0) {
+    long long offset = 0;
+    if (!type_checker_eval_offsetof(checker, call, expression->location,
+                                    &offset)) {
+      return 0;
+    }
+    *out_value = comptime_int(offset);
+    return 1;
+  }
+  if (strcmp(call->function_name, "typeof") == 0) {
+    Type *referred = type_checker_resolve_typeof_argument(
+        checker, call, expression->location);
+    if (!referred) {
+      return 0;
+    }
+    uint32_t index = type_checker_intern_type(checker, referred);
+    if (index == UINT32_MAX) {
+      return 0;
+    }
+    *out_value = comptime_type_ref(index);
+    return 1;
+  }
+  if (strcmp(call->function_name, "sizeof") == 0) {
+    Type *sized = type_checker_resolve_sizeof_argument(
+        checker, call, expression->location);
+    if (!sized) {
+      return 0;
+    }
+    *out_value = comptime_int((long long)sized->size);
+    return 1;
+  }
+  if (strcmp(call->function_name, "fieldof") == 0) {
+    return type_checker_eval_fieldof(checker, call, expression->location,
+                                     out_value);
+  }
+  if (strcmp(call->function_name, "layoutof") == 0) {
+    long long digest = 0;
+    if (!type_checker_eval_layoutof(checker, call, expression->location,
+                                    &digest)) {
+      return 0;
+    }
+    *out_value = comptime_int(digest);
+    return 1;
+  }
+  if (strcmp(call->function_name, "textof") == 0 &&
+      call->argument_count == 1) {
+    ComptimeValue inner = comptime_none();
+    const char *text;
+    if (!type_checker_eval_comptime(checker, call->arguments[0], &inner)) {
+      return 0;
+    }
+    text = comptime_text_of(checker, inner);
+    if (!text) {
+      return 0;
+    }
+    *out_value = comptime_string(string_intern(text));
+    checker->comptime_text_bytes += strlen(text);
+    return out_value->as.string.value != NULL;
+  }
+  return comptime_string_call(checker, call, out_value);
+}
+
+static int comptime_index(TypeChecker *checker, ASTNode *expression,
+                          ComptimeValue *out_value) {
+  ArrayIndexExpression *index_expr =
+      (ArrayIndexExpression *)expression->data;
+  if (!index_expr || !index_expr->array || !index_expr->index) {
+    return 0;
+  }
+  ComptimeValue sequence = comptime_none();
+  ComptimeValue subscript = comptime_none();
+  if (!type_checker_eval_comptime(checker, index_expr->array, &sequence) ||
+      (sequence.kind != COMPTIME_SEQUENCE &&
+       sequence.kind != COMPTIME_STRING) ||
+      !type_checker_eval_comptime(checker, index_expr->index, &subscript) ||
+      subscript.kind != COMPTIME_INT) {
+    return 0;
+  }
+  if (sequence.kind == COMPTIME_STRING) {
+    const char *text = sequence.as.string.value;
+    if (!text || subscript.as.int_value < 0 ||
+        (size_t)subscript.as.int_value >= strlen(text)) {
+      return 0;
+    }
+    *out_value =
+        comptime_int((unsigned char)text[subscript.as.int_value]);
+    return 1;
+  }
+  return type_checker_eval_sequence_index(sequence, subscript.as.int_value,
+                                          out_value);
 }
 
 static int type_checker_eval_comptime_member(TypeChecker *checker,

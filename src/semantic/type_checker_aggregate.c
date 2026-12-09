@@ -327,6 +327,42 @@ static int aggregate_fold_element(TypeChecker *checker, ASTNode *element,
                                   Type *type, size_t offset,
                                   AggregateImage *out);
 
+static int aggregate_fold_pointer(TypeChecker *checker, ASTNode *element,
+                                  Type *type, size_t offset,
+                                  AggregateImage *out) {
+  if (type->closure_env) {
+    return aggregate_image_add_runtime_store(out, offset, element, type);
+  }
+  const char *referenced = aggregate_address_of_name(element);
+  if (referenced) {
+    Symbol *symbol = symbol_table_lookup(checker->symbol_table, referenced);
+    if (symbol && symbol->kind != SYMBOL_FUNCTION && symbol->scope &&
+        symbol->scope->type != SCOPE_GLOBAL) {
+      symbol->is_used = 1;
+      return aggregate_image_add_runtime_store(out, offset, element, type);
+    }
+    char *copy = strdup(referenced);
+    if (!copy) {
+      type_checker_set_error_at_location(
+          checker, element->location, "Out of memory folding aggregate "
+                                      "literal");
+      return 0;
+    }
+    if (symbol) {
+      symbol->is_used = 1;
+    }
+    return aggregate_image_add_reloc(out, offset, copy, NULL, 0, 0);
+  }
+  if (type_checker_is_null_pointer_constant(element)) {
+    return 1;
+  }
+  return aggregate_image_add_runtime_store(out, offset, element, type);
+}
+
+static int aggregate_store_number(TypeChecker *checker, ASTNode *element,
+                                  Type *type, const AggregateNumber *number,
+                                  unsigned char *at);
+
 static int aggregate_fold_scalar(TypeChecker *checker, ASTNode *element,
                                  Type *type, size_t offset,
                                  AggregateImage *out) {
@@ -370,46 +406,25 @@ static int aggregate_fold_scalar(TypeChecker *checker, ASTNode *element,
                                          "literal");
       return 0;
     }
-    (void)at;
     return aggregate_image_add_reloc(out, offset, NULL, copy, value_length,
                                      type->kind == TYPE_STRING);
   }
 
   if (type->kind == TYPE_POINTER || type->kind == TYPE_FUNCTION_POINTER) {
-    if (type->closure_env) {
-      return aggregate_image_add_runtime_store(out, offset, element, type);
-    }
-    const char *referenced = aggregate_address_of_name(element);
-    if (referenced) {
-      Symbol *symbol = symbol_table_lookup(checker->symbol_table, referenced);
-      if (symbol && symbol->kind != SYMBOL_FUNCTION && symbol->scope &&
-          symbol->scope->type != SCOPE_GLOBAL) {
-        symbol->is_used = 1;
-        return aggregate_image_add_runtime_store(out, offset, element, type);
-      }
-      char *copy = strdup(referenced);
-      if (!copy) {
-        type_checker_set_error_at_location(
-            checker, element->location, "Out of memory folding aggregate "
-                                        "literal");
-        return 0;
-      }
-      if (symbol) {
-        symbol->is_used = 1;
-      }
-      return aggregate_image_add_reloc(out, offset, copy, NULL, 0, 0);
-    }
-    if (type_checker_is_null_pointer_constant(element)) {
-      return 1;
-    }
-    return aggregate_image_add_runtime_store(out, offset, element, type);
+    return aggregate_fold_pointer(checker, element, type, offset, out);
   }
 
   AggregateNumber value = {0};
   if (!aggregate_fold_number(checker, element, &value)) {
     return aggregate_image_add_runtime_store(out, offset, element, type);
   }
+  return aggregate_store_number(checker, element, type, &value, at);
+}
 
+static int aggregate_store_number(TypeChecker *checker, ASTNode *element,
+                                  Type *type, const AggregateNumber *number,
+                                  unsigned char *at) {
+  AggregateNumber value = *number;
   if (type->kind == TYPE_FLOAT32) {
     float narrowed = (float)aggregate_number_as_double(&value);
     uint32_t bits = 0;
