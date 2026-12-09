@@ -163,6 +163,8 @@ static ASTNode *ast_clone_method_declaration(ASTNode *clone, const ASTNode *node
   dst->is_explicit = src->is_explicit;
   dst->ownership_role = src->ownership_role;
   dst->is_generic_instance = src->is_generic_instance;
+  dst->instance_site = src->instance_site;
+  dst->instance_written = src->instance_written;
   dst->name = ast_intern_string(src->name);
   dst->return_type = ast_intern_string(src->return_type);
   dst->return_type_count = src->return_type_count;
@@ -791,6 +793,7 @@ static ASTNode *ast_clone_aggregate_literal(ASTNode *clone, const ASTNode *node)
   dst->reloc_count = 0;
   dst->runtime_stores = NULL;
   dst->runtime_store_count = 0;
+  dst->is_gathered = src->is_gathered;
   clone->data = dst;
   return clone;
 }
@@ -2148,6 +2151,9 @@ ASTNode *ast_create_function_declaration(const char *name, char **param_names,
   func_decl->is_explicit = 0;
   func_decl->ownership_role = 0;
   func_decl->is_generic_instance = 0;
+  func_decl->instance_site = location;
+  func_decl->instance_site.line = 0;
+  func_decl->instance_written = NULL;
   func_decl->rewrite_role = 0;
   func_decl->effects_with = NULL;
   func_decl->effects_with_count = 0;
@@ -3001,6 +3007,7 @@ ASTNode *ast_create_aggregate_literal(int is_struct, ASTNode **elements,
   literal->reloc_count = 0;
   literal->runtime_stores = NULL;
   literal->runtime_store_count = 0;
+  literal->is_gathered = 0;
   node->data = literal;
 
   for (size_t i = 0; i < element_count; i++) {

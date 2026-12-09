@@ -171,9 +171,11 @@ mettle --build app.mettle -o app.exe --check-tasks
 ```
 
 A program with no task spawn compiles to the same bytes with the flag as
-without it, because nothing is emitted and no helper is named. See
-[known limitations](known-limitations.md) for what the run-time check can and
-cannot bound exactly.
+without it, because nothing is emitted and no helper is named. The check
+bounds the spawning thread's stack exactly on every thread: Windows keeps the
+base in the thread's TEB, and on Linux the owned runtime records the block for
+each thread it starts and reads the mapping holding the stack pointer from
+`/proc/self/maps` for a thread foreign code started.
 
 ## Where it stays quiet
 
@@ -186,9 +188,6 @@ cannot:
   the analysis cannot relate back to the source.
 - Anything reached through a `rawptr` after the type is gone.
 - Two pointers it cannot prove alias.
-- An allocation released on some paths and not on the one an early `return`
-  takes. `defer free(p)` right after the allocation covers every exit, which is
-  what the language offers in place of a report.
 
 That silence is the design. A checker that guessed would produce the false
 positives people spend their days fighting, and there would be an annotation to

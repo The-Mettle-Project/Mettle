@@ -225,6 +225,8 @@ typedef struct {
   int is_explicit;
   int ownership_role;
   int is_generic_instance;
+  SourceLocation instance_site;
+  const char *instance_written;
   unsigned char body_checked;
   unsigned char body_visiting;
 } FunctionDeclaration;
@@ -562,6 +564,7 @@ typedef struct {
   size_t reloc_count;
   AggregateRuntimeStore *runtime_stores;
   size_t runtime_store_count;
+  int is_gathered;
 } AggregateLiteral;
 
 typedef struct {

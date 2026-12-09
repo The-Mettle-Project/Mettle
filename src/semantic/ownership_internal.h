@@ -91,7 +91,8 @@ typedef enum {
   OWN_OB_ASSIGN_DROP,
   OWN_OB_DISCARD,
   OWN_OB_TEMPORARY,
-  OWN_OB_SCRUTINEE
+  OWN_OB_SCRUTINEE,
+  OWN_OB_HEADER
 } OwnObligationKind;
 
 typedef struct {

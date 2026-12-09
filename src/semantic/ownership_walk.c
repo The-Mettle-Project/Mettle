@@ -70,6 +70,28 @@ static void own_error(OwnWalker *w, const char *code, SourceLocation at,
   va_start(args, format);
   vsnprintf(message, sizeof(message), format, args);
   va_end(args);
+  if (w->function && w->function->is_generic_instance &&
+      w->function->instance_site.line > 0 &&
+      w->function->instance_site.filename) {
+    char placed[1024];
+    char where[512];
+    const char *name = w->function->instance_written
+                           ? w->function->instance_written
+                           : w->function->name;
+    snprintf(placed, sizeof(placed), "`%s` cannot be used here: %s", name,
+             message);
+    snprintf(where, sizeof(where), "`%s` does it here", name);
+    error_reporter_add_error_with_suggestion(
+        w->reporter, ERROR_SEMANTIC, w->function->instance_site, placed,
+        "the generic code does this to every value of its type parameter, "
+        "and this type owns a resource; reach the value through a pointer "
+        "to it, as a function returning `T*` does");
+    error_reporter_set_last_code(w->reporter, code);
+    error_reporter_add_note_of_span(w->reporter,
+                                    source_span_from_location(at, 1), where);
+    w->errors++;
+    return;
+  }
   if (help) {
     error_reporter_add_error_with_suggestion(w->reporter, ERROR_SEMANTIC, at,
                                              message, help);
@@ -1503,28 +1525,34 @@ static void own_call_args(OwnWalker *w, CallExpression *call, ASTNode **args,
   }
 }
 
-static void own_check_gathered(OwnWalker *w, CallExpression *call) {
+static size_t own_gathered_from(OwnWalker *w, CallExpression *call) {
   Symbol *callee = call->function_name && !call->is_indirect_call
                        ? symbol_table_lookup_global(w->checker->symbol_table,
                                                     call->function_name)
                        : NULL;
-  size_t fixed = 0;
   if (!callee || callee->kind != SYMBOL_FUNCTION ||
       !callee->data.function.is_variadic ||
+      callee->data.function.is_c_variadic ||
       callee->data.function.parameter_count == 0) {
-    return;
+    return (size_t)-1;
   }
-  fixed = callee->data.function.parameter_count - 1;
-  for (size_t i = fixed; i < call->argument_count; i++) {
-    if (own_node_owns(w, call->arguments[i])) {
-      own_error(w, "O0014", call->arguments[i]->location,
-                "pass a pointer, or give the function a parameter of the "
-                "owning type",
-                "`%s` gathers its last arguments into a slice, and a slice "
-                "owns nothing, so this value would never be dropped",
-                call->function_name);
-      return;
+  return callee->data.function.parameter_count - 1;
+}
+
+static void own_call_lent_args(OwnWalker *w, CallExpression *call) {
+  size_t gathered = own_gathered_from(w, call);
+  for (size_t i = 0; i < call->argument_count; i++) {
+    ASTNode *arg = call->arguments[i];
+    if (i >= gathered && own_node_owns(w, arg)) {
+      own_expr(w, arg,
+               arg->type == AST_IDENTIFIER || arg->type == AST_MEMBER_ACCESS ||
+                       arg->type == AST_INDEX_EXPRESSION ||
+                       arg->type == AST_UNARY_EXPRESSION
+                   ? OWN_CTX_READ
+                   : OWN_CTX_TEMP);
+      continue;
     }
+    own_expr(w, arg, own_arg_ctx(w, call, arg, i));
   }
 }
 
@@ -1554,8 +1582,7 @@ static void own_call(OwnWalker *w, ASTNode *node, OwnCtx ctx) {
     own_expr(w, call->object, own_node_owns(w, call->object) ? OWN_CTX_MOVE
                                                              : OWN_CTX_READ);
   }
-  own_check_gathered(w, call);
-  own_call_args(w, call, call->arguments, call->argument_count);
+  own_call_lent_args(w, call);
   own_rvalue(w, node, ctx);
 }
 
@@ -1714,6 +1741,22 @@ static void own_index(OwnWalker *w, ASTNode *node, OwnCtx ctx) {
 static void own_aggregate(OwnWalker *w, ASTNode *node, OwnCtx ctx) {
   AggregateLiteral *literal = (AggregateLiteral *)node->data;
   if (!literal) {
+    return;
+  }
+  if (literal->is_gathered) {
+    for (size_t i = 0; i < literal->element_count; i++) {
+      ASTNode *element = literal->elements[i];
+      if (!own_node_owns(w, element)) {
+        own_expr(w, element, own_arg_ctx(w, NULL, element, i));
+      } else if (element->type == AST_IDENTIFIER ||
+                 element->type == AST_MEMBER_ACCESS ||
+                 element->type == AST_INDEX_EXPRESSION ||
+                 element->type == AST_UNARY_EXPRESSION) {
+        own_expr(w, element, OWN_CTX_READ);
+      } else {
+        own_expr(w, element, OWN_CTX_TEMP);
+      }
+    }
     return;
   }
   own_call_args(w, NULL, literal->elements, literal->element_count);
@@ -2133,9 +2176,28 @@ static void own_for(OwnWalker *w, ASTNode *node) {
   ForStatement *loop = (ForStatement *)node->data;
   OwnLoopShape shape;
   ASTNode *saved_block = w->statement_block;
+  int hoisting = 0;
   if (!loop) {
     return;
   }
+  if (loop->initializer && loop->initializer->type == AST_VAR_DECLARATION &&
+      loop->initializer->data &&
+      own_type_owns(w->checker,
+                    own_declared_type(w->checker, (VarDeclaration *)
+                                                      loop->initializer->data))) {
+    if (w->is_explicit) {
+      own_error(w, "O0010", loop->initializer->location,
+                "declare it in a block before the loop",
+                "`%s` owns a resource, and `@explicit` code has no place to "
+                "drop a value declared in a loop header",
+                ((VarDeclaration *)loop->initializer->data)->name);
+    } else {
+      own_add_obligation(w, OWN_OB_HEADER, -1, loop->initializer, node,
+                         node->location);
+      hoisting = 1;
+    }
+  }
+  w->silent += hoisting;
   own_push_scope(w, NULL);
   if (loop->initializer) {
     w->statement = loop->initializer;
@@ -2151,6 +2213,7 @@ static void own_for(OwnWalker *w, ASTNode *node) {
   own_loop(w, &shape);
   own_unwind(w, node, w->scope_count - 1, &w->state);
   own_pop_scope(w);
+  w->silent -= hoisting;
 }
 
 static void own_switch(OwnWalker *w, ASTNode *node) {

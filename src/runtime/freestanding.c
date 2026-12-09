@@ -2494,8 +2494,19 @@ static void mt_raise_stack_limit(void);
 #endif
 
 static __thread void *mt_stack_high;
+static void *mt_mapping_top(mt_u64 address);
 
-void *mettle_thread_stack_high(void) { return mt_stack_high; }
+void *mettle_thread_stack_high(void) {
+  if (!mt_thread_pointer_installed()) {
+    return MT_NULL;
+  }
+  if (!mt_stack_high) {
+    volatile char here = 0;
+    mt_stack_high = mt_mapping_top((mt_u64)(void *)&here);
+    (void)here;
+  }
+  return mt_stack_high;
+}
 
 void mettle_rt_startup(mt_i64 argc, char **argv) {
   if (!mt_initialize_initial_tls(argc, argv)) {
@@ -3234,6 +3245,63 @@ static char *mt_read_environment_value(const char *name, mt_size name_length) {
 }
 
 #else
+
+static int mt_hex_digit(char c, mt_u64 *value) {
+  if (c >= '0' && c <= '9') {
+    *value = (*value << 4) | (mt_u64)(c - '0');
+    return 1;
+  }
+  if (c >= 'a' && c <= 'f') {
+    *value = (*value << 4) | (mt_u64)(c - 'a' + 10);
+    return 1;
+  }
+  return 0;
+}
+
+static void *mt_mapping_top(mt_u64 address) {
+  char chunk[4096];
+  mt_u64 start = 0;
+  mt_u64 end = 0;
+  int field = 0;
+  void *found = MT_NULL;
+  mt_i64 fd = mt_syscall6(MT_SYS_OPENAT, MT_AT_FDCWD,
+                           (mt_i64)"/proc/self/maps", MT_O_RDONLY, 0, 0, 0);
+  if (fd < 0) {
+    return MT_NULL;
+  }
+  for (;;) {
+    mt_i64 count =
+        mt_syscall6(MT_SYS_READ, fd, (mt_i64)chunk, sizeof(chunk), 0, 0, 0);
+    if (count <= 0 || found) {
+      break;
+    }
+    for (mt_i64 i = 0; i < count && !found; i++) {
+      char c = chunk[i];
+      if (c == '\n') {
+        if (field == 2 && start <= address && address < end) {
+          found = (void *)end;
+        }
+        start = 0;
+        end = 0;
+        field = 0;
+      } else if (field == 0) {
+        if (c == '-') {
+          field = 1;
+        } else if (!mt_hex_digit(c, &start)) {
+          field = 3;
+        }
+      } else if (field == 1) {
+        if (c == ' ') {
+          field = 2;
+        } else if (!mt_hex_digit(c, &end)) {
+          field = 3;
+        }
+      }
+    }
+  }
+  (void)mt_syscall6(MT_SYS_CLOSE, fd, 0, 0, 0, 0, 0);
+  return found;
+}
 
 static char *mt_read_environment_value(const char *name, mt_size name_length) {
   mt_i64 fd = mt_syscall6(MT_SYS_OPENAT, MT_AT_FDCWD,

@@ -1,0 +1,14 @@
+import "std/io";
+
+extern fn stash_bytes(p: uint8*) = "stash_bytes";
+
+fn hand_to_c(kept: string) { stash_bytes(kept.chars); }
+
+fn main() -> int32 {
+  var n: int32 = 3;
+  var kept: string = "kept {n}";
+  hand_to_c(kept);
+  var shown: string = "shown {n}";
+  print(shown);
+  return 0;
+}

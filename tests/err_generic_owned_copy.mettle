@@ -1,0 +1,17 @@
+import "std/collections";
+
+struct File {
+  fd: int32;
+  method drop() { }
+}
+
+fn main() -> int32 {
+  var files: List<File>;
+  var f: File = { fd: 3 };
+  list_push<File>(&files, f);
+  match (list_get<File>(&files, 0)) {
+    case Some(g): { return g.fd; }
+    case None: { return 1; }
+  }
+  return 0;
+}

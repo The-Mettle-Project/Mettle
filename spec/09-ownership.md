@@ -48,7 +48,8 @@ fn main() -> int32 {
 `own.drop.scope` A local of owning type is dropped when control leaves its
 scope by any path, unless it has moved. Locals of one scope drop in reverse
 order of declaration, interleaved with that scope's `defer` statements as if
-each drop were a `defer` after the declaration.
+each drop were a `defer` after the declaration. The scope of a local declared
+in a `for` header is the loop, so it is dropped once, when the loop ends.
 
 ```mettle run
 import "std/io";
@@ -246,6 +247,45 @@ fn main() -> int32 {
   var a: int32 = keep(t);
   return a + t.n;
 }
+```
+
+`own.move.gathered` An argument collected into a gathered `T[..]` parameter
+is lent for the call: the parameter is a slice, and a slice owns nothing. A
+local passed there stays with the caller, and a value no variable holds is
+dropped when the statement ends.
+
+```mettle run
+import "std/io";
+
+struct Tag {
+  n: int32;
+  method drop() { println("drop {this.n}"); }
+}
+
+fn make(n: int32) -> Tag {
+  var t: Tag = { n: n };
+  return t;
+}
+
+fn sum(tags: Tag[..]) -> int32 {
+  var total: int32 = 0;
+  for (var i: int64 = 0; i < tags.length; i = i + 1) { total = total + tags[i].n; }
+  return total;
+}
+
+fn main() -> int32 {
+  var a: Tag = make(1);
+  println("sum {sum(a, make(2))}");
+  println("a still holds {a.n}");
+  return 0;
+}
+```
+
+```text
+sum 3
+drop 2
+a still holds 1
+drop 1
 ```
 
 `own.move.conditional` A value moved on some paths is dropped at scope exit

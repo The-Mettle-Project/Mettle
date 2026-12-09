@@ -30,6 +30,7 @@ typedef struct {
   size_t type_arg_count;
   char *mangled_name;
   SourceLocation location;
+  SourceLocation user_site;
   int emitted;
 } Instantiation;
 
@@ -63,6 +64,7 @@ typedef struct {
   size_t bindings_stated;
   const char **enum_uses;
   size_t enum_use_count;
+  SourceLocation emitting_site;
 } MonoContext;
 
 static char *substitute_type_string(const char *type_str, char **param_names,
@@ -701,6 +703,8 @@ static int mono_add_instantiation(MonoContext *ctx, const char *generic_name,
   inst->type_args = malloc(type_arg_count * sizeof(char *));
   inst->mangled_name = mangled;
   inst->location = location;
+  inst->user_site =
+      ctx->emitting_site.line > 0 ? ctx->emitting_site : location;
   inst->emitted = 0;
 
   if (!inst->generic_name || !inst->type_args) {
@@ -2205,6 +2209,13 @@ static ASTNode *create_monomorphized_function(GenericDef *def,
   mettle_free_string(fd->name);
   fd->name = strdup(inst->mangled_name);
   fd->is_generic_instance = 1;
+  fd->instance_site = inst->user_site;
+  {
+    char *written = written_generic_name(inst->generic_name, inst->type_args,
+                                         inst->type_arg_count);
+    fd->instance_written = written ? string_intern(written) : NULL;
+    free(written);
+  }
 
   for (size_t i = 0; i < fd->type_param_count; i++)
     mettle_free_string(fd->type_params[i]);
@@ -4751,10 +4762,15 @@ static int mono_emit_instantiation(MonoContext *ctx, Program *prog,
 
   deps_start = ctx->instance_count;
 
-  if (def->is_struct) {
-    mono_node = create_monomorphized_struct(def, inst, ctx);
-  } else {
-    mono_node = create_monomorphized_function(def, inst, ctx);
+  {
+    SourceLocation saved_site = ctx->emitting_site;
+    ctx->emitting_site = inst->user_site;
+    if (def->is_struct) {
+      mono_node = create_monomorphized_struct(def, inst, ctx);
+    } else {
+      mono_node = create_monomorphized_function(def, inst, ctx);
+    }
+    ctx->emitting_site = saved_site;
   }
 
   if (!mono_node) {

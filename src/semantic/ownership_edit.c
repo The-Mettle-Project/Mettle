@@ -815,6 +815,42 @@ static int own_name_scrutinee(OwnWalker *w, OwnObligation *ob) {
   return 1;
 }
 
+static int own_hoist_header(OwnWalker *w, OwnObligation *ob) {
+  ASTNode *loop_node = ob->root;
+  ForStatement *loop = loop_node && loop_node->type == AST_FOR_STATEMENT
+                           ? (ForStatement *)loop_node->data
+                           : NULL;
+  ASTNode *decl = loop ? loop->initializer : NULL;
+  VarDeclaration *var = decl && decl->type == AST_VAR_DECLARATION
+                            ? (VarDeclaration *)decl->data
+                            : NULL;
+  ASTNode *prefix[1];
+  char note[300];
+  if (!var || decl != ob->node) {
+    return 0;
+  }
+  for (size_t i = 0; i < loop_node->child_count; i++) {
+    if (loop_node->children[i] == decl) {
+      for (size_t j = i + 1; j < loop_node->child_count; j++) {
+        loop_node->children[j - 1] = loop_node->children[j];
+      }
+      loop_node->child_count--;
+      break;
+    }
+  }
+  loop->initializer = NULL;
+  snprintf(note, sizeof(note),
+           "inserted: `%s` owns a resource, so its declaration moves from the "
+           "loop header into a block around the loop, where it is dropped "
+           "when the loop ends",
+           var->name ? var->name : "?");
+  own_note_statement(decl, note);
+  prefix[0] = decl;
+  own_wrap_in_block(loop_node, prefix, 1);
+  (void)w;
+  return 1;
+}
+
 static int own_touched(ASTNode **touched, size_t count, const ASTNode *node) {
   for (size_t i = 0; i < count; i++) {
     if (touched[i] == node) {
@@ -844,6 +880,8 @@ static int own_apply_structural(OwnWalker *w, OwnObligation *ob,
     return own_name_temporary(w, ob);
   case OWN_OB_SCRUTINEE:
     return own_name_scrutinee(w, ob);
+  case OWN_OB_HEADER:
+    return own_hoist_header(w, ob);
   case OWN_OB_ASSIGN_DROP:
     return own_insert_assign_drop(w, ob);
   default:

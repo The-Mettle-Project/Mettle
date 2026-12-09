@@ -1109,11 +1109,13 @@ static const ErrorCodeDoc DOCS[] = {
      "\n"
      "Fix: `mem_take(p)` moves the value out and leaves zero behind;\n"
      "`mem_replace(p, value)` leaves the value you give it.\n"},
-    {"O0010", "An owning value declared in a loop header",
-     "A `for` header has no block of its own to drop the value at the end\n"
-     "of.\n"
+    {"O0010", "An owning value declared in a loop header of @explicit code",
+     "A value declared in a `for` header lives until the loop ends. Outside\n"
+     "`@explicit` code the compiler moves the declaration into a block\n"
+     "around the loop and drops it there. `@explicit` code drops nothing on\n"
+     "its own, and a `for` header has no place to write the drop.\n"
      "\n"
-     "Fix: declare it before the loop.\n"},
+     "Fix: declare it in a block before the loop and write the drop there.\n"},
     {"O0011", "A destructor with the wrong shape",
      "A destructor is the method `drop` with a pointer receiver:\n"
      "`fn T_drop__ptr(self: T*)` or `method drop()` inside the struct. It\n"
@@ -1137,13 +1139,6 @@ static const ErrorCodeDoc DOCS[] = {
      "\n"
      "Fix: keep the closure in a local, or capture a pointer to the value:\n"
      "`var held = &name;` before the lambda, and `*held` inside.\n"},
-    {"O0014", "An owned value passed to a gathered parameter",
-     "A last parameter written `T[..]` collects the extra arguments into a\n"
-     "slice. A slice owns nothing, so an owning value passed there would\n"
-     "never be dropped.\n"
-     "\n"
-     "Fix: pass pointers, or give the function a parameter of the owning\n"
-     "type.\n"},
     {"O0015", "A drop of a string the function did not build",
      "A string is a view. It owns its bytes only when interpolation, `+`,\n"
      "or a function that returns a fresh string built it in this function.\n"

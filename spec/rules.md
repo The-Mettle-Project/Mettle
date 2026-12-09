@@ -254,6 +254,7 @@ Every rule in the standard, in chapter order. `tools/spec/check.py --write` gene
 - `own.drop.zero` in [9. Ownership](09-ownership.md)
 - `own.drop.temporary` in [9. Ownership](09-ownership.md)
 - `own.move.sites` in [9. Ownership](09-ownership.md)
+- `own.move.gathered` in [9. Ownership](09-ownership.md)
 - `own.move.conditional` in [9. Ownership](09-ownership.md)
 - `own.move.partial` in [9. Ownership](09-ownership.md)
 - `own.move.indirect` in [9. Ownership](09-ownership.md)

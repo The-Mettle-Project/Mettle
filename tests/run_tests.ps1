@@ -3153,6 +3153,10 @@ $cases = @(
                          "the initializer of global 'B' could not be computed while compiling: it calls 'outside_value'") },
   @{ Name = "err_enum_variant_cycle"; Path = "tests/err_enum_variant_cycle.mettle"; ShouldSucceed = $false
      OutputMustMatch = @("'Loop' stores a value of itself in variant 'Again', so it has no size. Hold it by pointer: 'Loop\*'") },
+  @{ Name = "err_generic_owned_copy"; Path = "tests/err_generic_owned_copy.mettle"; ShouldSucceed = $false
+     OutputMustMatch = @("err_generic_owned_copy.mettle:12:\d+",
+                         "``list_get<File>`` cannot be used here: cannot move a value out of memory reached through a pointer",
+                         "``list_get<File>`` does it here") },
   @{ Name = "err_closure_holds_escape"; Path = "tests/err_closure_holds_escape.mettle"; ShouldSucceed = $false
      OutputMustMatch = @("this closure holds ``file``, which owns a resource, and it goes where nothing drops it",
                          "this closure holds ``other``, which owns a resource, and it goes where nothing drops it",
@@ -5398,6 +5402,25 @@ try {
 catch {
   $failed++
   Write-CaseResult -Name "expand_shows_generated_declarations" -Passed $false -Reason $_.Exception.Message
+}
+
+# A built string whose bytes reach an extern the compiler does not know is kept,
+# so it gets no drop; one handed to fwrite is lent and dropped, and --explain
+# names fwrite as taken at its word.
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $out = & $CompilerPath expand "tests/test_extern_keeps_bytes.mettle" 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "expand failed: $out" }
+  if ($out -notmatch [regex]::Escape("defer drop(shown);")) { throw "the string handed to fwrite was not dropped: $out" }
+  if ($out -match [regex]::Escape("defer drop(kept);")) { throw "the string handed to an unknown extern was dropped: $out" }
+  $explained = & $CompilerPath --explain "tests/test_extern_keeps_bytes.mettle" 2>&1 | Out-String
+  if ($explained -notmatch "extern ``fwrite`` keeps no pointer") { throw "fwrite was not listed as taken at its word: $explained" }
+  Write-CaseResult -Name "extern_keeps_bytes" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "extern_keeps_bytes" -Passed $false -Reason $_.Exception.Message
 }
 
 # `mettle expand` prints what the compiler decided for an inferred binding, and
@@ -22424,6 +22447,8 @@ $runFixtures = @(
      What = "a codegen check failed" },
   @{ Name = "tagged_enum_aggregate"; Path = "tests/codegen/tagged_enum_aggregate.mettle"
      What = "a tagged enum copied as one word and left its payload behind" },
+  @{ Name = "ownership_headers_gathered"; Path = "tests/codegen/ownership_headers_gathered.mettle"
+     What = "a value declared in a loop header was not dropped once at the loop's end, or a gathered argument was dropped by the call or kept past its statement" },
   @{ Name = "closure_ownership"; Path = "tests/codegen/closure_ownership.mettle"
      What = "a closure environment, or the owned value a closure captured, was not dropped where the closure was, or was dropped while still in use" },
   @{ Name = "defer_operands"; Path = "tests/codegen/defer_operands.mettle"

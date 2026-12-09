@@ -88,6 +88,18 @@ Memory behind a pointer or an index belongs to something else, so a value
 cannot move out of it (`O0009`). `mem_take(p)` moves the value out and leaves a
 zero value behind; `mem_replace(p, value)` leaves the value you give it.
 
+An argument to a gathered `T[..]` parameter is lent for the call, since the
+callee sees a slice and a slice owns nothing. A local passed there stays yours,
+and a value no variable holds is dropped when the statement ends.
+
+A value declared in a `for` header lives until the loop ends. The compiler
+moves the declaration into a block around the loop, drops it there, and
+`mettle expand` prints the block.
+
+Generic code that copies or moves a value of its type parameter cannot be
+instantiated with a type that owns a resource. The error lands on your call
+and a note points at the line in the generic function that does it.
+
 ## Live bits
 
 When a value moves on some paths and not others, the compiler cannot know at
@@ -184,6 +196,12 @@ in a struct, stored through a pointer, or passed to a function that keeps its
 argument, is never dropped. Its bytes stay allocated until the program ends,
 and `mettle expand` shows no drop for it. `--leaks` lists each one with its
 line.
+
+A function keeps its argument when it stores it, or when the bytes reach an
+`extern` the compiler does not know, which it takes to keep them. C and system
+functions that only read or write through a pointer during the call, such as
+`fwrite`, `memcpy` and `WriteFile`, lend instead, and `--explain` lists each
+one the compiler took at its word.
 
 Text that goes into a struct, a collection or a return value belongs in a
 [`String`](standard-library.md#stdstring), which owns its bytes and frees them
@@ -353,11 +371,10 @@ instead of writing it.
 - `O0007`: a destructor called by name.
 - `O0008`: a move out of a global.
 - `O0009`: a move out of memory behind a pointer or an index.
-- `O0010`: an owning value declared in a `for` header.
+- `O0010`: an owning value declared in a `for` header of `@explicit` code.
 - `O0011`: a destructor with the wrong shape.
 - `O0012`: a function named `drop` or `forget`.
 - `O0013`: a closure holding an owning value goes where nothing drops it.
-- `O0014`: an owning value passed to a gathered `T[..]` parameter.
 - `O0015`: a drop of a string the function did not build.
 - `O0020` to `O0023`: what `@explicit` code is missing.
 - `O0099`: the compiler's own insertions failed its check.

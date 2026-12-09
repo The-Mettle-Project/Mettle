@@ -186,18 +186,6 @@ clause, on a stack of at most 4096 frames per thread and 256 threads, in
 
 ## Ownership
 
-The compiler follows locals, parameters, match payloads and their fields.
-Memory behind a pointer, inside a slice or from `new` is never dropped for you:
-write `drop(*p)` before `free(p)`. Moving a value out of an array element, a
-field reached through a pointer or a global takes `mem_take` or `mem_replace`.
-
-Generic code that copies a value, such as `list_get` or `hash_map_get`, cannot
-be instantiated with a type that owns a resource, and the error points into the
-generic function rather than at the call.
-
-A `for` header cannot declare a value that owns a resource, and a gathered
-`T[..]` parameter cannot take one.
-
 A built string or a closure environment that leaves the function's view is
 never freed: one returned from a function the compiler cannot prove returns
 fresh values, put in a struct, stored through a pointer or in a global, or
@@ -208,45 +196,19 @@ the hand-over. A closure holding an owning value is refused in those places
 
 ## Borrow analysis
 
-A borrow handed across a call boundary is not followed: the interior pointer
-`&buf[4]` passed to a function is not related back to `buf` inside it. The
-same gap sets the one limit on releasing an interpolated string: a callee that
-stores its `string` parameter or hands it back is seen and nothing is
-released, but a callee that passes the view's `chars` to an `extern` which
-keeps the bytes is not, because nothing states what an `extern` does with a
-pointer it is given. A `string` is a borrowed view, so a callee keeping one
-past the call was already keeping a borrow.
+An `extern` the compiler does not know is taken to keep a pointer it is given,
+so a built string whose bytes reach one is never freed. The C and system
+functions that only read or write through a pointer during the call, such as
+`fwrite`, `memcpy` and `WriteFile`, lend instead, and `--explain` lists each one
+the compiler took at its word.
 
-A leak is reported for an allocation the function never frees. One the function
-frees on some paths and not on the path an early `return` takes is not reported,
-so a `defer free(p)` right after the allocation is still what makes the release
-cover every exit.
-
-Ownership itself is inferred per function and iterated over the call graph, so
-a free, a store, and a fresh allocation do cross calls. Within a function the
-analysis follows paths: a fact inside an `if`, a loop body, a `switch` arm or a
-`match` arm is definite for that path, and what survives the join is what every
-arm agreed on.
-
-There is no ownership syntax, and the analysis rejects a program in exactly
-three places: returning the address of a local, handing a task a pointer into
-the frame that spawned it, and writing through a pointer already handed to a
-task. Everything else it points at, it points at only when it can prove it.
-
-A task is recognised by the shape of the call, meaning a function value
-followed by a pointer argument. The function value may be written `&worker`,
-held in a variable, or read out of a struct field or an array; what makes it
-one is its type. What is not recognised is a spawn that takes the pointer
-somewhere other than the argument straight after the entry point, and a
-`rawptr` handed over with no function value anywhere in the call.
-
-`--check-tasks` bounds the spawning thread's stack exactly on both platforms:
-Windows keeps the base in the TEB, and on Linux the owned runtime records the
-initial stack block for the first thread and the block it allocated for every
-thread it created. A thread the runtime did not create and cannot see, started
-by foreign code that then calls back into Mettle, has no recorded bound and
-falls back to a thread stack's span above the current frame. See
-[Borrow checker](borrow-checker.md).
+A task is recognised at compile time by the shape of the call: a function
+value followed by a pointer argument. A spawn that takes the pointer somewhere
+else, or a pointer handed over with no function value in the call, gets no
+compile-time finding. Under `--safe`, a read through a pointer into a frame
+that has returned traps on whichever thread makes it. A write through a
+pointer after such a hand-over races with the task, and nothing reports it.
+See [Borrow checker](borrow-checker.md).
 
 ## Null and bounds checks
 

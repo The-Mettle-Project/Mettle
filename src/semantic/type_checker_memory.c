@@ -2,6 +2,7 @@
 #include "type_checker_internal.h"
 #include "ownership.h"
 #include "../ir/ir_explain_memory.h"
+#include "../ir/ir_explain_ledger.h"
 #include "codegen/target.h"
 #include "../proof/smt.h"
 #include <stdlib.h>
@@ -1619,6 +1620,39 @@ static void mem_collect_param_maybe_free(MemCtx *ctx, MemLocal *local) {
   }
 }
 
+static int mem_extern_lends(MemCtx *ctx, const char *callee) {
+  static const char *const lends[] = {
+      "fwrite",   "fread",    "fputs",     "puts",          "printf",
+      "fprintf",  "sprintf",  "snprintf",  "vsnprintf",     "write",
+      "read",     "open",     "fopen",     "remove",        "unlink",
+      "rename",   "getenv",   "system",    "memcpy",        "memmove",
+      "memset",   "memcmp",   "strlen",    "strnlen",       "strcmp",
+      "strncmp",  "strtol",   "strtoll",   "strtoul",       "strtoull",
+      "strtod",   "atoi",     "atol",      "atof",          "WriteFile",
+      "ReadFile", "CreateFileA", "CreateFileW", "WriteConsoleA",
+      "WriteConsoleW", "OutputDebugStringA", "mettle_metal_rt_note", NULL,
+  };
+  Symbol *symbol = callee ? symbol_table_lookup(ctx->checker->symbol_table,
+                                                callee)
+                          : NULL;
+  const char *link = symbol && symbol->is_extern
+                         ? (symbol->link_name ? symbol->link_name : callee)
+                         : NULL;
+  for (size_t i = 0; link && lends[i]; i++) {
+    if (strcmp(link, lends[i]) == 0) {
+      char what[192];
+      snprintf(what, sizeof(what), "extern `%s` keeps no pointer", callee);
+      ir_explain_belief(what,
+                        "it is on the compiler's list of C and system "
+                        "functions that read or write through a pointer only "
+                        "during the call, so a string or block handed to it "
+                        "is still freed by its owner afterwards");
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static void mem_apply_call_arg(MemCtx *ctx, MemLocal *local,
                                const char *callee, size_t arg_index,
                                SourceLocation loc) {
@@ -1628,6 +1662,9 @@ static void mem_apply_call_arg(MemCtx *ctx, MemLocal *local,
   MemFnSummary *summary =
       ctx->summaries && callee ? mem_summary_find(ctx->summaries, callee)
                                : NULL;
+  if (!summary && mem_extern_lends(ctx, callee)) {
+    return;
+  }
   if (!summary || arg_index >= MEM_MAX_PARAMS) {
     local->escaped = 1;
     mem_collect_param_store(ctx, local);
@@ -2581,7 +2618,7 @@ static void mem_walk_expr(MemCtx *ctx, ASTNode *expr) {
       mem_walk_expr(ctx, call->arguments[i]);
     }
     for (size_t i = 0; i < call->argument_count; i++) {
-      mem_apply_call_arg(ctx, mem_expr_as_local(ctx, call->arguments[i]),
+      mem_apply_call_arg(ctx, mem_expr_view_source(ctx, call->arguments[i]),
                          (!call->object && !call->is_indirect_call)
                              ? call->function_name
                              : NULL,

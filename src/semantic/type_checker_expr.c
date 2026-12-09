@@ -4083,7 +4083,20 @@ static int type_checker_check_gathered_arguments(TypeChecker *checker,
           call->function_name);
       return 0;
     }
-    ast_release_children(gathered_literal);
+    ((AggregateLiteral *)gathered_literal->data)->is_gathered = 1;
+    {
+      size_t kept = 0;
+      for (size_t c = 0; c < expression->child_count; c++) {
+        int moved = 0;
+        for (size_t e = 0; e < gathered_count && !moved; e++) {
+          moved = expression->children[c] == elements[e];
+        }
+        if (!moved) {
+          expression->children[kept++] = expression->children[c];
+        }
+      }
+      expression->child_count = kept;
+    }
     ast_add_child(expression, gathered_literal);
 
     for (i = 0; i < fixed; i++) {

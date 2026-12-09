@@ -1,0 +1,39 @@
+var dropped: int64 = 0;
+
+struct File {
+  fd: int64;
+  method drop() { dropped = dropped * 10 + this.fd; }
+}
+
+fn open(fd: int64) -> File { var f: File = { fd: fd }; return f; }
+
+fn total(files: File[..]) -> int64 {
+  var sum: int64 = 0;
+  for (var i: int64 = 0; i < files.length; i = i + 1) { sum = sum + files[i].fd; }
+  return sum;
+}
+
+fn early(limit: int64) -> int64 {
+  for (var f: File = open(7); f.fd < 9; f.fd = f.fd + 1) {
+    if (f.fd == limit) { return f.fd; }
+  }
+  return 0;
+}
+
+fn main() -> int32 {
+  var seen: int64 = 0;
+  for (var f: File = open(1); f.fd < 3; f.fd = f.fd + 1) {
+    seen = seen * 10 + f.fd;
+  }
+  if (seen != 12 || dropped != 3) { return 1; }
+  dropped = 0;
+  if (early(8) != 8 || dropped != 8) { return 2; }
+  dropped = 0;
+  var a: File = open(4);
+  var n: int64 = total(a, open(5), open(6));
+  if (n != 15 || dropped != 65 || a.fd != 4) { return 3; }
+  dropped = 0;
+  if (total() != 0 || dropped != 0) { return 4; }
+  if (total(a) != 4 || dropped != 0) { return 5; }
+  return 0;
+}
