@@ -1,0 +1,29 @@
+// a metaprogram's build keeps both a plain and a generic declared type
+import "std/io";
+import "std/meta";
+
+type Word = int64;
+type Small<T> = T where value < 1000;
+
+struct Pair {
+  a: Word;
+  b: Small<int64>;
+}
+
+@generate fn note_tag(t: TypeInfo) -> Generated {
+  var o: Text;
+  text_add(&o, "const {t.name}__tag: Word = {t.size};\n");
+  return generated(text_done(&o));
+}
+
+@note_tag struct Note {
+  at: Word;
+}
+
+fn main() -> int32 {
+  var p: Pair;
+  p.a = Note__tag;
+  p.b = 7;
+  println("{p.a} {p.b}");
+  return 0;
+}

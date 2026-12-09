@@ -276,6 +276,9 @@ static ASTNode *ast_clone_type_declaration(ASTNode *clone, const ASTNode *node) 
   dst->is_exported = src ? src->is_exported : 0;
   dst->predicate = NULL;
   dst->composed_name = NULL;
+  dst->type_param_count = src ? src->type_param_count : 0;
+  dst->type_params =
+      src ? ast_copy_string_array(src->type_params, src->type_param_count) : NULL;
   if (src && src->predicate) {
     dst->predicate = ast_clone_node(src->predicate);
     if (dst->predicate) {
