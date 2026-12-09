@@ -14,6 +14,7 @@ casts_all 193
 loops 25
 opt_or_chain 41
 early_exit 22
+import_guard 9
 switch_match 100
 tailcalls 61
 inline_mutual 49
@@ -27,6 +28,7 @@ manyargs 214
 fnptr_structs 90
 fnptr_global_anchor 23
 fnptr_table 60
+closure_type_lost 19
 closures 0
 string_values 129
 strlit_heap 41

@@ -1,0 +1,9 @@
+// returns the number of the file the arch guards took: 3 on riscv64, 4 on riscv32
+import "import_guard_arch/x86_64" if x86_64;
+import "import_guard_arch/aarch64" if aarch64;
+import "import_guard_arch/riscv64" if riscv64;
+import "import_guard_arch/riscv32" if riscv32;
+
+fn main() -> int32 {
+  return GUARD_ARCH;
+}

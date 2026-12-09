@@ -5767,6 +5767,39 @@ static void describe_append(char *out, size_t capacity, const char *text) {
   }
 }
 
+static int describe_rank(const ASTNode *node) {
+  static const char *const ranks[][4] = {
+      {"||"}, {"&&"}, {"|"}, {"^"}, {"&"}, {"==", "!="}, {"<", ">", "<=", ">="},
+      {"<<", ">>"}, {"+", "-"}, {"*", "/", "%"}};
+  const char *op = NULL;
+  ASTNode *left = NULL;
+  ASTNode *right = NULL;
+  if (!node || node->type != AST_BINARY_EXPRESSION ||
+      !binary_parts(node, &op, &left, &right)) {
+    return 100;
+  }
+  for (size_t r = 0; r < sizeof(ranks) / sizeof(ranks[0]); r++) {
+    for (size_t i = 0; i < 4 && ranks[r][i]; i++) {
+      if (strcmp(op, ranks[r][i]) == 0) {
+        return (int)r + 1;
+      }
+    }
+  }
+  return 0;
+}
+
+static void describe_operand(const ASTNode *node, int floor, char *out,
+                             size_t capacity, int depth) {
+  int wrap = describe_rank(node) < floor;
+  if (wrap) {
+    describe_append(out, capacity, "(");
+  }
+  describe(node, out, capacity, depth);
+  if (wrap) {
+    describe_append(out, capacity, ")");
+  }
+}
+
 static void describe(const ASTNode *node, char *out, size_t capacity,
                      int depth) {
   const char *op = NULL;
@@ -5799,17 +5832,18 @@ static void describe(const ASTNode *node, char *out, size_t capacity,
     return;
   case AST_BINARY_EXPRESSION:
     if (binary_parts(node, &op, &left, &right)) {
-      describe(left, out, capacity, depth + 1);
+      int rank = describe_rank(node);
+      describe_operand(left, rank ? rank : 100, out, capacity, depth + 1);
       describe_append(out, capacity, " ");
       describe_append(out, capacity, op);
       describe_append(out, capacity, " ");
-      describe(right, out, capacity, depth + 1);
+      describe_operand(right, rank ? rank + 1 : 100, out, capacity, depth + 1);
     }
     return;
   case AST_UNARY_EXPRESSION:
     if (unary_parts(node, &op, &operand)) {
       describe_append(out, capacity, op);
-      describe(operand, out, capacity, depth + 1);
+      describe_operand(operand, 100, out, capacity, depth + 1);
     }
     return;
   case AST_MEMBER_ACCESS: {

@@ -1,0 +1,30 @@
+// a constant typed with an alias sizes a struct's array field, as one typed int64 does.
+
+type Word = int64;
+type Count = Word;
+
+const SLOTS: Word = 4;
+const MORE: Count = 3;
+
+struct Ring {
+  slots: int64[SLOTS];
+  extra: int32[MORE];
+  head: int32;
+}
+
+var g_ring: Ring;
+
+fn main() -> int32 {
+  var local: int64[SLOTS];
+  local[3] = 7;
+  g_ring.slots[3] = local[3];
+  g_ring.extra[2] = 5;
+  var next: Word = SLOTS + 1;
+  if (sizeof(Ring) != 48) {
+    return 1;
+  }
+  if (g_ring.slots[3] + (int64)g_ring.extra[2] != 12) {
+    return 2;
+  }
+  return (int32)(next - 5);
+}

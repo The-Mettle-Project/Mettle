@@ -1,0 +1,31 @@
+import "std/io";
+import "std/mem";
+
+struct Box {
+  v: int32;
+}
+
+fn make(out: Box**, v: int32) -> bool {
+  var b: Box* = (Box*)malloc(sizeof(Box));
+  if (b == (Box*)0) {
+    return false;
+  }
+  b->v = v;
+  *out = b;
+  return true;
+}
+
+fn main() -> int32 {
+  var b: Box* = (Box*)0;
+  if (!make(&b, 3)) {
+    return 1;
+  }
+  free(b);
+  if (!make(&b, 7)) {
+    return 1;
+  }
+  var v: int32 = b->v;
+  free(b);
+  println("{v}");
+  return 0;
+}

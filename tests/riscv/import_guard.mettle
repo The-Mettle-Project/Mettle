@@ -1,0 +1,6 @@
+import "import_guard/host" if linux;
+import "import_guard/board";
+
+fn main() -> int32 {
+  return mark();
+}
