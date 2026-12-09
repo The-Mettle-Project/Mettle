@@ -1,4 +1,5 @@
 #include "ir_lowering_internal.h"
+#include "codegen/target.h"
 #include "frontend/mtlc_frontend.h"
 #include "string_intern.h"
 
@@ -1064,10 +1065,85 @@ static int ir_lower_assignment(IRLoweringContext *context, IRFunction *function,
   return ir_lower_value_assignment(context, function, statement, assignment);
 }
 
+static int ir_range_end_is_plain(const ASTNode *node, int depth);
+
+static int ir_is_aggregate_place(const ASTNode *node) {
+  if (!node) {
+    return 0;
+  }
+  if (node->type == AST_MEMBER_ACCESS || node->type == AST_INDEX_EXPRESSION) {
+    return 1;
+  }
+  if (node->type == AST_UNARY_EXPRESSION) {
+    const UnaryExpression *unary = (const UnaryExpression *)node->data;
+    return unary && unary->operator && strcmp(unary->operator, "*") == 0;
+  }
+  return 0;
+}
+
+static int ir_try_direct_aggregate_copy(IRLoweringContext *context,
+                                        IRFunction *function,
+                                        ASTNode *statement,
+                                        Assignment *assignment) {
+  ASTNode *value = assignment->value;
+  ASTNode *target = assignment->target;
+  if (mtlc_target()->arch != MTLC_TARGET_ARCH_X86_64 ||
+      assignment->variable_name || !ir_is_aggregate_place(value) ||
+      !ir_is_aggregate_place(target)) {
+    return -1;
+  }
+  Type *value_type = type_checker_infer_type(context->type_checker, value);
+  Type *target_type = type_checker_infer_type(context->type_checker, target);
+  if (!value_type || !target_type || value_type->kind != TYPE_STRUCT ||
+      target_type->kind != TYPE_STRUCT || value_type->size != target_type->size ||
+      value_type->size <= 8 || value_type->size > 64 || !value_type->name ||
+      !target_type->name || strcmp(value_type->name, target_type->name) != 0) {
+    return -1;
+  }
+  if (!ir_range_end_is_plain(value, 0) || !ir_range_end_is_plain(target, 0) ||
+      ir_expression_is_column_element(context, value) ||
+      ir_expression_is_column_element(context, target) ||
+      ir_expression_is_packed_field(context, value) ||
+      ir_expression_is_packed_field(context, target)) {
+    return -1;
+  }
+
+  IROperand source = ir_operand_none();
+  IROperand destination = ir_operand_none();
+  Type *source_type = NULL;
+  Type *destination_type = NULL;
+  if (!ir_lower_lvalue_address(context, function, value, &source,
+                               &source_type)) {
+    return 0;
+  }
+  if (!ir_lower_lvalue_address(context, function, target, &destination,
+                               &destination_type)) {
+    ir_operand_destroy(&source);
+    return 0;
+  }
+  IRInstruction store = {0};
+  store.op = IR_OP_STORE;
+  store.location = statement->location;
+  store.dest = destination;
+  store.lhs = source;
+  store.rhs = ir_operand_int((long long)value_type->size);
+  int ok = ir_emit(context, function, &store);
+  ir_operand_destroy(&destination);
+  ir_operand_destroy(&source);
+  return ok;
+}
+
 static int ir_lower_value_assignment(IRLoweringContext *context,
                                      IRFunction *function, ASTNode *statement,
                                      Assignment *assignment) {
   IROperand value = ir_operand_none();
+  {
+    int direct =
+        ir_try_direct_aggregate_copy(context, function, statement, assignment);
+    if (direct >= 0) {
+      return direct;
+    }
+  }
   if (!ir_lower_expression(context, function, assignment->value, &value)) {
     return 0;
   }
