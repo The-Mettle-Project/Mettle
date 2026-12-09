@@ -24406,6 +24406,24 @@ $issueRegressions = @(
   @{ Name = "issue_import_private_in_literals"; Entry = "tests/issues/import_private_literals/main.mettle"; Args = @(); Expect = @("16 16 16 8") },
   @{ Name = "issue_import_private_in_comptime_for"; Entry = "tests/issues/import_private_comptime_for/main.mettle"; Args = @(); Expect = @("5 3") },
   @{ Name = "issue_import_generated_declarations"; Entry = "tests/issues/import_generated_decls/main.mettle"; Args = @(); Expect = @("30 60") },
+  @{
+    Name = "imported_enum_two_value_variant"
+    Entry = "tests/issues/imported_enum_payload/main.mettle"
+    Args = @()
+    Expect = @("12 25 0 3")
+  },
+  @{
+    Name = "imported_enum_two_value_variant_selective"
+    Entry = "tests/issues/imported_enum_payload/selective.mettle"
+    Args = @()
+    Expect = @("42")
+  },
+  @{
+    Name = "imported_enum_two_value_variant_aliased"
+    Entry = "tests/issues/imported_enum_payload/aliased.mettle"
+    Args = @()
+    Expect = @("14")
+  },
   @{ Name = "issue_comptime_for_local_const"; Entry = "tests/issues/comptime_for_local_const.mettle"; Args = @(); Expect = @("6 45 414") },
   @{ Name = "issue_param_shadows_const"; Entry = "tests/issues/shadowing/const_param.mettle"; Args = @(); Expect = @("9 (want 9)") },
   @{ Name = "issue_local_shadows_const"; Entry = "tests/issues/shadowing/local_const.mettle"; Args = @(); Expect = @("9 (want 9)") },

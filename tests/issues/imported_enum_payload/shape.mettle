@@ -1,0 +1,13 @@
+export enum Shape {
+  Rect(int32, int32),
+  Square(int32),
+  Empty
+}
+
+export fn area(s: Shape) -> int32 {
+  match (s) {
+    case Rect(w, h): { return w * h; }
+    case Square(a): { return a * a; }
+    case Empty: { return 0; }
+  }
+}
