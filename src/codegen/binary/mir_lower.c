@@ -9890,6 +9890,336 @@ static void mir_fuse_mask_test_branch(MirFunction *fn) {
   free(defs);
 }
 
+static int mir_setcc_reads_memory(const MirInst *set) {
+  const MirOperand *ops[2] = {&set->a, &set->b};
+  for (int k = 0; k < 2; k++) {
+    MirOperandKind kind = ops[k]->kind;
+    if (kind != MIR_OPK_VREG && kind != MIR_OPK_IMM && kind != MIR_OPK_NONE) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int mir_setcc_reads_vreg(const MirInst *set, MirVregId v) {
+  const MirOperand *ops[2] = {&set->a, &set->b};
+  for (int k = 0; k < 2; k++) {
+    MirVregId r[2];
+    mir_operand_reads_pair(ops[k], r);
+    if (r[0] == v || r[1] == v) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int mir_is_inplace_extend(const MirInst *in, MirVregId v) {
+  return (in->op == MIR_MOVZX || in->op == MIR_MOVSX) && !in->is_float &&
+         in->dst.kind == MIR_OPK_VREG && in->dst.vreg == v &&
+         in->a.kind == MIR_OPK_VREG && in->a.vreg == v;
+}
+
+static int mir_may_pass_setcc(MirOpcode op) {
+  switch (op) {
+  case MIR_MOV:
+  case MIR_MOVZX:
+  case MIR_MOVSX:
+  case MIR_LEA:
+  case MIR_ADD:
+  case MIR_SUB:
+  case MIR_AND:
+  case MIR_OR:
+  case MIR_XOR:
+  case MIR_IMUL:
+  case MIR_NEG:
+  case MIR_NOT:
+  case MIR_SHL:
+  case MIR_SHR:
+  case MIR_SAR:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+typedef struct {
+  const char *name;
+  size_t at;
+} MirBranchTarget;
+
+typedef struct {
+  MirBranchTarget *list;
+  size_t count;
+  int built;
+  int tables;
+} MirBranchTargets;
+
+static int mir_branch_target_order(const void *a, const void *b) {
+  const MirBranchTarget *x = (const MirBranchTarget *)a;
+  const MirBranchTarget *y = (const MirBranchTarget *)b;
+  int by_name = strcmp(x->name, y->name);
+  if (by_name != 0) {
+    return by_name;
+  }
+  return x->at < y->at ? -1 : x->at > y->at;
+}
+
+static int mir_branch_targets_build(const MirFunction *fn,
+                                    MirBranchTargets *t) {
+  t->built = 1;
+  t->list = (MirBranchTarget *)malloc((fn->insn_count + 1) *
+                                      sizeof(MirBranchTarget));
+  if (!t->list) {
+    return 0;
+  }
+  for (size_t i = 0; i < fn->insn_count; i++) {
+    const MirInst *in = &fn->insns[i];
+    if (in->op == MIR_JMP_TABLE) {
+      t->tables = 1;
+    } else if (mir_op_has(in->op, MIR_OPF_LABEL_BRANCH) &&
+               in->dst.kind == MIR_OPK_LABEL && in->dst.sym) {
+      t->list[t->count].name = in->dst.sym;
+      t->list[t->count].at = i;
+      t->count++;
+    }
+  }
+  qsort(t->list, t->count, sizeof(MirBranchTarget), mir_branch_target_order);
+  return 1;
+}
+
+static int mir_label_entered_within(const MirFunction *fn, const MirInst *in,
+                                    size_t lo, size_t hi,
+                                    MirBranchTargets *t) {
+  MirBranchTarget key;
+  size_t first = 0;
+  size_t end;
+  if (in->dst.kind != MIR_OPK_LABEL || !in->dst.sym ||
+      (!t->built && !mir_branch_targets_build(fn, t)) || !t->list ||
+      t->tables) {
+    return 0;
+  }
+  key.name = in->dst.sym;
+  key.at = 0;
+  end = t->count;
+  while (first < end) {
+    size_t mid = first + (end - first) / 2;
+    if (mir_branch_target_order(&t->list[mid], &key) < 0) {
+      first = mid + 1;
+    } else {
+      end = mid;
+    }
+  }
+  for (size_t e = first;
+       e < t->count && strcmp(t->list[e].name, key.name) == 0; e++) {
+    if (t->list[e].at < lo || t->list[e].at >= hi) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int mir_leaves_or_joins(const MirInst *in) {
+  return in->op == MIR_NOP || in->op == MIR_LABEL || in->op == MIR_JMP ||
+         in->op == MIR_RET || in->op == MIR_TRAP ||
+         mir_op_has(in->op, MIR_OPF_CONDITIONAL_BRANCH);
+}
+
+static int mir_is_bool_test(const MirInst *br) {
+  if (br->is_float || br->dst.kind != MIR_OPK_LABEL ||
+      br->a.kind != MIR_OPK_VREG || (br->cc != 0x84 && br->cc != 0x85)) {
+    return 0;
+  }
+  return (br->op == MIR_JCC && br->b.kind == MIR_OPK_NONE) ||
+         (br->op == MIR_CMPBR && br->b.kind == MIR_OPK_IMM && br->b.imm == 0);
+}
+
+static int mir_bool_chain_step(const MirInst *in, MirVregId *v) {
+  if (mir_is_inplace_extend(in, *v)) {
+    return 1;
+  }
+  if (in->op == MIR_MOV && !in->is_float && in->dst.kind == MIR_OPK_VREG &&
+      in->dst.vreg == *v && in->a.kind == MIR_OPK_VREG) {
+    *v = in->a.vreg;
+    return 1;
+  }
+  return 0;
+}
+
+static long mir_setcc_for_jcc(const MirFunction *fn, size_t j,
+                              MirBranchTargets *targets) {
+  MirVregId t = fn->insns[j].a.vreg;
+  long at = -1;
+  int joined = 0;
+  for (size_t k = j; k > 0 && at < 0; k--) {
+    const MirInst *in = &fn->insns[k - 1];
+    MirVregId was = t;
+    if (in->op == MIR_SETCC && !in->is_float && in->dst.kind == MIR_OPK_VREG &&
+        in->dst.vreg == t) {
+      at = (long)(k - 1);
+    } else if (mir_bool_chain_step(in, &t)) {
+      if (t != was && joined) {
+        return -1;
+      }
+    } else if (!mir_leaves_or_joins(in) &&
+               (!mir_may_pass_setcc(in->op) ||
+                (in->dst.kind != MIR_OPK_VREG &&
+                 in->dst.kind != MIR_OPK_MEM) ||
+                (in->dst.kind == MIR_OPK_VREG && in->dst.vreg == t))) {
+      return -1;
+    }
+    joined |= in->op == MIR_LABEL;
+  }
+  if (at < 0) {
+    return -1;
+  }
+  const MirInst *set = &fn->insns[at];
+  if ((set->cc & 0xF0) != 0x90 || mir_setcc_reads_vreg(set, t)) {
+    return -1;
+  }
+  for (size_t m = (size_t)at + 1; m < j; m++) {
+    const MirInst *mid = &fn->insns[m];
+    if ((mid->op == MIR_LABEL &&
+         !mir_label_entered_within(fn, mid, (size_t)at, j, targets)) ||
+        (mid->dst.kind == MIR_OPK_MEM && mir_setcc_reads_memory(set)) ||
+        (mid->dst.kind == MIR_OPK_VREG &&
+         mir_setcc_reads_vreg(set, mid->dst.vreg))) {
+      return -1;
+    }
+  }
+  return at;
+}
+
+static int mir_bool_chain(MirFunction *fn, size_t at, size_t j, int *reads,
+                          int *writes, const int *other, int check) {
+  MirVregId v = fn->insns[j].a.vreg;
+  if (!check) {
+    reads[v]++;
+  } else if (reads[v] != other[v]) {
+    return 0;
+  }
+  for (size_t k = j; k > at + 1; k--) {
+    MirInst *in = &fn->insns[k - 1];
+    MirVregId was = v;
+    if (!mir_bool_chain_step(in, &v)) {
+      continue;
+    }
+    if (!check) {
+      writes[was]++;
+      reads[v]++;
+    } else if (writes[was] != other[fn->vreg_count + was] ||
+               reads[v] != other[v] || fn->vregs[v].address_taken) {
+      return 0;
+    }
+  }
+  if (!check) {
+    writes[v]++;
+    return 1;
+  }
+  if (writes[v] != other[fn->vreg_count + v] || fn->vregs[v].address_taken) {
+    return 0;
+  }
+  return 1;
+}
+
+static void mir_bool_chain_nop(MirFunction *fn, size_t at, size_t j,
+                               unsigned char *gone) {
+  MirVregId v = fn->insns[j].a.vreg;
+  gone[v] = 1;
+  for (size_t k = j; k > at + 1; k--) {
+    if (mir_bool_chain_step(&fn->insns[k - 1], &v)) {
+      fn->insns[k - 1].op = MIR_NOP;
+      gone[v] = 1;
+    }
+  }
+  fn->insns[at].op = MIR_NOP;
+}
+
+static int mir_is_dead_copy(const MirFunction *fn, const MirInst *in,
+                            const int *uses) {
+  return in->op == MIR_MOV && !in->is_float && in->dst.kind == MIR_OPK_VREG &&
+         in->a.kind == MIR_OPK_VREG && uses[in->dst.vreg] == 0 &&
+         !fn->vregs[in->dst.vreg].address_taken;
+}
+
+static void mir_fuse_setcc_branch(MirFunction *fn) {
+  int *uses = NULL;
+  int *defs = NULL;
+  long *setcc_of = NULL;
+  int *reads = NULL;
+  int *writes = NULL;
+  int *other = NULL;
+  unsigned char *gone = NULL;
+  MirBranchTargets targets = {NULL, 0, 0, 0};
+  size_t n;
+
+  if (!fn || fn->insn_count < 2 || fn->vreg_count == 0 ||
+      mtlc_target()->arch != MTLC_TARGET_ARCH_X86_64 ||
+      !mir_count_vreg_uses_defs(fn, &uses, &defs)) {
+    return;
+  }
+  n = fn->vreg_count;
+  setcc_of = (long *)malloc(fn->insn_count * sizeof(long));
+  reads = (int *)calloc(n, sizeof(int));
+  writes = (int *)calloc(n, sizeof(int));
+  other = (int *)malloc(2 * n * sizeof(int));
+  gone = (unsigned char *)calloc(n, 1);
+  if (!setcc_of || !reads || !writes || !other || !gone) {
+    goto done;
+  }
+  for (size_t v = 0; v < n; v++) {
+    other[v] = uses[v];
+    other[n + v] = defs[v];
+  }
+  for (size_t i = 0; i < fn->insn_count; i++) {
+    if (mir_is_dead_copy(fn, &fn->insns[i], uses)) {
+      other[fn->insns[i].a.vreg]--;
+    }
+  }
+  for (size_t j = 0; j < fn->insn_count; j++) {
+    setcc_of[j] = mir_is_bool_test(&fn->insns[j])
+                      ? mir_setcc_for_jcc(fn, j, &targets)
+                      : -1;
+    if (setcc_of[j] >= 0) {
+      mir_bool_chain(fn, (size_t)setcc_of[j], j, reads, writes, NULL, 0);
+    }
+  }
+  for (size_t j = 0; j < fn->insn_count; j++) {
+    if (setcc_of[j] >= 0 &&
+        !mir_bool_chain(fn, (size_t)setcc_of[j], j, reads, writes, other, 1)) {
+      setcc_of[j] = -1;
+    }
+  }
+  for (size_t j = 0; j < fn->insn_count; j++) {
+    MirInst *br = &fn->insns[j];
+    if (setcc_of[j] < 0) {
+      continue;
+    }
+    MirInst *set = &fn->insns[setcc_of[j]];
+    unsigned char cond = (unsigned char)(set->cc & 0x0F);
+    mir_bool_chain_nop(fn, (size_t)setcc_of[j], j, gone);
+    br->op = MIR_CMPBR;
+    br->a = set->a;
+    br->b = set->b;
+    br->width = set->width;
+    br->is_unsigned = set->is_unsigned;
+    br->cc = (unsigned char)(0x80 | (br->cc == 0x84 ? cond ^ 1u : cond));
+  }
+  for (size_t i = 0; i < fn->insn_count; i++) {
+    if (mir_is_dead_copy(fn, &fn->insns[i], uses) && gone[fn->insns[i].a.vreg]) {
+      fn->insns[i].op = MIR_NOP;
+    }
+  }
+done:
+  free(targets.list);
+  free(setcc_of);
+  free(reads);
+  free(writes);
+  free(other);
+  free(gone);
+  free(uses);
+  free(defs);
+}
+
 static int mir_index_scale_split(long long stride, int *scale,
                                  long long *rest) {
   int s;
@@ -14329,6 +14659,7 @@ static const MirPass MIR_PASSES[] = {
     {"mir_thread_branch_over_jump", 1, mir_thread_branch_over_jump},
     {"mir_fuse_bit_test_branch", 1, mir_fuse_bit_test_branch},
     {"mir_fuse_mask_test_branch", 1, mir_fuse_mask_test_branch},
+    {"mir_fuse_setcc_branch", 1, mir_fuse_setcc_branch},
     {"mir_place_const_pool", 0, mir_place_const_pool},
     {"mir_sink_cold_exits", 1, mir_sink_cold_exits},
     {"mir_guard_counter_wrap", 1, mir_guard_counter_wrap},
