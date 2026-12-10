@@ -1,5 +1,6 @@
 #include "../common.h"
 #include "ir_bounds_internal.h"
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1815,7 +1816,7 @@ static void list_proof(const Query *q, int safe) {
   static const char *why[] = {"unseen",  "proved",  "no extent",
                               "not asked", "sampled", "refuted",
                               "undecided", "repeated"};
-  static int level = -1;
+  static MTLC_THREAD_LOCAL int level = -1;
   if (level < 0) {
     const char *spec = getenv("METTLE_BOUNDS_PROOFS");
     level = spec ? atoi(spec) : 0;
@@ -2985,11 +2986,11 @@ static void publish(Bounds *b, BoundsWork *w) {
     s->ctx = w->stage;
   }
   s->order = w->order;
-  s->ready = 0;
   w->stage = NULL;
   BoundsSummary *out = &b->summaries.items[w->function];
   summary_release(out);
-  *out = *s;
+  size_t early = offsetof(BoundsSummary, order);
+  memcpy((char *)out + early, (const char *)s + early, sizeof(*s) - early);
   __atomic_store_n(&out->ready, 1, __ATOMIC_RELEASE);
 }
 

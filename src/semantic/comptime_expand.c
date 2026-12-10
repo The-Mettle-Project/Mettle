@@ -1682,6 +1682,7 @@ static int expand_one_round(TypeChecker *checker, ASTNode *block,
     return 0;
   }
 
+  type_checker_movement_changed(checker);
   for (size_t i = 0; i < program->declaration_count; i++) {
     ASTNode *child = program->declarations[i];
     int carried = 0;

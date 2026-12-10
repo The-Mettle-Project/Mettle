@@ -2,7 +2,7 @@
 
 #include <stdio.h>
 
-static IRFunctionIndex g_ir_function_index = {0};
+static MTLC_THREAD_LOCAL IRFunctionIndex g_ir_function_index = {0};
 
 void ir_function_index_reset(void) {
   free(g_ir_function_index.slots);
@@ -116,6 +116,7 @@ static MTLC_THREAD_LOCAL const IRInlineNames *g_inline_only = NULL;
 static int ir_inline_names_has(const IRInlineNames *set, const char *name);
 static MTLC_THREAD_LOCAL const char *g_inline_refusal_code = NULL;
 static MTLC_THREAD_LOCAL char g_inline_why[256];
+static MTLC_THREAD_LOCAL int g_inline_why_unread = 0;
 
 typedef struct {
   char *caller;
@@ -239,25 +240,31 @@ static const char *ir_inline_call_count_why(const IRFunction *function,
     g_inline_refusal_code = (id);                                              \
   } while (0)
 
-#define IR_INLINE_SIZE_CACHE 8
+#define IR_INLINE_SIZE_CACHE 4096u
+
+typedef struct {
+  const IRFunction *function;
+  size_t count;
+  uint64_t fingerprint;
+  size_t size;
+} IRInlineMeasured;
 
 static size_t ir_inline_measured_size(const IRFunction *function) {
-  static const IRFunction *cached_fn[IR_INLINE_SIZE_CACHE];
-  static size_t cached_count[IR_INLINE_SIZE_CACHE];
-  static size_t cached_size[IR_INLINE_SIZE_CACHE];
-  static size_t next_slot;
-  for (size_t i = 0; i < IR_INLINE_SIZE_CACHE; i++) {
-    if (cached_fn[i] == function &&
-        cached_count[i] == function->instruction_count) {
-      return cached_size[i];
-    }
+  static MTLC_THREAD_LOCAL IRInlineMeasured cached[IR_INLINE_SIZE_CACHE];
+  uint64_t fingerprint = ir_function_fingerprint(function);
+  size_t slot = (size_t)(((uintptr_t)function >> 4) ^ fingerprint) &
+                (IR_INLINE_SIZE_CACHE - 1u);
+  IRInlineMeasured *entry = &cached[slot];
+  if (entry->function == function &&
+      entry->count == function->instruction_count &&
+      entry->fingerprint == fingerprint) {
+    return entry->size;
   }
-  size_t size = ir_inline_cleaned_instruction_count(function);
-  cached_fn[next_slot] = function;
-  cached_count[next_slot] = function->instruction_count;
-  cached_size[next_slot] = size;
-  next_slot = (next_slot + 1) % IR_INLINE_SIZE_CACHE;
-  return size;
+  entry->size = ir_inline_cleaned_instruction_count(function);
+  entry->function = function;
+  entry->count = function->instruction_count;
+  entry->fingerprint = fingerprint;
+  return entry->size;
 }
 
 typedef struct {
@@ -333,15 +340,18 @@ static int ir_inline_scan_body(const IRFunction *function, int forced,
     }
     scan->non_nop_count++;
     if (ir_inline_over_body_budget(function, forced, body_budget, scan)) {
-      char shown[128];
-      ir_display_name(function->name, shown, sizeof(shown));
-      snprintf(g_inline_why, sizeof(g_inline_why),
-               "`%s` is %zu instructions, and a callee here may be at most %zu",
-               shown,
-               scan->cleaned_count != SIZE_MAX
-                   ? scan->cleaned_count
-                   : ir_function_non_nop_instruction_count(function),
-               body_budget);
+      if (!g_inline_why_unread) {
+        char shown[128];
+        ir_display_name(function->name, shown, sizeof(shown));
+        snprintf(g_inline_why, sizeof(g_inline_why),
+                 "`%s` is %zu instructions, and a callee here may be at most "
+                 "%zu",
+                 shown,
+                 scan->cleaned_count != SIZE_MAX
+                     ? scan->cleaned_count
+                     : ir_function_non_nop_instruction_count(function),
+                 body_budget);
+      }
       IR_INLINE_WHY(why_not, "callee-over-budget", g_inline_why);
       *fix = "mark the callee @inline to override the budget, or compile "
              "with --pgo so a measured-hot callee overrides it";
@@ -361,7 +371,10 @@ static int ir_inline_scan_body(const IRFunction *function, int forced,
       scan->call_count++;
       if (!forced && scan->call_count > nested_call_budget) {
         IR_INLINE_WHY(why_not, "callee-call-count",
-                      ir_inline_call_count_why(function, nested_call_budget));
+                      g_inline_why_unread
+                          ? g_inline_why
+                          : ir_inline_call_count_why(function,
+                                                     nested_call_budget));
         *fix = "mark the callee @inline to override the call-count cap";
         return 0;
       }
@@ -390,14 +403,16 @@ static int ir_inline_loop_body_rejects(const IRFunction *function, int forced,
   if (scan->non_nop_count <= budget || scan->cleaned_count <= budget) {
     return 0;
   }
-  char shown[128];
-  ir_display_name(function->name, shown, sizeof(shown));
-  snprintf(g_inline_why, sizeof(g_inline_why),
-           "`%s` has a loop and is %zu instructions, and a callee with a "
-           "loop may be at most %zu at a site %s",
-           shown, scan->cleaned_count, budget,
-           site_loop_depth >= 2 ? "two or more loops deep"
-                                : "less than two loops deep");
+  if (!g_inline_why_unread) {
+    char shown[128];
+    ir_display_name(function->name, shown, sizeof(shown));
+    snprintf(g_inline_why, sizeof(g_inline_why),
+             "`%s` has a loop and is %zu instructions, and a callee with a "
+             "loop may be at most %zu at a site %s",
+             shown, scan->cleaned_count, budget,
+             site_loop_depth >= 2 ? "two or more loops deep"
+                                  : "less than two loops deep");
+  }
   IR_INLINE_WHY(why_not, "callee-has-loop", g_inline_why);
   *fix = "mark the callee @inline to inline it anyway";
   return 1;
@@ -1840,6 +1855,18 @@ static int ir_inline_constant_call_folds(const IRFunction *function,
              (instruction->dest.kind != IR_OPERAND_NONE ? 1u : 0u);
 }
 
+static int ir_inline_candidate_for_site(const IRFunction *callee,
+                                        int site_loop_depth, int record,
+                                        const char **reason,
+                                        const char **fix) {
+  int candidate;
+  g_inline_why_unread = !record;
+  candidate =
+      ir_function_is_inline_candidate_at(callee, site_loop_depth, reason, fix);
+  g_inline_why_unread = 0;
+  return candidate;
+}
+
 static IRFunction *ir_inline_site_decision_at(IRProgram *program,
                                            IRFunction *function,
                                            const IRInstruction *instruction,
@@ -1877,8 +1904,8 @@ static IRFunction *ir_inline_site_decision_at(IRProgram *program,
       IR_INLINE_WHY(&reason, "caller-over-budget",
                     ir_inline_caller_budget_why(function, caller_size));
     }
-  } else if (ir_function_is_inline_candidate_at(callee, site_loop_depth,
-                                                &reason, &fix)) {
+  } else if (ir_inline_candidate_for_site(callee, site_loop_depth, record,
+                                          &reason, &fix)) {
     if (!ir_compact_inline_declines(program, function, instruction, callee,
                                     site_loop_depth)) {
       return callee;

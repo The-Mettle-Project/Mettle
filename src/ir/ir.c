@@ -949,7 +949,18 @@ IROperand ir_operand_copy(const IROperand *operand) {
   }
 }
 
-uint64_t g_ir_operand_writes = 1;
+MTLC_THREAD_LOCAL uint64_t g_ir_operand_writes = 1;
+static uint64_t g_ir_operand_write_threads;
+
+void ir_operand_writes_enter_thread(void) {
+  uint64_t number =
+      __atomic_add_fetch(&g_ir_operand_write_threads, 1u, __ATOMIC_RELAXED);
+  g_ir_operand_writes = (number << 40) + 1u;
+}
+
+void ir_operand_writes_leave_stage(void) {
+  g_ir_operand_writes++;
+}
 
 void ir_operand_destroy(IROperand *operand) {
   if (!operand) {
@@ -2272,6 +2283,7 @@ IRProgram *ir_program_create(void) {
   program->main_wants_argc_argv = 0;
   program->dead_functions_eliminated = 0;
   program->next_inline_id = 0;
+  program->name_stage = 0;
   program->alias_globals = NULL;
   program->alias_global_count = 0;
   program->alias_globals_computed = 0;
@@ -2473,7 +2485,7 @@ typedef struct {
   size_t entry_count;
 } IRTypeIndex;
 
-static IRTypeIndex g_ir_type_index = {0};
+static MTLC_THREAD_LOCAL IRTypeIndex g_ir_type_index = {0};
 
 static void ir_type_index_reset(void) {
   free(g_ir_type_index.slots);
@@ -2695,7 +2707,7 @@ typedef struct {
   size_t symbol_count;
 } IRSymbolIndex;
 
-static IRSymbolIndex g_ir_symbol_index = {0};
+static MTLC_THREAD_LOCAL IRSymbolIndex g_ir_symbol_index = {0};
 
 static void ir_symbol_index_reset(void) {
   free(g_ir_symbol_index.slots);
@@ -7286,7 +7298,7 @@ int ir_init_image_is_all_zero(const IRModuleSymbol *symbol) {
 
 #define IR_DECLARATION_HINT_SLOTS 8192u
 
-static struct {
+static MTLC_THREAD_LOCAL struct {
   const IRFunction *function;
   size_t index;
 } g_ir_declaration_hints[IR_DECLARATION_HINT_SLOTS];
@@ -7748,7 +7760,7 @@ int ir_program_eliminate_dead_functions(IRProgram *program, int keep_exports) {
     }
   }
 
-  static int full_cleanup = -1;
+  static MTLC_THREAD_LOCAL int full_cleanup = -1;
   if (full_cleanup < 0) {
     full_cleanup = mettle_env_flag("METTLE_FULL_CLEANUP");
   }

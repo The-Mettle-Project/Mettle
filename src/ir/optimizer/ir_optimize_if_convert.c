@@ -309,7 +309,7 @@ int ir_if_convert_pass(IRFunction *function, int *changed) {
     return 0;
   }
   {
-    static int enabled = -1;
+    static MTLC_THREAD_LOCAL int enabled = -1;
     if (enabled < 0) {
       const char *e = getenv("METTLE_IF_CONVERT");
       enabled = e && *e && strcmp(e, "0") != 0;

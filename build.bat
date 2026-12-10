@@ -279,6 +279,7 @@ call :cc src\compiler\compiler_context.c obj\compiler\compiler_context.o
 call :cc src\compiler\compiler_crash.c obj\compiler\compiler_crash.o
 call :cc src\compiler\compiler_self_profile.c obj\compiler\compiler_self_profile.o
 call :cc src\compiler\compiler_stack.c obj\compiler\compiler_stack.o
+call :cc src\compiler\function_jobs.c obj\compiler\function_jobs.o
 
 call :cc src\mtlc_api.c obj\mtlc_api.o
 call :cc src\mtlc_build.c obj\mtlc_build.o

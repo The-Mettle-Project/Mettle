@@ -286,9 +286,9 @@ static const char *ir_sroa_int_view_name(int size, int is_unsigned) {
 }
 
 static IROperand ir_sroa_fresh_temp(void) {
-  static int g_sroa_temp_counter;
-  char name[48];
-  snprintf(name, sizeof(name), "__sroa_word_%d", g_sroa_temp_counter++);
+  char name[128];
+  char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
+  snprintf(name, sizeof(name), "__sroa_word_%s", mettle_function_job_tag(tag));
   return ir_operand_temp(name);
 }
 
@@ -1020,7 +1020,7 @@ static int ir_sroa_round(IRFunction *function, int *changed,
     }
     ir_sroa_sort_slots(recs[r].slots, recs[r].slot_count);
   }
-  static int sroa_debug = -1;
+  static MTLC_THREAD_LOCAL int sroa_debug = -1;
   if (sroa_debug < 0) {
     sroa_debug = mettle_env_flag("METTLE_SROA_DEBUG");
   }

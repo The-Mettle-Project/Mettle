@@ -7,6 +7,7 @@
 #include "../../common.h"
 #include "../../compiler/compiler_context.h"
 #include "../../compiler/compiler_crash.h"
+#include "../../compiler/function_jobs.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -714,6 +715,28 @@ int ir_optimize_had_user_error(void);
 void ir_optimize_note_user_error(void);
 int ir_inline_enforce_contracts(IRProgram *program);
 int ir_enforce_noalloc_contracts(IRProgram *program);
+typedef struct {
+  IRProgram *program;
+  IRProgram *devirtualize_program;
+  IRProgram *explain_program;
+  int (*vector_gate)(const IRFunction *function,
+                     const IRInstruction *instruction);
+  const char *(*vector_why)(void);
+  int scalar_target;
+  int compact_target;
+  int threaded_loops;
+  int device_code;
+  int nonzero_pointers;
+} IROptimizeAmbient;
+
+void ir_pass_driver_ambient_capture(IROptimizeAmbient *ambient);
+void ir_pass_driver_ambient_apply(const IROptimizeAmbient *ambient);
+int ir_optimize_device_code(void);
+int ir_optimize_nonzero_pointers(void);
+IRProgram *ir_devirtualize_program(void);
+IRProgram *ir_explain_program(void);
+int ir_user_rewrite_active(void);
+int ir_pass_driver_needs_order(void);
 int ir_user_rewrite_begin(IRProgram *program);
 int ir_user_rewrite_pass(IRFunction *function, int *changed);
 int ir_user_rewrite_end(IRProgram *program);

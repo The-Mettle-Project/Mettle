@@ -375,7 +375,8 @@ itself.
 |----------|--------|
 | `METTLE_PGO_HOT` | Call-frequency threshold for `--pgo`. |
 | `METTLE_PARALLEL_THREADS` | Cores `std/parallel` uses, capped at 16. |
-| `METTLE_JOBS` | Threads the memory analysis uses; defaults to the logical CPU count. |
+| `METTLE_JOBS` | Threads for the memory analysis and for optimizing and generating code one function at a time. Unset, the memory analysis uses every logical CPU and the function work uses half of them, eight at most and fewer on a loaded machine. `1` keeps everything on one thread. Every value gives the same output. |
+| `METTLE_JOB_ORDER` | Order the function work runs in on one thread: `reverse`, `size` or `shuffle:N`. A test aid; the output must not change. |
 | `METTLE_BOUNDS_PROOFS` | Print how many index checks a release build keeps, why, and how many loops run in two versions; `2` lists each unproven index. |
 | `METTLE_SKIP_PASS` | Skip a named optimizer pass, for bisecting a miscompile. |
 | `METTLE_TIME_IR_PASSES` | Time each IR pass. |

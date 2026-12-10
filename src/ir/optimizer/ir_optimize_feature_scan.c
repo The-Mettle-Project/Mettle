@@ -133,7 +133,7 @@ static const IRInstruction *ir_scan_temp_producer_before(
 }
 
 static int ir_producer_index_mode(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     const char *setting = getenv("METTLE_PRODUCER_INDEX");
     if (!setting || !*setting) {

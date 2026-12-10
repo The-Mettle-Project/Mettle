@@ -376,7 +376,7 @@ static int apply_one(IRFunction *fn, const MLDisp *d) {
 }
 
 static int mlo_color(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     const char *no_color = getenv("NO_COLOR");
     cached = (!no_color || !no_color[0]) && MLO_ISATTY(MLO_FILENO(stderr));

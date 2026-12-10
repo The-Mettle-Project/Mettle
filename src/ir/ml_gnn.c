@@ -1767,7 +1767,7 @@ static int gnn_emit_collapse(GnnJob *job, int j, const char *bexpr, Buf *out,
 }
 
 static int gnn_speculative_enabled(void) {
-  static int speculative = -1;
+  static MTLC_THREAD_LOCAL int speculative = -1;
   if (speculative < 0) {
     const char *e = getenv("METTLE_ML_SPECULATIVE");
     speculative = (e && e[0] && strcmp(e, "0") != 0) ? 1 : 0;

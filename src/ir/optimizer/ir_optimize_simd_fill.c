@@ -215,11 +215,11 @@ static int ir_fill_install_versioned(
     const IROperand *value, const IROperand *start_op,
     const IROperand *offset_op, const IRInstruction *offset_producer,
     const char *final_assign_to, const char *final_assign_from, int *changed) {
-  static int g_fill_counter;
+  char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
   const char *exit_label = function->instructions[branch_index].text;
-  char kernel_label[64];
-  char scalar_label[64];
-  char guard_temp[64];
+  char kernel_label[128];
+  char scalar_label[128];
+  char guard_temp[128];
   IRInstruction steps[8];
   size_t step_count = 0;
   size_t at = header_index;
@@ -229,10 +229,10 @@ static int ir_fill_install_versioned(
     return 1;
   }
   memset(steps, 0, sizeof(steps));
-  snprintf(kernel_label, sizeof(kernel_label), "ir_fill_k_%d", g_fill_counter);
-  snprintf(scalar_label, sizeof(scalar_label), "ir_fill_s_%d", g_fill_counter);
-  snprintf(guard_temp, sizeof(guard_temp), "__fill_g_%d", g_fill_counter);
-  g_fill_counter++;
+  mettle_function_job_tag(tag);
+  snprintf(kernel_label, sizeof(kernel_label), "ir_fill_k_%s", tag);
+  snprintf(scalar_label, sizeof(scalar_label), "ir_fill_s_%s", tag);
+  snprintf(guard_temp, sizeof(guard_temp), "__fill_g_%s", tag);
 
   steps[step_count].op = IR_OP_BINARY;
   steps[step_count].text = mettle_strdup("<");
@@ -1112,11 +1112,11 @@ static int ir_copy_install(IRFunction *function, size_t header_index,
                            size_t branch_index, const IROperand *count,
                            const char *dst_base, const char *src_base,
                            long long size, int *changed) {
-  static int g_copy_counter;
+  char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
   const char *exit_label = function->instructions[branch_index].text;
-  char kernel_label[64];
-  char scalar_label[64];
-  char guard_temp[64];
+  char kernel_label[128];
+  char scalar_label[128];
+  char guard_temp[128];
   IRInstruction guard = {0};
   IRInstruction take = {0};
   IRInstruction skip = {0};
@@ -1137,10 +1137,10 @@ static int ir_copy_install(IRFunction *function, size_t header_index,
     }
     always = 1;
   }
-  snprintf(kernel_label, sizeof(kernel_label), "ir_copy_k_%d", g_copy_counter);
-  snprintf(scalar_label, sizeof(scalar_label), "ir_copy_s_%d", g_copy_counter);
-  snprintf(guard_temp, sizeof(guard_temp), "__copy_g_%d", g_copy_counter);
-  g_copy_counter++;
+  mettle_function_job_tag(tag);
+  snprintf(kernel_label, sizeof(kernel_label), "ir_copy_k_%s", tag);
+  snprintf(scalar_label, sizeof(scalar_label), "ir_copy_s_%s", tag);
+  snprintf(guard_temp, sizeof(guard_temp), "__copy_g_%s", tag);
 
   fused.op = IR_OP_SIMD_COPY;
   fused.location = function->instructions[header_index].location;

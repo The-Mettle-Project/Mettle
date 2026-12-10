@@ -7,14 +7,14 @@
 
 #define IR_SSA_OPT_MAX_ROUNDS 16
 
-static unsigned long long g_ssa_trivial_phis = 0;
-static unsigned long long g_ssa_dead_phis = 0;
-static unsigned long long g_ssa_uses_rewritten = 0;
-static unsigned long long g_ssa_phis_repaired = 0;
-static unsigned long long g_ssa_repair_bailouts = 0;
+static MTLC_THREAD_LOCAL unsigned long long g_ssa_trivial_phis = 0;
+static MTLC_THREAD_LOCAL unsigned long long g_ssa_dead_phis = 0;
+static MTLC_THREAD_LOCAL unsigned long long g_ssa_uses_rewritten = 0;
+static MTLC_THREAD_LOCAL unsigned long long g_ssa_phis_repaired = 0;
+static MTLC_THREAD_LOCAL unsigned long long g_ssa_repair_bailouts = 0;
 
 static int ir_ssa_opt_enabled(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     const char *setting = getenv("METTLE_SSA_OPT");
     cached = (setting && *setting && strcmp(setting, "0") == 0) ? 0 : 1;
@@ -23,7 +23,7 @@ static int ir_ssa_opt_enabled(void) {
 }
 
 static int ir_ssa_opt_stats_enabled(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     cached = mettle_env_flag("METTLE_SSA_STATS");
   }
@@ -562,7 +562,7 @@ static int ir_repair_phi_incomings(IRFunction *function,
 }
 
 static int ir_ssa_repair_enabled(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     const char *setting = getenv("METTLE_SSA_REPAIR");
     cached = (setting && *setting && strcmp(setting, "0") == 0) ? 0 : 1;
@@ -571,7 +571,7 @@ static int ir_ssa_repair_enabled(void) {
 }
 
 static int ir_ssa_sabotage_incomings(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     const char *setting = getenv("METTLE_SSA_SABOTAGE");
     cached = (setting && strcmp(setting, "incoming") == 0) ? 1 : 0;

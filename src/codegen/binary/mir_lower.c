@@ -2,7 +2,7 @@
 #include "codegen/binary/mir_machine.h"
 #include "ir/ir_machine.h"
 
-extern long long mir_encode_last_spills;
+extern MTLC_THREAD_LOCAL long long mir_encode_last_spills;
 #include "codegen/binary/strength_rules.h"
 #include "codegen/target.h"
 
@@ -11,6 +11,7 @@ extern long long mir_encode_last_spills;
 #include "ir/ir_optimize.h"
 #include "compiler/compiler_context.h"
 #include "compiler/compiler_crash.h"
+#include "compiler/function_jobs.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,27 +21,27 @@ static const char *mir_function_filename(const IRFunction *fn) {
   return fn ? fn->location.filename : NULL;
 }
 
-static size_t g_mir_gate_fn_size = 0;
+static MTLC_THREAD_LOCAL size_t g_mir_gate_fn_size = 0;
 
 static int mir_env_trace(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     cached = mettle_env_flag("METTLE_MIR_TRACE");
   }
   return cached;
 }
 
-static int g_mir_gate_reported = 0;
+static MTLC_THREAD_LOCAL int g_mir_gate_reported = 0;
 
 static const char *mir_operand_kind_name(int kind);
 
 static const char *mir_bail_kind(const char *reason, int kind) {
-  static char joined[64];
+  static MTLC_THREAD_LOCAL char joined[64];
   snprintf(joined, sizeof(joined), "%s:%s", reason, mir_operand_kind_name(kind));
   return joined;
 }
 
-static char g_mir_last_bail[64];
+static MTLC_THREAD_LOCAL char g_mir_last_bail[64];
 
 static int mir_trace_bail(const IRFunction *fn, const char *reason) {
   g_mir_gate_reported = 1;
@@ -61,7 +62,7 @@ static int mir_trace_bail(const IRFunction *fn, const char *reason) {
   return 0;
 }
 
-extern const char *g_mir_ra_trace_name;
+extern MTLC_THREAD_LOCAL const char *g_mir_ra_trace_name;
 
 static const IROperand *mir_instruction_operand_at(const IRInstruction *in,
                                                    int index) {
@@ -721,7 +722,7 @@ typedef struct {
   int home;
 } MirStructHome;
 
-static struct {
+static MTLC_THREAD_LOCAL struct {
   const IRFunction *irf;
   MirStructHome *slots;
   size_t mask;
@@ -917,7 +918,7 @@ typedef struct {
   size_t mask;
 } MirTempDefIndex;
 
-static MirTempDefIndex g_mir_temp_defs;
+static MTLC_THREAD_LOCAL MirTempDefIndex g_mir_temp_defs;
 
 static void mir_temp_defs_end(void) {
   free(g_mir_temp_defs.names);
@@ -1783,7 +1784,7 @@ int mir_materialize_constant_callees(IRFunction *ir_function) {
 
 int mir_route_global_call_results(CodeGenerator *generator,
                                   IRFunction *ir_function) {
-  static unsigned counter;
+  char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
   if (!generator || !ir_function) {
     return 1;
   }
@@ -1792,7 +1793,7 @@ int mir_route_global_call_results(CodeGenerator *generator,
     IRInstruction declare = {0};
     IRInstruction assign = {0};
     const CgSym *global;
-    char local_name[48];
+    char local_name[128];
     if ((in->op != IR_OP_CALL && in->op != IR_OP_CALL_INDIRECT) ||
         !ir_operand_is_symbol(&in->dest) ||
         !mir_name_is_global_aggregate(generator, ir_function, in->dest.name)) {
@@ -1802,7 +1803,8 @@ int mir_route_global_call_results(CodeGenerator *generator,
     if (!global || !global->type || !global->type->name) {
       continue;
     }
-    snprintf(local_name, sizeof(local_name), "__global_ret_%u", counter++);
+    snprintf(local_name, sizeof(local_name), "__global_ret_%s",
+             mettle_function_job_tag(tag));
     assign.op = IR_OP_ASSIGN;
     assign.location = in->location;
     assign.dest = ir_operand_symbol(in->dest.name);
@@ -2982,7 +2984,7 @@ static int mir_function_is_eligible_inner(CodeGenerator *generator,
         int handled = 0;
         if (!GATES[gate](generator, ir_function, in, i, &handled)) {
           if (!g_mir_gate_reported) {
-            static char reason[48];
+            static MTLC_THREAD_LOCAL char reason[48];
             snprintf(reason, sizeof(reason), "gate%u:op%d", (unsigned)gate,
                      (int)in->op);
             mir_trace_bail(ir_function, reason);
@@ -6743,9 +6745,9 @@ static int mir_emit_short_fill(MirFunction *fn, MirVregId base, long long value,
 }
 
 static const char *mir_new_copy_label(MirFunction *fn) {
-  static unsigned serial = 0;
-  char name[32];
-  snprintf(name, sizeof(name), ".mcopy_%u", serial++);
+  char name[128];
+  char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
+  snprintf(name, sizeof(name), ".mcopy_%s", mettle_function_job_tag(tag));
   return (const char *)mir_function_own_aux(fn, mettle_strdup(name));
 }
 
@@ -12688,16 +12690,16 @@ static size_t mir_loop_reg_pressure_uncached(const MirFunction *fn,
   return best;
 }
 
-static size_t memo_generation;
+static MTLC_THREAD_LOCAL size_t memo_generation;
 
 static size_t mir_loop_reg_pressure(const MirFunction *fn, size_t lo,
                                     size_t hi, MirRegClass rclass) {
-  static size_t memo_seen;
-  static const MirFunction *memo_fn;
-  static size_t memo_lo;
-  static size_t memo_hi;
-  static MirRegClass memo_class;
-  static size_t memo_value;
+  static MTLC_THREAD_LOCAL size_t memo_seen;
+  static MTLC_THREAD_LOCAL const MirFunction *memo_fn;
+  static MTLC_THREAD_LOCAL size_t memo_lo;
+  static MTLC_THREAD_LOCAL size_t memo_hi;
+  static MTLC_THREAD_LOCAL MirRegClass memo_class;
+  static MTLC_THREAD_LOCAL size_t memo_value;
   if (memo_seen == memo_generation && memo_fn == fn && memo_lo == lo &&
       memo_hi == hi && memo_class == rclass) {
     return memo_value;
@@ -12712,8 +12714,8 @@ static size_t mir_loop_reg_pressure(const MirFunction *fn, size_t lo,
 }
 
 static size_t mir_const_hoist_pressure_cap(MirRegClass rclass) {
-  static long gp = -2;
-  static long xmm = -2;
+  static MTLC_THREAD_LOCAL long gp = -2;
+  static MTLC_THREAD_LOCAL long xmm = -2;
   if (gp == -2) {
     const char *spec = getenv("METTLE_CONST_HOIST_GP");
     gp = spec ? atol(spec) : 8;
@@ -14425,8 +14427,8 @@ static void mir_ice_dump_function(const void *arg, FILE *output) {
 
 static void mir_maybe_dump_function(MirFunction *fn,
                                     const IRFunction *ir_function) {
-  static int dump = -1;
-  static const char *dump_only = NULL;
+  static MTLC_THREAD_LOCAL int dump = -1;
+  static MTLC_THREAD_LOCAL const char *dump_only = NULL;
 
   if (dump < 0) {
     const char *env = getenv("METTLE_MIR_DUMP");
@@ -14476,7 +14478,7 @@ int code_generator_binary_emit_function_via_mir(
   context->frame_size = 0;
   context->return_float_bits = 0;
   {
-    static int fpo = -1;
+    static MTLC_THREAD_LOCAL int fpo = -1;
     if (fpo < 0) {
       fpo = mettle_env_flag("METTLE_FPO");
     }

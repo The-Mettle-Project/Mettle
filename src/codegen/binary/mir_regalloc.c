@@ -1091,7 +1091,7 @@ typedef struct {
   MirClobberList rdx_implicit;
 } MirClobberIndex;
 
-static MirClobberIndex g_mir_clobber_index = {0};
+static MTLC_THREAD_LOCAL MirClobberIndex g_mir_clobber_index = {0};
 
 static void mir_clobber_list_free(MirClobberList *l) {
   free(l->pos);
@@ -1472,7 +1472,7 @@ static void mir_ra_facts_at(MirRaFacts *facts, MirRaScan *scan,
 static int mir_ra_facts_build(MirRaFacts *facts, MirFunction *fn) {
   MirCfgCursor cur;
   MirRaScan scan;
-  static int interval_only = -1;
+  static MTLC_THREAD_LOCAL int interval_only = -1;
   memset(facts, 0, sizeof(*facts));
   if (interval_only < 0) {
     interval_only = mettle_env_flag("METTLE_INTERVAL_INTERFERENCE");
@@ -1580,7 +1580,7 @@ static int mir_vreg_is_param_in_reg(const MirFunction *fn, MirVregId v,
 }
 
 static uint32_t mir_ra_stress_mask(uint32_t m) {
-  static int limit = -2;
+  static MTLC_THREAD_LOCAL int limit = -2;
   if (limit == -2) {
     const char *env = getenv("METTLE_RA_STRESS");
     limit = env ? atoi(env) : -1;
@@ -1773,10 +1773,10 @@ static int mir_spill_rank(const MirFunction *fn, const unsigned char *use_depth,
   return (int)use_depth[v];
 }
 
-const char *g_mir_ra_trace_name = NULL;
+MTLC_THREAD_LOCAL const char *g_mir_ra_trace_name = NULL;
 
 static int mir_env_no_coalesce(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     cached = mettle_env_flag("METTLE_RA_NO_COALESCE");
   }
@@ -1784,7 +1784,7 @@ static int mir_env_no_coalesce(void) {
 }
 
 static int mir_env_regalloc_trace(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     cached = mettle_env_flag("METTLE_REGALLOC_TRACE");
   }
@@ -3100,7 +3100,7 @@ int mir_regalloc(MirFunction *fn) {
   }
 
   {
-    static int linear = -1;
+    static MTLC_THREAD_LOCAL int linear = -1;
     if (linear < 0) {
       linear = mettle_env_flag("METTLE_LINEAR_ALLOC");
     }

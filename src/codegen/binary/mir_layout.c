@@ -1,5 +1,6 @@
 #include "codegen/binary/mir_cfg.h"
 #include "codegen/binary/mir_machine.h"
+#include "compiler/function_jobs.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -327,7 +328,7 @@ static int mir_layout_order_chains(MirLayout *l) {
 }
 
 static const char *mir_layout_label_of(MirLayout *l, MirFunction *fn, int b) {
-  static unsigned long long counter = 0;
+  char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
   const MirInst *first = &fn->insns[l->cfg->blocks[b].start];
   char *name;
   if (first->op == MIR_LABEL && first->dst.sym) {
@@ -336,11 +337,11 @@ static const char *mir_layout_label_of(MirLayout *l, MirFunction *fn, int b) {
   if (l->labels[b]) {
     return l->labels[b];
   }
-  name = (char *)malloc(48);
+  name = (char *)malloc(128);
   if (!name) {
     return NULL;
   }
-  snprintf(name, 48, ".mir_block_%llu", ++counter);
+  snprintf(name, 128, ".mir_block_%s", mettle_function_job_tag(tag));
   if (!mir_function_own_aux(fn, name)) {
     return NULL;
   }

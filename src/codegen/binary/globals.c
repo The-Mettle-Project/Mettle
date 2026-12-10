@@ -173,7 +173,7 @@ int binary_global_const_table_get(const char *name, uint64_t *value_out) {
   return 0;
 }
 
-BinaryIRFunctionIndex g_binary_ir_function_index = {0};
+MTLC_THREAD_LOCAL BinaryIRFunctionIndex g_binary_ir_function_index = {0};
 void binary_ir_function_index_reset(void) {
   free(g_binary_ir_function_index.slots);
   g_binary_ir_function_index.slots = NULL;

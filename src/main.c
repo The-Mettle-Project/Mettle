@@ -4,6 +4,7 @@
 #include "main.h"
 #include "common.h"
 #include "compiler/compiler_stack.h"
+#include "compiler/function_jobs.h"
 #include "parser/ast_dump.h"
 #include "parser/ast_print.h"
 #include "codegen/binary/startup.h"
@@ -4933,6 +4934,7 @@ static DriverFlagResult parse_flag_checks(CompilerOptions *options,
     options->rule_budget_set = 1;
   } else if (strcmp(argv[i], "--report-meta") == 0) {
     options->report_meta = 1;
+    mettle_function_jobs_allow_threads(0);
   } else if (strncmp(argv[i], "--meta-budget=", 14) == 0) {
     long long budget = atoll(argv[i] + 14);
     if (budget <= 0) {
@@ -6114,6 +6116,7 @@ static int compiler_main(int argc, char *argv[]) {
   g_compiler_argc = argc;
   g_compiler_argv = argv;
   mettle_compiler_crash_install(argc, argv);
+  mettle_function_jobs_allow_threads(1);
   mettle_compiler_self_profile_start();
   char *auto_stdlib_directory = NULL;
   char *auto_runtime_directory = NULL;
