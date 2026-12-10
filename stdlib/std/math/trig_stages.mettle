@@ -631,6 +631,7 @@ const TANGENT_CELLS: uint64[780] = [
   var outward: float64 = __mtl_f64_from_bits(
     (((k << 56) ^ sign) & (int64)0x8000000000000000) | 0x3FF0000000000000
   );
+  *found_out = index != 0 || double_double.magnitude(y) >= steps * 9.094947017729282e-13;
   var low: float64 = 0.0;
   var high: float64 = tangent_cell(
     &TANGENT_CELLS[0] + index * 12,
@@ -638,7 +639,6 @@ const TANGENT_CELLS: uint64[780] = [
     y_low * direction,
     &low
   );
-  *found_out = index != 0 || double_double.magnitude(y) >= steps * 9.094947017729282e-13;
   if ((((k >> 7) ^ turn) & 1) == 0) {
     *low_out = low * outward;
     return high * outward;
