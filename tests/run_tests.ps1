@@ -4703,7 +4703,7 @@ foreach ($padCase in @(
     }
     $tools = (Get-Command nm -ErrorAction SilentlyContinue) -and
       (Get-Command objdump -ErrorAction SilentlyContinue)
-    if ($tools) {
+    if ($tools -and -not $script:OnWindows) {
       $symbols = @(& nm -n $padExe | Where-Object { $_ -notmatch "Lmettledbg" })
       $at = -1
       for ($k = 0; $k -lt $symbols.Count; $k++) {
