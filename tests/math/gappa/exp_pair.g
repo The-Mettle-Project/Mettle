@@ -34,9 +34,9 @@ ideal = t_ * (1 + R + QR);
 computed = h + low;
 Dpoly = q1 + q2 * (r + R) + q3 * (r * r + r * R + R * R) + q4 * ((r + R) * (r * r + R * R));
 
-{ head in [-0.0054155, 0.0054155] /\ @FIX(head, -1074) /\ tail_ in [-4.3e-8, 4.3e-8]
+{ head in [-0.0054155, 0.0054155] /\ @FIX(head, -1074) /\ tail_ in [-4.5e-8, 4.5e-8]
   /\ t_ in [1, 2]
-  -> computed - ideal in [-4.76e-20, 4.76e-20] }
+  -> computed - ideal in [-4.76e-20, 4.76e-20] /\ low / h in [-1.6e-5, 1.6e-5] }
 
 q - Qr -> (q - r2 * s2) + (r2 - r * r) * s2 + (r * r) * (s2 - S2r);
 s2 - S2r -> (s2 - (r4 * q4 + s)) + (r4 - (r * r) * (r * r)) * q4 + (s - (r2 * b + a))

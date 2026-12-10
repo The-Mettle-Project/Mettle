@@ -2,96 +2,84 @@ import "std/math/float";
 import "std/math/double_double" as double_double;
 import "std/math/erf_stages" as erf_stages;
 
+const ERF_BOUND: float64 = 4.3e-20;
+const ERFC_BOUND: float64 = 1.0e-20;
+const ERFC_FAR_BOUND: float64 = 8.6e-20;
+
 export fn erf(x: float64) -> float64 {
-  if (x != x) { return x; }
   var a: float64 = fabs(x);
-  if (a >= 5.9215) {
-    if (is_inf(x) != 0) { return copysign(1.0, x); }
-    return if (x > 0.0) round_with_tail(1.0, false) else round_with_tail(-1.0, true);
-  }
-  if (a < 0.5) {
-    if (x == 0.0) { return x; }
-    if (a < 1.0261342003245941e-289) {
-      var tiny_low: float64 = 0.0;
-      var tiny: float64 = erf_stages.erf_quick(x * 1.6069380442589903e+60, &tiny_low);
-      var tiny_bound: float64 = fabs(tiny) * 3.469446951953614e-18;
-      var tiny_rounded: float64 = double_double.scale_pair(tiny, tiny_low - tiny_bound, -200);
-      if (tiny_rounded == double_double.scale_pair(tiny, tiny_low + tiny_bound, -200)) {
-        return tiny_rounded;
-      }
-      return erf_stages.erf_fixed(x);
-    }
+  if (a < 5.921587195794507) {
     var low: float64 = 0.0;
-    var high: float64 = erf_stages.erf_quick(x, &low);
-    var clear: bool = false;
-    var rounded: float64 = double_double.round_if_within(
-      high,
-      low,
-      fabs(high) * 3.469446951953614e-18,
-      &clear
+    var high: float64 = 0.0;
+    if (a >= 0.0625) {
+      high = erf_stages.erf_piece(a, &low);
+    } else {
+      if (a < 1.0261342003245941e-289) { return erf_tiny(x); }
+      high = erf_stages.erf_small(a, &low);
+    }
+    var sign: float64 = f64_from_bits(
+      (f64_bits(x) & (int64)0x8000000000000000) | 0x3FF0000000000000
     );
-    if (clear) { return rounded; }
+    var bound: float64 = high * ERF_BOUND;
+    var rounded: float64 = sign * high + (sign * low - bound);
+    if (rounded == sign * high + (sign * low + bound)) { return rounded; }
     return erf_stages.erf_settled(x);
   }
-  var exponent: int32 = 0;
-  var tail_low: float64 = 0.0;
-  var tail: float64 = erf_stages.erfc_quick(a, &tail_low, &exponent);
-  var scale: float64 = ldexp(1.0, exponent);
-  var difference_error: float64 = 0.0;
-  var difference: float64 = double_double.two_sum(1.0, -(tail * scale), &difference_error);
-  var difference_low: float64 = difference_error - tail_low * scale;
-  var sign: float64 = copysign(1.0, x);
-  var clear: bool = false;
-  var rounded: float64 = double_double.round_if_within(
-    sign * difference,
-    sign * difference_low,
-    (tail * scale) * 3.469446951953614e-18,
-    &clear
-  );
-  if (clear) { return rounded; }
-  return erf_stages.erf_settled(x);
+  if (x != x) { return x; }
+  if (is_inf(x) != 0) { return copysign(1.0, x); }
+  return if (x > 0.0) round_with_tail(1.0, false) else round_with_tail(-1.0, true);
+}
+
+@noinline fn erf_tiny(x: float64) -> float64 {
+  if (x == 0.0) { return x; }
+  var low: float64 = 0.0;
+  var high: float64 = erf_stages.erf_small(x * 1.6069380442589903e+60, &low);
+  var bound: float64 = fabs(high) * ERF_BOUND;
+  var rounded: float64 = double_double.scale_pair(high, low - bound, -200);
+  if (rounded == double_double.scale_pair(high, low + bound, -200)) { return rounded; }
+  return erf_stages.erf_fixed(x);
 }
 
 export fn erfc(x: float64) -> float64 {
-  if (x != x) { return x; }
-  if (x > 27.2263) { return if (is_inf(x) != 0) 0.0 else f64_from_bits(1) * 0.25; }
-  if (x < -6.0) { return if (is_inf(x) != 0) 2.0 else round_with_tail(2.0, false); }
-  if (x == 0.0) { return 1.0; }
-  if (fabs(x) < 1.3877787807814457e-17) { return round_with_tail(1.0, x < 0.0); }
-  if (fabs(x) < 0.5) {
-    var erf_low: float64 = 0.0;
-    var erf_high: float64 = if (x == 0.0) 0.0 else erf_stages.erf_quick(x, &erf_low);
-    var difference_error: float64 = 0.0;
-    var difference: float64 = double_double.two_sum(1.0, -erf_high, &difference_error);
-    var clear: bool = false;
-    var rounded: float64 = double_double.round_if_within(
-      difference,
-      difference_error - erf_low,
-      fabs(erf_high) * 3.469446951953614e-18,
-      &clear
+  var a: float64 = fabs(x);
+  if (x < 0.5 && a < 5.921587195794507) {
+    var low: float64 = 0.0;
+    var high: float64 = 0.0;
+    if (a >= 0.0625) {
+      high = erf_stages.erf_piece(a, &low);
+    } else {
+      if (x == 0.0) { return 1.0; }
+      if (a < 1.3877787807814457e-17) { return round_with_tail(1.0, x < 0.0); }
+      high = erf_stages.erf_small(a, &low);
+    }
+    var sign: float64 = f64_from_bits(
+      (f64_bits(x) & (int64)0x8000000000000000) | 0x3FF0000000000000
     );
-    if (clear) { return rounded; }
+    var signed: float64 = sign * high;
+    var difference: float64 = 1.0 - signed;
+    var difference_low: float64 = ((1.0 - difference) - signed) - sign * low;
+    var bound: float64 = difference * ERFC_BOUND;
+    var rounded: float64 = difference + (difference_low - bound);
+    if (rounded == difference + (difference_low + bound)) { return rounded; }
     return erf_stages.erfc_settled(x);
   }
-  var exponent: int32 = 0;
-  var low: float64 = 0.0;
-  var high: float64 = erf_stages.erfc_quick(fabs(x), &low, &exponent);
-  var bound: float64 = high * 3.469446951953614e-18;
-  if (x > 0.0) {
-    var down: float64 = double_double.scale_pair(high, low - bound, exponent);
-    if (down == double_double.scale_pair(high, low + bound, exponent)) { return down; }
+  if (x >= 0.5 && x < 27.2263) {
+    var exponent: int64 = 0;
+    var low: float64 = 0.0;
+    var high: float64 = erf_stages.erfc_far(x, &low, &exponent);
+    var bound: float64 = high * ERFC_FAR_BOUND;
+    if (exponent > -1016) {
+      var rounded: float64 = high + (low - bound);
+      if (rounded == high + (low + bound)) {
+        return rounded * f64_from_bits((1023 + exponent) << 52);
+      }
+    } else {
+      var down: float64 = double_double.scale_pair(high, low - bound, (int32)exponent);
+      if (down == double_double.scale_pair(high, low + bound, (int32)exponent)) { return down; }
+    }
     return erf_stages.erfc_settled(x);
   }
-  var scale: float64 = ldexp(1.0, exponent);
-  var sum_error: float64 = 0.0;
-  var sum: float64 = double_double.two_sum(2.0, -(high * scale), &sum_error);
-  var clear: bool = false;
-  var rounded: float64 = double_double.round_if_within(
-    sum,
-    sum_error - low * scale,
-    bound * scale,
-    &clear
-  );
-  if (clear) { return rounded; }
-  return erf_stages.erfc_settled(x);
+  if (x != x) { return x; }
+  if (x > 0.0) { return if (is_inf(x) != 0) 0.0 else f64_from_bits(1) * 0.25; }
+  return if (is_inf(x) != 0) 2.0 else round_with_tail(2.0, false);
 }
