@@ -4683,6 +4683,70 @@ foreach ($wideCase in @(
   }
 }
 
+# padding before a label runs whenever code falls into it, so only the head of a loop is padded
+# as one: a cold call that rejoins the path above it gets none on the way through.
+$padExe = $null
+foreach ($padCase in @(
+    @{ Fn = "rejoins"; Check = "through" },
+    @{ Fn = "long_loop"; Check = "head" })) {
+  $total++
+  $padName = "loop_padding_$($padCase.Fn)"
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+    if ($null -eq $padExe) {
+      $padExe = Join-Path $tmpDir "rejoin_padding.exe"
+      $padSource = "tests/codegen/rejoin_padding.mettle"
+      $buildOut = & $CompilerPath --build -s --release $padSource -o $padExe 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { $padExe = $null; throw "build failed: $buildOut" }
+      $runOut = & $padExe 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { throw "program returned ${LASTEXITCODE}: $runOut" }
+    }
+    $tools = (Get-Command nm -ErrorAction SilentlyContinue) -and
+      (Get-Command objdump -ErrorAction SilentlyContinue)
+    if ($tools) {
+      $symbols = @(& nm -n $padExe | Where-Object { $_ -notmatch "Lmettledbg" })
+      $at = -1
+      for ($k = 0; $k -lt $symbols.Count; $k++) {
+        if ($symbols[$k] -match " $($padCase.Fn)$") { $at = $k; break }
+      }
+      if ($at -lt 0 -or $at + 1 -ge $symbols.Count) { throw "no symbol $($padCase.Fn)" }
+      $lo = ($symbols[$at] -split " ")[0]
+      $hi = ($symbols[$at + 1] -split " ")[0]
+      $range = @("--start-address=0x$lo", "--stop-address=0x$hi")
+      $lines = @(& objdump -d --no-show-raw-insn @range $padExe |
+        Where-Object { $_ -match "^\s+[0-9a-f]+:\t" })
+      $prev = ""
+      $ran = 0
+      $heads = @()
+      foreach ($line in $lines) {
+        $parts = $line -split "\t"
+        $addr = [Convert]::ToInt64($parts[0].Trim().TrimEnd(":"), 16)
+        $text = $parts[1].Trim()
+        $op = ($text -split "\s+")[0]
+        $nop = $op -like "nop*" -or $text -match "^xchg\s+%ax,%ax"
+        if ($nop -and $prev -ne "" -and $prev -notmatch "^(jmp|ret)") { $ran++ }
+        if ($op -like "j*" -and $text -match "^\S+\s+([0-9a-f]+)\s") {
+          $to = [Convert]::ToInt64($Matches[1], 16)
+          if ($to -lt $addr) { $heads += $to }
+        }
+        if (-not $nop) { $prev = $op }
+      }
+      if ($padCase.Check -eq "through" -and $ran -ne 0) { throw "$ran nops run on the way through" }
+      if ($padCase.Check -eq "head") {
+        if ($heads.Count -eq 0) { throw "no branch back to the loop's head" }
+        foreach ($to in $heads) {
+          if ($to % 32 -ne 0) { throw ("loop head at 0x{0:x}, off a 32-byte line" -f $to) }
+        }
+      }
+    }
+    Write-CaseResult -Name $padName -Passed $true
+  }
+  catch {
+    $failed++
+    Write-CaseResult -Name $padName -Passed $false -Reason $_.Exception.Message
+  }
+}
+
 # Code moved after register allocation must leave live positions that still
 # cover it, or a scratch register can land on a live value. A miscompile from
 # this shows up only under spill pressure, so the verifier checks it directly.
