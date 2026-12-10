@@ -9,18 +9,23 @@ export fn exp(x: float64) -> float64 {
   // 2^-54 <= |x| < 708 has a normal result
   var offset: uint64 = (uint64)((f64_bits(x) & 0x7FFFFFFFFFFFFFFF) - 0x3C90000000000000);
   if (offset < 0x03F6200000000000) {
-    var exponent: int32 = 0;
+    var k: int64 = 0;
+    var head: float64 = x;
+    var tail: float64 = 0.0;
+    // past 2^-8, x - k c1 is exact for k rounded in any mode
+    if (offset >= 0x02E0000000000000) {
+      var shifted: float64 = __mtl_fma(x, 184.6649652337873, 6755399441055744.0);
+      var steps: float64 = shifted - 6755399441055744.0;
+      k = f64_bits(shifted);
+      head = __mtl_fma(steps, -0.005415212348452769, x);
+      tail = steps * -3.2819649005320973e-13;
+    }
     var low: float64 = 0.0;
-    var high: float64 = exp_stages.exp_quick(x, &low, &exponent);
-    // within 2^-66.4 in every mode: tests/math/gappa/exp_quick.g
-    var clear: bool = false;
-    var rounded: float64 = double_double.round_if_within(
-      high,
-      low,
-      high * 1.3552527156068805e-20,
-      &clear
-    );
-    if (clear) { return rounded * f64_from_bits((int64)(1023 + exponent) << 52); }
+    var high: float64 = exp_stages.exp_pair(k, head, tail, &low);
+    var rounded: float64 = high + (low - 7.0e-20);
+    if (rounded == high + (low + 7.0e-20)) {
+      return rounded * f64_from_bits((1023 + ((k << 45) >> 52)) << 52);
+    }
   }
   return exp_settled(f64_bits(x));
 }

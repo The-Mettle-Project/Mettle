@@ -251,30 +251,24 @@ export fn exp_fast(x: float64, low_out: float64*, exponent_out: int32*) -> float
   return exp_fast_reduced(k, r, r_low, low_out, exponent_out);
 }
 
-// e^x = 2^exponent (high + low) for |x| < 708 with the product exact in every mode
-@inline export fn exp_quick(x: float64, low_out: float64*, exponent_out: int32*) -> float64 {
-  var k: int64 = double_double.round_away(x * 184.6649652337873);
-  var steps: float64 = (float64)k;
-  var head: float64 = x - steps * 0.0054152123482253955;
-  var tail: float64 = steps * 1.0082281460979481e-13 + steps * 1.828745223881112e-25;
-  var r: float64 = head + tail;
+// 2^((k & 127) / 128) e^(head - tail) as high + low, within 2^-64.1 for |head| <= ln2 / 128 and
+// |tail| <= 4.3e-8 in every mode: tests/math/gappa/exp_pair.g
+@inline export fn exp_pair(k: int64, head: float64, tail: float64, low_out: float64*) -> float64 {
   var j: int64 = (k & 127) * 2;
   var table: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j]);
   var table_low: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j + 1]);
-  *exponent_out = (int32)(k >> 7);
-  var short_table: float64 = __mtl_f64_from_bits(__mtl_f64_bits(table) & -134217728);
-  var short_head: float64 = __mtl_f64_from_bits(__mtl_f64_bits(head) & -134217728);
-  var rest: float64 = (table - short_table) + table_low;
-  var product: float64 = short_table * short_head;
-  var sum: float64 = short_table + product;
-  var sum_error: float64 = product - (sum - short_table);
+  var r: float64 = head - tail;
   var square: float64 = r * r;
-  var poly: float64 = square * ((0.5 + r * 0.16666666666666666) +
-                                square * (0.041666666666666664 + r * 0.008333333333333333) +
-                                (square * square) * 0.001388888888888889);
-  *low_out = sum_error + (short_table * (((head - short_head) + tail) + poly) +
-                          rest * ((1.0 + r) + poly));
-  return sum;
+  var inner: float64 = __mtl_fma(
+    square,
+    __mtl_fma(r, 0.008333340606950937, 0.04166666666666889),
+    __mtl_fma(r, 0.16666666666661334, 0.5)
+  );
+  var poly: float64 = square * __mtl_fma(square * square, 0.0013888894342980853, inner);
+  var high: float64 = __mtl_fma(table, head, table);
+  var error: float64 = __mtl_fma(table, head, table - high);
+  *low_out = error + __mtl_fma(table, poly - tail, __mtl_fma(table_low, r, table_low));
+  return high;
 }
 
 // e^v for |v| <= 700 to 2^-48, for float32 results
