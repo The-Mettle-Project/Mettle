@@ -1,0 +1,128 @@
+// rsqrt, cbrt and hypot
+import "std/math/float";
+import "std/math/constants";
+import "std/math/double_double" as double_double;
+import "std/math/root_stages" as root_stages;
+
+@inline export fn sqrt(x: float64) -> float64 {
+  return __mtl_sqrt(x);
+}
+
+export fn rsqrt(x: float64) -> float64 {
+  // ieee 754 gives +inf for both zeros
+  if (x == 0.0) { return INF(); }
+  if (x != x || x < 0.0 || is_inf(x) != 0) { return 1.0 / sqrt(x); }
+  if (x >= 1.1830521861667747e-271 && x <= 8.452712498170644e+270) {
+    var quick: float64 = rsqrt_quick(x);
+    if (quick == quick) { return quick; }
+  }
+  return root_stages.rsqrt_rounded(x);
+}
+
+// 1 / sqrt(x) for 2^-899 <= x <= 2^899, or nan when the bound is open
+@noinline fn rsqrt_quick(x: float64) -> float64 {
+  // e = 1 - x y^2 within 2^-100, so y (1 + e / 2 + 3 e^2 / 8) is within 2^-101
+  var y: float64 = 1.0 / sqrt(x);
+  var square_low: float64 = 0.0;
+  var square: float64 = double_double.exact_product(y, y, &square_low);
+  var product_low: float64 = 0.0;
+  var product: float64 = double_double.exact_product(x, square, &product_low);
+  var tail_low: float64 = 0.0;
+  var tail: float64 = double_double.exact_product(x, square_low, &tail_low);
+  var residual: float64 = (((1.0 - product) - product_low) - tail) - tail_low;
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(
+    y,
+    y * (residual * (0.5 + residual * 0.375)),
+    y * 1.5777218104420236e-30,
+    &clear
+  );
+  return if (clear) rounded else NAN();
+}
+
+export fn hypot(x: float64, y: float64) -> float64 {
+  var x_bits: int64 = f64_bits(x) & 0x7FFFFFFFFFFFFFFF;
+  var y_bits: int64 = f64_bits(y) & 0x7FFFFFFFFFFFFFFF;
+  var flip: int64 = (x_bits ^ y_bits) & ((x_bits - y_bits) >> 63);
+  var large_bits: int64 = x_bits ^ flip;
+  var small_bits: int64 = y_bits ^ flip;
+  // inside 2^-450..2^500 with a ratio above 2^-26 both squares and their low parts are normal
+  if (small_bits >= 0x23D0000000000000 && large_bits <= 0x5F30000000000000 &&
+      small_bits >= large_bits - 0x0190000000000000) {
+    var quick: float64 = hypot_quick(f64_from_bits(large_bits), f64_from_bits(small_bits));
+    if (quick == quick) { return quick; }
+  }
+  return hypot_settled(x, y);
+}
+
+// sqrt(a^2 + b^2) for a >= b with normal squares and low parts, or nan when the bound is open
+@noinline fn hypot_quick(a: float64, b: float64) -> float64 {
+  var a_square_low: float64 = 0.0;
+  var a_square: float64 = double_double.exact_product(a, a, &a_square_low);
+  var b_square_low: float64 = 0.0;
+  var b_square: float64 = double_double.exact_product(b, b, &b_square_low);
+  var sum: float64 = a_square + b_square;
+  var sum_low: float64 = ((a_square - sum) + b_square) + (a_square_low + b_square_low);
+  // the sum within 2^-104 and a newton step leave the root within 2^-100
+  var root_low: float64 = 0.0;
+  var root: float64 = double_double.square_root(sum, sum_low, &root_low);
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(
+    root,
+    root_low,
+    root * 6.310887241768095e-30,
+    &clear
+  );
+  return if (clear) rounded else NAN();
+}
+
+@noinline fn hypot_settled(x: float64, y: float64) -> float64 {
+  var a: float64 = fabs(x);
+  var b: float64 = fabs(y);
+  if (is_inf(a) != 0 || is_inf(b) != 0) { return INF(); }
+  if (is_nan(a) != 0 || is_nan(b) != 0) { return a + b; }
+  if (a < b) {
+    var larger: float64 = b;
+    b = a;
+    a = larger;
+  }
+  if (b == 0.0) { return a; }
+  // below 2^-27 of a, b^2 / 2a is under a quarter ulp of a
+  if (b <= a * 7.450580596923828e-09) { return round_with_tail(a, true); }
+  return root_stages.hypot_rounded(a, b);
+}
+
+export fn cbrt(x: float64) -> float64 {
+  // 2^-899 <= |x| <= 2^1000 keeps every cube normal and finite
+  var bits: int64 = f64_bits(x) & 0x7FFFFFFFFFFFFFFF;
+  if ((uint64)(bits - 0x07C0000000000000) <= 0x76B0000000000000) {
+    var a: float64 = f64_from_bits(bits);
+    // the root within 2^-4.9 from the exponent bits, one halley step within 2^-15.5
+    var y: float64 = f64_from_bits(bits / 3 + 0x2A9F789300000000);
+    var estimate_cube: float64 = (y * y) * y;
+    y = y * ((estimate_cube + 2.0 * a) / (2.0 * estimate_cube + a));
+    // y cut to 17 bits by shifts: riscv32 hard float release builds drop a mask's high word
+    var short: float64 = f64_from_bits(((f64_bits(y) + 0x800000000) >> 36) << 36);
+    // a - y^3 is exact and |d| < 2^-13.5, so taylor terms to d^5 leave 2^-80
+    var d: float64 = (a - (short * short) * short) / a;
+    var series: float64 = d * ((0.3333333333333333 + d * 0.2222222222222222) +
+                               (d * d) * ((0.1728395061728395 + d * 0.1440329218106996) +
+                                          (d * d) * 0.12482853223593965));
+    var high: float64 = copysign(short, x);
+    var clear: bool = false;
+    var rounded: float64 = double_double.round_if_within(
+      high,
+      high * series,
+      short * 5.421010862427522e-20,
+      &clear
+    );
+    if (clear) { return rounded; }
+  }
+  return cbrt_settled(f64_bits(x));
+}
+
+@noinline fn cbrt_settled(x_bits: int64) -> float64 {
+  var x: float64 = f64_from_bits(x_bits);
+  if (is_nan(x) != 0 || is_inf(x) != 0 || x == 0.0) { return x; }
+  return root_stages.cbrt_rounded(x);
+}

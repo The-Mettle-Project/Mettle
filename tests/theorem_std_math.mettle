@@ -1,0 +1,126 @@
+// theorems about std/math, kept out of the stdlib so programs that import it do not prove them
+import "std/math/correct";
+
+theorem fabs_clears_sign(x: float64) {
+  signbit(fabs(x)) == 0
+} by auto;
+
+theorem copysign_takes_sign(magnitude: float64, sign: float64) {
+  signbit(copysign(magnitude, sign)) == signbit(sign) &&
+      f64_bits(fabs(copysign(magnitude, sign))) == f64_bits(fabs(magnitude))
+} by auto;
+
+theorem classes_partition(x: float64) {
+  (is_finite(x) == 1) != (is_nan(x) == 1 || is_inf(x) == 1)
+} by auto;
+
+theorem fmin_avoids_nan(a: float64, b: float64) {
+  is_nan(fmin(a, b)) == 0 || (is_nan(a) == 1 && is_nan(b) == 1)
+} by auto;
+
+theorem fmax_avoids_nan(a: float64, b: float64) {
+  is_nan(fmax(a, b)) == 0 || (is_nan(a) == 1 && is_nan(b) == 1)
+} by auto;
+
+theorem fmin_is_lower(a: float64, b: float64) where a == a && b == b {
+  fmin(a, b) <= a && fmin(a, b) <= b
+} by auto;
+
+theorem fmax_is_upper(a: float64, b: float64) where a == a && b == b {
+  fmax(a, b) >= a && fmax(a, b) >= b
+} by auto;
+
+theorem saturate_in_unit(x: float64) where x == x {
+  saturate(x) >= 0.0 && saturate(x) <= 1.0
+} by auto;
+
+theorem trunc_keeps_sign(x: float64) {
+  signbit(trunc(x)) == signbit(x) || x != x
+} by auto;
+
+theorem f32_abs_clears_sign(x: float32) {
+  (bits_from_f32(f32_abs(x)) & (uint32)0x80000000) == (uint32)0
+} by auto;
+
+theorem f32_clamp_in_range(v: float32, lo: float32, hi: float32) where v == v && lo <= hi {
+  f32_clamp(v, lo, hi) >= lo && f32_clamp(v, lo, hi) <= hi
+} by auto;
+
+theorem min_is_lower(a: int64, b: int64) {
+  min(a, b) <= a && min(a, b) <= b && (min(a, b) == a || min(a, b) == b)
+} by auto;
+
+theorem max_is_upper(a: int64, b: int64) {
+  max(a, b) >= a && max(a, b) >= b && (max(a, b) == a || max(a, b) == b)
+} by auto;
+
+theorem clamp_in_range(value: int64, lo: int64, hi: int64) where lo <= hi {
+  clamp(value, lo, hi) >= lo && clamp(value, lo, hi) <= hi
+} by auto;
+
+theorem sign_cases(x: int64) {
+  (x > 0 && isign(x) == 1) || (x < 0 && isign(x) == -1) || (x == 0 && isign(x) == 0)
+} by auto;
+
+theorem abs_not_negative(x: int32) where x != -2147483647 - 1 {
+  abs(x) >= 0 && (abs(x) == x || abs(x) == -x)
+} by auto;
+
+theorem labs_not_negative(x: int64) where x != -9223372036854775807 - 1 {
+  labs(x) >= 0 && (labs(x) == x || labs(x) == -x)
+} by auto;
+
+theorem next_pow2_bounds(n: int64) where n >= 1 && n <= 4611686018427387904 {
+  is_pow2(next_pow2(n)) == 1 && next_pow2(n) >= n && (next_pow2(n) >> 1) < n
+} by auto;
+
+theorem ilog2_is_top_bit(n: int64) where n >= 1 {
+  (n >> ilog2(n)) == 1
+} by auto;
+
+theorem fdim_not_negative(x: float64, y: float64) where x == x && y == y {
+  fdim(x, y) >= 0.0 && signbit(fdim(x, y)) == 0
+} by auto;
+
+theorem fdim_is_difference(x: float64, y: float64) where x == x && y == y && x > y {
+  fdim(x, y) == x - y
+} by auto;
+
+theorem nextup_is_above(x: float64) where x == x && x < 1.7976931348623157e308 {
+  nextup(x) > x
+} by auto;
+
+theorem nextdown_is_below(x: float64) where x == x && x > -1.7976931348623157e308 {
+  nextdown(x) < x
+} by auto;
+
+theorem nextup_then_nextdown(x: float64) where x == x && x != 0.0 && x < 1.7976931348623157e308 {
+  nextdown(nextup(x)) == x
+} by auto;
+
+theorem next_from_zero() {
+  f64_bits(nextup(0.0)) == 1 && f64_bits(nextdown(0.0)) == -9223372036854775807
+} by auto;
+
+theorem ilogb_in_range(x: float64) where is_finite(x) == 1 && x != 0.0 {
+  ilogb(x) >= -1074 && ilogb(x) <= 1023
+} by auto;
+
+theorem fpclassify_matches_tests(x: float64) {
+  (fpclassify(x) == FP_NAN) == (x != x) && (fpclassify(x) == FP_ZERO) == (x == 0.0) &&
+      (fpclassify(x) == FP_INFINITE) == (is_inf(x) == 1)
+} by auto;
+
+theorem less_greater_is_ordered(a: float64, b: float64) {
+  is_less_greater(a, b) == 0 || (a != b && is_unordered(a, b) == 0)
+} by auto;
+
+theorem min_max_order_zeros() {
+  signbit(fmin(0.0, -0.0)) == 1 && signbit(fmax(-0.0, 0.0)) == 0
+} by auto;
+
+theorem ldexp_by_zero(x: float64) where x == x {
+  f64_bits(ldexp(x, 0)) == f64_bits(x)
+} by auto;
+
+fn main() -> int32 { return 0; }

@@ -1,0 +1,256 @@
+// cbrt, rsqrt and hypot rounded once from pairs by exact integer compares
+import "std/math/double_double" as double_double;
+import "std/math/wide" as wide;
+
+// the sign of (a_high 2^128 + a_middle 2^64 + a_low) - (b_high 2^128 + b_middle 2^64 + b_low)
+fn wide_compare(
+  a_high: uint64,
+  a_middle: uint64,
+  a_low: uint64,
+  b_high: uint64,
+  b_middle: uint64,
+  b_low: uint64
+) -> int32 {
+  if (a_high != b_high) { return if (a_high > b_high) 1 else -1; }
+  if (a_middle != b_middle) { return if (a_middle > b_middle) 1 else -1; }
+  if (a_low != b_low) { return if (a_low > b_low) 1 else -1; }
+  return 0;
+}
+
+// (high 2^64 + low) factor in three words, for a product under 2^192
+fn wide_product(
+  high: uint64,
+  low: uint64,
+  factor: uint64,
+  middle_out: uint64*,
+  low_out: uint64*
+) -> uint64 {
+  var carry: uint64 = wide.multiply(low, factor, low_out);
+  var middle: uint64 = 0;
+  var top: uint64 = wide.multiply(high, factor, &middle);
+  var sum: uint64 = middle + carry;
+  if (sum < carry) { top = top + 1; }
+  *middle_out = sum;
+  return top;
+}
+
+// (high 2^64 + low) 2^count in three words for count in 0..63
+fn wide_shift(
+  high: uint64,
+  low: uint64,
+  count: int64,
+  middle_out: uint64*,
+  low_out: uint64*
+) -> uint64 {
+  if (count == 0) {
+    *middle_out = high;
+    *low_out = low;
+    return 0;
+  }
+  var shift: uint64 = (uint64)count;
+  *middle_out = (high << shift) | (low >> ((uint64)64 - shift));
+  *low_out = low << shift;
+  return high >> ((uint64)64 - shift);
+}
+
+// floor(high + low) for high a whole number under 2^62 and |low| under 2^62
+fn floor_pair(high: float64, low: float64) -> uint64 {
+  var whole: int64 = (int64)low;
+  if ((float64)whole > low) { whole = whole - 1; }
+  return (uint64)((int64)high + whole);
+}
+
+// the sign of m^3 - (n_high 2^128 + n_middle 2^64)
+fn cube_compare(m: uint64, n_high: uint64, n_middle: uint64) -> int32 {
+  var square_low: uint64 = 0;
+  var square_high: uint64 = wide.multiply(m, m, &square_low);
+  var middle: uint64 = 0;
+  var low: uint64 = 0;
+  var high: uint64 = wide_product(square_high, square_low, m, &middle, &low);
+  return wide_compare(high, middle, low, n_high, n_middle, 0);
+}
+
+// the cube root of a 2^offset rounded once, for high + low within 2^-70 of the root
+fn cbrt_from_pair(
+  a: float64,
+  high: float64,
+  low: float64,
+  offset: int64,
+  negative: bool
+) -> float64 {
+  var bits: int64 = __mtl_f64_bits(a);
+  var exponent: int64 = (bits >> 52) - 1075;
+  var mantissa: uint64 = (uint64)((bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000);
+  var rest: int64 = exponent % 3;
+  if (rest < 0) { rest = rest + 3; }
+  var third: int64 = (exponent - rest) / 3;
+  var n_high: uint64 = mantissa >> (uint64)(14 - rest);
+  var n_middle: uint64 = mantissa << (uint64)(50 + rest);
+  var unit: float64 = double_double.power_of_two((int32)(38 - third));
+  var root: uint64 = floor_pair(high * unit, low * unit);
+  if (cube_compare(root, n_high, n_middle) > 0) { root = root - 1; }
+  if (cube_compare(root + 1, n_high, n_middle) <= 0) { root = root + 1; }
+  var tail: bool = cube_compare(root, n_high, n_middle) != 0;
+  return double_double.digits_round((int64)root, tail, third + 18 + offset, negative);
+}
+
+// the sign of m^2 factor - 2^166
+fn square_compare(m: uint64, factor: uint64) -> int32 {
+  var square_low: uint64 = 0;
+  var square_high: uint64 = wide.multiply(m, m, &square_low);
+  var middle: uint64 = 0;
+  var low: uint64 = 0;
+  var high: uint64 = wide_product(square_high, square_low, factor, &middle, &low);
+  return wide_compare(high, middle, low, 274877906944, 0, 0);
+}
+
+// 1 / sqrt(x) 2^offset rounded once, for high + low within 2^-70 of it
+fn rsqrt_from_pair(x: float64, high: float64, low: float64, offset: int64) -> float64 {
+  var bits: int64 = __mtl_f64_bits(x);
+  var exponent: int64 = (bits >> 52) - 1075;
+  var mantissa: uint64 = (uint64)((bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000);
+  if ((exponent & 1) != 0) {
+    mantissa = mantissa << (uint64)1;
+    exponent = exponent - 1;
+  }
+  var unit: float64 = double_double.power_of_two((int32)(83 + exponent / 2));
+  var root: uint64 = floor_pair(high * unit, low * unit);
+  if (square_compare(root, mantissa) > 0) { root = root - 1; }
+  if (square_compare(root + 1, mantissa) <= 0) { root = root + 1; }
+  var tail: bool = square_compare(root, mantissa) != 0;
+  return double_double.digits_round((int64)root, tail, offset - 27 - exponent / 2, false);
+}
+
+// the sign of m^2 4^gap - (n_high 2^128 + n_middle 2^64 + n_low) for gap in 0..31
+fn shifted_square_compare(
+  m: uint64,
+  gap: int64,
+  n_high: uint64,
+  n_middle: uint64,
+  n_low: uint64
+) -> int32 {
+  var square_low: uint64 = 0;
+  var square_high: uint64 = wide.multiply(m, m, &square_low);
+  var middle: uint64 = 0;
+  var low: uint64 = 0;
+  var high: uint64 = wide_shift(square_high, square_low, 2 * gap, &middle, &low);
+  return wide_compare(high, middle, low, n_high, n_middle, n_low);
+}
+
+// sqrt(a^2 + b^2) 2^offset rounded once for a >= b > a 2^-27, high + low within 2^-70
+fn hypot_from_pair(a: float64, b: float64, high: float64, low: float64, offset: int64) -> float64 {
+  var a_bits: int64 = __mtl_f64_bits(a);
+  var b_bits: int64 = __mtl_f64_bits(b);
+  var a_mantissa: uint64 = (uint64)((a_bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000);
+  var b_mantissa: uint64 = (uint64)((b_bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000);
+  var exponent: int64 = (a_bits >> 52) - 1075;
+  var gap: int64 = (a_bits >> 52) - (b_bits >> 52);
+  var square_low: uint64 = 0;
+  var square_high: uint64 = wide.multiply(a_mantissa, a_mantissa, &square_low);
+  var a_middle: uint64 = 0;
+  var a_low: uint64 = 0;
+  var a_high: uint64 = wide_shift(square_high, square_low, 2 * gap + 6, &a_middle, &a_low);
+  square_high = wide.multiply(b_mantissa, b_mantissa, &square_low);
+  var b_middle: uint64 = 0;
+  var b_low: uint64 = 0;
+  var b_high: uint64 = wide_shift(square_high, square_low, 6, &b_middle, &b_low);
+  var n_low: uint64 = a_low + b_low;
+  var carry: uint64 = if (n_low < a_low) (uint64)1 else (uint64)0;
+  var n_middle: uint64 = a_middle + b_middle;
+  var n_high: uint64 = a_high + b_high + (if (n_middle < a_middle) (uint64)1 else (uint64)0);
+  n_middle = n_middle + carry;
+  if (n_middle < carry) { n_high = n_high + 1; }
+  var unit: float64 = double_double.power_of_two((int32)(3 - exponent));
+  var root: uint64 = floor_pair(high * unit, low * unit);
+  if (shifted_square_compare(root, gap, n_high, n_middle, n_low) > 0) { root = root - 1; }
+  if (shifted_square_compare(root + 1, gap, n_high, n_middle, n_low) <= 0) { root = root + 1; }
+  var tail: bool = shifted_square_compare(root, gap, n_high, n_middle, n_low) != 0;
+  return double_double.digits_round((int64)root, tail, exponent + 53 + offset, false);
+}
+
+// the cube root of finite nonzero x rounded once in the current mode
+@noinline export fn cbrt_rounded(x: float64) -> float64 {
+  var a: float64 = double_double.magnitude(x);
+  var offset: int64 = 0;
+  // scale by 2^300 or 2^-54 so the cube and its low part stay normal
+  if (a < 1.1830521861667747e-271) {
+    a = a * 2.037035976334486e+90;
+    offset = -100;
+  } else if (a > 1.0715086071862673e+301) {
+    a = a * 5.551115123125783e-17;
+    offset = 18;
+  }
+  var y: float64 = __mtl_f64_from_bits(__mtl_f64_bits(a) / 3 + 0x2A9F789300000000);
+  y = (2.0 * y + a / (y * y)) * 0.3333333333333333;
+  y = (2.0 * y + a / (y * y)) * 0.3333333333333333;
+  y = (2.0 * y + a / (y * y)) * 0.3333333333333333;
+  var square_low: float64 = 0.0;
+  var square: float64 = double_double.exact_product(y, y, &square_low);
+  var cube_low: float64 = 0.0;
+  var cube: float64 = double_double.multiply(square, square_low, y, 0.0, &cube_low);
+  var residual: float64 = (a - cube) - cube_low;
+  // within 2^-77
+  return cbrt_from_pair(a, y, residual / (3.0 * square), offset, x < 0.0);
+}
+
+// 1 / sqrt(x) within 2^-101 for 2^-899 <= x <= 2^899
+fn rsqrt_pair(x: float64, low_out: float64*) -> float64 {
+  var y: float64 = 1.0 / __mtl_sqrt(x);
+  var square_low: float64 = 0.0;
+  var square: float64 = double_double.exact_product(y, y, &square_low);
+  var product_low: float64 = 0.0;
+  var product: float64 = double_double.exact_product(x, square, &product_low);
+  var tail_low: float64 = 0.0;
+  var tail: float64 = double_double.exact_product(x, square_low, &tail_low);
+  var residual: float64 = (((1.0 - product) - product_low) - tail) - tail_low;
+  *low_out = y * (residual * (0.5 + residual * 0.375));
+  return y;
+}
+
+// 1 / sqrt(x) rounded once in the current mode for finite x > 0
+@noinline export fn rsqrt_rounded(x: float64) -> float64 {
+  // scale by 2^1000 or 2^-1000 so x y^2 stays normal
+  var scaled: float64 = x;
+  var offset: int64 = 0;
+  if (x < 1.1830521861667747e-271) {
+    scaled = x * 1.0715086071862673e+301;
+    offset = 500;
+  } else if (x > 8.452712498170644e+270) {
+    scaled = x * 9.332636185032189e-302;
+    offset = -500;
+  }
+  var low: float64 = 0.0;
+  var high: float64 = rsqrt_pair(scaled, &low);
+  return rsqrt_from_pair(scaled, high, low, offset);
+}
+
+// sqrt(a^2 + b^2) within 2^-100 for a >= b with normal squares and low parts
+fn hypot_pair(a: float64, b: float64, low_out: float64*) -> float64 {
+  var a_square_low: float64 = 0.0;
+  var a_square: float64 = double_double.exact_product(a, a, &a_square_low);
+  var b_square_low: float64 = 0.0;
+  var b_square: float64 = double_double.exact_product(b, b, &b_square_low);
+  var sum: float64 = a_square + b_square;
+  var sum_low: float64 = ((a_square - sum) + b_square) + (a_square_low + b_square_low);
+  return double_double.square_root(sum, sum_low, low_out);
+}
+
+// sqrt(a^2 + b^2) rounded once in the current mode for finite a >= b > a 2^-27
+@noinline export fn hypot_rounded(a: float64, b: float64) -> float64 {
+  // scale by 2^-600 or 2^600 so both squares stay in range
+  var a_scaled: float64 = a;
+  var b_scaled: float64 = b;
+  var offset: int64 = 0;
+  if (a > 3.273390607896142e+150) {
+    a_scaled = a * 2.409919865102884e-181;
+    b_scaled = b * 2.409919865102884e-181;
+    offset = 600;
+  } else if (b < 3.054936363499605e-151) {
+    a_scaled = a * 4.149515568880993e+180;
+    b_scaled = b * 4.149515568880993e+180;
+    offset = -600;
+  }
+  var low: float64 = 0.0;
+  var high: float64 = hypot_pair(a_scaled, b_scaled, &low);
+  return hypot_from_pair(a_scaled, b_scaled, high, low, offset);
+}

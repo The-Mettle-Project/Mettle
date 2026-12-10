@@ -1,0 +1,514 @@
+// log, log2, log10 and log1p kernels: quick and accurate pairs, then fixed point
+import "std/math/double_double" as double_double;
+
+// 1 / (1 + (j + 1/2) / 128) to 20 bits and minus its logarithm: tests/math/sollya/log.sol
+const LOG_TABLE: uint64[384] = [
+  0x3fefe02000000000, 0x3f6fefeaa2b11bc0, 0x3c027f702afe28a8,
+  0x3fefa11c00000000, 0x3f87dc725f817e07, 0xbc109e69d9e68958,
+  0x3fef631000000000, 0x3f93ceba4346e1f5, 0xbc0fdb0a6e85a96d,
+  0x3fef25f600000000, 0x3f9b9fc8e7af9b2a, 0xbbf0769577978678,
+  0x3feee9c800000000, 0x3fa1b0d90923d990, 0xbc3e9ae9df101997,
+  0x3feeae8000000000, 0x3fa58a63afc8f4d5, 0xbc4cdab1808380c7,
+  0x3fee741a00000000, 0x3fa95c8deec9017c, 0x3c4f74d9e8bf5178,
+  0x3fee3a9200000000, 0x3fad2762aadb1f03, 0x3c21a9843dc48820,
+  0x3fee01e000000000, 0x3fb075993598e4f1, 0x3c480dcfdde71063,
+  0x3fedca0200000000, 0x3fb253f4ff0a14cb, 0x3c5e3eb6b06b05ac,
+  0x3fed92f200000000, 0x3fb42eddeea647a5, 0xbc5111347cfdbf75,
+  0x3fed5cac00000000, 0x3fb6065d09375a56, 0xbc53814b1955e043,
+  0x3fed272c00000000, 0x3fb7da7c0d7b229f, 0xbc5ee00aed9aaf1e,
+  0x3fecf26e00000000, 0x3fb9ab45762038c1, 0x3c56fde3d5fa4c62,
+  0x3fecbe6e00000000, 0x3fbb78c47bb0f46e, 0xbc5df33c1098cc90,
+  0x3fec8b2600000000, 0x3fbd4317066cb872, 0xbc40d8df0db7f6b9,
+  0x3fec589400000000, 0x3fbf0a3820117dd8, 0x3c58809fd269f597,
+  0x3fec26b600000000, 0x3fc067118aca65e6, 0x3c6a7784b4549c33,
+  0x3febf58400000000, 0x3fc14785346742c5, 0x3c6a287ea38fd595,
+  0x3febc4fe00000000, 0x3fc2266c510a6288, 0xbc60b2afe9b6cbd6,
+  0x3feb951e00000000, 0x3fc303d7e0e4806f, 0x3c5f4a83228ab024,
+  0x3feb65e200000000, 0x3fc3dfc6d8ecd770, 0x3c35f0d1aa9eb433,
+  0x3feb374800000000, 0x3fc4ba38539a57c9, 0x3c668a5f921a8633,
+  0x3feb094c00000000, 0x3fc5933509982f0f, 0xbc56821434623d2d,
+  0x3feadbe800000000, 0x3fc66acfa272b2f5, 0xbc50871ff8a9824d,
+  0x3feaaf1e00000000, 0x3fc740f50d4046e7, 0x3c32c80c5e577466,
+  0x3fea82e600000000, 0x3fc815c229435a43, 0x3c46883974419ebc,
+  0x3fea574200000000, 0x3fc8e92426888385, 0xbc4633795560ae24,
+  0x3fea2c2a00000000, 0x3fc9bb38c67e023e, 0xbc6a844bd993cb5e,
+  0x3fea01a000000000, 0x3fca8bed7c882f59, 0xbc5e8c223c36d496,
+  0x3fe9d7a000000000, 0x3fcb5b4d1e8fc9e4, 0x3c6b841fdce6e99b,
+  0x3fe9ae2400000000, 0x3fcc296ce58c2d92, 0xbc671e45b275fcbf,
+  0x3fe9853000000000, 0x3fccf6308e09dc6c, 0x3c6215e728fee9b9,
+  0x3fe95cbc00000000, 0x3fcdc1b7d0ac03a6, 0x3c680f9dfffa3e92,
+  0x3fe934c600000000, 0x3fce8c04daaa60c8, 0x3c549ab2cf492927,
+  0x3fe90d5000000000, 0x3fcf5505964b91c7, 0x3c2a23d8b794be69,
+  0x3fe8e65200000000, 0x3fd00e6d81ad5329, 0xbc5968a5367382b8,
+  0x3fe8bfce00000000, 0x3fd071b9abcd5c6a, 0x3c6e91550429e5d6,
+  0x3fe899c000000000, 0x3fd0d46dd79ac3cb, 0x3c606872c81fe847,
+  0x3fe8742800000000, 0x3fd136865293a9a2, 0x3c77b5f3ae440c63,
+  0x3fe84f0000000000, 0x3fd1980f2dd42b6f, 0x3c79de7c5bcf7bf3,
+  0x3fe82a4a00000000, 0x3fd1f8ffa248a2f3, 0xbc749fdf99b6f5b1,
+  0x3fe8060200000000, 0x3fd2595ebcdf79c1, 0x3c4df82a2faa28ae,
+  0x3fe7e22600000000, 0x3fd2b92e66b8a3d4, 0xbc709edb6c587d89,
+  0x3fe7beb400000000, 0x3fd31870a1544431, 0x3c7eac43989be05a,
+  0x3fe79baa00000000, 0x3fd3772786bfdaf5, 0x3c525cd53567ab8c,
+  0x3fe7790800000000, 0x3fd3d54fd5c1f722, 0xbc7e326386a1c849,
+  0x3fe756ca00000000, 0x3fd432f13e04f0b7, 0xbc651a743975b375,
+  0x3fe734f000000000, 0x3fd49008a04012d9, 0xbc69e62c96a3acad,
+  0x3fe7137800000000, 0x3fd4ec986260053c, 0xbc74284c441a92c5,
+  0x3fe6f26000000000, 0x3fd548a303add283, 0xbc6819c4d385db31,
+  0x3fe6d1a600000000, 0x3fd5a42b1cf4d03d, 0xbc70ebb1dcee79cd,
+  0x3fe6b14a00000000, 0x3fd5ff2dbca7a271, 0xbc57f575394d49e3,
+  0x3fe6914800000000, 0x3fd659b34303eb85, 0xbc7f97322c13255a,
+  0x3fe671a000000000, 0x3fd6b3b8e2359e5e, 0xbc7db786cc7303b6,
+  0x3fe6525000000000, 0x3fd70d41827895fe, 0xbc6533b6bc659f84,
+  0x3fe6335600000000, 0x3fd766502639e472, 0xbc5eaadd776bf8cb,
+  0x3fe614b400000000, 0x3fd7bedc5237b5a8, 0x3c5e03f8cfe08c84,
+  0x3fe5f66400000000, 0x3fd816f4b5a0d54a, 0x3c6adc15a4bf73a6,
+  0x3fe5d86800000000, 0x3fd86e90ea330c92, 0x3c43f63a1a9d4ea2,
+  0x3fe5babc00000000, 0x3fd8c5ba1058bef3, 0x3c4028fa28e7ce09,
+  0x3fe59d6200000000, 0x3fd91c67bf45a84d, 0xbc760e0c9ddf57d7,
+  0x3fe5805600000000, 0x3fd972a345135159, 0xbc7da3f62d5f39d1,
+  0x3fe5639800000000, 0x3fd9c86a32dc09b5, 0xbc7918a5cbf16b32,
+  0x3fe5472600000000, 0x3fda1dc018d5b9c3, 0xbc7efee084c9aca9,
+  0x3fe52b0000000000, 0x3fda72a2966be1ea, 0x3c567cc070d2dd12,
+  0x3fe50f2200000000, 0x3fdac71b6e58bf2b, 0x3c66386cbf697458,
+  0x3fe4f39000000000, 0x3fdb1b1c2ebe0363, 0x3c7a3baf60bb9c94,
+  0x3fe4d84400000000, 0x3fdb6eb4d53cf496, 0x3c5d4681c091a244,
+  0x3fe4bd3e00000000, 0x3fdbc1e3370dbb51, 0x3c78b7f5b8d134e0,
+  0x3fe4a28000000000, 0x3fdc149ef115f227, 0xbc74cd20e611b85a,
+  0x3fe4880600000000, 0x3fdc66f22fff7e95, 0x3c3db5865c80b1b9,
+  0x3fe46dce00000000, 0x3fdcb8e1184d7b9c, 0x3c5d7057c26ac837,
+  0x3fe453da00000000, 0x3fdd0a6352721ea6, 0x3c71565730eb86e3,
+  0x3fe43a2800000000, 0x3fdd5b7d0ae2d3a6, 0xbc6aa8c6cc4724c2,
+  0x3fe420b600000000, 0x3fddac328a2c67f1, 0x3c70a9448b37f33b,
+  0x3fe4078200000000, 0x3fddfc883506e353, 0x3c7835c4025d7f34,
+  0x3fe3ee9000000000, 0x3fde4c6f4868824c, 0x3c6643d8e9c88db1,
+  0x3fe3d5da00000000, 0x3fde9bf9019865d4, 0xbc7ee7e625bfd3ff,
+  0x3fe3bd6000000000, 0x3fdeeb238640ed14, 0x3c6afae72ee7d55a,
+  0x3fe3a52400000000, 0x3fdf39e674811f64, 0x3c73409b0178d9ab,
+  0x3fe38d2200000000, 0x3fdf884ceafead5f, 0x3c7333042180bea2,
+  0x3fe3755c00000000, 0x3fdfd64e88f61626, 0x3c7292332bee7e0c,
+  0x3fe35dce00000000, 0x3fe011fb4f260110, 0x3c740af09aa0cd98,
+  0x3fe3467a00000000, 0x3fe0389e65ce6465, 0xbc79ec4f6bb2613a,
+  0x3fe32f5c00000000, 0x3fe05f1649264f2e, 0x3c82ba74c2812c01,
+  0x3fe3187800000000, 0x3fe0855b704b49d7, 0x3c86fe87f9226963,
+  0x3fe301c800000000, 0x3fe0ab7706ce1523, 0xbc7fd68c7544d8e2,
+  0x3fe2eb4e00000000, 0x3fe0d164deb9db4d, 0xbc5ec2e4bd1ce6b1,
+  0x3fe2d50a00000000, 0x3fe0f7241e9b497d, 0x3c87a8443bc85c47,
+  0x3fe2befa00000000, 0x3fe11cb75587cf44, 0x3c8421357affaf98,
+  0x3fe2a91c00000000, 0x3fe1422121244125, 0x3c7955f41585459a,
+  0x3fe2937200000000, 0x3fe1675d49aba794, 0x3c63a1cbca2e4434,
+  0x3fe27dfa00000000, 0x3fe18c6e71f5cf9c, 0x3c6bb3bc76c39df0,
+  0x3fe268b400000000, 0x3fe1b153d17da5cb, 0x3c77ef81443a8f4b,
+  0x3fe2539e00000000, 0x3fe1d6101c677321, 0x3c683ffee1879660,
+  0x3fe23eb800000000, 0x3fe1faa293870b5d, 0x3c5807e14d3b3b14,
+  0x3fe22a0200000000, 0x3fe21f0a7665c834, 0x3c8c63e869e63e38,
+  0x3fe2157a00000000, 0x3fe2434a8d483c52, 0xbc5bf4ccb42e0653,
+  0x3fe2012000000000, 0x3fe26762213430f0, 0xbc796a9022c70dd2,
+  0x3fe1ecf400000000, 0x3fe28b5079f60839, 0xbc60fbe771669cd4,
+  0x3fe1d8f600000000, 0x3fe2af14de264542, 0x3c764b1e0bceb9da,
+  0x3fe1c52200000000, 0x3fe2d2b5c72ee932, 0x3c7e18b902ed804b,
+  0x3fe1b17c00000000, 0x3fe2f62b5550976e, 0x3c8b655ff883f81f,
+  0x3fe19e0200000000, 0x3fe319786da80914, 0x3c76833559e7c76f,
+  0x3fe18ab000000000, 0x3fe33ca3aa328d19, 0xbc7be9c131d47da0,
+  0x3fe1778a00000000, 0x3fe35fa51bd36ec1, 0x3c624fc87f683feb,
+  0x3fe1648e00000000, 0x3fe3827fbc587fd3, 0xbc7840b4615f5600,
+  0x3fe151ba00000000, 0x3fe3a536947ebfbd, 0x3c6c95e2e08a5bc2,
+  0x3fe13f0e00000000, 0x3fe3c7c905f73636, 0x3c8611b0be7742cc,
+  0x3fe12c8c00000000, 0x3fe3ea32b76b3250, 0xbc7e19e7e3ca2e99,
+  0x3fe11a3000000000, 0x3fe40c7a7880dd0d, 0x3c714f34de7fde21,
+  0x3fe107fc00000000, 0x3fe42e9bf1df81af, 0x3c8b2b5313def0a9,
+  0x3fe0f5ee00000000, 0x3fe4509a4733bb0c, 0xbc6fc0763e9f67d9,
+  0x3fe0e40600000000, 0x3fe47274e133ac47, 0x3c806cc17e1a3653,
+  0x3fe0d24400000000, 0x3fe4942b27a2fdac, 0xbc812dd3c4eac637,
+  0x3fe0c0a800000000, 0x3fe4b5bc8156e5bd, 0xbc8c8b98a12e6726,
+  0x3fe0af3000000000, 0x3fe4d72c2a3a0184, 0x3c81c6e796cc1e01,
+  0x3fe09ddc00000000, 0x3fe4f879935028b7, 0xbc7d1c8d96177538,
+  0x3fe08cac00000000, 0x3fe519a42cba359d, 0xbc864de6a86d1ab8,
+  0x3fe07ba000000000, 0x3fe53aab65b9a60d, 0xbc85736daef9aded,
+  0x3fe06ab600000000, 0x3fe55b9292b40e19, 0x3c831e79a18bc8a4,
+  0x3fe059ee00000000, 0x3fe57c592d36f795, 0x3c65d274eaaa5b12,
+  0x3fe0494a00000000, 0x3fe59cfabffae921, 0xbc8e2ea8652a6a62,
+  0x3fe038c600000000, 0x3fe5bd7e9ae72473, 0xbc84f2b4e1e8b639,
+  0x3fe0286400000000, 0x3fe5dde04b14a866, 0xbc82089ffa0dbccc,
+  0x3fe0182400000000, 0x3fe5fe1f46d189cf, 0xbc79509f19c11482,
+  0x3fe0080400000000, 0x3fe61e3f01a46467, 0xbc7436e4fb134b1c
+];
+
+// ln x within 1.5e-20 for normal x > 0, |x - 1| >= 2^-7: tests/math/gappa/log_fast.g
+export fn log_fast(x: float64, low_out: float64*) -> float64 {
+  var bits: int64 = __mtl_f64_bits(x);
+  var exponent: float64 = (float64)((bits >> 52) - 1023);
+  var at: int64 = ((bits >> 45) & 127) * 3;
+  var mantissa_bits: int64 = (bits & 0x000FFFFFFFFFFFFF) | 0x3FF0000000000000;
+  var top: float64 = __mtl_f64_from_bits(mantissa_bits & -134217728);
+  var rest: float64 = __mtl_f64_from_bits(mantissa_bits) - top;
+  var inverse: float64 = __mtl_f64_from_bits((int64)LOG_TABLE[at]);
+  var r_low: float64 = 0.0;
+  var r: float64 = double_double.two_sum(top * inverse - 1.0, rest * inverse, &r_low);
+  var square: float64 = r * r;
+  var poly: float64 = square * (((-0.5 + r * 0.3333333333333333) + square * (-0.25 + r * 0.2)) +
+                                (square * square) * ((-0.16666666666666666 +
+                                                      r * 0.14285714285714285) + square * -0.125));
+  var shift_low: float64 = 0.0;
+  var shift: float64 = double_double.two_sum(
+    exponent * double_double.ln2_high(),
+    __mtl_f64_from_bits((int64)LOG_TABLE[at + 1]),
+    &shift_low
+  );
+  var sum_low: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(shift, r, &sum_low);
+  *low_out = sum_low + (shift_low + (__mtl_f64_from_bits((int64)LOG_TABLE[at + 2]) +
+                                     exponent * double_double.ln2_low() + (r_low + poly)));
+  return sum;
+}
+
+// ln(1 + f) for 0 < |f| < 2^-7 within 2^-66
+export fn log_near_one(f: float64, low_out: float64*) -> float64 {
+  var square_error: float64 = 0.0;
+  var square: float64 = double_double.exact_product(f, f, &square_error);
+  var high_error: float64 = 0.0;
+  var high: float64 = double_double.two_sum(f, -0.5 * square, &high_error);
+  var fourth: float64 = square * square;
+  var cube_terms: float64 = f * square * (((0.3333333333333333 + f * -0.25) +
+                                           square * (0.2 + f * -0.16666666666666666)) +
+                                          fourth * ((0.14285714285714285 + f * -0.125) +
+                                                    square * (0.1111111111111111 + f * -0.1)));
+  *low_out = high_error + (-0.5 * square_error + cube_terms);
+  return high;
+}
+
+// 1/7, -1/6, 1/5, -1/4 and 1/3 as pairs
+const LOG_SERIES: float64[10] = [
+  0.14285714285714285, 7.93016446160826e-18, -0.16666666666666666, -9.25185853854297e-18,
+  0.2, -1.1102230246251566e-17, -0.25, 0.0, 0.3333333333333333, 1.850371707708594e-17
+];
+
+// ln(1 + f) for 2^-54 <= |f| < 2^-7 as a pair
+export fn log_near_one_accurate(f: float64, low_out: float64*) -> float64 {
+  var square_error: float64 = 0.0;
+  var square: float64 = double_double.exact_product(f, f, &square_error);
+  var tail: float64 = -0.07142857142857142 + f * 0.06666666666666667;
+  tail = 0.07692307692307693 + f * tail;
+  tail = -0.08333333333333333 + f * tail;
+  tail = 0.09090909090909091 + f * tail;
+  tail = -0.1 + f * tail;
+  tail = 0.1111111111111111 + f * tail;
+  tail = -0.125 + f * tail;
+  var p_low: float64 = 0.0;
+  var p: float64 = double_double.horner_step(f, &LOG_SERIES[0], tail, 0.0, &p_low);
+  p = double_double.horner_step(f, &LOG_SERIES[2], p, p_low, &p_low);
+  p = double_double.horner_step(f, &LOG_SERIES[4], p, p_low, &p_low);
+  p = double_double.horner_step(f, &LOG_SERIES[6], p, p_low, &p_low);
+  p = double_double.horner_step(f, &LOG_SERIES[8], p, p_low, &p_low);
+  var cube_low: float64 = 0.0;
+  var cube: float64 = double_double.multiply(square, square_error, f, 0.0, &cube_low);
+  var cubic_low: float64 = 0.0;
+  var cubic: float64 = double_double.multiply(cube, cube_low, p, p_low, &cubic_low);
+  var first_error: float64 = 0.0;
+  var first: float64 = double_double.two_sum(f, -0.5 * square, &first_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(first, cubic, &sum_error);
+  *low_out = (first_error + sum_error) + (-0.5 * square_error + cubic_low);
+  return sum;
+}
+
+// ln x for normal x > 0 other than 1, its bound in bound_out
+export fn log_quick(x: float64, low_out: float64*, bound_out: float64*) -> float64 {
+  var f: float64 = x - 1.0;
+  var size: float64 = double_double.magnitude(f);
+  if (size < 0.0078125) {
+    *bound_out = size * (size * size * 8.881784197001252e-16 + 7.888609052210118e-31);
+    return log_near_one(f, low_out);
+  }
+  *bound_out = 1.7e-20;
+  return log_fast(x, low_out);
+}
+
+// ln(1 + f + f_low) for f > -1, its bound in bound_out
+export fn log1p_quick(
+  f: float64,
+  f_low: float64,
+  low_out: float64*,
+  bound_out: float64*
+) -> float64 {
+  var size: float64 = double_double.magnitude(f);
+  var low: float64 = 0.0;
+  if (size < 0.0078125) {
+    *bound_out = size * (size * size * 1.7763568394002505e-15 + 3.1554436208840472e-30);
+    var near: float64 = log_near_one(f, &low);
+    *low_out = low + (f_low - f * f_low);
+    return near;
+  }
+  // ln(u + error) = ln u + error / u to 2^-104 with u = 1 + f rounded
+  var error: float64 = 0.0;
+  var u: float64 = double_double.two_sum(1.0, f, &error);
+  var high: float64 = log_fast(u, &low);
+  *low_out = low + (error + f_low) / u;
+  *bound_out = 1.7e-20;
+  return high;
+}
+
+// ln x within 2^-99 for positive finite x, by 2 atanh(t) with |t| < 2^-8
+export fn log(x: float64, low_out: float64*) -> float64 {
+  var exponent: int32 = 0;
+  var mantissa: float64 = double_double.split_exponent(x, &exponent);
+  if (mantissa < 0.70710678118654752) {
+    mantissa = mantissa * 2.0;
+    exponent = exponent - 1;
+  }
+  var f: float64 = mantissa - 1.0;
+  var f_low: float64 = 0.0;
+  var table_high: float64 = 0.0;
+  var table_low: float64 = 0.0;
+  if (double_double.magnitude(f) >= 0.0078125) {
+    var whole: float64 = mantissa;
+    if (whole < 1.0) {
+      whole = whole * 2.0;
+      exponent = exponent - 1;
+    }
+    var bits: int64 = __mtl_f64_bits(whole);
+    var at: int64 = ((bits >> 45) & 127) * 3;
+    var top: float64 = __mtl_f64_from_bits(bits & -134217728);
+    var inverse: float64 = __mtl_f64_from_bits((int64)LOG_TABLE[at]);
+    f = double_double.two_sum(top * inverse - 1.0, (whole - top) * inverse, &f_low);
+    table_high = __mtl_f64_from_bits((int64)LOG_TABLE[at + 1]);
+    table_low = __mtl_f64_from_bits((int64)LOG_TABLE[at + 2]);
+  }
+  var denominator_low: float64 = 0.0;
+  var denominator: float64 = double_double.two_sum(2.0, f, &denominator_low);
+  denominator_low = denominator_low + f_low;
+  var t: float64 = f / denominator;
+  var product_error: float64 = 0.0;
+  var product: float64 = double_double.exact_product(t, denominator, &product_error);
+  var t_low: float64 = ((((f - product) - product_error) + f_low) - t * denominator_low) /
+                       denominator;
+  var z: float64 = t * t;
+  var p: float64 = (0.14285714285714285 + z * 0.1111111111111111) +
+                   z * z * (0.09090909090909091 + z * 0.07692307692307693);
+  var square_low: float64 = 0.0;
+  var square: float64 = double_double.exact_product(t, t, &square_low);
+  square_low = square_low + 2.0 * t * t_low;
+  var cube_low: float64 = 0.0;
+  var cube: float64 = double_double.multiply(square, square_low, t, t_low, &cube_low);
+  var cube_term_low: float64 = 0.0;
+  var cube_term: float64 = double_double.multiply(
+    cube,
+    cube_low,
+    0.6666666666666666,
+    3.700743415417188e-17,
+    &cube_term_low
+  );
+  var fifth_low: float64 = 0.0;
+  var fifth: float64 = double_double.multiply(cube, cube_low, square, square_low, &fifth_low);
+  var fifth_term_low: float64 = 0.0;
+  var fifth_term: float64 = double_double.multiply(
+    fifth,
+    fifth_low,
+    0.4,
+    -2.220446049250313e-17,
+    &fifth_term_low
+  );
+  var higher_terms: float64 = 2.0 * fifth * z * p;
+  var first_low: float64 = 0.0;
+  var first: float64 = double_double.two_sum(2.0 * t, cube_term, &first_low);
+  var second_low: float64 = 0.0;
+  var series: float64 = double_double.two_sum(first, fifth_term, &second_low);
+  var series_low: float64 = first_low + second_low +
+                            ((cube_term_low + fifth_term_low + higher_terms) + 2.0 * t_low);
+  var count: float64 = (float64)exponent;
+  var exponent_error: float64 = 0.0;
+  var exponent_low: float64 = double_double.exact_product(
+    count,
+    double_double.ln2_low(),
+    &exponent_error
+  );
+  exponent_error = exponent_error + count * 1.1612227229362532e-26;
+  var shift_low: float64 = 0.0;
+  var shift: float64 = double_double.two_sum(
+    count * double_double.ln2_high(),
+    table_high,
+    &shift_low
+  );
+  var middle_low: float64 = 0.0;
+  var middle: float64 = double_double.two_sum(shift, exponent_low, &middle_low);
+  var sum_low: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(middle, series, &sum_low);
+  var rest: float64 = (sum_low + (middle_low + shift_low)) +
+                      ((table_low + exponent_error) + series_low);
+  var result: float64 = sum + rest;
+  *low_out = rest - (result - sum);
+  return result;
+}
+
+export fn log1p(x: float64, x_low: float64, low_out: float64*) -> float64 {
+  *low_out = 0.0;
+  if (double_double.magnitude(x) < 5.551115123125783e-17) {
+    *low_out = x_low;
+    return x;
+  }
+  // past 2^53 log1p(x) = log(x) + 1 / x to 2^-106
+  if (x > 9007199254740992.0) {
+    var log_low: float64 = 0.0;
+    var log_high: float64 = log(x, &log_low);
+    var rest: float64 = log_low + (1.0 + x_low) / x;
+    var result: float64 = log_high + rest;
+    *low_out = rest - (result - log_high);
+    return result;
+  }
+  var u: float64 = 1.0 + x;
+  var added: float64 = u - 1.0;
+  var error: float64 = ((1.0 - (u - added)) + (x - added)) + x_low;
+  var log_low: float64 = 0.0;
+  var log_high: float64 = log(u, &log_low);
+  var rest: float64 = log_low + error / u;
+  var result: float64 = log_high + rest;
+  var part: float64 = result - log_high;
+  *low_out = (log_high - (result - part)) + (rest - part);
+  return result;
+}
+
+// ln x in value_out within 2^-300, and whether it is negative
+export fn log_fixed(x: float64, value_out: uint64*) -> bool {
+  var exponent: int32 = 0;
+  var m: float64 = double_double.split_exponent(x, &exponent);
+  var mantissa: uint64[6];
+  double_double.fixed_from_double(&mantissa[0], 2.0 * m);
+  return log_fixed_scaled(&mantissa[0], exponent - 1, value_out);
+}
+
+// |ln(mantissa 2^exponent)| in value_out and its sign, for a mantissa in [1, 2)
+export fn log_fixed_scaled(mantissa: uint64*, scale: int32, value_out: uint64*) -> bool {
+  var exponent: int32 = scale;
+  if (double_double.fixed_bits(mantissa, 63, 53) >= 6369051672525773) {
+    double_double.fixed_shift_right(mantissa, 1);
+    exponent = exponent + 1;
+  }
+  var one: uint64[6];
+  double_double.fixed_set(&one[0], 1);
+  var distance: uint64[6];
+  var below: bool = double_double.fixed_difference(&distance[0], mantissa, &one[0]);
+  var total: uint64[6];
+  double_double.fixed_add(&total[0], mantissa, &one[0]);
+  var s: uint64[6];
+  double_double.fixed_divide(&s[0], &distance[0], &total[0]);
+  var square: uint64[6];
+  double_double.fixed_multiply(&square[0], &s[0], &s[0]);
+  var power: uint64[6];
+  double_double.fixed_copy(&power[0], &s[0]);
+  var sum: uint64[6];
+  double_double.fixed_copy(&sum[0], &s[0]);
+  var term: uint64[6];
+  for step in 1..200 {
+    if (double_double.fixed_is_zero(&power[0])) { break; }
+    double_double.fixed_multiply(&power[0], &power[0], &square[0]);
+    double_double.fixed_copy(&term[0], &power[0]);
+    double_double.fixed_divide_small(&term[0], 2 * (uint64)step + 1);
+    double_double.fixed_add(&sum[0], &sum[0], &term[0]);
+  }
+  double_double.fixed_shift_left(&sum[0], 1);
+  var count: uint64[6];
+  double_double.fixed_set(&count[0], (uint64)(if (exponent < 0) -exponent else exponent));
+  var shift: uint64[6];
+  double_double.fixed_multiply(&shift[0], &count[0], &double_double.LN2_FIXED[0]);
+  var shift_negative: bool = exponent < 0;
+  if (shift_negative == below) {
+    double_double.fixed_add(value_out, &shift[0], &sum[0]);
+    return below;
+  }
+  var smaller: bool = double_double.fixed_difference(value_out, &shift[0], &sum[0]);
+  return if (smaller) below else shift_negative;
+}
+
+// ln(1 + x) rounded once for finite x > -1, |x| >= 2^-54, with 1 + x exact in fixed limbs
+@noinline export fn log1p_rounded(x: float64) -> float64 {
+  return log1p_rounded_base(x, 0);
+}
+
+// log1p_rounded in base 2 or 10, or e for base 0, rounded once, for inexact results
+@noinline export fn log1p_rounded_base(x: float64, base: int32) -> float64 {
+  var mantissa: uint64[6];
+  var exponent: int32 = 0;
+  if (x >= 9.223372036854775808e18) {
+    var scale: int32 = 0;
+    var m: float64 = double_double.split_exponent(x, &scale);
+    exponent = scale - 1;
+    double_double.fixed_from_double(&mantissa[0], 2.0 * m);
+    if (exponent <= 320) {
+      var unit: uint64[6];
+      double_double.fixed_from_double(&unit[0], double_double.power_of_two(-exponent));
+      double_double.fixed_add(&mantissa[0], &mantissa[0], &unit[0]);
+    }
+  } else {
+    var one: uint64[6];
+    double_double.fixed_set(&one[0], 1);
+    var part: uint64[6];
+    double_double.fixed_from_double(&part[0], double_double.magnitude(x));
+    if (x > 0.0) { double_double.fixed_add(&mantissa[0], &one[0], &part[0]); }
+    else { double_double.fixed_subtract(&mantissa[0], &one[0], &part[0]); }
+    exponent = (int32)double_double.fixed_normalize(&mantissa[0]);
+  }
+  var value: uint64[6];
+  var negative: bool = log_fixed_scaled(&mantissa[0], exponent, &value[0]);
+  if (base == 0) { return double_double.fixed_round(&value[0], 0, negative); }
+  var scaled: uint64[6];
+  if (base == 2) { double_double.fixed_multiply(&scaled[0], &value[0], &LOG2_E_FIXED[0]); }
+  else { double_double.fixed_multiply(&scaled[0], &value[0], &LOG10_E_FIXED[0]); }
+  return double_double.fixed_round(&scaled[0], 0, negative);
+}
+
+// c (x - x^2 / 2) for c = log_b e and 0 < |x| < 2^-54, rounded once, within 2^-108
+@noinline export fn log_one_plus_tiny_fixed(x: float64, base: int32) -> float64 {
+  var shift: int32 = (int32)((__mtl_f64_bits(x) >> 52) & 2047) - 1023;
+  if (shift < -1022) {
+    var scaled: float64 = double_double.magnitude(x) * 1.8014398509481984e+16;
+    shift = (int32)((__mtl_f64_bits(scaled) >> 52) & 2047) - 1023 - 54;
+  }
+  var size: uint64[6];
+  double_double.fixed_from_double(
+    &size[0],
+    double_double.scale_by_power_of_two(double_double.magnitude(x), -shift)
+  );
+  var value: uint64[6];
+  if (base == 10) { double_double.fixed_multiply(&value[0], &size[0], &LOG10_E_FIXED[0]); }
+  else { double_double.fixed_multiply(&value[0], &size[0], &LOG2_E_FIXED[0]); }
+  var square: uint64[6];
+  double_double.fixed_multiply(&square[0], &value[0], &size[0]);
+  double_double.fixed_shift_right(&square[0], (int64)(1 - shift));
+  if (x > 0.0) { double_double.fixed_subtract(&value[0], &value[0], &square[0]); }
+  else { double_double.fixed_add(&value[0], &value[0], &square[0]); }
+  return double_double.fixed_round(&value[0], (int64)shift, x < 0.0);
+}
+
+// log2(e) and log10(e) in fixed limbs, short by under 2^-320
+const LOG2_E_FIXED: uint64[6] = [
+  0x0000000000000001, 0x71547652B82FE177, 0x7D0FFDA0D23A7D11, 0xD6AEF551BAD2B4B1,
+  0x164A2CD9A342648F, 0xBC3887EEAA2ED9AC
+];
+
+const LOG10_E_FIXED: uint64[6] = [
+  0x0000000000000000, 0x6F2DEC549B9438CA, 0x9AADD557D699EE19, 0x1F71A30122E4D101,
+  0x1D1F96A27BC7529E, 0x3AA1277D0A0179F9
+];
+
+// ln x, log2 x or log10 x for base 0, 2 or 10, rounded once, for inexact results
+@noinline export fn log_rounded(x: float64, base: int32) -> float64 {
+  var value: uint64[6];
+  var negative: bool = log_fixed(x, &value[0]);
+  if (base == 0) { return double_double.fixed_round(&value[0], 0, negative); }
+  var scaled: uint64[6];
+  if (base == 2) { double_double.fixed_multiply(&scaled[0], &value[0], &LOG2_E_FIXED[0]); }
+  else { double_double.fixed_multiply(&scaled[0], &value[0], &LOG10_E_FIXED[0]); }
+  return double_double.fixed_round(&scaled[0], 0, negative);
+}
+
+// the logarithm of nan, a negative, zero, infinity or one; one gives +0
+export fn log_special(x: float64, result_out: float64*) -> bool {
+  if (x != x || x == 1.0 || x > 1.7976931348623157e308) {
+    *result_out = if (x == 1.0) 0.0 else x;
+    return true;
+  }
+  if (x <= 0.0) {
+    *result_out = __mtl_f64_from_bits(if (x == 0.0) -4503599627370496 else 0x7FF8000000000000);
+    return true;
+  }
+  return false;
+}

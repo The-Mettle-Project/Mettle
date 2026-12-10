@@ -1,0 +1,566 @@
+// pair and fixed-point arithmetic for the std/math stages, imported under a name
+import "std/math/wide" as wide;
+
+export fn ln2_high() -> float64 { return 6.93147180369123816490e-01; }
+
+export fn ln2_low() -> float64 { return 1.90821492927058770002e-10; }
+
+export fn magnitude(x: float64) -> float64 {
+  return __mtl_f64_from_bits(__mtl_f64_bits(x) & 0x7FFFFFFFFFFFFFFF);
+}
+
+// exact for n in -1022..1023
+export fn power_of_two(n: int32) -> float64 {
+  return __mtl_f64_from_bits((int64)(1023 + n) << 52);
+}
+
+// x to an integer with halves away from zero, branch free
+@inline export fn round_away(x: float64) -> int64 {
+  var half: int64 = (__mtl_f64_bits(x) & (int64)0x8000000000000000) | 0x3FE0000000000000;
+  return (int64)(x + __mtl_f64_from_bits(half));
+}
+
+export fn scale_by_power_of_two(x: float64, n: int32) -> float64 {
+  var half: int32 = n >> 1;
+  return x * power_of_two(half) * power_of_two(n - half);
+}
+
+// x positive and finite; returns the mantissa in [0.5, 1)
+export fn split_exponent(x: float64, exponent_out: int32*) -> float64 {
+  var bits: int64 = __mtl_f64_bits(x);
+  var bias: int32 = 1022;
+  if ((bits >> 52) == 0) {
+    bits = __mtl_f64_bits(x * 18014398509481984.0);
+    bias = 1076;
+  }
+  *exponent_out = (int32)(bits >> 52) - bias;
+  return __mtl_f64_from_bits((bits & 0x000FFFFFFFFFFFFF) | ((int64)1022 << 52));
+}
+
+// dekker's product with factors split in integers, exact in every mode unless it underflows
+@inline export fn exact_product(a: float64, b: float64, error_out: float64*) -> float64 {
+  var product: float64 = a * b;
+  var a_high: float64 = __mtl_f64_from_bits((__mtl_f64_bits(a) + 0x4000000) & -134217728);
+  var a_low: float64 = a - a_high;
+  var b_high: float64 = __mtl_f64_from_bits((__mtl_f64_bits(b) + 0x4000000) & -134217728);
+  var b_low: float64 = b - b_high;
+  *error_out = ((a_high * b_high - product) + a_high * b_low + a_low * b_high) + a_low * b_low;
+  return product;
+}
+
+export fn multiply(
+  a_high: float64,
+  a_low: float64,
+  b_high: float64,
+  b_low: float64,
+  low_out: float64*
+) -> float64 {
+  var error: float64 = 0.0;
+  var product: float64 = exact_product(a_high, b_high, &error);
+  error = error + (a_high * b_low + a_low * b_high);
+  var sum: float64 = product + error;
+  *low_out = error - (sum - product);
+  return sum;
+}
+
+// square root of a pair within 2^-1020..2^1020 in size
+export fn square_root(value_high: float64, value_low: float64, low_out: float64*) -> float64 {
+  var root: float64 = __mtl_sqrt(value_high);
+  var half_reciprocal: float64 = 0.5 / value_high;
+  var square_error: float64 = 0.0;
+  var square: float64 = exact_product(root, root, &square_error);
+  *low_out = (((value_high - square) - square_error) + value_low) * (root * half_reciprocal);
+  return root;
+}
+
+export fn divide(
+  numerator_high: float64,
+  numerator_low: float64,
+  denominator_high: float64,
+  denominator_low: float64,
+  low_out: float64*
+) -> float64 {
+  var quotient: float64 = numerator_high / denominator_high;
+  var product_error: float64 = 0.0;
+  var product: float64 = exact_product(quotient, denominator_high, &product_error);
+  var remainder: float64 = (((numerator_high - product) - product_error) + numerator_low) -
+                           quotient * denominator_low;
+  *low_out = remainder / denominator_high;
+  return quotient;
+}
+
+// divide for a denominator within 2^-1000..2^1000 in size
+export fn quotient(
+  numerator_high: float64,
+  numerator_low: float64,
+  denominator_high: float64,
+  denominator_low: float64,
+  low_out: float64*
+) -> float64 {
+  var result: float64 = numerator_high / denominator_high;
+  var reciprocal: float64 = 1.0 / denominator_high;
+  var product_error: float64 = 0.0;
+  var product: float64 = exact_product(result, denominator_high, &product_error);
+  var remainder: float64 = (((numerator_high - product) - product_error) + numerator_low) -
+                           result * denominator_low;
+  *low_out = remainder * reciprocal;
+  return result;
+}
+
+// the sum of a and b as a pair, exact in round to nearest: knuth's two-sum
+@inline export fn two_sum(a: float64, b: float64, error_out: float64*) -> float64 {
+  var sum: float64 = a + b;
+  var b_part: float64 = sum - a;
+  *error_out = (a - (sum - b_part)) + (b - b_part);
+  return sum;
+}
+
+// high + low rounded once when every value within bound rounds the same way
+@inline export fn round_if_within(
+  high: float64,
+  low: float64,
+  bound: float64,
+  found_out: bool*
+) -> float64 {
+  var down: float64 = high + (low - bound);
+  *found_out = down == high + (low + bound);
+  return down;
+}
+
+@inline export fn round_if_clear(high: float64, low: float64, found_out: bool*) -> float64 {
+  return round_if_within(high, low, magnitude(high) * 3.469446951953614e-18, found_out);
+}
+
+// sign 2^exponent (1 + fraction + low) rounded once when the bound allows, subnormals included
+export fn scaled_one_plus_within(
+  fraction: float64,
+  low: float64,
+  exponent: int32,
+  sign: float64,
+  bound: float64,
+  found_out: bool*
+) -> float64 {
+  var down: float64 = scaled_one_plus(fraction, low - bound, exponent, sign);
+  *found_out = down == scaled_one_plus(fraction, low + bound, exponent, sign);
+  return down;
+}
+
+// sign 2^exponent (1 + fraction + low) rounded once in the current mode, exponent in -2044..2046
+fn scaled_one_plus(fraction: float64, low: float64, exponent: int32, sign: float64) -> float64 {
+  var one: float64 = 1.0 + fraction;
+  var one_low: float64 = (fraction - (one - 1.0)) + low;
+  if (exponent > -1022) {
+    return scale_by_power_of_two(sign * one + sign * one_low, exponent);
+  }
+  var scale: float64 = power_of_two(exponent + 1022);
+  var y: float64 = one * scale;
+  if (y >= 1.0) {
+    return scale_by_power_of_two(sign * one + sign * one_low, exponent);
+  }
+  var y_low: float64 = one_low * scale;
+  var sum: float64 = sign + sign * y;
+  var sum_low: float64 = ((sign - sum) + sign * y) + sign * y_low;
+  var difference: float64 = (sum + sum_low) - sign;
+  var size: int64 = __mtl_f64_bits(difference * power_of_two(-1022)) & 0x7FFFFFFFFFFFFFFF;
+  return __mtl_f64_from_bits(size | (__mtl_f64_bits(sign) & (-9223372036854775807 - 1)));
+}
+
+// 2^exponent (high + low) rounded once in the current mode, high normal and low under its ulp
+export fn scale_pair(high: float64, low: float64, exponent: int32) -> float64 {
+  var sign: float64 = if (high < 0.0) -1.0 else 1.0;
+  var shift: int32 = (int32)((__mtl_f64_bits(high) >> 52) & 2047) - 1023;
+  var unit: float64 = power_of_two(-shift);
+  var fraction: float64 = sign * high * unit - 1.0;
+  return scaled_one_plus(fraction, sign * low * unit, exponent + shift, sign);
+}
+
+// pair[0] + pair[1] + x (p + p_low) as a pair, for |x (p + p_low)| under |pair[0]|
+export fn horner_step(
+  x: float64,
+  pair: float64*,
+  p: float64,
+  p_low: float64,
+  low_out: float64*
+) -> float64 {
+  var product_low: float64 = 0.0;
+  var product: float64 = exact_product(x, p, &product_low);
+  var sum_low: float64 = 0.0;
+  var sum: float64 = two_sum(pair[0], product, &sum_low);
+  *low_out = sum_low + (pair[1] + (product_low + x * p_low));
+  return sum;
+}
+
+// the sum of two pairs, within 2^-104 of it unless they nearly cancel
+@inline export fn add_pairs(
+  a: float64,
+  a_low: float64,
+  b: float64,
+  b_low: float64,
+  low_out: float64*
+) -> float64 {
+  var error: float64 = 0.0;
+  var sum: float64 = two_sum(a, b, &error);
+  error = error + (a_low + b_low);
+  var result: float64 = sum + error;
+  *low_out = error - (result - sum);
+  return result;
+}
+
+// pair[0] + pair[1] + z (p + p_low) for a pair z, one horner step in pairs
+@inline export fn horner_pair(
+  pair: float64*,
+  z: float64,
+  z_low: float64,
+  p: float64,
+  p_low: float64,
+  low_out: float64*
+) -> float64 {
+  var product_low: float64 = 0.0;
+  var product: float64 = multiply(z, z_low, p, p_low, &product_low);
+  return add_pairs(pair[0], pair[1], product, product_low, low_out);
+}
+
+export fn fixed_set(value: uint64*, whole: uint64) {
+  value[0] = whole;
+  for i in 1..6 { value[i] = 0; }
+}
+
+export fn fixed_copy(target: uint64*, source: uint64*) {
+  for i in 0..6 { target[i] = source[i]; }
+}
+
+export fn fixed_is_zero(value: uint64*) -> bool {
+  for i in 0..6 {
+    if (value[i] != 0) { return false; }
+  }
+  return true;
+}
+
+fn fixed_add_at(value: uint64*, limb: int64, addend: uint64) {
+  var carry: uint64 = addend;
+  for step in 0..6 {
+    var at: int64 = limb - (int64)step;
+    if (at < 0 || carry == 0) { break; }
+    var sum: uint64 = value[at] + carry;
+    carry = if (sum < carry) (uint64)1 else (uint64)0;
+    value[at] = sum;
+  }
+}
+
+export fn fixed_add(sum: uint64*, a: uint64*, b: uint64*) {
+  var carry: uint64 = 0;
+  var i: int64 = 5;
+  while (i >= 0) {
+    var partial: uint64 = a[i] + carry;
+    var carry_out: uint64 = if (partial < carry) (uint64)1 else (uint64)0;
+    var total: uint64 = partial + b[i];
+    if (total < partial) { carry_out = carry_out + 1; }
+    sum[i] = total;
+    carry = carry_out;
+    i = i - 1;
+  }
+}
+
+// a - b for a >= b
+export fn fixed_subtract(difference: uint64*, a: uint64*, b: uint64*) {
+  var borrow: uint64 = 0;
+  var i: int64 = 5;
+  while (i >= 0) {
+    var take: uint64 = b[i];
+    var partial: uint64 = a[i] - borrow;
+    var borrow_out: uint64 = if (a[i] < borrow) (uint64)1 else (uint64)0;
+    if (partial < take) { borrow_out = borrow_out + 1; }
+    difference[i] = partial - take;
+    borrow = borrow_out;
+    i = i - 1;
+  }
+}
+
+// a times b for a product under 2^64, short of it by at most 2^-317
+export fn fixed_multiply(product: uint64*, a: uint64*, b: uint64*) {
+  var total: uint64[6];
+  for i in 0..6 { total[i] = 0; }
+  for i in 0..6 {
+    for j in 0..6 {
+      var weight: int64 = (int64)i + (int64)j;
+      if (weight <= 6) {
+        var low: uint64 = 0;
+        var high: uint64 = wide.multiply(a[i], b[j], &low);
+        if (weight <= 5) { fixed_add_at(&total[0], weight, low); }
+        if (weight >= 1) { fixed_add_at(&total[0], weight - 1, high); }
+      }
+    }
+  }
+  fixed_copy(product, &total[0]);
+}
+
+// value / divisor in place for divisor under 2^32, rounded down
+export fn fixed_divide_small(value: uint64*, divisor: uint64) {
+  var remainder: uint64 = 0;
+  for i in 0..6 {
+    var upper: uint64 = (remainder << 32) | (value[i] >> 32);
+    var upper_quotient: uint64 = upper / divisor;
+    remainder = upper - upper_quotient * divisor;
+    var lower: uint64 = (remainder << 32) | (value[i] & 0xFFFFFFFF);
+    var lower_quotient: uint64 = lower / divisor;
+    remainder = lower - lower_quotient * divisor;
+    value[i] = (upper_quotient << 32) | lower_quotient;
+  }
+}
+
+export fn fixed_shift_left(value: uint64*, count: int64) {
+  var words: int64 = count / 64;
+  var bits: int64 = count % 64;
+  for i in 0..6 {
+    var from: int64 = (int64)i + words;
+    var part: uint64 = if (from < 6) value[from] else (uint64)0;
+    var next: uint64 = if (from + 1 < 6) value[from + 1] else (uint64)0;
+    if (bits != 0) { part = (part << (uint64)bits) | (next >> (uint64)(64 - bits)); }
+    value[i] = part;
+  }
+}
+
+// count bits, at most 64, from bit offset in the limbs counted from the top of limb 0
+export fn fixed_bits(value: uint64*, offset: int64, count: int64) -> uint64 {
+  var word: int64 = offset / 64;
+  var shift: int64 = offset % 64;
+  var part: uint64 = if (word < 6) value[word] else (uint64)0;
+  var next: uint64 = if (word + 1 < 6) value[word + 1] else (uint64)0;
+  if (shift != 0) { part = (part << (uint64)shift) | (next >> (uint64)(64 - shift)); }
+  return part >> (uint64)(64 - count);
+}
+
+fn fixed_bits_after(value: uint64*, offset: int64) -> bool {
+  var word: int64 = offset / 64;
+  if (word >= 6) { return false; }
+  var shift: int64 = offset % 64;
+  var rest: uint64 = if (shift == 0) value[word] else value[word] << (uint64)shift;
+  if (rest != 0) { return true; }
+  for i in 0..6 {
+    if ((int64)i > word && value[i] != 0) { return true; }
+  }
+  return false;
+}
+
+// value 2^scale rounded once in the current mode
+export fn fixed_round(value: uint64*, scale: int64, negative: bool) -> float64 {
+  var offset: int64 = 384;
+  for limb in 0..6 {
+    if (value[limb] != 0) {
+      offset = 64 * (int64)limb + (int64)wide.leading_zeros(value[limb]);
+      break;
+    }
+  }
+  if (offset == 384) { return if (negative) -0.0 else 0.0; }
+  var exponent: int64 = 63 - offset + scale;
+  var sign: float64 = if (negative) -1.0 else 1.0;
+  if (exponent >= 1024) { return (sign * 8.98846567431158e+307) * 4.0; }
+  if (exponent < -1022) {
+    var kept: int64 = exponent + 1077;
+    var bits: uint64 = 1;
+    if (kept >= 1) {
+      bits = fixed_bits(value, offset, kept);
+      if (fixed_bits_after(value, offset + kept)) { bits = bits | 1; }
+    }
+    var biased: int64 = (int64)bits + 18014398509481984;
+    var rounded: float64 = if (negative) (float64)(-biased) + 18014398509481984.0
+                           else (float64)biased - 18014398509481984.0;
+    // a zero difference comes out -0 rounding down
+    if (rounded == 0.0) { return sign * 0.0; }
+    return (rounded * power_of_two(-538)) * power_of_two(-538);
+  }
+  var high: uint64 = fixed_bits(value, offset, 53);
+  var low: uint64 = fixed_bits(value, offset + 53, 53);
+  if (fixed_bits_after(value, offset + 106)) { low = low | 1; }
+  var unit: float64 = sign * (float64)high + sign * ((float64)low * 1.1102230246251565e-16);
+  return (unit * 2.220446049250313e-16) * power_of_two((int32)exponent);
+}
+
+// 1, 0 or -1 as value 2^scale is above, at or below size, a positive double near it
+export fn fixed_side(value: uint64*, scale: int64, size: float64) -> int32 {
+  var other: uint64[6];
+  fixed_from_double(&other[0], scale_by_power_of_two(size, (int32)-scale));
+  if (fixed_less(value, &other[0])) { return -1; }
+  if (fixed_less(&other[0], value)) { return 1; }
+  return 0;
+}
+
+export fn fixed_from_double(value: uint64*, x: float64) {
+  fixed_set(value, 0);
+  if (x == 0.0) { return; }
+  var bits: int64 = __mtl_f64_bits(x) & 0x7FFFFFFFFFFFFFFF;
+  var mantissa: uint64 = (uint64)((bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000);
+  var exponent: int64 = ((bits >> 52) & 0x7FF) - 1075;
+  var offset: int64 = 63 - exponent;
+  var word: int64 = offset / 64;
+  var bit: int64 = 63 - offset % 64;
+  if (word < 6) { value[word] = mantissa << (uint64)bit; }
+  if (word >= 1 && word <= 6 && bit != 0) { value[word - 1] = mantissa >> (uint64)(64 - bit); }
+}
+
+// numerator / denominator for fixed values, rounded once by three newton steps
+export fn fixed_ratio_round(numerator: uint64*, denominator: uint64*, negative: bool) -> float64 {
+  var shift: int64 = 0;
+  while (shift < 320 && fixed_bits(denominator, 63 + shift, 1) == 0) { shift = shift + 1; }
+  fixed_shift_left(denominator, shift);
+  var estimate: float64 = (float64)denominator[0] +
+                          (float64)(denominator[1] >> 11) * 1.1102230246251565e-16;
+  var reciprocal: uint64[6];
+  fixed_from_double(&reciprocal[0], 1.0 / estimate);
+  var two: uint64[6];
+  fixed_set(&two[0], 2);
+  var correction: uint64[6];
+  for step in 0..3 {
+    fixed_multiply(&correction[0], denominator, &reciprocal[0]);
+    fixed_subtract(&correction[0], &two[0], &correction[0]);
+    fixed_multiply(&reciprocal[0], &reciprocal[0], &correction[0]);
+  }
+  var quotient: uint64[6];
+  fixed_multiply(&quotient[0], numerator, &reciprocal[0]);
+  return fixed_round(&quotient[0], shift, negative);
+}
+
+export fn fixed_less(a: uint64*, b: uint64*) -> bool {
+  for i in 0..6 {
+    if (a[i] != b[i]) { return a[i] < b[i]; }
+  }
+  return false;
+}
+
+// |a - b| in difference, and whether a < b
+export fn fixed_difference(difference: uint64*, a: uint64*, b: uint64*) -> bool {
+  if (fixed_less(a, b)) {
+    fixed_subtract(difference, b, a);
+    return true;
+  }
+  fixed_subtract(difference, a, b);
+  return false;
+}
+
+export fn fixed_shift_right(value: uint64*, count: int64) {
+  var words: int64 = count / 64;
+  var bits: int64 = count % 64;
+  var i: int64 = 5;
+  while (i >= 0) {
+    var from: int64 = i - words;
+    var part: uint64 = if (from >= 0) value[from] else (uint64)0;
+    var next: uint64 = if (from - 1 >= 0) value[from - 1] else (uint64)0;
+    if (bits != 0) { part = (part >> (uint64)bits) | (next << (uint64)(64 - bits)); }
+    value[i] = part;
+    i = i - 1;
+  }
+}
+
+// high + low for high > 0 and |low| under high
+export fn fixed_from_pair(value: uint64*, high: float64, low: float64) {
+  fixed_from_double(value, high);
+  var part: uint64[6];
+  fixed_from_double(&part[0], low);
+  if (low < 0.0) { fixed_subtract(value, value, &part[0]); }
+  else { fixed_add(value, value, &part[0]); }
+}
+
+// numerator / denominator for a nonzero denominator and quotient under 2^63
+export fn fixed_divide(quotient: uint64*, numerator: uint64*, denominator: uint64*) {
+  var scaled: uint64[6];
+  fixed_copy(&scaled[0], denominator);
+  var top: int64 = 0;
+  while (top < 384 && fixed_bits(&scaled[0], top, 1) == 0) { top = top + 1; }
+  var shift: int64 = top - 63;
+  if (shift > 0) { fixed_shift_left(&scaled[0], shift); }
+  if (shift < 0) { fixed_shift_right(&scaled[0], -shift); }
+  var estimate: float64 = (float64)scaled[0] +
+                          (float64)(scaled[1] >> 11) * 1.1102230246251565e-16;
+  var reciprocal: uint64[6];
+  fixed_from_double(&reciprocal[0], 1.0 / estimate);
+  var two: uint64[6];
+  fixed_set(&two[0], 2);
+  var correction: uint64[6];
+  for step in 0..3 {
+    fixed_multiply(&correction[0], &scaled[0], &reciprocal[0]);
+    fixed_subtract(&correction[0], &two[0], &correction[0]);
+    fixed_multiply(&reciprocal[0], &reciprocal[0], &correction[0]);
+  }
+  fixed_multiply(quotient, numerator, &reciprocal[0]);
+  if (shift > 0) { fixed_shift_left(quotient, shift); }
+  if (shift < 0) { fixed_shift_right(quotient, -shift); }
+}
+
+// ln 2 in fixed limbs, short by under 2^-320
+export const LN2_FIXED: uint64[6] = [
+  0x0000000000000000, 0xB17217F7D1CF79AB, 0xC9E3B39803F2F6AF, 0x40F343267298B62D,
+  0x8A0D175B8BAAFA2B, 0xE7B876206DEBAC98
+];
+
+// high 2^(scale - 56) plus a nonzero tail when tail holds, rounded once, subnormals included
+export fn digits_round(high: int64, tail: bool, scale: int64, negative: bool) -> float64 {
+  var top: int64 = 55;
+  if (high >= 0x100000000000000) { top = 56; }
+  if (high >= 0x200000000000000) { top = 57; }
+  var exponent: int64 = top - 56 + scale;
+  var kept: int64 = if (exponent >= -1022) 53 else exponent + 1075;
+  var place: int64 = if (exponent >= -1022) exponent - 52 else -1074;
+  var drop: int64 = top + 1 - kept;
+  if (drop > 63) { drop = 63; }
+  var mantissa: int64 = high >> drop;
+  var round: bool = ((high >> (drop - 1)) & 1) != 0;
+  var sticky: bool = tail || (high & (((int64)1 << (drop - 1)) - 1)) != 0;
+  var sign: float64 = if (negative) -1.0 else 1.0;
+  var one: float64 = (float64)((high >> 62) + 1) * sign;
+  var up: bool = one + sign * 1.1102230246251565e-16 != one;
+  var nearest: bool = !up && one + sign * 1.6653345369377348e-16 != one;
+  var increase: bool = if (nearest) round && (sticky || (mantissa & 1) != 0)
+                       else up && (round || sticky);
+  if (increase) { mantissa = mantissa + 1; }
+  var half: int64 = place >> 1;
+  return ((sign * (float64)mantissa) * power_of_two((int32)half)) *
+         power_of_two((int32)(place - half));
+}
+
+// a nonzero value shifted so its top bit is the units bit; returns the power of two it lost
+export fn fixed_normalize(value: uint64*) -> int64 {
+  var offset: int64 = 383;
+  for limb in 0..6 {
+    if (value[limb] != 0) {
+      offset = 64 * (int64)limb + (int64)wide.leading_zeros(value[limb]);
+      break;
+    }
+  }
+  if (offset > 63) { fixed_shift_left(value, offset - 63); }
+  if (offset < 63) { fixed_shift_right(value, 63 - offset); }
+  return 63 - offset;
+}
+
+// sqrt(value) for a nonzero value under 2^62, by three newton steps
+export fn fixed_square_root(root: uint64*, value: uint64*) {
+  var scaled: uint64[6];
+  fixed_copy(&scaled[0], value);
+  var power: int64 = fixed_normalize(&scaled[0]);
+  if ((power & 1) != 0) {
+    fixed_shift_left(&scaled[0], 1);
+    power = power - 1;
+  }
+  var estimate: float64 = (float64)scaled[0] +
+                          (float64)(scaled[1] >> 11) * 1.1102230246251565e-16;
+  var reciprocal: uint64[6];
+  fixed_from_double(&reciprocal[0], 1.0 / __mtl_sqrt(estimate));
+  var three: uint64[6];
+  fixed_set(&three[0], 3);
+  var step_value: uint64[6];
+  for step in 0..3 {
+    fixed_multiply(&step_value[0], &reciprocal[0], &reciprocal[0]);
+    fixed_multiply(&step_value[0], &step_value[0], &scaled[0]);
+    fixed_subtract(&step_value[0], &three[0], &step_value[0]);
+    fixed_multiply(&reciprocal[0], &reciprocal[0], &step_value[0]);
+    fixed_shift_right(&reciprocal[0], 1);
+  }
+  fixed_multiply(root, &scaled[0], &reciprocal[0]);
+  var half: int64 = power / 2;
+  if (half > 0) { fixed_shift_left(root, half); }
+  if (half < 0) { fixed_shift_right(root, -half); }
+}
+
+// sign (high + low) with one rounding, so a negative result rounds the right way in every mode
+@inline export fn signed_sum(sign: float64, high: float64, low: float64) -> float64 {
+  return sign * high + sign * low;
+}

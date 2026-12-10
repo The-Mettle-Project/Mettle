@@ -1,0 +1,60 @@
+// pow in 320-bit fixed point, and integer powers of pairs
+import "std/math/double_double" as double_double;
+import "std/math/exp_stages" as exp_stages;
+import "std/math/log_stages" as log_stages;
+
+// base^n as a double-double pair for n >= 0
+export fn integer_power(base: float64, n: int64, low_out: float64*) -> float64 {
+  var result: float64 = 1.0;
+  var result_low: float64 = 0.0;
+  var square: float64 = base;
+  var square_low: float64 = 0.0;
+  var left: int64 = n;
+  while (left > 0) {
+    if ((left & 1) != 0) {
+      result = double_double.multiply(result, result_low, square, square_low, &result_low);
+    }
+    left = left >> 1;
+    if (left > 0) {
+      square = double_double.multiply(square, square_low, square, square_low, &square_low);
+    }
+  }
+  *low_out = result_low;
+  return result;
+}
+
+// size^exponent as value_out 2^k with k returned, to 2^-300
+fn pow_value(size: float64, exponent: float64, approximate: float64, value_out: uint64*) -> int64 {
+  var logarithm: uint64[6];
+  var negative: bool = log_stages.log_fixed(size, &logarithm[0]);
+  var factor: uint64[6];
+  double_double.fixed_from_double(&factor[0], double_double.magnitude(exponent));
+  var product: uint64[6];
+  double_double.fixed_multiply(&product[0], &factor[0], &logarithm[0]);
+  if (exponent < 0.0) { negative = !negative; }
+  return exp_stages.exp_fixed_signed(&product[0], negative, approximate, value_out);
+}
+
+// sign size^exponent from pow_value rounded once in the current mode
+@noinline export fn pow_fixed(
+  size: float64,
+  exponent: float64,
+  approximate: float64,
+  sign: float64
+) -> float64 {
+  var value: uint64[6];
+  var k: int64 = pow_value(size, exponent, approximate, &value[0]);
+  return double_double.fixed_round(&value[0], k, sign < 0.0);
+}
+
+// 1, 0 or -1 as size^exponent from pow_value is above, at or below power, a positive double
+@noinline export fn pow_side(
+  size: float64,
+  exponent: float64,
+  approximate: float64,
+  power: float64
+) -> int32 {
+  var value: uint64[6];
+  var k: int64 = pow_value(size, exponent, approximate, &value[0]);
+  return double_double.fixed_side(&value[0], k, power);
+}

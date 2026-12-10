@@ -1,0 +1,541 @@
+// erf and erfc in stages: quick pairs, accurate pairs, then 320-bit fixed point
+import "std/math/double_double" as double_double;
+import "std/math/exp_stages" as exp_stages;
+
+// 2^-93 and 2^-94, the accurate pairs' test bounds, and 2^-110, where their series stop
+const ACCURATE_BOUND: float64 = 1.0097419586828951e-28;
+const NEAR_ONE_BOUND: float64 = 5.048709793414476e-29;
+const SERIES_FLOOR: float64 = 7.703719777548943e-34;
+const TWO_OVER_ROOT_PI: float64 = 1.1283791670955126;
+const TWO_OVER_ROOT_PI_LOW: float64 = 1.533545961316588e-17;
+const ROOT_PI: float64 = 1.7724538509055161;
+const ROOT_PI_LOW: float64 = -7.6665864998257987e-17;
+
+// erfc(x) e^(x^2) about m = 5/8, 7/8 .. 31/8 in t = x - m, within 2^-61: tests/math/sollya/erf.sol
+const ERFC_NEAR: uint64[238] = [
+  0x3fe1d16b5809eaf6, 0x3c80456ab650ef3d, 0xbfdbabd0e4f1a24d, 0x3fd2577420fcd07c,
+  0xbfc59c35c06f7b78, 0x3fb72d46a9b3f84e, 0xbfa6fce5df326ac2, 0x3f9552fe6fdb7efb,
+  0xbf82a7f45d703e95, 0x3f6efd047d96dc84, 0xbf5891ab4cc6c450, 0x3f42a5b0d252a3cb,
+  0xbf24c6ebacf2a1d9, 0x3f14845e93fc1298, 0xbf604cf1094503b6, 0xbf14bab08a5c216a,
+  0x3fa03b43011948e6, 0x3fddb747ee409ac5, 0xbc7559f451cd4271, 0xbfd4369f60195edc,
+  0x3fc80ef8f454cf88, 0xbfb9d5868de0b847, 0x3fa9831c2c85024e, 0xbf9779dd2a25e51d,
+  0x3f8452648d577662, 0xbf70ab389361418b, 0x3f5a0ef829ed7884, 0xbf437e417d9813da,
+  0x3f2c0a93a23c1ab1, 0xbf1763f5d2187249, 0x3efaf021fd7838b0, 0x3f43649da8ddbc2a,
+  0xbee9bbff3dacfa6a, 0xbf83d16569ea234a, 0x3fd9531e09b149b5, 0xbc5aa3f2d7bb081c,
+  0xbfce78b356770fbb, 0x3fc05e72521ca1b8, 0xbfb01343a2c91c5c, 0x3f9d4e711a2df75c,
+  0xbf8910a5d8280f8a, 0x3f7446c5167a13b1, 0xbf5f38c385f8e9aa, 0x3f46fd9a0d077253,
+  0xbf304910f5fae0b0, 0x3f162818fffb1bba, 0x3ed51a785c3f5658, 0x3ee16ba4bd9fc962,
+  0xbf5579359793306a, 0x3ee6c16664f7beca, 0x3f959aea0d5389c7, 0x3fd5f88f52f3c76b,
+  0xbc6b7f86cd5fd5c8, 0xbfc797a639d8129d, 0x3fb701342cbcea7b, 0xbfa4bcdb9d9089a7,
+  0x3f917eba60d31cfa, 0xbf7bdf24bc65c2d0, 0x3f651ab9ffe9b615, 0xbf4e8ae9c2378662,
+  0x3f3535f4f9357add, 0xbf1c519ff0e10576, 0x3f0256503f9d64cb, 0xbefc4cc4ddc004e0,
+  0x3ec8237399d04077, 0x3f44e93d7280736e, 0x3ee085b155bfd511, 0xbf851e4b12e4163f,
+  0x3fd3583f6644327b, 0xbc788e80f804cc27, 0xbfc2b11e6959934c, 0x3fb0a15ac2adab35,
+  0xbf9ba018e6426a2b, 0x3f85a142948a981a, 0xbf7014eae346c67a, 0x3f56d609f6d1c221,
+  0xbf3f1b375e1a3e33, 0x3f2465ebf723879a, 0xbf0a0c7ea5931827, 0x3eefb4a9747c6aad,
+  0x3efbe5dfbd1f789e, 0x3eadd380af0a2450, 0xbf544bbdb6f77e97, 0x3edf39453db2d3be,
+  0x3f947561c79e7529, 0x3fd13e5743b60480, 0x3c7ca192dd13b391, 0xbfbe36580c7f734a,
+  0x3fa8a6efeed233ad, 0xbf92ef92f6f11187, 0x3f7b99589d40e926, 0xbf633237c3444de5,
+  0x3f499b60e486ca02, 0xbf3070e6379c224b, 0x3f14631a90b29f28, 0xbef84b0e2284a6d5,
+  0x3edc8ebbc8b4792b, 0xbef037d0f11c3fd5, 0x3e8618cc8badee0e, 0x3f41aa1ac028d192,
+  0x3eda950b72263678, 0xbf81d159988fafbd, 0x3fcf0fd28fdc20ab, 0x3c646e3c03b9eec6,
+  0xbfb8d6f73d5aa121, 0x3fa2adaf7aaf55e1, 0xbf8aa2443aac6f3e, 0x3f721decee0eebbf,
+  0xbf57a18192b92e3b, 0x3f3dab55d5fbf188, 0xbf21fc8618a65dd4, 0x3f051e0d659754b9,
+  0xbee82a452a320655, 0x3eca8fdc22437704, 0x3ec7fd7346c2b96a, 0x3ea9f0dfec6c93b1,
+  0xbf236abf17e15f1a, 0xbee3de4e101341e5, 0x3f63936449c32ac5, 0x3fcc3987d04d0b98,
+  0xbc6f0991050e5be7, 0xbfb4baeac94dc8b2, 0x3f9cdc880a056a23, 0xbf832a8abc8da519,
+  0x3f68680d2874a7f0, 0xbf4deb45ebc0ea5f, 0x3f31b649b8e0347a, 0xbf144f7eba0a18ca,
+  0x3ef69c3c766f88d9, 0xbed905da36db48d3, 0x3eb9aa0f748ee2f1, 0x3ee3e1d76c0c4e5f,
+  0x3ea20e776aad4d10, 0xbf39c7999f09c4b2, 0xbedfbcf0c385dd8f, 0x3f79feeb0379be92,
+  0x3fc9d7738e1f4db7, 0x3c4e56eb1d3c9dc8, 0xbfb18737afe106ce, 0x3f96afd3ba3fa643,
+  0xbf7c28dd3c4d8bc6, 0x3f60d40a2ab355b0, 0xbf436e993e645bf4, 0x3f25bd1dd7bafb5e,
+  0xbf079dd3da72eef4, 0x3ee8f683babdded1, 0xbec85e79c6a87786, 0x3eaa31a70b9333a4,
+  0xbeea574ade108ce3, 0xbe9902e51267cefb, 0x3f40248154c7d336, 0x3ede471aaa3523e3,
+  0xbf804763b4b8d9f2, 0x3fc7d0a5e9dd5710, 0x3c61e8f092757d02, 0xbfadfc0205709b2c,
+  0x3f921c23afa33c46, 0xbf7512f92fca6214, 0x3f57b404aa4e076b, 0xbf39d6f223fc6b66,
+  0x3f1b5d78b0bbe6ca, 0xbefc35ad7469fde8, 0x3edc5b5e4780cf8a, 0xbebcaef3f6ae6561,
+  0x3e9a4380ff24c2ca, 0x3ecfc63cf665823f, 0x3e9544e4b7552c84, 0xbf2442f7d8cc196a,
+  0xbed575ebfcbdec5d, 0x3f646ed589467a79, 0x3fc612a8125451bd, 0x3c667d660ef8a847,
+  0xbfa9e8803e177224, 0x3f8d503e1d20090f, 0xbf7009a92722506d, 0x3f5104973fea236a,
+  0xbf318d46519d9080, 0x3f11a12c4b6f4298, 0xbef146645281ab5a, 0x3ed0893d501c37a0,
+  0xbeabc95290f57d5d, 0x3e8cea79103a2be1, 0xbedec5612d069bd8, 0xbe84a5daf3c0ba23,
+  0x3f3305add29beff3, 0x3ec7bc6f754011fe, 0xbf732ea8d67830e4, 0x3fc48f8f10299b71,
+  0x3c4635afb561e940, 0xbfa696d353f008b5, 0x3f8804cc15714188, 0xbf68c84c13afac6b,
+  0x3f48de5f26a7d4b2, 0xbf28511848a39320, 0x3f07350e3b7600e7, 0xbee5a5f668a73136,
+  0x3ec3c3a7c09bb23c, 0xbea2ac2ce57a055b, 0x3e7fabef5c8811f2, 0x3ec2da018c864dc6,
+  0xbe7b1ff685c041e5, 0xbf17b7d29d26bc44, 0x3ebf1f27dd7dcca6, 0x3f57ea61abc8feea,
+  0x3fc33cb19179d7f6, 0xbc04446b453d03c0, 0xbfa3dacc8d85f6c4, 0x3f83e68313870541,
+  0xbf636992d37be3b0, 0x3f4276b01ef6f194, 0xbf21267af787220c, 0x3eff28b1c48606ff,
+  0xbedbb7d6531a1eec, 0x3eb82a873d4f0d65, 0xbe8ec03bf892ca36, 0x3e7194c24fd0618e,
+  0xbed97f3bd58fdc97, 0xbe5fedaa35f9c4e5, 0x3f2fa8d57dba5ef2, 0x3ea247982e04e860,
+  0xbf6fece5a4bcfab4, 0x3fc211c625924e34, 0xbc6ce7070aa0869c, 0xbfa193eb7b9bf564,
+  0x3f80a7a05d3387a8, 0xbf5ecb581c2ba9b7, 0x3f3bd21af8e730b7, 0xbf189859743aa1fc,
+  0x3ef54d6c3d5b47f5, 0xbed218ccc3a4c056, 0x3eae2db01738d607, 0xbe82717a792b78e7,
+  0x3e65735acb93961d, 0xbece396ea9a8573c, 0xbe8067cf2f8cc674, 0x3f22c4ae341ec139,
+  0x3ec1ef760cbc22cc, 0xbf62ed2a585f8254
+];
+
+// x erfc(x) e^(x^2) in u = 1 / x^2 on 4..6, 6..10 and 10..27.3, within 2^-70
+const ERFC_FAR: uint64[45] = [
+  0x3fe20dd75042665b, 0x3c8b39b5e5799a40, 0xbfd20dd74fb2d6f9, 0x3fdb14c29e050b9c,
+  0xbff0ecf11b02a2b0, 0x400d9d89cddc5163, 0xc030a1f08717440d, 0x4056a2d82a165943,
+  0xc08199752419862d, 0x40ace96d1bb241bc, 0xc0d6bd8ebf96d1e1, 0x40fecc5760b71995,
+  0xc120067aec28614f, 0x41361080c78d16f2, 0xc13d92ba8408295f, 0x3fe20dd750429b6c,
+  0x3c6ba27da17f2ad8, 0xbfd20dd750429505, 0x3fdb14c2f85a1282, 0xbff0ecf9d8ef70fa,
+  0x400d9eb48214d7d0, 0xc030a93af08bf7e8, 0x4056e7caff5730d4, 0xc08294f90f406275,
+  0x40b13df86e0408b5, 0xc0e17bc09295718a, 0x4111d9a622c814c4, 0xc1402001a156d04e,
+  0x416564f9f10af033, 0xc17d9b4154c50be7, 0x3fe20dd750429b6d, 0x3c61ad93be02e584,
+  0xbfd20dd750429b6d, 0x3fdb14c2f863e8ba, 0xbff0ecf9db3e15ac, 0x400d9eb53f449aab,
+  0xc030a945df446b82, 0x4056e8ba6fc0a76e, 0xc0829c875398b832, 0x40b1685fbad903c6,
+  0xc0e1f732b48fc8b3, 0x41109348b754d24e, 0x4125d4e4b284bab2, 0xc19678f70257c2e5,
+  0x41d671c7dbcf1c91
+];
+
+fn coefficient(table: uint64*, index: int64) -> float64 {
+  return __mtl_f64_from_bits((int64)table[index]);
+}
+
+@inline fn estrin_eleven(c: uint64*, t: float64) -> float64 {
+  var t2: float64 = t * t;
+  var t4: float64 = t2 * t2;
+  var p0: float64 = coefficient(c, 0) + t * coefficient(c, 1);
+  var p1: float64 = coefficient(c, 2) + t * coefficient(c, 3);
+  var p2: float64 = coefficient(c, 4) + t * coefficient(c, 5);
+  var p3: float64 = coefficient(c, 6) + t * coefficient(c, 7);
+  var p4: float64 = coefficient(c, 8) + t * coefficient(c, 9);
+  var q0: float64 = p0 + t2 * p1;
+  var q1: float64 = p2 + t2 * p3;
+  var q2: float64 = p4 + t2 * coefficient(c, 10);
+  return q0 + t4 * (q1 + t4 * q2);
+}
+
+@inline fn estrin_thirteen(c: uint64*, t: float64) -> float64 {
+  var t2: float64 = t * t;
+  var t4: float64 = t2 * t2;
+  var p0: float64 = coefficient(c, 0) + t * coefficient(c, 1);
+  var p1: float64 = coefficient(c, 2) + t * coefficient(c, 3);
+  var p2: float64 = coefficient(c, 4) + t * coefficient(c, 5);
+  var p3: float64 = coefficient(c, 6) + t * coefficient(c, 7);
+  var p4: float64 = coefficient(c, 8) + t * coefficient(c, 9);
+  var p5: float64 = coefficient(c, 10) + t * coefficient(c, 11);
+  var q0: float64 = p0 + t2 * p1;
+  var q1: float64 = p2 + t2 * p3;
+  var q2: float64 = p4 + t2 * p5;
+  return (q0 + t4 * q1) + (t4 * t4) * (q2 + t4 * coefficient(c, 12));
+}
+
+// erfc x for 0.5 <= x < 27.3 as 2^exponent (high + low), within 2^-58
+export fn erfc_quick(x: float64, low_out: float64*, exponent_out: int32*) -> float64 {
+  var square_low: float64 = 0.0;
+  var square: float64 = double_double.exact_product(x, x, &square_low);
+  var exponent: int32 = 0;
+  var exp_low: float64 = 0.0;
+  var fraction: float64 = exp_stages.exp_parts(-square, &exponent, &exp_low);
+  var one: float64 = 1.0 + fraction;
+  var one_low: float64 = (fraction - (one - 1.0)) + exp_low - one * square_low;
+  var scaled: float64 = 0.0;
+  var scaled_low: float64 = 0.0;
+  if (x < 4.0) {
+    var piece: int64 = (int64)((x - 0.5) * 4.0);
+    if (piece > 13) { piece = 13; }
+    var base: int64 = piece * 17;
+    var t: float64 = x - (0.625 + (float64)piece * 0.25);
+    var square_t_error: float64 = 0.0;
+    var square_t: float64 = double_double.exact_product(t, t, &square_t_error);
+    var tail: float64 = estrin_thirteen(&ERFC_NEAR[base + 4], t);
+    var product_error: float64 = 0.0;
+    var product: float64 = double_double.exact_product(
+      coefficient(&ERFC_NEAR[0], base + 2),
+      t,
+      &product_error
+    );
+    var second: float64 = coefficient(&ERFC_NEAR[0], base + 3);
+    var second_error: float64 = 0.0;
+    var second_product: float64 = double_double.exact_product(second, square_t, &second_error);
+    var sum_error: float64 = 0.0;
+    var sum: float64 = double_double.two_sum(coefficient(&ERFC_NEAR[0], base), product, &sum_error);
+    var total_error: float64 = 0.0;
+    scaled = double_double.two_sum(sum, second_product, &total_error);
+    scaled_low = (sum_error + total_error) + (product_error + coefficient(&ERFC_NEAR[0],
+                                                                                base + 1)) +
+                 ((second_error + second * square_t_error) + square_t * t * tail);
+    var whole: float64 = scaled + scaled_low;
+    scaled_low = scaled_low - (whole - scaled);
+    scaled = whole;
+  } else {
+    var piece: int64 = if (x < 6.0) 0 else if (x < 10.0) 1 else 2;
+    var base: int64 = piece * 15;
+    var u_low: float64 = 0.0;
+    var u: float64 = double_double.divide(1.0, 0.0, square, square_low, &u_low);
+    var square_u_error: float64 = 0.0;
+    var square_u: float64 = double_double.exact_product(u, u, &square_u_error);
+    var square_u_low: float64 = square_u_error + 2.0 * u * u_low;
+    var tail: float64 = estrin_eleven(&ERFC_FAR[base + 4], u);
+    var first: float64 = coefficient(&ERFC_FAR[0], base + 2);
+    var product_error: float64 = 0.0;
+    var product: float64 = double_double.exact_product(first, u, &product_error);
+    var second: float64 = coefficient(&ERFC_FAR[0], base + 3);
+    var second_error: float64 = 0.0;
+    var second_product: float64 = double_double.exact_product(second, square_u, &second_error);
+    var sum_error: float64 = 0.0;
+    var sum: float64 = double_double.two_sum(coefficient(&ERFC_FAR[0], base), product, &sum_error);
+    var total_error: float64 = 0.0;
+    var total: float64 = double_double.two_sum(sum, second_product, &total_error);
+    var lead_low: float64 = coefficient(&ERFC_FAR[0], base + 1);
+    var total_low: float64 = (sum_error + total_error) + (product_error + lead_low) +
+                             ((first * u_low + (second_error + second * square_u_low)) +
+                              square_u * u * tail);
+    // multiply drops low * low, so the pair is normalized first
+    var whole: float64 = total + total_low;
+    total_low = total_low - (whole - total);
+    scaled = double_double.divide(whole, total_low, x, 0.0, &scaled_low);
+  }
+  *exponent_out = exponent;
+  return double_double.multiply(one, one_low, scaled, scaled_low, low_out);
+}
+
+// erf x for 2^-960 <= |x| < 0.5 as a pair, within 2^-60
+export fn erf_quick(x: float64, low_out: float64*) -> float64 {
+  var z_low: float64 = 0.0;
+  var z: float64 = double_double.exact_product(x, x, &z_low);
+  var z2_error: float64 = 0.0;
+  var z2: float64 = double_double.exact_product(z, z, &z2_error);
+  var z2_low: float64 = z2_error + 2.0 * z * z_low;
+  var z4: float64 = z2 * z2;
+  var p0: float64 = -0.023809523809523808 + z * 0.004629629629629629;
+  var p1: float64 = -0.0007575757575757576 + z * 0.00010683760683760684;
+  var p2: float64 = -1.3227513227513228e-05 + z * 1.4589169000933706e-06;
+  var p3: float64 = -1.4503852223150468e-07 + z * 1.3122532963802806e-08;
+  var p4: float64 = -1.0892221037148573e-09 + z * 8.35070279514724e-11;
+  var inner: float64 = (p2 + z2 * p3) + z4 * (p4 + z2 * -5.9477940136376354e-12);
+  var rest: float64 = (z2 * z) * ((p0 + z2 * p1) + z4 * inner);
+  var fifth_low: float64 = 0.0;
+  var fifth: float64 = double_double.multiply(z2, z2_low, 0.1, -5.551115123125783e-18, &fifth_low);
+  var third_low: float64 = 0.0;
+  var third: float64 = double_double.multiply(
+    z,
+    z_low,
+    -0.3333333333333333,
+    -1.850371707708594e-17,
+    &third_low
+  );
+  var head_error: float64 = 0.0;
+  var head: float64 = double_double.two_sum(1.0, third, &head_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(head, fifth, &sum_error);
+  var sum_low: float64 = (head_error + sum_error) + ((third_low + fifth_low) + rest);
+  var series_low: float64 = 0.0;
+  var series: float64 = double_double.multiply(
+    sum,
+    sum_low,
+    TWO_OVER_ROOT_PI,
+    TWO_OVER_ROOT_PI_LOW,
+    &series_low
+  );
+  return double_double.multiply(series, series_low, x, 0.0, low_out);
+}
+
+// erfc c and 2 e^-c^2 / sqrt(pi) as pairs, for c = 0.625 + k / 4 and k = 0 .. 21
+const ERFC_CENTERS: uint64[88] = [
+  0x3fd81cd2465e1d96, 0x3c7f25f4f6fdf70b, 0x3fe86e9694134b9e, 0xbc83bda1314b1d68,
+  0x3fcba36dab91c0e9, 0x3c53c896e9a97c59, 0x3fe0cab61f084b93, 0x3c7098a511a778e7,
+  0x3fbc9296beb09cf1, 0xbc45224acd170bee, 0x3fd45e99bcbb7915, 0x3c77bcd0125a8155,
+  0x3faa8973c4b5c03e, 0x3c4d27662c1d9dc2, 0x3fc5ce595c455b0a, 0x3c4c317415c2c6e1,
+  0x3f9612d893085125, 0xbc17847afe4f2a7b, 0x3fb499d478bca735, 0x3c331c41d17378e2,
+  0x3f80678442cc256f, 0xbc277b62199d8601, 0x3fa12ceb37ff9bc3, 0x3c4a3b0b09d34761,
+  0x3f65bde729a6b60f, 0x3be999ec7becc5c7, 0x3f894624e78e0faf, 0xbc241864737c78ff,
+  0x3f49a7c305336484, 0x3be6394dd2ff0093, 0x3f706918b6355624, 0x3c121b463b8e3a00,
+  0x3f2aeb4423e690e7, 0xbbba732e928e4c5d, 0x3f52ce898809244e, 0x3bf092b45493a9e8,
+  0x3f0916f7c5f2f764, 0x3b984e95673c70a1, 0x3f330538fbb77ecd, 0x3ba8c5e8c1b3532f,
+  0x3ee4c144d984e1b8, 0x3b52d1f7068bf3fb, 0x3f10f9e1b4dd36df, 0xbb83fedc80d9c7ae,
+  0x3ebe749309831666, 0xbb376172989e68ae, 0x3eeabe09e9144b5e, 0x3b8308300923fe4b,
+  0x3e93ce784b411931, 0xbb38c77157062626, 0x3ec296a70f414053, 0x3b5036e65808a17d,
+  0x3e66d3126d74b6cc, 0xbb0301eb5249fe1d, 0x3e96ce1aa3fd7bdd, 0x3afbf15b0bc56aab,
+  0x3e374b179d1eba81, 0xbad83473776fe2fc, 0x3e68b0cfce0579e0, 0xbb0e8bad9967ec2c,
+  0x3e050b75c536f927, 0xba63c10e160b737e, 0x3e37974e743dea3d, 0xbadb6101ddd90bdb,
+  0x3dd0d3b35021d695, 0xba642a25e7a42894, 0x3e03e44e45301b92, 0x3aa1a5c00d13a5f2,
+  0x3d97cef42e9a617d, 0x3a322a7daf8a3e2f, 0x3dcd9a880f306bd8, 0xba1fbec4689ff1da,
+  0x3d5dcc4fabf32f1c, 0xb9f748a050f39acf, 0x3d9370ab8327af5e, 0xba31cdf083ee84bc,
+  0x3d207dd6833bb380, 0xb9c63b11e0c47d2a, 0x3d568823e52970be, 0x39d24038ae49efbd,
+  0x3ce0241de6c31e5b, 0xb98636c6dd3916b0, 0x3d170beaf9c7ffb6, 0xb98b0d0718f5cfd3,
+  0x3c9bef1b1a12823e, 0xb93b1807c3b357d3, 0x3cd4cd9c04158cd7, 0x397533947579e54d
+];
+
+// erfc x for 0.5 <= x <= 6 within 2^-98: taylor terms about a center by the hermite recurrence
+fn near_pair(x: float64, low_out: float64*) -> float64 {
+  var piece: int64 = (int64)((x - 0.5) * 4.0);
+  if (piece > 21) { piece = 21; }
+  var center: float64 = 0.625 + (float64)piece * 0.25;
+  var t: float64 = x - center;
+  var p_low: float64 = 0.0;
+  var p: float64 = double_double.exact_product(2.0 * center, t, &p_low);
+  var q_low: float64 = 0.0;
+  var q: float64 = double_double.exact_product(t, 2.0 * t, &q_low);
+  var before: float64 = 0.0;
+  var before_low: float64 = 0.0;
+  var current: float64 = 1.0;
+  var current_low: float64 = 0.0;
+  var sum: float64 = 1.0;
+  var sum_low: float64 = 0.0;
+  var n: int64 = 1;
+  while (n < 80) {
+    var a_low: float64 = 0.0;
+    var a: float64 = double_double.multiply(p, p_low, current, current_low, &a_low);
+    var b_low: float64 = 0.0;
+    var b: float64 = double_double.multiply(q, q_low, before, before_low, &b_low);
+    var both_low: float64 = 0.0;
+    var both: float64 = double_double.add_pairs(a, a_low, b, b_low, &both_low);
+    before = current;
+    before_low = current_low;
+    current = double_double.divide(-both, -both_low, (float64)n, 0.0, &current_low);
+    var term_low: float64 = 0.0;
+    var term: float64 = double_double.divide(
+      current,
+      current_low,
+      (float64)(n + 1),
+      0.0,
+      &term_low
+    );
+    sum = double_double.add_pairs(sum, sum_low, term, term_low, &sum_low);
+    var largest: float64 = double_double.magnitude(term) + double_double.magnitude(current);
+    if (largest < SERIES_FLOOR) { break; }
+    n = n + 1;
+  }
+  var series_low: float64 = 0.0;
+  var series: float64 = double_double.multiply(sum, sum_low, t, 0.0, &series_low);
+  var base: int64 = piece * 4;
+  var drop_low: float64 = 0.0;
+  var drop: float64 = double_double.multiply(
+    coefficient(&ERFC_CENTERS[0], base + 2),
+    coefficient(&ERFC_CENTERS[0], base + 3),
+    series,
+    series_low,
+    &drop_low
+  );
+  return double_double.add_pairs(
+    coefficient(&ERFC_CENTERS[0], base),
+    coefficient(&ERFC_CENTERS[0], base + 1),
+    -drop,
+    -drop_low,
+    low_out
+  );
+}
+
+// erfc x for 6 < x < 27.3 as 2^exponent (high + low) within 2^-96, from its continued fraction
+fn far_pair(x: float64, low_out: float64*, exponent_out: int32*) -> float64 {
+  var square_low: float64 = 0.0;
+  var square: float64 = double_double.exact_product(x, x, &square_low);
+  var exponent: int32 = 0;
+  var exp_low: float64 = 0.0;
+  var fraction: float64 = exp_stages.exp_accurate_parts(-square, -square_low, &exponent, &exp_low);
+  var one_low: float64 = 0.0;
+  var one: float64 = double_double.add_pairs(1.0, 0.0, fraction, exp_low, &one_low);
+  var level: float64 = x;
+  var level_low: float64 = 0.0;
+  var n: int64 = 40;
+  while (n >= 1) {
+    var part_low: float64 = 0.0;
+    var part: float64 = double_double.divide((float64)n * 0.5, 0.0, level, level_low, &part_low);
+    level = double_double.add_pairs(x, 0.0, part, part_low, &level_low);
+    n = n - 1;
+  }
+  var denominator_low: float64 = 0.0;
+  var denominator: float64 = double_double.multiply(
+    level,
+    level_low,
+    ROOT_PI,
+    ROOT_PI_LOW,
+    &denominator_low
+  );
+  *exponent_out = exponent;
+  return double_double.divide(one, one_low, denominator, denominator_low, low_out);
+}
+
+// erf x for 2^-960 <= |x| < 0.5 within 2^-100, from its taylor series
+fn series_pair(x: float64, low_out: float64*) -> float64 {
+  var z_low: float64 = 0.0;
+  var z: float64 = double_double.exact_product(x, x, &z_low);
+  var power: float64 = 1.0;
+  var power_low: float64 = 0.0;
+  var sum: float64 = 1.0;
+  var sum_low: float64 = 0.0;
+  var n: int64 = 1;
+  while (n < 40) {
+    var next_low: float64 = 0.0;
+    var next: float64 = double_double.multiply(-z, -z_low, power, power_low, &next_low);
+    power = double_double.divide(next, next_low, (float64)n, 0.0, &power_low);
+    var term_low: float64 = 0.0;
+    var term: float64 = double_double.divide(
+      power,
+      power_low,
+      (float64)(2 * n + 1),
+      0.0,
+      &term_low
+    );
+    sum = double_double.add_pairs(sum, sum_low, term, term_low, &sum_low);
+    if (double_double.magnitude(term) < SERIES_FLOOR) { break; }
+    n = n + 1;
+  }
+  var scaled_low: float64 = 0.0;
+  var scaled: float64 = double_double.multiply(
+    sum,
+    sum_low,
+    TWO_OVER_ROOT_PI,
+    TWO_OVER_ROOT_PI_LOW,
+    &scaled_low
+  );
+  return double_double.multiply(scaled, scaled_low, x, 0.0, low_out);
+}
+
+// erf x rounded once for 2^-960 <= |x| < 5.9215, when its accurate pair settles it
+@noinline export fn erf_accurate(x: float64, clear_out: bool*) -> float64 {
+  var a: float64 = double_double.magnitude(x);
+  var low: float64 = 0.0;
+  if (a < 0.5) {
+    var high: float64 = series_pair(x, &low);
+    var bound: float64 = double_double.magnitude(high) * ACCURATE_BOUND;
+    return double_double.round_if_within(high, low, bound, clear_out);
+  }
+  var tail: float64 = near_pair(a, &low);
+  var error: float64 = 0.0;
+  var difference: float64 = double_double.two_sum(1.0, -tail, &error);
+  var sign: float64 = if (x < 0.0) -1.0 else 1.0;
+  return double_double.round_if_within(
+    sign * difference,
+    sign * (error - low),
+    NEAR_ONE_BOUND,
+    clear_out
+  );
+}
+
+// erfc x rounded once for 2^-56 <= |x|, -6 <= x < 27.3, when its accurate pair settles it
+@noinline export fn erfc_accurate(x: float64, clear_out: bool*) -> float64 {
+  var a: float64 = double_double.magnitude(x);
+  var low: float64 = 0.0;
+  var error: float64 = 0.0;
+  if (a < 0.5) {
+    var part: float64 = series_pair(x, &low);
+    var difference: float64 = double_double.two_sum(1.0, -part, &error);
+    return double_double.round_if_within(difference, error - low, NEAR_ONE_BOUND, clear_out);
+  }
+  if (x > 6.0) {
+    var exponent: int32 = 0;
+    var far: float64 = far_pair(x, &low, &exponent);
+    var bound: float64 = far * ACCURATE_BOUND;
+    var down: float64 = double_double.scale_pair(far, low - bound, exponent);
+    *clear_out = down == double_double.scale_pair(far, low + bound, exponent);
+    return down;
+  }
+  var near: float64 = near_pair(a, &low);
+  if (x > 0.0) {
+    return double_double.round_if_within(near, low, near * ACCURATE_BOUND, clear_out);
+  }
+  var sum: float64 = double_double.two_sum(2.0, -near, &error);
+  return double_double.round_if_within(sum, error - low, ACCURATE_BOUND, clear_out);
+}
+
+// past the quick pairs: the accurate pair, then 320 bits
+@noinline export fn erf_settled(x: float64) -> float64 {
+  var clear: bool = false;
+  var rounded: float64 = erf_accurate(x, &clear);
+  if (clear) { return rounded; }
+  return erf_fixed(x);
+}
+
+@noinline export fn erfc_settled(x: float64) -> float64 {
+  var clear: bool = false;
+  var rounded: float64 = erfc_accurate(x, &clear);
+  if (clear) { return rounded; }
+  return erfc_fixed(x);
+}
+
+// 2 / sqrt(pi) and sqrt(pi) in 320-bit fixed point
+const TWO_OVER_ROOT_PI_FIXED: uint64[6] = [
+  0x0000000000000001, 0x20DD750429B6D11A, 0xE3A914FED7FD8688, 0x281341D7587CEA2E,
+  0x7342B06199CC4161, 0x80EB39F0B24E1E22
+];
+
+const ROOT_PI_FIXED: uint64[6] = [
+  0x0000000000000001, 0xC5BF891B4EF6AA79, 0xC3B0520D5DB9383F, 0xE3921546F63B252D,
+  0xCA100BD3EA14746E, 0xD76FFD6F941F1DBA
+];
+
+// erf a for 0 <= a <= 6 within 2^-260, from its taylor series summed by sign
+fn erf_fixed_parts(a: float64, value_out: uint64*) {
+  var size: uint64[6];
+  double_double.fixed_from_double(&size[0], a);
+  var square: uint64[6];
+  double_double.fixed_multiply(&square[0], &size[0], &size[0]);
+  var power: uint64[6];
+  double_double.fixed_copy(&power[0], &size[0]);
+  var positive: uint64[6];
+  double_double.fixed_copy(&positive[0], &size[0]);
+  var negative: uint64[6];
+  double_double.fixed_set(&negative[0], 0);
+  var term: uint64[6];
+  var n: uint64 = 1;
+  while (n < 400 && !double_double.fixed_is_zero(&power[0])) {
+    double_double.fixed_multiply(&power[0], &power[0], &square[0]);
+    double_double.fixed_divide_small(&power[0], n);
+    double_double.fixed_copy(&term[0], &power[0]);
+    double_double.fixed_divide_small(&term[0], 2 * n + 1);
+    if ((n & 1) == 1) { double_double.fixed_add(&negative[0], &negative[0], &term[0]); }
+    else { double_double.fixed_add(&positive[0], &positive[0], &term[0]); }
+    n = n + 1;
+  }
+  var sum: uint64[6];
+  double_double.fixed_subtract(&sum[0], &positive[0], &negative[0]);
+  double_double.fixed_multiply(value_out, &sum[0], &TWO_OVER_ROOT_PI_FIXED[0]);
+}
+
+// erf x rounded once for 0 < |x| <= 6 from 320 bits
+@noinline export fn erf_fixed(x: float64) -> float64 {
+  var a: float64 = double_double.magnitude(x);
+  var value: uint64[6];
+  if (a < 7.888609052210118e-31) {
+    var exponent: int32 = 0;
+    var mantissa: float64 = double_double.split_exponent(a, &exponent);
+    var size: uint64[6];
+    double_double.fixed_from_double(&size[0], mantissa);
+    double_double.fixed_multiply(&value[0], &size[0], &TWO_OVER_ROOT_PI_FIXED[0]);
+    return double_double.fixed_round(&value[0], (int64)exponent, x < 0.0);
+  }
+  erf_fixed_parts(a, &value[0]);
+  return double_double.fixed_round(&value[0], 0, x < 0.0);
+}
+
+// erfc x rounded once for 2^-56 <= |x|, -6 <= x < 27.3 from 320 bits
+@noinline export fn erfc_fixed(x: float64) -> float64 {
+  var a: float64 = double_double.magnitude(x);
+  var value: uint64[6];
+  var result: uint64[6];
+  if (a <= 6.0) {
+    erf_fixed_parts(a, &value[0]);
+    var one: uint64[6];
+    double_double.fixed_set(&one[0], 1);
+    if (x < 0.0) { double_double.fixed_add(&result[0], &one[0], &value[0]); }
+    else { double_double.fixed_subtract(&result[0], &one[0], &value[0]); }
+    return double_double.fixed_round(&result[0], 0, false);
+  }
+  var size: uint64[6];
+  double_double.fixed_from_double(&size[0], a);
+  var level: uint64[6];
+  double_double.fixed_copy(&level[0], &size[0]);
+  var step: uint64[6];
+  var part: uint64[6];
+  var n: uint64 = 300;
+  while (n >= 1) {
+    double_double.fixed_set(&step[0], n);
+    double_double.fixed_shift_right(&step[0], 1);
+    double_double.fixed_divide(&part[0], &step[0], &level[0]);
+    double_double.fixed_add(&level[0], &size[0], &part[0]);
+    n = n - 1;
+  }
+  var denominator: uint64[6];
+  double_double.fixed_multiply(&denominator[0], &level[0], &ROOT_PI_FIXED[0]);
+  var square: uint64[6];
+  double_double.fixed_multiply(&square[0], &size[0], &size[0]);
+  var k: int64 = exp_stages.exp_fixed_signed(&square[0], true, -(a * a), &value[0]);
+  double_double.fixed_divide(&result[0], &value[0], &denominator[0]);
+  return double_double.fixed_round(&result[0], k, false);
+}

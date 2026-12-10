@@ -1,0 +1,40 @@
+// std/fenv sets the rounding mode and keeps the exception flags on x86-64 and aarch64
+import "std/io";
+import "std/fenv";
+
+@noinline fn value(bits: int64) -> float64 { return __mtl_f64_from_bits(bits); }
+
+fn main() -> int32 {
+  var bad: int32 = 0;
+  var one: float64 = value(0x3FF0000000000000);
+  var three: float64 = value(0x4008000000000000);
+  var zero: float64 = value(0);
+  var third: int64 = 0x3FD5555555555555;
+  var plus: int64[4] = [third, third, third, third + 1];
+  var minus: int64[4] = [third, third, third + 1, third];
+  for mode in 0..4 {
+    if (!fe_set_round((uint32)mode)) { bad = bad | 1; }
+    if (fe_round() != (uint32)mode) { bad = bad | 2; }
+    if (__mtl_f64_bits(one / three) != plus[mode]) { bad = bad | 4; }
+    if (__mtl_f64_bits(-one / three) != (minus[mode] | (-9223372036854775807 - 1))) {
+      bad = bad | 8;
+    }
+  }
+  if (fe_set_round(FE_TONEARESTMAX)) { bad = bad | 16; }
+  fe_set_round(FE_TONEAREST);
+  fe_clear(FE_ALL_EXCEPT);
+  if (fe_flags() != 0) { bad = bad | 32; }
+  if (one / three == 0.0 || fe_flags() != FE_INEXACT) { bad = bad | 64; }
+  fe_clear(FE_ALL_EXCEPT);
+  if (one / zero < 1.0 || fe_test(FE_DIVBYZERO) == 0) { bad = bad | 128; }
+  fe_clear(FE_ALL_EXCEPT);
+  if (zero / zero == 0.0 || fe_test(FE_INVALID) == 0) { bad = bad | 256; }
+  fe_clear(FE_ALL_EXCEPT);
+  fe_raise(FE_OVERFLOW | FE_UNDERFLOW);
+  if (fe_flags() != (FE_OVERFLOW | FE_UNDERFLOW)) { bad = bad | 512; }
+  fe_clear(FE_OVERFLOW);
+  if (fe_flags() != FE_UNDERFLOW) { bad = bad | 1024; }
+  fe_clear(FE_ALL_EXCEPT);
+  println("bad {bad}");
+  return 0;
+}

@@ -1,0 +1,199 @@
+// rounding to whole numbers, remainders and splits, exact in every rounding mode
+import "std/math/float";
+import "std/math/constants";
+import "std/math/double_double" as double_double;
+
+// from 2^52 up every double is a whole number
+export fn trunc(x: float64) -> float64 {
+  if (is_finite(x) == 0 || fabs(x) >= 4503599627370496.0) { return x; }
+  var truncated: float64 = (float64)(int64)x;
+  if (truncated == 0.0) { return copysign(0.0, x); }
+  return truncated;
+}
+
+export fn floor(x: float64) -> float64 {
+  var truncated: float64 = trunc(x);
+  if (x < 0.0 && truncated != x) { return truncated - 1.0; }
+  return truncated;
+}
+
+export fn ceil(x: float64) -> float64 {
+  var truncated: float64 = trunc(x);
+  if (x > 0.0 && truncated != x) { return truncated + 1.0; }
+  return truncated;
+}
+
+// halfway cases round away from zero
+export fn round(x: float64) -> float64 {
+  if (is_finite(x) == 0 || fabs(x) >= 4503599627370496.0) { return x; }
+  var truncated: float64 = trunc(x);
+  var difference: float64 = x - truncated;
+  if (difference >= 0.5) { return truncated + 1.0; }
+  if (difference <= -0.5) { return truncated - 1.0; }
+  return truncated;
+}
+
+export fn fract(x: float64) -> float64 {
+  var fraction: float64 = x - floor(x);
+  // a whole x gives -0 when rounding down
+  if (fraction == 0.0) { return 0.0; }
+  if (fraction >= 1.0) { return 0.9999999999999999; }
+  return fraction;
+}
+
+@inline export fn floor_i64(x: float64) -> int64 {
+  var truncated: int64 = (int64)x;
+  if ((float64)truncated > x) { return truncated - 1; }
+  return truncated;
+}
+
+@inline export fn floor_i32(x: float64) -> int32 {
+  var truncated: int32 = (int32)x;
+  if ((float64)truncated > x) { return truncated - 1; }
+  return truncated;
+}
+
+@inline export fn ceil_i64(x: float64) -> int64 {
+  var truncated: int64 = (int64)x;
+  if ((float64)truncated < x) { return truncated + 1; }
+  return truncated;
+}
+
+@inline export fn ceil_i32(x: float64) -> int32 {
+  var truncated: int32 = (int32)x;
+  if ((float64)truncated < x) { return truncated + 1; }
+  return truncated;
+}
+
+@inline export fn trunc_i64(x: float64) -> int64 {
+  return (int64)x;
+}
+
+@inline export fn trunc_i32(x: float64) -> int32 {
+  return (int32)x;
+}
+
+@inline export fn round_i64(x: float64) -> int64 {
+  return (int64)round(x);
+}
+
+@inline export fn round_i32(x: float64) -> int32 {
+  return (int32)round(x);
+}
+
+export fn fmod(x: float64, y: float64) -> float64 {
+  if (is_nan(x) != 0 || is_nan(y) != 0 || is_inf(x) != 0 || y == 0.0) { return NAN(); }
+  if (is_inf(y) != 0) { return x; }
+  var unused_quotient: int64 = 0;
+  return copysign(remainder_parts(fabs(x), fabs(y), &unused_quotient), x);
+}
+
+// x - n y with n the nearest whole number to x / y; n's low three bits go to quotient_out
+export fn remquo(x: float64, y: float64, quotient_out: int32*) -> float64 {
+  *quotient_out = 0;
+  if (x != x || y != y) { return x + y; }
+  if (is_inf(x) != 0 || y == 0.0) { return NAN(); }
+  if (is_inf(y) != 0) { return x; }
+  var b: float64 = fabs(y);
+  var quotient: int64 = 0;
+  var r: float64 = remainder_parts(fabs(x), b, &quotient);
+  // below 2^-1021 half of b may not be exact, so compare 2r with b
+  var above: bool = false;
+  var tie: bool = false;
+  if (b < 4.450147717014403e-308) {
+    above = r + r > b;
+    tie = r + r == b;
+  } else {
+    above = r > 0.5 * b;
+    tie = r == 0.5 * b;
+  }
+  if (above || (tie && (quotient & 1) != 0)) {
+    r = r - b;
+    quotient = quotient + 1;
+  }
+  var low_bits: int32 = (int32)(quotient & 7);
+  *quotient_out = if (signbit(x) != signbit(y)) -low_bits else low_bits;
+  if (r == 0.0) { return copysign(0.0, x); }
+  return if (signbit(x) != 0) -r else r;
+}
+
+export fn remainder(x: float64, y: float64) -> float64 {
+  var unused_quotient: int32 = 0;
+  return remquo(x, y, &unused_quotient);
+}
+
+// the nearest whole number in the current rounding mode: adding 2^52 rounds away the fraction
+export fn rint(x: float64) -> float64 {
+  if (!(fabs(x) < 4503599627370496.0)) { return x; }
+  var shifted: float64 = 0.0;
+  if (x > 0.0) {
+    shifted = (x + 4503599627370496.0) - 4503599627370496.0;
+  } else {
+    shifted = (x - 4503599627370496.0) + 4503599627370496.0;
+  }
+  return copysign(shifted, x);
+}
+
+export fn nearbyint(x: float64) -> float64 {
+  return rint(x);
+}
+
+// nan and values outside int64 give the least int64, as x86-64 conversions do
+export fn lrint(x: float64) -> int64 {
+  var whole: float64 = rint(x);
+  if (whole >= -9223372036854775808.0 && whole < 9223372036854775808.0) { return (int64)whole; }
+  return -9223372036854775807 - 1;
+}
+
+export fn llrint(x: float64) -> int64 {
+  return lrint(x);
+}
+
+export fn lround(x: float64) -> int64 {
+  var whole: float64 = round(x);
+  if (whole >= -9223372036854775808.0 && whole < 9223372036854775808.0) { return (int64)whole; }
+  return -9223372036854775807 - 1;
+}
+
+export fn llround(x: float64) -> int64 {
+  return lround(x);
+}
+
+// the fraction keeps the sign of x, so modf(-3.0) gives -0 and -3
+export fn modf(x: float64, whole_out: float64*) -> float64 {
+  var whole: float64 = trunc(x);
+  *whole_out = whole;
+  if (x != x) { return x; }
+  if (is_inf(x) != 0) { return copysign(0.0, x); }
+  return copysign(x - whole, x);
+}
+
+// |x| mod |y| exactly, with the low eight bits of the quotient
+fn remainder_parts(a: float64, b: float64, quotient_out: int64*) -> float64 {
+  *quotient_out = 0;
+  if (a < b) { return a; }
+  var x_exponent: int32 = 0;
+  var x_mantissa: float64 = double_double.split_exponent(a, &x_exponent);
+  var remainder: int64 = (int64)(x_mantissa * 9007199254740992.0);
+  var y_exponent: int32 = 0;
+  var y_mantissa: float64 = double_double.split_exponent(b, &y_exponent);
+  var divisor: int64 = (int64)(y_mantissa * 9007199254740992.0);
+  var steps: int32 = x_exponent - y_exponent;
+  var quotient: int64 = 0;
+  while (steps > 0) {
+    quotient = (quotient << 1) & 0xFF;
+    if (remainder >= divisor) {
+      remainder = remainder - divisor;
+      quotient = quotient | 1;
+    }
+    remainder = remainder << 1;
+    steps = steps - 1;
+  }
+  quotient = (quotient << 1) & 0xFF;
+  if (remainder >= divisor) {
+    remainder = remainder - divisor;
+    quotient = quotient | 1;
+  }
+  *quotient_out = quotient;
+  return double_double.scale_by_power_of_two((float64)remainder, y_exponent - 53);
+}

@@ -1,0 +1,242 @@
+// sin, cos, tan, sinpi, cospi and tanpi, rounded correctly in every rounding mode
+import "std/math/float";
+import "std/math/constants";
+import "std/math/double_double" as double_double;
+import "std/math/trig_stages" as trig_stages;
+
+export fn sin(x: float64) -> float64 {
+  if (is_finite(x) == 0) { return NAN(); }
+  // below 2^-27 the result is x - x^3 / 6
+  if (fabs(x) < 7.450580596923828e-09) { return round_with_tail(x, x < 0.0); }
+  if (fabs(x) < 1647099.0) {
+    var quick_low: float64 = 0.0;
+    var found: bool = false;
+    var quick: float64 = trig_stages.sine_quick(x, 0, &quick_low, &found);
+    // within 2^-61.7: tests/math/gappa/sine_quick*.g
+    if (found) {
+      var clear: bool = false;
+      var rounded: float64 = double_double.round_if_within(
+        quick,
+        quick_low,
+        fabs(quick) * 2.6e-19,
+        &clear
+      );
+      if (clear) { return rounded; }
+    }
+  }
+  var low: float64 = 0.0;
+  var result: float64 = trig_stages.sine_accurate(x, 0, &low);
+  // 2^-96, above the 2^-101.5 the pair keeps against mpfr
+  var settled: bool = false;
+  var rounded: float64 = double_double.round_if_within(
+    result,
+    low,
+    fabs(result) * 1.3e-29,
+    &settled
+  );
+  if (settled) { return rounded; }
+  return trig_stages.sine_fixed(x, 0);
+}
+
+export fn cos(x: float64) -> float64 {
+  if (is_finite(x) == 0) { return NAN(); }
+  if (x == 0.0) { return 1.0; }
+  // below 2^-27 the result is 1 - x^2 / 2
+  if (fabs(x) < 7.450580596923828e-09) { return round_with_tail(1.0, false); }
+  if (fabs(x) < 1647099.0) {
+    var quick_low: float64 = 0.0;
+    var found: bool = false;
+    var quick: float64 = trig_stages.sine_quick(x, 1, &quick_low, &found);
+    if (found) {
+      var clear: bool = false;
+      var rounded: float64 = double_double.round_if_within(
+        quick,
+        quick_low,
+        fabs(quick) * 2.6e-19,
+        &clear
+      );
+      if (clear) { return rounded; }
+    }
+  }
+  var low: float64 = 0.0;
+  var result: float64 = trig_stages.sine_accurate(x, 1, &low);
+  var settled: bool = false;
+  var rounded: float64 = double_double.round_if_within(
+    result,
+    low,
+    fabs(result) * 1.3e-29,
+    &settled
+  );
+  if (settled) { return rounded; }
+  return trig_stages.sine_fixed(x, 1);
+}
+
+export fn tan(x: float64) -> float64 {
+  if (is_finite(x) == 0) { return NAN(); }
+  // below 2^-27 the result is x + x^3 / 3
+  if (fabs(x) < 7.450580596923828e-09) { return round_with_tail(x, x > 0.0); }
+  if (fabs(x) < 1647099.0) {
+    var quick_low: float64 = 0.0;
+    var found: bool = false;
+    var quick: float64 = trig_stages.tangent_quick(x, &quick_low, &found);
+    // within 2^-60.8
+    if (found) {
+      var clear: bool = false;
+      var rounded: float64 = double_double.round_if_within(
+        quick,
+        quick_low,
+        fabs(quick) * 5.2e-19,
+        &clear
+      );
+      if (clear) { return rounded; }
+    }
+  }
+  var low: float64 = 0.0;
+  var result: float64 = trig_stages.tangent_accurate(x, &low);
+  var settled: bool = false;
+  var rounded: float64 = double_double.round_if_within(
+    result,
+    low,
+    fabs(result) * 1.3e-29,
+    &settled
+  );
+  if (settled) { return rounded; }
+  return trig_stages.tangent_fixed(x);
+}
+
+// n with a = n / 2 + f exactly, |f| <= 1/4 in f_out; past 2^53 only n mod 4 is kept
+fn half_turns(a: float64, f_out: float64*) -> int64 {
+  *f_out = 0.0;
+  if (a >= 9007199254740992.0) { return 0; }
+  if (a >= 2251799813685248.0) { return (int64)(2.0 * a) & 3; }
+  var whole: int64 = (int64)(2.0 * a + 0.5);
+  *f_out = a - (float64)whole * 0.5;
+  return whole;
+}
+
+export fn sinpi(x: float64) -> float64 {
+  return sine_pi(x, 0);
+}
+
+export fn cospi(x: float64) -> float64 {
+  return sine_pi(x, 1);
+}
+
+// sin(pi (x + turns / 2)) from |x| = n / 2 + f exactly, so no reduction rounds
+fn sine_pi(x: float64, turns: int64) -> float64 {
+  if (is_finite(x) == 0) { return NAN(); }
+  var a: float64 = fabs(x);
+  // below 2^-60, sin(pi x) is pi x less a cube under 2^-118, and cos(pi x) rounds from 1
+  if (a < 8.673617379884035e-19) {
+    if (x == 0.0) { return if (turns == 1) 1.0 else x; }
+    if (turns == 1) { return round_with_tail(1.0, false); }
+    return tiny_pi(x, false);
+  }
+  var f: float64 = 0.0;
+  var whole: int64 = half_turns(a, &f);
+  var quadrant: int64 = (whole + turns) & 3;
+  var sign: float64 = if (x < 0.0 && turns == 0) -1.0 else 1.0;
+  if (f == 0.0) {
+    // sinpi(n) carries the sign of x, and cospi(n + 1/2) is +0
+    if ((quadrant & 1) == 0) { return if (turns == 0) copysign(0.0, x) else 0.0; }
+    return if (quadrant == 1) sign else -sign;
+  }
+  if ((quadrant & 1) == 0 && f < 0.0) { quadrant = (quadrant + 2) & 3; }
+  var b: float64 = fabs(f);
+  // past this cos(pi b) is 1 less under 2^-54
+  if ((quadrant & 1) == 1 && b < 1.862645149230957e-09) {
+    var one: float64 = if (quadrant == 1) sign else -sign;
+    return round_with_tail(one, one < 0.0);
+  }
+  var low: float64 = 0.0;
+  var high: float64 = trig_stages.sine_pi_quick(b, quadrant, &low);
+  // within 2^-61.4: tests/math/gappa
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(
+    sign * high,
+    sign * low,
+    fabs(high) * 2.6e-19,
+    &clear
+  );
+  if (clear) { return rounded; }
+  return sine_pi_settled(b, quadrant, sign < 0.0);
+}
+
+@noinline fn sine_pi_settled(b: float64, quadrant: int64, negative: bool) -> float64 {
+  var sign: float64 = if (negative) -1.0 else 1.0;
+  var low: float64 = 0.0;
+  var high: float64 = trig_stages.sine_pi_accurate(b, quadrant, &low);
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(
+    sign * high,
+    sign * low,
+    fabs(high) * 1.3e-29,
+    &clear
+  );
+  if (clear) { return rounded; }
+  return trig_stages.sine_pi_fixed(b, quadrant, negative);
+}
+
+// pi x + (pi x)^3 / 3, or - (pi x)^3 / 6, for 0 < |x| < 2^-60 as a pair
+@noinline fn tiny_pi(x: float64, tangent: bool) -> float64 {
+  var scaled: float64 = if (fabs(x) < 1.0e-290) x * 1.6069380442589903e+60 else x;
+  var y_low: float64 = 0.0;
+  var y: float64 = double_double.exact_product(scaled, 3.141592653589793, &y_low);
+  var cube: float64 = y * (x * x * (if (tangent) 3.289868133696453 else -1.6449340668482264));
+  var tail: float64 = (y_low + scaled * 1.2246467991473532e-16) + cube;
+  var bound: float64 = fabs(y) * 3.0814879110195774e-33;
+  var shift: int32 = if (scaled == x) 0 else -200;
+  var lower: float64 = double_double.scale_pair(y, tail - bound, shift);
+  if (lower == double_double.scale_pair(y, tail + bound, shift)) { return lower; }
+  var exponent: int32 = ilogb(x);
+  return trig_stages.sine_pi_tiny_fixed(fabs(ldexp(x, -exponent)), exponent, x < 0.0, tangent);
+}
+
+// tan(pi x) from |x| = n / 2 + f: tan(pi f) for even n, -1 / tan(pi f) for odd
+export fn tanpi(x: float64) -> float64 {
+  if (is_finite(x) == 0) { return NAN(); }
+  var a: float64 = fabs(x);
+  if (a < 8.673617379884035e-19) {
+    if (x == 0.0) { return x; }
+    return tiny_pi(x, true);
+  }
+  var f: float64 = 0.0;
+  var whole: int64 = half_turns(a, &f);
+  var odd: int64 = whole & 1;
+  var sign: float64 = if (x < 0.0) -1.0 else 1.0;
+  if (f == 0.0) {
+    // tanpi(n) is a zero, + for even n and - for odd; the poles at n + 1/2 are +inf for even n
+    if (odd == 0) { return if ((whole & 2) == 0) copysign(0.0, x) else copysign(0.0, -x); }
+    return sign * (if ((whole & 2) == 0) 1.0 else -1.0) / 0.0;
+  }
+  if (f < 0.0) { sign = -sign; }
+  var b: float64 = fabs(f);
+  if (b == 0.25) { return if (odd == 0) sign else -sign; }
+  var low: float64 = 0.0;
+  var high: float64 = trig_stages.tangent_pi_quick(b, odd, &low);
+  // within 2^-60.4
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(
+    sign * high,
+    sign * low,
+    fabs(high) * 5.2e-19,
+    &clear
+  );
+  if (clear) { return rounded; }
+  return tangent_pi_settled(b, odd, sign < 0.0);
+}
+
+@noinline fn tangent_pi_settled(b: float64, odd: int64, negative: bool) -> float64 {
+  var sign: float64 = if (negative) -1.0 else 1.0;
+  var low: float64 = 0.0;
+  var high: float64 = trig_stages.tangent_pi_accurate(b, odd, &low);
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(
+    sign * high,
+    sign * low,
+    fabs(high) * 1.3e-29,
+    &clear
+  );
+  if (clear) { return rounded; }
+  return trig_stages.tangent_pi_fixed(b, odd == 1, negative);
+}

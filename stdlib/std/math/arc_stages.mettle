@@ -1,0 +1,522 @@
+// atan, asin and acos kernels and their pi forms: pairs, then fixed point
+import "std/math/double_double" as double_double;
+import "std/math/trig_stages" as trig_stages;
+
+// atan(k / 64) for k in 0..64 as pairs: tests/math/sollya/atan.sol
+const ATAN_TABLE: uint64[130] = [
+  0x0000000000000000, 0x0000000000000000, 0x3f8fff555bbb729b, 0xbc2220c39d4dff50,
+  0x3f9ffd55bba97625, 0xbc35ec431444912c, 0x3fa7fb818430da2a, 0xbc086ef8f794f105,
+  0x3faff55bb72cfdea, 0xbc3c934d86d23f1d, 0x3fb3f59f0e7c559d, 0x3c5ac4ce285df847,
+  0x3fb7ee182602f10f, 0xbc5cfb654c0c3d98, 0x3fbbe39ebe6f07c3, 0x3c5f7b8f29a05987,
+  0x3fbfd5ba9aac2f6e, 0xbc4cd37686760c17, 0x3fc1e1fafb043727, 0xbc4b485914dacf8c,
+  0x3fc3d6eee8c6626c, 0x3c661a3b0ce9281b, 0x3fc5c9811e3ec26a, 0xbc5054ab2c010f3d,
+  0x3fc7b97b4bce5b02, 0x3c5347b0b4f881ca, 0x3fc9a6a8e96c8626, 0x3c4cf601e7b4348e,
+  0x3fcb90d7529260a2, 0x3c217b10d2e0e5ab, 0x3fcd77d5df205736, 0x3c6c648d1534597e,
+  0x3fcf5b75f92c80dd, 0x3c68ab6e3cf7afbd, 0x3fd09dc597d86362, 0x3c762e47390cb865,
+  0x3fd18bf5a30bf178, 0x3c630ca4748b1bf9, 0x3fd278372057ef46, 0xbc7077cdd36dfc81,
+  0x3fd362773707ebcc, 0xbc6963a544b672d8, 0x3fd44aa436c2af0a, 0xbc75d5e43c55b3ba,
+  0x3fd530ad9951cd4a, 0xbc62566480884082, 0x3fd614840309cfe2, 0xbc7a725715711f00,
+  0x3fd6f61941e4def1, 0xbc7c63aae6f6e918, 0x3fd7d5604b63b3f7, 0x3c769c885c2b249a,
+  0x3fd8b24d394a1b25, 0x3c7b6d0ba3748fa8, 0x3fd98cd5454d6b18, 0x3c79e6c988fd0a77,
+  0x3fda64eec3cc23fd, 0xbc724dec1b50b7ff, 0x3fdb3a911da65c6c, 0x3c7ae187b1ca5040,
+  0x3fdc0db4c94ec9f0, 0xbc7cc1ce70934c34, 0x3fdcde53432c1351, 0xbc7a2cfa4418f1ad,
+  0x3fddac670561bb4f, 0x3c7a2b7f222f65e2, 0x3fde77eb7f175a34, 0x3c70e53dc1bf3435,
+  0x3fdf40dd0b541418, 0xbc6a3992dc382a23, 0x3fe0039c73c1a40c, 0xbc8b32c949c9d593,
+  0x3fe0657e94db30d0, 0xbc7d5b495f6349e6, 0x3fe0c6145b5b43da, 0x3c5974fa13b5404f,
+  0x3fe1255d9bfbd2a9, 0xbc52bdaee1c0ee35, 0x3fe1835a88be7c13, 0x3c8c621cec00c301,
+  0x3fe1e00babdefeb4, 0xbc5928df287a668f, 0x3fe23b71e2cc9e6a, 0x3c6c421c9f38224e,
+  0x3fe2958e59308e31, 0xbc709e73b0c6c087, 0x3fe2ee628406cbca, 0x3c8c5d5e9ff0cf8d,
+  0x3fe345f01cce37bb, 0x3c81021137c71102, 0x3fe39c391cd4171a, 0xbc82304331d8bf46,
+  0x3fe3f13fb89e96f4, 0x3c7ecf8b492644f0, 0x3fe445065b795b56, 0xbc7f76d0163f79c8,
+  0x3fe4978fa3269ee1, 0x3c72419a87f2a458, 0x3fe4e8de5bb6ec04, 0x3c84a33dbeb3796c,
+  0x3fe538f57b89061f, 0xbc81bb74abda520c, 0x3fe587d81f732fbb, 0xbc75e5c9d8c5a950,
+  0x3fe5d58987169b18, 0x3c60028e4bc5e7ca, 0x3fe6220d115d7b8e, 0xbc62b785350ee8c1,
+  0x3fe66d663923e087, 0xbc76ea6febe8bbba, 0x3fe6b798920b3d99, 0xbc8a80386188c50e,
+  0x3fe700a7c5784634, 0xbc78c34d25aadef6, 0x3fe748978fba8e0f, 0x3c47b2a6165884a1,
+  0x3fe78f6bbd5d315e, 0x3c8406a089803740, 0x3fe7d528289fa093, 0x3c8560821e2f3aa9,
+  0x3fe819d0b7158a4d, 0xbc7bf76229d3b917, 0x3fe85d69576cc2c5, 0x3c66b66e7fc8b8c3,
+  0x3fe89ff5ff57f1f8, 0xbc855b9a5e177a1b, 0x3fe8e17aa99cc05e, 0xbc7ec182ab042f61,
+  0x3fe921fb54442d18, 0x3c81a62633145c07
+];
+
+// atan(k / 64) + atan(t) as a pair, t = numerator / denominator with |t| about 1/128 or less
+@inline fn atan_step(
+  numerator: float64,
+  numerator_low: float64,
+  denominator: float64,
+  denominator_low: float64,
+  k: int64,
+  low_out: float64*
+) -> float64 {
+  var head: float64 = __mtl_f64_from_bits((int64)ATAN_TABLE[k * 2]);
+  var head_low: float64 = __mtl_f64_from_bits((int64)ATAN_TABLE[k * 2 + 1]);
+  var t_low: float64 = 0.0;
+  var t: float64 = double_double.quotient(
+    numerator,
+    numerator_low,
+    denominator,
+    denominator_low,
+    &t_low
+  );
+  var square: float64 = t * t;
+  var fourth: float64 = square * square;
+  var cubic: float64 = t * square * ((-0.3333333333333333 + square * 0.2) + fourth *
+                                     (-0.14285714285714285 + square * 0.1111111111111111));
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(head, t, &sum_error);
+  var low: float64 = sum_error + (head_low + t_low + cubic);
+  var result: float64 = sum + low;
+  *low_out = low - (result - sum);
+  return result;
+}
+
+// atan(b + b_low) for 0 <= b <= 1 as a pair, within 2^-69
+fn atan_unit(b: float64, b_low: float64, low_out: float64*) -> float64 {
+  var k: int64 = (int64)(b * 64.0 + 0.5);
+  var c: float64 = (float64)k * 0.015625;
+  var product_error: float64 = 0.0;
+  var product: float64 = double_double.exact_product(b, c, &product_error);
+  var denominator_low: float64 = 0.0;
+  var denominator: float64 = double_double.two_sum(1.0, product, &denominator_low);
+  denominator_low = denominator_low + (product_error + b_low * c);
+  return atan_step(b - c, b_low, denominator, denominator_low, k, low_out);
+}
+
+// atan(a + a_low) for a >= 0 as a pair
+export fn atan_positive(a: float64, a_low: float64, low_out: float64*) -> float64 {
+  if (a <= 1.0) { return atan_unit(a, a_low, low_out); }
+  var angle_low: float64 = 0.0;
+  var angle: float64 = 0.0;
+  if (a < 3.3484643974570854e+299) {
+    var k: int64 = (int64)(64.0 / a + 0.5);
+    var c: float64 = (float64)k * 0.015625;
+    var product_error: float64 = 0.0;
+    var product: float64 = double_double.exact_product(a, c, &product_error);
+    var numerator_low: float64 = 0.0;
+    var numerator: float64 = double_double.two_sum(1.0, -product, &numerator_low);
+    numerator_low = numerator_low - (product_error + a_low * c);
+    var denominator_low: float64 = 0.0;
+    var denominator: float64 = double_double.two_sum(a, c, &denominator_low);
+    angle = atan_step(
+      numerator,
+      numerator_low,
+      denominator,
+      denominator_low + a_low,
+      k,
+      &angle_low
+    );
+  } else {
+    // past 2^995 the products overflow, and 1 / a needs no low part
+    angle = atan_unit(1.0 / a, 0.0, &angle_low);
+  }
+  var difference: float64 = 1.5707963267948966 - angle;
+  var low: float64 = ((1.5707963267948966 - difference) - angle) +
+                     (6.123233995736766e-17 - angle_low);
+  var result: float64 = difference + low;
+  *low_out = low - (result - difference);
+  return result;
+}
+
+@inline fn pick(choose: int64, a: float64, b: float64) -> float64 {
+  return __mtl_f64_from_bits((__mtl_f64_bits(a) & choose) | (__mtl_f64_bits(b) & ~choose));
+}
+
+// atan(y / x) for y >= 0, x > 0 within 2^-50, for float32 results
+export fn atan_coarse(y: float64, x: float64) -> float64 {
+  var above: int64 = -(int64)(y > x);
+  var numerator: float64 = pick(above, x, y);
+  var denominator: float64 = pick(above, y, x);
+  var k: int64 = (int64)(numerator / denominator * 64.0 + 0.5);
+  var c: float64 = (float64)k * 0.015625;
+  var t: float64 = (numerator - c * denominator) / (denominator + c * numerator);
+  var square: float64 = t * t;
+  var angle: float64 = __mtl_f64_from_bits((int64)ATAN_TABLE[k * 2]) +
+                       (t + t * square * (-0.3333333333333333 + square *
+                                          (0.2 - square * 0.14285714285714285)));
+  return pick(above, 1.5707963267948966 - angle, angle);
+}
+
+// atan((y + y_low) / (x + x_low)) as a pair for y >= 0, x > 0 between 2^-990 and 2^990
+export fn atan_ratio(
+  y: float64,
+  y_low: float64,
+  x: float64,
+  x_low: float64,
+  low_out: float64*
+) -> float64 {
+  var above: int64 = -(int64)(y > x);
+  var numerator: float64 = pick(above, x, y);
+  var numerator_low: float64 = pick(above, x_low, y_low);
+  var denominator: float64 = pick(above, y, x);
+  var denominator_low: float64 = pick(above, y_low, x_low);
+  var k: int64 = (int64)(numerator / denominator * 64.0 + 0.5);
+  var c: float64 = (float64)k * 0.015625;
+  var product_error: float64 = 0.0;
+  var product: float64 = double_double.exact_product(c, denominator, &product_error);
+  var top_low: float64 = 0.0;
+  var top: float64 = double_double.two_sum(numerator, -product, &top_low);
+  top_low = top_low + (numerator_low - (product_error + c * denominator_low));
+  var cross_error: float64 = 0.0;
+  var cross: float64 = double_double.exact_product(c, numerator, &cross_error);
+  var bottom_low: float64 = 0.0;
+  var bottom: float64 = double_double.two_sum(denominator, cross, &bottom_low);
+  bottom_low = bottom_low + (denominator_low + (cross_error + c * numerator_low));
+  var angle_low: float64 = 0.0;
+  var angle: float64 = atan_step(top, top_low, bottom, bottom_low, k, &angle_low);
+  var sign: float64 = pick(above, -1.0, 1.0);
+  var offset: float64 = pick(above, 1.5707963267948966, 0.0);
+  var offset_low: float64 = pick(above, 6.123233995736766e-17, 0.0);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(offset, sign * angle, &sum_error);
+  var low: float64 = sum_error + (offset_low + sign * angle_low);
+  var result: float64 = sum + low;
+  *low_out = low - (result - sum);
+  return result;
+}
+
+// -1/7, 1/5 and -1/3 as pairs
+const ATAN_SERIES: float64[6] = [
+  -0.14285714285714285, -7.93016446160826e-18, 0.2, -1.1102230246251566e-17,
+  -0.3333333333333333, -1.850371707708594e-17
+];
+
+// atan(c) + atan(t) for c = k / 64 and t under 1/128 as a pair within 2^-100
+fn atan_step_accurate(
+  numerator: float64,
+  numerator_low: float64,
+  denominator: float64,
+  denominator_low: float64,
+  k: int64,
+  low_out: float64*
+) -> float64 {
+  var head: float64 = __mtl_f64_from_bits((int64)ATAN_TABLE[k * 2]);
+  var head_low: float64 = __mtl_f64_from_bits((int64)ATAN_TABLE[k * 2 + 1]);
+  var t_low: float64 = 0.0;
+  var t: float64 = double_double.divide(
+    numerator,
+    numerator_low,
+    denominator,
+    denominator_low,
+    &t_low
+  );
+  var z_low: float64 = 0.0;
+  var z: float64 = double_double.multiply(t, t_low, t, t_low, &z_low);
+  var p: float64 = -0.06666666666666667 + z * 0.058823529411764705;
+  p = 0.07692307692307693 + z * p;
+  p = -0.09090909090909091 + z * p;
+  p = 0.1111111111111111 + z * p;
+  var p_low: float64 = 0.0;
+  p = double_double.horner_pair(&ATAN_SERIES[0], z, z_low, p, 0.0, &p_low);
+  p = double_double.horner_pair(&ATAN_SERIES[2], z, z_low, p, p_low, &p_low);
+  p = double_double.horner_pair(&ATAN_SERIES[4], z, z_low, p, p_low, &p_low);
+  var cube_low: float64 = 0.0;
+  var cube: float64 = double_double.multiply(z, z_low, t, t_low, &cube_low);
+  var tail_low: float64 = 0.0;
+  var tail: float64 = double_double.multiply(cube, cube_low, p, p_low, &tail_low);
+  var turn_low: float64 = 0.0;
+  var turn: float64 = double_double.add_pairs(t, t_low, tail, tail_low, &turn_low);
+  return double_double.add_pairs(head, head_low, turn, turn_low, low_out);
+}
+
+// atan(a) for a >= 0 as a pair within 2^-100
+@noinline export fn atan_positive_accurate(a: float64, low_out: float64*) -> float64 {
+  if (a <= 1.0) {
+    var k: int64 = (int64)(a * 64.0 + 0.5);
+    var c: float64 = (float64)k * 0.015625;
+    var product_error: float64 = 0.0;
+    var product: float64 = double_double.exact_product(a, c, &product_error);
+    var denominator_low: float64 = 0.0;
+    var denominator: float64 = double_double.two_sum(1.0, product, &denominator_low);
+    return atan_step_accurate(a - c, 0.0, denominator, denominator_low + product_error, k, low_out);
+  }
+  var angle_low: float64 = 0.0;
+  var angle: float64 = 0.0;
+  if (a < 3.3484643974570854e+299) {
+    var k: int64 = (int64)(64.0 / a + 0.5);
+    var c: float64 = (float64)k * 0.015625;
+    var product_error: float64 = 0.0;
+    var product: float64 = double_double.exact_product(a, c, &product_error);
+    var numerator_low: float64 = 0.0;
+    var numerator: float64 = double_double.two_sum(1.0, -product, &numerator_low);
+    var denominator_low: float64 = 0.0;
+    var denominator: float64 = double_double.two_sum(a, c, &denominator_low);
+    angle = atan_step_accurate(
+      numerator,
+      numerator_low - product_error,
+      denominator,
+      denominator_low,
+      k,
+      &angle_low
+    );
+  } else {
+    angle = atan_unit(1.0 / a, 0.0, &angle_low);
+  }
+  var difference: float64 = 1.5707963267948966 - angle;
+  var low: float64 = ((1.5707963267948966 - difference) - angle) +
+                     (6.123233995736766e-17 - angle_low);
+  var result: float64 = difference + low;
+  *low_out = low - (result - difference);
+  return result;
+}
+
+// atan((y + y_low) / (x + x_low)) as a pair within 2^-100
+@noinline export fn atan_ratio_accurate(
+  y: float64,
+  y_low: float64,
+  x: float64,
+  x_low: float64,
+  low_out: float64*
+) -> float64 {
+  var above: bool = y > x;
+  var numerator: float64 = if (above) x else y;
+  var numerator_low: float64 = if (above) x_low else y_low;
+  var denominator: float64 = if (above) y else x;
+  var denominator_low: float64 = if (above) y_low else x_low;
+  var k: int64 = (int64)(numerator / denominator * 64.0 + 0.5);
+  var c: float64 = (float64)k * 0.015625;
+  var product_error: float64 = 0.0;
+  var product: float64 = double_double.exact_product(c, denominator, &product_error);
+  var top_low: float64 = 0.0;
+  var top: float64 = double_double.two_sum(numerator, -product, &top_low);
+  top_low = top_low + (numerator_low - (product_error + c * denominator_low));
+  var cross_error: float64 = 0.0;
+  var cross: float64 = double_double.exact_product(c, numerator, &cross_error);
+  var bottom_low: float64 = 0.0;
+  var bottom: float64 = double_double.two_sum(denominator, cross, &bottom_low);
+  bottom_low = bottom_low + (denominator_low + (cross_error + c * numerator_low));
+  var angle_low: float64 = 0.0;
+  var angle: float64 = atan_step_accurate(top, top_low, bottom, bottom_low, k, &angle_low);
+  if (!above) {
+    *low_out = angle_low;
+    return angle;
+  }
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(1.5707963267948966, -angle, &sum_error);
+  var low: float64 = sum_error + (6.123233995736766e-17 - angle_low);
+  var result: float64 = sum + low;
+  *low_out = low - (result - sum);
+  return result;
+}
+
+fn fixed_newton_step(angle: uint64*, f: uint64*, f_negative: bool, slope: uint64*) {
+  var step: uint64[6];
+  double_double.fixed_divide(&step[0], f, slope);
+  if (f_negative) { double_double.fixed_add(angle, angle, &step[0]); }
+  else { double_double.fixed_subtract(angle, angle, &step[0]); }
+}
+
+// atan(y / x), or pi less it when west, for y / x in 2^-61..2^61, to 2^-300 in angle_out
+fn atan_ratio_value(
+  y: float64,
+  x: float64,
+  guess: float64,
+  guess_low: float64,
+  west: bool,
+  angle: uint64*
+) {
+  var larger: float64 = if (y > x) y else x;
+  var scale: float64 = double_double.power_of_two(
+    (int32)(1023 - ((__mtl_f64_bits(larger) >> 52) & 0x7FF))
+  );
+  var y_fixed: uint64[6];
+  double_double.fixed_from_double(&y_fixed[0], y * scale);
+  var x_fixed: uint64[6];
+  double_double.fixed_from_double(&x_fixed[0], x * scale);
+  double_double.fixed_from_pair(angle, guess, guess_low);
+  var sine: uint64[6];
+  var cosine: uint64[6];
+  var x_sine: uint64[6];
+  var y_cosine: uint64[6];
+  var x_cosine: uint64[6];
+  var y_sine: uint64[6];
+  var f: uint64[6];
+  var slope: uint64[6];
+  for step in 0..2 {
+    trig_stages.fixed_sine_cosine_right(angle, &sine[0], &cosine[0]);
+    double_double.fixed_multiply(&x_sine[0], &x_fixed[0], &sine[0]);
+    double_double.fixed_multiply(&y_cosine[0], &y_fixed[0], &cosine[0]);
+    var below: bool = double_double.fixed_difference(&f[0], &x_sine[0], &y_cosine[0]);
+    double_double.fixed_multiply(&x_cosine[0], &x_fixed[0], &cosine[0]);
+    double_double.fixed_multiply(&y_sine[0], &y_fixed[0], &sine[0]);
+    double_double.fixed_add(&slope[0], &x_cosine[0], &y_sine[0]);
+    fixed_newton_step(angle, &f[0], below, &slope[0]);
+  }
+  if (west) {
+    var pi: uint64[6];
+    double_double.fixed_copy(&pi[0], &trig_stages.HALF_PI_FIXED[0]);
+    double_double.fixed_shift_left(&pi[0], 1);
+    double_double.fixed_subtract(angle, &pi[0], angle);
+  }
+}
+
+// 1/pi in fixed limbs, short by under 2^-320
+const INV_PI_FIXED: uint64[6] = [
+  0x0000000000000000, 0x517CC1B727220A94, 0xFE13ABE8FA9A6EE0, 0x6DB14ACC9E21C820,
+  0xFF28B1D5EF5DE2B0, 0xDB92371D2126E970
+];
+
+// atan_ratio_value, over pi when pi, rounded once
+@noinline export fn atan_ratio_fixed(
+  y: float64,
+  x: float64,
+  guess: float64,
+  guess_low: float64,
+  west: bool,
+  negative: bool,
+  pi: bool
+) -> float64 {
+  var angle: uint64[6];
+  atan_ratio_value(y, x, guess, guess_low, west, &angle[0]);
+  if (pi) { double_double.fixed_multiply(&angle[0], &angle[0], &INV_PI_FIXED[0]); }
+  return double_double.fixed_round(&angle[0], 0, negative);
+}
+
+// the ratio's asin or atan over pi for a ratio under 2^-61, rounded once, within 2^-240
+@noinline export fn inverse_pi_tiny_fixed(
+  y: float64,
+  x: float64,
+  shift: int32,
+  negative: bool,
+  asin: bool
+) -> float64 {
+  var numerator: uint64[6];
+  double_double.fixed_from_double(&numerator[0], y);
+  var denominator: uint64[6];
+  double_double.fixed_from_double(&denominator[0], x);
+  var ratio: uint64[6];
+  double_double.fixed_divide(&ratio[0], &numerator[0], &denominator[0]);
+  var value: uint64[6];
+  double_double.fixed_multiply(&value[0], &ratio[0], &INV_PI_FIXED[0]);
+  var cube: uint64[6];
+  double_double.fixed_multiply(&cube[0], &value[0], &ratio[0]);
+  double_double.fixed_multiply(&cube[0], &cube[0], &ratio[0]);
+  double_double.fixed_divide_small(&cube[0], if (asin) (uint64)6 else (uint64)3);
+  double_double.fixed_shift_right(&cube[0], (int64)(-2 * shift));
+  if (asin) { double_double.fixed_add(&value[0], &value[0], &cube[0]); }
+  else { double_double.fixed_subtract(&value[0], &value[0], &cube[0]); }
+  return double_double.fixed_round(&value[0], (int64)shift, negative);
+}
+
+// 1, 0 or -1 as atan_ratio_value is above, at or below size
+@noinline export fn atan_ratio_side(
+  y: float64,
+  x: float64,
+  guess: float64,
+  guess_low: float64,
+  west: bool,
+  size: float64
+) -> int32 {
+  var angle: uint64[6];
+  atan_ratio_value(y, x, guess, guess_low, west, &angle[0]);
+  return double_double.fixed_side(&angle[0], 0, size);
+}
+
+// asin(a) for 2^-60 <= a < 1 in angle_out within 2^-280
+fn asin_fixed_angle(a: float64, guess: float64, guess_low: float64, angle_out: uint64*) {
+  double_double.fixed_from_pair(angle_out, guess, guess_low);
+  var target: uint64[6];
+  double_double.fixed_from_double(&target[0], a);
+  var sine: uint64[6];
+  var cosine: uint64[6];
+  var f: uint64[6];
+  for step in 0..3 {
+    trig_stages.fixed_sine_cosine_right(angle_out, &sine[0], &cosine[0]);
+    var below: bool = double_double.fixed_difference(&f[0], &sine[0], &target[0]);
+    fixed_newton_step(angle_out, &f[0], below, &cosine[0]);
+  }
+}
+
+// asin(a) for 2^-60 <= a < 1, over pi when pi, rounded once
+@noinline export fn asin_fixed(
+  a: float64,
+  guess: float64,
+  guess_low: float64,
+  negative: bool,
+  pi: bool
+) -> float64 {
+  var angle: uint64[6];
+  asin_fixed_angle(a, guess, guess_low, &angle[0]);
+  if (pi) { double_double.fixed_multiply(&angle[0], &angle[0], &INV_PI_FIXED[0]); }
+  return double_double.fixed_round(&angle[0], 0, negative);
+}
+
+// acos x for |x| < 1, or acos x / pi for 2^-54 <= |x| < 1, rounded once from 320 bits
+@noinline export fn acos_fixed(
+  x: float64,
+  guess: float64,
+  guess_low: float64,
+  pi: bool
+) -> float64 {
+  var angle: uint64[6];
+  if (fabs(x) < 8.673617379884035e-19) {
+    double_double.fixed_from_double(&angle[0], fabs(x));
+    var cube: uint64[6];
+    double_double.fixed_multiply(&cube[0], &angle[0], &angle[0]);
+    double_double.fixed_multiply(&cube[0], &cube[0], &angle[0]);
+    double_double.fixed_divide_small(&cube[0], 6);
+    double_double.fixed_add(&angle[0], &angle[0], &cube[0]);
+  } else {
+    asin_fixed_angle(fabs(x), guess, guess_low, &angle[0]);
+  }
+  var result: uint64[6];
+  if (x > 0.0) {
+    double_double.fixed_subtract(&result[0], &trig_stages.HALF_PI_FIXED[0], &angle[0]);
+  }
+  else { double_double.fixed_add(&result[0], &trig_stages.HALF_PI_FIXED[0], &angle[0]); }
+  if (pi) { double_double.fixed_multiply(&result[0], &result[0], &INV_PI_FIXED[0]); }
+  return double_double.fixed_round(&result[0], 0, false);
+}
+
+// sqrt(1 - a^2) as a pair for 0 <= a < 1, within 2^-104
+export fn complement_root(a: float64, low_out: float64*) -> float64 {
+  var less_low: float64 = 0.0;
+  var less: float64 = double_double.two_sum(1.0, -a, &less_low);
+  var more_low: float64 = 0.0;
+  var more: float64 = double_double.two_sum(1.0, a, &more_low);
+  var complement_low: float64 = 0.0;
+  var complement: float64 = double_double.multiply(less, less_low, more, more_low, &complement_low);
+  var normal: float64 = complement + complement_low;
+  complement_low = complement_low - (normal - complement);
+  return double_double.square_root(normal, complement_low, low_out);
+}
+
+// asin(s) for 2^-28 <= s <= 0.5 as a pair with its bound: tests/math/gappa/asin_quick*.g
+export fn asin_quick(s: float64, low_out: float64*, bound_out: float64*) -> float64 {
+  var square_low: float64 = 0.0;
+  var square: float64 = double_double.exact_product(s, s, &square_low);
+  var fourth: float64 = square * square;
+  var eighth: float64 = fourth * fourth;
+  var head: float64 = (0.07500000000000001 + square * 0.04464285714284222) +
+                      fourth * (0.03038194444775833 + square * 0.02237215880252927);
+  var middle: float64 = (0.01735277742338997 + square * 0.013964496258158968) +
+                        fourth * (0.01155773392554343 + square * 0.009694182234016954);
+  var rest: float64 = (0.00890979252251669 + square * 0.004605737528731765) +
+                      fourth * (0.015731664127187527 + square * -0.013804128825289648) +
+                      eighth * 0.02619848204633262;
+  var q: float64 = (head + eighth * middle) + (eighth * eighth) * rest;
+  var cube_low: float64 = 0.0;
+  var cube: float64 = double_double.exact_product(s, square, &cube_low);
+  cube_low = cube_low + s * square_low;
+  var sixth_low: float64 = 0.0;
+  var sixth: float64 = double_double.exact_product(cube, 0.16666666666666666, &sixth_low);
+  sixth_low = sixth_low + (cube * 9.25185853854297e-18 + cube_low * 0.16666666666666666);
+  var tail: float64 = cube * square * q;
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(s, sixth, &sum_error);
+  var low: float64 = sum_error + (sixth_low + tail);
+  var result: float64 = sum + low;
+  *low_out = low - (result - sum);
+  *bound_out = cube * 5.75e-17 + result * 5.293955920339377e-23;
+  return result;
+}
+
+// asin(sqrt((1 - a) / 2)) for 0.5 <= a < 1 as a pair with its bound
+export fn asin_half(a: float64, low_out: float64*, bound_out: float64*) -> float64 {
+  var half_low: float64 = 0.0;
+  var half: float64 = double_double.square_root((1.0 - a) * 0.5, 0.0, &half_low);
+  var angle_low: float64 = 0.0;
+  var angle: float64 = asin_quick(half, &angle_low, bound_out);
+  var square: float64 = half * half;
+  *low_out = angle_low + half_low * (1.0 + square * (0.5 + square * (0.375 + square * 0.3125)));
+  return angle;
+}

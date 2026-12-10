@@ -1,0 +1,779 @@
+// sin, cos and tan kernels and their pi forms: reductions, pairs, then fixed point
+import "std/math/double_double" as double_double;
+
+// sin(j pi / 128) then cos(j pi / 128) for j in 0..32 as pairs: tests/math/sollya/trig.sol
+const TRIG_TABLE: uint64[132] = [
+  0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000,
+  0x3f992155f7a3667e, 0xbbfb1d63091a0130, 0x3feffd886084cd0d, 0xbc81354d4556e4cb,
+  0x3fa91f65f10dd814, 0xbc2912bd0d569a90, 0x3feff621e3796d7e, 0xbc6c57bc2e24aa15,
+  0x3fb2d52092ce19f6, 0xbc49a088a8bf6b2c, 0x3fefe9cdad01883a, 0x3c6521ecd0c67e35,
+  0x3fb917a6bc29b42c, 0xbc3e2718d26ed688, 0x3fefd88da3d12526, 0xbc887df6378811c7,
+  0x3fbf564e56a9730e, 0x3c4a2704729ae56d, 0x3fefc26470e19fd3, 0x3c81ec8668ecacee,
+  0x3fc2c8106e8e613a, 0x3c513000a89a11e0, 0x3fefa7557f08a517, 0xbc87a0a8ca13571f,
+  0x3fc5e214448b3fc6, 0x3c6531ff779ddac6, 0x3fef8764fa714ba9, 0x3c7ab256778ffcb6,
+  0x3fc8f8b83c69a60b, 0xbc626d19b9ff8d82, 0x3fef6297cff75cb0, 0x3c7562172a361fd3,
+  0x3fcc0b826a7e4f63, 0xbc1af1439e521935, 0x3fef38f3ac64e589, 0xbc7d7bafb51f72e6,
+  0x3fcf19f97b215f1b, 0xbc642deef11da2c4, 0x3fef0a7efb9230d7, 0x3c752c7adc6b4989,
+  0x3fd111d262b1f677, 0x3c7824c20ab7aa9a, 0x3feed740e7684963, 0x3c7e82c791f59cc2,
+  0x3fd294062ed59f06, 0xbc75d28da2c4612d, 0x3fee9f4156c62dda, 0x3c8760b1e2e3f81e,
+  0x3fd4135c94176601, 0x3c70c97c4afa2518, 0x3fee6288ec48e112, 0xbc616b56f2847754,
+  0x3fd58f9a75ab1fdd, 0xbc1efdc0d58cf620, 0x3fee212104f686e5, 0xbc8014c76c126527,
+  0x3fd7088530fa459f, 0xbc744b19e0864c5d, 0x3feddb13b6ccc23c, 0x3c883c37c6107db3,
+  0x3fd87de2a6aea963, 0xbc672cedd3d5a610, 0x3fed906bcf328d46, 0x3c7457e610231ac2,
+  0x3fd9ef7943a8ed8a, 0x3c66da81290bdbab, 0x3fed4134d14dc93a, 0xbc84ef5295d25af2,
+  0x3fdb5d1009e15cc0, 0x3c65b362cb974183, 0x3feced7af43cc773, 0xbc5e7b6bb5ab58ae,
+  0x3fdcc66e9931c45e, 0x3c56850e59c37f8f, 0x3fec954b213411f5, 0xbc52fb761e946603,
+  0x3fde2b5d3806f63b, 0x3c5e0d891d3c6841, 0x3fec38b2f180bdb1, 0xbc76e0b1757c8d07,
+  0x3fdf8ba4dbf89aba, 0xbc32ec1fc1b776b8, 0x3febd7c0ac6f952a, 0xbc8825a732ac700a,
+  0x3fe073879922ffee, 0xbc8a5a014347406c, 0x3feb728345196e3e, 0xbc8bc69f324e6d61,
+  0x3fe11eb3541b4b23, 0xbc8ef23b69abe4f1, 0x3feb090a58150200, 0xbc8926da300ffcce,
+  0x3fe1c73b39ae68c8, 0x3c8b25dd267f6600, 0x3fea9b66290ea1a3, 0x3c39f630e8b6dac8,
+  0x3fe26d054cdd12df, 0xbc85da743ef3770c, 0x3fea29a7a0462782, 0xbc7128bb015df175,
+  0x3fe30ff7fce17035, 0xbc6efcc626f74a6f, 0x3fe9b3e047f38741, 0xbc830ee286712474,
+  0x3fe3affa292050b9, 0x3c7e3e25e3954964, 0x3fe93a22499263fb, 0x3c83d419a920df0b,
+  0x3fe44cf325091dd6, 0x3c68076a2cfdc6b3, 0x3fe8bc806b151741, 0xbc82c5e12ed1336d,
+  0x3fe4e6cabbe3e5e9, 0x3c63c293edceb327, 0x3fe83b0e0bff976e, 0xbc76f420f8ea3475,
+  0x3fe57d69348ceca0, 0xbc875720992bfbb2, 0x3fe7b5df226aafaf, 0xbc70f537acdf0ad7,
+  0x3fe610b7551d2cdf, 0xbc7251b352ff2a37, 0x3fe72d0837efff96, 0x3c80d4ef0f1d915c,
+  0x3fe6a09e667f3bcd, 0xbc8bdd3413b26456, 0x3fe6a09e667f3bcd, 0xbc8bdd3413b26456
+];
+
+// sin and cos of r + r_low for |r| <= pi / 4 as pairs, within 2^-65
+fn sine_cosine(
+  r: float64,
+  r_low: float64,
+  sine_low_out: float64*,
+  cosine_out: float64*,
+  cosine_low_out: float64*
+) -> float64 {
+  var sign: float64 = 1.0;
+  var a: float64 = r;
+  var a_low: float64 = r_low;
+  if (r < 0.0) {
+    sign = -1.0;
+    a = -r;
+    a_low = -r_low;
+  }
+  var j: int64 = (int64)(a * 40.74366543152521 + 0.5);
+  if (j > 32) { j = 32; }
+  var multiple: float64 = (float64)j;
+  // pi / 128 in parts of 46, 46 and 53 bits, so j times the first two is exact
+  var first: float64 = a - multiple * 0.024543692606170175;
+  var y_error: float64 = 0.0;
+  var y: float64 = double_double.two_sum(first, -(multiple * 8.42234821587208e-17), &y_error);
+  var y_low: float64 = y_error + (a_low + multiple * 1.958904719833203e-31);
+  var y_sum: float64 = y + y_low;
+  y_low = y_low - (y_sum - y);
+  y = y_sum;
+  var square: float64 = y * y;
+  var sine_tail: float64 = y * square * (-0.16666666666666666 + square *
+                                         (0.008333333333333333 + square * -0.0001984126984126984));
+  var cosine_tail: float64 = square * (-0.5 + square * (0.041666666666666664 + square *
+                                       (-0.001388888888888889 + square * 2.48015873015873e-05)));
+  var sine_high: float64 = __mtl_f64_from_bits((int64)TRIG_TABLE[j * 4]);
+  var sine_part_low: float64 = __mtl_f64_from_bits((int64)TRIG_TABLE[j * 4 + 1]);
+  var cosine_high: float64 = __mtl_f64_from_bits((int64)TRIG_TABLE[j * 4 + 2]);
+  var cosine_part_low: float64 = __mtl_f64_from_bits((int64)TRIG_TABLE[j * 4 + 3]);
+  var product_error: float64 = 0.0;
+  var product: float64 = double_double.exact_product(cosine_high, y, &product_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(sine_high, product, &sum_error);
+  var low: float64 = sum_error + product_error + sine_part_low +
+                     (cosine_high * y_low + cosine_part_low * y) +
+                     (cosine_high * sine_tail + sine_high * cosine_tail);
+  var sine: float64 = sum + low;
+  *sine_low_out = sign * (low - (sine - sum));
+  product = double_double.exact_product(sine_high, y, &product_error);
+  sum = double_double.two_sum(cosine_high, -product, &sum_error);
+  low = sum_error - product_error + cosine_part_low -
+        (sine_high * y_low + sine_part_low * y) +
+        (cosine_high * cosine_tail - sine_high * sine_tail);
+  var cosine: float64 = sum + low;
+  *cosine_out = cosine;
+  *cosine_low_out = low - (cosine - sum);
+  return sign * sine;
+}
+
+// x - k pi/128 = y + low for |x| < 1647099, k in k_out; found_out false when |y| < 2^-30
+@inline fn reduce_eighth(
+  x: float64,
+  low_out: float64*,
+  k_out: int64*,
+  found_out: bool*
+) -> float64 {
+  var bits: int64 = __mtl_f64_bits(x);
+  var half: float64 = __mtl_f64_from_bits((bits & (int64)0x8000000000000000) | 0x3FE0000000000000);
+  var k: int64 = (int64)(x * 40.74366543152521 + half);
+  var steps: float64 = (float64)k;
+  // pi / 128 in parts of 27, 27, 27 and 53 bits, so k times the first three is exact
+  var first: float64 = x - steps * 0.024543692590668797;
+  var second_error: float64 = 0.0;
+  var second: float64 = double_double.two_sum(
+    first,
+    -(steps * 1.550146209311487e-11),
+    &second_error
+  );
+  var third_error: float64 = 0.0;
+  var third: float64 = double_double.two_sum(
+    second,
+    -(steps * 8.939357358849336e-20),
+    &third_error
+  );
+  var tail: float64 = (second_error + third_error) - steps * 2.5697276463006653e-28;
+  var y: float64 = third + tail;
+  *low_out = tail - (y - third);
+  *found_out = double_double.magnitude(y) >= 9.313225746154785e-10;
+  *k_out = k;
+  return y;
+}
+
+// sin(j pi/128 + quadrant pi/2 + y + y_low) as a pair for j in 0..63, |y| <= pi/256
+@inline fn turned_sine(
+  y: float64,
+  y_low: float64,
+  sine_tail: float64,
+  cosine_tail: float64,
+  j: int64,
+  quadrant: int64,
+  low_out: float64*
+) -> float64 {
+  var swap: int64 = ((32 - j) >> 63) & 1;
+  var index: int64 = j + swap * (64 - 2 * j);
+  var cosine: int64 = quadrant & 1;
+  var flip: int64 = swap ^ cosine;
+  var a_sign: float64 = (float64)(1 - 2 * ((quadrant >> 1) & 1));
+  var b_sign: float64 = (float64)(1 - 2 * (((quadrant >> 1) ^ cosine) & 1));
+  var a_at: int64 = index * 4 + 2 * flip;
+  var b_at: int64 = index * 4 + 2 - 2 * flip;
+  var a_high: float64 = a_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[a_at]);
+  var a_part_low: float64 = a_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[a_at + 1]);
+  var b_high: float64 = b_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[b_at]);
+  var b_part_low: float64 = b_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[b_at + 1]);
+  var product_error: float64 = 0.0;
+  var product: float64 = double_double.exact_product(b_high, y, &product_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(a_high, product, &sum_error);
+  var low: float64 = ((sum_error + product_error) + (a_part_low + b_part_low * y)) +
+                     ((b_high * y_low + b_high * sine_tail) + a_high * cosine_tail);
+  var result: float64 = sum + low;
+  *low_out = low - (result - sum);
+  return result;
+}
+
+// sin y - y for |y| <= pi/256 by taylor terms to y^7
+@inline fn sine_tail(y: float64) -> float64 {
+  var square: float64 = y * y;
+  return y * square * ((-0.16666666666666666 + square * 0.008333333333333333) +
+                       square * square * -0.0001984126984126984);
+}
+
+// cos y - 1 for |y| <= pi/256 by taylor terms to y^8
+@inline fn cosine_tail(y: float64) -> float64 {
+  var square: float64 = y * y;
+  return square * ((-0.5 + square * 0.041666666666666664) + square * square *
+                   (-0.001388888888888889 + square * 2.48015873015873e-05));
+}
+
+// sin(x + quarter_turns pi/2) for |x| < 1647099, within 2^-61.4: gappa/sine_quick*.g
+export fn sine_quick(
+  x: float64,
+  quarter_turns: int32,
+  low_out: float64*,
+  found_out: bool*
+) -> float64 {
+  var y_low: float64 = 0.0;
+  var k: int64 = 0;
+  var y: float64 = reduce_eighth(x, &y_low, &k, found_out);
+  var quadrant: int64 = ((k >> 6) + (int64)quarter_turns) & 3;
+  return turned_sine(y, y_low, sine_tail(y), cosine_tail(y), k & 63, quadrant, low_out);
+}
+
+// sin(x + quarter_turns pi/2) for |x| < 1647099 within 2^-49, for float32 results
+export fn sine_coarse(x: float64, quarter_turns: int32, found_out: bool*) -> float64 {
+  var k: int64 = 0;
+  var y: float64 = reduce_coarse(x, &k);
+  var result: float64 = turned_sine_coarse(y, k & 63, ((k >> 6) + (int64)quarter_turns) & 3);
+  *found_out = k == 0 || double_double.magnitude(result) >= 1.52587890625e-05;
+  return result;
+}
+
+// tan x for |x| < 1647099 within 2^-48
+export fn tangent_coarse(x: float64, found_out: bool*) -> float64 {
+  var k: int64 = 0;
+  var y: float64 = reduce_coarse(x, &k);
+  var quadrant: int64 = (k >> 6) & 3;
+  var sine: float64 = turned_sine_coarse(y, k & 63, quadrant);
+  var cosine: float64 = turned_sine_coarse(y, k & 63, (quadrant + 1) & 3);
+  *found_out = (k == 0 || double_double.magnitude(sine) >= 1.52587890625e-05) &&
+               double_double.magnitude(cosine) >= 1.52587890625e-05;
+  return sine / cosine;
+}
+
+// x - k pi/128 with k in k_out for |x| < 1647099, within 2^-62, exact when k is 0
+@inline fn reduce_coarse(x: float64, k_out: int64*) -> float64 {
+  var bits: int64 = __mtl_f64_bits(x);
+  var half: float64 = __mtl_f64_from_bits((bits & (int64)0x8000000000000000) | 0x3FE0000000000000);
+  var k: int64 = (int64)(x * 40.74366543152521 + half);
+  var steps: float64 = (float64)k;
+  *k_out = k;
+  return ((x - steps * 0.024543692590668797) - steps * 1.550146209311487e-11) -
+         steps * 8.939357358849336e-20;
+}
+
+// sin(j pi/128 + quadrant pi/2 + y) for j in 0..63, |y| <= pi/256, from high parts only
+@inline fn turned_sine_coarse(y: float64, j: int64, quadrant: int64) -> float64 {
+  var swap: int64 = ((32 - j) >> 63) & 1;
+  var index: int64 = j + swap * (64 - 2 * j);
+  var cosine: int64 = quadrant & 1;
+  var flip: int64 = swap ^ cosine;
+  var a_sign: float64 = (float64)(1 - 2 * ((quadrant >> 1) & 1));
+  var b_sign: float64 = (float64)(1 - 2 * (((quadrant >> 1) ^ cosine) & 1));
+  var a: float64 = a_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[index * 4 + 2 * flip]);
+  var b: float64 = b_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[index * 4 + 2 - 2 * flip]);
+  var square: float64 = y * y;
+  var sine_tail: float64 = y * square * (-0.16666666666666666 + square *
+                                         (0.008333333333333333 - square * 1.984126984126984e-04));
+  var cosine_tail: float64 = square * (-0.5 + square * (0.041666666666666664 - square *
+                                                        0.001388888888888889));
+  return a + (b * y + (b * sine_tail + a * cosine_tail));
+}
+
+// tan x as a pair for |x| < 1647099, within 2^-60.4
+export fn tangent_quick(x: float64, low_out: float64*, found_out: bool*) -> float64 {
+  var y_low: float64 = 0.0;
+  var k: int64 = 0;
+  var y: float64 = reduce_eighth(x, &y_low, &k, found_out);
+  var odd: int64 = (k >> 6) & 1;
+  var sine_part: float64 = sine_tail(y);
+  var cosine_part: float64 = cosine_tail(y);
+  var numerator_low: float64 = 0.0;
+  var numerator: float64 = turned_sine(
+    y,
+    y_low,
+    sine_part,
+    cosine_part,
+    k & 63,
+    3 * odd,
+    &numerator_low
+  );
+  var denominator_low: float64 = 0.0;
+  var denominator: float64 = turned_sine(
+    y,
+    y_low,
+    sine_part,
+    cosine_part,
+    k & 63,
+    1 - odd,
+    &denominator_low
+  );
+  return double_double.quotient(numerator, numerator_low, denominator, denominator_low, low_out);
+}
+
+// pi g as a pair for |g| <= 1/256, within 2^-106
+@inline fn times_pi(g: float64, low_out: float64*) -> float64 {
+  var error: float64 = 0.0;
+  var product: float64 = double_double.exact_product(g, 3.141592653589793, &error);
+  *low_out = error + g * 1.2246467991473532e-16;
+  return product;
+}
+
+// sin(pi a + quadrant pi/2) as a pair for 0 <= a <= 1/4 past 2^-970, within 2^-61.4
+export fn sine_pi_quick(a: float64, quadrant: int64, low_out: float64*) -> float64 {
+  var j: int64 = (int64)(a * 128.0 + 0.5);
+  var y_low: float64 = 0.0;
+  var y: float64 = times_pi(a - (float64)j * 0.0078125, &y_low);
+  return turned_sine(y, y_low, sine_tail(y), cosine_tail(y), j, quadrant, low_out);
+}
+
+// tan(pi a), or -1 / tan(pi a) when odd, for 0 < a < 1/4 past 2^-970, within 2^-60.4
+export fn tangent_pi_quick(a: float64, odd: int64, low_out: float64*) -> float64 {
+  var j: int64 = (int64)(a * 128.0 + 0.5);
+  var y_low: float64 = 0.0;
+  var y: float64 = times_pi(a - (float64)j * 0.0078125, &y_low);
+  var sine_part: float64 = sine_tail(y);
+  var cosine_part: float64 = cosine_tail(y);
+  var numerator_low: float64 = 0.0;
+  var numerator: float64 = turned_sine(
+    y,
+    y_low,
+    sine_part,
+    cosine_part,
+    j,
+    3 * odd,
+    &numerator_low
+  );
+  var denominator_low: float64 = 0.0;
+  var denominator: float64 = turned_sine(
+    y,
+    y_low,
+    sine_part,
+    cosine_part,
+    j,
+    1 - odd,
+    &denominator_low
+  );
+  return double_double.quotient(numerator, numerator_low, denominator, denominator_low, low_out);
+}
+
+// 2/pi in 32-bit words from the binary point
+const TWO_OVER_PI: uint64[48] = [
+  0xA2F9836E, 0x4E441529, 0xFC2757D1, 0xF534DDC0, 0xDB629599, 0x3C439041, 0xFE5163AB,
+  0xDEBBC561, 0xB7246E3A, 0x424DD2E0, 0x06492EEA, 0x09D1921C, 0xFE1DEB1C, 0xB129A73E,
+  0xE88235F5, 0x2EBB4484, 0xE99C7026, 0xB45F7E41, 0x3991D639, 0x835339F4, 0x9C845F8B,
+  0xBDF9283B, 0x1FF897FF, 0xDE05980F, 0xEF2F118B, 0x5A0A6D1F, 0x6D367ECF, 0x27CB09B7,
+  0x4F463F66, 0x9E5FEA2D, 0x7527BAC7, 0xEBE5F17B, 0x3D0739F7, 0x8A5292EA, 0x6BFB5FB1,
+  0x1F8D5D08, 0x56033046, 0xFC7B6BAB, 0xF0CFBC20, 0x9AF4361D, 0xA9E39161, 0x5EE61B08,
+  0x6599855F, 0x14A06840, 0x8DFFD880, 0x4D732731, 0x06061556, 0xCA73A8C9
+];
+
+// 64 bits of the product starting at bit position, from 32-bit limbs
+fn bits_at(limbs: uint64*, position: int32) -> uint64 {
+  var word: int32 = position / 32;
+  var shift: int32 = position % 32;
+  var pair: uint64 = limbs[word] | (limbs[word + 1] << 32);
+  if (shift == 0) { return pair; }
+  return (pair >> (uint64)shift) | (limbs[word + 2] << (uint64)(64 - shift));
+}
+
+// x - k pi/128 = y + low for x >= 1/128, k mod 256 in k_out, y within 2^-103 of itself
+fn reduce_accurate(x: float64, low_out: float64*, k_out: int64*) -> float64 {
+  var limbs: uint64[14];
+  for i in 0..14 { limbs[i] = 0; }
+  var bits: int64 = __mtl_f64_bits(x);
+  var mantissa: uint64 = (uint64)((bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000);
+  var exponent: int32 = (int32)((bits >> 52) & 0x7FF) - 1075;
+  var first_word: int32 = 0;
+  if (exponent >= 2) { first_word = (exponent - 2) / 32; }
+  for j in 0..9 {
+    var digit: uint64 = TWO_OVER_PI[(int64)first_word + (int64)j];
+    var limb: int32 = 8 - (int32)j;
+    var product_low: uint64 = (mantissa & 0xFFFFFFFF) * digit;
+    var product_high: uint64 = (mantissa >> 32) * digit;
+    limbs[limb] = limbs[limb] + (product_low & 0xFFFFFFFF);
+    limbs[limb + 1] = limbs[limb + 1] + (product_low >> 32) + (product_high & 0xFFFFFFFF);
+    limbs[limb + 2] = limbs[limb + 2] + (product_high >> 32);
+  }
+  for i in 0..13 {
+    limbs[i + 1] = limbs[i + 1] + (limbs[i] >> 32);
+    limbs[i] = limbs[i] & 0xFFFFFFFF;
+  }
+  var point: int32 = 32 * (first_word + 9) - exponent - 6;
+  var k: uint64 = bits_at(&limbs[0], point);
+  var high: uint64 = bits_at(&limbs[0], point - 64);
+  var middle: uint64 = bits_at(&limbs[0], point - 128);
+  var low: uint64 = bits_at(&limbs[0], point - 192);
+  var sign: float64 = 1.0;
+  if ((high >> 63) != 0) {
+    k = k + 1;
+    sign = -1.0;
+    low = ~low + 1;
+    middle = ~middle;
+    high = ~high;
+    if (low == 0) {
+      middle = middle + 1;
+      if (middle == 0) { high = high + 1; }
+    }
+  }
+  var top: float64 = (float64)(high >> 11) * 1.1102230246251565e-16;
+  var next: float64 = (float64)(((high & 0x7FF) << 42) | (middle >> 22)) * 1.232595164407831e-32;
+  var last: float64 = (float64)(((middle & 0x3FFFFF) << 31) | (low >> 33)) *
+                      1.3684555315672042e-48;
+  var f_error: float64 = 0.0;
+  var f: float64 = double_double.two_sum(top, next, &f_error);
+  var f_low: float64 = f_error + last;
+  var whole: float64 = f + f_low;
+  f_low = f_low - (whole - f);
+  var y_low: float64 = 0.0;
+  var y: float64 = double_double.multiply(
+    whole,
+    f_low,
+    0.02454369260617026,
+    9.567553118338697e-19,
+    &y_low
+  );
+  *k_out = (int64)(k & 255);
+  *low_out = sign * y_low;
+  return sign * y;
+}
+
+// -1/7!, 1/5! and -1/3!, then -1/6!, 1/4! and -1/2, as pairs
+const SINE_SERIES: float64[6] = [
+  -0.0001984126984126984, -1.7209558293420705e-22, 0.008333333333333333, 1.1564823173178714e-19,
+  -0.16666666666666666, -9.25185853854297e-18
+];
+const COSINE_SERIES: float64[6] = [
+  -0.001388888888888889, 5.300543954373577e-20, 0.041666666666666664, 2.3129646346357427e-18,
+  -0.5, 0.0
+];
+
+// sin y and cos y - 1 as pairs for |y| <= pi/256, within 2^-104 and 2^-109
+fn sine_cosine_accurate(
+  y: float64,
+  y_low: float64,
+  sine_low_out: float64*,
+  cosine_tail_out: float64*,
+  cosine_tail_low_out: float64*
+) -> float64 {
+  var z_low: float64 = 0.0;
+  var z: float64 = double_double.multiply(y, y_low, y, y_low, &z_low);
+  var s: float64 = 2.7557319223985893e-06 + z * (-2.505210838544172e-08 +
+                                                 z * 1.6059043836821613e-10);
+  var s_low: float64 = 0.0;
+  s = double_double.horner_pair(&SINE_SERIES[0], z, z_low, s, 0.0, &s_low);
+  s = double_double.horner_pair(&SINE_SERIES[2], z, z_low, s, s_low, &s_low);
+  s = double_double.horner_pair(&SINE_SERIES[4], z, z_low, s, s_low, &s_low);
+  var c: float64 = 2.48015873015873e-05 + z * (-2.755731922398589e-07 + z * 2.08767569878681e-09);
+  var c_low: float64 = 0.0;
+  c = double_double.horner_pair(&COSINE_SERIES[0], z, z_low, c, 0.0, &c_low);
+  c = double_double.horner_pair(&COSINE_SERIES[2], z, z_low, c, c_low, &c_low);
+  c = double_double.horner_pair(&COSINE_SERIES[4], z, z_low, c, c_low, &c_low);
+  var cube_low: float64 = 0.0;
+  var cube: float64 = double_double.multiply(z, z_low, y, y_low, &cube_low);
+  var sine_tail_low: float64 = 0.0;
+  var sine_tail: float64 = double_double.multiply(cube, cube_low, s, s_low, &sine_tail_low);
+  *cosine_tail_out = double_double.multiply(z, z_low, c, c_low, cosine_tail_low_out);
+  return double_double.add_pairs(y, y_low, sine_tail, sine_tail_low, sine_low_out);
+}
+
+// sin(j pi/128 + quadrant pi/2 + y) as a pair within 2^-100 for j in 0..63, |y| <= pi/256
+fn turned_sine_accurate(
+  sine: float64,
+  sine_low: float64,
+  cosine_tail: float64,
+  cosine_tail_low: float64,
+  j: int64,
+  quadrant: int64,
+  low_out: float64*
+) -> float64 {
+  var swap: int64 = ((32 - j) >> 63) & 1;
+  var index: int64 = j + swap * (64 - 2 * j);
+  var cosine: int64 = quadrant & 1;
+  var flip: int64 = swap ^ cosine;
+  var a_sign: float64 = (float64)(1 - 2 * ((quadrant >> 1) & 1));
+  var b_sign: float64 = (float64)(1 - 2 * (((quadrant >> 1) ^ cosine) & 1));
+  var a_at: int64 = index * 4 + 2 * flip;
+  var b_at: int64 = index * 4 + 2 - 2 * flip;
+  var a: float64 = a_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[a_at]);
+  var a_low: float64 = a_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[a_at + 1]);
+  var b: float64 = b_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[b_at]);
+  var b_low: float64 = b_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[b_at + 1]);
+  var first_low: float64 = 0.0;
+  var first: float64 = double_double.multiply(a, a_low, cosine_tail, cosine_tail_low, &first_low);
+  var second_low: float64 = 0.0;
+  var second: float64 = double_double.multiply(b, b_low, sine, sine_low, &second_low);
+  var turn_low: float64 = 0.0;
+  var turn: float64 = double_double.add_pairs(first, first_low, second, second_low, &turn_low);
+  return double_double.add_pairs(a, a_low, turn, turn_low, low_out);
+}
+
+// x - k pi/128 = y + y_low for finite x with k mod 256 in k_out, by reduce_accurate from 1/128 up
+fn reduce_signed(x: float64, y_low_out: float64*, k_out: int64*) -> float64 {
+  var size: float64 = double_double.magnitude(x);
+  var k: int64 = 0;
+  var y: float64 = size;
+  var y_low: float64 = 0.0;
+  if (size >= 0.0078125) { y = reduce_accurate(size, &y_low, &k); }
+  if (x < 0.0) {
+    y = -y;
+    y_low = -y_low;
+    k = (256 - k) & 255;
+  }
+  *y_low_out = y_low;
+  *k_out = k;
+  return y;
+}
+
+// x - k pi/128 = y + y_low for finite x, k mod 256 in k_out, within 2^-101 of y
+fn reduce_fine(x: float64, y_low_out: float64*, k_out: int64*) -> float64 {
+  if (double_double.magnitude(x) < 1647099.0) {
+    var found: bool = false;
+    var k: int64 = 0;
+    var y_low: float64 = 0.0;
+    var y: float64 = reduce_eighth(x, &y_low, &k, &found);
+    if ((k & 63) != 0 || double_double.magnitude(y) >= 7.62939453125e-06) {
+      *y_low_out = y_low;
+      *k_out = k & 255;
+      return y;
+    }
+  }
+  return reduce_signed(x, y_low_out, k_out);
+}
+
+// sin(x + quarter_turns pi/2) as a pair within 2^-100 of it for finite x
+@noinline export fn sine_accurate(x: float64, quarter_turns: int32, low_out: float64*) -> float64 {
+  var k: int64 = 0;
+  var y_low: float64 = 0.0;
+  var y: float64 = reduce_fine(x, &y_low, &k);
+  var sine_low: float64 = 0.0;
+  var cosine_tail: float64 = 0.0;
+  var cosine_tail_low: float64 = 0.0;
+  var sine: float64 = sine_cosine_accurate(y, y_low, &sine_low, &cosine_tail, &cosine_tail_low);
+  var quadrant: int64 = ((k >> 6) + (int64)quarter_turns) & 3;
+  return turned_sine_accurate(
+    sine,
+    sine_low,
+    cosine_tail,
+    cosine_tail_low,
+    k & 63,
+    quadrant,
+    low_out
+  );
+}
+
+// tan x as a pair within 2^-99 for finite x
+@noinline export fn tangent_accurate(x: float64, low_out: float64*) -> float64 {
+  var k: int64 = 0;
+  var y_low: float64 = 0.0;
+  var y: float64 = reduce_fine(x, &y_low, &k);
+  var sine_low: float64 = 0.0;
+  var cosine_tail: float64 = 0.0;
+  var cosine_tail_low: float64 = 0.0;
+  var sine: float64 = sine_cosine_accurate(y, y_low, &sine_low, &cosine_tail, &cosine_tail_low);
+  var odd: int64 = (k >> 6) & 1;
+  var numerator_low: float64 = 0.0;
+  var numerator: float64 = turned_sine_accurate(
+    sine,
+    sine_low,
+    cosine_tail,
+    cosine_tail_low,
+    k & 63,
+    3 * odd,
+    &numerator_low
+  );
+  var denominator_low: float64 = 0.0;
+  var denominator: float64 = turned_sine_accurate(
+    sine,
+    sine_low,
+    cosine_tail,
+    cosine_tail_low,
+    k & 63,
+    1 - odd,
+    &denominator_low
+  );
+  return double_double.divide(numerator, numerator_low, denominator, denominator_low, low_out);
+}
+
+// sin(pi a + quadrant pi/2) as a pair within 2^-100 of it for 0 <= a <= 1/4 past 2^-970
+@noinline export fn sine_pi_accurate(a: float64, quadrant: int64, low_out: float64*) -> float64 {
+  var j: int64 = (int64)(a * 128.0 + 0.5);
+  var y_low: float64 = 0.0;
+  var y: float64 = times_pi(a - (float64)j * 0.0078125, &y_low);
+  var sine_low: float64 = 0.0;
+  var cosine_tail: float64 = 0.0;
+  var cosine_tail_low: float64 = 0.0;
+  var sine: float64 = sine_cosine_accurate(y, y_low, &sine_low, &cosine_tail, &cosine_tail_low);
+  return turned_sine_accurate(sine, sine_low, cosine_tail, cosine_tail_low, j, quadrant, low_out);
+}
+
+// tan(pi a), or -1 / tan(pi a) when odd, as a pair within 2^-99 for 0 < a < 1/4 past 2^-970
+@noinline export fn tangent_pi_accurate(a: float64, odd: int64, low_out: float64*) -> float64 {
+  var j: int64 = (int64)(a * 128.0 + 0.5);
+  var y_low: float64 = 0.0;
+  var y: float64 = times_pi(a - (float64)j * 0.0078125, &y_low);
+  var sine_low: float64 = 0.0;
+  var cosine_tail: float64 = 0.0;
+  var cosine_tail_low: float64 = 0.0;
+  var sine: float64 = sine_cosine_accurate(y, y_low, &sine_low, &cosine_tail, &cosine_tail_low);
+  var numerator_low: float64 = 0.0;
+  var numerator: float64 = turned_sine_accurate(
+    sine,
+    sine_low,
+    cosine_tail,
+    cosine_tail_low,
+    j,
+    3 * odd,
+    &numerator_low
+  );
+  var denominator_low: float64 = 0.0;
+  var denominator: float64 = turned_sine_accurate(
+    sine,
+    sine_low,
+    cosine_tail,
+    cosine_tail_low,
+    j,
+    1 - odd,
+    &denominator_low
+  );
+  return double_double.divide(numerator, numerator_low, denominator, denominator_low, low_out);
+}
+
+// pi/2 in 64-bit limbs: a fixed value holds its whole part in limb 0, 320 bits in limbs 1 to 5
+export const HALF_PI_FIXED: uint64[6] = [
+  0x0000000000000001, 0x921FB54442D18469, 0x898CC51701B839A2, 0x52049C1114CF98E8,
+  0x04177D4C76273644, 0xA29410F31C6809BB
+];
+
+// |x| 2/pi = q + t, |t| <= 1/2, for |x| >= 3/4: |t| pi/2 within 2^-316, q mod 4, sign of t
+fn reduce_fixed(magnitude: float64, y_out: uint64*, quadrant_out: int64*) -> int64 {
+  *quadrant_out = 0;
+  if (magnitude < 0.75) {
+    double_double.fixed_from_double(y_out, magnitude);
+    return 1;
+  }
+  var limbs: uint64[20];
+  for i in 0..20 { limbs[i] = 0; }
+  var bits: int64 = __mtl_f64_bits(magnitude);
+  var mantissa: uint64 = (uint64)((bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000);
+  var exponent: int32 = (int32)((bits >> 52) & 0x7FF) - 1075;
+  var first_word: int32 = 0;
+  if (exponent >= 2) { first_word = (exponent - 2) / 32; }
+  for j in 0..14 {
+    var digit: uint64 = TWO_OVER_PI[(int64)first_word + (int64)j];
+    var limb: int32 = 13 - (int32)j;
+    var product_low: uint64 = (mantissa & 0xFFFFFFFF) * digit;
+    var product_high: uint64 = (mantissa >> 32) * digit;
+    limbs[limb] = limbs[limb] + (product_low & 0xFFFFFFFF);
+    limbs[limb + 1] = limbs[limb + 1] + (product_low >> 32) + (product_high & 0xFFFFFFFF);
+    limbs[limb + 2] = limbs[limb + 2] + (product_high >> 32);
+  }
+  for i in 0..19 {
+    limbs[i + 1] = limbs[i + 1] + (limbs[i] >> 32);
+    limbs[i] = limbs[i] & 0xFFFFFFFF;
+  }
+  var point: int32 = 32 * (first_word + 14) - exponent;
+  var quadrant: uint64 = bits_at(&limbs[0], point) & 3;
+  var fraction: uint64[6];
+  for i in 0..6 { fraction[i] = bits_at(&limbs[0], point - 64 * ((int32)i + 1)); }
+  var sign: int64 = 1;
+  if ((fraction[0] >> 63) != 0) {
+    quadrant = quadrant + 1;
+    sign = -1;
+    var carry: uint64 = 1;
+    var i: int64 = 5;
+    while (i >= 0) {
+      var flipped: uint64 = ~fraction[i];
+      fraction[i] = flipped + carry;
+      carry = if (fraction[i] < carry) (uint64)1 else (uint64)0;
+      i = i - 1;
+    }
+  }
+  var t: uint64[6];
+  t[0] = 0;
+  for i in 1..6 { t[i] = fraction[i - 1]; }
+  double_double.fixed_multiply(y_out, &t[0], &HALF_PI_FIXED[0]);
+  *quadrant_out = (int64)(quadrant & 3);
+  return sign;
+}
+
+// sin y and cos y for 0 <= y <= pi/4 by their taylor series, each within 2^-308
+fn sine_cosine_fixed(y: uint64*, sine: uint64*, cosine: uint64*) {
+  var term: uint64[6];
+  double_double.fixed_copy(&term[0], y);
+  double_double.fixed_copy(sine, y);
+  double_double.fixed_set(cosine, 1);
+  var n: uint64 = 2;
+  while (n < 200 && !double_double.fixed_is_zero(&term[0])) {
+    double_double.fixed_multiply(&term[0], &term[0], y);
+    double_double.fixed_divide_small(&term[0], n);
+    var subtract: bool = ((n >> 1) & 1) == 1;
+    if ((n & 1) == 0) {
+      if (subtract) { double_double.fixed_subtract(cosine, cosine, &term[0]); }
+      else { double_double.fixed_add(cosine, cosine, &term[0]); }
+    } else {
+      if (subtract) { double_double.fixed_subtract(sine, sine, &term[0]); }
+      else { double_double.fixed_add(sine, sine, &term[0]); }
+    }
+    n = n + 1;
+  }
+}
+
+// sin(x + quarter_turns pi/2) rounded once in the current mode, from values within 2^-240 of it
+@noinline export fn sine_fixed(x: float64, quarter_turns: int32) -> float64 {
+  var y: uint64[6];
+  var quadrant: int64 = 0;
+  var sign: int64 = reduce_fixed(fabs(x), &y[0], &quadrant);
+  var sine: uint64[6];
+  var cosine: uint64[6];
+  sine_cosine_fixed(&y[0], &sine[0], &cosine[0]);
+  var turn: int64 = (quadrant + (int64)quarter_turns) & 3;
+  var negative: bool = turn >= 2;
+  if ((turn & 1) == 0 && sign < 0) { negative = !negative; }
+  if (x < 0.0 && (quarter_turns & 1) == 0) { negative = !negative; }
+  if ((turn & 1) == 1) { return double_double.fixed_round(&cosine[0], 0, negative); }
+  return double_double.fixed_round(&sine[0], 0, negative);
+}
+
+// sin and cos of pi a for 0 < a <= 1/4 in fixed point, within 2^-300
+fn sine_cosine_pi_fixed(a: float64, sine: uint64*, cosine: uint64*) {
+  var size: uint64[6];
+  double_double.fixed_from_double(&size[0], a);
+  var angle: uint64[6];
+  double_double.fixed_multiply(&angle[0], &size[0], &HALF_PI_FIXED[0]);
+  double_double.fixed_shift_left(&angle[0], 1);
+  sine_cosine_fixed(&angle[0], sine, cosine);
+}
+
+// sin(pi a + quadrant pi/2) for 2^-60 <= a <= 1/4, rounded once
+@noinline export fn sine_pi_fixed(a: float64, quadrant: int64, negative: bool) -> float64 {
+  var sine: uint64[6];
+  var cosine: uint64[6];
+  sine_cosine_pi_fixed(a, &sine[0], &cosine[0]);
+  var flipped: bool = if (quadrant >= 2) !negative else negative;
+  if ((quadrant & 1) == 1) { return double_double.fixed_round(&cosine[0], 0, flipped); }
+  return double_double.fixed_round(&sine[0], 0, flipped);
+}
+
+// tan(pi a), or -1 / tan(pi a) when odd, for 2^-60 <= a < 1/4, rounded once
+@noinline export fn tangent_pi_fixed(a: float64, odd: bool, negative: bool) -> float64 {
+  var sine: uint64[6];
+  var cosine: uint64[6];
+  sine_cosine_pi_fixed(a, &sine[0], &cosine[0]);
+  if (odd) { return double_double.fixed_ratio_round(&cosine[0], &sine[0], !negative); }
+  return double_double.fixed_ratio_round(&sine[0], &cosine[0], negative);
+}
+
+// sin(pi y), or tan(pi y), for y = size 2^shift under 2^-60, rounded once, within 2^-238
+@noinline export fn sine_pi_tiny_fixed(
+  size: float64,
+  shift: int32,
+  negative: bool,
+  tangent: bool
+) -> float64 {
+  var scaled: uint64[6];
+  double_double.fixed_from_double(&scaled[0], size);
+  var value: uint64[6];
+  double_double.fixed_multiply(&value[0], &scaled[0], &HALF_PI_FIXED[0]);
+  double_double.fixed_shift_left(&value[0], 1);
+  var cube: uint64[6];
+  double_double.fixed_multiply(&cube[0], &value[0], &value[0]);
+  double_double.fixed_multiply(&cube[0], &cube[0], &value[0]);
+  double_double.fixed_divide_small(&cube[0], if (tangent) 3 else 6);
+  double_double.fixed_shift_right(&cube[0], (int64)(-2 * shift));
+  if (tangent) { double_double.fixed_add(&value[0], &value[0], &cube[0]); }
+  else { double_double.fixed_subtract(&value[0], &value[0], &cube[0]); }
+  return double_double.fixed_round(&value[0], (int64)shift, negative);
+}
+
+// tan x rounded once in the current mode: sin over cos, or -cos over sin in an odd quadrant
+@noinline export fn tangent_fixed(x: float64) -> float64 {
+  var y: uint64[6];
+  var quadrant: int64 = 0;
+  var sign: int64 = reduce_fixed(fabs(x), &y[0], &quadrant);
+  var sine: uint64[6];
+  var cosine: uint64[6];
+  sine_cosine_fixed(&y[0], &sine[0], &cosine[0]);
+  var odd: bool = (quadrant & 1) == 1;
+  var numerator: uint64* = &sine[0];
+  var denominator: uint64* = &cosine[0];
+  if (odd) {
+    numerator = &cosine[0];
+    denominator = &sine[0];
+  }
+  var negative: bool = sign < 0;
+  if (odd) { negative = !negative; }
+  if (x < 0.0) { negative = !negative; }
+  return double_double.fixed_ratio_round(numerator, denominator, negative);
+}
+
+export fn fixed_sine_cosine_right(angle: uint64*, sine: uint64*, cosine: uint64*) {
+  var quarter: uint64[6];
+  double_double.fixed_copy(&quarter[0], &HALF_PI_FIXED[0]);
+  double_double.fixed_shift_right(&quarter[0], 1);
+  if (!double_double.fixed_less(&quarter[0], angle)) {
+    sine_cosine_fixed(angle, sine, cosine);
+    return;
+  }
+  var complement: uint64[6];
+  double_double.fixed_subtract(&complement[0], &HALF_PI_FIXED[0], angle);
+  sine_cosine_fixed(&complement[0], cosine, sine);
+}
