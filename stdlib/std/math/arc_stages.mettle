@@ -115,6 +115,21 @@ const ATAN_TABLE: uint64[258] = [
   return turned;
 }
 
+// turned_from with angle and angle_low times scale, |scale| 1 or 2 so each product is exact
+@inline fn turned_by(
+  base: float64,
+  base_low: float64,
+  scale: float64,
+  angle: float64,
+  angle_low: float64,
+  low_out: float64*
+) -> float64 {
+  var turned: float64 = __mtl_fma(-scale, angle, base);
+  var rest: float64 = __mtl_fma(-scale, angle, base - turned) + base_low;
+  *low_out = __mtl_fma(-scale, angle_low, rest);
+  return turned;
+}
+
 // atan(a) for 2^-28 <= a < 2^60 as a pair within 3.4e-20 of it
 @inline export fn atan_quick(a: float64, low_out: float64*) -> float64 {
   if (a > 1.0) {
@@ -675,13 +690,7 @@ const ROOT_CELLS: uint64[320] = [
   if (a < 0.7071067811865476) { return asin_cells(a, low_out); }
   var angle_low: float64 = 0.0;
   var angle: float64 = asin_half_root(a, &angle_low);
-  return turned_from(
-    1.5707963267948966,
-    6.123233995736766e-17,
-    2.0 * angle,
-    2.0 * angle_low,
-    low_out
-  );
+  return turned_by(1.5707963267948966, 6.123233995736766e-17, 2.0, angle, angle_low, low_out);
 }
 
 // acos(x) for 2^-60 <= |x| < 1 as a pair within the bound acos tests: tests/math/gappa/asin_cell.py
@@ -692,27 +701,15 @@ const ROOT_CELLS: uint64[320] = [
     var sign: float64 = __mtl_f64_from_bits(
       (__mtl_f64_bits(x) & (int64)0x8000000000000000) | 0x3FF0000000000000
     );
-    var angle: float64 = sign * asin_cells(a, &angle_low);
-    return turned_from(
-      1.5707963267948966,
-      6.123233995736766e-17,
-      angle,
-      sign * angle_low,
-      low_out
-    );
+    var angle: float64 = asin_cells(a, &angle_low);
+    return turned_by(1.5707963267948966, 6.123233995736766e-17, sign, angle, angle_low, low_out);
   }
   var angle: float64 = asin_half_root(a, &angle_low);
   if (x > 0.0) {
     *low_out = 2.0 * angle_low;
     return 2.0 * angle;
   }
-  return turned_from(
-    3.141592653589793,
-    1.2246467991473532e-16,
-    2.0 * angle,
-    2.0 * angle_low,
-    low_out
-  );
+  return turned_by(3.141592653589793, 1.2246467991473532e-16, 2.0, angle, angle_low, low_out);
 }
 
 // atan(y / x), or pi less it when west, as a pair for y / x in 2^-60..2^60 and y and x between

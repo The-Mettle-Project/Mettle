@@ -16,8 +16,8 @@ export fn atan(x: float64) -> float64 {
     );
     // the pair's 3.38e-20 and 4.8e-21 for rounding low with the bound: tests/math/gappa/atan_*.g
     var bound: float64 = high * 3.9e-20;
-    var rounded: float64 = sign * high + (sign * low - bound);
-    if (rounded == sign * high + (sign * low + bound)) { return rounded; }
+    var rounded: float64 = sign * high + __mtl_fma(sign, low, -bound);
+    if (rounded == sign * high + __mtl_fma(sign, low, bound)) { return rounded; }
   }
   return atan_settled(x, false);
 }
@@ -133,8 +133,8 @@ export fn atan2(y: float64, x: float64) -> float64 {
       (f64_bits(y) & (int64)0x8000000000000000) | 0x3FF0000000000000
     );
     var bound: float64 = high * 3.9e-20;
-    var rounded: float64 = sign * high + (sign * low - bound);
-    if (rounded == sign * high + (sign * low + bound)) { return rounded; }
+    var rounded: float64 = sign * high + __mtl_fma(sign, low, -bound);
+    if (rounded == sign * high + __mtl_fma(sign, low, bound)) { return rounded; }
     return atan2_settled(y_size, x_size, west, y < 0.0, false);
   }
   return atan2_edges(y, x);
@@ -221,8 +221,8 @@ export fn atan2(y: float64, x: float64) -> float64 {
   var low: float64 = 0.0;
   var high: float64 = arc_stages.atan2_turned(y_size, x_size, west, &low);
   var bound: float64 = high * 3.9e-20;
-  var rounded: float64 = sign * high + (sign * low - bound);
-  if (rounded == sign * high + (sign * low + bound)) { return rounded; }
+  var rounded: float64 = sign * high + __mtl_fma(sign, low, -bound);
+  if (rounded == sign * high + __mtl_fma(sign, low, bound)) { return rounded; }
   return atan2_settled(y_size, x_size, west, y < 0.0, false);
 }
 
@@ -310,8 +310,8 @@ export fn asin(x: float64) -> float64 {
       (f64_bits(x) & (int64)0x8000000000000000) | 0x3FF0000000000000
     );
     var bound: float64 = high * 4.8e-20;
-    var rounded: float64 = sign * high + (sign * low - bound);
-    if (rounded == sign * high + (sign * low + bound)) { return rounded; }
+    var rounded: float64 = sign * high + __mtl_fma(sign, low, -bound);
+    if (rounded == sign * high + __mtl_fma(sign, low, bound)) { return rounded; }
   }
   return asin_settled(x, false);
 }
