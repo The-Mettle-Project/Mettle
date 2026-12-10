@@ -43,30 +43,45 @@ export fn exp(x: float64) -> float64 {
 }
 
 export fn exp2(x: float64) -> float64 {
+  // 2^-54 <= |x| < 1020 has a normal result
+  var offset: uint64 = (uint64)((f64_bits(x) & 0x7FFFFFFFFFFFFFFF) - 0x3C90000000000000);
+  if (offset < 0x03FFE00000000000) {
+    var k: int64 = 0;
+    var f: float64 = x;
+    // past 2^-8, x - k / 128 is exact for k rounded in any mode
+    if (offset >= 0x02E0000000000000) {
+      var shifted: float64 = x + 52776558133248.0;
+      k = f64_bits(shifted);
+      f = x - (shifted - 52776558133248.0);
+    }
+    var head: float64 = f * 0.6931471805599453;
+    var tail: float64 = __mtl_fma(
+      f,
+      -2.3190468138462996e-17,
+      -__mtl_fma(f, 0.6931471805599453, -head)
+    );
+    var low: float64 = 0.0;
+    var high: float64 = exp_stages.exp_pair(k, head, tail, &low);
+    var rounded: float64 = high + (low - 7.0e-20);
+    if (rounded == high + (low + 7.0e-20)) {
+      return rounded * f64_from_bits((1023 + ((k << 45) >> 52)) << 52);
+    }
+  }
+  return exp2_settled(x);
+}
+
+@noinline fn exp2_settled(x: float64) -> float64 {
   if (x != x) { return x; }
   if (x >= 1024.0) { return x * 8.98846567431158e+307; }
   if (x < -1075.0) { return f64_from_bits(1) * (-1.0 / x); }
   if (fabs(x) < 5.551115123125783e-17) {
     return if (x == 0.0) 1.0 else round_with_tail(1.0, x > 0.0);
   }
-  var scaled: float64 = x * 128.0;
-  var k: int64 = double_double.round_away(scaled);
+  var k: int64 = double_double.round_away(x * 128.0);
   var t: float64 = x - (float64)k * 0.0078125;
   var r_low: float64 = 0.0;
   var r: float64 = double_double.exact_product(t, 0.6931471805599453, &r_low);
   r_low = r_low + t * 2.3190468138462996e-17;
-  var exponent: int32 = 0;
-  var low: float64 = 0.0;
-  if (x > -1020.0 && x < 1020.0) {
-    var high: float64 = exp_stages.exp_fast_reduced(k, r, r_low, &low, &exponent);
-    var clear: bool = false;
-    var rounded: float64 = double_double.round_if_clear(high, low, &clear);
-    if (clear) { return rounded * f64_from_bits((int64)(1023 + exponent) << 52); }
-  }
-  return exp2_settled(x, k, r, r_low);
-}
-
-@noinline fn exp2_settled(x: float64, k: int64, r: float64, r_low: float64) -> float64 {
   if ((k & 127) == 0 && (float64)k * 0.0078125 == x) {
     var whole: int64 = k >> 7;
     if (whole >= -1022) { return f64_from_bits((1023 + whole) << 52); }
