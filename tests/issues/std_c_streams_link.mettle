@@ -1,0 +1,7 @@
+import "std/c" as libc;
+
+fn main() -> int32 {
+  libc.fprintf(libc.stdout(), "out %d\n", 5);
+  libc.fprintf(libc.stderr(), "err %d\n", 6);
+  return 0;
+}

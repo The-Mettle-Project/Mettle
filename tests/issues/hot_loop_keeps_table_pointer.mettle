@@ -1,0 +1,67 @@
+import "std/io";
+
+struct Out {
+  data: uint8*;
+  len: int64;
+  cap: int64;
+  limit: int64;
+}
+
+@noinline fn grow(out: Out*, need: int64) -> int32 {
+  if (out->cap - out->len >= need) { return 0; }
+  return 1;
+}
+
+@noinline fn decode(t: uint32*, src: uint8*, n: int64, out: Out*, os: int64) -> int64 {
+  var q: uint8* = src;
+  var qend: uint8* = src + n - 8;
+  var bb: uint64 = 0;
+  var bl: uint64 = 0;
+  var cap: int64 = out->cap;
+  if (out->limit > 0 && cap > out->limit) { cap = out->limit; }
+  var w: uint8* = out->data + out->len;
+  var wlim: uint8* = out->data + cap - 16;
+  var base: uint8* = out->data + os;
+  var sum: int64 = 0;
+  while (qend - q >= 0) {
+    if (wlim - w < 0) {
+      out->len = w - out->data;
+      if (grow(out, 16) != 0) { break; }
+      cap = out->cap;
+      if (out->limit > 0 && cap > out->limit) { cap = out->limit; }
+      w = out->data + out->len;
+      wlim = out->data + cap - 16;
+      base = out->data + os;
+    }
+    bb = bb | ((uint64)(*q) << bl);
+    q = q + 1;
+    bl = bl + 8;
+    var e: uint32 = t[(int64)(bb & 255)];
+    if ((e & 256) != 0) {
+      e = t[(int64)(e >> 16) + (int64)((bb >> 8) & 15)];
+    }
+    bb = bb >> (uint64)(e & 7);
+    bl = bl - (uint64)(e & 7);
+    *w = (uint8)(e >> 9);
+    w = w + 1;
+    sum = sum + (int64)(w - base) + (int64)(e & 255);
+  }
+  out->len = w - out->data;
+  return sum;
+}
+
+fn main() -> int32 {
+  var t: uint32[512];
+  for i in 0..512 { t[i] = (uint32)((i * 2654435761) & 0x00ff00ff) & ~(uint32)256; }
+  var src: uint8[4096];
+  for i in 0..4096 { src[i] = (uint8)(i * 31); }
+  var buf: uint8[8192];
+  var out: Out;
+  out.data = &buf[0];
+  out.len = 0;
+  out.cap = 8192;
+  out.limit = 0;
+  var r: int64 = decode(&t[0], &src[0], 4096, &out, 0);
+  println("{r}");
+  return 0;
+}

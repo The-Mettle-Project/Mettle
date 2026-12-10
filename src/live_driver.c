@@ -294,6 +294,13 @@ int mettle_live_main(int argc, char **argv) {
     goto done;
   }
   live_mark_watched(output, 1);
+  watched = calloc(LIVE_MAX_FILES, sizeof(LiveWatched));
+  fresh = calloc(LIVE_MAX_FILES, sizeof(LiveWatched));
+  if (!watched || !fresh) {
+    goto done;
+  }
+  snprintf(list_path, sizeof(list_path), "%s.live.files", output);
+  watched_count = live_scan_list(list_path, directory, watched);
   {
     LiveCommand launch = {0};
     int started = live_command_argument(&launch, output) &&
@@ -307,14 +314,6 @@ int mettle_live_main(int argc, char **argv) {
       goto done;
     }
   }
-  watched = calloc(LIVE_MAX_FILES, sizeof(LiveWatched));
-  fresh = calloc(LIVE_MAX_FILES, sizeof(LiveWatched));
-  if (!watched || !fresh) {
-    TerminateProcess(running.hProcess, 1);
-    goto done;
-  }
-  snprintf(list_path, sizeof(list_path), "%s.live.files", output);
-  watched_count = live_scan_list(list_path, directory, watched);
   fprintf(stderr,
           "[live] running %s; saving any of its %zu source files patches it\n",
           output, watched_count);
@@ -529,13 +528,13 @@ int mettle_live_main(int argc, char **argv) {
     goto done;
   }
   live_mark_watched(output, 1);
+  snprintf(list_path, sizeof(list_path), "%s.live.files", output);
+  watched_count = live_scan_list(list_path, input, watched);
   pid = mettle_spawn_process(output, launch);
   if (pid <= 0) {
     fprintf(stderr, "[live] could not start '%s'\n", output);
     goto done;
   }
-  snprintf(list_path, sizeof(list_path), "%s.live.files", output);
-  watched_count = live_scan_list(list_path, input, watched);
   fprintf(stderr,
           "[live] running %s; saving any of its %zu source files patches it\n",
           output, watched_count);

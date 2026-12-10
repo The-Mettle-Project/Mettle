@@ -1,0 +1,36 @@
+import "std/io";
+
+fn find(text: string, word: string) -> int64 {
+  var n: int64 = (int64)text.length;
+  var m: int64 = (int64)word.length;
+  var i: int64 = 0;
+  while (i + m <= n) {
+    var k: int64 = 0;
+    while (k < m && text[i + k] == word[k]) {
+      k = k + 1;
+    }
+    if (k == m) {
+      return i;
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+fn deepest(map: string, kind: string) -> int64 {
+  var most: int64 = -1;
+  var k: uint64 = 0;
+  while (k <= map.length) {
+    if (find(map, "stack: " + kind) == 0) {
+      most = 1;
+    }
+    k = k + (uint64)1;
+  }
+  return most;
+}
+
+fn main() -> int32 {
+  var d: int64 = deepest("stack: hart 12", "hart");
+  println("{d}");
+  return 0;
+}

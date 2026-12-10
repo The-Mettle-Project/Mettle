@@ -452,13 +452,66 @@ static int convert_pp_int(CtrToken *tok) {
   return 1;
 }
 
+static double hex_float(const char *text, char **end) {
+  const char *p = text + 2;
+  double value = 0.0;
+  int exponent = 0;
+  int digits = 0;
+  int negative = 0;
+  int scale = 0;
+  *end = (char *)text;
+  while (isxdigit((unsigned char)*p)) {
+    value = value * 16.0 + from_hex(*p);
+    p++;
+    digits++;
+  }
+  if (*p == '.') {
+    p++;
+    while (isxdigit((unsigned char)*p)) {
+      value = value * 16.0 + from_hex(*p);
+      exponent -= 4;
+      p++;
+      digits++;
+    }
+  }
+  if (!digits || (*p != 'p' && *p != 'P')) {
+    return 0.0;
+  }
+  p++;
+  if (*p == '+' || *p == '-') {
+    negative = *p == '-';
+    p++;
+  }
+  if (!isdigit((unsigned char)*p)) {
+    return 0.0;
+  }
+  while (isdigit((unsigned char)*p)) {
+    if (scale < 100000) {
+      scale = scale * 10 + (*p - '0');
+    }
+    p++;
+  }
+  exponent += negative ? -scale : scale;
+  while (exponent > 0 && value != 0.0) {
+    value *= 2.0;
+    exponent--;
+  }
+  while (exponent < 0 && value != 0.0) {
+    value *= 0.5;
+    exponent++;
+  }
+  *end = (char *)p;
+  return value;
+}
+
 void ctr_convert_pp_number(CtrToken *tok) {
   if (convert_pp_int(tok)) {
     return;
   }
   char *text = ctr_token_text(tok);
   char *end;
-  double val = strtod(text, &end);
+  int hex = text[0] == '0' && (text[1] == 'x' || text[1] == 'X');
+  double val = hex ? hex_float(text, &end) : strtod(text, &end);
   CtrType *ty = ctr_ty_double;
   if (*end == 'f' || *end == 'F') {
     ty = ctr_ty_float;

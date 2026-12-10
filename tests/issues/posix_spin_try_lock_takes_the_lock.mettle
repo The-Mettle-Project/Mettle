@@ -1,0 +1,14 @@
+import "std/io";
+import "std/posix_spin";
+
+fn main() -> int32 {
+  var lock: int32 = 0;
+  var first: int32 = posix_spin_try_lock(&lock);
+  println("{first} {lock}");
+  var second: int32 = posix_spin_try_lock(&lock);
+  println("{second} {lock}");
+  posix_spin_unlock(&lock);
+  posix_spin_lock(&lock);
+  println("{lock}");
+  return 0;
+}

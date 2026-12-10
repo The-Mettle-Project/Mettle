@@ -1,21 +1,21 @@
 import "std/c_types";
 import "std/c_va";
+import "std/io" as c_io;
 import "std/math" as math;
 
 extern fn crt_vfprintf(stream: rawptr, format: int8*, slots: uint64*) -> int32 = "mettle_linux_slot_vfprintf";
 extern fn crt_vsnprintf(buffer: int8*, size: int64, format: int8*, slots: uint64*) -> int32 = "mettle_linux_slot_vsnprintf";
 extern fn crt_vsscanf(input: int8*, format: int8*, slots: uint64*) -> int32 = "mettle_linux_slot_vsscanf";
 extern fn crt_vfscanf(stream: rawptr, format: int8*, slots: uint64*) -> int32 = "mettle_linux_slot_vfscanf";
-extern fn crt_stream(index: int32) -> rawptr = "__acrt_iob_func";
 extern fn crt_fputs(text: int8*, stream: rawptr) -> int32 = "fputs";
 extern fn crt_fflush(stream: rawptr) -> int32 = "fflush";
 extern fn crt_abort() = "abort";
 extern fn crt_malloc(size: uint64) -> rawptr = "malloc";
 extern fn crt_free(p: rawptr) = "free";
 
-export fn stdin() -> rawptr { return crt_stream(0); }
-export fn stdout() -> rawptr { return crt_stream(1); }
-export fn stderr() -> rawptr { return crt_stream(2); }
+export fn stdin() -> rawptr { return (rawptr)c_io.get_stdin(); }
+export fn stdout() -> rawptr { return (rawptr)c_io.get_stdout(); }
+export fn stderr() -> rawptr { return (rawptr)c_io.get_stderr(); }
 
 export fn va_start(args: uint64[]) -> VaList {
   var ap: VaList;

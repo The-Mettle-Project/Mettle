@@ -2307,7 +2307,8 @@ static int stable_in_loop(Enc *e, const Here *here, int object) {
   while (object != BOUNDS_NO_OBJECT && object >= here->floor) {
     const BoundsObject *o = &e->out->objects[object];
     if (o->kind != BOUNDS_DEREF) {
-      return !o->allocated && o->kind != BOUNDS_UNION;
+      return !o->allocated && o->kind != BOUNDS_UNION &&
+             o->kind != BOUNDS_HEAP;
     }
     if (o->parent == BOUNDS_NO_OBJECT || changes_in_loop(e, here, o->parent)) {
       return 0;

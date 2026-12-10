@@ -1795,6 +1795,50 @@ static const char *mir_ra_trace_name(void) {
   return g_mir_ra_trace_name ? g_mir_ra_trace_name : "?";
 }
 
+static int mir_range_is_cold(const MirFunction *fn, const MirLabelMap *map,
+                             size_t from, size_t to) {
+  int calls = 0;
+  for (size_t k = from; k < to; k++) {
+    const MirInst *in = &fn->insns[k];
+    if (mir_op_has(in->op, MIR_OPF_REAL_CALL)) {
+      calls = 1;
+    }
+    if (mir_inst_is_branch(in) && in->dst.kind == MIR_OPK_LABEL) {
+      int target = mir_label_map_find(fn, map, in->dst.sym);
+      if (target < 0 || (size_t)target <= k) {
+        return 0;
+      }
+    } else if (in->op == MIR_JMP_TABLE) {
+      return 0;
+    }
+  }
+  return calls;
+}
+
+static unsigned char *mir_build_cold_ranges(const MirFunction *fn) {
+  MirLabelMap map;
+  unsigned char *cold;
+  if (fn->insn_count == 0 || !mir_label_map_build(fn, &map)) {
+    return NULL;
+  }
+  cold = (unsigned char *)calloc(fn->insn_count, 1);
+  for (size_t i = 0; cold && i < fn->insn_count; i++) {
+    const MirInst *in = &fn->insns[i];
+    int target;
+    if (!mir_op_has(in->op, MIR_OPF_CONDITIONAL_BRANCH) ||
+        in->dst.kind != MIR_OPK_LABEL) {
+      continue;
+    }
+    target = mir_label_map_find(fn, &map, in->dst.sym);
+    if (target > (int)i + 1 &&
+        mir_range_is_cold(fn, &map, i + 1, (size_t)target)) {
+      memset(cold + i + 1, 1, (size_t)target - i - 1);
+    }
+  }
+  free(map.slots);
+  return cold;
+}
+
 static void mir_color_spill_costs(const MirFunction *fn,
                                   const int *colorable, int *cost,
                                   unsigned char *use_depth, size_t count,
@@ -1803,6 +1847,7 @@ static void mir_color_spill_costs(const MirFunction *fn,
       facts && facts->valid ? NULL : mir_build_loop_depths(fn);
   const unsigned char *loop_depth =
       facts && facts->valid ? facts->cfg.insn_depth : owned_depth;
+  unsigned char *cold = mir_build_cold_ranges(fn);
 
   for (size_t i = 0; i < fn->insn_count; i++) {
     const MirInst *in = &fn->insns[i];
@@ -1810,7 +1855,7 @@ static void mir_color_spill_costs(const MirFunction *fn,
     unsigned char depth = loop_depth ? loop_depth[i] : 0;
     int weight = 1;
 
-    for (int k = 0; k < depth; k++) {
+    for (int k = cold && cold[i] ? 1 : 0; k < depth; k++) {
       weight *= 10;
     }
     for (int k = 0; k < 3; k++) {
@@ -1833,6 +1878,7 @@ static void mir_color_spill_costs(const MirFunction *fn,
     }
   }
   free(owned_depth);
+  free(cold);
   for (size_t i = 0; i < fn->iconst_count; i++) {
     MirVregId v = fn->iconsts[i].vreg;
     if (v >= 0 && (size_t)v < count && colorable[v]) {

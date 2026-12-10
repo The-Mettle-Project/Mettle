@@ -1238,6 +1238,12 @@ $cases = @(
     OutputMustNotMatch = @('MISCOMPILE')
   },
   @{
+    Name          = "char_compare_with_signed_no_warning"
+    Path          = "tests/issues/char_compare_with_signed.mettle"
+    ShouldSucceed = $true
+    OutputMustNotMatch = @('\[M0125\]')
+  },
+  @{
     # Frees, nulls, unwritten reads, leaks and stack addresses the solver
     # decides, through struct fields, copies, globals, methods and calls.
     Name          = "warn_temporal_solver"
@@ -5441,6 +5447,37 @@ catch {
   Write-CaseResult -Name "riscv_byte_stores_stay_bytes" -Passed $false -Reason $_.Exception.Message
 }
 
+
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $objdump = Get-Command objdump -ErrorAction SilentlyContinue
+  if ($objdump -and -not $script:OnWindows) {
+    $obj = Join-Path $tmpDir "hot_loop_keeps_table_pointer$($script:ObjExt)"
+    $src = "tests/issues/hot_loop_keeps_table_pointer.mettle"
+    $out = & $CompilerPath --release $src -o $obj 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "build failed: $out" }
+    $inDecode = $false
+    $pastEntry = $false
+    foreach ($line in (& objdump -d --no-show-raw-insn $obj 2>&1)) {
+      if ($line -match '^[0-9a-f]+ <(\w+)>:') {
+        $inDecode = $Matches[1] -eq "decode"
+        continue
+      }
+      if (-not $inDecode) { continue }
+      $text = ([string]$line -split "`t")[-1]
+      if ($text -match '^j') { $pastEntry = $true }
+      if ($pastEntry -and $text -match '^mov\s+%\w+,-0x[0-9a-f]+\(%rbp\)') {
+        throw "decode stores a register to the stack inside its loop: $text"
+      }
+    }
+  }
+  Write-CaseResult -Name "hot_loop_keeps_table_pointer" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "hot_loop_keeps_table_pointer" -Passed $false -Reason $_.Exception.Message
+}
 
 # What a generator writes prints as Mettle, and a generator that states no
 # relation is named. A call through a known table is direct.
@@ -24619,6 +24656,18 @@ $issueRegressions = @(
   @{ Name = "float_literal_as_condition_release"; Entry = "tests/issues/float_condition.mettle"; Args = @("--release"); Expect = @("101001 3 7 false true true false") },
   @{ Name = "global_store_only_where_written"; Entry = "tests/test_global_store_only_where_written.mettle"; Args = @(); Expect = @("global_store: ok") },
   @{ Name = "global_store_only_where_written_release"; Entry = "tests/test_global_store_only_where_written.mettle"; Args = @("--release"); Expect = @("global_store: ok") },
+  @{
+    Name = "global_written_through_initializer_address"
+    Entry = "tests/test_global_written_through_initializer_address.mettle"
+    Args = @()
+    Expect = @("initializer_address: 112")
+  },
+  @{
+    Name = "global_written_through_initializer_address_release"
+    Entry = "tests/test_global_written_through_initializer_address.mettle"
+    Args = @("--release")
+    Expect = @("initializer_address: 112")
+  },
   @{ Name = "drop_through_pointer_glue"; Entry = "tests/test_drop_through_pointer_glue.mettle"; Args = @(); Expect = @("drop_glue: 6") },
   @{ Name = "drop_through_pointer_glue_release"; Entry = "tests/test_drop_through_pointer_glue.mettle"; Args = @("--release"); Expect = @("drop_glue: 6") },
   @{ Name = "type_id"; Entry = "tests/test_type_id.mettle"; Args = @(); Expect = @("type_id: true true true true true true false") },
@@ -24661,6 +24710,42 @@ $issueRegressions = @(
   @{ Name = "issue_shift_in_an_index_wraps"; Entry = "tests/issues/issue_195.mettle"; Args = @(); Expect = @("1 1") },
   @{ Name = "issue_shift_in_an_index_wraps_release"; Entry = "tests/issues/issue_195.mettle"; Args = @("--release"); Expect = @("1 1") },
   @{ Name = "issue_two_modules_select_one_name"; Entry = "tests/issues/import_same_name/main.mettle"; Args = @(); Expect = @("1.0 1.0") },
+  @{
+    Name = "loop_string_temp_each_pass"
+    Entry = "tests/issues/loop_string_temp_each_pass.mettle"
+    Args = @()
+    Expect = @("1")
+  },
+  @{
+    Name = "loop_string_temp_each_pass_release"
+    Entry = "tests/issues/loop_string_temp_each_pass.mettle"
+    Args = @("--release")
+    Expect = @("1")
+  },
+  @{
+    Name = "hot_loop_keeps_table_pointer"
+    Entry = "tests/issues/hot_loop_keeps_table_pointer.mettle"
+    Args = @()
+    Expect = @("8851725")
+  },
+  @{
+    Name = "hot_loop_keeps_table_pointer_release"
+    Entry = "tests/issues/hot_loop_keeps_table_pointer.mettle"
+    Args = @("--release")
+    Expect = @("8851725")
+  },
+  @{
+    Name = "char_compare_with_signed"
+    Entry = "tests/issues/char_compare_with_signed.mettle"
+    Args = @()
+    Expect = @("true true true false true true true")
+  },
+  @{
+    Name = "char_compare_with_signed_release"
+    Entry = "tests/issues/char_compare_with_signed.mettle"
+    Args = @("--release")
+    Expect = @("true true true false true true true")
+  },
   @{ Name = "issue_indirect_call_tagged_enum"; Command = @("--build", "tests/issues/issue_209.mettle", "-o", ".tmp/issue_209.exe"); Expect = @("Built executable") },
   @{ Name = "indirect_call_small_aggregates"; Entry = "tests/issues/indirect_small_aggregate.mettle"; Args = @(); Expect = @("6 40 6", "2.5", "6 14 6", "4321", "3.0 4.0 4.5 3.5", "10", "2 1 2.5 1.5", "43") },
   @{ Name = "indirect_call_small_aggregates_release"; Entry = "tests/issues/indirect_small_aggregate.mettle"; Args = @("--release"); Expect = @("6 40 6", "2.5", "6 14 6", "4321", "3.0 4.0 4.5 3.5", "10", "2 1 2.5 1.5", "43") },
@@ -24733,6 +24818,12 @@ $issueRegressions = @(
   @{ Name = "string_concat_is_a_fresh_string_release"; Entry = "tests/issues/string_concat_is_a_fresh_string.mettle"; Args = @("--release"); Expect = @("4", "0", "20 40", "0 1", "12") },
   @{ Name = "string_concat_is_a_fresh_string_safe"; Entry = "tests/issues/string_concat_is_a_fresh_string.mettle"; Args = @("--safe", "--release"); Expect = @("4", "0", "20 40", "0 1", "12") },
   @{ Name = "cast_of_paren_before_closer"; Entry = "tests/issues/cast_of_paren_before_closer.mettle"; Args = @(); Expect = @("5 5 3 5 6 3 2") },
+  @{
+    Name = "std_c_streams_link"
+    Entry = "tests/issues/std_c_streams_link.mettle"
+    Args = @()
+    Expect = @("out 5")
+  },
   @{ Name = "safe_pure_function_keeps_its_contract"; Entry = "tests/test_decorators.mettle"; Args = @("--safe"); Expect = @("DECORATORS OK") },
   @{ Name = "safe_rule_runs_at_compile_time"; Entry = "tests/test_rule_machine.mettle"; Args = @("--safe"); Expect = @() },
   @{ Name = "closure_captures_range_variable"; Entry = "tests/issues/closure_captures_range_variable.mettle"; Args = @(); Expect = @("33", "251", "253", "105", "106", "4", "5") },
@@ -24933,6 +25024,15 @@ $issueRegressions = @(
   @{ Name = "docs_topic_riscv"; Command = @("docs", "riscv"); Refuse = @("no document named"); Expect = @("# RISC-V") },
   @{ Name = "docs_topic_bare_metal"; Command = @("docs", "bare-metal"); Refuse = @("no document named"); Expect = @("# Bare metal") }
 )
+if (-not $script:OnWindows) {
+  $issueRegressions += @{
+    Name = "posix_spin_try_lock_takes_the_lock"
+    Entry = "tests/issues/posix_spin_try_lock_takes_the_lock.mettle"
+    Args = @()
+    Expect = @("1 1", "0 1", "1")
+  }
+}
+
 foreach ($case in $issueRegressions) {
   $total++
   try {
