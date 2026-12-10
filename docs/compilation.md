@@ -380,7 +380,7 @@ itself.
 | `METTLE_TRACE_IR_PASSES` | Trace each IR pass. |
 | `METTLE_TIME_CODEGEN` | Time code generation. |
 | `METTLE_LINEAR_ALLOC` | Use the linear register allocator in place of the graph-coloring default. |
-| `METTLE_REGALLOC_TRACE` | One `RA-DONE` line per function: values kept, spilled, register copies, copies coalesced. |
+| `METTLE_REGALLOC_TRACE` | Two lines per function: `RA` with its size, register pressure and deepest loop, and `RA-DONE` with values kept, spilled, register copies, copies coalesced. |
 | `METTLE_REGALLOC_VERIFY` | Recompute liveness independently after allocation and reject any two live values sharing a register. |
 | `METTLE_REGALLOC_VERIFY_BREAK` | Deliberately corrupt one colouring so the verifier is proven on a known-bad build. |
 | `METTLE_INTERVAL_INTERFERENCE` | Colour from the old linear-interval interference graph in place of exact liveness, for A/B. |

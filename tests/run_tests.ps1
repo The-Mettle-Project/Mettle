@@ -2174,6 +2174,15 @@ $cases = @(
      Env = @{ METTLE_REGALLOC_TRACE = "1" }
      SkipDeterminism = $true
      OutputMustMatch = @("RA-LINEAR\tmain\tmaxlive_gp=2101") },
+  # a loop that continues close counts once in the allocator's loop depth.
+  @{ Name = "loop_depth_once_per_header"; Path = "tests/codegen/loop_continues.mettle"
+     ShouldSucceed = $true
+     Args = @("--release")
+     Env = @{ METTLE_REGALLOC_TRACE = "1" }
+     SkipDeterminism = $true
+     OutputMustMatch = @(
+       "(?m)^RA\ttwo_loops\t.*\tdepth=1\r?$",
+       "(?m)^RA\tnests\t.*\tdepth=3\r?$") },
   @{ Name = "linear_scan_loop_carried_verified"; Path = "examples/os/kernel.mettle"; ShouldSucceed = $true
      Args = @("--release")
      Env = @{ METTLE_LINEAR_ALLOC = "1"; METTLE_REGALLOC_VERIFY = "1" }

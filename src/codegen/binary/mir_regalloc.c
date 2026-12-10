@@ -2106,14 +2106,20 @@ static void mir_color_build_interference(MirColorState *st) {
   int exact = st->facts && st->facts->valid;
 
   if (mir_env_regalloc_trace()) {
+    int depth = -1;
+    for (size_t b = 0; exact && b < st->facts->cfg.block_count; b++) {
+      if (st->facts->cfg.blocks[b].loop_depth > depth) {
+        depth = st->facts->cfg.blocks[b].loop_depth;
+      }
+    }
     fprintf(stderr,
             "RA\t%s\tvregs=%zu\tinsns=%zu\tblocks=%zu\tcfg=%d\tmaxlive_gp=%d"
-            "\tmaxlive_xmm=%d\tmaxlive_at=%zu\n",
+            "\tmaxlive_xmm=%d\tmaxlive_at=%zu\tdepth=%d\n",
             mir_ra_trace_name(), st->count, fn->insn_count,
             exact ? st->facts->cfg.block_count : (size_t)0, exact,
             exact ? st->facts->max_live_gp : -1,
             exact ? st->facts->max_live_xmm : -1,
-            exact ? st->facts->max_live_at : (size_t)0);
+            exact ? st->facts->max_live_at : (size_t)0, depth);
   }
   if (exact) {
     mir_color_add_exact_edges(st);
