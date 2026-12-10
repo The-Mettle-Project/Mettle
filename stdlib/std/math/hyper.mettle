@@ -8,40 +8,34 @@ import "std/math/log_stages" as log_stages;
 import "std/math/hyper_stages" as hyper_stages;
 
 export fn sinh(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (a < 0.25) {
+    // below 2^-28 the result is x + x^3 / 6
+    if (a < 3.725290298461914e-09) { return round_with_tail(x, x > 0.0); }
+    var low: float64 = 0.0;
+    var high: float64 = hyper_stages.sinh_small(x, &low);
+    var bound: float64 = fabs(high) * 7.0e-20;
+    var rounded: float64 = high + (low - bound);
+    if (rounded == high + (low + bound)) { return rounded; }
+  } else if (a < 22.0) {
+    var size: float64 = 0.0;
+    var low: float64 = 0.0;
+    var half: float64 = copysign(0.5, x);
+    var high: float64 = half * hyper_stages.exp_spread(a, -1.0, &low, &size);
+    var bound: float64 = size * 4.2e-20;
+    var rounded: float64 = high + (half * low - bound);
+    if (rounded == high + (half * low + bound)) { return rounded; }
+  }
+  return sinh_settled(x);
+}
+
+@noinline fn sinh_settled(x: float64) -> float64 {
   if (x != x) { return x; }
   var a: float64 = fabs(x);
   // past 711 the result overflows
   if (a > 711.0) { return x * 8.98846567431158e+307; }
-  // below 2^-28 the result is x + x^3 / 6
-  if (a < 3.725290298461914e-09) { return round_with_tail(x, x > 0.0); }
   var sign: float64 = copysign(1.0, x);
   if (a >= 22.0) { return hyper_stages.half_exp(a, -1.0, sign); }
-  if (a < 0.03125) {
-    // taylor terms to a^9, rounding under 2^-52.6 of a^3
-    var square: float64 = a * a;
-    var tail: float64 = a * square * (0.16666666666666666 + square * (0.008333333333333333 +
-                        square * (0.0001984126984126984 + square * 2.7557319223985893e-06)));
-    var near_clear: bool = false;
-    var near: float64 = double_double.round_if_within(
-      sign * a,
-      sign * tail,
-      a * square * 4.440892098500626e-16,
-      &near_clear
-    );
-    if (near_clear) { return near; }
-  } else if (a >= 1.0) {
-    // within coth(1) 2^-58.85 < 2^-58.4: tests/math/gappa/exp_fast.g
-    var gap_low: float64 = 0.0;
-    var gap: float64 = hyper_stages.exp_fast_spread(a, -1.0, &gap_low);
-    var clear: bool = false;
-    var rounded: float64 = double_double.round_if_within(
-      (0.5 * sign) * gap,
-      (0.5 * sign) * gap_low,
-      gap * 1.75e-18,
-      &clear
-    );
-    if (clear) { return rounded; }
-  }
   if (a >= 0.03125) {
     // within 1.1e-20 of e^a + e^-a
     var growth_low: float64 = 0.0;
@@ -60,10 +54,6 @@ export fn sinh(x: float64) -> float64 {
     );
     if (pair_clear) { return pair; }
   }
-  return sinh_settled(a, sign);
-}
-
-@noinline fn sinh_settled(a: float64, sign: float64) -> float64 {
   var clear: bool = false;
   var low: float64 = 0.0;
   var high: float64 = 0.0;
@@ -84,28 +74,28 @@ export fn sinh(x: float64) -> float64 {
 }
 
 export fn cosh(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (a < 22.0) {
+    // below 2^-27 the result is 1 + x^2 / 2
+    if (a < 7.450580596923828e-09) {
+      if (a == 0.0) { return 1.0; }
+      return round_with_tail(1.0, true);
+    }
+    var size: float64 = 0.0;
+    var low: float64 = 0.0;
+    var high: float64 = 0.5 * hyper_stages.exp_spread(a, 1.0, &low, &size);
+    var bound: float64 = size * 4.2e-20;
+    var rounded: float64 = high + (0.5 * low - bound);
+    if (rounded == high + (0.5 * low + bound)) { return rounded; }
+  }
+  return cosh_settled(x);
+}
+
+@noinline fn cosh_settled(x: float64) -> float64 {
   if (x != x) { return x; }
   var a: float64 = fabs(x);
   if (a > 711.0) { return a * 8.98846567431158e+307; }
-  if (a == 0.0) { return 1.0; }
-  // below 2^-27 the result is 1 + x^2 / 2
-  if (a < 7.450580596923828e-09) { return round_with_tail(1.0, true); }
   if (a >= 22.0) { return hyper_stages.half_exp(a, 1.0, 1.0); }
-  // within 2^-58.85: tests/math/gappa/exp_fast.g
-  var total_low: float64 = 0.0;
-  var total: float64 = hyper_stages.exp_fast_spread(a, 1.0, &total_low);
-  var clear: bool = false;
-  var rounded: float64 = double_double.round_if_within(
-    0.5 * total,
-    0.5 * total_low,
-    total * 1.25e-18,
-    &clear
-  );
-  if (clear) { return rounded; }
-  return cosh_settled(a);
-}
-
-@noinline fn cosh_settled(a: float64) -> float64 {
   var growth_low: float64 = 0.0;
   var growth: float64 = hyper_stages.exp_pair(a, &growth_low);
   var inverse_low: float64 = 0.0;
@@ -134,53 +124,32 @@ export fn cosh(x: float64) -> float64 {
 }
 
 export fn tanh(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (a < 0.125) {
+    // below 2^-28 the result is x - x^3 / 3
+    if (a < 3.725290298461914e-09) { return round_with_tail(x, x < 0.0); }
+    var low: float64 = 0.0;
+    var high: float64 = hyper_stages.tanh_small(x, &low);
+    var bound: float64 = fabs(high) * 7.0e-20;
+    var rounded: float64 = high + (low - bound);
+    if (rounded == high + (low + bound)) { return rounded; }
+  } else if (a < 22.0) {
+    var low: float64 = 0.0;
+    var sign: float64 = copysign(1.0, x);
+    var ratio: float64 = sign * hyper_stages.tanh_ratio(a, &low);
+    var rounded: float64 = ratio + (sign * low - 3.8e-20);
+    if (rounded == ratio + (sign * low + 3.8e-20)) { return rounded; }
+  }
+  return tanh_settled(x);
+}
+
+@noinline fn tanh_settled(x: float64) -> float64 {
   if (x != x) { return x; }
   var a: float64 = fabs(x);
   var sign: float64 = copysign(1.0, x);
   if (is_inf(x) != 0) { return sign; }
   // past 22 the result is sign (1 - 2 e^-2a) with the tail under 2^-62
   if (a > 22.0) { return sign + sign * -1.0e-30; }
-  // below 2^-28 the result is x - x^3 / 3
-  if (a < 3.725290298461914e-09) { return round_with_tail(x, x < 0.0); }
-  if (a < 0.03125) {
-    // taylor terms to a^11, rounding under 2^-51.6 of a^3
-    var square: float64 = a * a;
-    var inner: float64 = 0.021869488536155203 + square * -0.008863235529902197;
-    var tail: float64 = a * square * (-0.3333333333333333 + square * (0.13333333333333333 +
-                        square * (-0.05396825396825397 + square * inner)));
-    var near_clear: bool = false;
-    var near: float64 = double_double.round_if_within(
-      sign * a,
-      sign * tail,
-      a * square * 8.881784197001252e-16,
-      &near_clear
-    );
-    if (near_clear) { return near; }
-  } else if (a >= 1.0) {
-    // within 2^-58.85 of e^2a: tests/math/gappa/exp_fast.g
-    var fast_low: float64 = 0.0;
-    var fast_exponent: int32 = 0;
-    var fast: float64 = exp_stages.exp_fast(2.0 * a, &fast_low, &fast_exponent);
-    var growth_low: float64 = 0.0;
-    var growth: float64 = double_double.two_sum(fast, fast_low, &growth_low);
-    var up: float64 = f64_from_bits((int64)(1023 + fast_exponent) << 52);
-    var plus_low: float64 = 0.0;
-    var plus: float64 = double_double.two_sum(growth * up, 1.0, &plus_low);
-    plus_low = plus_low + growth_low * up;
-    var part_low: float64 = 0.0;
-    var part: float64 = double_double.quotient(2.0, 0.0, plus, plus_low, &part_low);
-    var rest_low: float64 = 0.0;
-    var rest: float64 = double_double.two_sum(1.0, -part, &rest_low);
-    rest_low = rest_low - part_low;
-    var clear: bool = false;
-    var rounded: float64 = double_double.round_if_within(
-      sign * rest,
-      sign * rest_low,
-      rest * 8.0e-19,
-      &clear
-    );
-    if (clear) { return rounded; }
-  }
   if (a >= 0.03125) {
     var growth_low: float64 = 0.0;
     var growth: float64 = hyper_stages.exp_pair(a, &growth_low);
@@ -210,10 +179,6 @@ export fn tanh(x: float64) -> float64 {
     );
     if (pair_clear) { return pair; }
   }
-  return tanh_settled(a, sign);
-}
-
-@noinline fn tanh_settled(a: float64, sign: float64) -> float64 {
   var clear: bool = false;
   var low: float64 = 0.0;
   var high: float64 = 0.0;

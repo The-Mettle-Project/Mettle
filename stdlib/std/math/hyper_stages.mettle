@@ -3,30 +3,117 @@ import "std/math/double_double" as double_double;
 import "std/math/exp_stages" as exp_stages;
 import "std/math/log_stages" as log_stages;
 
-// e^a + side e^-a as a pair for 0 <= a < 700 and side 1 or -1
-@inline export fn exp_fast_spread(a: float64, side: float64, low_out: float64*) -> float64 {
-  var k: int64 = (int64)(a * 184.6649652337873 + 0.5);
-  var steps: float64 = (float64)k;
-  var head: float64 = a - steps * 0.0054152123482253955;
-  var r_low: float64 = 0.0;
-  var r: float64 = double_double.two_sum(head, steps * 1.0082281460979481e-13, &r_low);
-  r_low = r_low + steps * 1.828745223881112e-25;
-  var rise_exponent: int32 = 0;
+// e^x for 2^-8 <= x < 708 as 2^(k / 128) e^(head - tail) with k in k_out: exp_stages.exp_pair
+@inline fn exp_reduce(x: float64, tail_out: float64*, k_out: int64*) -> float64 {
+  var shifted: float64 = __mtl_fma(x, 184.6649652337873, 6755399441055744.0);
+  var steps: float64 = shifted - 6755399441055744.0;
+  *k_out = __mtl_f64_bits(shifted) - 0x4338000000000000;
+  *tail_out = steps * -3.2819649005320973e-13;
+  // past 2^-8, x - k c1 is exact for k rounded in any mode
+  return __mtl_fma(steps, -0.005415212348452769, x);
+}
+
+// e^a + side e^-a for 2^-28 <= a < 22 and side 1 or -1 as high + low, within 7.6e-20 of
+// e^a + e^-a, which size_out is to 2^-15: tests/math/gappa/exp_spread.g
+@inline export fn exp_spread(
+  a: float64,
+  side: float64,
+  low_out: float64*,
+  size_out: float64*
+) -> float64 {
+  var k: int64 = 0;
+  var head: float64 = a;
+  var tail: float64 = 0.0;
+  if (a >= 0.00390625) { head = exp_reduce(a, &tail, &k); }
   var rise_low: float64 = 0.0;
-  var rise: float64 = exp_stages.exp_fast_reduced(k, r, r_low, &rise_low, &rise_exponent);
-  var fall_exponent: int32 = 0;
+  var rise: float64 = exp_stages.exp_pair(k, head, tail, &rise_low);
   var fall_low: float64 = 0.0;
-  var fall: float64 = exp_stages.exp_fast_reduced(-k, -r, -r_low, &fall_low, &fall_exponent);
-  var up: float64 = double_double.power_of_two(rise_exponent);
-  var down: float64 = side * double_double.power_of_two(fall_exponent);
-  var rise_sum: float64 = rise + rise_low;
-  var rise_rest: float64 = rise_low - (rise_sum - rise);
-  var fall_sum: float64 = fall + fall_low;
-  var fall_rest: float64 = fall_low - (fall_sum - fall);
-  var sum_low: float64 = 0.0;
-  var sum: float64 = double_double.two_sum(rise_sum * up, fall_sum * down, &sum_low);
-  *low_out = sum_low + (rise_rest * up + fall_rest * down);
+  var fall: float64 = exp_stages.exp_pair(-k, -head, -tail, &fall_low);
+  var up: float64 = __mtl_f64_from_bits((1023 + (k >> 7)) << 52);
+  var down: float64 = side * __mtl_f64_from_bits((1023 + ((-k) >> 7)) << 52);
+  var plus: float64 = rise * up;
+  var minus: float64 = fall * down;
+  var sum: float64 = plus + minus;
+  *size_out = plus + side * minus;
+  // plus is the larger part, so the sum's error is one rounding
+  *low_out = ((plus - sum) + minus) + __mtl_fma(rise_low, up, fall_low * down);
   return sum;
+}
+
+// a + a^3 (third_high + third_low) + rest as high + low for |a^2 third_high| < 1/2
+@inline fn odd_pair(
+  a: float64,
+  square: float64,
+  third_high: float64,
+  third_low: float64,
+  rest: float64,
+  low_out: float64*
+) -> float64 {
+  var cube: float64 = a * square;
+  var cube_low: float64 = __mtl_fma(a, __mtl_fma(a, a, -square), __mtl_fma(a, square, -cube));
+  var third: float64 = cube * third_high;
+  var third_error: float64 = __mtl_fma(cube, third_high, -third);
+  var third_rest: float64 = __mtl_fma(
+    cube_low,
+    third_high,
+    __mtl_fma(cube, third_low, third_error)
+  );
+  var high: float64 = a + third;
+  *low_out = ((a - high) + third) + (third_rest + rest);
+  return high;
+}
+
+// sinh a for 2^-28 <= |a| < 0.25 as high + low within 5.9e-20 |a|:
+// tests/math/gappa/sinh_small.g
+@inline export fn sinh_small(a: float64, low_out: float64*) -> float64 {
+  var square: float64 = a * a;
+  var inner: float64 = __mtl_fma(square, 1.604918941077703e-10, 2.505213251664963e-08);
+  inner = __mtl_fma(square, inner, 2.75573192110678e-06);
+  inner = __mtl_fma(square, inner, 0.00019841269841272224);
+  inner = __mtl_fma(square, inner, 0.008333333333333333);
+  var rest: float64 = (a * (square * square)) * inner;
+  return odd_pair(a, square, 0.16666666666666666, 9.25185853854297e-18, rest, low_out);
+}
+
+// tanh a for 2^-28 <= |a| < 0.125 as high + low within 5.9e-20 |a|:
+// tests/math/gappa/tanh_small.g
+@inline export fn tanh_small(a: float64, low_out: float64*) -> float64 {
+  var square: float64 = a * a;
+  var inner: float64 = __mtl_fma(square, -0.0014287345608503875, 0.003591659386217394);
+  inner = __mtl_fma(square, inner, -0.008863231814291357);
+  inner = __mtl_fma(square, inner, 0.021869488523048628);
+  inner = __mtl_fma(square, inner, -0.053968253968237935);
+  inner = __mtl_fma(square, inner, 0.13333333333333333);
+  var rest: float64 = (a * (square * square)) * inner;
+  return odd_pair(a, square, -0.3333333333333333, -1.850371707708594e-17, rest, low_out);
+}
+
+// tanh a for 0.125 <= a < 22 as (e^2a - 1) / (e^2a + 1), high + low within 3.7e-20:
+// tests/math/gappa/tanh_ratio.g
+@inline export fn tanh_ratio(a: float64, low_out: float64*) -> float64 {
+  var k: int64 = 0;
+  var tail: float64 = 0.0;
+  var head: float64 = exp_reduce(2.0 * a, &tail, &k);
+  var rise_low: float64 = 0.0;
+  var rise: float64 = exp_stages.exp_pair(k, head, tail, &rise_low);
+  var up: float64 = __mtl_f64_from_bits((1023 + (k >> 7)) << 52);
+  var grown: float64 = rise * up;
+  var grown_low: float64 = rise_low * up;
+  // e^2a >= e^0.25 > 1, so both sums' errors are one rounding
+  var above: float64 = grown - 1.0;
+  var above_low: float64 = ((grown - above) - 1.0) + grown_low;
+  var below: float64 = grown + 1.0;
+  var below_low: float64 = ((grown - below) + 1.0) + grown_low;
+  // quotient wants each low part under an ulp of its high part
+  var top: float64 = above + above_low;
+  var bottom: float64 = below + below_low;
+  return double_double.quotient(
+    top,
+    above_low - (top - above),
+    bottom,
+    below_low - (bottom - below),
+    low_out
+  );
 }
 
 // e^x as a pair for |x| < 708, within 1.1e-20
