@@ -35,11 +35,7 @@ export fn split_exponent(x: float64, exponent_out: int32*) -> float64 {
 
 @inline export fn exact_product(a: float64, b: float64, error_out: float64*) -> float64 {
   var product: float64 = a * b;
-  var a_high: float64 = __mtl_f64_from_bits((__mtl_f64_bits(a) + 0x4000000) & -134217728);
-  var a_low: float64 = a - a_high;
-  var b_high: float64 = __mtl_f64_from_bits((__mtl_f64_bits(b) + 0x4000000) & -134217728);
-  var b_low: float64 = b - b_high;
-  *error_out = ((a_high * b_high - product) + a_high * b_low + a_low * b_high) + a_low * b_low;
+  *error_out = __mtl_fma(a, b, -product);
   return product;
 }
 
