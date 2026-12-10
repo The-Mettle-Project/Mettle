@@ -11333,6 +11333,66 @@ static size_t mir_cse_record_load(const MirInst *in, size_t at,
   return table_n + 1;
 }
 
+static size_t mir_previous_insn(const MirFunction *fn, size_t i) {
+  while (i > 0 && fn->insns[i - 1].op == MIR_NOP) {
+    i--;
+  }
+  return i;
+}
+
+static void mir_fuse_load_then_float_move(MirFunction *fn) {
+  int *uses = NULL;
+  int *defs = NULL;
+  if (!fn || !mir_count_vreg_uses_defs(fn, &uses, &defs)) {
+    return;
+  }
+  for (size_t i = 1; i < fn->insn_count; i++) {
+    MirInst *move = &fn->insns[i];
+    if (move->op != MIR_MOVD_TO_XMM || move->dst.kind != MIR_OPK_VREG ||
+        move->a.kind != MIR_OPK_VREG ||
+        (move->width != 4 && move->width != 8)) {
+      continue;
+    }
+    MirVregId bits = move->a.vreg;
+    size_t j = mir_previous_insn(fn, i);
+    size_t copies = 0;
+    MirInst *load = NULL;
+    while (j > 0 && uses[bits] == 1 && defs[bits] == 1) {
+      MirInst *prev = &fn->insns[j - 1];
+      if ((prev->op != MIR_MOV && prev->op != MIR_MOVSX &&
+           prev->op != MIR_MOVZX) ||
+          prev->is_float || prev->dst.kind != MIR_OPK_VREG ||
+          prev->dst.vreg != bits || prev->width != move->width) {
+        break;
+      }
+      if (prev->a.kind == MIR_OPK_MEM) {
+        load = prev;
+        break;
+      }
+      if (prev->a.kind != MIR_OPK_VREG || copies == 4) {
+        break;
+      }
+      bits = prev->a.vreg;
+      copies++;
+      j = mir_previous_insn(fn, j - 1);
+    }
+    if (!load) {
+      continue;
+    }
+    for (size_t k = mir_previous_insn(fn, i); copies > 0; copies--) {
+      fn->insns[k - 1].op = MIR_NOP;
+      k = mir_previous_insn(fn, k - 1);
+    }
+    load->op = MIR_MOV;
+    load->dst = move->dst;
+    load->is_float = 1;
+    load->is_unsigned = 0;
+    move->op = MIR_NOP;
+  }
+  free(uses);
+  free(defs);
+}
+
 static void mir_cse_loads(MirFunction *fn) {
   MirCseState state;
   MirAvailableLoad table[MIR_LOAD_TABLE_MAX];
@@ -14944,6 +15004,7 @@ static const MirPass MIR_PASSES[] = {
     {"mir_fold_index_scale", 1, mir_fold_index_scale},
     {"mir_fold_indexed_address", 1, mir_fold_indexed_address},
     {"mir_cse_loads", 1, mir_cse_loads},
+    {"mir_fuse_load_then_float_move", 1, mir_fuse_load_then_float_move},
     {"mir_slp_pair_f64", 1, mir_slp_pair_f64},
     {"mir_build_jump_tables", 1, mir_build_jump_tables},
     {"mir_sink_partial_loads", 1, mir_sink_partial_loads},

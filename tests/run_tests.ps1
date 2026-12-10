@@ -5182,6 +5182,45 @@ foreach ($lowCase in @(
   }
 }
 
+$bitsExe = $null
+foreach ($bitsFn in @("lookup64", "lookup32")) {
+  $total++
+  $bitsName = "float_bits_load_$bitsFn"
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+    if ($null -eq $bitsExe) {
+      $bitsExe = Join-Path $tmpDir "float_bits_load.exe"
+      $bitsSource = "tests/codegen/float_bits_load.mettle"
+      $buildOut = & $CompilerPath --build -s --release $bitsSource -o $bitsExe 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { $bitsExe = $null; throw "build failed: $buildOut" }
+      $runOut = & $bitsExe 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { throw "program returned ${LASTEXITCODE}: $runOut" }
+    }
+    $tools = (Get-Command nm -ErrorAction SilentlyContinue) -and
+      (Get-Command objdump -ErrorAction SilentlyContinue)
+    if ($tools -and -not $script:OnWindows) {
+      $symbols = @(& nm -n $bitsExe | Where-Object { $_ -notmatch "Lmettledbg" })
+      $at = -1
+      for ($k = 0; $k -lt $symbols.Count; $k++) {
+        if ($symbols[$k] -match " $bitsFn$") { $at = $k; break }
+      }
+      if ($at -lt 0 -or $at + 1 -ge $symbols.Count) { throw "no symbol $bitsFn" }
+      $lo = ($symbols[$at] -split " ")[0]
+      $hi = ($symbols[$at + 1] -split " ")[0]
+      $range = @("--start-address=0x$lo", "--stop-address=0x$hi")
+      $code = & objdump -d --no-show-raw-insn @range $bitsExe | Out-String
+      $moves = [regex]::Matches($code, "\tv?mov[dq]\s+%(?!xmm)\w+,%xmm").Count
+      if ($moves -ne 0) { throw "$moves moves from a general register into xmm" }
+      if ($code -notmatch "\tv?movs[sd]\s+\S*\(\S+\),%xmm\d") { throw "no load into xmm" }
+    }
+    Write-CaseResult -Name $bitsName -Passed $true
+  }
+  catch {
+    $failed++
+    Write-CaseResult -Name $bitsName -Passed $false -Reason $_.Exception.Message
+  }
+}
+
 # Which loads leave a loop, read from the IR after each pass. A fixture only
 # proves the answer is right, and a hoist that stopped firing leaves it right.
 foreach ($hoistCase in @(
