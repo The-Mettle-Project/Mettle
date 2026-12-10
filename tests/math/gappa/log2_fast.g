@@ -1,0 +1,66 @@
+@near = float<ieee_64, ne>;
+@rnd = float<ieee_64, ne>;
+@step = fixed<-42, ne>;
+
+sh = 0x1.0000000000000p+0;
+sl = 0x0.0p+0;
+kh = 0x1.71547652b82fep+0;
+kl = 0x1.777d0ffda0d24p-56;
+c3 = 0x1.5555555555555p-2;
+c5 = 0x1.999999999999ap-3;
+c6 = -0x1.5555555555555p-3;
+c7 = 0x1.2492492492492p-3;
+
+e = int<ne>(e_);
+th = step(t_);
+tl = near(t_ - th);
+r = rnd(r_);
+rl = rnd(rl_);
+square = rnd(r * r);
+a = rnd(r * c3 + -0.5);
+b = rnd(r * c5 + -0.25);
+inner = rnd(square * b + a);
+c = rnd(r * c7 + c6);
+outer = rnd(square * -0.125 + c);
+four = rnd(square * square);
+pp = rnd(four * outer + inner);
+poly = rnd(square * pp);
+shift = rnd(e * sh + th);
+scaled = rnd(r * kh);
+scaled_low = r * kh - scaled;
+high = rnd(shift + scaled);
+fs = rnd(shift + scaled - high);
+corr = rnd(rl * rnd(square - r) + rl);
+rest = rnd(poly + corr);
+rl_k = rnd(r * kl);
+mixed = rnd(rest * kh + rl_k);
+tail = rnd(e * sl + tl);
+s1 = rnd(mixed + tail);
+s2 = rnd(scaled_low + s1);
+low = rnd(fs + s2);
+computed = high + low;
+
+P = ((r * c3 + -0.5) + (r * r) * (r * c5 + -0.25))
+    + ((r * r) * (r * r)) * ((r * r) * -0.125 + (r * c7 + c6));
+Poly = (r * r) * P;
+Corr = rl * (1 - r + r * r);
+ideal = e * (sh + sl) + t_ + (r + Poly + Corr) * (kh + kl);
+
+{ r_ in [-0.00389106, 0.00389106] /\ rl_ in [-2.23e-16, 2.23e-16] /\ e_ in [-1075, 1024]
+  /\ t_ in [-0.536477, 0.455328]
+  -> shift - (e * sh + th) in [0, 0] /\ computed - ideal in [-1.8e-20, 1.8e-20] }
+
+computed - ideal -> (low - (fs + s2)) + (fs - (shift + scaled - high)) + (shift - (e * sh + th))
+    + (s2 - (scaled_low + s1)) + (s1 - (mixed + tail)) + (tail - (e * sl + tl)) + (tl - (t_ - th))
+    + (mixed - (rest * kh + rl_k)) + (rl_k - r * kl) + (rest - (poly + corr)) * kh
+    + (poly - Poly) * kh + (corr - Corr) * kh - (Poly + Corr) * kl;
+corr - Corr -> (corr - (rl * rnd(square - r) + rl))
+    + rl * ((rnd(square - r) - (square - r)) + (square - r * r));
+poly - Poly -> (poly - square * pp) + (square - r * r) * pp + (r * r) * (pp - P);
+pp - P -> (pp - (four * outer + inner)) + (four - (r * r) * (r * r)) * outer
+    + ((r * r) * (r * r)) * (outer - ((r * r) * -0.125 + (r * c7 + c6)))
+    + (inner - ((r * c3 + -0.5) + (r * r) * (r * c5 + -0.25)));
+inner - ((r * c3 + -0.5) + (r * r) * (r * c5 + -0.25)) -> (inner - (square * b + a))
+    + (square - r * r) * b + (r * r) * (b - (r * c5 + -0.25)) + (a - (r * c3 + -0.5));
+outer - ((r * r) * -0.125 + (r * c7 + c6)) -> (outer - (square * -0.125 + c))
+    + (square - r * r) * -0.125 + (c - (r * c7 + c6));

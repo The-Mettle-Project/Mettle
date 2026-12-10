@@ -36,21 +36,27 @@ export fn log(x: float64) -> float64 {
 export fn log2(x: float64) -> float64 {
   var bits: int64 = f64_bits(x);
   if ((uint64)(bits - 0x0010000000000000) < 0x7FE0000000000000 && bits != 0x3FF0000000000000) {
-    var log_low: float64 = 0.0;
-    var bound: float64 = 0.0;
-    var quick: float64 = log_stages.log_quick(x, &log_low, &bound);
     var low: float64 = 0.0;
-    var scaled: float64 = double_double.multiply(
-      quick,
-      log_low,
-      1.4426950408889634,
-      2.0355273740931033e-17,
-      &low
-    );
-    bound = (bound * 1.4426950408889634 * 1.0000000000000002 +
-             fabs(log_low) * 1.2812e-15) + fabs(scaled) * 7.888609052210118e-31;
+    var high: float64 = 0.0;
+    var bound: float64 = 0.0;
+    if (fabs(x - 1.0) >= 0.0078125) {
+      high = log_stages.log2_fast(x, &low);
+      bound = 1.82e-20;
+    } else {
+      var log_low: float64 = 0.0;
+      var quick: float64 = log_stages.log_quick(x, &log_low, &bound);
+      high = double_double.multiply(
+        quick,
+        log_low,
+        1.4426950408889634,
+        2.0355273740931033e-17,
+        &low
+      );
+      bound = (bound * 1.4426950408889634 * 1.0000000000000002 + fabs(log_low) * 1.2812e-15) +
+              fabs(high) * 7.888609052210118e-31;
+    }
     var clear: bool = false;
-    var rounded: float64 = double_double.round_if_within(scaled, low, bound, &clear);
+    var rounded: float64 = double_double.round_if_within(high, low, bound, &clear);
     if (clear) { return rounded; }
   }
   return log2_settled(bits);
@@ -86,21 +92,27 @@ export fn log2(x: float64) -> float64 {
 export fn log10(x: float64) -> float64 {
   var bits: int64 = f64_bits(x);
   if ((uint64)(bits - 0x0010000000000000) < 0x7FE0000000000000 && bits != 0x3FF0000000000000) {
-    var log_low: float64 = 0.0;
-    var bound: float64 = 0.0;
-    var quick: float64 = log_stages.log_quick(x, &log_low, &bound);
     var low: float64 = 0.0;
-    var scaled: float64 = double_double.multiply(
-      quick,
-      log_low,
-      0.4342944819032518,
-      1.098319650216765e-17,
-      &low
-    );
-    bound = (bound * 0.4342944819032518 * 1.0000000000000002 +
-             fabs(log_low) * 3.857e-16) + fabs(scaled) * 7.888609052210118e-31;
+    var high: float64 = 0.0;
+    var bound: float64 = 0.0;
+    if (fabs(x - 1.0) >= 0.0078125) {
+      high = log_stages.log10_fast(x, &low);
+      bound = 5.2e-21;
+    } else {
+      var log_low: float64 = 0.0;
+      var quick: float64 = log_stages.log_quick(x, &log_low, &bound);
+      high = double_double.multiply(
+        quick,
+        log_low,
+        0.4342944819032518,
+        1.098319650216765e-17,
+        &low
+      );
+      bound = (bound * 0.4342944819032518 * 1.0000000000000002 + fabs(log_low) * 3.857e-16) +
+              fabs(high) * 7.888609052210118e-31;
+    }
     var clear: bool = false;
-    var rounded: float64 = double_double.round_if_within(scaled, low, bound, &clear);
+    var rounded: float64 = double_double.round_if_within(high, low, bound, &clear);
     if (clear) { return rounded; }
   }
   return log10_settled(bits);
