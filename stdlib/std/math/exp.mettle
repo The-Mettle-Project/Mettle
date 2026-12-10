@@ -169,13 +169,14 @@ export fn expm1(x: float64) -> float64 {
     var low: float64 = 0.0;
     var high: float64 = 0.0;
     var bound: float64 = 0.0;
-    // the small pair within 2^-52.2 x^2 of x, the fast one within 2^-67.1 of e^x
+    // the small pair within 2^-52.2 x^2 of x; the fast one within 5.2e-20 e^x, its low part's
+    // sum adding 2^-52 of 3.2e-5 e^x, so exp's test at 7e-20 holds with e^x <= |high| + 1
     if (offset < 0x0310000000000000) {
       high = exp_stages.expm1_small(x, &low);
       bound = fabs(x) * (x * x * 8.881784197001252e-16 + 8.470329472543003e-22);
     } else {
       high = exp_stages.expm1_fast(x, &low);
-      bound = (fabs(high) + 1.0) * 2.710505431213761e-20;
+      bound = (fabs(high) + 1.0) * 7.0e-20;
     }
     var clear: bool = false;
     var rounded: float64 = double_double.round_if_within(high, low, bound, &clear);

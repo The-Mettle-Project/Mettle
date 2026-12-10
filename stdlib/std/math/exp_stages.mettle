@@ -337,30 +337,19 @@ export fn expm1_small_accurate(x: float64, low_out: float64*) -> float64 {
   return sum;
 }
 
-// e^x - 1 as a pair within 2^-67 of e^x for 2^-5 <= |x| < 708 and x > -40
+// e^x - 1 as a pair for 2^-5 <= |x| < 708 and x > -40, within exp_pair's 4.76e-20 and the fit's
+// 2^-69 of e^x / 2^(k >> 7), each scaled by that power of two exactly
 @inline export fn expm1_fast(x: float64, low_out: float64*) -> float64 {
-  var k: int64 = double_double.round_away(x * 184.6649652337873);
-  var steps: float64 = (float64)k;
-  var head: float64 = x - steps * 0.0054152123482253955;
-  var middle_error: float64 = 0.0;
-  var r: float64 = double_double.two_sum(head, steps * 1.0082281460979481e-13, &middle_error);
-  var r_low: float64 = middle_error + steps * 1.828745223881112e-25;
-  var j: int64 = (k & 127) * 2;
+  var shifted: float64 = __mtl_fma(x, 184.6649652337873, 6755399441055744.0);
+  var steps: float64 = shifted - 6755399441055744.0;
+  var k: int64 = __mtl_f64_bits(shifted) - 0x4338000000000000;
+  var head: float64 = __mtl_fma(steps, -0.005415212348452769, x);
+  var low: float64 = 0.0;
+  var high: float64 = exp_pair(k, head, steps * -3.2819649005320973e-13, &low);
   var scale: float64 = __mtl_f64_from_bits((1023 + (k >> 7)) << 52);
-  var high: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j]) * scale;
-  var table_low: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j + 1]) * scale;
-  var square: float64 = r * r;
-  var poly: float64 = square * ((0.5 + r * 0.16666666666666666) +
-                                square * (0.041666666666666664 + r * 0.008333333333333333) +
-                                (square * square) * 0.001388888888888889);
-  var product_error: float64 = 0.0;
-  var product: float64 = double_double.exact_product(high, r, &product_error);
-  var shifted_error: float64 = 0.0;
-  var shifted: float64 = double_double.two_sum(high, -1.0, &shifted_error);
   var sum_error: float64 = 0.0;
-  var sum: float64 = double_double.two_sum(shifted, product, &sum_error);
-  *low_out = (sum_error + shifted_error) +
-             (product_error + (high * (r_low + poly) + table_low * (1.0 + r)));
+  var sum: float64 = double_double.two_sum(high * scale, -1.0, &sum_error);
+  *low_out = sum_error + low * scale;
   return sum;
 }
 
