@@ -30,8 +30,8 @@ angle_low = (low + (h + T) * dr) * (1 + e12);
 signed = sg * sum;
 turned = (ph - signed) * (1 + e13);
 de = -(ph - signed) * e13 * (1 + e14);
-pr = (pl - sg * angle_low) * (1 + e15);
-low3 = (de + pr) * (1 + e16);
+pr = (de + pl) * (1 + e15);
+low3 = (pr - sg * angle_low) * (1 + e16);
 computed2 = turned + low3;
 Ideal2 = ph + pl - sg * (Ideal + (h + T) * dr * (1 + ed));
 
@@ -47,8 +47,9 @@ Ideal2 = ph + pl - sg * (Ideal + (h + T) * dr * (1 + ed));
   /\ e16 in [-1b-52, 1b-52] /\ dr in [-2.9e-16, 2.9e-16] /\ ed in [-1b-48, 1b-48]
   -> computed2 - Ideal2 in [-3.32e-22, 3.32e-22] }
 
-computed2 - Ideal2 -> -sg * (computed - Ideal) + (ph - signed) * e13 * (1 - (1 + e14) * (1 + e16))
-    + (pl - sg * angle_low) * ((1 + e15) * (1 + e16) - 1) - sg * (low + (h + T) * dr) * e12
+computed2 - Ideal2 -> -sg * (computed - Ideal)
+    + (ph - signed) * e13 * (1 - (1 + e14) * (1 + e15) * (1 + e16))
+    + pl * ((1 + e15) * (1 + e16) - 1) - sg * angle_low * e16 - sg * (low + (h + T) * dr) * e12
     + sg * (h + T) * dr * ed;
 computed - Ideal -> T * eq + T * Z * (p - P) + T * Z * (G * p - S * lr) + l * e6
     + (cube * p + inner) * e7 + (h + t) * e8 * (1 - (1 + e9) * (1 + e11))
