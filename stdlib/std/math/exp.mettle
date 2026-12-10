@@ -162,7 +162,7 @@ export fn expm1(x: float64) -> float64 {
       bound = fabs(x) * (x * x * 8.881784197001252e-16 + 8.470329472543003e-22);
     } else {
       high = exp_stages.expm1_fast(x, &low);
-      bound = (fabs(high) + 1.0) * 2.710505431213761e-20;
+      bound = (fabs(high) + 1.0) * 7.0e-20;
     }
     var clear: bool = false;
     var rounded: float64 = double_double.round_if_within(high, low, bound, &clear);
