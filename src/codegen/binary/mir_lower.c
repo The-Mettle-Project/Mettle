@@ -1939,6 +1939,12 @@ static int mir_gate_arith(CodeGenerator *generator,
   return 1;
 }
 
+static int mir_fma_operand_kind_ok(const IROperand *operand) {
+  return operand->kind == IR_OPERAND_TEMP ||
+         operand->kind == IR_OPERAND_SYMBOL ||
+         operand->kind == IR_OPERAND_INT || operand->kind == IR_OPERAND_FLOAT;
+}
+
 static int mir_gate_convert(CodeGenerator *generator,
                        const IRFunction *ir_function,
                        const IRInstruction *in, size_t i,
@@ -1962,8 +1968,14 @@ static int mir_gate_convert(CodeGenerator *generator,
     }
     if (in->is_float) {
       if (strcmp(in->text, "-") != 0 && strcmp(in->text, "+") != 0 &&
-          strcmp(in->text, "sqrt") != 0 && strcmp(in->text, "bitsf") != 0) {
+          strcmp(in->text, "sqrt") != 0 && strcmp(in->text, "bitsf") != 0 &&
+          strcmp(in->text, "fma") != 0) {
         return mir_trace_bail(ir_function, "unary:float_or_unsupported");
+      }
+      if (strcmp(in->text, "fma") == 0 &&
+          (in->argument_count != 1 || !mir_fma_operand_kind_ok(&in->rhs) ||
+           !mir_fma_operand_kind_ok(&in->arguments[0]))) {
+        return mir_trace_bail(ir_function, "unary:operand_kind");
       }
     } else if (strcmp(in->text, "-") != 0 && strcmp(in->text, "~") != 0 &&
                strcmp(in->text, "+") != 0 && strcmp(in->text, "!") != 0 &&
@@ -4951,6 +4963,29 @@ static int mir_lower_binary(MirFunction *fn, CodeGenerator *g,
   return 0;
 }
 
+static int mir_lower_fma(MirFunction *fn, CodeGenerator *g,
+                         BinaryFunctionContext *ctx, MirNameMap *map,
+                         const IRInstruction *in, MirOperand dst, int w) {
+  MirOperand x = coerce_float_operand(fn, g, ctx, map, &in->lhs, w);
+  MirOperand y = coerce_float_operand(fn, g, ctx, map, &in->rhs, w);
+  MirOperand z = coerce_float_operand(fn, g, ctx, map, &in->arguments[0], w);
+  MirVregId acc = mir_new_vreg(fn, MIR_RC_XMM, w);
+  if (acc == MIR_VREG_NONE) {
+    return 0;
+  }
+  if (x.kind == MIR_OPK_FIMM && y.kind == MIR_OPK_FIMM) {
+    MirVregId factor = mir_new_vreg(fn, MIR_RC_XMM, w);
+    if (factor == MIR_VREG_NONE ||
+        !mir_emit_fmov(fn, mir_op_vreg(factor), y, w)) {
+      return 0;
+    }
+    y = mir_op_vreg(factor);
+  }
+  return mir_emit_fmov(fn, mir_op_vreg(acc), z, w) &&
+         mir_emit1(fn, MIR_FMA, mir_op_vreg(acc), x, y, w, 0, 0) &&
+         mir_emit_fmov(fn, dst, mir_op_vreg(acc), w);
+}
+
 static int mir_lower_unary(MirFunction *fn, CodeGenerator *g,
                         BinaryFunctionContext *ctx, MirNameMap *map,
                         const IRInstruction *in,
@@ -4977,6 +5012,9 @@ static int mir_lower_unary(MirFunction *fn, CodeGenerator *g,
     if (in->is_float) {
       int fb = code_generator_binary_instruction_result_float_bits(g, ctx, in);
       int w = fb ? fb / 8 : 8;
+      if (strcmp(op, "fma") == 0) {
+        return mir_lower_fma(fn, g, ctx, map, in, dst, w);
+      }
       MirOperand x = coerce_float_operand(fn, g, ctx, map, &in->lhs, w);
       if (strcmp(op, "+") == 0) {
         return mir_emit_fmov(fn, dst, x, w);

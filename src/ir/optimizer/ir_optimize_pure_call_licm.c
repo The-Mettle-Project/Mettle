@@ -230,6 +230,9 @@ static void pure_licm_global_effects(const IRFunction *function,
     case IR_OP_RETURN:
       pure_licm_effects_note_read(function, &inst->lhs, fx);
       pure_licm_effects_note_read(function, &inst->rhs, fx);
+      for (size_t a = 0; a < inst->argument_count; a++) {
+        pure_licm_effects_note_read(function, &inst->arguments[a], fx);
+      }
       if (ir_instruction_writes_destination(inst) &&
           ir_operand_is_symbol(&inst->dest) &&
           pure_licm_symbol_is_global(function, inst->dest.name) &&

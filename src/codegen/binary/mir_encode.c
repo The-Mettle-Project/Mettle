@@ -1263,6 +1263,64 @@ static int encode_fsqrt(MirFunction *fn, const MirInst *in) {
                                 : 1;
 }
 
+static int xmm_operand_in_register(const MirFunction *fn,
+                                   const MirOperand *op) {
+  return op->kind == MIR_OPK_PHYS ||
+         (op->kind == MIR_OPK_VREG && fn->vregs[op->vreg].in_register);
+}
+
+static int encode_fma_memory(MirFunction *fn, int w, BinaryXmmRegister d,
+                             BinaryXmmRegister s1, const MirOperand *s2) {
+  BinaryCodeBuffer *code = &fn->context->code;
+  BinaryGpRegister base = frame_base(fn);
+  int disp = frame_disp(fn, -fn->vregs[s2->vreg].spill_offset);
+  return wcs_vex3(code, 2, 1, 0, w == 8, (int)d, (int)base, (int)s1) &&
+         binary_code_buffer_append_u8(code, 0xB9) &&
+         wcs_avx_modrm_mem_disp(code, (int)d, (int)base, disp);
+}
+
+static int encode_fma(MirFunction *fn, const MirInst *in) {
+  BinaryCodeBuffer *code = &fn->context->code;
+  int w = in->width;
+  int ok = 1;
+  const MirOperand *x = &in->a;
+  const MirOperand *y = &in->b;
+  BinaryXmmRegister D;
+  int dst_in_reg = dst_is_xmm_reg(fn, &in->dst, &D);
+  if (!dst_in_reg) {
+    D = xmm_value(fn, &in->dst, FSCRATCH_A, w, &ok);
+    if (!ok) {
+      return enc_err(fn, "out of memory in fma");
+    }
+  }
+  if (!xmm_operand_in_register(fn, y) && xmm_operand_in_register(fn, x)) {
+    x = &in->b;
+    y = &in->a;
+  }
+  if (!xmm_operand_in_register(fn, y) && y->kind != MIR_OPK_VREG &&
+      x->kind == MIR_OPK_VREG) {
+    x = &in->b;
+    y = &in->a;
+  }
+  BinaryXmmRegister s1 = xmm_value(fn, x, FSCRATCH_B, w, &ok);
+  if (!ok) {
+    return enc_err(fn, "out of memory in fma");
+  }
+  if (xmm_operand_in_register(fn, y)) {
+    BinaryXmmRegister s2 = xmm_value(fn, y, FSCRATCH_B, w, &ok);
+    ok = ok && (w == 4 ? wcs_fmadd231ss(code, (int)D, (int)s1, (int)s2)
+                       : wcs_fmadd231sd(code, (int)D, (int)s1, (int)s2));
+  } else if (y->kind == MIR_OPK_VREG) {
+    ok = encode_fma_memory(fn, w, D, s1, y);
+  } else {
+    return enc_err(fn, "fma has two constant factors");
+  }
+  if (!ok) {
+    return enc_err(fn, "out of memory in fma");
+  }
+  return dst_in_reg ? 1 : xmm_store(fn, &in->dst, D, w);
+}
+
 static int encode_cvtph2ps(MirFunction *fn, const MirInst *in) {
   BinaryCodeBuffer *code = &fn->context->code;
   int ok;
@@ -3453,6 +3511,9 @@ static int mir_encode_float_convert(MirEncodeState *st, const MirInst *in) {
     case MIR_FSQRT:
       ok = encode_fsqrt(fn, in);
       break;
+    case MIR_FMA:
+      ok = encode_fma(fn, in);
+      break;
     case MIR_CVTPH2PS:
       ok = encode_cvtph2ps(fn, in);
       break;
@@ -4593,6 +4654,7 @@ static const MirEncodeHandler MIR_ENCODERS[MIR_OPCODE_COUNT] = {
     [MIR_CVTF2SI] = mir_encode_float_convert,
     [MIR_CVTF2F] = mir_encode_float_convert,
     [MIR_FSQRT] = mir_encode_float_convert,
+    [MIR_FMA] = mir_encode_float_convert,
     [MIR_CVTPH2PS] = mir_encode_float_convert,
     [MIR_CVTPS2PH] = mir_encode_float_convert,
     [MIR_MOVD_TO_XMM] = mir_encode_float_convert,

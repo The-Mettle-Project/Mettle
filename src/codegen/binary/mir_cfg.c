@@ -11,7 +11,7 @@ typedef struct {
 } MirCfgLabelMap;
 
 int mir_cfg_insn_reads_dst(const MirInst *in) {
-  return in->op == MIR_CMOV || in->op == MIR_CMOVCC;
+  return in->op == MIR_CMOV || in->op == MIR_CMOVCC || in->op == MIR_FMA;
 }
 
 static int mir_cfg_operand_vregs(const MirOperand *op, MirVregId *out) {

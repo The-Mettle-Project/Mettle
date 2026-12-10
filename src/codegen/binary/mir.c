@@ -284,6 +284,7 @@ static const char *const MIR_OPCODE_NAMES[MIR_OPCODE_COUNT] = {
     [MIR_FSUB] = "fsub",
     [MIR_FXOR] = "fxor",
     [MIR_FSQRT] = "fsqrt",
+    [MIR_FMA] = "fma",
     [MIR_FMUL] = "fmul",
     [MIR_FDIV] = "fdiv",
     [MIR_FDUP] = "fdup",

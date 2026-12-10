@@ -6906,9 +6906,45 @@ static int ii_op_store(IRInterpMachine *machine, IIFrame *frame,
 static int ii_sym_unary(IRInterpMachine *machine, const IRInstruction *insn,
                         const IRInterpValue *a, IRInterpValue *out);
 
+static int ii_op_fma(IRInterpMachine *machine, IIFrame *frame,
+                     const IRInstruction *insn) {
+  IRInterpValue v[3], out;
+  int narrow = insn->float_bits == 32;
+  if (insn->argument_count != 1) {
+    ii_fail(machine, IR_INTERP_UNSUPPORTED, "fma without its addend");
+    return 0;
+  }
+  if (!ii_fetch(machine, frame, &insn->lhs, &v[0]) ||
+      !ii_fetch(machine, frame, &insn->rhs, &v[1]) ||
+      !ii_fetch(machine, frame, &insn->arguments[0], &v[2])) {
+    return 0;
+  }
+  if (g_ii_symbolic && machine->num && (v[0].term || v[1].term || v[2].term)) {
+    unsigned width = narrow ? 32 : 64;
+    NumTerm args[3];
+    for (int k = 0; k < 3; k++) {
+      args[k] = ii_sym_term(machine, &v[k], width, 1);
+    }
+    out = ii_sym_value(machine,
+                       num_op(machine->num, NUM_FFMA, width, 0, args, 3), 1);
+  } else if (narrow) {
+    out = ii_float_value((double)mettle_fmaf_exact((float)ii_as_float(&v[0]),
+                                                   (float)ii_as_float(&v[1]),
+                                                   (float)ii_as_float(&v[2])));
+  } else {
+    out = ii_float_value(mettle_fma_exact(
+        ii_as_float(&v[0]), ii_as_float(&v[1]), ii_as_float(&v[2])));
+  }
+  out.undefined = v[0].undefined || v[1].undefined || v[2].undefined;
+  return ii_store_dest(machine, frame, &insn->dest, &out);
+}
+
 static int ii_op_unary(IRInterpMachine *machine, IIFrame *frame,
                         const IRInstruction *insn) {
   IRInterpValue a, out;
+  if (insn->text && strcmp(insn->text, "fma") == 0) {
+    return ii_op_fma(machine, frame, insn);
+  }
   if (!ii_fetch(machine, frame, &insn->lhs, &a)) {
     return 0;
   }

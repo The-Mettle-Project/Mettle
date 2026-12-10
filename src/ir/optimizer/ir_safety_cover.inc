@@ -214,6 +214,8 @@ static unsigned safety_number_defined(SafetyCover *cover, const IRInstruction *i
     return safety_number_binary(cover, in);
   case IR_OP_CAST:
   case IR_OP_UNARY:
+    if (in->argument_count != 0)
+      break;
     made.kind = SAFETY_NUMBER_OP;
     made.op = in->op;
     made.text = in->text;

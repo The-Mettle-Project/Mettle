@@ -141,6 +141,7 @@ typedef enum {
   MIR_FDIV,
   MIR_FXOR,
   MIR_FSQRT,
+  MIR_FMA,
   MIR_FDUP,
   MIR_FEXTHI,
   MIR_CVTSI2F,

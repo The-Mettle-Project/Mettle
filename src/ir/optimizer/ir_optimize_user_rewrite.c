@@ -126,7 +126,7 @@ static int rw_operand_slot_count(const IRInstruction *insn) {
     return 2;
   case IR_OP_UNARY:
   case IR_OP_CAST:
-    return 1;
+    return insn->argument_count == 0 ? 1 : -1;
   case IR_OP_CALL:
     return (int)insn->argument_count;
   default:

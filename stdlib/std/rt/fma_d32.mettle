@@ -1,0 +1,22 @@
+import "std/rt/fma_f";
+
+@naked export fn __mettle_rvd_fma(a: int64, b: int64, c: int64) -> int64 {
+  asm {
+    addi sp, sp, -32
+    sw a0, 0(sp)
+    sw a1, 4(sp)
+    sw a2, 8(sp)
+    sw a3, 12(sp)
+    sw a4, 16(sp)
+    sw a5, 20(sp)
+    fld ft0, 0(sp)
+    fld ft1, 8(sp)
+    fld ft2, 16(sp)
+    fmadd.d ft0, ft0, ft1, ft2
+    fsd ft0, 0(sp)
+    lw a0, 0(sp)
+    lw a1, 4(sp)
+    addi sp, sp, 32
+    ret
+  }
+}

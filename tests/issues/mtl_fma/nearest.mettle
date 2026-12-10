@@ -1,0 +1,25 @@
+import "std/io";
+import "cases";
+
+@noinline fn tenth_less(x: float32) -> float32 { return __mtl_fma(x, 0.1, -0.3); }
+
+fn folded() -> int64 {
+  var bad: int64 = 0;
+  var a: float64 = 1.0 + 1.0 / 134217728.0;
+  var b: float64 = 1.0 - 1.0 / 134217728.0;
+  var e: float64 = __mtl_fma(a, b, -(a * b));
+  if (__mtl_f64_bits(e) != -4859383997932765184) { bad = bad + 1; }
+  var f: float32 = __mtl_fma((float32)3.0, (float32)0.1, (float32)-0.3);
+  if (__mtl_f32_bits(f) != (uint32)0xB2000000) { bad = bad + 1; }
+  if (__mtl_f32_bits(tenth_less((float32)3.0)) != (uint32)0xB2000000) { bad = bad + 1; }
+  return bad;
+}
+
+fn check() -> int64 { return check64(0) + check32(0) + folded(); }
+
+@test fn fma_nearest() -> int32 { return (int32)check(); }
+
+fn main() -> int32 {
+  println("fma bad {check()}");
+  return 0;
+}

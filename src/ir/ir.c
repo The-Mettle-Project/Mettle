@@ -6241,6 +6241,13 @@ static unsigned char ir_gpu_instruction_result_uniformity(
       return lhs < IR_GPU_UNIFORM_SUBGROUP ? lhs : IR_GPU_UNIFORM_SUBGROUP;
     return lhs;
   case IR_OP_UNARY:
+    for (size_t i = 0; i < instruction->argument_count; i++) {
+      unsigned char argument =
+          ir_gpu_uniform_operand(map, &instruction->arguments[i]);
+      if (argument > rhs)
+        rhs = argument;
+    }
+    return lhs > rhs ? lhs : rhs;
   case IR_OP_CAST:
     return lhs;
   case IR_OP_BINARY:
