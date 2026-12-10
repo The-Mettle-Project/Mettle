@@ -35,7 +35,7 @@ low3 = (pr - sg * angle_low) * (1 + e16);
 computed2 = turned + low3;
 Ideal2 = ph + pl - sg * (Ideal + (h + T) * dr * (1 + ed));
 
-{ T in [-0.00792, 0.00792] /\ h in [0, 0.7776] /\ sg in [-1, 1]
+{ T in [-0.00792, 0.00792] /\ h in [0, 0.786] /\ sg in [-1, 1]
   /\ ph in [0x1.921fb54442d18p0, 0x1.921fb54442d18p1]
   /\ pl in [0x1.1a62633145c07p-54, 0x1.1a62633145c07p-53] /\ eh in [-1b-53, 1b-53]
   /\ eq in [-7e-31, 7e-31] /\ lr in [-6.7e-16, 6.7e-16]
