@@ -907,6 +907,16 @@ static void type_checker_retype_predeclared_constants(TypeChecker *checker,
   }
 }
 
+static void predeclare_forget_types(ASTNode *node) {
+  if (!node) {
+    return;
+  }
+  node->resolved_type = NULL;
+  for (size_t i = 0; i < node->child_count; i++) {
+    predeclare_forget_types(node->children[i]);
+  }
+}
+
 static void type_checker_predeclare_integer_constants(TypeChecker *checker,
                                                      Program *prog) {
   for (size_t i = 0; i < prog->declaration_count; i++) {
@@ -915,6 +925,7 @@ static void type_checker_predeclare_integer_constants(TypeChecker *checker,
     Type *type;
     Symbol *symbol;
     long long value = 0;
+    int evaluated;
     if (!decl || decl->type != AST_VAR_DECLARATION || !decl->data) {
       continue;
     }
@@ -926,9 +937,13 @@ static void type_checker_predeclare_integer_constants(TypeChecker *checker,
     type = predeclare_integer_type(checker, prog, var_decl->type_name);
     if (!type || !type_checker_is_integer_type(type) ||
         symbol_table_lookup_current_scope(checker->symbol_table,
-                                          var_decl->name) ||
-        !type_checker_eval_integer_constant_with_checker(
-            checker, var_decl->initializer, &value)) {
+                                          var_decl->name)) {
+      continue;
+    }
+    evaluated = type_checker_eval_integer_constant_with_checker(
+        checker, var_decl->initializer, &value);
+    predeclare_forget_types(var_decl->initializer);
+    if (!evaluated) {
       continue;
     }
     symbol = symbol_create(var_decl->name, SYMBOL_CONSTANT, type);
