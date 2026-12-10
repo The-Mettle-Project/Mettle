@@ -258,6 +258,11 @@ static const BinaryXmmRegister MIR_XMM_NONVOL_POOL[] = {
   (sizeof(MIR_XMM_NONVOL_POOL) / sizeof(MIR_XMM_NONVOL_POOL[0]))
 
 static int mir_gp_is_nonvolatile(BinaryGpRegister reg) {
+  const BinaryAbi *abi = code_generator_binary_active_abi();
+  if (abi && abi->counts_classes_separately &&
+      (reg == BINARY_GP_RSI || reg == BINARY_GP_RDI)) {
+    return 0;
+  }
   return code_generator_binary_gp_register_is_win64_nonvolatile(reg);
 }
 
@@ -2757,6 +2762,8 @@ static int mir_regalloc_report_saved(MirFunction *fn) {
       return 0;
     }
   }
+  const BinaryAbi *abi = code_generator_binary_active_abi();
+  unsigned callee_saved = abi ? abi->xmm_callee_saved : 0xFFC0u;
   unsigned used_xmm = 0;
   for (size_t i = 0; i < fn->vreg_count; i++) {
     MirVreg *vr = &fn->vregs[i];
@@ -2764,10 +2771,9 @@ static int mir_regalloc_report_saved(MirFunction *fn) {
       used_xmm |= 1u << (unsigned)vr->phys;
     }
   }
-  const BinaryAbi *abi = code_generator_binary_active_abi();
+  used_xmm &= callee_saved;
   for (size_t i = 0; i < fn->insn_count; i++) {
-    used_xmm |= mir_inst_xmm_clobbers(&fn->insns[i]) &
-                (abi ? abi->xmm_callee_saved : 0u);
+    used_xmm |= mir_inst_xmm_clobbers(&fn->insns[i]) & callee_saved;
   }
   for (int reg = 6; reg < 16; reg++) {
     if ((used_xmm & (1u << (unsigned)reg)) &&

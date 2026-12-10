@@ -1029,6 +1029,33 @@ static int xmm_mov(BinaryCodeBuffer *code, BinaryXmmRegister dst,
              code, (unsigned char)(0xC0 | ((dst & 7) << 3) | (src & 7)));
 }
 
+typedef struct {
+  size_t disp_off;
+  uint64_t bits;
+} MirFloatConstantUse;
+
+static MirFloatConstantUse *g_float_constant_uses;
+static size_t g_float_constant_use_count;
+static size_t g_float_constant_use_capacity;
+
+static int xmm_note_fimm(BinaryCodeBuffer *code, uint64_t bits) {
+  if (g_float_constant_use_count == g_float_constant_use_capacity) {
+    size_t capacity =
+        g_float_constant_use_capacity ? g_float_constant_use_capacity * 2u : 32u;
+    MirFloatConstantUse *grown = (MirFloatConstantUse *)realloc(
+        g_float_constant_uses, capacity * sizeof(MirFloatConstantUse));
+    if (!grown) {
+      return 0;
+    }
+    g_float_constant_uses = grown;
+    g_float_constant_use_capacity = capacity;
+  }
+  g_float_constant_uses[g_float_constant_use_count].disp_off = code->size;
+  g_float_constant_uses[g_float_constant_use_count].bits = bits;
+  g_float_constant_use_count++;
+  return binary_code_buffer_append_u32(code, 0);
+}
+
 static int xmm_load_fimm(MirFunction *fn, uint64_t bits,
                          BinaryXmmRegister target, int width) {
   BinaryCodeBuffer *code = &fn->context->code;
@@ -1036,12 +1063,17 @@ static int xmm_load_fimm(MirFunction *fn, uint64_t bits,
     return binary_emit_pxor_xmm_xmm(code, target, target);
   }
   if (width == 4) {
-    return binary_emit_mov_reg_imm32_zero_extend(code, SCRATCH_A,
-                                                 (uint32_t)bits) &&
-           binary_emit_movd_xmm_reg(code, target, SCRATCH_A);
+    bits &= 0xFFFFFFFFu;
   }
-  return binary_emit_mov_reg_imm64(code, SCRATCH_A, bits) &&
-         binary_emit_movq_xmm_reg(code, target, SCRATCH_A);
+  if (!binary_code_buffer_append_u8(code, width == 4 ? 0xF3 : 0xF2) ||
+      !binary_emit_rex(code, 0, target >> 3, 0, 0) ||
+      !binary_code_buffer_append_u8(code, 0x0F) ||
+      !binary_code_buffer_append_u8(code, 0x10) ||
+      !binary_code_buffer_append_u8(
+          code, (unsigned char)(0x05 | ((target & 7) << 3)))) {
+    return 0;
+  }
+  return xmm_note_fimm(code, bits);
 }
 
 static int mir_emit_preserve_volatiles(MirFunction *fn, const MirInst *in,
@@ -1159,6 +1191,58 @@ static int vex_scalar_arith(MirFunction *fn, MirOpcode op, int width,
                      a, b);
 }
 
+static unsigned char vex_scalar_arith_opcode(MirOpcode op) {
+  switch (op) {
+  case MIR_FADD: return 0x58;
+  case MIR_FSUB: return 0x5C;
+  case MIR_FMUL: return 0x59;
+  case MIR_FDIV: return 0x5E;
+  default: return 0;
+  }
+}
+
+static int mir_fimm_is_nan(long long imm, int width) {
+  uint64_t bits = (uint64_t)imm;
+  if (width == 4) {
+    return (bits & 0x7F800000u) == 0x7F800000u && (bits & 0x007FFFFFu) != 0;
+  }
+  return (bits & 0x7FF0000000000000ull) == 0x7FF0000000000000ull &&
+         (bits & 0x000FFFFFFFFFFFFFull) != 0;
+}
+
+static int mir_operand_in_memory(const MirFunction *fn, const MirOperand *op,
+                                 int width) {
+  if (op->kind == MIR_OPK_FIMM) {
+    return op->imm != 0;
+  }
+  return op->kind == MIR_OPK_VREG && !fn->vregs[op->vreg].in_register &&
+         fn->vregs[op->vreg].width == width;
+}
+
+static int vex_scalar_arith_memory(MirFunction *fn, unsigned char opcode,
+                                   int width, BinaryXmmRegister dst,
+                                   BinaryXmmRegister a, const MirOperand *b) {
+  BinaryCodeBuffer *code = &fn->context->code;
+  int pp = width == 4 ? 2 : 3;
+  if (b->kind == MIR_OPK_FIMM) {
+    uint64_t bits = (uint64_t)b->imm;
+    if (width == 4) {
+      bits &= 0xFFFFFFFFu;
+    }
+    return wcs_vex3(code, 1, pp, 0, 0, (int)dst, 0, (int)a) &&
+           binary_code_buffer_append_u8(code, opcode) &&
+           binary_code_buffer_append_u8(
+               code, (unsigned char)(0x05 | ((dst & 7) << 3))) &&
+           xmm_note_fimm(code, bits);
+  }
+  const MirVreg *v = &fn->vregs[b->vreg];
+  BinaryGpRegister base = frame_base(fn);
+  return wcs_vex3(code, 1, pp, 0, 0, (int)dst, (int)base, (int)a) &&
+         binary_code_buffer_append_u8(code, opcode) &&
+         wcs_avx_modrm_mem_disp(code, (int)dst, (int)base,
+                                frame_disp(fn, -v->spill_offset));
+}
+
 static int encode_fbinop(MirFunction *fn, const MirInst *in) {
   int w = in->width;
   BinaryXmmRegister D;
@@ -1167,6 +1251,24 @@ static int encode_fbinop(MirFunction *fn, const MirInst *in) {
   int dst_in_reg = dst_is_xmm_reg(fn, &in->dst, &D);
   if (!dst_in_reg) {
     D = FSCRATCH_A;
+  }
+  unsigned char opcode = vex_scalar_arith_opcode(in->op);
+  if (opcode && (w == 4 || w == 8)) {
+    const MirOperand *left = &in->a;
+    const MirOperand *right = &in->b;
+    if ((in->op == MIR_FADD || in->op == MIR_FMUL) &&
+        !mir_operand_in_memory(fn, right, w) && mir_operand_in_memory(fn, left, w) &&
+        !(left->kind == MIR_OPK_FIMM && mir_fimm_is_nan(left->imm, w))) {
+      left = &in->b;
+      right = &in->a;
+    }
+    if (mir_operand_in_memory(fn, right, w)) {
+      BinaryXmmRegister aval = xmm_value(fn, left, FSCRATCH_A, w, &ok);
+      if (!ok || !vex_scalar_arith_memory(fn, opcode, w, D, aval, right)) {
+        return enc_err(fn, "out of memory in float op");
+      }
+      return dst_in_reg ? 1 : xmm_store(fn, &in->dst, FSCRATCH_A, w);
+    }
   }
   BinaryXmmRegister aval = xmm_value(fn, &in->a, FSCRATCH_A, w, &ok);
   if (!ok) {
@@ -1917,8 +2019,7 @@ static int mir_home_float_params(MirFunction *fn, MirXmmMove *mv, int n) {
         }
       }
       if (!dst_is_src) {
-        if (!binary_emit_sse_reg_reg(code, 0xF2, 0, 0x0F, 0x10,
-                                     (BinaryXmmRegister)mv[i].dst, mv[i].src)) {
+        if (!xmm_mov(code, (BinaryXmmRegister)mv[i].dst, mv[i].src, 8)) {
           return enc_err(fn, "out of memory homing float parameter");
         }
         mv[i].done = 1;
@@ -1935,8 +2036,7 @@ static int mir_home_float_params(MirFunction *fn, MirXmmMove *mv, int n) {
         break;
       }
     }
-    if (!binary_emit_sse_reg_reg(code, 0xF2, 0, 0x0F, 0x10, FSCRATCH_A,
-                                 (BinaryXmmRegister)mv[i].dst)) {
+    if (!xmm_mov(code, FSCRATCH_A, (BinaryXmmRegister)mv[i].dst, 8)) {
       return enc_err(fn, "out of memory breaking float-param cycle");
     }
     for (int j = 0; j < n; j++) {
@@ -1944,8 +2044,7 @@ static int mir_home_float_params(MirFunction *fn, MirXmmMove *mv, int n) {
         mv[j].src = FSCRATCH_A;
       }
     }
-    if (!binary_emit_sse_reg_reg(code, 0xF2, 0, 0x0F, 0x10,
-                                 (BinaryXmmRegister)mv[i].dst, mv[i].src)) {
+    if (!xmm_mov(code, (BinaryXmmRegister)mv[i].dst, mv[i].src, 8)) {
       return enc_err(fn, "out of memory homing float parameter");
     }
     mv[i].done = 1;
@@ -3233,7 +3332,7 @@ static int mir_emit_label_branch(MirEncodeState *st, unsigned char cc,
   return placed &&
          binary_label_fixup_table_add(&ctx->label_fixups, label, off) &&
          mir_relax_note_branch(&st->relax, start, ctx->code.size - start, cc,
-                               label, fixup);
+                               ctx->label_fixups.items[fixup].name, fixup);
 }
 
 static int mir_encode_return(MirEncodeState *st, const MirInst *in) {
@@ -3545,7 +3644,24 @@ static int mir_encode_float_compare(MirEncodeState *st, const MirInst *in) {
       int cmp = (in->width == 4)
                     ? binary_emit_ucomiss_xmm_xmm(&ctx->code, av, bv)
                     : binary_emit_ucomisd_xmm_xmm(&ctx->code, av, bv);
-      if (!cmp || !mir_emit_label_branch(st, in->cc, in->dst.sym)) {
+      if (!cmp) {
+        ok = enc_err(fn, "out of memory in fcmpbr");
+        break;
+      }
+      if (in->cc == 0x85) {
+        ok = mir_emit_label_branch(st, 0x85, in->dst.sym) &&
+             mir_emit_label_branch(st, 0x8A, in->dst.sym);
+      } else if (in->cc == 0x84) {
+        char ordered[64];
+        snprintf(ordered, sizeof(ordered), ".Lmtlc.ord.%p.%zu", (void *)fn,
+                 st->index);
+        ok = mir_emit_label_branch(st, 0x8A, ordered) &&
+             mir_emit_label_branch(st, 0x84, in->dst.sym) &&
+             binary_label_table_define(&ctx->labels, ordered, ctx->code.size);
+      } else {
+        ok = mir_emit_label_branch(st, in->cc, in->dst.sym);
+      }
+      if (!ok) {
         ok = enc_err(fn, "out of memory in fcmpbr");
       }
       break;
@@ -4768,6 +4884,10 @@ static int mir_encode_relax(MirEncodeState *st, size_t annot_base) {
     st->pending_tables[t].lea_off =
         mir_relax_map(&st->relax, st->pending_tables[t].lea_off);
   }
+  for (size_t k = 0; k < g_float_constant_use_count; k++) {
+    g_float_constant_uses[k].disp_off =
+        mir_relax_map(&st->relax, g_float_constant_uses[k].disp_off);
+  }
   if (mir_annotate_enabled()) {
     mir_annotate_relocate(mir_relax_map_for_annotation, &st->relax, annot_base,
                           ctx->code.data);
@@ -4841,6 +4961,46 @@ static int mir_encode_jump_tables(MirEncodeState *st) {
   return 1;
 }
 
+static int mir_encode_float_constants(MirEncodeState *st) {
+  MirFunction *fn = st->fn;
+  BinaryFunctionContext *ctx = fn->context;
+
+  if (g_float_constant_use_count == 0) {
+    return 1;
+  }
+  while ((ctx->code.size & 7u) != 0u) {
+    if (!binary_code_buffer_append_u8(&ctx->code, 0xCC)) {
+      return enc_err(fn, "out of memory in float constants");
+    }
+  }
+  size_t pool = ctx->code.size;
+  size_t pool_count = 0;
+  for (size_t k = 0; k < g_float_constant_use_count; k++) {
+    uint64_t bits = g_float_constant_uses[k].bits;
+    size_t slot = pool_count;
+    for (size_t j = 0; j < pool_count; j++) {
+      uint64_t held = 0;
+      memcpy(&held, ctx->code.data + pool + j * 8u, sizeof(held));
+      if (held == bits) {
+        slot = j;
+        break;
+      }
+    }
+    if (slot == pool_count) {
+      if (!binary_code_buffer_append_u32(&ctx->code, (uint32_t)bits) ||
+          !binary_code_buffer_append_u32(&ctx->code, (uint32_t)(bits >> 32))) {
+        return enc_err(fn, "out of memory in float constants");
+      }
+      pool_count++;
+    }
+    if (!binary_function_context_patch_rel32(
+            ctx, g_float_constant_uses[k].disp_off, pool + slot * 8u)) {
+      return enc_err(fn, "float constant out of range");
+    }
+  }
+  return 1;
+}
+
 static int mir_encode_instruction(MirEncodeState *st, const MirInst *in) {
   MirEncodeHandler handler = (unsigned)in->op < (unsigned)MIR_OPCODE_COUNT
                                  ? MIR_ENCODERS[in->op]
@@ -4876,6 +5036,7 @@ int mir_encode(MirFunction *fn) {
            (void *)fn);
 
   home_fwd_clear();
+  g_float_constant_use_count = 0;
   if (!mir_layout_frame(fn) || !mir_emit_prologue(fn)) {
     return 0;
   }
@@ -4928,7 +5089,8 @@ int mir_encode(MirFunction *fn) {
   }
   mir_enc_name_map_free(&st.branch_targets);
   if (!ok || !mir_encode_relax(&st, annot_base) ||
-      !mir_encode_cold_divides(&st) || !mir_encode_jump_tables(&st)) {
+      !mir_encode_cold_divides(&st) || !mir_encode_jump_tables(&st) ||
+      !mir_encode_float_constants(&st)) {
     free((void *)st.vreg_uses);
     free(st.pending_tables);
     free(st.cold_divides.items);

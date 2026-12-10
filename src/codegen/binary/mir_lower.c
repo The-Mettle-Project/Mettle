@@ -414,8 +414,8 @@ static int mir_float_cmp_info(const char *op, int fused, int *swap,
   if (strcmp(op, ">=") == 0) { *swap = 0; *cc = fused ? 0x82 : 0x93; return 1; }
   if (strcmp(op, "<") == 0)  { *swap = 1; *cc = fused ? 0x86 : 0x97; return 1; }
   if (strcmp(op, "<=") == 0) { *swap = 1; *cc = fused ? 0x82 : 0x93; return 1; }
-  if (!fused && strcmp(op, "==") == 0) { *swap = 0; *cc = 0x94; return 1; }
-  if (!fused && strcmp(op, "!=") == 0) { *swap = 0; *cc = 0x95; return 1; }
+  if (strcmp(op, "==") == 0) { *swap = 0; *cc = fused ? 0x85 : 0x94; return 1; }
+  if (strcmp(op, "!=") == 0) { *swap = 0; *cc = fused ? 0x84 : 0x95; return 1; }
   return 0;
 }
 
@@ -9890,6 +9890,111 @@ static void mir_fuse_mask_test_branch(MirFunction *fn) {
   free(defs);
 }
 
+static unsigned char mir_float_set_branch_cc(unsigned char set_cc) {
+  switch (set_cc) {
+  case 0x97: return 0x86;
+  case 0x93: return 0x82;
+  case 0x94: return 0x85;
+  case 0x95: return 0x84;
+  default: return 0;
+  }
+}
+
+static int mir_float_set_step_ok(const MirInst *in) {
+  switch (in->op) {
+  case MIR_MOV: case MIR_MOVZX: case MIR_MOVSX: case MIR_ADD: case MIR_SUB:
+  case MIR_AND: case MIR_OR: case MIR_XOR: case MIR_IMUL: case MIR_NEG:
+  case MIR_NOT: case MIR_SHL: case MIR_SHR: case MIR_SAR: case MIR_FADD:
+  case MIR_FSUB: case MIR_FMUL: case MIR_FDIV: case MIR_FXOR: case MIR_FSQRT:
+  case MIR_CVTSI2F: case MIR_CVTF2SI: case MIR_CVTF2F: case MIR_MOVD_TO_XMM:
+  case MIR_MOVD_TO_GP:
+    return in->dst.kind == MIR_OPK_VREG;
+  default:
+    return 0;
+  }
+}
+
+static int mir_operand_names_vreg(const MirOperand *op, MirVregId v) {
+  MirVregId r[2];
+  mir_operand_reads_pair(op, r);
+  return r[0] == v || r[1] == v;
+}
+
+static int mir_float_set_operand_ok(const MirFunction *fn,
+                                    const MirOperand *op) {
+  return op->kind == MIR_OPK_FIMM ||
+         (op->kind == MIR_OPK_VREG && !fn->vregs[op->vreg].address_taken);
+}
+
+static void mir_fuse_float_set_branch(MirFunction *fn) {
+  int *uses = NULL;
+  int *defs = NULL;
+
+  if (!fn || fn->insn_count < 2 || fn->vreg_count == 0 ||
+      mtlc_target()->arch != MTLC_TARGET_ARCH_X86_64 ||
+      !mir_count_vreg_uses_defs(fn, &uses, &defs)) {
+    return;
+  }
+  for (size_t i = 0; i < fn->insn_count; i++) {
+    MirInst *set = &fn->insns[i];
+    if (set->op != MIR_FSETCC || set->dst.kind != MIR_OPK_VREG) {
+      continue;
+    }
+    unsigned char cc = mir_float_set_branch_cc(set->cc);
+    MirVregId held = set->dst.vreg;
+    if (!cc || fn->vregs[held].address_taken ||
+        !mir_float_set_operand_ok(fn, &set->a) ||
+        !mir_float_set_operand_ok(fn, &set->b)) {
+      continue;
+    }
+    MirInst *widen = NULL;
+    MirInst *br = NULL;
+    size_t next = i;
+    for (int steps = 0; steps < 8; steps++) {
+      next = mir_next_real_insn(fn, next);
+      if (next >= fn->insn_count) {
+        break;
+      }
+      MirInst *in = &fn->insns[next];
+      if (in->op == MIR_JCC) {
+        br = in;
+        break;
+      }
+      if (!widen && in->op == MIR_MOVZX && in->dst.kind == MIR_OPK_VREG &&
+          in->dst.vreg == held && in->a.kind == MIR_OPK_VREG &&
+          in->a.vreg == held) {
+        widen = in;
+        continue;
+      }
+      if (!mir_float_set_step_ok(in) || in->dst.vreg == held ||
+          mir_operand_names_vreg(&in->a, held) ||
+          mir_operand_names_vreg(&in->b, held) ||
+          (set->a.kind == MIR_OPK_VREG && in->dst.vreg == set->a.vreg) ||
+          (set->b.kind == MIR_OPK_VREG && in->dst.vreg == set->b.vreg)) {
+        break;
+      }
+    }
+    if (!br || br->a.kind != MIR_OPK_VREG || br->a.vreg != held ||
+        br->b.kind != MIR_OPK_NONE || (br->cc != 0x84 && br->cc != 0x85) ||
+        uses[held] != (widen ? 2 : 1)) {
+      continue;
+    }
+    br->op = MIR_FCMPBR;
+    br->a = set->a;
+    br->b = set->b;
+    br->width = set->width;
+    br->is_float = set->is_float;
+    br->is_unsigned = 0;
+    br->cc = br->cc == 0x84 ? cc : (unsigned char)(cc ^ 1);
+    set->op = MIR_NOP;
+    if (widen) {
+      widen->op = MIR_NOP;
+    }
+  }
+  free(uses);
+  free(defs);
+}
+
 static int mir_index_scale_split(long long stride, int *scale,
                                  long long *rest) {
   int s;
@@ -13969,6 +14074,7 @@ static const MirPass MIR_PASSES[] = {
     {"mir_thread_branch_over_jump", 1, mir_thread_branch_over_jump},
     {"mir_fuse_bit_test_branch", 1, mir_fuse_bit_test_branch},
     {"mir_fuse_mask_test_branch", 1, mir_fuse_mask_test_branch},
+    {"mir_fuse_float_set_branch", 1, mir_fuse_float_set_branch},
     {"mir_place_const_pool", 0, mir_place_const_pool},
     {"mir_sink_cold_exits", 1, mir_sink_cold_exits},
     {"mir_guard_counter_wrap", 1, mir_guard_counter_wrap},
