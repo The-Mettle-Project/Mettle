@@ -2,7 +2,6 @@ import "std/math/float";
 import "std/math/constants";
 import "std/math/root";
 import "std/math/double_double" as double_double;
-import "std/math/exp_stages" as exp_stages;
 import "std/math/log_stages" as log_stages;
 import "std/math/hyper_stages" as hyper_stages;
 
@@ -62,19 +61,9 @@ export fn sinh(x: float64) -> float64 {
   }
   var clear: bool = false;
   var low: float64 = 0.0;
-  var high: float64 = 0.0;
-  if (a < 1.0) {
-    high = hyper_stages.sinh_series(a, &low);
-  } else {
-    high = 0.5 * hyper_stages.exp_spread_accurate(a, -1.0, &low);
-    low = 0.5 * low;
-  }
-  var accurate: float64 = double_double.round_if_within(
-    sign * high,
-    sign * low,
-    high * 6.310887241768095e-30,
-    &clear
-  );
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.sinh_accurate(a, sign, &low, &bound);
+  var accurate: float64 = double_double.round_if_within(high, low, bound, &clear);
   if (clear) { return accurate; }
   return hyper_stages.hyperbolic_fixed(a, -1, sign < 0.0);
 }
@@ -126,13 +115,9 @@ export fn cosh(x: float64) -> float64 {
   );
   if (clear) { return rounded; }
   var low: float64 = 0.0;
-  var high: float64 = 0.5 * hyper_stages.exp_spread_accurate(a, 1.0, &low);
-  var accurate: float64 = double_double.round_if_within(
-    high,
-    0.5 * low,
-    high * 6.310887241768095e-30,
-    &clear
-  );
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.cosh_accurate(a, &low, &bound);
+  var accurate: float64 = double_double.round_if_within(high, low, bound, &clear);
   if (clear) { return accurate; }
   return hyper_stages.hyperbolic_fixed(a, 1, false);
 }
@@ -192,38 +177,9 @@ export fn tanh(x: float64) -> float64 {
   }
   var clear: bool = false;
   var low: float64 = 0.0;
-  var high: float64 = 0.0;
-  if (a < 1.0) {
-    var rise_low: float64 = 0.0;
-    var rise: float64 = hyper_stages.sinh_series(a, &rise_low);
-    var square_low: float64 = 0.0;
-    var square: float64 = double_double.multiply(rise, rise_low, rise, rise_low, &square_low);
-    var radicand_low: float64 = 0.0;
-    var radicand: float64 = double_double.two_sum(1.0, square, &radicand_low);
-    var root_low: float64 = 0.0;
-    var root: float64 = double_double.square_root(radicand, radicand_low + square_low, &root_low);
-    high = double_double.divide(rise, rise_low, root, root_low, &low);
-  } else {
-    var exponent: int32 = 0;
-    var fraction_low: float64 = 0.0;
-    var fraction: float64 = exp_stages.exp_accurate_parts(2.0 * a, 0.0, &exponent, &fraction_low);
-    var scale: float64 = f64_from_bits((int64)(1023 + exponent) << 52);
-    var one_low: float64 = 0.0;
-    var one: float64 = double_double.two_sum(1.0, fraction, &one_low);
-    var plus_low: float64 = 0.0;
-    var plus: float64 = double_double.two_sum(one * scale, 1.0, &plus_low);
-    plus_low = plus_low + (one_low + fraction_low) * scale;
-    var part_low: float64 = 0.0;
-    var part: float64 = double_double.quotient(2.0, 0.0, plus, plus_low, &part_low);
-    high = double_double.two_sum(1.0, -part, &low);
-    low = low - part_low;
-  }
-  var accurate: float64 = double_double.round_if_within(
-    sign * high,
-    sign * low,
-    high * 3.1554436208840472e-30,
-    &clear
-  );
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.tanh_accurate(a, sign, &low, &bound);
+  var accurate: float64 = double_double.round_if_within(high, low, bound, &clear);
   if (clear) { return accurate; }
   return hyper_stages.tanh_fixed(a, sign < 0.0);
 }
@@ -299,33 +255,11 @@ export fn asinh(x: float64) -> float64 {
     if (far_clear) { return far; }
     return hyper_stages.asinh_fixed(a, x < 0.0);
   }
-  var square_error: float64 = 0.0;
-  var square: float64 = double_double.exact_product(a, a, &square_error);
-  var radicand_low: float64 = 0.0;
-  var radicand: float64 = double_double.two_sum(1.0, square, &radicand_low);
-  var root_low: float64 = 0.0;
-  var root: float64 = double_double.square_root(radicand, radicand_low + square_error, &root_low);
   var clear: bool = false;
-  var denominator: float64 = 1.0 + root;
-  var denominator_low: float64 = ((root - denominator) + 1.0) + root_low;
-  var quotient_low: float64 = 0.0;
-  var quotient: float64 = double_double.divide(
-    square,
-    square_error,
-    denominator,
-    denominator_low,
-    &quotient_low
-  );
-  var argument: float64 = a + quotient;
-  var argument_low: float64 = ((a - argument) + quotient) + quotient_low;
   var low: float64 = 0.0;
-  var high: float64 = log_stages.log1p(argument, argument_low, &low);
-  var accurate: float64 = double_double.round_if_within(
-    sign * high,
-    sign * low,
-    high * 6.310887241768095e-30 + 2.465190328815662e-32,
-    &clear
-  );
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.asinh_accurate(x, &low, &bound);
+  var accurate: float64 = double_double.round_if_within(high, low, bound, &clear);
   if (clear) { return accurate; }
   return hyper_stages.asinh_fixed(a, x < 0.0);
 }
@@ -387,24 +321,10 @@ export fn acosh(x: float64) -> float64 {
   var t: float64 = x - 1.0;
   if (t == 0.0) { return 0.0; }
   var clear: bool = false;
-  var t_plus_two: float64 = t + 2.0;
-  var t_plus_two_low: float64 = (2.0 - t_plus_two) + t;
-  if (t > 2.0) { t_plus_two_low = (t - t_plus_two) + 2.0; }
-  var product_low: float64 = 0.0;
-  var product: float64 = double_double.multiply(t, 0.0, t_plus_two, t_plus_two_low, &product_low);
-  var root_low: float64 = 0.0;
-  var root: float64 = double_double.square_root(product, product_low, &root_low);
-  var sum: float64 = t + root;
-  var added: float64 = sum - t;
-  var sum_low: float64 = ((t - (sum - added)) + (root - added)) + root_low;
   var low: float64 = 0.0;
-  var high: float64 = log_stages.log1p(sum, sum_low, &low);
-  var accurate: float64 = double_double.round_if_within(
-    high,
-    low,
-    high * 6.310887241768095e-30 + 2.465190328815662e-32,
-    &clear
-  );
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.acosh_accurate(x, &low, &bound);
+  var accurate: float64 = double_double.round_if_within(high, low, bound, &clear);
   if (clear) { return accurate; }
   return hyper_stages.acosh_fixed(x);
 }
@@ -446,22 +366,11 @@ export fn atanh(x: float64) -> float64 {
   if (a > 1.0) { return NAN(); }
   if (a == 1.0) { return copysign(INF(), x); }
   if (a < 3.725290298461914e-09) { return round_with_tail(x, x > 0.0); }
-  var half: float64 = half_with_sign(x);
   var clear: bool = false;
-  var plus_low: float64 = 0.0;
-  var plus: float64 = log_stages.log1p(a, 0.0, &plus_low);
-  var minus_low: float64 = 0.0;
-  var minus: float64 = log_stages.log1p(-a, 0.0, &minus_low);
-  var difference: float64 = plus - minus;
-  var added: float64 = difference - plus;
-  var difference_low: float64 = ((plus - (difference - added)) + (-minus - added)) +
-                                (plus_low - minus_low);
-  var accurate: float64 = double_double.round_if_within(
-    half * difference,
-    half * difference_low,
-    (plus - minus) * 3.1554436208840472e-30 + 2.465190328815662e-32,
-    &clear
-  );
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.atanh_accurate(x, &low, &bound);
+  var accurate: float64 = double_double.round_if_within(high, low, bound, &clear);
   if (clear) { return accurate; }
   return hyper_stages.atanh_fixed(a, x < 0.0);
 }

@@ -864,49 +864,75 @@ fn series_pair(x: float64, low_out: float64*) -> float64 {
   return double_double.multiply(scaled, scaled_low, x, 0.0, low_out);
 }
 
-@noinline export fn erf_accurate(x: float64, clear_out: bool*) -> float64 {
+@inline export fn erf_accurate_pair(x: float64, low_out: float64*, bound_out: float64*) -> float64 {
   var a: float64 = double_double.magnitude(x);
   var low: float64 = 0.0;
   if (a < 0.5) {
     var high: float64 = series_pair(x, &low);
-    var bound: float64 = double_double.magnitude(high) * ACCURATE_BOUND;
-    return double_double.round_if_within(high, low, bound, clear_out);
+    *low_out = low;
+    *bound_out = double_double.magnitude(high) * ACCURATE_BOUND;
+    return high;
   }
   var tail: float64 = near_pair(a, &low);
   var error: float64 = 0.0;
   var difference: float64 = double_double.two_sum(1.0, -tail, &error);
   var sign: float64 = if (x < 0.0) -1.0 else 1.0;
-  return double_double.round_if_within(
-    sign * difference,
-    sign * (error - low),
-    NEAR_ONE_BOUND,
-    clear_out
-  );
+  *low_out = sign * (error - low);
+  *bound_out = NEAR_ONE_BOUND;
+  return sign * difference;
 }
 
-@noinline export fn erfc_accurate(x: float64, clear_out: bool*) -> float64 {
+@noinline export fn erf_accurate(x: float64, clear_out: bool*) -> float64 {
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = erf_accurate_pair(x, &low, &bound);
+  return double_double.round_if_within(high, low, bound, clear_out);
+}
+
+@inline export fn erfc_accurate_pair(
+  x: float64,
+  low_out: float64*,
+  bound_out: float64*,
+  exponent_out: int32*
+) -> float64 {
   var a: float64 = double_double.magnitude(x);
   var low: float64 = 0.0;
   var error: float64 = 0.0;
+  *exponent_out = 0;
   if (a < 0.5) {
     var part: float64 = series_pair(x, &low);
     var difference: float64 = double_double.two_sum(1.0, -part, &error);
-    return double_double.round_if_within(difference, error - low, NEAR_ONE_BOUND, clear_out);
+    *low_out = error - low;
+    *bound_out = NEAR_ONE_BOUND;
+    return difference;
   }
   if (x > 6.0) {
-    var exponent: int32 = 0;
-    var far: float64 = far_pair(x, &low, &exponent);
-    var bound: float64 = far * ACCURATE_BOUND;
-    var down: float64 = double_double.scale_pair(far, low - bound, exponent);
-    *clear_out = down == double_double.scale_pair(far, low + bound, exponent);
-    return down;
+    var far: float64 = far_pair(x, &low, exponent_out);
+    *low_out = low;
+    *bound_out = far * ACCURATE_BOUND;
+    return far;
   }
   var near: float64 = near_pair(a, &low);
   if (x > 0.0) {
-    return double_double.round_if_within(near, low, near * ACCURATE_BOUND, clear_out);
+    *low_out = low;
+    *bound_out = near * ACCURATE_BOUND;
+    return near;
   }
   var sum: float64 = double_double.two_sum(2.0, -near, &error);
-  return double_double.round_if_within(sum, error - low, ACCURATE_BOUND, clear_out);
+  *low_out = error - low;
+  *bound_out = ACCURATE_BOUND;
+  return sum;
+}
+
+@noinline export fn erfc_accurate(x: float64, clear_out: bool*) -> float64 {
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var exponent: int32 = 0;
+  var high: float64 = erfc_accurate_pair(x, &low, &bound, &exponent);
+  if (exponent == 0) { return double_double.round_if_within(high, low, bound, clear_out); }
+  var down: float64 = double_double.scale_pair(high, low - bound, exponent);
+  *clear_out = down == double_double.scale_pair(high, low + bound, exponent);
+  return down;
 }
 
 @noinline export fn erf_settled(x: float64) -> float64 {

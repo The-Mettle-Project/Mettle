@@ -1622,3 +1622,131 @@ const COSH_CELLS: uint64[1792] = [
   0x3FCB58297EE3E866, 0x3FA23E52F39FFFB6, 0x3F74D574EFE8518C, 0x3F44D98351940D86,
   0x3F128570D526E77C, 0x3EDDAA840F7F41F0, 0x400F800000000000, 0x0000000000000000
 ];
+
+@noinline export fn sinh_accurate(
+  a: float64,
+  sign: float64,
+  low_out: float64*,
+  bound_out: float64*
+) -> float64 {
+  var low: float64 = 0.0;
+  var high: float64 = 0.0;
+  if (a < 1.0) {
+    high = sinh_series(a, &low);
+  } else {
+    high = 0.5 * exp_spread_accurate(a, -1.0, &low);
+    low = 0.5 * low;
+  }
+  *low_out = sign * low;
+  *bound_out = high * 6.310887241768095e-30;
+  return sign * high;
+}
+
+@noinline export fn cosh_accurate(a: float64, low_out: float64*, bound_out: float64*) -> float64 {
+  var low: float64 = 0.0;
+  var high: float64 = 0.5 * exp_spread_accurate(a, 1.0, &low);
+  *low_out = 0.5 * low;
+  *bound_out = high * 6.310887241768095e-30;
+  return high;
+}
+
+@noinline export fn tanh_accurate(
+  a: float64,
+  sign: float64,
+  low_out: float64*,
+  bound_out: float64*
+) -> float64 {
+  var low: float64 = 0.0;
+  var high: float64 = 0.0;
+  if (a < 1.0) {
+    var rise_low: float64 = 0.0;
+    var rise: float64 = sinh_series(a, &rise_low);
+    var square_low: float64 = 0.0;
+    var square: float64 = double_double.multiply(rise, rise_low, rise, rise_low, &square_low);
+    var radicand_low: float64 = 0.0;
+    var radicand: float64 = double_double.two_sum(1.0, square, &radicand_low);
+    var root_low: float64 = 0.0;
+    var root: float64 = double_double.square_root(radicand, radicand_low + square_low, &root_low);
+    high = double_double.divide(rise, rise_low, root, root_low, &low);
+  } else {
+    var exponent: int32 = 0;
+    var fraction_low: float64 = 0.0;
+    var fraction: float64 = exp_stages.exp_accurate_parts(2.0 * a, 0.0, &exponent, &fraction_low);
+    var scale: float64 = __mtl_f64_from_bits((int64)(1023 + exponent) << 52);
+    var one_low: float64 = 0.0;
+    var one: float64 = double_double.two_sum(1.0, fraction, &one_low);
+    var plus_low: float64 = 0.0;
+    var plus: float64 = double_double.two_sum(one * scale, 1.0, &plus_low);
+    plus_low = plus_low + (one_low + fraction_low) * scale;
+    var part_low: float64 = 0.0;
+    var part: float64 = double_double.quotient(2.0, 0.0, plus, plus_low, &part_low);
+    high = double_double.two_sum(1.0, -part, &low);
+    low = low - part_low;
+  }
+  *low_out = sign * low;
+  *bound_out = high * 3.1554436208840472e-30;
+  return sign * high;
+}
+
+@noinline export fn asinh_accurate(x: float64, low_out: float64*, bound_out: float64*) -> float64 {
+  var a: float64 = double_double.magnitude(x);
+  var sign: float64 = if (x < 0.0) -1.0 else 1.0;
+  var square_error: float64 = 0.0;
+  var square: float64 = double_double.exact_product(a, a, &square_error);
+  var radicand_low: float64 = 0.0;
+  var radicand: float64 = double_double.two_sum(1.0, square, &radicand_low);
+  var root_low: float64 = 0.0;
+  var root: float64 = double_double.square_root(radicand, radicand_low + square_error, &root_low);
+  var denominator: float64 = 1.0 + root;
+  var denominator_low: float64 = ((root - denominator) + 1.0) + root_low;
+  var quotient_low: float64 = 0.0;
+  var quotient: float64 = double_double.divide(
+    square,
+    square_error,
+    denominator,
+    denominator_low,
+    &quotient_low
+  );
+  var argument: float64 = a + quotient;
+  var argument_low: float64 = ((a - argument) + quotient) + quotient_low;
+  var low: float64 = 0.0;
+  var high: float64 = log_stages.log1p(argument, argument_low, &low);
+  *low_out = sign * low;
+  *bound_out = high * 6.310887241768095e-30 + 2.465190328815662e-32;
+  return sign * high;
+}
+
+@noinline export fn acosh_accurate(x: float64, low_out: float64*, bound_out: float64*) -> float64 {
+  var t: float64 = x - 1.0;
+  var t_plus_two: float64 = t + 2.0;
+  var t_plus_two_low: float64 = (2.0 - t_plus_two) + t;
+  if (t > 2.0) { t_plus_two_low = (t - t_plus_two) + 2.0; }
+  var product_low: float64 = 0.0;
+  var product: float64 = double_double.multiply(t, 0.0, t_plus_two, t_plus_two_low, &product_low);
+  var root_low: float64 = 0.0;
+  var root: float64 = double_double.square_root(product, product_low, &root_low);
+  var sum: float64 = t + root;
+  var added: float64 = sum - t;
+  var sum_low: float64 = ((t - (sum - added)) + (root - added)) + root_low;
+  var low: float64 = 0.0;
+  var high: float64 = log_stages.log1p(sum, sum_low, &low);
+  *low_out = low;
+  *bound_out = high * 6.310887241768095e-30 + 2.465190328815662e-32;
+  return high;
+}
+
+@noinline export fn atanh_accurate(x: float64, low_out: float64*, bound_out: float64*) -> float64 {
+  var a: float64 = double_double.magnitude(x);
+  var half: float64 = if (x < 0.0) -0.5 else 0.5;
+  var plus_low: float64 = 0.0;
+  var plus: float64 = log_stages.log1p(a, 0.0, &plus_low);
+  var minus_low: float64 = 0.0;
+  var minus: float64 = log_stages.log1p(-a, 0.0, &minus_low);
+  var difference: float64 = plus - minus;
+  var added: float64 = difference - plus;
+  var difference_low: float64 = ((plus - (difference - added)) + (-minus - added)) +
+                                (plus_low - minus_low);
+  *low_out = half * difference_low;
+  *bound_out = (plus - minus) * 3.1554436208840472e-30 + 2.465190328815662e-32;
+  return half * difference;
+}

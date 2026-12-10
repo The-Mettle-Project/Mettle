@@ -13,35 +13,10 @@ import "std/math/gamma";
 import "std/math/exp_stages" as exp_stages;
 import "std/math/trig_stages" as trig_stages;
 import "std/math/arc_stages" as arc_stages;
-
-const ERF_MIDPOINTS: uint64[2] = [0x7281D5AD, 0x17281D5AD];
-const ERFC_MIDPOINTS: uint64[1] = [0x16ED93EC4];
-const SIN_MIDPOINTS: uint64[1] = [0];
-const COS_MIDPOINTS: uint64[1] = [0];
-const TAN_MIDPOINTS: uint64[1] = [0];
-const ASIN_MIDPOINTS: uint64[1] = [0];
-const ACOS_MIDPOINTS: uint64[1] = [0];
-const ATAN_MIDPOINTS: uint64[1] = [0];
-const SINH_MIDPOINTS: uint64[1] = [0];
-const COSH_MIDPOINTS: uint64[1] = [0];
-const ASINH_MIDPOINTS: uint64[1] = [0];
-const ACOSH_MIDPOINTS: uint64[1] = [0];
-const ATANH_MIDPOINTS: uint64[1] = [0];
-const EXPM1_MIDPOINTS: uint64[1] = [0];
-const LOG1P_MIDPOINTS: uint64[1] = [0];
-const CBRT_MIDPOINTS: uint64[1] = [0];
-const LGAMMA_MIDPOINTS: uint64[5] = [0x3E22D571, 0x76F8A754, 0xCBF9413F, 0x13E22D571, 0x161ADE595];
-const TGAMMA_MIDPOINTS: uint64[6] = [
-  0x4FB847BB, 0x4FBD0D52, 0x4FC0A8EA,
-  0x4FC26D16, 0x4FC4A8E6, 0x78F76AE0
-];
-const EXP_MIDPOINTS: uint64[1] = [0];
-const EXP2_MIDPOINTS: uint64[1] = [0];
-const LOG_MIDPOINTS: uint64[1] = [0];
-const LOG2_MIDPOINTS: uint64[1] = [0];
-const LOG10_MIDPOINTS: uint64[1] = [0];
-const TANH_MIDPOINTS: uint64[1] = [0];
-const RSQRT_MIDPOINTS: uint64[1] = [0];
+import "std/math/log_stages" as log_stages;
+import "std/math/hyper_stages" as hyper_stages;
+import "std/math/erf_stages" as erf_stages;
+import "std/math/gamma_stages" as gamma_stages;
 
 @inline fn float32_midpoint(wide: float64) -> bool {
   var bits: int64 = f64_bits(wide) & 0x7FFFFFFFFFFFFFFF;
@@ -63,17 +38,30 @@ fn narrow_side(wide: float64, side: int32) -> float32 {
   return lower;
 }
 
-@inline fn narrow(wide: float64, x: float32, list: uint64*, count: int64) -> float32 {
-  if (!float32_midpoint(wide)) { return (float32)wide; }
-  return narrow_listed(wide, x, list, count);
+fn narrow_pair(high: float64, low: float64) -> float32 {
+  var y: float64 = high + low;
+  if (!float32_midpoint(y)) { return (float32)y; }
+  var rest: float64 = (high - y) + low;
+  return narrow_side(y, if (rest == 0.0) 0 else if ((rest > 0.0) == (y > 0.0)) 1 else -1);
 }
 
-@noinline fn narrow_listed(wide: float64, x: float32, list: uint64*, count: int64) -> float32 {
-  var key: uint64 = (uint64)bits_from_f32(x);
-  for i in 0..count {
-    if ((list[i] >> 1) == key) { return narrow_side(wide, if ((list[i] & 1) != 0) 1 else -1); }
-  }
-  return (float32)wide;
+fn narrow_scaled(fraction: float64, low: float64, exponent: int32, sign: float64) -> float32 {
+  var one: float64 = 1.0 + fraction;
+  var one_low: float64 = (fraction - (one - 1.0)) + low;
+  var scale: float64 = sign * __mtl_f64_from_bits((int64)(1023 + exponent) << 52);
+  return narrow_pair(one * scale, one_low * scale);
+}
+
+fn half_exp_narrowed(a: float64, side: float64, sign: float64) -> float32 {
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = exp_stages.exp_accurate_parts(a, 0.0, &exponent, &low);
+  var fall: float64 = double_double.power_of_two(-2 * exponent) / (1.0 + fraction);
+  return narrow_scaled(fraction, low + side * fall, exponent - 1, sign);
+}
+
+@inline fn not_a_number() -> float32 {
+  return f32_from_bits((uint32)0x7FC00000);
 }
 
 @inline export fn f32_abs(x: float32) -> float32 {
@@ -127,7 +115,7 @@ fn narrow_side(wide: float64, side: int32) -> float32 {
 }
 
 @noinline fn rsqrt_narrowed(x: float32) -> float32 {
-  return narrow(rsqrt((float64)x), x, &RSQRT_MIDPOINTS[0], 0);
+  return (float32)rsqrt((float64)x);
 }
 
 @inline export fn f32_trunc(x: float32) -> float32 {
@@ -164,7 +152,10 @@ fn narrow_side(wide: float64, side: int32) -> float32 {
 }
 
 @noinline fn exp_narrowed(x: float32) -> float32 {
-  return narrow(exp((float64)x), x, &EXP_MIDPOINTS[0], 0);
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = exp_stages.exp_accurate_parts((float64)x, 0.0, &exponent, &low);
+  return narrow_scaled(fraction, low, exponent, 1.0);
 }
 
 @inline export fn f32_exp2(x: float32) -> float32 {
@@ -183,7 +174,16 @@ fn narrow_side(wide: float64, side: int32) -> float32 {
 }
 
 @noinline fn exp2_narrowed(x: float32) -> float32 {
-  return narrow(exp2((float64)x), x, &EXP2_MIDPOINTS[0], 0);
+  var wide: float64 = (float64)x;
+  var k: int64 = double_double.round_away(wide * 128.0);
+  var t: float64 = wide - (float64)k * 0.0078125;
+  var r_low: float64 = 0.0;
+  var r: float64 = double_double.exact_product(t, 0.6931471805599453, &r_low);
+  r_low = r_low + t * 2.3190468138462996e-17;
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = exp_stages.exp_accurate_reduced(k, r, r_low, &exponent, &low);
+  return narrow_scaled(fraction, low, exponent, 1.0);
 }
 
 fn log_parts(x: float64, exponent_out: float64*) -> float64 {
@@ -233,7 +233,9 @@ fn f32_log_edge(x: float32, result_out: float32*) -> bool {
 }
 
 @noinline fn log_narrowed(x: float32) -> float32 {
-  return narrow(log((float64)x), x, &LOG_MIDPOINTS[0], 0);
+  var low: float64 = 0.0;
+  var high: float64 = log_stages.log((float64)x, &low);
+  return narrow_pair(high, low);
 }
 
 @inline export fn f32_log2(x: float32) -> float32 {
@@ -249,7 +251,20 @@ fn f32_log_edge(x: float32, result_out: float32*) -> bool {
 }
 
 @noinline fn log2_narrowed(x: float32) -> float32 {
-  return narrow(log2((float64)x), x, &LOG2_MIDPOINTS[0], 0);
+  var wide: float64 = (float64)x;
+  var exponent: int32 = ilogb(wide);
+  if (wide == ldexp(1.0, exponent)) { return (float32)exponent; }
+  var log_low: float64 = 0.0;
+  var log_high: float64 = log_stages.log(wide, &log_low);
+  var low: float64 = 0.0;
+  var high: float64 = double_double.multiply(
+    log_high,
+    log_low,
+    1.4426950408889634,
+    2.0355273740931033e-17,
+    &low
+  );
+  return narrow_pair(high, low);
 }
 
 @inline export fn f32_log10(x: float32) -> float32 {
@@ -272,7 +287,17 @@ fn f32_log_edge(x: float32, result_out: float32*) -> bool {
 }
 
 @noinline fn log10_narrowed(x: float32) -> float32 {
-  return narrow(log10((float64)x), x, &LOG10_MIDPOINTS[0], 0);
+  var log_low: float64 = 0.0;
+  var log_high: float64 = log_stages.log((float64)x, &log_low);
+  var low: float64 = 0.0;
+  var high: float64 = double_double.multiply(
+    log_high,
+    log_low,
+    0.4342944819032518,
+    1.098319650216765e-17,
+    &low
+  );
+  return narrow_pair(high, low);
 }
 
 export fn f32_pow(base: float32, exponent: float32) -> float32 {
@@ -302,7 +327,16 @@ export fn f32_pow(base: float32, exponent: float32) -> float32 {
 }
 
 @noinline fn tanh_narrowed(x: float32) -> float32 {
-  return narrow(tanh((float64)x), x, &TANH_MIDPOINTS[0], 0);
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (a < 3.725290298461914e-09) {
+    return (float32)(wide - wide * wide * wide * 0.3333333333333333);
+  }
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.tanh_accurate(a, copysign(1.0, wide), &low, &bound);
+  return narrow_pair(high, low);
 }
 
 @inline export fn f32_sigmoid(x: float32) -> float32 {
@@ -313,19 +347,84 @@ export fn f32_pow(base: float32, exponent: float32) -> float32 {
   return (float32)(if (x >= 0.0) 1.0 / denominator else e / denominator);
 }
 
+@inline fn erf_quick_pair(a: float64, low_out: float64*) -> float64 {
+  if (a >= 0.0625) { return erf_stages.erf_piece(a, low_out); }
+  return erf_stages.erf_small(a, low_out);
+}
+
+fn erfc_double(z: float64) -> float64 {
+  if (z > 27.2263) { return 0.0; }
+  if (z < -6.0) { return 2.0; }
+  var a: float64 = fabs(z);
+  var low: float64 = 0.0;
+  if (a < 0.5) {
+    if (z == 0.0) { return 1.0; }
+    var sign: float64 = copysign(1.0, z);
+    var high: float64 = erf_quick_pair(a, &low);
+    return (1.0 - sign * high) - sign * low;
+  }
+  var exponent: int64 = 0;
+  var high: float64 = erf_stages.erfc_far(a, &low, &exponent);
+  var tail: float64 = (high + low) * ldexp(1.0, (int32)exponent);
+  return if (z > 0.0) tail else 2.0 - tail;
+}
+
 export fn f32_erf(x: float32) -> float32 {
-  return narrow(erf((float64)x), x, &ERF_MIDPOINTS[0], 2);
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  var sign: float64 = copysign(1.0, wide);
+  if (a >= 4.0) { return (float32)(if (is_inf(wide) != 0) sign else sign + sign * -1.0e-30); }
+  var y: float64 = 0.0;
+  if (a < 0.5) {
+    var low: float64 = 0.0;
+    var high: float64 = erf_quick_pair(a, &low);
+    y = sign * (high + low);
+  } else {
+    y = sign - sign * erfc_double(a);
+  }
+  var found: bool = false;
+  var rounded: float32 = settle(y, fabs(y) * 4.440892098500626e-16, &found);
+  if (found) { return rounded; }
+  return erf_narrowed(x);
+}
+
+@noinline fn erf_narrowed(x: float32) -> float32 {
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = erf_stages.erf_accurate_pair((float64)x, &low, &bound);
+  return narrow_pair(high, low);
 }
 
 export fn f32_erfc(x: float32) -> float32 {
-  return narrow(erfc((float64)x), x, &ERFC_MIDPOINTS[0], 1);
+  if (x != x) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (wide > 27.2263) { return (float32)(if (is_inf(wide) != 0) 0.0 else f64_from_bits(1) * 0.25); }
+  if (wide < -4.0) { return (float32)(if (is_inf(wide) != 0) 2.0 else 2.0 - 1.0e-30); }
+  if (a < 1.3877787807814457e-17) { return (float32)(1.0 - wide); }
+  var y: float64 = erfc_double(wide);
+  var found: bool = false;
+  var rounded: float32 = settle(y, fabs(y) * 4.440892098500626e-16, &found);
+  if (found) { return rounded; }
+  return erfc_narrowed(x);
+}
+
+@noinline fn erfc_narrowed(x: float32) -> float32 {
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var exponent: int32 = 0;
+  var high: float64 = erf_stages.erfc_accurate_pair((float64)x, &low, &bound, &exponent);
+  if (exponent < -1000) { return (float32)(f64_from_bits(1) * 0.25); }
+  var scale: float64 = double_double.power_of_two(exponent);
+  return narrow_pair(high * scale, low * scale);
 }
 
 export fn f32_gelu(x: float32) -> float32 {
   if (x != x) { return x; }
   if (x < -40.0) { return (float32)-f64_from_bits(1); }
   var wide: float64 = (float64)x;
-  return (float32)(0.5 * wide * erfc(wide * -0.7071067811865476));
+  return (float32)(0.5 * wide * erfc_double(wide * -0.7071067811865476));
 }
 
 export fn f32_sin(x: float32) -> float32 {
@@ -341,7 +440,12 @@ export fn f32_sin(x: float32) -> float32 {
 }
 
 @noinline fn sin_narrowed(x: float32) -> float32 {
-  return narrow(sin((float64)x), x, &SIN_MIDPOINTS[0], 0);
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  if (is_inf(wide) != 0) { return not_a_number(); }
+  var low: float64 = 0.0;
+  var high: float64 = trig_stages.sine_accurate(wide, 0, &low);
+  return narrow_pair(high, low);
 }
 
 export fn f32_cos(x: float32) -> float32 {
@@ -357,7 +461,12 @@ export fn f32_cos(x: float32) -> float32 {
 }
 
 @noinline fn cos_narrowed(x: float32) -> float32 {
-  return narrow(cos((float64)x), x, &COS_MIDPOINTS[0], 0);
+  if (x != x) { return x; }
+  var wide: float64 = (float64)x;
+  if (is_inf(wide) != 0) { return not_a_number(); }
+  var low: float64 = 0.0;
+  var high: float64 = trig_stages.sine_accurate(wide, 1, &low);
+  return narrow_pair(high, low);
 }
 
 export fn f32_tan(x: float32) -> float32 {
@@ -373,7 +482,15 @@ export fn f32_tan(x: float32) -> float32 {
 }
 
 @noinline fn tan_narrowed(x: float32) -> float32 {
-  return narrow(tan((float64)x), x, &TAN_MIDPOINTS[0], 0);
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  if (is_inf(wide) != 0) { return not_a_number(); }
+  if (fabs(wide) < 3.725290298461914e-09) {
+    return (float32)(wide + wide * wide * wide * 0.3333333333333333);
+  }
+  var low: float64 = 0.0;
+  var high: float64 = trig_stages.tangent_accurate(wide, &low);
+  return narrow_pair(high, low);
 }
 
 export fn f32_fdim(x: float32, y: float32) -> float32 {
@@ -462,7 +579,22 @@ export fn f32_asin(x: float32) -> float32 {
 }
 
 @noinline fn asin_narrowed(x: float32) -> float32 {
-  return narrow(asin((float64)x), x, &ASIN_MIDPOINTS[0], 0);
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (a > 1.0) { return not_a_number(); }
+  var sign: float64 = copysign(1.0, wide);
+  if (a == 1.0) {
+    return (float32)double_double.signed_sum(sign, 1.5707963267948966, 6.123233995736766e-17);
+  }
+  if (a < 3.725290298461914e-09) {
+    return (float32)(wide + wide * wide * wide * 0.16666666666666666);
+  }
+  var root_low: float64 = 0.0;
+  var root: float64 = arc_stages.complement_root(a, &root_low);
+  var angle_low: float64 = 0.0;
+  var angle: float64 = arc_stages.atan_ratio_accurate(a, 0.0, root, root_low, &angle_low);
+  return narrow_pair(sign * angle, sign * angle_low);
 }
 
 export fn f32_acos(x: float32) -> float32 {
@@ -478,7 +610,25 @@ export fn f32_acos(x: float32) -> float32 {
 }
 
 @noinline fn acos_narrowed(x: float32) -> float32 {
-  return narrow(acos((float64)x), x, &ACOS_MIDPOINTS[0], 0);
+  if (x != x) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (a > 1.0) { return not_a_number(); }
+  if (wide == 1.0) { return 0.0; }
+  if (wide == -1.0) {
+    return (float32)double_double.signed_sum(1.0, 3.141592653589793, 1.2246467991473532e-16);
+  }
+  if (a == 0.0) {
+    return (float32)double_double.signed_sum(1.0, 1.5707963267948966, 6.123233995736766e-17);
+  }
+  var root_low: float64 = 0.0;
+  var root: float64 = arc_stages.complement_root(a, &root_low);
+  var angle_low: float64 = 0.0;
+  var angle: float64 = arc_stages.atan_ratio_accurate(root, root_low, a, 0.0, &angle_low);
+  if (wide > 0.0) { return narrow_pair(angle, angle_low); }
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(3.141592653589793, -angle, &sum_error);
+  return narrow_pair(sum, sum_error + (1.2246467991473532e-16 - angle_low));
 }
 
 export fn f32_atan(x: float32) -> float32 {
@@ -493,7 +643,19 @@ export fn f32_atan(x: float32) -> float32 {
 }
 
 @noinline fn atan_narrowed(x: float32) -> float32 {
-  return narrow(atan((float64)x), x, &ATAN_MIDPOINTS[0], 0);
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  var sign: float64 = copysign(1.0, wide);
+  if (is_inf(wide) != 0) {
+    return (float32)double_double.signed_sum(sign, 1.5707963267948966, 6.123233995736766e-17);
+  }
+  if (a < 3.725290298461914e-09) {
+    return (float32)(wide - wide * wide * wide * 0.3333333333333333);
+  }
+  var angle_low: float64 = 0.0;
+  var angle: float64 = arc_stages.atan_positive_accurate(a, &angle_low);
+  return narrow_pair(sign * angle, sign * angle_low);
 }
 
 fn log1p_coarse(w: float64) -> float64 {
@@ -529,7 +691,19 @@ export fn f32_sinh(x: float32) -> float32 {
 }
 
 @noinline fn sinh_narrowed(x: float32) -> float32 {
-  return narrow(sinh((float64)x), x, &SINH_MIDPOINTS[0], 0);
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (a > 100.0) { return (float32)(wide * 8.98846567431158e+307); }
+  if (a < 3.725290298461914e-09) {
+    return (float32)(wide + wide * wide * wide * 0.16666666666666666);
+  }
+  var sign: float64 = copysign(1.0, wide);
+  if (a >= 22.0) { return half_exp_narrowed(a, -1.0, sign); }
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.sinh_accurate(a, sign, &low, &bound);
+  return narrow_pair(high, low);
 }
 
 export fn f32_cosh(x: float32) -> float32 {
@@ -544,7 +718,15 @@ export fn f32_cosh(x: float32) -> float32 {
 }
 
 @noinline fn cosh_narrowed(x: float32) -> float32 {
-  return narrow(cosh((float64)x), x, &COSH_MIDPOINTS[0], 0);
+  if (x != x) { return x; }
+  var a: float64 = fabs((float64)x);
+  if (a > 100.0) { return (float32)(a * 8.98846567431158e+307); }
+  if (a < 7.450580596923828e-09) { return (float32)(1.0 + a * a * 0.5); }
+  if (a >= 22.0) { return half_exp_narrowed(a, 1.0, 1.0); }
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.cosh_accurate(a, &low, &bound);
+  return narrow_pair(high, low);
 }
 
 export fn f32_asinh(x: float32) -> float32 {
@@ -569,7 +751,15 @@ export fn f32_asinh(x: float32) -> float32 {
 }
 
 @noinline fn asinh_narrowed(x: float32) -> float32 {
-  return narrow(asinh((float64)x), x, &ASINH_MIDPOINTS[0], 0);
+  var wide: float64 = (float64)x;
+  if (is_finite(wide) == 0 || x == 0.0) { return x; }
+  if (fabs(wide) < 7.450580596923828e-09) {
+    return (float32)(wide - wide * wide * wide * 0.16666666666666666);
+  }
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.asinh_accurate(wide, &low, &bound);
+  return narrow_pair(high, low);
 }
 
 export fn f32_acosh(x: float32) -> float32 {
@@ -585,7 +775,15 @@ export fn f32_acosh(x: float32) -> float32 {
 }
 
 @noinline fn acosh_narrowed(x: float32) -> float32 {
-  return narrow(acosh((float64)x), x, &ACOSH_MIDPOINTS[0], 0);
+  if (x != x) { return x; }
+  var wide: float64 = (float64)x;
+  if (wide < 1.0) { return not_a_number(); }
+  if (wide == 1.0) { return 0.0; }
+  if (is_inf(wide) != 0) { return x; }
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.acosh_accurate(wide, &low, &bound);
+  return narrow_pair(high, low);
 }
 
 export fn f32_atanh(x: float32) -> float32 {
@@ -600,7 +798,18 @@ export fn f32_atanh(x: float32) -> float32 {
 }
 
 @noinline fn atanh_narrowed(x: float32) -> float32 {
-  return narrow(atanh((float64)x), x, &ATANH_MIDPOINTS[0], 0);
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (a > 1.0) { return not_a_number(); }
+  if (a == 1.0) { return (float32)(wide / 0.0); }
+  if (a < 3.725290298461914e-09) {
+    return (float32)(wide + wide * wide * wide * 0.3333333333333333);
+  }
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.atanh_accurate(wide, &low, &bound);
+  return narrow_pair(high, low);
 }
 
 export fn f32_expm1(x: float32) -> float32 {
@@ -626,7 +835,15 @@ export fn f32_expm1(x: float32) -> float32 {
 }
 
 @noinline fn expm1_narrowed(x: float32) -> float32 {
-  return narrow(expm1((float64)x), x, &EXPM1_MIDPOINTS[0], 0);
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  if (wide > 89.0) { return (float32)(wide * 8.98846567431158e+307); }
+  if (wide < -40.0) { return (float32)(if (is_inf(wide) != 0) -1.0 else -1.0 + 1.0e-30); }
+  if (fabs(wide) < 5.551115123125783e-17) { return (float32)(wide + wide * wide * 0.5); }
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = exp_stages.expm1_accurate(wide, &low, &bound);
+  return narrow_pair(high, low);
 }
 
 export fn f32_log1p(x: float32) -> float32 {
@@ -640,11 +857,25 @@ export fn f32_log1p(x: float32) -> float32 {
 }
 
 @noinline fn log1p_narrowed(x: float32) -> float32 {
-  return narrow(log1p((float64)x), x, &LOG1P_MIDPOINTS[0], 0);
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  if (wide < -1.0) { return not_a_number(); }
+  if (wide == -1.0) { return f32_from_bits((uint32)0xFF800000); }
+  if (is_inf(wide) != 0) { return x; }
+  var a: float64 = fabs(wide);
+  if (a < 5.551115123125783e-17) { return (float32)(wide - wide * wide * 0.5); }
+  var low: float64 = 0.0;
+  var high: float64 = 0.0;
+  if (a < 0.0078125) {
+    high = log_stages.log_near_one_accurate(wide, &low);
+  } else {
+    high = log_stages.log1p(wide, 0.0, &low);
+  }
+  return narrow_pair(high, low);
 }
 
 export fn f32_cbrt(x: float32) -> float32 {
-  return narrow(cbrt((float64)x), x, &CBRT_MIDPOINTS[0], 0);
+  return (float32)cbrt((float64)x);
 }
 
 export fn f32_atan2(y: float32, x: float32) -> float32 {
@@ -697,9 +928,100 @@ export fn f32_hypot(x: float32, y: float32) -> float32 {
 }
 
 export fn f32_lgamma(x: float32) -> float32 {
-  return narrow(lgamma((float64)x), x, &LGAMMA_MIDPOINTS[0], 5);
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (a <= 3.40282347e38 && a != 0.0 && wide != 1.0 && wide != 2.0 &&
+      (wide > 0.0 || (a < 8388608.0 && wide != (float64)(int64)wide))) {
+    var low: float64 = 0.0;
+    var bound: float64 = 0.0;
+    var high: float64 = gamma_stages.lgamma_fast(wide, &low, &bound);
+    var y: float64 = high + low;
+    var found: bool = false;
+    var rounded: float32 = settle(y, bound + fabs(y) * 2.220446049250313e-16, &found);
+    if (found) { return rounded; }
+  }
+  return lgamma_narrowed(x);
+}
+
+@noinline fn lgamma_narrowed(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (a > 3.40282347e38 || a == 0.0) { return f32_from_bits((uint32)0x7F800000); }
+  if (wide == 1.0 || wide == 2.0) { return 0.0; }
+  if (wide < 0.0 && (a >= 8388608.0 || wide == (float64)(int64)wide)) {
+    return f32_from_bits((uint32)0x7F800000);
+  }
+  var low: float64 = 0.0;
+  var high: float64 = 0.0;
+  if (a < 7.888609052210118e-31) {
+    high = -log_stages.log(a, &low);
+    low = -low - 0.5772156649015329 * wide;
+  } else {
+    var bound: float64 = 0.0;
+    high = gamma_stages.lgamma_accurate(wide, &low, &bound);
+  }
+  return narrow_pair(high, low);
 }
 
 export fn f32_tgamma(x: float32) -> float32 {
-  return narrow(tgamma((float64)x), x, &TGAMMA_MIDPOINTS[0], 6);
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (a >= 1.925929944387236e-34 && wide < 171.6243769563027 && wide > -184.0 &&
+      (wide > 0.0 || (a < 8388608.0 && wide != (float64)(int64)wide))) {
+    var low: float64 = 0.0;
+    var bound: float64 = 0.0;
+    var exponent: int32 = 0;
+    var high: float64 = 0.0;
+    if (a < 0.25) {
+      high = gamma_stages.tgamma_small(wide, &low, &bound);
+    } else {
+      high = gamma_stages.tgamma_fast(wide, &low, &bound, &exponent);
+    }
+    var scale: float64 = ldexp(1.0, exponent);
+    var y: float64 = (high + low) * scale;
+    var found: bool = false;
+    var rounded: float32 = settle(
+      y,
+      (bound + fabs(high + low) * 2.220446049250313e-16) * scale,
+      &found
+    );
+    if (found) { return rounded; }
+  }
+  return tgamma_narrowed(x);
+}
+
+@noinline fn tgamma_narrowed(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var wide: float64 = (float64)x;
+  if (x == 0.0) { return (float32)(1.0 / wide); }
+  if (is_inf(wide) != 0) { return if (wide > 0.0) x else not_a_number(); }
+  var a: float64 = fabs(wide);
+  var whole: bool = a >= 8388608.0 || wide == (float64)(int64)wide;
+  if (wide < 0.0 && whole) { return not_a_number(); }
+  if (wide >= 171.6243769563027) { return (float32)(wide * 8.98846567431158e+307); }
+  if (whole && wide <= 23.0) {
+    var factorial: float64 = 1.0;
+    var k: float64 = 2.0;
+    while (k < wide) {
+      factorial = factorial * k;
+      k = k + 1.0;
+    }
+    return (float32)factorial;
+  }
+  if (wide <= -184.0) {
+    var floor_odd: bool = (((int64)wide - 1) & 1) != 0;
+    return (float32)((if (floor_odd) -1.0 else 1.0) * f64_from_bits(1) * 0.25);
+  }
+  if (a < 8.673617379884035e-19) {
+    return (float32)(1.0 / wide + (0.9890559953279725 * wide - 0.5772156649015329));
+  }
+  var low: float64 = 0.0;
+  var exponent: int32 = 0;
+  var sign: float64 = 1.0;
+  var bound: float64 = 0.0;
+  var fraction: float64 = gamma_stages.tgamma_accurate_parts(wide, &low, &exponent, &sign, &bound);
+  if (exponent < -1000) { return (float32)(sign * f64_from_bits(1) * 0.25); }
+  if (exponent > 200) { return (float32)(sign * 1.0e300); }
+  return narrow_scaled(fraction, low, exponent, sign);
 }

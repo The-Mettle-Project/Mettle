@@ -179,23 +179,8 @@ export fn expm1(x: float64) -> float64 {
   if (fabs(x) < 5.551115123125783e-17) { return round_with_tail(x, true); }
   if (x > 100.0) { return exp(x); }
   var low: float64 = 0.0;
-  var high: float64 = 0.0;
   var bound: float64 = 0.0;
-  if (fabs(x) < 0.03125) {
-    high = exp_stages.expm1_small_accurate(x, &low);
-    bound = fabs(x) * 7.888609052210118e-31;
-  } else {
-    var exponent: int32 = 0;
-    var fraction_low: float64 = 0.0;
-    var fraction: float64 = exp_stages.exp_accurate_parts(x, 0.0, &exponent, &fraction_low);
-    var scale: float64 = f64_from_bits((int64)(1023 + exponent) << 52);
-    var shifted_error: float64 = 0.0;
-    var shifted: float64 = double_double.two_sum(scale, -1.0, &shifted_error);
-    var sum_error: float64 = 0.0;
-    var sum: float64 = double_double.two_sum(shifted, fraction * scale, &sum_error);
-    high = double_double.two_sum(sum, (sum_error + shifted_error) + fraction_low * scale, &low);
-    bound = (fabs(high) + 1.0) * 7.888609052210118e-31;
-  }
+  var high: float64 = exp_stages.expm1_accurate(x, &low, &bound);
   var clear: bool = false;
   var rounded: float64 = double_double.round_if_within(high, low, bound, &clear);
   if (clear) { return rounded; }

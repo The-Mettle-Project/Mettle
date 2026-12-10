@@ -1854,19 +1854,38 @@ export fn tgamma_fast(
   return high;
 }
 
-export fn tgamma_accurate(x: float64, found_out: bool*) -> float64 {
+export fn tgamma_accurate_parts(
+  x: float64,
+  low_out: float64*,
+  exponent_out: int32*,
+  sign_out: float64*,
+  bound_out: float64*
+) -> float64 {
   var log_low: float64 = 0.0;
   var log_bound: float64 = 0.0;
   var logarithm: float64 = lgamma_accurate(x, &log_low, &log_bound);
-  var sign: float64 = if (x < 0.0 && (((int64)x - 1) & 1) != 0) -1.0 else 1.0;
+  *sign_out = if (x < 0.0 && (((int64)x - 1) & 1) != 0) -1.0 else 1.0;
   if (logarithm < -745.5) {
+    *exponent_out = -1076;
+    *low_out = 0.0;
+    *bound_out = 0.0;
+    return 0.0;
+  }
+  var fraction: float64 = exp_stages.exp_accurate_parts(logarithm, log_low, exponent_out, low_out);
+  *bound_out = (1.0 + fraction) * (log_bound + 1.5777218104420236e-30);
+  return fraction;
+}
+
+export fn tgamma_accurate(x: float64, found_out: bool*) -> float64 {
+  var low: float64 = 0.0;
+  var exponent: int32 = 0;
+  var sign: float64 = 1.0;
+  var bound: float64 = 0.0;
+  var fraction: float64 = tgamma_accurate_parts(x, &low, &exponent, &sign, &bound);
+  if (exponent < -1074) {
     *found_out = true;
     return sign * 4.9406564584124654e-324 * 0.25;
   }
-  var exponent: int32 = 0;
-  var low: float64 = 0.0;
-  var fraction: float64 = exp_stages.exp_accurate_parts(logarithm, log_low, &exponent, &low);
-  var bound: float64 = (1.0 + fraction) * (log_bound + 1.5777218104420236e-30);
   return double_double.scaled_one_plus_within(fraction, low, exponent, sign, bound, found_out);
 }
 
