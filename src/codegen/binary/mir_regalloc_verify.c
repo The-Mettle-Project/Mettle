@@ -95,7 +95,8 @@ static int mir_verify_bit_get(const unsigned long long *set, size_t v) {
 }
 
 static int mir_verify_dst_is_read(const MirInst *in) {
-  return in->op == MIR_CMOV || in->op == MIR_CMOVCC;
+  return in->op == MIR_CMOV || in->op == MIR_CMOVCC || in->op == MIR_ATOMIC_XCHG ||
+         in->op == MIR_ATOMIC_XADD || in->op == MIR_ATOMIC_CAS;
 }
 
 static int mir_verify_operand_vregs(const MirOperand *op, MirVregId *out) {

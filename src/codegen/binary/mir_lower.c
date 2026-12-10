@@ -6818,6 +6818,93 @@ static int mir_emit_copy_result(MirFunction *fn, CodeGenerator *g,
   return mir_emit1(fn, MIR_MOV, result, to, mir_op_none(), 8, 0, 0);
 }
 
+typedef enum {
+  MIR_ATOMIC_CALL_NONE,
+  MIR_ATOMIC_CALL_XCHG,
+  MIR_ATOMIC_CALL_CAS,
+  MIR_ATOMIC_CALL_INC,
+  MIR_ATOMIC_CALL_DEC
+} MirAtomicCall;
+
+static MirAtomicCall mir_atomic_call_kind(CodeGenerator *g, const IRInstruction *in) {
+  static const struct {
+    const char *name;
+    size_t arguments;
+    MirAtomicCall kind;
+  } calls[] = {
+      {"mettle_atomic_exchange_i32", 2, MIR_ATOMIC_CALL_XCHG},
+      {"mettle_atomic_compare_exchange_i32", 3, MIR_ATOMIC_CALL_CAS},
+      {"mettle_atomic_inc_i32", 1, MIR_ATOMIC_CALL_INC},
+      {"mettle_atomic_dec_i32", 1, MIR_ATOMIC_CALL_DEC},
+  };
+  if (!in->text || code_generator_find_ir_function_binary(g, in->text)) {
+    return MIR_ATOMIC_CALL_NONE;
+  }
+  const char *link = code_generator_get_link_symbol_name(g, in->text);
+  if (!link) {
+    link = in->text;
+  }
+  for (size_t k = 0; k < sizeof(calls) / sizeof(calls[0]); k++) {
+    if (in->argument_count == calls[k].arguments && strcmp(link, calls[k].name) == 0) {
+      return calls[k].kind;
+    }
+  }
+  return MIR_ATOMIC_CALL_NONE;
+}
+
+static MirVregId mir_atomic_vreg(MirFunction *fn, MirOperand value) {
+  if (value.kind == MIR_OPK_VREG) {
+    return value.vreg;
+  }
+  MirVregId v = mir_new_vreg(fn, MIR_RC_GP, 8);
+  if (v == MIR_VREG_NONE ||
+      !mir_emit1(fn, MIR_MOV, mir_op_vreg(v), value, mir_op_none(), 8, 0, 0)) {
+    return MIR_VREG_NONE;
+  }
+  return v;
+}
+
+static int mir_emit_atomic(MirFunction *fn, MirOpcode op, MirVregId dst, MirVregId at,
+                           MirOperand swap) {
+  if (!mir_emit1(fn, op, mir_op_vreg(dst), mir_op_vreg(at), swap, 4, 0, 0)) {
+    return 0;
+  }
+  fn->insns[fn->insn_count - 1].order = MIR_ORDER_SEQ_CST;
+  return 1;
+}
+
+static int mir_lower_atomic_call(MirFunction *fn, CodeGenerator *g, BinaryFunctionContext *ctx,
+                                 MirNameMap *map, const IRInstruction *in,
+                                 MirAtomicCall kind) {
+  MirVregId at = mir_atomic_vreg(fn, mir_value_operand(fn, g, ctx, map, &in->arguments[0]));
+  MirVregId old = mir_new_vreg(fn, MIR_RC_GP, 8);
+  if (at == MIR_VREG_NONE || old == MIR_VREG_NONE) {
+    return 0;
+  }
+  if (kind == MIR_ATOMIC_CALL_CAS) {
+    MirVregId swap =
+        mir_atomic_vreg(fn, mir_value_operand(fn, g, ctx, map, &in->arguments[1]));
+    MirOperand expect = mir_value_operand(fn, g, ctx, map, &in->arguments[2]);
+    return swap != MIR_VREG_NONE &&
+           mir_emit1(fn, MIR_MOV, mir_op_vreg(old), expect, mir_op_none(), 8, 0, 0) &&
+           mir_emit_atomic(fn, MIR_ATOMIC_CAS, old, at, mir_op_vreg(swap)) &&
+           mir_emit_copy_result(fn, g, ctx, map, in, mir_op_vreg(old));
+  }
+  if (kind == MIR_ATOMIC_CALL_XCHG) {
+    MirOperand value = mir_value_operand(fn, g, ctx, map, &in->arguments[1]);
+    return mir_emit1(fn, MIR_MOV, mir_op_vreg(old), value, mir_op_none(), 8, 0, 0) &&
+           mir_emit_atomic(fn, MIR_ATOMIC_XCHG, old, at, mir_op_none()) &&
+           mir_emit_copy_result(fn, g, ctx, map, in, mir_op_vreg(old));
+  }
+  long long step = kind == MIR_ATOMIC_CALL_INC ? 1 : -1;
+  MirVregId now = mir_new_vreg(fn, MIR_RC_GP, 8);
+  return now != MIR_VREG_NONE &&
+         mir_emit1(fn, MIR_MOV, mir_op_vreg(old), mir_op_imm(step), mir_op_none(), 8, 0, 0) &&
+         mir_emit_atomic(fn, MIR_ATOMIC_XADD, old, at, mir_op_none()) &&
+         mir_emit1(fn, MIR_ADD, mir_op_vreg(now), mir_op_vreg(old), mir_op_imm(step), 4, 0, 0) &&
+         mir_emit_copy_result(fn, g, ctx, map, in, mir_op_vreg(now));
+}
+
 static int mir_lower_call(MirFunction *fn, CodeGenerator *g,
                           BinaryFunctionContext *ctx, MirNameMap *map,
                           const IRInstruction *in,
@@ -6870,6 +6957,10 @@ static int mir_lower_call(MirFunction *fn, CodeGenerator *g,
       return mir_emit_runtime_sized_copy(fn, to.vreg, from.vreg, count.vreg) &&
              mir_emit_copy_result(fn, g, ctx, map, in, to);
     }
+  }
+  MirAtomicCall atomic = mir_atomic_call_kind(g, in);
+  if (atomic != MIR_ATOMIC_CALL_NONE) {
+    return mir_lower_atomic_call(fn, g, ctx, map, in, atomic);
   }
   if (!mir_call_declare_external(fn, g, in)) {
     return 0;
@@ -10489,7 +10580,7 @@ static int mir_clobbers_memory(const MirInst *in) {
   case MIR_STORE_OUTARG:
     return 1;
   default:
-    return mir_op_is_inline_kernel(in->op);
+    return mir_op_is_inline_kernel(in->op) || mir_op_has(in->op, MIR_OPF_ORDERS_MEMORY);
   }
 }
 
@@ -10784,6 +10875,9 @@ typedef struct {
 
 static int mir_slp_region_ok(const MirFunction *fn, size_t lo, size_t hi) {
   for (size_t i = lo; i <= hi; i++) {
+    if (mir_op_has(fn->insns[i].op, MIR_OPF_ORDERS_MEMORY)) {
+      return 0;
+    }
     switch (fn->insns[i].op) {
     case MIR_LABEL:
     case MIR_JMP:
@@ -10877,6 +10971,9 @@ static int mir_slp_same_base(const MirFunction *fn, const int *def_count,
       size_t hi_at = def_at[a] < def_at[b] ? def_at[b] : def_at[a];
       for (size_t i = lo_at + 1; i < hi_at; i++) {
         const MirInst *in = &fn->insns[i];
+        if (mir_op_has(in->op, MIR_OPF_ORDERS_MEMORY)) {
+          return 0;
+        }
         switch (in->op) {
         case MIR_LABEL:
         case MIR_JMP:

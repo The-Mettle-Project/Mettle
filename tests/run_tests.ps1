@@ -4683,6 +4683,35 @@ foreach ($wideCase in @(
   }
 }
 
+# the int32 atomics compile to locked instructions in place, read from the final MIR; the runtime
+# calls give the same answers, so the fixture alone cannot tell the two apart
+foreach ($atomicCase in @(
+    @{ Fn = "swap"; Pattern = "atomic_xchg" },
+    @{ Fn = "cas"; Pattern = "atomic_cas" },
+    @{ Fn = "bump"; Pattern = "atomic_xadd" },
+    @{ Fn = "sink"; Pattern = "atomic_xadd" },
+    @{ Fn = "worker"; Pattern = "(?s)atomic_xadd.*atomic_cas.*atomic_xchg" })) {
+  $total++
+  $atomicName = "atomic_shape_$($atomicCase.Fn)"
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+    $exePath = Join-Path $tmpDir "$atomicName.exe"
+    $env:METTLE_MIR_DUMP = $atomicCase.Fn
+    $source = "tests/codegen/inline_atomics.mettle"
+    $dump = & $CompilerPath --build --release $source -o $exePath 2>&1 | Out-String
+    Remove-Item Env:METTLE_MIR_DUMP
+    if ($dump -notmatch $atomicCase.Pattern) { throw "$($atomicCase.Fn) lost its locked op" }
+    if ($dump -match "\bcall\b") { throw "$($atomicCase.Fn) still calls the runtime" }
+    Write-CaseResult -Name $atomicName -Passed $true
+  }
+  catch {
+    Remove-Item Env:METTLE_MIR_DUMP -ErrorAction SilentlyContinue
+    $failed++
+    Write-CaseResult -Name $atomicName -Passed $false -Reason $_.Exception.Message
+  }
+}
+
+
 # Code moved after register allocation must leave live positions that still
 # cover it, or a scratch register can land on a live value. A miscompile from
 # this shows up only under spill pressure, so the verifier checks it directly.
@@ -23002,7 +23031,9 @@ $runFixtures = @(
   @{ Name = "uint64_literals"; Path = "tests/codegen/uint64_literals.mettle"
      What = "a uint64 decimal literal was wrong" },
   @{ Name = "value_range"; Path = "tests/codegen/value_range.mettle"
-     What = "a range-driven rewrite proved the wrong thing" }
+     What = "a range-driven rewrite proved the wrong thing" },
+  @{ Name = "inline_atomics"; Path = "tests/codegen/inline_atomics.mettle"
+     What = "an inlined atomic lost an update or was reordered with memory" }
 )
 foreach ($fixture in $runFixtures) {
   # trace_release runs the same fixture with stack-trace support on. That
