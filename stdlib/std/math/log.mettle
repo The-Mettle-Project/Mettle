@@ -160,15 +160,19 @@ export fn log10(x: float64) -> float64 {
 }
 
 export fn log1p(x: float64) -> float64 {
-  if (is_nan(x) != 0) { return x; }
-  if (x < -1.0) { return NAN(); }
-  if (x == -1.0) { return -INF(); }
-  if (is_inf(x) != 0) { return x; }
-  if (x == 0.0) { return x; }
-  // below 2^-54 the result is x - x^2 / 2
-  if (fabs(x) < 5.551115123125783e-17) { return round_with_tail(x, false); }
   var low: float64 = 0.0;
-  if (fabs(x) < 0.0078125) {
+  var a: float64 = fabs(x);
+  if (a >= 0.0078125 && x > -1.0 && a <= 1.7976931348623157e308) {
+    // ln(u + error) = ln u + error / u to 2^-106, with u = 1 + x rounded
+    var error: float64 = 0.0;
+    var u: float64 = double_double.two_sum(1.0, x, &error);
+    var quick: float64 = log_stages.log_fast(u, &low);
+    var clear: bool = false;
+    var rounded: float64 = double_double.round_if_within(quick, low + error / u, 1.7e-20, &clear);
+    if (clear) { return rounded; }
+    return log1p_settled(x);
+  }
+  if (a < 0.0078125 && a >= 5.551115123125783e-17) {
     // within 2^-66 of ln(1 + x) in every mode
     var near: float64 = log_stages.log_near_one(x, &low);
     var near_clear: bool = false;
@@ -181,14 +185,13 @@ export fn log1p(x: float64) -> float64 {
     if (near_clear) { return near_rounded; }
     return log1p_near_settled(x);
   }
-  // ln(u + error) = ln u + error / u to 2^-106, with u = 1 + x rounded
-  var error: float64 = 0.0;
-  var u: float64 = double_double.two_sum(1.0, x, &error);
-  var quick: float64 = log_stages.log_fast(u, &low);
-  var clear: bool = false;
-  var rounded: float64 = double_double.round_if_within(quick, low + error / u, 1.7e-20, &clear);
-  if (clear) { return rounded; }
-  return log1p_settled(x);
+  if (is_nan(x) != 0) { return x; }
+  if (x < -1.0) { return NAN(); }
+  if (x == -1.0) { return -INF(); }
+  if (is_inf(x) != 0) { return x; }
+  if (x == 0.0) { return x; }
+  // below 2^-54 the result is x - x^2 / 2
+  return round_with_tail(x, false);
 }
 
 // log1p for 2^-54 <= |x| < 2^-7: a pair within 2^-102.8, then fixed point
