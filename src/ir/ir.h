@@ -1,6 +1,7 @@
 #ifndef IR_H
 #define IR_H
 
+#include "../common.h"
 #include "../simd_attr.h"
 #include "../source_location.h"
 #include "ir_analysis.h"
@@ -503,6 +504,7 @@ typedef struct {
   int alias_globals_computed;
   int dead_functions_eliminated;
   size_t next_inline_id;
+  unsigned name_stage;
   IRSourceType *source_types;
   size_t source_type_count;
 } IRProgram;
@@ -582,7 +584,9 @@ int ir_function_rebuild_cfg(IRFunction *function);
 const IRBasicBlock *ir_function_blocks(IRFunction *function,
                                        size_t *block_count);
 
-extern uint64_t g_ir_operand_writes;
+extern MTLC_THREAD_LOCAL uint64_t g_ir_operand_writes;
+void ir_operand_writes_enter_thread(void);
+void ir_operand_writes_leave_stage(void);
 void ir_instruction_destroy(IRInstruction *instruction);
 int ir_promote_scalar_locals_pass(IRFunction *function, int *changed);
 int ir_leave_ssa_pass(IRFunction *function, int *changed);

@@ -118,16 +118,147 @@ int mtlc_host_fclose(FILE *f) { return fclose(f); }
 size_t mtlc_host_fread(void *b, size_t s, size_t c, FILE *f) {
   return fread(b, s, c, f);
 }
+typedef struct {
+  char *data;
+  size_t size;
+  size_t capacity;
+} MtlcHostCapture;
+
+static __thread MtlcHostCapture *mtlc_capture;
+
+static int mtlc_capture_take(FILE *f, const void *buffer, size_t bytes) {
+  MtlcHostCapture *capture = mtlc_capture;
+  uint32_t length = (uint32_t)bytes;
+  size_t need;
+
+  if (!capture || (f != stdout && f != stderr)) {
+    return 0;
+  }
+  need = capture->size + bytes + 5u;
+  if (need > capture->capacity) {
+    size_t capacity = capture->capacity ? capture->capacity * 2u : 256u;
+    char *grown;
+    if (capacity < need) {
+      capacity = need;
+    }
+    grown = realloc(capture->data, capacity);
+    if (!grown) {
+      return 0;
+    }
+    capture->data = grown;
+    capture->capacity = capacity;
+  }
+  capture->data[capture->size] = f == stdout ? 1 : 2;
+  memcpy(capture->data + capture->size + 1u, &length, 4u);
+  memcpy(capture->data + capture->size + 5u, buffer, bytes);
+  capture->size = need;
+  return 1;
+}
+
+static int mtlc_capture_format(FILE *f, const char *format, va_list arguments,
+                               int *result) {
+  char local[512];
+  char *text = local;
+  va_list copy;
+  int needed;
+
+  if (!mtlc_capture || (f != stdout && f != stderr)) {
+    return 0;
+  }
+  va_copy(copy, arguments);
+  needed = vsnprintf(NULL, 0, format, copy);
+  va_end(copy);
+  if (needed < 0) {
+    return 0;
+  }
+  if ((size_t)needed + 1u > sizeof(local)) {
+    text = malloc((size_t)needed + 1u);
+    if (!text) {
+      return 0;
+    }
+  }
+  va_copy(copy, arguments);
+  vsnprintf(text, (size_t)needed + 1u, format, copy);
+  va_end(copy);
+  *result = mtlc_capture_take(f, text, (size_t)needed) ? needed : -1;
+  if (text != local) {
+    free(text);
+  }
+  return 1;
+}
+
+void mtlc_host_capture_begin(MtlcHostCapture *capture) {
+  mtlc_capture = capture;
+}
+
+void mtlc_host_capture_end(void) {
+  mtlc_capture = NULL;
+}
+
+void mtlc_host_capture_replay(MtlcHostCapture *capture) {
+  size_t at = 0;
+  MtlcHostCapture *held = mtlc_capture;
+
+  mtlc_capture = NULL;
+  while (capture && at + 5u <= capture->size) {
+    uint32_t length = 0;
+    FILE *f = capture->data[at] == 1 ? stdout : stderr;
+    memcpy(&length, capture->data + at + 1u, 4u);
+    fwrite(capture->data + at + 5u, 1, length, f);
+    at += 5u + length;
+  }
+  if (capture) {
+    free(capture->data);
+    capture->data = NULL;
+    capture->size = 0;
+    capture->capacity = 0;
+  }
+  mtlc_capture = held == capture ? NULL : held;
+}
+
+void mtlc_host_capture_spill(void) {
+  if (mtlc_capture) {
+    mtlc_host_capture_replay(mtlc_capture);
+    fflush(stdout);
+    fflush(stderr);
+  }
+}
+
 size_t mtlc_host_fwrite(const void *b, size_t s, size_t c, FILE *f) {
+  if (s && c <= SIZE_MAX / s && mtlc_capture_take(f, b, s * c)) {
+    return c;
+  }
   return fwrite(b, s, c, f);
 }
-int mtlc_host_fputs(const char *s, FILE *f) { return fputs(s, f); }
-int mtlc_host_puts(const char *s) { return puts(s); }
-int mtlc_host_fputc(int c, FILE *f) { return fputc(c, f); }
-int mtlc_host_putchar(int c) { return putchar(c); }
+int mtlc_host_fputs(const char *s, FILE *f) {
+  if (mtlc_capture_take(f, s, strlen(s))) {
+    return 0;
+  }
+  return fputs(s, f);
+}
+int mtlc_host_puts(const char *s) {
+  if (mtlc_capture_take(stdout, s, strlen(s)) &&
+      mtlc_capture_take(stdout, "\n", 1)) {
+    return 0;
+  }
+  return puts(s);
+}
+int mtlc_host_fputc(int c, FILE *f) {
+  unsigned char byte = (unsigned char)c;
+  if (mtlc_capture_take(f, &byte, 1)) {
+    return c;
+  }
+  return fputc(c, f);
+}
+int mtlc_host_putchar(int c) { return mtlc_host_fputc(c, stdout); }
 int mtlc_host_getchar(void) { return getchar(); }
 char *mtlc_host_fgets(char *b, int n, FILE *f) { return fgets(b, n, f); }
-int mtlc_host_fflush(FILE *f) { return fflush(f); }
+int mtlc_host_fflush(FILE *f) {
+  if (mtlc_capture && (!f || f == stdout || f == stderr)) {
+    return 0;
+  }
+  return fflush(f);
+}
 int mtlc_host_ferror(FILE *f) { return ferror(f); }
 int mtlc_host_fseek(FILE *f, long o, int w) { return fseek(f, o, w); }
 long mtlc_host_ftell(FILE *f) { return ftell(f); }
@@ -164,7 +295,9 @@ int mtlc_host_printf(const char *format, ...) {
   va_list arguments;
   int result;
   va_start(arguments, format);
-  result = vprintf(format, arguments);
+  if (!mtlc_capture_format(stdout, format, arguments, &result)) {
+    result = vprintf(format, arguments);
+  }
   va_end(arguments);
   return result;
 }
@@ -173,12 +306,18 @@ int mtlc_host_fprintf(FILE *f, const char *format, ...) {
   va_list arguments;
   int result;
   va_start(arguments, format);
-  result = vfprintf(f, format, arguments);
+  if (!mtlc_capture_format(f, format, arguments, &result)) {
+    result = vfprintf(f, format, arguments);
+  }
   va_end(arguments);
   return result;
 }
 
 int mtlc_host_vfprintf(FILE *f, const char *format, va_list arguments) {
+  int result;
+  if (mtlc_capture_format(f, format, arguments, &result)) {
+    return result;
+  }
   return vfprintf(f, format, arguments);
 }
 
@@ -258,7 +397,10 @@ int mtlc_host_clock_gettime(int id, void *t) {
   return clock_gettime((clockid_t)id, (struct timespec *)t);
 }
 void mtlc_host_abort(void) { abort(); }
-void mtlc_host_exit(int status) { exit(status); }
+void mtlc_host_exit(int status) {
+  mtlc_host_capture_spill();
+  exit(status);
+}
 void mtlc_host_immediate_exit(int status) { _exit(status); }
 
 int mtlc_host_isspace(int c) { return isspace(c); }

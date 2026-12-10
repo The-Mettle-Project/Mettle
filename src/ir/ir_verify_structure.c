@@ -16,7 +16,7 @@ typedef enum {
   IR_STRUCT_MODE_STRICT
 } IRStructureMode;
 
-static IRStructureMode g_structure_mode = IR_STRUCT_MODE_UNSET;
+static MTLC_THREAD_LOCAL IRStructureMode g_structure_mode = IR_STRUCT_MODE_UNSET;
 static size_t g_structure_violations = 0;
 static size_t g_structure_regressions = 0;
 

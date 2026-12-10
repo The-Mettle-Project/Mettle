@@ -2274,7 +2274,7 @@ static int ir_collect_operand_temp_use(IRTempUseMap *uses,
   return ir_temp_use_map_add(uses, operand->name);
 }
 
-static struct {
+static MTLC_THREAD_LOCAL struct {
   const IRFunction *function;
   unsigned long long serial;
   size_t insns;

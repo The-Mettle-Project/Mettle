@@ -135,10 +135,24 @@ static int re_name_key(char *out, size_t size, IROperandKind kind,
   if (!name) {
     return 0;
   }
-  char tag = (kind == IR_OPERAND_SYMBOL) ? 's' : 't';
-  int written = snprintf(out, size, "%c%s", tag, name);
-  return written > 0 && (size_t)written < size;
+  size_t length = strlen(name);
+  if (size == 0) {
+    return 0;
+  }
+  if (length + 1 >= size) {
+    size_t kept = size - 1;
+    out[0] = (kind == IR_OPERAND_SYMBOL) ? 's' : 't';
+    memcpy(out + 1, name, kept ? kept - 1 : 0);
+    out[kept] = '\0';
+    return 0;
+  }
+  out[0] = (kind == IR_OPERAND_SYMBOL) ? 's' : 't';
+  memcpy(out + 1, name, length + 1);
+  return 1;
 }
+
+#define RE_DEF_AT_SHIFT 32
+#define RE_DEF_COUNT_MASK 0xFFFFFFFFll
 
 typedef struct {
   REMap defs;
@@ -154,10 +168,13 @@ static int re_note_def(REDefs *defs, const IROperand *operand, size_t index) {
       !re_name_key(key, sizeof(key), operand->kind, operand->name)) {
     return 1;
   }
-  if (!re_map_add(&defs->defs, key, 1)) {
+  long long *slot = re_map_slot(&defs->defs, key, 1);
+  if (!slot) {
     return 0;
   }
-  return re_map_set(&defs->def_at, key, (long long)index + 1);
+  *slot = (long long)(((unsigned long long)index + 1) << RE_DEF_AT_SHIFT) |
+          ((*slot & RE_DEF_COUNT_MASK) + 1);
+  return 1;
 }
 
 static int re_opcode_is_scalar(IROpcode op) {
@@ -221,7 +238,7 @@ static long long re_def_count(const REDefs *defs, IROperandKind kind,
   if (!re_name_key(key, sizeof(key), kind, name)) {
     return 2;
   }
-  return re_map_get(&defs->defs, key);
+  return re_map_get(&defs->defs, key) & RE_DEF_COUNT_MASK;
 }
 
 static int re_symbol_is_aliasable(const REDefs *defs, const char *name) {
@@ -254,10 +271,11 @@ static const IRInstruction *re_unique_def(const IRFunction *function,
   if (!re_name_key(key, sizeof(key), kind, name)) {
     return NULL;
   }
-  if (re_map_get(&defs->defs, key) != 1) {
+  long long packed = re_map_get(&defs->defs, key);
+  if ((packed & RE_DEF_COUNT_MASK) != 1) {
     return NULL;
   }
-  long long at = re_map_get(&defs->def_at, key);
+  long long at = (long long)((unsigned long long)packed >> RE_DEF_AT_SHIFT);
   if (at <= 0 || (size_t)(at - 1) >= function->instruction_count) {
     return NULL;
   }
@@ -1613,7 +1631,7 @@ static int sel_open_room(IRFunction *function, SelMatch *m, size_t body_count) {
 
 static int sel_apply(IRFunction *function, const REDefs *defs, SelMatch *m,
                      int *changed) {
-  static int counter;
+  char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
   IRInstruction body[SEL_MAX_ARM];
   IRInstruction *br = &function->instructions[m->branch];
   IROperand cond = ir_operand_copy(&br->lhs);
@@ -1623,14 +1641,14 @@ static int sel_apply(IRFunction *function, const REDefs *defs, SelMatch *m,
   size_t body_count = m->then_arm.count;
   int opened;
   size_t at;
-  char sel_name[48];
-  char scaled_name[48];
-  char offset_name[48];
+  char sel_name[128];
+  char scaled_name[128];
+  char offset_name[128];
 
-  snprintf(sel_name, sizeof(sel_name), "__fsel_%d", counter);
-  snprintf(scaled_name, sizeof(scaled_name), "__fselm_%d", counter);
-  snprintf(offset_name, sizeof(offset_name), "__fselk_%d", counter);
-  counter++;
+  mettle_function_job_tag(tag);
+  snprintf(sel_name, sizeof(sel_name), "__fsel_%s", tag);
+  snprintf(scaled_name, sizeof(scaled_name), "__fselm_%s", tag);
+  snprintf(offset_name, sizeof(offset_name), "__fselk_%s", tag);
 
   opened = sel_open_room(function, m, body_count);
   if (opened < 0) {
@@ -2079,7 +2097,7 @@ static int re_symbol_load_dest_is_hoistable(const IRFunction *function,
   return !ir_symbol_live_after_loop(function, latch + 1, name);
 }
 
-static int re_hoist_descriptor_loads_only;
+static MTLC_THREAD_LOCAL int re_hoist_descriptor_loads_only;
 
 static int re_symbol_is_descriptor(const IRFunction *function,
                                    const char *name) {
@@ -2314,16 +2332,20 @@ static int re_emit_hoist(IRFunction *function, size_t header, size_t index,
 
 typedef struct {
   const char *names[RE_PRESSURE_MAX_NAMES];
+  unsigned hashes[RE_PRESSURE_MAX_NAMES];
   size_t count;
   int overflowed;
 } RENameSet;
 
 static int re_name_set_add(RENameSet *set, const char *name) {
-  if (!name) {
+  unsigned hash;
+  if (!name || set->overflowed) {
     return 0;
   }
+  hash = (unsigned)re_hash(name);
   for (size_t i = 0; i < set->count; i++) {
-    if (set->names[i] == name || strcmp(set->names[i], name) == 0) {
+    if (set->names[i] == name ||
+        (set->hashes[i] == hash && strcmp(set->names[i], name) == 0)) {
       return 0;
     }
   }
@@ -2331,6 +2353,7 @@ static int re_name_set_add(RENameSet *set, const char *name) {
     set->overflowed = 1;
     return 0;
   }
+  set->hashes[set->count] = hash;
   set->names[set->count++] = name;
   return 1;
 }
@@ -2381,8 +2404,12 @@ static size_t re_max_nested_live_in(const IRFunction *function, size_t header,
 static size_t re_loop_live_in_count(const IRFunction *function, size_t header,
                                     size_t latch, int *many_names) {
   REMap written = {0};
-  RENameSet read = {{0}, 0, 0};
-  RENameSet live_in = {{0}, 0, 0};
+  RENameSet read;
+  RENameSet live_in;
+  read.count = 0;
+  read.overflowed = 0;
+  live_in.count = 0;
+  live_in.overflowed = 0;
 
   *many_names = 1;
   for (size_t i = header; i < latch; i++) {
@@ -2408,6 +2435,9 @@ static size_t re_loop_live_in_count(const IRFunction *function, size_t header,
     }
     if (in->op == IR_OP_STORE) {
       re_pressure_note_read(&read, &live_in, &written, &in->dest);
+    }
+    if (live_in.overflowed) {
+      break;
     }
   }
   *many_names = written.count > RE_PRESSURE_MAX_NAMES || read.overflowed;
@@ -2477,7 +2507,7 @@ static int re_try_hoist_one_load(IRFunction *function, const REDefs *defs_in,
                                  const IRTempValueMap *addr_taken,
                                  int *changed) {
   const REDefs defs = *defs_in;
-  static int counter;
+  char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
   size_t entry_end = re_entry_block_end(function);
 
   for (size_t header = 0; header < function->instruction_count; header++) {
@@ -2521,7 +2551,7 @@ static int re_try_hoist_one_load(IRFunction *function, const REDefs *defs_in,
 
     for (size_t i = header + 1; i < latch; i++) {
       REAddr addr = {0};
-      char addr_name[48];
+      char addr_name[RE_NAME_MAX];
       int hoisted;
       if (!re_load_is_hoistable(function, &defs, &writes, header, i, latch,
                                 prefix_end, body_prefix_end, entry_end,
@@ -2534,7 +2564,8 @@ static int re_try_hoist_one_load(IRFunction *function, const REDefs *defs_in,
       if (!re_hoist_descriptor_loads_only) {
         re_merge_repeated_loads(function, &defs, header, i, latch, &addr);
       }
-      snprintf(addr_name, sizeof(addr_name), "__licm_%d", counter++);
+      snprintf(addr_name, sizeof(addr_name), "__licm_%s",
+               mettle_function_job_tag(tag));
       hoisted = re_emit_hoist(function, header, i, &addr, addr_name, changed);
       re_kills_destroy(&writes);
       return hoisted;
@@ -2828,17 +2859,18 @@ static int re_promote_insert_exit_store(IRFunction *function, size_t at,
                                         long long region_offset,
                                         const char *local_name, long long size,
                                         unsigned char promoted_class,
-                                        SourceLocation location, int counter,
+                                        SourceLocation location,
+                                        const char *counter,
                                         size_t exit_index,
                                         size_t *inserted_out) {
-  char addr_name[64];
-  char root_name[64];
+  char addr_name[RE_NAME_MAX];
+  char root_name[RE_NAME_MAX];
   IRInstruction pieces[3];
   size_t inserted = 0;
   int failed = 0;
-  snprintf(addr_name, sizeof(addr_name), "__proma_%d_x%zu", counter,
+  snprintf(addr_name, sizeof(addr_name), "__proma_%s_x%zu", counter,
            exit_index);
-  snprintf(root_name, sizeof(root_name), "__proma_%d_x%zu_r", counter,
+  snprintf(root_name, sizeof(root_name), "__proma_%s_x%zu_r", counter,
            exit_index);
   memset(pieces, 0, sizeof(pieces));
   if (is_address_of) {
@@ -2912,11 +2944,11 @@ typedef struct {
   const char *local_name;
   long long size;
   unsigned char promoted_class;
-  int id;
+  char id[METTLE_FUNCTION_JOB_TAG_SIZE];
 } REPromotion;
 
 static int re_prom_trace(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
 
   if (cached < 0) {
     cached = mettle_env_flag("METTLE_PROM_TRACE");
@@ -3170,7 +3202,7 @@ static int re_promote_branch_exit(REPromotion *pr, REPromoteSites *sites,
   SourceLocation where = br->location;
   IRInstruction tail_label = {0};
   IRInstruction tail_jump = {0};
-  char tail_name[64];
+  char tail_name[RE_NAME_MAX];
   char *old_target;
   size_t inserted = 0;
   size_t end;
@@ -3182,7 +3214,7 @@ static int re_promote_branch_exit(REPromotion *pr, REPromoteSites *sites,
     br->text = mettle_strdup(tails->tail[shared]);
     return br->text != NULL;
   }
-  snprintf(tail_name, sizeof(tail_name), "__promx_%d_%zu", pr->id, k);
+  snprintf(tail_name, sizeof(tail_name), "__promx_%s_%zu", pr->id, k);
   old_target = mettle_strdup(br->text);
   if (!old_target) {
     return 0;
@@ -3292,7 +3324,7 @@ static void re_promote_keep_pointer_unsigned(REPromoteSites *sites,
 
 static int re_promote_seed(IRFunction *function, const REDefs *defs,
                            const IRTempValueMap *addr_taken, size_t *header,
-                           size_t *latch, size_t s, int *counter,
+                           size_t *latch, size_t s,
                            int *changed, int *applied) {
   const IRInstruction *seed = &function->instructions[s];
   REAddr region = {0};
@@ -3300,8 +3332,8 @@ static int re_promote_seed(IRFunction *function, const REDefs *defs,
   REPromotion pr;
   char region_base[RE_NAME_MAX + 1];
   char region_name[RE_NAME_MAX + 1];
-  char local_name[48];
-  char addr_name[48];
+  char local_name[RE_NAME_MAX];
+  char addr_name[RE_NAME_MAX];
   const char *type_name;
   IRInstruction pieces[4];
   size_t inserted = 0;
@@ -3334,10 +3366,10 @@ static int re_promote_seed(IRFunction *function, const REDefs *defs,
   if (!re_promote_is_viable(&sites, function, *header, *latch, &strong)) {
     return 1;
   }
-  pr.id = (*counter)++;
+  mettle_function_job_tag(pr.id);
   pr.promoted_class = sites.promoted_class;
-  snprintf(local_name, sizeof(local_name), "__prom_%d", pr.id);
-  snprintf(addr_name, sizeof(addr_name), "__proma_%d", pr.id);
+  snprintf(local_name, sizeof(local_name), "__prom_%s", pr.id);
+  snprintf(addr_name, sizeof(addr_name), "__proma_%s", pr.id);
   pr.local_name = local_name;
   re_promote_keep_pointer_unsigned(&sites, pr.size);
   type_name = pr.size == 8 ? "int64"
@@ -3380,7 +3412,6 @@ static int re_promote_seed(IRFunction *function, const REDefs *defs,
 static int re_try_promote_one(IRFunction *function, const REDefs *defs_in,
                               const IRTempValueMap *addr_taken, int *changed) {
   const REDefs defs = *defs_in;
-  static int counter;
 
   for (size_t header = 0; header < function->instruction_count; header++) {
     const IRInstruction *label = &function->instructions[header];
@@ -3396,7 +3427,7 @@ static int re_try_promote_one(IRFunction *function, const REDefs *defs_in,
     for (size_t s = header + 1; s < latch; s++) {
       int applied = 0;
       if (!re_promote_seed(function, &defs, addr_taken, &header, &latch, s,
-                           &counter, changed, &applied)) {
+                           changed, &applied)) {
         return 0;
       }
       if (applied) {
@@ -3646,7 +3677,8 @@ static long long bp_index_of(const REDefs *defs, IROperandKind kind,
   if (!re_name_key(key, sizeof(key), kind, name)) {
     return 0;
   }
-  return re_map_get(&defs->def_at, key);
+  return (long long)((unsigned long long)re_map_get(&defs->defs, key) >>
+                     RE_DEF_AT_SHIFT);
 }
 
 static const IRInstruction *bp_trace_byte_load(const IRFunction *function,

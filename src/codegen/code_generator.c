@@ -1,6 +1,7 @@
 #include "code_generator_internal.h"
 #include "compiler/compiler_context.h"
 #include "codegen/target.h"
+#include "codegen/binary/deferred.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -30,6 +31,8 @@ CodeGenerator *code_generator_create(void) {
   generator->profile_function_names = NULL;
   generator->profile_function_count = 0;
   generator->profile_function_capacity = 0;
+  generator->deferred = NULL;
+  generator->job_labels = 0;
   generator->binary_emitter =
       binary_emitter_create(mtlc_target()->format);
 
@@ -118,6 +121,20 @@ const CgSym *code_generator_lookup_symbol(CodeGenerator *generator,
     ((IRModuleSymbol *)m)->codegen_view = v;
   }
   return (const CgSym *)m->codegen_view;
+}
+
+void code_generator_fill_symbol_views(CodeGenerator *generator) {
+  const IRProgram *program = generator ? generator->ir_program : NULL;
+  if (!program) {
+    return;
+  }
+  (void)ir_program_lookup_type(program, "");
+  for (size_t i = 0; i < program->module_symbol_count; i++) {
+    const char *name = program->module_symbols[i].name;
+    if (name) {
+      (void)code_generator_lookup_symbol(generator, name);
+    }
+  }
 }
 
 int code_generator_generate_program(CodeGenerator *generator) {
@@ -258,6 +275,25 @@ const char *code_generator_runtime_filename(CodeGenerator *generator,
   return "";
 }
 
+static void code_generator_defer_trap_site(
+    CodeGenerator *generator, const char *trap_pc_label, uint32_t kind,
+    size_t line, size_t column, const char *filename,
+    const char *message_template, const char *static_context) {
+  BinaryDeferredItem *item =
+      binary_deferred_add(generator->deferred, BINARY_DEFERRED_TRAP_SITE);
+  if (!item || !binary_deferred_set(&item->name, trap_pc_label) ||
+      !binary_deferred_set(&item->filename, filename) ||
+      !binary_deferred_set(&item->message, message_template) ||
+      !binary_deferred_set(&item->detail, static_context)) {
+    code_generator_set_error(generator,
+                             "Out of memory while recording a trap site");
+    return;
+  }
+  item->trap_kind = kind;
+  item->line = line;
+  item->column = column;
+}
+
 void code_generator_record_runtime_trap_site(
     CodeGenerator *generator, const char *trap_pc_label, uint32_t kind,
     size_t line, size_t column, const char *filename,
@@ -265,6 +301,12 @@ void code_generator_record_runtime_trap_site(
   if (!generator || !generator->debug_info ||
       !generator->generate_stack_trace_support || !trap_pc_label ||
       !generator->current_function_name || line == 0) {
+    return;
+  }
+
+  if (generator->deferred) {
+    code_generator_defer_trap_site(generator, trap_pc_label, kind, line, column,
+                                   filename, message_template, static_context);
     return;
   }
 
@@ -288,6 +330,22 @@ void code_generator_add_runtime_function_mapping(CodeGenerator *generator,
                                                  const char *filename) {
   if (!generator || !generator->debug_info || !function_name || !start_label ||
       !end_label) {
+    return;
+  }
+
+  if (generator->deferred) {
+    BinaryDeferredItem *item =
+        binary_deferred_add(generator->deferred, BINARY_DEFERRED_FUNCTION_MAPPING);
+    if (!item || !binary_deferred_set(&item->function_name, function_name) ||
+        !binary_deferred_set(&item->name, start_label) ||
+        !binary_deferred_set(&item->second_name, end_label) ||
+        !binary_deferred_set(&item->filename, filename)) {
+      code_generator_set_error(generator,
+                               "Out of memory while recording a function range");
+      return;
+    }
+    item->line = source_line;
+    item->column = source_column;
     return;
   }
 
@@ -318,8 +376,13 @@ char *code_generator_generate_label(CodeGenerator *generator,
   enum { LABEL_BUFFER_SIZE = 64 };
   char *label = malloc(LABEL_BUFFER_SIZE);
   if (label) {
-    snprintf(label, LABEL_BUFFER_SIZE, "L%s%d", prefix,
-             generator->current_label_id++);
+    if (generator->job_labels) {
+      snprintf(label, LABEL_BUFFER_SIZE, "%cL%s%c%d", BINARY_JOB_LABEL_MARK,
+               prefix, BINARY_JOB_LABEL_MARK, generator->current_label_id++);
+    } else {
+      snprintf(label, LABEL_BUFFER_SIZE, "L%s%d", prefix,
+               generator->current_label_id++);
+    }
   }
   return label;
 }

@@ -3,6 +3,11 @@
 #include "codegen/target.h"
 #include "codegen/binary/mir.h"
 #include "codegen/binary/mir_annotate.h"
+#include "codegen/binary/mir_external.h"
+#include "ir/ir_machine.h"
+#include "compiler/compiler_crash.h"
+#include "compiler/function_jobs.h"
+#include "ir/ir_optimize.h"
 #include "ir/ir_pgo.h"
 #include <limits.h>
 
@@ -21,7 +26,7 @@ static struct {
 static size_t g_cg_time_count;
 
 int cg_time_enabled(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     cached = mettle_env_flag("METTLE_TIME_CODEGEN");
   }
@@ -264,7 +269,9 @@ static int binary_append_live_entry(CodeGenerator *generator,
 static int binary_record_function_relocations(
     CodeGenerator *generator, BinaryEmitter *emitter,
     const BinaryFunctionContext *context, size_t text_section,
-    size_t function_offset) {
+    size_t function_offset, int label_base) {
+  char resolved[BINARY_JOB_LABEL_SIZE];
+
   for (size_t i = 0; i < context->asm_relocations.count; i++) {
     const BinaryAsmRelocation *relocation = &context->asm_relocations.items[i];
     if (!binary_emitter_add_relocation(
@@ -281,7 +288,10 @@ static int binary_record_function_relocations(
     if (!binary_emitter_add_relocation(
             emitter, text_section,
             function_offset + relocation->displacement_offset,
-            BINARY_RELOCATION_REL32, relocation->symbol_name, 0)) {
+            BINARY_RELOCATION_REL32,
+            binary_job_label_resolve(relocation->symbol_name, label_base,
+                                     resolved, sizeof(resolved)),
+            0)) {
       return code_generator_binary_emitter_error(generator, emitter,
                                    "Failed to record function relocation");
     }
@@ -291,7 +301,8 @@ static int binary_record_function_relocations(
 
 static int binary_append_function(CodeGenerator *generator,
                                   IRFunction *ir_function,
-                                  BinaryFunctionContext *context) {
+                                  BinaryFunctionContext *context,
+                                  int label_base) {
   BinaryEmitter *emitter = code_generator_get_binary_emitter(generator);
   BinarySection *section = NULL;
   size_t text_section = 0;
@@ -363,54 +374,303 @@ static int binary_append_function(CodeGenerator *generator,
                                  "Failed to emit function machine code");
   }
   if (!binary_record_function_relocations(generator, emitter, context,
-                                          text_section, function_offset)) {
+                                          text_section, function_offset,
+                                          label_base)) {
     return 0;
   }
   return code_generator_binary_export_debug_symbols(
-      generator, context, text_section, function_offset, context->code.size);
+      generator, context, text_section, function_offset, context->code.size,
+      label_base);
 }
 
-int code_generator_emit_binary_function(CodeGenerator *generator,
-                                        IRFunction *ir_function) {
-  BinaryFunctionContext context = {0};
-  double started;
+typedef struct {
+  CodeGenerator generator;
+  BinaryFunctionContext context;
+  BinaryDeferred deferred;
+  IRFunction *function;
+  unsigned stage;
+  size_t position;
+  int label_start;
+  int prepared;
   int ok;
+} BinaryFunctionJob;
 
-  if (!generator || !ir_function) {
-    return 0;
-  }
-  if (!code_generator_binary_validate_signature(generator, ir_function)) {
-    return 0;
-  }
-  if (!mir_materialize_constant_callees(ir_function) ||
-      !mir_route_global_call_results(generator, ir_function)) {
-    code_generator_set_error(generator,
+typedef struct {
+  BinaryDeferred deferred;
+  char *error_message;
+  int has_user_error;
+  int ok;
+} BinaryFunctionPrep;
+
+static void binary_function_prepare(CodeGenerator *generator,
+                                    IRFunction *ir_function,
+                                    BinaryFunctionPrep *prep) {
+  CodeGenerator scratch = *generator;
+
+  scratch.deferred = &prep->deferred;
+  scratch.current_function_name = NULL;
+  scratch.error_message = NULL;
+  scratch.has_error = 0;
+  scratch.has_user_error = 0;
+  prep->ok = code_generator_binary_validate_signature(&scratch, ir_function);
+  if (prep->ok && (!mir_materialize_constant_callees(ir_function) ||
+                   !mir_route_global_call_results(&scratch, ir_function))) {
+    code_generator_set_error(&scratch,
                              "Out of memory while routing call results in "
                              "'%s'",
                              ir_function->name);
+    prep->ok = 0;
+  }
+  if (scratch.current_label_id != generator->current_label_id) {
+    mettle_compiler_ice("a label was made while preparing a function");
+  }
+  prep->error_message = scratch.error_message;
+  prep->has_user_error = scratch.has_user_error;
+  free(scratch.current_function_name);
+}
+
+static void binary_function_prep_close(BinaryFunctionPrep *prep) {
+  binary_deferred_destroy(&prep->deferred);
+  free(prep->error_message);
+  prep->error_message = NULL;
+}
+
+static BinaryFunctionJob *binary_function_job_open(CodeGenerator *generator,
+                                                   IRFunction *ir_function,
+                                                   unsigned stage,
+                                                   size_t position,
+                                                   int job_labels,
+                                                   BinaryFunctionPrep *prep) {
+  BinaryFunctionJob *job = calloc(1, sizeof(BinaryFunctionJob));
+  if (!job) {
+    return NULL;
+  }
+  job->generator = *generator;
+  job->generator.deferred = &job->deferred;
+  job->generator.job_labels = job_labels;
+  job->generator.current_label_id =
+      job_labels ? 0 : generator->current_label_id;
+  job->generator.current_function_name = NULL;
+  job->generator.error_message = prep->error_message;
+  job->generator.has_error = prep->ok ? 0 : 1;
+  job->generator.has_user_error = prep->has_user_error;
+  job->deferred = prep->deferred;
+  memset(prep, 0, sizeof(*prep));
+  job->label_start = job->generator.current_label_id;
+  job->function = ir_function;
+  job->stage = stage;
+  job->position = position;
+  return job;
+}
+
+static void binary_function_job_close(BinaryFunctionJob *job) {
+  if (!job) {
+    return;
+  }
+  if (job->prepared) {
+    binary_function_context_destroy(&job->context);
+  }
+  binary_deferred_destroy(&job->deferred);
+  free(job->generator.current_function_name);
+  free(job->generator.error_message);
+  free(job);
+}
+
+static int binary_function_job_generate(BinaryFunctionJob *job) {
+  CodeGenerator *generator = &job->generator;
+  IRFunction *ir_function = job->function;
+  double started;
+
+  if (generator->has_error) {
     return 0;
   }
   ir_function_freeze_declarations(ir_function);
 
   started = cg_time_begin();
   if (!code_generator_binary_prepare_function_context(generator, ir_function,
-                                                      &context)) {
+                                                      &job->context)) {
     return 0;
   }
   cg_time_end("prepare_function_context", started);
+  job->prepared = 1;
 
-  if (!binary_bind_current_function(generator, ir_function) ||
-      !code_generator_binary_track_debug_range(generator, ir_function,
-                                               &context) ||
-      !binary_emit_function_code(generator, ir_function, &context)) {
-    binary_function_context_destroy(&context);
+  return binary_bind_current_function(generator, ir_function) &&
+         code_generator_binary_track_debug_range(generator, ir_function,
+                                                 &job->context) &&
+         binary_emit_function_code(generator, ir_function, &job->context);
+}
+
+static void binary_function_job_run(BinaryFunctionJob *job) {
+  mettle_function_job_enter(job->stage, job->position);
+  job->ok = binary_function_job_generate(job);
+  mettle_function_job_leave();
+}
+
+static int binary_function_job_merge(CodeGenerator *generator,
+                                     BinaryFunctionJob *job) {
+  int label_base = generator->current_label_id;
+  double started;
+  int ok;
+
+  if (!binary_bind_current_function(generator, job->function) ||
+      !code_generator_binary_replay_deferred(generator, &job->deferred,
+                                             label_base)) {
     return 0;
   }
-
+  generator->has_user_error |= job->generator.has_user_error;
+  if (!job->ok) {
+    code_generator_set_error(generator, "%s",
+                             job->generator.error_message
+                                 ? job->generator.error_message
+                                 : "Code generation failed");
+    return 0;
+  }
   started = cg_time_begin();
-  ok = binary_append_function(generator, ir_function, &context);
+  ok = binary_append_function(generator, job->function, &job->context,
+                              label_base);
   cg_time_end("shared append", started);
-  binary_function_context_destroy(&context);
+  generator->current_label_id =
+      label_base + job->generator.current_label_id - job->label_start;
+  return ok;
+}
+
+static int binary_function_has_job(const IRFunction *ir_function) {
+  return ir_function && !ir_function->is_rule;
+}
+
+typedef struct {
+  CodeGenerator *generator;
+  const size_t *emit_order;
+  BinaryFunctionJob **jobs;
+  BinaryFunctionPrep *preps;
+  void *ambient;
+  unsigned stage;
+  int ordered;
+} BinaryJobSet;
+
+static IRFunction *binary_job_set_function(const BinaryJobSet *set,
+                                           size_t position) {
+  const IRProgram *program = set->generator->ir_program;
+  return program->functions[set->emit_order ? set->emit_order[position]
+                                            : position];
+}
+
+static void binary_job_set_run(void *context, size_t position) {
+  BinaryJobSet *set = context;
+  IRFunction *ir_function = binary_job_set_function(set, position);
+
+  if (!binary_function_has_job(ir_function)) {
+    return;
+  }
+  if (set->ordered) {
+    set->generator->binary_emitter->frozen = 1;
+  }
+  set->jobs[position] = binary_function_job_open(
+      set->generator, ir_function, set->stage, position, !set->ordered,
+      &set->preps[position]);
+  if (set->jobs[position]) {
+    binary_function_job_run(set->jobs[position]);
+  }
+}
+
+static int binary_job_set_finish(void *context, size_t position, int keep) {
+  BinaryJobSet *set = context;
+  BinaryFunctionJob *job = set->jobs[position];
+  int ok = 1;
+
+  set->generator->binary_emitter->frozen = 0;
+  if (!job) {
+    if (keep && binary_function_has_job(binary_job_set_function(set, position))) {
+      code_generator_set_error(set->generator,
+                               "Out of memory while opening a function job");
+      return 0;
+    }
+    return 1;
+  }
+  if (keep) {
+    ok = binary_function_job_merge(set->generator, job);
+  }
+  binary_function_job_close(job);
+  set->jobs[position] = NULL;
+  return ok;
+}
+
+static void binary_job_set_thread(void *context) {
+  BinaryJobSet *set = context;
+  ir_optimize_ambient_adopt(set->ambient);
+  ir_operand_writes_enter_thread();
+}
+
+static void binary_job_set_prepare(BinaryJobSet *set, size_t function_count) {
+  unsigned stage = ++set->generator->ir_program->name_stage;
+
+  set->generator->binary_emitter->frozen = 1;
+  for (size_t k = 0; k < function_count; k++) {
+    IRFunction *ir_function = binary_job_set_function(set, k);
+    if (!binary_function_has_job(ir_function)) {
+      continue;
+    }
+    mettle_function_job_enter(stage, k);
+    binary_function_prepare(set->generator, ir_function, &set->preps[k]);
+    mettle_function_job_leave();
+  }
+  set->generator->binary_emitter->frozen = 0;
+}
+
+static int binary_jobs_need_order(const CodeGenerator *generator) {
+  return cg_time_enabled() || mir_annotate_enabled() || generator->live ||
+         generator->debug_hooks || generator->profile_runtime ||
+         mir_external_allocator_name() != NULL || ir_machine_collecting() ||
+         ir_optimize_explaining();
+}
+
+static int binary_emit_functions(CodeGenerator *generator,
+                                 const size_t *emit_order,
+                                 size_t function_count) {
+  BinaryJobSet set = {0};
+  MettleFunctionJobs jobs = {0};
+  size_t *sizes = malloc((function_count + 1u) * sizeof(size_t));
+  int ok = 0;
+
+  set.generator = generator;
+  set.emit_order = emit_order;
+  set.jobs = calloc(function_count + 1u, sizeof(*set.jobs));
+  set.preps = calloc(function_count + 1u, sizeof(*set.preps));
+  set.stage = ++generator->ir_program->name_stage;
+  if (sizes && set.jobs && set.preps) {
+    binary_job_set_prepare(&set, function_count);
+    for (size_t k = 0; k < function_count; k++) {
+      const IRFunction *ir_function = binary_job_set_function(&set, k);
+      sizes[k] = ir_function ? ir_function->instruction_count : 0u;
+    }
+    jobs.count = function_count;
+    jobs.sizes = sizes;
+    jobs.run = binary_job_set_run;
+    jobs.finish = binary_job_set_finish;
+    jobs.enter_thread = binary_job_set_thread;
+    jobs.context = &set;
+    jobs.in_order = binary_jobs_need_order(generator);
+    set.ordered = mettle_function_jobs_ordered(&jobs);
+    set.ambient = ir_optimize_ambient_snapshot();
+    code_generator_fill_symbol_views(generator);
+    (void)binary_ir_function_index_ensure(generator->ir_program);
+    (void)ir_program_global_address_taken(generator->ir_program, "");
+    generator->binary_emitter->frozen = !set.ordered;
+    ok = mettle_function_jobs_run(&jobs);
+    generator->binary_emitter->frozen = 0;
+    ir_operand_writes_leave_stage();
+    free(set.ambient);
+    for (size_t k = 0; k < function_count; k++) {
+      binary_function_prep_close(&set.preps[k]);
+    }
+  }
+  if (!ok && !generator->has_error) {
+    code_generator_set_error(generator,
+                             "Out of memory while running function jobs");
+  }
+  free(set.preps);
+  free(set.jobs);
+  free(sizes);
   return ok;
 }
 
@@ -477,15 +737,9 @@ int code_generator_generate_program_binary_object(CodeGenerator *generator) {
   size_t *emit_order =
       code_generator_binary_pgo_emit_order(generator, function_count);
 
-  for (size_t i = 0; i < function_count; i++) {
-    IRFunction *ir_function =
-        generator->ir_program->functions[emit_order ? emit_order[i] : i];
-    if (!ir_function || ir_function->is_rule) {
-      continue;
-    }
-    if (!code_generator_emit_binary_function(generator, ir_function)) {
-      return 0;
-    }
+  if (!binary_emit_functions(generator, emit_order, function_count)) {
+    free(emit_order);
+    return 0;
   }
   free(emit_order);
   cg_time_report();

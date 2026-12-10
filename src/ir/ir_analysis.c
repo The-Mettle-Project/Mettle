@@ -833,7 +833,7 @@ static size_t ir_scan_jump_to(const IRFunction *function, size_t after,
 }
 
 static int ir_jump_index_mode(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     const char *setting = getenv("METTLE_JUMP_INDEX");
     if (!setting || !*setting) {
@@ -1029,8 +1029,8 @@ const IRAnalysis *ir_function_analysis(IRFunction *function) {
   return analysis;
 }
 
-static size_t g_analysis_queries = 0;
-static size_t g_analysis_rebuilds = 0;
+static MTLC_THREAD_LOCAL size_t g_analysis_queries = 0;
+static MTLC_THREAD_LOCAL size_t g_analysis_rebuilds = 0;
 
 void ir_analysis_report_stats(void) {
   if (!mettle_env_flag("METTLE_ANALYSIS_STATS")) {

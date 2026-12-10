@@ -97,11 +97,11 @@ size_t mettle_fnv1a_hash(const char *str) {
 }
 
 const char *mettle_env_once(MettleEnvOnce *once, const char *name) {
-  if (!once->read) {
-    once->value = getenv(name);
-    once->read = 1;
+  if (!__atomic_load_n(&once->read, __ATOMIC_ACQUIRE)) {
+    __atomic_store_n(&once->value, getenv(name), __ATOMIC_RELEASE);
+    __atomic_store_n(&once->read, 1, __ATOMIC_RELEASE);
   }
-  return once->value;
+  return __atomic_load_n(&once->value, __ATOMIC_ACQUIRE);
 }
 
 void mettle_set_error(char **dest, const char *fmt, ...) {

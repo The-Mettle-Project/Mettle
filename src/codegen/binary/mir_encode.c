@@ -1,7 +1,7 @@
 #include "codegen/binary/mir.h"
 #include "ir/ir_machine.h"
 
-long long mir_encode_last_spills = 0;
+MTLC_THREAD_LOCAL long long mir_encode_last_spills = 0;
 #include "codegen/binary/mir_annotate.h"
 #include "codegen/binary/mir_relax.h"
 #include "ir/ir_optimize.h"
@@ -38,7 +38,7 @@ typedef struct {
   size_t code_size;
 } MirHomeForward;
 
-static MirHomeForward g_home_fwd;
+static MTLC_THREAD_LOCAL MirHomeForward g_home_fwd;
 
 static void home_fwd_clear(void) { g_home_fwd.valid = 0; }
 
@@ -239,7 +239,7 @@ static int mir_pick_scratch(const MirFunction *fn, size_t idx,
 }
 
 static int mir_env_addr_store(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     cached = mettle_env_flag("METTLE_MIR_ADDR_STORE");
   }

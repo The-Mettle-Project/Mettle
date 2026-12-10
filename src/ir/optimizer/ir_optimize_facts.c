@@ -159,7 +159,7 @@ const IRFacts *ir_facts_of(const IRFunction *function) {
 }
 
 static int ir_facts_verify_enabled(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     cached = mettle_env_flag("METTLE_VERIFY_FACTS");
   }

@@ -164,6 +164,7 @@ typedef struct TypeChecker {
   void *arms_join;
   size_t block_floor;
   void *movement_index;
+  unsigned long long movement_epoch;
   struct {
     struct ASTNode *body;
     long long trips;
@@ -319,6 +320,7 @@ void type_checker_push_payload_facts(TypeChecker *checker,
                                      const char *binding,
                                      const struct Type *payload);
 void type_checker_movement_index_drop(TypeChecker *checker);
+void type_checker_movement_changed(TypeChecker *checker);
 int type_checker_compare_is_unsigned(const Type *left, const Type *right);
 int type_checker_expression_range(TypeChecker *checker, ASTNode *expr,
                                   int *has_min, long long *min, int *has_max,

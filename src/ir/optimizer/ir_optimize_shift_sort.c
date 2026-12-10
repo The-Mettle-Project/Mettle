@@ -153,7 +153,7 @@ int ir_detect_shift_loops_pass(IRFunction *function, int *changed) {
     return 0;
   }
   {
-    static int enabled = -1;
+    static MTLC_THREAD_LOCAL int enabled = -1;
     if (enabled < 0) {
       enabled = mettle_env_flag("METTLE_SHIFT_DEBUG");
     }

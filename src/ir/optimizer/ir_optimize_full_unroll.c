@@ -32,10 +32,11 @@ typedef struct {
   int touches_local_array;
 } IRFullLoop;
 
-static MTLC_THREAD_LOCAL unsigned long g_full_unroll_serial;
 static MTLC_THREAD_LOCAL int g_device_code;
 
 void ir_optimize_set_device_code(int enabled) { g_device_code = enabled; }
+
+int ir_optimize_device_code(void) { return g_device_code; }
 
 static int ir_fu_is_branch(const IRInstruction *in) {
   return in->op == IR_OP_JUMP || in->op == IR_OP_BRANCH_ZERO ||
@@ -686,7 +687,7 @@ typedef struct {
   IRNameIndex private_temps;
   IRNameIndex copy_locals;
   const IRFuScan *scan;
-  unsigned long serial;
+  char serial[METTLE_FUNCTION_JOB_TAG_SIZE];
   long long copy;
   long long value;
   const char *counter;
@@ -704,12 +705,12 @@ static const char *ir_fu_copy_declares(const IRInstruction *in,
   return in->dest.name;
 }
 
-static char *ir_fu_suffixed(const char *name, unsigned long serial,
+static char *ir_fu_suffixed(const char *name, const char *serial,
                             long long copy) {
-  size_t len = strlen(name) + 48;
+  size_t len = strlen(name) + METTLE_FUNCTION_JOB_TAG_SIZE + 32;
   char *out = (char *)malloc(len);
   if (out) {
-    snprintf(out, len, "%s__f%lu_%lld", name, serial, copy);
+    snprintf(out, len, "%s__f%s_%lld", name, serial, copy);
   }
   return out;
 }
@@ -915,7 +916,7 @@ static int ir_fu_unroll(IRFunction *function, const IRFuScan *scan,
   SourceLocation location = function->instructions[loop->header].location;
   memset(&copy, 0, sizeof(copy));
   copy.scan = scan;
-  copy.serial = ++g_full_unroll_serial;
+  mettle_function_job_tag(copy.serial);
   copy.counter = loop->counter;
   if (!ir_fu_collect_body_labels(function, loop, &copy.body_labels)) return 0;
   int ok = ir_fu_collect_private_temps(function, loop, &copy.private_temps) &&

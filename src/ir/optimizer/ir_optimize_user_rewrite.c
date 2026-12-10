@@ -74,7 +74,6 @@ void ir_user_rewrite_forget_program(const IRProgram *program) {
     g_program = NULL;
   }
 }
-static unsigned long g_serial = 0;
 
 static void rw_report_error(const IRFunction *fn, const char *format, ...) {
   va_list args;
@@ -500,6 +499,10 @@ static int rw_self_check(RwRule *rule) {
                     rule->name, skip);
     return 0;
   }
+}
+
+int ir_user_rewrite_active(void) {
+  return g_rule_count != 0;
 }
 
 int ir_user_rewrite_begin(IRProgram *program) {
@@ -1009,7 +1012,8 @@ static int rw_apply(IRFunction *fn, const RwRule *rule, size_t root_index,
   if (!rw_collect_needed(&rule->to, rule->to.root, needed, &needed_count)) {
     return 0;
   }
-  unsigned long serial = ++g_serial;
+  char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
+  mettle_function_job_tag(tag);
   for (size_t i = 0; i < rule->to.fn->instruction_count && ok; i++) {
     const IRInstruction *src = &rule->to.fn->instructions[i];
     int wanted = 0;
@@ -1022,8 +1026,8 @@ static int rw_apply(IRFunction *fn, const RwRule *rule, size_t root_index,
     if (!wanted) {
       continue;
     }
-    char fresh[96];
-    snprintf(fresh, sizeof(fresh), "rw%lu_%s", serial,
+    char fresh[192];
+    snprintf(fresh, sizeof(fresh), "rw%s_%s", tag,
              src->dest.name ? src->dest.name : "v");
     names[name_count].source = src;
     names[name_count].fresh_dest = mettle_strdup(fresh);

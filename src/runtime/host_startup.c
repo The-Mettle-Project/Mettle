@@ -32,7 +32,7 @@ __asm__(".text\n"
         "leaq 8(%r12), %rsi\n"
         "call main\n"
         "movl %eax, %edi\n"
-        "movl $60, %eax\n"
+        "movl $231, %eax\n"
         "syscall\n"
         ".size _start, .-_start\n");
 
@@ -50,7 +50,7 @@ __asm__(".text\n"
         "ldr x0, [x19]\n"
         "add x1, x19, #8\n"
         "bl main\n"
-        "mov x8, #93\n"
+        "mov x8, #94\n"
         "svc #0\n"
         ".size _start, .-_start\n");
 
