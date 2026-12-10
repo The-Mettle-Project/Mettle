@@ -2,49 +2,87 @@
 import "std/math/double_double" as double_double;
 import "std/math/trig_stages" as trig_stages;
 
-// atan(k / 64) for k in 0..64 as pairs: tests/math/sollya/atan.sol
-const ATAN_TABLE: uint64[130] = [
-  0x0000000000000000, 0x0000000000000000, 0x3f8fff555bbb729b, 0xbc2220c39d4dff50,
-  0x3f9ffd55bba97625, 0xbc35ec431444912c, 0x3fa7fb818430da2a, 0xbc086ef8f794f105,
-  0x3faff55bb72cfdea, 0xbc3c934d86d23f1d, 0x3fb3f59f0e7c559d, 0x3c5ac4ce285df847,
-  0x3fb7ee182602f10f, 0xbc5cfb654c0c3d98, 0x3fbbe39ebe6f07c3, 0x3c5f7b8f29a05987,
-  0x3fbfd5ba9aac2f6e, 0xbc4cd37686760c17, 0x3fc1e1fafb043727, 0xbc4b485914dacf8c,
-  0x3fc3d6eee8c6626c, 0x3c661a3b0ce9281b, 0x3fc5c9811e3ec26a, 0xbc5054ab2c010f3d,
-  0x3fc7b97b4bce5b02, 0x3c5347b0b4f881ca, 0x3fc9a6a8e96c8626, 0x3c4cf601e7b4348e,
-  0x3fcb90d7529260a2, 0x3c217b10d2e0e5ab, 0x3fcd77d5df205736, 0x3c6c648d1534597e,
-  0x3fcf5b75f92c80dd, 0x3c68ab6e3cf7afbd, 0x3fd09dc597d86362, 0x3c762e47390cb865,
-  0x3fd18bf5a30bf178, 0x3c630ca4748b1bf9, 0x3fd278372057ef46, 0xbc7077cdd36dfc81,
-  0x3fd362773707ebcc, 0xbc6963a544b672d8, 0x3fd44aa436c2af0a, 0xbc75d5e43c55b3ba,
-  0x3fd530ad9951cd4a, 0xbc62566480884082, 0x3fd614840309cfe2, 0xbc7a725715711f00,
-  0x3fd6f61941e4def1, 0xbc7c63aae6f6e918, 0x3fd7d5604b63b3f7, 0x3c769c885c2b249a,
-  0x3fd8b24d394a1b25, 0x3c7b6d0ba3748fa8, 0x3fd98cd5454d6b18, 0x3c79e6c988fd0a77,
-  0x3fda64eec3cc23fd, 0xbc724dec1b50b7ff, 0x3fdb3a911da65c6c, 0x3c7ae187b1ca5040,
-  0x3fdc0db4c94ec9f0, 0xbc7cc1ce70934c34, 0x3fdcde53432c1351, 0xbc7a2cfa4418f1ad,
-  0x3fddac670561bb4f, 0x3c7a2b7f222f65e2, 0x3fde77eb7f175a34, 0x3c70e53dc1bf3435,
-  0x3fdf40dd0b541418, 0xbc6a3992dc382a23, 0x3fe0039c73c1a40c, 0xbc8b32c949c9d593,
-  0x3fe0657e94db30d0, 0xbc7d5b495f6349e6, 0x3fe0c6145b5b43da, 0x3c5974fa13b5404f,
-  0x3fe1255d9bfbd2a9, 0xbc52bdaee1c0ee35, 0x3fe1835a88be7c13, 0x3c8c621cec00c301,
-  0x3fe1e00babdefeb4, 0xbc5928df287a668f, 0x3fe23b71e2cc9e6a, 0x3c6c421c9f38224e,
-  0x3fe2958e59308e31, 0xbc709e73b0c6c087, 0x3fe2ee628406cbca, 0x3c8c5d5e9ff0cf8d,
-  0x3fe345f01cce37bb, 0x3c81021137c71102, 0x3fe39c391cd4171a, 0xbc82304331d8bf46,
-  0x3fe3f13fb89e96f4, 0x3c7ecf8b492644f0, 0x3fe445065b795b56, 0xbc7f76d0163f79c8,
-  0x3fe4978fa3269ee1, 0x3c72419a87f2a458, 0x3fe4e8de5bb6ec04, 0x3c84a33dbeb3796c,
-  0x3fe538f57b89061f, 0xbc81bb74abda520c, 0x3fe587d81f732fbb, 0xbc75e5c9d8c5a950,
-  0x3fe5d58987169b18, 0x3c60028e4bc5e7ca, 0x3fe6220d115d7b8e, 0xbc62b785350ee8c1,
-  0x3fe66d663923e087, 0xbc76ea6febe8bbba, 0x3fe6b798920b3d99, 0xbc8a80386188c50e,
-  0x3fe700a7c5784634, 0xbc78c34d25aadef6, 0x3fe748978fba8e0f, 0x3c47b2a6165884a1,
-  0x3fe78f6bbd5d315e, 0x3c8406a089803740, 0x3fe7d528289fa093, 0x3c8560821e2f3aa9,
-  0x3fe819d0b7158a4d, 0xbc7bf76229d3b917, 0x3fe85d69576cc2c5, 0x3c66b66e7fc8b8c3,
-  0x3fe89ff5ff57f1f8, 0xbc855b9a5e177a1b, 0x3fe8e17aa99cc05e, 0xbc7ec182ab042f61,
+// atan(k / 128) for k in 0..128 as pairs: tests/math/sollya/atan.sol
+const ATAN_TABLE: uint64[258] = [
+  0x0000000000000000, 0x0000000000000000, 0x3f7fffd555bbba97, 0x3c068062351fbbe6,
+  0x3f8fff555bbb729b, 0xbc2220c39d4dff50, 0x3f97fee0184a5c36, 0xbc343189fc0a354b,
+  0x3f9ffd55bba97625, 0xbc35ec431444912c, 0x3fa3fd65f169c9d9, 0x3c27230a716461b5,
+  0x3fa7fb818430da2a, 0xbc086ef8f794f105, 0x3fabf8ddf139c444, 0xbc489fe34b2a7fa8,
+  0x3faff55bb72cfdea, 0xbc3c934d86d23f1d, 0x3fb1f86dbf082d59, 0xbc4095dc7732ef81,
+  0x3fb3f59f0e7c559d, 0x3c5ac4ce285df847, 0x3fb5f2324fd2d7b2, 0x3c58a8da4401318e,
+  0x3fb7ee182602f10f, 0xbc5cfb654c0c3d98, 0x3fb9e94153cfdcf1, 0x3c5a332e1d69c47e,
+  0x3fbbe39ebe6f07c3, 0x3c5f7b8f29a05987, 0x3fbddd21701eba6e, 0x3c594effcd76fe58,
+  0x3fbfd5ba9aac2f6e, 0xbc4cd37686760c17, 0x3fc0e6adccf40882, 0xbc6d71a31bb98d0d,
+  0x3fc1e1fafb043727, 0xbc4b485914dacf8c, 0x3fc2dcbdb2fba1ff, 0x3c58f28705561534,
+  0x3fc3d6eee8c6626c, 0x3c661a3b0ce9281b, 0x3fc4d087a9da4f17, 0x3c61f323f1adf158,
+  0x3fc5c9811e3ec26a, 0xbc5054ab2c010f3d, 0x3fc6c1d4898933d9, 0xbc52954a7603c427,
+  0x3fc7b97b4bce5b02, 0x3c5347b0b4f881ca, 0x3fc8b06ee2879c29, 0xbc6118cd30308c4f,
+  0x3fc9a6a8e96c8626, 0x3c4cf601e7b4348e, 0x3fca9c231b403279, 0x3c60e8bbe89cca85,
+  0x3fcb90d7529260a2, 0x3c217b10d2e0e5ab, 0x3fcc84bf8a742e6e, 0xbc595bdd0682ea26,
+  0x3fcd77d5df205736, 0x3c6c648d1534597e, 0x3fce6a148e96ec4d, 0x3c6866b22029f765,
+  0x3fcf5b75f92c80dd, 0x3c68ab6e3cf7afbd, 0x3fd025fa510665b6, 0xbc7672df6832fa48,
+  0x3fd09dc597d86362, 0x3c762e47390cb865, 0x3fd1151a362431ca, 0xbc74dc8dc9077b9f,
+  0x3fd18bf5a30bf178, 0x3c630ca4748b1bf9, 0x3fd2025567e47c96, 0xbc61832328f4290e,
+  0x3fd278372057ef46, 0xbc7077cdd36dfc81, 0x3fd2ed987a823cfe, 0x3c6b91258ea012ca,
+  0x3fd362773707ebcc, 0xbc6963a544b672d8, 0x3fd3d6d129271134, 0x3c7137ca41cc958a,
+  0x3fd44aa436c2af0a, 0xbc75d5e43c55b3ba, 0x3fd4bdee586890e7, 0xbc6e4dc77c22a757,
+  0x3fd530ad9951cd4a, 0xbc62566480884082, 0x3fd5a2e0175e0f4e, 0x3c713b7a8f82e457,
+  0x3fd614840309cfe2, 0xbc7a725715711f00, 0x3fd685979f5fa6fe, 0xbc4257814d1ada9c,
+  0x3fd6f61941e4def1, 0xbc7c63aae6f6e918, 0x3fd7660752817502, 0xbc4dd11791cc7600,
+  0x3fd7d5604b63b3f7, 0x3c769c885c2b249a, 0x3fd84422b8df95d7, 0x3c7d76a0299b41b6,
+  0x3fd8b24d394a1b25, 0x3c7b6d0ba3748fa8, 0x3fd91fde7cd0c662, 0x3c71074188054b53,
+  0x3fd98cd5454d6b18, 0x3c79e6c988fd0a77, 0x3fd9f93066168002, 0xbc7c827047c9439a,
+  0x3fda64eec3cc23fd, 0xbc724dec1b50b7ff, 0x3fdad00f5422058b, 0x3c7fc4c33891d2e8,
+  0x3fdb3a911da65c6c, 0x3c7ae187b1ca5040, 0x3fdba473378624a5, 0x3c7519a1b46e4aff,
+  0x3fdc0db4c94ec9f0, 0xbc7cc1ce70934c34, 0x3fdc76550aad71f9, 0xbc774b8bff7043e4,
+  0x3fdcde53432c1351, 0xbc7a2cfa4418f1ad, 0x3fdd45aec9ec862b, 0x3c689421163ef92d,
+  0x3fddac670561bb4f, 0x3c7a2b7f222f65e2, 0x3fde127b6b0744b0, 0xbc52b0986398d4ab,
+  0x3fde77eb7f175a34, 0x3c70e53dc1bf3435, 0x3fdedcb6d43f8435, 0xbc5fc976330884e4,
+  0x3fdf40dd0b541418, 0xbc6a3992dc382a23, 0x3fdfa45dd3029259, 0xbc7ca563dc28d8b5,
+  0x3fe0039c73c1a40c, 0xbc8b32c949c9d593, 0x3fe034b709250488, 0x3c78f9b38d855410,
+  0x3fe0657e94db30d0, 0xbc7d5b495f6349e6, 0x3fe095f30861a590, 0xbc7121b20a15a9f3,
+  0x3fe0c6145b5b43da, 0x3c5974fa13b5404f, 0x3fe0f5e28b67e295, 0x3be311b17ec990d0,
+  0x3fe1255d9bfbd2a9, 0xbc52bdaee1c0ee35, 0x3fe154859637646a, 0xbc84ba7c548bf3c3,
+  0x3fe1835a88be7c13, 0x3c8c621cec00c301, 0x3fe1b1dc87904285, 0xbc621e8c8aef8f29,
+  0x3fe1e00babdefeb4, 0xbc5928df287a668f, 0x3fe20de813e823b2, 0xbc8791d753ebb744,
+  0x3fe23b71e2cc9e6a, 0x3c6c421c9f38224e, 0x3fe268a940696da6, 0x3c5d1348a04c73cc,
+  0x3fe2958e59308e31, 0xbc709e73b0c6c087, 0x3fe2c2215e024466, 0xbc44b810da3a4be1,
+  0x3fe2ee628406cbca, 0x3c8c5d5e9ff0cf8d, 0x3fe31a52048874be, 0x3c840cab87a7ac24,
+  0x3fe345f01cce37bb, 0x3c81021137c71102, 0x3fe3713d0df6c504, 0xbc54f789e031606d,
+  0x3fe39c391cd4171a, 0xbc82304331d8bf46, 0x3fe3c6e491c78dc5, 0xbc8e145094fd0ba7,
+  0x3fe3f13fb89e96f4, 0x3c7ecf8b492644f0, 0x3fe41b4ae06fea41, 0x3c63d60a53277652,
+  0x3fe445065b795b56, 0xbc7f76d0163f79c8, 0x3fe46e727efe4716, 0xbc639b9b1b844cc9,
+  0x3fe4978fa3269ee1, 0x3c72419a87f2a458, 0x3fe4c05e22de94e5, 0xbc8c0ac1f09f2edf,
+  0x3fe4e8de5bb6ec04, 0x3c84a33dbeb3796c, 0x3fe51110adc5ed81, 0x3c723dcd6832a63e,
+  0x3fe538f57b89061f, 0xbc81bb74abda520c, 0x3fe5608d29c70c34, 0x3c89939cf0de8088,
+  0x3fe587d81f732fbb, 0xbc75e5c9d8c5a950, 0x3fe5aed6c5909517, 0x3c87312f714a9436,
+  0x3fe5d58987169b18, 0x3c60028e4bc5e7ca, 0x3fe5fbf0d0d5cc4a, 0xbc5b4cfd000b7158,
+  0x3fe6220d115d7b8e, 0xbc62b785350ee8c1, 0x3fe647deb8e20b90, 0xbc5eca04023a51cf,
+  0x3fe66d663923e087, 0xbc76ea6febe8bbba, 0x3fe692a40556fb6a, 0x3c8d94b95a8ea2cc,
+  0x3fe6b798920b3d99, 0xbc8a80386188c50e, 0x3fe6dc44551553af, 0xbc5bf8863573828e,
+  0x3fe700a7c5784634, 0xbc78c34d25aadef6, 0x3fe724c35b4fae7b, 0x3c5948b32db3499b,
+  0x3fe748978fba8e0f, 0x3c47b2a6165884a1, 0x3fe76c24dcc6c6c0, 0x3c81952551adc83d,
+  0x3fe78f6bbd5d315e, 0x3c8406a089803740, 0x3fe7b26cad2e50fe, 0xbc8ce80df30411fb,
+  0x3fe7d528289fa093, 0x3c8560821e2f3aa9, 0x3fe7f79eacb97898, 0x3c8fd5ca80ead221,
+  0x3fe819d0b7158a4d, 0xbc7bf76229d3b917, 0x3fe83bbec5cdee22, 0x3c63107104ffc6c3,
+  0x3fe85d69576cc2c5, 0x3c66b66e7fc8b8c3, 0x3fe87ed0eadc5a2a, 0x3c70af5ad957f4bc,
+  0x3fe89ff5ff57f1f8, 0xbc855b9a5e177a1b, 0x3fe8c0d9145cf49d, 0x3c8bea4076dc4333,
+  0x3fe8e17aa99cc05e, 0xbc7ec182ab042f61, 0x3fe901db3eeef187, 0x3c868665e5603c8f,
   0x3fe921fb54442d18, 0x3c81a62633145c07
 ];
 
 // atan(n / d) as a pair for 0 <= n <= d and q within 2^-52 of n / d, with no product or sum of
 // n and d past 2^1023 and each nonzero step above 2^-960: tests/math/gappa/atan_*.g
 @inline export fn atan_turned(n: float64, d: float64, q: float64, low_out: float64*) -> float64 {
-  var k: int64 = (int64)__mtl_fma(q, 64.0, 0.5);
-  k = (k - (k >> 6)) & 63;
-  var c: float64 = (float64)k * 0.015625;
+  // c = k / 128 for k = 128 q rounded in the current mode, so |q - c| < 1/128, and c = 0 below
+  // 1/128 so that k = 1 has q >= c
+  var shifted: float64 = q + 52776558133248.0;
+  var c: float64 = shifted - 52776558133248.0;
+  var k: int64 = __mtl_f64_bits(shifted) & 255;
+  if (q < 0.0078125) {
+    c = 0.0;
+    k = 0;
+  }
   var numerator: float64 = __mtl_fma(-d, c, n);
   var denominator: float64 = __mtl_fma(c, n, d);
   var denominator_low: float64 = __mtl_fma(c, n, d - denominator);
@@ -56,8 +94,9 @@ const ATAN_TABLE: uint64[130] = [
   var p: float64 = __mtl_fma(square, 0.1104146458868036, -0.14285706721002855);
   p = __mtl_fma(square, __mtl_fma(square, p, 0.19999999999763587), -0.3333333333333333);
   var rest: float64 = __mtl_fma(t * square, p, __mtl_fma(-square, t_low, t_low));
-  var head: float64 = __mtl_f64_from_bits((int64)ATAN_TABLE[k * 2]);
-  var head_low: float64 = __mtl_f64_from_bits((int64)ATAN_TABLE[k * 2 + 1]);
+  var cell: uint64* = &ATAN_TABLE[0] + k * 2;
+  var head: float64 = __mtl_f64_from_bits((int64)cell[0]);
+  var head_low: float64 = __mtl_f64_from_bits((int64)cell[1]);
   var sum: float64 = head + t;
   *low_out = ((head - sum) + t) + (head_low + rest);
   return sum;
@@ -604,7 +643,7 @@ export fn atan_coarse(y: float64, x: float64) -> float64 {
   var c: float64 = (float64)k * 0.015625;
   var t: float64 = (numerator - c * denominator) / (denominator + c * numerator);
   var square: float64 = t * t;
-  var angle: float64 = __mtl_f64_from_bits((int64)ATAN_TABLE[k * 2]) +
+  var angle: float64 = __mtl_f64_from_bits((int64)ATAN_TABLE[k * 4]) +
                        (t + t * square * (-0.3333333333333333 + square *
                                           (0.2 - square * 0.14285714285714285)));
   return pick(above, 1.5707963267948966 - angle, angle);
@@ -625,8 +664,8 @@ fn atan_step_accurate(
   k: int64,
   low_out: float64*
 ) -> float64 {
-  var head: float64 = __mtl_f64_from_bits((int64)ATAN_TABLE[k * 2]);
-  var head_low: float64 = __mtl_f64_from_bits((int64)ATAN_TABLE[k * 2 + 1]);
+  var head: float64 = __mtl_f64_from_bits((int64)ATAN_TABLE[k * 4]);
+  var head_low: float64 = __mtl_f64_from_bits((int64)ATAN_TABLE[k * 4 + 1]);
   var t_low: float64 = 0.0;
   var t: float64 = double_double.divide(
     numerator,

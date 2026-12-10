@@ -1,4 +1,4 @@
-# atan_turned in std/math/arc_stages for a table entry h + hl = atan(c), c = k / 64, 1 <= k <= 63:
+# atan_turned in std/math/arc_stages for a table entry h + hl = atan(c), c = k / 128, k >= 2:
 # with T = (n - c d) / (d + c n), |T| <= 0.00792 and t + t_low within the bounds of
 # atan_quotient.g, the pair with asin's derivative term dr (h + T) added in one rounding is within
 # 3.36e-20 (h + T) of h + hl + T + T^3 P(T^2) + dr (h + T), its low part within 2.16e-5 (h + T).
@@ -33,7 +33,7 @@ S = (1 + eq - lr) * (1 + eq - lr) * (1 + e1) * (1 + e6);
 P = c3 + Z * (c5 + Z * (c7 + Z * c9));
 Ideal = h + hl + T + T * Z * P + (h + T) * dr * (1 + ed);
 
-{ T in [-0.00792, 0.00792] /\ h in [0.0156, 0.78] /\ eh in [-1b-53, 1b-53]
+{ T in [-0.00792, 0.00792] /\ h in [0.0156, 0.786] /\ eh in [-1b-53, 1b-53]
   /\ eq in [-7e-31, 7e-31] /\ lr in [-6.7e-16, 6.7e-16]
   /\ e1 in [-1b-52, 1b-52] /\ e2 in [-1b-52, 1b-52] /\ e3 in [-1b-52, 1b-52]
   /\ e4 in [-1b-52, 1b-52] /\ e5 in [-1b-52, 1b-52] /\ e6 in [-1b-52, 1b-52]
