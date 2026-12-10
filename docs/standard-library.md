@@ -413,9 +413,13 @@ against MPFR, checked as `accurate_lgamma` and `accurate_tgamma`. `sinpi`,
 `cospi` and `tanpi` split x exactly into n/2 + f with |f| at most 1/4, so they
 need no reduction by pi; `asinpi` and the other inverse forms take their angle's
 pairs times 1/pi in two parts, and 1/pi in fixed point past them. The `float32`
-functions run in `float64` and round once when they narrow; most first take a
-double approximation with an error bound and keep its narrowing when the whole
-bound narrows to the same `float32`.
+functions first take a double approximation with an error bound and keep its
+narrowing when the whole bound narrows to the same `float32`. Past that, the
+one-argument functions narrow a double-double pair from their family's stages,
+and `tests/math/f32_all.sh` checks every `float32` input of each one in the four
+rounding modes against MPFR. `f32_pow`, `f32_atan2` and `f32_hypot` narrow the
+correctly rounded double and settle a sum on a `float32` midpoint from its
+exact side.
 
 Trigonometric reduction is exact for every finite argument: a four-part
 Cody-Waite split to multiples of pi/128 below 1647099, a second split to
