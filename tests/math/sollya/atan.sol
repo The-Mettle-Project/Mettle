@@ -15,3 +15,10 @@ for k from 0 to 64 do {
   printdouble(round(atan(k / 64) - high, D, RN));
 };
 print("half pi", round(pi / 2, D, RN), round(pi / 2 - round(pi / 2, D, RN), D, RN));
+// atan_quick's p on |t| <= 0.00792 by minimax at 300 bits, its error relative to t
+prec = 300;
+w = 0.00792;
+g = (atan(sqrt(x)) - sqrt(x)) / sqrt(x)^3;
+q = fpminimax(g, 3, [|D...|], [2^-80; w^2], floating, absolute);
+print("quick p error 2^", round(log2(dirtyinfnorm((q - g) * x, [2^-80; w^2])), 12, RN));
+for i from 0 to 3 do print("quick p", i, coeff(q, i));
