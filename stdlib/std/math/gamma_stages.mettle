@@ -1687,9 +1687,9 @@ export fn tgamma_accurate(x: float64, found_out: bool*) -> float64 {
   var product_low: float64 = 0.0;
   var product: float64 = double_double.exact_product(shifted, logarithm, &product_low);
   var difference_low: float64 = 0.0;
-  var difference: float64 = double_double.two_sum(product, -a, &difference_low);
+  var difference: float64 = fast_two_sum(product, -a, &difference_low);
   var sum_low: float64 = 0.0;
-  var sum: float64 = double_double.two_sum(difference, 0.9189385332046728, &sum_low);
+  var sum: float64 = fast_two_sum(difference, 0.9189385332046728, &sum_low);
   var w: float64 = 1.0 / a;
   var w2: float64 = w * w;
   var w4: float64 = w2 * w2;
@@ -1700,7 +1700,7 @@ export fn tgamma_accurate(x: float64, found_out: bool*) -> float64 {
                                                  w2 * 0.00641025641025641) +
                                                 w4 * -0.029550653594771242)));
   var tail_low: float64 = 0.0;
-  var tail: float64 = double_double.two_sum(sum, series, &tail_low);
+  var tail: float64 = fast_two_sum(sum, series, &tail_low);
   *low_out = tail_low + ((sum_low + difference_low) +
                          (product_low + (shifted * log_low + (w * 4.625929269271485e-18 -
                                                               3.8782941580672414e-17))));
