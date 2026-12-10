@@ -4885,6 +4885,18 @@ static int ir_lower_new_expression(IRLoweringContext *context,
   return 1;
 }
 
+static int ir_cast_keeps_aggregate(Type *target, Type *source) {
+  target = type_checker_refinement_base(target);
+  source = type_checker_refinement_base(source);
+  if (!target || !source || target->kind != source->kind ||
+      type_checker_is_tile(target) || type_checker_is_tile(source)) {
+    return 0;
+  }
+  return target->kind == TYPE_STRUCT || target->kind == TYPE_TAGGED_ENUM ||
+         target->kind == TYPE_ARRAY || target->kind == TYPE_SLICE ||
+         target->kind == TYPE_STRING;
+}
+
 static int ir_lower_cast_expression(IRLoweringContext *context,
                                     IRFunction *function,
                                     ASTNode *expression,
@@ -4896,7 +4908,9 @@ static int ir_lower_cast_expression(IRLoweringContext *context,
   }
 
   Type *cast_target = ir_resolve_named_type(context, cast_expr->type_name);
-  if (cast_expr->operand->type == AST_AGGREGATE_LITERAL) {
+  if (cast_expr->operand->type == AST_AGGREGATE_LITERAL ||
+      ir_cast_keeps_aggregate(
+          cast_target, ir_infer_expression_type(context, cast_expr->operand))) {
     return ir_lower_expression(context, function, cast_expr->operand,
                                out_value);
   }
