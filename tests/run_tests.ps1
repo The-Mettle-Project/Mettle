@@ -4624,6 +4624,65 @@ foreach ($layoutCase in @(
   }
 }
 
+# where a loop's 64-bit constants go, read from the final mir; one left in a loop costs a movabs a
+# pass. a load before the first backward branch target sits outside every loop
+foreach ($wideCase in @(
+    @{ Fn = "wide_steps"; Loads = 2; Place = "outer" },
+    @{ Fn = "wide_masks"; Loads = 5; Place = "outer" },
+    @{ Fn = "wide_with_call"; Loads = 0; Place = "none" },
+    @{ Fn = "wide_two_edges"; Loads = 0; Place = "none" },
+    @{ Fn = "wide_nest"; Loads = 2; Place = "outer" },
+    @{ Fn = "wide_nest_call"; Loads = 2; Place = "inner" },
+    @{ Fn = "wide_cold_arm"; Loads = 2; Place = "outer" })) {
+  $total++
+  $wideName = "wide_constant_shape_$($wideCase.Fn)"
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+    $exePath = Join-Path $tmpDir "$wideName.exe"
+    $env:METTLE_MIR_DUMP = $wideCase.Fn
+    $dump = & $CompilerPath --build --release "tests/codegen/wide_constant_loop.mettle" -o $exePath 2>&1 | Out-String
+    Remove-Item Env:METTLE_MIR_DUMP
+    $labels = @{}
+    foreach ($m in [regex]::Matches($dump, "(?m)^\s*(\d+): label\s+(\S+)")) {
+      $labels[$m.Groups[2].Value] = [int]$m.Groups[1].Value
+    }
+    $firstBack = [int]::MaxValue
+    foreach ($m in [regex]::Matches($dump, "(?m)^\s*(\d+): (?:jmp|jcc|cmpbr|bt)\s+(\S+?),?\s")) {
+      $to = $labels[$m.Groups[2].Value]
+      if ($null -ne $to -and $to -lt [int]$m.Groups[1].Value -and $to -lt $firstBack) { $firstBack = $to }
+    }
+    $loads = @()
+    $kept = 0
+    foreach ($m in [regex]::Matches($dump, "(?m)^\s*(\d+): (\w+)\s[^\n]*#(-?\d+)")) {
+      $value = [decimal]$m.Groups[3].Value
+      if ($value -ge -2147483648 -and $value -le 2147483647) { continue }
+      if ($m.Groups[2].Value -eq "mov") { $loads += [int]$m.Groups[1].Value } else { $kept++ }
+    }
+    if ($loads.Count -ne $wideCase.Loads) {
+      throw "$($wideCase.Fn) set $($loads.Count) 64-bit constants in registers, expected $($wideCase.Loads)"
+    }
+    if ($wideCase.Loads -gt 0 -and $kept -gt 0) {
+      throw "$($wideCase.Fn) kept $kept 64-bit immediates in its loop"
+    }
+    if ($wideCase.Loads -eq 0 -and $kept -eq 0) {
+      throw "$($wideCase.Fn) lost its 64-bit immediate"
+    }
+    $outside = @($loads | Where-Object { $_ -lt $firstBack }).Count
+    if ($wideCase.Place -eq "outer" -and $outside -ne $loads.Count) {
+      throw "$($wideCase.Fn) set a constant inside its outer loop"
+    }
+    if ($wideCase.Place -eq "inner" -and $outside -ne 0) {
+      throw "$($wideCase.Fn) moved a constant out of a loop that makes a call"
+    }
+    Write-CaseResult -Name $wideName -Passed $true
+  }
+  catch {
+    Remove-Item Env:METTLE_MIR_DUMP -ErrorAction SilentlyContinue
+    $failed++
+    Write-CaseResult -Name $wideName -Passed $false -Reason $_.Exception.Message
+  }
+}
+
 # Code moved after register allocation must leave live positions that still
 # cover it, or a scratch register can land on a live value. A miscompile from
 # this shows up only under spill pressure, so the verifier checks it directly.
@@ -22809,6 +22868,10 @@ $runFixtures = @(
      What = "a row fill applied its row offset twice, writing past the row it was given" },
   @{ Name = "const_pool_placement"; Path = "tests/codegen/const_pool_placement.mettle"
      What = "a pooled float constant was relocated to a slot no path reaches" },
+  @{ Name = "wide_constant_loop"; Path = "tests/codegen/wide_constant_loop.mettle"
+     What = "a 64-bit constant moved into a register before its loop reached the wrong instruction" },
+  @{ Name = "wide_constant_chains"; Path = "tests/codegen/wide_constant_chains.mettle"
+     What = "a loop's 64-bit constants set in registers gave interleaved chains a wrong answer" },
   @{ Name = "prefetch_indirect_temps"; Path = "tests/codegen/prefetch_indirect_temps.mettle"
      What = "a prefetch's address temps were erased as dead and the backend could not find them" },
   @{ Name = "prefix_sum_accumulator"; Path = "tests/codegen/prefix_sum_accumulator.mettle"

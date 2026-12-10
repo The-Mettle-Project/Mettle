@@ -1,0 +1,103 @@
+@noinline fn opaque(n: int64) -> int64 { return n; }
+
+@noinline fn wide_steps(seed: uint64, steps: int64) -> uint64 {
+  var x: uint64 = seed;
+  for i in 0..steps {
+    x = x * 6364136223846793005 + 1442695040888963407;
+    x = x ^ (x >> 29);
+  }
+  return x;
+}
+
+@noinline fn wide_masks(seed: uint64, steps: int64) -> uint64 {
+  var x: uint64 = seed;
+  var hits: uint64 = 0;
+  for i in 0..steps {
+    x = ((x ^ 0x9E3779B97F4A7C15) & 0xFFFF0000FFFF0000) | 0x0000F00000000001;
+    x = x + (uint64)i * 2654435761;
+    if (x > 0x7FFF000000000000) {
+      hits = hits + 1;
+    }
+    x = x - 0x61C8864680B583EB;
+  }
+  return x + hits;
+}
+
+@noinline fn wide_with_call(seed: uint64, steps: int64) -> uint64 {
+  var x: uint64 = seed;
+  for i in 0..steps {
+    x = x * 6364136223846793005 + (uint64)opaque(i);
+  }
+  return x;
+}
+
+@noinline fn wide_two_edges(seed: uint64, steps: int64) -> uint64 {
+  var x: uint64 = seed;
+  var i: int64 = 0;
+  while (i < steps) {
+    i = i + 1;
+    x = x * 6364136223846793005;
+    if ((x & 1) == 0) {
+      continue;
+    }
+    x = x + (uint64)opaque(i);
+  }
+  return x;
+}
+
+@noinline fn wide_nest(seed: uint64, rows: int64, cols: int64) -> uint64 {
+  var x: uint64 = seed;
+  for r in 0..rows {
+    for c in 0..cols {
+      x = x * 6364136223846793005 + 1442695040888963407;
+    }
+    x = x ^ (x >> 31);
+  }
+  return x;
+}
+
+@noinline fn wide_nest_call(seed: uint64, rows: int64, cols: int64) -> uint64 {
+  var x: uint64 = seed;
+  for r in 0..rows {
+    for c in 0..cols {
+      x = x * 6364136223846793005 + 1442695040888963407;
+    }
+    x = x ^ (uint64)opaque(r);
+  }
+  return x;
+}
+
+@noinline fn wide_cold_arm(seed: uint64, steps: int64) -> uint64 {
+  var x: uint64 = seed;
+  var acc: uint64 = 0;
+  for i in 0..steps {
+    x = x * 6364136223846793005 + 1442695040888963407;
+    if ((x & 1) == 1) {
+      acc = acc ^ (x >> 11);
+    } else {
+      acc = acc + (x >> 7);
+    }
+  }
+  return acc;
+}
+
+fn main() -> int32 {
+  if (wide_steps(1, 0) != 1) { return 1; }
+  if (wide_steps(1, 1) != 7806831277038271774) { return 2; }
+  if (wide_steps(7, 1000) != 5198310758018947986) { return 3; }
+  if (wide_masks(1, 1) != 4354815612251569175) { return 4; }
+  if (wide_masks(7, 1000) != 11439261951599861709) { return 5; }
+  if (wide_masks(12345, 777) != 2751536205336960551) { return 6; }
+  if (wide_with_call(1, 1) != 6364136223846793005) { return 7; }
+  if (wide_with_call(7, 1000) != 4628496295726148755) { return 8; }
+  if (wide_two_edges(1, 1) != 6364136223846793006) { return 9; }
+  if (wide_two_edges(7, 1000) != 11385145346496844844) { return 10; }
+  if (wide_nest(1, 1, 1) != 7806831266201067300) { return 11; }
+  if (wide_nest(7, 30, 40) != 9713608469710771081) { return 12; }
+  if (wide_nest(7, 3, 0) != 7) { return 13; }
+  if (wide_nest_call(1, 1, 1) != 7806831264735756412) { return 14; }
+  if (wide_nest_call(7, 30, 40) != 5176814981616480838) { return 15; }
+  if (wide_cold_arm(1, 1) != 60990869255748096) { return 16; }
+  if (wide_cold_arm(7, 1000) != 16985454613252172142) { return 17; }
+  return 0;
+}
