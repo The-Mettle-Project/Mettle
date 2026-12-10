@@ -230,10 +230,28 @@ const LN10_FIXED: uint64[6] = [
 }
 
 @inline export fn exp_pair(k: int64, head: float64, tail: float64, low_out: float64*) -> float64 {
+  return exp_pair_at(k, head, tail, head - tail, low_out);
+}
+
+@inline export fn exp_pair_fine(
+  k: int64,
+  head: float64,
+  tail: float64,
+  low_out: float64*
+) -> float64 {
+  return exp_pair_at(k, head, tail, head, low_out);
+}
+
+@inline fn exp_pair_at(
+  k: int64,
+  head: float64,
+  tail: float64,
+  r: float64,
+  low_out: float64*
+) -> float64 {
   var j: int64 = (k & 127) * 2;
   var table: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j]);
   var table_low: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j + 1]);
-  var r: float64 = head - tail;
   var square: float64 = r * r;
   var inner: float64 = __mtl_fma(
     square,
