@@ -171,6 +171,7 @@ static int mir_cfg_split_blocks(MirCfg *cfg) {
     cfg->blocks[b].idom = -1;
     cfg->blocks[b].rpo = -1;
     cfg->blocks[b].loop_header = -1;
+    cfg->blocks[b].loop_top = -1;
   }
   for (size_t i = 0; i < fn->insn_count; i++) {
     MirCfgBlock *blk = &cfg->blocks[cfg->block_of[i]];
@@ -383,6 +384,15 @@ static void mir_cfg_assign_headers(MirCfg *cfg, int header,
     }
     if (cur < 0 || cfg->blocks[header].loop_depth > cfg->blocks[cur].loop_depth) {
       cfg->blocks[b].loop_header = header;
+    }
+  }
+  for (size_t b = 0; b < cfg->block_count; b++) {
+    if (member[b]) {
+      int top = cfg->blocks[header].loop_top;
+      if (top < 0 || cfg->blocks[b].start < top) {
+        cfg->blocks[header].loop_top = cfg->blocks[b].start;
+      }
+      break;
     }
   }
 }
