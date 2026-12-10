@@ -15,6 +15,15 @@ print("128/ln2", round(128 / log(2), D, RN));
 ln2_high = round(log(2), D, RN);
 print("ln2", ln2_high, round(log(2) - ln2_high, D, RN));
 
+wide = [-0.0054155; 0.0054155];
+pair = fpminimax((exp(x) - 1 - x) / x^2, 4, [|D...|], wide, floating, relative);
+print("pair error 2^", round(log2(dirtyinfnorm((1 + x + x^2 * pair) / exp(x) - 1, wide)), 12, RN));
+for i from 0 to 4 do print("pair", i, coeff(pair, i));
+
+c1 = round(step, 33, RN);
+c2 = round(step - c1, D, RN);
+print("c1 c2", c1, c2, "k c3 under 2^", round(log2(2^17 * abs(step - c1 - c2)), 12, RN));
+
 for j from 0 to 127 do {
   high = round(2^(j / 128), D, RN);
   low = round(2^(j / 128) - high, D, RN);
