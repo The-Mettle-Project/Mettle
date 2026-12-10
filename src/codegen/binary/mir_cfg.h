@@ -14,6 +14,7 @@ typedef struct {
   int rpo;
   int loop_depth;
   int loop_header;
+  int loop_top;
 } MirCfgBlock;
 
 typedef struct {
