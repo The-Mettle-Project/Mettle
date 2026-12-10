@@ -498,6 +498,91 @@ const ASIN_CELLS: uint64[1472] = [
   0xc0d63a7a88a3dee0, 0xc1318d4dbd838bd0, 0xc176d1494be93ba7, 0x0000000000000000
 ];
 
+// asin(sqrt(z)) / sqrt(z) for z = k / 128 + v, k = 0 .. 19 and |v| <= 1/128, in cell k of 16
+// words: r0 and r1 as pairs, r2 .. r8, then zeros: tests/math/sollya/asin.sol
+const ROOT_CELLS: uint64[320] = [
+  0x3ff0000000000000, 0xbabfa28bc0000000, 0x3fc5555555555555, 0x3c65561662f58144,
+  0x3fb3333333333333, 0x3fa6db6db6db6f06, 0x3f9f1c71c7185b85, 0x3f96e8ba31a642e6,
+  0x3f91c4eb7ccccef5, 0x3f8c98ffe2d18522, 0x3f881ed312640ad2, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff0055a27e0d033, 0xbc9d9ba1520ef82a, 0x3fc57c00cb5d6c4d, 0x3c58d8c3ea6e41aa,
+  0x3fb37881f5649a74, 0x3fa759af49db2c71, 0x3fa002e186571a4b, 0x3f97c2bb778222a7,
+  0x3f929267bbc59fd0, 0x3f8e206233093f1c, 0x3f88f4188d7cba6e, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff00abe0c129e1e, 0x3c67ceb050283958, 0x3fc5a3385d5c7ba5, 0xbc6eb6cc035f80d4,
+  0x3fb3bf51056f6636, 0x3fa7dba76b193d6c, 0x3fa07be4b0392c8a, 0x3f98a69fcafeccf9,
+  0x3f936adf782f136d, 0x3f8fbe894c72db39, 0x3f8aa13cd5d3a2e1, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff0102bcffd6acd, 0xbc8c2294a6d85882, 0x3fc5caff17351901, 0xbc5610637c0a917c,
+  0x3fb407abbc04feb2, 0x3fa86179b807abc4, 0x3fa0f97520c9036d, 0x3f9994ef143dc23e,
+  0x3f944f033fc3e5da, 0x3f90bb3a732b2749, 0x3f8c5eab48b715de, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff015a397cf0f1c, 0xbc8eebd723015e28, 0x3fc5f3581be7b08b, 0xbc65e3311926ca68,
+  0x3fb4519ddf1ae530, 0x3fa8eb4b6eeb175b, 0x3fa17bc8542082ca, 0x3f9a8e39b479e6e5,
+  0x3f953f8e5b70c951, 0x3f91a4fbe0562ffc, 0x3f8e082b00292399, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff01b2588811eeb, 0x3c47193833701fe0, 0x3fc61c46a67205d1, 0x3c6473728f74c9f6,
+  0x3fb49d33a6eeae0a, 0x3fa97943856be5a5, 0x3fa20316aea3e7aa, 0x3f9b93191b4ccd00,
+  0x3f963d4769547d28, 0x3f929d85b0389e6d, 0x3f8fee6eea48b0b9, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff020b1c7df0575, 0xbc8dd54800113fb2, 0x3fc645ce0ab901ba, 0x3c6aa013b210081f,
+  0x3fb4ea79c34fc7a4, 0x3faa0b8ac091da34, 0x3fa28f9babde0e61, 0x3f9ca4306c6e3da4,
+  0x3f974904c9abcfb6, 0x3f93a5e84e804b7c, 0x3f9107091054aa13, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff026487c8c5d71, 0xbc95fd9b690d3d29, 0x3fc66ff1b67d5d70, 0xbc641189725085fe,
+  0x3fb5397d613373e9, 0x3faaa24bce43ffbb, 0x3fa3219610c00e4b, 0x3f9dc22d32b2d38c,
+  0x3f9863acd1725a6a, 0x3f94bf4ad744b0d0, 0x3f922485663e4448, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff02be9ce0b87cd, 0x3c7e5d08a0c48fb8, 0x3fc69ab5325bc359, 0xbc6934281ca3af8d,
+  0x3fb58a4c3097aab2, 0x3fab3db36068de86, 0x3fa3b9482182e9dc, 0x3f9eedc8219fadb9,
+  0x3f998e36b17ecd68, 0x3f95eaebde426960, 0x3f933e173e4d6718, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff03195e4c483f1, 0xbc95db10a4b6cb8e, 0x3fc6c61c22d908f0, 0x3c5356c2cc2d9df0,
+  0x3fb5dcf46ab9f2c9, 0x3fabddf049c5429a, 0x3fa456f7db7b9ece, 0x3fa013e2f35ea5fb,
+  0x3f9ac9a8cf959734, 0x3f972a2505ededf8, 0x3f949a290a73c688, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff0374cea0c0c9f, 0xbc9917bfedfa42a8, 0x3fc6f22a497b2ec0, 0xbc617ae8624ec9ff,
+  0x3fb63184d8a79db3, 0x3fac83339cba4cab, 0x3fa4faef33220838, 0x3fa0b87c06218e68,
+  0x3f9c1721c6f3fc90, 0x3f987e6bdc2edff2, 0x3f95f6ee9b33c01c, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff03d0f082afcc8, 0xbc9018bb97f93732, 0x3fc71ee385efdf05, 0x3c67d54e983cd6d3,
+  0x3fb6880cda2d3882, 0x3fad2db0cc063c62, 0x3fa5a57c56c8bf24, 0x3fa1651ef74344ae,
+  0x3f9d77d200deae17, 0x3f99e955ce30db46, 0x3f977aef986fe575, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff042dc6a65ffbf, 0xbc8c7ea2d96322c0, 0x3fc74c4bd7412f9d, 0x3c5439f09c1a293c,
+  0x3fb6e09c6d2b72ba, 0x3faddd9dcdae5474, 0x3fa656f1f63f2a7e, 0x3fa21a42e3085966,
+  0x3f9eed03de0d9137, 0x3f9b6c9a4684c215, 0x3f98f6a549be9487, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff048b53d05907b, 0x3c9634ffcc940ed4, 0x3fc77a675d1978be, 0xbc4545027eb84f08,
+  0x3fb73b4435583413, 0x3fae9333403b7185, 0x3fa70fa78fef0c2f, 0x3fa2d866e4162bce,
+  0x3fa03c0b97af18a4, 0x3f9d0a169cfa5298, 0x3f9aa689ab212233, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff04e99ad5e4bcd, 0xbc9e97a73396ad41, 0x3fc7a93a5917200b, 0x3c694fd6b929cf34,
+  0x3fb7981584731c02, 0x3faf4eac927671cd, 0x3fa7cff9c3c8bbf2, 0x3fa3a012b0108b3b,
+  0x3fa10d448aa9a173, 0x3f9ec3d0e00b9ab6, 0x3f9c87ec8227cb69, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff05489e9d99995, 0x3c8d1776b0b48920, 0x3fc7d8c930314681, 0xbc61640d2d24033e,
+  0x3fb7f72262f532e1, 0x3fb0082416eab2df, 0x3fa8984aac9a6798, 0x3fa471d741afbbb1,
+  0x3fa1eafa361d8c5c, 0x3fa04dfe1be88a40, 0x3f9e92abb0b998c9, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff05a8621feb16b, 0xbc7e5b3356c58b80, 0x3fc809186c2e57dd, 0xbc34235414eab440,
+  0x3fb8587d99442dc5, 0x3fb06c23d1e75cd0, 0x3fa969024051ab3e, 0x3fa54e4f91a0ee81,
+  0x3fa2d60a709428e3, 0x3fa14a7e880066a5, 0x3fa055179fad7113, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff0608e867bff30, 0x3c8cbef589806362, 0x3fc83a2cbd2d8ba1, 0x3c6f5026ec63d181,
+  0x3fb8bc3ab9724c6b, 0x3fb0d377ef2613d2, 0x3faa428eb7c9c8fd, 0x3fa636215f99f022,
+  0x3fa3cf63a9823b8f, 0x3fa258b7494d3245, 0x3fa17359fc83c62c, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff066a34930ec8d, 0xbc9480f421263840, 0x3fc86c0afb447a74, 0xbc6ea8a356f04999,
+  0x3fb9226e29948d98, 0x3fb13e44a9be291a, 0x3fab2564fec6d9ac, 0x3fa729fe0e83d1d4,
+  0x3fa4d80789809861, 0x3fa379c9866c4f40, 0x3fa2996cbb44d956, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3ff06cc49d38146c, 0xbc8b553a4aec5de6, 0x3fc89eb82831feec, 0x3c6a49405cb9ee40,
+  0x3fb98b2d2eb9bb1b, 0x3fb1acb01ea3b7f8, 0x3fac12012cc59a44, 0x3fa82aa379b769f1,
+  0x3fa5f10026cd7bf2, 0x3fa4ab31ceb664aa, 0x3fa33194c2a93626, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000
+];
+
 // asin(a) for 2^-60 <= a < 1/128 as a + a^3 p(a^2): tests/math/sollya/asin.sol and
 // tests/math/gappa/asin_small.g
 @inline fn asin_small(a: float64, low_out: float64*) -> float64 {
@@ -515,16 +600,10 @@ const ASIN_CELLS: uint64[1472] = [
   return __mtl_f64_from_bits((int64)c[index]);
 }
 
-// asin(s + s_low) for 2^-60 <= s < 1/sqrt(2) and |s_low| <= 2^-52 s as a pair: s = k / 128 + t, k
-// rounded in any mode, the cell's c0 + c1 t as a pair, c2 t^2 from the exact square and s_low
-// through c1 + 2 c2 t + 3 c3 t^2: tests/math/gappa/asin_cell.py
-@inline fn asin_cells(s: float64, s_low: float64, low_out: float64*) -> float64 {
-  if (s < 0.0078125) {
-    var small_low: float64 = 0.0;
-    var small: float64 = asin_small(s, &small_low);
-    *low_out = small_low + s_low;
-    return small;
-  }
+// asin(s) for 2^-60 <= s < 1/sqrt(2) as a pair: s = k / 128 + t, k rounded in any mode, the
+// cell's c0 + c1 t as a pair and c2 t^2 from the exact square: tests/math/gappa/asin_cell.py
+@inline fn asin_cells(s: float64, low_out: float64*) -> float64 {
+  if (s < 0.0078125) { return asin_small(s, low_out); }
   var shifted: float64 = s + 52776558133248.0;
   // k < 128 fills the low bits of shifted
   var k: int64 = __mtl_f64_bits(shifted) & 127;
@@ -549,8 +628,7 @@ const ASIN_CELLS: uint64[1472] = [
   var c2: float64 = cell(c, 4);
   var linear: float64 = slope * t;
   var tail: float64 = __mtl_fma(slope, t, -linear) + __mtl_fma(t, cell(c, 3), cell(c, 1));
-  var bend: float64 = __mtl_fma(t, __mtl_fma(t, 3.0 * c3, 2.0 * c2), slope);
-  tail = __mtl_fma(c2, __mtl_fma(t, t, -square), __mtl_fma(s_low, bend, tail));
+  tail = __mtl_fma(c2, __mtl_fma(t, t, -square), tail);
   tail = __mtl_fma(square * t, rest, tail);
   var c0: float64 = cell(c, 0);
   var high: float64 = c0 + linear;
@@ -558,17 +636,43 @@ const ASIN_CELLS: uint64[1472] = [
   return high;
 }
 
-// asin(sqrt((1 - a) / 2)) for 1/sqrt(2) <= a < 1 as a pair, the root's low part from its remainder
+// asin(sqrt(z)) for z = (1 - a) / 2 and 1/sqrt(2) <= a < 1 as a pair, (s + s_low) R(z) with
+// sqrt(z) = s + s_low and R(z) from its cell, z = k / 128 + v with k rounded in any mode:
+// tests/math/gappa/asin_cell.py
 @inline fn asin_half_root(a: float64, low_out: float64*) -> float64 {
   var z: float64 = (1.0 - a) * 0.5;
   var s: float64 = __mtl_sqrt(z);
-  return asin_cells(s, __mtl_fma(-s, s, z) / (s + s), low_out);
+  var shifted: float64 = z + 52776558133248.0;
+  // k <= 19 fills the low bits of shifted
+  var k: int64 = __mtl_f64_bits(shifted) & 31;
+  var v: float64 = z - (shifted - 52776558133248.0);
+  var c: uint64* = &ROOT_CELLS[0] + k * 16;
+  var square: float64 = v * v;
+  var fourth: float64 = square * square;
+  var near: float64 = __mtl_fma(
+    square,
+    __mtl_fma(v, cell(c, 7), cell(c, 6)),
+    __mtl_fma(v, cell(c, 5), cell(c, 4))
+  );
+  var far: float64 = __mtl_fma(square, cell(c, 10), __mtl_fma(v, cell(c, 9), cell(c, 8)));
+  var rest: float64 = __mtl_fma(fourth, far, near);
+  var slope: float64 = cell(c, 2);
+  var linear: float64 = slope * v;
+  var tail: float64 = __mtl_fma(slope, v, -linear) + __mtl_fma(v, cell(c, 3), cell(c, 1));
+  var r0: float64 = cell(c, 0);
+  var high: float64 = r0 + linear;
+  var base: float64 = ((r0 - high) + linear) + tail;
+  var product: float64 = s * high;
+  var s_low: float64 = __mtl_fma(-s, s, z) / (s + s);
+  var low: float64 = __mtl_fma(s, base, __mtl_fma(s_low, high, __mtl_fma(s, high, -product)));
+  *low_out = __mtl_fma(s * square, rest, low);
+  return product;
 }
 
 // asin(a) for 2^-60 <= a < 1 as a pair, by pi/2 - 2 asin(sqrt((1 - a) / 2)) from 1/sqrt(2), within
 // the bound asin tests: tests/math/gappa/asin_cell.py
 @inline export fn asin_turned(a: float64, low_out: float64*) -> float64 {
-  if (a < 0.7071067811865476) { return asin_cells(a, 0.0, low_out); }
+  if (a < 0.7071067811865476) { return asin_cells(a, low_out); }
   var angle_low: float64 = 0.0;
   var angle: float64 = asin_half_root(a, &angle_low);
   return turned_from(
@@ -588,7 +692,7 @@ const ASIN_CELLS: uint64[1472] = [
     var sign: float64 = __mtl_f64_from_bits(
       (__mtl_f64_bits(x) & (int64)0x8000000000000000) | 0x3FF0000000000000
     );
-    var angle: float64 = sign * asin_cells(a, 0.0, &angle_low);
+    var angle: float64 = sign * asin_cells(a, &angle_low);
     return turned_from(
       1.5707963267948966,
       6.123233995736766e-17,
