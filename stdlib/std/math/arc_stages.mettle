@@ -72,7 +72,7 @@ const ATAN_TABLE: uint64[130] = [
   low_out: float64*
 ) -> float64 {
   var turned: float64 = base - angle;
-  *low_out = ((base - turned) - angle) + (base_low - angle_low);
+  *low_out = (((base - turned) - angle) + base_low) - angle_low;
   return turned;
 }
 
@@ -86,52 +86,442 @@ const ATAN_TABLE: uint64[130] = [
   return atan_turned(a, 1.0, a, low_out);
 }
 
-// atan(a / r) for r = sqrt(1 - a^2) and 2^-60 <= a <= 1/sqrt(2), r's low part excess / 2r
-// entering through the derivative of atan: asin(a) as a pair within 3.4e-20 of it
-@inline fn rising_angle(a: float64, low_out: float64*) -> float64 {
-  var less: float64 = __mtl_fma(-a, a, 1.0);
-  var less_low: float64 = __mtl_fma(-a, a, 1.0 - less);
-  var root: float64 = __mtl_sqrt(less);
-  var excess: float64 = __mtl_fma(-root, root, less) + less_low;
-  var q: float64 = a / root;
-  var angle_low: float64 = 0.0;
-  var angle: float64 = atan_turned(a, root, q, &angle_low);
-  *low_out = __mtl_fma(-0.5 * q, excess, angle_low);
-  return angle;
+// asin(k / 128 + t) for k = 1 .. 91 and |t| <= 1/128, 15 words a cell: c0 and c1 as pairs, then
+// c2 .. c12: tests/math/sollya/asin.sol
+const ASIN_CELLS: uint64[1365] = [
+  0x3f80000aaabdde0c, 0xbc2ab2904df78725, 0x3ff0002000600140, 0x3c518046dc7ca430,
+  0x3f70006001e008c0, 0x3fc556d561d5a70c, 0x3f6801900f454c55, 0x3fb336f3716254da,
+  0x3f64025b2044d7bf, 0x3fa6e7bfd5735720, 0xbf69f7a15562bfe5, 0x3fe6fc75a4f54eb0,
+  0xc04c65d7e6dbdb0f, 0x40a520a3223dacc3, 0xc0eb971f08fa008a, 0x3f90002aabdde94c,
+  0x3c1130d137a06064, 0x3ff0008006005004, 0x3c980fbdad709d92, 0x3f8001801e023027,
+  0x3fc55b561d69c1da, 0x3f780640f51f54d4, 0x3fb3423707d5b379, 0x3f740a3648e614c9,
+  0x3fa6fe7f5e426aa4, 0x3f72431ac970136d, 0x3f9e251eb981dd91, 0xc0025ba68a6441c4,
+  0x401b22c94f8bee67, 0x40c6e8c6c05c5da4, 0x3f980090091d9024, 0x3c111588aac21814,
+  0x3ff001201e638fb0, 0x3c8749617fff7f9c, 0x3f880510e3f5660b, 0x3fc562d94abe13ab,
+  0x3f820a8fa337a103, 0x3fb355069bd34aca, 0x3f7e22894c4eb0e0, 0x3fa72a768504ce8a,
+  0x3f79baab65553075, 0x3fa0614dce474ae3, 0x4002e72ff24512c8, 0xc0146e802dbac352,
+  0xc0c7a99d48f9ceee, 0x3fa000aabde0b9c8, 0x3c2d6d92affabef8, 0x3ff0020060140461,
+  0xbc4e314f45ba1640, 0x3f900601e08c276b, 0x3fc56d61da71d91e, 0x3f88190f5764585b,
+  0x3fb36f709ca3f6bc, 0x3f8428ff80b51024, 0x3fa7685875750f39, 0x3f816bf7c7962d1e,
+  0x3fa0bd1e5f7511c5, 0x400079b8b53e7abd, 0xc0187c3bee58844d, 0xc0c4ab8e7c09ea21,
+  0x3fa4014d8ffaf8af, 0xbc43090afba52c2e, 0x3ff00320eaac655d, 0xbc7967a0078e28a0,
+  0x3f940bbdbb74b84c, 0x3fc57af3ed58e51c, 0x3f8e3102de2ff0f3, 0x3fb391895aaeddbf,
+  0x3f89503ee10d0ccc, 0x3fa7b872a31a8db2, 0x3f868e1248653c28, 0x3fa0673e66abb034,
+  0xbff7a0d1196d617b, 0x3ff66238e6454e67, 0x40bdecc78dc4da5e, 0x3fa8024091fdb0a9,
+  0x3c38064f83f1d524, 0x3ff00481e6e44059, 0x3c903acc230a1bb5, 0x3f98144e465df560,
+  0x3fc58b94d7a886dd, 0x3f922a6a630dce2d, 0x3fb3bb6b2061bf5b, 0x3f8e8b0c614eef5f,
+  0x3fa81b22ec6d8b61, 0x3f8ad9ef0e04b9da, 0x3fa15043ef728c5d, 0x3ff41648edc3c0a2,
+  0xc00def98b0573f9e, 0xc0b9161417a72e0b, 0x3fac0393e65c2c93, 0x3c30d0a1543d74ae,
+  0x3ff00623869ff721, 0x3c9d48432cd9e7a1, 0x3f9c2046e1dcdd94, 0x3fc59f4b251399b2,
+  0x3f95437c6422ce54, 0x3fb3ed3653ae29fa, 0x3f91eec17749ef62, 0x3fa890f0314991dc,
+  0x3f9021babcd9aab0, 0x3fa190e209e86196, 0xc003ee60c086e824, 0xbfe94f2552830deb,
+  0x40c9398bb6d64348, 0x3fb002abde953619, 0x3c5182e32a7edb7b, 0x3ff00806050463f4,
+  0xbc9828b7bfb1cc53, 0x3fa0181e23278b7f, 0x3fc5b61e9ddafe72, 0x3f9864f6db9f6bbe,
+  0x3fb427119fb0e9e2, 0x3f94a5f1d1a1c42b, 0x3fa91a6fc4f45d90, 0x3f92ad1563c391b7,
+  0x3fa1b3daa5486f14, 0xc0085432ca4f2de8, 0x401231575ed33adb, 0x40ced362083889b3,
+  0x3fb203ce2b380cd3, 0xbc492103adb2067e, 0x3ff00a29a68e33c6, 0xbc6fc04628494ea8,
+  0x3fa222625fe1536c, 0x3fc5d0184cd8fda1, 0x3f9b901fbe21ffa0, 0x3fb4692a267b7b71,
+  0x3f976d470fa566d3, 0x3fa9b8509b059de9, 0x3f958cb9d0520c21, 0x3fa27de640328b3f,
+  0xc01ace1d7798b309, 0x400d499c499c32b9, 0x40e0ee6c3cb34f9b, 0x3fb405390240e6fd,
+  0x3c51ed0072f48769, 0x3ff00c8eb92d0899, 0xbc721bcc4b483dfc, 0x3fa42f3c358bf56f,
+  0x3fc5ed42868f5c97, 0x3f9ec64492a0c233, 0x3fb4b3b3bb8d58c5, 0x3f9a470af7e1cced,
+  0x3faa6b600f6af88e, 0x3f9710fcbfd7e2d5, 0x3fa400fefeeeb00f, 0x402203870ca7b0fa,
+  0xc00e656295741c55, 0xc0e6a392fb665856, 0x3fb606f49730ccc5, 0x3c398509de144be8,
+  0x3ff00f3594627903, 0x3c7ea06d2099f4a8, 0x3fa63ef8ba4795bb, 0x3fc60da8f1414a83,
+  0x3fa1045dc1afa89e, 0x3fb506e9276091e6, 0x3f9d3592414f8acc, 0x3fab3493603b087c,
+  0x3f9b4d62931d183c, 0x3fa3faeae0632969, 0xc023463821c2bbef, 0x4019bbbd25904486,
+  0x40e8592c212975c5, 0x3fb809092913e52e, 0x3c3cf6ae59d25814, 0x3ff0121e99650547,
+  0xbc9ef572589269aa, 0x3fa851e62bfa7b80, 0x3fc631588e23b647, 0x3fa2ac723cfc9f1f,
+  0x3fb5630c74c2e9f5, 0x3fa01db1594dd392, 0x3fac14e4e3eff756, 0x3f9cd9a0ec9a84a4,
+  0x3fa60640873364fb, 0x402235e6f2f78fcc, 0xc011d55e0a083df2, 0xc0e6e07d3306be15,
+  0x3fba0b7f03ba78ac, 0x3c5649da821b7869, 0x3ff0154a33471d84, 0xbc6d0ba880a57318,
+  0x3faa685411514a9f, 0x3fc6585fc3b01f7e, 0x3fa45c15244f7ef2, 0x3fb5c8674805f289,
+  0x3fa1ad83a87acd7f, 0x3fad0d8ff4880aee, 0x3fa0c5c64c7b283a, 0x3fa6897f6b6e7a4b,
+  0xc0277c1878ca47bb, 0x4003ec1d50935a67, 0x40edaaf550ebf716, 0x3fbc0e5e80f7172d,
+  0x3c5d8eeb9811f441, 0x3ff018b8d7225808, 0x3c75f957464e2568, 0x3fac82935bc525d2,
+  0x3fc682ce69278d34, 0x3fa61401f0b471dd, 0x3fb6374b418a035a, 0x3fa34ba3d4bfe0ee,
+  0x3fae1fd8589c502f, 0x3fa1f2e4a0e0c400, 0x3fa808b83811a5e1, 0x3fe5e61af852cc4d,
+  0x3fd9828fa66e1a4d, 0xc0aa35fae3267300, 0x3fbe11b009e269b5, 0x3c48658242bc6b2a,
+  0x3ff01c6b0446fa3f, 0xbc555a87b84800f0, 0x3faea0f68ac4f197, 0x3fc6b0b5d35509b4,
+  0x3fa7d4facf2c28c3, 0x3fb6b0126b8bb9a1, 0x3fa4f97dbfeb1d64, 0x3faf4d394f127384,
+  0x3fa4222d5442961e, 0x3fa92e68b635f672, 0xc0261085d0c3d552, 0x400c05823fcdb3d1,
+  0x40ebe6595d27b03d, 0x3fc00abe0c129e1e, 0x3c37cead0fee9620, 0x3ff02061446ffa9a,
+  0xbc93e4dc4ca8183a, 0x3fb061e8e8103b88, 0x3fc6e228e2a0d52f, 0x3fa99fc94d8f5da2,
+  0x3fb7331fb4c7f0cb, 0x3fa6b89ca7eac722, 0x3fb04ba596942f75, 0x3fa5326ec67c27dc,
+  0x3fab539491a5272a, 0x402379f0a800d1ac, 0xc0035573ebc02081, 0xc0e8700f11470a0d,
+  0x3fc10ce59ba4a8c4, 0xbc2ecbc62ace7b10, 0x3ff0249c2bfba5a5, 0xbc9bba4a0b7ea7d2,
+  0x3fb175bd9aeaecd4, 0x3fc7173c128777a4, 0x3fab753f11b7e97e, 0x3fb7c0df786c72ef,
+  0x3fa88a9813d1024c, 0x3fb0fff119efdbb3, 0x3fa814c73743ee30, 0x3fac63a8efbcc56a,
+  0xc02d1c13adf0ea04, 0x40146136d902bdb5, 0x40f2668c02a12942, 0x3fc20f530308cc20,
+  0xbc6ed639338bac54, 0x3ff0291c5a2914b9, 0xbc9991332a128c37, 0x3fb28c2562b1dbb8,
+  0x3fc750058a89f789, 0x3fad56369ba8f34f, 0x3fb859c814eba02f, 0x3faa712fde501758,
+  0x3fb1c477a0879b13, 0x3fa9a10972fd8e94, 0x3faeba29c62e578d, 0xbfa56d535655c3db,
+  0x3feb206d2afcf2c3, 0x407e0268a77943b6, 0x3fc3120a9bed2f46, 0xbc6c02bd9c172a47,
+  0x3ff02de2795aa91e, 0x3c9969cdf130c558, 0x3fb3a54d586232ba, 0x3fc78c9d30aec512,
+  0x3faf439414518703, 0x3fb8fe5a92669a56, 0x3fac6e34311e5eb7, 0x3fb29a5516cab8a8,
+  0x3fac50611f0cbc05, 0x3fb0477a06c5e71f, 0xc027a533c1bc0c36, 0x4010cbcc6ff79de3,
+  0x40edf0ec3c05bf88, 0x3fc41510cb011423, 0xbc515d66e4749a8a, 0x3ff032ef3f5dc32c,
+  0x3c6b9f32c0006eb8, 0x3fb4c163be9c863e, 0x3fc7cd1cbdad651a, 0x3fb09f2314e3ffe7,
+  0x3fb9af235aa4ce5e, 0x3fae839eee1a52de, 0x3fb382bac5c3b1e7, 0x3fae6c94ee020f4d,
+  0x3fb1b474a62d2928, 0xc010d390199457b9, 0xbff31642bdab4e33, 0x40d583c5743678a9,
+  0x3fc5186a00ade974, 0x3c44d5f287b421a8, 0x3ff038436db7f1e8, 0x3c7c75d0fcd03c60,
+  0x3fb5e0981806fdad, 0x3fc8119fd2e19a91, 0x3fb1a3a37d6143c2, 0x3fba6cbb03a4a173,
+  0x3fb059c497edbafc, 0x3fb47efee1167b7f, 0x3fb00c7b71f24148, 0x3fb31e7413373f1c,
+  0x40339370e46527db, 0xc00c9cd62560db77, 0xc0f895bbdc3eb572, 0x3fc61c1ab9d55d30,
+  0xbc695a37e769b271, 0x3ff03ddfd1f9dd13, 0xbc4c95a9bd33e180, 0x3fb7031b3ec22c6a,
+  0x3fc85a441225beb2, 0x3fb2afce8950b12b, 0x3fbb37c72ee55d3f, 0x3fb18017267a9ce9,
+  0x3fb590988ec2871e, 0x3fb1c9436fea9b6c, 0x3fb4571692ac3f85, 0x3fe81f9197e7febf,
+  0x3fecb73ad0a0fd53, 0xc0ab5f70e5b87f57, 0x3fc720278094cd3c, 0x3c6fa818f7a617a6,
+  0x3ff043c54618312f, 0xbc96925b138c335d, 0x3fb8291f7d083edb, 0x3fc8a72937b7300c,
+  0x3fb3c42e3bda7865, 0x3fbc10fb7f306246, 0x3fb2b6005d123bcc, 0x3fb6b91ff234e778,
+  0x3fb2e147cdfce5a4, 0x3fb634e955ef78ea, 0x403594a805ae97ae, 0xc015ee8af509e84d,
+  0xc0fb182455083ef5, 0x3fc82494ed0e78fc, 0xbc6443c28dc56c0d, 0x3ff049f4b0cadb3b,
+  0x3c9bb89089f485a4, 0x3fb952d8a70fd76c, 0x3fc8f871364b45f7, 0x3fb4e153e6ec1213,
+  0x3fbcf91aa6f39b0a, 0x3fb3fcca22912fa0, 0x3fb7fa5ec5a2f8a3, 0x3fb4d5e49a88d32f,
+  0x3fb7b000122c2c84, 0x40077c356e0f81fd, 0xbfb35a04faa652f0, 0xc0ccaed1d95be636,
+  0x3fc92967a638db38, 0xbc39cd4f32dc9cc0, 0x3ff0506f05f2e873, 0x3c9bb5f49216df3c,
+  0x3fba807c364ddb88, 0x3fc94e40557f12a8, 0x3fb607d8c7807558, 0x3fbdf0f791f763ee,
+  0x3fb555dda64dc014, 0x3fb956455b3f17ef, 0x3fb6d89d27331987, 0x3fb94feaa2956b4c,
+  0xc027bd604ca0bacc, 0x40181f4ddc889f36, 0x40ee2c3a73c2a9de, 0x3fca2ea462b4998e,
+  0xbc651d4a178e539c, 0x3ff057354707655f, 0x3c958d86e5fcfc69, 0x3fbbb241663384e7,
+  0x3fc9a8bd52d07ccf, 0x3fb7385eae2e1e3e, 0x3fbef976acc634c3, 0x3fb6c2c0839f90e0,
+  0x3fbacef5520f2b7e, 0x3fb830d3050f31c2, 0x3fbbce4bcaf73f6f, 0x4030051c784546b6,
+  0xc004f482365cad04, 0xc0f40d3327c6db43, 0x3fcb344fe9a97c4d, 0x3c517c01cd477490,
+  0x3ff05e4883899f3d, 0xbc83ae6ef6e3ea5a, 0x3fbce861528855a6, 0x3fca08118553e4f6,
+  0x3fb87390b521dd4f, 0x3fc009c7a67ba722, 0x3fb84511ce0cb74e, 0x3fbc66d046aaca21,
+  0x3fbac9efe1202708, 0x3fbde8cf6ba59b3e, 0xc02c82e97bf4d9c3, 0x3ffbe22eef835b63,
+  0x40f21e7a27bafd69, 0x3fcc3a6f13aae84b, 0xbc67739d26846dfe, 0x3ff065a9d98132e6,
+  0xbc95497685142500, 0x3fbe231717821274, 0x3fca6c69045eb07e, 0x3fb9ba2404c9b804,
+  0x3fc0a0269f028241, 0x3fb9de9c20fb0d0e, 0x3fbe206b121f1bd9, 0x3fbcae7acd1f0016,
+  0x3fc04e4142ab5e01, 0x3ffd3112b58962cb, 0xbffb129c2d1bd37c, 0xc0c10d996455115c,
+  0x3fcd4106cba45b08, 0x3c6ee49e8a893dca, 0x3ff06d5a76005d46, 0x3c8b68108412b754,
+  0x3fbf629ff3bfabbc, 0x3fcad5f2d164c2e3, 0x3fbb0cd8a8e542a6, 0x3fc140693b01b350,
+  0x3fbb91491b7e5607, 0x3fbffea568c66cee, 0x3fbf0e849f551a4b, 0x3fc1a3532ba84a69,
+  0x4002762d308cf10d, 0x3ff620139ddd8ec8, 0xc0c5c838a5093f52, 0x3fce481c0fce7134,
+  0x3c1c9c11df2bfb00, 0x3ff0755b95b10b0e, 0xbc9f223f3420e47f, 0x3fc0539db627862b,
+  0x3fcb44e1054d3543, 0x3fbc6c7a77669772, 0x3fc1eb2c7b7fdc8c, 0x3fbd5f2dc70ccf7f,
+  0x3fc1025399345f19, 0x3fc142f3cfa05395, 0x3fc2f4eda1046ff9, 0xc04601728db888ac,
+  0x4026721e71bf0909, 0x410bd64c9236b850, 0x3fcf4fb3f2ad079b, 0x3c506aa4d0d4c1e4,
+  0x3ff07dae856b2fa7, 0x3c9156e1ae5b00ff, 0x3fc0f895b9749073, 0x3fcbb9690189901e,
+  0x3fbdd9e20b154572, 0x3fc2a11a70ca5f2d, 0x3fbf4a94abaeca3c, 0x3fc21af3324d1b46,
+  0x3fc24b571d4d4c15, 0x3fc4d9866f3468a5, 0xc010569d8bf1bf29, 0x40093f57061af20b,
+  0x40d57f5487d679ef, 0x3fd02be9ce0b87cd, 0x3c5e5d09e2cbf028, 0x3ff08654a2d4f6db,
+  0xbc9fcd7aa8279257, 0x3fc1a05a47498fd8, 0x3fcc33c3a5427fc0, 0x3fbf55f5d41103ba,
+  0x3fc362eb5f046161, 0x3fc0aaf842e0c749, 0x3fc34b1f9b764b36, 0x3fc3cb0702017bc8,
+  0x3fc6cd5d4ba3d91c, 0xbfc1fa5f0dc8697b, 0x3fc736d68a5db521, 0x409b4f06079b0700,
+  0x3fd0b04025245ccc, 0x3c7784cdf0c3e2c7, 0x3ff08f4f5d0d70aa, 0xbc91c3290a07aea7,
+  0x3fc24b0f036c176e, 0x3fccb42d86f588d8, 0x3fc070d5a019a464, 0x3fc431670136acef,
+  0x3fc1c1fa5cb62f47, 0x3fc494f729dfb677, 0x3fc52660de16da35, 0x3fc907be05983e35,
+  0x4040cb2cdadfb981, 0xc018378f4563124d, 0xc1050724514acd0c, 0x3fd134dfa9805147,
+  0xbc7bbe2669f31b53, 0x3ff098a035626467, 0x3c60798da24fda38, 0x3fc2f8d908e98498,
+  0x3fcd3ae732e8c419, 0x3fc13f03ff0fe9a2, 0x3fc50d65ee103cbb, 0x3fc2ebc5025bc0c9,
+  0x3fc5fad4ac40b700, 0x3fc7c2c401d3c6ac, 0x3fcb0bca5790e4f4, 0xc04890c1246c67d2,
+  0x4019b58b1de560ac, 0x410f1d1e3101b9f0, 0x3fd1b9cb12545e62, 0xbc67f2d1688d2452,
+  0x3ff0a248c0120673, 0x3c8b8f836f8fc9d4, 0x3fc3a9df02a21e16, 0x3fcdc8356ee43a9a,
+  0x3fc21611aebbf372, 0x3fc5f7d322711ec4, 0x3fc429f7ee22ae7c, 0x3fc77f4c63a7e96f,
+  0x3fc92b3ab9fa1566, 0x3fcdd50daad9baf4, 0x402b1fbb2cea74e9, 0xc00cd5fec4ae6b09,
+  0xc0f0c12691d91beb, 0x3fd23f0523c5dc2b, 0x3c44fc2496894028, 0x3ff0ac4aa5195bf3,
+  0xbc9138c31319ca8c, 0x3fc45e49457b8d60, 0x3fce5c6183ac4586, 0x3fc2f693e7e06183,
+  0x3fc6f1adb5c9477a, 0x3fc57e4ee4d1ea82, 0x3fc92541acd55aac, 0x3fcb6516df24892c,
+  0x3fd052435058650b, 0x40235a30149d0abe, 0xc005c0a892d2f61f, 0xc0e7a3dd10080a6c,
+  0x3fd2c490af8bde81, 0xbc761b19cded1a85, 0x3ff0b6a7a110290a, 0xbc833d423deca11e,
+  0x3fc51641ec5ecb25, 0x3fcef7b98cc57817, 0x3fc3e12a4671f384, 0x3fc7fc0abd9c1d34,
+  0x3fc6eab67c3dd81b, 0x3fcaefe2e25b0eaa, 0x3fcda5627a2c476d, 0x3fd1ebe02bb2ff48,
+  0x403954f0dac4e416, 0xc015104862468283, 0xc0ff82a7f67fabbb, 0x3fd34a709597aab1,
+  0xbc770f13d09e965e, 0x3ff0c16186135911, 0x3c9d0c430ebbfed1, 0x3fc5d1f4f628f5f2,
+  0x3fcf9a90cf194a64, 0x3fc4d67fafd71f05, 0x3fc91817655967e3, 0x3fc871477936800c,
+  0x3fcce2ba666e40f0, 0x3fd02fb332b256d5, 0x3fd39c286efb1c08, 0x402e991179aeed0d,
+  0xbfd5a907a18b5efd, 0xc0f2d18f14eaf309, 0x3fd3d0a7c4c4bd9c, 0xbc587f677f039338,
+  0x3ff0cc7a3cbee4dc, 0x3c98b3a049498c12, 0x3fc6919065ba45d0, 0x3fd022a00b919397,
+  0x3fc5d74b4f27dcf9, 0x3fca471b4119c823, 0x3fca1450e706eade, 0x3fcf01b3a30adcd7,
+  0x3fd18f1e62ee5472, 0x3fd5aa00558bd526, 0x403eab893d5b2949, 0xc024c8c05c6ff5a0,
+  0xc10312022306ea9f, 0x3fd457393b90e2aa, 0x3c7b1f641adf5626, 0x3ff0d7f3c53851c3,
+  0xbc4955d409d86fe0, 0x3fc755446452737b, 0x3fd07c130faff1d5, 0x3fc6e451a9f54aa2,
+  0x3fcb8a7ae22b48bf, 0x3fcbd659d2ccbe9a, 0x3fd0a897c50f2ed8, 0x3fd327895d2cc07b,
+  0x3fd7cbf204190899, 0x403d608360decfab, 0xc01ff651237a6d32, 0xc10239dd9e69be4e,
+  0x3fd4de2808dce513, 0x3c5ba7817ca603d8, 0x3ff0e3d0384afcf7, 0xbc8186dadeb8f146,
+  0x3fc81d43666e82be, 0x3fd0d9d3ffe723f8, 0x3fc7fe65d043e777, 0x3fcce3bab5c04027,
+  0x3fcdba29b90eec60, 0x3fd1eb05cf79990a, 0x3fd5367c7b440c23, 0x3fd9f84b081f5103,
+  0xc04200830b24a3a9, 0x402902412d2dab70, 0x4107028452f95afe, 0x3fd565774cb66f02,
+  0xbc7c5376e75366a0, 0x3ff0f011c89781da, 0xbc7de47efd11bca8, 0x3fc8e9c25360fb82,
+  0x3fd13c18d3b33bfa, 0x3fc9266aaacd7939, 0x3fce548236d0eacb, 0x3fcfc2d434b1370b,
+  0x3fd34ad7678081a0, 0x3fd70dab85841c0b, 0x3fdcbf4de21d1f95, 0xc031643485c68e1b,
+  0x4011e1cc335eb837, 0x40f6a286d31685fe, 0x3fd5ed2a392bb50f, 0x3c7feb59ea03645a,
+  0x3ff0fcbac3d7a7ff, 0xbc9aa7476bfccfab, 0x3fc9baf8afe34c8e, 0x3fd1a31b30440bbe,
+  0x3fca5d546b0ec1bb, 0x3fcfde9f7d92814b, 0x3fd0f9dc437498c1, 0x3fd4cb1445bee60e,
+  0x3fd8fdf7cb8553f1, 0x3fdfcd53063f7ff1, 0x4036ba06ef88b042, 0xbfc4f5d91f64294a,
+  0xc0fbd822af8daaf7, 0x3fd675441329986e, 0x3c7d027f14977944, 0x3ff109cd94386664,
+  0xbc9825e3fa00fff6, 0x3fca9120cbe5685e, 0x3fd20f18b0be2ac0, 0x3fcba42a20e8f759,
+  0x3fd0c2059c616bbb, 0x3fd22847663979cd, 0x3fd66f1da49d5ab7, 0x3fdb7f06b2bf242a,
+  0x3fe18e12bba1757d, 0xc0234024eec42ef0, 0x4010428a96a02eb5, 0x40ea0d888f1dbb50,
+  0x3fd6fdc83364f719, 0x3c7cc49d6b02c21d, 0x3ff1174cc1cbadc0, 0xbc6da88dec5c7148,
+  0x3fcb6c77f3e7bca2, 0x3fd2805335250dba, 0x3fccfc077a475ab4, 0x3fd1a3768f150396,
+  0x3fd36ebb645a1398, 0x3fd83aba9430c24b, 0x3fde420cd0a29d77, 0x3fe36a3931fc9fe9,
+  0xc045d0e7e2cc5350, 0x401e0441f1fd3115, 0x410bff6dec161530, 0x3fd786ba074fef93,
+  0xbc773b19a5aaa630, 0x3ff1253af413d3b5, 0x3c45d2448a38a7c0, 0x3fcc4d3ea6338818,
+  0x3fd2f711389ff8a4, 0x3fce661eb1c61368, 0x3fd294d070ff7c38, 0x3fd4cf8080224a1e,
+  0x3fda322632329748, 0x3fe068cee48dc210, 0x3fe5950a887cc5ab, 0x403839645687b0f3,
+  0xc00559af86b82f9d, 0xc0fd67e5af3afde1, 0x3fd8101d121bed2d, 0x3c51db0453592708,
+  0x3ff1339af3aaa4e8, 0x3c89d37cfe0c12c0, 0x3fcd33b8cc4e63e5, 0x3fd3739e2fe0aea9,
+  0x3fcfe3bab1f36324, 0x3fd3975de38300f5, 0x3fd64d1aa015b861, 0x3fdc5a217a0a302f,
+  0x3fe20d9e969a3ab3, 0x3fe7ed6ac82ec6f2, 0x4012faad878dcd82, 0x3ff589ff3a3a52b3,
+  0xc0d2dc3f653602d9, 0x3fd899f4edc962d3, 0x3c33e919886f7f60, 0x3ff1426fac0654db,
+  0xbc9094ce2c9e946d, 0x3fce202df90fb4b1, 0x3fd3f64af08aaa6a, 0x3fd0bb20b9b6a2d7,
+  0x3fd4ac896e037925, 0x3fd7ea574c71590e, 0x3fdeb800d8f7dcc9, 0x3fe3d634e9a694ce,
+  0x3fea952e176ab1aa, 0x3fec6ca5d7ce8848, 0x400662793e7ff849, 0x40937edcfb10a007,
+  0x3fd924454c462cc4, 0x3c7f2cb7df9510e6, 0x3ff151bc2d5eb868, 0x3c99b1516b4a3934,
+  0x3fcf12e9abc9c861, 0x3fd47f6e2294c4c7, 0x3fd18f9b4e9fae5b, 0x3fd5d5e0fef56fa6,
+  0x3fd9aa51c60cf9f7, 0x3fe0a8e226497afd, 0x3fe5de08d750d22b, 0x3fed8aa7eb96787d,
+  0xc03763763bbb8bc3, 0x40241150d5b71ccb, 0x40ff15883075d5b6, 0x3fd9af11f89ba61c,
+  0x3c7a884b96287435, 0x3ff16183aeb573c3, 0x3c78bb01d2cd2a5c, 0x3fd0061dcc826883,
+  0x3fd50f64bcbdfb21, 0x3fd2701f37c6c8fe, 0x3fd71519dce92ccd, 0x3fdb907fd9391dbe,
+  0x3fe21715ffeff9e7, 0x3fe7f415fea120a4, 0x3ff082b0b77ee061, 0x4037b6b0762db3f8,
+  0xc01acdb7373dec33, 0xc0fc13b50e88762a, 0x3fda3a5ed82d9537, 0x3c6a2f7c9886e4b4,
+  0x3ff171c990040746, 0xbc8f474175150a0a, 0x3fd0863bfcabf1b7, 0x3fd5a6928d510eb8,
+  0x3fd35d908100aaba, 0x3fd86c15171079d0, 0x3fdda0b9408051cb, 0x3fe3aa6ce63f554c,
+  0x3fea78fde3c89130, 0x3ff261176ee8793f, 0xc015b88827188bcc, 0x4020dce2b275c9f2,
+  0x40e1c93a88dd600a, 0x3fdac62fec0b2a92, 0x3c7cb9f7c76b0f86, 0x3ff182915c92f066,
+  0xbc79603713ac31d8, 0x3fd109fbef7deb6e, 0x3fd64562d09aa292, 0x3fd458e6f03e04a7,
+  0x3fd9dce48778a368, 0x3fdfdf4ac9b5ebc3, 0x3fe567339ab844b2, 0x3fed0441a10a78a0,
+  0x3ff4927f49540e9e, 0x405302f04469d08d, 0xbffec3083b25ffda, 0xc11761b33f52c538,
+  0x3fdb5289525368ab, 0x3c67404b41fd5864, 0x3ff193decd7d6651, 0x3c72a4d335924c10,
+  0x3fd1918cc962cd31, 0x3fd6ec48d6a30f4e, 0x3fd563300937ded9, 0x3fdb69d07b8fb6c4,
+  0x3fe1287e2e782ee0, 0x3fe7524a825430a0, 0x3ff029055333dceb, 0x3ff6fc7409752f35,
+  0xc03b15e33c7596b7, 0x402647bfec47a955, 0x41026287d291c595, 0x3fdbdf6f47ae6904,
+  0x3c7e7bfd755cfb8c, 0x3ff1a5b5cc659574, 0xbc9dab13ea32be1b, 0x3fd21d207ca4ca5e,
+  0x3fd79bc0b9f13dec, 0x3fd67d914d3ef264, 0x3fdd155e1b76d555, 0x3fe27d971bc4a874,
+  0x3fe97135d1162130, 0x3ff1caaefc5e7349, 0x3ff9d0bc5b74e2b3, 0x4045591ece6df5fb,
+  0xc014012e0d950b00, 0xc1096982702fbb28, 0x3fdc6ce628dd132c, 0xbc5a25231b0d69a8,
+  0x3ff1b81a765da37a, 0xbc94c90981db0bcc, 0x3fd2acec0080207c, 0x3fd8545029578832,
+  0x3fd7a94abf5bcfac, 0x3fdee256abe70fd8, 0x3fe3f1ef4f1aaa4d, 0x3febca3b794a181f,
+  0x3ff3bfd58d86c0f7, 0x3ffcf8f4994ee88d, 0x402a1e87c606b722, 0xc0026e81ef417b8c,
+  0xc0ea1dbde2c7309a, 0x3fdcfaf27460fe9f, 0xbc68bf79cb588f80, 0x3ff1cb111f0a37bc,
+  0xbc88662e6ea31260, 0x3fd341278d2eebed, 0x3fd91687471015e5, 0x3fd8e7b9b5b2f8e5,
+  0x3fe069e7e5d3bfa0, 0x3fe588e614b3f86e, 0x3fee647bdc885148, 0x3ff5d488a4416e3b,
+  0x40004a3827d4d808, 0x405411f5f803c1ef, 0xc0064b2676791ccc, 0xc118537c677ea898,
+  0x3fdd8998cc3e6049, 0x3c7885ce83b2958a, 0x3ff1de9e5403c408, 0x3c9a8e07330c7963,
+  0x3fd3da0edd75f233, 0x3fd9e3019fbce473, 0x3fda3a5c02eb3417, 0x3fe1769a693938c8,
+  0x3fe7464319d8d7b6, 0x3ff0a40b2b243336, 0x3ff85184d2b8b12d, 0x4002555f87497f58,
+  0x403fecdfbd92142d, 0x401b6694ed81112e, 0xc101e72e1cdaac4d, 0x3fde18ddf7da106b,
+  0xbc5580324b373208, 0x3ff1f2c6e07c5944, 0xbc478c4cf4753b00, 0x3fd477e1764a53b6,
+  0x3fdaba673c3a4c6c, 0x3fdba2d38393b13b, 0x3fe29928bf01855a, 0x3fe92e49ea288ef3,
+  0x3ff23f2775d104a8, 0x3ffafdc95dc0b31c, 0x4004b2542b2c4bb9, 0x40564fabe8f77ebd,
+  0xbfe58545f3a8a309, 0xc11ada4d3debca67, 0x3fdea8c6e5f5e67f, 0xbc76a70e6dca68cf,
+  0x3ff2078fd1307479, 0xbc3ecc1fbf74d6c0, 0x3fd51ae2f53ae20f, 0x3fdb9d6dd19b71ef,
+  0x3fdd22ea1dbcd2a5, 0x3fe3d3af10a7ab85, 0x3feb45c65c495fac, 0x3ff408dfa8729c08,
+  0x3ffe3044bda9c3f0, 0x400762372963735f, 0x4003e462b7dbb470, 0x4011e781f231f3a1,
+  0x40c571fc7425c761, 0x3fdf3958aecddef4, 0xbc5fc13c55b737f8, 0x3ff21cfe78a9e62a,
+  0x3c8be6e1539f8216, 0x3fd5c35b665d4687, 0x3fdc8cda1320fcb1, 0x3fdebc9642d969a3,
+  0x3fe52886c9a5c444, 0x3fed9226244f2bda, 0x3ff60745832b3853, 0x4000cd8ff3cd170e,
+  0x400a79071befa671, 0x40524c0bbae06552, 0x401d769f1fc671d7, 0xc115641066ad05d5,
+  0x3fdfca989658baaf, 0xbc610e101d167e04, 0x3ff2331873dcc1de, 0xbc9c82f1c23f3028,
+  0x3fd67197a297a074, 0x3fdd89812a8690c4, 0x3fe03900037845b1, 0x3fe69a4e9287b5c0,
+  0x3ff00cc4f78b7c42, 0x3ff84150cfbf1917, 0x4002d41bf315d608, 0x400e052019d25066,
+  0x4002ba77c60984d3, 0x402c86a2c8ade7ae, 0x40d2f7635774a99b, 0x3fe02e46075785a1,
+  0x3c7d1c92f2c90760, 0x3ff249e3af272a2f, 0xbc7906aacbc357f0, 0x3fd725e9b73b49e3,
+  0x3fde944a5ba62b0f, 0x3fe122c3716a5642, 0x3fe82bf37a2e88a6, 0x3ff171731757c49b,
+  0x3ffabf05104028f3, 0x40051e77e6b124de, 0x40110da9272e0cf6, 0xc04f18cc5d59d8f6,
+  0x4037665eb393eb36, 0x4115d0d288aef0f8, 0x3fe0779c5d4df4b8, 0x3c8d8e75ff7e599d,
+  0x3ff261666bbdd21d, 0xbc888613a4c82a5e, 0x3fd7e0a958059501, 0x3fdfae30d92dc61b,
+  0x3fe21ce41d86c798, 0x3fe9e0bb7f651795, 0x3ff2fb1031f03fe4, 0x3ffd899e7ea07241,
+  0x4007a0dc59c3dbe2, 0x40136e63eb75ffc7, 0x403b8120c1503b56, 0x402254df88edd03d,
+  0xc0f867d9b2c9daf2, 0x3fe0c152382d7366, 0xbc8ee691e0ea8e77, 0x3ff279a74590331c,
+  0x3c934868078f14cd, 0x3fd8a2345cc04426, 0x3fe06c22e8802d6e, 0x3fe328d3649539b9,
+  0x3febbc51b62e64c4, 0x3ff4ae1924725529, 0x400055e4578baff0, 0x400a870be8c1e186,
+  0x40162ced47df1297, 0x404ff68023dd5401, 0x4010cf68784c93e7, 0xc1112b961ca7e89f,
+  0x3fe10b6a9e43942f, 0x3c71ae2fe58cb69c, 0x3ff292ad39b0c606, 0x3c95858b0b660a8c,
+  0x3fd96aef4be6065a, 0x3fe109d95bee9e1c, 0x3fe4482985255fe7, 0x3fedc2d44f6d1631,
+  0x3ff68fac44e8287d, 0x400218ee967d4272, 0x400dda1297a91fa0, 0x40195bb09e3596b9,
+  0x4054eb1ea728a849, 0x3fcc24d7f1a74387, 0xc116e9afd760ff69, 0x3fe155e8b2a00052,
+  0x3c6bb941842f38d0, 0x3ff2ac7fad4f092e, 0x3c9096b17ae4d0f7, 0x3fda3b45f3e05674,
+  0x3fe1b0ddee8b78d4, 0x3fe57caa6de87a18, 0x3feff8e4d6dbe46e, 0x3ff8a5a20d550d38,
+  0x400415185b52e17c, 0x4010d9788bb433dd, 0x401d090f681506eb, 0x40417eb3327c9779,
+  0x403d91d72cec7a89, 0xc0fc05067f38bb4a, 0x3fe1a0cfb6c3e9eb, 0xbc72a4e12ea5812c,
+  0x3ff2c7267552ceff, 0xbc8685960305aa2a, 0x3fdb13ac14acdd9a, 0x3fe261e1a842c30d,
+  0x3fe6c84b3b1d9f04, 0x3ff131dd85e0efca, 0x3ffaf6abd8abdb77, 0x400652b65ba6f575,
+  0x40130c86bdb1cfac, 0x4020ad6ba46740d8, 0x400a1a7c47bb4888, 0x40319beaef1da751,
+  0x40ed4fe579f8c83d, 0x3fe1ec230c714a96, 0x3c841dc6cacb2a1a, 0x3ff2e2a9deaa3eb1,
+  0xbc9b33f70ffe34c8, 0x3fdbf49e1bfa446b, 0x3fe31da61340fb56, 0x3fe82d387f67a283,
+  0x3ff2849d66351910, 0x3ffd8a771e1378c6, 0x4008db7fe2507092, 0x40158be9410edf3c,
+  0x402331bbea72ad45, 0x40520738dfc06c11, 0x40388996a53ec951, 0xc1113b505e419e69,
+  0x3fe237e6379cdfc7, 0xbc8ac50aaf9d9aa4, 0x3ff2ff12b75e25d9, 0x3c9215113b647429,
+  0x3fdcdea1f618ce0f, 0x3fe3e4ff13d2b965, 0x3fe9addd798315b4, 0x3ff3f806d2648a4f,
+  0x400034eb5fad0e33, 0x400bbacf9a53bc33, 0x4018787de1ef8ecd, 0x402623797007fcb3,
+  0xc01139b4e86da405, 0x4047082c66311515, 0x40ff32844f6e2662, 0x3fe2841ce0862975,
+  0xbc87ed80dc20211f, 0x3ff31c6a5882c14e, 0x3c93cd20d3f3ad49, 0x3fddd247f6741d80,
+  0x3fe4b8d4fe274bc4, 0x3feb4cec5e7d9d98, 0x3ff58fe056f70abf, 0x4001cf7b991491bd,
+  0x400efdf36926765f, 0x401bd5d3ce778d78, 0x40299b83755c8eb0, 0xc047e0c75b1ddc16,
+  0x40461d8db70bd83e, 0x4116a07fd37c7361, 0x3fe2d0cad5f90e20, 0xbc868b79f4d4084e,
+  0x3ff33abab11e0bd1, 0x3c937e35bfefcc51, 0x3fded02bdab373c8, 0x3fe59a26f3519b9c,
+  0x3fed0d67e79c5e11, 0x3ff75073c8164a79, 0x40039acc831a1e0f, 0x40115a46d1200c87,
+  0x401facc7bcce0480, 0x402db11314eb14d5, 0x405772157fdcda9a, 0x404939f648387612,
+  0xc1149bbcffb60ecc, 0x3fe31df40fbd31cd, 0x3c310ebf091f17e0, 0x3ff35a0e521ff985,
+  0x3c8d0de7bad7e5e8, 0x3fdfd8f5ec175d33, 0x3fe68a0d907ea0fe, 0x3feef2ae5c14e513,
+  0x3ff93ea2d3308988, 0x40059dab73059b78, 0x40137884f240dcec, 0x402219adaab67bbe,
+  0x40314178a4e199aa, 0x403c69fd2727c9a9, 0x40529b2f06ef36db, 0x40da0be20851d469,
+  0x3fe36b9cb13786e1, 0xbc5fd8068561bf10, 0x3ff37a707b8ce397, 0x3c983f456ed31be7,
+  0x3fe076ae219d44eb, 0x3fe789bdfd44756c, 0x3ff080432cd7e8b9, 0x3ffb5fff3bc3a8d0,
+  0x4007dfff605654f2, 0x4015e49609021396, 0x4024b4d60d8174c7, 0x40341df0fc336ccc,
+  0x4061db9aa6e32db0, 0x4052696188281530, 0xc1203a8bb3ef6a13, 0x3fe3b9c90c43296d,
+  0xbc776ee8b2301b76, 0x3ff39bed2afedefb, 0x3c8d7d1d6d561b3a, 0x3fe107121981c9fb,
+  0x3fe89a8d6839d086, 0x3ff19d96d677db1d, 0x3ffdbae77fedb672, 0x400a6afa1c420bd2,
+  0x4018ab6050381a80, 0x4027ccdf1611d353, 0x403782b053999ac2, 0xc0527dfbb536d96e,
+  0x405d098414d220f7, 0x41232132e2774512, 0x3fe4087da4473296, 0xbc8c940c8530f9fb,
+  0x3ff3be912ba7e73f, 0xbc9d91c3d0c31e2a, 0x3fe19e11f02de240, 0x3fe9bdf503c8cbb7,
+  0x3ff2d3b54cb3afd7, 0x40002b5465dfaaa2, 0x400d495955892ac2, 0x401bdc39292cc1aa,
+  0x402b5b23797f89bc, 0x403b90b384f420a3, 0x405e3fbaa0dadc4c, 0x405f22b32b7fbdcf,
+  0xc11443fb6b7a8b20, 0x3fe457bf318fe517, 0xbc861894b4549523, 0x3ff3e26a2804cc95,
+  0xbc7da818b8f47f38, 0x3fe23c220694cfb0, 0x3feaf5969883bac5, 0x3ff4255003a5c7db,
+  0x40019dd3ab79900d, 0x401043d707909f9b, 0x401f896aba0cfdc8, 0x402f97542111ee35,
+  0x4040351cec6c94c6, 0xc04c9841196c78c0, 0x40622668eff6db05, 0x4123b672a397e8d4,
+  0x3fe4a792a4f26152, 0x3c8ddd20abeeb706, 0x3ff40786bd77da57, 0xbc96c32c3a2f4558,
+  0x3fe2e1c10f125921, 0x3fec4341c648de4d, 0x3ff5957291c1b424, 0x400339c7458783e8,
+  0x40121a5dff995eaf, 0x4021e46bddb2ab03, 0x403244871211dfce, 0x40431e3b8a9dd29b,
+  0x403e55788eee4d94, 0x40669aea810b2345, 0x411030038eb0612f, 0x3fe4f7fd2bc2fb34,
+  0xbc8d7c3acdf80559, 0x3ff42df6920a61c1, 0xbc9bd21b81ca6a23, 0x3fe38f7932320777,
+  0x3feda8fa12634461, 0x3ff727908f37c024, 0x400504c5518ede75, 0x401430f2f1caf6b5,
+  0x40245a63f0b1366e, 0x4035309f0f5cb621, 0x4046a02d8387a593, 0x405d58fdfb38f874,
+  0x406b9c27bf0ed6f1, 0xc0f7a41ec75d7575, 0x3fe5490434275b92, 0xbc8053f7eae1c840,
+  0x3ff455ca6c9df68d, 0x3c9fc598ff7d8dd3, 0x3fe445e15a8ac0bf, 0x3fef28fde6c8a646,
+  0x3ff8df95ed7d72db, 0x40070546efceafe1, 0x401691dbaef6a93c, 0x402736737271b423,
+  0x4038aa80d547b341, 0x404ade53380b8759, 0x404f3f9d6d5ea279, 0x4070a236085d6002,
+  0x4111f7c139b1d4ad, 0x3fe59aad71ced00f, 0xbc5b5b2fe5fd5308, 0x3ff47f144fe17f9f,
+  0x3c7590b167e49d48, 0x3fe5059eadd39696, 0x3ff062e756ebd297, 0x3ffac1fa4775607d,
+  0x400942d1f7800b32, 0x401949468ac37ee6, 0x402a8bc2148e7ccb, 0x403ccaa45f059493,
+  0x4050027a8ac8048a, 0x40605a1421502000, 0x4074a377f913fa34, 0x40f2631a9b12e57a,
+  0x3fe5ecfee31c96e7, 0x3c456197a8c03b90, 0x3ff4a9e7986b9cd3, 0x3c76c05cef103198,
+  0x3fe5cf663a74c33c, 0x3ff1411d1f71bf8d, 0x3ffcd3d7c81c34f4, 0x400bc62b6ae50e19,
+  0x401c65b144125f6a, 0x402e7192a0a738bb, 0x4040dd26cd790a62, 0x4053260deaba9a8f,
+  0x405200088a79f059, 0x407ac905adcf1da4, 0x4120a426295c947f, 0x3fe63ffed6d198f6,
+  0x3c8b5623d107c480, 0x3ff4d6591e6bb7b9, 0xbc76808b0034d1a0, 0x3fe6a3fee23168c0,
+  0x3ff230b2ed6ab9a8, 0x3fff1b066a9ca916, 0x400e9994be180b2c, 0x401ff86a3648a25f,
+  0x40318220bfd10504, 0x4043cebfa3a36f66, 0x4056fe82d9ebaa12, 0x40783cee3334c92b,
+  0x407edac7b644e928, 0xc12ac3e7f77c8602, 0x3fe693b3f244ee17, 0x3c850292621a11db,
+  0x3ff5047f5b75e36c, 0x3c9bfad0b9d20f23, 0x3fe784438c29a378, 0x3ff3336d82e10f9c,
+  0x4000cf1e42c3681e, 0x4010e48b4841767b, 0x40220b17568c8d42, 0x4034334484835812,
+  0x40475f81fabe703e, 0x405bb7c00206f122, 0x4060642c0c56c139, 0x4085a6ded41787a9,
+  0x4125a7473af9c85a, 0x3fe6e825383cc40b, 0x3c71a9ef877423a6, 0x3ff5347295041c22,
+  0xbc84514b78d9c8e2, 0x3fe87125aa7283aa, 0x3ff44b4b4d99b494, 0x4002329ae7073594,
+  0x4012b16e17d038b6, 0x40246bfa86747cd1, 0x4037618f41f764dd, 0x404baaa110783757,
+  0x4060c730479ffb80, 0x406a0c510a56d6d7, 0x408b44797f679a37, 0x41238fa5f96f55ae,
+  0x3fe73d5a107bde74, 0x3c7f01f83e728ee0, 0x3ff5664d0c624c6a, 0x3c7f1b7fff8f8038,
+  0x3fe96bb021f0e5db, 0x3ff57a8d47fde6d9, 0x4003bc71260a388d, 0x4014bbd213b37571,
+  0x40272df3174760b8, 0x403b276357e1675f, 0x40506f9e09637738, 0x4064672e8ba079ce,
+  0x4079e18a5aa4400f, 0x409037be65a87745, 0xc0999c2e69255465, 0x3fe7935a501afa78,
+  0xbc8a585cc4ac1ad1, 0x3ff59a2b34dabb07, 0xbc907fc27567c272, 0x3fea750aa6216bf4,
+  0x3ff6c3c1776cae1f, 0x400571cf8c3c0445, 0x40170da5ae4530cf, 0x402a634de5f75707,
+  0x403fa5827a072003, 0x40539bf68d5cba99, 0x4068ec32b8f937ef, 0x40835cddb00b32c2,
+  0x409582b98d65b774, 0xc1201581a7e8a4ac, 0x3fe7ea2e42c9027a, 0x3c8e9341409c8c66,
+  0x3ff5d02bf11f671c, 0x3c94b57432fc8ce6, 0x3feb8e7d9e279cf3, 0x3ff829cf5f42c837,
+  0x400758bd9e2bb9b0, 0x4019b2bce3b3b287, 0x402e2259fa39794b, 0x40428265ef367ee0,
+  0x40577fa4691f1858, 0x406e97a7c97cf0bc, 0x408588f780b6095d, 0x409b38bb5d1122da,
+  0xc1082be5d8f00d94, 0x3fe841deb5114bb4, 0xbc849d1b84fdf5bf, 0x3ff60870d91bf3ce,
+  0x3c30d4df69933040, 0x3fecb976ad0f9514, 0x3ff9b006d5083efc, 0x40097845d4f09eea,
+  0x401cb93d037ea82e, 0x403143352f453fa6, 0x4045bc425c58ad68, 0x405c4918f77ac56b,
+  0x4072decbcd979462, 0x4087b486279a06ef, 0x40a2012c41fd59a5, 0x41144ad6c6cc418a,
+  0x3fe89a74ffcc34a4, 0xbc87cb93271e6369, 0x3ff6431e8995157f, 0x3c8be3439e2aa540,
+  0x3fedf78dfcdddb0e, 0x3ffb5a31bd1fa579, 0x400bd8a90d5bbad4, 0x40201911f6a66437,
+  0x4033d890a79735af, 0x4049a0ac38525b39, 0x406119e386705bc9, 0x40776784bd5c8b73,
+  0x40919edba623ab48, 0x40a75888802733f0, 0xc119742896791dd7, 0x3fe8f3fb14e496b4,
+  0x3c873cffb0263b42, 0x3ff6805cff4083ea, 0x3c71f8ab962eca64, 0x3fef4a8c7327a780,
+  0x3ffd2ca959d5c722, 0x400e839ddaa6a3cc, 0x402218f95874a77c, 0x4036e60e1d625762,
+  0x404e58a9bab393d6, 0x4064c8217d7d47b4, 0x407d30c7c8f3d4ac, 0x409774eb02167d22,
+  0x40ae886b9a53b941, 0xc1295e49ee2253c5, 0x3fe94e7b8da3cf7a, 0x3c7015e727d877ac,
+  0x3ff6c057ff5685f2, 0xbc7db1f4e3e81294, 0x3ff05a397f71f834, 0x3fff2c70033117d2,
+  0x4010c24f7246bec0, 0x402468c30817c562, 0x403a858de5573c35, 0x40520b865b710914,
+  0x406918d065f25806, 0x4071e8ede57a2213, 0xc0d63a7a88a3dee0, 0xc1318d4dbd838bd0,
+  0xc176d1494be93ba7
+];
+
+// asin(a) for 2^-60 <= a < 1/128 as a + a^3 p(a^2): tests/math/sollya/asin.sol and
+// tests/math/gappa/asin_small.g
+@inline fn asin_small(a: float64, low_out: float64*) -> float64 {
+  var square: float64 = a * a;
+  var poly: float64 = __mtl_fma(square, 0.02240981972623144, 0.030381939728536294);
+  poly = __mtl_fma(square, __mtl_fma(square, poly, 0.044642857143052814), 0.075);
+  var cube: float64 = a * square;
+  var rest: float64 = cube * __mtl_fma(square, poly, 0.16666666666666666);
+  var high: float64 = a + rest;
+  *low_out = ((a - high) + rest) + cube * 9.251865684467168e-18;
+  return high;
 }
 
-// atan(r / a) for r = sqrt(1 - a^2) and 1/sqrt(2) < a < 1 the same way: acos(a) as a pair
-@inline fn falling_angle(a: float64, low_out: float64*) -> float64 {
-  var gap: float64 = 1.0 - a;
-  var more: float64 = 1.0 + a;
-  var less: float64 = gap * more;
-  var less_low: float64 = __mtl_fma(gap, more, -less) + gap * ((1.0 - more) + a);
-  var root: float64 = __mtl_sqrt(less);
-  var excess: float64 = __mtl_fma(-root, root, less) + less_low;
-  var q: float64 = root / a;
-  var angle_low: float64 = 0.0;
-  var angle: float64 = atan_turned(root, a, q, &angle_low);
-  *low_out = angle_low + 0.5 * excess / q;
-  return angle;
+@inline fn cell(c: uint64*, index: int64) -> float64 {
+  return __mtl_f64_from_bits((int64)c[index]);
 }
 
-// asin(a) for 2^-28 <= a < 1 as a pair within 3.4e-20 of it
+// asin(s + s_low) for 2^-60 <= s < 1/sqrt(2) and |s_low| <= 2^-52 s as a pair: s = k / 128 + t, k
+// rounded in any mode, the cell's c0 + c1 t as a pair, c2 t^2 from the exact square and s_low
+// through c1 + 2 c2 t + 3 c3 t^2: tests/math/gappa/asin_cell.py
+@inline fn asin_cells(s: float64, s_low: float64, low_out: float64*) -> float64 {
+  if (s < 0.0078125) {
+    var small_low: float64 = 0.0;
+    var small: float64 = asin_small(s, &small_low);
+    *low_out = small_low + s_low;
+    return small;
+  }
+  var shifted: float64 = s + 52776558133248.0;
+  var k: int64 = __mtl_f64_bits(shifted) - 0x42C8000000000000;
+  var t: float64 = s - (shifted - 52776558133248.0);
+  var c: uint64* = &ASIN_CELLS[0] + (k * 15 - 15);
+  var square: float64 = t * t;
+  var fourth: float64 = square * square;
+  var near: float64 = __mtl_fma(
+    square,
+    __mtl_fma(t, cell(c, 8), cell(c, 7)),
+    __mtl_fma(t, cell(c, 6), cell(c, 5))
+  );
+  var middle: float64 = __mtl_fma(
+    square,
+    __mtl_fma(t, cell(c, 12), cell(c, 11)),
+    __mtl_fma(t, cell(c, 10), cell(c, 9))
+  );
+  var far: float64 = __mtl_fma(t, cell(c, 14), cell(c, 13));
+  var rest: float64 = __mtl_fma(fourth, __mtl_fma(fourth, far, middle), near);
+  var slope: float64 = cell(c, 2);
+  var c2: float64 = cell(c, 4);
+  var linear: float64 = slope * t;
+  var tail: float64 = __mtl_fma(slope, t, -linear) + __mtl_fma(t, cell(c, 3), cell(c, 1));
+  var bend: float64 = __mtl_fma(t, __mtl_fma(t, 3.0 * cell(c, 5), 2.0 * c2), slope);
+  tail = __mtl_fma(c2, __mtl_fma(t, t, -square), __mtl_fma(s_low, bend, tail));
+  tail = __mtl_fma(square * t, rest, tail);
+  var c0: float64 = cell(c, 0);
+  var high: float64 = c0 + linear;
+  *low_out = __mtl_fma(c2, square, ((c0 - high) + linear) + tail);
+  return high;
+}
+
+// asin(sqrt((1 - a) / 2)) for 1/sqrt(2) <= a < 1 as a pair, the root's low part from its remainder
+@inline fn asin_half_root(a: float64, low_out: float64*) -> float64 {
+  var z: float64 = (1.0 - a) * 0.5;
+  var s: float64 = __mtl_sqrt(z);
+  return asin_cells(s, __mtl_fma(-s, s, z) / (s + s), low_out);
+}
+
+// asin(a) for 2^-60 <= a < 1 as a pair, by pi/2 - 2 asin(sqrt((1 - a) / 2)) from 1/sqrt(2), within
+// the bound asin tests: tests/math/gappa/asin_cell.py
 @inline export fn asin_turned(a: float64, low_out: float64*) -> float64 {
-  if (a <= 0.7071067811865476) { return rising_angle(a, low_out); }
+  if (a < 0.7071067811865476) { return asin_cells(a, 0.0, low_out); }
   var angle_low: float64 = 0.0;
-  var angle: float64 = falling_angle(a, &angle_low);
-  return turned_from(1.5707963267948966, 6.123233995736766e-17, angle, angle_low, low_out);
+  var angle: float64 = asin_half_root(a, &angle_low);
+  return turned_from(
+    1.5707963267948966,
+    6.123233995736766e-17,
+    2.0 * angle,
+    2.0 * angle_low,
+    low_out
+  );
 }
 
-// acos(x) for 2^-60 <= |x| < 1 as a pair within 3.4e-20 of it
+// acos(x) for 2^-60 <= |x| < 1 as a pair within the bound acos tests: tests/math/gappa/asin_cell.py
 @inline export fn acos_turned(x: float64, low_out: float64*) -> float64 {
   var a: float64 = __mtl_f64_from_bits(__mtl_f64_bits(x) & 0x7FFFFFFFFFFFFFFF);
   var angle_low: float64 = 0.0;
-  if (a <= 0.7071067811865476) {
+  if (a < 0.7071067811865476) {
     var sign: float64 = __mtl_f64_from_bits(
       (__mtl_f64_bits(x) & (int64)0x8000000000000000) | 0x3FF0000000000000
     );
-    var angle: float64 = sign * rising_angle(a, &angle_low);
+    var angle: float64 = sign * asin_cells(a, 0.0, &angle_low);
     return turned_from(
       1.5707963267948966,
       6.123233995736766e-17,
@@ -140,12 +530,18 @@ const ATAN_TABLE: uint64[130] = [
       low_out
     );
   }
-  var angle: float64 = falling_angle(a, &angle_low);
+  var angle: float64 = asin_half_root(a, &angle_low);
   if (x > 0.0) {
-    *low_out = angle_low;
-    return angle;
+    *low_out = 2.0 * angle_low;
+    return 2.0 * angle;
   }
-  return turned_from(3.141592653589793, 1.2246467991473532e-16, angle, angle_low, low_out);
+  return turned_from(
+    3.141592653589793,
+    1.2246467991473532e-16,
+    2.0 * angle,
+    2.0 * angle_low,
+    low_out
+  );
 }
 
 // atan(y / x), or pi less it when west, as a pair for y / x in 2^-60..2^60 and y and x between

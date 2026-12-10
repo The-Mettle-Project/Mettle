@@ -1,0 +1,34 @@
+// constants for the std/math asin kernels: sollya asin.sol
+prec = 300;
+display = decimal;
+// ASIN_CELLS: asin(k / 128 + t) for k = 1 .. 91 and |t| <= 1/128 inside 1/128 .. 1/sqrt(2), the
+// rounding of k in any mode keeping t there, c0 and c1 as pairs, then c2 .. c12; the error is
+// bounded 2^-50 past each end to take in t + s_low
+worst = 0;
+for k from 1 to 91 do {
+  m = k / 128;
+  g = asin(m + x);
+  lo = -1/128;
+  hi = 1/128;
+  if k == 1 then lo = 0;
+  if k == 91 then hi = 0;
+  p = fpminimax(g, 12, [|DD, DD, D...|], [lo; hi], floating, relative);
+  e = sup(supnorm(p, g, [lo - 2^-50; hi + 2^-50], relative, 2^-20));
+  if e > worst then worst = e;
+  for j from 0 to 1 do {
+    h = round(coeff(p, j), D, RN);
+    printdouble(h);
+    printdouble(coeff(p, j) - h);
+  };
+  for j from 2 to 12 do printdouble(coeff(p, j));
+};
+print("asin cells error 2^", evaluate(log2(worst), 1));
+// asin_small: asin(x) = x + x^3 p(x^2) for |x| <= 1/128, p(0) = 1/6 as a pair
+g = (asin(sqrt(x)) - sqrt(x)) / sqrt(x)^3;
+p = fpminimax(g, 4, [|DD, D...|], [2^-200; 2^-14], floating, relative);
+e = supnorm(x + x^3 * p(x^2), asin(x), [2^-100; 1/128 + 2^-50], relative, 2^-20);
+print("asin small error 2^", evaluate(log2(sup(e)), 1));
+h = round(coeff(p, 0), D, RN);
+printdouble(h);
+printdouble(coeff(p, 0) - h);
+for j from 1 to 4 do printdouble(coeff(p, j));

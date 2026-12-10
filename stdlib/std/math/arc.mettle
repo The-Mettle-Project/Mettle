@@ -309,7 +309,7 @@ export fn asin(x: float64) -> float64 {
     var sign: float64 = f64_from_bits(
       (f64_bits(x) & (int64)0x8000000000000000) | 0x3FF0000000000000
     );
-    var bound: float64 = high * 3.9e-20;
+    var bound: float64 = high * 4.8e-20;
     var rounded: float64 = sign * high + (sign * low - bound);
     if (rounded == sign * high + (sign * low + bound)) { return rounded; }
   }
@@ -327,8 +327,9 @@ export fn asinpi(x: float64) -> float64 {
   }
   var angle_low: float64 = 0.0;
   var angle: float64 = arc_stages.asin_turned(a, &angle_low);
+  var whole: float64 = angle + angle_low;
   var low: float64 = 0.0;
-  var high: float64 = over_pi(angle, angle_low, &low);
+  var high: float64 = over_pi(whole, (angle - whole) + angle_low, &low);
   var sign: float64 = copysign(1.0, x);
   var found: bool = false;
   var rounded: float64 = double_double.round_if_within(
@@ -374,7 +375,7 @@ export fn acos(x: float64) -> float64 {
   if (a < 1.0) {
     var low: float64 = 0.0;
     var high: float64 = arc_stages.acos_turned(x, &low);
-    var bound: float64 = high * 3.9e-20;
+    var bound: float64 = high * 5.8e-20;
     var rounded: float64 = high + (low - bound);
     if (rounded == high + (low + bound)) { return rounded; }
   }
@@ -392,10 +393,11 @@ export fn acospi(x: float64) -> float64 {
   if (a < 5.551115123125783e-17) { return round_with_tail(0.5, x < 0.0); }
   var angle_low: float64 = 0.0;
   var angle: float64 = arc_stages.acos_turned(x, &angle_low);
+  var whole: float64 = angle + angle_low;
   var low: float64 = 0.0;
-  var high: float64 = over_pi(angle, angle_low, &low);
+  var high: float64 = over_pi(whole, (angle - whole) + angle_low, &low);
   var found: bool = false;
-  var rounded: float64 = double_double.round_if_within(high, low, high * 3.9e-20, &found);
+  var rounded: float64 = double_double.round_if_within(high, low, high * 4.0e-20, &found);
   if (found) { return rounded; }
   return acos_settled(x, true);
 }
