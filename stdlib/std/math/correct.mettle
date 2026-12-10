@@ -1,0 +1,18 @@
+// the correctly rounded std/math parts, under the names std/math uses
+import "std/math/float";
+import "std/math/constants";
+import "std/math/round";
+import "std/math/root";
+import "std/math/exp";
+import "std/math/log";
+import "std/math/pow";
+import "std/math/trig";
+import "std/math/arc";
+import "std/math/hyper";
+import "std/math/erf";
+import "std/math/gamma";
+import "std/math/angle";
+import "std/math/interp";
+import "std/math/int";
+import "std/math/fma";
+import "std/math/f32";

@@ -1,0 +1,66 @@
+import "std/io";
+import "std/math/correct";
+
+fn near(got: float64, want: int64) -> bool {
+  var distance: int64 = f64_bits(got) - want;
+  return distance >= -1 && distance <= 1;
+}
+
+fn near32(got: float32, want: uint32) -> bool {
+  var distance: int64 = (int64)bits_from_f32(got) - (int64)want;
+  return distance >= -1 && distance <= 1;
+}
+
+fn bad_mask() -> int32 {
+  var bad: int32 = 0;
+  if (!near(sinh(-699.3764641506185), -76642261044618194)) { bad = bad | 1; }
+  if (!near(cosh(708.5), 9205849143862989997)) { bad = bad | 2; }
+  if (sinh(1.0e300) != INF() || cosh(-1.0e300) != INF()) { bad = bad | 4; }
+  if (pow(1.0e301, 1.0) != 1.0e301 || pow(3.0e300, 1.0) != 3.0e300) { bad = bad | 8; }
+  if (!near(cbrt(-1.8798339e-316), -6191036134750300748)) { bad = bad | 16; }
+  if (!near(log2(0.7572312326102576), -4622473145143645660)) { bad = bad | 32; }
+  if (!near(exp2(-1022.7970613235381), 2591912927298873)) { bad = bad | 64; }
+  if (!near(hypot(-7.091441998374475e-20, 1.9061547569080849e-13), 4416575092138598696)) {
+    bad = bad | 128;
+  }
+  if (!near(asinh(4.7491727901067976e-05), 4542133366761128904)) { bad = bad | 256; }
+  if (f64_bits(fmod(1.0e308, 3.0e-308)) != 1108384067313296) { bad = bad | 512; }
+  if (!near32(f32_exp2(-112.04029083251953), (uint32)125367057)) { bad = bad | 1024; }
+  if (f32_exp2(10.0) != 1024.0 || f32_log2(8.0) != 3.0 || f32_log10(1000.0) != 3.0) {
+    bad = bad | 2048;
+  }
+  if (signbit(fabs(-NAN())) != 0) { bad = bad | 4096; }
+  if (pow(-2.0, INF()) != INF() || pow(-1.0, -INF()) != 1.0 || pow(-0.5, INF()) != 0.0) {
+    bad = bad | 8192;
+  }
+  if (pow(-INF(), 0.5) != INF() || pow(-2.0, 1.0e301) != INF() || pow(-0.0, -1025.0) != -INF()) {
+    bad = bad | 16384;
+  }
+  if (!near(cbrt(f64_from_bits(9218868437227405311)), 6144080472076808843)) { bad = bad | 32768; }
+  var subnormal: float64 = f64_from_bits(-9223372035801119929);
+  if (!near(atan2(subnormal, f64_from_bits(3197591265899853367)), -7908558624583280163)) {
+    bad = bad | 65536;
+  }
+  if (pow(1.0, NAN()) != 1.0 || f32_pow(1.0, (float32)NAN()) != 1.0 || rsqrt(-0.0) != INF() ||
+      signbit((float64)f32_rsqrt(-0.0)) != 0) {
+    bad = bad | 131072;
+  }
+  if (signbit(fmin(-0.0, 0.0)) == 0 || signbit(fmax(0.0, -0.0)) != 0 ||
+      f32_min(1.0, (float32)NAN()) != 1.0 || f32_max((float32)NAN(), 2.0) != 2.0 ||
+      signbit((float64)f32_sin(-0.0)) == 0 || signbit((float64)f32_tanh(-0.0)) == 0) {
+    bad = bad | 262144;
+  }
+  var gelu_tail: bool = near32(f32_gelu(-5.0), (uint32)3049283165) &&
+                        near32(f32_gelu(-9.5), (uint32)2654753521);
+  if (!gelu_tail || bits_from_f32(f32_gelu((float32)-INF())) != (uint32)0x80000000) {
+    bad = bad | 524288;
+  }
+  return bad;
+}
+
+@test fn math_accuracy_fixes() { assert_eq(bad_mask(), 0); }
+
+fn main() -> int32 {
+  println("bad {bad_mask()}");
+  return 0;
+}

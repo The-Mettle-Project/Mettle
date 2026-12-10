@@ -1,0 +1,653 @@
+// std/math cases for the tests/math oracle: lines "name mode x [z] y" as bit patterns
+import "inputs";
+import "std/math/correct";
+import "std/math/double_double" as double_double;
+import "std/math/erf_stages" as erf_stages;
+import "std/math/gamma_stages" as gamma_stages;
+import "std/math/exp_stages" as exp_stages;
+import "std/math/log_stages" as log_stages;
+import "std/math/trig_stages" as trig_stages;
+import "std/math/arc_stages" as arc_stages;
+import "std/math/hyper_stages" as hyper_stages;
+import "std/math/root_stages" as root_stages;
+import "std/math/pow_stages" as pow_stages;
+
+fn exact_unary(
+  name: string,
+  f: fn(float64) -> float64,
+  count: int64,
+  set_round: fn(int32) -> void
+) {
+  for i in 0..edge_count() {
+    one(name, f, edge((int32)i), set_round);
+    one(name, f, -edge((int32)i), set_round);
+  }
+  for i in 0..count {
+    one(name, f, draw(0, i), set_round);
+    one(name, f, near_tie(), set_round);
+  }
+}
+
+// the 320-bit paths behind sin, cos and tan, which random inputs almost never reach through them
+fn fixed_sine(x: float64) -> float64 {
+  if (is_finite(x) == 0 || fabs(x) < 7.450580596923828e-09) { return sin(x); }
+  return trig_stages.sine_fixed(x, 0);
+}
+
+fn fixed_cosine(x: float64) -> float64 {
+  if (is_finite(x) == 0 || fabs(x) < 7.450580596923828e-09) { return cos(x); }
+  return trig_stages.sine_fixed(x, 1);
+}
+
+fn fixed_tangent(x: float64) -> float64 {
+  if (is_finite(x) == 0 || fabs(x) < 7.450580596923828e-09) { return tan(x); }
+  return trig_stages.tangent_fixed(x);
+}
+
+// the digit path behind exp, for |x| past 2^-54 and a finite nonzero result
+fn digits_exponential(x: float64) -> float64 {
+  if (!(fabs(x) >= 5.551115123125783e-17 && x > -745.0 && x < 709.0)) { return exp(x); }
+  return exp_stages.exp_by_digits(x);
+}
+
+// the digit path behind exp2, for |x| past 2^-54 below 1024 and from -1075
+fn digits_exponential_two(x: float64) -> float64 {
+  if (!(fabs(x) >= 5.551115123125783e-17 && x >= -1075.0 && x < 1024.0)) { return exp2(x); }
+  return exp_stages.exp2_by_digits(x);
+}
+
+// the integer paths behind cbrt, rsqrt and hypot
+fn digits_cube_root(x: float64) -> float64 {
+  if (is_finite(x) == 0 || x == 0.0) { return cbrt(x); }
+  return root_stages.cbrt_rounded(x);
+}
+
+fn digits_reciprocal_root(x: float64) -> float64 {
+  if (is_finite(x) == 0 || !(x > 0.0)) { return rsqrt(x); }
+  return root_stages.rsqrt_rounded(x);
+}
+
+fn digits_hypotenuse(x: float64, y: float64) -> float64 {
+  var a: float64 = fmax(fabs(x), fabs(y));
+  var b: float64 = fmin(fabs(x), fabs(y));
+  if (is_nan(x) != 0 || is_nan(y) != 0 || is_finite(a) == 0 || b <= a * 7.450580596923828e-09) {
+    return hypot(x, y);
+  }
+  return root_stages.hypot_rounded(a, b);
+}
+
+// the 320-bit paths behind the hyperbolic functions and their inverses, each for |x| past 2^-28
+fn fixed_log_gamma(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (is_finite(x) == 0 || x == 0.0 || x == 1.0 || x == 2.0) { return lgamma(x); }
+  if (x < 0.0 && (a >= 4503599627370496.0 || x == (float64)(int64)x)) { return lgamma(x); }
+  if (a < 8.673617379884035e-19) { return gamma_stages.lgamma_tiny_fixed(x); }
+  if (a >= 4503599627370496.0) { return gamma_stages.lgamma_large_fixed(x); }
+  return gamma_stages.lgamma_fixed(x);
+}
+
+fn accurate_log_gamma(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (!(a >= 7.888609052210118e-31 && a < 1.0715086071862673e+301) || x == 1.0 || x == 2.0) {
+    return lgamma(x);
+  }
+  if (x < 0.0 && (a >= 4503599627370496.0 || x == (float64)(int64)x)) { return lgamma(x); }
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = gamma_stages.lgamma_accurate(x, &low, &bound);
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(high, low, bound, &clear);
+  return if (clear) rounded else lgamma(x);
+}
+
+// whole x is left out, as their exact results are not this path's
+fn fixed_gamma(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (!(a >= 1.925929944387236e-34 && x < 171.6 && x > -184.0) || x == (float64)(int64)x) {
+    return tgamma(x);
+  }
+  if (a < 8.673617379884035e-19) { return gamma_stages.tgamma_tiny_fixed(x); }
+  return gamma_stages.tgamma_fixed(x);
+}
+
+fn accurate_gamma(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (!(a >= 8.673617379884035e-19 && x < 171.6 && x > -184.0) || x == (float64)(int64)x) {
+    return tgamma(x);
+  }
+  var clear: bool = false;
+  var rounded: float64 = gamma_stages.tgamma_accurate(x, &clear);
+  return if (clear) rounded else tgamma(x);
+}
+
+fn fixed_hyperbolic_sine(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (!(a >= 3.725290298461914e-09 && a <= 711.0)) { return sinh(x); }
+  return hyper_stages.hyperbolic_fixed(a, -1, x < 0.0);
+}
+
+fn fixed_hyperbolic_cosine(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (!(a >= 3.725290298461914e-09 && a <= 711.0)) { return cosh(x); }
+  return hyper_stages.hyperbolic_fixed(a, 1, false);
+}
+
+fn fixed_hyperbolic_tangent(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (!(a >= 3.725290298461914e-09 && a <= 22.0)) { return tanh(x); }
+  return hyper_stages.tanh_fixed(a, x < 0.0);
+}
+
+fn fixed_inverse_hyperbolic_sine(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (!(a >= 3.725290298461914e-09 && a < 1.7976931348623157e308)) { return asinh(x); }
+  return hyper_stages.asinh_fixed(a, x < 0.0);
+}
+
+fn fixed_inverse_hyperbolic_cosine(x: float64) -> float64 {
+  if (!(x > 1.0 && x < 1.7976931348623157e308)) { return acosh(x); }
+  return hyper_stages.acosh_fixed(x);
+}
+
+fn fixed_inverse_hyperbolic_tangent(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (!(a >= 3.725290298461914e-09 && a < 1.0)) { return atanh(x); }
+  return hyper_stages.atanh_fixed(a, x < 0.0);
+}
+
+// the 320-bit path behind expm1, for |x| past 2^-54 between -40 and 709
+fn fixed_exponential_less_one(x: float64) -> float64 {
+  if (!(fabs(x) >= 5.551115123125783e-17 && x > -40.0 && x < 709.0)) { return expm1(x); }
+  return exp_stages.expm1_fixed(x);
+}
+
+// the 320-bit path behind the logarithms, for positive finite x whose logarithm is not exact
+fn fixed_logarithm(x: float64) -> float64 {
+  if (!(x > 0.0 && x < 1.7976931348623157e308) || x == 1.0) { return log(x); }
+  return log_stages.log_rounded(x, 0);
+}
+
+fn fixed_logarithm_two(x: float64) -> float64 {
+  if (!(x > 0.0 && x < 1.7976931348623157e308) || x == ldexp(1.0, ilogb(x))) { return log2(x); }
+  return log_stages.log_rounded(x, 2);
+}
+
+// a whole log10 skips the input, which keeps out every power of ten
+fn fixed_logarithm_ten(x: float64) -> float64 {
+  var whole: float64 = log10(x);
+  if (!(x > 0.0 && x < 1.7976931348623157e308) || whole == rint(whole)) { return whole; }
+  return log_stages.log_rounded(x, 10);
+}
+
+// the 320-bit path behind log1p, for finite x > -1 with |x| past 2^-54
+fn fixed_logarithm_one_plus(x: float64) -> float64 {
+  if (!(x > -1.0 && x < 1.7976931348623157e308) || fabs(x) < 5.551115123125783e-17) {
+    return log1p(x);
+  }
+  return log_stages.log1p_rounded(x);
+}
+
+// the 320-bit paths behind erf and erfc
+fn fixed_error(x: float64) -> float64 {
+  if (!(fabs(x) > 0.0 && fabs(x) < 5.9)) { return erf(x); }
+  return erf_stages.erf_fixed(x);
+}
+
+fn accurate_error(x: float64) -> float64 {
+  if (!(fabs(x) >= 1.0261342003245941e-289 && fabs(x) < 5.9215)) { return erf(x); }
+  var clear: bool = false;
+  var rounded: float64 = erf_stages.erf_accurate(x, &clear);
+  return if (clear) rounded else erf(x);
+}
+
+fn fixed_error_complement(x: float64) -> float64 {
+  if (!(fabs(x) >= 1.3877787807814457e-17 && x > -6.0 && x < 27.2)) { return erfc(x); }
+  return erf_stages.erfc_fixed(x);
+}
+
+fn accurate_error_complement(x: float64) -> float64 {
+  if (!(fabs(x) >= 1.3877787807814457e-17 && x >= -6.0 && x < 27.2263)) { return erfc(x); }
+  var clear: bool = false;
+  var rounded: float64 = erf_stages.erfc_accurate(x, &clear);
+  return if (clear) rounded else erfc(x);
+}
+
+// the 320-bit paths behind exp10, exp2m1 and exp10m1, past their exact whole x and below
+// overflow
+fn fixed_exponential_ten(x: float64) -> float64 {
+  if (!(fabs(x) >= 1.3877787807814457e-17 && x > -323.6 && x < 308.25) || x == trunc(x)) {
+    return exp10(x);
+  }
+  return exp_stages.exp10_fixed(x);
+}
+
+fn fixed_exponential_two_less_one(x: float64) -> float64 {
+  if (!(fabs(x) >= 8.881784197001252e-16 && x > -56.0 && x < 1023.0) || x == trunc(x)) {
+    return exp2m1(x);
+  }
+  return exp_stages.exp_base_minus_one_fixed(x, 2);
+}
+
+fn fixed_exponential_ten_less_one(x: float64) -> float64 {
+  if (!(fabs(x) >= 8.881784197001252e-16 && x > -17.0 && x < 308.0) || x == trunc(x)) {
+    return exp10m1(x);
+  }
+  return exp_stages.exp_base_minus_one_fixed(x, 10);
+}
+
+// the 320-bit path behind log2p1 and log10p1, skipping the x whose result is whole or a whole
+// number plus a tail far under the fixed point's reach
+fn fixed_logarithm_two_one_plus(x: float64) -> float64 {
+  var result: float64 = log2p1(x);
+  if (!(x > -1.0 && x < 1.0e300) || fabs(x) < 5.551115123125783e-17) { return result; }
+  if (fabs(result - rint(result)) <= ldexp(1.0, ilogb(result) - 51)) { return result; }
+  return log_stages.log1p_rounded_base(x, 2);
+}
+
+fn fixed_logarithm_ten_one_plus(x: float64) -> float64 {
+  var result: float64 = log10p1(x);
+  if (!(x > -1.0 && x < 1.0e300) || fabs(x) < 5.551115123125783e-17) { return result; }
+  if (fabs(result - rint(result)) <= ldexp(1.0, ilogb(result) - 51)) { return result; }
+  return log_stages.log1p_rounded_base(x, 10);
+}
+
+// the 320-bit paths behind sinpi, cospi and tanpi: |x| = n / 2 + f with |f| <= 1/4, f past 2^-60
+fn fixed_sine_pi(x: float64) -> float64 {
+  return fixed_sine_pi_turned(x, 0);
+}
+
+fn fixed_cosine_pi(x: float64) -> float64 {
+  return fixed_sine_pi_turned(x, 1);
+}
+
+fn fixed_sine_pi_turned(x: float64, turns: int64) -> float64 {
+  var a: float64 = fabs(x);
+  var result: float64 = if (turns == 0) sinpi(x) else cospi(x);
+  if (!(a >= 8.673617379884035e-19 && a < 2251799813685248.0)) { return result; }
+  var whole: int64 = (int64)(2.0 * a + 0.5);
+  var f: float64 = a - (float64)whole * 0.5;
+  if (fabs(f) < 8.673617379884035e-19) { return result; }
+  var quadrant: int64 = (whole + turns) & 3;
+  if ((quadrant & 1) == 0 && f < 0.0) { quadrant = (quadrant + 2) & 3; }
+  return trig_stages.sine_pi_fixed(fabs(f), quadrant, x < 0.0 && turns == 0);
+}
+
+fn fixed_tangent_pi(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (!(a >= 8.673617379884035e-19 && a < 2251799813685248.0)) { return tanpi(x); }
+  var whole: int64 = (int64)(2.0 * a + 0.5);
+  var f: float64 = a - (float64)whole * 0.5;
+  if (fabs(f) < 8.673617379884035e-19 || fabs(f) == 0.25) { return tanpi(x); }
+  return trig_stages.tangent_pi_fixed(fabs(f), (whole & 1) == 1, (x < 0.0) != (f < 0.0));
+}
+
+// the 320-bit paths behind asinpi, acospi, atanpi and atan2pi, from guesses within 2^-53
+fn fixed_arcsine_pi(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (!(a >= 3.725290298461914e-09 && a < 1.0)) { return asinpi(x); }
+  return arc_stages.asin_fixed(a, asin(a), 0.0, x < 0.0, true);
+}
+
+fn fixed_arccosine_pi(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (!(a < 1.0) || a < 5.551115123125783e-17) { return acospi(x); }
+  return arc_stages.acos_fixed(x, asin(a), 0.0, true);
+}
+
+fn fixed_arctangent_pi(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (x != x || a < 3.725290298461914e-09 || a >= 18014398509481984.0 || a == 1.0) {
+    return atanpi(x);
+  }
+  return arc_stages.atan_ratio_fixed(a, 1.0, atan(a), 0.0, false, x < 0.0, true);
+}
+
+fn fixed_arctangent2_pi(y: float64, x: float64) -> float64 {
+  var y_size: float64 = fabs(y);
+  var x_size: float64 = fabs(x);
+  if (!(y_size >= 1.0e-150 && y_size <= 1.0e150 && x_size >= 1.0e-150 && x_size <= 1.0e150)) {
+    return atan2pi(y, x);
+  }
+  if (y_size > x_size * 2.0e15 || x_size > y_size * 2.0e15 || y_size == x_size) {
+    return atan2pi(y, x);
+  }
+  return arc_stages.atan_ratio_fixed(y_size, x_size, atan(y_size / x_size), 0.0, x < 0.0,
+                                        y < 0.0, true);
+}
+
+// the 320-bit path behind pow, for a positive base, |y ln x| from 2^-50 to 740 and y past n / 32,
+// where pow takes exact results first
+fn fixed_power(x: float64, y: float64) -> float64 {
+  if (!(x > 0.0 && x < INF() && fabs(y) < 1.0e18) || y * 32.0 == trunc(y * 32.0)) {
+    return pow(x, y);
+  }
+  var approximate: float64 = y * log(x);
+  if (!(fabs(approximate) > 8.881784197001252e-16 && fabs(approximate) < 740.0)) {
+    return pow(x, y);
+  }
+  return pow_stages.pow_fixed(x, y, approximate, 1.0);
+}
+
+// the newton steps behind atan, asin and acos, from the pairs within 2^-101 they start at
+fn fixed_arctangent(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (x != x || a < 3.725290298461914e-09 || a > 1.152921504606847e+18) { return atan(x); }
+  var low: float64 = 0.0;
+  var high: float64 = arc_stages.atan_positive_accurate(a, &low);
+  return arc_stages.atan_ratio_fixed(a, 1.0, high, low, false, x < 0.0, false);
+}
+
+fn fixed_arctangent2(y: float64, x: float64) -> float64 {
+  var y_size: float64 = fabs(y);
+  var x_size: float64 = fabs(x);
+  if (!(y_size >= 1.0e-150 && y_size <= 1.0e150 && x_size >= 1.0e-150 && x_size <= 1.0e150)) {
+    return atan2(y, x);
+  }
+  if (y_size > x_size * 2.0e18 || x_size > y_size * 2.0e18) { return atan2(y, x); }
+  var low: float64 = 0.0;
+  var high: float64 = arc_stages.atan_ratio_accurate(y_size, 0.0, x_size, 0.0, &low);
+  return arc_stages.atan_ratio_fixed(y_size, x_size, high, low, x < 0.0, y < 0.0, false);
+}
+
+fn fixed_arcsine(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (!(a >= 3.725290298461914e-09 && a < 1.0)) { return asin(x); }
+  var root_low: float64 = 0.0;
+  var root: float64 = arc_stages.complement_root(a, &root_low);
+  var low: float64 = 0.0;
+  var high: float64 = arc_stages.atan_ratio_accurate(a, 0.0, root, root_low, &low);
+  return arc_stages.asin_fixed(a, high, low, x < 0.0, false);
+}
+
+fn fixed_arccosine(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (!(a < 1.0)) { return acos(x); }
+  var root_low: float64 = 0.0;
+  var root: float64 = arc_stages.complement_root(a, &root_low);
+  var low: float64 = 0.0;
+  var high: float64 = arc_stages.atan_ratio_accurate(a, 0.0, root, root_low, &low);
+  return arc_stages.acos_fixed(x, high, low, false);
+}
+
+fn scale_amount(i: int64) -> int32 {
+  var steps: int32[14] = [
+    -2200, -1100, -1075, -1074, -1023, -1000, -60, -1, 0, 1, 60, 1023, 1100, 2200
+  ];
+  if (i < 14) { return steps[i]; }
+  return (int32)(next_u64() % 4401) - 2200;
+}
+
+fn exact_cases(count: int64, set_round: fn(int32) -> void) {
+  exact_unary("rint", rint, count, set_round);
+  exact_unary("nearbyint", nearbyint, count, set_round);
+  exact_unary("logb", logb, count, set_round);
+  exact_unary("nextup", nextup, count, set_round);
+  exact_unary("nextdown", nextdown, count, set_round);
+  binary("fdim", fdim, 0, count, set_round);
+  binary("remainder", remainder, 0, count, set_round);
+  binary("nextafter", nextafter, 0, count, set_round);
+  for i in 0..edge_count() {
+    var x: float64 = edge((int32)i);
+    for sign in 0..2 {
+      if (sign == 1) { x = -x; }
+      whole_32("ilogb", ilogb, x, set_round);
+      whole_64("lrint", lrint, x, set_round);
+      whole_64("lround", lround, x, set_round);
+      split_parts("modf", modf, x, set_round);
+      for k in 0..14 { scaled("ldexp", ldexp, x, scale_amount(k), set_round); }
+      for j in 0..edge_count() {
+        quotient_parts("remquo", remquo, x, edge((int32)j), set_round);
+        quotient_parts("remquo", remquo, x, -edge((int32)j), set_round);
+        three("fma", fma, x, edge((int32)j), edge((int32)((i + j) % edge_count())), set_round);
+        three("fma", fma, x, -edge((int32)j), edge((int32)((i * 7 + j) % edge_count())), set_round);
+      }
+    }
+  }
+  for i in 0..count {
+    var x: float64 = draw(0, i);
+    var z: float64 = draw(0, i + 1);
+    var w: float64 = draw(0, i + 2);
+    var tie: float64 = near_tie();
+    whole_32("ilogb", ilogb, x, set_round);
+    whole_64("lrint", lrint, tie, set_round);
+    whole_64("lround", lround, tie, set_round);
+    split_parts("modf", modf, tie, set_round);
+    split_parts("modf", modf, x, set_round);
+    scaled("ldexp", ldexp, x, scale_amount(14), set_round);
+    quotient_parts("remquo", remquo, x, z, set_round);
+    quotient_parts("remquo", remquo, tie, (float64)(i % 7 + 1) * 0.5, set_round);
+    three("fma", fma, x, z, w, set_round);
+    // products that cancel the addend leave only the rounding error of x z
+    three("fma", fma, x, z, -(x * z), set_round);
+    three("fma", fma, tie, tie, -(tie * tie), set_round);
+  }
+}
+
+fn exact_cases_f32(count: int64, set_round: fn(int32) -> void) {
+  binary_f32("f32_fdim", f32_fdim, 0, count, set_round);
+  binary_f32("f32_fmod", f32_fmod, 0, count, set_round);
+  binary_f32("f32_remainder", f32_remainder, 0, count, set_round);
+  binary_f32("f32_nextafter", f32_nextafter, 0, count, set_round);
+  unary_f32("f32_rint", f32_rint, 11, count, set_round);
+  unary_f32("f32_logb", f32_logb, 0, count, set_round);
+  for i in 0..edge_f32_count() {
+    var x: float32 = edge_f32((int32)i);
+    for sign in 0..2 {
+      if (sign == 1) { x = -x; }
+      whole_32_f32("f32_ilogb", f32_ilogb, x, set_round);
+      whole_64_f32("f32_lrint", f32_lrint, x, set_round);
+      whole_64_f32("f32_lround", f32_lround, x, set_round);
+      split_parts_f32("f32_modf", f32_modf, x, set_round);
+      for k in 0..14 { scaled_f32("f32_ldexp", f32_ldexp, x, scale_amount(k), set_round); }
+      for j in 0..edge_f32_count() {
+        quotient_parts_f32("f32_remquo", f32_remquo, x, edge_f32((int32)j), set_round);
+        three_f32(
+          "f32_fma",
+          f32_fma,
+          x,
+          edge_f32((int32)j),
+          edge_f32((int32)((i + j) % edge_f32_count())),
+          set_round
+        );
+      }
+    }
+  }
+  for i in 0..count {
+    var x: float32 = draw_f32(0, i);
+    var z: float32 = draw_f32(0, i + 1);
+    var tie: float32 = (float32)near_tie();
+    whole_32_f32("f32_ilogb", f32_ilogb, x, set_round);
+    whole_64_f32("f32_lrint", f32_lrint, tie, set_round);
+    whole_64_f32("f32_lround", f32_lround, tie, set_round);
+    split_parts_f32("f32_modf", f32_modf, tie, set_round);
+    scaled_f32("f32_ldexp", f32_ldexp, x, scale_amount(14), set_round);
+    quotient_parts_f32("f32_remquo", f32_remquo, x, z, set_round);
+    three_f32("f32_fma", f32_fma, x, z, draw_f32(0, i + 2), set_round);
+    three_f32("f32_fma", f32_fma, x, z, -(x * z), set_round);
+  }
+}
+
+export fn run_cases(count: int64, set_round: fn(int32) -> void) {
+  exact_cases(count, set_round);
+  exact_cases_f32(count, set_round);
+  unary("exp", exp, 2, count, set_round);
+  unary("exp2", exp2, 3, count, set_round);
+  unary("expm1", expm1, 4, count, set_round);
+  unary("log", log, 1, count, set_round);
+  unary("log2", log2, 1, count, set_round);
+  unary("log10", log10, 1, count, set_round);
+  unary("log1p", log1p, 5, count, set_round);
+  unary("sqrt", sqrt, 1, count, set_round);
+  unary("rsqrt", rsqrt, 1, count, set_round);
+  unary("cbrt", cbrt, 0, count, set_round);
+  unary("digits_cbrt", digits_cube_root, 0, count, set_round);
+  unary("digits_rsqrt", digits_reciprocal_root, 1, count, set_round);
+  unary("sin", sin, 6, count, set_round);
+  unary("cos", cos, 6, count, set_round);
+  unary("tan", tan, 6, count, set_round);
+  unary("fixed_sin", fixed_sine, 6, count, set_round);
+  unary("fixed_sin", fixed_sine, 1, count, set_round);
+  unary("fixed_cos", fixed_cosine, 6, count, set_round);
+  unary("fixed_cos", fixed_cosine, 1, count, set_round);
+  unary("fixed_tan", fixed_tangent, 6, count, set_round);
+  unary("fixed_tan", fixed_tangent, 1, count, set_round);
+  unary("digits_exp", digits_exponential, 2, count, set_round);
+  unary("digits_exp", digits_exponential, 1, count, set_round);
+  unary("digits_exp2", digits_exponential_two, 3, count, set_round);
+  unary("digits_exp2", digits_exponential_two, 1, count, set_round);
+  unary("fixed_expm1", fixed_exponential_less_one, 4, count, set_round);
+  unary("fixed_expm1", fixed_exponential_less_one, 1, count, set_round);
+  unary("fixed_log", fixed_logarithm, 1, count, set_round);
+  unary("fixed_log2", fixed_logarithm_two, 1, count, set_round);
+  unary("fixed_log10", fixed_logarithm_ten, 1, count, set_round);
+  unary("fixed_log1p", fixed_logarithm_one_plus, 5, count, set_round);
+  unary("fixed_erf", fixed_error, 16, count, set_round);
+  unary("fixed_erf", fixed_error, 1, count, set_round);
+  unary("fixed_erfc", fixed_error_complement, 15, count, set_round);
+  unary("fixed_erfc", fixed_error_complement, 1, count, set_round);
+  unary("accurate_erf", accurate_error, 16, count, set_round);
+  unary("accurate_erf", accurate_error, 1, count, set_round);
+  unary("accurate_erfc", accurate_error_complement, 15, count, set_round);
+  unary("accurate_erfc", accurate_error_complement, 1, count, set_round);
+  unary("fixed_atan", fixed_arctangent, 9, count, set_round);
+  unary("fixed_atan", fixed_arctangent, 1, count, set_round);
+  unary("fixed_asin", fixed_arcsine, 7, count, set_round);
+  unary("fixed_acos", fixed_arccosine, 7, count, set_round);
+  binary("fixed_atan2", fixed_arctangent2, 0, count, set_round);
+  unary("asin", asin, 7, count, set_round);
+  unary("acos", acos, 7, count, set_round);
+  unary("atan", atan, 0, count, set_round);
+  unary("sinh", sinh, 8, count, set_round);
+  unary("cosh", cosh, 8, count, set_round);
+  unary("tanh", tanh, 9, count, set_round);
+  unary("asinh", asinh, 0, count, set_round);
+  unary("acosh", acosh, 10, count, set_round);
+  unary("atanh", atanh, 7, count, set_round);
+  unary("fixed_sinh", fixed_hyperbolic_sine, 8, count, set_round);
+  unary("fixed_cosh", fixed_hyperbolic_cosine, 8, count, set_round);
+  unary("fixed_tanh", fixed_hyperbolic_tangent, 9, count, set_round);
+  unary("fixed_asinh", fixed_inverse_hyperbolic_sine, 0, count, set_round);
+  unary("fixed_acosh", fixed_inverse_hyperbolic_cosine, 10, count, set_round);
+  unary("fixed_atanh", fixed_inverse_hyperbolic_tangent, 7, count, set_round);
+  unary("erf", erf, 16, count, set_round);
+  unary("erfc", erfc, 15, count, set_round);
+  unary("lgamma", lgamma, 13, count, set_round);
+  unary("tgamma", tgamma, 17, count, set_round);
+  unary("fixed_lgamma", fixed_log_gamma, 13, count, set_round);
+  unary("accurate_lgamma", accurate_log_gamma, 13, count, set_round);
+  unary("fixed_tgamma", fixed_gamma, 17, count, set_round);
+  unary("accurate_tgamma", accurate_gamma, 17, count, set_round);
+  unary("trunc", trunc, 11, count, set_round);
+  unary("floor", floor, 11, count, set_round);
+  unary("ceil", ceil, 11, count, set_round);
+  unary("round", round, 11, count, set_round);
+  unary("fract", fract, 11, count, set_round);
+  unary("fabs", fabs, 0, count, set_round);
+  binary("pow", pow, 12, count, set_round);
+  // x within 2^-7 of 1 with y ln x near +-700, where y times the log's low part is largest
+  for i in 0..count / 4 {
+    var x: float64 = 1.0 + uniform(-0.00775, 0.00775);
+    two("pow", pow, x, uniform(-700.0, 700.0) / log(x), set_round);
+  }
+  // exact powers and halfway ones: an odd m to the n, from m^(2^k) to the n / 2^k, so no
+  // approximation settles them
+  for i in 0..count / 4 {
+    var m: float64 = (float64)(2 * (int64)(next_u64() % 600) + 3);
+    var roots: int64 = (int64)(next_u64() % 4);
+    var n: int64 = 1 + (int64)(next_u64() % 12);
+    var x: float64 = m;
+    for j in 0..roots { x = x * x; }
+    if (x > 9.0e15) { continue; }
+    var y: float64 = (float64)n;
+    for j in 0..roots { y = y * 0.5; }
+    var shift: int64 = ((int64)(next_u64() % 40) - 20) << roots;
+    two("pow", pow, ldexp(x, (int32)shift), y, set_round);
+    two("pow", pow, 134217727.0 - (float64)(2 * (int64)(next_u64() % 1000)), 2.0, set_round);
+  }
+  binary("fixed_pow", fixed_power, 12, count, set_round);
+  binary("atan2", atan2, 0, count, set_round);
+  // erf near 1/2 and erfc near 4 carry the most rounding in their pairs, expm1 from 2^57 up
+  // keeps a 1 under an ulp, and atan2 west of the axis takes ratios under 2^-60
+  for i in 0..count / 4 {
+    one("erf", erf, uniform(0.375, 0.5), set_round);
+    one("erfc", erfc, uniform(4.0, 4.5), set_round);
+    one("expm1", expm1, uniform(39.5, 76.5), set_round);
+    two("atan2", atan2, wide(-1074, -969), -wide(700, 1023), set_round);
+  }
+  unary("exp10", exp10, 18, count, set_round);
+  unary("exp2m1", exp2m1, 3, count, set_round);
+  unary("exp10m1", exp10m1, 18, count, set_round);
+  unary("log2p1", log2p1, 5, count, set_round);
+  unary("log2p1", log2p1, 1, count, set_round);
+  unary("log10p1", log10p1, 5, count, set_round);
+  unary("log10p1", log10p1, 1, count, set_round);
+  unary("sinpi", sinpi, 19, count, set_round);
+  unary("cospi", cospi, 19, count, set_round);
+  unary("tanpi", tanpi, 19, count, set_round);
+  unary("sinpi", sinpi, 6, count, set_round);
+  unary("cospi", cospi, 6, count, set_round);
+  unary("tanpi", tanpi, 6, count, set_round);
+  unary("asinpi", asinpi, 7, count, set_round);
+  unary("acospi", acospi, 7, count, set_round);
+  unary("atanpi", atanpi, 9, count, set_round);
+  unary("atanpi", atanpi, 0, count, set_round);
+  binary("atan2pi", atan2pi, 0, count, set_round);
+  unary("fixed_exp10", fixed_exponential_ten, 18, count, set_round);
+  unary("fixed_exp2m1", fixed_exponential_two_less_one, 3, count, set_round);
+  unary("fixed_exp10m1", fixed_exponential_ten_less_one, 18, count, set_round);
+  unary("fixed_log2p1", fixed_logarithm_two_one_plus, 5, count, set_round);
+  unary("fixed_log10p1", fixed_logarithm_ten_one_plus, 5, count, set_round);
+  unary("fixed_sinpi", fixed_sine_pi, 19, count, set_round);
+  unary("fixed_cospi", fixed_cosine_pi, 19, count, set_round);
+  unary("fixed_tanpi", fixed_tangent_pi, 19, count, set_round);
+  unary("fixed_asinpi", fixed_arcsine_pi, 7, count, set_round);
+  unary("fixed_acospi", fixed_arccosine_pi, 7, count, set_round);
+  unary("fixed_atanpi", fixed_arctangent_pi, 9, count, set_round);
+  binary("fixed_atan2pi", fixed_arctangent2_pi, 0, count, set_round);
+  binary("hypot", hypot, 0, count, set_round);
+  binary("digits_hypot", digits_hypotenuse, 0, count, set_round);
+  binary("fmod", fmod, 0, count, set_round);
+  binary("fmin", fmin, 0, count, set_round);
+  binary("fmax", fmax, 0, count, set_round);
+  binary("copysign", copysign, 0, count, set_round);
+  unary_f32("f32_exp", f32_exp, 2, count, set_round);
+  unary_f32("f32_exp2", f32_exp2, 3, count, set_round);
+  unary_f32("f32_log", f32_log, 1, count, set_round);
+  unary_f32("f32_log2", f32_log2, 1, count, set_round);
+  unary_f32("f32_log10", f32_log10, 1, count, set_round);
+  unary_f32("f32_sqrt", f32_sqrt, 1, count, set_round);
+  unary_f32("f32_rsqrt", f32_rsqrt, 1, count, set_round);
+  unary_f32("f32_sin", f32_sin, 6, count, set_round);
+  unary_f32("f32_cos", f32_cos, 6, count, set_round);
+  unary_f32("f32_tan", f32_tan, 6, count, set_round);
+  unary_f32("f32_tanh", f32_tanh, 6, count, set_round);
+  unary_f32("f32_expm1", f32_expm1, 2, count, set_round);
+  unary_f32("f32_log1p", f32_log1p, 5, count, set_round);
+  unary_f32("f32_cbrt", f32_cbrt, 0, count, set_round);
+  unary_f32("f32_asin", f32_asin, 7, count, set_round);
+  unary_f32("f32_acos", f32_acos, 7, count, set_round);
+  unary_f32("f32_atan", f32_atan, 0, count, set_round);
+  unary_f32("f32_sinh", f32_sinh, 14, count, set_round);
+  unary_f32("f32_cosh", f32_cosh, 14, count, set_round);
+  unary_f32("f32_asinh", f32_asinh, 0, count, set_round);
+  unary_f32("f32_acosh", f32_acosh, 10, count, set_round);
+  unary_f32("f32_atanh", f32_atanh, 7, count, set_round);
+  unary_f32("f32_nearbyint", f32_nearbyint, 11, count, set_round);
+  unary_f32("f32_erf", f32_erf, 9, count, set_round);
+  unary_f32("f32_erfc", f32_erfc, 15, count, set_round);
+  unary_f32("f32_lgamma", f32_lgamma, 13, count, set_round);
+  unary_f32("f32_tgamma", f32_tgamma, 13, count, set_round);
+  unary_f32("f32_sigmoid", f32_sigmoid, 14, count, set_round);
+  unary_f32("f32_gelu", f32_gelu, 6, count, set_round);
+  unary_f32("f32_trunc", f32_trunc, 11, count, set_round);
+  unary_f32("f32_floor", f32_floor, 11, count, set_round);
+  unary_f32("f32_ceil", f32_ceil, 11, count, set_round);
+  unary_f32("f32_round", f32_round, 11, count, set_round);
+  unary_f32("f32_abs", f32_abs, 0, count, set_round);
+  binary_f32("f32_pow", f32_pow, 12, count, set_round);
+  binary_f32("f32_atan2", f32_atan2, 0, count, set_round);
+  binary_f32("f32_hypot", f32_hypot, 0, count, set_round);
+  binary_f32("f32_min", f32_min, 0, count, set_round);
+  binary_f32("f32_max", f32_max, 0, count, set_round);
+  binary_f32("f32_copysign", f32_copysign, 0, count, set_round);
+}

@@ -1,0 +1,293 @@
+// pow, rounded correctly in every rounding mode
+import "std/math/float";
+import "std/math/constants";
+import "std/math/round";
+import "std/math/root";
+import "std/math/double_double" as double_double;
+import "std/math/exp_stages" as exp_stages;
+import "std/math/log_stages" as log_stages;
+import "std/math/pow_stages" as pow_stages;
+
+export fn pow(base: float64, exponent: float64) -> float64 {
+  var base_offset: uint64 = (uint64)(f64_bits(base) - 0x0010000000000000);
+  var exponent_offset: uint64 = (uint64)((f64_bits(exponent) & 0x7FFFFFFFFFFFFFFF) -
+                                         0x3BF0000000000000);
+  if (base_offset < 0x7FE0000000000000 && exponent_offset < 0x0800000000000000) {
+    var found: bool = false;
+    var quick: float64 = power_quick(base, exponent, 1.0, &found);
+    if (found) { return quick; }
+  }
+  return pow_settled(base, exponent);
+}
+
+@noinline fn pow_settled(base: float64, exponent: float64) -> float64 {
+  if (exponent == 0.0 || base == 1.0) { return 1.0; }
+  if (is_nan(base) != 0) { return base; }
+  if (is_nan(exponent) != 0) { return exponent; }
+  if (exponent == -1.0) { return 1.0 / base; }
+  var whole: bool = exponent == trunc(exponent);
+  var odd: bool = whole && fabs(exponent) < 9007199254740992.0 &&
+                  ((int64)fabs(exponent) & 1) != 0;
+
+  if (is_finite(base) == 0 || is_finite(exponent) == 0 || base == 0.0 || fabs(exponent) > 1.0e300) {
+    if (whole && fabs(exponent) <= 1024.0) {
+      var n: int64 = (int64)fabs(exponent);
+      var result: float64 = 1.0;
+      var square: float64 = base;
+      while (n > 0) {
+        if ((n & 1) != 0) { result = result * square; }
+        square = square * square;
+        n = n >> 1;
+      }
+      if (exponent < 0.0) { return 1.0 / result; }
+      return result;
+    }
+    // |base| is 0, 1 or infinite, or |exponent| is past 1e300
+    var sign: float64 = if (odd && signbit(base) != 0) -1.0 else 1.0;
+    if (fabs(base) == 1.0) { return sign; }
+    if (base == 0.0 || is_inf(base) != 0) {
+      var huge: bool = (exponent > 0.0) == (is_inf(base) != 0);
+      return sign * (if (huge) INF() else 0.0);
+    }
+    if ((exponent > 0.0) == (fabs(base) > 1.0)) {
+      return (sign * 8.98846567431158e+307) * fabs(exponent);
+    }
+    return (sign * f64_from_bits(1)) * (1.0 / fabs(exponent));
+  }
+
+  if (exponent == 1.0) { return base; }
+  var magnitude: float64 = base;
+  if (base < 0.0) {
+    if (!whole) { return NAN(); }
+    magnitude = -base;
+  }
+  var sign: float64 = if (odd && base < 0.0) -1.0 else 1.0;
+  if (exponent == 0.5) { return sqrt(magnitude); }
+  if (exponent == -0.5) { return rsqrt(magnitude); }
+  // exact and halfway results round from their integer form, since every pair fails the tests
+  var exact: bool = false;
+  var exact_power: float64 = power_exact(magnitude, exponent, sign, &exact);
+  if (exact) { return exact_power; }
+  // below 2^-64, |y ln|x|| is under 2^-54.4 and the result rounds to 1 or a neighbor
+  if (fabs(exponent) < 5.421010862427522e-20) {
+    return round_with_tail(1.0, (exponent > 0.0) == (magnitude > 1.0));
+  }
+  var tried: bool = (uint64)(f64_bits(base) - 0x0010000000000000) < 0x7FE0000000000000 &&
+                    (uint64)((f64_bits(exponent) & 0x7FFFFFFFFFFFFFFF) - 0x3BF0000000000000) <
+                    0x0800000000000000;
+  if (magnitude >= 2.2250738585072014e-308 && !tried) {
+    var found: bool = false;
+    var quick: float64 = power_quick(magnitude, exponent, sign, &found);
+    if (found) { return quick; }
+  }
+  // 2^k to a power y is exact when k y is whole
+  var base_exponent: int32 = ilogb(magnitude);
+  var total_error: float64 = 0.0;
+  var total: float64 = double_double.exact_product((float64)base_exponent, exponent, &total_error);
+  var whole_total: bool = total_error == 0.0 && (fabs(total) >= 4503599627370496.0 ||
+                                                  total == (float64)(int64)total);
+  if (whole_total && magnitude == ldexp(1.0, base_exponent)) {
+    var clamped: float64 = if (total > 4000.0) 4000.0 else if (total < -4000.0) -4000.0 else total;
+    return ldexp(sign, (int32)clamped);
+  }
+  // |log2(magnitude)| <= |binary exponent| + 1, so every power stays inside 2^-990..2^990
+  var binary_exponent: float64 = (float64)(f64_raw_exponent(magnitude) - 1023);
+  var bound: float64 = fabs(exponent) * (fabs(binary_exponent) + 1.0);
+  if (whole && fabs(exponent) <= 64.0 && bound < 990.0) {
+    var power_low: float64 = 0.0;
+    var power: float64 = pow_stages.integer_power(magnitude, (int64)fabs(exponent), &power_low);
+    if (exponent < 0.0) {
+      var inverse_low: float64 = 0.0;
+      power = double_double.divide(1.0, 0.0, power, power_low, &inverse_low);
+      power_low = inverse_low;
+    }
+    // at most 12 pair products, each within 2^-104, and a quotient
+    var settled: bool = false;
+    var rounded: float64 = double_double.round_if_within(
+      sign * power,
+      sign * power_low,
+      fabs(power) * 2.524354896707238e-29,
+      &settled
+    );
+    if (settled) { return rounded; }
+    var unused: float64 = 0.0;
+    var approximate: float64 = exponent * log_stages.log_fast(magnitude, &unused);
+    return pow_stages.pow_fixed(magnitude, exponent, approximate, sign);
+  }
+  var log_low: float64 = 0.0;
+  var log_high: float64 = log_stages.log(magnitude, &log_low);
+  var product_low: float64 = 0.0;
+  var product: float64 = double_double.multiply(exponent, 0.0, log_high, log_low, &product_low);
+  if (product > 709.8) { return (sign * 8.98846567431158e+307) * product; }
+  if (product < -745.2) { return (sign * f64_from_bits(1)) * (-1.0 / product); }
+  var power_of_two: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = exp_stages.exp_accurate_parts(product, product_low, &power_of_two, &low);
+  // y ln|x| within 2^-98.9 of its size, and the parts within 2^-103.5 against mpfr
+  var clear: bool = false;
+  var rounded: float64 = double_double.scaled_one_plus_within(
+    fraction,
+    low,
+    power_of_two,
+    sign,
+    fabs(product) * 3.1554436208840472e-30 + 7.888609052210118e-31,
+    &clear
+  );
+  if (clear) { return rounded; }
+  return pow_stages.pow_fixed(magnitude, exponent, product, sign);
+}
+
+// sign |x|^y when it is exact or halfway: y = n / 2^k, |x| = m 2^e with m an odd 2^k-th power
+fn power_exact(magnitude: float64, exponent: float64, sign: float64, found_out: bool*) -> float64 {
+  var scale: int64 = 0;
+  var power: uint64 = power_exact_parts(magnitude, exponent, &scale);
+  *found_out = power != 0;
+  if (power == 0) { return 0.0; }
+  return round_scaled(sign, power, scale);
+}
+
+// |x|^y as an integer under 2^54 times 2^scale_out when power_exact finds it, else 0
+fn power_exact_parts(magnitude: float64, exponent: float64, scale_out: int64*) -> uint64 {
+  if (!(exponent > 0.0 && exponent <= 64.0)) { return 0; }
+  var bits: int64 = f64_bits(magnitude);
+  var mantissa: uint64 = (uint64)(bits & 0x000FFFFFFFFFFFFF);
+  var scale: int64 = -1074;
+  if ((bits >> 52) != 0) {
+    mantissa = mantissa | 0x0010000000000000;
+    scale = (bits >> 52) - 1075;
+  }
+  while ((mantissa & 1) == 0) {
+    mantissa = mantissa >> 1;
+    scale = scale + 1;
+  }
+  if (mantissa == 1) { return 0; }
+  var whole: float64 = exponent;
+  var roots: int32 = 0;
+  while (whole != trunc(whole)) {
+    // 3^64 is past 2^53, so no odd m past 1 has a 2^6-th root
+    if (roots == 5 || (scale & 1) != 0) { return 0; }
+    var root: uint64 = (uint64)sqrt((float64)mantissa);
+    if (root * root != mantissa) { return 0; }
+    mantissa = root;
+    scale = scale / 2;
+    whole = whole * 2.0;
+    roots = roots + 1;
+  }
+  var count: int64 = (int64)whole;
+  var power: uint64 = 1;
+  for i in 0..count {
+    if (power > (uint64)18014398509481983 / mantissa) { return 0; }
+    power = power * mantissa;
+  }
+  *scale_out = scale * count;
+  return power;
+}
+
+// sign m 2^e for m under 2^54, rounded once, a subnormal through 2^54 + m with a sticky bit
+fn round_scaled(sign: float64, m: uint64, e: int64) -> float64 {
+  var length: int64 = 0;
+  while ((m >> (uint64)length) != 0) { length = length + 1; }
+  var top: int64 = length - 1 + e;
+  if (top >= 1024) { return (sign * 8.98846567431158e+307) * 4.0; }
+  if (top < -1076) { return (sign * f64_from_bits(1)) * 0.25; }
+  var signed: int64 = if (sign < 0.0) -(int64)m else (int64)m;
+  var rounded: float64 = (float64)signed;
+  var scale: int64 = e;
+  if (-1074 - e > length - 53) {
+    var cut: int64 = -1076 - e;
+    var bits: uint64 = 0;
+    if (cut > 0) {
+      bits = m >> (uint64)cut;
+      if ((m & (((uint64)1 << (uint64)cut) - 1)) != 0) { bits = bits | 1; }
+    } else {
+      bits = m << (uint64)(-cut);
+    }
+    var biased: int64 = (int64)bits + 18014398509481984;
+    rounded = if (sign < 0.0) (float64)(-biased) + 18014398509481984.0
+              else (float64)biased - 18014398509481984.0;
+    // a zero difference comes out -0 rounding down
+    if (rounded == 0.0) { return sign * 0.0; }
+    scale = -1076;
+  }
+  var half: int64 = scale >> 1;
+  var first: float64 = f64_from_bits((1023 + half) << 52);
+  return (rounded * first) * f64_from_bits((1023 + scale - half) << 52);
+}
+
+// sign magnitude^exponent as e^(y ln|x|) from pairs, found_out false when the bound is open
+@inline fn power_quick(
+  magnitude: float64,
+  exponent: float64,
+  sign: float64,
+  found_out: bool*
+) -> float64 {
+  *found_out = false;
+  var log_bound: float64 = 0.0;
+  var log_low: float64 = 0.0;
+  var log_high: float64 = log_stages.log_quick(magnitude, &log_low, &log_bound);
+  var product_error: float64 = 0.0;
+  var product: float64 = double_double.exact_product(exponent, log_high, &product_error);
+  // near one y times the log's low part reaches 2^-6, so it is summed in before the reduction
+  var spread: float64 = product_error + exponent * log_low;
+  var total_low: float64 = 0.0;
+  var total: float64 = double_double.two_sum(product, spread, &total_low);
+  if (fabs(total) < 707.0) {
+    var scaled: float64 = total * 184.6649652337873;
+    var k: int64 = double_double.round_away(scaled);
+    var steps: float64 = (float64)k;
+    var head: float64 = total - steps * 0.0054152123482253955;
+    var r_low: float64 = 0.0;
+    var r: float64 = double_double.two_sum(head, steps * 1.0082281460979481e-13, &r_low);
+    r_low = r_low + (steps * 1.828745223881112e-25 + total_low);
+    // the table step takes a low part under an ulp of r, and total_low reaches 2^-44
+    var r_sum_low: float64 = 0.0;
+    var r_sum: float64 = double_double.two_sum(r, r_low, &r_sum_low);
+    r = r_sum;
+    r_low = r_sum_low;
+    var exponent_out: int32 = 0;
+    var low: float64 = 0.0;
+    var high: float64 = exp_stages.exp_fast_reduced(k, r, r_low, &low, &exponent_out);
+    // |y| times the log's bound, two roundings under 2^-52, then 2^-58 for exp_fast_reduced
+    var rest_bound: float64 = fabs(spread) * 4.440892098500626e-16 +
+                              fabs(exponent) * log_bound * 1.000001;
+    var bound: float64 = high * (3.469446951953614e-18 + rest_bound);
+    var clear: bool = false;
+    var rounded: float64 = double_double.round_if_within(sign * high, sign * low, bound, &clear);
+    var scale: float64 = f64_from_bits((int64)(1023 + exponent_out) << 52);
+    if (clear) {
+      *found_out = true;
+      return rounded * scale;
+    }
+    // within 7.5e-21, which settles all but about 2^-10
+    var fraction: float64 = exp_stages.exp_reduced(k, r, r_low, &exponent_out, &low);
+    high = 1.0 + fraction;
+    low = (fraction - (high - 1.0)) + low;
+    rounded = double_double.round_if_within(
+      sign * high,
+      sign * low,
+      high * (7.6e-21 + rest_bound),
+      &clear
+    );
+    if (clear) {
+      *found_out = true;
+      return rounded * scale;
+    }
+  }
+  return 0.0;
+}
+
+// 1, 0 or -1 as |base|^exponent is above, at or below size, a positive double near it
+export fn pow_side(base: float64, exponent: float64, size: float64) -> int32 {
+  var magnitude: float64 = fabs(base);
+  var scale: int64 = 0;
+  var power: uint64 = power_exact_parts(magnitude, exponent, &scale);
+  if (power != 0) {
+    var top: float64 = ldexp((float64)(power >> 1), (int32)scale + 1);
+    var last: float64 = ldexp((float64)(power & 1), (int32)scale);
+    var difference: float64 = (top - size) + last;
+    return if (difference > 0.0) 1 else if (difference < 0.0) -1 else 0;
+  }
+  var unused: float64 = 0.0;
+  var approximate: float64 = exponent * log_stages.log_fast(magnitude, &unused);
+  return pow_stages.pow_side(magnitude, exponent, approximate, size);
+}

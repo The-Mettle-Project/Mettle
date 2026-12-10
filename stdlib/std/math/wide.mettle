@@ -1,0 +1,166 @@
+// 128-bit integer helpers for the exact std/math functions, imported under a name
+
+export fn leading_zeros(v: uint64) -> int32 {
+  if (v == (uint64)0) { return 64; }
+  var count: int32 = 0;
+  var x: uint64 = v;
+  if ((x >> (uint64)32) == (uint64)0) {
+    count = count + 32;
+    x = x << (uint64)32;
+  }
+  if ((x >> (uint64)48) == (uint64)0) {
+    count = count + 16;
+    x = x << (uint64)16;
+  }
+  if ((x >> (uint64)56) == (uint64)0) {
+    count = count + 8;
+    x = x << (uint64)8;
+  }
+  if ((x >> (uint64)60) == (uint64)0) {
+    count = count + 4;
+    x = x << (uint64)4;
+  }
+  if ((x >> (uint64)62) == (uint64)0) {
+    count = count + 2;
+    x = x << (uint64)2;
+  }
+  if ((x >> (uint64)63) == (uint64)0) { count = count + 1; }
+  return count;
+}
+
+export fn leading_zeros_wide(high: uint64, low: uint64) -> int32 {
+  if (high != (uint64)0) { return leading_zeros(high); }
+  return 64 + leading_zeros(low);
+}
+
+// the full 128-bit product of a and b
+export fn multiply(a: uint64, b: uint64, low_out: uint64*) -> uint64 {
+  var mask: uint64 = (uint64)0xFFFFFFFF;
+  var a0: uint64 = a & mask;
+  var a1: uint64 = a >> (uint64)32;
+  var b0: uint64 = b & mask;
+  var b1: uint64 = b >> (uint64)32;
+  var p00: uint64 = a0 * b0;
+  var p01: uint64 = a0 * b1;
+  var p10: uint64 = a1 * b0;
+  var middle: uint64 = (p00 >> (uint64)32) + (p01 & mask) + (p10 & mask);
+  *low_out = (middle << (uint64)32) | (p00 & mask);
+  return a1 * b1 + (p01 >> (uint64)32) + (p10 >> (uint64)32) + (middle >> (uint64)32);
+}
+
+export fn shift_left(high: uint64, low: uint64, k: int32, low_out: uint64*) -> uint64 {
+  if (k <= 0) {
+    *low_out = low;
+    return high;
+  }
+  if (k >= 64) {
+    *low_out = (uint64)0;
+    return low << (uint64)(k - 64);
+  }
+  *low_out = low << (uint64)k;
+  return (high << (uint64)k) | (low >> (uint64)(64 - k));
+}
+
+// shifts right and ors every bit shifted out into the lowest bit
+export fn shift_right_sticky(high: uint64, low: uint64, k: int32, low_out: uint64*) -> uint64 {
+  if (k <= 0) {
+    *low_out = low;
+    return high;
+  }
+  if (k >= 128) {
+    *low_out = if ((high | low) != (uint64)0) (uint64)1 else (uint64)0;
+    return (uint64)0;
+  }
+  if (k >= 64) {
+    var out: uint64 = if (k == 64) high else high >> (uint64)(k - 64);
+    var lost: uint64 = low;
+    if (k > 64) { lost = lost | (high << (uint64)(128 - k)); }
+    *low_out = out | (if (lost != (uint64)0) (uint64)1 else (uint64)0);
+    return (uint64)0;
+  }
+  var dropped: uint64 = low << (uint64)(64 - k);
+  *low_out = (low >> (uint64)k) | (high << (uint64)(64 - k)) |
+             (if (dropped != (uint64)0) (uint64)1 else (uint64)0);
+  return high >> (uint64)k;
+}
+
+// mode as std/fenv numbers it: 0 nearest, 1 toward zero, 2 down, 3 up
+export fn rounds_up(mode: int32, negative: bool, odd: bool, guard: bool, sticky: bool) -> bool {
+  if (mode == 0) { return guard && (sticky || odd); }
+  if (mode == 3) { return !negative && (guard || sticky); }
+  if (mode == 2) { return negative && (guard || sticky); }
+  return false;
+}
+
+// whether overflow gives infinity rather than the largest finite value
+export fn overflows_to_infinity(mode: int32, negative: bool) -> bool {
+  return mode == 0 || (mode == 3 && !negative) || (mode == 2 && negative);
+}
+
+// the kept bits of high:low shifted right by shift, then a guard bit, then a sticky bit
+fn guard_and_sticky(high: uint64, low: uint64, shift: int32) -> uint64 {
+  if (shift == 1) { return low << (uint64)1; }
+  var bits: uint64 = (uint64)0;
+  shift_right_sticky(high, low, shift - 2, &bits);
+  return bits;
+}
+
+// sign * (high:low) * 2^exponent rounded to a double in the given mode, high:low not zero
+export fn pack64(
+  mode: int32,
+  negative: bool,
+  high: uint64,
+  low: uint64,
+  exponent: int32
+) -> float64 {
+  var sign: uint64 = if (negative) (uint64)0x8000000000000000 else (uint64)0;
+  var top_bit: int32 = 127 - leading_zeros_wide(high, low);
+  var top: int32 = top_bit + exponent;
+  if (top > 1023) {
+    var largest: uint64 = if (overflows_to_infinity(mode, negative)) (uint64)0x7FF0000000000000
+                          else (uint64)0x7FEFFFFFFFFFFFFF;
+    return __mtl_f64_from_bits((int64)(sign | largest));
+  }
+  var shift: int32 = if (top < -1022) -1074 - exponent else top_bit - 52;
+  var kept: uint64 = (uint64)0;
+  if (shift <= 0) {
+    kept = low << (uint64)(0 - shift);
+  } else {
+    var bits: uint64 = guard_and_sticky(high, low, shift);
+    kept = bits >> (uint64)2;
+    var guard: bool = (bits & (uint64)2) != (uint64)0;
+    var sticky: bool = (bits & (uint64)1) != (uint64)0;
+    if (rounds_up(mode, negative, (kept & (uint64)1) != (uint64)0, guard, sticky)) {
+      kept = kept + (uint64)1;
+    }
+  }
+  if (top < -1022) { return __mtl_f64_from_bits((int64)(sign | kept)); }
+  return __mtl_f64_from_bits((int64)(sign | (((uint64)(top + 1022) << (uint64)52) + kept)));
+}
+
+// sign * m * 2^exponent rounded to a float in the given mode, m not zero
+export fn pack32(mode: int32, negative: bool, m: uint64, exponent: int32) -> float32 {
+  var sign: uint32 = if (negative) (uint32)0x80000000 else (uint32)0;
+  var top_bit: int32 = 63 - leading_zeros(m);
+  var top: int32 = top_bit + exponent;
+  if (top > 127) {
+    var largest: uint32 = if (overflows_to_infinity(mode, negative)) (uint32)0x7F800000
+                          else (uint32)0x7F7FFFFF;
+    return __mtl_f32_from_bits(sign | largest);
+  }
+  var shift: int32 = if (top < -126) -149 - exponent else top_bit - 23;
+  var kept: uint64 = (uint64)0;
+  if (shift <= 0) {
+    kept = m << (uint64)(0 - shift);
+  } else {
+    var bits: uint64 = guard_and_sticky((uint64)0, m, shift);
+    kept = bits >> (uint64)2;
+    var guard: bool = (bits & (uint64)2) != (uint64)0;
+    var sticky: bool = (bits & (uint64)1) != (uint64)0;
+    if (rounds_up(mode, negative, (kept & (uint64)1) != (uint64)0, guard, sticky)) {
+      kept = kept + (uint64)1;
+    }
+  }
+  if (top < -126) { return __mtl_f32_from_bits(sign | (uint32)kept); }
+  return __mtl_f32_from_bits(sign | (((uint32)(top + 126) << (uint32)23) + (uint32)kept));
+}
