@@ -875,6 +875,18 @@ const TGAMMA_ASYMPTOTIC_NEAR: uint64[26] = [
   return product;
 }
 
+@inline fn pair_step(
+  x: float64,
+  high: float64,
+  table: uint64*,
+  k: int64,
+  low_in_out: float64*
+) -> float64 {
+  var low: float64 = 0.0;
+  var product: float64 = multiply_pair(x, high, *low_in_out, &low);
+  return add_ordered(entry(table, 2 * k), entry(table, 2 * k + 1), product, low, low_in_out);
+}
+
 @inline fn horner_pairs(x: float64, table: uint64*, count: int64, low_in_out: float64*) -> float64 {
   var i: int64 = count - 1;
   var low: float64 = 0.0;
@@ -882,9 +894,25 @@ const TGAMMA_ASYMPTOTIC_NEAR: uint64[26] = [
   low = low + entry(table, 2 * i + 1);
   while (i > 0) {
     i = i - 1;
-    high = multiply_pair(x, high, low, &low);
-    high = add_ordered(entry(table, 2 * i), entry(table, 2 * i + 1), high, low, &low);
+    high = pair_step(x, high, table, i, &low);
   }
+  *low_in_out = low;
+  return high;
+}
+
+@inline fn horner_few_pairs(
+  x: float64,
+  table: uint64*,
+  count: int64,
+  low_in_out: float64*
+) -> float64 {
+  var low: float64 = 0.0;
+  var high: float64 = fast_two_sum(entry(table, 2 * count - 2), *low_in_out, &low);
+  low = low + entry(table, 2 * count - 1);
+  high = pair_step(x, high, table, count - 2, &low);
+  high = pair_step(x, high, table, count - 3, &low);
+  high = pair_step(x, high, table, count - 4, &low);
+  if (count == 5) { high = pair_step(x, high, table, 0, &low); }
   *low_in_out = low;
   return high;
 }
@@ -1292,7 +1320,8 @@ export fn lgamma_accurate(x: float64, low_out: float64*, bound_out: float64*) ->
 fn region(top: int64) -> int64 {
   var offset: int64 = top - LGAMMA_BORDERS[0];
   var j: int64 = (((int64)0x157CED865 - offset * 0x150D) * offset + (int64)0x128000000000) >> 45;
-  if (top < LGAMMA_BORDERS[j]) { j = j - 1; }
+  var borders: int64* = &LGAMMA_BORDERS[0];
+  if (top < borders[j]) { j = j - 1; }
   return j;
 }
 
@@ -1310,7 +1339,7 @@ fn region(top: int64) -> int64 {
       bound = 1.5e-22;
     } else if (top < 0x1FD0000) {
       low = tail_eight(x, &LGAMMA_ZERO_TAIL[0]);
-      high = horner_pairs(x, &LGAMMA_ZERO_HEAD[0], 4, &low);
+      high = horner_few_pairs(x, &LGAMMA_ZERO_HEAD[0], 4, &low);
       high = multiply_pair(x, high, low, &low);
       high = add_pairs(-logarithm, -log_low, high, low, &low);
       bound = 1.5e-22;
@@ -1319,8 +1348,8 @@ fn region(top: int64) -> int64 {
       var shifted: float64 = fast_two_sum(1.0, x, &shifted_low);
       var j: int64 = region(__mtl_f64_bits(shifted) >> 37);
       var z: float64 = (shifted - entry(&LGAMMA_OFFSETS[0], j)) + shifted_low;
-      low = tail_eight(z, &LGAMMA_TAIL[8 * j]);
-      high = horner_pairs(z, &LGAMMA_HEAD[10 * j], 5, &low);
+      low = tail_eight(z, &LGAMMA_TAIL[0] + 8 * j);
+      high = horner_few_pairs(z, &LGAMMA_HEAD[0] + 10 * j, 5, &low);
       if (j == 4) { high = multiply_pair(-x, high, low, &low); }
       bound = magnitude(high) * 8.3e-20;
       high = add_pairs(-logarithm, -log_low, high, low, &low);
@@ -1365,8 +1394,8 @@ fn region(top: int64) -> int64 {
     } else {
       var j: int64 = region(top);
       var z: float64 = a - entry(&LGAMMA_OFFSETS[0], j);
-      low = tail_eight(z, &LGAMMA_TAIL[8 * j]);
-      high = horner_pairs(z, &LGAMMA_HEAD[10 * j], 5, &low);
+      low = tail_eight(z, &LGAMMA_TAIL[0] + 8 * j);
+      high = horner_few_pairs(z, &LGAMMA_HEAD[0] + 10 * j, 5, &low);
       if (j == 4) { high = multiply_pair(1.0 - a, high, low, &low); }
       if (j == 10) { high = multiply_pair(a - 2.0, high, low, &low); }
       bound = magnitude(high) * 8.7e-20 + 1e-24;
