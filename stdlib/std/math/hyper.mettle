@@ -6,6 +6,14 @@ import "std/math/exp_stages" as exp_stages;
 import "std/math/log_stages" as log_stages;
 import "std/math/hyper_stages" as hyper_stages;
 
+@inline fn one_with_sign(x: float64) -> float64 {
+  return f64_from_bits((f64_bits(x) & (-9223372036854775807 - 1)) | 0x3FF0000000000000);
+}
+
+@inline fn half_with_sign(x: float64) -> float64 {
+  return f64_from_bits((f64_bits(x) & (-9223372036854775807 - 1)) | 0x3FE0000000000000);
+}
+
 export fn sinh(x: float64) -> float64 {
   var a: float64 = fabs(x);
   if (a < 0.25) {
@@ -18,7 +26,7 @@ export fn sinh(x: float64) -> float64 {
   } else if (a < 22.0) {
     var size: float64 = 0.0;
     var low: float64 = 0.0;
-    var half: float64 = copysign(0.5, x);
+    var half: float64 = half_with_sign(x);
     var high: float64 = half * hyper_stages.exp_spread(a, -1.0, &low, &size);
     var bound: float64 = size * 4.2e-20;
     var rounded: float64 = high + (half * low - bound);
@@ -31,7 +39,7 @@ export fn sinh(x: float64) -> float64 {
   if (x != x) { return x; }
   var a: float64 = fabs(x);
   if (a > 711.0) { return x * 8.98846567431158e+307; }
-  var sign: float64 = copysign(1.0, x);
+  var sign: float64 = one_with_sign(x);
   if (a >= 22.0) { return hyper_stages.half_exp(a, -1.0, sign); }
   if (a >= 0.03125) {
     var growth_low: float64 = 0.0;
@@ -129,7 +137,7 @@ export fn tanh(x: float64) -> float64 {
     if (rounded == high + (low + bound)) { return rounded; }
   } else if (a < 22.0) {
     var low: float64 = 0.0;
-    var sign: float64 = copysign(1.0, x);
+    var sign: float64 = one_with_sign(x);
     var ratio: float64 = sign * hyper_stages.tanh_ratio(a, &low);
     var rounded: float64 = ratio + (sign * low - 3.8e-20);
     if (rounded == ratio + (sign * low + 3.8e-20)) { return rounded; }
@@ -140,7 +148,7 @@ export fn tanh(x: float64) -> float64 {
 @noinline fn tanh_settled(x: float64) -> float64 {
   if (x != x) { return x; }
   var a: float64 = fabs(x);
-  var sign: float64 = copysign(1.0, x);
+  var sign: float64 = one_with_sign(x);
   if (is_inf(x) != 0) { return sign; }
   if (a > 22.0) { return sign + sign * -1.0e-30; }
   if (a >= 0.03125) {
@@ -212,7 +220,7 @@ export fn tanh(x: float64) -> float64 {
 export fn asinh(x: float64) -> float64 {
   if (is_finite(x) == 0) { return x; }
   var a: float64 = fabs(x);
-  var sign: float64 = copysign(1.0, x);
+  var sign: float64 = one_with_sign(x);
   if (a < 7.450580596923828e-09) { return round_with_tail(x, x < 0.0); }
   if (a >= 268435456.0) {
     var log_low: float64 = 0.0;
@@ -265,7 +273,7 @@ export fn asinh(x: float64) -> float64 {
 
 @noinline fn asinh_settled(x: float64) -> float64 {
   var a: float64 = fabs(x);
-  var sign: float64 = copysign(1.0, x);
+  var sign: float64 = one_with_sign(x);
   var square_error: float64 = 0.0;
   var square: float64 = double_double.exact_product(a, a, &square_error);
   var radicand_low: float64 = 0.0;
@@ -386,7 +394,7 @@ export fn atanh(x: float64) -> float64 {
   if (a > 1.0) { return NAN(); }
   if (a == 1.0) { return copysign(INF(), x); }
   if (a < 3.725290298461914e-09) { return round_with_tail(x, x > 0.0); }
-  var half: float64 = copysign(0.5, x);
+  var half: float64 = half_with_sign(x);
   var rest_low: float64 = 0.0;
   var rest: float64 = double_double.two_sum(1.0, -a, &rest_low);
   var quotient_low: float64 = 0.0;
@@ -407,7 +415,7 @@ export fn atanh(x: float64) -> float64 {
 
 @noinline fn atanh_settled(x: float64) -> float64 {
   var a: float64 = fabs(x);
-  var half: float64 = copysign(0.5, x);
+  var half: float64 = half_with_sign(x);
   var clear: bool = false;
   var plus_low: float64 = 0.0;
   var plus: float64 = log_stages.log1p(a, 0.0, &plus_low);
