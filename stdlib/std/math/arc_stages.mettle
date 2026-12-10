@@ -585,7 +585,7 @@ const ROOT_CELLS: uint64[320] = [
   0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000
 ];
 
-@inline fn asin_small(a: float64, low_out: float64*) -> float64 {
+@inline export fn asin_small(a: float64, low_out: float64*) -> float64 {
   var square: float64 = a * a;
   var poly: float64 = __mtl_fma(square, 0.02240981972623144, 0.030381939728536294);
   poly = __mtl_fma(square, __mtl_fma(square, poly, 0.044642857143052814), 0.075);
@@ -600,8 +600,7 @@ const ROOT_CELLS: uint64[320] = [
   return __mtl_f64_from_bits((int64)c[index]);
 }
 
-@inline fn asin_cells(s: float64, low_out: float64*) -> float64 {
-  if (s < 0.0078125) { return asin_small(s, low_out); }
+@inline export fn asin_cell(s: float64, low_out: float64*) -> float64 {
   var shifted: float64 = s + 52776558133248.0;
   var k: int64 = __mtl_f64_bits(shifted) & 127;
   var t: float64 = s - (shifted - 52776558133248.0);
@@ -633,6 +632,11 @@ const ROOT_CELLS: uint64[320] = [
   return high;
 }
 
+@inline fn asin_cells(s: float64, low_out: float64*) -> float64 {
+  if (s < 0.0078125) { return asin_small(s, low_out); }
+  return asin_cell(s, low_out);
+}
+
 @inline fn asin_half_root(a: float64, low_out: float64*) -> float64 {
   var z: float64 = (1.0 - a) * 0.5;
   var s: float64 = __mtl_sqrt(z);
@@ -662,29 +666,47 @@ const ROOT_CELLS: uint64[320] = [
   return product;
 }
 
-@inline export fn asin_turned(a: float64, low_out: float64*) -> float64 {
-  if (a < 0.7071067811865476) { return asin_cells(a, low_out); }
+@inline export fn asin_root(a: float64, low_out: float64*) -> float64 {
   var angle_low: float64 = 0.0;
   var angle: float64 = asin_half_root(a, &angle_low);
   return turned_by(1.5707963267948966, 6.123233995736766e-17, 2.0, angle, angle_low, low_out);
 }
 
-@inline export fn acos_turned(x: float64, low_out: float64*) -> float64 {
-  var a: float64 = __mtl_f64_from_bits(__mtl_f64_bits(x) & 0x7FFFFFFFFFFFFFFF);
+@inline export fn acos_near(
+  x: float64,
+  angle: float64,
+  angle_low: float64,
+  low_out: float64*
+) -> float64 {
+  var sign: float64 = __mtl_f64_from_bits(
+    (__mtl_f64_bits(x) & (int64)0x8000000000000000) | 0x3FF0000000000000
+  );
+  return turned_by(1.5707963267948966, 6.123233995736766e-17, sign, angle, angle_low, low_out);
+}
+
+@inline export fn acos_root(x: float64, a: float64, low_out: float64*) -> float64 {
   var angle_low: float64 = 0.0;
-  if (a < 0.7071067811865476) {
-    var sign: float64 = __mtl_f64_from_bits(
-      (__mtl_f64_bits(x) & (int64)0x8000000000000000) | 0x3FF0000000000000
-    );
-    var angle: float64 = asin_cells(a, &angle_low);
-    return turned_by(1.5707963267948966, 6.123233995736766e-17, sign, angle, angle_low, low_out);
-  }
   var angle: float64 = asin_half_root(a, &angle_low);
   if (x > 0.0) {
     *low_out = 2.0 * angle_low;
     return 2.0 * angle;
   }
   return turned_by(3.141592653589793, 1.2246467991473532e-16, 2.0, angle, angle_low, low_out);
+}
+
+@inline export fn asin_turned(a: float64, low_out: float64*) -> float64 {
+  if (a < 0.7071067811865476) { return asin_cells(a, low_out); }
+  return asin_root(a, low_out);
+}
+
+@inline export fn acos_turned(x: float64, low_out: float64*) -> float64 {
+  var a: float64 = __mtl_f64_from_bits(__mtl_f64_bits(x) & 0x7FFFFFFFFFFFFFFF);
+  if (a < 0.7071067811865476) {
+    var angle_low: float64 = 0.0;
+    var angle: float64 = asin_cells(a, &angle_low);
+    return acos_near(x, angle, angle_low, low_out);
+  }
+  return acos_root(x, a, low_out);
 }
 
 @inline export fn atan2_turned(y: float64, x: float64, west: bool, low_out: float64*) -> float64 {

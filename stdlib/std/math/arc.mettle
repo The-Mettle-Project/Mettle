@@ -284,17 +284,23 @@ export fn atan2pi(y: float64, x: float64) -> float64 {
 
 export fn asin(x: float64) -> float64 {
   var a: float64 = fabs(x);
-  if (a < 3.725290298461914e-09) { return round_with_tail(x, x > 0.0); }
-  if (a < 1.0) {
-    var low: float64 = 0.0;
-    var high: float64 = arc_stages.asin_turned(a, &low);
-    var sign: float64 = f64_from_bits(
-      (f64_bits(x) & (int64)0x8000000000000000) | 0x3FF0000000000000
-    );
-    var bound: float64 = high * 4.8e-20;
-    var rounded: float64 = sign * high + __mtl_fma(sign, low, -bound);
-    if (rounded == sign * high + __mtl_fma(sign, low, bound)) { return rounded; }
+  var low: float64 = 0.0;
+  var high: float64 = 0.0;
+  if (a < 0.7071067811865476) {
+    if (a < 0.0078125) {
+      if (a < 3.725290298461914e-09) { return round_with_tail(x, x > 0.0); }
+      high = arc_stages.asin_small(a, &low);
+    } else {
+      high = arc_stages.asin_cell(a, &low);
+    }
+  } else {
+    if (!(a < 1.0)) { return asin_settled(x, false); }
+    high = arc_stages.asin_root(a, &low);
   }
+  var sign: float64 = f64_from_bits((f64_bits(x) & (int64)0x8000000000000000) | 0x3FF0000000000000);
+  var bound: float64 = high * 4.8e-20;
+  var rounded: float64 = sign * high + __mtl_fma(sign, low, -bound);
+  if (rounded == sign * high + __mtl_fma(sign, low, bound)) { return rounded; }
   return asin_settled(x, false);
 }
 
@@ -352,14 +358,25 @@ export fn asinpi(x: float64) -> float64 {
 
 export fn acos(x: float64) -> float64 {
   var a: float64 = fabs(x);
-  if (a < 8.673617379884035e-19) { return 1.5707963267948966 + (6.123233995736766e-17 - x); }
-  if (a < 1.0) {
-    var low: float64 = 0.0;
-    var high: float64 = arc_stages.acos_turned(x, &low);
-    var bound: float64 = high * 5.8e-20;
-    var rounded: float64 = high + (low - bound);
-    if (rounded == high + (low + bound)) { return rounded; }
+  var low: float64 = 0.0;
+  var high: float64 = 0.0;
+  if (a < 0.7071067811865476) {
+    var angle_low: float64 = 0.0;
+    var angle: float64 = 0.0;
+    if (a < 0.0078125) {
+      if (a < 8.673617379884035e-19) { return 1.5707963267948966 + (6.123233995736766e-17 - x); }
+      angle = arc_stages.asin_small(a, &angle_low);
+    } else {
+      angle = arc_stages.asin_cell(a, &angle_low);
+    }
+    high = arc_stages.acos_near(x, angle, angle_low, &low);
+  } else {
+    if (!(a < 1.0)) { return acos_settled(x, false); }
+    high = arc_stages.acos_root(x, a, &low);
   }
+  var bound: float64 = high * 5.8e-20;
+  var rounded: float64 = high + (low - bound);
+  if (rounded == high + (low + bound)) { return rounded; }
   return acos_settled(x, false);
 }
 
