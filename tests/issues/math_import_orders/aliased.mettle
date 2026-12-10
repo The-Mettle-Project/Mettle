@@ -1,0 +1,2 @@
+import "std/math" as math;
+export fn aliased_value() -> float64 { return math.cos(0.0) + math.atan2(0.0, 1.0); }

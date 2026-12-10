@@ -1,0 +1,293 @@
+// the logarithms
+import "std/math/float";
+import "std/math/constants";
+import "std/math/double_double" as double_double;
+
+export fn log(x: float64) -> float64 {
+  // a positive normal x other than 1 takes the quick path
+  var bits: int64 = f64_bits(x);
+  if ((uint64)(bits - 0x0010000000000000) < 0x7FE0000000000000 && bits != 0x3FF0000000000000) {
+    var low: float64 = 0.0;
+    var bound: float64 = 0.0;
+    var quick: float64 = double_double.log_quick(x, &low, &bound);
+    var clear: bool = false;
+    var rounded: float64 = double_double.round_if_within(quick, low, bound, &clear);
+    if (clear) { return rounded; }
+  }
+  return log_settled(bits);
+}
+
+// log past the quick path: nan, infinities, zero, negatives, 1, subnormals, and results the bound
+// leaves open
+@noinline fn log_settled(bits: int64) -> float64 {
+  var x: float64 = f64_from_bits(bits);
+  var edge: float64 = 0.0;
+  if (double_double.log_special(x, &edge)) { return edge; }
+  var low: float64 = 0.0;
+  var high: float64 = double_double.log(x, &low);
+  // the pair is within 2^-99 of ln x
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(high,
+                                                       low,
+                                                       fabs(high) * 1.262177448353619e-29,
+                                                       &clear);
+  if (clear) { return rounded; }
+  return double_double.log_rounded(x, 0);
+}
+
+export fn log2(x: float64) -> float64 {
+  // a positive normal x other than 1 takes the quick path
+  var bits: int64 = f64_bits(x);
+  if ((uint64)(bits - 0x0010000000000000) < 0x7FE0000000000000 && bits != 0x3FF0000000000000) {
+    var log_low: float64 = 0.0;
+    var bound: float64 = 0.0;
+    var quick: float64 = double_double.log_quick(x, &log_low, &bound);
+    var low: float64 = 0.0;
+    var scaled: float64 = double_double.multiply(quick, log_low, 1.4426950408889634,
+                                                 2.0355273740931033e-17, &low);
+    // the product rounds log_low's term and drops the low parts' product: under 2^-50 of
+    // |log_low| times the constant, and the rest under 2^-100 of the result
+    bound = (bound * 1.4426950408889634 * 1.0000000000000002 +
+             fabs(log_low) * 1.2812e-15) + fabs(scaled) * 7.888609052210118e-31;
+    var clear: bool = false;
+    var rounded: float64 = double_double.round_if_within(scaled, low, bound, &clear);
+    if (clear) { return rounded; }
+  }
+  return log2_settled(bits);
+}
+
+// log2 past the quick path: nan, infinities, zero, negatives, 1, subnormals, and results the bound
+// leaves open
+@noinline fn log2_settled(bits: int64) -> float64 {
+  var x: float64 = f64_from_bits(bits);
+  var edge: float64 = 0.0;
+  if (double_double.log_special(x, &edge)) { return edge; }
+  // a power of two has an exact result, which the fast test leaves here in the directed modes
+  var exponent: int32 = ilogb(x);
+  if (x == ldexp(1.0, exponent)) { return (float64)exponent; }
+  var log_low: float64 = 0.0;
+  var low: float64 = 0.0;
+  var log_high: float64 = double_double.log(x, &log_low);
+  var high: float64 = double_double.multiply(log_high, log_low, 1.4426950408889634,
+                                             2.0355273740931033e-17, &low);
+  // ln x within 2^-99 and the product within 2^-104 of their sum
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(high,
+                                                       low,
+                                                       fabs(high) * 1.262177448353619e-29,
+                                                       &clear);
+  if (clear) { return rounded; }
+  return double_double.log_rounded(x, 2);
+}
+
+export fn log10(x: float64) -> float64 {
+  // a positive normal x other than 1 takes the quick path
+  var bits: int64 = f64_bits(x);
+  if ((uint64)(bits - 0x0010000000000000) < 0x7FE0000000000000 && bits != 0x3FF0000000000000) {
+    var log_low: float64 = 0.0;
+    var bound: float64 = 0.0;
+    var quick: float64 = double_double.log_quick(x, &log_low, &bound);
+    var low: float64 = 0.0;
+    var scaled: float64 = double_double.multiply(quick, log_low, 0.4342944819032518,
+                                                 1.098319650216765e-17, &low);
+    // as in log2, with this constant
+    bound = (bound * 0.4342944819032518 * 1.0000000000000002 +
+             fabs(log_low) * 3.857e-16) + fabs(scaled) * 7.888609052210118e-31;
+    var clear: bool = false;
+    var rounded: float64 = double_double.round_if_within(scaled, low, bound, &clear);
+    if (clear) { return rounded; }
+  }
+  return log10_settled(bits);
+}
+
+// log10 past the quick path: nan, infinities, zero, negatives, 1, subnormals, and results the
+// bound leaves open
+@noinline fn log10_settled(bits: int64) -> float64 {
+  var x: float64 = f64_from_bits(bits);
+  var edge: float64 = 0.0;
+  if (double_double.log_special(x, &edge)) { return edge; }
+  // 10^k for k in 1..22 and its logarithm are exact, which the fast test leaves here
+  if (x >= 10.0 && x <= 1.0e22) {
+    var power: float64 = 10.0;
+    for k in 1..23 {
+      if (power == x) { return (float64)k; }
+      power = power * 10.0;
+    }
+  }
+  var log_low: float64 = 0.0;
+  var low: float64 = 0.0;
+  var log_high: float64 = double_double.log(x, &log_low);
+  var high: float64 = double_double.multiply(log_high, log_low, 0.4342944819032518,
+                                             1.098319650216765e-17, &low);
+  // as in log2
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(high,
+                                                       low,
+                                                       fabs(high) * 1.262177448353619e-29,
+                                                       &clear);
+  if (clear) { return rounded; }
+  return double_double.log_rounded(x, 10);
+}
+
+export fn log1p(x: float64) -> float64 {
+  if (is_nan(x) != 0) { return x; }
+  if (x < -1.0) { return NAN(); }
+  if (x == -1.0) { return -INF(); }
+  if (is_inf(x) != 0) { return x; }
+  if (x == 0.0) { return x; }
+  // below 2^-54 the result is x - x^2 / 2 with the square under half an ulp of x
+  if (fabs(x) < 5.551115123125783e-17) { return round_with_tail(x, false); }
+  var low: float64 = 0.0;
+  if (fabs(x) < 0.0078125) {
+    // within 2^-66 of ln(1 + x) in every mode
+    var near: float64 = double_double.log_near_one(x, &low);
+    var near_clear: bool = false;
+    var near_rounded: float64 = double_double.round_if_within(near,
+                                                              low,
+                                                              fabs(near) * 2.710505431213761e-20,
+                                                              &near_clear);
+    if (near_clear) { return near_rounded; }
+    return log1p_near_settled(x);
+  }
+  // ln(u + error) = ln u + error / u to 2^-106 with u = 1 + x rounded
+  var error: float64 = 0.0;
+  var u: float64 = double_double.two_sum(1.0, x, &error);
+  var quick: float64 = double_double.log_fast(u, &low);
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(quick, low + error / u,
+                                                       1.7e-20, &clear);
+  if (clear) { return rounded; }
+  return log1p_settled(x);
+}
+
+// log1p for 2^-54 <= |x| < 2^-7 that the series' bound leaves open: a pair within 2^-102.8 in
+// every mode, then fixed
+@noinline fn log1p_near_settled(x: float64) -> float64 {
+  var low: float64 = 0.0;
+  var high: float64 = double_double.log_near_one_accurate(x, &low);
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(high,
+                                                       low,
+                                                       fabs(high) * 3.1554436208840472e-30,
+                                                       &clear);
+  if (clear) { return rounded; }
+  return double_double.log1p_rounded(x);
+}
+
+// log1p for x past 2^-7 in size that the quick bound leaves open: a pair within 2^-98, then fixed
+@noinline fn log1p_settled(x: float64) -> float64 {
+  var low: float64 = 0.0;
+  var high: float64 = double_double.log1p(x, 0.0, &low);
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(high,
+                                                       low,
+                                                       fabs(high) * 2.524354896707238e-29,
+                                                       &clear);
+  if (clear) { return rounded; }
+  return double_double.log1p_rounded(x);
+}
+
+export fn log2p1(x: float64) -> float64 {
+  return log_one_plus(x, 2);
+}
+
+export fn log10p1(x: float64) -> float64 {
+  return log_one_plus(x, 10);
+}
+
+// log_b(1 + x) for b = 2 or 10 as ln(1 + x) times log_b e, the stages of log1p and the constant
+// as pairs
+fn log_one_plus(x: float64, base: int32) -> float64 {
+  if (is_nan(x) != 0) { return x; }
+  if (x < -1.0) { return NAN(); }
+  if (x == -1.0) { return -INF(); }
+  if (is_inf(x) != 0 || x == 0.0) { return x; }
+  var ten: bool = base == 10;
+  var factor: float64 = if (ten) 0.4342944819032518 else 1.4426950408889634;
+  var factor_low: float64 = if (ten) 1.098319650216765e-17 else 2.0355273740931033e-17;
+  if (fabs(x) < 5.551115123125783e-17) { return log_one_plus_tiny(x, factor, factor_low, base); }
+  var low: float64 = 0.0;
+  var high: float64 = 0.0;
+  var bound: float64 = 0.0;
+  if (fabs(x) < 0.0078125) {
+    // log_near_one holds to 2^-66 of ln(1 + x), and the product to 2^-100 of the result
+    var near_low: float64 = 0.0;
+    var near: float64 = double_double.log_near_one(x, &near_low);
+    high = double_double.multiply(near, near_low, factor, factor_low, &low);
+    bound = fabs(high) * 2.7105054312137615e-20;
+  } else {
+    // as in log1p, ln u + error / u with u = 1 + x rounded, within 1.7e-20 of ln(1 + x)
+    var error: float64 = 0.0;
+    var u: float64 = double_double.two_sum(1.0, x, &error);
+    var quick_low: float64 = 0.0;
+    var quick: float64 = double_double.log_fast(u, &quick_low);
+    high = double_double.multiply(quick, quick_low + error / u, factor, factor_low, &low);
+    bound = 1.7e-20 * factor * 1.0000001 + fabs(high) * 7.888609052210118e-31;
+  }
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(high, low, bound, &clear);
+  if (clear) { return rounded; }
+  return log_one_plus_settled(x, base);
+}
+
+// log_b(1 + x) past the quick pairs: exact results, powers just past them, the accurate pairs of
+// log1p under the bounds log1p takes, then fixed point
+@noinline fn log_one_plus_settled(x: float64, base: int32) -> float64 {
+  var ten: bool = base == 10;
+  var factor: float64 = if (ten) 0.4342944819032518 else 1.4426950408889634;
+  var factor_low: float64 = if (ten) 1.098319650216765e-17 else 2.0355273740931033e-17;
+  var error: float64 = 0.0;
+  var u: float64 = double_double.two_sum(1.0, x, &error);
+  // 1 + x exactly b^k gives k
+  if (error == 0.0) {
+    if (!ten && u == ldexp(1.0, ilogb(u))) { return (float64)ilogb(u); }
+    if (ten && u >= 10.0 && u <= 1.0e22) {
+      var power: float64 = 10.0;
+      for k in 1..23 {
+        if (power == u) { return (float64)k; }
+        power = power * 10.0;
+      }
+    }
+  }
+  // x = b^k past 2^53 gives k plus under half an ulp of k
+  if (!ten && x > 9007199254740992.0 && x == ldexp(1.0, ilogb(x))) {
+    return round_with_tail((float64)ilogb(x), true);
+  }
+  if (ten && x >= 1.0e17 && x <= 1.0e22) {
+    var power: float64 = 1.0e17;
+    for k in 17..23 {
+      if (power == x) { return round_with_tail((float64)k, true); }
+      power = power * 10.0;
+    }
+  }
+  var log_low: float64 = 0.0;
+  var log_high: float64 = 0.0;
+  var bound: float64 = 0.0;
+  if (fabs(x) < 0.0078125) {
+    log_high = double_double.log_near_one_accurate(x, &log_low);
+    bound = 3.1554436208840472e-30;
+  } else {
+    log_high = double_double.log1p(x, 0.0, &log_low);
+    bound = 2.524354896707238e-29;
+  }
+  var low: float64 = 0.0;
+  var high: float64 = double_double.multiply(log_high, log_low, factor, factor_low, &low);
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(high, low, fabs(high) * bound, &clear);
+  if (clear) { return rounded; }
+  return double_double.log1p_rounded_base(x, base);
+}
+
+// c (x - x^2 / 2) for 0 < |x| < 2^-54 and c = log_b e as a pair: the cube is under 2^-109 of it,
+// and the size is scaled clear of the subnormals
+fn log_one_plus_tiny(x: float64, factor: float64, factor_low: float64, base: int32) -> float64 {
+  var scaled: float64 = if (fabs(x) < 1.0e-290) x * 1.6069380442589903e+60 else x;
+  var y_low: float64 = 0.0;
+  var y: float64 = double_double.exact_product(scaled, factor, &y_low);
+  var tail: float64 = (y_low + scaled * factor_low) - y * (x * 0.5);
+  var bound: float64 = fabs(y) * 3.0814879110195774e-33;
+  var shift: int32 = if (scaled == x) 0 else -200;
+  var lower: float64 = double_double.scale_pair(y, tail - bound, shift);
+  if (lower == double_double.scale_pair(y, tail + bound, shift)) { return lower; }
+  return double_double.log_one_plus_tiny_fixed(x, base);
+}

@@ -1,0 +1,33 @@
+// std/rt/libm edge cases; exits with a bit for each failed check, so eight bits at most
+@noinline fn bits(x: float64) -> int64 { return __mtl_f64_bits(x); }
+
+@noinline fn opaque32(bits: uint32) -> float32 { return __mtl_f32_from_bits(bits); }
+
+fn main() -> int32 {
+  var infinity: float64 = __mtl_f64_from_bits(0x7FF0000000000000);
+  var bad: int32 = 0;
+  if (__mettle_m_pow(1.0e301, 1.0) != 1.0e301) { bad = bad | 1; }
+  if (__mettle_m_pow(-2.0, infinity) != infinity || __mettle_m_pow(-1.0, -infinity) != 1.0) {
+    bad = bad | 2;
+  }
+  if (__mettle_m_pow(-infinity, 0.5) != infinity || __mettle_m_pow(-2.0, 1.0e301) != infinity) {
+    bad = bad | 4;
+  }
+  if (__mettle_m_pow(-0.0, -1025.0) != -infinity) { bad = bad | 8; }
+  if (bits(__mettle_m_exp2(-882.4228768413577)) != 632719139586262801) { bad = bad | 16; }
+  var distance: int64 = bits(__mettle_m_exp2(604.5799760265431)) - 7329585084754571743;
+  if (distance < -1 || distance > 1) { bad = bad | 32; }
+  var largest: float32 = opaque32((uint32)0x7F7FFFFF);
+  if (__mettle_m_exp2(10.0) != 1024.0 || __mettle_m_pow(3.0, 4.0) != 81.0 ||
+      __mettle_m_powf(largest, 1.0) != largest || __mettle_m_powf(-1.0, largest) != 1.0) {
+    bad = bad | 64;
+  }
+  var subnormal: float64 = __mtl_f64_from_bits(-9223372035801119929);
+  var angle: int64 = bits(__mettle_m_atan2(subnormal, __mtl_f64_from_bits(3197591265899853367)));
+  var angle_distance: int64 = angle - -7908558624583280163;
+  if (angle_distance < -1 || angle_distance > 1 ||
+      __mtl_f32_bits(__mettle_m_atan2f(largest, -largest)) != (uint32)0x4016CBE4) {
+    bad = bad | 128;
+  }
+  return bad;
+}

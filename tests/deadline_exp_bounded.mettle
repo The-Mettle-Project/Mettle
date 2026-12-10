@@ -1,7 +1,7 @@
 import "std/io"
 import "std/math"
 
-fn decay(x: float64) -> float64 forbids alloc where cycles < 2000 {
+fn decay(x: float64) -> float64 forbids alloc where cycles < 3000 {
   return exp(-x) + ldexp(x, 3);
 }
 

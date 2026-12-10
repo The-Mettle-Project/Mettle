@@ -1,0 +1,4 @@
+// support for math_namespaced_import: a library that keeps std/math under a name
+import "std/math" as math;
+
+export fn half_sine(x: float64) -> float64 { return math.sin(x) * 0.5; }

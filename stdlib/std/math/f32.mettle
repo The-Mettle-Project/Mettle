@@ -1,0 +1,744 @@
+// float32 forms of the std/math functions
+import "std/math/float";
+import "std/math/pow";
+import "std/math/round";
+import "std/math/trig";
+import "std/math/arc";
+import "std/math/hyper";
+import "std/math/root";
+import "std/math/exp";
+import "std/math/log";
+import "std/math/erf";
+import "std/math/double_double" as double_double;
+import "std/math/gamma";
+
+const ERF_MIDPOINTS: uint64[1] = [0];
+const ERFC_MIDPOINTS: uint64[1] = [0];
+const SIN_MIDPOINTS: uint64[1] = [0];
+const COS_MIDPOINTS: uint64[1] = [0];
+const TAN_MIDPOINTS: uint64[1] = [0];
+const ASIN_MIDPOINTS: uint64[1] = [0];
+const ACOS_MIDPOINTS: uint64[1] = [0];
+const ATAN_MIDPOINTS: uint64[1] = [0];
+const SINH_MIDPOINTS: uint64[1] = [0];
+const COSH_MIDPOINTS: uint64[1] = [0];
+const ASINH_MIDPOINTS: uint64[1] = [0];
+const ACOSH_MIDPOINTS: uint64[1] = [0];
+const ATANH_MIDPOINTS: uint64[1] = [0];
+const EXPM1_MIDPOINTS: uint64[1] = [0];
+const LOG1P_MIDPOINTS: uint64[1] = [0];
+const CBRT_MIDPOINTS: uint64[1] = [0];
+const LGAMMA_MIDPOINTS: uint64[1] = [0];
+const TGAMMA_MIDPOINTS: uint64[1] = [0];
+const EXP_MIDPOINTS: uint64[1] = [0];
+const EXP2_MIDPOINTS: uint64[1] = [0];
+const LOG_MIDPOINTS: uint64[1] = [0];
+const LOG2_MIDPOINTS: uint64[1] = [0];
+const LOG10_MIDPOINTS: uint64[1] = [0];
+const TANH_MIDPOINTS: uint64[1] = [0];
+const RSQRT_MIDPOINTS: uint64[1] = [0];
+
+// whether a double lies halfway between two neighboring float32 values: from 2^-126 up bit 28 is
+// set and none below it, and under 2^-126 the double is an odd multiple of 2^-150
+@inline fn float32_midpoint(wide: float64) -> bool {
+  var bits: int64 = f64_bits(wide) & 0x7FFFFFFFFFFFFFFF;
+  if (bits >= 0x3810000000000000) { return (bits & 0x1FFFFFFF) == 0x10000000; }
+  if (bits < 0x3690000000000000) { return false; }
+  var place: int64 = 925 - (bits >> 52);
+  var significand: int64 = (bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000;
+  return (significand & (((int64)2 << place) - 1)) == ((int64)1 << place);
+}
+
+// wide moved a double ulp away from zero for a positive side or toward it for a negative one,
+// then narrowed; from a float32 midpoint the narrowing then rounds as f(x) does on that side
+fn narrow_side(wide: float64, side: int32) -> float32 {
+  if (side == 0) { return (float32)wide; }
+  return (float32)f64_from_bits(f64_bits(wide) + (if (side > 0) 1 else -1));
+}
+
+// the float32 that y - bound and y + bound both round to, which f(x) then rounds to as well when
+// it lies between them; found_out says whether they agree, and a zero y leaves its sign open
+@inline fn settle(y: float64, bound: float64, found_out: bool*) -> float32 {
+  var lower: float32 = (float32)(y - bound);
+  *found_out = lower == (float32)(y + bound) && y != 0.0;
+  return lower;
+}
+
+// f(x) rounded in the current mode to a double narrows to f(x) rounded to a float32 unless it is
+// a float32 midpoint; then the list of such x gives the side of f(x), each entry (bits << 1) | 1
+// when |f(x)| is above the midpoint, from tests/math/midpoints.sh
+@inline fn narrow(wide: float64, x: float32, list: uint64*, count: int64) -> float32 {
+  if (!float32_midpoint(wide)) { return (float32)wide; }
+  return narrow_listed(wide, x, list, count);
+}
+
+@noinline fn narrow_listed(wide: float64, x: float32, list: uint64*, count: int64) -> float32 {
+  var key: uint64 = (uint64)bits_from_f32(x);
+  for i in 0..count {
+    if ((list[i] >> 1) == key) { return narrow_side(wide, if ((list[i] & 1) != 0) 1 else -1); }
+  }
+  return (float32)wide;
+}
+
+@inline export fn f32_abs(x: float32) -> float32 {
+  return f32_from_bits(bits_from_f32(x) & (uint32)0x7FFFFFFF);
+}
+
+@inline export fn f32_copysign(magnitude: float32, sign: float32) -> float32 {
+  return f32_from_bits((bits_from_f32(magnitude) & (uint32)0x7FFFFFFF) |
+                       (bits_from_f32(sign) & (uint32)0x80000000));
+}
+
+// a nan input gives the other input, and -0 sorts below +0
+@inline export fn f32_min(a: float32, b: float32) -> float32 {
+  if (a != a) { return b; }
+  if (b != b) { return a; }
+  if (a < b) { return a; }
+  if (b < a) { return b; }
+  return f32_from_bits(bits_from_f32(a) | bits_from_f32(b));
+}
+
+@inline export fn f32_max(a: float32, b: float32) -> float32 {
+  if (a != a) { return b; }
+  if (b != b) { return a; }
+  if (a > b) { return a; }
+  if (b > a) { return b; }
+  return f32_from_bits(bits_from_f32(a) & bits_from_f32(b));
+}
+
+@inline export fn f32_clamp(value: float32, lo: float32, hi: float32) -> float32 {
+  var low: float32 = if (value < lo) lo else value;
+  return if (low > hi) hi else low;
+}
+
+@inline export fn f32_lerp(a: float32, b: float32, t: float32) -> float32 {
+  return a + (b - a) * t;
+}
+
+@inline export fn f32_sqrt(x: float32) -> float32 {
+  return __mtl_sqrt(x);
+}
+
+@inline export fn f32_rsqrt(x: float32) -> float32 {
+  if (!(x > 0.0 && x <= 3.40282347e38)) {
+    return (float32)(1.0 / __mtl_sqrt(if (x == 0.0) 0.0 else (float64)x));
+  }
+  var y: float64 = 1.0 / __mtl_sqrt((float64)x);
+  // the root and the quotient each round once, so y is within 2^-52 of the result
+  var found: bool = false;
+  var rounded: float32 = settle(y, y * 8.881784197001252e-16, &found);
+  if (found) { return rounded; }
+  return rsqrt_narrowed(x);
+}
+
+@noinline fn rsqrt_narrowed(x: float32) -> float32 {
+  return narrow(rsqrt((float64)x), x, &RSQRT_MIDPOINTS[0], 0);
+}
+
+@inline export fn f32_trunc(x: float32) -> float32 {
+  var whole: float32 = f32_copysign((float32)(int32)x, x);
+  return if (f32_abs(x) < 8388608.0) whole else x;
+}
+
+@inline export fn f32_floor(x: float32) -> float32 {
+  var truncated: float32 = f32_trunc(x);
+  return if (truncated > x) truncated - 1.0 else truncated;
+}
+
+@inline export fn f32_ceil(x: float32) -> float32 {
+  var truncated: float32 = f32_trunc(x);
+  return if (truncated < x) truncated + 1.0 else truncated;
+}
+
+@inline export fn f32_round(x: float32) -> float32 {
+  var truncated: float32 = f32_trunc(x);
+  var away: float32 = truncated + f32_copysign(1.0, x);
+  return if (f32_abs(x - truncated) >= 0.5) away else truncated;
+}
+
+@inline export fn f32_exp(x: float32) -> float32 {
+  if (x != x) { return x; }
+  if (x > 89.0) { return if (x > 3.40282347e38) x else (float32)(1.0e300 * (float64)x); }
+  if (x < -3.40282347e38) { return 0.0; }
+  // e^-104 is under half the smallest subnormal, and every result below it rounds the same way
+  var clamped: float64 = if (x < -104.0) -104.0 else (float64)x;
+  var y: float64 = double_double.exp_coarse(clamped);
+  // exp_coarse holds to 2^-48 of the result
+  var found: bool = false;
+  var rounded: float32 = settle(y, y * 1.4210854715202004e-14, &found);
+  if (found) { return rounded; }
+  return exp_narrowed(x);
+}
+
+@noinline fn exp_narrowed(x: float32) -> float32 {
+  return narrow(exp((float64)x), x, &EXP_MIDPOINTS[0], 0);
+}
+
+@inline export fn f32_exp2(x: float32) -> float32 {
+  if (x != x) { return x; }
+  if (x > 129.0) { return if (x > 3.40282347e38) x else (float32)(1.0e300 * (float64)x); }
+  if (x < -3.40282347e38) { return 0.0; }
+  var clamped: float64 = if (x < -151.0) -151.0 else (float64)x;
+  var scaled: float64 = clamped * 128.0;
+  var k: int64 = double_double.round_away(scaled);
+  // x - k / 128 is exact for a float32 x
+  var r: float64 = (clamped - (float64)k * 0.0078125) * 0.6931471805599453;
+  var y: float64 = double_double.exp_coarse_reduced(k, r);
+  var found: bool = false;
+  var rounded: float32 = settle(y, y * 1.4210854715202004e-14, &found);
+  if (found) { return rounded; }
+  return exp2_narrowed(x);
+}
+
+@noinline fn exp2_narrowed(x: float32) -> float32 {
+  return narrow(exp2((float64)x), x, &EXP2_MIDPOINTS[0], 0);
+}
+
+// ln x for a positive normal double x to 2^-45: x = 2^e m with m in sqrt(1/2)..sqrt(2), and
+// ln m = 2 atanh(t) with t = (m - 1) / (m + 1) under 0.172, summed to t^15
+fn log_parts(x: float64, exponent_out: float64*) -> float64 {
+  var bits: int64 = __mtl_f64_bits(x);
+  var exponent: int64 = ((bits >> 52) & 2047) - 1023;
+  var mantissa: float64 = __mtl_f64_from_bits((bits & 0x000FFFFFFFFFFFFF) | 0x3FF0000000000000);
+  if (mantissa > 1.4142135623730951) {
+    mantissa = mantissa * 0.5;
+    exponent = exponent + 1;
+  }
+  *exponent_out = (float64)exponent;
+  var t: float64 = (mantissa - 1.0) / (mantissa + 1.0);
+  var z: float64 = t * t;
+  var series: float64 = 1.0 + z * (0.3333333333333333 + z * (0.2 + z * (0.14285714285714285 +
+                        z * (0.1111111111111111 + z * (0.09090909090909091 +
+                            z * (0.07692307692307693 + z * 0.06666666666666667))))));
+  return 2.0 * t * series;
+}
+
+// nan, infinity, zero, negative and one for the f32 logarithms
+fn f32_log_edge(x: float32, result_out: float32*) -> bool {
+  if (x != x || x > 3.40282347e38) {
+    *result_out = x;
+    return true;
+  }
+  if (x <= 0.0) {
+    var bits: uint32 = if (x == 0.0) (uint32)0xFF800000 else (uint32)0x7FC00000;
+    *result_out = f32_from_bits(bits);
+    return true;
+  }
+  // the zero difference m - 1 is -0 when rounding down
+  if (x == 1.0) {
+    *result_out = 0.0;
+    return true;
+  }
+  return false;
+}
+
+@inline export fn f32_log(x: float32) -> float32 {
+  var edge: float32 = 0.0;
+  if (f32_log_edge(x, &edge)) { return edge; }
+  var exponent: float64 = 0.0;
+  var log_mantissa: float64 = log_parts((float64)x, &exponent);
+  var y: float64 = exponent * 0.6931471805599453 + log_mantissa;
+  // the parts hold to 2^-45, and past x near 1 the result is a third of ln 2 or more
+  var found: bool = false;
+  var rounded: float32 = settle(y, fabs(y) * 1.1368683772161603e-13, &found);
+  if (found) { return rounded; }
+  return log_narrowed(x);
+}
+
+@noinline fn log_narrowed(x: float32) -> float32 {
+  return narrow(log((float64)x), x, &LOG_MIDPOINTS[0], 0);
+}
+
+@inline export fn f32_log2(x: float32) -> float32 {
+  var edge: float32 = 0.0;
+  if (f32_log_edge(x, &edge)) { return edge; }
+  var exponent: float64 = 0.0;
+  var log_mantissa: float64 = log_parts((float64)x, &exponent);
+  var y: float64 = exponent + log_mantissa * 1.4426950408889634;
+  var found: bool = false;
+  var rounded: float32 = settle(y, fabs(y) * 1.1368683772161603e-13, &found);
+  if (found) { return rounded; }
+  return log2_narrowed(x);
+}
+
+@noinline fn log2_narrowed(x: float32) -> float32 {
+  return narrow(log2((float64)x), x, &LOG2_MIDPOINTS[0], 0);
+}
+
+@inline export fn f32_log10(x: float32) -> float32 {
+  var edge: float32 = 0.0;
+  if (f32_log_edge(x, &edge)) { return edge; }
+  // 10^k for k in 1..10 is a float32, and its logarithm is exact
+  if (x >= 10.0 && x <= 1.0e10) {
+    var power: float32 = 10.0;
+    for k in 1..11 {
+      if (power == x) { return (float32)k; }
+      power = power * 10.0;
+    }
+  }
+  var exponent: float64 = 0.0;
+  var log_mantissa: float64 = log_parts((float64)x, &exponent);
+  var y: float64 = exponent * 0.30102999566398120 + log_mantissa * 0.4342944819032518;
+  var found: bool = false;
+  var rounded: float32 = settle(y, fabs(y) * 1.1368683772161603e-13, &found);
+  if (found) { return rounded; }
+  return log10_narrowed(x);
+}
+
+@noinline fn log10_narrowed(x: float32) -> float32 {
+  return narrow(log10((float64)x), x, &LOG10_MIDPOINTS[0], 0);
+}
+
+export fn f32_pow(base: float32, exponent: float32) -> float32 {
+  var wide: float64 = pow((float64)base, (float64)exponent);
+  if (!float32_midpoint(wide)) { return (float32)wide; }
+  return narrow_side(wide, pow_side((float64)base, (float64)exponent, fabs(wide)));
+}
+
+@inline export fn f32_tanh(x: float32) -> float32 {
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  // past 10 the result is 1 less 2 e^-20, under a fifth of a float32 ulp
+  if (a > 10.0) { return (float32)copysign(if (is_inf(wide) != 0) 1.0 else 1.0 - 1.0e-9, wide); }
+  var y: float64 = 0.0;
+  if (a < 0.0625) {
+    // taylor terms to x^9, error 2^-47
+    var square: float64 = wide * wide;
+    y = wide + wide * square * (-0.3333333333333333 + square * (0.13333333333333333 + square *
+                                (-0.05396825396825397 + square * 0.021869488536155203)));
+  } else {
+    // e - 1 keeps 2^-45 of itself from e^2a within 2^-48
+    var e: float64 = double_double.exp_coarse(2.0 * a);
+    y = copysign((e - 1.0) / (e + 1.0), wide);
+  }
+  var found: bool = false;
+  var rounded: float32 = settle(y, fabs(y) * 1.1368683772161603e-13, &found);
+  if (found) { return rounded; }
+  return tanh_narrowed(x);
+}
+
+@noinline fn tanh_narrowed(x: float32) -> float32 {
+  return narrow(tanh((float64)x), x, &TANH_MIDPOINTS[0], 0);
+}
+
+@inline export fn f32_sigmoid(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var a: float64 = fabs((float64)x);
+  var e: float64 = double_double.exp_coarse(if (a > 120.0) -120.0 else -a);
+  var denominator: float64 = 1.0 + e;
+  return (float32)(if (x >= 0.0) 1.0 / denominator else e / denominator);
+}
+
+export fn f32_erf(x: float32) -> float32 {
+  return narrow(erf((float64)x), x, &ERF_MIDPOINTS[0], 0);
+}
+
+export fn f32_erfc(x: float32) -> float32 {
+  return narrow(erfc((float64)x), x, &ERFC_MIDPOINTS[0], 0);
+}
+
+// x phi(x) = x erfc(-x / sqrt 2) / 2
+export fn f32_gelu(x: float32) -> float32 {
+  if (x != x) { return x; }
+  // below -40 the result is a negative number under the smallest subnormal
+  if (x < -40.0) { return (float32)-f64_from_bits(1); }
+  var wide: float64 = (float64)x;
+  return (float32)(0.5 * wide * erfc(wide * -0.7071067811865476));
+}
+
+export fn f32_sin(x: float32) -> float32 {
+  if (fabs((float64)x) < 1647099.0) {
+    var found: bool = false;
+    var y: float64 = double_double.sine_coarse((float64)x, 0, &found);
+    if (found) {
+      var rounded: float32 = settle(y, fabs(y) * 2.842170943040401e-14, &found);
+      if (found) { return rounded; }
+    }
+  }
+  return sin_narrowed(x);
+}
+
+@noinline fn sin_narrowed(x: float32) -> float32 {
+  return narrow(sin((float64)x), x, &SIN_MIDPOINTS[0], 0);
+}
+
+export fn f32_cos(x: float32) -> float32 {
+  if (fabs((float64)x) < 1647099.0) {
+    var found: bool = false;
+    var y: float64 = double_double.sine_coarse((float64)x, 1, &found);
+    if (found) {
+      var rounded: float32 = settle(y, fabs(y) * 2.842170943040401e-14, &found);
+      if (found) { return rounded; }
+    }
+  }
+  return cos_narrowed(x);
+}
+
+@noinline fn cos_narrowed(x: float32) -> float32 {
+  return narrow(cos((float64)x), x, &COS_MIDPOINTS[0], 0);
+}
+
+export fn f32_tan(x: float32) -> float32 {
+  if (fabs((float64)x) < 1647099.0) {
+    var found: bool = false;
+    var y: float64 = double_double.tangent_coarse((float64)x, &found);
+    if (found) {
+      var rounded: float32 = settle(y, fabs(y) * 2.842170943040401e-14, &found);
+      if (found) { return rounded; }
+    }
+  }
+  return tan_narrowed(x);
+}
+
+@noinline fn tan_narrowed(x: float32) -> float32 {
+  return narrow(tan((float64)x), x, &TAN_MIDPOINTS[0], 0);
+}
+
+export fn f32_fdim(x: float32, y: float32) -> float32 {
+  if (x != x || y != y) { return x + y; }
+  if (x > y) { return x - y; }
+  return 0.0;
+}
+
+export fn f32_nextafter(x: float32, toward: float32) -> float32 {
+  if (x != x || toward != toward) { return x + toward; }
+  if (x == toward) { return toward; }
+  if (x == 0.0) { return f32_copysign(f32_from_bits((uint32)1), toward); }
+  var bits: uint32 = bits_from_f32(x);
+  if ((x < toward) == (x > 0.0)) { return f32_from_bits(bits + (uint32)1); }
+  return f32_from_bits(bits - (uint32)1);
+}
+
+// every float is exact as a double, so these go through the float64 forms
+export fn f32_ilogb(x: float32) -> int32 {
+  return ilogb((float64)x);
+}
+
+export fn f32_logb(x: float32) -> float32 {
+  return (float32)logb((float64)x);
+}
+
+// past 2^400 either way the float result saturates, and a float times 2^n for |n| <= 400 is
+// exact as a double, so the conversion rounds once
+export fn f32_ldexp(x: float32, n: int32) -> float32 {
+  var clamped: int32 = if (n > 400) 400 else if (n < -400) -400 else n;
+  return (float32)ldexp((float64)x, clamped);
+}
+
+export fn f32_scalbn(x: float32, n: int32) -> float32 {
+  return f32_ldexp(x, n);
+}
+
+export fn f32_rint(x: float32) -> float32 {
+  if (!(f32_abs(x) < 8388608.0)) { return x; }
+  var shifted: float32 = 0.0;
+  if (x > 0.0) {
+    shifted = (x + 8388608.0) - 8388608.0;
+  } else {
+    shifted = (x - 8388608.0) + 8388608.0;
+  }
+  return f32_copysign(shifted, x);
+}
+
+export fn f32_nearbyint(x: float32) -> float32 {
+  return f32_rint(x);
+}
+
+export fn f32_lrint(x: float32) -> int64 {
+  return lrint((float64)f32_rint(x));
+}
+
+export fn f32_lround(x: float32) -> int64 {
+  return lround((float64)x);
+}
+
+export fn f32_modf(x: float32, whole_out: float32*) -> float32 {
+  var whole: float64 = 0.0;
+  var fraction: float64 = modf((float64)x, &whole);
+  *whole_out = (float32)whole;
+  return (float32)fraction;
+}
+
+// the remainders are exact and no larger than |y|, so they fit a float
+export fn f32_fmod(x: float32, y: float32) -> float32 {
+  return (float32)fmod((float64)x, (float64)y);
+}
+
+export fn f32_remquo(x: float32, y: float32, quotient_out: int32*) -> float32 {
+  return (float32)remquo((float64)x, (float64)y, quotient_out);
+}
+
+export fn f32_remainder(x: float32, y: float32) -> float32 {
+  return (float32)remainder((float64)x, (float64)y);
+}
+
+// 1 - x^2 is exact from |x| = 1/2 up, and below it rounds once, so the root keeps 2^-52 of itself
+export fn f32_asin(x: float32) -> float32 {
+  var a: float64 = fabs((float64)x);
+  if (a < 1.0) {
+    var y: float64 = copysign(double_double.atan_coarse(a, __mtl_sqrt(1.0 - a * a)), (float64)x);
+    var found: bool = false;
+    var rounded: float32 = settle(y, fabs(y) * 2.842170943040401e-14, &found);
+    if (found) { return rounded; }
+  }
+  return asin_narrowed(x);
+}
+
+@noinline fn asin_narrowed(x: float32) -> float32 {
+  return narrow(asin((float64)x), x, &ASIN_MIDPOINTS[0], 0);
+}
+
+export fn f32_acos(x: float32) -> float32 {
+  var a: float64 = fabs((float64)x);
+  if (a < 1.0) {
+    var y: float64 = double_double.atan_coarse(__mtl_sqrt(1.0 - a * a), a);
+    if (x < 0.0) { y = 3.141592653589793 - y; }
+    var found: bool = false;
+    var rounded: float32 = settle(y, y * 2.842170943040401e-14, &found);
+    if (found) { return rounded; }
+  }
+  return acos_narrowed(x);
+}
+
+@noinline fn acos_narrowed(x: float32) -> float32 {
+  return narrow(acos((float64)x), x, &ACOS_MIDPOINTS[0], 0);
+}
+
+export fn f32_atan(x: float32) -> float32 {
+  var a: float64 = fabs((float64)x);
+  if (a <= 3.40282347e38) {
+    var y: float64 = copysign(double_double.atan_coarse(a, 1.0), (float64)x);
+    var found: bool = false;
+    var rounded: float32 = settle(y, fabs(y) * 2.842170943040401e-14, &found);
+    if (found) { return rounded; }
+  }
+  return atan_narrowed(x);
+}
+
+@noinline fn atan_narrowed(x: float32) -> float32 {
+  return narrow(atan((float64)x), x, &ATAN_MIDPOINTS[0], 0);
+}
+
+// ln(1 + w) for w > -1 to 2^-44: ln u for u = 1 + w rounded, and (w - (u - 1)) / u for what the
+// sum dropped, exact in every mode from |w| = 2^-28 up; below it w - w^2 / 2 misses by w^3 / 3
+fn log1p_coarse(w: float64) -> float64 {
+  if (fabs(w) < 3.725290298461914e-09) { return w - w * w * 0.5; }
+  var u: float64 = 1.0 + w;
+  var exponent: float64 = 0.0;
+  var log_mantissa: float64 = log_parts(u, &exponent);
+  return exponent * 0.6931471805599453 + (log_mantissa + (w - (u - 1.0)) / u);
+}
+
+// the float32 a pair of ends 2^-44 of y off both round to; found_out says whether they agree
+@inline fn settle_coarse(y: float64, found_out: bool*) -> float32 {
+  return settle(y, fabs(y) * 5.684341886080802e-14, found_out);
+}
+
+// below 1/2 the odd series to a^13 misses by a^15 / 15!, and past it e - 1/e loses at most a
+// factor 2.2 of e^a's 2^-48
+export fn f32_sinh(x: float32) -> float32 {
+  var a: float64 = fabs((float64)x);
+  if (a <= 100.0) {
+    var y: float64 = 0.0;
+    if (a < 0.5) {
+      var square: float64 = a * a;
+      y = a + a * square * (0.16666666666666666 + square * (0.008333333333333333 + square *
+                            (1.984126984126984e-04 + square * (2.7557319223985893e-06 + square *
+                             (2.505210838544172e-08 + square * 1.6059043836821613e-10)))));
+    } else {
+      var e: float64 = double_double.exp_coarse(a);
+      y = 0.5 * (e - 1.0 / e);
+    }
+    var found: bool = false;
+    var rounded: float32 = settle_coarse(copysign(y, (float64)x), &found);
+    if (found) { return rounded; }
+  }
+  return sinh_narrowed(x);
+}
+
+@noinline fn sinh_narrowed(x: float32) -> float32 {
+  return narrow(sinh((float64)x), x, &SINH_MIDPOINTS[0], 0);
+}
+
+export fn f32_cosh(x: float32) -> float32 {
+  var a: float64 = fabs((float64)x);
+  if (a <= 100.0) {
+    var e: float64 = double_double.exp_coarse(a);
+    var found: bool = false;
+    var rounded: float32 = settle_coarse(0.5 * (e + 1.0 / e), &found);
+    if (found) { return rounded; }
+  }
+  return cosh_narrowed(x);
+}
+
+@noinline fn cosh_narrowed(x: float32) -> float32 {
+  return narrow(cosh((float64)x), x, &COSH_MIDPOINTS[0], 0);
+}
+
+// below 1/16 the odd series to a^13 misses by a^15 / 70, and past it ln(a + sqrt(a^2 + 1)) holds
+// 2^-47 of itself
+export fn f32_asinh(x: float32) -> float32 {
+  var a: float64 = fabs((float64)x);
+  if (a <= 3.40282347e38) {
+    var y: float64 = 0.0;
+    if (a < 0.0625) {
+      var square: float64 = a * a;
+      y = a + a * square * (-0.16666666666666666 + square * (0.075 + square *
+                            (-0.044642857142857144 + square * (0.030381944444444444 + square *
+                             (-0.022372159090909092 + square * 0.017352764423076924)))));
+    } else {
+      var exponent: float64 = 0.0;
+      var log_mantissa: float64 = log_parts(a + __mtl_sqrt(a * a + 1.0), &exponent);
+      y = exponent * 0.6931471805599453 + log_mantissa;
+    }
+    var found: bool = false;
+    var rounded: float32 = settle_coarse(copysign(y, (float64)x), &found);
+    if (found) { return rounded; }
+  }
+  return asinh_narrowed(x);
+}
+
+@noinline fn asinh_narrowed(x: float32) -> float32 {
+  return narrow(asinh((float64)x), x, &ASINH_MIDPOINTS[0], 0);
+}
+
+// ln(1 + t + sqrt(t (x + 1))) with t = x - 1 exact
+export fn f32_acosh(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  if (wide > 1.0 && wide <= 3.40282347e38) {
+    var t: float64 = wide - 1.0;
+    var y: float64 = log1p_coarse(t + __mtl_sqrt(t * (wide + 1.0)));
+    var found: bool = false;
+    var rounded: float32 = settle_coarse(y, &found);
+    if (found) { return rounded; }
+  }
+  return acosh_narrowed(x);
+}
+
+@noinline fn acosh_narrowed(x: float32) -> float32 {
+  return narrow(acosh((float64)x), x, &ACOSH_MIDPOINTS[0], 0);
+}
+
+// ln(1 + 2a / (1 - a)) / 2 with 1 - a exact from a = 1/2 up
+export fn f32_atanh(x: float32) -> float32 {
+  var a: float64 = fabs((float64)x);
+  if (a < 1.0 && a > 0.0) {
+    var y: float64 = 0.5 * log1p_coarse(2.0 * a / (1.0 - a));
+    var found: bool = false;
+    var rounded: float32 = settle_coarse(copysign(y, (float64)x), &found);
+    if (found) { return rounded; }
+  }
+  return atanh_narrowed(x);
+}
+
+@noinline fn atanh_narrowed(x: float32) -> float32 {
+  return narrow(atanh((float64)x), x, &ATANH_MIDPOINTS[0], 0);
+}
+
+// below 1/2 the series to x^14 / 14! misses by x^15 / 15!, and past it e - 1 loses at most a
+// factor 2.6 of e^x's 2^-48
+export fn f32_expm1(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  if (wide > -104.0 && wide < 89.0) {
+    var y: float64 = 0.0;
+    if (fabs(wide) < 0.5) {
+      y = wide + wide * wide * (0.5 + wide * (0.16666666666666666 + wide *
+                                (0.041666666666666664 + wide * (0.008333333333333333 + wide *
+                                 (0.001388888888888889 + wide * (1.984126984126984e-04 + wide *
+                                  (2.48015873015873e-05 + wide * (2.7557319223985893e-06 + wide *
+                                   (2.755731922398589e-07 + wide * (2.505210838544172e-08 + wide *
+                                    (2.08767569878681e-09 + wide * (1.6059043836821613e-10 +
+                                     wide * 1.1470745597729725e-11))))))))))));
+    } else {
+      y = double_double.exp_coarse(wide) - 1.0;
+    }
+    var found: bool = false;
+    var rounded: float32 = settle_coarse(y, &found);
+    if (found) { return rounded; }
+  }
+  return expm1_narrowed(x);
+}
+
+@noinline fn expm1_narrowed(x: float32) -> float32 {
+  return narrow(expm1((float64)x), x, &EXPM1_MIDPOINTS[0], 0);
+}
+
+export fn f32_log1p(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  if (wide > -1.0 && wide <= 3.40282347e38) {
+    var found: bool = false;
+    var rounded: float32 = settle_coarse(log1p_coarse(wide), &found);
+    if (found) { return rounded; }
+  }
+  return log1p_narrowed(x);
+}
+
+@noinline fn log1p_narrowed(x: float32) -> float32 {
+  return narrow(log1p((float64)x), x, &LOG1P_MIDPOINTS[0], 0);
+}
+
+export fn f32_cbrt(x: float32) -> float32 {
+  return narrow(cbrt((float64)x), x, &CBRT_MIDPOINTS[0], 0);
+}
+
+export fn f32_atan2(y: float32, x: float32) -> float32 {
+  var y_size: float64 = fabs((float64)y);
+  var x_size: float64 = fabs((float64)x);
+  // a quotient under 2^-126 can sit on a float32 midpoint, which the wide path settles
+  if (y_size > 0.0 && x_size > 0.0 && y_size <= 3.40282347e38 && x_size <= 3.40282347e38 &&
+      y_size >= x_size * 1.1754943508222875e-38) {
+    var angle: float64 = double_double.atan_coarse(y_size, x_size);
+    if (x < 0.0) { angle = 3.141592653589793 - angle; }
+    var found: bool = false;
+    var rounded: float32 = settle(copysign(angle, (float64)y), angle * 2.842170943040401e-14,
+                                  &found);
+    if (found) { return rounded; }
+  }
+  return atan2_narrowed(y, x);
+}
+
+@noinline fn atan2_narrowed(y: float32, x: float32) -> float32 {
+  var wide: float64 = atan2((float64)y, (float64)x);
+  if (!float32_midpoint(wide)) { return (float32)wide; }
+  return narrow_side(wide, atan2_side((float64)y, (float64)x, fabs(wide)));
+}
+
+// 1, 0 or -1 as |atan2(y, x)| is above, at or below size, a float32 midpoint it rounds to, for
+// float32 y and x; near pi and pi / 2 no double is a float32 midpoint
+@noinline fn atan2_side(y: float64, x: float64, size: float64) -> int32 {
+  var y_size: float64 = fabs(y);
+  var x_size: float64 = fabs(x);
+  if (!(x < 0.0) && y_size < x_size * 3.725290298461914e-09) {
+    // r = y / x is 2^-49 of itself or more from a midpoint off it, and atan r is under r by less
+    // than 2^-57 of it, so the remainder of y / size decides, with a whole quotient below
+    var product_error: float64 = 0.0;
+    var product: float64 = double_double.exact_product(size, x_size, &product_error);
+    var remainder: float64 = (y_size - product) - product_error;
+    return if (remainder > 0.0) 1 else -1;
+  }
+  var guess_low: float64 = 0.0;
+  var guess: float64 = double_double.atan_ratio_accurate(y_size, 0.0, x_size, 0.0, &guess_low);
+  return double_double.atan_ratio_side(y_size, x_size, guess, guess_low, x < 0.0, size);
+}
+
+export fn f32_hypot(x: float32, y: float32) -> float32 {
+  var wide: float64 = hypot((float64)x, (float64)y);
+  if (!float32_midpoint(wide)) { return (float32)wide; }
+  // the squares of float32 values and of a midpoint are exact doubles, and the square of the
+  // midpoint is within a factor two of the sum, so the sign of the difference is exact
+  var first: float64 = (float64)x * (float64)x;
+  var second: float64 = (float64)y * (float64)y;
+  var low: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(first, second, &low);
+  var difference: float64 = (sum - wide * wide) + low;
+  return narrow_side(wide, if (difference > 0.0) 1 else if (difference < 0.0) -1 else 0);
+}
+
+export fn f32_lgamma(x: float32) -> float32 {
+  return narrow(lgamma((float64)x), x, &LGAMMA_MIDPOINTS[0], 0);
+}
+
+export fn f32_tgamma(x: float32) -> float32 {
+  return narrow(tgamma((float64)x), x, &TGAMMA_MIDPOINTS[0], 0);
+}

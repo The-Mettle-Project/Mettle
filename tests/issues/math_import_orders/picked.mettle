@@ -1,0 +1,2 @@
+import { cos, pow } from "std/math";
+export fn picked_value() -> float64 { return cos(0.0) + pow(2.0, 3.0); }

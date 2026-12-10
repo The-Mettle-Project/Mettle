@@ -1,0 +1,443 @@
+// the hyperbolic functions and their inverses
+import "std/math/float";
+import "std/math/constants";
+import "std/math/root";
+import "std/math/double_double" as double_double;
+
+export fn sinh(x: float64) -> float64 {
+  if (x != x) { return x; }
+  var a: float64 = fabs(x);
+  // past 711 the result overflows, rounded in the current mode by this one multiply
+  if (a > 711.0) { return x * 8.98846567431158e+307; }
+  // below 2^-28, sinh(x) = x + x^3 / 6 with the cube under 2^-57 of x
+  if (a < 3.725290298461914e-09) { return round_with_tail(x, x > 0.0); }
+  var sign: float64 = copysign(1.0, x);
+  if (a >= 22.0) { return double_double.half_exp(a, -1.0, sign); }
+  if (a < 0.03125) {
+    // a + a^3 p(a^2) by taylor terms to a^9; the tail's four roundings stay under 2^-52.6 of a^3
+    var square: float64 = a * a;
+    var tail: float64 = a * square * (0.16666666666666666 + square * (0.008333333333333333 +
+                        square * (0.0001984126984126984 + square * 2.7557319223985893e-06)));
+    var near_clear: bool = false;
+    var near: float64 = double_double.round_if_within(sign * a,
+                                                      sign * tail,
+                                                      a * square * 4.440892098500626e-16,
+                                                      &near_clear);
+    if (near_clear) { return near; }
+  } else if (a >= 1.0) {
+    // (e^a - e^-a) / 2 with both from exp_fast_reduced, each within 2^-58.85 by
+    // tests/math/gappa/exp_fast.g, so the difference is within coth(1) 2^-58.85 < 2^-58.4
+    var gap_low: float64 = 0.0;
+    var gap: float64 = double_double.exp_fast_spread(a, -1.0, &gap_low);
+    var clear: bool = false;
+    var rounded: float64 = double_double.round_if_within((0.5 * sign) * gap,
+                                                         (0.5 * sign) * gap_low,
+                                                         gap * 1.75e-18, &clear);
+    if (clear) { return rounded; }
+  }
+  if (a >= 0.03125) {
+    // (e^a - e^-a) / 2 with e^a as a pair within 1.1e-20 of it, so within 1.1e-20 of e^a + e^-a
+    var growth_low: float64 = 0.0;
+    var growth: float64 = double_double.exp_pair(a, &growth_low);
+    var inverse_low: float64 = 0.0;
+    var inverse: float64 = double_double.quotient(1.0, 0.0, growth, growth_low, &inverse_low);
+    var difference_low: float64 = 0.0;
+    var difference: float64 = double_double.two_sum(growth, -inverse, &difference_low);
+    difference_low = difference_low + (growth_low - inverse_low);
+    var pair_clear: bool = false;
+    var pair: float64 = double_double.round_if_within((0.5 * sign) * difference,
+                                                      (0.5 * sign) * difference_low,
+                                                      (growth + inverse) * 6.0e-21,
+                                                      &pair_clear);
+    if (pair_clear) { return pair; }
+  }
+  return sinh_settled(a, sign);
+}
+
+// sinh past its pair: the series or e^a within 2^-99, then fixed point
+@noinline fn sinh_settled(a: float64, sign: float64) -> float64 {
+  var clear: bool = false;
+  var low: float64 = 0.0;
+  var high: float64 = 0.0;
+  if (a < 1.0) {
+    high = double_double.sinh_series(a, &low);
+  } else {
+    high = 0.5 * double_double.exp_spread_accurate(a, -1.0, &low);
+    low = 0.5 * low;
+  }
+  var accurate: float64 = double_double.round_if_within(sign * high,
+                                                        sign * low,
+                                                        high * 6.310887241768095e-30,
+                                                        &clear);
+  if (clear) { return accurate; }
+  return double_double.hyperbolic_fixed(a, -1, sign < 0.0);
+}
+
+export fn cosh(x: float64) -> float64 {
+  if (x != x) { return x; }
+  var a: float64 = fabs(x);
+  if (a > 711.0) { return a * 8.98846567431158e+307; }
+  if (a == 0.0) { return 1.0; }
+  // below 2^-27, cosh(x) = 1 + x^2 / 2 with the square under half an ulp of 1
+  if (a < 7.450580596923828e-09) { return round_with_tail(1.0, true); }
+  if (a >= 22.0) { return double_double.half_exp(a, 1.0, 1.0); }
+  // (e^a + e^-a) / 2 with both from exp_fast_reduced, each within 2^-58.85 by
+  // tests/math/gappa/exp_fast.g, and so is the sum of the two positive terms
+  var total_low: float64 = 0.0;
+  var total: float64 = double_double.exp_fast_spread(a, 1.0, &total_low);
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(0.5 * total, 0.5 * total_low,
+                                                       total * 1.25e-18, &clear);
+  if (clear) { return rounded; }
+  return cosh_settled(a);
+}
+
+// cosh past the quick path: e^a as a pair within 1.1e-20, then within 2^-99, then fixed point
+@noinline fn cosh_settled(a: float64) -> float64 {
+  var growth_low: float64 = 0.0;
+  var growth: float64 = double_double.exp_pair(a, &growth_low);
+  var inverse_low: float64 = 0.0;
+  var inverse: float64 = double_double.quotient(1.0, 0.0, growth, growth_low, &inverse_low);
+  var sum_low: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(growth, inverse, &sum_low);
+  sum_low = sum_low + (growth_low + inverse_low);
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(0.5 * sum,
+                                                       0.5 * sum_low,
+                                                       sum * 6.0e-21,
+                                                       &clear);
+  if (clear) { return rounded; }
+  var low: float64 = 0.0;
+  var high: float64 = 0.5 * double_double.exp_spread_accurate(a, 1.0, &low);
+  var accurate: float64 = double_double.round_if_within(high,
+                                                        0.5 * low,
+                                                        high * 6.310887241768095e-30,
+                                                        &clear);
+  if (clear) { return accurate; }
+  return double_double.hyperbolic_fixed(a, 1, false);
+}
+
+export fn tanh(x: float64) -> float64 {
+  if (x != x) { return x; }
+  var a: float64 = fabs(x);
+  var sign: float64 = copysign(1.0, x);
+  if (is_inf(x) != 0) { return sign; }
+  // past 22, tanh(x) = sign (1 - 2 e^-2a) with the tail under 2^-62
+  if (a > 22.0) { return sign + sign * -1.0e-30; }
+  // below 2^-28, tanh(x) = x - x^3 / 3 with the cube under 2^-56 of x
+  if (a < 3.725290298461914e-09) { return round_with_tail(x, x < 0.0); }
+  if (a < 0.03125) {
+    // a + a^3 p(a^2) by taylor terms to a^11; the tail's four roundings stay under 2^-51.6 of a^3
+    var square: float64 = a * a;
+    var inner: float64 = 0.021869488536155203 + square * -0.008863235529902197;
+    var tail: float64 = a * square * (-0.3333333333333333 + square * (0.13333333333333333 +
+                        square * (-0.05396825396825397 + square * inner)));
+    var near_clear: bool = false;
+    var near: float64 = double_double.round_if_within(sign * a,
+                                                      sign * tail,
+                                                      a * square * 8.881784197001252e-16,
+                                                      &near_clear);
+    if (near_clear) { return near; }
+  } else if (a >= 1.0) {
+    // 1 - 2 / (e^2a + 1) with e^2a from exp_fast, within 2^-58.85 of it by
+    // tests/math/gappa/exp_fast.g; the fraction is under 0.24 against a result above 0.76
+    var fast_low: float64 = 0.0;
+    var fast_exponent: int32 = 0;
+    var fast: float64 = double_double.exp_fast(2.0 * a, &fast_low, &fast_exponent);
+    var growth_low: float64 = 0.0;
+    var growth: float64 = double_double.two_sum(fast, fast_low, &growth_low);
+    var up: float64 = f64_from_bits((int64)(1023 + fast_exponent) << 52);
+    var plus_low: float64 = 0.0;
+    var plus: float64 = double_double.two_sum(growth * up, 1.0, &plus_low);
+    plus_low = plus_low + growth_low * up;
+    var part_low: float64 = 0.0;
+    var part: float64 = double_double.quotient(2.0, 0.0, plus, plus_low, &part_low);
+    var rest_low: float64 = 0.0;
+    var rest: float64 = double_double.two_sum(1.0, -part, &rest_low);
+    rest_low = rest_low - part_low;
+    var clear: bool = false;
+    var rounded: float64 = double_double.round_if_within(sign * rest, sign * rest_low,
+                                                         rest * 8.0e-19, &clear);
+    if (clear) { return rounded; }
+  }
+  if (a >= 0.03125) {
+    var growth_low: float64 = 0.0;
+    var growth: float64 = double_double.exp_pair(a, &growth_low);
+    var inverse_low: float64 = 0.0;
+    var inverse: float64 = double_double.quotient(1.0, 0.0, growth, growth_low, &inverse_low);
+    var difference_low: float64 = 0.0;
+    var difference: float64 = double_double.two_sum(growth, -inverse, &difference_low);
+    difference_low = difference_low + (growth_low - inverse_low);
+    var sum_low: float64 = 0.0;
+    var sum: float64 = double_double.two_sum(growth, inverse, &sum_low);
+    sum_low = sum_low + (growth_low + inverse_low);
+    var ratio_low: float64 = 0.0;
+    var ratio: float64 = double_double.quotient(difference, difference_low, sum, sum_low,
+                                                &ratio_low);
+    // both parts within 1.1e-20 of the sum leave (1 + tanh a) 1.1e-20 on the ratio
+    var pair_clear: bool = false;
+    var pair: float64 = double_double.round_if_within(sign * ratio,
+                                                      sign * ratio_low,
+                                                      2.4e-20,
+                                                      &pair_clear);
+    if (pair_clear) { return pair; }
+  }
+  return tanh_settled(a, sign);
+}
+
+// tanh past its pair: sinh / cosh from the series or 1 - 2 / (e^2a + 1) within 2^-98, then fixed
+// point
+@noinline fn tanh_settled(a: float64, sign: float64) -> float64 {
+  var clear: bool = false;
+  var low: float64 = 0.0;
+  var high: float64 = 0.0;
+  if (a < 1.0) {
+    var rise_low: float64 = 0.0;
+    var rise: float64 = double_double.sinh_series(a, &rise_low);
+    var square_low: float64 = 0.0;
+    var square: float64 = double_double.multiply(rise, rise_low, rise, rise_low, &square_low);
+    var radicand_low: float64 = 0.0;
+    var radicand: float64 = double_double.two_sum(1.0, square, &radicand_low);
+    var root_low: float64 = 0.0;
+    var root: float64 = double_double.square_root(radicand, radicand_low + square_low,
+                                                  &root_low);
+    high = double_double.divide(rise, rise_low, root, root_low, &low);
+  } else {
+    var exponent: int32 = 0;
+    var fraction_low: float64 = 0.0;
+    var fraction: float64 = double_double.exp_accurate_parts(2.0 * a, 0.0, &exponent,
+                                                             &fraction_low);
+    var scale: float64 = f64_from_bits((int64)(1023 + exponent) << 52);
+    var one_low: float64 = 0.0;
+    var one: float64 = double_double.two_sum(1.0, fraction, &one_low);
+    var plus_low: float64 = 0.0;
+    var plus: float64 = double_double.two_sum(one * scale, 1.0, &plus_low);
+    plus_low = plus_low + (one_low + fraction_low) * scale;
+    var part_low: float64 = 0.0;
+    var part: float64 = double_double.quotient(2.0, 0.0, plus, plus_low, &part_low);
+    high = double_double.two_sum(1.0, -part, &low);
+    low = low - part_low;
+  }
+  var accurate: float64 = double_double.round_if_within(sign * high,
+                                                        sign * low,
+                                                        high * 3.1554436208840472e-30,
+                                                        &clear);
+  if (clear) { return accurate; }
+  return double_double.tanh_fixed(a, sign < 0.0);
+}
+
+export fn asinh(x: float64) -> float64 {
+  if (is_finite(x) == 0) { return x; }
+  var a: float64 = fabs(x);
+  var sign: float64 = copysign(1.0, x);
+  // below 2^-27, asinh(x) = x - x^3 / 6 with the cube under 2^-55 of x
+  if (a < 7.450580596923828e-09) { return round_with_tail(x, x < 0.0); }
+  // past 2^28, asinh(x) = sign (ln a + ln2 + a^-2 / 4) with the rest under 2^-115
+  if (a >= 268435456.0) {
+    var log_low: float64 = 0.0;
+    var log_high: float64 = double_double.log(a, &log_low);
+    var sum_low: float64 = 0.0;
+    var sum: float64 = double_double.two_sum(log_high, 6.931471805599453e-01, &sum_low);
+    var inverse: float64 = 0.5 / a;
+    sum_low = sum_low + ((log_low + 2.3190468138462996e-17) + inverse * inverse);
+    var far_clear: bool = false;
+    var far: float64 = double_double.round_if_within(sign * sum,
+                                                     sign * sum_low,
+                                                     sum * 6.310887241768095e-30,
+                                                     &far_clear);
+    if (far_clear) { return far; }
+    return double_double.asinh_fixed(a, x < 0.0);
+  }
+  // log1p of a + sqrt(1 + a^2) - 1 below 1 and the logarithm of a + sqrt(1 + a^2) above, with the
+  // root as a pair, rounded once when the quick logarithm's error bound allows it
+  var square_error: float64 = 0.0;
+  var square: float64 = double_double.exact_product(a, a, &square_error);
+  var radicand_low: float64 = 0.0;
+  var radicand: float64 = double_double.two_sum(1.0, square, &radicand_low);
+  var root_low: float64 = 0.0;
+  var root: float64 = double_double.square_root(radicand, radicand_low + square_error,
+                                                &root_low);
+  var bound: float64 = 1.7e-20;
+  var quick_low: float64 = 0.0;
+  var quick: float64 = 0.0;
+  if (a < 1.0) {
+    // sqrt(1 + a^2) - 1 is exact by sterbenz
+    var growth_low: float64 = 0.0;
+    var growth: float64 = double_double.two_sum(root - 1.0, root_low, &growth_low);
+    var f_low: float64 = 0.0;
+    var f: float64 = double_double.two_sum(a, growth, &f_low);
+    quick = double_double.log1p_quick(f, f_low + growth_low, &quick_low, &bound);
+  } else {
+    var s_low: float64 = 0.0;
+    var s: float64 = double_double.two_sum(a, root, &s_low);
+    quick = double_double.log_fast(s, &quick_low);
+    quick_low = quick_low + (s_low + root_low) / s;
+  }
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(sign * quick, sign * quick_low, bound,
+                                                       &clear);
+  if (clear) { return rounded; }
+  return asinh_settled(x);
+}
+
+// asinh past the quick logarithm: log1p of a pair, then fixed point
+@noinline fn asinh_settled(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  var sign: float64 = copysign(1.0, x);
+  var square_error: float64 = 0.0;
+  var square: float64 = double_double.exact_product(a, a, &square_error);
+  var radicand_low: float64 = 0.0;
+  var radicand: float64 = double_double.two_sum(1.0, square, &radicand_low);
+  var root_low: float64 = 0.0;
+  var root: float64 = double_double.square_root(radicand, radicand_low + square_error,
+                                                &root_low);
+  var clear: bool = false;
+  // log1p(a + a^2 / (1 + sqrt(1 + a^2))) with the argument carried as a double-double pair
+  var denominator: float64 = 1.0 + root;
+  var denominator_low: float64 = ((root - denominator) + 1.0) + root_low;
+  var quotient_low: float64 = 0.0;
+  var quotient: float64 = double_double.divide(square, square_error, denominator,
+                                               denominator_low, &quotient_low);
+  var argument: float64 = a + quotient;
+  var argument_low: float64 = ((a - argument) + quotient) + quotient_low;
+  var low: float64 = 0.0;
+  var high: float64 = double_double.log1p(argument, argument_low, &low);
+  // log1p's pair is within 2^-98 of its size plus 2^-106 from rounding 1 + argument
+  var accurate: float64 = double_double.round_if_within(sign * high,
+                                                        sign * low,
+                                                        high * 6.310887241768095e-30 +
+                                                        2.465190328815662e-32,
+                                                        &clear);
+  if (clear) { return accurate; }
+  return double_double.asinh_fixed(a, x < 0.0);
+}
+
+export fn acosh(x: float64) -> float64 {
+  if (is_nan(x) != 0) { return x; }
+  if (x < 1.0) { return NAN(); }
+  if (is_inf(x) != 0) { return x; }
+  // past 2^28, acosh(x) = ln x + ln2 - x^-2 / 4 with the rest under 2^-115
+  if (x >= 268435456.0) {
+    var log_low: float64 = 0.0;
+    var log_high: float64 = double_double.log(x, &log_low);
+    var sum_low: float64 = 0.0;
+    var sum: float64 = double_double.two_sum(log_high, 6.931471805599453e-01, &sum_low);
+    var inverse: float64 = 0.5 / x;
+    sum_low = sum_low + ((log_low + 2.3190468138462996e-17) - inverse * inverse);
+    var far_clear: bool = false;
+    var far: float64 = double_double.round_if_within(sum,
+                                                     sum_low,
+                                                     sum * 6.310887241768095e-30,
+                                                     &far_clear);
+    if (far_clear) { return far; }
+    return double_double.acosh_fixed(x);
+  }
+  var t: float64 = x - 1.0;
+  if (t == 0.0) { return 0.0; }
+  // log1p(t + sqrt(t (t + 2))) below 2 and ln(x + sqrt(x^2 - 1)) above, with the root as a
+  // pair, rounded once when the quick logarithm's error bound allows it
+  var bound: float64 = 1.7e-20;
+  var quick_low: float64 = 0.0;
+  var quick: float64 = 0.0;
+  if (x < 2.0) {
+    var t_plus_two_low: float64 = 0.0;
+    var t_plus_two: float64 = double_double.two_sum(t, 2.0, &t_plus_two_low);
+    var radicand_low: float64 = 0.0;
+    var radicand: float64 = double_double.exact_product(t, t_plus_two, &radicand_low);
+    var root_low: float64 = 0.0;
+    var root: float64 = double_double.square_root(radicand, radicand_low + t * t_plus_two_low,
+                                                  &root_low);
+    var f_low: float64 = 0.0;
+    var f: float64 = double_double.two_sum(t, root, &f_low);
+    quick = double_double.log1p_quick(f, f_low + root_low, &quick_low, &bound);
+  } else {
+    var square_error: float64 = 0.0;
+    var square: float64 = double_double.exact_product(x, x, &square_error);
+    var radicand_low: float64 = 0.0;
+    var radicand: float64 = double_double.two_sum(square, -1.0, &radicand_low);
+    var root_low: float64 = 0.0;
+    var root: float64 = double_double.square_root(radicand, radicand_low + square_error,
+                                                  &root_low);
+    var s_low: float64 = 0.0;
+    var s: float64 = double_double.two_sum(x, root, &s_low);
+    quick = double_double.log_fast(s, &quick_low);
+    quick_low = quick_low + (s_low + root_low) / s;
+  }
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(quick, quick_low, bound, &clear);
+  if (clear) { return rounded; }
+  return acosh_settled(x);
+}
+
+// acosh past the quick logarithm: log1p of a pair, then fixed point
+@noinline fn acosh_settled(x: float64) -> float64 {
+  var t: float64 = x - 1.0;
+  var clear: bool = false;
+  var t_plus_two: float64 = t + 2.0;
+  var t_plus_two_low: float64 = (2.0 - t_plus_two) + t;
+  if (t > 2.0) { t_plus_two_low = (t - t_plus_two) + 2.0; }
+  var product_low: float64 = 0.0;
+  var product: float64 = double_double.multiply(t, 0.0, t_plus_two, t_plus_two_low,
+                                                &product_low);
+  var root_low: float64 = 0.0;
+  var root: float64 = double_double.square_root(product, product_low, &root_low);
+  var sum: float64 = t + root;
+  var added: float64 = sum - t;
+  var sum_low: float64 = ((t - (sum - added)) + (root - added)) + root_low;
+  var low: float64 = 0.0;
+  var high: float64 = double_double.log1p(sum, sum_low, &low);
+  // as in asinh
+  var accurate: float64 = double_double.round_if_within(high,
+                                                        low,
+                                                        high * 6.310887241768095e-30 +
+                                                        2.465190328815662e-32,
+                                                        &clear);
+  if (clear) { return accurate; }
+  return double_double.acosh_fixed(x);
+}
+
+export fn atanh(x: float64) -> float64 {
+  if (is_nan(x) != 0) { return x; }
+  var a: float64 = fabs(x);
+  if (a > 1.0) { return NAN(); }
+  if (a == 1.0) { return copysign(INF(), x); }
+  // below 2^-28, atanh(x) = x + x^3 / 3 with the cube under 2^-56 of x
+  if (a < 3.725290298461914e-09) { return round_with_tail(x, x > 0.0); }
+  var half: float64 = copysign(0.5, x);
+  // log1p(2a / (1 - a)) / 2 with the quotient as a pair, rounded once when the bound allows it
+  var rest_low: float64 = 0.0;
+  var rest: float64 = double_double.two_sum(1.0, -a, &rest_low);
+  var quotient_low: float64 = 0.0;
+  var quotient: float64 = double_double.divide(2.0 * a, 0.0, rest, rest_low, &quotient_low);
+  var bound: float64 = 0.0;
+  var quick_low: float64 = 0.0;
+  var quick: float64 = double_double.log1p_quick(quotient, quotient_low, &quick_low, &bound);
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(half * quick, half * quick_low,
+                                                       0.5000001 * bound, &clear);
+  if (clear) { return rounded; }
+  return atanh_settled(x);
+}
+
+// atanh past the quick logarithm: the difference of two log1p pairs, then fixed point
+@noinline fn atanh_settled(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  var half: float64 = copysign(0.5, x);
+  var clear: bool = false;
+  var plus_low: float64 = 0.0;
+  var plus: float64 = double_double.log1p(a, 0.0, &plus_low);
+  var minus_low: float64 = 0.0;
+  var minus: float64 = double_double.log1p(-a, 0.0, &minus_low);
+  var difference: float64 = plus - minus;
+  var added: float64 = difference - plus;
+  var difference_low: float64 = ((plus - (difference - added)) + (-minus - added)) +
+                                (plus_low - minus_low);
+  // each log1p within 2^-98 of its size plus 2^-106, halved
+  var accurate: float64 = double_double.round_if_within(half * difference,
+                                                        half * difference_low,
+                                                        (plus - minus) * 3.1554436208840472e-30 +
+                                                        2.465190328815662e-32,
+                                                        &clear);
+  if (clear) { return accurate; }
+  return double_double.atanh_fixed(a, x < 0.0);
+}

@@ -1,0 +1,453 @@
+// atan, atan2, asin and acos, and each over pi, rounded correctly in every rounding mode
+import "std/math/float";
+import "std/math/constants";
+import "std/math/double_double" as double_double;
+
+export fn atan(x: float64) -> float64 {
+  if (x != x) { return x; }
+  // below 2^-28, atan(x) = x - x^3 / 3 with the cube under 2^-56 of x
+  if (fabs(x) < 3.725290298461914e-09) { return round_with_tail(x, x < 0.0); }
+  var low: float64 = 0.0;
+  var high: float64 = double_double.atan_positive(fabs(x), 0.0, &low);
+  var sign: float64 = copysign(1.0, x);
+  // the pair keeps 2^-65.7 against mpfr, and the test takes 2^-62
+  var settled: bool = false;
+  var rounded: float64 = double_double.round_if_within(sign * high, sign * low,
+                                                       high * 2.168404344971009e-19, &settled);
+  if (settled) { return rounded; }
+  return atan_settled(x, false);
+}
+
+// atan x, over pi when pi, when the quick pair leaves the rounding open: a pair within 2^-101,
+// then fixed point
+@noinline fn atan_settled(x: float64, pi: bool) -> float64 {
+  var a: float64 = fabs(x);
+  var sign: float64 = copysign(1.0, x);
+  var angle_low: float64 = 0.0;
+  var angle: float64 = double_double.atan_positive_accurate(a, &angle_low);
+  var low: float64 = angle_low;
+  var high: float64 = if (pi) over_pi(angle, angle_low, &low) else angle;
+  var settled: bool = false;
+  var rounded: float64 = double_double.round_if_within(sign * high, sign * low, high * 1.3e-29,
+                                                       &settled);
+  // past 2^60, pi/2 - 1/a sits a fifth of an ulp or more from every rounding boundary
+  if (settled || a > 1.152921504606847e+18) { return rounded; }
+  return double_double.atan_ratio_fixed(a, 1.0, angle, angle_low, false, x < 0.0, pi);
+}
+
+// high + low over pi as a pair, within 2^-104 of it
+@inline fn over_pi(high: float64, low: float64, low_out: float64*) -> float64 {
+  return double_double.multiply(high, low, 0.3183098861837907, -1.9678676675182486e-17, low_out);
+}
+
+// (y / x) / pi times 1 + (y / x)^2 / 6 for asin and 1 - (y / x)^2 / 3 otherwise, for x > 0 and
+// 0 < |y| / x < 2^-28: asin and atan of the ratio over pi, past a rest under 2^-111 of them
+fn ratio_over_pi(y: float64, x: float64, asin: bool) -> float64 {
+  var y_shift: int32 = ilogb(y);
+  var x_shift: int32 = ilogb(x);
+  var y_size: float64 = fabs(ldexp(y, -y_shift));
+  var x_size: float64 = ldexp(x, -x_shift);
+  var shift: int32 = y_shift - x_shift;
+  var sign: float64 = copysign(1.0, y);
+  // the result is under 2^-1075, and rounds as a quarter of the least subnormal does
+  if (shift < -1075) { return sign * 4.9406564584124654e-324 * 0.25; }
+  var quotient: float64 = y_size / x_size;
+  var product_error: float64 = 0.0;
+  var product: float64 = double_double.exact_product(quotient, x_size, &product_error);
+  var rest: float64 = ((y_size - product) - product_error) / x_size;
+  var low: float64 = 0.0;
+  var high: float64 = over_pi(quotient, rest, &low);
+  var square: float64 = ldexp(quotient * quotient, 2 * shift);
+  low = low + high * (if (asin) square * 0.16666666666666666 else square * -0.3333333333333333);
+  var bound: float64 = high * 7.888609052210118e-31;
+  var lower: float64 = double_double.scale_pair(sign * high, sign * (low - bound), shift);
+  if (lower == double_double.scale_pair(sign * high, sign * (low + bound), shift)) {
+    return lower;
+  }
+  if (shift <= -61) {
+    return double_double.inverse_pi_tiny_fixed(y_size, x_size, shift, y < 0.0, asin);
+  }
+  var guess: float64 = ldexp(quotient, shift);
+  var guess_low: float64 = ldexp(rest, shift);
+  if (asin) { return double_double.asin_fixed(fabs(y), guess, guess_low, y < 0.0, true); }
+  return double_double.atan_ratio_fixed(ldexp(y_size, shift), x_size, guess, guess_low, false,
+                                        y < 0.0, true);
+}
+
+export fn atanpi(x: float64) -> float64 {
+  if (x != x) { return x; }
+  var a: float64 = fabs(x);
+  if (a < 3.725290298461914e-09) {
+    if (x == 0.0) { return x; }
+    return ratio_over_pi(x, 1.0, false);
+  }
+  if (a == 1.0) { return copysign(0.25, x); }
+  // from 2^54, atan(x) / pi is 1/2 less 1 / (pi x), under half an ulp of 1/2
+  if (a >= 18014398509481984.0) {
+    if (is_inf(x) != 0) { return copysign(0.5, x); }
+    return round_with_tail(copysign(0.5, x), x < 0.0);
+  }
+  var angle_low: float64 = 0.0;
+  var angle: float64 = double_double.atan_positive(a, 0.0, &angle_low);
+  var low: float64 = 0.0;
+  var high: float64 = over_pi(angle, angle_low, &low);
+  var sign: float64 = copysign(1.0, x);
+  var settled: bool = false;
+  var rounded: float64 = double_double.round_if_within(sign * high, sign * low,
+                                                       high * 2.168404344971009e-19, &settled);
+  if (settled) { return rounded; }
+  return atan_settled(x, true);
+}
+
+export fn atan2(y: float64, x: float64) -> float64 {
+  if (is_nan(x) != 0) { return x; }
+  if (is_nan(y) != 0) { return y; }
+  var west: bool = x < 0.0 || (x == 0.0 && signbit(x) != 0);
+  var sign: float64 = copysign(1.0, y);
+  if (y == 0.0) {
+    if (west) { return double_double.signed_sum(sign, 3.141592653589793, 1.2246467991473532e-16); }
+    return y;
+  }
+  if (x == 0.0) {
+    return double_double.signed_sum(sign, 1.5707963267948966, 6.123233995736766e-17);
+  }
+  if (is_inf(x) != 0) {
+    if (is_inf(y) != 0) {
+      if (west) { return double_double.signed_sum(sign, 2.356194490192345, 9.184850993605148e-17); }
+      return double_double.signed_sum(sign, 0.7853981633974483, 3.061616997868383e-17);
+    }
+    if (west) { return double_double.signed_sum(sign, 3.141592653589793, 1.2246467991473532e-16); }
+    return copysign(0.0, y);
+  }
+  if (is_inf(y) != 0) {
+    return double_double.signed_sum(sign, 1.5707963267948966, 6.123233995736766e-17);
+  }
+  var y_size: float64 = fabs(y);
+  var x_size: float64 = fabs(x);
+  // a ratio under 2^-28 east of the axis is its own atan, less a cube under 2^-56 of it
+  if (!west && y_size < x_size * 3.725290298461914e-09) {
+    var quotient: float64 = y / x_size;
+    if (y_size < 4.008336720017946e-292 && x_size < 1.0e28) {
+      // a quotient in the subnormal range can sit on a tie, which the cube breaks: the scaled
+      // quotient and its exact remainder round once into that range
+      var scaled: float64 = y * 1.6069380442589903e+60;
+      var scaled_quotient: float64 = scaled / x_size;
+      if (fabs(scaled_quotient) >= 4.008336720017946e-292) {
+        var scaled_error: float64 = 0.0;
+        var scaled_product: float64 = double_double.exact_product(scaled_quotient, x_size,
+                                                                  &scaled_error);
+        var rest: float64 = ((scaled - scaled_product) - scaled_error) / x_size;
+        if (rest == 0.0) { rest = -scaled_quotient * 8.271806125530277e-25; }
+        return double_double.scale_pair(scaled_quotient, rest, -200);
+      }
+    }
+    if (y_size < 4.008336720017946e-292 || fabs(quotient) < 4.008336720017946e-292 ||
+        x_size > 9.7733e297) {
+      if (quotient * x_size == y) { return round_with_tail(quotient, y < 0.0); }
+      return quotient;
+    }
+    // the division's remainder, exact above 2^-968 and below 2^990, and the cube are under an ulp
+    // of the quotient, and one sum rounds them in
+    var product_error: float64 = 0.0;
+    var product: float64 = double_double.exact_product(quotient, x_size, &product_error);
+    if (product == y && product_error == 0.0) { return round_with_tail(quotient, y < 0.0); }
+    var cube: float64 = quotient * quotient * quotient;
+    return quotient + (((y - product) - product_error) / x_size - cube * 0.3333333333333333);
+  }
+  // west of the axis a ratio under 2^-60 leaves pi's low part between 0 and half an ulp, and
+  // only sets the direction
+  if (west && y_size < x_size * 8.673617379884035e-19) {
+    return double_double.signed_sum(sign, 3.141592653589793,
+                                     1.2246467991473532e-16 - y_size / x_size);
+  }
+  // the division's error terms overflow past 2^995 and lose bits below 2^-969, so scale
+  // both by 2^-200 or 2^200
+  if (y_size > 3.3484643974570854e+299 || x_size > 3.3484643974570854e+299) {
+    y_size = y_size * 6.223015277861142e-61;
+    x_size = x_size * 6.223015277861142e-61;
+  } else if (y_size < 2.004168360008973e-292 && x_size < 6.668014432879854e+240) {
+    y_size = y_size * 1.6069380442589903e+60;
+    x_size = x_size * 1.6069380442589903e+60;
+  }
+  var angle_low: float64 = 0.0;
+  var angle: float64 = double_double.atan_ratio(y_size, 0.0, x_size, 0.0, &angle_low);
+  if (west) {
+    var difference: float64 = 3.141592653589793 - angle;
+    var error: float64 = (3.141592653589793 - difference) - angle;
+    angle = difference;
+    angle_low = (error + 1.2246467991473532e-16) - angle_low;
+  }
+  // the pair keeps 2^-65 against mpfr, and the test takes 2^-62
+  var settled: bool = false;
+  var rounded: float64 = double_double.round_if_within(sign * angle, sign * angle_low,
+                                                       angle * 2.168404344971009e-19, &settled);
+  if (settled) { return rounded; }
+  return atan2_settled(y_size, x_size, west, y < 0.0, false);
+}
+
+// atan2(y, x) / pi: exact on the axes and diagonals, and otherwise atan2's pairs over pi
+export fn atan2pi(y: float64, x: float64) -> float64 {
+  if (is_nan(x) != 0) { return x; }
+  if (is_nan(y) != 0) { return y; }
+  var west: bool = x < 0.0 || (x == 0.0 && signbit(x) != 0);
+  var sign: float64 = copysign(1.0, y);
+  if (y == 0.0) { return if (west) sign else y; }
+  if (x == 0.0 || (is_inf(y) != 0 && is_inf(x) == 0)) { return sign * 0.5; }
+  if (is_inf(x) != 0) {
+    if (is_inf(y) != 0) { return sign * (if (west) 0.75 else 0.25); }
+    return if (west) sign else copysign(0.0, y);
+  }
+  var y_size: float64 = fabs(y);
+  var x_size: float64 = fabs(x);
+  if (y_size == x_size) { return sign * (if (west) 0.75 else 0.25); }
+  if (!west && y_size < x_size * 3.725290298461914e-09) { return ratio_over_pi(y, x_size, false); }
+  // west of the axis a ratio under 2^-60 leaves 1 less under half an ulp of it
+  if (west && y_size < x_size * 8.673617379884035e-19) { return round_with_tail(sign, y < 0.0); }
+  // a ratio past 2^54 leaves 1/2 less x / (pi y), under half an ulp of 1/2
+  if (y_size > x_size * 18014398509481984.0) {
+    return round_with_tail(sign * 0.5, west == (y > 0.0));
+  }
+  if (y_size > 3.3484643974570854e+299 || x_size > 3.3484643974570854e+299) {
+    y_size = y_size * 6.223015277861142e-61;
+    x_size = x_size * 6.223015277861142e-61;
+  } else if (y_size < 2.004168360008973e-292 && x_size < 6.668014432879854e+240) {
+    y_size = y_size * 1.6069380442589903e+60;
+    x_size = x_size * 1.6069380442589903e+60;
+  }
+  var angle_low: float64 = 0.0;
+  var angle: float64 = double_double.atan_ratio(y_size, 0.0, x_size, 0.0, &angle_low);
+  if (west) {
+    var difference: float64 = 3.141592653589793 - angle;
+    var error: float64 = (3.141592653589793 - difference) - angle;
+    angle = difference;
+    angle_low = (error + 1.2246467991473532e-16) - angle_low;
+  }
+  var low: float64 = 0.0;
+  var high: float64 = over_pi(angle, angle_low, &low);
+  var settled: bool = false;
+  var rounded: float64 = double_double.round_if_within(sign * high, sign * low,
+                                                       high * 2.168404344971009e-19, &settled);
+  if (settled) { return rounded; }
+  return atan2_settled(y_size, x_size, west, y < 0.0, true);
+}
+
+// atan2, over pi when pi, for the y and x the quick pair leaves open, both scaled under 2^1000 and
+// above 0: a pair within 2^-101, then 320-bit fixed point
+@noinline fn atan2_settled(
+  y: float64,
+  x: float64,
+  west: bool,
+  negative: bool,
+  pi: bool
+) -> float64 {
+  var sign: float64 = if (negative) -1.0 else 1.0;
+  var low: float64 = 0.0;
+  var high: float64 = double_double.atan_ratio_accurate(y, 0.0, x, 0.0, &low);
+  var angle: float64 = high;
+  var angle_low: float64 = low;
+  if (west) {
+    var difference: float64 = 3.141592653589793 - angle;
+    var error: float64 = (3.141592653589793 - difference) - angle;
+    angle = difference;
+    angle_low = (error + 1.2246467991473532e-16) - angle_low;
+  }
+  if (pi) { angle = over_pi(angle, angle_low, &angle_low); }
+  var settled: bool = false;
+  var rounded: float64 = double_double.round_if_within(sign * angle, sign * angle_low,
+                                                       angle * 1.3e-29, &settled);
+  if (settled) { return rounded; }
+  return double_double.atan_ratio_fixed(y, x, high, low, west, negative, pi);
+}
+
+// asin(x) = atan(x / sqrt(1 - x^2)) with the root as a pair, after a quick path in doubles
+export fn asin(x: float64) -> float64 {
+  if (x != x) { return x; }
+  if (x > 1.0 || x < -1.0) { return NAN(); }
+  var a: float64 = fabs(x);
+  var sign: float64 = copysign(1.0, x);
+  if (a == 1.0) {
+    return double_double.signed_sum(sign, 1.5707963267948966, 6.123233995736766e-17);
+  }
+  // below 2^-28, asin(x) = x + x^3 / 6 with the cube under 2^-57 of x
+  if (a < 3.725290298461914e-09) { return round_with_tail(x, x > 0.0); }
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = asin_pair(a, &low, &bound);
+  var found: bool = false;
+  var rounded: float64 = double_double.round_if_within(sign * high, sign * low, bound, &found);
+  if (found) { return rounded; }
+  return asin_settled(x, false);
+}
+
+export fn asinpi(x: float64) -> float64 {
+  if (x != x) { return x; }
+  if (x > 1.0 || x < -1.0) { return NAN(); }
+  var a: float64 = fabs(x);
+  if (a == 1.0) { return copysign(0.5, x); }
+  if (a < 3.725290298461914e-09) {
+    if (x == 0.0) { return x; }
+    return ratio_over_pi(x, 1.0, true);
+  }
+  var angle_low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var angle: float64 = asin_pair(a, &angle_low, &bound);
+  var low: float64 = 0.0;
+  var high: float64 = over_pi(angle, angle_low, &low);
+  var sign: float64 = copysign(1.0, x);
+  var found: bool = false;
+  var rounded: float64 = double_double.round_if_within(
+    sign * high,
+    sign * low,
+    bound * 0.3183098861837907 + high * 7.888609052210118e-31,
+    &found
+  );
+  if (found) { return rounded; }
+  return asin_settled(x, true);
+}
+
+// asin(a) for 2^-28 <= a < 1 as a pair, with its error bound in bound_out: asin_quick below 1/2,
+// and pi / 2 - 2 asin(sqrt((1 - a) / 2)) above
+@inline fn asin_pair(a: float64, low_out: float64*, bound_out: float64*) -> float64 {
+  if (a < 0.5) { return double_double.asin_quick(a, low_out, bound_out); }
+  var bound: float64 = 0.0;
+  var angle_low: float64 = 0.0;
+  var angle: float64 = double_double.asin_half(a, &angle_low, &bound);
+  var difference_error: float64 = 0.0;
+  var difference: float64 = double_double.two_sum(1.5707963267948966, -2.0 * angle,
+                                                  &difference_error);
+  *low_out = difference_error + (6.123233995736766e-17 - 2.0 * angle_low);
+  *bound_out = 2.0 * bound + difference * 5.293955920339377e-23;
+  return difference;
+}
+
+// asin x, over pi when pi, for the x the quick paths leave open: atan(a / sqrt(1 - a^2)) within
+// 2^-65, then within 2^-101, then 320-bit fixed point
+@noinline fn asin_settled(x: float64, pi: bool) -> float64 {
+  var a: float64 = fabs(x);
+  var sign: float64 = copysign(1.0, x);
+  var root_low: float64 = 0.0;
+  var root: float64 = double_double.complement_root(a, &root_low);
+  var angle_low: float64 = 0.0;
+  var angle: float64 = double_double.atan_ratio(a, 0.0, root, root_low, &angle_low);
+  var low: float64 = angle_low;
+  var high: float64 = if (pi) over_pi(angle, angle_low, &low) else angle;
+  var settled: bool = false;
+  var rounded: float64 = double_double.round_if_within(sign * high, sign * low,
+                                                       high * 2.168404344971009e-19, &settled);
+  if (settled) { return rounded; }
+  angle = double_double.atan_ratio_accurate(a, 0.0, root, root_low, &angle_low);
+  low = angle_low;
+  high = if (pi) over_pi(angle, angle_low, &low) else angle;
+  rounded = double_double.round_if_within(sign * high, sign * low, high * 1.3e-29, &settled);
+  if (settled) { return rounded; }
+  return double_double.asin_fixed(a, angle, angle_low, x < 0.0, pi);
+}
+
+// acos(x) = atan(sqrt(1 - x^2) / x), and pi less that for -x below zero, after a quick path in
+// doubles
+export fn acos(x: float64) -> float64 {
+  if (x != x) { return x; }
+  if (x > 1.0 || x < -1.0) { return NAN(); }
+  if (x == 1.0) { return 0.0; }
+  if (x == -1.0) {
+    return double_double.signed_sum(1.0, 3.141592653589793, 1.2246467991473532e-16);
+  }
+  if (fabs(x) >= 3.725290298461914e-09) {
+    var low: float64 = 0.0;
+    var bound: float64 = 0.0;
+    var high: float64 = acos_pair(x, &low, &bound);
+    var found: bool = false;
+    var rounded: float64 = double_double.round_if_within(high, low, bound, &found);
+    if (found) { return rounded; }
+  }
+  return acos_settled(x, false);
+}
+
+export fn acospi(x: float64) -> float64 {
+  if (x != x) { return x; }
+  if (x > 1.0 || x < -1.0) { return NAN(); }
+  if (x == 1.0) { return 0.0; }
+  if (x == -1.0) { return 1.0; }
+  if (x == 0.0) { return 0.5; }
+  var a: float64 = fabs(x);
+  // below 2^-54, 1/2 - x / pi is under half an ulp from 1/2
+  if (a < 5.551115123125783e-17) { return round_with_tail(0.5, x < 0.0); }
+  if (a >= 3.725290298461914e-09) {
+    var angle_low: float64 = 0.0;
+    var bound: float64 = 0.0;
+    var angle: float64 = acos_pair(x, &angle_low, &bound);
+    var low: float64 = 0.0;
+    var high: float64 = over_pi(angle, angle_low, &low);
+    var found: bool = false;
+    var rounded: float64 = double_double.round_if_within(
+      high,
+      low,
+      bound * 0.3183098861837907 + high * 7.888609052210118e-31,
+      &found
+    );
+    if (found) { return rounded; }
+  }
+  return acos_settled(x, true);
+}
+
+// acos(x) for 2^-28 <= |x| < 1 as a pair, with its error bound in bound_out: 2 asin(sqrt((1 - a)
+// / 2)) from 1/2 up, taken from pi for negative x, and pi / 2 - asin(x) below
+@inline fn acos_pair(x: float64, low_out: float64*, bound_out: float64*) -> float64 {
+  var a: float64 = fabs(x);
+  var negative: int64 = f64_bits(x) >> 63;
+  var sign: float64 = f64_from_bits((f64_bits(x) & (int64)0x8000000000000000) |
+                                    0x3FF0000000000000);
+  var bound: float64 = 0.0;
+  var angle_low: float64 = 0.0;
+  var difference_error: float64 = 0.0;
+  if (a >= 0.5) {
+    var angle: float64 = double_double.asin_half(a, &angle_low, &bound);
+    var offset: float64 = f64_from_bits(f64_bits(3.141592653589793) & negative);
+    var offset_low: float64 = f64_from_bits(f64_bits(1.2246467991473532e-16) & negative);
+    var difference: float64 = double_double.two_sum(offset, 2.0 * sign * angle,
+                                                    &difference_error);
+    *low_out = difference_error + (offset_low + 2.0 * sign * angle_low);
+    *bound_out = 2.0 * bound + difference * 5.293955920339377e-23;
+    return difference;
+  }
+  var angle: float64 = double_double.asin_quick(a, &angle_low, &bound);
+  var difference: float64 = double_double.two_sum(1.5707963267948966, -sign * angle,
+                                                  &difference_error);
+  *low_out = difference_error + (6.123233995736766e-17 - sign * angle_low);
+  *bound_out = bound + difference * 5.293955920339377e-23;
+  return difference;
+}
+
+// acos x, over pi when pi, for the x the quick paths leave open, offset + sign atan(sqrt(1 - a^2)
+// / a) with offset 0 or pi: within 2^-65, then within 2^-101, then 320-bit fixed point
+@noinline fn acos_settled(x: float64, pi: bool) -> float64 {
+  var a: float64 = fabs(x);
+  var negative: int64 = f64_bits(x) >> 63;
+  var sign: float64 = f64_from_bits((f64_bits(x) & (int64)0x8000000000000000) |
+                                    0x3FF0000000000000);
+  var offset: float64 = f64_from_bits(f64_bits(3.141592653589793) & negative);
+  var offset_low: float64 = f64_from_bits(f64_bits(1.2246467991473532e-16) & negative);
+  var root_low: float64 = 0.0;
+  var root: float64 = double_double.complement_root(a, &root_low);
+  var angle_low: float64 = 0.0;
+  var angle: float64 = double_double.atan_ratio(root, root_low, a, 0.0, &angle_low);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(offset, sign * angle, &sum_error);
+  var low: float64 = sum_error + (offset_low + sign * angle_low);
+  if (pi) { sum = over_pi(sum, low, &low); }
+  var settled: bool = false;
+  var rounded: float64 = double_double.round_if_within(sum, low, sum * 2.168404344971009e-19,
+                                                       &settled);
+  if (settled) { return rounded; }
+  angle = double_double.atan_ratio_accurate(root, root_low, a, 0.0, &angle_low);
+  sum = double_double.two_sum(offset, sign * angle, &sum_error);
+  low = sum_error + (offset_low + sign * angle_low);
+  if (pi) { sum = over_pi(sum, low, &low); }
+  rounded = double_double.round_if_within(sum, low, sum * 1.3e-29, &settled);
+  if (settled) { return rounded; }
+  // asin(a) = pi/2 - acos(a) as the guess for the newton steps
+  var guess: float64 = 1.5707963267948966 - angle;
+  var guess_low: float64 = ((1.5707963267948966 - guess) - angle) +
+                           (6.123233995736766e-17 - angle_low);
+  return double_double.acos_fixed(x, guess, guess_low, pi);
+}

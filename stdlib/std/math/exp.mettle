@@ -1,0 +1,355 @@
+// e^x, 2^x, 10^x, e^x - 1, 2^x - 1 and 10^x - 1
+import "std/math/float";
+import "std/math/constants";
+import "std/math/round";
+import "std/math/double_double" as double_double;
+
+export fn exp(x: float64) -> float64 {
+  // 2^-54 <= |x| < 708 has a normal result, which the power of two scales exactly
+  var offset: uint64 = (uint64)((f64_bits(x) & 0x7FFFFFFFFFFFFFFF) - 0x3C90000000000000);
+  if (offset < 0x03F6200000000000) {
+    var exponent: int32 = 0;
+    var low: float64 = 0.0;
+    var high: float64 = double_double.exp_quick(x, &low, &exponent);
+    // tests/math/gappa/exp_quick.g gives 2^-66.4 in every mode, and the rest stays under 2^-66
+    var clear: bool = false;
+    var rounded: float64 = double_double.round_if_within(high,
+                                                         low,
+                                                         high * 1.3552527156068805e-20,
+                                                         &clear);
+    if (clear) { return rounded * f64_from_bits((int64)(1023 + exponent) << 52); }
+  }
+  return exp_settled(f64_bits(x));
+}
+
+// exp past the fast path: nan, overflow, underflow, sizes under 2^-54, and results close to a
+// rounding boundary
+@noinline fn exp_settled(bits: int64) -> float64 {
+  var x: float64 = f64_from_bits(bits);
+  if (x != x) { return x; }
+  // overflow and underflow come out of one multiply, so they round in the current mode
+  if (x > 709.782712893384) { return x * 8.98846567431158e+307; }
+  if (x < -745.1332191019411) { return f64_from_bits(1) * (-1.0 / x); }
+  // below 2^-54 the result is 1 + x, which rounds to 1 or a neighbor by the mode
+  if (fabs(x) < 5.551115123125783e-17) {
+    return if (x == 0.0) 1.0 else round_with_tail(1.0, x > 0.0);
+  }
+  return double_double.exp_by_digits(x);
+}
+
+// 2^x = 2^(k / 128) e^(t ln2) with t = x - k / 128 exact, as x is within 1 / 256 of k / 128
+export fn exp2(x: float64) -> float64 {
+  if (x != x) { return x; }
+  if (x >= 1024.0) { return x * 8.98846567431158e+307; }
+  if (x < -1075.0) { return f64_from_bits(1) * (-1.0 / x); }
+  if (fabs(x) < 5.551115123125783e-17) {
+    return if (x == 0.0) 1.0 else round_with_tail(1.0, x > 0.0);
+  }
+  var scaled: float64 = x * 128.0;
+  var k: int64 = double_double.round_away(scaled);
+  var t: float64 = x - (float64)k * 0.0078125;
+  var r_low: float64 = 0.0;
+  var r: float64 = double_double.exact_product(t, 0.6931471805599453, &r_low);
+  r_low = r_low + t * 2.3190468138462996e-17;
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  if (x > -1020.0 && x < 1020.0) {
+    var high: float64 = double_double.exp_fast_reduced(k, r, r_low, &low, &exponent);
+    var clear: bool = false;
+    var rounded: float64 = double_double.round_if_clear(high, low, &clear);
+    if (clear) { return rounded * f64_from_bits((int64)(1023 + exponent) << 52); }
+  }
+  return exp2_settled(x, k, r, r_low);
+}
+
+// 2^x that the quick test leaves open: whole x, then exp_reduced's pair within 7.5e-21, then the
+// integer digits
+@noinline fn exp2_settled(x: float64, k: int64, r: float64, r_low: float64) -> float64 {
+  // a whole x gives a power of two, which rounds only at 2^-1075
+  if ((k & 127) == 0 && (float64)k * 0.0078125 == x) {
+    var whole: int64 = k >> 7;
+    if (whole >= -1022) { return f64_from_bits((1023 + whole) << 52); }
+    return f64_from_bits((int64)1 << (whole + 1075)) * 0.5;
+  }
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = double_double.exp_reduced(k, r, r_low, &exponent, &low);
+  var clear: bool = false;
+  var rounded: float64 = double_double.scaled_one_plus_within(fraction,
+                                                              low,
+                                                              exponent,
+                                                              1.0,
+                                                              1.3552527156068805e-20,
+                                                              &clear);
+  if (clear) { return rounded; }
+  return double_double.exp2_by_digits(x);
+}
+
+// 10^x = e^(x ln10), reduced to 2^(k / 128) e^r with r from reduce_ten
+export fn exp10(x: float64) -> float64 {
+  // 2^-56 <= |x| < 307 has a normal result
+  var offset: uint64 = (uint64)((f64_bits(x) & 0x7FFFFFFFFFFFFFFF) - 0x3C70000000000000);
+  if (offset < 0x0403300000000000) {
+    var k: int64 = 0;
+    var r_low: float64 = 0.0;
+    var r: float64 = double_double.reduce_ten(x, &k, &r_low);
+    var exponent: int32 = 0;
+    var low: float64 = 0.0;
+    var fraction: float64 = double_double.exp_reduced(k, r, r_low, &exponent, &low);
+    // exp_reduced holds to 7.5e-21 in every mode, and the test takes 2^-66
+    var clear: bool = false;
+    var rounded: float64 = double_double.scaled_one_plus_within(fraction,
+                                                                low,
+                                                                exponent,
+                                                                1.0,
+                                                                1.3552527156068805e-20,
+                                                                &clear);
+    if (clear) { return rounded; }
+  }
+  return exp10_settled(x);
+}
+
+// exp10 past the quick path: nan, overflow, underflow, sizes under 2^-56, whole powers, and
+// results the bound leaves open
+@noinline fn exp10_settled(x: float64) -> float64 {
+  if (x != x) { return x; }
+  if (x > 308.25471555991675) { return x * 8.98846567431158e+307; }
+  if (x < -323.60724533877976) { return f64_from_bits(1) * (-1.0 / x); }
+  // below 2^-56 the result is 1 + x ln10 with the product under 2^-54.8
+  if (fabs(x) < 1.3877787807814457e-17) {
+    return if (x == 0.0) 1.0 else round_with_tail(1.0, x > 0.0);
+  }
+  // 10^n = 5^n 2^n is exact to n = 22, and 5^23 under 2^54 rounds once in its conversion
+  if (x >= 1.0 && x <= 23.0 && x == trunc(x)) {
+    var power: int64 = 1;
+    for i in 0..(int64)x { power = power * 5; }
+    return (float64)power * f64_from_bits((1023 + (int64)x) << 52);
+  }
+  var k: int64 = 0;
+  var r_low: float64 = 0.0;
+  var r: float64 = double_double.reduce_ten(x, &k, &r_low);
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = double_double.exp_accurate_reduced(k, r, r_low, &exponent, &low);
+  // 2^-100 from the series and 2^-108 from the reduction
+  var clear: bool = false;
+  var rounded: float64 = double_double.scaled_one_plus_within(fraction,
+                                                              low,
+                                                              exponent,
+                                                              1.0,
+                                                              1.5777218104420236e-30,
+                                                              &clear);
+  if (clear) { return rounded; }
+  return double_double.exp10_fixed(x);
+}
+
+export fn expm1(x: float64) -> float64 {
+  // 2^-54 <= |x| < 708 above -40 takes a quick pair: taylor terms below 2^-5, the table above
+  var offset: uint64 = (uint64)((f64_bits(x) & 0x7FFFFFFFFFFFFFFF) - 0x3C90000000000000);
+  if (offset < 0x03F6200000000000 && x > -40.0) {
+    var low: float64 = 0.0;
+    var high: float64 = 0.0;
+    var bound: float64 = 0.0;
+    // against mpfr in every mode the small pair stays within 2^-52.2 x^2 of x and the fast one
+    // within 2^-67.1 of e^x; each bound is 4 times that
+    if (offset < 0x0310000000000000) {
+      high = double_double.expm1_small(x, &low);
+      bound = fabs(x) * (x * x * 8.881784197001252e-16 + 8.470329472543003e-22);
+    } else {
+      high = double_double.expm1_fast(x, &low);
+      bound = (fabs(high) + 1.0) * 2.710505431213761e-20;
+    }
+    var clear: bool = false;
+    var rounded: float64 = double_double.round_if_within(high, low, bound, &clear);
+    if (clear) { return rounded; }
+  }
+  return expm1_settled(f64_bits(x));
+}
+
+// expm1 past the quick path: nan, infinities, sizes under 2^-54 or past 708, below -40, and
+// results the bound leaves open
+@noinline fn expm1_settled(bits: int64) -> float64 {
+  var x: float64 = f64_from_bits(bits);
+  if (x != x) { return x; }
+  if (x > 709.782712893384) { return x * 8.98846567431158e+307; }
+  // below -40 the result is -1 plus less than 2^-57, and rounds to -1 or its neighbor
+  if (x < -40.0) { return if (is_inf(x) != 0) -1.0 else round_with_tail(-1.0, true); }
+  // below 2^-54 the result is x + x^2 / 2, past x toward plus infinity
+  if (fabs(x) < 5.551115123125783e-17) { return round_with_tail(x, true); }
+  // above 100 the 1 lies far below the hardest cases of e^x, which rounds the same
+  if (x > 100.0) { return exp(x); }
+  // against mpfr in every mode the small pair stays within 2^-102.8 of x, and past 2^-5 the parts
+  // within 2^-103.5 of e^x 2^-exponent, where |e^x - 1| + 1 is at least e^x
+  var low: float64 = 0.0;
+  var high: float64 = 0.0;
+  var bound: float64 = 0.0;
+  if (fabs(x) < 0.03125) {
+    high = double_double.expm1_small_accurate(x, &low);
+    bound = fabs(x) * 7.888609052210118e-31;
+  } else {
+    var exponent: int32 = 0;
+    var fraction_low: float64 = 0.0;
+    var fraction: float64 = double_double.exp_accurate_parts(x, 0.0, &exponent, &fraction_low);
+    var scale: float64 = f64_from_bits((int64)(1023 + exponent) << 52);
+    var shifted_error: float64 = 0.0;
+    var shifted: float64 = double_double.two_sum(scale, -1.0, &shifted_error);
+    var sum_error: float64 = 0.0;
+    var sum: float64 = double_double.two_sum(shifted, fraction * scale, &sum_error);
+    high = double_double.two_sum(sum,
+                                 (sum_error + shifted_error) + fraction_low * scale,
+                                 &low);
+    bound = (fabs(high) + 1.0) * 7.888609052210118e-31;
+  }
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(high, low, bound, &clear);
+  if (clear) { return rounded; }
+  return double_double.expm1_fixed(x);
+}
+
+export fn exp2m1(x: float64) -> float64 {
+  return exp_minus_one(x, 2);
+}
+
+export fn exp10m1(x: float64) -> float64 {
+  return exp_minus_one(x, 10);
+}
+
+// b^x - 1 = e^(x ln b) - 1 for b = 2 or 10: a series in x ln b below 2^-5, the parts of b^x less
+// 1 above, then 320-bit fixed point
+fn exp_minus_one(x: float64, base: int32) -> float64 {
+  if (x != x) { return x; }
+  var ten: bool = base == 10;
+  var log_high: float64 = if (ten) 2.302585092994046 else 0.6931471805599453;
+  var log_low: float64 = if (ten) -2.1707562233822494e-16 else 2.3190468138462996e-17;
+  var a: float64 = fabs(x);
+  if (a * log_high < 0.03125) {
+    if (x == 0.0) { return x; }
+    return exp_minus_one_small(x, log_high, log_low, base);
+  }
+  // past these b^x overflows, and below them b^x is under 2^-55 and only sets the direction from -1
+  if (x > (if (ten) 308.25471555991675 else 1023.9999999999999)) {
+    return x * 8.98846567431158e+307;
+  }
+  if (x < (if (ten) -17.0 else -56.0)) {
+    if (is_inf(x) != 0) { return -1.0; }
+    return round_with_tail(-1.0, true);
+  }
+  var k: int64 = 0;
+  var r_low: float64 = 0.0;
+  var r: float64 = reduce_base(x, ten, &k, &r_low);
+  var exponent: int32 = 0;
+  var fraction_low: float64 = 0.0;
+  var fraction: float64 = double_double.exp_reduced(k, r, r_low, &exponent, &fraction_low);
+  // exp_reduced holds to 7.5e-21 of b^x, and the test takes 2^-66 of |b^x - 1| + 1
+  var low: float64 = 0.0;
+  var high: float64 = less_one(fraction, fraction_low, exponent, &low);
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(high, low,
+                                                       (fabs(high) + 1.0) * 1.3552527156068805e-20,
+                                                       &clear);
+  if (clear) { return rounded; }
+  return exp_minus_one_settled(x, base);
+}
+
+// b^x - 1 past the quick parts: whole x, the accurate parts within 2^-100, then fixed point
+@noinline fn exp_minus_one_settled(x: float64, base: int32) -> float64 {
+  var ten: bool = base == 10;
+  if (x == trunc(x)) {
+    // 2^n and 10^n to n = 22 are exact, so one subtraction rounds the result; past n = 23, 10^n
+    // lies 2^n or more from every rounding boundary, and the 1 moves no rounding
+    if (!ten) { return ldexp(1.0, (int32)x) - 1.0; }
+    if (x >= 0.0 && x <= 22.0) { return exp10(x) - 1.0; }
+    if (x > 23.0) { return exp10(x); }
+  }
+  var k: int64 = 0;
+  var r_low: float64 = 0.0;
+  var r: float64 = reduce_base(x, ten, &k, &r_low);
+  var exponent: int32 = 0;
+  var fraction_low: float64 = 0.0;
+  var fraction: float64 = double_double.exp_accurate_reduced(k, r, r_low, &exponent,
+                                                             &fraction_low);
+  var low: float64 = 0.0;
+  var high: float64 = less_one(fraction, fraction_low, exponent, &low);
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(high, low,
+                                                       (fabs(high) + 1.0) * 1.5777218104420236e-30,
+                                                       &clear);
+  if (clear) { return rounded; }
+  return double_double.exp_base_minus_one_fixed(x, base);
+}
+
+// x ln b - k ln2 / 128 as the result and low_out, low under its ulp, with k in k_out: from x - k /
+// 128 exact for b = 2, and reduce_ten for b = 10
+fn reduce_base(x: float64, ten: bool, k_out: int64*, low_out: float64*) -> float64 {
+  if (ten) { return double_double.reduce_ten(x, k_out, low_out); }
+  var k: int64 = double_double.round_away(x * 128.0);
+  *k_out = k;
+  var t: float64 = x - (float64)k * 0.0078125;
+  var product_error: float64 = 0.0;
+  var product: float64 = double_double.exact_product(t, 0.6931471805599453, &product_error);
+  var rest: float64 = product_error + t * 2.3190468138462996e-17;
+  var r: float64 = product + rest;
+  *low_out = rest - (r - product);
+  return r;
+}
+
+// 2^exponent (1 + fraction + fraction_low) - 1 as a pair: the power of two less 1 and the
+// scaled fraction are exact, and two_sum joins them
+fn less_one(
+  fraction: float64,
+  fraction_low: float64,
+  exponent: int32,
+  low_out: float64*
+) -> float64 {
+  var scale: float64 = f64_from_bits((int64)(1023 + exponent) << 52);
+  var shifted_error: float64 = 0.0;
+  var shifted: float64 = double_double.two_sum(scale, -1.0, &shifted_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(shifted, fraction * scale, &sum_error);
+  return double_double.two_sum(sum,
+                               (sum_error + shifted_error) + fraction_low * scale,
+                               low_out);
+}
+
+// b^x - 1 for 0 < |x ln b| < 2^-5 from y = x ln b as a pair: e^y - 1 at the high part, then e^y
+// times the low part; below 2^-54 y + y^2 / 2 with the size scaled clear of the subnormals
+@noinline fn exp_minus_one_small(
+  x: float64,
+  log_high: float64,
+  log_low: float64,
+  base: int32
+) -> float64 {
+  var tiny: bool = fabs(x) * log_high < 5.551115123125783e-17;
+  var scaled: float64 = if (fabs(x) < 1.0e-290) x * 1.6069380442589903e+60 else x;
+  var y_low: float64 = 0.0;
+  var y: float64 = double_double.exact_product(scaled, log_high, &y_low);
+  y_low = y_low + scaled * log_low;
+  if (tiny) {
+    // the square is under 2^-54 of y, so its rounding and the cube stay under 2^-108 of y
+    var tail: float64 = y_low + y * (x * log_high * 0.5);
+    var bound: float64 = fabs(y) * 3.0814879110195774e-33;
+    var shift: int32 = if (scaled == x) 0 else -200;
+    var lower: float64 = double_double.scale_pair(y, tail - bound, shift);
+    if (lower == double_double.scale_pair(y, tail + bound, shift)) { return lower; }
+    return double_double.exp_base_minus_one_tiny_fixed(x, base);
+  }
+  // against mpfr the small pair keeps 2^-52.2 y^2 of y, and the correction (1 + e) y_low its own
+  // 2^-106 of y
+  var low: float64 = 0.0;
+  var high: float64 = double_double.expm1_small(y, &low);
+  low = low + (1.0 + high) * y_low;
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(high, low,
+                                                       fabs(y) * (y * y * 8.881784197001252e-16 +
+                                                                  8.470329472543003e-22),
+                                                       &clear);
+  if (clear) { return rounded; }
+  high = double_double.expm1_small_accurate(y, &low);
+  low = low + (1.0 + high) * y_low;
+  rounded = double_double.round_if_within(high, low, fabs(y) * 1.5777218104420236e-30, &clear);
+  if (clear) { return rounded; }
+  if (fabs(x) < 6.223015277861142e-61) {
+    return double_double.exp_base_minus_one_tiny_fixed(x, base);
+  }
+  return double_double.exp_base_minus_one_fixed(x, base);
+}

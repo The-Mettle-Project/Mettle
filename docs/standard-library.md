@@ -184,6 +184,28 @@ Decoding accepts text with or without correct padding, and is as strict as
 Floating-point maths in Mettle source, no libm on the link line. Linux,
 macOS and Windows.
 
+`import "std/math";` brings in every part. A program that needs one part can
+import it alone, such as `import "std/math/trig";`.
+
+- `std/math/float`: bit access, classification, comparison, sign and range,
+  `ldexp`, `scalbn`, `frexp`, `nextafter`, `ilogb`, `logb`, `fdim`, the rounding
+  mode, `approx_eq` and `approx_zero`
+- `std/math/constants`: the constants
+- `std/math/round`: rounding, the `_i32` and `_i64` conversions, `rint`,
+  `lrint`, `lround`, `modf`, `fmod`, `remainder` and `remquo`
+- `std/math/fma`: `fma` and `f32_fma`
+- `std/math/root`: `sqrt`, `rsqrt`, `hypot` and `cbrt`
+- `std/math/exp`, `std/math/log` and `std/math/pow`
+- `std/math/trig`: `sin`, `cos`, `tan`, `sinpi`, `cospi` and `tanpi`
+- `std/math/arc`: `asin`, `acos`, `atan`, `atan2`, `asinpi`, `acospi`, `atanpi`
+  and `atan2pi`
+- `std/math/hyper`: the hyperbolic functions
+- `std/math/erf`: `erf` and `erfc`
+- `std/math/gamma`: `lgamma` and `tgamma`
+- `std/math/angle` and `std/math/interp`: angles and interpolation
+- `std/math/int`: the integer functions
+- `std/math/f32`: the `float32` functions
+
 Constants are functions, so `PI()` and `E()`:
 
 ```text
@@ -193,26 +215,47 @@ EPSILON  F32_EPSILON  MAX_FINITE  MIN_POSITIVE
 DEG_PER_RAD  RAD_PER_DEG
 ```
 
-Classification: `is_nan`, `is_inf`, `is_finite`, `signbit`. Each returns an
-`int32`, 1 or 0.
+Classification: `is_nan`, `is_inf`, `is_finite`, `is_normal`, `signbit`. Each
+returns an `int32`, 1 or 0. `fpclassify` returns `FP_NAN`, `FP_INFINITE`,
+`FP_ZERO`, `FP_SUBNORMAL` or `FP_NORMAL`.
+
+Comparison without raising on NaN: `is_greater`, `is_greater_equal`,
+`is_less`, `is_less_equal`, `is_less_greater`, `is_unordered`, each 1 or 0.
 
 Sign and range: `fabs`, `copysign`, `fsign`, `fmin`, `fmax`, `fclamp`,
 `saturate`.
 
-Rounding: `trunc`, `floor`, `ceil`, `round`, `fract`, `fmod`.
+Rounding: `trunc`, `floor`, `ceil`, `round`, `fract`, `rint` and `nearbyint`
+(the current rounding mode), `modf(x, whole_out: float64*)`. `lrint`, `llrint`,
+`lround` and `llround` return `int64`, and `INT64_MIN` for NaN or a value out
+of range.
+
+Remainders: `fmod`, `remainder`, `remquo(x, y, quotient_out: int32*)`, which
+stores the low three bits of the quotient with its sign.
+
+Neighbors and exponents: `nextafter`, `nexttoward`, `nextup`, `nextdown`,
+`ilogb -> int32` (`FP_ILOGB0` for zero and NaN), `logb`, `fdim`,
+`scalbn(x, n: int32)` and `scalbln(x, n: int64)`. `rounding_mode() -> int32`
+returns 0 for nearest, 1 toward zero, 2 down and 3 up, as `std/fenv` numbers
+them.
 
 Float to integer with the mode named, rather than the one a cast picks:
 `floor_i32`, `ceil_i32`, `trunc_i32`, `round_i32`, and their `_i64` siblings.
 All are `@inline`.
 
-Powers and roots: `sqrt`, `rsqrt`, `hypot`, `cbrt`, `pow`,
+Powers and roots: `sqrt`, `rsqrt`, `hypot`, `cbrt`, `pow`, `fma(a, b, c)`,
 `ldexp(x, n: int32)`, `frexp(x, exponent_out: int32*)`.
 
-Exponential and logarithm: `exp`, `exp2`, `expm1`, `log`, `log2`, `log10`,
-`log1p`.
+Exponential and logarithm: `exp`, `exp2`, `exp10`, `expm1`, `exp2m1`,
+`exp10m1`, `log`, `log2`, `log10`, `log1p`, `log2p1`, `log10p1`.
 
-Trigonometry: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`.
+Trigonometry: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, and the
+half-turn forms `sinpi(x) = sin(pi x)`, `cospi`, `tanpi`, `asinpi(x) =
+asin(x) / pi`, `acospi`, `atanpi` and `atan2pi`.
 Hyperbolic: `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`.
+
+Special functions: `erf`, `erfc`, `lgamma` (the logarithm of `|tgamma|`) and
+`tgamma`.
 
 Angles and interpolation: `degrees`, `radians`, `wrap(value, lo, hi)`,
 `wrap_angle` (into -pi..pi), `angle_diff(from, to)`, `lerp(a, b, t)`,
@@ -231,18 +274,100 @@ Integers, on `int64` unless noted: `abs(x: int32) -> int32`, `labs`, `min`,
 `idiv_floor` and `imod_floor`, which round down and return 0 for a zero
 divisor.
 
-`float32`: `f32_abs`, `f32_min`, `f32_max`, `f32_clamp`, `f32_lerp`,
-`f32_sqrt`.
+`float32`: `f32_abs`, `f32_copysign`, `f32_min`, `f32_max`, `f32_clamp`,
+`f32_lerp`, `f32_sqrt`, `f32_rsqrt`, `f32_cbrt`, `f32_hypot`, `f32_trunc`,
+`f32_floor`, `f32_ceil`, `f32_round`, `f32_rint`, `f32_nearbyint`, `f32_lrint`,
+`f32_lround`, `f32_modf`, `f32_fmod`, `f32_remainder`, `f32_remquo`,
+`f32_fdim`, `f32_fma`, `f32_nextafter`, `f32_ilogb`, `f32_logb`, `f32_ldexp`,
+`f32_scalbn`, `f32_exp`, `f32_exp2`, `f32_expm1`, `f32_log`, `f32_log2`,
+`f32_log10`, `f32_log1p`, `f32_pow`, `f32_sin`, `f32_cos`, `f32_tan`,
+`f32_asin`, `f32_acos`, `f32_atan`, `f32_atan2`, `f32_sinh`, `f32_cosh`,
+`f32_tanh`, `f32_asinh`, `f32_acosh`, `f32_atanh`, `f32_erf`, `f32_erfc`,
+`f32_lgamma`, `f32_tgamma`, `f32_sigmoid` and `f32_gelu`.
 
-Accuracy: the kernels carry enough terms that their truncation error sits below
-one unit in the last place, so results are accurate to about 1 ulp for arguments
-in the normal range. Trigonometric argument reduction uses a two-part split of
-pi/2, which holds full precision for `|x|` up to roughly 1e8; past that the
-reduction, and so the result, degrades.
+Accuracy, measured against MPFR by `tests/math/run.sh` in all four rounding
+modes:
+
+- `sqrt`, `fma`, `fdim` and their `float32` forms, and `exp`, `exp2`, `exp10`,
+  `expm1`, `exp2m1`, `exp10m1`, `log`, `log2`, `log10`, `log1p`, `log2p1`,
+  `log10p1`, `pow`, `rsqrt`, `cbrt`, `hypot`, `erf`, `erfc`, `sin`, `cos`,
+  `tan`, `sinpi`, `cospi`, `tanpi`, `asin`, `acos`, `atan`, `atan2`, `asinpi`,
+  `acospi`, `atanpi`, `atan2pi`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`,
+  `atanh`, `lgamma` and `tgamma` round correctly
+- the rounding, remainder, neighbor and exponent functions, `fmin`, `fmax`
+  and `copysign` are exact
+- the other `float64` and `float32` functions are within 0.51 ulp rounding to
+  nearest and 1.01 ulp in the other modes
+- `fract` is within 1 ulp, because a fraction that would round up to 1 returns
+  the largest double below 1
+
+The script runs every function here and in `std/rt/libm` on edge values and
+about 1,000 random inputs per mode on x86-64, aarch64, riscv64 and riscv32,
+with the bounds in `tests/math/bounds.txt`. It needs MPFR and, for aarch64 and
+RISC-V, qemu. The bounds come from these measurements.
+
+The `float64` functions carry their arguments as double-double pairs and end
+with one rounding of a signed sum, so the current mode rounds them the right
+way. `exp` and the functions after it in that list first take a shorter path in
+doubles with an error bound, and keep its result when every value within the
+bound rounds the same way. Past that bound, the trigonometric functions and
+their inverses take a double-double path within 2^-101 under the same test, then
+work in 320-bit fixed point, as do `exp10`, `expm1`, `exp2m1`, `exp10m1`, the
+logarithms, `pow`, `erf`, `erfc`, the hyperbolic functions and their inverses,
+`lgamma` and `tgamma`;
+`tests/math` checks those paths against MPFR under the names `fixed_sin`,
+`fixed_atan2` and the like. `exp` and `exp2` sum exact products in three 64-bit
+integer digits instead, within 2^-117 of the result, which settles every input
+because no `exp` or `exp2` result lies closer than 2^-113 to a rounding boundary
+(Lefèvre and Muller's worst cases). `cbrt`, `rsqrt` and `hypot` take the floor
+of the scaled root in integers and compare its cube or square with the input
+exactly. `tests/math` checks these last paths as `digits_exp`, `digits_cbrt` and
+the like. `lgamma` and `tgamma` start with the fast stages of Alexei Sibidanov's
+CORE-MATH functions, whose bounds are proven. Past those, `lgamma` takes
+CORE-MATH's accurate stage and `tgamma` takes e to its result, under a bound at
+least 8 times the largest error measured against MPFR, checked as
+`accurate_lgamma` and `accurate_tgamma`. `sinpi`, `cospi` and `tanpi` split x
+exactly into n/2 + f with |f| at most 1/4, so they need no reduction by pi;
+`asinpi` and the other inverse forms take their angle's pairs times 1/pi in
+two parts, and 1/pi in fixed point past them. The `float32` functions run in
+`float64` and round once when they narrow; most first take a double
+approximation with an error bound and keep its narrowing when the whole bound
+narrows to the same `float32`.
+
+Trigonometric reduction is exact for every finite argument: a four-part
+Cody-Waite split to multiples of pi/128 below 1647099, a second split to
+multiples of pi/2 where the first leaves less than 2^-30, and Payne-Hanek
+above 1647099. The tables and
+polynomials come from the Sollya and mpmath scripts in `tests/math/sollya`,
+and each names its script and error where it is defined. The Gappa scripts in
+`tests/math/gappa` prove the error bounds of the shorter paths in `exp`, the
+logarithms, `asin`, `acos`, `sin` and `cos`, in all four rounding modes.
+`tests/theorem_std_math.mettle` proves properties of the bit-level, rounding,
+neighbor and integer functions; the theorems sit there because a theorem in
+an imported file is proved again on every build of every program that imports
+it. The rules in `tests/rule_std_math.mettle` hold every `std/math` function to
+no recursion, no global writes, no calls through pointers and no `alloc`,
+`syscall` or `asm` effect, and every frame under 1 KiB on x86-64. A function
+of your own that `forbids alloc` can call any of them, and `std/fenv` too.
 
 The constants are functions rather than `const` bindings because top-level
 `const` is restricted to integers (see [known limitations](known-limitations.md)).
 They fold to a single load, so `PI()` costs nothing over a literal.
+
+## std/fenv
+
+The floating-point exception flags and the rounding mode: `mxcsr` on x86-64,
+`fpcr` and `fpsr` on aarch64, and `fcsr` or the software float state on
+RISC-V.
+
+- `fe_flags() -> uint32`: the raised flags among `FE_INEXACT`, `FE_UNDERFLOW`,
+  `FE_OVERFLOW`, `FE_DIVBYZERO` and `FE_INVALID`.
+- `fe_test(flags: uint32) -> uint32`: the raised flags among `flags`.
+- `fe_clear(flags: uint32)` and `fe_raise(flags: uint32)`.
+- `fe_round() -> uint32`: `FE_TONEAREST`, `FE_TOWARDZERO`, `FE_DOWNWARD`,
+  `FE_UPWARD` or `FE_TONEARESTMAX`.
+- `fe_set_round(mode: uint32) -> bool`: false when the target has no such
+  mode; x86-64 and aarch64 have no `FE_TONEARESTMAX`.
 
 ## std/mem
 

@@ -1,0 +1,12 @@
+// tests/math driver, setting the rounding mode through std/fenv
+import "std/fenv";
+import "cases";
+import "cases_libm";
+
+fn set_round(mode: int32) { fe_set_round((uint32)mode); }
+
+fn main() -> int32 {
+  run_cases(1000, set_round);
+  run_libm_cases(1000, set_round);
+  return 0;
+}

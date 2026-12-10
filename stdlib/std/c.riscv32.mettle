@@ -172,7 +172,7 @@ export fn ceilf(x: float32) -> float32 { return (float32)math.ceil((float64)x); 
 export fn roundf(x: float32) -> float32 { return (float32)math.round((float64)x); }
 export fn truncf(x: float32) -> float32 { return (float32)math.trunc((float64)x); }
 export fn fmodf(x: float32, y: float32) -> float32 { return (float32)math.fmod((float64)x, (float64)y); }
-export fn atan2f(y: float32, x: float32) -> float32 { return (float32)math.atan2((float64)y, (float64)x); }
+export fn atan2f(y: float32, x: float32) -> float32 { return math.f32_atan2(y, x); }
 export fn atanf(x: float32) -> float32 { return (float32)math.atan((float64)x); }
 export fn asinf(x: float32) -> float32 { return (float32)math.asin((float64)x); }
 export fn acosf(x: float32) -> float32 { return (float32)math.acos((float64)x); }

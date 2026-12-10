@@ -1,0 +1,242 @@
+@inline export fn f64_bits(x: float64) -> int64 {
+  return __mtl_f64_bits(x);
+}
+
+@inline export fn f64_from_bits(b: int64) -> float64 {
+  return __mtl_f64_from_bits(b);
+}
+
+@inline export fn bits_from_f32(x: float32) -> uint32 {
+  return __mtl_f32_bits(x);
+}
+
+@inline export fn f32_from_bits(b: uint32) -> float32 {
+  return __mtl_f32_from_bits(b);
+}
+
+@inline export fn f64_raw_exponent(x: float64) -> int32 {
+  return (int32)((f64_bits(x) >> 52) & 0x7FF);
+}
+
+@inline export fn is_nan(x: float64) -> int32 {
+  if (x != x) { return 1; }
+  return 0;
+}
+
+@inline export fn is_inf(x: float64) -> int32 {
+  if ((f64_bits(x) & 0x7FFFFFFFFFFFFFFF) == 0x7FF0000000000000) { return 1; }
+  return 0;
+}
+
+@inline export fn is_finite(x: float64) -> int32 {
+  if (f64_raw_exponent(x) == 2047) { return 0; }
+  return 1;
+}
+
+@inline export fn signbit(x: float64) -> int32 {
+  if (f64_bits(x) < 0) { return 1; }
+  return 0;
+}
+
+@inline export fn fabs(x: float64) -> float64 {
+  return f64_from_bits(f64_bits(x) & 0x7FFFFFFFFFFFFFFF);
+}
+
+@inline export fn copysign(magnitude: float64, sign: float64) -> float64 {
+  return f64_from_bits((f64_bits(magnitude) & 0x7FFFFFFFFFFFFFFF) |
+                       (f64_bits(sign) & (-9223372036854775807 - 1)));
+}
+
+export fn fsign(x: float64) -> float64 {
+  if (x > 0.0) { return 1.0; }
+  if (x < 0.0) { return -1.0; }
+  return 0.0;
+}
+
+// equal inputs differ only as zeros, and the sign bits then pick -0 for fmin and +0 for fmax
+@inline export fn fmin(a: float64, b: float64) -> float64 {
+  if (is_nan(a) != 0) { return b; }
+  if (is_nan(b) != 0) { return a; }
+  if (a < b) { return a; }
+  if (b < a) { return b; }
+  return f64_from_bits(f64_bits(a) | f64_bits(b));
+}
+
+@inline export fn fmax(a: float64, b: float64) -> float64 {
+  if (is_nan(a) != 0) { return b; }
+  if (is_nan(b) != 0) { return a; }
+  if (a > b) { return a; }
+  if (b > a) { return b; }
+  return f64_from_bits(f64_bits(a) & f64_bits(b));
+}
+
+export fn fclamp(value: float64, lo: float64, hi: float64) -> float64 {
+  if (value < lo) { return lo; }
+  if (value > hi) { return hi; }
+  return value;
+}
+
+export fn saturate(value: float64) -> float64 {
+  return fclamp(value, 0.0, 1.0);
+}
+
+// steps of 2^1023 up and of 2^-969 down, so a subnormal result rounds once (musl scalbn)
+export fn ldexp(x: float64, n: int32) -> float64 {
+  var result: float64 = x;
+  var remaining: int32 = n;
+  if (remaining > 1023) {
+    result = result * 8.98846567431158e+307;
+    remaining = remaining - 1023;
+    if (remaining > 1023) {
+      result = result * 8.98846567431158e+307;
+      remaining = remaining - 1023;
+      if (remaining > 1023) { remaining = 1023; }
+    }
+  } else if (remaining < -1022) {
+    result = result * 2.004168360008973e-292;
+    remaining = remaining + 969;
+    if (remaining < -1022) {
+      result = result * 2.004168360008973e-292;
+      remaining = remaining + 969;
+      if (remaining < -1022) { remaining = -1022; }
+    }
+  }
+  return result * f64_from_bits((int64)(1023 + remaining) << 52);
+}
+
+export fn scalbn(x: float64, n: int32) -> float64 {
+  return ldexp(x, n);
+}
+
+export fn scalbln(x: float64, n: int64) -> float64 {
+  var clamped: int64 = if (n > 4000) 4000 else if (n < -4000) -4000 else n;
+  return ldexp(x, (int32)clamped);
+}
+
+export fn frexp(x: float64, exponent_out: int32*) -> float64 {
+  *exponent_out = 0;
+  if (x == 0.0 || is_finite(x) == 0) { return x; }
+  var value: float64 = x;
+  var extra: int32 = 0;
+  if (f64_raw_exponent(value) == 0) {
+    value = value * 18014398509481984.0;
+    extra = -54;
+  }
+  *exponent_out = f64_raw_exponent(value) - 1022 + extra;
+  var bits: int64 = f64_bits(value);
+  return f64_from_bits((bits & (-9223372036854775807 - 1)) | (bits & 0x000FFFFFFFFFFFFF) |
+                       ((int64)1022 << 52));
+}
+
+export fn approx_eq(a: float64, b: float64, tolerance: float64) -> int32 {
+  if (a == b) { return 1; }
+  var difference: float64 = fabs(a - b);
+  if (difference <= tolerance) { return 1; }
+  var scale: float64 = fmax(fabs(a), fabs(b));
+  if (difference <= tolerance * scale) { return 1; }
+  return 0;
+}
+
+export fn approx_zero(x: float64, tolerance: float64) -> int32 {
+  if (fabs(x) <= tolerance) { return 1; }
+  return 0;
+}
+
+// the current rounding mode as std/fenv numbers it: 0 nearest, 1 toward zero, 2 down, 3 up
+@noinline export fn rounding_mode() -> int32 {
+  // 0.75 ulp of 1 behind a volatile so the compiler cannot fold the two adds
+  var probe: volatile float64 = 1.6653345369377348e-16;
+  var step: float64 = probe;
+  var grows: bool = 1.0 + step > 1.0;
+  var sinks: bool = -1.0 - step < -1.0;
+  if (grows && sinks) { return 0; }
+  if (grows) { return 3; }
+  if (sinks) { return 2; }
+  return 1;
+}
+
+export const FP_NAN: int32 = 0;
+export const FP_INFINITE: int32 = 1;
+export const FP_ZERO: int32 = 2;
+export const FP_SUBNORMAL: int32 = 3;
+export const FP_NORMAL: int32 = 4;
+export const FP_ILOGB0: int32 = -2147483647 - 1;
+export const FP_ILOGBNAN: int32 = -2147483647 - 1;
+
+export fn fpclassify(x: float64) -> int32 {
+  var exponent: int32 = f64_raw_exponent(x);
+  var fraction: int64 = f64_bits(x) & 0x000FFFFFFFFFFFFF;
+  if (exponent == 2047) { return if (fraction != 0) FP_NAN else FP_INFINITE; }
+  if (exponent == 0) { return if (fraction != 0) FP_SUBNORMAL else FP_ZERO; }
+  return FP_NORMAL;
+}
+
+export fn is_normal(x: float64) -> int32 {
+  var exponent: int32 = f64_raw_exponent(x);
+  if (exponent != 0 && exponent != 2047) { return 1; }
+  return 0;
+}
+
+// quiet comparisons: false whenever either side is nan
+export fn is_greater(a: float64, b: float64) -> int32 { return if (a > b) 1 else 0; }
+export fn is_greater_equal(a: float64, b: float64) -> int32 { return if (a >= b) 1 else 0; }
+export fn is_less(a: float64, b: float64) -> int32 { return if (a < b) 1 else 0; }
+export fn is_less_equal(a: float64, b: float64) -> int32 { return if (a <= b) 1 else 0; }
+export fn is_less_greater(a: float64, b: float64) -> int32 { return if (a < b || a > b) 1 else 0; }
+export fn is_unordered(a: float64, b: float64) -> int32 { return if (a != a || b != b) 1 else 0; }
+
+export fn fdim(x: float64, y: float64) -> float64 {
+  if (x != x || y != y) { return x + y; }
+  if (x > y) { return x - y; }
+  return 0.0;
+}
+
+// the next double after x in the direction of toward, or toward itself when they are equal
+export fn nextafter(x: float64, toward: float64) -> float64 {
+  if (x != x || toward != toward) { return x + toward; }
+  if (x == toward) { return toward; }
+  if (x == 0.0) { return copysign(f64_from_bits(1), toward); }
+  var bits: int64 = f64_bits(x);
+  if ((x < toward) == (x > 0.0)) { return f64_from_bits(bits + 1); }
+  return f64_from_bits(bits - 1);
+}
+
+export fn nexttoward(x: float64, toward: float64) -> float64 {
+  return nextafter(x, toward);
+}
+
+export fn nextup(x: float64) -> float64 {
+  return nextafter(x, f64_from_bits(0x7FF0000000000000));
+}
+
+export fn nextdown(x: float64) -> float64 {
+  return nextafter(x, f64_from_bits(-4503599627370496));
+}
+
+export fn ilogb(x: float64) -> int32 {
+  if (x == 0.0) { return FP_ILOGB0; }
+  if (x != x) { return FP_ILOGBNAN; }
+  if (is_inf(x) != 0) { return 2147483647; }
+  var exponent: int32 = f64_raw_exponent(x);
+  // a subnormal times 2^54 is normal
+  if (exponent == 0) { return f64_raw_exponent(x * 18014398509481984.0) - 1077; }
+  return exponent - 1023;
+}
+
+export fn logb(x: float64) -> float64 {
+  if (x != x) { return x; }
+  if (is_inf(x) != 0) { return fabs(x); }
+  if (x == 0.0) { return f64_from_bits(-4503599627370496); }
+  return (float64)ilogb(x);
+}
+
+// x + d rounded in the current mode, for a d of the given sign that is not zero and is far
+// below half an ulp of x: the tiny-argument results of the smooth functions
+export fn round_with_tail(x: float64, positive_tail: bool) -> float64 {
+  if (x == 0.0) { return x; }
+  var mode: int32 = rounding_mode();
+  if (mode == 0) { return x; }
+  if (positive_tail && (mode == 3 || (mode == 1 && x < 0.0))) { return nextup(x); }
+  if (!positive_tail && (mode == 2 || (mode == 1 && x > 0.0))) { return nextdown(x); }
+  return x;
+}

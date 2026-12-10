@@ -1,0 +1,9 @@
+// a library importing std/math under a name, beside a plain import, must not clash
+import "std/io";
+import "math_namespaced_wrapper";
+import "std/math";
+
+fn main() -> int32 {
+  println("{half_sine(1.0)} {sin(1.0)} {fmod(7.5, 2.0)} {pow(2.0, 10.0)}");
+  return 0;
+}

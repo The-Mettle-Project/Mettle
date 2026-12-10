@@ -1,0 +1,119 @@
+// ln |gamma| and gamma
+import "std/math/float";
+import "std/math/constants";
+import "std/math/double_double" as double_double;
+import "std/math/gamma_stages" as gamma_stages;
+
+export fn lgamma(x: float64) -> float64 {
+  // 12 <= x < 2^52 first takes stirling's series, within 2^-62.3 of the result against mpfr in
+  // every mode, with a round test at 2^-60
+  if (x >= 12.0 && x < 4503599627370496.0) {
+    var stirling_low: float64 = 0.0;
+    var stirling: float64 = double_double.lgamma_stirling_fast(x, &stirling_low);
+    var found: bool = false;
+    var near: float64 = double_double.round_if_within(stirling, stirling_low,
+                                                      stirling * 8.673617379884035e-19, &found);
+    if (found) { return near; }
+  }
+  var a: float64 = fabs(x);
+  // nan, infinities, poles, 1, 2 and |x| from 2^1000 go to lgamma_settled
+  if (a < 1.0715086071862673e+301 && a != 0.0 && x != 1.0 && x != 2.0 &&
+      (x > 0.0 || (a < 4503599627370496.0 && x != (float64)(int64)x))) {
+    var low: float64 = 0.0;
+    var bound: float64 = 0.0;
+    var high: float64 = gamma_stages.lgamma_fast(x, &low, &bound);
+    var clear: bool = false;
+    var rounded: float64 = double_double.round_if_within(high, low, bound, &clear);
+    if (clear) { return rounded; }
+  }
+  return lgamma_settled(f64_bits(x));
+}
+
+// lgamma past the fast stage: the special values, then the accurate stage, then 320 bits
+@noinline fn lgamma_settled(bits: int64) -> float64 {
+  var x: float64 = f64_from_bits(bits);
+  if (x != x) { return x; }
+  var a: float64 = fabs(x);
+  if (is_inf(x) != 0 || x == 0.0) { return INF(); }
+  if (x == 1.0 || x == 2.0) { return 0.0; }
+  // whole negative numbers are poles, and every double past 2^52 is whole
+  if (x < 0.0 && (a >= 4503599627370496.0 || x == (float64)(int64)x)) { return INF(); }
+  if (a < 8.673617379884035e-19) { return double_double.lgamma_tiny_fixed(x); }
+  if (a < 1.0715086071862673e+301) {
+    var low: float64 = 0.0;
+    var bound: float64 = 0.0;
+    var high: float64 = gamma_stages.lgamma_accurate(x, &low, &bound);
+    var clear: bool = false;
+    var rounded: float64 = double_double.round_if_within(high, low, bound, &clear);
+    if (clear) { return rounded; }
+  }
+  if (x >= 4503599627370496.0) { return double_double.lgamma_large_fixed(x); }
+  return double_double.lgamma_fixed(x);
+}
+
+export fn tgamma(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  // nan, infinities, poles, |x| below 2^-112, overflows and results under 2^-1078 go to
+  // tgamma_settled
+  if (a >= 1.925929944387236e-34 && x < 171.6243769563027 && x > -184.0 &&
+      (x > 0.0 || x != (float64)(int64)x)) {
+    var low: float64 = 0.0;
+    var bound: float64 = 0.0;
+    var exponent: int32 = 0;
+    var high: float64 = gamma_stages.tgamma_fast(x, &low, &bound, &exponent);
+    if (exponent == 0) {
+      var clear: bool = false;
+      var rounded: float64 = double_double.round_if_within(high, low, bound, &clear);
+      if (clear) { return rounded; }
+    } else {
+      var down: float64 = double_double.scale_pair(high, low - bound, exponent);
+      if (down == double_double.scale_pair(high, low + bound, exponent)) { return down; }
+    }
+  }
+  return tgamma_settled(f64_bits(x));
+}
+
+// tgamma past the fast stage: the special values, then e to the accurate ln |gamma|, then 320 bits
+@noinline fn tgamma_settled(bits: int64) -> float64 {
+  var x: float64 = f64_from_bits(bits);
+  if (x != x) { return x; }
+  if (x == 0.0) { return 1.0 / x; }
+  if (is_inf(x) != 0) { return if (x > 0.0) x else NAN(); }
+  var a: float64 = fabs(x);
+  var whole: bool = a >= 4503599627370496.0 || x == (float64)(int64)x;
+  if (x < 0.0 && whole) { return NAN(); }
+  // from 0x1.573fae561f648p+7 the result overflows, rounded in the current mode by this multiply
+  if (x >= 171.6243769563027) { return x * 8.98846567431158e+307; }
+  // (n - 1)! is exact for n up to 23
+  if (whole && x <= 23.0) {
+    var factorial: float64 = 1.0;
+    var k: float64 = 2.0;
+    while (k < x) {
+      factorial = factorial * k;
+      k = k + 1.0;
+    }
+    return factorial;
+  }
+  // from -184 down the result is under 2^-1078, negative when floor(x) is odd
+  if (x <= -184.0) {
+    var floor_odd: bool = (((int64)x - 1) & 1) != 0;
+    return (if (floor_odd) -1.0 else 1.0) * f64_from_bits(1) * 0.25;
+  }
+  // below 2^-112, gamma(x) = 1 / x - euler + ..., and euler, far under an ulp of 1 / x, only
+  // moves an exact 1 / x one way; 1 / 2^-1024 overflows unless the mode rounds it down
+  if (a < 1.925929944387236e-34) {
+    if (x == 5.562684646268003e-309) { return 1.7976931348623157e+308 + 9.9792015476736e+291; }
+    var quotient: float64 = 1.0 / x;
+    // an exact 1 / x is a finite power of two, from x = 2^-1023 up
+    var mantissa: int64 = bits & 0x000FFFFFFFFFFFFF;
+    var exact: bool = if ((bits & 0x7FF0000000000000) == 0) (mantissa & (mantissa - 1)) == 0
+                      else mantissa == 0;
+    if (exact && a > 5.562684646268003e-309) { quotient = quotient - 0.5; }
+    return quotient;
+  }
+  if (a < 8.673617379884035e-19) { return double_double.tgamma_tiny_fixed(x); }
+  var clear: bool = false;
+  var rounded: float64 = gamma_stages.tgamma_accurate(x, &clear);
+  if (clear) { return rounded; }
+  return double_double.tgamma_fixed(x);
+}

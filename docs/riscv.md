@@ -289,11 +289,12 @@ board's atomics hold on one hart only.
 Without `f`, floats are computed by routines written in Mettle. With `f`, and
 `d` for `float64`, the floating-point unit does the work with the same bits.
 `zfinx` and `zdinx` use the integer registers. The C math functions come from
-`std/rt/libm`, written in Mettle. On 3000 inputs each, `sqrt`, `fabs`,
-`floor`, `ceil`, `trunc`, `round`, `exp2`, `log`, `fmod`, `copysign`, `fmin`
-and `fmax` give the same bits as glibc. `cbrt` differs by up to 3 units in
-the last place and `tanh` by up to 2. The other functions and every `float32`
-form differ by at most 1.
+`std/rt/libm`, written in Mettle, which calls the `std/math` versions, so they
+have the same bounds in every rounding mode: within 0.51 units in the last
+place rounding to nearest and 1.01 in the other modes for both precisions,
+with `sqrt`, `fma`, `fmod`, `fmin`, `fmax`, `copysign` and the rounding
+functions exact. `tests/math/run.sh` checks these bounds against MPFR. RISC-V
+32 and 64 give the same bits.
 
 `std/fenv` reads, tests and clears the five floating-point exception flags
 and gets and sets the rounding mode. It gives the same results with

@@ -1,0 +1,26 @@
+import "std/math/constants";
+import "std/math/round";
+
+export fn degrees(radians_in: float64) -> float64 {
+  return radians_in * DEG_PER_RAD();
+}
+
+export fn radians(degrees_in: float64) -> float64 {
+  return degrees_in * RAD_PER_DEG();
+}
+
+export fn wrap(value: float64, lo: float64, hi: float64) -> float64 {
+  var span: float64 = hi - lo;
+  if (span <= 0.0) { return lo; }
+  var offset: float64 = fmod(value - lo, span);
+  if (offset < 0.0) { offset = offset + span; }
+  return lo + offset;
+}
+
+export fn wrap_angle(a: float64) -> float64 {
+  return wrap(a, -PI(), PI());
+}
+
+export fn angle_diff(from: float64, to: float64) -> float64 {
+  return wrap_angle(to - from);
+}

@@ -44,3 +44,4 @@ compound_assign_once 0
 opt_pieces 237
 zero_fill_order 160
 field_call_call_arg 8
+libm_fixes 0

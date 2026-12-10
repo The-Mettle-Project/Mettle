@@ -1,0 +1,4244 @@
+// double-double kernels for the std/math parts, imported under a name so they stay out of scope
+import "std/math/wide" as wide;
+
+fn ln2_high() -> float64 { return 6.93147180369123816490e-01; }
+fn ln2_low() -> float64 { return 1.90821492927058770002e-10; }
+
+fn magnitude(x: float64) -> float64 {
+  return __mtl_f64_from_bits(__mtl_f64_bits(x) & 0x7FFFFFFFFFFFFFFF);
+}
+
+// exact for n in -1022..1023
+fn power_of_two(n: int32) -> float64 {
+  return __mtl_f64_from_bits((int64)(1023 + n) << 52);
+}
+
+// x to an integer with halves away from zero, through the sign bit so no branch depends on it
+@inline export fn round_away(x: float64) -> int64 {
+  var half: int64 = (__mtl_f64_bits(x) & (int64)0x8000000000000000) | 0x3FE0000000000000;
+  return (int64)(x + __mtl_f64_from_bits(half));
+}
+
+fn scale_by_power_of_two(x: float64, n: int32) -> float64 {
+  var half: int32 = n >> 1;
+  return x * power_of_two(half) * power_of_two(n - half);
+}
+
+// x positive and finite; returns the mantissa in [0.5, 1)
+export fn split_exponent(x: float64, exponent_out: int32*) -> float64 {
+  var bits: int64 = __mtl_f64_bits(x);
+  var bias: int32 = 1022;
+  if ((bits >> 52) == 0) {
+    bits = __mtl_f64_bits(x * 18014398509481984.0);
+    bias = 1076;
+  }
+  *exponent_out = (int32)(bits >> 52) - bias;
+  return __mtl_f64_from_bits((bits & 0x000FFFFFFFFFFFFF) | ((int64)1022 << 52));
+}
+
+// dekker's product, exact in every mode below 2^1023 unless it underflows: the factors split in
+// integers, as veltkamp's split leaves the low part an ulp wide outside rounding to nearest
+@inline export fn exact_product(a: float64, b: float64, error_out: float64*) -> float64 {
+  var product: float64 = a * b;
+  var a_high: float64 = __mtl_f64_from_bits((__mtl_f64_bits(a) + 0x4000000) & -134217728);
+  var a_low: float64 = a - a_high;
+  var b_high: float64 = __mtl_f64_from_bits((__mtl_f64_bits(b) + 0x4000000) & -134217728);
+  var b_low: float64 = b - b_high;
+  *error_out = ((a_high * b_high - product) + a_high * b_low + a_low * b_high) + a_low * b_low;
+  return product;
+}
+
+export fn multiply(
+  a_high: float64,
+  a_low: float64,
+  b_high: float64,
+  b_low: float64,
+  low_out: float64*
+) -> float64 {
+  var error: float64 = 0.0;
+  var product: float64 = exact_product(a_high, b_high, &error);
+  error = error + (a_high * b_low + a_low * b_high);
+  var sum: float64 = product + error;
+  *low_out = error - (sum - product);
+  return sum;
+}
+
+// for a value within 2^-1020..2^1020 in size: the low part takes root / 2 value, whose reciprocal
+// runs beside the square root
+export fn square_root(value_high: float64, value_low: float64, low_out: float64*) -> float64 {
+  var root: float64 = __mtl_sqrt(value_high);
+  var half_reciprocal: float64 = 0.5 / value_high;
+  var square_error: float64 = 0.0;
+  var square: float64 = exact_product(root, root, &square_error);
+  *low_out = (((value_high - square) - square_error) + value_low) * (root * half_reciprocal);
+  return root;
+}
+
+export fn divide(
+  numerator_high: float64,
+  numerator_low: float64,
+  denominator_high: float64,
+  denominator_low: float64,
+  low_out: float64*
+) -> float64 {
+  var quotient: float64 = numerator_high / denominator_high;
+  var product_error: float64 = 0.0;
+  var product: float64 = exact_product(quotient, denominator_high, &product_error);
+  var remainder: float64 = (((numerator_high - product) - product_error) + numerator_low) -
+                           quotient * denominator_low;
+  *low_out = remainder / denominator_high;
+  return quotient;
+}
+
+// divide for a denominator within 2^-1000..2^1000 in size: the low part takes the reciprocal,
+// which runs beside the quotient's division
+export fn quotient(
+  numerator_high: float64,
+  numerator_low: float64,
+  denominator_high: float64,
+  denominator_low: float64,
+  low_out: float64*
+) -> float64 {
+  var result: float64 = numerator_high / denominator_high;
+  var reciprocal: float64 = 1.0 / denominator_high;
+  var product_error: float64 = 0.0;
+  var product: float64 = exact_product(result, denominator_high, &product_error);
+  var remainder: float64 = (((numerator_high - product) - product_error) + numerator_low) -
+                           result * denominator_low;
+  *low_out = remainder * reciprocal;
+  return result;
+}
+
+// 2^(j/128) for j in 0..127 as a high and a low double each: tests/math/sollya/exp.sol
+const EXP_TABLE: uint64[256] = [
+  0x3ff0000000000000, 0x0000000000000000, 0x3ff0163da9fb3335, 0x3c9b61299ab8cdb7,
+  0x3ff02c9a3e778061, 0xbc719083535b085d, 0x3ff04315e86e7f85, 0xbc90a31c1977c96e,
+  0x3ff059b0d3158574, 0x3c8d73e2a475b465, 0x3ff0706b29ddf6de, 0xbc8c91dfe2b13c27,
+  0x3ff0874518759bc8, 0x3c6186be4bb284ff, 0x3ff09e3ecac6f383, 0x3c91487818316136,
+  0x3ff0b5586cf9890f, 0x3c98a62e4adc610b, 0x3ff0cc922b7247f7, 0x3c901edc16e24f71,
+  0x3ff0e3ec32d3d1a2, 0x3c403a1727c57b53, 0x3ff0fb66affed31b, 0xbc6b9bedc44ebd7b,
+  0x3ff11301d0125b51, 0xbc96c51039449b3a, 0x3ff12abdc06c31cc, 0xbc51b514b36ca5c7,
+  0x3ff1429aaea92de0, 0xbc932fbf9af1369e, 0x3ff15a98c8a58e51, 0x3c82406ab9eeab0a,
+  0x3ff172b83c7d517b, 0xbc819041b9d78a76, 0x3ff18af9388c8dea, 0xbc911023d1970f6c,
+  0x3ff1a35beb6fcb75, 0x3c8e5b4c7b4968e4, 0x3ff1bbe084045cd4, 0xbc995386352ef607,
+  0x3ff1d4873168b9aa, 0x3c9e016e00a2643c, 0x3ff1ed5022fcd91d, 0xbc91df98027bb78c,
+  0x3ff2063b88628cd6, 0x3c8dc775814a8495, 0x3ff21f49917ddc96, 0x3c82a97e9494a5ee,
+  0x3ff2387a6e756238, 0x3c99b07eb6c70573, 0x3ff251ce4fb2a63f, 0x3c8ac155bef4f4a4,
+  0x3ff26b4565e27cdd, 0x3c82bd339940e9d9, 0x3ff284dfe1f56381, 0xbc9a4c3a8c3f0d7e,
+  0x3ff29e9df51fdee1, 0x3c8612e8afad1255, 0x3ff2b87fd0dad990, 0xbc410adcd6381aa4,
+  0x3ff2d285a6e4030b, 0x3c90024754db41d5, 0x3ff2ecafa93e2f56, 0x3c71ca0f45d52383,
+  0x3ff306fe0a31b715, 0x3c86f46ad23182e4, 0x3ff32170fc4cd831, 0x3c8a9ce78e18047c,
+  0x3ff33c08b26416ff, 0x3c932721843659a6, 0x3ff356c55f929ff1, 0xbc8b5cee5c4e4628,
+  0x3ff371a7373aa9cb, 0xbc963aeabf42eae2, 0x3ff38cae6d05d866, 0xbc9e958d3c9904bd,
+  0x3ff3a7db34e59ff7, 0xbc75e436d661f5e3, 0x3ff3c32dc313a8e5, 0xbc9efff8375d29c3,
+  0x3ff3dea64c123422, 0x3c8ada0911f09ebc, 0x3ff3fa4504ac801c, 0xbc97d023f956f9f3,
+  0x3ff4160a21f72e2a, 0xbc5ef3691c309278, 0x3ff431f5d950a897, 0xbc81c7dde35f7999,
+  0x3ff44e086061892d, 0x3c489b7a04ef80d0, 0x3ff46a41ed1d0057, 0x3c9c944bd1648a76,
+  0x3ff486a2b5c13cd0, 0x3c73c1a3b69062f0, 0x3ff4a32af0d7d3de, 0x3c99cb62f3d1be56,
+  0x3ff4bfdad5362a27, 0x3c7d4397afec42e2, 0x3ff4dcb299fddd0d, 0x3c98ecdbbc6a7833,
+  0x3ff4f9b2769d2ca7, 0xbc94b309d25957e3, 0x3ff516daa2cf6642, 0xbc8f768569bd93ef,
+  0x3ff5342b569d4f82, 0xbc807abe1db13cad, 0x3ff551a4ca5d920f, 0xbc8d689cefede59b,
+  0x3ff56f4736b527da, 0x3c99bb2c011d93ad, 0x3ff58d12d497c7fd, 0x3c8295e15b9a1de8,
+  0x3ff5ab07dd485429, 0x3c96324c054647ad, 0x3ff5c9268a5946b7, 0x3c3c4b1b816986a2,
+  0x3ff5e76f15ad2148, 0x3c9ba6f93080e65e, 0x3ff605e1b976dc09, 0xbc93e2429b56de47,
+  0x3ff6247eb03a5585, 0xbc9383c17e40b497, 0x3ff6434634ccc320, 0xbc8c483c759d8933,
+  0x3ff6623882552225, 0xbc9bb60987591c34, 0x3ff68155d44ca973, 0x3c6038ae44f73e65,
+  0x3ff6a09e667f3bcd, 0xbc9bdd3413b26456, 0x3ff6c012750bdabf, 0xbc72895667ff0b0d,
+  0x3ff6dfb23c651a2f, 0xbc6bbe3a683c88ab, 0x3ff6ff7df9519484, 0xbc883c0f25860ef6,
+  0x3ff71f75e8ec5f74, 0xbc816e4786887a99, 0x3ff73f9a48a58174, 0xbc90a8d96c65d53c,
+  0x3ff75feb564267c9, 0xbc90245957316dd3, 0x3ff780694fde5d3f, 0x3c9866b80a02162d,
+  0x3ff7a11473eb0187, 0xbc841577ee04992f, 0x3ff7c1ed0130c132, 0x3c9f124cd1164dd6,
+  0x3ff7e2f336cf4e62, 0x3c705d02ba15797e, 0x3ff80427543e1a12, 0xbc927c86626d972b,
+  0x3ff82589994cce13, 0xbc9d4c1dd41532d8, 0x3ff8471a4623c7ad, 0xbc88d684a341cdfb,
+  0x3ff868d99b4492ed, 0xbc9fc6f89bd4f6ba, 0x3ff88ac7d98a6699, 0x3c9994c2f37cb53a,
+  0x3ff8ace5422aa0db, 0x3c96e9f156864b27, 0x3ff8cf3216b5448c, 0xbc70d55e32e9e3aa,
+  0x3ff8f1ae99157736, 0x3c85cc13a2e3976c, 0x3ff9145b0b91ffc6, 0xbc9dd6792e582524,
+  0x3ff93737b0cdc5e5, 0xbc675fc781b57ebc, 0x3ff95a44cbc8520f, 0xbc764b7c96a5f039,
+  0x3ff97d829fde4e50, 0xbc9d185b7c1b85d1, 0x3ff9a0f170ca07ba, 0xbc9173bd91cee632,
+  0x3ff9c49182a3f090, 0x3c7c7c46b071f2be, 0x3ff9e86319e32323, 0x3c7824ca78e64c6e,
+  0x3ffa0c667b5de565, 0xbc9359495d1cd533, 0x3ffa309bec4a2d33, 0x3c96305c7ddc36ab,
+  0x3ffa5503b23e255d, 0xbc9d2f6edb8d41e1, 0x3ffa799e1330b358, 0x3c9bcb7ecac563c7,
+  0x3ffa9e6b5579fdbf, 0x3c90fac90ef7fd31, 0x3ffac36bbfd3f37a, 0xbc8f9234cae76cd0,
+  0x3ffae89f995ad3ad, 0x3c97a1cd345dcc81, 0x3ffb0e07298db666, 0xbc9bdef54c80e425,
+  0x3ffb33a2b84f15fb, 0xbc62805e3084d708, 0x3ffb59728de5593a, 0xbc9c71dfbbba6de3,
+  0x3ffb7f76f2fb5e47, 0xbc75584f7e54ac3b, 0x3ffba5b030a1064a, 0xbc9efcd30e54292e,
+  0x3ffbcc1e904bc1d2, 0x3c823dd07a2d9e84, 0x3ffbf2c25bd71e09, 0xbc9efdca3f6b9c73,
+  0x3ffc199bdd85529c, 0x3c811065895048dd, 0x3ffc40ab5fffd07a, 0x3c9b4537e083c60a,
+  0x3ffc67f12e57d14b, 0x3c92884dff483cad, 0x3ffc8f6d9406e7b5, 0x3c71acbc48805c44,
+  0x3ffcb720dcef9069, 0x3c7503cbd1e949db, 0x3ffcdf0b555dc3fa, 0xbc8dd83b53829d72,
+  0x3ffd072d4a07897c, 0xbc9cbc3743797a9c, 0x3ffd2f87080d89f2, 0xbc9d487b719d8578,
+  0x3ffd5818dcfba487, 0x3c82ed02d75b3707, 0x3ffd80e316c98398, 0xbc911ec18beddfe8,
+  0x3ffda9e603db3285, 0x3c9c2300696db532, 0x3ffdd321f301b460, 0x3c92da5778f018c3,
+  0x3ffdfc97337b9b5f, 0xbc91a5cd4f184b5c, 0x3ffe264614f5a129, 0xbc97b627817a1496,
+  0x3ffe502ee78b3ff6, 0x3c839e8980a9cc8f, 0x3ffe7a51fbc74c83, 0x3c92d522ca0c8de2,
+  0x3ffea4afa2a490da, 0xbc9e9c23179c2893, 0x3ffecf482d8e67f1, 0xbc9c93f3b411ad8c,
+  0x3ffefa1bee615a27, 0x3c9dc7f486a4b6b0, 0x3fff252b376bba97, 0x3c93a1a5bf0d8e43,
+  0x3fff50765b6e4540, 0x3c99d3e12dd8a18b, 0x3fff7bfdad9cbe14, 0xbc9dbb12d006350a,
+  0x3fffa7c1819e90d8, 0x3c874853f3a5931e, 0x3fffd3c22b8f71f1, 0x3c62eb74966579e7
+];
+
+// the sum of a and b as a pair, exact in round to nearest: knuth's two-sum
+@inline export fn two_sum(a: float64, b: float64, error_out: float64*) -> float64 {
+  var sum: float64 = a + b;
+  var b_part: float64 = sum - a;
+  *error_out = (a - (sum - b_part)) + (b - b_part);
+  return sum;
+}
+
+// e^x = 2^(k / 128) e^(r + r_low) = 2^exponent (1 + result + low) for |r| <= ln2 / 256 and |r_low|
+// under an ulp of r, within 7.5e-21 of it in every rounding mode by tests/math/gappa/exp_reduced.g
+export fn exp_reduced(
+  k: int64,
+  r: float64,
+  r_low: float64,
+  exponent_out: int32*,
+  low_out: float64*
+) -> float64 {
+  var j: int64 = (k & 127) * 2;
+  var high: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j]);
+  var table_low: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j + 1]);
+  *exponent_out = (int32)(k >> 7);
+  // e^r = 1 + r + r^2 q(r), sollya fpminimax degree 4 with error 2^-75.6
+  var square: float64 = r * r;
+  var poly: float64 = square * ((0.5 + r * 0.16666666666666285) +
+                                square * (0.041666666666666824 + r * 0.008333335277878091) +
+                                (square * square) * 0.0013888890349462054);
+  var product_error: float64 = 0.0;
+  var product: float64 = exact_product(high, r, &product_error);
+  var rest: float64 = product_error + high * (r_low + r_low * r) + table_low * (1.0 + (r + poly));
+  var first_error: float64 = 0.0;
+  var first: float64 = two_sum(high - 1.0, product, &first_error);
+  var second_error: float64 = 0.0;
+  var second: float64 = two_sum(first, high * poly, &second_error);
+  var low: float64 = (first_error + second_error) + rest;
+  var result: float64 = second + low;
+  *low_out = low - (result - second);
+  return result;
+}
+
+// e^x = 2^exponent (1 + result + low) for |x| < 746, k found by truncation so the reduction stays
+// in range in every rounding mode; ln2 / 128 in three parts from tests/math/sollya/exp.sol
+export fn exp_parts(x: float64, exponent_out: int32*, low_out: float64*) -> float64 {
+  var scaled: float64 = x * 184.6649652337873;
+  var k: int64 = round_away(scaled);
+  var steps: float64 = (float64)k;
+  var head: float64 = x - steps * 0.0054152123482253955;
+  var middle_error: float64 = 0.0;
+  var r: float64 = two_sum(head, steps * 1.0082281460979481e-13, &middle_error);
+  var r_low: float64 = middle_error + steps * 1.828745223881112e-25;
+  return exp_reduced(k, r, r_low, exponent_out, low_out);
+}
+
+// e^(x + x_low) = 2^exponent (1 + result + low) within 2^-100 for |x| < 746, |x_low| < 2^-40:
+// exp_parts' reduction, then exp_accurate_reduced
+export fn exp_accurate_parts(
+  x: float64,
+  x_low: float64,
+  exponent_out: int32*,
+  low_out: float64*
+) -> float64 {
+  var k: int64 = round_away(x * 184.6649652337873);
+  var steps: float64 = (float64)k;
+  var head: float64 = x - steps * 0.0054152123482253955;
+  var middle_error: float64 = 0.0;
+  var r_high: float64 = two_sum(head, steps * 1.0082281460979481e-13, &middle_error);
+  var r_low: float64 = 0.0;
+  var r: float64 = two_sum(r_high,
+                           middle_error + (steps * 1.828745223881112e-25 + x_low),
+                           &r_low);
+  return exp_accurate_reduced(k, r, r_low, exponent_out, low_out);
+}
+
+// 2^(k / 128) e^(r + r_low) = 2^exponent (1 + result + low) within 2^-100 for |r| <= ln2 / 256
+// and |r_low| under an ulp of r: the taylor series to r^10, its terms to r^5 in pairs
+export fn exp_accurate_reduced(
+  k: int64,
+  r: float64,
+  r_low: float64,
+  exponent_out: int32*,
+  low_out: float64*
+) -> float64 {
+  var tail: float64 = 2.7557319223985893e-06 + r * 2.755731922398589e-07;
+  tail = 2.48015873015873e-05 + r * tail;
+  tail = 0.0001984126984126984 + r * tail;
+  tail = 0.001388888888888889 + r * tail;
+  var p_low: float64 = 0.0;
+  var p: float64 = horner_step(r, 0.008333333333333333, 1.1564823173178714e-19, tail, 0.0, &p_low);
+  p = horner_step(r, 0.041666666666666664, 2.3129646346357427e-18, p, p_low, &p_low);
+  p = horner_step(r, 0.16666666666666666, 9.25185853854297e-18, p, p_low, &p_low);
+  p = horner_step(r, 0.5, 0.0, p, p_low, &p_low);
+  var square_low: float64 = 0.0;
+  var square: float64 = exact_product(r, r, &square_low);
+  var term_low: float64 = 0.0;
+  var term: float64 = multiply(square, square_low, p, p_low, &term_low);
+  var rise_low: float64 = 0.0;
+  var rise: float64 = two_sum(r, term, &rise_low);
+  rise_low = rise_low + (term_low + r_low * (1.0 + (r + term)));
+  var j: int64 = (k & 127) * 2;
+  var high: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j]);
+  var table_low: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j + 1]);
+  *exponent_out = (int32)(k >> 7);
+  var product_error: float64 = 0.0;
+  var product: float64 = exact_product(high, rise, &product_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = two_sum(high - 1.0, product, &sum_error);
+  var low: float64 = sum_error + (product_error + (high * rise_low + table_low * (1.0 + rise)));
+  var result: float64 = sum + low;
+  *low_out = low - (result - sum);
+  return result;
+}
+
+// 2^(k / 128) e^(r + r_low) = 2^exponent (high + low) within 2^-58 in every mode, for
+// |r| <= ln2 / 256 and |r_low| under an ulp of r
+export fn exp_fast_reduced(
+  k: int64,
+  r: float64,
+  r_low: float64,
+  low_out: float64*,
+  exponent_out: int32*
+) -> float64 {
+  var j: int64 = (k & 127) * 2;
+  var high: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j]);
+  var table_low: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j + 1]);
+  *exponent_out = (int32)(k >> 7);
+  // taylor terms to r^6, whose tail is under 2^-72 of the result
+  var square: float64 = r * r;
+  var poly: float64 = square * ((0.5 + r * 0.16666666666666666) +
+                                square * (0.041666666666666664 + r * 0.008333333333333333) +
+                                (square * square) * 0.001388888888888889);
+  *low_out = high * r + (high * (r_low + poly) + table_low * (1.0 + r));
+  return high;
+}
+
+// x ln10 - k ln2 / 128 as the result and low_out for |x| < 324, k in k_out, within 2^-108: the
+// products with the first two parts of ln10 exact, and the first difference exact by sterbenz
+export fn reduce_ten(x: float64, k_out: int64*, low_out: float64*) -> float64 {
+  var first_error: float64 = 0.0;
+  var first: float64 = exact_product(x, 2.302585092994046, &first_error);
+  var second_error: float64 = 0.0;
+  var second: float64 = exact_product(x, -2.1707562233822494e-16, &second_error);
+  var k: int64 = round_away(first * 184.6649652337873);
+  var steps: float64 = (float64)k;
+  *k_out = k;
+  var head_error: float64 = 0.0;
+  var head: float64 = two_sum(first - steps * 0.0054152123482253955,
+                              steps * 1.0082281460979481e-13,
+                              &head_error);
+  var small_error: float64 = 0.0;
+  var small: float64 = two_sum(first_error, second, &small_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = two_sum(head, small, &sum_error);
+  var rest: float64 = sum_error + ((head_error + small_error) +
+                                   ((second_error + x * -9.984262454465777e-33) +
+                                    steps * 1.828745223881112e-25));
+  var r: float64 = sum + rest;
+  *low_out = rest - (r - sum);
+  return r;
+}
+
+// ln 10 in fixed limbs: mpmath at 600 bits
+const LN10_FIXED: uint64[6] = [
+  0x0000000000000002, 0x4D763776AAA2B05B, 0xA95B58AE0B4C28A3, 0x8A3FB3E76977E43A,
+  0x0F187A0807C0B5CA, 0x58BC0B5EC6A04173
+];
+
+// 10^x for |x| < 324 rounded once in the current mode: e^(|x| ln10) in fixed point, inverted for a
+// negative x
+@noinline export fn exp10_fixed(x: float64) -> float64 {
+  var size: uint64[6];
+  fixed_from_double(&size[0], magnitude(x));
+  var product: uint64[6];
+  fixed_multiply(&product[0], &size[0], &LN10_FIXED[0]);
+  var value: uint64[6];
+  var k: int64 = exp_fixed_signed(&product[0], x < 0.0, x * 2.302585092994046, &value[0]);
+  return fixed_round(&value[0], k, false);
+}
+
+// e^x = 2^exponent (high + low) for |x| < 708 as exp_fast_reduced gives it
+export fn exp_fast(x: float64, low_out: float64*, exponent_out: int32*) -> float64 {
+  var scaled: float64 = x * 184.6649652337873;
+  var k: int64 = round_away(scaled);
+  var steps: float64 = (float64)k;
+  var head: float64 = x - steps * 0.0054152123482253955;
+  var middle_error: float64 = 0.0;
+  var r: float64 = two_sum(head, steps * 1.0082281460979481e-13, &middle_error);
+  var r_low: float64 = middle_error + steps * 1.828745223881112e-25;
+  return exp_fast_reduced(k, r, r_low, low_out, exponent_out);
+}
+
+// e^x = 2^exponent (high + low) for |x| < 708: the table entry and the reduced x cut to 26 bits
+// make an exact product, which fast2sum joins to the entry exactly in every mode
+@inline export fn exp_quick(x: float64, low_out: float64*, exponent_out: int32*) -> float64 {
+  var k: int64 = round_away(x * 184.6649652337873);
+  var steps: float64 = (float64)k;
+  var head: float64 = x - steps * 0.0054152123482253955;
+  var tail: float64 = steps * 1.0082281460979481e-13 + steps * 1.828745223881112e-25;
+  var r: float64 = head + tail;
+  var j: int64 = (k & 127) * 2;
+  var table: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j]);
+  var table_low: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j + 1]);
+  *exponent_out = (int32)(k >> 7);
+  var short_table: float64 = __mtl_f64_from_bits(__mtl_f64_bits(table) & -134217728);
+  var short_head: float64 = __mtl_f64_from_bits(__mtl_f64_bits(head) & -134217728);
+  var rest: float64 = (table - short_table) + table_low;
+  var product: float64 = short_table * short_head;
+  var sum: float64 = short_table + product;
+  var sum_error: float64 = product - (sum - short_table);
+  var square: float64 = r * r;
+  var poly: float64 = square * ((0.5 + r * 0.16666666666666666) +
+                                square * (0.041666666666666664 + r * 0.008333333333333333) +
+                                (square * square) * 0.001388888888888889);
+  *low_out = sum_error + (short_table * (((head - short_head) + tail) + poly) +
+                          rest * ((1.0 + r) + poly));
+  return sum;
+}
+
+// e^a + side e^-a as a pair for 0 <= a < 700 and side 1 or -1, from one reduction; the pairs are
+// summed first, as their low parts reach 2^-8.5 of them
+export fn exp_fast_spread(a: float64, side: float64, low_out: float64*) -> float64 {
+  var k: int64 = (int64)(a * 184.6649652337873 + 0.5);
+  var steps: float64 = (float64)k;
+  var head: float64 = a - steps * 0.0054152123482253955;
+  var r_low: float64 = 0.0;
+  var r: float64 = two_sum(head, steps * 1.0082281460979481e-13, &r_low);
+  r_low = r_low + steps * 1.828745223881112e-25;
+  var rise_exponent: int32 = 0;
+  var rise_low: float64 = 0.0;
+  var rise: float64 = exp_fast_reduced(k, r, r_low, &rise_low, &rise_exponent);
+  var fall_exponent: int32 = 0;
+  var fall_low: float64 = 0.0;
+  var fall: float64 = exp_fast_reduced(-k, -r, -r_low, &fall_low, &fall_exponent);
+  var up: float64 = power_of_two(rise_exponent);
+  var down: float64 = side * power_of_two(fall_exponent);
+  var rise_sum: float64 = rise + rise_low;
+  var rise_rest: float64 = rise_low - (rise_sum - rise);
+  var fall_sum: float64 = fall + fall_low;
+  var fall_rest: float64 = fall_low - (fall_sum - fall);
+  var sum_low: float64 = 0.0;
+  var sum: float64 = two_sum(rise_sum * up, fall_sum * down, &sum_low);
+  *low_out = sum_low + (rise_rest * up + fall_rest * down);
+  return sum;
+}
+
+// high + low rounded once when every value within bound of it rounds the same way, which makes
+// the result the correct rounding in the current mode; found_out says whether the test passed
+@inline export fn round_if_within(
+  high: float64,
+  low: float64,
+  bound: float64,
+  found_out: bool*
+) -> float64 {
+  var down: float64 = high + (low - bound);
+  *found_out = down == high + (low + bound);
+  return down;
+}
+
+// round_if_within with a bound of 2^-58 of high
+@inline export fn round_if_clear(high: float64, low: float64, found_out: bool*) -> float64 {
+  return round_if_within(high, low, magnitude(high) * 3.469446951953614e-18, found_out);
+}
+
+// for j in 0..127: 1 / (1 + (j + 1/2) / 128) rounded to 20 bits, then minus its logarithm as a
+// high and a low double: tests/math/sollya/log.sol
+const LOG_TABLE: uint64[384] = [
+  0x3fefe02000000000, 0x3f6fefeaa2b11bc0, 0x3c027f702afe28a8,
+  0x3fefa11c00000000, 0x3f87dc725f817e07, 0xbc109e69d9e68958,
+  0x3fef631000000000, 0x3f93ceba4346e1f5, 0xbc0fdb0a6e85a96d,
+  0x3fef25f600000000, 0x3f9b9fc8e7af9b2a, 0xbbf0769577978678,
+  0x3feee9c800000000, 0x3fa1b0d90923d990, 0xbc3e9ae9df101997,
+  0x3feeae8000000000, 0x3fa58a63afc8f4d5, 0xbc4cdab1808380c7,
+  0x3fee741a00000000, 0x3fa95c8deec9017c, 0x3c4f74d9e8bf5178,
+  0x3fee3a9200000000, 0x3fad2762aadb1f03, 0x3c21a9843dc48820,
+  0x3fee01e000000000, 0x3fb075993598e4f1, 0x3c480dcfdde71063,
+  0x3fedca0200000000, 0x3fb253f4ff0a14cb, 0x3c5e3eb6b06b05ac,
+  0x3fed92f200000000, 0x3fb42eddeea647a5, 0xbc5111347cfdbf75,
+  0x3fed5cac00000000, 0x3fb6065d09375a56, 0xbc53814b1955e043,
+  0x3fed272c00000000, 0x3fb7da7c0d7b229f, 0xbc5ee00aed9aaf1e,
+  0x3fecf26e00000000, 0x3fb9ab45762038c1, 0x3c56fde3d5fa4c62,
+  0x3fecbe6e00000000, 0x3fbb78c47bb0f46e, 0xbc5df33c1098cc90,
+  0x3fec8b2600000000, 0x3fbd4317066cb872, 0xbc40d8df0db7f6b9,
+  0x3fec589400000000, 0x3fbf0a3820117dd8, 0x3c58809fd269f597,
+  0x3fec26b600000000, 0x3fc067118aca65e6, 0x3c6a7784b4549c33,
+  0x3febf58400000000, 0x3fc14785346742c5, 0x3c6a287ea38fd595,
+  0x3febc4fe00000000, 0x3fc2266c510a6288, 0xbc60b2afe9b6cbd6,
+  0x3feb951e00000000, 0x3fc303d7e0e4806f, 0x3c5f4a83228ab024,
+  0x3feb65e200000000, 0x3fc3dfc6d8ecd770, 0x3c35f0d1aa9eb433,
+  0x3feb374800000000, 0x3fc4ba38539a57c9, 0x3c668a5f921a8633,
+  0x3feb094c00000000, 0x3fc5933509982f0f, 0xbc56821434623d2d,
+  0x3feadbe800000000, 0x3fc66acfa272b2f5, 0xbc50871ff8a9824d,
+  0x3feaaf1e00000000, 0x3fc740f50d4046e7, 0x3c32c80c5e577466,
+  0x3fea82e600000000, 0x3fc815c229435a43, 0x3c46883974419ebc,
+  0x3fea574200000000, 0x3fc8e92426888385, 0xbc4633795560ae24,
+  0x3fea2c2a00000000, 0x3fc9bb38c67e023e, 0xbc6a844bd993cb5e,
+  0x3fea01a000000000, 0x3fca8bed7c882f59, 0xbc5e8c223c36d496,
+  0x3fe9d7a000000000, 0x3fcb5b4d1e8fc9e4, 0x3c6b841fdce6e99b,
+  0x3fe9ae2400000000, 0x3fcc296ce58c2d92, 0xbc671e45b275fcbf,
+  0x3fe9853000000000, 0x3fccf6308e09dc6c, 0x3c6215e728fee9b9,
+  0x3fe95cbc00000000, 0x3fcdc1b7d0ac03a6, 0x3c680f9dfffa3e92,
+  0x3fe934c600000000, 0x3fce8c04daaa60c8, 0x3c549ab2cf492927,
+  0x3fe90d5000000000, 0x3fcf5505964b91c7, 0x3c2a23d8b794be69,
+  0x3fe8e65200000000, 0x3fd00e6d81ad5329, 0xbc5968a5367382b8,
+  0x3fe8bfce00000000, 0x3fd071b9abcd5c6a, 0x3c6e91550429e5d6,
+  0x3fe899c000000000, 0x3fd0d46dd79ac3cb, 0x3c606872c81fe847,
+  0x3fe8742800000000, 0x3fd136865293a9a2, 0x3c77b5f3ae440c63,
+  0x3fe84f0000000000, 0x3fd1980f2dd42b6f, 0x3c79de7c5bcf7bf3,
+  0x3fe82a4a00000000, 0x3fd1f8ffa248a2f3, 0xbc749fdf99b6f5b1,
+  0x3fe8060200000000, 0x3fd2595ebcdf79c1, 0x3c4df82a2faa28ae,
+  0x3fe7e22600000000, 0x3fd2b92e66b8a3d4, 0xbc709edb6c587d89,
+  0x3fe7beb400000000, 0x3fd31870a1544431, 0x3c7eac43989be05a,
+  0x3fe79baa00000000, 0x3fd3772786bfdaf5, 0x3c525cd53567ab8c,
+  0x3fe7790800000000, 0x3fd3d54fd5c1f722, 0xbc7e326386a1c849,
+  0x3fe756ca00000000, 0x3fd432f13e04f0b7, 0xbc651a743975b375,
+  0x3fe734f000000000, 0x3fd49008a04012d9, 0xbc69e62c96a3acad,
+  0x3fe7137800000000, 0x3fd4ec986260053c, 0xbc74284c441a92c5,
+  0x3fe6f26000000000, 0x3fd548a303add283, 0xbc6819c4d385db31,
+  0x3fe6d1a600000000, 0x3fd5a42b1cf4d03d, 0xbc70ebb1dcee79cd,
+  0x3fe6b14a00000000, 0x3fd5ff2dbca7a271, 0xbc57f575394d49e3,
+  0x3fe6914800000000, 0x3fd659b34303eb85, 0xbc7f97322c13255a,
+  0x3fe671a000000000, 0x3fd6b3b8e2359e5e, 0xbc7db786cc7303b6,
+  0x3fe6525000000000, 0x3fd70d41827895fe, 0xbc6533b6bc659f84,
+  0x3fe6335600000000, 0x3fd766502639e472, 0xbc5eaadd776bf8cb,
+  0x3fe614b400000000, 0x3fd7bedc5237b5a8, 0x3c5e03f8cfe08c84,
+  0x3fe5f66400000000, 0x3fd816f4b5a0d54a, 0x3c6adc15a4bf73a6,
+  0x3fe5d86800000000, 0x3fd86e90ea330c92, 0x3c43f63a1a9d4ea2,
+  0x3fe5babc00000000, 0x3fd8c5ba1058bef3, 0x3c4028fa28e7ce09,
+  0x3fe59d6200000000, 0x3fd91c67bf45a84d, 0xbc760e0c9ddf57d7,
+  0x3fe5805600000000, 0x3fd972a345135159, 0xbc7da3f62d5f39d1,
+  0x3fe5639800000000, 0x3fd9c86a32dc09b5, 0xbc7918a5cbf16b32,
+  0x3fe5472600000000, 0x3fda1dc018d5b9c3, 0xbc7efee084c9aca9,
+  0x3fe52b0000000000, 0x3fda72a2966be1ea, 0x3c567cc070d2dd12,
+  0x3fe50f2200000000, 0x3fdac71b6e58bf2b, 0x3c66386cbf697458,
+  0x3fe4f39000000000, 0x3fdb1b1c2ebe0363, 0x3c7a3baf60bb9c94,
+  0x3fe4d84400000000, 0x3fdb6eb4d53cf496, 0x3c5d4681c091a244,
+  0x3fe4bd3e00000000, 0x3fdbc1e3370dbb51, 0x3c78b7f5b8d134e0,
+  0x3fe4a28000000000, 0x3fdc149ef115f227, 0xbc74cd20e611b85a,
+  0x3fe4880600000000, 0x3fdc66f22fff7e95, 0x3c3db5865c80b1b9,
+  0x3fe46dce00000000, 0x3fdcb8e1184d7b9c, 0x3c5d7057c26ac837,
+  0x3fe453da00000000, 0x3fdd0a6352721ea6, 0x3c71565730eb86e3,
+  0x3fe43a2800000000, 0x3fdd5b7d0ae2d3a6, 0xbc6aa8c6cc4724c2,
+  0x3fe420b600000000, 0x3fddac328a2c67f1, 0x3c70a9448b37f33b,
+  0x3fe4078200000000, 0x3fddfc883506e353, 0x3c7835c4025d7f34,
+  0x3fe3ee9000000000, 0x3fde4c6f4868824c, 0x3c6643d8e9c88db1,
+  0x3fe3d5da00000000, 0x3fde9bf9019865d4, 0xbc7ee7e625bfd3ff,
+  0x3fe3bd6000000000, 0x3fdeeb238640ed14, 0x3c6afae72ee7d55a,
+  0x3fe3a52400000000, 0x3fdf39e674811f64, 0x3c73409b0178d9ab,
+  0x3fe38d2200000000, 0x3fdf884ceafead5f, 0x3c7333042180bea2,
+  0x3fe3755c00000000, 0x3fdfd64e88f61626, 0x3c7292332bee7e0c,
+  0x3fe35dce00000000, 0x3fe011fb4f260110, 0x3c740af09aa0cd98,
+  0x3fe3467a00000000, 0x3fe0389e65ce6465, 0xbc79ec4f6bb2613a,
+  0x3fe32f5c00000000, 0x3fe05f1649264f2e, 0x3c82ba74c2812c01,
+  0x3fe3187800000000, 0x3fe0855b704b49d7, 0x3c86fe87f9226963,
+  0x3fe301c800000000, 0x3fe0ab7706ce1523, 0xbc7fd68c7544d8e2,
+  0x3fe2eb4e00000000, 0x3fe0d164deb9db4d, 0xbc5ec2e4bd1ce6b1,
+  0x3fe2d50a00000000, 0x3fe0f7241e9b497d, 0x3c87a8443bc85c47,
+  0x3fe2befa00000000, 0x3fe11cb75587cf44, 0x3c8421357affaf98,
+  0x3fe2a91c00000000, 0x3fe1422121244125, 0x3c7955f41585459a,
+  0x3fe2937200000000, 0x3fe1675d49aba794, 0x3c63a1cbca2e4434,
+  0x3fe27dfa00000000, 0x3fe18c6e71f5cf9c, 0x3c6bb3bc76c39df0,
+  0x3fe268b400000000, 0x3fe1b153d17da5cb, 0x3c77ef81443a8f4b,
+  0x3fe2539e00000000, 0x3fe1d6101c677321, 0x3c683ffee1879660,
+  0x3fe23eb800000000, 0x3fe1faa293870b5d, 0x3c5807e14d3b3b14,
+  0x3fe22a0200000000, 0x3fe21f0a7665c834, 0x3c8c63e869e63e38,
+  0x3fe2157a00000000, 0x3fe2434a8d483c52, 0xbc5bf4ccb42e0653,
+  0x3fe2012000000000, 0x3fe26762213430f0, 0xbc796a9022c70dd2,
+  0x3fe1ecf400000000, 0x3fe28b5079f60839, 0xbc60fbe771669cd4,
+  0x3fe1d8f600000000, 0x3fe2af14de264542, 0x3c764b1e0bceb9da,
+  0x3fe1c52200000000, 0x3fe2d2b5c72ee932, 0x3c7e18b902ed804b,
+  0x3fe1b17c00000000, 0x3fe2f62b5550976e, 0x3c8b655ff883f81f,
+  0x3fe19e0200000000, 0x3fe319786da80914, 0x3c76833559e7c76f,
+  0x3fe18ab000000000, 0x3fe33ca3aa328d19, 0xbc7be9c131d47da0,
+  0x3fe1778a00000000, 0x3fe35fa51bd36ec1, 0x3c624fc87f683feb,
+  0x3fe1648e00000000, 0x3fe3827fbc587fd3, 0xbc7840b4615f5600,
+  0x3fe151ba00000000, 0x3fe3a536947ebfbd, 0x3c6c95e2e08a5bc2,
+  0x3fe13f0e00000000, 0x3fe3c7c905f73636, 0x3c8611b0be7742cc,
+  0x3fe12c8c00000000, 0x3fe3ea32b76b3250, 0xbc7e19e7e3ca2e99,
+  0x3fe11a3000000000, 0x3fe40c7a7880dd0d, 0x3c714f34de7fde21,
+  0x3fe107fc00000000, 0x3fe42e9bf1df81af, 0x3c8b2b5313def0a9,
+  0x3fe0f5ee00000000, 0x3fe4509a4733bb0c, 0xbc6fc0763e9f67d9,
+  0x3fe0e40600000000, 0x3fe47274e133ac47, 0x3c806cc17e1a3653,
+  0x3fe0d24400000000, 0x3fe4942b27a2fdac, 0xbc812dd3c4eac637,
+  0x3fe0c0a800000000, 0x3fe4b5bc8156e5bd, 0xbc8c8b98a12e6726,
+  0x3fe0af3000000000, 0x3fe4d72c2a3a0184, 0x3c81c6e796cc1e01,
+  0x3fe09ddc00000000, 0x3fe4f879935028b7, 0xbc7d1c8d96177538,
+  0x3fe08cac00000000, 0x3fe519a42cba359d, 0xbc864de6a86d1ab8,
+  0x3fe07ba000000000, 0x3fe53aab65b9a60d, 0xbc85736daef9aded,
+  0x3fe06ab600000000, 0x3fe55b9292b40e19, 0x3c831e79a18bc8a4,
+  0x3fe059ee00000000, 0x3fe57c592d36f795, 0x3c65d274eaaa5b12,
+  0x3fe0494a00000000, 0x3fe59cfabffae921, 0xbc8e2ea8652a6a62,
+  0x3fe038c600000000, 0x3fe5bd7e9ae72473, 0xbc84f2b4e1e8b639,
+  0x3fe0286400000000, 0x3fe5dde04b14a866, 0xbc82089ffa0dbccc,
+  0x3fe0182400000000, 0x3fe5fe1f46d189cf, 0xbc79509f19c11482,
+  0x3fe0080400000000, 0x3fe61e3f01a46467, 0xbc7436e4fb134b1c
+];
+
+// ln x = high + low within 1.5e-20 in every mode for normal x > 0, |x - 1| >= 2^-7: the table's
+// inverse takes the mantissa to 1 + r, |r| < 0.0039 (tests/math/gappa/log_fast.g)
+export fn log_fast(x: float64, low_out: float64*) -> float64 {
+  var bits: int64 = __mtl_f64_bits(x);
+  var exponent: float64 = (float64)((bits >> 52) - 1023);
+  var at: int64 = ((bits >> 45) & 127) * 3;
+  var mantissa_bits: int64 = (bits & 0x000FFFFFFFFFFFFF) | 0x3FF0000000000000;
+  // the top 26 bits of m and the rest each times the 20-bit inverse are exact
+  var top: float64 = __mtl_f64_from_bits(mantissa_bits & -134217728);
+  var rest: float64 = __mtl_f64_from_bits(mantissa_bits) - top;
+  var inverse: float64 = __mtl_f64_from_bits((int64)LOG_TABLE[at]);
+  var r_low: float64 = 0.0;
+  var r: float64 = two_sum(top * inverse - 1.0, rest * inverse, &r_low);
+  // taylor terms of ln(1 + r) past r, to r^8
+  var square: float64 = r * r;
+  var poly: float64 = square * (((-0.5 + r * 0.3333333333333333) + square * (-0.25 + r * 0.2)) +
+                                (square * square) * ((-0.16666666666666666 +
+                                                      r * 0.14285714285714285) + square * -0.125));
+  var shift_low: float64 = 0.0;
+  var shift: float64 = two_sum(exponent * ln2_high(),
+                               __mtl_f64_from_bits((int64)LOG_TABLE[at + 1]), &shift_low);
+  var sum_low: float64 = 0.0;
+  var sum: float64 = two_sum(shift, r, &sum_low);
+  *low_out = sum_low + (shift_low + (__mtl_f64_from_bits((int64)LOG_TABLE[at + 2]) +
+                                     exponent * ln2_low() + (r_low + poly)));
+  return sum;
+}
+
+// ln(1 + f) = high + low for 0 < |f| < 2^-7 by taylor terms to f^10, |error| under 2^-66 of the
+// result in every rounding mode
+export fn log_near_one(f: float64, low_out: float64*) -> float64 {
+  var square_error: float64 = 0.0;
+  var square: float64 = exact_product(f, f, &square_error);
+  var high_error: float64 = 0.0;
+  var high: float64 = two_sum(f, -0.5 * square, &high_error);
+  var fourth: float64 = square * square;
+  var cube_terms: float64 = f * square * (((0.3333333333333333 + f * -0.25) +
+                                           square * (0.2 + f * -0.16666666666666666)) +
+                                          fourth * ((0.14285714285714285 + f * -0.125) +
+                                                    square * (0.1111111111111111 + f * -0.1)));
+  *low_out = high_error + (-0.5 * square_error + cube_terms);
+  return high;
+}
+
+// ln(1 + f) = high + low for 2^-54 <= |f| < 2^-7: f - f^2 / 2 and f^3 p(f) joined by two_sum, with
+// p's terms to f^12, the first five in pairs
+export fn log_near_one_accurate(f: float64, low_out: float64*) -> float64 {
+  var square_error: float64 = 0.0;
+  var square: float64 = exact_product(f, f, &square_error);
+  var tail: float64 = -0.07142857142857142 + f * 0.06666666666666667;
+  tail = 0.07692307692307693 + f * tail;
+  tail = -0.08333333333333333 + f * tail;
+  tail = 0.09090909090909091 + f * tail;
+  tail = -0.1 + f * tail;
+  tail = 0.1111111111111111 + f * tail;
+  tail = -0.125 + f * tail;
+  var p_low: float64 = 0.0;
+  var p: float64 = horner_step(f, 0.14285714285714285, 7.93016446160826e-18, tail, 0.0, &p_low);
+  p = horner_step(f, -0.16666666666666666, -9.25185853854297e-18, p, p_low, &p_low);
+  p = horner_step(f, 0.2, -1.1102230246251566e-17, p, p_low, &p_low);
+  p = horner_step(f, -0.25, 0.0, p, p_low, &p_low);
+  p = horner_step(f, 0.3333333333333333, 1.850371707708594e-17, p, p_low, &p_low);
+  var cube_low: float64 = 0.0;
+  var cube: float64 = multiply(square, square_error, f, 0.0, &cube_low);
+  var cubic_low: float64 = 0.0;
+  var cubic: float64 = multiply(cube, cube_low, p, p_low, &cubic_low);
+  var first_error: float64 = 0.0;
+  var first: float64 = two_sum(f, -0.5 * square, &first_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = two_sum(first, cubic, &sum_error);
+  *low_out = (first_error + sum_error) + (-0.5 * square_error + cubic_low);
+  return sum;
+}
+
+// ln x = high + low for normal x > 0 other than 1; bound_out gets 2^-50 |f|^3 + 2^-100 |f| near
+// one and 1.7e-20 elsewhere, which leaves 2^-69 for round_if_within's roundings
+export fn log_quick(x: float64, low_out: float64*, bound_out: float64*) -> float64 {
+  var f: float64 = x - 1.0;
+  var size: float64 = magnitude(f);
+  if (size < 0.0078125) {
+    *bound_out = size * (size * size * 8.881784197001252e-16 + 7.888609052210118e-31);
+    return log_near_one(f, low_out);
+  }
+  *bound_out = 1.7e-20;
+  return log_fast(x, low_out);
+}
+
+// ln(1 + f + f_low) = high + low for f > -1, |f_low| under an ulp of f; bound_out gets
+// 2^-49 |f|^3 + 2^-98 |f| below 2^-7 in size and 1.7e-20 elsewhere
+export fn log1p_quick(
+  f: float64,
+  f_low: float64,
+  low_out: float64*,
+  bound_out: float64*
+) -> float64 {
+  var size: float64 = magnitude(f);
+  var low: float64 = 0.0;
+  if (size < 0.0078125) {
+    *bound_out = size * (size * size * 1.7763568394002505e-15 + 3.1554436208840472e-30);
+    var near: float64 = log_near_one(f, &low);
+    *low_out = low + (f_low - f * f_low);
+    return near;
+  }
+  // ln(u + error) = ln u + error / u to 2^-104 with u = 1 + f rounded
+  var error: float64 = 0.0;
+  var u: float64 = two_sum(1.0, f, &error);
+  var high: float64 = log_fast(u, &low);
+  *low_out = low + (error + f_low) / u;
+  *bound_out = 1.7e-20;
+  return high;
+}
+
+// sign 2^exponent (1 + fraction + low) rounded once when every value within bound of 1 + fraction +
+// low rounds the same way, subnormal results included; found_out says whether that held
+export fn scaled_one_plus_within(
+  fraction: float64,
+  low: float64,
+  exponent: int32,
+  sign: float64,
+  bound: float64,
+  found_out: bool*
+) -> float64 {
+  var down: float64 = scaled_one_plus(fraction, low - bound, exponent, sign);
+  *found_out = down == scaled_one_plus(fraction, low + bound, exponent, sign);
+  return down;
+}
+
+// e^x as a pair for |x| < 708 from exp_parts, within 1.1e-20 of it
+export fn exp_pair(x: float64, low_out: float64*) -> float64 {
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = exp_parts(x, &exponent, &low);
+  var one: float64 = 1.0 + fraction;
+  var scale: float64 = power_of_two(exponent);
+  *low_out = ((fraction - (one - 1.0)) + low) * scale;
+  return one * scale;
+}
+
+// e^v for |v| <= 700 to 2^-48, from the table's high parts and a degree 4 taylor polynomial,
+// for float32 results that round once from it
+export fn exp_coarse(v: float64) -> float64 {
+  var scaled: float64 = v * 184.6649652337873;
+  var k: int64 = round_away(scaled);
+  var steps: float64 = (float64)k;
+  var r: float64 = (v - steps * 0.0054152123482253955) + steps * 1.0082281460979481e-13;
+  return exp_coarse_reduced(k, r);
+}
+
+// 2^(k / 128) e^r for |r| <= ln2 / 256 to 2^-48, k in -136000..129000; horner gives exactly 1 for
+// |r| under half an ulp of 1, which the float32 results need in the directed modes
+export fn exp_coarse_reduced(k: int64, r: float64) -> float64 {
+  var table: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[(k & 127) * 2]);
+  var poly: float64 = 1.0 + r * (1.0 + r * (0.5 + r * (0.16666666666666666 + r *
+                                                        0.041666666666666664)));
+  return table * poly * __mtl_f64_from_bits((1023 + (k >> 7)) << 52);
+}
+
+// sign 2^exponent (1 + fraction + low) rounded once in the current mode, exponent in -2044..2046
+export fn scaled_one_plus(
+  fraction: float64,
+  low: float64,
+  exponent: int32,
+  sign: float64
+) -> float64 {
+  var one: float64 = 1.0 + fraction;
+  var one_low: float64 = (fraction - (one - 1.0)) + low;
+  if (exponent > -1022) {
+    return scale_by_power_of_two(sign * one + sign * one_low, exponent);
+  }
+  var scale: float64 = power_of_two(exponent + 1022);
+  var y: float64 = one * scale;
+  if (y >= 1.0) {
+    return scale_by_power_of_two(sign * one + sign * one_low, exponent);
+  }
+  // for a subnormal result sign + y has the subnormal ulp once scaled, so it rounds once
+  var y_low: float64 = one_low * scale;
+  var sum: float64 = sign + sign * y;
+  var sum_low: float64 = ((sign - sum) + sign * y) + sign * y_low;
+  // the difference is exact, and a zero takes the result's sign
+  var difference: float64 = (sum + sum_low) - sign;
+  var size: int64 = __mtl_f64_bits(difference * power_of_two(-1022)) & 0x7FFFFFFFFFFFFFFF;
+  return __mtl_f64_from_bits(size | (__mtl_f64_bits(sign) & (-9223372036854775807 - 1)));
+}
+
+// 2^exponent (high + low) rounded once in the current mode, high normal and low under its ulp
+export fn scale_pair(high: float64, low: float64, exponent: int32) -> float64 {
+  var sign: float64 = if (high < 0.0) -1.0 else 1.0;
+  var shift: int32 = (int32)((__mtl_f64_bits(high) >> 52) & 2047) - 1023;
+  var unit: float64 = power_of_two(-shift);
+  var fraction: float64 = sign * high * unit - 1.0;
+  return scaled_one_plus(fraction, sign * low * unit, exponent + shift, sign);
+}
+
+// erfc(x) e^(x^2) on x in m - 1/8..m + 1/8 for m = 5/8, 7/8 .. 31/8, in t = x - m: a high and a
+// low constant term, then the terms of t to t^15, error under 2^-61: tests/math/sollya/erf.sol
+const ERFC_NEAR: uint64[238] = [
+  0x3fe1d16b5809eaf6, 0x3c80456ab650ef3d, 0xbfdbabd0e4f1a24d, 0x3fd2577420fcd07c,
+  0xbfc59c35c06f7b78, 0x3fb72d46a9b3f84e, 0xbfa6fce5df326ac2, 0x3f9552fe6fdb7efb,
+  0xbf82a7f45d703e95, 0x3f6efd047d96dc84, 0xbf5891ab4cc6c450, 0x3f42a5b0d252a3cb,
+  0xbf24c6ebacf2a1d9, 0x3f14845e93fc1298, 0xbf604cf1094503b6, 0xbf14bab08a5c216a,
+  0x3fa03b43011948e6, 0x3fddb747ee409ac5, 0xbc7559f451cd4271, 0xbfd4369f60195edc,
+  0x3fc80ef8f454cf88, 0xbfb9d5868de0b847, 0x3fa9831c2c85024e, 0xbf9779dd2a25e51d,
+  0x3f8452648d577662, 0xbf70ab389361418b, 0x3f5a0ef829ed7884, 0xbf437e417d9813da,
+  0x3f2c0a93a23c1ab1, 0xbf1763f5d2187249, 0x3efaf021fd7838b0, 0x3f43649da8ddbc2a,
+  0xbee9bbff3dacfa6a, 0xbf83d16569ea234a, 0x3fd9531e09b149b5, 0xbc5aa3f2d7bb081c,
+  0xbfce78b356770fbb, 0x3fc05e72521ca1b8, 0xbfb01343a2c91c5c, 0x3f9d4e711a2df75c,
+  0xbf8910a5d8280f8a, 0x3f7446c5167a13b1, 0xbf5f38c385f8e9aa, 0x3f46fd9a0d077253,
+  0xbf304910f5fae0b0, 0x3f162818fffb1bba, 0x3ed51a785c3f5658, 0x3ee16ba4bd9fc962,
+  0xbf5579359793306a, 0x3ee6c16664f7beca, 0x3f959aea0d5389c7, 0x3fd5f88f52f3c76b,
+  0xbc6b7f86cd5fd5c8, 0xbfc797a639d8129d, 0x3fb701342cbcea7b, 0xbfa4bcdb9d9089a7,
+  0x3f917eba60d31cfa, 0xbf7bdf24bc65c2d0, 0x3f651ab9ffe9b615, 0xbf4e8ae9c2378662,
+  0x3f3535f4f9357add, 0xbf1c519ff0e10576, 0x3f0256503f9d64cb, 0xbefc4cc4ddc004e0,
+  0x3ec8237399d04077, 0x3f44e93d7280736e, 0x3ee085b155bfd511, 0xbf851e4b12e4163f,
+  0x3fd3583f6644327b, 0xbc788e80f804cc27, 0xbfc2b11e6959934c, 0x3fb0a15ac2adab35,
+  0xbf9ba018e6426a2b, 0x3f85a142948a981a, 0xbf7014eae346c67a, 0x3f56d609f6d1c221,
+  0xbf3f1b375e1a3e33, 0x3f2465ebf723879a, 0xbf0a0c7ea5931827, 0x3eefb4a9747c6aad,
+  0x3efbe5dfbd1f789e, 0x3eadd380af0a2450, 0xbf544bbdb6f77e97, 0x3edf39453db2d3be,
+  0x3f947561c79e7529, 0x3fd13e5743b60480, 0x3c7ca192dd13b391, 0xbfbe36580c7f734a,
+  0x3fa8a6efeed233ad, 0xbf92ef92f6f11187, 0x3f7b99589d40e926, 0xbf633237c3444de5,
+  0x3f499b60e486ca02, 0xbf3070e6379c224b, 0x3f14631a90b29f28, 0xbef84b0e2284a6d5,
+  0x3edc8ebbc8b4792b, 0xbef037d0f11c3fd5, 0x3e8618cc8badee0e, 0x3f41aa1ac028d192,
+  0x3eda950b72263678, 0xbf81d159988fafbd, 0x3fcf0fd28fdc20ab, 0x3c646e3c03b9eec6,
+  0xbfb8d6f73d5aa121, 0x3fa2adaf7aaf55e1, 0xbf8aa2443aac6f3e, 0x3f721decee0eebbf,
+  0xbf57a18192b92e3b, 0x3f3dab55d5fbf188, 0xbf21fc8618a65dd4, 0x3f051e0d659754b9,
+  0xbee82a452a320655, 0x3eca8fdc22437704, 0x3ec7fd7346c2b96a, 0x3ea9f0dfec6c93b1,
+  0xbf236abf17e15f1a, 0xbee3de4e101341e5, 0x3f63936449c32ac5, 0x3fcc3987d04d0b98,
+  0xbc6f0991050e5be7, 0xbfb4baeac94dc8b2, 0x3f9cdc880a056a23, 0xbf832a8abc8da519,
+  0x3f68680d2874a7f0, 0xbf4deb45ebc0ea5f, 0x3f31b649b8e0347a, 0xbf144f7eba0a18ca,
+  0x3ef69c3c766f88d9, 0xbed905da36db48d3, 0x3eb9aa0f748ee2f1, 0x3ee3e1d76c0c4e5f,
+  0x3ea20e776aad4d10, 0xbf39c7999f09c4b2, 0xbedfbcf0c385dd8f, 0x3f79feeb0379be92,
+  0x3fc9d7738e1f4db7, 0x3c4e56eb1d3c9dc8, 0xbfb18737afe106ce, 0x3f96afd3ba3fa643,
+  0xbf7c28dd3c4d8bc6, 0x3f60d40a2ab355b0, 0xbf436e993e645bf4, 0x3f25bd1dd7bafb5e,
+  0xbf079dd3da72eef4, 0x3ee8f683babdded1, 0xbec85e79c6a87786, 0x3eaa31a70b9333a4,
+  0xbeea574ade108ce3, 0xbe9902e51267cefb, 0x3f40248154c7d336, 0x3ede471aaa3523e3,
+  0xbf804763b4b8d9f2, 0x3fc7d0a5e9dd5710, 0x3c61e8f092757d02, 0xbfadfc0205709b2c,
+  0x3f921c23afa33c46, 0xbf7512f92fca6214, 0x3f57b404aa4e076b, 0xbf39d6f223fc6b66,
+  0x3f1b5d78b0bbe6ca, 0xbefc35ad7469fde8, 0x3edc5b5e4780cf8a, 0xbebcaef3f6ae6561,
+  0x3e9a4380ff24c2ca, 0x3ecfc63cf665823f, 0x3e9544e4b7552c84, 0xbf2442f7d8cc196a,
+  0xbed575ebfcbdec5d, 0x3f646ed589467a79, 0x3fc612a8125451bd, 0x3c667d660ef8a847,
+  0xbfa9e8803e177224, 0x3f8d503e1d20090f, 0xbf7009a92722506d, 0x3f5104973fea236a,
+  0xbf318d46519d9080, 0x3f11a12c4b6f4298, 0xbef146645281ab5a, 0x3ed0893d501c37a0,
+  0xbeabc95290f57d5d, 0x3e8cea79103a2be1, 0xbedec5612d069bd8, 0xbe84a5daf3c0ba23,
+  0x3f3305add29beff3, 0x3ec7bc6f754011fe, 0xbf732ea8d67830e4, 0x3fc48f8f10299b71,
+  0x3c4635afb561e940, 0xbfa696d353f008b5, 0x3f8804cc15714188, 0xbf68c84c13afac6b,
+  0x3f48de5f26a7d4b2, 0xbf28511848a39320, 0x3f07350e3b7600e7, 0xbee5a5f668a73136,
+  0x3ec3c3a7c09bb23c, 0xbea2ac2ce57a055b, 0x3e7fabef5c8811f2, 0x3ec2da018c864dc6,
+  0xbe7b1ff685c041e5, 0xbf17b7d29d26bc44, 0x3ebf1f27dd7dcca6, 0x3f57ea61abc8feea,
+  0x3fc33cb19179d7f6, 0xbc04446b453d03c0, 0xbfa3dacc8d85f6c4, 0x3f83e68313870541,
+  0xbf636992d37be3b0, 0x3f4276b01ef6f194, 0xbf21267af787220c, 0x3eff28b1c48606ff,
+  0xbedbb7d6531a1eec, 0x3eb82a873d4f0d65, 0xbe8ec03bf892ca36, 0x3e7194c24fd0618e,
+  0xbed97f3bd58fdc97, 0xbe5fedaa35f9c4e5, 0x3f2fa8d57dba5ef2, 0x3ea247982e04e860,
+  0xbf6fece5a4bcfab4, 0x3fc211c625924e34, 0xbc6ce7070aa0869c, 0xbfa193eb7b9bf564,
+  0x3f80a7a05d3387a8, 0xbf5ecb581c2ba9b7, 0x3f3bd21af8e730b7, 0xbf189859743aa1fc,
+  0x3ef54d6c3d5b47f5, 0xbed218ccc3a4c056, 0x3eae2db01738d607, 0xbe82717a792b78e7,
+  0x3e65735acb93961d, 0xbece396ea9a8573c, 0xbe8067cf2f8cc674, 0x3f22c4ae341ec139,
+  0x3ec1ef760cbc22cc, 0xbf62ed2a585f8254
+];
+
+// x erfc(x) e^(x^2) in u = 1 / x^2 on x in 4..6, 6..10 and 10..27.3: a high and a low constant
+// term, then the terms of u to u^13, error under 2^-70
+const ERFC_FAR: uint64[45] = [
+  0x3fe20dd75042665b, 0x3c8b39b5e5799a40, 0xbfd20dd74fb2d6f9, 0x3fdb14c29e050b9c,
+  0xbff0ecf11b02a2b0, 0x400d9d89cddc5163, 0xc030a1f08717440d, 0x4056a2d82a165943,
+  0xc08199752419862d, 0x40ace96d1bb241bc, 0xc0d6bd8ebf96d1e1, 0x40fecc5760b71995,
+  0xc120067aec28614f, 0x41361080c78d16f2, 0xc13d92ba8408295f, 0x3fe20dd750429b6c,
+  0x3c6ba27da17f2ad8, 0xbfd20dd750429505, 0x3fdb14c2f85a1282, 0xbff0ecf9d8ef70fa,
+  0x400d9eb48214d7d0, 0xc030a93af08bf7e8, 0x4056e7caff5730d4, 0xc08294f90f406275,
+  0x40b13df86e0408b5, 0xc0e17bc09295718a, 0x4111d9a622c814c4, 0xc1402001a156d04e,
+  0x416564f9f10af033, 0xc17d9b4154c50be7, 0x3fe20dd750429b6d, 0x3c61ad93be02e584,
+  0xbfd20dd750429b6d, 0x3fdb14c2f863e8ba, 0xbff0ecf9db3e15ac, 0x400d9eb53f449aab,
+  0xc030a945df446b82, 0x4056e8ba6fc0a76e, 0xc0829c875398b832, 0x40b1685fbad903c6,
+  0xc0e1f732b48fc8b3, 0x41109348b754d24e, 0x4125d4e4b284bab2, 0xc19678f70257c2e5,
+  0x41d671c7dbcf1c91
+];
+
+fn erfc_coefficient(table: uint64*, index: int64) -> float64 {
+  return __mtl_f64_from_bits((int64)table[index]);
+}
+
+// c0 + c1 t + .. + c10 t^10 from the bits at c, by estrin's scheme so the products run side by side
+@inline fn estrin_eleven(c: uint64*, t: float64) -> float64 {
+  var t2: float64 = t * t;
+  var t4: float64 = t2 * t2;
+  var p0: float64 = erfc_coefficient(c, 0) + t * erfc_coefficient(c, 1);
+  var p1: float64 = erfc_coefficient(c, 2) + t * erfc_coefficient(c, 3);
+  var p2: float64 = erfc_coefficient(c, 4) + t * erfc_coefficient(c, 5);
+  var p3: float64 = erfc_coefficient(c, 6) + t * erfc_coefficient(c, 7);
+  var p4: float64 = erfc_coefficient(c, 8) + t * erfc_coefficient(c, 9);
+  var q0: float64 = p0 + t2 * p1;
+  var q1: float64 = p2 + t2 * p3;
+  var q2: float64 = p4 + t2 * erfc_coefficient(c, 10);
+  return q0 + t4 * (q1 + t4 * q2);
+}
+
+// c0 + c1 t + .. + c12 t^12 from the bits at c, by estrin's scheme
+@inline fn estrin_thirteen(c: uint64*, t: float64) -> float64 {
+  var t2: float64 = t * t;
+  var t4: float64 = t2 * t2;
+  var p0: float64 = erfc_coefficient(c, 0) + t * erfc_coefficient(c, 1);
+  var p1: float64 = erfc_coefficient(c, 2) + t * erfc_coefficient(c, 3);
+  var p2: float64 = erfc_coefficient(c, 4) + t * erfc_coefficient(c, 5);
+  var p3: float64 = erfc_coefficient(c, 6) + t * erfc_coefficient(c, 7);
+  var p4: float64 = erfc_coefficient(c, 8) + t * erfc_coefficient(c, 9);
+  var p5: float64 = erfc_coefficient(c, 10) + t * erfc_coefficient(c, 11);
+  var q0: float64 = p0 + t2 * p1;
+  var q1: float64 = p2 + t2 * p3;
+  var q2: float64 = p4 + t2 * p5;
+  return (q0 + t4 * q1) + (t4 * t4) * (q2 + t4 * erfc_coefficient(c, 12));
+}
+
+// erfc(x) for x in 0.5..27.3 as 2^exponent (high + low), error 2^-58
+export fn erfc_parts(x: float64, low_out: float64*, exponent_out: int32*) -> float64 {
+  var square_low: float64 = 0.0;
+  var square: float64 = exact_product(x, x, &square_low);
+  // e^-(square + square_low) = 2^exponent (1 + fraction + low) (1 - square_low)
+  var exponent: int32 = 0;
+  var exp_low: float64 = 0.0;
+  var fraction: float64 = exp_parts(-square, &exponent, &exp_low);
+  var one: float64 = 1.0 + fraction;
+  var one_low: float64 = (fraction - (one - 1.0)) + exp_low - one * square_low;
+  var scaled: float64 = 0.0;
+  var scaled_low: float64 = 0.0;
+  if (x < 4.0) {
+    var piece: int64 = (int64)((x - 0.5) * 4.0);
+    if (piece > 13) { piece = 13; }
+    var base: int64 = piece * 17;
+    var t: float64 = x - (0.625 + (float64)piece * 0.25);
+    // the terms in t and t^2 as pairs, and the rest from t^3 on in estrin's scheme
+    var square_t_error: float64 = 0.0;
+    var square_t: float64 = exact_product(t, t, &square_t_error);
+    var tail: float64 = estrin_thirteen(&ERFC_NEAR[base + 4], t);
+    var product_error: float64 = 0.0;
+    var product: float64 = exact_product(erfc_coefficient(&ERFC_NEAR[0], base + 2), t,
+                                         &product_error);
+    var second: float64 = erfc_coefficient(&ERFC_NEAR[0], base + 3);
+    var second_error: float64 = 0.0;
+    var second_product: float64 = exact_product(second, square_t, &second_error);
+    var sum_error: float64 = 0.0;
+    var sum: float64 = two_sum(erfc_coefficient(&ERFC_NEAR[0], base), product, &sum_error);
+    var total_error: float64 = 0.0;
+    scaled = two_sum(sum, second_product, &total_error);
+    scaled_low = (sum_error + total_error) + (product_error + erfc_coefficient(&ERFC_NEAR[0],
+                                                                                base + 1)) +
+                 ((second_error + second * square_t_error) + square_t * t * tail);
+    var whole: float64 = scaled + scaled_low;
+    scaled_low = scaled_low - (whole - scaled);
+    scaled = whole;
+  } else {
+    var piece: int64 = if (x < 6.0) 0 else if (x < 10.0) 1 else 2;
+    var base: int64 = piece * 15;
+    // the terms in u and u^2 reach 1/16 and 2^-8.6 of the sum, so they and u are kept as pairs,
+    // and the rest from u^3 on is under 2^-11
+    var u_low: float64 = 0.0;
+    var u: float64 = divide(1.0, 0.0, square, square_low, &u_low);
+    var square_u_error: float64 = 0.0;
+    var square_u: float64 = exact_product(u, u, &square_u_error);
+    var square_u_low: float64 = square_u_error + 2.0 * u * u_low;
+    var tail: float64 = estrin_eleven(&ERFC_FAR[base + 4], u);
+    var first: float64 = erfc_coefficient(&ERFC_FAR[0], base + 2);
+    var product_error: float64 = 0.0;
+    var product: float64 = exact_product(first, u, &product_error);
+    var second: float64 = erfc_coefficient(&ERFC_FAR[0], base + 3);
+    var second_error: float64 = 0.0;
+    var second_product: float64 = exact_product(second, square_u, &second_error);
+    var sum_error: float64 = 0.0;
+    var sum: float64 = two_sum(erfc_coefficient(&ERFC_FAR[0], base), product, &sum_error);
+    var total_error: float64 = 0.0;
+    var total: float64 = two_sum(sum, second_product, &total_error);
+    var lead_low: float64 = erfc_coefficient(&ERFC_FAR[0], base + 1);
+    var total_low: float64 = (sum_error + total_error) + (product_error + lead_low) +
+                             ((first * u_low + (second_error + second * square_u_low)) +
+                              square_u * u * tail);
+    // multiply below drops the product of the low parts, so the pair is summed first
+    var whole: float64 = total + total_low;
+    total_low = total_low - (whole - total);
+    scaled = divide(whole, total_low, x, 0.0, &scaled_low);
+  }
+  *exponent_out = exponent;
+  return multiply(one, one_low, scaled, scaled_low, low_out);
+}
+
+// erf(x) for 2^-960 <= |x| < 0.5 as a pair, from its taylor terms to x^27, error 2^-60
+export fn erf_small(x: float64, low_out: float64*) -> float64 {
+  var z_low: float64 = 0.0;
+  var z: float64 = exact_product(x, x, &z_low);
+  // the z^2 / 10 term reaches 2^-7.3 and is kept as a pair, the taylor terms from z^3 on in
+  // estrin's scheme
+  var z2_error: float64 = 0.0;
+  var z2: float64 = exact_product(z, z, &z2_error);
+  var z2_low: float64 = z2_error + 2.0 * z * z_low;
+  var z4: float64 = z2 * z2;
+  var p0: float64 = -0.023809523809523808 + z * 0.004629629629629629;
+  var p1: float64 = -0.0007575757575757576 + z * 0.00010683760683760684;
+  var p2: float64 = -1.3227513227513228e-05 + z * 1.4589169000933706e-06;
+  var p3: float64 = -1.4503852223150468e-07 + z * 1.3122532963802806e-08;
+  var p4: float64 = -1.0892221037148573e-09 + z * 8.35070279514724e-11;
+  var inner: float64 = (p2 + z2 * p3) + z4 * (p4 + z2 * -5.9477940136376354e-12);
+  var rest: float64 = (z2 * z) * ((p0 + z2 * p1) + z4 * inner);
+  var fifth_low: float64 = 0.0;
+  var fifth: float64 = multiply(z2, z2_low, 0.1, -5.551115123125783e-18, &fifth_low);
+  var third_low: float64 = 0.0;
+  var third: float64 = multiply(z, z_low, -0.3333333333333333, -1.850371707708594e-17,
+                                &third_low);
+  var head_error: float64 = 0.0;
+  var head: float64 = two_sum(1.0, third, &head_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = two_sum(head, fifth, &sum_error);
+  var sum_low: float64 = (head_error + sum_error) + ((third_low + fifth_low) + rest);
+  var series_low: float64 = 0.0;
+  var series: float64 = multiply(sum, sum_low, 1.1283791670955126, 1.533545961316588e-17,
+                                 &series_low);
+  return multiply(series, series_low, x, 0.0, low_out);
+}
+
+// e^x - 1 for 2^-54 <= |x| < 2^-5 as a pair: x + x^2 / 2 exactly, then taylor terms to x^10,
+// the rest under 2^-75 of x
+export fn expm1_small(x: float64, low_out: float64*) -> float64 {
+  var square_error: float64 = 0.0;
+  var square: float64 = exact_product(x, x, &square_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = two_sum(x, 0.5 * square, &sum_error);
+  var poly: float64 = ((0.16666666666666666 + x * 0.041666666666666664) +
+                       square * (0.008333333333333333 + x * 0.001388888888888889)) +
+                      (square * square) * ((0.0001984126984126984 + x * 2.48015873015873e-05) +
+                                           square * (2.755731922398589e-06 +
+                                                     x * 2.755731922398589e-07));
+  *low_out = sum_error + (0.5 * square_error + (x * square) * poly);
+  return sum;
+}
+
+// e^x - 1 for 2^-54 <= |x| < 2^-5 as a pair: x + x^2 p(x) with p's terms to x^5 in pairs by
+// horner steps and the rest to x^12 in doubles, the remainder under 2^-105 of x
+export fn expm1_small_accurate(x: float64, low_out: float64*) -> float64 {
+  var tail: float64 = 1.6059043836821613e-10 + x * 1.1470745597729725e-11;
+  tail = 2.08767569878681e-09 + x * tail;
+  tail = 2.505210838544172e-08 + x * tail;
+  tail = 2.755731922398589e-07 + x * tail;
+  tail = 2.7557319223985893e-06 + x * tail;
+  tail = 2.48015873015873e-05 + x * tail;
+  var p: float64 = 0.0001984126984126984;
+  var p_low: float64 = 1.7209558293420705e-22;
+  p = horner_step(x, p, p_low, tail, 0.0, &p_low);
+  p = horner_step(x, 0.001388888888888889, -5.300543954373577e-20, p, p_low, &p_low);
+  p = horner_step(x, 0.008333333333333333, 1.1564823173178714e-19, p, p_low, &p_low);
+  p = horner_step(x, 0.041666666666666664, 2.3129646346357427e-18, p, p_low, &p_low);
+  p = horner_step(x, 0.16666666666666666, 9.25185853854297e-18, p, p_low, &p_low);
+  p = horner_step(x, 0.5, 0.0, p, p_low, &p_low);
+  var square_low: float64 = 0.0;
+  var square: float64 = exact_product(x, x, &square_low);
+  var term_low: float64 = 0.0;
+  var term: float64 = multiply(square, square_low, p, p_low, &term_low);
+  var sum_low: float64 = 0.0;
+  var sum: float64 = two_sum(x, term, &sum_low);
+  *low_out = sum_low + term_low;
+  return sum;
+}
+
+// c + x (p + p_low) as a pair, for |x (p + p_low)| under |c|
+fn horner_step(
+  x: float64,
+  c: float64,
+  c_low: float64,
+  p: float64,
+  p_low: float64,
+  low_out: float64*
+) -> float64 {
+  var product_low: float64 = 0.0;
+  var product: float64 = exact_product(x, p, &product_low);
+  var sum_low: float64 = 0.0;
+  var sum: float64 = two_sum(c, product, &sum_low);
+  *low_out = sum_low + (c_low + (product_low + x * p_low));
+  return sum;
+}
+
+// e^x - 1 as a pair within 2^-67 of e^x for 2^-5 <= |x| < 708 and x > -40: 2^k high r is exact
+// and two_sum takes the 1 off; the low part reaches 2^-17 of the high
+@inline export fn expm1_fast(x: float64, low_out: float64*) -> float64 {
+  var k: int64 = round_away(x * 184.6649652337873);
+  var steps: float64 = (float64)k;
+  var head: float64 = x - steps * 0.0054152123482253955;
+  var middle_error: float64 = 0.0;
+  var r: float64 = two_sum(head, steps * 1.0082281460979481e-13, &middle_error);
+  var r_low: float64 = middle_error + steps * 1.828745223881112e-25;
+  var j: int64 = (k & 127) * 2;
+  var scale: float64 = __mtl_f64_from_bits((1023 + (k >> 7)) << 52);
+  var high: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j]) * scale;
+  var table_low: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j + 1]) * scale;
+  var square: float64 = r * r;
+  var poly: float64 = square * ((0.5 + r * 0.16666666666666666) +
+                                square * (0.041666666666666664 + r * 0.008333333333333333) +
+                                (square * square) * 0.001388888888888889);
+  var product_error: float64 = 0.0;
+  var product: float64 = exact_product(high, r, &product_error);
+  var shifted_error: float64 = 0.0;
+  var shifted: float64 = two_sum(high, -1.0, &shifted_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = two_sum(shifted, product, &sum_error);
+  *low_out = (sum_error + shifted_error) +
+             (product_error + (high * (r_low + poly) + table_low * (1.0 + r)));
+  return sum;
+}
+
+export fn expm1(x: float64, low_out: float64*) -> float64 {
+  *low_out = 0.0;
+  if (magnitude(x) < 5.551115123125783e-17) { return x; }
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = exp_parts(x, &exponent, &low);
+  if (exponent == 0) {
+    *low_out = low;
+    return fraction;
+  }
+  if (exponent <= -57) {
+    return -1.0 + scale_by_power_of_two(1.0 + fraction, exponent);
+  }
+  if (exponent >= 57) {
+    var one: float64 = 1.0 + fraction;
+    var one_low: float64 = (fraction - (one - 1.0)) + low;
+    // the 1 is up to 1/32 of an ulp here, and past 2^110 under 2^-110 of the result
+    if (exponent < 110) { one_low = one_low - power_of_two(-exponent); }
+    *low_out = scale_by_power_of_two(one_low, exponent);
+    return scale_by_power_of_two(one, exponent);
+  }
+  var scale: float64 = power_of_two(exponent);
+  var scaled: float64 = fraction * scale;
+  var scale_less_one: float64 = scale - 1.0;
+  var scale_part: float64 = scale_less_one + 1.0;
+  var first_error: float64 = (scale - scale_part) + (-1.0 - (scale_less_one - scale_part));
+  var sum: float64 = scale_less_one + scaled;
+  var added: float64 = sum - scale_less_one;
+  var second_error: float64 = (scale_less_one - (sum - added)) + (scaled - added);
+  var rest: float64 = first_error + second_error + low * scale;
+  var result: float64 = sum + rest;
+  *low_out = rest - (result - sum);
+  return result;
+}
+
+// ln x = high + low within 2^-99 for positive finite x: 2 atanh(t), t = f / (2 + f), with f exact
+// from m - 1 near one and from log_fast's table elsewhere, so |t| < 2^-8
+export fn log(x: float64, low_out: float64*) -> float64 {
+  var exponent: int32 = 0;
+  var mantissa: float64 = split_exponent(x, &exponent);
+  if (mantissa < 0.70710678118654752) {
+    mantissa = mantissa * 2.0;
+    exponent = exponent - 1;
+  }
+  var f: float64 = mantissa - 1.0;
+  var f_low: float64 = 0.0;
+  var table_high: float64 = 0.0;
+  var table_low: float64 = 0.0;
+  if (magnitude(f) >= 0.0078125) {
+    // the table covers m in 1..2, and the top 26 bits of m and the rest each times the 20-bit
+    // inverse are exact
+    var whole: float64 = mantissa;
+    if (whole < 1.0) {
+      whole = whole * 2.0;
+      exponent = exponent - 1;
+    }
+    var bits: int64 = __mtl_f64_bits(whole);
+    var at: int64 = ((bits >> 45) & 127) * 3;
+    var top: float64 = __mtl_f64_from_bits(bits & -134217728);
+    var inverse: float64 = __mtl_f64_from_bits((int64)LOG_TABLE[at]);
+    f = two_sum(top * inverse - 1.0, (whole - top) * inverse, &f_low);
+    table_high = __mtl_f64_from_bits((int64)LOG_TABLE[at + 1]);
+    table_low = __mtl_f64_from_bits((int64)LOG_TABLE[at + 2]);
+  }
+  var denominator_low: float64 = 0.0;
+  var denominator: float64 = two_sum(2.0, f, &denominator_low);
+  denominator_low = denominator_low + f_low;
+  var t: float64 = f / denominator;
+  var product_error: float64 = 0.0;
+  var product: float64 = exact_product(t, denominator, &product_error);
+  var t_low: float64 = ((((f - product) - product_error) + f_low) - t * denominator_low) /
+                       denominator;
+  var z: float64 = t * t;
+  // 2 t^7 (1/7 + z/9 + z^2/11 + z^3/13), with the rest under 2^-112 of the result
+  var p: float64 = (0.14285714285714285 + z * 0.1111111111111111) +
+                   z * z * (0.09090909090909091 + z * 0.07692307692307693);
+  var square_low: float64 = 0.0;
+  var square: float64 = exact_product(t, t, &square_low);
+  square_low = square_low + 2.0 * t * t_low;
+  var cube_low: float64 = 0.0;
+  var cube: float64 = multiply(square, square_low, t, t_low, &cube_low);
+  // the t^3 and t^5 terms reach 2^-17 and 2^-34 of the result, so they stay pairs
+  var cube_term_low: float64 = 0.0;
+  var cube_term: float64 = multiply(cube, cube_low, 0.6666666666666666, 3.700743415417188e-17,
+                                    &cube_term_low);
+  var fifth_low: float64 = 0.0;
+  var fifth: float64 = multiply(cube, cube_low, square, square_low, &fifth_low);
+  var fifth_term_low: float64 = 0.0;
+  var fifth_term: float64 = multiply(fifth, fifth_low, 0.4, -2.220446049250313e-17,
+                                     &fifth_term_low);
+  var higher_terms: float64 = 2.0 * fifth * z * p;
+  var first_low: float64 = 0.0;
+  var first: float64 = two_sum(2.0 * t, cube_term, &first_low);
+  var second_low: float64 = 0.0;
+  var series: float64 = two_sum(first, fifth_term, &second_low);
+  var series_low: float64 = first_low + second_low +
+                            ((cube_term_low + fifth_term_low + higher_terms) + 2.0 * t_low);
+  // e ln2 from ln2_high with 32 bits, exact, and the rest of ln2 as an exact product and a third
+  // part, each summed exactly ahead of the series
+  var count: float64 = (float64)exponent;
+  var exponent_error: float64 = 0.0;
+  var exponent_low: float64 = exact_product(count, ln2_low(), &exponent_error);
+  exponent_error = exponent_error + count * 1.1612227229362532e-26;
+  var shift_low: float64 = 0.0;
+  var shift: float64 = two_sum(count * ln2_high(), table_high, &shift_low);
+  var middle_low: float64 = 0.0;
+  var middle: float64 = two_sum(shift, exponent_low, &middle_low);
+  var sum_low: float64 = 0.0;
+  var sum: float64 = two_sum(middle, series, &sum_low);
+  var rest: float64 = (sum_low + (middle_low + shift_low)) +
+                      ((table_low + exponent_error) + series_low);
+  var result: float64 = sum + rest;
+  *low_out = rest - (result - sum);
+  return result;
+}
+
+export fn log1p(x: float64, x_low: float64, low_out: float64*) -> float64 {
+  *low_out = 0.0;
+  if (magnitude(x) < 5.551115123125783e-17) {
+    *low_out = x_low;
+    return x;
+  }
+  // past 2^53, 1 + x can round to infinity upward, and log1p(x) = log(x) + 1 / x to 2^-106
+  if (x > 9007199254740992.0) {
+    var log_low: float64 = 0.0;
+    var log_high: float64 = log(x, &log_low);
+    var rest: float64 = log_low + (1.0 + x_low) / x;
+    var result: float64 = log_high + rest;
+    *low_out = rest - (result - log_high);
+    return result;
+  }
+  var u: float64 = 1.0 + x;
+  var added: float64 = u - 1.0;
+  var error: float64 = ((1.0 - (u - added)) + (x - added)) + x_low;
+  var log_low: float64 = 0.0;
+  var log_high: float64 = log(u, &log_low);
+  var rest: float64 = log_low + error / u;
+  var result: float64 = log_high + rest;
+  var part: float64 = result - log_high;
+  *low_out = (log_high - (result - part)) + (rest - part);
+  return result;
+}
+
+// sin(j pi / 128) then cos(j pi / 128) for j in 0..32, a high and a low double each:
+// tests/math/sollya/trig.sol
+const TRIG_TABLE: uint64[132] = [
+  0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000,
+  0x3f992155f7a3667e, 0xbbfb1d63091a0130, 0x3feffd886084cd0d, 0xbc81354d4556e4cb,
+  0x3fa91f65f10dd814, 0xbc2912bd0d569a90, 0x3feff621e3796d7e, 0xbc6c57bc2e24aa15,
+  0x3fb2d52092ce19f6, 0xbc49a088a8bf6b2c, 0x3fefe9cdad01883a, 0x3c6521ecd0c67e35,
+  0x3fb917a6bc29b42c, 0xbc3e2718d26ed688, 0x3fefd88da3d12526, 0xbc887df6378811c7,
+  0x3fbf564e56a9730e, 0x3c4a2704729ae56d, 0x3fefc26470e19fd3, 0x3c81ec8668ecacee,
+  0x3fc2c8106e8e613a, 0x3c513000a89a11e0, 0x3fefa7557f08a517, 0xbc87a0a8ca13571f,
+  0x3fc5e214448b3fc6, 0x3c6531ff779ddac6, 0x3fef8764fa714ba9, 0x3c7ab256778ffcb6,
+  0x3fc8f8b83c69a60b, 0xbc626d19b9ff8d82, 0x3fef6297cff75cb0, 0x3c7562172a361fd3,
+  0x3fcc0b826a7e4f63, 0xbc1af1439e521935, 0x3fef38f3ac64e589, 0xbc7d7bafb51f72e6,
+  0x3fcf19f97b215f1b, 0xbc642deef11da2c4, 0x3fef0a7efb9230d7, 0x3c752c7adc6b4989,
+  0x3fd111d262b1f677, 0x3c7824c20ab7aa9a, 0x3feed740e7684963, 0x3c7e82c791f59cc2,
+  0x3fd294062ed59f06, 0xbc75d28da2c4612d, 0x3fee9f4156c62dda, 0x3c8760b1e2e3f81e,
+  0x3fd4135c94176601, 0x3c70c97c4afa2518, 0x3fee6288ec48e112, 0xbc616b56f2847754,
+  0x3fd58f9a75ab1fdd, 0xbc1efdc0d58cf620, 0x3fee212104f686e5, 0xbc8014c76c126527,
+  0x3fd7088530fa459f, 0xbc744b19e0864c5d, 0x3feddb13b6ccc23c, 0x3c883c37c6107db3,
+  0x3fd87de2a6aea963, 0xbc672cedd3d5a610, 0x3fed906bcf328d46, 0x3c7457e610231ac2,
+  0x3fd9ef7943a8ed8a, 0x3c66da81290bdbab, 0x3fed4134d14dc93a, 0xbc84ef5295d25af2,
+  0x3fdb5d1009e15cc0, 0x3c65b362cb974183, 0x3feced7af43cc773, 0xbc5e7b6bb5ab58ae,
+  0x3fdcc66e9931c45e, 0x3c56850e59c37f8f, 0x3fec954b213411f5, 0xbc52fb761e946603,
+  0x3fde2b5d3806f63b, 0x3c5e0d891d3c6841, 0x3fec38b2f180bdb1, 0xbc76e0b1757c8d07,
+  0x3fdf8ba4dbf89aba, 0xbc32ec1fc1b776b8, 0x3febd7c0ac6f952a, 0xbc8825a732ac700a,
+  0x3fe073879922ffee, 0xbc8a5a014347406c, 0x3feb728345196e3e, 0xbc8bc69f324e6d61,
+  0x3fe11eb3541b4b23, 0xbc8ef23b69abe4f1, 0x3feb090a58150200, 0xbc8926da300ffcce,
+  0x3fe1c73b39ae68c8, 0x3c8b25dd267f6600, 0x3fea9b66290ea1a3, 0x3c39f630e8b6dac8,
+  0x3fe26d054cdd12df, 0xbc85da743ef3770c, 0x3fea29a7a0462782, 0xbc7128bb015df175,
+  0x3fe30ff7fce17035, 0xbc6efcc626f74a6f, 0x3fe9b3e047f38741, 0xbc830ee286712474,
+  0x3fe3affa292050b9, 0x3c7e3e25e3954964, 0x3fe93a22499263fb, 0x3c83d419a920df0b,
+  0x3fe44cf325091dd6, 0x3c68076a2cfdc6b3, 0x3fe8bc806b151741, 0xbc82c5e12ed1336d,
+  0x3fe4e6cabbe3e5e9, 0x3c63c293edceb327, 0x3fe83b0e0bff976e, 0xbc76f420f8ea3475,
+  0x3fe57d69348ceca0, 0xbc875720992bfbb2, 0x3fe7b5df226aafaf, 0xbc70f537acdf0ad7,
+  0x3fe610b7551d2cdf, 0xbc7251b352ff2a37, 0x3fe72d0837efff96, 0x3c80d4ef0f1d915c,
+  0x3fe6a09e667f3bcd, 0xbc8bdd3413b26456, 0x3fe6a09e667f3bcd, 0xbc8bdd3413b26456
+];
+
+// sin and cos of r + r_low for |r| <= pi / 4 as pairs, from the table at the nearest multiple j
+// of pi / 128 and taylor terms of the rest y, |y| <= pi / 256; error 2^-65 of each result
+export fn sine_cosine(
+  r: float64,
+  r_low: float64,
+  sine_low_out: float64*,
+  cosine_out: float64*,
+  cosine_low_out: float64*
+) -> float64 {
+  var sign: float64 = 1.0;
+  var a: float64 = r;
+  var a_low: float64 = r_low;
+  if (r < 0.0) {
+    sign = -1.0;
+    a = -r;
+    a_low = -r_low;
+  }
+  var j: int64 = (int64)(a * 40.74366543152521 + 0.5);
+  if (j > 32) { j = 32; }
+  var multiple: float64 = (float64)j;
+  // pi / 128 in parts of 46, 46 and 53 bits: j times the first two is exact, and so is the
+  // first difference by sterbenz
+  var first: float64 = a - multiple * 0.024543692606170175;
+  var y_error: float64 = 0.0;
+  var y: float64 = two_sum(first, -(multiple * 8.42234821587208e-17), &y_error);
+  var y_low: float64 = y_error + (a_low + multiple * 1.958904719833203e-31);
+  var y_sum: float64 = y + y_low;
+  y_low = y_low - (y_sum - y);
+  y = y_sum;
+  var square: float64 = y * y;
+  var sine_tail: float64 = y * square * (-0.16666666666666666 + square *
+                                         (0.008333333333333333 + square * -0.0001984126984126984));
+  var cosine_tail: float64 = square * (-0.5 + square * (0.041666666666666664 + square *
+                                       (-0.001388888888888889 + square * 2.48015873015873e-05)));
+  var sine_high: float64 = __mtl_f64_from_bits((int64)TRIG_TABLE[j * 4]);
+  var sine_part_low: float64 = __mtl_f64_from_bits((int64)TRIG_TABLE[j * 4 + 1]);
+  var cosine_high: float64 = __mtl_f64_from_bits((int64)TRIG_TABLE[j * 4 + 2]);
+  var cosine_part_low: float64 = __mtl_f64_from_bits((int64)TRIG_TABLE[j * 4 + 3]);
+  // sin(c + y) = sin c + cos c y + cos c (sin y - y) + sin c (cos y - 1)
+  var product_error: float64 = 0.0;
+  var product: float64 = exact_product(cosine_high, y, &product_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = two_sum(sine_high, product, &sum_error);
+  var low: float64 = sum_error + product_error + sine_part_low +
+                     (cosine_high * y_low + cosine_part_low * y) +
+                     (cosine_high * sine_tail + sine_high * cosine_tail);
+  var sine: float64 = sum + low;
+  *sine_low_out = sign * (low - (sine - sum));
+  // cos(c + y) = cos c - sin c y - sin c (sin y - y) + cos c (cos y - 1)
+  product = exact_product(sine_high, y, &product_error);
+  sum = two_sum(cosine_high, -product, &sum_error);
+  low = sum_error - product_error + cosine_part_low -
+        (sine_high * y_low + sine_part_low * y) +
+        (cosine_high * cosine_tail - sine_high * sine_tail);
+  var cosine: float64 = sum + low;
+  *cosine_out = cosine;
+  *cosine_low_out = low - (cosine - sum);
+  return sign * sine;
+}
+
+// x - k pi/128 = y + low for |x| < 1647099 with k below 2^26 in k_out, branch free; found_out is
+// false when |y| < 2^-30, where y has less than 2^-91 relative accuracy left
+@inline fn reduce_eighth(
+  x: float64,
+  low_out: float64*,
+  k_out: int64*,
+  found_out: bool*
+) -> float64 {
+  var bits: int64 = __mtl_f64_bits(x);
+  var half: float64 = __mtl_f64_from_bits((bits & (int64)0x8000000000000000) |
+                                          0x3FE0000000000000);
+  var k: int64 = (int64)(x * 40.74366543152521 + half);
+  var steps: float64 = (float64)k;
+  // pi / 128 in parts of 27, 27, 27 and 53 bits: k times each of the first three is exact, and so
+  // is the first difference by sterbenz
+  var first: float64 = x - steps * 0.024543692590668797;
+  var second_error: float64 = 0.0;
+  var second: float64 = two_sum(first, -(steps * 1.550146209311487e-11), &second_error);
+  var third_error: float64 = 0.0;
+  var third: float64 = two_sum(second, -(steps * 8.939357358849336e-20), &third_error);
+  var tail: float64 = (second_error + third_error) - steps * 2.5697276463006653e-28;
+  var y: float64 = third + tail;
+  *low_out = tail - (y - third);
+  *found_out = magnitude(y) >= 9.313225746154785e-10;
+  *k_out = k;
+  return y;
+}
+
+// sin(j pi/128 + quadrant pi/2 + y + y_low) as a pair, branch free, for j in 0..63 and
+// |y| <= pi/256, from sin y - y and cos y - 1
+@inline fn turned_sine(
+  y: float64,
+  y_low: float64,
+  sine_tail: float64,
+  cosine_tail: float64,
+  j: int64,
+  quadrant: int64,
+  low_out: float64*
+) -> float64 {
+  // a cos y + b sin y with (a, b) = (sin c, cos c) turned by the quadrant, c = j pi/128, and
+  // sin c = cos(pi/2 - c) past j = 32
+  var swap: int64 = ((32 - j) >> 63) & 1;
+  var index: int64 = j + swap * (64 - 2 * j);
+  var cosine: int64 = quadrant & 1;
+  var flip: int64 = swap ^ cosine;
+  var a_sign: float64 = (float64)(1 - 2 * ((quadrant >> 1) & 1));
+  var b_sign: float64 = (float64)(1 - 2 * (((quadrant >> 1) ^ cosine) & 1));
+  var a_at: int64 = index * 4 + 2 * flip;
+  var b_at: int64 = index * 4 + 2 - 2 * flip;
+  var a_high: float64 = a_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[a_at]);
+  var a_part_low: float64 = a_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[a_at + 1]);
+  var b_high: float64 = b_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[b_at]);
+  var b_part_low: float64 = b_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[b_at + 1]);
+  // a + b y + b (sin y - y) + a (cos y - 1)
+  var product_error: float64 = 0.0;
+  var product: float64 = exact_product(b_high, y, &product_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = two_sum(a_high, product, &sum_error);
+  var low: float64 = ((sum_error + product_error) + (a_part_low + b_part_low * y)) +
+                     ((b_high * y_low + b_high * sine_tail) + a_high * cosine_tail);
+  var result: float64 = sum + low;
+  *low_out = low - (result - sum);
+  return result;
+}
+
+// sin y - y for |y| <= pi/256 by taylor terms to y^7
+@inline fn sine_tail(y: float64) -> float64 {
+  var square: float64 = y * y;
+  return y * square * ((-0.16666666666666666 + square * 0.008333333333333333) +
+                       square * square * -0.0001984126984126984);
+}
+
+// cos y - 1 for |y| <= pi/256 by taylor terms to y^8
+@inline fn cosine_tail(y: float64) -> float64 {
+  var square: float64 = y * y;
+  return square * ((-0.5 + square * 0.041666666666666664) + square * square *
+                   (-0.001388888888888889 + square * 2.48015873015873e-05));
+}
+
+// sin(x + quarter_turns pi/2) as a pair for |x| < 1647099 by reduce_eighth, with its found_out;
+// the pair is within 2^-61.4 of the result by tests/math/gappa/sine_quick*.g
+export fn sine_quick(
+  x: float64,
+  quarter_turns: int32,
+  low_out: float64*,
+  found_out: bool*
+) -> float64 {
+  var y_low: float64 = 0.0;
+  var k: int64 = 0;
+  var y: float64 = reduce_eighth(x, &y_low, &k, found_out);
+  var quadrant: int64 = ((k >> 6) + (int64)quarter_turns) & 3;
+  return turned_sine(y, y_low, sine_tail(y), cosine_tail(y), k & 63, quadrant, low_out);
+}
+
+// sin(x + quarter_turns pi/2) for |x| < 1647099 within 2^-49 of it, for float32 results that round
+// from it; found_out is false when x is off 0 and the result under 2^-16, where the reduction's
+// 2^-62 can pass that
+export fn sine_coarse(x: float64, quarter_turns: int32, found_out: bool*) -> float64 {
+  var k: int64 = 0;
+  var y: float64 = reduce_coarse(x, &k);
+  var result: float64 = turned_sine_coarse(y, k & 63, ((k >> 6) + (int64)quarter_turns) & 3);
+  *found_out = k == 0 || magnitude(result) >= 1.52587890625e-05;
+  return result;
+}
+
+// tan x for |x| < 1647099 within 2^-48 of it as sine_coarse over cosine_coarse, with its found_out
+export fn tangent_coarse(x: float64, found_out: bool*) -> float64 {
+  var k: int64 = 0;
+  var y: float64 = reduce_coarse(x, &k);
+  var quadrant: int64 = (k >> 6) & 3;
+  var sine: float64 = turned_sine_coarse(y, k & 63, quadrant);
+  var cosine: float64 = turned_sine_coarse(y, k & 63, (quadrant + 1) & 3);
+  *found_out = (k == 0 || magnitude(sine) >= 1.52587890625e-05) &&
+               magnitude(cosine) >= 1.52587890625e-05;
+  return sine / cosine;
+}
+
+// x - k pi/128 with k in k_out for |x| < 1647099, within 2^-62 of it and 2^-52 of itself; exact
+// when k is 0
+@inline fn reduce_coarse(x: float64, k_out: int64*) -> float64 {
+  var bits: int64 = __mtl_f64_bits(x);
+  var half: float64 = __mtl_f64_from_bits((bits & (int64)0x8000000000000000) |
+                                          0x3FE0000000000000);
+  var k: int64 = (int64)(x * 40.74366543152521 + half);
+  var steps: float64 = (float64)k;
+  *k_out = k;
+  return ((x - steps * 0.024543692590668797) - steps * 1.550146209311487e-11) -
+         steps * 8.939357358849336e-20;
+}
+
+// sin(j pi/128 + quadrant pi/2 + y) for j in 0..63 and |y| <= pi/256 from the table's high parts,
+// as turned_sine does with pairs; the series miss sin y by y^9 / 9! and cos y by y^8 / 8!
+@inline fn turned_sine_coarse(y: float64, j: int64, quadrant: int64) -> float64 {
+  var swap: int64 = ((32 - j) >> 63) & 1;
+  var index: int64 = j + swap * (64 - 2 * j);
+  var cosine: int64 = quadrant & 1;
+  var flip: int64 = swap ^ cosine;
+  var a_sign: float64 = (float64)(1 - 2 * ((quadrant >> 1) & 1));
+  var b_sign: float64 = (float64)(1 - 2 * (((quadrant >> 1) ^ cosine) & 1));
+  var a: float64 = a_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[index * 4 + 2 * flip]);
+  var b: float64 = b_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[index * 4 + 2 - 2 * flip]);
+  var square: float64 = y * y;
+  var sine_tail: float64 = y * square * (-0.16666666666666666 + square *
+                                         (0.008333333333333333 - square * 1.984126984126984e-04));
+  var cosine_tail: float64 = square * (-0.5 + square * (0.041666666666666664 - square *
+                                                        0.001388888888888889));
+  return a + (b * y + (b * sine_tail + a * cosine_tail));
+}
+
+// tan x as a pair for |x| < 1647099 by reduce_eighth, with its found_out: sin over cos of the
+// reduced angle, or -cos over sin in the odd quadrants; two sine_quick pairs make it 2^-60.4
+export fn tangent_quick(x: float64, low_out: float64*, found_out: bool*) -> float64 {
+  var y_low: float64 = 0.0;
+  var k: int64 = 0;
+  var y: float64 = reduce_eighth(x, &y_low, &k, found_out);
+  var odd: int64 = (k >> 6) & 1;
+  var sine_part: float64 = sine_tail(y);
+  var cosine_part: float64 = cosine_tail(y);
+  var numerator_low: float64 = 0.0;
+  var numerator: float64 = turned_sine(y, y_low, sine_part, cosine_part, k & 63, 3 * odd,
+                                       &numerator_low);
+  var denominator_low: float64 = 0.0;
+  var denominator: float64 = turned_sine(y, y_low, sine_part, cosine_part, k & 63, 1 - odd,
+                                         &denominator_low);
+  return quotient(numerator, numerator_low, denominator, denominator_low, low_out);
+}
+
+// pi g as a pair for |g| <= 1/256 from pi in two parts, within 2^-106 of it; g is 0 or past 2^-970
+@inline fn times_pi(g: float64, low_out: float64*) -> float64 {
+  var error: float64 = 0.0;
+  var product: float64 = exact_product(g, 3.141592653589793, &error);
+  *low_out = error + g * 1.2246467991473532e-16;
+  return product;
+}
+
+// sin(pi a + quadrant pi/2) as a pair for 0 <= a <= 1/4 and a past 2^-970, within 2^-61.4 of it
+// as sine_quick: a = j / 128 + g exactly, so the angle is j pi/128 plus the pair pi g
+export fn sine_pi_quick(a: float64, quadrant: int64, low_out: float64*) -> float64 {
+  var j: int64 = (int64)(a * 128.0 + 0.5);
+  var y_low: float64 = 0.0;
+  var y: float64 = times_pi(a - (float64)j * 0.0078125, &y_low);
+  return turned_sine(y, y_low, sine_tail(y), cosine_tail(y), j, quadrant, low_out);
+}
+
+// tan(pi a), or -1 / tan(pi a) when odd is 1, as a pair for 0 < a < 1/4 past 2^-970, within
+// 2^-60.4 of it as tangent_quick
+export fn tangent_pi_quick(a: float64, odd: int64, low_out: float64*) -> float64 {
+  var j: int64 = (int64)(a * 128.0 + 0.5);
+  var y_low: float64 = 0.0;
+  var y: float64 = times_pi(a - (float64)j * 0.0078125, &y_low);
+  var sine_part: float64 = sine_tail(y);
+  var cosine_part: float64 = cosine_tail(y);
+  var numerator_low: float64 = 0.0;
+  var numerator: float64 = turned_sine(y, y_low, sine_part, cosine_part, j, 3 * odd,
+                                       &numerator_low);
+  var denominator_low: float64 = 0.0;
+  var denominator: float64 = turned_sine(y, y_low, sine_part, cosine_part, j, 1 - odd,
+                                         &denominator_low);
+  return quotient(numerator, numerator_low, denominator, denominator_low, low_out);
+}
+
+// 2/pi in 32-bit words from the binary point
+const TWO_OVER_PI: uint64[48] = [
+  0xA2F9836E, 0x4E441529, 0xFC2757D1, 0xF534DDC0, 0xDB629599, 0x3C439041, 0xFE5163AB,
+  0xDEBBC561, 0xB7246E3A, 0x424DD2E0, 0x06492EEA, 0x09D1921C, 0xFE1DEB1C, 0xB129A73E,
+  0xE88235F5, 0x2EBB4484, 0xE99C7026, 0xB45F7E41, 0x3991D639, 0x835339F4, 0x9C845F8B,
+  0xBDF9283B, 0x1FF897FF, 0xDE05980F, 0xEF2F118B, 0x5A0A6D1F, 0x6D367ECF, 0x27CB09B7,
+  0x4F463F66, 0x9E5FEA2D, 0x7527BAC7, 0xEBE5F17B, 0x3D0739F7, 0x8A5292EA, 0x6BFB5FB1,
+  0x1F8D5D08, 0x56033046, 0xFC7B6BAB, 0xF0CFBC20, 0x9AF4361D, 0xA9E39161, 0x5EE61B08,
+  0x6599855F, 0x14A06840, 0x8DFFD880, 0x4D732731, 0x06061556, 0xCA73A8C9
+];
+
+// 64 bits of the product starting at bit position, from 32-bit limbs
+fn bits_at(limbs: uint64*, position: int32) -> uint64 {
+  var word: int32 = position / 32;
+  var shift: int32 = position % 32;
+  var pair: uint64 = limbs[word] | (limbs[word + 1] << 32);
+  if (shift == 0) { return pair; }
+  return (pair >> (uint64)shift) | (limbs[word + 2] << (uint64)(64 - shift));
+}
+
+// the sum of two pairs, within 2^-104 of it unless they nearly cancel
+@inline fn add_pairs(
+  a: float64,
+  a_low: float64,
+  b: float64,
+  b_low: float64,
+  low_out: float64*
+) -> float64 {
+  var error: float64 = 0.0;
+  var sum: float64 = two_sum(a, b, &error);
+  error = error + (a_low + b_low);
+  var result: float64 = sum + error;
+  *low_out = error - (result - sum);
+  return result;
+}
+
+// c + z p as a pair, one horner step in pairs
+@inline fn horner_pair(
+  c: float64,
+  c_low: float64,
+  z: float64,
+  z_low: float64,
+  p: float64,
+  p_low: float64,
+  low_out: float64*
+) -> float64 {
+  var product_low: float64 = 0.0;
+  var product: float64 = multiply(z, z_low, p, p_low, &product_low);
+  return add_pairs(c, c_low, product, product_low, low_out);
+}
+
+// x - k pi/128 = y + low for x >= 1/128, k mod 256 in k_out, |y| <= pi/256: x 128/pi from 288
+// bits of 2/pi, so y is within 2^-103 of itself while |y| >= 2^-61
+fn reduce_accurate(x: float64, low_out: float64*, k_out: int64*) -> float64 {
+  var limbs: uint64[14];
+  for i in 0..14 { limbs[i] = 0; }
+  var bits: int64 = __mtl_f64_bits(x);
+  var mantissa: uint64 = (uint64)((bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000);
+  var exponent: int32 = (int32)((bits >> 52) & 0x7FF) - 1075;
+  var first_word: int32 = 0;
+  if (exponent >= 2) { first_word = (exponent - 2) / 32; }
+  for j in 0..9 {
+    var digit: uint64 = TWO_OVER_PI[(int64)first_word + (int64)j];
+    var limb: int32 = 8 - (int32)j;
+    var product_low: uint64 = (mantissa & 0xFFFFFFFF) * digit;
+    var product_high: uint64 = (mantissa >> 32) * digit;
+    limbs[limb] = limbs[limb] + (product_low & 0xFFFFFFFF);
+    limbs[limb + 1] = limbs[limb + 1] + (product_low >> 32) + (product_high & 0xFFFFFFFF);
+    limbs[limb + 2] = limbs[limb + 2] + (product_high >> 32);
+  }
+  for i in 0..13 {
+    limbs[i + 1] = limbs[i + 1] + (limbs[i] >> 32);
+    limbs[i] = limbs[i] & 0xFFFFFFFF;
+  }
+  // the point of x 2/pi moved six bits for x 128/pi
+  var point: int32 = 32 * (first_word + 9) - exponent - 6;
+  var k: uint64 = bits_at(&limbs[0], point);
+  var high: uint64 = bits_at(&limbs[0], point - 64);
+  var middle: uint64 = bits_at(&limbs[0], point - 128);
+  var low: uint64 = bits_at(&limbs[0], point - 192);
+  var sign: float64 = 1.0;
+  if ((high >> 63) != 0) {
+    k = k + 1;
+    sign = -1.0;
+    low = ~low + 1;
+    middle = ~middle;
+    high = ~high;
+    if (low == 0) {
+      middle = middle + 1;
+      if (middle == 0) { high = high + 1; }
+    }
+  }
+  var top: float64 = (float64)(high >> 11) * 1.1102230246251565e-16;
+  var next: float64 = (float64)(((high & 0x7FF) << 42) | (middle >> 22)) * 1.232595164407831e-32;
+  var last: float64 = (float64)(((middle & 0x3FFFFF) << 31) | (low >> 33)) *
+                      1.3684555315672042e-48;
+  var f_error: float64 = 0.0;
+  var f: float64 = two_sum(top, next, &f_error);
+  var f_low: float64 = f_error + last;
+  var whole: float64 = f + f_low;
+  f_low = f_low - (whole - f);
+  var y_low: float64 = 0.0;
+  var y: float64 = multiply(whole, f_low, 0.02454369260617026, 9.567553118338697e-19, &y_low);
+  *k_out = (int64)(k & 255);
+  *low_out = sign * y_low;
+  return sign * y;
+}
+
+// sin y and cos y - 1 as pairs within 2^-104 of sin y and 2^-109 of 1 for |y| <= pi/256, with
+// taylor terms to y^13 and y^12 in pairs for the last three steps
+fn sine_cosine_accurate(
+  y: float64,
+  y_low: float64,
+  sine_low_out: float64*,
+  cosine_tail_out: float64*,
+  cosine_tail_low_out: float64*
+) -> float64 {
+  var z_low: float64 = 0.0;
+  var z: float64 = multiply(y, y_low, y, y_low, &z_low);
+  // (sin y - y) / y^3 and (cos y - 1) / y^2
+  var s: float64 = 2.7557319223985893e-06 + z * (-2.505210838544172e-08 +
+                                                 z * 1.6059043836821613e-10);
+  var s_low: float64 = 0.0;
+  s = horner_pair(-0.0001984126984126984, -1.7209558293420705e-22, z, z_low, s, 0.0, &s_low);
+  s = horner_pair(0.008333333333333333, 1.1564823173178714e-19, z, z_low, s, s_low, &s_low);
+  s = horner_pair(-0.16666666666666666, -9.25185853854297e-18, z, z_low, s, s_low, &s_low);
+  var c: float64 = 2.48015873015873e-05 + z * (-2.755731922398589e-07 +
+                                               z * 2.08767569878681e-09);
+  var c_low: float64 = 0.0;
+  c = horner_pair(-0.001388888888888889, 5.300543954373577e-20, z, z_low, c, 0.0, &c_low);
+  c = horner_pair(0.041666666666666664, 2.3129646346357427e-18, z, z_low, c, c_low, &c_low);
+  c = horner_pair(-0.5, 0.0, z, z_low, c, c_low, &c_low);
+  var cube_low: float64 = 0.0;
+  var cube: float64 = multiply(z, z_low, y, y_low, &cube_low);
+  var sine_tail_low: float64 = 0.0;
+  var sine_tail: float64 = multiply(cube, cube_low, s, s_low, &sine_tail_low);
+  *cosine_tail_out = multiply(z, z_low, c, c_low, cosine_tail_low_out);
+  return add_pairs(y, y_low, sine_tail, sine_tail_low, sine_low_out);
+}
+
+// sin(j pi/128 + quadrant pi/2 + y) as a pair within 2^-100 of it for j in 0..63 and
+// |y| <= pi/256, from the pairs of sin y and cos y - 1: a cos y + b sin y as in turned_sine
+fn turned_sine_accurate(
+  sine: float64,
+  sine_low: float64,
+  cosine_tail: float64,
+  cosine_tail_low: float64,
+  j: int64,
+  quadrant: int64,
+  low_out: float64*
+) -> float64 {
+  var swap: int64 = ((32 - j) >> 63) & 1;
+  var index: int64 = j + swap * (64 - 2 * j);
+  var cosine: int64 = quadrant & 1;
+  var flip: int64 = swap ^ cosine;
+  var a_sign: float64 = (float64)(1 - 2 * ((quadrant >> 1) & 1));
+  var b_sign: float64 = (float64)(1 - 2 * (((quadrant >> 1) ^ cosine) & 1));
+  var a_at: int64 = index * 4 + 2 * flip;
+  var b_at: int64 = index * 4 + 2 - 2 * flip;
+  var a: float64 = a_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[a_at]);
+  var a_low: float64 = a_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[a_at + 1]);
+  var b: float64 = b_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[b_at]);
+  var b_low: float64 = b_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[b_at + 1]);
+  var first_low: float64 = 0.0;
+  var first: float64 = multiply(a, a_low, cosine_tail, cosine_tail_low, &first_low);
+  var second_low: float64 = 0.0;
+  var second: float64 = multiply(b, b_low, sine, sine_low, &second_low);
+  var turn_low: float64 = 0.0;
+  var turn: float64 = add_pairs(first, first_low, second, second_low, &turn_low);
+  return add_pairs(a, a_low, turn, turn_low, low_out);
+}
+
+// x - k pi/128 = y + y_low for finite x with k mod 256 in k_out, by reduce_accurate from 1/128 up
+fn reduce_signed(x: float64, y_low_out: float64*, k_out: int64*) -> float64 {
+  var size: float64 = magnitude(x);
+  var k: int64 = 0;
+  var y: float64 = size;
+  var y_low: float64 = 0.0;
+  if (size >= 0.0078125) { y = reduce_accurate(size, &y_low, &k); }
+  if (x < 0.0) {
+    y = -y;
+    y_low = -y_low;
+    k = (256 - k) & 255;
+  }
+  *y_low_out = y_low;
+  *k_out = k;
+  return y;
+}
+
+// x - k pi/128 = y + y_low for finite x, k mod 256 in k_out: reduce_eighth's y is within 2^-118,
+// which is 2^-101 of y from 2^-17 up, and reduce_signed takes the rest
+fn reduce_fine(x: float64, y_low_out: float64*, k_out: int64*) -> float64 {
+  if (magnitude(x) < 1647099.0) {
+    var found: bool = false;
+    var k: int64 = 0;
+    var y_low: float64 = 0.0;
+    var y: float64 = reduce_eighth(x, &y_low, &k, &found);
+    if ((k & 63) != 0 || magnitude(y) >= 7.62939453125e-06) {
+      *y_low_out = y_low;
+      *k_out = k & 255;
+      return y;
+    }
+  }
+  return reduce_signed(x, y_low_out, k_out);
+}
+
+// sin(x + quarter_turns pi/2) as a pair within 2^-100 of it for finite x
+@noinline export fn sine_accurate(x: float64, quarter_turns: int32, low_out: float64*) -> float64 {
+  var k: int64 = 0;
+  var y_low: float64 = 0.0;
+  var y: float64 = reduce_fine(x, &y_low, &k);
+  var sine_low: float64 = 0.0;
+  var cosine_tail: float64 = 0.0;
+  var cosine_tail_low: float64 = 0.0;
+  var sine: float64 = sine_cosine_accurate(y, y_low, &sine_low, &cosine_tail, &cosine_tail_low);
+  var quadrant: int64 = ((k >> 6) + (int64)quarter_turns) & 3;
+  return turned_sine_accurate(sine, sine_low, cosine_tail, cosine_tail_low, k & 63, quadrant,
+                              low_out);
+}
+
+// tan x as a pair within 2^-99 of it for finite x: sin over cos of the reduced angle, or -cos over
+// sin in the odd quadrants
+@noinline export fn tangent_accurate(x: float64, low_out: float64*) -> float64 {
+  var k: int64 = 0;
+  var y_low: float64 = 0.0;
+  var y: float64 = reduce_fine(x, &y_low, &k);
+  var sine_low: float64 = 0.0;
+  var cosine_tail: float64 = 0.0;
+  var cosine_tail_low: float64 = 0.0;
+  var sine: float64 = sine_cosine_accurate(y, y_low, &sine_low, &cosine_tail, &cosine_tail_low);
+  var odd: int64 = (k >> 6) & 1;
+  var numerator_low: float64 = 0.0;
+  var numerator: float64 = turned_sine_accurate(sine, sine_low, cosine_tail, cosine_tail_low,
+                                                k & 63, 3 * odd, &numerator_low);
+  var denominator_low: float64 = 0.0;
+  var denominator: float64 = turned_sine_accurate(sine, sine_low, cosine_tail, cosine_tail_low,
+                                                  k & 63, 1 - odd, &denominator_low);
+  return divide(numerator, numerator_low, denominator, denominator_low, low_out);
+}
+
+// sin(pi a + quadrant pi/2) as a pair within 2^-100 of it for 0 <= a <= 1/4 past 2^-970
+@noinline export fn sine_pi_accurate(a: float64, quadrant: int64, low_out: float64*) -> float64 {
+  var j: int64 = (int64)(a * 128.0 + 0.5);
+  var y_low: float64 = 0.0;
+  var y: float64 = times_pi(a - (float64)j * 0.0078125, &y_low);
+  var sine_low: float64 = 0.0;
+  var cosine_tail: float64 = 0.0;
+  var cosine_tail_low: float64 = 0.0;
+  var sine: float64 = sine_cosine_accurate(y, y_low, &sine_low, &cosine_tail, &cosine_tail_low);
+  return turned_sine_accurate(sine, sine_low, cosine_tail, cosine_tail_low, j, quadrant,
+                              low_out);
+}
+
+// tan(pi a), or -1 / tan(pi a) when odd is 1, as a pair within 2^-99 of it for 0 < a < 1/4 past
+// 2^-970
+@noinline export fn tangent_pi_accurate(a: float64, odd: int64, low_out: float64*) -> float64 {
+  var j: int64 = (int64)(a * 128.0 + 0.5);
+  var y_low: float64 = 0.0;
+  var y: float64 = times_pi(a - (float64)j * 0.0078125, &y_low);
+  var sine_low: float64 = 0.0;
+  var cosine_tail: float64 = 0.0;
+  var cosine_tail_low: float64 = 0.0;
+  var sine: float64 = sine_cosine_accurate(y, y_low, &sine_low, &cosine_tail, &cosine_tail_low);
+  var numerator_low: float64 = 0.0;
+  var numerator: float64 = turned_sine_accurate(sine, sine_low, cosine_tail, cosine_tail_low, j,
+                                                3 * odd, &numerator_low);
+  var denominator_low: float64 = 0.0;
+  var denominator: float64 = turned_sine_accurate(sine, sine_low, cosine_tail, cosine_tail_low,
+                                                  j, 1 - odd, &denominator_low);
+  return divide(numerator, numerator_low, denominator, denominator_low, low_out);
+}
+
+// pi/2 in 64-bit limbs; a fixed value holds its whole part in limb 0 and 320 bits past the point
+// in limbs 1 to 5
+const HALF_PI_FIXED: uint64[6] = [
+  0x0000000000000001, 0x921FB54442D18469, 0x898CC51701B839A2, 0x52049C1114CF98E8,
+  0x04177D4C76273644, 0xA29410F31C6809BB
+];
+
+fn fixed_set(value: uint64*, whole: uint64) {
+  value[0] = whole;
+  for i in 1..6 { value[i] = 0; }
+}
+
+fn fixed_copy(target: uint64*, source: uint64*) {
+  for i in 0..6 { target[i] = source[i]; }
+}
+
+fn fixed_is_zero(value: uint64*) -> bool {
+  for i in 0..6 {
+    if (value[i] != 0) { return false; }
+  }
+  return true;
+}
+
+fn fixed_add_at(value: uint64*, limb: int64, addend: uint64) {
+  var carry: uint64 = addend;
+  for step in 0..6 {
+    var at: int64 = limb - (int64)step;
+    if (at < 0 || carry == 0) { break; }
+    var sum: uint64 = value[at] + carry;
+    carry = if (sum < carry) (uint64)1 else (uint64)0;
+    value[at] = sum;
+  }
+}
+
+fn fixed_add(sum: uint64*, a: uint64*, b: uint64*) {
+  var carry: uint64 = 0;
+  var i: int64 = 5;
+  while (i >= 0) {
+    var partial: uint64 = a[i] + carry;
+    var carry_out: uint64 = if (partial < carry) (uint64)1 else (uint64)0;
+    var total: uint64 = partial + b[i];
+    if (total < partial) { carry_out = carry_out + 1; }
+    sum[i] = total;
+    carry = carry_out;
+    i = i - 1;
+  }
+}
+
+// a - b for a >= b
+fn fixed_subtract(difference: uint64*, a: uint64*, b: uint64*) {
+  var borrow: uint64 = 0;
+  var i: int64 = 5;
+  while (i >= 0) {
+    var take: uint64 = b[i];
+    var partial: uint64 = a[i] - borrow;
+    var borrow_out: uint64 = if (a[i] < borrow) (uint64)1 else (uint64)0;
+    if (partial < take) { borrow_out = borrow_out + 1; }
+    difference[i] = partial - take;
+    borrow = borrow_out;
+    i = i - 1;
+  }
+}
+
+// a times b for a product under 2^64, short of it by at most 2^-317
+fn fixed_multiply(product: uint64*, a: uint64*, b: uint64*) {
+  var total: uint64[6];
+  for i in 0..6 { total[i] = 0; }
+  for i in 0..6 {
+    for j in 0..6 {
+      var weight: int64 = (int64)i + (int64)j;
+      if (weight <= 6) {
+        var low: uint64 = 0;
+        var high: uint64 = wide.multiply(a[i], b[j], &low);
+        if (weight <= 5) { fixed_add_at(&total[0], weight, low); }
+        if (weight >= 1) { fixed_add_at(&total[0], weight - 1, high); }
+      }
+    }
+  }
+  fixed_copy(product, &total[0]);
+}
+
+// value / divisor in place for divisor under 2^32, rounded down
+fn fixed_divide_small(value: uint64*, divisor: uint64) {
+  var remainder: uint64 = 0;
+  for i in 0..6 {
+    var upper: uint64 = (remainder << 32) | (value[i] >> 32);
+    var upper_quotient: uint64 = upper / divisor;
+    remainder = upper - upper_quotient * divisor;
+    var lower: uint64 = (remainder << 32) | (value[i] & 0xFFFFFFFF);
+    var lower_quotient: uint64 = lower / divisor;
+    remainder = lower - lower_quotient * divisor;
+    value[i] = (upper_quotient << 32) | lower_quotient;
+  }
+}
+
+fn fixed_shift_left(value: uint64*, count: int64) {
+  var words: int64 = count / 64;
+  var bits: int64 = count % 64;
+  for i in 0..6 {
+    var from: int64 = (int64)i + words;
+    var part: uint64 = if (from < 6) value[from] else (uint64)0;
+    var next: uint64 = if (from + 1 < 6) value[from + 1] else (uint64)0;
+    if (bits != 0) { part = (part << (uint64)bits) | (next >> (uint64)(64 - bits)); }
+    value[i] = part;
+  }
+}
+
+// count bits, at most 64, from bit offset in the limbs counted from the top of limb 0
+fn fixed_bits(value: uint64*, offset: int64, count: int64) -> uint64 {
+  var word: int64 = offset / 64;
+  var shift: int64 = offset % 64;
+  var part: uint64 = if (word < 6) value[word] else (uint64)0;
+  var next: uint64 = if (word + 1 < 6) value[word + 1] else (uint64)0;
+  if (shift != 0) { part = (part << (uint64)shift) | (next >> (uint64)(64 - shift)); }
+  return part >> (uint64)(64 - count);
+}
+
+fn fixed_bits_after(value: uint64*, offset: int64) -> bool {
+  var word: int64 = offset / 64;
+  if (word >= 6) { return false; }
+  var shift: int64 = offset % 64;
+  var rest: uint64 = if (shift == 0) value[word] else value[word] << (uint64)shift;
+  if (rest != 0) { return true; }
+  for i in 0..6 {
+    if ((int64)i > word && value[i] != 0) { return true; }
+  }
+  return false;
+}
+
+// value 2^scale rounded once in the current mode: the 53 leading bits plus the next 53, the last
+// set when any bit beyond is, so their sum rounds as the full value does
+fn fixed_round(value: uint64*, scale: int64, negative: bool) -> float64 {
+  var offset: int64 = 384;
+  for limb in 0..6 {
+    if (value[limb] != 0) {
+      offset = 64 * (int64)limb + (int64)wide.leading_zeros(value[limb]);
+      break;
+    }
+  }
+  if (offset == 384) { return if (negative) -0.0 else 0.0; }
+  var exponent: int64 = 63 - offset + scale;
+  var sign: float64 = if (negative) -1.0 else 1.0;
+  if (exponent >= 1024) { return (sign * 8.98846567431158e+307) * 4.0; }
+  if (exponent < -1022) {
+    // the bits down to 2^-1076 with a sticky bit, rounded at 2^-1074 by the conversion of 2^54
+    // plus them
+    var kept: int64 = exponent + 1077;
+    var bits: uint64 = 1;
+    if (kept >= 1) {
+      bits = fixed_bits(value, offset, kept);
+      if (fixed_bits_after(value, offset + kept)) { bits = bits | 1; }
+    }
+    var biased: int64 = (int64)bits + 18014398509481984;
+    var rounded: float64 = if (negative) (float64)(-biased) + 18014398509481984.0
+                           else (float64)biased - 18014398509481984.0;
+    // a zero difference comes out -0 rounding down, so the sign is set here
+    if (rounded == 0.0) { return sign * 0.0; }
+    return (rounded * power_of_two(-538)) * power_of_two(-538);
+  }
+  var high: uint64 = fixed_bits(value, offset, 53);
+  var low: uint64 = fixed_bits(value, offset + 53, 53);
+  if (fixed_bits_after(value, offset + 106)) { low = low | 1; }
+  var unit: float64 = sign * (float64)high + sign * ((float64)low * 1.1102230246251565e-16);
+  return (unit * 2.220446049250313e-16) * power_of_two((int32)exponent);
+}
+
+// 1, 0 or -1 as value 2^scale is above, at or below size, a positive double near it
+fn fixed_side(value: uint64*, scale: int64, size: float64) -> int32 {
+  var other: uint64[6];
+  fixed_from_double(&other[0], scale_by_power_of_two(size, (int32)-scale));
+  if (fixed_less(value, &other[0])) { return -1; }
+  if (fixed_less(&other[0], value)) { return 1; }
+  return 0;
+}
+
+fn fixed_from_double(value: uint64*, x: float64) {
+  fixed_set(value, 0);
+  if (x == 0.0) { return; }
+  var bits: int64 = __mtl_f64_bits(x) & 0x7FFFFFFFFFFFFFFF;
+  var mantissa: uint64 = (uint64)((bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000);
+  var exponent: int64 = ((bits >> 52) & 0x7FF) - 1075;
+  // the mantissa's lowest bit sits at offset 63 - exponent from the top of limb 0
+  var offset: int64 = 63 - exponent;
+  var word: int64 = offset / 64;
+  var bit: int64 = 63 - offset % 64;
+  if (word < 6) { value[word] = mantissa << (uint64)bit; }
+  if (word >= 1 && word <= 6 && bit != 0) { value[word - 1] = mantissa >> (uint64)(64 - bit); }
+}
+
+// |x| 2/pi = q + t, |t| <= 1/2, for |x| >= 3/4 from 14 words of 2/pi: |t| pi/2 within 2^-316 in
+// y_out, q mod 4 in quadrant_out, and the sign of t returned
+fn reduce_fixed(magnitude: float64, y_out: uint64*, quadrant_out: int64*) -> int64 {
+  *quadrant_out = 0;
+  if (magnitude < 0.75) {
+    fixed_from_double(y_out, magnitude);
+    return 1;
+  }
+  var limbs: uint64[20];
+  for i in 0..20 { limbs[i] = 0; }
+  var bits: int64 = __mtl_f64_bits(magnitude);
+  var mantissa: uint64 = (uint64)((bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000);
+  var exponent: int32 = (int32)((bits >> 52) & 0x7FF) - 1075;
+  var first_word: int32 = 0;
+  if (exponent >= 2) { first_word = (exponent - 2) / 32; }
+  for j in 0..14 {
+    var digit: uint64 = TWO_OVER_PI[(int64)first_word + (int64)j];
+    var limb: int32 = 13 - (int32)j;
+    var product_low: uint64 = (mantissa & 0xFFFFFFFF) * digit;
+    var product_high: uint64 = (mantissa >> 32) * digit;
+    limbs[limb] = limbs[limb] + (product_low & 0xFFFFFFFF);
+    limbs[limb + 1] = limbs[limb + 1] + (product_low >> 32) + (product_high & 0xFFFFFFFF);
+    limbs[limb + 2] = limbs[limb + 2] + (product_high >> 32);
+  }
+  for i in 0..19 {
+    limbs[i + 1] = limbs[i + 1] + (limbs[i] >> 32);
+    limbs[i] = limbs[i] & 0xFFFFFFFF;
+  }
+  var point: int32 = 32 * (first_word + 14) - exponent;
+  var quadrant: uint64 = bits_at(&limbs[0], point) & 3;
+  var fraction: uint64[6];
+  for i in 0..6 { fraction[i] = bits_at(&limbs[0], point - 64 * ((int32)i + 1)); }
+  var sign: int64 = 1;
+  if ((fraction[0] >> 63) != 0) {
+    quadrant = quadrant + 1;
+    sign = -1;
+    var carry: uint64 = 1;
+    var i: int64 = 5;
+    while (i >= 0) {
+      var flipped: uint64 = ~fraction[i];
+      fraction[i] = flipped + carry;
+      carry = if (fraction[i] < carry) (uint64)1 else (uint64)0;
+      i = i - 1;
+    }
+  }
+  var t: uint64[6];
+  t[0] = 0;
+  for i in 1..6 { t[i] = fraction[i - 1]; }
+  fixed_multiply(y_out, &t[0], &HALF_PI_FIXED[0]);
+  *quadrant_out = (int64)(quadrant & 3);
+  return sign;
+}
+
+// sin y and cos y for 0 <= y <= pi/4 by their taylor series, each within 2^-308
+fn sine_cosine_fixed(y: uint64*, sine: uint64*, cosine: uint64*) {
+  var term: uint64[6];
+  fixed_copy(&term[0], y);
+  fixed_copy(sine, y);
+  fixed_set(cosine, 1);
+  var n: uint64 = 2;
+  while (n < 200 && !fixed_is_zero(&term[0])) {
+    fixed_multiply(&term[0], &term[0], y);
+    fixed_divide_small(&term[0], n);
+    var subtract: bool = ((n >> 1) & 1) == 1;
+    if ((n & 1) == 0) {
+      if (subtract) { fixed_subtract(cosine, cosine, &term[0]); }
+      else { fixed_add(cosine, cosine, &term[0]); }
+    } else {
+      if (subtract) { fixed_subtract(sine, sine, &term[0]); }
+      else { fixed_add(sine, sine, &term[0]); }
+    }
+    n = n + 1;
+  }
+}
+
+// sin(x + quarter_turns pi/2) rounded once in the current mode, from values within 2^-240 of it
+@noinline export fn sine_fixed(x: float64, quarter_turns: int32) -> float64 {
+  var y: uint64[6];
+  var quadrant: int64 = 0;
+  var sign: int64 = reduce_fixed(fabs(x), &y[0], &quadrant);
+  var sine: uint64[6];
+  var cosine: uint64[6];
+  sine_cosine_fixed(&y[0], &sine[0], &cosine[0]);
+  var turn: int64 = (quadrant + (int64)quarter_turns) & 3;
+  var negative: bool = turn >= 2;
+  if ((turn & 1) == 0 && sign < 0) { negative = !negative; }
+  if (x < 0.0 && (quarter_turns & 1) == 0) { negative = !negative; }
+  if ((turn & 1) == 1) { return fixed_round(&cosine[0], 0, negative); }
+  return fixed_round(&sine[0], 0, negative);
+}
+
+// sin and cos of pi a for 0 < a <= 1/4 in fixed point, within 2^-300
+fn sine_cosine_pi_fixed(a: float64, sine: uint64*, cosine: uint64*) {
+  var size: uint64[6];
+  fixed_from_double(&size[0], a);
+  var angle: uint64[6];
+  fixed_multiply(&angle[0], &size[0], &HALF_PI_FIXED[0]);
+  fixed_shift_left(&angle[0], 1);
+  sine_cosine_fixed(&angle[0], sine, cosine);
+}
+
+// sin(pi a + quadrant pi/2) for 2^-60 <= a <= 1/4 rounded once in the current mode, negated when
+// negative
+@noinline export fn sine_pi_fixed(a: float64, quadrant: int64, negative: bool) -> float64 {
+  var sine: uint64[6];
+  var cosine: uint64[6];
+  sine_cosine_pi_fixed(a, &sine[0], &cosine[0]);
+  var flipped: bool = if (quadrant >= 2) !negative else negative;
+  if ((quadrant & 1) == 1) { return fixed_round(&cosine[0], 0, flipped); }
+  return fixed_round(&sine[0], 0, flipped);
+}
+
+// tan(pi a), or -1 / tan(pi a) when odd, for 2^-60 <= a < 1/4 rounded once in the current mode and
+// negated when negative
+@noinline export fn tangent_pi_fixed(a: float64, odd: bool, negative: bool) -> float64 {
+  var sine: uint64[6];
+  var cosine: uint64[6];
+  sine_cosine_pi_fixed(a, &sine[0], &cosine[0]);
+  if (odd) { return fixed_ratio_round(&cosine[0], &sine[0], !negative); }
+  return fixed_ratio_round(&sine[0], &cosine[0], negative);
+}
+
+// sin(pi y), or tan(pi y) when tangent, for y = size 2^shift with size in 1..2 and y under 2^-60,
+// rounded once in the current mode and negated when negative: pi y less (pi y)^3 / 6, or plus
+// (pi y)^3 / 3, with the rest under 2^-238 of it
+@noinline export fn sine_pi_tiny_fixed(
+  size: float64,
+  shift: int32,
+  negative: bool,
+  tangent: bool
+) -> float64 {
+  var scaled: uint64[6];
+  fixed_from_double(&scaled[0], size);
+  var value: uint64[6];
+  fixed_multiply(&value[0], &scaled[0], &HALF_PI_FIXED[0]);
+  fixed_shift_left(&value[0], 1);
+  var cube: uint64[6];
+  fixed_multiply(&cube[0], &value[0], &value[0]);
+  fixed_multiply(&cube[0], &cube[0], &value[0]);
+  fixed_divide_small(&cube[0], if (tangent) 3 else 6);
+  fixed_shift_right(&cube[0], (int64)(-2 * shift));
+  if (tangent) { fixed_add(&value[0], &value[0], &cube[0]); }
+  else { fixed_subtract(&value[0], &value[0], &cube[0]); }
+  return fixed_round(&value[0], (int64)shift, negative);
+}
+
+// tan x rounded once in the current mode: sin over cos, or -cos over sin in an odd quadrant
+@noinline export fn tangent_fixed(x: float64) -> float64 {
+  var y: uint64[6];
+  var quadrant: int64 = 0;
+  var sign: int64 = reduce_fixed(fabs(x), &y[0], &quadrant);
+  var sine: uint64[6];
+  var cosine: uint64[6];
+  sine_cosine_fixed(&y[0], &sine[0], &cosine[0]);
+  var odd: bool = (quadrant & 1) == 1;
+  var numerator: uint64* = &sine[0];
+  var denominator: uint64* = &cosine[0];
+  if (odd) {
+    numerator = &cosine[0];
+    denominator = &sine[0];
+  }
+  var negative: bool = sign < 0;
+  if (odd) { negative = !negative; }
+  if (x < 0.0) { negative = !negative; }
+  return fixed_ratio_round(numerator, denominator, negative);
+}
+
+// numerator / denominator for fixed values, the denominator not zero, rounded once in the current
+// mode and negated when negative: the denominator scaled into [1, 2) and its reciprocal from three
+// newton steps
+fn fixed_ratio_round(numerator: uint64*, denominator: uint64*, negative: bool) -> float64 {
+  var shift: int64 = 0;
+  while (shift < 320 && fixed_bits(denominator, 63 + shift, 1) == 0) { shift = shift + 1; }
+  fixed_shift_left(denominator, shift);
+  var estimate: float64 = (float64)denominator[0] +
+                          (float64)(denominator[1] >> 11) * 1.1102230246251565e-16;
+  var reciprocal: uint64[6];
+  fixed_from_double(&reciprocal[0], 1.0 / estimate);
+  var two: uint64[6];
+  fixed_set(&two[0], 2);
+  var correction: uint64[6];
+  for step in 0..3 {
+    fixed_multiply(&correction[0], denominator, &reciprocal[0]);
+    fixed_subtract(&correction[0], &two[0], &correction[0]);
+    fixed_multiply(&reciprocal[0], &reciprocal[0], &correction[0]);
+  }
+  var quotient: uint64[6];
+  fixed_multiply(&quotient[0], numerator, &reciprocal[0]);
+  return fixed_round(&quotient[0], shift, negative);
+}
+
+// base^n as a double-double pair for n >= 0
+export fn integer_power(base: float64, n: int64, low_out: float64*) -> float64 {
+  var result: float64 = 1.0;
+  var result_low: float64 = 0.0;
+  var square: float64 = base;
+  var square_low: float64 = 0.0;
+  var left: int64 = n;
+  while (left > 0) {
+    if ((left & 1) != 0) {
+      result = multiply(result, result_low, square, square_low, &result_low);
+    }
+    left = left >> 1;
+    if (left > 0) {
+      square = multiply(square, square_low, square, square_low, &square_low);
+    }
+  }
+  *low_out = result_low;
+  return result;
+}
+
+// |x| mod |y| exactly for finite x and nonzero finite y, by shift and subtract on the integer
+// mantissas, with the low eight bits of the quotient
+export fn remainder_parts(a: float64, b: float64, quotient_out: int64*) -> float64 {
+  *quotient_out = 0;
+  if (a < b) { return a; }
+  // mantissas in [0.5, 1) times 2^53 are whole numbers in 2^52..2^53
+  var x_exponent: int32 = 0;
+  var x_mantissa: float64 = split_exponent(a, &x_exponent);
+  var remainder: int64 = (int64)(x_mantissa * 9007199254740992.0);
+  var y_exponent: int32 = 0;
+  var y_mantissa: float64 = split_exponent(b, &y_exponent);
+  var divisor: int64 = (int64)(y_mantissa * 9007199254740992.0);
+  var steps: int32 = x_exponent - y_exponent;
+  var quotient: int64 = 0;
+  while (steps > 0) {
+    quotient = (quotient << 1) & 0xFF;
+    if (remainder >= divisor) {
+      remainder = remainder - divisor;
+      quotient = quotient | 1;
+    }
+    remainder = remainder << 1;
+    steps = steps - 1;
+  }
+  quotient = (quotient << 1) & 0xFF;
+  if (remainder >= divisor) {
+    remainder = remainder - divisor;
+    quotient = quotient | 1;
+  }
+  *quotient_out = quotient;
+  // the remainder is a multiple of the last place of b, so this scaling is exact
+  return scale_by_power_of_two((float64)remainder, y_exponent - 53);
+}
+
+// ln gamma(a) for 12 <= a < 2^52 as a pair by stirling's series, ln a from log_fast and
+// (a - 1/2) ln a exact, so the error stays near 2^-63 of the result
+export fn lgamma_stirling_fast(a: float64, low_out: float64*) -> float64 {
+  var log_low: float64 = 0.0;
+  var logarithm: float64 = log_fast(a, &log_low);
+  var shifted: float64 = a - 0.5;
+  var product_low: float64 = 0.0;
+  var product: float64 = exact_product(shifted, logarithm, &product_low);
+  var difference_low: float64 = 0.0;
+  var difference: float64 = two_sum(product, -a, &difference_low);
+  var sum_low: float64 = 0.0;
+  var sum: float64 = two_sum(difference, 0.9189385332046728, &sum_low);
+  var w: float64 = 1.0 / a;
+  var w2: float64 = w * w;
+  var w4: float64 = w2 * w2;
+  var series: float64 = w * (0.08333333333333333 +
+                             w2 * (((-0.002777777777777778 + w2 * 0.0007936507936507937) +
+                                    w4 * (-0.0005952380952380953 + w2 * 0.0008417508417508417)) +
+                                   (w4 * w4) * ((-0.0019175269175269176 +
+                                                 w2 * 0.00641025641025641) +
+                                                w4 * -0.029550653594771242)));
+  var tail_low: float64 = 0.0;
+  var tail: float64 = two_sum(sum, series, &tail_low);
+  *low_out = tail_low + ((sum_low + difference_low) +
+                         (product_low + (shifted * log_low + (w * 4.625929269271485e-18 -
+                                                              3.8782941580672414e-17))));
+  return tail;
+}
+
+// atan(k / 64) for k in 0..64 as a high and a low double each: tests/math/sollya/atan.sol
+const ATAN_TABLE: uint64[130] = [
+  0x0000000000000000, 0x0000000000000000, 0x3f8fff555bbb729b, 0xbc2220c39d4dff50,
+  0x3f9ffd55bba97625, 0xbc35ec431444912c, 0x3fa7fb818430da2a, 0xbc086ef8f794f105,
+  0x3faff55bb72cfdea, 0xbc3c934d86d23f1d, 0x3fb3f59f0e7c559d, 0x3c5ac4ce285df847,
+  0x3fb7ee182602f10f, 0xbc5cfb654c0c3d98, 0x3fbbe39ebe6f07c3, 0x3c5f7b8f29a05987,
+  0x3fbfd5ba9aac2f6e, 0xbc4cd37686760c17, 0x3fc1e1fafb043727, 0xbc4b485914dacf8c,
+  0x3fc3d6eee8c6626c, 0x3c661a3b0ce9281b, 0x3fc5c9811e3ec26a, 0xbc5054ab2c010f3d,
+  0x3fc7b97b4bce5b02, 0x3c5347b0b4f881ca, 0x3fc9a6a8e96c8626, 0x3c4cf601e7b4348e,
+  0x3fcb90d7529260a2, 0x3c217b10d2e0e5ab, 0x3fcd77d5df205736, 0x3c6c648d1534597e,
+  0x3fcf5b75f92c80dd, 0x3c68ab6e3cf7afbd, 0x3fd09dc597d86362, 0x3c762e47390cb865,
+  0x3fd18bf5a30bf178, 0x3c630ca4748b1bf9, 0x3fd278372057ef46, 0xbc7077cdd36dfc81,
+  0x3fd362773707ebcc, 0xbc6963a544b672d8, 0x3fd44aa436c2af0a, 0xbc75d5e43c55b3ba,
+  0x3fd530ad9951cd4a, 0xbc62566480884082, 0x3fd614840309cfe2, 0xbc7a725715711f00,
+  0x3fd6f61941e4def1, 0xbc7c63aae6f6e918, 0x3fd7d5604b63b3f7, 0x3c769c885c2b249a,
+  0x3fd8b24d394a1b25, 0x3c7b6d0ba3748fa8, 0x3fd98cd5454d6b18, 0x3c79e6c988fd0a77,
+  0x3fda64eec3cc23fd, 0xbc724dec1b50b7ff, 0x3fdb3a911da65c6c, 0x3c7ae187b1ca5040,
+  0x3fdc0db4c94ec9f0, 0xbc7cc1ce70934c34, 0x3fdcde53432c1351, 0xbc7a2cfa4418f1ad,
+  0x3fddac670561bb4f, 0x3c7a2b7f222f65e2, 0x3fde77eb7f175a34, 0x3c70e53dc1bf3435,
+  0x3fdf40dd0b541418, 0xbc6a3992dc382a23, 0x3fe0039c73c1a40c, 0xbc8b32c949c9d593,
+  0x3fe0657e94db30d0, 0xbc7d5b495f6349e6, 0x3fe0c6145b5b43da, 0x3c5974fa13b5404f,
+  0x3fe1255d9bfbd2a9, 0xbc52bdaee1c0ee35, 0x3fe1835a88be7c13, 0x3c8c621cec00c301,
+  0x3fe1e00babdefeb4, 0xbc5928df287a668f, 0x3fe23b71e2cc9e6a, 0x3c6c421c9f38224e,
+  0x3fe2958e59308e31, 0xbc709e73b0c6c087, 0x3fe2ee628406cbca, 0x3c8c5d5e9ff0cf8d,
+  0x3fe345f01cce37bb, 0x3c81021137c71102, 0x3fe39c391cd4171a, 0xbc82304331d8bf46,
+  0x3fe3f13fb89e96f4, 0x3c7ecf8b492644f0, 0x3fe445065b795b56, 0xbc7f76d0163f79c8,
+  0x3fe4978fa3269ee1, 0x3c72419a87f2a458, 0x3fe4e8de5bb6ec04, 0x3c84a33dbeb3796c,
+  0x3fe538f57b89061f, 0xbc81bb74abda520c, 0x3fe587d81f732fbb, 0xbc75e5c9d8c5a950,
+  0x3fe5d58987169b18, 0x3c60028e4bc5e7ca, 0x3fe6220d115d7b8e, 0xbc62b785350ee8c1,
+  0x3fe66d663923e087, 0xbc76ea6febe8bbba, 0x3fe6b798920b3d99, 0xbc8a80386188c50e,
+  0x3fe700a7c5784634, 0xbc78c34d25aadef6, 0x3fe748978fba8e0f, 0x3c47b2a6165884a1,
+  0x3fe78f6bbd5d315e, 0x3c8406a089803740, 0x3fe7d528289fa093, 0x3c8560821e2f3aa9,
+  0x3fe819d0b7158a4d, 0xbc7bf76229d3b917, 0x3fe85d69576cc2c5, 0x3c66b66e7fc8b8c3,
+  0x3fe89ff5ff57f1f8, 0xbc855b9a5e177a1b, 0x3fe8e17aa99cc05e, 0xbc7ec182ab042f61,
+  0x3fe921fb54442d18, 0x3c81a62633145c07
+];
+
+// atan(k / 64) + atan(t) as a pair with t = numerator / denominator, |t| <= 1/128 plus rounding
+@inline fn atan_step(
+  numerator: float64,
+  numerator_low: float64,
+  denominator: float64,
+  denominator_low: float64,
+  k: int64,
+  low_out: float64*
+) -> float64 {
+  var head: float64 = __mtl_f64_from_bits((int64)ATAN_TABLE[k * 2]);
+  var head_low: float64 = __mtl_f64_from_bits((int64)ATAN_TABLE[k * 2 + 1]);
+  var t_low: float64 = 0.0;
+  var t: float64 = quotient(numerator, numerator_low, denominator, denominator_low, &t_low);
+  var square: float64 = t * t;
+  var fourth: float64 = square * square;
+  var cubic: float64 = t * square * ((-0.3333333333333333 + square * 0.2) + fourth *
+                                     (-0.14285714285714285 + square * 0.1111111111111111));
+  var sum_error: float64 = 0.0;
+  var sum: float64 = two_sum(head, t, &sum_error);
+  var low: float64 = sum_error + (head_low + t_low + cubic);
+  var result: float64 = sum + low;
+  *low_out = low - (result - sum);
+  return result;
+}
+
+// atan(b + b_low) for 0 <= b <= 1 as a pair: atan(c) + atan((b - c) / (1 + b c)) with c = k / 64
+// nearest to b, so the reduced argument is under 1/128 and its taylor terms give error 2^-69
+export fn atan_unit(b: float64, b_low: float64, low_out: float64*) -> float64 {
+  var k: int64 = (int64)(b * 64.0 + 0.5);
+  var c: float64 = (float64)k * 0.015625;
+  // b - c is exact by sterbenz, and 1 + b c is kept as a pair
+  var product_error: float64 = 0.0;
+  var product: float64 = exact_product(b, c, &product_error);
+  var denominator_low: float64 = 0.0;
+  var denominator: float64 = two_sum(1.0, product, &denominator_low);
+  denominator_low = denominator_low + (product_error + b_low * c);
+  return atan_step(b - c, b_low, denominator, denominator_low, k, low_out);
+}
+
+// atan(a + a_low) for a >= 0 as a pair; above 1 it is pi / 2 - atan(c) - atan((1 - a c) / (a + c))
+// with c = k / 64 near 1 / a
+export fn atan_positive(a: float64, a_low: float64, low_out: float64*) -> float64 {
+  if (a <= 1.0) { return atan_unit(a, a_low, low_out); }
+  var angle_low: float64 = 0.0;
+  var angle: float64 = 0.0;
+  if (a < 3.3484643974570854e+299) {
+    var k: int64 = (int64)(64.0 / a + 0.5);
+    var c: float64 = (float64)k * 0.015625;
+    var product_error: float64 = 0.0;
+    var product: float64 = exact_product(a, c, &product_error);
+    var numerator_low: float64 = 0.0;
+    var numerator: float64 = two_sum(1.0, -product, &numerator_low);
+    numerator_low = numerator_low - (product_error + a_low * c);
+    var denominator_low: float64 = 0.0;
+    var denominator: float64 = two_sum(a, c, &denominator_low);
+    angle = atan_step(numerator, numerator_low, denominator, denominator_low + a_low, k,
+                      &angle_low);
+  } else {
+    // past 2^995 the products overflow, and 1 / a is too small to need a low part
+    angle = atan_unit(1.0 / a, 0.0, &angle_low);
+  }
+  var difference: float64 = 1.5707963267948966 - angle;
+  var low: float64 = ((1.5707963267948966 - difference) - angle) +
+                     (6.123233995736766e-17 - angle_low);
+  var result: float64 = difference + low;
+  *low_out = low - (result - difference);
+  return result;
+}
+
+// a when choose is all ones and b when it is zero, branch free
+@inline fn pick(choose: int64, a: float64, b: float64) -> float64 {
+  return __mtl_f64_from_bits((__mtl_f64_bits(a) & choose) | (__mtl_f64_bits(b) & ~choose));
+}
+
+// atan(y / x) for y >= 0 and x > 0 within 2^-50 of it, for float32 results that round from it, as
+// atan_ratio does with the table's high parts, both under 2^990 and the larger over 2^-990;
+// atan t misses by t^9 / 9 for |t| <= 1/128
+export fn atan_coarse(y: float64, x: float64) -> float64 {
+  var above: int64 = -(int64)(y > x);
+  var numerator: float64 = pick(above, x, y);
+  var denominator: float64 = pick(above, y, x);
+  var k: int64 = (int64)(numerator / denominator * 64.0 + 0.5);
+  var c: float64 = (float64)k * 0.015625;
+  var t: float64 = (numerator - c * denominator) / (denominator + c * numerator);
+  var square: float64 = t * t;
+  var angle: float64 = __mtl_f64_from_bits((int64)ATAN_TABLE[k * 2]) +
+                       (t + t * square * (-0.3333333333333333 + square *
+                                          (0.2 - square * 0.14285714285714285)));
+  return pick(above, 1.5707963267948966 - angle, angle);
+}
+
+// atan((y + y_low) / (x + x_low)) as a pair for y >= 0, x > 0, both under 2^990, the larger over
+// 2^-990: atan(c) + atan((y - c x) / (x + c y)), c = k / 64 near the smaller ratio
+export fn atan_ratio(
+  y: float64,
+  y_low: float64,
+  x: float64,
+  x_low: float64,
+  low_out: float64*
+) -> float64 {
+  var above: int64 = -(int64)(y > x);
+  var numerator: float64 = pick(above, x, y);
+  var numerator_low: float64 = pick(above, x_low, y_low);
+  var denominator: float64 = pick(above, y, x);
+  var denominator_low: float64 = pick(above, y_low, x_low);
+  var k: int64 = (int64)(numerator / denominator * 64.0 + 0.5);
+  var c: float64 = (float64)k * 0.015625;
+  var product_error: float64 = 0.0;
+  var product: float64 = exact_product(c, denominator, &product_error);
+  var top_low: float64 = 0.0;
+  var top: float64 = two_sum(numerator, -product, &top_low);
+  top_low = top_low + (numerator_low - (product_error + c * denominator_low));
+  var cross_error: float64 = 0.0;
+  var cross: float64 = exact_product(c, numerator, &cross_error);
+  var bottom_low: float64 = 0.0;
+  var bottom: float64 = two_sum(denominator, cross, &bottom_low);
+  bottom_low = bottom_low + (denominator_low + (cross_error + c * numerator_low));
+  var angle_low: float64 = 0.0;
+  var angle: float64 = atan_step(top, top_low, bottom, bottom_low, k, &angle_low);
+  // offset + sign angle with offset 0 or pi / 2
+  var sign: float64 = pick(above, -1.0, 1.0);
+  var offset: float64 = pick(above, 1.5707963267948966, 0.0);
+  var offset_low: float64 = pick(above, 6.123233995736766e-17, 0.0);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = two_sum(offset, sign * angle, &sum_error);
+  var low: float64 = sum_error + (offset_low + sign * angle_low);
+  var result: float64 = sum + low;
+  *low_out = low - (result - sum);
+  return result;
+}
+
+// atan(c) + atan(t) for c = k / 64 and t = numerator / denominator under 1/128, as a pair within
+// 2^-100 of it: the taylor terms of t to t^17, with those of t^3 to t^7 in pairs
+fn atan_step_accurate(
+  numerator: float64,
+  numerator_low: float64,
+  denominator: float64,
+  denominator_low: float64,
+  k: int64,
+  low_out: float64*
+) -> float64 {
+  var head: float64 = __mtl_f64_from_bits((int64)ATAN_TABLE[k * 2]);
+  var head_low: float64 = __mtl_f64_from_bits((int64)ATAN_TABLE[k * 2 + 1]);
+  var t_low: float64 = 0.0;
+  var t: float64 = divide(numerator, numerator_low, denominator, denominator_low, &t_low);
+  var z_low: float64 = 0.0;
+  var z: float64 = multiply(t, t_low, t, t_low, &z_low);
+  var p: float64 = -0.06666666666666667 + z * 0.058823529411764705;
+  p = 0.07692307692307693 + z * p;
+  p = -0.09090909090909091 + z * p;
+  p = 0.1111111111111111 + z * p;
+  var p_low: float64 = 0.0;
+  p = horner_pair(-0.14285714285714285, -7.93016446160826e-18, z, z_low, p, 0.0, &p_low);
+  p = horner_pair(0.2, -1.1102230246251566e-17, z, z_low, p, p_low, &p_low);
+  p = horner_pair(-0.3333333333333333, -1.850371707708594e-17, z, z_low, p, p_low, &p_low);
+  var cube_low: float64 = 0.0;
+  var cube: float64 = multiply(z, z_low, t, t_low, &cube_low);
+  var tail_low: float64 = 0.0;
+  var tail: float64 = multiply(cube, cube_low, p, p_low, &tail_low);
+  var turn_low: float64 = 0.0;
+  var turn: float64 = add_pairs(t, t_low, tail, tail_low, &turn_low);
+  return add_pairs(head, head_low, turn, turn_low, low_out);
+}
+
+// atan(a) for a >= 0 as a pair within 2^-100 of it, reduced as in atan_positive
+@noinline export fn atan_positive_accurate(a: float64, low_out: float64*) -> float64 {
+  if (a <= 1.0) {
+    var k: int64 = (int64)(a * 64.0 + 0.5);
+    var c: float64 = (float64)k * 0.015625;
+    var product_error: float64 = 0.0;
+    var product: float64 = exact_product(a, c, &product_error);
+    var denominator_low: float64 = 0.0;
+    var denominator: float64 = two_sum(1.0, product, &denominator_low);
+    return atan_step_accurate(a - c, 0.0, denominator, denominator_low + product_error, k,
+                              low_out);
+  }
+  var angle_low: float64 = 0.0;
+  var angle: float64 = 0.0;
+  if (a < 3.3484643974570854e+299) {
+    var k: int64 = (int64)(64.0 / a + 0.5);
+    var c: float64 = (float64)k * 0.015625;
+    var product_error: float64 = 0.0;
+    var product: float64 = exact_product(a, c, &product_error);
+    var numerator_low: float64 = 0.0;
+    var numerator: float64 = two_sum(1.0, -product, &numerator_low);
+    var denominator_low: float64 = 0.0;
+    var denominator: float64 = two_sum(a, c, &denominator_low);
+    angle = atan_step_accurate(numerator, numerator_low - product_error, denominator,
+                               denominator_low, k, &angle_low);
+  } else {
+    angle = atan_unit(1.0 / a, 0.0, &angle_low);
+  }
+  var difference: float64 = 1.5707963267948966 - angle;
+  var low: float64 = ((1.5707963267948966 - difference) - angle) +
+                     (6.123233995736766e-17 - angle_low);
+  var result: float64 = difference + low;
+  *low_out = low - (result - difference);
+  return result;
+}
+
+// atan((y + y_low) / (x + x_low)) as a pair within 2^-100 of it, reduced as in atan_ratio
+@noinline export fn atan_ratio_accurate(
+  y: float64,
+  y_low: float64,
+  x: float64,
+  x_low: float64,
+  low_out: float64*
+) -> float64 {
+  var above: bool = y > x;
+  var numerator: float64 = if (above) x else y;
+  var numerator_low: float64 = if (above) x_low else y_low;
+  var denominator: float64 = if (above) y else x;
+  var denominator_low: float64 = if (above) y_low else x_low;
+  var k: int64 = (int64)(numerator / denominator * 64.0 + 0.5);
+  var c: float64 = (float64)k * 0.015625;
+  var product_error: float64 = 0.0;
+  var product: float64 = exact_product(c, denominator, &product_error);
+  var top_low: float64 = 0.0;
+  var top: float64 = two_sum(numerator, -product, &top_low);
+  top_low = top_low + (numerator_low - (product_error + c * denominator_low));
+  var cross_error: float64 = 0.0;
+  var cross: float64 = exact_product(c, numerator, &cross_error);
+  var bottom_low: float64 = 0.0;
+  var bottom: float64 = two_sum(denominator, cross, &bottom_low);
+  bottom_low = bottom_low + (denominator_low + (cross_error + c * numerator_low));
+  var angle_low: float64 = 0.0;
+  var angle: float64 = atan_step_accurate(top, top_low, bottom, bottom_low, k, &angle_low);
+  if (!above) {
+    *low_out = angle_low;
+    return angle;
+  }
+  var sum_error: float64 = 0.0;
+  var sum: float64 = two_sum(1.5707963267948966, -angle, &sum_error);
+  var low: float64 = sum_error + (6.123233995736766e-17 - angle_low);
+  var result: float64 = sum + low;
+  *low_out = low - (result - sum);
+  return result;
+}
+
+fn fixed_less(a: uint64*, b: uint64*) -> bool {
+  for i in 0..6 {
+    if (a[i] != b[i]) { return a[i] < b[i]; }
+  }
+  return false;
+}
+
+// |a - b| in difference, and whether a < b
+fn fixed_difference(difference: uint64*, a: uint64*, b: uint64*) -> bool {
+  if (fixed_less(a, b)) {
+    fixed_subtract(difference, b, a);
+    return true;
+  }
+  fixed_subtract(difference, a, b);
+  return false;
+}
+
+fn fixed_shift_right(value: uint64*, count: int64) {
+  var words: int64 = count / 64;
+  var bits: int64 = count % 64;
+  var i: int64 = 5;
+  while (i >= 0) {
+    var from: int64 = i - words;
+    var part: uint64 = if (from >= 0) value[from] else (uint64)0;
+    var next: uint64 = if (from - 1 >= 0) value[from - 1] else (uint64)0;
+    if (bits != 0) { part = (part >> (uint64)bits) | (next << (uint64)(64 - bits)); }
+    value[i] = part;
+    i = i - 1;
+  }
+}
+
+// high + low for high > 0 and |low| under high
+fn fixed_from_pair(value: uint64*, high: float64, low: float64) {
+  fixed_from_double(value, high);
+  var part: uint64[6];
+  fixed_from_double(&part[0], low);
+  if (low < 0.0) { fixed_subtract(value, value, &part[0]); }
+  else { fixed_add(value, value, &part[0]); }
+}
+
+// numerator / denominator for a nonzero denominator under 2^63 and a quotient under 2^63: the
+// denominator scaled into [1, 2), its reciprocal by three newton steps, and the scale undone
+fn fixed_divide(quotient: uint64*, numerator: uint64*, denominator: uint64*) {
+  var scaled: uint64[6];
+  fixed_copy(&scaled[0], denominator);
+  var top: int64 = 0;
+  while (top < 384 && fixed_bits(&scaled[0], top, 1) == 0) { top = top + 1; }
+  var shift: int64 = top - 63;
+  if (shift > 0) { fixed_shift_left(&scaled[0], shift); }
+  if (shift < 0) { fixed_shift_right(&scaled[0], -shift); }
+  var estimate: float64 = (float64)scaled[0] +
+                          (float64)(scaled[1] >> 11) * 1.1102230246251565e-16;
+  var reciprocal: uint64[6];
+  fixed_from_double(&reciprocal[0], 1.0 / estimate);
+  var two: uint64[6];
+  fixed_set(&two[0], 2);
+  var correction: uint64[6];
+  for step in 0..3 {
+    fixed_multiply(&correction[0], &scaled[0], &reciprocal[0]);
+    fixed_subtract(&correction[0], &two[0], &correction[0]);
+    fixed_multiply(&reciprocal[0], &reciprocal[0], &correction[0]);
+  }
+  fixed_multiply(quotient, numerator, &reciprocal[0]);
+  if (shift > 0) { fixed_shift_left(quotient, shift); }
+  if (shift < 0) { fixed_shift_right(quotient, -shift); }
+}
+
+// sin and cos of an angle in [0, pi/2], through pi/2 - angle above pi/4
+fn fixed_sine_cosine_right(angle: uint64*, sine: uint64*, cosine: uint64*) {
+  var quarter: uint64[6];
+  fixed_copy(&quarter[0], &HALF_PI_FIXED[0]);
+  fixed_shift_right(&quarter[0], 1);
+  if (!fixed_less(&quarter[0], angle)) {
+    sine_cosine_fixed(angle, sine, cosine);
+    return;
+  }
+  var complement: uint64[6];
+  fixed_subtract(&complement[0], &HALF_PI_FIXED[0], angle);
+  sine_cosine_fixed(&complement[0], cosine, sine);
+}
+
+// angle - (f / slope) or angle + (f / slope) when f is negative
+fn fixed_newton_step(angle: uint64*, f: uint64*, f_negative: bool, slope: uint64*) {
+  var step: uint64[6];
+  fixed_divide(&step[0], f, slope);
+  if (f_negative) { fixed_add(angle, angle, &step[0]); }
+  else { fixed_subtract(angle, angle, &step[0]); }
+}
+
+// atan(y / x), or pi less it when west, for 0 < y, x < 2^1000 with y / x in 2^-61..2^61, in
+// angle_out: two newton steps on x sin t - y cos t, to 2^-300
+fn atan_ratio_value(
+  y: float64,
+  x: float64,
+  guess: float64,
+  guess_low: float64,
+  west: bool,
+  angle: uint64*
+) {
+  var larger: float64 = if (y > x) y else x;
+  var scale: float64 = power_of_two((int32)(1023 - ((__mtl_f64_bits(larger) >> 52) & 0x7FF)));
+  var y_fixed: uint64[6];
+  fixed_from_double(&y_fixed[0], y * scale);
+  var x_fixed: uint64[6];
+  fixed_from_double(&x_fixed[0], x * scale);
+  fixed_from_pair(angle, guess, guess_low);
+  var sine: uint64[6];
+  var cosine: uint64[6];
+  var x_sine: uint64[6];
+  var y_cosine: uint64[6];
+  var x_cosine: uint64[6];
+  var y_sine: uint64[6];
+  var f: uint64[6];
+  var slope: uint64[6];
+  for step in 0..2 {
+    fixed_sine_cosine_right(angle, &sine[0], &cosine[0]);
+    fixed_multiply(&x_sine[0], &x_fixed[0], &sine[0]);
+    fixed_multiply(&y_cosine[0], &y_fixed[0], &cosine[0]);
+    var below: bool = fixed_difference(&f[0], &x_sine[0], &y_cosine[0]);
+    fixed_multiply(&x_cosine[0], &x_fixed[0], &cosine[0]);
+    fixed_multiply(&y_sine[0], &y_fixed[0], &sine[0]);
+    fixed_add(&slope[0], &x_cosine[0], &y_sine[0]);
+    fixed_newton_step(angle, &f[0], below, &slope[0]);
+  }
+  if (west) {
+    var pi: uint64[6];
+    fixed_copy(&pi[0], &HALF_PI_FIXED[0]);
+    fixed_shift_left(&pi[0], 1);
+    fixed_subtract(angle, &pi[0], angle);
+  }
+}
+
+// 1/pi in fixed limbs, short of it by under 2^-320
+const INV_PI_FIXED: uint64[6] = [
+  0x0000000000000000, 0x517CC1B727220A94, 0xFE13ABE8FA9A6EE0, 0x6DB14ACC9E21C820,
+  0xFF28B1D5EF5DE2B0, 0xDB92371D2126E970
+];
+
+// atan_ratio_value, over pi when pi, rounded once and negated when negative
+@noinline export fn atan_ratio_fixed(
+  y: float64,
+  x: float64,
+  guess: float64,
+  guess_low: float64,
+  west: bool,
+  negative: bool,
+  pi: bool
+) -> float64 {
+  var angle: uint64[6];
+  atan_ratio_value(y, x, guess, guess_low, west, &angle[0]);
+  if (pi) { fixed_multiply(&angle[0], &angle[0], &INV_PI_FIXED[0]); }
+  return fixed_round(&angle[0], 0, negative);
+}
+
+// (y / x) / pi times 1 + (y / x)^2 / 6 for asin and 1 - (y / x)^2 / 3 otherwise, for y and x in
+// 1..2 and the ratio scaled by 2^shift with shift <= -61, so the rest is under 2^-240 of it:
+// rounded once in the current mode and negated when negative
+@noinline export fn inverse_pi_tiny_fixed(
+  y: float64,
+  x: float64,
+  shift: int32,
+  negative: bool,
+  asin: bool
+) -> float64 {
+  var numerator: uint64[6];
+  fixed_from_double(&numerator[0], y);
+  var denominator: uint64[6];
+  fixed_from_double(&denominator[0], x);
+  var ratio: uint64[6];
+  fixed_divide(&ratio[0], &numerator[0], &denominator[0]);
+  var value: uint64[6];
+  fixed_multiply(&value[0], &ratio[0], &INV_PI_FIXED[0]);
+  var cube: uint64[6];
+  fixed_multiply(&cube[0], &value[0], &ratio[0]);
+  fixed_multiply(&cube[0], &cube[0], &ratio[0]);
+  fixed_divide_small(&cube[0], if (asin) (uint64)6 else (uint64)3);
+  fixed_shift_right(&cube[0], (int64)(-2 * shift));
+  if (asin) { fixed_add(&value[0], &value[0], &cube[0]); }
+  else { fixed_subtract(&value[0], &value[0], &cube[0]); }
+  return fixed_round(&value[0], (int64)shift, negative);
+}
+
+// 1, 0 or -1 as atan_ratio_value is above, at or below size, a positive double
+@noinline export fn atan_ratio_side(
+  y: float64,
+  x: float64,
+  guess: float64,
+  guess_low: float64,
+  west: bool,
+  size: float64
+) -> int32 {
+  var angle: uint64[6];
+  atan_ratio_value(y, x, guess, guess_low, west, &angle[0]);
+  return fixed_side(&angle[0], 0, size);
+}
+
+// asin(a) for 2^-60 <= a < 1 in angle_out as a fixed value within 2^-280 of it: three newton steps
+// on sin t - a from the pair guess
+fn asin_fixed_angle(a: float64, guess: float64, guess_low: float64, angle_out: uint64*) {
+  fixed_from_pair(angle_out, guess, guess_low);
+  var target: uint64[6];
+  fixed_from_double(&target[0], a);
+  var sine: uint64[6];
+  var cosine: uint64[6];
+  var f: uint64[6];
+  for step in 0..3 {
+    fixed_sine_cosine_right(angle_out, &sine[0], &cosine[0]);
+    var below: bool = fixed_difference(&f[0], &sine[0], &target[0]);
+    fixed_newton_step(angle_out, &f[0], below, &cosine[0]);
+  }
+}
+
+// asin(a) for 2^-60 <= a < 1, over pi when pi, rounded once in the current mode and negated when
+// negative
+@noinline export fn asin_fixed(
+  a: float64,
+  guess: float64,
+  guess_low: float64,
+  negative: bool,
+  pi: bool
+) -> float64 {
+  var angle: uint64[6];
+  asin_fixed_angle(a, guess, guess_low, &angle[0]);
+  if (pi) { fixed_multiply(&angle[0], &angle[0], &INV_PI_FIXED[0]); }
+  return fixed_round(&angle[0], 0, negative);
+}
+
+// acos(x) for |x| < 1, over pi when pi, rounded once in the current mode: pi/2 - asin(x) from
+// asin(|x|), or below 2^-60 from asin(x) = x + x^3 / 6 with the rest under 2^-300
+@noinline export fn acos_fixed(
+  x: float64,
+  guess: float64,
+  guess_low: float64,
+  pi: bool
+) -> float64 {
+  var angle: uint64[6];
+  if (fabs(x) < 8.673617379884035e-19) {
+    fixed_from_double(&angle[0], fabs(x));
+    var cube: uint64[6];
+    fixed_multiply(&cube[0], &angle[0], &angle[0]);
+    fixed_multiply(&cube[0], &cube[0], &angle[0]);
+    fixed_divide_small(&cube[0], 6);
+    fixed_add(&angle[0], &angle[0], &cube[0]);
+  } else {
+    asin_fixed_angle(fabs(x), guess, guess_low, &angle[0]);
+  }
+  var result: uint64[6];
+  if (x > 0.0) { fixed_subtract(&result[0], &HALF_PI_FIXED[0], &angle[0]); }
+  else { fixed_add(&result[0], &HALF_PI_FIXED[0], &angle[0]); }
+  if (pi) { fixed_multiply(&result[0], &result[0], &INV_PI_FIXED[0]); }
+  return fixed_round(&result[0], 0, false);
+}
+
+// ln 2 in fixed limbs, short of it by under 2^-320
+const LN2_FIXED: uint64[6] = [
+  0x0000000000000000, 0xB17217F7D1CF79AB, 0xC9E3B39803F2F6AF, 0x40F343267298B62D,
+  0x8A0D175B8BAAFA2B, 0xE7B876206DEBAC98
+];
+
+// e^x = 2^k e^t in value_out, k returned, for x = -size when negative and size otherwise:
+// |t| about ln2 / 2, e^|t| from even and odd terms within 2^-300
+fn exp_fixed_signed(
+  size: uint64*,
+  negative: bool,
+  approximate: float64,
+  value_out: uint64*
+) -> int64 {
+  var k: int64 = round_away(approximate * 1.4426950408889634);
+  var count: uint64[6];
+  fixed_set(&count[0], (uint64)(if (k < 0) -k else k));
+  var shift: uint64[6];
+  fixed_multiply(&shift[0], &count[0], &LN2_FIXED[0]);
+  var t: uint64[6];
+  var t_negative: bool = fixed_difference(&t[0], size, &shift[0]);
+  if (negative) { t_negative = !t_negative; }
+  var term: uint64[6];
+  fixed_set(&term[0], 1);
+  var even: uint64[6];
+  fixed_set(&even[0], 1);
+  var odd: uint64[6];
+  fixed_set(&odd[0], 0);
+  for count in 1..200 {
+    if (fixed_is_zero(&term[0])) { break; }
+    var n: uint64 = (uint64)count;
+    fixed_multiply(&term[0], &term[0], &t[0]);
+    fixed_divide_small(&term[0], n);
+    if ((n & 1) == 1) { fixed_add(&odd[0], &odd[0], &term[0]); }
+    else { fixed_add(&even[0], &even[0], &term[0]); }
+  }
+  if (t_negative) { fixed_subtract(value_out, &even[0], &odd[0]); }
+  else { fixed_add(value_out, &even[0], &odd[0]); }
+  return k;
+}
+
+fn exp_fixed_parts(x: float64, value_out: uint64*) -> int64 {
+  var size: uint64[6];
+  fixed_from_double(&size[0], magnitude(x));
+  return exp_fixed_signed(&size[0], x < 0.0, x, value_out);
+}
+
+// the third parts of 2^(j / 128), after EXP_TABLE's two, from mpmath at 300 bits
+const EXP_TABLE_THIRD: uint64[128] = [
+  0x0000000000000000, 0x392BF48007D80987, 0xB919085B0A3D74D5, 0xB8F912FBF44B4040,
+  0x39105FF94F8D257E, 0x391FB41F2E2C24AB, 0x39015820D96B414F, 0xB9348B45D1FDC259,
+  0xB9367C9BD6EBF74C, 0x393E8AAC564E6FE3, 0xB8E5AA76994E9DDB, 0xB8FAEB1F49D84259,
+  0x3929D58B988F562D, 0xB8F08D8F42083120, 0xB932FE7BB4C76416, 0xB9101B575279C474,
+  0x3924F2406AA13FF0, 0x391725F0040B97C5, 0x390AD36183926AE8, 0xB9240CA69503718E,
+  0x391EA62D0881B918, 0x393E504D36C47475, 0xB90781DBC16F1EA4, 0xB92693C2B3B7106B,
+  0xB924D89F9AF532E0, 0x38F1A9C8AFDCF797, 0x391277393A461B77, 0x39367FDAA2E52D7D,
+  0x390DE54485604690, 0x38E0885FB8796DBD, 0xB91EE9D8F8CB9307, 0x390D7B08DEE6D12A,
+  0x3917B7B2F09CD0D9, 0x391B778C882B85E8, 0xB93406A2EA6CFC6B, 0xB928E524E520D5F2,
+  0x39387E3E12516BFA, 0x3920A77A61404F21, 0x3909B0B1FF17C296, 0xB921143F2A93395A,
+  0xB92808BA68FA8FB7, 0xB930473E3724200D, 0xB8D32B43EAFC6518, 0x392903C496195FEF,
+  0xB8D0AC312DE3D922, 0x3937DF404FF21F3A, 0x390E1EEBAE743AC0, 0x39191876C761E2C7,
+  0x38EC06C7745C2B39, 0x391212C969559B43, 0xB8F1AA1FD7B685CD, 0x38F90E718226177D,
+  0x390FA733951F214C, 0x3919C991771B0493, 0xB90FF86852A613FF, 0xB92A26D92AD1E4C6,
+  0xB92744EE506FDAFE, 0x388EC2735254978C, 0xB9395F9AB75FA7D6, 0xB9132C54B92E2588,
+  0x3905D8E757CFB991, 0x3913904000C1C40F, 0x3934A337F4DC0A3B, 0xB8EF2803633B04FF,
+  0x39357D3E3ADEC175, 0x390FEF5C58766C19, 0x38CA59F88ABBE778, 0xB91001923F4A956E,
+  0xB92269796953A4C3, 0x39382AE217F3A768, 0xB938F8E7FA19E5E8, 0xB9344D42307932F7,
+  0xB8E4217A932D10D4, 0xB93D4D236CC2BB03, 0x38F70A1427F8FCDF, 0x392D4E0D71C9B16E,
+  0x38F0F6AD65CBBAC1, 0xB92591E15C16EFD1, 0xB92F16F65181D921, 0x393D61283EF385DE,
+  0xB9130644A7836333, 0xB903DAB3DB839DD6, 0x38D3BF26D2B85163, 0x392C03855204534A,
+  0x390697E257AC0DB2, 0xB8E07053C9A98BBB, 0x3937EDB9D7144B6F, 0xB91053987854965F,
+  0x3916376B7943085C, 0x38B0F92C082BBAE0, 0x392354084551B4FB, 0x393547FA22C26D17,
+  0xB90BFD7ADFD63F48, 0xB93678693176F751, 0x3928B16AE39E8CB9, 0xB90C60DBFC7696F8,
+  0x393A7FBC3AE675EA, 0x39241CBB95C55600, 0x3902BABC0EDDA4D9, 0xB90C7470081DF7DF,
+  0x390AA64481E1AB72, 0xB8EAD1BF91503C67, 0x3929A164050E1258, 0x39127E81CECD59DA,
+  0x39199E51125928DA, 0x3924A6CDFA70F4F8, 0xB92FC44C329D5CB2, 0x3906EDAAC100B8FA,
+  0x391D8765566B032E, 0xB8FAEA073A742049, 0xB93E7044039DA0F6, 0x3902DA62B2A9FAE7,
+  0xB90AB053B05531FC, 0xB91ED04E7AC8765A, 0x3937F6246F0EC615, 0xB93C6CDEAD661CF3,
+  0x393B7225A944EFD6, 0xB93B9818808C409A, 0x3921E92CB3C2D278, 0xB938A757B0B6A9CB,
+  0xB92FC0F242BBF3DE, 0xB930B9DFEF44B43B, 0x393F6DD5D229FF69, 0x3934C6AD5476B516,
+  0xB914019BFFC80EF3, 0x3935C5CE7280FA4D, 0x38FDC060C36F7651, 0x3902F096934EC56C
+];
+
+// value added to digits of 2^-56, 2^-114 and 2^-172 for |value| < 4, each digit cut toward zero
+// so every step is exact in every mode; bits under 2^-172 are dropped
+@inline fn digits_add(value: float64, digits: int64*) {
+  var high: int64 = (int64)(value * 7.205759403792794e+16);
+  var rest: float64 = value - (float64)high * 1.3877787807814457e-17;
+  var middle: int64 = (int64)(rest * 2.076918743413931e+34);
+  rest = rest - (float64)middle * 4.81482486096809e-35;
+  digits[0] = digits[0] + high;
+  digits[1] = digits[1] + middle;
+  digits[2] = digits[2] + (int64)(rest * 5.986310706507379e+51);
+}
+
+// value added to the last two digits for |value| < 2^-52, as digits_add does
+@inline fn digits_add_small(value: float64, digits: int64*) {
+  var middle: int64 = (int64)(value * 2.076918743413931e+34);
+  var rest: float64 = value - (float64)middle * 4.81482486096809e-35;
+  digits[1] = digits[1] + middle;
+  digits[2] = digits[2] + (int64)(rest * 5.986310706507379e+51);
+}
+
+// high 2^(scale - 56), high from 2^55 to 2^58, plus a nonzero tail below it when tail holds,
+// rounded once by a mode read from two sums of the result's sign; subnormals keep bits to 2^-1074
+fn digits_round(high: int64, tail: bool, scale: int64, negative: bool) -> float64 {
+  var top: int64 = 55;
+  if (high >= 0x100000000000000) { top = 56; }
+  if (high >= 0x200000000000000) { top = 57; }
+  var exponent: int64 = top - 56 + scale;
+  var kept: int64 = if (exponent >= -1022) 53 else exponent + 1075;
+  var place: int64 = if (exponent >= -1022) exponent - 52 else -1074;
+  var drop: int64 = top + 1 - kept;
+  if (drop > 63) { drop = 63; }
+  var mantissa: int64 = high >> drop;
+  var round: bool = ((high >> (drop - 1)) & 1) != 0;
+  var sticky: bool = tail || (high & (((int64)1 << (drop - 1)) - 1)) != 0;
+  var sign: float64 = if (negative) -1.0 else 1.0;
+  var one: float64 = (float64)((high >> 62) + 1) * sign;
+  var up: bool = one + sign * 1.1102230246251565e-16 != one;
+  var nearest: bool = !up && one + sign * 1.6653345369377348e-16 != one;
+  var increase: bool = if (nearest) round && (sticky || (mantissa & 1) != 0)
+                       else up && (round || sticky);
+  if (increase) { mantissa = mantissa + 1; }
+  var half: int64 = place >> 1;
+  return ((sign * (float64)mantissa) * power_of_two((int32)half)) *
+         power_of_two((int32)(place - half));
+}
+
+// the sign of (a_high 2^128 + a_middle 2^64 + a_low) - (b_high 2^128 + b_middle 2^64 + b_low)
+fn wide_compare(
+  a_high: uint64,
+  a_middle: uint64,
+  a_low: uint64,
+  b_high: uint64,
+  b_middle: uint64,
+  b_low: uint64
+) -> int32 {
+  if (a_high != b_high) { return if (a_high > b_high) 1 else -1; }
+  if (a_middle != b_middle) { return if (a_middle > b_middle) 1 else -1; }
+  if (a_low != b_low) { return if (a_low > b_low) 1 else -1; }
+  return 0;
+}
+
+// (high 2^64 + low) factor in three words, for a product under 2^192
+fn wide_product(
+  high: uint64,
+  low: uint64,
+  factor: uint64,
+  middle_out: uint64*,
+  low_out: uint64*
+) -> uint64 {
+  var carry: uint64 = wide.multiply(low, factor, low_out);
+  var middle: uint64 = 0;
+  var top: uint64 = wide.multiply(high, factor, &middle);
+  var sum: uint64 = middle + carry;
+  if (sum < carry) { top = top + 1; }
+  *middle_out = sum;
+  return top;
+}
+
+// (high 2^64 + low) 2^count in three words for count in 0..63
+fn wide_shift(
+  high: uint64,
+  low: uint64,
+  count: int64,
+  middle_out: uint64*,
+  low_out: uint64*
+) -> uint64 {
+  if (count == 0) {
+    *middle_out = high;
+    *low_out = low;
+    return 0;
+  }
+  var shift: uint64 = (uint64)count;
+  *middle_out = (high << shift) | (low >> ((uint64)64 - shift));
+  *low_out = low << shift;
+  return high >> ((uint64)64 - shift);
+}
+
+// floor(high + low) for high a whole number under 2^62 and |low| under 2^62
+fn floor_pair(high: float64, low: float64) -> uint64 {
+  var whole: int64 = (int64)low;
+  if ((float64)whole > low) { whole = whole - 1; }
+  return (uint64)((int64)high + whole);
+}
+
+// the sign of m^3 - (n_high 2^128 + n_middle 2^64)
+fn cube_compare(m: uint64, n_high: uint64, n_middle: uint64) -> int32 {
+  var square_low: uint64 = 0;
+  var square_high: uint64 = wide.multiply(m, m, &square_low);
+  var middle: uint64 = 0;
+  var low: uint64 = 0;
+  var high: uint64 = wide_product(square_high, square_low, m, &middle, &low);
+  return wide_compare(high, middle, low, n_high, n_middle, 0);
+}
+
+// the cube root of a 2^offset rounded once in the current mode, negated when negative holds, for
+// normal a and high + low within 2^-70 of the root of a
+fn cbrt_from_pair(
+  a: float64,
+  high: float64,
+  low: float64,
+  offset: int64,
+  negative: bool
+) -> float64 {
+  var bits: int64 = __mtl_f64_bits(a);
+  var exponent: int64 = (bits >> 52) - 1075;
+  var mantissa: uint64 = (uint64)((bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000);
+  var rest: int64 = exponent % 3;
+  if (rest < 0) { rest = rest + 3; }
+  var third: int64 = (exponent - rest) / 3;
+  // n = mantissa 2^(rest + 114) has its cube root, the root of a times 2^(38 - third), in
+  // [2^55.3, 2^57)
+  var n_high: uint64 = mantissa >> (uint64)(14 - rest);
+  var n_middle: uint64 = mantissa << (uint64)(50 + rest);
+  var unit: float64 = power_of_two((int32)(38 - third));
+  var root: uint64 = floor_pair(high * unit, low * unit);
+  if (cube_compare(root, n_high, n_middle) > 0) { root = root - 1; }
+  if (cube_compare(root + 1, n_high, n_middle) <= 0) { root = root + 1; }
+  var tail: bool = cube_compare(root, n_high, n_middle) != 0;
+  return digits_round((int64)root, tail, third + 18 + offset, negative);
+}
+
+// the sign of m^2 factor - 2^166
+fn square_compare(m: uint64, factor: uint64) -> int32 {
+  var square_low: uint64 = 0;
+  var square_high: uint64 = wide.multiply(m, m, &square_low);
+  var middle: uint64 = 0;
+  var low: uint64 = 0;
+  var high: uint64 = wide_product(square_high, square_low, factor, &middle, &low);
+  return wide_compare(high, middle, low, 274877906944, 0, 0);
+}
+
+// 1 / sqrt(x) 2^offset rounded once in the current mode for normal x and high + low within 2^-70
+// of 1 / sqrt(x)
+fn rsqrt_from_pair(
+  x: float64,
+  high: float64,
+  low: float64,
+  offset: int64
+) -> float64 {
+  var bits: int64 = __mtl_f64_bits(x);
+  var exponent: int64 = (bits >> 52) - 1075;
+  var mantissa: uint64 = (uint64)((bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000);
+  if ((exponent & 1) != 0) {
+    mantissa = mantissa << (uint64)1;
+    exponent = exponent - 1;
+  }
+  // 2^83 / sqrt(mantissa), the root times 2^(83 + exponent / 2), lies in (2^56, 2^57]
+  var unit: float64 = power_of_two((int32)(83 + exponent / 2));
+  var root: uint64 = floor_pair(high * unit, low * unit);
+  if (square_compare(root, mantissa) > 0) { root = root - 1; }
+  if (square_compare(root + 1, mantissa) <= 0) { root = root + 1; }
+  var tail: bool = square_compare(root, mantissa) != 0;
+  return digits_round((int64)root, tail, offset - 27 - exponent / 2, false);
+}
+
+// the sign of m^2 4^gap - (n_high 2^128 + n_middle 2^64 + n_low) for gap in 0..31
+fn shifted_square_compare(
+  m: uint64,
+  gap: int64,
+  n_high: uint64,
+  n_middle: uint64,
+  n_low: uint64
+) -> int32 {
+  var square_low: uint64 = 0;
+  var square_high: uint64 = wide.multiply(m, m, &square_low);
+  var middle: uint64 = 0;
+  var low: uint64 = 0;
+  var high: uint64 = wide_shift(square_high, square_low, 2 * gap, &middle, &low);
+  return wide_compare(high, middle, low, n_high, n_middle, n_low);
+}
+
+// sqrt(a^2 + b^2) 2^offset rounded once in the current mode for normal a >= b > a 2^-27 and
+// high + low within 2^-70 of the root
+fn hypot_from_pair(
+  a: float64,
+  b: float64,
+  high: float64,
+  low: float64,
+  offset: int64
+) -> float64 {
+  var a_bits: int64 = __mtl_f64_bits(a);
+  var b_bits: int64 = __mtl_f64_bits(b);
+  var a_mantissa: uint64 = (uint64)((a_bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000);
+  var b_mantissa: uint64 = (uint64)((b_bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000);
+  var exponent: int64 = (a_bits >> 52) - 1075;
+  var gap: int64 = (a_bits >> 52) - (b_bits >> 52);
+  // m = floor(root 2^(3 - exponent)) lies in [2^55, 2^56.5), and m^2 4^gap is set against
+  // a_mantissa^2 4^(gap + 3) + b_mantissa^2 2^6
+  var square_low: uint64 = 0;
+  var square_high: uint64 = wide.multiply(a_mantissa, a_mantissa, &square_low);
+  var a_middle: uint64 = 0;
+  var a_low: uint64 = 0;
+  var a_high: uint64 = wide_shift(square_high, square_low, 2 * gap + 6, &a_middle, &a_low);
+  square_high = wide.multiply(b_mantissa, b_mantissa, &square_low);
+  var b_middle: uint64 = 0;
+  var b_low: uint64 = 0;
+  var b_high: uint64 = wide_shift(square_high, square_low, 6, &b_middle, &b_low);
+  var n_low: uint64 = a_low + b_low;
+  var carry: uint64 = if (n_low < a_low) (uint64)1 else (uint64)0;
+  var n_middle: uint64 = a_middle + b_middle;
+  var n_high: uint64 = a_high + b_high + (if (n_middle < a_middle) (uint64)1 else (uint64)0);
+  n_middle = n_middle + carry;
+  if (n_middle < carry) { n_high = n_high + 1; }
+  var unit: float64 = power_of_two((int32)(3 - exponent));
+  var root: uint64 = floor_pair(high * unit, low * unit);
+  if (shifted_square_compare(root, gap, n_high, n_middle, n_low) > 0) { root = root - 1; }
+  if (shifted_square_compare(root + 1, gap, n_high, n_middle, n_low) <= 0) { root = root + 1; }
+  var tail: bool = shifted_square_compare(root, gap, n_high, n_middle, n_low) != 0;
+  return digits_round((int64)root, tail, exponent + 53 + offset, false);
+}
+
+// the cube root of finite nonzero x rounded once in the current mode
+@noinline export fn cbrt_rounded(x: float64) -> float64 {
+  var a: float64 = magnitude(x);
+  var offset: int64 = 0;
+  // scale by 2^300 or 2^-54 so the cube of the estimate and its low part stay normal and finite
+  if (a < 1.1830521861667747e-271) {
+    a = a * 2.037035976334486e+90;
+    offset = -100;
+  } else if (a > 1.0715086071862673e+301) {
+    a = a * 5.551115123125783e-17;
+    offset = 18;
+  }
+  // exponent bits divided by 3 give the root to about 5 bits; three newton steps reach 40
+  var y: float64 = __mtl_f64_from_bits(__mtl_f64_bits(a) / 3 + 0x2A9F789300000000);
+  y = (2.0 * y + a / (y * y)) * 0.3333333333333333;
+  y = (2.0 * y + a / (y * y)) * 0.3333333333333333;
+  y = (2.0 * y + a / (y * y)) * 0.3333333333333333;
+  var square_low: float64 = 0.0;
+  var square: float64 = exact_product(y, y, &square_low);
+  var cube_low: float64 = 0.0;
+  var cube: float64 = multiply(square, square_low, y, 0.0, &cube_low);
+  var residual: float64 = (a - cube) - cube_low;
+  // one more newton step leaves the pair within 2^-77
+  return cbrt_from_pair(a, y, residual / (3.0 * square), offset, x < 0.0);
+}
+
+// 1 / sqrt(x) = high + low within 2^-101 for 2^-899 <= x <= 2^899: e = 1 - x y^2 within
+// 2^-100 from y^2 and its parts times x as exact pairs, then y (1 + e / 2 + 3 e^2 / 8)
+fn rsqrt_pair(x: float64, low_out: float64*) -> float64 {
+  var y: float64 = 1.0 / __mtl_sqrt(x);
+  var square_low: float64 = 0.0;
+  var square: float64 = exact_product(y, y, &square_low);
+  var product_low: float64 = 0.0;
+  var product: float64 = exact_product(x, square, &product_low);
+  var tail_low: float64 = 0.0;
+  var tail: float64 = exact_product(x, square_low, &tail_low);
+  var residual: float64 = (((1.0 - product) - product_low) - tail) - tail_low;
+  *low_out = y * (residual * (0.5 + residual * 0.375));
+  return y;
+}
+
+// 1 / sqrt(x) rounded once in the current mode for finite x > 0
+@noinline export fn rsqrt_rounded(x: float64) -> float64 {
+  // scale by 2^1000 or 2^-1000 so x y^2 stays normal
+  var scaled: float64 = x;
+  var offset: int64 = 0;
+  if (x < 1.1830521861667747e-271) {
+    scaled = x * 1.0715086071862673e+301;
+    offset = 500;
+  } else if (x > 8.452712498170644e+270) {
+    scaled = x * 9.332636185032189e-302;
+    offset = -500;
+  }
+  var low: float64 = 0.0;
+  var high: float64 = rsqrt_pair(scaled, &low);
+  return rsqrt_from_pair(scaled, high, low, offset);
+}
+
+// sqrt(a^2 + b^2) = high + low within 2^-100 for a >= b with both squares and their low parts
+// normal: the sum within 2^-104, then a newton step
+fn hypot_pair(a: float64, b: float64, low_out: float64*) -> float64 {
+  var a_square_low: float64 = 0.0;
+  var a_square: float64 = exact_product(a, a, &a_square_low);
+  var b_square_low: float64 = 0.0;
+  var b_square: float64 = exact_product(b, b, &b_square_low);
+  var sum: float64 = a_square + b_square;
+  var sum_low: float64 = ((a_square - sum) + b_square) + (a_square_low + b_square_low);
+  return square_root(sum, sum_low, low_out);
+}
+
+// sqrt(a^2 + b^2) rounded once in the current mode for finite a >= b > a 2^-27
+@noinline export fn hypot_rounded(a: float64, b: float64) -> float64 {
+  // scale by 2^-600 or 2^600 so both squares stay inside the double range
+  var a_scaled: float64 = a;
+  var b_scaled: float64 = b;
+  var offset: int64 = 0;
+  if (a > 3.273390607896142e+150) {
+    a_scaled = a * 2.409919865102884e-181;
+    b_scaled = b * 2.409919865102884e-181;
+    offset = 600;
+  } else if (b < 3.054936363499605e-151) {
+    a_scaled = a * 4.149515568880993e+180;
+    b_scaled = b * 4.149515568880993e+180;
+    offset = -600;
+  }
+  var low: float64 = 0.0;
+  var high: float64 = hypot_pair(a_scaled, b_scaled, &low);
+  return hypot_from_pair(a_scaled, b_scaled, high, low, offset);
+}
+
+// e^x 2^-exponent = digits[0] 2^-56 + digits[1] 2^-114 + digits[2] 2^-172 within 2^-117 for
+// 2^-54 <= |x| < 746, the last two digits in [0, 2^58), with no loop
+export fn exp_digits(x: float64, digits: int64*) -> int64 {
+  var k: int64 = round_away(x * 184.6649652337873);
+  var steps: float64 = (float64)k;
+  var head: float64 = x - steps * 0.0054152123482253955;
+  var part: float64 = steps * 1.0082281460979481e-13;
+  var r: float64 = head + part;
+  var delta: float64 = if (magnitude(head) >= magnitude(part)) part - (r - head)
+                       else head - (r - part);
+  var shift_error: float64 = 0.0;
+  var shift: float64 = exact_product(steps, 1.828745223881112e-25, &shift_error);
+  return exp_digits_reduced(k, r, delta, shift, shift_error, digits);
+}
+
+// 2^x as exp_digits gives e^x, for 2^-54 <= |x| < 1024 and x >= -1075: t = x - k / 128 is exact
+// and t ln2 splits into exact products of its first two parts
+export fn exp2_digits(x: float64, digits: int64*) -> int64 {
+  var k: int64 = round_away(x * 128.0);
+  var t: float64 = x - (float64)k * 0.0078125;
+  var delta: float64 = 0.0;
+  var r: float64 = exact_product(t, 0.6931471805599453, &delta);
+  var shift_error: float64 = 0.0;
+  var shift: float64 = exact_product(t, 2.3190468138462996e-17, &shift_error);
+  shift_error = shift_error + t * 5.707708438416212e-34;
+  return exp_digits_reduced(k, r, delta, shift, shift_error, digits);
+}
+
+// 2^(k / 128) e^(r + delta + shift + shift_error) in digits for |r| <= ln2 / 256, |delta| under an
+// ulp of r, |shift| < 2^-63 and |shift_error| < 2^-110
+@inline fn exp_digits_reduced(
+  k: int64,
+  r: float64,
+  delta: float64,
+  shift: float64,
+  shift_error: float64,
+  digits: int64*
+) -> int64 {
+  var tail: float64 = 2.08767569878681e-09 + r * 1.6059043836821613e-10;
+  tail = 2.505210838544172e-08 + r * tail;
+  tail = 2.755731922398589e-07 + r * tail;
+  tail = 2.7557319223985893e-06 + r * tail;
+  tail = 2.48015873015873e-05 + r * tail;
+  tail = 0.0001984126984126984 + r * tail;
+  var p_low: float64 = 0.0;
+  var p: float64 = horner_step(r, 0.001388888888888889, -5.300543954373577e-20, tail, 0.0, &p_low);
+  p = horner_step(r, 0.008333333333333333, 1.1564823173178714e-19, p, p_low, &p_low);
+  p = horner_step(r, 0.041666666666666664, 2.3129646346357427e-18, p, p_low, &p_low);
+  p = horner_step(r, 0.16666666666666666, 9.25185853854297e-18, p, p_low, &p_low);
+  p = horner_step(r, 0.5, 0.0, p, p_low, &p_low);
+  var square_low: float64 = 0.0;
+  var square: float64 = exact_product(r, r, &square_low);
+  var q_low: float64 = 0.0;
+  var q: float64 = multiply(square, square_low, p, p_low, &q_low);
+  var j: int64 = k & 127;
+  var t1: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[2 * j]);
+  var t2: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[2 * j + 1]);
+  var t3: float64 = __mtl_f64_from_bits((int64)EXP_TABLE_THIRD[j]);
+  digits[0] = (int64)(t1 * 7.205759403792794e+16);
+  digits[1] = 0;
+  digits[2] = 0;
+  var low_r: float64 = 0.0;
+  digits_add(exact_product(t1, r, &low_r), digits);
+  var low_q: float64 = 0.0;
+  digits_add(exact_product(t1, q, &low_q), digits);
+  digits_add_small(t2, digits);
+  digits_add_small(low_r, digits);
+  digits_add_small(low_q, digits);
+  var low_delta: float64 = 0.0;
+  digits_add_small(exact_product(t1, delta, &low_delta), digits);
+  var low_shift: float64 = 0.0;
+  digits_add_small(exact_product(t1, shift, &low_shift), digits);
+  var low_t2: float64 = 0.0;
+  digits_add_small(exact_product(t2, r, &low_t2), digits);
+  // the rest is under 2^-68, so its roundings stay under 2^-121
+  var rest: float64 = ((low_delta + low_shift) + (low_t2 + t1 * q_low)) +
+                      ((t2 * q + t1 * ((delta + shift) * (r + q))) +
+                       (t3 + (t3 * r + (t2 * (delta + shift) + t1 * shift_error))));
+  digits_add_small(rest, digits);
+  var carry: int64 = digits[2] >> 58;
+  digits[2] = digits[2] - (carry << 58);
+  digits[1] = digits[1] + carry;
+  carry = digits[1] >> 58;
+  digits[1] = digits[1] - (carry << 58);
+  digits[0] = digits[0] + carry;
+  return k >> 7;
+}
+
+// e^x rounded once for 2^-54 <= |x| and a result from 2^-1074 to the largest double; 2^-117 settles
+// all, as the hardest exp is 2^-113 off a breakpoint (lefevre and muller, worst cases, table 4)
+@noinline export fn exp_by_digits(x: float64) -> float64 {
+  var digits: int64[3];
+  var exponent: int64 = exp_digits(x, &digits[0]);
+  return digits_round(digits[0], digits[1] != 0 || digits[2] != 0, exponent, false);
+}
+
+// 2^x for 2^-54 <= |x| < 1024 and x >= -1075 as exp_by_digits gives e^x; no 2^x lies closer than
+// 2^-113 to a rounding boundary
+@noinline export fn exp2_by_digits(x: float64) -> float64 {
+  var digits: int64[3];
+  var exponent: int64 = exp2_digits(x, &digits[0]);
+  return digits_round(digits[0], digits[1] != 0 || digits[2] != 0, exponent, false);
+}
+
+// e^x - 1 rounded once in the current mode for |x| past 2^-54 and x above -40
+@noinline export fn expm1_fixed(x: float64) -> float64 {
+  var size: uint64[6];
+  fixed_from_double(&size[0], magnitude(x));
+  return expm1_fixed_size(&size[0], x < 0.0, x);
+}
+
+// b^x - 1 rounded once in the current mode for b = 2 or 10, |x| from 2^-200 and b^x above 2^-54:
+// e^(|x| ln b) in fixed point less 1
+@noinline export fn exp_base_minus_one_fixed(x: float64, base: int32) -> float64 {
+  var size: uint64[6];
+  fixed_from_double(&size[0], magnitude(x));
+  var product: uint64[6];
+  if (base == 10) { fixed_multiply(&product[0], &size[0], &LN10_FIXED[0]); }
+  else { fixed_multiply(&product[0], &size[0], &LN2_FIXED[0]); }
+  var approximate: float64 = x * (if (base == 10) 2.302585092994046 else 0.6931471805599453);
+  return expm1_fixed_size(&product[0], x < 0.0, approximate);
+}
+
+// y + y^2 / 2 for y = x ln b, b = 2 or 10, rounded once in the current mode, for 0 < |y| < 2^-54
+// where the rest is under 2^-110 of it: the size scaled to 1..2 times ln b in fixed point
+@noinline export fn exp_base_minus_one_tiny_fixed(x: float64, base: int32) -> float64 {
+  var shift: int32 = (int32)((__mtl_f64_bits(x) >> 52) & 2047) - 1023;
+  var scaled: float64 = magnitude(x);
+  if (shift < -1022) {
+    scaled = scaled * 1.8014398509481984e+16;
+    shift = (int32)((__mtl_f64_bits(scaled) >> 52) & 2047) - 1023 - 54;
+  }
+  var size: uint64[6];
+  fixed_from_double(&size[0], scale_by_power_of_two(magnitude(x), -shift));
+  var value: uint64[6];
+  if (base == 10) { fixed_multiply(&value[0], &size[0], &LN10_FIXED[0]); }
+  else { fixed_multiply(&value[0], &size[0], &LN2_FIXED[0]); }
+  // y^2 / 2 is value^2 2^(2 shift - 1), which is value 2^shift times value 2^(shift - 1)
+  var square: uint64[6];
+  fixed_multiply(&square[0], &value[0], &value[0]);
+  fixed_shift_right(&square[0], (int64)(1 - shift));
+  if (x > 0.0) { fixed_add(&value[0], &value[0], &square[0]); }
+  else { fixed_subtract(&value[0], &value[0], &square[0]); }
+  return fixed_round(&value[0], (int64)shift, x < 0.0);
+}
+
+// e^(sign size) - 1 rounded once in the current mode, sign negative when negative: 2^k e^t less 1
+// as 2^k (e^t - 2^-k) when k >= 0, and as -(1 - e^t 2^k) below
+fn expm1_fixed_size(size: uint64*, negative: bool, approximate: float64) -> float64 {
+  var value: uint64[6];
+  var k: int64 = exp_fixed_signed(size, negative, approximate, &value[0]);
+  var one: uint64[6];
+  fixed_set(&one[0], 1);
+  var result: uint64[6];
+  if (k >= 0) {
+    if (k > 0) { fixed_shift_right(&one[0], k); }
+    var below: bool = fixed_difference(&result[0], &value[0], &one[0]);
+    return fixed_round(&result[0], k, below);
+  }
+  fixed_shift_right(&value[0], -k);
+  var above: bool = fixed_difference(&result[0], &one[0], &value[0]);
+  return fixed_round(&result[0], 0, !above);
+}
+
+// 2 / sqrt(pi) and sqrt(pi) in fixed limbs, each short by under 2^-320
+const TWO_OVER_ROOT_PI_FIXED: uint64[6] = [
+  0x0000000000000001, 0x20DD750429B6D11A, 0xE3A914FED7FD8688, 0x281341D7587CEA2E,
+  0x7342B06199CC4161, 0x80EB39F0B24E1E22
+];
+
+const ROOT_PI_FIXED: uint64[6] = [
+  0x0000000000000001, 0xC5BF891B4EF6AA79, 0xC3B0520D5DB9383F, 0xE3921546F63B252D,
+  0xCA100BD3EA14746E, 0xD76FFD6F941F1DBA
+];
+
+// erf a for 0 <= a <= 6 in value_out, within 2^-260 of it: 2 / sqrt(pi) times the sum of
+// (-1)^n a^(2n + 1) / (n! (2n + 1)), whose terms stay under 2^56, summed by sign
+fn erf_fixed_parts(a: float64, value_out: uint64*) {
+  var size: uint64[6];
+  fixed_from_double(&size[0], a);
+  var square: uint64[6];
+  fixed_multiply(&square[0], &size[0], &size[0]);
+  var power: uint64[6];
+  fixed_copy(&power[0], &size[0]);
+  var positive: uint64[6];
+  fixed_copy(&positive[0], &size[0]);
+  var negative: uint64[6];
+  fixed_set(&negative[0], 0);
+  var term: uint64[6];
+  var n: uint64 = 1;
+  while (n < 400 && !fixed_is_zero(&power[0])) {
+    fixed_multiply(&power[0], &power[0], &square[0]);
+    fixed_divide_small(&power[0], n);
+    fixed_copy(&term[0], &power[0]);
+    fixed_divide_small(&term[0], 2 * n + 1);
+    if ((n & 1) == 1) { fixed_add(&negative[0], &negative[0], &term[0]); }
+    else { fixed_add(&positive[0], &positive[0], &term[0]); }
+    n = n + 1;
+  }
+  var sum: uint64[6];
+  fixed_subtract(&sum[0], &positive[0], &negative[0]);
+  fixed_multiply(value_out, &sum[0], &TWO_OVER_ROOT_PI_FIXED[0]);
+}
+
+// erf x rounded once in the current mode for 0 < |x| <= 6; below 2^-100 erf x is 2 x / sqrt(pi)
+// within 2^-200 of it, scaled into [1, 2) first
+@noinline export fn erf_fixed(x: float64) -> float64 {
+  var a: float64 = magnitude(x);
+  var value: uint64[6];
+  if (a < 7.888609052210118e-31) {
+    var exponent: int32 = 0;
+    var mantissa: float64 = split_exponent(a, &exponent);
+    var size: uint64[6];
+    fixed_from_double(&size[0], mantissa);
+    fixed_multiply(&value[0], &size[0], &TWO_OVER_ROOT_PI_FIXED[0]);
+    return fixed_round(&value[0], (int64)exponent, x < 0.0);
+  }
+  erf_fixed_parts(a, &value[0]);
+  return fixed_round(&value[0], 0, x < 0.0);
+}
+
+// erfc x rounded once for 2^-56 <= |x|, -6 <= x < 27.3: 1 -+ erf |x| to 6, past it
+// e^-x^2 / (sqrt(pi) k) from a continued fraction of 300 levels, within 2^-340
+@noinline export fn erfc_fixed(x: float64) -> float64 {
+  var a: float64 = magnitude(x);
+  var value: uint64[6];
+  var result: uint64[6];
+  if (a <= 6.0) {
+    erf_fixed_parts(a, &value[0]);
+    var one: uint64[6];
+    fixed_set(&one[0], 1);
+    if (x < 0.0) { fixed_add(&result[0], &one[0], &value[0]); }
+    else { fixed_subtract(&result[0], &one[0], &value[0]); }
+    return fixed_round(&result[0], 0, false);
+  }
+  var size: uint64[6];
+  fixed_from_double(&size[0], a);
+  var level: uint64[6];
+  fixed_copy(&level[0], &size[0]);
+  var step: uint64[6];
+  var part: uint64[6];
+  var n: uint64 = 300;
+  while (n >= 1) {
+    fixed_set(&step[0], n);
+    fixed_shift_right(&step[0], 1);
+    fixed_divide(&part[0], &step[0], &level[0]);
+    fixed_add(&level[0], &size[0], &part[0]);
+    n = n - 1;
+  }
+  var denominator: uint64[6];
+  fixed_multiply(&denominator[0], &level[0], &ROOT_PI_FIXED[0]);
+  var square: uint64[6];
+  fixed_multiply(&square[0], &size[0], &size[0]);
+  var k: int64 = exp_fixed_signed(&square[0], true, -(a * a), &value[0]);
+  fixed_divide(&result[0], &value[0], &denominator[0]);
+  return fixed_round(&result[0], k, false);
+}
+
+// ln x in value_out for a positive finite x, within 2^-300 of it, and whether it is negative: x =
+// 2^e m with m in [sqrt(1/2), sqrt(2)], and ln m = 2 atanh(s) by its series, s = (m - 1) / (m + 1)
+fn log_fixed(x: float64, value_out: uint64*) -> bool {
+  var exponent: int32 = 0;
+  var m: float64 = split_exponent(x, &exponent);
+  var mantissa: uint64[6];
+  fixed_from_double(&mantissa[0], 2.0 * m);
+  return log_fixed_scaled(&mantissa[0], exponent - 1, value_out);
+}
+
+// |ln(mantissa 2^exponent)| in value_out and its sign returned, for a mantissa in [1, 2), which
+// goes into [sqrt(1/2), sqrt(2)) first
+fn log_fixed_scaled(mantissa: uint64*, scale: int32, value_out: uint64*) -> bool {
+  var exponent: int32 = scale;
+  if (fixed_bits(mantissa, 63, 53) >= 6369051672525773) {
+    fixed_shift_right(mantissa, 1);
+    exponent = exponent + 1;
+  }
+  var one: uint64[6];
+  fixed_set(&one[0], 1);
+  var distance: uint64[6];
+  var below: bool = fixed_difference(&distance[0], mantissa, &one[0]);
+  var total: uint64[6];
+  fixed_add(&total[0], mantissa, &one[0]);
+  var s: uint64[6];
+  fixed_divide(&s[0], &distance[0], &total[0]);
+  var square: uint64[6];
+  fixed_multiply(&square[0], &s[0], &s[0]);
+  var power: uint64[6];
+  fixed_copy(&power[0], &s[0]);
+  var sum: uint64[6];
+  fixed_copy(&sum[0], &s[0]);
+  var term: uint64[6];
+  for step in 1..200 {
+    if (fixed_is_zero(&power[0])) { break; }
+    fixed_multiply(&power[0], &power[0], &square[0]);
+    fixed_copy(&term[0], &power[0]);
+    fixed_divide_small(&term[0], 2 * (uint64)step + 1);
+    fixed_add(&sum[0], &sum[0], &term[0]);
+  }
+  fixed_shift_left(&sum[0], 1);
+  var count: uint64[6];
+  fixed_set(&count[0], (uint64)(if (exponent < 0) -exponent else exponent));
+  var shift: uint64[6];
+  fixed_multiply(&shift[0], &count[0], &LN2_FIXED[0]);
+  var shift_negative: bool = exponent < 0;
+  if (shift_negative == below) {
+    fixed_add(value_out, &shift[0], &sum[0]);
+    return below;
+  }
+  var smaller: bool = fixed_difference(value_out, &shift[0], &sum[0]);
+  return if (smaller) below else shift_negative;
+}
+
+// sign |x|^y rounded once in the current mode for |y ln|x|| under 746 near approximate: ln|x| and
+// y ln|x| in 320 bits, then e to that
+// a nonzero value shifted so its top bit is the units bit; returns the power of two it lost
+fn fixed_normalize(value: uint64*) -> int64 {
+  var offset: int64 = 383;
+  for limb in 0..6 {
+    if (value[limb] != 0) {
+      offset = 64 * (int64)limb + (int64)wide.leading_zeros(value[limb]);
+      break;
+    }
+  }
+  // the units bit sits at offset 63
+  if (offset > 63) { fixed_shift_left(value, offset - 63); }
+  if (offset < 63) { fixed_shift_right(value, 63 - offset); }
+  return 63 - offset;
+}
+
+// sqrt(value) for a nonzero value under 2^62: the value moved into [1, 4) by an even shift, its
+// reciprocal root by three newton steps from a double, then the value times it
+fn fixed_square_root(root: uint64*, value: uint64*) {
+  var scaled: uint64[6];
+  fixed_copy(&scaled[0], value);
+  var power: int64 = fixed_normalize(&scaled[0]);
+  if ((power & 1) != 0) {
+    fixed_shift_left(&scaled[0], 1);
+    power = power - 1;
+  }
+  var estimate: float64 = (float64)scaled[0] +
+                          (float64)(scaled[1] >> 11) * 1.1102230246251565e-16;
+  var reciprocal: uint64[6];
+  fixed_from_double(&reciprocal[0], 1.0 / __mtl_sqrt(estimate));
+  var three: uint64[6];
+  fixed_set(&three[0], 3);
+  var step_value: uint64[6];
+  for step in 0..3 {
+    fixed_multiply(&step_value[0], &reciprocal[0], &reciprocal[0]);
+    fixed_multiply(&step_value[0], &step_value[0], &scaled[0]);
+    fixed_subtract(&step_value[0], &three[0], &step_value[0]);
+    fixed_multiply(&reciprocal[0], &reciprocal[0], &step_value[0]);
+    fixed_shift_right(&reciprocal[0], 1);
+  }
+  fixed_multiply(root, &scaled[0], &reciprocal[0]);
+  var half: int64 = power / 2;
+  if (half > 0) { fixed_shift_left(root, half); }
+  if (half < 0) { fixed_shift_right(root, -half); }
+}
+
+// ln(1 + x) rounded once in the current mode for finite x > -1 with |x| >= 2^-54: 1 + x is exact
+// in fixed limbs below 2^63, and past it x + 1 is x's mantissa plus 2^-exponent
+@noinline export fn log1p_rounded(x: float64) -> float64 {
+  return log1p_rounded_base(x, 0);
+}
+
+// log1p_rounded's value in base 2 or 10, or e for base 0, rounded once in the current mode, for
+// results that are not exact
+@noinline export fn log1p_rounded_base(x: float64, base: int32) -> float64 {
+  var mantissa: uint64[6];
+  var exponent: int32 = 0;
+  if (x >= 9.223372036854775808e18) {
+    var scale: int32 = 0;
+    var m: float64 = split_exponent(x, &scale);
+    exponent = scale - 1;
+    fixed_from_double(&mantissa[0], 2.0 * m);
+    if (exponent <= 320) {
+      var unit: uint64[6];
+      fixed_from_double(&unit[0], power_of_two(-exponent));
+      fixed_add(&mantissa[0], &mantissa[0], &unit[0]);
+    }
+  } else {
+    var one: uint64[6];
+    fixed_set(&one[0], 1);
+    var part: uint64[6];
+    fixed_from_double(&part[0], magnitude(x));
+    if (x > 0.0) { fixed_add(&mantissa[0], &one[0], &part[0]); }
+    else { fixed_subtract(&mantissa[0], &one[0], &part[0]); }
+    exponent = (int32)fixed_normalize(&mantissa[0]);
+  }
+  var value: uint64[6];
+  var negative: bool = log_fixed_scaled(&mantissa[0], exponent, &value[0]);
+  if (base == 0) { return fixed_round(&value[0], 0, negative); }
+  var scaled: uint64[6];
+  if (base == 2) { fixed_multiply(&scaled[0], &value[0], &LOG2_E_FIXED[0]); }
+  else { fixed_multiply(&scaled[0], &value[0], &LOG10_E_FIXED[0]); }
+  return fixed_round(&scaled[0], 0, negative);
+}
+
+// log_b(1 + x) = c (x - x^2 / 2) for b = 2 or 10 and c = log_b e, rounded once in the current mode,
+// for 0 < |x| < 2^-54 where the rest is under 2^-108 of it: the size scaled to 1..2 times c in
+// fixed point
+@noinline export fn log_one_plus_tiny_fixed(x: float64, base: int32) -> float64 {
+  var shift: int32 = (int32)((__mtl_f64_bits(x) >> 52) & 2047) - 1023;
+  if (shift < -1022) {
+    var scaled: float64 = magnitude(x) * 1.8014398509481984e+16;
+    shift = (int32)((__mtl_f64_bits(scaled) >> 52) & 2047) - 1023 - 54;
+  }
+  var size: uint64[6];
+  fixed_from_double(&size[0], scale_by_power_of_two(magnitude(x), -shift));
+  var value: uint64[6];
+  if (base == 10) { fixed_multiply(&value[0], &size[0], &LOG10_E_FIXED[0]); }
+  else { fixed_multiply(&value[0], &size[0], &LOG2_E_FIXED[0]); }
+  // c x^2 / 2 in units of 2^shift is value times size 2^(shift - 1)
+  var square: uint64[6];
+  fixed_multiply(&square[0], &value[0], &size[0]);
+  fixed_shift_right(&square[0], (int64)(1 - shift));
+  if (x > 0.0) { fixed_subtract(&value[0], &value[0], &square[0]); }
+  else { fixed_add(&value[0], &value[0], &square[0]); }
+  return fixed_round(&value[0], (int64)shift, x < 0.0);
+}
+
+// sinh a or cosh a for side -1 or 1 and finite a >= 2^-28, rounded once in the current mode and
+// negated when negative holds; e^-a moves to the scale of e^a
+@noinline export fn hyperbolic_fixed(a: float64, side: int32, negative: bool) -> float64 {
+  var rise: uint64[6];
+  var rise_scale: int64 = exp_fixed_parts(a, &rise[0]);
+  var fall: uint64[6];
+  var fall_scale: int64 = exp_fixed_parts(-a, &fall[0]);
+  fixed_shift_right(&fall[0], rise_scale - fall_scale);
+  var value: uint64[6];
+  if (side > 0) { fixed_add(&value[0], &rise[0], &fall[0]); }
+  else { fixed_subtract(&value[0], &rise[0], &fall[0]); }
+  return fixed_round(&value[0], rise_scale - 1, negative);
+}
+
+// tanh a = (1 - e^-2a) / (1 + e^-2a) for 2^-28 <= a <= 22, rounded once in the current mode and
+// negated when negative holds
+@noinline export fn tanh_fixed(a: float64, negative: bool) -> float64 {
+  var fall: uint64[6];
+  var scale: int64 = exp_fixed_parts(-2.0 * a, &fall[0]);
+  fixed_shift_right(&fall[0], -scale);
+  var one: uint64[6];
+  fixed_set(&one[0], 1);
+  var numerator: uint64[6];
+  fixed_subtract(&numerator[0], &one[0], &fall[0]);
+  var denominator: uint64[6];
+  fixed_add(&denominator[0], &one[0], &fall[0]);
+  var ratio: uint64[6];
+  fixed_divide(&ratio[0], &numerator[0], &denominator[0]);
+  return fixed_round(&ratio[0], 0, negative);
+}
+
+// u / 4 + side 3 u^2 / 32 in value_out for u = a^-2 and 2^30 <= a, short by under 2^-160 of
+// ln((1 + sqrt(1 + side u)) / 2) in size; a past 2^160 leaves nothing above 2^-320
+fn inverse_square_term(a: float64, side: float64, value_out: uint64*) {
+  fixed_set(value_out, 0);
+  if (a > 1.461501637330903e+48) { return; }
+  var inverse: float64 = 1.0 / a;
+  var product_error: float64 = 0.0;
+  var product: float64 = exact_product(a, inverse, &product_error);
+  var inverse_low: float64 = ((1.0 - product) - product_error) / a;
+  var square_low: float64 = 0.0;
+  var square: float64 = exact_product(inverse, inverse, &square_low);
+  square_low = square_low + 2.0 * inverse * inverse_low;
+  fixed_from_pair(value_out,
+                  0.25 * square,
+                  0.25 * square_low + side * 0.09375 * (square * square));
+}
+
+// asinh a for finite a >= 2^-28, rounded once in the current mode and negated when negative
+// holds: ln(a + sqrt(a^2 + 1)) below 2^30 and ln 2a plus a series in a^-2 above
+@noinline export fn asinh_fixed(a: float64, negative: bool) -> float64 {
+  var value: uint64[6];
+  if (a < 1073741824.0) {
+    var size: uint64[6];
+    fixed_from_double(&size[0], a);
+    var radicand: uint64[6];
+    fixed_multiply(&radicand[0], &size[0], &size[0]);
+    var one: uint64[6];
+    fixed_set(&one[0], 1);
+    fixed_add(&radicand[0], &radicand[0], &one[0]);
+    var sum: uint64[6];
+    fixed_square_root(&sum[0], &radicand[0]);
+    fixed_add(&sum[0], &sum[0], &size[0]);
+    var scale: int64 = fixed_normalize(&sum[0]);
+    log_fixed_scaled(&sum[0], (int32)scale, &value[0]);
+  } else {
+    log_fixed(a, &value[0]);
+    fixed_add(&value[0], &value[0], &LN2_FIXED[0]);
+    var term: uint64[6];
+    inverse_square_term(a, -1.0, &term[0]);
+    fixed_add(&value[0], &value[0], &term[0]);
+  }
+  return fixed_round(&value[0], 0, negative);
+}
+
+// acosh x for finite x > 1, rounded once in the current mode: ln(x + sqrt((x - 1)(x + 1))) below
+// 2^30 and ln 2x less a series in x^-2 above
+@noinline export fn acosh_fixed(x: float64) -> float64 {
+  var value: uint64[6];
+  if (x < 1073741824.0) {
+    var size: uint64[6];
+    fixed_from_double(&size[0], x);
+    var one: uint64[6];
+    fixed_set(&one[0], 1);
+    var below: uint64[6];
+    fixed_subtract(&below[0], &size[0], &one[0]);
+    var above: uint64[6];
+    fixed_add(&above[0], &size[0], &one[0]);
+    var radicand: uint64[6];
+    fixed_multiply(&radicand[0], &below[0], &above[0]);
+    var sum: uint64[6];
+    fixed_square_root(&sum[0], &radicand[0]);
+    fixed_add(&sum[0], &sum[0], &size[0]);
+    var scale: int64 = fixed_normalize(&sum[0]);
+    log_fixed_scaled(&sum[0], (int32)scale, &value[0]);
+  } else {
+    log_fixed(x, &value[0]);
+    fixed_add(&value[0], &value[0], &LN2_FIXED[0]);
+    var term: uint64[6];
+    inverse_square_term(x, 1.0, &term[0]);
+    fixed_subtract(&value[0], &value[0], &term[0]);
+  }
+  return fixed_round(&value[0], 0, false);
+}
+
+// atanh a = (ln(1 + a) - ln(1 - a)) / 2 for 2^-28 <= a < 1, rounded once in the current mode and
+// negated when negative holds
+@noinline export fn atanh_fixed(a: float64, negative: bool) -> float64 {
+  var size: uint64[6];
+  fixed_from_double(&size[0], a);
+  var one: uint64[6];
+  fixed_set(&one[0], 1);
+  var plus: uint64[6];
+  fixed_add(&plus[0], &one[0], &size[0]);
+  var minus: uint64[6];
+  fixed_subtract(&minus[0], &one[0], &size[0]);
+  var rise: uint64[6];
+  log_fixed_scaled(&plus[0], 0, &rise[0]);
+  var scale: int64 = fixed_normalize(&minus[0]);
+  var fall: uint64[6];
+  log_fixed_scaled(&minus[0], (int32)scale, &fall[0]);
+  var value: uint64[6];
+  fixed_add(&value[0], &rise[0], &fall[0]);
+  return fixed_round(&value[0], -1, negative);
+}
+
+// B_2k / (2k (2k - 1) 128^(2k - 1)) for k in 1..30 in size, their signs alternating from +, then
+// ln(2 pi) / 2, ln pi, euler's constant and euler^2 / 2 + pi^2 / 12: tests/math/sollya/gamma.py
+const STIRLING_FIXED: uint64[180] = [
+  0x0000000000000000, 0x002AAAAAAAAAAAAA, 0xAAAAAAAAAAAAAAAA,
+  0xAAAAAAAAAAAAAAAA, 0xAAAAAAAAAAAAAAAA, 0xAAAAAAAAAAAAAAAA,
+  0x0000000000000000, 0x00000005B05B05B0, 0x5B05B05B05B05B05,
+  0xB05B05B05B05B05B, 0x05B05B05B05B05B0, 0x5B05B05B05B05B05,
+  0x0000000000000000, 0x0000000000068068, 0x0680680680680680,
+  0x6806806806806806, 0x8068068068068068, 0x0680680680680680,
+  0x0000000000000000, 0x0000000000000013, 0x8138138138138138,
+  0x1381381381381381, 0x3813813813813813, 0x8138138138138138,
+  0x0000000000000000, 0x0000000000000000, 0x006E5478AC63FC8D,
+  0x5C3A9CE01B951E2B, 0x18FF23570EA73806, 0xE5478AC63FC8D5C3,
+  0x0000000000000000, 0x0000000000000000, 0x000003ED561B3327,
+  0x8F903ED561B33278, 0xF903ED561B33278F, 0x903ED561B33278F9,
+  0x0000000000000000, 0x0000000000000000, 0x0000000034834834,
+  0x8348348348348348, 0x3483483483483483, 0x4834834834834834,
+  0x0000000000000000, 0x0000000000000000, 0x000000000003C850,
+  0xD961EA72FB840C95, 0x1DA62EB73FC850D9, 0x61EA72FB840C951D,
+  0x0000000000000000, 0x0000000000000000, 0x000000000000005B,
+  0xFA58E07819FFE861, 0xDBFA58E07819FFE8, 0x61DBFA58E07819FF,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0B23B3808C0F9CF6, 0xDEDCE7312CC3EA60, 0x748B14C1F4AA7022,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0001ACE44322CE00, 0x5A74F53910C8B380, 0x169D3D4E44322CE0,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0000004E6C949733, 0x306AAD9FB8975CF0, 0x3E51CEDA25494973,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x00000000112234E8, 0x1B4E81B4E81B4E81, 0xB4E81B4E81B4E81B,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0000000000046866, 0x2B8712ADFACFFB77, 0x6125A47F8D9CA6C9,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0000000000000151, 0xA2089A6E11A38433, 0xDC9FB888D3995DB9,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0000000000000000, 0x744226C50B4D5DE2, 0x030B4D5DE2030B4D,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0000000000000000, 0x002DA5341EC8676F, 0x31219DBCC48676F3,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0000000000000000, 0x00001445119D9E46, 0x6ED5D4C049AB892E,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0000000000000000, 0x0000000A1BBCDE4E, 0xA0127350B8812735,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0000000000000000, 0x0000000005A002DE, 0xF01EA3215121AC0B,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000037919, 0xADF1E3EEAB8F0EA7,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0000000000000000, 0x000000000000025D, 0xF5D8A1DDCA6F2D01,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000001, 0xC5C266FEB5E17DB2,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0173C1280B15B120,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x00014BEFDDF3CE35,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x00000141DF01CAF2,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000151D7FC91,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x00000000017EB054,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x000000000001D281,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x0000000000000000, 0x0000000000000000, 0x0000000000000262
+];
+const HALF_LOG_TWO_PI_FIXED: uint64[6] = [
+  0x0000000000000000, 0xEB3F8E4325F5A534, 0x94BC900144192023, 0xCFB08F8D13458B4D,
+  0xDEC6A3133DAA155D, 0x212F9D7FE00E86BF
+];
+const LOG_PI_FIXED: uint64[6] = [
+  0x0000000000000001, 0x250D048E7A1BD0BD, 0x5F956C6A843F4998, 0x5E6DDBF3B3F2606E,
+  0x33802ECAEFA9308E, 0x5AA6C4DF523160E6
+];
+const EULER_FIXED: uint64[6] = [
+  0x0000000000000000, 0x93C467E37DB0C7A4, 0xD1BE3F810152CB56, 0xA1CECC3AF65CC019,
+  0x0C03DF34709AFFBD, 0x8E4B59FA03A9F0EE
+];
+const GAMMA_SLOPE_FIXED: uint64[6] = [
+  0x0000000000000000, 0xFD32C611D8ABC3BB, 0x2568CB5044147F58, 0xDCC0BD9B319CA6BA,
+  0x392EEBE877BEC0C9, 0xBA0F9DFBCE00AABD
+];
+
+// ln gamma(y) for y in fixed limbs from 128 to 2^52 + 1 by stirling's series to k = 30, the terms
+// from STIRLING_FIXED times powers of 128 / y; the first term left out is under 2^-318
+fn lgamma_stirling_fixed(y: uint64*, value_out: uint64*) {
+  var mantissa: uint64[6];
+  fixed_copy(&mantissa[0], y);
+  var scale: int64 = fixed_normalize(&mantissa[0]);
+  var logarithm: uint64[6];
+  log_fixed_scaled(&mantissa[0], (int32)scale, &logarithm[0]);
+  var half: uint64[6];
+  fixed_set(&half[0], 0);
+  half[1] = 0x8000000000000000;
+  var less: uint64[6];
+  fixed_subtract(&less[0], y, &half[0]);
+  fixed_multiply(value_out, &less[0], &logarithm[0]);
+  fixed_add(value_out, value_out, &HALF_LOG_TWO_PI_FIXED[0]);
+  fixed_subtract(value_out, value_out, y);
+  var limit: uint64[6];
+  fixed_set(&limit[0], 128);
+  var ratio: uint64[6];
+  fixed_divide(&ratio[0], &limit[0], y);
+  var square: uint64[6];
+  fixed_multiply(&square[0], &ratio[0], &ratio[0]);
+  var power: uint64[6];
+  fixed_copy(&power[0], &ratio[0]);
+  var positive: uint64[6];
+  fixed_set(&positive[0], 0);
+  var negative: uint64[6];
+  fixed_set(&negative[0], 0);
+  var term: uint64[6];
+  for k in 0..30 {
+    fixed_multiply(&term[0], &STIRLING_FIXED[6 * k], &power[0]);
+    if ((k & 1) == 0) { fixed_add(&positive[0], &positive[0], &term[0]); }
+    else { fixed_add(&negative[0], &negative[0], &term[0]); }
+    fixed_multiply(&power[0], &power[0], &square[0]);
+  }
+  fixed_add(value_out, value_out, &positive[0]);
+  fixed_subtract(value_out, value_out, &negative[0]);
+}
+
+// |ln gamma(z)| in value_out and its sign returned, for z in fixed limbs from 2^-60 to 2^52 + 1:
+// z moves past 128 by gamma(z) = gamma(z + n) / (z (z + 1) ... (z + n - 1)), the product kept as
+// a mantissa in [1, 2) and a power of two
+fn lgamma_fixed_positive(z: uint64*, value_out: uint64*) -> bool {
+  var y: uint64[6];
+  fixed_copy(&y[0], z);
+  var one: uint64[6];
+  fixed_set(&one[0], 1);
+  var product: uint64[6];
+  fixed_set(&product[0], 1);
+  var scale: int64 = 0;
+  var shifted: bool = false;
+  for step in 0..129 {
+    if (y[0] >= 128) { break; }
+    fixed_multiply(&product[0], &product[0], &y[0]);
+    scale = scale + fixed_normalize(&product[0]);
+    fixed_add(&y[0], &y[0], &one[0]);
+    shifted = true;
+  }
+  var stirling: uint64[6];
+  lgamma_stirling_fixed(&y[0], &stirling[0]);
+  if (!shifted) {
+    fixed_copy(value_out, &stirling[0]);
+    return false;
+  }
+  var logarithm: uint64[6];
+  var below: bool = log_fixed_scaled(&product[0], (int32)scale, &logarithm[0]);
+  if (below) {
+    fixed_add(value_out, &stirling[0], &logarithm[0]);
+    return false;
+  }
+  return fixed_difference(value_out, &stirling[0], &logarithm[0]);
+}
+
+// |ln |gamma(x)|| in value_out and its sign returned, for 2^-60 <= |x| < 2^52 off the poles;
+// below zero gamma(x) gamma(1 - x) = pi / sin(pi x) with |sin(pi x)| = sin(pi f) for f the
+// fraction of |x| or 1 less it, whichever is at most one half
+fn lgamma_fixed_value(x: float64, value_out: uint64*) -> bool {
+  var size: uint64[6];
+  fixed_from_double(&size[0], magnitude(x));
+  if (x > 0.0) { return lgamma_fixed_positive(&size[0], value_out); }
+  var one: uint64[6];
+  fixed_set(&one[0], 1);
+  var reflected: uint64[6];
+  fixed_add(&reflected[0], &size[0], &one[0]);
+  var rest: uint64[6];
+  var rest_negative: bool = lgamma_fixed_positive(&reflected[0], &rest[0]);
+  var fraction: uint64[6];
+  fixed_copy(&fraction[0], &size[0]);
+  fraction[0] = 0;
+  if (fraction[1] >= 0x8000000000000000) { fixed_subtract(&fraction[0], &one[0], &fraction[0]); }
+  fixed_shift_left(&fraction[0], 1);
+  var angle: uint64[6];
+  fixed_multiply(&angle[0], &HALF_PI_FIXED[0], &fraction[0]);
+  var sine: uint64[6];
+  var cosine: uint64[6];
+  fixed_sine_cosine_right(&angle[0], &sine[0], &cosine[0]);
+  var sine_scale: int64 = fixed_normalize(&sine[0]);
+  var log_sine: uint64[6];
+  log_fixed_scaled(&sine[0], (int32)sine_scale, &log_sine[0]);
+  var total: uint64[6];
+  fixed_add(&total[0], &LOG_PI_FIXED[0], &log_sine[0]);
+  if (rest_negative) {
+    fixed_add(value_out, &total[0], &rest[0]);
+    return false;
+  }
+  return fixed_difference(value_out, &total[0], &rest[0]);
+}
+
+// ln |gamma(x)| for 2^-60 <= |x| < 2^52 off the poles, rounded once in the current mode
+@noinline export fn lgamma_fixed(x: float64) -> float64 {
+  var value: uint64[6];
+  var negative: bool = lgamma_fixed_value(x, &value[0]);
+  return fixed_round(&value[0], 0, negative);
+}
+
+// ln |gamma(x)| = -ln |x| - euler x + pi^2 x^2 / 12 for 0 < |x| < 2^-60, rounded once in the
+// current mode; the rest is under 2^-180
+@noinline export fn lgamma_tiny_fixed(x: float64) -> float64 {
+  var value: uint64[6];
+  log_fixed(magnitude(x), &value[0]);
+  var size: uint64[6];
+  fixed_from_double(&size[0], magnitude(x));
+  var product: uint64[6];
+  fixed_multiply(&product[0], &size[0], &EULER_FIXED[0]);
+  if (x > 0.0) { fixed_subtract(&value[0], &value[0], &product[0]); }
+  else { fixed_add(&value[0], &value[0], &product[0]); }
+  var square: uint64[6];
+  fixed_multiply(&square[0], &HALF_PI_FIXED[0], &size[0]);
+  fixed_multiply(&square[0], &square[0], &square[0]);
+  fixed_divide_small(&square[0], 3);
+  fixed_add(&value[0], &value[0], &square[0]);
+  return fixed_round(&value[0], 0, false);
+}
+
+// ln gamma(x) for x >= 2^52, rounded once in the current mode: x ((ln x - 1) - (ln x / 2 - c) / x +
+// 1 / (12 x^2)) with c = ln(2 pi) / 2, the next term under 2^-200 of the result
+@noinline export fn lgamma_large_fixed(x: float64) -> float64 {
+  var exponent: int32 = 0;
+  var half_mantissa: float64 = split_exponent(x, &exponent);
+  var mantissa: uint64[6];
+  fixed_from_double(&mantissa[0], 2.0 * half_mantissa);
+  var logarithm: uint64[6];
+  log_fixed(x, &logarithm[0]);
+  var one: uint64[6];
+  fixed_set(&one[0], 1);
+  var inverse: uint64[6];
+  fixed_divide(&inverse[0], &one[0], &mantissa[0]);
+  fixed_shift_right(&inverse[0], (int64)exponent - 1);
+  var half_log: uint64[6];
+  fixed_copy(&half_log[0], &logarithm[0]);
+  fixed_shift_right(&half_log[0], 1);
+  fixed_subtract(&half_log[0], &half_log[0], &HALF_LOG_TWO_PI_FIXED[0]);
+  var correction: uint64[6];
+  fixed_multiply(&correction[0], &half_log[0], &inverse[0]);
+  var square: uint64[6];
+  fixed_multiply(&square[0], &inverse[0], &inverse[0]);
+  fixed_divide_small(&square[0], 12);
+  var factor: uint64[6];
+  fixed_add(&factor[0], &logarithm[0], &square[0]);
+  fixed_subtract(&factor[0], &factor[0], &one[0]);
+  fixed_subtract(&factor[0], &factor[0], &correction[0]);
+  var value: uint64[6];
+  fixed_multiply(&value[0], &mantissa[0], &factor[0]);
+  return fixed_round(&value[0], (int64)exponent - 1, false);
+}
+
+// gamma(x) for 2^-60 <= |x| < 2^52 off the poles, rounded once in the current mode: e to the fixed
+// ln |gamma(x)|, negative when floor(x) is odd
+@noinline export fn tgamma_fixed(x: float64) -> float64 {
+  var value: uint64[6];
+  var negative: bool = lgamma_fixed_value(x, &value[0]);
+  var approximate: float64 = (float64)value[0] + (float64)value[1] * 5.421010862427522e-20;
+  if (negative) { approximate = -approximate; }
+  var power: uint64[6];
+  var k: int64 = exp_fixed_signed(&value[0], negative, approximate, &power[0]);
+  var odd: bool = x < 0.0 && (((int64)x - 1) & 1) != 0;
+  return fixed_round(&power[0], k, odd);
+}
+
+// gamma(x) = 1 / x - euler + c x for 0 < |x| < 2^-60 with 1 / x not a power of two, rounded once
+// in the current mode: in units of 2^-e for x = m 2^e, 1 / m - euler 2^e + c m 2^2e; the rest is
+// under 2^-180 of it
+@noinline export fn tgamma_tiny_fixed(x: float64) -> float64 {
+  var exponent: int32 = 0;
+  var half_mantissa: float64 = split_exponent(magnitude(x), &exponent);
+  var scale: int64 = 1 - (int64)exponent;
+  var mantissa: uint64[6];
+  fixed_from_double(&mantissa[0], 2.0 * half_mantissa);
+  var one: uint64[6];
+  fixed_set(&one[0], 1);
+  var value: uint64[6];
+  fixed_divide(&value[0], &one[0], &mantissa[0]);
+  var euler: uint64[6];
+  fixed_copy(&euler[0], &EULER_FIXED[0]);
+  fixed_shift_right(&euler[0], scale);
+  var slope: uint64[6];
+  fixed_multiply(&slope[0], &GAMMA_SLOPE_FIXED[0], &mantissa[0]);
+  fixed_shift_right(&slope[0], 2 * scale);
+  if (x > 0.0) {
+    fixed_subtract(&value[0], &value[0], &euler[0]);
+    fixed_add(&value[0], &value[0], &slope[0]);
+  } else {
+    fixed_add(&value[0], &value[0], &euler[0]);
+    fixed_add(&value[0], &value[0], &slope[0]);
+  }
+  return fixed_round(&value[0], scale, x < 0.0);
+}
+
+// log2(e) and log10(e) in fixed limbs, each short by under 2^-320
+const LOG2_E_FIXED: uint64[6] = [
+  0x0000000000000001, 0x71547652B82FE177, 0x7D0FFDA0D23A7D11, 0xD6AEF551BAD2B4B1,
+  0x164A2CD9A342648F, 0xBC3887EEAA2ED9AC
+];
+const LOG10_E_FIXED: uint64[6] = [
+  0x0000000000000000, 0x6F2DEC549B9438CA, 0x9AADD557D699EE19, 0x1F71A30122E4D101,
+  0x1D1F96A27BC7529E, 0x3AA1277D0A0179F9
+];
+
+// ln x, log2 x or log10 x for base 0, 2 or 10, rounded once in the current mode, for positive
+// finite x whose logarithm is not exact
+@noinline export fn log_rounded(x: float64, base: int32) -> float64 {
+  var value: uint64[6];
+  var negative: bool = log_fixed(x, &value[0]);
+  if (base == 0) { return fixed_round(&value[0], 0, negative); }
+  var scaled: uint64[6];
+  if (base == 2) { fixed_multiply(&scaled[0], &value[0], &LOG2_E_FIXED[0]); }
+  else { fixed_multiply(&scaled[0], &value[0], &LOG10_E_FIXED[0]); }
+  return fixed_round(&scaled[0], 0, negative);
+}
+
+// size^exponent as value_out 2^k with k returned, from e^(exponent ln size) to 2^-300
+fn pow_value(size: float64, exponent: float64, approximate: float64, value_out: uint64*) -> int64 {
+  var logarithm: uint64[6];
+  var negative: bool = log_fixed(size, &logarithm[0]);
+  var factor: uint64[6];
+  fixed_from_double(&factor[0], magnitude(exponent));
+  var product: uint64[6];
+  fixed_multiply(&product[0], &factor[0], &logarithm[0]);
+  if (exponent < 0.0) { negative = !negative; }
+  return exp_fixed_signed(&product[0], negative, approximate, value_out);
+}
+
+// sign size^exponent from pow_value rounded once in the current mode
+@noinline export fn pow_fixed(
+  size: float64,
+  exponent: float64,
+  approximate: float64,
+  sign: float64
+) -> float64 {
+  var value: uint64[6];
+  var k: int64 = pow_value(size, exponent, approximate, &value[0]);
+  return fixed_round(&value[0], k, sign < 0.0);
+}
+
+// 1, 0 or -1 as size^exponent from pow_value is above, at or below power, a positive double
+@noinline export fn pow_side(
+  size: float64,
+  exponent: float64,
+  approximate: float64,
+  power: float64
+) -> int32 {
+  var value: uint64[6];
+  var k: int64 = pow_value(size, exponent, approximate, &value[0]);
+  return fixed_side(&value[0], k, power);
+}
+
+// sqrt(1 - a^2) as a pair for 0 <= a < 1, from (1 - a)(1 + a) in pairs, so the complement keeps
+// 2^-104 of itself in every rounding mode
+export fn complement_root(a: float64, low_out: float64*) -> float64 {
+  var less_low: float64 = 0.0;
+  var less: float64 = two_sum(1.0, -a, &less_low);
+  var more_low: float64 = 0.0;
+  var more: float64 = two_sum(1.0, a, &more_low);
+  var complement_low: float64 = 0.0;
+  var complement: float64 = multiply(less, less_low, more, more_low, &complement_low);
+  var normal: float64 = complement + complement_low;
+  complement_low = complement_low - (normal - complement);
+  return square_root(normal, complement_low, low_out);
+}
+
+// asin(s) for 2^-28 <= s <= 0.5 as a pair with an error bound: s + s^3 / 6 + s^5 q(s^2), q from
+// tests/math/sollya/asin.sol, and the bound from tests/math/gappa/asin_quick*.g
+export fn asin_quick(s: float64, low_out: float64*, bound_out: float64*) -> float64 {
+  var square_low: float64 = 0.0;
+  var square: float64 = exact_product(s, s, &square_low);
+  var fourth: float64 = square * square;
+  var eighth: float64 = fourth * fourth;
+  var head: float64 = (0.07500000000000001 + square * 0.04464285714284222) +
+                      fourth * (0.03038194444775833 + square * 0.02237215880252927);
+  var middle: float64 = (0.01735277742338997 + square * 0.013964496258158968) +
+                        fourth * (0.01155773392554343 + square * 0.009694182234016954);
+  var rest: float64 = (0.00890979252251669 + square * 0.004605737528731765) +
+                      fourth * (0.015731664127187527 + square * -0.013804128825289648) +
+                      eighth * 0.02619848204633262;
+  var q: float64 = (head + eighth * middle) + (eighth * eighth) * rest;
+  var cube_low: float64 = 0.0;
+  var cube: float64 = exact_product(s, square, &cube_low);
+  cube_low = cube_low + s * square_low;
+  var sixth_low: float64 = 0.0;
+  var sixth: float64 = exact_product(cube, 0.16666666666666666, &sixth_low);
+  sixth_low = sixth_low + (cube * 9.25185853854297e-18 + cube_low * 0.16666666666666666);
+  var tail: float64 = cube * square * q;
+  var sum_error: float64 = 0.0;
+  var sum: float64 = two_sum(s, sixth, &sum_error);
+  var low: float64 = sum_error + (sixth_low + tail);
+  var result: float64 = sum + low;
+  *low_out = low - (result - sum);
+  *bound_out = cube * 5.75e-17 + result * 5.293955920339377e-23;
+  return result;
+}
+
+// asin(sqrt((1 - a) / 2)) for 0.5 <= a < 1 as a pair with an error bound: the root's low part
+// enters through asin' = 1 / sqrt(1 - s^2) to s^6, which leaves under 2^-59.4 s^3
+export fn asin_half(a: float64, low_out: float64*, bound_out: float64*) -> float64 {
+  var half_low: float64 = 0.0;
+  var half: float64 = square_root((1.0 - a) * 0.5, 0.0, &half_low);
+  var angle_low: float64 = 0.0;
+  var angle: float64 = asin_quick(half, &angle_low, bound_out);
+  var square: float64 = half * half;
+  *low_out = angle_low + half_low * (1.0 + square * (0.5 + square * (0.375 + square * 0.3125)));
+  return angle;
+}
+
+// sign (high + low) with one rounding, so a negative result rounds the right way in every mode
+@inline export fn signed_sum(sign: float64, high: float64, low: float64) -> float64 {
+  return sign * high + sign * low;
+}
+
+// sign (e^a + side e^-a) / 2 for a in 22..711 and side 1 or -1, rounded once in the current mode:
+// exp_parts' pair within 7.5e-21 with e^-a 2^-exponent, under 2^-62, carried in its low part,
+// rounded before an exact scaling unless the result can overflow
+export fn half_exp(a: float64, side: float64, sign: float64) -> float64 {
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = exp_parts(a, &exponent, &low);
+  if (exponent <= 1024) {
+    var one: float64 = 1.0 + fraction;
+    var one_low: float64 = (fraction - (one - 1.0)) + (low + side * fall_term(fraction, exponent));
+    var clear: bool = false;
+    var rounded: float64 = round_if_within(sign * one,
+                                           sign * one_low,
+                                           1.3552527156068805e-20,
+                                           &clear);
+    if (clear) { return rounded * power_of_two(exponent - 1); }
+  }
+  return half_exp_settled(a, side, sign);
+}
+
+// e^-a 2^-exponent for e^a = 2^exponent (1 + fraction + low), to 2^-51 of itself
+fn fall_term(fraction: float64, exponent: int32) -> float64 {
+  if (exponent > 200) { return 0.0; }
+  return power_of_two(-2 * exponent) / (1.0 + fraction);
+}
+
+// half_exp past its bound: exp_accurate_parts within 2^-100, then fixed point
+@noinline fn half_exp_settled(a: float64, side: float64, sign: float64) -> float64 {
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = exp_accurate_parts(a, 0.0, &exponent, &low);
+  var clear: bool = false;
+  var rounded: float64 = scaled_one_plus_within(fraction,
+                                                low + side * fall_term(fraction, exponent),
+                                                exponent - 1,
+                                                sign,
+                                                3.1554436208840472e-30,
+                                                &clear);
+  if (clear) { return rounded; }
+  return hyperbolic_fixed(a, (int32)side, sign < 0.0);
+}
+
+// e^a + side e^-a = high + low within 2^-99 of e^a + e^-a for 0 < a < 22 and side 1 or -1, from
+// exp_accurate_parts and a double-double reciprocal
+export fn exp_spread_accurate(a: float64, side: float64, low_out: float64*) -> float64 {
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = exp_accurate_parts(a, 0.0, &exponent, &low);
+  var scale: float64 = power_of_two(exponent);
+  var one: float64 = 1.0 + fraction;
+  var growth: float64 = one * scale;
+  var growth_low: float64 = ((fraction - (one - 1.0)) + low) * scale;
+  var inverse_low: float64 = 0.0;
+  var inverse: float64 = quotient(1.0, 0.0, growth, growth_low, &inverse_low);
+  var sum_low: float64 = 0.0;
+  var sum: float64 = two_sum(growth, side * inverse, &sum_low);
+  *low_out = sum_low + (growth_low + side * inverse_low);
+  return sum;
+}
+
+// sinh a = high + low within 2^-100 of it for 0 < a < 1: a + a^3 q(a^2) with q's taylor terms
+// to a^26, those to a^12 in pairs, and the square's low part through q's slope
+export fn sinh_series(a: float64, low_out: float64*) -> float64 {
+  var square_low: float64 = 0.0;
+  var square: float64 = exact_product(a, a, &square_low);
+  var tail: float64 = 9.183689863795546e-29 + square * 1.1309962886447716e-31;
+  tail = 6.446950284384474e-26 + square * tail;
+  tail = 3.868170170630684e-23 + square * tail;
+  tail = 1.9572941063391263e-20 + square * tail;
+  tail = 8.22063524662433e-18 + square * tail;
+  tail = 2.8114572543455206e-15 + square * tail;
+  var q_low: float64 = 0.0;
+  var q: float64 = horner_step(square, 7.647163731819816e-13, 7.03872877733453e-30, tail, 0.0,
+                               &q_low);
+  q = horner_step(square, 1.6059043836821613e-10, 1.2585294588752098e-26, q, q_low, &q_low);
+  q = horner_step(square, 2.505210838544172e-08, -1.448814070935912e-24, q, q_low, &q_low);
+  q = horner_step(square, 2.7557319223985893e-06, -1.858393274046472e-22, q, q_low, &q_low);
+  q = horner_step(square, 0.0001984126984126984, 1.7209558293420705e-22, q, q_low, &q_low);
+  q = horner_step(square, 0.008333333333333333, 1.1564823173178714e-19, q, q_low, &q_low);
+  q = horner_step(square, 0.16666666666666666, 9.25185853854297e-18, q, q_low, &q_low);
+  q_low = q_low + square_low * (0.008333333333333333 + square * 0.0003968253968253968);
+  var cube_low: float64 = 0.0;
+  var cube: float64 = multiply(square, square_low, a, 0.0, &cube_low);
+  var term_low: float64 = 0.0;
+  var term: float64 = multiply(cube, cube_low, q, q_low, &term_low);
+  var sum_low: float64 = 0.0;
+  var sum: float64 = two_sum(a, term, &sum_low);
+  *low_out = sum_low + term_low;
+  return sum;
+}
+
+// the logarithm of nan, a negative, zero, infinity or one, which the kernel does not take;
+// one gives +0, which the kernel's zero differences would make -0 when rounding down
+export fn log_special(x: float64, result_out: float64*) -> bool {
+  if (x != x || x == 1.0 || x > 1.7976931348623157e308) {
+    *result_out = if (x == 1.0) 0.0 else x;
+    return true;
+  }
+  if (x <= 0.0) {
+    *result_out = __mtl_f64_from_bits(if (x == 0.0) -4503599627370496 else 0x7FF8000000000000);
+    return true;
+  }
+  return false;
+}

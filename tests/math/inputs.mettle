@@ -1,0 +1,420 @@
+// edge values, random inputs and the line printers shared by the tests/math case lists
+import "std/io";
+import "std/math/float";
+
+var seed: uint64 = 0x9E3779B97F4A7C15;
+
+export fn next_u64() -> uint64 {
+  seed = seed ^ (seed << 13);
+  seed = seed ^ (seed >> 7);
+  seed = seed ^ (seed << 17);
+  return seed;
+}
+
+export fn uniform(lo: float64, hi: float64) -> float64 {
+  var unit: float64 = (float64)(next_u64() >> 11) * 1.1102230246251565e-16;
+  return lo + (hi - lo) * unit;
+}
+
+// a random mantissa with a binary exponent in min_exponent..max_exponent, subnormals below -1022
+export fn wide(min_exponent: int64, max_exponent: int64) -> float64 {
+  var span: uint64 = (uint64)(max_exponent - min_exponent + 1);
+  var exponent: int64 = min_exponent + (int64)(next_u64() % span);
+  var fraction: int64 = (int64)(next_u64() >> 12);
+  if (exponent < -1022) { return f64_from_bits(fraction >> (-1022 - exponent)); }
+  return f64_from_bits(((exponent + 1023) << 52) | fraction);
+}
+
+export fn signed_wide(min_exponent: int64, max_exponent: int64) -> float64 {
+  var value: float64 = wide(min_exponent, max_exponent);
+  if ((next_u64() & 1) != 0) { return -value; }
+  return value;
+}
+
+export fn edge_count() -> int32 { return 31; }
+
+// each edge is also used negated
+export fn edge(i: int32) -> float64 {
+  var bits: int64[31] = [
+    0, 1, 0x000FFFFFFFFFFFFF, 0x0010000000000000, 0x7FEFFFFFFFFFFFFF, 0x7FF0000000000000,
+    0x7FF8000000000000, 0x3FF0000000000000, 0x3FEFFFFFFFFFFFFF, 0x3FF0000000000001,
+    0x3FE0000000000000, 0x4000000000000000, 0x4008000000000000, 0x3FB999999999999A,
+    0x4024000000000000, 0x7E37E43C8800759C, 0x01A56E1FC2F8F359, 0x3FF921FB54442D18,
+    0x400921FB54442D18, 0x40862E42FEFA39EF, 0x40874910D52D3051, 0x408633CE8FB9F87D,
+    0x4090000000000000, 0x4090C80000000000, 0x4090CC0000000000, 0x3FDFFFFFFFFFFFFF,
+    0x3FF8000000000000, 0x4004000000000000, 0x4330000000000000, 0x432FFFFFFFFFFFFF,
+    0x4340000000000000
+  ];
+  return f64_from_bits(bits[i]);
+}
+
+export fn edge_f32_count() -> int32 { return 23; }
+
+export fn edge_f32(i: int32) -> float32 {
+  var bits: uint32[23] = [
+    0, 1, 0x007FFFFF, 0x00800000, 0x7F7FFFFF, 0x7F800000, 0x7FC00000, 0x3F800000, 0x3F7FFFFF,
+    0x3F800001, 0x3F000000, 0x40000000, 0x3DCCCCCD, 0x41200000, 0x42B17218, 0x42CFF1B5,
+    0x43000000, 0x43160000, 0x3FC90FDB, 0x40490FDB, 0x3EFFFFFF, 0x4B000000, 0x4AFFFFFF
+  ];
+  return f32_from_bits(bits[i]);
+}
+
+// a random input for a function's own range; odd samples range over every double
+export fn draw(kind: int32, i: int64) -> float64 {
+  if ((i & 1) != 0) { return signed_wide(-1074, 1023); }
+  if (kind == 1) { return wide(-1074, 1023); }
+  if (kind == 2) { return uniform(-745.2, 709.8); }
+  if (kind == 3) { return uniform(-1075.0, 1024.0); }
+  if (kind == 4) { return uniform(-40.0, 710.0); }
+  if (kind == 5) { return uniform(-1.0, 4.0); }
+  if (kind == 6) { return uniform(-10.0, 10.0); }
+  if (kind == 7) { return uniform(-1.0, 1.0); }
+  if (kind == 8) { return uniform(-711.0, 711.0); }
+  if (kind == 9) { return uniform(-20.0, 20.0); }
+  if (kind == 10) { return 1.0 + wide(-52, 10); }
+  if (kind == 11) { return signed_wide(-10, 60); }
+  if (kind == 12) { return wide(-20, 20); }
+  if (kind == 13) { return uniform(-60.0, 60.0); }
+  if (kind == 15) { return uniform(-7.0, 28.0); }
+  if (kind == 16) { return uniform(-6.0, 6.0); }
+  if (kind == 17) { return uniform(-30.0, 175.0); }
+  if (kind == 18) { return uniform(-330.0, 310.0); }
+  // a quarter turn and a part of it from 2^-1 down to 2^-60
+  if (kind == 19) {
+    var quarters: float64 = (float64)((int64)(next_u64() % 4000) - 2000) * 0.25;
+    return quarters + ldexp(uniform(-1.0, 1.0), -(int32)(next_u64() % 60));
+  }
+  return signed_wide(-60, 60);
+}
+
+export fn draw_f32(kind: int32, i: int64) -> float32 {
+  if ((i & 1) != 0) { return (float32)signed_wide(-149, 127); }
+  if (kind == 1) { return (float32)wide(-149, 127); }
+  if (kind == 2) { return (float32)uniform(-104.0, 89.0); }
+  if (kind == 3) { return (float32)uniform(-150.0, 128.0); }
+  if (kind == 6) { return (float32)uniform(-10.0, 10.0); }
+  if (kind == 9) { return (float32)uniform(-6.0, 6.0); }
+  if (kind == 11) { return (float32)signed_wide(-10, 30); }
+  if (kind == 12) { return (float32)wide(-10, 10); }
+  if (kind == 13) { return (float32)uniform(-20.0, 20.0); }
+  if (kind == 14) { return (float32)uniform(-90.0, 90.0); }
+  if (kind == 15) { return (float32)uniform(-5.0, 11.0); }
+  return (float32)signed_wide(-20, 20);
+}
+
+export fn bits64(x: float64) -> uint64 { return (uint64)f64_bits(x); }
+
+export fn bits32(x: float32) -> uint32 { return bits_from_f32(x); }
+
+export fn one(name: string, f: fn(float64) -> float64, x: float64, set_round: fn(int32) -> void) {
+  for mode in 0..4 {
+    set_round((int32)mode);
+    var y: float64 = f(x);
+    set_round(0);
+    println("{name} {mode} {bits64(x)} {bits64(y)}");
+  }
+}
+
+export fn two(
+  name: string,
+  f: fn(float64, float64) -> float64,
+  x: float64,
+  z: float64,
+  set_round: fn(int32) -> void
+) {
+  for mode in 0..4 {
+    set_round((int32)mode);
+    var y: float64 = f(x, z);
+    set_round(0);
+    println("{name} {mode} {bits64(x)} {bits64(z)} {bits64(y)}");
+  }
+}
+
+export fn one_f32(
+  name: string,
+  f: fn(float32) -> float32,
+  x: float32,
+  set_round: fn(int32) -> void
+) {
+  for mode in 0..4 {
+    set_round((int32)mode);
+    var y: float32 = f(x);
+    set_round(0);
+    println("{name} {mode} {bits32(x)} {bits32(y)}");
+  }
+}
+
+export fn two_f32(
+  name: string,
+  f: fn(float32, float32) -> float32,
+  x: float32,
+  z: float32,
+  set_round: fn(int32) -> void
+) {
+  for mode in 0..4 {
+    set_round((int32)mode);
+    var y: float32 = f(x, z);
+    set_round(0);
+    println("{name} {mode} {bits32(x)} {bits32(z)} {bits32(y)}");
+  }
+}
+
+export fn unary(
+  name: string,
+  f: fn(float64) -> float64,
+  kind: int32,
+  count: int64,
+  set_round: fn(int32) -> void
+) {
+  for i in 0..edge_count() {
+    one(name, f, edge((int32)i), set_round);
+    one(name, f, -edge((int32)i), set_round);
+  }
+  for i in 0..count { one(name, f, draw(kind, i), set_round); }
+}
+
+export fn binary(
+  name: string,
+  f: fn(float64, float64) -> float64,
+  kind: int32,
+  count: int64,
+  set_round: fn(int32) -> void
+) {
+  for i in 0..edge_count() {
+    for j in 0..edge_count() {
+      var x: float64 = edge((int32)i);
+      var z: float64 = edge((int32)j);
+      two(name, f, x, z, set_round);
+      two(name, f, -x, z, set_round);
+      two(name, f, x, -z, set_round);
+      two(name, f, -x, -z, set_round);
+    }
+  }
+  for i in 0..count {
+    var x: float64 = draw(kind, i);
+    var z: float64 = draw(13, i);
+    if ((i & 1) != 0) { z = signed_wide(-1074, 1023); }
+    two(name, f, x, z, set_round);
+  }
+}
+
+export fn unary_f32(
+  name: string,
+  f: fn(float32) -> float32,
+  kind: int32,
+  count: int64,
+  set_round: fn(int32) -> void
+) {
+  for i in 0..edge_f32_count() {
+    one_f32(name, f, edge_f32((int32)i), set_round);
+    one_f32(name, f, -edge_f32((int32)i), set_round);
+  }
+  for i in 0..count { one_f32(name, f, draw_f32(kind, i), set_round); }
+}
+
+export fn binary_f32(
+  name: string,
+  f: fn(float32, float32) -> float32,
+  kind: int32,
+  count: int64,
+  set_round: fn(int32) -> void
+) {
+  for i in 0..edge_f32_count() {
+    for j in 0..edge_f32_count() {
+      var x: float32 = edge_f32((int32)i);
+      var z: float32 = edge_f32((int32)j);
+      two_f32(name, f, x, z, set_round);
+      two_f32(name, f, -x, z, set_round);
+      two_f32(name, f, x, -z, set_round);
+      two_f32(name, f, -x, -z, set_round);
+    }
+  }
+  for i in 0..count {
+    two_f32(name, f, draw_f32(kind, i), draw_f32(13, i), set_round);
+  }
+}
+
+export fn three(
+  name: string,
+  f: fn(float64, float64, float64) -> float64,
+  x: float64,
+  z: float64,
+  w: float64,
+  set_round: fn(int32) -> void
+) {
+  for mode in 0..4 {
+    set_round((int32)mode);
+    var y: float64 = f(x, z, w);
+    set_round(0);
+    println("{name} {mode} {bits64(x)} {bits64(z)} {bits64(w)} {bits64(y)}");
+  }
+}
+
+export fn three_f32(
+  name: string,
+  f: fn(float32, float32, float32) -> float32,
+  x: float32,
+  z: float32,
+  w: float32,
+  set_round: fn(int32) -> void
+) {
+  for mode in 0..4 {
+    set_round((int32)mode);
+    var y: float32 = f(x, z, w);
+    set_round(0);
+    println("{name} {mode} {bits32(x)} {bits32(z)} {bits32(w)} {bits32(y)}");
+  }
+}
+
+export fn scaled(
+  name: string,
+  f: fn(float64, int32) -> float64,
+  x: float64,
+  n: int32,
+  set_round: fn(int32) -> void
+) {
+  for mode in 0..4 {
+    set_round((int32)mode);
+    var y: float64 = f(x, n);
+    set_round(0);
+    println("{name} {mode} {bits64(x)} {n} {bits64(y)}");
+  }
+}
+
+export fn scaled_f32(
+  name: string,
+  f: fn(float32, int32) -> float32,
+  x: float32,
+  n: int32,
+  set_round: fn(int32) -> void
+) {
+  for mode in 0..4 {
+    set_round((int32)mode);
+    var y: float32 = f(x, n);
+    set_round(0);
+    println("{name} {mode} {bits32(x)} {n} {bits32(y)}");
+  }
+}
+
+export fn whole_32(
+  name: string,
+  f: fn(float64) -> int32,
+  x: float64,
+  set_round: fn(int32) -> void
+) {
+  for mode in 0..4 {
+    set_round((int32)mode);
+    var y: int32 = f(x);
+    set_round(0);
+    println("{name} {mode} {bits64(x)} {y}");
+  }
+}
+
+export fn whole_64(
+  name: string,
+  f: fn(float64) -> int64,
+  x: float64,
+  set_round: fn(int32) -> void
+) {
+  for mode in 0..4 {
+    set_round((int32)mode);
+    var y: int64 = f(x);
+    set_round(0);
+    println("{name} {mode} {bits64(x)} {y}");
+  }
+}
+
+export fn whole_32_f32(
+  name: string,
+  f: fn(float32) -> int32,
+  x: float32,
+  set_round: fn(int32) -> void
+) {
+  for mode in 0..4 {
+    set_round((int32)mode);
+    var y: int32 = f(x);
+    set_round(0);
+    println("{name} {mode} {bits32(x)} {y}");
+  }
+}
+
+export fn whole_64_f32(
+  name: string,
+  f: fn(float32) -> int64,
+  x: float32,
+  set_round: fn(int32) -> void
+) {
+  for mode in 0..4 {
+    set_round((int32)mode);
+    var y: int64 = f(x);
+    set_round(0);
+    println("{name} {mode} {bits32(x)} {y}");
+  }
+}
+
+export fn quotient_parts(
+  name: string,
+  f: fn(float64, float64, int32*) -> float64,
+  x: float64,
+  z: float64,
+  set_round: fn(int32) -> void
+) {
+  for mode in 0..4 {
+    var quotient: int32 = 0;
+    set_round((int32)mode);
+    var y: float64 = f(x, z, &quotient);
+    set_round(0);
+    println("{name} {mode} {bits64(x)} {bits64(z)} {bits64(y)} {quotient}");
+  }
+}
+
+export fn quotient_parts_f32(
+  name: string,
+  f: fn(float32, float32, int32*) -> float32,
+  x: float32,
+  z: float32,
+  set_round: fn(int32) -> void
+) {
+  for mode in 0..4 {
+    var quotient: int32 = 0;
+    set_round((int32)mode);
+    var y: float32 = f(x, z, &quotient);
+    set_round(0);
+    println("{name} {mode} {bits32(x)} {bits32(z)} {bits32(y)} {quotient}");
+  }
+}
+
+export fn split_parts(
+  name: string,
+  f: fn(float64, float64*) -> float64,
+  x: float64,
+  set_round: fn(int32) -> void
+) {
+  for mode in 0..4 {
+    var whole: float64 = 0.0;
+    set_round((int32)mode);
+    var y: float64 = f(x, &whole);
+    set_round(0);
+    println("{name} {mode} {bits64(x)} {bits64(y)} {bits64(whole)}");
+  }
+}
+
+export fn split_parts_f32(
+  name: string,
+  f: fn(float32, float32*) -> float32,
+  x: float32,
+  set_round: fn(int32) -> void
+) {
+  for mode in 0..4 {
+    var whole: float32 = 0.0;
+    set_round((int32)mode);
+    var y: float32 = f(x, &whole);
+    set_round(0);
+    println("{name} {mode} {bits32(x)} {bits32(y)} {bits32(whole)}");
+  }
+}
+
+// a whole number, a quarter or a half, so the rounding functions meet their ties
+export fn near_tie() -> float64 {
+  return (float64)((int64)(next_u64() % 4000001) - 2000000) / 4.0;
+}
