@@ -111,7 +111,7 @@ export fn square_root(value_high: float64, value_low: float64, low_out: float64*
   return sum;
 }
 
-// high + low rounded once when every value within bound rounds the same way
+// high + low rounded once when every value within bound rounds the same way; bound may be negative
 @inline export fn round_if_within(
   high: float64,
   low: float64,

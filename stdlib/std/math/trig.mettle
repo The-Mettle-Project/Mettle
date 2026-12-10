@@ -131,7 +131,7 @@ fn sine_pi(x: float64, turns: int64) -> float64 {
   var rounded: float64 = double_double.round_if_within(
     sign * high,
     sign * low,
-    fabs(high) * 2.6e-19,
+    high * 2.6e-19,
     &clear
   );
   if (clear) { return rounded; }
@@ -195,7 +195,7 @@ export fn tanpi(x: float64) -> float64 {
   var rounded: float64 = double_double.round_if_within(
     sign * high,
     sign * low,
-    fabs(high) * 5.2e-19,
+    high * 5.2e-19,
     &clear
   );
   if (clear) { return rounded; }

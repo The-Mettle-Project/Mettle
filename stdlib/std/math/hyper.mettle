@@ -14,7 +14,7 @@ export fn sinh(x: float64) -> float64 {
     if (a < 3.725290298461914e-09) { return round_with_tail(x, x > 0.0); }
     var low: float64 = 0.0;
     var high: float64 = hyper_stages.sinh_small(x, &low);
-    var bound: float64 = fabs(high) * 7.0e-20;
+    var bound: float64 = high * 7.0e-20;
     var rounded: float64 = high + (low - bound);
     if (rounded == high + (low + bound)) { return rounded; }
   } else if (a < 22.0) {
@@ -130,7 +130,7 @@ export fn tanh(x: float64) -> float64 {
     if (a < 3.725290298461914e-09) { return round_with_tail(x, x < 0.0); }
     var low: float64 = 0.0;
     var high: float64 = hyper_stages.tanh_small(x, &low);
-    var bound: float64 = fabs(high) * 7.0e-20;
+    var bound: float64 = high * 7.0e-20;
     var rounded: float64 = high + (low - bound);
     if (rounded == high + (low + bound)) { return rounded; }
   } else if (a < 22.0) {
