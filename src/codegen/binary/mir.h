@@ -318,6 +318,8 @@ typedef struct {
 
   int has_xmm_arg_call;
 
+  unsigned xmm_open;
+
   int cur_ir_index;
 
   const IRFunction *ir_function;
