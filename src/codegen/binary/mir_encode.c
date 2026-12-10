@@ -4676,8 +4676,12 @@ static char *mir_scan_loop_alignment(const MirFunction *fn) {
     if (header < 0 || (size_t)header >= b) {
       continue;
     }
-    if (shaped && cfg.blocks[cfg.block_of[header]].loop_header != cfg.block_of[header]) {
-      continue;
+    if (shaped) {
+      int loop = cfg.blocks[cfg.block_of[header]].loop_header;
+      if (loop < 0) {
+        continue;
+      }
+      header = cfg.blocks[loop].loop_top;
     }
     if (b - (size_t)header >= BINARY_LOOP_BIG_MIR_INSTRUCTIONS ||
         align_label[header] == 2) {

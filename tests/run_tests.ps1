@@ -4683,12 +4683,14 @@ foreach ($wideCase in @(
   }
 }
 
-# padding before a label runs whenever code falls into it, so only the head of a loop is padded
-# as one: a cold call that rejoins the path above it gets none on the way through.
+# padding before a label runs whenever code falls into it, so a loop is padded only before its
+# first block: a cold call that rejoins the path above it, or a loop's head that its first block
+# falls into, gets none on the way through.
 $padExe = $null
 foreach ($padCase in @(
     @{ Fn = "rejoins"; Check = "through" },
-    @{ Fn = "long_loop"; Check = "head" })) {
+    @{ Fn = "long_loop"; Check = "head" },
+    @{ Fn = "halves"; Check = "top" })) {
   $total++
   $padName = "loop_padding_$($padCase.Fn)"
   try {
@@ -4731,7 +4733,10 @@ foreach ($padCase in @(
         }
         if (-not $nop) { $prev = $op }
       }
-      if ($padCase.Check -eq "through" -and $ran -ne 0) { throw "$ran nops run on the way through" }
+      if ($padCase.Check -ne "head" -and $ran -ne 0) { throw "$ran nops run on the way through" }
+      if ($padCase.Check -eq "top" -and @($heads | Where-Object { $_ % 32 -eq 0 }).Count -eq 0) {
+        throw "no branch back lands on a 32-byte line"
+      }
       if ($padCase.Check -eq "head") {
         if ($heads.Count -eq 0) { throw "no branch back to the loop's head" }
         foreach ($to in $heads) {
