@@ -175,7 +175,7 @@ fn sine_cosine(
 }
 
 // sin(x + quarter_turns pi/2) for |x| < 1647099, within 2^-61.4: gappa/sine_quick*.g
-export fn sine_quick(
+@inline export fn sine_quick(
   x: float64,
   quarter_turns: int32,
   low_out: float64*,
@@ -239,7 +239,7 @@ export fn tangent_coarse(x: float64, found_out: bool*) -> float64 {
 }
 
 // tan x as a pair for |x| < 1647099, within 2^-60.4
-export fn tangent_quick(x: float64, low_out: float64*, found_out: bool*) -> float64 {
+@inline export fn tangent_quick(x: float64, low_out: float64*, found_out: bool*) -> float64 {
   var y_low: float64 = 0.0;
   var k: int64 = 0;
   var y: float64 = reduce_eighth(x, &y_low, &k, found_out);

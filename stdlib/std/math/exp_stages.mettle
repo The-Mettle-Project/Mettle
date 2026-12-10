@@ -99,7 +99,7 @@ export fn exp_reduced(
 }
 
 // e^x = 2^exponent (1 + result + low) for |x| < 746, ln2 / 128 in three parts
-export fn exp_parts(x: float64, exponent_out: int32*, low_out: float64*) -> float64 {
+@inline export fn exp_parts(x: float64, exponent_out: int32*, low_out: float64*) -> float64 {
   var scaled: float64 = x * 184.6649652337873;
   var k: int64 = double_double.round_away(scaled);
   var steps: float64 = (float64)k;
@@ -177,7 +177,7 @@ export fn exp_accurate_reduced(
 }
 
 // 2^(k / 128) e^(r + r_low) = 2^exponent (high + low) within 2^-58, |r| <= ln2 / 256
-export fn exp_fast_reduced(
+@inline export fn exp_fast_reduced(
   k: int64,
   r: float64,
   r_low: float64,
@@ -240,7 +240,7 @@ const LN10_FIXED: uint64[6] = [
   return double_double.fixed_round(&value[0], k, false);
 }
 
-export fn exp_fast(x: float64, low_out: float64*, exponent_out: int32*) -> float64 {
+@inline export fn exp_fast(x: float64, low_out: float64*, exponent_out: int32*) -> float64 {
   var scaled: float64 = x * 184.6649652337873;
   var k: int64 = double_double.round_away(scaled);
   var steps: float64 = (float64)k;

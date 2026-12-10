@@ -330,7 +330,7 @@ export fn log_near_one_accurate(f: float64, low_out: float64*) -> float64 {
 }
 
 // ln(1 + f + f_low) for f > -1, its bound in bound_out
-export fn log1p_quick(
+@inline export fn log1p_quick(
   f: float64,
   f_low: float64,
   low_out: float64*,

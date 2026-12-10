@@ -125,7 +125,7 @@ fn coefficient(table: uint64*, index: int64) -> float64 {
 }
 
 // erfc x for 0.5 <= x < 27.3 as 2^exponent (high + low), within 2^-58
-export fn erfc_quick(x: float64, low_out: float64*, exponent_out: int32*) -> float64 {
+@inline export fn erfc_quick(x: float64, low_out: float64*, exponent_out: int32*) -> float64 {
   var square_low: float64 = 0.0;
   var square: float64 = double_double.exact_product(x, x, &square_low);
   var exponent: int32 = 0;
@@ -195,7 +195,7 @@ export fn erfc_quick(x: float64, low_out: float64*, exponent_out: int32*) -> flo
 }
 
 // erf x for 2^-960 <= |x| < 0.5 as a pair, within 2^-60
-export fn erf_quick(x: float64, low_out: float64*) -> float64 {
+@inline export fn erf_quick(x: float64, low_out: float64*) -> float64 {
   var z_low: float64 = 0.0;
   var z: float64 = double_double.exact_product(x, x, &z_low);
   var z2_error: float64 = 0.0;

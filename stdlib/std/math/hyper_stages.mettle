@@ -4,7 +4,7 @@ import "std/math/exp_stages" as exp_stages;
 import "std/math/log_stages" as log_stages;
 
 // e^a + side e^-a as a pair for 0 <= a < 700 and side 1 or -1
-export fn exp_fast_spread(a: float64, side: float64, low_out: float64*) -> float64 {
+@inline export fn exp_fast_spread(a: float64, side: float64, low_out: float64*) -> float64 {
   var k: int64 = (int64)(a * 184.6649652337873 + 0.5);
   var steps: float64 = (float64)k;
   var head: float64 = a - steps * 0.0054152123482253955;
@@ -30,7 +30,7 @@ export fn exp_fast_spread(a: float64, side: float64, low_out: float64*) -> float
 }
 
 // e^x as a pair for |x| < 708, within 1.1e-20
-export fn exp_pair(x: float64, low_out: float64*) -> float64 {
+@inline export fn exp_pair(x: float64, low_out: float64*) -> float64 {
   var exponent: int32 = 0;
   var low: float64 = 0.0;
   var fraction: float64 = exp_stages.exp_parts(x, &exponent, &low);
@@ -163,7 +163,7 @@ fn inverse_square_term(a: float64, side: float64, value_out: uint64*) {
 }
 
 // sign (e^a + side e^-a) / 2 for a in 22..711, rounded once
-export fn half_exp(a: float64, side: float64, sign: float64) -> float64 {
+@inline export fn half_exp(a: float64, side: float64, sign: float64) -> float64 {
   var exponent: int32 = 0;
   var low: float64 = 0.0;
   var fraction: float64 = exp_stages.exp_parts(a, &exponent, &low);
