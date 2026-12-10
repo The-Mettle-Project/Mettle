@@ -2739,6 +2739,119 @@ static int note_namespaced_import(const char *scope, const char *path,
   return 0;
 }
 
+typedef struct {
+  char *path;
+  char **names;
+  size_t name_count;
+  size_t name_capacity;
+} PublicNames;
+
+static PublicNames *g_public_names = NULL;
+static size_t g_public_name_count = 0;
+static size_t g_public_name_capacity = 0;
+static char **g_skipped_imports = NULL;
+static size_t g_skipped_import_count = 0;
+static size_t g_skipped_import_capacity = 0;
+
+static PublicNames *public_names_for(const char *path, int create) {
+  for (size_t i = 0; i < g_public_name_count; i++) {
+    if (strcmp(g_public_names[i].path, path) == 0) {
+      return &g_public_names[i];
+    }
+  }
+  if (!create) {
+    return NULL;
+  }
+  if (g_public_name_count == g_public_name_capacity) {
+    size_t capacity = g_public_name_capacity ? g_public_name_capacity * 2 : 16;
+    PublicNames *grown = realloc(g_public_names, capacity * sizeof(PublicNames));
+    if (!grown) {
+      return NULL;
+    }
+    g_public_names = grown;
+    g_public_name_capacity = capacity;
+  }
+  PublicNames *entry = &g_public_names[g_public_name_count];
+  memset(entry, 0, sizeof(*entry));
+  entry->path = mettle_strdup(path);
+  if (!entry->path) {
+    return NULL;
+  }
+  g_public_name_count++;
+  return entry;
+}
+
+static void note_public_name(PublicNames *entry, const char *name) {
+  if (!entry || !name || strncmp(name, "__import_", 9) == 0) {
+    return;
+  }
+  if (entry->name_count == entry->name_capacity) {
+    size_t capacity = entry->name_capacity ? entry->name_capacity * 2 : 64;
+    char **grown = realloc(entry->names, capacity * sizeof(char *));
+    if (!grown) {
+      return;
+    }
+    entry->names = grown;
+    entry->name_capacity = capacity;
+  }
+  char *held = mettle_strdup(name);
+  if (held) {
+    entry->names[entry->name_count++] = held;
+  }
+}
+
+static void note_skipped_import(const char *path) {
+  if (g_skipped_import_count == g_skipped_import_capacity) {
+    size_t capacity =
+        g_skipped_import_capacity ? g_skipped_import_capacity * 2 : 16;
+    char **grown = realloc(g_skipped_imports, capacity * sizeof(char *));
+    if (!grown) {
+      return;
+    }
+    g_skipped_imports = grown;
+    g_skipped_import_capacity = capacity;
+  }
+  char *held = mettle_strdup(path);
+  if (held) {
+    g_skipped_imports[g_skipped_import_count++] = held;
+  }
+}
+
+static int skipped_import_declares(size_t from, const char *name) {
+  for (size_t i = from; i < g_skipped_import_count; i++) {
+    PublicNames *entry = public_names_for(g_skipped_imports[i], 0);
+    if (entry && path_set_contains(entry->names, entry->name_count, name)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static PublicNames *public_names_entry(int import_succeeded,
+                                       const ImportDeclaration *import_decl,
+                                       const char *path) {
+  if (!import_succeeded || import_decl->namespace_alias ||
+      import_decl->selected_count != 0) {
+    return NULL;
+  }
+  return public_names_for(path, 1);
+}
+
+static void public_names_reset(void) {
+  for (size_t i = 0; i < g_public_name_count; i++) {
+    free(g_public_names[i].path);
+    free_string_array(g_public_names[i].names, g_public_names[i].name_count);
+  }
+  free(g_public_names);
+  g_public_names = NULL;
+  g_public_name_count = 0;
+  g_public_name_capacity = 0;
+  free_string_array(g_skipped_imports, g_skipped_import_count);
+  g_skipped_imports = NULL;
+  g_skipped_import_count = 0;
+  g_skipped_import_capacity = 0;
+}
+
 static void import_path_cache_reset(void) {
   free_string_array(g_namespaced_modules, g_namespaced_module_count);
   g_namespaced_modules = NULL;
@@ -4320,9 +4433,12 @@ static void take_carried_rewrites(ImportContext *child,
                                   const ImportDeclaration *import_decl,
                                   NameRewrite **rewrites, size_t *count,
                                   size_t *capacity, int *had_error) {
-  int visible = !import_decl->namespace_alias &&
-                import_decl->selected_count == 0;
-  for (size_t r = 0; visible && r < child->carried_rewrite_count; r++) {
+  for (size_t r = 0;
+       !import_decl->namespace_alias && r < child->carried_rewrite_count; r++) {
+    if (import_decl->selected_count > 0 &&
+        !import_selected_name(import_decl, child->carried_rewrites[r].old_name)) {
+      continue;
+    }
     if (!add_name_rewrite(rewrites, count, capacity,
                           child->carried_rewrites[r].old_name,
                           child->carried_rewrites[r].new_name)) {
@@ -4363,6 +4479,41 @@ static void hand_rewrites_to_importer(ImportContext *ctx, int is_nested,
   free_name_rewrites(ctx->carried_rewrites, ctx->carried_rewrite_count);
   ctx->carried_rewrites = rewrites;
   ctx->carried_rewrite_count = count;
+}
+
+static int program_has_export(ASTNode *program) {
+  Program *source_prog = (Program *)program->data;
+  for (size_t j = 0; source_prog && j < source_prog->declaration_count; j++) {
+    if (is_declaration_exported(source_prog->declarations[j])) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static char *enter_private_scope(ImportContext *ctx, int reimport_private) {
+  if (!reimport_private) {
+    return NULL;
+  }
+  char *private_scope = malloc(24);
+  if (private_scope) {
+    snprintf(private_scope, 24, "#%u", ++g_namespace_scope_counter);
+    ctx->namespace_scope = private_scope;
+  }
+  return private_scope;
+}
+
+static const char *selected_declaration_name(Program *imported_prog_data,
+                                             const NameRewrite *rewrites,
+                                             size_t rewrite_count,
+                                             const char *selected_name) {
+  const char *renamed =
+      find_name_rewrite(rewrites, rewrite_count, selected_name);
+  if (renamed &&
+      !find_declaration_index(imported_prog_data, selected_name, NULL)) {
+    return renamed;
+  }
+  return selected_name;
 }
 
 static ASTNode *process_imports_recursive(ImportContext *ctx, ASTNode *program,
@@ -4458,6 +4609,7 @@ static ASTNode *process_imports_recursive(ImportContext *ctx, ASTNode *program,
                             full_path)) {
         if (!path_set_contains(g_privatized_modules, g_privatized_module_count,
                                full_path)) {
+          note_skipped_import(full_path);
           free(full_path);
           ast_destroy_node(decl);
           continue;
@@ -4578,18 +4730,17 @@ static ASTNode *process_imports_recursive(ImportContext *ctx, ASTNode *program,
 
         import_succeeded = imported_program != NULL;
         int source_has_export = 0;
+        size_t skipped_before = g_skipped_import_count;
         if (imported_program) {
-          Program *source_prog = (Program *)imported_program->data;
-          for (size_t j = 0; source_prog && j < source_prog->declaration_count;
-               j++) {
-            if (is_declaration_exported(source_prog->declarations[j])) {
-              source_has_export = 1;
-              break;
-            }
-          }
+          source_has_export = program_has_export(imported_program);
+          char *held_scope = import_ctx->namespace_scope;
+          char *private_scope =
+              enter_private_scope(import_ctx, reimport_private);
           imported_program = process_imports_recursive(import_ctx,
                                                        imported_program,
                                                        full_path, had_error, 1);
+          import_ctx->namespace_scope = held_scope;
+          free(private_scope);
           take_carried_rewrites(import_ctx, import_decl, &importer_rewrites,
                                 &importer_rewrite_count,
                                 &importer_rewrite_capacity, had_error);
@@ -4625,10 +4776,16 @@ static ASTNode *process_imports_recursive(ImportContext *ctx, ASTNode *program,
             } else {
               for (size_t s = 0; s < import_decl->selected_count; s++) {
                 const char *selected_name = import_decl->selected_names[s];
+                const char *declared_name = selected_declaration_name(
+                    imported_prog_data, importer_rewrites,
+                    importer_rewrite_count, selected_name);
                 size_t selected_index = 0;
 
-                if (!find_declaration_index(imported_prog_data, selected_name,
+                if (!find_declaration_index(imported_prog_data, declared_name,
                                             &selected_index)) {
+                  if (skipped_import_declares(skipped_before, selected_name)) {
+                    continue;
+                  }
                   report_selective_import_error(
                       ctx, decl, import_decl->module_name, selected_name,
                       "no top-level declaration with that name exists");
@@ -4649,7 +4806,7 @@ static ASTNode *process_imports_recursive(ImportContext *ctx, ASTNode *program,
                 }
 
                 if (path_set_add(&required_names, &required_count,
-                                 &required_capacity, selected_name) < 0) {
+                                 &required_capacity, declared_name) < 0) {
                   if (ctx->reporter) {
                     error_reporter_add_error(
                         ctx->reporter, ERROR_INTERNAL, decl->location,
@@ -4852,6 +5009,8 @@ static ASTNode *process_imports_recursive(ImportContext *ctx, ASTNode *program,
           }
 
           size_t declarations_before_import = new_declaration_count;
+          PublicNames *public_entry =
+              public_names_entry(import_succeeded, import_decl, full_path);
           for (size_t j = 0; j < imported_prog_data->declaration_count; j++) {
             ASTNode *imp_decl = imported_prog_data->declarations[j];
             int include_decl = import_succeeded ? include_all : 0;
@@ -4870,6 +5029,7 @@ static ASTNode *process_imports_recursive(ImportContext *ctx, ASTNode *program,
                                                  imp_decl)) {
               ast_destroy_node(imp_decl);
             } else if (include_decl && !repeated_alias) {
+              note_public_name(public_entry, get_declaration_name(imp_decl));
               ADD_DECL(imp_decl);
             } else {
               ast_destroy_node(imp_decl);
@@ -5047,6 +5207,7 @@ int resolve_imports_with_options(ASTNode *program, const char *base_path,
     free(g_privatized_modules[i]);
   }
   g_privatized_module_count = 0;
+  public_names_reset();
   for (size_t i = 0; i < g_kept_resolved_count; i++) {
     free(g_kept_resolved_files[i]);
   }

@@ -8658,6 +8658,16 @@ static void compile_prepend_auto_imports(const CompilerOptions *options,
   if (options->prelude) {
     auto_imports[auto_import_count++] = "std/prelude";
   }
+  const char *fenv_hooks = NULL;
+  if (options->emit_arm64 || mtlc_target()->arch == MTLC_TARGET_ARCH_AARCH64) {
+    fenv_hooks = "std/rt/fenv_a64";
+  } else if (mtlc_target()->arch == MTLC_TARGET_ARCH_X86_64) {
+    fenv_hooks = "std/rt/fenv_x86";
+  }
+  if (fenv_hooks && (compile_program_imports(program, "std/fenv") ||
+                     compile_modules_import_fenv(options->input_filename))) {
+    auto_imports[auto_import_count++] = fenv_hooks;
+  }
   if (options->native_heap && !compile_targets_riscv()) {
     auto_imports[auto_import_count++] = "std/alloc";
   }
