@@ -1710,29 +1710,33 @@ export fn tgamma_accurate(x: float64, found_out: bool*) -> float64 {
   return double_double.scaled_one_plus_within(fraction, low, exponent, sign, bound, found_out);
 }
 
-// ln gamma(a) for 12 <= a < 2^52 as a pair by stirling's series, within about 2^-63
+// ln gamma(a) for 12 <= a < 2^52 as a pair by stirling's series, within about 2^-62
 @inline export fn lgamma_stirling_fast(a: float64, low_out: float64*) -> float64 {
   var log_low: float64 = 0.0;
   var logarithm: float64 = log_stages.log_fast(a, &log_low);
-  var shifted: float64 = a - 0.5;
-  var product_low: float64 = 0.0;
-  var product: float64 = double_double.exact_product(shifted, logarithm, &product_low);
-  var difference_low: float64 = 0.0;
-  var difference: float64 = fast_two_sum(product, -a, &difference_low);
-  var sum_low: float64 = 0.0;
-  var sum: float64 = fast_two_sum(difference, 0.9189385332046728, &sum_low);
   var w: float64 = 1.0 / a;
   var w2: float64 = w * w;
   var w4: float64 = w2 * w2;
-  var series: float64 = w * (0.08333333333333333 +
-                             w2 * (((-0.002777777777777778 + w2 * 0.0007936507936507937) +
-                                    w4 * (-0.0005952380952380953 + w2 * 0.0008417508417508417)) +
-                                   (w4 * w4) * ((-0.0019175269175269176 +
-                                                 w2 * 0.00641025641025641) +
-                                                w4 * -0.029550653594771242)));
+  var near: float64 = __mtl_fma(
+    w4,
+    __mtl_fma(w2, 0.0008417508417508417, -0.0005952380952380953),
+    __mtl_fma(w2, 0.0007936507936507937, -0.002777777777777778)
+  );
+  var far: float64 = __mtl_fma(
+    w4,
+    -0.029550653594771242,
+    __mtl_fma(w2, 0.00641025641025641, -0.0019175269175269176)
+  );
+  var series: float64 = __mtl_fma(w * w2, __mtl_fma(w4 * w4, far, near), w * 0.08333333333333333);
+  var start_low: float64 = 0.0;
+  var start: float64 = fast_two_sum(-a, 0.9189385332046728, &start_low);
+  var shifted: float64 = a - 0.5;
+  var product_low: float64 = 0.0;
+  var product: float64 = double_double.exact_product(shifted, logarithm, &product_low);
   var tail_low: float64 = 0.0;
-  var tail: float64 = fast_two_sum(sum, series, &tail_low);
-  *low_out = tail_low + ((sum_low + difference_low) +
+  var tail: float64 = fast_two_sum(product, start, &tail_low);
+  // the series stays under 1/(12 a), so its rounding in the low part is under 2^-63 of the result
+  *low_out = tail_low + ((series + start_low) +
                          (product_low + (shifted * log_low + (w * 4.625929269271485e-18 -
                                                               3.8782941580672414e-17))));
   return tail;
