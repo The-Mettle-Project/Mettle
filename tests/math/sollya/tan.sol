@@ -1,0 +1,26 @@
+prec = 300;
+display = decimal;
+r = pi / 512 * (1 + 2^-20);
+g = tan(x) - x;
+p = fpminimax(g, [|3, 5, 7, 9|], [|D...|], [2^-100; r], floating, relative);
+e = sup(supnorm(x + p, tan(x), [2^-100; r], relative, 2^-20));
+worst = e;
+printdouble(0);
+printdouble(0);
+printdouble(1);
+printdouble(0);
+for j from 2 to 9 do printdouble(coeff(p, j));
+for k from 1 to 64 do {
+  g = tan(k * pi / 256 + x);
+  p = fpminimax(g, 9, [|DD, DD, D...|], [-r; r], floating, relative);
+  e = sup(supnorm(p, g, [-r; r], relative, 2^-20));
+  if e > worst then worst = e;
+  for j from 0 to 1 do {
+    h = round(coeff(p, j), D, RN);
+    printdouble(h);
+    printdouble(coeff(p, j) - h);
+  };
+  for j from 2 to 9 do printdouble(coeff(p, j));
+};
+print("tan cells error 2^", evaluate(log2(worst), 1));
+quit;

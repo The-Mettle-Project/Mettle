@@ -51,8 +51,8 @@ export fn tan(x: float64) -> float64 {
   if (a < 1647099.0) {
     var low: float64 = 0.0;
     var found: bool = false;
-    var high: float64 = trig_stages.tangent_pair(x, &low, &found);
-    var bound: float64 = fabs(high) * 6.4e-19;
+    var high: float64 = trig_stages.tangent_pair(a, __mtl_f64_bits(x), &low, &found);
+    var bound: float64 = high * 8.4e-20;
     var rounded: float64 = high + (low - bound);
     if (found && rounded == high + (low + bound)) { return rounded; }
   }
