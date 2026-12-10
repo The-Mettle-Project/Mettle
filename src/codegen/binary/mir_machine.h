@@ -17,7 +17,8 @@ typedef enum {
   MIR_OPF_CLOBBERS_EVERY_GP = 1u << 8,
   MIR_OPF_CLOBBERS_LISTED_BY_KERNEL = 1u << 9,
   MIR_OPF_LABEL_BRANCH = 1u << 10,
-  MIR_OPF_CONDITIONAL_BRANCH = 1u << 11
+  MIR_OPF_CONDITIONAL_BRANCH = 1u << 11,
+  MIR_OPF_ORDERS_MEMORY = 1u << 12
 } MirOpFlag;
 
 typedef struct {
