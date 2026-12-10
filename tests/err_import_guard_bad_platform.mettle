@@ -1,4 +1,4 @@
-// An import guard platform must be 'windows', 'linux', 'macos' or 'posix'.
+// an import guard names a platform or cpu mettle knows; solaris is neither
 
 import "std/core" if solaris;
 

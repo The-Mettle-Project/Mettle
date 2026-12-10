@@ -1,0 +1,33 @@
+import "std/io";
+struct H { f: fn(uint8) -> uint8[3]; }
+@noinline fn three(x: uint8) -> uint8[3] {
+  var r: uint8[3];
+  r[0] = x;
+  r[1] = x + (uint8)1;
+  r[2] = x + (uint8)2;
+  return r;
+}
+@noinline fn twelve(x: int32) -> int32[3] {
+  var r: int32[3];
+  r[0] = x;
+  r[1] = x * 2;
+  r[2] = x * 3;
+  return r;
+}
+var g: fn(uint8) -> uint8[3] = &three;
+fn sum(f: fn(uint8) -> uint8[3], x: uint8) -> int32 {
+  var r: uint8[3] = f(x);
+  return (int32)r[0] + (int32)r[1] + (int32)r[2];
+}
+fn main() -> int32 {
+  var f: fn(uint8) -> uint8[3] = three;
+  var w: fn(int32) -> int32[3] = twelve;
+  var h: H;
+  h.f = &three;
+  var c: Fn(uint8) -> uint8[3] = fn(v: uint8) -> uint8[3] { return three(v); };
+  var r: uint8[3];
+  r = f((uint8)5);
+  var q: int32[3] = w(7);
+  println("{r[2]} {g((uint8)1)[1]} {h.f((uint8)2)[0]} {c((uint8)3)[2]} {sum(f, (uint8)4)} {q[2]}");
+  return 0;
+}

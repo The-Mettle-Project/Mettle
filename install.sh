@@ -74,12 +74,13 @@ case "$os" in
   Darwin)
     die "releases ship Linux and Windows builds only. On macOS, build from source: git clone https://github.com/$REPO && cd Mettle && make -j\"\$(sysctl -n hw.ncpu)\""
     ;;
-  *) die "unsupported OS '$os'. Mettle ships Linux and Windows builds." ;;
+  *) die "unsupported OS '$os'. Releases are built for Linux and Windows on x86-64." ;;
 esac
 
 case "$arch" in
   x86_64|amd64) arch="x64" ;;
-  *) die "unsupported architecture '$arch'. Mettle currently targets x86-64." ;;
+  *) die "no release build for $arch. Build Mettle from source:
+  https://github.com/$REPO#install" ;;
 esac
 
 target="${platform}-${arch}"
@@ -200,15 +201,16 @@ else
 fi
 
 # --- toolchain check (detect + guide; do not auto-install) ------------------
-printf '\n%sChecking the C toolchain Mettle links with...%s\n' "$DIM" "$RESET"
+printf '\n%sChecking for the optional C toolchain...%s\n' "$DIM" "$RESET"
 missing=""
 need ld || missing="ld"
 need cc || need gcc || missing="${missing:+$missing }cc/gcc"
 
 if [ -n "$missing" ]; then
   warn "Missing: $missing"
-  printf '  Mettle compiles to native code but links the final executable with the\n'
-  printf '  system linker. Install a C toolchain:\n'
+  printf '  Mettle links programs with its own linker, so builds work without these.\n'
+  printf '  --link-arg needs gcc, and ld and gcc are the fallback if that linker fails.\n'
+  printf '  To install them:\n'
   if need apt-get; then
     printf '    %ssudo apt-get install build-essential%s\n' "$BOLD" "$RESET"
   elif need dnf; then

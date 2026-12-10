@@ -495,6 +495,8 @@ typedef struct {
   size_t module_symbol_count;
   size_t module_symbol_capacity;
   int main_wants_argc_argv;
+  /* -s: a failed check calls the crash handler, which can resume at a recovery point */
+  int traced_traps;
   const char **alias_globals;
   size_t alias_global_count;
   int alias_globals_computed;

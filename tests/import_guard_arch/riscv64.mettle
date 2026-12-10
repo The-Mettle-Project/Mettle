@@ -1,0 +1,2 @@
+// taken only on 64-bit riscv targets
+export const GUARD_ARCH = 3;

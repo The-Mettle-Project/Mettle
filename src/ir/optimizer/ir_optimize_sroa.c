@@ -330,7 +330,7 @@ static int ir_sroa_load_pieces(IRInstructionVector *vec,
 static int ir_sroa_narrow_fn_pointer(const MtlcType *field,
                                      const IRSroaSlot *slot) {
   return field && field->kind == MTLC_TYPE_FUNCTION_POINTER &&
-         !field->closure_env && field->name && !slot->is_float &&
+         field->name && !slot->is_float &&
          field->size < 8 && (long long)field->size == slot->size;
 }
 

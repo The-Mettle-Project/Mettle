@@ -1,0 +1,24 @@
+type AfterOne = int32 where pin: (pin - 1) % 4 == 0;
+type LowBits = int32 where pin: (pin & 3) == 1;
+type Halves = int32 where pin: (pin + 4) / 8 % 2 == 0;
+type Spread = int32 where pin: pin - (pin - 2) * 3 > 0 - (1 - pin);
+
+fn after_one(p: AfterOne) -> int32 {
+  return p;
+}
+
+fn low_bits(p: LowBits) -> int32 {
+  return p;
+}
+
+fn halves(p: Halves) -> int32 {
+  return p;
+}
+
+fn spread(p: Spread) -> int32 {
+  return p;
+}
+
+fn main() -> int32 {
+  return after_one(6) + low_bits(6) + halves(6) + spread(1);
+}

@@ -15,6 +15,9 @@ typedef struct {
   int target_is_bare;
   int target_is_uefi;
   int target_riscv_linux_bits;
+  int target_riscv_bare;
+  /* 64 or 32 on any riscv target, linux or a board; 0 otherwise */
+  int target_riscv_bits;
   const char *runtime_directory;
   int gpu_provider_metal;
   const char *board;

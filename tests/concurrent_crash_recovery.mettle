@@ -1,26 +1,19 @@
-// Concurrent crash recovery. Eight threads crash at the same moment, round
-// after round, alternating a trapped divide by zero (the runtime's trap path)
-// and a write through a wild pointer (its signal path). Each crash resumes at
-// the thread's own recovery point through mettle_crash_set_live_recovery.
-// The crash handler used to keep one process-wide "in handler" flag, so a
-// second crash during the first one's report ended the process. Now one
-// report is written at a time and every crash is recovered.
-// Build with -s. Prints CONCURRENT CRASH OK / FAIL.
+// eight threads crash at once, round after round, by a trapped divide and a wild write; each
+// resumes at its own recovery point. build with -s; prints CONCURRENT CRASH OK or FAIL
 
 import "std/io";
 import "std/thread";
 import "import_fixtures/concurrent_crash_x86_64" if x86_64;
 import "import_fixtures/concurrent_crash_aarch64" if aarch64;
-
-extern fn mettle_crash_set_live_recovery(point: int64, wait: int64, jump: int64) with none;
+import "import_fixtures/concurrent_crash_riscv64" if riscv64;
+import "import_fixtures/concurrent_crash_riscv32" if riscv32;
 
 const THREADS: int64 = 8;
 const ROUNDS: int64 = 40;
 const SPAN: int64 = 262144;  // stack below the recovery point that counts as the thread's
 
-// One thread's recovery point. regs follows the layout the runtime
-// restores: on x86-64 rbx, rbp, (unused), (unused), r12, r13, r14, r15, rsp,
-// rip; on AArch64 x19 to x28, x29, sp, pc, d8 to d15.
+// one thread's recovery point in the layout the runtime restores, a pointer wide each: x86-64
+// rbx, rbp, 2 unused, r12..r15, rsp, rip; aarch64 x19..x29, sp, pc, d8..d15; riscv s0..s11, sp, pc
 struct Slot {
   regs: int64[SLOT_WORDS];
   lo: int64;

@@ -7121,9 +7121,11 @@ static int parser_parse_import_guard(Parser *parser, char **out_guard) {
   const char *name = parser->current_token.value;
   if (strcmp(name, "windows") != 0 && strcmp(name, "linux") != 0 &&
       strcmp(name, "macos") != 0 && strcmp(name, "posix") != 0 &&
-      strcmp(name, "x86_64") != 0 && strcmp(name, "aarch64") != 0) {
+      strcmp(name, "x86_64") != 0 && strcmp(name, "aarch64") != 0 &&
+      strcmp(name, "riscv64") != 0 && strcmp(name, "riscv32") != 0) {
     parser_set_error(parser, "Import guard must be 'windows', 'linux', "
-                             "'macos', 'posix', 'x86_64' or 'aarch64'");
+                             "'macos', 'posix', 'x86_64', 'aarch64', "
+                             "'riscv64' or 'riscv32'");
     return 0;
   }
   *out_guard = strdup(name);
