@@ -7663,6 +7663,10 @@ int ir_program_eliminate_dead_functions(IRProgram *program, int keep_exports) {
   }
 
   for (size_t i = 0; i < program->module_symbol_count; i++) {
+    if (program->module_symbols[i].is_extern) {
+      ir_dead_fn_mark(&table, program->module_symbols[i].link_name, live,
+                      worklist, &worklist_count);
+    }
     ir_dead_fn_mark(&table, program->module_symbols[i].init_symbol_ref, live,
                     worklist, &worklist_count);
     for (size_t r = 0; r < program->module_symbols[i].init_reloc_count; r++) {

@@ -1,0 +1,61 @@
+// std/fenv on aarch64: fpsr and fpcr read and written in the fcsr layout std/fenv keeps
+
+fn status_read() -> uint64 {
+  var word: uint64 = 0;
+  asm {
+    mrs x9, fpsr
+    str x9, {word}
+  }
+  return word;
+}
+
+fn status_write(word: uint64) {
+  asm {
+    ldr x9, {word}
+    msr fpsr, x9
+  }
+}
+
+fn control_read() -> uint64 {
+  var word: uint64 = 0;
+  asm {
+    mrs x9, fpcr
+    str x9, {word}
+  }
+  return word;
+}
+
+fn control_write(word: uint64) {
+  asm {
+    ldr x9, {word}
+    msr fpcr, x9
+  }
+}
+
+// fpsr keeps invalid, divide by zero, overflow, underflow and inexact in bits 0 to 4, and fpcr the
+// rounding as nearest, up, down and toward zero in bits 22 and 23
+export fn __mettle_fe_get() -> uint32 {
+  var status: uint32 = (uint32)status_read();
+  var flags: uint32 = ((status >> 4) & 1) | (((status >> 3) & 1) << 1) |
+                      (((status >> 2) & 1) << 2) | (((status >> 1) & 1) << 3) | ((status & 1) << 4);
+  var control: uint32 = (uint32)(control_read() >> 22) & 3;
+  var mode: uint32 = 0;
+  if (control == 1) { mode = 3; }
+  if (control == 2) { mode = 2; }
+  if (control == 3) { mode = 1; }
+  return flags | (mode << 5);
+}
+
+// nearest with ties away from zero has no fpcr setting, so it reads back as nearest
+export fn __mettle_fe_put(word: uint32) {
+  var status: uint64 = (uint64)(((word >> 4) & 1) | (((word >> 3) & 1) << 1) |
+                                (((word >> 2) & 1) << 2) | (((word >> 1) & 1) << 3) |
+                                ((word & 1) << 4));
+  status_write((status_read() & ~((uint64)0x1F)) | status);
+  var mode: uint32 = (word >> 5) & 7;
+  var control: uint64 = 0;
+  if (mode == 1) { control = 3; }
+  if (mode == 2) { control = 2; }
+  if (mode == 3) { control = 1; }
+  control_write((control_read() & ~((uint64)3 << 22)) | (control << 22));
+}

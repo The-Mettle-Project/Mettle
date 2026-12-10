@@ -1053,6 +1053,13 @@ static void emit_string_literal_address(Arm64Emit *e, Arm64ObjectContext *object
 static const IRModuleSymbol *module_function(const IRProgram *program,
                                              const char *name);
 
+static const char *own_callee(const IRProgram *prog, const char *name) {
+  if (prog_fn_index(prog, name) >= 0) return name;
+  const IRModuleSymbol *callee = module_function(prog, name);
+  const char *link_name = callee && callee->is_extern ? module_link_name(callee) : NULL;
+  return link_name && prog_fn_index(prog, link_name) >= 0 ? link_name : NULL;
+}
+
 static int call_stub_index(const IRProgram *prog, const char *name) {
   int stub = runtime_stub_index(name);
   if (stub >= 0) return stub;
@@ -2961,8 +2968,9 @@ static int encode_call_instruction(const Arm64Scope *scope,
       emit_lea_local(e, ARM64_X8, sret_buffer_for(slots, in));
     }
     int stub = object ? -1 : call_stub_index(prog, in->text);
-    if (prog_fn_index(prog, in->text) >= 0) {
-      arm64_emit_bl(e, label_for(e, fns, in->text));
+    const char *own = own_callee(prog, in->text);
+    if (own) {
+      arm64_emit_bl(e, label_for(e, fns, own));
     } else if (object) {
       if (!emit_external_call(e, object, prog, in->text)) {
         break;
@@ -5439,7 +5447,7 @@ int arm64_ir_encode_program(Arm64Emit *e, const IRProgram *prog,
     for (size_t k = 0; k < f->instruction_count; k++) {
       const IRInstruction *in = &f->instructions[k];
       const char *referenced[5] = {
-          in->op == IR_OP_CALL ? in->text : NULL,
+          in->op == IR_OP_CALL ? own_callee(prog, in->text) : NULL,
           in->dest.kind == IR_OPERAND_SYMBOL ? in->dest.name : NULL,
           in->lhs.kind == IR_OPERAND_SYMBOL ? in->lhs.name : NULL,
           in->rhs.kind == IR_OPERAND_SYMBOL ? in->rhs.name : NULL, NULL};

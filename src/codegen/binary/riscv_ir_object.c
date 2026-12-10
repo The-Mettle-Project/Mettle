@@ -179,7 +179,15 @@ const char *rv_libm_alias(const char *name) {
       {"frexpf", "__mettle_m_frexpf"},
       {"modff", "__mettle_m_modff"},
       {"fma", "__mettle_m_fma"},
-      {"fmaf", "__mettle_m_fmaf"}};
+      {"fmaf", "__mettle_m_fmaf"},
+      {"erf", "__mettle_m_erf"},
+      {"erfc", "__mettle_m_erfc"},
+      {"lgamma", "__mettle_m_lgamma"},
+      {"tgamma", "__mettle_m_tgamma"},
+      {"erff", "__mettle_m_erff"},
+      {"erfcf", "__mettle_m_erfcf"},
+      {"lgammaf", "__mettle_m_lgammaf"},
+      {"tgammaf", "__mettle_m_tgammaf"}};
   size_t i;
   if (!name) {
     return NULL;
