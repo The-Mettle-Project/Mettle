@@ -249,9 +249,52 @@ typedef struct {
   size_t size;
 } IRInlineMeasured;
 
+#define IR_INLINE_PRINT_SLOTS 4096u
+
+typedef struct {
+  const IRFunction *function;
+  unsigned long long touched;
+  unsigned long long printed;
+  uint64_t fingerprint;
+} IRInlinePrint;
+
+static MTLC_THREAD_LOCAL IRInlinePrint g_inline_prints[IR_INLINE_PRINT_SLOTS];
+static MTLC_THREAD_LOCAL unsigned long long g_inline_epoch = 0;
+
+static IRInlinePrint *ir_inline_print_slot(const IRFunction *function) {
+  IRInlinePrint *slot =
+      &g_inline_prints[((uintptr_t)function >> 4) &
+                       (IR_INLINE_PRINT_SLOTS - 1u)];
+  if (slot->function != function) {
+    slot->function = function;
+    slot->touched = ++g_inline_epoch;
+    slot->printed = 0;
+  }
+  return slot;
+}
+
+static void ir_inline_function_changes(const IRFunction *function) {
+  if (g_inline_epoch) {
+    ir_inline_print_slot(function)->touched = ++g_inline_epoch;
+  }
+}
+
+static uint64_t ir_inline_fingerprint(const IRFunction *function) {
+  IRInlinePrint *slot;
+  if (!g_inline_epoch) {
+    return ir_function_fingerprint(function);
+  }
+  slot = ir_inline_print_slot(function);
+  if (slot->printed <= slot->touched) {
+    slot->fingerprint = ir_function_fingerprint(function);
+    slot->printed = ++g_inline_epoch;
+  }
+  return slot->fingerprint;
+}
+
 static size_t ir_inline_measured_size(const IRFunction *function) {
   static MTLC_THREAD_LOCAL IRInlineMeasured cached[IR_INLINE_SIZE_CACHE];
-  uint64_t fingerprint = ir_function_fingerprint(function);
+  uint64_t fingerprint = ir_inline_fingerprint(function);
   size_t slot = (size_t)(((uintptr_t)function >> 4) ^ fingerprint) &
                 (IR_INLINE_SIZE_CACHE - 1u);
   IRInlineMeasured *entry = &cached[slot];
@@ -2077,6 +2120,7 @@ static int ir_inline_calls_in_function(IRProgram *program, IRFunction *function,
     return 0;
   }
 
+  ir_inline_function_changes(function);
   if (g_inline_constant_calls) {
     int folded = 0;
     if (!ir_constant_locals_function(function, &folded)) {
@@ -2171,6 +2215,7 @@ static int ir_inline_calls_in_function(IRProgram *program, IRFunction *function,
   vector.items = NULL;
   vector.count = 0;
   vector.capacity = 0;
+  ir_inline_function_changes(function);
 
   if (local_changed && changed) {
     *changed = 1;
@@ -2280,6 +2325,7 @@ static int ir_inline_self_calls_once(const IRProgram *program,
   vector.items = NULL;
   vector.count = 0;
   vector.capacity = 0;
+  ir_inline_function_changes(function);
 
   if (local_changed && changed) {
     *changed = 1;
@@ -2617,8 +2663,21 @@ static void ir_inline_sole_clear(void) {
   g_inline_sole_count = 0;
 }
 
+static int ir_inline_rounds_run(IRProgram *program, int rounds, int sole,
+                                int *changed, int *ran_out);
+
 static int ir_inline_rounds(IRProgram *program, int rounds, int sole,
                             int *changed, int *ran_out) {
+  int ok;
+  memset(g_inline_prints, 0, sizeof(g_inline_prints));
+  g_inline_epoch = 1;
+  ok = ir_inline_rounds_run(program, rounds, sole, changed, ran_out);
+  g_inline_epoch = 0;
+  return ok;
+}
+
+static int ir_inline_rounds_run(IRProgram *program, int rounds, int sole,
+                                int *changed, int *ran_out) {
   *ran_out = 1;
   for (int round = 0; round < rounds; round++) {
     int round_changed = 0;
