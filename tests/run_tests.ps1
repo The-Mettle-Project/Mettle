@@ -4599,6 +4599,47 @@ foreach ($movedPath in @("tests/codegen/threaded_dispatch.mettle", "tests/codege
   }
 }
 
+# a branch on a compare's bool that is read again takes the compare's flags with no test,
+# unless an instruction or a path between them could change the flags or the bool.
+$flagsExe = $null
+foreach ($flagsCase in @(
+    @{ Fn = "kept"; Tests = 0 },
+    @{ Fn = "negated"; Tests = 1 },
+    @{ Fn = "clobbered"; Tests = 1 },
+    @{ Fn = "replaced"; Tests = 1 },
+    @{ Fn = "merged"; Tests = 2 })) {
+  $total++
+  $flagsName = "setcc_flags_$($flagsCase.Fn)"
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+    if ($null -eq $flagsExe) {
+      $flagsExe = Join-Path $tmpDir "setcc_flags.exe"
+      $buildOut = & $CompilerPath --build -s --release "tests/codegen/setcc_flags.mettle" -o $flagsExe 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { $flagsExe = $null; throw "build failed: $buildOut" }
+      $runOut = & $flagsExe 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { throw "program returned ${LASTEXITCODE}: $runOut" }
+    }
+    if ((Get-Command nm -ErrorAction SilentlyContinue) -and (Get-Command objdump -ErrorAction SilentlyContinue)) {
+      $symbols = @(& nm -n $flagsExe | Where-Object { $_ -notmatch "Lmettledbg" })
+      $at = -1
+      for ($k = 0; $k -lt $symbols.Count; $k++) {
+        if ($symbols[$k] -match " $($flagsCase.Fn)$") { $at = $k; break }
+      }
+      if ($at -lt 0 -or $at + 1 -ge $symbols.Count) { throw "no symbol $($flagsCase.Fn)" }
+      $lo = ($symbols[$at] -split " ")[0]
+      $hi = ($symbols[$at + 1] -split " ")[0]
+      $code = & objdump -d --no-show-raw-insn "--start-address=0x$lo" "--stop-address=0x$hi" $flagsExe | Out-String
+      $tests = [regex]::Matches($code, "(?m)\ttest\s").Count
+      if ($tests -ne $flagsCase.Tests) { throw "$tests test where $($flagsCase.Tests)" }
+    }
+    Write-CaseResult -Name $flagsName -Passed $true
+  }
+  catch {
+    $failed++
+    Write-CaseResult -Name $flagsName -Passed $false -Reason $_.Exception.Message
+  }
+}
+
 # Which loads leave a loop, read from the IR after each pass. A fixture only
 # proves the answer is right, and a hoist that stopped firing leaves it right.
 foreach ($hoistCase in @(
