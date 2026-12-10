@@ -387,8 +387,33 @@ static void mir_cfg_assign_headers(MirCfg *cfg, int header,
   }
 }
 
-static void mir_cfg_visit_loops(MirCfg *cfg, unsigned char *member, int *work,
-                                int assign) {
+static void mir_cfg_count_loops(MirCfg *cfg, unsigned char *member,
+                                unsigned char *body, int *work) {
+  for (size_t h = 0; h < cfg->block_count; h++) {
+    int any = 0;
+    for (int e = cfg->blocks[h].pred_head; e >= 0; e = cfg->edge_next[e]) {
+      int p = cfg->edge_to[e];
+      if (!mir_cfg_is_back_edge(cfg, (size_t)p, (int)h)) {
+        continue;
+      }
+      if (!any) {
+        memset(body, 0, cfg->block_count);
+        any = 1;
+      }
+      mir_cfg_loop_members(cfg, (int)h, p, member, work);
+      for (size_t k = 0; k < cfg->block_count; k++) {
+        body[k] |= member[k];
+      }
+    }
+    for (size_t k = 0; any && k < cfg->block_count; k++) {
+      if (body[k]) {
+        cfg->blocks[k].loop_depth++;
+      }
+    }
+  }
+}
+
+static void mir_cfg_visit_loops(MirCfg *cfg, unsigned char *member, int *work) {
   for (size_t b = 0; b < cfg->block_count; b++) {
     for (int e = cfg->blocks[b].succ_head; e >= 0; e = cfg->edge_next[e]) {
       int h = cfg->edge_to[e];
@@ -396,15 +421,7 @@ static void mir_cfg_visit_loops(MirCfg *cfg, unsigned char *member, int *work,
         continue;
       }
       mir_cfg_loop_members(cfg, h, (int)b, member, work);
-      if (assign) {
-        mir_cfg_assign_headers(cfg, h, member);
-        continue;
-      }
-      for (size_t k = 0; k < cfg->block_count; k++) {
-        if (member[k]) {
-          cfg->blocks[k].loop_depth++;
-        }
-      }
+      mir_cfg_assign_headers(cfg, h, member);
     }
   }
 }
@@ -412,15 +429,18 @@ static void mir_cfg_visit_loops(MirCfg *cfg, unsigned char *member, int *work,
 static int mir_cfg_build_loops(MirCfg *cfg) {
   size_t n = cfg->block_count;
   unsigned char *member = (unsigned char *)malloc(n);
+  unsigned char *body = (unsigned char *)malloc(n);
   int *work = (int *)malloc(n * sizeof(int));
-  if (!member || !work) {
+  if (!member || !body || !work) {
     free(member);
+    free(body);
     free(work);
     return 0;
   }
-  mir_cfg_visit_loops(cfg, member, work, 0);
-  mir_cfg_visit_loops(cfg, member, work, 1);
+  mir_cfg_count_loops(cfg, member, body, work);
+  mir_cfg_visit_loops(cfg, member, work);
   free(member);
+  free(body);
   free(work);
   cfg->insn_depth = (unsigned char *)calloc(cfg->fn->insn_count, 1);
   if (!cfg->insn_depth) {
