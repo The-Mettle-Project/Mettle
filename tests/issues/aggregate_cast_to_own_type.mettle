@@ -1,0 +1,49 @@
+// a struct, enum, array, slice or string cast to its own type keeps its value
+import "std/io";
+
+struct Point {
+  x: int64;
+  y: int64;
+}
+
+enum Shape {
+  Circle(int64),
+  Square(int64),
+}
+
+fn area(p: Point) -> int64 {
+  return p.x * p.y;
+}
+
+fn same(p: Point) -> Point {
+  return (Point)p;
+}
+
+fn total(v: int64[]) -> int64 {
+  var s: int64 = 0;
+  for i: int64 in 0..v.length { s = s + v[i]; }
+  return s;
+}
+
+fn main() -> int32 {
+  var p: Point;
+  p.x = 3;
+  p.y = 4;
+  var q: Point = (Point)p;
+  var r: Point = same(p);
+  var s: Shape = Shape.Square(5);
+  match ((Shape)s) {
+    case Circle(c): { println("circle {c}"); }
+    case Square(w): { println("square {w}"); }
+  }
+  var a: int64[3];
+  a[0] = 1;
+  a[1] = 2;
+  a[2] = 3;
+  var b: int64[3] = (int64[3])a;
+  var v: int64[] = a;
+  var name: string = "hey";
+  var t: string = (string)name;
+  println("{q.x} {r.y} {area((Point)p)} {b[2]} {total((int64[])v)} {t}");
+  return 0;
+}
