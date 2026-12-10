@@ -5,27 +5,38 @@ import "std/math/double_double" as double_double;
 import "std/math/trig_stages" as trig_stages;
 
 export fn sin(x: float64) -> float64 {
-  if (is_finite(x) == 0) { return NAN(); }
+  var a: float64 = fabs(x);
   // below 2^-27 the result is x - x^3 / 6
-  if (fabs(x) < 7.450580596923828e-09) { return round_with_tail(x, x < 0.0); }
-  if (fabs(x) < 1647099.0) {
-    var quick_low: float64 = 0.0;
-    var found: bool = false;
-    var quick: float64 = trig_stages.sine_quick(x, 0, &quick_low, &found);
-    // within 2^-61.7: tests/math/gappa/sine_quick*.g
-    if (found) {
-      var clear: bool = false;
-      var rounded: float64 = double_double.round_if_within(
-        quick,
-        quick_low,
-        fabs(quick) * 2.6e-19,
-        &clear
-      );
-      if (clear) { return rounded; }
-    }
+  if (a < 7.450580596923828e-09) { return round_with_tail(x, x < 0.0); }
+  if (a < 1647099.0) {
+    var low: float64 = 0.0;
+    var high: float64 = trig_stages.sine_pair(x, 0, &low);
+    var bound: float64 = __mtl_fma(fabs(high), 3.4e-19, a * 2.5e-32);
+    var rounded: float64 = high + (low - bound);
+    if (rounded == high + (low + bound)) { return rounded; }
   }
+  return sine_settled(x, 0);
+}
+
+export fn cos(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (x == 0.0) { return 1.0; }
+  // below 2^-27 the result is 1 - x^2 / 2
+  if (a < 7.450580596923828e-09) { return round_with_tail(1.0, false); }
+  if (a < 1647099.0) {
+    var low: float64 = 0.0;
+    var high: float64 = trig_stages.sine_pair(x, 1, &low);
+    var bound: float64 = __mtl_fma(fabs(high), 3.4e-19, a * 2.5e-32);
+    var rounded: float64 = high + (low - bound);
+    if (rounded == high + (low + bound)) { return rounded; }
+  }
+  return sine_settled(x, 1);
+}
+
+@noinline fn sine_settled(x: float64, quarter_turns: int32) -> float64 {
+  if (is_finite(x) == 0) { return NAN(); }
   var low: float64 = 0.0;
-  var result: float64 = trig_stages.sine_accurate(x, 0, &low);
+  var result: float64 = trig_stages.sine_accurate(x, quarter_turns, &low);
   // 2^-96, above the 2^-101.5 the pair keeps against mpfr
   var settled: bool = false;
   var rounded: float64 = double_double.round_if_within(
@@ -35,62 +46,26 @@ export fn sin(x: float64) -> float64 {
     &settled
   );
   if (settled) { return rounded; }
-  return trig_stages.sine_fixed(x, 0);
-}
-
-export fn cos(x: float64) -> float64 {
-  if (is_finite(x) == 0) { return NAN(); }
-  if (x == 0.0) { return 1.0; }
-  // below 2^-27 the result is 1 - x^2 / 2
-  if (fabs(x) < 7.450580596923828e-09) { return round_with_tail(1.0, false); }
-  if (fabs(x) < 1647099.0) {
-    var quick_low: float64 = 0.0;
-    var found: bool = false;
-    var quick: float64 = trig_stages.sine_quick(x, 1, &quick_low, &found);
-    if (found) {
-      var clear: bool = false;
-      var rounded: float64 = double_double.round_if_within(
-        quick,
-        quick_low,
-        fabs(quick) * 2.6e-19,
-        &clear
-      );
-      if (clear) { return rounded; }
-    }
-  }
-  var low: float64 = 0.0;
-  var result: float64 = trig_stages.sine_accurate(x, 1, &low);
-  var settled: bool = false;
-  var rounded: float64 = double_double.round_if_within(
-    result,
-    low,
-    fabs(result) * 1.3e-29,
-    &settled
-  );
-  if (settled) { return rounded; }
-  return trig_stages.sine_fixed(x, 1);
+  return trig_stages.sine_fixed(x, quarter_turns);
 }
 
 export fn tan(x: float64) -> float64 {
-  if (is_finite(x) == 0) { return NAN(); }
+  var a: float64 = fabs(x);
   // below 2^-27 the result is x + x^3 / 3
-  if (fabs(x) < 7.450580596923828e-09) { return round_with_tail(x, x > 0.0); }
-  if (fabs(x) < 1647099.0) {
-    var quick_low: float64 = 0.0;
+  if (a < 7.450580596923828e-09) { return round_with_tail(x, x > 0.0); }
+  if (a < 1647099.0) {
+    var low: float64 = 0.0;
     var found: bool = false;
-    var quick: float64 = trig_stages.tangent_quick(x, &quick_low, &found);
-    // within 2^-60.8
-    if (found) {
-      var clear: bool = false;
-      var rounded: float64 = double_double.round_if_within(
-        quick,
-        quick_low,
-        fabs(quick) * 5.2e-19,
-        &clear
-      );
-      if (clear) { return rounded; }
-    }
+    var high: float64 = trig_stages.tangent_pair(x, &low, &found);
+    var bound: float64 = fabs(high) * 6.4e-19;
+    var rounded: float64 = high + (low - bound);
+    if (found && rounded == high + (low + bound)) { return rounded; }
   }
+  return tangent_settled(x);
+}
+
+@noinline fn tangent_settled(x: float64) -> float64 {
+  if (is_finite(x) == 0) { return NAN(); }
   var low: float64 = 0.0;
   var result: float64 = trig_stages.tangent_accurate(x, &low);
   var settled: bool = false;
