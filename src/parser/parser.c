@@ -9836,6 +9836,61 @@ static int parser_token_continues_condition(TokenType type) {
          (parser_is_binary_operator(type) && type != TOKEN_MULTIPLY);
 }
 
+static int parser_token_starts_cast_operand(TokenType type) {
+  return parser_is_identifier_like(type) || type == TOKEN_NUMBER ||
+         type == TOKEN_STRING || type == TOKEN_LPAREN ||
+         parser_is_unary_operator(type);
+}
+
+static int parser_condition_opens_with_cast(Parser *parser,
+                                            int *out_type_like) {
+  parser_advance(parser);
+  int type_like = parser_is_type_keyword(parser->current_token.type) ||
+                  parser_is_builtin_type_name(parser->current_token.value);
+  if (!type_like && !parser_is_identifier_like(parser->current_token.type)) {
+    return 0;
+  }
+  char *type_name = parser_parse_type_annotation(parser);
+  int cast = type_name && !parser->has_error &&
+             parser->current_token.type == TOKEN_RPAREN;
+  if (cast) {
+    *out_type_like = type_like || strpbrk(type_name, "*<(") != NULL;
+    parser_advance(parser);
+    cast = parser_token_starts_cast_operand(parser->current_token.type);
+  }
+  free(type_name);
+  return cast;
+}
+
+static ASTNode *parser_parse_cast_condition(Parser *parser,
+                                            const char *group) {
+  ParserSavedState saved = parser_save_state(parser);
+  int saved_brace_depth = parser->brace_depth;
+  int saved_expression_depth = parser->expression_depth;
+  parser->error_message = NULL;
+  parser->error_reporter = NULL;
+  int type_like = 0;
+  ASTNode *condition = NULL;
+  if (parser_condition_opens_with_cast(parser, &type_like)) {
+    parser_restore_state(parser, &saved);
+    parser->error_reporter = NULL;
+    parser->group_context = group;
+    condition = parser_parse_expression(parser);
+  }
+  if (condition && !parser->has_error &&
+      (type_like || parser->current_token.type == TOKEN_LBRACE)) {
+    parser->error_reporter = saved.error_reporter;
+    parser_discard_saved_state(&saved);
+    return condition;
+  }
+  ast_destroy_node(condition);
+  parser_restore_state(parser, &saved);
+  parser_discard_saved_state(&saved);
+  parser->brace_depth = saved_brace_depth;
+  parser->expression_depth = saved_expression_depth;
+  return NULL;
+}
+
 static ASTNode *parser_condition_or_prefixed_arm(Parser *parser,
                                                  ASTNode *condition,
                                                  int *out_needs_block) {
@@ -9883,6 +9938,11 @@ static ASTNode *parser_parse_condition(Parser *parser, const char *group,
     return parser_parse_expression(parser);
   }
 
+  ASTNode *cast_condition = parser_parse_cast_condition(parser, group);
+  if (cast_condition) {
+    *out_needs_block = 1;
+    return cast_condition;
+  }
   parser_advance(parser);
   parser->group_context = group;
   ASTNode *condition = parser_parse_expression(parser);
