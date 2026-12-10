@@ -640,6 +640,7 @@ static void binary_job_set_leave(void *context) {
   (void)context;
   binary_ir_function_index_reset();
   ir_optimize_thread_caches_release();
+  mir_encode_thread_caches_release();
 }
 
 static void binary_job_set_prepare(BinaryJobSet *set, size_t function_count) {
@@ -703,6 +704,7 @@ static int binary_emit_functions(
     (void)ir_program_global_address_taken(generator->ir_program, "");
     generator->binary_emitter->frozen = !set.ordered;
     ok = mettle_function_jobs_run(&jobs);
+    mir_encode_thread_caches_release();
     generator->binary_emitter->frozen = 0;
     ir_operand_writes_leave_stage();
     free(set.ambient);

@@ -426,6 +426,7 @@ static inline int mir_fsetcc_unordered_cc(unsigned char cc) {
 }
 
 int mir_encode(MirFunction *fn);
+void mir_encode_thread_caches_release(void);
 
 int mir_materialize_constant_callees(IRFunction *ir_function);
 int mir_route_global_call_results(CodeGenerator *generator,
