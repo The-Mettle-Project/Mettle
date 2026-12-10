@@ -257,6 +257,54 @@ static const BinaryXmmRegister MIR_XMM_NONVOL_POOL[] = {
 #define MIR_XMM_NONVOL_POOL_COUNT \
   (sizeof(MIR_XMM_NONVOL_POOL) / sizeof(MIR_XMM_NONVOL_POOL[0]))
 
+static int mir_xmm_write_returns(const MirFunction *fn, size_t i) {
+  for (size_t k = i + 1; k < fn->insn_count; k++) {
+    if (fn->insns[k].op != MIR_NOP) {
+      return fn->insns[k].op == MIR_RET;
+    }
+  }
+  return 0;
+}
+
+static int mir_xmm_read_follows_call(const MirFunction *fn, size_t i) {
+  for (size_t k = i; k-- > 0;) {
+    if (fn->insns[k].op != MIR_NOP) {
+      return fn->insns[k].op == MIR_CALL ||
+             fn->insns[k].op == MIR_CALL_INDIRECT;
+    }
+  }
+  return 0;
+}
+
+static unsigned mir_fn_open_xmm(const MirFunction *fn) {
+  const BinaryAbi *abi = code_generator_binary_active_abi();
+  unsigned fixed = 0;
+  unsigned open = 0x0Fu;
+  if (abi && abi->counts_classes_separately) {
+    open |= 0xF0u;
+  }
+  for (size_t i = 0; i < fn->insn_count; i++) {
+    const MirInst *in = &fn->insns[i];
+    if (in->op == MIR_INLINE_ASM || mir_op_is_inline_kernel(in->op)) {
+      return fn->has_xmm_arg_call ? 0u : 0x0Fu;
+    }
+    if (in->dst.kind == MIR_OPK_PHYS && in->dst.rclass == MIR_RC_XMM &&
+        in->dst.phys >= 0 && in->dst.phys < 16 &&
+        !(in->dst.phys == BINARY_XMM0 && mir_xmm_write_returns(fn, i))) {
+      fixed |= 1u << (unsigned)in->dst.phys;
+    }
+    const MirOperand *src[2] = {&in->a, &in->b};
+    for (int s = 0; s < 2; s++) {
+      if (src[s]->kind == MIR_OPK_PHYS && src[s]->rclass == MIR_RC_XMM &&
+          src[s]->phys >= 0 && src[s]->phys < 16 &&
+          !(src[s]->phys == BINARY_XMM0 && mir_xmm_read_follows_call(fn, i))) {
+        fixed |= 1u << (unsigned)src[s]->phys;
+      }
+    }
+  }
+  return open & ~fixed;
+}
+
 static int mir_gp_is_nonvolatile(BinaryGpRegister reg) {
   const BinaryAbi *abi = code_generator_binary_active_abi();
   if (abi && abi->counts_classes_separately &&
@@ -1667,7 +1715,9 @@ static uint32_t mir_color_reg_mask(const MirFunction *fn, MirVregId v,
     }
   } else if (vr->rclass == MIR_RC_XMM &&
              (!vr->crosses_call || vr->crosses_xmm_preserving_only)) {
-    if (!fn->has_xmm_arg_call) {
+    if (!vr->crosses_call) {
+      m |= fn->xmm_open;
+    } else if (!fn->has_xmm_arg_call) {
       for (size_t i = 0; i < MIR_XMM_POOL_COUNT; i++) {
         m |= 1u << MIR_XMM_POOL[i];
       }
@@ -2951,6 +3001,7 @@ static int mir_regalloc_color(MirFunction *fn) {
   }
   mir_compute_coalesce_hints(fn, &facts);
   mir_mark_crosses_call(fn, &facts);
+  fn->xmm_open = mir_fn_open_xmm(fn);
 
   int next_spill = fn->context ? fn->context->raw_frame_size : 0;
   fn->preserve_slot = 0;
@@ -3118,6 +3169,32 @@ static void mir_dce(MirFunction *fn) {
   mir_dce_free(&d);
 }
 
+static int mir_linear_xmm_choice(const MirFunction *fn, const MirVreg *cv,
+                                 const int *xmm_held_by) {
+  if (!cv->crosses_call) {
+    for (int reg = 0; reg < 8; reg++) {
+      if ((fn->xmm_open & (1u << (unsigned)reg)) && xmm_held_by[reg] == -1) {
+        return reg;
+      }
+    }
+    for (size_t p = 0; p < MIR_XMM_NONVOL_POOL_COUNT; p++) {
+      if (xmm_held_by[MIR_XMM_NONVOL_POOL[p]] == -1) {
+        return (int)MIR_XMM_NONVOL_POOL[p];
+      }
+    }
+    return -1;
+  }
+  if (!cv->crosses_xmm_preserving_only || fn->has_xmm_arg_call) {
+    return -1;
+  }
+  for (size_t p = 0; p < MIR_XMM_POOL_COUNT; p++) {
+    if (xmm_held_by[MIR_XMM_POOL[p]] == -1) {
+      return (int)MIR_XMM_POOL[p];
+    }
+  }
+  return -1;
+}
+
 int mir_regalloc(MirFunction *fn) {
   if (!fn) {
     return 0;
@@ -3152,6 +3229,7 @@ int mir_regalloc(MirFunction *fn) {
   mir_compute_coalesce_hints(fn, NULL);
 
   mir_mark_crosses_call(fn, NULL);
+  fn->xmm_open = mir_fn_open_xmm(fn);
 
   size_t order_count = 0;
   MirVregId *order = mir_order_by_start(fn, &order_count);
@@ -3262,31 +3340,13 @@ int mir_regalloc(MirFunction *fn) {
       }
     }
     if (!got_reg && cv->rclass == MIR_RC_XMM) {
-      if (!cv->crosses_call || cv->crosses_xmm_preserving_only) {
-        for (size_t p = 0; !fn->has_xmm_arg_call && p < MIR_XMM_POOL_COUNT; p++) {
-          BinaryXmmRegister reg = MIR_XMM_POOL[p];
-          if (xmm_held_by[reg] == -1) {
-            xmm_held_by[reg] = cur;
-            cv->assigned = 1;
-            cv->in_register = 1;
-            cv->phys = reg;
-            got_reg = 1;
-            break;
-          }
-        }
-        for (size_t p = 0;
-             !got_reg && !cv->crosses_call && p < MIR_XMM_NONVOL_POOL_COUNT;
-             p++) {
-          BinaryXmmRegister reg = MIR_XMM_NONVOL_POOL[p];
-          if (xmm_held_by[reg] == -1) {
-            xmm_held_by[reg] = cur;
-            cv->assigned = 1;
-            cv->in_register = 1;
-            cv->phys = reg;
-            got_reg = 1;
-            break;
-          }
-        }
+      int reg = mir_linear_xmm_choice(fn, cv, xmm_held_by);
+      if (reg >= 0) {
+        xmm_held_by[reg] = cur;
+        cv->assigned = 1;
+        cv->in_register = 1;
+        cv->phys = reg;
+        got_reg = 1;
       }
     } else if (!got_reg) {
       BinaryGpRegister cross_ext[MIR_GP_CROSSCALL_POOL_EXT];
