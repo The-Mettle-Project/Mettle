@@ -4280,7 +4280,6 @@ static int import_platform_matches(const char *guard,
   if (!guard) {
     return 1;
   }
-  /* a cpu guard holds on a board too, where the register width is known */
   if (strcmp(guard, "riscv64") == 0 || strcmp(guard, "riscv32") == 0) {
     int bits = options ? options->target_riscv_bits : 0;
     return bits == (strcmp(guard, "riscv64") == 0 ? 64 : 32);
@@ -4334,7 +4333,6 @@ static void take_carried_rewrites(ImportContext *child,
   child->carried_rewrite_count = 0;
 }
 
-/* a carried rename of a name the importer declares itself would rename the importer's own */
 static size_t drop_declared_rewrites(const Program *prog, NameRewrite *rewrites,
                                      size_t count) {
   size_t kept = 0;

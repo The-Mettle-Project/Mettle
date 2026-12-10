@@ -2672,7 +2672,6 @@ static int mono_impl_method_takes_pointer(TraitImpl *impl, const char *name) {
           strncmp(self, impl->for_type_name, length - 1) == 0);
 }
 
-/* a method that takes Self* gets the pointer itself, so (*d).m() passes d */
 static int mono_address_trait_receiver(ASTNode *node, CallExpression *call) {
   ASTNode *object = call->object;
   ASTNode *receiver = NULL;

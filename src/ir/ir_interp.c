@@ -8347,7 +8347,6 @@ SourceLocation ir_interp_buffer_alloc_location(const IRInterpMachine *machine,
   return location;
 }
 
-/* continuation buffers are not inputs, so the nth input's slot skips them */
 size_t ir_interp_input_slot(const IRInterpMachine *machine, size_t nth) {
   size_t seen = 0;
   for (size_t i = 0; machine && i < machine->buffer_count; i++) {
