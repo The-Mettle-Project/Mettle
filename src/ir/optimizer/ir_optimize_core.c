@@ -652,12 +652,7 @@ int ir_temp_value_map_init(IRTempValueMap *map) {
 #define IR_TVM_TOMB UINT_MAX
 
 static unsigned int ir_tvm_hash(const char *s) {
-  unsigned int h = 2166136261u;
-  while (*s) {
-    h ^= (unsigned char)*s++;
-    h *= 16777619u;
-  }
-  return h;
+  return mettle_fnv1a32_hash(s);
 }
 
 static void ir_tvm_index_insert_with(IRTempValueMap *map, unsigned int hash,

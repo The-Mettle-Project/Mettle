@@ -42,6 +42,7 @@ static size_t g_string_intern_room = 0;
 static StringInternRange g_string_intern_ranges[STRING_INTERN_RANGE_SLOTS];
 static size_t g_string_intern_range_count = 0;
 static char g_string_intern_lock = 0;
+static unsigned long long g_string_intern_epoch = 1;
 
 static void token_set_lexeme(Token *token, const char *data, size_t length) {
   if (!token) {
@@ -320,7 +321,12 @@ int string_is_interned(const char *value) {
   }
 }
 
+unsigned long long string_intern_epoch(void) {
+  return __atomic_load_n(&g_string_intern_epoch, __ATOMIC_RELAXED);
+}
+
 void string_intern_clear(void) {
+  __atomic_fetch_add(&g_string_intern_epoch, 1u, __ATOMIC_RELAXED);
   for (size_t i = 0; i < g_string_intern_slab_count; i++) {
     free(g_string_intern_slabs[i]);
   }

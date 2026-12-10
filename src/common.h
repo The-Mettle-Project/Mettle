@@ -44,6 +44,7 @@ typedef struct {
 
 char *mettle_strdup(const char *text);
 size_t mettle_fnv1a_hash(const char *str);
+unsigned int mettle_fnv1a32_hash(const char *str);
 const char *mettle_env_once(MettleEnvOnce *once, const char *name);
 void mettle_set_error(char **dest, const char *fmt, ...);
 void mettle_free_string(char *str);
