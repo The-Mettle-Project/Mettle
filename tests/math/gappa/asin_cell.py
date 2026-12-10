@@ -113,7 +113,7 @@ def cells():
     body = re.search(r'const ASIN_CELLS: uint64\[\d+\] = \[(.*?)\];', text, re.S).group(1)
     words = re.findall(r'0x[0-9a-f]{16}', body)
     values = [struct.unpack('>d', bytes.fromhex(w[2:]))[0] for w in words]
-    return [values[i:i + 15] for i in range(0, len(values), 15)]
+    return [values[i:i + 15] for i in range(16, len(values), 16)]
 
 
 def expansion():
