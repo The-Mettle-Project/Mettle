@@ -151,14 +151,18 @@ export fn log10(x: float64) -> float64 {
 }
 
 export fn log1p(x: float64) -> float64 {
-  if (is_nan(x) != 0) { return x; }
-  if (x < -1.0) { return NAN(); }
-  if (x == -1.0) { return -INF(); }
-  if (is_inf(x) != 0) { return x; }
-  if (x == 0.0) { return x; }
-  if (fabs(x) < 5.551115123125783e-17) { return round_with_tail(x, false); }
   var low: float64 = 0.0;
-  if (fabs(x) < 0.0078125) {
+  var a: float64 = fabs(x);
+  if (a >= 0.0078125 && x > -1.0 && a <= 1.7976931348623157e308) {
+    var error: float64 = 0.0;
+    var u: float64 = double_double.two_sum(1.0, x, &error);
+    var quick: float64 = log_stages.log_fast(u, &low);
+    var clear: bool = false;
+    var rounded: float64 = double_double.round_if_within(quick, low + error / u, 1.7e-20, &clear);
+    if (clear) { return rounded; }
+    return log1p_settled(x);
+  }
+  if (a < 0.0078125 && a >= 5.551115123125783e-17) {
     var near: float64 = log_stages.log_near_one(x, &low);
     var near_clear: bool = false;
     var near_rounded: float64 = double_double.round_if_within(
@@ -170,13 +174,12 @@ export fn log1p(x: float64) -> float64 {
     if (near_clear) { return near_rounded; }
     return log1p_near_settled(x);
   }
-  var error: float64 = 0.0;
-  var u: float64 = double_double.two_sum(1.0, x, &error);
-  var quick: float64 = log_stages.log_fast(u, &low);
-  var clear: bool = false;
-  var rounded: float64 = double_double.round_if_within(quick, low + error / u, 1.7e-20, &clear);
-  if (clear) { return rounded; }
-  return log1p_settled(x);
+  if (is_nan(x) != 0) { return x; }
+  if (x < -1.0) { return NAN(); }
+  if (x == -1.0) { return -INF(); }
+  if (is_inf(x) != 0) { return x; }
+  if (x == 0.0) { return x; }
+  return round_with_tail(x, false);
 }
 
 @noinline fn log1p_near_settled(x: float64) -> float64 {
