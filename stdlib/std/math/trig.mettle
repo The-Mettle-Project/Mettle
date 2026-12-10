@@ -56,10 +56,11 @@ export fn tan(x: float64) -> float64 {
     var rounded: float64 = high + (low - bound);
     if (found && rounded == high + (low + bound)) { return rounded; }
   }
-  return tangent_settled(x);
+  return tangent_settled(__mtl_f64_bits(x));
 }
 
-@noinline fn tangent_settled(x: float64) -> float64 {
+@noinline fn tangent_settled(bits: int64) -> float64 {
+  var x: float64 = __mtl_f64_from_bits(bits);
   if (is_finite(x) == 0) { return NAN(); }
   var low: float64 = 0.0;
   var result: float64 = trig_stages.tangent_accurate(x, &low);
