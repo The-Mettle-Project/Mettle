@@ -58,10 +58,10 @@ export fn exp2(x: float64) -> float64 {
     var tail: float64 = __mtl_fma(
       f,
       -2.3190468138462996e-17,
-      -__mtl_fma(f, 0.6931471805599453, -head)
+      __mtl_fma(f, -0.6931471805599453, head)
     );
     var low: float64 = 0.0;
-    var high: float64 = exp_stages.exp_pair(k, head, tail, &low);
+    var high: float64 = exp_stages.exp_pair_fine(k, head, tail, &low);
     var rounded: float64 = high + (low - 7.0e-20);
     if (rounded == high + (low + 7.0e-20)) {
       return rounded * f64_from_bits((1023 + ((k << 45) >> 52)) << 52);
