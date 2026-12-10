@@ -4,11 +4,11 @@ export fn ln2_high() -> float64 { return 6.93147180369123816490e-01; }
 
 export fn ln2_low() -> float64 { return 1.90821492927058770002e-10; }
 
-export fn magnitude(x: float64) -> float64 {
+@inline export fn magnitude(x: float64) -> float64 {
   return __mtl_f64_from_bits(__mtl_f64_bits(x) & 0x7FFFFFFFFFFFFFFF);
 }
 
-export fn power_of_two(n: int32) -> float64 {
+@inline export fn power_of_two(n: int32) -> float64 {
   return __mtl_f64_from_bits((int64)(1023 + n) << 52);
 }
 
@@ -39,7 +39,7 @@ export fn split_exponent(x: float64, exponent_out: int32*) -> float64 {
   return product;
 }
 
-export fn multiply(
+@inline export fn multiply(
   a_high: float64,
   a_low: float64,
   b_high: float64,
@@ -63,7 +63,7 @@ export fn square_root(value_high: float64, value_low: float64, low_out: float64*
   return root;
 }
 
-export fn divide(
+@inline export fn divide(
   numerator_high: float64,
   numerator_low: float64,
   denominator_high: float64,
@@ -79,7 +79,7 @@ export fn divide(
   return quotient;
 }
 
-export fn quotient(
+@inline export fn quotient(
   numerator_high: float64,
   numerator_low: float64,
   denominator_high: float64,
@@ -150,7 +150,7 @@ fn scaled_one_plus(fraction: float64, low: float64, exponent: int32, sign: float
   return __mtl_f64_from_bits(size | (__mtl_f64_bits(sign) & (-9223372036854775807 - 1)));
 }
 
-export fn scale_pair(high: float64, low: float64, exponent: int32) -> float64 {
+@inline export fn scale_pair(high: float64, low: float64, exponent: int32) -> float64 {
   var sign: float64 = if (high < 0.0) -1.0 else 1.0;
   var shift: int32 = (int32)((__mtl_f64_bits(high) >> 52) & 2047) - 1023;
   var unit: float64 = power_of_two(-shift);
@@ -158,7 +158,7 @@ export fn scale_pair(high: float64, low: float64, exponent: int32) -> float64 {
   return scaled_one_plus(fraction, sign * low * unit, exponent + shift, sign);
 }
 
-export fn horner_step(
+@inline export fn horner_step(
   x: float64,
   pair: float64*,
   p: float64,

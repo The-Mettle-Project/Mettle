@@ -807,7 +807,7 @@ const TGAMMA_ASYMPTOTIC_NEAR: uint64[26] = [
   0xC0090C04FBD840A6, 0xBC95D2FBFE47E148
 ];
 
-fn magnitude(x: float64) -> float64 {
+@inline fn magnitude(x: float64) -> float64 {
   return __mtl_f64_from_bits(__mtl_f64_bits(x) & 0x7FFFFFFFFFFFFFFF);
 }
 
@@ -875,7 +875,7 @@ fn magnitude(x: float64) -> float64 {
   return product;
 }
 
-fn horner_pairs(x: float64, table: uint64*, count: int64, low_in_out: float64*) -> float64 {
+@inline fn horner_pairs(x: float64, table: uint64*, count: int64, low_in_out: float64*) -> float64 {
   var i: int64 = count - 1;
   var low: float64 = 0.0;
   var high: float64 = fast_two_sum(entry(table, 2 * i), *low_in_out, &low);
@@ -899,7 +899,7 @@ fn horner_pairs(x: float64, table: uint64*, count: int64, low_in_out: float64*) 
   return z * ((q0 + z2 * q2) + z4 * (q4 + z2 * q6));
 }
 
-fn log_pair(x: float64, low_out: float64*) -> float64 {
+@inline fn log_pair(x: float64, low_out: float64*) -> float64 {
   var bits: int64 = __mtl_f64_bits(x);
   var biased: int64 = bits >> 52;
   if (biased == 0) {
@@ -1296,7 +1296,7 @@ fn region(top: int64) -> int64 {
   return j;
 }
 
-export fn lgamma_fast(x: float64, low_out: float64*, bound_out: float64*) -> float64 {
+@inline export fn lgamma_fast(x: float64, low_out: float64*, bound_out: float64*) -> float64 {
   var top: int64 = (__mtl_f64_bits(x) >> 37) & 0x3FFFFFF;
   var high: float64 = 0.0;
   var low: float64 = 0.0;
@@ -1628,7 +1628,7 @@ export fn tgamma_accurate(x: float64, found_out: bool*) -> float64 {
   return double_double.scaled_one_plus_within(fraction, low, exponent, sign, bound, found_out);
 }
 
-export fn lgamma_stirling_fast(a: float64, low_out: float64*) -> float64 {
+@inline export fn lgamma_stirling_fast(a: float64, low_out: float64*) -> float64 {
   var log_low: float64 = 0.0;
   var logarithm: float64 = log_stages.log_fast(a, &log_low);
   var shifted: float64 = a - 0.5;

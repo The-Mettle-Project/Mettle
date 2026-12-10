@@ -120,7 +120,7 @@ fn coefficient(table: uint64*, index: int64) -> float64 {
   return (q0 + t4 * q1) + (t4 * t4) * (q2 + t4 * coefficient(c, 12));
 }
 
-export fn erfc_quick(x: float64, low_out: float64*, exponent_out: int32*) -> float64 {
+@inline export fn erfc_quick(x: float64, low_out: float64*, exponent_out: int32*) -> float64 {
   var square_low: float64 = 0.0;
   var square: float64 = double_double.exact_product(x, x, &square_low);
   var exponent: int32 = 0;
@@ -188,7 +188,7 @@ export fn erfc_quick(x: float64, low_out: float64*, exponent_out: int32*) -> flo
   return double_double.multiply(one, one_low, scaled, scaled_low, low_out);
 }
 
-export fn erf_quick(x: float64, low_out: float64*) -> float64 {
+@inline export fn erf_quick(x: float64, low_out: float64*) -> float64 {
   var z_low: float64 = 0.0;
   var z: float64 = double_double.exact_product(x, x, &z_low);
   var z2_error: float64 = 0.0;

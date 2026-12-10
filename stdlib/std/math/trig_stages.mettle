@@ -165,7 +165,7 @@ fn sine_cosine(
                    (-0.001388888888888889 + square * 2.48015873015873e-05));
 }
 
-export fn sine_quick(
+@inline export fn sine_quick(
   x: float64,
   quarter_turns: int32,
   low_out: float64*,
@@ -224,7 +224,7 @@ export fn tangent_coarse(x: float64, found_out: bool*) -> float64 {
   return a + (b * y + (b * sine_tail + a * cosine_tail));
 }
 
-export fn tangent_quick(x: float64, low_out: float64*, found_out: bool*) -> float64 {
+@inline export fn tangent_quick(x: float64, low_out: float64*, found_out: bool*) -> float64 {
   var y_low: float64 = 0.0;
   var k: int64 = 0;
   var y: float64 = reduce_eighth(x, &y_low, &k, found_out);

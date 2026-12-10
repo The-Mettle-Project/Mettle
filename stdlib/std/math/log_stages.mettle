@@ -319,7 +319,7 @@ export fn log_near_one_accurate(f: float64, low_out: float64*) -> float64 {
   return log_fast(x, low_out);
 }
 
-export fn log1p_quick(
+@inline export fn log1p_quick(
   f: float64,
   f_low: float64,
   low_out: float64*,

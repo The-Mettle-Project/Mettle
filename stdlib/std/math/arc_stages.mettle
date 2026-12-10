@@ -67,7 +67,7 @@ const ATAN_TABLE: uint64[130] = [
   return result;
 }
 
-fn atan_unit(b: float64, b_low: float64, low_out: float64*) -> float64 {
+@inline fn atan_unit(b: float64, b_low: float64, low_out: float64*) -> float64 {
   var k: int64 = (int64)(b * 64.0 + 0.5);
   var c: float64 = (float64)k * 0.015625;
   var product_error: float64 = 0.0;
@@ -78,7 +78,7 @@ fn atan_unit(b: float64, b_low: float64, low_out: float64*) -> float64 {
   return atan_step(b - c, b_low, denominator, denominator_low, k, low_out);
 }
 
-export fn atan_positive(a: float64, a_low: float64, low_out: float64*) -> float64 {
+@inline export fn atan_positive(a: float64, a_low: float64, low_out: float64*) -> float64 {
   if (a <= 1.0) { return atan_unit(a, a_low, low_out); }
   var angle_low: float64 = 0.0;
   var angle: float64 = 0.0;
@@ -129,7 +129,7 @@ export fn atan_coarse(y: float64, x: float64) -> float64 {
   return pick(above, 1.5707963267948966 - angle, angle);
 }
 
-export fn atan_ratio(
+@inline export fn atan_ratio(
   y: float64,
   y_low: float64,
   x: float64,
@@ -488,7 +488,7 @@ export fn asin_quick(s: float64, low_out: float64*, bound_out: float64*) -> floa
   return result;
 }
 
-export fn asin_half(a: float64, low_out: float64*, bound_out: float64*) -> float64 {
+@inline export fn asin_half(a: float64, low_out: float64*, bound_out: float64*) -> float64 {
   var half_low: float64 = 0.0;
   var half: float64 = double_double.square_root((1.0 - a) * 0.5, 0.0, &half_low);
   var angle_low: float64 = 0.0;
