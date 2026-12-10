@@ -133,36 +133,142 @@ const LOG_TABLE: uint64[384] = [
   0x3fe0080400000000, 0x3fe61e3f01a46467, 0xbc7436e4fb134b1c
 ];
 
+// 1/c and -ln(1/c) for z in [0.6875, 1.375) in 128 steps, the log's first part a multiple of
+// 2^-32: tests/math/sollya/log_fast.py
+const LOG_STEPS: uint64[384] = [
+  0x3ff734f0c541fe8d, 0xbfd7cc7f7dc00000, 0x3dc72be30e1c011e, 0x3ff713786d9c7c09,
+  0xbfd76feecb800000, 0xbdd47175b19c9853, 0x3ff6f26016f26017, 0xbfd713e33a400000,
+  0xbdba85ef04985fa5, 0x3ff6d1a62681c861, 0xbfd6b85b4d000000, 0x3d7700c8d79646d8,
+  0x3ff6b1490aa31a3d, 0xbfd65d558d400000, 0xbdc9c01558fd2dc6, 0x3ff691473a88d0c0,
+  0xbfd602d08b000000, 0x3dcedc272dd12418, 0x3ff6719f3601671a, 0xbfd5a8cadbc00000,
+  0x3d9205efa6c2bdfb, 0x3ff6524f853b4aa3, 0xbfd54f431b800000, 0x3db0796042cfdbbe,
+  0x3ff63356b88ac0de, 0xbfd4f637ebc00000, 0x3db59fc168cb3125, 0x3ff614b36831ae94,
+  0xbfd49da7f3c00000, 0x3da9df01d964a169, 0x3ff5f66434292dfc, 0xbfd44591e0400000,
+  0xbdd39f490d3b6b6e, 0x3ff5d867c3ece2a5, 0xbfd3edf463c00000, 0xbd9683dc6f5a034f,
+  0x3ff5babcc647fa91, 0xbfd396ce35800000, 0xbddbbf52f51d4ce5, 0x3ff59d61f123ccaa,
+  0xbfd3401e12c00000, 0x3dd1345fc0d55b8a, 0x3ff5805601580560, 0xbfd2e9e2bd000000,
+  0x3ddedd7a3e7dae5c, 0x3ff56397ba7c52e2, 0xbfd2941afb000000, 0xbdd86b7c0b5233c7,
+  0x3ff54725e6bb82fe, 0xbfd23ec599000000, 0xbddeba4902edd747, 0x3ff52aff56a8054b,
+  0xbfd1e9e167800000, 0xbdc133ea2c961ba5, 0x3ff50f22e111c4c5, 0xbfd1956d3b800000,
+  0xbddbc2f910e75a35, 0x3ff4f38f62dd4c9b, 0xbfd14167ef400000, 0x3dc310f7083ed92b,
+  0x3ff4d843bedc2c4c, 0xbfd0edd060c00000, 0x3dc0fefbb4ad27bd, 0x3ff4bd3edda68fe1,
+  0xbfd09aa573000000, 0x3dd9392b8187a32f, 0x3ff4a27fad76014a, 0xbfd047e60cc00000,
+  0xbdde83b74221a730, 0x3ff4880522014880, 0xbfcfeb2234000000, 0x3dc5f834f9c87fdb,
+  0x3ff46dce34596066, 0xbfcf474b13800000, 0x3dd906ec067c77df, 0x3ff453d9e2c776ca,
+  0xbfcea4449f000000, 0xbda2abd20cc6e654, 0x3ff43a2730abee4d, 0xbfce020cc6000000,
+  0xbdd1ad5a41ea48dd, 0x3ff420b5265e5951, 0xbfcd60a17f800000, 0xbdc03513abc81ef9,
+  0x3ff40782d10e6566, 0xbfccc000ca000000, 0x3dd261d6e985d57b, 0x3ff3ee8f42a5af07,
+  0xbfcc2028ab000000, 0xbdc7f9b57046a8e1, 0x3ff3d5d991aa75c6, 0xbfcb811730800000,
+  0xbddc11e9e283b9cd, 0x3ff3bd60d9232955, 0xbfcae2ca6f800000, 0x3dc8d4286928d585,
+  0x3ff3a524387ac822, 0xbfca454083000000, 0x3dc954fd3c1bf047, 0x3ff38d22d366088e,
+  0xbfc9a8778e000000, 0x3dc455c5dae0809e, 0x3ff3755bd1c945ee, 0xbfc90c6dba000000,
+  0x3d9a1929357718d8, 0x3ff35dce5f9f2af8, 0xbfc8712137800000, 0x3dd78b36352f4194,
+  0x3ff34679ace01346, 0xbfc7d6903c800000, 0xbdd7ad665e9d07a0, 0x3ff32f5ced6a1dfa,
+  0xbfc73cb907800000, 0x3dd81759ae434001, 0x3ff3187758e9ebb6, 0xbfc6a399da800000,
+  0xbddde9c1aec6657b, 0x3ff301c82ac40260, 0xbfc60b3100800000, 0xbdd84a3a2a4d9dc2,
+  0x3ff2eb4ea1fed14b, 0xbfc5737cc9000000, 0xbd88cdcbfd35c440, 0x3ff2d50a012d50a0,
+  0xbfc4dc7b89800000, 0x3da0f8e3927d4780, 0x3ff2bef98e5a3711, 0xbfc4462b9e000000,
+  0x3ddb26120c29c46c, 0x3ff2a91c92f3c105, 0xbfc3b08b67800000, 0x3dd406ac543ca4c8,
+  0x3ff293725bb804a5, 0xbfc31b994d000000, 0xbddd27c2ddb8e942, 0x3ff27dfa38a1ce4d,
+  0xbfc28753bc000000, 0xbdc1aba1a31ac981, 0x3ff268b37cd60127, 0xbfc1f3b926000000,
+  0x3dbb45777ba6c20e, 0x3ff2539d7e9177b2, 0xbfc160c802800000, 0x3dda6c2809aadfec,
+  0x3ff23eb79717605b, 0xbfc0ce7ece000000, 0x3dd99eba7725400b, 0x3ff22a0122a0122a,
+  0xbfc03cdc0a800000, 0x3dd709f95cc3a581, 0x3ff21579804855e6, 0xbfbf57bc7e000000,
+  0x3ddbfe895d361575, 0x3ff2012012012012, 0xbfbe3707ee000000, 0xbdc8243d99399d9b,
+  0x3ff1ecf43c7fb84c, 0xbfbd179788000000, 0xbdc0c9b0c9daf7df, 0x3ff1d8f5672e4abd,
+  0xbfbbf96877000000, 0x3dd80d7a106e4fb8, 0x3ff1c522fc1ce059, 0xbfbadc77ee000000,
+  0xbdd6baa39d7d8f3a, 0x3ff1b17c67f2bae3, 0xbfb9c0c32d000000, 0xbdd3495329d85f1e,
+  0x3ff19e0119e0119e, 0xbfb8a6477b000000, 0x3ddb88f5d3d4190a, 0x3ff18ab083902bdb,
+  0xbfb78d0226000000, 0xbdcec16bb9794b6a, 0x3ff1778a191bd684, 0xbfb674f089000000,
+  0xbdcb2d3c1ca64e9a, 0x3ff1648d50fc3201, 0xbfb55e1005000000, 0xbdac0704cd0314f2,
+  0x3ff151b9a3fdd5c9, 0xbfb4485e04000000, 0x3dc21027d88b96cb, 0x3ff13f0e8d344724,
+  0xbfb333d7f8000000, 0xbdb83f49ca4abf24, 0x3ff12c8b89edc0ac, 0xbfb2207b5c000000,
+  0xbdde15285b3f0432, 0x3ff11a3019a74826, 0xbfb10e45b4000000, 0x3dca8beb4c94251a,
+  0x3ff107fbbe011080, 0xbfaffa6912000000, 0x3dc51b3ddcd9f1f9, 0x3ff0f5edfab325a2,
+  0xbfadda8adc000000, 0xbdc9fb962ce6c987, 0x3ff0e40655826011, 0xbfabbcebfc000000,
+  0xbdca3d08e32e79d0, 0x3ff0d24456359e3a, 0xbfa9a187b6000000, 0x3dd1842fdf93b136,
+  0x3ff0c0a7868b4171, 0xbfa788595a000000, 0xbdbabbe404bdf131, 0x3ff0af2f722eecb5,
+  0xbfa5715c4c000000, 0xbd7e770aa203b89d, 0x3ff09ddba6af8360, 0xbfa35c8bfa000000,
+  0xbdd4260d1f57be7b, 0x3ff08cabb37565e2, 0xbfa149e3e4000000, 0xbd46a332b2df4b82,
+  0x3ff07b9f29b8eae2, 0xbf9e72bf28000000, 0xbd93ce699d6d1165, 0x3ff06ab59c7912fb,
+  0xbf9a55f548000000, 0xbdc8b884e7d834bf, 0x3ff059eea0727586, 0xbf963d6178000000,
+  0xbdba42ef6e712b2d, 0x3ff04949cc1664c5, 0xbf9228fb20000000, 0x3d95d1f5d9af6cdc,
+  0x3ff038c6b78247fc, 0xbf8c317388000000, 0x3dd9c50794ff3bee, 0x3ff02864fc7729e9,
+  0xbf841929f8000000, 0xbdc68330c4eaba02, 0x3ff0182436517a37, 0xbf78121210000000,
+  0xbdd161ac06382974, 0x3ff0080402010080, 0xbf60040160000000, 0x3dd454efc431f31c,
+  0x3fefe01fe01fe020, 0x3f6ff00aa0000000, 0x3db5885d0250435b, 0x3fefa11caa01fa12,
+  0x3f87dc4760000000, 0xbdafbd65a8b6bb44, 0x3fef6310aca0dbb5, 0x3f93cea444000000,
+  0xbdc72b4f86196b52, 0x3fef25f644230ab5, 0x3f9b9fc028000000, 0xbdb41b99990ae692,
+  0x3feee9c7f8458e02, 0x3fa1b0d98a000000, 0xbddb84d02ba6ba22, 0x3feeae807aba01eb,
+  0x3fa58a5bb0000000, 0xbdbb8d9681cab857, 0x3fee741aa59750e4, 0x3fa95c830e000000,
+  0x3dd91c7e47ad0740, 0x3fee3a9179dc1a73, 0x3fad276b8a000000, 0x3ddb616ac83c78a6,
+  0x3fee01e01e01e01e, 0x3fb0759836000000, 0xbdd9c6e3aff92d66, 0x3fedca01dca01dca,
+  0x3fb253f62f000000, 0x3da4282e11f6d34e, 0x3fed92f2231e7f8a, 0x3fb42edcbf000000,
+  0xbdd66e4495115836, 0x3fed5cac807572b2, 0x3fb60658a9000000, 0x3dcba861e0ef74e2,
+  0x3fed272ca3fc5b1a, 0x3fb7da766d000000, 0x3ddec4b40d112032, 0x3fecf26e5c44bfc6,
+  0x3fb9ab4246000000, 0x3dc019d6e5f661e4, 0x3fecbe6d9601cbe7, 0x3fbb78c82c000000,
+  0xbdd3c49813ef0e62, 0x3fec8b265afb8a42, 0x3fbd4313d6000000, 0x3ddb2cd75b90dd95,
+  0x3fec5894d10d4986, 0x3fbf0a30c0000000, 0x3db162a4317cc971, 0x3fec26b5392ea01c,
+  0x3fc0671513000000, 0xbddad34892f39b81, 0x3febf583ee868d8b, 0x3fc1478584800000,
+  0xbdc8bd53f35dfb07, 0x3febc4fd65883e7b, 0x3fc2266f19000000, 0x3db4b59912a3df8c,
+  0x3feb951e2b18ff23, 0x3fc303d719000000, 0xbdcb802b6d6b9c7e, 0x3feb65e2e3beee05,
+  0x3fc3dfc2b1000000, 0xbdc339d5916751d0, 0x3feb37484ad806ce, 0x3fc4ba36f3800000,
+  0x3dca55e4822606f3, 0x3feb094b31d922a4, 0x3fc59338d9800000, 0x3dc820856345baab,
+  0x3feadbe87f94905e, 0x3fc66acd42800000, 0xbdbaa55e32403938, 0x3feaaf1d2f87ebfd,
+  0x3fc740f8f5800000, 0xbddfe42e69264063, 0x3fea82e65130e159, 0x3fc815c0a1800000,
+  0xbdde540b6ebe4807, 0x3fea574107688a4a, 0x3fc8e928de800000, 0x3db0da8224b13d73,
+  0x3fea2c2a87c51ca0, 0x3fc9bb362e800000, 0xbd9023d951439c20, 0x3fea01a01a01a01a,
+  0x3fca8becfc800000, 0x3db05e3195cf21ba, 0x3fe9d79f176b682d, 0x3fcb5b519e800000,
+  0x3dbf6b4b1513fee1, 0x3fe9ae24ea5510da, 0x3fcc296855800000, 0x3db8318416108e3b,
+  0x3fe9852f0d8ec0ff, 0x3fccf6354e000000, 0x3db38bba99cd03eb, 0x3fe95cbb0be377ae,
+  0x3fcdc1bca0800000, 0x3dd5f63d9c698a33, 0x3fe934c67f9b2ce6, 0x3fce8c0252800000,
+  0x3dd52d2ff88fe2e3, 0x3fe90d4f120190d5, 0x3fcf550a56800000, 0xbdda4264a2741240,
+  0x3fe8e6527af1373f, 0x3fd00e6c45c00000, 0xbdd2afe32772ad20, 0x3fe8bfce8062ff3a,
+  0x3fd071b85fc00000, 0x3dcab21a422e0ff3, 0x3fe899c0f601899c, 0x3fd0d46b57800000,
+  0x3ddab74b487d9038, 0x3fe87427bcc092b9, 0x3fd1368702800000, 0x3dd3a8b030d98a64,
+  0x3fe84f00c2780614, 0x3fd1980d2dc00000, 0x3dd4236ebf4f46c4, 0x3fe82a4a0182a4a0,
+  0x3fd1f8ff9e400000, 0x3dc145e59b010330, 0x3fe8060180601806, 0x3fd2596010c00000,
+  0x3ddf7639f30893a9, 0x3fe7e225515a4f1d, 0x3fd2b9303ac00000, 0xbdbd8b6c616b5fd8,
+  0x3fe7beb3922e017c, 0x3fd31871c9400000, 0x3dd44184c2b94ced, 0x3fe79baa6bb6398b,
+  0x3fd3772662c00000, 0xbd63d1efd58a7604, 0x3fe77908119ac60d, 0x3fd3d54fa5c00000,
+  0x3d9f710153668e58, 0x3fe756cac201756d, 0x3fd432ef2a000000, 0x3db3a04b3e6ce8ea
+];
+
 // ln x within 1.5e-20 for normal x > 0, |x - 1| >= 2^-7: tests/math/gappa/log_fast.g
-export fn log_fast(x: float64, low_out: float64*) -> float64 {
+@inline export fn log_fast(x: float64, low_out: float64*) -> float64 {
   var bits: int64 = __mtl_f64_bits(x);
-  var exponent: float64 = (float64)((bits >> 52) - 1023);
-  var at: int64 = ((bits >> 45) & 127) * 3;
-  var mantissa_bits: int64 = (bits & 0x000FFFFFFFFFFFFF) | 0x3FF0000000000000;
-  var top: float64 = __mtl_f64_from_bits(mantissa_bits & -134217728);
-  var rest: float64 = __mtl_f64_from_bits(mantissa_bits) - top;
-  var inverse: float64 = __mtl_f64_from_bits((int64)LOG_TABLE[at]);
-  var r_low: float64 = 0.0;
-  var r: float64 = double_double.two_sum(top * inverse - 1.0, rest * inverse, &r_low);
+  var offset: int64 = bits - 0x3FE6000000000000;
+  var at: int64 = ((offset >> 45) & 127) * 3;
+  var steps: float64 = (float64)(offset >> 52);
+  var z: float64 = __mtl_f64_from_bits(bits - (offset & -4503599627370496));
+  var inverse: float64 = __mtl_f64_from_bits((int64)LOG_STEPS[at]);
+  var product: float64 = z * inverse;
+  var r: float64 = product - 1.0;
+  var r_low: float64 = __mtl_fma(z, inverse, -product);
   var square: float64 = r * r;
-  var poly: float64 = square * (((-0.5 + r * 0.3333333333333333) + square * (-0.25 + r * 0.2)) +
-                                (square * square) * ((-0.16666666666666666 +
-                                                      r * 0.14285714285714285) + square * -0.125));
-  var shift_low: float64 = 0.0;
-  var shift: float64 = double_double.two_sum(
-    exponent * double_double.ln2_high(),
-    __mtl_f64_from_bits((int64)LOG_TABLE[at + 1]),
-    &shift_low
+  var inner: float64 = __mtl_fma(
+    square,
+    __mtl_fma(r, 0.2, -0.25),
+    __mtl_fma(r, 0.3333333333333333, -0.5)
   );
-  var sum_low: float64 = 0.0;
-  var sum: float64 = double_double.two_sum(shift, r, &sum_low);
-  *low_out = sum_low + (shift_low + (__mtl_f64_from_bits((int64)LOG_TABLE[at + 2]) +
-                                     exponent * double_double.ln2_low() + (r_low + poly)));
-  return sum;
+  var outer: float64 = __mtl_fma(
+    square,
+    -0.125,
+    __mtl_fma(r, 0.14285714285714285, -0.16666666666666666)
+  );
+  var poly: float64 = square * __mtl_fma(square * square, outer, inner);
+  var table_high: float64 = __mtl_f64_from_bits((int64)LOG_STEPS[at + 1]);
+  var table_low: float64 = __mtl_f64_from_bits((int64)LOG_STEPS[at + 2]);
+  // both parts are multiples of 2^-32 and the sum is under 2^10, so it is exact
+  var shift: float64 = __mtl_fma(steps, 0.6931471803691238, table_high);
+  var high: float64 = shift + r;
+  var tail: float64 = __mtl_fma(steps, 1.9082149292705877e-10, table_low);
+  *low_out = ((shift - high) + r) + (poly + (__mtl_fma(r_low, square - r, r_low) + tail));
+  return high;
 }
 
 // ln(1 + f) for 0 < |f| < 2^-7 within 2^-66
-export fn log_near_one(f: float64, low_out: float64*) -> float64 {
+@inline export fn log_near_one(f: float64, low_out: float64*) -> float64 {
   var square_error: float64 = 0.0;
   var square: float64 = double_double.exact_product(f, f, &square_error);
   var high_error: float64 = 0.0;
@@ -212,7 +318,7 @@ export fn log_near_one_accurate(f: float64, low_out: float64*) -> float64 {
 }
 
 // ln x for normal x > 0 other than 1, its bound in bound_out
-export fn log_quick(x: float64, low_out: float64*, bound_out: float64*) -> float64 {
+@inline export fn log_quick(x: float64, low_out: float64*, bound_out: float64*) -> float64 {
   var f: float64 = x - 1.0;
   var size: float64 = double_double.magnitude(f);
   if (size < 0.0078125) {
