@@ -21,9 +21,9 @@ import "std/math/log_stages" as log_stages;
   var tail: float64 = 0.0;
   if (a >= 0.00390625) { head = exp_reduce(a, &tail, &k); }
   var rise_low: float64 = 0.0;
-  var rise: float64 = exp_stages.exp_pair(k, head, tail, &rise_low);
+  var fall: float64 = 0.0;
   var fall_low: float64 = 0.0;
-  var fall: float64 = exp_stages.exp_pair(-k, -head, -tail, &fall_low);
+  var rise: float64 = exp_stages.exp_twin(k, head, tail, &fall, &rise_low, &fall_low);
   var up: float64 = __mtl_f64_from_bits((1023 + (k >> 7)) << 52);
   var down: float64 = side * __mtl_f64_from_bits((1023 + ((-k) >> 7)) << 52);
   var plus: float64 = rise * up;
