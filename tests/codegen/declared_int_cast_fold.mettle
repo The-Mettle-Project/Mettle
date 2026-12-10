@@ -1,0 +1,34 @@
+// casts of constants to declared integer types: the answers are checked, and the suite reads
+// from the IR that each folds to a constant.
+import "std/io";
+
+type Word = int64;
+type Byte = uint8;
+type Small = int8;
+
+const BITS: int64 = 24;
+
+@noinline fn low(x: Word) -> Word {
+  return (Word)(x & (((Word)1 << BITS) - 1));
+}
+
+@noinline fn wrap(x: Byte) -> Byte {
+  return (Byte)(x + (Byte)456);
+}
+
+@noinline fn sign(x: Small) -> Small {
+  return (Small)(x + (Small)200);
+}
+
+fn main() -> int32 {
+  var l: Word = low((Word)123456789012);
+  var w: Byte = wrap((Byte)250);
+  var s: Small = sign((Small)100);
+  // 123456789012 & 0xffffff, (250 + 456) mod 256, and 100 + (200 - 256)
+  if (l != (Word)10033684 || w != (Byte)194 || s != (Small)44) {
+    println("low gave {l}, wrap {w}, sign {s}");
+    return 1;
+  }
+  println("ok");
+  return 0;
+}

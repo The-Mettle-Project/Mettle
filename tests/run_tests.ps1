@@ -2780,6 +2780,16 @@ $cases = @(
     IrMustNotMatch = @("%\.?t[0-9]+ <- 123456")
   },
   @{
+    Name          = "declared_int_cast_fold"
+    Path          = "tests/codegen/declared_int_cast_fold.mettle"
+    ShouldSucceed = $true
+    Args          = @("--release", "--dump-ir")
+    IrMustMatch   = @(
+      "function low \{[^}]*@x & 16777215",
+      "function wrap \{[^}]*@x \+ 200\b",
+      "function sign \{[^}]*@x \+ -56\b")
+  },
+  @{
     Name          = "opt_symbol_temp_forwarding"
     Path          = "tests/test_opt_symbol_temp_forwarding.mettle"
     ShouldSucceed = $true
