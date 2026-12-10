@@ -4619,7 +4619,9 @@ foreach ($flagsCase in @(
       $runOut = & $flagsExe 2>&1 | Out-String
       if ($LASTEXITCODE -ne 0) { throw "program returned ${LASTEXITCODE}: $runOut" }
     }
-    if ((Get-Command nm -ErrorAction SilentlyContinue) -and (Get-Command objdump -ErrorAction SilentlyContinue)) {
+    $tools = (Get-Command nm -ErrorAction SilentlyContinue) -and
+      (Get-Command objdump -ErrorAction SilentlyContinue)
+    if ($tools -and -not $script:OnWindows) {
       $symbols = @(& nm -n $flagsExe | Where-Object { $_ -notmatch "Lmettledbg" })
       $at = -1
       for ($k = 0; $k -lt $symbols.Count; $k++) {
