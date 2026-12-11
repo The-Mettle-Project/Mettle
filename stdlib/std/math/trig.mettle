@@ -4,32 +4,38 @@ import "std/math/constants";
 import "std/math/double_double" as double_double;
 import "std/math/trig_stages" as trig_stages;
 
+// the bits of 1647099 less those of 2^-27, the span of the quick paths
+const SINE_SPAN: uint64 = 0x02F921FB00000000;
+
 export fn sin(x: float64) -> float64 {
-  var a: float64 = fabs(x);
-  // below 2^-27 the result is x - x^3 / 6
-  if (a < 7.450580596923828e-09) { return round_with_tail(x, x < 0.0); }
-  if (a < 1647099.0) {
+  var magnitude_bits: int64 = f64_bits(x) & 0x7FFFFFFFFFFFFFFF;
+  // 2^-27 <= |x| < 1647099
+  if ((uint64)(magnitude_bits - 0x3E40000000000000) < SINE_SPAN) {
     var low: float64 = 0.0;
     var high: float64 = trig_stages.sine_pair(x, 0, &low);
-    var bound: float64 = __mtl_fma(fabs(high), 3.4e-19, a * 2.5e-32);
+    var bound: float64 = __mtl_fma(fabs(high), 3.4e-19, f64_from_bits(magnitude_bits) * 2.5e-32);
     var rounded: float64 = high + (low - bound);
     if (rounded == high + (low + bound)) { return rounded; }
+    return sine_settled(x, 0);
   }
+  // below 2^-27 the result is x - x^3 / 6
+  if (magnitude_bits < 0x3E40000000000000) { return round_with_tail(x, x < 0.0); }
   return sine_settled(x, 0);
 }
 
 export fn cos(x: float64) -> float64 {
-  var a: float64 = fabs(x);
-  if (x == 0.0) { return 1.0; }
-  // below 2^-27 the result is 1 - x^2 / 2
-  if (a < 7.450580596923828e-09) { return round_with_tail(1.0, false); }
-  if (a < 1647099.0) {
+  var magnitude_bits: int64 = f64_bits(x) & 0x7FFFFFFFFFFFFFFF;
+  if ((uint64)(magnitude_bits - 0x3E40000000000000) < SINE_SPAN) {
     var low: float64 = 0.0;
     var high: float64 = trig_stages.sine_pair(x, 1, &low);
-    var bound: float64 = __mtl_fma(fabs(high), 3.4e-19, a * 2.5e-32);
+    var bound: float64 = __mtl_fma(fabs(high), 3.4e-19, f64_from_bits(magnitude_bits) * 2.5e-32);
     var rounded: float64 = high + (low - bound);
     if (rounded == high + (low + bound)) { return rounded; }
+    return sine_settled(x, 1);
   }
+  if (x == 0.0) { return 1.0; }
+  // below 2^-27 the result is 1 - x^2 / 2
+  if (magnitude_bits < 0x3E40000000000000) { return round_with_tail(1.0, false); }
   return sine_settled(x, 1);
 }
 
@@ -50,22 +56,24 @@ export fn cos(x: float64) -> float64 {
 }
 
 export fn tan(x: float64) -> float64 {
-  var a: float64 = fabs(x);
-  // below 2^-27 the result is x + x^3 / 3
-  if (a < 7.450580596923828e-09) { return round_with_tail(x, x > 0.0); }
-  if (a < 1647099.0) {
+  var bits: int64 = __mtl_f64_bits(x);
+  var magnitude_bits: int64 = bits & 0x7FFFFFFFFFFFFFFF;
+  if ((uint64)(magnitude_bits - 0x3E40000000000000) < SINE_SPAN) {
     var low: float64 = 0.0;
     var found: bool = false;
     var outward: float64 = 1.0;
-    var high: float64 = trig_stages.tangent_pair(a, __mtl_f64_bits(x), &low, &found, &outward);
+    var high: float64 = trig_stages.tangent_pair(fabs(x), bits, &low, &found, &outward);
     // tests/math/gappa/tan_cell.py; the test holds for a bound of either sign
     var bound: float64 = high * 8.4e-20;
     var rounded: float64 = __mtl_fma(high, outward, __mtl_fma(low, outward, -bound));
     if (found && rounded == __mtl_fma(high, outward, __mtl_fma(low, outward, bound))) {
       return rounded;
     }
+    return tangent_settled(bits);
   }
-  return tangent_settled(__mtl_f64_bits(x));
+  // below 2^-27 the result is x + x^3 / 3
+  if (magnitude_bits < 0x3E40000000000000) { return round_with_tail(x, x > 0.0); }
+  return tangent_settled(bits);
 }
 
 @noinline fn tangent_settled(bits: int64) -> float64 {
