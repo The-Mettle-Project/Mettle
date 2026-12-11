@@ -1924,7 +1924,52 @@ export fn f32_hypot(x: float32, y: float32) -> float32 {
   return narrow_side(wide, if (difference > 0.0) 1 else if (difference < 0.0) -1 else 0);
 }
 
+@inline fn lgamma_stirling(x: float64) -> float64 {
+  var w: float64 = 1.0 / x;
+  var square: float64 = w * w;
+  var series: float64 = __mtl_fma(square, -0.0019175269175269176, 8.417508417508417e-04);
+  series = __mtl_fma(square, series, -5.952380952380953e-04);
+  series = __mtl_fma(square, series, 7.936507936507937e-04);
+  series = __mtl_fma(square, series, -0.002777777777777778);
+  series = w * __mtl_fma(square, series, 0.08333333333333333);
+  return __mtl_fma(x - 0.5, log_stages.log_coarse(x), -x) + (0.9189385332046728 + series);
+}
+
+@inline fn lgamma_right(x: float64) -> float64 {
+  if (x < 12.0) { return gamma_stages.lgamma_cell_coarse(x); }
+  return lgamma_stirling(x);
+}
+
 export fn f32_lgamma(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  var y: float64 = 0.0;
+  if (wide >= 0.5) {
+    if (size >= 0x7C000000) { return lgamma_slow(x); }
+    y = lgamma_right(wide);
+  } else if (wide > -0.5) {
+    if (size == 0) { return lgamma_slow(x); }
+    y = gamma_stages.lgamma_one_plus_coarse(wide) - log_stages.log_coarse(fabs(wide));
+  } else {
+    if (!(wide > -8388608.0)) { return lgamma_slow(x); }
+    var fraction: float64 = wide - (float64)(int64)wide;
+    if (fraction == 0.0) { return lgamma_slow(x); }
+    var f: float64 = if (fraction < -0.5) 1.0 + fraction else -fraction;
+    var k: int64 = 0;
+    var r: float64 = f * 3.141592653589793;
+    if (f >= 0.0078125) { r = turns_reduced(f, &k); }
+    var sine: float64 = trig_stages.sine_steps_coarse(k, r);
+    var log_sine: float64 = if (sine > 0.9921875) log_stages.log1p_coarse_series(sine - 1.0) else
+    log_stages.log_coarse(sine);
+    var other: float64 = lgamma_right(1.0 - wide);
+    y = 1.1447298858494002 - (log_sine + other);
+    if (fabs(y) * 8.0 < fabs(log_sine) + fabs(other) + 1.15) { return lgamma_slow(x); }
+  }
+  if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  return lgamma_slow(x);
+}
+
+@noinline fn lgamma_slow(x: float32) -> float32 {
   var wide: float64 = (float64)x;
   var a: float64 = fabs(wide);
   if (a <= 3.40282347e38 && a != 0.0 && wide != 1.0 && wide != 2.0 &&
@@ -1962,6 +2007,36 @@ export fn f32_lgamma(x: float32) -> float32 {
 }
 
 export fn f32_tgamma(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  if (wide > -33.0 && wide < 35.0 && (__mtl_f32_bits(x) & 0x7FFFFFFF) >= 0x00800000) {
+    var whole: int64 = (int64)wide;
+    if ((float64)whole > wide) { whole = whole - 1; }
+    var z: float64 = wide - (float64)whole + 2.0;
+    var count: int64 = whole - 2;
+    var factor: float64 = z;
+    var steps: int64 = count;
+    if (count < 0) {
+      factor = wide;
+      steps = -count;
+    }
+    var product: float64 = 1.0;
+    var other: float64 = 1.0;
+    while (steps >= 2) {
+      product = product * factor;
+      other = other * (factor + 1.0);
+      factor = factor + 2.0;
+      steps = steps - 2;
+    }
+    if (steps == 1) { product = product * factor; }
+    product = product * other;
+    var g: float64 = gamma_stages.gamma_cell_coarse(z);
+    var y: float64 = if (count >= 0) g * product else g / product;
+    if (((__mtl_f64_bits(y) + 256) & 0x0FFFFFFF) > 512) { return (float32)y; }
+  }
+  return tgamma_slow(x);
+}
+
+@noinline fn tgamma_slow(x: float32) -> float32 {
   var wide: float64 = (float64)x;
   var a: float64 = fabs(wide);
   if (a >= 1.925929944387236e-34 && wide < 171.6243769563027 && wide > -184.0 &&
