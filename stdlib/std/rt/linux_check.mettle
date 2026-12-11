@@ -1,5 +1,11 @@
 import "std/rt/linux";
 
+var g_mettle_live_point: int64 = 0;
+var g_mettle_live_wait: int64 = 0;
+var g_mettle_live_jump: int64 = 0;
+var g_mettle_live_resume: int64 = 0;
+var g_mettle_crash_quiet: int32 = 0;
+
 fn mettle_linux_complain(text: cstring) {
   mettle_linux_write_all((int64)2, (uint8*)text, mettle_linux_strlen(text));
 }
@@ -16,10 +22,13 @@ export fn mettle_crash_trap_ex(kind: uint32, message: cstring, first: uint64,
   if (kind == (uint32)5) {
     mettle_check_divide();
   }
+  var here: int64 = 0;
+  mettle_check_recover((int64)&here, 1);
   if (message != 0) {
     mettle_linux_puts(message);
     mettle_linux_puts("  rebuild with -s for the file, line and stack trace");
   }
+  mettle_check_recover((int64)&here, 0);
   mettle_linux_exit(1);
 }
 
@@ -34,6 +43,144 @@ export fn mettle_check_bounds() {
 }
 
 export fn mettle_check_divide() {
+  var here: int64 = 0;
+  mettle_check_recover((int64)&here, 1);
   mettle_linux_complain("Fatal error: integer divide by zero\n");
+  mettle_check_recover((int64)&here, 0);
   mettle_linux_exit(136);
+}
+
+// the resume code is reached only through g_mettle_live_resume, so a program that never sets a
+// recovery point does not carry it
+fn mettle_check_recover(stack: int64, quiet: int32) {
+  if (g_mettle_live_resume != 0) {
+    var resume: fn(int64, int32) -> void = (fn(int64, int32) -> void)g_mettle_live_resume;
+    resume(stack, quiet);
+  }
+}
+
+export fn mettle_crash_set_live_recovery(point: int64, wait: int64, jump: int64) {
+  g_mettle_live_point = point;
+  g_mettle_live_wait = wait;
+  g_mettle_live_jump = jump;
+  if (g_mettle_live_resume == 0) {
+    g_mettle_live_resume = (int64)(rawptr)&mettle_check_resume;
+    var handler: uint64 = (uint64)(rawptr)&mettle_check_signal;
+    mettle_check_catch((int64)11, handler);
+    mettle_check_catch((int64)7, handler);
+    mettle_check_catch((int64)4, handler);
+    mettle_check_catch((int64)8, handler);
+  }
+}
+
+export fn mettle_crash_set_quiet_recovery(on: int32) {
+  g_mettle_crash_quiet = on;
+}
+
+fn mettle_check_live_slot(stack: int64) -> int64 {
+  if (g_mettle_live_point == 0 || g_mettle_live_wait == 0 || g_mettle_live_jump == 0 ||
+      stack == 0) {
+    return 0;
+  }
+  var point: fn(int64) -> int64 = (fn(int64) -> int64)g_mettle_live_point;
+  var slot: int64 = point(stack);
+  if (slot == 0) {
+    return 0;
+  }
+  var wait: fn(int64) -> int64 = (fn(int64) -> int64)g_mettle_live_wait;
+  if (wait(slot) == 0) {
+    return 0;
+  }
+  return slot;
+}
+
+export fn mettle_check_resume(stack: int64, quiet: int32) {
+  var mode: int32 = 0;
+  if (g_mettle_crash_quiet != 0) {
+    mode = 1;
+  }
+  if (mode != quiet) {
+    return;
+  }
+  var slot: int64 = mettle_check_live_slot(stack);
+  if (slot != 0) {
+    var jump: fn(int64) -> void = (fn(int64) -> void)g_mettle_live_jump;
+    jump(slot);
+  }
+}
+
+fn mettle_check_word(at: uint8*) -> uint64 {
+  if (sizeof(rawptr) == 8) {
+    return *(uint64*)at;
+  }
+  return (uint64)*(uint32*)at;
+}
+
+fn mettle_check_store(at: uint8*, value: uint64) {
+  if (sizeof(rawptr) == 8) {
+    *(uint64*)at = value;
+  } else {
+    *(uint32*)at = (uint32)value;
+  }
+}
+
+// a slot holds s0..s11, sp and pc, a pointer wide each; the signal returns there with a0 = 1
+fn mettle_check_signal_resume(regs: uint8*) -> bool {
+  var w: int64 = (int64)sizeof(rawptr);
+  var slot: int64 = mettle_check_live_slot((int64)mettle_check_word(regs + 2 * w));
+  if (slot == 0) {
+    return false;
+  }
+  var saved: uint8* = (uint8*)slot;
+  mettle_check_store(regs, mettle_check_word(saved + 13 * w));
+  mettle_check_store(regs + 2 * w, mettle_check_word(saved + 12 * w));
+  mettle_check_store(regs + 8 * w, mettle_check_word(saved));
+  mettle_check_store(regs + 9 * w, mettle_check_word(saved + w));
+  mettle_check_store(regs + 10 * w, (uint64)1);
+  var i: int64 = 2;
+  while (i < 12) {
+    mettle_check_store(regs + (16 + i) * w, mettle_check_word(saved + i * w));
+    i = i + 1;
+  }
+  return true;
+}
+
+fn mettle_check_signal_line(signo: int32) -> cstring {
+  if (signo == 11) {
+    return "Unhandled runtime signal 11 (SIGSEGV)\n";
+  }
+  if (signo == 7) {
+    return "Unhandled runtime signal 7 (SIGBUS)\n";
+  }
+  if (signo == 4) {
+    return "Unhandled runtime signal 4 (SIGILL)\n";
+  }
+  return "Unhandled runtime signal 8 (SIGFPE)\n";
+}
+
+export fn mettle_check_signal(signo: int32, info: uint8*, context: uint8*) {
+  var regs: uint8* = context + 176;
+  if (sizeof(rawptr) == 4) {
+    regs = context + 160;
+  }
+  if (g_mettle_crash_quiet != 0 && mettle_check_signal_resume(regs)) {
+    return;
+  }
+  mettle_linux_complain(mettle_check_signal_line(signo));
+  if (g_mettle_crash_quiet == 0 && mettle_check_signal_resume(regs)) {
+    return;
+  }
+  mettle_linux_exit(128 + signo);
+}
+
+@noinline fn mettle_check_catch(signo: int64, handler: uint64) -> int64 {
+  var action: uint8[32];
+  var i: int64 = 0;
+  while (i < 32) {
+    action[i] = (uint8)0;
+    i = i + 1;
+  }
+  mettle_check_store(&action[0], handler);
+  mettle_check_store(&action[0] + (int64)sizeof(rawptr), (uint64)4);
+  return syscall((int64)134, signo, (int64)(rawptr)&action[0], (int64)0, (int64)8);
 }
