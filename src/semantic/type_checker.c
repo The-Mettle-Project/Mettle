@@ -849,7 +849,6 @@ int type_checker_register_generated_types(TypeChecker *checker,
   return type_checker_register_types(checker, prog, 1);
 }
 
-/* null when name is not a plain alias */
 static const char *predeclare_alias_base(Program *prog, const char *name) {
   for (size_t i = 0; name && i < prog->declaration_count; i++) {
     ASTNode *decl = prog->declarations[i];
@@ -868,7 +867,6 @@ static const char *predeclare_alias_base(Program *prog, const char *name) {
   return NULL;
 }
 
-/* types register after constants are predeclared, so an alias is followed to its type */
 static Type *predeclare_integer_type(TypeChecker *checker, Program *prog,
                                      const char *name) {
   Type *type = type_checker_get_type_by_name(checker, name);
@@ -881,7 +879,6 @@ static Type *predeclare_integer_type(TypeChecker *checker, Program *prog,
   return type;
 }
 
-/* a constant predeclared through an alias takes the alias type once types register */
 static void type_checker_retype_predeclared_constants(TypeChecker *checker,
                                                       Program *prog) {
   for (size_t i = 0; i < prog->declaration_count; i++) {

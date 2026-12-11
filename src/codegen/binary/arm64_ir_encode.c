@@ -1307,8 +1307,6 @@ static Arm64Reg operand_reg(Arm64Emit *e, SlotMap *s, const IROperand *op,
   return load_into(e, s, op, scratch);
 }
 
-/* -s: trap_ex takes kind, message, pc, fp and two details in x0..x5, trap takes message, pc
- * and fp in x0..x2, so the crash handler can resume at a recovery point */
 static void emit_traced_trap(Arm64Emit *e, Arm64ObjectContext *object,
                              const IRProgram *prog, SlotMap *slots,
                              const IRInstruction *in, size_t msg_index) {
@@ -1341,7 +1339,6 @@ static void emit_traced_trap(Arm64Emit *e, Arm64ObjectContext *object,
                  ? (uint64_t)in->arguments[0].int_value
                  : 0u);
   }
-  /* adr pc, . */
   arm64_emit_word(e, 0x10000000u | (uint32_t)pc);
   arm64_emit_word(e, arm64_mov_reg(1, fp, ARM64_X29));
   emit_external_call(e, object, prog, in->text);

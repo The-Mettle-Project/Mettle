@@ -2586,7 +2586,6 @@ static int mem_walk_release_call(MemCtx *ctx, CallExpression *call,
   return 1;
 }
 
-// a callee given &p may store any pointer there, so p's freed and null state is unknown
 static void mem_take_address(MemLocal *local) {
   local->escaped = 1;
   local->ever_freed = 1;
@@ -2603,7 +2602,6 @@ static void mem_take_address(MemLocal *local) {
 
 #define MEM_NARROW_MAX 8
 
-// a pointer the left side of && or || tests against null, with its state before the test
 typedef struct {
   MemLocal *local;
   int is_null;
@@ -2613,7 +2611,6 @@ typedef struct {
   int now_null;
 } MemNarrowed;
 
-// the right side of && runs where the left was true, of || where it was false
 static void mem_narrow(MemCtx *ctx, ASTNode *node, int truth,
                        MemNarrowed *saved, size_t *count) {
   node = mem_unwrap_cast(node);
@@ -2668,7 +2665,6 @@ static void mem_narrow(MemCtx *ctx, ASTNode *node, int truth,
   }
 }
 
-// undoes mem_narrow unless the right side changed the state
 static void mem_unnarrow(MemNarrowed *saved, size_t count) {
   while (count > 0) {
     MemNarrowed *s = &saved[--count];
