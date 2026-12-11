@@ -1748,6 +1748,20 @@ static int ir_try_fold_integer_unary(IRInstruction *instruction, int *changed) {
   return 1;
 }
 
+static int ir_cast_integer_target(const IRInstruction *instruction, int *bits,
+                                  int *is_unsigned) {
+  const MtlcType *type = instruction->value_type;
+  if (ir_int_type_name_info(instruction->text, bits, is_unsigned)) {
+    return 1;
+  }
+  if (!mtlc_type_is_integer(type) || type->kind == MTLC_TYPE_BOOL) {
+    return 0;
+  }
+  *bits = (int)mtlc_type_size(type) * 8;
+  *is_unsigned = mtlc_type_is_unsigned(type);
+  return 1;
+}
+
 static int ir_try_fold_integer_cast(IRInstruction *instruction, int *changed) {
   int bits = 0;
   int is_unsigned = 0;
@@ -1755,7 +1769,7 @@ static int ir_try_fold_integer_cast(IRInstruction *instruction, int *changed) {
   if (!instruction || instruction->op != IR_OP_CAST || instruction->is_float ||
       !instruction->text || instruction->lhs.kind != IR_OPERAND_INT ||
       instruction->dest.kind == IR_OPERAND_NONE ||
-      !ir_int_type_name_info(instruction->text, &bits, &is_unsigned) ||
+      !ir_cast_integer_target(instruction, &bits, &is_unsigned) ||
       bits <= 0 || bits > 64) {
     return 1;
   }
