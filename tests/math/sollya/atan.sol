@@ -10,6 +10,11 @@ for k from 0 to 128 do {
   printdouble(high);
   printdouble(round(atan(k / 128) - high, D, RN));
 };
+for k from 0 to 128 do {
+  high = round(pi / 2 - atan(k / 128), D, RN);
+  printdouble(high);
+  printdouble(round(pi / 2 - atan(k / 128) - high, D, RN));
+};
 print("half pi", round(pi / 2, D, RN), round(pi / 2 - round(pi / 2, D, RN), D, RN));
 prec = 300;
 w = 0.00792;
