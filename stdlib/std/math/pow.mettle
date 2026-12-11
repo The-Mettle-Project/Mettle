@@ -12,10 +12,21 @@ export fn pow(base: float64, exponent: float64) -> float64 {
   var base_offset: uint64 = (uint64)(f64_bits(base) - 0x0010000000000000);
   var exponent_offset: uint64 = (uint64)((f64_bits(exponent) & 0x7FFFFFFFFFFFFFFF) -
                                          0x3BF0000000000000);
+  // no float here lives across a call, so base stays in a register
   if (base_offset < 0x7FE0000000000000 && exponent_offset < 0x0800000000000000) {
-    var found: bool = false;
-    var quick: float64 = power_quick(base, exponent, false, &found);
-    if (found) { return quick; }
+    var total_low: float64 = 0.0;
+    var rest_bound: float64 = 0.0;
+    var total: float64 = power_log(base, exponent, &total_low, &rest_bound);
+    if (fabs(total) < 707.0) {
+      var k: int64 = 0;
+      var low: float64 = 0.0;
+      var bound: float64 = 0.0;
+      var high: float64 = power_exp(total, total_low, rest_bound, &k, &low, &bound);
+      var rounded: float64 = high + (low - bound);
+      if (rounded == high + (low + bound)) {
+        return rounded * f64_from_bits((1023 + ((k << 45) >> 52)) << 52);
+      }
+    }
   }
   return pow_settled(base, exponent);
 }
@@ -72,10 +83,7 @@ export fn pow(base: float64, exponent: float64) -> float64 {
   if (fabs(exponent) < 5.421010862427522e-20) {
     return round_with_tail(1.0, (exponent > 0.0) == (magnitude > 1.0));
   }
-  var tried: bool = (uint64)(f64_bits(base) - 0x0010000000000000) < 0x7FE0000000000000 &&
-                    (uint64)((f64_bits(exponent) & 0x7FFFFFFFFFFFFFFF) - 0x3BF0000000000000) <
-                    0x0800000000000000;
-  if (magnitude >= 2.2250738585072014e-308 && !tried) {
+  if (magnitude >= 2.2250738585072014e-308) {
     var found: bool = false;
     var quick: float64 = power_quick(magnitude, exponent, sign < 0.0, &found);
     if (found) { return quick; }
@@ -214,6 +222,54 @@ fn round_scaled(sign: float64, m: uint64, e: int64) -> float64 {
   return (rounded * first) * f64_from_bits((1023 + scale - half) << 52);
 }
 
+// y ln x as a pair for normal x > 0, and in bound_out |y| times the log's bound and the rounding
+// of spread
+@inline fn power_log(
+  magnitude: float64,
+  exponent: float64,
+  low_out: float64*,
+  bound_out: float64*
+) -> float64 {
+  var log_bound: float64 = 0.0;
+  var log_low: float64 = 0.0;
+  var log_high: float64 = log_stages.log_quick(magnitude, &log_low, &log_bound);
+  var product: float64 = exponent * log_high;
+  // near one y times the log's low part reaches 2^-6, so it is summed in before the reduction
+  var spread: float64 = __mtl_fma(exponent, log_low, __mtl_fma(exponent, log_high, -product));
+  // the log's low part stays under 2^-7 of its high part, so total - product is exact
+  var total: float64 = product + spread;
+  *low_out = spread - (total - product);
+  *bound_out = __mtl_fma(fabs(exponent), log_bound * 1.0001, fabs(spread) * 4.440892098500626e-16);
+  return total;
+}
+
+// e^(total + total_low) / 2^(k >> 7) as a pair with its bound for |total| < 707, k in k_out
+@inline fn power_exp(
+  total: float64,
+  total_low: float64,
+  rest_bound: float64,
+  k_out: int64*,
+  low_out: float64*,
+  bound_out: float64*
+) -> float64 {
+  var k: int64 = 0;
+  var head: float64 = total;
+  var tail: float64 = -total_low;
+  // past 2^-8, total - k c1 is exact for k rounded in any mode
+  if (fabs(total) >= 0.00390625) {
+    var shifted: float64 = __mtl_fma(total, 184.6649652337873, 6755399441055744.0);
+    var steps: float64 = shifted - 6755399441055744.0;
+    k = f64_bits(shifted);
+    head = __mtl_fma(steps, -0.005415212348452769, total);
+    tail = __mtl_fma(steps, -3.2819649005320973e-13, -total_low);
+  }
+  *k_out = k;
+  var high: float64 = exp_stages.exp_pair(k, head, tail, low_out);
+  // exp_pair within 5.1e-20 and the test's own rounding make 6e-20
+  *bound_out = high * (6.0e-20 + rest_bound);
+  return high;
+}
+
 // magnitude^exponent as e^(y ln|x|) from pairs, negated for negative, found_out false when the
 // bound is open
 @inline fn power_quick(
@@ -223,42 +279,18 @@ fn round_scaled(sign: float64, m: uint64, e: int64) -> float64 {
   found_out: bool*
 ) -> float64 {
   *found_out = false;
-  var log_bound: float64 = 0.0;
-  var log_low: float64 = 0.0;
-  var log_high: float64 = log_stages.log_quick(magnitude, &log_low, &log_bound);
-  var product: float64 = exponent * log_high;
-  // near one y times the log's low part reaches 2^-6, so it is summed in before the reduction
-  var spread: float64 = __mtl_fma(exponent, log_low, __mtl_fma(exponent, log_high, -product));
-  // the log's low part stays under 2^-7 of its high part, so total - product is exact
-  var total: float64 = product + spread;
-  var total_low: float64 = spread - (total - product);
-  var size: float64 = fabs(total);
-  if (size < 707.0) {
+  var total_low: float64 = 0.0;
+  var rest_bound: float64 = 0.0;
+  var total: float64 = power_log(magnitude, exponent, &total_low, &rest_bound);
+  if (fabs(total) < 707.0) {
     var k: int64 = 0;
-    var head: float64 = total;
-    var tail: float64 = -total_low;
-    // past 2^-8, total - k c1 is exact for k rounded in any mode
-    if (size >= 0.00390625) {
-      var shifted: float64 = __mtl_fma(total, 184.6649652337873, 6755399441055744.0);
-      var steps: float64 = shifted - 6755399441055744.0;
-      k = f64_bits(shifted);
-      head = __mtl_fma(steps, -0.005415212348452769, total);
-      tail = __mtl_fma(steps, -3.2819649005320973e-13, -total_low);
-    }
     var low: float64 = 0.0;
-    var high: float64 = exp_stages.exp_pair(k, head, tail, &low);
+    var bound: float64 = 0.0;
+    var high: float64 = power_exp(total, total_low, rest_bound, &k, &low, &bound);
     if (negative) {
       high = -high;
       low = -low;
     }
-    // exp_pair within 5.1e-20 and the test's own rounding make 6e-20, then |y| times the log's
-    // bound and the rounding of spread
-    var rest_bound: float64 = __mtl_fma(
-      fabs(exponent),
-      log_bound * 1.0001,
-      fabs(spread) * 4.440892098500626e-16
-    );
-    var bound: float64 = high * (6.0e-20 + rest_bound);
     var rounded: float64 = high + (low - bound);
     if (rounded == high + (low + bound)) {
       *found_out = true;
