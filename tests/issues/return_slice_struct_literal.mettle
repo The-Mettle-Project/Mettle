@@ -1,0 +1,16 @@
+import "std/io";
+
+fn bytes(s: string) -> uint8[] {
+  return { data: s.chars, length: s.length };
+}
+
+fn tail(b: uint8[], from: int64) -> uint8[] {
+  return { data: &b[from], length: b.length - from };
+}
+
+fn main() -> int32 {
+  var b: uint8[] = bytes("hello");
+  var t: uint8[] = tail(b, 3);
+  println("{b.length} {b[1]} {t.length} {t[0]}");
+  return 0;
+}

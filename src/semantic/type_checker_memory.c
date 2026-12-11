@@ -3611,6 +3611,16 @@ static void mem_note_field_store(MemCtx *ctx, ASTNode *target,
   holder->holds_stack_address = mem_stack_address_in(ctx, value);
 }
 
+static int mem_literal_builds_array(const ASTNode *value) {
+  const AggregateLiteral *literal =
+      value && value->type == AST_AGGREGATE_LITERAL
+          ? (const AggregateLiteral *)value->data
+          : NULL;
+  return literal && (!literal->is_struct ||
+                     (value->resolved_type &&
+                      value->resolved_type->kind == TYPE_ARRAY));
+}
+
 static void mem_check_returned_storage(MemCtx *ctx, ASTNode *value) {
   if (ctx->mode != MEM_MODE_LOCAL || !ctx->fn || !ctx->fn->return_type) {
     return;
@@ -3624,8 +3634,8 @@ static void mem_check_returned_storage(MemCtx *ctx, ASTNode *value) {
                     strncmp(ctx->fn->name, STATIC_INIT_PREFIX,
                             strlen(STATIC_INIT_PREFIX)) == 0;
   if (!static_init && length > 2 &&
-      strcmp(return_type + length - 2, "[]") == 0 && value &&
-      value->type == AST_AGGREGATE_LITERAL) {
+      strcmp(return_type + length - 2, "[]") == 0 &&
+      mem_literal_builds_array(value)) {
     mem_fail(ctx, MEM_MODE_LOCAL, "M0103", value->location,
              "a view of this frame", value->location,
              "the literal's elements live in this function's frame",
