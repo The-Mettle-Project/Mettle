@@ -18937,24 +18937,28 @@ catch {
 # On RISC-V Linux the runtime takes a thread back from a trapped check and
 # from a signal through mettle_crash_set_live_recovery, eight threads at once.
 foreach ($rvArch in @("riscv64", "riscv32")) {
-  $total++
-  try {
-    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
-    $crashExe = Join-Path $tmpDir "concurrent_crash_$rvArch"
-    $out = & $CompilerPath --build -s tests/concurrent_crash_recovery.mettle `
-      --target "$rvArch-linux" -o $crashExe 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0) { throw "$rvArch-linux build failed: $out" }
-    if (Get-Command "qemu-$rvArch" -ErrorAction SilentlyContinue) {
-      $run = & "qemu-$rvArch" $crashExe 2>$null | Out-String
-      if ($LASTEXITCODE -ne 0 -or $run -notmatch "CONCURRENT CRASH OK") {
-        throw "$rvArch-linux recovery failed ($LASTEXITCODE): $run"
+  foreach ($rvMode in @("-s", "--release")) {
+    $rvName = "concurrent_crash_$rvArch"
+    if ($rvMode -eq "--release") { $rvName = "concurrent_crash_${rvArch}_release" }
+    $total++
+    try {
+      if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+      $crashExe = Join-Path $tmpDir $rvName
+      $out = & $CompilerPath --build $rvMode tests/concurrent_crash_recovery.mettle `
+        --target "$rvArch-linux" -o $crashExe 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { throw "$rvArch-linux $rvMode build failed: $out" }
+      if (Get-Command "qemu-$rvArch" -ErrorAction SilentlyContinue) {
+        $run = & "qemu-$rvArch" $crashExe 2>$null | Out-String
+        if ($LASTEXITCODE -ne 0 -or $run -notmatch "CONCURRENT CRASH OK") {
+          throw "$rvArch-linux $rvMode recovery failed ($LASTEXITCODE): $run"
+        }
       }
+      Write-CaseResult -Name $rvName -Passed $true
     }
-    Write-CaseResult -Name "concurrent_crash_$rvArch" -Passed $true
-  }
-  catch {
-    $failed++
-    Write-CaseResult -Name "concurrent_crash_$rvArch" -Passed $false -Reason $_.Exception.Message
+    catch {
+      $failed++
+      Write-CaseResult -Name $rvName -Passed $false -Reason $_.Exception.Message
+    }
   }
 }
 
