@@ -1,0 +1,25 @@
+import "std/math/float";
+
+export fn INF() -> float64 { return f64_from_bits(0x7FF0000000000000); }
+export fn NAN() -> float64 { return f64_from_bits(0x7FF8000000000000); }
+
+export fn PI() -> float64 { return 3.141592653589793; }
+export fn TAU() -> float64 { return 6.283185307179586; }
+export fn HALF_PI() -> float64 { return 1.5707963267948966; }
+export fn QUARTER_PI() -> float64 { return 0.7853981633974483; }
+export fn E() -> float64 { return 2.718281828459045; }
+export fn SQRT2() -> float64 { return 1.4142135623730951; }
+export fn SQRT1_2() -> float64 { return 0.7071067811865476; }
+export fn LN2() -> float64 { return 0.6931471805599453; }
+export fn LN10() -> float64 { return 2.302585092994046; }
+export fn LOG2E() -> float64 { return 1.4426950408889634; }
+export fn LOG10E() -> float64 { return 0.4342944819032518; }
+export fn LOG10_2() -> float64 { return 0.30102999566398120; }
+
+export fn EPSILON() -> float64 { return 2.220446049250313e-16; }
+export fn F32_EPSILON() -> float64 { return 1.1920928955078125e-07; }
+export fn MAX_FINITE() -> float64 { return 1.7976931348623157e308; }
+export fn MIN_POSITIVE() -> float64 { return 2.2250738585072014e-308; }
+
+export fn DEG_PER_RAD() -> float64 { return 57.29577951308232; }
+export fn RAD_PER_DEG() -> float64 { return 0.017453292519943295; }

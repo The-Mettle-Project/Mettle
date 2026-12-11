@@ -1502,6 +1502,18 @@ $cases = @(
     Args          = @()
   },
   @{
+    Name          = "theorem_std_math"
+    Path          = "tests/theorem_std_math.mettle"
+    ShouldSucceed = $true
+    Args          = @()
+  },
+  @{
+    Name          = "rule_std_math"
+    Path          = "tests/rule_std_math.mettle"
+    ShouldSucceed = $true
+    Args          = @()
+  },
+  @{
     Name          = "err_prove_float_nan"
     Path          = "tests/err_prove_float_nan.mettle"
     ShouldSucceed = $false
@@ -18595,6 +18607,13 @@ try {
     Copy-Item (Join-Path "tests/arm64/io" ($_.BaseName + ".out")) `
       (Join-Path $ioDir ($_.BaseName + ".out")) -Force
   }
+  # std/fenv's aarch64 hooks, checked by the program that checks the x86-64 ones
+  $fenvElf = Join-Path $ioDir "fenv_modes.elf"
+  & $CompilerPath --emit-arm64 tests/issues/fenv_modes.mettle -o $fenvElf 2>&1 | Out-Null
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path $fenvElf)) {
+    throw "mettle --emit-arm64 failed on tests/issues/fenv_modes.mettle"
+  }
+  Set-Content -Path (Join-Path $ioDir "fenv_modes.out") -Value "bad 0"
 
   $wsl = Get-Command wsl -ErrorAction SilentlyContinue
   if ($wsl -and $elfDir -match '^[A-Za-z]:\\') {
@@ -18956,6 +18975,63 @@ foreach ($rvArch in @("riscv64", "riscv32")) {
     $failed++
     Write-CaseResult -Name "concurrent_crash_$rvArch" -Passed $false -Reason $_.Exception.Message
   }
+}
+
+# std/math against MPFR in four rounding modes, see tests/math/run.sh
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  if ($script:OnWindows) {
+    Write-Host "[SKIP] std_math_mpfr (needs bash, MPFR and qemu-user)"
+  }
+  else {
+    $env:METTLE = (Resolve-Path $CompilerPath).Path
+    $hostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+    $mathTargets = @(@("riscv64", "hard"), @("riscv32", "soft"), @(, "aarch64"))
+    if ($hostArch -eq [System.Runtime.InteropServices.Architecture]::X64) {
+      $mathTargets = @(, @("x86_64")) + $mathTargets
+    }
+    foreach ($mathTarget in $mathTargets) {
+      $mathOut = & bash tests/math/run.sh @mathTarget 2>&1 | Out-String
+      $label = $mathTarget -join " "
+      if ($LASTEXITCODE -eq 64) {
+        Write-Host "[SKIP] std_math_mpfr $label ($($mathOut.Trim()))"
+      }
+      elseif ($LASTEXITCODE -ne 0) {
+        $missed = ($mathOut -split "`r?`n" | Where-Object { $_ -match 'FAIL|oracle' }) -join "`n"
+        throw "std/math missed its bounds on ${label}:`n$missed"
+      }
+    }
+    Remove-Item Env:METTLE
+  }
+  Write-CaseResult -Name "std_math_mpfr" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "std_math_mpfr" -Passed $false -Reason $_.Exception.Message
+}
+
+# the std/math error bounds the gappa scripts prove, in four rounding modes
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  if ($script:OnWindows) {
+    Write-Host "[SKIP] std_math_gappa (needs sh and gappa)"
+  }
+  else {
+    $gappaOut = & sh tests/math/gappa/check.sh 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 64) {
+      Write-Host "[SKIP] std_math_gappa ($($gappaOut.Trim()))"
+    }
+    elseif ($LASTEXITCODE -ne 0) {
+      throw "a std/math bound is not proved:`n$gappaOut"
+    }
+  }
+  Write-CaseResult -Name "std_math_gappa" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "std_math_gappa" -Passed $false -Reason $_.Exception.Message
 }
 
 # General reduction-unrolling vectorizer: correctness on non-benchmark
@@ -24809,6 +24885,7 @@ $issueRegressions = @(
     Args = @("--release")
     Expect = @("true true true false true true true")
   },
+  @{ Name = "issue_math_plain_then_selective_import"; Entry = "tests/issues/math_import_orders/main.mettle"; Args = @(); Expect = @("1.0 9.0 1.0") },
   @{ Name = "issue_indirect_call_tagged_enum"; Command = @("--build", "tests/issues/issue_209.mettle", "-o", ".tmp/issue_209.exe"); Expect = @("Built executable") },
   @{ Name = "indirect_call_small_aggregates"; Entry = "tests/issues/indirect_small_aggregate.mettle"; Args = @(); Expect = @("6 40 6", "2.5", "6 14 6", "4321", "3.0 4.0 4.5 3.5", "10", "2 1 2.5 1.5", "43") },
   @{ Name = "indirect_call_small_aggregates_release"; Entry = "tests/issues/indirect_small_aggregate.mettle"; Args = @("--release"); Expect = @("6 40 6", "2.5", "6 14 6", "4321", "3.0 4.0 4.5 3.5", "10", "2 1 2.5 1.5", "43") },
@@ -24922,6 +24999,12 @@ $issueRegressions = @(
   @{ Name = "pow_within_one_ulp"; Entry = "tests/issues/pow_within_one_ulp.mettle"; Args = @(); Expect = @("0 1024.0 0.125 -8.0 nan -inf") },
   @{ Name = "math_exact_values"; Entry = "tests/issues/math_exact_values.mettle"; Args = @(); Expect = @("0 1.0 0.0 2.718282 0.0 1.0 3.141593 0.0") },
   @{ Name = "math_exact_values_release"; Entry = "tests/issues/math_exact_values.mettle"; Args = @("--release"); Expect = @("0 1.0 0.0 2.718282 0.0 1.0 3.141593 0.0") },
+  @{ Name = "math_accuracy_fixes"; Entry = "tests/issues/math_accuracy_fixes.mettle"; Args = @(); Expect = @("bad 0") },
+  @{ Name = "math_accuracy_fixes_release"; Entry = "tests/issues/math_accuracy_fixes.mettle"; Args = @("--release"); Expect = @("bad 0") },
+  @{ Name = "fenv_modes"; Entry = "tests/issues/fenv_modes.mettle"; Args = @(); Expect = @("bad 0") },
+  @{ Name = "fenv_modes_release"; Entry = "tests/issues/fenv_modes.mettle"; Args = @("--release"); Expect = @("bad 0") },
+  @{ Name = "math_namespaced_import"; Entry = "tests/issues/math_namespaced_import.mettle"; Args = @(); Expect = @("0.420735 0.841471 1.5 1024.0") },
+  @{ Name = "math_exp_alone"; Entry = "tests/issues/math_exp_alone.mettle"; Args = @(); Expect = @("100.0 7.0 9.0") },
   @{ Name = "pow_within_one_ulp_release"; Entry = "tests/issues/pow_within_one_ulp.mettle"; Args = @("--release"); Expect = @("0 1024.0 0.125 -8.0 nan -inf") },
   @{ Name = "rounding_keeps_negative_zero_release"; Entry = "tests/issues/rounding_keeps_negative_zero.mettle"; Args = @("--release"); Expect = @("1 1 1 1 1 0 -1.0 1.0 -1.0 3.0") },
   @{ Name = "trait_call_on_indexed_receiver"; Entry = "tests/issues/trait_call_on_indexed_receiver.mettle"; Args = @(); Expect = @("14 27 4 36 9") },

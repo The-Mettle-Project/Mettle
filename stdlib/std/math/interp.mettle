@@ -1,0 +1,30 @@
+import "std/math/float";
+
+export fn lerp(a: float64, b: float64, t: float64) -> float64 {
+  return a + (b - a) * t;
+}
+
+export fn inv_lerp(a: float64, b: float64, value: float64) -> float64 {
+  if (b == a) { return 0.0; }
+  return (value - a) / (b - a);
+}
+
+export fn remap(
+  value: float64,
+  in_lo: float64,
+  in_hi: float64,
+  out_lo: float64,
+  out_hi: float64
+) -> float64 {
+  return lerp(out_lo, out_hi, inv_lerp(in_lo, in_hi, value));
+}
+
+export fn smoothstep(edge0: float64, edge1: float64, x: float64) -> float64 {
+  var t: float64 = saturate(inv_lerp(edge0, edge1, x));
+  return t * t * (3.0 - 2.0 * t);
+}
+
+export fn smootherstep(edge0: float64, edge1: float64, x: float64) -> float64 {
+  var t: float64 = saturate(inv_lerp(edge0, edge1, x));
+  return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}

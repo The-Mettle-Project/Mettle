@@ -1,0 +1,150 @@
+// fused multiply and add for float64 and float32, correctly rounded in every rounding mode
+import "std/math/float";
+import "std/math/wide" as wide;
+
+// a * b + c rounded once in the current mode, on integer mantissas; after musl and std/rt/libm
+export fn fma(a: float64, b: float64, c: float64) -> float64 {
+  var a_bits: uint64 = (uint64)f64_bits(a);
+  var b_bits: uint64 = (uint64)f64_bits(b);
+  var c_bits: uint64 = (uint64)f64_bits(c);
+  var magnitude_mask: uint64 = (uint64)0x7FFFFFFFFFFFFFFF;
+  var infinity: uint64 = (uint64)0x7FF0000000000000;
+  var a_size: uint64 = a_bits & magnitude_mask;
+  var b_size: uint64 = b_bits & magnitude_mask;
+  var c_size: uint64 = c_bits & magnitude_mask;
+  // nan, infinity or a zero product: the hardware gets these right, the product being exact
+  if (a_size >= infinity || b_size >= infinity || a_size == (uint64)0 || b_size == (uint64)0) {
+    return a * b + c;
+  }
+  if (c_size >= infinity) { return c + c; }
+  var fraction: uint64 = (uint64)0xFFFFFFFFFFFFF;
+  var hidden: uint64 = (uint64)0x10000000000000;
+  var a_exponent: int32 = (int32)(a_size >> (uint64)52);
+  var b_exponent: int32 = (int32)(b_size >> (uint64)52);
+  var a_mantissa: uint64 = a_size & fraction;
+  var b_mantissa: uint64 = b_size & fraction;
+  if (a_exponent == 0) { a_exponent = 1; } else { a_mantissa = a_mantissa | hidden; }
+  if (b_exponent == 0) { b_exponent = 1; } else { b_mantissa = b_mantissa | hidden; }
+  var product_negative: bool = ((a_bits ^ b_bits) >> (uint64)63) != (uint64)0;
+  var product_low: uint64 = (uint64)0;
+  var product_high: uint64 = wide.multiply(a_mantissa, b_mantissa, &product_low);
+  // value = product * 2^product_exponent; two spare top bits leave room for the sum to carry
+  var product_exponent: int32 = a_exponent + b_exponent - 2150;
+  var product_shift: int32 = wide.leading_zeros_wide(product_high, product_low) - 2;
+  var shifted_low: uint64 = (uint64)0;
+  product_high = wide.shift_left(product_high, product_low, product_shift, &shifted_low);
+  product_low = shifted_low;
+  product_exponent = product_exponent - product_shift;
+  var mode: int32 = rounding_mode();
+  if (c_size == (uint64)0) {
+    return wide.pack64(mode, product_negative, product_high, product_low, product_exponent);
+  }
+  var c_exponent: int32 = (int32)(c_size >> (uint64)52);
+  var c_mantissa: uint64 = c_size & fraction;
+  if (c_exponent == 0) { c_exponent = 1; } else { c_mantissa = c_mantissa | hidden; }
+  var c_shift: int32 = wide.leading_zeros_wide((uint64)0, c_mantissa) - 2;
+  var c_low: uint64 = (uint64)0;
+  var c_high: uint64 = wide.shift_left((uint64)0, c_mantissa, c_shift, &c_low);
+  var c_scale: int32 = c_exponent - 1075 - c_shift;
+  var c_negative: bool = (c_bits >> (uint64)63) != (uint64)0;
+  var big_high: uint64 = product_high;
+  var big_low: uint64 = product_low;
+  var big_exponent: int32 = product_exponent;
+  var big_negative: bool = product_negative;
+  var small_high: uint64 = c_high;
+  var small_low: uint64 = c_low;
+  var small_exponent: int32 = c_scale;
+  var c_larger: bool = c_scale > product_exponent ||
+                       (c_scale == product_exponent &&
+                        (c_high > product_high || (c_high == product_high && c_low > product_low)));
+  if (c_larger) {
+    big_high = c_high;
+    big_low = c_low;
+    big_exponent = c_scale;
+    big_negative = c_negative;
+    small_high = product_high;
+    small_low = product_low;
+    small_exponent = product_exponent;
+  }
+  var aligned_low: uint64 = (uint64)0;
+  small_high = wide.shift_right_sticky(
+    small_high,
+    small_low,
+    big_exponent - small_exponent,
+    &aligned_low
+  );
+  small_low = aligned_low;
+  var sum_high: uint64 = (uint64)0;
+  var sum_low: uint64 = (uint64)0;
+  if (product_negative == c_negative) {
+    sum_low = big_low + small_low;
+    sum_high = big_high + small_high;
+    if (sum_low < big_low) { sum_high = sum_high + (uint64)1; }
+  } else {
+    sum_low = big_low - small_low;
+    sum_high = big_high - small_high;
+    if (big_low < small_low) { sum_high = sum_high - (uint64)1; }
+    // an exact zero sum is +0, or -0 when rounding down
+    if ((sum_high | sum_low) == (uint64)0) { return if (mode == 2) -0.0 else 0.0; }
+  }
+  return wide.pack64(mode, big_negative, sum_high, sum_low, big_exponent);
+}
+
+export fn f32_fma(a: float32, b: float32, c: float32) -> float32 {
+  var a_bits: uint32 = bits_from_f32(a);
+  var b_bits: uint32 = bits_from_f32(b);
+  var c_bits: uint32 = bits_from_f32(c);
+  var a_size: uint32 = a_bits & (uint32)0x7FFFFFFF;
+  var b_size: uint32 = b_bits & (uint32)0x7FFFFFFF;
+  var c_size: uint32 = c_bits & (uint32)0x7FFFFFFF;
+  var infinity: uint32 = (uint32)0x7F800000;
+  if (a_size >= infinity || b_size >= infinity || a_size == (uint32)0 || b_size == (uint32)0) {
+    return a * b + c;
+  }
+  if (c_size >= infinity) { return c + c; }
+  var a_exponent: int32 = (int32)(a_size >> (uint32)23);
+  var b_exponent: int32 = (int32)(b_size >> (uint32)23);
+  var a_mantissa: uint64 = (uint64)(a_size & (uint32)0x7FFFFF);
+  var b_mantissa: uint64 = (uint64)(b_size & (uint32)0x7FFFFF);
+  if (a_exponent == 0) { a_exponent = 1; } else { a_mantissa = a_mantissa | (uint64)0x800000; }
+  if (b_exponent == 0) { b_exponent = 1; } else { b_mantissa = b_mantissa | (uint64)0x800000; }
+  var product_negative: bool = ((a_bits ^ b_bits) >> (uint32)31) != (uint32)0;
+  // the 48-bit product moved up to bit 61, leaving two spare top bits for the sum
+  var product: uint64 = a_mantissa * b_mantissa;
+  var product_shift: int32 = wide.leading_zeros(product) - 2;
+  product = product << (uint64)product_shift;
+  var product_exponent: int32 = a_exponent + b_exponent - 300 - product_shift;
+  var mode: int32 = rounding_mode();
+  if (c_size == (uint32)0) {
+    return wide.pack32(mode, product_negative, product, product_exponent);
+  }
+  var c_exponent: int32 = (int32)(c_size >> (uint32)23);
+  var c_mantissa: uint64 = (uint64)(c_size & (uint32)0x7FFFFF);
+  if (c_exponent == 0) { c_exponent = 1; } else { c_mantissa = c_mantissa | (uint64)0x800000; }
+  var c_shift: int32 = wide.leading_zeros(c_mantissa) - 2;
+  c_mantissa = c_mantissa << (uint64)c_shift;
+  var c_scale: int32 = c_exponent - 150 - c_shift;
+  var c_negative: bool = (c_bits >> (uint32)31) != (uint32)0;
+  var big: uint64 = product;
+  var big_exponent: int32 = product_exponent;
+  var big_negative: bool = product_negative;
+  var small: uint64 = c_mantissa;
+  var small_exponent: int32 = c_scale;
+  if (c_scale > product_exponent || (c_scale == product_exponent && c_mantissa > product)) {
+    big = c_mantissa;
+    big_exponent = c_scale;
+    big_negative = c_negative;
+    small = product;
+    small_exponent = product_exponent;
+  }
+  var aligned: uint64 = (uint64)0;
+  wide.shift_right_sticky((uint64)0, small, big_exponent - small_exponent, &aligned);
+  var sum: uint64 = (uint64)0;
+  if (product_negative == c_negative) {
+    sum = big + aligned;
+  } else {
+    sum = big - aligned;
+    if (sum == (uint64)0) { return if (mode == 2) -0.0 else 0.0; }
+  }
+  return wide.pack32(mode, big_negative, sum, big_exponent);
+}

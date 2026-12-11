@@ -1,0 +1,260 @@
+// sinh, cosh, tanh and their inverses: pairs, then fixed point
+import "std/math/double_double" as double_double;
+import "std/math/exp_stages" as exp_stages;
+import "std/math/log_stages" as log_stages;
+
+// e^a + side e^-a as a pair for 0 <= a < 700 and side 1 or -1
+export fn exp_fast_spread(a: float64, side: float64, low_out: float64*) -> float64 {
+  var k: int64 = (int64)(a * 184.6649652337873 + 0.5);
+  var steps: float64 = (float64)k;
+  var head: float64 = a - steps * 0.0054152123482253955;
+  var r_low: float64 = 0.0;
+  var r: float64 = double_double.two_sum(head, steps * 1.0082281460979481e-13, &r_low);
+  r_low = r_low + steps * 1.828745223881112e-25;
+  var rise_exponent: int32 = 0;
+  var rise_low: float64 = 0.0;
+  var rise: float64 = exp_stages.exp_fast_reduced(k, r, r_low, &rise_low, &rise_exponent);
+  var fall_exponent: int32 = 0;
+  var fall_low: float64 = 0.0;
+  var fall: float64 = exp_stages.exp_fast_reduced(-k, -r, -r_low, &fall_low, &fall_exponent);
+  var up: float64 = double_double.power_of_two(rise_exponent);
+  var down: float64 = side * double_double.power_of_two(fall_exponent);
+  var rise_sum: float64 = rise + rise_low;
+  var rise_rest: float64 = rise_low - (rise_sum - rise);
+  var fall_sum: float64 = fall + fall_low;
+  var fall_rest: float64 = fall_low - (fall_sum - fall);
+  var sum_low: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(rise_sum * up, fall_sum * down, &sum_low);
+  *low_out = sum_low + (rise_rest * up + fall_rest * down);
+  return sum;
+}
+
+// e^x as a pair for |x| < 708, within 1.1e-20
+export fn exp_pair(x: float64, low_out: float64*) -> float64 {
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = exp_stages.exp_parts(x, &exponent, &low);
+  var one: float64 = 1.0 + fraction;
+  var scale: float64 = double_double.power_of_two(exponent);
+  *low_out = ((fraction - (one - 1.0)) + low) * scale;
+  return one * scale;
+}
+
+// sinh a or cosh a for side -1 or 1 and finite a >= 2^-28, rounded once
+@noinline export fn hyperbolic_fixed(a: float64, side: int32, negative: bool) -> float64 {
+  var rise: uint64[6];
+  var rise_scale: int64 = exp_stages.exp_fixed_parts(a, &rise[0]);
+  var fall: uint64[6];
+  var fall_scale: int64 = exp_stages.exp_fixed_parts(-a, &fall[0]);
+  double_double.fixed_shift_right(&fall[0], rise_scale - fall_scale);
+  var value: uint64[6];
+  if (side > 0) { double_double.fixed_add(&value[0], &rise[0], &fall[0]); }
+  else { double_double.fixed_subtract(&value[0], &rise[0], &fall[0]); }
+  return double_double.fixed_round(&value[0], rise_scale - 1, negative);
+}
+
+// tanh a for 2^-28 <= a <= 22, rounded once
+@noinline export fn tanh_fixed(a: float64, negative: bool) -> float64 {
+  var fall: uint64[6];
+  var scale: int64 = exp_stages.exp_fixed_parts(-2.0 * a, &fall[0]);
+  double_double.fixed_shift_right(&fall[0], -scale);
+  var one: uint64[6];
+  double_double.fixed_set(&one[0], 1);
+  var numerator: uint64[6];
+  double_double.fixed_subtract(&numerator[0], &one[0], &fall[0]);
+  var denominator: uint64[6];
+  double_double.fixed_add(&denominator[0], &one[0], &fall[0]);
+  var ratio: uint64[6];
+  double_double.fixed_divide(&ratio[0], &numerator[0], &denominator[0]);
+  return double_double.fixed_round(&ratio[0], 0, negative);
+}
+
+// u / 4 + side 3 u^2 / 32 for u = a^-2 and a >= 2^30, within 2^-160
+fn inverse_square_term(a: float64, side: float64, value_out: uint64*) {
+  double_double.fixed_set(value_out, 0);
+  if (a > 1.461501637330903e+48) { return; }
+  var inverse: float64 = 1.0 / a;
+  var product_error: float64 = 0.0;
+  var product: float64 = double_double.exact_product(a, inverse, &product_error);
+  var inverse_low: float64 = ((1.0 - product) - product_error) / a;
+  var square_low: float64 = 0.0;
+  var square: float64 = double_double.exact_product(inverse, inverse, &square_low);
+  square_low = square_low + 2.0 * inverse * inverse_low;
+  double_double.fixed_from_pair(
+    value_out,
+    0.25 * square,
+    0.25 * square_low + side * 0.09375 * (square * square)
+  );
+}
+
+// asinh a for finite a >= 2^-28, rounded once
+@noinline export fn asinh_fixed(a: float64, negative: bool) -> float64 {
+  var value: uint64[6];
+  if (a < 1073741824.0) {
+    var size: uint64[6];
+    double_double.fixed_from_double(&size[0], a);
+    var radicand: uint64[6];
+    double_double.fixed_multiply(&radicand[0], &size[0], &size[0]);
+    var one: uint64[6];
+    double_double.fixed_set(&one[0], 1);
+    double_double.fixed_add(&radicand[0], &radicand[0], &one[0]);
+    var sum: uint64[6];
+    double_double.fixed_square_root(&sum[0], &radicand[0]);
+    double_double.fixed_add(&sum[0], &sum[0], &size[0]);
+    var scale: int64 = double_double.fixed_normalize(&sum[0]);
+    log_stages.log_fixed_scaled(&sum[0], (int32)scale, &value[0]);
+  } else {
+    log_stages.log_fixed(a, &value[0]);
+    double_double.fixed_add(&value[0], &value[0], &double_double.LN2_FIXED[0]);
+    var term: uint64[6];
+    inverse_square_term(a, -1.0, &term[0]);
+    double_double.fixed_add(&value[0], &value[0], &term[0]);
+  }
+  return double_double.fixed_round(&value[0], 0, negative);
+}
+
+// acosh x for finite x > 1, rounded once
+@noinline export fn acosh_fixed(x: float64) -> float64 {
+  var value: uint64[6];
+  if (x < 1073741824.0) {
+    var size: uint64[6];
+    double_double.fixed_from_double(&size[0], x);
+    var one: uint64[6];
+    double_double.fixed_set(&one[0], 1);
+    var below: uint64[6];
+    double_double.fixed_subtract(&below[0], &size[0], &one[0]);
+    var above: uint64[6];
+    double_double.fixed_add(&above[0], &size[0], &one[0]);
+    var radicand: uint64[6];
+    double_double.fixed_multiply(&radicand[0], &below[0], &above[0]);
+    var sum: uint64[6];
+    double_double.fixed_square_root(&sum[0], &radicand[0]);
+    double_double.fixed_add(&sum[0], &sum[0], &size[0]);
+    var scale: int64 = double_double.fixed_normalize(&sum[0]);
+    log_stages.log_fixed_scaled(&sum[0], (int32)scale, &value[0]);
+  } else {
+    log_stages.log_fixed(x, &value[0]);
+    double_double.fixed_add(&value[0], &value[0], &double_double.LN2_FIXED[0]);
+    var term: uint64[6];
+    inverse_square_term(x, 1.0, &term[0]);
+    double_double.fixed_subtract(&value[0], &value[0], &term[0]);
+  }
+  return double_double.fixed_round(&value[0], 0, false);
+}
+
+// atanh a for 2^-28 <= a < 1, rounded once
+@noinline export fn atanh_fixed(a: float64, negative: bool) -> float64 {
+  var size: uint64[6];
+  double_double.fixed_from_double(&size[0], a);
+  var one: uint64[6];
+  double_double.fixed_set(&one[0], 1);
+  var plus: uint64[6];
+  double_double.fixed_add(&plus[0], &one[0], &size[0]);
+  var minus: uint64[6];
+  double_double.fixed_subtract(&minus[0], &one[0], &size[0]);
+  var rise: uint64[6];
+  log_stages.log_fixed_scaled(&plus[0], 0, &rise[0]);
+  var scale: int64 = double_double.fixed_normalize(&minus[0]);
+  var fall: uint64[6];
+  log_stages.log_fixed_scaled(&minus[0], (int32)scale, &fall[0]);
+  var value: uint64[6];
+  double_double.fixed_add(&value[0], &rise[0], &fall[0]);
+  return double_double.fixed_round(&value[0], -1, negative);
+}
+
+// sign (e^a + side e^-a) / 2 for a in 22..711, rounded once
+export fn half_exp(a: float64, side: float64, sign: float64) -> float64 {
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = exp_stages.exp_parts(a, &exponent, &low);
+  if (exponent <= 1024) {
+    var one: float64 = 1.0 + fraction;
+    var one_low: float64 = (fraction - (one - 1.0)) + (low + side * fall_term(fraction, exponent));
+    var clear: bool = false;
+    var rounded: float64 = double_double.round_if_within(
+      sign * one,
+      sign * one_low,
+      1.3552527156068805e-20,
+      &clear
+    );
+    if (clear) { return rounded * double_double.power_of_two(exponent - 1); }
+  }
+  return half_exp_settled(a, side, sign);
+}
+
+// e^-a 2^-exponent for e^a = 2^exponent (1 + fraction + low), to 2^-51
+fn fall_term(fraction: float64, exponent: int32) -> float64 {
+  if (exponent > 200) { return 0.0; }
+  return double_double.power_of_two(-2 * exponent) / (1.0 + fraction);
+}
+
+@noinline fn half_exp_settled(a: float64, side: float64, sign: float64) -> float64 {
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = exp_stages.exp_accurate_parts(a, 0.0, &exponent, &low);
+  var clear: bool = false;
+  var rounded: float64 = double_double.scaled_one_plus_within(
+    fraction,
+    low + side * fall_term(fraction, exponent),
+    exponent - 1,
+    sign,
+    3.1554436208840472e-30,
+    &clear
+  );
+  if (clear) { return rounded; }
+  return hyperbolic_fixed(a, (int32)side, sign < 0.0);
+}
+
+// e^a + side e^-a within 2^-99 for 0 < a < 22
+export fn exp_spread_accurate(a: float64, side: float64, low_out: float64*) -> float64 {
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = exp_stages.exp_accurate_parts(a, 0.0, &exponent, &low);
+  var scale: float64 = double_double.power_of_two(exponent);
+  var one: float64 = 1.0 + fraction;
+  var growth: float64 = one * scale;
+  var growth_low: float64 = ((fraction - (one - 1.0)) + low) * scale;
+  var inverse_low: float64 = 0.0;
+  var inverse: float64 = double_double.quotient(1.0, 0.0, growth, growth_low, &inverse_low);
+  var sum_low: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(growth, side * inverse, &sum_low);
+  *low_out = sum_low + (growth_low + side * inverse_low);
+  return sum;
+}
+
+// 1/k! for odd k from 15 down to 3 as pairs
+const SINH_SERIES: float64[14] = [
+  7.647163731819816e-13, 7.03872877733453e-30, 1.6059043836821613e-10, 1.2585294588752098e-26,
+  2.505210838544172e-08, -1.448814070935912e-24, 2.7557319223985893e-06, -1.858393274046472e-22,
+  0.0001984126984126984, 1.7209558293420705e-22, 0.008333333333333333, 1.1564823173178714e-19,
+  0.16666666666666666, 9.25185853854297e-18
+];
+
+// sinh a within 2^-100 for 0 < a < 1
+export fn sinh_series(a: float64, low_out: float64*) -> float64 {
+  var square_low: float64 = 0.0;
+  var square: float64 = double_double.exact_product(a, a, &square_low);
+  var tail: float64 = 9.183689863795546e-29 + square * 1.1309962886447716e-31;
+  tail = 6.446950284384474e-26 + square * tail;
+  tail = 3.868170170630684e-23 + square * tail;
+  tail = 1.9572941063391263e-20 + square * tail;
+  tail = 8.22063524662433e-18 + square * tail;
+  tail = 2.8114572543455206e-15 + square * tail;
+  var q_low: float64 = 0.0;
+  var q: float64 = double_double.horner_step(square, &SINH_SERIES[0], tail, 0.0, &q_low);
+  q = double_double.horner_step(square, &SINH_SERIES[2], q, q_low, &q_low);
+  q = double_double.horner_step(square, &SINH_SERIES[4], q, q_low, &q_low);
+  q = double_double.horner_step(square, &SINH_SERIES[6], q, q_low, &q_low);
+  q = double_double.horner_step(square, &SINH_SERIES[8], q, q_low, &q_low);
+  q = double_double.horner_step(square, &SINH_SERIES[10], q, q_low, &q_low);
+  q = double_double.horner_step(square, &SINH_SERIES[12], q, q_low, &q_low);
+  q_low = q_low + square_low * (0.008333333333333333 + square * 0.0003968253968253968);
+  var cube_low: float64 = 0.0;
+  var cube: float64 = double_double.multiply(square, square_low, a, 0.0, &cube_low);
+  var term_low: float64 = 0.0;
+  var term: float64 = double_double.multiply(cube, cube_low, q, q_low, &term_low);
+  var sum_low: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(a, term, &sum_low);
+  *low_out = sum_low + term_low;
+  return sum;
+}

@@ -1,0 +1,63 @@
+// std/math keeps to these on every build of this file: no recursion, state, calls through
+// pointers, allocation, syscalls or asm in any of its functions, and no frame over 1024 bytes
+import "std/rule";
+import "std/conv";
+import "std/io";
+import "std/math/correct";
+
+fn in_math(module: string) -> bool { return str_starts_with(module, "std/math") != 0; }
+
+@rule fn math_runs_on_any_stack(p: Program) -> Verdict {
+  for f in p.functions {
+    if (!in_math(f.module)) { continue; }
+    if (f.is_recursive) {
+      return verdict_fail(f.site, "std/math runs on small stacks, so it may not recurse");
+    }
+    if (f.writes_globals.length > 0) {
+      return verdict_fail(f.site, "std/math keeps no state, so it may not write a global");
+    }
+    if (f.has_indirect_calls) {
+      return verdict_gap(f.site, "a call through a pointer hides what this function reaches");
+    }
+  }
+  return verdict_pass();
+}
+
+@rule fn math_performs_no_effect(p: Program) -> Verdict {
+  for f in p.functions {
+    if (!in_math(f.module)) { continue; }
+    if (function_allocates(f) || function_performs(f, "alloc")) {
+      return verdict_fail(f.site, "std/math may not allocate");
+    }
+    if (function_performs(f, "syscall")) {
+      return verdict_fail(f.site, "std/math may not make a syscall");
+    }
+    if (function_performs(f, "asm")) {
+      return verdict_fail(f.site, "std/math may not run asm");
+    }
+  }
+  return verdict_pass();
+}
+
+@rule fn math_frames_stay_small(m: Machine) -> Verdict {
+  for f in m.functions {
+    if (str_contains(f.file, "std/math") != 0 && f.frame_bytes > 1024) {
+      return verdict_fail(machine_site(f), "a std/math frame may not pass 1 KiB");
+    }
+  }
+  return verdict_pass();
+}
+
+fn main() -> int32 {
+  var x: float64 = 0.375;
+  var total: float64 = sin(x) + cos(x) + tan(x) + asin(x) + acos(x) + atan(x) + atan2(x, 2.0);
+  total = total + exp(x) + exp2(x) + expm1(x) + log(x) + log2(x) + log10(x) + log1p(x);
+  total = total + pow(x, 2.5) + sinh(x) + cosh(x) + tanh(x) + asinh(x) + acosh(1.0 + x);
+  total = total + atanh(x) + erf(x) + erfc(x) + lgamma(x) + tgamma(x) + cbrt(x);
+  total = total + hypot(x, 2.0) + fmod(7.0, x) + remainder(7.0, x) + fma(x, x, x);
+  var y: float32 = (float32)x;
+  var single: float32 = f32_sin(y) + f32_cos(y) + f32_exp(y) + f32_log(y) + f32_pow(y, y);
+  single = single + f32_atan2(y, y) + f32_erf(y) + f32_tgamma(y) + f32_hypot(y, y);
+  println("{total} {single}");
+  return 0;
+}

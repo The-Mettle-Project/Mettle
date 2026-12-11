@@ -1,0 +1,647 @@
+// exp, exp2, exp10 and expm1 kernels: quick and accurate pairs, then fixed point
+import "std/math/double_double" as double_double;
+
+// 2^(j/128) for j in 0..127 as a high and a low double each: tests/math/sollya/exp.sol
+const EXP_TABLE: uint64[256] = [
+  0x3ff0000000000000, 0x0000000000000000, 0x3ff0163da9fb3335, 0x3c9b61299ab8cdb7,
+  0x3ff02c9a3e778061, 0xbc719083535b085d, 0x3ff04315e86e7f85, 0xbc90a31c1977c96e,
+  0x3ff059b0d3158574, 0x3c8d73e2a475b465, 0x3ff0706b29ddf6de, 0xbc8c91dfe2b13c27,
+  0x3ff0874518759bc8, 0x3c6186be4bb284ff, 0x3ff09e3ecac6f383, 0x3c91487818316136,
+  0x3ff0b5586cf9890f, 0x3c98a62e4adc610b, 0x3ff0cc922b7247f7, 0x3c901edc16e24f71,
+  0x3ff0e3ec32d3d1a2, 0x3c403a1727c57b53, 0x3ff0fb66affed31b, 0xbc6b9bedc44ebd7b,
+  0x3ff11301d0125b51, 0xbc96c51039449b3a, 0x3ff12abdc06c31cc, 0xbc51b514b36ca5c7,
+  0x3ff1429aaea92de0, 0xbc932fbf9af1369e, 0x3ff15a98c8a58e51, 0x3c82406ab9eeab0a,
+  0x3ff172b83c7d517b, 0xbc819041b9d78a76, 0x3ff18af9388c8dea, 0xbc911023d1970f6c,
+  0x3ff1a35beb6fcb75, 0x3c8e5b4c7b4968e4, 0x3ff1bbe084045cd4, 0xbc995386352ef607,
+  0x3ff1d4873168b9aa, 0x3c9e016e00a2643c, 0x3ff1ed5022fcd91d, 0xbc91df98027bb78c,
+  0x3ff2063b88628cd6, 0x3c8dc775814a8495, 0x3ff21f49917ddc96, 0x3c82a97e9494a5ee,
+  0x3ff2387a6e756238, 0x3c99b07eb6c70573, 0x3ff251ce4fb2a63f, 0x3c8ac155bef4f4a4,
+  0x3ff26b4565e27cdd, 0x3c82bd339940e9d9, 0x3ff284dfe1f56381, 0xbc9a4c3a8c3f0d7e,
+  0x3ff29e9df51fdee1, 0x3c8612e8afad1255, 0x3ff2b87fd0dad990, 0xbc410adcd6381aa4,
+  0x3ff2d285a6e4030b, 0x3c90024754db41d5, 0x3ff2ecafa93e2f56, 0x3c71ca0f45d52383,
+  0x3ff306fe0a31b715, 0x3c86f46ad23182e4, 0x3ff32170fc4cd831, 0x3c8a9ce78e18047c,
+  0x3ff33c08b26416ff, 0x3c932721843659a6, 0x3ff356c55f929ff1, 0xbc8b5cee5c4e4628,
+  0x3ff371a7373aa9cb, 0xbc963aeabf42eae2, 0x3ff38cae6d05d866, 0xbc9e958d3c9904bd,
+  0x3ff3a7db34e59ff7, 0xbc75e436d661f5e3, 0x3ff3c32dc313a8e5, 0xbc9efff8375d29c3,
+  0x3ff3dea64c123422, 0x3c8ada0911f09ebc, 0x3ff3fa4504ac801c, 0xbc97d023f956f9f3,
+  0x3ff4160a21f72e2a, 0xbc5ef3691c309278, 0x3ff431f5d950a897, 0xbc81c7dde35f7999,
+  0x3ff44e086061892d, 0x3c489b7a04ef80d0, 0x3ff46a41ed1d0057, 0x3c9c944bd1648a76,
+  0x3ff486a2b5c13cd0, 0x3c73c1a3b69062f0, 0x3ff4a32af0d7d3de, 0x3c99cb62f3d1be56,
+  0x3ff4bfdad5362a27, 0x3c7d4397afec42e2, 0x3ff4dcb299fddd0d, 0x3c98ecdbbc6a7833,
+  0x3ff4f9b2769d2ca7, 0xbc94b309d25957e3, 0x3ff516daa2cf6642, 0xbc8f768569bd93ef,
+  0x3ff5342b569d4f82, 0xbc807abe1db13cad, 0x3ff551a4ca5d920f, 0xbc8d689cefede59b,
+  0x3ff56f4736b527da, 0x3c99bb2c011d93ad, 0x3ff58d12d497c7fd, 0x3c8295e15b9a1de8,
+  0x3ff5ab07dd485429, 0x3c96324c054647ad, 0x3ff5c9268a5946b7, 0x3c3c4b1b816986a2,
+  0x3ff5e76f15ad2148, 0x3c9ba6f93080e65e, 0x3ff605e1b976dc09, 0xbc93e2429b56de47,
+  0x3ff6247eb03a5585, 0xbc9383c17e40b497, 0x3ff6434634ccc320, 0xbc8c483c759d8933,
+  0x3ff6623882552225, 0xbc9bb60987591c34, 0x3ff68155d44ca973, 0x3c6038ae44f73e65,
+  0x3ff6a09e667f3bcd, 0xbc9bdd3413b26456, 0x3ff6c012750bdabf, 0xbc72895667ff0b0d,
+  0x3ff6dfb23c651a2f, 0xbc6bbe3a683c88ab, 0x3ff6ff7df9519484, 0xbc883c0f25860ef6,
+  0x3ff71f75e8ec5f74, 0xbc816e4786887a99, 0x3ff73f9a48a58174, 0xbc90a8d96c65d53c,
+  0x3ff75feb564267c9, 0xbc90245957316dd3, 0x3ff780694fde5d3f, 0x3c9866b80a02162d,
+  0x3ff7a11473eb0187, 0xbc841577ee04992f, 0x3ff7c1ed0130c132, 0x3c9f124cd1164dd6,
+  0x3ff7e2f336cf4e62, 0x3c705d02ba15797e, 0x3ff80427543e1a12, 0xbc927c86626d972b,
+  0x3ff82589994cce13, 0xbc9d4c1dd41532d8, 0x3ff8471a4623c7ad, 0xbc88d684a341cdfb,
+  0x3ff868d99b4492ed, 0xbc9fc6f89bd4f6ba, 0x3ff88ac7d98a6699, 0x3c9994c2f37cb53a,
+  0x3ff8ace5422aa0db, 0x3c96e9f156864b27, 0x3ff8cf3216b5448c, 0xbc70d55e32e9e3aa,
+  0x3ff8f1ae99157736, 0x3c85cc13a2e3976c, 0x3ff9145b0b91ffc6, 0xbc9dd6792e582524,
+  0x3ff93737b0cdc5e5, 0xbc675fc781b57ebc, 0x3ff95a44cbc8520f, 0xbc764b7c96a5f039,
+  0x3ff97d829fde4e50, 0xbc9d185b7c1b85d1, 0x3ff9a0f170ca07ba, 0xbc9173bd91cee632,
+  0x3ff9c49182a3f090, 0x3c7c7c46b071f2be, 0x3ff9e86319e32323, 0x3c7824ca78e64c6e,
+  0x3ffa0c667b5de565, 0xbc9359495d1cd533, 0x3ffa309bec4a2d33, 0x3c96305c7ddc36ab,
+  0x3ffa5503b23e255d, 0xbc9d2f6edb8d41e1, 0x3ffa799e1330b358, 0x3c9bcb7ecac563c7,
+  0x3ffa9e6b5579fdbf, 0x3c90fac90ef7fd31, 0x3ffac36bbfd3f37a, 0xbc8f9234cae76cd0,
+  0x3ffae89f995ad3ad, 0x3c97a1cd345dcc81, 0x3ffb0e07298db666, 0xbc9bdef54c80e425,
+  0x3ffb33a2b84f15fb, 0xbc62805e3084d708, 0x3ffb59728de5593a, 0xbc9c71dfbbba6de3,
+  0x3ffb7f76f2fb5e47, 0xbc75584f7e54ac3b, 0x3ffba5b030a1064a, 0xbc9efcd30e54292e,
+  0x3ffbcc1e904bc1d2, 0x3c823dd07a2d9e84, 0x3ffbf2c25bd71e09, 0xbc9efdca3f6b9c73,
+  0x3ffc199bdd85529c, 0x3c811065895048dd, 0x3ffc40ab5fffd07a, 0x3c9b4537e083c60a,
+  0x3ffc67f12e57d14b, 0x3c92884dff483cad, 0x3ffc8f6d9406e7b5, 0x3c71acbc48805c44,
+  0x3ffcb720dcef9069, 0x3c7503cbd1e949db, 0x3ffcdf0b555dc3fa, 0xbc8dd83b53829d72,
+  0x3ffd072d4a07897c, 0xbc9cbc3743797a9c, 0x3ffd2f87080d89f2, 0xbc9d487b719d8578,
+  0x3ffd5818dcfba487, 0x3c82ed02d75b3707, 0x3ffd80e316c98398, 0xbc911ec18beddfe8,
+  0x3ffda9e603db3285, 0x3c9c2300696db532, 0x3ffdd321f301b460, 0x3c92da5778f018c3,
+  0x3ffdfc97337b9b5f, 0xbc91a5cd4f184b5c, 0x3ffe264614f5a129, 0xbc97b627817a1496,
+  0x3ffe502ee78b3ff6, 0x3c839e8980a9cc8f, 0x3ffe7a51fbc74c83, 0x3c92d522ca0c8de2,
+  0x3ffea4afa2a490da, 0xbc9e9c23179c2893, 0x3ffecf482d8e67f1, 0xbc9c93f3b411ad8c,
+  0x3ffefa1bee615a27, 0x3c9dc7f486a4b6b0, 0x3fff252b376bba97, 0x3c93a1a5bf0d8e43,
+  0x3fff50765b6e4540, 0x3c99d3e12dd8a18b, 0x3fff7bfdad9cbe14, 0xbc9dbb12d006350a,
+  0x3fffa7c1819e90d8, 0x3c874853f3a5931e, 0x3fffd3c22b8f71f1, 0x3c62eb74966579e7
+];
+
+// e^x = 2^exponent (1 + result + low) within 7.5e-21: tests/math/gappa/exp_reduced.g
+export fn exp_reduced(
+  k: int64,
+  r: float64,
+  r_low: float64,
+  exponent_out: int32*,
+  low_out: float64*
+) -> float64 {
+  var j: int64 = (k & 127) * 2;
+  var high: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j]);
+  var table_low: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j + 1]);
+  *exponent_out = (int32)(k >> 7);
+  var square: float64 = r * r;
+  var poly: float64 = square * ((0.5 + r * 0.16666666666666285) +
+                                square * (0.041666666666666824 + r * 0.008333335277878091) +
+                                (square * square) * 0.0013888890349462054);
+  var product_error: float64 = 0.0;
+  var product: float64 = double_double.exact_product(high, r, &product_error);
+  var rest: float64 = product_error + high * (r_low + r_low * r) + table_low * (1.0 + (r + poly));
+  var first_error: float64 = 0.0;
+  var first: float64 = double_double.two_sum(high - 1.0, product, &first_error);
+  var second_error: float64 = 0.0;
+  var second: float64 = double_double.two_sum(first, high * poly, &second_error);
+  var low: float64 = (first_error + second_error) + rest;
+  var result: float64 = second + low;
+  *low_out = low - (result - second);
+  return result;
+}
+
+// e^x = 2^exponent (1 + result + low) for |x| < 746, ln2 / 128 in three parts
+export fn exp_parts(x: float64, exponent_out: int32*, low_out: float64*) -> float64 {
+  var scaled: float64 = x * 184.6649652337873;
+  var k: int64 = double_double.round_away(scaled);
+  var steps: float64 = (float64)k;
+  var head: float64 = x - steps * 0.0054152123482253955;
+  var middle_error: float64 = 0.0;
+  var r: float64 = double_double.two_sum(head, steps * 1.0082281460979481e-13, &middle_error);
+  var r_low: float64 = middle_error + steps * 1.828745223881112e-25;
+  return exp_reduced(k, r, r_low, exponent_out, low_out);
+}
+
+// e^(x + x_low) = 2^exponent (1 + result + low) within 2^-100 for |x| < 746
+export fn exp_accurate_parts(
+  x: float64,
+  x_low: float64,
+  exponent_out: int32*,
+  low_out: float64*
+) -> float64 {
+  var k: int64 = double_double.round_away(x * 184.6649652337873);
+  var steps: float64 = (float64)k;
+  var head: float64 = x - steps * 0.0054152123482253955;
+  var middle_error: float64 = 0.0;
+  var r_high: float64 = double_double.two_sum(head, steps * 1.0082281460979481e-13, &middle_error);
+  var r_low: float64 = 0.0;
+  var r: float64 = double_double.two_sum(
+    r_high,
+    middle_error + (steps * 1.828745223881112e-25 + x_low),
+    &r_low
+  );
+  return exp_accurate_reduced(k, r, r_low, exponent_out, low_out);
+}
+
+// 1/k! for k from 7 down to 2 as pairs
+const INVERSE_FACTORIALS: float64[12] = [
+  0.0001984126984126984, 1.7209558293420705e-22, 0.001388888888888889, -5.300543954373577e-20,
+  0.008333333333333333, 1.1564823173178714e-19, 0.041666666666666664, 2.3129646346357427e-18,
+  0.16666666666666666, 9.25185853854297e-18, 0.5, 0.0
+];
+
+// 2^(k / 128) e^(r + r_low) = 2^exponent (1 + result + low) within 2^-100, |r| <= ln2 / 256
+export fn exp_accurate_reduced(
+  k: int64,
+  r: float64,
+  r_low: float64,
+  exponent_out: int32*,
+  low_out: float64*
+) -> float64 {
+  var tail: float64 = 2.7557319223985893e-06 + r * 2.755731922398589e-07;
+  tail = 2.48015873015873e-05 + r * tail;
+  tail = 0.0001984126984126984 + r * tail;
+  tail = 0.001388888888888889 + r * tail;
+  var p_low: float64 = 0.0;
+  var p: float64 = double_double.horner_step(r, &INVERSE_FACTORIALS[4], tail, 0.0, &p_low);
+  p = double_double.horner_step(r, &INVERSE_FACTORIALS[6], p, p_low, &p_low);
+  p = double_double.horner_step(r, &INVERSE_FACTORIALS[8], p, p_low, &p_low);
+  p = double_double.horner_step(r, &INVERSE_FACTORIALS[10], p, p_low, &p_low);
+  var square_low: float64 = 0.0;
+  var square: float64 = double_double.exact_product(r, r, &square_low);
+  var term_low: float64 = 0.0;
+  var term: float64 = double_double.multiply(square, square_low, p, p_low, &term_low);
+  var rise_low: float64 = 0.0;
+  var rise: float64 = double_double.two_sum(r, term, &rise_low);
+  rise_low = rise_low + (term_low + r_low * (1.0 + (r + term)));
+  var j: int64 = (k & 127) * 2;
+  var high: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j]);
+  var table_low: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j + 1]);
+  *exponent_out = (int32)(k >> 7);
+  var product_error: float64 = 0.0;
+  var product: float64 = double_double.exact_product(high, rise, &product_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(high - 1.0, product, &sum_error);
+  var low: float64 = sum_error + (product_error + (high * rise_low + table_low * (1.0 + rise)));
+  var result: float64 = sum + low;
+  *low_out = low - (result - sum);
+  return result;
+}
+
+// 2^(k / 128) e^(r + r_low) = 2^exponent (high + low) within 2^-58, |r| <= ln2 / 256
+export fn exp_fast_reduced(
+  k: int64,
+  r: float64,
+  r_low: float64,
+  low_out: float64*,
+  exponent_out: int32*
+) -> float64 {
+  var j: int64 = (k & 127) * 2;
+  var high: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j]);
+  var table_low: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j + 1]);
+  *exponent_out = (int32)(k >> 7);
+  var square: float64 = r * r;
+  var poly: float64 = square * ((0.5 + r * 0.16666666666666666) +
+                                square * (0.041666666666666664 + r * 0.008333333333333333) +
+                                (square * square) * 0.001388888888888889);
+  *low_out = high * r + (high * (r_low + poly) + table_low * (1.0 + r));
+  return high;
+}
+
+// x ln10 - k ln2 / 128 within 2^-108 for |x| < 324, k in k_out
+export fn reduce_ten(x: float64, k_out: int64*, low_out: float64*) -> float64 {
+  var first_error: float64 = 0.0;
+  var first: float64 = double_double.exact_product(x, 2.302585092994046, &first_error);
+  var second_error: float64 = 0.0;
+  var second: float64 = double_double.exact_product(x, -2.1707562233822494e-16, &second_error);
+  var k: int64 = double_double.round_away(first * 184.6649652337873);
+  var steps: float64 = (float64)k;
+  *k_out = k;
+  var head_error: float64 = 0.0;
+  var head: float64 = double_double.two_sum(
+    first - steps * 0.0054152123482253955,
+    steps * 1.0082281460979481e-13,
+    &head_error
+  );
+  var small_error: float64 = 0.0;
+  var small: float64 = double_double.two_sum(first_error, second, &small_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(head, small, &sum_error);
+  var rest: float64 = sum_error + ((head_error + small_error) +
+                                   ((second_error + x * -9.984262454465777e-33) +
+                                    steps * 1.828745223881112e-25));
+  var r: float64 = sum + rest;
+  *low_out = rest - (r - sum);
+  return r;
+}
+
+// ln 10 in fixed limbs: mpmath at 600 bits
+const LN10_FIXED: uint64[6] = [
+  0x0000000000000002, 0x4D763776AAA2B05B, 0xA95B58AE0B4C28A3, 0x8A3FB3E76977E43A,
+  0x0F187A0807C0B5CA, 0x58BC0B5EC6A04173
+];
+
+// 10^x for |x| < 324 rounded once from fixed point
+@noinline export fn exp10_fixed(x: float64) -> float64 {
+  var size: uint64[6];
+  double_double.fixed_from_double(&size[0], double_double.magnitude(x));
+  var product: uint64[6];
+  double_double.fixed_multiply(&product[0], &size[0], &LN10_FIXED[0]);
+  var value: uint64[6];
+  var k: int64 = exp_fixed_signed(&product[0], x < 0.0, x * 2.302585092994046, &value[0]);
+  return double_double.fixed_round(&value[0], k, false);
+}
+
+export fn exp_fast(x: float64, low_out: float64*, exponent_out: int32*) -> float64 {
+  var scaled: float64 = x * 184.6649652337873;
+  var k: int64 = double_double.round_away(scaled);
+  var steps: float64 = (float64)k;
+  var head: float64 = x - steps * 0.0054152123482253955;
+  var middle_error: float64 = 0.0;
+  var r: float64 = double_double.two_sum(head, steps * 1.0082281460979481e-13, &middle_error);
+  var r_low: float64 = middle_error + steps * 1.828745223881112e-25;
+  return exp_fast_reduced(k, r, r_low, low_out, exponent_out);
+}
+
+// e^x = 2^exponent (high + low) for |x| < 708 with the product exact in every mode
+@inline export fn exp_quick(x: float64, low_out: float64*, exponent_out: int32*) -> float64 {
+  var k: int64 = double_double.round_away(x * 184.6649652337873);
+  var steps: float64 = (float64)k;
+  var head: float64 = x - steps * 0.0054152123482253955;
+  var tail: float64 = steps * 1.0082281460979481e-13 + steps * 1.828745223881112e-25;
+  var r: float64 = head + tail;
+  var j: int64 = (k & 127) * 2;
+  var table: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j]);
+  var table_low: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j + 1]);
+  *exponent_out = (int32)(k >> 7);
+  var short_table: float64 = __mtl_f64_from_bits(__mtl_f64_bits(table) & -134217728);
+  var short_head: float64 = __mtl_f64_from_bits(__mtl_f64_bits(head) & -134217728);
+  var rest: float64 = (table - short_table) + table_low;
+  var product: float64 = short_table * short_head;
+  var sum: float64 = short_table + product;
+  var sum_error: float64 = product - (sum - short_table);
+  var square: float64 = r * r;
+  var poly: float64 = square * ((0.5 + r * 0.16666666666666666) +
+                                square * (0.041666666666666664 + r * 0.008333333333333333) +
+                                (square * square) * 0.001388888888888889);
+  *low_out = sum_error + (short_table * (((head - short_head) + tail) + poly) +
+                          rest * ((1.0 + r) + poly));
+  return sum;
+}
+
+// e^v for |v| <= 700 to 2^-48, for float32 results
+export fn exp_coarse(v: float64) -> float64 {
+  var scaled: float64 = v * 184.6649652337873;
+  var k: int64 = double_double.round_away(scaled);
+  var steps: float64 = (float64)k;
+  var r: float64 = (v - steps * 0.0054152123482253955) + steps * 1.0082281460979481e-13;
+  return exp_coarse_reduced(k, r);
+}
+
+// 2^(k / 128) e^r for |r| <= ln2 / 256 to 2^-48, exactly 1 for |r| under half an ulp of 1
+export fn exp_coarse_reduced(k: int64, r: float64) -> float64 {
+  var table: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[(k & 127) * 2]);
+  var poly: float64 = 1.0 + r * (1.0 + r * (0.5 + r * (0.16666666666666666 + r *
+                                                        0.041666666666666664)));
+  return table * poly * __mtl_f64_from_bits((1023 + (k >> 7)) << 52);
+}
+
+// e^x - 1 for 2^-54 <= |x| < 2^-5 as a pair, within 2^-75 of x
+export fn expm1_small(x: float64, low_out: float64*) -> float64 {
+  var square_error: float64 = 0.0;
+  var square: float64 = double_double.exact_product(x, x, &square_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(x, 0.5 * square, &sum_error);
+  var poly: float64 = ((0.16666666666666666 + x * 0.041666666666666664) +
+                       square * (0.008333333333333333 + x * 0.001388888888888889)) +
+                      (square * square) * ((0.0001984126984126984 + x * 2.48015873015873e-05) +
+                                           square * (2.755731922398589e-06 +
+                                                     x * 2.755731922398589e-07));
+  *low_out = sum_error + (0.5 * square_error + (x * square) * poly);
+  return sum;
+}
+
+// e^x - 1 for 2^-54 <= |x| < 2^-5 as a pair, within 2^-105 of x
+export fn expm1_small_accurate(x: float64, low_out: float64*) -> float64 {
+  var tail: float64 = 1.6059043836821613e-10 + x * 1.1470745597729725e-11;
+  tail = 2.08767569878681e-09 + x * tail;
+  tail = 2.505210838544172e-08 + x * tail;
+  tail = 2.755731922398589e-07 + x * tail;
+  tail = 2.7557319223985893e-06 + x * tail;
+  tail = 2.48015873015873e-05 + x * tail;
+  var p_low: float64 = 0.0;
+  var p: float64 = double_double.horner_step(x, &INVERSE_FACTORIALS[0], tail, 0.0, &p_low);
+  p = double_double.horner_step(x, &INVERSE_FACTORIALS[2], p, p_low, &p_low);
+  p = double_double.horner_step(x, &INVERSE_FACTORIALS[4], p, p_low, &p_low);
+  p = double_double.horner_step(x, &INVERSE_FACTORIALS[6], p, p_low, &p_low);
+  p = double_double.horner_step(x, &INVERSE_FACTORIALS[8], p, p_low, &p_low);
+  p = double_double.horner_step(x, &INVERSE_FACTORIALS[10], p, p_low, &p_low);
+  var square_low: float64 = 0.0;
+  var square: float64 = double_double.exact_product(x, x, &square_low);
+  var term_low: float64 = 0.0;
+  var term: float64 = double_double.multiply(square, square_low, p, p_low, &term_low);
+  var sum_low: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(x, term, &sum_low);
+  *low_out = sum_low + term_low;
+  return sum;
+}
+
+// e^x - 1 as a pair within 2^-67 of e^x for 2^-5 <= |x| < 708 and x > -40
+@inline export fn expm1_fast(x: float64, low_out: float64*) -> float64 {
+  var k: int64 = double_double.round_away(x * 184.6649652337873);
+  var steps: float64 = (float64)k;
+  var head: float64 = x - steps * 0.0054152123482253955;
+  var middle_error: float64 = 0.0;
+  var r: float64 = double_double.two_sum(head, steps * 1.0082281460979481e-13, &middle_error);
+  var r_low: float64 = middle_error + steps * 1.828745223881112e-25;
+  var j: int64 = (k & 127) * 2;
+  var scale: float64 = __mtl_f64_from_bits((1023 + (k >> 7)) << 52);
+  var high: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j]) * scale;
+  var table_low: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j + 1]) * scale;
+  var square: float64 = r * r;
+  var poly: float64 = square * ((0.5 + r * 0.16666666666666666) +
+                                square * (0.041666666666666664 + r * 0.008333333333333333) +
+                                (square * square) * 0.001388888888888889);
+  var product_error: float64 = 0.0;
+  var product: float64 = double_double.exact_product(high, r, &product_error);
+  var shifted_error: float64 = 0.0;
+  var shifted: float64 = double_double.two_sum(high, -1.0, &shifted_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(shifted, product, &sum_error);
+  *low_out = (sum_error + shifted_error) +
+             (product_error + (high * (r_low + poly) + table_low * (1.0 + r)));
+  return sum;
+}
+
+fn expm1(x: float64, low_out: float64*) -> float64 {
+  *low_out = 0.0;
+  if (double_double.magnitude(x) < 5.551115123125783e-17) { return x; }
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = exp_parts(x, &exponent, &low);
+  if (exponent == 0) {
+    *low_out = low;
+    return fraction;
+  }
+  if (exponent <= -57) {
+    return -1.0 + double_double.scale_by_power_of_two(1.0 + fraction, exponent);
+  }
+  if (exponent >= 57) {
+    var one: float64 = 1.0 + fraction;
+    var one_low: float64 = (fraction - (one - 1.0)) + low;
+    if (exponent < 110) { one_low = one_low - double_double.power_of_two(-exponent); }
+    *low_out = double_double.scale_by_power_of_two(one_low, exponent);
+    return double_double.scale_by_power_of_two(one, exponent);
+  }
+  var scale: float64 = double_double.power_of_two(exponent);
+  var scaled: float64 = fraction * scale;
+  var scale_less_one: float64 = scale - 1.0;
+  var scale_part: float64 = scale_less_one + 1.0;
+  var first_error: float64 = (scale - scale_part) + (-1.0 - (scale_less_one - scale_part));
+  var sum: float64 = scale_less_one + scaled;
+  var added: float64 = sum - scale_less_one;
+  var second_error: float64 = (scale_less_one - (sum - added)) + (scaled - added);
+  var rest: float64 = first_error + second_error + low * scale;
+  var result: float64 = sum + rest;
+  *low_out = rest - (result - sum);
+  return result;
+}
+
+// e^x = 2^k e^t in value_out within 2^-300, k returned, for x = -size when negative
+export fn exp_fixed_signed(
+  size: uint64*,
+  negative: bool,
+  approximate: float64,
+  value_out: uint64*
+) -> int64 {
+  var k: int64 = double_double.round_away(approximate * 1.4426950408889634);
+  var count: uint64[6];
+  double_double.fixed_set(&count[0], (uint64)(if (k < 0) -k else k));
+  var shift: uint64[6];
+  double_double.fixed_multiply(&shift[0], &count[0], &double_double.LN2_FIXED[0]);
+  var t: uint64[6];
+  var t_negative: bool = double_double.fixed_difference(&t[0], size, &shift[0]);
+  if (negative) { t_negative = !t_negative; }
+  var term: uint64[6];
+  double_double.fixed_set(&term[0], 1);
+  var even: uint64[6];
+  double_double.fixed_set(&even[0], 1);
+  var odd: uint64[6];
+  double_double.fixed_set(&odd[0], 0);
+  for count in 1..200 {
+    if (double_double.fixed_is_zero(&term[0])) { break; }
+    var n: uint64 = (uint64)count;
+    double_double.fixed_multiply(&term[0], &term[0], &t[0]);
+    double_double.fixed_divide_small(&term[0], n);
+    if ((n & 1) == 1) { double_double.fixed_add(&odd[0], &odd[0], &term[0]); }
+    else { double_double.fixed_add(&even[0], &even[0], &term[0]); }
+  }
+  if (t_negative) { double_double.fixed_subtract(value_out, &even[0], &odd[0]); }
+  else { double_double.fixed_add(value_out, &even[0], &odd[0]); }
+  return k;
+}
+
+export fn exp_fixed_parts(x: float64, value_out: uint64*) -> int64 {
+  var size: uint64[6];
+  double_double.fixed_from_double(&size[0], double_double.magnitude(x));
+  return exp_fixed_signed(&size[0], x < 0.0, x, value_out);
+}
+
+// the third parts of 2^(j / 128) after EXP_TABLE's two, from mpmath at 300 bits
+const EXP_TABLE_THIRD: uint64[128] = [
+  0x0000000000000000, 0x392BF48007D80987, 0xB919085B0A3D74D5, 0xB8F912FBF44B4040,
+  0x39105FF94F8D257E, 0x391FB41F2E2C24AB, 0x39015820D96B414F, 0xB9348B45D1FDC259,
+  0xB9367C9BD6EBF74C, 0x393E8AAC564E6FE3, 0xB8E5AA76994E9DDB, 0xB8FAEB1F49D84259,
+  0x3929D58B988F562D, 0xB8F08D8F42083120, 0xB932FE7BB4C76416, 0xB9101B575279C474,
+  0x3924F2406AA13FF0, 0x391725F0040B97C5, 0x390AD36183926AE8, 0xB9240CA69503718E,
+  0x391EA62D0881B918, 0x393E504D36C47475, 0xB90781DBC16F1EA4, 0xB92693C2B3B7106B,
+  0xB924D89F9AF532E0, 0x38F1A9C8AFDCF797, 0x391277393A461B77, 0x39367FDAA2E52D7D,
+  0x390DE54485604690, 0x38E0885FB8796DBD, 0xB91EE9D8F8CB9307, 0x390D7B08DEE6D12A,
+  0x3917B7B2F09CD0D9, 0x391B778C882B85E8, 0xB93406A2EA6CFC6B, 0xB928E524E520D5F2,
+  0x39387E3E12516BFA, 0x3920A77A61404F21, 0x3909B0B1FF17C296, 0xB921143F2A93395A,
+  0xB92808BA68FA8FB7, 0xB930473E3724200D, 0xB8D32B43EAFC6518, 0x392903C496195FEF,
+  0xB8D0AC312DE3D922, 0x3937DF404FF21F3A, 0x390E1EEBAE743AC0, 0x39191876C761E2C7,
+  0x38EC06C7745C2B39, 0x391212C969559B43, 0xB8F1AA1FD7B685CD, 0x38F90E718226177D,
+  0x390FA733951F214C, 0x3919C991771B0493, 0xB90FF86852A613FF, 0xB92A26D92AD1E4C6,
+  0xB92744EE506FDAFE, 0x388EC2735254978C, 0xB9395F9AB75FA7D6, 0xB9132C54B92E2588,
+  0x3905D8E757CFB991, 0x3913904000C1C40F, 0x3934A337F4DC0A3B, 0xB8EF2803633B04FF,
+  0x39357D3E3ADEC175, 0x390FEF5C58766C19, 0x38CA59F88ABBE778, 0xB91001923F4A956E,
+  0xB92269796953A4C3, 0x39382AE217F3A768, 0xB938F8E7FA19E5E8, 0xB9344D42307932F7,
+  0xB8E4217A932D10D4, 0xB93D4D236CC2BB03, 0x38F70A1427F8FCDF, 0x392D4E0D71C9B16E,
+  0x38F0F6AD65CBBAC1, 0xB92591E15C16EFD1, 0xB92F16F65181D921, 0x393D61283EF385DE,
+  0xB9130644A7836333, 0xB903DAB3DB839DD6, 0x38D3BF26D2B85163, 0x392C03855204534A,
+  0x390697E257AC0DB2, 0xB8E07053C9A98BBB, 0x3937EDB9D7144B6F, 0xB91053987854965F,
+  0x3916376B7943085C, 0x38B0F92C082BBAE0, 0x392354084551B4FB, 0x393547FA22C26D17,
+  0xB90BFD7ADFD63F48, 0xB93678693176F751, 0x3928B16AE39E8CB9, 0xB90C60DBFC7696F8,
+  0x393A7FBC3AE675EA, 0x39241CBB95C55600, 0x3902BABC0EDDA4D9, 0xB90C7470081DF7DF,
+  0x390AA64481E1AB72, 0xB8EAD1BF91503C67, 0x3929A164050E1258, 0x39127E81CECD59DA,
+  0x39199E51125928DA, 0x3924A6CDFA70F4F8, 0xB92FC44C329D5CB2, 0x3906EDAAC100B8FA,
+  0x391D8765566B032E, 0xB8FAEA073A742049, 0xB93E7044039DA0F6, 0x3902DA62B2A9FAE7,
+  0xB90AB053B05531FC, 0xB91ED04E7AC8765A, 0x3937F6246F0EC615, 0xB93C6CDEAD661CF3,
+  0x393B7225A944EFD6, 0xB93B9818808C409A, 0x3921E92CB3C2D278, 0xB938A757B0B6A9CB,
+  0xB92FC0F242BBF3DE, 0xB930B9DFEF44B43B, 0x393F6DD5D229FF69, 0x3934C6AD5476B516,
+  0xB914019BFFC80EF3, 0x3935C5CE7280FA4D, 0x38FDC060C36F7651, 0x3902F096934EC56C
+];
+
+// value added to digits of 2^-56, 2^-114 and 2^-172 for |value| < 4, exact in every mode
+@inline fn digits_add(value: float64, digits: int64*) {
+  var high: int64 = (int64)(value * 7.205759403792794e+16);
+  var rest: float64 = value - (float64)high * 1.3877787807814457e-17;
+  var middle: int64 = (int64)(rest * 2.076918743413931e+34);
+  rest = rest - (float64)middle * 4.81482486096809e-35;
+  digits[0] = digits[0] + high;
+  digits[1] = digits[1] + middle;
+  digits[2] = digits[2] + (int64)(rest * 5.986310706507379e+51);
+}
+
+@inline fn digits_add_small(value: float64, digits: int64*) {
+  var middle: int64 = (int64)(value * 2.076918743413931e+34);
+  var rest: float64 = value - (float64)middle * 4.81482486096809e-35;
+  digits[1] = digits[1] + middle;
+  digits[2] = digits[2] + (int64)(rest * 5.986310706507379e+51);
+}
+
+// e^x 2^-exponent in three digits within 2^-117 for 2^-54 <= |x| < 746
+fn exp_digits(x: float64, digits: int64*) -> int64 {
+  var k: int64 = double_double.round_away(x * 184.6649652337873);
+  var steps: float64 = (float64)k;
+  var head: float64 = x - steps * 0.0054152123482253955;
+  var part: float64 = steps * 1.0082281460979481e-13;
+  var r: float64 = head + part;
+  var head_larger: bool = double_double.magnitude(head) >= double_double.magnitude(part);
+  var delta: float64 = if (head_larger) part - (r - head) else head - (r - part);
+  var shift_error: float64 = 0.0;
+  var shift: float64 = double_double.exact_product(steps, 1.828745223881112e-25, &shift_error);
+  return exp_digits_reduced(k, r, delta, shift, shift_error, digits);
+}
+
+// 2^x in digits for 2^-54 <= |x| < 1024 and x >= -1075
+fn exp2_digits(x: float64, digits: int64*) -> int64 {
+  var k: int64 = double_double.round_away(x * 128.0);
+  var t: float64 = x - (float64)k * 0.0078125;
+  var delta: float64 = 0.0;
+  var r: float64 = double_double.exact_product(t, 0.6931471805599453, &delta);
+  var shift_error: float64 = 0.0;
+  var shift: float64 = double_double.exact_product(t, 2.3190468138462996e-17, &shift_error);
+  shift_error = shift_error + t * 5.707708438416212e-34;
+  return exp_digits_reduced(k, r, delta, shift, shift_error, digits);
+}
+
+// 2^(k / 128) e^(r + delta + shift + shift_error) in digits for |r| <= ln2 / 256
+@inline fn exp_digits_reduced(
+  k: int64,
+  r: float64,
+  delta: float64,
+  shift: float64,
+  shift_error: float64,
+  digits: int64*
+) -> int64 {
+  var tail: float64 = 2.08767569878681e-09 + r * 1.6059043836821613e-10;
+  tail = 2.505210838544172e-08 + r * tail;
+  tail = 2.755731922398589e-07 + r * tail;
+  tail = 2.7557319223985893e-06 + r * tail;
+  tail = 2.48015873015873e-05 + r * tail;
+  tail = 0.0001984126984126984 + r * tail;
+  var p_low: float64 = 0.0;
+  var p: float64 = double_double.horner_step(r, &INVERSE_FACTORIALS[2], tail, 0.0, &p_low);
+  p = double_double.horner_step(r, &INVERSE_FACTORIALS[4], p, p_low, &p_low);
+  p = double_double.horner_step(r, &INVERSE_FACTORIALS[6], p, p_low, &p_low);
+  p = double_double.horner_step(r, &INVERSE_FACTORIALS[8], p, p_low, &p_low);
+  p = double_double.horner_step(r, &INVERSE_FACTORIALS[10], p, p_low, &p_low);
+  var square_low: float64 = 0.0;
+  var square: float64 = double_double.exact_product(r, r, &square_low);
+  var q_low: float64 = 0.0;
+  var q: float64 = double_double.multiply(square, square_low, p, p_low, &q_low);
+  var j: int64 = k & 127;
+  var t1: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[2 * j]);
+  var t2: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[2 * j + 1]);
+  var t3: float64 = __mtl_f64_from_bits((int64)EXP_TABLE_THIRD[j]);
+  digits[0] = (int64)(t1 * 7.205759403792794e+16);
+  digits[1] = 0;
+  digits[2] = 0;
+  var low_r: float64 = 0.0;
+  digits_add(double_double.exact_product(t1, r, &low_r), digits);
+  var low_q: float64 = 0.0;
+  digits_add(double_double.exact_product(t1, q, &low_q), digits);
+  digits_add_small(t2, digits);
+  digits_add_small(low_r, digits);
+  digits_add_small(low_q, digits);
+  var low_delta: float64 = 0.0;
+  digits_add_small(double_double.exact_product(t1, delta, &low_delta), digits);
+  var low_shift: float64 = 0.0;
+  digits_add_small(double_double.exact_product(t1, shift, &low_shift), digits);
+  var low_t2: float64 = 0.0;
+  digits_add_small(double_double.exact_product(t2, r, &low_t2), digits);
+  var rest: float64 = ((low_delta + low_shift) + (low_t2 + t1 * q_low)) +
+                      ((t2 * q + t1 * ((delta + shift) * (r + q))) +
+                       (t3 + (t3 * r + (t2 * (delta + shift) + t1 * shift_error))));
+  digits_add_small(rest, digits);
+  var carry: int64 = digits[2] >> 58;
+  digits[2] = digits[2] - (carry << 58);
+  digits[1] = digits[1] + carry;
+  carry = digits[1] >> 58;
+  digits[1] = digits[1] - (carry << 58);
+  digits[0] = digits[0] + carry;
+  return k >> 7;
+}
+
+// e^x rounded once: 2^-117 settles all, as no e^x lies within 2^-113 of a boundary (lefevre)
+@noinline export fn exp_by_digits(x: float64) -> float64 {
+  var digits: int64[3];
+  var exponent: int64 = exp_digits(x, &digits[0]);
+  return double_double.digits_round(digits[0], digits[1] != 0 || digits[2] != 0, exponent, false);
+}
+
+// 2^x rounded once from digits; no 2^x lies within 2^-113 of a rounding boundary
+@noinline export fn exp2_by_digits(x: float64) -> float64 {
+  var digits: int64[3];
+  var exponent: int64 = exp2_digits(x, &digits[0]);
+  return double_double.digits_round(digits[0], digits[1] != 0 || digits[2] != 0, exponent, false);
+}
+
+// e^x - 1 rounded once in the current mode for |x| past 2^-54 and x above -40
+@noinline export fn expm1_fixed(x: float64) -> float64 {
+  var size: uint64[6];
+  double_double.fixed_from_double(&size[0], double_double.magnitude(x));
+  return expm1_fixed_size(&size[0], x < 0.0, x);
+}
+
+// b^x - 1 rounded once for b = 2 or 10 from fixed point
+@noinline export fn exp_base_minus_one_fixed(x: float64, base: int32) -> float64 {
+  var size: uint64[6];
+  double_double.fixed_from_double(&size[0], double_double.magnitude(x));
+  var product: uint64[6];
+  if (base == 10) { double_double.fixed_multiply(&product[0], &size[0], &LN10_FIXED[0]); }
+  else { double_double.fixed_multiply(&product[0], &size[0], &double_double.LN2_FIXED[0]); }
+  var approximate: float64 = x * (if (base == 10) 2.302585092994046 else 0.6931471805599453);
+  return expm1_fixed_size(&product[0], x < 0.0, approximate);
+}
+
+// y + y^2 / 2 for y = x ln b and 0 < |y| < 2^-54, rounded once, within 2^-110
+@noinline export fn exp_base_minus_one_tiny_fixed(x: float64, base: int32) -> float64 {
+  var shift: int32 = (int32)((__mtl_f64_bits(x) >> 52) & 2047) - 1023;
+  var scaled: float64 = double_double.magnitude(x);
+  if (shift < -1022) {
+    scaled = scaled * 1.8014398509481984e+16;
+    shift = (int32)((__mtl_f64_bits(scaled) >> 52) & 2047) - 1023 - 54;
+  }
+  var size: uint64[6];
+  double_double.fixed_from_double(
+    &size[0],
+    double_double.scale_by_power_of_two(double_double.magnitude(x), -shift)
+  );
+  var value: uint64[6];
+  if (base == 10) { double_double.fixed_multiply(&value[0], &size[0], &LN10_FIXED[0]); }
+  else { double_double.fixed_multiply(&value[0], &size[0], &double_double.LN2_FIXED[0]); }
+  var square: uint64[6];
+  double_double.fixed_multiply(&square[0], &value[0], &value[0]);
+  double_double.fixed_shift_right(&square[0], (int64)(1 - shift));
+  if (x > 0.0) { double_double.fixed_add(&value[0], &value[0], &square[0]); }
+  else { double_double.fixed_subtract(&value[0], &value[0], &square[0]); }
+  return double_double.fixed_round(&value[0], (int64)shift, x < 0.0);
+}
+
+// e^(sign size) - 1 rounded once
+fn expm1_fixed_size(size: uint64*, negative: bool, approximate: float64) -> float64 {
+  var value: uint64[6];
+  var k: int64 = exp_fixed_signed(size, negative, approximate, &value[0]);
+  var one: uint64[6];
+  double_double.fixed_set(&one[0], 1);
+  var result: uint64[6];
+  if (k >= 0) {
+    if (k > 0) { double_double.fixed_shift_right(&one[0], k); }
+    var below: bool = double_double.fixed_difference(&result[0], &value[0], &one[0]);
+    return double_double.fixed_round(&result[0], k, below);
+  }
+  double_double.fixed_shift_right(&value[0], -k);
+  var above: bool = double_double.fixed_difference(&result[0], &one[0], &value[0]);
+  return double_double.fixed_round(&result[0], 0, !above);
+}
