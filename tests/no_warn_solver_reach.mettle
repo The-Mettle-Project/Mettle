@@ -131,11 +131,61 @@ fn filled_by_loop() -> int32 {
   return r;
 }
 
+struct Slot { at: int64; block: int32*; }
+
+fn loop_store_from_input(n: int64) -> int32 {
+  var buf: int32* = (int32*)calloc(10, 4);
+  if (buf == 0) { return 1; }
+  var s: Slot;
+  s.at = 0;
+  for i in 0..10 {
+    if (i == n) { s.at = 10; }
+  }
+  buf[s.at] = 1;
+  free(buf);
+  return 0;
+}
+
+fn loop_stores_twice() -> int32 {
+  var buf: int32* = (int32*)calloc(10, 4);
+  if (buf == 0) { return 1; }
+  var s: Slot;
+  s.at = 0;
+  var alias: Slot* = &s;
+  for i in 0..10 {
+    if (i == 3) { s.at = 10; }
+    if (i == 8) { alias.at = 2; }
+  }
+  buf[s.at] = 1;
+  free(buf);
+  return 0;
+}
+
+fn loop_frees_and_replaces() -> int32 {
+  var s: Slot;
+  s.block = (int32*)malloc(16);
+  if (s.block == 0) { return 1; }
+  s.block[0] = 1;
+  for i in 0..10 {
+    if (i == 4) {
+      free(s.block);
+      s.block = (int32*)malloc(16);
+      if (s.block == 0) { return 1; }
+      s.block[0] = 2;
+    }
+  }
+  var r: int32 = s.block[0];
+  free(s.block);
+  return r;
+}
+
 fn main(argc: int32, argv: cstring*) -> int32 {
   var t: int32 = error_path_frees(-1) + index_from_input(3) +
                  branch_stays_inside() + loop_never_sets() +
                  loop_bound_from_input(20) + read_after_maybe_write(argc > 1) +
-                 free_at_start() + filled_by_two_counters() + filled_by_loop();
+                 free_at_start() + filled_by_two_counters() + filled_by_loop() +
+                 loop_store_from_input(20) + loop_stores_twice() +
+                 loop_frees_and_replaces();
   global_copied_before_overwrite();
   println("{t}");
   return 0;

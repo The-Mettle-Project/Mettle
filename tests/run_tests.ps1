@@ -1289,7 +1289,11 @@ $cases = @(
       'warning\[M0127\]: This reads the block allocated at line 57 before anything writes to it',
       'warning\[M0127\]: This reads the block allocated at line 66 before anything writes to it',
       'warning\[M0107\]: The block allocated here is never freed: line 80 overwrites the last pointer to it',
-      'warning\[M0109\]: Double free of `p`: the call to `release` frees it, but it was already freed at line 86'
+      'warning\[M0109\]: Double free of `p`: the call to `release` frees it, but it was already freed at line 86',
+      'warning\[M0105\]: Every path to this line goes out of bounds: it reaches 4 bytes at offset 40 of the block it points into, which holds 40 bytes',
+      'warning\[M0105\]: Every path to this line goes out of bounds: it reaches 4 bytes at offset -4 of the block it points into, which holds 40 bytes',
+      'warning\[M0101\]: This reads memory that a path to this line frees at line 126',
+      'warning\[M0127\]: This reads the block allocated at line 133 before anything writes to it'
     )
   },
   @{

@@ -87,6 +87,59 @@ fn free_twice_through_call() {
   release(p);
 }
 
+struct Slot { at: int64; block: int32*; }
+
+var g_at: int64;
+
+fn field_set_late() -> int32 {
+  var buf: int32* = (int32*)calloc(10, 4);
+  if (buf == 0) { return 1; }
+  var s: Slot;
+  s.at = 0;
+  for i in 0..250 {
+    if (i == 199) { s.at = 10; }
+  }
+  buf[s.at] = 1;
+  free(buf);
+  return 0;
+}
+
+fn global_set_after_continue() -> int32 {
+  var buf: int32* = (int32*)calloc(10, 4);
+  if (buf == 0) { return 1; }
+  g_at = 0;
+  for i in 0..10 {
+    if (i != 4) { continue; }
+    g_at = -1;
+  }
+  buf[g_at] = 1;
+  free(buf);
+  return 0;
+}
+
+fn field_freed_late() -> int32 {
+  var s: Slot;
+  s.block = (int32*)malloc(16);
+  if (s.block == 0) { return 1; }
+  s.block[0] = 1;
+  for i in 0..10 {
+    if (i == 7) { free(s.block); }
+  }
+  return s.block[0];
+}
+
+fn field_written_elsewhere() -> int32 {
+  var s: Slot;
+  s.block = (int32*)malloc(16);
+  if (s.block == 0) { return 1; }
+  for i in 0..10 {
+    if (i == 7) { s.block[1] = 2; }
+  }
+  var r: int32 = s.block[0];
+  free(s.block);
+  return r;
+}
+
 fn main() -> int32 {
   println("built");
   return 0;

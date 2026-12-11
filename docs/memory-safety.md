@@ -332,7 +332,16 @@ takes it: it reaches index 9 of `a`, which holds 8 elements
 A variable a counted loop assigns on some passes keeps that value after the
 loop. When the loop's bounds fix how many passes it runs, the compiler decides
 whether any pass assigned it, so `if (i == 7) { p = 10; }` inside `for i in
-0..10` leaves `p` at 10 for every line after the loop.
+0..10` leaves `p` at 10 for every line after the loop. The same holds for a
+store to a struct field, an array element, a field reached through a pointer
+or a global, when it is the only write to that object in the loop, and for a
+store that a `continue` on the other passes skips. The condition has to depend
+on the pass alone: a test against a parameter leaves the value unknown.
+
+A block a loop frees through a field that nothing in the loop writes is the
+block the field held before the loop, whichever pass frees it. A loop that
+writes a block through such a field at offsets it can name leaves the other
+bytes of the block unwritten.
 
 The bounds checks that a debug build inserts do not count as tests. An index
 the code never tested, or a product of two unknowns such as `row * width +
