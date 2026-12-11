@@ -4744,6 +4744,34 @@ foreach ($hoistCase in @(
   }
 }
 
+# the bounds checks a ring index keeps, read from the mir. a remainder or a mask
+# below the ring's length needs none, whatever the counter it wraps.
+foreach ($ringCase in @(
+    @{ Fn = "put_rem"; Checks = 0 },
+    @{ Fn = "put_mask"; Checks = 0 },
+    @{ Fn = "get_wide"; Checks = 1 })) {
+  $total++
+  $ringName = "ring_bounds_$($ringCase.Fn)"
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+    $exePath = Join-Path $tmpDir "$ringName.exe"
+    $env:METTLE_MIR_DUMP = $ringCase.Fn
+    $dump = & $CompilerPath --build --release "tests/codegen/ring_index_bounds.mettle" -o $exePath 2>&1 | Out-String
+    Remove-Item Env:METTLE_MIR_DUMP
+    if ($dump -notmatch "; MIR function $($ringCase.Fn)") { throw "no mir for $($ringCase.Fn)" }
+    $checks = ([regex]::Matches($dump, "out of bounds")).Count
+    if ($checks -ne $ringCase.Checks) {
+      throw "$($ringCase.Fn) keeps $checks bounds checks where it should keep $($ringCase.Checks)"
+    }
+    Write-CaseResult -Name $ringName -Passed $true
+  }
+  catch {
+    Remove-Item Env:METTLE_MIR_DUMP -ErrorAction SilentlyContinue
+    $failed++
+    Write-CaseResult -Name $ringName -Passed $false -Reason $_.Exception.Message
+  }
+}
+
 # A reference to an element checks its count in every build and its identity
 # under --safe.
 foreach ($refCase in @(
@@ -22850,6 +22878,8 @@ $runFixtures = @(
      What = "a local took the type of a global or function that shares its name" },
   @{ Name = "hoist_through_parameter"; Path = "tests/codegen/hoist_through_parameter.mettle"
      What = "a load through a pointer parameter moved out of a loop read memory the loop never touched, or a value the loop changed" },
+  @{ Name = "ring_index_bounds"; Path = "tests/codegen/ring_index_bounds.mettle"
+     What = "a ring slot indexed by a loaded counter wrapped by a remainder or a mask answered wrong" },
   @{ Name = "conversion_surface"; Path = "tests/codegen/conversion_surface.mettle"
      What = "a cast, a named rounding, or a literal read at its destination's width answered wrong" },
   @{ Name = "increment_narrow_agrees"; Path = "tests/codegen/increment_narrow_agrees.mettle"

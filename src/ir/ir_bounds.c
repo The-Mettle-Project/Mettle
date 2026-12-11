@@ -1431,6 +1431,9 @@ static int multiplies_unknowns(SmtCtx *ctx, SmtTerm t) {
 static int worth_asking(const Query *q) {
   const BoundsSite *site = q->site;
   SmtCtx *ctx = q->ctx;
+  if (smt_interval_refutes(ctx, q->fault)) {
+    return 1;
+  }
   if (multiplies_unknowns(ctx, site->index) ||
       multiplies_unknowns(ctx, site->extent)) {
     return 0;

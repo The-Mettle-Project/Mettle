@@ -1,0 +1,49 @@
+// indexes 256-slot rings in a struct over 4096 bytes by a loaded counter, wrapped two ways and once
+// too wide.
+
+const SLOTS: uint32 = 256;
+
+struct Ring {
+  sent: uint32;
+  slots: int64[256];
+  held: int64[256];
+  marks: uint8[256];
+}
+
+var g_ring: Ring;
+
+@noinline fn put_rem(r: Ring*, v: int64) {
+  var sent: uint32 = r->sent + 1;
+  var at: uint32 = sent % SLOTS;
+  r->sent = sent;
+  r->slots[at] = v;
+  r->held[at] = v + 1;
+  r->marks[at] = 1;
+}
+
+@noinline fn put_mask(r: Ring*, v: int64) {
+  var at: uint32 = (r->sent + 7) & (SLOTS - 1);
+  r->slots[at] = v;
+  r->marks[at] = 2;
+}
+
+@noinline fn get_wide(r: Ring*) -> int64 {
+  return r->slots[r->sent % 257];
+}
+
+fn main() -> int32 {
+  g_ring.sent = 300;
+  put_rem(&g_ring, 5);
+  if (g_ring.slots[45] != 5 || g_ring.held[45] != 6 || g_ring.marks[45] != 1) {
+    return 1;
+  }
+  put_mask(&g_ring, 9);
+  if (g_ring.slots[52] != 9 || g_ring.marks[52] != 2) {
+    return 2;
+  }
+  g_ring.sent = 257 + 52;
+  if (get_wide(&g_ring) != 9) {
+    return 3;
+  }
+  return 0;
+}
