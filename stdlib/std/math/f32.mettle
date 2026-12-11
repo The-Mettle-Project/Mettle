@@ -15,8 +15,8 @@ import "std/math/exp_stages" as exp_stages;
 import "std/math/trig_stages" as trig_stages;
 import "std/math/arc_stages" as arc_stages;
 
-const ERF_MIDPOINTS: uint64[1] = [0];
-const ERFC_MIDPOINTS: uint64[1] = [0];
+const ERF_MIDPOINTS: uint64[2] = [0x7281D5AD, 0x17281D5AD];
+const ERFC_MIDPOINTS: uint64[1] = [0x16ED93EC4];
 const SIN_MIDPOINTS: uint64[1] = [0];
 const COS_MIDPOINTS: uint64[1] = [0];
 const TAN_MIDPOINTS: uint64[1] = [0];
@@ -328,11 +328,11 @@ export fn f32_pow(base: float32, exponent: float32) -> float32 {
 }
 
 export fn f32_erf(x: float32) -> float32 {
-  return narrow(erf((float64)x), x, &ERF_MIDPOINTS[0], 0);
+  return narrow(erf((float64)x), x, &ERF_MIDPOINTS[0], 2);
 }
 
 export fn f32_erfc(x: float32) -> float32 {
-  return narrow(erfc((float64)x), x, &ERFC_MIDPOINTS[0], 0);
+  return narrow(erfc((float64)x), x, &ERFC_MIDPOINTS[0], 1);
 }
 
 // x phi(x) = x erfc(-x / sqrt 2) / 2
