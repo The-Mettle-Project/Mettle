@@ -84,6 +84,16 @@ export fn sinh(x: float64) -> float64 {
 
 export fn cosh(x: float64) -> float64 {
   var a: float64 = fabs(x);
+  // 2^-5 to 4 from cells, within the bound tests/math/gappa/cosh_cell.py proves
+  var cell: int64 = ((f64_bits(x) & 0x7FFFFFFFFFFFFFFF) >> 48) - 0x3FA0;
+  if ((uint64)cell < 112) {
+    var cell_low: float64 = 0.0;
+    var cell_high: float64 = hyper_stages.cosh_cell(a, cell, &cell_low);
+    var cell_bound: float64 = cell_high * 6.9e-20;
+    var cell_rounded: float64 = cell_high + (cell_low - cell_bound);
+    if (cell_rounded == cell_high + (cell_low + cell_bound)) { return cell_rounded; }
+    return cosh_settled(x);
+  }
   if (a < 22.0) {
     // below 2^-27 the result is 1 + x^2 / 2
     if (a < 7.450580596923828e-09) {
