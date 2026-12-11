@@ -239,26 +239,32 @@ export fn asinh(x: float64) -> float64 {
     if (far_clear) { return far; }
     return hyper_stages.asinh_fixed(a, x < 0.0);
   }
-  var square_error: float64 = 0.0;
-  var square: float64 = double_double.exact_product(a, a, &square_error);
-  var radicand_low: float64 = 0.0;
-  var radicand: float64 = double_double.two_sum(1.0, square, &radicand_low);
-  var root_low: float64 = 0.0;
-  var root: float64 = double_double.square_root(radicand, radicand_low + square_error, &root_low);
+  var radicand: float64 = __mtl_fma(a, a, 1.0);
+  var root: float64 = __mtl_sqrt(radicand);
+  var twice: float64 = root + root;
+  var square: float64 = a * a;
+  var square_error: float64 = __mtl_fma(a, a, -square);
+  var residual: float64 = __mtl_fma(-root, root, radicand);
   var bound: float64 = 1.7e-20;
   var quick_low: float64 = 0.0;
   var quick: float64 = 0.0;
   if (a < 1.0) {
+    residual = residual + (((1.0 - radicand) + square) + square_error);
     var growth_low: float64 = 0.0;
-    var growth: float64 = double_double.two_sum(root - 1.0, root_low, &growth_low);
-    var f_low: float64 = 0.0;
-    var f: float64 = double_double.two_sum(a, growth, &f_low);
-    quick = log_stages.log1p_quick(f, f_low + growth_low, &quick_low, &bound);
+    var growth: float64 = double_double.two_sum(
+      root - 1.0,
+      residual * (root * (0.5 / radicand)),
+      &growth_low
+    );
+    var f: float64 = a + growth;
+    var f_low: float64 = ((a - f) + growth) + growth_low;
+    quick = log_stages.log1p_quick(f, f_low, &quick_low, &bound);
   } else {
-    var s_low: float64 = 0.0;
-    var s: float64 = double_double.two_sum(a, root, &s_low);
+    residual = residual + (((square - radicand) + 1.0) + square_error);
+    var s: float64 = a + root;
+    var s_low: float64 = (root - s) + a;
     quick = log_stages.log_fast(s, &quick_low);
-    quick_low = quick_low + (s_low + root_low) / s;
+    quick_low = quick_low + __mtl_fma(s_low, twice, residual) / (twice * s);
   }
   var clear: bool = false;
   var rounded: float64 = double_double.round_if_within(
@@ -332,30 +338,25 @@ export fn acosh(x: float64) -> float64 {
   var quick_low: float64 = 0.0;
   var quick: float64 = 0.0;
   if (x < 2.0) {
-    var t_plus_two_low: float64 = 0.0;
-    var t_plus_two: float64 = double_double.two_sum(t, 2.0, &t_plus_two_low);
-    var radicand_low: float64 = 0.0;
-    var radicand: float64 = double_double.exact_product(t, t_plus_two, &radicand_low);
-    var root_low: float64 = 0.0;
-    var root: float64 = double_double.square_root(
-      radicand,
-      radicand_low + t * t_plus_two_low,
-      &root_low
-    );
+    var radicand: float64 = __mtl_fma(t, t, t + t);
+    var radicand_low: float64 = __mtl_fma(t, t, (t + t) - radicand);
+    var root: float64 = __mtl_sqrt(radicand);
+    var residual: float64 = __mtl_fma(-root, root, radicand) + radicand_low;
     var f_low: float64 = 0.0;
     var f: float64 = double_double.two_sum(t, root, &f_low);
-    quick = log_stages.log1p_quick(f, f_low + root_low, &quick_low, &bound);
+    var half_root: float64 = root * (0.5 / radicand);
+    quick = log_stages.log1p_quick(f, f_low + residual * half_root, &quick_low, &bound);
   } else {
-    var square_error: float64 = 0.0;
-    var square: float64 = double_double.exact_product(x, x, &square_error);
-    var radicand_low: float64 = 0.0;
-    var radicand: float64 = double_double.two_sum(square, -1.0, &radicand_low);
-    var root_low: float64 = 0.0;
-    var root: float64 = double_double.square_root(radicand, radicand_low + square_error, &root_low);
-    var s_low: float64 = 0.0;
-    var s: float64 = double_double.two_sum(x, root, &s_low);
+    var radicand: float64 = __mtl_fma(x, x, -1.0);
+    var root: float64 = __mtl_sqrt(radicand);
+    var twice: float64 = root + root;
+    var square: float64 = x * x;
+    var radicand_low: float64 = ((square - radicand) - 1.0) + __mtl_fma(x, x, -square);
+    var residual: float64 = __mtl_fma(-root, root, radicand) + radicand_low;
+    var s: float64 = x + root;
+    var s_low: float64 = (x - s) + root;
     quick = log_stages.log_fast(s, &quick_low);
-    quick_low = quick_low + (s_low + root_low) / s;
+    quick_low = quick_low + __mtl_fma(s_low, twice, residual) / (twice * s);
   }
   var clear: bool = false;
   var rounded: float64 = double_double.round_if_within(quick, quick_low, bound, &clear);
