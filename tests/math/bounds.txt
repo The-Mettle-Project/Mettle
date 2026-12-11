@@ -82,6 +82,7 @@ lgamma 0.5 1.0
 tgamma 0.5 1.0
 fixed_lgamma 0.5 1.0
 accurate_lgamma 0.5 1.0
+fast_lgamma 0.5 1.0
 fixed_tgamma 0.5 1.0
 accurate_tgamma 0.5 1.0
 trunc 0 0
