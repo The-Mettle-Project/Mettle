@@ -835,6 +835,76 @@ const TANGENT_CELLS: uint64[1536] = [
   return inverse;
 }
 
+// sin(k pi/128 + r) for |r| <= pi/128 within 2^-51 of it, for float32 results
+@inline export fn sine_steps_coarse(k: int64, r: float64) -> float64 {
+  var sine: float64 = __mtl_f64_from_bits((int64)SINE_STEPS[(k & 255) * 2]);
+  var cosine: float64 = __mtl_f64_from_bits((int64)SINE_STEPS[((k + 64) & 255) * 2]);
+  var square: float64 = r * r;
+  var sine_tail: float64 = square * __mtl_fma(
+    square,
+    __mtl_fma(square, -1.984126984126984e-04, 0.008333333333333333),
+    -0.16666666666666666
+  );
+  var cosine_tail: float64 = square * __mtl_fma(
+    square,
+    __mtl_fma(square, -0.001388888888888889, 0.041666666666666664),
+    -0.5
+  );
+  var turned: float64 = cosine * r;
+  return __mtl_fma(sine, cosine_tail, __mtl_fma(turned, sine_tail, turned)) + sine;
+}
+
+// x - k pi/128 for |x| < 2^20 with k the nearest step, or one off it in a directed mode, in the
+// low bits of shifted_out as the bits of 1.5 2^52 + k
+@inline export fn reduce_steps_coarse(x: float64, shifted_out: int64*) -> float64 {
+  var shifted: float64 = __mtl_fma(x, 40.74366543152521, 6755399441055744.0);
+  var steps: float64 = shifted - 6755399441055744.0;
+  *shifted_out = __mtl_f64_bits(shifted);
+  return __mtl_fma(
+    steps,
+    -1.550146209311487e-11,
+    __mtl_fma(steps, -0.024543692590668797, x)
+  ) - steps * 8.939357358849336e-20;
+}
+
+// 128 / pi in three pieces for each group of 8 float32 exponents from 2^20, the first two exact
+// in a product with x: tests/math/sollya/inverse_step_pieces.py
+const INVERSE_STEP_PIECES: uint64[42] = [
+  0x40445F3040000000, 0x3ED6E4E440000000, 0x3D1529FC2757D1F5,
+  0x3FE7CC1B70000000, 0x3E33910548000000, 0x3C83F84EAFA3EA6A,
+  0x3F99836E4E000000, 0x3DB1054A78000000, 0x3C1C2757D1F534DE,
+  0x3EEB727220000000, 0x3D1529FC20000000, 0x3B7D5F47D4D37703,
+  0x3E8C9C8828000000, 0x3CD29FC274000000, 0x3B17D1F534DDC0DB,
+  0x3E0C882A50000000, 0x3C5FC2757C000000, 0x3A91F534DDC0DB63,
+  0x3D7054A7F0000000, 0x3BA3ABE8F0000000, 0x3A1534DDC0DB6296,
+  0x3D1529FC26000000, 0x3B557D1F52000000, 0x3994DDC0DB629599,
+  0x3C83F84EAC000000, 0x3ADD1F534C000000, 0x391DC0DB6295993C,
+  0x3C1C2757D0000000, 0x3A5F534DDC000000, 0x384B6C52B3278872,
+  0x3B7D5F47D0000000, 0x39D34DDC0C000000, 0x381B6295993C4390,
+  0x3B17D1F534000000, 0x394BB81B6C000000, 0x3764ACC9E21C8210,
+  0x3A91F534DC000000, 0x38DC0DB628000000, 0x3715993C439041FE,
+  0x3A1534DDC0000000, 0x384B6C52B0000000, 0x36993C439041FE51,
+];
+
+// x - k pi/128 for float32 x with 2^20 <= |x| < 2^128 within 2^-58, k the nearest step or one off
+// it in a directed mode, k mod 256 in the low bits of shifted_out
+export fn reduce_steps_far(x: float64, shifted_out: int64*) -> float64 {
+  var group: int64 = (((__mtl_f64_bits(x) >> 52) & 0x7FF) - 1043) >> 3;
+  var c: uint64* = &INVERSE_STEP_PIECES[0] + group * 3;
+  var first: float64 = x * cell(c, 0);
+  var shifted_first: float64 = first + 6755399441055744.0;
+  // the part of x 128 / pi less a multiple of 256 to the second piece is exact
+  var steps: float64 = (first - (shifted_first - 6755399441055744.0)) + x * cell(c, 1);
+  var shifted: float64 = steps + 6755399441055744.0;
+  var t: float64 = steps - (shifted - 6755399441055744.0);
+  *shifted_out = __mtl_f64_bits(shifted_first) + __mtl_f64_bits(shifted);
+  return __mtl_fma(
+    t,
+    0.02454369260617026,
+    __mtl_fma(x * cell(c, 2), 0.02454369260617026, t * 9.567553118338697e-19)
+  );
+}
+
 // sin(x + quarter_turns pi/2) for |x| < 1647099 within 2^-49, for float32 results
 export fn sine_coarse(x: float64, quarter_turns: int32, found_out: bool*) -> float64 {
   var k: int64 = 0;

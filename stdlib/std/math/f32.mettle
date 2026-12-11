@@ -669,6 +669,74 @@ export fn f32_gelu(x: float32) -> float32 {
 }
 
 export fn f32_sin(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  // below 2^-12 the result is x less x^3 / 6, under half an ulp of x
+  if (size < 0x39800000) {
+    if (size == 0) { return x; }
+    return (float32)(wide - wide * wide * wide * 0.16666666666666666);
+  }
+  if (size < 0x7F800000) {
+    var k: int64 = 0;
+    var r: float64 = wide;
+    var least: int64 = 0;
+    if (size >= 0x49800000) {
+      // the reduction is within 2^-58, under 64 ulps of y past 2^-7
+      r = trig_stages.reduce_steps_far(wide, &k);
+      least = 0x3F80000000000000;
+    } else if (size >= 0x3C800000) {
+      r = trig_stages.reduce_steps_coarse(wide, &k);
+      // a step one off the nearest in a directed mode cancels its table term to within 2^-56 of y,
+      // under 64 ulps of y past 2^-7
+      least = 0x3F80000000000000;
+    }
+    var y: float64 = trig_stages.sine_steps_coarse(k, r);
+    var size_bits: int64 = __mtl_f64_bits(y) & 0x7FFFFFFFFFFFFFFF;
+    if (size_bits >= least && ((size_bits + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return sin_slow(x);
+}
+
+// |x| - k pi/128 for |x| < 2^20 with k the nearest step in every rounding mode, so no table term
+// cancels near a zero
+@inline fn steps_nearest(a: float64, k_out: int64*) -> float64 {
+  var k: int64 = (int64)__mtl_fma(a, 40.74366543152521, 0.5);
+  var steps: float64 = (float64)k;
+  *k_out = k;
+  return __mtl_fma(
+    steps,
+    -1.550146209311487e-11,
+    __mtl_fma(steps, -0.024543692590668797, a)
+  ) - steps * 8.939357358849336e-20;
+}
+
+// pi (|x| - k / 128) for |x| < 2^23 with k the nearest step in every rounding mode, and
+// |x| - k / 128 exact
+@inline fn turns_nearest(a: float64, k_out: int64*) -> float64 {
+  var k: int64 = (int64)__mtl_fma(a, 128.0, 0.5);
+  *k_out = k;
+  return __mtl_fma((float64)k, -0.0078125, a) * 3.141592653589793;
+}
+
+// y with its sign flipped for negative x
+@inline fn sign_turned(y: float64, x: float64) -> float64 {
+  return __mtl_f64_from_bits(
+    __mtl_f64_bits(y) ^ (__mtl_f64_bits(x) & (int64)0x8000000000000000)
+  );
+}
+
+@noinline fn sin_slow(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  if (fabs(wide) < 1048576.0) {
+    var k: int64 = 0;
+    var r: float64 = steps_nearest(fabs(wide), &k);
+    var y: float64 = sign_turned(trig_stages.sine_steps_coarse(k, r), wide);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return sin_settled(x);
+}
+
+@noinline fn sin_settled(x: float32) -> float32 {
   if (fabs((float64)x) < 1647099.0) {
     var found: bool = false;
     var y: float64 = trig_stages.sine_coarse((float64)x, 0, &found);
@@ -690,6 +758,41 @@ export fn f32_sin(x: float32) -> float32 {
 }
 
 export fn f32_cos(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  // below 2^-12 the result is 1 less x^2 / 2, under half an ulp of 1
+  if (size < 0x39800000) { return (float32)(1.0 - wide * wide * 0.5); }
+  if (size < 0x7F800000) {
+    var k: int64 = 0;
+    var r: float64 = 0.0;
+    if (size < 0x49800000) {
+      r = trig_stages.reduce_steps_coarse(wide, &k);
+    } else {
+      r = trig_stages.reduce_steps_far(wide, &k);
+    }
+    var y: float64 = trig_stages.sine_steps_coarse(k + 64, r);
+    // a step one off the nearest in a directed mode cancels its table term to within 2^-56 of y,
+    // and the far reduction is within 2^-58, both under 64 ulps of y past 2^-7
+    var size_bits: int64 = __mtl_f64_bits(y) & 0x7FFFFFFFFFFFFFFF;
+    if (size_bits >= 0x3F80000000000000 && ((size_bits + 64) & 0x0FFFFFFF) > 128) {
+      return (float32)y;
+    }
+  }
+  return cos_slow(x);
+}
+
+@noinline fn cos_slow(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  if (fabs(wide) < 1048576.0) {
+    var k: int64 = 0;
+    var r: float64 = steps_nearest(fabs(wide), &k);
+    var y: float64 = trig_stages.sine_steps_coarse(k + 64, r);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return cos_settled(x);
+}
+
+@noinline fn cos_settled(x: float32) -> float32 {
   if (fabs((float64)x) < 1647099.0) {
     var found: bool = false;
     var y: float64 = trig_stages.sine_coarse((float64)x, 1, &found);
@@ -711,6 +814,53 @@ export fn f32_cos(x: float32) -> float32 {
 }
 
 export fn f32_tan(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  // below 2^-12 the result is x plus x^3 / 3, under half an ulp of x
+  if (size < 0x39800000) {
+    if (size == 0) { return x; }
+    return (float32)(wide + wide * wide * wide * 0.3333333333333333);
+  }
+  if (size < 0x7F800000) {
+    var k: int64 = 0;
+    var r: float64 = wide;
+    var least: int64 = 0;
+    var span: int64 = 0x7FF0000000000000;
+    if (size >= 0x3C800000) {
+      if (size < 0x49800000) {
+        r = trig_stages.reduce_steps_coarse(wide, &k);
+      } else {
+        r = trig_stages.reduce_steps_far(wide, &k);
+      }
+      least = 0x3F90000000000000;
+      span = 0x00C0000000000000;
+    }
+    var y: float64 = trig_stages.sine_steps_coarse(k, r) / trig_stages.sine_steps_coarse(k + 64, r);
+    // a step one off the nearest in a directed mode cancels a table term to within 2^-56 of the
+    // sine or cosine, both past 2^-6.01 for y between 2^-6 and 2^6
+    var size_bits: int64 = __mtl_f64_bits(y) & 0x7FFFFFFFFFFFFFFF;
+    if ((uint64)(size_bits - least) < (uint64)span && ((size_bits + 128) & 0x0FFFFFFF) > 256) {
+      return (float32)y;
+    }
+  }
+  return tan_slow(x);
+}
+
+@noinline fn tan_slow(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  if (fabs(wide) < 1048576.0) {
+    var k: int64 = 0;
+    var r: float64 = steps_nearest(fabs(wide), &k);
+    var y: float64 = sign_turned(
+      trig_stages.sine_steps_coarse(k, r) / trig_stages.sine_steps_coarse(k + 64, r),
+      wide
+    );
+    if (((__mtl_f64_bits(y) + 128) & 0x0FFFFFFF) > 256) { return (float32)y; }
+  }
+  return tan_settled(x);
+}
+
+@noinline fn tan_settled(x: float32) -> float32 {
   if (fabs((float64)x) < 1647099.0) {
     var found: bool = false;
     var y: float64 = trig_stages.tangent_coarse((float64)x, &found);
@@ -736,15 +886,62 @@ export fn f32_tan(x: float32) -> float32 {
 }
 
 export fn f32_sinpi(x: float32) -> float32 {
-  var wide: float64 = sinpi((float64)x);
-  if (!float32_midpoint(wide)) { return (float32)wide; }
-  return sine_pi_narrowed(x, 0);
+  var y: float64 = 0.0;
+  if (sine_pi_coarse(x, 0, &y)) { return (float32)y; }
+  return sine_pi_slow(x, 0);
 }
 
 export fn f32_cospi(x: float32) -> float32 {
-  var wide: float64 = cospi((float64)x);
+  var y: float64 = 0.0;
+  if (sine_pi_coarse(x, 64, &y)) { return (float32)y; }
+  return sine_pi_slow(x, 1);
+}
+
+// sin(pi x + turns pi/128) in y_out within 2^-51 of it, and whether it rounds clear of every
+// float32 boundary, for 2^-125 <= |x| < 2^23
+@inline fn sine_pi_coarse(x: float32, turns: int64, y_out: float64*) -> bool {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  if (size - (uint32)0x01000000 >= (uint32)0x4A000000) { return false; }
+  var wide: float64 = (float64)x;
+  var k: int64 = 0;
+  var r: float64 = wide * 3.141592653589793;
+  var least: int64 = 0;
+  if (size >= 0x3C000000 || turns != 0) {
+    r = turns_reduced(wide, &k);
+    // a step one off the nearest in a directed mode cancels its table term to within 2^-56 of y,
+    // under 64 ulps of y past 2^-7
+    least = 0x3F80000000000000;
+  }
+  var y: float64 = trig_stages.sine_steps_coarse(k + turns, r);
+  *y_out = y;
+  var size_bits: int64 = __mtl_f64_bits(y) & 0x7FFFFFFFFFFFFFFF;
+  return size_bits >= least && ((size_bits + 64) & 0x0FFFFFFF) > 128;
+}
+
+// pi (x - k / 128) for |x| < 2^23 with k the nearest step, or one off it in a directed mode, in
+// the low bits of shifted_out as the bits of 1.5 2^52 + k, and x - k / 128 exact
+@inline fn turns_reduced(x: float64, shifted_out: int64*) -> float64 {
+  var shifted: float64 = __mtl_fma(x, 128.0, 6755399441055744.0);
+  *shifted_out = __mtl_f64_bits(shifted);
+  return __mtl_fma(shifted - 6755399441055744.0, -0.0078125, x) * 3.141592653589793;
+}
+
+@noinline fn sine_pi_slow(x: float32, turns: int64) -> float32 {
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) - (uint32)0x01000000 < (uint32)0x4A000000) {
+    var wide: float64 = (float64)x;
+    var k: int64 = 0;
+    var r: float64 = turns_nearest(fabs(wide), &k);
+    var y: float64 = trig_stages.sine_steps_coarse(k + turns * 64, r);
+    if (turns == 0) { y = sign_turned(y, wide); }
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return sine_pi_settled(x, turns);
+}
+
+@noinline fn sine_pi_settled(x: float32, turns: int64) -> float32 {
+  var wide: float64 = if (turns == 0) sinpi((float64)x) else cospi((float64)x);
   if (!float32_midpoint(wide)) { return (float32)wide; }
-  return sine_pi_narrowed(x, 1);
+  return sine_pi_narrowed(x, turns);
 }
 
 // sin(pi (x + turns / 2)) narrowed from a pair within 2^-100, for a result on a float32 midpoint
@@ -761,6 +958,44 @@ export fn f32_cospi(x: float32) -> float32 {
 }
 
 export fn f32_tanpi(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  if (size - (uint32)0x01000000 < (uint32)0x4A000000) {
+    var wide: float64 = (float64)x;
+    var k: int64 = 0;
+    var r: float64 = wide * 3.141592653589793;
+    var least: int64 = 0;
+    var span: int64 = 0x7FF0000000000000;
+    if (size >= 0x3C000000) {
+      r = turns_reduced(wide, &k);
+      least = 0x3F90000000000000;
+      span = 0x00C0000000000000;
+    }
+    var y: float64 = trig_stages.sine_steps_coarse(k, r) / trig_stages.sine_steps_coarse(k + 64, r);
+    // a step one off the nearest in a directed mode cancels a table term to within 2^-56 of the
+    // sine or cosine, both past 2^-6.01 for y between 2^-6 and 2^6
+    var size_bits: int64 = __mtl_f64_bits(y) & 0x7FFFFFFFFFFFFFFF;
+    if ((uint64)(size_bits - least) < (uint64)span && ((size_bits + 128) & 0x0FFFFFFF) > 256) {
+      return (float32)y;
+    }
+  }
+  return tanpi_slow(x);
+}
+
+@noinline fn tanpi_slow(x: float32) -> float32 {
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) - (uint32)0x01000000 < (uint32)0x4A000000) {
+    var wide: float64 = (float64)x;
+    var k: int64 = 0;
+    var r: float64 = turns_nearest(fabs(wide), &k);
+    var y: float64 = sign_turned(
+      trig_stages.sine_steps_coarse(k, r) / trig_stages.sine_steps_coarse(k + 64, r),
+      wide
+    );
+    if (((__mtl_f64_bits(y) + 128) & 0x0FFFFFFF) > 256) { return (float32)y; }
+  }
+  return tanpi_settled(x);
+}
+
+@noinline fn tanpi_settled(x: float32) -> float32 {
   var wide: float64 = tanpi((float64)x);
   if (!float32_midpoint(wide)) { return (float32)wide; }
   return tangent_pi_narrowed(x);
