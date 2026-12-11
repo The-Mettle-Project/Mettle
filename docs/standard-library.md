@@ -362,9 +362,11 @@ divisor.
 `f32_floor`, `f32_ceil`, `f32_round`, `f32_rint`, `f32_nearbyint`, `f32_lrint`,
 `f32_lround`, `f32_modf`, `f32_fmod`, `f32_remainder`, `f32_remquo`,
 `f32_fdim`, `f32_fma`, `f32_nextafter`, `f32_ilogb`, `f32_logb`, `f32_ldexp`,
-`f32_scalbn`, `f32_exp`, `f32_exp2`, `f32_expm1`, `f32_log`, `f32_log2`,
-`f32_log10`, `f32_log1p`, `f32_pow`, `f32_sin`, `f32_cos`, `f32_tan`,
-`f32_asin`, `f32_acos`, `f32_atan`, `f32_atan2`, `f32_sinh`, `f32_cosh`,
+`f32_scalbn`, `f32_exp`, `f32_exp2`, `f32_exp10`, `f32_expm1`, `f32_exp2m1`,
+`f32_exp10m1`, `f32_log`, `f32_log2`, `f32_log10`, `f32_log1p`, `f32_log2p1`,
+`f32_log10p1`, `f32_pow`, `f32_sin`, `f32_cos`, `f32_tan`, `f32_sinpi`,
+`f32_cospi`, `f32_tanpi`, `f32_asin`, `f32_acos`, `f32_atan`, `f32_atan2`,
+`f32_asinpi`, `f32_acospi`, `f32_atanpi`, `f32_atan2pi`, `f32_sinh`, `f32_cosh`,
 `f32_tanh`, `f32_asinh`, `f32_acosh`, `f32_atanh`, `f32_erf`, `f32_erfc`,
 `f32_lgamma`, `f32_tgamma`, `f32_sigmoid` and `f32_gelu`.
 
@@ -417,9 +419,9 @@ functions first take a double approximation with an error bound and keep its
 narrowing when the whole bound narrows to the same `float32`. Past that, the
 one-argument functions narrow a double-double pair from their family's stages,
 and `tests/math/f32_all.sh` checks every `float32` input of each one in the four
-rounding modes against MPFR. `f32_pow`, `f32_atan2` and `f32_hypot` narrow the
-correctly rounded double and settle a sum on a `float32` midpoint from its
-exact side.
+rounding modes against MPFR. `f32_pow`, `f32_atan2`, `f32_hypot` and the
+`float32` forms of the C23 functions narrow the correctly rounded double and
+settle a sum on a `float32` midpoint from its exact side or a double-double pair.
 
 Trigonometric reduction is exact for every finite argument: a four-part
 Cody-Waite split to multiples of pi/128 below 1647099, a second split to
