@@ -13,7 +13,7 @@ export fn pow(base: float64, exponent: float64) -> float64 {
                                          0x3BF0000000000000);
   if (base_offset < 0x7FE0000000000000 && exponent_offset < 0x0800000000000000) {
     var found: bool = false;
-    var quick: float64 = power_quick(base, exponent, 1.0, &found);
+    var quick: float64 = power_quick(base, exponent, false, &found);
     if (found) { return quick; }
   }
   return pow_settled(base, exponent);
@@ -73,7 +73,7 @@ export fn pow(base: float64, exponent: float64) -> float64 {
                     0x0800000000000000;
   if (magnitude >= 2.2250738585072014e-308 && !tried) {
     var found: bool = false;
-    var quick: float64 = power_quick(magnitude, exponent, sign, &found);
+    var quick: float64 = power_quick(magnitude, exponent, sign < 0.0, &found);
     if (found) { return quick; }
   }
   var base_exponent: int32 = ilogb(magnitude);
@@ -204,52 +204,68 @@ fn round_scaled(sign: float64, m: uint64, e: int64) -> float64 {
 @inline fn power_quick(
   magnitude: float64,
   exponent: float64,
-  sign: float64,
+  negative: bool,
   found_out: bool*
 ) -> float64 {
   *found_out = false;
   var log_bound: float64 = 0.0;
   var log_low: float64 = 0.0;
   var log_high: float64 = log_stages.log_quick(magnitude, &log_low, &log_bound);
-  var product_error: float64 = 0.0;
-  var product: float64 = double_double.exact_product(exponent, log_high, &product_error);
-  var spread: float64 = product_error + exponent * log_low;
-  var total_low: float64 = 0.0;
-  var total: float64 = double_double.two_sum(product, spread, &total_low);
-  if (fabs(total) < 707.0) {
+  var product: float64 = exponent * log_high;
+  var spread: float64 = __mtl_fma(exponent, log_low, __mtl_fma(exponent, log_high, -product));
+  var total: float64 = product + spread;
+  var total_low: float64 = spread - (total - product);
+  var size: float64 = fabs(total);
+  if (size < 707.0) {
+    var k: int64 = 0;
+    var head: float64 = total;
+    var tail: float64 = -total_low;
+    if (size >= 0.00390625) {
+      var shifted: float64 = __mtl_fma(total, 184.6649652337873, 6755399441055744.0);
+      var steps: float64 = shifted - 6755399441055744.0;
+      k = f64_bits(shifted);
+      head = __mtl_fma(steps, -0.005415212348452769, total);
+      tail = __mtl_fma(steps, -3.2819649005320973e-13, -total_low);
+    }
+    var low: float64 = 0.0;
+    var high: float64 = exp_stages.exp_pair(k, head, tail, &low);
+    if (negative) {
+      high = -high;
+      low = -low;
+    }
+    var rest_bound: float64 = __mtl_fma(
+      fabs(exponent),
+      log_bound * 1.0001,
+      fabs(spread) * 4.440892098500626e-16
+    );
+    var bound: float64 = high * (6.0e-20 + rest_bound);
+    var rounded: float64 = high + (low - bound);
+    if (rounded == high + (low + bound)) {
+      *found_out = true;
+      return rounded * f64_from_bits((1023 + ((k << 45) >> 52)) << 52);
+    }
+    var clear: bool = false;
     var scaled: float64 = total * 184.6649652337873;
-    var k: int64 = double_double.round_away(scaled);
-    var steps: float64 = (float64)k;
-    var head: float64 = total - steps * 0.0054152123482253955;
+    k = double_double.round_away(scaled);
+    var steps_away: float64 = (float64)k;
+    var near_head: float64 = total - steps_away * 0.0054152123482253955;
     var r_low: float64 = 0.0;
-    var r: float64 = double_double.two_sum(head, steps * 1.0082281460979481e-13, &r_low);
-    r_low = r_low + (steps * 1.828745223881112e-25 + total_low);
+    var r: float64 = double_double.two_sum(near_head, steps_away * 1.0082281460979481e-13, &r_low);
+    r_low = r_low + (steps_away * 1.828745223881112e-25 + total_low);
     var r_sum_low: float64 = 0.0;
     var r_sum: float64 = double_double.two_sum(r, r_low, &r_sum_low);
     r = r_sum;
     r_low = r_sum_low;
     var exponent_out: int32 = 0;
-    var low: float64 = 0.0;
-    var high: float64 = exp_stages.exp_fast_reduced(k, r, r_low, &low, &exponent_out);
-    var rest_bound: float64 = fabs(spread) * 4.440892098500626e-16 +
-                              fabs(exponent) * log_bound * 1.000001;
-    var bound: float64 = high * (3.469446951953614e-18 + rest_bound);
-    var clear: bool = false;
-    var rounded: float64 = double_double.round_if_within(sign * high, sign * low, bound, &clear);
-    var scale: float64 = f64_from_bits((int64)(1023 + exponent_out) << 52);
-    if (clear) {
-      *found_out = true;
-      return rounded * scale;
-    }
     var fraction: float64 = exp_stages.exp_reduced(k, r, r_low, &exponent_out, &low);
+    var scale: float64 = f64_from_bits((int64)(1023 + exponent_out) << 52);
     high = 1.0 + fraction;
     low = (fraction - (high - 1.0)) + low;
-    rounded = double_double.round_if_within(
-      sign * high,
-      sign * low,
-      high * (7.6e-21 + rest_bound),
-      &clear
-    );
+    if (negative) {
+      high = -high;
+      low = -low;
+    }
+    rounded = double_double.round_if_within(high, low, high * (7.6e-21 + rest_bound), &clear);
     if (clear) {
       *found_out = true;
       return rounded * scale;

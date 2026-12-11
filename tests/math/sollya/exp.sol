@@ -30,7 +30,3 @@ for j from 0 to 127 do {
   printdouble(high);
   printdouble(low);
 };
-
-fast = 1 + x + x^2 * (1/2 + x * (D(1/6) + x * (D(1/24) + x * (D(1/120) + x * D(1/720)))));
-fasterror = dirtyinfnorm((fast - exp(x)) / exp(x), [-0.002708; 0.002708]);
-print("fast method error 2^", round(log2(fasterror), 12, RN));
