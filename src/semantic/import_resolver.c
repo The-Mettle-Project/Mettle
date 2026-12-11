@@ -2080,6 +2080,48 @@ static int rewrite_node_names(ASTNode *node, const NameRewrite *rewrites,
                             binding_count, scope);
 }
 
+static int rewrite_enum_declaration_names(ASTNode *node,
+                                          const NameRewrite *rewrites,
+                                          size_t rewrite_count,
+                                          const NamespaceBinding *bindings,
+                                          size_t binding_count,
+                                          RewriteScope *scope) {
+  EnumDeclaration *enum_decl = (EnumDeclaration *)node->data;
+  if (!enum_decl) {
+    return 1;
+  }
+
+  if (!scope &&
+      !rename_string_if_needed(&enum_decl->name, rewrites, rewrite_count)) {
+    return 0;
+  }
+
+  if (!scope) {
+    for (size_t i = 0; i < enum_decl->variant_count; i++) {
+      if (!rename_string_if_needed(&enum_decl->variants[i].name, rewrites,
+                                   rewrite_count)) {
+        return 0;
+      }
+    }
+  }
+
+  for (size_t i = 0; i < enum_decl->variant_count; i++) {
+    if (!rewrite_type_string_in_place(&enum_decl->variants[i].payload_type,
+                                      rewrites, rewrite_count, bindings,
+                                      binding_count)) {
+      return 0;
+    }
+    if (enum_decl->variants[i].value &&
+        !rewrite_node_names(enum_decl->variants[i].value, rewrites,
+                            rewrite_count, bindings, binding_count, scope,
+                            1)) {
+      return 0;
+    }
+  }
+
+  return 1;
+}
+
 static int rewrite_declaration_names(ASTNode *node,
                                      const NameRewrite *rewrites,
                                      size_t rewrite_count,
@@ -2098,7 +2140,10 @@ static int rewrite_declaration_names(ASTNode *node,
     }
 
     if (!scope &&
-        !rename_string_if_needed(&struct_decl->name, rewrites, rewrite_count)) {
+        (!rename_string_if_needed(&struct_decl->name, rewrites,
+                                  rewrite_count) ||
+         !rename_string_if_needed(&struct_decl->variant_enum, rewrites,
+                                  rewrite_count))) {
       return 0;
     }
 
@@ -2151,37 +2196,9 @@ static int rewrite_declaration_names(ASTNode *node,
     return 1;
   }
 
-  case AST_ENUM_DECLARATION: {
-    EnumDeclaration *enum_decl = (EnumDeclaration *)node->data;
-    if (!enum_decl) {
-      return 1;
-    }
-
-    if (!scope &&
-        !rename_string_if_needed(&enum_decl->name, rewrites, rewrite_count)) {
-      return 0;
-    }
-
-    if (!scope) {
-      for (size_t i = 0; i < enum_decl->variant_count; i++) {
-        if (!rename_string_if_needed(&enum_decl->variants[i].name, rewrites,
-                                     rewrite_count)) {
-          return 0;
-        }
-      }
-    }
-
-    for (size_t i = 0; i < enum_decl->variant_count; i++) {
-      if (enum_decl->variants[i].value &&
-          !rewrite_node_names(enum_decl->variants[i].value, rewrites,
-                              rewrite_count, bindings, binding_count, scope,
-                              1)) {
-        return 0;
-      }
-    }
-
-    return 1;
-  }
+  case AST_ENUM_DECLARATION:
+    return rewrite_enum_declaration_names(node, rewrites, rewrite_count,
+                                          bindings, binding_count, scope);
 
   case AST_EFFECT_DECLARATION: {
     EffectDeclaration *effect_decl = (EffectDeclaration *)node->data;
