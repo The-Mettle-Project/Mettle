@@ -1,4 +1,4 @@
-# log_scaled_fast in std/math/log_stages for log2: high + low against
+# log2_fast in std/math/log_stages: high + low against
 # e (sh + sl) + t + (r + r^2 p(r) + rl (1 - r + r^2)) (kh + kl), where z / c - 1 = r + rl exactly
 # from a fused multiply add and t = log2(c); the fast two sum's error is one rounding of the
 # exact error, since |e sh + th| >= |r kh| on the entries it uses

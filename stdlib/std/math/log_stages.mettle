@@ -370,6 +370,21 @@ const LOG10_STEPS: uint64[256] = [
   0x3fc13a18ae257000, 0xbd219b9e6e5c0475, 0x3fc18b6a99c7f000, 0x3d29dff5b21da627
 ];
 
+// ln(1 + r) - r for |r| < 0.0039 from r and its square, by taylor terms within 2^-75.1
+@inline fn log_series(r: float64, square: float64) -> float64 {
+  var inner: float64 = __mtl_fma(
+    square,
+    __mtl_fma(r, 0.2, -0.25),
+    __mtl_fma(r, 0.3333333333333333, -0.5)
+  );
+  var outer: float64 = __mtl_fma(
+    square,
+    -0.125,
+    __mtl_fma(r, 0.14285714285714285, -0.16666666666666666)
+  );
+  return square * __mtl_fma(square * square, outer, inner);
+}
+
 // ln x within 1.5e-20 for normal x > 0, |x - 1| >= 2^-7: tests/math/gappa/log_fast.g
 @inline export fn log_fast(x: float64, low_out: float64*) -> float64 {
   var bits: int64 = __mtl_f64_bits(x);
@@ -382,17 +397,7 @@ const LOG10_STEPS: uint64[256] = [
   var r: float64 = product - 1.0;
   var r_low: float64 = __mtl_fma(z, inverse, -product);
   var square: float64 = r * r;
-  var inner: float64 = __mtl_fma(
-    square,
-    __mtl_fma(r, 0.2, -0.25),
-    __mtl_fma(r, 0.3333333333333333, -0.5)
-  );
-  var outer: float64 = __mtl_fma(
-    square,
-    -0.125,
-    __mtl_fma(r, 0.14285714285714285, -0.16666666666666666)
-  );
-  var poly: float64 = square * __mtl_fma(square * square, outer, inner);
+  var poly: float64 = log_series(r, square);
   var table_high: float64 = __mtl_f64_from_bits((int64)LOG_STEPS[at + 1]);
   var table_low: float64 = __mtl_f64_from_bits((int64)LOG_STEPS[at + 2]);
   // both parts are multiples of 2^-32 and the sum is under 2^10, so it is exact
@@ -423,43 +428,51 @@ const LOG10_STEPS: uint64[256] = [
   var r: float64 = product - 1.0;
   var r_low: float64 = __mtl_fma(z, inverse, -product);
   var square: float64 = r * r;
-  var inner: float64 = __mtl_fma(
-    square,
-    __mtl_fma(r, 0.2, -0.25),
-    __mtl_fma(r, 0.3333333333333333, -0.5)
-  );
-  var outer: float64 = __mtl_fma(
-    square,
-    -0.125,
-    __mtl_fma(r, 0.14285714285714285, -0.16666666666666666)
-  );
-  var poly: float64 = square * __mtl_fma(square * square, outer, inner);
-  var table_high: float64 = __mtl_f64_from_bits((int64)table[index * 2]);
-  var table_low: float64 = __mtl_f64_from_bits((int64)table[index * 2 + 1]);
+  var poly: float64 = log_series(r, square);
+  var entry: uint64* = table + index * 2;
   // both parts are multiples of 2^-43 and the sum is under 2^11, so it is exact
-  var shift: float64 = __mtl_fma(steps, step_high, table_high);
+  var shift: float64 = __mtl_fma(steps, step_high, __mtl_f64_from_bits((int64)entry[0]));
   // r is product - 1 exactly, so this rounds r scale_high once without waiting for r
   var scaled: float64 = __mtl_fma(product, scale_high, -scale_high);
   var scaled_low: float64 = __mtl_fma(r, scale_high, -scaled);
   var high: float64 = shift + scaled;
   var side: float64 = __mtl_fma(__mtl_fma(r_low, square - r, r_low), scale_high, r * scale_low);
-  var tail: float64 = __mtl_fma(steps, step_low, table_low);
+  var tail: float64 = __mtl_fma(steps, step_low, __mtl_f64_from_bits((int64)entry[1]));
   var sum: float64 = ((shift - high) + scaled) + (scaled_low + (side + tail));
   *low_out = __mtl_fma(poly, scale_high, sum);
   return high;
 }
 
-// log2 x within 1.8e-20 for normal x > 0, |x - 1| >= 2^-7: tests/math/gappa/log2_fast.g
+// log2 x within 1.8e-20 for normal x > 0, |x - 1| >= 2^-7: k + t + ln(1 + r) / ln2 from
+// log_fast's reduction with t from LOG2_STEPS: tests/math/gappa/log2_fast.g
 @inline export fn log2_fast(x: float64, low_out: float64*) -> float64 {
-  return log_scaled_fast(
-    x,
-    &LOG2_STEPS[0],
-    1.0,
-    0.0,
+  var bits: int64 = __mtl_f64_bits(x);
+  var offset: int64 = bits - 0x3FE6000000000000;
+  var index: int64 = (offset >> 45) & 127;
+  var steps: float64 = (float64)(offset >> 52);
+  var z: float64 = __mtl_f64_from_bits(bits - (offset & -4503599627370496));
+  var inverse: float64 = __mtl_f64_from_bits((int64)LOG_STEPS[index * 3]);
+  var product: float64 = z * inverse;
+  var r: float64 = product - 1.0;
+  var r_low: float64 = __mtl_fma(z, inverse, -product);
+  var square: float64 = r * r;
+  var poly: float64 = log_series(r, square);
+  var entry: uint64* = &LOG2_STEPS[0] + index * 2;
+  // k and the table's high part are multiples of 2^-42 under 2^11, so the sum is exact
+  var shift: float64 = steps + __mtl_f64_from_bits((int64)entry[0]);
+  // r is product - 1 exactly, so this rounds r / ln2 once without waiting for r
+  var scaled: float64 = __mtl_fma(product, 1.4426950408889634, -1.4426950408889634);
+  var scaled_low: float64 = __mtl_fma(r, 1.4426950408889634, -scaled);
+  var high: float64 = shift + scaled;
+  var side: float64 = __mtl_fma(
+    __mtl_fma(r_low, square - r, r_low),
     1.4426950408889634,
-    2.0355273740931033e-17,
-    low_out
+    r * 2.0355273740931033e-17
   );
+  var tail: float64 = __mtl_f64_from_bits((int64)entry[1]);
+  var sum: float64 = ((shift - high) + scaled) + (scaled_low + (side + tail));
+  *low_out = __mtl_fma(poly, 1.4426950408889634, sum);
+  return high;
 }
 
 // log10 x within 5.1e-21 for normal x > 0, |x - 1| >= 2^-7: tests/math/gappa/log10_fast.g
