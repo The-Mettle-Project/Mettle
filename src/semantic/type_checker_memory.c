@@ -1236,7 +1236,7 @@ static void mem_free_event(MemCtx *ctx, MemLocal *local, SourceLocation loc,
   if (ctx->mode == MEM_MODE_SUMMARY && local->param_index >= 0 &&
       local->param_index < MEM_MAX_PARAMS && !local->reassigned &&
       ctx->collect) {
-    if (ctx->depth == 0) {
+    if (ctx->depth == 0 && ctx->guarded == 0) {
       ctx->collect->frees_definite |= 1u << local->param_index;
     } else {
       ctx->collect->frees_maybe |= 1u << local->param_index;
@@ -1766,6 +1766,52 @@ static void mem_apply_call_arg(MemCtx *ctx, MemLocal *local,
     mem_collect_param_store(ctx, local);
     return;
   }
+}
+
+static MemLocal *mem_freed_arg_to_body(MemCtx *ctx, CallExpression *call,
+                                       size_t index) {
+  if (call->object || call->is_indirect_call || !call->function_name ||
+      index >= MEM_MAX_PARAMS || ctx->in_defer) {
+    return NULL;
+  }
+  Symbol *symbol =
+      symbol_table_lookup(ctx->checker->symbol_table, call->function_name);
+  if (!symbol || symbol->kind != SYMBOL_FUNCTION || symbol->is_extern) {
+    return NULL;
+  }
+  ASTNode *arg = mem_unwrap_cast(call->arguments[index]);
+  if (!arg || arg->type != AST_IDENTIFIER) {
+    return NULL;
+  }
+  Identifier *id = (Identifier *)arg->data;
+  MemLocal *local = id && id->name ? mem_find_local(ctx, id->name) : NULL;
+  if (!local || !local->is_pointer || local->freed != MEM_FREED_DEFINITE) {
+    return NULL;
+  }
+  return local;
+}
+
+static int mem_callee_frees_arg(MemCtx *ctx, const char *callee,
+                                size_t index) {
+  MemFnSummary *summary =
+      ctx->summaries ? mem_summary_find(ctx->summaries, callee) : NULL;
+  return summary && (summary->frees_definite & (1u << index));
+}
+
+static void mem_report_freed_arg(MemCtx *ctx, MemLocal *local,
+                                 SourceLocation loc) {
+  char suggestion[200];
+  snprintf(suggestion, sizeof(suggestion),
+           "move the `free(%s)` below this call, or use `defer free(%s);` "
+           "right after the allocation",
+           local->name, local->name);
+  mem_fail(ctx, MEM_MODE_INTERPROC, "M0101", loc, "use after free",
+           local->freed_loc, "freed here", suggestion,
+           "Use of `%s` after it was freed (freed at line %zu); this is "
+           "use-after-free",
+           local->name, local->freed_loc.line);
+  local->freed = MEM_FREED_MAYBE;
+  local->maybe_reported = 1;
 }
 
 static const char *mem_named_function(MemCtx *ctx, ASTNode *expr) {
@@ -2799,7 +2845,14 @@ static void mem_walk_expr(MemCtx *ctx, ASTNode *expr) {
       mem_check_mem_op(ctx, call, expr->location);
     }
     for (size_t i = 0; i < call->argument_count; i++) {
-      mem_walk_expr(ctx, call->arguments[i]);
+      MemLocal *handed = mem_freed_arg_to_body(ctx, call, i);
+      int frees = handed && ctx->mode == MEM_MODE_INTERPROC &&
+                  mem_callee_frees_arg(ctx, call->function_name, i);
+      if (!handed || (!frees && handed->freed_via)) {
+        mem_walk_expr(ctx, call->arguments[i]);
+      } else if (ctx->mode == MEM_MODE_INTERPROC && !frees) {
+        mem_report_freed_arg(ctx, handed, expr->location);
+      }
     }
     for (size_t i = 0; i < call->argument_count; i++) {
       mem_apply_call_arg(ctx, mem_expr_view_source(ctx, call->arguments[i]),

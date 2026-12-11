@@ -1,0 +1,142 @@
+import "std/io";
+import "std/mem";
+
+extern fn rand() -> int32;
+
+var g_shared: int32*;
+var g_kept: int32*;
+
+fn parse(p: int32*, n: int32) -> int32 {
+  if (n < 0) {
+    free(p);
+    return -1;
+  }
+  p[0] = n;
+  return 0;
+}
+
+fn error_path_frees(n: int32) -> int32 {
+  var p: int32* = (int32*)malloc(16);
+  if (p == 0) { return 1; }
+  if (parse(p, n) < 0) {
+    p = 0;
+    return 1;
+  }
+  free(p);
+  return 0;
+}
+
+fn index_from_input(n: int64) -> int32 {
+  var a: int32[8];
+  a[0] = 1;
+  var idx: int64 = 0;
+  if (n > 5) { idx = n; }
+  return a[idx];
+}
+
+fn branch_stays_inside() -> int32 {
+  var a: int32[8];
+  a[0] = 1;
+  var idx: int64 = 0;
+  if (rand() % 2 == 0) { idx = 7; }
+  return a[idx];
+}
+
+fn loop_never_sets() -> int32 {
+  var buf: int32* = (int32*)calloc(10, 4);
+  if (buf == 0) { return 1; }
+  var p: int64 = 0;
+  for i in 0..10 {
+    if (i > 60) { p = 10; }
+  }
+  buf[p] = 1;
+  free(buf);
+  return 0;
+}
+
+fn loop_bound_from_input(n: int64) -> int32 {
+  var buf: int32* = (int32*)calloc(10, 4);
+  if (buf == 0) { return 1; }
+  var p: int64 = 0;
+  for i in 0..n {
+    if (i == 7) { p = 9; }
+  }
+  buf[p] = 1;
+  free(buf);
+  return 0;
+}
+
+fn maybe_write(s: int32*, c: bool) {
+  if (c) { s[0] = 1; }
+}
+
+fn read_after_maybe_write(c: bool) -> int32 {
+  var p: int32* = (int32*)malloc(16);
+  if (p == 0) { return 1; }
+  maybe_write(p, c);
+  var r: int32 = 0;
+  if (c) { r = p[0]; }
+  free(p);
+  return r;
+}
+
+fn release(s: int32*) { free(s); }
+
+fn free_at_start() -> int32 {
+  var p: int32* = (int32*)malloc(16);
+  if (p == 0) { return 1; }
+  release(p);
+  return 0;
+}
+
+fn stash() { g_kept = g_shared; }
+
+fn global_copied_before_overwrite() {
+  g_shared = (int32*)malloc(16);
+  if (g_shared == 0) { return; }
+  stash();
+  g_shared = 0;
+  free(g_kept);
+}
+
+fn encode(dst: cstring, len: int64) -> int64 {
+  var i: int64 = 0;
+  var o: int64 = 0;
+  while (i + 3 <= len) {
+    dst[o] = (uint8)1;
+    dst[o + 1] = (uint8)2;
+    dst[o + 2] = (uint8)3;
+    dst[o + 3] = (uint8)61;
+    i = i + 3;
+    o = o + 4;
+  }
+  return o;
+}
+
+fn filled_by_two_counters() -> int32 {
+  var d: cstring = malloc(80);
+  if (d == 0) { return 1; }
+  var w: int64 = encode(d, 60);
+  var r: int32 = (int32)d[79];
+  free(d);
+  return r + (int32)w;
+}
+
+fn filled_by_loop() -> int32 {
+  var p: int32* = (int32*)malloc(16);
+  if (p == 0) { return 1; }
+  for i in 0..4 { p[i] = i; }
+  var r: int32 = p[3];
+  free(p);
+  return r;
+}
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  var t: int32 = error_path_frees(-1) + index_from_input(3) +
+                 branch_stays_inside() + loop_never_sets() +
+                 loop_bound_from_input(20) + read_after_maybe_write(argc > 1) +
+                 free_at_start() + filled_by_two_counters() + filled_by_loop();
+  global_copied_before_overwrite();
+  println("{t}");
+  return 0;
+}

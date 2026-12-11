@@ -314,6 +314,26 @@ warning[M0105]: The tests before this line let it reach index 8 of `a`, which
 holds 8 elements
 ```
 
+An index that one branch sets to a value past the end draws a warning when
+every input that takes that branch faults. The branch can test anything, a call
+result included; the index on it has to come from the program's own values:
+
+```mettle
+var idx: int64 = 0;
+if (rand() % 2 == 0) { idx = 9; }
+return a[idx];
+```
+
+```text
+warning[M0105]: A path to this line goes out of bounds on every input that
+takes it: it reaches index 9 of `a`, which holds 8 elements
+```
+
+A variable a counted loop assigns on some passes keeps that value after the
+loop. When the loop's bounds fix how many passes it runs, the compiler decides
+whether any pass assigned it, so `if (i == 7) { p = 10; }` inside `for i in
+0..10` leaves `p` at 10 for every line after the loop.
+
 The bounds checks that a debug build inserts do not count as tests. An index
 the code never tested, or a product of two unknowns such as `row * width +
 column`, is left to `--safe`.
@@ -435,6 +455,18 @@ A call to a function that writes only named globals forgets only those
 globals. The fields of a local whose address it receives stay known, so a block
 freed through one field after the call is the block read through another.
 
+A function whose every write through a parameter is a store at an offset the
+summary can name tells its callers which bytes it wrote. A caller that hands it
+a fresh block still knows which bytes nothing wrote, and a function that only
+reads through a parameter has its reads checked against the bytes the caller
+wrote. A loop that writes a block only at offsets it can name leaves the other
+bytes unwritten for the lines after it.
+
+A function that frees a pointer it was passed tells its callers the offset it
+frees at, so `release(p + 1)` is reported where it is called. A function that
+returns the address of a global hands that global to its callers, so freeing
+the result of `fn cell() -> int32* { return &g; }` is reported.
+
 A `string` built at run time, by interpolation or concatenation, owns its
 bytes, and dropping the string frees them. A view of those bytes, taken with
 `str_slice` or any function whose result points into its argument, still
@@ -476,7 +508,7 @@ pointer for null, and `malloc` returns null when memory runs out
 | M0113 | a dereference reaches a pointer that the code tested against null, that holds a literal null on some path, that comes from a function returning null on some path, or that comes from `malloc` or `calloc` with no test against null |
 | M0127 | every path reads a `malloc` block before any write to it |
 | M0129 | every path writes part of a local array or struct and then reads a part it never wrote, or reads a scalar directly after its address went only to calls that never write through it |
-| M0107 | every path drops the last pointer to a block this function allocated, at a return, at the end of a loop pass, or at the return of `main` |
+| M0107 | every path drops the last pointer to a block this function allocated, at a return, at the end of a loop pass, at the return of `main`, or where the global holding it is overwritten |
 | M0103, M0104 | a return hands back a local's address, or leaves it in memory the caller can reach |
 | M0128 | two passes of a `@parallel` loop reach the same bytes and at least one writes them |
 
@@ -493,7 +525,9 @@ does a copy of the whole value. A null report needs a reason in the program to
 think the pointer is
 null, so a parameter nobody tested is never reported. `main` reports a block
 it still holds at its return when nothing else reaches it, as a leak checker
-does at exit. A block stored in a global stays reachable and is not reported.
+does at exit. A block stored in a global stays reachable and is not reported
+until the global is overwritten with no call in between that could have
+copied it elsewhere.
 
 ## Bounds checks in release builds
 

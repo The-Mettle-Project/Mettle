@@ -71,6 +71,8 @@ typedef struct {
   SmtTerm when;
   SourceLocation location;
   const char *frame;
+  int kept_by_global;
+  int escaped_other;
 } BoundsObject;
 
 typedef struct {
@@ -119,6 +121,7 @@ typedef struct {
   size_t read_pc;
   size_t via_function;
   size_t via_marker;
+  int store;
 } BoundsSite;
 
 #define BOUNDS_RESULT_FIELDS 4
@@ -164,6 +167,7 @@ typedef struct {
   size_t join_count;
   size_t join_cap;
   unsigned char *writes_argument;
+  unsigned char *inexact_writes;
   int writes_shared;
   const char **written_globals;
   size_t written_global_count;
@@ -189,6 +193,8 @@ typedef struct BoundsPathEvent {
   int source;
   long long source_offset;
   const char *dead;
+  long long at;
+  int at_known;
 } BoundsPathEvent;
 
 typedef struct {
@@ -203,6 +209,7 @@ typedef struct {
   const char *function;
   SourceLocation location;
   size_t marker;
+  int store;
 } BoundsSummarySite;
 
 typedef struct {
@@ -213,6 +220,7 @@ typedef struct {
   const char **written_globals;
   size_t written_global_count;
   unsigned char *writes_argument;
+  unsigned char *exact_writes;
   int never_returns;
   int may_exit;
   SmtTerm *parameters;
@@ -221,6 +229,7 @@ typedef struct {
   size_t site_count;
   int returns_known;
   int result_parameter;
+  const char *result_global;
   SmtTerm result;
   int result_null;
   int returns_pointer;

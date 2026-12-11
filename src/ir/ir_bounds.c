@@ -265,6 +265,64 @@ static void drop(Terms *t) {
   memset(t, 0, sizeof(*t));
 }
 
+typedef struct {
+  SmtTerm *slots;
+  size_t cap;
+  size_t count;
+} TermSet;
+
+static int term_set_add(TermSet *s, SmtTerm t) {
+  if ((s->count + 1u) * 2u > s->cap) {
+    size_t cap = s->cap ? s->cap * 2u : 64u;
+    SmtTerm *slots = calloc(cap, sizeof(SmtTerm));
+    for (size_t i = 0; i < s->cap; i++) {
+      if (s->slots[i]) {
+        size_t h = (s->slots[i] * 2654435761u) & (cap - 1u);
+        while (slots[h]) {
+          h = (h + 1u) & (cap - 1u);
+        }
+        slots[h] = s->slots[i];
+      }
+    }
+    free(s->slots);
+    s->slots = slots;
+    s->cap = cap;
+  }
+  size_t h = ((t + 1u) * 2654435761u) & (s->cap - 1u);
+  while (s->slots[h] && s->slots[h] != t + 1u) {
+    h = (h + 1u) & (s->cap - 1u);
+  }
+  if (s->slots[h]) {
+    return 0;
+  }
+  s->slots[h] = t + 1u;
+  s->count++;
+  return 1;
+}
+
+static void value_vars(SmtCtx *ctx, SmtTerm root, Terms *out) {
+  TermSet seen = {0};
+  Terms work = {0};
+  push(&work, root);
+  while (work.count) {
+    SmtTerm t = work.items[--work.count];
+    if (!term_set_add(&seen, t)) {
+      continue;
+    }
+    SmtKind kind = smt_term_kind(ctx, t);
+    if (kind == SMT_K_VAR) {
+      push(out, t);
+      continue;
+    }
+    for (unsigned i = kind == SMT_K_ITE ? 1u : 0u; i < smt_term_nargs(ctx, t);
+         i++) {
+      push(&work, smt_term_arg(ctx, t, i));
+    }
+  }
+  drop(&work);
+  free(seen.slots);
+}
+
 SmtTerm bounds_copy_term(SmtCtx *from, SmtCtx *to, SmtTerm t,
                          BoundsTermMap *map) {
   Terms work = {0}, args = {0};
@@ -1440,19 +1498,20 @@ static int worth_asking(const Query *q) {
            (smt_term_is_const(ctx, site->extent) ||
             (site->via_marker && q->bounds->proofs));
   }
-  SmtTerm *index, *extent;
+  SmtTerm *extent;
   Sample reach;
-  unsigned ni = bounds_free_vars(ctx, site->index, &index);
+  Terms index = {0};
+  value_vars(ctx, site->index, &index);
   unsigned ne = bounds_free_vars(ctx, site->extent, &extent);
   int worth = 1;
   memset(&reach, 0, sizeof(reach));
   sample_gather(q, site->reach, &reach);
-  for (unsigned i = 0; i < ni && worth; i++) {
-    worth = bounds_var_is(ctx, index[i], "k:") ||
-            bounds_var_is(ctx, index[i], "p:") ||
-            in_vars(index[i], extent, ne) || holds(&reach.vars, index[i]);
+  for (size_t i = 0; i < index.count && worth; i++) {
+    SmtTerm v = index.items[i];
+    worth = bounds_var_is(ctx, v, "k:") || bounds_var_is(ctx, v, "p:") ||
+            in_vars(v, extent, ne) || holds(&reach.vars, v);
   }
-  free(index);
+  drop(&index);
   free(extent);
   sample_close(&reach);
   return worth;
@@ -1466,6 +1525,14 @@ static int samples_rule_out(const Query *q) {
   Sample s;
   int fine = 0, beyond_end = 0;
   if (site->loop || site->pass_count) {
+    return 0;
+  }
+  Terms data = {0};
+  value_vars(ctx, site->index, &data);
+  value_vars(ctx, site->extent, &data);
+  size_t inputs = data.count;
+  drop(&data);
+  if (!inputs) {
     return 0;
   }
   sample_open(q, whole, &s);
@@ -1522,7 +1589,74 @@ static void describe(const Query *q, char *out, size_t capacity) {
            object, extent, plural);
 }
 
-static void write_finding(const Query *q, int certain, IRBoundsFinding *f) {
+static void choices_in(const Query *q, SmtTerm root, Terms *out) {
+  SmtCtx *ctx = q->ctx;
+  TermSet seen = {0};
+  Terms work = {0};
+  push(&work, root);
+  while (work.count) {
+    SmtTerm t = work.items[--work.count];
+    if (!term_set_add(&seen, t)) {
+      continue;
+    }
+    if (smt_term_kind(ctx, t) == SMT_K_ITE) {
+      SmtTerm cond = smt_term_arg(ctx, t, 0);
+      if (!smt_term_is_const(ctx, cond)) {
+        push(out, cond);
+      }
+    } else if (smt_term_kind(ctx, t) == SMT_K_VAR &&
+               join_of(q->f, t) != (size_t)-1) {
+      push(out, t);
+    }
+    for (unsigned i = 0; i < smt_term_nargs(ctx, t); i++) {
+      push(&work, smt_term_arg(ctx, t, i));
+    }
+  }
+  drop(&work);
+  free(seen.slots);
+}
+
+static int path_faults(Query *q, SmtSolver *model, SmtTerm premise) {
+  SmtCtx *ctx = q->ctx;
+  if (!model) {
+    return 0;
+  }
+  Terms choices = {0};
+  choices_in(q, q->fault, &choices);
+  SmtTerm path = smt_true(ctx);
+  int fixed = 0;
+  for (size_t i = 0; i < choices.count; i++) {
+    uint64_t words[4] = {0};
+    if (!smt_solver_value(model, choices.items[i], words)) {
+      continue;
+    }
+    path = smt_and(ctx, path,
+                   words[0] ? choices.items[i] : smt_not(ctx, choices.items[i]));
+    fixed++;
+  }
+  drop(&choices);
+  if (!fixed) {
+    return 0;
+  }
+  SmtTerm full = smt_and(ctx, smt_and(ctx, premise, path),
+                         smt_and(ctx, q->site->reach, q->f->facts));
+  if (!implied(q, full, q->fault) ||
+      ask(q, smt_not(ctx, smt_and(ctx, full, q->fault)), NULL, 0) !=
+          SMT_SAT) {
+    return 0;
+  }
+  uint64_t index[4] = {0}, extent[4] = {0};
+  if (smt_solver_value(model, q->site->index, index) &&
+      smt_solver_value(model, q->site->extent, extent)) {
+    q->index = index[0];
+    q->extent = extent[0];
+    least_witness(q, smt_and(ctx, smt_and(ctx, premise, path), q->fault));
+  }
+  return 1;
+}
+
+static void write_finding(const Query *q, int certain, int path,
+                          IRBoundsFinding *f) {
   const BoundsSite *site = q->site;
   char fault[220];
   memset(f, 0, sizeof(*f));
@@ -1541,6 +1675,13 @@ static void write_finding(const Query *q, int certain, IRBoundsFinding *f) {
              "This call to `%s` goes out of bounds: it reaches %s",
              site->callee, fault);
     f->suggestion = "Pass a larger object, or pass a smaller length or index";
+  } else if (!certain && path) {
+    snprintf(f->message, sizeof(f->message),
+             "A path to this line goes out of bounds on every input that "
+             "takes it: it reaches %s",
+             fault);
+    f->suggestion = "Keep the index below the length on every branch that "
+                    "sets it";
   } else if (!certain) {
     snprintf(f->message, sizeof(f->message),
              "The tests before this line let it reach %s", fault);
@@ -1726,11 +1867,13 @@ static void check_site(Query *q) {
     q->model = model;
     collect_chain(q);
     int certain = always_faults(q, model);
+    int path = !certain && path_faults(q, model, close);
+    int tested = !certain && !path && lets_one_past(q);
     SmtTerm whole =
         smt_and(ctx, smt_and(ctx, site->reach, q->f->facts), q->fault);
-    if ((certain || lets_one_past(q)) &&
+    if ((certain || tested || path) &&
         (whole == bad || ask(q, smt_not(ctx, whole), NULL, 0) != SMT_UNSAT)) {
-      write_finding(q, certain, &finding);
+      write_finding(q, certain, path, &finding);
       if (site->callee) {
         defer_action(q, 1, &finding, site->location, NULL, 1);
       } else {
@@ -1785,10 +1928,17 @@ static void write_unwritten(const BoundsSite *site, IRBoundsFinding *f,
     f->certain = 0;
     f->suggestion = "Write the block first, or allocate it with `calloc` to "
                     "start from zeros";
-    snprintf(f->message, sizeof(f->message),
-             "This reads the block allocated at line %zu before anything "
-             "writes to it",
-             origin);
+    if (site->callee) {
+      snprintf(f->message, sizeof(f->message),
+               "This call to `%s` reads the block allocated at line %zu "
+               "before anything writes to it",
+               site->callee, origin);
+    } else {
+      snprintf(f->message, sizeof(f->message),
+               "This reads the block allocated at line %zu before anything "
+               "writes to it",
+               origin);
+    }
     return;
   }
   f->code = "M0129";
@@ -2090,8 +2240,8 @@ static SmtTerm site_carries(const Query *q, const BoundsSite *site) {
   return carried_reach(q, site->reach);
 }
 
-static void carry_site(Query *q, BoundsSummary *s, const BoundsSite *site,
-                       SmtTerm reach) {
+static int carry_site(Query *q, BoundsSummary *s, const BoundsSite *site,
+                      SmtTerm reach) {
   SmtCtx *to = q->summary_ctx;
   Terms passes = {0};
   for (size_t i = 0; i < site->pass_count; i++) {
@@ -2100,7 +2250,7 @@ static void carry_site(Query *q, BoundsSummary *s, const BoundsSite *site,
   for (size_t id = site->loop; id; id = q->f->loops[id - 1u].parent) {
     if (!loop_exact(q, id)) {
       drop(&passes);
-      return;
+      return 0;
     }
     push(&passes, q->f->loops[id - 1u].pass);
   }
@@ -2124,6 +2274,7 @@ static void carry_site(Query *q, BoundsSummary *s, const BoundsSite *site,
   out->index = bounds_copy_term(q->ctx, to, site->index, &map);
   out->reach = bounds_copy_term(q->ctx, to, reach, &map);
   out->width = site->width;
+  out->store = site->store;
   out->text = site->text;
   out->function = site->function;
   out->location = site->location;
@@ -2131,6 +2282,7 @@ static void carry_site(Query *q, BoundsSummary *s, const BoundsSite *site,
   out->passes = passes.items;
   out->pass_count = passes.count;
   bounds_map_free(&map);
+  return 1;
 }
 
 static void carry_result(Query *q, BoundsSummary *s) {
@@ -2148,7 +2300,10 @@ static void carry_result(Query *q, BoundsSummary *s) {
     object = r->value.object;
     out = i ? smt_ite(ctx, r->reach, r->value.term, out) : r->value.term;
   }
-  if (!out || (object != BOUNDS_NO_OBJECT &&
+  int global = object != BOUNDS_NO_OBJECT &&
+               f->objects[object].kind == BOUNDS_GLOBAL &&
+               f->objects[object].name;
+  if (!out || (object != BOUNDS_NO_OBJECT && !global &&
                f->objects[object].kind != BOUNDS_PARAMETER)) {
     return;
   }
@@ -2157,8 +2312,10 @@ static void carry_result(Query *q, BoundsSummary *s) {
     bounds_map_put(&map, f->parameters[p], s->parameters[p]);
   }
   s->result = bounds_copy_term(ctx, q->summary_ctx, out, &map);
-  s->result_parameter =
-      object == BOUNDS_NO_OBJECT ? -1 : (int)f->objects[object].parameter;
+  s->result_parameter = object == BOUNDS_NO_OBJECT || global
+                            ? -1
+                            : (int)f->objects[object].parameter;
+  s->result_global = global ? f->objects[object].name : NULL;
   s->returns_known = 1;
   bounds_map_free(&map);
 }
@@ -2367,10 +2524,18 @@ static void write_summary(Query *q, BoundsSummary *s) {
   }
   s->writes_argument = malloc(s->parameter_count + 1u);
   memcpy(s->writes_argument, q->f->writes_argument, s->parameter_count);
+  s->exact_writes = calloc(s->parameter_count + 1u, 1);
+  for (size_t p = 0; p < s->parameter_count; p++) {
+    s->exact_writes[p] = q->f->writes_argument[p] && !q->f->inexact_writes[p];
+  }
   for (size_t i = 0; i < q->f->site_count; i++) {
-    SmtTerm reach = site_carries(q, &q->f->sites[i]);
-    if (reach) {
-      carry_site(q, s, &q->f->sites[i], reach);
+    const BoundsSite *site = &q->f->sites[i];
+    SmtTerm reach = site_carries(q, site);
+    if (!(reach && carry_site(q, s, site, reach)) &&
+        site->kind == BOUNDS_CHECK_INDEX && site->store &&
+               site->object != BOUNDS_NO_OBJECT &&
+               q->f->objects[site->object].kind == BOUNDS_PARAMETER) {
+      s->exact_writes[q->f->objects[site->object].parameter] = 0;
     }
   }
   carry_result(q, s);
@@ -2858,6 +3023,7 @@ static void close_summaries(Bounds *b) {
     free(s->items[i].sites);
     free(s->items[i].parameters);
     free(s->items[i].writes_argument);
+    free(s->items[i].exact_writes);
     free_events(s->items[i].frees, s->items[i].free_count);
     free_events(s->items[i].uses, s->items[i].use_count);
     free_events(s->items[i].keeps, s->items[i].keep_count);

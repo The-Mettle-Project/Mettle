@@ -1271,6 +1271,35 @@ $cases = @(
     )
   },
   @{
+    # A bound set on one branch, a value a loop assigns on one pass, a
+    # global address returned through two calls, a callee freeing one past
+    # the start, unwritten reads through a call and after a loop, a block
+    # lost when the global holding it is overwritten, and a second free
+    # inside a callee.
+    Name          = "warn_solver_reach"
+    Path          = "tests/warn_solver_reach.mettle"
+    Args          = @("--allow-faults")
+    ShouldSucceed = $true
+    OutputMustMatch = @(
+      'warning\[M0105\]: A path to this line goes out of bounds on every input that takes it: it reaches index 9 of `a`, which holds 8 elements',
+      'warning\[M0105\]: Every path to this line goes out of bounds: it reaches 4 bytes at offset 40 of the block it points into, which holds 40 bytes',
+      'warning\[M0126\]: This frees `g_cell`, which `malloc` did not return',
+      'warning\[M0126\]: This frees a pointer into the middle of the block allocated at line 39',
+      'warning\[M0127\]: This call to `read_first` reads the block allocated at line 49 before anything writes to it',
+      'warning\[M0127\]: This reads the block allocated at line 57 before anything writes to it',
+      'warning\[M0127\]: This reads the block allocated at line 66 before anything writes to it',
+      'warning\[M0107\]: The block allocated here is never freed: line 80 overwrites the last pointer to it',
+      'warning\[M0109\]: Double free of `p`: the call to `release` frees it, but it was already freed at line 86'
+    )
+  },
+  @{
+    # The correct twin of each case above. Any memory report here is false.
+    Name          = "no_warn_solver_reach"
+    Path          = "tests/no_warn_solver_reach.mettle"
+    ShouldSucceed = $true
+    OutputMustNotMatch = @('\[M01\d\d\]')
+  },
+  @{
     # Passes of a @parallel loop that touch the same bytes: a shared global,
     # one slot on every pass, a neighbour read, and a halved index. A loop
     # that writes its own slot and a 2D loop over rows stay quiet.

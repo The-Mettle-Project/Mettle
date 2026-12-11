@@ -1,0 +1,93 @@
+import "std/io";
+import "std/mem";
+
+extern fn rand() -> int32;
+
+var g_cell: int32 = 5;
+var g_block: int32*;
+
+fn on_one_branch() -> int32 {
+  var a: int32[8];
+  var idx: int64 = 0;
+  if (rand() % 2 == 0) { idx = 9; }
+  return a[idx];
+}
+
+fn set_late() -> int32 {
+  var buf: int32* = (int32*)calloc(10, 4);
+  if (buf == 0) { return 1; }
+  var p: int64 = 0;
+  for i in 0..10 {
+    if (i == 7) { p = 10; }
+  }
+  buf[p] = 1;
+  free(buf);
+  return 0;
+}
+
+fn global_cell() -> int32* { return &g_cell; }
+fn hand_on() -> int32* { return global_cell(); }
+
+fn free_returned_global() {
+  var p: int32* = hand_on();
+  free(p);
+}
+
+fn release(s: int32*) { free(s); }
+
+fn free_one_past() -> int32 {
+  var p: int32* = (int32*)malloc(16);
+  if (p == 0) { return 1; }
+  release(p + 1);
+  return 0;
+}
+
+fn write_first(s: int32*) { s[0] = 1; }
+fn read_first(s: int32*) -> int32 { return s[0]; }
+
+fn read_unwritten_through_call() -> int32 {
+  var p: int32* = (int32*)malloc(16);
+  if (p == 0) { return 1; }
+  var r: int32 = read_first(p);
+  free(p);
+  return r;
+}
+
+fn read_other_element() -> int32 {
+  var p: int32* = (int32*)malloc(16);
+  if (p == 0) { return 1; }
+  write_first(p);
+  var r: int32 = p[1];
+  free(p);
+  return r;
+}
+
+fn read_after_loop_writes_other() -> int32 {
+  var p: int32* = (int32*)malloc(16);
+  if (p == 0) { return 1; }
+  for i in 0..3 {
+    if (i == 2) { p[1] = 2; }
+  }
+  var r: int32 = p[0];
+  free(p);
+  return r;
+}
+
+fn lose_global() {
+  g_block = (int32*)malloc(16);
+  if (g_block == 0) { return; }
+  g_block[0] = 1;
+  g_block = 0;
+}
+
+fn free_twice_through_call() {
+  var p: int32* = (int32*)malloc(16);
+  if (p == 0) { return; }
+  free(p);
+  release(p);
+}
+
+fn main() -> int32 {
+  println("built");
+  return 0;
+}
