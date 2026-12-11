@@ -30,8 +30,11 @@ const ATANH_MIDPOINTS: uint64[1] = [0];
 const EXPM1_MIDPOINTS: uint64[1] = [0];
 const LOG1P_MIDPOINTS: uint64[1] = [0];
 const CBRT_MIDPOINTS: uint64[1] = [0];
-const LGAMMA_MIDPOINTS: uint64[1] = [0];
-const TGAMMA_MIDPOINTS: uint64[1] = [0];
+const LGAMMA_MIDPOINTS: uint64[5] = [0x3E22D571, 0x76F8A754, 0xCBF9413F, 0x13E22D571, 0x161ADE595];
+const TGAMMA_MIDPOINTS: uint64[6] = [
+  0x4FB847BB, 0x4FBD0D52, 0x4FC0A8EA,
+  0x4FC26D16, 0x4FC4A8E6, 0x78F76AE0
+];
 const EXP_MIDPOINTS: uint64[1] = [0];
 const EXP2_MIDPOINTS: uint64[1] = [0];
 const LOG_MIDPOINTS: uint64[1] = [0];
@@ -694,9 +697,9 @@ export fn f32_hypot(x: float32, y: float32) -> float32 {
 }
 
 export fn f32_lgamma(x: float32) -> float32 {
-  return narrow(lgamma((float64)x), x, &LGAMMA_MIDPOINTS[0], 0);
+  return narrow(lgamma((float64)x), x, &LGAMMA_MIDPOINTS[0], 5);
 }
 
 export fn f32_tgamma(x: float32) -> float32 {
-  return narrow(tgamma((float64)x), x, &TGAMMA_MIDPOINTS[0], 0);
+  return narrow(tgamma((float64)x), x, &TGAMMA_MIDPOINTS[0], 6);
 }
