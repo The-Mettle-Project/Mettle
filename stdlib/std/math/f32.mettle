@@ -534,6 +534,32 @@ export fn f32_pow(base: float32, exponent: float32) -> float32 {
 }
 
 @inline export fn f32_tanh(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  // below 2^-12 the result is x less x^3 / 3, under half an ulp of x
+  if (size < 0x39800000) {
+    if (size == 0) { return x; }
+    return (float32)(wide - wide * wide * wide * 0.3333333333333333);
+  }
+  // below 10, tanh x = e / (e + 2) with e = e^(2x) - 1, whose error bound is the same for -x
+  if (size > 0x41200000) { return tanh_slow(x); }
+  var t: float64 = 2.0 * wide;
+  var e: float64 = 0.0;
+  if (size < 0x3C800000) {
+    e = minus_one_small(t);
+  } else {
+    var shifted: float64 = __mtl_fma(t, 184.6649652337873, 6755399441055744.0);
+    var steps: float64 = shifted - 6755399441055744.0;
+    var r: float64 = __mtl_fma(steps, -0.0054152123482253955, t) +
+                     steps * 1.0082281460979481e-13;
+    e = exp_stages.exp_coarse_shifted(__mtl_f64_bits(shifted), r) - 1.0;
+  }
+  var y: float64 = e / (e + 2.0);
+  if (((__mtl_f64_bits(y) + 512) & 0x0FFFFFFF) > 1024) { return (float32)y; }
+  return tanh_slow(x);
+}
+
+@noinline fn tanh_slow(x: float32) -> float32 {
   if (x != x || x == 0.0) { return x; }
   var wide: float64 = (float64)x;
   var a: float64 = fabs(wide);
@@ -1362,8 +1388,46 @@ fn log1p_coarse(w: float64) -> float64 {
   return settle(y, fabs(y) * 5.684341886080802e-14, found_out);
 }
 
-// within 2.2 2^-48 of the result
 export fn f32_sinh(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  // below 2^-12 the result is x plus x^3 / 6, under half an ulp of x
+  if (size < 0x39800000) {
+    if (size == 0) { return x; }
+    return (float32)(wide + wide * wide * wide * 0.16666666666666666);
+  }
+  if (size >= 0x42B20000) { return sinh_slow(x); }
+  var y: float64 = 0.0;
+  var slack: int64 = 64;
+  if (size < 0x3D000000) {
+    var square: float64 = wide * wide;
+    var poly: float64 = __mtl_fma(
+      square,
+      __mtl_fma(square, 1.984126984126984e-04, 0.008333333333333333),
+      0.16666666666666666
+    );
+    y = __mtl_fma(wide * square, poly, wide);
+  } else {
+    var shifted: float64 = __mtl_fma(wide, 184.6649652337873, 6755399441055744.0);
+    var steps: float64 = shifted - 6755399441055744.0;
+    var r: float64 = __mtl_fma(steps, -0.0054152123482253955, wide) +
+                     steps * 1.0082281460979481e-13;
+    var bits: int64 = __mtl_f64_bits(shifted);
+    var rise: float64 = exp_stages.exp_coarse_shifted(bits, r);
+    // e^-x from -k and -r
+    var fall: float64 = exp_stages.exp_coarse_shifted(
+      0x4338000000000000 - (bits - 0x4338000000000000),
+      -r
+    );
+    y = 0.5 * (rise - fall);
+    slack = 512;
+  }
+  if (((__mtl_f64_bits(y) + slack) & 0x0FFFFFFF) > 2 * slack) { return (float32)y; }
+  return sinh_slow(x);
+}
+
+// within 2.2 2^-48 of the result
+@noinline fn sinh_slow(x: float32) -> float32 {
   var a: float64 = fabs((float64)x);
   if (a <= 100.0) {
     var y: float64 = 0.0;
@@ -1401,6 +1465,28 @@ export fn f32_sinh(x: float32) -> float32 {
 }
 
 export fn f32_cosh(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  // below 2^-12 the result is 1 plus x^2 / 2, under half an ulp of 1
+  if (size < 0x39800000) { return (float32)(1.0 + wide * wide * 0.5); }
+  if (size >= 0x42B20000) { return cosh_slow(x); }
+  var shifted: float64 = __mtl_fma(wide, 184.6649652337873, 6755399441055744.0);
+  var steps: float64 = shifted - 6755399441055744.0;
+  var r: float64 = __mtl_fma(steps, -0.0054152123482253955, wide) +
+                   steps * 1.0082281460979481e-13;
+  var bits: int64 = __mtl_f64_bits(shifted);
+  var rise: float64 = exp_stages.exp_coarse_shifted(bits, r);
+  // e^-x from -k and -r
+  var fall: float64 = exp_stages.exp_coarse_shifted(
+    0x4338000000000000 - (bits - 0x4338000000000000),
+    -r
+  );
+  var y: float64 = 0.5 * (rise + fall);
+  if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  return cosh_slow(x);
+}
+
+@noinline fn cosh_slow(x: float32) -> float32 {
   var a: float64 = fabs((float64)x);
   if (a <= 100.0) {
     var e: float64 = exp_stages.exp_coarse(a);
@@ -1424,8 +1510,44 @@ export fn f32_cosh(x: float32) -> float32 {
   return narrow_pair(high, low);
 }
 
-// within 2^-47 of the result
 export fn f32_asinh(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  // below 2^-12 the result is x less x^3 / 6, under half an ulp of x
+  if (size < 0x39800000) {
+    if (size == 0) { return x; }
+    return (float32)(wide - wide * wide * wide * 0.16666666666666666);
+  }
+  if (size >= 0x7F800000) { return asinh_slow(x); }
+  var y: float64 = 0.0;
+  var slack: int64 = 64;
+  if (size < 0x3E000000) {
+    var z: float64 = wide * wide;
+    var square: float64 = z * z;
+    var low: float64 = __mtl_fma(
+      square,
+      __mtl_fma(z, -0.044642857142857144, 0.075),
+      z * -0.16666666666666666
+    );
+    var high: float64 = __mtl_fma(
+      square,
+      __mtl_fma(square, 0.011551800896139706, __mtl_fma(z, -0.01396484375, 0.017352764423076924)),
+      __mtl_fma(z, -0.022372159090909092, 0.030381944444444444)
+    );
+    y = __mtl_fma(wide, __mtl_fma(square * square, high, low), wide);
+  } else {
+    var a: float64 = fabs(wide);
+    // |a + sqrt(a^2 + 1)| within 2^-52, so the logarithm is within 2^-48 past 1/8
+    y = log_stages.log_coarse(a + __mtl_sqrt(__mtl_fma(a, a, 1.0))) *
+        sign_with(wide, 0x3FF0000000000000);
+    slack = 256;
+  }
+  if (((__mtl_f64_bits(y) + slack) & 0x0FFFFFFF) > 2 * slack) { return (float32)y; }
+  return asinh_slow(x);
+}
+
+// within 2^-47 of the result
+@noinline fn asinh_slow(x: float32) -> float32 {
   var a: float64 = fabs((float64)x);
   if (a <= 3.40282347e38) {
     var y: float64 = 0.0;
@@ -1460,6 +1582,23 @@ export fn f32_asinh(x: float32) -> float32 {
 }
 
 export fn f32_acosh(x: float32) -> float32 {
+  var bits: uint32 = __mtl_f32_bits(x);
+  if (bits - (uint32)0x3F800000 < (uint32)0x40000000) {
+    var wide: float64 = (float64)x;
+    var root: float64 = __mtl_sqrt(__mtl_fma(wide, wide, -1.0));
+    var y: float64 = 0.0;
+    // acosh x = ln(x + root), and below 1 + 2^-15 the series takes x - 1 + root under 1.004 2^-7
+    if (bits < (uint32)0x3F800100) {
+      y = log_stages.log1p_coarse_series((wide - 1.0) + root);
+    } else {
+      y = log_stages.log_coarse(wide + root);
+    }
+    if (((__mtl_f64_bits(y) + 512) & 0x0FFFFFFF) > 1024) { return (float32)y; }
+  }
+  return acosh_slow(x);
+}
+
+@noinline fn acosh_slow(x: float32) -> float32 {
   var wide: float64 = (float64)x;
   if (wide > 1.0 && wide <= 3.40282347e38) {
     var t: float64 = wide - 1.0;
@@ -1484,6 +1623,42 @@ export fn f32_acosh(x: float32) -> float32 {
 }
 
 export fn f32_atanh(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  // below 2^-12 the result is x plus x^3 / 3, under half an ulp of x
+  if (size < 0x39800000) {
+    if (size == 0) { return x; }
+    return (float32)(wide + wide * wide * wide * 0.3333333333333333);
+  }
+  if (size >= 0x3F800000) { return atanh_slow(x); }
+  var y: float64 = 0.0;
+  if (size < 0x3E000000) {
+    var z: float64 = wide * wide;
+    var square: float64 = z * z;
+    var low: float64 = __mtl_fma(
+      square,
+      __mtl_fma(z, 0.14285714285714285, 0.2),
+      z * 0.3333333333333333
+    );
+    var high: float64 = __mtl_fma(
+      square,
+      __mtl_fma(
+        square,
+        0.058823529411764705,
+        __mtl_fma(z, 0.06666666666666667, 0.07692307692307693)
+      ),
+      __mtl_fma(z, 0.09090909090909091, 0.1111111111111111)
+    );
+    y = __mtl_fma(wide, __mtl_fma(square * square, high, low), wide);
+  } else {
+    // (1 + x) and (1 - x) are exact, so the ratio is within 2^-53
+    y = 0.5 * log_stages.log_coarse((1.0 + wide) / (1.0 - wide));
+  }
+  if (((__mtl_f64_bits(y) + 128) & 0x0FFFFFFF) > 256) { return (float32)y; }
+  return atanh_slow(x);
+}
+
+@noinline fn atanh_slow(x: float32) -> float32 {
   var a: float64 = fabs((float64)x);
   if (a < 1.0 && a > 0.0) {
     var y: float64 = 0.5 * log1p_coarse(2.0 * a / (1.0 - a));
