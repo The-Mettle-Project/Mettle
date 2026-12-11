@@ -224,8 +224,8 @@ def root_bound(k, coefficients):
         constants=constants,
         low_v=low_v.hex(),
         high_v=high_v.hex(),
-        # |s_low| <= 2^-52 (1 + 2^-52) s
-        sl='%db-104' % (2 ** 52 + 1),
+        # |s_low| < 2^-52 s before its three roundings, so under 2^-52 s + 2^-102 s
+        sl='%db-102' % (2 ** 50 + 1),
         errors=errors(ROOT),
     )
     error, ratio = run(text)

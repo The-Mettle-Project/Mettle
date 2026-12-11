@@ -683,7 +683,8 @@ const ROOT_CELLS: uint64[320] = [
   var high: float64 = r0 + linear;
   var base: float64 = ((r0 - high) + linear) + tail;
   var product: float64 = s * high;
-  var s_low: float64 = __mtl_fma(-s, s, z) / (s + s);
+  // s / (2 z) is 1 / (2 s), and its division runs beside the square root
+  var s_low: float64 = __mtl_fma(-s, s, z) * (s * (0.5 / z));
   var low: float64 = __mtl_fma(s, base, __mtl_fma(s_low, high, __mtl_fma(s, high, -product)));
   *low_out = __mtl_fma(s * square, rest, low);
   return product;
