@@ -133,6 +133,9 @@ typedef enum {
   MIR_LEA_OUTARG,
   MIR_TRAP,
   MIR_INLINE_ASM,
+  MIR_ATOMIC_XCHG,
+  MIR_ATOMIC_XADD,
+  MIR_ATOMIC_CAS,
   MIR_RET,
 
   MIR_FADD,
@@ -188,6 +191,14 @@ int mir_op_is_inline_kernel(MirOpcode op);
 #define MIR_XMM_POOL_COUNT 4
 extern const BinaryXmmRegister MIR_XMM_POOL[MIR_XMM_POOL_COUNT];
 
+typedef enum {
+  MIR_ORDER_RELAXED,
+  MIR_ORDER_ACQUIRE,
+  MIR_ORDER_RELEASE,
+  MIR_ORDER_ACQ_REL,
+  MIR_ORDER_SEQ_CST
+} MirMemoryOrder;
+
 typedef struct {
   MirOpcode op;
   MirOperand dst;
@@ -199,6 +210,7 @@ typedef struct {
   unsigned char cc;
   unsigned char hot_fall;
   unsigned char cold_path;
+  unsigned char order;
   int ir_index;
   const void *aux;
   int preserves_rax;

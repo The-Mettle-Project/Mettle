@@ -4156,6 +4156,58 @@ static int mir_encode_literal_address(MirEncodeState *st, const MirInst *in) {
   return ok;
 }
 
+static BinaryGpRegister mir_atomic_work_reg(const MirFunction *fn, const MirOperand *dst) {
+  if (dst->kind == MIR_OPK_VREG && fn->vregs[dst->vreg].in_register &&
+      fn->vregs[dst->vreg].rclass == MIR_RC_GP) {
+    return (BinaryGpRegister)fn->vregs[dst->vreg].phys;
+  }
+  return SCRATCH_B;
+}
+
+static int mir_atomic_off_rax(BinaryCodeBuffer *code, BinaryGpRegister *reg,
+                              BinaryGpRegister scratch) {
+  if (*reg != BINARY_GP_RAX) {
+    return 1;
+  }
+  *reg = scratch;
+  return binary_emit_mov_reg_reg(code, scratch, BINARY_GP_RAX);
+}
+
+static int mir_encode_atomic(MirEncodeState *st, const MirInst *in) {
+  MirFunction *fn = st->fn;
+  BinaryCodeBuffer *code = &fn->context->code;
+  int ok = 1;
+  if (in->width != 4) {
+    return enc_err(fn, "atomic access wider or narrower than 32 bits");
+  }
+  BinaryGpRegister at = value_reg(fn, &in->a, SCRATCH_A, &ok);
+  if (!ok) {
+    return 0;
+  }
+  if (in->op == MIR_ATOMIC_CAS) {
+    BinaryGpRegister value = value_reg(fn, &in->b, SCRATCH_B, &ok);
+    if (!ok) {
+      return 0;
+    }
+    if (!mir_atomic_off_rax(code, &at, SCRATCH_A) ||
+        !mir_atomic_off_rax(code, &value, SCRATCH_B) ||
+        !materialize_into(fn, &in->dst, BINARY_GP_RAX) ||
+        !binary_code_buffer_append_u8(code, 0xF0) ||
+        !binary_emit_memory_access_ex(code, 0, 0, 0x0F, 1, 0xB1, value, at, 0)) {
+      return enc_err(fn, "out of memory in an atomic compare and exchange");
+    }
+    return store_from(fn, &in->dst, BINARY_GP_RAX);
+  }
+  BinaryGpRegister work = mir_atomic_work_reg(fn, &in->dst);
+  int add = in->op == MIR_ATOMIC_XADD;
+  if (!materialize_into(fn, &in->dst, work) ||
+      (add && !binary_code_buffer_append_u8(code, 0xF0)) ||
+      !binary_emit_memory_access_ex(code, 0, 0, add ? 0x0F : 0x87, add, 0xC1, work, at, 0)) {
+    return enc_err(fn, "out of memory in an atomic exchange");
+  }
+  return store_from(fn, &in->dst, work);
+}
+
 static int mir_encode_trap(MirEncodeState *st, const MirInst *in) {
   MirFunction *fn = st->fn;
   BinaryFunctionContext *ctx = fn->context;
@@ -4633,6 +4685,9 @@ static const MirEncodeHandler MIR_ENCODERS[MIR_OPCODE_COUNT] = {
     [MIR_JMP_TABLE] = mir_encode_jump_table,
     [MIR_RET] = mir_encode_jump_table,
     [MIR_INLINE_ASM] = mir_encode_jump_table,
+    [MIR_ATOMIC_XCHG] = mir_encode_atomic,
+    [MIR_ATOMIC_XADD] = mir_encode_atomic,
+    [MIR_ATOMIC_CAS] = mir_encode_atomic,
 };
 
 static char *mir_scan_loop_alignment(const MirFunction *fn) {
