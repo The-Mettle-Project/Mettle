@@ -1,8 +1,8 @@
 # lgamma_cell, lgamma_cell_shifted and lgamma_small in std/math/gamma_stages: python3 lgamma_cell.py
-# one gappa proof per cell of LGAMMA_CELLS bounds the pair from cell_quotient against the cell's
-# polynomial; tests/math/sollya/lgamma_cells.py bounds that against ln gamma(x) / (x - r). the
-# exact factor and the rounding of its product then give the error lgamma and lgamma_fast test.
-# each rounding is a relative error under 2^-52 in every mode
+# one gappa proof per cell of LGAMMA_CELLS bounds the pair from double_double.cell_polynomial
+# against the cell's polynomial; tests/math/sollya/lgamma_cells.py bounds that against
+# ln gamma(x) / (x - r). the exact factor and the rounding of its product then give the error
+# lgamma and lgamma_fast test. each rounding is a relative error under 2^-52 in every mode
 import os, re, struct, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))

@@ -228,9 +228,22 @@ export fn tanh(x: float64) -> float64 {
 
 export fn asinh(x: float64) -> float64 {
   // 2^-27 <= |x| < 2^28; nan, infinities and the rest go to asinh_settled
-  if ((uint64)((f64_bits(x) & 0x7FFFFFFFFFFFFFFF) - 0x3E40000000000000) < 0x0370000000000000) {
+  var magnitude_bits: int64 = f64_bits(x) & 0x7FFFFFFFFFFFFFFF;
+  if ((uint64)(magnitude_bits - 0x3E40000000000000) < 0x0370000000000000) {
     var a: float64 = fabs(x);
     var sign: float64 = one_with_sign(x);
+    // 2^-5 to 16 from cells, within the bound tests/math/gappa/asinh_cell.py proves
+    var cell: int64 = (magnitude_bits >> 48) - 0x3FA0;
+    if ((uint64)cell < 144) {
+      var cell_low: float64 = 0.0;
+      var cell_high: float64 = hyper_stages.asinh_cell(a, cell, &cell_low);
+      var cell_bound: float64 = cell_high * 6.3e-21;
+      var cell_rounded: float64 = sign * cell_high + __mtl_fma(sign, cell_low, -cell_bound);
+      if (cell_rounded == sign * cell_high + __mtl_fma(sign, cell_low, cell_bound)) {
+        return cell_rounded;
+      }
+      return asinh_settled(x);
+    }
     var radicand: float64 = __mtl_fma(a, a, 1.0);
     var root: float64 = __mtl_sqrt(radicand);
     var twice: float64 = root + root;

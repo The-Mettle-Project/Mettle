@@ -111,6 +111,40 @@ export fn square_root(value_high: float64, value_low: float64, low_out: float64*
   return sum;
 }
 
+// q(v) as a pair from a cell of 16 words: q0 .. q2 as pairs, then q3 .. q10
+@inline export fn cell_polynomial(c: uint64*, v: float64, low_out: float64*) -> float64 {
+  var square: float64 = v * v;
+  var fourth: float64 = square * square;
+  var near: float64 = __mtl_fma(
+    square,
+    __mtl_fma(v, word(c, 9), word(c, 8)),
+    __mtl_fma(v, word(c, 7), word(c, 6))
+  );
+  var far: float64 = __mtl_fma(
+    square,
+    __mtl_fma(v, word(c, 13), word(c, 12)),
+    __mtl_fma(v, word(c, 11), word(c, 10))
+  );
+  var rest: float64 = __mtl_fma(fourth, far, near);
+  var first: float64 = word(c, 0);
+  var slope: float64 = word(c, 2);
+  var bend: float64 = word(c, 4);
+  var linear: float64 = slope * v;
+  var curve: float64 = bend * square;
+  var start: float64 = first + linear;
+  var high: float64 = start + curve;
+  var sums: float64 = ((first - start) + linear) + ((start - high) + curve);
+  var linear_low: float64 = __mtl_fma(slope, v, -linear) + __mtl_fma(v, word(c, 3), word(c, 1));
+  var curve_low: float64 = __mtl_fma(bend, square, -curve) +
+                           __mtl_fma(bend, __mtl_fma(v, v, -square), word(c, 5) * square);
+  *low_out = __mtl_fma(square * v, rest, sums + (linear_low + curve_low));
+  return high;
+}
+
+@inline fn word(c: uint64*, index: int64) -> float64 {
+  return __mtl_f64_from_bits((int64)c[index]);
+}
+
 // high + low rounded once when every value within bound rounds the same way; bound may be negative
 @inline export fn round_if_within(
   high: float64,
