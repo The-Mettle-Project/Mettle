@@ -1782,8 +1782,55 @@ fn lgamma_asymptotic_pair(high: float64, low_io: float64*) -> float64 {
   return add_ordered(logarithm, log_low, series, series_low, low_io);
 }
 
+// gamma(x) for 2^-112 <= |x| < 1/4 as a pair with its bound
+export fn tgamma_small(x: float64, low_out: float64*, bound_out: float64*) -> float64 {
+  var c: uint64* = &TGAMMA_SMALL_TAIL[0];
+  var x2: float64 = x * x;
+  var x4: float64 = x2 * x2;
+  var x8: float64 = x4 * x4;
+  var c0: float64 = __mtl_fma(
+    x2,
+    __mtl_fma(x, entry(c, 3), entry(c, 2)),
+    __mtl_fma(x, entry(c, 1), entry(c, 0))
+  );
+  var c4: float64 = __mtl_fma(
+    x2,
+    __mtl_fma(x, entry(c, 7), entry(c, 6)),
+    __mtl_fma(x, entry(c, 5), entry(c, 4))
+  );
+  var c8: float64 = __mtl_fma(
+    x2,
+    __mtl_fma(x, entry(c, 11), entry(c, 10)),
+    __mtl_fma(x, entry(c, 9), entry(c, 8))
+  );
+  var c12: float64 = __mtl_fma(
+    x2,
+    __mtl_fma(x, entry(c, 15), entry(c, 14)),
+    __mtl_fma(x, entry(c, 13), entry(c, 12))
+  );
+  var series_low: float64 = x * __mtl_fma(x8, __mtl_fma(x4, c12, c8), __mtl_fma(x4, c4, c0));
+  // the head's pairs outweigh x times the sum so far, so each sum is ordered
+  var head: uint64* = &TGAMMA_SMALL_HEAD[0];
+  var series_tail: float64 = 0.0;
+  var series: float64 = fast_two_sum(entry(head, 8), series_low, &series_tail);
+  series_tail = series_tail + entry(head, 9);
+  series = pair_step(x, series, head, 3, &series_tail);
+  series = pair_step(x, series, head, 2, &series_tail);
+  series = pair_step(x, series, head, 1, &series_tail);
+  series = pair_step(x, series, head, 0, &series_tail);
+  var inverse: float64 = 1.0 / x;
+  var product_low: float64 = 0.0;
+  var product: float64 = double_double.exact_product(inverse, x, &product_low);
+  var inverse_low: float64 = ((1.0 - product) - product_low) * inverse;
+  var low: float64 = 0.0;
+  var high: float64 = add_ordered(inverse, inverse_low, series, series_tail, &low);
+  *low_out = low;
+  *bound_out = magnitude(high) * (3.5e-19 + (x2 * x4) * 4e-15);
+  return high;
+}
+
 // gamma(x) = 2^exponent_out (result + low_out) within 2^exponent_out bound_out in every mode
-// for x off the poles with 2^-112 <= |x| < 0.25 or -184 < x < 171.62
+// for x off the poles with |x| >= 1/4 and -184 < x < 171.62
 export fn tgamma_fast(
   x: float64,
   low_out: float64*,
@@ -1791,29 +1838,6 @@ export fn tgamma_fast(
   exponent_out: int32*
 ) -> float64 {
   *exponent_out = 0;
-  if (magnitude(x) < 0.25) {
-    var c: uint64* = &TGAMMA_SMALL_TAIL[0];
-    var x2: float64 = x * x;
-    var x4: float64 = x2 * x2;
-    var x8: float64 = x4 * x4;
-    var c0: float64 = (entry(c, 0) + x * entry(c, 1)) + x2 * (entry(c, 2) + x * entry(c, 3));
-    var c4: float64 = (entry(c, 4) + x * entry(c, 5)) + x2 * (entry(c, 6) + x * entry(c, 7));
-    var c8: float64 = (entry(c, 8) + x * entry(c, 9)) + x2 * (entry(c, 10) + x * entry(c, 11));
-    var c12: float64 = (entry(c, 12) + x * entry(c, 13)) + x2 * (entry(c, 14) + x * entry(c, 15));
-    c0 = c0 + x4 * c4;
-    c8 = c8 + x4 * c12;
-    var series_low: float64 = x * (c0 + x8 * c8);
-    var series: float64 = horner_pairs_ordered(x, &TGAMMA_SMALL_HEAD[0], 5, &series_low);
-    var inverse: float64 = 1.0 / x;
-    var product_low: float64 = 0.0;
-    var product: float64 = double_double.exact_product(inverse, x, &product_low);
-    var inverse_low: float64 = ((1.0 - product) - product_low) * inverse;
-    var low: float64 = 0.0;
-    var high: float64 = add_ordered(inverse, inverse_low, series, series_low, &low);
-    *low_out = low;
-    *bound_out = magnitude(high) * (3.5e-19 + (x2 * x4) * 4e-15);
-    return high;
-  }
   if (x < -3.0) {
     var low: float64 = 0.0;
     var high: float64 = fast_two_sum(-x, 1.0, &low);
