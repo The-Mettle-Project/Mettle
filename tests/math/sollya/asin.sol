@@ -5,6 +5,7 @@ display = decimal;
 // rounding of k in any mode keeping t there, c0 and c1 as pairs, then c2 .. c12; the error is
 // bounded 2^-50 past each end
 worst = 0;
+bases = [||];
 for k from 1 to 91 do {
   m = k / 128;
   g = asin(m + x);
@@ -15,6 +16,8 @@ for k from 1 to 91 do {
   p = fpminimax(g, 12, [|DD, DD, D...|], [lo; hi], floating, relative);
   e = sup(supnorm(p, g, [lo - 2^-50; hi + 2^-50], relative, 2^-20));
   if e > worst then worst = e;
+  h = round(coeff(p, 0), D, RN);
+  bases = bases :. (h + round(coeff(p, 0) - h, D, RN)) :. coeff(p, 2);
   for j from 0 to 1 do {
     h = round(coeff(p, j), D, RN);
     printdouble(h);
@@ -23,6 +26,18 @@ for k from 1 to 91 do {
   for j from 2 to 12 do printdouble(coeff(p, j));
 };
 print("asin cells error 2^", evaluate(log2(worst), 1));
+// ACOS_BASES: for each cell above, pi/2 - c0 and pi/2 + c0 as pairs from c0 as stored, each
+// followed by -sign c2 and -sign; cell 0 is zeros
+for k from 1 to 91 do {
+  for sign in [|1, -1|] do {
+    b = pi / 2 - sign * bases[2 * k - 2];
+    h = round(b, D, RN);
+    printdouble(h);
+    printdouble(b - h);
+    printdouble(-sign * bases[2 * k - 1]);
+    printdouble(-sign);
+  };
+};
 // asin_small: asin(x) = x + x^3 p(x^2) for |x| <= 1/128, p(0) = 1/6 as a pair
 g = (asin(sqrt(x)) - sqrt(x)) / sqrt(x)^3;
 p = fpminimax(g, 4, [|DD, D...|], [2^-200; 2^-14], floating, relative);

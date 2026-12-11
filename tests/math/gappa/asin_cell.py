@@ -1,5 +1,6 @@
 # asin, acos, asinpi and acospi in std/math/arc: python3 asin_cell.py
-# one gappa proof per cell of ASIN_CELLS bounds the pair against the cell's polynomial, and two per
+# one gappa proof per cell of ASIN_CELLS bounds the pair against the cell's polynomial, two more
+# bound acos_cell's pair for each sign against pi/2 less it, and two per
 # cell of ROOT_CELLS bound (s + s_low) times the cell's pair against s + s_low times its
 # polynomial, with s times the high part rounded as acos takes it and whole as the turns take it;
 # tests/math/sollya/asin.sol bounds both against asin. more proofs carry each cell's
@@ -8,6 +9,7 @@
 # over_pi.g cover asin_small and over_pi. each rounding is a relative error under 2^-52 in every
 # mode
 import math, os, re, struct, subprocess, sys, tempfile
+from fractions import Fraction
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STAGES = os.path.join(HERE, '../../../stdlib/std/math/arc_stages.mettle')
@@ -29,10 +31,13 @@ OVER_PI_RATIO = 2.0 ** -51
 ROOT_LOW = 2.0 ** -100
 RENORMAL = 2.0 ** -103
 ULP = 2.0 ** -52
+# each row of ACOS_BASES within 3/4 2^-105 of pi/2 - sign c0, checked against PI, and acos(x) is
+# over 3/4 for |x| < 1/sqrt(2)
+BASE = 2.0 ** -105
+PI = Fraction('3.14159265358979323846264338327950288419716939937510')
 
-CELL = '''@rnd = float<ieee_64, ne>;
-{constants}
-square = t * t * (1 + e1);
+# the cell's polynomial rest(t) in t, its ideal R and the hints that bound rest - R
+POLY = '''square = t * t * (1 + e1);
 fourth = square * square * (1 + e2);
 n0 = (c3 + t * c4) * (1 + e3);
 n1 = (c5 + t * c6) * (1 + e4);
@@ -43,7 +48,27 @@ middle = (m0 + square * m1) * (1 + e8);
 far = (c11 + t * c12) * (1 + e9);
 upper = (middle + fourth * far) * (1 + e10);
 rest = (near + fourth * upper) * (1 + e11);
-linear = c1h * t * (1 + e12);
+'''
+MODEL = '''Near = c3 + t * c4 + t * t * (c5 + t * c6);
+Middle = c7 + t * c8 + t * t * (c9 + t * c10);
+Far = c11 + t * c12;
+Upper = Middle + t * t * t * t * Far;
+R = Near + t * t * t * t * Upper;
+'''
+HINTS = '''rest - R -> (near + fourth * upper) * e11 + (near - Near) + fourth * (upper - Upper)
+  + (fourth - t * t * t * t) * Upper;
+near - Near -> (n0 + square * n1) * e5 + (c3 + t * c4) * e3 + square * (c5 + t * c6) * e4
+  + t * t * e1 * (c5 + t * c6);
+upper - Upper -> (middle + fourth * far) * e10 + (middle - Middle) + fourth * (c11 + t * c12) * e9
+  + (fourth - t * t * t * t) * Far;
+middle - Middle -> (m0 + square * m1) * e8 + (c7 + t * c8) * e6 + square * (c9 + t * c10) * e7
+  + t * t * e1 * (c9 + t * c10);
+fourth - t * t * t * t -> square * square * e2 + t * t * e1 * (square + t * t);
+'''
+
+CELL = '''@rnd = float<ieee_64, ne>;
+{constants}
+''' + POLY + '''linear = c1h * t * (1 + e12);
 base = (c0l + t * c1l) * (1 + e13);
 tail1 = (c1h * t - linear + base) * (1 + e14);
 q2 = (tail1 + c2 * (t * t - square)) * (1 + e19);
@@ -53,12 +78,7 @@ high = (c0h + linear) * (1 + e23);
 r2 = (((c0h - high) + linear) * (1 + e24) + q3) * (1 + e22);
 low = (r2 + c2 * square) * (1 + e25);
 
-Near = c3 + t * c4 + t * t * (c5 + t * c6);
-Middle = c7 + t * c8 + t * t * (c9 + t * c10);
-Far = c11 + t * c12;
-Upper = Middle + t * t * t * t * Far;
-R = Near + t * t * t * t * Upper;
-Pf = c0h + c0l + t * (c1h + c1l) + c2 * t * t + t * t * t * R;
+''' + MODEL + '''Pf = c0h + c0l + t * (c1h + c1l) + c2 * t * t + t * t * t * R;
 
 {{ t in [{low_t}, {high_t}] /\\ {errors}
   -> (high + low - Pf) / Pf in ? /\\ low / high in ? }}
@@ -71,16 +91,37 @@ high + low - Pf -> -(c0h + linear) * e23 * e24 + (r2 + c2 * square) * e25
   + (tail1 + c2 * (t * t - square)) * e19
   + (c1h * t - linear + base) * e14 + (c0l + t * c1l) * e13
   + (square * t * e20 + t * t * t * e1) * rest + t * t * t * (rest - R);
-rest - R -> (near + fourth * upper) * e11 + (near - Near) + fourth * (upper - Upper)
-  + (fourth - t * t * t * t) * Upper;
-near - Near -> (n0 + square * n1) * e5 + (c3 + t * c4) * e3 + square * (c5 + t * c6) * e4
-  + t * t * e1 * (c5 + t * c6);
-upper - Upper -> (middle + fourth * far) * e10 + (middle - Middle) + fourth * (c11 + t * c12) * e9
-  + (fourth - t * t * t * t) * Far;
-middle - Middle -> (m0 + square * m1) * e8 + (c7 + t * c8) * e6 + square * (c9 + t * c10) * e7
-  + t * t * e1 * (c9 + t * c10);
-fourth - t * t * t * t -> square * square * e2 + t * t * e1 * (square + t * t);
-'''
+''' + HINTS
+
+# acos_cell: the same cell with u = g t, g = -sign, in its odd terms, b0 + b1 for pi/2 - sign c0
+# and d2 = -sign c2
+ACOS_CELL = '''@rnd = float<ieee_64, ne>;
+{constants}
+u = g * t;
+''' + POLY + '''linear = c1h * u * (1 + e12);
+base = (b1 + u * c1l) * (1 + e13);
+tail1 = (c1h * u - linear + base) * (1 + e14);
+q2 = (tail1 + d2 * (t * t - square)) * (1 + e19);
+cube = square * u * (1 + e20);
+q3 = (q2 + cube * rest) * (1 + e21);
+high = (b0 + linear) * (1 + e23);
+r2 = (((b0 - high) + linear) * (1 + e24) + q3) * (1 + e22);
+low = (r2 + d2 * square) * (1 + e25);
+
+''' + MODEL + '''Pf = b0 + b1 + u * (c1h + c1l) + d2 * t * t + t * t * u * R;
+
+{{ t in [{low_t}, {high_t}] /\\ {errors}
+  -> (high + low - Pf) / Pf in ? /\\ low / high in ? }}
+
+c1h * u - linear -> -(c1h * u) * e12;
+(b0 - high) + linear -> -(b0 + linear) * e23;
+t * t - square -> -(t * t) * e1;
+high + low - Pf -> -(b0 + linear) * e23 * e24 + (r2 + d2 * square) * e25
+  + (((b0 - high) + linear) * (1 + e24) + q3) * e22 + (q2 + cube * rest) * e21
+  + (tail1 + d2 * (t * t - square)) * e19
+  + (c1h * u - linear + base) * e14 + (b1 + u * c1l) * e13
+  + (square * u * e20 + t * t * u * e1) * rest + t * t * u * (rest - R);
+''' + HINTS
 
 # a root cell: R(k / 128 + v) as high + base + s square rest, times s + s_low = s (1 + ds); every
 # step scales with s, so s is 1 here
@@ -160,14 +201,14 @@ CELLS = 91
 ROOT_CELLS = 20
 ROOT_TOP = (1 - float.fromhex('0x1.6a09e667f3bcdp-1')) / 2
 HALF_PI = ('0x1.921fb54442d18p0', '0x1.1a62633145c07p-54')
-PI = ('0x1.921fb54442d18p1', '0x1.1a62633145c07p-53')
+PI_PAIR = ('0x1.921fb54442d18p1', '0x1.1a62633145c07p-53')
 
 NAMES = ['c0h', 'c0l', 'c1h', 'c1l'] + ['c%d' % j for j in range(2, 13)]
 ROOT_NAMES = ['r0h', 'r0l', 'r1h', 'r1l'] + ['r%d' % j for j in range(2, 9)]
 RESULT = r'in \[([^ ]+) \{([^,]+), [^}]+\}, ([^ ]+) \{([^,]+), [^}]+\}\]'
 
 
-def table(name):
+def table_values(name):
     text = open(STAGES).read()
     body = re.search(r'const %s: uint64\[\d+\] = \[(.*?)\];' % name, text, re.S).group(1)
     words = re.findall(r'0x[0-9a-f]{16}', body)
@@ -175,12 +216,12 @@ def table(name):
 
 
 def cells():
-    values = table('ASIN_CELLS')
+    values = table_values('ASIN_CELLS')
     return [values[i:i + 15] for i in range(16, len(values), 16)]
 
 
 def root_cells():
-    values = table('ROOT_CELLS')
+    values = table_values('ROOT_CELLS')
     return [values[i:i + 11] for i in range(0, len(values), 16)]
 
 
@@ -211,6 +252,33 @@ def cell_bound(k, coefficients):
     )
     error, ratio = run(text)
     return error + CELL_FIT * (1 + error), ratio
+
+
+def acos_bases(table):
+    values = table_values('ACOS_BASES')
+    rows = {}
+    for k, coefficients in enumerate(table, 1):
+        for half, sign in enumerate((1, -1)):
+            b0, b1, d2, g = values[k * 8 + half * 4:k * 8 + half * 4 + 4]
+            exact = PI / 2 - sign * (Fraction(coefficients[0]) + Fraction(coefficients[1]))
+            assert g == -sign and d2 == -sign * coefficients[4]
+            assert abs(Fraction(b0) + Fraction(b1) - exact) <= Fraction(BASE) * Fraction(3, 4)
+            rows[k, sign] = (b0, b1, d2, g)
+    return rows
+
+
+def acos_cell_bound(k, coefficients, row):
+    used = [(n, v) for n, v in zip(NAMES, coefficients) if n not in ('c0h', 'c0l', 'c2')]
+    used += list(zip(('b0', 'b1', 'd2', 'g'), row))
+    text = ACOS_CELL.format(
+        constants=''.join('%s = %s;\n' % (n, v.hex()) for n, v in used),
+        low_t='0' if k == 1 else '-1b-7',
+        high_t='0' if k == CELLS else '1b-7',
+        errors=errors(ACOS_CELL),
+    )
+    error, ratio = run(text)
+    # asin(|x|) <= acos(x) for |x| < 1/sqrt(2), so the fit to asin holds relative to acos
+    return error + (CELL_FIT + BASE) * (1 + error), ratio
 
 
 def root_span(k):
@@ -269,6 +337,7 @@ def main():
     rows = [(0, 2.0 ** -60, 1 / 128 + 2.0 ** -50, SMALL + SMALL_FIT, SMALL_RATIO)]
     table = cells()
     assert len(table) == CELLS
+    bases = acos_bases(table)
     for k, coefficients in enumerate(table, 1):
         error, ratio = cell_bound(k, coefficients)
         low = max(1, k - 1) / 128
@@ -280,9 +349,16 @@ def main():
         one, one_ratio = turn(h_low, h_high, ratio, error, (-1, 1), HALF_PI)
         needs['asin'] = max(needs['asin'], need(error, ratio))
         needs['asinpi'] = max(needs['asinpi'], over_pi(error))
-        needs['acos'] = max(needs['acos'], need(one, one_ratio))
         needs['acospi'] = max(needs['acospi'], over_pi(one))
-        print('cell %d pair %.4g low/high %.4g acos turn %.4g' % (k, error, ratio, one), flush=True)
+        if k == 0:
+            needs['acos'] = max(needs['acos'], need(one, one_ratio))
+            print('small pair %.4g low/high %.4g acos turn %.4g' % (error, ratio, one), flush=True)
+            continue
+        acos = [acos_cell_bound(k, table[k - 1], bases[k, sign]) for sign in (1, -1)]
+        for acos_error, acos_ratio in acos:
+            needs['acos'] = max(needs['acos'], need(acos_error, acos_ratio))
+        print('cell %d pair %.4g low/high %.4g acos turn %.4g acos cells %.4g %.4g'
+              % (k, error, ratio, one, acos[0][0], acos[1][0]), flush=True)
     roots = root_cells()
     assert len(roots) == ROOT_CELLS
     for k, coefficients in enumerate(roots):
@@ -293,7 +369,7 @@ def main():
         h_low = math.asin(math.sqrt(k / 128 + low_v)) * (1 - spread) * (1 - 1e-12)
         h_high = math.asin(math.sqrt(k / 128 + high_v)) * (1 + spread) * (1 + 1e-12)
         half, half_ratio = turn(h_low, h_high, taken_ratio, taken, (2, 2), HALF_PI)
-        whole, whole_ratio = turn(h_low, h_high, taken_ratio, taken, (2, 2), PI)
+        whole, whole_ratio = turn(h_low, h_high, taken_ratio, taken, (2, 2), PI_PAIR)
         needs['asin'] = max(needs['asin'], need(half, half_ratio))
         needs['asinpi'] = max(needs['asinpi'], over_pi(half))
         needs['acos'] = max(needs['acos'], need(rooted, ratio), need(whole, whole_ratio))

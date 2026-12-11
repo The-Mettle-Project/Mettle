@@ -380,16 +380,15 @@ export fn acos(x: float64) -> float64 {
   var low: float64 = 0.0;
   var high: float64 = 0.0;
   if (a < 0.7071067811865476) {
-    var angle_low: float64 = 0.0;
-    var angle: float64 = 0.0;
     if (a < 0.0078125) {
       // below 2^-60 the result is pi/2 - x, a fifth of an ulp or more from every boundary
       if (a < 8.673617379884035e-19) { return 1.5707963267948966 + (6.123233995736766e-17 - x); }
-      angle = arc_stages.asin_small(a, &angle_low);
+      var angle_low: float64 = 0.0;
+      var angle: float64 = arc_stages.asin_small(a, &angle_low);
+      high = arc_stages.acos_near(x, angle, angle_low, &low);
     } else {
-      angle = arc_stages.asin_cell(a, &angle_low);
+      high = arc_stages.acos_cell(x, a, &low);
     }
-    high = arc_stages.acos_near(x, angle, angle_low, &low);
   } else {
     if (!(a < 1.0)) { return acos_settled(x, false); }
     high = arc_stages.acos_root(x, a, &low);
