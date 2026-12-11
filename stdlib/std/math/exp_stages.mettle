@@ -195,6 +195,33 @@ export fn reduce_ten(x: float64, k_out: int64*, low_out: float64*) -> float64 {
   return r;
 }
 
+@inline export fn reduce_base(x: float64, ten: bool, k_out: int64*, low_out: float64*) -> float64 {
+  if (ten) { return reduce_ten(x, k_out, low_out); }
+  var k: int64 = double_double.round_away(x * 128.0);
+  *k_out = k;
+  var t: float64 = x - (float64)k * 0.0078125;
+  var product_error: float64 = 0.0;
+  var product: float64 = double_double.exact_product(t, 0.6931471805599453, &product_error);
+  var rest: float64 = product_error + t * 2.3190468138462996e-17;
+  var r: float64 = product + rest;
+  *low_out = rest - (r - product);
+  return r;
+}
+
+@inline export fn less_one(
+  fraction: float64,
+  fraction_low: float64,
+  exponent: int32,
+  low_out: float64*
+) -> float64 {
+  var scale: float64 = __mtl_f64_from_bits((int64)(1023 + exponent) << 52);
+  var shifted_error: float64 = 0.0;
+  var shifted: float64 = double_double.two_sum(scale, -1.0, &shifted_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(shifted, fraction * scale, &sum_error);
+  return double_double.two_sum(sum, (sum_error + shifted_error) + fraction_low * scale, low_out);
+}
+
 const LN10_FIXED: uint64[6] = [
   0x0000000000000002, 0x4D763776AAA2B05B, 0xA95B58AE0B4C28A3, 0x8A3FB3E76977E43A,
   0x0F187A0807C0B5CA, 0x58BC0B5EC6A04173
