@@ -71,9 +71,111 @@ const ATAN_TABLE: uint64[258] = [
   0x3fe921fb54442d18, 0x3c81a62633145c07
 ];
 
+// pi/2 - atan(k / 128) for k in 0..128 as pairs: tests/math/sollya/atan.sol
+const ATAN_HALF_PI: uint64[258] = [
+  0x3ff921fb54442d18, 0x3c91a62633145c07, 0x3ff901fb7eee715e, 0xbc942519fe0633d7,
+  0x3ff8e1fca98cb633, 0x3c71299ee93be016, 0x3ff8c1ffd3e303a7, 0x3c9bf6ec5b0484dc,
+  0x3ff8a205fd558740, 0xbc930228c09a91b4, 0x3ff8821024b8dec9, 0x3c9f77e01e319343,
+  0x3ff8621f4822a647, 0xbc626d12837ecc05, 0x3ff8423464ba5ef6, 0x3c84d64a9adb6008,
+  0x3ff82250768ac529, 0xbc5e78c96d05afcb, 0x3ff802747853aa43, 0xbc91d52ae9320c7d,
+  0x3ff7e2a1635c67be, 0x3c9bf9d9508e7c82, 0x3ff7c2d82f46ff9d, 0x3c8037311da891dc,
+  0x3ff7a319d1e3fe07, 0x3c9775dc87d51fe0, 0x3ff783673f072f49, 0x3c8805e6a27b7f7e,
+  0x3ff763c1685d3c9c, 0x3c6d736a03d2b373, 0x3ff744293d424171, 0x3c981136363cec21,
+  0x3ff7249faa996a21, 0x3c9a8cc1e7480c68, 0x3ff705259aa5ac08, 0x3c75516a5a2e36a2,
+  0x3ff6e5bbf4e3a633, 0x3c9a8068fbbb3283, 0x3ff6c6639de4b8d8, 0x3c9816fdc2befab4,
+  0x3ff6a71d772b60cb, 0xbc911d212e88c8fd, 0x3ff687ea5f08e335, 0x3c9767c1b4de9ddc,
+  0x3ff668cb307c54cb, 0x3c655b872ea367d6, 0x3ff649c0c313069d, 0x3c859ef5b4e93093,
+  0x3ff62acbeaca61b8, 0x3c3c6ac9f134fa91, 0x3ff60bed77f33993, 0x3c87927fb234db22,
+  0x3ff5ed2637169c54, 0xbc9f4189dc29459e, 0x3ff5ce76f0dc26c9, 0x3c7e243ad8030ad9,
+  0x3ff5afe069f1e104, 0x3c58330116e9a3b9, 0x3ff5916362f5a74b, 0xbc9cc41bfc837557,
+  0x3ff5730098602231, 0x3c9e1994906dd0d7, 0x3ff554b8c2714f8f, 0xbc9966b010f0e2e6,
+  0x3ff5368c951e9cfd, 0xbc996f47948a99f1, 0x3ff5187cc00293ab, 0xbc817a43e5bdcace,
+  0x3ff4fa89ee4e1440, 0xbc93e56b9b2ed212, 0x3ff4dcb4c6bb20a6, 0xbc82456cb5538a23,
+  0x3ff4befdeb8130ba, 0x3c8e89234905f110, 0x3ff4a165fa4b0df3, 0xbc8852eacf9a3daf,
+  0x3ff483ed8c2e3147, 0xbc8477ccb02049b2, 0x3ff4669535a39dd9, 0xbc91cbfe7ebfa652,
+  0x3ff4495d86823225, 0x3c94d29adbab2a62, 0x3ff42c4709fa68cb, 0x3c8ab06745426d49,
+  0x3ff40f5246938156, 0xbc81c8c17bac6e15, 0x3ff3f27fbe2a08df, 0xbc9a9020dd674f0e,
+  0x3ff3d5cfedefb9c6, 0xbc881e1a79b537d2, 0x3ff3b9434e6ca945, 0xbc92a8b870cc5d0f,
+  0x3ff39cda5381b920, 0xbc7ef5101e3d70e5, 0x3ff380956c6c4359, 0xbc8b8e3b85059a48,
+  0x3ff3647503caf55c, 0x3c817e21d9a42c9a, 0x3ff348797fa3cfd8, 0xbc8ad6a220ba8092,
+  0x3ff32ca3416b401a, 0x3c9bff041c0992e0, 0x3ff310f2a60c47a2, 0x3c9a487e28ad8b99,
+  0x3ff2f56805f1a64f, 0xbc74d472d7231f8d, 0x3ff2da03b50ffb80, 0xbc929baa2eecf6ce,
+  0x3ff2bec602f0d252, 0x3c8658e7a1aa32d2, 0x3ff2a3af3abe8d18, 0xbc7ce4f6ebe54c4a,
+  0x3ff288bfa3512419, 0x3c78e684e7a2281b, 0x3ff26df77f3babb5, 0x3c99b4f564efe74d,
+  0x3ff253570cda95fd, 0x3c85db888d438fee, 0x3ff238de8662a3ef, 0xbc6d0211d039b5c6,
+  0x3ff21e8e21f07a9c, 0x3c98d699cf392f14, 0x3ff204661198d09a, 0x3c7de424cbc1b400,
+  0x3ff1ea6683792844, 0x3c8062c9883530e4, 0x3ff1d08fa1c90b8d, 0x3c9e93a2104c7ce1,
+  0x3ff1b6e192ebbe44, 0x3c9b1b466a88828e, 0x3ff19d5c79825bec, 0x3c92d12fb94de952,
+  0x3ff18400747e568b, 0x3c8ad9ad85491df3, 0x3ff16acd9f344c0b, 0x3c6d15ecb22722a9,
+  0x3ff151c4116f2812, 0x3c94ed588e9b614b, 0x3ff138e3df838882, 0x3c819efe543d2468,
+  0x3ff1202d1a635b12, 0x3c9f3f8ad7f946d1, 0x3ff1079fcfb1aad4, 0x3c86cf729f660e06,
+  0x3ff0ef3c09d694b0, 0x3c98fcf88aed2e80, 0x3ff0d701d0135a50, 0x3c95ee92b599c684,
+  0x3ff0bef126968b2b, 0x3c900ed691d90802, 0x3ff0a70a0e903bce, 0xbc8cb8780636fa56,
+  0x3ff08f4c864643c4, 0xbc8a5bfdbd9f2a2c, 0x3ff077b889287ae3, 0x3c9c03645d5a55e8,
+  0x3ff0604e0fe4ef0f, 0xbc9c8ae842ec057a, 0x3ff0490d107c0bd6, 0xbc882c10771b6428,
+  0x3ff031f57e54adbe, 0x3c9338b4259c0270, 0x3ff01b074a501b3f, 0x3c9d6f11dd0a37a9,
+  0x3ff0044262dddde3, 0x3c8c3bc53e5aaf7a, 0x3fefdb4d681eec8a, 0x3c8fa9e3521f2994,
+  0x3fefae684f57cc00, 0xbc846479c173e7af, 0x3fef81d54a8615cb, 0xbc8b68328c33a334,
+  0x3fef559424818e66, 0x3c6bbbb718dfa201, 0x3fef29a4a3ffe572, 0x3c7e7f41bd0217d3,
+  0x3feefe068bba2275, 0x3c824a3b2e61a70b, 0x3feed2b99a91952d, 0xbc8a14c25dd11be5,
+  0x3feea7bd8bb44317, 0xbc7506e0cffd1159, 0x3fee7d1216c0cc6c, 0x3c4609cfb25c3b53,
+  0x3fee52b6efe9c33c, 0x3c83e486c1959596, 0x3fee28abc8186fef, 0x3c8e56c9d15eda79,
+  0x3fedfef04d0efedb, 0xbc79f0971d6f161c, 0x3fedd584298a131b, 0xbc87ccccd2f634c0,
+  0x3fedac670561bb4f, 0x3c8a2b7f222f65e2, 0x3fed839885a9c54c, 0xbc351e352703226c,
+  0x3fed5b184cd16e2c, 0x3c7d521d4eea7d44, 0x3fed32e5fac26caf, 0x3c8a2d65b20f64ef,
+  0x3fed0b012cff5412, 0xbc75f07ddbf9ebcc, 0x3fece3697ec14dfc, 0x3c73715eea946f0c,
+  0x3fecbc1e89152a76, 0xbc81c0cead74734a, 0x3fec951fe2f7c519, 0x3c783639e9bc47af,
+  0x3fec6e6d2171bf18, 0x3c8f4ba8d3373e1b, 0x3fec4805d7b28de7, 0xbc894a13f9d5d9c7,
+  0x3fec21e9972adea3, 0xbc8805d24c938dc2, 0x3febfc17efa64ea1, 0xbc88da73198ffdb8,
+  0x3febd6906f6479aa, 0xbc813e7ba3e2ea15, 0x3febb152a3315ec6, 0x3c66de4c2e685509,
+  0x3feb8c5e167d1c98, 0xbc519bd9c2741720, 0x3feb67b253730682, 0xbc8934a2d328d7a1,
+  0x3feb434ee31013fd, 0xbc80520d0701d877, 0x3feb1f334d38abb6, 0xbc8fdcc9ff8db126,
+  0x3feafb5f18cdcc22, 0xbc8e2eddfb3cd03c, 0x3fead7d1cbc19370, 0x3c81b727147aefd1,
+  0x3feab48aeb2b28d2, 0x3c7e8b57b951019b, 0x3fea9189fb5a0933, 0x3c1a2d2c96650475,
+  0x3fea6ece7fe8b99d, 0x3c7bd7948ff2fac9, 0x3fea4c57fbcee198, 0x3c5bb40f29ef2f68,
+  0x3fea2a25f172cfe4, 0xbc7d700509dad6ce, 0x3fea0837e2ba6c0e, 0x3c8e883024e8c65d,
+  0x3fe9e68d511b976b, 0x3c8d9eb0c63689dd, 0x3fe9c525bdac0006, 0x3c8af49ef97cbdb0,
+  0x3fe9a400a9306839, 0xbc6d6064eeff375d, 0x3fe9831d942b6593, 0x3c6d882fbd31d36d,
+  0x3fe9627bfeeb99d3, 0xbc7aa5e488aa6084, 0x3fe9421b699968a9, 0x3c798bcd0190f6fd,
+  0x3fe921fb54442d18, 0x3c81a62633145c07
+];
+
 // atan(n / d) as a pair for 0 <= n <= d and q within 2^-52 of n / d, with no product or sum of
 // n and d past 2^1023 and each nonzero step above 2^-960: tests/math/gappa/atan_*.g
 @inline export fn atan_turned(n: float64, d: float64, q: float64, low_out: float64*) -> float64 {
+  var k: int64 = 0;
+  var rest: float64 = 0.0;
+  var t: float64 = atan_reduced(n, d, q, &k, &rest);
+  var cell: uint64* = &ATAN_TABLE[0] + k * 2;
+  var head: float64 = __mtl_f64_from_bits((int64)cell[0]);
+  var head_low: float64 = __mtl_f64_from_bits((int64)cell[1]);
+  var sum: float64 = head + t;
+  *low_out = ((head - sum) + t) + (head_low + rest);
+  return sum;
+}
+
+// pi/2 less atan(n / d) as a pair from atan_turned's reduction: tests/math/gappa/atan_half_pi.g
+@inline fn atan_from_half_pi(n: float64, d: float64, q: float64, low_out: float64*) -> float64 {
+  var k: int64 = 0;
+  var rest: float64 = 0.0;
+  var t: float64 = atan_reduced(n, d, q, &k, &rest);
+  var cell: uint64* = &ATAN_HALF_PI[0] + k * 2;
+  var head: float64 = __mtl_f64_from_bits((int64)cell[0]);
+  var head_low: float64 = __mtl_f64_from_bits((int64)cell[1]);
+  var sum: float64 = head - t;
+  *low_out = ((head - sum) - t) + (head_low - rest);
+  return sum;
+}
+
+// t = (n - c d) / (d + c n) for atan_turned, c = k / 128, with k in k_out and the rest of
+// atan(t) in rest_out
+@inline fn atan_reduced(
+  n: float64,
+  d: float64,
+  q: float64,
+  k_out: int64*,
+  rest_out: float64*
+) -> float64 {
   // c = k / 128 for k = 128 q rounded in the current mode, so |q - c| < 1/128, and c = 0 below
   // 1/128 so that k = 1 has q >= c
   var shifted: float64 = q + 52776558133248.0;
@@ -93,13 +195,9 @@ const ATAN_TABLE: uint64[258] = [
   var square: float64 = t * t;
   var p: float64 = __mtl_fma(square, 0.1104146458868036, -0.14285706721002855);
   p = __mtl_fma(square, __mtl_fma(square, p, 0.19999999999763587), -0.3333333333333333);
-  var rest: float64 = __mtl_fma(t * square, p, __mtl_fma(-square, t_low, t_low));
-  var cell: uint64* = &ATAN_TABLE[0] + k * 2;
-  var head: float64 = __mtl_f64_from_bits((int64)cell[0]);
-  var head_low: float64 = __mtl_f64_from_bits((int64)cell[1]);
-  var sum: float64 = head + t;
-  *low_out = ((head - sum) + t) + (head_low + rest);
-  return sum;
+  *rest_out = __mtl_fma(t * square, p, __mtl_fma(-square, t_low, t_low));
+  *k_out = k;
+  return t;
 }
 
 // base + base_low - (angle + angle_low) as a pair, base pi/2 or pi and |angle| <= pi/4
@@ -132,11 +230,7 @@ const ATAN_TABLE: uint64[258] = [
 
 // atan(a) for 2^-28 <= a < 2^60 as a pair within 3.4e-20 of it
 @inline export fn atan_quick(a: float64, low_out: float64*) -> float64 {
-  if (a > 1.0) {
-    var angle_low: float64 = 0.0;
-    var angle: float64 = atan_turned(1.0, a, 1.0 / a, &angle_low);
-    return turned_from(1.5707963267948966, 6.123233995736766e-17, angle, angle_low, low_out);
-  }
+  if (a > 1.0) { return atan_from_half_pi(1.0, a, 1.0 / a, low_out); }
   return atan_turned(a, 1.0, a, low_out);
 }
 

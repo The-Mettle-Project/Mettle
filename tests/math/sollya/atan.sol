@@ -14,6 +14,12 @@ for k from 0 to 128 do {
   printdouble(high);
   printdouble(round(atan(k / 128) - high, D, RN));
 };
+// pi/2 - atan(k / 128) for k in 0..128 as a pair of doubles, bit patterns
+for k from 0 to 128 do {
+  high = round(pi / 2 - atan(k / 128), D, RN);
+  printdouble(high);
+  printdouble(round(pi / 2 - atan(k / 128) - high, D, RN));
+};
 print("half pi", round(pi / 2, D, RN), round(pi / 2 - round(pi / 2, D, RN), D, RN));
 // atan_quick's p on |t| <= 0.00792 by minimax at 300 bits, its error relative to t
 prec = 300;
