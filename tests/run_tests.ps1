@@ -11286,6 +11286,34 @@ catch {
   Write-CaseResult -Name "aggregate_literals" -Passed $false -Reason $_.Exception.Message
 }
 
+# struct copies between places, 16 to 72 bytes, overlapping either way; 55 = every case intact
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  foreach ($mode in @("", "--release")) {
+    $label = if ($mode -eq "") { "debug" } else { "release" }
+    $exePath = Join-Path $tmpDir ("struct_copy_direct_{0}.exe" -f $label)
+    if ($mode -eq "") {
+      $buildOut = & $CompilerPath --build --linker internal "tests/test_struct_copy_direct.mettle" -o $exePath 2>&1 | Out-String
+    }
+    else {
+      $buildOut = & $CompilerPath --build --linker internal --release "tests/test_struct_copy_direct.mettle" -o $exePath 2>&1 | Out-String
+    }
+    if ($LASTEXITCODE -ne 0) {
+      throw "struct copy direct $label build failed: $buildOut"
+    }
+    & $exePath 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 55) {
+      throw "struct copy direct $label exited with $LASTEXITCODE (expected 55)"
+    }
+  }
+  Write-CaseResult -Name "struct_copy_direct" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "struct_copy_direct" -Passed $false -Reason $_.Exception.Message
+}
+
 # Struct-return regression: an aggregate returned through a hidden pointer must
 # be copied whole into a field, array element, or pointer target, not just its
 # first machine word. 55 = every destination form intact.

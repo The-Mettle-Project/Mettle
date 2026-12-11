@@ -3786,9 +3786,43 @@ static int mir_call_may_write_globals(CodeGenerator *g, const IRFunction *irf,
 }
 
 #define MIR_STRUCT_COPY_UNROLL_MAX 128
+#define MIR_STRUCT_COPY_LOADS_FIRST_MAX 64
+
+static int mir_emit_small_struct_copy(MirFunction *fn, MirVregId dst_base,
+                                      MirVregId src_base, int size) {
+  MirVregId words[MIR_STRUCT_COPY_LOADS_FIRST_MAX];
+  int widths[MIR_STRUCT_COPY_LOADS_FIRST_MAX];
+  int count = 0;
+  for (int k = 0; k < size;) {
+    int rem = size - k;
+    int w = rem >= 8 ? 8 : (rem >= 4 ? 4 : (rem >= 2 ? 2 : 1));
+    MirVregId tmp = mir_new_vreg(fn, MIR_RC_GP, 8);
+    if (tmp == MIR_VREG_NONE ||
+        !mir_emit1(fn, MIR_MOV, mir_op_vreg(tmp),
+                   mir_op_mem_vreg(src_base, MIR_VREG_NONE, 1, k),
+                   mir_op_none(), w, 1, 0)) {
+      return 0;
+    }
+    words[count] = tmp;
+    widths[count] = w;
+    count++;
+    k += w;
+  }
+  for (int i = 0, k = 0; i < count; i++) {
+    if (!mir_emit1(fn, MIR_MOV, mir_op_mem_vreg(dst_base, MIR_VREG_NONE, 1, k),
+                   mir_op_vreg(words[i]), mir_op_none(), widths[i], 1, 0)) {
+      return 0;
+    }
+    k += widths[i];
+  }
+  return 1;
+}
 
 static int mir_emit_struct_copy(MirFunction *fn, MirVregId dst_base,
                                 MirVregId src_base, int size) {
+  if (size <= MIR_STRUCT_COPY_LOADS_FIRST_MAX) {
+    return mir_emit_small_struct_copy(fn, dst_base, src_base, size);
+  }
   if (size > MIR_STRUCT_COPY_UNROLL_MAX) {
     const BinaryAbi *abi = code_generator_binary_active_abi();
     if (abi && abi->int_param_count >= 3) {

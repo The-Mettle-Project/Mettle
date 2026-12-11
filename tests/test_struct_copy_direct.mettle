@@ -1,0 +1,154 @@
+// struct copies between places: 16 to 72 bytes, padding, overlap either way, and a target whose
+// index calls a function that changes the source. 55 = every case intact
+import "std/io";
+
+struct Msg {
+  tag: int64;
+  from: int64;
+  arg: int64;
+  ref: int64;
+}
+
+struct Pair {
+  x: int64;
+  y: int64;
+}
+
+struct Odd {
+  a: int32;
+  b: int64;
+  c: int16;
+  d: uint8;
+}
+
+struct Big {
+  w: int64[8];
+}
+
+struct Huge {
+  w: int64[9];
+}
+
+struct Holder {
+  first: int64;
+  msg: Msg;
+}
+
+var g_boxes: Msg[8];
+var g_calls: int64 = 0;
+
+fn slot(i: int64) -> int64 {
+  g_boxes[0].tag = 99;
+  g_calls = g_calls + 1;
+  return i;
+}
+
+@noinline fn put(boxes: Msg*, at: int64, m: Msg*) {
+  boxes[at] = *m;
+}
+
+@noinline fn shift_up(words: int64*) {
+  var from: Msg* = (Msg*)&words[0];
+  var to: Msg* = (Msg*)&words[1];
+  *to = *from;
+}
+
+@noinline fn shift_down(words: int64*) {
+  var from: Msg* = (Msg*)&words[1];
+  var to: Msg* = (Msg*)&words[0];
+  *to = *from;
+}
+
+fn main() -> int32 {
+  var m: Msg = { tag: 1, from: 2, arg: 3, ref: 4 };
+  put(&g_boxes[0], 3, &m);
+  if (g_boxes[3].tag != 1 || g_boxes[3].from != 2 || g_boxes[3].arg != 3 ||
+      g_boxes[3].ref != 4) {
+    return 1;
+  }
+
+  g_boxes[5] = g_boxes[3];
+  if (g_boxes[5].tag != 1 || g_boxes[5].ref != 4) {
+    return 2;
+  }
+
+  var same: Msg* = &g_boxes[5];
+  g_boxes[5] = *same;
+  if (g_boxes[5].tag != 1 || g_boxes[5].from != 2 || g_boxes[5].ref != 4) {
+    return 3;
+  }
+
+  g_boxes[0] = m;
+  g_boxes[slot(6)] = g_boxes[0];
+  if (g_calls != 1 || g_boxes[6].tag != 1 || g_boxes[0].tag != 99) {
+    return 4;
+  }
+
+  var words: int64[6] = [10, 11, 12, 13, 14, 15];
+  shift_up(&words[0]);
+  if (words[0] != 10 || words[1] != 10 || words[2] != 11 || words[3] != 12 ||
+      words[4] != 13 || words[5] != 15) {
+    return 5;
+  }
+  var down: int64[6] = [10, 11, 12, 13, 14, 15];
+  shift_down(&down[0]);
+  if (down[0] != 11 || down[1] != 12 || down[2] != 13 || down[3] != 14 ||
+      down[4] != 14 || down[5] != 15) {
+    return 6;
+  }
+
+  var pairs: Pair[2];
+  var p: Pair = { x: -7, y: 70 };
+  var pp: Pair* = &p;
+  pairs[1] = *pp;
+  if (pairs[1].x != -7 || pairs[1].y != 70) {
+    return 7;
+  }
+
+  var odds: Odd[2];
+  var o: Odd = { a: -5, b: 1234567890123, c: -300, d: 250 };
+  var op: Odd* = &o;
+  odds[1] = *op;
+  if (odds[1].a != -5 || odds[1].b != 1234567890123 || odds[1].c != -300 ||
+      odds[1].d != 250) {
+    return 8;
+  }
+
+  var big: Big;
+  var huge: Huge;
+  for i in 0..8 {
+    big.w[i] = (int64)i * 3;
+  }
+  for i in 0..9 {
+    huge.w[i] = (int64)i * 5;
+  }
+  var bigs: Big[2];
+  var huges: Huge[2];
+  var bp: Big* = &big;
+  var hp: Huge* = &huge;
+  bigs[1] = *bp;
+  huges[1] = *hp;
+  for i in 0..8 {
+    if (bigs[1].w[i] != (int64)i * 3) {
+      return 9;
+    }
+  }
+  for i in 0..9 {
+    if (huges[1].w[i] != (int64)i * 5) {
+      return 10;
+    }
+  }
+
+  var h: Holder;
+  h.first = 8;
+  var hm: Msg* = &g_boxes[3];
+  h.msg = *hm;
+  if (h.first != 8 || h.msg.tag != 1 || h.msg.ref != 4) {
+    return 11;
+  }
+  g_boxes[7] = h.msg;
+  if (g_boxes[7].from != 2 || g_boxes[7].arg != 3) {
+    return 12;
+  }
+  return 55;
+}
