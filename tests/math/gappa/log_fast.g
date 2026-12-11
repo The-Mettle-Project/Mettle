@@ -29,8 +29,8 @@ fs = rnd(shift + r - high);
 tail = rnd(e * l2l + tl);
 corr = rnd(rl * rnd(square - r) + rl);
 s1 = rnd(corr + tail);
-s2 = rnd(poly + s1);
-low = rnd(fs + s2);
+s2 = rnd(fs + s1);
+low = rnd(poly + s2);
 computed = high + low;
 
 P = ((r * c3 + -0.5) + (r * r) * (r * c5 + -0.25))
@@ -44,9 +44,8 @@ ideal = e * l2h + th + r + Rest;
   /\ t_ in [-0.3726, 0.3148]
   -> shift - (e * l2h + th) in [0, 0] /\ computed - ideal in [-1.05e-20, 1.05e-20] }
 
-computed - ideal -> (low - (fs + s2)) + (fs - (shift + r - high)) + (s2 - Rest)
-    + (shift - (e * l2h + th));
-s2 - Rest -> (s2 - (poly + s1)) + (poly - Poly) + (s1 - (corr + tail)) + (corr - Corr)
+computed - ideal -> (low - (poly + s2)) + (s2 - (fs + s1)) + (fs - (shift + r - high))
+    + (shift - (e * l2h + th)) + (poly - Poly) + (s1 - (corr + tail)) + (corr - Corr)
     + (tail - (e * l2l + tl)) + (tl - (t_ - th));
 corr - Corr -> (corr - (rl * rnd(square - r) + rl))
     + rl * ((rnd(square - r) - (square - r)) + (square - r * r));

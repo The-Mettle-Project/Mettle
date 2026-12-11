@@ -31,13 +31,13 @@ scaled_low = r * kh - scaled;
 high = rnd(shift + scaled);
 fs = rnd(shift + scaled - high);
 corr = rnd(rl * rnd(square - r) + rl);
-rest = rnd(poly + corr);
 rl_k = rnd(r * kl);
-mixed = rnd(rest * kh + rl_k);
+side = rnd(corr * kh + rl_k);
 tail = rnd(e * sl + tl);
-s1 = rnd(mixed + tail);
+s1 = rnd(side + tail);
 s2 = rnd(scaled_low + s1);
-low = rnd(fs + s2);
+sum = rnd(fs + s2);
+low = rnd(poly * kh + sum);
 computed = high + low;
 
 P = ((r * c3 + -0.5) + (r * r) * (r * c5 + -0.25))
@@ -50,9 +50,10 @@ ideal = e * (sh + sl) + t_ + (r + Poly + Corr) * (kh + kl);
   /\ t_ in [-0.161496, 0.137068]
   -> shift - (e * sh + th) in [0, 0] /\ computed - ideal in [-5.1e-21, 5.1e-21] }
 
-computed - ideal -> (low - (fs + s2)) + (fs - (shift + scaled - high)) + (shift - (e * sh + th))
-    + (s2 - (scaled_low + s1)) + (s1 - (mixed + tail)) + (tail - (e * sl + tl)) + (tl - (t_ - th))
-    + (mixed - (rest * kh + rl_k)) + (rl_k - r * kl) + (rest - (poly + corr)) * kh
+computed - ideal -> (low - (poly * kh + sum)) + (sum - (fs + s2))
+    + (fs - (shift + scaled - high)) + (shift - (e * sh + th))
+    + (s2 - (scaled_low + s1)) + (s1 - (side + tail)) + (tail - (e * sl + tl)) + (tl - (t_ - th))
+    + (side - (corr * kh + rl_k)) + (rl_k - r * kl)
     + (poly - Poly) * kh + (corr - Corr) * kh - (Poly + Corr) * kl;
 corr - Corr -> (corr - (rl * rnd(square - r) + rl))
     + rl * ((rnd(square - r) - (square - r)) + (square - r * r));
