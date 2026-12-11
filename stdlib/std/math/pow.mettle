@@ -17,11 +17,13 @@ export fn pow(base: float64, exponent: float64) -> float64 {
     var total_low: float64 = 0.0;
     var rest_bound: float64 = 0.0;
     var total: float64 = power_log(base, exponent, &total_low, &rest_bound);
-    if (fabs(total) < 707.0) {
+    var size: int64 = f64_bits(total) & 0x7FFFFFFFFFFFFFFF;
+    // |total| < 707
+    if (size < 0x4086180000000000) {
       var k: int64 = 0;
       var low: float64 = 0.0;
       var bound: float64 = 0.0;
-      var high: float64 = power_exp(total, total_low, rest_bound, &k, &low, &bound);
+      var high: float64 = power_exp(total, total_low, size, rest_bound, &k, &low, &bound);
       var rounded: float64 = high + (low - bound);
       if (rounded == high + (low + bound)) {
         return rounded * f64_from_bits((1023 + ((k << 45) >> 52)) << 52);
@@ -243,10 +245,12 @@ fn round_scaled(sign: float64, m: uint64, e: int64) -> float64 {
   return total;
 }
 
-// e^(total + total_low) / 2^(k >> 7) as a pair with its bound for |total| < 707, k in k_out
+// e^(total + total_low) / 2^(k >> 7) as a pair with its bound for |total| < 707, size the bits
+// of |total|, k in k_out
 @inline fn power_exp(
   total: float64,
   total_low: float64,
+  size: int64,
   rest_bound: float64,
   k_out: int64*,
   low_out: float64*,
@@ -256,7 +260,7 @@ fn round_scaled(sign: float64, m: uint64, e: int64) -> float64 {
   var head: float64 = total;
   var tail: float64 = -total_low;
   // past 2^-8, total - k c1 is exact for k rounded in any mode
-  if (fabs(total) >= 0.00390625) {
+  if (size >= 0x3F70000000000000) {
     var shifted: float64 = __mtl_fma(total, 184.6649652337873, 6755399441055744.0);
     var steps: float64 = shifted - 6755399441055744.0;
     k = f64_bits(shifted);
@@ -282,11 +286,13 @@ fn round_scaled(sign: float64, m: uint64, e: int64) -> float64 {
   var total_low: float64 = 0.0;
   var rest_bound: float64 = 0.0;
   var total: float64 = power_log(magnitude, exponent, &total_low, &rest_bound);
-  if (fabs(total) < 707.0) {
+  var size: int64 = f64_bits(total) & 0x7FFFFFFFFFFFFFFF;
+  // |total| < 707
+  if (size < 0x4086180000000000) {
     var k: int64 = 0;
     var low: float64 = 0.0;
     var bound: float64 = 0.0;
-    var high: float64 = power_exp(total, total_low, rest_bound, &k, &low, &bound);
+    var high: float64 = power_exp(total, total_low, size, rest_bound, &k, &low, &bound);
     if (negative) {
       high = -high;
       low = -low;
