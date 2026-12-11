@@ -93,6 +93,7 @@ typedef struct {
   const char *key;
   size_t wide;
   unsigned int narrow;
+  unsigned int length;
 } MettleHashMemo;
 
 static MTLC_THREAD_LOCAL MettleHashMemo g_hash_memo[METTLE_HASH_MEMO_SLOTS];
@@ -102,8 +103,12 @@ static const MettleHashMemo *mettle_hash_memo(const char *str) {
   uintptr_t address = (uintptr_t)str;
   unsigned long long epoch = string_intern_epoch();
   MettleHashMemo *memo = NULL;
+  const unsigned char *p = (const unsigned char *)str;
   size_t wide = METTLE_FNV1A_OFFSET_BASIS;
   unsigned int narrow = 2166136261u;
+  if (!str) {
+    return NULL;
+  }
   if (g_hash_memo_epoch != epoch) {
     memset(g_hash_memo, 0, sizeof(g_hash_memo));
     g_hash_memo_epoch = epoch;
@@ -113,7 +118,10 @@ static const MettleHashMemo *mettle_hash_memo(const char *str) {
   if (memo->key == str) {
     return memo;
   }
-  for (const unsigned char *p = (const unsigned char *)str; *p; p++) {
+  if (!string_is_interned(str)) {
+    return NULL;
+  }
+  for (; *p; p++) {
     wide ^= (size_t)*p;
     wide *= METTLE_FNV1A_PRIME;
     narrow ^= *p;
@@ -122,13 +130,15 @@ static const MettleHashMemo *mettle_hash_memo(const char *str) {
   memo->key = str;
   memo->wide = wide;
   memo->narrow = narrow;
+  memo->length = (unsigned int)(p - (const unsigned char *)str);
   return memo;
 }
 
 size_t mettle_fnv1a_hash(const char *str) {
+  const MettleHashMemo *memo = mettle_hash_memo(str);
   size_t hash = METTLE_FNV1A_OFFSET_BASIS;
-  if (string_is_interned(str)) {
-    return mettle_hash_memo(str)->wide;
+  if (memo) {
+    return memo->wide;
   }
   for (const unsigned char *p = (const unsigned char *)str; *p; p++) {
     hash ^= (size_t)*p;
@@ -138,15 +148,34 @@ size_t mettle_fnv1a_hash(const char *str) {
 }
 
 unsigned int mettle_fnv1a32_hash(const char *str) {
+  const MettleHashMemo *memo = mettle_hash_memo(str);
   unsigned int hash = 2166136261u;
-  if (string_is_interned(str)) {
-    return mettle_hash_memo(str)->narrow;
+  if (memo) {
+    return memo->narrow;
   }
   for (const unsigned char *p = (const unsigned char *)str; *p; p++) {
     hash ^= *p;
     hash *= 16777619u;
   }
   return hash;
+}
+
+int mettle_name_hash(const char *str, unsigned int *hash, size_t *length) {
+  const MettleHashMemo *memo = mettle_hash_memo(str);
+  const unsigned char *p = (const unsigned char *)str;
+  unsigned int narrow = 2166136261u;
+  if (memo) {
+    *hash = memo->narrow;
+    *length = memo->length;
+    return 1;
+  }
+  for (; *p; p++) {
+    narrow ^= *p;
+    narrow *= 16777619u;
+  }
+  *hash = narrow;
+  *length = (size_t)(p - (const unsigned char *)str);
+  return 0;
 }
 
 const char *mettle_env_once(MettleEnvOnce *once, const char *name) {
