@@ -540,9 +540,10 @@ export fn log_near_one_accurate(f: float64, low_out: float64*) -> float64 {
 
 // ln x for normal x > 0 other than 1, its bound in bound_out
 @inline export fn log_quick(x: float64, low_out: float64*, bound_out: float64*) -> float64 {
-  var f: float64 = x - 1.0;
-  var size: float64 = double_double.magnitude(f);
-  if (size < 0.0078125) {
+  // 1 - 2^-7 < x < 1 + 2^-7, where x - 1 is exact
+  if ((uint64)(__mtl_f64_bits(x) - 0x3FEFC00000000001) < 0x5FFFFFFFFFFF) {
+    var f: float64 = x - 1.0;
+    var size: float64 = double_double.magnitude(f);
     *bound_out = size * (size * size * 8.881784197001252e-16 + 7.888609052210118e-31);
     return log_near_one(f, low_out);
   }
