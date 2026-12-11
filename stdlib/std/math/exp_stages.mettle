@@ -176,26 +176,6 @@ export fn exp_accurate_reduced(
   return result;
 }
 
-// 2^(k / 128) e^(r + r_low) = 2^exponent (high + low) within 2^-58, |r| <= ln2 / 256
-@inline export fn exp_fast_reduced(
-  k: int64,
-  r: float64,
-  r_low: float64,
-  low_out: float64*,
-  exponent_out: int32*
-) -> float64 {
-  var j: int64 = (k & 127) * 2;
-  var high: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j]);
-  var table_low: float64 = __mtl_f64_from_bits((int64)EXP_TABLE[j + 1]);
-  *exponent_out = (int32)(k >> 7);
-  var square: float64 = r * r;
-  var poly: float64 = square * ((0.5 + r * 0.16666666666666666) +
-                                square * (0.041666666666666664 + r * 0.008333333333333333) +
-                                (square * square) * 0.001388888888888889);
-  *low_out = high * r + (high * (r_low + poly) + table_low * (1.0 + r));
-  return high;
-}
-
 // x ln10 - k ln2 / 128 within 2^-108 for |x| < 324, k in k_out
 export fn reduce_ten(x: float64, k_out: int64*, low_out: float64*) -> float64 {
   var first_error: float64 = 0.0;
