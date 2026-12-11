@@ -64,7 +64,7 @@ Pi - Pf -> sl * (c1l + sl * c2 + {expansion});
 (high + low - Pi) / Pi -> ((high + low - Pf) - (Pi - Pf)) / Pi;
 '''
 
-CELLS = 65
+CELLS = 128
 WIDE = '0x1.921fce663e25dp-8'
 SL = '0x1.9221p-60'
 
