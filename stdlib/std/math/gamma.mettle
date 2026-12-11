@@ -85,6 +85,11 @@ export fn tgamma(x: float64) -> float64 {
       var clear: bool = false;
       var rounded: float64 = double_double.round_if_within(high, low, bound, &clear);
       if (clear) { return rounded; }
+    } else if ((uint32)(exponent + 1021) < 2043) {
+      var scaled: float64 = high + (low - bound);
+      if (scaled == high + (low + bound)) {
+        return scaled * double_double.power_of_two(exponent);
+      }
     } else {
       var down: float64 = double_double.scale_pair(high, low - bound, exponent);
       if (down == double_double.scale_pair(high, low + bound, exponent)) { return down; }
