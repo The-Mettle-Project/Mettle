@@ -643,6 +643,17 @@ export fn run_cases(count: int64, set_round: fn(int32) -> void) {
   unary_f32("f32_asin", f32_asin, 7, count, set_round);
   unary_f32("f32_acos", f32_acos, 7, count, set_round);
   unary_f32("f32_atan", f32_atan, 0, count, set_round);
+  unary_f32("f32_exp10", f32_exp10, 18, count, set_round);
+  unary_f32("f32_exp2m1", f32_exp2m1, 3, count, set_round);
+  unary_f32("f32_exp10m1", f32_exp10m1, 18, count, set_round);
+  unary_f32("f32_log2p1", f32_log2p1, 5, count, set_round);
+  unary_f32("f32_log10p1", f32_log10p1, 5, count, set_round);
+  unary_f32("f32_sinpi", f32_sinpi, 19, count, set_round);
+  unary_f32("f32_cospi", f32_cospi, 19, count, set_round);
+  unary_f32("f32_tanpi", f32_tanpi, 19, count, set_round);
+  unary_f32("f32_asinpi", f32_asinpi, 7, count, set_round);
+  unary_f32("f32_acospi", f32_acospi, 7, count, set_round);
+  unary_f32("f32_atanpi", f32_atanpi, 9, count, set_round);
   unary_f32("f32_sinh", f32_sinh, 14, count, set_round);
   unary_f32("f32_cosh", f32_cosh, 14, count, set_round);
   unary_f32("f32_asinh", f32_asinh, 0, count, set_round);
@@ -662,6 +673,7 @@ export fn run_cases(count: int64, set_round: fn(int32) -> void) {
   unary_f32("f32_abs", f32_abs, 0, count, set_round);
   binary_f32("f32_pow", f32_pow, 12, count, set_round);
   binary_f32("f32_atan2", f32_atan2, 0, count, set_round);
+  binary_f32("f32_atan2pi", f32_atan2pi, 0, count, set_round);
   binary_f32("f32_hypot", f32_hypot, 0, count, set_round);
   binary_f32("f32_min", f32_min, 0, count, set_round);
   binary_f32("f32_max", f32_max, 0, count, set_round);

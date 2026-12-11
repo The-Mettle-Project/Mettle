@@ -21,7 +21,10 @@ static const struct {
   {"exp", mpfr_exp},     {"exp2", mpfr_exp2},   {"expm1", mpfr_expm1},   {"log", mpfr_log},
   {"log2", mpfr_log2},   {"log10", mpfr_log10}, {"log1p", mpfr_log1p},   {"cbrt", mpfr_cbrt},
   {"rsqrt", mpfr_rec_sqrt}, {"erf", mpfr_erf},  {"erfc", mpfr_erfc},     {"lgamma", lngamma},
-  {"tgamma", mpfr_gamma},
+  {"tgamma", mpfr_gamma},   {"exp10", mpfr_exp10},     {"exp2m1", mpfr_exp2m1},
+  {"exp10m1", mpfr_exp10m1}, {"log2p1", mpfr_log2p1},   {"log10p1", mpfr_log10p1},
+  {"sinpi", mpfr_sinpi},     {"cospi", mpfr_cospi},     {"tanpi", mpfr_tanpi},
+  {"asinpi", mpfr_asinpi},   {"acospi", mpfr_acospi},   {"atanpi", mpfr_atanpi},
 };
 
 static const mpfr_rnd_t modes[] = {MPFR_RNDN, MPFR_RNDZ, MPFR_RNDD, MPFR_RNDU};
