@@ -1016,6 +1016,29 @@ const TGAMMA_ASYMPTOTIC_NEAR: uint64[26] = [
   0xC0090C04FBD840A6, 0xBC95D2FBFE47E148
 ];
 
+// gamma(2 + i / 8 + 1/16 + t) for |t| <= 1/16 as c0 + c1 t + .. + c8 t^8 within 2^-53.8 of it,
+// for cells i = 0 .. 7: tests/math/sollya/gamma_cells.py
+const GAMMA_CELLS: uint64[72] = [
+  0x3ff072e89074396b, 0x3fde6b32f0f3065a, 0x3fdb72bcf7e76da1, 0x3fb9a5838a009719,
+  0x3fb325e3cdab9c11, 0x3f6e6222d27acaa7, 0x3f84b91b089398f8, 0xbf5f7fc8971857a2,
+  0x3f5b686016aff4b0, 0x3ff182955f7a32e5, 0x3fe2cf401ed818ce, 0x3fde4eeb71d9b0dc,
+  0x3fc1bbb8971b7cfc, 0x3fb4525b786d2242, 0x3f862fb6fe62d6b3, 0x3f8297302b9a4272,
+  0xbf42329967da2f0e, 0x3f5288705fbe0f4e, 0x3ff2cf08bcbb43d5, 0x3fe6d3848000115f,
+  0x3fe110070a68d027, 0x3fc7134cf82b4c36, 0x3fb69839d60d14f0, 0x3f91fefc9d91a757,
+  0x3f8283ff8adefbd8, 0x3f3bcace905d1d7f, 0x3f4c49175d53ad12, 0x3ff45fe97924ba04,
+  0x3feb6296b60322dd, 0x3fe380b4f845f7a5, 0x3fcd1f1361893ba3, 0x3fb9f5c69a83083e,
+  0x3f992cda7a74120f, 0x3f84033ddc9f0a7a, 0x3f5420c61ca9a003, 0x3f49097669b45667,
+  0x3ff63f010905fec7, 0x3ff05070b1e4da53, 0x3fe68dbbfddb80f2, 0x3fd213a524c464fb,
+  0x3fbe813bd4a67e87, 0x3fa096bfcb0623df, 0x3f86e4ba6391d1e8, 0x3f60479b7e9a252b,
+  0x3f4913c8b1eabbd1, 0x3ff8788ca2415d9a, 0x3ff35c5ef5e2da15, 0x3fea527675f1cbc1,
+  0x3fd63e329e9b2dae, 0x3fc232e89215bee2, 0x3fa5424c1cb7e5d3, 0x3f8b28f3ac421340,
+  0x3f66d9ea66bfafc5, 0x3f4c20fdadcccb6b, 0x3ffb1baafc26bd82, 0x3ff6ee2cdd171b2f,
+  0x3feef25fe9bd44e8, 0x3fdb3e1f3b798fb8, 0x3fc5f1da80603a0f, 0x3faade88f1402b93,
+  0x3f907a77750ba457, 0x3f6e5e55e4559a5e, 0x3f503fd78c20fb4a, 0x3ffe3aeabe1a2a8b,
+  0x3ffb23f60d89733d, 0x3ff24d4b9d72d5a6, 0x3fe0a5e3a148d880, 0x3fcaa917e12e7784,
+  0x3fb0dd6ad06f1519, 0x3f9446823b9ca88c, 0x3f73b238390bded3, 0x3f540830fe656ac5
+];
+
 @inline fn magnitude(x: float64) -> float64 {
   return __mtl_f64_from_bits(__mtl_f64_bits(x) & 0x7FFFFFFFFFFFFFFF);
 }
@@ -1542,6 +1565,60 @@ export fn lgamma_accurate(x: float64, low_out: float64*, bound_out: float64*) ->
   var product: float64 = factor * high;
   *low_out = __mtl_fma(factor, low, __mtl_fma(factor, high, -product));
   return product;
+}
+
+// gamma(z) for 2 <= z <= 3 within 2^-52.5 of it, for float32 results
+@inline export fn gamma_cell_coarse(z: float64) -> float64 {
+  var i: int64 = (int64)((z - 2.0) * 8.0);
+  // 3 itself takes the last cell
+  i = i - (i >> 3);
+  var t: float64 = z - ((float64)i * 0.125 + 2.0625);
+  var c: uint64* = &GAMMA_CELLS[0] + i * 9;
+  var square: float64 = t * t;
+  var fourth: float64 = square * square;
+  var low: float64 = __mtl_fma(
+    square,
+    __mtl_fma(t, entry(c, 3), entry(c, 2)),
+    __mtl_fma(t, entry(c, 1), entry(c, 0))
+  );
+  var high: float64 = __mtl_fma(
+    square,
+    __mtl_fma(t, entry(c, 7), entry(c, 6)),
+    __mtl_fma(t, entry(c, 5), entry(c, 4))
+  );
+  return __mtl_fma(fourth, __mtl_fma(fourth, entry(c, 8), high), low);
+}
+
+// ln gamma(x) for 0.5 <= x < 12 within 2^-51 of it, (x - root) times the cell's polynomial in
+// x - center, for float32 x
+@inline export fn lgamma_cell_coarse(x: float64) -> float64 {
+  var c: uint64* = &LGAMMA_CELLS[0] + ((__mtl_f64_bits(x) >> 48) - 0x3FE0) * 16;
+  return (x - entry(c, 15)) * cell_coarse(c, x - entry(c, 14));
+}
+
+// ln gamma(1 + x) for -0.5 <= x < 0.5 within 2^-51 of it, x times the polynomial of 1 + x's cell
+@inline export fn lgamma_one_plus_coarse(x: float64) -> float64 {
+  var shifted: float64 = 1.0 + x;
+  var c: uint64* = &LGAMMA_CELLS[0] + ((__mtl_f64_bits(shifted) >> 48) - 0x3FE0) * 16;
+  return x * cell_coarse(c, shifted - entry(c, 14));
+}
+
+// q0 + q1 v + .. + q10 v^10 from a cell of LGAMMA_CELLS, its pairs' high parts alone
+@inline fn cell_coarse(c: uint64*, v: float64) -> float64 {
+  var square: float64 = v * v;
+  var fourth: float64 = square * square;
+  var low: float64 = __mtl_fma(
+    square,
+    __mtl_fma(v, entry(c, 6), entry(c, 4)),
+    __mtl_fma(v, entry(c, 2), entry(c, 0))
+  );
+  var middle: float64 = __mtl_fma(
+    square,
+    __mtl_fma(v, entry(c, 10), entry(c, 9)),
+    __mtl_fma(v, entry(c, 8), entry(c, 7))
+  );
+  var high: float64 = __mtl_fma(square, entry(c, 13), __mtl_fma(v, entry(c, 12), entry(c, 11)));
+  return __mtl_fma(fourth, __mtl_fma(fourth, high, middle), low);
 }
 
 // ln gamma(x) as a pair for 0.5 <= x < 12
