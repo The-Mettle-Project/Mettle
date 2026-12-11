@@ -51,10 +51,13 @@ export fn tan(x: float64) -> float64 {
   if (a < 1647099.0) {
     var low: float64 = 0.0;
     var found: bool = false;
-    var high: float64 = trig_stages.tangent_pair(a, __mtl_f64_bits(x), &low, &found);
+    var outward: float64 = 1.0;
+    var high: float64 = trig_stages.tangent_pair(a, __mtl_f64_bits(x), &low, &found, &outward);
     var bound: float64 = high * 8.4e-20;
-    var rounded: float64 = high + (low - bound);
-    if (found && rounded == high + (low + bound)) { return rounded; }
+    var rounded: float64 = __mtl_fma(high, outward, __mtl_fma(low, outward, -bound));
+    if (found && rounded == __mtl_fma(high, outward, __mtl_fma(low, outward, bound))) {
+      return rounded;
+    }
   }
   return tangent_settled(__mtl_f64_bits(x));
 }
