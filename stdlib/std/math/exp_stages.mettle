@@ -354,6 +354,18 @@ export fn exp_coarse_reduced(k: int64, r: float64) -> float64 {
   return table * poly * __mtl_f64_from_bits((1023 + (k >> 7)) << 52);
 }
 
+@inline export fn exp_coarse_shifted(shifted_bits: int64, r: float64) -> float64 {
+  var table: int64 = (int64)EXP_TABLE[(shifted_bits & 127) * 2];
+  var scaled: float64 = __mtl_f64_from_bits(table + ((shifted_bits >> 7) << 52));
+  var square: float64 = r * r;
+  var upper: float64 = __mtl_fma(
+    square,
+    __mtl_fma(r, 0.008333333333333333, 0.041666666666666664),
+    __mtl_fma(r, 0.16666666666666666, 0.5)
+  );
+  return scaled * __mtl_fma(square, upper, 1.0 + r);
+}
+
 export fn expm1_small(x: float64, low_out: float64*) -> float64 {
   var square_error: float64 = 0.0;
   var square: float64 = double_double.exact_product(x, x, &square_error);
