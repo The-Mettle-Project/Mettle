@@ -629,6 +629,22 @@ fn erfc_double(z: float64) -> float64 {
 }
 
 export fn f32_erf(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  // 2^-126 <= |x| < 4
+  if (size - (uint32)0x00800000 < (uint32)0x40000000) {
+    var wide: float64 = (float64)x;
+    var y: float64 = 0.0;
+    if (size < 0x3D800000) {
+      y = erf_stages.erf_small_coarse(wide);
+    } else {
+      y = erf_stages.erf_piece_coarse(fabs(wide)) * sign_with(wide, 0x3FF0000000000000);
+    }
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return erf_slow(x);
+}
+
+@noinline fn erf_slow(x: float32) -> float32 {
   if (x != x || x == 0.0) { return x; }
   var wide: float64 = (float64)x;
   var a: float64 = fabs(wide);
@@ -658,6 +674,36 @@ export fn f32_erf(x: float32) -> float32 {
 }
 
 export fn f32_erfc(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  // -4 < x < 10.5
+  if (wide > -4.0 && wide < 10.5) {
+    var y: float64 = 0.0;
+    if (wide >= 0.5) {
+      y = erf_stages.erfc_far_coarse(wide);
+      // under 2^-126 the float32 grid matches the one 2^-126 higher, so the bit test holds there
+      if (y < 1.1754943508222875e-38) {
+        var raised: float64 = y + 1.1754943508222875e-38;
+        if (((__mtl_f64_bits(raised) + 64) & 0x0FFFFFFF) > 128) {
+          return f32_from_bits(__mtl_f32_bits((float32)raised) - (uint32)0x00800000);
+        }
+        return erfc_slow(x);
+      }
+    } else if (size < 0x3D800000) {
+      y = 1.0 - erf_stages.erf_small_coarse(wide);
+    } else {
+      y = __mtl_fma(
+        erf_stages.erf_piece_coarse(fabs(wide)),
+        -sign_with(wide, 0x3FF0000000000000),
+        1.0
+      );
+    }
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return erfc_slow(x);
+}
+
+@noinline fn erfc_slow(x: float32) -> float32 {
   if (x != x) { return x; }
   var wide: float64 = (float64)x;
   var a: float64 = fabs(wide);
