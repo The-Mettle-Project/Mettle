@@ -488,6 +488,64 @@ const LOG10_STEPS: uint64[256] = [
   );
 }
 
+// x = 2^steps_out c (1 + r) with c from LOG_STEPS, for normal x > 0; r returned, c's index in
+// index_out
+@inline fn log_coarse_reduce(x: float64, steps_out: float64*, index_out: int64*) -> float64 {
+  var bits: int64 = __mtl_f64_bits(x);
+  var offset: int64 = bits - 0x3FE6000000000000;
+  var index: int64 = (offset >> 45) & 127;
+  *index_out = index;
+  *steps_out = (float64)(offset >> 52);
+  var z: float64 = __mtl_f64_from_bits(bits - (offset & -4503599627370496));
+  return __mtl_fma(z, __mtl_f64_from_bits((int64)LOG_STEPS[index * 3]), -1.0);
+}
+
+// ln(1 + r) for |r| <= 2^-7 within 2^-52 of it, for float32 results
+@inline export fn log1p_coarse_series(r: float64) -> float64 {
+  var square: float64 = r * r;
+  var low: float64 = __mtl_fma(r, 0.3333333333333333, -0.5);
+  var middle: float64 = __mtl_fma(r, 0.2, -0.25);
+  var high: float64 = __mtl_fma(r, 0.14285714285714285, -0.16666666666666666);
+  return __mtl_fma(square, __mtl_fma(square, __mtl_fma(square, high, middle), low), r);
+}
+
+// ln x within 2^-51 of it for normal x > 0 with |x - 1| >= 2^-7, for float32 results
+@inline export fn log_coarse(x: float64) -> float64 {
+  var steps: float64 = 0.0;
+  var index: int64 = 0;
+  var r: float64 = log_coarse_reduce(x, &steps, &index);
+  var entry: uint64* = &LOG_STEPS[0] + index * 3;
+  var table: float64 = __mtl_f64_from_bits((int64)entry[1]) + __mtl_f64_from_bits((int64)entry[2]);
+  return __mtl_fma(steps, 0.6931471805599453, table) + log1p_coarse_series(r);
+}
+
+// log2 x within 2^-51 of it for normal x > 0 with |x - 1| >= 2^-7, for float32 results
+@inline export fn log2_coarse(x: float64) -> float64 {
+  var steps: float64 = 0.0;
+  var index: int64 = 0;
+  var r: float64 = log_coarse_reduce(x, &steps, &index);
+  var entry: uint64* = &LOG2_STEPS[0] + index * 2;
+  // k and the table's high part are multiples of 2^-42 under 2^11, so the sum is exact
+  var shift: float64 = steps + __mtl_f64_from_bits((int64)entry[0]);
+  var rest: float64 = __mtl_fma(
+    log1p_coarse_series(r),
+    1.4426950408889634,
+    __mtl_f64_from_bits((int64)entry[1])
+  );
+  return shift + rest;
+}
+
+// log10 x within 2^-51 of it for normal x > 0 with |x - 1| >= 2^-7, for float32 results
+@inline export fn log10_coarse(x: float64) -> float64 {
+  var steps: float64 = 0.0;
+  var index: int64 = 0;
+  var r: float64 = log_coarse_reduce(x, &steps, &index);
+  var entry: uint64* = &LOG10_STEPS[0] + index * 2;
+  var table: float64 = __mtl_f64_from_bits((int64)entry[0]) + __mtl_f64_from_bits((int64)entry[1]);
+  return __mtl_fma(steps, 0.3010299956639812, table) +
+         log1p_coarse_series(r) * 0.4342944819032518;
+}
+
 // ln(1 + f) for 0 < |f| < 2^-7 within 2^-66
 @inline export fn log_near_one(f: float64, low_out: float64*) -> float64 {
   var square_error: float64 = 0.0;

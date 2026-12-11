@@ -396,6 +396,23 @@ fn f32_log_edge(x: float32, result_out: float32*) -> bool {
 }
 
 @inline export fn f32_log(x: float32) -> float32 {
+  var bits: uint32 = __mtl_f32_bits(x);
+  // positive normal x
+  if (bits - (uint32)0x00800000 < (uint32)0x7F000000) {
+    var wide: float64 = (float64)x;
+    var y: float64 = 0.0;
+    // |x - 1| < 2^-7
+    if (bits - (uint32)0x3F7E0000 < (uint32)0x00030000) {
+      y = log_stages.log1p_coarse_series(wide - 1.0);
+    } else {
+      y = log_stages.log_coarse(wide);
+    }
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return log_slow(x);
+}
+
+@noinline fn log_slow(x: float32) -> float32 {
   var edge: float32 = 0.0;
   if (f32_log_edge(x, &edge)) { return edge; }
   var exponent: float64 = 0.0;
@@ -415,6 +432,23 @@ fn f32_log_edge(x: float32, result_out: float32*) -> bool {
 }
 
 @inline export fn f32_log2(x: float32) -> float32 {
+  var bits: uint32 = __mtl_f32_bits(x);
+  if (bits - (uint32)0x00800000 < (uint32)0x7F000000) {
+    // a power of two has an exact result
+    if ((bits & (uint32)0x007FFFFF) == 0) { return (float32)((int32)(bits >> 23) - 127); }
+    var wide: float64 = (float64)x;
+    var y: float64 = 0.0;
+    if (bits - (uint32)0x3F7E0000 < (uint32)0x00030000) {
+      y = log_stages.log1p_coarse_series(wide - 1.0) * 1.4426950408889634;
+    } else {
+      y = log_stages.log2_coarse(wide);
+    }
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return log2_slow(x);
+}
+
+@noinline fn log2_slow(x: float32) -> float32 {
   var edge: float32 = 0.0;
   if (f32_log_edge(x, &edge)) { return edge; }
   var exponent: float64 = 0.0;
@@ -445,6 +479,21 @@ fn f32_log_edge(x: float32, result_out: float32*) -> bool {
 }
 
 @inline export fn f32_log10(x: float32) -> float32 {
+  var bits: uint32 = __mtl_f32_bits(x);
+  if (bits - (uint32)0x00800000 < (uint32)0x7F000000) {
+    var wide: float64 = (float64)x;
+    var y: float64 = 0.0;
+    if (bits - (uint32)0x3F7E0000 < (uint32)0x00030000) {
+      y = log_stages.log1p_coarse_series(wide - 1.0) * 0.4342944819032518;
+    } else {
+      y = log_stages.log10_coarse(wide);
+    }
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return log10_slow(x);
+}
+
+@noinline fn log10_slow(x: float32) -> float32 {
   var edge: float32 = 0.0;
   if (f32_log_edge(x, &edge)) { return edge; }
   // 10^k for k in 1..10 is a float32 with an exact logarithm
@@ -1227,6 +1276,25 @@ export fn f32_expm1(x: float32) -> float32 {
 }
 
 export fn f32_log1p(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  // below 2^-25 the result is x less x^2 / 2, under half an ulp of x
+  if (size < 0x33000000) {
+    if (size == 0) { return x; }
+    return (float32)(wide - wide * wide * 0.5);
+  }
+  var y: float64 = 0.0;
+  if (size < 0x3C000000) {
+    y = log_stages.log1p_coarse_series(wide);
+  } else {
+    if (!(wide > -1.0 && size < 0x7F800000)) { return log1p_slow(x); }
+    y = log_stages.log_coarse(1.0 + wide);
+  }
+  if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  return log1p_slow(x);
+}
+
+@noinline fn log1p_slow(x: float32) -> float32 {
   var wide: float64 = (float64)x;
   if (wide > -1.0 && wide <= 3.40282347e38) {
     var found: bool = false;
@@ -1256,15 +1324,34 @@ export fn f32_log1p(x: float32) -> float32 {
 }
 
 export fn f32_log2p1(x: float32) -> float32 {
-  return log_base_one_plus(x, false);
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  // 2^-125 <= |x| < 2^-7 has a normal result
+  if (size - (uint32)0x01000000 < (uint32)0x3B000000) {
+    var y: float64 = log_stages.log1p_coarse_series(wide) * 1.4426950408889634;
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  } else if (size >= 0x3C000000 && wide > -1.0 && size < 0x7F800000) {
+    var y: float64 = log_stages.log2_coarse(1.0 + wide);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return log_base_one_plus_slow(x, false);
 }
 
 export fn f32_log10p1(x: float32) -> float32 {
-  return log_base_one_plus(x, true);
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  // 2^-124 <= |x| < 2^-7 has a normal result
+  if (size - (uint32)0x01800000 < (uint32)0x3A800000) {
+    var y: float64 = log_stages.log1p_coarse_series(wide) * 0.4342944819032518;
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  } else if (size >= 0x3C000000 && wide > -1.0 && size < 0x7F800000) {
+    var y: float64 = log_stages.log10_coarse(1.0 + wide);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return log_base_one_plus_slow(x, true);
 }
 
-// log_b(1 + x) for b = 2 or 10 as ln(1 + x) log_b e
-@inline fn log_base_one_plus(x: float32, ten: bool) -> float32 {
+@noinline fn log_base_one_plus_slow(x: float32, ten: bool) -> float32 {
   var wide: float64 = (float64)x;
   if (wide > -1.0 && wide <= 3.40282347e38) {
     var y: float64 = log1p_coarse(wide) * (if (ten) 0.4342944819032518 else 1.4426950408889634);
