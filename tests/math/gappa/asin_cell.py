@@ -197,7 +197,7 @@ def root_span(k):
     return max(-1 / 128, -k / 128), min(1 / 128, ROOT_TOP - k / 128)
 
 
-def root_bound(k, coefficients):
+def root_bound(k, coefficients, whole):
     constants = ''.join('%s = %s;\n' % (n, v.hex()) for n, v in zip(ROOT_NAMES, coefficients))
     low_v, high_v = root_span(k)
     text = ROOT.format(
@@ -207,6 +207,8 @@ def root_bound(k, coefficients):
         sl='%db-102' % (2 ** 50 + 1),
         errors=errors(ROOT),
     )
+    if whole:
+        text = text.replace('e17 in [-1b-52, 1b-52]', 'e17 in [0, 0]')
     error, ratio = run(text)
     return error + (ROOT_FIT + ROOT_LOW) * (1 + error) * (1 + ROOT_FIT), ratio
 
@@ -261,18 +263,20 @@ def main():
     roots = root_cells()
     assert len(roots) == ROOT_CELLS
     for k, coefficients in enumerate(roots):
-        rooted, ratio = root_bound(k, coefficients)
+        rooted, ratio = root_bound(k, coefficients, False)
+        taken, taken_ratio = root_bound(k, coefficients, True)
         low_v, high_v = root_span(k)
-        h_low = math.asin(math.sqrt(k / 128 + low_v)) * (1 - 2 * ratio) * (1 - 1e-12)
-        h_high = math.asin(math.sqrt(k / 128 + high_v)) * (1 + 2 * ratio) * (1 + 1e-12)
-        half, half_ratio = turn(h_low, h_high, ratio, rooted, (2, 2), HALF_PI)
-        whole, whole_ratio = turn(h_low, h_high, ratio, rooted, (2, 2), PI)
+        spread = 2 * max(ratio, taken_ratio)
+        h_low = math.asin(math.sqrt(k / 128 + low_v)) * (1 - spread) * (1 - 1e-12)
+        h_high = math.asin(math.sqrt(k / 128 + high_v)) * (1 + spread) * (1 + 1e-12)
+        half, half_ratio = turn(h_low, h_high, taken_ratio, taken, (2, 2), HALF_PI)
+        whole, whole_ratio = turn(h_low, h_high, taken_ratio, taken, (2, 2), PI)
         needs['asin'] = max(needs['asin'], need(half, half_ratio))
         needs['asinpi'] = max(needs['asinpi'], over_pi(half))
         needs['acos'] = max(needs['acos'], need(rooted, ratio), need(whole, whole_ratio))
         needs['acospi'] = max(needs['acospi'], over_pi(rooted), over_pi(whole))
-        print('root cell %d pair %.4g low/high %.4g asin turn %.4g acos from pi %.4g'
-              % (k, rooted, ratio, half, whole), flush=True)
+        print('root cell %d pair %.4g whole %.4g low/high %.4g asin turn %.4g acos from pi %.4g'
+              % (k, rooted, taken, ratio, half, whole), flush=True)
     failed = 0
     for name, value in needs.items():
         bound = tested(name)
