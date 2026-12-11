@@ -3,6 +3,7 @@
 
 long long mir_encode_last_spills = 0;
 #include "codegen/binary/mir_annotate.h"
+#include "codegen/binary/mir_cfg.h"
 #include "codegen/binary/mir_relax.h"
 #include "ir/ir_optimize.h"
 #include "codegen/binary/simd_internal.h"
@@ -4638,10 +4639,13 @@ static const MirEncodeHandler MIR_ENCODERS[MIR_OPCODE_COUNT] = {
 static char *mir_scan_loop_alignment(const MirFunction *fn) {
   char *align_label = (char *)calloc(fn->insn_count ? fn->insn_count : 1, 1);
   MirEncNameMap labels = {NULL, NULL, 0};
+  MirCfg cfg;
+  int shaped;
 
   if (!align_label) {
     return NULL;
   }
+  shaped = mir_cfg_build_loops_only(&cfg, fn);
   if (mir_enc_name_map_init(&labels, fn->insn_count)) {
     for (size_t i = 0; i < fn->insn_count; i++) {
       const MirInst *in = &fn->insns[i];
@@ -4671,6 +4675,13 @@ static char *mir_scan_loop_alignment(const MirFunction *fn) {
     }
     if (header < 0 || (size_t)header >= b) {
       continue;
+    }
+    if (shaped) {
+      int loop = cfg.blocks[cfg.block_of[header]].loop_header;
+      if (loop < 0) {
+        continue;
+      }
+      header = cfg.blocks[loop].loop_top;
     }
     if (b - (size_t)header >= BINARY_LOOP_BIG_MIR_INSTRUCTIONS ||
         align_label[header] == 2) {
@@ -4702,6 +4713,9 @@ static char *mir_scan_loop_alignment(const MirFunction *fn) {
     }
   }
   mir_enc_name_map_free(&labels);
+  if (shaped) {
+    mir_cfg_free(&cfg);
+  }
   return align_label;
 }
 

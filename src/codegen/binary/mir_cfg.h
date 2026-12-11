@@ -14,6 +14,7 @@ typedef struct {
   int rpo;
   int loop_depth;
   int loop_header;
+  int loop_top;
 } MirCfgBlock;
 
 typedef struct {
@@ -51,6 +52,7 @@ typedef struct {
 
 int mir_cfg_build(MirCfg *cfg, const MirFunction *fn);
 int mir_cfg_build_defined(MirCfg *cfg, const MirFunction *fn);
+int mir_cfg_build_loops_only(MirCfg *cfg, const MirFunction *fn);
 int mir_cfg_last_in_block(const MirFunction *fn, size_t i);
 void mir_cfg_free(MirCfg *cfg);
 

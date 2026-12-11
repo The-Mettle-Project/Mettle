@@ -1,0 +1,116 @@
+// cold calls that rejoin the path above them, a long loop and a loop whose head is not its first
+// block: the answers are checked, and the suite reads where each function's padding lies.
+import "std/io";
+
+var g_slow: int64 = 0;
+
+@noinline fn slow(x: int64) -> int64 {
+  g_slow = g_slow + 1;
+  return x + 100;
+}
+
+@noinline fn rejoins(a: int64*, b: int64, c: int64, d: int64) -> int64 {
+  var s: int64 = a[0];
+  if (s != 0) {
+    s = slow(s);
+  }
+  s = s + a[1];
+  if (b != 0) {
+    s = slow(s + b);
+  }
+  s = s * 3 + a[2];
+  if (c != 0) {
+    s = slow(s - c);
+  }
+  s = s ^ a[3];
+  if (d != 0) {
+    s = slow(s + d);
+  }
+  s = s + a[4];
+  if (s < 0) {
+    s = slow(s);
+  }
+  s = s * 5 + a[5];
+  if (s == 7) {
+    s = slow(s);
+  }
+  return s + a[6];
+}
+
+@noinline fn long_loop(a: int64*, n: int64) -> int64 {
+  var s: int64 = 1;
+  var i: int64 = 0;
+  while (i < n) {
+    var x: int64 = a[i & 7];
+    s = s * 31 + x;
+    s = s ^ (s >> 7);
+    s = s + (x << 3);
+    s = s * 17 - (x ^ i);
+    s = s ^ (s >> 11);
+    s = s + a[(i + 3) & 7] * 5;
+    s = s ^ (s << 9);
+    s = s - a[(i + 5) & 7];
+    s = s * 13 + (s >> 17);
+    s = s ^ a[(i + 6) & 7] * 9;
+    s = s + (s << 3) - x;
+    s = s ^ (s >> 23);
+    i = i + 1;
+  }
+  return s;
+}
+
+@noinline fn halves(n: int64) -> int64 {
+  var count: int64 = 0;
+  var x: int64 = n;
+  while (x > 1) {
+    if (x % 2 == 0) {
+      x = x / 2;
+    } else {
+      x = 3 * x + 1;
+    }
+    count = count + 1;
+  }
+  return count;
+}
+
+fn main() -> int32 {
+  var a: int64[8] = [0, 5, 7, 9, 11, 13, 15, 17];
+  var quiet: int64 = rejoins(&a[0], 0, 0, 0);
+  var loud: int64 = rejoins(&a[0], 1, 2, 0);
+  // quiet: ((5 * 3 + 7) ^ 9) + 11 = 42, then 42 * 5 + 13 + 15
+  // loud: (((106 * 3 + 7) - 2 + 100) ^ 9) + 11 = 441, then 441 * 5 + 13 + 15
+  if (quiet != 238 || loud != 2233 || g_slow != 2) {
+    println("rejoins gave {quiet} and {loud}, slow ran {g_slow} times");
+    return 1;
+  }
+  var s: int64 = 1;
+  var i: int64 = 0;
+  while (i < 50) {
+    var x: int64 = a[i & 7];
+    s = s * 31 + x;
+    s = s ^ (s >> 7);
+    s = s + (x << 3);
+    s = s * 17 - (x ^ i);
+    s = s ^ (s >> 11);
+    s = s + a[(i + 3) & 7] * 5;
+    s = s ^ (s << 9);
+    s = s - a[(i + 5) & 7];
+    s = s * 13 + (s >> 17);
+    s = s ^ a[(i + 6) & 7] * 9;
+    s = s + (s << 3) - x;
+    s = s ^ (s >> 23);
+    i = i + 1;
+  }
+  var looped: int64 = long_loop(&a[0], 50);
+  if (looped != s) {
+    println("long_loop gave {looped} where {s}");
+    return 1;
+  }
+  var steps: int64 = halves(27);
+  if (steps != 111) {
+    println("halves gave {steps} where 111");
+    return 1;
+  }
+  println("ok");
+  return 0;
+}
