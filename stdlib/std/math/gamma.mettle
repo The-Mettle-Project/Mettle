@@ -81,7 +81,7 @@ export fn lgamma(x: float64) -> float64 {
 
 export fn tgamma(x: float64) -> float64 {
   var a: float64 = fabs(x);
-  if (a >= 1.925929944387236e-34 && x < 171.6243769563027 && x > -184.0 &&
+  if (a >= 1.925929944387236e-34 && x < 171.62437695630274 && x > -184.0 &&
       (x > 0.0 || x != (float64)(int64)x)) {
     var low: float64 = 0.0;
     var bound: float64 = 0.0;
@@ -108,7 +108,7 @@ export fn tgamma(x: float64) -> float64 {
   var whole: bool = a >= 4503599627370496.0 || x == (float64)(int64)x;
   if (x < 0.0 && whole) { return NAN(); }
   // from 0x1.573fae561f648p+7 the result overflows
-  if (x >= 171.6243769563027) { return x * 8.98846567431158e+307; }
+  if (x >= 171.62437695630274) { return x * 8.98846567431158e+307; }
   // (n - 1)! is exact for n up to 23
   if (whole && x <= 23.0) {
     var factorial: float64 = 1.0;

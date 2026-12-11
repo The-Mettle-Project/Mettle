@@ -545,6 +545,9 @@ export fn run_cases(count: int64, set_round: fn(int32) -> void) {
   unary("erfc", erfc, 15, count, set_round);
   unary("lgamma", lgamma, 13, count, set_round);
   unary("tgamma", tgamma, 17, count, set_round);
+  // 0x1.573fae561f647p+7, the last tgamma input below overflow, and the first past it
+  one("tgamma", tgamma, 171.6243769563027, set_round);
+  one("tgamma", tgamma, 171.62437695630274, set_round);
   unary("fixed_lgamma", fixed_log_gamma, 13, count, set_round);
   unary("accurate_lgamma", accurate_log_gamma, 13, count, set_round);
   unary("fast_lgamma", fast_log_gamma, 6, count, set_round);
