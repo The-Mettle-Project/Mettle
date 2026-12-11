@@ -3220,6 +3220,74 @@ typedef struct {
   MirEncNameMap branch_targets;
 } MirEncodeState;
 
+static int mir_keeps_setcc_bool(const MirFunction *fn, const MirInst *in,
+                                const MirVreg *b) {
+  int rclass;
+  int phys;
+
+  if ((in->op != MIR_MOV && in->op != MIR_MOVZX && in->op != MIR_MOVSX) ||
+      in->is_float) {
+    return 0;
+  }
+  if (in->dst.kind == MIR_OPK_MEM || in->dst.kind == MIR_OPK_STACKHOME) {
+    return 1;
+  }
+  if (in->dst.kind == MIR_OPK_PHYS) {
+    rclass = in->dst.rclass;
+    phys = in->dst.phys;
+  } else if (in->dst.kind == MIR_OPK_VREG && in->dst.vreg != MIR_VREG_NONE) {
+    if (!fn->vregs[in->dst.vreg].in_register) {
+      return 1;
+    }
+    rclass = fn->vregs[in->dst.vreg].rclass;
+    phys = fn->vregs[in->dst.vreg].phys;
+  } else {
+    return 0;
+  }
+  if (rclass != b->rclass || phys != b->phys) {
+    return 1;
+  }
+  return in->op != MIR_MOV && in->a.kind == MIR_OPK_VREG &&
+         in->a.vreg == in->dst.vreg;
+}
+
+static int mir_branch_reuses_setcc(MirEncodeState *st, const MirInst *in,
+                                   unsigned char *cc) {
+  MirFunction *fn = st->fn;
+  const MirInst *set;
+  const MirVreg *b;
+  size_t p = st->index;
+
+  if (in->is_float || in->a.kind != MIR_OPK_VREG || in->a.vreg == MIR_VREG_NONE ||
+      (in->cc != 0x84 && in->cc != 0x85) || st->fused_byte_load + 1 == p ||
+      st->fused_cmp_load + 1 == p || st->fused_mask_test + 1 == p) {
+    return 0;
+  }
+  if (!(in->op == MIR_JCC && in->b.kind == MIR_OPK_NONE) &&
+      !(in->op == MIR_CMPBR && in->b.kind == MIR_OPK_IMM && in->b.imm == 0)) {
+    return 0;
+  }
+  b = &fn->vregs[in->a.vreg];
+  if (!b->in_register) {
+    return 0;
+  }
+  while (p > 0 && fn->insns[p - 1].op != MIR_SETCC &&
+         (mir_cmp_gap_is_empty(fn, &st->branch_targets, &fn->insns[p - 1]) ||
+          mir_keeps_setcc_bool(fn, &fn->insns[p - 1], b))) {
+    p--;
+  }
+  if (p == 0 || fn->insns[p - 1].op != MIR_SETCC) {
+    return 0;
+  }
+  set = &fn->insns[p - 1];
+  if (set->is_float || (set->cc & 0xF0) != 0x90 ||
+      !mir_cmp_operand_reusable(fn, &set->dst, &in->a)) {
+    return 0;
+  }
+  *cc = (unsigned char)(0x80 | ((set->cc & 0x0F) ^ (in->cc == 0x84 ? 1 : 0)));
+  return 1;
+}
+
 typedef int (*MirEncodeHandler)(MirEncodeState *st, const MirInst *in);
 
 static int mir_emit_label_branch(MirEncodeState *st, unsigned char cc,
@@ -3582,6 +3650,13 @@ static int mir_encode_branch(MirEncodeState *st, const MirInst *in) {
     }
     case MIR_JCC: {
       int rok;
+      unsigned char flags_cc;
+      if (mir_branch_reuses_setcc(st, in, &flags_cc)) {
+        if (!mir_emit_label_branch(st, flags_cc, in->dst.sym)) {
+          ok = enc_err(fn, "out of memory in branch");
+        }
+        break;
+      }
       BinaryGpRegister creg = value_reg(fn, &in->a, SCRATCH_A, &rok);
       if (!rok ||
           !(in->b.kind == MIR_OPK_IMM
@@ -4460,6 +4535,14 @@ static int mir_encode_compare_branch(MirEncodeState *st, const MirInst *in) {
   }
   if (in->op != MIR_CMPBR) {
     return enc_err(fn, "unsupported MIR opcode in encoder");
+  }
+  unsigned char flags_cc;
+  if (mir_branch_reuses_setcc(st, in, &flags_cc)) {
+    st->prev_cmpbr = (size_t)-1;
+    if (!mir_emit_label_branch(st, flags_cc, in->dst.sym)) {
+      return enc_err(fn, "out of memory in cmpbr");
+    }
+    return 1;
   }
   if (mir_cmpbr_reuses_flags(st, in)) {
     ok = mir_cmpbr_emit_branch(st, in);
