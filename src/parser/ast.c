@@ -1499,6 +1499,10 @@ void ast_destroy_node(ASTNode *node) {
       ast_free_string(type_decl->name);
       ast_free_string(type_decl->base_type);
       ast_free_string(type_decl->binding);
+      for (size_t i = 0; i < type_decl->type_param_count; i++) {
+        ast_free_string(type_decl->type_params[i]);
+      }
+      free(type_decl->type_params);
       free(type_decl);
     }
     break;

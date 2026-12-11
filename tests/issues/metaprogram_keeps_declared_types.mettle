@@ -1,4 +1,3 @@
-// a metaprogram's build keeps both a plain and a generic declared type
 import "std/io";
 import "std/meta";
 

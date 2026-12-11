@@ -24755,12 +24755,7 @@ $issueRegressions = @(
   @{ Name = "sizeof_keeps_destination_width"; Entry = "tests/issues/sizeof_keeps_destination_width.mettle"; Args = @(); Expect = @("22 48 7") },
   @{ Name = "sizeof_private_pointer"; Entry = "tests/issues/sizeof_private_pointer/main.mettle"; Args = @(); Expect = @("40") },
   @{ Name = "string_const_into_byte_field"; Entry = "tests/issues/string_const_into_byte_field.mettle"; Args = @(); Expect = @("3 5 5 116") },
-  @{
-    Name = "metaprogram_keeps_declared_types"
-    Entry = "tests/issues/metaprogram_keeps_declared_types.mettle"
-    Args = @()
-    Expect = @("8 7")
-  },
+  @{ Name = "metaprogram_keeps_declared_types"; Entry = "tests/issues/metaprogram_keeps_declared_types.mettle"; Args = @(); Expect = @("8 7") },
   @{ Name = "err_mixed_width_bitwise"; Command = @("--build", "tests/issues/err_mixed_width_bitwise.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("Narrowing conversion from 'int64' to 'int32' needs a cast") },
   @{ Name = "docs_topic_riscv"; Command = @("docs", "riscv"); Refuse = @("no document named"); Expect = @("# RISC-V") },
   @{ Name = "docs_topic_bare_metal"; Command = @("docs", "bare-metal"); Refuse = @("no document named"); Expect = @("# Bare metal") }
