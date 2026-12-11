@@ -39,7 +39,7 @@ export fn log2(x: float64) -> float64 {
     var low: float64 = 0.0;
     var high: float64 = 0.0;
     var bound: float64 = 0.0;
-    if (fabs(x - 1.0) >= 0.0078125) {
+    if ((uint64)(bits - 0x3FEFC00000000001) >= 0x5FFFFFFFFFFF) {
       high = log_stages.log2_fast(x, &low);
       bound = 1.82e-20;
     } else {
@@ -95,7 +95,7 @@ export fn log10(x: float64) -> float64 {
     var low: float64 = 0.0;
     var high: float64 = 0.0;
     var bound: float64 = 0.0;
-    if (fabs(x - 1.0) >= 0.0078125) {
+    if ((uint64)(bits - 0x3FEFC00000000001) >= 0x5FFFFFFFFFFF) {
       high = log_stages.log10_fast(x, &low);
       bound = 5.2e-21;
     } else {
