@@ -17,23 +17,26 @@ import "std/math/hyper_stages" as hyper_stages;
 }
 
 export fn sinh(x: float64) -> float64 {
-  var a: float64 = fabs(x);
-  if (a < 0.25) {
+  var magnitude_bits: int64 = f64_bits(x) & 0x7FFFFFFFFFFFFFFF;
+  // 1/4 <= |x| < 22, the bits of 22 less those of 1/4
+  if ((uint64)(magnitude_bits - 0x3FD0000000000000) < 0x0066000000000000) {
+    var size: float64 = 0.0;
+    var low: float64 = 0.0;
+    var half: float64 = half_with_sign(x);
+    var high: float64 = half * hyper_stages.exp_spread(fabs(x), -1.0, &low, &size);
+    var bound: float64 = size * 4.2e-20;
+    var rounded: float64 = high + (half * low - bound);
+    if (rounded == high + (half * low + bound)) { return rounded; }
+    return sinh_settled(x);
+  }
+  if (magnitude_bits < 0x3FD0000000000000) {
     // below 2^-28 the result is x + x^3 / 6
-    if (a < 3.725290298461914e-09) { return round_with_tail(x, x > 0.0); }
+    if (magnitude_bits < 0x3E30000000000000) { return round_with_tail(x, x > 0.0); }
     var low: float64 = 0.0;
     var high: float64 = hyper_stages.sinh_small(x, &low);
     var bound: float64 = high * 7.0e-20;
     var rounded: float64 = high + (low - bound);
     if (rounded == high + (low + bound)) { return rounded; }
-  } else if (a < 22.0) {
-    var size: float64 = 0.0;
-    var low: float64 = 0.0;
-    var half: float64 = half_with_sign(x);
-    var high: float64 = half * hyper_stages.exp_spread(a, -1.0, &low, &size);
-    var bound: float64 = size * 4.2e-20;
-    var rounded: float64 = high + (half * low - bound);
-    if (rounded == high + (half * low + bound)) { return rounded; }
   }
   return sinh_settled(x);
 }
