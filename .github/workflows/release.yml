@@ -6,9 +6,13 @@ name: Release
 #     a Linux .tar.gz, fetched by install.sh / install.ps1;
 #   - the backend only (headers + static library), libmtlc-<tag>-<target>.{zip,
 #     tar.gz}, fetched by get-libmtlc.sh / get-libmtlc.ps1.
+# On a push to master, the same gated build replaces the assets of the rolling
+# "edge" prerelease, named mettle-edge-<target>.
 
 on:
   push:
+    branches:
+      - master
     tags:
       - "v*"
   workflow_dispatch:
@@ -21,6 +25,13 @@ on:
 permissions:
   contents: write   # needed to create/attach the Release
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/master' }}
+
+env:
+  LABEL: ${{ github.ref_type == 'tag' && github.ref_name || github.event_name == 'push' && 'edge' || github.event.inputs.tag }}
+
 jobs:
   package:
     name: Build & package (windows)
@@ -28,31 +39,38 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          if [ "$LABEL" = "edge" ]; then
+            echo "stamp=$(git describe --tags --match 'v*' --abbrev=7)" >> "$GITHUB_OUTPUT"
+          else
+            echo "stamp=$LABEL" >> "$GITHUB_OUTPUT"
+          fi
+
       # Build + full suite (build.bat runs the gate); a tag must pass tests to ship.
-      # METTLE_VERSION stamps the version into the binary (build.bat reads it);
-      # on a tag push it is the tag, otherwise the manual-dispatch label.
+      # METTLE_VERSION stamps the version into the binary (build.bat reads it).
       - name: Build and test
         shell: cmd
         # METTLE_NO_CODEVIEW avoids a MinGW gcc ICE in the CodeView emitter.
         env:
           METTLE_NO_CODEVIEW: "1"
-          METTLE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag }}
+          METTLE_VERSION: ${{ steps.version.outputs.stamp }}
         run: build.bat gcc
 
       - name: Stage release bundle
         id: stage
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
-          if ([string]::IsNullOrWhiteSpace($tag) -or $tag -eq 'development' -or $tag -eq 'master') {
-            $tag = "${{ github.event.inputs.tag }}"
-          }
-          $out = "mettle-$tag-windows-x64"
+          $out = "mettle-$env:LABEL-windows-x64"
           New-Item -ItemType Directory -Path $out | Out-Null
           Copy-Item bin\mettle.exe "$out\"
           Copy-Item -Recurse bin\stdlib "$out\stdlib"
@@ -70,12 +88,8 @@ jobs:
         id: libmtlc
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
-          if ([string]::IsNullOrWhiteSpace($tag) -or $tag -eq 'development' -or $tag -eq 'master') {
-            $tag = "${{ github.event.inputs.tag }}"
-          }
           .\tools\dist-libmtlc.ps1
-          $zip = "libmtlc-$tag-windows-x64.zip"
+          $zip = "libmtlc-$env:LABEL-windows-x64.zip"
           Compress-Archive -Path dist\libmtlc -DestinationPath $zip -Force
           echo "zip=$zip" >> $env:GITHUB_OUTPUT
           Write-Host "Packaged $zip"
@@ -84,17 +98,13 @@ jobs:
         id: installer
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
-          if ([string]::IsNullOrWhiteSpace($tag) -or $tag -eq 'development' -or $tag -eq 'master') {
-            $tag = "${{ github.event.inputs.tag }}"
-          }
           python -m pip install pillow==11.1.0 fonttools==4.59.2 brotli==1.2.0
           if ($LASTEXITCODE -ne 0) { throw "pip failed with exit code $LASTEXITCODE" }
           python installer\pack.py
           if ($LASTEXITCODE -ne 0) { throw "pack.py failed with exit code $LASTEXITCODE" }
           python installer\test_setup.py
           if ($LASTEXITCODE -ne 0) { throw "test_setup.py failed with exit code $LASTEXITCODE" }
-          $setup = "mettle-$tag-windows-x64-setup.exe"
+          $setup = "mettle-$env:LABEL-windows-x64-setup.exe"
           Copy-Item installer\out\Mettle-Setup.exe $setup -Force
           echo "setup=$setup" >> $env:GITHUB_OUTPUT
           Write-Host "Built $setup"
@@ -139,14 +149,16 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Build compiler
         run: |
-          tag="${{ github.ref_name }}"
-          if [ -z "$tag" ] || [ "$tag" = "development" ] || [ "$tag" = "master" ]; then
-            tag="${{ github.event.inputs.tag }}"
+          stamp="$LABEL"
+          if [ "$LABEL" = "edge" ]; then
+            stamp="$(git describe --tags --match 'v*' --abbrev=7)"
           fi
-          make -j"$(nproc)" EXTRA_CFLAGS="-DMETTLE_VERSION_RAW=$tag"
+          make -j"$(nproc)" EXTRA_CFLAGS="-DMETTLE_VERSION_RAW=$stamp"
 
       - name: Native ELF backend tests
         run: bash tools/test-elf-native.sh
@@ -161,11 +173,7 @@ jobs:
         id: stage
         shell: bash
         run: |
-          tag="${{ github.ref_name }}"
-          if [ -z "$tag" ] || [ "$tag" = "development" ] || [ "$tag" = "master" ]; then
-            tag="${{ github.event.inputs.tag }}"
-          fi
-          out="mettle-$tag-linux-x64"
+          out="mettle-$LABEL-linux-x64"
           mkdir -p "$out/bin"
           cp bin/mettle "$out/bin/"
           cp -r bin/stdlib "$out/stdlib"
@@ -186,12 +194,8 @@ jobs:
         id: libmtlc
         shell: bash
         run: |
-          tag="${{ github.ref_name }}"
-          if [ -z "$tag" ] || [ "$tag" = "development" ] || [ "$tag" = "master" ]; then
-            tag="${{ github.event.inputs.tag }}"
-          fi
           make dist-libmtlc
-          tar="libmtlc-$tag-linux-x64.tar.gz"
+          tar="libmtlc-$LABEL-linux-x64.tar.gz"
           tar -C dist -czf "$tar" libmtlc
           echo "tar=$tar" >> "$GITHUB_OUTPUT"
           echo "Packaged $tar"
@@ -226,3 +230,39 @@ jobs:
           # Notes are generated once by the windows job; regenerating here would
           # append a duplicate auto-notes block to the release body.
           generate_release_notes: false
+
+  publish-edge:
+    name: Publish the edge prerelease
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    needs: [package, package-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Describe the build
+        run: |
+          version="$(git describe --tags --match 'v*' --abbrev=7)"
+          date="$(git show -s --format=%cI HEAD)"
+          printf '{"commit":"%s","version":"%s","date":"%s"}\n' "$GITHUB_SHA" "$version" "$date" > dist/edge.json
+          printf 'Built from %s on master (%s), after the full test suite passed on Windows and Linux.\n' "$GITHUB_SHA" "$version" > notes.md
+          ls -l dist
+
+      - name: Move the edge tag and replace the assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git push --force origin "$GITHUB_SHA:refs/tags/edge"
+          if gh release view edge >/dev/null 2>&1; then
+            gh release edit edge --prerelease --title "Mettle edge (master)" --notes-file notes.md
+          else
+            gh release create edge --prerelease --verify-tag --title "Mettle edge (master)" --notes-file notes.md
+          fi
+          gh release upload edge dist/* --clobber
