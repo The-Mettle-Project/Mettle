@@ -656,12 +656,14 @@ const ROOT_CELLS: uint64[320] = [
   return asin_cell(s, low_out);
 }
 
-// asin(sqrt(z)) for z = (1 - a) / 2 and 1/sqrt(2) <= a < 1 as a pair, (s + s_low) R(z) with
-// sqrt(z) = s + s_low and R(z) from its cell, z = k / 128 + v with k rounded in any mode:
-// tests/math/gappa/asin_cell.py
-@inline fn asin_half_root(a: float64, low_out: float64*) -> float64 {
-  var z: float64 = (1.0 - a) * 0.5;
-  var s: float64 = __mtl_sqrt(z);
+// R(z) = asin(sqrt(z)) / sqrt(z) for z = (1 - a) / 2 and 1/sqrt(2) <= a < 1 as high + tail +
+// square rest, from the cell of z = k / 128 + v with k rounded in any mode
+@inline fn root_polynomial(
+  z: float64,
+  tail_out: float64*,
+  square_out: float64*,
+  rest_out: float64*
+) -> float64 {
   var shifted: float64 = z + 52776558133248.0;
   // k <= 19 fills the low bits of shifted
   var k: int64 = __mtl_f64_bits(shifted) & 31;
@@ -675,26 +677,55 @@ const ROOT_CELLS: uint64[320] = [
     __mtl_fma(v, cell(c, 5), cell(c, 4))
   );
   var far: float64 = __mtl_fma(square, cell(c, 10), __mtl_fma(v, cell(c, 9), cell(c, 8)));
-  var rest: float64 = __mtl_fma(fourth, far, near);
+  *rest_out = __mtl_fma(fourth, far, near);
+  *square_out = square;
   var slope: float64 = cell(c, 2);
   var linear: float64 = slope * v;
   var tail: float64 = __mtl_fma(slope, v, -linear) + __mtl_fma(v, cell(c, 3), cell(c, 1));
   var r0: float64 = cell(c, 0);
   var high: float64 = r0 + linear;
-  var base: float64 = ((r0 - high) + linear) + tail;
+  *tail_out = ((r0 - high) + linear) + tail;
+  return high;
+}
+
+// asin(sqrt(z)) for z = (1 - a) / 2 and 1/sqrt(2) <= a < 1 as a pair, (s + s_low) R(z) with
+// sqrt(z) = s + s_low: tests/math/gappa/asin_cell.py
+@inline fn asin_half_root(a: float64, low_out: float64*) -> float64 {
+  var z: float64 = (1.0 - a) * 0.5;
+  var s: float64 = __mtl_sqrt(z);
+  var tail: float64 = 0.0;
+  var square: float64 = 0.0;
+  var rest: float64 = 0.0;
+  var high: float64 = root_polynomial(z, &tail, &square, &rest);
   var product: float64 = s * high;
   // s / (2 z) is 1 / (2 s), and its division runs beside the square root
   var s_low: float64 = __mtl_fma(-s, s, z) * (s * (0.5 / z));
-  var low: float64 = __mtl_fma(s, base, __mtl_fma(s_low, high, __mtl_fma(s, high, -product)));
+  var low: float64 = __mtl_fma(s, tail, __mtl_fma(s_low, high, __mtl_fma(s, high, -product)));
   *low_out = __mtl_fma(s * square, rest, low);
   return product;
 }
 
+// base + base_low less 2 asin(sqrt(z)) as a pair for z = (1 - a) / 2 and 1/sqrt(2) <= a < 1,
+// the turn's fma taking -2 s times R's high part whole: tests/math/gappa/asin_cell.py
+@inline fn turned_root(base: float64, base_low: float64, a: float64, low_out: float64*) -> float64 {
+  var z: float64 = (1.0 - a) * 0.5;
+  var s: float64 = __mtl_sqrt(z);
+  var tail: float64 = 0.0;
+  var square: float64 = 0.0;
+  var rest: float64 = 0.0;
+  var high: float64 = root_polynomial(z, &tail, &square, &rest);
+  var twice: float64 = -2.0 * s;
+  var turned: float64 = __mtl_fma(twice, high, base);
+  var turned_low: float64 = __mtl_fma(twice, high, base - turned) + base_low;
+  var s_low: float64 = __mtl_fma(-s, s, z) * (s * (0.5 / z));
+  var angle_low: float64 = __mtl_fma(s * square, rest, __mtl_fma(s, tail, s_low * high));
+  *low_out = __mtl_fma(-2.0, angle_low, turned_low);
+  return turned;
+}
+
 // asin(a) for 1/sqrt(2) <= a < 1 as a pair, pi/2 - 2 asin(sqrt((1 - a) / 2))
 @inline export fn asin_root(a: float64, low_out: float64*) -> float64 {
-  var angle_low: float64 = 0.0;
-  var angle: float64 = asin_half_root(a, &angle_low);
-  return turned_by(1.5707963267948966, 6.123233995736766e-17, 2.0, angle, angle_low, low_out);
+  return turned_root(1.5707963267948966, 6.123233995736766e-17, a, low_out);
 }
 
 // acos(x) as a pair from angle + angle_low = asin(|x|), |x| < 1/sqrt(2)
@@ -712,13 +743,13 @@ const ROOT_CELLS: uint64[320] = [
 
 // acos(x) for 1/sqrt(2) <= a = |x| < 1 as a pair, 2 asin(sqrt((1 - a) / 2)) or pi less it
 @inline export fn acos_root(x: float64, a: float64, low_out: float64*) -> float64 {
-  var angle_low: float64 = 0.0;
-  var angle: float64 = asin_half_root(a, &angle_low);
   if (x > 0.0) {
+    var angle_low: float64 = 0.0;
+    var angle: float64 = asin_half_root(a, &angle_low);
     *low_out = 2.0 * angle_low;
     return 2.0 * angle;
   }
-  return turned_by(3.141592653589793, 1.2246467991473532e-16, 2.0, angle, angle_low, low_out);
+  return turned_root(3.141592653589793, 1.2246467991473532e-16, a, low_out);
 }
 
 // asin(a) for 2^-60 <= a < 1 as a pair within the bound asin tests: tests/math/gappa/asin_cell.py
