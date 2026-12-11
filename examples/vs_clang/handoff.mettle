@@ -1,0 +1,22 @@
+import "std/mem";
+
+struct Frame { samples: int32*; }
+
+fn main() -> int32 {
+  var f: Frame;
+  f.samples = (int32*)malloc(64);
+  if (f.samples == 0) { return 1; }
+  f.samples[0] = 1;
+  var energy: int32 = 0;
+  for n in 0..10 {
+    energy = energy + f.samples[0];
+    free(f.samples);
+    var next: int32* = (int32*)malloc(64);
+    if (next == 0) { return 1; }
+    next[0] = (int32)n;
+    if (n == 6) { free(next); }
+    f.samples = next;
+  }
+  free(f.samples);
+  return energy;
+}

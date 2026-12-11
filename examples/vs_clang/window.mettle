@@ -1,0 +1,14 @@
+import "std/mem";
+
+fn window(n: int64) -> int32 {
+  var w: int32* = (int32*)malloc(n * 4);
+  if (w == 0) { return 0; }
+  for i in 0..=n { w[i] = 1; }
+  var r: int32 = w[0];
+  free(w);
+  return r;
+}
+
+fn main() -> int32 {
+  return window(100);
+}

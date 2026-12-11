@@ -1,0 +1,9 @@
+fn clear(p: int32*, n: int64) {
+  for i in 0..=n { p[i] = 0; }
+}
+
+fn main() -> int32 {
+  var samples: int32[32];
+  clear(&samples[0], 32);
+  return samples[3];
+}

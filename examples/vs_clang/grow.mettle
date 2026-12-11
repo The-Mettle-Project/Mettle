@@ -1,0 +1,32 @@
+import "std/mem";
+
+struct Track { id: int32; range_m: int32; }
+struct Tracks { data: Track*; len: int64; cap: int64; }
+
+fn add(t: Tracks*, id: int32, range_m: int32) {
+  if (t.len == t.cap) {
+    var grown: Track* = (Track*)realloc(t.data, t.cap * 16);
+    if (grown == 0) { return; }
+    t.data = grown;
+    t.cap = t.cap * 2;
+  }
+  t.data[t.len].id = id;
+  t.data[t.len].range_m = range_m;
+  t.len = t.len + 1;
+}
+
+fn main() -> int32 {
+  var t: Tracks;
+  t.data = (Track*)malloc(16 * 8);
+  if (t.data == 0) { return 1; }
+  t.len = 0;
+  t.cap = 16;
+  add(&t, 1, 4200);
+  var lead: Track* = &t.data[0];
+  for i in 0..40 {
+    add(&t, (int32)i + 2, 9000 - (int32)i * 100);
+  }
+  var r: int32 = lead.range_m;
+  free(t.data);
+  return r;
+}

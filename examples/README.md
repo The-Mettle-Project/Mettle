@@ -191,6 +191,7 @@ Run a single suite:
 | [`tracy_demo/`](tracy_demo/) | Tracy profiler demo (`std/tracy`); see [tracy_demo/README.md](tracy_demo/README.md) |
 | [`gpu_vadd/`](gpu_vadd/) | GPU offload demo: a `kernel` compiled to PTX (or SPIR-V with `--emit-spirv`) and launched with `dispatch` (`std/gpu`); see [docs/gpu.md](../docs/gpu.md) |
 | [`gpu_inference/`](gpu_inference/) | A transformer feed-forward block on the GPU: rmsnorm, warp-per-row matvec, SwiGLU, softmax; checked against a CPU reference and timed against a captured launch graph |
+| [`vs_clang/`](vs_clang/) | Five memory bugs written in Mettle and in C: `mettle check` reports each, the clang 23.1.7 analyzer reports none; see [vs_clang/README.md](vs_clang/README.md) |
 | [`guessing-game/`](guessing-game/) | Simple interactive game |
 | [`direct_object_smoke/`](direct_object_smoke/) | Direct object backend smoke test |
 
