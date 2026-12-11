@@ -417,6 +417,7 @@ static void check(const char *line) {
   int fields = sscanf(line, "%31s %d %llu %llu %llu", name, &mode, &a, &b, &c);
   if (fields < 4 || mode < 0 || mode > 3) return;
   const char *base = name;
+  if (strncmp(base, "fast_", 5) == 0) base += 5;
   if (strncmp(base, "fixed_", 6) == 0) base += 6;
   if (strncmp(base, "digits_", 7) == 0) base += 7;
   if (strncmp(base, "accurate_", 9) == 0) base += 9;

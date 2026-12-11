@@ -4,7 +4,31 @@ import "std/math/double_double" as double_double;
 import "std/math/gamma_stages" as gamma_stages;
 
 export fn lgamma(x: float64) -> float64 {
-  if (x >= 12.0 && x < 4503599627370496.0) {
+  if (x < 12.0) {
+    if (x >= 0.5) {
+      var cell_low: float64 = 0.0;
+      var cell: float64 = gamma_stages.lgamma_cell(x, &cell_low);
+      var clear: bool = false;
+      var rounded: float64 = double_double.round_if_within(
+        cell,
+        cell_low,
+        __mtl_fma(cell, 5.421010862427522e-20, 7.466108948025751e-301),
+        &clear
+      );
+      if (clear) { return rounded; }
+    } else if (x >= 0.03125) {
+      var small_low: float64 = 0.0;
+      var small: float64 = gamma_stages.lgamma_small(x, &small_low);
+      var close: bool = false;
+      var near_small: float64 = double_double.round_if_within(
+        small,
+        small_low,
+        small * 5.421010862427522e-20,
+        &close
+      );
+      if (close) { return near_small; }
+    }
+  } else if (x < 4503599627370496.0) {
     var stirling_low: float64 = 0.0;
     var stirling: float64 = gamma_stages.lgamma_stirling_fast(x, &stirling_low);
     var found: bool = false;

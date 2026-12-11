@@ -94,6 +94,18 @@ fn accurate_log_gamma(x: float64) -> float64 {
   return if (clear) rounded else lgamma(x);
 }
 
+fn fast_log_gamma(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (!(a < 1.0715086071862673e+301) || a == 0.0 || x == 1.0 || x == 2.0) { return lgamma(x); }
+  if (x < 0.0 && (a >= 4503599627370496.0 || x == (float64)(int64)x)) { return lgamma(x); }
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = gamma_stages.lgamma_fast(x, &low, &bound);
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(high, low, bound, &clear);
+  return if (clear) rounded else lgamma(x);
+}
+
 fn fixed_gamma(x: float64) -> float64 {
   var a: float64 = fabs(x);
   if (!(a >= 1.925929944387236e-34 && x < 171.6 && x > -184.0) || x == (float64)(int64)x) {
@@ -513,6 +525,7 @@ export fn run_cases(count: int64, set_round: fn(int32) -> void) {
   unary("tgamma", tgamma, 17, count, set_round);
   unary("fixed_lgamma", fixed_log_gamma, 13, count, set_round);
   unary("accurate_lgamma", accurate_log_gamma, 13, count, set_round);
+  unary("fast_lgamma", fast_log_gamma, 6, count, set_round);
   unary("fixed_tgamma", fixed_gamma, 17, count, set_round);
   unary("accurate_tgamma", accurate_gamma, 17, count, set_round);
   unary("trunc", trunc, 11, count, set_round);
