@@ -670,6 +670,10 @@ export fn f32_sin(x: float32) -> float32 {
   );
 }
 
+@inline fn sign_with(x: float64, magnitude: int64) -> float64 {
+  return __mtl_f64_from_bits((__mtl_f64_bits(x) & (int64)0x8000000000000000) | magnitude);
+}
+
 @noinline fn sin_slow(x: float32) -> float32 {
   var wide: float64 = (float64)x;
   if (fabs(wide) < 1048576.0) {
@@ -1015,6 +1019,20 @@ export fn f32_remainder(x: float32, y: float32) -> float32 {
 }
 
 export fn f32_asin(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (size < 0x39800000) {
+    if (size == 0) { return x; }
+    return (float32)(wide + wide * wide * wide * 0.16666666666666666);
+  }
+  if (size < 0x3F800000) {
+    var y: float64 = arc_stages.asin_coarse(fabs(wide)) * sign_with(wide, 0x3FF0000000000000);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return asin_slow(x);
+}
+
+@noinline fn asin_slow(x: float32) -> float32 {
   var a: float64 = fabs((float64)x);
   if (a < 1.0) {
     var y: float64 = copysign(arc_stages.atan_coarse(a, __mtl_sqrt(1.0 - a * a)), (float64)x);
@@ -1045,6 +1063,14 @@ export fn f32_asin(x: float32) -> float32 {
 }
 
 export fn f32_acos(x: float32) -> float32 {
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) < 0x3F800000) {
+    var y: float64 = arc_stages.acos_coarse((float64)x);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return acos_slow(x);
+}
+
+@noinline fn acos_slow(x: float32) -> float32 {
   var a: float64 = fabs((float64)x);
   if (a < 1.0) {
     var y: float64 = arc_stages.atan_coarse(__mtl_sqrt(1.0 - a * a), a);
@@ -1079,6 +1105,21 @@ export fn f32_acos(x: float32) -> float32 {
 }
 
 export fn f32_atan(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (size < 0x39800000) {
+    if (size == 0) { return x; }
+    return (float32)(wide - wide * wide * wide * 0.3333333333333333);
+  }
+  if (size < 0x7F800000) {
+    var y: float64 = arc_stages.atan_one_coarse(fabs(wide)) *
+                     sign_with(wide, 0x3FF0000000000000);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return atan_slow(x);
+}
+
+@noinline fn atan_slow(x: float32) -> float32 {
   var a: float64 = fabs((float64)x);
   if (a <= 3.40282347e38) {
     var y: float64 = copysign(arc_stages.atan_coarse(a, 1.0), (float64)x);
@@ -1106,6 +1147,15 @@ export fn f32_atan(x: float32) -> float32 {
 }
 
 export fn f32_asinpi(x: float32) -> float32 {
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) - (uint32)0x01800000 < (uint32)0x3E000000) {
+    var wide: float64 = (float64)x;
+    var y: float64 = arc_stages.asin_coarse(fabs(wide)) * sign_with(wide, 0x3FD45F306DC9C883);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return asinpi_slow(x);
+}
+
+@noinline fn asinpi_slow(x: float32) -> float32 {
   var a: float64 = fabs((float64)x);
   if (a < 1.0) {
     var angle: float64 = arc_stages.atan_coarse(a, __mtl_sqrt(1.0 - a * a));
@@ -1133,6 +1183,14 @@ export fn f32_asinpi(x: float32) -> float32 {
 }
 
 export fn f32_acospi(x: float32) -> float32 {
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) < 0x3F800000) {
+    var y: float64 = arc_stages.acos_coarse((float64)x) * 0.3183098861837907;
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return acospi_slow(x);
+}
+
+@noinline fn acospi_slow(x: float32) -> float32 {
   var a: float64 = fabs((float64)x);
   if (a < 1.0) {
     var angle: float64 = arc_stages.atan_coarse(__mtl_sqrt(1.0 - a * a), a);
@@ -1161,6 +1219,16 @@ export fn f32_acospi(x: float32) -> float32 {
 }
 
 export fn f32_atanpi(x: float32) -> float32 {
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) - (uint32)0x01800000 < (uint32)0x7E000000) {
+    var wide: float64 = (float64)x;
+    var y: float64 = arc_stages.atan_one_coarse(fabs(wide)) *
+                     sign_with(wide, 0x3FD45F306DC9C883);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return atanpi_slow(x);
+}
+
+@noinline fn atanpi_slow(x: float32) -> float32 {
   var a: float64 = fabs((float64)x);
   if (a <= 3.40282347e38) {
     var y: float64 = copysign(arc_stages.atan_coarse(a, 1.0) * 0.3183098861837907, (float64)x);
@@ -1531,6 +1599,24 @@ export fn f32_atan2(y: float32, x: float32) -> float32 {
   var x_size: float64 = fabs((float64)x);
   if (y_size > 0.0 && x_size > 0.0 && y_size <= 3.40282347e38 && x_size <= 3.40282347e38 &&
       y_size >= x_size * 1.1754943508222875e-38) {
+    var angle: float64 = 0.0;
+    if (y_size > x_size) {
+      angle = 1.5707963267948966 - arc_stages.atan_ratio_coarse(x_size, y_size);
+    } else {
+      angle = arc_stages.atan_ratio_coarse(y_size, x_size);
+    }
+    if (x < 0.0) { angle = 3.141592653589793 - angle; }
+    var result: float64 = angle * sign_with((float64)y, 0x3FF0000000000000);
+    if (((__mtl_f64_bits(result) + 64) & 0x0FFFFFFF) > 128) { return (float32)result; }
+  }
+  return atan2_slow(y, x);
+}
+
+@noinline fn atan2_slow(y: float32, x: float32) -> float32 {
+  var y_size: float64 = fabs((float64)y);
+  var x_size: float64 = fabs((float64)x);
+  if (y_size > 0.0 && x_size > 0.0 && y_size <= 3.40282347e38 && x_size <= 3.40282347e38 &&
+      y_size >= x_size * 1.1754943508222875e-38) {
     var angle: float64 = arc_stages.atan_coarse(y_size, x_size);
     if (x < 0.0) { angle = 3.141592653589793 - angle; }
     var found: bool = false;
@@ -1565,6 +1651,24 @@ export fn f32_atan2(y: float32, x: float32) -> float32 {
 }
 
 export fn f32_atan2pi(y: float32, x: float32) -> float32 {
+  var y_size: float64 = fabs((float64)y);
+  var x_size: float64 = fabs((float64)x);
+  if (y_size > 0.0 && x_size > 0.0 && y_size <= 3.40282347e38 && x_size <= 3.40282347e38 &&
+      y_size >= x_size * 4.70197740328915e-38) {
+    var angle: float64 = 0.0;
+    if (y_size > x_size) {
+      angle = 1.5707963267948966 - arc_stages.atan_ratio_coarse(x_size, y_size);
+    } else {
+      angle = arc_stages.atan_ratio_coarse(y_size, x_size);
+    }
+    if (x < 0.0) { angle = 3.141592653589793 - angle; }
+    var result: float64 = angle * sign_with((float64)y, 0x3FD45F306DC9C883);
+    if (((__mtl_f64_bits(result) + 64) & 0x0FFFFFFF) > 128) { return (float32)result; }
+  }
+  return atan2pi_slow(y, x);
+}
+
+@noinline fn atan2pi_slow(y: float32, x: float32) -> float32 {
   var y_size: float64 = fabs((float64)y);
   var x_size: float64 = fabs((float64)x);
   if (y_size > 0.0 && x_size > 0.0 && y_size <= 3.40282347e38 && x_size <= 3.40282347e38 &&

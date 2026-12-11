@@ -1055,6 +1055,105 @@ const ROOT_CELLS: uint64[320] = [
   return __mtl_f64_from_bits((__mtl_f64_bits(a) & choose) | (__mtl_f64_bits(b) & ~choose));
 }
 
+@inline fn atan_tail_coarse(t: float64) -> float64 {
+  var square: float64 = t * t;
+  var poly: float64 = __mtl_fma(
+    square,
+    __mtl_fma(square, -0.14285714285714285, 0.2),
+    -0.3333333333333333
+  );
+  return t * square * poly;
+}
+
+@inline export fn atan_one_coarse(a: float64) -> float64 {
+  if (a <= 1.0) {
+    var k: int64 = (int64)__mtl_fma(a, 128.0, 0.5);
+    var c: float64 = (float64)k * 0.0078125;
+    var t: float64 = (a - c) / __mtl_fma(a, c, 1.0);
+    return __mtl_f64_from_bits((int64)ATAN_TABLE[k * 2]) + (t + atan_tail_coarse(t));
+  }
+  var shifted: float64 = 1.0 / a + 52776558133248.0;
+  var c: float64 = shifted - 52776558133248.0;
+  var t: float64 = __mtl_fma(-c, a, 1.0) / (a + c);
+  var k: int64 = __mtl_f64_bits(shifted) & 255;
+  return __mtl_f64_from_bits((int64)ATAN_HALF_PI[k * 2]) - (t + atan_tail_coarse(t));
+}
+
+@inline export fn atan_ratio_coarse(n: float64, d: float64) -> float64 {
+  var q: float64 = n / d;
+  if (q < 0.0078125) { return q + atan_tail_coarse(q); }
+  var shifted: float64 = q + 52776558133248.0;
+  var c: float64 = shifted - 52776558133248.0;
+  var t: float64 = __mtl_fma(-c, d, n) / __mtl_fma(c, n, d);
+  var k: int64 = __mtl_f64_bits(shifted) & 255;
+  return __mtl_f64_from_bits((int64)ATAN_TABLE[k * 2]) + (t + atan_tail_coarse(t));
+}
+
+@inline fn asin_cell_coarse(s: float64) -> float64 {
+  var shifted: float64 = s + 52776558133248.0;
+  var k: int64 = __mtl_f64_bits(shifted) & 127;
+  var t: float64 = s - (shifted - 52776558133248.0);
+  var c: uint64* = &ASIN_CELLS[0] + k * 16;
+  var square: float64 = t * t;
+  var fourth: float64 = square * square;
+  var low: float64 = __mtl_fma(
+    square,
+    __mtl_fma(t, cell(c, 5), cell(c, 4)),
+    __mtl_fma(t, cell(c, 2), cell(c, 0))
+  );
+  var high: float64 = __mtl_fma(
+    square,
+    __mtl_fma(t, cell(c, 9), cell(c, 8)),
+    __mtl_fma(t, cell(c, 7), cell(c, 6))
+  );
+  var top: float64 = __mtl_fma(t, cell(c, 11), cell(c, 10));
+  return __mtl_fma(fourth, __mtl_fma(fourth, top, high), low);
+}
+
+@inline fn twice_half_root_coarse(a: float64) -> float64 {
+  var z: float64 = (1.0 - a) * 0.5;
+  var shifted: float64 = z + 52776558133248.0;
+  var k: int64 = __mtl_f64_bits(shifted) & 31;
+  var v: float64 = z - (shifted - 52776558133248.0);
+  var c: uint64* = &ROOT_CELLS[0] + k * 16;
+  var square: float64 = v * v;
+  var low: float64 = __mtl_fma(
+    square,
+    __mtl_fma(v, cell(c, 5), cell(c, 4)),
+    __mtl_fma(v, cell(c, 2), cell(c, 0))
+  );
+  var high: float64 = __mtl_fma(square, cell(c, 8), __mtl_fma(v, cell(c, 7), cell(c, 6)));
+  var poly: float64 = __mtl_fma(square * square, high, low);
+  return 2.0 * __mtl_sqrt(z) * poly;
+}
+
+@inline export fn asin_coarse(s: float64) -> float64 {
+  if (s < 0.0078125) {
+    var square: float64 = s * s;
+    var poly: float64 = __mtl_fma(
+      square,
+      __mtl_fma(square, 0.044642857143052814, 0.075),
+      0.16666666666666666
+    );
+    return __mtl_fma(s * square, poly, s);
+  }
+  if (s < 0.7071067811865476) { return asin_cell_coarse(s); }
+  return 1.5707963267948966 - twice_half_root_coarse(s);
+}
+
+@inline export fn acos_coarse(x: float64) -> float64 {
+  var s: float64 = __mtl_f64_from_bits(__mtl_f64_bits(x) & 0x7FFFFFFFFFFFFFFF);
+  if (s < 0.7071067811865476) {
+    var angle: float64 = if (s < 0.0078125) asin_coarse(s) else asin_cell_coarse(s);
+    return 1.5707963267948966 - __mtl_f64_from_bits(
+      __mtl_f64_bits(angle) | (__mtl_f64_bits(x) & (int64)0x8000000000000000)
+    );
+  }
+  var angle: float64 = twice_half_root_coarse(s);
+  if (x > 0.0) { return angle; }
+  return 3.141592653589793 - angle;
+}
+
 export fn atan_coarse(y: float64, x: float64) -> float64 {
   var above: int64 = -(int64)(y > x);
   var numerator: float64 = pick(above, x, y);
