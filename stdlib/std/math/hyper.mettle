@@ -423,8 +423,22 @@ export fn acosh(x: float64) -> float64 {
 
 export fn atanh(x: float64) -> float64 {
   // 2^-28 <= |x| < 1; nan, 1 and the rest go to atanh_settled
-  if ((uint64)((f64_bits(x) & 0x7FFFFFFFFFFFFFFF) - 0x3E30000000000000) < 0x01C0000000000000) {
+  var magnitude_bits: int64 = f64_bits(x) & 0x7FFFFFFFFFFFFFFF;
+  if ((uint64)(magnitude_bits - 0x3E30000000000000) < 0x01C0000000000000) {
     var a: float64 = fabs(x);
+    // 2^-5 to 1/2 from cells, within the bound tests/math/gappa/atanh_cell.py proves
+    var cell: int64 = (magnitude_bits >> 48) - 0x3FA0;
+    if ((uint64)cell < 64) {
+      var sign: float64 = one_with_sign(x);
+      var cell_low: float64 = 0.0;
+      var cell_high: float64 = hyper_stages.atanh_cell(a, cell, &cell_low);
+      var cell_bound: float64 = cell_high * 1.9e-21;
+      var cell_rounded: float64 = sign * cell_high + __mtl_fma(sign, cell_low, -cell_bound);
+      if (cell_rounded == sign * cell_high + __mtl_fma(sign, cell_low, cell_bound)) {
+        return cell_rounded;
+      }
+      return atanh_settled(x);
+    }
     var half: float64 = half_with_sign(x);
     var rest_low: float64 = 0.0;
     var rest: float64 = double_double.two_sum(1.0, -a, &rest_low);
