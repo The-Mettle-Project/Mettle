@@ -399,7 +399,7 @@ const LOG10_STEPS: uint64[256] = [
   var shift: float64 = __mtl_fma(steps, 0.6931471803691238, table_high);
   var high: float64 = shift + r;
   var tail: float64 = __mtl_fma(steps, 1.9082149292705877e-10, table_low);
-  *low_out = ((shift - high) + r) + (poly + (__mtl_fma(r_low, square - r, r_low) + tail));
+  *low_out = (((shift - high) + r) + (__mtl_fma(r_low, square - r, r_low) + tail)) + poly;
   return high;
 }
 
@@ -438,13 +438,14 @@ const LOG10_STEPS: uint64[256] = [
   var table_low: float64 = __mtl_f64_from_bits((int64)table[index * 2 + 1]);
   // both parts are multiples of 2^-43 and the sum is under 2^11, so it is exact
   var shift: float64 = __mtl_fma(steps, step_high, table_high);
-  var scaled: float64 = r * scale_high;
+  // r is product - 1 exactly, so this rounds r scale_high once without waiting for r
+  var scaled: float64 = __mtl_fma(product, scale_high, -scale_high);
   var scaled_low: float64 = __mtl_fma(r, scale_high, -scaled);
   var high: float64 = shift + scaled;
-  var rest: float64 = poly + __mtl_fma(r_low, square - r, r_low);
+  var side: float64 = __mtl_fma(__mtl_fma(r_low, square - r, r_low), scale_high, r * scale_low);
   var tail: float64 = __mtl_fma(steps, step_low, table_low);
-  var mixed: float64 = __mtl_fma(rest, scale_high, r * scale_low);
-  *low_out = ((shift - high) + scaled) + (scaled_low + (mixed + tail));
+  var sum: float64 = ((shift - high) + scaled) + (scaled_low + (side + tail));
+  *low_out = __mtl_fma(poly, scale_high, sum);
   return high;
 }
 
