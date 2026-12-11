@@ -148,6 +148,20 @@ fn half_exp_narrowed(a: float64, side: float64, sign: float64) -> float32 {
 }
 
 @inline export fn f32_exp(x: float32) -> float32 {
+  // |x| < 87 has a normal result
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) < 0x42AE0000) {
+    var wide: float64 = (float64)x;
+    var shifted: float64 = __mtl_fma(wide, 184.6649652337873, 6755399441055744.0);
+    var steps: float64 = shifted - 6755399441055744.0;
+    var r: float64 = __mtl_fma(steps, -0.0054152123482253955, wide) +
+                     steps * 1.0082281460979481e-13;
+    var y: float64 = exp_stages.exp_coarse_shifted(__mtl_f64_bits(shifted), r);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return exp_slow(x);
+}
+
+@noinline fn exp_slow(x: float32) -> float32 {
   if (x != x) { return x; }
   if (x > 89.0) { return if (x > 3.40282347e38) x else (float32)(1.0e300 * (float64)x); }
   if (x < -3.40282347e38) { return 0.0; }
@@ -169,6 +183,20 @@ fn half_exp_narrowed(a: float64, side: float64, sign: float64) -> float32 {
 }
 
 @inline export fn f32_exp2(x: float32) -> float32 {
+  // |x| < 125 has a normal result
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) < 0x42FA0000) {
+    var wide: float64 = (float64)x;
+    var shifted: float64 = __mtl_fma(wide, 128.0, 6755399441055744.0);
+    var steps: float64 = shifted - 6755399441055744.0;
+    // x less steps / 128 is exact
+    var r: float64 = __mtl_fma(steps, -0.0078125, wide) * 0.6931471805599453;
+    var y: float64 = exp_stages.exp_coarse_shifted(__mtl_f64_bits(shifted), r);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return exp2_slow(x);
+}
+
+@noinline fn exp2_slow(x: float32) -> float32 {
   if (x != x) { return x; }
   if (x > 129.0) { return if (x > 3.40282347e38) x else (float32)(1.0e300 * (float64)x); }
   if (x < -3.40282347e38) { return 0.0; }
@@ -198,6 +226,18 @@ fn half_exp_narrowed(a: float64, side: float64, sign: float64) -> float32 {
 }
 
 export fn f32_exp10(x: float32) -> float32 {
+  // |x| < 37.5 has a normal result
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) < 0x42160000) {
+    var wide: float64 = (float64)x;
+    var shifted: float64 = __mtl_fma(wide, 425.20679614558236, 6755399441055744.0);
+    var r: float64 = ten_reduced(wide, shifted - 6755399441055744.0);
+    var y: float64 = exp_stages.exp_coarse_shifted(__mtl_f64_bits(shifted), r);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return exp10_slow(x);
+}
+
+@noinline fn exp10_slow(x: float32) -> float32 {
   var wide: float64 = (float64)x;
   // 10^-46 is under half the least subnormal and 10^39 is past the largest float32
   if (wide > -46.0 && wide < 39.0) {
@@ -231,15 +271,40 @@ export fn f32_exp10(x: float32) -> float32 {
 }
 
 export fn f32_exp2m1(x: float32) -> float32 {
-  return exp_base_minus_one(x, false);
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  // 2^-125 <= |x| < 2^-4, with |x ln 2| under 2^-4.5
+  if (size - (uint32)0x01000000 < (uint32)0x3C800000) {
+    var y: float64 = minus_one_small(wide * 0.6931471805599453);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  } else if (size >= 0x3D800000 && wide > -40.0 && wide < 127.5) {
+    var shifted: float64 = __mtl_fma(wide, 128.0, 6755399441055744.0);
+    // x less steps / 128 is exact
+    var r: float64 = __mtl_fma(shifted - 6755399441055744.0, -0.0078125, wide) *
+                     0.6931471805599453;
+    var y: float64 = exp_stages.exp_coarse_shifted(__mtl_f64_bits(shifted), r) - 1.0;
+    if (((__mtl_f64_bits(y) + 512) & 0x0FFFFFFF) > 1024) { return (float32)y; }
+  }
+  return exp_base_minus_one_slow(x, false);
 }
 
 export fn f32_exp10m1(x: float32) -> float32 {
-  return exp_base_minus_one(x, true);
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  // 2^-125 <= |x| < 2^-6, with |x ln 10| under 2^-4.5
+  if (size - (uint32)0x01000000 < (uint32)0x3B800000) {
+    var y: float64 = minus_one_small(wide * 2.302585092994046);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  } else if (size >= 0x3C800000 && wide > -40.0 && wide < 38.4) {
+    var shifted: float64 = __mtl_fma(wide, 425.20679614558236, 6755399441055744.0);
+    var r: float64 = ten_reduced(wide, shifted - 6755399441055744.0);
+    var y: float64 = exp_stages.exp_coarse_shifted(__mtl_f64_bits(shifted), r) - 1.0;
+    if (((__mtl_f64_bits(y) + 512) & 0x0FFFFFFF) > 1024) { return (float32)y; }
+  }
+  return exp_base_minus_one_slow(x, true);
 }
 
-// b^x - 1 for b = 2 or 10 as e^t - 1 with t = x ln b
-@inline fn exp_base_minus_one(x: float32, ten: bool) -> float32 {
+@noinline fn exp_base_minus_one_slow(x: float32, ten: bool) -> float32 {
   var wide: float64 = (float64)x;
   var t: float64 = wide * (if (ten) 2.302585092994046 else 0.6931471805599453);
   // past 89 the result is past the largest float32, and below -18 it is -1 plus under 2^-25
@@ -1088,8 +1153,44 @@ export fn f32_atanh(x: float32) -> float32 {
   return narrow_pair(high, low);
 }
 
-// within 2.6 2^-48 of the result
 export fn f32_expm1(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  // below 2^-25 the result is x plus x^2 / 2, under half an ulp of x
+  if (size < 0x33000000) {
+    if (size == 0) { return x; }
+    return (float32)(wide + wide * wide * 0.5);
+  }
+  var y: float64 = 0.0;
+  var slack: int64 = 64;
+  if (size < 0x3D000000) {
+    y = minus_one_small(wide);
+  } else {
+    if (!(wide > -103.0 && wide < 88.5)) { return expm1_slow(x); }
+    var shifted: float64 = __mtl_fma(wide, 184.6649652337873, 6755399441055744.0);
+    var steps: float64 = shifted - 6755399441055744.0;
+    var r: float64 = __mtl_fma(steps, -0.0054152123482253955, wide) +
+                     steps * 1.0082281460979481e-13;
+    // e^x within 2^-50, and its difference from 1 within 2^-45 past |x| = 2^-5
+    y = exp_stages.exp_coarse_shifted(__mtl_f64_bits(shifted), r) - 1.0;
+    slack = 512;
+  }
+  if (((__mtl_f64_bits(y) + slack) & 0x0FFFFFFF) > 2 * slack) { return (float32)y; }
+  return expm1_slow(x);
+}
+
+// e^t - 1 for |t| < 2^-4.5 within 2^-52 of it
+@inline fn minus_one_small(t: float64) -> float64 {
+  var square: float64 = t * t;
+  var low: float64 = __mtl_fma(t, 0.16666666666666666, 0.5);
+  var middle: float64 = __mtl_fma(t, 0.008333333333333333, 0.041666666666666664);
+  var high: float64 = __mtl_fma(t, 1.984126984126984e-04, 0.001388888888888889);
+  high = __mtl_fma(square, 2.48015873015873e-05, high);
+  return __mtl_fma(square, __mtl_fma(square, __mtl_fma(square, high, middle), low), t);
+}
+
+// within 2.6 2^-48 of the result
+@noinline fn expm1_slow(x: float32) -> float32 {
   var wide: float64 = (float64)x;
   if (wide > -104.0 && wide < 89.0) {
     var y: float64 = 0.0;
