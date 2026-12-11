@@ -179,13 +179,63 @@ fn loop_frees_and_replaces() -> int32 {
   return r;
 }
 
+fn copy_tested(n: int64) -> int32 {
+  var dst: uint8[16];
+  var src: uint8[64];
+  memset(&src[0], 1, 64);
+  if (n > 16) { return 0; }
+  memcpy(&dst[0], &src[0], n);
+  return (int32)dst[0];
+}
+
+fn copy_in_chunks() -> int32 {
+  var dst: uint8[64];
+  var src: uint8[64];
+  memset(&src[0], 2, 64);
+  var at: int64 = 0;
+  while (at < 64) {
+    memcpy(&dst[at], &src[at], 16);
+    at = at + 16;
+  }
+  return (int32)dst[63];
+}
+
+fn fill_the_tail() -> int32 {
+  var dst: uint8[64];
+  var at: int64 = 24;
+  memset(&dst[0], 0, 64);
+  memset(&dst[at], 7, 64 - at);
+  return (int32)dst[63];
+}
+
+fn duplicate(src: uint8*, n: int64) -> int32 {
+  var out: uint8* = (uint8*)malloc(n);
+  if (out == 0) { return 0; }
+  memcpy(out, src, n);
+  var r: int32 = (int32)out[n - 1];
+  free(out);
+  return r;
+}
+
+fn copy_input_length(argc: int32) -> int32 {
+  var dst: uint8[16];
+  var src: uint8[256];
+  memset(&src[0], 1, 256);
+  memset(&dst[0], 0, 16);
+  if (argc > 16) { return 0; }
+  memcpy(&dst[0], &src[0], (int64)argc);
+  return (int32)dst[0];
+}
+
 fn main(argc: int32, argv: cstring*) -> int32 {
   var t: int32 = error_path_frees(-1) + index_from_input(3) +
                  branch_stays_inside() + loop_never_sets() +
                  loop_bound_from_input(20) + read_after_maybe_write(argc > 1) +
                  free_at_start() + filled_by_two_counters() + filled_by_loop() +
                  loop_store_from_input(20) + loop_stores_twice() +
-                 loop_frees_and_replaces();
+                 loop_frees_and_replaces() + copy_tested((int64)argc * 9) +
+                 copy_in_chunks() + fill_the_tail() + copy_input_length(argc) +
+                 duplicate((uint8*)argv[0], 1);
   global_copied_before_overwrite();
   println("{t}");
   return 0;

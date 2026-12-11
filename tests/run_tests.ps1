@@ -1293,7 +1293,10 @@ $cases = @(
       'warning\[M0105\]: Every path to this line goes out of bounds: it reaches 4 bytes at offset 40 of the block it points into, which holds 40 bytes',
       'warning\[M0105\]: Every path to this line goes out of bounds: it reaches 4 bytes at offset -4 of the block it points into, which holds 40 bytes',
       'warning\[M0101\]: This reads memory that a path to this line frees at line 126',
-      'warning\[M0127\]: This reads the block allocated at line 133 before anything writes to it'
+      'warning\[M0127\]: This reads the block allocated at line 133 before anything writes to it',
+      'warning\[M0105\]: Every path to this line goes out of bounds: it reaches 48 bytes at offset 0 of `dst`, which holds 40 bytes',
+      'warning\[M0105\]: This call to `copy_into` goes out of bounds: it reaches 32 bytes at offset 0 of `dst`, which holds 16 bytes',
+      'warning\[M0105\]: Every path to this line goes out of bounds: it reaches 64 bytes at offset 24 of `dst`, which holds 64 bytes'
     )
   },
   @{
@@ -3143,14 +3146,14 @@ $cases = @(
   @{
     Name            = "warn_memcpy_src_extent"
     Path            = "tests/test_warn_memcpy_src_extent.mettle"
-    ShouldSucceed   = $true
-    OutputMustMatch = @("memcpy length 200 exceeds known source extent 128 bytes")
+    ShouldSucceed   = $false
+    Pattern         = "error\[M0105\]: Every path to this line goes out of bounds: it reaches 200 bytes at offset 0 of the block it points into, which holds 128 bytes"
   },
   @{
     Name            = "warn_memcpy_dst_extent"
     Path            = "tests/test_warn_memcpy_dst_extent.mettle"
-    ShouldSucceed   = $true
-    OutputMustMatch = @("memcpy length 200 exceeds known destination extent 128 bytes")
+    ShouldSucceed   = $false
+    Pattern         = "error\[M0105\]: Every path to this line goes out of bounds: it reaches 200 bytes at offset 0 of the block it points into, which holds 128 bytes"
   },
   @{
     Name              = "no_warn_memcpy_within_extent"
@@ -3161,14 +3164,14 @@ $cases = @(
   @{
     Name            = "warn_memmove_src_extent"
     Path            = "tests/test_warn_memmove_src_extent.mettle"
-    ShouldSucceed   = $true
-    OutputMustMatch = @("memmove length 200 exceeds known source extent 128 bytes")
+    ShouldSucceed   = $false
+    Pattern         = "error\[M0105\]: Every path to this line goes out of bounds: it reaches 200 bytes at offset 0 of the block it points into, which holds 128 bytes"
   },
   @{
     Name            = "warn_memmove_dst_extent_offset"
     Path            = "tests/test_warn_memmove_dst_extent_offset.mettle"
-    ShouldSucceed   = $true
-    OutputMustMatch = @("memmove length 220 exceeds known destination extent 192 bytes")
+    ShouldSucceed   = $false
+    Pattern         = "error\[M0105\]: Every path to this line goes out of bounds: it reaches 220 bytes at offset 64 of the block it points into, which holds 256 bytes"
   },
   @{
     Name              = "no_warn_memmove_within_extent_offset"

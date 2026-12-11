@@ -117,6 +117,7 @@ typedef struct {
   SmtSolver *model;
   uint64_t index;
   uint64_t extent;
+  uint64_t length;
   BoundsTermMap verdicts;
 } Query;
 
@@ -556,11 +557,17 @@ static SmtTerm out_of_bounds(SmtCtx *ctx, const BoundsSite *site) {
   if (!site->width) {
     return smt_not(ctx, smt_mk2(ctx, SMT_K_BVULT, site->index, site->extent));
   }
-  SmtTerm width = smt_bv_u64(ctx, 64, site->width);
+  SmtTerm width =
+      site->length ? site->length : smt_bv_u64(ctx, 64, site->width);
   SmtTerm room = smt_mk2(ctx, SMT_K_BVSUB, site->extent, width);
-  return smt_not(
+  SmtTerm out = smt_not(
       ctx, smt_and(ctx, smt_mk2(ctx, SMT_K_BVULE, width, site->extent),
                    smt_mk2(ctx, SMT_K_BVULE, site->index, room)));
+  if (site->length) {
+    out = smt_and(ctx, out,
+                  smt_not(ctx, smt_eq(ctx, width, smt_bv_u64(ctx, 64, 0))));
+  }
+  return out;
 }
 
 static void conjuncts(SmtCtx *ctx, SmtTerm t, Terms *out) {
@@ -1313,6 +1320,39 @@ static int witness(Query *q, SmtTerm claim, uint64_t *index,
   return found;
 }
 
+static void settle_length(Query *q, SmtTerm claim) {
+  SmtCtx *ctx = q->ctx;
+  SmtTerm length = q->site->length;
+  uint64_t low = 1u, first[4] = {0};
+  SmtSolver *model = NULL;
+  if (smt_prove(ctx, smt_not(ctx, claim), 0, BOUNDS_CONFLICTS, &model) !=
+          SMT_SAT ||
+      !smt_solver_value(model, length, first) || !first[0]) {
+    smt_solver_free(model);
+    return;
+  }
+  smt_solver_free(model);
+  uint64_t high = first[0];
+  q->length = high;
+  while (low < high) {
+    uint64_t mid = low + (high - low) / 2u;
+    model = NULL;
+    uint64_t got[4] = {0};
+    if (smt_prove(ctx,
+                  smt_not(ctx, smt_and(ctx, claim,
+                                       smt_mk2(ctx, SMT_K_BVULE, length,
+                                               smt_bv_u64(ctx, 64, mid)))),
+                  0, BOUNDS_CONFLICTS, &model) == SMT_SAT &&
+        smt_solver_value(model, length, got) && got[0] && got[0] <= mid) {
+      high = got[0];
+    } else {
+      low = mid + 1u;
+    }
+    smt_solver_free(model);
+  }
+  q->length = high;
+}
+
 static SmtTerm witness_bound(SmtCtx *ctx, SmtKind kind, SmtTerm x,
                              uint64_t value, int below) {
   SmtTerm k = smt_bv_u64(ctx, 64, value);
@@ -1371,6 +1411,11 @@ static void least_witness(Query *q, SmtTerm claim) {
   }
   q->index = index;
   q->extent = extent;
+  if (q->site->length) {
+    settle_length(q, smt_and(ctx, claim,
+                             smt_eq(ctx, q->site->index,
+                                    smt_bv_u64(ctx, 64, index))));
+  }
 }
 
 static int happens(Query *q, SmtTerm where) {
@@ -1524,7 +1569,7 @@ static int samples_rule_out(const Query *q) {
   SmtTerm whole = smt_and(ctx, smt_and(ctx, site->reach, q->fault), past);
   Sample s;
   int fine = 0, beyond_end = 0;
-  if (site->loop || site->pass_count) {
+  if (site->loop || site->pass_count || site->length) {
     return 0;
   }
   Terms data = {0};
@@ -1583,10 +1628,11 @@ static void describe(const Query *q, char *out, size_t capacity) {
   char object[96];
   snprintf(object, sizeof(object), site->object_name ? "`%s`" : "%s",
            site->object_name ? site->object_name : "the block it points into");
+  uint64_t width = site->length ? q->length : site->width;
   snprintf(out, capacity,
            "%llu byte%s at offset %lld of %s, which holds %lld byte%s",
-           (unsigned long long)site->width, site->width == 1 ? "" : "s", index,
-           object, extent, plural);
+           (unsigned long long)width, width == 1 ? "" : "s", index, object,
+           extent, plural);
 }
 
 static void choices_in(const Query *q, SmtTerm root, Terms *out) {
@@ -2231,10 +2277,13 @@ static SmtTerm site_carries(const Query *q, const BoundsSite *site) {
       q->f->objects[site->object].kind == BOUNDS_PARAMETER;
   if (!through_parameter &&
       (!site->extent || !bounds_vars_within(ctx, site->extent, "p:", NULL) ||
-       bounds_vars_within(ctx, site->index, "k:", NULL))) {
+       (bounds_vars_within(ctx, site->index, "k:", NULL) &&
+        (!site->length ||
+         bounds_vars_within(ctx, site->length, "k:", NULL))))) {
     return 0;
   }
-  if (!bounds_vars_within(ctx, site->index, "p:", "k:")) {
+  if (!bounds_vars_within(ctx, site->index, "p:", "k:") ||
+      (site->length && !bounds_vars_within(ctx, site->length, "p:", "k:"))) {
     return 0;
   }
   return carried_reach(q, site->reach);
@@ -2270,10 +2319,14 @@ static int carry_site(Query *q, BoundsSummary *s, const BoundsSite *site,
     out->object_parameter = (int)q->f->objects[site->object].parameter;
   } else {
     out->extent = bounds_copy_term(q->ctx, to, site->extent, &map);
+    out->object_name = site->object_name;
   }
   out->index = bounds_copy_term(q->ctx, to, site->index, &map);
   out->reach = bounds_copy_term(q->ctx, to, reach, &map);
   out->width = site->width;
+  if (site->length) {
+    out->length = bounds_copy_term(q->ctx, to, site->length, &map);
+  }
   out->store = site->store;
   out->text = site->text;
   out->function = site->function;

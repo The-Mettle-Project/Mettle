@@ -104,6 +104,7 @@ typedef struct {
   SmtTerm index;
   SmtTerm extent;
   uint64_t width;
+  SmtTerm length;
   int object;
   const char *object_name;
   const char *text;
@@ -203,8 +204,10 @@ typedef struct {
   SmtTerm extent;
   SmtTerm reach;
   uint64_t width;
+  SmtTerm length;
   SmtTerm *passes;
   size_t pass_count;
+  const char *object_name;
   const char *text;
   const char *function;
   SourceLocation location;

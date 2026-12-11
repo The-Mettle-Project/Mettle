@@ -247,9 +247,6 @@ void type_checker_warn_potential_misaligned_cast(TypeChecker *checker,
 void type_checker_warn_recv_buffer_bounds(TypeChecker *checker,
                                                  CallExpression *call);
 
-void type_checker_warn_memcpy_buffer_bounds(TypeChecker *checker,
-                                                   CallExpression *call);
-
 int type_checker_ast_contains_value_scope(ASTNode *node);
 int type_checker_ast_contains_node_type(ASTNode *node,
                                                ASTNodeType target_type);

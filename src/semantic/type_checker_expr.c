@@ -4373,7 +4373,6 @@ for (size_t i = 0; i < fixed_count; i++) {
 }
 
 type_checker_warn_recv_buffer_bounds(checker, call);
-type_checker_warn_memcpy_buffer_bounds(checker, call);
 type_checker_check_call_loop_bounds(checker, call, func_symbol,
                                     expression->location);
   return 1;

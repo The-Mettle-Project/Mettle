@@ -2282,47 +2282,6 @@ void type_checker_warn_recv_buffer_bounds(TypeChecker *checker,
   }
 }
 
-void type_checker_warn_memcpy_buffer_bounds(TypeChecker *checker,
-                                                   CallExpression *call) {
-  if (!checker || !checker->error_reporter || !call || !call->function_name) {
-    return;
-  }
-  int is_memcpy = strcmp(call->function_name, "memcpy") == 0;
-  int is_memmove = strcmp(call->function_name, "memmove") == 0;
-  if ((!is_memcpy && !is_memmove) || call->argument_count < 3) {
-    return;
-  }
-
-  long long copy_len = 0;
-  if (!type_checker_eval_integer_constant(call->arguments[2], &copy_len) ||
-      copy_len < 0) {
-    return;
-  }
-
-  long long dst_extent =
-      type_checker_extract_known_buffer_extent(checker, call->arguments[0]);
-  long long src_extent =
-      type_checker_extract_known_buffer_extent(checker, call->arguments[1]);
-  const char *fn_name = call->function_name;
-
-  char message[512];
-  if (dst_extent >= 0 && copy_len > dst_extent) {
-    snprintf(message, sizeof(message),
-             "%s length %lld exceeds known destination extent %lld bytes",
-             fn_name, copy_len, dst_extent);
-    error_reporter_add_warning(checker->error_reporter, ERROR_SEMANTIC,
-                               call->arguments[2]->location, message);
-  }
-
-  if (src_extent >= 0 && copy_len > src_extent) {
-    snprintf(message, sizeof(message),
-             "%s length %lld exceeds known source extent %lld bytes", fn_name,
-             copy_len, src_extent);
-    error_reporter_add_warning(checker->error_reporter, ERROR_SEMANTIC,
-                               call->arguments[2]->location, message);
-  }
-}
-
 int type_checker_ast_contains_value_scope(ASTNode *node) {
   if (!node) {
     return 0;

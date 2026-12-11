@@ -240,6 +240,27 @@ error[M0105]: Every path to this line goes out of bounds: it reaches index 8 of
 `a`, which holds 8 elements
 ```
 
+A call to `memcpy` or `memmove` is a write of its length at the destination and
+a read of its length at the source, and `memset` is a write. The length can be
+any expression the solver can follow, and a length that reaches a callee
+through a parameter is checked at each call:
+
+```mettle
+fn copy_into(n: int64) -> int32 {
+  var dst: uint8[16];
+  var src: uint8[64];
+  memset(&src[0], 1, 64);
+  memcpy(&dst[0], &src[0], n);
+  return (int32)dst[0];
+}
+fn main() -> int32 { return copy_into(32); }
+```
+
+```text
+error[M0105]: This call to `copy_into` goes out of bounds: it reaches 32 bytes
+at offset 0 of `dst`, which holds 16 bytes
+```
+
 Inside a loop it is an error when the loop goes out of bounds on every run
 that enters it. The compiler counts the passes of a loop whose counter moves
 by a fixed step and whose test compares that counter with a value the loop

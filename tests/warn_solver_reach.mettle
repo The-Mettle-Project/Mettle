@@ -140,6 +140,36 @@ fn field_written_elsewhere() -> int32 {
   return r;
 }
 
+fn copy_set_late() -> int32 {
+  var dst: int32[10];
+  var src: int32[16];
+  memset(&src[0], 0, 64);
+  var n: int64 = 40;
+  if (rand() > 100000) { return 0; }
+  n = 48;
+  memcpy(&dst[0], &src[0], n);
+  return dst[0];
+}
+
+fn copy_into(n: int64) -> int32 {
+  var dst: uint8[16];
+  var src: uint8[64];
+  memset(&src[0], 1, 64);
+  memcpy(&dst[0], &src[0], n);
+  return (int32)dst[0];
+}
+
+fn copy_through_call() -> int32 {
+  return copy_into(32);
+}
+
+fn fill_past_end() -> int32 {
+  var dst: uint8[64];
+  var at: int64 = 24;
+  memset(&dst[at], 7, 64);
+  return (int32)dst[63];
+}
+
 fn main() -> int32 {
   println("built");
   return 0;

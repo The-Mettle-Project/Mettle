@@ -1411,6 +1411,36 @@ static void note_access(Enc *e, BoundsValue address, long long width,
   site->store = is_store;
 }
 
+static void note_span(Enc *e, BoundsValue address, BoundsValue length,
+                      int is_store) {
+  if (e->quiet || e->replaying || address.object == BOUNDS_NO_OBJECT ||
+      length.object != BOUNDS_NO_OBJECT || !length.term) {
+    return;
+  }
+  const BoundsObject *o = &e->out->objects[address.object];
+  if (!o->size && o->kind != BOUNDS_PARAMETER) {
+    return;
+  }
+  BoundsSite *site = add_site(e, address.term, o->size, 1u);
+  site->length = as_word(e, length);
+  site->object = address.object;
+  site->object_name = o->name;
+  site->store = is_store;
+}
+
+static void note_block_call(Enc *e, const char *name, const BoundsValue *args,
+                            size_t count) {
+  if (count != 3u) {
+    return;
+  }
+  if (strcmp(name, "memcpy") == 0 || strcmp(name, "memmove") == 0) {
+    note_span(e, args[0], args[2], 1);
+    note_span(e, args[1], args[2], 0);
+  } else if (strcmp(name, "memset") == 0) {
+    note_span(e, args[0], args[2], 1);
+  }
+}
+
 static BoundsSite *add_check(Enc *e, int kind, SmtTerm fault, int object) {
   if (e->quiet || !fault || fault == smt_false(e->ctx) ||
       e->reach == smt_false(e->ctx)) {
@@ -4401,6 +4431,8 @@ static void apply_summary_sites(Enc *e, const BoundsSummary *s,
     }
     SmtTerm index = bounds_copy_term(from, e->ctx, in->index, &map);
     SmtTerm reach = bounds_copy_term(from, e->ctx, in->reach, &map);
+    SmtTerm length =
+        in->length ? bounds_copy_term(from, e->ctx, in->length, &map) : 0;
     if (!through) {
       extent = bounds_copy_term(from, e->ctx, in->extent, &map);
     } else {
@@ -4413,6 +4445,7 @@ static void apply_summary_sites(Enc *e, const BoundsSummary *s,
       continue;
     }
     BoundsSite *site = add_site(e, index, extent, in->width);
+    site->length = length;
     site->reach = here;
     site->call_reach = e->reach;
     site->callee = insn->text;
@@ -4425,11 +4458,12 @@ static void apply_summary_sites(Enc *e, const BoundsSummary *s,
     site->via_marker = in->marker;
     site->via_function = (size_t)(s - e->out->summaries->items);
     site->store = in->store;
+    site->object_name = in->object_name;
     if (through) {
       site->object = through->object;
       site->object_name = e->out->objects[through->object].name;
     }
-    if (through && !in->store && !in->pass_count &&
+    if (through && !in->store && !in->pass_count && !in->length &&
         !s->writes_argument[in->object_parameter]) {
       BoundsSite *read = check_unwritten(
           e, pointing(through->object, index), 0, reach);
@@ -5096,6 +5130,9 @@ static void step_call(Enc *e, const IRInstruction *insn) {
       (step_allocation(e, insn, args) || step_runtime_string(e, insn, args))) {
     free(args);
     return;
+  }
+  if (name && !s) {
+    note_block_call(e, name, args, insn->argument_count);
   }
   globals_may_be_read(e);
   if (!name || (s && s->may_exit)) {
