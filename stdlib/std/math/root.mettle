@@ -44,29 +44,20 @@ export fn hypot(x: float64, y: float64) -> float64 {
   var small_bits: int64 = y_bits ^ flip;
   if (small_bits >= 0x23D0000000000000 && large_bits <= 0x5F30000000000000 &&
       small_bits >= large_bits - 0x0190000000000000) {
-    var quick: float64 = hypot_quick(f64_from_bits(large_bits), f64_from_bits(small_bits));
-    if (quick == quick) { return quick; }
+    var a: float64 = f64_from_bits(large_bits);
+    var b: float64 = f64_from_bits(small_bits);
+    var a_square: float64 = a * a;
+    var b_square: float64 = b * b;
+    var sum: float64 = a_square + b_square;
+    var sum_low: float64 = ((a_square - sum) + b_square) +
+                           (__mtl_fma(a, a, -a_square) + __mtl_fma(b, b, -b_square));
+    var root: float64 = __mtl_sqrt(sum);
+    var root_low: float64 = (__mtl_fma(-root, root, sum) + sum_low) * (root * (0.5 / sum));
+    var bound: float64 = root * 6.310887241768095e-30;
+    var rounded: float64 = root + (root_low - bound);
+    if (rounded == root + (root_low + bound)) { return rounded; }
   }
   return hypot_settled(x, y);
-}
-
-@noinline fn hypot_quick(a: float64, b: float64) -> float64 {
-  var a_square_low: float64 = 0.0;
-  var a_square: float64 = double_double.exact_product(a, a, &a_square_low);
-  var b_square_low: float64 = 0.0;
-  var b_square: float64 = double_double.exact_product(b, b, &b_square_low);
-  var sum: float64 = a_square + b_square;
-  var sum_low: float64 = ((a_square - sum) + b_square) + (a_square_low + b_square_low);
-  var root_low: float64 = 0.0;
-  var root: float64 = double_double.square_root(sum, sum_low, &root_low);
-  var clear: bool = false;
-  var rounded: float64 = double_double.round_if_within(
-    root,
-    root_low,
-    root * 6.310887241768095e-30,
-    &clear
-  );
-  return if (clear) rounded else NAN();
 }
 
 @noinline fn hypot_settled(x: float64, y: float64) -> float64 {
