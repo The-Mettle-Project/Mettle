@@ -249,27 +249,45 @@ typedef struct {
   size_t size;
 } IRInlineMeasured;
 
-#define IR_INLINE_PRINT_SLOTS 4096u
-
 typedef struct {
   const IRFunction *function;
   unsigned long long touched;
   unsigned long long printed;
   uint64_t fingerprint;
+  unsigned long long judged[2];
+  unsigned long long sized;
+  size_t size;
+  int candidate[2];
 } IRInlinePrint;
 
-static MTLC_THREAD_LOCAL IRInlinePrint g_inline_prints[IR_INLINE_PRINT_SLOTS];
+static MTLC_THREAD_LOCAL IRInlinePrint *g_inline_prints = NULL;
+static MTLC_THREAD_LOCAL size_t g_inline_print_mask = 0;
+static MTLC_THREAD_LOCAL size_t g_inline_print_count = 0;
+static MTLC_THREAD_LOCAL IRInlinePrint g_inline_print_spare;
 static MTLC_THREAD_LOCAL unsigned long long g_inline_epoch = 0;
 
 static IRInlinePrint *ir_inline_print_slot(const IRFunction *function) {
-  IRInlinePrint *slot =
-      &g_inline_prints[((uintptr_t)function >> 4) &
-                       (IR_INLINE_PRINT_SLOTS - 1u)];
-  if (slot->function != function) {
-    slot->function = function;
-    slot->touched = ++g_inline_epoch;
-    slot->printed = 0;
+  size_t at = (size_t)(((uintptr_t)function * 0x9E3779B97F4A7C15ull) >> 32) &
+              g_inline_print_mask;
+  IRInlinePrint *slot = &g_inline_prints[at];
+  while (slot->function && slot->function != function) {
+    at = (at + 1u) & g_inline_print_mask;
+    slot = &g_inline_prints[at];
   }
+  if (slot->function) {
+    return slot;
+  }
+  if ((g_inline_print_count + 1u) * 2u > g_inline_print_mask) {
+    slot = &g_inline_print_spare;
+  } else {
+    g_inline_print_count++;
+  }
+  slot->function = function;
+  slot->touched = ++g_inline_epoch;
+  slot->printed = 0;
+  slot->judged[0] = 0;
+  slot->judged[1] = 0;
+  slot->sized = 0;
   return slot;
 }
 
@@ -1902,11 +1920,26 @@ static int ir_inline_candidate_for_site(const IRFunction *callee,
                                         int site_loop_depth, int record,
                                         const char **reason,
                                         const char **fix) {
+  IRInlinePrint *slot = NULL;
+  int deep = site_loop_depth >= 2;
   int candidate;
+  if (!record && g_inline_epoch && callee) {
+    slot = ir_inline_print_slot(callee);
+    if (slot->judged[deep] > slot->touched) {
+      *reason = NULL;
+      *fix = NULL;
+      return slot->candidate[deep];
+    }
+  }
   g_inline_why_unread = !record;
   candidate =
       ir_function_is_inline_candidate_at(callee, site_loop_depth, reason, fix);
   g_inline_why_unread = 0;
+  if (slot) {
+    slot = ir_inline_print_slot(callee);
+    slot->candidate[deep] = candidate;
+    slot->judged[deep] = ++g_inline_epoch;
+  }
   return candidate;
 }
 
@@ -2087,6 +2120,29 @@ static IRFunction *ir_inline_site_decision(IRProgram *program,
   return callee;
 }
 
+static int ir_inline_names_a_callee(const IRFunction *function) {
+  for (size_t i = 0; i < function->instruction_count; i++) {
+    if (function->instructions[i].op == IR_OP_CALL &&
+        function->instructions[i].text) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static size_t ir_inline_caller_size(const IRFunction *function) {
+  IRInlinePrint *slot;
+  if (!g_inline_epoch) {
+    return ir_function_non_nop_instruction_count(function);
+  }
+  slot = ir_inline_print_slot(function);
+  if (slot->sized <= slot->touched) {
+    slot->size = ir_function_non_nop_instruction_count(function);
+    slot->sized = ++g_inline_epoch;
+  }
+  return slot->size;
+}
+
 static void ir_inline_note_unvisited_calls(IRProgram *program) {
   for (size_t f = 0; f < program->function_count; f++) {
     IRFunction *function = program->functions[f];
@@ -2120,14 +2176,20 @@ static int ir_inline_calls_in_function(IRProgram *program, IRFunction *function,
     return 0;
   }
 
-  ir_inline_function_changes(function);
   if (g_inline_constant_calls) {
     int folded = 0;
-    if (!ir_constant_locals_function(function, &folded)) {
+    int ok = ir_constant_locals_function(function, &folded);
+    if (folded) {
+      ir_inline_function_changes(function);
+    }
+    if (!ok) {
       return 0;
     }
   }
-  size_t caller_size = ir_function_non_nop_instruction_count(function);
+  if (!ir_inline_names_a_callee(function)) {
+    return 1;
+  }
+  size_t caller_size = ir_inline_caller_size(function);
   int caller_over_budget = caller_size > ir_opt_inline_caller_budget(function);
   char *in_loop = ir_build_in_loop_bitmap(function);
   ir_inline_folds_note(program, function);
@@ -2668,11 +2730,19 @@ static int ir_inline_rounds_run(IRProgram *program, int rounds, int sole,
 
 static int ir_inline_rounds(IRProgram *program, int rounds, int sole,
                             int *changed, int *ran_out) {
+  size_t capacity = 64;
   int ok;
-  memset(g_inline_prints, 0, sizeof(g_inline_prints));
-  g_inline_epoch = 1;
+  while (capacity < program->function_count * 4u) {
+    capacity *= 2u;
+  }
+  g_inline_prints = calloc(capacity, sizeof(IRInlinePrint));
+  g_inline_print_mask = capacity - 1u;
+  g_inline_print_count = 0;
+  g_inline_epoch = g_inline_prints ? 1 : 0;
   ok = ir_inline_rounds_run(program, rounds, sole, changed, ran_out);
   g_inline_epoch = 0;
+  free(g_inline_prints);
+  g_inline_prints = NULL;
   return ok;
 }
 

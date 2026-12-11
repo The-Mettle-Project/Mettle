@@ -84,8 +84,9 @@ static int ir_name_map_find(const IRNameMap *map, const char *from) {
     size_t b = mettle_fnv1a_hash(from) & (map->bucket_count - 1);
     while (map->buckets[b]) {
       size_t i = map->buckets[b] - 1;
-      if (map->items[i].from && map->items[i].from[0] == from[0] &&
-          strcmp(map->items[i].from, from) == 0) {
+      if (map->items[i].from == from ||
+          (map->items[i].from && map->items[i].from[0] == from[0] &&
+           strcmp(map->items[i].from, from) == 0)) {
         return (int)i;
       }
       b = (b + 1) & (map->bucket_count - 1);
@@ -131,11 +132,11 @@ int ir_name_map_add(IRNameMap *map, const char *from, const char *to) {
     map->capacity = new_capacity;
   }
 
-  char *from_copy = mettle_strdup(from);
-  char *to_copy = mettle_strdup(to);
+  char *from_copy = ir_name_share(from);
+  char *to_copy = ir_name_share(to);
   if (!from_copy || !to_copy) {
-    free(from_copy);
-    free(to_copy);
+    mettle_free_string(from_copy);
+    mettle_free_string(to_copy);
     return 0;
   }
 
@@ -162,8 +163,8 @@ void ir_name_map_destroy(IRNameMap *map) {
   }
 
   for (size_t i = 0; i < map->count; i++) {
-    free(map->items[i].from);
-    free(map->items[i].to);
+    mettle_free_string(map->items[i].from);
+    mettle_free_string(map->items[i].to);
   }
   free(map->items);
   free(map->buckets);
@@ -197,17 +198,21 @@ char *ir_make_inline_name(const char *prefix, const char *kind,
     return NULL;
   }
 
-  int length = snprintf(NULL, 0, "%s_%s_%s", prefix, kind, base);
-  if (length < 0) {
-    return NULL;
-  }
-
-  size_t size = (size_t)length + 1;
-  char *name = malloc(size);
+  size_t prefix_length = strlen(prefix);
+  size_t kind_length = strlen(kind);
+  size_t base_length = strlen(base);
+  char *name = malloc(prefix_length + kind_length + base_length + 3);
+  char *at = name;
   if (!name) {
     return NULL;
   }
-  snprintf(name, size, "%s_%s_%s", prefix, kind, base);
+  memcpy(at, prefix, prefix_length);
+  at += prefix_length;
+  *at++ = '_';
+  memcpy(at, kind, kind_length);
+  at += kind_length;
+  *at++ = '_';
+  memcpy(at, base, base_length + 1);
   return name;
 }
 
@@ -224,10 +229,14 @@ const char *ir_name_map_get_or_create(IRNameMap *map, const char *from,
     return NULL;
   }
 
+  size_t before = map->count;
   int ok = ir_name_map_add(map, from, generated);
   free(generated);
   if (!ok) {
     return NULL;
+  }
+  if (map->count == before + 1) {
+    return map->items[before].to;
   }
 
   return ir_name_map_lookup(map, from);
@@ -1106,12 +1115,13 @@ void ir_temp_value_map_clear(IRTempValueMap *map) {
     return;
   }
 
+  int indexed = map->ix && (map->count != 0 || map->ix_tombstones != 0);
   for (size_t i = 0; i < map->count; i++) {
     mettle_free_string(map->items[i].name);
     ir_operand_destroy(&map->items[i].value);
   }
   map->count = 0;
-  if (map->ix) {
+  if (indexed) {
     memset(map->ix, 0, map->ix_capacity * sizeof(unsigned int));
   }
   map->ix_tombstones = 0;
@@ -1147,17 +1157,42 @@ int ir_temp_value_map_clone(IRTempValueMap *dest,
   }
 
   ir_temp_value_map_clear(dest);
-  for (size_t i = 0; i < src->count; i++) {
-    if (!ir_temp_value_map_set(dest, src->items[i].name, &src->items[i].value)) {
+  if (src->count == 0) {
+    return 1;
+  }
+  if (dest->capacity < src->count) {
+    size_t new_capacity = dest->capacity == 0 ? 16 : dest->capacity;
+    IRTempValueEntry *new_items = NULL;
+    while (new_capacity < src->count) {
+      new_capacity *= 2;
+    }
+    new_items = realloc(dest->items, new_capacity * sizeof(IRTempValueEntry));
+    if (!new_items) {
       return 0;
     }
+    dest->items = new_items;
+    dest->capacity = new_capacity;
   }
+  for (size_t i = 0; i < src->count; i++) {
+    char *name_copy = ir_name_share(src->items[i].name);
+    IROperand cloned = ir_operand_none();
+    if (!name_copy || !ir_operand_clone(&src->items[i].value, &cloned)) {
+      mettle_free_string(name_copy);
+      ir_operand_destroy(&cloned);
+      ir_temp_value_map_reindex(dest);
+      return 0;
+    }
+    dest->items[i].name = name_copy;
+    dest->items[i].value = cloned;
+    dest->count = i + 1;
+    ir_tvm_vsym_note_value(dest, &dest->items[i].value, 1);
+  }
+  ir_temp_value_map_reindex(dest);
   return 1;
 }
 
-static int ir_temp_value_map_intersect_with(IRTempValueMap *dest,
-                                            const IRTempValueMap *other,
-                                            int *changed) {
+int ir_temp_value_map_intersect(IRTempValueMap *dest,
+                                const IRTempValueMap *other, int *changed) {
   if (!dest || !other) {
     return 0;
   }
@@ -1178,121 +1213,6 @@ static int ir_temp_value_map_intersect_with(IRTempValueMap *dest,
   }
 
   return 1;
-}
-
-int ir_label_value_map_init(IRLabelValueMap *map) {
-  if (!map) {
-    return 0;
-  }
-  map->items = NULL;
-  map->count = 0;
-  map->capacity = 0;
-  return ir_temp_value_map_init(&map->index);
-}
-
-static int ir_label_value_map_find(const IRLabelValueMap *map,
-                                   const char *label) {
-  if (!map || !label) {
-    return -1;
-  }
-  const IROperand *slot = ir_temp_value_map_lookup(&map->index, label);
-  return slot ? (int)slot->int_value : -1;
-}
-
-static IRLabelValueEntry *ir_label_value_map_get_or_add(IRLabelValueMap *map,
-                                                        const char *label) {
-  if (!map || !label) {
-    return NULL;
-  }
-
-  int existing = ir_label_value_map_find(map, label);
-  if (existing >= 0) {
-    return &map->items[existing];
-  }
-
-  if (map->count >= map->capacity) {
-    size_t new_capacity = map->capacity == 0 ? 16 : map->capacity * 2;
-    IRLabelValueEntry *new_items =
-        realloc(map->items, new_capacity * sizeof(IRLabelValueEntry));
-    if (!new_items) {
-      return NULL;
-    }
-    map->items = new_items;
-    map->capacity = new_capacity;
-  }
-
-  IRLabelValueEntry *entry = &map->items[map->count];
-  memset(entry, 0, sizeof(*entry));
-  entry->label = mettle_strdup(label);
-  if (!entry->label || !ir_temp_value_map_init(&entry->in_map)) {
-    free(entry->label);
-    entry->label = NULL;
-    return NULL;
-  }
-  entry->initialized = 0;
-  IROperand slot = {.kind = IR_OPERAND_INT, .int_value = (long long)map->count};
-  if (!ir_temp_value_map_set(&map->index, label, &slot)) {
-    free(entry->label);
-    entry->label = NULL;
-    ir_temp_value_map_destroy(&entry->in_map);
-    return NULL;
-  }
-  map->count++;
-  return entry;
-}
-
-int ir_label_value_map_merge_incoming(IRLabelValueMap *map,
-                                             const char *label,
-                                             const IRTempValueMap *incoming,
-                                             int *changed) {
-  if (!map || !label || !incoming) {
-    return 0;
-  }
-
-  IRLabelValueEntry *entry = ir_label_value_map_get_or_add(map, label);
-  if (!entry) {
-    return 0;
-  }
-
-  if (!entry->initialized) {
-    if (!ir_temp_value_map_clone(&entry->in_map, incoming)) {
-      return 0;
-    }
-    entry->initialized = 1;
-    if (changed) {
-      *changed = 1;
-    }
-    return 1;
-  }
-
-  return ir_temp_value_map_intersect_with(&entry->in_map, incoming, changed);
-}
-
-const IRLabelValueEntry *ir_label_value_map_lookup(
-    const IRLabelValueMap *map, const char *label) {
-  if (!map || !label) {
-    return NULL;
-  }
-  int index = ir_label_value_map_find(map, label);
-  if (index < 0) {
-    return NULL;
-  }
-  return &map->items[index];
-}
-
-void ir_label_value_map_destroy(IRLabelValueMap *map) {
-  if (!map) {
-    return;
-  }
-  for (size_t i = 0; i < map->count; i++) {
-    free(map->items[i].label);
-    ir_temp_value_map_destroy(&map->items[i].in_map);
-  }
-  free(map->items);
-  map->items = NULL;
-  map->count = 0;
-  map->capacity = 0;
-  ir_temp_value_map_destroy(&map->index);
 }
 
 int ir_operand_equals(const IROperand *lhs, const IROperand *rhs) {

@@ -46,19 +46,6 @@ typedef struct IRTempValueMap {
 typedef IRTempValueMap IRSymbolValueMap;
 
 typedef struct {
-  char *label;
-  IRTempValueMap in_map;
-  int initialized;
-} IRLabelValueEntry;
-
-typedef struct {
-  IRLabelValueEntry *items;
-  size_t count;
-  size_t capacity;
-  IRTempValueMap index;
-} IRLabelValueMap;
-
-typedef struct {
   char *name;
   size_t use_count;
 } IRTempUseEntry;
@@ -619,15 +606,6 @@ int ir_instruction_writes_temp(const IRInstruction *instruction);
 int ir_label_is_while_header(const char *label);
 int ir_fused_loop_exit_is_adjacent(const IRFunction *function,
                                    size_t jump_index, const char *exit_label);
-void ir_label_value_map_destroy(IRLabelValueMap *map);
-int ir_label_value_map_init(IRLabelValueMap *map);
-
-const IRLabelValueEntry *ir_label_value_map_lookup(
-    const IRLabelValueMap *map, const char *label);
-int ir_label_value_map_merge_incoming(IRLabelValueMap *map,
-                                             const char *label,
-                                             const IRTempValueMap *incoming,
-                                             int *changed);
 int ir_fused_loop_claims_body(const IRFunction *function, size_t header_index,
                               size_t jump_index, const IRInstruction *fused);
 int ir_fused_loop_claims_body_with(const IRFunction *function,
@@ -990,6 +968,8 @@ int ir_temp_use_map_init(IRTempUseMap *map);
 void ir_temp_value_map_clear(IRTempValueMap *map);
 int ir_temp_value_map_clone(IRTempValueMap *dest,
                                    const IRTempValueMap *src);
+int ir_temp_value_map_intersect(IRTempValueMap *dest,
+                                const IRTempValueMap *other, int *changed);
 void ir_temp_value_map_destroy(IRTempValueMap *map);
 int ir_temp_value_map_init(IRTempValueMap *map);
 
