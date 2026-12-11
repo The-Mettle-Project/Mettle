@@ -101,8 +101,16 @@ export fn tgamma(x: float64) -> float64 {
       return rounded * f64_from_bits((1023 + ((k << 45) >> 52)) << 52);
     }
   }
+  if ((uint64)((bits & 0x7FFFFFFFFFFFFFFF) - 0x38F0000000000000) < 0x06E0000000000000) {
+    var low: float64 = 0.0;
+    var bound: float64 = 0.0;
+    var high: float64 = gamma_stages.tgamma_small(x, &low, &bound);
+    var rounded: float64 = high + (low - bound);
+    if (rounded == high + (low + bound)) { return rounded; }
+    return tgamma_settled(bits);
+  }
   var a: float64 = fabs(x);
-  if (a >= 1.925929944387236e-34 && x < 171.62437695630274 && x > -184.0 &&
+  if (a >= 0.25 && x < 171.62437695630274 && x > -184.0 &&
       (x > 0.0 || x != (float64)(int64)x)) {
     var low: float64 = 0.0;
     var bound: float64 = 0.0;
