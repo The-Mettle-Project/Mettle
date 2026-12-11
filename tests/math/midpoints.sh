@@ -11,7 +11,7 @@ cc -O2 -o "$work/side" "$here/midpoints.c" -lmpfr -lgmp -lm
 for name in "$@"; do
   cat > "$work/scan.mettle" <<SCAN
 import "std/io";
-import "std/math";
+import "std/math/correct";
 
 fn midpoint(wide: float64) -> bool {
   var bits: int64 = f64_bits(wide) & 0x7FFFFFFFFFFFFFFF;
