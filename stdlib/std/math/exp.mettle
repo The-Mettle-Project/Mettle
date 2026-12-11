@@ -232,13 +232,13 @@ fn exp_minus_one(x: float64, base: int32) -> float64 {
   }
   var k: int64 = 0;
   var r_low: float64 = 0.0;
-  var r: float64 = reduce_base(x, ten, &k, &r_low);
+  var r: float64 = exp_stages.reduce_base(x, ten, &k, &r_low);
   var exponent: int32 = 0;
   var fraction_low: float64 = 0.0;
   var fraction: float64 = exp_stages.exp_reduced(k, r, r_low, &exponent, &fraction_low);
   // exp_reduced holds to 7.5e-21 of b^x
   var low: float64 = 0.0;
-  var high: float64 = less_one(fraction, fraction_low, exponent, &low);
+  var high: float64 = exp_stages.less_one(fraction, fraction_low, exponent, &low);
   var clear: bool = false;
   var rounded: float64 = double_double.round_if_within(
     high,
@@ -260,12 +260,12 @@ fn exp_minus_one(x: float64, base: int32) -> float64 {
   }
   var k: int64 = 0;
   var r_low: float64 = 0.0;
-  var r: float64 = reduce_base(x, ten, &k, &r_low);
+  var r: float64 = exp_stages.reduce_base(x, ten, &k, &r_low);
   var exponent: int32 = 0;
   var fraction_low: float64 = 0.0;
   var fraction: float64 = exp_stages.exp_accurate_reduced(k, r, r_low, &exponent, &fraction_low);
   var low: float64 = 0.0;
-  var high: float64 = less_one(fraction, fraction_low, exponent, &low);
+  var high: float64 = exp_stages.less_one(fraction, fraction_low, exponent, &low);
   var clear: bool = false;
   var rounded: float64 = double_double.round_if_within(
     high,
@@ -275,34 +275,6 @@ fn exp_minus_one(x: float64, base: int32) -> float64 {
   );
   if (clear) { return rounded; }
   return exp_stages.exp_base_minus_one_fixed(x, base);
-}
-
-// x ln b - k ln2 / 128, its low part under its ulp, with k in k_out
-fn reduce_base(x: float64, ten: bool, k_out: int64*, low_out: float64*) -> float64 {
-  if (ten) { return exp_stages.reduce_ten(x, k_out, low_out); }
-  var k: int64 = double_double.round_away(x * 128.0);
-  *k_out = k;
-  var t: float64 = x - (float64)k * 0.0078125;
-  var product_error: float64 = 0.0;
-  var product: float64 = double_double.exact_product(t, 0.6931471805599453, &product_error);
-  var rest: float64 = product_error + t * 2.3190468138462996e-17;
-  var r: float64 = product + rest;
-  *low_out = rest - (r - product);
-  return r;
-}
-
-fn less_one(
-  fraction: float64,
-  fraction_low: float64,
-  exponent: int32,
-  low_out: float64*
-) -> float64 {
-  var scale: float64 = f64_from_bits((int64)(1023 + exponent) << 52);
-  var shifted_error: float64 = 0.0;
-  var shifted: float64 = double_double.two_sum(scale, -1.0, &shifted_error);
-  var sum_error: float64 = 0.0;
-  var sum: float64 = double_double.two_sum(shifted, fraction * scale, &sum_error);
-  return double_double.two_sum(sum, (sum_error + shifted_error) + fraction_low * scale, low_out);
 }
 
 // b^x - 1 for 0 < |x ln b| < 2^-5 from y = x ln b as a pair
