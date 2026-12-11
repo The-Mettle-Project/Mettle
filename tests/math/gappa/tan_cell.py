@@ -74,7 +74,7 @@ Pi - Pf -> sl * (c1l + sl * c2 + {expansion});
 (high + low - Pi) / Pi -> ((high + low - Pf) - (Pi - Pf)) / Pi;
 '''
 
-CELLS = 65
+CELLS = 128
 # |t| <= pi/512 (1 + 2^-20), from k rounded within 2^-24 of a / (pi/256) past a half, and
 # |t_low| <= 2^-52 |t| + 2^-86, the 2^-86 where k pi/256 cancels most of a and reduced - y rounds
 WIDE = '0x1.921fce663e25dp-8'
