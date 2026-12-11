@@ -35,6 +35,16 @@ static void ast_free_string(char *value) {
   }
 }
 
+static void ast_free_string_array(char **values, size_t count) {
+  if (!values) {
+    return;
+  }
+  for (size_t i = 0; i < count; i++) {
+    ast_free_string(values[i]);
+  }
+  free(values);
+}
+
 static char **ast_copy_string_array(char **values, size_t count) {
   if (!values || count == 0) {
     return NULL;
@@ -276,6 +286,9 @@ static ASTNode *ast_clone_type_declaration(ASTNode *clone, const ASTNode *node) 
   dst->is_exported = src ? src->is_exported : 0;
   dst->predicate = NULL;
   dst->composed_name = NULL;
+  dst->type_param_count = src ? src->type_param_count : 0;
+  dst->type_params =
+      src ? ast_copy_string_array(src->type_params, src->type_param_count) : NULL;
   if (src && src->predicate) {
     dst->predicate = ast_clone_node(src->predicate);
     if (dst->predicate) {
@@ -1396,10 +1409,8 @@ void ast_destroy_node(ASTNode *node) {
       ast_free_string(import_decl->module_name);
       ast_free_string(import_decl->namespace_alias);
       ast_free_string(import_decl->platform_guard);
-      for (size_t i = 0; i < import_decl->selected_count; i++) {
-        ast_free_string(import_decl->selected_names[i]);
-      }
-      free(import_decl->selected_names);
+      ast_free_string_array(import_decl->selected_names,
+                            import_decl->selected_count);
       free(import_decl);
     }
     break;
@@ -1429,10 +1440,8 @@ void ast_destroy_node(ASTNode *node) {
     if (func_decl) {
       ast_free_string(func_decl->name);
       ast_free_string(func_decl->return_type);
-      for (size_t i = 0; i < func_decl->return_type_count; i++) {
-        ast_free_string(func_decl->return_types[i]);
-      }
-      free(func_decl->return_types);
+      ast_free_string_array(func_decl->return_types,
+                            func_decl->return_type_count);
       ast_free_string(func_decl->link_name);
       for (size_t i = 0; i < func_decl->parameter_count; i++) {
         ast_free_string(func_decl->parameter_names[i]);
@@ -1496,6 +1505,8 @@ void ast_destroy_node(ASTNode *node) {
       ast_free_string(type_decl->name);
       ast_free_string(type_decl->base_type);
       ast_free_string(type_decl->binding);
+      ast_free_string_array(type_decl->type_params,
+                            type_decl->type_param_count);
       free(type_decl);
     }
     break;
@@ -1511,10 +1522,8 @@ void ast_destroy_node(ASTNode *node) {
         }
         free(enum_decl->variants);
       }
-      for (size_t i = 0; i < enum_decl->type_param_count; i++) {
-        ast_free_string(enum_decl->type_params[i]);
-      }
-      free(enum_decl->type_params);
+      ast_free_string_array(enum_decl->type_params,
+                            enum_decl->type_param_count);
       free(enum_decl);
     }
     break;
@@ -1571,10 +1580,7 @@ void ast_destroy_node(ASTNode *node) {
                             : NULL);
       }
       free(call_expr->argument_names);
-      for (size_t i = 0; i < call_expr->type_arg_count; i++) {
-        ast_free_string(call_expr->type_args[i]);
-      }
-      free(call_expr->type_args);
+      ast_free_string_array(call_expr->type_args, call_expr->type_arg_count);
       ast_free_string(call_expr->written_name);
       free(call_expr);
     }
