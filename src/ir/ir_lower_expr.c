@@ -1962,6 +1962,48 @@ static int ir_lower_float_bits_builtin(IRLoweringContext *context,
   return 1;
 }
 
+static int ir_lower_fma_builtin(IRLoweringContext *context,
+                                IRFunction *function, ASTNode *expression,
+                                const CallExpression *call,
+                                IROperand *out_value) {
+  IROperand operands[3];
+  IROperand destination = ir_operand_none();
+  size_t lowered = 0;
+  int ok = 1;
+  while (ok && lowered < 3) {
+    operands[lowered] = ir_operand_none();
+    ok = ir_lower_expression(context, function, call->arguments[lowered],
+                             &operands[lowered]);
+    lowered++;
+  }
+  ok = ok && ir_make_temp_operand(context, &destination);
+  if (ok) {
+    int float_bits = ir_expression_float_bits(context, expression);
+    IRInstruction instruction = {0};
+    instruction.op = IR_OP_UNARY;
+    instruction.location = expression->location;
+    instruction.text = (char *)"fma";
+    instruction.is_float = 1;
+    instruction.float_bits = float_bits;
+    destination.float_bits = float_bits;
+    instruction.dest = destination;
+    instruction.lhs = operands[0];
+    instruction.rhs = operands[1];
+    instruction.arguments = &operands[2];
+    instruction.argument_count = 1;
+    ok = ir_emit(context, function, &instruction);
+  }
+  for (size_t i = 0; i < lowered; i++) {
+    ir_operand_destroy(&operands[i]);
+  }
+  if (!ok) {
+    ir_operand_destroy(&destination);
+    return 0;
+  }
+  *out_value = destination;
+  return 1;
+}
+
 static int ir_lower_intrinsic_call(IRLoweringContext *context,
                                    IRFunction *function, ASTNode *expression,
                                    CallExpression *call, IROperand *out_value,
@@ -1975,8 +2017,15 @@ static int ir_lower_intrinsic_call(IRLoweringContext *context,
     return ir_lower_panic(context, function, expression, call, out_value);
   }
   *handled = 0;
-  if (call->object || call->argument_count != 1 ||
-      strncmp(call->function_name, "__mtl_", 6) != 0) {
+  if (call->object || strncmp(call->function_name, "__mtl_", 6) != 0) {
+    return 0;
+  }
+  if (call->argument_count == 3 &&
+      strcmp(call->function_name, "__mtl_fma") == 0) {
+    *handled = 1;
+    return ir_lower_fma_builtin(context, function, expression, call, out_value);
+  }
+  if (call->argument_count != 1) {
     return 0;
   }
   return ir_lower_float_bits_builtin(context, function, expression, call,

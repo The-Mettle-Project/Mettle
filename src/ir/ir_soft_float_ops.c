@@ -580,10 +580,30 @@ static int sf_unary_bits(SfFunc *f, const IRInstruction *in) {
   return sf_emit_assign(f, in, &in->dest, &value);
 }
 
+static int sf_fma(SfFunc *f, const IRInstruction *in, int bits) {
+  IROperand args[3];
+  unsigned fused = bits == 32 ? IR_SOFT_FLOAT_FUSED32 : IR_SOFT_FLOAT_FUSED64;
+  const char *hard = bits == 32 ? "__mettle_rvf_fma" : "__mettle_rvd_fma";
+  const char *soft = bits == 32 ? "__mettle_f32_fma" : "__mettle_f64_fma";
+  if (in->argument_count != 1) {
+    return sf_fail(f, "fma has no addend");
+  }
+  if (!sf_carry(f, in, &in->lhs, bits, &args[0]) ||
+      !sf_carry(f, in, &in->rhs, bits, &args[1]) ||
+      !sf_carry(f, in, &in->arguments[0], bits, &args[2])) {
+    return 0;
+  }
+  return sf_emit_call(f, in, (f->pass->widths & fused) ? hard : soft, &in->dest,
+                      args, 3, bits);
+}
+
 static int sf_unary_float(SfFunc *f, const IRInstruction *in) {
   int bits = in->float_bits == 32 ? 32 : 64;
   const char *op = in->text;
   IROperand value;
+  if (strcmp(op, "fma") == 0) {
+    return sf_fma(f, in, bits);
+  }
   if (strcmp(op, "bitsf") == 0) {
     sf_bits_only(f, &in->lhs, &value);
     return bits == 32 ? sf_emit_cast(f, in, "int32", &in->dest, &value)

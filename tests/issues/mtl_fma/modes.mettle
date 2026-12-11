@@ -1,0 +1,16 @@
+import "std/io";
+import "std/fenv";
+import "cases";
+
+fn main() -> int32 {
+  var bad: int64 = 0;
+  var mode: int64 = 0;
+  while (mode < 4) {
+    fe_set_round((uint32)mode);
+    bad = bad + check64(mode) + check32(mode);
+    mode = mode + 1;
+  }
+  fe_set_round(FE_TONEAREST);
+  println("fma bad {bad}");
+  return 0;
+}

@@ -3688,10 +3688,59 @@ static Type *type_checker_interp_format_builtin(TypeChecker *checker,
   return text;
 }
 
+static Type *type_checker_fma_builtin(TypeChecker *checker, ASTNode *expression,
+                                      CallExpression *call) {
+  Type *types[3];
+  Type *first = NULL;
+  if (call->argument_count != 3) {
+    type_checker_set_error_at_location(checker, expression->location,
+                                       "__mtl_fma takes three values");
+    return NULL;
+  }
+  for (size_t i = 0; i < 3; i++) {
+    types[i] = type_checker_infer_type(checker, call->arguments[i]);
+    if (!types[i]) {
+      return NULL;
+    }
+  }
+  for (size_t i = 0; i < 3; i++) {
+    for (size_t j = 0; j < 3; j++) {
+      if (type_checker_adopt_float_literal(checker, call->arguments[i],
+                                           &types[i], types[j]) < 0) {
+        return NULL;
+      }
+    }
+  }
+  for (size_t i = 0; i < 3; i++) {
+    Type *argument = types[i];
+    Type *base = type_checker_refinement_base(argument);
+    if (base->kind != TYPE_FLOAT32 && base->kind != TYPE_FLOAT64) {
+      type_checker_set_error_at_location(checker, call->arguments[i]->location,
+                                         "__mtl_fma does not take '%s'",
+                                         argument->name ? argument->name : "?");
+      return NULL;
+    }
+    if (first && base->kind != first->kind) {
+      type_checker_set_error_at_location(
+          checker, call->arguments[i]->location,
+          "__mtl_fma takes three values of one float type, and this one is "
+          "'%s' after '%s'",
+          base->name ? base->name : "?", first->name ? first->name : "?");
+      return NULL;
+    }
+    first = first ? first : base;
+  }
+  return first;
+}
+
 static Type *type_checker_float_bits_builtin(TypeChecker *checker,
                                              ASTNode *expression,
                                              CallExpression *call,
                                              int *handled) {
+  if (strcmp(call->function_name, "__mtl_fma") == 0) {
+    *handled = 1;
+    return type_checker_fma_builtin(checker, expression, call);
+  }
   static const struct {
     const char *name;
     TypeKind takes;

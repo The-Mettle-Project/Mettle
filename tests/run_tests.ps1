@@ -18958,6 +18958,47 @@ foreach ($rvArch in @("riscv64", "riscv32")) {
   }
 }
 
+# __mtl_fma against glibc fma and fmaf: on RISC-V with soft and hard floats in
+# the four rounding modes, and on AArch64 in round to nearest.
+foreach ($fmaTarget in @("riscv64 soft", "riscv64 hard", "riscv32 soft", "riscv32 hard", "aarch64")) {
+  $total++
+  $fmaName = "mtl_fma_" + ($fmaTarget -replace " ", "_")
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+    $fmaParts = $fmaTarget -split " "
+    $fmaArch = $fmaParts[0]
+    foreach ($fmaOpt in @("debug", "release")) {
+      $fmaExe = Join-Path $tmpDir "$($fmaName)_$fmaOpt"
+      $fmaArgs = @()
+      if ($fmaOpt -eq "release") { $fmaArgs += "--release" }
+      if ($fmaArch -eq "aarch64") {
+        $fmaArgs += @("--emit-arm64", "tests/issues/mtl_fma/nearest.mettle")
+      }
+      else {
+        if ($fmaParts[1] -eq "hard") {
+          $fmaIsa = ($fmaArch -replace "riscv", "rv") + "imafdc"
+          $fmaArgs += @("--isa", $fmaIsa)
+        }
+        $fmaArgs += @("--target", "$fmaArch-linux", "--build", "tests/issues/mtl_fma/modes.mettle")
+      }
+      $out = & $CompilerPath @fmaArgs -o $fmaExe 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { throw "$fmaTarget $fmaOpt build failed: $out" }
+      if (Get-Command "qemu-$fmaArch" -ErrorAction SilentlyContinue) {
+        if (-not $script:OnWindows) { & chmod +x $fmaExe }
+        $run = & "qemu-$fmaArch" $fmaExe 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0 -or $run -notmatch "fma bad 0") {
+          throw "$fmaTarget $fmaOpt printed: $run"
+        }
+      }
+    }
+    Write-CaseResult -Name $fmaName -Passed $true
+  }
+  catch {
+    $failed++
+    Write-CaseResult -Name $fmaName -Passed $false -Reason $_.Exception.Message
+  }
+}
+
 # General reduction-unrolling vectorizer: correctness on non-benchmark
 # reductions (distinct EXPR(i), inclusive/exclusive bounds, a trip count that
 # is not a multiple of the unroll factor so the scalar remainder runs). Built
@@ -25045,6 +25086,10 @@ $issueRegressions = @(
   @{ Name = "float_to_integer_release"; Entry = "tests/issues/float_to_integer.mettle"; Args = @("--release"); Expect = @("convert bad 0") },
   @{ Name = "float_to_integer_interp"; Command = @("test", "tests/issues/float_to_integer.mettle"); Refuse = @("failed"); Expect = @("1 passed") },
   @{ Name = "float_to_integer_verify"; Command = @("--verify", "--release", "--build", "tests/issues/float_to_integer.mettle", "-o", ".tmp/issue_float_to_integer_v.exe"); Refuse = @("MISCOMPILE"); Expect = @("Built executable") },
+  @{ Name = "mtl_fma"; Entry = "tests/issues/mtl_fma/nearest.mettle"; Args = @(); Expect = @("fma bad 0") },
+  @{ Name = "mtl_fma_release"; Entry = "tests/issues/mtl_fma/nearest.mettle"; Args = @("--release"); Expect = @("fma bad 0") },
+  @{ Name = "mtl_fma_interp"; Command = @("test", "tests/issues/mtl_fma/nearest.mettle"); Refuse = @("failed"); Expect = @("1 passed") },
+  @{ Name = "mtl_fma_verify"; Command = @("--verify", "--release", "--build", "tests/issues/mtl_fma/nearest.mettle", "-o", ".tmp/issue_mtl_fma_v.exe"); Refuse = @("MISCOMPILE"); Expect = @("Built executable") },
   @{ Name = "lane_vectorizer_wide"; Entry = "tests/issues/lane_vectorizer_wide.mettle"; Args = @(); Expect = @("bad 0") },
   @{ Name = "lane_vectorizer_wide_O"; Entry = "tests/issues/lane_vectorizer_wide.mettle"; Args = @("-O"); Expect = @("bad 0") },
   @{ Name = "lane_vectorizer_wide_release"; Entry = "tests/issues/lane_vectorizer_wide.mettle"; Args = @("--release"); Expect = @("bad 0") },

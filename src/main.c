@@ -8372,12 +8372,14 @@ static const char *compile_softfloat_module(void) {
 }
 
 static int g_compile_fenv_fcsr;
+static int g_compile_fused_bits;
 
 static int compile_board_path(const CompilerOptions *options, char *path,
                               size_t capacity);
 static int compile_parse_board(const char *path, MtlcBoardDescription *board);
 
-static int compile_fenv_has_fcsr(const CompilerOptions *options) {
+static unsigned long long
+compile_isa_extensions(const CompilerOptions *options) {
   MtlcBoardDescription board;
   char path[1024];
   const char *text = options->isa;
@@ -8388,10 +8390,29 @@ static int compile_fenv_has_fcsr(const CompilerOptions *options) {
     text = board_desc_isa_for(&board, mtlc_target()->code_bits);
   }
   if (!text) {
-    return (RISCV_EXT_DEFAULT & (RISCV_EXT_F | RISCV_EXT_ZFINX)) != 0;
+    return RISCV_EXT_DEFAULT;
   }
-  return riscv_isa_parse(text, &isa) &&
-         (isa.extensions & (RISCV_EXT_F | RISCV_EXT_ZFINX)) != 0;
+  return riscv_isa_parse(text, &isa) ? isa.extensions : 0;
+}
+
+static int compile_fenv_has_fcsr(const CompilerOptions *options) {
+  return (compile_isa_extensions(options) & (RISCV_EXT_F | RISCV_EXT_ZFINX)) !=
+         0;
+}
+
+static size_t compile_fused_imports(const CompilerOptions *options,
+                                    const char **imports) {
+  unsigned long long extensions = compile_isa_extensions(options);
+  g_compile_fused_bits = (extensions & RISCV_EXT_D)   ? 64
+                         : (extensions & RISCV_EXT_F) ? 32
+                                                      : 0;
+  if (g_compile_fused_bits == 64) {
+    imports[0] =
+        mtlc_target()->code_bits == 64 ? "std/rt/fma_d" : "std/rt/fma_d32";
+  } else if (g_compile_fused_bits == 32) {
+    imports[0] = "std/rt/fma_f";
+  }
+  return g_compile_fused_bits != 0;
 }
 
 static size_t compile_fenv_imports(const CompilerOptions *options,
@@ -8542,6 +8563,7 @@ static size_t compile_bare_runtime_imports(const CompilerOptions *options,
     auto_imports[count++] = compile_softfloat_module();
     count += compile_fenv_imports(options, auto_imports + count);
     auto_imports[count++] = compile_softfloat_products(options, 0);
+    count += compile_fused_imports(options, auto_imports + count);
     auto_imports[count++] = "std/rt/libm";
     if (riscv_hosted_needs_thread_locals(
             (const char *const *)options->link_arguments,
@@ -8569,6 +8591,7 @@ static size_t compile_bare_runtime_imports(const CompilerOptions *options,
   auto_imports[count++] = compile_softfloat_module();
   count += compile_fenv_imports(options, auto_imports + count);
   auto_imports[count++] = compile_softfloat_products(options, rv32e);
+  count += compile_fused_imports(options, auto_imports + count);
   auto_imports[count++] = "std/rt/libm";
   if (!compile_riscv_crash_report(options) && options->board &&
       !(options->riscv_library && !options->flat_output) &&
@@ -10876,6 +10899,12 @@ static int compile_riscv_soft_float(IRProgram *ir_program) {
   }
   if (g_compile_fenv) {
     widths |= IR_SOFT_FLOAT_FENV;
+  }
+  if (g_compile_fused_bits >= 32) {
+    widths |= IR_SOFT_FLOAT_FUSED32;
+  }
+  if (g_compile_fused_bits == 64) {
+    widths |= IR_SOFT_FLOAT_FUSED64;
   }
   if (g_compile_fenv &&
       !(extensions & (RISCV_EXT_F | RISCV_EXT_ZFINX)) != !g_compile_fenv_fcsr) {

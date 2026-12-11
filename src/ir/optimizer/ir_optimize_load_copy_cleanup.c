@@ -1024,7 +1024,8 @@ static int ir_chain_collect(const IRFunction *function, size_t header,
       const IRInstruction *ins = &function->instructions[def];
       if ((ins->op != IR_OP_BINARY && ins->op != IR_OP_UNARY &&
            ins->op != IR_OP_CAST && ins->op != IR_OP_ADDRESS_OF) ||
-          ins->is_volatile || *chain_count >= IR_ASSIGN_CHAIN_MAX ||
+          ins->is_volatile || ins->argument_count != 0 ||
+          *chain_count >= IR_ASSIGN_CHAIN_MAX ||
           ir_chain_reads_in(function, header, latch, operand->name) != 1) {
         return 0;
       }

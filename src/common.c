@@ -281,6 +281,162 @@ float mettle_fmaf_exact(float a, float b, float c) {
   return (float)sum;
 }
 
+static int mettle_clz128(uint64_t hi, uint64_t lo) {
+  uint64_t word = hi ? hi : lo;
+  int count = hi ? 0 : 64;
+  while (word && !(word >> 63)) {
+    word <<= 1;
+    count++;
+  }
+  return word ? count : 128;
+}
+
+static void mettle_shl128(uint64_t *hi, uint64_t *lo, int n) {
+  if (n >= 64) {
+    *hi = *lo << (n - 64);
+    *lo = 0;
+  } else if (n > 0) {
+    *hi = (*hi << n) | (*lo >> (64 - n));
+    *lo <<= n;
+  }
+}
+
+static void mettle_shr128_sticky(uint64_t *hi, uint64_t *lo, int n) {
+  uint64_t sticky;
+  if (n >= 128) {
+    *lo = (*hi | *lo) != 0;
+    *hi = 0;
+  } else if (n >= 64) {
+    sticky = *lo != 0 || (n > 64 && (*hi << (128 - n)) != 0);
+    *lo = (*hi >> (n - 64)) | sticky;
+    *hi = 0;
+  } else if (n > 0) {
+    sticky = (*lo << (64 - n)) != 0;
+    *lo = (*lo >> n) | (*hi << (64 - n)) | sticky;
+    *hi >>= n;
+  }
+}
+
+static uint64_t mettle_mul64_wide(uint64_t a, uint64_t b, uint64_t *low) {
+  uint64_t a_lo = a & 0xFFFFFFFFu;
+  uint64_t a_hi = a >> 32;
+  uint64_t b_lo = b & 0xFFFFFFFFu;
+  uint64_t b_hi = b >> 32;
+  uint64_t lo_lo = a_lo * b_lo;
+  uint64_t hi_lo = a_hi * b_lo;
+  uint64_t cross = (lo_lo >> 32) + (hi_lo & 0xFFFFFFFFu) + a_lo * b_hi;
+  *low = (cross << 32) | (lo_lo & 0xFFFFFFFFu);
+  return a_hi * b_hi + (hi_lo >> 32) + (cross >> 32);
+}
+
+static double mettle_fma_pack(uint64_t sign, uint64_t hi, uint64_t lo,
+                              int exponent) {
+  int zeros = mettle_clz128(hi, lo);
+  int biased;
+  int shift;
+  uint64_t mantissa;
+  uint64_t round;
+  uint64_t sticky;
+  uint64_t bits;
+  double out;
+  mettle_shl128(&hi, &lo, zeros);
+  biased = exponent - zeros + 1150;
+  if (biased >= 2047) {
+    bits = sign | 0x7FF0000000000000ULL;
+    memcpy(&out, &bits, 8);
+    return out;
+  }
+  shift = biased >= 1 ? 11 : 12 - biased;
+  if (shift >= 65) {
+    mantissa = 0;
+    round = 0;
+    sticky = 1;
+  } else if (shift == 64) {
+    mantissa = 0;
+    round = hi >> 63;
+    sticky = (hi << 1) != 0 || lo != 0;
+  } else {
+    mantissa = hi >> shift;
+    round = (hi >> (shift - 1)) & 1;
+    sticky = (hi & ((1ULL << (shift - 1)) - 1)) != 0 || lo != 0;
+  }
+  if (round && (sticky || (mantissa & 1))) {
+    mantissa++;
+  }
+  bits = sign | (((uint64_t)(biased >= 1 ? biased - 1 : 0) << 52) + mantissa);
+  memcpy(&out, &bits, 8);
+  return out;
+}
+
+double mettle_fma_exact(double a, double b, double c) {
+  const uint64_t magnitude = 0x7FFFFFFFFFFFFFFFULL;
+  const uint64_t infinity = 0x7FF0000000000000ULL;
+  const uint64_t fraction = 0x000FFFFFFFFFFFFFULL;
+  const uint64_t hidden = 0x0010000000000000ULL;
+  uint64_t ua, ub, uc, xa, xb, xc, ma, mb, ph, pl, ch, cl;
+  uint64_t bh, bl, sh, sl, rh, rl, sp, sc, bs;
+  int ea, eb, ec, pe, ce, be, se;
+  memcpy(&ua, &a, 8);
+  memcpy(&ub, &b, 8);
+  memcpy(&uc, &c, 8);
+  xa = ua & magnitude;
+  xb = ub & magnitude;
+  xc = uc & magnitude;
+  if (xa >= infinity || xb >= infinity || xa == 0 || xb == 0) {
+    return a * b + c;
+  }
+  if (xc >= infinity) {
+    return c + c;
+  }
+  ea = (int)(xa >> 52);
+  eb = (int)(xb >> 52);
+  ma = (xa & fraction) | (ea ? hidden : 0);
+  mb = (xb & fraction) | (eb ? hidden : 0);
+  ea = ea ? ea : 1;
+  eb = eb ? eb : 1;
+  sp = (ua ^ ub) & ~magnitude;
+  ph = mettle_mul64_wide(ma, mb, &pl);
+  pe = ea + eb - 2150 - (mettle_clz128(ph, pl) - 2);
+  mettle_shl128(&ph, &pl, mettle_clz128(ph, pl) - 2);
+  if (xc == 0) {
+    return mettle_fma_pack(sp, ph, pl, pe);
+  }
+  ec = (int)(xc >> 52);
+  ch = 0;
+  cl = (xc & fraction) | (ec ? hidden : 0);
+  ce = (ec ? ec : 1) - 1075 - (mettle_clz128(ch, cl) - 2);
+  mettle_shl128(&ch, &cl, mettle_clz128(ch, cl) - 2);
+  sc = uc & ~magnitude;
+  bh = ph;
+  bl = pl;
+  be = pe;
+  bs = sp;
+  sh = ch;
+  sl = cl;
+  se = ce;
+  if (ce > pe || (ce == pe && (ch > ph || (ch == ph && cl > pl)))) {
+    bh = ch;
+    bl = cl;
+    be = ce;
+    bs = sc;
+    sh = ph;
+    sl = pl;
+    se = pe;
+  }
+  mettle_shr128_sticky(&sh, &sl, be - se);
+  if (sp == sc) {
+    rl = bl + sl;
+    rh = bh + sh + (rl < bl);
+  } else {
+    rl = bl - sl;
+    rh = bh - sh - (bl < sl);
+    if ((rh | rl) == 0) {
+      return 0.0;
+    }
+  }
+  return mettle_fma_pack(bs, rh, rl, be);
+}
+
 float mettle_bf16bits_to_f32(uint16_t h) {
   uint32_t u = mettle_bf16bits_to_f32bits(h);
   float f;
