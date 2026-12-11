@@ -119,6 +119,19 @@ fn wrapped_size() -> int32 {
   return p[0];
 }
 
+fn make_filled_tested(n: int32) -> int32* {
+  var p = (int32*)malloc(n * 4);
+  if (p == 0) { return p; }
+  if (n > 0) { p[n - 1] = 7; }
+  return p;
+}
+
+fn wrapped_size_tested() -> int32 {
+  var p = make_filled_tested(1073741825);
+  if (p == 0) { return 1; }
+  return p[0];
+}
+
 fn field_array() -> int32 {
   var h: Holder;
   for i in 0..5 {

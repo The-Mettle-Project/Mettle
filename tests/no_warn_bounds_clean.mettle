@@ -45,6 +45,20 @@ fn heap_loop(n: int64) -> int32 {
   return last;
 }
 
+fn filled_tested(n: int32) -> int32* {
+  var p = (int32*)malloc(n * 4);
+  if (p == 0) { return p; }
+  if (n > 2000000000) { p[n - 1] = 7; }
+  return p;
+}
+
+fn wide_guard() -> int32 {
+  var p = filled_tested(1073741825);
+  if (p == 0) { return 0; }
+  free(p);
+  return 0;
+}
+
 fn slice_sum(s: int32[]) -> int32 {
   var t: int32 = 0;
   var i: int64 = 0;
@@ -140,7 +154,8 @@ fn main() -> int32 {
   var t: int32 = guard_fits(3) + full_loop() + rows_and_columns() +
                  heap_loop(4) + slice_sum(xs) + exact_array() + filled() +
                  field_array() + modulus_table(9) + literal_inside() +
-                 first_of("q") + read_back_exit() + correlated_frees(5);
+                 first_of("q") + read_back_exit() + correlated_frees(5) +
+                 wide_guard();
   if (pair_check("::", 0, 2)) {
     t = t + 1;
   }

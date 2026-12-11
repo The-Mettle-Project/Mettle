@@ -2051,7 +2051,27 @@ static SmtTerm ordinary_parameters(const BoundsFunction *f) {
   return all;
 }
 
-static int site_carries(const Query *q, const BoundsSite *site) {
+static SmtTerm carried_reach(const Query *q, SmtTerm reach) {
+  SmtCtx *ctx = q->ctx;
+  if (bounds_vars_within(ctx, reach, "p:", "k:")) {
+    return reach;
+  }
+  Terms parts = {0};
+  conjuncts(ctx, reach, &parts);
+  SmtTerm kept = smt_true(ctx);
+  for (size_t i = 0; i < parts.count && kept; i++) {
+    SmtTerm part = parts.items[i];
+    if (bounds_vars_within(ctx, part, "p:", "k:")) {
+      kept = smt_and(ctx, kept, part);
+    } else if (!implied(q, q->f->facts, part)) {
+      kept = 0;
+    }
+  }
+  drop(&parts);
+  return kept;
+}
+
+static SmtTerm site_carries(const Query *q, const BoundsSite *site) {
   SmtCtx *ctx = q->ctx;
   if (site->kind != BOUNDS_CHECK_INDEX) {
     return 0;
@@ -2064,11 +2084,14 @@ static int site_carries(const Query *q, const BoundsSite *site) {
        bounds_vars_within(ctx, site->index, "k:", NULL))) {
     return 0;
   }
-  return bounds_vars_within(ctx, site->index, "p:", "k:") &&
-         bounds_vars_within(ctx, site->reach, "p:", "k:");
+  if (!bounds_vars_within(ctx, site->index, "p:", "k:")) {
+    return 0;
+  }
+  return carried_reach(q, site->reach);
 }
 
-static void carry_site(Query *q, BoundsSummary *s, const BoundsSite *site) {
+static void carry_site(Query *q, BoundsSummary *s, const BoundsSite *site,
+                       SmtTerm reach) {
   SmtCtx *to = q->summary_ctx;
   Terms passes = {0};
   for (size_t i = 0; i < site->pass_count; i++) {
@@ -2099,7 +2122,7 @@ static void carry_site(Query *q, BoundsSummary *s, const BoundsSite *site) {
     out->extent = bounds_copy_term(q->ctx, to, site->extent, &map);
   }
   out->index = bounds_copy_term(q->ctx, to, site->index, &map);
-  out->reach = bounds_copy_term(q->ctx, to, site->reach, &map);
+  out->reach = bounds_copy_term(q->ctx, to, reach, &map);
   out->width = site->width;
   out->text = site->text;
   out->function = site->function;
@@ -2345,8 +2368,9 @@ static void write_summary(Query *q, BoundsSummary *s) {
   s->writes_argument = malloc(s->parameter_count + 1u);
   memcpy(s->writes_argument, q->f->writes_argument, s->parameter_count);
   for (size_t i = 0; i < q->f->site_count; i++) {
-    if (site_carries(q, &q->f->sites[i])) {
-      carry_site(q, s, &q->f->sites[i]);
+    SmtTerm reach = site_carries(q, &q->f->sites[i]);
+    if (reach) {
+      carry_site(q, s, &q->f->sites[i], reach);
     }
   }
   carry_result(q, s);
