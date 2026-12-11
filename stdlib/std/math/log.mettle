@@ -152,8 +152,10 @@ export fn log10(x: float64) -> float64 {
 
 export fn log1p(x: float64) -> float64 {
   var low: float64 = 0.0;
-  var a: float64 = fabs(x);
-  if (a >= 0.0078125 && x > -1.0 && a <= 1.7976931348623157e308) {
+  var bits: int64 = f64_bits(x);
+  var magnitude_bits: int64 = bits & 0x7FFFFFFFFFFFFFFF;
+  if ((uint64)(magnitude_bits - 0x3F80000000000000) < 0x4070000000000000 &&
+      (uint64)bits < 0xBFF0000000000000) {
     var error: float64 = 0.0;
     var u: float64 = double_double.two_sum(1.0, x, &error);
     var quick: float64 = log_stages.log_fast(u, &low);
@@ -162,7 +164,7 @@ export fn log1p(x: float64) -> float64 {
     if (clear) { return rounded; }
     return log1p_settled(x);
   }
-  if (a < 0.0078125 && a >= 5.551115123125783e-17) {
+  if ((uint64)(magnitude_bits - 0x3C90000000000000) < 0x02F0000000000000) {
     var near: float64 = log_stages.log_near_one(x, &low);
     var near_clear: bool = false;
     var near_rounded: float64 = double_double.round_if_within(
