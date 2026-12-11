@@ -655,6 +655,57 @@ fn coefficient(table: uint64*, index: int64) -> float64 {
   return high;
 }
 
+@inline fn piece_coarse(c: uint64*, t: float64) -> float64 {
+  var square: float64 = t * t;
+  var fourth: float64 = square * square;
+  var low: float64 = __mtl_fma(
+    square,
+    __mtl_fma(t, coefficient(c, 5), coefficient(c, 4)),
+    __mtl_fma(t, coefficient(c, 2), coefficient(c, 0))
+  );
+  var middle: float64 = __mtl_fma(
+    square,
+    __mtl_fma(t, coefficient(c, 9), coefficient(c, 8)),
+    __mtl_fma(t, coefficient(c, 7), coefficient(c, 6))
+  );
+  var high: float64 = __mtl_fma(
+    square,
+    coefficient(c, 12),
+    __mtl_fma(t, coefficient(c, 11), coefficient(c, 10))
+  );
+  return __mtl_fma(fourth, __mtl_fma(fourth, high, middle), low);
+}
+
+@inline export fn erf_piece_coarse(a: float64) -> float64 {
+  var k: int64 = (int64)(a * 16.0);
+  return piece_coarse(&ERF_PIECES[0] + (k * 13 - 13), a - ((float64)k * 0.0625 + 0.03125));
+}
+
+@inline export fn erf_small_coarse(x: float64) -> float64 {
+  var z: float64 = x * x;
+  var rest: float64 = __mtl_fma(
+    z,
+    __mtl_fma(z, __mtl_fma(z, -0.0008539048595399226, 0.00522397645031783), -0.026866170651249178),
+    0.11283791670956911
+  );
+  return x * __mtl_fma(z, __mtl_fma(z, rest, -0.37612638903183754), 1.1283791670955126);
+}
+
+@inline export fn erfc_far_coarse(x: float64) -> float64 {
+  var bits: int64 = __mtl_f64_bits(x);
+  var middle: float64 = __mtl_f64_from_bits(
+    (bits & (int64)0xFFFF000000000000) | 0x0000800000000000
+  );
+  var scaled: float64 = piece_coarse(&ERFC_PIECES[0] + ((bits >> 48) - 0x3FE0) * 13, x - middle);
+  var square: float64 = x * x;
+  var square_low: float64 = __mtl_fma(x, x, -square);
+  var shifted: float64 = __mtl_fma(-square, 184.6649652337873, 6755399441055744.0);
+  var steps: float64 = shifted - 6755399441055744.0;
+  var head: float64 = __mtl_fma(steps, -0.005415212348452769, -square);
+  var r: float64 = head - __mtl_fma(steps, -3.2819649005320973e-13, square_low);
+  return exp_stages.exp_coarse_shifted(__mtl_f64_bits(shifted), r) * scaled;
+}
+
 @inline export fn erf_piece(a: float64, low_out: float64*) -> float64 {
   var k: int64 = (int64)(a * 16.0);
   var t: float64 = a - ((float64)k * 0.0625 + 0.03125);
