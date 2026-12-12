@@ -7205,7 +7205,7 @@ static void compile_explore(TypeChecker *type_checker, IRProgram *program,
                             int systematic) {
   IRExploreFinding *found = NULL;
   size_t count =
-      ir_explore_program(program, systematic ? 8.0 : 3.0, systematic, &found);
+      ir_explore_program(program, systematic ? 4.0 : 3.0, systematic, &found);
   for (size_t i = 0; i < count; i++) {
     const IRExploreFinding *f = &found[i];
     if (compile_line_reported(type_checker->error_reporter, f->location)) {

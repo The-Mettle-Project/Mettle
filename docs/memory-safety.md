@@ -616,7 +616,7 @@ solver keeps every byte the turned branch does not need. The search starts
 from a few short files, goes depth first through the newest files and the
 latest branches, and also runs each file one byte shorter, one byte longer
 and repeated twice, which reaches the second record of a parser. It stops
-after 3000 files or eight seconds. A 32-bit magic number, or a width and
+after 3000 files or four seconds. A 32-bit magic number, or a width and
 height whose product wraps to a small block, take the solver: random changes
 almost never hit them.
 

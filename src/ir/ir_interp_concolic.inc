@@ -1,10 +1,13 @@
 #include "../proof/smt.h"
 
-#define CC_PATH_CAP 8192u
+#define CC_PATH_CAP 4096u
 #define CC_QUERY_CAP 1024u
 #define CC_SHADOW_LIMIT (1LL << 20)
-#define CC_CONFLICTS 20000u
+#define CC_CONFLICTS 5000u
+#define CC_FLIP_CIRCUIT_LIMIT 400000u
+#define CC_SESSION_USES 128u
 #define CC_QUERY_CONFLICTS 400000u
+#define CC_QUERY_FIRST 50000u
 #define CC_CIRCUIT_LIMIT 400000u
 #define CC_SITE_SLOTS 4096u
 
@@ -48,6 +51,8 @@ struct IRConcolic {
   size_t query_cap;
   IICcSite sites[CC_SITE_SLOTS];
   unsigned flip_limit;
+  SmtSession *session;
+  unsigned session_uses;
   unsigned *tried_counts;
   unsigned long long *tried;
   size_t tried_cap;
@@ -73,6 +78,7 @@ void ir_concolic_destroy(IRConcolic *c) {
   if (!c) {
     return;
   }
+  smt_session_free(c->session);
   smt_ctx_free(c->ctx);
   free(c->inputs);
   free(c->values);
@@ -705,6 +711,9 @@ static SmtTerm *cc_vars(SmtCtx *ctx, SmtTerm t, unsigned *count) {
   }
 }
 
+static int cc_take_model(IRConcolic *c, SmtSolver *s, SmtTerm all,
+                         SmtResult first, IRConcolicInput *out);
+
 static int cc_solve_one(IRConcolic *c, SmtTerm goal, uint64_t mask,
                         uint64_t conflicts, size_t prefix, const void *site,
                         unsigned kind, unsigned limit, IRConcolicInput *out) {
@@ -735,7 +744,8 @@ static int cc_solve_one(IRConcolic *c, SmtTerm goal, uint64_t mask,
   if (smt_term_kind(ctx, all) == SMT_K_FALSE ||
       cc_tried(c, (const void *)(uintptr_t)all, 7, 1) ||
       cc_tried(c, site, kind, limit) ||
-      smt_circuit_size(ctx, all) > CC_CIRCUIT_LIMIT) {
+      smt_circuit_size(ctx, all) >
+          (kind == 1 ? CC_CIRCUIT_LIMIT : CC_FLIP_CIRCUIT_LIMIT)) {
     return 0;
   }
   SmtTerm pinned = all;
@@ -755,23 +765,50 @@ static int cc_solve_one(IRConcolic *c, SmtTerm goal, uint64_t mask,
     }
     free(moving);
   }
-  SmtSolver *s = smt_solver_new(ctx);
-  if (!s) {
-    return 0;
+  if (c->session && ++c->session_uses > CC_SESSION_USES) {
+    smt_session_free(c->session);
+    c->session = NULL;
   }
-  smt_solver_set_conflict_limit(s, conflicts);
-  smt_solver_assert(s, pinned);
-  SmtResult first = smt_solver_check(s);
-  if (first != SMT_SAT && pinned != all) {
-    smt_solver_free(s);
-    s = smt_solver_new(ctx);
-    if (!s) {
+  if (!c->session) {
+    c->session_uses = 0;
+    c->session = smt_session_new(ctx, conflicts);
+    if (!c->session) {
       return 0;
     }
-    smt_solver_set_conflict_limit(s, conflicts);
-    smt_solver_assert(s, all);
-    first = smt_solver_check(s);
   }
+  SmtSolver *s = smt_session_solver(c->session);
+  smt_solver_set_conflict_limit(s, conflicts);
+  if (kind == 1) {
+    unsigned *level = cc_tried_slot(c, (((unsigned long long)(uintptr_t)site << 4) ^ 9u) | 1ull << 63);
+    unsigned step = level ? *level : 0;
+    conflicts = CC_QUERY_FIRST << (step < 3 ? step : 3);
+    smt_solver_set_conflict_limit(s, conflicts);
+    SmtResult r = smt_session_prove(c->session, smt_not(ctx, pinned));
+    if (r == SMT_UNKNOWN && level && step < 3) {
+      (*level)++;
+    }
+    if (r == SMT_UNSAT && pinned != all) {
+      r = smt_session_prove(c->session, smt_not(ctx, all));
+    }
+    return cc_take_model(c, s, all, r, out);
+  }
+  SmtResult first = smt_session_prove(c->session, smt_not(ctx, pinned));
+  if (first == SMT_UNSAT && pinned != all) {
+    first = smt_session_prove(c->session, smt_not(ctx, all));
+  }
+  if (first == SMT_UNKNOWN) {
+    unsigned *count = cc_tried_slot(
+        c, (((unsigned long long)(uintptr_t)site << 4) ^ kind) | 1ull << 63);
+    if (count && *count < limit) {
+      *count = limit;
+    }
+  }
+  return cc_take_model(c, s, all, first, out);
+}
+
+static int cc_take_model(IRConcolic *c, SmtSolver *s, SmtTerm all,
+                         SmtResult first, IRConcolicInput *out) {
+  SmtCtx *ctx = c->ctx;
   int made = 0;
   if (first == SMT_SAT) {
     out->data = (unsigned char *)malloc(c->length ? c->length : 1u);
@@ -799,7 +836,6 @@ static int cc_solve_one(IRConcolic *c, SmtTerm goal, uint64_t mask,
       }
     }
   }
-  smt_solver_free(s);
   return made;
 }
 
@@ -847,7 +883,7 @@ size_t ir_concolic_solve(IRConcolic *c, IRConcolicInput *out, size_t cap,
         local[local_count].count = 0;
         local_count++;
       }
-      if (local[at].count++ >= 2) {
+      if (local[at].count++ >= c->flip_limit / 64u) {
         continue;
       }
     }

@@ -658,7 +658,7 @@ size_t ir_explore_program(IRProgram *program, double seconds, int systematic,
       x.pending_count--;
       base = x.pending[(x.pending_head + x.pending_count) % EXPLORE_PENDING];
     }
-    solve_from(&x, base, 1e18);
+    solve_from(&x, base, (start + seconds) * 1000.0);
     expansions++;
   }
   while (!systematic && x.runs < EXPLORE_RUNS &&
