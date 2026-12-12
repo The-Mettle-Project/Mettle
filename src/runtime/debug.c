@@ -368,6 +368,7 @@ typedef struct {
   const char *name;
   const char *type_name;
   void *ptr;
+  int64_t local_id;
   DbgKind kind;
   uint8_t is_param;
 } DbgLocal;
@@ -396,6 +397,7 @@ static DbgFrame *g_stack = NULL;
 static uint32_t g_depth = 0;
 static DbgLocal *g_locals = NULL;
 static uint32_t g_local_count = 0;
+static uint8_t *g_local_kinds = NULL;
 
 static const char **g_file_paths = NULL;
 static uint32_t g_file_count = 0;
@@ -408,6 +410,26 @@ static DbgRunMode g_mode = DBG_RUN;
 static uint32_t g_step_depth = 0;
 static DbgBreakpoint *g_breakpoints = NULL;
 static volatile LONG g_bp_count = 0;
+
+#define DBG_BP_LINE_SLOTS 4096u
+static volatile uint8_t g_bp_lines[DBG_BP_LINE_SLOTS];
+
+static void dbg_index_breakpoints(void) {
+  for (uint32_t i = 0; i < DBG_BP_LINE_SLOTS; i++) g_bp_lines[i] = 0;
+  for (LONG i = 0; i < g_bp_count; i++) {
+    g_bp_lines[g_breakpoints[i].line & (DBG_BP_LINE_SLOTS - 1)] = 1;
+  }
+}
+
+static inline int dbg_on_main_thread(void) {
+#if (defined(_WIN32) || defined(_WIN64)) && defined(__x86_64__)
+  DWORD id;
+  __asm__("movl %%gs:0x48, %0" : "=r"(id));
+  return id == g_main_thread;
+#else
+  return GetCurrentThreadId() == g_main_thread;
+#endif
+}
 
 #define DBG_CMD_QUEUE 32
 static char (*g_cmd_queue)[DBG_LINE_MAX] = NULL;
@@ -924,6 +946,7 @@ static int dbg_apply_control(char *fields[], int field_count) {
         else break;
       }
     }
+    dbg_index_breakpoints();
     return 0;
   }
   if (strcmp(verb, "bpadd") == 0 && field_count >= 4) {
@@ -936,10 +959,12 @@ static int dbg_apply_control(char *fields[], int field_count) {
       g_breakpoints[g_bp_count].cond[sizeof(g_breakpoints[0].cond) - 1] = '\0';
       g_bp_count++;
     }
+    dbg_index_breakpoints();
     return 0;
   }
   if (strcmp(verb, "clearall") == 0) {
     g_bp_count = 0;
+    dbg_index_breakpoints();
     return 0;
   }
   return 0;
@@ -1197,9 +1222,14 @@ static void dbg_try_init(void) {
   g_locals = calloc(DBG_MAX_LOCALS, sizeof(DbgLocal));
   g_cmd_queue = calloc(DBG_CMD_QUEUE, DBG_LINE_MAX);
   g_breakpoints = calloc(DBG_MAX_BREAKPOINTS, sizeof(DbgBreakpoint));
-  if (!g_stack || !g_locals || !g_cmd_queue || !g_breakpoints) {
+  g_local_kinds = calloc(mettle_dbg_local_count + 1, 1);
+  if (!g_stack || !g_locals || !g_cmd_queue || !g_breakpoints ||
+      !g_local_kinds) {
     dbg_close_pipes();
     return;
+  }
+  for (uint64_t i = 0; i < mettle_dbg_local_count; i++) {
+    g_local_kinds[i] = (uint8_t)dbg_classify_type(mettle_dbg_local_types[i]);
   }
 
   g_main_thread = GetCurrentThreadId();
@@ -1235,7 +1265,7 @@ void mettle_dbg_enter(uint32_t fn_id) {
       return;
     }
   }
-  if (!g_active || GetCurrentThreadId() != g_main_thread) return;
+  if (!g_active || !dbg_on_main_thread()) return;
   if (g_depth < DBG_MAX_STACK) {
     g_stack[g_depth].fn_id = fn_id;
     g_stack[g_depth].line = 0;
@@ -1245,26 +1275,31 @@ void mettle_dbg_enter(uint32_t fn_id) {
 }
 
 void mettle_dbg_exit(void) {
-  if (!g_active || GetCurrentThreadId() != g_main_thread) return;
+  if (!g_active || !dbg_on_main_thread()) return;
   if (g_depth > 0) {
     g_depth--;
     g_local_count = g_stack[g_depth].locals_base;
   }
 }
 
-void mettle_dbg_local(int64_t local_id, void *ptr, int64_t is_param) {
-  if (!g_active || GetCurrentThreadId() != g_main_thread) return;
+static __attribute__((noinline)) void dbg_record_local(int64_t local_id,
+                                                       void *ptr,
+                                                       int64_t is_param) {
   if (g_depth == 0) return;
   if (local_id < 0 || (uint64_t)local_id >= mettle_dbg_local_count) return;
   {
     const char *name = mettle_dbg_local_names[local_id];
     const char *type_name = mettle_dbg_local_types[local_id];
+    DbgKind kind = (DbgKind)g_local_kinds[local_id];
     DbgFrame *top = &g_stack[g_depth - 1];
     for (uint32_t i = g_local_count; i > top->locals_base; i--) {
-      if (g_locals[i - 1].ptr == ptr &&
-          strcmp(g_locals[i - 1].name, name) == 0) {
-        g_locals[i - 1].type_name = type_name;
-        g_locals[i - 1].kind = dbg_classify_type(type_name);
+      DbgLocal *seen = &g_locals[i - 1];
+      if (seen->ptr != ptr) continue;
+      if (seen->local_id == local_id) return;
+      if (strcmp(seen->name, name) == 0) {
+        seen->local_id = local_id;
+        seen->type_name = type_name;
+        seen->kind = kind;
         return;
       }
     }
@@ -1272,20 +1307,21 @@ void mettle_dbg_local(int64_t local_id, void *ptr, int64_t is_param) {
     g_locals[g_local_count].name = name;
     g_locals[g_local_count].type_name = type_name;
     g_locals[g_local_count].ptr = ptr;
-    g_locals[g_local_count].kind = dbg_classify_type(type_name);
+    g_locals[g_local_count].local_id = local_id;
+    g_locals[g_local_count].kind = kind;
     g_locals[g_local_count].is_param = is_param ? 1 : 0;
     g_local_count++;
   }
 }
 
-void mettle_dbg_line(uint32_t line) {
-  if (!g_active || GetCurrentThreadId() != g_main_thread) return;
-  if (g_depth == 0) return;
+void mettle_dbg_local(int64_t local_id, void *ptr, int64_t is_param) {
+  if (!g_active || !dbg_on_main_thread()) return;
+  dbg_record_local(local_id, ptr, is_param);
+}
 
+static __attribute__((noinline)) void dbg_line_slow(uint32_t line) {
   {
     DbgFrame *top = &g_stack[g_depth - 1];
-    top->line = line;
-
     DbgRunMode mode = g_mode;
     const char *reason = NULL;
 
@@ -1299,7 +1335,7 @@ void mettle_dbg_line(uint32_t line) {
       reason = "pause";
     }
 
-    if (!reason && g_bp_count > 0) {
+    if (!reason && g_bp_lines[line & (DBG_BP_LINE_SLOTS - 1)]) {
       uint32_t file_id = (g_fn_file && top->fn_id < mettle_profile_name_count)
                              ? g_fn_file[top->fn_id]
                              : 0;
@@ -1329,5 +1365,12 @@ void mettle_dbg_line(uint32_t line) {
       dbg_pause_here(reason);
     }
   }
+}
+
+void mettle_dbg_line(uint32_t line) {
+  if (!g_active || !dbg_on_main_thread() || g_depth == 0) return;
+  g_stack[g_depth - 1].line = line;
+  if (g_mode == DBG_RUN && !g_bp_lines[line & (DBG_BP_LINE_SLOTS - 1)]) return;
+  dbg_line_slow(line);
 }
 
