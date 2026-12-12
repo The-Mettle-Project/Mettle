@@ -5245,6 +5245,26 @@ static Type *type_checker_infer_index(TypeChecker *checker,
       return NULL;
     }
 
+    if (index_type->kind == TYPE_ENUM) {
+      ASTNode *variant = idx->index;
+      ASTNode *widened =
+          ast_create_cast_expression("int64", variant, variant->location);
+      if (!widened) {
+        return NULL;
+      }
+      for (size_t i = 0; i < expression->child_count; i++) {
+        if (expression->children[i] == variant) {
+          expression->children[i] = widened;
+          break;
+        }
+      }
+      idx->index = widened;
+      index_type = type_checker_infer_type(checker, widened);
+      if (!index_type) {
+        return NULL;
+      }
+    }
+
     if (!type_checker_is_integer_type(index_type)) {
       type_checker_report_type_mismatch(checker, idx->index->location,
                                         "integer type", index_type->name);

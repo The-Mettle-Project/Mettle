@@ -410,8 +410,17 @@ decay to an integer on its own:
 enum Color { Red = 1, Green = 2, Blue = 3 }
 ```
 
-Name a variant through its type, `Color.Green`. To use one as a number, cast
-it: `(int32)c`. Branch on it with [`switch`](control-flow.md).
+Name a variant through its type, `Color.Green`. A variant indexes an array
+directly, and it can size one:
+
+```mettle
+enum Attrib { Position, Normal, Count }
+var buffers: int32[Attrib.Count];
+buffers[Attrib.Normal] = 4;
+```
+
+Anywhere else, cast it to use it as a number: `(int32)c`. Branch on it with
+[`switch`](control-flow.md).
 
 A tagged enum gives variants a payload of one value or several:
 

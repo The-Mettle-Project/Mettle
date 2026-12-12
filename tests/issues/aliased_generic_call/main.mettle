@@ -25,9 +25,9 @@ fn load(data: uint8*, size: uint64) -> ll.Model* {
 
 fn main() -> int32 {
   var model: CustomModel;
-  model.buffers[(int32)VertexAttribs.BoneIndices] = 5;
+  model.buffers[VertexAttribs.BoneIndices] = 5;
   var named = ll.set_format<ll.Model>("mdl", &load);
   var inferred = ll.set_format("mesh", &load);
-  println("{ll.add<int32>(1, 2)} {named} {inferred} {sizeof(CustomModel)} {model.buffers[5]}");
+  println("{ll.add<int32>(1, 2)} {named} {inferred} {sizeof(CustomModel)} {model.buffers[VertexAttribs.BoneIndices]}");
   return 0;
 }
