@@ -300,6 +300,29 @@ fn read_after_last_drop() -> int64 {
   return c.size;
 }
 
+struct Shared { refs: int64; size: int64; }
+
+fn shared_drop(s: Shared*) {
+  s.refs = s.refs - 1;
+  if (s.refs == 0) { free(s); }
+}
+
+fn shared_sum(s: Shared*) -> int64 {
+  var total: int64 = 0;
+  for i in 0..s.size { total = total + i; }
+  shared_drop(s);
+  return total;
+}
+
+fn read_after_last_sum() -> int64 {
+  var s: Shared* = (Shared*)malloc(16);
+  if (s == 0) { return 0; }
+  s.size = 3;
+  s.refs = 1;
+  var t: int64 = shared_sum(s);
+  return t + s.size;
+}
+
 fn main() -> int32 {
   println("built");
   return 0;

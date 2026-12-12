@@ -1320,7 +1320,8 @@ $cases = @(
       'warning\[M0107\]: The block allocated here is never freed: the return at line 240 drops the last pointer to it',
       'warning\[M0113\]: This call to `store_head` writes memory from `malloc` at line 250 before anything tests the pointer for null',
       'warning\[M0113\]: This writes memory from `raw_block` at line 261 before testing the pointer for null, and `raw_block` can return null',
-      'warning\[M0101\]: This reads memory freed at line 299'
+      'warning\[M0101\]: This reads memory freed at line 299',
+      'warning\[M0101\]: This reads memory that a path to this line frees at line 322'
     )
   },
   @{

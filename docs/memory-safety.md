@@ -464,6 +464,15 @@ its caller passed, as in `fn set_index(out: int64*) { *out = 10; }`, hands
 that value back when every return leaves the same one, so `buf[at]` after
 `set_index(&at)` is checked against 10.
 
+The value can depend on what the field held when the call began. A function
+that reads a field of memory its caller passed before writing any memory
+names that value, so `retain` leaves `refs + 1` and `release` frees when
+`refs - 1` is 0, and the caller substitutes the count it holds: the last
+release is a certain free and every earlier one frees nothing. A free that
+follows a loop in the callee keeps the part of its condition that names the
+caller's values, so a release after a loop still frees nothing while a
+second reference is held.
+
 `realloc` hands back a new block, and frees the old one on the path where the
 result is not null. A pointer into the old block read after the call is
 reported, and the old block stays usable on the branch that tests the result

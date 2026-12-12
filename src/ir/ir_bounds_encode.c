@@ -992,7 +992,7 @@ static BoundsValue load_cell(Enc *e, BoundsValue address, int size,
                  : held;
     }
   }
-  SmtTerm entry = known && size >= 1 && size < 8
+  SmtTerm entry = known && size >= 1 && size <= 8
                       ? entry_var(e, address.object, offset, size)
                       : 0;
   BoundsValue fresh = plain(ir_smt_narrow(
@@ -5269,11 +5269,10 @@ static int step_runtime_string(Enc *e, const IRInstruction *insn,
 static SmtTerm instantiate(Enc *e, const BoundsSummary *s,
                            const BoundsPathEvent *ev, const BoundsValue *args) {
   SmtCtx *from = s->ctx;
-  if (ev->maybe) {
-    return smt_fresh(e->ctx, "c:maybe", smt_bool_sort(e->ctx));
-  }
+  SmtTerm maybe =
+      ev->maybe ? smt_fresh(e->ctx, "c:maybe", smt_bool_sort(e->ctx)) : 0;
   if (ev->reach == smt_true(from)) {
-    return smt_true(e->ctx);
+    return maybe ? maybe : smt_true(e->ctx);
   }
   BoundsTermMap map = {0};
   summary_map(e, s, args, &map);
@@ -5295,7 +5294,7 @@ static SmtTerm instantiate(Enc *e, const BoundsSummary *s,
                             bounds_copy_term(from, e->ctx, ev->defined, &map));
   }
   bounds_map_free(&map);
-  return reach;
+  return maybe ? smt_and(e->ctx, maybe, reach) : reach;
 }
 
 static BoundsValue resolve_path(Enc *e, const BoundsPath *path,
@@ -5879,6 +5878,9 @@ static void step_return(Enc *e, const IRInstruction *insn) {
                   f->objects[c->value.object].kind == BOUNDS_DEREF &&
                   f->objects[c->value.object].base;
     SmtTerm value = derived ? as_word(e, c->value) : c->value.term;
+    if (derived && smt_term_kind(e->ctx, value) == SMT_K_VAR) {
+      continue;
+    }
     if (c->at || (!own && (o->kind != BOUNDS_PARAMETER || o->argument < 0)) ||
         (c->value.object != BOUNDS_NO_OBJECT && !derived) || !value ||
         (c->size != 1 && c->size != 2 && c->size != 4 && c->size != 8) ||

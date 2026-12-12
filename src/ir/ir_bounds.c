@@ -2464,6 +2464,20 @@ static SmtTerm guard_definitions(const BoundsFunction *f, SmtTerm t) {
   return out;
 }
 
+static SmtTerm carried_part(Query *q, SmtTerm reach) {
+  SmtCtx *ctx = q->ctx;
+  Terms parts = {0};
+  conjuncts(ctx, reach, &parts);
+  SmtTerm kept = smt_true(ctx);
+  for (size_t i = 0; i < parts.count; i++) {
+    if (bounds_vars_within(ctx, parts.items[i], "p:", "g:")) {
+      kept = smt_and(ctx, kept, parts.items[i]);
+    }
+  }
+  drop(&parts);
+  return kept;
+}
+
 static void carry_events(Query *q, BoundsSummary *s, const BoundsPathEvent *in,
                          size_t n, BoundsPathEvent **out, size_t *count) {
   SmtCtx *to = q->summary_ctx;
@@ -2488,6 +2502,8 @@ static void carry_events(Query *q, BoundsSummary *s, const BoundsPathEvent *in,
     if (!bounds_vars_within(q->ctx, smt_and(q->ctx, defined, in[i].reach),
                             "p:", "g:")) {
       ev->maybe = 1;
+      ev->reach = bounds_copy_term(q->ctx, to, carried_part(q, in[i].reach),
+                                   &map);
       continue;
     }
     ev->reach = bounds_copy_term(q->ctx, to, in[i].reach, &map);

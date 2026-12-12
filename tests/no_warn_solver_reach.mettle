@@ -420,6 +420,65 @@ fn read_while_kept() -> int32 {
   return (int32)(r & 1);
 }
 
+struct Shared { refs: int64; size: int64; }
+
+fn shared_new() -> Shared* {
+  var s: Shared* = (Shared*)malloc(16);
+  if (s == 0) { return (Shared*)0; }
+  s.size = 3;
+  s.refs = 1;
+  return s;
+}
+
+fn shared_keep(s: Shared*) {
+  s.refs = s.refs + 1;
+}
+
+fn shared_drop(s: Shared*) {
+  s.refs = s.refs - 1;
+  if (s.refs == 0) { free(s); }
+}
+
+fn shared_sum(s: Shared*) -> int64 {
+  var total: int64 = 0;
+  for i in 0..s.size { total = total + i; }
+  shared_drop(s);
+  return total;
+}
+
+fn shared_read_after_sum() -> int32 {
+  var s: Shared* = shared_new();
+  if (s == 0) { return 0; }
+  shared_keep(s);
+  var t: int64 = shared_sum(s);
+  t = t + s.size;
+  shared_drop(s);
+  return (int32)(t & 1);
+}
+
+fn swap_blocks(x: int64**, y: int64**) {
+  var t: int64* = *x;
+  *x = *y;
+  *y = t;
+}
+
+fn swapped_index() -> int32 {
+  var a: int64* = (int64*)malloc(8);
+  var c: int64* = (int64*)malloc(16);
+  if (a == 0 || c == 0) {
+    free(a);
+    free(c);
+    return 0;
+  }
+  a[0] = 1;
+  c[1] = 2;
+  swap_blocks(&a, &c);
+  var r: int64 = a[1];
+  free(a);
+  free(c);
+  return (int32)(r & 1);
+}
+
 fn main(argc: int32, argv: cstring*) -> int32 {
   var t: int32 = error_path_frees(-1) + index_from_input(3) +
                  branch_stays_inside() + loop_never_sets() +
@@ -434,7 +493,7 @@ fn main(argc: int32, argv: cstring*) -> int32 {
                  triples_filled_in_loop() + helper_block_last_slot() +
                  helper_block_null_path(argc) + callee_tests_for_null() +
                  wrapper_aborts() + out_param_on_some_paths(argc) +
-                 read_while_kept();
+                 read_while_kept() + shared_read_after_sum() + swapped_index();
   global_copied_before_overwrite();
   println("{t}");
   return 0;

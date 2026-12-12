@@ -1814,6 +1814,23 @@ static void mem_report_freed_arg(MemCtx *ctx, MemLocal *local,
   local->maybe_reported = 1;
 }
 
+static MemLocal *mem_address_operand(MemCtx *ctx, ASTNode *expr) {
+  ASTNode *arg = mem_unwrap_cast(expr);
+  if (!arg || arg->type != AST_UNARY_EXPRESSION || !arg->data) {
+    return NULL;
+  }
+  UnaryExpression *unary = (UnaryExpression *)arg->data;
+  if (!unary->operator || strcmp(unary->operator, "&") != 0) {
+    return NULL;
+  }
+  ASTNode *operand = mem_unwrap_cast(unary->operand);
+  if (!operand || operand->type != AST_IDENTIFIER || !operand->data) {
+    return NULL;
+  }
+  Identifier *id = (Identifier *)operand->data;
+  return id->name ? mem_find_local(ctx, id->name) : NULL;
+}
+
 static const char *mem_named_function(MemCtx *ctx, ASTNode *expr) {
   ASTNode *arg = mem_unwrap_cast(expr);
   UnaryExpression *unary = NULL;
@@ -2860,6 +2877,11 @@ static void mem_walk_expr(MemCtx *ctx, ASTNode *expr) {
                              ? call->function_name
                              : NULL,
                          i, expr->location);
+      MemLocal *replaced = mem_address_operand(ctx, call->arguments[i]);
+      if (replaced && replaced->is_pointer) {
+        replaced->heap_bytes = 0;
+        replaced->interior_of = NULL;
+      }
     }
     mem_check_task_capture(ctx, call, expr->location);
     return;
