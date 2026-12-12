@@ -262,7 +262,9 @@ pointer or a table of them that the loop sets, or recursive. A call that
 writes a known value through an out parameter counts as a store. A guard
 written `a && b` counts as one condition. An inner loop with a known small
 trip count turns its guard into a condition on the outer loop's counter, and
-the outer loop keeps a value that one of its passes sets:
+the outer loop keeps a value that one of its passes sets. When nothing calls
+`main`, an integer global declared in the same file holds its initializer, or
+zero, when `main` begins:
 
 ```mettle
 fn copy_into(n: int64) -> int32 {

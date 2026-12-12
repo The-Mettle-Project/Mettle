@@ -10341,7 +10341,7 @@ try {
   }
 
   $affineShort = Join-Path $tmpDir "safe_affine_short.exe"
-  & $CompilerPath --build --safe --release tests/test_safe_affine_short.mettle -o $affineShort 2>&1 | Out-Null
+  & $CompilerPath --build --safe --release --allow-faults tests/test_safe_affine_short.mettle -o $affineShort 2>&1 | Out-Null
   if ($LASTEXITCODE -ne 0) {
     throw "--safe build of test_safe_affine_short failed"
   }

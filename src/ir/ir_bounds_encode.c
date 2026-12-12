@@ -6946,6 +6946,57 @@ static void free_enc(Enc *e) {
   free(e->here);
 }
 
+static int called_anywhere(const IRProgram *program, const char *name) {
+  for (size_t i = 0; i < program->function_count; i++) {
+    const IRFunction *fn = program->functions[i];
+    for (size_t k = 0; fn && k < fn->instruction_count; k++) {
+      const IRInstruction *in = &fn->instructions[k];
+      if ((in->op == IR_OP_CALL && in->text && strcmp(in->text, name) == 0) ||
+          (in->op == IR_OP_ADDRESS_OF && is_name(&in->lhs) &&
+           strcmp(in->lhs.name, name) == 0)) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+static void seed_globals(Enc *e) {
+  const IRProgram *program = e->out->program;
+  const char *home = e->count ? e->insns[0].location.filename : NULL;
+  if (!e->fn->name || strcmp(e->fn->name, "main") != 0 || !home ||
+      called_anywhere(program, "main")) {
+    return;
+  }
+  for (size_t i = 0; i < program->module_symbol_count; i++) {
+    const IRModuleSymbol *sym = &program->module_symbols[i];
+    int size = 0, is_unsigned = 0;
+    if (sym->kind != IR_MODSYM_VARIABLE || sym->is_extern || sym->is_volatile ||
+        sym->has_unfoldable_initializer || sym->init_is_float || !sym->type ||
+        !sym->name || !scalar_shape(sym->type, &size, &is_unsigned) ||
+        size <= 0 || size > 8 || sym->init_string || sym->init_bytes ||
+        sym->init_reloc_count || sym->init_symbol_ref ||
+        sym->type->kind == MTLC_TYPE_POINTER || !sym->source_file ||
+        strcmp(sym->source_file, home) != 0) {
+      continue;
+    }
+    BoundsValue value = plain(smt_bv_i64(e->ctx, 64, sym->has_initializer
+                                                         ? sym->init_bits
+                                                         : 0));
+    Var *v = var_of(e, sym->name);
+    const IRModuleSymbol *self = NULL;
+    int object = global_object(e, v, &self);
+    if (object == BOUNDS_NO_OBJECT) {
+      continue;
+    }
+    if (value.object == BOUNDS_NO_OBJECT) {
+      value.term = ir_smt_narrow(e->ctx, value.term, size, is_unsigned);
+    }
+    Cell cell = {object, size, 0, value, 0};
+    cell_insert(&e->cells, cell);
+  }
+}
+
 int bounds_encode(BoundsFunction *f) {
   Enc e;
   memset(&e, 0, sizeof(e));
@@ -6989,6 +7040,7 @@ int bounds_encode(BoundsFunction *f) {
   measure_spans(&e);
   e.reach = smt_true(e.ctx);
   e.trap = smt_false(e.ctx);
+  seed_globals(&e);
   for (size_t pc = 0; pc < e.count && !e.failed; pc++) {
     e.pc = pc;
     leave_loops(&e, pc);
