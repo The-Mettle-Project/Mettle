@@ -2418,28 +2418,87 @@ static int region_may_escape(Enc *e, size_t header, size_t end) {
       return 1;
     }
     if (insn->op == IR_OP_CALL) {
-      if (!insn->text || strcmp(insn->text, "free") == 0 ||
-          !(bounds_is_trap(insn->text) || is_allocator(insn->text) ||
-            strncmp(insn->text, "__mettle_", 9) == 0)) {
+      if (!insn->text || strcmp(insn->text, "free") == 0) {
         return 1;
       }
       continue;
-    }
-    if (insn->op == IR_OP_STORE && insn->lhs.kind != IR_OPERAND_INT &&
-        !insn->is_float) {
-      return 1;
-    }
-    if (insn->dest.kind == IR_OPERAND_SYMBOL && insn->op != IR_OP_STORE &&
-        insn->op != IR_OP_NOP && insn->op != IR_OP_LABEL &&
-        !var_of(e, insn->dest.name)->declared &&
-        !(insn->op == IR_OP_ASSIGN && insn->lhs.kind == IR_OPERAND_INT)) {
-      return 1;
     }
     if (touches_memory(insn) && !known_memory_op(insn)) {
       return 1;
     }
   }
   return 0;
+}
+
+static int holds_object(const Enc *e, int held, int object, int depth) {
+  if (held == object) {
+    return 1;
+  }
+  if (held == BOUNDS_NO_OBJECT || depth == 0) {
+    return 0;
+  }
+  const BoundsObject *o = &e->out->objects[held];
+  return o->kind == BOUNDS_UNION &&
+         (holds_object(e, o->either, object, depth - 1) ||
+          holds_object(e, o->or_else, object, depth - 1));
+}
+
+static int carries(Enc *e, const unsigned char *taint, const IROperand *op) {
+  return is_name(op) && taint[var_id(e, op->name)];
+}
+
+static int object_may_escape(Enc *e, size_t header, size_t end, int object,
+                             const BoundsValue *entry, size_t entered,
+                             const Cells *before) {
+  unsigned char *taint = calloc(e->var_count + 1u, 1);
+  for (size_t i = 0; i < e->var_count; i++) {
+    taint[i] = holds_object(e, e->values[i].object, object, 8) ||
+               (i < entered && holds_object(e, entry[i].object, object, 8));
+  }
+  int loads = 0;
+  for (size_t i = 0; i < before->count && !loads; i++) {
+    loads = holds_object(e, before->items[i].value.object, object, 8);
+  }
+  for (size_t i = 0; i < e->cells.count && !loads; i++) {
+    loads = holds_object(e, e->cells.items[i].value.object, object, 8);
+  }
+  int escapes = 0;
+  for (int changed = 1; changed && !escapes;) {
+    changed = 0;
+    for (size_t pc = header; pc <= end && pc < e->count && !escapes; pc++) {
+      const IRInstruction *insn = &e->insns[pc];
+      int in = carries(e, taint, &insn->lhs) || carries(e, taint, &insn->rhs);
+      for (size_t a = 0; a < insn->argument_count && !in; a++) {
+        in = carries(e, taint, &insn->arguments[a]);
+      }
+      if (insn->op == IR_OP_STORE) {
+        escapes = carries(e, taint, &insn->lhs);
+        continue;
+      }
+      if (insn->op == IR_OP_CALL || insn->op == IR_OP_CALL_INDIRECT) {
+        int trap = insn->text && bounds_is_trap(insn->text);
+        int fresh = insn->text && is_allocator(insn->text);
+        escapes = !trap && (in || (loads && !fresh));
+        in = !fresh && (in || loads);
+      } else if (insn->op == IR_OP_LOAD) {
+        in = loads;
+      }
+      if (!is_name(&insn->dest) || insn->op == IR_OP_STORE) {
+        continue;
+      }
+      size_t d = var_id(e, insn->dest.name);
+      if (in && insn->dest.kind == IR_OPERAND_SYMBOL && !e->vars[d].declared &&
+          !e->vars[d].parameter) {
+        escapes = 1;
+      }
+      if (in && !taint[d]) {
+        taint[d] = 1;
+        changed = 1;
+      }
+    }
+  }
+  free(taint);
+  return escapes;
 }
 
 static int loop_writes(Enc *e, const LoopFacts *facts, int object) {
@@ -2491,7 +2550,9 @@ static SmtTerm loop_spans(Enc *e, const LoopFacts *facts, int object) {
   return out;
 }
 
-static void havoc_status(Enc *e, size_t header, size_t end) {
+static void havoc_status(Enc *e, size_t header, size_t end,
+                         const BoundsValue *entry, size_t entered,
+                         const Cells *before) {
   if (e->quiet) {
     return;
   }
@@ -2499,9 +2560,18 @@ static void havoc_status(Enc *e, size_t header, size_t end) {
   const LoopFacts *facts = loop_facts_of(e, header, end);
   int changes = facts->region_changes;
   int escapes = region_may_escape(e, header, end);
-  for (size_t i = 0; changes && i < e->status.count; i++) {
+  for (size_t i = 0; i < e->status.count; i++) {
     Status *s = &e->status.items[i];
     const BoundsObject *o = &e->out->objects[s->object];
+    if (o->allocated && s->escaped != smt_true(ctx) &&
+        (escapes || object_may_escape(e, header, end, s->object, entry,
+                                      entered, before))) {
+      SmtTerm was = s->escaped ? s->escaped : smt_false(ctx);
+      s->escaped = smt_or(ctx, was, smt_fresh(ctx, "h:state", smt_bool_sort(ctx)));
+    }
+    if (!changes) {
+      continue;
+    }
     int kept = !facts->changes && !loop_writes(e, facts, s->object);
     if (o->unwritten && !kept && s->written && s->written != smt_true(ctx)) {
       SmtTerm spans = facts->changes ? 0 : loop_spans(e, facts, s->object);
@@ -2512,10 +2582,6 @@ static void havoc_status(Enc *e, size_t header, size_t end) {
     if (o->unwritten && !kept && s->touched && s->touched != smt_true(ctx)) {
       s->touched = smt_or(ctx, s->touched,
                           smt_fresh(ctx, "h:state", smt_bool_sort(ctx)));
-    }
-    if (o->allocated && s->escaped != smt_true(ctx) && escapes) {
-      SmtTerm was = s->escaped ? s->escaped : smt_false(ctx);
-      s->escaped = smt_or(ctx, was, smt_fresh(ctx, "h:state", smt_bool_sort(ctx)));
     }
   }
 }
@@ -3598,8 +3664,13 @@ static void enter_loop(Enc *e, size_t header, size_t end) {
   size_t entered = e->var_count;
   BoundsValue *entry = malloc((entered + 1u) * sizeof(BoundsValue));
   memcpy(entry, e->values, entered * sizeof(BoundsValue));
+  Cells before = {0};
+  before.count = before.cap = e->cells.count;
+  before.items = malloc((before.count + 1u) * sizeof(Cell));
+  memcpy(before.items, e->cells.items, before.count * sizeof(Cell));
   havoc_loop(e, &kill);
-  havoc_status(e, header, end);
+  havoc_status(e, header, end, entry, entered, &before);
+  free(before.items);
   e->here[e->here_count - 1u].entry = copy_status(&e->status);
   e->here[e->here_count - 1u].written = malloc(e->var_count + 1u);
   memcpy(e->here[e->here_count - 1u].written, written, e->var_count);

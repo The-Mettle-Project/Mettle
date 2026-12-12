@@ -171,6 +171,11 @@ freed, returned, stored, or passed on before here
 A return guarded by a test of the pointer itself, as in `if (p == 0) { return
 -1; }`, is the failed-allocation path and is left alone.
 
+The solver applies the same rule to a return inside a loop. The loop passes a
+block on only if it stores, passes to a call or assigns to a global a value
+made from a pointer to that block, so a loop that only counts entries in a
+field of the block keeps its leak on an early return.
+
 ### Constant out-of-bounds
 
 An index the compiler can fold is checked against the array's declared size:

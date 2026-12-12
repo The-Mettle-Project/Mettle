@@ -227,6 +227,49 @@ fn copy_input_length(argc: int32) -> int32 {
   return (int32)dst[0];
 }
 
+struct Holder { slot: int32*; uses: int64; }
+
+fn kept_by_global_in_loop(k: int64) -> int32 {
+  var p: int32* = (int32*)malloc(8);
+  if (p == 0) { return 1; }
+  for i in 0..10 {
+    if (i == k) { g_kept = p; }
+  }
+  if (k == 3) { return 0; }
+  if (g_kept == p) { g_kept = (int32*)0; }
+  free(p);
+  return 0;
+}
+
+fn kept_through_old_copy(k: int64) -> int32 {
+  var p: int32* = (int32*)malloc(8);
+  if (p == 0) { return 1; }
+  var q: int32* = p;
+  for i in 0..10 {
+    if (i == k) { g_kept = q; }
+    q = (int32*)0;
+  }
+  if (k == 3) { return 0; }
+  if (g_kept == p) { g_kept = (int32*)0; }
+  free(p);
+  return 0;
+}
+
+fn kept_from_a_field(k: int64) -> int32 {
+  var h: Holder;
+  h.slot = (int32*)malloc(8);
+  if (h.slot == 0) { return 1; }
+  h.uses = 0;
+  for i in 0..10 {
+    if (i == k) { g_kept = h.slot; }
+    h.uses = h.uses + 1;
+  }
+  if (k == 3) { return 0; }
+  if (g_kept == h.slot) { g_kept = (int32*)0; }
+  free(h.slot);
+  return 0;
+}
+
 fn main(argc: int32, argv: cstring*) -> int32 {
   var t: int32 = error_path_frees(-1) + index_from_input(3) +
                  branch_stays_inside() + loop_never_sets() +
@@ -235,7 +278,8 @@ fn main(argc: int32, argv: cstring*) -> int32 {
                  loop_store_from_input(20) + loop_stores_twice() +
                  loop_frees_and_replaces() + copy_tested((int64)argc * 9) +
                  copy_in_chunks() + fill_the_tail() + copy_input_length(argc) +
-                 duplicate((uint8*)argv[0], 1);
+                 duplicate((uint8*)argv[0], 1) + kept_by_global_in_loop((int64)argc) +
+                 kept_through_old_copy((int64)argc) + kept_from_a_field((int64)argc);
   global_copied_before_overwrite();
   println("{t}");
   return 0;

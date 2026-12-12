@@ -170,6 +170,27 @@ fn fill_past_end() -> int32 {
   return (int32)dst[63];
 }
 
+struct Table { keys: int64*; count: int64; }
+
+fn table_from(data: uint8*, n: int64) -> Table* {
+  var t: Table* = (Table*)malloc(16);
+  if (t == 0) { return (Table*)0; }
+  t.keys = (int64*)calloc(32, 8);
+  if (t.keys == 0) {
+    free(t);
+    return (Table*)0;
+  }
+  t.count = 0;
+  for i in 0..n {
+    if (data[i] == '#') { return (Table*)0; }
+    if (t.count < 32) {
+      t.keys[t.count] = (int64)data[i];
+      t.count = t.count + 1;
+    }
+  }
+  return t;
+}
+
 fn main() -> int32 {
   println("built");
   return 0;
