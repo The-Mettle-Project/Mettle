@@ -8,6 +8,7 @@
 
 #define MAX_COUNTERS 8u
 #define ENC_LINKS 16u
+#define LOOP_SPELL 64u
 
 typedef struct {
   const char *name;
@@ -113,6 +114,9 @@ typedef struct {
   struct Edge *latches;
   LoopSet *sets;
   size_t set_count;
+  BoundsValue *start;
+  SmtTerm *havoc;
+  size_t start_count;
 } Here;
 
 enum { KILL_SHARED, KILL_ALL, KILL_SAME, KILL_ALIAS };
@@ -2538,12 +2542,16 @@ static void havoc_loop(Enc *e, const LoopKill *kill) {
   e->havocking++;
   kill_objects(e, dies_in_loop, kill);
   e->havocking--;
+  Here *here = e->here_count ? &e->here[e->here_count - 1u] : NULL;
   for (size_t i = 0; i < e->var_count; i++) {
     if (kill->written[i] && e->vars[i].crosses &&
         e->vars[i].object == BOUNDS_NO_OBJECT) {
       e->values[i] = plain(ir_smt_narrow(e->ctx, opaque(e, "h:loop"),
                                          e->vars[i].size,
                                          e->vars[i].is_unsigned));
+      if (here && here->havoc && i < here->start_count) {
+        here->havoc[i] = e->values[i].term;
+      }
     }
   }
 }
@@ -3111,6 +3119,11 @@ static void close_loop(Enc *e, Here *here, size_t outer_end) {
   free(here->entry.items);
   free(here->latched);
   free(here->held.items);
+  free(here->start);
+  free(here->havoc);
+  here->start = NULL;
+  here->havoc = NULL;
+  here->start_count = 0;
   free(here->written);
   free(here->killed_kind);
   free(here->killed_what);
@@ -3356,16 +3369,19 @@ static int skipped_guard(Enc *e, size_t header, size_t end, size_t write,
 }
 
 static int guard_of(Enc *e, size_t header, size_t end, size_t write,
-                    size_t *branch, int *negate) {
+                    size_t *branch, size_t *tail, int *negate) {
   *negate = 0;
+  size_t target = 0;
+  int chained = 0;
   for (size_t pc = write; pc > header + 1u; pc--) {
     const IRInstruction *insn = &e->insns[pc - 1u];
     if (insn->op == IR_OP_LABEL) {
       if (trap_label(insn->text)) {
         continue;
       }
-      if (skipped_guard(e, header, end, write, pc - 1u, branch)) {
+      if (!chained && skipped_guard(e, header, end, write, pc - 1u, branch)) {
         *negate = 1;
+        *tail = *branch;
         return 1;
       }
       return 0;
@@ -3378,32 +3394,45 @@ static int guard_of(Enc *e, size_t header, size_t end, size_t write,
     }
     if (insn->op != IR_OP_BRANCH_ZERO || e->target[pc - 1u] <= write ||
         e->target[pc - 1u] > end + 1u ||
-        !runs_every_pass(e, header, end, pc - 1u)) {
+        (chained && e->target[pc - 1u] != target)) {
       return 0;
     }
-    *branch = pc - 1u;
-    return 1;
+    if (!chained) {
+      *tail = pc - 1u;
+      target = e->target[pc - 1u];
+      chained = 1;
+    }
+    if (runs_every_pass(e, header, end, pc - 1u)) {
+      *branch = pc - 1u;
+      return 1;
+    }
   }
   return 0;
 }
 
+static int chain_branch(const Enc *e, size_t branch, size_t pc) {
+  return pc >= branch && e->insns[pc].op == IR_OP_BRANCH_ZERO &&
+         e->target[pc] == e->target[branch];
+}
+
 static int guard_stays(Enc *e, size_t header, size_t end, size_t test,
-                       size_t branch, const Counters *counters,
+                       size_t branch, size_t tail, const Counters *counters,
                        const LoopKill *kill) {
-  for (size_t pc = header + 1u; pc < branch; pc++) {
+  for (size_t pc = header + 1u; pc < tail; pc++) {
     const IRInstruction *insn = &e->insns[pc];
-    if (pc == test || insn->op == IR_OP_NOP || insn->op == IR_OP_LABEL) {
+    if (pc == test || insn->op == IR_OP_NOP || insn->op == IR_OP_LABEL ||
+        chain_branch(e, branch, pc)) {
       continue;
     }
     if (is_jump(insn) ||
-        !head_step_stays(e, header, end, branch, pc, counters, kill)) {
+        !head_step_stays(e, header, end, tail, pc, counters, kill)) {
       return 0;
     }
   }
   return 1;
 }
 
-static SmtTerm eval_before(Enc *e, size_t header, size_t branch,
+static SmtTerm eval_before(Enc *e, size_t header, size_t branch, size_t tail,
                            const Counters *counters, SmtTerm pass) {
   BoundsValue *saved = malloc((e->var_count + 1u) * sizeof(BoundsValue));
   memcpy(saved, e->values, e->var_count * sizeof(BoundsValue));
@@ -3418,15 +3447,20 @@ static SmtTerm eval_before(Enc *e, size_t header, size_t branch,
         c->entry.object, smt_mk2(e->ctx, SMT_K_BVADD, c->entry.term, moved));
   }
   e->quiet++;
-  for (size_t pc = header + 1u; pc < branch; pc++) {
+  SmtTerm out = smt_true(e->ctx);
+  for (size_t pc = header + 1u; pc < tail; pc++) {
     const IRInstruction *insn = &e->insns[pc];
+    if (chain_branch(e, branch, pc)) {
+      out = smt_and(e->ctx, out, nonzero(e, read_operand(e, &insn->lhs)));
+      continue;
+    }
     if (is_jump(insn) || insn->op == IR_OP_LABEL) {
       continue;
     }
     e->pc = pc;
     step(e, pc);
   }
-  SmtTerm out = nonzero(e, read_operand(e, &e->insns[branch].lhs));
+  out = smt_and(e->ctx, out, nonzero(e, read_operand(e, &e->insns[tail].lhs)));
   e->quiet--;
   memcpy(e->values, saved, e->var_count * sizeof(BoundsValue));
   free(saved);
@@ -3454,11 +3488,12 @@ static int set_condition(Enc *e, size_t header, size_t end, size_t test,
     *cond = smt_true(e->ctx);
     return 1;
   }
-  if (!guard_of(e, header, end, write, &branch, &negate) ||
-      !guard_stays(e, header, end, test, branch, counters, kill)) {
+  size_t tail = 0;
+  if (!guard_of(e, header, end, write, &branch, &tail, &negate) ||
+      !guard_stays(e, header, end, test, branch, tail, counters, kill)) {
     return 0;
   }
-  *cond = eval_before(e, header, branch, counters, *earlier);
+  *cond = eval_before(e, header, branch, tail, counters, *earlier);
   if (negate) {
     *cond = smt_not(e->ctx, *cond);
   }
@@ -3532,9 +3567,48 @@ static int global_target(Enc *e, const IRInstruction *insn, int *object,
          scalar_shape(sym->type, size, &is_unsigned);
 }
 
+static void summary_map(Enc *e, const BoundsSummary *s,
+                        const BoundsValue *args, BoundsTermMap *map);
+
+static const BoundsSummary *exact_out_call(Enc *e, size_t header, size_t pc) {
+  const IRInstruction *in = &e->insns[pc];
+  if (in->op != IR_OP_CALL && in->op != IR_OP_CALL_INDIRECT) {
+    return NULL;
+  }
+  const char *callee = loop_callee(e, header, pc);
+  const BoundsSummary *s =
+      callee ? bounds_summary_of(e->out->summaries, callee) : NULL;
+  if (!s || !summary_visible(e, s) || s->parameter_count != in->argument_count ||
+      s->writes_shared || s->written_global_count || s->free_count ||
+      s->keep_count || s->may_exit || s->never_returns || s->entry_count ||
+      !s->out_count) {
+    return NULL;
+  }
+  for (size_t k = 0; k < s->parameter_count; k++) {
+    if (!s->writes_argument[k]) {
+      continue;
+    }
+    int outs = 0;
+    size_t stores = 0;
+    for (int i = 0; i < s->out_count; i++) {
+      outs += s->outs[i].parameter == (int)k;
+    }
+    for (size_t i = 0; i < s->site_count; i++) {
+      stores += s->sites[i].store && s->sites[i].object_parameter == (int)k;
+    }
+    if (!s->exact_writes[k] || !outs || (size_t)outs != stores) {
+      return NULL;
+    }
+  }
+  return s;
+}
+
 static int region_calls_write(Enc *e, size_t header, size_t end) {
   for (size_t pc = header + 1u; pc <= end && pc < e->count; pc++) {
     const IRInstruction *insn = &e->insns[pc];
+    if (exact_out_call(e, header, pc)) {
+      continue;
+    }
     const char *callee = insn->op == IR_OP_CALL_INDIRECT
                              ? loop_callee(e, header, pc)
                              : insn->text;
@@ -3577,6 +3651,58 @@ static void note_memory_sets(Enc *e, size_t header, size_t end, size_t test,
     int object = BOUNDS_NO_OBJECT, size = 0;
     long long offset = 0;
     const IROperand *value = NULL;
+    const BoundsSummary *writer = exact_out_call(e, header, pc);
+    if (writer) {
+      BoundsValue *args = malloc((insn->argument_count + 1u) * sizeof(BoundsValue));
+      int ok = 1;
+      for (size_t k = 0; k < insn->argument_count && ok; k++) {
+        ok = unchanged_value(e, header, pc, &insn->arguments[k], written,
+                             (size_t)-1, plain(0), &args[k]);
+      }
+      for (int i = 0; ok && i < writer->out_count; i++) {
+        const BoundsOut *out = &writer->outs[i];
+        int target = BOUNDS_NO_OBJECT;
+        long long base = 0;
+        if (out->parameter < 0 ||
+            !fixed_target(e, header, pc, &insn->arguments[out->parameter],
+                          written, entry, entered, &target, &base)) {
+          ok = 0;
+          break;
+        }
+        if (count == cap) {
+          cap = cap ? cap * 2u : 8u;
+          found = realloc(found, cap * sizeof(LoopSet));
+          at = realloc(at, cap * sizeof(size_t));
+          clash = realloc(clash, cap * sizeof(int));
+        }
+        LoopSet set;
+        memset(&set, 0, sizeof(set));
+        set.var = (size_t)-1;
+        set.object = target;
+        set.offset = base + out->offset;
+        set.size = out->size;
+        BoundsTermMap map = {0};
+        summary_map(e, writer, args, &map);
+        set.value = plain(bounds_copy_term(writer->ctx, e->ctx, out->term, &map));
+        bounds_map_free(&map);
+        clash[count] = 0;
+        for (size_t k = 0; k < count; k++) {
+          if (found[k].object == target) {
+            clash[k] = clash[count] = 1;
+          }
+        }
+        found[count] = set;
+        at[count++] = pc;
+      }
+      free(args);
+      if (!ok) {
+        free(found);
+        free(at);
+        free(clash);
+        return;
+      }
+      continue;
+    }
     if (insn->op == IR_OP_STORE) {
       size = (int)access_size(insn);
       if (size <= 0 || insn->is_float ||
@@ -3666,6 +3792,31 @@ static const char *loop_callee(Enc *e, size_t header, size_t pc) {
                  ? d->lhs.name
                  : NULL;
     }
+    if (d->op == IR_OP_LOAD) {
+      int object = BOUNDS_NO_OBJECT;
+      long long offset = 0;
+      if (!store_target(e, header, def, &d->lhs, &object, &offset)) {
+        return NULL;
+      }
+      size_t stores = 0, found = (size_t)-1;
+      for (size_t at = header; at <= e->loop_end[header] && at < e->count; at++) {
+        const IRInstruction *w = &e->insns[at];
+        int other = BOUNDS_NO_OBJECT;
+        long long where = 0;
+        if (w->op == IR_OP_STORE &&
+            store_target(e, header, at, &w->dest, &other, &where) &&
+            other == object && where == offset) {
+          stores++;
+          found = at < def ? at : found;
+        }
+      }
+      if (stores != 1u || found == (size_t)-1 || !is_name(&e->insns[found].lhs)) {
+        return NULL;
+      }
+      name = e->insns[found].lhs.name;
+      pc = found;
+      continue;
+    }
     if (d->op != IR_OP_ASSIGN || !is_name(&d->lhs)) {
       return NULL;
     }
@@ -3684,10 +3835,10 @@ static int loop_call_value(Enc *e, size_t header, size_t pc,
       callee ? bounds_summary_of(e->out->summaries, callee) : NULL;
   if (!s || !summary_visible(e, s) || !s->returns_known ||
       s->parameter_count != in->argument_count || s->writes_shared ||
-      s->written_global_count || s->free_count || s->use_count ||
-      s->keep_count || s->may_exit || s->never_returns || s->entry_count ||
-      s->result_global || s->result_parameter >= 0 || s->out_count ||
-      s->returns_pointer || s->field_count) {
+      s->written_global_count || s->free_count || s->keep_count ||
+      s->may_exit || s->never_returns || s->entry_count ||
+      (s->result_parameter >= 0 && !s->result_global) || s->out_count ||
+      s->returns_fresh || s->field_count) {
     return 0;
   }
   BoundsValue *args = malloc((in->argument_count + 1u) * sizeof(BoundsValue));
@@ -3699,7 +3850,9 @@ static int loop_call_value(Enc *e, size_t header, size_t pc,
   }
   if (ok) {
     *out = summary_result(e, s, args);
-    ok = out->object == BOUNDS_NO_OBJECT && out->term;
+    ok = out->term &&
+         (out->object == BOUNDS_NO_OBJECT ||
+          e->out->objects[out->object].kind == BOUNDS_GLOBAL);
   }
   free(args);
   return ok;
@@ -3711,7 +3864,7 @@ static void note_loop_sets(Enc *e, size_t header, size_t end, size_t test,
                            const BoundsValue *entry, size_t entered) {
   for (size_t i = 0; i < entered; i++) {
     const Var *v = &e->vars[i];
-    size_t write = 0, branch = 0;
+    size_t write = 0, branch = 0, tail = 0;
     int negate = 0;
     BoundsValue later;
     if (!written[i] || !v->crosses || v->object != BOUNDS_NO_OBJECT ||
@@ -3720,8 +3873,8 @@ static void note_loop_sets(Enc *e, size_t header, size_t end, size_t test,
         !last_write(e, header, end, v->name, &write) ||
         e->insns[write].op != IR_OP_ASSIGN ||
         runs_every_pass(e, header, end, write) ||
-        !guard_of(e, header, end, write, &branch, &negate) ||
-        !guard_stays(e, header, end, test, branch, counters, kill) ||
+        !guard_of(e, header, end, write, &branch, &tail, &negate) ||
+        !guard_stays(e, header, end, test, branch, tail, counters, kill) ||
         !unchanged_value(e, header, write, &e->insns[write].lhs, written, i,
                          entry[i], &later)) {
       continue;
@@ -3735,7 +3888,7 @@ static void note_loop_sets(Enc *e, size_t header, size_t end, size_t test,
     set.value = later;
     set.entry = entry[i];
     set.earlier = opaque(e, "k:pass");
-    set.cond = eval_before(e, header, branch, counters, set.earlier);
+    set.cond = eval_before(e, header, branch, tail, counters, set.earlier);
     if (negate) {
       set.cond = smt_not(e->ctx, set.cond);
     }
@@ -3795,31 +3948,47 @@ static void settle_loop_sets(Enc *e, Here *here) {
   for (size_t s = 0; s < here->set_count && loop->pass && loop->test_here;
        s++) {
     const LoopSet *set = &here->sets[s];
-    if (!depends_only_on(ctx, set->cond, set->earlier)) {
-      continue;
-    }
     SmtTerm leaves = smt_and(ctx, loop->valid, smt_not(ctx, loop->test_here));
-    SmtTerm hit = smt_and(ctx, smt_mk2(ctx, SMT_K_BVULT, set->earlier, loop->pass),
-                          set->cond);
-    uint64_t passes = 0;
-    int some = decide(e, smt_and(ctx, leaves, hit), loop->pass, &passes);
-    int stored = 0;
-    if (some == 0) {
-      stored = 0;
-    } else if (some == 1 &&
-               decide(e,
-                      smt_and(ctx, leaves,
-                              smt_not(ctx, smt_eq(ctx, loop->pass,
-                                                  word(e, passes)))),
-                      0, NULL) == 0) {
-      stored = 1;
+    BoundsValue value;
+    if (!depends_only_on(ctx, set->cond, set->earlier)) {
+      uint64_t trips = 0;
+      if (set->object != BOUNDS_NO_OBJECT ||
+          decide(e, leaves, loop->pass, &trips) != 1 || trips > LOOP_SPELL ||
+          decide(e,
+                 smt_and(ctx, leaves,
+                         smt_not(ctx, smt_eq(ctx, loop->pass, word(e, trips)))),
+                 0, NULL) != 0) {
+        continue;
+      }
+      SmtTerm any = smt_false(ctx);
+      for (uint64_t k = 0; k < trips; k++) {
+        SmtTerm at = word(e, k);
+        any = smt_or(ctx, any, smt_subst(ctx, set->cond, 1, &set->earlier, &at));
+      }
+      value = merged(e, any, set->value, set->entry);
     } else {
-      continue;
+      SmtTerm hit = smt_and(
+          ctx, smt_mk2(ctx, SMT_K_BVULT, set->earlier, loop->pass), set->cond);
+      uint64_t passes = 0;
+      int some = decide(e, smt_and(ctx, leaves, hit), loop->pass, &passes);
+      int stored = 0;
+      if (some == 0) {
+        stored = 0;
+      } else if (some == 1 &&
+                 decide(e,
+                        smt_and(ctx, leaves,
+                                smt_not(ctx, smt_eq(ctx, loop->pass,
+                                                    word(e, passes)))),
+                        0, NULL) == 0) {
+        stored = 1;
+      } else {
+        continue;
+      }
+      if (set->object != BOUNDS_NO_OBJECT && !stored) {
+        continue;
+      }
+      value = stored ? set->value : set->entry;
     }
-    if (set->object != BOUNDS_NO_OBJECT && !stored) {
-      continue;
-    }
-    BoundsValue value = stored ? set->value : set->entry;
     for (size_t k = here->exit_floor; k < e->exit_count; k++) {
       Edge *edge = e->exits[k];
       if (edge->from != here->test) {
@@ -3877,6 +4046,9 @@ static void enter_loop(Enc *e, size_t header, size_t end) {
   here->latches = NULL;
   here->sets = NULL;
   here->set_count = 0;
+  here->start = NULL;
+  here->havoc = NULL;
+  here->start_count = 0;
   memset(&here->entry, 0, sizeof(here->entry));
   memset(&here->held, 0, sizeof(here->held));
   for (size_t i = 0; !e->quiet && i < e->cells.count; i++) {
@@ -3905,6 +4077,11 @@ static void enter_loop(Enc *e, size_t header, size_t end) {
   before.count = before.cap = e->cells.count;
   before.items = malloc((before.count + 1u) * sizeof(Cell));
   memcpy(before.items, e->cells.items, before.count * sizeof(Cell));
+  Here *opening = &e->here[e->here_count - 1u];
+  opening->start_count = entered;
+  opening->start = malloc((entered + 1u) * sizeof(BoundsValue));
+  memcpy(opening->start, entry, entered * sizeof(BoundsValue));
+  opening->havoc = calloc(entered + 1u, sizeof(SmtTerm));
   havoc_loop(e, &kill);
   havoc_status(e, header, end, entry, entered, &before);
   free(before.items);
@@ -4061,8 +4238,67 @@ static void replay(Enc *e, size_t at) {
   e->pc = pc;
 }
 
+static int steady_term(Enc *e, const Here *here, SmtTerm t, SmtTerm pass) {
+  SmtTerm *vars = NULL;
+  unsigned n = bounds_free_vars(e->ctx, t, &vars);
+  int steady = 1;
+  for (unsigned i = 0; i < n && steady; i++) {
+    steady = vars[i] == pass || vars[i] < here->term_floor;
+  }
+  free(vars);
+  return steady;
+}
+
+static void latch_sets(Enc *e, Here *here) {
+  if (e->quiet || e->replaying || !here->latches || here->latches->next ||
+      !here->havoc) {
+    return;
+  }
+  const BoundsLoop *loop = &e->out->loops[here->id - 1u];
+  if (!loop->pass || !loop->test_here) {
+    return;
+  }
+  SmtCtx *ctx = e->ctx;
+  const Edge *edge = here->latches;
+  for (size_t k = 0; k < edge->value_count; k++) {
+    size_t i = edge->ids[k];
+    if (i >= here->start_count || !here->havoc[i] ||
+        e->vars[i].object != BOUNDS_NO_OBJECT || !here->start[i].term) {
+      continue;
+    }
+    int known = 0;
+    for (size_t s = 0; s < here->set_count; s++) {
+      known |= here->sets[s].var == i;
+    }
+    BoundsValue v = edge->values[k];
+    if (known || v.object != BOUNDS_NO_OBJECT || !v.term ||
+        smt_term_kind(ctx, v.term) != SMT_K_ITE) {
+      continue;
+    }
+    SmtTerm c = smt_term_arg(ctx, v.term, 0);
+    SmtTerm a = smt_term_arg(ctx, v.term, 1), b = smt_term_arg(ctx, v.term, 2);
+    SmtTerm held = here->havoc[i];
+    SmtTerm value = b == held ? a : a == held ? b : 0;
+    if (!value || !steady_term(e, here, value, 0) ||
+        !steady_term(e, here, c, loop->pass)) {
+      continue;
+    }
+    LoopSet set;
+    memset(&set, 0, sizeof(set));
+    set.var = i;
+    set.value = plain(value);
+    set.entry = here->start[i];
+    set.object = BOUNDS_NO_OBJECT;
+    set.earlier = opaque(e, "k:pass");
+    SmtTerm when = b == held ? c : smt_not(ctx, c);
+    set.cond = smt_subst(ctx, when, 1, &loop->pass, &set.earlier);
+    push_set(e, set);
+  }
+}
+
 static void leave_loops(Enc *e, size_t pc) {
   while (e->here_count && e->here[e->here_count - 1u].end < pc) {
+    latch_sets(e, &e->here[e->here_count - 1u]);
     replay(e, e->here_count - 1u);
     Here *here = &e->here[e->here_count - 1u];
     size_t id = here->id;

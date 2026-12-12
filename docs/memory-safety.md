@@ -258,7 +258,11 @@ When the last two passes disagree on what the function writes or frees, the
 summary is dropped and its callers treat the call as unknown. A loop that
 assigns a call's result on one pass keeps that value after the loop when the
 callee writes nothing, whether the call is direct, through a function
-pointer the loop sets, or recursive:
+pointer or a table of them that the loop sets, or recursive. A call that
+writes a known value through an out parameter counts as a store. A guard
+written `a && b` counts as one condition. An inner loop with a known small
+trip count turns its guard into a condition on the outer loop's counter, and
+the outer loop keeps a value that one of its passes sets:
 
 ```mettle
 fn copy_into(n: int64) -> int32 {
