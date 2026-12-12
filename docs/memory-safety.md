@@ -247,9 +247,13 @@ error[M0105]: Every path to this line goes out of bounds: it reaches index 8 of
 ```
 
 A call to `memcpy` or `memmove` is a write of its length at the destination and
-a read of its length at the source, and `memset` is a write. The length can be
-any expression the solver can follow, and a length that reaches a callee
-through a parameter is checked at each call:
+a read of its length at the source, `memset` is a write and `memcmp` reads its
+length from both blocks. These calls change only the block they write, so a
+value held in a global survives them. The length can be any expression the
+solver can follow, and a length that reaches a callee through a parameter is
+checked at each call. A function that calls itself is summarized four times,
+each pass reading the last, so a value it returns from three calls deep is
+known exactly:
 
 ```mettle
 fn copy_into(n: int64) -> int32 {

@@ -1509,6 +1509,9 @@ static void note_block_call(Enc *e, const char *name, const BoundsValue *args,
     note_span(e, args[1], args[2], 0);
   } else if (strcmp(name, "memset") == 0) {
     note_span(e, args[0], args[2], 1);
+  } else if (strcmp(name, "memcmp") == 0) {
+    note_span(e, args[0], args[2], 0);
+    note_span(e, args[1], args[2], 0);
   }
 }
 
@@ -4803,6 +4806,18 @@ static BoundsValue summary_result(Enc *e, const BoundsSummary *s,
   }
   BoundsTermMap map = {0};
   summary_map(e, s, args, &map);
+  SmtTerm *vars = NULL;
+  unsigned var_count = bounds_free_vars(s->ctx, s->result, &vars);
+  for (unsigned i = 0; i < var_count; i++) {
+    if (!bounds_map_has(&map, vars[i]) && bounds_var_is(s->ctx, vars[i], "o:")) {
+      SmtSort sort = smt_term_sort(s->ctx, vars[i]);
+      SmtSort here = smt_sort_is_bool(s->ctx, sort)
+                         ? smt_bool_sort(e->ctx)
+                         : smt_bv_sort(e->ctx, smt_sort_width(s->ctx, sort));
+      bounds_map_put(&map, vars[i], smt_fresh(e->ctx, "o:result", here));
+    }
+  }
+  free(vars);
   SmtTerm t = bounds_copy_term(s->ctx, e->ctx, s->result, &map);
   bounds_map_free(&map);
   if (s->result_global) {
@@ -5050,6 +5065,33 @@ static void call_writes(Enc *e, const BoundsSummary *s, const BoundsValue *args,
     kill_objects(e, dies_by_alias, &args[i].object);
     kill_objects(e, dies_if_same, &args[i].object);
   }
+}
+
+static int block_call_writes(Enc *e, const char *name, const BoundsValue *args,
+                             size_t count) {
+  if (count != 3u) {
+    return 0;
+  }
+  if (strcmp(name, "memcmp") == 0) {
+    for (size_t i = 0; i < 2u && !e->quiet; i++) {
+      escape_held(e, args[i].object);
+    }
+    return 1;
+  }
+  if ((strcmp(name, "memcpy") != 0 && strcmp(name, "memmove") != 0 &&
+       strcmp(name, "memset") != 0) ||
+      args[0].object == BOUNDS_NO_OBJECT) {
+    return 0;
+  }
+  for (size_t i = 0; i < 2u && !e->quiet; i++) {
+    escape_held(e, args[i].object);
+  }
+  note_write(e, args[0].object);
+  mark_written(e, args[0].object);
+  mark_rewritten(e, args[0].object);
+  kill_objects(e, dies_by_alias, &args[0].object);
+  kill_objects(e, dies_if_same, &args[0].object);
+  return 1;
 }
 
 static int location_stays(Enc *e, const BoundsObject *o) {
@@ -5617,6 +5659,11 @@ static void step_call(Enc *e, const IRInstruction *insn) {
   globals_may_be_read(e);
   if (!name || (s && s->may_exit)) {
     call_may_exit(e);
+  }
+  if (name && !s && block_call_writes(e, name, args, insn->argument_count)) {
+    write_operand(e, &insn->dest, plain(opaque(e, "o:result")));
+    free(args);
+    return;
   }
   int usable = summary_visible(e, s) &&
                s->parameter_count == insn->argument_count;

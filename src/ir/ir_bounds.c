@@ -2358,16 +2358,28 @@ static void carry_result(Query *q, BoundsSummary *s) {
   const BoundsFunction *f = q->f;
   SmtCtx *ctx = q->ctx;
   SmtTerm out = 0;
-  int object = BOUNDS_NO_OBJECT;
+  if (!f->return_count) {
+    return;
+  }
+  size_t fallback = 0, unclear = 0;
   for (size_t i = 0; i < f->return_count; i++) {
+    if (!bounds_vars_within(ctx, f->returns[i].reach, "p:", "o:")) {
+      fallback = i;
+      unclear++;
+    }
+  }
+  int object = f->returns[fallback].value.object;
+  for (size_t n = 0; n < f->return_count && unclear <= 1u; n++) {
+    size_t i = n ? n - (n <= fallback) : fallback;
     const BoundsReturn *r = &f->returns[i];
-    if ((i && r->value.object != object) || !r->value.term ||
-        !bounds_vars_within(ctx, r->value.term, "p:", NULL) ||
-        (i && !bounds_vars_within(ctx, r->reach, "p:", NULL))) {
+    if (r->value.object != object || !r->value.term ||
+        !bounds_vars_within(ctx, r->value.term, "p:", "o:")) {
       return;
     }
-    object = r->value.object;
-    out = i ? smt_ite(ctx, r->reach, r->value.term, out) : r->value.term;
+    out = n ? smt_ite(ctx, r->reach, r->value.term, out) : r->value.term;
+  }
+  if (unclear > 1u) {
+    return;
   }
   int global = object != BOUNDS_NO_OBJECT &&
                f->objects[object].kind == BOUNDS_GLOBAL &&
@@ -2788,8 +2800,12 @@ static void check_function(Bounds *b, BoundsWork *w) {
   f.summaries = &b->summaries;
   f.order = w->order;
   f.ctx = smt_ctx_new();
-  w->summary = b->summaries.items[w->function];
+  const BoundsSummary *prior = &b->summaries.items[w->function];
+  memset(&w->summary, 0, sizeof(w->summary));
+  w->summary.may_exit = prior->may_exit;
+  w->summary.never_returns = prior->never_returns;
   if (b->proofs && w->function < b->proofs->function_count && f.function) {
+    free(b->proofs->proven[w->function]);
     b->proofs->proven[w->function] =
         calloc(f.function->instruction_count + 1u, 1);
   }
@@ -2926,6 +2942,32 @@ static void event_vars(SmtCtx *ctx, BoundsPathEvent *events, size_t count) {
   }
 }
 
+static void free_events(BoundsPathEvent *events, size_t count) {
+  for (size_t i = 0; i < count; i++) {
+    free(events[i].vars);
+  }
+  free(events);
+}
+
+static void summary_release(BoundsSummary *s) {
+  for (size_t k = 0; k < s->site_count; k++) {
+    free(s->sites[k].passes);
+  }
+  free(s->sites);
+  free(s->parameters);
+  free(s->writes_argument);
+  free(s->exact_writes);
+  free(s->entries);
+  free_events(s->frees, s->free_count);
+  free_events(s->uses, s->use_count);
+  free_events(s->keeps, s->keep_count);
+  free_events(s->null_when, s->null_when ? 1u : 0u);
+  free(s->written_globals);
+  if (s->ctx) {
+    smt_ctx_free(s->ctx);
+  }
+}
+
 static void publish(Bounds *b, BoundsWork *w) {
   BoundsSummary *s = &w->summary;
   event_vars(w->stage, s->null_when, s->null_when ? 1u : 0u);
@@ -2946,6 +2988,7 @@ static void publish(Bounds *b, BoundsWork *w) {
   s->ready = 0;
   w->stage = NULL;
   BoundsSummary *out = &b->summaries.items[w->function];
+  summary_release(out);
   *out = *s;
   __atomic_store_n(&out->ready, 1, __ATOMIC_RELEASE);
 }
@@ -2997,6 +3040,7 @@ unsigned mtlc_host_thread_hardware_count(void);
 #endif
 
 #define BOUNDS_STACK (64u << 20)
+#define BOUNDS_UNROLL 4u
 
 typedef struct {
   Bounds *b;
@@ -3050,6 +3094,16 @@ static void push_ready(BoundsPool *p, size_t item) {
   queue_unlock(p);
 }
 
+static int calls_itself(const IRFunction *f) {
+  for (size_t i = 0; f && f->name && i < f->instruction_count; i++) {
+    const IRInstruction *insn = &f->instructions[i];
+    if (insn->op == IR_OP_CALL && insn->text && strcmp(insn->text, f->name) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static void finish_item(BoundsPool *p, size_t item) {
   BoundsWork *w = &p->items[item];
   if (w->encoded) {
@@ -3070,7 +3124,22 @@ static unsigned bounds_worker(void *argument) {
   while (__atomic_load_n(&p->finished, __ATOMIC_ACQUIRE) < p->count) {
     size_t item;
     if (take_ready(p, &item)) {
-      check_function(p->b, &p->items[item]);
+      BoundsWork *w = &p->items[item];
+      for (unsigned pass = 1;
+           pass < BOUNDS_UNROLL && calls_itself(p->b->program->functions[w->function]);
+           pass++) {
+        check_function(p->b, w);
+        free(w->actions);
+        w->actions = NULL;
+        w->action_count = 0;
+        if (!w->encoded) {
+          break;
+        }
+        publish(p->b, w);
+        p->b->summaries.items[w->function].order = w->order ? w->order - 1u : 0;
+        w->encoded = 0;
+      }
+      check_function(p->b, w);
       finish_item(p, item);
       spins = 0;
     } else {
@@ -3238,32 +3307,10 @@ static void open_summaries(Bounds *b) {
   }
 }
 
-static void free_events(BoundsPathEvent *events, size_t count) {
-  for (size_t i = 0; i < count; i++) {
-    free(events[i].vars);
-  }
-  free(events);
-}
-
 static void close_summaries(Bounds *b) {
   BoundsSummaries *s = &b->summaries;
   for (size_t i = 0; i < b->program->function_count; i++) {
-    for (size_t k = 0; k < s->items[i].site_count; k++) {
-      free(s->items[i].sites[k].passes);
-    }
-    free(s->items[i].sites);
-    free(s->items[i].parameters);
-    free(s->items[i].writes_argument);
-    free(s->items[i].exact_writes);
-    free(s->items[i].entries);
-    free_events(s->items[i].frees, s->items[i].free_count);
-    free_events(s->items[i].uses, s->items[i].use_count);
-    free_events(s->items[i].keeps, s->items[i].keep_count);
-    free_events(s->items[i].null_when, s->items[i].null_when ? 1u : 0u);
-    free(s->items[i].written_globals);
-    if (s->items[i].ctx) {
-      smt_ctx_free(s->items[i].ctx);
-    }
+    summary_release(&s->items[i]);
   }
   free(s->items);
   free(s->buckets);
