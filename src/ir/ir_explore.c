@@ -12,7 +12,10 @@
 #define EXPLORE_SHRINK_RUNS 400
 #define EXPLORE_SOLVED 24
 #define EXPLORE_PENDING 256u
-#define EXPLORE_EXPANSIONS 3000
+#define EXPLORE_DOUBLE_MAX 128u
+#define EXPLORE_SOLVED_SYSTEMATIC 8u
+#define EXPLORE_EXPANSIONS 500
+#define EXPLORE_SEARCH_SECONDS 10.0
 
 typedef struct {
   unsigned char *data;
@@ -52,9 +55,11 @@ typedef struct {
   size_t found_count;
   int runs;
   IRConcolic *cc;
-  int concolic;
   size_t solved_upto;
   double solve_ms;
+  int systematic;
+  int expansions;
+  double end;
   Input pending[EXPLORE_PENDING];
   size_t pending_head;
   size_t pending_count;
@@ -220,7 +225,7 @@ static int describe_trap(int status, const char *fault, char *out, size_t cap) {
   return 0;
 }
 
-static void run_one(Explore *x, const Input *in, Outcome *o) {
+static void run_one(Explore *x, const Input *in, Outcome *o, IRConcolic *cc) {
   memset(o, 0, sizeof(*o));
   o->status = IR_INTERP_UNSUPPORTED;
   IRInterpMachine *m = ir_interp_create(x->program);
@@ -229,8 +234,8 @@ static void run_one(Explore *x, const Input *in, Outcome *o) {
   }
   ir_interp_set_explore(m, 1);
   ir_interp_set_input(m, x->path, in->data, (long long)in->length);
-  if (x->concolic) {
-    ir_interp_set_concolic(m, x->cc);
+  if (cc) {
+    ir_interp_set_concolic(m, cc);
   }
   ir_interp_enable_counting(m);
   unsigned bytes = ir_interp_pointer_bytes(m);
@@ -337,7 +342,7 @@ static void shrink(Explore *x, Input *in, const SourceLocation *where, int leak)
       memcpy(trial.data, in->data, at);
       memcpy(trial.data + at, in->data + at + take, in->length - at - take);
       Outcome o;
-      run_one(x, &trial, &o);
+      run_one(x, &trial, &o, NULL);
       budget--;
       if (same_finding(&o, where, leak)) {
         free(in->data);
@@ -359,7 +364,7 @@ static void tidy(Explore *x, Input *in, const SourceLocation *where, int leak) {
     }
     in->data[i] = 'a';
     Outcome o;
-    run_one(x, in, &o);
+    run_one(x, in, &o, NULL);
     budget--;
     if (!same_finding(&o, where, leak)) {
       in->data[i] = c;
@@ -367,11 +372,18 @@ static void tidy(Explore *x, Input *in, const SourceLocation *where, int leak) {
   }
 }
 
-static void record(Explore *x, const Input *in, const Outcome *o) {
+static int already_found(Explore *x, const Outcome *o) {
   for (size_t i = 0; i < x->found_count; i++) {
     if (same_finding(o, &x->found[i].location, x->found[i].leak)) {
-      return;
+      return 1;
     }
+  }
+  return 0;
+}
+
+static void record(Explore *x, const Input *in, const Outcome *o) {
+  if (already_found(x, o)) {
+    return;
   }
   Input small;
   small.length = in->length;
@@ -530,7 +542,7 @@ static void keep_input(Explore *x, Input in) {
 
 static int try_input(Explore *x, Input in) {
   Outcome o;
-  run_one(x, &in, &o);
+  run_one(x, &in, &o, NULL);
   if (o.location.line) {
     record(x, &in, &o);
   }
@@ -554,24 +566,74 @@ static Input copy_input(const Input *from) {
   return in;
 }
 
-static void solve_from(Explore *x, Input base, double deadline_ms) {
+static void solve_from(Explore *x, Input base, double deadline_ms,
+                       IRConcolic *cc) {
   Outcome o;
   double start = mettle_now_ms();
-  x->concolic = 1;
-  run_one(x, &base, &o);
-  x->concolic = 0;
+  run_one(x, &base, &o, cc);
   IRConcolicInput made[EXPLORE_SOLVED];
-  size_t count = ir_concolic_solve(x->cc, made, EXPLORE_SOLVED, deadline_ms);
+  size_t count = ir_concolic_solve(
+      cc, made, x->systematic ? EXPLORE_SOLVED_SYSTEMATIC : EXPLORE_SOLVED,
+      deadline_ms);
   x->solve_ms += mettle_now_ms() - start;
-  for (size_t i = 0; i < count; i++) {
+  for (size_t n = 0; n < count; n++) {
+    size_t i = count - 1u - n;
     Input in = {made[i].data, made[i].length};
-    if (x->pending_count < EXPLORE_PENDING) {
-      x->pending[(x->pending_head + x->pending_count++) % EXPLORE_PENDING] =
-          copy_input(&in);
+    if (x->pending_count == EXPLORE_PENDING) {
+      free(x->pending[x->pending_head].data);
+      x->pending_head = (x->pending_head + 1u) % EXPLORE_PENDING;
+      x->pending_count--;
     }
+    x->pending[(x->pending_head + x->pending_count++) % EXPLORE_PENDING] =
+        copy_input(&in);
     try_input(x, in);
   }
   free(base.data);
+}
+
+static void try_shape(Explore *x, const Input *base) {
+  if (base->length + 1u < EXPLORE_MAX_INPUT) {
+    Input longer;
+    longer.length = base->length + 1u;
+    longer.data = malloc(longer.length + 1u);
+    memcpy(longer.data, base->data, base->length);
+    longer.data[base->length] =
+        base->length ? base->data[base->length - 1u] : 'a';
+    try_input(x, longer);
+  }
+  if (base->length && base->length <= EXPLORE_DOUBLE_MAX) {
+    Input twice;
+    twice.length = base->length * 2u;
+    twice.data = malloc(twice.length + 1u);
+    memcpy(twice.data, base->data, base->length);
+    memcpy(twice.data + base->length, base->data, base->length);
+    try_input(x, twice);
+  }
+  if (base->length > 1u) {
+    Input shorter;
+    shorter.length = base->length - 1u;
+    shorter.data = malloc(shorter.length + 1u);
+    memcpy(shorter.data, base->data, shorter.length);
+    try_input(x, shorter);
+  }
+}
+
+static void search(Explore *x, IRConcolic *cc) {
+  while (x->expansions < EXPLORE_EXPANSIONS && now_seconds() < x->end) {
+    Input base;
+    if (x->solved_upto < x->queue_count &&
+        (!x->pending_count || x->expansions % 2)) {
+      base = copy_input(&x->queue[x->solved_upto++]);
+    } else if (x->pending_count) {
+      x->pending_count--;
+      base = x->pending[(x->pending_head + x->pending_count) % EXPLORE_PENDING];
+    } else {
+      return;
+    }
+    x->expansions++;
+    try_shape(x, &base);
+    solve_from(x, base, x->end * 1000.0, cc);
+  }
 }
 
 static IRFunction *find_main(IRProgram *program) {
@@ -602,13 +664,17 @@ size_t ir_explore_program(IRProgram *program, double seconds, int systematic,
       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
       "a b c d e f g h i j k l m n o p q r s t u v w x y z\n",
       "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19\n"};
-  size_t seed_count = systematic ? sizeof(seeds) / sizeof(seeds[0]) : 7u;
+  size_t seed_count = sizeof(seeds) / sizeof(seeds[0]);
   double start = now_seconds();
   for (size_t i = 0; i < seed_count; i++) {
     Input in;
     in.length = strlen(seeds[i]);
     in.data = malloc(in.length + 1u);
     memcpy(in.data, seeds[i], in.length);
+    if (x.pending_count < EXPLORE_PENDING) {
+      x.pending[(x.pending_head + x.pending_count++) % EXPLORE_PENDING] =
+          copy_input(&in);
+    }
     int status = try_input(&x, in);
     if (i == 0 && status == IR_INTERP_UNSUPPORTED && !x.queue_count) {
       free(x.tokens);
@@ -616,51 +682,34 @@ size_t ir_explore_program(IRProgram *program, double seconds, int systematic,
       return 0;
     }
   }
+  static const size_t repeats[] = {4u, 16u, 64u};
+  for (size_t t = 0; t < x.token_count; t++) {
+    if (x.tokens[t].length != 1 || x.tokens[t].bytes[0] == '\n') {
+      continue;
+    }
+    for (size_t r = 0; r < sizeof(repeats) / sizeof(repeats[0]); r++) {
+      Input in;
+      in.length = repeats[r] + 1u;
+      in.data = malloc(in.length + 1u);
+      memset(in.data, x.tokens[t].bytes[0], repeats[r]);
+      in.data[repeats[r]] = '\n';
+      try_input(&x, in);
+    }
+  }
   if (!x.queue_count) {
     Input empty = {malloc(1), 0};
     keep_input(&x, empty);
   }
   x.cc = ir_concolic_create();
-  if (systematic) {
-    ir_concolic_set_flip_limit(x.cc, 128);
+  x.end = start + EXPLORE_SEARCH_SECONDS;
+  x.systematic = 1;
+  if (x.cc) {
+    ir_concolic_set_flip_limit(x.cc, 1024);
+    search(&x, x.cc);
+    ir_concolic_set_flip_limit(x.cc, 0);
   }
-  int expansions = 0;
-  while (systematic && x.cc && expansions < EXPLORE_EXPANSIONS &&
-         (x.solved_upto < x.queue_count || x.pending_count) &&
-         now_seconds() - start < seconds) {
-    Input base;
-    if (x.solved_upto < x.queue_count && (!x.pending_count || expansions % 2)) {
-      base = copy_input(&x.queue[x.solved_upto++]);
-      if (base.length + 1u < EXPLORE_MAX_INPUT) {
-        Input longer;
-        longer.length = base.length + 1u;
-        longer.data = malloc(longer.length + 1u);
-        memcpy(longer.data, base.data, base.length);
-        longer.data[base.length] = base.length ? base.data[base.length - 1u] : 'a';
-        try_input(&x, longer);
-      }
-      if (base.length && base.length * 2u < EXPLORE_MAX_INPUT) {
-        Input twice;
-        twice.length = base.length * 2u;
-        twice.data = malloc(twice.length + 1u);
-        memcpy(twice.data, base.data, base.length);
-        memcpy(twice.data + base.length, base.data, base.length);
-        try_input(&x, twice);
-      }
-      if (base.length > 1u) {
-        Input shorter;
-        shorter.length = base.length - 1u;
-        shorter.data = malloc(shorter.length + 1u);
-        memcpy(shorter.data, base.data, shorter.length);
-        try_input(&x, shorter);
-      }
-    } else {
-      x.pending_count--;
-      base = x.pending[(x.pending_head + x.pending_count) % EXPLORE_PENDING];
-    }
-    solve_from(&x, base, (start + seconds) * 1000.0);
-    expansions++;
-  }
+  x.systematic = 0;
+  start = now_seconds();
   while (!systematic && x.runs < EXPLORE_RUNS &&
          now_seconds() - start < seconds) {
     double elapsed_ms = (now_seconds() - start) * 1000.0;
@@ -676,7 +725,7 @@ size_t ir_explore_program(IRProgram *program, double seconds, int systematic,
         x.pending_head = (x.pending_head + 1u) % EXPLORE_PENDING;
         x.pending_count--;
       }
-      solve_from(&x, base, cap_ms < end_ms ? cap_ms : end_ms);
+      solve_from(&x, base, cap_ms < end_ms ? cap_ms : end_ms, x.cc);
       continue;
     }
     size_t index = x.queue_count > 4u && pick(&x, 2)
