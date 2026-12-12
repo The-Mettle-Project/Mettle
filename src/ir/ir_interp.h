@@ -84,6 +84,7 @@ typedef struct IRConcolic IRConcolic;
 typedef struct {
   unsigned char *data;
   size_t length;
+  int bug;
 } IRConcolicInput;
 IRConcolic *ir_concolic_create(void);
 void ir_concolic_destroy(IRConcolic *c);

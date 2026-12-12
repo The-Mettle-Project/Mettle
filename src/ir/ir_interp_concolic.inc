@@ -394,7 +394,7 @@ static void cc_query(IRInterpMachine *m, SmtTerm bad, uint64_t mask) {
     return;
   }
   unsigned seen = cc_site_count(c, m->current_insn);
-  if (seen > 64u || (seen & (seen - 1u)) != 0) {
+  if (seen > 65536u || (seen & (seen - 1u)) != 0) {
     return;
   }
   if (c->query_count == c->query_cap) {
@@ -1237,6 +1237,7 @@ static int cc_enumerated(IRConcolic *c, const size_t *index,
   }
   memcpy(out->data, c->data, c->length);
   out->length = c->length;
+  out->bug = 0;
   for (unsigned j = 0; j < moves; j++) {
     out->data[index[j]] = (unsigned char)values[j];
   }
@@ -1320,14 +1321,104 @@ static int cc_enumerate(IRConcolic *c, SmtTerm all, const SmtTerm *moving,
   return 0;
 }
 
+static int cc_enumerate_cached(IRConcolic *c, SmtTerm quick,
+                               const SmtTerm *near, unsigned near_count,
+                               const size_t *at, IRConcolicInput *out) {
+  unsigned var_count = 0;
+  SmtTerm *vars = cc_vars(c->ctx, quick, &var_count);
+  if (!vars) {
+    return cc_enumerate(c, quick, near, near_count, out);
+  }
+  unsigned long long key = (unsigned long long)quick * 0x9E3779B97F4A7C15ull;
+  for (unsigned i = 0; i < var_count; i++) {
+    int moving = 0;
+    for (unsigned j = 0; j < near_count; j++) {
+      moving |= vars[i] == near[j];
+    }
+    if (moving) {
+      continue;
+    }
+    const char *name = smt_term_name(c->ctx, vars[i]);
+    size_t index = 0;
+    if (!name || name[0] != 'i' || name[1] != 'n' ||
+        sscanf(name + 2, "%zu", &index) != 1 || index >= c->length) {
+      free(vars);
+      return cc_enumerate(c, quick, near, near_count, out);
+    }
+    key = (key ^ (index * 0x100000001B3ull + c->data[index])) *
+          0xBF58476D1CE4E5B9ull;
+    key ^= key >> 31;
+  }
+  free(vars);
+  unsigned *slot = cc_tried_slot(c, (key & ~15ull) | 13u | 1ull << 63);
+  if (slot && *slot) {
+    if (*slot < 3u) {
+      return *slot == 1u ? 0 : -1;
+    }
+    for (unsigned j = 0; j < near_count; j++) {
+      if (at[j] >= c->length) {
+        return -1;
+      }
+    }
+    uint64_t values[2] = {(*slot - 3u) & 255u, ((*slot - 3u) >> 8) & 255u};
+    return cc_enumerated(c, at, values, near_count, out);
+  }
+  int r = cc_enumerate(c, quick, near, near_count, out);
+  if (slot) {
+    *slot = r == 0 ? 1u
+            : r < 0 ? 2u
+                    : 3u + (out->data[at[0]] |
+                            (near_count > 1u ? (unsigned)out->data[at[1]] << 8
+                                             : 0u));
+  }
+  return r;
+}
+
+static int cc_step_order(const void *a, const void *b) {
+  const IICcStep *const *x = (const IICcStep *const *)a;
+  const IICcStep *const *y = (const IICcStep *const *)b;
+  uintptr_t p = (uintptr_t)(*x)->at, q = (uintptr_t)(*y)->at;
+  return p < q ? -1 : p > q;
+}
+
+static void cc_mark_loops(IRConcolic *c, size_t prefix, unsigned char *take) {
+  const IICcStep **order =
+      (const IICcStep **)malloc((prefix ? prefix : 1u) * sizeof(*order));
+  if (!order) {
+    return;
+  }
+  for (size_t i = 0; i < prefix; i++) {
+    order[i] = &c->path[i];
+  }
+  qsort(order, prefix, sizeof(*order), cc_step_order);
+  for (size_t i = 0; i < prefix;) {
+    size_t j = i + 1u;
+    while (j < prefix && order[j]->at == order[i]->at) {
+      j++;
+    }
+    size_t last = 0;
+    for (size_t k = i; k < j; k++) {
+      size_t at = (size_t)(order[k] - c->path);
+      last = at > last ? at : last;
+    }
+    for (size_t k = i; j - i > 1u && k < j; k++) {
+      size_t at = (size_t)(order[k] - c->path);
+      take[at] = at == last ? 0 : 2;
+    }
+    i = j;
+  }
+  free(order);
+}
+
 static int cc_solve_one(IRConcolic *c, SmtTerm goal, uint64_t mask,
                         uint64_t conflicts, size_t prefix, const void *site,
-                        unsigned kind, unsigned limit, IRConcolicInput *out) {
+                        unsigned kind, unsigned limit, int relax,
+                        IRConcolicInput *out) {
   SmtCtx *ctx = c->ctx;
   int pinned_unsat = 0;
   unsigned near_count = 0;
   SmtTerm *near = cc_vars(ctx, goal, &near_count);
-  if (near && near_count >= 1u && near_count <= 2u) {
+  if (!relax && near && near_count >= 1u && near_count <= 2u) {
     uint64_t bits = 0;
     int inputs = 1;
     size_t at[2] = {0, 0};
@@ -1361,7 +1452,7 @@ static int cc_solve_one(IRConcolic *c, SmtTerm goal, uint64_t mask,
         free(near);
         return 0;
       }
-      int r = cc_enumerate(c, quick, near, near_count, out);
+      int r = cc_enumerate_cached(c, quick, near, near_count, at, out);
       if (r == 1 || (r == 0 && kind != 1)) {
         free(near);
         return r;
@@ -1373,6 +1464,9 @@ static int cc_solve_one(IRConcolic *c, SmtTerm goal, uint64_t mask,
   unsigned char *take = (unsigned char *)calloc(prefix ? prefix : 1u, 1);
   if (!take) {
     return 0;
+  }
+  if (relax) {
+    cc_mark_loops(c, prefix, take);
   }
   uint64_t want = mask;
   int grew = 1;
@@ -1388,7 +1482,7 @@ static int cc_solve_one(IRConcolic *c, SmtTerm goal, uint64_t mask,
   }
   SmtTerm all = goal;
   for (size_t i = 0; i < prefix; i++) {
-    if (take[i]) {
+    if (take[i] == 1) {
       all = smt_and(ctx, all, c->path[i].cond);
     }
   }
@@ -1507,6 +1601,7 @@ static int cc_take_model(IRConcolic *c, SmtSolver *s, SmtTerm all,
     if (out->data) {
       memcpy(out->data, c->data, c->length);
       out->length = c->length;
+      out->bug = 0;
       unsigned used = 0;
       SmtTerm *vars = cc_vars(ctx, all, &used);
       for (unsigned j = 0; vars && j < used; j++) {
@@ -1550,14 +1645,19 @@ size_t ir_concolic_solve(IRConcolic *c, IRConcolicInput *out, size_t cap,
   if (!c) {
     return 0;
   }
-  for (size_t i = 0; i < c->query_count && made < cap; i++) {
+  for (size_t i = c->query_count; i-- > 0 && made < cap;) {
     if (mettle_now_ms() > deadline_ms) {
       return made;
     }
     const IICcQuery *q = &c->queries[i];
+    if (cc_tried(c, (const void *)(uintptr_t)q->bad, 5, 2)) {
+      continue;
+    }
     if (cc_solve_one(c, q->bad, q->mask, CC_QUERY_CONFLICTS, q->path, q->at, 1,
-                     24, &out[made])) {
-      made++;
+                     24, 0, &out[made]) ||
+        cc_solve_one(c, q->bad, q->mask, CC_QUERY_CONFLICTS, q->path, q->at, 1,
+                     24, 1, &out[made])) {
+      out[made++].bug = 1;
     }
   }
   struct {
@@ -1612,7 +1712,7 @@ size_t ir_concolic_solve(IRConcolic *c, IRConcolicInput *out, size_t cap,
     }
     if (cc_solve_one(c, smt_not(c->ctx, s->cond), s->mask, CC_CONFLICTS, i,
                      s->at, 2u + direction,
-                     c->flip_limit ? c->flip_limit : 4, &out[made])) {
+                     c->flip_limit ? c->flip_limit : 4, 0, &out[made])) {
       made++;
     }
   }

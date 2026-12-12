@@ -6,7 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #define EXPLORE_MAX_INPUT 4096u
-#define EXPLORE_FUEL 500000LL
+#define EXPLORE_FUEL 100000LL
+#define EXPLORE_SOLVED_FUEL 8000000LL
 #define EXPLORE_RUNS 60000
 #define EXPLORE_QUEUE 512u
 #define EXPLORE_SHRINK_RUNS 400
@@ -14,8 +15,10 @@
 #define EXPLORE_PENDING 256u
 #define EXPLORE_DOUBLE_MAX 128u
 #define EXPLORE_SOLVED_SYSTEMATIC 8u
-#define EXPLORE_EXPANSIONS 500
+#define EXPLORE_EXPANSIONS 250
+#define EXPLORE_STEPS 6000000LL
 #define EXPLORE_SEARCH_SECONDS 10.0
+#define EXPLORE_ROOTS 16u
 
 typedef struct {
   unsigned char *data;
@@ -48,6 +51,12 @@ typedef struct {
   Input queue[EXPLORE_QUEUE];
   size_t queue_count;
   Seen seen;
+  Seen tried;
+  long long fuel;
+  long long steps;
+  Input roots[EXPLORE_ROOTS];
+  size_t root_count;
+  size_t root_next;
   Token *tokens;
   size_t token_count;
   unsigned long long rng;
@@ -257,7 +266,8 @@ static void run_one(Explore *x, const Input *in, Outcome *o, IRConcolic *cc) {
   }
   IRInterpValue result;
   memset(&result, 0, sizeof(result));
-  o->status = ir_interp_run(m, x->main_fn, args, arg_count, &result, EXPLORE_FUEL);
+  o->status = ir_interp_run(m, x->main_fn, args, arg_count, &result, x->fuel);
+  x->steps += x->fuel - ir_interp_fuel_remaining(m);
   x->runs++;
   for (size_t f = 0; f < x->program->function_count; f++) {
     IRFunction *fn = x->program->functions[f];
@@ -540,7 +550,38 @@ static void keep_input(Explore *x, Input in) {
   x->queue[slot] = in;
 }
 
+static unsigned long long input_hash(const Input *in) {
+  unsigned long long h = 1469598103934665603ull;
+  for (size_t i = 0; i < in->length; i++) {
+    h = (h ^ in->data[i]) * 1099511628211ull;
+  }
+  return (h ^ (in->length * 0x9E3779B97F4A7C15ull)) | 1ull;
+}
+
+static int seen_has(const Seen *s, unsigned long long key) {
+  key |= 1ull << 63;
+  if (!s->cap) {
+    return 0;
+  }
+  size_t at = (size_t)(key * 0x9E3779B97F4A7C15ull) & (s->cap - 1u);
+  while (s->slots[at]) {
+    if (s->slots[at] == key) {
+      return 1;
+    }
+    at = (at + 1u) & (s->cap - 1u);
+  }
+  return 0;
+}
+
+static int input_known(Explore *x, const Input *in) {
+  return seen_has(&x->tried, input_hash(in));
+}
+
 static int try_input(Explore *x, Input in) {
+  if (!seen_add(&x->tried, input_hash(&in))) {
+    free(in.data);
+    return IR_INTERP_OK;
+  }
   Outcome o;
   run_one(x, &in, &o, NULL);
   if (o.location.line) {
@@ -579,6 +620,10 @@ static void solve_from(Explore *x, Input base, double deadline_ms,
   for (size_t n = 0; n < count; n++) {
     size_t i = count - 1u - n;
     Input in = {made[i].data, made[i].length};
+    if (input_known(x, &in)) {
+      free(in.data);
+      continue;
+    }
     if (x->pending_count == EXPLORE_PENDING) {
       free(x->pending[x->pending_head].data);
       x->pending_head = (x->pending_head + 1u) % EXPLORE_PENDING;
@@ -586,7 +631,9 @@ static void solve_from(Explore *x, Input base, double deadline_ms,
     }
     x->pending[(x->pending_head + x->pending_count++) % EXPLORE_PENDING] =
         copy_input(&in);
+    x->fuel = made[i].bug ? EXPLORE_SOLVED_FUEL : EXPLORE_FUEL;
     try_input(x, in);
+    x->fuel = EXPLORE_FUEL;
   }
   free(base.data);
 }
@@ -619,10 +666,13 @@ static void try_shape(Explore *x, const Input *base) {
 }
 
 static void search(Explore *x, IRConcolic *cc) {
-  while (x->expansions < EXPLORE_EXPANSIONS && now_seconds() < x->end) {
+  while (x->expansions < EXPLORE_EXPANSIONS && x->steps < EXPLORE_STEPS &&
+         now_seconds() < x->end) {
     Input base;
-    if (x->solved_upto < x->queue_count &&
-        (!x->pending_count || x->expansions % 2)) {
+    if (x->root_next < x->root_count) {
+      base = x->roots[x->root_next++];
+    } else if (x->solved_upto < x->queue_count &&
+               (!x->pending_count || x->expansions % 2)) {
       base = copy_input(&x->queue[x->solved_upto++]);
     } else if (x->pending_count) {
       x->pending_count--;
@@ -651,6 +701,7 @@ size_t ir_explore_program(IRProgram *program, double seconds, int systematic,
   *out = NULL;
   Explore x;
   memset(&x, 0, sizeof(x));
+  x.fuel = EXPLORE_FUEL;
   x.program = program;
   x.main_fn = program ? find_main(program) : NULL;
   if (!x.main_fn || x.main_fn->parameter_count != 2u) {
@@ -671,14 +722,17 @@ size_t ir_explore_program(IRProgram *program, double seconds, int systematic,
     in.length = strlen(seeds[i]);
     in.data = malloc(in.length + 1u);
     memcpy(in.data, seeds[i], in.length);
-    if (x.pending_count < EXPLORE_PENDING) {
-      x.pending[(x.pending_head + x.pending_count++) % EXPLORE_PENDING] =
-          copy_input(&in);
+    if (x.root_count < EXPLORE_ROOTS) {
+      x.roots[x.root_count++] = copy_input(&in);
     }
     int status = try_input(&x, in);
     if (i == 0 && status == IR_INTERP_UNSUPPORTED && !x.queue_count) {
+      for (size_t r = 0; r < x.root_count; r++) {
+        free(x.roots[r].data);
+      }
       free(x.tokens);
       free(x.seen.slots);
+      free(x.tried.slots);
       return 0;
     }
   }
@@ -744,6 +798,10 @@ size_t ir_explore_program(IRProgram *program, double seconds, int systematic,
   }
   free(x.tokens);
   free(x.seen.slots);
+  free(x.tried.slots);
+  for (size_t i = x.root_next; i < x.root_count; i++) {
+    free(x.roots[i].data);
+  }
   *out = x.found;
   return x.found_count;
 }

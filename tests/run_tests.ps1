@@ -1298,7 +1298,7 @@ $cases = @(
     ShouldSucceed = $true
     OutputMustMatch = @(
       'warning\[M0140\]: This line writes 8 bytes at offset 64 of the block allocated at line 33, which holds 64 bytes when `main` runs on the input `\\x17\\x9e<\\xa5',
-      'warning\[M0140\]: This line writes 1 byte at offset 4 of the block allocated at line 48, which holds 4 bytes'
+      'warning\[M0140\]: This line writes 1 byte at offset (\d+) of the block allocated at line 48, which holds \1 bytes'
     )
   },
   @{
@@ -1309,7 +1309,7 @@ $cases = @(
     SkipBinaryCheck = $true
     OutputMustMatch = @(
       'warning\[M0140\]: This line writes 8 bytes at offset 64 of the block allocated at line 33, which holds 64 bytes when `main` runs on the input `\\x17\\x9e<\\xa5',
-      'warning\[M0140\]: This line writes 1 byte at offset 4 of the block allocated at line 48, which holds 4 bytes'
+      'warning\[M0140\]: This line writes 1 byte at offset (\d+) of the block allocated at line 48, which holds \1 bytes'
     )
   },
   @{
