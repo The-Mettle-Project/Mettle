@@ -485,6 +485,19 @@ $cases = @(
     Expected      = "ok"
   },
   @{
+    Name          = "asm_sse_shuffles"
+    Path          = "tests/codegen/asm_sse_shuffles.mettle"
+    ShouldSucceed = $true
+    Expected      = "ok"
+  },
+  @{
+    Name          = "asm_sse_shuffles_release"
+    Path          = "tests/codegen/asm_sse_shuffles.mettle"
+    ShouldSucceed = $true
+    Args          = @("--release", "--emit-obj")
+    Expected      = "ok"
+  },
+  @{
     Name          = "inline_scalar_param_index"
     Path          = "tests/test_inline_scalar_param_index.mettle"
     ShouldSucceed = $true
@@ -23553,6 +23566,7 @@ else {
     $asmTestExe = Join-Path $tmpDir "x86_asm_encode_test.exe"
     $asmTestArgs = @("-Wall", "-Wextra", "-std=c99", "-Isrc", "-Iinclude",
                      "tests/x86_asm_encode_test.c",
+                     "src/codegen/binary/x86_disasm.c",
                      $script:BackendArchive,
                      "-o", $asmTestExe) + $script:HostSymbolizerLibs
     $buildOut = & $calcGcc.Source @asmTestArgs 2>&1 | Out-String

@@ -1,4 +1,5 @@
 #include "codegen/asm/x86_asm.h"
+#include "codegen/binary/x86_disasm.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -111,6 +112,93 @@ static void check_systems_extensions(void) {
 
 }
 
+static void decodes_back(const char *text) {
+  X86AsmConfig config;
+  X86AsmResult result;
+  X86DisasmInsn insn;
+  char error[256];
+  char mnemonic[24];
+  int line = 0;
+  size_t n = strcspn(text, " ");
+  memset(&config, 0, sizeof(config));
+  config.bits = 64;
+  if (!x86_asm_assemble(text, &config, &result, error, sizeof(error), &line)) {
+    printf("FAIL %-38s -> error: %s\n", text, error);
+    failures++;
+    return;
+  }
+  memcpy(mnemonic, text, n);
+  mnemonic[n] = 0;
+  if (x86_disasm_one(result.code, result.size, 0, &insn) != (int)result.size ||
+      strcmp(insn.mnemonic, mnemonic) != 0) {
+    printf("FAIL %-38s -> decodes as `%s` in %d of %d bytes\n", text,
+           insn.text, insn.length, (int)result.size);
+    failures++;
+  }
+  x86_asm_result_destroy(&result);
+}
+
+static void rejects(int bits, const char *text) {
+  X86AsmConfig config;
+  X86AsmResult result;
+  char error[256];
+  int line = 0;
+  memset(&config, 0, sizeof(config));
+  config.bits = bits;
+  if (x86_asm_assemble(text, &config, &result, error, sizeof(error), &line)) {
+    printf("ACCEPTED [%d] %-34s\n", bits, text);
+    failures++;
+    x86_asm_result_destroy(&result);
+  }
+}
+
+static void check_shuffles(void) {
+  static const char *round_trip[] = {
+      "shufps xmm1, xmm2, 0x1b",  "shufpd xmm1, [rax + 8], 1",
+      "pshufd xmm8, xmm1, 0x4e",  "pshufhw xmm0, [rsp], 0x1b",
+      "pshuflw xmm15, xmm7, 0x1b", "unpcklps xmm9, xmm10",
+      "unpckhps xmm0, [rax]",     "unpcklpd xmm3, xmm4",
+      "unpckhpd xmm2, [r12]",     "movlhps xmm8, xmm15",
+      "movhlps xmm0, xmm1",       "insertps xmm0, xmm1, 0x10",
+      "insertps xmm1, dword ptr [rax], 0x20", "blendps xmm12, xmm3, 0xf",
+      "blendpd xmm0, [rbx + rcx * 8], 2",
+  };
+  size_t i;
+  check(64, "shufps xmm1, xmm2, 0x1b", "0fc6ca1b");
+  check(64, "shufpd xmm1, xmm2, 1", "660fc6ca01");
+  check(64, "pshufd xmm0, xmm1, 0x4e", "660f70c14e");
+  check(64, "pshufd xmm8, [rax], 0", "66440f700000");
+  check(64, "pshufhw xmm0, xmm1, 0x1b", "f30f70c11b");
+  check(64, "pshuflw xmm0, xmm1, 0x1b", "f20f70c11b");
+  check(64, "unpcklps xmm0, xmm1", "0f14c1");
+  check(64, "unpckhps xmm0, xmm1", "0f15c1");
+  check(64, "unpcklpd xmm0, xmm1", "660f14c1");
+  check(64, "unpckhpd xmm2, [rax]", "660f1510");
+  check(64, "unpcklps xmm9, xmm10", "450f14ca");
+  check(64, "movlhps xmm0, xmm1", "0f16c1");
+  check(64, "movhlps xmm0, xmm1", "0f12c1");
+  check(64, "movlhps xmm8, xmm15", "450f16c7");
+  check(64, "insertps xmm0, xmm1, 0x10", "660f3a21c110");
+  check(64, "insertps xmm1, dword ptr [rax], 0x20", "660f3a210820");
+  check(64, "blendps xmm0, xmm1, 5", "660f3a0cc105");
+  check(64, "blendpd xmm0, xmm1, 2", "660f3a0dc102");
+  check(64, "blendps xmm12, xmm3, 0xf", "66440f3a0ce30f");
+  check(64, "shufps xmm0, [rip + 16], 0", "0fc6051000000000");
+  check(64, "a: shufps xmm0, [rip + a], 0", "0fc605f8ffffff00");
+  check(32, "shufps xmm0, xmm1, 0xff", "0fc6c1ff");
+  check(32, "insertps xmm7, [eax], 0x30", "660f3a213830");
+  for (i = 0; i < sizeof(round_trip) / sizeof(round_trip[0]); i++) {
+    decodes_back(round_trip[i]);
+  }
+  rejects(64, "movlhps xmm0, [rax]");
+  rejects(64, "movhlps [rax], xmm0");
+  rejects(64, "shufps xmm0, xmm1, 256");
+  rejects(64, "shufps xmm0, xmm1");
+  rejects(64, "pshufd xmm0, eax, 1");
+  rejects(64, "blendps [rax], xmm1, 1");
+  rejects(32, "blendps xmm8, xmm1, 1");
+}
+
 static void accepts(int bits, const char *text) {
   X86AsmConfig config;
   X86AsmResult result;
@@ -178,6 +266,7 @@ static void check_documented_instructions(void) {
 int main(void) {
   check_narrow_frame_shapes();
   check_systems_extensions();
+  check_shuffles();
   check(64, "nop", "90");
   check(64, "ret", "c3");
   check(64, "mov rax, rbx", "4889d8");

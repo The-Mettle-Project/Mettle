@@ -1,0 +1,152 @@
+import "std/io";
+
+@noinline fn shufps_1b(a: float32*, b: float32*, out: float32*) -> void {
+  asm {
+    mov rax, {a}
+    mov rcx, {b}
+    mov rdx, {out}
+    movups xmm0, [rax]
+    movups xmm1, [rcx]
+    shufps xmm0, xmm1, 0x1b
+    movups [rdx], xmm0
+  }
+}
+
+@noinline fn shufpd_1(a: float32*, b: float32*, out: float32*) -> void {
+  asm {
+    mov rax, {a}
+    mov rcx, {b}
+    mov rdx, {out}
+    movups xmm0, [rax]
+    shufpd xmm0, [rcx], 1
+    movups [rdx], xmm0
+  }
+}
+
+@noinline fn pshufd_4e(a: float32*, b: float32*, out: float32*) -> void {
+  asm {
+    mov rax, {a}
+    mov rcx, {b}
+    mov rdx, {out}
+    movups xmm9, [rcx]
+    pshufd xmm8, xmm9, 0x4e
+    movups [rdx], xmm8
+  }
+}
+
+@noinline fn unpcklps_ab(a: float32*, b: float32*, out: float32*) -> void {
+  asm {
+    mov rax, {a}
+    mov rcx, {b}
+    mov rdx, {out}
+    movups xmm0, [rax]
+    movups xmm1, [rcx]
+    unpcklps xmm0, xmm1
+    movups [rdx], xmm0
+  }
+}
+
+@noinline fn unpckhps_ab(a: float32*, b: float32*, out: float32*) -> void {
+  asm {
+    mov rax, {a}
+    mov rcx, {b}
+    mov rdx, {out}
+    movups xmm0, [rax]
+    movups xmm1, [rcx]
+    unpckhps xmm0, xmm1
+    movups [rdx], xmm0
+  }
+}
+
+@noinline fn movlhps_ab(a: float32*, b: float32*, out: float32*) -> void {
+  asm {
+    mov rax, {a}
+    mov rcx, {b}
+    mov rdx, {out}
+    movups xmm0, [rax]
+    movups xmm1, [rcx]
+    movlhps xmm0, xmm1
+    movups [rdx], xmm0
+  }
+}
+
+@noinline fn movhlps_ab(a: float32*, b: float32*, out: float32*) -> void {
+  asm {
+    mov rax, {a}
+    mov rcx, {b}
+    mov rdx, {out}
+    movups xmm0, [rax]
+    movups xmm1, [rcx]
+    movhlps xmm0, xmm1
+    movups [rdx], xmm0
+  }
+}
+
+@noinline fn insertps_99(a: float32*, b: float32*, out: float32*) -> void {
+  asm {
+    mov rax, {a}
+    mov rcx, {b}
+    mov rdx, {out}
+    movups xmm0, [rax]
+    movups xmm1, [rcx]
+    insertps xmm0, xmm1, 0x99
+    movups [rdx], xmm0
+  }
+}
+
+@noinline fn insertps_memory(a: float32*, b: float32*, out: float32*) -> void {
+  asm {
+    mov rax, {a}
+    mov rcx, {b}
+    mov rdx, {out}
+    movups xmm0, [rax]
+    insertps xmm0, dword ptr [rcx + 4], 0x20
+    movups [rdx], xmm0
+  }
+}
+
+@noinline fn blendps_5(a: float32*, b: float32*, out: float32*) -> void {
+  asm {
+    mov rax, {a}
+    mov rcx, {b}
+    mov rdx, {out}
+    movups xmm12, [rax]
+    movups xmm3, [rcx]
+    blendps xmm12, xmm3, 5
+    movups [rdx], xmm12
+  }
+}
+
+fn lanes(out: float32*, w: float32, x: float32, y: float32, z: float32) -> bool {
+  return out[0] == w && out[1] == x && out[2] == y && out[3] == z;
+}
+
+fn main() -> int32 {
+  var a: float32[4];
+  var b: float32[4];
+  var out: float32[4];
+  a[0] = 1.0; a[1] = 2.0; a[2] = 3.0; a[3] = 4.0;
+  b[0] = 5.0; b[1] = 6.0; b[2] = 7.0; b[3] = 8.0;
+  shufps_1b(&a[0], &b[0], &out[0]);
+  if (!lanes(&out[0], 4.0, 3.0, 6.0, 5.0)) { return 1; }
+  shufpd_1(&a[0], &b[0], &out[0]);
+  if (!lanes(&out[0], 3.0, 4.0, 5.0, 6.0)) { return 2; }
+  pshufd_4e(&a[0], &b[0], &out[0]);
+  if (!lanes(&out[0], 7.0, 8.0, 5.0, 6.0)) { return 3; }
+  unpcklps_ab(&a[0], &b[0], &out[0]);
+  if (!lanes(&out[0], 1.0, 5.0, 2.0, 6.0)) { return 4; }
+  unpckhps_ab(&a[0], &b[0], &out[0]);
+  if (!lanes(&out[0], 3.0, 7.0, 4.0, 8.0)) { return 5; }
+  movlhps_ab(&a[0], &b[0], &out[0]);
+  if (!lanes(&out[0], 1.0, 2.0, 5.0, 6.0)) { return 6; }
+  movhlps_ab(&a[0], &b[0], &out[0]);
+  if (!lanes(&out[0], 7.0, 8.0, 3.0, 4.0)) { return 7; }
+  insertps_99(&a[0], &b[0], &out[0]);
+  if (!lanes(&out[0], 0.0, 7.0, 3.0, 0.0)) { return 8; }
+  insertps_memory(&a[0], &b[0], &out[0]);
+  if (!lanes(&out[0], 1.0, 2.0, 6.0, 4.0)) { return 9; }
+  blendps_5(&a[0], &b[0], &out[0]);
+  if (!lanes(&out[0], 5.0, 2.0, 7.0, 4.0)) { return 10; }
+  println("ok");
+  return 0;
+}

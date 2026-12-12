@@ -1945,6 +1945,22 @@ static const AsmSseInstruction ASM_SSE[] = {
     {"psubw", 0x66, 0xF9, 0},   {"psubd", 0x66, 0xFA, 0},
     {"ucomiss", 0x00, 0x2E, 0}, {"ucomisd", 0x66, 0x2E, 0},
     {"comiss", 0x00, 0x2F, 0},  {"comisd", 0x66, 0x2F, 0},
+    {"unpcklps", 0x00, 0x14, 0}, {"unpcklpd", 0x66, 0x14, 0},
+    {"unpckhps", 0x00, 0x15, 0}, {"unpckhpd", 0x66, 0x15, 0},
+};
+
+typedef struct {
+  const char *name;
+  unsigned char prefix;
+  unsigned char opcode[3];
+  int opcode_length;
+} AsmSseImmediateInstruction;
+
+static const AsmSseImmediateInstruction ASM_SSE_IMMEDIATE[] = {
+    {"shufps", 0x00, {0x0F, 0xC6}, 2},        {"shufpd", 0x66, {0x0F, 0xC6}, 2},
+    {"pshufd", 0x66, {0x0F, 0x70}, 2},        {"pshufhw", 0xF3, {0x0F, 0x70}, 2},
+    {"pshuflw", 0xF2, {0x0F, 0x70}, 2},       {"insertps", 0x66, {0x0F, 0x3A, 0x21}, 3},
+    {"blendps", 0x66, {0x0F, 0x3A, 0x0C}, 3}, {"blendpd", 0x66, {0x0F, 0x3A, 0x0D}, 3},
 };
 
 static int asm_directive_data(AsmState *state, int line, int width);
@@ -3014,6 +3030,51 @@ static int asm_encode_sse(AsmState *state, int line,
     }
     asm_fail(state, line, "`%s` needs an xmm register operand", mnemonic);
     return 0;
+  }
+
+  for (i = 0; i < sizeof(ASM_SSE_IMMEDIATE) / sizeof(ASM_SSE_IMMEDIATE[0]);
+       i++) {
+    if (strcmp(mnemonic, ASM_SSE_IMMEDIATE[i].name) != 0) {
+      continue;
+    }
+    if (count != 3 || operands[0].kind != X86_ASM_OPERAND_REG ||
+        operands[0].reg_class != X86_ASM_REG_XMM ||
+        (operands[1].kind != X86_ASM_OPERAND_MEM &&
+         (operands[1].kind != X86_ASM_OPERAND_REG ||
+          operands[1].reg_class != X86_ASM_REG_XMM)) ||
+        operands[2].kind != X86_ASM_OPERAND_IMM) {
+      asm_fail(state, line,
+               "`%s` takes an xmm register, an xmm register or memory, and an "
+               "immediate",
+               mnemonic);
+      return 0;
+    }
+    if (operands[2].symbol || operands[2].imm < -128 ||
+        operands[2].imm > 255) {
+      asm_fail(state, line, "`%s` takes an 8-bit immediate", mnemonic);
+      return 0;
+    }
+    if (!asm_emit_instruction(state, line, ASM_SSE_IMMEDIATE[i].opcode,
+                              ASM_SSE_IMMEDIATE[i].opcode_length,
+                              operands[0].reg, 0, 0, &operands[1], 0,
+                              ASM_SSE_IMMEDIATE[i].prefix, 0)) {
+      return 0;
+    }
+    return asm_value(state, operands[2].imm, 1);
+  }
+
+  if (strcmp(mnemonic, "movlhps") == 0 || strcmp(mnemonic, "movhlps") == 0) {
+    if (count != 2 || operands[0].kind != X86_ASM_OPERAND_REG ||
+        operands[0].reg_class != X86_ASM_REG_XMM ||
+        operands[1].kind != X86_ASM_OPERAND_REG ||
+        operands[1].reg_class != X86_ASM_REG_XMM) {
+      asm_fail(state, line, "`%s` takes two xmm registers", mnemonic);
+      return 0;
+    }
+    opcode[0] = 0x0F;
+    opcode[1] = mnemonic[3] == 'l' ? 0x16 : 0x12;
+    return asm_emit_instruction(state, line, opcode, 2, operands[0].reg, 0, 0,
+                                &operands[1], 0, 0, 0);
   }
 
   if (strcmp(mnemonic, "cvtsi2ss") == 0 || strcmp(mnemonic, "cvtsi2sd") == 0) {
