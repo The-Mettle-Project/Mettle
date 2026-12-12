@@ -5369,9 +5369,29 @@ static BoundsValue call_result(Enc *e, const BoundsSummary *s,
   BoundsValue result = plain(opaque(e, "o:result"));
   if (s->returns_known) {
     result = summary_result(e, s, args);
-  } else if (s->returns_fresh && !s->result_null && !e->quiet) {
-    int object = add_object(e, BOUNDS_HEAP, 0, NULL);
+  } else if (s->returns_fresh && !e->quiet &&
+             (!s->result_null || (s->result_null == 1 && s->null_when))) {
+    SmtTerm size = 0;
+    if (s->result_size) {
+      BoundsTermMap map = {0};
+      for (size_t p = 0; p < s->parameter_count; p++) {
+        bounds_map_put(&map, s->parameters[p], as_word(e, args[p]));
+      }
+      size = bounds_copy_term(s->ctx, e->ctx, s->result_size, &map);
+      bounds_map_free(&map);
+    }
+    int object = add_object(e, BOUNDS_HEAP, size, NULL);
     note_allocation(e, object, insn, 0);
+    if (s->result_null == 1) {
+      SmtCtx *ctx = e->ctx;
+      SmtTerm null = instantiate(e, s, s->null_when, args);
+      SmtTerm base = opaque(e, "o:base");
+      SmtTerm sane = smt_and(ctx, smt_mk2(ctx, SMT_K_BVULT, word(e, 65535), base),
+                             smt_mk2(ctx, SMT_K_BVULT, base, word(e, 1ull << 47)));
+      e->out->facts = smt_and(ctx, e->out->facts, smt_or(ctx, null, sane));
+      e->out->objects[object].base = smt_ite(ctx, null, word(e, 0), base);
+      status_of(e, object)->live = smt_not(ctx, null);
+    }
     result = pointing(object, word(e, 0));
   } else if (s->result_null == 2) {
     result = plain(word(e, 0));

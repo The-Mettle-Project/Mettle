@@ -447,6 +447,14 @@ error[M0110]: This reads `x`, a local of `leave_local` that died when
 `leave_local` returned at line 1
 ```
 
+A function that returns a block it allocated, or null, hands its caller a
+block of known size. The size comes from the callee's own `malloc` or `calloc`
+in terms of its parameters, so `make_ints(10)` built on `malloc(n * 4)` gives
+the caller a 40 byte block whose accesses, frees and leaks are checked like
+any other. When the callee returns null on a path it can name, such as
+`if (n > 1000)`, the caller's pointer is null exactly on that path, and the
+block counts as allocated only on the others.
+
 `realloc` hands back a new block, and frees the old one on the path where the
 result is not null. A pointer into the old block read after the call is
 reported, and the old block stays usable on the branch that tests the result

@@ -219,6 +219,29 @@ fn value_skipped_in_loop() -> int64 {
   return r;
 }
 
+fn make_ints(n: int64) -> int32* {
+  if (n > 1000) { return (int32*)0; }
+  var p: int32* = (int32*)malloc(n * 4);
+  return p;
+}
+
+fn helper_block_overrun() -> int32 {
+  var p: int32* = make_ints(10);
+  if (p == 0) { return 1; }
+  p[10] = 1;
+  free(p);
+  return 0;
+}
+
+fn helper_block_leaks() -> int32 {
+  var p: int32* = make_ints(10);
+  if (p == 0) { return 1; }
+  p[0] = 1;
+  if (rand() > 5) { return 2; }
+  free(p);
+  return 0;
+}
+
 fn main() -> int32 {
   println("built");
   return 0;

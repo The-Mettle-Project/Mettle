@@ -1299,7 +1299,9 @@ $cases = @(
       'warning\[M0105\]: Every path to this line goes out of bounds: it reaches 64 bytes at offset 24 of `dst`, which holds 64 bytes',
       'warning\[M0107\]: The block allocated here is never freed: the return at line 185 drops the last pointer to it',
       'warning\[M0127\]: This reads the block allocated at line 205 before anything writes to it',
-      'warning\[M0127\]: This reads the block allocated at line 214 before anything writes to it'
+      'warning\[M0127\]: This reads the block allocated at line 214 before anything writes to it',
+      'warning\[M0105\]: Every path to this line goes out of bounds: it reaches 4 bytes at offset 40 of the block it points into, which holds 40 bytes',
+      'warning\[M0107\]: The block allocated here is never freed: the return at line 240 drops the last pointer to it'
     )
   },
   @{

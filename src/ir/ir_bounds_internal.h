@@ -237,6 +237,7 @@ typedef struct {
   int result_null;
   int returns_pointer;
   int returns_fresh;
+  SmtTerm result_size;
   BoundsField fields[BOUNDS_RESULT_FIELDS];
   int field_count;
   struct BoundsPathEvent *null_when;

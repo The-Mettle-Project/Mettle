@@ -2558,6 +2558,32 @@ static int returns_fresh(const Query *q) {
   return fresh;
 }
 
+static void carry_size(Query *q, BoundsSummary *s) {
+  const BoundsFunction *f = q->f;
+  SmtTerm size = 0;
+  for (size_t i = 0; i < f->return_count; i++) {
+    const BoundsReturn *r = &f->returns[i];
+    int object = r->value.object;
+    if (r->reach == smt_false(q->ctx) || object == BOUNDS_NO_OBJECT) {
+      continue;
+    }
+    const BoundsObject *o = &f->objects[object];
+    if (o->kind != BOUNDS_HEAP || !o->size || (size && size != o->size)) {
+      return;
+    }
+    size = o->size;
+  }
+  if (!size || !bounds_vars_within(q->ctx, size, "p:", NULL)) {
+    return;
+  }
+  BoundsTermMap map = {0};
+  for (size_t p = 0; p < s->parameter_count; p++) {
+    bounds_map_put(&map, q->f->parameters[p], s->parameters[p]);
+  }
+  s->result_size = bounds_copy_term(q->ctx, q->summary_ctx, size, &map);
+  bounds_map_free(&map);
+}
+
 static void write_summary(Query *q, BoundsSummary *s) {
   SmtCtx *to = q->summary_ctx;
   s->parameter_count = q->f->function->parameter_count;
@@ -2596,6 +2622,9 @@ static void write_summary(Query *q, BoundsSummary *s) {
   s->result_null = result_null(q, s);
   s->returns_pointer = returns_pointer(q->f->function);
   s->returns_fresh = returns_fresh(q);
+  if (s->returns_fresh) {
+    carry_size(q, s);
+  }
   carry_events(q, s, q->f->frees, q->f->free_count, &s->frees, &s->free_count);
   carry_events(q, s, q->f->uses, q->f->use_count, &s->uses, &s->use_count);
   carry_events(q, s, q->f->keeps, q->f->keep_count, &s->keeps, &s->keep_count);
@@ -2756,7 +2785,7 @@ static void publish(Bounds *b, BoundsWork *w) {
   event_vars(w->stage, s->keeps, s->keep_count);
   int empty = !s->site_count && !s->result && !s->field_count &&
               !s->null_when && !s->free_count && !s->use_count &&
-              !s->keep_count;
+              !s->keep_count && !s->result_size;
   if (empty) {
     smt_ctx_free(w->stage);
     s->ctx = NULL;
