@@ -270,6 +270,58 @@ fn kept_from_a_field(k: int64) -> int32 {
   return 0;
 }
 
+struct Entry { kind: int32; value: int64; }
+struct Triple { a: int32; b: int32; c: int32; }
+
+fn fill_entries(t: Entry*, n: int64) {
+  for i in 0..n {
+    t[i].kind = 1;
+    t[i].value = i;
+  }
+}
+
+fn fill_pairs(t: int64*, n: int64) {
+  var i: int64 = 0;
+  while (i < n) {
+    t[i] = 1;
+    t[i + 1] = 2;
+    i = i + 2;
+  }
+}
+
+fn entries_filled_by_callee() -> int32 {
+  var t: Entry* = (Entry*)malloc(4 * 16);
+  if (t == 0) { return 1; }
+  fill_entries(&t[1], 3);
+  t[0].kind = 0;
+  t[0].value = 0;
+  var r: int64 = t[2].value + t[3].value;
+  free(t);
+  return (int32)(r & 1);
+}
+
+fn pairs_filled_by_callee() -> int32 {
+  var t: int64* = (int64*)malloc(8 * 8);
+  if (t == 0) { return 1; }
+  fill_pairs(t, 8);
+  var r: int64 = t[5];
+  free(t);
+  return (int32)(r & 1);
+}
+
+fn triples_filled_in_loop() -> int32 {
+  var t: Triple* = (Triple*)malloc(4 * 12);
+  if (t == 0) { return 1; }
+  for i in 0..4 {
+    t[i].a = 1;
+    t[i].b = 2;
+    t[i].c = 3;
+  }
+  var r: int32 = t[2].c;
+  free(t);
+  return r & 1;
+}
+
 fn main(argc: int32, argv: cstring*) -> int32 {
   var t: int32 = error_path_frees(-1) + index_from_input(3) +
                  branch_stays_inside() + loop_never_sets() +
@@ -279,7 +331,9 @@ fn main(argc: int32, argv: cstring*) -> int32 {
                  loop_frees_and_replaces() + copy_tested((int64)argc * 9) +
                  copy_in_chunks() + fill_the_tail() + copy_input_length(argc) +
                  duplicate((uint8*)argv[0], 1) + kept_by_global_in_loop((int64)argc) +
-                 kept_through_old_copy((int64)argc) + kept_from_a_field((int64)argc);
+                 kept_through_old_copy((int64)argc) + kept_from_a_field((int64)argc) +
+                 entries_filled_by_callee() + pairs_filled_by_callee() +
+                 triples_filled_in_loop();
   global_copied_before_overwrite();
   println("{t}");
   return 0;

@@ -497,6 +497,13 @@ reads through a parameter has its reads checked against the bytes the caller
 wrote. A loop that writes a block only at offsets it can name leaves the other
 bytes unwritten for the lines after it.
 
+A loop that writes `t[i].kind` for every `i` writes the `kind` field of each
+element and nothing else, so a later read of `t[2].value` reads the block
+before anything wrote it. The same holds when the loop sits in a callee: the
+summary records that each pass writes one field at a fixed stride, and the
+caller marks that field of every element written. The stride has to be a
+constant, and a power of two when the index is narrower than 64 bits.
+
 A function that frees a pointer it was passed tells its callers the offset it
 frees at, so `release(p + 1)` is reported where it is called. A function that
 returns the address of a global hands that global to its callers, so freeing

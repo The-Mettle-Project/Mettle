@@ -1297,7 +1297,9 @@ $cases = @(
       'warning\[M0105\]: Every path to this line goes out of bounds: it reaches 48 bytes at offset 0 of `dst`, which holds 40 bytes',
       'warning\[M0105\]: This call to `copy_into` goes out of bounds: it reaches 32 bytes at offset 0 of `dst`, which holds 16 bytes',
       'warning\[M0105\]: Every path to this line goes out of bounds: it reaches 64 bytes at offset 24 of `dst`, which holds 64 bytes',
-      'warning\[M0107\]: The block allocated here is never freed: the return at line 185 drops the last pointer to it'
+      'warning\[M0107\]: The block allocated here is never freed: the return at line 185 drops the last pointer to it',
+      'warning\[M0127\]: This reads the block allocated at line 205 before anything writes to it',
+      'warning\[M0127\]: This reads the block allocated at line 214 before anything writes to it'
     )
   },
   @{

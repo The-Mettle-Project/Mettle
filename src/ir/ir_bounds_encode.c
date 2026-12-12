@@ -656,6 +656,17 @@ static SmtTerm probe_byte(Enc *e) {
   return e->probe;
 }
 
+static SmtTerm field_class(Enc *e, SmtTerm at, long long stride,
+                           long long width) {
+  SmtCtx *ctx = e->ctx;
+  SmtTerm from = smt_mk2(ctx, SMT_K_BVSUB, probe_byte(e), at);
+  SmtTerm into =
+      (stride & (stride - 1)) == 0
+          ? smt_mk2(ctx, SMT_K_BVAND, from, smt_bv_i64(ctx, 64, stride - 1))
+          : smt_mk2(ctx, SMT_K_BVSMOD, from, smt_bv_i64(ctx, 64, stride));
+  return smt_mk2(ctx, SMT_K_BVULT, into, smt_bv_i64(ctx, 64, width));
+}
+
 static void mark_written_when(Enc *e, BoundsValue address, int size,
                               SmtTerm when);
 
@@ -663,14 +674,28 @@ static void mark_written_at(Enc *e, BoundsValue address, int size) {
   mark_written_when(e, address, size, 0);
 }
 
+static void mark_field_written(Enc *e, int object, SmtTerm at, long long stride,
+                               long long width) {
+  if (object == BOUNDS_NO_OBJECT ||
+      e->out->objects[object].kind == BOUNDS_UNION) {
+    mark_written(e, object);
+    return;
+  }
+  SmtTerm before = written_of(e, object);
+  if (!e->out->objects[object].unwritten || before == smt_true(e->ctx)) {
+    return;
+  }
+  Status *s = status_of(e, object);
+  s->written = smt_or(e->ctx, before, field_class(e, at, stride, width));
+  s->touched = smt_true(e->ctx);
+}
+
 static void mark_written_when(Enc *e, BoundsValue address, int size,
                               SmtTerm when) {
   uint64_t words[4] = {0};
   int object = address.object;
   if (object == BOUNDS_NO_OBJECT ||
-      e->out->objects[object].kind == BOUNDS_UNION ||
-      !smt_term_is_const(e->ctx, address.term) ||
-      !smt_term_const_words(e->ctx, address.term, words)) {
+      e->out->objects[object].kind == BOUNDS_UNION || !address.term) {
     mark_written(e, object);
     return;
   }
@@ -680,10 +705,17 @@ static void mark_written_when(Enc *e, BoundsValue address, int size,
   }
   SmtCtx *ctx = e->ctx;
   SmtTerm byte = probe_byte(e);
-  SmtTerm inside =
-      smt_and(ctx, smt_mk2(ctx, SMT_K_BVULE, smt_bv_u64(ctx, 64, words[0]), byte),
-              smt_mk2(ctx, SMT_K_BVULT, byte,
-                      smt_bv_u64(ctx, 64, words[0] + (uint64_t)size)));
+  SmtTerm low = address.term, high;
+  if (smt_term_is_const(ctx, address.term) &&
+      smt_term_const_words(ctx, address.term, words)) {
+    low = smt_bv_u64(ctx, 64, words[0]);
+    high = smt_bv_u64(ctx, 64, words[0] + (uint64_t)size);
+  } else {
+    high = smt_mk2(ctx, SMT_K_BVADD, address.term,
+                   smt_bv_u64(ctx, 64, (uint64_t)size));
+  }
+  SmtTerm inside = smt_and(ctx, smt_mk2(ctx, SMT_K_BVULE, low, byte),
+                           smt_mk2(ctx, SMT_K_BVULT, byte, high));
   if (when) {
     inside = smt_and(ctx, inside, when);
   }
@@ -2043,10 +2075,74 @@ static int private_slot(Enc *e, size_t lo, size_t pc, const IROperand *op,
   return BOUNDS_NO_OBJECT;
 }
 
+static long long gcd_of(long long a, long long b) {
+  while (b) {
+    long long t = a % b;
+    a = b;
+    b = t;
+  }
+  return a < 0 ? -a : a;
+}
+
+static long long stride_of(Enc *e, size_t lo, size_t pc, const IROperand *op,
+                           int depth) {
+  long long value = 0;
+  if (constant_operand(e, lo, pc, op, &value, 4)) {
+    return 0;
+  }
+  if (depth == 0 || op->kind != IR_OPERAND_TEMP || !op->name) {
+    return -1;
+  }
+  size_t def = temp_def(e, lo, pc, op->name);
+  if (def == (size_t)-1) {
+    return -1;
+  }
+  const IRInstruction *d = &e->insns[def];
+  if (d->op == IR_OP_CAST || d->op == IR_OP_ASSIGN) {
+    return stride_of(e, lo, def, &d->lhs, depth - 1);
+  }
+  if (d->op != IR_OP_BINARY || !d->text) {
+    return -1;
+  }
+  long long k = 0;
+  if (strcmp(d->text, "*") == 0) {
+    if (constant_operand(e, lo, def, &d->rhs, &k, 4) && k) {
+      return k < 0 ? -k : k;
+    }
+    if (constant_operand(e, lo, def, &d->lhs, &k, 4) && k) {
+      return k < 0 ? -k : k;
+    }
+    return -1;
+  }
+  if (strcmp(d->text, "<<") == 0) {
+    return constant_operand(e, lo, def, &d->rhs, &k, 4) && k >= 0 && k < 32
+               ? 1ll << k
+               : -1;
+  }
+  if (strcmp(d->text, "+") == 0 || strcmp(d->text, "-") == 0) {
+    long long a = stride_of(e, lo, def, &d->lhs, depth - 1);
+    long long b = stride_of(e, lo, def, &d->rhs, depth - 1);
+    if (a < 0 || b < 0 || (a == 0 && b == 0)) {
+      return -1;
+    }
+    long long c = 0;
+    if (a == 0) {
+      return constant_operand(e, lo, def, &d->lhs, &c, 4) && c % b == 0 ? b : -1;
+    }
+    if (b == 0) {
+      return constant_operand(e, lo, def, &d->rhs, &c, 4) && c % a == 0 ? a : -1;
+    }
+    return gcd_of(a, b);
+  }
+  return -1;
+}
+
 static int traced_object(Enc *e, size_t lo, size_t pc, const IROperand *op,
-                         const unsigned char *written, long long *offset) {
+                         const unsigned char *written, long long *offset,
+                         long long *stride) {
   long long at = 0;
   int known = 1;
+  *stride = 0;
   for (int hops = 0; hops < 16 && is_name(op); hops++) {
     size_t id = var_id(e, op->name);
     const Var *v = &e->vars[id];
@@ -2074,8 +2170,11 @@ static int traced_object(Enc *e, size_t lo, size_t pc, const IROperand *op,
     } else if (d->op == IR_OP_BINARY && d->text &&
                (strcmp(d->text, "+") == 0 || strcmp(d->text, "-") == 0)) {
       long long by = 0;
+      long long step = 0;
       if (constant_operand(e, lo, def, &d->rhs, &by, 4)) {
         at += d->text[0] == '+' ? by : -by;
+      } else if (known && (step = stride_of(e, lo, def, &d->rhs, 6)) > 0) {
+        *stride = gcd_of(*stride, step);
       } else {
         known = 0;
       }
@@ -2183,8 +2282,9 @@ static void regions_written(Enc *e, size_t lo, size_t hi,
     }
   }
   for (size_t i = 0; i < later_count && !*changes; i++) {
-    long long offset = LLONG_MIN;
-    int object = traced_object(e, lo, later[i], later_op[i], written, &offset);
+    long long offset = LLONG_MIN, stride = 0;
+    int object =
+        traced_object(e, lo, later[i], later_op[i], written, &offset, &stride);
     if (!confined(e, object)) {
       *changes = 1;
       break;
@@ -2192,9 +2292,10 @@ static void regions_written(Enc *e, size_t lo, size_t hi,
     const IRInstruction *insn = &e->insns[later[i]];
     long long width = insn->op == IR_OP_STORE ? access_size(insn) : 0;
     *targets = realloc(*targets, (*target_count + 1u) * sizeof(int));
-    *spans = realloc(*spans, (*target_count + 1u) * 2u * sizeof(long long));
-    (*spans)[2u * *target_count] = width > 0 ? offset : LLONG_MIN;
-    (*spans)[2u * *target_count + 1u] = width;
+    *spans = realloc(*spans, (*target_count + 1u) * 3u * sizeof(long long));
+    (*spans)[3u * *target_count] = width > 0 ? offset : LLONG_MIN;
+    (*spans)[3u * *target_count + 1u] = width;
+    (*spans)[3u * *target_count + 2u] = stride;
     (*targets)[(*target_count)++] = object;
   }
   free(later);
@@ -2535,14 +2636,18 @@ static SmtTerm loop_spans(Enc *e, const LoopFacts *facts, int object) {
       }
       continue;
     }
-    long long at = facts->spans[2u * i], width = facts->spans[2u * i + 1u];
-    if (at == LLONG_MIN || width <= 0) {
+    long long at = facts->spans[3u * i], width = facts->spans[3u * i + 1u];
+    long long stride = facts->spans[3u * i + 2u];
+    if (at == LLONG_MIN || width <= 0 || (stride && width >= stride)) {
       return 0;
     }
     SmtTerm byte = probe_byte(e);
-    SmtTerm inside = smt_and(
-        ctx, smt_mk2(ctx, SMT_K_BVULE, smt_bv_i64(ctx, 64, at), byte),
-        smt_mk2(ctx, SMT_K_BVULT, byte, smt_bv_i64(ctx, 64, at + width)));
+    SmtTerm inside =
+        stride ? field_class(e, smt_bv_i64(ctx, 64, at), stride, width)
+               : smt_and(ctx,
+                         smt_mk2(ctx, SMT_K_BVULE, smt_bv_i64(ctx, 64, at), byte),
+                         smt_mk2(ctx, SMT_K_BVULT, byte,
+                                 smt_bv_i64(ctx, 64, at + width)));
     out = smt_or(ctx, out,
                  smt_and(ctx, smt_fresh(ctx, "h:state", smt_bool_sort(ctx)),
                          inside));
@@ -4644,6 +4749,102 @@ static int writes_exactly(const BoundsSummary *s, size_t i) {
   return s && s->exact_writes && s->exact_writes[i];
 }
 
+static int linear_step(const SmtCtx *ctx, SmtTerm t, SmtTerm pass,
+                       uint64_t *step, unsigned *width, int depth) {
+  if (t == pass) {
+    *step = 1;
+    return 1;
+  }
+  if (depth == 0) {
+    return 0;
+  }
+  SmtKind kind = smt_term_kind(ctx, t);
+  unsigned n = smt_term_nargs(ctx, t);
+  if (kind == SMT_K_CONST || kind == SMT_K_VAR || n == 0) {
+    *step = 0;
+    return 1;
+  }
+  uint64_t a = 0, b = 0;
+  if (kind == SMT_K_BVADD || kind == SMT_K_BVSUB) {
+    uint64_t sum = 0;
+    for (unsigned i = 0; i < n; i++) {
+      if (!linear_step(ctx, smt_term_arg(ctx, t, i), pass, &a, width,
+                       depth - 1)) {
+        return 0;
+      }
+      sum = kind == SMT_K_BVSUB && i ? sum - a : sum + a;
+    }
+    *step = sum;
+    return 1;
+  }
+  if (kind == SMT_K_BVNEG) {
+    if (!linear_step(ctx, smt_term_arg(ctx, t, 0), pass, &a, width, depth - 1)) {
+      return 0;
+    }
+    *step = (uint64_t)0 - a;
+    return 1;
+  }
+  if ((kind == SMT_K_BVMUL || kind == SMT_K_BVSHL) && n == 2) {
+    SmtTerm x = smt_term_arg(ctx, t, 0), y = smt_term_arg(ctx, t, 1);
+    uint64_t words[4] = {0};
+    if (kind == SMT_K_BVMUL && smt_term_is_const(ctx, x)) {
+      SmtTerm swap = x;
+      x = y;
+      y = swap;
+    }
+    if (!smt_term_is_const(ctx, y) || !smt_term_const_words(ctx, y, words) ||
+        !linear_step(ctx, x, pass, &a, width, depth - 1)) {
+      return 0;
+    }
+    if (kind == SMT_K_BVSHL && words[0] >= 64) {
+      return 0;
+    }
+    *step = kind == SMT_K_BVMUL ? a * words[0] : a << words[0];
+    return 1;
+  }
+  if (kind == SMT_K_SEXT || kind == SMT_K_ZEXT || kind == SMT_K_EXTRACT) {
+    SmtTerm x = smt_term_arg(ctx, t, 0);
+    if (!linear_step(ctx, x, pass, &b, width, depth - 1)) {
+      return 0;
+    }
+    unsigned w = smt_sort_width(ctx, smt_term_sort(ctx, x));
+    unsigned out = smt_sort_width(ctx, smt_term_sort(ctx, t));
+    if (kind == SMT_K_EXTRACT && out < w) {
+      w = out;
+    }
+    if (b && w < *width) {
+      *width = w;
+    }
+    *step = b;
+    return 1;
+  }
+  if (!smt_term_contains((SmtCtx *)ctx, t, pass)) {
+    *step = 0;
+    return 1;
+  }
+  return 0;
+}
+
+static int field_step(const BoundsSummary *s, const BoundsSummarySite *in,
+                      long long *stride) {
+  uint64_t step = 0;
+  unsigned width = 64;
+  if (in->pass_count != 1u || in->length || in->width == 0 ||
+      !linear_step(s->ctx, in->index, in->passes[0], &step, &width, 24)) {
+    return 0;
+  }
+  long long k = (long long)step;
+  if (k < 0) {
+    k = -k;
+  }
+  if (k <= 0 || (unsigned long long)in->width >= (unsigned long long)k ||
+      (k & (k - 1)) != 0 || (width < 63 && k > (1ll << width))) {
+    return 0;
+  }
+  *stride = k;
+  return 1;
+}
+
 static void mark_summary_writes(Enc *e, const BoundsSummary *s, size_t a,
                                 const BoundsValue *args) {
   BoundsValue through = args[a];
@@ -4652,7 +4853,8 @@ static void mark_summary_writes(Enc *e, const BoundsSummary *s, size_t a,
     if (in->object_parameter != (int)a || !in->store) {
       continue;
     }
-    if (in->pass_count) {
+    long long stride = 0;
+    if (in->pass_count && !field_step(s, in, &stride)) {
       mark_written(e, through.object);
       return;
     }
@@ -4660,10 +4862,17 @@ static void mark_summary_writes(Enc *e, const BoundsSummary *s, size_t a,
     for (size_t p = 0; p < s->parameter_count; p++) {
       bounds_map_put(&map, s->parameters[p], as_word(e, args[p]));
     }
+    if (stride) {
+      bounds_map_put(&map, in->passes[0], word(e, 0));
+    }
     SmtTerm index = bounds_copy_term(s->ctx, e->ctx, in->index, &map);
     SmtTerm reach = bounds_copy_term(s->ctx, e->ctx, in->reach, &map);
     bounds_map_free(&map);
     index = smt_mk2(e->ctx, SMT_K_BVADD, index, through.term);
+    if (stride) {
+      mark_field_written(e, through.object, index, stride, (long long)in->width);
+      continue;
+    }
     mark_written_when(e, pointing(through.object, index), (int)in->width,
                       reach == smt_true(e->ctx) ? 0 : reach);
   }

@@ -191,6 +191,34 @@ fn table_from(data: uint8*, n: int64) -> Table* {
   return t;
 }
 
+struct Entry { kind: int32; value: int64; }
+
+fn mark_kinds(t: Entry*, n: int32) {
+  var i: int32 = 0;
+  while (i < n) {
+    t[i].kind = 1;
+    i = i + 1;
+  }
+}
+
+fn value_never_filled() -> int64 {
+  var t: Entry* = (Entry*)malloc(4 * 16);
+  if (t == 0) { return 0; }
+  mark_kinds(t, 4);
+  var r: int64 = t[1].value;
+  free(t);
+  return r;
+}
+
+fn value_skipped_in_loop() -> int64 {
+  var t: Entry* = (Entry*)malloc(4 * 16);
+  if (t == 0) { return 0; }
+  for i in 0..4 { t[i].kind = 2; }
+  var r: int64 = t[3].value;
+  free(t);
+  return r;
+}
+
 fn main() -> int32 {
   println("built");
   return 0;
