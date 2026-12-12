@@ -7,7 +7,6 @@
 #include <string.h>
 #define EXPLORE_MAX_INPUT 4096u
 #define EXPLORE_FUEL 100000LL
-#define EXPLORE_SOLVED_FUEL 8000000LL
 #define EXPLORE_RUNS 60000
 #define EXPLORE_QUEUE 512u
 #define EXPLORE_SHRINK_RUNS 400
@@ -17,6 +16,7 @@
 #define EXPLORE_SOLVED_SYSTEMATIC 8u
 #define EXPLORE_EXPANSIONS 250
 #define EXPLORE_STEPS 6000000LL
+#define EXPLORE_BUG_STEPS 8000000LL
 #define EXPLORE_SEARCH_SECONDS 10.0
 #define EXPLORE_ROOTS 16u
 
@@ -54,6 +54,7 @@ typedef struct {
   Seen tried;
   long long fuel;
   long long steps;
+  long long bug_steps;
   Input roots[EXPLORE_ROOTS];
   size_t root_count;
   size_t root_next;
@@ -267,7 +268,10 @@ static void run_one(Explore *x, const Input *in, Outcome *o, IRConcolic *cc) {
   IRInterpValue result;
   memset(&result, 0, sizeof(result));
   o->status = ir_interp_run(m, x->main_fn, args, arg_count, &result, x->fuel);
-  x->steps += x->fuel - ir_interp_fuel_remaining(m);
+  long long used = x->fuel - ir_interp_fuel_remaining(m);
+  long long extra = used > EXPLORE_FUEL ? used - EXPLORE_FUEL : 0;
+  x->bug_steps += extra;
+  x->steps += used - extra;
   x->runs++;
   for (size_t f = 0; f < x->program->function_count; f++) {
     IRFunction *fn = x->program->functions[f];
@@ -631,7 +635,9 @@ static void solve_from(Explore *x, Input base, double deadline_ms,
     }
     x->pending[(x->pending_head + x->pending_count++) % EXPLORE_PENDING] =
         copy_input(&in);
-    x->fuel = made[i].bug ? EXPLORE_SOLVED_FUEL : EXPLORE_FUEL;
+    x->fuel = made[i].bug && x->bug_steps < EXPLORE_BUG_STEPS
+                  ? EXPLORE_FUEL + EXPLORE_BUG_STEPS - x->bug_steps
+                  : EXPLORE_FUEL;
     try_input(x, in);
     x->fuel = EXPLORE_FUEL;
   }

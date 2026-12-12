@@ -610,26 +610,28 @@ Each run carries every value computed from the input as a bit-vector term over
 the input's bytes. Each branch on such a value adds a condition to the run's
 path. Each load, store, `memcpy`, `memmove`, `memset` or `memcmp` whose
 offset, length or block size comes from the input asks the SMT solver whether
-the same path can reach that line out of bounds. When the full path rules it
-out, the solver asks again keeping only the latest test of each loop branch:
-an earlier loop exit pins a width the fault needs to change. Each answer, and
-each path with one branch turned the other way, gives a new file that runs in
-turn; the solver keeps every byte the turned branch does not need. A branch on
-one or two bytes is decided by evaluating the path's terms for each value of
-those bytes, constants from the terms first, and the result is kept for the
-next run with the same terms and the same other bytes; only wider branches and
-bounds queries go to the SAT solver. The search starts from a few short files
-and from each one-byte constant the program compares against, repeated 4, 16
-and 64 times on a line. It goes depth first, turning the branches tried least
-so far first, and also runs each file one byte shorter, one byte longer and
-repeated twice, which reaches the second record of a parser. No file runs
-twice. Each run gets 100,000 interpreter steps, and a file the solver built to
-reach a fault gets 8,000,000. The search stops after six million interpreter
-steps in all, 250 expanded files, 300 SAT branch solves or 200,000 SAT
-conflicts on bounds queries, so the same program gets the same answer on any
-machine; a ten second limit only guards against a runaway. A 32-bit magic
-number, or a width and height whose product wraps to a small block, take the
-solver: random changes almost never hit them.
+the same path can reach that line out of bounds. The file's length is a symbol
+too, so the answer can be a longer or shorter file, padded by repeating its
+own bytes. When the full path rules it out, the solver asks again keeping only
+the latest test of each loop branch: an earlier loop exit pins a width the
+fault needs to change. Each answer, and each path with one branch turned the
+other way, gives a new file that runs in turn; the solver keeps every byte the
+turned branch does not need. A branch on one or two bytes is decided by
+evaluating the path's terms for each value of those bytes, constants from the
+terms first, and the result is kept for the next run with the same terms and
+the same other bytes; only wider branches and bounds queries go to the SAT
+solver. The search starts from a few short files and from each one-byte
+constant the program compares against, repeated 4, 16 and 64 times on a line.
+It goes depth first, turning the branches tried least so far first, and also
+runs each file one byte shorter, one byte longer and repeated twice, which
+reaches the second record of a parser. No file runs twice. Each run gets
+100,000 interpreter steps; files the solver built to reach a fault share eight
+million more. The search stops after six million interpreter steps in all, 250
+expanded files, 300 SAT branch solves or 200,000 SAT conflicts on bounds
+queries, so the same program gets the same answer on any machine; a ten second
+limit only guards against a runaway. A 32-bit magic number, or a width and
+height whose product wraps to a small block, take the solver: random changes
+almost never hit them.
 
 `mettle check --explore` runs the same search and then three more seconds
 of random changes: it keeps the files that reach code no earlier run
