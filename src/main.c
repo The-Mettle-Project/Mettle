@@ -7185,6 +7185,7 @@ static void compile_report_bounds(void *context,
 
 static int g_compile_drop_proven_bounds = 0;
 static int g_compile_explore = 0;
+static int g_compile_search = 0;
 static double g_memory_analysis_ms = 0.0;
 
 static int compile_line_reported(ErrorReporter *reporter, SourceLocation at) {
@@ -7200,9 +7201,11 @@ static int compile_line_reported(ErrorReporter *reporter, SourceLocation at) {
   return 0;
 }
 
-static void compile_explore(TypeChecker *type_checker, IRProgram *program) {
+static void compile_explore(TypeChecker *type_checker, IRProgram *program,
+                            int systematic) {
   IRExploreFinding *found = NULL;
-  size_t count = ir_explore_program(program, 3.0, &found);
+  size_t count =
+      ir_explore_program(program, systematic ? 8.0 : 3.0, systematic, &found);
   for (size_t i = 0; i < count; i++) {
     const IRExploreFinding *f = &found[i];
     if (compile_line_reported(type_checker->error_reporter, f->location)) {
@@ -7236,8 +7239,8 @@ static int compile_check_bounds(TypeChecker *type_checker,
   if (program && reporter) {
     int before = error_reporter_get_error_count(reporter);
     ir_bounds_check(program, compile_report_bounds, type_checker, use);
-    if (g_compile_explore) {
-      compile_explore(type_checker, program);
+    if (g_compile_explore || g_compile_search) {
+      compile_explore(type_checker, program, !g_compile_explore);
     }
     errors = error_reporter_get_error_count(reporter) > before;
   }
@@ -9852,6 +9855,7 @@ static int compile_stage_lowering_modes(CompileContext *ctx) {
   g_compile_drop_proven_bounds =
       bounds_checks && options->release && !options->safe;
   g_compile_explore = options->explore;
+  g_compile_search = options->check_mode;
   ir_lowering_set_assume_no_signed_overflow(options->assume_no_signed_overflow);
   ir_explain_safety_set_collect(options->explain && options->optimize,
                                 ctx->input_filename);

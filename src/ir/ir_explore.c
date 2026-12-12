@@ -10,6 +10,9 @@
 #define EXPLORE_RUNS 60000
 #define EXPLORE_QUEUE 512u
 #define EXPLORE_SHRINK_RUNS 400
+#define EXPLORE_SOLVED 24
+#define EXPLORE_PENDING 256u
+#define EXPLORE_EXPANSIONS 3000
 
 typedef struct {
   unsigned char *data;
@@ -48,6 +51,13 @@ typedef struct {
   IRExploreFinding *found;
   size_t found_count;
   int runs;
+  IRConcolic *cc;
+  int concolic;
+  size_t solved_upto;
+  double solve_ms;
+  Input pending[EXPLORE_PENDING];
+  size_t pending_head;
+  size_t pending_count;
 } Explore;
 
 static unsigned long long next_random(Explore *x) {
@@ -219,6 +229,9 @@ static void run_one(Explore *x, const Input *in, Outcome *o) {
   }
   ir_interp_set_explore(m, 1);
   ir_interp_set_input(m, x->path, in->data, (long long)in->length);
+  if (x->concolic) {
+    ir_interp_set_concolic(m, x->cc);
+  }
   ir_interp_enable_counting(m);
   unsigned bytes = ir_interp_pointer_bytes(m);
   IRInterpValue args[2];
@@ -533,6 +546,34 @@ static double now_seconds(void) {
   return mettle_now_ms() / 1000.0;
 }
 
+static Input copy_input(const Input *from) {
+  Input in;
+  in.length = from->length;
+  in.data = malloc(from->length + 1u);
+  memcpy(in.data, from->data, from->length);
+  return in;
+}
+
+static void solve_from(Explore *x, Input base, double deadline_ms) {
+  Outcome o;
+  double start = mettle_now_ms();
+  x->concolic = 1;
+  run_one(x, &base, &o);
+  x->concolic = 0;
+  IRConcolicInput made[EXPLORE_SOLVED];
+  size_t count = ir_concolic_solve(x->cc, made, EXPLORE_SOLVED, deadline_ms);
+  x->solve_ms += mettle_now_ms() - start;
+  for (size_t i = 0; i < count; i++) {
+    Input in = {made[i].data, made[i].length};
+    if (x->pending_count < EXPLORE_PENDING) {
+      x->pending[(x->pending_head + x->pending_count++) % EXPLORE_PENDING] =
+          copy_input(&in);
+    }
+    try_input(x, in);
+  }
+  free(base.data);
+}
+
 static IRFunction *find_main(IRProgram *program) {
   for (size_t i = 0; i < program->function_count; i++) {
     IRFunction *fn = program->functions[i];
@@ -543,7 +584,7 @@ static IRFunction *find_main(IRProgram *program) {
   return NULL;
 }
 
-size_t ir_explore_program(IRProgram *program, double seconds,
+size_t ir_explore_program(IRProgram *program, double seconds, int systematic,
                           IRExploreFinding **out) {
   *out = NULL;
   Explore x;
@@ -556,10 +597,14 @@ size_t ir_explore_program(IRProgram *program, double seconds,
   snprintf(x.path, sizeof(x.path), "mettle-explore-input");
   x.rng = 0x9E3779B97F4A7C15ull;
   collect_tokens(&x);
-  static const char *const seeds[] = {"", "a\n", "0\n", "a b\n", "a=1\n",
-                                      "1,2\n", "#a\n"};
+  static const char *const seeds[] = {
+      "", "a\n", "0\n", "a b\n", "a=1\n", "1,2\n", "#a\n",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+      "a b c d e f g h i j k l m n o p q r s t u v w x y z\n",
+      "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19\n"};
+  size_t seed_count = systematic ? sizeof(seeds) / sizeof(seeds[0]) : 7u;
   double start = now_seconds();
-  for (size_t i = 0; i < sizeof(seeds) / sizeof(seeds[0]); i++) {
+  for (size_t i = 0; i < seed_count; i++) {
     Input in;
     in.length = strlen(seeds[i]);
     in.data = malloc(in.length + 1u);
@@ -575,12 +620,75 @@ size_t ir_explore_program(IRProgram *program, double seconds,
     Input empty = {malloc(1), 0};
     keep_input(&x, empty);
   }
-  while (x.runs < EXPLORE_RUNS &&
+  x.cc = ir_concolic_create();
+  if (systematic) {
+    ir_concolic_set_flip_limit(x.cc, 128);
+  }
+  int expansions = 0;
+  while (systematic && x.cc && expansions < EXPLORE_EXPANSIONS &&
+         (x.solved_upto < x.queue_count || x.pending_count) &&
          now_seconds() - start < seconds) {
+    Input base;
+    if (x.solved_upto < x.queue_count && (!x.pending_count || expansions % 2)) {
+      base = copy_input(&x.queue[x.solved_upto++]);
+      if (base.length + 1u < EXPLORE_MAX_INPUT) {
+        Input longer;
+        longer.length = base.length + 1u;
+        longer.data = malloc(longer.length + 1u);
+        memcpy(longer.data, base.data, base.length);
+        longer.data[base.length] = base.length ? base.data[base.length - 1u] : 'a';
+        try_input(&x, longer);
+      }
+      if (base.length && base.length * 2u < EXPLORE_MAX_INPUT) {
+        Input twice;
+        twice.length = base.length * 2u;
+        twice.data = malloc(twice.length + 1u);
+        memcpy(twice.data, base.data, base.length);
+        memcpy(twice.data + base.length, base.data, base.length);
+        try_input(&x, twice);
+      }
+      if (base.length > 1u) {
+        Input shorter;
+        shorter.length = base.length - 1u;
+        shorter.data = malloc(shorter.length + 1u);
+        memcpy(shorter.data, base.data, shorter.length);
+        try_input(&x, shorter);
+      }
+    } else {
+      x.pending_count--;
+      base = x.pending[(x.pending_head + x.pending_count) % EXPLORE_PENDING];
+    }
+    solve_from(&x, base, 1e18);
+    expansions++;
+  }
+  while (!systematic && x.runs < EXPLORE_RUNS &&
+         now_seconds() - start < seconds) {
+    double elapsed_ms = (now_seconds() - start) * 1000.0;
+    if (x.cc && (x.solved_upto < x.queue_count || x.pending_count) &&
+        x.solve_ms <= elapsed_ms * 0.6) {
+      double end_ms = (start + seconds) * 1000.0;
+      double cap_ms = mettle_now_ms() + seconds * 250.0;
+      Input base;
+      if (x.solved_upto < x.queue_count) {
+        base = copy_input(&x.queue[x.solved_upto++]);
+      } else {
+        base = x.pending[x.pending_head];
+        x.pending_head = (x.pending_head + 1u) % EXPLORE_PENDING;
+        x.pending_count--;
+      }
+      solve_from(&x, base, cap_ms < end_ms ? cap_ms : end_ms);
+      continue;
+    }
     size_t index = x.queue_count > 4u && pick(&x, 2)
                        ? x.queue_count - 1u - pick(&x, 4)
                        : pick(&x, x.queue_count);
     try_input(&x, mutate(&x, &x.queue[index]));
+  }
+  ir_concolic_destroy(x.cc);
+  while (x.pending_count) {
+    free(x.pending[x.pending_head].data);
+    x.pending_head = (x.pending_head + 1u) % EXPLORE_PENDING;
+    x.pending_count--;
   }
   for (size_t i = 0; i < x.queue_count; i++) {
     free(x.queue[i].data);

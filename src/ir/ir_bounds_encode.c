@@ -7,6 +7,7 @@
 #include <string.h>
 
 #define MAX_COUNTERS 8u
+#define ENC_LINKS 16u
 
 typedef struct {
   const char *name;
@@ -223,6 +224,9 @@ typedef struct {
   size_t *write_start;
   size_t indexed_vars;
   LoopFacts *loop_facts;
+  SmtTerm link_maybe[ENC_LINKS];
+  SmtTerm link_value[ENC_LINKS];
+  size_t link_count;
 } Enc;
 
 static SmtTerm word(Enc *e, uint64_t v) { return smt_bv_u64(e->ctx, 64, v); }
@@ -5271,6 +5275,14 @@ static SmtTerm instantiate(Enc *e, const BoundsSummary *s,
   SmtCtx *from = s->ctx;
   SmtTerm maybe =
       ev->maybe ? smt_fresh(e->ctx, "c:maybe", smt_bool_sort(e->ctx)) : 0;
+  if (maybe && ev->result_when && e->link_count < ENC_LINKS) {
+    e->link_maybe[e->link_count] = maybe;
+    BoundsTermMap none = {0};
+    e->link_value[e->link_count] =
+        bounds_copy_term(from, e->ctx, ev->result_when, &none);
+    bounds_map_free(&none);
+    e->link_count++;
+  }
   if (ev->reach == smt_true(from)) {
     return maybe ? maybe : smt_true(e->ctx);
   }
@@ -5588,6 +5600,7 @@ static void step_call(Enc *e, const IRInstruction *insn) {
     e->reach = smt_false(e->ctx);
     return;
   }
+  e->link_count = 0;
   BoundsValue *args =
       malloc((insn->argument_count + 1u) * sizeof(BoundsValue));
   for (size_t i = 0; i < insn->argument_count; i++) {
@@ -5627,6 +5640,17 @@ static void step_call(Enc *e, const IRInstruction *insn) {
   }
   BoundsValue result = usable ? call_result(e, s, insn, args)
                               : plain(opaque(e, "o:result"));
+  for (size_t i = 0; usable && i < e->link_count; i++) {
+    if (result.object != BOUNDS_NO_OBJECT || !result.term) {
+      break;
+    }
+    SmtCtx *ctx = e->ctx;
+    SmtTerm same = smt_eq(ctx, smt_resize(ctx, result.term, 64, 1),
+                          smt_resize(ctx, e->link_value[i], 64, 1));
+    e->out->facts = smt_and(ctx, e->out->facts,
+                            smt_or(ctx, smt_not(ctx, e->link_maybe[i]), same));
+  }
+  e->link_count = 0;
   write_operand(e, &insn->dest, result);
   free(args);
 }

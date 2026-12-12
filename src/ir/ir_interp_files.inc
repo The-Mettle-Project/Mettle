@@ -468,13 +468,18 @@ static int ii_memory_stream(IRInterpMachine *machine, const IIStdioSpec *spec,
     if (bytes > 0) {
       memcpy(buf->data + off, machine->input + h->offset, (size_t)bytes);
       ii_mark_bytes(buf, off, bytes, 1);
+      cc_mark_input(machine, buf, off, bytes, h->offset);
     }
     h->offset += bytes;
     h->eof |= n < count;
     value = n;
   } else if (strcmp(name, "fgetc") == 0 || strcmp(name, "getc") == 0) {
+    uint32_t term = left > 0 ? cc_input_value(machine, h->offset) : 0;
     value = left > 0 ? machine->input[h->offset++] : -1;
     h->eof |= left <= 0;
+    *result = ii_int_value(value);
+    result->term = term;
+    return 1;
   } else if (strcmp(name, "fgets") == 0) {
     long long cap = ii_as_int(&args[1]), off = 0, n = 0;
     unsigned long long to = (unsigned long long)ii_as_int(&args[0]);
@@ -486,6 +491,9 @@ static int ii_memory_stream(IRInterpMachine *machine, const IIStdioSpec *spec,
     while (buf && n + 1 < cap && n < left) {
       unsigned char c = machine->input[h->offset + n];
       buf->data[off + n++] = c;
+      if (machine->cc) {
+        cc_input_byte_is(machine, h->offset + n - 1, '\n', c == '\n');
+      }
       if (c == '\n') {
         break;
       }
@@ -493,6 +501,8 @@ static int ii_memory_stream(IRInterpMachine *machine, const IIStdioSpec *spec,
     if (buf && cap > 0) {
       buf->data[off + n] = 0;
       ii_mark_bytes(buf, off, n + 1, 1);
+      ii_sym_clear(buf, off, n + 1);
+      cc_mark_input(machine, buf, off, n, h->offset);
     }
     h->offset += n;
     h->eof |= n == 0;

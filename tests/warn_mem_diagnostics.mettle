@@ -120,6 +120,7 @@ fn main() -> int32 {
     while (k < 8) { values[k] = k; k = k + 1; }
     var member_escape: uint8* = clean_interior_member_escape();
     var index_escape: int32* = clean_interior_index_escape();
+    if (index_escape == 0) { return 1; }
     KEPT_MEMBER = member_escape;
     KEPT_INDEX = index_escape;
     var total: int32 = double_free_then_use() + leak_sixty_four() + clean(3) + null_deref() + over_shift(1) + wild_pointer() + clean_guarded_null(0) + clean_loop(&values[0]) + clean_loop_with_break(4) + (int32)member_escape[0] + index_escape[0];

@@ -602,11 +602,28 @@ copied it elsewhere.
 The solver reports a fault when every input that takes some path reaches it.
 A length read from a file, a line with one field too many or a width and
 height whose product wraps go wrong only for some files, so the solver stays
-quiet on them. `mettle check --explore` runs `main` in the compiler's
-interpreter with `argv[1]` naming a file it makes up, about three seconds for
-each program. It starts from short inputs, keeps the ones that reach code no
-earlier run reached, and changes them byte by byte, using the constants the
-program compares against.
+quiet on them. When `main` takes `argc` and `argv`, `mettle check` also
+executes it symbolically in the compiler's interpreter, with `argv[1]` naming
+a file whose bytes are symbols.
+
+Each run carries every value computed from the input as a bit-vector term over
+the input's bytes. Each branch on such a value adds a condition to the run's
+path. Each load, store, `memcpy`, `memmove`, `memset` or `memcmp` whose
+offset, length or block size comes from the input asks the SMT solver whether
+the same path can reach that line out of bounds. Each answer, and each path
+with one branch turned the other way, gives a new file that runs in turn; the
+solver keeps every byte the turned branch does not need. The search starts
+from a few short files, goes depth first through the newest files and the
+latest branches, and also runs each file one byte shorter, one byte longer
+and repeated twice, which reaches the second record of a parser. It stops
+after 3000 files or eight seconds. A 32-bit magic number, or a width and
+height whose product wraps to a small block, take the solver: random changes
+almost never hit them.
+
+`mettle check --explore` runs the same engine for about three seconds and
+adds random changes: it keeps the files that reach code no earlier run
+reached, and changes them byte by byte, using the constants the program
+compares against.
 
 ```text
 error[M0140]: This line writes 8 bytes at offset 32 of a local or global

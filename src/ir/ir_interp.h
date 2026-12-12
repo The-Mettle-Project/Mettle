@@ -79,6 +79,18 @@ void ir_interp_detect_cycles(IRInterpMachine *machine, int on);
 void ir_interp_set_explore(IRInterpMachine *machine, int on);
 void ir_interp_set_input(IRInterpMachine *machine, const char *path,
                          const unsigned char *data, long long length);
+
+typedef struct IRConcolic IRConcolic;
+typedef struct {
+  unsigned char *data;
+  size_t length;
+} IRConcolicInput;
+IRConcolic *ir_concolic_create(void);
+void ir_concolic_destroy(IRConcolic *c);
+void ir_interp_set_concolic(IRInterpMachine *machine, IRConcolic *c);
+void ir_concolic_set_flip_limit(IRConcolic *c, unsigned limit);
+size_t ir_concolic_solve(IRConcolic *c, IRConcolicInput *out, size_t cap,
+                         double deadline_ms);
 const char *ir_interp_fault(const IRInterpMachine *machine,
                             const IRInstruction **at);
 int ir_interp_live_heap(const IRInterpMachine *machine, size_t index,

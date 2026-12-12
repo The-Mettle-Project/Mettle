@@ -294,9 +294,12 @@ static const ErrorCodeDoc DOCS[] = {
      "Fix: write the block first, or allocate it with `calloc` to start\n"
      "from zeros.\n"},
     {"M0140", "A fault that a run of the program on some input reaches",
-     "`--explore` runs `main` in the compiler's interpreter many times,\n"
-     "handing it a different file each time through `argv[1]` and\n"
-     "keeping the inputs that reach new code. It reports a read or write\n"
+     "`mettle check` runs `main` in the compiler's interpreter with the\n"
+     "bytes of the file named by `argv[1]` as symbols. Each branch on\n"
+     "them is turned the other way by the SMT solver, and each access\n"
+     "whose offset or length comes from them asks the solver for a file\n"
+     "that puts it out of bounds; every answer runs again. `--explore`\n"
+     "adds random changes to the files. Either one reports a read or write\n"
      "outside a block, a use or free after free, a free of memory\n"
      "`malloc` did not return, a read of heap memory nothing wrote, an\n"
      "array index the bounds check stops, and a block still allocated\n"

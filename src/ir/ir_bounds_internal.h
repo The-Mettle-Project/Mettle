@@ -206,6 +206,7 @@ typedef struct BoundsPathEvent {
   const char *global;
   long long offset;
   int maybe;
+  SmtTerm result_when;
   SmtTerm reach;
   SmtTerm defined;
   SmtTerm *vars;

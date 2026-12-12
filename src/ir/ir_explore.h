@@ -11,7 +11,7 @@ typedef struct {
   int leak;
 } IRExploreFinding;
 
-size_t ir_explore_program(IRProgram *program, double seconds,
+size_t ir_explore_program(IRProgram *program, double seconds, int systematic,
                           IRExploreFinding **out);
 
 #endif

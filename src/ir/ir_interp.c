@@ -68,6 +68,7 @@ typedef struct {
   unsigned char device_space;
   uint32_t *pending;
   uint32_t *shadow;
+  uint32_t cc_size;
   size_t head;
   int continuation;
   const char *global_owner;
@@ -440,6 +441,10 @@ struct IRInterpMachine {
   const char *input_path;
   const unsigned char *input;
   long long input_length;
+  IRConcolic *cc;
+  uint32_t cc_aterm;
+  uint32_t cc_wterm;
+  uint32_t cc_rterm;
   int check_proves;
   const IRInstruction *failed_prove;
   unsigned long long clock_reads;
@@ -878,6 +883,7 @@ static void ii_reclaim_buffer(IRInterpMachine *machine, size_t index) {
   buf->init_map = NULL;
   buf->pending = NULL;
   buf->shadow = NULL;
+  buf->cc_size = 0;
   buf->freed = 1;
   buf->escaped_local = 0;
   ii_free_slot_push(machine, index);
@@ -960,6 +966,7 @@ static unsigned long long ii_add_buffer_ex(IRInterpMachine *machine,
   buf->init_map = NULL;
   buf->pending = NULL;
   buf->shadow = NULL;
+  buf->cc_size = 0;
   buf->head = index;
   buf->continuation = 0;
   buf->global_owner = NULL;
@@ -1278,6 +1285,27 @@ const char *ir_interp_function_at(IRInterpMachine *machine,
 static int ii_pending_check(IRInterpMachine *machine, IIBuffer *buf,
                             long long offset, long long length);
 static int ii_sym_range(IIBuffer *buf, long long offset, long long length);
+static void cc_after_read(IRInterpMachine *m, IIBuffer *buf, long long offset,
+                          int size);
+static void cc_after_write(IRInterpMachine *m, IIBuffer *buf, long long offset,
+                           int size);
+static uint32_t cc_of(IRInterpMachine *m, const IRInterpValue *v);
+static uint32_t cc_binary(IRInterpMachine *m, const IRInstruction *insn,
+                          int code, const IRInterpValue *a,
+                          const IRInterpValue *b, const IRInterpValue *out);
+static uint32_t cc_cast(IRInterpMachine *m, const IRInstruction *insn,
+                        const IRInterpValue *in, const IRInterpValue *out);
+static uint32_t cc_ext(IRConcolic *c, uint32_t t, int size, int is_unsigned,
+                       uint64_t value);
+static void cc_copy(IRInterpMachine *m, IIBuffer *to, long long to_off,
+                    IIBuffer *from, long long from_off, long long n);
+static void cc_block_range(IRInterpMachine *m, IIBuffer *buf,
+                           const IRInterpValue *pointer,
+                           const IRInterpValue *length);
+static void cc_mark_input(IRInterpMachine *m, IIBuffer *buf, long long offset,
+                          long long n, long long input_offset);
+static uint32_t cc_alloc_size(IRInterpMachine *m, const IRInterpValue *args,
+                              size_t count, long long size);
 static void ii_sym_clear(IIBuffer *buf, long long offset, long long length);
 
 static void ii_tag_new_buffers(IRInterpMachine *machine, size_t from,
@@ -1344,6 +1372,9 @@ static int ii_mem_read(IRInterpMachine *machine, unsigned long long addr,
       }
     }
   }
+  if (machine->cc) {
+    cc_after_read(machine, buf, offset, size);
+  }
   *out = value;
   return 1;
 }
@@ -1362,7 +1393,11 @@ static int ii_mem_write(IRInterpMachine *machine, unsigned long long addr,
   }
   memcpy(buf->data + offset, &value, (size_t)size);
   ii_mark_bytes(buf, offset, size, 1);
-  ii_sym_clear(buf, offset, size);
+  if (machine->cc) {
+    cc_after_write(machine, buf, offset, size);
+  } else {
+    ii_sym_clear(buf, offset, size);
+  }
   return 1;
 }
 
@@ -1832,6 +1867,11 @@ static int ii_var_read(IRInterpMachine *machine, IIVar *var,
     v = (v << shift) >> shift;
   }
   *out = ii_int_value(v);
+  if (machine->cc && machine->cc_rterm) {
+    out->term = cc_ext(machine->cc, machine->cc_rterm, var->slot_size,
+                       var->slot_is_unsigned, (uint64_t)v);
+    machine->cc_rterm = 0;
+  }
   return 1;
 }
 
@@ -1974,11 +2014,21 @@ static int ii_var_write(IRInterpMachine *machine, IIVar *var,
     if (!var->value.is_float && var->value_size > 0 && var->value_size < 8) {
       var->value.i =
           ii_narrow_int(var->value.i, var->value_size, var->value_is_unsigned);
+      if (machine->cc && var->value.term) {
+        uint32_t t = cc_of(machine, value);
+        var->value.term = t ? cc_ext(machine->cc, t, var->value_size,
+                                     var->value_is_unsigned,
+                                     (uint64_t)var->value.i)
+                            : 0;
+      }
     }
     if (var->value.is_float && var->value_size == -4) {
       var->value.f = (double)(float)var->value.f;
     }
     return 1;
+  }
+  if (machine->cc && !value->is_float) {
+    machine->cc_wterm = cc_of(machine, value);
   }
   if (machine->num) {
     int handled = 0;
@@ -2461,9 +2511,10 @@ static IIBinOp ii_binop_of(const char *op) {
   return II_BIN_NONE;
 }
 
-static int ii_binary(IRInterpMachine *machine, const IRInstruction *insn,
-                     const IRInterpValue *a, const IRInterpValue *b,
-                     IRInterpValue *out) {
+static int ii_binary_concrete(IRInterpMachine *machine,
+                              const IRInstruction *insn,
+                              const IRInterpValue *a, const IRInterpValue *b,
+                              IRInterpValue *out) {
   if (g_ii_symbolic && machine->num && (a->term || b->term)) {
     return ii_sym_binary(machine, insn, a, b, out);
   }
@@ -2571,6 +2622,20 @@ static int ii_binary(IRInterpMachine *machine, const IRInstruction *insn,
     ii_fail(machine, IR_INTERP_UNSUPPORTED, "binary op");
     return 0;
   }
+}
+
+static int ii_binary(IRInterpMachine *machine, const IRInstruction *insn,
+                     const IRInterpValue *a, const IRInterpValue *b,
+                     IRInterpValue *out) {
+  if (!ii_binary_concrete(machine, insn, a, b, out)) {
+    return 0;
+  }
+  if (machine->cc && !out->is_float && (a->term || b->term)) {
+    out->term = cc_binary(machine, insn,
+                          (int)ii_binop_of(insn->text ? insn->text : "?"), a,
+                          b, out);
+  }
+  return 1;
 }
 
 static int ii_integer_cast_width(const char *type, int *size_out,
@@ -2705,8 +2770,24 @@ static long long ii_cast_to_integer(const IRInterpValue *in, int size,
 static int ii_sym_cast(IRInterpMachine *machine, const IRInstruction *insn,
                        const IRInterpValue *in, IRInterpValue *out);
 
+static int ii_cast_concrete(IRInterpMachine *machine,
+                            const IRInstruction *insn,
+                            const IRInterpValue *in, IRInterpValue *out);
+
 static int ii_cast(IRInterpMachine *machine, const IRInstruction *insn,
                    const IRInterpValue *in, IRInterpValue *out) {
+  if (!ii_cast_concrete(machine, insn, in, out)) {
+    return 0;
+  }
+  if (machine->cc && in->term && !in->is_float) {
+    out->term = cc_cast(machine, insn, in, out);
+  }
+  return 1;
+}
+
+static int ii_cast_concrete(IRInterpMachine *machine,
+                            const IRInstruction *insn,
+                            const IRInterpValue *in, IRInterpValue *out) {
   const char *type = insn->text ? insn->text : "";
   int size = 0;
   int target_unsigned = 0;
@@ -3504,6 +3585,9 @@ static int ii_extern_allocate(IRInterpMachine *machine, const char *name,
       IIBuffer *made = ii_addr_to_buffer(machine, addr, 0, &at);
       if (made) {
         made->heap = 1;
+        if (machine->cc) {
+          made->cc_size = cc_alloc_size(machine, args, arg_count, size);
+        }
       }
     }
     if (strcmp(name, "malloc") == 0) {
@@ -3885,6 +3969,9 @@ static int ii_extern_memory(IRInterpMachine *machine, const char *name,
         made->heap = 1;
         made->alloc_line = machine->current_call_loc.line;
         made->alloc_file = machine->current_call_loc.filename;
+        if (machine->cc) {
+          made->cc_size = cc_alloc_size(machine, &args[1], 1, new_size);
+        }
       }
     }
     if (old_addr) {
@@ -3894,6 +3981,7 @@ static int ii_extern_memory(IRInterpMachine *machine, const char *name,
       IIBuffer *dst = ii_addr_to_buffer(machine, addr, copy, &dst_off);
       if (src && dst) {
         memcpy(dst->data + dst_off, src->data + src_off, (size_t)copy);
+        cc_copy(machine, dst, dst_off, src, src_off, copy);
       }
       if (src) {
         src->freed = 1;
@@ -3914,15 +4002,24 @@ static int ii_extern_block(IRInterpMachine *machine, const char *name,
     unsigned long long src = (unsigned long long)ii_as_int(&args[1]);
     long long n = ii_as_int(&args[2]);
     long long dst_off = 0, src_off = 0;
+    if (machine->cc) {
+      long long at = 0;
+      cc_block_range(machine, ii_addr_to_buffer(machine, dst, 1, &at), &args[0],
+                     &args[2]);
+      cc_block_range(machine, ii_addr_to_buffer(machine, src, 1, &at), &args[1],
+                     &args[2]);
+    }
     IIBuffer *dbuf = ii_addr_to_buffer(machine, dst, n, &dst_off);
     IIBuffer *sbuf = ii_addr_to_buffer(machine, src, n, &src_off);
     if (!dbuf || !sbuf || n < 0) {
-      if (machine->explore && n > 0) {
-        ii_access_fault(machine, dbuf ? src : dst, n, dbuf ? "reads" : "writes");
+      if (machine->explore && n != 0) {
+        ii_access_fault(machine, dbuf && n > 0 ? src : dst, n,
+                        dbuf && n > 0 ? "reads" : "writes");
       }
       return -1;
     }
     memmove(dbuf->data + dst_off, sbuf->data + src_off, (size_t)n);
+    cc_copy(machine, dbuf, dst_off, sbuf, src_off, n);
     if (dbuf->init_map) {
       for (long long b = 0; b < n; b++) {
         dbuf->init_map[dst_off + b] =
@@ -3937,15 +4034,21 @@ static int ii_extern_block(IRInterpMachine *machine, const char *name,
     long long fill = ii_as_int(&args[1]);
     long long n = ii_as_int(&args[2]);
     long long dst_off = 0;
+    if (machine->cc) {
+      long long at = 0;
+      cc_block_range(machine, ii_addr_to_buffer(machine, dst, 1, &at), &args[0],
+                     &args[2]);
+    }
     IIBuffer *dbuf = ii_addr_to_buffer(machine, dst, n, &dst_off);
     if (!dbuf || n < 0) {
-      if (machine->explore && n > 0) {
+      if (machine->explore && n != 0) {
         ii_access_fault(machine, dst, n, "writes");
       }
       return -1;
     }
     memset(dbuf->data + dst_off, (int)(fill & 0xFF), (size_t)n);
     ii_mark_bytes(dbuf, dst_off, n, 1);
+    ii_sym_clear(dbuf, dst_off, n);
     *result = ii_int_value((long long)dst);
     return 1;
   }
@@ -3954,9 +4057,19 @@ static int ii_extern_block(IRInterpMachine *machine, const char *name,
     unsigned long long b = (unsigned long long)ii_as_int(&args[1]);
     long long n = ii_as_int(&args[2]);
     long long a_off = 0, b_off = 0;
+    if (machine->cc) {
+      long long at = 0;
+      cc_block_range(machine, ii_addr_to_buffer(machine, a, 1, &at), &args[0],
+                     &args[2]);
+      cc_block_range(machine, ii_addr_to_buffer(machine, b, 1, &at), &args[1],
+                     &args[2]);
+    }
     IIBuffer *abuf = ii_addr_to_buffer(machine, a, n, &a_off);
     IIBuffer *bbuf = ii_addr_to_buffer(machine, b, n, &b_off);
     if (!abuf || !bbuf || n < 0) {
+      if (machine->explore && n != 0) {
+        ii_access_fault(machine, abuf && n > 0 ? b : a, n, "reads");
+      }
       return -1;
     }
     *result = ii_int_value(memcmp(abuf->data + a_off, bbuf->data + b_off,
@@ -4578,6 +4691,7 @@ static int ii_extern_numerics(IRInterpMachine *machine, const char *name,
                               IRInterpValue *result);
 
 #include "ir_interp_threads.inc"
+#include "ir_interp_concolic.inc"
 #include "ir_interp_files.inc"
 
 static const IIExternHandler II_EXTERN_HANDLERS[] = {
@@ -6179,12 +6293,18 @@ static int ii_op_select(IRInterpMachine *machine, IIFrame *frame,
               : strcmp(op, "==") == 0 ? x == y
                                       : x != y;
     }
+    if (machine->cc) {
+      cc_compare_step(machine, op, insn->is_unsigned, &a, &b, (int)truth);
+    }
   } else {
     IRInterpValue cond;
     if (!ii_fetch(machine, frame, &insn->lhs, &cond)) {
       return 0;
     }
     truth = ii_as_int(&cond) != 0;
+    if (machine->cc) {
+      cc_branch_zero(machine, &cond, !truth);
+    }
   }
   IRInterpValue out;
   const IROperand *chosen =
@@ -6966,11 +7086,13 @@ static int ii_op_store(IRInterpMachine *machine, IIFrame *frame,
   unsigned long long addr;
   long long size;
   IRInterpValue value;
-  if (!ii_fetch_addr(machine, frame, &insn->dest, &addr) ||
+  IRInterpValue where;
+  if (!ii_fetch(machine, frame, &insn->dest, &where) ||
       !ii_fetch_int(machine, frame, &insn->rhs, &size) ||
       !ii_fetch(machine, frame, &insn->lhs, &value)) {
     return 0;
   }
+  addr = (unsigned long long)ii_as_int(&where);
   if (size != 1 && size != 2 && size != 4 && size != 8) {
     unsigned long long source = (unsigned long long)ii_as_int(&value);
     long long dest_offset = 0;
@@ -6989,9 +7111,12 @@ static int ii_op_store(IRInterpMachine *machine, IIFrame *frame,
     }
     memmove(dest_buffer->data + dest_offset,
             source_buffer->data + source_offset, (size_t)size);
+    cc_copy(machine, dest_buffer, dest_offset, source_buffer, source_offset,
+            size);
     return 1;
   }
-  if (!value.is_float && !insn->is_float && value.i != 0 && !value.term) {
+  if (!value.is_float && !insn->is_float && value.i != 0 &&
+      !(value.term && machine->num)) {
     long long source_offset = 0;
     IIBuffer *source_buffer = NULL;
     int is_aggregate_source = 0;
@@ -7022,6 +7147,8 @@ static int ii_op_store(IRInterpMachine *machine, IIFrame *frame,
       }
       memmove(dest_buffer->data + dest_offset,
               source_buffer->data + source_offset, (size_t)size);
+      cc_copy(machine, dest_buffer, dest_offset, source_buffer, source_offset,
+              size);
       if (source_buffer->escaped_local && source_buffer != dest_buffer) {
         ii_reclaim_buffer(machine,
                           ii_slot(machine, source_buffer->base));
@@ -7040,6 +7167,11 @@ static int ii_op_store(IRInterpMachine *machine, IIFrame *frame,
     }
   }
   unsigned long long raw = ii_store_raw(insn, &value, size);
+  if (machine->cc) {
+    machine->cc_aterm = cc_of(machine, &where);
+    machine->cc_wterm =
+        insn->is_float || value.is_float ? 0 : cc_of(machine, &value);
+  }
   if (!ii_mem_write(machine, addr, (int)size, raw)) {
     return 0;
   }
@@ -7106,6 +7238,9 @@ static int ii_op_unary(IRInterpMachine *machine, IIFrame *frame,
     ii_fail(machine, IR_INTERP_UNSUPPORTED, "unary op");
     return 0;
   }
+  if (machine->cc && a.term) {
+    out.term = cc_unary(machine, op, &a, &out);
+  }
   out.undefined = a.undefined;
   if (!ii_store_dest(machine, frame, &insn->dest, &out)) {
     return 0;
@@ -7146,10 +7281,12 @@ static int ii_op_load(IRInterpMachine *machine, IIFrame *frame,
                        const IRInstruction *insn) {
   unsigned long long addr;
   long long size;
-  if (!ii_fetch_addr(machine, frame, &insn->lhs, &addr) ||
+  IRInterpValue where;
+  if (!ii_fetch(machine, frame, &insn->lhs, &where) ||
       !ii_fetch_int(machine, frame, &insn->rhs, &size)) {
     return 0;
   }
+  addr = (unsigned long long)ii_as_int(&where);
   if (size != 1 && size != 2 && size != 4 && size != 8) {
     ii_fail(machine, IR_INTERP_UNSUPPORTED, "load size");
     return 0;
@@ -7167,10 +7304,15 @@ static int ii_op_load(IRInterpMachine *machine, IIFrame *frame,
     }
   }
   unsigned long long raw;
+  if (machine->cc) {
+    machine->cc_aterm = cc_of(machine, &where);
+  }
   if (!ii_mem_read(machine, addr, (int)size, &raw)) {
     return 0;
   }
   IRInterpValue value;
+  uint32_t loaded_term = machine->cc ? machine->cc_rterm : 0;
+  machine->cc_rterm = 0;
   if (insn->is_float) {
     if (size == 4) {
       float f;
@@ -7191,6 +7333,10 @@ static int ii_op_load(IRInterpMachine *machine, IIFrame *frame,
   } else {
     value = ii_int_value(
         ii_widen_loaded_int(raw, (int)size, insn->is_unsigned));
+    if (loaded_term) {
+      value.term = cc_ext(machine->cc, loaded_term, (int)size,
+                          insn->is_unsigned, (uint64_t)value.i);
+    }
   }
   value.undefined = machine->last_read_undefined;
   if (!ii_store_dest(machine, frame, &insn->dest, &value)) {
@@ -7564,8 +7710,16 @@ static int ii_bind_parameters(IRInterpMachine *machine, IIFrame *frame,
       }
     }
     if (!var->value.is_float && var->value_size > 0 && var->value_size < 8) {
+      IRInterpValue was = var->value;
       var->value.i =
           ii_narrow_int(var->value.i, var->value_size, var->value_is_unsigned);
+      if (machine->cc && was.term) {
+        uint32_t t = cc_of(machine, &was);
+        var->value.term = t ? cc_ext(machine->cc, t, var->value_size,
+                                     var->value_is_unsigned,
+                                     (uint64_t)var->value.i)
+                            : 0;
+      }
     }
     if (var->value.is_float && var->value_size == -4) {
       var->value.f = (double)(float)var->value.f;
@@ -7995,6 +8149,9 @@ static int ii_exec_function(IRInterpMachine *machine, IRFunction *fn,
       if (cond.undefined) {
         machine->branched_on_undefined = 1;
       }
+      if (machine->cc && cond.term) {
+        cc_branch_zero(machine, &cond, v == 0);
+      }
       if (v == 0) {
         if (!ii_jump_target(machine, &frame, pc, "branch to unknown label", &pc)) {
           goto done;
@@ -8025,6 +8182,9 @@ static int ii_exec_function(IRInterpMachine *machine, IRFunction *fn,
       }
       if (a.undefined || b.undefined) {
         machine->branched_on_undefined = 1;
+      }
+      if (machine->cc && (a.term || b.term)) {
+        cc_branch_eq(machine, &a, &b, equal);
       }
       if (equal) {
         if (!ii_jump_target(machine, &frame, pc, "branch to unknown label", &pc)) {
