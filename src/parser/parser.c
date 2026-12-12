@@ -4937,12 +4937,30 @@ static char *parser_parse_array_suffix(Parser *parser, char *type_name) {
     return NULL;
   }
 
+  int size_is_name = parser->current_token.type == TOKEN_IDENTIFIER;
   size_text = strdup(parser->current_token.value);
   parser_advance(parser);
 
   if (!size_text) {
     free(type_name);
     return NULL;
+  }
+
+  while (size_is_name && parser->current_token.type == TOKEN_DOT &&
+         parser->peek_token.type == TOKEN_IDENTIFIER) {
+    parser_advance(parser);
+    size_t dotted_len = strlen(size_text) + strlen(parser->current_token.value) + 2;
+    char *dotted = malloc(dotted_len);
+    if (!dotted) {
+      free(size_text);
+      free(type_name);
+      return NULL;
+    }
+    snprintf(dotted, dotted_len, "%s.%s", size_text,
+             parser->current_token.value);
+    free(size_text);
+    size_text = dotted;
+    parser_advance(parser);
   }
 
   if (parser->current_token.type == TOKEN_COMMA) {
@@ -6702,7 +6720,11 @@ static ASTNode *parser_parse_postfix_from(Parser *parser, ASTNode *expr) {
     parser_skip_chain_continuation(parser);
     SourceLocation location = parser_current_location(parser);
 
-    if (expr->type == AST_IDENTIFIER &&
+    int qualified_callee =
+        expr->type == AST_MEMBER_ACCESS && expr->data &&
+        ((MemberAccess *)expr->data)->object &&
+        ((MemberAccess *)expr->data)->object->type == AST_IDENTIFIER;
+    if ((expr->type == AST_IDENTIFIER || qualified_callee) &&
         parser->current_token.type == TOKEN_LESS_THAN) {
       char **call_type_args = NULL;
       size_t call_type_arg_count = 0;
@@ -6747,12 +6769,24 @@ static ASTNode *parser_parse_postfix_from(Parser *parser, ASTNode *expr) {
         }
         parser->group_context = saved_group;
 
-        Identifier *id_data = (Identifier *)expr->data;
-        char *func_name = strdup(id_data->name);
-        ast_destroy_node(expr);
-
-        expr = ast_create_call_expression(func_name, arguments, arg_count,
-                                          location);
+        char *func_name = NULL;
+        if (qualified_callee) {
+          MemberAccess *access = (MemberAccess *)expr->data;
+          func_name = strdup(access->member);
+          ASTNode *object = access->object;
+          access->object = NULL;
+          free(expr->children);
+          expr->children = NULL;
+          expr->child_count = 0;
+          ast_destroy_node(expr);
+          expr = ast_create_method_call(object, func_name, arguments,
+                                        arg_count, location);
+        } else {
+          func_name = strdup(((Identifier *)expr->data)->name);
+          ast_destroy_node(expr);
+          expr = ast_create_call_expression(func_name, arguments, arg_count,
+                                            location);
+        }
         if (expr && expr->data) {
           CallExpression *ce = (CallExpression *)expr->data;
           ce->type_args = call_type_args;

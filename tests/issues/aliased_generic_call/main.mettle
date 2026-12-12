@@ -1,0 +1,33 @@
+import "std/io";
+import "lib/m" as ll;
+
+enum VertexAttribs {
+  Position,
+  UV0,
+  UV1,
+  ObjectNormal,
+  TangentNormal,
+  BoneIndices,
+  Count
+}
+
+struct CustomModel {
+  buffers: int32[VertexAttribs.Count];
+  slots: int32[ll.Slot.Count];
+}
+
+var shared: ll.Model;
+
+fn load(data: uint8*, size: uint64) -> ll.Model* {
+  shared.n = (int32)size;
+  return &shared;
+}
+
+fn main() -> int32 {
+  var model: CustomModel;
+  model.buffers[(int32)VertexAttribs.BoneIndices] = 5;
+  var named = ll.set_format<ll.Model>("mdl", &load);
+  var inferred = ll.set_format("mesh", &load);
+  println("{ll.add<int32>(1, 2)} {named} {inferred} {sizeof(CustomModel)} {model.buffers[5]}");
+  return 0;
+}

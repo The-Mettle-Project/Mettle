@@ -103,7 +103,8 @@ void type_checker_bake_local_sizes(TypeChecker *checker, char **type_text) {
       const Symbol *symbol;
       while ((p[run] >= 'a' && p[run] <= 'z') ||
              (p[run] >= 'A' && p[run] <= 'Z') ||
-             (p[run] >= '0' && p[run] <= '9') || p[run] == '_') {
+             (p[run] >= '0' && p[run] <= '9') || p[run] == '_' ||
+             p[run] == '.') {
         run++;
       }
       if (run >= sizeof(name) || used + run + 32 >= sizeof(baked)) {
@@ -139,6 +140,53 @@ void type_checker_bake_local_sizes(TypeChecker *checker, char **type_text) {
     }
     *type_text = (char *)string_intern(baked);
   }
+}
+
+static int type_checker_array_size_constant(TypeChecker *checker,
+                                            const char *size_name,
+                                            long long *out) {
+  const char *dot = strrchr(size_name, '.');
+  if (dot) {
+    size_t enum_len = (size_t)(dot - size_name);
+    char enum_name[256];
+    if (enum_len == 0 || enum_len >= sizeof(enum_name)) {
+      return 0;
+    }
+    memcpy(enum_name, size_name, enum_len);
+    enum_name[enum_len] = '\0';
+    Type *enum_type = type_checker_get_type_by_name(checker, enum_name);
+    if (!enum_type || enum_type->kind != TYPE_ENUM ||
+        !enum_type->enum_member_values) {
+      return 0;
+    }
+    char qualified[512];
+    size_t prefix_len = 0;
+    for (size_t i = 0; i + 1 < enum_len; i++) {
+      if (enum_name[i] == '_' && enum_name[i + 1] == '_') {
+        prefix_len = i + 2;
+      }
+    }
+    snprintf(qualified, sizeof(qualified), "%.*s%s", (int)prefix_len,
+             enum_name, dot + 1);
+    for (size_t i = 0; i < enum_type->enum_member_count; i++) {
+      const char *member = enum_type->enum_member_names[i];
+      if (member &&
+          (strcmp(member, dot + 1) == 0 || strcmp(member, qualified) == 0)) {
+        *out = enum_type->enum_member_values[i];
+        return 1;
+      }
+    }
+    return 0;
+  }
+  Symbol *symbol = symbol_table_lookup(checker->symbol_table, size_name);
+  if (!symbol ||
+      (!symbol->has_constant_value && symbol->kind != SYMBOL_CONSTANT) ||
+      symbol->constant_is_float || !type_checker_is_integer_type(symbol->type)) {
+    return 0;
+  }
+  *out = symbol->has_constant_value ? symbol->constant_integer_value
+                                    : symbol->data.constant.value;
+  return 1;
 }
 
 Type *type_checker_parse_array_type(TypeChecker *checker,
@@ -202,20 +250,11 @@ Type *type_checker_parse_array_type(TypeChecker *checker,
     }
     memcpy(size_name, size_start, size_name_len);
     size_name[size_name_len] = '\0';
-    Symbol *size_symbol = symbol_table_lookup(checker->symbol_table,
-                                              size_name);
+    long long constant_size = 0;
+    int is_constant =
+        type_checker_array_size_constant(checker, size_name, &constant_size);
     free(size_name);
-    if (!size_symbol ||
-        (!size_symbol->has_constant_value &&
-         size_symbol->kind != SYMBOL_CONSTANT) ||
-        size_symbol->constant_is_float ||
-        !type_checker_is_integer_type(size_symbol->type)) {
-      return NULL;
-    }
-    long long constant_size = size_symbol->has_constant_value
-                                  ? size_symbol->constant_integer_value
-                                  : size_symbol->data.constant.value;
-    if (constant_size <= 0) {
+    if (!is_constant || constant_size <= 0) {
       return NULL;
     }
     array_size_ull = (unsigned long long)constant_size;
@@ -301,17 +340,13 @@ int type_checker_explain_bad_array(TypeChecker *checker, const char *name,
     }
     memcpy(size_name, size_text, (size_t)size_len);
     size_name[size_len] = '\0';
-    Symbol *size = symbol_table_lookup(checker->symbol_table, size_name);
-    if (!size || (!size->has_constant_value && size->kind != SYMBOL_CONSTANT) ||
-        size->constant_is_float || !type_checker_is_integer_type(size->type)) {
+    long long value = 0;
+    if (!type_checker_array_size_constant(checker, size_name, &value)) {
       snprintf(out, out_size,
                "Array size '%s' in '%s' is not an integer constant", size_name,
                name);
       return 1;
     }
-    long long value = size->has_constant_value
-                          ? size->constant_integer_value
-                          : size->data.constant.value;
     if (value <= 0) {
       snprintf(out, out_size,
                "Array size '%s' in '%s' is %lld; a size is 1 or more", size_name,

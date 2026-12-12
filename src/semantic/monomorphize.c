@@ -2741,6 +2741,19 @@ static int mono_rewrite_trait_method_call(MonoContext *ctx, ASTNode *node,
 
   impl = mono_find_impl_for_method(ctx, object_type, call->function_name,
                                    &ambiguous);
+  int through_pointer = 0;
+  size_t object_type_len = strlen(object_type);
+  if (!impl && !ambiguous && object_type_len > 1 &&
+      object_type[object_type_len - 1] == '*') {
+    char pointee[512];
+    if (object_type_len - 1 < sizeof(pointee)) {
+      memcpy(pointee, object_type, object_type_len - 1);
+      pointee[object_type_len - 1] = '\0';
+      impl = mono_find_impl_for_method(ctx, pointee, call->function_name,
+                                       &ambiguous);
+      through_pointer = impl != NULL;
+    }
+  }
   if (ambiguous) {
     char message[512];
     snprintf(message, sizeof(message),
@@ -2753,7 +2766,25 @@ static int mono_rewrite_trait_method_call(MonoContext *ctx, ASTNode *node,
     return 1;
   }
 
-  if (mono_impl_method_takes_pointer(impl, call->function_name) &&
+  int takes_pointer = mono_impl_method_takes_pointer(impl, call->function_name);
+  if (through_pointer && !takes_pointer) {
+    ASTNode *object = call->object;
+    ASTNode *loaded =
+        ast_create_unary_expression("*", object, object->location);
+    if (!loaded) {
+      mono_report_error(ctx, node->location,
+                        "Failed to rewrite trait method call");
+      return 0;
+    }
+    for (size_t i = 0; i < node->child_count; i++) {
+      if (node->children[i] == object) {
+        node->children[i] = loaded;
+        break;
+      }
+    }
+    call->object = loaded;
+  }
+  if (takes_pointer && !through_pointer &&
       !mono_address_trait_receiver(node, call)) {
     mono_report_error(ctx, node->location,
                       "Failed to rewrite trait method call");
@@ -3076,6 +3107,82 @@ static int mono_match_generic_args(const char *pattern, const char *actual,
   return 1;
 }
 
+static int mono_fn_type_head(const char *text) {
+  return (text[0] == 'F' || text[0] == 'f') && text[1] == 'n' &&
+         text[2] == '(';
+}
+
+static const char *mono_fn_part_end(const char *text, const char *p) {
+  int depth = 0;
+  for (; *p; p++) {
+    if (*p == '[') {
+      depth++;
+    } else if (*p == ']') {
+      depth--;
+    } else {
+      int step = mono_nesting_step(text, p);
+      if (step < 0 && depth == 0) {
+        return p;
+      }
+      depth += step;
+    }
+    if (depth == 0 && *p == ',') {
+      return p;
+    }
+  }
+  return p;
+}
+
+static char *mono_slice_dup(const char *start, size_t length) {
+  char *copy = malloc(length + 1);
+  if (copy) {
+    memcpy(copy, start, length);
+    copy[length] = '\0';
+  }
+  return copy;
+}
+
+static int mono_match_fn_type(const char *p, const char *a, char **params,
+                              size_t param_count, MonoTypeBinding *bindings) {
+  const char *p_scan = p + 3;
+  const char *a_scan = a + 3;
+  for (;;) {
+    const char *p_end = mono_fn_part_end(p, p_scan);
+    const char *a_end = mono_fn_part_end(a, a_scan);
+    if ((*p_end == ')') != (*a_end == ')')) {
+      return 1;
+    }
+    if (p_end > p_scan && a_end > a_scan) {
+      char *p_part = mono_slice_dup(p_scan, (size_t)(p_end - p_scan));
+      char *a_part = mono_slice_dup(a_scan, (size_t)(a_end - a_scan));
+      int ok = p_part && a_part
+                   ? mono_match_type_text(p_part, a_part, params, param_count,
+                                          bindings)
+                   : 1;
+      free(p_part);
+      free(a_part);
+      if (!ok) {
+        return 0;
+      }
+    }
+    if (*p_end != ',' || *a_end != ',') {
+      if (*p_end != ')' || *a_end != ')') {
+        return 1;
+      }
+      p_scan = p_end + 1;
+      a_scan = a_end + 1;
+      break;
+    }
+    p_scan = p_end + 1;
+    a_scan = a_end + 1;
+  }
+  if (strncmp(p_scan, "->", 2) != 0 || strncmp(a_scan, "->", 2) != 0) {
+    return 1;
+  }
+  return mono_match_type_text(p_scan + 2, a_scan + 2, params, param_count,
+                              bindings);
+}
+
 static int mono_match_type_text(const char *pattern, const char *actual,
                                 char **params, size_t param_count,
                                 MonoTypeBinding *bindings) {
@@ -3097,6 +3204,13 @@ static int mono_match_type_text(const char *pattern, const char *actual,
     } else {
       bindings[index].bound = mettle_strdup(a);
     }
+    free(p);
+    free(a);
+    return result;
+  }
+
+  if (mono_fn_type_head(p) && mono_fn_type_head(a)) {
+    result = mono_match_fn_type(p, a, params, param_count, bindings);
     free(p);
     free(a);
     return result;
@@ -3664,6 +3778,48 @@ static char *mono_exact_binary_type(MonoContext *ctx, BinaryExpression *bin,
   return result;
 }
 
+static char *mono_function_reference_type(MonoContext *ctx, ASTNode *operand,
+                                          MonoVarEnv *env) {
+  size_t cursor = 0;
+  if (!operand || operand->type != AST_IDENTIFIER || !operand->data) {
+    return NULL;
+  }
+  Identifier *id = (Identifier *)operand->data;
+  if (!id->name || mono_env_find(env, id->name)) {
+    return NULL;
+  }
+  ASTNode *decl =
+      mono_find_declaration(ctx, AST_FUNCTION_DECLARATION, id->name, &cursor);
+  size_t again = cursor;
+  if (!decl || !decl->data ||
+      mono_find_declaration(ctx, AST_FUNCTION_DECLARATION, id->name, &again)) {
+    return NULL;
+  }
+  FunctionDeclaration *fd = (FunctionDeclaration *)decl->data;
+  if (fd->type_param_count > 0) {
+    return NULL;
+  }
+  const char *ret = fd->return_type ? fd->return_type : "void";
+  size_t length = strlen(ret) + 8;
+  for (size_t i = 0; i < fd->parameter_count; i++) {
+    if (!fd->parameter_types || !fd->parameter_types[i]) {
+      return NULL;
+    }
+    length += strlen(fd->parameter_types[i]) + 1;
+  }
+  char *text = malloc(length);
+  if (!text) {
+    return NULL;
+  }
+  size_t used = (size_t)snprintf(text, length, "fn(");
+  for (size_t i = 0; i < fd->parameter_count; i++) {
+    used += (size_t)snprintf(text + used, length - used, "%s%s",
+                             i ? "," : "", fd->parameter_types[i]);
+  }
+  snprintf(text + used, length - used, ")->%s", ret);
+  return text;
+}
+
 static char *mono_exact_unary_type(MonoContext *ctx, UnaryExpression *un,
                                    MonoVarEnv *env) {
   char *inner;
@@ -3675,6 +3831,9 @@ static char *mono_exact_unary_type(MonoContext *ctx, UnaryExpression *un,
   len = inner ? strlen(inner) : 0;
   if (len == 0) {
     free(inner);
+    if (strcmp(un->operator, "&") == 0) {
+      return mono_function_reference_type(ctx, un->operand, env);
+    }
     return NULL;
   }
   if (strcmp(un->operator, "&") == 0) {

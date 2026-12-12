@@ -1172,8 +1172,10 @@ static char *rewrite_type_string(const char *type_name,
         free(member);
       }
 
-      replacement = find_name_rewrite_slice(rewrites, rewrite_count,
-                                            type_name + ident_start, ident_len);
+      if (ident_start == 0 || type_name[ident_start - 1] != '.') {
+        replacement = find_name_rewrite_slice(
+            rewrites, rewrite_count, type_name + ident_start, ident_len);
+      }
       if (replacement) {
         if (!append_text_fragment(&rewritten, &length, &capacity, replacement,
                                   strlen(replacement))) {

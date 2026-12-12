@@ -1,0 +1,26 @@
+export trait ModelData {
+  fn vertex_count(self: Self*) -> int32;
+  fn scale(self: Self) -> int32;
+}
+
+export struct Model {
+  n: int32;
+}
+
+impl ModelData for Model {
+  fn vertex_count(self: Self*) -> int32 { return self->n; }
+  fn scale(self: Self) -> int32 { return self.n * 10; }
+}
+
+export enum Slot {
+  A,
+  B,
+  Count
+}
+
+export fn add<T>(a: T, b: T) -> T { return a + b; }
+
+export fn set_format<T: ModelData>(name: string, func: Fn(uint8*, uint64) -> T*) -> int32 {
+  var m: T* = func(0, (uint64)name.length);
+  return m.vertex_count() + m.scale();
+}
