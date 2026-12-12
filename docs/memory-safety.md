@@ -455,6 +455,14 @@ any other. When the callee returns null on a path it can name, such as
 `if (n > 1000)`, the caller's pointer is null exactly on that path, and the
 block counts as allocated only on the others.
 
+A block from `malloc` that nothing has tested for null draws M0113 when a
+callee writes or reads it, as long as the callee does not test it first, and
+a function that returns such a block, or returns null when it chooses to,
+passes the same duty to its caller. A function that leaves a value in memory
+its caller passed, as in `fn set_index(out: int64*) { *out = 10; }`, hands
+that value back when every return leaves the same one, so `buf[at]` after
+`set_index(&at)` is checked against 10.
+
 `realloc` hands back a new block, and frees the old one on the path where the
 result is not null. A pointer into the old block read after the call is
 reported, and the old block stays usable on the branch that tests the result

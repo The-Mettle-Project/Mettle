@@ -2,6 +2,7 @@ import "std/io";
 import "std/mem";
 
 extern fn rand() -> int32;
+extern fn abort();
 
 var g_shared: int32*;
 var g_kept: int32*;
@@ -350,6 +351,46 @@ fn helper_block_null_path(argc: int32) -> int32 {
   return 0;
 }
 
+fn store_if_present(s: int32*) {
+  if (s == 0) { return; }
+  s[0] = 1;
+}
+
+fn block_or_abort() -> int32* {
+  var p: int32* = (int32*)malloc(64);
+  if (p == 0) { abort(); }
+  return p;
+}
+
+fn set_when(out: int64*, f: int64) {
+  if (f > 3) { *out = 10; }
+}
+
+fn callee_tests_for_null() -> int32 {
+  var p: int32* = (int32*)malloc(64);
+  store_if_present(p);
+  free(p);
+  return 0;
+}
+
+fn wrapper_aborts() -> int32 {
+  var p: int32* = block_or_abort();
+  p[0] = 1;
+  var r: int32 = p[0];
+  free(p);
+  return r & 1;
+}
+
+fn out_param_on_some_paths(argc: int32) -> int32 {
+  var buf: int32* = (int32*)calloc(10, 4);
+  if (buf == 0) { return 1; }
+  var at: int64 = 0;
+  set_when(&at, (int64)argc);
+  buf[at] = 1;
+  free(buf);
+  return 0;
+}
+
 fn main(argc: int32, argv: cstring*) -> int32 {
   var t: int32 = error_path_frees(-1) + index_from_input(3) +
                  branch_stays_inside() + loop_never_sets() +
@@ -362,7 +403,8 @@ fn main(argc: int32, argv: cstring*) -> int32 {
                  kept_through_old_copy((int64)argc) + kept_from_a_field((int64)argc) +
                  entries_filled_by_callee() + pairs_filled_by_callee() +
                  triples_filled_in_loop() + helper_block_last_slot() +
-                 helper_block_null_path(argc);
+                 helper_block_null_path(argc) + callee_tests_for_null() +
+                 wrapper_aborts() + out_param_on_some_paths(argc);
   global_copied_before_overwrite();
   println("{t}");
   return 0;

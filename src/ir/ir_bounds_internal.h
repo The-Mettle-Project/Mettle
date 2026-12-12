@@ -136,12 +136,24 @@ typedef struct {
   SourceLocation location;
 } BoundsField;
 
+#define BOUNDS_OUTS 4
+
+typedef struct {
+  int parameter;
+  long long offset;
+  int size;
+  SmtTerm term;
+} BoundsOut;
+
 typedef struct {
   SmtTerm reach;
   BoundsValue value;
   int fresh;
+  int unchecked;
   BoundsField fields[BOUNDS_RESULT_FIELDS];
   int field_count;
+  BoundsOut outs[BOUNDS_OUTS];
+  int out_count;
 } BoundsReturn;
 
 struct BoundsSummaries;
@@ -237,7 +249,10 @@ typedef struct {
   int result_null;
   int returns_pointer;
   int returns_fresh;
+  int result_nullable;
   SmtTerm result_size;
+  BoundsOut outs[BOUNDS_OUTS];
+  int out_count;
   BoundsField fields[BOUNDS_RESULT_FIELDS];
   int field_count;
   struct BoundsPathEvent *null_when;

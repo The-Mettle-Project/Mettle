@@ -2009,11 +2009,27 @@ static void write_unwritten(const BoundsSite *site, IRBoundsFinding *f,
 static void write_null(const BoundsSite *site, int certain, IRBoundsFinding *f,
                        const char *verb, const char *callee) {
   f->suggestion = "Test the pointer against null before using it";
-  if (site->allocator) {
+  int libc = site->allocator && (strcmp(site->allocator, "malloc") == 0 ||
+                                 strcmp(site->allocator, "calloc") == 0 ||
+                                 strcmp(site->allocator, "realloc") == 0);
+  const char *why = libc ? "returns null when memory runs out"
+                         : "can return null";
+  if (site->allocator && callee) {
+    snprintf(f->message, sizeof(f->message),
+             "This call to `%s` %s memory from `%s` at line %zu before "
+             "anything tests the pointer for null, and `%s` %s",
+             callee, verb, site->allocator, site->origin.line, site->allocator,
+             why);
+    snprintf(f->note, sizeof(f->note), "`%s` %s it here",
+             site->function ? site->function : callee,
+             strcmp(verb, "writes") == 0 ? "writes" : "reads");
+    f->suggestion = "Test the pointer against null right after the "
+                    "allocation";
+  } else if (site->allocator) {
     snprintf(f->message, sizeof(f->message),
              "This %s memory from `%s` at line %zu before testing the "
-             "pointer for null, and `%s` returns null when memory runs out",
-             verb, site->allocator, site->origin.line, site->allocator);
+             "pointer for null, and `%s` %s",
+             verb, site->allocator, site->origin.line, site->allocator, why);
     f->suggestion = "Test the pointer against null right after the "
                     "allocation";
   } else if (callee) {
@@ -2558,6 +2574,71 @@ static int returns_fresh(const Query *q) {
   return fresh;
 }
 
+static const BoundsOut *out_at(const BoundsReturn *r, const BoundsOut *like) {
+  for (int i = 0; i < r->out_count; i++) {
+    const BoundsOut *o = &r->outs[i];
+    if (o->parameter == like->parameter && o->offset == like->offset &&
+        o->size == like->size) {
+      return o;
+    }
+  }
+  return NULL;
+}
+
+static void carry_outs(Query *q, BoundsSummary *s) {
+  const BoundsFunction *f = q->f;
+  const BoundsReturn *first = NULL;
+  for (size_t i = 0; i < f->return_count && !first; i++) {
+    if (f->returns[i].reach != smt_false(q->ctx)) {
+      first = &f->returns[i];
+    }
+  }
+  if (!first) {
+    return;
+  }
+  BoundsTermMap map = {0};
+  for (size_t p = 0; p < s->parameter_count; p++) {
+    bounds_map_put(&map, q->f->parameters[p], s->parameters[p]);
+  }
+  for (int k = 0; k < first->out_count && s->out_count < BOUNDS_OUTS; k++) {
+    const BoundsOut *like = &first->outs[k];
+    int same = 1;
+    for (size_t i = 0; i < f->return_count && same; i++) {
+      const BoundsReturn *r = &f->returns[i];
+      if (r->reach == smt_false(q->ctx)) {
+        continue;
+      }
+      const BoundsOut *o = out_at(r, like);
+      same = o && o->term == like->term;
+    }
+    if (!same) {
+      continue;
+    }
+    BoundsOut *out = &s->outs[s->out_count++];
+    *out = *like;
+    out->term = bounds_copy_term(q->ctx, q->summary_ctx, like->term, &map);
+  }
+  bounds_map_free(&map);
+}
+
+static int result_nullable(const Query *q) {
+  const BoundsFunction *f = q->f;
+  for (size_t i = 0; i < f->return_count; i++) {
+    const BoundsReturn *r = &f->returns[i];
+    uint64_t words[4] = {0};
+    if (r->reach == smt_false(q->ctx)) {
+      continue;
+    }
+    if (r->unchecked ||
+        (r->value.object == BOUNDS_NO_OBJECT && r->value.term &&
+         smt_term_is_const(q->ctx, r->value.term) &&
+         smt_term_const_words(q->ctx, r->value.term, words) && words[0] == 0)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static void carry_size(Query *q, BoundsSummary *s) {
   const BoundsFunction *f = q->f;
   SmtTerm size = 0;
@@ -2619,11 +2700,13 @@ static void write_summary(Query *q, BoundsSummary *s) {
   }
   carry_result(q, s);
   carry_fields(q, s);
+  carry_outs(q, s);
   s->result_null = result_null(q, s);
   s->returns_pointer = returns_pointer(q->f->function);
   s->returns_fresh = returns_fresh(q);
   if (s->returns_fresh) {
     carry_size(q, s);
+    s->result_nullable = s->result_null == 0 && result_nullable(q);
   }
   carry_events(q, s, q->f->frees, q->f->free_count, &s->frees, &s->free_count);
   carry_events(q, s, q->f->uses, q->f->use_count, &s->uses, &s->use_count);
@@ -2785,7 +2868,7 @@ static void publish(Bounds *b, BoundsWork *w) {
   event_vars(w->stage, s->keeps, s->keep_count);
   int empty = !s->site_count && !s->result && !s->field_count &&
               !s->null_when && !s->free_count && !s->use_count &&
-              !s->keep_count && !s->result_size;
+              !s->keep_count && !s->result_size && !s->out_count;
   if (empty) {
     smt_ctx_free(w->stage);
     s->ctx = NULL;

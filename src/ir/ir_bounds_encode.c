@@ -1602,14 +1602,15 @@ static SmtTerm null_fault(Enc *e, BoundsValue address) {
 
 static void note_loop_use(Enc *e, int object, int kind, const char *what);
 
-static void check_unchecked(Enc *e, BoundsValue address, const char *verb) {
+static BoundsSite *check_unchecked(Enc *e, BoundsValue address,
+                                   const char *verb) {
   if (address.object == BOUNDS_NO_OBJECT) {
-    return;
+    return NULL;
   }
   BoundsObject *o = &e->out->objects[address.object];
   if (e->replaying || o->kind != BOUNDS_HEAP || o->nullable != 1 ||
       tested_holds(e, o->tested)) {
-    return;
+    return NULL;
   }
   BoundsSite *site =
       add_check(e, BOUNDS_CHECK_NULL,
@@ -1622,6 +1623,7 @@ static void check_unchecked(Enc *e, BoundsValue address, const char *verb) {
     site->origin = o->location;
     site->allocator = o->allocator;
   }
+  return site;
 }
 
 static BoundsSite *check_unwritten(Enc *e, BoundsValue address, int direct,
@@ -4371,6 +4373,8 @@ static void merge_label(Enc *e, size_t pc) {
   }
 }
 
+static int feeds_errdefer(Enc *e, size_t pc);
+
 static void step_binary(Enc *e, const IRInstruction *insn) {
   SmtCtx *ctx = e->ctx;
   const char *op = insn->text;
@@ -4395,7 +4399,8 @@ static void step_binary(Enc *e, const IRInstruction *insn) {
   int against_zero = b.object == BOUNDS_NO_OBJECT &&
                      smt_term_is_const(ctx, b.term) &&
                      smt_term_const_words(ctx, b.term, zero) && zero[0] == 0;
-  if (against_zero && (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0)) {
+  if (against_zero && (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0) &&
+      !feeds_errdefer(e, e->pc)) {
     note_tested(e, a);
   }
   if (against_zero && a.object != BOUNDS_NO_OBJECT &&
@@ -4416,6 +4421,26 @@ static void step_binary(Enc *e, const IRInstruction *insn) {
     e->trap = smt_or(ctx, e->trap, smt_and(ctx, e->reach, trap));
   }
   write_operand(e, &insn->dest, plain(v ? v : opaque(e, "o:binary")));
+}
+
+static int feeds_errdefer(Enc *e, size_t pc) {
+  const IROperand *value = &e->insns[pc].dest;
+  for (size_t at = pc + 1u; at < e->count && at <= pc + 4u; at++) {
+    const IRInstruction *insn = &e->insns[at];
+    if (insn->op == IR_OP_ASSIGN && is_name(&insn->lhs) && is_name(value) &&
+        strcmp(insn->lhs.name, value->name) == 0) {
+      value = &insn->dest;
+      continue;
+    }
+    if (insn->op == IR_OP_BRANCH_ZERO && is_name(&insn->lhs) && is_name(value) &&
+        strcmp(insn->lhs.name, value->name) == 0) {
+      size_t target = e->target[at];
+      const char *label = target < e->count ? e->insns[target].text : NULL;
+      return label && strncmp(label, "ir_errdefer_ok", 14) == 0;
+    }
+    return 0;
+  }
+  return 0;
 }
 
 static void step_unary(Enc *e, const IRInstruction *insn) {
@@ -4573,6 +4598,43 @@ static void step_store(Enc *e, const IRInstruction *insn) {
   e->exact_write = 0;
 }
 
+static void unchecked_through_call(Enc *e, const BoundsSummary *s,
+                                   const BoundsSummarySite *in,
+                                   const IRInstruction *insn,
+                                   const BoundsValue *args) {
+  int a = in->object_parameter;
+  int object = args[a].object;
+  const BoundsObject *o = &e->out->objects[object];
+  if (e->quiet || e->replaying || o->kind != BOUNDS_HEAP || o->nullable != 1 ||
+      tested_holds(e, o->tested)) {
+    return;
+  }
+  BoundsTermMap map = {0};
+  for (size_t p = 0; p < s->parameter_count; p++) {
+    bounds_map_put(&map, s->parameters[p],
+                   (int)p == a ? word(e, 0) : as_word(e, args[p]));
+  }
+  for (size_t k = 0; k < in->pass_count; k++) {
+    bounds_map_put(&map, in->passes[k], opaque(e, "k:pass"));
+  }
+  SmtTerm when = bounds_copy_term(s->ctx, e->ctx, in->reach, &map);
+  bounds_map_free(&map);
+  if (when == smt_false(e->ctx)) {
+    return;
+  }
+  SmtTerm saved = e->reach;
+  e->reach = smt_and(e->ctx, saved, when);
+  BoundsSite *site = check_unchecked(e, pointing(object, word(e, 0)),
+                                     in->store ? "writes" : "reads");
+  e->reach = saved;
+  if (site) {
+    site->callee = insn->text;
+    site->call_location = insn->location;
+    site->note_location = in->location;
+    site->function = in->function;
+  }
+}
+
 static void apply_summary_sites(Enc *e, const BoundsSummary *s,
                                 const IRInstruction *insn,
                                 const BoundsValue *args) {
@@ -4638,6 +4700,7 @@ static void apply_summary_sites(Enc *e, const BoundsSummary *s,
     if (through) {
       site->object = through->object;
       site->object_name = e->out->objects[through->object].name;
+      unchecked_through_call(e, s, in, insn, args);
     }
     if (through && !in->store && !in->pass_count && !in->length &&
         !s->writes_argument[in->object_parameter]) {
@@ -5382,6 +5445,12 @@ static BoundsValue call_result(Enc *e, const BoundsSummary *s,
     }
     int object = add_object(e, BOUNDS_HEAP, size, NULL);
     note_allocation(e, object, insn, 0);
+    if (s->result_nullable) {
+      BoundsObject *o = &e->out->objects[object];
+      o->nullable = 1;
+      o->allocator = insn->text;
+      o->tested = smt_fresh(e->ctx, "c:tested", smt_bool_sort(e->ctx));
+    }
     if (s->result_null == 1) {
       SmtCtx *ctx = e->ctx;
       SmtTerm null = instantiate(e, s, s->null_when, args);
@@ -5403,6 +5472,27 @@ static BoundsValue call_result(Enc *e, const BoundsSummary *s,
     result = summary_fields(e, s, args, insn->argument_count);
   }
   return result;
+}
+
+static void apply_outs(Enc *e, const BoundsSummary *s, const BoundsValue *args) {
+  for (int i = 0; i < s->out_count; i++) {
+    const BoundsOut *out = &s->outs[i];
+    BoundsValue at = args[out->parameter];
+    if (at.object == BOUNDS_NO_OBJECT) {
+      continue;
+    }
+    BoundsTermMap map = {0};
+    for (size_t p = 0; p < s->parameter_count; p++) {
+      bounds_map_put(&map, s->parameters[p], as_word(e, args[p]));
+    }
+    SmtTerm value = bounds_copy_term(s->ctx, e->ctx, out->term, &map);
+    bounds_map_free(&map);
+    at.term = smt_mk2(e->ctx, SMT_K_BVADD, at.term,
+                      smt_bv_i64(e->ctx, 64, out->offset));
+    e->exact_write = writes_exactly(s, (size_t)out->parameter);
+    store_cell(e, at, out->size, plain(value));
+    e->exact_write = 0;
+  }
 }
 
 static void step_call(Enc *e, const IRInstruction *insn) {
@@ -5455,6 +5545,7 @@ static void step_call(Enc *e, const IRInstruction *insn) {
   call_writes(e, usable ? s : NULL, args, insn->argument_count);
   if (usable && !e->quiet) {
     apply_keeps(e, s, insn, args);
+    apply_outs(e, s, args);
   }
   BoundsValue result = usable ? call_result(e, s, insn, args)
                               : plain(opaque(e, "o:result"));
@@ -5699,6 +5790,22 @@ static void step_return(Enc *e, const IRInstruction *insn) {
   r->reach = e->reach;
   r->value = result;
   r->field_count = 0;
+  r->out_count = 0;
+  for (size_t i = 0; i < e->cells.count && r->out_count < BOUNDS_OUTS; i++) {
+    const Cell *c = &e->cells.items[i];
+    const BoundsObject *o = &f->objects[c->object];
+    if (c->at || o->kind != BOUNDS_PARAMETER || o->argument < 0 ||
+        c->value.object != BOUNDS_NO_OBJECT || !c->value.term ||
+        (c->size != 1 && c->size != 2 && c->size != 4 && c->size != 8) ||
+        !bounds_vars_within(e->ctx, c->value.term, "p:", NULL)) {
+      continue;
+    }
+    BoundsOut *out = &r->outs[r->out_count++];
+    out->parameter = o->argument;
+    out->offset = c->offset;
+    out->size = c->size;
+    out->term = c->value.term;
+  }
   if (result.object != BOUNDS_NO_OBJECT &&
       f->objects[result.object].kind == BOUNDS_LOCAL &&
       !returns_pointer_type(e->fn)) {
@@ -5737,6 +5844,10 @@ static void step_return(Enc *e, const IRInstruction *insn) {
              f->objects[result.object].allocated &&
              freed_of(e, result.object) == smt_false(e->ctx) &&
              escaped_of(e, result.object) == smt_false(e->ctx);
+  r->unchecked = result.object != BOUNDS_NO_OBJECT &&
+                 f->objects[result.object].kind == BOUNDS_HEAP &&
+                 f->objects[result.object].nullable == 1 &&
+                 !tested_holds(e, f->objects[result.object].tested);
   record_keeps(e, insn);
   jump_out(e, e->count, e->reach);
   e->reach = smt_false(e->ctx);
@@ -5766,6 +5877,12 @@ static void step_unknown(Enc *e, const IRInstruction *insn) {
     kill_objects(e, dies_always, NULL);
   }
   write_operand(e, &insn->dest, plain(opaque(e, "o:unknown")));
+}
+
+static int errdefer_branch(Enc *e, size_t pc) {
+  size_t target = e->target[pc];
+  const char *label = target < e->count ? e->insns[target].text : NULL;
+  return label && strncmp(label, "ir_errdefer_ok", 14) == 0;
 }
 
 static int leads_to_check_failure(Enc *e, size_t pc) {
@@ -5907,7 +6024,7 @@ static void step_insn(Enc *e, size_t pc) {
                        smt_and(e->ctx, e->reach, smt_not(e->ctx, condition)));
       return;
     }
-    if (tested.object != BOUNDS_NO_OBJECT) {
+    if (tested.object != BOUNDS_NO_OBJECT && !errdefer_branch(e, pc)) {
       note_tested(e, tested);
     }
     add_edge(e, pc, smt_not(e->ctx, condition));

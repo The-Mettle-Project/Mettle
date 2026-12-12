@@ -242,6 +242,42 @@ fn helper_block_leaks() -> int32 {
   return 0;
 }
 
+fn store_head(s: int32*) {
+  s[0] = 1;
+}
+
+fn untested_into_callee() -> int32 {
+  var p: int32* = (int32*)malloc(64);
+  store_head(p);
+  free(p);
+  return 0;
+}
+
+fn raw_block() -> int32* {
+  return (int32*)malloc(64);
+}
+
+fn untested_from_wrapper() -> int32 {
+  var p: int32* = raw_block();
+  p[0] = 1;
+  free(p);
+  return 0;
+}
+
+fn set_index(out: int64*, v: int64) {
+  *out = v + 1;
+}
+
+fn index_from_out_param() -> int32 {
+  var buf: int32* = (int32*)calloc(10, 4);
+  if (buf == 0) { return 1; }
+  var at: int64 = 0;
+  set_index(&at, 9);
+  buf[at] = 1;
+  free(buf);
+  return 0;
+}
+
 fn main() -> int32 {
   println("built");
   return 0;
