@@ -1958,6 +1958,7 @@ static void find_counters(Enc *e, size_t header, size_t end, Counters *out) {
   }
 }
 
+static const char *loop_callee(Enc *e, size_t header, size_t pc);
 static void regions_written(Enc *e, size_t lo, size_t hi,
                             unsigned char *written, int *changes,
                             int **targets, long long **spans,
@@ -2277,10 +2278,13 @@ static void regions_written(Enc *e, size_t lo, size_t hi,
       memset(written, 1, e->var_count);
       return;
     }
-    if (insn->op == IR_OP_CALL && touches_memory(insn) &&
-        !is_allocator(insn->text)) {
+    const char *callee = insn->op == IR_OP_CALL_INDIRECT && e->loop_end[lo] >= hi
+                             ? loop_callee(e, lo, pc)
+                             : insn->text;
+    if ((insn->op == IR_OP_CALL || (insn->op == IR_OP_CALL_INDIRECT && callee)) &&
+        touches_memory(insn) && !is_allocator(callee)) {
       const BoundsSummary *s =
-          bounds_summary_of(e->out->summaries, insn->text);
+          bounds_summary_of(e->out->summaries, callee);
       int known = summary_visible(e, s) &&
                   s->parameter_count == insn->argument_count;
       *changes |= !known || s->writes_shared;
@@ -3123,6 +3127,10 @@ static void close_loop(Enc *e, Here *here, size_t outer_end) {
 
 static BoundsValue merged(Enc *e, SmtTerm when, BoundsValue a, BoundsValue b);
 
+static int loop_call_value(Enc *e, size_t header, size_t pc,
+                           const unsigned char *written, size_t self,
+                           BoundsValue entry, BoundsValue *out);
+
 static int unchanged_value(Enc *e, size_t lo, size_t pc, const IROperand *op,
                            const unsigned char *written, size_t self,
                            BoundsValue entry, BoundsValue *out) {
@@ -3174,6 +3182,9 @@ static int unchanged_value(Enc *e, size_t lo, size_t pc, const IROperand *op,
       *out = plain(smt_mk1(e->ctx, d->text[0] == '-' ? SMT_K_BVNEG : SMT_K_BVNOT,
                            inner.term));
       return 1;
+    }
+    if (d->op == IR_OP_CALL || d->op == IR_OP_CALL_INDIRECT) {
+      return loop_call_value(e, lo, def, written, self, entry, out);
     }
     size_t n = d->text ? strlen(d->text) : 0;
     int pointer_cast = d->op == IR_OP_CAST && n && d->text[n - 1u] == '*';
@@ -3524,14 +3535,18 @@ static int global_target(Enc *e, const IRInstruction *insn, int *object,
 static int region_calls_write(Enc *e, size_t header, size_t end) {
   for (size_t pc = header + 1u; pc <= end && pc < e->count; pc++) {
     const IRInstruction *insn = &e->insns[pc];
-    if (insn->op == IR_OP_CALL_INDIRECT) {
+    const char *callee = insn->op == IR_OP_CALL_INDIRECT
+                             ? loop_callee(e, header, pc)
+                             : insn->text;
+    if (insn->op == IR_OP_CALL_INDIRECT && !callee) {
       return 1;
     }
-    if (insn->op != IR_OP_CALL || !insn->text || bounds_is_trap(insn->text) ||
-        strncmp(insn->text, "__mettle_", 9) == 0 || is_allocator(insn->text)) {
+    if ((insn->op != IR_OP_CALL && insn->op != IR_OP_CALL_INDIRECT) || !callee ||
+        bounds_is_trap(callee) || strncmp(callee, "__mettle_", 9) == 0 ||
+        is_allocator(callee)) {
       continue;
     }
-    const BoundsSummary *s = bounds_summary_of(e->out->summaries, insn->text);
+    const BoundsSummary *s = bounds_summary_of(e->out->summaries, callee);
     if (!summary_visible(e, s) || s->writes_shared ||
         s->written_global_count) {
       return 1;
@@ -3615,6 +3630,79 @@ static void note_memory_sets(Enc *e, size_t header, size_t end, size_t test,
   free(found);
   free(at);
   free(clash);
+}
+
+static BoundsValue summary_result(Enc *e, const BoundsSummary *s,
+                                  const BoundsValue *args);
+
+static const char *loop_callee(Enc *e, size_t header, size_t pc) {
+  const IRInstruction *in = &e->insns[pc];
+  if (in->op == IR_OP_CALL) {
+    return in->text;
+  }
+  const char *name = in->text ? in->text : is_name(&in->lhs) ? in->lhs.name : NULL;
+  for (int hops = 0; hops < 16 && name; hops++) {
+    size_t def = temp_def(e, header, pc, name);
+    if (def == (size_t)-1) {
+      size_t writes = 0;
+      for (size_t at = header; at <= e->loop_end[header] && at < e->count; at++) {
+        const IRInstruction *w = &e->insns[at];
+        if (w->op != IR_OP_STORE && w->op != IR_OP_NOP &&
+            w->op != IR_OP_DECLARE_LOCAL && is_name(&w->dest) &&
+            strcmp(w->dest.name, name) == 0) {
+          writes++;
+          def = at < pc ? at : def;
+        }
+      }
+      if (writes != 1u || def == (size_t)-1) {
+        return NULL;
+      }
+    }
+    const IRInstruction *d = &e->insns[def];
+    if (d->op == IR_OP_ADDRESS_OF && is_name(&d->lhs)) {
+      const Var *v = var_of(e, d->lhs.name);
+      return !v->declared && !v->parameter &&
+                     bounds_summary_of(e->out->summaries, d->lhs.name)
+                 ? d->lhs.name
+                 : NULL;
+    }
+    if (d->op != IR_OP_ASSIGN || !is_name(&d->lhs)) {
+      return NULL;
+    }
+    name = d->lhs.name;
+    pc = def;
+  }
+  return NULL;
+}
+
+static int loop_call_value(Enc *e, size_t header, size_t pc,
+                           const unsigned char *written, size_t self,
+                           BoundsValue entry, BoundsValue *out) {
+  const IRInstruction *in = &e->insns[pc];
+  const char *callee = loop_callee(e, header, pc);
+  const BoundsSummary *s =
+      callee ? bounds_summary_of(e->out->summaries, callee) : NULL;
+  if (!s || !summary_visible(e, s) || !s->returns_known ||
+      s->parameter_count != in->argument_count || s->writes_shared ||
+      s->written_global_count || s->free_count || s->use_count ||
+      s->keep_count || s->may_exit || s->never_returns || s->entry_count ||
+      s->result_global || s->result_parameter >= 0 || s->out_count ||
+      s->returns_pointer || s->field_count) {
+    return 0;
+  }
+  BoundsValue *args = malloc((in->argument_count + 1u) * sizeof(BoundsValue));
+  int ok = 1;
+  for (size_t k = 0; k < in->argument_count && ok; k++) {
+    ok = !s->writes_argument[k] &&
+         unchanged_value(e, header, pc, &in->arguments[k], written, self, entry,
+                         &args[k]);
+  }
+  if (ok) {
+    *out = summary_result(e, s, args);
+    ok = out->object == BOUNDS_NO_OBJECT && out->term;
+  }
+  free(args);
+  return ok;
 }
 
 static void note_loop_sets(Enc *e, size_t header, size_t end, size_t test,

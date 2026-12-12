@@ -3104,6 +3104,59 @@ static int calls_itself(const IRFunction *f) {
   return 0;
 }
 
+static void clear_summary(BoundsSummary *s) {
+  int may_exit = s->may_exit, never_returns = s->never_returns;
+  summary_release(s);
+  memset(s, 0, sizeof(*s));
+  s->may_exit = may_exit;
+  s->never_returns = never_returns;
+}
+
+static void blank_summary(Bounds *b, BoundsWork *w) {
+  BoundsSummary *s = &b->summaries.items[w->function];
+  clear_summary(s);
+  s->parameter_count = b->program->functions[w->function]->parameter_count;
+  s->parameters = calloc(s->parameter_count + 1u, sizeof(SmtTerm));
+  s->writes_argument = calloc(s->parameter_count + 1u, 1);
+  s->exact_writes = calloc(s->parameter_count + 1u, 1);
+  s->order = w->order ? w->order - 1u : 0;
+  __atomic_store_n(&s->ready, 1, __ATOMIC_RELEASE);
+}
+
+static void drop_actions(BoundsWork *w) {
+  free(w->actions);
+  w->actions = NULL;
+  w->action_count = 0;
+}
+
+static int same_effects(const BoundsSummary *a, const BoundsSummary *b) {
+  if (a->writes_shared != b->writes_shared || a->may_exit != b->may_exit ||
+      a->never_returns != b->never_returns ||
+      a->written_global_count != b->written_global_count ||
+      a->free_count != b->free_count || a->use_count != b->use_count ||
+      a->keep_count != b->keep_count || !a->null_when != !b->null_when ||
+      a->out_count != b->out_count || a->field_count != b->field_count ||
+      a->returns_pointer != b->returns_pointer ||
+      a->returns_fresh != b->returns_fresh ||
+      a->result_nullable != b->result_nullable ||
+      a->result_null != b->result_null ||
+      a->parameter_count != b->parameter_count) {
+    return 0;
+  }
+  for (size_t i = 0; i < a->written_global_count; i++) {
+    if (strcmp(a->written_globals[i], b->written_globals[i]) != 0) {
+      return 0;
+    }
+  }
+  for (size_t i = 0; i < a->parameter_count; i++) {
+    if (a->writes_argument[i] != b->writes_argument[i] ||
+        a->exact_writes[i] != b->exact_writes[i]) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 static void finish_item(BoundsPool *p, size_t item) {
   BoundsWork *w = &p->items[item];
   if (w->encoded) {
@@ -3125,21 +3178,40 @@ static unsigned bounds_worker(void *argument) {
     size_t item;
     if (take_ready(p, &item)) {
       BoundsWork *w = &p->items[item];
-      for (unsigned pass = 1;
-           pass < BOUNDS_UNROLL && calls_itself(p->b->program->functions[w->function]);
-           pass++) {
-        check_function(p->b, w);
-        free(w->actions);
-        w->actions = NULL;
-        w->action_count = 0;
-        if (!w->encoded) {
-          break;
+      BoundsSummary *own = &p->b->summaries.items[w->function];
+      int recursive = calls_itself(p->b->program->functions[w->function]);
+      int settled = 0;
+      if (recursive) {
+        blank_summary(p->b, w);
+        settled = 1;
+        for (unsigned pass = 1; pass < BOUNDS_UNROLL && settled; pass++) {
+          check_function(p->b, w);
+          drop_actions(w);
+          settled = w->encoded;
+          if (settled) {
+            publish(p->b, w);
+            own->order = w->order ? w->order - 1u : 0;
+            w->encoded = 0;
+          }
         }
-        publish(p->b, w);
-        p->b->summaries.items[w->function].order = w->order ? w->order - 1u : 0;
-        w->encoded = 0;
+        if (!settled) {
+          clear_summary(own);
+        }
       }
       check_function(p->b, w);
+      if (settled && (!w->encoded || !same_effects(&w->summary, own))) {
+        drop_actions(w);
+        if (w->encoded) {
+          summary_release(&w->summary);
+          w->encoded = 0;
+        }
+        if (w->stage) {
+          smt_ctx_free(w->stage);
+          w->stage = NULL;
+        }
+        clear_summary(own);
+        check_function(p->b, w);
+      }
       finish_item(p, item);
       spins = 0;
     } else {

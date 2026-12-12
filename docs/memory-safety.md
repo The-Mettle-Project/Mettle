@@ -252,8 +252,13 @@ length from both blocks. These calls change only the block they write, so a
 value held in a global survives them. The length can be any expression the
 solver can follow, and a length that reaches a callee through a parameter is
 checked at each call. A function that calls itself is summarized four times,
-each pass reading the last, so a value it returns from three calls deep is
-known exactly:
+each pass reading the last and the first reading a summary that writes and
+frees nothing, so a value it returns from three calls deep is known exactly.
+When the last two passes disagree on what the function writes or frees, the
+summary is dropped and its callers treat the call as unknown. A loop that
+assigns a call's result on one pass keeps that value after the loop when the
+callee writes nothing, whether the call is direct, through a function
+pointer the loop sets, or recursive:
 
 ```mettle
 fn copy_into(n: int64) -> int32 {
