@@ -1,0 +1,39 @@
+import "std/io";
+import "std/mem";
+
+fn load(path: cstring, size: int64*) -> uint8* {
+  var fp: cstring = fopen(path, "rb");
+  if (fp == 0) { return (uint8*)0; }
+  var buf: uint8* = (uint8*)malloc(4096);
+  if (buf == 0) {
+    fclose(fp);
+    return (uint8*)0;
+  }
+  *size = fread((cstring)buf, 1, 4096, fp);
+  fclose(fp);
+  return buf;
+}
+
+fn split(line: uint8*, len: int64, starts: int64*, max: int64) -> int64 {
+  var count: int64 = 1;
+  starts[0] = 0;
+  for i in 0..len {
+    if (line[i] == ',') {
+      if (count >= max) { return -1; }
+      starts[count] = i + 1;
+      count = count + 1;
+    }
+  }
+  return count;
+}
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  if (argc < 2) { return 2; }
+  var n: int64 = 0;
+  var data: uint8* = load(argv[1], &n);
+  if (data == 0) { return 2; }
+  var starts: int64[4];
+  var fields: int64 = split(data, n, &starts[0], 4);
+  free(data);
+  return (int32)fields;
+}

@@ -32,6 +32,7 @@ damage, with the line that set it up named in the message.
 | M0117 | A loop that goes out of bounds |
 | M0126 | Freeing memory that `malloc` did not return |
 | M0127 | Reading a `malloc` block before anything wrote to it |
+| M0140 | A fault that a run of `main` on some input reaches, found by `--explore` |
 | M0128 | Two passes of a `@parallel` loop touching the same memory |
 | M0129 | Reading a local before anything wrote to it |
 
@@ -586,6 +587,29 @@ it still holds at its return when nothing else reaches it, as a leak checker
 does at exit. A block stored in a global stays reachable and is not reported
 until the global is overwritten with no call in between that could have
 copied it elsewhere.
+
+### Faults found by running the program
+
+The solver reports a fault when every input that takes some path reaches it.
+A length read from a file, a line with one field too many or a width and
+height whose product wraps go wrong only for some files, so the solver stays
+quiet on them. `mettle check --explore` runs `main` in the compiler's
+interpreter with `argv[1]` naming a file it makes up, about three seconds for
+each program. It starts from short inputs, keeps the ones that reach code no
+earlier run reached, and changes them byte by byte, using the constants the
+program compares against.
+
+```text
+error[M0140]: This line writes 8 bytes at offset 32 of a local or global
+object, which holds 32 bytes when `main` runs on the input `,,,,`
+```
+
+A report means a run on that input faulted on that line, and the input is
+shrunk to the shortest one that still does. Runs that branch on a value the
+interpreter could not compute, such as the result of a C function it does not
+model, are dropped. While exploring, the interpreter reads files but refuses
+every write, removal, rename and system call, `exit` and `abort` end the run,
+and an allocation over 16 MiB returns null.
 
 ## Bounds checks in release builds
 

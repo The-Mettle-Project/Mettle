@@ -391,6 +391,35 @@ fn out_param_on_some_paths(argc: int32) -> int32 {
   return 0;
 }
 
+struct Counted { refs: int32; size: int64; }
+
+fn counted_new() -> Counted* {
+  var c: Counted* = (Counted*)malloc(16);
+  if (c == 0) { return (Counted*)0; }
+  c.size = 4;
+  c.refs = 1;
+  return c;
+}
+
+fn counted_keep(c: Counted*) {
+  c.refs = c.refs + 1;
+}
+
+fn counted_drop(c: Counted*) {
+  c.refs = c.refs - 1;
+  if (c.refs == 0) { free(c); }
+}
+
+fn read_while_kept() -> int32 {
+  var c: Counted* = counted_new();
+  if (c == 0) { return 0; }
+  counted_keep(c);
+  counted_drop(c);
+  var r: int64 = c.size;
+  counted_drop(c);
+  return (int32)(r & 1);
+}
+
 fn main(argc: int32, argv: cstring*) -> int32 {
   var t: int32 = error_path_frees(-1) + index_from_input(3) +
                  branch_stays_inside() + loop_never_sets() +
@@ -404,7 +433,8 @@ fn main(argc: int32, argv: cstring*) -> int32 {
                  entries_filled_by_callee() + pairs_filled_by_callee() +
                  triples_filled_in_loop() + helper_block_last_slot() +
                  helper_block_null_path(argc) + callee_tests_for_null() +
-                 wrapper_aborts() + out_param_on_some_paths(argc);
+                 wrapper_aborts() + out_param_on_some_paths(argc) +
+                 read_while_kept();
   global_copied_before_overwrite();
   println("{t}");
   return 0;

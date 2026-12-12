@@ -165,6 +165,7 @@ typedef struct {
   int debug_hooks;
   int native_heap;
   int leaks;
+  int explore;
   int check_mode;
   const char *board;
   int stack_check;

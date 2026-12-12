@@ -214,6 +214,9 @@ typedef struct {
   int havocking;
   int replaying;
   int exact_write;
+  int wrote;
+  const BoundsSummary *entry_owner;
+  SmtTerm *entry_values;
   size_t replay_end;
   int failed;
   size_t *write_pcs;
@@ -946,6 +949,29 @@ static void forget_shared_memory(Enc *e) {
   }
 }
 
+static SmtTerm entry_var(Enc *e, int object, long long offset, int size) {
+  const BoundsObject *o = &e->out->objects[object];
+  if (e->wrote || e->here_count || o->kind != BOUNDS_PARAMETER ||
+      o->argument < 0) {
+    return 0;
+  }
+  BoundsFunction *f = e->out;
+  for (size_t i = 0; i < f->entry_count; i++) {
+    const BoundsEntry *in = &f->entries[i];
+    if (in->parameter == o->argument && in->offset == offset &&
+        in->size == size) {
+      return in->var;
+    }
+  }
+  f->entries = bounds_room(f->entries, f->entry_count, sizeof(BoundsEntry));
+  BoundsEntry *in = &f->entries[f->entry_count++];
+  in->var = opaque(e, "p:entry");
+  in->parameter = o->argument;
+  in->offset = offset;
+  in->size = size;
+  return in->var;
+}
+
 static BoundsValue load_cell(Enc *e, BoundsValue address, int size,
                              int is_unsigned) {
   uint64_t words[4] = {0};
@@ -966,8 +992,11 @@ static BoundsValue load_cell(Enc *e, BoundsValue address, int size,
                  : held;
     }
   }
-  BoundsValue fresh =
-      plain(ir_smt_narrow(e->ctx, opaque(e, "o:load"), size, is_unsigned));
+  SmtTerm entry = known && size >= 1 && size < 8
+                      ? entry_var(e, address.object, offset, size)
+                      : 0;
+  BoundsValue fresh = plain(ir_smt_narrow(
+      e->ctx, entry ? entry : opaque(e, "o:load"), size, is_unsigned));
   if (known && size == 8) {
     const BoundsObject *from = &e->out->objects[address.object];
     int depth = from->kind == BOUNDS_DEREF ? from->depth : 0;
@@ -1004,6 +1033,12 @@ static BoundsValue load_cell(Enc *e, BoundsValue address, int size,
 }
 
 static void note_write(Enc *e, int object) {
+  if (object == BOUNDS_NO_OBJECT ||
+      (e->out->objects[object].kind != BOUNDS_LOCAL &&
+       !(e->out->objects[object].kind == BOUNDS_HEAP &&
+         e->out->objects[object].allocated))) {
+    e->wrote = 1;
+  }
   if (e->quiet) {
     return;
   }
@@ -4598,6 +4633,43 @@ static void step_store(Enc *e, const IRInstruction *insn) {
   e->exact_write = 0;
 }
 
+static void summary_map(Enc *e, const BoundsSummary *s,
+                        const BoundsValue *args, BoundsTermMap *map) {
+  for (size_t p = 0; p < s->parameter_count; p++) {
+    bounds_map_put(map, s->parameters[p], as_word(e, args[p]));
+  }
+  if (e->entry_owner == s) {
+    for (size_t i = 0; i < s->entry_count; i++) {
+      bounds_map_put(map, s->entries[i].var, e->entry_values[i]);
+    }
+  }
+}
+
+static void prepare_entries(Enc *e, const BoundsSummary *s,
+                            const BoundsValue *args, size_t count) {
+  free(e->entry_values);
+  e->entry_values = NULL;
+  e->entry_owner = NULL;
+  if (!s || !s->entry_count) {
+    return;
+  }
+  e->entry_values = malloc(s->entry_count * sizeof(SmtTerm));
+  for (size_t i = 0; i < s->entry_count; i++) {
+    const BoundsEntry *in = &s->entries[i];
+    BoundsValue at = (size_t)in->parameter < count
+                         ? args[in->parameter]
+                         : plain(opaque(e, "o:load"));
+    if (at.object == BOUNDS_NO_OBJECT) {
+      e->entry_values[i] = opaque(e, "o:load");
+      continue;
+    }
+    at.term = smt_mk2(e->ctx, SMT_K_BVADD, at.term,
+                      smt_bv_i64(e->ctx, 64, in->offset));
+    e->entry_values[i] = as_word(e, load_cell(e, at, in->size, 1));
+  }
+  e->entry_owner = s;
+}
+
 static void unchecked_through_call(Enc *e, const BoundsSummary *s,
                                    const BoundsSummarySite *in,
                                    const IRInstruction *insn,
@@ -4610,10 +4682,8 @@ static void unchecked_through_call(Enc *e, const BoundsSummary *s,
     return;
   }
   BoundsTermMap map = {0};
-  for (size_t p = 0; p < s->parameter_count; p++) {
-    bounds_map_put(&map, s->parameters[p],
-                   (int)p == a ? word(e, 0) : as_word(e, args[p]));
-  }
+  summary_map(e, s, args, &map);
+  bounds_map_put(&map, s->parameters[a], word(e, 0));
   for (size_t k = 0; k < in->pass_count; k++) {
     bounds_map_put(&map, in->passes[k], opaque(e, "k:pass"));
   }
@@ -4656,9 +4726,7 @@ static void apply_summary_sites(Enc *e, const BoundsSummary *s,
       extent = o->size;
     }
     BoundsTermMap map = {0};
-    for (size_t p = 0; p < s->parameter_count; p++) {
-      bounds_map_put(&map, s->parameters[p], as_word(e, args[p]));
-    }
+    summary_map(e, s, args, &map);
     SmtTerm *passes = NULL;
     if (in->pass_count) {
       passes = malloc(in->pass_count * sizeof(SmtTerm));
@@ -4730,9 +4798,7 @@ static BoundsValue summary_result(Enc *e, const BoundsSummary *s,
     return plain(opaque(e, "o:result"));
   }
   BoundsTermMap map = {0};
-  for (size_t p = 0; p < s->parameter_count; p++) {
-    bounds_map_put(&map, s->parameters[p], as_word(e, args[p]));
-  }
+  summary_map(e, s, args, &map);
   SmtTerm t = bounds_copy_term(s->ctx, e->ctx, s->result, &map);
   bounds_map_free(&map);
   if (s->result_global) {
@@ -4766,6 +4832,11 @@ static BoundsValue summary_fields(Enc *e, const BoundsSummary *s,
   BoundsTermMap map = {0};
   for (size_t p = 0; p < s->parameter_count && p < count; p++) {
     bounds_map_put(&map, s->parameters[p], as_word(e, args[p]));
+  }
+  if (e->entry_owner == s) {
+    for (size_t i = 0; i < s->entry_count; i++) {
+      bounds_map_put(&map, s->entries[i].var, e->entry_values[i]);
+    }
   }
   for (int i = 0; i < s->field_count; i++) {
     const BoundsField *field = &s->fields[i];
@@ -4922,9 +4993,7 @@ static void mark_summary_writes(Enc *e, const BoundsSummary *s, size_t a,
       return;
     }
     BoundsTermMap map = {0};
-    for (size_t p = 0; p < s->parameter_count; p++) {
-      bounds_map_put(&map, s->parameters[p], as_word(e, args[p]));
-    }
+    summary_map(e, s, args, &map);
     if (stride) {
       bounds_map_put(&map, in->passes[0], word(e, 0));
     }
@@ -5207,9 +5276,7 @@ static SmtTerm instantiate(Enc *e, const BoundsSummary *s,
     return smt_true(e->ctx);
   }
   BoundsTermMap map = {0};
-  for (size_t p = 0; p < s->parameter_count; p++) {
-    bounds_map_put(&map, s->parameters[p], as_word(e, args[p]));
-  }
+  summary_map(e, s, args, &map);
   for (unsigned i = 0; i < ev->var_count; i++) {
     SmtTerm var = ev->vars[i];
     if (bounds_map_has(&map, var)) {
@@ -5437,9 +5504,7 @@ static BoundsValue call_result(Enc *e, const BoundsSummary *s,
     SmtTerm size = 0;
     if (s->result_size) {
       BoundsTermMap map = {0};
-      for (size_t p = 0; p < s->parameter_count; p++) {
-        bounds_map_put(&map, s->parameters[p], as_word(e, args[p]));
-      }
+      summary_map(e, s, args, &map);
       size = bounds_copy_term(s->ctx, e->ctx, s->result_size, &map);
       bounds_map_free(&map);
     }
@@ -5462,6 +5527,18 @@ static BoundsValue call_result(Enc *e, const BoundsSummary *s,
       status_of(e, object)->live = smt_not(ctx, null);
     }
     result = pointing(object, word(e, 0));
+    for (int i = 0; i < s->out_count; i++) {
+      const BoundsOut *out = &s->outs[i];
+      if (out->parameter >= 0) {
+        continue;
+      }
+      BoundsTermMap map = {0};
+      summary_map(e, s, args, &map);
+      SmtTerm value = bounds_copy_term(s->ctx, e->ctx, out->term, &map);
+      bounds_map_free(&map);
+      store_cell(e, pointing(object, smt_bv_i64(e->ctx, 64, out->offset)),
+                 out->size, plain(value));
+    }
   } else if (s->result_null == 2) {
     result = plain(word(e, 0));
   } else if (s->result_null == 1 && s->null_when && !e->quiet) {
@@ -5477,14 +5554,15 @@ static BoundsValue call_result(Enc *e, const BoundsSummary *s,
 static void apply_outs(Enc *e, const BoundsSummary *s, const BoundsValue *args) {
   for (int i = 0; i < s->out_count; i++) {
     const BoundsOut *out = &s->outs[i];
+    if (out->parameter < 0) {
+      continue;
+    }
     BoundsValue at = args[out->parameter];
     if (at.object == BOUNDS_NO_OBJECT) {
       continue;
     }
     BoundsTermMap map = {0};
-    for (size_t p = 0; p < s->parameter_count; p++) {
-      bounds_map_put(&map, s->parameters[p], as_word(e, args[p]));
-    }
+    summary_map(e, s, args, &map);
     SmtTerm value = bounds_copy_term(s->ctx, e->ctx, out->term, &map);
     bounds_map_free(&map);
     at.term = smt_mk2(e->ctx, SMT_K_BVADD, at.term,
@@ -5530,6 +5608,7 @@ static void step_call(Enc *e, const IRInstruction *insn) {
   }
   int usable = summary_visible(e, s) &&
                s->parameter_count == insn->argument_count;
+  prepare_entries(e, usable ? s : NULL, args, insn->argument_count);
   if (usable && !e->quiet) {
     apply_summary_sites(e, s, insn, args);
     apply_temporal(e, s, insn, args);
@@ -5794,17 +5873,23 @@ static void step_return(Enc *e, const IRInstruction *insn) {
   for (size_t i = 0; i < e->cells.count && r->out_count < BOUNDS_OUTS; i++) {
     const Cell *c = &e->cells.items[i];
     const BoundsObject *o = &f->objects[c->object];
-    if (c->at || o->kind != BOUNDS_PARAMETER || o->argument < 0 ||
-        c->value.object != BOUNDS_NO_OBJECT || !c->value.term ||
+    int own = c->object == result.object && o->kind == BOUNDS_HEAP &&
+              o->allocated;
+    int derived = c->value.object != BOUNDS_NO_OBJECT &&
+                  f->objects[c->value.object].kind == BOUNDS_DEREF &&
+                  f->objects[c->value.object].base;
+    SmtTerm value = derived ? as_word(e, c->value) : c->value.term;
+    if (c->at || (!own && (o->kind != BOUNDS_PARAMETER || o->argument < 0)) ||
+        (c->value.object != BOUNDS_NO_OBJECT && !derived) || !value ||
         (c->size != 1 && c->size != 2 && c->size != 4 && c->size != 8) ||
-        !bounds_vars_within(e->ctx, c->value.term, "p:", NULL)) {
+        !bounds_vars_within(e->ctx, value, "p:", NULL)) {
       continue;
     }
     BoundsOut *out = &r->outs[r->out_count++];
-    out->parameter = o->argument;
+    out->parameter = own ? -1 : o->argument;
     out->offset = c->offset;
     out->size = c->size;
-    out->term = c->value.term;
+    out->term = value;
   }
   if (result.object != BOUNDS_NO_OBJECT &&
       f->objects[result.object].kind == BOUNDS_LOCAL &&
@@ -6428,6 +6513,7 @@ static void free_enc(Enc *e) {
     free(e->loop_facts[i].spans);
   }
   free(e->loop_facts);
+  free(e->entry_values);
   free(e->cells.items);
   free(e->status.items);
   free(e->tested);
@@ -6531,6 +6617,7 @@ void bounds_function_free(BoundsFunction *f) {
   free(f->parameters);
   free(f->writes_argument);
   free(f->inexact_writes);
+  free(f->entries);
   free(f->join_guard);
   free(f->join_reach);
   free(f->frees);

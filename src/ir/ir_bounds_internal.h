@@ -156,6 +156,13 @@ typedef struct {
   int out_count;
 } BoundsReturn;
 
+typedef struct {
+  SmtTerm var;
+  int parameter;
+  long long offset;
+  int size;
+} BoundsEntry;
+
 struct BoundsSummaries;
 
 typedef struct {
@@ -190,6 +197,8 @@ typedef struct {
   size_t use_count;
   struct BoundsPathEvent *keeps;
   size_t keep_count;
+  BoundsEntry *entries;
+  size_t entry_count;
 } BoundsFunction;
 
 typedef struct BoundsPathEvent {
@@ -253,6 +262,8 @@ typedef struct {
   SmtTerm result_size;
   BoundsOut outs[BOUNDS_OUTS];
   int out_count;
+  BoundsEntry *entries;
+  size_t entry_count;
   BoundsField fields[BOUNDS_RESULT_FIELDS];
   int field_count;
   struct BoundsPathEvent *null_when;

@@ -1276,6 +1276,22 @@ $cases = @(
     # the start, unwritten reads through a call and after a loop, a block
     # lost when the global holding it is overwritten, and a second free
     # inside a callee.
+    Name          = "explore_input"
+    Path          = "tests/explore_input.mettle"
+    Args          = @("--explore", "--allow-faults")
+    ShouldSucceed = $true
+    OutputMustMatch = @(
+      'warning\[M0140\]: This line writes 8 bytes at offset 32 of a local or global object, which holds 32 bytes when `main` runs on the input `,,,,`'
+    )
+  },
+  @{
+    Name          = "no_warn_explore_input"
+    Path          = "tests/no_warn_explore_input.mettle"
+    Args          = @("--explore", "--allow-faults")
+    ShouldSucceed = $true
+    OutputMustNotMatch = @('M0140')
+  },
+  @{
     Name          = "warn_solver_reach"
     Path          = "tests/warn_solver_reach.mettle"
     Args          = @("--allow-faults")
@@ -1303,7 +1319,8 @@ $cases = @(
       'warning\[M0105\]: Every path to this line goes out of bounds: it reaches 4 bytes at offset 40 of the block it points into, which holds 40 bytes',
       'warning\[M0107\]: The block allocated here is never freed: the return at line 240 drops the last pointer to it',
       'warning\[M0113\]: This call to `store_head` writes memory from `malloc` at line 250 before anything tests the pointer for null',
-      'warning\[M0113\]: This writes memory from `raw_block` at line 261 before testing the pointer for null, and `raw_block` can return null'
+      'warning\[M0113\]: This writes memory from `raw_block` at line 261 before testing the pointer for null, and `raw_block` can return null',
+      'warning\[M0101\]: This reads memory freed at line 299'
     )
   },
   @{

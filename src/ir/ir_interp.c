@@ -58,6 +58,7 @@ typedef struct {
   unsigned char *data;
   long long size;
   int freed;
+  int heap;
   int escaped_local;
   size_t alloc_line;
   size_t alloc_column;
@@ -369,6 +370,8 @@ struct IRInterpMachine {
   int depth;
   IRInterpStatus status;
   char detail[320];
+  char fault[320];
+  const IRInstruction *fault_insn;
 
   SourceLocation current_call_loc;
   const IRInstruction *current_insn;
@@ -433,6 +436,10 @@ struct IRInterpMachine {
 
   int touched_host;
   int host_denied;
+  int explore;
+  const char *input_path;
+  const unsigned char *input;
+  long long input_length;
   int check_proves;
   const IRInstruction *failed_prove;
   unsigned long long clock_reads;
@@ -814,6 +821,8 @@ static void ii_fail(IRInterpMachine *machine, IRInterpStatus status,
   }
   machine->status = status;
   const IRInstruction *at = machine->current_insn;
+  snprintf(machine->fault, sizeof(machine->fault), "%s", detail ? detail : "");
+  machine->fault_insn = at;
   if (status == IR_INTERP_TRAP && at && at->location.line > 0) {
     const char *file = at->location.filename ? at->location.filename : "?";
     const char *slash = strrchr(file, '/');
@@ -941,6 +950,7 @@ static unsigned long long ii_add_buffer_ex(IRInterpMachine *machine,
   IIBuffer *buf = &machine->buffers[index];
   buf->size = size;
   buf->freed = 0;
+  buf->heap = 0;
   buf->escaped_local = 0;
   buf->alloc_line = 0;
   buf->alloc_column = 0;
@@ -1020,6 +1030,52 @@ static IIBuffer *ii_addr_to_buffer(IRInterpMachine *machine,
   }
   *offset_out = offset;
   return buf;
+}
+
+static IIBuffer *ii_raw_buffer(IRInterpMachine *machine,
+                               unsigned long long addr) {
+  if (addr < machine->addr_base) {
+    return NULL;
+  }
+  unsigned long long index = ii_slot(machine, addr);
+  if (index >= machine->buffer_count) {
+    return NULL;
+  }
+  IIBuffer *buf = &machine->buffers[index];
+  return buf->continuation ? &machine->buffers[buf->head] : buf;
+}
+
+static void ii_block_name(const IIBuffer *buf, char *out, size_t cap) {
+  if (buf->heap && buf->alloc_line) {
+    snprintf(out, cap, "the block allocated at line %zu", buf->alloc_line);
+  } else if (buf->heap) {
+    snprintf(out, cap, "a heap block");
+  } else {
+    snprintf(out, cap, "a local or global object");
+  }
+}
+
+static void ii_access_fault(IRInterpMachine *machine, unsigned long long addr,
+                            long long size, const char *verb) {
+  char detail[200], name[64];
+  const char *bytes = size == 1 ? "byte" : "bytes";
+  IIBuffer *buf = ii_raw_buffer(machine, addr);
+  if (addr < 4096) {
+    snprintf(detail, sizeof(detail), "%s %lld %s through a null pointer", verb,
+             size, bytes);
+  } else if (!buf) {
+    snprintf(detail, sizeof(detail), "%s %lld %s outside any object", verb,
+             size, bytes);
+  } else if (buf->freed) {
+    ii_block_name(buf, name, sizeof(name));
+    snprintf(detail, sizeof(detail), "%s %s after it was freed", verb, name);
+  } else {
+    ii_block_name(buf, name, sizeof(name));
+    snprintf(detail, sizeof(detail),
+             "%s %lld %s at offset %lld of %s, which holds %lld bytes", verb,
+             size, bytes, (long long)(addr - buf->base), name, buf->size);
+  }
+  ii_fail(machine, IR_INTERP_TRAP, detail);
 }
 
 static int ii_string_literal(IRInterpMachine *machine, const char *text,
@@ -1252,6 +1308,10 @@ static int ii_mem_read(IRInterpMachine *machine, unsigned long long addr,
   long long offset = 0;
   IIBuffer *buf = ii_addr_to_buffer(machine, addr, size, &offset);
   if (!buf) {
+    if (machine->explore) {
+      ii_access_fault(machine, addr, size, "reads");
+      return 0;
+    }
     ii_fail(machine, IR_INTERP_TRAP, "load out of bounds / after free");
     return 0;
   }
@@ -1272,6 +1332,16 @@ static int ii_mem_read(IRInterpMachine *machine, unsigned long long addr,
     }
     if (undefined) {
       machine->last_read_undefined = 1;
+      if (machine->explore && buf->heap) {
+        char detail[200], name[64];
+        ii_block_name(buf, name, sizeof(name));
+        snprintf(detail, sizeof(detail),
+                 "reads %d %s at offset %lld of %s before anything wrote %s",
+                 size, size == 1 ? "byte" : "bytes", offset, name,
+                 size == 1 ? "it" : "them");
+        ii_fail(machine, IR_INTERP_TRAP, detail);
+        return 0;
+      }
     }
   }
   *out = value;
@@ -1283,6 +1353,10 @@ static int ii_mem_write(IRInterpMachine *machine, unsigned long long addr,
   long long offset = 0;
   IIBuffer *buf = ii_addr_to_buffer(machine, addr, size, &offset);
   if (!buf) {
+    if (machine->explore) {
+      ii_access_fault(machine, addr, size, "writes");
+      return 0;
+    }
     ii_fail(machine, IR_INTERP_TRAP, "store out of bounds / after free");
     return 0;
   }
@@ -3413,6 +3487,10 @@ static int ii_extern_allocate(IRInterpMachine *machine, const char *name,
     if (arg_count == 2) {
       size *= ii_as_int(&args[1]);
     }
+    if (machine->explore && (size < 0 || size > (1ll << 24))) {
+      *result = ii_int_value(0);
+      return 1;
+    }
     if (size < 0 || size > machine->max_buffer_size ||
         !ii_heap_charge(machine, size)) {
       return -1;
@@ -3420,6 +3498,13 @@ static int ii_extern_allocate(IRInterpMachine *machine, const char *name,
     unsigned long long addr = ir_interp_add_buffer(machine, NULL, size);
     if (!addr) {
       return -1;
+    }
+    {
+      long long at = 0;
+      IIBuffer *made = ii_addr_to_buffer(machine, addr, 0, &at);
+      if (made) {
+        made->heap = 1;
+      }
     }
     if (strcmp(name, "malloc") == 0) {
       long long offset = 0;
@@ -3746,6 +3831,27 @@ static int ii_extern_memory(IRInterpMachine *machine, const char *name,
       return 1;
     }
     long long offset = 0;
+    if (machine->explore) {
+      IIBuffer *raw = ii_raw_buffer(machine, addr);
+      char detail[200], block[64];
+      if (!raw || !raw->heap) {
+        snprintf(detail, sizeof(detail), "frees memory malloc did not return");
+        ii_fail(machine, IR_INTERP_TRAP, detail);
+        return -1;
+      }
+      ii_block_name(raw, block, sizeof(block));
+      if (raw->freed) {
+        snprintf(detail, sizeof(detail), "frees %s a second time", block);
+        ii_fail(machine, IR_INTERP_TRAP, detail);
+        return -1;
+      }
+      if (addr != raw->base) {
+        snprintf(detail, sizeof(detail), "frees a pointer %lld bytes into %s",
+                 (long long)(addr - raw->base), block);
+        ii_fail(machine, IR_INTERP_TRAP, detail);
+        return -1;
+      }
+    }
     IIBuffer *buf = ii_addr_to_buffer(machine, addr, 0, &offset);
     if (!buf || offset != 0) {
       return -1;
@@ -3756,6 +3862,10 @@ static int ii_extern_memory(IRInterpMachine *machine, const char *name,
   if (strcmp(name, "realloc") == 0 && arg_count == 2) {
     unsigned long long old_addr = (unsigned long long)ii_as_int(&args[0]);
     long long new_size = ii_as_int(&args[1]);
+    if (machine->explore && (new_size < 0 || new_size > (1ll << 24))) {
+      *result = ii_int_value(0);
+      return 1;
+    }
     if (new_size < 0 || new_size > machine->max_buffer_size ||
         !ii_heap_charge(machine, new_size)) {
       return -1;
@@ -3767,6 +3877,15 @@ static int ii_extern_memory(IRInterpMachine *machine, const char *name,
     unsigned long long addr = ir_interp_add_buffer(machine, NULL, new_size);
     if (!addr) {
       return -1;
+    }
+    {
+      long long at = 0;
+      IIBuffer *made = ii_addr_to_buffer(machine, addr, 0, &at);
+      if (made) {
+        made->heap = 1;
+        made->alloc_line = machine->current_call_loc.line;
+        made->alloc_file = machine->current_call_loc.filename;
+      }
     }
     if (old_addr) {
       long long copy = old_size < new_size ? old_size : new_size;
@@ -3798,9 +3917,18 @@ static int ii_extern_block(IRInterpMachine *machine, const char *name,
     IIBuffer *dbuf = ii_addr_to_buffer(machine, dst, n, &dst_off);
     IIBuffer *sbuf = ii_addr_to_buffer(machine, src, n, &src_off);
     if (!dbuf || !sbuf || n < 0) {
+      if (machine->explore && n > 0) {
+        ii_access_fault(machine, dbuf ? src : dst, n, dbuf ? "reads" : "writes");
+      }
       return -1;
     }
     memmove(dbuf->data + dst_off, sbuf->data + src_off, (size_t)n);
+    if (dbuf->init_map) {
+      for (long long b = 0; b < n; b++) {
+        dbuf->init_map[dst_off + b] =
+            sbuf->init_map ? sbuf->init_map[src_off + b] : 1;
+      }
+    }
     *result = ii_int_value((long long)dst);
     return 1;
   }
@@ -3811,9 +3939,13 @@ static int ii_extern_block(IRInterpMachine *machine, const char *name,
     long long dst_off = 0;
     IIBuffer *dbuf = ii_addr_to_buffer(machine, dst, n, &dst_off);
     if (!dbuf || n < 0) {
+      if (machine->explore && n > 0) {
+        ii_access_fault(machine, dst, n, "writes");
+      }
       return -1;
     }
     memset(dbuf->data + dst_off, (int)(fill & 0xFF), (size_t)n);
+    ii_mark_bytes(dbuf, dst_off, n, 1);
     *result = ii_int_value((long long)dst);
     return 1;
   }
@@ -4479,6 +4611,14 @@ static int ii_extern_call(IRInterpMachine *machine, const char *name,
     if (sym && sym->link_name && sym->link_name[0]) {
       name = sym->link_name;
     }
+  }
+
+  if (machine->explore &&
+      (strcmp(name, "exit") == 0 || strcmp(name, "_exit") == 0 ||
+       strcmp(name, "_Exit") == 0 || strcmp(name, "quick_exit") == 0 ||
+       strcmp(name, "abort") == 0)) {
+    ii_fail(machine, IR_INTERP_UNSUPPORTED, "process exit");
+    return -1;
   }
 
   for (size_t h = 0;
@@ -6554,6 +6694,10 @@ static int ii_op_call(IRInterpMachine *machine, IIFrame *frame,
   }
   if (is_syscall) {
     IRInterpValue sys_result = ii_int_value(0);
+    if (machine->explore) {
+      ii_fail(machine, IR_INTERP_UNSUPPORTED, "syscall while exploring");
+      return 0;
+    }
     return ii_syscall(machine, call_args, call_arg_count, &sys_result) &&
            ii_store_dest(machine, frame, &insn->dest, &sys_result);
   }
@@ -8311,6 +8455,44 @@ IRInterpValue ir_interp_global_content(IRInterpMachine *machine,
 
 const char *ir_interp_status_detail(const IRInterpMachine *machine) {
   return machine ? machine->detail : "";
+}
+
+void ir_interp_set_explore(IRInterpMachine *machine, int on) {
+  if (machine) {
+    machine->explore = on;
+  }
+}
+
+void ir_interp_set_input(IRInterpMachine *machine, const char *path,
+                         const unsigned char *data, long long length) {
+  if (machine) {
+    machine->input_path = path;
+    machine->input = data;
+    machine->input_length = length;
+  }
+}
+
+const char *ir_interp_fault(const IRInterpMachine *machine,
+                            const IRInstruction **at) {
+  if (at) {
+    *at = machine ? machine->fault_insn : NULL;
+  }
+  return machine ? machine->fault : "";
+}
+
+int ir_interp_live_heap(const IRInterpMachine *machine, size_t index,
+                        size_t *line, const char **file, long long *size) {
+  if (!machine || index >= machine->buffer_count) {
+    return 0;
+  }
+  const IIBuffer *buf = &machine->buffers[index];
+  if (buf->continuation || !buf->heap || buf->freed) {
+    return 0;
+  }
+  *line = buf->alloc_line;
+  *file = buf->alloc_file;
+  *size = buf->size;
+  return 1;
 }
 
 int ir_interp_assert_info(const IRInterpMachine *machine, size_t *line,

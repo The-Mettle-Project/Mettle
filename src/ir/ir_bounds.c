@@ -2574,6 +2574,22 @@ static int returns_fresh(const Query *q) {
   return fresh;
 }
 
+static void carry_entries(Query *q, BoundsSummary *s) {
+  const BoundsFunction *f = q->f;
+  if (!f->entry_count) {
+    return;
+  }
+  BoundsTermMap map = {0};
+  s->entries = malloc(f->entry_count * sizeof(BoundsEntry));
+  for (size_t i = 0; i < f->entry_count; i++) {
+    s->entries[i] = f->entries[i];
+    s->entries[i].var =
+        bounds_copy_term(q->ctx, q->summary_ctx, f->entries[i].var, &map);
+  }
+  s->entry_count = f->entry_count;
+  bounds_map_free(&map);
+}
+
 static const BoundsOut *out_at(const BoundsReturn *r, const BoundsOut *like) {
   for (int i = 0; i < r->out_count; i++) {
     const BoundsOut *o = &r->outs[i];
@@ -2588,9 +2604,13 @@ static const BoundsOut *out_at(const BoundsReturn *r, const BoundsOut *like) {
 static void carry_outs(Query *q, BoundsSummary *s) {
   const BoundsFunction *f = q->f;
   const BoundsReturn *first = NULL;
-  for (size_t i = 0; i < f->return_count && !first; i++) {
-    if (f->returns[i].reach != smt_false(q->ctx)) {
-      first = &f->returns[i];
+  for (size_t i = 0; i < f->return_count; i++) {
+    const BoundsReturn *r = &f->returns[i];
+    if (r->reach == smt_false(q->ctx)) {
+      continue;
+    }
+    if (!first || (!first->out_count && r->out_count)) {
+      first = r;
     }
   }
   if (!first) {
@@ -2605,7 +2625,13 @@ static void carry_outs(Query *q, BoundsSummary *s) {
     int same = 1;
     for (size_t i = 0; i < f->return_count && same; i++) {
       const BoundsReturn *r = &f->returns[i];
+      uint64_t words[4] = {0};
       if (r->reach == smt_false(q->ctx)) {
+        continue;
+      }
+      if (like->parameter < 0 && r->value.object == BOUNDS_NO_OBJECT &&
+          r->value.term && smt_term_is_const(q->ctx, r->value.term) &&
+          smt_term_const_words(q->ctx, r->value.term, words) && words[0] == 0) {
         continue;
       }
       const BoundsOut *o = out_at(r, like);
@@ -2698,6 +2724,7 @@ static void write_summary(Query *q, BoundsSummary *s) {
       s->exact_writes[q->f->objects[site->object].parameter] = 0;
     }
   }
+  carry_entries(q, s);
   carry_result(q, s);
   carry_fields(q, s);
   carry_outs(q, s);
@@ -3189,6 +3216,7 @@ static void close_summaries(Bounds *b) {
     free(s->items[i].parameters);
     free(s->items[i].writes_argument);
     free(s->items[i].exact_writes);
+    free(s->items[i].entries);
     free_events(s->items[i].frees, s->items[i].free_count);
     free_events(s->items[i].uses, s->items[i].use_count);
     free_events(s->items[i].keeps, s->items[i].keep_count);

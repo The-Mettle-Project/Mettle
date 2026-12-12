@@ -293,6 +293,23 @@ static const ErrorCodeDoc DOCS[] = {
      "\n"
      "Fix: write the block first, or allocate it with `calloc` to start\n"
      "from zeros.\n"},
+    {"M0140", "A fault that a run of the program on some input reaches",
+     "`--explore` runs `main` in the compiler's interpreter many times,\n"
+     "handing it a different file each time through `argv[1]` and\n"
+     "keeping the inputs that reach new code. It reports a read or write\n"
+     "outside a block, a use or free after free, a free of memory\n"
+     "`malloc` did not return, a read of heap memory nothing wrote, an\n"
+     "array index the bounds check stops, and a block still allocated\n"
+     "when `main` returns. Every report names the input that reached it,\n"
+     "so the program fails the same way when run on a file with those\n"
+     "bytes. The interpreter only reads files while exploring.\n"
+     "\n"
+     "Example:\n"
+     "    if (count > max) { return -1; }\n"
+     "    starts[count] = i + 1;   // M0140 on the input `,,,,`\n"
+     "\n"
+     "Fix: run the program on the input in the message, then correct the\n"
+     "test that let it through.\n"},
     {"M0129", "Reading a local before anything wrote to it",
      "A local declared without an initializer starts zeroed, and reading\n"
      "one nothing has touched reads its zero value. Once every path has\n"

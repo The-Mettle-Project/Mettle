@@ -75,6 +75,7 @@
 #include "ir/ir_trace.h"
 #include "ir/ir_explain_ledger.h"
 #include "ir/ir_interp.h"
+#include "ir/ir_explore.h"
 #include "ir/ir_numerics_check.h"
 #include <ctype.h>
 #include <errno.h>
@@ -5030,6 +5031,8 @@ static DriverFlagResult parse_flag_codegen(CompilerOptions *options,
     options->native_heap = 1;
   } else if (strcmp(argv[i], "--leaks") == 0) {
     options->leaks = 1;
+  } else if (strcmp(argv[i], "--explore") == 0) {
+    options->explore = 1;
   } else if (strcmp(argv[i], "--static") == 0) {
     options->static_link = 1;
   } else if (strcmp(argv[i], "--musl") == 0) {
@@ -7181,7 +7184,47 @@ static void compile_report_bounds(void *context,
 }
 
 static int g_compile_drop_proven_bounds = 0;
+static int g_compile_explore = 0;
 static double g_memory_analysis_ms = 0.0;
+
+static int compile_line_reported(ErrorReporter *reporter, SourceLocation at) {
+  for (size_t i = 0; reporter && i < reporter->count; i++) {
+    const ErrorReport *r = &reporter->errors[i];
+    int same_file = !r->span.filename || !at.filename ||
+                    strcmp(r->span.filename, at.filename) == 0;
+    if (r->span.line == at.line && same_file && r->code_override &&
+        strncmp(r->code_override, "M01", 3) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void compile_explore(TypeChecker *type_checker, IRProgram *program) {
+  IRExploreFinding *found = NULL;
+  size_t count = ir_explore_program(program, 3.0, &found);
+  for (size_t i = 0; i < count; i++) {
+    const IRExploreFinding *f = &found[i];
+    if (compile_line_reported(type_checker->error_reporter, f->location)) {
+      continue;
+    }
+    char message[640];
+    snprintf(message, sizeof(message),
+             "This line %s when `main` %s on the input `%s`", f->message,
+             f->leak ? "returns" : "runs", f->input);
+    SourceLocation none;
+    memset(&none, 0, sizeof(none));
+    type_checker_report_memory(
+        type_checker, !f->leak, "M0140", f->location,
+        f->leak ? "never freed on this input" : "fails on this input", none,
+        NULL,
+        f->leak ? "Free the block on every path that leaves it behind"
+                : "Run the program on this input to see the fault, then guard "
+                  "the access",
+        message);
+  }
+  free(found);
+}
 
 static int compile_check_bounds(TypeChecker *type_checker,
                                 IRProgram *program) {
@@ -7193,6 +7236,9 @@ static int compile_check_bounds(TypeChecker *type_checker,
   if (program && reporter) {
     int before = error_reporter_get_error_count(reporter);
     ir_bounds_check(program, compile_report_bounds, type_checker, use);
+    if (g_compile_explore) {
+      compile_explore(type_checker, program);
+    }
     errors = error_reporter_get_error_count(reporter) > before;
   }
   ir_bounds_strip(program, use);
@@ -9805,6 +9851,7 @@ static int compile_stage_lowering_modes(CompileContext *ctx) {
   ir_lowering_set_bounds_checks(bounds_checks);
   g_compile_drop_proven_bounds =
       bounds_checks && options->release && !options->safe;
+  g_compile_explore = options->explore;
   ir_lowering_set_assume_no_signed_overflow(options->assume_no_signed_overflow);
   ir_explain_safety_set_collect(options->explain && options->optimize,
                                 ctx->input_filename);

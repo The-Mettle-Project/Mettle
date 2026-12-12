@@ -16,7 +16,8 @@ enum {
   II_HOST_FIND,
   II_HOST_STREAM,
   II_HOST_MAPPING,
-  II_HOST_VIEW
+  II_HOST_VIEW,
+  II_HOST_MEMORY
 };
 
 typedef struct {
@@ -407,6 +408,116 @@ static int ii_stdio_args(IRInterpMachine *machine, const IIStdioSpec *spec,
   return ok ? 1 : -1;
 }
 
+static int ii_explore_refuses(IRInterpMachine *machine, const char *name,
+                              const IRInterpValue *args, size_t arg_count) {
+  static const char *const kWrites[] = {"fwrite", "fputs", "fputc", "putc",
+                                        "remove", "unlink", "rename", NULL};
+  if (ii_cpu_name_is(name, kWrites)) {
+    return 1;
+  }
+  if (strcmp(name, "fopen") != 0 || arg_count < 2) {
+    return 0;
+  }
+  int ok = 1;
+  const char *mode = ii_host_string(
+      machine, (unsigned long long)ii_as_int(&args[1]), &ok);
+  return !ok || !mode || strpbrk(mode, "wa+") != NULL;
+}
+
+static int ii_memory_stream(IRInterpMachine *machine, const IIStdioSpec *spec,
+                            const char *name, const IRInterpValue *args,
+                            size_t arg_count, IRInterpValue *result) {
+  if (strcmp(name, "fopen") == 0) {
+    int ok = 1;
+    const char *path = arg_count >= 1 ? ii_host_string(
+                                            machine,
+                                            (unsigned long long)ii_as_int(&args[0]),
+                                            &ok)
+                                      : NULL;
+    if (!ok || !path || strcmp(path, machine->input_path) != 0) {
+      return 0;
+    }
+    *result = ii_int_value((long long)ii_host_wrap(machine, II_HOST_MEMORY, 0));
+    return 1;
+  }
+  const char *at = strchr(spec->args, 'F');
+  size_t slot = at ? (size_t)(at - spec->args) : 0;
+  if (!at || slot >= arg_count) {
+    return 0;
+  }
+  IIHostHandle *h =
+      ii_host_handle(machine, (unsigned long long)ii_as_int(&args[slot]));
+  if (!h || h->kind != II_HOST_MEMORY) {
+    return 0;
+  }
+  long long left = machine->input_length - h->offset;
+  long long value = 0;
+  if (strcmp(name, "fread") == 0) {
+    long long size = ii_as_int(&args[1]), count = ii_as_int(&args[2]);
+    long long n = size > 0 ? left / size : 0;
+    if (n > count) {
+      n = count;
+    }
+    long long bytes = n * size, off = 0;
+    unsigned long long to = (unsigned long long)ii_as_int(&args[0]);
+    IIBuffer *buf = bytes > 0 ? ii_addr_to_buffer(machine, to, bytes, &off) : NULL;
+    if (bytes > 0 && !buf) {
+      ii_access_fault(machine, to, bytes, "writes");
+      return -1;
+    }
+    if (bytes > 0) {
+      memcpy(buf->data + off, machine->input + h->offset, (size_t)bytes);
+      ii_mark_bytes(buf, off, bytes, 1);
+    }
+    h->offset += bytes;
+    h->eof |= n < count;
+    value = n;
+  } else if (strcmp(name, "fgetc") == 0 || strcmp(name, "getc") == 0) {
+    value = left > 0 ? machine->input[h->offset++] : -1;
+    h->eof |= left <= 0;
+  } else if (strcmp(name, "fgets") == 0) {
+    long long cap = ii_as_int(&args[1]), off = 0, n = 0;
+    unsigned long long to = (unsigned long long)ii_as_int(&args[0]);
+    IIBuffer *buf = cap > 0 ? ii_addr_to_buffer(machine, to, cap, &off) : NULL;
+    if (cap > 0 && !buf) {
+      ii_access_fault(machine, to, cap, "writes");
+      return -1;
+    }
+    while (buf && n + 1 < cap && n < left) {
+      unsigned char c = machine->input[h->offset + n];
+      buf->data[off + n++] = c;
+      if (c == '\n') {
+        break;
+      }
+    }
+    if (buf && cap > 0) {
+      buf->data[off + n] = 0;
+      ii_mark_bytes(buf, off, n + 1, 1);
+    }
+    h->offset += n;
+    h->eof |= n == 0;
+    value = n ? (long long)to : 0;
+  } else if (strcmp(name, "fclose") == 0) {
+    h->kind = II_HOST_FREE;
+  } else if (strcmp(name, "feof") == 0) {
+    value = h->eof;
+  } else if (strcmp(name, "ftell") == 0) {
+    value = h->offset;
+  } else if (strcmp(name, "fseek") == 0) {
+    long long where = ii_as_int(&args[1]);
+    long long whence = ii_as_int(&args[2]);
+    long long base = whence == 1 ? h->offset
+                     : whence == 2 ? machine->input_length
+                                   : 0;
+    h->offset = base + where < 0 ? 0 : base + where;
+    h->eof = 0;
+  } else if (strcmp(name, "ferror") != 0) {
+    value = -1;
+  }
+  *result = ii_int_value(value);
+  return 1;
+}
+
 static long long ii_stdio_byte(IIHostHandle *stream) {
   unsigned char byte = 0;
   long long host[4] = {(long long)(size_t)&byte, 1, 1, (long long)stream->host};
@@ -424,6 +535,17 @@ static int ii_extern_file_stream(IRInterpMachine *machine, const char *name,
   const IIStdioSpec *spec = NULL;
   for (size_t i = 0; i < sizeof(kIIStdio) / sizeof(kIIStdio[0]) && !spec; i++) {
     spec = strcmp(name, kIIStdio[i].name) == 0 ? &kIIStdio[i] : NULL;
+  }
+  if (spec && machine->explore && ii_explore_refuses(machine, name, args,
+                                                     arg_count)) {
+    *result = ii_int_value(strcmp(name, "fopen") == 0 ? 0 : -1);
+    return 1;
+  }
+  if (spec && machine->input_path) {
+    int served = ii_memory_stream(machine, spec, name, args, arg_count, result);
+    if (served) {
+      return served;
+    }
   }
   long long host[4] = {0, 0, 0, 0};
   IIHostHandle *stream = NULL;
@@ -451,6 +573,12 @@ static int ii_extern_file_stream(IRInterpMachine *machine, const char *name,
     stream->kind = II_HOST_FREE;
   } else if (strcmp(name, "fread") == 0) {
     stream->eof |= value < host[2];
+    long long filled = value * ii_as_int(&args[1]), at = 0;
+    IIBuffer *into = filled > 0 ? ii_addr_to_buffer(
+                                      machine, (unsigned long long)ii_as_int(&args[0]),
+                                      filled, &at)
+                                : NULL;
+    ii_mark_bytes(into, at, filled, 1);
   } else if (strcmp(name, "fgets") == 0) {
     stream->eof |= value == 0;
     value = value ? ii_as_int(&args[0]) : 0;
@@ -464,6 +592,11 @@ static int ii_extern_file_stream(IRInterpMachine *machine, const char *name,
 static int ii_extern_files(IRInterpMachine *machine, const char *name,
                            const IRInterpValue *args, size_t arg_count,
                            IRInterpValue *result) {
+  if (machine->explore && strcmp(name, "mettle_file_exists") != 0 &&
+      strcmp(name, "mettle_dir_exists") != 0 &&
+      strcmp(name, "mettle_getcwd") != 0) {
+    return II_EXTERN_UNHANDLED;
+  }
   int runtime = ii_extern_runtime_files(machine, name, args, arg_count, result);
   if (runtime != II_EXTERN_UNHANDLED) {
     return runtime;

@@ -76,6 +76,13 @@ IRInterpStatus ir_interp_run(IRInterpMachine *machine, IRFunction *function,
                              IRInterpValue *result, long long fuel);
 
 void ir_interp_detect_cycles(IRInterpMachine *machine, int on);
+void ir_interp_set_explore(IRInterpMachine *machine, int on);
+void ir_interp_set_input(IRInterpMachine *machine, const char *path,
+                         const unsigned char *data, long long length);
+const char *ir_interp_fault(const IRInterpMachine *machine,
+                            const IRInstruction **at);
+int ir_interp_live_heap(const IRInterpMachine *machine, size_t index,
+                        size_t *line, const char **file, long long *size);
 void ir_interp_deny_host(IRInterpMachine *machine);
 void ir_interp_check_proves(IRInterpMachine *machine, int on);
 const IRInstruction *ir_interp_failed_prove(const IRInterpMachine *machine);

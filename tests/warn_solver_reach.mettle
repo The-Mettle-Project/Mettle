@@ -278,6 +278,28 @@ fn index_from_out_param() -> int32 {
   return 0;
 }
 
+struct Counted { refs: int32; size: int64; }
+
+fn counted_new() -> Counted* {
+  var c: Counted* = (Counted*)malloc(16);
+  if (c == 0) { return (Counted*)0; }
+  c.size = 4;
+  c.refs = 1;
+  return c;
+}
+
+fn counted_drop(c: Counted*) {
+  c.refs = c.refs - 1;
+  if (c.refs == 0) { free(c); }
+}
+
+fn read_after_last_drop() -> int64 {
+  var c: Counted* = counted_new();
+  if (c == 0) { return 0; }
+  counted_drop(c);
+  return c.size;
+}
+
 fn main() -> int32 {
   println("built");
   return 0;
