@@ -2275,6 +2275,8 @@ static void regions_written(Enc *e, size_t lo, size_t hi,
   *target_count = 0;
   size_t *later = NULL, later_count = 0;
   const IROperand **later_op = NULL;
+  const BoundsSummary **later_by = NULL;
+  size_t *later_arg = NULL;
   for (size_t pc = lo; pc <= hi; pc++) {
     const IRInstruction *insn = &e->insns[pc];
     if (touches_memory(insn) && !known_memory_op(insn)) {
@@ -2309,7 +2311,11 @@ static void regions_written(Enc *e, size_t lo, size_t hi,
         } else if (s->writes_argument[a]) {
           later = realloc(later, (later_count + 1u) * sizeof(size_t));
           later_op = realloc(later_op, (later_count + 1u) * sizeof(*later_op));
+          later_by = realloc(later_by, (later_count + 1u) * sizeof(*later_by));
+          later_arg = realloc(later_arg, (later_count + 1u) * sizeof(size_t));
           later[later_count] = pc;
+          later_by[later_count] = s->exact_writes[a] ? s : NULL;
+          later_arg[later_count] = a;
           later_op[later_count++] = &insn->arguments[a];
         }
       }
@@ -2320,7 +2326,11 @@ static void regions_written(Enc *e, size_t lo, size_t hi,
       } else {
         later = realloc(later, (later_count + 1u) * sizeof(size_t));
         later_op = realloc(later_op, (later_count + 1u) * sizeof(*later_op));
+        later_by = realloc(later_by, (later_count + 1u) * sizeof(*later_by));
+        later_arg = realloc(later_arg, (later_count + 1u) * sizeof(size_t));
         later[later_count] = pc;
+        later_by[later_count] = NULL;
+        later_arg[later_count] = 0;
         later_op[later_count++] = &insn->dest;
       }
     } else if (touches_memory(insn) &&
@@ -2342,16 +2352,40 @@ static void regions_written(Enc *e, size_t lo, size_t hi,
       break;
     }
     const IRInstruction *insn = &e->insns[later[i]];
-    long long width = insn->op == IR_OP_STORE ? access_size(insn) : 0;
-    *targets = realloc(*targets, (*target_count + 1u) * sizeof(int));
-    *spans = realloc(*spans, (*target_count + 1u) * 3u * sizeof(long long));
-    (*spans)[3u * *target_count] = width > 0 ? offset : LLONG_MIN;
-    (*spans)[3u * *target_count + 1u] = width;
-    (*spans)[3u * *target_count + 2u] = stride;
-    (*targets)[(*target_count)++] = object;
+    const BoundsSummary *by = later_by[i];
+    size_t sites = by ? by->site_count : 0u, pushed = 0;
+    for (size_t k = 0; k <= sites; k++) {
+      long long at = offset, width = 0;
+      if (k < sites) {
+        const BoundsSummarySite *site = &by->sites[k];
+        uint64_t words[4] = {0};
+        if (!site->store || site->object_parameter != (int)later_arg[i]) {
+          continue;
+        }
+        if (offset != LLONG_MIN && !stride && !site->pass_count &&
+            smt_term_is_const(by->ctx, site->index) &&
+            smt_term_const_words(by->ctx, site->index, words)) {
+          at = offset + (long long)words[0];
+          width = (long long)site->width;
+        }
+      } else if (by && pushed) {
+        break;
+      } else {
+        width = insn->op == IR_OP_STORE ? access_size(insn) : 0;
+      }
+      *targets = realloc(*targets, (*target_count + 1u) * sizeof(int));
+      *spans = realloc(*spans, (*target_count + 1u) * 3u * sizeof(long long));
+      (*spans)[3u * *target_count] = width > 0 ? at : LLONG_MIN;
+      (*spans)[3u * *target_count + 1u] = width;
+      (*spans)[3u * *target_count + 2u] = stride;
+      (*targets)[(*target_count)++] = object;
+      pushed++;
+    }
   }
   free(later);
   free(later_op);
+  free(later_by);
+  free(later_arg);
 }
 
 typedef struct {
