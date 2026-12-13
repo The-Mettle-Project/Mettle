@@ -1,0 +1,11 @@
+@naked @noinline export fn cycle_counter_read() -> int64 {
+  asm {
+    fence
+  again:
+    csrr a1, 0xb80
+    csrr a0, mcycle
+    csrr a2, 0xb80
+    bne a1, a2, again
+    ret
+  }
+}

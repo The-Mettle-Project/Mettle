@@ -1,2 +1,0 @@
-export fn cycle_counter_wake() {
-}

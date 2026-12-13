@@ -1,0 +1,7 @@
+@naked @noinline export fn cycle_counter_read() -> int64 {
+  asm {
+    fence
+    csrr a0, mcycle
+    ret
+  }
+}
