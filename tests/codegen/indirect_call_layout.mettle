@@ -1,0 +1,223 @@
+struct S3 { a: uint8; b: uint8; c: uint8; }
+struct S5 { a: uint32; b: uint8; }
+struct S12 { a: int32; b: int32; c: int32; }
+struct S16 { a: int64; b: int64; }
+struct F16 { x: float64; y: float64; }
+struct M24 { a: float64; b: int32; c: float32; d: int64; }
+struct S40 { v: int64[5]; }
+
+enum Shape {
+  Circle(float64),
+  Rect(S16),
+  Empty
+}
+
+struct Table {
+  pair: fn(int64, int64) -> S16;
+  wide: fn(int64) -> S40;
+}
+
+@noinline fn make3(x: int32) -> S3 {
+  return { a: (uint8)x, b: (uint8)(x + 1), c: (uint8)(x + 2) };
+}
+
+@noinline fn make12(x: int32) -> S12 { return { a: x, b: x * 2, c: x * 3 }; }
+
+@noinline fn make16(x: int64, y: int64) -> S16 { return { a: x, b: y }; }
+
+@noinline fn makef(x: float64, k: int32) -> F16 {
+  return { x: x * (float64)k, y: x + 0.5 };
+}
+
+@noinline fn make24(a: float64, b: int32, c: float32, d: int64) -> M24 {
+  return { a: a, b: b, c: c, d: d };
+}
+
+@noinline fn make40(x: int64) -> S40 {
+  var s: S40;
+  for i in 0..5 { s.v[i] = x * (int64)(i + 1); }
+  return s;
+}
+
+@noinline fn shape(k: int32) -> Shape {
+  if (k == 0) { return Circle(1.5); }
+  if (k == 1) { return Rect({ a: 3, b: 4 }); }
+  return Empty;
+}
+
+@noinline fn label(k: int32) -> string {
+  if (k == 0) { return "zero"; }
+  return "other";
+}
+
+@noinline fn area(s: Shape) -> int64 {
+  match (s) {
+    case Circle(r): { return (int64)(r * 2.0); }
+    case Rect(q): { return q.a * q.b; }
+    case Empty: { return -1; }
+  }
+}
+
+@noinline fn ten(a: int64, b: int64, c: int64, d: int64, e: int64, f: int64,
+                 g: int64, h: int64, i: int64, j: int64) -> int64 {
+  return a + b + c + d + e + (f + g + h + i + j) * 1000;
+}
+
+@noinline fn ten_pair(a: int64, b: int64, c: int64, d: int64, e: int64,
+                      f: int64, g: int64, h: int64, i: int64, j: int64) -> S16 {
+  return { a: a + b + c + d + e, b: f + g + h + i + j };
+}
+
+@noinline fn narrow(a: int8, b: int16, c: int32, d: int64, e: uint8, f: uint16,
+                    g: uint32, h: uint64, i: int8, j: int16, k: int32,
+                    l: uint8) -> int64 {
+  return (int64)a + (int64)b + (int64)c + d + (int64)e + (int64)f + (int64)g +
+         (int64)h + (int64)i * 1000 + (int64)j * 100000 +
+         (int64)k * 10000000 + (int64)l * 1000000000;
+}
+
+@noinline fn floats(a: float64, b: float64, c: float64, d: float64, e: float64,
+                    f: float64, g: float64, h: float64, i: float64,
+                    j: float32) -> float64 {
+  return a + b + c + d + e + f + g + h + i * 100.0 + (float64)j * 1000.0;
+}
+
+@noinline fn single(x: float32) -> float32 { return x + x; }
+
+@noinline fn mixed(a: int32, x: float32, b: int64, y: float64, s: S16,
+                   c: int8) -> float64 {
+  return (float64)a + (float64)x + (float64)b + y + (float64)(s.a + s.b) +
+         (float64)c;
+}
+
+@noinline fn sum3(s: S3, k: int32) -> int32 {
+  return (int32)s.a + (int32)s.b * 10 + (int32)s.c * 100 + k;
+}
+
+@noinline fn sum5(s: S5, t: S12) -> int64 {
+  return (int64)s.a + (int64)s.b + (int64)(t.a + t.b + t.c);
+}
+
+@noinline fn twice(f: Fn(int32) -> S12, x: int32) -> S12 {
+  var first: S12 = f(x);
+  var second: S12 = f(first.c);
+  return { a: first.a, b: second.b, c: second.c };
+}
+
+fn returns() -> int32 {
+  var p3: fn(int32) -> S3 = &make3;
+  var p12: fn(int32) -> S12 = &make12;
+  var p16: fn(int64, int64) -> S16 = &make16;
+  var pf: fn(float64, int32) -> F16 = &makef;
+  var p24: fn(float64, int32, float32, int64) -> M24 = &make24;
+  var p40: fn(int64) -> S40 = &make40;
+  var ps: fn(int32) -> Shape = &shape;
+  var pl: fn(int32) -> string = &label;
+
+  var a3: S3 = p3(7);
+  if (a3.a != 7 || a3.b != 8 || a3.c != 9) { return 1; }
+  var a12: S12 = p12(5);
+  if (a12.a != 5 || a12.b != 10 || a12.c != 15) { return 2; }
+  var a16: S16 = p16(11, 22);
+  if (a16.a != 11 || a16.b != 22) { return 3; }
+  var af: F16 = pf(1.25, 4);
+  if (af.x != 5.0 || af.y != 1.75) { return 4; }
+  var a24: M24 = p24(2.5, -7, 0.25, 9000000000);
+  if (a24.a != 2.5 || a24.b != -7 || a24.c != (float32)0.25 ||
+      a24.d != 9000000000) {
+    return 5;
+  }
+  var a40: S40 = p40(3);
+  if (a40.v[0] != 3 || a40.v[2] != 9 || a40.v[4] != 15) { return 6; }
+  if (area(ps(0)) != 3 || area(ps(1)) != 12 || area(ps(2)) != -1) { return 7; }
+  if (pl(0) != "zero" || pl(3) != "other") { return 8; }
+  var nested: S16 = p16(p16(1, 2).b, p16(3, 4).a);
+  if (nested.a != 2 || nested.b != 3) { return 9; }
+
+  var t: Table = { pair: &make16, wide: &make40 };
+  var tp: S16 = t.pair(8, 9);
+  var tw: S40 = t.wide(2);
+  if (tp.a != 8 || tp.b != 9 || tw.v[4] != 10) { return 10; }
+  return 0;
+}
+
+fn arguments() -> int32 {
+  var pt: fn(int64, int64, int64, int64, int64, int64, int64, int64, int64,
+             int64) -> int64 = &ten;
+  var pp: fn(int64, int64, int64, int64, int64, int64, int64, int64, int64,
+             int64) -> S16 = &ten_pair;
+  var pn: fn(int8, int16, int32, int64, uint8, uint16, uint32, uint64, int8,
+             int16, int32, uint8) -> int64 = &narrow;
+  var pfl: fn(float64, float64, float64, float64, float64, float64, float64,
+              float64, float64, float32) -> float64 = &floats;
+  var p1: fn(float32) -> float32 = &single;
+  var pm: fn(int32, float32, int64, float64, S16, int8) -> float64 = &mixed;
+
+  if (pt(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) != 40015) { return 20; }
+  var small: int32 = -5;
+  if (pt(1, 2, 3, 4, 5, 6, 7, 8, 9, small) != 25015) { return 21; }
+  var pair: S16 = pp(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+  if (pair.a != 15 || pair.b != 40) { return 22; }
+  if (pn(-1, -2, -3, -4, 5, 6, 7, 8, -9, -10, -11, 12) != 11888991016) {
+    return 23;
+  }
+  if (pfl(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 0.5) != 1436.0) {
+    return 24;
+  }
+  if (p1(0.25) != (float32)0.5) { return 25; }
+  var s: S16 = { a: 100, b: 200 };
+  if (pm(1, 0.5, 2, 0.25, s, -4) != 299.75) { return 26; }
+
+  var p3: fn(S3, int32) -> int32 = &sum3;
+  var p5: fn(S5, S12) -> int64 = &sum5;
+  var odd: S3 = { a: 1, b: 2, c: 3 };
+  if (p3(odd, 4000) != 4321) { return 27; }
+  var five: S5 = { a: 70000, b: 9 };
+  var twelve: S12 = { a: 1, b: 2, c: 3 };
+  if (p5(five, twelve) != 70015) { return 28; }
+  var by_value: Fn(S3) -> int32 = fn(q: S3) -> int32 {
+    return (int32)q.a + (int32)q.c;
+  };
+  if (by_value(odd) != 4) { return 29; }
+  return 0;
+}
+
+fn closures() -> int32 {
+  var k: int32 = 10;
+  var c12: S12 = twice(fn(x: int32) -> S12 {
+    return { a: x + k, b: x * k, c: x - k };
+  }, 3);
+  if (c12.a != 13 || c12.b != -70 || c12.c != -17) { return 30; }
+
+  var make: Fn(int64) -> S40 = fn(x: int64) -> S40 {
+    var s: S40;
+    for i in 0..5 { s.v[i] = x + (int64)k + (int64)i; }
+    return s;
+  };
+  var total: int64 = 0;
+  for i in 0..1000 {
+    var s: S40 = make((int64)i);
+    total = total + s.v[4];
+  }
+  if (total != 513500) { return 31; }
+
+  var scale: float32 = 2.0;
+  var wide: Fn(float32, int64, int64, int64, int64, int64, int64, int64, int64,
+               int32, float32) -> float64 =
+      fn(x: float32, a: int64, b: int64, c: int64, d: int64, e: int64,
+         f: int64, g: int64, h: int64, i: int32, y: float32) -> float64 {
+        return (float64)(x * scale) + (float64)(a + h) + (float64)i * 10.0 +
+               (float64)y;
+      };
+  var small: int32 = -5;
+  if (wide(1.5, 1, 0, 0, 0, 0, 0, 0, 8, small, 0.25) != -37.75) { return 32; }
+  return 0;
+}
+
+fn main() -> int32 {
+  var r: int32 = returns();
+  if (r != 0) { return r; }
+  r = arguments();
+  if (r != 0) { return r; }
+  return closures();
+}

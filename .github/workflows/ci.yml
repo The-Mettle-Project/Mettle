@@ -602,6 +602,12 @@ jobs:
           test "$(/tmp/interpolation)" = "interpolation total 12024"
           ./bin/mettle --release --build tests/test_interpolation_frees.mettle -o /tmp/interpolation_release
           test "$(/tmp/interpolation_release)" = "interpolation total 12024"
+          for case in closure_aggregates indirect_call_layout; do
+            ./bin/mettle --build tests/codegen/$case.mettle -o /tmp/$case
+            /tmp/$case
+            ./bin/mettle --release --build tests/codegen/$case.mettle -o /tmp/${case}_release
+            /tmp/${case}_release
+          done
 
       # GitHub's hosted macOS runners expose a paravirtual GPU without Metal 3,
       # so the steps that run kernels only run where the device has it.

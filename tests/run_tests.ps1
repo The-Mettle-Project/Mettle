@@ -22976,6 +22976,8 @@ $runFixtures = @(
      What = "the prefix-sum kernel claimed a loop whose accumulator or extra writes it got wrong" },
   @{ Name = "closure_aggregates"; Path = "tests/codegen/closure_aggregates.mettle"
      What = "a closure taking or returning a struct, string or tagged enum lost it" },
+  @{ Name = "indirect_call_layout"; Path = "tests/codegen/indirect_call_layout.mettle"
+     What = "a call through a function pointer or closure laid out its arguments or its aggregate result by the wrong types" },
   @{ Name = "deref_aggregate"; Path = "tests/codegen/deref_aggregate.mettle"
      What = "dereferencing a pointer to an aggregate copied only its first word" },
   @{ Name = "closure_field_assign"; Path = "tests/codegen/closure_field_assign.mettle"
