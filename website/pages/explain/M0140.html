@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>M0140: A fault that a run of the program on some input reaches | Mettle</title>
+<meta name="description" content="M0140: A fault that a run of the program on some input reaches" />
+<link rel="icon" href="../favicon.svg" type="image/svg+xml" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Crimson+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Courier+Prime:ital,wght@0,400;0,700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="../assets/doc.css" />
+</head>
+<body>
+<header class="bar"><div class="wrap">
+  <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="22" height="22" />Mettle</a>
+  <nav><a href="../index.html">Home</a><a href="../internals.html">Internals</a><a href="../reading-diagnostics.html">Diagnostics</a><a href="../reading-the-report.html">The report</a><a href="index.html" aria-current="page">Codes</a></nav>
+</div></header>
+<main class="wrap">
+<h1><span class="code">M0140</span>A fault that a run of the program on some input reaches</h1>
+<p class="lede">Reported by the compiler as an error or warning.</p>
+<pre><code>mettle explain M0140</code></pre>
+
+<p><code>mettle check</code> runs <code>main</code> in the compiler&#x27;s interpreter with the bytes of the file named by <code>argv[1]</code> as symbols. Each branch on them is turned the other way by the SMT solver, and each access whose offset or length comes from them asks the solver for a file that puts it out of bounds; every answer runs again. <code>--explore</code> adds random changes to the files. Either one reports a read or write outside a block, a use or free after free, a free of memory <code>malloc</code> did not return, a read of heap memory nothing wrote, an array index the bounds check stops, and a block still allocated when <code>main</code> returns. Every report names the input that reached it, so the program fails the same way when run on a file with those bytes. The interpreter only reads files while exploring.</p>
+<h3>Example</h3>
+<pre><code>if (count &gt; max) { return -1; }
+starts[count] = i + 1;   // M0140 on the input `,,,,`</code></pre>
+<p>Fix: run the program on the input in the message, then correct the test that let it through.</p>
+
+<h2>Related</h2>
+<ul class="codelist"><li><a href="E0001.html"><span class="c">E0001</span><span class="t">Lexical error</span></a></li><li><a href="E0002.html"><span class="c">E0002</span><span class="t">Syntax error</span></a></li><li><a href="E0003.html"><span class="c">E0003</span><span class="t">Semantic error</span></a></li><li><a href="E0004.html"><span class="c">E0004</span><span class="t">Type mismatch</span></a></li><li><a href="E0005.html"><span class="c">E0005</span><span class="t">Scope error</span></a></li><li><a href="E0006.html"><span class="c">E0006</span><span class="t">I/O error</span></a></li><li><a href="E0007.html"><span class="c">E0007</span><span class="t">Internal compiler error</span></a></li><li><a href="M0101.html"><span class="c">M0101</span><span class="t">Use after free</span></a></li></ul>
+
+</main>
+<footer class="foot"><div class="wrap">
+  <span>Generated from <code>src/error/error_explain.c</code>.</span>
+  <span class="sp"><a href="https://github.com/The-Mettle-Project/Mettle">GitHub</a></span>
+</div></footer>
+</body>
+</html>

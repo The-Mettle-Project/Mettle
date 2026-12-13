@@ -22,7 +22,7 @@
 <pre><code>mettle explain L0003</code></pre>
 
 <p>A struct with more than one region has no single address per element, so <code>&amp;a[i]</code> and indexing a <code>T*</code> cannot work. A packed field has no address at all.</p>
-<p>Fix: take <code>&amp;a[i].field</code>, hold the elements in an array or a slice, or copy the value out of the packed field.</p>
+<p>Fix: take <code>&amp;a[i].field</code>, hold the elements in an array or a slice, or copy the value out of the packed field. Memory you already have becomes a slice with <code>var a: T[] = { data: p, length: n };</code>.</p>
 
 <h2>Related</h2>
 <ul class="codelist"><li><a href="E0001.html"><span class="c">E0001</span><span class="t">Lexical error</span></a></li><li><a href="E0002.html"><span class="c">E0002</span><span class="t">Syntax error</span></a></li><li><a href="E0003.html"><span class="c">E0003</span><span class="t">Semantic error</span></a></li><li><a href="E0004.html"><span class="c">E0004</span><span class="t">Type mismatch</span></a></li><li><a href="E0005.html"><span class="c">E0005</span><span class="t">Scope error</span></a></li><li><a href="E0006.html"><span class="c">E0006</span><span class="t">I/O error</span></a></li><li><a href="E0007.html"><span class="c">E0007</span><span class="t">Internal compiler error</span></a></li><li><a href="M0101.html"><span class="c">M0101</span><span class="t">Use after free</span></a></li></ul>
