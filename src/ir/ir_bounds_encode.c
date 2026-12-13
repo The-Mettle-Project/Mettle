@@ -2264,128 +2264,167 @@ static int confined(Enc *e, int object) {
   return kind == BOUNDS_HEAP || kind == BOUNDS_LOCAL;
 }
 
+typedef struct {
+  size_t pc;
+  const IROperand *address;
+  const BoundsSummary *by;
+  size_t argument;
+} TracedWrite;
+
+typedef struct {
+  unsigned char *written;
+  int changes;
+  TracedWrite *later;
+  size_t later_count;
+  int *targets;
+  long long *spans;
+  size_t target_count;
+} RegionWrites;
+
+static void write_through(Enc *e, RegionWrites *r, size_t pc,
+                          const IROperand *address, const BoundsSummary *by,
+                          size_t argument) {
+  size_t origin = origin_of(e, address);
+  if (origin) {
+    r->written[origin - 1u] = 1;
+    return;
+  }
+  r->later = bounds_room(r->later, r->later_count, sizeof(TracedWrite));
+  TracedWrite *write = &r->later[r->later_count++];
+  write->pc = pc;
+  write->address = address;
+  write->by = by;
+  write->argument = argument;
+}
+
+static void write_by_call(Enc *e, RegionWrites *r, size_t pc,
+                          const char *callee) {
+  const IRInstruction *insn = &e->insns[pc];
+  const BoundsSummary *s = bounds_summary_of(e->out->summaries, callee);
+  if (!summary_visible(e, s) || s->parameter_count != insn->argument_count) {
+    r->changes = 1;
+    return;
+  }
+  r->changes |= s->writes_shared;
+  for (size_t g = 0; g < s->written_global_count; g++) {
+    size_t id = find_var(e, s->written_globals[g]);
+    if (id != (size_t)-1) {
+      r->written[id] = 1;
+      r->changes |= e->vars[id].object == BOUNDS_NO_OBJECT;
+    }
+  }
+  for (size_t a = 0; a < insn->argument_count; a++) {
+    if (s->writes_argument[a]) {
+      write_through(e, r, pc, &insn->arguments[a],
+                    s->exact_writes[a] ? s : NULL, a);
+    }
+  }
+}
+
+static int calls_a_writer(const IRInstruction *insn, const char *callee) {
+  int calls = insn->op == IR_OP_CALL ||
+              (insn->op == IR_OP_CALL_INDIRECT && callee);
+  return calls && touches_memory(insn) && !is_allocator(callee);
+}
+
+static void write_by_instruction(Enc *e, RegionWrites *r, size_t pc,
+                                 const char *callee) {
+  const IRInstruction *insn = &e->insns[pc];
+  if (calls_a_writer(insn, callee)) {
+    write_by_call(e, r, pc, callee);
+  } else if (insn->op == IR_OP_STORE) {
+    write_through(e, r, pc, &insn->dest, NULL, 0);
+  } else if (touches_memory(insn) &&
+             !(insn->op == IR_OP_CALL && insn->text &&
+               is_allocator(insn->text))) {
+    r->changes = 1;
+  }
+  if (insn->op != IR_OP_STORE && insn->op != IR_OP_NOP &&
+      is_name(&insn->dest)) {
+    r->written[var_id(e, insn->dest.name)] = 1;
+  }
+}
+
+static void add_span(RegionWrites *r, int object, long long at, long long width,
+                     long long stride) {
+  r->targets = bounds_room(r->targets, r->target_count, sizeof(int));
+  r->spans = bounds_room(r->spans, r->target_count, 3u * sizeof(long long));
+  r->spans[3u * r->target_count] = width > 0 ? at : LLONG_MIN;
+  r->spans[3u * r->target_count + 1u] = width;
+  r->spans[3u * r->target_count + 2u] = stride;
+  r->targets[r->target_count++] = object;
+}
+
+static void add_callee_spans(RegionWrites *r, const TracedWrite *write,
+                             int object, long long offset, long long stride) {
+  const BoundsSummary *by = write->by;
+  size_t before = r->target_count;
+  for (size_t k = 0; k < by->site_count; k++) {
+    const BoundsSummarySite *site = &by->sites[k];
+    long long at = offset, width = 0;
+    uint64_t words[4] = {0};
+    if (!site->store || site->object_parameter != (int)write->argument) {
+      continue;
+    }
+    if (offset != LLONG_MIN && !stride && !site->pass_count &&
+        smt_term_is_const(by->ctx, site->index) &&
+        smt_term_const_words(by->ctx, site->index, words)) {
+      at = offset + (long long)words[0];
+      width = (long long)site->width;
+    }
+    add_span(r, object, at, width, stride);
+  }
+  if (r->target_count == before) {
+    add_span(r, object, offset, 0, stride);
+  }
+}
+
+static void trace_writes(Enc *e, RegionWrites *r, size_t lo) {
+  for (size_t i = 0; i < r->later_count && !r->changes; i++) {
+    const TracedWrite *write = &r->later[i];
+    const IRInstruction *insn = &e->insns[write->pc];
+    long long offset = LLONG_MIN, stride = 0;
+    int object = traced_object(e, lo, write->pc, write->address, r->written,
+                               &offset, &stride);
+    if (!confined(e, object)) {
+      r->changes = 1;
+    } else if (write->by) {
+      add_callee_spans(r, write, object, offset, stride);
+    } else {
+      add_span(r, object, offset,
+               insn->op == IR_OP_STORE ? access_size(insn) : 0, stride);
+    }
+  }
+}
+
 static void regions_written(Enc *e, size_t lo, size_t hi,
                             unsigned char *written, int *changes,
                             int **targets, long long **spans,
                             size_t *target_count) {
+  RegionWrites r;
+  memset(&r, 0, sizeof(r));
   memset(written, 0, e->var_count);
-  *changes = 0;
-  *targets = NULL;
-  *spans = NULL;
-  *target_count = 0;
-  size_t *later = NULL, later_count = 0;
-  const IROperand **later_op = NULL;
-  const BoundsSummary **later_by = NULL;
-  size_t *later_arg = NULL;
-  for (size_t pc = lo; pc <= hi; pc++) {
-    const IRInstruction *insn = &e->insns[pc];
-    if (touches_memory(insn) && !known_memory_op(insn)) {
-      *changes = 1;
-      memset(written, 1, e->var_count);
-      return;
-    }
-    const char *callee = insn->op == IR_OP_CALL_INDIRECT && e->loop_end[lo] >= hi
+  r.written = written;
+  size_t pc = lo;
+  while (pc <= hi && (!touches_memory(&e->insns[pc]) ||
+                      known_memory_op(&e->insns[pc]))) {
+    int indirect = e->insns[pc].op == IR_OP_CALL_INDIRECT;
+    write_by_instruction(e, &r, pc,
+                         indirect && e->loop_end[lo] >= hi
                              ? loop_callee(e, lo, pc)
-                             : insn->text;
-    if ((insn->op == IR_OP_CALL || (insn->op == IR_OP_CALL_INDIRECT && callee)) &&
-        touches_memory(insn) && !is_allocator(callee)) {
-      const BoundsSummary *s =
-          bounds_summary_of(e->out->summaries, callee);
-      int known = summary_visible(e, s) &&
-                  s->parameter_count == insn->argument_count;
-      *changes |= !known || s->writes_shared;
-      for (size_t g = 0; known && g < s->written_global_count; g++) {
-        size_t id = find_var(e, s->written_globals[g]);
-        if (id == (size_t)-1) {
-          continue;
-        }
-        written[id] = 1;
-        if (e->vars[id].object == BOUNDS_NO_OBJECT) {
-          *changes = 1;
-        }
-      }
-      for (size_t a = 0; known && a < insn->argument_count; a++) {
-        size_t origin = origin_of(e, &insn->arguments[a]);
-        if (s->writes_argument[a] && origin) {
-          written[origin - 1u] = 1;
-        } else if (s->writes_argument[a]) {
-          later = realloc(later, (later_count + 1u) * sizeof(size_t));
-          later_op = realloc(later_op, (later_count + 1u) * sizeof(*later_op));
-          later_by = realloc(later_by, (later_count + 1u) * sizeof(*later_by));
-          later_arg = realloc(later_arg, (later_count + 1u) * sizeof(size_t));
-          later[later_count] = pc;
-          later_by[later_count] = s->exact_writes[a] ? s : NULL;
-          later_arg[later_count] = a;
-          later_op[later_count++] = &insn->arguments[a];
-        }
-      }
-    } else if (insn->op == IR_OP_STORE) {
-      size_t origin = origin_of(e, &insn->dest);
-      if (origin) {
-        written[origin - 1u] = 1;
-      } else {
-        later = realloc(later, (later_count + 1u) * sizeof(size_t));
-        later_op = realloc(later_op, (later_count + 1u) * sizeof(*later_op));
-        later_by = realloc(later_by, (later_count + 1u) * sizeof(*later_by));
-        later_arg = realloc(later_arg, (later_count + 1u) * sizeof(size_t));
-        later[later_count] = pc;
-        later_by[later_count] = NULL;
-        later_arg[later_count] = 0;
-        later_op[later_count++] = &insn->dest;
-      }
-    } else if (touches_memory(insn) &&
-               !(insn->op == IR_OP_CALL && insn->text &&
-                 is_allocator(insn->text))) {
-      *changes = 1;
-    }
-    if (insn->op != IR_OP_STORE && insn->op != IR_OP_NOP &&
-        is_name(&insn->dest)) {
-      written[var_id(e, insn->dest.name)] = 1;
-    }
+                             : e->insns[pc].text);
+    pc++;
   }
-  for (size_t i = 0; i < later_count && !*changes; i++) {
-    long long offset = LLONG_MIN, stride = 0;
-    int object =
-        traced_object(e, lo, later[i], later_op[i], written, &offset, &stride);
-    if (!confined(e, object)) {
-      *changes = 1;
-      break;
-    }
-    const IRInstruction *insn = &e->insns[later[i]];
-    const BoundsSummary *by = later_by[i];
-    size_t sites = by ? by->site_count : 0u, pushed = 0;
-    for (size_t k = 0; k <= sites; k++) {
-      long long at = offset, width = 0;
-      if (k < sites) {
-        const BoundsSummarySite *site = &by->sites[k];
-        uint64_t words[4] = {0};
-        if (!site->store || site->object_parameter != (int)later_arg[i]) {
-          continue;
-        }
-        if (offset != LLONG_MIN && !stride && !site->pass_count &&
-            smt_term_is_const(by->ctx, site->index) &&
-            smt_term_const_words(by->ctx, site->index, words)) {
-          at = offset + (long long)words[0];
-          width = (long long)site->width;
-        }
-      } else if (by && pushed) {
-        break;
-      } else {
-        width = insn->op == IR_OP_STORE ? access_size(insn) : 0;
-      }
-      *targets = realloc(*targets, (*target_count + 1u) * sizeof(int));
-      *spans = realloc(*spans, (*target_count + 1u) * 3u * sizeof(long long));
-      (*spans)[3u * *target_count] = width > 0 ? at : LLONG_MIN;
-      (*spans)[3u * *target_count + 1u] = width;
-      (*spans)[3u * *target_count + 2u] = stride;
-      (*targets)[(*target_count)++] = object;
-      pushed++;
-    }
+  if (pc <= hi) {
+    r.changes = 1;
+    memset(written, 1, e->var_count);
   }
-  free(later);
-  free(later_op);
-  free(later_by);
-  free(later_arg);
+  trace_writes(e, &r, lo);
+  free(r.later);
+  *changes = r.changes;
+  *targets = r.targets;
+  *spans = r.spans;
+  *target_count = r.target_count;
 }
 
 typedef struct {
@@ -5984,20 +6023,91 @@ static void apply_outs(Enc *e, const BoundsSummary *s, const BoundsValue *args) 
   }
 }
 
+static int call_ends_path(Enc *e, const char *name, const BoundsSummary *s) {
+  if (bounds_is_trap(name)) {
+    e->trap = smt_or(e->ctx, e->trap, e->reach);
+    e->reach = smt_false(e->ctx);
+    return 1;
+  }
+  if (bounds_exits_process(name) || (s && s->never_returns)) {
+    call_may_exit(e);
+    e->reach = smt_false(e->ctx);
+    return 1;
+  }
+  return 0;
+}
+
+static int step_runtime_call(Enc *e, const IRInstruction *insn,
+                             const BoundsValue *args) {
+  const char *name = insn->text;
+  if (step_allocation(e, insn, args) || step_runtime_string(e, insn, args)) {
+    return 1;
+  }
+  note_block_call(e, name, args, insn->argument_count);
+  globals_may_be_read(e);
+  if (!block_call_writes(e, name, args, insn->argument_count)) {
+    return 0;
+  }
+  write_operand(e, &insn->dest, plain(opaque(e, "o:result")));
+  return 1;
+}
+
+static void link_result(Enc *e, BoundsValue result) {
+  SmtCtx *ctx = e->ctx;
+  if (result.object != BOUNDS_NO_OBJECT || !result.term) {
+    return;
+  }
+  for (size_t i = 0; i < e->link_count; i++) {
+    SmtTerm same = smt_eq(ctx, smt_resize(ctx, result.term, 64, 1),
+                          smt_resize(ctx, e->link_value[i], 64, 1));
+    e->out->facts = smt_and(ctx, e->out->facts,
+                            smt_or(ctx, smt_not(ctx, e->link_maybe[i]), same));
+  }
+}
+
+static BoundsValue step_opaque_call(Enc *e, const IRInstruction *insn,
+                                    const BoundsValue *args) {
+  prepare_entries(e, NULL, args, insn->argument_count);
+  for (size_t i = 0; i < insn->argument_count && !e->quiet; i++) {
+    hand_over(e, args[i].object);
+  }
+  call_writes(e, NULL, args, insn->argument_count);
+  return plain(opaque(e, "o:result"));
+}
+
+static BoundsValue step_summarized_call(Enc *e, BoundsSummary *s,
+                                        const IRInstruction *insn,
+                                        const BoundsValue *args) {
+  prepare_entries(e, s, args, insn->argument_count);
+  if (!e->quiet) {
+    apply_summary_sites(e, s, insn, args);
+    apply_temporal(e, s, insn, args);
+  }
+  for (size_t i = 0; i < insn->argument_count && !e->quiet; i++) {
+    if (!s->writes_shared &&
+        (!s->writes_argument[i] || writes_exactly(s, i))) {
+      escape_held(e, args[i].object);
+    } else {
+      hand_over(e, args[i].object);
+    }
+  }
+  call_writes(e, s, args, insn->argument_count);
+  if (!e->quiet) {
+    apply_keeps(e, s, insn, args);
+    apply_outs(e, s, args);
+  }
+  BoundsValue result = call_result(e, s, insn, args);
+  link_result(e, result);
+  return result;
+}
+
 static void step_call(Enc *e, const IRInstruction *insn) {
   const char *name = insn->text;
   if (name && strncmp(name, "__mettle_", 9) == 0) {
     return;
   }
-  if (name && bounds_is_trap(name)) {
-    e->trap = smt_or(e->ctx, e->trap, e->reach);
-    e->reach = smt_false(e->ctx);
-    return;
-  }
   BoundsSummary *s = name ? bounds_summary_of(e->out->summaries, name) : NULL;
-  if (name && (bounds_exits_process(name) || (s && s->never_returns))) {
-    call_may_exit(e);
-    e->reach = smt_false(e->ctx);
+  if (name && call_ends_path(e, name, s)) {
     return;
   }
   e->link_count = 0;
@@ -6006,55 +6116,21 @@ static void step_call(Enc *e, const IRInstruction *insn) {
   for (size_t i = 0; i < insn->argument_count; i++) {
     args[i] = read_operand(e, &insn->arguments[i]);
   }
-  if (name && !s &&
-      (step_allocation(e, insn, args) || step_runtime_string(e, insn, args))) {
-    free(args);
-    return;
-  }
   if (name && !s) {
-    note_block_call(e, name, args, insn->argument_count);
+    if (step_runtime_call(e, insn, args)) {
+      free(args);
+      return;
+    }
+  } else {
+    globals_may_be_read(e);
   }
-  globals_may_be_read(e);
   if (!name || (s && s->may_exit)) {
     call_may_exit(e);
   }
-  if (name && !s && block_call_writes(e, name, args, insn->argument_count)) {
-    write_operand(e, &insn->dest, plain(opaque(e, "o:result")));
-    free(args);
-    return;
-  }
-  int usable = summary_visible(e, s) &&
-               s->parameter_count == insn->argument_count;
-  prepare_entries(e, usable ? s : NULL, args, insn->argument_count);
-  if (usable && !e->quiet) {
-    apply_summary_sites(e, s, insn, args);
-    apply_temporal(e, s, insn, args);
-  }
-  for (size_t i = 0; i < insn->argument_count && !e->quiet; i++) {
-    if (usable && !s->writes_shared &&
-        (!s->writes_argument[i] || writes_exactly(s, i))) {
-      escape_held(e, args[i].object);
-    } else {
-      hand_over(e, args[i].object);
-    }
-  }
-  call_writes(e, usable ? s : NULL, args, insn->argument_count);
-  if (usable && !e->quiet) {
-    apply_keeps(e, s, insn, args);
-    apply_outs(e, s, args);
-  }
-  BoundsValue result = usable ? call_result(e, s, insn, args)
-                              : plain(opaque(e, "o:result"));
-  for (size_t i = 0; usable && i < e->link_count; i++) {
-    if (result.object != BOUNDS_NO_OBJECT || !result.term) {
-      break;
-    }
-    SmtCtx *ctx = e->ctx;
-    SmtTerm same = smt_eq(ctx, smt_resize(ctx, result.term, 64, 1),
-                          smt_resize(ctx, e->link_value[i], 64, 1));
-    e->out->facts = smt_and(ctx, e->out->facts,
-                            smt_or(ctx, smt_not(ctx, e->link_maybe[i]), same));
-  }
+  BoundsValue result =
+      summary_visible(e, s) && s->parameter_count == insn->argument_count
+          ? step_summarized_call(e, s, insn, args)
+          : step_opaque_call(e, insn, args);
   e->link_count = 0;
   write_operand(e, &insn->dest, result);
   free(args);
@@ -6281,6 +6357,75 @@ static void record_keeps(Enc *e, const IRInstruction *insn) {
   }
 }
 
+static int whole_word_size(long long size) {
+  return size == 1 || size == 2 || size == 4 || size == 8;
+}
+
+static void collect_return_outs(Enc *e, BoundsReturn *r, BoundsValue result) {
+  const BoundsFunction *f = e->out;
+  for (size_t i = 0; i < e->cells.count && r->out_count < BOUNDS_OUTS; i++) {
+    const Cell *c = &e->cells.items[i];
+    const BoundsObject *o = &f->objects[c->object];
+    int own = c->object == result.object && o->kind == BOUNDS_HEAP &&
+              o->allocated;
+    int derived = c->value.object != BOUNDS_NO_OBJECT &&
+                  f->objects[c->value.object].kind == BOUNDS_DEREF &&
+                  f->objects[c->value.object].base;
+    SmtTerm value = derived ? as_word(e, c->value) : c->value.term;
+    if (derived && smt_term_kind(e->ctx, value) == SMT_K_VAR) {
+      continue;
+    }
+    if (c->at || (!own && (o->kind != BOUNDS_PARAMETER || o->argument < 0)) ||
+        (c->value.object != BOUNDS_NO_OBJECT && !derived) || !value ||
+        !whole_word_size(c->size) ||
+        !bounds_vars_within(e->ctx, value, "p:", NULL)) {
+      continue;
+    }
+    BoundsOut *out = &r->outs[r->out_count++];
+    out->parameter = own ? -1 : o->argument;
+    out->offset = c->offset;
+    out->size = c->size;
+    out->term = value;
+  }
+}
+
+static void collect_return_fields(Enc *e, BoundsReturn *r, BoundsValue result,
+                                  const IRInstruction *insn) {
+  const BoundsFunction *f = e->out;
+  if (result.object == BOUNDS_NO_OBJECT ||
+      f->objects[result.object].kind != BOUNDS_LOCAL ||
+      returns_pointer_type(e->fn)) {
+    return;
+  }
+  for (size_t i = 0; i < e->cells.count; i++) {
+    const Cell *c = &e->cells.items[i];
+    BoundsPath path;
+    memset(&path, 0, sizeof(path));
+    if (c->object != result.object || c->at || c->size != 8 ||
+        c->value.object == BOUNDS_NO_OBJECT ||
+        r->field_count == BOUNDS_RESULT_FIELDS) {
+      continue;
+    }
+    const BoundsObject *held = &f->objects[c->value.object];
+    int dead = held->kind == BOUNDS_LOCAL &&
+               c->value.object != result.object && e->fn->name;
+    if (!dead && !path_of(e, c->value.object, &path)) {
+      continue;
+    }
+    BoundsField *field = &r->fields[r->field_count++];
+    memset(field, 0, sizeof(*field));
+    field->offset = c->offset;
+    field->path = path;
+    if (dead) {
+      field->dead = held->name ? held->name : "a local";
+      field->frame = e->fn->name;
+      field->location = insn->location;
+    } else if (bounds_vars_within(e->ctx, c->value.term, "p:", NULL)) {
+      field->term = c->value.term;
+    }
+  }
+}
+
 static void step_return(Enc *e, const IRInstruction *insn) {
   BoundsFunction *f = e->out;
   if (e->replaying) {
@@ -6298,64 +6443,8 @@ static void step_return(Enc *e, const IRInstruction *insn) {
   r->value = result;
   r->field_count = 0;
   r->out_count = 0;
-  for (size_t i = 0; i < e->cells.count && r->out_count < BOUNDS_OUTS; i++) {
-    const Cell *c = &e->cells.items[i];
-    const BoundsObject *o = &f->objects[c->object];
-    int own = c->object == result.object && o->kind == BOUNDS_HEAP &&
-              o->allocated;
-    int derived = c->value.object != BOUNDS_NO_OBJECT &&
-                  f->objects[c->value.object].kind == BOUNDS_DEREF &&
-                  f->objects[c->value.object].base;
-    SmtTerm value = derived ? as_word(e, c->value) : c->value.term;
-    if (derived && smt_term_kind(e->ctx, value) == SMT_K_VAR) {
-      continue;
-    }
-    if (c->at || (!own && (o->kind != BOUNDS_PARAMETER || o->argument < 0)) ||
-        (c->value.object != BOUNDS_NO_OBJECT && !derived) || !value ||
-        (c->size != 1 && c->size != 2 && c->size != 4 && c->size != 8) ||
-        !bounds_vars_within(e->ctx, value, "p:", NULL)) {
-      continue;
-    }
-    BoundsOut *out = &r->outs[r->out_count++];
-    out->parameter = own ? -1 : o->argument;
-    out->offset = c->offset;
-    out->size = c->size;
-    out->term = value;
-  }
-  if (result.object != BOUNDS_NO_OBJECT &&
-      f->objects[result.object].kind == BOUNDS_LOCAL &&
-      !returns_pointer_type(e->fn)) {
-    for (size_t i = 0; i < e->cells.count; i++) {
-      const Cell *c = &e->cells.items[i];
-      BoundsPath path;
-      memset(&path, 0, sizeof(path));
-      if (c->object != result.object || c->at || c->size != 8 ||
-          c->value.object == BOUNDS_NO_OBJECT ||
-          r->field_count == BOUNDS_RESULT_FIELDS) {
-        continue;
-      }
-      const BoundsObject *held = &f->objects[c->value.object];
-      int dead = held->kind == BOUNDS_LOCAL &&
-                 c->value.object != result.object && e->fn->name;
-      if (!dead && !path_of(e, c->value.object, &path)) {
-        continue;
-      }
-      BoundsField *field = &r->fields[r->field_count++];
-      memset(field, 0, sizeof(*field));
-      field->offset = c->offset;
-      field->path = path;
-      if (dead) {
-        field->dead = held->name ? held->name : "a local";
-        field->frame = e->fn->name;
-        field->location = insn->location;
-        field->term = 0;
-        continue;
-      }
-      field->term = bounds_vars_within(e->ctx, c->value.term, "p:", NULL)
-                        ? c->value.term
-                        : 0;
-    }
-  }
+  collect_return_outs(e, r, result);
+  collect_return_fields(e, r, result, insn);
   r->fresh = result.object != BOUNDS_NO_OBJECT &&
              f->objects[result.object].allocated &&
              freed_of(e, result.object) == smt_false(e->ctx) &&

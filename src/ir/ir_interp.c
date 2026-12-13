@@ -2514,6 +2514,58 @@ static IIBinOp ii_binop_of(const char *op) {
   return II_BIN_NONE;
 }
 
+static double ii_float_arithmetic(IIBinOp code, double x, double y,
+                                  int narrow) {
+  float fx = (float)x, fy = (float)y;
+  switch (code) {
+  case II_BIN_ADD: return narrow ? (double)(float)(fx + fy) : x + y;
+  case II_BIN_SUB: return narrow ? (double)(float)(fx - fy) : x - y;
+  case II_BIN_MUL: return narrow ? (double)(float)(fx * fy) : x * y;
+  default: return narrow ? (double)(float)(fx / fy) : x / y;
+  }
+}
+
+static int ii_float_binary(IRInterpMachine *machine, IIBinOp code,
+                           const IRInstruction *insn, double x, double y,
+                           IRInterpValue *out) {
+  switch (code) {
+  case II_BIN_ADD:
+  case II_BIN_SUB:
+  case II_BIN_MUL:
+  case II_BIN_DIV:
+    *out = ii_float_value(
+        ii_float_arithmetic(code, x, y, insn->float_bits == 32));
+    return 1;
+  case II_BIN_EQ: *out = ii_int_value(x == y); return 1;
+  case II_BIN_NE: *out = ii_int_value(x != y); return 1;
+  case II_BIN_LT: *out = ii_int_value(x < y); return 1;
+  case II_BIN_LE: *out = ii_int_value(x <= y); return 1;
+  case II_BIN_GT: *out = ii_int_value(x > y); return 1;
+  case II_BIN_GE: *out = ii_int_value(x >= y); return 1;
+  default:
+    ii_fail(machine, IR_INTERP_UNSUPPORTED, "float binary op");
+    return 0;
+  }
+}
+
+static int ii_int_divide(IRInterpMachine *machine, IIBinOp code, long long sx,
+                         long long sy, int is_unsigned, IRInterpValue *out) {
+  unsigned long long ux = (unsigned long long)sx;
+  unsigned long long uy = (unsigned long long)sy;
+  if (sy == 0) {
+    ii_fail(machine, IR_INTERP_TRAP, "integer divide trap");
+    return 0;
+  }
+  if (is_unsigned) {
+    *out = ii_int_value((long long)(code == II_BIN_DIV ? ux / uy : ux % uy));
+  } else if (sy == -1) {
+    *out = ii_int_value(code == II_BIN_DIV ? (long long)(0ULL - ux) : 0);
+  } else {
+    *out = ii_int_value(code == II_BIN_DIV ? sx / sy : sx % sy);
+  }
+  return 1;
+}
+
 static int ii_binary_concrete(IRInterpMachine *machine,
                               const IRInstruction *insn,
                               const IRInterpValue *a, const IRInterpValue *b,
@@ -2524,41 +2576,8 @@ static int ii_binary_concrete(IRInterpMachine *machine,
   IIBinOp code = ii_binop_of(insn->text ? insn->text : "?");
 
   if (insn->is_float) {
-    double x = ii_as_float(a);
-    double y = ii_as_float(b);
-    int narrow = insn->float_bits == 32;
-    switch (code) {
-    case II_BIN_ADD:
-    case II_BIN_SUB:
-    case II_BIN_MUL:
-    case II_BIN_DIV: {
-      double r;
-      if (narrow) {
-        float fx = (float)x, fy = (float)y;
-        float fr = code == II_BIN_ADD   ? fx + fy
-                   : code == II_BIN_SUB ? fx - fy
-                   : code == II_BIN_MUL ? fx * fy
-                                        : fx / fy;
-        r = (double)fr;
-      } else {
-        r = code == II_BIN_ADD   ? x + y
-            : code == II_BIN_SUB ? x - y
-            : code == II_BIN_MUL ? x * y
-                                 : x / y;
-      }
-      *out = ii_float_value(r);
-      return 1;
-    }
-    case II_BIN_EQ: *out = ii_int_value(x == y); return 1;
-    case II_BIN_NE: *out = ii_int_value(x != y); return 1;
-    case II_BIN_LT: *out = ii_int_value(x < y); return 1;
-    case II_BIN_LE: *out = ii_int_value(x <= y); return 1;
-    case II_BIN_GT: *out = ii_int_value(x > y); return 1;
-    case II_BIN_GE: *out = ii_int_value(x >= y); return 1;
-    default:
-      ii_fail(machine, IR_INTERP_UNSUPPORTED, "float binary op");
-      return 0;
-    }
+    return ii_float_binary(machine, code, insn, ii_as_float(a), ii_as_float(b),
+                           out);
   }
 
   long long sx = ii_as_int(a);
@@ -2585,26 +2604,8 @@ static int ii_binary_concrete(IRInterpMachine *machine,
     }
     return 1;
   case II_BIN_DIV:
-  case II_BIN_REM: {
-    if (sy == 0) {
-      ii_fail(machine, IR_INTERP_TRAP, "integer divide trap");
-      return 0;
-    }
-    if (!is_unsigned && sy == -1) {
-      *out = ii_int_value(code == II_BIN_DIV
-                              ? (long long)(0ULL - (unsigned long long)sx)
-                              : 0);
-      return 1;
-    }
-    long long q;
-    if (is_unsigned) {
-      q = code == II_BIN_DIV ? (long long)(ux / uy) : (long long)(ux % uy);
-    } else {
-      q = code == II_BIN_DIV ? sx / sy : sx % sy;
-    }
-    *out = ii_int_value(q);
-    return 1;
-  }
+  case II_BIN_REM:
+    return ii_int_divide(machine, code, sx, sy, is_unsigned, out);
   case II_BIN_EQ: *out = ii_int_value(sx == sy); return 1;
   case II_BIN_NE: *out = ii_int_value(sx != sy); return 1;
   case II_BIN_LT:
@@ -3858,11 +3859,11 @@ static int ii_extern_handle(IRInterpMachine *machine, const char *name,
   return II_EXTERN_UNHANDLED;
 }
 
-static int ii_extern_memory(IRInterpMachine *machine, const char *name,
-                        const IRInterpValue *args, size_t arg_count,
-                        IRInterpValue *result) {
-  if ((strcmp(name, "mmap") == 0 && arg_count >= 2) ||
-      (strcmp(name, "VirtualAlloc") == 0 && arg_count >= 2)) {
+static int ii_extern_pages(IRInterpMachine *machine, const char *name,
+                           const IRInterpValue *args, size_t arg_count,
+                           IRInterpValue *result) {
+  if (arg_count >= 2 && (strcmp(name, "mmap") == 0 ||
+                         strcmp(name, "VirtualAlloc") == 0)) {
     long long size = ii_as_int(&args[1]);
     unsigned long long addr = 0;
     if (size <= 0 || size > machine->max_buffer_size ||
@@ -3877,8 +3878,8 @@ static int ii_extern_memory(IRInterpMachine *machine, const char *name,
     *result = ii_int_value((long long)addr);
     return 1;
   }
-  if ((strcmp(name, "munmap") == 0 && arg_count >= 1) ||
-      (strcmp(name, "VirtualFree") == 0 && arg_count >= 1)) {
+  if (arg_count >= 1 && (strcmp(name, "munmap") == 0 ||
+                         strcmp(name, "VirtualFree") == 0)) {
     unsigned long long addr = (unsigned long long)ii_as_int(&args[0]);
     long long offset = 0;
     IIBuffer *buf = addr ? ii_addr_to_buffer(machine, addr, 0, &offset) : NULL;
@@ -3889,111 +3890,136 @@ static int ii_extern_memory(IRInterpMachine *machine, const char *name,
     *result = ii_int_value(0);
     return 1;
   }
-  if (strcmp(name, "free") == 0 && arg_count == 1 && ir_trace_collecting()) {
-    ir_trace_record("free", name, machine->current_call_loc.filename,
-                    machine->current_call_loc.line,
-                    machine->current_call_loc.column, ii_as_int(&args[0]));
+  return II_EXTERN_UNHANDLED;
+}
+
+static int ii_explore_free(IRInterpMachine *machine, unsigned long long addr) {
+  IIBuffer *raw = ii_raw_buffer(machine, addr);
+  char detail[200], block[64];
+  if (!raw || !raw->heap) {
+    ii_fail(machine, IR_INTERP_TRAP, "frees memory malloc did not return");
+    return 0;
   }
-  if (strcmp(name, "mettle_string_free") == 0 && arg_count == 1) {
-    unsigned long long record = (unsigned long long)ii_as_int(&args[0]);
-    long long record_offset = 0;
-    IIBuffer *record_buf =
-        record ? ii_addr_to_buffer(machine, record, 16, &record_offset) : NULL;
-    if (record_buf) {
-      unsigned long long chars = 0;
-      long long chars_offset = 0;
-      chars = ii_pointer_at(machine, record_buf->data + record_offset);
-      IIBuffer *chars_buf =
-          chars ? ii_addr_to_buffer(machine, chars, 0, &chars_offset) : NULL;
-      if (chars_buf && chars_offset == 0) {
-        chars_buf->freed = 1;
-      }
+  ii_block_name(raw, block, sizeof(block));
+  if (raw->freed) {
+    snprintf(detail, sizeof(detail), "frees %s a second time", block);
+    ii_fail(machine, IR_INTERP_TRAP, detail);
+    return 0;
+  }
+  if (addr != raw->base) {
+    snprintf(detail, sizeof(detail), "frees a pointer %lld bytes into %s",
+             (long long)(addr - raw->base), block);
+    ii_fail(machine, IR_INTERP_TRAP, detail);
+    return 0;
+  }
+  return 1;
+}
+
+static int ii_extern_free(IRInterpMachine *machine, unsigned long long addr) {
+  long long offset = 0;
+  IIBuffer *buf;
+  if (ir_trace_collecting()) {
+    ir_trace_record("free", "free", machine->current_call_loc.filename,
+                    machine->current_call_loc.line,
+                    machine->current_call_loc.column, (long long)addr);
+  }
+  if (addr == 0) {
+    return 1;
+  }
+  if (machine->explore && !ii_explore_free(machine, addr)) {
+    return -1;
+  }
+  buf = ii_addr_to_buffer(machine, addr, 0, &offset);
+  if (!buf || offset != 0) {
+    return -1;
+  }
+  buf->freed = 1;
+  return 1;
+}
+
+static void ii_free_string(IRInterpMachine *machine,
+                           unsigned long long record) {
+  long long record_offset = 0, chars_offset = 0;
+  IIBuffer *record_buf =
+      record ? ii_addr_to_buffer(machine, record, 16, &record_offset) : NULL;
+  unsigned long long chars =
+      record_buf ? ii_pointer_at(machine, record_buf->data + record_offset) : 0;
+  IIBuffer *chars_buf =
+      chars ? ii_addr_to_buffer(machine, chars, 0, &chars_offset) : NULL;
+  if (chars_buf && chars_offset == 0) {
+    chars_buf->freed = 1;
+  }
+}
+
+static void ii_move_block(IRInterpMachine *machine, unsigned long long from,
+                          unsigned long long to, long long size) {
+  long long src_off = 0, dst_off = 0;
+  IIBuffer *src = ii_addr_to_buffer(machine, from, size, &src_off);
+  IIBuffer *dst = ii_addr_to_buffer(machine, to, size, &dst_off);
+  if (src && dst) {
+    memcpy(dst->data + dst_off, src->data + src_off, (size_t)size);
+    cc_copy(machine, dst, dst_off, src, src_off, size);
+  }
+  if (src) {
+    src->freed = 1;
+  }
+}
+
+static int ii_extern_realloc(IRInterpMachine *machine,
+                             const IRInterpValue *args, IRInterpValue *result) {
+  unsigned long long old_addr = (unsigned long long)ii_as_int(&args[0]);
+  long long new_size = ii_as_int(&args[1]);
+  long long old_size, at = 0;
+  unsigned long long addr;
+  IIBuffer *made;
+  if (machine->explore && (new_size < 0 || new_size > (1ll << 24))) {
+    *result = ii_int_value(0);
+    return 1;
+  }
+  if (new_size < 0 || new_size > machine->max_buffer_size ||
+      !ii_heap_charge(machine, new_size)) {
+    return -1;
+  }
+  old_size = old_addr ? ii_buffer_size_at(machine, old_addr) : 0;
+  if (old_addr && old_size < 0) {
+    return -1;
+  }
+  addr = ir_interp_add_buffer(machine, NULL, new_size);
+  if (!addr) {
+    return -1;
+  }
+  made = ii_addr_to_buffer(machine, addr, 0, &at);
+  if (made) {
+    made->heap = 1;
+    made->alloc_line = machine->current_call_loc.line;
+    made->alloc_file = machine->current_call_loc.filename;
+    if (machine->cc) {
+      made->cc_size = cc_alloc_size(machine, &args[1], 1, new_size);
     }
+  }
+  if (old_addr) {
+    ii_move_block(machine, old_addr, addr,
+                  old_size < new_size ? old_size : new_size);
+  }
+  *result = ii_int_value((long long)addr);
+  return 1;
+}
+
+static int ii_extern_memory(IRInterpMachine *machine, const char *name,
+                            const IRInterpValue *args, size_t arg_count,
+                            IRInterpValue *result) {
+  if (strcmp(name, "mettle_string_free") == 0 && arg_count == 1) {
+    ii_free_string(machine, (unsigned long long)ii_as_int(&args[0]));
     *result = ii_int_value(0);
     return 1;
   }
   if (strcmp(name, "free") == 0 && arg_count == 1) {
-    unsigned long long addr = (unsigned long long)ii_as_int(&args[0]);
-    if (addr == 0) {
-      return 1;
-    }
-    long long offset = 0;
-    if (machine->explore) {
-      IIBuffer *raw = ii_raw_buffer(machine, addr);
-      char detail[200], block[64];
-      if (!raw || !raw->heap) {
-        snprintf(detail, sizeof(detail), "frees memory malloc did not return");
-        ii_fail(machine, IR_INTERP_TRAP, detail);
-        return -1;
-      }
-      ii_block_name(raw, block, sizeof(block));
-      if (raw->freed) {
-        snprintf(detail, sizeof(detail), "frees %s a second time", block);
-        ii_fail(machine, IR_INTERP_TRAP, detail);
-        return -1;
-      }
-      if (addr != raw->base) {
-        snprintf(detail, sizeof(detail), "frees a pointer %lld bytes into %s",
-                 (long long)(addr - raw->base), block);
-        ii_fail(machine, IR_INTERP_TRAP, detail);
-        return -1;
-      }
-    }
-    IIBuffer *buf = ii_addr_to_buffer(machine, addr, 0, &offset);
-    if (!buf || offset != 0) {
-      return -1;
-    }
-    buf->freed = 1;
-    return 1;
+    return ii_extern_free(machine, (unsigned long long)ii_as_int(&args[0]));
   }
   if (strcmp(name, "realloc") == 0 && arg_count == 2) {
-    unsigned long long old_addr = (unsigned long long)ii_as_int(&args[0]);
-    long long new_size = ii_as_int(&args[1]);
-    if (machine->explore && (new_size < 0 || new_size > (1ll << 24))) {
-      *result = ii_int_value(0);
-      return 1;
-    }
-    if (new_size < 0 || new_size > machine->max_buffer_size ||
-        !ii_heap_charge(machine, new_size)) {
-      return -1;
-    }
-    long long old_size = old_addr ? ii_buffer_size_at(machine, old_addr) : 0;
-    if (old_addr && old_size < 0) {
-      return -1;
-    }
-    unsigned long long addr = ir_interp_add_buffer(machine, NULL, new_size);
-    if (!addr) {
-      return -1;
-    }
-    {
-      long long at = 0;
-      IIBuffer *made = ii_addr_to_buffer(machine, addr, 0, &at);
-      if (made) {
-        made->heap = 1;
-        made->alloc_line = machine->current_call_loc.line;
-        made->alloc_file = machine->current_call_loc.filename;
-        if (machine->cc) {
-          made->cc_size = cc_alloc_size(machine, &args[1], 1, new_size);
-        }
-      }
-    }
-    if (old_addr) {
-      long long copy = old_size < new_size ? old_size : new_size;
-      long long src_off = 0, dst_off = 0;
-      IIBuffer *src = ii_addr_to_buffer(machine, old_addr, copy, &src_off);
-      IIBuffer *dst = ii_addr_to_buffer(machine, addr, copy, &dst_off);
-      if (src && dst) {
-        memcpy(dst->data + dst_off, src->data + src_off, (size_t)copy);
-        cc_copy(machine, dst, dst_off, src, src_off, copy);
-      }
-      if (src) {
-        src->freed = 1;
-      }
-    }
-    *result = ii_int_value((long long)addr);
-    return 1;
+    return ii_extern_realloc(machine, args, result);
   }
-  return II_EXTERN_UNHANDLED;
+  return ii_extern_pages(machine, name, args, arg_count, result);
 }
 
 static int ii_extern_block(IRInterpMachine *machine, const char *name,
@@ -6787,6 +6813,100 @@ static int ii_check_prove(IRInterpMachine *machine, IIFrame *frame,
   return 1;
 }
 
+static int ii_fetch_call_args(IRInterpMachine *machine, IIFrame *frame,
+                              const IRInstruction *insn,
+                              IRInterpValue *call_args) {
+  for (size_t i = 0; i < insn->argument_count; i++) {
+    const IROperand *arg = &insn->arguments[i];
+    unsigned long long chars = 0, record = 0;
+    if (arg->kind != IR_OPERAND_STRING) {
+      if (!ii_fetch(machine, frame, arg, &call_args[i])) {
+        return 0;
+      }
+      continue;
+    }
+    if (!ii_string_literal(machine, arg->name, ir_operand_string_length(arg),
+                           &chars, &record)) {
+      return 0;
+    }
+    call_args[i] = ii_int_value(
+        (long long)(ii_callee_param_is_cstring(machine, insn->text, i)
+                        ? chars
+                        : record));
+  }
+  return 1;
+}
+
+static int ii_call_syscall(IRInterpMachine *machine, IIFrame *frame,
+                           const IRInstruction *insn,
+                           const IRInterpValue *call_args) {
+  IRInterpValue result = ii_int_value(0);
+  if (machine->explore) {
+    ii_fail(machine, IR_INTERP_UNSUPPORTED, "syscall while exploring");
+    return 0;
+  }
+  return ii_syscall(machine, call_args, insn->argument_count, &result) &&
+         ii_store_dest(machine, frame, &insn->dest, &result);
+}
+
+static int ii_call_builtin(IRInterpMachine *machine, const IRInstruction *insn,
+                           IRInterpValue *call_args, IRInterpValue *result,
+                           int *handled) {
+  MtlcIntrinsic intrinsic = insn->intrinsic;
+  if (machine->gpu.active && ii_gpu_index_intrinsic(machine, intrinsic, result)) {
+    *handled = 1;
+    return 1;
+  }
+  if (machine->num) {
+    if (!ii_sym_extern(machine, insn->text, call_args, insn->argument_count,
+                       result, handled)) {
+      return 0;
+    }
+    if (*handled) {
+      return 1;
+    }
+  }
+  if (!machine->gpu.active) {
+    return 1;
+  }
+  if (intrinsic == MTLC_INTRINSIC_NONE) {
+    intrinsic = ir_intrinsic_from_name(insn->text);
+  }
+  return intrinsic == MTLC_INTRINSIC_NONE ||
+         ii_gpu_checked_device_call(machine, insn, intrinsic, call_args,
+                                    insn->argument_count, result, handled);
+}
+
+static int ii_call_extern(IRInterpMachine *machine, const IRInstruction *insn,
+                          IRInterpValue *call_args, IRInterpValue *result) {
+  size_t buffers_before = machine->buffer_count;
+  long long fuel_before = machine->fuel;
+  int handled;
+  machine->current_call_loc = insn->location;
+  handled = ii_extern_call(machine, insn->text, call_args,
+                           insn->argument_count, result);
+  if (machine->fuel != fuel_before) {
+    buffers_before = machine->buffer_count;
+  }
+  if (machine->num && handled == 0 && machine->status == IR_INTERP_OK &&
+      strcmp(insn->text, "mtlc_gpu_kernel_handle") != 0) {
+    ii_misuse();
+  }
+  if (strncmp(insn->text, "mettle_string_", 14) != 0) {
+    ii_tag_new_buffers(machine, buffers_before, insn->location);
+  }
+  if (handled >= 0 && machine->status == IR_INTERP_OK) {
+    return 1;
+  }
+  if (machine->status == IR_INTERP_OK) {
+    char detail[160];
+    snprintf(detail, sizeof(detail), "the call to '%s' could not run",
+             insn->text);
+    ii_fail(machine, IR_INTERP_TRAP, detail);
+  }
+  return 0;
+}
+
 static int ii_op_call(IRInterpMachine *machine, IIFrame *frame,
                        const IRInstruction *insn) {
   if (!insn->text) {
@@ -6797,40 +6917,17 @@ static int ii_op_call(IRInterpMachine *machine, IIFrame *frame,
       strcmp(insn->text, "__mettle_invariant") == 0) {
     return ii_check_prove(machine, frame, insn);
   }
-  int is_syscall = strcmp(insn->text, IR_SYSCALL_CALL_NAME) == 0;
   IRInterpValue call_args[32];
   size_t call_arg_count = insn->argument_count;
   if (call_arg_count > 32) {
     ii_fail(machine, IR_INTERP_UNSUPPORTED, "call arity > 32");
     return 0;
   }
-  for (size_t i = 0; i < call_arg_count; i++) {
-    const IROperand *arg = &insn->arguments[i];
-    if (arg->kind == IR_OPERAND_STRING) {
-      unsigned long long chars = 0, record = 0;
-      if (!ii_string_literal(machine, arg->name,
-                             ir_operand_string_length(arg), &chars,
-                             &record)) {
-        return 0;
-      }
-      call_args[i] = ii_int_value(
-          (long long)(ii_callee_param_is_cstring(machine, insn->text, i)
-                          ? chars
-                          : record));
-      continue;
-    }
-    if (!ii_fetch(machine, frame, arg, &call_args[i])) {
-      return 0;
-    }
+  if (!ii_fetch_call_args(machine, frame, insn, call_args)) {
+    return 0;
   }
-  if (is_syscall) {
-    IRInterpValue sys_result = ii_int_value(0);
-    if (machine->explore) {
-      ii_fail(machine, IR_INTERP_UNSUPPORTED, "syscall while exploring");
-      return 0;
-    }
-    return ii_syscall(machine, call_args, call_arg_count, &sys_result) &&
-           ii_store_dest(machine, frame, &insn->dest, &sys_result);
+  if (strcmp(insn->text, IR_SYSCALL_CALL_NAME) == 0) {
+    return ii_call_syscall(machine, frame, insn, call_args);
   }
   IRFunction *callee = NULL;
   IIArgCopies copies = {{0}, 0};
@@ -6839,70 +6936,22 @@ static int ii_op_call(IRInterpMachine *machine, IIFrame *frame,
     return 0;
   }
   IRInterpValue call_result = ii_int_value(0);
-  if (!callee && machine->gpu.active &&
-      ii_gpu_index_intrinsic(machine, insn->intrinsic, &call_result)) {
-    return ii_store_dest(machine, frame, &insn->dest, &call_result);
-  }
-  if (!callee && machine->num) {
-    int handled = 0;
-    if (!ii_sym_extern(machine, insn->text, call_args, call_arg_count,
-                       &call_result, &handled)) {
-      return 0;
-    }
-    if (handled) {
-      return ii_store_dest(machine, frame, &insn->dest, &call_result);
-    }
-  }
-  MtlcIntrinsic intrinsic =
-      insn->intrinsic != MTLC_INTRINSIC_NONE || callee || !machine->gpu.active
-          ? insn->intrinsic
-          : ir_intrinsic_from_name(insn->text);
-  if (!callee && machine->gpu.active && intrinsic != MTLC_INTRINSIC_NONE) {
-    int handled = 0;
-    if (!ii_gpu_checked_device_call(machine, insn, intrinsic, call_args,
-                                    call_arg_count, &call_result, &handled)) {
-      return 0;
-    }
-    if (handled) {
-      return ii_store_dest(machine, frame, &insn->dest, &call_result);
-    }
-  }
-  if (callee && callee->instruction_count > 0) {
-    if (!ii_exec_with_arg_copies(machine, frame, callee, call_args,
-                                 call_arg_count, &copies, &call_result)) {
-      return 0;
-    }
-  } else {
-    machine->current_call_loc = insn->location;
-    size_t buffers_before = machine->buffer_count;
-    long long fuel_before = machine->fuel;
-    int handled =
-        ii_extern_call(machine, insn->text, call_args, call_arg_count,
-                       &call_result);
-    buffers_before = machine->fuel == fuel_before ? buffers_before
-                                                  : machine->buffer_count;
-    if (machine->num && handled == 0 && machine->status == IR_INTERP_OK &&
-        strcmp(insn->text, "mtlc_gpu_kernel_handle") != 0) {
-      ii_misuse();
-    }
-    if (strncmp(insn->text, "mettle_string_", 14) != 0) {
-      ii_tag_new_buffers(machine, buffers_before, insn->location);
-    }
-    if (handled < 0 || machine->status != IR_INTERP_OK) {
-      if (machine->status == IR_INTERP_OK) {
-        char detail[160];
-        snprintf(detail, sizeof(detail), "the call to '%s' could not run",
-                 insn->text);
-        ii_fail(machine, IR_INTERP_TRAP, detail);
-      }
-      return 0;
-    }
-  }
-  if (!ii_store_dest(machine, frame, &insn->dest, &call_result)) {
+  int handled = 0;
+  if (!callee && !ii_call_builtin(machine, insn, call_args, &call_result,
+                                  &handled)) {
     return 0;
   }
-  return 1;
-  return 1;
+  if (!handled) {
+    int ran = callee && callee->instruction_count > 0
+                  ? ii_exec_with_arg_copies(machine, frame, callee, call_args,
+                                            call_arg_count, &copies,
+                                            &call_result)
+                  : ii_call_extern(machine, insn, call_args, &call_result);
+    if (!ran) {
+      return 0;
+    }
+  }
+  return ii_store_dest(machine, frame, &insn->dest, &call_result);
 }
 
 static int ii_op_new(IRInterpMachine *machine, IIFrame *frame,
@@ -8047,6 +8096,396 @@ static int ii_may_step(IRInterpMachine *machine, const IRFunction *fn) {
   return 1;
 }
 
+static int ii_sym_branch_zero(IRInterpMachine *machine, IIFrame *frame,
+                              IRFunction *fn, const IRInterpValue *cond,
+                              size_t *pc) {
+  size_t next = *pc;
+  NumTerm truth;
+  int merged;
+  if (cond->is_float) {
+    NumTerm args[2];
+    args[0] = cond->term;
+    args[1] =
+        num_const(machine->num, num_width(machine->num, cond->term), 0);
+    truth = num_op(machine->num, NUM_FCMP, 64, NUM_CMP_NE, args, 2);
+  } else {
+    truth = ii_sym_truth(machine, cond->term);
+  }
+  merged = ii_sym_merge_branch(machine, frame, fn, *pc, truth, 1, &next);
+  if (merged == 0) {
+    ii_sym_refuse(machine, &fn->instructions[*pc], fn,
+                  "a branch on a value computed from the contract's "
+                  "inputs, which the check follows only when both arms "
+                  "just compute values");
+  }
+  if (merged <= 0) {
+    return 0;
+  }
+  *pc = next;
+  return 1;
+}
+
+static int ii_take_branch(IRInterpMachine *machine, const IIFrame *frame,
+                          int taken, size_t *pc) {
+  if (taken) {
+    return ii_jump_target(machine, frame, *pc, "branch to unknown label", pc);
+  }
+  (*pc)++;
+  return 1;
+}
+
+static int ii_op_branch_zero(IRInterpMachine *machine, IIFrame *frame,
+                             IRFunction *fn, size_t *pc) {
+  IRInterpValue cond;
+  long long v;
+  if (!ii_fetch(machine, frame, &fn->instructions[*pc].lhs, &cond)) {
+    return 0;
+  }
+  if (g_ii_symbolic && machine->num && cond.term) {
+    return ii_sym_branch_zero(machine, frame, fn, &cond, pc);
+  }
+  v = cond.is_float ? (cond.f != 0.0) : cond.i;
+  if (cond.undefined) {
+    machine->branched_on_undefined = 1;
+  }
+  if (machine->cc && cond.term) {
+    cc_branch_zero(machine, &cond, v == 0);
+  }
+  return ii_take_branch(machine, frame, v == 0, pc);
+}
+
+static int ii_op_branch_eq(IRInterpMachine *machine, IIFrame *frame,
+                           IRFunction *fn, size_t *pc) {
+  const IRInstruction *insn = &fn->instructions[*pc];
+  IRInterpValue a, b;
+  int equal;
+  if (!ii_fetch(machine, frame, &insn->lhs, &a) ||
+      !ii_fetch(machine, frame, &insn->rhs, &b)) {
+    return 0;
+  }
+  if (g_ii_symbolic && machine->num && (a.term || b.term)) {
+    ii_sym_refuse(machine, insn, fn,
+                  "a branch on a value computed from the contract's "
+                  "inputs");
+    return 0;
+  }
+  equal = a.is_float || b.is_float ? ii_as_float(&a) == ii_as_float(&b)
+                                   : a.i == b.i;
+  if (a.undefined || b.undefined) {
+    machine->branched_on_undefined = 1;
+  }
+  if (machine->cc && (a.term || b.term)) {
+    cc_branch_eq(machine, &a, &b, equal);
+  }
+  return ii_take_branch(machine, frame, equal, pc);
+}
+
+static int ii_op_address_of(IRInterpMachine *machine, IIFrame *frame,
+                            IRFunction *fn, const IRInstruction *insn) {
+  const char *name = insn->lhs.name;
+  IIVar *var;
+  IRInterpValue addr;
+  if (insn->lhs.kind != IR_OPERAND_SYMBOL || !name) {
+    ii_fail(machine, IR_INTERP_UNSUPPORTED, "address-of non-symbol");
+    return 0;
+  }
+  var = ii_env_find(&frame->env, name);
+  if (var) {
+    addr = ii_int_value(var->value.i);
+  } else {
+    unsigned long long token = ii_function_token(machine, name);
+    if (!token) {
+      token = ii_global_storage(machine, name);
+    }
+    if (!token) {
+      token = ii_late_local_token(machine, frame, fn, name);
+    }
+    if (!token) {
+      return 0;
+    }
+    addr = ii_int_value((long long)token);
+  }
+  return ii_store_dest(machine, frame, &insn->dest, &addr);
+}
+
+static int ii_op_binary(IRInterpMachine *machine, IIFrame *frame,
+                        const IRInstruction *insn) {
+  IRInterpValue a, b, out;
+  if (!ii_fetch(machine, frame, &insn->lhs, &a) ||
+      !ii_fetch(machine, frame, &insn->rhs, &b) ||
+      !ii_binary(machine, insn, &a, &b, &out)) {
+    return 0;
+  }
+  out.undefined = a.undefined || b.undefined;
+  return ii_store_dest(machine, frame, &insn->dest, &out);
+}
+
+static int ii_op_rotate_add(IRInterpMachine *machine, IIFrame *frame,
+                            const IRInstruction *insn) {
+  IRInterpValue a, b, next;
+  if (!ii_fetch(machine, frame, &insn->lhs, &a) ||
+      !ii_fetch(machine, frame, &insn->rhs, &b)) {
+    return 0;
+  }
+  next = ii_int_value((long long)((unsigned long long)ii_as_int(&a) +
+                                  (unsigned long long)ii_as_int(&b)));
+  return ii_store_dest(machine, frame, &insn->dest, &next) &&
+         ii_store_dest(machine, frame, &insn->lhs, &b) &&
+         ii_store_dest(machine, frame, &insn->rhs, &next);
+}
+
+static int ii_op_cast(IRInterpMachine *machine, IIFrame *frame, IRFunction *fn,
+                      size_t pc) {
+  const IRInstruction *insn = &fn->instructions[pc];
+  IRInterpValue a, out;
+  if (!ii_fetch(machine, frame, &insn->lhs, &a) ||
+      !ii_cast(machine, insn, &a, &out)) {
+    return 0;
+  }
+  out.undefined = a.undefined;
+  if (!ii_gpu_check_pointer_claim(machine, insn->value_type, &out,
+                                  insn->location.line)) {
+    return 0;
+  }
+  if (insn->uniform_value &&
+      !ii_gpu_check_uniform_value(machine, fn, pc, insn, &out)) {
+    return 0;
+  }
+  return ii_store_dest(machine, frame, &insn->dest, &out);
+}
+
+static int ii_op_traced_new(IRInterpMachine *machine, IIFrame *frame,
+                            const IRFunction *fn, const IRInstruction *insn) {
+  if (!ii_pure_violation(machine, "allocated here")) {
+    return 0;
+  }
+  if (ir_trace_collecting()) {
+    ir_trace_record("alloc", fn->name, insn->location.filename,
+                    insn->location.line, insn->location.column, 0);
+  }
+  return ii_op_new(machine, frame, insn);
+}
+
+static int ii_op_barrier(IRInterpMachine *machine, IIFrame *frame, size_t pc,
+                         const IRInstruction *insn) {
+  if (!machine->gpu.active) {
+    ii_fail(machine, IR_INTERP_UNSUPPORTED,
+            "barrier outside a dispatched grid");
+    return 0;
+  }
+  return ii_gpu_stop(machine, frame, pc, insn,
+                     insn->role_size ? II_STOP_ROLE : II_STOP_BARRIER);
+}
+
+static int ii_op_async_commit(IRInterpMachine *machine) {
+  if (!machine->gpu.active || !machine->gpu_current) {
+    ii_fail(machine, IR_INTERP_UNSUPPORTED,
+            "an asynchronous commit outside a dispatched grid");
+    return 0;
+  }
+  machine->gpu_current->committed++;
+  return 1;
+}
+
+static int ii_op_simd(IRInterpMachine *machine, IIFrame *frame, IRFunction *fn,
+                      const IRInstruction *insn) {
+  if (machine->num && ii_sym_simd_touches(machine, frame, insn)) {
+    ii_sym_refuse(machine, insn, fn,
+                  "a vectorized loop over the contract's inputs; the check "
+                  "follows scalar code");
+    return 0;
+  }
+  if (!ii_exec_simd(machine, frame, insn)) {
+    return 0;
+  }
+  if (machine->fuel < 0) {
+    ii_fail(machine, IR_INTERP_FUEL, fn->name ? fn->name : "?");
+    return 0;
+  }
+  return 1;
+}
+
+static int ii_op_return(IRInterpMachine *machine, IIFrame *frame,
+                        const IRFunction *fn, const IRInstruction *insn,
+                        IRInterpValue *result) {
+  IRInterpValue value = ii_int_value(0);
+  int size = 8, is_float = 0, is_unsigned = 0;
+  long long count = 1;
+  if (insn->lhs.kind != IR_OPERAND_NONE &&
+      !ii_fetch(machine, frame, &insn->lhs, &value)) {
+    return 0;
+  }
+  if (fn->return_type_name &&
+      ii_parse_local_type(fn->return_type_name, &size, &count, &is_float,
+                          &is_unsigned) &&
+      count == 1) {
+    if (!is_float && !value.is_float && size > 0 && size < 8) {
+      value.i = ii_narrow_int(value.i, size, is_unsigned);
+    } else if (is_float && size == 4 && value.is_float) {
+      value.f = (double)(float)value.f;
+    }
+  }
+  *result = value;
+  return 1;
+}
+
+static int ii_exec_straight(IRInterpMachine *machine, IIFrame *frame,
+                            IRFunction *fn, size_t pc) {
+  const IRInstruction *insn = &fn->instructions[pc];
+  switch (insn->op) {
+  case IR_OP_NOP:
+  case IR_OP_LABEL:
+  case IR_OP_TENSOR_COMMIT:
+    return 1;
+  case IR_OP_DECLARE_LOCAL:
+    return ii_op_declare_local(machine, frame, fn, insn);
+  case IR_OP_ASSIGN:
+    return ii_op_assign(machine, frame, insn);
+  case IR_OP_ADDRESS_OF:
+    return ii_op_address_of(machine, frame, fn, insn);
+  case IR_OP_LOAD:
+    return ii_op_load(machine, frame, insn);
+  case IR_OP_STORE:
+    return ii_pure_violation(machine, "wrote through a pointer here") &&
+           ii_op_store(machine, frame, insn);
+  case IR_OP_BINARY:
+    return ii_op_binary(machine, frame, insn);
+  case IR_OP_UNARY:
+    return ii_op_unary(machine, frame, insn);
+  case IR_OP_ROTATE_ADD:
+    return ii_op_rotate_add(machine, frame, insn);
+  case IR_OP_CAST:
+    return ii_op_cast(machine, frame, fn, pc);
+  case IR_OP_SELECT:
+    return ii_op_select(machine, frame, insn);
+  case IR_OP_NEW:
+    return ii_op_traced_new(machine, frame, fn, insn);
+  case IR_OP_CALL:
+    return ii_op_call(machine, frame, insn);
+  case IR_OP_CALL_INDIRECT:
+    return ii_op_call_indirect(machine, frame, insn);
+  case IR_OP_GPU_LAUNCH:
+    return ii_op_gpu_launch(machine, frame, insn, pc);
+  case IR_OP_ADDRESS_SPACE_ALLOC:
+    return ii_gpu_address_space_alloc(machine, frame, insn);
+  case IR_OP_TILE:
+    return ii_exec_tile(machine, frame, insn);
+  case IR_OP_BARRIER:
+    return ii_op_barrier(machine, frame, pc, insn);
+  case IR_OP_ASYNC_COPY:
+    return ii_gpu_async_copy(machine, frame, insn);
+  case IR_OP_ASYNC_COMMIT:
+    return ii_op_async_commit(machine);
+  case IR_OP_ASYNC_WAIT:
+    return ii_gpu_async_wait(machine, insn->async_copy_pending_groups);
+  case IR_OP_INLINE_ASM:
+    ii_fail(machine, IR_INTERP_UNSUPPORTED, "inline_asm");
+    return 0;
+  default:
+    return ii_op_simd(machine, frame, fn, insn);
+  }
+}
+
+static int ii_exec_instruction(IRInterpMachine *machine, IIFrame *frame,
+                               IRFunction *fn, size_t *pc) {
+  switch (fn->instructions[*pc].op) {
+  case IR_OP_JUMP:
+    return ii_jump_target(machine, frame, *pc, "jump to unknown label", pc);
+  case IR_OP_BRANCH_ZERO:
+    return ii_op_branch_zero(machine, frame, fn, pc);
+  case IR_OP_BRANCH_EQ:
+    return ii_op_branch_eq(machine, frame, fn, pc);
+  default:
+    if (!ii_exec_straight(machine, frame, fn, *pc)) {
+      return 0;
+    }
+    (*pc)++;
+    return 1;
+  }
+}
+
+static void ii_enter_instruction(IRInterpMachine *machine, IRFunction *fn,
+                                 const IRInstruction *insn) {
+  machine->current_insn = insn;
+  machine->current_fn = fn;
+  if (machine->num) {
+    num_store_set_site(machine->num, (uint32_t)insn->location.line, fn->name);
+    machine->num_site = insn;
+    machine->num_site_function = fn->name;
+    g_ii_insn = insn;
+    g_ii_insn_fn = fn;
+  }
+}
+
+static int ii_gpu_schedule(IRInterpMachine *machine, IIFrame *frame, size_t pc,
+                           const IRInstruction *insn, int *consumed) {
+  if (ii_gpu_is_collective(insn)) {
+    *consumed = 1;
+    return ii_gpu_stop(machine, frame, pc, insn, II_STOP_COLLECTIVE);
+  }
+  return insn->op != IR_OP_CALL ||
+         ii_gpu_barrier_wait(machine, frame, pc, insn, consumed);
+}
+
+static int ii_settle_misuse(IRInterpMachine *machine, const IRFunction *fn,
+                            const IRInstruction *insn) {
+  const IRInstruction *site =
+      g_ii_misuse_insn ? (const IRInstruction *)g_ii_misuse_insn : insn;
+  const IRFunction *where =
+      g_ii_misuse_fn ? (const IRFunction *)g_ii_misuse_fn : fn;
+  char what[160];
+  g_ii_misuse = 0;
+  g_ii_misuse_insn = NULL;
+  g_ii_misuse_fn = NULL;
+  if (!machine->num) {
+    return 1;
+  }
+  snprintf(what, sizeof(what),
+           "a %s the check cannot follow with a value computed from "
+           "the contract's inputs",
+           ir_opcode_name(site->op));
+  ii_sym_refuse(machine, site, where, what);
+  return 0;
+}
+
+static int ii_run_frame(IRInterpMachine *machine, IIFrame *frame,
+                        IRFunction *fn, IRInterpValue *result) {
+  long long *exec_counts = ii_counts_for(machine, fn);
+  size_t pc = 0;
+  while (pc < fn->instruction_count) {
+    const IRInstruction *insn = &fn->instructions[pc];
+    size_t executed_pc = pc;
+    if (!ii_may_step(machine, fn)) {
+      return 0;
+    }
+    ii_enter_instruction(machine, fn, insn);
+    if (machine->gpu.active) {
+      int consumed = 0;
+      if (!ii_gpu_schedule(machine, frame, pc, insn, &consumed)) {
+        return 0;
+      }
+      if (consumed) {
+        pc++;
+        continue;
+      }
+    }
+    if (insn->op == IR_OP_RETURN) {
+      return ii_op_return(machine, frame, fn, insn, result);
+    }
+    if (!ii_exec_instruction(machine, frame, fn, &pc) ||
+        (g_ii_misuse && !ii_settle_misuse(machine, fn, insn))) {
+      return 0;
+    }
+    if (exec_counts) {
+      exec_counts[executed_pc]++;
+    }
+    ii_report_value(machine, frame, insn);
+    ii_cycle_back_edge(machine, frame, pc, executed_pc);
+  }
+  *result = ii_int_value(0);
+  return 1;
+}
+
 static int ii_exec_function(IRInterpMachine *machine, IRFunction *fn,
                             const IRInterpValue *args, size_t arg_count,
                             IRInterpValue *result) {
@@ -8061,449 +8500,18 @@ static int ii_exec_function(IRInterpMachine *machine, IRFunction *fn,
   }
 
   IIPureFrame pure = ii_enter_pure(machine, fn);
+  const void *caller_insn = g_ii_insn;
+  const void *caller_fn = g_ii_insn_fn;
 
   IIFrame frame;
   memset(&frame, 0, sizeof(frame));
   frame.fn = fn;
   frame.serial = ++machine->cycle.frames;
 
-  int ok = 0;
-
-  if (!ii_open_frame(machine, &frame, fn, args, arg_count)) {
-    goto done;
-  }
-
-  long long *exec_counts = ii_counts_for(machine, fn);
-
-  size_t pc = 0;
-  while (pc < fn->instruction_count) {
-    if (!ii_may_step(machine, fn)) {
-      goto done;
-    }
-    const IRInstruction *insn = &fn->instructions[pc];
-    size_t executed_pc = pc;
-    machine->current_insn = insn;
-    machine->current_fn = fn;
-
-    if (machine->num) {
-      num_store_set_site(machine->num, (uint32_t)insn->location.line,
-                         fn->name);
-      machine->num_site = insn;
-      machine->num_site_function = fn->name;
-      g_ii_insn = insn;
-      g_ii_insn_fn = fn;
-    }
-
-    if (machine->gpu.active && ii_gpu_is_collective(insn)) {
-      if (!ii_gpu_stop(machine, &frame, pc, insn, II_STOP_COLLECTIVE)) {
-        goto done;
-      }
-      pc++;
-      continue;
-    }
-    if (machine->gpu.active && insn->op == IR_OP_CALL) {
-      int polled = 0;
-      if (!ii_gpu_barrier_wait(machine, &frame, pc, insn, &polled)) {
-        goto done;
-      }
-      if (polled) {
-        pc++;
-        continue;
-      }
-    }
-
-    switch (insn->op) {
-    case IR_OP_NOP:
-    case IR_OP_LABEL:
-      pc++;
-      break;
-
-    case IR_OP_JUMP: {
-      if (!ii_jump_target(machine, &frame, pc, "jump to unknown label", &pc)) {
-        goto done;
-      }
-      break;
-    }
-
-    case IR_OP_BRANCH_ZERO: {
-      IRInterpValue cond;
-      if (!ii_fetch(machine, &frame, &insn->lhs, &cond)) {
-        goto done;
-      }
-      if (g_ii_symbolic && machine->num && cond.term) {
-        size_t next = pc;
-        NumTerm truth;
-        int merged;
-        if (cond.is_float) {
-          NumTerm args[2];
-          args[0] = cond.term;
-          args[1] = num_const(machine->num, num_width(machine->num, cond.term), 0);
-          truth = num_op(machine->num, NUM_FCMP, 64, NUM_CMP_NE, args, 2);
-        } else {
-          truth = ii_sym_truth(machine, cond.term);
-        }
-        merged = ii_sym_merge_branch(machine, &frame, fn, pc, truth, 1, &next);
-        if (merged < 0) {
-          goto done;
-        }
-        if (merged == 0) {
-          ii_sym_refuse(machine, insn, fn,
-                        "a branch on a value computed from the contract's "
-                        "inputs, which the check follows only when both arms "
-                        "just compute values");
-          goto done;
-        }
-        pc = next;
-        break;
-      }
-      long long v = cond.is_float ? (cond.f != 0.0) : cond.i;
-      if (cond.undefined) {
-        machine->branched_on_undefined = 1;
-      }
-      if (machine->cc && cond.term) {
-        cc_branch_zero(machine, &cond, v == 0);
-      }
-      if (v == 0) {
-        if (!ii_jump_target(machine, &frame, pc, "branch to unknown label", &pc)) {
-          goto done;
-        }
-      } else {
-        pc++;
-      }
-      break;
-    }
-
-    case IR_OP_BRANCH_EQ: {
-      IRInterpValue a, b;
-      if (!ii_fetch(machine, &frame, &insn->lhs, &a) ||
-          !ii_fetch(machine, &frame, &insn->rhs, &b)) {
-        goto done;
-      }
-      if (g_ii_symbolic && machine->num && (a.term || b.term)) {
-        ii_sym_refuse(machine, insn, fn,
-                      "a branch on a value computed from the contract's "
-                      "inputs");
-        goto done;
-      }
-      int equal;
-      if (a.is_float || b.is_float) {
-        equal = ii_as_float(&a) == ii_as_float(&b);
-      } else {
-        equal = a.i == b.i;
-      }
-      if (a.undefined || b.undefined) {
-        machine->branched_on_undefined = 1;
-      }
-      if (machine->cc && (a.term || b.term)) {
-        cc_branch_eq(machine, &a, &b, equal);
-      }
-      if (equal) {
-        if (!ii_jump_target(machine, &frame, pc, "branch to unknown label", &pc)) {
-          goto done;
-        }
-      } else {
-        pc++;
-      }
-      break;
-    }
-
-    case IR_OP_DECLARE_LOCAL: {
-      if (!ii_op_declare_local(machine, &frame, fn, insn)) {
-        goto done;
-      }
-      pc++;
-      break;
-    }
-    case IR_OP_ASSIGN: {
-      if (!ii_op_assign(machine, &frame, insn)) {
-        goto done;
-      }
-      pc++;
-      break;
-    }
-    case IR_OP_ADDRESS_OF: {
-      if (insn->lhs.kind != IR_OPERAND_SYMBOL || !insn->lhs.name) {
-        ii_fail(machine, IR_INTERP_UNSUPPORTED, "address-of non-symbol");
-        goto done;
-      }
-      IIVar *var = ii_env_find(&frame.env, insn->lhs.name);
-      long long base = 0;
-      if (var) {
-        base = var->value.i;
-      } else {
-        unsigned long long token =
-            ii_function_token(machine, insn->lhs.name);
-        if (!token) {
-          token = ii_global_storage(machine, insn->lhs.name);
-        }
-        if (!token) {
-          token = ii_late_local_token(machine, &frame, fn, insn->lhs.name);
-        }
-        if (!token) {
-          goto done;
-        }
-        base = (long long)token;
-      }
-      IRInterpValue addr = ii_int_value(base);
-      if (!ii_store_dest(machine, &frame, &insn->dest, &addr)) {
-        goto done;
-      }
-      pc++;
-      break;
-    }
-
-    case IR_OP_LOAD: {
-      if (!ii_op_load(machine, &frame, insn)) {
-        goto done;
-      }
-      pc++;
-      break;
-    }
-    case IR_OP_STORE: {
-      if (!ii_pure_violation(machine, "wrote through a pointer here")) {
-        goto done;
-      }
-      if (!ii_op_store(machine, &frame, insn)) {
-        goto done;
-      }
-      pc++;
-      break;
-    }
-    case IR_OP_BINARY: {
-      IRInterpValue a, b, out;
-      if (!ii_fetch(machine, &frame, &insn->lhs, &a) ||
-          !ii_fetch(machine, &frame, &insn->rhs, &b) ||
-          !ii_binary(machine, insn, &a, &b, &out)) {
-        goto done;
-      }
-      out.undefined = a.undefined || b.undefined;
-      if (!ii_store_dest(machine, &frame, &insn->dest, &out)) {
-        goto done;
-      }
-      pc++;
-      break;
-    }
-
-    case IR_OP_UNARY: {
-      if (!ii_op_unary(machine, &frame, insn)) {
-        goto done;
-      }
-      pc++;
-      break;
-    }
-    case IR_OP_ROTATE_ADD: {
-      IRInterpValue a, b;
-      if (!ii_fetch(machine, &frame, &insn->lhs, &a) ||
-          !ii_fetch(machine, &frame, &insn->rhs, &b)) {
-        goto done;
-      }
-      IRInterpValue next = ii_int_value(
-          (long long)((unsigned long long)ii_as_int(&a) +
-                      (unsigned long long)ii_as_int(&b)));
-      if (!ii_store_dest(machine, &frame, &insn->dest, &next) ||
-          !ii_store_dest(machine, &frame, &insn->lhs, &b) ||
-          !ii_store_dest(machine, &frame, &insn->rhs, &next)) {
-        goto done;
-      }
-      pc++;
-      break;
-    }
-
-    case IR_OP_CAST: {
-      IRInterpValue a, out;
-      if (!ii_fetch(machine, &frame, &insn->lhs, &a) ||
-          !ii_cast(machine, insn, &a, &out)) {
-        goto done;
-      }
-      out.undefined = a.undefined;
-      if (!ii_gpu_check_pointer_claim(machine, insn->value_type, &out,
-                                      insn->location.line)) {
-        goto done;
-      }
-      if (insn->uniform_value &&
-          !ii_gpu_check_uniform_value(machine, fn, pc, insn, &out)) {
-        goto done;
-      }
-      if (!ii_store_dest(machine, &frame, &insn->dest, &out)) {
-        goto done;
-      }
-      pc++;
-      break;
-    }
-
-    case IR_OP_SELECT: {
-      if (!ii_op_select(machine, &frame, insn)) {
-        goto done;
-      }
-      pc++;
-      break;
-    }
-    case IR_OP_NEW: {
-      if (!ii_pure_violation(machine, "allocated here")) {
-        goto done;
-      }
-      if (ir_trace_collecting()) {
-        ir_trace_record("alloc", fn->name, insn->location.filename,
-                        insn->location.line, insn->location.column, 0);
-      }
-      if (!ii_op_new(machine, &frame, insn)) {
-        goto done;
-      }
-      pc++;
-      break;
-    }
-    case IR_OP_CALL: {
-      if (!ii_op_call(machine, &frame, insn)) {
-        goto done;
-      }
-      pc++;
-      break;
-    }
-    case IR_OP_GPU_LAUNCH: {
-      if (!ii_op_gpu_launch(machine, &frame, insn, pc)) {
-        goto done;
-      }
-      pc++;
-      break;
-    }
-    case IR_OP_ADDRESS_SPACE_ALLOC: {
-      if (!ii_gpu_address_space_alloc(machine, &frame, insn)) {
-        goto done;
-      }
-      pc++;
-      break;
-    }
-    case IR_OP_TILE: {
-      if (!ii_exec_tile(machine, &frame, insn)) {
-        goto done;
-      }
-      pc++;
-      break;
-    }
-    case IR_OP_BARRIER: {
-      if (!machine->gpu.active) {
-        ii_fail(machine, IR_INTERP_UNSUPPORTED,
-                "barrier outside a dispatched grid");
-        goto done;
-      }
-      if (!ii_gpu_stop(machine, &frame, pc, insn,
-                       insn->role_size ? II_STOP_ROLE : II_STOP_BARRIER)) {
-        goto done;
-      }
-      pc++;
-      break;
-    }
-    case IR_OP_RETURN: {
-      IRInterpValue value = ii_int_value(0);
-      if (insn->lhs.kind != IR_OPERAND_NONE &&
-          !ii_fetch(machine, &frame, &insn->lhs, &value)) {
-        goto done;
-      }
-      {
-        int rsize = 8, rfloat = 0, runsigned = 0;
-        long long rcount = 1;
-        if (fn->return_type_name &&
-            ii_parse_local_type(fn->return_type_name, &rsize, &rcount, &rfloat,
-                                &runsigned) &&
-            rcount == 1) {
-          if (!rfloat && !value.is_float && rsize > 0 && rsize < 8) {
-            value.i = ii_narrow_int(value.i, rsize, runsigned);
-          } else if (rfloat && rsize == 4 && value.is_float) {
-            value.f = (double)(float)value.f;
-          }
-        }
-      }
-      *result = value;
-      ok = 1;
-      goto done;
-    }
-
-    case IR_OP_CALL_INDIRECT: {
-      if (!ii_op_call_indirect(machine, &frame, insn)) {
-        goto done;
-      }
-      pc++;
-      break;
-    }
-    case IR_OP_INLINE_ASM:
-      ii_fail(machine, IR_INTERP_UNSUPPORTED, "inline_asm");
-      goto done;
-
-    case IR_OP_ASYNC_COPY:
-      if (!ii_gpu_async_copy(machine, &frame, insn)) {
-        goto done;
-      }
-      pc++;
-      break;
-    case IR_OP_ASYNC_COMMIT:
-      if (!machine->gpu.active || !machine->gpu_current) {
-        ii_fail(machine, IR_INTERP_UNSUPPORTED,
-                "an asynchronous commit outside a dispatched grid");
-        goto done;
-      }
-      machine->gpu_current->committed++;
-      pc++;
-      break;
-    case IR_OP_ASYNC_WAIT:
-      if (!ii_gpu_async_wait(machine, insn->async_copy_pending_groups)) {
-        goto done;
-      }
-      pc++;
-      break;
-    case IR_OP_TENSOR_COMMIT:
-      pc++;
-      break;
-
-    default:
-      if (machine->num && ii_sym_simd_touches(machine, &frame, insn)) {
-        ii_sym_refuse(machine, insn, fn,
-                      "a vectorized loop over the contract's inputs; the check "
-                      "follows scalar code");
-        goto done;
-      }
-      if (!ii_exec_simd(machine, &frame, insn)) {
-        goto done;
-      }
-      if (machine->fuel < 0) {
-        ii_fail(machine, IR_INTERP_FUEL, fn->name ? fn->name : "?");
-        goto done;
-      }
-      pc++;
-      break;
-    }
-
-    if (g_ii_misuse) {
-      g_ii_misuse = 0;
-      g_ii_misuse_insn = NULL;
-      g_ii_misuse_fn = NULL;
-      if (machine->num) {
-        const IRInstruction *site =
-            g_ii_misuse_insn ? (const IRInstruction *)g_ii_misuse_insn : insn;
-        const IRFunction *where =
-            g_ii_misuse_fn ? (const IRFunction *)g_ii_misuse_fn : fn;
-        char what[160];
-        snprintf(what, sizeof(what),
-                 "a %s the check cannot follow with a value computed from "
-                 "the contract's inputs",
-                 ir_opcode_name(site->op));
-        ii_sym_refuse(machine, site, where, what);
-        goto done;
-      }
-    }
-
-    if (exec_counts) {
-      exec_counts[executed_pc]++;
-    }
-
-    ii_report_value(machine, &frame, insn);
-
-    ii_cycle_back_edge(machine, &frame, pc, executed_pc);
-  }
-
-  *result = ii_int_value(0);
-  ok = 1;
-
-done:
+  int ok = ii_open_frame(machine, &frame, fn, args, arg_count) &&
+           ii_run_frame(machine, &frame, fn, result);
+  g_ii_insn = caller_insn;
+  g_ii_insn_fn = caller_fn;
   ii_leave_pure(machine, &pure);
   ii_close_frame(machine, &frame,
                  (ok && !result->is_float) ? (unsigned long long)result->i

@@ -2762,152 +2762,175 @@ static void mem_walk_binary(MemCtx *ctx, ASTNode *expr) {
   mem_unnarrow(narrowed, narrowed_count);
 }
 
+static void mem_walk_identifier(MemCtx *ctx, ASTNode *expr) {
+  Identifier *id = (Identifier *)expr->data;
+  MemLocal *local = id ? mem_find_local(ctx, id->name) : NULL;
+  mem_check_use(ctx, local, expr->location);
+  if (local && local->is_pointer && ctx->in_condition) {
+    local->is_null = 0;
+    local->is_wild = 0;
+    local->tested_in_condition = 1;
+  }
+}
+
+static void mem_walk_aggregate(MemCtx *ctx, const AggregateLiteral *literal) {
+  if (literal->repeat_count) {
+    mem_walk_expr(ctx, literal->repeat_count);
+  }
+  for (size_t i = 0; i < literal->element_count; i++) {
+    ASTNode *element = literal->elements ? literal->elements[i] : NULL;
+    mem_walk_expr(ctx, element);
+    MemLocal *source = mem_expr_view_source(ctx, element);
+    if (source && source->is_pointer) {
+      source->escaped = 1;
+      mem_collect_param_store(ctx, source);
+    }
+  }
+}
+
+static void mem_walk_address_of(MemCtx *ctx, ASTNode *operand) {
+  MemLocal *local = mem_expr_as_local(ctx, operand);
+  if (local) {
+    mem_take_address(local);
+    return;
+  }
+  MemLocal *root = mem_addr_root_local(ctx, operand);
+  if (root && root->is_pointer) {
+    root->escaped = 1;
+  }
+}
+
+static void mem_walk_unary(MemCtx *ctx, const UnaryExpression *unary,
+                           SourceLocation location) {
+  if (unary->operator && strcmp(unary->operator, "&") == 0) {
+    mem_walk_address_of(ctx, unary->operand);
+    return;
+  }
+  if (unary->operator && strcmp(unary->operator, "*") == 0) {
+    mem_check_null_deref(ctx, unary->operand, location);
+  }
+  mem_walk_expr(ctx, unary->operand);
+}
+
+static void mem_walk_index(MemCtx *ctx, ASTNode *expr) {
+  ArrayIndexExpression *index = (ArrayIndexExpression *)expr->data;
+  mem_check_const_index(ctx, expr);
+  if (!index) {
+    return;
+  }
+  MemLocal *base = mem_expr_as_local(ctx, index->array);
+  if (base && base->is_pointer) {
+    mem_check_null_deref(ctx, index->array, expr->location);
+  }
+  mem_walk_expr(ctx, index->array);
+  mem_walk_expr(ctx, index->index);
+}
+
+static void mem_walk_call_arg(MemCtx *ctx, CallExpression *call, size_t i,
+                              SourceLocation location) {
+  MemLocal *handed = mem_freed_arg_to_body(ctx, call, i);
+  int frees = handed && ctx->mode == MEM_MODE_INTERPROC &&
+              mem_callee_frees_arg(ctx, call->function_name, i);
+  if (!handed || (!frees && handed->freed_via)) {
+    mem_walk_expr(ctx, call->arguments[i]);
+  } else if (ctx->mode == MEM_MODE_INTERPROC && !frees) {
+    mem_report_freed_arg(ctx, handed, location);
+  }
+}
+
+static void mem_walk_call(MemCtx *ctx, CallExpression *call,
+                          SourceLocation location) {
+  const char *direct = !call->object && !call->is_indirect_call
+                           ? call->function_name
+                           : NULL;
+  if (call->object) {
+    mem_walk_expr(ctx, call->object);
+  }
+  if (mem_walk_release_call(ctx, call, location)) {
+    return;
+  }
+  if (call->function_name && !call->object) {
+    mem_check_mem_op(ctx, call, location);
+  }
+  for (size_t i = 0; i < call->argument_count; i++) {
+    mem_walk_call_arg(ctx, call, i, location);
+  }
+  for (size_t i = 0; i < call->argument_count; i++) {
+    mem_apply_call_arg(ctx, mem_expr_view_source(ctx, call->arguments[i]),
+                       direct, i, location);
+    MemLocal *replaced = mem_address_operand(ctx, call->arguments[i]);
+    if (replaced && replaced->is_pointer) {
+      replaced->heap_bytes = 0;
+      replaced->interior_of = NULL;
+    }
+  }
+  mem_check_task_capture(ctx, call, location);
+}
+
+static void mem_walk_func_ptr_call(MemCtx *ctx, const FuncPtrCall *call) {
+  mem_walk_expr(ctx, call->function);
+  for (size_t i = 0; i < call->argument_count; i++) {
+    mem_walk_expr(ctx, call->arguments[i]);
+    MemLocal *local = mem_expr_as_local(ctx, call->arguments[i]);
+    if (local && local->is_pointer) {
+      local->escaped = 1;
+    }
+  }
+}
+
+static int mem_is_leaf_without_data(const ASTNode *expr) {
+  switch (expr->type) {
+  case AST_AGGREGATE_LITERAL:
+  case AST_CAST_EXPRESSION:
+  case AST_UNARY_EXPRESSION:
+  case AST_MEMBER_ACCESS:
+  case AST_FUNCTION_CALL:
+  case AST_FUNC_PTR_CALL:
+  case AST_VALUE_SCOPE:
+    return !expr->data;
+  default:
+    return 0;
+  }
+}
+
 static void mem_walk_expr(MemCtx *ctx, ASTNode *expr) {
-  if (!expr) {
+  if (!expr || mem_is_leaf_without_data(expr)) {
     return;
   }
   switch (expr->type) {
-  case AST_IDENTIFIER: {
-    Identifier *id = (Identifier *)expr->data;
-    MemLocal *local = id ? mem_find_local(ctx, id->name) : NULL;
-    mem_check_use(ctx, local, expr->location);
-    if (local && local->is_pointer && ctx->in_condition) {
-      local->is_null = 0;
-      local->is_wild = 0;
-      local->tested_in_condition = 1;
-    }
+  case AST_IDENTIFIER:
+    mem_walk_identifier(ctx, expr);
     return;
-  }
-  case AST_AGGREGATE_LITERAL: {
-    AggregateLiteral *literal = (AggregateLiteral *)expr->data;
-    if (literal && literal->repeat_count) {
-      mem_walk_expr(ctx, literal->repeat_count);
-    }
-    for (size_t i = 0; literal && i < literal->element_count; i++) {
-      ASTNode *element = literal->elements ? literal->elements[i] : NULL;
-      mem_walk_expr(ctx, element);
-      MemLocal *source = mem_expr_view_source(ctx, element);
-      if (source && source->is_pointer) {
-        source->escaped = 1;
-        mem_collect_param_store(ctx, source);
-      }
-    }
+  case AST_AGGREGATE_LITERAL:
+    mem_walk_aggregate(ctx, (AggregateLiteral *)expr->data);
     return;
-  }
-  case AST_CAST_EXPRESSION: {
-    CastExpression *cast = (CastExpression *)expr->data;
-    mem_walk_expr(ctx, cast ? cast->operand : NULL);
+  case AST_CAST_EXPRESSION:
+    mem_walk_expr(ctx, ((CastExpression *)expr->data)->operand);
     return;
-  }
-  case AST_UNARY_EXPRESSION: {
-    UnaryExpression *unary = (UnaryExpression *)expr->data;
-    if (!unary) {
-      return;
-    }
-    if (unary->operator && strcmp(unary->operator, "&") == 0) {
-      MemLocal *local = mem_expr_as_local(ctx, unary->operand);
-      if (local) {
-        mem_take_address(local);
-        return;
-      }
-      MemLocal *root = mem_addr_root_local(ctx, unary->operand);
-      if (root && root->is_pointer) {
-        root->escaped = 1;
-      }
-      return;
-    }
-    if (unary->operator && strcmp(unary->operator, "*") == 0) {
-      mem_check_null_deref(ctx, unary->operand, expr->location);
-    }
-    mem_walk_expr(ctx, unary->operand);
+  case AST_UNARY_EXPRESSION:
+    mem_walk_unary(ctx, (UnaryExpression *)expr->data, expr->location);
     return;
-  }
   case AST_MEMBER_ACCESS: {
     MemberAccess *member = (MemberAccess *)expr->data;
-    if (member) {
-      mem_check_null_deref(ctx, member->object, expr->location);
-      mem_walk_expr(ctx, member->object);
-    }
+    mem_check_null_deref(ctx, member->object, expr->location);
+    mem_walk_expr(ctx, member->object);
     return;
   }
-  case AST_INDEX_EXPRESSION: {
-    ArrayIndexExpression *index = (ArrayIndexExpression *)expr->data;
-    mem_check_const_index(ctx, expr);
-    if (index) {
-      MemLocal *base = mem_expr_as_local(ctx, index->array);
-      if (base && base->is_pointer) {
-        mem_check_null_deref(ctx, index->array, expr->location);
-      }
-    }
-    mem_walk_expr(ctx, index ? index->array : NULL);
-    mem_walk_expr(ctx, index ? index->index : NULL);
+  case AST_INDEX_EXPRESSION:
+    mem_walk_index(ctx, expr);
     return;
-  }
-  case AST_BINARY_EXPRESSION: {
+  case AST_BINARY_EXPRESSION:
     mem_walk_binary(ctx, expr);
     return;
-  }
-  case AST_FUNCTION_CALL: {
-    CallExpression *call = (CallExpression *)expr->data;
-    if (!call) {
-      return;
-    }
-    if (call->object) {
-      mem_walk_expr(ctx, call->object);
-    }
-    if (mem_walk_release_call(ctx, call, expr->location)) {
-      return;
-    }
-    if (call->function_name && !call->object) {
-      mem_check_mem_op(ctx, call, expr->location);
-    }
-    for (size_t i = 0; i < call->argument_count; i++) {
-      MemLocal *handed = mem_freed_arg_to_body(ctx, call, i);
-      int frees = handed && ctx->mode == MEM_MODE_INTERPROC &&
-                  mem_callee_frees_arg(ctx, call->function_name, i);
-      if (!handed || (!frees && handed->freed_via)) {
-        mem_walk_expr(ctx, call->arguments[i]);
-      } else if (ctx->mode == MEM_MODE_INTERPROC && !frees) {
-        mem_report_freed_arg(ctx, handed, expr->location);
-      }
-    }
-    for (size_t i = 0; i < call->argument_count; i++) {
-      mem_apply_call_arg(ctx, mem_expr_view_source(ctx, call->arguments[i]),
-                         (!call->object && !call->is_indirect_call)
-                             ? call->function_name
-                             : NULL,
-                         i, expr->location);
-      MemLocal *replaced = mem_address_operand(ctx, call->arguments[i]);
-      if (replaced && replaced->is_pointer) {
-        replaced->heap_bytes = 0;
-        replaced->interior_of = NULL;
-      }
-    }
-    mem_check_task_capture(ctx, call, expr->location);
+  case AST_FUNCTION_CALL:
+    mem_walk_call(ctx, (CallExpression *)expr->data, expr->location);
     return;
-  }
-  case AST_FUNC_PTR_CALL: {
-    FuncPtrCall *call = (FuncPtrCall *)expr->data;
-    if (!call) {
-      return;
-    }
-    mem_walk_expr(ctx, call->function);
-    for (size_t i = 0; i < call->argument_count; i++) {
-      mem_walk_expr(ctx, call->arguments[i]);
-      MemLocal *local = mem_expr_as_local(ctx, call->arguments[i]);
-      if (local && local->is_pointer) {
-        local->escaped = 1;
-      }
-    }
+  case AST_FUNC_PTR_CALL:
+    mem_walk_func_ptr_call(ctx, (FuncPtrCall *)expr->data);
     return;
-  }
-  case AST_VALUE_SCOPE: {
-    ValueScope *scope = (ValueScope *)expr->data;
-    if (scope) {
-      mem_walk_statement(ctx, scope->body);
-    }
+  case AST_VALUE_SCOPE:
+    mem_walk_statement(ctx, ((ValueScope *)expr->data)->body);
     return;
-  }
   default:
     for (size_t i = 0; i < expr->child_count; i++) {
       mem_walk_expr(ctx, expr->children[i]);

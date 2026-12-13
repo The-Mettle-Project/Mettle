@@ -5301,177 +5301,204 @@ static Type *type_checker_infer_member(TypeChecker *checker,
   return NULL;
 }
 
+static Type *type_checker_index_sequence(TypeChecker *checker,
+                                         ASTNode *expression) {
+  ComptimeValue element = comptime_none();
+  if (!type_checker_eval_comptime(checker, expression, &element)) {
+    type_checker_set_error_at_location(
+        checker, expression->location,
+        "a compile-time sequence needs a constant index that is in range");
+    return NULL;
+  }
+  return type_checker_comptime_result(checker, element, expression);
+}
+
+static Type *type_checker_widen_enum_index(TypeChecker *checker,
+                                           ASTNode *expression,
+                                           ArrayIndexExpression *idx) {
+  ASTNode *variant = idx->index;
+  ASTNode *widened =
+      ast_create_cast_expression("int64", variant, variant->location);
+  if (!widened) {
+    return NULL;
+  }
+  for (size_t i = 0; i < expression->child_count; i++) {
+    if (expression->children[i] == variant) {
+      expression->children[i] = widened;
+      break;
+    }
+  }
+  idx->index = widened;
+  return type_checker_infer_type(checker, widened);
+}
+
+static int type_checker_check_index_operand(TypeChecker *checker,
+                                            ASTNode *expression,
+                                            ArrayIndexExpression *idx,
+                                            Type *array_type) {
+  Type *index_type = type_checker_infer_type(checker, idx->index);
+  if (!index_type ||
+      type_checker_reject_comptime_escape(checker, idx->array->location,
+                                          array_type) ||
+      type_checker_reject_comptime_escape(checker, idx->index->location,
+                                          index_type)) {
+    return 0;
+  }
+  if (index_type->kind == TYPE_ENUM) {
+    index_type = type_checker_widen_enum_index(checker, expression, idx);
+    if (!index_type) {
+      return 0;
+    }
+  }
+  if (!type_checker_is_integer_type(index_type)) {
+    type_checker_report_type_mismatch(checker, idx->index->location,
+                                      "integer type", index_type->name);
+    return 0;
+  }
+  return 1;
+}
+
+static Type *type_checker_index_static_view(TypeChecker *checker,
+                                            ASTNode *expression,
+                                            ArrayIndexExpression *idx,
+                                            Type *view) {
+  const char *name = view->name ? view->name : "the view";
+  size_t rank = type_view_rank(view);
+  size_t depth = 0;
+  for (ASTNode *scan = idx->array; scan && scan->type == AST_INDEX_EXPRESSION;
+       depth++) {
+    scan = ((ArrayIndexExpression *)scan->data)->array;
+  }
+  if (depth >= rank) {
+    type_checker_set_error_at_location(
+        checker, expression->location,
+        "'%s' has %zu dimensions and this is index %zu", name, rank,
+        depth + 1);
+    return NULL;
+  }
+  if (!type_checker_static_view_index_is_bounded(checker, idx->index,
+                                                 view->view_extents[depth])) {
+    type_checker_set_error_at_location(
+        checker, idx->index->location,
+        "this index is not bounded to 0..%zu, which '%s' is; give it a "
+        "declared type, test it, or write a constant",
+        view->view_extents[depth] - 1, name);
+    return NULL;
+  }
+  return depth + 1 < rank ? view : view->base_type;
+}
+
+static Type *type_checker_index_slice(TypeChecker *checker,
+                                      ASTNode *expression,
+                                      ArrayIndexExpression *idx, Type *slice) {
+  if (slice->view_extents[0] > 0) {
+    return type_checker_index_static_view(checker, expression, idx, slice);
+  }
+  if (type_view_rank(slice) > 1) {
+    return type_checker_view_of(checker, slice->base_type,
+                                type_view_rank(slice) - 1);
+  }
+  return slice->base_type;
+}
+
+static Type *type_checker_index_pointer(TypeChecker *checker,
+                                        ASTNode *expression,
+                                        ArrayIndexExpression *idx,
+                                        Type *pointer) {
+  if (type_checker_is_rawptr_type(pointer) &&
+      type_checker_reject_rawptr_element_use(checker, expression->location,
+                                             "index")) {
+    return NULL;
+  }
+  if (type_checker_is_null_pointer_constant(idx->array)) {
+    type_checker_set_error_at_location(checker, idx->array->location,
+                                       "Null pointer dereference");
+    return NULL;
+  }
+  return pointer->base_type;
+}
+
+static Type *type_checker_index_array(TypeChecker *checker,
+                                      ArrayIndexExpression *idx, Type *array) {
+  long long index = 0;
+  if (type_checker_eval_integer_constant(idx->index, &index) &&
+      (index < 0 ||
+       (unsigned long long)index >= (unsigned long long)array->array_size)) {
+    type_checker_report_index_out_of_bounds(checker, idx->index->location,
+                                            index, array);
+    return NULL;
+  }
+  return array->base_type;
+}
+
+static Type *type_checker_index_element(TypeChecker *checker,
+                                        ASTNode *expression,
+                                        ArrayIndexExpression *idx,
+                                        Type *indexed) {
+  if (indexed->kind != TYPE_SLICE && type_is_element_ref(indexed)) {
+    return indexed->base_type;
+  }
+  switch (indexed->kind) {
+  case TYPE_SLICE:
+  case TYPE_ARRAY:
+  case TYPE_POINTER:
+    break;
+  case TYPE_STRING:
+    return checker->builtin_char;
+  default:
+    type_checker_set_error_at_location(checker, expression->location,
+                                       "Cannot index non-array type '%s'",
+                                       indexed->name);
+    return NULL;
+  }
+  if (!indexed->base_type) {
+    type_checker_set_error_at_location(checker, expression->location,
+                                       "Indexed type has no element type");
+    return NULL;
+  }
+  if (indexed->kind == TYPE_SLICE) {
+    return type_checker_index_slice(checker, expression, idx, indexed);
+  }
+  return indexed->kind == TYPE_POINTER
+             ? type_checker_index_pointer(checker, expression, idx, indexed)
+             : type_checker_index_array(checker, idx, indexed);
+}
+
 static Type *type_checker_infer_index(TypeChecker *checker,
                                   ASTNode *expression,
                                   int *handled) {
-  *handled = 1;
-  switch (expression->type) {
-  case AST_INDEX_EXPRESSION: {
-    ArrayIndexExpression *idx = (ArrayIndexExpression *)expression->data;
-    if (!idx || !idx->array || !idx->index) {
-      type_checker_set_error_at_location(checker, expression->location,
-                                         "Invalid array indexing expression");
-      return NULL;
-    }
-
-    Type *array_type = type_checker_infer_type(checker, idx->array);
-    if (!array_type) {
-      return NULL;
-    }
-    if (type_checker_is_tile(array_type)) {
-      type_checker_set_error_at_location(
-          checker, expression->location,
-          "'%s' is spread over a subgroup's registers and has no element "
-          "address; work on every element with tile_row, tile_col and "
-          "select",
-          array_type->name);
-      return NULL;
-    }
-
-    if (array_type->kind == TYPE_SEQUENCE) {
-      ComptimeValue element = comptime_none();
-      if (!type_checker_eval_comptime(checker, expression, &element)) {
-        type_checker_set_error_at_location(
-            checker, expression->location,
-            "a compile-time sequence needs a constant index that is in range");
-        return NULL;
-      }
-      return type_checker_comptime_result(checker, element, expression);
-    }
-
-    Type *index_type = type_checker_infer_type(checker, idx->index);
-    if (!index_type) {
-      return NULL;
-    }
-    if (type_checker_reject_comptime_escape(checker, idx->array->location,
-                                            array_type) ||
-        type_checker_reject_comptime_escape(checker, idx->index->location,
-                                            index_type)) {
-      return NULL;
-    }
-
-    if (index_type->kind == TYPE_ENUM) {
-      ASTNode *variant = idx->index;
-      ASTNode *widened =
-          ast_create_cast_expression("int64", variant, variant->location);
-      if (!widened) {
-        return NULL;
-      }
-      for (size_t i = 0; i < expression->child_count; i++) {
-        if (expression->children[i] == variant) {
-          expression->children[i] = widened;
-          break;
-        }
-      }
-      idx->index = widened;
-      index_type = type_checker_infer_type(checker, widened);
-      if (!index_type) {
-        return NULL;
-      }
-    }
-
-    if (!type_checker_is_integer_type(index_type)) {
-      type_checker_report_type_mismatch(checker, idx->index->location,
-                                        "integer type", index_type->name);
-      return NULL;
-    }
-
-    if (array_type->kind == TYPE_SLICE) {
-      if (!array_type->base_type) {
-        type_checker_set_error_at_location(checker, expression->location,
-                                           "Indexed type has no element type");
-        return NULL;
-      }
-      if (array_type->view_extents[0] > 0) {
-        size_t rank = type_view_rank(array_type);
-        size_t depth = 0;
-        Type *walk = array_type;
-        (void)walk;
-        for (ASTNode *scan = idx->array;
-             scan && scan->type == AST_INDEX_EXPRESSION; depth++) {
-          scan = ((ArrayIndexExpression *)scan->data)->array;
-        }
-        if (depth >= rank) {
-          type_checker_set_error_at_location(
-              checker, expression->location,
-              "'%s' has %zu dimensions and this is index %zu",
-              array_type->name ? array_type->name : "the view", rank,
-              depth + 1);
-          return NULL;
-        }
-        if (!type_checker_static_view_index_is_bounded(
-                checker, idx->index, array_type->view_extents[depth])) {
-          type_checker_set_error_at_location(
-              checker, idx->index->location,
-              "this index is not bounded to 0..%zu, which '%s' is; give it a "
-              "declared type, test it, or write a constant",
-              array_type->view_extents[depth] - 1,
-              array_type->name ? array_type->name : "the view");
-          return NULL;
-        }
-        if (depth + 1 < rank) {
-          return array_type;
-        }
-        return array_type->base_type;
-      }
-      if (type_view_rank(array_type) > 1) {
-        return type_checker_view_of(checker, array_type->base_type,
-                                    type_view_rank(array_type) - 1);
-      }
-      return array_type->base_type;
-    }
-
-    if (type_is_element_ref(array_type)) {
-      return array_type->base_type;
-    }
-
-    if (array_type->kind == TYPE_ARRAY || array_type->kind == TYPE_POINTER) {
-      if (!array_type->base_type) {
-        type_checker_set_error_at_location(checker, expression->location,
-                                           "Indexed type has no element type");
-        return NULL;
-      }
-      if (type_checker_is_rawptr_type(array_type) &&
-          type_checker_reject_rawptr_element_use(checker, expression->location,
-                                                 "index")) {
-        return NULL;
-      }
-      if (array_type->kind == TYPE_POINTER &&
-          type_checker_is_null_pointer_constant(idx->array)) {
-        type_checker_set_error_at_location(checker, idx->array->location,
-                                           "Null pointer dereference");
-        return NULL;
-      }
-      if (array_type->kind == TYPE_ARRAY) {
-        long long constant_index = 0;
-        if (type_checker_eval_integer_constant(idx->index, &constant_index)) {
-          if (constant_index < 0 ||
-              (unsigned long long)constant_index >=
-                  (unsigned long long)array_type->array_size) {
-            type_checker_report_index_out_of_bounds(
-                checker, idx->index->location, constant_index, array_type);
-            return NULL;
-          }
-        }
-      }
-      return array_type->base_type;
-    }
-
-    if (array_type->kind == TYPE_STRING) {
-      return checker->builtin_char;
-    }
-
-    type_checker_set_error_at_location(checker, expression->location,
-                                       "Cannot index non-array type '%s'",
-                                       array_type->name);
+  ArrayIndexExpression *idx = (ArrayIndexExpression *)expression->data;
+  Type *array_type;
+  *handled = expression->type == AST_INDEX_EXPRESSION;
+  if (!*handled) {
     return NULL;
   }
-
-  default:
-    *handled = 0;
-    break;
+  if (!idx || !idx->array || !idx->index) {
+    type_checker_set_error_at_location(checker, expression->location,
+                                       "Invalid array indexing expression");
+    return NULL;
   }
-  return NULL;
+  array_type = type_checker_infer_type(checker, idx->array);
+  if (!array_type) {
+    return NULL;
+  }
+  if (type_checker_is_tile(array_type)) {
+    type_checker_set_error_at_location(
+        checker, expression->location,
+        "'%s' is spread over a subgroup's registers and has no element "
+        "address; work on every element with tile_row, tile_col and "
+        "select",
+        array_type->name);
+    return NULL;
+  }
+  if (array_type->kind == TYPE_SEQUENCE) {
+    return type_checker_index_sequence(checker, expression);
+  }
+  if (!type_checker_check_index_operand(checker, expression, idx,
+                                        array_type)) {
+    return NULL;
+  }
+  return type_checker_index_element(checker, expression, idx, array_type);
 }
 
 static Type *type_checker_infer_allocation(TypeChecker *checker,

@@ -2967,81 +2967,100 @@ static int asm_encode_string(AsmState *state, int line,
   return 0;
 }
 
-static int asm_encode_sse(AsmState *state, int line,
-                         const char *mnemonic,
-                         X86AsmOperand *operands, int count,
-                         int *handled) {
-  unsigned char opcode[4];
-  size_t i;
-  *handled = 1;
+static int asm_is_xmm(const X86AsmOperand *operand) {
+  return operand->kind == X86_ASM_OPERAND_REG &&
+         operand->reg_class == X86_ASM_REG_XMM;
+}
 
-  if (strcmp(mnemonic, "movd") == 0 || strcmp(mnemonic, "movq") == 0) {
-    int wide = strcmp(mnemonic, "movq") == 0;
-    if (count != 2) {
-      asm_fail(state, line, "`%s` takes two operands", mnemonic);
-      return 0;
-    }
-    opcode[0] = 0x0F;
-    if (operands[0].kind == X86_ASM_OPERAND_REG &&
-        operands[0].reg_class == X86_ASM_REG_XMM) {
-      opcode[1] = 0x6E;
-      return asm_emit_instruction(state, line, opcode, 2, operands[0].reg, 0, 0,
-                                  &operands[1], wide ? 8 : 4, 0x66, 0);
-    }
-    opcode[1] = 0x7E;
-    if (operands[1].kind != X86_ASM_OPERAND_REG ||
-        operands[1].reg_class != X86_ASM_REG_XMM) {
-      asm_fail(state, line, "`%s` needs an xmm register operand", mnemonic);
-      return 0;
-    }
-    return asm_emit_instruction(state, line, opcode, 2, operands[1].reg, 0, 0,
-                                &operands[0], wide ? 8 : 4, 0x66, 0);
+static int asm_encode_sse_transfer(AsmState *state, int line,
+                                   const char *mnemonic,
+                                   X86AsmOperand *operands, int count,
+                                   int *handled) {
+  unsigned char opcode[2] = {0x0F, 0x6E};
+  int wide = strcmp(mnemonic, "movq") == 0;
+  int loads;
+  *handled = wide || strcmp(mnemonic, "movd") == 0;
+  if (!*handled) {
+    return 0;
   }
-
-  for (i = 0; i < sizeof(ASM_SSE) / sizeof(ASM_SSE[0]); i++) {
-    if (strcmp(mnemonic, ASM_SSE[i].name) != 0) {
-      continue;
-    }
-    if (count != 2) {
-      asm_fail(state, line, "`%s` takes two operands", mnemonic);
-      return 0;
-    }
-    opcode[0] = 0x0F;
-    if (operands[0].kind == X86_ASM_OPERAND_REG &&
-        operands[0].reg_class == X86_ASM_REG_XMM) {
-      opcode[1] = ASM_SSE[i].opcode;
-      return asm_emit_instruction(state, line, opcode, 2, operands[0].reg, 0, 0,
-                                  &operands[1], 0, ASM_SSE[i].prefix, 0);
-    }
-    if (operands[1].kind == X86_ASM_OPERAND_REG &&
-        operands[1].reg_class == X86_ASM_REG_XMM) {
-      unsigned char store = ASM_SSE[i].opcode;
-      if (store == 0x10 || store == 0x28) {
-        store = (unsigned char)(store + 1);
-      } else if (store == 0x6F) {
-        store = 0x7F;
-      } else {
-        asm_fail(state, line, "`%s` cannot store to memory", mnemonic);
-        return 0;
-      }
-      opcode[1] = store;
-      return asm_emit_instruction(state, line, opcode, 2, operands[1].reg, 0, 0,
-                                  &operands[0], 0, ASM_SSE[i].prefix, 0);
-    }
+  if (count != 2) {
+    asm_fail(state, line, "`%s` takes two operands", mnemonic);
+    return 0;
+  }
+  loads = asm_is_xmm(&operands[0]);
+  if (!loads && !asm_is_xmm(&operands[1])) {
     asm_fail(state, line, "`%s` needs an xmm register operand", mnemonic);
     return 0;
   }
+  if (!loads) {
+    opcode[1] = 0x7E;
+  }
+  return asm_emit_instruction(state, line, opcode, 2,
+                              operands[loads ? 0 : 1].reg, 0, 0,
+                              &operands[loads ? 1 : 0], wide ? 8 : 4, 0x66, 0);
+}
 
+static unsigned char asm_sse_store_opcode(unsigned char load) {
+  switch (load) {
+  case 0x10:
+  case 0x28:
+    return (unsigned char)(load + 1);
+  case 0x6F:
+    return 0x7F;
+  default:
+    return 0;
+  }
+}
+
+static int asm_encode_sse_pair(AsmState *state, int line, const char *mnemonic,
+                               X86AsmOperand *operands, int count,
+                               int *handled) {
+  unsigned char opcode[2] = {0x0F, 0};
+  size_t i = 0;
+  while (i < sizeof(ASM_SSE) / sizeof(ASM_SSE[0]) &&
+         strcmp(mnemonic, ASM_SSE[i].name) != 0) {
+    i++;
+  }
+  *handled = i < sizeof(ASM_SSE) / sizeof(ASM_SSE[0]);
+  if (!*handled) {
+    return 0;
+  }
+  if (count != 2) {
+    asm_fail(state, line, "`%s` takes two operands", mnemonic);
+    return 0;
+  }
+  if (asm_is_xmm(&operands[0])) {
+    opcode[1] = ASM_SSE[i].opcode;
+    return asm_emit_instruction(state, line, opcode, 2, operands[0].reg, 0, 0,
+                                &operands[1], 0, ASM_SSE[i].prefix, 0);
+  }
+  if (!asm_is_xmm(&operands[1])) {
+    asm_fail(state, line, "`%s` needs an xmm register operand", mnemonic);
+    return 0;
+  }
+  opcode[1] = asm_sse_store_opcode(ASM_SSE[i].opcode);
+  if (!opcode[1]) {
+    asm_fail(state, line, "`%s` cannot store to memory", mnemonic);
+    return 0;
+  }
+  return asm_emit_instruction(state, line, opcode, 2, operands[1].reg, 0, 0,
+                              &operands[0], 0, ASM_SSE[i].prefix, 0);
+}
+
+static int asm_encode_sse_immediate(AsmState *state, int line,
+                                    const char *mnemonic,
+                                    X86AsmOperand *operands, int count,
+                                    int *handled) {
+  size_t i;
+  *handled = 1;
   for (i = 0; i < sizeof(ASM_SSE_IMMEDIATE) / sizeof(ASM_SSE_IMMEDIATE[0]);
        i++) {
     if (strcmp(mnemonic, ASM_SSE_IMMEDIATE[i].name) != 0) {
       continue;
     }
-    if (count != 3 || operands[0].kind != X86_ASM_OPERAND_REG ||
-        operands[0].reg_class != X86_ASM_REG_XMM ||
+    if (count != 3 || !asm_is_xmm(&operands[0]) ||
         (operands[1].kind != X86_ASM_OPERAND_MEM &&
-         (operands[1].kind != X86_ASM_OPERAND_REG ||
-          operands[1].reg_class != X86_ASM_REG_XMM)) ||
+         !asm_is_xmm(&operands[1])) ||
         operands[2].kind != X86_ASM_OPERAND_IMM) {
       asm_fail(state, line,
                "`%s` takes an xmm register, an xmm register or memory, and an "
@@ -3062,12 +3081,18 @@ static int asm_encode_sse(AsmState *state, int line,
     }
     return asm_value(state, operands[2].imm, 1);
   }
+  *handled = 0;
+  return 0;
+}
 
+static int asm_encode_sse_convert(AsmState *state, int line,
+                                  const char *mnemonic,
+                                  X86AsmOperand *operands, int count,
+                                  int *handled) {
+  unsigned char opcode[2];
+  *handled = 1;
   if (strcmp(mnemonic, "movlhps") == 0 || strcmp(mnemonic, "movhlps") == 0) {
-    if (count != 2 || operands[0].kind != X86_ASM_OPERAND_REG ||
-        operands[0].reg_class != X86_ASM_REG_XMM ||
-        operands[1].kind != X86_ASM_OPERAND_REG ||
-        operands[1].reg_class != X86_ASM_REG_XMM) {
+    if (count != 2 || !asm_is_xmm(&operands[0]) || !asm_is_xmm(&operands[1])) {
       asm_fail(state, line, "`%s` takes two xmm registers", mnemonic);
       return 0;
     }
@@ -3144,10 +3169,14 @@ static int asm_encode_mnemonic(AsmState *state, int line, const char *mnemonic,
                                X86AsmOperand *operands, int count) {
   static int (*const GROUPS[])(AsmState *, int, const char *, X86AsmOperand *,
                                int, int *) = {
-      asm_encode_arithmetic, asm_encode_move,   asm_encode_test_exchange,
-      asm_encode_stack,      asm_encode_width,  asm_encode_branch,
-      asm_encode_bit,        asm_encode_atomic, asm_encode_system,
-      asm_encode_string,     asm_encode_sse,    asm_encode_simple};
+      asm_encode_arithmetic,    asm_encode_move,
+      asm_encode_test_exchange, asm_encode_stack,
+      asm_encode_width,         asm_encode_branch,
+      asm_encode_bit,           asm_encode_atomic,
+      asm_encode_system,        asm_encode_string,
+      asm_encode_sse_transfer,  asm_encode_sse_pair,
+      asm_encode_sse_immediate, asm_encode_sse_convert,
+      asm_encode_simple};
   size_t i;
 
   for (i = 0; i < sizeof(GROUPS) / sizeof(GROUPS[0]); i++) {

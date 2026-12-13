@@ -6704,15 +6704,368 @@ static int parser_device_member(Parser *parser, ASTNode *expr,
   return 1;
 }
 
-static int parser_is_tensor_named_call(ASTNode *expr) {
-  static const char *const names[] = {
-      "tensor_mma",        "tensor_matmul", "tensor_epilogue",
-      "tensor_scale_rows", "tensor_transfer_workgroup",
-      "tile_load",         "tile_store"};
+static int parser_call_names_arguments(ASTNode *expr) {
+  static const char *const names[] = {"tensor_mma",
+                                      "tensor_matmul",
+                                      "tensor_epilogue",
+                                      "tensor_scale_rows",
+                                      "tensor_transfer_workgroup",
+                                      "tile_load",
+                                      "tile_store",
+                                      "atomic_fetch_add",
+                                      "atomic_fetch_sub",
+                                      "atomic_fetch_min",
+                                      "atomic_fetch_max",
+                                      "atomic_fetch_and",
+                                      "atomic_fetch_or",
+                                      "atomic_fetch_xor",
+                                      "atomic_load",
+                                      "atomic_store",
+                                      "atomic_exchange",
+                                      "atomic_compare_exchange",
+                                      "async_copy_workgroup"};
   for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
     if (parser_identifier_name_is(expr, names[i])) return 1;
   }
   return 0;
+}
+
+typedef struct {
+  ASTNode **items;
+  char **names;
+  size_t count;
+} ParsedArguments;
+
+static void parser_free_argument_names(ParsedArguments *arguments) {
+  for (size_t i = 0; arguments->names && i < arguments->count; i++) {
+    free(arguments->names[i]);
+  }
+  free(arguments->names);
+  arguments->names = NULL;
+}
+
+static void parser_free_arguments(ParsedArguments *arguments) {
+  parser_free_argument_names(arguments);
+  for (size_t i = 0; i < arguments->count; i++) {
+    ast_destroy_node(arguments->items[i]);
+  }
+  free(arguments->items);
+}
+
+static void parser_free_type_args(char **type_args, size_t count) {
+  for (size_t i = 0; i < count; i++) {
+    free(type_args[i]);
+  }
+  free(type_args);
+}
+
+static void parser_push_argument(ParsedArguments *arguments, ASTNode *argument,
+                                 char *name) {
+  size_t count = arguments->count + 1;
+  arguments->items = realloc(arguments->items, count * sizeof(ASTNode *));
+  arguments->names = realloc(arguments->names, count * sizeof(char *));
+  arguments->items[arguments->count] = argument;
+  arguments->names[arguments->count] = name;
+  arguments->count = count;
+}
+
+static int parser_another_argument_follows(Parser *parser) {
+  if (parser->current_token.type == TOKEN_COMMA) {
+    parser_advance(parser);
+    return 1;
+  }
+  if (parser->current_token.type != TOKEN_RPAREN) {
+    parser_set_error(parser, "Expected ',' or ')' in argument list");
+  }
+  return 0;
+}
+
+static ASTNode *parser_parse_argument(Parser *parser, int takes_names,
+                                      char **name) {
+  ASTNode *argument = NULL;
+  *name = NULL;
+  if (takes_names && parser->current_token.type == TOKEN_IDENTIFIER &&
+      parser->peek_token.type == TOKEN_COLON) {
+    *name = strdup(parser->current_token.value);
+    parser_advance(parser);
+    parser_advance(parser);
+  }
+  if (*name && parser->current_token.type == TOKEN_WORKGROUP) {
+    argument =
+        ast_create_identifier("workgroup", parser_current_location(parser));
+    parser_advance(parser);
+  } else {
+    argument = parser_parse_expression(parser);
+  }
+  if (!argument) {
+    free(*name);
+    *name = NULL;
+  }
+  return argument;
+}
+
+static void parser_parse_value_arguments(Parser *parser, int takes_names,
+                                         ParsedArguments *arguments) {
+  const char *group = parser->group_context;
+  if (parser->current_token.type == TOKEN_RPAREN) {
+    return;
+  }
+  do {
+    char *name = NULL;
+    parser->group_context = group;
+    ASTNode *argument = parser_parse_argument(parser, takes_names, &name);
+    if (!argument) {
+      return;
+    }
+    parser_push_argument(arguments, argument, name);
+  } while (parser_another_argument_follows(parser));
+}
+
+static int parser_parse_typeof_argument(Parser *parser,
+                                        ParsedArguments *arguments) {
+  ParserSavedState saved = parser_save_state(parser);
+  SourceLocation location = parser_current_location(parser);
+  char *type_name;
+  int is_type;
+  parser->error_message = NULL;
+  parser->error_reporter = NULL;
+
+  type_name = parser_parse_type_annotation(parser);
+  is_type = type_name && !parser->has_error &&
+            parser->current_token.type == TOKEN_RPAREN &&
+            (strchr(type_name, '*') || strchr(type_name, '['));
+
+  parser->error_reporter = saved.error_reporter;
+  if (!is_type) {
+    parser_restore_state(parser, &saved);
+  }
+  parser_discard_saved_state(&saved);
+  if (is_type) {
+    ASTNode *argument = ast_create_identifier(type_name, location);
+    if (argument) {
+      parser_push_argument(arguments, argument, NULL);
+    } else {
+      parser_set_error(parser, "Out of memory parsing typeof");
+    }
+  }
+  free(type_name);
+  return is_type;
+}
+
+static int parser_parse_sizeof_argument(Parser *parser,
+                                        ParsedArguments *arguments) {
+  SourceLocation location = parser_current_location(parser);
+  char *type_name = NULL;
+  ASTNode *argument;
+  if (parser->current_token.type != TOKEN_RPAREN) {
+    type_name = parser_parse_type_annotation(parser);
+  }
+  if (!type_name) {
+    if (!parser->has_error) {
+      parser_set_error(parser, "Expected type name in sizeof");
+    }
+    return 0;
+  }
+  argument = ast_create_identifier(type_name, location);
+  free(type_name);
+  if (!argument) {
+    return 0;
+  }
+  parser_push_argument(arguments, argument, NULL);
+  if (parser->current_token.type == TOKEN_COMMA) {
+    parser_set_error(parser, "sizeof expects exactly one type argument");
+    return 0;
+  }
+  return 1;
+}
+
+static int parser_parse_call_arguments(Parser *parser, ASTNode *callee,
+                                       int takes_names,
+                                       ParsedArguments *arguments) {
+  if (parser_identifier_name_is(callee, "sizeof")) {
+    return parser_parse_sizeof_argument(parser, arguments);
+  }
+  if (parser_identifier_name_is(callee, "typeof") &&
+      parser->current_token.type != TOKEN_RPAREN &&
+      parser_parse_typeof_argument(parser, arguments)) {
+    return arguments->count == 1;
+  }
+  parser_parse_value_arguments(parser, takes_names, arguments);
+  return 1;
+}
+
+static ASTNode *parser_method_call_from(ASTNode *callee,
+                                        const ParsedArguments *arguments,
+                                        SourceLocation location) {
+  MemberAccess *access = (MemberAccess *)callee->data;
+  char *method_name = strdup(access->member);
+  ASTNode *object = access->object;
+  ASTNode *call;
+  access->object = NULL;
+  free(callee->children);
+  callee->children = NULL;
+  callee->child_count = 0;
+  ast_destroy_node(callee);
+  call = ast_create_method_call(object, method_name, arguments->items,
+                                arguments->count, location);
+  free(method_name);
+  return call;
+}
+
+static ASTNode *parser_function_call_from(ASTNode *callee,
+                                          const ParsedArguments *arguments,
+                                          SourceLocation location) {
+  char *name = strdup(((Identifier *)callee->data)->name);
+  ASTNode *call;
+  ast_destroy_node(callee);
+  call = ast_create_call_expression(name, arguments->items, arguments->count,
+                                    location);
+  free(name);
+  return call;
+}
+
+static int parser_is_qualified_callee(const ASTNode *expr) {
+  const MemberAccess *access =
+      expr->type == AST_MEMBER_ACCESS ? (const MemberAccess *)expr->data : NULL;
+  return access && access->object && access->object->type == AST_IDENTIFIER;
+}
+
+static int parser_at_generic_call(Parser *parser, const ASTNode *expr,
+                                  char ***type_args, size_t *type_arg_count) {
+  return parser->current_token.type == TOKEN_LESS_THAN &&
+         (expr->type == AST_IDENTIFIER || parser_is_qualified_callee(expr)) &&
+         parser_try_parse_generic_call_type_args(parser, type_args,
+                                                 type_arg_count, 0);
+}
+
+static ASTNode *parser_parse_generic_call(Parser *parser, ASTNode *callee,
+                                          char **type_args,
+                                          size_t type_arg_count,
+                                          SourceLocation location) {
+  ParsedArguments arguments = {0};
+  const char *saved_group = parser->group_context;
+  ASTNode *call;
+  parser_advance(parser);
+  parser->group_context = "argument list";
+  parser_parse_value_arguments(parser, 0, &arguments);
+  parser->group_context = "argument list";
+  if (!parser_expect(parser, TOKEN_RPAREN)) {
+    parser_free_arguments(&arguments);
+    parser_free_type_args(type_args, type_arg_count);
+    ast_destroy_node(callee);
+    return NULL;
+  }
+  parser->group_context = saved_group;
+  call = parser_is_qualified_callee(callee)
+             ? parser_method_call_from(callee, &arguments, location)
+             : parser_function_call_from(callee, &arguments, location);
+  parser_free_argument_names(&arguments);
+  if (call && call->data) {
+    ((CallExpression *)call->data)->type_args = type_args;
+    ((CallExpression *)call->data)->type_arg_count = type_arg_count;
+  } else {
+    parser_free_type_args(type_args, type_arg_count);
+  }
+  return call;
+}
+
+static ASTNode *parser_parse_call(Parser *parser, ASTNode *callee,
+                                  SourceLocation location) {
+  ParsedArguments arguments = {0};
+  ASTNode *call;
+  int takes_names = parser_call_names_arguments(callee);
+  parser_advance(parser);
+  if (!parser_parse_call_arguments(parser, callee, takes_names, &arguments)) {
+    parser_free_arguments(&arguments);
+    ast_destroy_node(callee);
+    return NULL;
+  }
+  parser->group_context = "argument list";
+  if (!parser_expect(parser, TOKEN_RPAREN)) {
+    parser_free_arguments(&arguments);
+    ast_destroy_node(callee);
+    return NULL;
+  }
+  parser->group_context = NULL;
+
+  if (callee->type == AST_MEMBER_ACCESS) {
+    call = parser_method_call_from(callee, &arguments, location);
+  } else if (callee->type == AST_IDENTIFIER) {
+    call = parser_function_call_from(callee, &arguments, location);
+    if (takes_names && call && call->data) {
+      ((CallExpression *)call->data)->argument_names = arguments.names;
+      arguments.names = NULL;
+    }
+  } else {
+    call = ast_create_func_ptr_call(callee, arguments.items, arguments.count,
+                                    location);
+    free(arguments.items);
+  }
+  parser_free_argument_names(&arguments);
+  return call;
+}
+
+static char *parser_take_member_name(Parser *parser, const char *missing) {
+  char *member;
+  parser_advance(parser);
+  if (!parser_is_identifier_like(parser->current_token.type)) {
+    parser_set_error(parser, missing);
+    return NULL;
+  }
+  member = strdup(parser->current_token.value);
+  parser_advance(parser);
+  return member;
+}
+
+static ASTNode *parser_parse_dot(Parser *parser, ASTNode *expr,
+                                 SourceLocation location) {
+  ASTNode *device = NULL;
+  ASTNode *access = NULL;
+  char *member =
+      parser_take_member_name(parser, "Expected member name after '.'");
+  if (!member ||
+      !parser_device_member(parser, expr, member, location, &device)) {
+    free(member);
+    ast_destroy_node(expr);
+    return NULL;
+  }
+  if (device) {
+    ast_destroy_node(expr);
+    access = device;
+  } else {
+    access = ast_create_member_access(expr, member, location);
+  }
+  free(member);
+  return access;
+}
+
+static ASTNode *parser_parse_arrow(Parser *parser, ASTNode *expr,
+                                   SourceLocation location) {
+  ASTNode *access = NULL;
+  char *member =
+      parser_take_member_name(parser, "Expected member name after '->'");
+  ASTNode *deref =
+      member ? ast_create_unary_expression("*", expr, location) : NULL;
+  if (deref) {
+    access = ast_create_member_access(deref, member, location);
+  } else {
+    ast_destroy_node(expr);
+  }
+  free(member);
+  return access;
+}
+
+static ASTNode *parser_parse_index(Parser *parser, ASTNode *expr,
+                                   SourceLocation location) {
+  ASTNode *index;
+  parser_advance(parser);
+  index = parser_parse_expression(parser);
+  if (!index || !parser_expect(parser, TOKEN_RBRACKET)) {
+    ast_destroy_node(index);
+    ast_destroy_node(expr);
+    return NULL;
+  }
+  return ast_create_array_index_expression(expr, index, location);
 }
 
 ASTNode *parser_parse_postfix_expression(Parser *parser) {
@@ -6727,363 +7080,34 @@ ASTNode *parser_parse_postfix_expression(Parser *parser) {
 }
 
 static ASTNode *parser_parse_postfix_from(Parser *parser, ASTNode *expr) {
-  while (1) {
+  while (expr) {
+    char **type_args = NULL;
+    size_t type_arg_count = 0;
     parser_skip_chain_continuation(parser);
     SourceLocation location = parser_current_location(parser);
-
-    int qualified_callee =
-        expr->type == AST_MEMBER_ACCESS && expr->data &&
-        ((MemberAccess *)expr->data)->object &&
-        ((MemberAccess *)expr->data)->object->type == AST_IDENTIFIER;
-    if ((expr->type == AST_IDENTIFIER || qualified_callee) &&
-        parser->current_token.type == TOKEN_LESS_THAN) {
-      char **call_type_args = NULL;
-      size_t call_type_arg_count = 0;
-      if (parser_try_parse_generic_call_type_args(parser, &call_type_args,
-                                                  &call_type_arg_count, 0)) {
-        parser_advance(parser);
-        const char *saved_group = parser->group_context;
-        parser->group_context = "argument list";
-
-        ASTNode **arguments = NULL;
-        size_t arg_count = 0;
-
-        if (parser->current_token.type != TOKEN_RPAREN) {
-          do {
-            parser->group_context = "argument list";
-            ASTNode *arg = parser_parse_expression(parser);
-            if (!arg)
-              break;
-            arguments = realloc(arguments, (arg_count + 1) * sizeof(ASTNode *));
-            arguments[arg_count++] = arg;
-            if (parser->current_token.type == TOKEN_COMMA) {
-              parser_advance(parser);
-            } else if (parser->current_token.type == TOKEN_RPAREN) {
-              break;
-            } else {
-              parser_set_error(parser, "Expected ',' or ')' in argument list");
-              break;
-            }
-          } while (1);
-        }
-        parser->group_context = "argument list";
-
-        if (!parser_expect(parser, TOKEN_RPAREN)) {
-          for (size_t i = 0; i < arg_count; i++)
-            ast_destroy_node(arguments[i]);
-          free(arguments);
-          for (size_t i = 0; i < call_type_arg_count; i++)
-            free(call_type_args[i]);
-          free(call_type_args);
-          ast_destroy_node(expr);
-          return NULL;
-        }
-        parser->group_context = saved_group;
-
-        char *func_name = NULL;
-        if (qualified_callee) {
-          MemberAccess *access = (MemberAccess *)expr->data;
-          func_name = strdup(access->member);
-          ASTNode *object = access->object;
-          access->object = NULL;
-          free(expr->children);
-          expr->children = NULL;
-          expr->child_count = 0;
-          ast_destroy_node(expr);
-          expr = ast_create_method_call(object, func_name, arguments,
-                                        arg_count, location);
-        } else {
-          func_name = strdup(((Identifier *)expr->data)->name);
-          ast_destroy_node(expr);
-          expr = ast_create_call_expression(func_name, arguments, arg_count,
-                                            location);
-        }
-        if (expr && expr->data) {
-          CallExpression *ce = (CallExpression *)expr->data;
-          ce->type_args = call_type_args;
-          ce->type_arg_count = call_type_arg_count;
-        } else {
-          for (size_t i = 0; i < call_type_arg_count; i++)
-            free(call_type_args[i]);
-          free(call_type_args);
-        }
-        free(func_name);
-        continue;
-      }
+    if (parser_at_generic_call(parser, expr, &type_args, &type_arg_count)) {
+      expr = parser_parse_generic_call(parser, expr, type_args, type_arg_count,
+                                       location);
+      continue;
     }
-
-    if (parser->current_token.type == TOKEN_LPAREN) {
-      int tensor_named_call = parser_is_tensor_named_call(expr);
-      int atomic_named_call =
-          parser_identifier_name_is(expr, "atomic_fetch_add") ||
-          parser_identifier_name_is(expr, "atomic_fetch_sub") ||
-          parser_identifier_name_is(expr, "atomic_fetch_min") ||
-          parser_identifier_name_is(expr, "atomic_fetch_max") ||
-          parser_identifier_name_is(expr, "atomic_fetch_and") ||
-          parser_identifier_name_is(expr, "atomic_fetch_or") ||
-          parser_identifier_name_is(expr, "atomic_fetch_xor") ||
-          parser_identifier_name_is(expr, "atomic_load") ||
-          parser_identifier_name_is(expr, "atomic_store") ||
-          parser_identifier_name_is(expr, "atomic_exchange") ||
-          parser_identifier_name_is(expr, "atomic_compare_exchange");
-      int async_named_call =
-          parser_identifier_name_is(expr, "async_copy_workgroup");
-      int compiler_named_call =
-          tensor_named_call || atomic_named_call || async_named_call;
-      parser_advance(parser);
-
-      ASTNode **arguments = NULL;
-      char **argument_names = NULL;
-      size_t arg_count = 0;
-
-      int typeof_type_argument = 0;
-      if (parser_identifier_name_is(expr, "typeof") &&
-          parser->current_token.type != TOKEN_RPAREN) {
-        ParserSavedState typeof_saved = parser_save_state(parser);
-        SourceLocation type_location = parser_current_location(parser);
-        parser->error_message = NULL;
-        parser->error_reporter = NULL;
-
-        char *type_name = parser_parse_type_annotation(parser);
-        int is_type = type_name && !parser->has_error &&
-                      parser->current_token.type == TOKEN_RPAREN &&
-                      (strchr(type_name, '*') || strchr(type_name, '['));
-
-        parser->error_reporter = typeof_saved.error_reporter;
-        if (!is_type) {
-          free(type_name);
-          parser_restore_state(parser, &typeof_saved);
-          parser_discard_saved_state(&typeof_saved);
-        } else {
-          parser_discard_saved_state(&typeof_saved);
-          ASTNode *type_arg = ast_create_identifier(type_name, type_location);
-          free(type_name);
-          arguments = malloc(sizeof(ASTNode *));
-          if (!type_arg || !arguments) {
-            ast_destroy_node(type_arg);
-            free(arguments);
-            ast_destroy_node(expr);
-            parser_set_error(parser, "Out of memory parsing typeof");
-            return NULL;
-          }
-          arguments[0] = type_arg;
-          arg_count = 1;
-          typeof_type_argument = 1;
-        }
-      }
-
-      if (parser_identifier_name_is(expr, "sizeof")) {
-        SourceLocation type_location = parser_current_location(parser);
-        if (parser->current_token.type == TOKEN_RPAREN) {
-          parser_set_error(parser, "Expected type name in sizeof");
-          ast_destroy_node(expr);
-          return NULL;
-        }
-
-        char *type_name = parser_parse_type_annotation(parser);
-        if (!type_name) {
-          if (!parser->has_error) {
-            parser_set_error(parser, "Expected type name in sizeof");
-          }
-          ast_destroy_node(expr);
-          return NULL;
-        }
-
-        ASTNode *type_arg = ast_create_identifier(type_name, type_location);
-        free(type_name);
-        if (!type_arg) {
-          ast_destroy_node(expr);
-          return NULL;
-        }
-
-        arguments = malloc(sizeof(ASTNode *));
-        if (!arguments) {
-          ast_destroy_node(type_arg);
-          ast_destroy_node(expr);
-          parser_set_error(parser, "Out of memory parsing sizeof");
-          return NULL;
-        }
-        arguments[0] = type_arg;
-        arg_count = 1;
-
-        if (parser->current_token.type == TOKEN_COMMA) {
-          parser_set_error(parser, "sizeof expects exactly one type argument");
-          ast_destroy_node(type_arg);
-          free(arguments);
-          ast_destroy_node(expr);
-          return NULL;
-        }
-      } else if (!typeof_type_argument &&
-                 parser->current_token.type != TOKEN_RPAREN) {
-        do {
-          char *argument_name = NULL;
-          if (compiler_named_call &&
-              parser->current_token.type == TOKEN_IDENTIFIER &&
-              parser->peek_token.type == TOKEN_COLON) {
-            argument_name = strdup(parser->current_token.value);
-            parser_advance(parser);
-            parser_advance(parser);
-          }
-          ASTNode *arg = NULL;
-          if (compiler_named_call && argument_name &&
-              parser->current_token.type == TOKEN_WORKGROUP) {
-            arg = ast_create_identifier(
-                "workgroup", parser_current_location(parser));
-            parser_advance(parser);
-          } else {
-            arg = parser_parse_expression(parser);
-          }
-          if (!arg) {
-            free(argument_name);
-            break;
-          }
-
-          arguments = realloc(arguments, (arg_count + 1) * sizeof(ASTNode *));
-          argument_names =
-              realloc(argument_names, (arg_count + 1) * sizeof(char *));
-          arguments[arg_count] = arg;
-          argument_names[arg_count] = argument_name;
-          arg_count++;
-
-          if (parser->current_token.type == TOKEN_COMMA) {
-            parser_advance(parser);
-          } else if (parser->current_token.type == TOKEN_RPAREN) {
-            break;
-          } else {
-            parser_set_error(parser, "Expected ',' or ')' in argument list");
-            break;
-          }
-        } while (1);
-      }
-      parser->group_context = "argument list";
-
-      if (!parser_expect(parser, TOKEN_RPAREN)) {
-        for (size_t i = 0; i < arg_count; i++) {
-          ast_destroy_node(arguments[i]);
-          free(argument_names ? argument_names[i] : NULL);
-        }
-        free(arguments);
-        free(argument_names);
-        ast_destroy_node(expr);
-        return NULL;
-      }
-      parser->group_context = NULL;
-
-      if (expr->type == AST_MEMBER_ACCESS) {
-        MemberAccess *access = (MemberAccess *)expr->data;
-        char *method_name = strdup(access->member);
-        ASTNode *object = access->object;
-        access->object = NULL;
-        free(expr->children);
-        expr->children = NULL;
-        expr->child_count = 0;
-        ast_destroy_node(expr);
-
-        expr = ast_create_method_call(object, method_name, arguments, arg_count,
-                                      location);
-        for (size_t i = 0; i < arg_count; i++)
-          free(argument_names ? argument_names[i] : NULL);
-        free(argument_names);
-        free(method_name);
-      } else if (expr->type == AST_IDENTIFIER) {
-        Identifier *id_data = (Identifier *)expr->data;
-        char *func_name = strdup(id_data->name);
-        ast_destroy_node(expr);
-
-        expr = ast_create_call_expression(func_name, arguments, arg_count,
-                                          location);
-        if (expr && expr->data) {
-          ((CallExpression *)expr->data)->argument_names = argument_names;
-          argument_names = NULL;
-        }
-        for (size_t i = 0; i < arg_count && argument_names; i++)
-          free(argument_names[i]);
-        free(argument_names);
-        free(func_name);
-      } else {
-        ASTNode *fp = ast_create_func_ptr_call(expr, arguments, arg_count,
-                                               location);
-        for (size_t i = 0; i < arg_count; i++)
-          free(argument_names ? argument_names[i] : NULL);
-        free(argument_names);
-        free(arguments);
-        if (!fp) {
-          return NULL;
-        }
-        expr = fp;
-      }
-
-    } else if (parser->current_token.type == TOKEN_DOT) {
-      parser_advance(parser);
-
-      if (!parser_is_identifier_like(parser->current_token.type)) {
-        parser_set_error(parser, "Expected member name after '.'");
-        ast_destroy_node(expr);
-        return NULL;
-      }
-
-      char *member = strdup(parser->current_token.value);
-      parser_advance(parser);
-
-      ASTNode *device = NULL;
-      if (!parser_device_member(parser, expr, member, location, &device)) {
-        free(member);
-        ast_destroy_node(expr);
-        return NULL;
-      }
-      if (device) {
-        ast_destroy_node(expr);
-        expr = device;
-      } else {
-        expr = ast_create_member_access(expr, member, location);
-      }
-      free(member);
-
-    } else if (parser->current_token.type == TOKEN_ARROW) {
-      parser_advance(parser);
-
-      if (!parser_is_identifier_like(parser->current_token.type)) {
-        parser_set_error(parser, "Expected member name after '->'");
-        ast_destroy_node(expr);
-        return NULL;
-      }
-
-      char *member = strdup(parser->current_token.value);
-      parser_advance(parser);
-
-      ASTNode *deref = ast_create_unary_expression("*", expr, location);
-      if (!deref) {
-        free(member);
-        ast_destroy_node(expr);
-        return NULL;
-      }
-
-      expr = ast_create_member_access(deref, member, location);
-      free(member);
-
-    } else if (parser->current_token.type == TOKEN_LBRACKET) {
-      parser_advance(parser);
-
-      ASTNode *index_expr = parser_parse_expression(parser);
-      if (!index_expr) {
-        ast_destroy_node(expr);
-        return NULL;
-      }
-
-      if (!parser_expect(parser, TOKEN_RBRACKET)) {
-        ast_destroy_node(index_expr);
-        ast_destroy_node(expr);
-        return NULL;
-      }
-
-      expr = ast_create_array_index_expression(expr, index_expr, location);
-
-    } else {
+    switch (parser->current_token.type) {
+    case TOKEN_LPAREN:
+      expr = parser_parse_call(parser, expr, location);
       break;
+    case TOKEN_DOT:
+      expr = parser_parse_dot(parser, expr, location);
+      break;
+    case TOKEN_ARROW:
+      expr = parser_parse_arrow(parser, expr, location);
+      break;
+    case TOKEN_LBRACKET:
+      expr = parser_parse_index(parser, expr, location);
+      break;
+    default:
+      return expr;
     }
   }
-
-  return expr;
+  return NULL;
 }
 
 ASTNode *parser_parse_binary_expression(Parser *parser, int min_precedence) {
