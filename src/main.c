@@ -5707,8 +5707,25 @@ static int mettle_flat_only(const CompilerOptions *options) {
          !(options->explain_view || options->riscv_library);
 }
 
+static int mettle_arm64_target_failed(const CompilerOptions *options) {
+  char error[256];
+  if ((!options->emit_arm64 && !options->emit_arm64_obj) ||
+      options->target_triple ||
+      mtlc_target()->arch == MTLC_TARGET_ARCH_AARCH64 ||
+      mtlc_target_select("aarch64-linux", error, sizeof(error))) {
+    return 0;
+  }
+  fprintf(stderr, "Error: %s\n", error);
+  return 1;
+}
+
 static int mettle_check_target_options(CompilerOptions *options,
                                        DriverFlags *flags) {
+  if (mettle_arm64_target_failed(options)) {
+    free((void *)options->import_directories);
+    free((void *)options->link_arguments);
+    return 1;
+  }
   if (mettle_elf_option_misplaced(options)) {
     free((void *)options->import_directories);
     free((void *)options->link_arguments);

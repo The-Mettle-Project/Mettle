@@ -44,6 +44,28 @@ function Get-ExpectedExitCode {
   return ($Expected -band 0xFF)
 }
 
+function Invoke-Arm64Runner {
+  param([string]$Script, [string]$Directory)
+  $path = (Resolve-Path (Join-Path $PSScriptRoot $Script)).Path
+  if (-not $script:OnWindows) {
+    $out = & bash $path $Directory 2>&1 | Out-String
+    return @{ Code = $LASTEXITCODE; Output = $out }
+  }
+  if (-not (Get-Command wsl -ErrorAction SilentlyContinue) -or $Directory -notmatch '^[A-Za-z]:\\') {
+    return @{ Code = 64; Output = "no WSL" }
+  }
+  & wsl -e true 2>&1 | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    return @{ Code = 64; Output = "no WSL distribution" }
+  }
+  $toWsl = {
+    param($p)
+    "/mnt/" + $p.Substring(0, 1).ToLower() + ($p.Substring(2) -replace '\\', '/')
+  }
+  $out = & wsl bash (& $toWsl $path) (& $toWsl $Directory) 2>&1 | Out-String
+  return @{ Code = $LASTEXITCODE; Output = $out }
+}
+
 # A PC-relative reference to a symbol, which both object formats express under
 # their own name. `objdump -r` reads either one, so the tests that assert the
 # backend emitted a call or a data reference differ only in this pattern.
@@ -4717,20 +4739,20 @@ foreach ($layoutCase in @("test_layout_soa", "test_layout_edges", "test_layout_t
 
 # Programs whose output names what they check, held to it in every mode listed.
 foreach ($printed in @(
-    @{ Name = "infer_from_callables"; Expect = @("12 7 1.5 2.5 9 10 16 8"); Modes = @("", "--release") },
-    @{ Name = "constants_from_types"; Expect = @("0 1 2 Dot Empty 3 3 4 16 64 64 64 64"); Modes = @("") },
-    @{ Name = "layout_gpu_blocks"; Expect = @("2.5 3.0 7.0", "5 2.5"); Modes = @("", "-O", "--release") },
-    @{ Name = "layout_alloc"; Expect = @("0 64 64 2 96 2.5 4 24 9", "1.5 48"); Modes = @("", "-O", "--release", "--safe", "--native-heap", "--release --native-heap") },
-    @{ Name = "own_alloc_beside_std"; Expect = @("7 8 4"); Modes = @("") },
-    @{ Name = "files_while_compiling"; Expect = @("first=6 second=11 11 115 6"); Modes = @("", "--release") })) {
+    @{ Name = "test_infer_from_callables"; Expect = @("12 7 1.5 2.5 9 10 16 8"); Modes = @("", "--release") },
+    @{ Name = "test_constants_from_types"; Expect = @("0 1 2 Dot Empty 3 3 4 16 64 64 64 64"); Modes = @("") },
+    @{ Name = "test_layout_gpu_blocks"; Expect = @("2.5 3.0 7.0", "5 2.5"); Modes = @("", "-O", "--release") },
+    @{ Name = "test_layout_alloc"; Expect = @("0 64 64 2 96 2.5 4 24 9", "1.5 48"); Modes = @("", "-O", "--release", "--safe", "--native-heap", "--release --native-heap") },
+    @{ Name = "test_own_alloc_beside_std"; Expect = @("7 8 4 20 24"); Modes = @("") },
+    @{ Name = "test_files_while_compiling"; Expect = @("first=6 second=11 11 115 6"); Modes = @("", "--release") })) {
   foreach ($printedMode in $printed.Modes) {
     $total++
-    $printedName = "$($printed.Name)$($printedMode -replace '[^a-zA-Z]+', '_')"
+    $printedName = "$($printed.Name -replace '^test_', '')$($printedMode -replace '[^a-zA-Z]+', '_')"
     try {
       if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
       $exe = Join-Path $tmpDir "$printedName.exe"
       $modeArgs = @($printedMode -split " " | Where-Object { $_ })
-      $out = & $CompilerPath --build @modeArgs "tests/test_$($printed.Name).mettle" -o $exe 2>&1 | Out-String
+      $out = & $CompilerPath --build @modeArgs "tests/$($printed.Name).mettle" -o $exe 2>&1 | Out-String
       if ($LASTEXITCODE -ne 0) { throw "build failed: $out" }
       $run = & $exe 2>&1 | Out-String
       if ($LASTEXITCODE -ne 0) { throw "program returned ${LASTEXITCODE}: $run" }
@@ -7081,31 +7103,15 @@ try {
   if ($flat -notmatch "which the architecture fixes") { throw "the indirect return was not defended: $out" }
 
   Set-Content -Path (Join-Path $convDir "manifest.txt") -Value "plain 42`nreversed 42`nnarrow 42" -Encoding ASCII
-  $wsl = Get-Command wsl -ErrorAction SilentlyContinue
-  if ($wsl) {
-    & wsl -e true 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-      Write-Host "[SKIP] arm64 convention execution (no WSL distribution; the descriptions were checked and the code differs)"
-      $wsl = $null
-    }
+  $run = Invoke-Arm64Runner "arm64_qemu_run.sh" $convDir
+  if ($run.Code -eq 0) {
+    Write-Host ($run.Output.Trim())
   }
-  if ($wsl -and $convDir -match '^[A-Za-z]:\\') {
-    $toWsl = {
-      param($p)
-      "/mnt/" + $p.Substring(0, 1).ToLower() + ($p.Substring(2) -replace '\\', '/')
-    }
-    $wslScript = & $toWsl (Resolve-Path (Join-Path $PSScriptRoot "arm64_qemu_run.sh")).Path
-    $runOut = & wsl bash $wslScript (& $toWsl $convDir) 2>&1 | Out-String
-    $code = $LASTEXITCODE
-    if ($code -eq 0) {
-      Write-Host ($runOut.Trim())
-    }
-    elseif ($code -eq 64) {
-      Write-Host "[SKIP] arm64 convention execution (qemu-aarch64 not found; the descriptions were checked and the code differs)"
-    }
-    else {
-      throw "a described convention gave the wrong answer under qemu:`n$runOut"
-    }
+  elseif ($run.Code -eq 64) {
+    Write-Host "[SKIP] arm64 convention execution (qemu-aarch64 not found; the descriptions were checked and the code differs)"
+  }
+  else {
+    throw "a described convention gave the wrong answer under qemu:`n$($run.Output)"
   }
   Write-CaseResult -Name "arm64_convention_described_in_data" -Passed $true
 }
@@ -18735,33 +18741,15 @@ try {
     throw "AArch64 emit test did not report PASS"
   }
 
-  # Best-effort: run the ELF programs under qemu-aarch64 via WSL.
-  $wsl = Get-Command wsl -ErrorAction SilentlyContinue
-  if ($wsl -and $elfDir -match '^[A-Za-z]:\\') {
-    $scriptWin = (Resolve-Path (Join-Path $PSScriptRoot "arm64_qemu_run.sh")).Path
-    $toWsl = {
-      param($p)
-      "/mnt/" + $p.Substring(0, 1).ToLower() + ($p.Substring(2) -replace '\\', '/')
-    }
-    $wslScript = & $toWsl $scriptWin
-    $wslDir = & $toWsl $elfDir
-    $runOut = & wsl bash $wslScript $wslDir 2>&1 | Out-String
-    $code = $LASTEXITCODE
-    if ($code -eq 0) {
-      Write-Host ($runOut.Trim())
-    }
-    elseif ($code -eq 64) {
-      Write-Host "[SKIP] arm64_emit execution (qemu-aarch64 not found; structural validation passed)"
-    }
-    elseif ($code -eq 1) {
-      throw "AArch64 program(s) produced wrong result under qemu:`n$runOut"
-    }
-    else {
-      Write-Host "[SKIP] arm64_emit execution (qemu run unavailable: exit $code)"
-    }
+  $run = Invoke-Arm64Runner "arm64_qemu_run.sh" $elfDir
+  if ($run.Code -eq 0) {
+    Write-Host ($run.Output.Trim())
+  }
+  elseif ($run.Code -eq 64) {
+    Write-Host "[SKIP] arm64_emit execution (qemu-aarch64 not found; structural validation passed)"
   }
   else {
-    Write-Host "[SKIP] arm64_emit execution (no WSL; structural validation passed)"
+    throw "AArch64 program(s) produced wrong result under qemu:`n$($run.Output)"
   }
 
   Write-CaseResult -Name "arm64_emit" -Passed $true
@@ -18806,43 +18794,20 @@ try {
       (Join-Path $ioDir ($_.BaseName + ".out")) -Force
   }
 
-  $wsl = Get-Command wsl -ErrorAction SilentlyContinue
-  if ($wsl -and $elfDir -match '^[A-Za-z]:\\') {
-    $toWsl = {
-      param($p)
-      "/mnt/" + $p.Substring(0, 1).ToLower() + ($p.Substring(2) -replace '\\', '/')
+  $run = Invoke-Arm64Runner "arm64_qemu_run.sh" $elfDir
+  if ($run.Code -eq 0) {
+    Write-Host ($run.Output.Trim())
+    $ioRun = Invoke-Arm64Runner "arm64_io_run.sh" $ioDir
+    if ($ioRun.Code -ne 0) {
+      throw "real-source AArch64 I/O stdout mismatch:`n$($ioRun.Output)"
     }
-    $wslScript = & $toWsl (Resolve-Path (Join-Path $PSScriptRoot "arm64_qemu_run.sh")).Path
-    $runOut = & wsl bash $wslScript (& $toWsl $elfDir) 2>&1 | Out-String
-    $code = $LASTEXITCODE
-    if ($code -eq 0) {
-      Write-Host ($runOut.Trim())
-      # I/O: diff each program's stdout against its committed .out
-      $ioScript = & $toWsl (Resolve-Path (Join-Path $PSScriptRoot "arm64_io_run.sh")).Path
-      $ioOut = & wsl bash $ioScript (& $toWsl $ioDir) 2>&1 | Out-String
-      $ioCode = $LASTEXITCODE
-      if ($ioCode -eq 0) {
-        Write-Host ($ioOut.Trim())
-      }
-      elseif ($ioCode -eq 64) {
-        Write-Host "[SKIP] arm64 I/O execution (qemu-aarch64 not found)"
-      }
-      else {
-        throw "real-source AArch64 I/O stdout mismatch:`n$ioOut"
-      }
-    }
-    elseif ($code -eq 64) {
-      Write-Host "[SKIP] arm64_source execution (qemu-aarch64 not found; all fixtures lowered)"
-    }
-    elseif ($code -eq 1) {
-      throw "real-source AArch64 program produced wrong result under qemu:`n$runOut"
-    }
-    else {
-      Write-Host "[SKIP] arm64_source execution (qemu run unavailable: exit $code)"
-    }
+    Write-Host ($ioRun.Output.Trim())
+  }
+  elseif ($run.Code -eq 64) {
+    Write-Host "[SKIP] arm64_source execution (qemu-aarch64 not found; all fixtures lowered)"
   }
   else {
-    Write-Host "[SKIP] arm64_source execution (no WSL; all fixtures lowered)"
+    throw "real-source AArch64 program produced wrong result under qemu:`n$($run.Output)"
   }
 
   Write-CaseResult -Name "arm64_source" -Passed $true
@@ -18976,46 +18941,30 @@ try {
     }
   }
 
-  $wsl = Get-Command wsl -ErrorAction SilentlyContinue
-  if ($wsl -and $relDir -match '^[A-Za-z]:\\') {
-    $toWsl = {
-      param($p)
-      "/mnt/" + $p.Substring(0, 1).ToLower() + ($p.Substring(2) -replace '\\', '/')
-    }
-    $wslScript = & $toWsl (Resolve-Path (Join-Path $PSScriptRoot "arm64_qemu_run.sh")).Path
-    $runOut = & wsl bash $wslScript (& $toWsl $relDir) 2>&1 | Out-String
-    $code = $LASTEXITCODE
-    if ($code -eq 0) {
-      Write-Host ($runOut.Trim())
-      $relIoDir = Join-Path $tmpDir "arm64relio"
-      New-Item -ItemType Directory -Force -Path $relIoDir | Out-Null
-      Get-ChildItem tests/arm64\io\*.mettle | ForEach-Object {
-        $ioElf = Join-Path $relIoDir ($_.BaseName + ".elf")
-        & $CompilerPath --emit-arm64 --release $_.FullName -o $ioElf 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $ioElf)) {
-          throw "mettle --emit-arm64 --release failed on io/$($_.Name)"
-        }
-        Copy-Item (Join-Path "tests/arm64/io" ($_.BaseName + ".out")) `
-          (Join-Path $relIoDir ($_.BaseName + ".out")) -Force
+  $run = Invoke-Arm64Runner "arm64_qemu_run.sh" $relDir
+  if ($run.Code -eq 0) {
+    Write-Host ($run.Output.Trim())
+    $relIoDir = Join-Path $tmpDir "arm64relio"
+    New-Item -ItemType Directory -Force -Path $relIoDir | Out-Null
+    Get-ChildItem tests/arm64\io\*.mettle | ForEach-Object {
+      $ioElf = Join-Path $relIoDir ($_.BaseName + ".elf")
+      & $CompilerPath --emit-arm64 --release $_.FullName -o $ioElf 2>&1 | Out-Null
+      if ($LASTEXITCODE -ne 0 -or -not (Test-Path $ioElf)) {
+        throw "mettle --emit-arm64 --release failed on io/$($_.Name)"
       }
-      $ioScript = & $toWsl (Resolve-Path (Join-Path $PSScriptRoot "arm64_io_run.sh")).Path
-      $ioOut = & wsl bash $ioScript (& $toWsl $relIoDir) 2>&1 | Out-String
-      if ($LASTEXITCODE -ne 0) {
-        throw "AArch64 --release I/O program(s) printed the wrong output under qemu:`n$ioOut"
-      }
+      Copy-Item (Join-Path "tests/arm64/io" ($_.BaseName + ".out")) `
+        (Join-Path $relIoDir ($_.BaseName + ".out")) -Force
     }
-    elseif ($code -eq 64) {
-      Write-Host "[SKIP] arm64_source_release execution (qemu-aarch64 not found; all fixtures lowered)"
-    }
-    elseif ($code -eq 1) {
-      throw "AArch64 --release program(s) produced wrong result under qemu:`n$runOut"
-    }
-    else {
-      Write-Host "[SKIP] arm64_source_release execution (qemu run unavailable: exit $code)"
+    $ioRun = Invoke-Arm64Runner "arm64_io_run.sh" $relIoDir
+    if ($ioRun.Code -ne 0) {
+      throw "AArch64 --release I/O program(s) printed the wrong output under qemu:`n$($ioRun.Output)"
     }
   }
+  elseif ($run.Code -eq 64) {
+    Write-Host "[SKIP] arm64_source_release execution (qemu-aarch64 not found; all fixtures lowered)"
+  }
   else {
-    Write-Host "[SKIP] arm64_source_release execution (no WSL; all fixtures lowered)"
+    throw "AArch64 --release program(s) produced wrong result under qemu:`n$($run.Output)"
   }
 
   Write-CaseResult -Name "arm64_source_release" -Passed $true
