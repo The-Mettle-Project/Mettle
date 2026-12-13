@@ -1289,6 +1289,11 @@ static char *rewrite_assembly_text(const char *assembly,
   return rewritten;
 }
 
+static ASTNode *import_str_path(const ASTNode *node) {
+  const ImportStrExpression *embed = (const ImportStrExpression *)node->data;
+  return embed ? embed->path : NULL;
+}
+
 static int rewrite_type_string_in_place(char **slot, const NameRewrite *rewrites,
                                         size_t rewrite_count,
                                         const NamespaceBinding *bindings,
@@ -1712,6 +1717,11 @@ static int rewrite_operator_names(ASTNode *node, const NameRewrite *rewrites,
     return rewrite_node_names(unary->operand, rewrites, rewrite_count, bindings,
                               binding_count, scope, 1);
   }
+
+  case AST_IMPORT_STR:
+    return !import_str_path(node) ||
+           rewrite_node_names(import_str_path(node), rewrites, rewrite_count,
+                              bindings, binding_count, scope, 1);
 
   case AST_INDEX_EXPRESSION: {
     ArrayIndexExpression *index_expr = (ArrayIndexExpression *)node->data;
@@ -3344,6 +3354,13 @@ static void collect_call_dependency_names(CallExpression *call, char ***names,
   }
 }
 
+static void collect_embedded_path_names(ASTNode *node, char ***names,
+                                        size_t *count, size_t *capacity) {
+  if (node->type == AST_IMPORT_STR) {
+    collect_dependency_names(import_str_path(node), names, count, capacity);
+  }
+}
+
 static void collect_dependency_names(ASTNode *node, char ***names,
                                      size_t *count, size_t *capacity) {
   if (!node || !names || !count || !capacity) {
@@ -3574,6 +3591,7 @@ static void collect_dependency_names(ASTNode *node, char ***names,
     return;
   }
   default:
+    collect_embedded_path_names(node, names, count, capacity);
     return;
   }
 }
@@ -3948,6 +3966,9 @@ static char *format_import_chain(ImportContext *ctx) {
 static void embed_import_str(ImportContext *ctx, ASTNode *node,
                              const char *current_file_path, int *had_error) {
   ImportStrExpression *import_str = (ImportStrExpression *)node->data;
+  if (import_str->path) {
+    return;
+  }
   char *full_path =
       resolve_import_path(ctx, current_file_path, import_str->file_path);
 
@@ -5058,6 +5079,19 @@ int resolve_imports_with_options(ASTNode *program, const char *base_path,
     g_kept_options = *options;
   }
   return resolve_imports_keeping(program, base_path, reporter, options);
+}
+
+char *import_resolver_read_embedded(const char *from_file, const char *path,
+                                    size_t *length_out) {
+  ImportContext ctx;
+  char *full_path;
+  char *bytes;
+  memset(&ctx, 0, sizeof(ctx));
+  ctx.options = &g_kept_options;
+  full_path = resolve_import_path(&ctx, from_file, path);
+  bytes = full_path ? read_file_content(full_path, length_out) : NULL;
+  free(full_path);
+  return bytes;
 }
 
 int resolve_imports_of_generated(ASTNode *fragment, const char *base_path,

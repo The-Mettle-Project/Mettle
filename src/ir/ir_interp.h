@@ -77,6 +77,7 @@ IRInterpStatus ir_interp_run(IRInterpMachine *machine, IRFunction *function,
 
 void ir_interp_detect_cycles(IRInterpMachine *machine, int on);
 void ir_interp_set_explore(IRInterpMachine *machine, int on);
+void ir_interp_set_build_source(IRInterpMachine *machine, const char *file);
 void ir_interp_set_input(IRInterpMachine *machine, const char *path,
                          const unsigned char *data, long long length);
 

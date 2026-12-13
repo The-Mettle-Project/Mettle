@@ -1,0 +1,42 @@
+import "std/io";
+import "std/file";
+import "std/mem";
+
+struct Source { name: string; path: string; }
+
+const FOLDER: string = "data";
+const FIRST_PATH: string = FOLDER + "/embed_first.txt";
+const FIRST: string = import_str FIRST_PATH;
+const SECOND: string = import_str "{FOLDER}/embed_second.txt";
+const JOINED: string = import_str (FOLDER + "/embed_second.txt");
+const SOURCES: Source[2] = [
+  { name: "first", path: "data/embed_first.txt" },
+  { name: "second", path: "data/embed_second.txt" }
+];
+
+comptime for s in SOURCES.rows {
+  const ident("SRC_", s.name): string = import_str s.path;
+}
+
+fn file_bytes(path: string) -> uint8[] {
+  var fd = file_open(path, FILE_READ);
+  if (fd < 0) { return { data: 0, length: 0 }; }
+  var n = file_size(fd);
+  var b = alloc<uint8>(n + 1);
+  file_read_at(fd, b.data, n, 0);
+  file_close(fd);
+  return { data: b.data, length: n };
+}
+
+const READ: uint8[] = file_bytes("data/embed_second.txt");
+var SIZE: int64 = file_bytes("data/embed_first.txt").length;
+
+fn main() -> int32 {
+  print("{FIRST}{SECOND}{JOINED}{SRC_first}{SRC_second}");
+  comptime for s in SOURCES.rows {
+    var text = import_str s.path;
+    print("{s.name}={text.length} ");
+  }
+  println("{READ.length} {(int32)READ[0]} {SIZE}");
+  return 0;
+}

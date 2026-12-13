@@ -1429,6 +1429,7 @@ static void run_static_initializers(IRProgram *program, TypeChecker *tc,
       continue;
     }
     externs = ir_interp_extern_trace_count(machine);
+    ir_interp_set_build_source(machine, decl->location.filename);
     ir_interp_clear_global_writes(machine);
     memset(&result, 0, sizeof(result));
     status = ir_interp_run(machine, fn, NULL, 0, &result,

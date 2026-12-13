@@ -124,6 +124,73 @@ static const char *ii_host_string(IRInterpMachine *machine,
   return (const char *)buf->data + offset;
 }
 
+static const char *ii_host_path(IRInterpMachine *machine, const char *path) {
+  const char *source = machine->build_source;
+  const char *slash = NULL;
+  char *joined;
+  if (!source || !path || !path[0] || path[0] == '/' || path[0] == '\\' ||
+      (path[0] && path[1] == ':')) {
+    return path;
+  }
+  for (const char *c = source; *c; c++) {
+    if (*c == '/' || *c == '\\') {
+      slash = c;
+    }
+  }
+  if (!slash) {
+    return path;
+  }
+  joined = machine->build_path[machine->build_path_next];
+  machine->build_path_next ^= 1;
+  int written = snprintf(joined, sizeof(machine->build_path[0]), "%.*s%s",
+                         (int)(slash - source) + 1, source, path);
+  return written > 0 && (size_t)written < sizeof(machine->build_path[0])
+             ? joined
+             : path;
+}
+
+#define II_WIN32_WRITE_ACCESS 0x52010116ull
+#define II_WIN32_OPEN_EXISTING 3
+
+static int ii_build_changes_files(IRInterpMachine *machine, const char *name,
+                                  const IRInterpValue *args,
+                                  size_t arg_count) {
+  static const char *const kChanges[] = {
+      "remove",           "unlink",           "rename",
+      "MoveFileExA",      "DeleteFileA",      "CreateDirectoryA",
+      "RemoveDirectoryA", "SetFileAttributesA", "SetCurrentDirectoryA",
+      "CreateSymbolicLinkA", "mettle_dir_create", "mettle_make_directory",
+      NULL};
+  if (ii_cpu_name_is(name, kChanges)) {
+    return 1;
+  }
+  if (strcmp(name, "CreateFileA") == 0 && arg_count >= 5) {
+    return ((unsigned long long)ii_as_int(&args[1]) & II_WIN32_WRITE_ACCESS) ||
+           (unsigned)ii_as_int(&args[4]) != II_WIN32_OPEN_EXISTING;
+  }
+  if (strcmp(name, "fopen") == 0 && arg_count >= 2) {
+    int ok = 1;
+    const char *mode = ii_host_string(
+        machine, (unsigned long long)ii_as_int(&args[1]), &ok);
+    return ok && mode && strpbrk(mode, "wa+") != NULL;
+  }
+  return 0;
+}
+
+static int ii_build_refuses(IRInterpMachine *machine, const char *name,
+                            const IRInterpValue *args, size_t arg_count) {
+  if (!ii_build_changes_files(machine, name, args, arg_count)) {
+    return 0;
+  }
+  char detail[256];
+  snprintf(detail, sizeof(detail),
+           "it calls '%s' to change a file, and code that runs while "
+           "compiling only reads them",
+           name);
+  ii_fail(machine, IR_INTERP_UNSUPPORTED, detail);
+  return 1;
+}
+
 static long long ii_win32_block_size(char spec, const long long *raw) {
   switch (spec) {
   case 'B':
@@ -169,8 +236,9 @@ static int ii_win32_translate(IRInterpMachine *machine, const IIWin32Spec *spec,
     } else if (kind == 'N') {
       host[i] = 0;
     } else if (kind == 's') {
-      host[i] = (long long)(size_t)ii_host_string(machine,
-                                                  (unsigned long long)raw[i], &ok);
+      host[i] = (long long)(size_t)ii_host_path(
+          machine,
+          ii_host_string(machine, (unsigned long long)raw[i], &ok));
     } else if (kind == 'H') {
       IIHostHandle *h = ii_host_handle(machine, (unsigned long long)raw[i]);
       if (!h) {
@@ -342,8 +410,9 @@ static int ii_extern_runtime_files(IRInterpMachine *machine, const char *name,
   int ok = 1;
   long long host[2] = {0, 0};
   if (arg_count >= 1 && ii_cpu_name_is(name, kPaths)) {
-    host[0] = (long long)(size_t)ii_host_string(
-        machine, (unsigned long long)ii_as_int(&args[0]), &ok);
+    host[0] = (long long)(size_t)ii_host_path(
+        machine,
+        ii_host_string(machine, (unsigned long long)ii_as_int(&args[0]), &ok));
   } else if (arg_count >= 2 && strcmp(name, "mettle_getcwd") == 0) {
     host[1] = ii_as_int(&args[1]);
     host[0] = (long long)(size_t)ii_host_block(
@@ -394,8 +463,11 @@ static int ii_stdio_args(IRInterpMachine *machine, const IIStdioSpec *spec,
     if (kind == 'F') {
       host[i] = (long long)(*stream)->host;
     } else if (kind == 's') {
-      host[i] = (long long)(size_t)ii_host_string(machine,
-                                                  (unsigned long long)raw, &ok);
+      const char *text =
+          ii_host_string(machine, (unsigned long long)raw, &ok);
+      host[i] = (long long)(size_t)(i == 0 && strcmp(spec->name, "fputs") != 0
+                                        ? ii_host_path(machine, text)
+                                        : text);
     } else if (kind == 'B' || kind == 'G') {
       long long size = kind == 'B' ? ii_as_int(&args[1]) * ii_as_int(&args[2])
                                    : ii_as_int(&args[1]);
@@ -718,6 +790,27 @@ static int ii_syscall_mapping(IRInterpMachine *machine, const long long *raw,
   return 1;
 }
 
+#define II_OPEN_CHANGES 03103
+
+static int ii_syscall_changes_files(long long number, const long long *raw) {
+#if defined(__aarch64__)
+  static const short kChanges[] = {49, 34, 38, 36, 35, 46};
+  const long long open_at = 56;
+#else
+  static const short kChanges[] = {80, 258, 264, 266, 263, 77};
+  const long long open_at = 257;
+#endif
+  if (number == open_at) {
+    return (raw[3] & II_OPEN_CHANGES) != 0;
+  }
+  for (size_t i = 0; i < sizeof(kChanges) / sizeof(kChanges[0]); i++) {
+    if (kChanges[i] == number) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static int ii_syscall(IRInterpMachine *machine, const IRInterpValue *args,
                       size_t arg_count, IRInterpValue *result) {
   int threaded = ii_cpu_syscall(machine, args, arg_count, result);
@@ -747,14 +840,22 @@ static int ii_syscall(IRInterpMachine *machine, const IRInterpValue *args,
     ii_fail(machine, IR_INTERP_UNSUPPORTED, detail);
     return 0;
   }
+  if (machine->build_source && ii_syscall_changes_files(number, raw)) {
+    ii_fail(machine, IR_INTERP_UNSUPPORTED,
+            "it makes a system call that changes a file, and code that runs "
+            "while compiling only reads them");
+    return 0;
+  }
   long long host[6] = {0};
   int ok = 1;
   for (size_t i = 0; spec->args[i] && ok; i++) {
     char kind = spec->args[i];
     host[i] = kind == 'i' ? raw[i + 1]
               : kind == 's'
-                  ? (long long)(size_t)ii_host_string(
-                        machine, (unsigned long long)raw[i + 1], &ok)
+                  ? (long long)(size_t)ii_host_path(
+                        machine,
+                        ii_host_string(machine, (unsigned long long)raw[i + 1],
+                                       &ok))
                   : (long long)(size_t)ii_host_block(
                         machine, (unsigned long long)raw[i + 1],
                         ii_syscall_block(kind, raw + 1), &ok);

@@ -174,6 +174,7 @@ typedef struct {
 
 typedef struct {
   char *file_path;
+  struct ASTNode *path;
 } ImportStrExpression;
 
 typedef enum {
@@ -713,6 +714,7 @@ ASTNode *ast_create_import_declaration(const char *module_name,
                                        size_t selected_count,
                                        SourceLocation location);
 ASTNode *ast_create_import_str(const char *file_path, SourceLocation location);
+ASTNode *ast_create_import_str_of(ASTNode *path, SourceLocation location);
 ASTNode *ast_create_var_declaration(const char *name, const char *type_name,
                                     ASTNode *initializer,
                                     SourceLocation location);

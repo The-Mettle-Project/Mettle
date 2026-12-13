@@ -2926,6 +2926,16 @@ static Type *type_checker_infer_literal(TypeChecker *checker,
     return type_checker_default_integer_literal_type(checker, literal);
   }
 
+  case AST_IMPORT_STR: {
+    char why[400];
+    if (type_checker_fold_import_str(checker, expression, why, sizeof(why))) {
+      type_checker_set_error_at_location(checker, expression->location, "%s",
+                                         why);
+      return NULL;
+    }
+    return checker->builtin_string;
+  }
+
   case AST_STRING_LITERAL:
     return checker->builtin_string;
 

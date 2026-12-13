@@ -1,0 +1,12 @@
+import "std/file";
+
+fn leave_a_file() -> int64 {
+  var fd = file_open("written_while_compiling.txt", FILE_WRITE | FILE_CREATE);
+  if (fd < 0) { return fd; }
+  file_close(fd);
+  return 1;
+}
+
+var LEFT: int64 = leave_a_file();
+
+fn main() -> int32 { return (int32)LEFT; }

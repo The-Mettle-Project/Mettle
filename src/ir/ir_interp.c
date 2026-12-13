@@ -436,6 +436,9 @@ struct IRInterpMachine {
   size_t count_table_capacity;
 
   int touched_host;
+  const char *build_source;
+  char build_path[2][4096];
+  int build_path_next;
   int host_denied;
   int explore;
   const char *input_path;
@@ -4740,7 +4743,14 @@ static int ii_extern_call(IRInterpMachine *machine, const char *name,
        h++) {
     int reaches_host = II_EXTERN_HANDLERS[h] == ii_extern_file_stream ||
                        II_EXTERN_HANDLERS[h] == ii_extern_files;
-    int handled = reaches_host && machine->host_denied
+    int denied = (reaches_host && machine->host_denied) ||
+                 (machine->build_source &&
+                  II_EXTERN_HANDLERS[h] == ii_extern_socket);
+    if (reaches_host && machine->build_source &&
+        ii_build_refuses(machine, name, args, arg_count)) {
+      return -1;
+    }
+    int handled = denied
                       ? II_EXTERN_UNHANDLED
                       : II_EXTERN_HANDLERS[h](machine, name, args, arg_count,
                                               result);
@@ -8618,6 +8628,12 @@ const char *ir_interp_status_detail(const IRInterpMachine *machine) {
 }
 
 void ir_interp_set_explore(IRInterpMachine *machine, int on) {
+void ir_interp_set_build_source(IRInterpMachine *machine, const char *file) {
+  if (machine) {
+    machine->build_source = file;
+  }
+}
+
   if (machine) {
     machine->explore = on;
   }

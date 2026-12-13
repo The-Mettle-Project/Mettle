@@ -1,4 +1,5 @@
 #include "type_checker_internal.h"
+#include "import_resolver.h"
 
 int type_checker_is_lvalue_expression(ASTNode *expression) {
   if (!expression) {
@@ -1328,7 +1329,7 @@ int type_checker_eval_comptime(TypeChecker *checker, ASTNode *expression,
 
   case AST_STRING_LITERAL: {
     StringLiteral *literal = (StringLiteral *)expression->data;
-    if (!literal || !literal->value) {
+    if (!literal || !literal->value || strlen(literal->value) < literal->length) {
       return 0;
     }
     *out_value = comptime_string(string_intern(literal->value));
@@ -1346,6 +1347,47 @@ int type_checker_eval_comptime(TypeChecker *checker, ASTNode *expression,
     }
     Type *named = type_checker_get_type_by_name(checker, identifier->name);
     if (named) {
+const char *type_checker_fold_import_str(TypeChecker *checker,
+                                         ASTNode *expression, char *why,
+                                         size_t why_size) {
+  ImportStrExpression *embed = (ImportStrExpression *)expression->data;
+  ComptimeValue path = comptime_none();
+  if (!embed || !embed->path ||
+      !type_checker_eval_comptime(checker, embed->path, &path) ||
+      path.kind != COMPTIME_STRING || !path.as.string.value) {
+    snprintf(why, why_size,
+             "'import_str' reads its file while compiling, so its path has to "
+             "be text the compiler already knows: a literal, a 'const string', "
+             "or a compile-time binding, "
+             "declared before this line");
+    return why;
+  }
+  size_t length = 0;
+  char *bytes = import_resolver_read_embedded(expression->location.filename,
+                                              path.as.string.value, &length);
+  StringLiteral *literal = calloc(1, sizeof(StringLiteral));
+  if (!bytes || !literal) {
+    snprintf(why, why_size, "Could not read embedded file '%s'",
+             path.as.string.value);
+    free(bytes);
+    free(literal);
+    return why;
+  }
+  ast_destroy_node(embed->path);
+  free(embed);
+  free(expression->children);
+  expression->children = NULL;
+  expression->child_count = 0;
+  expression->child_capacity = 0;
+  expression->child_capacity_owner = NULL;
+  literal->value = bytes;
+  literal->length = length;
+  expression->type = AST_STRING_LITERAL;
+  expression->data = literal;
+  expression->resolved_type = NULL;
+  return NULL;
+}
+
       uint32_t index = type_checker_intern_type(checker, named);
       if (index == UINT32_MAX) {
         return 0;
@@ -1367,6 +1409,13 @@ int type_checker_eval_comptime(TypeChecker *checker, ASTNode *expression,
 
   case AST_INDEX_EXPRESSION:
     return comptime_index(checker, expression, out_value);
+  case AST_IMPORT_STR: {
+    char why[400];
+    return !type_checker_fold_import_str(checker, expression, why,
+                                         sizeof(why)) &&
+           type_checker_eval_comptime(checker, expression, out_value);
+  }
+
 
   default:
     return 0;
@@ -1414,6 +1463,26 @@ static int comptime_call(TypeChecker *checker, ASTNode *expression,
     return type_checker_eval_fieldof(checker, call, expression->location,
                                      out_value);
   }
+static int comptime_interpolated_part(TypeChecker *checker, ASTNode *part,
+                                      ComptimeValue *out_value) {
+  ComptimeValue value = comptime_none();
+  if (!type_checker_eval_comptime(checker, part, &value)) {
+    return 0;
+  }
+  if (value.kind == COMPTIME_INT) {
+    Type *type = type_checker_infer_type(checker, part);
+    if (!type || !type_checker_is_integer_type(type) ||
+        type->kind == TYPE_BOOL || type->kind == TYPE_CHAR ||
+        (type->kind == TYPE_UINT64 && value.as.int_value < 0)) {
+      return 0;
+    }
+    const char *text = comptime_text_of(checker, value);
+    value = comptime_string(text ? string_intern(text) : NULL);
+  }
+  *out_value = value;
+  return value.kind == COMPTIME_STRING && value.as.string.value;
+}
+
   if (strcmp(call->function_name, "layoutof") == 0) {
     long long digest = 0;
     if (!type_checker_eval_layoutof(checker, call, expression->location,
@@ -1479,6 +1548,10 @@ static int type_checker_eval_comptime_member(TypeChecker *checker,
     return 0;
   }
   ComptimeValue owner = comptime_none();
+  if (strcmp(call->function_name, "__mtl_interp") == 0 &&
+      call->argument_count == 1) {
+    return comptime_interpolated_part(checker, call->arguments[0], out_value);
+  }
   if (!type_checker_eval_comptime(checker, member->object, &owner)) {
     return 0;
   }

@@ -6226,6 +6226,22 @@ static ASTNode *parser_parse_number_literal(Parser *parser, SourceLocation locat
     return result;
 }
 
+static ASTNode *parser_parse_import_str(Parser *parser,
+                                        SourceLocation location) {
+  parser_advance(parser);
+  if (parser->current_token.type != TOKEN_STRING ||
+      memchr(parser->current_token.value, '{',
+             parser->current_token.lexeme.length)) {
+    ASTNode *path = parser_parse_unary_expression(parser);
+    return path ? ast_create_import_str_of(path, location) : NULL;
+  }
+  char *file_path = strdup(parser->current_token.value);
+  parser_advance(parser);
+  ASTNode *node = ast_create_import_str(file_path, location);
+  free(file_path);
+  return node;
+}
+
 ASTNode *parser_parse_primary_expression(Parser *parser) {
   if (!parser)
     return NULL;
@@ -6277,18 +6293,8 @@ ASTNode *parser_parse_primary_expression(Parser *parser) {
     parser_advance(parser);
     return result;
   }
-  case TOKEN_IMPORT_STR: {
-    parser_advance(parser);
-    if (parser->current_token.type != TOKEN_STRING) {
-      parser_set_error(parser, "Expected string literal after 'import_str'");
-      return NULL;
-    }
-    char *file_path = strdup(parser->current_token.value);
-    parser_advance(parser);
-    ASTNode *node = ast_create_import_str(file_path, location);
-    free(file_path);
-    return node;
-  }
+  case TOKEN_IMPORT_STR:
+    return parser_parse_import_str(parser, location);
   case TOKEN_LPAREN: {
     parser_advance(parser);
     const char *saved_group = parser->group_context;

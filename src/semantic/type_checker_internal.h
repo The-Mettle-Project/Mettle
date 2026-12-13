@@ -151,6 +151,9 @@ int type_checker_eval_fieldof(TypeChecker *checker, CallExpression *call,
                               ComptimeValue *out_value);
 
 int type_checker_eval_layoutof(TypeChecker *checker, CallExpression *call,
+const char *type_checker_fold_import_str(TypeChecker *checker,
+                                         ASTNode *expression, char *why,
+                                         size_t why_size);
                                SourceLocation location, long long *out_digest);
 
 int type_checker_eval_comptime(TypeChecker *checker, ASTNode *expression,

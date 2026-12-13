@@ -1,0 +1,3 @@
+fn text_of(path: string) -> string { return import_str path; }
+
+fn main() -> int32 { return (int32)text_of("data/embed_first.txt").length; }

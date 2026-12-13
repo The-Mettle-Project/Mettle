@@ -1142,7 +1142,11 @@ static ASTNode *ast_clone_import_str(ASTNode *clone, const ASTNode *node) {
     return NULL;
   }
   dst->file_path = ast_copy_string(src->file_path);
+  dst->path = src->path ? ast_clone_node(src->path) : NULL;
   clone->data = dst;
+  if (dst->path) {
+    ast_add_child(clone, dst->path);
+  }
   return clone;
 }
 
@@ -2055,8 +2059,18 @@ ASTNode *ast_create_import_str(const char *file_path, SourceLocation location) {
   }
 
   import_str->file_path = ast_copy_string(file_path);
+  import_str->path = NULL;
   node->data = import_str;
 
+  return node;
+}
+
+ASTNode *ast_create_import_str_of(ASTNode *path, SourceLocation location) {
+  ASTNode *node = ast_create_import_str(NULL, location);
+  if (node) {
+    ((ImportStrExpression *)node->data)->path = path;
+    ast_add_child(node, path);
+  }
   return node;
 }
 

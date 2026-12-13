@@ -33,6 +33,9 @@ int resolve_imports(ASTNode *program, const char *base_path,
 int resolve_imports_with_options(ASTNode *program, const char *base_path,
                                  ErrorReporter *reporter,
                                  const ImportResolverOptions *options);
+char *import_resolver_read_embedded(const char *from_file, const char *path,
+                                    size_t *length_out);
+
 int resolve_imports_of_generated(ASTNode *fragment, const char *base_path,
                                  ErrorReporter *reporter);
 int resolve_imports_isolated(ASTNode *program, const char *base_path,
