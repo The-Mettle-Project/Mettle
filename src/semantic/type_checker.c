@@ -247,6 +247,7 @@ void type_checker_destroy(TypeChecker *checker) {
     type_checker_expansions_destroy(checker->expansions);
     free(checker->comptime_bindings);
     type_checker_sequences_destroy(checker->sequences);
+    free(checker->waiting_constants);
     free(checker->generic_enum_templates);
 
     for (size_t i = 0; i < checker->tracked_var_count; i++) {
@@ -705,10 +706,29 @@ static int type_decl_waits_on(const ASTNode *decl, const char *name,
                        : type_decl_refers_to(decl, name);
 }
 
-static int type_decl_waiting(Program *prog, const char *pending, size_t i,
+static void type_checker_predeclare_waiting_constants(TypeChecker *checker,
+                                                      Program *prog);
+
+static int type_decl_waits_on_constant(const TypeChecker *checker,
+                                       const ASTNode *decl) {
+  for (size_t i = 0; i < checker->waiting_constant_count; i++) {
+    const VarDeclaration *constant =
+        (const VarDeclaration *)checker->waiting_constants[i]->data;
+    if (type_decl_refers_to(decl, constant->name)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int type_decl_waiting(TypeChecker *checker, Program *prog,
+                             const char *pending, size_t i,
                              int by_value_only) {
   ASTNode *decl = prog->declarations[i];
   const char *self = type_decl_name(decl);
+  if (type_decl_waits_on_constant(checker, decl)) {
+    return 1;
+  }
   for (size_t j = 0; j < prog->declaration_count; j++) {
     const char *other;
     if (j == i || !pending[j]) {
@@ -756,7 +776,8 @@ static void type_checker_settle_types(TypeChecker *checker, Program *prog,
         settled++;
         continue;
       }
-      if (!pending[i] || type_decl_waiting(prog, pending, i, by_value_only)) {
+      if (!pending[i] ||
+          type_decl_waiting(checker, prog, pending, i, by_value_only)) {
         continue;
       }
       pending[i] = 0;
@@ -769,6 +790,7 @@ static void type_checker_settle_types(TypeChecker *checker, Program *prog,
     if (settled == 0) {
       return;
     }
+    type_checker_predeclare_waiting_constants(checker, prog);
   }
 }
 
@@ -907,43 +929,171 @@ static void type_checker_retype_predeclared_constants(TypeChecker *checker,
   }
 }
 
+static int expression_names_unregistered_type(const ASTNode *node,
+                                              const Program *prog) {
+  if (!node) {
+    return 0;
+  }
+  if (node->type == AST_IDENTIFIER && node->data) {
+    const char *text = ((const Identifier *)node->data)->name;
+    for (size_t i = 0; i < prog->declaration_count; i++) {
+      const ASTNode *decl = prog->declarations[i];
+      if (decl && !decl->type_registered &&
+          type_text_names(text, type_decl_name(decl))) {
+        return 1;
+      }
+    }
+  }
+  for (size_t i = 0; i < node->child_count; i++) {
+    if (expression_names_unregistered_type(node->children[i], prog)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int expression_names_waiting_constant(const TypeChecker *checker,
+                                             const ASTNode *node,
+                                             const ASTNode *self) {
+  if (!node) {
+    return 0;
+  }
+  if (node->type == AST_IDENTIFIER && node->data) {
+    const char *text = ((const Identifier *)node->data)->name;
+    for (size_t i = 0; i < checker->waiting_constant_count; i++) {
+      const ASTNode *held = checker->waiting_constants[i];
+      if (held != self &&
+          type_text_names(text, ((const VarDeclaration *)held->data)->name)) {
+        return 1;
+      }
+    }
+  }
+  for (size_t i = 0; i < node->child_count; i++) {
+    if (expression_names_waiting_constant(checker, node->children[i], self)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void type_checker_predeclare_constant(TypeChecker *checker,
+                                             Program *prog, ASTNode *decl) {
+  VarDeclaration *var_decl = (VarDeclaration *)decl->data;
+  Type *type = predeclare_integer_type(checker, prog, var_decl->type_name);
+  Symbol *symbol;
+  long long value = 0;
+  if (!type || !type_checker_is_integer_type(type) ||
+      symbol_table_lookup_current_scope(checker->symbol_table,
+                                        var_decl->name) ||
+      !type_checker_eval_integer_constant_with_checker(
+          checker, var_decl->initializer, &value)) {
+    return;
+  }
+  symbol = symbol_create(var_decl->name, SYMBOL_CONSTANT, type);
+  if (!symbol) {
+    return;
+  }
+  symbol->data.constant.value = value;
+  symbol->has_constant_value = 1;
+  symbol->constant_integer_value = value;
+  symbol->is_initialized = 1;
+  if (!symbol_table_declare(checker->symbol_table, symbol)) {
+    symbol_destroy(symbol);
+    return;
+  }
+  decl->type_registered = 1;
+}
+
+static void type_checker_predeclare_waiting_constants(TypeChecker *checker,
+                                                      Program *prog) {
+  size_t i = 0;
+  while (i < checker->waiting_constant_count) {
+    ASTNode *decl = checker->waiting_constants[i];
+    const VarDeclaration *var_decl = (const VarDeclaration *)decl->data;
+    if (expression_names_unregistered_type(var_decl->initializer, prog) ||
+        expression_names_waiting_constant(checker, var_decl->initializer,
+                                          decl)) {
+      i++;
+      continue;
+    }
+    checker->waiting_constant_count--;
+    memmove(checker->waiting_constants + i, checker->waiting_constants + i + 1,
+            (checker->waiting_constant_count - i) * sizeof(ASTNode *));
+    type_checker_predeclare_constant(checker, prog, decl);
+    i = 0;
+  }
+}
+
+static int type_checker_hold_constant(TypeChecker *checker, ASTNode *decl) {
+  size_t count = checker->waiting_constant_count;
+  ASTNode **grown =
+      realloc(checker->waiting_constants, (count + 1) * sizeof(ASTNode *));
+  if (!grown) {
+    return 0;
+  }
+  grown[count] = decl;
+  checker->waiting_constants = grown;
+  checker->waiting_constant_count = count + 1;
+  return 1;
+}
+
+static const VarDeclaration *predeclarable_constant(const ASTNode *decl) {
+  const VarDeclaration *var_decl =
+      decl && decl->type == AST_VAR_DECLARATION
+          ? (const VarDeclaration *)decl->data
+          : NULL;
+  return var_decl && var_decl->is_const && !var_decl->is_extern &&
+                 var_decl->name && var_decl->type_name && var_decl->initializer
+             ? var_decl
+             : NULL;
+}
+
+static int type_checker_constant_is_held(const TypeChecker *checker,
+                                         const ASTNode *decl) {
+  for (size_t i = 0; i < checker->waiting_constant_count; i++) {
+    if (checker->waiting_constants[i] == decl) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void type_checker_hold_type_constants(TypeChecker *checker,
+                                             const Program *prog) {
+  size_t held;
+  for (size_t i = 0; i < prog->declaration_count; i++) {
+    const VarDeclaration *constant =
+        predeclarable_constant(prog->declarations[i]);
+    if (constant &&
+        expression_names_unregistered_type(constant->initializer, prog) &&
+        !type_checker_hold_constant(checker, prog->declarations[i])) {
+      return;
+    }
+  }
+  do {
+    held = checker->waiting_constant_count;
+    for (size_t i = 0; held > 0 && i < prog->declaration_count; i++) {
+      ASTNode *decl = prog->declarations[i];
+      const VarDeclaration *constant = predeclarable_constant(decl);
+      if (constant && !type_checker_constant_is_held(checker, decl) &&
+          expression_names_waiting_constant(checker, constant->initializer,
+                                            decl) &&
+          !type_checker_hold_constant(checker, decl)) {
+        return;
+      }
+    }
+  } while (checker->waiting_constant_count > held);
+}
+
 static void type_checker_predeclare_integer_constants(TypeChecker *checker,
                                                      Program *prog) {
+  type_checker_hold_type_constants(checker, prog);
   for (size_t i = 0; i < prog->declaration_count; i++) {
     ASTNode *decl = prog->declarations[i];
-    VarDeclaration *var_decl;
-    Type *type;
-    Symbol *symbol;
-    long long value = 0;
-    if (!decl || decl->type != AST_VAR_DECLARATION || !decl->data) {
-      continue;
+    if (predeclarable_constant(decl) &&
+        !type_checker_constant_is_held(checker, decl)) {
+      type_checker_predeclare_constant(checker, prog, decl);
     }
-    var_decl = (VarDeclaration *)decl->data;
-    if (!var_decl->is_const || var_decl->is_extern || !var_decl->name ||
-        !var_decl->type_name || !var_decl->initializer) {
-      continue;
-    }
-    type = predeclare_integer_type(checker, prog, var_decl->type_name);
-    if (!type || !type_checker_is_integer_type(type) ||
-        symbol_table_lookup_current_scope(checker->symbol_table,
-                                          var_decl->name) ||
-        !type_checker_eval_integer_constant_with_checker(
-            checker, var_decl->initializer, &value)) {
-      continue;
-    }
-    symbol = symbol_create(var_decl->name, SYMBOL_CONSTANT, type);
-    if (!symbol) {
-      continue;
-    }
-    symbol->data.constant.value = value;
-    symbol->has_constant_value = 1;
-    symbol->constant_integer_value = value;
-    symbol->is_initialized = 1;
-    if (!symbol_table_declare(checker->symbol_table, symbol)) {
-      symbol_destroy(symbol);
-      continue;
-    }
-    decl->type_registered = 1;
   }
 }
 

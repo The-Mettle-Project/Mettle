@@ -18,7 +18,7 @@ struct ComptimeSequenceArena {
   size_t run_capacity;
 };
 
-enum { SEQUENCE_QUERY_FIELDS = 1 };
+enum { SEQUENCE_QUERY_FIELDS = 1, SEQUENCE_QUERY_VARIANTS = 2 };
 
 void type_checker_sequences_destroy(ComptimeSequenceArena *arena) {
   if (!arena) {
@@ -234,7 +234,8 @@ int type_checker_type_member_exists(const char *member) {
           strcmp(member, "size") == 0 || strcmp(member, "align") == 0 ||
           strcmp(member, "fields") == 0 || strcmp(member, "pointee") == 0 ||
           strcmp(member, "element") == 0 || strcmp(member, "len") == 0 ||
-          strcmp(member, "owns") == 0 || strcmp(member, "id") == 0);
+          strcmp(member, "owns") == 0 || strcmp(member, "id") == 0 ||
+          strcmp(member, "variants") == 0);
 }
 
 static long long type_stable_id(const char *name) {
@@ -295,8 +296,13 @@ int type_checker_eval_type_member(TypeChecker *checker, ComptimeValue type_value
     *out_value = comptime_int(ownership_type_owns(checker, type) ? 1 : 0);
     return 1;
   }
-  if (strcmp(member, "fields") == 0) {
-    size_t count = type_field_count(type);
+  int variants = strcmp(member, "variants") == 0;
+  if (variants && type->kind != TYPE_ENUM && type->kind != TYPE_TAGGED_ENUM) {
+    return 0;
+  }
+  if (variants || strcmp(member, "fields") == 0) {
+    size_t count =
+        variants ? type_enum_variant_count(type) : type_field_count(type);
     if (count > UINT32_MAX) {
       return 0;
     }
@@ -315,8 +321,10 @@ int type_checker_eval_type_member(TypeChecker *checker, ComptimeValue type_value
     for (size_t i = 0; i < count; i++) {
       items[i] = comptime_field_ref(owner, (uint32_t)i);
     }
-    int ok = sequence_intern(checker, owner, SEQUENCE_QUERY_FIELDS, items,
-                             (uint32_t)count, out_value);
+    int ok = sequence_intern(
+        checker, owner,
+        variants ? SEQUENCE_QUERY_VARIANTS : SEQUENCE_QUERY_FIELDS, items,
+        (uint32_t)count, out_value);
     free(items);
     return ok;
   }
@@ -516,7 +524,7 @@ int type_checker_eval_sequence_member(TypeChecker *checker,
   if (!member || !out_value || sequence.kind != COMPTIME_SEQUENCE) {
     return 0;
   }
-  if (strcmp(member, "len") == 0) {
+  if (strcmp(member, "length") == 0 || strcmp(member, "len") == 0) {
     *out_value = comptime_int((long long)sequence.as.sequence.count);
     return 1;
   }

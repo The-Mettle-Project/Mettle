@@ -4898,8 +4898,8 @@ static Type *type_checker_infer_type_query(TypeChecker *checker,
       type_checker_set_error_at_location(
           checker, expression->location,
           "type '%s' has no field or query '%s'; a Type answers 'kind', "
-          "'name', 'size', 'align', 'fields', 'pointee', 'element', "
-          "'len' and 'owns'",
+          "'name', 'size', 'align', 'fields', 'variants', 'pointee', "
+          "'element', 'len' and 'owns'",
           referred->name ? referred->name : "<anonymous>", member->member);
       return NULL;
     }
@@ -5138,7 +5138,8 @@ static Type *type_checker_infer_member(TypeChecker *checker,
       if (!type_checker_eval_comptime(checker, expression, &answered)) {
         type_checker_set_error_at_location(
             checker, expression->location,
-            "a compile-time sequence answers only '.len'; '%s' is not a query",
+            "a compile-time sequence answers only '.length'; '%s' is not a "
+            "query",
             member->member);
         return NULL;
       }

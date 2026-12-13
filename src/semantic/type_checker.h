@@ -110,6 +110,8 @@ typedef struct TypeChecker {
   Type *builtin_kind;
   int user_declares_kind;
   ComptimeSequenceArena *sequences;
+  ASTNode **waiting_constants;
+  size_t waiting_constant_count;
 
   ASTNode **generic_enum_templates;
   size_t generic_enum_template_count;

@@ -1,0 +1,24 @@
+import "std/io";
+
+enum Axis { X, Y, Z }
+enum Shape { Dot(int32), Empty }
+struct Pair { x: int32; y: int32; z: int64; }
+struct Sized { a: int32[FIELDS]; b: int8[BYTES]; c: int16[AXES]; d: int32[MORE]; next: Sized*; }
+struct Holder { raw: uint8[WHOLE]; }
+
+const MORE: int32 = AXES + 1;
+const FIELDS: int32 = typeof(Pair).fields.length;
+const AXES: int32 = typeof(Axis).variants.length;
+const BYTES: int64 = sizeof(Pair);
+const WHOLE: int64 = sizeof(Sized);
+
+static_assert(typeof(Shape).variants.length == 2);
+static_assert(typeof(Axis).variants.len == 3);
+
+fn main() -> int32 {
+  comptime for i in 0..typeof(Axis).variants.length { print("{i} "); }
+  comptime for v in typeof(Shape).variants { print("{v.name} "); }
+  var local: int32[WHOLE];
+  println("{FIELDS} {AXES} {MORE} {BYTES} {WHOLE} {sizeof(Sized)} {sizeof(Holder)} {local.length}");
+  return 0;
+}

@@ -1587,7 +1587,25 @@ static int type_checker_parse_extent_view(TypeChecker *checker, const char *name
       while (scan < name + length - 1 && rank < 4) {
         char *end = NULL;
         unsigned long value = strtoul(scan, &end, 10);
-        if (end == scan || value == 0) {
+        if (end == scan) {
+          char extent_name[256];
+          long long named = 0;
+          size_t run = strcspn(scan, ",]");
+          if (run == 0 || run >= sizeof(extent_name)) {
+            all_numeric = 0;
+            break;
+          }
+          memcpy(extent_name, scan, run);
+          extent_name[run] = '\0';
+          if (!type_checker_array_size_constant(checker, extent_name, &named) ||
+              named <= 0 || named > INT_MAX) {
+            all_numeric = 0;
+            break;
+          }
+          value = (unsigned long)named;
+          end = (char *)scan + run;
+        }
+        if (value == 0) {
           all_numeric = 0;
           break;
         }

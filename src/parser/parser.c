@@ -4859,6 +4859,25 @@ static char *parser_parse_layout_suffix(Parser *parser, char *type_name) {
   return parser_append_qualifier(type_name, written);
 }
 
+static char *parser_parse_extent_text(Parser *parser) {
+  int is_name = parser->current_token.type == TOKEN_IDENTIFIER;
+  char *text = strdup(parser->current_token.value);
+  parser_advance(parser);
+  while (text && is_name && parser->current_token.type == TOKEN_DOT &&
+         parser->peek_token.type == TOKEN_IDENTIFIER) {
+    parser_advance(parser);
+    size_t length = strlen(text) + strlen(parser->current_token.value) + 2;
+    char *dotted = malloc(length);
+    if (dotted) {
+      snprintf(dotted, length, "%s.%s", text, parser->current_token.value);
+    }
+    free(text);
+    text = dotted;
+    parser_advance(parser);
+  }
+  return text;
+}
+
 static char *parser_parse_array_suffix(Parser *parser, char *type_name) {
   char *size_text;
   char *full_type;
@@ -4937,30 +4956,10 @@ static char *parser_parse_array_suffix(Parser *parser, char *type_name) {
     return NULL;
   }
 
-  int size_is_name = parser->current_token.type == TOKEN_IDENTIFIER;
-  size_text = strdup(parser->current_token.value);
-  parser_advance(parser);
-
+  size_text = parser_parse_extent_text(parser);
   if (!size_text) {
     free(type_name);
     return NULL;
-  }
-
-  while (size_is_name && parser->current_token.type == TOKEN_DOT &&
-         parser->peek_token.type == TOKEN_IDENTIFIER) {
-    parser_advance(parser);
-    size_t dotted_len = strlen(size_text) + strlen(parser->current_token.value) + 2;
-    char *dotted = malloc(dotted_len);
-    if (!dotted) {
-      free(size_text);
-      free(type_name);
-      return NULL;
-    }
-    snprintf(dotted, dotted_len, "%s.%s", size_text,
-             parser->current_token.value);
-    free(size_text);
-    size_text = dotted;
-    parser_advance(parser);
   }
 
   if (parser->current_token.type == TOKEN_COMMA) {
@@ -4984,16 +4983,22 @@ static char *parser_parse_array_suffix(Parser *parser, char *type_name) {
         free(extents);
         return NULL;
       }
-      grown_len = strlen(extents) + strlen(parser->current_token.value) + 3;
-      grown = malloc(grown_len);
-      if (!grown) {
+      size_text = parser_parse_extent_text(parser);
+      if (!size_text) {
         free(extents);
         return NULL;
       }
-      snprintf(grown, grown_len, "%s,%s", extents, parser->current_token.value);
+      grown_len = strlen(extents) + strlen(size_text) + 3;
+      grown = malloc(grown_len);
+      if (!grown) {
+        free(size_text);
+        free(extents);
+        return NULL;
+      }
+      snprintf(grown, grown_len, "%s,%s", extents, size_text);
+      free(size_text);
       free(extents);
       extents = grown;
-      parser_advance(parser);
     }
     if (!parser_expect(parser, TOKEN_RBRACKET)) {
       free(extents);
