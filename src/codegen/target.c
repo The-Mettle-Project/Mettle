@@ -442,6 +442,8 @@ static void describe_entry(const MtlcTargetEntry *entry, const char *triple,
   out->cost_divide_float = 14;
   out->cost_call = 4;
   out->cost_allocate = 120;
+  out->bus_masters = 1;
+  out->bus_wait = 0;
   out->subgroup_width = 32;
   out->shared_memory_banks = 32;
   out->shared_bank_bytes = 4;
@@ -689,6 +691,23 @@ static int target_apply_costs(const MtlcTargetDescription *description,
   defaults[8] = &builtin->cost_call;
   defaults[9] = &builtin->cost_allocate;
 
+  if (!given->bus_masters) {
+    given->bus_masters = builtin->bus_masters;
+  }
+  if (given->bus_masters < 1 || given->bus_masters > 64) {
+    snprintf(error, error_size,
+             "`bus_masters` is %d; it counts this core and everything else "
+             "that can hold the bus, from 1 to 64",
+             given->bus_masters);
+    return 0;
+  }
+  if (given->bus_wait < 0 || given->bus_wait > 1000000) {
+    snprintf(error, error_size,
+             "`bus_wait` is %d; it is the most cycles one other master can "
+             "hold the bus against one access, from 0 to 1000000",
+             given->bus_wait);
+    return 0;
+  }
   for (c = 0; c < 10; c++) {
     any |= *fields[c] != 0;
   }
@@ -1017,6 +1036,8 @@ void mtlc_target_print_description(FILE *out,
   fprintf(out, "  cost_divide_float: %d,\n", d->cost_divide_float);
   fprintf(out, "  cost_call: %d,\n", d->cost_call);
   fprintf(out, "  cost_allocate: %d,\n", d->cost_allocate);
+  fprintf(out, "  bus_masters: %d,\n", d->bus_masters);
+  fprintf(out, "  bus_wait: %d,\n", d->bus_wait);
   fprintf(out, "  subgroup_width: %d,\n", d->subgroup_width);
   fprintf(out, "  shared_memory_banks: %d,\n",
           d->shared_memory_banks);

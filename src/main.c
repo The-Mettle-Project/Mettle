@@ -4844,6 +4844,23 @@ static DriverFlagResult parse_flag_gpu(CompilerOptions *options,
   return DRIVER_FLAG_TAKEN;
 }
 
+static DriverFlagResult parse_flag_cycles(CompilerOptions *options,
+                                          DriverFlags *flags, int argc,
+                                          char *argv[], int *index) {
+  const char *argument = argv[*index];
+  (void)argc;
+  (void)flags;
+  if (strcmp(argument, "--measure-cycles") == 0) {
+    options->measure_cycles = 1;
+    return DRIVER_FLAG_TAKEN;
+  }
+  if (strncmp(argument, "--block-cycles=", 15) == 0) {
+    options->block_cycles_path = argument + 15;
+    return DRIVER_FLAG_TAKEN;
+  }
+  return DRIVER_FLAG_UNMATCHED;
+}
+
 static DriverFlagResult parse_flag_checks(CompilerOptions *options,
                                      DriverFlags *flags,
                                      int argc, char *argv[],
@@ -5328,7 +5345,8 @@ typedef DriverFlagResult (*DriverFlagParser)(CompilerOptions *, DriverFlags *,
 
 static const DriverFlagParser DRIVER_FLAG_PARSERS[] = {
     parse_flag_explain_view, parse_flag_output, parse_flag_diagnostics,
-    parse_flag_gpu, parse_flag_checks, parse_flag_ownership,
+    parse_flag_gpu, parse_flag_checks, parse_flag_cycles,
+    parse_flag_ownership,
     parse_flag_codegen, parse_flag_target, parse_flag_board, parse_flag_isa,
     parse_flag_abi, parse_flag_objective, parse_flag_stack,
     parse_flag_core};
@@ -8679,7 +8697,7 @@ static int compile_riscv_runtime_profile(const CompilerOptions *options) {
 
 static void compile_prepend_auto_imports(const CompilerOptions *options,
                                          ASTNode *program) {
-  const char *auto_imports[28];
+  const char *auto_imports[29];
   char board_module[4096];
   size_t auto_import_count = 0;
   g_compile_fenv =
@@ -8696,6 +8714,9 @@ static void compile_prepend_auto_imports(const CompilerOptions *options,
     auto_imports[auto_import_count++] = "std/rt/profile_linux";
   } else if (options->pgo_gen && compile_targets_bare_runtime()) {
     auto_imports[auto_import_count++] = "std/rt/profile_bare";
+  }
+  if (options->measure_cycles) {
+    auto_imports[auto_import_count++] = "std/cycles";
   }
   if (options->record_trace && mtlc_target_is_riscv_linux(mtlc_target())) {
     auto_imports[auto_import_count++] = "std/rt/trace_linux";
@@ -10390,9 +10411,64 @@ static int compile_stage_safety(CompileContext *ctx) {
   return COMPILE_CONTINUE;
 }
 
+static void compile_cycles_build(const CompilerOptions *options, char *out,
+                                 size_t out_size) {
+  snprintf(out, out_size, "%s %s", mtlc_target()->triple,
+           options->release    ? "release"
+           : options->optimize ? "optimized"
+                               : "debug");
+}
+
+static const char *compile_cycles_refusal(const CompilerOptions *options) {
+  const MtlcTarget *target = mtlc_target();
+  if (options->block_cycles_path) {
+    return "--measure-cycles takes a measurement and --block-cycles uses one; "
+           "give one of them";
+  }
+  if (compile_targets_riscv()) {
+    return compile_targets_bare_runtime() && !options->board
+               ? "--measure-cycles prints on the board's console; add --board "
+                 "<name>"
+               : NULL;
+  }
+  if (target->arch != MTLC_TARGET_ARCH_X86_64) {
+    return "--measure-cycles reads the CPU's cycle counter, which a program on "
+           "this target cannot read";
+  }
+  return target->os == MTLC_TARGET_OS_WINDOWS ||
+                 target->os == MTLC_TARGET_OS_LINUX ||
+                 target->os == MTLC_TARGET_OS_MACOS
+             ? NULL
+             : "--measure-cycles prints what it measured, and this target has "
+               "no console of its own";
+}
+
+static int compile_measure_cycles(CompileContext *ctx) {
+  char build[128];
+  char error[512];
+  size_t blocks = 0;
+  const char *refusal = compile_cycles_refusal(ctx->options);
+  error[0] = '\0';
+  if (refusal) {
+    fprintf(stderr, "Error: %s\n", refusal);
+    return 1;
+  }
+  compile_cycles_build(ctx->options, build, sizeof(build));
+  if (!ir_block_cycles_instrument(ctx->ir_program, build, &blocks, error,
+                                  sizeof(error))) {
+    fprintf(stderr, "Error: --measure-cycles: %s\n", error);
+    return 1;
+  }
+  printf("Timing %zu blocks; run the program and save what it prints for "
+         "--block-cycles\n",
+         blocks);
+  return COMPILE_CONTINUE;
+}
+
 static void compile_deadline_costs(const CompilerOptions *options,
                                    IRDeadlineCosts *costs) {
   const IROptCost *cost;
+  const MtlcTargetDescription *machine = mtlc_target_current_description();
   compile_publish_optimizer_costs();
   cost = ir_opt_cost();
   memset(costs, 0, sizeof(*costs));
@@ -10406,6 +10482,8 @@ static void compile_deadline_costs(const CompilerOptions *options,
   costs->divide_float = cost->divide_float;
   costs->call = cost->call;
   costs->allocate = cost->allocate;
+  costs->bus_masters = machine ? machine->bus_masters : 1;
+  costs->bus_wait = machine ? machine->bus_wait : 0;
   costs->described = options->target_desc_path != NULL;
 }
 
@@ -10417,7 +10495,22 @@ static int compile_stage_deadlines(CompileContext *ctx) {
   if (options->test_mode) {
     return COMPILE_CONTINUE;
   }
+  if (options->measure_cycles) {
+    return compile_measure_cycles(ctx);
+  }
   compile_deadline_costs(options, &deadline_costs);
+  if (options->block_cycles_path) {
+    char build[128];
+    char error[512];
+    compile_cycles_build(options, build, sizeof(build));
+    deadline_costs.measured_path = options->block_cycles_path;
+    deadline_costs.measured = ir_block_cycles_load(
+        options->block_cycles_path, build, error, sizeof(error));
+    if (!deadline_costs.measured) {
+      fprintf(stderr, "Error: --block-cycles: %s\n", error);
+      return 1;
+    }
+  }
   instrumented = options->record_trace || options->check_overflow ||
                  options->check_tasks || options->check_effects ||
                  options->check_proofs || options->safe || ir_verify_enabled();
@@ -10425,8 +10518,19 @@ static int compile_stage_deadlines(CompileContext *ctx) {
                       options->check_deadlines, instrumented,
                       options->report_deadlines ? stdout : NULL,
                       &deadline_stats)) {
+    int stale = deadline_costs.measured && deadline_stats.declared > 0 &&
+                ir_block_cycles_used(deadline_costs.measured) == 0;
+    ir_block_cycles_free(deadline_costs.measured);
+    if (stale) {
+      fprintf(stderr,
+              "Error: --block-cycles: no block in '%s' is in this program any "
+              "more; measure again\n",
+              options->block_cycles_path);
+      return 1;
+    }
     return COMPILE_CONTINUE;
   }
+  ir_block_cycles_free(deadline_costs.measured);
   if (error_reporter_has_errors(ctx->error_reporter)) {
     error_reporter_print_errors(ctx->error_reporter);
   }
@@ -12445,6 +12549,11 @@ void print_usage(const char *program_name) {
          "                      run that --record-trace wrote down\n");
   printf("  --report-deadlines  Print each `where cycles < N` deadline, what its longest\n"
          "                      path costs, and whether it was proven or measured\n");
+  printf("  --measure-cycles    Time every block a deadline can reach with the CPU's cycle\n"
+         "                      counter and print the most each took when main returns\n"
+         "                      or cycles_report() runs\n");
+  printf("  --block-cycles=F    Price those blocks from what a --measure-cycles program\n"
+         "                      printed, saved in F, in place of the cost model\n");
   printf("  --check-deadlines   Count what a path costs while the program runs and\n"
          "                      trap when it passes the longest path the compiler proved\n");
   printf("  --check-effects     Trap at run time when an effect the compiler proved absent\n"

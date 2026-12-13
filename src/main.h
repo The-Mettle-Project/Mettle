@@ -118,6 +118,8 @@ typedef struct {
   int check_proofs;
   int check_tasks;
   int check_deadlines;
+  int measure_cycles;
+  const char *block_cycles_path;
   int check_overflow;
   int no_bounds_checks;
   int record_trace;

@@ -24,4 +24,9 @@ export struct TargetDesc {
   cost_divide_float: int64;
   cost_call: int64;
   cost_allocate: int64;
+  bus_masters: int64;
+  bus_wait: int64;
+  subgroup_width: int64;
+  shared_memory_banks: int64;
+  shared_bank_bytes: int64;
 }

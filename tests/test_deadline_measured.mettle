@@ -1,0 +1,26 @@
+import "std/io";
+
+fn settle() {
+  asm {
+    nop
+    nop
+  }
+}
+
+fn poll(xs: volatile uint32*, seed: uint32) -> uint32 where cycles < 2000000000 {
+  var total: uint32 = seed;
+  for i in 0..8 { total = total + xs[i]; }
+  settle();
+  return total;
+}
+
+fn main() -> int32 {
+  var xs: uint32[8];
+  var all: uint32 = 0;
+  for k in 0..50 {
+    xs[k % 8] = (uint32)k;
+    all = all + poll((volatile uint32*)&xs[0], (uint32)k);
+  }
+  println("polled {all}");
+  return 0;
+}

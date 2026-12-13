@@ -2,6 +2,7 @@
 #define IR_DEADLINE_H
 
 #include "ir.h"
+#include "ir_block_cycles.h"
 #include "../error/error_reporter.h"
 #include <stdio.h>
 
@@ -16,7 +17,11 @@ typedef struct {
   long long divide_float;
   long long call;
   long long allocate;
+  long long bus_masters;
+  long long bus_wait;
   int described;
+  IRBlockCycles *measured;
+  const char *measured_path;
 } IRDeadlineCosts;
 
 typedef struct {
@@ -26,6 +31,8 @@ typedef struct {
   long long worst_slack;
   const char *worst_function;
 } IRDeadlineStats;
+
+int ir_deadline_is_helper(const char *name);
 
 int ir_deadline_run(IRProgram *program, ErrorReporter *reporter,
                     const IRDeadlineCosts *costs, int instrument,

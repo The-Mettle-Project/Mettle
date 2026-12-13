@@ -115,6 +115,8 @@ typedef struct {
   int cost_divide_float;
   int cost_call;
   int cost_allocate;
+  int bus_masters;
+  int bus_wait;
   int subgroup_width;
   int shared_memory_banks;
   int shared_bank_bytes;

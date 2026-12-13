@@ -1,0 +1,19 @@
+import "std/io";
+
+fn scan(n: int32) -> int32 {
+  var total: int32 = 0;
+  var i: int32 = 0;
+  while (i < n) { total = total + i; i = i + 1; }
+  return total;
+}
+
+fn poll(seed: int32) -> int32 where cycles < 100000 {
+  return scan(seed) + 1;
+}
+
+fn main() -> int32 {
+  var all: int32 = 0;
+  for k in 0..50 { all = all + poll(k); }
+  println("{all}");
+  return 0;
+}

@@ -10,17 +10,35 @@
 IRFunction *ir_program_find_function(IRProgram *program, const char *name);
 
 typedef struct {
+  int measured_trips;
+  size_t measured_blocks;
+  size_t blocks;
+} DeadlineBasis;
+
+typedef struct {
+  long long own;
+  long long calls;
+  long long bus;
+  long long runs;
+  int measured;
+} DeadlineBlock;
+
+typedef struct {
   IRProgram *program;
   ErrorReporter *reporter;
   const IRDeadlineCosts *costs;
   long long *cost;
   int *state;
-  int *evidence;
+  DeadlineBasis *basis;
   size_t count;
   int errors;
   FILE *report;
   const IRFunction *report_for;
 } Ctx;
+
+static long long deadline_copy_words(const IRInstruction *insn) {
+  return insn->rhs.int_value > 0 ? (insn->rhs.int_value + 7) / 8 : 0;
+}
 
 static long long op_cost(const IRDeadlineCosts *costs,
                         const IRInstruction *insn) {
@@ -61,6 +79,10 @@ static long long op_cost(const IRDeadlineCosts *costs,
     return costs->op;
   case IR_OP_NEW:
     return costs->allocate;
+  case IR_OP_MEMCPY_INLINE:
+    return insn->rhs.kind == IR_OPERAND_INT
+               ? deadline_copy_words(insn) * (costs->load + costs->store)
+               : DEADLINE_UNBOUNDED;
   case IR_OP_INLINE_ASM:
     return DEADLINE_UNBOUNDED;
   case IR_OP_CALL_INDIRECT:
@@ -73,7 +95,7 @@ static long long op_cost(const IRDeadlineCosts *costs,
 
 static long long function_cost(Ctx *ctx, IRFunction *fn);
 
-static int deadline_is_helper(const char *name) {
+int ir_deadline_is_helper(const char *name) {
   if (!name) {
     return 0;
   }
@@ -84,25 +106,113 @@ static int deadline_is_helper(const char *name) {
          strncmp(name, "mettle_trace_", 13) == 0;
 }
 
-static long long call_cost(Ctx *ctx, const IRInstruction *insn) {
-  IRFunction *callee = NULL;
-  if (!insn->text) {
+static void basis_join(DeadlineBasis *into, const DeadlineBasis *from) {
+  into->measured_trips |= from->measured_trips;
+  into->measured_blocks += from->measured_blocks;
+  into->blocks += from->blocks;
+}
+
+static IRFunction *deadline_callee(const Ctx *ctx, const IRInstruction *insn) {
+  IRFunction *callee = insn->op == IR_OP_CALL && insn->text &&
+                               !ir_deadline_is_helper(insn->text)
+                           ? ir_program_find_function(ctx->program, insn->text)
+                           : NULL;
+  return callee && callee->instruction_count ? callee : NULL;
+}
+
+static long long bus_symbol_accesses(const IRInstruction *insn) {
+  return (insn->dest.kind == IR_OPERAND_SYMBOL) +
+         (insn->lhs.kind == IR_OPERAND_SYMBOL) +
+         (insn->rhs.kind == IR_OPERAND_SYMBOL);
+}
+
+static long long bus_accesses(const IRInstruction *insn) {
+  long long accesses = bus_symbol_accesses(insn);
+  switch (insn->op) {
+  case IR_OP_NOP:
+  case IR_OP_LABEL:
+  case IR_OP_DECLARE_LOCAL:
+  case IR_OP_JUMP:
+    return 0;
+  case IR_OP_LOAD:
+  case IR_OP_STORE:
+    return accesses + 1;
+  case IR_OP_MEMCPY_INLINE:
+    return insn->rhs.kind == IR_OPERAND_INT
+               ? accesses + 2 * deadline_copy_words(insn)
+               : DEADLINE_UNBOUNDED;
+  case IR_OP_CALL:
+    return accesses + 2 + (long long)insn->argument_count;
+  case IR_OP_ASSIGN:
+  case IR_OP_ADDRESS_OF:
+  case IR_OP_CAST:
+  case IR_OP_UNARY:
+  case IR_OP_BINARY:
+  case IR_OP_ROTATE_ADD:
+  case IR_OP_BRANCH_ZERO:
+  case IR_OP_BRANCH_EQ:
+  case IR_OP_RETURN:
+    return accesses;
+  default:
     return DEADLINE_UNBOUNDED;
   }
-  if (deadline_is_helper(insn->text)) {
-    return ctx->costs->call;
-  }
-  callee = ir_program_find_function(ctx->program, insn->text);
-  if (!callee || !callee->instruction_count) {
-    return DEADLINE_UNBOUNDED;
-  }
-  {
-    long long inner = function_cost(ctx, callee);
-    if (inner == DEADLINE_UNBOUNDED) {
-      return DEADLINE_UNBOUNDED;
+}
+
+static int deadline_price_block(Ctx *ctx, const IRFunction *fn,
+                                const IRBasicBlock *block, size_t index,
+                                DeadlineBasis *basis, DeadlineBlock *out) {
+  long long accesses = 0;
+  long long model = 0;
+  int opaque = 0;
+  int indirect = 0;
+  int counted = 1;
+  memset(out, 0, sizeof(*out));
+  out->measured = ir_block_cycles_find(ctx->costs->measured,
+                                       ir_block_cycles_key(fn, block, index),
+                                       &out->own, &out->runs);
+  for (size_t i = 0; i < block->instruction_count; i++) {
+    const IRInstruction *insn = &block->instructions[i];
+    IRFunction *callee = deadline_callee(ctx, insn);
+    long long one = insn->op != IR_OP_CALL ? op_cost(ctx->costs, insn)
+                    : callee || (insn->text && ir_deadline_is_helper(insn->text))
+                        ? ctx->costs->call
+                        : DEADLINE_UNBOUNDED;
+    long long touched = bus_accesses(insn);
+    if (callee) {
+      long long inner = function_cost(ctx, callee);
+      if (inner == DEADLINE_UNBOUNDED) {
+        return 0;
+      }
+      out->calls += inner;
+      for (size_t f = 0; f < ctx->count; f++) {
+        if (ctx->program->functions[f] == callee) {
+          basis_join(basis, &ctx->basis[f]);
+          break;
+        }
+      }
     }
-    return inner + ctx->costs->call;
+    opaque |= one == DEADLINE_UNBOUNDED;
+    indirect |= insn->op == IR_OP_CALL_INDIRECT || insn->op == IR_OP_GPU_LAUNCH;
+    model += one == DEADLINE_UNBOUNDED ? 0 : one;
+    counted &= touched != DEADLINE_UNBOUNDED;
+    accesses += touched == DEADLINE_UNBOUNDED ? 0 : touched;
   }
+  if (!out->measured) {
+    if (opaque) {
+      return 0;
+    }
+    out->own = model;
+  }
+  if (indirect) {
+    return 0;
+  }
+  if (!counted || (out->measured && (opaque || accesses > out->own))) {
+    accesses = out->own;
+  }
+  out->bus = accesses * (ctx->costs->bus_masters - 1) * ctx->costs->bus_wait;
+  basis->blocks++;
+  basis->measured_blocks += out->measured != 0;
+  return 1;
 }
 
 static int reaches(const IRBasicBlock *blocks, size_t count, size_t from,
@@ -491,13 +601,16 @@ static long long trips_for(Ctx *ctx, IRFunction *fn,
 
 typedef struct {
   long long *weight;
+  DeadlineBlock *priced;
   int *back;
   char *member;
   char *seen;
+  int any_measured;
 } DeadlineWork;
 
 static void deadline_work_free(DeadlineWork *work) {
   free(work->weight);
+  free(work->priced);
   free(work->back);
   free(work->member);
   free(work->seen);
@@ -505,24 +618,23 @@ static void deadline_work_free(DeadlineWork *work) {
 
 static int deadline_work_alloc(DeadlineWork *work, size_t count) {
   work->weight = calloc(count, sizeof(long long));
+  work->priced = calloc(count, sizeof(DeadlineBlock));
   work->back = calloc(count * count, sizeof(int));
   work->member = calloc(count, 1);
   work->seen = calloc(count, 1);
-  return work->weight && work->back && work->member && work->seen;
+  return work->weight && work->priced && work->back && work->member &&
+         work->seen;
 }
 
-static int deadline_block_weights(Ctx *ctx, const IRBasicBlock *blocks,
-                                  size_t count, long long *weight) {
+static int deadline_block_weights(Ctx *ctx, const IRFunction *fn,
+                                  const IRBasicBlock *blocks, size_t count,
+                                  DeadlineWork *work, DeadlineBasis *basis) {
   for (size_t b = 0; b < count; b++) {
-    for (size_t i = 0; i < blocks[b].instruction_count; i++) {
-      const IRInstruction *insn = &blocks[b].instructions[i];
-      long long one = insn->op == IR_OP_CALL ? call_cost(ctx, insn)
-                                             : op_cost(ctx->costs, insn);
-      if (one == DEADLINE_UNBOUNDED) {
-        return 0;
-      }
-      weight[b] += one;
+    DeadlineBlock *priced = &work->priced[b];
+    if (!deadline_price_block(ctx, fn, &blocks[b], b, basis, priced)) {
+      return 0;
     }
+    work->weight[b] = priced->own + priced->calls + priced->bus;
   }
   return 1;
 }
@@ -559,7 +671,7 @@ static int deadline_smallest_loop(const IRBasicBlock *blocks, size_t count,
 static int deadline_fold_loop(Ctx *ctx, IRFunction *fn,
                               const IRBasicBlock *blocks, size_t count,
                               DeadlineWork *work, size_t source, size_t header,
-                              int *evidence) {
+                              DeadlineBasis *basis) {
   SourceLocation at = blocks[header].instruction_count
                           ? blocks[header].instructions[0].location
                           : fn->location;
@@ -583,7 +695,7 @@ static int deadline_fold_loop(Ctx *ctx, IRFunction *fn,
     return 0;
   }
   if (measured) {
-    *evidence = 1;
+    basis->measured_trips = 1;
   }
   if (mettle_trust_mode_set("METTLE_TRUST_DEADLINES")) {
     trips = 1;
@@ -595,7 +707,7 @@ static int deadline_fold_loop(Ctx *ctx, IRFunction *fn,
 
 static void deadline_report_path(FILE *report, const IRFunction *fn,
                                  const IRBasicBlock *blocks,
-                                 const long long *weight, const size_t *prev,
+                                 const DeadlineWork *work, const size_t *prev,
                                  size_t last) {
   size_t chain[DEADLINE_MAX_BLOCKS];
   size_t depth = 0;
@@ -614,9 +726,20 @@ static void deadline_report_path(FILE *report, const IRFunction *fn,
     size_t line = block->instruction_count
                       ? block->instructions[0].location.line
                       : fn->location.line;
-    fprintf(report, "    %s at line %zu costs %lld\n",
+    const DeadlineBlock *priced = &work->priced[chain[depth]];
+    fprintf(report, "    %s at line %zu costs %lld",
             block->label ? block->label : "<anon>", line,
-            weight[chain[depth]]);
+            work->weight[chain[depth]]);
+    if (priced->measured) {
+      fprintf(report, ", %lld a pass at most over %lld measured passes",
+              priced->own, priced->runs);
+    } else if (priced->own > 0 && work->any_measured) {
+      fprintf(report, ", %lld a pass from the cost model", priced->own);
+    }
+    if (priced->bus > 0) {
+      fprintf(report, ", %lld a pass waiting for the bus", priced->bus);
+    }
+    fputc('\n', report);
   }
 }
 
@@ -629,17 +752,17 @@ static long long deadline_longest_path(const IRBasicBlock *blocks,
                                  0, (size_t)-1, prev, &last);
 
   if (report && prev && total != DEADLINE_UNBOUNDED) {
-    deadline_report_path(report, fn, blocks, work->weight, prev, last);
+    deadline_report_path(report, fn, blocks, work, prev, last);
   }
   free(prev);
   return total;
 }
 
-static long long compute_cost(Ctx *ctx, IRFunction *fn, int *evidence,
+static long long compute_cost(Ctx *ctx, IRFunction *fn, DeadlineBasis *basis,
                               FILE *report) {
   size_t count = 0;
   const IRBasicBlock *blocks = NULL;
-  DeadlineWork work = {NULL, NULL, NULL, NULL};
+  DeadlineWork work = {0};
   long long total = DEADLINE_UNBOUNDED;
 
   ir_function_clear_cfg(fn);
@@ -648,10 +771,11 @@ static long long compute_cost(Ctx *ctx, IRFunction *fn, int *evidence,
     return DEADLINE_UNBOUNDED;
   }
   if (!deadline_work_alloc(&work, count) ||
-      !deadline_block_weights(ctx, blocks, count, work.weight)) {
+      !deadline_block_weights(ctx, fn, blocks, count, &work, basis)) {
     deadline_work_free(&work);
     return DEADLINE_UNBOUNDED;
   }
+  work.any_measured = ctx->costs->measured != NULL;
   mark_back_edges(blocks, count, work.back);
   for (size_t rounds = 0; rounds < count; rounds++) {
     size_t source;
@@ -662,7 +786,7 @@ static long long compute_cost(Ctx *ctx, IRFunction *fn, int *evidence,
       break;
     }
     if (!deadline_fold_loop(ctx, fn, blocks, count, &work, source, header,
-                            evidence)) {
+                            basis)) {
       deadline_work_free(&work);
       return DEADLINE_UNBOUNDED;
     }
@@ -674,7 +798,7 @@ static long long compute_cost(Ctx *ctx, IRFunction *fn, int *evidence,
 
 static long long function_cost(Ctx *ctx, IRFunction *fn) {
   size_t index = 0;
-  int evidence = 0;
+  DeadlineBasis basis = {0};
   for (index = 0; index < ctx->count; index++) {
     if (ctx->program->functions[index] == fn) {
       break;
@@ -690,10 +814,10 @@ static long long function_cost(Ctx *ctx, IRFunction *fn) {
     return ctx->cost[index];
   }
   ctx->state[index] = 1;
-  ctx->cost[index] = compute_cost(ctx, fn, &evidence, ctx->report_for == fn
+  ctx->cost[index] = compute_cost(ctx, fn, &basis, ctx->report_for == fn
                                                           ? ctx->report
                                                           : NULL);
-  ctx->evidence[index] = evidence;
+  ctx->basis[index] = basis;
   ctx->state[index] = 2;
   return ctx->cost[index];
 }
@@ -744,9 +868,33 @@ static int emit_call(IRFunction *fn, size_t at, const char *helper,
   return ok;
 }
 
+static long long *deadline_own_costs(Ctx *ctx, IRFunction *fn,
+                                     size_t *count_out) {
+  size_t count = 0;
+  const IRBasicBlock *blocks;
+  long long *own;
+  ir_function_clear_cfg(fn);
+  blocks = ir_function_blocks(fn, &count);
+  own = calloc(count ? count : 1, sizeof(*own));
+  for (size_t b = 0; own && blocks && b < count; b++) {
+    DeadlineBasis basis = {0};
+    DeadlineBlock priced;
+    if (deadline_price_block(ctx, fn, &blocks[b], b, &basis, &priced)) {
+      own[b] = priced.own + priced.bus;
+    }
+  }
+  *count_out = count;
+  return own;
+}
+
 static int instrument_function(Ctx *ctx, IRFunction *fn, long long proven) {
   size_t at = 0;
   IROperand entry[3];
+  size_t priced_count = 0;
+  long long *own = deadline_own_costs(ctx, fn, &priced_count);
+  if (!own) {
+    return 0;
+  }
   while (at < fn->instruction_count &&
          (fn->instructions[at].op == IR_OP_LABEL ||
           fn->instructions[at].op == IR_OP_DECLARE_LOCAL)) {
@@ -758,6 +906,7 @@ static int instrument_function(Ctx *ctx, IRFunction *fn, long long proven) {
   if (!emit_call(fn, at, "mettle_safety_deadline_enter", entry, 3,
                  fn->location)) {
     ir_operand_destroy(&entry[0]);
+    free(own);
     return 0;
   }
   ir_operand_destroy(&entry[0]);
@@ -767,32 +916,23 @@ static int instrument_function(Ctx *ctx, IRFunction *fn, long long proven) {
     }
     if (!emit_call(fn, i, "mettle_safety_deadline_leave", NULL, 0,
                    fn->instructions[i].location)) {
+      free(own);
       return 0;
     }
   }
   {
     size_t count = 0;
     const IRBasicBlock *blocks = NULL;
-    long long *weight = NULL;
     ir_function_clear_cfg(fn);
     blocks = ir_function_blocks(fn, &count);
-    if (!blocks || count == 0) {
-      return 1;
-    }
-    weight = calloc(count, sizeof(long long));
-    if (!weight) {
-      return 0;
-    }
-    for (size_t b = 0; b < count; b++) {
-      for (size_t i = 0; i < blocks[b].instruction_count; i++) {
-        long long one = op_cost(ctx->costs, &blocks[b].instructions[i]);
-        weight[b] += one == DEADLINE_UNBOUNDED ? 0 : one;
-      }
+    if (!blocks || count != priced_count) {
+      free(own);
+      return blocks && count == 0;
     }
     for (size_t b = count; b-- > 0;) {
-      IROperand argument = ir_operand_int(weight[b]);
+      IROperand argument = ir_operand_int(own[b]);
       size_t site = blocks[b].first_instruction;
-      if (weight[b] <= 0 || site > fn->instruction_count) {
+      if (own[b] <= 0 || site > fn->instruction_count) {
         continue;
       }
       if (fn->instructions[site].op == IR_OP_LABEL) {
@@ -803,13 +943,103 @@ static int instrument_function(Ctx *ctx, IRFunction *fn, long long proven) {
                                           ? site
                                           : fn->instruction_count - 1]
                          .location)) {
-        free(weight);
+        free(own);
         return 0;
       }
     }
-    free(weight);
   }
+  free(own);
   return 1;
+}
+
+static const char *deadline_basis_text(const DeadlineBasis *basis) {
+  if (basis->measured_blocks && basis->measured_trips) {
+    return "held on measured block cycles and a measured trip count";
+  }
+  if (basis->measured_blocks) {
+    return "held on measured block cycles";
+  }
+  return basis->measured_trips ? "held on a measured trip count"
+                               : "proven from the cost model";
+}
+
+static long long deadline_without_bus(const Ctx *ctx, IRFunction *fn) {
+  IRDeadlineCosts costs = *ctx->costs;
+  Ctx quiet = *ctx;
+  long long cost = DEADLINE_UNBOUNDED;
+  costs.bus_wait = 0;
+  quiet.costs = &costs;
+  quiet.report = NULL;
+  quiet.report_for = NULL;
+  quiet.cost = calloc(ctx->count, sizeof(*quiet.cost));
+  quiet.state = calloc(ctx->count, sizeof(*quiet.state));
+  quiet.basis = calloc(ctx->count, sizeof(*quiet.basis));
+  if (quiet.cost && quiet.state && quiet.basis) {
+    cost = function_cost(&quiet, fn);
+  }
+  free(quiet.cost);
+  free(quiet.state);
+  free(quiet.basis);
+  return cost;
+}
+
+static void deadline_report_bound(const Ctx *ctx, IRFunction *fn,
+                                  const DeadlineBasis *basis,
+                                  long long proven) {
+  fprintf(ctx->report, "  paths: every one counted\n");
+  fprintf(ctx->report, "  loop trips: %s\n",
+          basis->measured_trips
+              ? "some from a profile, so more trips than it saw cost more"
+              : "proven from the loops' own bounds");
+  if (!basis->measured_blocks) {
+    fprintf(ctx->report, "  block cycles: the cost model, for %zu blocks\n",
+            basis->blocks);
+  } else if (basis->measured_blocks == basis->blocks) {
+    fprintf(ctx->report,
+            "  block cycles: the most each of %zu blocks took when measured, "
+            "which proves nothing about a slower pass\n",
+            basis->blocks);
+  } else {
+    fprintf(ctx->report,
+            "  block cycles: measured for %zu of %zu blocks, the cost model "
+            "for the rest\n",
+            basis->measured_blocks, basis->blocks);
+  }
+  if (ctx->costs->bus_masters > 1 && ctx->costs->bus_wait > 0) {
+    long long quiet = deadline_without_bus(ctx, fn);
+    fprintf(ctx->report,
+            "  bus: %lld cycles, every data access waiting %lld for each of "
+            "%lld other masters\n",
+            quiet == DEADLINE_UNBOUNDED ? 0 : proven - quiet,
+            ctx->costs->bus_wait, ctx->costs->bus_masters - 1);
+  } else {
+    fprintf(ctx->report,
+            "  bus: no other master described, so no wait is counted\n");
+  }
+}
+
+static void deadline_report_totals(FILE *report, const IRDeadlineCosts *costs,
+                                   const IRDeadlineStats *stats) {
+  if (stats->declared == 0) {
+    fprintf(report, "deadlines: none declared\n");
+    return;
+  }
+  fprintf(report,
+          "cost model: op %lld, load %lld, store %lld, branch %lld, "
+          "multiply %lld/%lld, divide %lld/%lld, call %lld, allocate %lld "
+          "(%s)\n",
+          costs->op, costs->load, costs->store, costs->branch, costs->multiply,
+          costs->multiply_float, costs->divide, costs->divide_float,
+          costs->call, costs->allocate,
+          costs->described ? "from the target description"
+                           : "the target's own");
+  if (costs->measured) {
+    fprintf(report, "block cycles: %zu blocks of this build read from %s\n",
+            ir_block_cycles_used(costs->measured), costs->measured_path);
+  }
+  fprintf(report,
+          "deadlines: %zu declared, %zu proven, %zu held on evidence\n",
+          stats->declared, stats->proven, stats->on_evidence);
 }
 
 int ir_deadline_run(IRProgram *program, ErrorReporter *reporter,
@@ -834,11 +1064,11 @@ int ir_deadline_run(IRProgram *program, ErrorReporter *reporter,
   ctx.count = program->function_count;
   ctx.cost = calloc(ctx.count ? ctx.count : 1, sizeof(long long));
   ctx.state = calloc(ctx.count ? ctx.count : 1, sizeof(int));
-  ctx.evidence = calloc(ctx.count ? ctx.count : 1, sizeof(int));
-  if (!ctx.cost || !ctx.state || !ctx.evidence) {
+  ctx.basis = calloc(ctx.count ? ctx.count : 1, sizeof(DeadlineBasis));
+  if (!ctx.cost || !ctx.state || !ctx.basis) {
     free(ctx.cost);
     free(ctx.state);
-    free(ctx.evidence);
+    free(ctx.basis);
     return 0;
   }
   for (size_t i = 0; i < ctx.count; i++) {
@@ -868,7 +1098,8 @@ int ir_deadline_run(IRProgram *program, ErrorReporter *reporter,
                                                         : fn->location,
             message,
             "bound the loop, or build with --pgo so a measured trip count "
-            "stands in and the deadline is reported as evidence");
+            "stands in; a call or an asm block takes the cycles "
+            "--measure-cycles times on the board");
         error_reporter_set_last_code(reporter, "D0002");
       } else {
         fprintf(stderr, "error[D0002]: %s\n", message);
@@ -910,7 +1141,7 @@ int ir_deadline_run(IRProgram *program, ErrorReporter *reporter,
       continue;
     }
     stats->proven++;
-    if (ctx.evidence[i]) {
+    if (ctx.basis[i].measured_trips || ctx.basis[i].measured_blocks) {
       stats->on_evidence++;
     }
     if (stats->worst_function == NULL || limit - proven < stats->worst_slack) {
@@ -920,26 +1151,12 @@ int ir_deadline_run(IRProgram *program, ErrorReporter *reporter,
     if (report) {
       fprintf(report, "deadline %s: %lld of %lld cycles, %lld to spare, %s\n",
               fn->name ? fn->name : "?", proven, fn->deadline_cycles,
-              limit - proven,
-              ctx.evidence[i] ? "held on a measured trip count"
-                              : "proven from the cost model");
+              limit - proven, deadline_basis_text(&ctx.basis[i]));
+      deadline_report_bound(&ctx, fn, &ctx.basis[i], proven);
     }
   }
-  if (report && stats->declared == 0) {
-    fprintf(report, "deadlines: none declared\n");
-  } else if (report) {
-    fprintf(report,
-            "cost model: op %lld, load %lld, store %lld, branch %lld, "
-            "multiply %lld/%lld, divide %lld/%lld, call %lld, allocate %lld "
-            "(%s)\n",
-            costs->op, costs->load, costs->store, costs->branch,
-            costs->multiply, costs->multiply_float, costs->divide,
-            costs->divide_float, costs->call, costs->allocate,
-            costs->described ? "from the target description"
-                             : "the target's own");
-    fprintf(report,
-            "deadlines: %zu declared, %zu proven, %zu held on evidence\n",
-            stats->declared, stats->proven, stats->on_evidence);
+  if (report) {
+    deadline_report_totals(report, costs, stats);
   }
   if (ok && instrument && stats->declared > 0) {
     register_helper(program, "mettle_safety_deadline_enter", 3);
@@ -958,6 +1175,6 @@ int ir_deadline_run(IRProgram *program, ErrorReporter *reporter,
   }
   free(ctx.cost);
   free(ctx.state);
-  free(ctx.evidence);
+  free(ctx.basis);
   return ok;
 }

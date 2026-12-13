@@ -1,0 +1,6 @@
+@naked @noinline export fn cycle_counter_wake() {
+  asm {
+    csrw mcountinhibit, zero
+    ret
+  }
+}

@@ -1,0 +1,132 @@
+import "std/io";
+import "std/mem";
+import "std/rt/cycle_counter_x86_64" if x86_64;
+import "std/rt/cycle_counter_riscv64" if riscv64;
+import "std/rt/cycle_counter_riscv_wake" if riscv64;
+import "std/rt/cycle_counter_riscv32" if riscv32;
+import "std/rt/cycle_counter_riscv_wake" if riscv32;
+
+const CYCLES_DEPTH: int64 = 64;
+
+struct CyclesRow { key: int64; most: int64; runs: int64; }
+struct CyclesOpen { row: int64; run: int64; }
+
+var g_cycles_rows: CyclesRow* = 0;
+var g_cycles_count: int64 = 0;
+var g_cycles_build: string = "";
+var g_cycles_open: int64 = -1;
+var g_cycles_run: int64 = 0;
+var g_cycles_last: int64 = 0;
+var g_cycles_overhead: int64 = 0;
+var g_cycles_stack: CyclesOpen[CYCLES_DEPTH];
+var g_cycles_depth: int64 = 0;
+var g_cycles_stopped: bool = false;
+
+export fn cycles_now() -> int64 {
+  return cycle_counter_read();
+}
+
+fn cycles_charge(now: int64) {
+  var spent: int64 = now - g_cycles_last - g_cycles_overhead;
+  if (g_cycles_open >= 0 && spent > 0) {
+    g_cycles_run = g_cycles_run + spent;
+  }
+}
+
+fn cycles_finish(now: int64) {
+  cycles_charge(now);
+  if (g_cycles_open < 0) { return; }
+  var row: CyclesRow* = g_cycles_rows + g_cycles_open;
+  row.runs = row.runs + 1;
+  if (g_cycles_run > row.most) { row.most = g_cycles_run; }
+  g_cycles_open = -1;
+}
+
+@noinline export fn mettle_cycles_block(id: int64, key: int64) {
+  var now: int64 = cycle_counter_read();
+  cycles_finish(now);
+  if (id < g_cycles_count) {
+    (g_cycles_rows + id).key = key;
+    g_cycles_open = id;
+    g_cycles_run = 0;
+  }
+  g_cycles_last = cycle_counter_read();
+}
+
+@noinline export fn mettle_cycles_enter() {
+  var now: int64 = cycle_counter_read();
+  cycles_charge(now);
+  if (g_cycles_depth < CYCLES_DEPTH) {
+    g_cycles_stack[g_cycles_depth].row = g_cycles_open;
+    g_cycles_stack[g_cycles_depth].run = g_cycles_run;
+  }
+  g_cycles_depth = g_cycles_depth + 1;
+  g_cycles_open = -1;
+  g_cycles_last = cycle_counter_read();
+}
+
+@noinline export fn mettle_cycles_leave() {
+  var now: int64 = cycle_counter_read();
+  cycles_finish(now);
+  g_cycles_depth = g_cycles_depth - 1;
+  if (g_cycles_depth >= 0 && g_cycles_depth < CYCLES_DEPTH) {
+    g_cycles_open = g_cycles_stack[g_cycles_depth].row;
+    g_cycles_run = g_cycles_stack[g_cycles_depth].run;
+  }
+  g_cycles_last = cycle_counter_read();
+}
+
+fn cycles_counter_moves() -> bool {
+  var first: int64 = cycle_counter_read();
+  for i in 0..1000 {
+    if (cycle_counter_read() != first) { return true; }
+  }
+  return false;
+}
+
+fn cycles_find_overhead() {
+  var least: int64 = 0x7FFFFFFF;
+  for i in 0..64 {
+    g_cycles_rows[0].most = 0;
+    mettle_cycles_block(0, 0);
+    mettle_cycles_block(0, 0);
+    mettle_cycles_block(0, 0);
+    if (g_cycles_rows[0].most < least) { least = g_cycles_rows[0].most; }
+  }
+  g_cycles_open = -1;
+  g_cycles_rows[0].most = 0;
+  g_cycles_rows[0].runs = 0;
+  g_cycles_overhead = least;
+}
+
+@noinline export fn mettle_cycles_start(blocks: int64, build: string) {
+  if (g_cycles_rows != 0 || blocks <= 0) { return; }
+  g_cycles_build = build;
+  if (!cycles_counter_moves()) {
+    cycle_counter_wake();
+    g_cycles_stopped = !cycles_counter_moves();
+  }
+  g_cycles_rows = calloc(blocks, sizeof(CyclesRow));
+  if (g_cycles_rows == 0) { return; }
+  g_cycles_count = blocks;
+  cycles_find_overhead();
+}
+
+export fn cycles_report() {
+  if (g_cycles_count == 0) { return; }
+  if (g_cycles_stopped) {
+    println("\nmettle-cycles stopped");
+    return;
+  }
+  println("\nmettle-cycles build 1 {g_cycles_build}");
+  for i in 0..g_cycles_count {
+    var row: CyclesRow* = g_cycles_rows + i;
+    if (row.runs > 0) {
+      println("mettle-cycles block {row.key} {row.most} {row.runs}");
+    }
+  }
+}
+
+@noinline export fn mettle_cycles_report() {
+  cycles_report();
+}

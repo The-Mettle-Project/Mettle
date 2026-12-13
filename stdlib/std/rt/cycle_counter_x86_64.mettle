@@ -1,0 +1,13 @@
+@naked @noinline export fn cycle_counter_read() -> int64 {
+  asm {
+    lfence
+    rdtsc
+    shl rdx, 32
+    or rax, rdx
+    lfence
+    ret
+  }
+}
+
+export fn cycle_counter_wake() {
+}

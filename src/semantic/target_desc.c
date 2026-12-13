@@ -139,7 +139,17 @@ static int read_numeric_field(const AggregateLiteral *literal, size_t i,
 
   (void)literal;
   (void)i;
-  if (strncmp(field, "cost_", 5) == 0) {
+  if (strcmp(field, "bus_masters") == 0 || strcmp(field, "bus_wait") == 0) {
+    if (!int_of(value, &number)) {
+      snprintf(error, error_size, "`%s` must be an integer literal", field);
+      return 0;
+    }
+    if (strcmp(field, "bus_wait") == 0) {
+      out->bus_wait = (int)number;
+    } else {
+      out->bus_masters = number == 0 ? -1 : (int)number;
+    }
+  } else if (strncmp(field, "cost_", 5) == 0) {
     static const struct {
       const char *name;
       size_t offset;
