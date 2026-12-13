@@ -3223,14 +3223,21 @@ int ir_symbol_read_after(const IRFunction *function, size_t start_index,
   return 0;
 }
 
-static size_t ir_label_position(const IRFunction *function, const size_t *labels,
-                                size_t label_count, const char *name) {
-  for (size_t i = 0; name && i < label_count; i++) {
-    if (strcmp(function->instructions[labels[i]].text, name) == 0) {
-      return labels[i];
+static int ir_label_positions(const IRFunction *function, IRNameIndex *labels) {
+  size_t count = 0;
+  for (size_t i = 0; i < function->instruction_count; i++) {
+    count += function->instructions[i].op == IR_OP_LABEL;
+  }
+  if (!ir_name_index_init(labels, count)) {
+    return 0;
+  }
+  for (size_t i = 0; i < function->instruction_count; i++) {
+    const IRInstruction *ins = &function->instructions[i];
+    if (ins->op == IR_OP_LABEL && ins->text) {
+      ir_name_index_insert(labels, ins->text, i);
     }
   }
-  return SIZE_MAX;
+  return 1;
 }
 
 int ir_symbol_live_after_loop(const IRFunction *function, size_t exit_index,
@@ -3239,22 +3246,15 @@ int ir_symbol_live_after_loop(const IRFunction *function, size_t exit_index,
     return 0;
   }
   size_t n = function->instruction_count;
-  size_t *labels = malloc(n * sizeof(size_t));
+  IRNameIndex labels = {0};
   size_t *work = malloc((n + 1u) * sizeof(size_t));
   unsigned char *seen = calloc(n, 1);
-  size_t label_count = 0, top = 0;
+  size_t top = 0;
   int live = 0;
-  if (!labels || !work || !seen) {
-    free(labels);
+  if (!work || !seen || !ir_label_positions(function, &labels)) {
     free(work);
     free(seen);
     return 1;
-  }
-  for (size_t i = 0; i < n; i++) {
-    if (function->instructions[i].op == IR_OP_LABEL &&
-        function->instructions[i].text) {
-      labels[label_count++] = i;
-    }
   }
   work[top++] = exit_index;
   while (top && !live) {
@@ -3273,9 +3273,8 @@ int ir_symbol_live_after_loop(const IRFunction *function, size_t exit_index,
       }
       if (ins->op == IR_OP_JUMP || ins->op == IR_OP_BRANCH_ZERO ||
           ins->op == IR_OP_BRANCH_EQ) {
-        size_t target =
-            ir_label_position(function, labels, label_count, ins->text);
-        if (target == SIZE_MAX) {
+        size_t target = 0;
+        if (!ins->text || !ir_name_index_find(&labels, ins->text, &target)) {
           live = 1;
           break;
         }
@@ -3287,7 +3286,7 @@ int ir_symbol_live_after_loop(const IRFunction *function, size_t exit_index,
       i++;
     }
   }
-  free(labels);
+  ir_name_index_destroy(&labels);
   free(work);
   free(seen);
   return live;

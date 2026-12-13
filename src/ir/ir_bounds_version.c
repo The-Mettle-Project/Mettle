@@ -22,7 +22,44 @@ typedef struct {
 } Rename;
 
 typedef struct {
+  size_t first;
+  size_t last;
+} Range;
+
+typedef struct {
+  const char *name;
+  size_t hash;
+  IROperandKind kind;
+  size_t label;
+  size_t last_loop_jump;
+  size_t declared;
+  size_t parameter;
+  Range jumps;
+  Range mentions;
+  Range definitions;
+  Range addresses;
+  int is_private;
+  unsigned fixed_for;
+  int fixed;
+  unsigned renamed_for;
+  size_t renamed;
+} NameFacts;
+
+typedef struct {
+  const IRFunction *f;
+  NameFacts *items;
+  size_t count;
+  size_t capacity;
+  size_t *slots;
+  size_t slot_count;
+  int has_asm;
+  int ready;
+  unsigned round;
+} Names;
+
+typedef struct {
   IRFunction *f;
+  Names *names;
   size_t head;
   size_t test;
   size_t exit;
@@ -45,7 +82,7 @@ typedef struct {
 
 static unsigned g_version_id;
 
-static const char *declared_type(const IRFunction *f, const char *name);
+static const char *declared_type(const Names *n, const char *name);
 
 static int named(const IROperand *o, IROperandKind kind, const char *name) {
   return o->kind == kind && o->name && name && strcmp(o->name, name) == 0;
@@ -145,10 +182,167 @@ static size_t prev_real(const IRFunction *f, size_t at) {
   return NO_INDEX;
 }
 
+static size_t name_slot(const Names *n, IROperandKind kind, const char *name,
+                        size_t hash) {
+  size_t mask = n->slot_count - 1u;
+  size_t at = (hash + (size_t)kind) & mask;
+  while (n->slots[at]) {
+    const NameFacts *held = &n->items[n->slots[at] - 1u];
+    if (held->hash == hash && held->kind == kind &&
+        strcmp(held->name, name) == 0) {
+      break;
+    }
+    at = (at + 1u) & mask;
+  }
+  return at;
+}
+
+static NameFacts *facts_of(const Names *n, IROperandKind kind,
+                           const char *name) {
+  if (!name) {
+    return NULL;
+  }
+  size_t held = n->slots[name_slot(n, kind, name, mettle_fnv1a_hash(name))];
+  return held ? &n->items[held - 1u] : NULL;
+}
+
+static void grow_slots(Names *n) {
+  free(n->slots);
+  n->slot_count = n->slot_count ? n->slot_count * 2u : 256u;
+  n->slots = calloc(n->slot_count, sizeof(size_t));
+  for (size_t i = 0; i < n->count; i++) {
+    const NameFacts *held = &n->items[i];
+    n->slots[name_slot(n, held->kind, held->name, held->hash)] = i + 1u;
+  }
+}
+
+static NameFacts *facts_for(Names *n, IROperandKind kind, const char *name) {
+  if ((n->count + 1u) * 2u > n->slot_count) {
+    grow_slots(n);
+  }
+  size_t hash = mettle_fnv1a_hash(name);
+  size_t slot = name_slot(n, kind, name, hash);
+  if (n->slots[slot]) {
+    return &n->items[n->slots[slot] - 1u];
+  }
+  if (n->count == n->capacity) {
+    n->capacity = n->capacity ? n->capacity * 2u : 128u;
+    n->items = realloc(n->items, n->capacity * sizeof(NameFacts));
+  }
+  const Range nowhere = {NO_INDEX, 0};
+  NameFacts *made = &n->items[n->count++];
+  memset(made, 0, sizeof(*made));
+  made->name = name;
+  made->hash = hash;
+  made->kind = kind;
+  made->label = NO_INDEX;
+  made->last_loop_jump = NO_INDEX;
+  made->declared = NO_INDEX;
+  made->parameter = NO_INDEX;
+  made->jumps = nowhere;
+  made->mentions = nowhere;
+  made->definitions = nowhere;
+  made->addresses = nowhere;
+  made->is_private = -1;
+  n->slots[slot] = n->count;
+  return made;
+}
+
+static void extend(Range *range, size_t at) {
+  if (range->first == NO_INDEX) {
+    range->first = at;
+  }
+  range->last = at;
+}
+
+static void note_mention(Names *n, const IROperand *o, size_t at) {
+  if (o->kind == IR_OPERAND_TEMP && o->name) {
+    extend(&facts_for(n, IR_OPERAND_TEMP, o->name)->mentions, at);
+  }
+}
+
+static void note_control(Names *n, const IRInstruction *in, size_t at) {
+  n->has_asm |= in->op == IR_OP_INLINE_ASM;
+  if (!in->text || (in->op != IR_OP_LABEL && !is_jump(in))) {
+    return;
+  }
+  NameFacts *label = facts_for(n, IR_OPERAND_LABEL, in->text);
+  if (in->op != IR_OP_LABEL) {
+    extend(&label->jumps, at);
+    label->last_loop_jump = in->op == IR_OP_JUMP ? at : label->last_loop_jump;
+  } else if (label->label == NO_INDEX) {
+    label->label = at;
+  }
+}
+
+static void note_names(Names *n, const IRInstruction *in, size_t at) {
+  note_control(n, in, at);
+  note_mention(n, &in->dest, at);
+  note_mention(n, &in->lhs, at);
+  note_mention(n, &in->rhs, at);
+  for (size_t a = 0; a < in->argument_count; a++) {
+    note_mention(n, &in->arguments[a], at);
+  }
+  if (in->op == IR_OP_ADDRESS_OF && in->lhs.kind == IR_OPERAND_SYMBOL &&
+      in->lhs.name) {
+    extend(&facts_for(n, IR_OPERAND_SYMBOL, in->lhs.name)->addresses, at);
+  }
+  if (!dest_defines(in) || !in->dest.name ||
+      (in->dest.kind != IR_OPERAND_TEMP && in->dest.kind != IR_OPERAND_SYMBOL)) {
+    return;
+  }
+  NameFacts *dest = facts_for(n, in->dest.kind, in->dest.name);
+  if (in->op != IR_OP_DECLARE_LOCAL || in->dest.kind == IR_OPERAND_TEMP) {
+    extend(&dest->definitions, at);
+  } else if (dest->declared == NO_INDEX) {
+    dest->declared = at;
+  }
+}
+
+static void index_names(Names *n) {
+  const IRFunction *f = n->f;
+  if (n->ready) {
+    return;
+  }
+  n->count = 0;
+  n->has_asm = 0;
+  if (n->slots) {
+    memset(n->slots, 0, n->slot_count * sizeof(size_t));
+  } else {
+    grow_slots(n);
+  }
+  for (size_t p = 0; p < f->parameter_count; p++) {
+    if (f->parameter_names[p]) {
+      NameFacts *named_so =
+          facts_for(n, IR_OPERAND_SYMBOL, f->parameter_names[p]);
+      if (named_so->parameter == NO_INDEX) {
+        named_so->parameter = p;
+      }
+    }
+  }
+  for (size_t k = 0; k < f->instruction_count; k++) {
+    note_names(n, &f->instructions[k], k);
+  }
+  n->ready = 1;
+}
+
+static size_t label_at(const Names *n, const char *name) {
+  const NameFacts *facts = facts_of(n, IR_OPERAND_LABEL, name);
+  return facts ? facts->label : NO_INDEX;
+}
+
 static size_t defs_in(const Version *v, const IROperand *o, size_t *count) {
   size_t at = NO_INDEX;
+  const NameFacts *facts = facts_of(v->names, o->kind, o->name);
   *count = 0;
-  for (size_t k = v->head; k <= v->latch; k++) {
+  if (!facts || facts->definitions.first == NO_INDEX) {
+    return at;
+  }
+  size_t first = facts->definitions.first;
+  size_t last = facts->definitions.last;
+  first = first < v->head ? v->head : first;
+  last = last > v->latch ? v->latch : last;
+  for (size_t k = first; k <= last; k++) {
     const IRInstruction *in = &v->f->instructions[k];
     if (dest_defines(in) && in->op != IR_OP_DECLARE_LOCAL &&
         named(&in->dest, o->kind, o->name)) {
@@ -179,12 +373,16 @@ static int derives(const IRInstruction *in, const char *temp) {
          in->rhs.kind == IR_OPERAND_INT && in->dest.kind == IR_OPERAND_TEMP;
 }
 
-static int pointer_stays(const IRFunction *f, const char *temp, int depth) {
+static int pointer_stays(const Names *n, const char *temp, int depth) {
   if (depth > 8) {
     return 0;
   }
-  for (size_t k = 0; k < f->instruction_count; k++) {
-    const IRInstruction *in = &f->instructions[k];
+  const NameFacts *facts = facts_of(n, IR_OPERAND_TEMP, temp);
+  if (!facts) {
+    return 1;
+  }
+  for (size_t k = facts->mentions.first; k <= facts->mentions.last; k++) {
+    const IRInstruction *in = &n->f->instructions[k];
     if (!mentions(in, temp)) {
       continue;
     }
@@ -199,7 +397,7 @@ static int pointer_stays(const IRFunction *f, const char *temp, int depth) {
         !named(&in->lhs, IR_OPERAND_TEMP, temp)) {
       continue;
     }
-    if (derives(in, temp) && pointer_stays(f, in->dest.name, depth + 1)) {
+    if (derives(in, temp) && pointer_stays(n, in->dest.name, depth + 1)) {
       continue;
     }
     return 0;
@@ -207,48 +405,42 @@ static int pointer_stays(const IRFunction *f, const char *temp, int depth) {
   return 1;
 }
 
-static int is_local(const IRFunction *f, const char *name) {
-  for (size_t p = 0; p < f->parameter_count; p++) {
-    if (f->parameter_names[p] && strcmp(f->parameter_names[p], name) == 0) {
-      return 1;
-    }
-  }
-  for (size_t k = 0; k < f->instruction_count; k++) {
-    const IRInstruction *in = &f->instructions[k];
-    if (in->op == IR_OP_DECLARE_LOCAL &&
-        named(&in->dest, IR_OPERAND_SYMBOL, name)) {
-      return 1;
-    }
-  }
-  return 0;
+static int is_local(const Names *n, const char *name) {
+  const NameFacts *facts = facts_of(n, IR_OPERAND_SYMBOL, name);
+  return facts &&
+         (facts->parameter != NO_INDEX || facts->declared != NO_INDEX);
 }
 
-static int slot_private(const IRFunction *f, const char *name) {
-  if (!is_local(f, name)) {
-    return 0;
+static int addresses_stay(const Names *n, const NameFacts *facts) {
+  if (facts->addresses.first == NO_INDEX) {
+    return 1;
   }
-  for (size_t k = 0; k < f->instruction_count; k++) {
-    const IRInstruction *in = &f->instructions[k];
-    if (in->op == IR_OP_INLINE_ASM) {
-      return 0;
-    }
-    if (in->op == IR_OP_ADDRESS_OF && named(&in->lhs, IR_OPERAND_SYMBOL, name) &&
+  for (size_t k = facts->addresses.first; k <= facts->addresses.last; k++) {
+    const IRInstruction *in = &n->f->instructions[k];
+    if (in->op == IR_OP_ADDRESS_OF &&
+        named(&in->lhs, IR_OPERAND_SYMBOL, facts->name) &&
         (in->dest.kind != IR_OPERAND_TEMP ||
-         !pointer_stays(f, in->dest.name, 0))) {
+         !pointer_stays(n, in->dest.name, 0))) {
       return 0;
     }
   }
   return 1;
 }
 
-static int address_taken(const IRFunction *f, const char *name) {
-  for (size_t k = 0; k < f->instruction_count; k++) {
-    const IRInstruction *in = &f->instructions[k];
-    if (in->op == IR_OP_ADDRESS_OF && named(&in->lhs, IR_OPERAND_SYMBOL, name)) {
-      return 1;
-    }
+static int slot_private(const Names *n, const char *name) {
+  NameFacts *facts = facts_of(n, IR_OPERAND_SYMBOL, name);
+  if (!facts || n->has_asm || !is_local(n, name)) {
+    return 0;
   }
-  return 0;
+  if (facts->is_private < 0) {
+    facts->is_private = addresses_stay(n, facts);
+  }
+  return facts->is_private;
+}
+
+static int address_taken(const Names *n, const char *name) {
+  const NameFacts *facts = facts_of(n, IR_OPERAND_SYMBOL, name);
+  return facts && facts->addresses.first != NO_INDEX;
 }
 
 static const char *slot_root(const Version *v, const IROperand *address,
@@ -277,7 +469,11 @@ static int rooted_at(const Version *v, const IROperand *address,
   if (address->kind != IR_OPERAND_TEMP || depth > 8) {
     return 0;
   }
-  for (size_t k = 0; k < v->f->instruction_count; k++) {
+  const NameFacts *facts = facts_of(v->names, IR_OPERAND_TEMP, address->name);
+  if (!facts || facts->definitions.first == NO_INDEX) {
+    return 0;
+  }
+  for (size_t k = facts->definitions.first; k <= facts->definitions.last; k++) {
     const IRInstruction *in = &v->f->instructions[k];
     if (!dest_defines(in) || !named(&in->dest, IR_OPERAND_TEMP, address->name)) {
       continue;
@@ -293,8 +489,8 @@ static int rooted_at(const Version *v, const IROperand *address,
   return 0;
 }
 
-static int symbol_fixed(const Version *v, const char *name) {
-  if (address_taken(v->f, name) && !slot_private(v->f, name)) {
+static int loop_leaves_alone(const Version *v, const char *name) {
+  if (address_taken(v->names, name) && !slot_private(v->names, name)) {
     return 0;
   }
   for (size_t k = v->head; k <= v->latch; k++) {
@@ -308,6 +504,18 @@ static int symbol_fixed(const Version *v, const char *name) {
     }
   }
   return 1;
+}
+
+static int symbol_fixed(const Version *v, const char *name) {
+  NameFacts *facts = facts_of(v->names, IR_OPERAND_SYMBOL, name);
+  if (!facts) {
+    return loop_leaves_alone(v, name);
+  }
+  if (facts->fixed_for != v->names->round) {
+    facts->fixed = loop_leaves_alone(v, name);
+    facts->fixed_for = v->names->round;
+  }
+  return facts->fixed;
 }
 
 static int pure_binary(const char *op) {
@@ -328,7 +536,7 @@ static int invariant(const Version *v, const IROperand *o, int depth) {
     return 1;
   }
   if (o->kind == IR_OPERAND_SYMBOL) {
-    return o->name && is_local(v->f, o->name) && symbol_fixed(v, o->name);
+    return o->name && is_local(v->names, o->name) && symbol_fixed(v, o->name);
   }
   if (o->kind != IR_OPERAND_TEMP || !o->name) {
     return 0;
@@ -336,13 +544,8 @@ static int invariant(const Version *v, const IROperand *o, int depth) {
   size_t count = 0;
   size_t at = defs_in(v, o, &count);
   if (!count) {
-    for (size_t k = 0; k < v->head; k++) {
-      const IRInstruction *in = &v->f->instructions[k];
-      if (dest_defines(in) && named(&in->dest, IR_OPERAND_TEMP, o->name)) {
-        return 1;
-      }
-    }
-    return 0;
+    const NameFacts *facts = facts_of(v->names, IR_OPERAND_TEMP, o->name);
+    return facts && facts->definitions.first < v->head;
   }
   if (count != 1) {
     return 0;
@@ -350,10 +553,11 @@ static int invariant(const Version *v, const IROperand *o, int depth) {
   const IRInstruction *in = &v->f->instructions[at];
   switch (in->op) {
   case IR_OP_ADDRESS_OF:
-    return in->lhs.kind == IR_OPERAND_SYMBOL && slot_private(v->f, in->lhs.name);
+    return in->lhs.kind == IR_OPERAND_SYMBOL &&
+           slot_private(v->names, in->lhs.name);
   case IR_OP_LOAD: {
     const char *root = slot_root(v, &in->lhs, 0);
-    return !in->is_volatile && root && slot_private(v->f, root) &&
+    return !in->is_volatile && root && slot_private(v->names, root) &&
            symbol_fixed(v, root) && invariant(v, &in->lhs, depth + 1);
   }
   case IR_OP_BINARY:
@@ -387,7 +591,7 @@ static int is_counter_bump(const Version *v, size_t at) {
     return 0;
   }
   const IRInstruction *bump = &v->f->instructions[def];
-  const char *type = declared_type(v->f, v->counter->name);
+  const char *type = declared_type(v->names, v->counter->name);
   if (bump->op == IR_OP_CAST && bump->text && type &&
       strcmp(bump->text, type) == 0 && bump->lhs.kind == IR_OPERAND_TEMP) {
     def = defs_in(v, &bump->lhs, &count);
@@ -403,7 +607,7 @@ static int is_counter_bump(const Version *v, size_t at) {
 }
 
 static int counter_steps(const Version *v) {
-  if (address_taken(v->f, v->counter->name)) {
+  if (address_taken(v->names, v->counter->name)) {
     return 0;
   }
   size_t writes = 0, last = prev_real(v->f, v->latch);
@@ -417,35 +621,31 @@ static int counter_steps(const Version *v) {
   return writes == 1 && last != NO_INDEX && is_counter_bump(v, last);
 }
 
-static size_t label_at(const IRFunction *f, const char *name) {
-  for (size_t k = 0; k < f->instruction_count; k++) {
-    const IRInstruction *in = &f->instructions[k];
-    if (in->op == IR_OP_LABEL && in->text && strcmp(in->text, name) == 0) {
-      return k;
-    }
-  }
-  return NO_INDEX;
-}
-
 static int entered_once(const Version *v) {
-  const IRFunction *f = v->f;
-  for (size_t k = 0; k < f->instruction_count; k++) {
-    const IRInstruction *in = &f->instructions[k];
-    if (k >= v->head && k <= v->latch) {
-      if (!allowed_in_loop(in)) {
-        return 0;
-      }
+  for (size_t k = v->head; k <= v->latch; k++) {
+    const IRInstruction *in = &v->f->instructions[k];
+    if (!allowed_in_loop(in)) {
+      return 0;
+    }
+    if (in->op != IR_OP_LABEL || !in->text) {
       continue;
     }
-    if (!is_jump(in) || !in->text) {
-      continue;
-    }
-    size_t target = label_at(f, in->text);
-    if (target != NO_INDEX && target >= v->head && target < v->end) {
+    const NameFacts *label = facts_of(v->names, IR_OPERAND_LABEL, in->text);
+    if (label->label == k && label->jumps.first != NO_INDEX &&
+        (label->jumps.first < v->head || label->jumps.last > v->latch)) {
       return 0;
     }
   }
   return 1;
+}
+
+static size_t latch_of(const Names *n, size_t head) {
+  const NameFacts *label =
+      facts_of(n, IR_OPERAND_LABEL, n->f->instructions[head].text);
+  return label && label->last_loop_jump != NO_INDEX &&
+                 label->last_loop_jump > head
+             ? label->last_loop_jump
+             : NO_INDEX;
 }
 
 static int frame_loop(Version *v, size_t head) {
@@ -456,14 +656,9 @@ static int frame_loop(Version *v, size_t head) {
       starts(label->text, "ir_while_end_")) {
     return 0;
   }
+  index_names(v->names);
   v->head = head;
-  v->latch = NO_INDEX;
-  for (size_t k = head + 1u; k < f->instruction_count; k++) {
-    const IRInstruction *in = &f->instructions[k];
-    if (in->op == IR_OP_JUMP && in->text && strcmp(in->text, label->text) == 0) {
-      v->latch = k;
-    }
-  }
+  v->latch = latch_of(v->names, head);
   if (v->latch == NO_INDEX) {
     return 0;
   }
@@ -551,7 +746,7 @@ static void find_covered(Version *v) {
         strcmp(f->instructions[trap].text, branch->text) != 0) {
       continue;
     }
-    size_t ok = label_at(f, f->instructions[jump].text);
+    size_t ok = label_at(v->names, f->instructions[jump].text);
     if (ok == NO_INDEX || ok <= trap || ok >= v->latch) {
       continue;
     }
@@ -565,37 +760,46 @@ static void find_covered(Version *v) {
   }
 }
 
-static int covered_branch(const Version *v, size_t at) {
+static void drop_range(const Version *v, unsigned char *dropped, size_t from,
+                       size_t to) {
+  for (size_t at = from; at < to && at <= v->latch; at++) {
+    dropped[at - v->head] = 1;
+  }
+}
+
+static void drop_bounds_check(const Version *v, const Covered *check,
+                              unsigned char *dropped) {
   const IRFunction *f = v->f;
+  size_t b1 = next_real(f, check->compare);
+  size_t b2 = next_real(f, check->low);
+  drop_range(v, dropped, check->compare, check->compare + 1u);
+  drop_range(v, dropped, b1, b1 + 1u);
+  drop_range(v, dropped, check->low, check->low + 1u);
+  drop_range(v, dropped, b2, b2 + 1u);
+  size_t jump = next_real(f, b2);
+  if (jump == NO_INDEX || f->instructions[jump].op != IR_OP_JUMP) {
+    return;
+  }
+  size_t ok = label_at(v->names, f->instructions[jump].text);
+  size_t trap = next_real(f, jump);
+  if (ok != NO_INDEX && ok > jump && trap != NO_INDEX &&
+      f->instructions[trap].op == IR_OP_LABEL &&
+      strcmp(f->instructions[trap].text, f->instructions[b1].text) == 0) {
+    drop_range(v, dropped, jump, ok);
+  }
+}
+
+static unsigned char *covered_checks(const Version *v) {
+  unsigned char *dropped = calloc(v->latch - v->head + 1u, 1);
   for (size_t i = 0; i < v->covered_count; i++) {
-    if (v->covered[i].null_branch != NO_INDEX) {
-      if (at >= v->covered[i].null_branch && at < v->covered[i].null_ok) {
-        return 1;
-      }
-      continue;
-    }
-    size_t compare = v->covered[i].compare;
-    size_t low = v->covered[i].low;
-    size_t b1 = next_real(f, compare);
-    size_t b2 = next_real(f, low);
-    if (at == compare || at == b1 || at == low || at == b2) {
-      return 1;
-    }
-    size_t jump = next_real(f, b2);
-    if (jump == NO_INDEX || f->instructions[jump].op != IR_OP_JUMP ||
-        at < jump) {
-      continue;
-    }
-    size_t ok = label_at(f, f->instructions[jump].text);
-    size_t trap = next_real(f, jump);
-    if (ok != NO_INDEX && ok > jump && trap != NO_INDEX &&
-        f->instructions[trap].op == IR_OP_LABEL &&
-        strcmp(f->instructions[trap].text, f->instructions[b1].text) == 0 &&
-        at < ok) {
-      return 1;
+    const Covered *check = &v->covered[i];
+    if (check->null_branch != NO_INDEX) {
+      drop_range(v, dropped, check->null_branch, check->null_ok);
+    } else {
+      drop_bounds_check(v, check, dropped);
     }
   }
-  return 0;
+  return dropped;
 }
 
 static char *suffixed(const char *name, unsigned id) {
@@ -710,23 +914,18 @@ static int same_hoisted(const IROperand *a, const IROperand *b) {
   return same_operand(a, b);
 }
 
-static const char *declared_type(const IRFunction *f, const char *name) {
-  for (size_t p = 0; p < f->parameter_count; p++) {
-    if (f->parameter_names[p] && strcmp(f->parameter_names[p], name) == 0) {
-      return f->parameter_types ? f->parameter_types[p] : NULL;
-    }
+static const char *declared_type(const Names *n, const char *name) {
+  const NameFacts *facts = facts_of(n, IR_OPERAND_SYMBOL, name);
+  if (facts && facts->parameter != NO_INDEX) {
+    return n->f->parameter_types ? n->f->parameter_types[facts->parameter]
+                                 : NULL;
   }
-  for (size_t k = 0; k < f->instruction_count; k++) {
-    const IRInstruction *in = &f->instructions[k];
-    if (in->op == IR_OP_DECLARE_LOCAL &&
-        named(&in->dest, IR_OPERAND_SYMBOL, name)) {
-      return in->text;
-    }
-  }
-  return NULL;
+  return facts && facts->declared != NO_INDEX
+             ? n->f->instructions[facts->declared].text
+             : NULL;
 }
 
-static int counter_most(const IRFunction *f, const char *name,
+static int counter_most(const Names *n, const char *name,
                         long long *most) {
   static const struct {
     const char *type;
@@ -735,7 +934,7 @@ static int counter_most(const IRFunction *f, const char *name,
                 {"int32", 2147483647}, {"int64", 0},
                 {"uint8", 255},        {"uint16", 65535},
                 {"uint32", 4294967295LL}, {"uint64", 0}};
-  const char *type = declared_type(f, name);
+  const char *type = declared_type(n, name);
   for (size_t i = 0; type && i < sizeof(widths) / sizeof(widths[0]); i++) {
     if (strcmp(type, widths[i].type) == 0) {
       *most = widths[i].most;
@@ -782,7 +981,7 @@ static int build_guard(Version *v, const char *slow) {
     }
     guard_compare(v, low, ">=", counter, zero, slow);
     long long most = 0;
-    if (!counter_most(f, v->counter->name, &most)) {
+    if (!counter_most(v->names, v->counter->name, &most)) {
       return 0;
     }
     if (most) {
@@ -843,8 +1042,9 @@ static void rename_operand(IROperand *o, const Version *v) {
   if (o->kind != IR_OPERAND_TEMP || !o->name) {
     return;
   }
-  const char *to = lookup(v->temps, v->temp_count, o->name);
-  if (to) {
+  const NameFacts *facts = facts_of(v->names, IR_OPERAND_TEMP, o->name);
+  if (facts && facts->renamed_for == v->names->round) {
+    const char *to = v->temps[facts->renamed].to;
     int bits = o->float_bits;
     ir_operand_destroy(o);
     *o = ir_operand_temp(to);
@@ -852,26 +1052,22 @@ static void rename_operand(IROperand *o, const Version *v) {
   }
 }
 
-static int used_outside(const Version *v, const char *temp) {
-  for (size_t k = 0; k < v->f->instruction_count; k++) {
-    if ((k < v->head || k > v->latch) && mentions(&v->f->instructions[k], temp)) {
-      return 1;
-    }
-  }
-  return 0;
-}
-
 static int collect_temps(Version *v) {
   for (size_t k = v->head; k <= v->latch; k++) {
     const IRInstruction *in = &v->f->instructions[k];
     if (!dest_defines(in) || in->dest.kind != IR_OPERAND_TEMP ||
-        !in->dest.name ||
-        lookup(v->temps, v->temp_count, in->dest.name)) {
+        !in->dest.name) {
       continue;
     }
-    if (used_outside(v, in->dest.name)) {
+    NameFacts *facts = facts_of(v->names, IR_OPERAND_TEMP, in->dest.name);
+    if (facts->renamed_for == v->names->round) {
+      continue;
+    }
+    if (facts->mentions.first < v->head || facts->mentions.last > v->latch) {
       return 0;
     }
+    facts->renamed_for = v->names->round;
+    facts->renamed = v->temp_count;
     v->temps = realloc(v->temps, (v->temp_count + 1u) * sizeof(Rename));
     v->temps[v->temp_count].from = mettle_strdup(in->dest.name);
     v->temps[v->temp_count].to = suffixed(in->dest.name, v->id);
@@ -881,7 +1077,7 @@ static int collect_temps(Version *v) {
 }
 
 static int in_loop_label(const Version *v, const char *name) {
-  size_t at = label_at(v->f, name);
+  size_t at = label_at(v->names, name);
   return at != NO_INDEX && at >= v->head && at < v->end;
 }
 
@@ -889,11 +1085,12 @@ static int copy_loop(Version *v, IRInstruction **out, size_t *count) {
   IRFunction *f = v->f;
   size_t cap = v->latch - v->head + 1u;
   IRInstruction *copy = calloc(cap, sizeof(IRInstruction));
+  unsigned char *dropped = covered_checks(v);
   size_t n = 0;
   for (size_t k = v->head; k <= v->latch; k++) {
     const IRInstruction *in = &f->instructions[k];
     if (in->op == IR_OP_NOP || in->op == IR_OP_DECLARE_LOCAL ||
-        covered_branch(v, k)) {
+        dropped[k - v->head]) {
       continue;
     }
     IRInstruction *c = &copy[n];
@@ -902,6 +1099,7 @@ static int copy_loop(Version *v, IRInstruction **out, size_t *count) {
         ir_instruction_destroy_storage(&copy[i]);
       }
       free(copy);
+      free(dropped);
       return 0;
     }
     copy_extra(c, in);
@@ -919,6 +1117,7 @@ static int copy_loop(Version *v, IRInstruction **out, size_t *count) {
       rename_operand(&c->arguments[a], v);
     }
   }
+  free(dropped);
   *out = copy;
   *count = n;
   return 1;
@@ -984,10 +1183,12 @@ static size_t splice(Version *v, IRInstruction *copy, size_t copy_count,
   return fast;
 }
 
-static size_t version_at(IRFunction *f, size_t head) {
+static size_t version_at(IRFunction *f, Names *names, size_t head) {
   Version v;
   memset(&v, 0, sizeof(v));
   v.f = f;
+  v.names = names;
+  names->round++;
   if (!frame_loop(&v, head)) {
     return head + 1u;
   }
@@ -1007,12 +1208,13 @@ static size_t version_at(IRFunction *f, size_t head) {
     return head + 1u;
   }
   size_t fast = splice(&v, copy, copy_count, slow);
+  names->ready = 0;
   free(copy);
   free_version(&v);
   return fast + 1u;
 }
 
-static size_t past_slow_path(const IRFunction *f, size_t head) {
+static size_t past_slow_path(const IRFunction *f, Names *names, size_t head) {
   const IRInstruction *label = &f->instructions[head];
   size_t before = prev_real(f, head);
   if (label->op != IR_OP_LABEL || !label->text || before == NO_INDEX ||
@@ -1020,23 +1222,23 @@ static size_t past_slow_path(const IRFunction *f, size_t head) {
       !starts(f->instructions[before].text, "ir_bounds_slow_")) {
     return NO_INDEX;
   }
-  size_t latch = head;
-  for (size_t k = head + 1u; k < f->instruction_count; k++) {
-    const IRInstruction *in = &f->instructions[k];
-    if (in->op == IR_OP_JUMP && in->text && strcmp(in->text, label->text) == 0) {
-      latch = k;
-    }
-  }
-  return latch + 1u;
+  index_names(names);
+  size_t latch = latch_of(names, head);
+  return (latch == NO_INDEX ? head : latch) + 1u;
 }
 
 size_t ir_bounds_version_loops(IRFunction *f) {
   size_t versioned = 0;
+  Names names;
+  memset(&names, 0, sizeof(names));
+  names.f = f;
   for (size_t k = 0; f && k < f->instruction_count;) {
-    size_t past = past_slow_path(f, k);
-    size_t next = past != NO_INDEX ? past : version_at(f, k);
+    size_t past = past_slow_path(f, &names, k);
+    size_t next = past != NO_INDEX ? past : version_at(f, &names, k);
     versioned += past == NO_INDEX && next != k + 1u;
     k = next;
   }
+  free(names.items);
+  free(names.slots);
   return versioned;
 }

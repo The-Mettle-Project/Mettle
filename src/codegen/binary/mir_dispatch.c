@@ -1197,12 +1197,59 @@ static int mir_test_insert_after(MirFunction *fn, const MirTestHeader *h,
   return ok;
 }
 
+typedef struct {
+  MirTestState *states;
+  unsigned char *set_to_constant;
+  int *looped;
+} MirTestFacts;
+
+static void mir_test_facts_free(MirTestFacts *facts) {
+  free(facts->states);
+  free(facts->set_to_constant);
+  free(facts->looped);
+}
+
+static int mir_test_facts_build(const MirCfg *cfg, MirTestFacts *facts) {
+  const MirFunction *fn = cfg->fn;
+  size_t n = cfg->block_count;
+  facts->states = (MirTestState *)malloc((n + 1u) * sizeof(MirTestState));
+  facts->set_to_constant = (unsigned char *)calloc(fn->vreg_count, 1);
+  facts->looped = (int *)calloc(n + 1u, sizeof(int));
+  if (!facts->states || !facts->set_to_constant || !facts->looped) {
+    mir_test_facts_free(facts);
+    return 0;
+  }
+  for (size_t i = 0; i < fn->insn_count; i++) {
+    const MirInst *in = &fn->insns[i];
+    MirVregId v = mir_cfg_insn_def(in);
+    if (v >= 0 && in->op == MIR_MOV && in->a.kind == MIR_OPK_IMM) {
+      facts->set_to_constant[v] = 1;
+    }
+  }
+  for (size_t b = 0; b < n; b++) {
+    for (int e = cfg->blocks[b].succ_head; e >= 0; e = cfg->edge_next[e]) {
+      if (cfg->edge_to[e] <= (int)b) {
+        facts->looped[cfg->edge_to[e]]++;
+        facts->looped[b + 1u]--;
+      }
+    }
+  }
+  for (size_t b = 1; b < n; b++) {
+    facts->looped[b] += facts->looped[b - 1u];
+  }
+  return 1;
+}
+
 static int mir_test_thread_one(MirFunction *fn, const MirCfg *cfg, size_t label,
-                               MirTestState *states, MirVregId *dirty) {
+                               const MirTestFacts *facts, MirVregId *dirty) {
   MirTestHeader h;
+  MirTestState *states = facts->states;
   const char *after = NULL;
   int moved;
   if (!mir_test_is_candidate(fn, cfg, label, &h)) {
+    return 0;
+  }
+  if (!facts->set_to_constant[h.v] && !facts->looped[h.block]) {
     return 0;
   }
   mir_test_solve(cfg, &h, states);
@@ -1230,7 +1277,7 @@ static int mir_test_thread_one(MirFunction *fn, const MirCfg *cfg, size_t label,
 
 static int mir_test_round(MirFunction *fn, size_t *cursor, MirVregId *dirty) {
   MirCfg cfg;
-  MirTestState *states;
+  MirTestFacts facts;
   int result = 0;
   while (*cursor < fn->insn_count && !mir_test_shape(fn, *cursor)) {
     (*cursor)++;
@@ -1242,20 +1289,19 @@ static int mir_test_round(MirFunction *fn, size_t *cursor, MirVregId *dirty) {
     mir_cfg_free(&cfg);
     return 0;
   }
-  states = (MirTestState *)malloc(cfg.block_count * sizeof(MirTestState));
-  if (!states) {
+  if (!mir_test_facts_build(&cfg, &facts)) {
     mir_cfg_free(&cfg);
     return -1;
   }
   while (*cursor < fn->insn_count && result == 0) {
     if (fn->insns[*cursor].op == MIR_LABEL) {
-      result = mir_test_thread_one(fn, &cfg, *cursor, states, dirty);
+      result = mir_test_thread_one(fn, &cfg, *cursor, &facts, dirty);
     }
     if (result == 0) {
       (*cursor)++;
     }
   }
-  free(states);
+  mir_test_facts_free(&facts);
   mir_cfg_free(&cfg);
   return result;
 }

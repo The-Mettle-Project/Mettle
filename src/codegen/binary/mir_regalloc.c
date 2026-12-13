@@ -1795,47 +1795,65 @@ static const char *mir_ra_trace_name(void) {
   return g_mir_ra_trace_name ? g_mir_ra_trace_name : "?";
 }
 
-static int mir_range_is_cold(const MirFunction *fn, const MirLabelMap *map,
-                             size_t from, size_t to) {
-  int calls = 0;
-  for (size_t k = from; k < to; k++) {
+typedef struct {
+  int target;
+  int calls_before;
+  int stops_before;
+  int cover;
+} MirColdMark;
+
+static void mir_count_cold_marks(const MirFunction *fn, const MirLabelMap *map,
+                                 MirColdMark *marks) {
+  for (size_t k = 0; k < fn->insn_count; k++) {
     const MirInst *in = &fn->insns[k];
-    if (mir_op_has(in->op, MIR_OPF_REAL_CALL)) {
-      calls = 1;
-    }
+    int stops = in->op == MIR_JMP_TABLE;
+    marks[k].target = -1;
     if (mir_inst_is_branch(in) && in->dst.kind == MIR_OPK_LABEL) {
-      int target = mir_label_map_find(fn, map, in->dst.sym);
-      if (target < 0 || (size_t)target <= k) {
-        return 0;
-      }
-    } else if (in->op == MIR_JMP_TABLE) {
-      return 0;
+      marks[k].target = mir_label_map_find(fn, map, in->dst.sym);
+      stops = marks[k].target <= (int)k;
     }
+    marks[k + 1].calls_before =
+        marks[k].calls_before + (mir_op_has(in->op, MIR_OPF_REAL_CALL) != 0);
+    marks[k + 1].stops_before = marks[k].stops_before + stops;
   }
-  return calls;
+}
+
+static void mir_cover_cold_range(MirColdMark *marks, size_t from, int target) {
+  if (target > (int)from &&
+      marks[target].stops_before == marks[from].stops_before &&
+      marks[target].calls_before > marks[from].calls_before) {
+    marks[from].cover++;
+    marks[target].cover--;
+  }
 }
 
 static unsigned char *mir_build_cold_ranges(const MirFunction *fn) {
   MirLabelMap map;
+  MirColdMark *marks;
   unsigned char *cold;
+  int depth = 0;
   if (fn->insn_count == 0 || !mir_label_map_build(fn, &map)) {
     return NULL;
   }
   cold = (unsigned char *)calloc(fn->insn_count, 1);
-  for (size_t i = 0; cold && i < fn->insn_count; i++) {
-    const MirInst *in = &fn->insns[i];
-    int target;
-    if (!mir_op_has(in->op, MIR_OPF_CONDITIONAL_BRANCH) ||
-        in->dst.kind != MIR_OPK_LABEL) {
-      continue;
-    }
-    target = mir_label_map_find(fn, &map, in->dst.sym);
-    if (target > (int)i + 1 &&
-        mir_range_is_cold(fn, &map, i + 1, (size_t)target)) {
-      memset(cold + i + 1, 1, (size_t)target - i - 1);
+  marks = (MirColdMark *)calloc(fn->insn_count + 1u, sizeof(*marks));
+  if (!cold || !marks) {
+    free(map.slots);
+    free(marks);
+    return cold;
+  }
+  mir_count_cold_marks(fn, &map, marks);
+  for (size_t i = 0; i < fn->insn_count; i++) {
+    if (mir_op_has(fn->insns[i].op, MIR_OPF_CONDITIONAL_BRANCH)) {
+      mir_cover_cold_range(marks, i + 1u, marks[i].target);
     }
   }
+  for (size_t i = 0; i < fn->insn_count; i++) {
+    depth += marks[i].cover;
+    cold[i] = depth > 0;
+  }
   free(map.slots);
+  free(marks);
   return cold;
 }
 

@@ -269,6 +269,14 @@ jobs:
             --shapes elseif,switch,nest,functions,straight,enum
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
+      - name: Many loops and long loop bodies stay below cubic compile time
+        if: always()
+        shell: pwsh
+        run: |
+          python tools/ci/oracles/scaling.py --modes d,r --max-ratio 6 `
+            --shapes loops,reads,locals
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
       - name: Upload failing programs and ICE bundles
         if: failure()
         uses: actions/upload-artifact@v6

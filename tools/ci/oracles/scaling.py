@@ -68,7 +68,17 @@ def enum(n):
             % (n // 2))
 
 
+def reads(n):
+    body = ["    r = r + a[i] * %d;" % (k + 1) for k in range(n)]
+    return ("@noinline fn sum(a: int64[], m: int64) -> int64 {\n  var r: int64 = 0;\n"
+            + "  for (var i: int64 = 0; i < m; i = i + 1) {\n" + "\n".join(body) + "\n  }\n  return r;\n}\n"
+            + "fn main() -> int32 {\n  var b: int64[8];\n"
+            + "  for (var i: int64 = 0; i < 8; i = i + 1) { b[i] = i; }\n"
+            + "  return (int32)(sum(b, 8) & 127);\n}\n")
+
+
 SHAPES = {
+    "reads": (reads, 500),
     "elseif": (elseif, 1500),
     "switch": (switch, 3000),
     "loops": (loops, 600),
