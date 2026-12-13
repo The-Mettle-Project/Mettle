@@ -4660,7 +4660,8 @@ static char *mir_scan_loop_alignment(const MirFunction *fn) {
       continue;
     }
     if (in->dst.kind != MIR_OPK_LABEL || !in->dst.sym ||
-        strncmp(in->dst.sym, ".mir_wrap_", 10) == 0) {
+        strncmp(in->dst.sym, ".mir_wrap_", 10) == 0 ||
+        strncmp(in->dst.sym, ".dbg_skip", 9) == 0) {
       continue;
     }
     if (labels.names) {

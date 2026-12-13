@@ -387,7 +387,14 @@ typedef enum {
   DBG_PAUSE_REQ
 } DbgRunMode;
 
+volatile LONG mettle_dbg_armed = 1;
 static volatile LONG g_active = 0;
+
+static void dbg_disarm(void) {
+  InterlockedExchange(&g_active, 0);
+  InterlockedExchange(&mettle_dbg_armed, 0);
+}
+
 static DWORD g_main_thread = 0;
 static HANDLE g_pipe = INVALID_HANDLE_VALUE;
 static HANDLE g_pipe_in = INVALID_HANDLE_VALUE;
@@ -919,7 +926,7 @@ static int dbg_apply_control(char *fields[], int field_count) {
     return 0;
   }
   if (strcmp(verb, "detach") == 0) {
-    InterlockedExchange(&g_active, 0);
+    dbg_disarm();
     g_mode = DBG_RUN;
     return 1;
   }
@@ -1001,7 +1008,7 @@ static DWORD WINAPI dbg_reader_main(LPVOID unused) {
     DWORD bytes_read = 0;
     if (!PeekNamedPipe(g_pipe_in, NULL, 0, NULL, &avail, NULL)) {
       EnterCriticalSection(&g_lock);
-      InterlockedExchange(&g_active, 0);
+      dbg_disarm();
       g_mode = DBG_RUN;
       WakeAllConditionVariable(&g_wake);
       LeaveCriticalSection(&g_lock);
@@ -1017,7 +1024,7 @@ static DWORD WINAPI dbg_reader_main(LPVOID unused) {
     if (!ReadFile(g_pipe_in, buffer + buffered, avail, &bytes_read, NULL) ||
         bytes_read == 0) {
       EnterCriticalSection(&g_lock);
-      InterlockedExchange(&g_active, 0);
+      dbg_disarm();
       g_mode = DBG_RUN;
       WakeAllConditionVariable(&g_wake);
       LeaveCriticalSection(&g_lock);
@@ -1264,6 +1271,8 @@ void mettle_dbg_enter(uint32_t fn_id) {
       dbg_pause_here("entry");
       return;
     }
+    dbg_disarm();
+    return;
   }
   if (!g_active || !dbg_on_main_thread()) return;
   if (g_depth < DBG_MAX_STACK) {

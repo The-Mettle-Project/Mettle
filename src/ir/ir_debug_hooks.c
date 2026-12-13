@@ -6,7 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define DBG_ARMED_SYMBOL "mettle_dbg_armed"
+
 static size_t g_dbg_temp_counter = 0;
+static size_t g_dbg_label_counter = 0;
 
 static int ir_dbg_should_instrument(const IRFunction *function) {
   const char *name = NULL;
@@ -161,6 +164,42 @@ static int ir_dbg_insert_simple_call(IRFunction *function, size_t index,
   return 1;
 }
 
+static int ir_dbg_guard_hooks(IRFunction *function, size_t first, size_t end,
+                              SourceLocation location) {
+  char label_name[32];
+  IRInstruction label = {0};
+  IRInstruction branch = {0};
+  snprintf(label_name, sizeof(label_name), ".dbg_skip%zu",
+           g_dbg_label_counter++);
+
+  label.op = IR_OP_LABEL;
+  label.location = location;
+  label.text = mettle_strdup(label_name);
+  branch.op = IR_OP_BRANCH_ZERO;
+  branch.location = location;
+  branch.lhs = ir_operand_symbol(DBG_ARMED_SYMBOL);
+  branch.text = mettle_strdup(label_name);
+  int ok = label.text && branch.text &&
+           branch.lhs.kind == IR_OPERAND_SYMBOL &&
+           ir_function_insert_instruction(function, end, &label) &&
+           ir_function_insert_instruction(function, first, &branch);
+  ir_dbg_destroy_instruction(&label);
+  ir_dbg_destroy_instruction(&branch);
+  return ok;
+}
+
+static int ir_dbg_declare_armed_flag(IRProgram *program) {
+  IRModuleSymbol flag = {0};
+  if (ir_program_lookup_symbol(program, DBG_ARMED_SYMBOL)) {
+    return 1;
+  }
+  flag.name = (char *)DBG_ARMED_SYMBOL;
+  flag.kind = IR_MODSYM_VARIABLE;
+  flag.type = ir_program_lookup_type(program, "uint32");
+  flag.is_extern = 1;
+  return flag.type && ir_program_add_symbol(program, &flag);
+}
+
 static SourceLocation ir_dbg_function_location(const IRFunction *function) {
   SourceLocation location = {0};
   for (size_t i = 0; i < function->instruction_count; i++) {
@@ -201,6 +240,10 @@ static int ir_dbg_instrument_function(IRProgram *program,
     }
     insert_at += inserted;
   }
+  if (!ir_dbg_guard_hooks(function, 0, insert_at, entry_location)) {
+    return 0;
+  }
+  insert_at += 2;
 
   size_t last_hooked_line = 0;
   for (size_t i = insert_at; i < function->instruction_count; i++) {
@@ -210,39 +253,42 @@ static int ir_dbg_instrument_function(IRProgram *program,
       continue;
     }
 
-    if (instruction->location.line > 0 &&
-        instruction->location.line != last_hooked_line) {
-      last_hooked_line = instruction->location.line;
-      if (!ir_dbg_insert_simple_call(function, i, "mettle_dbg_line",
-                                     (long long)instruction->location.line, 1,
-                                     instruction->location)) {
-        return 0;
-      }
-      i++;
-      instruction = &function->instructions[i];
-    }
+    SourceLocation at = instruction->location;
+    int new_line = at.line > 0 && at.line != last_hooked_line;
+    int leaves = instruction->op == IR_OP_RETURN;
+    int declares =
+        instruction->op == IR_OP_DECLARE_LOCAL && instruction->dest.name;
+    const char *local_name = instruction->dest.name;
+    const char *local_type = instruction->text;
+    size_t first = declares ? i + 1 : i;
+    size_t end = first;
 
-    if (instruction->op == IR_OP_RETURN) {
-      if (!ir_dbg_insert_simple_call(function, i, "mettle_dbg_exit", 0, 0,
-                                     instruction->location)) {
-        return 0;
-      }
-      i++;
+    if (!new_line && !leaves && !declares) {
       continue;
     }
-
-    if (instruction->op == IR_OP_DECLARE_LOCAL && instruction->dest.name) {
-      char *local_name = instruction->dest.name;
-      char *local_type = instruction->text;
-      SourceLocation loc = instruction->location;
+    if (new_line) {
+      last_hooked_line = at.line;
+      if (!ir_dbg_insert_simple_call(function, end++, "mettle_dbg_line",
+                                     (long long)at.line, 1, at)) {
+        return 0;
+      }
+    }
+    if (declares) {
       size_t inserted = ir_dbg_insert_local_registration(
-          program, function, i + 1, local_name, local_type, 0, loc);
+          program, function, end, local_name, local_type, 0, at);
       if (inserted == 0) {
         return 0;
       }
-      i += inserted;
-      continue;
+      end += inserted;
     }
+    if (leaves && !ir_dbg_insert_simple_call(function, end++,
+                                             "mettle_dbg_exit", 0, 0, at)) {
+      return 0;
+    }
+    if (!ir_dbg_guard_hooks(function, first, end, at)) {
+      return 0;
+    }
+    i = declares ? end + 1 : end + 2;
   }
 
   return 1;
@@ -256,6 +302,10 @@ int ir_debug_hooks_instrument_program(IRProgram *program) {
   program->profile_entry_count = 0;
   program->debug_local_entry_count = 0;
   g_dbg_temp_counter = 0;
+  g_dbg_label_counter = 0;
+  if (!ir_dbg_declare_armed_flag(program)) {
+    return 0;
+  }
 
   for (size_t i = 0; i < program->function_count; i++) {
     IRFunction *function = program->functions[i];
