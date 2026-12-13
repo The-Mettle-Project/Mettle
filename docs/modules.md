@@ -84,6 +84,19 @@ It may appear anywhere a string literal may. The value has `.chars` and
 `.length`, and the bytes are nul-terminated so they can cross to C.
 `import_str` uses the path exactly as written and adds no extension.
 
+The path may be any text the compiler already knows, so a table can name the files:
+
+```mettle
+const SHADERS: string = "shaders";
+const LIT: string = import_str "{SHADERS}/lit.glsl";
+
+comptime for s in SOURCES.rows {
+  const ident("SRC_", s.name): string = import_str s.path;
+}
+```
+
+Parentheses take a longer expression: `import_str (SHADERS + "/lit.glsl")`.
+
 ## Exporting
 
 `export` marks a declaration as part of the module's public surface:

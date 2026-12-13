@@ -59,7 +59,9 @@ A `TypeInfo` carries `name`, `qualified`, `module`, `site`, `kind`
 (`struct`, `enum`, `tagged_enum` or `declared`), `base` (what a declared type
 refines, empty for the rest), `size`, `align`, `layout` (the same digest
 `layoutof` answers), `fields` as `FieldInfo[]` with `name`, `type_name`,
-`offset` and `size`, and `variants`.
+`offset`, `size`, `align`, `count` (the length when the field is an array),
+`lanes` and `lane_size` (how many equal numbers one element holds, and their
+size) and `layout`, and `variants`.
 
 `std/rule` also has `function_calls(f, callee)`, `function_matches(f, owner,
 variant)`, `program_function_index(p, qualified)`, `program_type_index(p,

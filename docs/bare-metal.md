@@ -446,7 +446,8 @@ deadline prover, so a machine a program described gets its `where cycles < N`
 costed against the model that description carries. A description that says
 nothing about costs keeps the machine's own; one that says anything has to say
 all of it, because a model with a hole in it would price an instruction at
-nothing.
+nothing. `bus_masters` and `bus_wait` say how long an access can wait for the rest
+of the machine; [Types](types.md#other-masters-on-the-bus) covers them.
 
 `--report-target` prints the description in effect, built-in or described, so
 a build can be read back as the machine it was made for.

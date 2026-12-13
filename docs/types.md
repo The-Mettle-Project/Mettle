@@ -1223,7 +1223,55 @@ is how a machine the compiler has never seen gets its deadlines costed:
 
 `--report-deadlines` prints the model in force and says whether it came from a
 description or is the target's own, so a number can always be traced to the
-machine it was costed against.
+machine it was costed against. Under each deadline it says what the four parts of
+the bound rest on:
+
+```text
+deadline poll: 1034 of 3000 cycles, 1965 to spare, held on measured block cycles
+  paths: every one counted
+  loop trips: proven from the loops' own bounds
+  block cycles: measured for 13 of 15 blocks, the cost model for the rest
+  bus: 888 cycles, every data access waiting 4 for each of 2 other masters
+```
+
+### Cycles measured on the board
+
+`--measure-cycles` builds a program that times every block a deadline can reach
+with the CPU's cycle counter. It prints the most each block took when `main`
+returns, or when the program calls `cycles_report()` from `std/cycles`. Save what
+the board's console shows, program output included, and hand it back:
+
+```bash
+mettle poll.mettle --target riscv32-none --board qemu-virt --measure-cycles --emit-flat timed.bin
+mettle poll.mettle --target riscv32-none --board qemu-virt --block-cycles=console.txt --report-deadlines --emit-flat poll.bin
+```
+
+A block with a measurement costs the most cycles it was seen to take, and the
+path through the blocks is still counted by the compiler. A block the run never
+entered keeps the cost model's price, and the report counts both kinds. An `asm`
+block and a call to a function with no body here have no price in the model, so a
+measurement is the only way to put one on a path with a deadline. A measured cost
+is the slowest pass seen, and a slower one can follow, so the deadline is reported
+as held on evidence.
+
+The file belongs to one target and one of debug, `-O` and `--release`, and a build
+of another kind refuses it. Each block is matched by what it does, so a block you
+changed goes back to the cost model until you measure again. Time one thread at a
+time. x86-64 on Windows, Linux and macOS, RISC-V Linux and the RISC-V boards have
+the counter; on x86-64 it counts at a fixed rate and includes whatever the
+operating system did in between.
+
+### Other masters on the bus
+
+A DMA engine or a second core can make a memory access wait, and a measurement
+taken while it was idle does not include that. The target description carries two
+numbers for it: `bus_masters` counts everything that can hold the bus, this core
+included, and `bus_wait` is the most cycles one of them can hold it against one
+access. Every data access on the path then waits `bus_wait` for each of the other
+masters. Every local counts as an access, since it may live in memory, and an
+`asm` block counts one for each cycle it took. Instruction fetches are not
+counted, so give `bus_wait` room for them where code and data share the bus. The
+built-in descriptions have one master and no wait.
 
 The model costs the IR as lowered, before the optimizer runs, so the number is
 an upper bound on the work the program asked for and not a prediction of one
@@ -1346,7 +1394,9 @@ targets saturate instead, as [Bare metal](bare-metal.md) describes.
 
 `typeof(T)` yields a `Type`, a value the compiler can ask questions of while
 compiling. `Type` has `.fields`, and each `Field` has `.name`, `.type`,
-`.offset`, and `.index`. `.type` is itself a `Type`, so `f.type.size` is the
+`.offset`, and `.index`. An enum's `Type` has `.variants`, whose elements have
+`.name`, `.index`, `.value`, `.carries` and `.type`. `.length` counts the fields
+or the variants, as in `const AXES: int32 = typeof(Axis).variants.length;`. `.type` is itself a `Type`, so `f.type.size` is the
 field's size. `.id` is a positive `int64` made from the type's qualified name,
 so it is the same in every build and every module, and a struct can keep it to
 say at run time which type it holds. `.owns` is 1 when values of the type own a resource and are

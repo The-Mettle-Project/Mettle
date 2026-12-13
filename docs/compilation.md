@@ -181,6 +181,8 @@ divergence. See [ML-driven IR optimization](ml-opt.md).
 | `--check-proofs` | Trap at run time when a value the compiler proved to be a [declared type](types.md) is not one. Survives `--release`, and costs nothing in a program with no declared types. |
 | `--check-effects` | Trap at run time when an [effect](effects.md) the compiler proved absent is performed, or one it proved provided is not. Survives `--release`, and costs nothing in a program that declares no effect. |
 | `--report-deadlines` | Each `where cycles < N` deadline, its longest path block by block, and whether it was proven or measured. |
+| `--measure-cycles` | Time every block a deadline can reach with the CPU's cycle counter and print the most each took when the program ends. |
+| `--block-cycles=<file>` | Price those blocks from what a `--measure-cycles` program printed. |
 | `--check-deadlines` | Count what a path costs while the program runs and trap past the longest path the compiler proved. Costs nothing in a program with no deadline. |
 | `--record-trace` | Write what the run did to `METTLE_TRACE` (default `mettle-trace.txt`), for `mettle check-trace` to hold the [trace rules](rules.md) to. |
 | `--check-overflow` | Trap at run time when a signed `+`, `-` or `*` leaves its type. A [declared range](types.md) that bounds the operands deletes the check, and `--explain` reports which one did. |
@@ -234,7 +236,7 @@ argument is an effect.
 | `-s`, `--stack-trace` | Report a crash at the exact statement. |
 | `--no-crash-report` | Drop the default crash report. |
 | `--debug-format <fmt>` | `dwarf`, `stabs`, or `map`. Default `dwarf`. |
-| `--debug-hooks` | Instrument for the interactive debugger. Needs `-O0`. |
+| `--debug-hooks` | Instrument for the interactive debugger. Needs `-O0`. With no debugger attached each hook is one test of a flag. |
 
 On RISC-V, `-g`, `-d` and `-l` each write DWARF line and function
 information. Variables and types are not described.

@@ -38,8 +38,9 @@ fn main() -> int32 {
 0 1 2 
 ```
 
-`ct.for.sequence` `S` is a range with constant bounds, `typeof(T).fields`, or
-`C.rows` where `C` is a `const` array literal.
+`ct.for.sequence` `S` is a range with constant bounds, `typeof(T).fields`,
+`typeof(E).variants` where `E` is an enum, or `C.rows` where `C` is a `const`
+array literal.
 
 ```mettle run
 import "std/io";
@@ -124,7 +125,9 @@ fn main() -> int32 {
 
 `ct.type.members` `typeof(T)` has type `Type`, with members `fields`, `size`,
 `name`, `id` and `owns`. An element of `fields` has type `Field`, with members
-`name`, `type`, `offset` and `index`.
+`name`, `type`, `offset` and `index`. Where `T` is an enum, `variants` has one
+element for each variant, with members `name`, `index`, `value`, `carries` and
+`type`. `length` of `fields` or of `variants` is an integer constant.
 
 ```mettle run
 import "std/io";

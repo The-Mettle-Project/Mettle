@@ -329,8 +329,9 @@ fn main() -> int32 {
 
 ## 3.4 Embedding a file
 
-`mod.embed.string` `import_str "path"` is an expression of type `string`
+`mod.embed.string` `import_str path` is an expression of type `string`
 whose bytes are the contents of the file at `path`, read during translation.
+`path` is a constant expression of type `string`; any other is ill-formed.
 A zero byte follows the last byte, as for a string literal
 (`type.string.literal`). The contents are not scanned for escapes or
 interpolations.

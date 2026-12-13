@@ -158,8 +158,11 @@ fn main() -> int32 {
 ```
 
 The memory arrives zeroed, which is why `n->next` is already a null pointer.
-`new int32[8]` returns an `int32[]` slice of eight zeroed elements. For a raw
-pointer, use `malloc`.
+`new int32[8]` returns an `int32[]` slice of eight zeroed elements, and
+`alloc<int32>(8)` from `std/mem` is the same allocation as a function, for
+generic code. Both align the block for the type, and both use the allocator its
+[layout](metaprogramming.md#asking-a-type-for-its-layout) names. For a raw
+pointer, use `malloc`, which aligns to 16 bytes.
 
 ## An array
 
@@ -378,6 +381,7 @@ Four surfaces, in the order you should reach for them.
 | Use | When |
 |-----|------|
 | `new T` | One struct, and you want it zeroed |
+| `new T[n]` / `alloc<T>(n)` | A zeroed slice whose length travels with it |
 | `malloc` / `calloc` / `realloc` / `free` | Arrays, and anything whose lifetime you manage individually |
 | [`std/arena`](standard-library.md) | Many allocations with one common end |
 | [`std/alloc`](standard-library.md) | You need a separate heap, or its statistics |

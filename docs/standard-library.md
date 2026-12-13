@@ -813,11 +813,12 @@ transitively. [Rules](rules.md) covers what a rule is and what it sees.
 Layout metafunctions, which decide where a struct's fields live.
 [Metaprogramming](metaprogramming.md#layouts) covers them.
 `import "std/layout";` gives `@soa`, `@hot_cold(a, b)`, `@compact`,
-`@tagged(pointer, tag, bits)` and `@allocate_with(take, give)`.
+`@tagged(pointer, tag, bits)`, `@allocate_with(take, give)`, `@std140` and
+`@std430`.
 
 To write one, take and return a `Layout`: `regions: Region[]` (`stride`,
-`align`), `places: Place[]` (where each field goes), `allocator` and
-`releaser`. `layout_default(t: TypeInfo) -> Layout` is the plain layout,
+`align`), `places: Place[]` (where each field goes), `allocator`, `releaser`
+and `refused`, a sentence that stops the build. `layout_default(t: TypeInfo) -> Layout` is the plain layout,
 `layout_field(t, name) -> FieldInfo` and `layout_type(p: Program, name) ->
 TypeInfo` look things up, and `tag_bits_in_pointer(t, l, pointer, tag, bits)
 -> Layout` is the function behind `@tagged`.
@@ -2083,6 +2084,16 @@ only if the parent's own handle is inheritable.
 
 `bench_time_us() -> int64` reads a microsecond clock. Linux, macOS and
 Windows, and the RISC-V targets. A board with no clock it can read gives 0.
+
+## std/cycles
+
+The CPU's cycle counter, on x86-64 and RISC-V. `cycles_now() -> int64` reads it.
+On x86-64 it is the time stamp counter, which ticks at a fixed rate whatever the
+core's clock does.
+
+`cycles_report()` prints what a `--measure-cycles` build has timed so far, and
+prints nothing in any other build. Call it from a program whose `main` never
+returns. [Types](types.md#deadlines) covers what the numbers are for.
 
 ## std/time
 

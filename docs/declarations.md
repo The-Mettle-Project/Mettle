@@ -134,6 +134,11 @@ const LIMIT: int64 = PRIMES.length * 2;
 var THIRD: int32* = &table[2];
 ```
 
+An initializer may read files with `std/file` or `fopen`, so a parser can run over a
+data file and leave its tables in the image. A relative path starts at the folder
+of the file that declares the global. Writing, moving or removing a file is an
+error, and so is opening a socket.
+
 A computed numeric `const` is a constant like any other, so `LIMIT` can size
 an array. An initializer gives its own global a value and nothing else: one
 that writes another global, or calls something outside the program, is an

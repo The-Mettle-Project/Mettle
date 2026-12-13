@@ -35,6 +35,8 @@ fn total(ps: Particle[]) -> float32 {
 - `@compact` orders fields by alignment so the padding goes away.
 - `@tagged(next, kind, 3)` stores `kind` in the low 3 bits of the pointer `next`.
 - `@allocate_with(take, give)` names the functions `new` and `free` call.
+- `@std140` and `@std430` place fields where a GLSL uniform or storage block
+  with the same members has them.
 
 They stack, and each one receives the layout so far:
 
@@ -51,6 +53,52 @@ xychart-beta
   x-axis ["array of structs", "@soa", "hand-written columns", "gcc -O3 columns"]
   bar [1150, 83, 82, 87]
 ```
+
+### Blocks for a GPU
+
+```mettle
+struct Vec3 { x: float32; y: float32; z: float32; }
+
+@std140 struct Light { color: float32; pos: Vec3; k: float32; }
+
+static_assert(offsetof(Light.pos) == 16 && sizeof(Light) == 32);
+
+fn fill(mapped: rawptr, n: int64) {
+  var lights: Light* = mapped;
+  for i in 0..n { lights[i].k = 1.0; }
+}
+```
+
+An array of 2, 3 or 4 numbers, or a struct of 1 to 4 fields of one number type,
+is a vector. `float32[4][4]` is four vec4 columns. A struct inside a block
+carries the same decorator. Where GLSL spaces array elements wider than Mettle
+does, such as `float32[8]` under `@std140`, the build stops with `L0002` and
+names the field and both spacings.
+
+### Asking a type for its layout
+
+`layoutof(T)` answers `.size`, `.align`, `.regions`, `.bytes(n)` and
+`.allocate(bytes)`. `.bytes(n)` is what `n` elements take, columns included, and
+`.allocate(bytes)` is zeroed memory from the layout's allocator or the heap,
+aligned for the type. `alloc<T>(n)` in `std/mem` is written with them:
+
+```mettle
+export fn alloc<T>(count: int64) -> T[] {
+  return { data: layoutof(T).allocate(layoutof(T).bytes(count)), length: count };
+}
+```
+
+`new T[n]` takes the same bytes from the same place. An arena or a pool of your
+own serves any type the same way:
+
+```mettle
+fn arena_slice<T>(a: Arena*, n: int64) -> T[] {
+  return { data: arena_alloc(a, layoutof(T).bytes(n)), length: n };
+}
+```
+
+Compared with `==`, `layoutof(T)` is a number that changes when a field's name,
+place or width does.
 
 ### Writing one
 
@@ -74,7 +122,7 @@ xychart-beta
 A `Region` is a run of bytes per element. A `Place` says where a field lives: its
 region and offset, and for a packed field its word size, bit offset, bit width
 and left shift. Add a third parameter `args: string[]` to read decorator
-arguments.
+arguments. Set `refused` to a sentence to stop the build with it.
 
 The compiler proves the result before using it. A place outside its stride, two
 fields sharing a bit, or a broken alignment stops the build with `L0002`, naming
@@ -104,7 +152,8 @@ e = e + 1;
 - `new T[n]` returns a slice, as it does for every type.
 - `@hot_cold(key, next)` works on a node with a `next: Node*`. Allocate with `new`
   and take `&a[i]`. `var e: T* = malloc(n)` and `(T*)p` stop with `L0003`, because
-  a bare pointer has no count.
+  a bare pointer has no count. Memory you already have, such as a mapped buffer,
+  gets its count from a slice: `var a: T[] = { data: p, length: n };`.
 
 Debug and `--safe` builds check the index against the count on every access, and
 `--release` drops the check.
@@ -112,9 +161,11 @@ Debug and `--safe` builds check the index against the count on every access, and
 A packed field has no address, so `&p.f` stops with `L0003`. Its type stays what
 you wrote, so the borrow analyser and effects read a tagged `Node*` as a `Node*`.
 
-A custom layout cannot cross `extern` or reach a GPU kernel, because both read
-memory by the default rules. That stops with `L0004`. Copy into a default struct
-at the border.
+A pointer or a slice to a type with one region crosses `extern` and reaches a GPU
+kernel, and the other side reads the fields at the offsets the layout gave. The C
+declaration there has to place them the same way. A type with several regions has
+no single address to pass, and a struct passed by value travels in registers by
+the default rules, so both stop with `L0004`.
 
 A running program converts to and from custom layouts. Adding `@soa` to a global
 or a heap array in a live patch moves its elements into columns in place, and

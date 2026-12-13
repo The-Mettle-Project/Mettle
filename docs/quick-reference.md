@@ -512,7 +512,8 @@ comptime for f in typeof(Point).fields {
 }
 ```
 
-`Field` has `.name`, `.type`, `.offset`, and `.index`.
+`Field` has `.name`, `.type`, `.offset`, and `.index`. An enum's
+`typeof(E).variants` works the same way, and `.length` counts either.
 
 ## Rewrite rules
 

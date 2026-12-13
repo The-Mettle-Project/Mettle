@@ -105,7 +105,8 @@ What a layout means for the rest of the language:
   `--release` drops the check. The borrow analyser reads `T*` by its spelling, so
   use after free and returning a stack address report as they do for a pointer.
 - A reference does not cast to or from a thin pointer. There is no count to invent
-  and no single address to hand over. `(T*)p` and `var e: T* = malloc(n)` stop with
+  and no single address to hand over. A slice literal with a `data` and a `length`
+  states the count. `(T*)p` and `var e: T* = malloc(n)` stop with
   `L0003`, and so does assigning `s.data`, whose only reader is `free(s.data)`.
 - A struct with a `T*` field for its own type needs the layout first and the
   reference size second, so the stage runs twice: once to learn which types have
@@ -113,8 +114,9 @@ What a layout means for the rest of the language:
 - A packed field has no address, and `&p.f` stops with `L0003`. Its type stays
   what you wrote, so the borrow analyser and effects see a `Node*` where a tagged
   `Node*` is stored. Loads and stores become shift and mask.
-- `extern` signatures and GPU kernels read memory by C rules, so a custom layout
-  crossing either stops with `L0004`.
+- `extern` signatures and GPU kernels take a pointer or a slice to a type with one
+  region, because its fields sit at fixed offsets from one address. A type with
+  several regions, or any custom layout passed by value, stops with `L0004`.
 - The live descriptor prints the regions and places, so conversion between two
   layouts works through the same field names as every other struct.
 

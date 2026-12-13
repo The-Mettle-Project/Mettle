@@ -479,7 +479,8 @@ rules that go with it.
 There are five sequences. `typeof(T).fields` reflects on a type the program
 declared, and `typeof(E).variants` on an enum: each variant answers to
 `.name`, `.index`, `.value`, `.carries` and, when it carries something,
-`.type`. An array literal of numbers, strings or types is a sequence written
+`.type`. `.length` counts either one, and a `const` that holds the count sizes
+an array. An array literal of numbers, strings or types is a sequence written
 in place, `comptime for n in [2, 3, 5]`. `TABLE.rows` reads a `const` holding
 an array literal, which is how a program generates from data it wrote down:
 

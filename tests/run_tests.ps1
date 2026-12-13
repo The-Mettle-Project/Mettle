@@ -2231,6 +2231,11 @@ $cases = @(
   @{ Name = "err_element_ref_dangling"; Path = "tests/err_element_ref_dangling.mettle"; ShouldSucceed = $false; Pattern = "error\[M0103\].*stack local" },
   @{ Name = "err_layout_packed_address"; Path = "tests/err_layout_packed_address.mettle"; ShouldSucceed = $false; Pattern = "error\[L0003\].*has no address" },
   @{ Name = "err_layout_calls_metafunction"; Path = "tests/err_layout_calls_metafunction.mettle"; ShouldSucceed = $false; Pattern = "is a metafunction" },
+  @{ Name = "err_layout_extern_value"; Path = "tests/err_layout_extern_value.mettle"; ShouldSucceed = $false; Pattern = "error\[L0004\].*Pass 'Light\*'" },
+  @{ Name = "err_layout_std140_array"; Path = "tests/err_layout_std140_array.mettle"; ShouldSucceed = $false; Pattern = "error\[L0002\].*std140 places one every 16" },
+  @{ Name = "err_layout_std430_nested"; Path = "tests/err_layout_std430_nested.mettle"; ShouldSucceed = $false; Pattern = "error\[L0002\].*Put @std430 on 'Mixed'" },
+  @{ Name = "err_file_written_while_compiling"; Path = "tests/err_file_written_while_compiling.mettle"; ShouldSucceed = $false; Pattern = "only reads them" },
+  @{ Name = "err_import_str_runtime_path"; Path = "tests/err_import_str_runtime_path.mettle"; ShouldSucceed = $false; Pattern = "text the compiler already knows" },
   @{ Name = "err_layout_extern"; Path = "tests/err_layout_extern.mettle"; ShouldSucceed = $false; Pattern = "error\[L0004\]" },
   @{ Name = "err_layout_array_decay"; Path = "tests/err_layout_array_decay.mettle"; ShouldSucceed = $false; Pattern = "Point\[4\]" },
   @{ Name = "err_layout_slice_data"; Path = "tests/err_layout_slice_data.mettle"; ShouldSucceed = $false; Pattern = "Only free\(s\.data\) reads" },
@@ -4708,6 +4713,93 @@ foreach ($layoutCase in @("test_layout_soa", "test_layout_edges", "test_layout_t
       Write-CaseResult -Name $layoutName -Passed $false -Reason $_.Exception.Message
     }
   }
+}
+
+# Programs whose output names what they check, held to it in every mode listed.
+foreach ($printed in @(
+    @{ Name = "infer_from_callables"; Expect = @("12 7 1.5 2.5 9 10 16 8"); Modes = @("", "--release") },
+    @{ Name = "constants_from_types"; Expect = @("0 1 2 Dot Empty 3 3 4 16 64 64 64 64"); Modes = @("") },
+    @{ Name = "layout_gpu_blocks"; Expect = @("2.5 3.0 7.0", "5 2.5"); Modes = @("", "-O", "--release") },
+    @{ Name = "layout_alloc"; Expect = @("0 64 64 2 96 2.5 4 24 9", "1.5 48"); Modes = @("", "-O", "--release", "--safe", "--native-heap", "--release --native-heap") },
+    @{ Name = "own_alloc_beside_std"; Expect = @("7 8 4"); Modes = @("") },
+    @{ Name = "files_while_compiling"; Expect = @("first=6 second=11 11 115 6"); Modes = @("", "--release") })) {
+  foreach ($printedMode in $printed.Modes) {
+    $total++
+    $printedName = "$($printed.Name)$($printedMode -replace '[^a-zA-Z]+', '_')"
+    try {
+      if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+      $exe = Join-Path $tmpDir "$printedName.exe"
+      $modeArgs = @($printedMode -split " " | Where-Object { $_ })
+      $out = & $CompilerPath --build @modeArgs "tests/test_$($printed.Name).mettle" -o $exe 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { throw "build failed: $out" }
+      $run = & $exe 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { throw "program returned ${LASTEXITCODE}: $run" }
+      foreach ($want in $printed.Expect) {
+        if (-not $run.Contains($want)) { throw "expected '$want' in: $run" }
+      }
+      Write-CaseResult -Name $printedName -Passed $true
+    }
+    catch {
+      $failed++
+      Write-CaseResult -Name $printedName -Passed $false -Reason $_.Exception.Message
+    }
+  }
+}
+
+# A measured block replaces the model's price for it, an asm block can be
+# priced no other way, a bus shared with other masters adds its wait, and the
+# report says what each part of the bound rests on.
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $source = "tests/test_deadline_measured.mettle"
+  $exe = Join-Path $tmpDir "deadline_measured.exe"
+  $out = & $CompilerPath --build $source -o $exe --report-deadlines 2>&1 | Out-String
+  if ($LASTEXITCODE -eq 0) { throw "an asm block was priced with nothing to price it: $out" }
+  if ($out -notmatch "error\[D0002\]") { throw "the unpriced asm block was not refused: $out" }
+  $timed = Join-Path $tmpDir "deadline_timed.exe"
+  $out = & $CompilerPath --build $source -o $timed --measure-cycles 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "the timing build failed: $out" }
+  $cycles = Join-Path $tmpDir "deadline_cycles.txt"
+  $run = & $timed 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "the timing build did not run: $run" }
+  if ($run -notmatch "polled \d+") { throw "timing changed what the program prints: $run" }
+  Set-Content -Path $cycles -Value $run -Encoding ASCII
+  $out = & $CompilerPath --build $source -o $exe --report-deadlines "--block-cycles=$cycles" 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "measured cycles did not price the asm block: $out" }
+  $flat = $out -replace ("[" + [char]13 + [char]10 + "]"), ""
+  if ($flat -notmatch "held on measured block cycles") { throw "the report calls a measurement a proof: $out" }
+  if ($flat -notmatch "a pass at most over \d+ measured passes") { throw "the report does not say which blocks were measured: $out" }
+  if ($flat -notmatch "no other master described") { throw "the report does not say what the bus was taken for: $out" }
+  if ($flat -notmatch "1 held on evidence") { throw "the ledger counts a measurement as proof: $out" }
+  $out = & $CompilerPath --build --release $source -o $exe "--block-cycles=$cycles" 2>&1 | Out-String
+  if ($LASTEXITCODE -eq 0) { throw "cycles of a debug build priced a release build" }
+  if ($out -notmatch "is a '[^']+ release' build") { throw "the mismatch was not named: $out" }
+  $out = & $CompilerPath --build "tests/test_deadline.mettle" -o $exe "--block-cycles=$cycles" 2>&1 | Out-String
+  if ($LASTEXITCODE -eq 0) { throw "cycles of another program were accepted" }
+
+  $shared = Join-Path $tmpDir "deadline_shared_bus.mettle"
+  $printedTarget = & $CompilerPath target x86_64-windows 2>&1 | Out-String
+  Set-Content -Path $shared -Value ($printedTarget -replace "bus_masters: 1", "bus_masters: 3" -replace "bus_wait: 0", "bus_wait: 4") -Encoding ASCII
+  $alone = & $CompilerPath --emit-obj "tests/test_deadline_nest.mettle" -o (Join-Path $tmpDir "deadline_bus_alone.obj") --report-deadlines --target x86_64-windows 2>&1 | Out-String
+  $contended = & $CompilerPath --emit-obj "tests/test_deadline_nest.mettle" -o (Join-Path $tmpDir "deadline_bus.obj") --report-deadlines --target $shared 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "the shared-bus build failed: $contended" }
+  if ($alone -notmatch "deadline nested: (\d+) of") { throw "the nest was not costed: $alone" }
+  $quiet = [int64]$Matches[1]
+  if ($contended -notmatch "deadline nested: (\d+) of") { throw "the nest was not costed on the shared bus: $contended" }
+  $busy = [int64]$Matches[1]
+  $nested = $contended.Substring($contended.IndexOf("deadline nested"))
+  if ($nested -notmatch "bus: (\d+) cycles, every data access waiting 4 for each of 2 other masters") { throw "the report does not print the bus term: $contended" }
+  if ([int64]$Matches[1] -ne $busy - $quiet -or $busy -le $quiet) { throw "the bus term does not account for $quiet to $busy cycles: $contended" }
+
+  $out = & $CompilerPath --build "tests/test_deadline_callee_trips.mettle" -o $exe --pgo --report-deadlines 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "a trip count measured in a callee did not close the gap: $out" }
+  if ($out -notmatch "held on a measured trip count") { throw "a caller was called proven over a callee's measured loop: $out" }
+  Write-CaseResult -Name "deadline_measured_cycles" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "deadline_measured_cycles" -Passed $false -Reason $_.Exception.Message
 }
 
 # What the backend layout passes did, read from the final MIR. A fixture only
@@ -11725,6 +11817,13 @@ try {
   }
   if ($runOut -notmatch 'total=60') {
     throw "Debug-hooks binary output wrong: $runOut (expected total=60)"
+  }
+  $hookedObj = Join-Path $tmpDir "debug_hooks_flag.obj"
+  $buildOut = & $CompilerPath --emit-obj "tests/debug_demo.mettle" -o $hookedObj --debug-hooks 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "Debug-hooks object failed: $buildOut" }
+  $objText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($hookedObj))
+  if (-not $objText.Contains("mettle_dbg_armed")) {
+    throw "the hooks call the debug runtime without testing its flag first"
   }
   Write-CaseResult -Name "debug_hooks_standalone" -Passed $true
 }

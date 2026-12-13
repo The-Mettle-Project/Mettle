@@ -127,7 +127,7 @@ primary-expression = new-expression | number | char-literal | string-literal
                    | array-literal | struct-literal | lambda
                    | "sizeof" "(" type { "," expression } ")"
                    | "typeof" "(" type ")"
-                   | "import_str" string-literal
+                   | "import_str" unary-expression
                    | value-block | if-expression | switch-expression
                    | match-expression | loop-expression
                    | "(" expression { "," expression } ")"

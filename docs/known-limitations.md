@@ -67,6 +67,12 @@ machine's cycles: no cache model, no branch predictor, no out-of-order
 overlap. A deadline is a comparison against work, and it is exact about what
 it compares.
 
+[`--block-cycles`](types.md#cycles-measured-on-the-board) prices blocks from a run
+on the board. Those are the slowest passes that run took, so they miss a slower
+pass it never made. The timing calls sit at block edges and keep the optimizer
+from moving work across them, so an optimized build is measured a little slow. The
+bus term counts data accesses and leaves out instruction fetches.
+
 A loop's trip count is read from its own bound: an induction variable with a
 constant entry value, a constant step, and a limit that is either a constant
 or a binding the function set once before the loop and never writes inside it.
@@ -74,8 +80,9 @@ A loop bounded by anything else is unbounded here and is refused unless
 `--pgo` supplies a measured count. A global is one of those: another function
 could write it, and the deadline pass does not ask the whole program whether
 anyone does. A
-recursive call is unbounded. A call through a pointer, a call with no body in
-this program, and an `asm` block are unbounded.
+recursive call is unbounded, and so is a call through a pointer. A call with no
+body in this program and an `asm` block are unbounded unless the block holding
+them was measured.
 
 Nested loops are costed innermost first, and each loop's extra cost is folded
 into its header before an enclosing loop is measured. A loop whose body's
