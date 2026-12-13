@@ -816,7 +816,10 @@ int own_type_owns(TypeChecker *checker, struct Type *type) {
   } else {
     owns = own_enum_payloads_own(checker, type);
   }
-  entry->state = owns ? 1 : 2;
+  entry = own_type_entry(type->name);
+  if (entry) {
+    entry->state = owns ? 1 : 2;
+  }
   return owns;
 }
 
