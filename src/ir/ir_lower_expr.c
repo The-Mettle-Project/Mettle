@@ -227,7 +227,9 @@ done:
 }
 
 static MtlcType **ir_indirect_slot_types(ASTNode **argument_nodes,
-                                        size_t argument_count, size_t lead) {
+                                        size_t argument_count, size_t lead,
+                                        Type **parameter_types,
+                                        size_t parameter_count) {
   MtlcType **slot_types = NULL;
 
   if (argument_count + lead == 0) {
@@ -241,6 +243,9 @@ static MtlcType **ir_indirect_slot_types(ASTNode **argument_nodes,
     Type *argument_type =
         argument_nodes && argument_nodes[i] ? argument_nodes[i]->resolved_type
                                             : NULL;
+    if (parameter_types && i < parameter_count && parameter_types[i]) {
+      argument_type = parameter_types[i];
+    }
     if (!argument_type || argument_type->kind == TYPE_STRUCT ||
         argument_type->kind == TYPE_ARRAY ||
         argument_type->kind == TYPE_STRING ||
@@ -253,7 +258,24 @@ static MtlcType **ir_indirect_slot_types(ASTNode **argument_nodes,
   return slot_types;
 }
 
+static MtlcType **ir_func_ptr_slot_types(ASTNode **argument_nodes,
+                                        size_t argument_count, size_t lead,
+                                        Type *func_type) {
+  if (func_type && func_type->kind == TYPE_FUNCTION_POINTER) {
+    return ir_indirect_slot_types(argument_nodes, argument_count, lead,
+                                  func_type->fn_param_types,
+                                  func_type->fn_param_count);
+  }
+  return ir_indirect_slot_types(argument_nodes, argument_count, lead, NULL, 0);
+}
+
 static int ir_indirect_arg_passes_by_address(Type *type) {
+  if (mtlc_target()->arch == MTLC_TARGET_ARCH_AARCH64) {
+    return type && type->name &&
+           (type->kind == TYPE_STRUCT || type->kind == TYPE_SLICE ||
+            type->kind == TYPE_TAGGED_ENUM) &&
+           type->size > 8 && type->size <= (size_t)INT_MAX;
+  }
   return type && type->name &&
          (type->kind == TYPE_STRUCT || type->kind == TYPE_SLICE ||
           type->kind == TYPE_TAGGED_ENUM) &&
@@ -262,6 +284,9 @@ static int ir_indirect_arg_passes_by_address(Type *type) {
 }
 
 static int ir_indirect_return_passes_by_pointer(Type *type) {
+  if (mtlc_target()->arch == MTLC_TARGET_ARCH_AARCH64) {
+    return 0;
+  }
   if (mtlc_target_is_riscv()) {
     return type && type->name && type->size <= (size_t)INT_MAX &&
            ir_type_crosses_calls_in_memory(mtlc_type_from_frontend(type));
@@ -798,7 +823,7 @@ static int ir_overflow_check_wanted(IRLoweringContext *context,
   return 1;
 }
 
-static int ir_lower_call_through_env(IRLoweringContext *context, IRFunction *function, ASTNode *expression, IROperand *out_value, CallExpression *call, int is_func_ptr_var, IROperand destination, IROperand *arguments, IROperand indirect_return_address) {
+static int ir_lower_call_through_env(IRLoweringContext *context, IRFunction *function, ASTNode *expression, IROperand *out_value, CallExpression *call, int is_func_ptr_var, IROperand destination, IROperand *arguments, IROperand indirect_return_address, Type **call_param_types, size_t call_param_count) {
 
   if (call->callee_closure_env) {
     size_t lead = 1;
@@ -866,7 +891,8 @@ static int ir_lower_call_through_env(IRLoweringContext *context, IRFunction *fun
     cinstr.arguments = cargs;
     cinstr.argument_count = call->argument_count + lead;
     cinstr.argument_types =
-        ir_indirect_slot_types(call->arguments, call->argument_count, lead);
+        ir_indirect_slot_types(call->arguments, call->argument_count, lead,
+                               call_param_types, call_param_count);
     int ok = ir_emit(context, function, &cinstr);
     free(cinstr.argument_types);
     for (size_t i = 0; i < call->argument_count + lead; i++)
@@ -922,7 +948,8 @@ static int ir_lower_call_through_env(IRLoweringContext *context, IRFunction *fun
     }
     instruction.argument_types = ir_indirect_slot_types(
         call->arguments, call->argument_count,
-        emitted_argument_count - call->argument_count);
+        emitted_argument_count - call->argument_count, call_param_types,
+        call_param_count);
     instruction.lhs =
         ir_operand_symbol(ir_local_ir_name(context, call->function_name));
     if (instruction.lhs.kind != IR_OPERAND_SYMBOL || !instruction.lhs.name) {
@@ -945,7 +972,7 @@ static int ir_lower_call_through_env(IRLoweringContext *context, IRFunction *fun
     if (call->c_variadic_fixed > 0 && mtlc_target_is_riscv()) {
       instruction.argument_types = ir_indirect_slot_types(
           call->arguments, call->argument_count,
-          emitted_argument_count - call->argument_count);
+          emitted_argument_count - call->argument_count, NULL, 0);
     }
     if (ir_intrinsic_is_atomic(instruction.intrinsic)) {
       instruction.address_space = MTLC_ADDRESS_SPACE_GLOBAL;
@@ -978,7 +1005,7 @@ static int ir_lower_call_through_env(IRLoweringContext *context, IRFunction *fun
   return 1;
 }
 
-static int ir_lower_call_emit(IRLoweringContext *context, IRFunction *function, ASTNode *expression, IROperand *out_value, CallExpression *call, int is_func_ptr_var, IROperand destination, IROperand *arguments) {
+static int ir_lower_call_emit(IRLoweringContext *context, IRFunction *function, ASTNode *expression, IROperand *out_value, CallExpression *call, int is_func_ptr_var, IROperand destination, IROperand *arguments, Type **call_param_types, size_t call_param_count) {
   if (call->callee_closure_env || is_func_ptr_var) {
     for (size_t i = 0; i < call->argument_count; i++) {
       Type *argument_type =
@@ -1008,7 +1035,7 @@ static int ir_lower_call_emit(IRLoweringContext *context, IRFunction *function, 
     ir_operand_destroy(&destination);
     return 0;
   }
-  return ir_lower_call_through_env(context, function, expression, out_value, call, is_func_ptr_var, destination, arguments, indirect_return_address);
+  return ir_lower_call_through_env(context, function, expression, out_value, call, is_func_ptr_var, destination, arguments, indirect_return_address, call_param_types, call_param_count);
 }
 
 static int ir_lower_call_arguments(IRLoweringContext *context, IRFunction *function, ASTNode *expression, IROperand *out_value, CallExpression *call, int is_func_ptr_var, IROperand destination, IROperand *arguments, Type **call_param_types, size_t call_param_count) {
@@ -1074,7 +1101,7 @@ static int ir_lower_call_arguments(IRLoweringContext *context, IRFunction *funct
     }
   }
 
-  return ir_lower_call_emit(context, function, expression, out_value, call, is_func_ptr_var, destination, arguments);
+  return ir_lower_call_emit(context, function, expression, out_value, call, is_func_ptr_var, destination, arguments, call_param_types, call_param_count);
 }
 
 static int ir_lower_ordinary_call(IRLoweringContext *context, IRFunction *function, ASTNode *expression, IROperand *out_value, CallExpression *call, Symbol *callee_symbol) {
@@ -3714,6 +3741,7 @@ static int ir_lower_closure_call(IRLoweringContext *context,
                                  IROperand func_ptr,
                                  IROperand destination,
                                  IROperand indirect_return_address,
+                                 Type *func_type,
                                  IROperand *out_value) {
   size_t lead = 1;
   size_t at = 0;
@@ -3778,8 +3806,8 @@ static int ir_lower_closure_call(IRLoweringContext *context,
           : NULL;
   cinstr.arguments = cargs;
   cinstr.argument_count = fp_call->argument_count + lead;
-  cinstr.argument_types = ir_indirect_slot_types(
-      fp_call->arguments, fp_call->argument_count, lead);
+  cinstr.argument_types = ir_func_ptr_slot_types(
+      fp_call->arguments, fp_call->argument_count, lead, func_type);
   int ok = ir_emit(context, function, &cinstr);
   free(cinstr.argument_types);
   for (size_t i = 0; i < fp_call->argument_count + lead; i++)
@@ -3934,7 +3962,8 @@ static int ir_lower_func_ptr_call(IRLoweringContext *context,
       func_type->closure_env) {
     return ir_lower_closure_call(context, function, expression, fp_call,
                                  arguments, func_ptr, destination,
-                                 indirect_return_address, out_value);
+                                 indirect_return_address, func_type,
+                                 out_value);
   }
 
   IROperand *emitted_arguments = arguments;
@@ -3974,9 +4003,9 @@ static int ir_lower_func_ptr_call(IRLoweringContext *context,
           : NULL;
   instruction.arguments = emitted_arguments;
   instruction.argument_count = emitted_argument_count;
-  instruction.argument_types = ir_indirect_slot_types(
+  instruction.argument_types = ir_func_ptr_slot_types(
       fp_call->arguments, fp_call->argument_count,
-      emitted_argument_count - fp_call->argument_count);
+      emitted_argument_count - fp_call->argument_count, func_type);
   instruction.c_variadic_fixed = ir_c_variadic_fixed(
       func_type, emitted_argument_count - fp_call->argument_count);
 

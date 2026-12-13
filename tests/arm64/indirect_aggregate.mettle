@@ -1,0 +1,22 @@
+struct Pair { a: int64; b: int64; }
+struct Wide { a: int64; b: int64; c: int64; }
+@noinline fn pair(x: int64, y: int64) -> Pair { return { a: x, b: y }; }
+@noinline fn wide(x: int64) -> Wide { return { a: x, b: x * 2, c: x * 3 }; }
+@noinline fn ten(a: int64, b: int64, c: int64, d: int64, e: int64, f: int64,
+                 g: int64, h: int64, i: int64, j: int64) -> int64 {
+  return a + b + c + d + e + f + g + h + i * 2 + j * 3;
+}
+@noinline fn single(x: float32) -> float32 { return x * (float32)8.0; }
+fn main() -> int64 {
+  var p: fn(int64, int64) -> Pair = &pair;
+  var w: fn(int64) -> Wide = &wide;
+  var t: fn(int64, int64, int64, int64, int64, int64, int64, int64, int64,
+            int64) -> int64 = &ten;
+  var s: fn(float32) -> float32 = &single;
+  var a: Pair = p(3, 4);
+  var b: Wide = w(5);
+  var last: int32 = -2;
+  var c: int64 = t(1, 1, 1, 1, 1, 1, 1, 1, 9, last);
+  var d: float32 = s(0.5);
+  return a.a + a.b * 2 + b.a + b.b + b.c + c + (int64)d;
+}
