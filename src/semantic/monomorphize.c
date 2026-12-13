@@ -2259,6 +2259,7 @@ typedef struct {
   char *name;
   char *type_name;
 } MonoVarBinding;
+  const char *callable_type;
 
 typedef struct {
   MonoVarBinding *items;
@@ -2285,6 +2286,7 @@ static int mono_env_add(MonoVarEnv *env, char *name, char *type_name) {
   env->items[env->count].name = name;
   env->items[env->count].type_name = type_name;
   env->count++;
+  env->items[env->count].callable_type = NULL;
   return 1;
 }
 
@@ -3779,6 +3781,28 @@ static char *mono_exact_binary_type(MonoContext *ctx, BinaryExpression *bin,
 }
 
 static char *mono_function_reference_type(MonoContext *ctx, ASTNode *operand,
+static char *mono_signature_text(const FunctionDeclaration *fd) {
+  const char *ret = fd->return_type ? fd->return_type : "void";
+  size_t length = strlen(ret) + 8;
+  for (size_t i = 0; i < fd->parameter_count; i++) {
+    if (!fd->parameter_types || !fd->parameter_types[i]) {
+      return NULL;
+    }
+    length += strlen(fd->parameter_types[i]) + 1;
+  }
+  char *text = malloc(length);
+  if (!text) {
+    return NULL;
+  }
+  size_t used = (size_t)snprintf(text, length, "fn(");
+  for (size_t i = 0; i < fd->parameter_count; i++) {
+    used += (size_t)snprintf(text + used, length - used, "%s%s",
+                             i ? "," : "", fd->parameter_types[i]);
+  }
+  snprintf(text + used, length - used, ")->%s", ret);
+  return text;
+}
+
                                           MonoVarEnv *env) {
   size_t cursor = 0;
   if (!operand || operand->type != AST_IDENTIFIER || !operand->data) {
@@ -3799,25 +3823,26 @@ static char *mono_function_reference_type(MonoContext *ctx, ASTNode *operand,
   if (fd->type_param_count > 0) {
     return NULL;
   }
-  const char *ret = fd->return_type ? fd->return_type : "void";
-  size_t length = strlen(ret) + 8;
-  for (size_t i = 0; i < fd->parameter_count; i++) {
-    if (!fd->parameter_types || !fd->parameter_types[i]) {
-      return NULL;
-    }
-    length += strlen(fd->parameter_types[i]) + 1;
-  }
-  char *text = malloc(length);
-  if (!text) {
+  return mono_signature_text(fd);
+}
+
+static char *mono_callable_type_of(MonoContext *ctx, ASTNode *expr,
+                                   MonoVarEnv *env) {
+  if (!expr || !expr->data) {
     return NULL;
   }
-  size_t used = (size_t)snprintf(text, length, "fn(");
-  for (size_t i = 0; i < fd->parameter_count; i++) {
-    used += (size_t)snprintf(text + used, length - used, "%s%s",
-                             i ? "," : "", fd->parameter_types[i]);
+  if (expr->type == AST_LAMBDA_EXPRESSION) {
+    return mono_signature_text((FunctionDeclaration *)expr->data);
   }
-  snprintf(text + used, length - used, ")->%s", ret);
-  return text;
+  if (expr->type != AST_IDENTIFIER) {
+    return NULL;
+  }
+  const MonoVarBinding *bound =
+      mono_env_find(env, ((Identifier *)expr->data)->name);
+  if (!bound) {
+    return mono_function_reference_type(ctx, expr, env);
+  }
+  return bound->callable_type ? mettle_strdup(bound->callable_type) : NULL;
 }
 
 static char *mono_exact_unary_type(MonoContext *ctx, UnaryExpression *un,
@@ -4174,6 +4199,19 @@ static const char *mono_parameter_for_argument(const FunctionDeclaration *fd,
 }
 
 static int mono_infer_call_type_args(MonoContext *ctx, ASTNode *node,
+static int mono_names_plain_function(MonoContext *ctx, const char *name) {
+  size_t cursor = 0;
+  const ASTNode *decl;
+  while ((decl = mono_find_declaration(ctx, AST_FUNCTION_DECLARATION, name,
+                                       &cursor))) {
+    const FunctionDeclaration *fd = (const FunctionDeclaration *)decl->data;
+    if (fd && fd->type_param_count == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
                                      MonoVarEnv *env) {
   CallExpression *call = (CallExpression *)node->data;
   GenericDef *def = NULL;
@@ -4182,11 +4220,13 @@ static int mono_infer_call_type_args(MonoContext *ctx, ASTNode *node,
   size_t i;
   int ok = 1;
 
-  if (!call || call->type_arg_count > 0 || !call->function_name) {
+  if (!call || call->type_arg_count > 0 || !call->function_name ||
+      (!call->object && mono_env_find(env, call->function_name))) {
     return 1;
   }
   def = find_generic_def(ctx, call->function_name);
-  if (!def || def->is_struct || def->type_param_count == 0 || !def->node) {
+  if (!def || def->is_struct || def->type_param_count == 0 || !def->node ||
+      (!call->object && mono_names_plain_function(ctx, call->function_name))) {
     return 1;
   }
   fd = (FunctionDeclaration *)def->node->data;
@@ -4213,8 +4253,11 @@ static int mono_infer_call_type_args(MonoContext *ctx, ASTNode *node,
       }
       literal_param =
           mono_literal_param_index(def, parameter_type, call->arguments[i]);
-      actual = mono_written_form(
-          ctx, mono_argument_type_of(ctx, call->arguments[i], env));
+      actual = mono_argument_type_of(ctx, call->arguments[i], env);
+      if (!actual && mono_fn_type_head(parameter_type)) {
+        actual = mono_callable_type_of(ctx, call->arguments[i], env);
+      }
+      actual = mono_written_form(ctx, actual);
       long view_param = actual && strcmp(actual, "string") == 0
                             ? mono_bare_param_index(def, parameter_type)
                             : -1;
@@ -4423,6 +4466,12 @@ static int mono_infer_type_args_in_node(MonoContext *ctx, ASTNode *node,
         return 0;
       }
     }
+      MonoVarBinding *added = &env->items[env->count - 1];
+      if (!added->type_name) {
+        char *callable = mono_callable_type_of(ctx, decl->initializer, env);
+        added->callable_type = callable ? string_intern(callable) : NULL;
+        free(callable);
+      }
     return 1;
   }
 
