@@ -1088,24 +1088,31 @@ void type_checker_reset_declared_type_templates(void) {
   g_declared_type_template_count = 0;
 }
 
-const Type *type_checker_find_custom_layout(const Type *type, int depth) {
+const Type *type_checker_layout_that_cannot_cross(const Type *type,
+                                                  int in_memory, int depth) {
   if (!type || depth > 16) {
     return NULL;
   }
-  if (type->kind == TYPE_POINTER || type->kind == TYPE_ARRAY ||
-      type->kind == TYPE_SLICE || type_is_element_ref(type)) {
-    return type_checker_find_custom_layout(type->base_type, depth + 1);
+  if (type->kind == TYPE_POINTER || type->kind == TYPE_SLICE ||
+      type_is_element_ref(type)) {
+    return type_checker_layout_that_cannot_cross(type->base_type, 1, depth + 1);
+  }
+  if (type->kind == TYPE_ARRAY) {
+    return type_checker_layout_that_cannot_cross(type->base_type, in_memory,
+                                                 depth + 1);
   }
   if (type->kind != TYPE_STRUCT) {
     return NULL;
   }
-  if (type->meta_layout) {
+  if (type->meta_layout &&
+      (!in_memory || type->meta_layout->region_count > 1)) {
     return type;
   }
   for (size_t f = 0; f < type->field_count; f++) {
     const Type *field = type->field_types ? type->field_types[f] : NULL;
     if (field && field->kind != TYPE_POINTER) {
-      const Type *found = type_checker_find_custom_layout(field, depth + 1);
+      const Type *found =
+          type_checker_layout_that_cannot_cross(field, in_memory, depth + 1);
       if (found) {
         return found;
       }
@@ -3135,6 +3142,55 @@ static int type_checker_bind_function_symbol(
   return 1;
 }
 
+static void type_checker_report_layout_border(TypeChecker *checker,
+                                              SourceLocation location,
+                                              const Type *custom,
+                                              const char *function) {
+  const char *name = custom->name ? custom->name : "?";
+  char message[400];
+  if (custom->meta_layout->region_count > 1) {
+    snprintf(message, sizeof(message),
+             "'%s' keeps its fields in %zu separate regions, so it has no "
+             "single address to hand to '%s'. Pass the columns, or copy into a "
+             "struct with one region",
+             name, custom->meta_layout->region_count, function);
+  } else {
+    snprintf(message, sizeof(message),
+             "'%s' has a custom layout, and a struct passed by value to '%s' "
+             "travels in registers by the default one. Pass '%s*'",
+             name, function, name);
+  }
+  error_reporter_add_error(checker->error_reporter, ERROR_SEMANTIC, location,
+                           message);
+  error_reporter_set_last_code(checker->error_reporter, "L0004");
+  checker->has_error = 1;
+}
+
+static int type_checker_check_layout_border(
+    TypeChecker *checker, const ASTNode *declaration,
+    const FunctionDeclaration *func_decl) {
+  if (!func_decl->is_extern && !func_decl->is_kernel) {
+    return 1;
+  }
+  const Symbol *border =
+      symbol_table_lookup(checker->symbol_table, func_decl->name);
+  if (!border || border->kind != SYMBOL_FUNCTION) {
+    return 1;
+  }
+  Type **parameters = border->data.function.parameter_types;
+  const Type *custom = type_checker_layout_that_cannot_cross(
+      border->data.function.return_type, 0, 0);
+  for (size_t p = 0; !custom && parameters && p < func_decl->parameter_count;
+       p++) {
+    custom = type_checker_layout_that_cannot_cross(parameters[p], 0, 0);
+  }
+  if (custom) {
+    type_checker_report_layout_border(checker, declaration->location, custom,
+                                      func_decl->name);
+  }
+  return !custom;
+}
+
 static int type_checker_process_function(TypeChecker *checker,
                                    ASTNode *declaration,
                                    int *handled) {
@@ -3170,32 +3226,8 @@ static int type_checker_process_function(TypeChecker *checker,
       }
     }
 
-    if (func_decl->is_extern || func_decl->is_kernel) {
-      Symbol *border =
-          symbol_table_lookup(checker->symbol_table, func_decl->name);
-      if (border && border->kind == SYMBOL_FUNCTION) {
-        for (size_t p = 0; p <= func_decl->parameter_count; p++) {
-          Type *crossing =
-              p < func_decl->parameter_count
-                  ? (border->data.function.parameter_types
-                         ? border->data.function.parameter_types[p]
-                         : NULL)
-                  : border->data.function.return_type;
-          const Type *custom = type_checker_find_custom_layout(crossing, 0);
-          if (custom) {
-            char message[400];
-            snprintf(message, sizeof(message),
-                     "'%s' has a custom layout from a metafunction, and "
-                     "'%s' reads memory by the default rules",
-                     custom->name ? custom->name : "?", func_decl->name);
-            error_reporter_add_error(checker->error_reporter, ERROR_SEMANTIC,
-                                     declaration->location, message);
-            error_reporter_set_last_code(checker->error_reporter, "L0004");
-            checker->has_error = 1;
-            return 0;
-          }
-        }
-      }
+    if (!type_checker_check_layout_border(checker, declaration, func_decl)) {
+      return 0;
     }
 
     Scope *current_scope =

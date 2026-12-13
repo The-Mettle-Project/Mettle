@@ -1,0 +1,10 @@
+import "std/layout";
+
+@std140 struct Light { color: float32; k: float32; }
+
+extern fn offset(l: Light) -> int32 = "offset";
+
+fn main() -> int32 {
+  var l: Light;
+  return offset(l);
+}

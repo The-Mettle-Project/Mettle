@@ -5477,7 +5477,23 @@ static int mir_lower_alloc(MirFunction *fn, CodeGenerator *g,
     } else {
       sz = mir_value_operand(fn, g, ctx, map, &in->rhs);
     }
-    if (nabi->shadow_space_size > 0) {
+    if (in->lhs.kind == IR_OPERAND_INT) {
+      if (!code_generator_binary_declare_external_symbol(
+              g, "mettle_aligned_zeroed")) {
+        fn->has_error = 1;
+        return 0;
+      }
+      if (!mir_emit1(fn, MIR_MOV,
+                     mir_op_phys(nabi->int_param_registers[0], MIR_RC_GP), sz,
+                     mir_op_none(), 8, 0, 0) ||
+          !mir_emit1(fn, MIR_MOV,
+                     mir_op_phys(nabi->int_param_registers[1], MIR_RC_GP),
+                     mir_op_imm(in->lhs.int_value), mir_op_none(), 8, 0, 0) ||
+          !mir_emit1(fn, MIR_CALL, mir_op_symbol("mettle_aligned_zeroed"),
+                     mir_op_none(), mir_op_none(), 8, 0, 0)) {
+        return 0;
+      }
+    } else if (nabi->shadow_space_size > 0) {
       if (!mir_emit1(fn, MIR_MOV, mir_op_phys(BINARY_GP_R8, MIR_RC_GP), sz,
                      mir_op_none(), 8, 0, 0) ||
           !mir_emit1(fn, MIR_HEAP_NEW, mir_op_none(), mir_op_none(),

@@ -175,14 +175,63 @@ static void type_words_add(NameSet *types, const char *text, int via) {
   }
 }
 
-static void collect_names(const ASTNode *node, NameSet *names, NameSet *types,
-                          int via) {
+static void collect_bound_names(const ASTNode *node, NameSet *bound) {
+  if (!node) {
+    return;
+  }
+  if (node->data && node->type == AST_VAR_DECLARATION) {
+    name_set_add(bound, ((const VarDeclaration *)node->data)->name, -1);
+  } else if (node->data && node->type == AST_COMPTIME_FOR) {
+    name_set_add(bound, ((const ComptimeForStatement *)node->data)->binding_name,
+                 -1);
+  } else if (node->data && node->type == AST_LAMBDA_EXPRESSION) {
+    const FunctionDeclaration *lambda =
+        (const FunctionDeclaration *)node->data;
+    for (size_t i = 0; i < lambda->parameter_count; i++) {
+      name_set_add(bound, lambda->parameter_names[i], -1);
+    }
+  } else if (node->data && node->type == AST_MATCH_STATEMENT) {
+    const MatchStatement *match = (const MatchStatement *)node->data;
+    for (size_t i = 0; i < match->arm_count; i++) {
+      name_set_add(bound, match->arms[i].binding_name, -1);
+    }
+  }
+  for (size_t i = 0; i < node->child_count; i++) {
+    collect_bound_names(node->children[i], bound);
+  }
+}
+
+static const char *member_root_name(const ASTNode *node) {
+  while (node && node->data) {
+    if (node->type == AST_IDENTIFIER) {
+      return ((const Identifier *)node->data)->name;
+    }
+    if (node->type == AST_MEMBER_ACCESS) {
+      node = ((const MemberAccess *)node->data)->object;
+    } else if (node->type == AST_INDEX_EXPRESSION) {
+      node = ((const ArrayIndexExpression *)node->data)->array;
+    } else if (node->type == AST_UNARY_EXPRESSION) {
+      node = ((const UnaryExpression *)node->data)->operand;
+    } else {
+      return NULL;
+    }
+  }
+  return NULL;
+}
+
+static int name_is_bound(const NameSet *bound, const char *name) {
+  return bound && name && name_set_find(bound, name) >= 0;
+}
+
+static void collect_free_names(const ASTNode *node, NameSet *names,
+                               NameSet *types, int via, const NameSet *bound) {
   if (!node) {
     return;
   }
   switch (node->type) {
   case AST_IDENTIFIER:
-    if (node->data) {
+    if (node->data &&
+        !name_is_bound(bound, ((const Identifier *)node->data)->name)) {
       name_set_add(names, ((const Identifier *)node->data)->name, via);
     }
     break;
@@ -193,7 +242,7 @@ static void collect_names(const ASTNode *node, NameSet *names, NameSet *types,
     }
     break;
   case AST_MEMBER_ACCESS:
-    if (node->data) {
+    if (node->data && !name_is_bound(bound, member_root_name(node))) {
       name_set_add(names, ((const MemberAccess *)node->data)->member, via);
     }
     break;
@@ -219,8 +268,13 @@ static void collect_names(const ASTNode *node, NameSet *names, NameSet *types,
     break;
   }
   for (size_t i = 0; i < node->child_count; i++) {
-    collect_names(node->children[i], names, types, via);
+    collect_free_names(node->children[i], names, types, via, bound);
   }
+}
+
+static void collect_names(const ASTNode *node, NameSet *names, NameSet *types,
+                          int via) {
+  collect_free_names(node, names, types, via, NULL);
 }
 
 static void collect_function_names(const FunctionDeclaration *fd,
@@ -229,7 +283,13 @@ static void collect_function_names(const FunctionDeclaration *fd,
   for (size_t i = 0; i < fd->parameter_count; i++) {
     type_words_add(types, fd->parameter_types[i], via);
   }
-  collect_names(fd->body, names, types, via);
+  NameSet bound = {0};
+  for (size_t i = 0; i < fd->parameter_count; i++) {
+    name_set_add(&bound, fd->parameter_names[i], -1);
+  }
+  collect_bound_names(fd->body, &bound);
+  collect_free_names(fd->body, names, types, via, &bound);
+  name_set_free(&bound);
 }
 
 static const FunctionDeclaration *find_function(const Program *program,
@@ -526,11 +586,20 @@ static void prune_clone(Program *clone, const NameSet *keep) {
   clone->declaration_count = kept;
 }
 
+static int decl_is_static_assert(const ASTNode *decl) {
+  const CallExpression *call = decl->type == AST_FUNCTION_CALL
+                                   ? (const CallExpression *)decl->data
+                                   : NULL;
+  return call && call->function_name &&
+         strcmp(call->function_name, "static_assert") == 0;
+}
+
 static void clear_clone_roles(Program *clone) {
   size_t kept = 0;
   for (size_t i = 0; i < clone->declaration_count; i++) {
     ASTNode *decl = clone->declarations[i];
-    if (!decl || decl->type != AST_TRAIT_DECLARATION) {
+    if (!decl ||
+        (decl->type != AST_TRAIT_DECLARATION && !decl_is_static_assert(decl))) {
       clone->declarations[kept++] = decl;
     }
   }
@@ -900,6 +969,11 @@ static TypeMetaLayout *decode_layout(IRInterpMachine *machine,
   char *releaser =
       read_text(machine, address + field_at(layout_type, "releaser"));
   layout->releaser = releaser && *releaser ? releaser : NULL;
+  if (type_get_field_index(layout_type, "refused") >= 0) {
+    char *refused =
+        read_text(machine, address + field_at(layout_type, "refused"));
+    layout->refused = refused && *refused ? refused : NULL;
+  }
   layout->written_by = written_by;
   return layout;
 }

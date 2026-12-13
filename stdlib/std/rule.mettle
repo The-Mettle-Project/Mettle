@@ -13,6 +13,10 @@ export struct FieldInfo {
   size: int64;
   align: int64;
   pointee_align: int64;
+  count: int64;
+  lanes: int64;
+  lane_size: int64;
+  layout: int64;
 }
 
 export struct TypeInfo {

@@ -1,0 +1,46 @@
+import "std/io";
+import "std/mem";
+import "std/layout";
+
+struct Vec3 { x: float32; y: float32; z: float32; }
+@std140 struct Light { color: float32; pos: Vec3; k: float32; uv: float32[2]; }
+@std430 struct Packed { color: float32; pos: Vec3; k: float32; uv: float32[2]; tail: float32[5]; }
+@std140 struct Scene { view: float32[4][4]; count: int32; lights: Light[3]; last: float32; }
+@std430 struct Particles { n: uint32; at: float32[4][2]; mass: float32[6]; }
+@soa struct Column { id: int32; weight: float64; }
+
+extern fn copy_lights(d: Light*, s: Light[], n: int64) -> rawptr = "memcpy";
+extern fn copy_light(d: Light*, s: Light*, n: int64) -> rawptr = "memcpy";
+
+static_assert(offsetof(Light.pos) == 16 && offsetof(Light.k) == 28);
+static_assert(offsetof(Light.uv) == 32 && sizeof(Light) == 48);
+static_assert(offsetof(Packed.uv) == 32 && offsetof(Packed.tail) == 40);
+static_assert(sizeof(Packed) == 64);
+static_assert(offsetof(Scene.count) == 64 && offsetof(Scene.lights) == 80);
+static_assert(offsetof(Scene.last) == 224 && sizeof(Scene) == 240);
+static_assert(offsetof(Particles.at) == 8 && offsetof(Particles.mass) == 40);
+static_assert(sizeof(Particles) == 64);
+
+fn main() -> int32 {
+  var mapped = alloc<uint8>(256);
+  if (mapped.data == 0) { return 1; }
+  var lights = (Light*)(rawptr)mapped.data;
+  var src: Light;
+  src.k = 2.5;
+  src.pos.y = 3.0;
+  src.uv[1] = 7.0;
+  copy_light(&lights[1], &src, sizeof(Light));
+  var words = (float32*)(rawptr)mapped.data;
+  println("{lights[1].k} {words[12 + 5]} {words[12 + 9]}");
+  free(mapped.data);
+
+  var room = malloc(layoutof(Column).bytes(8));
+  if (room == 0) { return 1; }
+  var columns: Column[] = { data: room, length: 8 };
+  columns[3].id = 5;
+  columns[7].weight = 2.5;
+  var third: Column* = &columns[3];
+  println("{third.id} {third[4].weight}");
+  free(room);
+  return 0;
+}

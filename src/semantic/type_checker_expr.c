@@ -4582,6 +4582,84 @@ static int type_checker_call_allowed_here(TypeChecker *checker,
   return 1;
 }
 
+static int type_checker_layout_allocator_fits(TypeChecker *checker,
+                                              const Type *allocated,
+                                              SourceLocation location) {
+  const char *named = allocated && allocated->meta_layout
+                          ? allocated->meta_layout->allocator
+                          : NULL;
+  if (!named) {
+    return 1;
+  }
+  Symbol *allocator = symbol_table_lookup(checker->symbol_table, named);
+  int is_function = allocator && allocator->kind == SYMBOL_FUNCTION;
+  Type **params =
+      is_function ? allocator->data.function.parameter_types : NULL;
+  Type *returned = is_function ? allocator->data.function.return_type : NULL;
+  if (params && returned && allocator->data.function.parameter_count == 2 &&
+      params[0]->kind == TYPE_INT64 && params[1]->kind == TYPE_INT64 &&
+      returned->kind != TYPE_VOID &&
+      returned->size == mtlc_target_pointer_bytes()) {
+    return 1;
+  }
+  char error_msg[400];
+  snprintf(error_msg, sizeof(error_msg),
+           "The layout of '%s' allocates with '%s', which must be "
+           "'fn %s(bytes: int64, align: int64) -> cstring' and return "
+           "zeroed memory",
+           allocated->name, named, named);
+  error_reporter_add_error(checker->error_reporter, ERROR_SEMANTIC, location,
+                           error_msg);
+  error_reporter_set_last_code(checker->error_reporter, "L0001");
+  checker->has_error = 1;
+  return 0;
+}
+
+static Type *type_checker_infer_layout_call(TypeChecker *checker,
+                                            ASTNode *expression,
+                                            CallExpression *call) {
+  const Type *subject = type_checker_layout_subject(checker, call->object);
+  int allocates = strcmp(call->function_name, "allocate") == 0;
+  if (!allocates && strcmp(call->function_name, "bytes") != 0) {
+    type_checker_set_error_at_location(
+        checker, expression->location,
+        "a layout answers '.size', '.align', '.regions', '.bytes(n)' and "
+        "'.allocate(bytes)'; '%s' is not one of them",
+        call->function_name);
+    return NULL;
+  }
+  if (call->argument_count != 1) {
+    type_checker_set_error_at_location(
+        checker, expression->location, "'.%s' takes one argument, the %s",
+        call->function_name, allocates ? "bytes to take" : "element count");
+    return NULL;
+  }
+  Type *given = type_checker_infer_type(checker, call->arguments[0]);
+  if (!given) {
+    return NULL;
+  }
+  if (!type_checker_is_integer_type(given)) {
+    type_checker_set_error_at_location(
+        checker, call->arguments[0]->location,
+        "'.%s' takes an integer, and this is '%s'", call->function_name,
+        given->name ? given->name : "?");
+    return NULL;
+  }
+  if (subject->size == 0) {
+    type_checker_set_error_at_location(
+        checker, expression->location, "'%s' has no size to allocate",
+        subject->name ? subject->name : "?");
+    return NULL;
+  }
+  if (!allocates) {
+    return checker->builtin_int64;
+  }
+  return type_checker_layout_allocator_fits(checker, subject,
+                                            expression->location)
+             ? checker->builtin_rawptr
+             : NULL;
+}
+
 static Type *type_checker_infer_call(TypeChecker *checker,
                                   ASTNode *expression,
                                   int *handled) {
@@ -4591,6 +4669,10 @@ static Type *type_checker_infer_call(TypeChecker *checker,
     Type *call_target = checker->aggregate_target_type;
     checker->aggregate_target_type = NULL;
     CallExpression *call = (CallExpression *)expression->data;
+    if (call && call->function_name &&
+        type_checker_layout_subject(checker, call->object)) {
+      return type_checker_infer_layout_call(checker, expression, call);
+    }
     {
       int tile_handled = 0;
       Type *tile_result =
@@ -5126,6 +5208,18 @@ static Type *type_checker_infer_member(TypeChecker *checker,
     if (type_checker_reject_arrow_on_value(checker, expression, member)) {
       return NULL;
     }
+    if (type_checker_layout_subject(checker, member->object)) {
+      ComptimeValue answered = comptime_none();
+      if (!type_checker_eval_comptime(checker, expression, &answered)) {
+        type_checker_set_error_at_location(
+            checker, expression->location,
+            "a layout answers '.size', '.align', '.regions', '.bytes(n)' and "
+            "'.allocate(bytes)'; '%s' is not one of them",
+            member->member);
+        return NULL;
+      }
+      return type_checker_comptime_result(checker, answered, expression);
+    }
     Type *object_type = type_checker_infer_type(checker, member->object);
     if (object_type && object_type->kind == TYPE_POINTER &&
         object_type->base_type) {
@@ -5399,33 +5493,9 @@ static Type *type_checker_infer_allocation(TypeChecker *checker,
       type_checker_bake_local_sizes(checker, &new_expr->type_name);
       const Type *allocated =
           type_checker_get_type_by_name(checker, new_expr->type_name);
-      if (allocated && allocated->meta_layout &&
-          allocated->meta_layout->allocator) {
-        const char *named = allocated->meta_layout->allocator;
-        Symbol *allocator = symbol_table_lookup(checker->symbol_table, named);
-        Type **params = allocator && allocator->kind == SYMBOL_FUNCTION
-                            ? allocator->data.function.parameter_types
-                            : NULL;
-        Type *returned = allocator && allocator->kind == SYMBOL_FUNCTION
-                             ? allocator->data.function.return_type
-                             : NULL;
-        if (!params || !returned ||
-            allocator->data.function.parameter_count != 2 ||
-            params[0]->kind != TYPE_INT64 || params[1]->kind != TYPE_INT64 ||
-            returned->kind == TYPE_VOID ||
-            returned->size != mtlc_target_pointer_bytes()) {
-          char error_msg[400];
-          snprintf(error_msg, sizeof(error_msg),
-                   "The layout of '%s' allocates with '%s', which must be "
-                   "'fn %s(bytes: int64, align: int64) -> cstring' and return "
-                   "zeroed memory",
-                   allocated->name, named, named);
-          error_reporter_add_error(checker->error_reporter, ERROR_SEMANTIC,
-                                   expression->location, error_msg);
-          error_reporter_set_last_code(checker->error_reporter, "L0001");
-          checker->has_error = 1;
-          return NULL;
-        }
+      if (!type_checker_layout_allocator_fits(checker, allocated,
+                                              expression->location)) {
+        return NULL;
       }
     }
     if (!new_expr || !new_expr->type_name) {
@@ -5584,12 +5654,14 @@ static Type *type_checker_infer_cast(TypeChecker *checker,
       snprintf(error_msg, sizeof(error_msg),
                "'%s*' holds a base, an index and a count, because '%s' keeps "
                "its fields in separate regions, so it does not cast to or from "
-               "'%s'. Allocate with 'new %s[n]' and take '&a[i]'",
+               "'%s'. Allocate with 'new %s[n]', or wrap memory you already "
+               "have as 'var a: %s[] = { data: p, length: n }', and take "
+               "'&a[i]'",
                held->name,
                held->name,
                type_is_element_ref(target_type) ? operand_type->name
                                                 : target_type->name,
-               held->name);
+               held->name, held->name);
       type_checker_set_error_at_location(checker, expression->location, "%s",
                                          error_msg);
       if (checker->error_reporter) {

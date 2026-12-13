@@ -1,0 +1,6 @@
+import "std/layout";
+
+struct Mixed { a: float32; b: int32; }
+@std430 struct Block { inner: Mixed; }
+
+fn main() -> int32 { return (int32)sizeof(Block); }

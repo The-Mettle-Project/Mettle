@@ -2938,6 +2938,9 @@ static SafetyAllocKind safety_classify_call(const IRInstruction *instruction) {
        strcmp(callee, "mettle_heap_zeroed") == 0)) {
     return SAFETY_ALLOC_SIZE;
   }
+  if (arguments == 2 && strcmp(callee, "mettle_heap_zeroed_aligned") == 0) {
+    return SAFETY_ALLOC_SIZE;
+  }
   if (arguments == 2 && (strcmp(callee, "calloc") == 0 ||
                          strcmp(callee, "mettle_heap_calloc") == 0)) {
     return SAFETY_ALLOC_PRODUCT;

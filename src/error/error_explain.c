@@ -566,12 +566,17 @@ static const ErrorCodeDoc DOCS[] = {
      "address at all.\n"
      "\n"
      "Fix: take `&a[i].field`, hold the elements in an array or a slice, or\n"
-     "copy the value out of the packed field.\n"},
+     "copy the value out of the packed field. Memory you already have becomes\n"
+     "a slice with `var a: T[] = { data: p, length: n };`.\n"},
     {"L0004", "A custom layout crossed extern or a kernel",
-     "C code and GPU kernels read memory by the default rules, so a struct\n"
-     "with a custom layout cannot cross into one.\n"
+     "C code and GPU kernels take a pointer or a slice to a struct whose\n"
+     "layout has one region, such as `@std140` or `@compact`, and read each\n"
+     "field at the offset the layout gave it. A layout with several regions,\n"
+     "such as `@soa`, has no single address to pass. A struct passed by value\n"
+     "travels in registers by the default rules.\n"
      "\n"
-     "Fix: copy into a struct with the default layout at the boundary.\n"},
+     "Fix: pass a pointer. For several regions, pass the columns, or copy into\n"
+     "a struct with one region.\n"},
     {"L0005", "A generator stated no relation",
      "A `@generate` function wrote code and no `@rule` that checks it against\n"
      "what it replaced, so nothing checks the output. The build goes on and\n"
@@ -799,6 +804,9 @@ static const ErrorCodeDoc DOCS[] = {
      "  - build with `--pgo`, which interprets the program and lets a measured\n"
      "    trip count stand in; the deadline then holds on evidence, and\n"
      "    `--report-deadlines` says so in those words\n"
+     "  - build with `--measure-cycles`, run that program on the board, and\n"
+     "    pass what it printed as `--block-cycles=FILE`, which prices a call or\n"
+     "    an asm block by the cycles it took\n"
      "  - take the unbounded work out of the function that carries the\n"
      "    deadline\n"},
     {"H0001", "A schedule is not written as phases",

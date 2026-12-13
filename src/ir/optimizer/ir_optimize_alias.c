@@ -281,7 +281,8 @@ static int alias_name_is_fresh_allocator(const char *name) {
   static const char *const fresh[] = {"malloc",   "calloc",
                                       "aligned_alloc", "_aligned_malloc",
                                       "strdup",   "_strdup",
-                                      "mettle_heap_zeroed", NULL};
+                                      "mettle_heap_zeroed",
+                                      "mettle_heap_zeroed_aligned", NULL};
   for (size_t i = 0; fresh[i]; i++) {
     if (strcmp(name, fresh[i]) == 0) {
       return 1;

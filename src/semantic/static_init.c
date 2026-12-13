@@ -5,7 +5,7 @@
 
 static int static_init_builtin(const char *name) {
   static const char *const builtins[] = {"sizeof", "offsetof", "alignof",
-                                         "typeof", "textof"};
+                                         "typeof", "textof",   "layoutof"};
   for (size_t i = 0; i < sizeof(builtins) / sizeof(builtins[0]); i++) {
     if (strcmp(name, builtins[i]) == 0) {
       return 1;

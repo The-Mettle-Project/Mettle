@@ -1,0 +1,17 @@
+import "std/io";
+import "std/mem";
+
+fn alloc(n: int64) -> int32* { return malloc(n * 4); }
+
+fn main() -> int32 {
+  var mine = alloc(4);
+  if (mine == 0) { return 1; }
+  mine[3] = 7;
+  var theirs = alloc<int32>(4);
+  if (theirs.data == 0) { return 1; }
+  theirs[3] = 8;
+  println("{mine[3]} {theirs[3]} {theirs.length}");
+  free(mine);
+  free(theirs.data);
+  return 0;
+}

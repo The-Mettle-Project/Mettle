@@ -76,7 +76,8 @@ static void substitute_types_in_ast(ASTNode *node, char **param_names,
 static GenericDef *find_generic_def(MonoContext *ctx, const char *name);
 
 static int mono_is_type_query(const char *name) {
-  return name && (strcmp(name, "sizeof") == 0 || strcmp(name, "typeof") == 0);
+  return name && (strcmp(name, "sizeof") == 0 || strcmp(name, "typeof") == 0 ||
+                  strcmp(name, "layoutof") == 0);
 }
 
 static char *written_generic_name(const char *base, char **type_args,
@@ -2258,8 +2259,8 @@ static ASTNode *create_monomorphized_function(GenericDef *def,
 typedef struct {
   char *name;
   char *type_name;
-} MonoVarBinding;
   const char *callable_type;
+} MonoVarBinding;
 
 typedef struct {
   MonoVarBinding *items;
@@ -2285,8 +2286,8 @@ static int mono_env_add(MonoVarEnv *env, char *name, char *type_name) {
 
   env->items[env->count].name = name;
   env->items[env->count].type_name = type_name;
-  env->count++;
   env->items[env->count].callable_type = NULL;
+  env->count++;
   return 1;
 }
 
@@ -3780,7 +3781,6 @@ static char *mono_exact_binary_type(MonoContext *ctx, BinaryExpression *bin,
   return result;
 }
 
-static char *mono_function_reference_type(MonoContext *ctx, ASTNode *operand,
 static char *mono_signature_text(const FunctionDeclaration *fd) {
   const char *ret = fd->return_type ? fd->return_type : "void";
   size_t length = strlen(ret) + 8;
@@ -3803,6 +3803,7 @@ static char *mono_signature_text(const FunctionDeclaration *fd) {
   return text;
 }
 
+static char *mono_function_reference_type(MonoContext *ctx, ASTNode *operand,
                                           MonoVarEnv *env) {
   size_t cursor = 0;
   if (!operand || operand->type != AST_IDENTIFIER || !operand->data) {
@@ -4198,7 +4199,6 @@ static const char *mono_parameter_for_argument(const FunctionDeclaration *fd,
   return index + 1 == fd->parameter_count ? last : NULL;
 }
 
-static int mono_infer_call_type_args(MonoContext *ctx, ASTNode *node,
 static int mono_names_plain_function(MonoContext *ctx, const char *name) {
   size_t cursor = 0;
   const ASTNode *decl;
@@ -4212,6 +4212,7 @@ static int mono_names_plain_function(MonoContext *ctx, const char *name) {
   return 0;
 }
 
+static int mono_infer_call_type_args(MonoContext *ctx, ASTNode *node,
                                      MonoVarEnv *env) {
   CallExpression *call = (CallExpression *)node->data;
   GenericDef *def = NULL;
@@ -4465,13 +4466,13 @@ static int mono_infer_type_args_in_node(MonoContext *ctx, ASTNode *node,
                                         : decl->capture_type)) {
         return 0;
       }
-    }
       MonoVarBinding *added = &env->items[env->count - 1];
       if (!added->type_name) {
         char *callable = mono_callable_type_of(ctx, decl->initializer, env);
         added->callable_type = callable ? string_intern(callable) : NULL;
         free(callable);
       }
+    }
     return 1;
   }
 

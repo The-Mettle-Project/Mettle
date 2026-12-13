@@ -219,6 +219,13 @@ export fn mettle_heap_zeroed_locked(n: int64) -> rawptr {
   return p;
 }
 
+export fn mettle_heap_zeroed_aligned_locked(n: int64, align: int64) -> rawptr {
+  mettle_heap_lock_take();
+  var p: rawptr = mettle_heap_zeroed_aligned(n, align);
+  mettle_heap_lock_give();
+  return p;
+}
+
 export fn mettle_heap_calloc_locked(count: int64, size: int64) -> rawptr {
   mettle_heap_lock_take();
   var p: rawptr = mettle_heap_calloc(count, size);

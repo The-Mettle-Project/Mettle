@@ -4308,7 +4308,8 @@ static int ii_extern_scan(IRInterpMachine *machine, const char *name,
 static int ii_extern_runtime_check(IRInterpMachine *machine, const char *name,
                         const IRInterpValue *args, size_t arg_count,
                         IRInterpValue *result) {
-  if (strcmp(name, "mettle_heap_zeroed") == 0 && arg_count == 1) {
+  if ((strcmp(name, "mettle_heap_zeroed") == 0 && arg_count == 1) ||
+      (strcmp(name, "mettle_heap_zeroed_aligned") == 0 && arg_count == 2)) {
     long long size = ii_as_int(&args[0]);
     if (size < 0 || size > machine->max_buffer_size ||
         !ii_heap_charge(machine, size)) {
@@ -8627,13 +8628,13 @@ const char *ir_interp_status_detail(const IRInterpMachine *machine) {
   return machine ? machine->detail : "";
 }
 
-void ir_interp_set_explore(IRInterpMachine *machine, int on) {
 void ir_interp_set_build_source(IRInterpMachine *machine, const char *file) {
   if (machine) {
     machine->build_source = file;
   }
 }
 
+void ir_interp_set_explore(IRInterpMachine *machine, int on) {
   if (machine) {
     machine->explore = on;
   }

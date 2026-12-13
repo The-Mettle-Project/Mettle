@@ -59,6 +59,7 @@ typedef struct TypeMetaLayout {
   const char *allocator;
   const char *releaser;
   const char *written_by;
+  const char *refused;
 } TypeMetaLayout;
 
 typedef enum {

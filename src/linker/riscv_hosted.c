@@ -157,6 +157,7 @@ static const char *const rh_heap_entries[][2] = {
     {"mettle_heap_alloc", "mettle_heap_alloc_locked"},
     {"mettle_heap_free", "mettle_heap_free_locked"},
     {"mettle_heap_zeroed", "mettle_heap_zeroed_locked"},
+    {"mettle_heap_zeroed_aligned", "mettle_heap_zeroed_aligned_locked"},
     {"mettle_heap_calloc", "mettle_heap_calloc_locked"},
     {"mettle_heap_realloc", "mettle_heap_realloc_locked"}};
 

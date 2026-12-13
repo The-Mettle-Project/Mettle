@@ -382,16 +382,18 @@ static int type_checker_refuse_bare_pointer(TypeChecker *checker,
                                             SourceLocation where,
                                             const Type *dest_type,
                                             const Type *src_type) {
-  char refused[400];
+  char refused[600];
   if (!checker || !type_is_element_ref(dest_type) || !src_type ||
       src_type->kind != TYPE_POINTER) {
     return 0;
   }
   snprintf(refused, sizeof(refused),
            "'%s*' holds a base, an index and a count, and this value is a bare "
-           "pointer. Allocate with 'new %s[n]' and take '&a[i]'. Only "
+           "pointer. Allocate with 'new %s[n]', or wrap memory you already have "
+           "as 'var a: %s[] = { data: p, length: n }', and take '&a[i]'. Only "
            "free(s.data) reads a slice's data pointer",
-           dest_type->base_type->name, dest_type->base_type->name);
+           dest_type->base_type->name, dest_type->base_type->name,
+           dest_type->base_type->name);
   type_checker_set_error_at_location(checker, where, "%s", refused);
   if (checker->error_reporter) {
     error_reporter_set_last_code(checker->error_reporter, "L0003");

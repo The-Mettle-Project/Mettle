@@ -1,0 +1,39 @@
+import "std/io";
+import "std/mem";
+import "std/layout";
+import "std/cycles";
+
+@layout fn cache_line(t: TypeInfo, l: Layout) -> Layout {
+  var out: Layout = layout_default(t);
+  out.regions[0].align = 64;
+  out.regions[0].stride = (out.regions[0].stride + 63) / 64 * 64;
+  return out;
+}
+
+@cache_line struct Cell { v: int32; }
+
+fn main() -> int32 {
+  var bad: int32 = 0;
+  var before: int64 = cycles_now();
+  for i in 0..40 {
+    var n: int64 = (int64)(i % 5 + 1);
+    var one = new Cell;
+    var many = alloc<Cell>(n);
+    if (many.data == 0) { return 1; }
+    if ((int64)one % 64 != 0 || (int64)many.data % 64 != 0) { bad = bad + 1; }
+    for j in 0..n {
+      if (many[j].v != 0) { bad = bad + 1; }
+      many[j].v = (int32)j + i;
+    }
+    var grown: Cell* = realloc(many.data, layoutof(Cell).bytes(n * 3));
+    if (grown == 0) { return 1; }
+    if (grown[n - 1].v != (int32)n - 1 + i) { bad = bad + 1; }
+    free(one);
+    free(grown);
+  }
+  var large: uint8* = malloc(100000);
+  if (large == 0) { bad = bad + 100; }
+  free(large);
+  println("bad {bad} counted {cycles_now() > before}");
+  return bad;
+}

@@ -37,6 +37,10 @@ int ir_lower_statement_or_expression(IRLoweringContext *context,
   }
 }
 
+static int ir_lower_layout_query(IRLoweringContext *context,
+                                 IRFunction *function, ASTNode *expression,
+                                 IROperand *out_value);
+
 static int ir_lower_layout_copy(IRLoweringContext *context,
                                 IRFunction *function, ASTNode *expression,
                                 CallExpression *call) {
@@ -2018,6 +2022,10 @@ int ir_lower_call_expression(IRLoweringContext *context,
   if (!call || !call->function_name) {
     ir_set_error(context, "Malformed call expression");
     return 0;
+  }
+  if (call->object &&
+      type_checker_layout_subject(context->type_checker, call->object)) {
+    return ir_lower_layout_query(context, function, expression, out_value);
   }
 
   {
@@ -4034,6 +4042,76 @@ static int ir_lower_func_ptr_call(IRLoweringContext *context,
   return 1;
 }
 
+#define IR_HEAP_ALIGNMENT 16
+
+static int ir_emit_layout_storage(IRLoweringContext *context,
+                                  IRFunction *function, Type *element,
+                                  const IROperand *bytes,
+                                  const IROperand *count,
+                                  const IROperand *dest,
+                                  SourceLocation location) {
+  int aligned = element && element->alignment > IR_HEAP_ALIGNMENT;
+  if (element && element->meta_layout && element->meta_layout->allocator) {
+    return ir_lower_live_note_own_allocator(element) &&
+           ir_emit_layout_allocation(context, function, element, bytes, dest,
+                                     location);
+  }
+  if (!aligned && ir_lower_live_heap_type(element)) {
+    return ir_lower_live_new(context, function, dest, bytes, element, count,
+                             location);
+  }
+  IRInstruction allocate = {0};
+  allocate.op = IR_OP_NEW;
+  allocate.location = location;
+  allocate.dest = *dest;
+  allocate.rhs = *bytes;
+  if (aligned) {
+    allocate.lhs = ir_operand_int((long long)element->alignment);
+  }
+  allocate.text =
+      (char *)ir_backend_type_name(element && element->name ? element->name
+                                                            : "uint8");
+  return ir_emit(context, function, &allocate);
+}
+
+static int ir_emit_layout_bytes(IRLoweringContext *context,
+                                IRFunction *function, Type *element,
+                                const IROperand *count, SourceLocation location,
+                                IROperand *out) {
+  if (type_is_columnar(element)) {
+    return ir_emit_column_bytes(context, function, element, count, location,
+                                out);
+  }
+  IROperand size = ir_operand_int((long long)element->size);
+  return ir_emit_binary_temp(context, function, "*", count, &size, location,
+                             out);
+}
+
+static int ir_lower_layout_query(IRLoweringContext *context,
+                                 IRFunction *function, ASTNode *expression,
+                                 IROperand *out_value) {
+  CallExpression *call = (CallExpression *)expression->data;
+  Type *element =
+      type_checker_layout_subject(context->type_checker, call->object);
+  IROperand argument = ir_operand_none();
+  int ok;
+  if (!element || call->argument_count != 1 ||
+      !ir_lower_expression(context, function, call->arguments[0], &argument)) {
+    ir_set_error(context, "Unable to lower a layoutof query");
+    return 0;
+  }
+  if (strcmp(call->function_name, "bytes") == 0) {
+    ok = ir_emit_layout_bytes(context, function, element, &argument,
+                              expression->location, out_value);
+  } else {
+    ok = ir_make_temp_operand(context, out_value) &&
+         ir_emit_layout_storage(context, function, element, &argument, NULL,
+                                out_value, expression->location);
+  }
+  ir_operand_destroy(&argument);
+  return ok;
+}
+
 static int ir_lower_new_view(IRLoweringContext *context, IRFunction *function,
                              ASTNode *expression, NewExpression *new_expression,
                              Type *view_type, IROperand *out_value) {
@@ -4046,7 +4124,6 @@ static int ir_lower_new_view(IRLoweringContext *context, IRFunction *function,
   IROperand pointer = ir_operand_none();
   IROperand view_address = ir_operand_none();
   IROperand element_size = ir_operand_none();
-  IRInstruction allocate = {0};
   char *view_name = NULL;
   int ok = 0;
 
@@ -4090,12 +4167,8 @@ static int ir_lower_new_view(IRLoweringContext *context, IRFunction *function,
       !ir_make_temp_operand(context, &pointer)) {
     goto done;
   }
-  allocate.op = IR_OP_NEW;
-  allocate.location = expression->location;
-  allocate.dest = pointer;
-  allocate.rhs = bytes;
-  allocate.text = (char *)ir_backend_type_name(new_expression->type_name);
-  if (!ir_emit(context, function, &allocate)) {
+  if (!ir_emit_layout_storage(context, function, element, &bytes, &total,
+                              &pointer, expression->location)) {
     goto done;
   }
   view_name = ir_new_label_name(context, "view");
@@ -4701,8 +4774,6 @@ static int ir_lower_new_expression(IRLoweringContext *context,
     IROperand slice_address = ir_operand_none();
     IROperand slot = ir_operand_none();
     char *slice_name = NULL;
-    IRInstruction multiply = {0};
-    IRInstruction allocate = {0};
     IRInstruction store = {0};
 
     if (!slice_type || slice_type->kind != TYPE_SLICE || !element ||
@@ -4730,62 +4801,14 @@ static int ir_lower_new_expression(IRLoweringContext *context,
       return 0;
     }
 
-    if (type_is_columnar(element)) {
-      if (!ir_emit_column_bytes(context, function, element, &count,
-                                expression->location, &bytes)) {
-        ir_operand_destroy(&count);
-        ir_operand_destroy(&pointer);
-        return 0;
-      }
-    } else {
-      if (!ir_make_temp_operand(context, &bytes)) {
-        ir_operand_destroy(&count);
-        ir_operand_destroy(&pointer);
-        return 0;
-      }
-      multiply.op = IR_OP_BINARY;
-      multiply.location = expression->location;
-      multiply.dest = bytes;
-      multiply.lhs = count;
-      multiply.rhs = ir_operand_int((long long)element->size);
-      multiply.text = "*";
-      if (!ir_emit(context, function, &multiply)) {
-        ir_operand_destroy(&count);
-        ir_operand_destroy(&bytes);
-        ir_operand_destroy(&pointer);
-        return 0;
-      }
-    }
-
-    if (element->meta_layout && element->meta_layout->allocator) {
-      if (!ir_lower_live_note_own_allocator(element) ||
-          !ir_emit_layout_allocation(context, function, element, &bytes,
-                                     &pointer, expression->location)) {
-        ir_operand_destroy(&count);
-        ir_operand_destroy(&bytes);
-        ir_operand_destroy(&pointer);
-        return 0;
-      }
-    } else if (ir_lower_live_heap_type(element)) {
-      if (!ir_lower_live_new(context, function, &pointer, &bytes, element,
-                             &count, expression->location)) {
-        ir_operand_destroy(&count);
-        ir_operand_destroy(&bytes);
-        ir_operand_destroy(&pointer);
-        return 0;
-      }
-    } else {
-      allocate.op = IR_OP_NEW;
-      allocate.location = expression->location;
-      allocate.dest = pointer;
-      allocate.rhs = bytes;
-      allocate.text = (char *)ir_backend_type_name(new_expression->type_name);
-      if (!ir_emit(context, function, &allocate)) {
-        ir_operand_destroy(&count);
-        ir_operand_destroy(&bytes);
-        ir_operand_destroy(&pointer);
-        return 0;
-      }
+    if (!ir_emit_layout_bytes(context, function, element, &count,
+                              expression->location, &bytes) ||
+        !ir_emit_layout_storage(context, function, element, &bytes, &count,
+                                &pointer, expression->location)) {
+      ir_operand_destroy(&count);
+      ir_operand_destroy(&bytes);
+      ir_operand_destroy(&pointer);
+      return 0;
     }
 
     slice_name = ir_new_label_name(context, "slice");
@@ -4883,33 +4906,11 @@ static int ir_lower_new_expression(IRLoweringContext *context,
     return 0;
   }
 
-  if (allocated_type && allocated_type->meta_layout &&
-      allocated_type->meta_layout->allocator) {
-    IROperand bytes = ir_operand_int(allocation_size);
-    if (!ir_lower_live_note_own_allocator(allocated_type) ||
-        !ir_emit_layout_allocation(context, function, allocated_type, &bytes,
-                                   &destination, expression->location)) {
-      ir_operand_destroy(&destination);
-      return 0;
-    }
-  } else if (ir_lower_live_heap_type(allocated_type)) {
-    IROperand bytes = ir_operand_int(allocation_size);
-    if (!ir_lower_live_new(context, function, &destination, &bytes,
-                           allocated_type, NULL, expression->location)) {
-      ir_operand_destroy(&destination);
-      return 0;
-    }
-  } else {
-    IRInstruction instruction = {0};
-    instruction.op = IR_OP_NEW;
-    instruction.location = expression->location;
-    instruction.dest = destination;
-    instruction.rhs = ir_operand_int(allocation_size);
-    instruction.text = (char *)ir_backend_type_name(new_expression->type_name);
-    if (!ir_emit(context, function, &instruction)) {
-      ir_operand_destroy(&destination);
-      return 0;
-    }
+  IROperand bytes = ir_operand_int(allocation_size);
+  if (!ir_emit_layout_storage(context, function, allocated_type, &bytes, NULL,
+                              &destination, expression->location)) {
+    ir_operand_destroy(&destination);
+    return 0;
   }
 
   if (new_ref_type) {

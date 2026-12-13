@@ -234,6 +234,13 @@ static size_t meta_place_end_bit(const TypeMetaPlace *place,
          (place->width ? place->width : field_type->size * 8);
 }
 
+static const char *meta_layout_unusable(const TypeMetaLayout *layout) {
+  if (layout->refused || layout->region_count > 0) {
+    return layout->refused;
+  }
+  return "a layout has at least one region";
+}
+
 int type_apply_meta_layout(Type *type, TypeMetaLayout *layout, char *why,
                            size_t why_size) {
   TypeMetaPlace *ordered;
@@ -242,8 +249,9 @@ int type_apply_meta_layout(Type *type, TypeMetaLayout *layout, char *why,
     snprintf(why, why_size, "a layout applies to a struct");
     return 0;
   }
-  if (layout->region_count == 0) {
-    snprintf(why, why_size, "a layout has at least one region");
+  const char *unusable = meta_layout_unusable(layout);
+  if (unusable) {
+    snprintf(why, why_size, "%s", unusable);
     return 0;
   }
   if (layout->place_count != type->field_count) {

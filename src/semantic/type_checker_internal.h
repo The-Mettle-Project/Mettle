@@ -98,7 +98,8 @@ int type_checker_static_view_index_is_bounded(TypeChecker *checker,
                                               ASTNode *index, size_t extent);
 ASTNode *type_checker_declared_type_template(const char *name);
 void type_checker_reset_declared_type_templates(void);
-const Type *type_checker_find_custom_layout(const Type *type, int depth);
+const Type *type_checker_layout_that_cannot_cross(const Type *type,
+                                                  int in_memory, int depth);
 Type *type_checker_instantiate_declared_type(TypeChecker *checker,
                                              const char *base_name,
                                              const char *argument_text);
@@ -150,10 +151,10 @@ int type_checker_eval_fieldof(TypeChecker *checker, CallExpression *call,
                               SourceLocation location,
                               ComptimeValue *out_value);
 
-int type_checker_eval_layoutof(TypeChecker *checker, CallExpression *call,
 const char *type_checker_fold_import_str(TypeChecker *checker,
                                          ASTNode *expression, char *why,
                                          size_t why_size);
+int type_checker_eval_layoutof(TypeChecker *checker, CallExpression *call,
                                SourceLocation location, long long *out_digest);
 
 int type_checker_eval_comptime(TypeChecker *checker, ASTNode *expression,

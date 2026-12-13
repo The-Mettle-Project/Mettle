@@ -20,6 +20,7 @@ export struct Layout {
   places: Place[];
   allocator: string;
   releaser: string;
+  refused: string;
 }
 
 fn align_to(value: int64, alignment: int64) -> int64 {
@@ -210,4 +211,73 @@ fn parse_small(text: string) -> int64 {
   out.allocator = args[0];
   out.releaser = args[1];
   return out;
+}
+
+fn block_field_align(f: FieldInfo, rule: string, floor: int64) -> int64 {
+  if (f.layout > 0) { return f.align; }
+  var lanes: int64 = f.lanes;
+  if (f.count > 0 && f.count <= 4 && lanes == 1) { return vector_align(f.count, f.lane_size); }
+  var align: int64 = vector_align(lanes, f.lane_size);
+  if (f.count > 0 && align < floor) { return floor; }
+  return align;
+}
+
+fn vector_align(lanes: int64, lane_size: int64) -> int64 {
+  if (lanes == 1) { return lane_size; }
+  if (lanes == 2) { return 2 * lane_size; }
+  return 4 * lane_size;
+}
+
+fn block_field_refused(f: FieldInfo, rule: string, floor: int64) -> string {
+  if (f.layout > 1) {
+    return "field '{f.name}' keeps its fields in separate regions, and {rule} has one";
+  }
+  if (f.layout == 1) {
+    if (f.align % floor != 0) {
+      return "field '{f.name}' is aligned to {f.align}, and a struct inside {rule} is aligned to {floor}. Put @{rule} on '{f.type_name}'";
+    }
+    return "";
+  }
+  if (f.lanes == 0 || f.lanes > 4) {
+    return "field '{f.name}' holds a struct with the default layout. Put @{rule} on '{f.type_name}'";
+  }
+  if (f.count == 0 || (f.count <= 4 && f.lanes == 1)) { return ""; }
+  var held: int64 = f.size / f.count;
+  var wanted: int64 = align_to(held, block_field_align(f, rule, floor));
+  if (held != wanted) {
+    return "an element of '{f.name}' takes {held} bytes, and {rule} places one every {wanted}";
+  }
+  return "";
+}
+
+fn block_layout(t: TypeInfo, l: Layout, rule: string, floor: int64) -> Layout {
+  var out: Layout;
+  out.regions = new Region[1];
+  out.places = new Place[t.fields.length];
+  out.allocator = l.allocator;
+  out.releaser = l.releaser;
+  var offset: int64 = 0;
+  var widest: int64 = floor;
+  for i in 0..t.fields.length {
+    var f: FieldInfo = t.fields[i];
+    var refused: string = block_field_refused(f, rule, floor);
+    if (refused.length > 0 && out.refused.length == 0) { out.refused = refused; }
+    var align: int64 = block_field_align(f, rule, floor);
+    offset = align_to(offset, align);
+    out.places[i].field = f.name;
+    out.places[i].offset = offset;
+    offset = offset + f.size;
+    if (align > widest) { widest = align; }
+  }
+  out.regions[0].stride = align_to(offset, widest);
+  out.regions[0].align = widest;
+  return out;
+}
+
+@layout export fn std140(t: TypeInfo, l: Layout) -> Layout {
+  return block_layout(t, l, "std140", 16);
+}
+
+@layout export fn std430(t: TypeInfo, l: Layout) -> Layout {
+  return block_layout(t, l, "std430", 1);
 }

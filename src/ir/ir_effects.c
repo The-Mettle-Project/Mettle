@@ -94,6 +94,7 @@ int ir_effects_name_is_allocator(const char *name) {
       "malloc",        "calloc",          "realloc",  "aligned_alloc",
       "_aligned_malloc", "strdup",        "_strdup",  "wcsdup",
       "HeapAlloc",     "VirtualAlloc",    "mmap",     "mettle_heap_zeroed",
+      "mettle_heap_zeroed_aligned", "mettle_aligned_zeroed",
       NULL,
   };
   if (!name) {

@@ -811,6 +811,47 @@ static void layout_digest(const Type *type, uint64_t *hash, int depth) {
   }
 }
 
+Type *type_checker_layout_subject(TypeChecker *checker, const ASTNode *query) {
+  const CallExpression *call = query && query->type == AST_FUNCTION_CALL
+                                   ? (const CallExpression *)query->data
+                                   : NULL;
+  if (!checker || !call || call->object || !call->function_name ||
+      strcmp(call->function_name, "layoutof") != 0 ||
+      call->argument_count != 1 || !call->arguments[0]) {
+    return NULL;
+  }
+  ASTNode *argument = call->arguments[0];
+  if (argument->type == AST_IDENTIFIER && argument->data) {
+    Identifier *named = (Identifier *)argument->data;
+    type_checker_bake_local_sizes(checker, &named->name);
+    Type *type = type_checker_get_type_by_name(checker, named->name);
+    if (type) {
+      return type;
+    }
+  }
+  ComptimeValue owner = comptime_none();
+  if (!type_checker_eval_comptime(checker, argument, &owner) ||
+      owner.kind != COMPTIME_TYPE_REF) {
+    return NULL;
+  }
+  return type_checker_type_from_index(checker, owner.as.type_ref.type_index);
+}
+
+static int type_checker_eval_layout_member(const Type *type, const char *member,
+                                           ComptimeValue *out_value) {
+  if (strcmp(member, "size") == 0) {
+    *out_value = comptime_int((long long)type->size);
+  } else if (strcmp(member, "align") == 0) {
+    *out_value = comptime_int((long long)type->alignment);
+  } else if (strcmp(member, "regions") == 0) {
+    *out_value = comptime_int(
+        type->meta_layout ? (long long)type->meta_layout->region_count : 1);
+  } else {
+    return 0;
+  }
+  return 1;
+}
+
 int type_checker_eval_layoutof(TypeChecker *checker, CallExpression *call,
                                SourceLocation location,
                                long long *out_digest) {
@@ -1306,47 +1347,6 @@ static int comptime_call(TypeChecker *checker, ASTNode *expression,
 static int comptime_index(TypeChecker *checker, ASTNode *expression,
                           ComptimeValue *out_value);
 
-int type_checker_eval_comptime(TypeChecker *checker, ASTNode *expression,
-                               ComptimeValue *out_value) {
-  if (!checker || !expression || !out_value) {
-    return 0;
-  }
-  *out_value = comptime_none();
-
-  switch (expression->type) {
-  case AST_NUMBER_LITERAL: {
-    NumberLiteral *literal = (NumberLiteral *)expression->data;
-    if (!literal) {
-      return 0;
-    }
-    if (literal->is_float) {
-      *out_value = comptime_float(literal->float_value);
-    } else {
-      *out_value = comptime_int(literal->int_value);
-    }
-    return 1;
-  }
-
-  case AST_STRING_LITERAL: {
-    StringLiteral *literal = (StringLiteral *)expression->data;
-    if (!literal || !literal->value || strlen(literal->value) < literal->length) {
-      return 0;
-    }
-    *out_value = comptime_string(string_intern(literal->value));
-    return out_value->as.string.value != NULL;
-  }
-
-  case AST_IDENTIFIER: {
-    Identifier *identifier = (Identifier *)expression->data;
-    if (!identifier || !identifier->name) {
-      return 0;
-    }
-    Symbol *symbol = type_checker_resolve_identifier(checker, identifier);
-    if (eval_comptime_from_symbol(checker, symbol, out_value)) {
-      return 1;
-    }
-    Type *named = type_checker_get_type_by_name(checker, identifier->name);
-    if (named) {
 const char *type_checker_fold_import_str(TypeChecker *checker,
                                          ASTNode *expression, char *why,
                                          size_t why_size) {
@@ -1388,6 +1388,54 @@ const char *type_checker_fold_import_str(TypeChecker *checker,
   return NULL;
 }
 
+int type_checker_eval_comptime(TypeChecker *checker, ASTNode *expression,
+                               ComptimeValue *out_value) {
+  if (!checker || !expression || !out_value) {
+    return 0;
+  }
+  *out_value = comptime_none();
+
+  switch (expression->type) {
+  case AST_NUMBER_LITERAL: {
+    NumberLiteral *literal = (NumberLiteral *)expression->data;
+    if (!literal) {
+      return 0;
+    }
+    if (literal->is_float) {
+      *out_value = comptime_float(literal->float_value);
+    } else {
+      *out_value = comptime_int(literal->int_value);
+    }
+    return 1;
+  }
+
+  case AST_IMPORT_STR: {
+    char why[400];
+    return !type_checker_fold_import_str(checker, expression, why,
+                                         sizeof(why)) &&
+           type_checker_eval_comptime(checker, expression, out_value);
+  }
+
+  case AST_STRING_LITERAL: {
+    StringLiteral *literal = (StringLiteral *)expression->data;
+    if (!literal || !literal->value || strlen(literal->value) < literal->length) {
+      return 0;
+    }
+    *out_value = comptime_string(string_intern(literal->value));
+    return out_value->as.string.value != NULL;
+  }
+
+  case AST_IDENTIFIER: {
+    Identifier *identifier = (Identifier *)expression->data;
+    if (!identifier || !identifier->name) {
+      return 0;
+    }
+    Symbol *symbol = type_checker_resolve_identifier(checker, identifier);
+    if (eval_comptime_from_symbol(checker, symbol, out_value)) {
+      return 1;
+    }
+    Type *named = type_checker_get_type_by_name(checker, identifier->name);
+    if (named) {
       uint32_t index = type_checker_intern_type(checker, named);
       if (index == UINT32_MAX) {
         return 0;
@@ -1409,17 +1457,30 @@ const char *type_checker_fold_import_str(TypeChecker *checker,
 
   case AST_INDEX_EXPRESSION:
     return comptime_index(checker, expression, out_value);
-  case AST_IMPORT_STR: {
-    char why[400];
-    return !type_checker_fold_import_str(checker, expression, why,
-                                         sizeof(why)) &&
-           type_checker_eval_comptime(checker, expression, out_value);
-  }
-
 
   default:
     return 0;
   }
+}
+
+static int comptime_interpolated_part(TypeChecker *checker, ASTNode *part,
+                                      ComptimeValue *out_value) {
+  ComptimeValue value = comptime_none();
+  if (!type_checker_eval_comptime(checker, part, &value)) {
+    return 0;
+  }
+  if (value.kind == COMPTIME_INT) {
+    Type *type = type_checker_infer_type(checker, part);
+    if (!type || !type_checker_is_integer_type(type) ||
+        type->kind == TYPE_BOOL || type->kind == TYPE_CHAR ||
+        (type->kind == TYPE_UINT64 && value.as.int_value < 0)) {
+      return 0;
+    }
+    const char *text = comptime_text_of(checker, value);
+    value = comptime_string(text ? string_intern(text) : NULL);
+  }
+  *out_value = value;
+  return value.kind == COMPTIME_STRING && value.as.string.value;
 }
 
 static int comptime_call(TypeChecker *checker, ASTNode *expression,
@@ -1463,26 +1524,6 @@ static int comptime_call(TypeChecker *checker, ASTNode *expression,
     return type_checker_eval_fieldof(checker, call, expression->location,
                                      out_value);
   }
-static int comptime_interpolated_part(TypeChecker *checker, ASTNode *part,
-                                      ComptimeValue *out_value) {
-  ComptimeValue value = comptime_none();
-  if (!type_checker_eval_comptime(checker, part, &value)) {
-    return 0;
-  }
-  if (value.kind == COMPTIME_INT) {
-    Type *type = type_checker_infer_type(checker, part);
-    if (!type || !type_checker_is_integer_type(type) ||
-        type->kind == TYPE_BOOL || type->kind == TYPE_CHAR ||
-        (type->kind == TYPE_UINT64 && value.as.int_value < 0)) {
-      return 0;
-    }
-    const char *text = comptime_text_of(checker, value);
-    value = comptime_string(text ? string_intern(text) : NULL);
-  }
-  *out_value = value;
-  return value.kind == COMPTIME_STRING && value.as.string.value;
-}
-
   if (strcmp(call->function_name, "layoutof") == 0) {
     long long digest = 0;
     if (!type_checker_eval_layoutof(checker, call, expression->location,
@@ -1506,6 +1547,10 @@ static int comptime_interpolated_part(TypeChecker *checker, ASTNode *part,
     *out_value = comptime_string(string_intern(text));
     checker->comptime_text_bytes += strlen(text);
     return out_value->as.string.value != NULL;
+  }
+  if (strcmp(call->function_name, "__mtl_interp") == 0 &&
+      call->argument_count == 1) {
+    return comptime_interpolated_part(checker, call->arguments[0], out_value);
   }
   return comptime_string_call(checker, call, out_value);
 }
@@ -1547,11 +1592,11 @@ static int type_checker_eval_comptime_member(TypeChecker *checker,
   if (!member || !member->object || !member->member) {
     return 0;
   }
-  ComptimeValue owner = comptime_none();
-  if (strcmp(call->function_name, "__mtl_interp") == 0 &&
-      call->argument_count == 1) {
-    return comptime_interpolated_part(checker, call->arguments[0], out_value);
+  const Type *laid_out = type_checker_layout_subject(checker, member->object);
+  if (laid_out) {
+    return type_checker_eval_layout_member(laid_out, member->member, out_value);
   }
+  ComptimeValue owner = comptime_none();
   if (!type_checker_eval_comptime(checker, member->object, &owner)) {
     return 0;
   }

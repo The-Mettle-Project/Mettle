@@ -703,6 +703,63 @@ static const Type *lookup_qualified(TypeChecker *checker,
   return NULL;
 }
 
+static size_t field_offset(const Type *type, const char *field, Image *image);
+
+static int type_is_lane(const Type *type) {
+  return type->kind == TYPE_POINTER || type->kind == TYPE_BOOL ||
+         (type->kind >= TYPE_INT8 && type->kind <= TYPE_FLOAT64) ||
+         type->kind == TYPE_FLOAT16 || type->kind == TYPE_BFLOAT16;
+}
+
+static size_t type_equal_lanes(const Type *type, const Type **lane) {
+  *lane = NULL;
+  if (!type) {
+    return 0;
+  }
+  if (type_is_lane(type)) {
+    *lane = type;
+    return 1;
+  }
+  if (type->kind == TYPE_ARRAY && type->base_type &&
+      type_is_lane(type->base_type)) {
+    *lane = type->base_type;
+    return type->array_size;
+  }
+  if (type->kind != TYPE_STRUCT || type->meta_layout ||
+      type->field_count == 0) {
+    return 0;
+  }
+  for (size_t i = 0; i < type->field_count; i++) {
+    const Type *field = type->field_types[i];
+    if (!field || !type_is_lane(field) || field->kind != type->field_types[0]->kind) {
+      return 0;
+    }
+  }
+  *lane = type->field_types[0];
+  return type->field_count;
+}
+
+static void put_field_shape(Image *image, const Type *field_info, size_t at,
+                            const Type *owner, size_t index) {
+  const Type *held = owner->field_types ? owner->field_types[index] : NULL;
+  const Type *lane = NULL;
+  const Type *element = held;
+  size_t count = 0;
+  if (held && held->kind == TYPE_ARRAY && held->base_type) {
+    element = held->base_type;
+    count = held->array_size;
+  }
+  size_t lanes = type_equal_lanes(element, &lane);
+  image_put_u64(image, at + field_offset(field_info, "count", image), count);
+  image_put_u64(image, at + field_offset(field_info, "lanes", image), lanes);
+  image_put_u64(image, at + field_offset(field_info, "lane_size", image),
+                lane ? lane->size : 0);
+  image_put_u64(image, at + field_offset(field_info, "layout", image),
+                element && element->meta_layout
+                    ? element->meta_layout->region_count
+                    : 0);
+}
+
 static size_t field_offset(const Type *type, const char *field, Image *image) {
   int index = type ? type_get_field_index(type, field) : -1;
   if (index < 0 || !type->field_offsets) {
@@ -1063,6 +1120,7 @@ static int build_image(Reflect *reflect, const char *root_file,
                               type->field_types[f]->base_type
                           ? type->field_types[f]->base_type->alignment
                           : 0);
+        put_field_shape(&image, field_info_type, fbase, type, f);
       }
     }
     put_slice(&image, base + field_offset(type_info_type, "fields", &image),
@@ -2026,6 +2084,7 @@ static void meta_put_held_types(MetaImage *m, size_t root, const Type **seen,
                     held ? (unsigned long long)held->size : 0);
       image_put_u64(image, at + field_offset(field_info, "align", image),
                     held ? (unsigned long long)held->alignment : 0);
+      put_field_shape(image, field_info, at, type, f);
     }
     put_slice(image, base + field_offset(info, "fields", image), fields,
               field_count);

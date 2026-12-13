@@ -1697,6 +1697,44 @@ void *malloc(mt_size size) {
   return memory;
 }
 
+#define MT_ALIGNED_NATURAL 4096u
+#define MT_ALIGNED_LIMIT ((mt_size)1 << 30)
+#define MT_ALIGNED_LARGE ((mt_size)MT_WIN_LARGE_MIN + 1u)
+#define MT_WIN_ALIGNED_MARK 0x9E3779B97F4A7C15ull
+
+typedef struct MtWinAligned {
+  mt_u64 mark;
+  void *raw;
+  mt_size size;
+  mt_u64 unused;
+} MtWinAligned;
+
+static MtWinAligned *mt_win_aligned_of(void *memory) {
+  MtWinAligned *block = (MtWinAligned *)memory - 1;
+  if (((mt_size)memory & (sizeof(MtWinAligned) - 1)) ||
+      block->mark != ((mt_u64)(mt_size)memory ^ MT_WIN_ALIGNED_MARK)) {
+    return MT_NULL;
+  }
+  return block;
+}
+
+static void *mt_win_aligned_large(mt_size alignment, mt_size size) {
+  char *raw = (char *)HeapAlloc(GetProcessHeap(), 0,
+                                size + alignment + sizeof(MtWinAligned));
+  mt_size at;
+  MtWinAligned *block;
+  if (!raw) {
+    return MT_NULL;
+  }
+  at = ((mt_size)raw + sizeof(MtWinAligned) + alignment - 1) & ~(alignment - 1);
+  block = (MtWinAligned *)at - 1;
+  block->mark = (mt_u64)at ^ MT_WIN_ALIGNED_MARK;
+  block->raw = raw;
+  block->size = size;
+  mt_allocation_count++;
+  return (void *)at;
+}
+
 void *calloc(mt_size count, mt_size size) {
   if (size && count > MT_SIZE_MAX / size) {
     return MT_NULL;
@@ -1757,7 +1795,12 @@ void free(void *memory) {
     }
     return;
   }
+  MtWinAligned *aligned = mt_win_aligned_of(memory);
   mt_free_count++;
+  if (aligned) {
+    aligned->mark = 0;
+    memory = aligned->raw;
+  }
   HeapFree(GetProcessHeap(), 0, memory);
 }
 
@@ -1793,6 +1836,22 @@ void *realloc(void *memory, mt_size size) {
     }
     free(memory);
     return replacement;
+  }
+  MtWinAligned *aligned = mt_win_aligned_of(memory);
+  if (aligned) {
+    if (size <= aligned->size) {
+      return memory;
+    }
+    void *grown = malloc(size);
+    if (!grown) {
+      return MT_NULL;
+    }
+    memcpy(grown, memory, aligned->size);
+    if (mt_live_moved_hook) {
+      mt_live_moved_hook(memory, grown);
+    }
+    free(memory);
+    return grown;
   }
   {
     void *moved = HeapReAlloc(GetProcessHeap(), 0, memory, size);
@@ -3856,6 +3915,9 @@ int mprotect(void *address, mt_size length, int protection) {
 
 #define MT_HEAP_CLASS_COUNT MT_HEAP_CLASS_LIMIT
 #define MT_HEAP_LARGE_MIN ((mt_size)131072)
+#define MT_ALIGNED_NATURAL 4096u
+#define MT_ALIGNED_LARGE (MT_HEAP_LARGE_MIN + 1u)
+#define MT_ALIGNED_LIMIT MT_HEAP_REGION
 #define MT_HEAP_COUNT_STEP 256
 #define MT_HEAP_REGION_SHIFT 22
 #define MT_HEAP_REGION ((mt_size)1 << MT_HEAP_REGION_SHIFT)
@@ -8527,11 +8589,48 @@ void mt_run_atexit(void) {
 }
 
 void *aligned_alloc(mt_size alignment, mt_size size) {
-  if (alignment > 16) {
+  mt_size bytes = size ? size : 1;
+  void *memory;
+  if (!alignment || (alignment & (alignment - 1)) ||
+      alignment > MT_ALIGNED_LIMIT) {
     mt_errno_value = 22;
     return MT_NULL;
   }
-  return malloc(size ? size : 1);
+  if (alignment <= 16) {
+    return malloc(bytes);
+  }
+  if (bytes > MT_SIZE_MAX - 2 * alignment - MT_ALIGNED_LARGE) {
+    return MT_NULL;
+  }
+  bytes = (bytes + alignment - 1) & ~(alignment - 1);
+  if (alignment > MT_ALIGNED_NATURAL && bytes < MT_ALIGNED_LARGE) {
+    bytes = MT_ALIGNED_LARGE;
+  }
+#if defined(_WIN32)
+  if (bytes >= MT_ALIGNED_LARGE) {
+    return mt_win_aligned_large(alignment, bytes);
+  }
+#endif
+  memory = malloc(bytes);
+#if defined(_WIN32)
+  if (memory && ((mt_size)memory & (alignment - 1))) {
+    free(memory);
+    memory = mt_win_aligned_large(alignment, bytes);
+  }
+#endif
+  return memory;
+}
+
+void *mettle_aligned_zeroed(mt_i64 bytes, mt_i64 alignment) {
+  void *memory;
+  if (bytes < 0 || alignment <= 0) {
+    return MT_NULL;
+  }
+  memory = aligned_alloc((mt_size)alignment, (mt_size)bytes);
+  if (memory) {
+    memset(memory, 0, (mt_size)bytes);
+  }
+  return memory;
 }
 
 int mblen(const char *s, mt_size n) {

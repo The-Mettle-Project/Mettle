@@ -145,7 +145,11 @@ export fn mettle_heap_free(p: rawptr) {
   if (p == 0 || !mettle_heap_owns(p)) {
     return;
   }
-  var block: int64 = mettle_heap_block_of(p);
+  var owner: rawptr = mettle_heap_owner_of(p);
+  var block: int64 = mettle_heap_block_of(owner);
+  if (owner != p) {
+    mettle_heap_set_next(mettle_heap_block_of(p), mettle_heap_none());
+  }
   var prev: int64 = mettle_heap_none();
   var next: int64 = g_mettle_heap_free;
   while (next != mettle_heap_none() && next < block) {
@@ -193,6 +197,37 @@ export fn mettle_heap_zeroed(n: int64) -> rawptr {
   return p;
 }
 
+fn mettle_heap_most() -> int64 { return (int64)0x7FFFFFFFFFFF0000; }
+
+fn mettle_heap_aligned_mark() -> int64 { return (int64)-2; }
+
+fn mettle_heap_owner_of(p: rawptr) -> rawptr {
+  var block: int64 = mettle_heap_block_of(p);
+  if (mettle_heap_next_of(block) != mettle_heap_aligned_mark()) {
+    return p;
+  }
+  return mettle_heap_payload(mettle_heap_size_of(block));
+}
+
+export fn mettle_heap_zeroed_aligned(n: int64, align: int64) -> rawptr {
+  if (n < (int64)0 || align <= (int64)0 || n > mettle_heap_most() - align) {
+    return 0;
+  }
+  var raw: rawptr = mettle_heap_alloc(n + align);
+  if (raw == 0) {
+    return 0;
+  }
+  var base: int64 = (int64)raw;
+  var at: int64 = (base + align - (int64)1) & ~(align - (int64)1);
+  if (at != base) {
+    var block: int64 = mettle_heap_block_of((rawptr)at);
+    mettle_heap_set_size(block, mettle_heap_block_of(raw));
+    mettle_heap_set_next(block, mettle_heap_aligned_mark());
+  }
+  mettle_heap_clear((rawptr)at, n);
+  return (rawptr)at;
+}
+
 export fn mettle_heap_calloc(count: int64, size: int64) -> rawptr {
   if (count < (int64)0 || size < (int64)0) {
     return 0;
@@ -210,8 +245,9 @@ export fn mettle_heap_realloc(p: rawptr, n: int64) -> rawptr {
   if (p == 0) {
     return mettle_heap_alloc(n);
   }
-  var have: int64 = mettle_heap_size_of(mettle_heap_block_of(p)) -
-                    mettle_heap_header();
+  var owner: rawptr = mettle_heap_owner_of(p);
+  var have: int64 = mettle_heap_size_of(mettle_heap_block_of(owner)) -
+                    mettle_heap_header() - ((int64)p - (int64)owner);
   if (n >= (int64)0 && n <= have) {
     return p;
   }

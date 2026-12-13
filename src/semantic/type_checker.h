@@ -500,6 +500,8 @@ long long type_checker_layout_digest(const Type *type);
 int type_checker_eval_layoutof(TypeChecker *checker, CallExpression *call,
                                SourceLocation location, long long *out_digest);
 
+Type *type_checker_layout_subject(TypeChecker *checker, const ASTNode *query);
+
 int type_checker_eval_comptime(TypeChecker *checker, ASTNode *expression,
                                ComptimeValue *out_value);
 

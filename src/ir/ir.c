@@ -3889,8 +3889,10 @@ int ir_program_route_to_heap(IRProgram *program, int by_link_name) {
           }
         }
 
-        IROperand *args = (IROperand *)calloc(1, sizeof(IROperand));
-        char *callee = mettle_strdup("mettle_heap_zeroed");
+        int aligned = insn->lhs.kind == IR_OPERAND_INT;
+        IROperand *args = (IROperand *)calloc(2, sizeof(IROperand));
+        char *callee = mettle_strdup(aligned ? "mettle_heap_zeroed_aligned"
+                                             : "mettle_heap_zeroed");
         if (!args || !callee) {
           free(args);
           free(callee);
@@ -3901,6 +3903,11 @@ int ir_program_route_to_heap(IRProgram *program, int by_link_name) {
         insn->text = callee;
         insn->arguments = args;
         insn->argument_count = 1;
+        if (aligned) {
+          args[1] = insn->lhs;
+          insn->argument_count = 2;
+          insn->lhs = ir_operand_none();
+        }
         insn->op = IR_OP_CALL;
         memset(&insn->rhs, 0, sizeof(insn->rhs));
         insn->rhs.kind = IR_OPERAND_NONE;

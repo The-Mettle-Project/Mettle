@@ -3700,7 +3700,8 @@ static void mem_check_returned_storage(MemCtx *ctx, ASTNode *value) {
                             strlen(STATIC_INIT_PREFIX)) == 0;
   if (!static_init && length > 2 &&
       strcmp(return_type + length - 2, "[]") == 0 && value &&
-      value->type == AST_AGGREGATE_LITERAL) {
+      value->type == AST_AGGREGATE_LITERAL && value->data &&
+      !((const AggregateLiteral *)value->data)->field_names) {
     mem_fail(ctx, MEM_MODE_LOCAL, "M0103", value->location,
              "a view of this frame", value->location,
              "the literal's elements live in this function's frame",

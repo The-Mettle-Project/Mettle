@@ -1,0 +1,66 @@
+import "std/io";
+import "std/mem";
+import "std/layout";
+
+@layout fn cache_line(t: TypeInfo, l: Layout) -> Layout {
+  var out: Layout = layout_default(t);
+  out.regions[0].align = 64;
+  out.regions[0].stride = (out.regions[0].stride + 63) / 64 * 64;
+  return out;
+}
+
+var taken: int64 = 0;
+fn pool_take(bytes: int64, align: int64) -> rawptr {
+  taken = taken + bytes;
+  return calloc(bytes, 1);
+}
+fn pool_give(p: rawptr) { free(p); }
+
+@cache_line struct Cell { v: int64; }
+@soa struct Sample { x: int32; y: float64; }
+@allocate_with(pool_take, pool_give) struct Pooled { a: int64; }
+struct Plain { a: int32; b: int64; }
+
+fn over<T>(room: rawptr, n: int64) -> T[] { return { data: room, length: n }; }
+
+fn misplaced(p: rawptr) -> int32 {
+  return if ((int64)p % layoutof(Cell).align == 0) 0 else 1;
+}
+
+fn main() -> int32 {
+  var bad: int32 = 0;
+  for i in 0..200 {
+    var n: int64 = (int64)(i % 9 + 1) * (if (i % 50 == 0) (int64)5000 else (int64)1);
+    var one = new Cell;
+    var many = new Cell[n];
+    var same = alloc<Cell>(n);
+    if (same.data == 0) { return 1; }
+    bad = bad + misplaced(one) + misplaced(many.data) + misplaced(same.data);
+    for j in 0..n {
+      if (many[j].v != 0 || same[j].v != 0) { bad = bad + 1; }
+      many[j].v = j;
+      same[j].v = j;
+    }
+    var grown: Cell* = realloc(same.data, layoutof(Cell).bytes(n * 2));
+    if (grown == 0) { return 1; }
+    if (grown[n - 1].v != n - 1) { bad = bad + 1; }
+    free(one);
+    free(many.data);
+    free(grown);
+  }
+  var samples = alloc<Sample>(8);
+  samples[7].y = 2.5;
+  samples[0].x = 4;
+  var pooled = alloc<Pooled>(3);
+  pooled[2].a = 9;
+  println("{bad} {layoutof(Cell).align} {layoutof(Cell).size} {layoutof(Sample).regions} {layoutof(Sample).bytes(8)} {samples[7].y} {samples[0].x} {taken} {pooled[2].a}");
+  var room = malloc(layoutof(Sample).bytes(4));
+  if (room == 0) { return 1; }
+  var view = over<Sample>(room, 4);
+  view[3].y = 1.5;
+  println("{view[3].y} {layoutof(Plain).bytes(3)}");
+  free(room);
+  free(samples.data);
+  free(pooled.data);
+  return bad;
+}

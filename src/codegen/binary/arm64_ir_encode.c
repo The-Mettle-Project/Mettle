@@ -3072,6 +3072,8 @@ static int encode_runtime_instruction(const Arm64Scope *scope,
   }
   case IR_OP_NEW: {
     Arm64Reg size_reg = object ? ARM64_X1 : ARM64_X0;
+    uint64_t alignment =
+        in->lhs.kind == IR_OPERAND_INT ? (uint64_t)in->lhs.int_value : 1;
     if (in->rhs.kind == IR_OPERAND_NONE ||
         (in->rhs.kind == IR_OPERAND_INT && in->rhs.int_value <= 0)) {
       emit_imm(e, size_reg, 8);
@@ -3080,11 +3082,25 @@ static int encode_runtime_instruction(const Arm64Scope *scope,
     } else {
       load_into(e, slots, &in->rhs, size_reg);
     }
-    if (object) {
+    if (object && alignment > 1) {
+      arm64_emit_mov(e, 1, ARM64_X0, ARM64_X1);
+      emit_imm(e, ARM64_X1, alignment);
+      if (!emit_external_call(e, object, prog, "mettle_aligned_zeroed")) break;
+    } else if (object) {
       emit_imm(e, ARM64_X0, 1);
       if (!emit_external_call(e, object, prog, "calloc")) break;
     } else if (fns) {
+      if (alignment > 1) {
+        emit_imm(e, ARM64_X9, alignment);
+        arm64_emit_word(e, arm64_add_reg(1, ARM64_X0, ARM64_X0, ARM64_X9));
+      }
       arm64_emit_bl(e, label_for(e, fns, RUNTIME_STUBS[STUB_MALLOC].name));
+      if (alignment > 1) {
+        emit_imm(e, ARM64_X9, alignment - 1);
+        arm64_emit_word(e, arm64_add_reg(1, ARM64_X0, ARM64_X0, ARM64_X9));
+        emit_imm(e, ARM64_X9, ~(alignment - 1));
+        arm64_emit_word(e, arm64_and_reg(1, ARM64_X0, ARM64_X0, ARM64_X9));
+      }
     } else {
       arm64_fail(e, "'%s' allocates, but this path lowers one function in "
                     "isolation", fn->name);
