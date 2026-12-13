@@ -4212,6 +4212,38 @@ static int mono_names_plain_function(MonoContext *ctx, const char *name) {
   return 0;
 }
 
+static int mono_receiver_is_value(MonoContext *ctx, ASTNode *receiver,
+                                  MonoVarEnv *env) {
+  char *type = NULL;
+  int is_value = receiver->type != AST_IDENTIFIER;
+  if (!is_value) {
+    type = mono_static_type_of(ctx, receiver, env);
+    is_value = type != NULL;
+  }
+  free(type);
+  return is_value;
+}
+
+static GenericDef *mono_generic_called(MonoContext *ctx, CallExpression *call,
+                                       MonoVarEnv *env) {
+  GenericDef *def;
+  if (!call || call->type_arg_count > 0 || !call->function_name) {
+    return NULL;
+  }
+  def = find_generic_def(ctx, call->function_name);
+  if (!def || def->is_struct || def->type_param_count == 0 || !def->node ||
+      !def->node->data) {
+    return NULL;
+  }
+  if (call->object) {
+    return mono_receiver_is_value(ctx, call->object, env) ? NULL : def;
+  }
+  return mono_env_find(env, call->function_name) ||
+                 mono_names_plain_function(ctx, call->function_name)
+             ? NULL
+             : def;
+}
+
 static int mono_infer_call_type_args(MonoContext *ctx, ASTNode *node,
                                      MonoVarEnv *env) {
   CallExpression *call = (CallExpression *)node->data;
@@ -4221,19 +4253,11 @@ static int mono_infer_call_type_args(MonoContext *ctx, ASTNode *node,
   size_t i;
   int ok = 1;
 
-  if (!call || call->type_arg_count > 0 || !call->function_name ||
-      (!call->object && mono_env_find(env, call->function_name))) {
-    return 1;
-  }
-  def = find_generic_def(ctx, call->function_name);
-  if (!def || def->is_struct || def->type_param_count == 0 || !def->node ||
-      (!call->object && mono_names_plain_function(ctx, call->function_name))) {
+  def = mono_generic_called(ctx, call, env);
+  if (!def) {
     return 1;
   }
   fd = (FunctionDeclaration *)def->node->data;
-  if (!fd) {
-    return 1;
-  }
 
   bindings = calloc(def->type_param_count, sizeof(MonoTypeBinding));
   if (!bindings) {

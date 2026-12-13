@@ -1,7 +1,19 @@
 import "std/io";
 import "std/mem";
 
+struct Arena {
+  used: int64;
+  method alloc(bytes: int64) -> int64 {
+    this.used = this.used + bytes;
+    return this.used;
+  }
+}
+
 fn alloc(n: int64) -> int32* { return malloc(n * 4); }
+
+fn through(arena: Arena*, wide: bool) -> int64 {
+  return arena->alloc((if (wide) 5 else 1) * 4);
+}
 
 fn main() -> int32 {
   var mine = alloc(4);
@@ -10,7 +22,11 @@ fn main() -> int32 {
   var theirs = alloc<int32>(4);
   if (theirs.data == 0) { return 1; }
   theirs[3] = 8;
-  println("{mine[3]} {theirs[3]} {theirs.length}");
+  var arena: Arena;
+  arena.used = 0;
+  var first: int64 = through(&arena, true);
+  var second: int64 = arena.alloc(4);
+  println("{mine[3]} {theirs[3]} {theirs.length} {first} {second}");
   free(mine);
   free(theirs.data);
   return 0;
