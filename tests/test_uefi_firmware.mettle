@@ -175,8 +175,14 @@ fn check_network() {
   for b in 0..6 { arp[8 + b] = mac[b]; }
   arp[14] = 10; arp[15] = 0; arp[16] = 2; arp[17] = 15;
   arp[24] = 10; arp[25] = 0; arp[26] = 2; arp[27] = 2;
-  var sent: bool = efi_network_send(network, &broadcast[0], EFI_ETHERTYPE_ARP, (rawptr)&arp[0], 28);
-  var got: int64 = efi_network_wait(network, (rawptr)&frame[0], 1600, 3000000);
+  var sent: bool = false;
+  var got: int64 = 0;
+  var tries: int32 = 0;
+  while (tries < 10 && (got <= 0 || frame[12] != 8 || frame[13] != 6)) {
+    sent = efi_network_send(network, &broadcast[0], EFI_ETHERTYPE_ARP, (rawptr)&arp[0], 28);
+    got = efi_network_wait(network, (rawptr)&frame[0], 1600, 1000000);
+    tries = tries + 1;
+  }
   println("arp sent {sent} reply={got > 0} ethertype {frame[12]:02x}{frame[13]:02x} opcode {frame[21]}");
   efi_network_close(network);
 }
