@@ -1,0 +1,98 @@
+import "std/io";
+
+struct HiHello
+{
+
+}
+
+struct Pair
+{
+  a: int32;
+  b: int32;
+
+  method sum() -> int32
+  {
+    return this.a + this.b;
+  }
+}
+
+struct Box<T>
+
+{
+  value: T;
+}
+
+enum Color
+{
+  Red,
+  Green
+}
+
+enum Shape
+{
+  Dot,
+  Line(int32)
+}
+
+trait Sized
+{
+  fn size_of_it(self: Self) -> int32;
+}
+
+impl Sized for Pair
+{
+  fn size_of_it(self: Pair) -> int32
+  {
+    return 2;
+  }
+}
+
+fn length(s: Shape) -> int32
+{
+  match (s)
+  {
+    case Line(n):
+    {
+      return n;
+    }
+    case Dot:
+    {
+      return 0;
+    }
+  }
+}
+
+fn main() -> int32
+{
+  var total: int32 = 0;
+  defer
+  {
+    println("last");
+  }
+  for (var i: int32 = 0; i < 3; i = i + 1)
+  {
+    total = total + i;
+  }
+  for j in 0..4
+  {
+    total = total + j;
+  }
+  for c in "ab"
+
+  {
+    total = total + 1;
+  }
+  var twice: fn(int32) -> int32 = fn(x: int32) -> int32
+  {
+    return x * 2;
+  };
+  asm
+  {
+    nop
+  }
+  var p: Pair = { a: 3, b: 4 };
+  var box: Box<int32>;
+  box.value = 5;
+  println("{total} {p.sum()} {box.value} {twice(6)} {length(Shape.Line(8))} {(int32)Color.Green}");
+  return 0;
+}

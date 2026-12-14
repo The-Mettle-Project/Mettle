@@ -2074,6 +2074,7 @@ $cases = @(
       'selectors: missed, fixable, proven, loops, calls'
     )
   },
+  @{ Name = "err_struct_without_brace"; Path = "tests/err_struct_without_brace.mettle"; ShouldSucceed = $false; Pattern = "(?s)err_struct_without_brace.mettle:1:15.*Expected '\{', found the end of the line" },
   @{ Name = "err_decorator_on_loop"; Path = "tests/err_decorator_on_loop.mettle"; ShouldSucceed = $false; Pattern = "apply to a function, not a loop" },
   @{ Name = "err_decorator_unknown"; Path = "tests/err_decorator_unknown.mettle"; ShouldSucceed = $false; Pattern = "Unknown decorator after" },
   @{ Name = "err_decorator_conflict"; Path = "tests/err_decorator_conflict.mettle"; ShouldSucceed = $false; Pattern = "mutually exclusive" },
@@ -4743,6 +4744,7 @@ foreach ($printed in @(
     @{ Name = "test_constants_from_types"; Expect = @("0 1 2 Dot Empty 3 3 4 16 64 64 64 64"); Modes = @("") },
     @{ Name = "test_layout_gpu_blocks"; Expect = @("2.5 3.0 7.0", "5 2.5"); Modes = @("", "-O", "--release") },
     @{ Name = "test_layout_alloc"; Expect = @("0 64 64 2 96 2.5 4 24 9", "1.5 48"); Modes = @("", "-O", "--release", "--safe", "--native-heap", "--release --native-heap") },
+    @{ Name = "test_brace_on_next_line"; Expect = @("11 7 5 12 8 1", "last"); Modes = @("", "--release") },
     @{ Name = "test_own_alloc_beside_std"; Expect = @("7 8 4 20 24"); Modes = @("") },
     @{ Name = "test_files_while_compiling"; Expect = @("first=6 second=11 11 115 6"); Modes = @("", "--release") })) {
   foreach ($printedMode in $printed.Modes) {

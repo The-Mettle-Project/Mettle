@@ -49,6 +49,8 @@ static void parser_sink_function_body(Parser *parser, ASTNode *body,
                                       int *out_must_yield);
 static ASTNode *parser_open_block_around(ASTNode *statement);
 
+static void parser_reach_open_brace(Parser *parser);
+
 static void parser_skip_chain_continuation(Parser *parser) {
   while (parser->current_token.type == TOKEN_NEWLINE &&
          parser->peek_token.type == TOKEN_NEWLINE) {
@@ -306,6 +308,7 @@ int parser_match(Parser *parser, TokenType type) {
 
 static const char *const TOKEN_TYPE_NAMES[TOKEN_KIND_COUNT] = {
     [TOKEN_EOF] = "end of file",
+    [TOKEN_NEWLINE] = "the end of the line",
     [TOKEN_IDENTIFIER] = "identifier",
     [TOKEN_NUMBER] = "number",
     [TOKEN_STRING] = "string",
@@ -585,6 +588,9 @@ int parser_expect(Parser *parser, TokenType type) {
   if (!parser)
     return 0;
 
+  if (type == TOKEN_LBRACE) {
+    parser_reach_open_brace(parser);
+  }
   if (parser->current_token.type == type) {
     parser_advance(parser);
     return 1;
@@ -3221,6 +3227,29 @@ static void parser_restore_state(Parser *parser,
                                  const ParserSavedState *state);
 static void parser_discard_saved_state(ParserSavedState *state);
 
+static void parser_reach_open_brace(Parser *parser) {
+  TokenType previous = parser->previous_token_type;
+  int saw_lexical_error = parser->saw_lexical_error;
+  size_t lexical_error_line = parser->last_lexical_error_line;
+  ParserSavedState saved;
+  if (parser->current_token.type != TOKEN_NEWLINE) {
+    return;
+  }
+  saved = parser_save_state(parser);
+  parser->error_reporter = NULL;
+  while (parser->current_token.type == TOKEN_NEWLINE) {
+    parser_advance(parser);
+  }
+  parser->error_reporter = saved.error_reporter;
+  if (parser->current_token.type != TOKEN_LBRACE) {
+    parser_restore_state(parser, &saved);
+    parser->previous_token_type = previous;
+    parser->saw_lexical_error = saw_lexical_error;
+    parser->last_lexical_error_line = lexical_error_line;
+  }
+  parser_discard_saved_state(&saved);
+}
+
 static int parser_at_composed_name(Parser *parser) {
   return parser->comptime_depth > 0 &&
          parser_is_identifier_like(parser->current_token.type) &&
@@ -3499,6 +3528,7 @@ static ASTNode *parser_parse_comptime_for(Parser *parser, int declarations) {
     }
   }
 
+  parser_reach_open_brace(parser);
   if (parser->current_token.type != TOKEN_LBRACE) {
     parser_set_error(parser, "Expected '{' to open the 'comptime for' body");
     free(binding_name);
@@ -3982,6 +4012,7 @@ static ASTNode *parser_parse_defer_or_errdefer(Parser *parser,
     return NULL;
   }
 
+  parser_reach_open_brace(parser);
   if (parser->current_token.type == TOKEN_SEMICOLON ||
       parser->current_token.type == TOKEN_NEWLINE) {
     char msg[PARSER_ERROR_BUF_SIZE];
@@ -5515,10 +5546,13 @@ static ASTNode *parser_parse_lambda_expression(Parser *parser) {
   } else if (parser->current_token.type == TOKEN_EQUALS) {
     parser_advance(parser);
     body = parser_parse_expression_body(parser);
-  } else if (parser->current_token.type == TOKEN_LBRACE) {
-    body = parser_parse_block(parser);
   } else {
-    parser_set_error(parser, "Expected '{' to begin lambda body");
+    parser_reach_open_brace(parser);
+    if (parser->current_token.type == TOKEN_LBRACE) {
+      body = parser_parse_block(parser);
+    } else {
+      parser_set_error(parser, "Expected '{' to begin lambda body");
+    }
   }
   if (!body) {
     for (size_t i = 0; i < param_count; i++) {
@@ -8462,14 +8496,7 @@ ASTNode *parser_parse_function_declaration(Parser *parser) {
 
   ASTNode *body = NULL;
   int must_yield = 0;
-  while (parser->current_token.type == TOKEN_NEWLINE &&
-         parser->peek_token.type == TOKEN_NEWLINE) {
-    parser_advance(parser);
-  }
-  if (parser->current_token.type == TOKEN_NEWLINE &&
-      parser->peek_token.type == TOKEN_LBRACE) {
-    parser_advance(parser);
-  }
+  parser_reach_open_brace(parser);
   if (expression_body) {
     int outer_kernel_body = parser->in_kernel_body;
     const AstKernelRoles *outer_roles = parser->kernel_roles;
@@ -8652,6 +8679,7 @@ ASTNode *parser_parse_trait_declaration(Parser *parser) {
     return NULL;
   }
 
+  parser_reach_open_brace(parser);
   if (parser->current_token.type == TOKEN_LBRACE) {
     parser_advance(parser);
     while (parser->current_token.type != TOKEN_RBRACE &&
@@ -8744,6 +8772,7 @@ ASTNode *parser_parse_impl_declaration(Parser *parser) {
     return NULL;
   }
 
+  parser_reach_open_brace(parser);
   if (parser->current_token.type == TOKEN_LBRACE) {
     char help[PARSER_ERROR_BUF_SIZE];
     snprintf(help, sizeof(help),
@@ -8771,6 +8800,7 @@ ASTNode *parser_parse_impl_declaration(Parser *parser) {
     return NULL;
   }
 
+  parser_reach_open_brace(parser);
   if (parser->current_token.type == TOKEN_LBRACE) {
     parser_advance(parser);
     while (parser->current_token.type != TOKEN_RBRACE &&
@@ -9351,6 +9381,7 @@ ASTNode *parser_parse_inline_asm(Parser *parser) {
     return NULL;
   }
 
+  parser_reach_open_brace(parser);
   if (!parser_match(parser, TOKEN_LBRACE)) {
     parser_set_error(parser, "expected '{' to open an asm block");
     return NULL;
@@ -10497,6 +10528,7 @@ static ASTNode *parser_finish_string_for(Parser *parser, SourceLocation location
     snprintf(subject_name, sizeof(subject_name), ".fors%d", serial);
   }
 
+  parser_skip_newlines(parser);
   body = (parser->current_token.type == TOKEN_LBRACE)
              ? parser_parse_block(parser)
              : parser_parse_statement(parser);
@@ -10715,6 +10747,7 @@ static ASTNode *parser_parse_range_for(Parser *parser, SourceLocation location) 
     return NULL;
   }
 
+  parser_skip_newlines(parser);
   ASTNode *body = (parser->current_token.type == TOKEN_LBRACE)
                       ? parser_parse_block(parser)
                       : parser_parse_statement(parser);
@@ -11147,6 +11180,7 @@ ASTNode *parser_parse_for_statement(Parser *parser) {
     return NULL;
   }
 
+  parser_skip_newlines(parser);
   ASTNode *body = (parser->current_token.type == TOKEN_LBRACE)
                       ? parser_parse_block(parser)
                       : parser_parse_statement(parser);
@@ -11870,6 +11904,7 @@ ASTNode *parser_parse_method_declaration(Parser *parser) {
   }
 
   ASTNode *body = NULL;
+  parser_reach_open_brace(parser);
   if (parser->current_token.type == TOKEN_LBRACE) {
     body = parser_parse_block(parser);
     if (!body && parser->has_error) {
