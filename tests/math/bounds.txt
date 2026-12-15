@@ -113,6 +113,17 @@ f32_cbrt 0.5 1.0
 f32_asin 0.5 1.0
 f32_acos 0.5 1.0
 f32_atan 0.5 1.0
+f32_exp10 0.5 1.0
+f32_exp2m1 0.5 1.0
+f32_exp10m1 0.5 1.0
+f32_log2p1 0.5 1.0
+f32_log10p1 0.5 1.0
+f32_sinpi 0.5 1.0
+f32_cospi 0.5 1.0
+f32_tanpi 0.5 1.0
+f32_asinpi 0.5 1.0
+f32_acospi 0.5 1.0
+f32_atanpi 0.5 1.0
 f32_sinh 0.5 1.0
 f32_cosh 0.5 1.0
 f32_asinh 0.5 1.0
@@ -120,6 +131,7 @@ f32_acosh 0.5 1.0
 f32_atanh 0.5 1.0
 f32_nearbyint 0 0
 f32_atan2 0.5 1.0
+f32_atan2pi 0.5 1.0
 f32_hypot 0.5 1.0
 f32_erf 0.5 1.0
 f32_erfc 0.5 1.0
