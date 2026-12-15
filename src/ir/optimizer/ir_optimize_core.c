@@ -1417,7 +1417,7 @@ static int ir_instruction_is_cse_candidate(const IRInstruction *instruction) {
   case IR_OP_BINARY:
     return instruction->text != NULL;
   case IR_OP_UNARY:
-    if (!instruction->text) {
+    if (!instruction->text || instruction->argument_count != 0) {
       return 0;
     }
     return strcmp(instruction->text, "*") != 0 &&

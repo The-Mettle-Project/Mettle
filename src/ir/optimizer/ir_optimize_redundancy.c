@@ -974,7 +974,8 @@ static int re_pure_key(const REWalk *walk, const IRInstruction *ins, char *key,
   char rhs[RE_NAME_MAX];
   int written;
 
-  if (ins->dest.kind != IR_OPERAND_TEMP || !ins->dest.name) {
+  if (ins->dest.kind != IR_OPERAND_TEMP || !ins->dest.name ||
+      ins->argument_count != 0) {
     return 0;
   }
   switch (ins->op) {

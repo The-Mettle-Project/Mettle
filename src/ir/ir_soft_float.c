@@ -263,7 +263,8 @@ static int sf_is_arithmetic(const char *op) {
 
 static int sf_unary_is_float(const char *op) {
   return op && (strcmp(op, "+") == 0 || strcmp(op, "-") == 0 ||
-                strcmp(op, "sqrt") == 0 || strcmp(op, "bitsf") == 0);
+                strcmp(op, "sqrt") == 0 || strcmp(op, "bitsf") == 0 ||
+                strcmp(op, "fma") == 0);
 }
 
 static int sf_call_bits(const SfFunc *f, const IRInstruction *in) {

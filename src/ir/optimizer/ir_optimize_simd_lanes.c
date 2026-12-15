@@ -2524,6 +2524,9 @@ static int lane_is_loop_test(const IRFunction *fn, size_t cmp_at,
 }
 
 static int lane_prefix_op(const IRInstruction *ins) {
+  if (ins->argument_count != 0) {
+    return 0;
+  }
   switch (ins->op) {
   case IR_OP_BINARY:
   case IR_OP_UNARY:

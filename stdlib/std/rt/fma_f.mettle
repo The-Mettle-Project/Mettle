@@ -1,0 +1,10 @@
+@naked export fn __mettle_rvf_fma(a: int32, b: int32, c: int32) -> int32 {
+  asm {
+    fmv.w.x ft0, a0
+    fmv.w.x ft1, a1
+    fmv.w.x ft2, a2
+    fmadd.s ft0, ft0, ft1, ft2
+    fmv.x.w a0, ft0
+    ret
+  }
+}

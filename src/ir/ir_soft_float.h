@@ -14,6 +14,8 @@
 #define IR_SOFT_FLOAT_HARD16 32u
 #define IR_SOFT_FLOAT_SOFT_WIDE 64u
 #define IR_SOFT_FLOAT_FENV 128u
+#define IR_SOFT_FLOAT_FUSED32 256u
+#define IR_SOFT_FLOAT_FUSED64 512u
 
 int ir_soft_float_legalize(IRProgram *program, unsigned widths, char *error,
                            size_t error_capacity);

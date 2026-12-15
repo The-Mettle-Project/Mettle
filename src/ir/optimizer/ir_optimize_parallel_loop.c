@@ -190,7 +190,6 @@ static void ir_par_visit_uses(const IRInstruction *in, void *state,
   switch (in->op) {
   case IR_OP_ASSIGN:
   case IR_OP_LOAD:
-  case IR_OP_UNARY:
   case IR_OP_CAST:
   case IR_OP_BRANCH_ZERO:
   case IR_OP_PREFETCH:
@@ -211,6 +210,7 @@ static void ir_par_visit_uses(const IRInstruction *in, void *state,
       visit(state, &in->arguments[i]);
     }
     break;
+  case IR_OP_UNARY:
   case IR_OP_SELECT:
     visit(state, &in->lhs);
     visit(state, &in->rhs);
