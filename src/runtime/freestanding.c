@@ -31,6 +31,7 @@ static void (*mt_live_moved_hook)(void *from, void *to) = 0;
 static void *(*mt_live_regrow_hook)(void *memory, mt_size size) = 0;
 
 static long long mt_live_tick = 0;
+static volatile int mt_program_started;
 
 void mettle_live_set_tick(long long tick) { mt_live_tick = tick; }
 
@@ -990,6 +991,7 @@ int putenv(char *setting) {
 void mettle_rt_startup(mt_i64 argc, char **argv) {
   (void)argc;
   (void)argv;
+  mt_program_started = 1;
   if (GetConsoleOutputCP() != MT_CP_UTF8) {
     SetConsoleOutputCP(MT_CP_UTF8);
   }
@@ -2537,6 +2539,7 @@ __attribute__((weak)) void mettle_profile_report(void) {}
 void *mettle_thread_stack_high(void) { return mt_hosted_thread_stack_high(); }
 
 void mettle_rt_startup(mt_i64 argc, char **argv) {
+  mt_program_started = 1;
   mt_hosted_startup((int)argc, argv);
   mt_environment = argv ? argv + argc + 1 : mt_hosted_environ();
 }
@@ -2577,6 +2580,7 @@ void *mettle_thread_stack_high(void) {
 }
 
 void mettle_rt_startup(mt_i64 argc, char **argv) {
+  mt_program_started = 1;
   if (!mt_initialize_initial_tls(argc, argv)) {
     _exit(127);
   }
@@ -6154,11 +6158,13 @@ static void mt_stdout_prepare(void) {
   if (__atomic_compare_exchange_n(&mt_stdout_prepared, &expected, 1, 0,
                                   __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
 #if !defined(MTLC_HOST_PREFIX_H)
-    mt_stdout_file.flags |= MT_FILE_WRITE_BUFFERED;
-    if (isatty(1)) {
-      mt_stdout_file.flags |= MT_FILE_LINE_BUFFERED;
+    if (mt_program_started) {
+      mt_stdout_file.flags |= MT_FILE_WRITE_BUFFERED;
+      if (isatty(1)) {
+        mt_stdout_file.flags |= MT_FILE_LINE_BUFFERED;
+      }
+      mt_open_write_track(&mt_stdout_file);
     }
-    mt_open_write_track(&mt_stdout_file);
 #endif
     __atomic_store_n(&mt_stdout_prepared, 2, __ATOMIC_RELEASE);
     return;
