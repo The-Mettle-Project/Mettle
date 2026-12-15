@@ -1,0 +1,21 @@
+import "std/io";
+
+enum Color { Red, Green }
+struct P { x: int32; y: float64; }
+
+fn zero<T>() -> T {
+  var z: T = {};
+  return z;
+}
+
+fn main() -> int32 {
+  var i: int32 = zero<int32>();
+  var f: float64 = zero<float64>();
+  var b: bool = zero<bool>();
+  var p: int32* = zero<int32*>();
+  var c: Color = zero<Color>();
+  var s: P = zero<P>();
+  var u: uint8 = {};
+  println("{i} {f} {b} {p == 0} {(int32)c} {s.x} {s.y} {u}");
+  return 0;
+}

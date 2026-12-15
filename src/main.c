@@ -6254,6 +6254,17 @@ static int compiler_main(int argc, char *argv[]) {
       mtlc_target_print_description(stdout, &description);
       return 0;
     }
+    if (argc >= 3 &&
+        (strcmp(argv[2], "--help") == 0 || strcmp(argv[2], "-h") == 0)) {
+      static const char *const topics[][2] = {
+          {"test", "test"},       {"trace", "trace"}, {"check", "diagnostics"},
+          {"run", "build"},       {"prove", "verify"}, {"pkg", "pkg"}};
+      for (size_t t = 0; t < sizeof(topics) / sizeof(topics[0]); t++) {
+        if (strcmp(argv[1], topics[t][0]) == 0) {
+          return print_help_topic(argv[0], argv[0], topics[t][1]);
+        }
+      }
+    }
     if (strcmp(argv[1], "test") == 0) {
       options.test_mode = 1;
       for (int i = 1; i + 1 < argc; i++) {

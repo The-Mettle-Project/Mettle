@@ -4,6 +4,7 @@
 #include "generic_forms.h"
 #include "overloads.h"
 #include "import_resolver.h"
+#include "symbol_table.h"
 #include <stdint.h>
 #include "codegen/binary_emitter.h"
 #include "compiler/compiler_context.h"
@@ -5943,6 +5944,10 @@ static const char *display_imported_name(const char *word, size_t length) {
   }
   copy = duplicate_string_slice(word, length);
   renamed = copy ? overloads_written_name(copy) : NULL;
+  if (copy && !renamed) {
+    const char *written = type_written_name(copy);
+    renamed = written != copy ? written : NULL;
+  }
   free(copy);
   return renamed;
 }

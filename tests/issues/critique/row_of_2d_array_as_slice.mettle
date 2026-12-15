@@ -1,0 +1,18 @@
+import "std/io";
+
+fn total(xs: int32[]) -> int32 {
+  var s: int32 = 0;
+  for x in xs { s = s + x; }
+  return s;
+}
+
+fn main() -> int32 {
+  var grid: int32[3][2];
+  grid[0][0] = 1; grid[0][1] = 2;
+  grid[1][0] = 3; grid[1][1] = 4;
+  grid[2][0] = 5; grid[2][1] = 6;
+  var row: int32[] = grid[1];
+  row[0] = 9;
+  println("{total(row)} {total(grid[2])} {row.length} {grid[1][0]}");
+  return 0;
+}

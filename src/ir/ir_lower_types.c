@@ -208,11 +208,15 @@ int ir_should_decay_array_to_address(Type *target_type,
          value_expression->resolved_type->kind == TYPE_ARRAY;
 }
 
+static ASTNode *g_ir_slice_source;
+
 int ir_should_build_slice_from_array(Type *target_type,
                                      ASTNode *value_expression) {
-  return target_type && target_type->kind == TYPE_SLICE &&
-         value_expression && value_expression->resolved_type &&
-         value_expression->resolved_type->kind == TYPE_ARRAY;
+  int build = target_type && target_type->kind == TYPE_SLICE &&
+              value_expression && value_expression->resolved_type &&
+              value_expression->resolved_type->kind == TYPE_ARRAY;
+  g_ir_slice_source = build ? value_expression : NULL;
+  return build;
 }
 
 int ir_build_slice_operand_from_array(IRLoweringContext *context,
@@ -225,20 +229,30 @@ int ir_build_slice_operand_from_array(IRLoweringContext *context,
   IROperand slot = ir_operand_none();
   IRInstruction store = {0};
 
+  ASTNode *source = g_ir_slice_source;
+  g_ir_slice_source = NULL;
   if (!context || !function || !value || !array_type || !slice_type ||
-      value->kind != IR_OPERAND_SYMBOL || !value->name) {
+      (value->kind != IR_OPERAND_SYMBOL && !source) ||
+      (value->kind == IR_OPERAND_SYMBOL && !value->name)) {
     return 0;
   }
 
+  if (value->kind != IR_OPERAND_SYMBOL &&
+      !ir_lower_lvalue_address(context, function, source, &array_address,
+                               NULL)) {
+    return 0;
+  }
   slice_name = ir_new_label_name(context, "slice");
   if (!slice_name ||
       !ir_emit_local_declaration(context, function, slice_name,
                                  slice_type->name, location)) {
+    ir_operand_destroy(&array_address);
     free(slice_name);
     return 0;
   }
-  if (!ir_emit_address_of_symbol(context, function, value->name, location,
-                                 &array_address) ||
+  if ((value->kind == IR_OPERAND_SYMBOL &&
+       !ir_emit_address_of_symbol(context, function, value->name, location,
+                                  &array_address)) ||
       !ir_emit_address_of_symbol(context, function, slice_name, location,
                                  &slice_address)) {
     ir_operand_destroy(&array_address);

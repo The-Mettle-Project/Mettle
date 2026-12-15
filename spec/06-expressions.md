@@ -1161,6 +1161,32 @@ fn main() -> int32 {
 }
 ```
 
+`expr.literal.empty` `{}` gives the zero value (`type.zero.value`) of the
+place it initialises, whatever its type: a struct, an array, a number, a
+`bool`, a pointer or a plain enum. Generic code writes the zero of a type
+parameter this way.
+
+```mettle run
+import "std/io";
+
+fn zero<T>() -> T {
+  var z: T = {};
+  return z;
+}
+
+fn main() -> int32 {
+  var n: int32 = zero<int32>();
+  var f: float64 = zero<float64>();
+  var b: bool = zero<bool>();
+  println("{n} {f} {b}");
+  return 0;
+}
+```
+
+```text
+0 0.0 false
+```
+
 ## 6.11 Allocation
 
 `expr.new.one` `new T` allocates storage for one `T`, sets it to the zero

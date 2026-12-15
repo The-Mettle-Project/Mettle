@@ -2838,6 +2838,9 @@ static ASTNode *create_monomorphized_function(GenericDef *def,
         fd->overload_name ? fd->overload_name : inst->generic_name,
         inst->type_args, inst->type_arg_count);
     fd->instance_written = written ? string_intern(written) : NULL;
+    if (written) {
+      type_written_name_register(inst->mangled_name, written);
+    }
     free(written);
   }
 

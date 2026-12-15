@@ -190,6 +190,7 @@ Every rule in the standard, in chapter order. `tools/spec/check.py --write` gene
 - `expr.literal.array` in [6. Expressions](06-expressions.md)
 - `expr.literal.repeat` in [6. Expressions](06-expressions.md)
 - `expr.literal.struct` in [6. Expressions](06-expressions.md)
+- `expr.literal.empty` in [6. Expressions](06-expressions.md)
 - `expr.new.one` in [6. Expressions](06-expressions.md)
 - `expr.new.many` in [6. Expressions](06-expressions.md)
 - `expr.lambda.value` in [6. Expressions](06-expressions.md)

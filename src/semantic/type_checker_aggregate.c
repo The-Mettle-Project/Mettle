@@ -791,6 +791,28 @@ Type *type_checker_check_aggregate_literal(TypeChecker *checker,
   }
 
   if (target->kind != TYPE_STRUCT && target->kind != TYPE_ARRAY &&
+      target->kind != TYPE_SLICE && literal->element_count == 0 &&
+      target->name &&
+      (type_checker_is_integer_type(target) || target->kind == TYPE_ENUM ||
+       target->kind == TYPE_POINTER || target->kind == TYPE_FLOAT32 ||
+       target->kind == TYPE_FLOAT64)) {
+    ASTNode *zero = ast_create_cast_expression(
+        target->name, ast_create_number_literal(0, expression->location, 10),
+        expression->location);
+    if (!zero) {
+      type_checker_set_error_at_location(checker, expression->location,
+                                         "Out of memory writing a zero value");
+      return NULL;
+    }
+    ASTNode old = *expression;
+    *expression = *zero;
+    *zero = old;
+    expression->location = old.location;
+    expression->expansion_origin = old.expansion_origin;
+    ast_destroy_node(zero);
+    return type_checker_infer_type(checker, expression);
+  }
+  if (target->kind != TYPE_STRUCT && target->kind != TYPE_ARRAY &&
       target->kind != TYPE_SLICE) {
     type_checker_set_error_at_location(
         checker, expression->location,

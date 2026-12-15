@@ -21,11 +21,17 @@
 <p class="lede">Reported by the compiler as an error or warning.</p>
 <pre><code>mettle explain M0103</code></pre>
 
-<p>A function returns a pointer into its own stack frame. The frame is reclaimed on return, so the caller receives a dangling pointer. This is a hard error.</p>
+<p>A function returns a pointer into its own stack frame, or a struct that holds one. The frame is reclaimed on return, so the caller receives a dangling pointer. The address may reach the result through a call that keeps its argument in what it returns. This is a hard error.</p>
 <h3>Example</h3>
-<pre><code>fn bad() -&gt; *int64 {
+<pre><code>fn bad() -&gt; int64* {
     var local: int64 = 1;
     return &amp;local;        // M0103
+}</code></pre>
+<pre><code>struct W { p: int64*; }
+fn wrap(p: int64*) -&gt; W { var w: W = { p: p }; return w; }
+fn worse() -&gt; W {
+    var local: int64 = 1;
+    return wrap(&amp;local);  // M0103
 }</code></pre>
 <p>Fix: heap-allocate the value (<code>new</code>/<code>malloc</code>) or return it by value.</p>
 
