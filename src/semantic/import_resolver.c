@@ -604,6 +604,8 @@ typedef struct {
   char *alias;
   const char *prefix;
   char **members;
+  const char **owners;
+  const char **variants;
   size_t member_count;
   size_t member_capacity;
 } NamespaceBinding;
@@ -962,6 +964,8 @@ static int add_namespace_binding(NamespaceBinding **bindings,
   }
   (*bindings)[*binding_count].prefix = NULL;
   (*bindings)[*binding_count].members = NULL;
+  (*bindings)[*binding_count].owners = NULL;
+  (*bindings)[*binding_count].variants = NULL;
   (*bindings)[*binding_count].member_count = 0;
   (*bindings)[*binding_count].member_capacity = 0;
 
@@ -991,8 +995,9 @@ static int namespace_binding_allows_member(const NamespaceBinding *bindings,
 static int add_namespace_binding_member(NamespaceBinding **bindings,
                                         size_t *binding_count,
                                         size_t *binding_capacity,
-                                        const char *alias,
-                                        const char *member) {
+                                        const char *alias, const char *member,
+                                        const char *owner,
+                                        const char *variant) {
   if (!bindings || !binding_count || !binding_capacity || !alias || !member) {
     return 0;
   }
@@ -1019,13 +1024,30 @@ static int add_namespace_binding_member(NamespaceBinding **bindings,
         binding->member_capacity == 0 ? 8 : binding->member_capacity * 2;
     char **grown =
         realloc(binding->members, new_capacity * sizeof(char *));
+    const char **owners;
+    const char **variants;
     if (!grown) {
       return 0;
     }
     binding->members = grown;
+    owners = realloc((void *)binding->owners, new_capacity * sizeof(char *));
+    if (!owners) {
+      return 0;
+    }
+    binding->owners = owners;
+    variants =
+        realloc((void *)binding->variants, new_capacity * sizeof(char *));
+    if (!variants) {
+      return 0;
+    }
+    binding->variants = variants;
     binding->member_capacity = new_capacity;
   }
 
+  binding->owners[binding->member_count] =
+      owner ? string_intern(owner) : NULL;
+  binding->variants[binding->member_count] =
+      variant ? string_intern(variant) : NULL;
   binding->members[binding->member_count] = strdup(member);
   if (!binding->members[binding->member_count]) {
     return 0;
@@ -1042,6 +1064,8 @@ static void free_namespace_bindings(NamespaceBinding *bindings,
   for (size_t i = 0; i < binding_count; i++) {
     free(bindings[i].alias);
     free_string_array(bindings[i].members, bindings[i].member_count);
+    free((void *)bindings[i].owners);
+    free((void *)bindings[i].variants);
   }
   free(bindings);
 }
@@ -1211,9 +1235,45 @@ static char *join_dotted_name(const char *text, size_t length) {
   return joined;
 }
 
+typedef struct {
+  const char *owner;
+  const char *variant;
+} VariantPath;
+
+static void find_variant_path(const NamespaceBinding *binding,
+                              const char *member, VariantPath *out) {
+  for (size_t i = 0; out && binding->owners && i < binding->member_count;
+       i++) {
+    if (binding->owners[i] && strcmp(binding->members[i], member) == 0) {
+      char *owner = build_qualified_name(
+          binding->prefix ? binding->prefix : binding->alias,
+          binding->owners[i]);
+      out->owner = owner ? string_intern(owner) : NULL;
+      out->variant = binding->variants[i];
+      free(owner);
+      return;
+    }
+  }
+}
+
+static char *resolve_dotted_name_variant(const char *text,
+                                         const NamespaceBinding *bindings,
+                                         size_t binding_count,
+                                         size_t *consumed,
+                                         VariantPath *variant);
+
 static char *resolve_dotted_name(const char *text,
                                  const NamespaceBinding *bindings,
                                  size_t binding_count, size_t *consumed) {
+  return resolve_dotted_name_variant(text, bindings, binding_count, consumed,
+                                     NULL);
+}
+
+static char *resolve_dotted_name_variant(const char *text,
+                                         const NamespaceBinding *bindings,
+                                         size_t binding_count,
+                                         size_t *consumed,
+                                         VariantPath *variant) {
   size_t length = dotted_name_length(text);
   const char *first_dot = memchr(text, '.', length);
   char *alias = NULL;
@@ -1231,6 +1291,7 @@ static char *resolve_dotted_name(const char *text,
           find_namespace_binding_const(bindings, binding_count, alias);
       found = build_qualified_name(binding->prefix ? binding->prefix : alias,
                                    member);
+      find_variant_path(binding, member, variant);
       *consumed = length;
     }
     free(member);
@@ -1543,12 +1604,14 @@ static int rewrite_arm_qualifier(MatchArm *arm, const NameRewrite *rewrites,
   length = strlen(arm->qualifier) + strlen(arm->variant_name) + 2;
   path = binding_count > 0 ? malloc(length) : NULL;
   if (path) {
+    VariantPath variant = {NULL, NULL};
     snprintf(path, length, "%s.%s", arm->qualifier, arm->variant_name);
-    reached = resolve_dotted_name(path, bindings, binding_count, &consumed);
+    reached = resolve_dotted_name_variant(path, bindings, binding_count,
+                                          &consumed, &variant);
     if (reached && path[consumed] == '\0') {
       free(path);
       free(reached);
-      return replace_interned_string(&arm->qualifier, NULL);
+      return replace_interned_string(&arm->qualifier, variant.owner);
     }
     free(path);
     free(reached);
@@ -1962,7 +2025,8 @@ static char *written_member_path(const ASTNode *object, const char *member) {
 static char *resolve_member_path(const ASTNode *object, const char *member,
                                  const NamespaceBinding *bindings,
                                  size_t binding_count,
-                                 const RewriteScope *scope) {
+                                 const RewriteScope *scope,
+                                 VariantPath *variant) {
   char *path = written_member_path(object, member);
   char *dot = path ? strchr(path, '.') : NULL;
   char *qualified = NULL;
@@ -1971,7 +2035,8 @@ static char *resolve_member_path(const ASTNode *object, const char *member,
     *dot = '\0';
     if (!scope_contains(scope, path)) {
       *dot = '.';
-      qualified = resolve_dotted_name(path, bindings, binding_count, &consumed);
+      qualified = resolve_dotted_name_variant(path, bindings, binding_count,
+                                              &consumed, variant);
       if (qualified && path[consumed] != '\0') {
         free(qualified);
         qualified = NULL;
@@ -1980,6 +2045,23 @@ static char *resolve_member_path(const ASTNode *object, const char *member,
   }
   free(path);
   return qualified;
+}
+
+static int retarget_variant_access(ASTNode *node, MemberAccess *member,
+                                   const VariantPath *variant) {
+  ASTNode *owner = ast_create_identifier(variant->owner, node->location);
+  if (!owner || !replace_interned_string(&member->member, variant->variant)) {
+    return 0;
+  }
+  ast_destroy_node(member->object);
+  member->object = owner;
+  free(node->children);
+  node->children = NULL;
+  node->child_count = 0;
+  node->child_capacity = 0;
+  node->child_capacity_owner = NULL;
+  ast_add_child(node, owner);
+  return 1;
 }
 
 static int rewrite_member_names(ASTNode *node, const NameRewrite *rewrites,
@@ -2006,8 +2088,14 @@ static int rewrite_member_names(ASTNode *node, const NameRewrite *rewrites,
     }
 
     if (member->object && binding_count > 0) {
+      VariantPath variant = {NULL, NULL};
       char *qualified = resolve_member_path(member->object, member->member,
-                                            bindings, binding_count, scope);
+                                            bindings, binding_count, scope,
+                                            &variant);
+      if (qualified && variant.owner) {
+        free(qualified);
+        return retarget_variant_access(node, member, &variant);
+      }
       if (qualified) {
         Identifier *identifier = NULL;
 
@@ -2106,9 +2194,21 @@ static int rewrite_call_names(ASTNode *node, const NameRewrite *rewrites,
     }
 
     if (call->object && binding_count > 0) {
+      VariantPath variant = {NULL, NULL};
       char *qualified =
           resolve_member_path(call->object, call->function_name, bindings,
-                              binding_count, scope);
+                              binding_count, scope, &variant);
+      if (qualified && variant.owner) {
+        ASTNode *owner = ast_create_identifier(variant.owner, node->location);
+        free(qualified);
+        if (!owner || !replace_interned_string(&call->function_name,
+                                               variant.variant)) {
+          return 0;
+        }
+        ast_destroy_node(call->object);
+        call->object = owner;
+        return rebuild_call_children(node);
+      }
       if (qualified) {
         if (!replace_interned_string(&call->function_name, qualified)) {
           free(qualified);
@@ -2683,9 +2783,9 @@ static int add_namespace_members_for_declaration(
   }
 
   decl_name = get_declaration_name(decl);
-  if (decl_name && !add_namespace_binding_member(bindings, binding_count,
-                                                 binding_capacity, alias,
-                                                 decl_name)) {
+  if (decl_name &&
+      !add_namespace_binding_member(bindings, binding_count, binding_capacity,
+                                    alias, decl_name, NULL, NULL)) {
     return 0;
   }
 
@@ -2693,9 +2793,10 @@ static int add_namespace_members_for_declaration(
     EnumDeclaration *enum_decl = (EnumDeclaration *)decl->data;
     if (enum_decl) {
       for (size_t i = 0; i < enum_decl->variant_count; i++) {
-        if (!add_namespace_binding_member(bindings, binding_count,
-                                          binding_capacity, alias,
-                                          enum_decl->variants[i].bare_name)) {
+        if (!add_namespace_binding_member(
+                bindings, binding_count, binding_capacity, alias,
+                enum_decl->variants[i].bare_name, enum_decl->name,
+                enum_decl->variants[i].name)) {
           return 0;
         }
       }

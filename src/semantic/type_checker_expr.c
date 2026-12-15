@@ -2998,6 +2998,28 @@ static Type *type_checker_infer_identifier(TypeChecker *checker,
                                            id->name, "variable");
       return NULL;
     }
+    long long named_value = 0;
+    Type *wanted = checker->aggregate_target_type;
+    if (symbol->shared_with && symbol->type && wanted &&
+        type_enum_member_value(wanted, id->name, &named_value)) {
+      ASTNode *owner = ast_create_identifier(wanted->name, expression->location);
+      ASTNode *access =
+          owner ? ast_create_member_access(owner, id->name, expression->location)
+                : NULL;
+      if (!access) {
+        return NULL;
+      }
+      free(expression->data);
+      free(expression->children);
+      expression->type = access->type;
+      expression->data = access->data;
+      expression->children = access->children;
+      expression->child_count = access->child_count;
+      expression->child_capacity = access->child_capacity;
+      expression->child_capacity_owner = access->child_capacity_owner;
+      free(access);
+      return type_checker_infer_type_internal(checker, expression);
+    }
     if (symbol->shared_with && symbol->type) {
       type_checker_set_error_at_location(
           checker, expression->location,

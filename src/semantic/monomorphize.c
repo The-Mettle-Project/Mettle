@@ -2397,6 +2397,76 @@ static GenericDef *find_generic_def(MonoContext *ctx, const char *name) {
   return NULL;
 }
 
+typedef struct {
+  const char *param;
+  int as_type;
+  int as_constant;
+} MonoParamUse;
+
+static int mono_note_param_use(char **slot, ASTNode *owner, void *context) {
+  MonoParamUse *use = (MonoParamUse *)context;
+  const char *text = *slot;
+  size_t length = strlen(use->param);
+  int depth = 0;
+  int angles = 0;
+  (void)owner;
+  for (size_t i = 0; text[i]; i++) {
+    depth += text[i] == '[';
+    depth -= text[i] == ']';
+    angles += text[i] == '<';
+    angles -= text[i] == '>' && !(i > 0 && text[i - 1] == '-');
+    if ((i == 0 || !mono_is_word_char(text[i - 1])) &&
+        strncmp(text + i, use->param, length) == 0 &&
+        !mono_is_word_char(text[i + length])) {
+      if (depth > 0) {
+        use->as_constant = 1;
+      } else if (angles == 0) {
+        use->as_type = 1;
+      }
+    }
+  }
+  return 1;
+}
+
+static int mono_check_argument_kinds(MonoContext *ctx, GenericDef *def,
+                                     Instantiation *inst) {
+  for (size_t i = 0; i < def->type_param_count; i++) {
+    MonoParamUse use = {def->type_params[i], 0, 0};
+    int constant = generic_argument_is_constant(inst->type_args[i]);
+    char message[512];
+    ASTNode *shape = def->node;
+    if (shape->type == AST_FUNCTION_DECLARATION) {
+      FunctionDeclaration *fd = (FunctionDeclaration *)shape->data;
+      for (size_t p = 0; p < fd->parameter_count; p++) {
+        mono_note_param_use(&fd->parameter_types[p], shape, &use);
+      }
+      if (fd->return_type) {
+        mono_note_param_use(&fd->return_type, shape, &use);
+      }
+    } else {
+      StructDeclaration *sd = (StructDeclaration *)shape->data;
+      for (size_t f = 0; f < sd->field_count; f++) {
+        mono_note_param_use(&sd->field_types[f], shape, &use);
+      }
+    }
+    if (use.as_constant && !use.as_type && !constant) {
+      snprintf(message, sizeof(message),
+               "'%s' of '%s' sizes an array, so it takes a number; '%s' is "
+               "a type",
+               def->type_params[i], def->name, inst->type_args[i]);
+    } else if (use.as_type && !use.as_constant && constant) {
+      snprintf(message, sizeof(message),
+               "'%s' of '%s' is a type parameter, and '%s' is a number",
+               def->type_params[i], def->name, inst->type_args[i]);
+    } else {
+      continue;
+    }
+    mono_report_error(ctx, inst->location, message);
+    return 0;
+  }
+  return 1;
+}
+
 static int validate_instantiation(GenericDef *def, Instantiation *inst,
                                   MonoContext *ctx) {
   if (!def || !inst || !ctx) {
@@ -2409,6 +2479,10 @@ static int validate_instantiation(GenericDef *def, Instantiation *inst,
              "Generic '%s' expects %zu type arguments but got %zu", def->name,
              def->type_param_count, inst->type_arg_count);
     mono_report_error(ctx, inst->location, message);
+    return 0;
+  }
+
+  if (!mono_check_argument_kinds(ctx, def, inst)) {
     return 0;
   }
 
@@ -4069,6 +4143,9 @@ static const char *mono_generic_args_start(const char *text) {
 static int mono_match_type_text(const char *pattern, const char *actual,
                                 char **params, size_t param_count,
                                 MonoTypeBinding *bindings);
+static int mono_unify_extent(const char *pattern, const char *actual,
+                             char **params, size_t count,
+                             MonoTypeBinding *bindings);
 
 static int mono_match_generic_args(const char *pattern, const char *actual,
                                    char **params, size_t param_count,
@@ -4254,8 +4331,18 @@ static int mono_match_type_text(const char *pattern, const char *actual,
       char *p_open = strrchr(p, '[');
       char *a_open = strrchr(a, '[');
       if (p_open && a_open) {
+        p[p_len - 1] = '\0';
+        a[a_len - 1] = '\0';
         *p_open = '\0';
         *a_open = '\0';
+        if (mono_type_param_index(params, param_count, p_open + 1) >= 0 &&
+            a_open[1] != '\0' &&
+            !mono_unify_extent(p_open + 1, a_open + 1, params, param_count,
+                               bindings)) {
+          free(p);
+          free(a);
+          return 0;
+        }
         result = mono_match_type_text(p, a, params, param_count, bindings);
         free(p);
         free(a);
