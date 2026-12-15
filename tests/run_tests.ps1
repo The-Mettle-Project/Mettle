@@ -25325,6 +25325,7 @@ $issueRegressions = @(
   @{ Name = "const_write_through_pointer_faults"; Entry = "tests/issues/critique/const_write_through_pointer_faults.mettle"; Args = @(); Expect = @("before 1", "Attempted to write inaccessible memory"); Refuse = @("after 7") },
   @{ Name = "err_kernel_calls_host_io"; Command = @("--build", "tests/issues/critique/err_kernel_calls_host_io.mettle", "-o", ".tmp/issue_gp.exe"); Expect = @("called from 'println' at", "called from 'talk' at") },
   @{ Name = "unknown_option_is_named"; Command = @("--buidl", "tests/issues/critique/assert_in_ordinary_code.mettle"); Expect = @("unknown option '--buidl'") },
+  @{ Name = "err_zero_start_refined"; Command = @("check", "--error-format=short", "tests/issues/critique/err_zero_start_refined.mettle"); Expect = @("mettle:8:3: error", "mettle:9:22: error", "mettle:10:20: error") },
   @{ Name = "row_of_2d_array_as_slice"; Entry = "tests/issues/critique/row_of_2d_array_as_slice.mettle"; Args = @(); Expect = @("13 11 2 9") },
   @{ Name = "row_of_2d_array_as_slice_release"; Entry = "tests/issues/critique/row_of_2d_array_as_slice.mettle"; Args = @("-O"); Expect = @("13 11 2 9") },
   @{ Name = "empty_braces_are_zero"; Entry = "tests/issues/critique/empty_braces_are_zero.mettle"; Args = @(); Expect = @("0 0.0 false true 0 0 0.0 0") },

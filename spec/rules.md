@@ -292,6 +292,7 @@ Every rule in the standard, in chapter order. `tools/spec/check.py --write` gene
 - `ref.type.predicate` in [10. Declared types and deadlines](10-declared-types.md)
 - `ref.type.read` in [10. Declared types and deadlines](10-declared-types.md)
 - `ref.type.prove` in [10. Declared types and deadlines](10-declared-types.md)
+- `ref.type.zero` in [10. Declared types and deadlines](10-declared-types.md)
 - `ref.type.minimum` in [10. Declared types and deadlines](10-declared-types.md)
 - `ref.type.write` in [10. Declared types and deadlines](10-declared-types.md)
 - `ref.unit.distinct` in [10. Declared types and deadlines](10-declared-types.md)

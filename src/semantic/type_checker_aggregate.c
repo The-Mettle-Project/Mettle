@@ -821,6 +821,25 @@ Type *type_checker_check_aggregate_literal(TypeChecker *checker,
         target->name ? target->name : "?");
     return NULL;
   }
+  if (target->kind == TYPE_STRUCT &&
+      (literal->is_struct || literal->element_count == 0)) {
+    for (size_t f = 0; target->field_types && f < target->field_count; f++) {
+      int named = 0;
+      for (size_t i = 0; literal->field_names && i < literal->element_count;
+           i++) {
+        named |= literal->field_names[i] && target->field_names[f] &&
+                 strcmp(literal->field_names[i], target->field_names[f]) == 0;
+      }
+      char what[300];
+      snprintf(what, sizeof(what), "field '%s', which this literal leaves out,",
+               target->field_names[f] ? target->field_names[f] : "?");
+      if (!named && type_checker_refuse_zero_start(checker, expression->location,
+                                                   target->field_types[f],
+                                                   what)) {
+        return NULL;
+      }
+    }
+  }
   if (target->kind == TYPE_SLICE && !literal->is_struct && target->base_type) {
     size_t written = literal->element_count;
     char array_name[128];

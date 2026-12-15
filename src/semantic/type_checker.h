@@ -559,6 +559,9 @@ int type_checker_process_enum_declaration(TypeChecker *checker,
                                           ASTNode *enum_decl);
 int type_checker_process_type_declaration(TypeChecker *checker,
                                           ASTNode *type_decl);
+const Type *type_checker_zero_rejecting(const Type *type, int depth);
+int type_checker_refuse_zero_start(TypeChecker *checker, SourceLocation where,
+                                   const Type *type, const char *what);
 int type_checker_check_type_predicate(TypeChecker *checker,
                                       ASTNode *type_decl);
 int type_checker_process_declaration(TypeChecker *checker,

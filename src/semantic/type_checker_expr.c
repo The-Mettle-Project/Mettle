@@ -5555,6 +5555,10 @@ static Type *type_checker_infer_allocation(TypeChecker *checker,
                                               expression->location)) {
         return NULL;
       }
+      if (type_checker_refuse_zero_start(checker, expression->location,
+                                         allocated, "memory from 'new'")) {
+        return NULL;
+      }
     }
     if (!new_expr || !new_expr->type_name) {
       type_checker_set_error_at_location(checker, expression->location,

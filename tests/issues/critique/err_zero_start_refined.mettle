@@ -1,0 +1,12 @@
+type Count = int32 where value >= 1 && value <= 100;
+type Slot = int32 where value >= 0 && value < 64;
+
+struct Bin { count: Count; slot: Slot; }
+
+fn main() -> int32 {
+  var fine: Bin = { count: 1 };
+  var empty: Bin;
+  var partial: Bin = { slot: 3 };
+  var heap: Bin* = new Bin;
+  return (int32)fine.count + (int32)empty.slot + (int32)partial.slot + (int32)heap->slot;
+}

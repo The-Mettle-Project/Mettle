@@ -2426,11 +2426,61 @@ if (checker->current_function && !var_decl->is_extern) {
   return 1;
 }
 
+const Type *type_checker_zero_rejecting(const Type *type, int depth) {
+  if (!type || depth > 32) {
+    return NULL;
+  }
+  if (type->refined_base && type->refine_has_range &&
+      (type->refine_min > 0 || type->refine_max < 0)) {
+    return type;
+  }
+  if (type->kind == TYPE_STRUCT) {
+    for (size_t i = 0; type->field_types && i < type->field_count; i++) {
+      const Type *found =
+          type_checker_zero_rejecting(type->field_types[i], depth + 1);
+      if (found) {
+        return found;
+      }
+    }
+  }
+  if (type->kind == TYPE_ARRAY) {
+    return type_checker_zero_rejecting(type->base_type, depth + 1);
+  }
+  return NULL;
+}
+
+int type_checker_refuse_zero_start(TypeChecker *checker, SourceLocation where,
+                                   const Type *type, const char *what) {
+  const Type *rejecting = type_checker_zero_rejecting(type, 0);
+  if (!rejecting) {
+    return 0;
+  }
+  type_checker_set_error_at_location(
+      checker, where,
+      "%s starts at zero, and '%s' holds only %lld to %lld; give it a value "
+      "where it is made",
+      what, rejecting->name ? rejecting->name : "?", rejecting->refine_min,
+      rejecting->refine_max);
+  return 1;
+}
+
 static int type_checker_declare_variable(
     TypeChecker *checker, ASTNode *declaration,
     VarDeclaration *var_decl, Type *var_type, Scope *current_scope,
     int *poisoned_io) {
   int poisoned = *poisoned_io;
+  if (!poisoned && !var_decl->initializer && !var_decl->is_extern &&
+      var_type &&
+      (var_type->kind == TYPE_STRUCT || var_type->kind == TYPE_ARRAY ||
+       !current_scope || current_scope->type == SCOPE_GLOBAL)) {
+    char what[300];
+    snprintf(what, sizeof(what), "'%s', declared with no initializer,",
+             var_decl->name);
+    if (type_checker_refuse_zero_start(checker, declaration->location,
+                                       var_type, what)) {
+      return 0;
+    }
+  }
   int has_folded_value = 0;
   int folded_is_float = 0;
   long long folded_integer_value = 0;

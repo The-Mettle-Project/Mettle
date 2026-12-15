@@ -120,6 +120,22 @@ fn main() -> int32 {
 }
 ```
 
+`ref.type.zero` A declared type whose predicate bounds its values to a range
+that leaves out zero gets no value by default. A struct or array that holds
+one, declared without an initializer or allocated by `new`, is ill-formed, and
+so is a struct literal that leaves such a field out.
+
+```mettle reject E0003
+type Count = int32 where value >= 1 && value <= 100;
+
+struct Bin { count: Count; }
+
+fn main() -> int32 {
+  var b: Bin;
+  return (int32)b.count;
+}
+```
+
 `ref.type.minimum` What a conforming implementation must be able to prove is
 the following; proving more is permitted (`conf.extensions`). The predicate
 is a conjunction of comparisons of the value with integer constants, and the
