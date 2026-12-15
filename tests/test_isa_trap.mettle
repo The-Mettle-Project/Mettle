@@ -1,0 +1,47 @@
+import "std/isa";
+
+struct Tiny {
+  r: uint32[4];
+  pc: uint32;
+  mem: Memory;
+}
+
+const TINY: IsaDesc = {
+  name: "tiny",
+  word_bits: 32,
+  endian: ENDIAN_LITTLE,
+  registers: [ { type_name: "Reg", field: "r", count: 4 } ],
+  stack_pointer: "r3",
+  ram_base: 0,
+  ram_bytes: 0x10000,
+};
+
+@insn("0001 rd:2 ra:2")
+fn ld(m: Tiny*, rd: Reg, ra: Reg) {
+  m->r[rd] = m->mem.load32((uint64)m->r[ra]);
+}
+
+@insn("0010 rd:2 ra:2")
+fn st(m: Tiny*, rd: Reg, ra: Reg) {
+  m->mem.store32((uint64)m->r[ra], m->r[rd]);
+}
+
+@insn("0011 ra:2 off[2:1]")
+fn beqz(m: Tiny*, ra: Reg, off: Pcrel) {
+  if (m->r[ra] == 0) { m->pc = (uint32)off; }
+}
+
+@insn("0100 off[4:1]")
+fn jmp(m: Tiny*, off: Pcrel) {
+  m->pc = (uint32)off;
+}
+
+@insn("0101 ra:2 00")
+fn jr(m: Tiny*, ra: Reg) {
+  m->pc = m->r[ra];
+}
+
+@insn("0110 rd:2 ra:2 | 0000 00 rb:2")
+fn div(m: Tiny*, rd: Reg, ra: Reg, rb: Reg) {
+  m->r[rd] = m->r[ra] / m->r[rb];
+}

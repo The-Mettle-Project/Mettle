@@ -879,6 +879,106 @@ static const ErrorCodeDoc DOCS[] = {
      "The emulator runs until the program's bytes run out or an instruction\n"
      "branches past the end. A machine that does neither inside its step\n"
      "budget is reported rather than left running.\n"},
+    {"N0101", "An instruction set description is not one the compiler can read",
+     "An instruction set is one `const` of std/isa's IsaDesc, written as a\n"
+     "struct literal the compiler reads while compiling. Each field holds a\n"
+     "literal: a string, a number, a list of strings, or a list of struct\n"
+     "literals for register classes and named operand values.\n"
+     "\n"
+     "Example:\n"
+     "    const LITTLE: IsaDesc = {\n"
+     "      name: \"little\", word_bits: 32, endian: ENDIAN_LITTLE,\n"
+     "      registers: [ { type_name: \"Reg\", field: \"r\", count: 16 } ],\n"
+     "      ram_base: 0, ram_bytes: 0x100000,\n"
+     "    };\n"},
+    {"N0102", "An instruction does not run on the machine's state",
+     "An instruction is a function whose first parameter points at the\n"
+     "machine state, a struct with a program counter, one Memory field and\n"
+     "one fixed array per register class. Every instruction runs on the same\n"
+     "struct and returns nothing.\n"
+     "\n"
+     "Example:\n"
+     "    @insn(\"0001 rd:4 ra:4 rb:4\")\n"
+     "    fn add(m: Little*, rd: Reg, ra: Reg, rb: Reg) {\n"
+     "      m->r[rd] = m->r[ra] + m->r[rb];\n"
+     "    }\n"},
+    {"N0103", "An instruction's bit pattern is malformed",
+     "A pattern reads from the most significant bit down. `0` and `1` are\n"
+     "fixed bits, `.` is a bit the decoder ignores, `name:width` is a field\n"
+     "holding an operand's low bits, `name[12|10:5]` places slices of a\n"
+     "scattered operand, and `|` starts the next word. Every word is a whole\n"
+     "number of bytes, and the first word has at least one fixed bit.\n"},
+    {"N0104", "An operand and its field do not fit",
+     "Every parameter after the state appears in the pattern, its encoded\n"
+     "bits run without a gap, and its type can hold them. A register field\n"
+     "is wide enough to name every register in its class.\n"
+     "\n"
+     "Example:\n"
+     "    @insn(\"0110 rd:4 imm:12\")\n"
+     "    fn addi(m: Little*, rd: Reg, imm: int8) { ... }   // N0104\n"
+     "\n"
+     "Twelve bits do not fit an int8. Widen the type or narrow the field.\n"},
+    {"N0105", "A device is not declared the way the emulator calls it",
+     "`@device(base, size)` marks a function the emulator calls for loads and\n"
+     "stores that land in its window, with the offset into the window, the\n"
+     "access width, the value stored, and whether it is a store. It returns\n"
+     "the value a load reads. Two devices do not overlap.\n"
+     "\n"
+     "Example:\n"
+     "    @device(0x00f00000, 8)\n"
+     "    fn console(offset: uint64, width: int64, value: uint64,\n"
+     "               store: bool) -> uint64 { ... }\n"},
+    {"N0106", "Two encodings overlap",
+     "The decoder matches each instruction's fixed bits against the bytes at\n"
+     "the program counter. When some sequence of bytes matches two\n"
+     "instructions, the machine is ambiguous: give one of them a fixed bit\n"
+     "the other has the opposite of. Two instructions may share a mnemonic\n"
+     "when their assembly forms differ.\n"},
+    {"N0107", "The calling convention names something the machine lacks",
+     "The stack pointer, link register, argument, result, callee-saved and\n"
+     "reserved lists name registers of the machine's classes, each at most\n"
+     "once. The stack pointer carries no arguments, a callee-saved register\n"
+     "carries neither arguments nor results, and a reserved register is in no\n"
+     "other list.\n"},
+    {"N0108", "An instruction does not survive its own round trip",
+     "`mettle isa corpus` encodes every instruction with many operand values,\n"
+     "decodes each back, prints it, and assembles the text again. Each step\n"
+     "has to give back what went in. This error names the instruction and the\n"
+     "step that changed it.\n"},
+    {"N0109", "An alias does not match its instruction",
+     "`@alias(\"form\", \"operands\")` gives an instruction another written\n"
+     "form. The form uses holes such as `{rd}`, and the operands list every\n"
+     "operand of the instruction in parameter order, each a hole or a\n"
+     "constant.\n"
+     "\n"
+     "Example:\n"
+     "    @insn(\"imm:12 rs1:5 000 rd:5 0010011\")\n"
+     "    @alias(\"mv {rd},{rs1}\", \"{rd}, {rs1}, 0\")\n"
+     "    fn addi(m: Rv32*, rd: Reg, rs1: Reg, imm: int16) { ... }\n"},
+    {"N0110", "The assembler cannot read a line",
+     "The assembler reads one instruction, label or directive per line. An\n"
+     "instruction is written in its assembly form, or in one of its aliases.\n"
+     "The directives are .byte, .half, .word, .dword, .ascii, .asciz, .zero,\n"
+     ".align, .org and .equ.\n"},
+    {"N0111", "The solver cannot follow an instruction's semantics",
+     "The effects check lifts every semantics function into terms over the\n"
+     "machine state. A function it cannot lift uses something the encoder\n"
+     "does not model, such as a loop, or touches memory outside the state\n"
+     "other than through Memory and the std/isa calls.\n"},
+    {"N0112", "An instruction can trap inside its own semantics",
+     "An instruction is defined for every operand it can encode. When its\n"
+     "semantics can divide by zero, index outside a register array, or reach\n"
+     "any other Mettle trap for some operand, the machine has encodings with\n"
+     "no meaning. Guard the case the way the hardware defines it.\n"
+     "\n"
+     "Example:\n"
+     "    if (m->x[rs2] == 0) { set(m, rd, 0xffffffff); }\n"
+     "    else { set(m, rd, m->x[rs1] / m->x[rs2]); }\n"},
+    {"N0113", "The machine lacks something every compiler needs",
+     "A compiled program loads and stores memory, branches on conditions,\n"
+     "jumps to fixed addresses, and returns through an address held in a\n"
+     "register or in memory. The effects check finds which instructions do\n"
+     "each, and names the one the machine has none of.\n"},
     {"D0001", "A function's longest path costs more than its deadline",
      "`where cycles < N` on a function is a claim about its longest path, and\n"
      "the compiler costs that path from a model of the target: one cost per\n"

@@ -62,6 +62,7 @@
 #include "ir/ir_leak_record.h"
 #include "ir/ir_trace_record.h"
 #include "semantic/machine_desc.h"
+#include "isa/isa.h"
 #include "semantic/ownership.h"
 #include "ir/ir_effects.h"
 #include "ir/ir_purity.h"
@@ -6010,6 +6011,40 @@ static int check_trace_arguments(int argc, char *argv[],
   return argc - 2;
 }
 
+static int isa_arguments(int argc, char *argv[], CompilerOptions *options,
+                         int verb_given) {
+  static char *rest[64];
+  int first;
+  if (verb_given) {
+    if (argc < 4) {
+      fprintf(stderr,
+              "usage: mettle isa check <isa.mettle>\n"
+              "       mettle isa asm <isa.mettle> <program.asm> -o <image> "
+              "[--elf] [--origin ADDR]\n"
+              "       mettle isa disasm <isa.mettle> <image> [--base ADDR] "
+              "[--raw]\n"
+              "       mettle isa corpus <isa.mettle> -o <dir> [--count N]\n"
+              "       mettle isa emulator <isa.mettle> [-o <exe>]\n"
+              "       mettle emulate <isa.mettle> <image> [--stats] [--steps "
+              "N]\n");
+      return -1;
+    }
+    options->isa_verb = argv[2];
+    argv[1] = argv[3];
+    first = 4;
+  } else {
+    options->isa_verb = "emulate";
+    argv[1] = argv[2];
+    first = 3;
+  }
+  options->isa_argc = 0;
+  for (int i = first; i < argc && options->isa_argc < 64; i++) {
+    rest[options->isa_argc++] = argv[i];
+  }
+  options->isa_argv = rest;
+  return 2;
+}
+
 static int machine_arguments(int argc, char *argv[],
                              CompilerOptions *options) {
   if (strcmp(argv[1], "machine") == 0) {
@@ -6189,7 +6224,14 @@ static int compiler_main(int argc, char *argv[]) {
         return 1;
       }
     }
-    if (strcmp(argv[1], "machine") == 0 || strcmp(argv[1], "emulate") == 0) {
+    if (strcmp(argv[1], "isa") == 0 ||
+        (strcmp(argv[1], "emulate") == 0 && argc >= 4)) {
+      argc = isa_arguments(argc, argv, &options, strcmp(argv[1], "isa") == 0);
+      if (argc < 0) {
+        return 1;
+      }
+    } else if (strcmp(argv[1], "machine") == 0 ||
+               strcmp(argv[1], "emulate") == 0) {
       argc = machine_arguments(argc, argv, &options);
       if (argc < 0) {
         return 1;
@@ -10386,6 +10428,15 @@ static int compile_stage_machine(CompileContext *ctx) {
   MachineDesc desc;
   char error[256];
   SourceLocation where;
+  if (ctx->options->isa_verb) {
+    char *self_path = get_executable_path(NULL);
+    int status = isa_command_run(ctx->options->isa_verb, ctx->options->isa_argc,
+                                 ctx->options->isa_argv, ctx->program,
+                                 ctx->ir_program, ctx->input_filename,
+                                 self_path ? self_path : "mettle");
+    free(self_path);
+    return status;
+  }
   if (!ctx->options->machine_mode && !ctx->options->emulate_mode) {
     return COMPILE_CONTINUE;
   }
@@ -12489,6 +12540,21 @@ void print_usage(const char *program_name) {
          program_name);
   printf("       %s emulate <file>           Assemble the program for its machine,\n"
          "                           decode it back and run it\n",
+         program_name);
+  printf("       %s isa check <isa>          Check an instruction set declared in\n"
+         "                           Mettle and print what each instruction\n"
+         "                           reads and writes\n",
+         program_name);
+  printf("       %s isa asm <isa> <file.asm> -o <image>   Assemble for it\n",
+         program_name);
+  printf("       %s isa disasm <isa> <image>  Disassemble an image\n",
+         program_name);
+  printf("       %s isa corpus <isa> -o <dir>  Write every instruction with many\n"
+         "                           operands, round-tripped through text\n",
+         program_name);
+  printf("       %s isa emulator <isa> [-o <exe>]  Print or build its emulator\n",
+         program_name);
+  printf("       %s emulate <isa> <image>    Run an image on the compiled emulator\n",
          program_name);
   printf("       %s swap-check <file> --old F --new G   Check that G can\n"
          "                           replace F: same signature, same behavior\n",

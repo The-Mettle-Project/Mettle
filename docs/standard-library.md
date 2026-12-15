@@ -798,6 +798,19 @@ interpreter. `mettle machine <file>` prints the description and
 `mettle emulate <file>` runs it. [Bare metal](bare-metal.md) covers it, and
 [`examples/machine/`](../examples/machine/) is a worked one.
 
+## std/isa
+
+An instruction set declared in Mettle: `IsaDesc` for the register classes,
+the calling convention and the memory map, `Memory` for the address space an
+instruction loads and stores through, `Reg` and `Pcrel` for operand types,
+and `@insn`, `@alias` and `@device` to mark instructions, their other written
+forms and the devices on the bus. `mettle isa check` reads it and the solver
+lifts every instruction's semantics to find what it reads and writes.
+`mettle isa asm`, `disasm` and `corpus` assemble, disassemble and
+round-trip, and `mettle emulate` runs an image on an emulator compiled from
+the description. [Instruction sets](isa.md) covers it, and
+[`examples/isa/`](../examples/isa/) holds three machines.
+
 ## std/schedule
 
 One type, `Schedule`, and a `const` of it is a frame written down: `phase`,

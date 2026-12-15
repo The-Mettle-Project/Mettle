@@ -1,0 +1,369 @@
+import "std/io";
+import "std/isa";
+
+type FenceSet = uint8;
+
+struct Rv32 {
+  x: uint32[32];
+  pc: uint32;
+  mem: Memory;
+}
+
+const RV32IM: IsaDesc = {
+  name: "rv32im",
+  word_bits: 32,
+  endian: ENDIAN_LITTLE,
+  pc: "pc",
+  registers: [
+    { type_name: "Reg", field: "x", count: 32,
+      names: ["zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2",
+              "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5",
+              "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7",
+              "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6"] },
+  ],
+  operand_names: [
+    { type_name: "FenceSet",
+      names: ["", "w", "r", "rw", "o", "ow", "or", "orw",
+              "i", "iw", "ir", "irw", "io", "iow", "ior", "iorw"] },
+  ],
+  stack_pointer: "sp",
+  link_register: "ra",
+  int_args: ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"],
+  int_results: ["a0", "a1"],
+  callee_saved: ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9",
+                 "s10", "s11"],
+  reserved: ["zero", "gp", "tp"],
+  stack_alignment: 16,
+  ram_base: 0x80000000,
+  ram_bytes: 0x1000000,
+  load_address: 0x80000000,
+  reset: 0x80000000,
+  elf_machine: 243,
+};
+
+fn set(m: Rv32*, rd: Reg, value: uint32) {
+  if (rd != 0) {
+    m->x[rd] = value;
+  }
+}
+
+fn wide(v: uint32) -> int64 {
+  return (int64)(int32)v;
+}
+
+@insn("imm[31:12] rd:5 0110111", asm: "{rd},{imm>>12}")
+fn lui(m: Rv32*, rd: Reg, imm: int32) {
+  set(m, rd, (uint32)imm);
+}
+
+@insn("imm[31:12] rd:5 0010111", asm: "{rd},{imm>>12}")
+fn auipc(m: Rv32*, rd: Reg, imm: Pcrel) {
+  set(m, rd, (uint32)imm);
+}
+
+@insn("off[20|10:1|11|19:12] rd:5 1101111", cycles: 2)
+@alias("j {off}", "zero, {off}")
+fn jal(m: Rv32*, rd: Reg, off: Pcrel) {
+  var link: uint32 = m->pc;
+  m->pc = (uint32)off;
+  set(m, rd, link);
+}
+
+@insn("imm:12 rs1:5 000 rd:5 1100111", cycles: 2)
+@alias("ret", "zero, ra, 0")
+@alias("jr {rs1}", "zero, {rs1}, 0")
+fn jalr(m: Rv32*, rd: Reg, rs1: Reg, imm: int16) {
+  var link: uint32 = m->pc;
+  m->pc = (m->x[rs1] + (uint32)(int32)imm) & 0xfffffffe;
+  set(m, rd, link);
+}
+
+@insn("off[12|10:5] rs2:5 rs1:5 000 off[4:1|11] 1100011")
+@alias("beqz {rs1},{off}", "{rs1}, zero, {off}")
+fn beq(m: Rv32*, rs1: Reg, rs2: Reg, off: Pcrel) {
+  if (m->x[rs1] == m->x[rs2]) { m->pc = (uint32)off; }
+}
+
+@insn("off[12|10:5] rs2:5 rs1:5 001 off[4:1|11] 1100011")
+@alias("bnez {rs1},{off}", "{rs1}, zero, {off}")
+fn bne(m: Rv32*, rs1: Reg, rs2: Reg, off: Pcrel) {
+  if (m->x[rs1] != m->x[rs2]) { m->pc = (uint32)off; }
+}
+
+@insn("off[12|10:5] rs2:5 rs1:5 100 off[4:1|11] 1100011")
+@alias("bltz {rs1},{off}", "{rs1}, zero, {off}")
+@alias("bgtz {rs2},{off}", "zero, {rs2}, {off}")
+@alias("bgt {rs2},{rs1},{off}", "{rs1}, {rs2}, {off}")
+fn blt(m: Rv32*, rs1: Reg, rs2: Reg, off: Pcrel) {
+  if ((int32)m->x[rs1] < (int32)m->x[rs2]) { m->pc = (uint32)off; }
+}
+
+@insn("off[12|10:5] rs2:5 rs1:5 101 off[4:1|11] 1100011")
+@alias("blez {rs2},{off}", "zero, {rs2}, {off}")
+@alias("bgez {rs1},{off}", "{rs1}, zero, {off}")
+@alias("ble {rs2},{rs1},{off}", "{rs1}, {rs2}, {off}")
+fn bge(m: Rv32*, rs1: Reg, rs2: Reg, off: Pcrel) {
+  if ((int32)m->x[rs1] >= (int32)m->x[rs2]) { m->pc = (uint32)off; }
+}
+
+@insn("off[12|10:5] rs2:5 rs1:5 110 off[4:1|11] 1100011")
+@alias("bgtu {rs2},{rs1},{off}", "{rs1}, {rs2}, {off}")
+fn bltu(m: Rv32*, rs1: Reg, rs2: Reg, off: Pcrel) {
+  if (m->x[rs1] < m->x[rs2]) { m->pc = (uint32)off; }
+}
+
+@insn("off[12|10:5] rs2:5 rs1:5 111 off[4:1|11] 1100011")
+@alias("bleu {rs2},{rs1},{off}", "{rs1}, {rs2}, {off}")
+fn bgeu(m: Rv32*, rs1: Reg, rs2: Reg, off: Pcrel) {
+  if (m->x[rs1] >= m->x[rs2]) { m->pc = (uint32)off; }
+}
+
+@insn("imm:12 rs1:5 000 rd:5 0000011", asm: "{rd},{imm}({rs1})", cycles: 2)
+fn lb(m: Rv32*, rd: Reg, rs1: Reg, imm: int16) {
+  var at: uint32 = m->x[rs1] + (uint32)(int32)imm;
+  set(m, rd, (uint32)(int32)(int8)m->mem.load8((uint64)at));
+}
+
+@insn("imm:12 rs1:5 001 rd:5 0000011", asm: "{rd},{imm}({rs1})", cycles: 2)
+fn lh(m: Rv32*, rd: Reg, rs1: Reg, imm: int16) {
+  var at: uint32 = m->x[rs1] + (uint32)(int32)imm;
+  set(m, rd, (uint32)(int32)(int16)m->mem.load16((uint64)at));
+}
+
+@insn("imm:12 rs1:5 010 rd:5 0000011", asm: "{rd},{imm}({rs1})", cycles: 2)
+fn lw(m: Rv32*, rd: Reg, rs1: Reg, imm: int16) {
+  var at: uint32 = m->x[rs1] + (uint32)(int32)imm;
+  set(m, rd, m->mem.load32((uint64)at));
+}
+
+@insn("imm:12 rs1:5 100 rd:5 0000011", asm: "{rd},{imm}({rs1})", cycles: 2)
+fn lbu(m: Rv32*, rd: Reg, rs1: Reg, imm: int16) {
+  var at: uint32 = m->x[rs1] + (uint32)(int32)imm;
+  set(m, rd, (uint32)m->mem.load8((uint64)at));
+}
+
+@insn("imm:12 rs1:5 101 rd:5 0000011", asm: "{rd},{imm}({rs1})", cycles: 2)
+fn lhu(m: Rv32*, rd: Reg, rs1: Reg, imm: int16) {
+  var at: uint32 = m->x[rs1] + (uint32)(int32)imm;
+  set(m, rd, (uint32)m->mem.load16((uint64)at));
+}
+
+@insn("imm[11:5] rs2:5 rs1:5 000 imm[4:0] 0100011", asm: "{rs2},{imm}({rs1})")
+fn sb(m: Rv32*, rs1: Reg, rs2: Reg, imm: int16) {
+  var at: uint32 = m->x[rs1] + (uint32)(int32)imm;
+  m->mem.store8((uint64)at, (uint8)(m->x[rs2] & 0xff));
+}
+
+@insn("imm[11:5] rs2:5 rs1:5 001 imm[4:0] 0100011", asm: "{rs2},{imm}({rs1})")
+fn sh(m: Rv32*, rs1: Reg, rs2: Reg, imm: int16) {
+  var at: uint32 = m->x[rs1] + (uint32)(int32)imm;
+  m->mem.store16((uint64)at, (uint16)(m->x[rs2] & 0xffff));
+}
+
+@insn("imm[11:5] rs2:5 rs1:5 010 imm[4:0] 0100011", asm: "{rs2},{imm}({rs1})")
+fn sw(m: Rv32*, rs1: Reg, rs2: Reg, imm: int16) {
+  var at: uint32 = m->x[rs1] + (uint32)(int32)imm;
+  m->mem.store32((uint64)at, m->x[rs2]);
+}
+
+@insn("imm:12 rs1:5 000 rd:5 0010011", asm: "{rd},{rs1},{imm}")
+@alias("nop", "zero, zero, 0")
+@alias("mv {rd},{rs1}", "{rd}, {rs1}, 0")
+fn addi(m: Rv32*, rd: Reg, rs1: Reg, imm: int16) {
+  set(m, rd, m->x[rs1] + (uint32)(int32)imm);
+}
+
+@insn("imm:12 rs1:5 010 rd:5 0010011", asm: "{rd},{rs1},{imm}")
+fn slti(m: Rv32*, rd: Reg, rs1: Reg, imm: int16) {
+  set(m, rd, if ((int32)m->x[rs1] < (int32)imm) 1 else 0);
+}
+
+@insn("imm:12 rs1:5 011 rd:5 0010011", asm: "{rd},{rs1},{imm}")
+@alias("seqz {rd},{rs1}", "{rd}, {rs1}, 1")
+fn sltiu(m: Rv32*, rd: Reg, rs1: Reg, imm: int16) {
+  set(m, rd, if (m->x[rs1] < (uint32)(int32)imm) 1 else 0);
+}
+
+@insn("imm:12 rs1:5 100 rd:5 0010011", asm: "{rd},{rs1},{imm}")
+@alias("not {rd},{rs1}", "{rd}, {rs1}, -1")
+fn xori(m: Rv32*, rd: Reg, rs1: Reg, imm: int16) {
+  set(m, rd, m->x[rs1] ^ (uint32)(int32)imm);
+}
+
+@insn("imm:12 rs1:5 110 rd:5 0010011", asm: "{rd},{rs1},{imm}")
+fn ori(m: Rv32*, rd: Reg, rs1: Reg, imm: int16) {
+  set(m, rd, m->x[rs1] | (uint32)(int32)imm);
+}
+
+@insn("imm:12 rs1:5 111 rd:5 0010011", asm: "{rd},{rs1},{imm}")
+fn andi(m: Rv32*, rd: Reg, rs1: Reg, imm: int16) {
+  set(m, rd, m->x[rs1] & (uint32)(int32)imm);
+}
+
+@insn("0000000 shamt:5 rs1:5 001 rd:5 0010011", asm: "{rd},{rs1},{shamt}")
+fn slli(m: Rv32*, rd: Reg, rs1: Reg, shamt: uint8) {
+  set(m, rd, m->x[rs1] << (uint32)shamt);
+}
+
+@insn("0000000 shamt:5 rs1:5 101 rd:5 0010011", asm: "{rd},{rs1},{shamt}")
+fn srli(m: Rv32*, rd: Reg, rs1: Reg, shamt: uint8) {
+  set(m, rd, m->x[rs1] >> (uint32)shamt);
+}
+
+@insn("0100000 shamt:5 rs1:5 101 rd:5 0010011", asm: "{rd},{rs1},{shamt}")
+fn srai(m: Rv32*, rd: Reg, rs1: Reg, shamt: uint8) {
+  set(m, rd, (uint32)((int32)m->x[rs1] >> (int32)shamt));
+}
+
+@insn("0000000 rs2:5 rs1:5 000 rd:5 0110011", asm: "{rd},{rs1},{rs2}")
+fn add(m: Rv32*, rd: Reg, rs1: Reg, rs2: Reg) {
+  set(m, rd, m->x[rs1] + m->x[rs2]);
+}
+
+@insn("0100000 rs2:5 rs1:5 000 rd:5 0110011", asm: "{rd},{rs1},{rs2}")
+@alias("neg {rd},{rs2}", "{rd}, zero, {rs2}")
+fn sub(m: Rv32*, rd: Reg, rs1: Reg, rs2: Reg) {
+  set(m, rd, m->x[rs1] - m->x[rs2]);
+}
+
+@insn("0000000 rs2:5 rs1:5 001 rd:5 0110011", asm: "{rd},{rs1},{rs2}")
+fn sll(m: Rv32*, rd: Reg, rs1: Reg, rs2: Reg) {
+  set(m, rd, m->x[rs1] << (m->x[rs2] & 31));
+}
+
+@insn("0000000 rs2:5 rs1:5 010 rd:5 0110011", asm: "{rd},{rs1},{rs2}")
+@alias("sltz {rd},{rs1}", "{rd}, {rs1}, zero")
+@alias("sgtz {rd},{rs2}", "{rd}, zero, {rs2}")
+fn slt(m: Rv32*, rd: Reg, rs1: Reg, rs2: Reg) {
+  set(m, rd, if ((int32)m->x[rs1] < (int32)m->x[rs2]) 1 else 0);
+}
+
+@insn("0000000 rs2:5 rs1:5 011 rd:5 0110011", asm: "{rd},{rs1},{rs2}")
+@alias("snez {rd},{rs2}", "{rd}, zero, {rs2}")
+fn sltu(m: Rv32*, rd: Reg, rs1: Reg, rs2: Reg) {
+  set(m, rd, if (m->x[rs1] < m->x[rs2]) 1 else 0);
+}
+
+@insn("0000000 rs2:5 rs1:5 100 rd:5 0110011", name: "xor", asm: "{rd},{rs1},{rs2}")
+fn op_xor(m: Rv32*, rd: Reg, rs1: Reg, rs2: Reg) {
+  set(m, rd, m->x[rs1] ^ m->x[rs2]);
+}
+
+@insn("0000000 rs2:5 rs1:5 101 rd:5 0110011", asm: "{rd},{rs1},{rs2}")
+fn srl(m: Rv32*, rd: Reg, rs1: Reg, rs2: Reg) {
+  set(m, rd, m->x[rs1] >> (m->x[rs2] & 31));
+}
+
+@insn("0100000 rs2:5 rs1:5 101 rd:5 0110011", asm: "{rd},{rs1},{rs2}")
+fn sra(m: Rv32*, rd: Reg, rs1: Reg, rs2: Reg) {
+  set(m, rd, (uint32)((int32)m->x[rs1] >> (int32)(m->x[rs2] & 31)));
+}
+
+@insn("0000000 rs2:5 rs1:5 110 rd:5 0110011", name: "or", asm: "{rd},{rs1},{rs2}")
+fn op_or(m: Rv32*, rd: Reg, rs1: Reg, rs2: Reg) {
+  set(m, rd, m->x[rs1] | m->x[rs2]);
+}
+
+@insn("0000000 rs2:5 rs1:5 111 rd:5 0110011", name: "and", asm: "{rd},{rs1},{rs2}")
+fn op_and(m: Rv32*, rd: Reg, rs1: Reg, rs2: Reg) {
+  set(m, rd, m->x[rs1] & m->x[rs2]);
+}
+
+@insn("0000001 rs2:5 rs1:5 000 rd:5 0110011", asm: "{rd},{rs1},{rs2}", cycles: 3)
+fn mul(m: Rv32*, rd: Reg, rs1: Reg, rs2: Reg) {
+  set(m, rd, m->x[rs1] * m->x[rs2]);
+}
+
+@insn("0000001 rs2:5 rs1:5 001 rd:5 0110011", asm: "{rd},{rs1},{rs2}", cycles: 3)
+fn mulh(m: Rv32*, rd: Reg, rs1: Reg, rs2: Reg) {
+  set(m, rd, (uint32)((wide(m->x[rs1]) * wide(m->x[rs2])) >> 32));
+}
+
+@insn("0000001 rs2:5 rs1:5 010 rd:5 0110011", asm: "{rd},{rs1},{rs2}", cycles: 3)
+fn mulhsu(m: Rv32*, rd: Reg, rs1: Reg, rs2: Reg) {
+  set(m, rd, (uint32)((wide(m->x[rs1]) * (int64)m->x[rs2]) >> 32));
+}
+
+@insn("0000001 rs2:5 rs1:5 011 rd:5 0110011", asm: "{rd},{rs1},{rs2}", cycles: 3)
+fn mulhu(m: Rv32*, rd: Reg, rs1: Reg, rs2: Reg) {
+  set(m, rd, (uint32)(((uint64)m->x[rs1] * (uint64)m->x[rs2]) >> 32));
+}
+
+@insn("0000001 rs2:5 rs1:5 100 rd:5 0110011", asm: "{rd},{rs1},{rs2}", cycles: 34)
+fn div(m: Rv32*, rd: Reg, rs1: Reg, rs2: Reg) {
+  var a: int64 = wide(m->x[rs1]);
+  var b: int64 = wide(m->x[rs2]);
+  if (b == 0) {
+    set(m, rd, 0xffffffff);
+  } else {
+    set(m, rd, (uint32)(a / b));
+  }
+}
+
+@insn("0000001 rs2:5 rs1:5 101 rd:5 0110011", asm: "{rd},{rs1},{rs2}", cycles: 34)
+fn divu(m: Rv32*, rd: Reg, rs1: Reg, rs2: Reg) {
+  if (m->x[rs2] == 0) {
+    set(m, rd, 0xffffffff);
+  } else {
+    set(m, rd, m->x[rs1] / m->x[rs2]);
+  }
+}
+
+@insn("0000001 rs2:5 rs1:5 110 rd:5 0110011", asm: "{rd},{rs1},{rs2}", cycles: 34)
+fn rem(m: Rv32*, rd: Reg, rs1: Reg, rs2: Reg) {
+  var a: int64 = wide(m->x[rs1]);
+  var b: int64 = wide(m->x[rs2]);
+  if (b == 0) {
+    set(m, rd, m->x[rs1]);
+  } else {
+    set(m, rd, (uint32)(a % b));
+  }
+}
+
+@insn("0000001 rs2:5 rs1:5 111 rd:5 0110011", asm: "{rd},{rs1},{rs2}", cycles: 34)
+fn remu(m: Rv32*, rd: Reg, rs1: Reg, rs2: Reg) {
+  if (m->x[rs2] == 0) {
+    set(m, rd, m->x[rs1]);
+  } else {
+    set(m, rd, m->x[rs1] % m->x[rs2]);
+  }
+}
+
+@insn(".... pred:4 succ:4 ..... 000 ..... 0001111", asm: "{pred},{succ}")
+fn fence(m: Rv32*, pred: FenceSet, succ: FenceSet) {
+}
+
+@insn("000000000000 00000 000 00000 1110011")
+fn ecall(m: Rv32*) {
+  isa_trap(11);
+}
+
+@insn("000000000001 00000 000 00000 1110011")
+fn ebreak(m: Rv32*) {
+  isa_trap(3);
+}
+
+@device(0x10000000, 0x100)
+fn uart(offset: uint64, width: int64, value: uint64, store: bool) -> uint64 {
+  if (store && offset == 0) {
+    putchar((int32)(value & 255));
+    return 0;
+  }
+  if (!store && offset == 5) {
+    return 0x60;
+  }
+  return 0;
+}
+
+@device(0x100000, 0x1000)
+fn finisher(offset: uint64, width: int64, value: uint64, store: bool) -> uint64 {
+  if (store && offset == 0) {
+    var kind: uint64 = value & 0xffff;
+    if (kind == 0x5555) {
+      isa_halt(0);
+    } else if (kind == 0x3333) {
+      isa_halt((int64)(value >> 16));
+    }
+  }
+  return 0;
+}

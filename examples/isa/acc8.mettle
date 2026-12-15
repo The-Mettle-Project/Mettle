@@ -1,0 +1,302 @@
+import "std/io";
+import "std/isa";
+
+type Acc = uint32;
+type Ix = uint32;
+type Sp = uint32;
+type Cond = uint8;
+
+struct Acc8 {
+  a: uint8[1];
+  x: uint8[2];
+  s: uint16[1];
+  pc: uint16;
+  z: bool;
+  c: bool;
+  n: bool;
+  mem: Memory;
+}
+
+const ACC8: IsaDesc = {
+  name: "acc8",
+  word_bits: 8,
+  endian: ENDIAN_LITTLE,
+  pc: "pc",
+  registers: [
+    { type_name: "Acc", field: "a", count: 1, names: ["a"] },
+    { type_name: "Ix", field: "x", count: 2, names: ["x", "y"] },
+    { type_name: "Sp", field: "s", count: 1, names: ["sp"] },
+  ],
+  operand_names: [
+    { type_name: "Cond", names: ["eq", "ne", "cs", "cc", "mi", "pl", "", ""] },
+  ],
+  stack_pointer: "sp",
+  int_results: ["a"],
+  callee_saved: ["x", "y"],
+  stack_alignment: 1,
+  ram_base: 0,
+  ram_bytes: 0xff00,
+  load_address: 0x0200,
+  reset: 0x0200,
+  elf_machine: 0x9027,
+};
+
+fn flags(m: Acc8*, v: uint8) {
+  m->z = v == 0;
+  m->n = (v & 0x80) != 0;
+}
+
+fn put(m: Acc8*, v: uint8) {
+  m->a[0] = v;
+  flags(m, v);
+}
+
+fn wrap(base: uint16, offset: uint8) -> uint64 {
+  return (uint64)(uint16)(base + (uint16)offset);
+}
+
+fn push8(m: Acc8*, v: uint8) {
+  m->s[0] = m->s[0] - 1;
+  m->mem.store8((uint64)m->s[0], v);
+}
+
+fn pop8(m: Acc8*) -> uint8 {
+  var v: uint8 = m->mem.load8((uint64)m->s[0]);
+  m->s[0] = m->s[0] + 1;
+  return v;
+}
+
+fn holds(m: Acc8*, cond: Cond) -> bool {
+  switch ((int32)cond) {
+    case 0: { return m->z; }
+    case 1: { return !m->z; }
+    case 2: { return m->c; }
+    case 3: { return !m->c; }
+    case 4: { return m->n; }
+    default: { return !m->n; }
+  }
+}
+
+fn add_carry(m: Acc8*, v: uint8) {
+  var sum: uint16 = (uint16)m->a[0] + (uint16)v + (if (m->c) (uint16)1 else (uint16)0);
+  m->c = sum > 255;
+  put(m, (uint8)(sum & 255));
+}
+
+fn sub_borrow(m: Acc8*, v: uint8) {
+  var borrow: int32 = if (m->c) 0 else 1;
+  var diff: int32 = (int32)m->a[0] - (int32)v - borrow;
+  m->c = diff >= 0;
+  put(m, (uint8)(diff & 255));
+}
+
+fn compare(m: Acc8*, v: uint8) {
+  m->c = m->a[0] >= v;
+  flags(m, m->a[0] - v);
+}
+
+@insn("00000000")
+fn nop(m: Acc8*) {
+}
+
+@insn("00010000 | imm:8", name: "lda", asm: "#{imm}")
+fn lda_imm(m: Acc8*, imm: uint8) {
+  put(m, imm);
+}
+
+@insn("0001001 i:1 | addr:16", name: "lda", asm: "{addr},{i}", cycles: 4)
+fn lda_index(m: Acc8*, i: Ix, addr: uint16) {
+  put(m, m->mem.load8(wrap(addr, m->x[i])));
+}
+
+@insn("00010001 | addr:16", name: "lda", asm: "{addr}", cycles: 3)
+fn lda_abs(m: Acc8*, addr: uint16) {
+  put(m, m->mem.load8((uint64)addr));
+}
+
+@insn("0010001 i:1 | addr:16", name: "sta", asm: "{addr},{i}", cycles: 4)
+fn sta_index(m: Acc8*, i: Ix, addr: uint16) {
+  m->mem.store8(wrap(addr, m->x[i]), m->a[0]);
+}
+
+@insn("00100001 | addr:16", name: "sta", asm: "{addr}", cycles: 3)
+fn sta_abs(m: Acc8*, addr: uint16) {
+  m->mem.store8((uint64)addr, m->a[0]);
+}
+
+@insn("0011000 i:1 | imm:8", asm: "{i}, #{imm}")
+fn ldi(m: Acc8*, i: Ix, imm: uint8) {
+  m->x[i] = imm;
+  flags(m, imm);
+}
+
+@insn("0011010 i:1")
+fn inc(m: Acc8*, i: Ix) {
+  m->x[i] = m->x[i] + 1;
+  flags(m, m->x[i]);
+}
+
+@insn("0011011 i:1")
+fn dec(m: Acc8*, i: Ix) {
+  m->x[i] = m->x[i] - 1;
+  flags(m, m->x[i]);
+}
+
+@insn("0011100 i:1")
+fn tai(m: Acc8*, i: Ix) {
+  m->x[i] = m->a[0];
+  flags(m, m->a[0]);
+}
+
+@insn("0011101 i:1")
+fn tia(m: Acc8*, i: Ix) {
+  put(m, m->x[i]);
+}
+
+@insn("01000000 | imm:8", name: "adc", asm: "#{imm}")
+fn adc_imm(m: Acc8*, imm: uint8) {
+  add_carry(m, imm);
+}
+
+@insn("01000001 | addr:16", name: "adc", asm: "{addr}", cycles: 3)
+fn adc_abs(m: Acc8*, addr: uint16) {
+  add_carry(m, m->mem.load8((uint64)addr));
+}
+
+@insn("01000010 | imm:8", name: "sbc", asm: "#{imm}")
+fn sbc_imm(m: Acc8*, imm: uint8) {
+  sub_borrow(m, imm);
+}
+
+@insn("01000011 | addr:16", name: "sbc", asm: "{addr}", cycles: 3)
+fn sbc_abs(m: Acc8*, addr: uint16) {
+  sub_borrow(m, m->mem.load8((uint64)addr));
+}
+
+@insn("01000100 | imm:8", name: "and", asm: "#{imm}")
+fn and_imm(m: Acc8*, imm: uint8) {
+  put(m, m->a[0] & imm);
+}
+
+@insn("01000101 | imm:8", name: "or", asm: "#{imm}")
+fn or_imm(m: Acc8*, imm: uint8) {
+  put(m, m->a[0] | imm);
+}
+
+@insn("01000110 | imm:8", name: "xor", asm: "#{imm}")
+fn xor_imm(m: Acc8*, imm: uint8) {
+  put(m, m->a[0] ^ imm);
+}
+
+@insn("01000111 | imm:8", name: "cmp", asm: "#{imm}")
+fn cmp_imm(m: Acc8*, imm: uint8) {
+  compare(m, imm);
+}
+
+@insn("01001000 | addr:16", name: "cmp", asm: "{addr}", cycles: 3)
+fn cmp_abs(m: Acc8*, addr: uint16) {
+  compare(m, m->mem.load8((uint64)addr));
+}
+
+@insn("01001001")
+fn shl(m: Acc8*) {
+  m->c = (m->a[0] & 0x80) != 0;
+  put(m, m->a[0] << 1);
+}
+
+@insn("01001010")
+fn shr(m: Acc8*) {
+  m->c = (m->a[0] & 1) != 0;
+  put(m, m->a[0] >> 1);
+}
+
+@insn("01001011")
+fn rol(m: Acc8*) {
+  var low: uint8 = if (m->c) (uint8)1 else (uint8)0;
+  m->c = (m->a[0] & 0x80) != 0;
+  put(m, (m->a[0] << 1) | low);
+}
+
+@insn("01001100")
+fn ror(m: Acc8*) {
+  var high: uint8 = if (m->c) (uint8)0x80 else (uint8)0;
+  m->c = (m->a[0] & 1) != 0;
+  put(m, (m->a[0] >> 1) | high);
+}
+
+@insn("01001101")
+fn clc(m: Acc8*) {
+  m->c = false;
+}
+
+@insn("01001110")
+fn sec(m: Acc8*) {
+  m->c = true;
+}
+
+@insn("0101 cond:3 0 | off:8", asm: "{cond}, {off}", cycles: 2)
+fn b(m: Acc8*, cond: Cond, off: Pcrel) {
+  if (holds(m, cond)) {
+    m->pc = (uint16)off;
+  }
+}
+
+@insn("01100000 | addr:16", cycles: 3)
+fn jmp(m: Acc8*, addr: uint16) {
+  m->pc = addr;
+}
+
+@insn("01100001 | addr:16", cycles: 6)
+fn jsr(m: Acc8*, addr: uint16) {
+  push8(m, (uint8)(m->pc >> 8));
+  push8(m, (uint8)(m->pc & 255));
+  m->pc = addr;
+}
+
+@insn("01100010", cycles: 6)
+fn rts(m: Acc8*) {
+  var low: uint16 = (uint16)pop8(m);
+  var high: uint16 = (uint16)pop8(m);
+  m->pc = (high << 8) | low;
+}
+
+@insn("01100100", cycles: 3)
+fn push(m: Acc8*) {
+  push8(m, m->a[0]);
+}
+
+@insn("01100101", cycles: 4)
+fn pop(m: Acc8*) {
+  put(m, pop8(m));
+}
+
+@insn("01100110 | off:8", cycles: 4)
+fn lds(m: Acc8*, off: uint8) {
+  put(m, m->mem.load8(wrap(m->s[0], off)));
+}
+
+@insn("01100111 | off:8", cycles: 4)
+fn sts(m: Acc8*, off: uint8) {
+  m->mem.store8(wrap(m->s[0], off), m->a[0]);
+}
+
+@insn("01101000 | imm:8", cycles: 2)
+fn adjsp(m: Acc8*, imm: int8) {
+  m->s[0] = (uint16)((int32)m->s[0] + (int32)imm);
+}
+
+@insn("01101001 | addr:16", cycles: 3)
+fn lsp(m: Acc8*, addr: uint16) {
+  m->s[0] = addr;
+}
+
+@device(0xff00, 2)
+fn console(offset: uint64, width: int64, value: uint64, store: bool) -> uint64 {
+  if (store && offset == 0) {
+    putchar((int32)(value & 255));
+  }
+  if (store && offset == 1) {
+    isa_halt((int64)(value & 255));
+  }
+  return 0;
+}

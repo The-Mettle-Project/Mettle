@@ -1,0 +1,22 @@
+import "std/isa";
+
+struct Tiny {
+  r: uint32[4];
+  pc: uint32;
+  mem: Memory;
+}
+
+const TINY: IsaDesc = {
+  name: "tiny",
+  word_bits: 32,
+  endian: ENDIAN_LITTLE,
+  registers: [ { type_name: "Reg", field: "r", count: 4 } ],
+  ram_base: 0,
+  ram_bytes: 0x10000,
+};
+
+@insn("0101 ra:2 00")
+@alias("ret", "r0, r1")
+fn jr(m: Tiny*, ra: Reg) {
+  m->pc = m->r[ra];
+}

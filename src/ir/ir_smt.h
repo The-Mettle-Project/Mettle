@@ -63,6 +63,8 @@ typedef struct {
   int record_proves;
   int (*deterministic)(void *context, const char *function);
   void *deterministic_context;
+  int (*opaque)(void *context, const char *function);
+  void *opaque_context;
   IRSmtProveSite *proves;
   size_t prove_count;
   size_t prove_cap;

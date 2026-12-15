@@ -134,6 +134,8 @@ typedef struct ComptimeExpansionOrigin {
 typedef struct {
   char *name;
   char **args;
+  char **arg_names;
+  unsigned char *arg_quoted;
   size_t arg_count;
   SourceLocation location;
 } MetaDecorator;

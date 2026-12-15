@@ -30,13 +30,19 @@ self-consistent and calls nothing built with another.
 
 ## Described machines
 
-A described machine is one a program is written for and run on. It is not one
-the compiler's backend can be aimed at: the register allocator does not
-schedule around a described instruction, and a rewrite rule cannot map IR onto
-one. Both need the emitters open to Mettle, which
-[the ideology](ideology.md#5-the-compiler-is-open) calls for and nothing builds
-yet. [`@regalloc`](metaprogramming.md#register-allocation) opens the allocator,
-and it only colours a built-in target's registers.
+An instruction set declared with [`std/isa`](isa.md) is checked, assembled for,
+disassembled and emulated. The compiler does not yet compile Mettle programs
+to one: selection, register allocation and the rest of a backend for declared
+machines are the later stages of
+[the plan](design/described-isas.md). [`@regalloc`](metaprogramming.md#register-allocation)
+opens the allocator, and it only colours a built-in target's registers.
+
+The effects check lifts semantics functions without loops. A semantics
+function that loops is refused with N0111. VLIW bundles and machines whose
+pipeline hazards are left to the program are outside what a description says.
+
+The older `std/machine` form below remains until the last stage of the plan
+moves its example to `std/isa`.
 
 An operand occupies exactly one byte, so an immediate is 0 to 255 and a
 program larger than that has to build wider values out of instructions.

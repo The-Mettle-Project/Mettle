@@ -1,0 +1,365 @@
+import "std/io";
+import "std/mem";
+
+export type Reg = uint32;
+export type Pcrel = uint64;
+
+export const ENDIAN_LITTLE: int64 = 0;
+export const ENDIAN_BIG: int64 = 1;
+
+export struct RegClass {
+  type_name: string;
+  field: string;
+  count: int64;
+  names: string[64];
+}
+
+export struct OperandNames {
+  type_name: string;
+  names: string[64];
+}
+
+export struct IsaDesc {
+  name: string;
+  word_bits: int64;
+  endian: int64;
+  pc: string;
+  registers: RegClass[4];
+  operand_names: OperandNames[4];
+  stack_pointer: string;
+  link_register: string;
+  int_args: string[16];
+  int_results: string[4];
+  callee_saved: string[32];
+  reserved: string[16];
+  stack_alignment: int64;
+  ram_base: int64;
+  ram_bytes: int64;
+  load_address: int64;
+  reset: int64;
+  elf_machine: int64;
+}
+
+export struct Memory {
+  bytes: uint8*;
+  base: uint64;
+  size: uint64;
+}
+
+var isa_bus_hook: fn(uint64, int64, uint64, bool) -> uint64;
+var isa_bus_set: bool = false;
+var isa_stopped: bool = false;
+var isa_stop_code: int64 = 0;
+var isa_fault_address: uint64 = 0;
+var isa_fault_kind: int64 = 0;
+
+export fn isa_set_bus(hook: fn(uint64, int64, uint64, bool) -> uint64) {
+  isa_bus_hook = hook;
+  isa_bus_set = true;
+}
+
+export fn isa_halt(code: int64) {
+  if (!isa_stopped) {
+    isa_stopped = true;
+    isa_stop_code = code;
+  }
+}
+
+export fn isa_fault(kind: int64, address: uint64) {
+  if (!isa_stopped) {
+    isa_fault_kind = kind;
+    isa_fault_address = address;
+    isa_stopped = true;
+    isa_stop_code = -1;
+  }
+}
+
+export fn isa_trap(cause: int64) {
+  isa_fault(5, (uint64)cause);
+}
+
+export fn isa_halted() -> bool {
+  return isa_stopped;
+}
+
+export fn isa_exit_code() -> int64 {
+  return isa_stop_code;
+}
+
+export fn isa_fault_of() -> int64 {
+  return isa_fault_kind;
+}
+
+export fn isa_fault_at() -> uint64 {
+  return isa_fault_address;
+}
+
+export fn isa_hex(value: uint64) -> string {
+  var p: uint8* = malloc(17);
+  if (p == 0) {
+    return "?";
+  }
+  var digits: string = "0123456789abcdef";
+  var count: int64 = 1;
+  while (count < 16 && (value >> (uint64)(4 * count)) != 0) {
+    count = count + 1;
+  }
+  for i: int64 in 0..count {
+    var nibble: uint64 = (value >> (uint64)(4 * (count - 1 - i))) & 15;
+    p[i] = (uint8)digits[(int64)nibble];
+  }
+  p[count] = 0;
+  var out: string;
+  out.chars = (cstring)p;
+  out.length = count;
+  return out;
+}
+
+export fn isa_memory(base: uint64, size: uint64) -> Memory {
+  var bytes: uint8* = calloc((int64)size, 1);
+  var out: Memory = { bytes: bytes, base: base, size: size };
+  return out;
+}
+
+export fn Memory_inside(mem: Memory, address: uint64, width: int64) -> bool {
+  return address >= mem.base && address - mem.base <= mem.size &&
+         mem.size - (address - mem.base) >= (uint64)width;
+}
+
+fn Memory_bus(mem: Memory, address: uint64, width: int64, value: uint64,
+              store: bool) -> uint64 {
+  if (isa_bus_set) {
+    return isa_bus_hook(address, width, value, store);
+  }
+  isa_fault(if (store) 2 else 1, address);
+  return 0;
+}
+
+fn Memory_read(mem: Memory, address: uint64, width: int64, big: bool) -> uint64 {
+  if (!mem.inside(address, width)) {
+    return mem.bus(address, width, 0, false);
+  }
+  var at: uint64 = address - mem.base;
+  var out: uint64 = 0;
+  for i: int64 in 0..width {
+    var b: uint64 = (uint64)mem.bytes[at + (uint64)i];
+    if (big) {
+      out = (out << 8) | b;
+    } else {
+      out = out | (b << (uint64)(8 * i));
+    }
+  }
+  return out;
+}
+
+fn Memory_write(mem: Memory, address: uint64, width: int64, value: uint64,
+                big: bool) {
+  if (!mem.inside(address, width)) {
+    mem.bus(address, width, value, true);
+    return;
+  }
+  var at: uint64 = address - mem.base;
+  for i: int64 in 0..width {
+    var shift: uint64 = if (big) (uint64)(8 * (width - 1 - i)) else (uint64)(8 * i);
+    mem.bytes[at + (uint64)i] = (uint8)((value >> shift) & 255);
+  }
+}
+
+export fn Memory_load8(mem: Memory, address: uint64) -> uint8 {
+  return (uint8)mem.read(address, 1, false);
+}
+
+export fn Memory_load16(mem: Memory, address: uint64) -> uint16 {
+  return (uint16)mem.read(address, 2, false);
+}
+
+export fn Memory_load32(mem: Memory, address: uint64) -> uint32 {
+  return (uint32)mem.read(address, 4, false);
+}
+
+export fn Memory_load64(mem: Memory, address: uint64) -> uint64 {
+  return mem.read(address, 8, false);
+}
+
+export fn Memory_store8(mem: Memory, address: uint64, value: uint8) {
+  mem.write(address, 1, (uint64)value, false);
+}
+
+export fn Memory_store16(mem: Memory, address: uint64, value: uint16) {
+  mem.write(address, 2, (uint64)value, false);
+}
+
+export fn Memory_store32(mem: Memory, address: uint64, value: uint32) {
+  mem.write(address, 4, (uint64)value, false);
+}
+
+export fn Memory_store64(mem: Memory, address: uint64, value: uint64) {
+  mem.write(address, 8, value, false);
+}
+
+export fn Memory_load16be(mem: Memory, address: uint64) -> uint16 {
+  return (uint16)mem.read(address, 2, true);
+}
+
+export fn Memory_load32be(mem: Memory, address: uint64) -> uint32 {
+  return (uint32)mem.read(address, 4, true);
+}
+
+export fn Memory_load64be(mem: Memory, address: uint64) -> uint64 {
+  return mem.read(address, 8, true);
+}
+
+export fn Memory_store16be(mem: Memory, address: uint64, value: uint16) {
+  mem.write(address, 2, (uint64)value, true);
+}
+
+export fn Memory_store32be(mem: Memory, address: uint64, value: uint32) {
+  mem.write(address, 4, (uint64)value, true);
+}
+
+export fn Memory_store64be(mem: Memory, address: uint64, value: uint64) {
+  mem.write(address, 8, value, true);
+}
+
+export fn Memory_fetch(mem: Memory, address: uint64, width: int64, big: bool) -> uint64 {
+  if (!mem.inside(address, width)) {
+    isa_fault(3, address);
+    return 0;
+  }
+  return mem.read(address, width, big);
+}
+
+export fn Memory_peek(mem: Memory, address: uint64, width: int64, big: bool) -> uint64 {
+  var out: uint64 = 0;
+  for i: int64 in 0..width {
+    var at: uint64 = address + (uint64)i;
+    var b: uint64 = 0;
+    if (at >= mem.base && at - mem.base < mem.size) {
+      b = (uint64)mem.bytes[at - mem.base];
+    }
+    if (big) {
+      out = (out << 8) | b;
+    } else {
+      out = out | (b << (uint64)(8 * i));
+    }
+  }
+  return out;
+}
+
+fn isa_read_file(path: cstring, size: int64*) -> uint8* {
+  var fp: cstring = fopen(path, "rb");
+  if (fp == 0) {
+    return 0;
+  }
+  var capacity: int64 = 65536;
+  var used: int64 = 0;
+  var data: uint8* = malloc(capacity);
+  while (data != 0) {
+    var got: int64 = fread((cstring)&data[used], 1, capacity - used, fp);
+    used = used + got;
+    if (used < capacity) {
+      break;
+    }
+    capacity = capacity * 2;
+    data = realloc(data, capacity);
+  }
+  fclose(fp);
+  *size = used;
+  return data;
+}
+
+fn isa_field(data: uint8*, at: int64, width: int64, big: bool) -> uint64 {
+  var out: uint64 = 0;
+  for i: int64 in 0..width {
+    var b: uint64 = (uint64)data[at + i];
+    if (big) {
+      out = (out << 8) | b;
+    } else {
+      out = out | (b << (uint64)(8 * i));
+    }
+  }
+  return out;
+}
+
+fn isa_place(mem: Memory, address: uint64, data: uint8*, from: int64,
+             count: int64) -> bool {
+  if (count == 0) {
+    return true;
+  }
+  if (!mem.inside(address, count)) {
+    return false;
+  }
+  for i: int64 in 0..count {
+    mem.bytes[address - mem.base + (uint64)i] = data[from + i];
+  }
+  return true;
+}
+
+export fn isa_load(mem: Memory, path: cstring, address: uint64,
+                   entry: uint64*) -> int64 {
+  var size: int64 = 0;
+  var data: uint8* = isa_read_file(path, &size);
+  if (data == 0) {
+    return -1;
+  }
+  var elf: bool = size >= 52 && data[0] == 127 && data[1] == 69 &&
+                  data[2] == 76 && data[3] == 70;
+  if (!elf) {
+    var placed: bool = isa_place(mem, address, data, 0, size);
+    free(data);
+    if (!placed) {
+      return -2;
+    }
+    return size;
+  }
+  var wide: bool = data[4] == 2;
+  var big: bool = data[5] == 2;
+  var phoff: int64 = 0;
+  var phentsize: int64 = 0;
+  var phnum: int64 = 0;
+  if (wide) {
+    if (size < 64) {
+      free(data);
+      return -3;
+    }
+    *entry = isa_field(data, 24, 8, big);
+    phoff = (int64)isa_field(data, 32, 8, big);
+    phentsize = (int64)isa_field(data, 54, 2, big);
+    phnum = (int64)isa_field(data, 56, 2, big);
+  } else {
+    *entry = isa_field(data, 24, 4, big);
+    phoff = (int64)isa_field(data, 28, 4, big);
+    phentsize = (int64)isa_field(data, 42, 2, big);
+    phnum = (int64)isa_field(data, 44, 2, big);
+  }
+  var loaded: int64 = 0;
+  for k: int64 in 0..phnum {
+    var at: int64 = phoff + k * phentsize;
+    if (at + phentsize > size) {
+      free(data);
+      return -3;
+    }
+    if (isa_field(data, at, 4, big) != 1) {
+      continue;
+    }
+    var offset: int64 = 0;
+    var target: uint64 = 0;
+    var filesz: int64 = 0;
+    if (wide) {
+      offset = (int64)isa_field(data, at + 8, 8, big);
+      target = isa_field(data, at + 24, 8, big);
+      filesz = (int64)isa_field(data, at + 32, 8, big);
+    } else {
+      offset = (int64)isa_field(data, at + 4, 4, big);
+      target = isa_field(data, at + 12, 4, big);
+      filesz = (int64)isa_field(data, at + 16, 4, big);
+    }
+    if (offset + filesz > size || !isa_place(mem, target, data, offset, filesz)) {
+      free(data);
+      return -2;
+    }
+    loaded = loaded + filesz;
+  }
+  free(data);
+  return loaded;
+}
