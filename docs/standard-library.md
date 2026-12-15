@@ -493,6 +493,7 @@ keys. `std/hash` supplies ready-made callbacks for `string` and `int64` keys.
 | `hash_map_contains<K, V>(map: HashMap<K, V>*, key: K) -> bool` | Membership |
 | `hash_map_remove<K, V>(map: HashMap<K, V>*, key: K) -> Option<V>` | Remove and return a value |
 | `hash_map_clear<K, V>(map: HashMap<K, V>*)` | Keep storage, remove every entry |
+| `hash_map_shrink<K, V>(map: HashMap<K, V>*) -> int32` | Rehash into the smallest table that holds the entries at half load or less; 0 on success |
 | `hash_map_free<K, V>(map: HashMap<K, V>*)` | Release the slot array |
 | `hash_map_iter<K, V>(map: HashMap<K, V>*) -> HashMapIter<K, V>` | An iterator over the entries |
 | `hash_map_next<K, V>(it: HashMapIter<K, V>*) -> bool` | Step to the next entry, or false at the end; `it.next()` is the same call |

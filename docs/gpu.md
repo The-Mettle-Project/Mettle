@@ -73,8 +73,11 @@ an ordinary struct named `block` in a CPU program is unaffected.
 
 Kernels use the same syntax as CPU code: arithmetic, comparisons, `if`/`while`,
 pointer indexing, casts, and the built-in GPU intrinsics listed below
-(`sqrtf` lowers to `sqrt.rn`, `expf` to `ex2.approx`, and so on). The PTX
-backend is validated structurally by round-tripping emitted PTX through
+(`sqrtf` lowers to `sqrt.rn`, `expf` to `ex2.approx`, and so on). A kernel
+may read a `const` table, and on CUDA a kernel may call the functions of
+`std/math`: their constant tables go into the module as initialized global
+data. `tests/issues/critique/cuda_const_table.mettle` checks `f32_sin`,
+`f32_floor` and `f32_pow` against the host bit for bit. The PTX backend is validated structurally by round-tripping emitted PTX through
 `ptxas`; a CUDA Driver differential suite executes correctness and sanitizer
 cases on development hardware and has a stricter native GB10 mode. See the
 [GPU architecture and acceptance contract](gpu-architecture.md).

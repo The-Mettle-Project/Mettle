@@ -1,0 +1,21 @@
+import "std/io";
+import "std/collections";
+import "std/hash";
+
+fn main() -> int32 {
+  var m: HashMap<int64, int64> = hash_map_init<int64, int64>(&hash_int64_ptr, &int64_equal_ptr);
+  for i in 0..100000 { hash_map_put(&m, (int64)i, (int64)i * 2); }
+  for i in 10..100000 { hash_map_remove(&m, (int64)i); }
+  var before: int64 = m.capacity;
+  hash_map_shrink(&m);
+  var hits: int32 = 0;
+  for i in 0..10 {
+    match (hash_map_get(&m, (int64)i)) {
+      case Some(v): { if (v == (int64)i * 2) { hits = hits + 1; } }
+      case None: {}
+    }
+  }
+  println("before {before} after {m.capacity} length {m.length} hits {hits}");
+  hash_map_free(&m);
+  return 0;
+}

@@ -10,6 +10,10 @@
 #include <string.h>
 #include <time.h>
 
+static const IRModuleSymbol *ptx_device_table(const IRProgram *program,
+                                              const char *name);
+static void ptx_device_table_name(const char *name, char *out, size_t cap);
+
 typedef enum { PC_NONE, PC_PRED, PC_B16, PC_B32, PC_B64, PC_F32, PC_F64 } PtxClass;
 
 typedef struct {
@@ -349,9 +353,7 @@ static PtxVal destination_value(PtxFn *fn, const IROperand *dest,
         return computed;
       }
       if (home->val.cls != computed.cls) {
-        fn_error(fn,
-                 "PTX: direct write to symbol '%s' changes register class %d -> %d",
-                 dest->name, (int)home->val.cls, (int)computed.cls);
+        computed.idx = new_reg(fn, computed.cls);
         return computed;
       }
       return home->val;
@@ -8766,6 +8768,49 @@ int ptx_emit_program(IRProgram *program, CodeGenerator *generator, FILE *out,
     }
     fputc('\n', out);
   }
+  {
+    const IRModuleSymbol **tables = NULL;
+    size_t table_count = 0;
+    for (size_t oi = 0; oi < graph.count; oi++) {
+      IRFunction *function = program->functions[graph.order[oi]];
+      for (size_t ii = 0; function && ii < function->instruction_count; ii++) {
+        const IRInstruction *in = &function->instructions[ii];
+        const IRModuleSymbol *table =
+            in->op == IR_OP_ADDRESS_OF && in->lhs.kind == IR_OPERAND_SYMBOL
+                ? ptx_device_table(program, in->lhs.name)
+                : NULL;
+        int seen = 0;
+        for (size_t t = 0; table && t < table_count; t++) {
+          seen |= tables[t] == table;
+        }
+        if (!table || seen) {
+          continue;
+        }
+        const IRModuleSymbol **grown =
+            realloc(tables, (table_count + 1) * sizeof(*tables));
+        if (!grown) {
+          continue;
+        }
+        tables = grown;
+        tables[table_count++] = table;
+        char table_name[256];
+        ptx_device_table_name(table->name, table_name, sizeof(table_name));
+        size_t align = table->type && table->type->alignment
+                           ? table->type->alignment
+                           : 1;
+        fprintf(out, ".global .align %zu .b8 %s[%zu] = {", align, table_name,
+                table->init_bytes_size);
+        for (size_t b = 0; b < table->init_bytes_size; b++) {
+          fprintf(out, "%s%u", b ? ", " : "", (unsigned)table->init_bytes[b]);
+        }
+        fprintf(out, "};\n");
+      }
+    }
+    if (table_count) {
+      fputc('\n', out);
+    }
+    free(tables);
+  }
   for (size_t oi = 0; oi < graph.count; oi++) {
     IRFunction *function = program->functions[graph.order[oi]];
     size_t alignment = 0;
@@ -8874,6 +8919,28 @@ static IRFunction *ptx_lookup_function(IRProgram *program, const char *name) {
     }
   }
   return NULL;
+}
+
+static const IRModuleSymbol *ptx_device_table(const IRProgram *program,
+                                              const char *name) {
+  const IRModuleSymbol *symbol =
+      program && name ? ir_program_lookup_symbol(program, name) : NULL;
+  if (!symbol || symbol->kind != IR_MODSYM_VARIABLE ||
+      !(symbol->is_declared_const || symbol->is_immutable ||
+        (symbol->name && strncmp(symbol->name, "ir_agg_const_", 13) == 0)) ||
+      !symbol->init_bytes || symbol->init_bytes_size == 0 ||
+      symbol->init_reloc_count != 0 || symbol->is_volatile) {
+    return NULL;
+  }
+  return symbol;
+}
+
+static void ptx_device_table_name(const char *name, char *out, size_t cap) {
+  size_t used = (size_t)snprintf(out, cap, "$mtlc_g_");
+  for (const char *c = name; *c && used + 1 < cap; c++) {
+    out[used++] = (isalnum((unsigned char)*c) || *c == '_') ? *c : '_';
+  }
+  out[used < cap ? used : cap - 1] = '\0';
 }
 
 static const MtlcType *ptx_function_return_type(
@@ -11229,6 +11296,32 @@ static void ptx_emit_result(IRProgram *program, IRFunction *func, PtxFn *fn,
     if (home && home->val.reg_home) {
       PtxVal a = home->val;
       a.is_ptr = 1;
+      if (in->dest.name) {
+        bind_value(fn, in->dest.name, a);
+      }
+      break;
+    }
+    const IRModuleSymbol *table =
+        !home && in->lhs.kind == IR_OPERAND_SYMBOL
+            ? ptx_device_table(program, in->lhs.name)
+            : NULL;
+    if (table) {
+      char table_name[256];
+      char address[24];
+      ptx_device_table_name(table->name, table_name, sizeof(table_name));
+      PtxVal a = {0};
+      a.cls = PC_B64;
+      a.idx = new_reg(fn, PC_B64);
+      reg_name(PC_B64, a.idx, address);
+      sb_printf(&fn->body, "\tmov.u64 %s, %s;\n\tcvta.global.u64 %s, %s;\n",
+                address, table_name, address, address);
+      a.is_ptr = 1;
+      a.is_unsigned = 1;
+      a.elem = MTLC_TYPE_VOID;
+      a.ptr_align = table->type && table->type->alignment
+                        ? table->type->alignment
+                        : 1;
+      a.address_space = MTLC_ADDRESS_SPACE_GLOBAL;
       if (in->dest.name) {
         bind_value(fn, in->dest.name, a);
       }

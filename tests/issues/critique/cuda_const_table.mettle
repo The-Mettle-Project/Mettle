@@ -1,0 +1,39 @@
+import "std/io";
+import "std/gpu";
+import "std/math";
+
+const TABLE: int32[4] = [10, 20, 30, 40];
+
+kernel(block = 64) lookup(out: int32*, n: int32) {
+  var i: int32 = block.x * block_dim.x + thread.x;
+  if (i < n) { out[i] = TABLE[i & 3]; }
+}
+
+fn wave(i: int32) -> float32 {
+  return f32_sin((float32)i * 0.25) + f32_floor((float32)i * 0.5) + f32_pow((float32)i, 0.5);
+}
+
+kernel(block = 64) waves(out: float32*, n: int32) {
+  var i: int32 = block.x * block_dim.x + thread.x;
+  if (i < n) { out[i] = wave(i); }
+}
+
+fn main() -> int32 {
+  if (gpu_init() == 0) { println("no gpu"); return 1; }
+  var ints: int64 = gpu_malloc(256);
+  var floats: int64 = gpu_malloc(256);
+  dispatch lookup[work: 64](ints, 64);
+  dispatch waves[work: 64](floats, 64);
+  var got: int32[64];
+  var sines: float32[64];
+  gpu_to_host((uint8*)&got[0], ints, 256);
+  gpu_to_host((uint8*)&sines[0], floats, 256);
+  var table_ok: int32 = 0;
+  var wave_ok: int32 = 0;
+  for (var i: int32 = 0; i < 64; i += 1) {
+    if (got[i] == TABLE[i & 3]) { table_ok += 1; }
+    if (bits_from_f32(sines[i]) == bits_from_f32(wave(i))) { wave_ok += 1; }
+  }
+  println("table {table_ok} of 64, math {wave_ok} of 64");
+  return 0;
+}

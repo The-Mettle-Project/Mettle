@@ -209,6 +209,22 @@ fn hash_map_rehash<K, V>(map: HashMap<K, V>*, new_capacity: int64) -> int32 {
   return 0;
 }
 
+fn hash_map_fitted_capacity(length: int64) -> int64 {
+  var capacity: int64 = (int64)16;
+  while (capacity < length * (int64)2 && capacity < (int64)4611686018427387903) {
+    capacity = capacity * (int64)2;
+  }
+  return capacity;
+}
+
+export fn hash_map_shrink<K, V>(map: HashMap<K, V>*) -> int32 {
+  if (map == 0 || map->capacity == (int64)0) { return 0; }
+  var fitted: int64 = hash_map_fitted_capacity(map->length);
+  if (fitted >= map->capacity && map->used == map->length) { return 0; }
+  if (fitted > map->capacity) { fitted = map->capacity; }
+  return hash_map_rehash<K, V>(map, fitted);
+}
+
 fn hash_map_prepare_insert<K, V>(map: HashMap<K, V>*) -> int32 {
   if (map->capacity != (int64)0 &&
       (map->used + (int64)1) * (int64)10 < map->capacity * (int64)7) {

@@ -25325,6 +25325,7 @@ $issueRegressions = @(
   @{ Name = "const_write_through_pointer_faults"; Entry = "tests/issues/critique/const_write_through_pointer_faults.mettle"; Args = @(); Expect = @("before 1", "Attempted to write inaccessible memory"); Refuse = @("after 7") },
   @{ Name = "err_kernel_calls_host_io"; Command = @("--build", "tests/issues/critique/err_kernel_calls_host_io.mettle", "-o", ".tmp/issue_gp.exe"); Expect = @("called from 'println' at", "called from 'talk' at") },
   @{ Name = "unknown_option_is_named"; Command = @("--buidl", "tests/issues/critique/assert_in_ordinary_code.mettle"); Expect = @("unknown option '--buidl'") },
+  @{ Name = "hash_map_shrinks"; Entry = "tests/issues/critique/hash_map_shrinks.mettle"; Args = @(); Expect = @("before 262144 after 32 length 10 hits 10") },
   @{ Name = "err_stack_address_through_wrapper"; Command = @("check", "--error-format=short", "tests/issues/critique/err_stack_address_through_wrapper.mettle"); Expect = @("holds the address of ``x``, put there by ``wrap``") },
   @{ Name = "wrapper_keeps_safe_pointers"; Entry = "tests/issues/critique/wrapper_keeps_safe_pointers.mettle"; Args = @(); Expect = @("4 3 9") },
   @{ Name = "err_every_bad_argument"; Command = @("check", "--error-format=short", "tests/issues/critique/err_every_bad_argument.mettle"); Expect = @("mettle:3:14: error", "mettle:3:19: error", "2 errors") },
@@ -25350,6 +25351,8 @@ $issueRegressions = @(
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
   $issueRegressions += @{ Name = "cuda_narrow_integers_wrap"; Entry = "tests/issues/critique/cuda_narrow_integers.mettle"; Args = @("-O"); Expect = @("cast8u 0 cast8s 0 cast16u 0 mul8s 0 add8u 0 mul16s 0") }
   $issueRegressions += @{ Name = "cuda_narrow_integers_wrap_debug"; Entry = "tests/issues/critique/cuda_narrow_integers.mettle"; Args = @(); Expect = @("cast8u 0 cast8s 0 cast16u 0 mul8s 0 add8u 0 mul16s 0") }
+  $issueRegressions += @{ Name = "cuda_const_table_and_math"; Entry = "tests/issues/critique/cuda_const_table.mettle"; Args = @(); Expect = @("table 64 of 64, math 64 of 64") }
+  $issueRegressions += @{ Name = "cuda_const_table_and_math_release"; Entry = "tests/issues/critique/cuda_const_table.mettle"; Args = @("-O"); Expect = @("table 64 of 64, math 64 of 64") }
   $issueRegressions += @{ Name = "cuda_empty_dispatch_is_a_no_op"; Entry = "tests/issues/critique/cuda_empty_dispatch.mettle"; Args = @(); Expect = @("survived") }
   $issueRegressions += @{ Name = "cuda_float_to_integer_matches_cpu"; Entry = "tests/issues/critique/cuda_float_to_integer.mettle"; Args = @("-O"); Expect = @("3000000000.0 gpu 3000000000 -1294967296 3000000000 0 cpu 3000000000 -1294967296 3000000000 0", "255.9 gpu 255 255 255 255 cpu 255 255 255 255") }
 }
