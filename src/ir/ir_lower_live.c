@@ -1,5 +1,6 @@
 #include "ir_lowering_internal.h"
 #include "frontend/mtlc_frontend.h"
+#include "codegen/target.h"
 #include <ctype.h>
 #include <stdint.h>
 
@@ -2989,6 +2990,36 @@ finish:
   return ok;
 }
 
+static int ir_live_line_buffer_stdout(IRLoweringContext *context,
+                                      IRProgram *program) {
+  const MtlcTarget *target = mtlc_target();
+  if (!target || target->freestanding ||
+      (target->arch != MTLC_TARGET_ARCH_X86_64 &&
+       target->arch != MTLC_TARGET_ARCH_AARCH64)) {
+    return 1;
+  }
+  for (size_t f = 0; f < program->function_count; f++) {
+    IRFunction *function = program->functions[f];
+    if (!function || !function->name || strcmp(function->name, "main") != 0 ||
+        function->instruction_count == 0) {
+      continue;
+    }
+    ir_live_declare(context, "mettle_stdout_line_buffered", "");
+    IRInstruction call = {0};
+    call.op = IR_OP_CALL;
+    call.location = function->instructions[0].location;
+    call.text = (char *)"mettle_stdout_line_buffered";
+    call.dest = ir_operand_none();
+    size_t at = function->instructions[0].op == IR_OP_LABEL ? 1 : 0;
+    if (!ir_function_insert_instruction(function, at, &call)) {
+      return 0;
+    }
+    ir_function_touch(function);
+    return 1;
+  }
+  return 1;
+}
+
 int ir_lower_live_program(IRLoweringContext *context, IRProgram *program) {
   IRLiveMap mayq = {0};
   size_t count;
@@ -3047,6 +3078,9 @@ int ir_lower_live_program(IRLoweringContext *context, IRProgram *program) {
     if (program->functions[f]) {
       ok = ir_live_add_leaves(program->functions[f]);
     }
+  }
+  if (ok) {
+    ok = ir_live_line_buffer_stdout(context, program);
   }
   ir_live_map_destroy(&mayq);
   ir_lower_live_forget_sources();

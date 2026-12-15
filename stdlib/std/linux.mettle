@@ -56,7 +56,12 @@ export fn linux_read(fd: int64, buf: uint8*, n: int64) -> int64 {
 }
 
 // Writes up to n bytes. Returns the count or -errno.
+extern fn linux_flush_streams(stream: rawptr) -> int32 = "fflush";
+
 export fn linux_write(fd: int64, buf: uint8*, n: int64) -> int64 {
+  if (fd == 1 || fd == 2) {
+    linux_flush_streams((rawptr)0);
+  }
   return syscall(LINUX_SYS_WRITE, fd, buf, n);
 }
 

@@ -839,9 +839,11 @@ static TypeDeps *type_deps_build(Program *prog, const char *pending,
   size_t *odd = malloc((n ? n : 1) * sizeof(size_t));
   for (size_t j = 0; odd && j < n; j++) {
     const char *name = index.names[j];
-    if (name &&
-        strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                     "0123456789_") != strlen(name)) {
+    int word = name != NULL;
+    for (const char *c = name; word && *c; c++) {
+      word = isalnum((unsigned char)*c) || *c == '_';
+    }
+    if (name && !word) {
       odd[odd_count++] = j;
     }
   }

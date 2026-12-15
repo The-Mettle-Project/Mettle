@@ -1248,6 +1248,10 @@ mt_i64 mettle_readlink(const char *path, char *buffer, mt_u64 size) {
 
 mt_u32 mettle_thread_current_id(void) { return GetCurrentThreadId(); }
 
+static mt_u64 mt_thread_token(void) {
+  return (mt_u64)GetCurrentThreadId() + 1u;
+}
+
 int mettle_atomic_compare_exchange_i32(volatile int *target, int exchange,
                                        int comparand) {
   __atomic_compare_exchange_n(target, &comparand, exchange, 0,
@@ -4714,6 +4718,10 @@ mt_u32 mettle_thread_current_id(void) {
   return mt_hosted_thread_current_id();
 }
 
+static mt_u64 mt_thread_token(void) {
+  return (mt_u64)mt_hosted_thread_current_id() + 1u;
+}
+
 void mettle_thread_sleep_ms(mt_u32 milliseconds) {
   mt_hosted_thread_sleep_ms(milliseconds);
 }
@@ -5362,6 +5370,22 @@ mt_u32 mettle_thread_current_id(void) {
         mt_syscall6(MT_SYS_GETTID, 0, 0, 0, 0, 0, 0));
   }
   return mt_cached_thread_id;
+}
+
+static mt_u64 mt_thread_token(void) {
+  mt_u64 pointer = 0;
+  if (mt_tls_memory_size != 0) {
+#if defined(__x86_64__)
+    __asm__ volatile("mov %%fs:0, %0" : "=r"(pointer));
+#elif defined(__aarch64__)
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(pointer));
+#endif
+  }
+  if (pointer != 0) {
+    return pointer;
+  }
+  return (mt_u64)mt_sys_result(mt_syscall6(MT_SYS_GETTID, 0, 0, 0, 0, 0, 0)) +
+         1u;
 }
 
 void mettle_thread_sleep_ms(mt_u32 milliseconds) {
@@ -6089,9 +6113,7 @@ static volatile mt_u64 mt_stdout_owner;
 static volatile int mt_stdout_prepared;
 int isatty(int descriptor);
 
-static mt_u64 mt_stdout_self(void) {
-  return (mt_u64)mettle_thread_current_id() + 1u;
-}
+static mt_u64 mt_stdout_self(void) { return mt_thread_token(); }
 
 static int mt_stdout_acquire(void) {
   mt_u64 self = mt_stdout_self();
@@ -6143,6 +6165,13 @@ static void mt_stdout_prepare(void) {
   }
   while (__atomic_load_n(&mt_stdout_prepared, __ATOMIC_ACQUIRE) != 2) {
   }
+}
+
+void mettle_stdout_line_buffered(void) {
+  mt_stdout_prepare();
+#if !defined(MTLC_HOST_PREFIX_H)
+  mt_stdout_file.flags |= MT_FILE_LINE_BUFFERED;
+#endif
 }
 
 static mt_ssize mt_stream_write(MtFile *file, const void *buffer,

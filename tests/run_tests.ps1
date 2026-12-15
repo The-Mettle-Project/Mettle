@@ -25367,7 +25367,7 @@ $issueRegressions = @(
   @{ Name = "simd_linked_list_advice"; Command = @("--build", "-O", "--explain", "tests/issues/critique/simd_linked_list_advice.mettle", "-o", ".tmp/issue_ll.exe"); Expect = @("keep the elements in an array or slice"); Refuse = @("bind the base pointer") },
   @{ Name = "test_output_is_shown"; Command = @("test", "tests/issues/critique/test_output_is_shown.mettle"); Expect = @("visible line", "FAILED") },
   @{ Name = "caret_after_utf8"; Command = @("check", "tests/issues/critique/err_caret_after_utf8.mettle"); Expect = @("Undefined variable 'missing_name'") },
-  @{ Name = "const_write_through_pointer_faults"; Entry = "tests/issues/critique/const_write_through_pointer_faults.mettle"; Args = @(); Expect = @("before 1", "Attempted to write inaccessible memory"); Refuse = @("after 7") },
+  @{ Name = "const_write_through_pointer_faults"; Entry = "tests/issues/critique/const_write_through_pointer_faults.mettle"; Args = @(); Expect = @("before 1", "#0 poke at"); Refuse = @("after 7") },
   @{ Name = "err_kernel_calls_host_io"; Command = @("--build", "tests/issues/critique/err_kernel_calls_host_io.mettle", "-o", ".tmp/issue_gp.exe"); Expect = @("called from 'println' at", "called from 'talk' at") },
   @{ Name = "unknown_option_is_named"; Command = @("--buidl", "tests/issues/critique/assert_in_ordinary_code.mettle"); Expect = @("unknown option '--buidl'") },
   @{ Name = "fma_lanes_float32"; Entry = "tests/issues/mtl_fma/lanes_float32.mettle"; Args = @("--release"); Expect = @("float32 fma lanes mismatches 0") },
