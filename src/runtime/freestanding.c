@@ -2555,6 +2555,10 @@ mt_hosted_initialize(int argc, char **argv, char **envp) {
   mettle_crash_startup();
 }
 
+__attribute__((destructor)) static void mt_hosted_finish(void) {
+  mt_run_atexit();
+}
+
 #else
 
 static int mt_initialize_initial_tls(mt_i64 argc, char **argv);
