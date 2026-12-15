@@ -1,0 +1,16 @@
+type Percent = int32
+    where value >= 0 && value <= 100;
+
+fn half(p: int32) -> int32 {
+    return p / 2;
+}
+
+theorem half_fits(p: int32)
+    where p >= 0 && p <= 100 {
+    half(p) <= 50
+}
+
+fn main() -> int32 {
+    var q: Percent = 40;
+    return half(q) - 20;
+}

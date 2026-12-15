@@ -37,6 +37,13 @@ typedef struct {
   uint32_t next;
 } SmtFuncInfo;
 
+typedef struct {
+  SmtTerm term;
+  SmtTerm x;
+  SmtTerm y;
+  const char *op;
+} SmtLabel;
+
 struct SmtCtx {
   SmtNode *nodes;
   uint32_t node_count;
@@ -79,6 +86,9 @@ struct SmtCtx {
   SmtTerm bool_true;
   SmtTerm bool_false;
   SmtSort sort_bool;
+  SmtLabel *labels;
+  uint32_t label_count;
+  uint32_t label_cap;
 };
 
 typedef struct {

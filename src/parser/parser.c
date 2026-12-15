@@ -299,6 +299,10 @@ void parser_advance(Parser *parser) {
   if (parser->current_token.type == TOKEN_ERROR) {
     parser_report_lexer_token_error(parser, &parser->current_token);
   }
+  if (parser->current_token.type == TOKEN_NEWLINE &&
+      parser->peek_token.type == TOKEN_WHERE) {
+    parser_advance(parser);
+  }
 }
 
 int parser_match(Parser *parser, TokenType type) {

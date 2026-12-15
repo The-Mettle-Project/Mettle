@@ -1,0 +1,19 @@
+fn dot2(a0: float32, a1: float32, b0: float32, b1: float32) -> float32 {
+    return a0 * b0 + a1 * b1;
+}
+
+fn finite(x: float32) -> bool = x - x == 0.0;
+
+theorem dot2_symmetric(a0: float32, a1: float32, b0: float32, b1: float32)
+    where finite(dot2(a0, a1, b0, b1)) {
+    dot2(a0, a1, b0, b1) == dot2(b0, b1, a0, a1)
+}
+
+theorem ratio_of_sums(x: float64, y: float64, z: float64)
+    where finite((x + y) / z) {
+    (x + y) / z == (y + x) / z
+}
+
+fn main() -> int32 {
+    return 0;
+}

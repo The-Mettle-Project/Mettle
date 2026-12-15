@@ -332,7 +332,67 @@ void smt_ctx_free(SmtCtx *ctx) {
   free(ctx->func_by_name);
   free(ctx->mark);
   free(ctx->var_classes);
+  free(ctx->labels);
   free(ctx);
+}
+
+static uint32_t label_slot(SmtTerm t, uint32_t cap) {
+  return (t * 2654435761u) & (cap - 1u);
+}
+
+void smt_label(SmtCtx *ctx, SmtTerm t, const char *op, SmtTerm x, SmtTerm y) {
+  if (!t || t == x || t == y) {
+    return;
+  }
+  if ((ctx->label_count + 1u) * 2u > ctx->label_cap) {
+    uint32_t cap = ctx->label_cap ? ctx->label_cap * 2u : 64u;
+    SmtLabel *grown = calloc(cap, sizeof(SmtLabel));
+    if (!grown) {
+      return;
+    }
+    for (uint32_t i = 0; i < ctx->label_cap; i++) {
+      if (!ctx->labels[i].term) {
+        continue;
+      }
+      uint32_t s = label_slot(ctx->labels[i].term, cap);
+      while (grown[s].term) {
+        s = (s + 1u) & (cap - 1u);
+      }
+      grown[s] = ctx->labels[i];
+    }
+    free(ctx->labels);
+    ctx->labels = grown;
+    ctx->label_cap = cap;
+  }
+  uint32_t s = label_slot(t, ctx->label_cap);
+  while (ctx->labels[s].term && ctx->labels[s].term != t) {
+    s = (s + 1u) & (ctx->label_cap - 1u);
+  }
+  if (!ctx->labels[s].term) {
+    ctx->label_count++;
+  }
+  ctx->labels[s].term = t;
+  ctx->labels[s].x = x;
+  ctx->labels[s].y = y;
+  ctx->labels[s].op = op;
+}
+
+int smt_term_label(const SmtCtx *ctx, SmtTerm t, const char **op, SmtTerm *x,
+                   SmtTerm *y) {
+  if (!ctx->label_cap || !t) {
+    return 0;
+  }
+  uint32_t s = label_slot(t, ctx->label_cap);
+  while (ctx->labels[s].term) {
+    if (ctx->labels[s].term == t) {
+      *op = ctx->labels[s].op;
+      *x = ctx->labels[s].x;
+      *y = ctx->labels[s].y;
+      return 1;
+    }
+    s = (s + 1u) & (ctx->label_cap - 1u);
+  }
+  return 0;
 }
 
 void smt_ctx_set_simplify(SmtCtx *ctx, int enabled) { ctx->simplify = enabled; }
@@ -1804,7 +1864,17 @@ static SmtTerm smt_subst_rec(SmtSubst *s, SmtTerm root) {
       }
     }
     if (ready) {
-      smt_map_put(&s->memo, t, smt_subst_node(s, t));
+      SmtTerm out = smt_subst_node(s, t);
+      smt_map_put(&s->memo, t, out);
+      const char *op;
+      SmtTerm lx, ly;
+      if (out != t && smt_term_label(ctx, t, &op, &lx, &ly)) {
+        SmtTerm nx = smt_subst_known(s, lx);
+        SmtTerm ny = ly ? smt_subst_known(s, ly) : 0;
+        if (nx && (!ly || ny)) {
+          smt_label(ctx, out, op, nx, ny);
+        }
+      }
       depth--;
     }
   }
@@ -1845,6 +1915,13 @@ static SmtTerm smt_replace_rec(SmtReplace *r, SmtTerm t) {
     free(buf);
   }
   smt_map_put(&r->memo, t, out);
+  const char *op;
+  SmtTerm lx, ly;
+  if (out != t && smt_term_label(ctx, t, &op, &lx, &ly)) {
+    SmtTerm nx = smt_replace_rec(r, lx);
+    SmtTerm ny = ly ? smt_replace_rec(r, ly) : 0;
+    smt_label(ctx, out, op, nx, ny);
+  }
   return out;
 }
 

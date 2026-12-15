@@ -1,4 +1,4 @@
-#include "smt.h"
+#include "smt_internal.h"
 #include "smt_stamp.h"
 
 SMT_SOURCE_STAMP(fp);
@@ -205,8 +205,77 @@ SmtTerm smt_fp_quiet_nan(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm any) {
   return smt_mk2(ctx, SMT_K_BVOR, any, k(ctx, eb + sb, exponent | quiet));
 }
 
+static int fp_is_quiet_nan_term(SmtCtx *ctx, unsigned eb, unsigned sb,
+                                SmtTerm t) {
+  if (smt_term_kind(ctx, t) != SMT_K_BVOR || smt_term_nargs(ctx, t) != 2) {
+    return 0;
+  }
+  uint64_t mask = (((1ull << eb) - 1u) << (sb - 1u)) | (1ull << (sb - 2u));
+  for (unsigned i = 0; i < 2; i++) {
+    uint64_t words[SMT_WORDS] = {0};
+    SmtTerm arg = smt_term_arg(ctx, t, i);
+    if (smt_term_is_const(ctx, arg) && smt_term_const_words(ctx, arg, words) &&
+        (words[0] & mask) == mask) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static SmtTerm fp_peel_nan(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm *t) {
+  SmtTerm cond = smt_false(ctx);
+  while (smt_term_kind(ctx, *t) == SMT_K_ITE &&
+         fp_is_quiet_nan_term(ctx, eb, sb, smt_term_arg(ctx, *t, 1))) {
+    cond = smt_or(ctx, cond, smt_term_arg(ctx, *t, 0));
+    *t = smt_term_arg(ctx, *t, 2);
+  }
+  return cond;
+}
+
+static SmtTerm fp_add_core(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x,
+                           SmtTerm y, SmtTerm nan);
+static SmtTerm fp_mul_core(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x,
+                           SmtTerm y, SmtTerm nan);
+static SmtTerm fp_div_core(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x,
+                           SmtTerm y, SmtTerm nan);
+static SmtTerm fp_sub_core(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x,
+                           SmtTerm y, SmtTerm nan);
+
+static SmtTerm fp_binary(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x,
+                         SmtTerm y, SmtTerm nan, int commutes,
+                         SmtTerm (*core)(SmtCtx *, unsigned, unsigned, SmtTerm,
+                                         SmtTerm, SmtTerm),
+                         const char *op) {
+  SmtTerm shown_x = x, shown_y = y;
+  SmtTerm either = smt_or(ctx, fp_peel_nan(ctx, eb, sb, &x),
+                          fp_peel_nan(ctx, eb, sb, &y));
+  if (commutes && x > y) {
+    SmtTerm t = x;
+    x = y;
+    y = t;
+  }
+  SmtTerm out = smt_ite(ctx, either, nan, core(ctx, eb, sb, x, y, nan));
+  smt_label(ctx, out, op, shown_x, shown_y);
+  return out;
+}
+
 SmtTerm smt_fp_add(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x, SmtTerm y,
                    SmtTerm nan) {
+  return fp_binary(ctx, eb, sb, x, y, nan, 1, fp_add_core, "+");
+}
+
+SmtTerm smt_fp_mul(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x, SmtTerm y,
+                   SmtTerm nan) {
+  return fp_binary(ctx, eb, sb, x, y, nan, 1, fp_mul_core, "*");
+}
+
+SmtTerm smt_fp_div(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x, SmtTerm y,
+                   SmtTerm nan) {
+  return fp_binary(ctx, eb, sb, x, y, nan, 0, fp_div_core, "/");
+}
+
+static SmtTerm fp_add_core(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x,
+                           SmtTerm y, SmtTerm nan) {
   FpFormat f = fp_format(ctx, eb, sb);
   FpParts a = fp_unpack(&f, x), b = fp_unpack(&f, y);
   SmtTerm a_bigger = smt_or(
@@ -261,13 +330,20 @@ SmtTerm smt_fp_neg(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x) {
   return smt_mk2(ctx, SMT_K_BVXOR, x, k(ctx, w, 1ull << (w - 1u)));
 }
 
-SmtTerm smt_fp_sub(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x, SmtTerm y,
-                   SmtTerm nan) {
-  return smt_fp_add(ctx, eb, sb, x, smt_fp_neg(ctx, eb, sb, y), nan);
+static SmtTerm fp_sub_core(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x,
+                           SmtTerm y, SmtTerm nan) {
+  SmtTerm minus_y = smt_fp_neg(ctx, eb, sb, y);
+  return x > minus_y ? fp_add_core(ctx, eb, sb, minus_y, x, nan)
+                     : fp_add_core(ctx, eb, sb, x, minus_y, nan);
 }
 
-SmtTerm smt_fp_mul(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x, SmtTerm y,
+SmtTerm smt_fp_sub(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x, SmtTerm y,
                    SmtTerm nan) {
+  return fp_binary(ctx, eb, sb, x, y, nan, 0, fp_sub_core, "-");
+}
+
+static SmtTerm fp_mul_core(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x,
+                           SmtTerm y, SmtTerm nan) {
   FpFormat f = fp_format(ctx, eb, sb);
   FpParts a = fp_unpack(&f, x), b = fp_unpack(&f, y);
   SmtTerm sign = smt_xor(ctx, a.sign, b.sign);
@@ -290,8 +366,8 @@ SmtTerm smt_fp_mul(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x, SmtTerm y,
   return smt_ite(ctx, invalid, nan, out);
 }
 
-SmtTerm smt_fp_div(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x, SmtTerm y,
-                   SmtTerm nan) {
+static SmtTerm fp_div_core(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x,
+                           SmtTerm y, SmtTerm nan) {
   FpFormat f = fp_format(ctx, eb, sb);
   FpParts a = fp_unpack(&f, x), b = fp_unpack(&f, y);
   SmtTerm sign = smt_xor(ctx, a.sign, b.sign);
@@ -355,7 +431,9 @@ SmtTerm smt_fp_sqrt(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x,
   out = smt_ite(ctx, smt_and(ctx, a.inf, smt_not(ctx, a.sign)), x, out);
   SmtTerm invalid =
       smt_or(ctx, a.nan, smt_and(ctx, a.sign, smt_not(ctx, a.zero)));
-  return smt_ite(ctx, invalid, nan, out);
+  out = smt_ite(ctx, invalid, nan, out);
+  smt_label(ctx, out, "sqrt", x, 0);
+  return out;
 }
 
 SmtTerm smt_fp_is_nan(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x) {
@@ -367,8 +445,11 @@ SmtTerm smt_fp_eq(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x, SmtTerm y) {
   FpFormat f = fp_format(ctx, eb, sb);
   FpParts a = fp_unpack(&f, x), b = fp_unpack(&f, y);
   SmtTerm ordered = smt_not(ctx, smt_or(ctx, a.nan, b.nan));
-  return smt_and(ctx, ordered,
-                 smt_or(ctx, smt_eq(ctx, x, y), smt_and(ctx, a.zero, b.zero)));
+  SmtTerm out = smt_and(
+      ctx, ordered,
+      smt_or(ctx, smt_eq(ctx, x, y), smt_and(ctx, a.zero, b.zero)));
+  smt_label(ctx, out, "==", x, y);
+  return out;
 }
 
 SmtTerm smt_fp_lt(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x, SmtTerm y) {
@@ -381,14 +462,18 @@ SmtTerm smt_fp_lt(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x, SmtTerm y) {
   SmtTerm less = smt_or(ctx, mixed,
                         smt_or(ctx, smt_and(ctx, positive, ult(ctx, x, y)),
                                smt_and(ctx, negative, ult(ctx, y, x))));
-  return smt_and(
+  SmtTerm out = smt_and(
       ctx, ordered,
       smt_and(ctx, smt_not(ctx, smt_and(ctx, a.zero, b.zero)), less));
+  smt_label(ctx, out, "<", x, y);
+  return out;
 }
 
 SmtTerm smt_fp_le(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x, SmtTerm y) {
-  return smt_or(ctx, smt_fp_lt(ctx, eb, sb, x, y),
-                smt_fp_eq(ctx, eb, sb, x, y));
+  SmtTerm out = smt_or(ctx, smt_fp_lt(ctx, eb, sb, x, y),
+                       smt_fp_eq(ctx, eb, sb, x, y));
+  smt_label(ctx, out, "<=", x, y);
+  return out;
 }
 
 SmtTerm smt_fp_from_int(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm v,

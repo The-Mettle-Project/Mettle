@@ -150,6 +150,9 @@ SmtTerm smt_fp_to_int(SmtCtx *ctx, unsigned eb, unsigned sb, SmtTerm x,
 SmtTerm smt_fp_convert(SmtCtx *ctx, unsigned eb, unsigned sb, unsigned to_eb,
                        unsigned to_sb, SmtTerm x, SmtTerm nan);
 
+void smt_label(SmtCtx *ctx, SmtTerm t, const char *op, SmtTerm x, SmtTerm y);
+int smt_term_label(const SmtCtx *ctx, SmtTerm t, const char **op, SmtTerm *x,
+                   SmtTerm *y);
 SmtKind smt_term_kind(const SmtCtx *ctx, SmtTerm t);
 SmtSort smt_term_sort(const SmtCtx *ctx, SmtTerm t);
 unsigned smt_term_nargs(const SmtCtx *ctx, SmtTerm t);

@@ -25396,6 +25396,9 @@ $issueRegressions = @(
   @{ Name = "switch_every_variant_returns"; Entry = "tests/issues/critique/switch_every_variant_returns.mettle"; Args = @(); Expect = @("3", "a switch that lists every variant") },
   @{ Name = "err_theorem_without_parameters"; Command = @("prove", "tests/issues/critique/err_theorem_without_parameters.mettle"); Expect = @("goal 1 of 1", "|- false") },
   @{ Name = "err_theorem_goal_is_readable"; Command = @("prove", "tests/issues/critique/err_theorem_goal_is_readable.mettle"); Expect = @("h1: ((0 <= lo) && (lo <= hi))") },
+  @{ Name = "err_theorem_float_goal_is_readable"; Command = @("prove", "tests/issues/critique/err_theorem_float_goal_is_readable.mettle"); Expect = @("it fails at a0 = inf", "|- (((a0 * b0) + (a1 * b1)) == ((b0 * a0) + (b1 * a1)))") },
+  @{ Name = "float_products_commute"; Command = @("prove", "tests/issues/critique/float_products_commute.mettle"); Expect = @("theorem dot2_symmetric: proved", "theorem ratio_of_sums: proved") },
+  @{ Name = "where_on_next_line"; Command = @("prove", "tests/issues/critique/where_on_next_line.mettle"); Expect = @("theorem half_fits: proved") },
   @{ Name = "unknown_command_is_named"; Command = @("fmt", "x.mettle"); Expect = @("unknown command 'fmt'") },
   @{ Name = "no_implicit_fused_multiply_add"; Entry = "tests/issues/critique/no_implicit_fused_multiply_add.mettle"; Args = @(); Expect = @("axpy 6053501836271624425 67496354448307577", "affine 7230170788135500932") },
   @{ Name = "no_implicit_fused_multiply_add_release"; Entry = "tests/issues/critique/no_implicit_fused_multiply_add.mettle"; Args = @("-O"); Expect = @("axpy 6053501836271624425 67496354448307577", "affine 7230170788135500932") }

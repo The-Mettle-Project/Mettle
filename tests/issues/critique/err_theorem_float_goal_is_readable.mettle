@@ -1,0 +1,11 @@
+fn dot2(a0: float32, a1: float32, b0: float32, b1: float32) -> float32 {
+    return a0 * b0 + a1 * b1;
+}
+
+theorem dot2_symmetric(a0: float32, a1: float32, b0: float32, b1: float32) {
+    dot2(a0, a1, b0, b1) == dot2(b0, b1, a0, a1)
+}
+
+fn main() -> int32 {
+    return 0;
+}

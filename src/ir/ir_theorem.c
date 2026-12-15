@@ -260,12 +260,60 @@ static void thm_print_conjunction(Prover *p, SmtTerm x, SmtTerm y,
   tt_put(out, ")");
 }
 
+static void thm_print_float(Prover *p, SmtTerm t, ThmText *out, int depth) {
+  SmtCtx *ctx = p->ctx;
+  SmtKind k = smt_term_kind(ctx, t);
+  unsigned width = smt_sort_width(ctx, smt_term_sort(ctx, t));
+  if (k == SMT_K_CONST && (width == 32 || width == 64)) {
+    uint64_t w[4];
+    char text[40];
+    smt_term_const_words(ctx, t, w);
+    if (width == 32) {
+      uint32_t raw = (uint32_t)w[0];
+      float f;
+      memcpy(&f, &raw, sizeof(f));
+      snprintf(text, sizeof(text), "%.9g", (double)f);
+    } else {
+      double d;
+      memcpy(&d, &w[0], sizeof(d));
+      snprintf(text, sizeof(text), "%.17g", d);
+    }
+    if (!strpbrk(text, ".eni")) {
+      strcat(text, ".0");
+    }
+    tt_put(out, text);
+    return;
+  }
+  if (k == SMT_K_EXTRACT && smt_term_param(ctx, t, 1) == 0 &&
+      smt_term_kind(ctx, smt_term_arg(ctx, t, 0)) == SMT_K_VAR) {
+    thm_print(p, smt_term_arg(ctx, t, 0), out, depth + 1);
+    return;
+  }
+  thm_print(p, t, out, depth + 1);
+}
+
 static void thm_print(Prover *p, SmtTerm t, ThmText *out, int depth) {
   SmtCtx *ctx = p->ctx;
   SmtKind k = smt_term_kind(ctx, t);
   char nb[160];
   if (out->len > 4000 || depth > 60) {
     tt_put(out, "...");
+    return;
+  }
+  const char *label_op;
+  SmtTerm label_x, label_y;
+  if (smt_term_label(ctx, t, &label_op, &label_x, &label_y)) {
+    if (!label_y) {
+      tt_printf(out, "%s(", label_op);
+      thm_print_float(p, label_x, out, depth);
+      tt_put(out, ")");
+      return;
+    }
+    tt_put(out, "(");
+    thm_print_float(p, label_x, out, depth);
+    tt_printf(out, " %s ", label_op);
+    thm_print_float(p, label_y, out, depth);
+    tt_put(out, ")");
     return;
   }
   if (k == SMT_K_NOT) {
