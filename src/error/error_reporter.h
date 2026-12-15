@@ -83,6 +83,9 @@ typedef struct {
   int emitting_note_frames;
 } ErrorReporter;
 
+typedef const char *(*ErrorNameDisplay)(const char *word, size_t length);
+void error_reporter_set_name_display(ErrorNameDisplay display);
+
 ErrorReporter *error_reporter_create(const char *filename,
                                      const char *source_code);
 void error_reporter_destroy(ErrorReporter *reporter);

@@ -337,6 +337,59 @@ static void error_reporter_drop_non_errors(ErrorReporter *reporter) {
   reporter->count = kept;
 }
 
+static ErrorNameDisplay g_name_display = NULL;
+
+void error_reporter_set_name_display(ErrorNameDisplay display) {
+  g_name_display = display;
+}
+
+static int error_reporter_word_char(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+         (c >= '0' && c <= '9') || c == '_';
+}
+
+static char *error_reporter_displayed_names(char *text) {
+  size_t length = text ? strlen(text) : 0;
+  size_t capacity = length * 2 + 64;
+  size_t used = 0;
+  char *out;
+  if (!text || !g_name_display || !strstr(text, "__")) {
+    return text;
+  }
+  out = malloc(capacity);
+  if (!out) {
+    return text;
+  }
+  for (size_t at = 0; at < length;) {
+    size_t run = 0;
+    const char *shown = NULL;
+    size_t shown_length;
+    while (error_reporter_word_char(text[at + run])) {
+      run++;
+    }
+    if (run > 2 && (at == 0 || text[at - 1] != '.')) {
+      shown = g_name_display(text + at, run);
+    }
+    run = run ? run : 1;
+    shown_length = shown ? strlen(shown) : run;
+    if (used + shown_length + 1 > capacity) {
+      char *grown = realloc(out, (used + shown_length + 1) * 2);
+      if (!grown) {
+        free(out);
+        return text;
+      }
+      out = grown;
+      capacity = (used + shown_length + 1) * 2;
+    }
+    memcpy(out + used, shown ? shown : text + at, shown_length);
+    used += shown_length;
+    at += run;
+  }
+  out[used] = '\0';
+  free(text);
+  return out;
+}
+
 static char *error_reporter_without_private_prefixes(const char *text) {
   char *clean = mettle_strdup(text);
   char *out = clean;
@@ -402,9 +455,12 @@ static void error_reporter_add_report(ErrorReporter *reporter,
   error->span.filename = filename;
   error->filename = filename ? mettle_strdup(filename) : NULL;
   error->source_code = source_code;
-  error->message = error_reporter_without_private_prefixes(message);
+  error->message = error_reporter_displayed_names(
+      error_reporter_without_private_prefixes(message));
   error->suggestion =
-      suggestion ? error_reporter_without_private_prefixes(suggestion) : NULL;
+      suggestion ? error_reporter_displayed_names(
+                       error_reporter_without_private_prefixes(suggestion))
+                 : NULL;
   error->code_snippet =
       error_reporter_get_line_from_source(source_code, span.line);
   error->span_label = NULL;

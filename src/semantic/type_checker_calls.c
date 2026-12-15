@@ -360,7 +360,7 @@ int type_checker_settle_overload(TypeChecker *checker, ASTNode *expression,
       checker, expression->location,
       viable > 1 ? "This call fits more than one '%s'; cast an argument to say "
                    "which: %s"
-                 : "No '%s' takes these arguments; there is %s",
+                 : "No '%s' takes these arguments; its overloads are %s",
       set->name, listed);
   return 0;
 }

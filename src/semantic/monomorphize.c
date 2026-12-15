@@ -2925,13 +2925,18 @@ static int mono_rank_generic(const FunctionDeclaration *fd, char **actual,
     if (actual[i] && !bare &&
         mono_is_numeric_constant(arguments[i], &has_float) &&
         !strpbrk(wanted, "<*[")) {
-      rank = mono_literal_fits_type(arguments[i], wanted) ? rank : 99;
+      rank = !mono_literal_fits_type(arguments[i], wanted) ? 99
+             : rank < 2                                     ? 2
+                                                            : rank;
     } else if (actual[i] &&
                !mono_unify(wanted, actual[i], fd->type_params,
                            fd->type_param_count, bindings)) {
       rank = 99;
     }
     *concrete += strlen(wanted);
+  }
+  for (size_t i = 0; bindings && rank < 99 && i < fd->type_param_count; i++) {
+    rank = bindings[i].bound ? rank : 4;
   }
   mono_release_bindings(bindings, fd->type_param_count);
   return rank;
@@ -2969,6 +2974,13 @@ static MonoCandidate mono_choose_overload(MonoContext *ctx,
                                 given_count, &candidate.concrete)
             : mono_rank_plain(candidate.fd, actual, arguments, count);
     if (candidate.rank == 99) {
+      continue;
+    }
+    if (candidate.rank == best.rank && best.fd &&
+        (best.fd->type_param_count == 0) !=
+            (candidate.fd->type_param_count == 0)) {
+      best = candidate.fd->type_param_count == 0 ? candidate : best;
+      tied = 0;
       continue;
     }
     if (candidate.rank < best.rank ||

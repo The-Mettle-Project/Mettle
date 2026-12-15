@@ -595,10 +595,8 @@ typedef struct {
   const ImportResolverOptions *options;
   NameRewrite *carried_rewrites;
   size_t carried_rewrite_count;
-  char *namespace_scope;
 } ImportContext;
 
-static unsigned g_namespace_scope_counter = 0;
 
 typedef struct {
   char *alias;
@@ -729,20 +727,6 @@ static int import_context_init_child(ImportContext *child,
     child->options = parent->options;
     return 0;
   }
-
-  const char *outer = parent->namespace_scope ? parent->namespace_scope : "";
-  size_t scope_length = strlen(outer) + 24;
-  child->namespace_scope = malloc(scope_length);
-  if (!child->namespace_scope) {
-    free_string_array(child->active_files, child->active_count);
-    free_string_array(child->import_chain, child->chain_depth);
-    memset(child, 0, sizeof(*child));
-    child->reporter = parent->reporter;
-    child->options = parent->options;
-    return 0;
-  }
-  snprintf(child->namespace_scope, scope_length, "%s/%u", outer,
-           ++g_namespace_scope_counter);
   return 1;
 }
 
@@ -757,7 +741,6 @@ static void import_context_destroy(ImportContext *ctx) {
   free_string_array(ctx->active_files, ctx->active_count);
   free_string_array(ctx->import_chain, ctx->chain_depth);
   free_name_rewrites(ctx->carried_rewrites, ctx->carried_rewrite_count);
-  free(ctx->namespace_scope);
   memset(ctx, 0, sizeof(*ctx));
 }
 
@@ -3034,60 +3017,10 @@ static char **g_privatized_modules = NULL;
 static size_t g_privatized_module_count = 0;
 static size_t g_privatized_module_capacity = 0;
 
-static char **g_namespaced_modules = NULL;
-static size_t g_namespaced_module_count = 0;
-static size_t g_namespaced_module_capacity = 0;
 
 static int path_set_add(char ***paths, size_t *count, size_t *capacity,
                         const char *path);
 static int path_set_contains(char **paths, size_t count, const char *path);
-
-static char *namespaced_module_key(const char *scope, size_t scope_length,
-                                   const char *path, const char *alias) {
-  size_t key_length = scope_length + strlen(path) + strlen(alias) + 3;
-  char *key = malloc(key_length);
-  if (key) {
-    snprintf(key, key_length, "%.*s|%s|%s", (int)scope_length, scope, path,
-             alias);
-  }
-  return key;
-}
-
-static int namespaced_import_visible(const char *scope, const char *path,
-                                     const char *alias) {
-  size_t length = strlen(scope);
-  for (;;) {
-    char *key = namespaced_module_key(scope, length, path, alias);
-    int found = key && path_set_contains(g_namespaced_modules,
-                                         g_namespaced_module_count, key);
-    free(key);
-    if (found) {
-      return 1;
-    }
-    while (length > 0 && scope[length - 1] != '/') {
-      length--;
-    }
-    if (length == 0) {
-      return 0;
-    }
-    length--;
-  }
-}
-
-static int note_namespaced_import(const char *scope, const char *path,
-                                  const char *alias) {
-  const char *own = scope ? scope : "";
-  if (namespaced_import_visible(own, path, alias)) {
-    return 1;
-  }
-  char *key = namespaced_module_key(own, strlen(own), path, alias);
-  if (key) {
-    path_set_add(&g_namespaced_modules, &g_namespaced_module_count,
-                 &g_namespaced_module_capacity, key);
-    free(key);
-  }
-  return 0;
-}
 
 typedef struct {
   const char *alias;
@@ -3317,6 +3250,15 @@ const char *import_resolver_method_name(const char *expected,
   return NULL;
 }
 
+typedef struct {
+  const char *name;
+  const char *shown;
+} ShownName;
+
+static ShownName *g_shown_names = NULL;
+static size_t g_shown_slots = 0;
+static size_t g_shown_count = 0;
+
 static void forget_import_identities(void) {
   free(g_alias_prefixes);
   g_alias_prefixes = NULL;
@@ -3334,14 +3276,14 @@ static void forget_import_identities(void) {
   free(g_method_names);
   g_method_names = NULL;
   g_method_name_count = 0;
+  free(g_shown_names);
+  g_shown_names = NULL;
+  g_shown_slots = 0;
+  g_shown_count = 0;
   g_root_module = NULL;
 }
 
 static void import_path_cache_reset(void) {
-  free_string_array(g_namespaced_modules, g_namespaced_module_count);
-  g_namespaced_modules = NULL;
-  g_namespaced_module_count = 0;
-  g_namespaced_module_capacity = 0;
   for (size_t i = 0; i < g_import_path_cache_count; i++) {
     free(g_import_path_cache[i].key);
     free(g_import_path_cache[i].value);
@@ -5468,12 +5410,6 @@ static ASTNode *process_imports_recursive(ImportContext *ctx, ASTNode *program,
             }
           }
 
-          int repeated_alias = 0;
-          if (import_succeeded && import_decl->namespace_alias) {
-            repeated_alias = note_namespaced_import(
-                ctx->namespace_scope, full_path, import_decl->namespace_alias);
-          }
-
           size_t declarations_before_import = new_declaration_count;
           for (size_t j = 0; j < imported_prog_data->declaration_count; j++) {
             ASTNode *imp_decl = imported_prog_data->declarations[j];
@@ -5487,12 +5423,12 @@ static ASTNode *process_imports_recursive(ImportContext *ctx, ASTNode *program,
               include_decl = 1;
             }
 
-            if (include_decl && !repeated_alias &&
+            if (include_decl &&
                 declaration_private_copy_present(new_declarations,
                                                  declarations_before_import,
                                                  imp_decl)) {
               ast_destroy_node(imp_decl);
-            } else if (include_decl && !repeated_alias) {
+            } else if (include_decl) {
               ADD_DECL(imp_decl);
             } else {
               ast_destroy_node(imp_decl);
@@ -5963,6 +5899,101 @@ static void record_method_names(const ASTNode *program) {
   decl_name_map_destroy(&types);
 }
 
+static size_t shown_slot(const ShownName *table, size_t slots, const char *name,
+                         size_t length) {
+  size_t at = rewrite_name_hash(name, length) & (slots - 1);
+  while (table[at].name && !(strncmp(table[at].name, name, length) == 0 &&
+                             table[at].name[length] == '\0')) {
+    at = (at + 1) & (slots - 1);
+  }
+  return at;
+}
+
+static void remember_shown_name(const char *name, const char *shown) {
+  if ((g_shown_count + 1) * 2 > g_shown_slots) {
+    size_t slots = g_shown_slots ? g_shown_slots * 2 : 256;
+    ShownName *grown = calloc(slots, sizeof(ShownName));
+    if (!grown) {
+      return;
+    }
+    for (size_t i = 0; i < g_shown_slots; i++) {
+      if (g_shown_names[i].name) {
+        grown[shown_slot(grown, slots, g_shown_names[i].name,
+                         strlen(g_shown_names[i].name))] = g_shown_names[i];
+      }
+    }
+    free(g_shown_names);
+    g_shown_names = grown;
+    g_shown_slots = slots;
+  }
+  size_t at = shown_slot(g_shown_names, g_shown_slots, name, strlen(name));
+  g_shown_count += g_shown_names[at].name == NULL;
+  g_shown_names[at].name = string_intern(name);
+  g_shown_names[at].shown = string_intern(shown);
+}
+
+static const char *display_imported_name(const char *word, size_t length) {
+  const char *renamed;
+  char *copy;
+  if (g_shown_slots) {
+    size_t at = shown_slot(g_shown_names, g_shown_slots, word, length);
+    if (g_shown_names[at].name) {
+      return g_shown_names[at].shown;
+    }
+  }
+  copy = duplicate_string_slice(word, length);
+  renamed = copy ? overloads_written_name(copy) : NULL;
+  free(copy);
+  return renamed;
+}
+
+static void remember_alias_name(const char *name, const char *source) {
+  size_t name_length = name ? strlen(name) : 0;
+  size_t source_length = source ? strlen(source) : 0;
+  char *shown;
+  size_t used = 0;
+  if (!name || !source || name_length <= source_length + 2 ||
+      strcmp(name + name_length - source_length, source) != 0 ||
+      strncmp(name + name_length - source_length - 2, "__", 2) != 0 ||
+      strstr(name, "__import_")) {
+    return;
+  }
+  shown = malloc(name_length + 1);
+  if (!shown) {
+    return;
+  }
+  for (size_t i = 0; i < name_length - source_length; i++) {
+    if (name[i] == '_' && name[i + 1] == '_') {
+      shown[used++] = '.';
+      i++;
+    } else {
+      shown[used++] = name[i];
+    }
+  }
+  memcpy(shown + used, source, source_length + 1);
+  remember_shown_name(name, shown);
+  free(shown);
+}
+
+static void remember_shown_names(const ASTNode *program) {
+  const Program *prog = (const Program *)program->data;
+  for (size_t i = 0; i < prog->declaration_count; i++) {
+    ASTNode *decl = prog->declarations[i];
+    const DeclOrigin *origin = find_decl_origin(decl);
+    if (!origin) {
+      continue;
+    }
+    remember_alias_name(get_declaration_name(decl), origin->source_name);
+    if (decl->type == AST_ENUM_DECLARATION) {
+      const EnumDeclaration *en = (const EnumDeclaration *)decl->data;
+      for (size_t v = 0; v < en->variant_count; v++) {
+        remember_alias_name(en->variants[v].bare_name, en->variants[v].name);
+      }
+    }
+  }
+  error_reporter_set_name_display(display_imported_name);
+}
+
 static char **g_kept_resolved_files = NULL;
 static size_t g_kept_resolved_count = 0;
 static size_t g_kept_resolved_capacity = 0;
@@ -6051,7 +6082,6 @@ static int resolve_imports_keeping(ASTNode *program, const char *base_path,
   ctx.options = options;
   ctx.carried_rewrites = NULL;
   ctx.carried_rewrite_count = 0;
-  ctx.namespace_scope = NULL;
 
   char *abs_base = canonicalize_path(base_path);
   if (abs_base) {
@@ -6087,6 +6117,7 @@ static int resolve_imports_keeping(ASTNode *program, const char *base_path,
   if (!had_error) {
     had_error = !unify_module_copies(program);
     record_method_names(program);
+    remember_shown_names(program);
   }
 
   pop_import_chain(&ctx);
