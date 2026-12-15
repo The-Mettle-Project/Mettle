@@ -40,6 +40,7 @@ typedef struct {
   SourceLocation location;
   SourceLocation user_site;
   int emitted;
+  long requested_by;
 } Instantiation;
 
 typedef struct {
@@ -73,6 +74,7 @@ typedef struct {
   const char **enum_uses;
   size_t enum_use_count;
   SourceLocation emitting_site;
+  long emitting_index;
   const char *expected_type;
   const char *return_type;
   int has_operators;
@@ -906,6 +908,36 @@ static ASTNode *mono_create_impl_method_function(MonoContext *ctx,
   return clone;
 }
 
+static void mono_spell_instance(const char *name, char **args, size_t count,
+                                char *out, size_t cap) {
+  size_t used = (size_t)snprintf(out, cap, "%s<", name);
+  for (size_t i = 0; i < count && used < cap; i++) {
+    char *shown = mono_displayed_argument(args[i]);
+    used += (size_t)snprintf(out + used, cap - used, "%s%s", i ? ", " : "",
+                             shown ? shown : args[i]);
+    free(shown);
+  }
+  if (used < cap) {
+    snprintf(out + used, cap - used, ">");
+  }
+}
+
+static int mono_type_text_contains(const char *haystack, const char *needle) {
+  size_t length = strlen(needle);
+  if (length == 0 || strlen(haystack) <= length) {
+    return 0;
+  }
+  for (const char *p = strstr(haystack, needle); p;
+       p = strstr(p + 1, needle)) {
+    int before = p == haystack || !mono_is_word_char(p[-1]);
+    int after = !mono_is_word_char(p[length]);
+    if (before && after) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static int mono_add_instantiation(MonoContext *ctx, const char *generic_name,
                                   char **type_args, size_t type_arg_count,
                                   SourceLocation location) {
@@ -936,6 +968,45 @@ static int mono_add_instantiation(MonoContext *ctx, const char *generic_name,
     return 1;
   }
 
+  for (long at = ctx->emitting_index; at > 0 && (size_t)at <= ctx->instance_count;
+       at = ctx->instances[at - 1].requested_by) {
+    const Instantiation *ancestor = &ctx->instances[at - 1];
+    if (strcmp(ancestor->generic_name, generic_name) != 0 ||
+        ancestor->type_arg_count != type_arg_count) {
+      continue;
+    }
+    int grows = 0;
+    int contains = 1;
+    for (size_t i = 0; i < type_arg_count && contains; i++) {
+      if (strcmp(ancestor->type_args[i], type_args[i]) == 0) {
+        continue;
+      }
+      if (mono_type_text_contains(type_args[i], ancestor->type_args[i])) {
+        grows = 1;
+      } else {
+        contains = 0;
+      }
+    }
+    if (contains && grows) {
+      char was[256];
+      char wants[256];
+      mono_spell_instance(generic_name, ancestor->type_args, type_arg_count,
+                          was, sizeof(was));
+      mono_spell_instance(generic_name, type_args, type_arg_count, wants,
+                          sizeof(wants));
+      char message[900];
+      snprintf(message, sizeof(message),
+               "'%s' needs copies without end: %s asks for %s, whose type "
+               "arguments hold its own, and that copy would ask for a larger "
+               "one again. Keep the type the same through the recursion, or "
+               "recurse through a helper that is not generic",
+               generic_name, was, wants);
+      mono_report_error(ctx, location, message);
+      free(mangled);
+      return 0;
+    }
+  }
+
   Instantiation *grown = realloc(ctx->instances,
                                  (ctx->instance_count + 1) *
                                      sizeof(Instantiation));
@@ -956,6 +1027,7 @@ static int mono_add_instantiation(MonoContext *ctx, const char *generic_name,
   inst->user_site =
       ctx->emitting_site.line > 0 ? ctx->emitting_site : location;
   inst->emitted = 0;
+  inst->requested_by = ctx->emitting_index;
 
   if (!inst->generic_name || !inst->type_args) {
     free(inst->generic_name);
@@ -1807,9 +1879,17 @@ static void collect_function_instantiations(ASTNode *node, MonoContext *ctx) {
   if (!fd || fd->type_param_count != 0) {
     return;
   }
+  long saved_index = ctx->emitting_index;
+  if (fd->is_generic_instance && fd->name && fd->instance_number > 0 &&
+      (size_t)fd->instance_number <= ctx->instance_count &&
+      strcmp(ctx->instances[fd->instance_number - 1].mangled_name, fd->name) ==
+          0) {
+    ctx->emitting_index = fd->instance_number;
+  }
   if (fd->body) {
     collect_type_instantiations(fd->body, ctx);
   }
+  ctx->emitting_index = saved_index;
   for (size_t i = 0; i < fd->parameter_count; i++) {
     if (fd->parameter_types[i]) {
       record_generic_type_use(ctx, fd->parameter_types[i], node->location);
@@ -2584,6 +2664,7 @@ static ASTNode *create_monomorphized_function(GenericDef *def,
   mettle_free_string(fd->name);
   fd->name = strdup(inst->mangled_name);
   fd->is_generic_instance = 1;
+  fd->instance_number = (long)(inst - ctx->instances) + 1;
   fd->instance_site = inst->user_site;
   {
     char *written = written_generic_name(
@@ -6564,13 +6645,16 @@ static int mono_emit_instantiation(MonoContext *ctx, Program *prog,
 
   {
     SourceLocation saved_site = ctx->emitting_site;
+    long saved_index = ctx->emitting_index;
     ctx->emitting_site = inst->user_site;
+    ctx->emitting_index = (long)index + 1;
     if (def->is_struct) {
       mono_node = create_monomorphized_struct(def, inst, ctx);
     } else {
       mono_node = create_monomorphized_function(def, inst, ctx);
     }
     ctx->emitting_site = saved_site;
+    ctx->emitting_index = saved_index;
   }
 
   if (!mono_node) {

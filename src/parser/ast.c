@@ -180,6 +180,7 @@ static ASTNode *ast_clone_method_declaration(ASTNode *clone, const ASTNode *node
   dst->ownership_role = src->ownership_role;
   dst->is_generic_instance = src->is_generic_instance;
   dst->instance_site = src->instance_site;
+  dst->instance_number = src->instance_number;
   dst->instance_written = src->instance_written;
   dst->overload_name = src->overload_name;
   dst->name = ast_intern_string(src->name);
@@ -2240,6 +2241,7 @@ ASTNode *ast_create_function_declaration(const char *name, char **param_names,
   func_decl->is_generic_instance = 0;
   func_decl->instance_site = location;
   func_decl->instance_site.line = 0;
+  func_decl->instance_number = 0;
   func_decl->instance_written = NULL;
   func_decl->overload_name = NULL;
   func_decl->rewrite_role = 0;

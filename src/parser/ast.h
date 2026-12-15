@@ -274,6 +274,7 @@ typedef struct {
   int is_explicit;
   int ownership_role;
   int is_generic_instance;
+  long instance_number;
   SourceLocation instance_site;
   const char *instance_written;
   const char *overload_name;

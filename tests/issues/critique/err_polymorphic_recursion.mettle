@@ -1,0 +1,11 @@
+import "std/io";
+struct Box<T> { v: T; }
+fn grow<T>(x: T, n: int32) -> int32 {
+  if (n == 0) { return 0; }
+  var b: Box<T> = { v: x };
+  return grow(b, n - 1) + 1;
+}
+fn main() -> int32 {
+  println("{grow(1, 3)}");
+  return 0;
+}

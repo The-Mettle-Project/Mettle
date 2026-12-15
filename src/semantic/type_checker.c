@@ -1151,10 +1151,23 @@ static int type_checker_check_function_now(TypeChecker *checker,
                                            ASTNode *decl) {
   ComptimeDeclScope expansion;
   int ok;
-  ((FunctionDeclaration *)decl->data)->body_checked = 1;
+  FunctionDeclaration *fd = (FunctionDeclaration *)decl->data;
+  fd->body_checked = 1;
+  int noted = 0;
+  if (fd->is_generic_instance && fd->instance_site.line > 0 &&
+      fd->instance_written && checker->error_reporter) {
+    char note[400];
+    snprintf(note, sizeof(note), "in %s, the copy this call makes",
+             fd->instance_written);
+    SourceSpan span = source_span_from_location(fd->instance_site, 1);
+    noted = error_reporter_push_note_frame(checker->error_reporter, span, note);
+  }
   type_checker_enter_expansion_decl(checker, decl, &expansion);
   ok = type_checker_process_declaration(checker, decl);
   type_checker_leave_expansion_decl(checker, &expansion);
+  if (noted) {
+    error_reporter_pop_note_frame(checker->error_reporter);
+  }
   if (ok) {
     type_checker_warn_copy_writes(checker, decl);
     type_checker_warn_loop_copy_writes(checker, decl);

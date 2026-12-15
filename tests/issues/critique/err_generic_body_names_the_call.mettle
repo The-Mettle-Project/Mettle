@@ -1,0 +1,8 @@
+struct Square { w: int32; }
+struct Circle { r: int32; }
+fn width_of<T>(s: T) -> int32 { return s.w; }
+fn main() -> int32 {
+  var q: Square = { w: 3 };
+  var c: Circle = { r: 2 };
+  return width_of(q) + width_of(c);
+}

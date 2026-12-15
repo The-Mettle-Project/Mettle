@@ -25325,6 +25325,8 @@ $issueRegressions = @(
   @{ Name = "const_write_through_pointer_faults"; Entry = "tests/issues/critique/const_write_through_pointer_faults.mettle"; Args = @(); Expect = @("before 1", "Attempted to write inaccessible memory"); Refuse = @("after 7") },
   @{ Name = "err_kernel_calls_host_io"; Command = @("--build", "tests/issues/critique/err_kernel_calls_host_io.mettle", "-o", ".tmp/issue_gp.exe"); Expect = @("called from 'println' at", "called from 'talk' at") },
   @{ Name = "unknown_option_is_named"; Command = @("--buidl", "tests/issues/critique/assert_in_ordinary_code.mettle"); Expect = @("unknown option '--buidl'") },
+  @{ Name = "err_polymorphic_recursion"; Command = @("check", "tests/issues/critique/err_polymorphic_recursion.mettle"); Expect = @("needs copies without end") },
+  @{ Name = "err_generic_body_names_the_call"; Command = @("check", "tests/issues/critique/err_generic_body_names_the_call.mettle"); Expect = @("in width_of<Circle>, the copy this call makes") },
   @{ Name = "enum_width"; Entry = "tests/issues/critique/enum_width.mettle"; Args = @(); Expect = @("sizes 4 1 2 8 8 4", "image 4294967294 640 3", "names 230", "packed 200 1 -300 true true", "cast true 4294967294") },
   @{ Name = "enum_width_release"; Entry = "tests/issues/critique/enum_width.mettle"; Args = @("-O"); Expect = @("sizes 4 1 2 8 8 4", "image 4294967294 640 3", "names 230", "packed 200 1 -300 true true", "cast true 4294967294") },
   @{ Name = "joined_line_warns"; Command = @("check", "tests/issues/critique/joined_line_warns.mettle"); Expect = @("warning[M0144]", "1 warning") },
