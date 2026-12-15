@@ -25308,6 +25308,11 @@ $issueRegressions = @(
   @{ Name = "err_definite_assignment_switch_break"; Command = @("check", "tests/issues/critique/err_definite_assignment_switch_break.mettle"); Expect = @("Variable 'x' may be used before initialization") },
   @{ Name = "forbids_alloc_names_the_string"; Command = @("check", "tests/issues/critique/err_forbids_alloc_names_the_string.mettle"); Expect = @("builds a string here"); Refuse = @("mettle_string_from_int") }
 )
+if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+  $issueRegressions += @{ Name = "cuda_narrow_integers_wrap"; Entry = "tests/issues/critique/cuda_narrow_integers.mettle"; Args = @("-O"); Expect = @("cast8u 0 cast8s 0 cast16u 0 mul8s 0 add8u 0 mul16s 0") }
+  $issueRegressions += @{ Name = "cuda_narrow_integers_wrap_debug"; Entry = "tests/issues/critique/cuda_narrow_integers.mettle"; Args = @(); Expect = @("cast8u 0 cast8s 0 cast16u 0 mul8s 0 add8u 0 mul16s 0") }
+  $issueRegressions += @{ Name = "cuda_float_to_integer_matches_cpu"; Entry = "tests/issues/critique/cuda_float_to_integer.mettle"; Args = @("-O"); Expect = @("3000000000.0 gpu 3000000000 -1294967296 3000000000 0 cpu 3000000000 -1294967296 3000000000 0", "255.9 gpu 255 255 255 255 cpu 255 255 255 255") }
+}
 if (-not $script:OnWindows) {
   $issueRegressions += @{
     Name = "posix_spin_try_lock_takes_the_lock"

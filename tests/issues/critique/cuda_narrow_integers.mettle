@@ -1,0 +1,48 @@
+import "std/io";
+import "std/mem";
+import "std/gpu";
+
+kernel(block = 64) narrow(out: int32*, n: int32) {
+  var i: int32 = block.x * block_dim.x + thread.x;
+  if (i < n) {
+    var b: uint8 = (uint8)(i * 7 + 250);
+    var s: int8 = (int8)(i * 5 + 120);
+    var h: uint16 = (uint16)(i * 4000);
+    var m: int8 = s * (int8)3;
+    var a: uint8 = b + (uint8)200;
+    var k: int16 = (int16)(i * 1000) * (int16)50;
+    out[i * 6] = (int32)b;
+    out[i * 6 + 1] = (int32)s;
+    out[i * 6 + 2] = (int32)h;
+    out[i * 6 + 3] = (int32)m;
+    out[i * 6 + 4] = (int32)a;
+    out[i * 6 + 5] = (int32)k;
+  }
+}
+
+fn main() -> int32 {
+  if (gpu_init() == 0) { println("no gpu"); return 1; }
+  var n: int32 = 64;
+  var bytes: int64 = (int64)n * 24;
+  var host: int32* = malloc(bytes);
+  var dev: int64 = gpu_malloc(bytes);
+  dispatch narrow[work: n](dev, n);
+  gpu_to_host((uint8*)host, dev, bytes);
+  var bad: int32[6];
+  for i in 0..n {
+    var b: uint8 = (uint8)(i * 7 + 250);
+    var s: int8 = (int8)(i * 5 + 120);
+    var h: uint16 = (uint16)(i * 4000);
+    var m: int8 = s * (int8)3;
+    var a: uint8 = b + (uint8)200;
+    var k: int16 = (int16)(i * 1000) * (int16)50;
+    if (host[i * 6] != (int32)b) { bad[0] = bad[0] + 1; }
+    if (host[i * 6 + 1] != (int32)s) { bad[1] = bad[1] + 1; }
+    if (host[i * 6 + 2] != (int32)h) { bad[2] = bad[2] + 1; }
+    if (host[i * 6 + 3] != (int32)m) { bad[3] = bad[3] + 1; }
+    if (host[i * 6 + 4] != (int32)a) { bad[4] = bad[4] + 1; }
+    if (host[i * 6 + 5] != (int32)k) { bad[5] = bad[5] + 1; }
+  }
+  println("cast8u {bad[0]} cast8s {bad[1]} cast16u {bad[2]} mul8s {bad[3]} add8u {bad[4]} mul16s {bad[5]}");
+  return 0;
+}

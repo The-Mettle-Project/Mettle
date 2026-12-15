@@ -1,0 +1,32 @@
+import "std/io";
+import "std/mem";
+import "std/gpu";
+
+kernel(block = 64) conv(src: float64*, out: int64*, n: int32) {
+  var i: int32 = block.x * block_dim.x + thread.x;
+  if (i < n) {
+    var f: float64 = src[i];
+    out[i * 4] = (int64)(uint32)f;
+    out[i * 4 + 1] = (int64)(int32)(float32)f;
+    out[i * 4 + 2] = (int64)(uint64)f;
+    out[i * 4 + 3] = (int64)(uint8)f;
+  }
+}
+
+fn main() -> int32 {
+  if (gpu_init() == 0) { println("no gpu"); return 1; }
+  var n: int32 = 6;
+  var vals: float64* = malloc(48);
+  vals[0] = 3.0e9; vals[1] = 1.5; vals[2] = 4000000000.0; vals[3] = 200.7; vals[4] = 65.2; vals[5] = 255.9;
+  var dsrc: int64 = gpu_malloc(48);
+  var dout: int64 = gpu_malloc(6 * 32);
+  gpu_to_device(dsrc, (uint8*)vals, 48);
+  dispatch conv[work: n](dsrc, dout, n);
+  var host: int64* = malloc(6 * 32);
+  gpu_to_host((uint8*)host, dout, 6 * 32);
+  for i in 0..n {
+    var f: float64 = vals[i];
+    println("{f} gpu {host[i*4]} {host[i*4+1]} {host[i*4+2]} {host[i*4+3]} cpu {(int64)(uint32)f} {(int64)(int32)(float32)f} {(int64)(uint64)f} {(int64)(uint8)f}");
+  }
+  return 0;
+}

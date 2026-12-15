@@ -27,6 +27,7 @@ typedef struct {
   size_t mem_align;
   size_t ptr_align;
   int reg_home;
+  int elem_typed;
 } PtxVal;
 
 typedef struct {
@@ -476,6 +477,7 @@ static PtxVal descriptor_from_typename(const char *name) {
     v.cls = class_of_kind(base, &u);
     v.is_unsigned = u;
     v.elem = base;
+    v.elem_typed = 1;
   }
   return v;
 }
@@ -502,6 +504,7 @@ static PtxVal descriptor_from_type(const MtlcType *type) {
     v.cls = class_of_kind(type->kind, &u);
     v.is_unsigned = u;
     v.elem = type->kind;
+    v.elem_typed = 1;
   }
   return v;
 }
@@ -1259,10 +1262,12 @@ static void coerce(PtxFn *fn, PtxClass scls, int s_unsigned, const char *srcreg,
   } else if (scls == PC_B64 && want == PC_F64) {
     sb_printf(&fn->body, "\tcvt.rn.f64.%s %s, %s;\n", s_unsigned ? "u64" : "s64",
               out, srcreg);
-  } else if (scls == PC_F32 && want == PC_B32) {
-    sb_printf(&fn->body, "\tcvt.rzi.s32.f32 %s, %s;\n", out, srcreg);
-  } else if (scls == PC_F64 && want == PC_B32) {
-    sb_printf(&fn->body, "\tcvt.rzi.s32.f64 %s, %s;\n", out, srcreg);
+  } else if ((scls == PC_F32 || scls == PC_F64) && want == PC_B32) {
+    char wide[24];
+    reg_name(PC_B64, new_reg(fn, PC_B64), wide);
+    sb_printf(&fn->body, "\tcvt.rzi.s64.%s %s, %s;\n",
+              scls == PC_F32 ? "f32" : "f64", wide, srcreg);
+    sb_printf(&fn->body, "\tcvt.u32.u64 %s, %s;\n", out, wide);
   } else if (scls == PC_F32 && want == PC_B64) {
     sb_printf(&fn->body, "\tcvt.rzi.s64.f32 %s, %s;\n", out, srcreg);
   } else if (scls == PC_F64 && want == PC_B64) {
@@ -8485,6 +8490,9 @@ static void ptx_emit_tensor_matmul(PtxFn *fn,
 
 static void emit_binary(PtxFn *fn, const IRInstruction *in);
 static void emit_unary(PtxFn *fn, const IRInstruction *in);
+static int ptx_narrow_integer_bits(MtlcTypeKind kind, int *is_signed);
+static void ptx_wrap_to_width(PtxFn *fn, const char *dest, const char *source,
+                              MtlcTypeKind kind);
 static void emit_function(IRProgram *program, size_t fi, CodeGenerator *gen,
                           FILE *out, int target_arch, char target_variant,
                           int isa_major, int isa_minor,
@@ -9161,7 +9169,14 @@ static void ptx_emit_assign(IRProgram *program, IRFunction *func, PtxFn *fn,
     int converted = dv.is_ptr && sv.is_ptr &&
                     ptx_convert_space_into(fn, sv.address_space,
                                            dv.address_space, dn, src);
-    if (!converted && strcmp(dn, src) != 0) {
+    int narrow_signed = 0;
+    int narrows = !converted && db && !db->val.mem_local && !dv.is_ptr &&
+                  dc == PC_B32 && dv.elem_typed &&
+                  ptx_narrow_integer_bits(dv.elem, &narrow_signed) &&
+                  !(sv.elem_typed && sv.elem == dv.elem);
+    if (narrows) {
+      ptx_wrap_to_width(fn, dn, src, dv.elem);
+    } else if (!converted && strcmp(dn, src) != 0) {
       const char *mt = (dc == PC_F32)   ? "f32"
                        : (dc == PC_F64) ? "f64"
                        : (dc == PC_B64) ? "u64"
@@ -9484,7 +9499,14 @@ static void ptx_emit_arith(IRProgram *program, IRFunction *func, PtxFn *fn,
     int converted = target.is_ptr && source.is_ptr &&
                     ptx_convert_space_into(fn, source.address_space,
                                            target.address_space, dn, s);
-    if (!converted && strcmp(dn, s) != 0) {
+    int narrow_signed = 0;
+    int narrows = !converted && !target.is_ptr && target.cls == PC_B32 &&
+                  target.elem_typed &&
+                  ptx_narrow_integer_bits(target.elem, &narrow_signed) &&
+                  !(source.elem_typed && source.elem == target.elem);
+    if (narrows) {
+      ptx_wrap_to_width(fn, dn, s, target.elem);
+    } else if (!converted && strcmp(dn, s) != 0) {
       const char *mt = (target.cls == PC_F32)   ? "f32"
                        : (target.cls == PC_F64) ? "f64"
                        : (target.cls == PC_B64) ? "u64"
@@ -12056,6 +12078,40 @@ static void emit_bitcast(PtxFn *fn, const IRInstruction *in, const char *t) {
   }
 }
 
+static int ptx_narrow_integer_bits(MtlcTypeKind kind, int *is_signed) {
+  switch (kind) {
+  case MTLC_TYPE_INT8:
+    *is_signed = 1;
+    return 8;
+  case MTLC_TYPE_UINT8:
+    *is_signed = 0;
+    return 8;
+  case MTLC_TYPE_INT16:
+    *is_signed = 1;
+    return 16;
+  case MTLC_TYPE_UINT16:
+    *is_signed = 0;
+    return 16;
+  default:
+    return 0;
+  }
+}
+
+static void ptx_wrap_to_width(PtxFn *fn, const char *dest, const char *source,
+                              MtlcTypeKind kind) {
+  int is_signed = 0;
+  int bits = ptx_narrow_integer_bits(kind, &is_signed);
+  if (!bits) {
+    return;
+  }
+  if (is_signed) {
+    sb_printf(&fn->body, "\tbfe.s32 %s, %s, 0, %d;\n", dest, source, bits);
+  } else {
+    sb_printf(&fn->body, "\tand.b32 %s, %s, %s;\n", dest, source,
+              bits == 8 ? "255" : "65535");
+  }
+}
+
 static void emit_unary(PtxFn *fn, const IRInstruction *in) {
   const char *t = in->text ? in->text : "";
   if (!strcmp(t, "f32bits") || !strcmp(t, "f64bits") || !strcmp(t, "bitsf")) {
@@ -12090,6 +12146,16 @@ static void emit_unary(PtxFn *fn, const IRInstruction *in) {
     sb_printf(&fn->body, "\tselp.u32 %s, 1, 0, %s;\n", dn, pn);
   } else {
     fn_error(fn, "PTX: unsupported unary op '%s'", t);
+  }
+  if ((!strcmp(t, "-") || !strcmp(t, "~")) && c == PC_B32 && !sv.is_ptr &&
+      sv.elem_typed) {
+    int is_signed = 0;
+    if (ptx_narrow_integer_bits(sv.elem, &is_signed)) {
+      ptx_wrap_to_width(fn, dn, dn, sv.elem);
+      dv.elem = sv.elem;
+      dv.elem_typed = 1;
+      dv.is_unsigned = !is_signed;
+    }
   }
   if (in->dest.name) {
     bind_value(fn, in->dest.name, dv);
@@ -12271,6 +12337,21 @@ static void emit_binary(PtxFn *fn, const IRInstruction *in) {
   }
   if (computed_ptr && dv.is_ptr) {
     ptx_convert_space_into(fn, computed_space, dv.address_space, dn, dn);
+  }
+  if (is_integer && !is_logical && !dv.is_ptr && dv.cls == PC_B32 &&
+      !la.is_ptr && !ra.is_ptr) {
+    int is_signed = 0;
+    if (dv.elem_typed && ptx_narrow_integer_bits(dv.elem, &is_signed)) {
+      ptx_wrap_to_width(fn, dn, dn, dv.elem);
+    } else if (la.elem_typed && ra.elem_typed && la.elem == ra.elem &&
+               ptx_narrow_integer_bits(la.elem, &is_signed)) {
+      ptx_wrap_to_width(fn, dn, dn, la.elem);
+      if (in->dest.kind != IR_OPERAND_SYMBOL) {
+        dv.elem = la.elem;
+        dv.elem_typed = 1;
+        dv.is_unsigned = !is_signed;
+      }
+    }
   }
   if (in->dest.name) {
     bind_value(fn, in->dest.name, dv);
