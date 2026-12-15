@@ -38,7 +38,9 @@ typedef struct {
 
 static RvlProg rvl_prog;
 
-static int rvl_op_known(int op) { return ir_lanes_op_allowed(op, 0); }
+static int rvl_op_known(int op) {
+  return op != LANE_FMA && ir_lanes_op_allowed(op, 0);
+}
 
 static int rvl_has_value(int op) {
   return op != LANE_STORE && op != LANE_MSTORE && op != LANE_REDUCE;

@@ -62,6 +62,7 @@ typedef enum {
   LANE_MSTORE,
   LANE_MULU32,
   LANE_FIOTA,
+  LANE_FMA,
   LANE_OP_COUNT
 } LaneOp;
 

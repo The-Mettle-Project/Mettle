@@ -1,0 +1,28 @@
+import "std/io";
+fn step(a: float64*, b: float64*, c: float64*, n: int32) {
+  for (var i: int32 = 0; i < n; i += 1) { c[i] = __mtl_fma(a[i], b[i], c[i]); }
+}
+fn step_plain(a: float64*, b: float64*, c: float64*, n: int32) {
+  for (var i: int32 = 0; i < n; i += 1) { c[i] = a[i] * b[i] + c[i]; }
+}
+fn main() -> int32 {
+  var a: float64* = &(new float64[4096])[0];
+  var b: float64* = &(new float64[4096])[0];
+  var c: float64* = &(new float64[4096])[0];
+  var d: float64* = &(new float64[4096])[0];
+  for (var i: int32 = 0; i < 4096; i += 1) {
+    a[i] = (float64)0.999 + (float64)i * (float64)0.0000001;
+    b[i] = (float64)0.5 / (float64)(i + 1);
+    c[i] = (float64)0.1;
+    d[i] = (float64)0.1;
+  }
+  for (var r: int32 = 0; r < 50; r += 1) { step(a, b, c, 4096); }
+  var bad: int32 = 0;
+  for (var i: int32 = 0; i < 4096; i += 1) {
+    var e: float64 = (float64)0.1;
+    for (var r: int32 = 0; r < 50; r += 1) { e = __mtl_fma(a[i], b[i], e); }
+    if (e != c[i]) { bad += 1; }
+  }
+  println("float64 fma lanes mismatches {bad}");
+  return 0;
+}

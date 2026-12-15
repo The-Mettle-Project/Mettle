@@ -188,6 +188,10 @@ static int ii_lane_step(IRInterpMachine *machine, IILaneRun *run, int i) {
     case LANE_SELECT:
       out->lane[l] = (x & 0x80000000u) ? y : z;
       break;
+    case LANE_FMA:
+      out->lane[l] = ii_lane_bits(
+          mettle_fmaf_exact(ii_lane_f(x), ii_lane_f(y), ii_lane_f(z)));
+      break;
     case LANE_FSQRT:
     case LANE_MASK01:
     case LANE_COPY:
@@ -443,6 +447,10 @@ static int ii_wide_step(IRInterpMachine *machine, IIWideRun *run, int i) {
       break;
     case LANE_SELECT:
       out->lane[l] = (x >> 63) ? y : z;
+      break;
+    case LANE_FMA:
+      out->lane[l] = ii_wide_bits(
+          mettle_fma_exact(ii_wide_f(x), ii_wide_f(y), ii_wide_f(z)));
       break;
     case LANE_FSQRT:
       out->lane[l] = ii_wide_bits(sqrt(ii_wide_f(x)));

@@ -237,6 +237,7 @@ static int lane_rm_operand(const LaneGen *k, const LaneInsn *n, int value) {
   case LANE_SARI:
     return 0;
   case LANE_SELECT:
+  case LANE_FMA:
     return ops[1] == value && ops[0] != value && ops[2] != value;
   default:
     break;
@@ -668,6 +669,33 @@ static int lane_emit_select(LaneGen *k, int i) {
                       (unsigned char)((rmask & 15) << 4));
 }
 
+static int lane_emit_fma(LaneGen *k, int i) {
+  LaneInsn n = k->ops[i];
+  int keep[3] = {n.a, n.b, n.c};
+  int ra = 0, rc = 0;
+  if (!lane_as_reg(k, n.a, SCRATCH_A, &ra) ||
+      !lane_as_reg(k, n.c, SCRATCH_B, &rc)) {
+    return 0;
+  }
+  LaneRm factor = lane_location(k, n.b);
+  int d = lane_dest(k, i, keep, 3);
+  if (d < 0) {
+    return 0;
+  }
+  int w = k->wide ? 1 : 0;
+  if (d == rc) {
+    return lane_op1w(k, 2, 1, w, 0xB8, d, ra, factor);
+  }
+  if (d == ra) {
+    return lane_op1w(k, 2, 1, w, 0x98, d, rc, factor);
+  }
+  if (!factor.mem && factor.reg == d) {
+    return lane_op1w(k, 2, 1, w, 0x98, d, rc, lane_reg_rm(ra));
+  }
+  return lane_op1(k, 1, 0, 0x28, d, 0, lane_reg_rm(rc)) &&
+         lane_op1w(k, 2, 1, w, 0xB8, d, ra, factor);
+}
+
 static int lane_emit_load(LaneGen *k, int i) {
   LaneInsn n = k->ops[i];
   if (k->fold[i]) {
@@ -758,6 +786,8 @@ static int lane_emit_op(LaneGen *k, int i) {
   }
   case LANE_SELECT:
     return lane_emit_select(k, i);
+  case LANE_FMA:
+    return lane_emit_fma(k, i);
   case LANE_COPY:
     return 1;
   case LANE_FSQRT:

@@ -69,6 +69,7 @@ int ir_lanes_operand_fields(int op, int fields[3]) {
     fields[1] = 2;
     return 2;
   case LANE_SELECT:
+  case LANE_FMA:
     fields[0] = 0;
     fields[1] = 1;
     fields[2] = 2;

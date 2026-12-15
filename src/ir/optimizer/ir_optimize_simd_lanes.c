@@ -851,6 +851,21 @@ static int lane_unary(LaneBuild *B, const LaneEnv *env,
   if (strcmp(op, "sqrt") == 0 && lane_is_float_kind(kind)) {
     return lane_add(B, LANE_FSQRT, a, 0, 0, kind, 0);
   }
+  if (strcmp(op, "fma") == 0) {
+    if (!lane_is_float_kind(kind) || ins->argument_count != 1) {
+      return -1;
+    }
+    int b = lane_value(B, env, &ins->rhs);
+    int c = lane_value(B, env, &ins->arguments[0]);
+    if (b < 0 || c < 0 || B->nodes[b].kind != kind ||
+        B->nodes[c].kind != kind) {
+      return -1;
+    }
+    return lane_add(B, LANE_FMA, a, b, c, kind, 0);
+  }
+  if (ins->argument_count != 0) {
+    return -1;
+  }
   if (strcmp(op, "f32bits") == 0 && kind == LK_F32) {
     return lane_add(B, LANE_COPY, a, 0, 0, LK_INT, LX_U);
   }
@@ -2080,6 +2095,8 @@ static const char *lane_op_name(int op) {
     return "max";
   case LANE_SELECT:
     return "if";
+  case LANE_FMA:
+    return "fma";
   case LANE_AND:
     return "&";
   case LANE_OR:
