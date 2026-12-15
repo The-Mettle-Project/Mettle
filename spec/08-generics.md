@@ -2,11 +2,12 @@
 
 ```ebnf
 type-parameters = "<" type-parameter { "," type-parameter } ">" ;
-type-parameter = name [ ":" bounds ] ;
-bounds = type-name { "+" type-name } ;
+type-parameter = name [ ":" bounds ] [ "=" type-argument ] ;
+bounds = trait-reference { "+" trait-reference } ;
+trait-reference = type-name [ type-arguments ] ;
 where-bounds = "where" name ":" bounds { "," name ":" bounds } ;
-trait-declaration = "trait" name ( "{" { function-declaration } "}" | end ) ;
-impl-declaration = "impl" type-name "for" type ( "{" { function-declaration } "}" | end ) ;
+trait-declaration = "trait" name [ type-parameters ] ( "{" { function-declaration } "}" | end ) ;
+impl-declaration = "impl" [ type-parameters ] trait-reference "for" type ( "{" { function-declaration } "}" | end ) ;
 ```
 
 ## 8.1 Type parameters
@@ -94,6 +95,71 @@ fn main() -> int32 {
 }
 ```
 
+`gen.param.constant` A type argument may be an integer constant: a literal,
+a `const` with a folded integer value, or a variant of a plain enum. The
+parameter it binds is a constant parameter. It may size an array and stands
+for its value in expressions. Two argument lists that fold to the same values
+name one instance. A type given for a parameter that sizes an array, or a
+constant given for one that is used as a type, is ill-formed.
+
+```mettle run
+import "std/io";
+
+const CAP = 2 * 4;
+
+struct Fixed<T, N> { items: T[N]; count: int32; }
+
+fn capacity<T, N>(f: Fixed<T, N>*) -> int64 { return N; }
+
+fn sum<N>(xs: int32[N]) -> int32 {
+  var total: int32 = 0;
+  for i: int64 in 0..N { total = total + xs[i]; }
+  return total;
+}
+
+fn main() -> int32 {
+  var f: Fixed<int32, CAP>;
+  var g: Fixed<int32, 8> = f;
+  var xs: int32[3] = [4, 5, 6];
+  println("{capacity(&g)} {g.items.length} {sum(xs)}");
+  return 0;
+}
+```
+
+```text
+8 8 15
+```
+
+```mettle reject E0003
+struct Fixed<T, N> { items: T[N]; }
+
+fn main() -> int32 {
+  var f: Fixed<int32, float32>;
+  return 0;
+}
+```
+
+`gen.param.default` A type parameter may name a default, written after `=`.
+Every later parameter then names one too. An argument list that stops early
+takes the defaults for the rest, and a default may name an earlier parameter.
+
+```mettle run
+import "std/io";
+
+struct Pool<T, A = int32, B = A> { v: T; a: A; b: B; }
+
+fn main() -> int32 {
+  var p: Pool<int8>;
+  var q: Pool<int8, int32, int32> = p;
+  println("{sizeof(Pool<int8>)} {sizeof(Pool<int8, int64>)} {q.a}");
+  return 0;
+}
+```
+
+```text
+12 24 0
+```
+
 ## 8.2 Inference
 
 `gen.infer.argument` A call that omits its type arguments infers each one by
@@ -135,6 +201,33 @@ fn make<T>(n: int32) -> int64 { return sizeof(T) * n; }
 fn main() -> int32 {
   return (int32)make(3);
 }
+```
+
+`gen.infer.expected` A type parameter that no non-literal argument
+determines takes its type from the type the call's result is expected to
+have: the declared type of a variable it initializes, the return type of the
+function it is returned from, the type of the place it is assigned to, or a
+parameter type of a non-generic function it is passed to. A literal argument
+that does not fit that type leaves the parameter to the literal.
+
+```mettle run
+import "std/io";
+
+struct Pair<T> { a: T; b: T; }
+
+fn make<T>(a: T, b: T) -> Pair<T> { return { a: a, b: b }; }
+fn wide() -> Pair<int64> { return make(1, 2); }
+
+fn main() -> int32 {
+  var q: Pair<float32> = make(1.0, 2.0);
+  var r: Pair<int64> = make(3, 4);
+  println("{sizeof(Pair<float32>)} {q.b} {r.a} {wide().b}");
+  return 0;
+}
+```
+
+```text
+8 2.0 3 2
 ```
 
 `gen.infer.angle` After a name, `<` begins a type argument list if one parses
@@ -260,6 +353,108 @@ fn main() -> int32 {
 
 ```text
 18 20
+```
+
+`gen.trait.instance` An `impl` may name one instance of a generic type, and
+two instances may implement one trait separately. An `impl` with type
+parameters, `impl<T> Tr for G<T>`, applies to every instance its type
+matches, under the bounds it states.
+
+```mettle run
+import "std/io";
+
+struct Buffer { n: int32; }
+struct Texture { n: int32; }
+struct Handle<T> { index: uint32; }
+struct Cell<T> { v: T; }
+
+trait Describe { fn describe(self: Self) -> string; }
+
+impl Describe for Handle<Buffer> {
+  fn describe(self: Handle<Buffer>) -> string { return "buffer handle"; }
+}
+impl Describe for Handle<Texture> {
+  fn describe(self: Handle<Texture>) -> string { return "texture handle"; }
+}
+impl Describe for int32 {
+  fn describe(self: int32) -> string { return "int32"; }
+}
+impl<T: Describe> Describe for Cell<T> {
+  fn describe(self: Cell<T>) -> string { return "cell of {self.v.describe()}"; }
+}
+
+fn show<T: Describe>(x: T) -> string { return x.describe(); }
+
+fn main() -> int32 {
+  var a: Handle<Buffer>;
+  var b: Handle<Texture>;
+  var c: Cell<int32> = { v: 1 };
+  println("{show(a)}, {show(b)}, {show(c)}");
+  return 0;
+}
+```
+
+```text
+buffer handle, texture handle, cell of int32
+```
+
+`gen.trait.param` A trait may take type parameters. A bound or an `impl`
+names the trait with arguments. Where a type implements one trait for several
+argument lists, a method call takes the `impl` whose parameter types fit the
+arguments.
+
+```mettle run
+import "std/io";
+
+struct Buffer { n: int32; }
+
+trait Store<T> { fn put(self: Self*, v: T); }
+
+impl Store<int32> for Buffer {
+  fn put(self: Buffer*, v: int32) { self->n = v; }
+}
+impl Store<float64> for Buffer {
+  fn put(self: Buffer*, v: float64) { self->n = (int32)(v * 10.0); }
+}
+
+fn fill<S: Store<int32>>(s: S*) { s->put(12); }
+
+fn main() -> int32 {
+  var b: Buffer;
+  fill(&b);
+  print("{b.n} ");
+  b.put(2.5);
+  println("{b.n}");
+  return 0;
+}
+```
+
+```text
+12 25
+```
+
+`gen.trait.static` A trait function without a receiver is called on a type,
+`T.f()`, where `T` is a type that implements the trait or a type parameter
+bound by it.
+
+```mettle run
+import "std/io";
+
+struct Buffer { n: int32; }
+
+trait Resource { fn kind() -> string; }
+impl Resource for Buffer { fn kind() -> string { return "buffer"; } }
+
+fn name<T: Resource>() -> string { return T.kind(); }
+
+fn main() -> int32 {
+  println("{name<Buffer>()} {Buffer.kind()}");
+  return 0;
+}
+```
+
+```text
+buffer buffer
 ```
 
 ```mettle reject E0003

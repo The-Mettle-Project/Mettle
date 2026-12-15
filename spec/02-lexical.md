@@ -177,8 +177,8 @@ fn main() -> int32 {
 `lex.word.contextual` A word outside that list is an identifier, including
 the ones the grammar gives a meaning in one position: `bool`, `char`,
 `cstring`, `rawptr`, `true`, `false`, `type`, `effect`, `in`, `comptime`,
-`volatile`, `kernel`, `Fn`, `sizeof`, `typeof` and others named where they
-are used.
+`volatile`, `kernel`, `Fn`, `sizeof`, `typeof`, `try` and others named where
+they are used.
 
 ```mettle
 fn main() -> int32 {

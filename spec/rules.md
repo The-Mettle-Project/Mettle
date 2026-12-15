@@ -51,7 +51,10 @@ Every rule in the standard, in chapter order. `tools/spec/check.py --write` gene
 - `mod.import.plain` in [3. Modules](03-modules.md)
 - `mod.import.private` in [3. Modules](03-modules.md)
 - `mod.import.namespace` in [3. Modules](03-modules.md)
+- `mod.import.path` in [3. Modules](03-modules.md)
+- `mod.import.identity` in [3. Modules](03-modules.md)
 - `mod.import.selective` in [3. Modules](03-modules.md)
+- `mod.import.method` in [3. Modules](03-modules.md)
 - `mod.import.guard` in [3. Modules](03-modules.md)
 - `mod.import.cycle` in [3. Modules](03-modules.md)
 - `mod.import.missing` in [3. Modules](03-modules.md)
@@ -111,6 +114,7 @@ Every rule in the standard, in chapter order. `tools/spec/check.py --write` gene
 
 - `decl.scope.order` in [5. Declarations](05-declarations.md)
 - `decl.scope.unique` in [5. Declarations](05-declarations.md)
+- `decl.fn.overload` in [5. Declarations](05-declarations.md)
 - `decl.scope.statements` in [5. Declarations](05-declarations.md)
 - `decl.var.form` in [5. Declarations](05-declarations.md)
 - `decl.var.zero` in [5. Declarations](05-declarations.md)
@@ -132,6 +136,7 @@ Every rule in the standard, in chapter order. `tools/spec/check.py --write` gene
 - `decl.struct.recursive` in [5. Declarations](05-declarations.md)
 - `decl.struct.method` in [5. Declarations](05-declarations.md)
 - `decl.enum.variants` in [5. Declarations](05-declarations.md)
+- `decl.enum.bare` in [5. Declarations](05-declarations.md)
 - `decl.enum.ambiguous` in [5. Declarations](05-declarations.md)
 - `decl.decorator.known` in [5. Declarations](05-declarations.md)
 - `decl.decorator.meaning` in [5. Declarations](05-declarations.md)
@@ -177,6 +182,9 @@ Every rule in the standard, in chapter order. `tools/spec/check.py --write` gene
 - `expr.call.by-value` in [6. Expressions](06-expressions.md)
 - `expr.call.function-value` in [6. Expressions](06-expressions.md)
 - `expr.call.method` in [6. Expressions](06-expressions.md)
+- `expr.call.receiver` in [6. Expressions](06-expressions.md)
+- `expr.op.method` in [6. Expressions](06-expressions.md)
+- `expr.try` in [6. Expressions](06-expressions.md)
 - `expr.literal.array` in [6. Expressions](06-expressions.md)
 - `expr.literal.repeat` in [6. Expressions](06-expressions.md)
 - `expr.literal.struct` in [6. Expressions](06-expressions.md)
@@ -215,6 +223,7 @@ Every rule in the standard, in chapter order. `tools/spec/check.py --write` gene
 - `stmt.switch.fallthrough` in [7. Statements](07-statements.md)
 - `stmt.switch.enum` in [7. Statements](07-statements.md)
 - `stmt.match.select` in [7. Statements](07-statements.md)
+- `stmt.match.qualified` in [7. Statements](07-statements.md)
 - `stmt.match.exhaustive` in [7. Statements](07-statements.md)
 - `stmt.match.operand` in [7. Statements](07-statements.md)
 - `stmt.match.values` in [7. Statements](07-statements.md)
@@ -237,12 +246,18 @@ Every rule in the standard, in chapter order. `tools/spec/check.py --write` gene
 
 - `gen.param.instance` in [8. Generics and traits](08-generics.md)
 - `gen.param.enum` in [8. Generics and traits](08-generics.md)
+- `gen.param.constant` in [8. Generics and traits](08-generics.md)
+- `gen.param.default` in [8. Generics and traits](08-generics.md)
 - `gen.infer.argument` in [8. Generics and traits](08-generics.md)
 - `gen.infer.conflict` in [8. Generics and traits](08-generics.md)
+- `gen.infer.expected` in [8. Generics and traits](08-generics.md)
 - `gen.infer.angle` in [8. Generics and traits](08-generics.md)
 - `gen.method.receiver` in [8. Generics and traits](08-generics.md)
 - `gen.trait.bound` in [8. Generics and traits](08-generics.md)
 - `gen.trait.method` in [8. Generics and traits](08-generics.md)
+- `gen.trait.instance` in [8. Generics and traits](08-generics.md)
+- `gen.trait.param` in [8. Generics and traits](08-generics.md)
+- `gen.trait.static` in [8. Generics and traits](08-generics.md)
 
 ## 9. Ownership
 
@@ -269,6 +284,7 @@ Every rule in the standard, in chapter order. `tools/spec/check.py --write` gene
 
 ## 10. Declared types and deadlines
 
+- `ref.type.alias` in [10. Declared types and deadlines](10-declared-types.md)
 - `ref.type.predicate` in [10. Declared types and deadlines](10-declared-types.md)
 - `ref.type.read` in [10. Declared types and deadlines](10-declared-types.md)
 - `ref.type.prove` in [10. Declared types and deadlines](10-declared-types.md)

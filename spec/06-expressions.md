@@ -13,6 +13,7 @@ shift-expression = additive-expression { ( "<<" | ">>" ) additive-expression } ;
 additive-expression = multiplicative-expression { ( "+" | "-" ) multiplicative-expression } ;
 multiplicative-expression = unary-expression { ( "*" | "/" | "%" ) unary-expression } ;
 unary-expression = "&" name type-arguments ! "("
+                 | "try" unary-expression
                  | ( "-" | "+" | "!" | "~" | "&" | "*" ) unary-expression
                  | cast-expression
                  | postfix-expression ;
@@ -22,8 +23,14 @@ postfix-expression = primary-expression { postfix } ;
 postfix = "(" [ arguments ] ")"
         | type-arguments "(" [ arguments ] ")"
         | "[" expression { "," expression } "]"
-        | "." type-word
-        | "->" type-word ;
+        | "." member-word
+        | "->" member-word ;
+member-word = type-word | "asm" | "barrier" | "break" | "case" | "const"
+            | "continue" | "default" | "defer" | "dispatch" | "else" | "enum"
+            | "errdefer" | "export" | "extern" | "fn" | "for" | "if" | "impl"
+            | "import" | "import_str" | "match" | "method" | "new" | "private"
+            | "return" | "struct" | "switch" | "this" | "trait" | "var"
+            | "where" | "while" | "workgroup" ;
 arguments = argument { "," argument } ;
 argument = name ":" ( "workgroup" | expression ) | expression ;
 primary-expression = new-expression | number | char-literal | string-literal
@@ -505,7 +512,7 @@ true true true true true
 ```
 
 `expr.compare.aggregate` The comparison operators do not apply to structs or
-arrays.
+arrays, except through methods (`expr.op.method`).
 
 ```mettle reject E0003
 struct Point { x: int32; y: int32; }
@@ -935,6 +942,136 @@ fn main() -> int32 {
 
 ```text
 8 8
+```
+
+`expr.call.receiver` A method's receiver may be a struct, an enum or a
+declared type. The name after `.` or `->` may be a reserved word. A method may
+take type parameters of its own: the receiver binds the parameters it fixes,
+type arguments written at the call bind the rest in order, and the remaining
+arguments are inferred (`gen.infer.argument`).
+
+```mettle run
+import "std/io";
+
+enum Mode { Off, On }
+struct Device { written: int64; }
+struct Box<T> { value: T; }
+
+fn Mode_flipped(m: Mode) -> Mode { return if (m == Mode.On) Mode.Off else Mode.On; }
+fn Device_dispatch(d: Device, n: int32) -> int32 { return n * 2; }
+fn Device_write__ptr<T>(d: Device*, data: T[]) -> int64 {
+  d->written = data.length * sizeof(T);
+  return d->written;
+}
+fn Box_size<T, U>(b: Box<T>) -> int64 { return sizeof(T) + sizeof(U); }
+
+fn main() -> int32 {
+  var d: Device;
+  var words: uint32[4] = [1, 2, 3, 4];
+  var b: Box<int32> = { value: 1 };
+  var m: Mode = Mode.Off;
+  println("{(int32)m.flipped()} {d.dispatch(3)} {d.write(words)} {b.size<int64>()}");
+  return 0;
+}
+```
+
+```text
+1 6 16 12
+```
+
+`expr.op.method` A binary operator whose operand is a struct, an enum or a
+declared type `T` calls the method that the operator names, where one is
+declared: `a + b` is `T_add(a, b)`, and likewise `-` `sub`, `*` `mul`, `/`
+`div`, `%` `rem`, `&` `bit_and`, `|` `bit_or`, `^` `bit_xor`, `<<` `shl` and
+`>>` `shr`. `a == b` is `T_eq(a, b)` and `a != b` is `!T_eq(a, b)`. `a < b`
+is `T_cmp(a, b) < 0`, and `<=`, `>` and `>=` compare `T_cmp(a, b)` with zero
+the same way. `-a` is `T_neg(a)` and `~a` is `T_bit_not(a)`. `m[i]` is
+`*T_index__ptr(&m, i)` where that method exists and `m` is a place, and
+`T_index(m, i)` otherwise. The left operand's type is tried before the right
+operand's. Inside the method of an enum or a declared type, the operator on
+two operands of that type keeps its built-in meaning.
+
+```mettle run
+import "std/io";
+
+struct Vec2 { x: float32; y: float32; }
+
+fn Vec2_add(a: Vec2, b: Vec2) -> Vec2 { return { x: a.x + b.x, y: a.y + b.y }; }
+fn Vec2_mul(a: Vec2, k: float32) -> Vec2 { return { x: a.x * k, y: a.y * k }; }
+fn Vec2_mul(k: float32, a: Vec2) -> Vec2 { return a * k; }
+fn Vec2_eq(a: Vec2, b: Vec2) -> bool { return a.x == b.x && a.y == b.y; }
+fn Vec2_cmp(a: Vec2, b: Vec2) -> int32 {
+  if (a.x < b.x) { return -1; }
+  return if (a.x > b.x) 1 else 0;
+}
+
+struct Grid { cells: int32[4]; }
+fn Grid_index__ptr(g: Grid*, i: int32) -> int32* { return &g->cells[i]; }
+
+enum Usage { Vertex = 1, Index = 2, Uniform = 4 }
+fn Usage_bit_or(a: Usage, b: Usage) -> Usage { return (Usage)((int64)a | (int64)b); }
+
+fn main() -> int32 {
+  var a: Vec2 = { x: 1.0, y: 2.0 };
+  var b: Vec2 = { x: 3.0, y: 4.0 };
+  var c: Vec2 = a + 2.0 * b;
+  var g: Grid;
+  g[1] = 5;
+  g[1] += 1;
+  var u: Usage = Usage.Vertex | Usage.Uniform;
+  println("{c.x} {c.y} {a == b} {a != b} {a < b} {g[1]} {(int64)u}");
+  return 0;
+}
+```
+
+```text
+7.0 10.0 false true true 6 5
+```
+
+`expr.try` `try e`, where `e` is a `Result<T, E>`, gives the `T` of an `Ok`,
+and on an `Err` returns it from the enclosing function, which returns a
+`Result` whose error type takes an `E`. Where `e` is an `Option<T>`, `try e`
+gives the `T` of a `Some`, and on a `None` returns `None` from a function that
+returns an `Option`. The return runs `defer` and `errdefer` statements as a
+written `return` does. Any other operand, or an enclosing function that
+returns neither, is ill-formed.
+
+```mettle run
+import "std/io";
+import "std/core";
+
+fn half(n: int32) -> Result<int32, string> {
+  if (n % 2 != 0) { return Err("odd"); }
+  return Ok(n / 2);
+}
+
+fn quarter(n: int32) -> Result<int32, string> {
+  errdefer println("gave up on {n}");
+  var h = try half(n);
+  return Ok(try half(h));
+}
+
+fn main() -> int32 {
+  match (quarter(8)) { case Ok(v): { println("{v}"); } case Err(e): { println(e); } }
+  match (quarter(6)) { case Ok(v): { println("{v}"); } case Err(e): { println(e); } }
+  return 0;
+}
+```
+
+```text
+2
+gave up on 6
+odd
+```
+
+```mettle reject E0003
+import "std/core";
+
+fn half(n: int32) -> Result<int32, string> { return Ok(n / 2); }
+
+fn main() -> int32 {
+  return try half(4);
+}
 ```
 
 ## 6.10 Aggregate literals

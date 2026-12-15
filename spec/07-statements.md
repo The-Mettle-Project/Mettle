@@ -743,7 +743,7 @@ green
 
 ```ebnf
 match-statement = "match" condition "{" { match-case } "}" ;
-match-case = ( "case" name [ "(" name { "," name } ")" ] | "default" ) ":" { statement } ;
+match-case = ( "case" name { "." name } [ "(" name { "," name } ")" ] | "default" ) ":" { statement } ;
 ```
 
 `stmt.match.select` `match` evaluates its operand, a tagged enum, once and
@@ -773,6 +773,40 @@ fn main() -> int32 {
 
 ```text
 3.0 9.0 0.0
+```
+
+`stmt.match.qualified` A case may name its variant through the enum, as
+`case E.V(x):`, or through a namespace (`mod.import.path`). A case that names
+an enum other than the operand's type is ill-formed.
+
+```mettle run
+import "std/io";
+
+enum Shape { Circle(float64), Square(int32), Empty }
+
+fn main() -> int32 {
+  match (Shape.Square(3)) {
+    case Shape.Square(w): { println("{w}"); }
+    default: { println("other"); }
+  }
+  return 0;
+}
+```
+
+```text
+3
+```
+
+```mettle reject E0003
+enum Shape { Circle(float64), Empty }
+enum Tile { Circle(float64), Blank }
+
+fn main() -> int32 {
+  match (Shape.Empty) {
+    case Tile.Circle(r): { return 1; }
+    default: { return 0; }
+  }
+}
 ```
 
 `stmt.match.exhaustive` A `match` has a case for every variant of the enum,

@@ -83,6 +83,94 @@ fn main() -> int32 {
 }
 ```
 
+`mod.import.path` Through a namespace, `n.E.V` names the variant `V` of an
+exported enum `E`, a `match` case may be written `n.V` or `n.E.V`, and
+`n.m.x` names the declaration `x` that the module bound to `n` reaches
+through its own namespace `m`. A namespaced type is written wherever a type
+may be, as the argument of `sizeof` included.
+
+```mettle file name=lib/kinds.mettle
+export enum Stage { Vertex, Fragment }
+
+export enum Shape { Circle(float64), Square(int32), Empty }
+
+export struct Buffer { size: int64; }
+
+export fn stage() -> Stage { return Stage.Fragment; }
+```
+
+```mettle file name=lib/holder.mettle
+import "lib/kinds" as kinds;
+
+export fn first() -> kinds.Buffer {
+  var b: kinds.Buffer = { size: 3 };
+  return b;
+}
+```
+
+```mettle run
+import "std/io";
+import "lib/kinds" as kinds;
+import "lib/holder" as holder;
+
+fn main() -> int32 {
+  var b: holder.kinds.Buffer = holder.first();
+  match (kinds.Shape.Square(4)) {
+    case kinds.Shape.Square(w): { print("{w} "); }
+    default: { }
+  }
+  println("{kinds.stage() == kinds.Stage.Fragment} {b.size} {sizeof(kinds.Buffer)}");
+  return 0;
+}
+```
+
+```text
+4 true 3 8
+```
+
+`mod.import.identity` A module has one set of declarations however many
+paths and forms reach it. A type named through two namespaces, or through a
+namespace and a plain import, is one type, and inside the module its own
+names mean the same under every import form.
+
+```mettle file name=lib/handle.mettle
+export struct Handle<T> { index: uint32; }
+```
+
+```mettle file name=lib/gfx.mettle
+import "lib/handle" as handle;
+
+export struct Buffer { size: int64; }
+
+export enum Error { NoDriver, Backend }
+
+export fn first() -> handle.Handle<Buffer> {
+  var h: handle.Handle<Buffer> = { index: 1 };
+  return h;
+}
+
+export fn code() -> Error { return Error.Backend; }
+```
+
+```mettle run
+import "std/io";
+import "lib/gfx" as gfx;
+import "lib/gfx";
+import "lib/handle" as handle;
+
+fn main() -> int32 {
+  var h: handle.Handle<gfx.Buffer> = gfx.first();
+  var b: Buffer = { size: 2 };
+  var c: gfx.Buffer = b;
+  println("{h.index} {c.size} {(int32)gfx.code()}");
+  return 0;
+}
+```
+
+```text
+1 2 1
+```
+
 `mod.import.selective` `import { a, b } from "path";` adds exactly the named
 public declarations to module scope. Naming a declaration the module does not
 export is ill-formed.
@@ -114,6 +202,47 @@ import { twice } from "lib/shapes";
 
 fn main() -> int32 {
   return twice(LIMIT);
+}
+```
+
+`mod.import.method` A method call inside a module finds the module's own
+methods, public or not, whatever its importer named. A call from another
+module finds a method the importing module can see.
+
+```mettle file name=lib/stack.mettle
+export struct Stack { items: int32[8]; count: int32; }
+
+fn Stack_bump__ptr(s: Stack*) { s->count = s->count + 1; }
+
+export fn Stack_push__ptr(s: Stack*, v: int32) {
+  s->items[s->count] = v;
+  s->bump();
+}
+```
+
+```mettle run
+import "std/io";
+import { Stack, Stack_push__ptr } from "lib/stack";
+
+fn main() -> int32 {
+  var s: Stack;
+  s.push(4);
+  println("{s.count}");
+  return 0;
+}
+```
+
+```text
+1
+```
+
+```mettle reject E0003
+import "lib/stack";
+
+fn main() -> int32 {
+  var s: Stack;
+  s.bump();
+  return s.count;
 }
 ```
 

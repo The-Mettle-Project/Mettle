@@ -44,8 +44,9 @@ const LIMIT: int32 = 7;
 ```
 
 `decl.scope.unique` Two module-scope declarations of one name are
-ill-formed, with one exception: a function may be declared without a body and
-defined once (`decl.fn.forward`).
+ill-formed, with two exceptions: a function may be declared without a body and
+defined once (`decl.fn.forward`), and functions whose parameter types differ
+overload one name (`decl.fn.overload`).
 
 ```mettle reject E0003
 fn later() -> int32 { return 0; }
@@ -57,8 +58,51 @@ fn main() -> int32 {
 ```
 
 > Functions, variables, constants and types share one namespace per module.
-> There is no overloading: `Point_sum` and a second `Point_sum` taking other
-> parameters collide.
+> The diagnostic for a collision names the other declaration's place.
+
+`decl.fn.overload` Functions with one name and different parameter types
+form an overload set. A call takes the member whose parameters fit its
+arguments best: per argument, an exact type ranks above a literal that fits,
+which ranks above a widening conversion, and the chosen member ranks no lower
+than any other in every argument and higher in one. A call that no member
+fits, or that two fit equally, is ill-formed. A generic function may be a
+member. A forward declaration whose signature no definition shares is not
+one; it is ill-formed as `decl.fn.forward` says.
+
+```mettle run
+import "std/io";
+
+struct Buffer { n: int32; }
+struct Texture { n: int32; }
+struct Handle<T> { index: uint32; }
+
+fn destroy(h: Handle<Buffer>) -> string { return "buffer"; }
+fn destroy(h: Handle<Texture>) -> string { return "texture"; }
+fn size(x: int32) -> int32 { return 4; }
+fn size(x: int64) -> int32 { return 8; }
+
+fn main() -> int32 {
+  var a: Handle<Buffer>;
+  var b: Handle<Texture>;
+  var wide: int64 = 2;
+  println("{destroy(a)} {destroy(b)} {size(1)} {size(wide)}");
+  return 0;
+}
+```
+
+```text
+buffer texture 4 8
+```
+
+```mettle reject E0003
+fn pick(a: int64, b: int32) -> int32 { return 1; }
+fn pick(a: int32, b: int64) -> int32 { return 2; }
+
+fn main() -> int32 {
+  var x: int32 = 1;
+  return pick(x, x);
+}
+```
 
 `decl.scope.statements` A statement at module scope is ill-formed. Only
 declarations appear there.
@@ -371,7 +415,7 @@ function-body = block [ ";" ]
 ```
 
 Chapter 8 defines `type-parameters`. `function-clause` covers `where` bounds
-(8), deadlines (10.6), effect clauses (11), and `reference` and `explain`
+(8), deadlines (10.7), effect clauses (11), and `reference` and `explain`
 (12).
 
 `decl.fn.parameters` Parameters are local variables of the function body,
@@ -530,7 +574,7 @@ fn main(argc: int32, argv: cstring*) -> int32 {
 
 ```ebnf
 struct-declaration = "struct" declared-name [ type-parameters ] [ where-bounds ] "{" { struct-member } "}" ;
-struct-member = "method" name "(" [ parameters ] ")" [ ( "->" | ":" ) type ] { effect-clause } block
+struct-member = "method" member-word "(" [ parameters ] ")" [ ( "->" | ":" ) type ] { effect-clause } block
               | name ":" type end
               | ";" ;
 ```
@@ -631,7 +675,8 @@ fn main() -> int32 {
 ## 5.6 Enums
 
 ```ebnf
-enum-declaration = "enum" declared-name [ "<" name { "," name } ">" ] "{" { variant [ "," ] } "}" ;
+enum-declaration = "enum" declared-name [ "<" enum-parameter { "," enum-parameter } ">" ] "{" { variant [ "," ] } "}" ;
+enum-parameter = name [ "=" type-argument ] ;
 variant = declared-name [ "(" type { "," type } ")" ] [ "=" expression ] ;
 ```
 
@@ -681,9 +726,31 @@ fn main() -> int32 {
 }
 ```
 
-`decl.enum.ambiguous` Where two tagged enums in scope have a variant of the
-same name, an unqualified constructor of that name takes its enum from the
-type the context expects. With no expected type it is ill-formed.
+`decl.enum.bare` A variant also has its bare name, `V`, where no other
+module-scope declaration takes that name. A struct, function or variable of
+the same name takes it, and the variant is still `E.V`.
+
+```mettle run
+import "std/io";
+
+enum Stage { Vertex, Fragment }
+struct Vertex { x: float32; }
+
+fn main() -> int32 {
+  var v: Vertex = { x: 1.5 };
+  var s: Stage = Stage.Vertex;
+  println("{v.x} {(int32)s} {(int32)Fragment}");
+  return 0;
+}
+```
+
+```text
+1.5 0 1
+```
+
+`decl.enum.ambiguous` Where two enums in scope have a variant of the same
+name, an unqualified use of that name takes its enum from the type the context
+expects. With no expected type it is ill-formed.
 
 ```mettle run
 import "std/io";

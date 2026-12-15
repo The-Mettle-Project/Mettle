@@ -6,7 +6,37 @@ type-declaration = "type" name [ "<" name { "," name } ">" ] "=" type
 deadline = "where" "cycles" ( "<" | "<=" ) number ;
 ```
 
-## 10.1 Predicates
+## 10.1 Aliases
+
+`ref.type.alias` A `type` declaration whose type is a generic instance, with
+no predicate, names that instance. The new name and the instance are one
+type. With parameters, the alias substitutes its arguments into the instance.
+
+```mettle run
+import "std/io";
+
+struct Handle<T> { index: uint32; }
+struct Buffer { size: int64; }
+
+type BufferHandle = Handle<Buffer>;
+type Ring<T> = Handle<T>[4];
+
+fn index_of(h: BufferHandle) -> uint32 { return h.index; }
+
+fn main() -> int32 {
+  var a: Handle<Buffer> = { index: 5 };
+  var b: BufferHandle = a;
+  var r: Ring<Buffer>;
+  println("{index_of(b)} {index_of(a)} {r.length}");
+  return 0;
+}
+```
+
+```text
+5 5 4
+```
+
+## 10.2 Predicates
 
 `ref.type.predicate` `type N = B where p;` declares a type whose values are
 the values of `B` for which `p` is true. Inside `p` the value is named
@@ -152,7 +182,7 @@ fn main() -> int32 {
 }
 ```
 
-## 10.2 Units
+## 10.3 Units
 
 `ref.unit.distinct` A declared type with no predicate is a unit. A plain
 value converts to it only by a cast, except a literal. `+` and `-` of two
@@ -187,7 +217,7 @@ fn main() -> int32 {
 }
 ```
 
-## 10.3 Struct predicates
+## 10.4 Struct predicates
 
 `ref.struct.write` A declared type over a struct has a predicate over its
 fields. A write to a field of such a value is ill-formed unless the
@@ -234,7 +264,7 @@ fn main() -> int32 {
 }
 ```
 
-## 10.4 Relations
+## 10.5 Relations
 
 `ref.relation.scope` A predicate may name a binding that is not in scope at
 the declaration. The name is resolved at each conversion, and a conversion
@@ -264,13 +294,13 @@ fn main() -> int32 {
 6 0
 ```
 
-## 10.5 Effect on checks
+## 10.6 Effect on checks
 
 `ref.check.delete` Where a declared type proves that a fault cannot occur,
 the implementation may omit the check for that fault. The observable
 behaviour is unchanged (`conf.as-if`).
 
-## 10.6 Deadlines
+## 10.7 Deadlines
 
 `ref.deadline.bound` `where cycles < N` on a function is ill-formed when the
 longest path through the function costs `N` or more under the target's cost
