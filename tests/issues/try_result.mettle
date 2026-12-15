@@ -28,6 +28,7 @@ fn opt(a: int32) -> Option<string> {
   return Some("v {v}");
 }
 fn twice(x: int32) -> int32 { return x * 2; }
+fn widen(x: int32) -> int64 { return (int64)x * 1000; }
 
 fn main() -> int32 {
   var d: Dev = { base: 5 };
@@ -43,6 +44,8 @@ fn main() -> int32 {
   println("{find(2).ok_or(Error.Bad).unwrap()}");
   println("{parse(-1).ok().is_none()}");
   println("{find(1).and_then(fn(x: int32) -> Option<int32> { return find(x); }).unwrap()}");
+  var sized: int64 = parse(4).map(&widen).unwrap_or(0);
+  println("sized {sized}");
   println("{parse(50).expect("bad number")}");
   return 0;
 }

@@ -3454,6 +3454,16 @@ static int mono_prepend_receiver(ASTNode *node, CallExpression *call,
   free(call->arguments);
   call->arguments = new_args;
   call->argument_count++;
+  if (call->object) {
+    size_t kept = 0;
+    for (size_t i = 0; i < node->child_count; i++) {
+      if (node->children[i] != call->object) {
+        node->children[kept++] = node->children[i];
+      }
+    }
+    node->child_count = kept;
+    ast_destroy_node(call->object);
+  }
   ast_add_child(node, self_arg);
   if (!call->written_name) {
     call->written_name = strdup(call->function_name);

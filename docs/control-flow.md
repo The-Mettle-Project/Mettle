@@ -376,7 +376,13 @@ match (half(8)) {
 ```
 
 When two enums in scope share a variant name, qualify the constructor:
-`Shape.Rect(3, 4)`. The `case` labels stay bare.
+`Shape.Rect(3, 4)`. A `case` label may be bare, or name its enum or a module
+alias, as `case Shape.Rect(w, h):` or `case open.Square(w):`. A label that names
+another enum than the one being matched is an error.
+
+`try` is a `match` written for you: `try f()` gives the value inside an `Ok`
+or a `Some`, and returns anything else from the function.
+[Types](types.md#result-and-option) has the rules.
 
 ## return
 

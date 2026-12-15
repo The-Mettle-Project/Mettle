@@ -28,7 +28,25 @@ export enum Option<T> { Some(T), None }
 
 `Result` is for a call that could not do what it was asked, and the error arm
 carries why. `Option` is for a value that may not be there. Read either with
-[`match`](control-flow.md).
+[`match`](control-flow.md), or pass the failure on with
+[`try`](types.md#result-and-option).
+
+| Method | Gives |
+|--------|-------|
+| `r.is_ok()`, `r.is_err()` | Which variant `r` holds |
+| `r.ok()`, `r.err()` | The value or the error as an `Option` |
+| `r.unwrap()`, `r.unwrap_err()` | The value or the error; panics on the other variant |
+| `r.expect(what)` | The value; panics with `what` on an `Err` |
+| `r.unwrap_or(fallback)` | The value, or `fallback` on an `Err` |
+| `r.map(f)`, `r.map_err(f)` | `f` applied to the value or to the error |
+| `r.and_then(f)`, `r.or_else(f)` | `f(value)` on an `Ok`, or `f(error)` on an `Err` |
+| `o.is_some()`, `o.is_none()` | Which variant `o` holds |
+| `o.unwrap()`, `o.expect(what)` | The value; panics on `None` |
+| `o.unwrap_or(fallback)` | The value, or `fallback` on `None` |
+| `o.ok_or(error)` | `Ok(value)`, or `Err(error)` on `None` |
+| `o.map(f)`, `o.and_then(f)`, `o.or_else(f)` | As for `Result` |
+
+`f` is an `Fn`, so a lambda that captures locals works as well as a function.
 
 ## std/io
 

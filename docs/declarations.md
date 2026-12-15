@@ -277,7 +277,15 @@ function's copy. Take a pointer to change the caller's value.
 
 A generic struct takes generic methods the same way. `fn Box_get<T>(b: Box<T>)
 -> T` is called as `b.get()` on any `Box`, and `fn Box_set__ptr<T>(b: Box<T>*,
-v: T)` as `p->set(v)`; the type argument comes from the receiver.
+v: T)` as `p->set(v)`; the type argument comes from the receiver. A method may
+add type parameters of its own, which the call names after the method or the
+arguments settle: `b.size<int64>()`, `d.write(values)`.
+
+An enum and a declared type take methods too, so `mode.flipped()` calls
+`Mode_flipped(mode)`. A method named for an operator gives that operator a
+meaning; [Expressions](expressions.md#operators-on-your-own-types) has the
+list. The name after `.` may be a keyword, so `CommandList_dispatch` is called
+as `list.dispatch(0)`.
 
 A method named `drop` is the type's destructor. It takes the pointer form,
 `fn T_drop__ptr(self: T*)` or `method drop()` inside the struct, and a type
