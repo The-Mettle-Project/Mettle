@@ -2478,7 +2478,7 @@ static int type_checker_declare_variable(
              var_decl->name);
     if (type_checker_refuse_zero_start(checker, declaration->location,
                                        var_type, what)) {
-      return 0;
+      poisoned = 1;
     }
   }
   int has_folded_value = 0;
