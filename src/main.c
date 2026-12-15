@@ -630,7 +630,7 @@ static int print_help_topic(const char *program_name, const char *argv0,
       strcmp(topic, "trace") == 0) {
     printf("test and trace: run code in the compiler, with no machine code "
            "and no link\n\n");
-    printf("  mettle test app.mettle [--filter=SUBSTR]\n");
+    printf("  mettle test app.mettle [--filter=SUBSTR] [--timeout=SECONDS]\n");
     printf("      Run every @test function in the compiler's interpreter.\n");
     printf("      A failed assert(cond) or assert_eq(left, right) prints as a\n");
     printf("      diagnostic with both values; unfreed allocations and null\n");
@@ -4628,6 +4628,15 @@ static DriverFlagResult parse_flag_diagnostics(CompilerOptions *options,
     }
   } else if (strncmp(argv[i], "--filter=", 9) == 0) {
     options->test_filter = argv[i] + 9;
+  } else if (strncmp(argv[i], "--timeout=", 10) == 0) {
+    char *end = NULL;
+    double seconds = strtod(argv[i] + 10, &end);
+    if (!end || *end != '\0' || seconds <= 0.0) {
+      fprintf(stderr, "Error: '--timeout' takes a number of seconds, e.g. "
+                      "--timeout=120\n");
+      return DRIVER_FLAG_FAILED;
+    }
+    ir_comptime_set_test_timeout(seconds);
   } else if (strcmp(argv[i], "--pgo") == 0) {
     options->pgo = 1;
     options->optimize = 1;

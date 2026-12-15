@@ -42,6 +42,7 @@ typedef struct {
   unsigned stores_elsewhere;
   unsigned returned_params;
   int returns_other;
+  unsigned held_params;
 } MemFnSummary;
 
 typedef struct {
@@ -102,6 +103,9 @@ typedef struct {
   const char *handover_via;
   const FunctionDeclaration *handover_fn;
   unsigned param_alias_mask;
+  unsigned held_param_mask;
+  const char *held_stack_via_call;
+  const char *held_stack_callee;
   unsigned version;
   SmtTerm freed_when;
   int address_state;
@@ -3026,6 +3030,10 @@ static void mem_note_pointer_origin(MemCtx *ctx, MemLocal *local,
   }
 }
 
+static unsigned mem_param_mask_in(MemCtx *ctx, ASTNode *value);
+static const char *mem_stack_via_call(MemCtx *ctx, ASTNode *value,
+                                      const char **callee);
+
 static const char *mem_stack_address_in(MemCtx *ctx, ASTNode *value) {
   value = mem_unwrap_cast(value);
   if (!value) {
@@ -3105,6 +3113,11 @@ static void mem_note_value_origin(MemCtx *ctx, MemLocal *local,
     return;
   }
   local->holds_stack_address = mem_stack_address_in(ctx, value);
+  if (!local->is_pointer) {
+    local->held_param_mask = mem_param_mask_in(ctx, value);
+    local->held_stack_via_call =
+        mem_stack_via_call(ctx, value, &local->held_stack_callee);
+  }
 }
 
 static void mem_apply_assignment(MemCtx *ctx, const char *name, ASTNode *value,
@@ -3801,6 +3814,96 @@ static void mem_walk_loop_body(MemCtx *ctx, ASTNode *condition, ASTNode *body,
   mem_exit_close(ctx, &exits);
 }
 
+static unsigned mem_param_mask_in(MemCtx *ctx, ASTNode *value) {
+  value = mem_unwrap_cast(value);
+  if (!value) {
+    return 0;
+  }
+  MemLocal *local = mem_expr_as_local(ctx, value);
+  if (local) {
+    unsigned mask = local->held_param_mask;
+    if (local->is_pointer && !local->reassigned) {
+      mask |= local->param_alias_mask;
+      if (local->param_index >= 0 && local->param_index < MEM_MAX_PARAMS) {
+        mask |= 1u << local->param_index;
+      }
+    }
+    return mask;
+  }
+  unsigned mask = 0;
+  if (value->type == AST_AGGREGATE_LITERAL && value->data) {
+    AggregateLiteral *literal = (AggregateLiteral *)value->data;
+    for (size_t i = 0; literal->elements && i < literal->element_count; i++) {
+      mask |= mem_param_mask_in(ctx, literal->elements[i]);
+    }
+    return mask;
+  }
+  if (value->type == AST_FUNCTION_CALL && value->data && ctx->summaries) {
+    CallExpression *call = (CallExpression *)value->data;
+    MemFnSummary *summary =
+        call->function_name && !call->object
+            ? mem_summary_find(ctx->summaries, call->function_name)
+            : NULL;
+    for (size_t i = 0; summary && i < call->argument_count && i < 32; i++) {
+      if (summary->held_params & (1u << i)) {
+        mask |= mem_param_mask_in(ctx, call->arguments[i]);
+      }
+    }
+  }
+  return mask;
+}
+
+static const char *mem_stack_address_in(MemCtx *ctx, ASTNode *value);
+
+static const char *mem_stack_via_call(MemCtx *ctx, ASTNode *value,
+                                      const char **callee) {
+  value = mem_unwrap_cast(value);
+  if (!value || !ctx->summaries) {
+    return NULL;
+  }
+  MemLocal *local = mem_expr_as_local(ctx, value);
+  if (local) {
+    if (local->held_stack_via_call && callee) {
+      *callee = local->held_stack_callee;
+    }
+    return local->is_pointer ? NULL : local->held_stack_via_call;
+  }
+  if (value->type == AST_AGGREGATE_LITERAL && value->data) {
+    AggregateLiteral *literal = (AggregateLiteral *)value->data;
+    for (size_t i = 0; literal->elements && i < literal->element_count; i++) {
+      const char *inner = mem_stack_via_call(ctx, literal->elements[i], callee);
+      if (inner) {
+        return inner;
+      }
+    }
+    return NULL;
+  }
+  if (value->type != AST_FUNCTION_CALL || !value->data) {
+    return NULL;
+  }
+  CallExpression *call = (CallExpression *)value->data;
+  MemFnSummary *summary =
+      call->function_name && !call->object
+          ? mem_summary_find(ctx->summaries, call->function_name)
+          : NULL;
+  for (size_t i = 0; summary && i < call->argument_count && i < 32; i++) {
+    if (!(summary->held_params & (1u << i))) {
+      continue;
+    }
+    const char *inner = mem_stack_address_in(ctx, call->arguments[i]);
+    if (!inner) {
+      inner = mem_stack_via_call(ctx, call->arguments[i], callee);
+    }
+    if (inner) {
+      if (callee) {
+        *callee = call->function_name;
+      }
+      return inner;
+    }
+  }
+  return NULL;
+}
+
 static void mem_note_field_store(MemCtx *ctx, ASTNode *target,
                                  ASTNode *value) {
   if (ctx->depth != 0 || ctx->in_defer) {
@@ -3815,6 +3918,11 @@ static void mem_note_field_store(MemCtx *ctx, ASTNode *target,
     return;
   }
   holder->holds_stack_address = mem_stack_address_in(ctx, value);
+  holder->held_param_mask |= mem_param_mask_in(ctx, value);
+  if (!holder->held_stack_via_call) {
+    holder->held_stack_via_call =
+        mem_stack_via_call(ctx, value, &holder->held_stack_callee);
+  }
 }
 
 static void mem_check_returned_storage(MemCtx *ctx, ASTNode *value) {
@@ -3989,6 +4097,25 @@ static void mem_walk_return(MemCtx *ctx, ASTNode *statement) {
                   "receives a dangling pointer",
                   stack_target->name);
       }
+    }
+  }
+  if (ctx->mode == MEM_MODE_SUMMARY && ctx->collect &&
+      !ctx->fn_returns_pointer) {
+    ctx->collect->held_params |= mem_param_mask_in(ctx, ret->value);
+  }
+  if (ctx->mode == MEM_MODE_INTERPROC && !ctx->fn_returns_pointer &&
+      ctx->depth == 0 && !ctx->in_defer) {
+    const char *callee = NULL;
+    const char *dying = mem_stack_via_call(ctx, ret->value, &callee);
+    if (dying) {
+      mem_error_late(ctx, "M0103", ret->value->location,
+                "Allocate the value on the heap, or keep it in the caller "
+                "and pass its address down",
+                "This returns a value that holds the address of `%s`, put "
+                "there by `%s`; `%s` dies when `%s` returns, so the caller "
+                "receives a dangling pointer",
+                dying, callee ? callee : "a call", dying,
+                ctx->fn && ctx->fn->name ? ctx->fn->name : "this function");
     }
   }
   MemLocal *returned = mem_expr_as_local(ctx, ret->value);
@@ -4347,7 +4474,8 @@ static int mem_collect_summary(TypeChecker *checker, ASTNode *decl,
   return summary->frees_definite != before.frees_definite ||
          summary->frees_maybe != before.frees_maybe ||
          summary->stores != before.stores ||
-         summary->returns_fresh != before.returns_fresh;
+         summary->returns_fresh != before.returns_fresh ||
+         summary->held_params != before.held_params;
 }
 
 static int mem_fn_may_return_fresh(const ASTNode *decl) {
@@ -4635,13 +4763,14 @@ int type_checker_check_program_memory(TypeChecker *checker, ASTNode *program) {
     table.bucket_count = table.buckets ? nb : 0;
   }
 
-  items[table.count] = (MemFnSummary){"free", NULL, 1u, 0, 0, 0, 0, 0, 0};
+  items[table.count] = (MemFnSummary){"free", NULL, 1u, 0, 0, 0, 0, 0, 0, 0};
   mem_summary_index_put(&table, table.count++);
-  items[table.count] = (MemFnSummary){"realloc", NULL, 1u, 0, 0, 1, 0, 0, 0};
+  items[table.count] =
+      (MemFnSummary){"realloc", NULL, 1u, 0, 0, 1, 0, 0, 0, 0};
   mem_summary_index_put(&table, table.count++);
-  items[table.count] = (MemFnSummary){"malloc", NULL, 0, 0, 0, 1, 0, 0, 0};
+  items[table.count] = (MemFnSummary){"malloc", NULL, 0, 0, 0, 1, 0, 0, 0, 0};
   mem_summary_index_put(&table, table.count++);
-  items[table.count] = (MemFnSummary){"calloc", NULL, 0, 0, 0, 1, 0, 0, 0};
+  items[table.count] = (MemFnSummary){"calloc", NULL, 0, 0, 0, 1, 0, 0, 0, 0};
   mem_summary_index_put(&table, table.count++);
 
   for (size_t i = 0; i < prog->declaration_count; i++) {
@@ -4655,7 +4784,7 @@ int type_checker_check_program_memory(TypeChecker *checker, ASTNode *program) {
       continue;
     }
     decls[table.count] = prog->declarations[i];
-    items[table.count] = (MemFnSummary){fn->name, fn, 0, 0, 0, 0, 0, 0, 0};
+    items[table.count] = (MemFnSummary){fn->name, fn, 0, 0, 0, 0, 0, 0, 0, 0};
     mem_summary_index_put(&table, table.count);
     table.count++;
   }

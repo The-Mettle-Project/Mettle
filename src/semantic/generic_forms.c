@@ -507,7 +507,7 @@ static void settle_named_form(FormContext *context, const Form *form,
   if (text[after] == '<') {
     args = split_arguments(text, &after, &count);
     for (size_t i = 0; i < count; i++) {
-      char *settled = settle_argument(context, args[i], depth + 1);
+      char *settled = settle_argument(context, args[i], depth);
       free(args[i]);
       args[i] = settled;
     }

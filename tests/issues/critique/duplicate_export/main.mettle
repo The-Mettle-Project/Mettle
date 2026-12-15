@@ -1,0 +1,4 @@
+import "a";
+import "b";
+
+fn main() -> int32 { return area(3); }

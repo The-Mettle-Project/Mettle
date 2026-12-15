@@ -57,6 +57,11 @@ running 1 test (compile-time interpreter, no codegen)
 test adds ... ok
 ```
 
+A test that runs longer than 60 seconds fails as a likely endless loop;
+`--timeout=SECONDS` sets another limit. A test may recurse as deep as the
+compiler's stack holds, tens of thousands of calls, and a recursion that never
+ends fails with the function's name.
+
 Tests are stripped from a normal build, so `@test` functions cost nothing in
 the program you ship. A test that other code calls stays in the build as an
 ordinary function, and a failed `assert` or `assert_eq` in it stops the

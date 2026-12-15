@@ -1,0 +1,12 @@
+fn forever(n: int32) -> int32 { return forever(n + 1) + 1; }
+
+@test fn endless_recursion() {
+  assert(forever(0) == 1);
+}
+
+@test fn endless_loop() {
+  var i: int64 = 0;
+  while (i >= 0) { i = (i + 1) & 1023; }
+}
+
+fn main() -> int32 { return 0; }

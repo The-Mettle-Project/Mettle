@@ -28,6 +28,14 @@ void ir_comptime_set_trace_rules(int (*hook)(void *, const char *),
 #define ICT_TEST_FUEL 20000000LL
 #define ICT_TRACE_FUEL 2000000LL
 
+static double g_ict_test_timeout_s = 60.0;
+
+void ir_comptime_set_test_timeout(double seconds) {
+  if (seconds > 0.0) {
+    g_ict_test_timeout_s = seconds;
+  }
+}
+
 static int ict_trap_detail_is_message(const char *detail) {
   return detail && (strncmp(detail, "Fatal error", 11) == 0 ||
                     strncmp(detail, "panic: ", 7) == 0);
@@ -202,6 +210,7 @@ int ir_comptime_run_tests(IRProgram *program, ErrorReporter *reporter,
     }
     ir_interp_recheck_inferred_purity(machine, 1);
     ir_interp_echo_output(machine, 1);
+    ir_interp_set_deadline(machine, g_ict_test_timeout_s, ICT_TEST_FUEL);
     if (ir_trace_collecting()) {
       ir_trace_begin(ict_display_name(fn->name));
     }
@@ -278,9 +287,15 @@ int ir_comptime_run_tests(IRProgram *program, ErrorReporter *reporter,
       totals.failed++;
       break;
     case IR_INTERP_FUEL:
-      printf("test %s ... %sFAILED%s (did not finish within %lld steps - "
-             "infinite loop?)\n",
-             display, red, reset, ICT_TEST_FUEL);
+      printf("test %s ... %sFAILED%s (did not finish within %g seconds; an "
+             "endless loop, or a test that needs --timeout=SECONDS)\n",
+             display, red, reset, g_ict_test_timeout_s);
+      totals.failed++;
+      break;
+    case IR_INTERP_DEPTH:
+      printf("test %s ... %sFAILED%s (calls nested deeper than the stack "
+             "holds, in '%s'; an endless recursion?)\n",
+             display, red, reset, ir_interp_status_detail(machine));
       totals.failed++;
       break;
     default:

@@ -75,6 +75,12 @@ typedef struct {
   size_t enum_use_count;
   SourceLocation emitting_site;
   long emitting_index;
+  const char **instance_keys;
+  long *instance_slots;
+  size_t instance_table_size;
+  const char **recorded_uses;
+  size_t recorded_use_count;
+  size_t recorded_use_size;
   const char *expected_type;
   const char *return_type;
   int has_operators;
@@ -139,7 +145,78 @@ static size_t mono_generic_extent(const char *text) {
 static char *mangle_name(const char *base, char **type_args,
                          size_t type_arg_count);
 
+static const char **g_canonical_keys;
+static const char **g_canonical_values;
+static size_t g_canonical_size;
+static size_t g_canonical_count;
+
+static size_t mono_canonical_slot(const char *key) {
+  uintptr_t v = (uintptr_t)key;
+  v ^= v >> 17;
+  v *= (uintptr_t)0x9E3779B97F4A7C15ull;
+  v ^= v >> 29;
+  size_t h = (size_t)v & (g_canonical_size - 1);
+  while (g_canonical_keys[h] && g_canonical_keys[h] != key) {
+    h = (h + 1) & (g_canonical_size - 1);
+  }
+  return h;
+}
+
+static void mono_canonical_remember(const char *key, const char *value) {
+  if ((g_canonical_count + 1) * 2 > g_canonical_size) {
+    size_t old_size = g_canonical_size;
+    const char **old_keys = g_canonical_keys;
+    const char **old_values = g_canonical_values;
+    size_t size = old_size ? old_size * 2 : 256;
+    const char **keys = calloc(size, sizeof(char *));
+    const char **values = calloc(size, sizeof(char *));
+    if (!keys || !values) {
+      free(keys);
+      free(values);
+      return;
+    }
+    g_canonical_keys = keys;
+    g_canonical_values = values;
+    g_canonical_size = size;
+    for (size_t i = 0; i < old_size; i++) {
+      if (old_keys[i]) {
+        size_t h = mono_canonical_slot(old_keys[i]);
+        g_canonical_keys[h] = old_keys[i];
+        g_canonical_values[h] = old_values[i];
+      }
+    }
+    free(old_keys);
+    free(old_values);
+  }
+  size_t h = mono_canonical_slot(key);
+  if (!g_canonical_keys[h]) {
+    g_canonical_keys[h] = key;
+    g_canonical_values[h] = value;
+    g_canonical_count++;
+  }
+}
+
+static char *mono_canonical_compute(const char *text);
+
 char *mono_canonical_argument(const char *text) {
+  const char *key = text ? string_intern(text) : NULL;
+  if (key && g_canonical_size) {
+    size_t h = mono_canonical_slot(key);
+    if (g_canonical_keys[h]) {
+      return mettle_strdup(g_canonical_values[h]);
+    }
+  }
+  char *out = mono_canonical_compute(text);
+  if (key && out) {
+    const char *value = string_intern(out);
+    if (value) {
+      mono_canonical_remember(key, value);
+    }
+  }
+  return out;
+}
+
+static char *mono_canonical_compute(const char *text) {
   char *out = mettle_strdup(text);
   size_t from = 0;
   while (out && out[from]) {
@@ -908,6 +985,96 @@ static ASTNode *mono_create_impl_method_function(MonoContext *ctx,
   return clone;
 }
 
+static size_t mono_pointer_hash(const char *key, size_t size) {
+  uintptr_t v = (uintptr_t)key;
+  v ^= v >> 17;
+  v *= (uintptr_t)0x9E3779B97F4A7C15ull;
+  v ^= v >> 29;
+  return (size_t)v & (size - 1);
+}
+
+static int mono_instance_table_put(MonoContext *ctx, const char *key,
+                                   long slot) {
+  if ((ctx->instance_count + 1) * 2 > ctx->instance_table_size) {
+    size_t size = ctx->instance_table_size ? ctx->instance_table_size * 2 : 64;
+    const char **keys = calloc(size, sizeof(char *));
+    long *slots = calloc(size, sizeof(long));
+    if (!keys || !slots) {
+      free(keys);
+      free(slots);
+      return 0;
+    }
+    for (size_t i = 0; i < ctx->instance_table_size; i++) {
+      if (ctx->instance_keys[i]) {
+        size_t h = mono_pointer_hash(ctx->instance_keys[i], size);
+        while (keys[h]) {
+          h = (h + 1) & (size - 1);
+        }
+        keys[h] = ctx->instance_keys[i];
+        slots[h] = ctx->instance_slots[i];
+      }
+    }
+    free(ctx->instance_keys);
+    free(ctx->instance_slots);
+    ctx->instance_keys = keys;
+    ctx->instance_slots = slots;
+    ctx->instance_table_size = size;
+  }
+  size_t h = mono_pointer_hash(key, ctx->instance_table_size);
+  while (ctx->instance_keys[h] && ctx->instance_keys[h] != key) {
+    h = (h + 1) & (ctx->instance_table_size - 1);
+  }
+  ctx->instance_keys[h] = key;
+  ctx->instance_slots[h] = slot;
+  return 1;
+}
+
+static long mono_instance_table_get(const MonoContext *ctx, const char *key) {
+  if (!ctx->instance_table_size) {
+    return 0;
+  }
+  size_t h = mono_pointer_hash(key, ctx->instance_table_size);
+  while (ctx->instance_keys[h]) {
+    if (ctx->instance_keys[h] == key) {
+      return ctx->instance_slots[h];
+    }
+    h = (h + 1) & (ctx->instance_table_size - 1);
+  }
+  return 0;
+}
+
+static int mono_first_use(MonoContext *ctx, const char *key) {
+  if ((ctx->recorded_use_count + 1) * 2 > ctx->recorded_use_size) {
+    size_t size = ctx->recorded_use_size ? ctx->recorded_use_size * 2 : 64;
+    const char **keys = calloc(size, sizeof(char *));
+    if (!keys) {
+      return 1;
+    }
+    for (size_t i = 0; i < ctx->recorded_use_size; i++) {
+      if (ctx->recorded_uses[i]) {
+        size_t h = mono_pointer_hash(ctx->recorded_uses[i], size);
+        while (keys[h]) {
+          h = (h + 1) & (size - 1);
+        }
+        keys[h] = ctx->recorded_uses[i];
+      }
+    }
+    free(ctx->recorded_uses);
+    ctx->recorded_uses = keys;
+    ctx->recorded_use_size = size;
+  }
+  size_t h = mono_pointer_hash(key, ctx->recorded_use_size);
+  while (ctx->recorded_uses[h]) {
+    if (ctx->recorded_uses[h] == key) {
+      return 0;
+    }
+    h = (h + 1) & (ctx->recorded_use_size - 1);
+  }
+  ctx->recorded_uses[h] = key;
+  ctx->recorded_use_count++;
+  return 1;
+}
+
 static void mono_spell_instance(const char *name, char **args, size_t count,
                                 char *out, size_t cap) {
   size_t used = (size_t)snprintf(out, cap, "%s<", name);
@@ -956,12 +1123,8 @@ static int mono_add_instantiation(MonoContext *ctx, const char *generic_name,
     return 0;
   }
 
-  for (size_t i = 0; i < ctx->instance_count; i++) {
-    if (strcmp(ctx->instances[i].mangled_name, mangled) == 0) {
-      found = 1;
-      break;
-    }
-  }
+  const char *key = string_intern(mangled);
+  found = key && mono_instance_table_get(ctx, key) > 0;
 
   if (found) {
     free(mangled);
@@ -1050,6 +1213,11 @@ static int mono_add_instantiation(MonoContext *ctx, const char *generic_name,
     }
   }
 
+  if (!key || !mono_instance_table_put(ctx, key, (long)ctx->instance_count + 1)) {
+    mono_report_error(ctx, location,
+                      "Failed to allocate storage for generic instantiation");
+    return 0;
+  }
   ctx->instance_count++;
   return 1;
 }
@@ -1206,7 +1374,11 @@ static void record_generic_type_use(MonoContext *ctx, const char *type_name,
   char **args = NULL;
   size_t arg_count = 0;
 
-  if (!ctx || !type_name) {
+  if (!ctx || !type_name || !strchr(type_name, '<')) {
+    return;
+  }
+  const char *key = string_intern(type_name);
+  if (key && !mono_first_use(ctx, key)) {
     return;
   }
 
@@ -1395,13 +1567,8 @@ static char *substitute_type_string(const char *type_str, char **param_names,
                                                  gen_arg_count);
 
     if (ctx && owned) {
-      int found = 0;
-      for (size_t i = 0; i < ctx->instance_count; i++) {
-        if (strcmp(ctx->instances[i].mangled_name, mangled) == 0) {
-          found = 1;
-          break;
-        }
-      }
+      int found = mangled && mono_instance_table_get(
+                                 ctx, string_intern(mangled)) > 0;
       if (!found) {
         SourceLocation internal_location = {0, 0, NULL};
         mono_add_instantiation(ctx, gen_base, subst_args, gen_arg_count,
@@ -4692,14 +4859,12 @@ static int mono_struct_view(MonoContext *ctx, const char *base,
     view->def = find_generic_def(ctx, view->parsed_base);
     view->args = view->parsed_args;
   } else {
-    for (size_t i = 0; i < ctx->instance_count; i++) {
-      if (ctx->instances[i].mangled_name &&
-          strcmp(ctx->instances[i].mangled_name, base) == 0) {
-        view->def = find_generic_def(ctx, ctx->instances[i].generic_name);
-        view->args = ctx->instances[i].type_args;
-        view->arg_count = ctx->instances[i].type_arg_count;
-        break;
-      }
+    long slot = mono_instance_table_get(ctx, string_intern(base));
+    if (slot > 0) {
+      const Instantiation *found = &ctx->instances[slot - 1];
+      view->def = find_generic_def(ctx, found->generic_name);
+      view->args = found->type_args;
+      view->arg_count = found->type_arg_count;
     }
   }
   if (view->def && view->def->is_struct && view->def->node &&
@@ -8597,91 +8762,120 @@ static size_t mono_base_type_length(const char *type_str) {
   return length;
 }
 
-static int mono_name_is(const char *name, const char *type_str,
-                        size_t base_length) {
-  return name && strlen(name) == base_length &&
-         strncmp(name, type_str, base_length) == 0;
-}
+typedef struct {
+  MonoContext *ctx;
+  Program *prog;
+  const char **names;
+  size_t *places;
+  size_t size;
+  unsigned char *state;
+  ASTNode **out;
+  size_t out_count;
+} MonoOrder;
 
-static size_t mono_find_struct_index(Program *prog, const char *type_str,
-                                     size_t base_length) {
-  for (size_t i = 0; i < prog->declaration_count; i++) {
-    ASTNode *decl = prog->declarations[i];
-    StructDeclaration *sd = NULL;
-    if (!decl || decl->type != AST_STRUCT_DECLARATION) {
-      continue;
+static size_t mono_order_find(const MonoOrder *order, const char *name) {
+  size_t h = mono_pointer_hash(name, order->size);
+  while (order->names[h]) {
+    if (order->names[h] == name) {
+      return order->places[h];
     }
-    sd = (StructDeclaration *)decl->data;
-    if (sd && mono_name_is(sd->name, type_str, base_length)) {
-      return i;
-    }
+    h = (h + 1) & (order->size - 1);
   }
   return (size_t)-1;
 }
 
-static int mono_is_instantiated_struct(MonoContext *ctx, const char *type_str,
-                                       size_t base_length) {
-  for (size_t i = 0; i < ctx->instance_count; i++) {
-    if (ctx->instances[i].emitted &&
-        mono_name_is(ctx->instances[i].mangled_name, type_str, base_length)) {
-      GenericDef *def = find_generic_def(ctx, ctx->instances[i].generic_name);
-      return def && def->is_struct;
-    }
-  }
-  return 0;
-}
-
-static void mono_move_declaration(Program *prog, size_t from, size_t to) {
-  ASTNode *node = prog->declarations[from];
-
-  if (from <= to) {
+static void mono_order_visit(MonoOrder *order, size_t index) {
+  if (order->state[index]) {
     return;
   }
-  memmove(&prog->declarations[to + 1], &prog->declarations[to],
-          (from - to) * sizeof(ASTNode *));
-  prog->declarations[to] = node;
+  order->state[index] = 1;
+  ASTNode *decl = order->prog->declarations[index];
+  StructDeclaration *sd = decl && decl->type == AST_STRUCT_DECLARATION
+                              ? (StructDeclaration *)decl->data
+                              : NULL;
+  for (size_t f = 0; sd && f < sd->field_count; f++) {
+    const char *field_type = sd->field_types[f];
+    size_t base_length = field_type ? mono_base_type_length(field_type) : 0;
+    if (base_length == 0) {
+      continue;
+    }
+    char *base = malloc(base_length + 1);
+    if (!base) {
+      continue;
+    }
+    memcpy(base, field_type, base_length);
+    base[base_length] = '\0';
+    const char *key = string_intern(base);
+    free(base);
+    long slot = key ? mono_instance_table_get(order->ctx, key) : 0;
+    if (slot <= 0 || !order->ctx->instances[slot - 1].emitted) {
+      continue;
+    }
+    GenericDef *def =
+        find_generic_def(order->ctx, order->ctx->instances[slot - 1].generic_name);
+    if (!def || !def->is_struct) {
+      continue;
+    }
+    size_t declared_at = mono_order_find(order, key);
+    if (declared_at != (size_t)-1 && declared_at != index) {
+      mono_order_visit(order, declared_at);
+    }
+  }
+  order->state[index] = 2;
+  order->out[order->out_count++] = decl;
 }
 
 static void mono_order_instantiations_before_use(MonoContext *ctx,
                                                  Program *prog) {
-  size_t index = 0;
-  size_t budget = 0;
-
-  if (!ctx || !prog || ctx->instance_count == 0) {
+  if (!ctx || !prog || ctx->instance_count == 0 ||
+      prog->declaration_count == 0) {
     return;
   }
-  budget = ctx->instance_count;
-
-  while (index < prog->declaration_count) {
-    ASTNode *decl = prog->declarations[index];
-    StructDeclaration *sd = NULL;
-    int moved = 0;
-
-    if (decl && decl->type == AST_STRUCT_DECLARATION) {
-      sd = (StructDeclaration *)decl->data;
+  MonoOrder order = {0};
+  size_t n = prog->declaration_count;
+  order.ctx = ctx;
+  order.prog = prog;
+  order.size = 64;
+  while (order.size < n * 2) {
+    order.size *= 2;
+  }
+  order.names = calloc(order.size, sizeof(char *));
+  order.places = calloc(order.size, sizeof(size_t));
+  order.state = calloc(n, 1);
+  order.out = malloc(n * sizeof(ASTNode *));
+  if (!order.names || !order.places || !order.state || !order.out) {
+    free(order.names);
+    free(order.places);
+    free(order.state);
+    free(order.out);
+    return;
+  }
+  for (size_t i = 0; i < n; i++) {
+    ASTNode *decl = prog->declarations[i];
+    StructDeclaration *sd = decl && decl->type == AST_STRUCT_DECLARATION
+                                ? (StructDeclaration *)decl->data
+                                : NULL;
+    const char *key = sd && sd->name ? string_intern(sd->name) : NULL;
+    if (!key) {
+      continue;
     }
-    for (size_t f = 0; sd && f < sd->field_count; f++) {
-      const char *field_type = sd->field_types[f];
-      size_t base_length = field_type ? mono_base_type_length(field_type) : 0;
-      size_t declared_at = 0;
-
-      if (base_length == 0 ||
-          !mono_is_instantiated_struct(ctx, field_type, base_length)) {
-        continue;
-      }
-      declared_at = mono_find_struct_index(prog, field_type, base_length);
-      if (declared_at != (size_t)-1 && declared_at > index && budget > 0) {
-        mono_move_declaration(prog, declared_at, index);
-        budget--;
-        moved = 1;
-        break;
-      }
+    size_t h = mono_pointer_hash(key, order.size);
+    while (order.names[h] && order.names[h] != key) {
+      h = (h + 1) & (order.size - 1);
     }
-
-    if (!moved) {
-      index++;
+    if (!order.names[h]) {
+      order.names[h] = key;
+      order.places[h] = i;
     }
   }
+  for (size_t i = 0; i < n; i++) {
+    mono_order_visit(&order, i);
+  }
+  memcpy(prog->declarations, order.out, n * sizeof(ASTNode *));
+  free(order.names);
+  free(order.places);
+  free(order.state);
+  free(order.out);
 }
 
 static ASTNode **g_mono_retained = NULL;
@@ -9048,6 +9242,9 @@ cleanup:
   }
   free(ctx.instances);
   free(ctx.enum_uses);
+  free(ctx.instance_keys);
+  free(ctx.instance_slots);
+  free(ctx.recorded_uses);
 
   return success && !ctx.had_error;
 }

@@ -9,6 +9,19 @@ prove, which is why there is no escape hatch and no way to silence it. A use
 of a dead pointer on every path to it is an error; a use that is dead on only
 some paths is a warning.
 
+## What a clean build means
+
+A clean build has no dangling use that the analysis proved. Where it loses
+track of a pointer, through a pointer to a pointer, a call through a function
+pointer, or a container that grows under an element pointer, it says nothing.
+Two more checks cover what it passes:
+
+- A `--safe` build, and every `mettle test` run, stops at the first invalid
+  access the run reaches: a use after free, a heap or stack overrun, or an
+  allocation size that overflows.
+- A release build checks slice and array bounds and nothing else about
+  lifetime.
+
 ## What it tracks
 
 A borrow is a pointer derived from something else: `&local`, `&p.field`,

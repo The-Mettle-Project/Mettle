@@ -1,0 +1,18 @@
+import "std/io";
+import "std/mem";
+
+struct W { p: int32*; }
+
+fn wrap(p: int32*) -> W { var w: W = { p: p }; return w; }
+fn from_heap() -> W { var x: int32* = new int32; *x = 4; return wrap(x); }
+fn pass_on(q: int32*) -> W { return wrap(q); }
+fn use_here() -> int32 { var y: int32 = 9; var w: W = wrap(&y); return *w.p; }
+
+fn main() -> int32 {
+  var a: W = from_heap();
+  var z: int32 = 3;
+  var b: W = pass_on(&z);
+  println("{*a.p} {*b.p} {use_here()}");
+  free(a.p);
+  return 0;
+}

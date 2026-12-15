@@ -166,6 +166,7 @@ int type_checker_check_match_statement(TypeChecker *checker,
     return 0;
   }
 
+  int arm_failed = 0;
   for (size_t i = 0; i < match->arm_count; i++) {
     MatchArm *arm = &match->arms[i];
 
@@ -243,8 +244,7 @@ int type_checker_check_match_statement(TypeChecker *checker,
         type_checker_pop_guards(checker, arm_depth);
         symbol_table_exit_scope(checker->symbol_table);
         if (!ok) {
-          free(covered);
-          return 0;
+          arm_failed = 1;
         }
         continue;
       }
@@ -252,9 +252,12 @@ int type_checker_check_match_statement(TypeChecker *checker,
 
     type_checker_join_arm(checker, arms_join, arm->body);
     if (arm->body && !type_checker_check_statement(checker, arm->body)) {
-      free(covered);
-      return 0;
+      arm_failed = 1;
     }
+  }
+  if (arm_failed) {
+    free(covered);
+    return 0;
   }
 
   if (!seen_default) {

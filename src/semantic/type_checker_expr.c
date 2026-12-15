@@ -4373,6 +4373,7 @@ for (size_t i = fixed_count; c_variadic && i < call->argument_count; i++) {
   }
 }
 
+int argument_mismatched = 0;
 for (size_t i = 0; i < fixed_count; i++) {
   checker->aggregate_target_type =
       func_symbol->data.function.parameter_types[i];
@@ -4418,10 +4419,15 @@ for (size_t i = 0; i < fixed_count; i++) {
                                        sizeof(actual_room)));
       error_reporter_set_last_label(checker->error_reporter, label);
     }
-    type_checker_note_declared_here(checker, func_symbol, "function");
-    return 0;
+    if (!argument_mismatched) {
+      type_checker_note_declared_here(checker, func_symbol, "function");
+    }
+    argument_mismatched = 1;
   }
 
+}
+if (argument_mismatched) {
+  return 0;
 }
 
 type_checker_warn_recv_buffer_bounds(checker, call);

@@ -1627,9 +1627,18 @@ static void type_checker_report_duplicate_name(TypeChecker *checker,
   checker->error_message = strdup(error_msg);
 
   if (checker->error_reporter) {
-    char suggestion[256];
-    snprintf(suggestion, sizeof(suggestion),
-             "use a different name or remove the duplicate declaration");
+    char suggestion[512];
+    const char *main_file = checker->error_reporter->filename;
+    if (location.filename && main_file &&
+        strcmp(location.filename, main_file) != 0) {
+      snprintf(suggestion, sizeof(suggestion),
+               "two modules that %s imports both export '%s'; import one of "
+               "them with a name, `import \"path\" as name;`, or rename one",
+               main_file, symbol_name);
+    } else {
+      snprintf(suggestion, sizeof(suggestion),
+               "use a different name or remove the duplicate declaration");
+    }
     SourceSpan span = source_span_from_location(location, strlen(symbol_name));
     error_reporter_add_error_with_span_and_suggestion(
         checker->error_reporter, ERROR_SEMANTIC, span, error_msg, suggestion);

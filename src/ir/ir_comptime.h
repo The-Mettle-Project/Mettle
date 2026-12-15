@@ -9,6 +9,7 @@ void ir_comptime_set_trace_rules(int (*hook)(void *, const char *),
 
 int ir_comptime_run_tests(IRProgram *program, ErrorReporter *reporter,
                           const char *filename, const char *filter);
+void ir_comptime_set_test_timeout(double seconds);
 
 int ir_comptime_trace(IRProgram *program, ErrorReporter *reporter,
                       const char *filename, const char *source,

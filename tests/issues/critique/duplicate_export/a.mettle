@@ -1,0 +1,1 @@
+export fn area(x: int32) -> int32 { return x * x; }

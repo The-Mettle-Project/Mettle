@@ -1,0 +1,4 @@
+fn add(a: int32, b: int32) -> int32 { return a + b; }
+fn main() -> int32 {
+  return add("x", 2.5);
+}

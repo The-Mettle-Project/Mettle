@@ -1,0 +1,9 @@
+enum Shape { Circle(float64), Square(int32), Empty }
+fn area(s: Shape) -> int32 {
+  match (s) {
+    case Circle(r): { var a: int32 = "x"; return a; }
+    case Square(w): { var b: int32 = 2.5; return b; }
+    case Empty: { return 0; }
+  }
+}
+fn main() -> int32 { return area(Shape.Empty); }

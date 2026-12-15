@@ -1,0 +1,13 @@
+fn depth(n: int32) -> int32 { if (n == 0) { return 0; } return depth(n - 1) + 1; }
+
+@test fn deep_recursion() {
+  assert(depth(1000) == 1000);
+}
+
+@test fn long_loop() {
+  var s: int64 = 0;
+  for (var i: int64 = 0; i < 3000000; i += 1) { s += i & 7; }
+  assert(s == 10500000);
+}
+
+fn main() -> int32 { return 0; }

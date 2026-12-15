@@ -36,7 +36,6 @@ static void ii_misuse(void) {
 #define II_NARROW_ADDR_STRIDE 0x8000ULL
 #define II_NARROW_FN_ADDR_BASE 0x01000000ULL
 #define II_NARROW_XFN_ADDR_BASE 0x08000000ULL
-#define II_MAX_DEPTH 256
 #define II_TRACE_CAP (1 << 20)
 #define II_TRACE_CHUNK ((size_t)1 << 16)
 
@@ -369,6 +368,8 @@ struct IRInterpMachine {
   IITraceChunk *trace_pool;
 
   long long fuel;
+  long long fuel_refill;
+  double deadline_ms;
   int depth;
   IRInterpStatus status;
   char detail[320];
@@ -822,6 +823,11 @@ void ir_interp_set_override(IRInterpMachine *machine, const char *name,
   machine->override_name = name;
   machine->override_fn = fn;
 }
+
+static int ii_fuel_spent(IRInterpMachine *machine);
+
+#define II_MAX_DEPTH 50000
+#define II_UNKNOWN_STACK_DEPTH 2048
 
 static void ii_fail(IRInterpMachine *machine, IRInterpStatus status,
                     const char *detail) {
@@ -3689,6 +3695,16 @@ static void ii_echo_stream(IRInterpMachine *machine, const char *name,
   }
 }
 
+void ir_interp_set_deadline(IRInterpMachine *machine, double seconds,
+                            long long refill) {
+  if (!machine) {
+    return;
+  }
+  machine->deadline_ms = seconds > 0.0 ? mettle_now_ms() + seconds * 1000.0
+                                       : 0.0;
+  machine->fuel_refill = refill;
+}
+
 void ir_interp_echo_output(IRInterpMachine *machine, int on) {
   if (machine) {
     machine->echo_output = on != 0;
@@ -6300,7 +6316,7 @@ static int ii_exec_vloop(IRInterpMachine *machine, IIFrame *frame,
         return 0;
       }
       machine->fuel -= n_nodes;
-      if (machine->fuel < 0) {
+      if (ii_fuel_spent(machine)) {
         ii_fail(machine, IR_INTERP_FUEL, "vloop fuel");
         return 0;
       }
@@ -8134,8 +8150,21 @@ static void ii_cycle_back_edge(IRInterpMachine *m, const IIFrame *f,
   c->fuel = m->fuel;
 }
 
+static int ii_fuel_spent(IRInterpMachine *machine) {
+  if (machine->fuel >= 0) {
+    return 0;
+  }
+  if (machine->deadline_ms > 0.0 && machine->fuel_refill > 0 &&
+      mettle_now_ms() < machine->deadline_ms) {
+    machine->fuel += machine->fuel_refill;
+    return machine->fuel < 0;
+  }
+  return 1;
+}
+
 static int ii_may_step(IRInterpMachine *machine, const IRFunction *fn) {
-  if (--machine->fuel < 0) {
+  --machine->fuel;
+  if (ii_fuel_spent(machine)) {
     ii_fail(machine, IR_INTERP_FUEL, fn->name ? fn->name : "?");
     return 0;
   }
@@ -8348,7 +8377,7 @@ static int ii_op_simd(IRInterpMachine *machine, IIFrame *frame, IRFunction *fn,
   if (!ii_exec_simd(machine, frame, insn)) {
     return 0;
   }
-  if (machine->fuel < 0) {
+  if (ii_fuel_spent(machine)) {
     ii_fail(machine, IR_INTERP_FUEL, fn->name ? fn->name : "?");
     return 0;
   }
@@ -8539,7 +8568,10 @@ static int ii_run_frame(IRInterpMachine *machine, IIFrame *frame,
 static int ii_exec_function(IRInterpMachine *machine, IRFunction *fn,
                             const IRInterpValue *args, size_t arg_count,
                             IRInterpValue *result) {
-  if (machine->depth >= II_MAX_DEPTH) {
+  char stack_here = 0;
+  size_t room = ir_fiber_stack_room(&stack_here);
+  if (room ? (room < ((size_t)128 << 10) || machine->depth >= II_MAX_DEPTH)
+           : machine->depth >= II_UNKNOWN_STACK_DEPTH) {
     ii_fail(machine, IR_INTERP_DEPTH, fn->name ? fn->name : "?");
     return 0;
   }

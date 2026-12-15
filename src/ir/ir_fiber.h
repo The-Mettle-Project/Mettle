@@ -13,5 +13,6 @@ IRFiber *ir_fiber_create(IRFiberScheduler *scheduler, size_t stack_bytes,
 void ir_fiber_run(IRFiber *fiber);
 void ir_fiber_yield(IRFiber *fiber);
 void ir_fiber_destroy(IRFiber *fiber);
+size_t ir_fiber_stack_room(const char *here);
 
 #endif

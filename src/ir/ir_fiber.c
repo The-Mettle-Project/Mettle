@@ -84,6 +84,19 @@ void ir_fiber_destroy(IRFiber *fiber) {
   free(fiber);
 }
 
+WINBASEAPI VOID WINAPI GetCurrentThreadStackLimits(PULONG_PTR low,
+                                                   PULONG_PTR high);
+
+size_t ir_fiber_stack_room(const char *here) {
+  ULONG_PTR low = 0;
+  ULONG_PTR high = 0;
+  GetCurrentThreadStackLimits(&low, &high);
+  if ((ULONG_PTR)here <= low || (ULONG_PTR)here > high) {
+    return 0;
+  }
+  return (size_t)((ULONG_PTR)here - low);
+}
+
 #else
 #include <string.h>
 
@@ -95,9 +108,21 @@ struct IRFiber {
   void *stack_pointer;
   IRFiberScheduler *scheduler;
   void *stack;
+  size_t stack_bytes;
   void (*entry)(void *);
   void *argument;
 };
+
+static IRFiber *g_ir_fiber_running;
+
+size_t ir_fiber_stack_room(const char *here) {
+  IRFiber *fiber = g_ir_fiber_running;
+  if (!fiber || here < (const char *)fiber->stack ||
+      here >= (const char *)fiber->stack + fiber->stack_bytes) {
+    return 0;
+  }
+  return (size_t)(here - (const char *)fiber->stack);
+}
 
 void ir_fiber_switch(void **save, void *load);
 void ir_fiber_trampoline(void);
@@ -277,11 +302,15 @@ IRFiber *ir_fiber_create(IRFiberScheduler *scheduler, size_t stack_bytes,
   memset(frame, 0, IR_FIBER_FRAME_WORDS * sizeof(uint64_t));
   ir_fiber_frame(frame, fiber, ir_fiber_start);
   fiber->stack_pointer = frame;
+  fiber->stack_bytes = stack_bytes;
   return fiber;
 }
 
 void ir_fiber_run(IRFiber *fiber) {
+  IRFiber *outer = g_ir_fiber_running;
+  g_ir_fiber_running = fiber;
   ir_fiber_switch(&fiber->scheduler->stack_pointer, fiber->stack_pointer);
+  g_ir_fiber_running = outer;
 }
 
 void ir_fiber_yield(IRFiber *fiber) {

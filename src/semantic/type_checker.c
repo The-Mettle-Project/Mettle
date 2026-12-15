@@ -722,22 +722,183 @@ static int type_decl_waits_on_constant(const TypeChecker *checker,
   return 0;
 }
 
+typedef struct {
+  size_t *items;
+  size_t count;
+  size_t capacity;
+} TypeDeps;
+
+typedef struct {
+  const char **keys;
+  size_t *first;
+  size_t size;
+  size_t *next;
+  const char **names;
+} TypeNameIndex;
+
+static size_t type_name_slot(const TypeNameIndex *index, const char *key) {
+  uintptr_t v = (uintptr_t)key;
+  v ^= v >> 17;
+  v *= (uintptr_t)0x9E3779B97F4A7C15ull;
+  v ^= v >> 29;
+  size_t h = (size_t)v & (index->size - 1);
+  while (index->keys[h] && index->keys[h] != key) {
+    h = (h + 1) & (index->size - 1);
+  }
+  return h;
+}
+
+static void type_deps_add(TypeDeps *deps, size_t j) {
+  for (size_t k = 0; k < deps->count; k++) {
+    if (deps->items[k] == j) {
+      return;
+    }
+  }
+  if (deps->count == deps->capacity) {
+    size_t capacity = deps->capacity ? deps->capacity * 2 : 4;
+    size_t *grown = realloc(deps->items, capacity * sizeof(size_t));
+    if (!grown) {
+      return;
+    }
+    deps->items = grown;
+    deps->capacity = capacity;
+  }
+  deps->items[deps->count++] = j;
+}
+
+static void type_deps_scan(const TypeNameIndex *index, Program *prog,
+                           size_t i, const char *text, int by_value_only,
+                           TypeDeps *deps) {
+  ASTNode *decl = prog->declarations[i];
+  const char *self = index->names[i];
+  for (const char *c = text; c && *c;) {
+    if (!isalnum((unsigned char)*c) && *c != '_') {
+      c++;
+      continue;
+    }
+    const char *start = c;
+    while (isalnum((unsigned char)*c) || *c == '_') {
+      c++;
+    }
+    const char *key = string_intern_n(start, (size_t)(c - start));
+    if (!key) {
+      continue;
+    }
+    size_t h = type_name_slot(index, key);
+    if (!index->keys[h]) {
+      continue;
+    }
+    for (size_t j = index->first[h]; j != (size_t)-1; j = index->next[j]) {
+      if (j != i && key != self &&
+          type_decl_waits_on(decl, key, by_value_only)) {
+        type_deps_add(deps, j);
+      }
+    }
+  }
+}
+
+static TypeDeps *type_deps_build(Program *prog, const char *pending,
+                                 int by_value_only) {
+  size_t n = prog->declaration_count;
+  TypeNameIndex index = {0};
+  TypeDeps *deps = calloc(n ? n : 1, sizeof(TypeDeps));
+  index.size = 64;
+  while (index.size < n * 2) {
+    index.size *= 2;
+  }
+  index.keys = calloc(index.size, sizeof(char *));
+  index.first = malloc(index.size * sizeof(size_t));
+  index.next = malloc((n ? n : 1) * sizeof(size_t));
+  index.names = calloc(n ? n : 1, sizeof(char *));
+  if (!deps || !index.keys || !index.first || !index.next || !index.names) {
+    free(deps);
+    free(index.keys);
+    free(index.first);
+    free(index.next);
+    free(index.names);
+    return NULL;
+  }
+  for (size_t i = 0; i < n; i++) {
+    index.next[i] = (size_t)-1;
+    const char *name = pending[i] ? type_decl_name(prog->declarations[i]) : NULL;
+    index.names[i] = name ? string_intern(name) : NULL;
+  }
+  for (size_t i = n; i-- > 0;) {
+    if (!index.names[i]) {
+      continue;
+    }
+    size_t h = type_name_slot(&index, index.names[i]);
+    if (!index.keys[h]) {
+      index.keys[h] = index.names[i];
+      index.first[h] = (size_t)-1;
+    }
+    index.next[i] = index.first[h];
+    index.first[h] = i;
+  }
+  size_t odd_count = 0;
+  size_t *odd = malloc((n ? n : 1) * sizeof(size_t));
+  for (size_t j = 0; odd && j < n; j++) {
+    const char *name = index.names[j];
+    if (name &&
+        strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                     "0123456789_") != strlen(name)) {
+      odd[odd_count++] = j;
+    }
+  }
+  for (size_t i = 0; i < n; i++) {
+    ASTNode *decl = prog->declarations[i];
+    if (!pending[i] || !decl) {
+      continue;
+    }
+    for (size_t k = 0; k < odd_count; k++) {
+      size_t j = odd[k];
+      if (j != i && index.names[j] != index.names[i] &&
+          type_decl_waits_on(decl, index.names[j], by_value_only)) {
+        type_deps_add(&deps[i], j);
+      }
+    }
+    if (decl->type == AST_TYPE_DECLARATION && decl->data) {
+      type_deps_scan(&index, prog, i,
+                     ((const TypeDeclaration *)decl->data)->base_type,
+                     by_value_only, &deps[i]);
+    } else if (decl->type == AST_STRUCT_DECLARATION && decl->data) {
+      const StructDeclaration *s = (const StructDeclaration *)decl->data;
+      for (size_t f = 0; s->field_types && f < s->field_count; f++) {
+        type_deps_scan(&index, prog, i, s->field_types[f], by_value_only,
+                       &deps[i]);
+      }
+    } else if (decl->type == AST_ENUM_DECLARATION && decl->data) {
+      const EnumDeclaration *en = (const EnumDeclaration *)decl->data;
+      for (size_t v = 0; v < en->variant_count; v++) {
+        type_deps_scan(&index, prog, i, en->variants[v].payload_type,
+                       by_value_only, &deps[i]);
+      }
+    }
+  }
+  free(odd);
+  free(index.keys);
+  free(index.first);
+  free(index.next);
+  free(index.names);
+  return deps;
+}
+
+static void type_deps_free(TypeDeps *deps, size_t n) {
+  for (size_t i = 0; deps && i < n; i++) {
+    free(deps[i].items);
+  }
+  free(deps);
+}
+
 static int type_decl_waiting(TypeChecker *checker, Program *prog,
                              const char *pending, size_t i,
-                             int by_value_only) {
+                             const TypeDeps *deps) {
   ASTNode *decl = prog->declarations[i];
-  const char *self = type_decl_name(decl);
   if (type_decl_waits_on_constant(checker, decl)) {
     return 1;
   }
-  for (size_t j = 0; j < prog->declaration_count; j++) {
-    const char *other;
-    if (j == i || !pending[j]) {
-      continue;
-    }
-    other = type_decl_name(prog->declarations[j]);
-    if (other && (!self || strcmp(other, self) != 0) &&
-        type_decl_waits_on(decl, other, by_value_only)) {
+  for (size_t k = 0; k < deps[i].count; k++) {
+    if (pending[deps[i].items[k]]) {
       return 1;
     }
   }
@@ -768,9 +929,18 @@ int type_checker_settle_declaration(TypeChecker *checker, ASTNode *decl) {
 static void type_checker_settle_types(TypeChecker *checker, Program *prog,
                                       char *pending, size_t *remaining,
                                       int by_value_only, int *ok) {
+  if (*remaining == 0) {
+    return;
+  }
+  TypeDeps *deps = type_deps_build(prog, pending, by_value_only);
+  size_t deps_count = prog->declaration_count;
+  if (!deps) {
+    *ok = 0;
+    return;
+  }
   while (*remaining > 0) {
     size_t settled = 0;
-    for (size_t i = 0; i < prog->declaration_count; i++) {
+    for (size_t i = 0; i < deps_count; i++) {
       if (pending[i] && prog->declarations[i]->type_registered) {
         pending[i] = 0;
         (*remaining)--;
@@ -778,7 +948,7 @@ static void type_checker_settle_types(TypeChecker *checker, Program *prog,
         continue;
       }
       if (!pending[i] ||
-          type_decl_waiting(checker, prog, pending, i, by_value_only)) {
+          type_decl_waiting(checker, prog, pending, i, deps)) {
         continue;
       }
       pending[i] = 0;
@@ -789,10 +959,11 @@ static void type_checker_settle_types(TypeChecker *checker, Program *prog,
       }
     }
     if (settled == 0) {
-      return;
+      break;
     }
     type_checker_predeclare_waiting_constants(checker, prog);
   }
+  type_deps_free(deps, deps_count);
 }
 
 static int type_checker_register_types(TypeChecker *checker, Program *prog,

@@ -1,0 +1,15 @@
+import "std/io";
+
+struct W { p: int32*; }
+
+fn wrap(p: int32*) -> W { var w: W = { p: p }; return w; }
+fn mk() -> W { var x: int32 = 5; return wrap(&x); }
+fn ident(p: int32*) -> int32* { return p; }
+fn mk2() -> int32* { var y: int32 = 6; return ident(&y); }
+
+fn main() -> int32 {
+  var w: W = mk();
+  var q: int32* = mk2();
+  println("{*w.p} {*q}");
+  return 0;
+}
