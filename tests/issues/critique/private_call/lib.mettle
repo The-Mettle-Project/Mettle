@@ -1,0 +1,2 @@
+export fn shown() -> int32 { return 1; }
+fn hidden() -> int32 { return 2; }

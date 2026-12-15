@@ -242,6 +242,11 @@ void type_checker_warn_mixed_sign_compare(TypeChecker *checker,
                                           const char *op, ASTNode *left,
                                           Type *left_type,
                                           ASTNode *right, Type *right_type);
+void type_checker_warn_mixed_sign_arithmetic(TypeChecker *checker,
+                                             SourceLocation location,
+                                             const char *op, ASTNode *left,
+                                             Type *left_type, ASTNode *right,
+                                             Type *right_type);
 void type_checker_check_call_loop_bounds(TypeChecker *checker,
                                          CallExpression *call,
                                          Symbol *func_symbol,

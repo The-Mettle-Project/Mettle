@@ -1,0 +1,8 @@
+import "std/io";
+fn main(argc: int32, argv: cstring*) -> int32 {
+  assert(argc > 0);
+  assert_eq(argc, 1);
+  println("fine");
+  assert(argc > 5);
+  return 0;
+}

@@ -5420,6 +5420,13 @@ static int parse_arguments(CompilerOptions *options, DriverFlags *flags,
       print_usage(argv[0]);
       return 0;
     }
+    if (argv[i][0] == '-' && argv[i][1] != '\0') {
+      fprintf(stderr,
+              "Error: unknown option '%s'; run `mettle --help` for the "
+              "options\n",
+              argv[i]);
+      return 1;
+    }
     if (!options->input_filename) {
       options->input_filename = argv[i];
       continue;
@@ -9839,6 +9846,7 @@ static int compile_stage_drop_tests(CompileContext *ctx) {
     FunctionDeclaration *fd = program_test_function(decl);
     if (fd && keep && keep[i]) {
       fd->is_test = 0;
+      fd->kept_test = 1;
     }
     if (fd && fd->is_test) {
       size_t child_kept = 0;

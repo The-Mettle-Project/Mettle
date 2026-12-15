@@ -162,6 +162,10 @@ Memory and range diagnostics:
 | M0135 | Recursion that every path repeats before returning |
 | M0136 | A closure and its function disagree about a captured local |
 | M0137 | An operator that binds looser than the comparison beside it |
+| M0138 | A Result dropped by a call statement |
+| M0139 | Arithmetic on a signed and an unsigned integer of one width |
+| M0141 | A local that nothing reads |
+| M0142 | A statement that can never run |
 
 [Memory safety](memory-safety.md) and [Borrow checker](borrow-checker.md)
 cover the M codes in context.

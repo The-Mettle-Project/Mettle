@@ -237,6 +237,7 @@ typedef struct {
   int is_noreturn;
   int tail_must_yield;
   int is_test;
+  int kept_test;
   int is_swappable;
   int is_naked;
   int is_interrupt;

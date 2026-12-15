@@ -1209,6 +1209,7 @@ static void populate_variable_symbol(IRProgram *program, TypeChecker *tc,
     Type *vtype = s ? s->type : NULL;
     entry.kind = IR_MODSYM_VARIABLE;
     entry.is_immutable = s ? s->is_immutable : 0;
+    entry.is_declared_const = vd->is_const && !vd->is_extern;
     entry.is_exported = vd->is_exported;
     if (!vtype && vd->type_name) {
       vtype = type_checker_get_type_by_name(tc, vd->type_name);

@@ -147,7 +147,16 @@ export fn time_date(year: int32, month: int32, day: int32, hour: int32, minute: 
   var days: int64 = time_days_from_civil(y, m, 1) + (int64)day - (int64)1;
   var secs: int64 = days * (int64)86400 + (int64)hour * (int64)3600
     + (int64)minute * (int64)60 + (int64)second;
-  return time_utc(secs * TIME_SECOND);
+  var dt: DateTime;
+  var whole_days: int64 = time_floor_div(secs, (int64)86400);
+  var rest: int64 = secs - whole_days * (int64)86400;
+  time_fill_date(&dt, whole_days);
+  dt.hour = (int32)(rest / (int64)3600);
+  dt.minute = (int32)((rest / (int64)60) % (int64)60);
+  dt.second = (int32)(rest % (int64)60);
+  dt.nanos = 0;
+  dt.offset_min = 0;
+  return dt;
 }
 
 // ---- Formatting -------------------------------------------------------------

@@ -331,6 +331,7 @@ typedef struct {
 } IICycle;
 
 struct IRInterpMachine {
+  int echo_output;
   IRProgram *program;
   unsigned long long addr_base;
   unsigned long long addr_stride;
@@ -3648,9 +3649,58 @@ static int ii_extern_allocate(IRInterpMachine *machine, const char *name,
   return II_EXTERN_UNHANDLED;
 }
 
+static void ii_echo_bytes(IRInterpMachine *machine, unsigned long long addr,
+                          long long length, int stop_at_zero) {
+  long long offset = 0;
+  IIBuffer *buf = ii_addr_to_buffer(machine, addr, 0, &offset);
+  if (!buf || offset < 0 || offset >= buf->size) {
+    return;
+  }
+  long long avail = buf->size - offset;
+  if (stop_at_zero) {
+    const unsigned char *end = memchr(buf->data + offset, 0, (size_t)avail);
+    length = end ? (long long)(end - (buf->data + offset)) : avail;
+  }
+  if (length > avail) {
+    length = avail;
+  }
+  if (length > 0) {
+    fwrite(buf->data + offset, 1, (size_t)length, stdout);
+  }
+}
+
+static void ii_echo_stream(IRInterpMachine *machine, const char *name,
+                           const IRInterpValue *args, size_t arg_count) {
+  if (arg_count >= 4 && strcmp(name, "fwrite") == 0) {
+    ii_echo_bytes(machine, (unsigned long long)ii_as_int(&args[0]),
+                  ii_as_int(&args[1]) * ii_as_int(&args[2]), 0);
+  } else if (arg_count >= 3 && strcmp(name, "write") == 0) {
+    ii_echo_bytes(machine, (unsigned long long)ii_as_int(&args[1]),
+                  ii_as_int(&args[2]), 0);
+  } else if (arg_count >= 1 && (strcmp(name, "putchar") == 0 ||
+                                strcmp(name, "fputc") == 0 ||
+                                strcmp(name, "putc") == 0)) {
+    fputc((int)(ii_as_int(&args[0]) & 0xFF), stdout);
+  } else if (arg_count >= 1 && strcmp(name, "puts") == 0) {
+    ii_echo_bytes(machine, (unsigned long long)ii_as_int(&args[0]), 0, 1);
+    fputc('\n', stdout);
+  } else if (arg_count >= 1 && strcmp(name, "fputs") == 0) {
+    ii_echo_bytes(machine, (unsigned long long)ii_as_int(&args[0]), 0, 1);
+  }
+}
+
+void ir_interp_echo_output(IRInterpMachine *machine, int on) {
+  if (machine) {
+    machine->echo_output = on != 0;
+  }
+}
+
 static int ii_extern_stream(IRInterpMachine *machine, const char *name,
                         const IRInterpValue *args, size_t arg_count,
                         IRInterpValue *result) {
+  if (machine->echo_output) {
+    ii_echo_stream(machine, name, args, arg_count);
+  }
   if (strcmp(name, "fwrite") == 0 || strcmp(name, "write") == 0 ||
       strcmp(name, "putchar") == 0 || strcmp(name, "fputc") == 0 ||
       strcmp(name, "putc") == 0 || strcmp(name, "puts") == 0 ||

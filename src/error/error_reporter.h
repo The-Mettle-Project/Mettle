@@ -66,6 +66,7 @@ typedef struct {
   size_t count;
   size_t capacity;
   size_t max_errors;
+  size_t dropped_errors;
   const char *source_code;
   const char *filename;
   ErrorReporterSource *sources;

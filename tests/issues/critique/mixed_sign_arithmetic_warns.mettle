@@ -1,0 +1,13 @@
+import "std/io";
+fn main(argc: int32, argv: cstring*) -> int32 {
+  var i: int32 = -2 + argc - 1;
+  var u: uint32 = (uint32)argc;
+  var a: int64 = i + u;
+  var b: int64 = u + i;
+  var k: uint32 = 3;
+  var c: uint32 = u + k;
+  var n: int32 = argc;
+  var d: int64 = u + (uint32)n;
+  println("{a} {b} {c} {d}");
+  return 0;
+}

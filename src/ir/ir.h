@@ -451,6 +451,7 @@ typedef struct {
   size_t init_reloc_count;
   int has_unfoldable_initializer;
   int is_immutable;
+  int is_declared_const;
   int is_exported;
   int is_volatile;
   unsigned long long alignment;

@@ -1,0 +1,15 @@
+import "std/io";
+import "std/gpu";
+
+kernel(block = 64) talk(out: int32*, n: int32) {
+  var i: int32 = block.x * block_dim.x + thread.x;
+  println("hello");
+  if (i < n) { out[i] = 1; }
+}
+
+fn main() -> int32 {
+  if (gpu_init() == 0) { return 1; }
+  var dev: int64 = gpu_malloc(64);
+  dispatch talk[work: 4](dev, 4);
+  return 0;
+}

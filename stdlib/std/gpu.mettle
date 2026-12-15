@@ -873,6 +873,7 @@ export fn mtlc_gpu_launch_checked(f: int64,
                                   bx: int32, by: int32, bz: int32,
                                   shared_bytes: int32, stream: int64,
                                   params: int64*, nargs: int32) {
+  if (gx == 0 || gy == 0 || gz == 0) { return; }
   var rc: int32 = gpu_launch_3d(f, gx, gy, gz, bx, by, bz, shared_bytes,
                                 stream, params, nargs);
   if (rc == 0) { return; }

@@ -1,0 +1,18 @@
+import "std/io";
+struct Node { value: int64; next: Node*; }
+@noinline fn total(head: Node*) -> int64 {
+  var sum: int64 = 0;
+  var p: Node* = head;
+  @simd while (p != (Node*)0) {
+    sum = sum + p->value;
+    p = p->next;
+  }
+  return sum;
+}
+fn main() -> int32 {
+  var c: Node = { value: 3, next: (Node*)0 };
+  var b: Node = { value: 2, next: &c };
+  var a: Node = { value: 1, next: &b };
+  println("{total(&a)}");
+  return 0;
+}

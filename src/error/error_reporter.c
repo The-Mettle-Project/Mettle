@@ -63,6 +63,7 @@ ErrorReporter *error_reporter_create(const char *filename,
   reporter->count = 0;
   reporter->capacity = INITIAL_ERROR_CAPACITY;
   reporter->max_errors = MAX_ERRORS_DEFAULT;
+  reporter->dropped_errors = 0;
   reporter->source_code = source_code;
   reporter->filename = filename ? mettle_strdup(filename) : NULL;
   reporter->sources = NULL;
@@ -425,8 +426,12 @@ static void error_reporter_add_report(ErrorReporter *reporter,
       severity == DIAG_SEVERITY_ERROR) {
     error_reporter_drop_non_errors(reporter);
   }
-  if (reporter->count >= reporter->max_errors)
+  if (reporter->count >= reporter->max_errors) {
+    if (severity == DIAG_SEVERITY_ERROR) {
+      reporter->dropped_errors++;
+    }
     return;
+  }
 
   if (!error_reporter_expand_capacity(reporter))
     return;
@@ -970,6 +975,19 @@ static void diag_render_section(ErrorReporter *reporter, const ErrorReport *e,
              caret_column - 1 + caret_len > SNIPPET_MAX_COLS) {
     caret_len = SNIPPET_MAX_COLS - (caret_column - 1);
   }
+  if (snippet && e->location.column > 0 && caret_len > 1) {
+    size_t from = e->location.column - 1;
+    size_t length = strlen(snippet);
+    size_t visible = 0;
+    for (size_t k = from; k < from + caret_len && k < length; k++) {
+      if (((unsigned char)snippet[k] & 0xC0u) != 0x80u) {
+        visible++;
+      }
+    }
+    if (visible > 0 && from + caret_len <= length) {
+      caret_len = visible;
+    }
+  }
   caret_column = diag_expanded_column(snippet ? snippet : "", caret_column,
                                       DIAG_TAB_WIDTH);
 
@@ -1113,6 +1131,10 @@ void error_reporter_print_errors(ErrorReporter *reporter) {
     at = diag_append(summary, sizeof(summary), at,
                      " due to %d previous error%s", error_count,
                      error_count == 1 ? "" : "s");
+    if (reporter->dropped_errors > 0)
+      at = diag_append(summary, sizeof(summary), at,
+                       " and %zu more that were not shown after the first %zu",
+                       reporter->dropped_errors, reporter->max_errors);
     if (warning_count > 0)
       diag_append(summary, sizeof(summary), at, "; %d warning%s emitted",
                   warning_count, warning_count == 1 ? "" : "s");

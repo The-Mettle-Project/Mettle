@@ -284,11 +284,11 @@ static void thm_print(Prover *p, SmtTerm t, ThmText *out, int depth) {
       }
       return;
     }
-    tt_put(out, "(");
+    tt_put(out, "(if (");
     thm_print(p, smt_term_arg(ctx, t, 0), out, depth + 1);
-    tt_put(out, " ? ");
+    tt_put(out, ") ");
     thm_print(p, smt_term_arg(ctx, t, 1), out, depth + 1);
-    tt_put(out, " : ");
+    tt_put(out, " else ");
     thm_print(p, smt_term_arg(ctx, t, 2), out, depth + 1);
     tt_put(out, ")");
     return;
@@ -441,6 +441,24 @@ static void thm_print(Prover *p, SmtTerm t, ThmText *out, int depth) {
     return;
   default:
     break;
+  }
+  size_t op_length = strlen(op);
+  if (op_length > 1 && op[op_length - 1] == 'u') {
+    unsigned width = smt_sort_width(ctx, smt_term_sort(ctx, smt_term_arg(ctx, t, 0)));
+    const char *cast = width <= 8    ? "(uint8)"
+                       : width <= 16 ? "(uint16)"
+                       : width <= 32 ? "(uint32)"
+                                     : "(uint64)";
+    char plain[8];
+    snprintf(plain, sizeof(plain), "%.*s", (int)(op_length - 1), op);
+    tt_put(out, "(");
+    tt_put(out, cast);
+    thm_print(p, smt_term_arg(ctx, t, 0), out, depth + 1);
+    tt_printf(out, " %s ", plain);
+    tt_put(out, cast);
+    thm_print(p, smt_term_arg(ctx, t, 1), out, depth + 1);
+    tt_put(out, ")");
+    return;
   }
   tt_put(out, "(");
   thm_print(p, smt_term_arg(ctx, t, 0), out, depth + 1);
@@ -2155,6 +2173,11 @@ int ir_theorems_check(IRProgram *program) {
       }
     } else {
       p.errors++;
+      fprintf(stderr,
+              "  theorem %s failed after %llu solver call%s, %.1f ms\n",
+              t->name, (unsigned long long)(p.smt_calls - calls_before),
+              p.smt_calls - calls_before == 1 ? "" : "s",
+              mettle_now_ms() - t0);
     }
   }
   int sites = 0, sites_failed = 0;

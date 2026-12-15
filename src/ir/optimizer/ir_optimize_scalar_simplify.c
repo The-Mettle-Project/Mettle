@@ -1418,6 +1418,43 @@ static int ir_try_fold_float_reciprocal(IRInstruction *instruction,
   return 1;
 }
 
+static int ir_try_fold_float_binary(IRInstruction *instruction,
+                                    int *changed) {
+  if (!instruction || instruction->op != IR_OP_BINARY ||
+      !instruction->is_float || !instruction->text ||
+      instruction->lhs.kind != IR_OPERAND_FLOAT ||
+      instruction->rhs.kind != IR_OPERAND_FLOAT ||
+      instruction->text[0] == '\0' || instruction->text[1] != '\0') {
+    return 1;
+  }
+  char op = instruction->text[0];
+  if (op != '+' && op != '-' && op != '*' && op != '/') {
+    return 1;
+  }
+  int bits = instruction->float_bits == 32 ? 32 : 64;
+  double result;
+  if (bits == 32) {
+    float a = (float)instruction->lhs.float_value;
+    float b = (float)instruction->rhs.float_value;
+    float r = op == '+'   ? a + b
+              : op == '-' ? a - b
+              : op == '*' ? a * b
+                          : a / b;
+    result = (double)r;
+  } else {
+    double a = instruction->lhs.float_value;
+    double b = instruction->rhs.float_value;
+    result = op == '+'   ? a + b
+             : op == '-' ? a - b
+             : op == '*' ? a * b
+                         : a / b;
+  }
+  IROperand constant = ir_operand_float_sized(result, bits);
+  int ok = ir_rewrite_to_assign_operand(instruction, &constant, changed);
+  ir_operand_destroy(&constant);
+  return ok;
+}
+
 static int ir_try_fold_integer_binary(IRInstruction *instruction,
                                       IRValueRangeCtx *ranges, size_t at,
                                       int *changed) {
@@ -1917,6 +1954,7 @@ int ir_constant_and_branch_simplify_pass(IRFunction *function,
   for (size_t i = 0; i < function->instruction_count; i++) {
     IRInstruction *instruction = &function->instructions[i];
     if (!ir_try_fold_integer_binary(instruction, &ranges, i, changed) ||
+        !ir_try_fold_float_binary(instruction, changed) ||
         !ir_try_fold_float_reciprocal(instruction, changed) ||
         !ir_try_fold_integer_unary(instruction, changed) ||
         !ir_try_fold_integer_cast(instruction, changed) ||

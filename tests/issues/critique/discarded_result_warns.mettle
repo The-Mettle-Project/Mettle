@@ -1,0 +1,22 @@
+import "std/io";
+import "std/core";
+
+fn half(n: int32) -> Result<int32, string> {
+  if (n % 2 != 0) { return Err("odd"); }
+  return Ok(n / 2);
+}
+
+fn twice(n: int32) -> Result<int32, string> {
+  var h: int32 = try half(n);
+  return Ok(h * 2);
+}
+
+fn main() -> int32 {
+  half(3);
+  var _dropped = half(5);
+  match (twice(8)) {
+    case Ok(v): { println("{v}"); }
+    case Err(e): { println("{e}"); }
+  }
+  return 0;
+}

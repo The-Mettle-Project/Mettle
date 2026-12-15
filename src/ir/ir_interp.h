@@ -180,6 +180,7 @@ void ir_interp_set_value_hook(IRInterpMachine *machine, IRInterpValueHook hook,
                               void *ctx, const IRFunction *only_in);
 
 void ir_interp_recheck_inferred_purity(IRInterpMachine *machine, int on);
+void ir_interp_echo_output(IRInterpMachine *machine, int on);
 void ir_interp_set_purity_fault(int on);
 int ir_interp_purity_fault_enabled(void);
 void ir_interp_enable_counting(IRInterpMachine *machine);

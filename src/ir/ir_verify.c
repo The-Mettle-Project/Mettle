@@ -2037,18 +2037,30 @@ void ir_verify_end_program(void) {
   const char *dim = irv_color() ? "\x1b[36m" : "";
   const char *reset = irv_color() ? "\x1b[0m" : "";
 
+  long long skipped = g_apps_unverifiable + g_apps_no_input;
+  int complete = skipped == 0 && g_apps_smt_unconfirmed == 0 &&
+                 g_skip_note_count == 0;
   fprintf(stderr, "\n%stranslation validation%s: ", bold, reset);
-  if (g_divergences == 0) {
+  if (g_divergences == 0 && complete) {
     fprintf(stderr,
             "%sOK%s - %lld pass applications validated on %d input sets each",
             green, reset, g_apps_validated, IRV_INPUT_RUNS);
+  } else if (g_divergences == 0) {
+    fprintf(stderr,
+            "no divergence in the %lld pass applications validated on %d "
+            "input sets each, and %lld application%s or function%s not "
+            "validated",
+            g_apps_validated, IRV_INPUT_RUNS,
+            skipped + (long long)g_skip_note_count,
+            skipped + (long long)g_skip_note_count == 1 ? "" : "s",
+            skipped + (long long)g_skip_note_count == 1 ? "" : "s");
   } else {
     fprintf(stderr, "%s%lld MISCOMPILE%s CAUGHT & QUARANTINED%s (%lld validated)",
             red, g_divergences, g_divergences == 1 ? "" : "S", reset,
             g_apps_validated);
-  }
-  if (g_apps_unverifiable > 0 || g_apps_no_input > 0) {
-    fprintf(stderr, "; %lld skipped", g_apps_unverifiable + g_apps_no_input);
+    if (skipped > 0) {
+      fprintf(stderr, "; %lld skipped", skipped);
+    }
   }
   fprintf(stderr, "\n");
   if (g_apps_proved > 0) {

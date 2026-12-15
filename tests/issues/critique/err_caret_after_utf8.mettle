@@ -1,0 +1,4 @@
+fn main() -> int32 {
+  var s: string = "héé"; var x: int32 = missing_name;
+  return x;
+}

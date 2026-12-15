@@ -2163,6 +2163,58 @@ void type_checker_warn_mixed_sign_compare(TypeChecker *checker,
   error_reporter_set_last_code(checker->error_reporter, "M0125");
 }
 
+static int type_checker_is_number_literal(const ASTNode *node);
+
+void type_checker_warn_mixed_sign_arithmetic(TypeChecker *checker,
+                                             SourceLocation location,
+                                             const char *op, ASTNode *left,
+                                             Type *left_type, ASTNode *right,
+                                             Type *right_type) {
+  int left_bits = 0;
+  int left_signed = 0;
+  int right_bits = 0;
+  int right_signed = 0;
+  int has_min = 0;
+  int has_max = 0;
+  long long min = 0;
+  long long max = 0;
+  char message[512];
+  char help[512];
+  const char *main_file =
+      checker && checker->error_reporter ? checker->error_reporter->filename
+                                         : NULL;
+  if (!checker || !checker->error_reporter || g_sign_compare_quiet > 0 ||
+      !op || !left || !right || !main_file || !location.filename ||
+      strcmp(location.filename, main_file) != 0 ||
+      type_checker_is_number_literal(left) ||
+      type_checker_is_number_literal(right) ||
+      !type_checker_integer_type_shape(left_type, &left_bits, &left_signed) ||
+      !type_checker_integer_type_shape(right_type, &right_bits,
+                                       &right_signed) ||
+      left_bits != right_bits || left_signed == right_signed) {
+    return;
+  }
+  ASTNode *signed_side = left_signed ? left : right;
+  if (type_checker_expression_range(checker, signed_side, &has_min, &min,
+                                    &has_max, &max) &&
+      has_min && min >= 0) {
+    return;
+  }
+  snprintf(message, sizeof(message),
+           "`%s %s %s` computes in `%s`, the left operand's type, so "
+           "swapping the operands changes the answer when the signed side is "
+           "negative",
+           left_type->name, op, right_type->name, left_type->name);
+  snprintf(help, sizeof(help),
+           "cast one side so both operands have one type, as in "
+           "`(%s)<right side>`, or widen both to a larger signed type",
+           left_type->name);
+  error_reporter_add_warning_with_suggestion(checker->error_reporter,
+                                             ERROR_SEMANTIC, location, message,
+                                             help);
+  error_reporter_set_last_code(checker->error_reporter, "M0139");
+}
+
 static int g_range_test_depth;
 
 void type_checker_range_test_depth(int delta) {

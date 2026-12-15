@@ -533,6 +533,55 @@ static const ErrorCodeDoc DOCS[] = {
      "\n"
      "`c.reset()` then changes `c`. A `method` declared inside the struct\n"
      "that writes to `this` already takes its receiver by pointer.\n"},
+    {"M0141", "A local that nothing reads",
+     "A `var` or `const` declared in a function is never read. Either the\n"
+     "code that should read it is missing, or the declaration is left over.\n"
+     "\n"
+     "Example:\n"
+     "    var unused: int32 = 3;                // M0141\n"
+     "\n"
+     "Fix: remove it, or start its name with `_` to keep it on purpose:\n"
+     "\n"
+     "    var _unused: int32 = 3;\n"},
+    {"M0142", "A statement that can never run",
+     "The statement before it always leaves the block, by `return`,\n"
+     "`break`, `continue` or a call that does not return, so control never\n"
+     "reaches this one.\n"
+     "\n"
+     "Example:\n"
+     "    return 0;\n"
+     "    cleanup();                            // M0142\n"
+     "\n"
+     "Fix: remove the statement, or move it above the one that leaves.\n"},
+    {"M0139", "Arithmetic on a signed and an unsigned integer of one width",
+     "When a signed and an unsigned integer of the same width meet in `+`,\n"
+     "`-`, `*`, `/` or `%`, the result takes the type of the left operand.\n"
+     "`i + u` and `u + i` then differ when `i` is negative: one is a small\n"
+     "negative number, the other a large unsigned one.\n"
+     "\n"
+     "Example:\n"
+     "    var i: int32 = -2;\n"
+     "    var u: uint32 = 1;\n"
+     "    var a: int64 = u + i;                 // M0139: 4294967295\n"
+     "\n"
+     "Fix: cast one side so both operands have one type:\n"
+     "\n"
+     "    var a: int64 = (int64)u + (int64)i;\n"
+     "\n"
+     "The warning is quiet where the signed operand is known to be\n"
+     "non-negative.\n"},
+    {"M0138", "A Result dropped by a call statement",
+     "A call written as a statement throws its value away. When the value\n"
+     "is a `Result`, the error it may carry is thrown away with it, and the\n"
+     "program goes on as if the call worked.\n"
+     "\n"
+     "Example:\n"
+     "    write_config(path);                   // M0138\n"
+     "\n"
+     "Fix: handle the error, pass it on, or say that dropping it is meant:\n"
+     "\n"
+     "    try write_config(path);\n"
+     "    var _ignored = write_config(path);\n"},
     {"M0137", "An operator that binds looser than the comparison beside it",
      "Mettle keeps C's precedence: `&`, `|` and `^` bind looser than `==`\n"
      "and the other comparisons, and a comparison takes its left side as a\n"

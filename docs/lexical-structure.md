@@ -63,7 +63,7 @@ A local you declare and never read draws a warning. Rename it with a leading
 underscore to keep it on purpose:
 
 ```text
-warning[E0003]: unused variable 'r'
+warning[M0141]: unused variable 'r'
    = help: remove it, or rename it to '_r' to keep it intentionally
 ```
 

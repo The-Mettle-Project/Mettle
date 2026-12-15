@@ -1,0 +1,4 @@
+import "std/io";
+@noinline fn k() -> float64 { return 1.0 / 9.0 * 2.0 + 0.5; }
+@noinline fn k32() -> float32 { var a: float32 = 1.0; return a / 3.0; }
+fn main() -> int32 { println("{k():.17} {k32():.9}"); return 0; }

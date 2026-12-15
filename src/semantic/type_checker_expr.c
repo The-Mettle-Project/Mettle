@@ -4610,20 +4610,6 @@ static int type_checker_call_allowed_here(TypeChecker *checker,
         "move the shared logic into an ordinary function both can call");
     return 0;
   }
-  if (func_symbol->is_builtin &&
-      (strcmp(call->function_name, "assert") == 0 ||
-       strcmp(call->function_name, "assert_eq") == 0) &&
-      (!caller || !caller->is_test)) {
-    snprintf(error_msg, sizeof(error_msg),
-             "'%s' is a compile-time test builtin and can only be called "
-             "inside a @test function",
-             call->function_name);
-    type_checker_report_call_site(
-        checker, expression, call, error_msg,
-        "mark the enclosing function @test and run it with `mettle "
-        "test`, or use an if + return instead");
-    return 0;
-  }
   return 1;
 }
 
@@ -6311,6 +6297,9 @@ Type *type_checker_check_binary_expression(TypeChecker *checker,
       return NULL;
     }
 
+    type_checker_warn_mixed_sign_arithmetic(checker, binop->left->location, op,
+                                            binop->left, left_type,
+                                            binop->right, right_type);
     return type_checker_promote_types(checker, left_type, right_type, op);
   }
 

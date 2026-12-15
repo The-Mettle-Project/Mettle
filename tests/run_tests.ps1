@@ -3517,7 +3517,7 @@ $cases = @(
   @{ Name = "err_gpu_no_kernel"; Path = "tests/err_gpu_no_kernel.mettle"; ShouldSucceed = $false; Args = @("--emit-ptx"); Pattern = "GPU module has no kernel entry points" },
   @{ Name = "err_gpu_recursive_device_call"; Path = "tests/err_gpu_recursive_device_call.mettle"; ShouldSucceed = $false; Args = @("--emit-ptx"); Pattern = "GPU device call graph is recursive at 'recurse'" },
   @{ Name = "err_gpu_recursive_device_call_spirv"; Path = "tests/err_gpu_recursive_device_call.mettle"; ShouldSucceed = $false; Args = @("--emit-spirv"); Pattern = "GPU device call graph is recursive at 'recurse'" },
-  @{ Name = "err_gpu_external_device_call"; Path = "tests/err_gpu_external_device_call.mettle"; ShouldSucceed = $false; Args = @("--emit-ptx"); Pattern = "calls external or missing 'host_only'" },
+  @{ Name = "err_gpu_external_device_call"; Path = "tests/err_gpu_external_device_call.mettle"; ShouldSucceed = $false; Args = @("--emit-ptx"); Pattern = "calls 'host_only'" },
   @{ Name = "err_gpu_indirect_device_call"; Path = "tests/err_gpu_indirect_device_call.mettle"; ShouldSucceed = $false; Args = @("--emit-ptx"); Pattern = "contains an indirect call" },
   @{ Name = "err_gpu_direct_kernel_call"; Path = "tests/err_gpu_direct_kernel_call.mettle"; ShouldSucceed = $false; Args = @("--emit-ptx"); Pattern = "directly calls kernel 'child'" },
   @{ Name = "err_gpu_launch_dimension"; Path = "tests/err_gpu_launch_dimension.mettle"; ShouldSucceed = $false; Pattern = "integer GPU launch dimension" },
@@ -3864,11 +3864,11 @@ $cases = @(
   # divergences; a sabotaged pass is caught, quarantined, and the build heals.
   @{ Name = "verify_clean"; Path = "tests/verify_clean.mettle"; ShouldSucceed = $true
      Args = @("--verify")
-     OutputMustMatch = @("translation validation: OK")
+     OutputMustMatch = @("translation validation: (OK|no divergence)")
      OutputMustNotMatch = @("MISCOMPILE") },
   @{ Name = "verify_nullcheck_zerotrip"; Path = "tests/verify_nullcheck_zerotrip.mettle"; ShouldSucceed = $true
      Args = @("--verify")
-     OutputMustMatch = @("translation validation: OK")
+     OutputMustMatch = @("translation validation: (OK|no divergence)")
      OutputMustNotMatch = @("MISCOMPILE") },
   # A narrow unsigned return type must narrow in the pre-pass run too: the
   # rebuilt BEFORE function once dropped return_type_name, so any uint8/16/32
@@ -3876,7 +3876,7 @@ $cases = @(
   # the function was quarantined on a phantom divergence.
   @{ Name = "verify_unsigned_return"; Path = "tests/verify_unsigned_return.mettle"; ShouldSucceed = $true
      Args = @("--verify")
-     OutputMustMatch = @("translation validation: OK")
+     OutputMustMatch = @("translation validation: (OK|no divergence)")
      OutputMustNotMatch = @("MISCOMPILE") },
   # The find kernel only moves the loop counter forward to where the scalar loop
   # would have arrived, so an empty range has to leave it alone. The model
@@ -3884,7 +3884,7 @@ $cases = @(
   # that negative number: simd_find was quarantined on every counted search.
   @{ Name = "verify_find_empty_range"; Path = "tests/verify_find_empty_range.mettle"; ShouldSucceed = $true
      Args = @("--verify")
-     OutputMustMatch = @("translation validation: OK")
+     OutputMustMatch = @("translation validation: (OK|no divergence)")
      OutputMustNotMatch = @("MISCOMPILE") },
   # Running the interpreter out of step fuel is not a fate the program chose.
   # The fuel report names only the function, so a message-text guard never saw
@@ -3899,7 +3899,7 @@ $cases = @(
   # correct passes in every test that mapped a page.
   @{ Name = "verify_released_buffer"; Path = "tests/verify_released_buffer.mettle"; ShouldSucceed = $true
      Args = @("--verify")
-     OutputMustMatch = @("translation validation: OK")
+     OutputMustMatch = @("translation validation: (OK|no divergence)")
      OutputMustNotMatch = @("MISCOMPILE") },
   @{ Name = "verify_sabotage_caught"; Path = "tests/verify_clean.mettle"; ShouldSucceed = $true
      Args = @("--verify")
@@ -3908,7 +3908,7 @@ $cases = @(
      OutputMustMatch = @("MISCOMPILE CAUGHT", "quarantined", "pre-pass IR restored") },
   @{ Name = "verify_global_store_clean"; Path = "tests/verify_global_store.mettle"; ShouldSucceed = $true
      Args = @("--verify")
-     OutputMustMatch = @("translation validation: OK")
+     OutputMustMatch = @("translation validation: (OK|no divergence)")
      OutputMustNotMatch = @("MISCOMPILE") },
   @{ Name = "verify_global_store_sabotage_caught"; Path = "tests/verify_global_store.mettle"; ShouldSucceed = $true
      Args = @("--verify")
@@ -3925,7 +3925,7 @@ $cases = @(
      OutputMustNotMatch = @("MISCOMPILE") },
   @{ Name = "verify_loops_proved"; Path = "tests/verify_loops.mettle"; ShouldSucceed = $true
      Args = @("--verify")
-     OutputMustMatch = @("translation validation: OK", "proved: \d+ of the validated applications")
+     OutputMustMatch = @("translation validation: (OK|no divergence)", "proved: \d+ of the validated applications")
      OutputMustNotMatch = @("MISCOMPILE") },
   @{ Name = "verify_loop_sabotage_caught"; Path = "tests/verify_loops.mettle"; ShouldSucceed = $true
      Args = @("--verify")
@@ -3997,8 +3997,8 @@ $cases = @(
      SkipBinaryCheck = $true
      OutputMustMatch = @("4 passed")
      OutputMustNotMatch = @("failed") },
-  @{ Name = "err_assert_outside_test"; Path = "tests/err_assert_outside_test.mettle"; ShouldSucceed = $false
-     Pattern = "only be called inside a @test function" },
+  @{ Name = "assert_outside_test_compiles"; Path = "tests/err_assert_outside_test.mettle"; ShouldSucceed = $true
+     SkipRunDiff = $true },
   # Zero-run PGO: interpreted profile marks the oversized callee hot, which
   # overrides the inliner's static budget; without --pgo it stays refused.
   @{ Name = "pgo_hot_inline"; Path = "tests/pgo_hot_inline.mettle"; ShouldSucceed = $true
@@ -5093,7 +5093,7 @@ try {
   finally { Pop-Location }
   if ($warnCode -ne 0) { throw "check of a warning exited $($warnCode): $($warnOut -join ' | ')" }
   if ($warnOut -notcontains "warn.mettle: no errors, 1 warning") { throw "no summary in: $($warnOut -join ' | ')" }
-  if ($warnOut -notcontains "warn.mettle:3:7: warning[E0003]: unused variable 'unused'") { throw "no short warning in: $($warnOut -join ' | ')" }
+  if ($warnOut -notcontains "warn.mettle:3:7: warning[M0141]: unused variable 'unused'") { throw "no short warning in: $($warnOut -join ' | ')" }
   if ($badCode -ne 1) { throw "check of an error exited $($badCode)" }
   if ($badOut -notcontains "bad.mettle:2:18: error[E0004]: Type mismatch: expected 'int32', found 'string'") { throw "no short error in: $($badOut -join ' | ')" }
   if ($badOut -notcontains "1 error, 0 warnings") { throw "no count in: $($badOut -join ' | ')" }
@@ -5427,6 +5427,9 @@ $kernelCases = @(
   @{ Name = "kernel_multiboot_x86_64"; Source = "tests/test_kernel_multiboot.mettle"; Target = "x86_64-none"; Emit = "--emit-flat"; Base = "0x100000"; File = "kernel_mb.bin"; Qemu = "qemu-system-x86_64"; Expect = @("mettle multiboot kernel", "usable MiB 255", "float ok", "apic reachable") },
   @{ Name = "kernel_elf_aarch64"; Source = "tests/test_kernel_aarch64.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_a64.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 kernel", "data and bss ok") },
   @{ Name = "kernel_flat_aarch64"; Source = "tests/test_kernel_aarch64.mettle"; Target = "aarch64-none"; Emit = "--emit-flat"; Base = "0x40080000"; File = "kernel_a64.bin"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 kernel", "data and bss ok") },
+  @{ Name = "kernel_extern_result_aarch64"; Source = "tests/test_kernel_aarch64_extern_result.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_extern.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 extern result", "compare sees negative", "widens to -1", "stored -1") },
+  @{ Name = "kernel_float16_calls_aarch64"; Source = "tests/test_kernel_aarch64_float16_calls.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_f16.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 float16", "arg ok", "return ok", "round trip ok", "mixed ok") },
+  @{ Name = "kernel_struct_abi_aarch64"; Source = "tests/test_kernel_aarch64_struct_abi.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_abi.elf"; Qemu = "qemu-system-aarch64"; Expect = @("hfa2 arg ok", "hfa3d arg ok", "trio arg ok", "pair return ok", "hfa2 return ok", "trio return ok", "mixed ok") },
   @{ Name = "kernel_float_aarch64"; Source = "tests/test_kernel_aarch64_float.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_float.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 float casts", "float casts ok") },
   @{ Name = "kernel_interrupts_aarch64"; Source = "tests/test_kernel_aarch64_interrupts.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_irq.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 interrupts", "page aligned", "exception handled", "timer interrupt handled") },
   @{ Name = "uefi_app_x86_64"; Source = "tests/test_uefi_app.mettle"; Target = "x86_64-uefi"; Emit = "--emit-efi"; Base = $null; File = "BOOTX64.EFI"; Qemu = "qemu-system-x86_64"; Expect = @("mettle uefi", "memory map ok", "acpi found", "pages at 0x") },
@@ -7162,7 +7165,7 @@ try {
   $verified = Join-Path $tmpDir "machine_verified.exe"
   $out = & $CompilerPath --build "examples/machine/little.mettle" -o $verified --verify 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) { throw "--verify did not hold on the semantics functions: $out" }
-  if ($out -notmatch "translation validation: OK") { throw "--verify said nothing: $out" }
+  if ($out -notmatch "translation validation: (OK|no divergence)") { throw "--verify said nothing: $out" }
 
   $out = & $CompilerPath explain N0004 2>&1 | Out-String
   if ($out -notmatch "separate walks over the same description") { throw "explain N0004 says nothing: $out" }
@@ -7267,7 +7270,7 @@ try {
 
   $out = & $CompilerPath --build "tests/test_overlap_versioned.mettle" -o (Join-Path $tmpDir "overlap_verified.exe") --release --verify 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) { throw "--verify did not hold over the versioned loop: $out" }
-  if ($out -notmatch "translation validation: OK") { throw "--verify said nothing: $out" }
+  if ($out -notmatch "translation validation: (OK|no divergence)") { throw "--verify said nothing: $out" }
   Write-CaseResult -Name "a_proof_deletes_an_overlap_test" -Passed $true
 }
 catch {
@@ -9070,7 +9073,7 @@ try {
   if ($LASTEXITCODE -ne 0) {
     throw "rewrite rules build failed: $buildOut"
   }
-  if ($buildOut -notmatch "translation validation: OK") {
+  if ($buildOut -notmatch "translation validation: (OK|no divergence)") {
     throw "rewrite rules build did not validate: $buildOut"
   }
   if (-not (Test-Path $irPath)) {
@@ -25201,7 +25204,7 @@ $issueRegressions = @(
   @{ Name = "interp_threads"; Command = @("test", "tests/issues/interp_threads.mettle"); Refuse = @("LEAKED", "failed", "skipped"); Expect = @("4 passed") },
   @{ Name = "interp_files"; Command = @("test", "tests/issues/interp_files.mettle"); Refuse = @("LEAKED", "failed", "skipped"); Expect = @("4 passed") },
   @{ Name = "single_build_cpu_grid"; Command = @("test", "tests/gpu/single_build.mettle"); Refuse = @("failed", "skipped"); Expect = @("1 passed") },
-  @{ Name = "err_single_build_device_call"; Command = @("--build", "tests/gpu/err_single_build_device_call.mettle", "-o", ".tmp/err_single_build.exe"); Expect = @("calls external or missing 'puts'", "did not compile for the GPU") },
+  @{ Name = "err_single_build_device_call"; Command = @("--build", "tests/gpu/err_single_build_device_call.mettle", "-o", ".tmp/err_single_build.exe"); Expect = @("calls 'puts'", "did not compile for the GPU") },
   @{ Name = "lane_vectorizer"; Entry = "tests/issues/lane_vectorizer.mettle"; Args = @(); Expect = @("bad 0") },
   @{ Name = "lane_vectorizer_O"; Entry = "tests/issues/lane_vectorizer.mettle"; Args = @("-O"); Expect = @("bad 0") },
   @{ Name = "lane_vectorizer_release"; Entry = "tests/issues/lane_vectorizer.mettle"; Args = @("--release"); Expect = @("bad 0") },
@@ -25306,11 +25309,25 @@ $issueRegressions = @(
   @{ Name = "err_definite_assignment_switch_arm"; Command = @("check", "tests/issues/critique/err_definite_assignment_switch_arm.mettle"); Expect = @("Variable 'x' may be used before initialization") },
   @{ Name = "err_definite_assignment_early_break"; Command = @("check", "tests/issues/critique/err_definite_assignment_early_break.mettle"); Expect = @("Variable 'x' may be used before initialization") },
   @{ Name = "err_definite_assignment_switch_break"; Command = @("check", "tests/issues/critique/err_definite_assignment_switch_break.mettle"); Expect = @("Variable 'x' may be used before initialization") },
-  @{ Name = "forbids_alloc_names_the_string"; Command = @("check", "tests/issues/critique/err_forbids_alloc_names_the_string.mettle"); Expect = @("builds a string here"); Refuse = @("mettle_string_from_int") }
+  @{ Name = "forbids_alloc_names_the_string"; Command = @("check", "tests/issues/critique/err_forbids_alloc_names_the_string.mettle"); Expect = @("builds a string here"); Refuse = @("mettle_string_from_int") },
+  @{ Name = "discarded_result_warns"; Command = @("check", "tests/issues/critique/discarded_result_warns.mettle"); Expect = @("returned by ``half`` is dropped", "1 warning") },
+  @{ Name = "private_call_names_the_module"; Command = @("check", "tests/issues/critique/private_call/main.mettle"); Expect = @("is declared in", "but not exported") },
+  @{ Name = "assert_in_ordinary_code"; Entry = "tests/issues/critique/assert_in_ordinary_code.mettle"; Args = @(); Expect = @("fine", "assert failed in 'main' at line 6") },
+  @{ Name = "mixed_sign_arithmetic_warns"; Command = @("check", "tests/issues/critique/mixed_sign_arithmetic_warns.mettle"); Expect = @("``int32 + uint32`` computes in ``int32``", "``uint32 + int32`` computes in ``uint32``", "2 warnings") },
+  @{ Name = "time_date_far_years"; Entry = "tests/issues/critique/time_date_far_years.mettle"; Args = @(); Expect = @("3000-2-28 23:59:59 1501-1-1 2026-12-15 2 5:30") },
+  @{ Name = "float_constants_fold"; Entry = "tests/issues/critique/float_constants_fold.mettle"; Args = @("-O"); Expect = @("0.72222222222222221 0.333333343") },
+  @{ Name = "float_constants_fold_debug"; Entry = "tests/issues/critique/float_constants_fold.mettle"; Args = @(); Expect = @("0.72222222222222221 0.333333343") },
+  @{ Name = "simd_linked_list_advice"; Command = @("--build", "-O", "--explain", "tests/issues/critique/simd_linked_list_advice.mettle", "-o", ".tmp/issue_ll.exe"); Expect = @("keep the elements in an array or slice"); Refuse = @("bind the base pointer") },
+  @{ Name = "test_output_is_shown"; Command = @("test", "tests/issues/critique/test_output_is_shown.mettle"); Expect = @("visible line", "FAILED") },
+  @{ Name = "caret_after_utf8"; Command = @("check", "tests/issues/critique/err_caret_after_utf8.mettle"); Expect = @("Undefined variable 'missing_name'") },
+  @{ Name = "const_write_through_pointer_faults"; Entry = "tests/issues/critique/const_write_through_pointer_faults.mettle"; Args = @(); Expect = @("before 1", "Attempted to write inaccessible memory"); Refuse = @("after 7") },
+  @{ Name = "err_kernel_calls_host_io"; Command = @("--build", "tests/issues/critique/err_kernel_calls_host_io.mettle", "-o", ".tmp/issue_gp.exe"); Expect = @("called from 'println' at", "called from 'talk' at") },
+  @{ Name = "unknown_option_is_named"; Command = @("--buidl", "tests/issues/critique/assert_in_ordinary_code.mettle"); Expect = @("unknown option '--buidl'") }
 )
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
   $issueRegressions += @{ Name = "cuda_narrow_integers_wrap"; Entry = "tests/issues/critique/cuda_narrow_integers.mettle"; Args = @("-O"); Expect = @("cast8u 0 cast8s 0 cast16u 0 mul8s 0 add8u 0 mul16s 0") }
   $issueRegressions += @{ Name = "cuda_narrow_integers_wrap_debug"; Entry = "tests/issues/critique/cuda_narrow_integers.mettle"; Args = @(); Expect = @("cast8u 0 cast8s 0 cast16u 0 mul8s 0 add8u 0 mul16s 0") }
+  $issueRegressions += @{ Name = "cuda_empty_dispatch_is_a_no_op"; Entry = "tests/issues/critique/cuda_empty_dispatch.mettle"; Args = @(); Expect = @("survived") }
   $issueRegressions += @{ Name = "cuda_float_to_integer_matches_cpu"; Entry = "tests/issues/critique/cuda_float_to_integer.mettle"; Args = @("-O"); Expect = @("3000000000.0 gpu 3000000000 -1294967296 3000000000 0 cpu 3000000000 -1294967296 3000000000 0", "255.9 gpu 255 255 255 255 cpu 255 255 255 255") }
 }
 if (-not $script:OnWindows) {

@@ -236,7 +236,9 @@ fn main() -> int32 {
 ```
 
 `type.float.literal` A float literal has type `float64`. Where the literal
-is converted at once to `float32`, it takes that type.
+is converted at once to `float32`, or is an operand of a binary operator whose
+other operand is `float32`, it takes type `float32`, so `f * 0.1` computes in
+`float32` for `f: float32` whatever the destination is.
 
 ```mettle run
 import "std/io";
@@ -246,13 +248,17 @@ fn size_of<T>(x: T) -> int64 { return sizeof(T); }
 fn main() -> int32 {
   var whole = 2.5;
   var single: float32 = 2.5;
-  println("{size_of(whole)} {size_of(single)}");
+  var f: float32 = 7.0;
+  var product: float64 = f * 0.1;
+  println("{size_of(whole)} {size_of(single)} {size_of(f * 0.1)} {size_of(0.1 * f)}");
+  println("{product:.17}");
   return 0;
 }
 ```
 
 ```text
-8 4
+8 4 4 4
+0.69999998807907104
 ```
 
 ## 4.4 bool

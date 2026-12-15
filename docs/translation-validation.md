@@ -29,7 +29,7 @@ returns. A proof validates the application without running anything, and the
 summary counts proofs apart from runs:
 
 ```text
-translation validation: OK - 53 pass applications validated on 6 input sets each; 7 skipped
+translation validation: no divergence in the 53 pass applications validated on 6 input sets each, and 7 applications or functions not validated
   proved: 49 of the validated applications hold for every input, by SMT proof with a checked refutation
 ```
 
@@ -147,11 +147,13 @@ stops at calls into foreign code whose behavior it cannot know, at inline
 assembly, and at anything that reads the operating system. It also stops when
 a function exhausts its step budget on every input set.
 
-Skipped applications are counted separately, so a run that validated little
-does not look like a run that validated everything:
+The word OK appears only when every application was validated and every
+function was covered. A run that skipped anything says how much it left out,
+so a run that validated little does not look like a run that validated
+everything:
 
 ```text
-translation validation: OK - 12 pass applications validated on 6 input sets each; 40 skipped
+translation validation: no divergence in the 12 pass applications validated on 6 input sets each, and 40 applications or functions not validated
 ```
 
 ## What it cannot see

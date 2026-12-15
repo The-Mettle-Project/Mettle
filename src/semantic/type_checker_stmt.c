@@ -455,6 +455,7 @@ static int type_checker_warn_unreachable(TypeChecker *checker, ASTNode *child,
       "Unreachable code: statement will never execute",
       "the statement before it always leaves the block; remove this code or "
       "move it above that statement");
+  error_reporter_set_last_code(checker->error_reporter, "M0142");
   return 2;
 }
 
@@ -2905,6 +2906,38 @@ static int type_checker_check_continue(TypeChecker *checker, ASTNode *statement)
 static int type_checker_report_no_effect(TypeChecker *checker,
                                          ASTNode *statement);
 
+static void type_checker_warn_discarded_result(TypeChecker *checker,
+                                               const ASTNode *statement,
+                                               const Type *type) {
+  const char *main_file =
+      checker->error_reporter ? checker->error_reporter->filename : NULL;
+  const char *callee = NULL;
+  char message[512];
+  char spelled[256];
+  if (!type || type->kind != TYPE_TAGGED_ENUM || !type->name ||
+      (strncmp(type->name, "Result<", 7) != 0 &&
+       strncmp(type->name, "Result__", 8) != 0) ||
+      !main_file ||
+      !statement->location.filename ||
+      strcmp(statement->location.filename, main_file) != 0) {
+    return;
+  }
+  if (statement->type == AST_FUNCTION_CALL && statement->data) {
+    callee = ((const CallExpression *)statement->data)->function_name;
+  }
+  snprintf(message, sizeof(message),
+           "the %s returned by %s%s%s is dropped, so an error it carries goes "
+           "unseen",
+           type_checker_spell_type((Type *)type, spelled, sizeof(spelled)),
+           callee ? "`" : "this call", callee ? callee : "",
+           callee ? "`" : "");
+  error_reporter_add_warning_with_suggestion(
+      checker->error_reporter, ERROR_SEMANTIC, statement->location, message,
+      "handle it with `match` or `try`, or bind it to a name that starts "
+      "with `_` to drop it on purpose");
+  error_reporter_set_last_code(checker->error_reporter, "M0138");
+}
+
 static int type_checker_check_statement_body(TypeChecker *checker,
                                              ASTNode *statement) {
   switch (statement->type) {
@@ -2938,6 +2971,7 @@ static int type_checker_check_statement_body(TypeChecker *checker,
                                             return_type)) {
       return 0;
     }
+    type_checker_warn_discarded_result(checker, statement, return_type);
     return 1;
   }
 

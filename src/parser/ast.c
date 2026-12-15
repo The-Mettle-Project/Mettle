@@ -224,6 +224,7 @@ static ASTNode *ast_clone_method_declaration(ASTNode *clone, const ASTNode *node
   dst->is_noreturn = src->is_noreturn;
   dst->tail_must_yield = src->tail_must_yield;
   dst->is_test = src->is_test;
+  dst->kept_test = src->kept_test;
   dst->numerics_contract = src->numerics_contract
                                ? ast_copy_string(src->numerics_contract)
                                : NULL;
@@ -2213,6 +2214,7 @@ ASTNode *ast_create_function_declaration(const char *name, char **param_names,
   func_decl->is_noreturn = 0;
   func_decl->tail_must_yield = 0;
   func_decl->is_test = 0;
+  func_decl->kept_test = 0;
   func_decl->numerics_contract = NULL;
   func_decl->theorem_script = NULL;
   func_decl->is_swappable = 0;

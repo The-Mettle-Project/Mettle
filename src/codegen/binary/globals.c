@@ -281,8 +281,10 @@ static int code_generator_binary_emit_global_aggregate_image(
   size_t data_section = 0;
   size_t image_offset = 0;
 
+  int read_only = sym->is_declared_const && sym->init_reloc_count == 0;
   data_section = binary_emitter_get_or_create_section(
-      emitter, ".data", BINARY_SECTION_DATA, 0, alignment);
+      emitter, read_only ? ".rdata" : ".data",
+      read_only ? BINARY_SECTION_RDATA : BINARY_SECTION_DATA, 0, alignment);
   if (data_section == (size_t)-1) {
     code_generator_binary_emitter_error(
         generator, emitter, "Failed to create .data section");

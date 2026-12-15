@@ -1829,9 +1829,17 @@ static int ir_lower_native_assert(IRLoweringContext *context,
   if (!ok) {
     return 0;
   }
+  int in_test = context->current_function_node &&
+                context->current_function_node->type ==
+                    AST_FUNCTION_DECLARATION &&
+                context->current_function_node->data &&
+                (((const FunctionDeclaration *)
+                      context->current_function_node->data)->is_test ||
+                 ((const FunctionDeclaration *)
+                      context->current_function_node->data)->kept_test);
   snprintf(message, sizeof(message),
-           "Fatal error: %s failed in test '%s' at line %d",
-           call->function_name, function->name ? function->name : "?",
+           "Fatal error: %s failed in %s'%s' at line %d", call->function_name,
+           in_test ? "test " : "", function->name ? function->name : "?",
            (int)expression->location.line);
   trap_label = ir_new_label_name(context, "assert_failed");
   ok_label = ir_new_label_name(context, "assert_held");

@@ -2688,11 +2688,12 @@ come back as written.
 
 Each of these is refused with a message naming the kernel and the line:
 
-- `float64`. Apple GPUs have no double. A fractional literal like `0.5` is
-  float64, so `x * 0.5` with `x: float32` computes in float64. When every
-  operand is a float32 value or a literal float32 holds exactly, and the
-  result is only rounded back to float32, the compiler computes it in float32
-  and gets the same bits. A compare of a float32 against a float64 literal is
+- `float64`. Apple GPUs have no double. A fractional literal beside a float32
+  operand is float32, so `x * 0.5` with `x: float32` computes in float32. A
+  literal with no float32 operand beside it is float64. When every operand is
+  a float32 value or a literal float32 holds exactly, and the result is only
+  rounded back to float32, the compiler computes it in float32 and gets the
+  same bits. A compare of a float32 against a float64 literal is
   rewritten exactly too. Anything else is refused; write `(float32)0.1`.
 - 64-bit atomic read-modify-write. Metal has only `atomic_max`/`atomic_min`
   on `atomic_ulong`, and they return nothing.

@@ -588,6 +588,9 @@ void mettle_metal_rt_launch_checked(int64_t kernel, int32_t gx, int32_t gy,
                                     int32_t bz, int32_t shared_bytes,
                                     int64_t stream, const int64_t *params,
                                     int32_t nargs) {
+  if (gx == 0 || gy == 0 || gz == 0) {
+    return;
+  }
   if (mettle_metal_rt_launch(kernel, gx, gy, gz, bx, by, bz, shared_bytes,
                              stream, params, nargs) == 0) {
     return;

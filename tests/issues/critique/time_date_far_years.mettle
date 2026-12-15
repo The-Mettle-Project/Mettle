@@ -1,0 +1,9 @@
+import "std/io";
+import "std/datetime";
+fn main() -> int32 {
+  var a: DateTime = time_date(3000, 2, 28, 23, 59, 59);
+  var b: DateTime = time_date(1500, 13, 1, 0, 0, 0);
+  var c: DateTime = time_date(2026, 12, 15, 5, 30, 0);
+  println("{a.year}-{a.month}-{a.day} {a.hour}:{a.minute}:{a.second} {b.year}-{b.month}-{b.day} {c.year}-{c.month}-{c.day} {c.weekday} {c.hour}:{c.minute}");
+  return 0;
+}

@@ -709,7 +709,7 @@ size_t diag_expanded_column(const char *in, size_t column, size_t tab_width) {
   for (const char *p = in; *p && index + 1 < column; p++, index++) {
     if (*p == '\t') {
       display += tab_width - (display % tab_width);
-    } else {
+    } else if (((unsigned char)*p & 0xC0u) != 0x80u) {
       display++;
     }
   }

@@ -201,12 +201,14 @@ int ir_comptime_run_tests(IRProgram *program, ErrorReporter *reporter,
       continue;
     }
     ir_interp_recheck_inferred_purity(machine, 1);
+    ir_interp_echo_output(machine, 1);
     if (ir_trace_collecting()) {
       ir_trace_begin(ict_display_name(fn->name));
     }
     IRInterpValue result = {0};
     IRInterpStatus status =
         ir_interp_run(machine, fn, NULL, 0, &result, ICT_TEST_FUEL);
+    fflush(stdout);
     if (ir_trace_collecting() && g_trace_rules_hook &&
         !g_trace_rules_hook(g_trace_rules_context, display)) {
       totals.failed++;
@@ -315,6 +317,9 @@ int ir_comptime_run_tests(IRProgram *program, ErrorReporter *reporter,
            filter ? "'" : "");
   }
 
+  if (discovered == 0 && filter) {
+    return 1;
+  }
   return totals.failed > 0 ? 1 : 0;
 }
 

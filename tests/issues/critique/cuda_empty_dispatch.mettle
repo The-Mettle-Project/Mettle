@@ -1,0 +1,16 @@
+import "std/io";
+import "std/gpu";
+
+kernel(block = 64) fill(out: int32*, n: int32) {
+  var i: int32 = block.x * block_dim.x + thread.x;
+  if (i < n) { out[i] = 1; }
+}
+
+fn main() -> int32 {
+  if (gpu_init() == 0) { println("no gpu"); return 1; }
+  var dev: int64 = gpu_malloc(64);
+  var n: int32 = 0;
+  dispatch fill[work: n](dev, n);
+  println("survived");
+  return 0;
+}

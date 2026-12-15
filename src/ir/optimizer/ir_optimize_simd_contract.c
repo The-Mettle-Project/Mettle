@@ -1476,7 +1476,67 @@ static int ir_simd_bail_int16_elements(IrSimdBail *d) {
   return 0;
 }
 
+static const char *ir_simd_address_root(const IRFunction *f, size_t begin,
+                                        size_t at, const IROperand *address) {
+  if (address->kind == IR_OPERAND_SYMBOL) {
+    return address->name;
+  }
+  if (address->kind != IR_OPERAND_TEMP || !address->name) {
+    return NULL;
+  }
+  for (size_t k = at; k > begin; k--) {
+    const IRInstruction *producer = &f->instructions[k - 1];
+    if (producer->dest.name && strcmp(producer->dest.name, address->name) == 0) {
+      if ((producer->op == IR_OP_BINARY || producer->op == IR_OP_ASSIGN) &&
+          producer->lhs.kind == IR_OPERAND_SYMBOL) {
+        return producer->lhs.name;
+      }
+      return NULL;
+    }
+  }
+  return NULL;
+}
+
+static const char *ir_simd_chased_pointer(const IRFunction *f, size_t begin,
+                                          size_t end) {
+  for (size_t i = begin; i < end && i < f->instruction_count; i++) {
+    const IRInstruction *load = &f->instructions[i];
+    if (load->op != IR_OP_LOAD || !load->dest.name) {
+      continue;
+    }
+    const char *root = ir_simd_address_root(f, begin, i, &load->lhs);
+    if (!root) {
+      continue;
+    }
+    if (load->dest.kind == IR_OPERAND_SYMBOL &&
+        strcmp(load->dest.name, root) == 0) {
+      return root;
+    }
+    for (size_t j = i + 1; j < end && j < f->instruction_count; j++) {
+      const IRInstruction *write = &f->instructions[j];
+      if (write->op == IR_OP_ASSIGN && write->dest.kind == IR_OPERAND_SYMBOL &&
+          write->dest.name && strcmp(write->dest.name, root) == 0 &&
+          write->lhs.name && strcmp(write->lhs.name, load->dest.name) == 0) {
+        return root;
+      }
+    }
+  }
+  return NULL;
+}
+
 static int ir_simd_bail_reloaded_base(IrSimdBail *d) {
+  const char *chased = ir_simd_chased_pointer(d->function, d->begin, d->end);
+  if (chased) {
+    snprintf(d->reason, d->reason_cap,
+             "each iteration reads the address of the next element out of the "
+             "current one and stores it in `%s`, so an iteration cannot start "
+             "until the one before it has finished its load",
+             chased);
+    snprintf(d->fix, d->fix_cap,
+             "keep the elements in an array or slice and loop over indices");
+    ir_simd_diag(d, IR_SIMD_BAIL_RELOADED_BASE);
+    return 1;
+  }
   if (d->reloaded_base_count > 0 &&
       d->load_count + d->store_count > d->reloaded_base_count) {
     snprintf(d->reason, d->reason_cap,

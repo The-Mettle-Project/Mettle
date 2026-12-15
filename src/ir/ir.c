@@ -4503,6 +4503,26 @@ static int ir_gpu_graph_fail(IRGpuGraphBuilder *builder, const char *fmt, ...) {
   return 0;
 }
 
+static void ir_gpu_graph_note_caller(IRGpuGraphBuilder *builder,
+                                     const IRFunction *caller,
+                                     const IRInstruction *call) {
+  if (!builder || !builder->error || !*builder->error || !caller) {
+    return;
+  }
+  size_t old_length = strlen(*builder->error);
+  char step[320];
+  snprintf(step, sizeof(step), "\n  called from '%s' at %s:%zu",
+           caller->name ? caller->name : "?",
+           call->location.filename ? call->location.filename : "?",
+           call->location.line);
+  char *grown = realloc(*builder->error, old_length + strlen(step) + 1);
+  if (!grown) {
+    return;
+  }
+  memcpy(grown + old_length, step, strlen(step) + 1);
+  *builder->error = grown;
+}
+
 static long ir_gpu_graph_function_index(const IRProgram *program,
                                         const char *name) {
   if (!program || !name) return -1;
@@ -7004,10 +7024,14 @@ static int ir_gpu_graph_visit(IRGpuGraphBuilder *builder, size_t index) {
     long callee_index =
         ir_gpu_graph_function_index(program, instruction->text);
     if (callee_index < 0) {
-      return ir_gpu_graph_fail(
-          builder, "GPU device function '%s' calls external or missing '%s'",
+      ir_gpu_graph_fail(
+          builder,
+          "GPU device function '%s' calls '%s', which is outside the program "
+          "(a C or runtime function); device code cannot call host code",
           function->name ? function->name : "?",
           instruction->text ? instruction->text : "?");
+      ir_gpu_graph_note_caller(builder, function, instruction);
+      return 0;
     }
     IRFunction *callee = program->functions[(size_t)callee_index];
     if (callee->is_kernel) {
@@ -7016,7 +7040,10 @@ static int ir_gpu_graph_visit(IRGpuGraphBuilder *builder, size_t index) {
           function->name ? function->name : "?",
           callee->name ? callee->name : "?");
     }
-    if (!ir_gpu_graph_visit(builder, (size_t)callee_index)) return 0;
+    if (!ir_gpu_graph_visit(builder, (size_t)callee_index)) {
+      ir_gpu_graph_note_caller(builder, function, instruction);
+      return 0;
+    }
   }
   builder->state[index] = 2;
   builder->graph->order[builder->graph->count++] = index;

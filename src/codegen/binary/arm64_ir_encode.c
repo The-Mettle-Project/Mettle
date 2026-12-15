@@ -6029,8 +6029,11 @@ static int arm64_object_emit_global(Arm64ObjectContext *object,
 
   if (symbol->type->kind == MTLC_TYPE_STRUCT ||
       symbol->type->kind == MTLC_TYPE_ARRAY) {
-    return arm64_object_emit_aggregate(object, symbol, link_name, data_section,
-                                       bss_section);
+    int read_only = symbol->is_declared_const && symbol->has_initializer &&
+                    symbol->init_reloc_count == 0;
+    return arm64_object_emit_aggregate(
+        object, symbol, link_name,
+        read_only ? object->rodata_section : data_section, bss_section);
   }
 
   if (symbol->type->kind == MTLC_TYPE_POINTER && symbol->has_initializer &&

@@ -591,6 +591,7 @@ void type_checker_warn_unused_locals(TypeChecker *checker) {
                                              s->name);
     error_reporter_add_warning_span_suggestion(
         checker->error_reporter, ERROR_SEMANTIC, span, msg, suggestion);
+    error_reporter_set_last_code(checker->error_reporter, "M0141");
   }
 }
 
@@ -1315,6 +1316,38 @@ void type_checker_report_missing_variant(TypeChecker *checker,
   free(closest);
 }
 
+static int type_checker_private_elsewhere(TypeChecker *checker,
+                                          const char *name, char *out,
+                                          size_t capacity) {
+  const Scope *global =
+      checker->symbol_table ? checker->symbol_table->global_scope : NULL;
+  size_t length = strlen(name);
+  for (size_t i = 0; global && i < global->symbol_count; i++) {
+    const Symbol *symbol = global->symbols[i];
+    const char *candidate = symbol ? symbol->name : NULL;
+    size_t candidate_length = candidate ? strlen(candidate) : 0;
+    if (!candidate || strncmp(candidate, "__import_", 9) != 0 ||
+        candidate_length <= length + 9 ||
+        strcmp(candidate + candidate_length - length, name) != 0 ||
+        candidate[candidate_length - length - 1] != '_') {
+      continue;
+    }
+    if (symbol->decl_file) {
+      snprintf(out, capacity,
+               "'%s' is declared in %s but not exported; mark it `export` "
+               "there to use it here",
+               name, symbol->decl_file);
+    } else {
+      snprintf(out, capacity,
+               "'%s' is declared in an imported module but not exported; "
+               "mark it `export` there to use it here",
+               name);
+    }
+    return 1;
+  }
+  return 0;
+}
+
 void type_checker_report_undefined_symbol(TypeChecker *checker,
                                           SourceLocation location,
                                           const char *symbol_name,
@@ -1401,6 +1434,10 @@ void type_checker_report_undefined_symbol(TypeChecker *checker,
       snprintf(suggestion, sizeof(suggestion), "%s", foreign);
     } else if (type_checker_stdlib_import_hint(symbol_name, suggestion,
                                                sizeof(suggestion))) {
+      free(closest);
+    } else if (type_checker_private_elsewhere(checker, symbol_name,
+                                              suggestion,
+                                              sizeof(suggestion))) {
       free(closest);
     } else if (closest) {
       snprintf(suggestion, sizeof(suggestion),

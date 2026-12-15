@@ -169,7 +169,11 @@ A `bool` operand converts to the other operand's type.
 > widening reads them. `tests/test_mixed_signed_unsigned.mettle` pins the
 > behaviour. C would pick `unsigned` in both orders.
 
-```mettle run
+The compiler warns (M0139) where `+`, `-`, `*`, `/` or `%` meets a signed and
+an unsigned operand of one width, neither a literal, and the signed operand is
+not known to be non-negative.
+
+```mettle run warns=M0139
 import "std/io";
 
 fn main() -> int32 {
