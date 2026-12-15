@@ -4436,14 +4436,9 @@ static int ir_lower_member_or_index(IRLoweringContext *context,
               }
             }
           }
-          Symbol *variant_sym =
-              symbol_table_lookup(context->symbol_table, m->member);
-          if (variant_sym && variant_sym->kind == SYMBOL_CONSTANT) {
-            *out_value = ir_operand_int(variant_sym->data.constant.value);
-            return 1;
-          }
+          Symbol *variant_sym = symbol_table_enum_constructor(
+              context->symbol_table, enum_type, m->member);
           if (variant_sym &&
-              variant_sym->kind == SYMBOL_TAGGED_ENUM_CONSTRUCTOR &&
               variant_sym->data.constructor.payload_type == NULL) {
             return ir_emit_tagged_enum_construct(context, function, variant_sym,
                                                  NULL, expression->location,

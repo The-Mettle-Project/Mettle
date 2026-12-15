@@ -4,6 +4,6 @@ fn make<T>() -> T {
 }
 
 fn main() -> int32 {
-  var n: int32 = make();
-  return n;
+  make();
+  return 0;
 }

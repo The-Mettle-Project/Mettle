@@ -132,6 +132,7 @@ typedef struct {
   int had_error;
   int guarded;
   MemArmNull arm_null;
+  struct MemExit *exits;
   SmtCtx *smt;
   SmtTerm path;
   const ASTNode **name_memo_nodes;
@@ -2893,6 +2894,8 @@ static int mem_is_leaf_without_data(const ASTNode *expr) {
   }
 }
 
+static void mem_walk_value_scope(MemCtx *ctx, ValueScope *scope);
+
 static void mem_walk_expr(MemCtx *ctx, ASTNode *expr) {
   if (!expr || mem_is_leaf_without_data(expr)) {
     return;
@@ -2929,7 +2932,7 @@ static void mem_walk_expr(MemCtx *ctx, ASTNode *expr) {
     mem_walk_func_ptr_call(ctx, (FuncPtrCall *)expr->data);
     return;
   case AST_VALUE_SCOPE:
-    mem_walk_statement(ctx, ((ValueScope *)expr->data)->body);
+    mem_walk_value_scope(ctx, (ValueScope *)expr->data);
     return;
   default:
     for (size_t i = 0; i < expr->child_count; i++) {
@@ -3421,6 +3424,85 @@ static void mem_path_join(MemCtx *ctx, const MemPath *a, const MemPath *b) {
   }
 }
 
+typedef enum { MEM_EXIT_LOOP, MEM_EXIT_SWITCH, MEM_EXIT_VALUE } MemExitKind;
+
+typedef struct MemExit {
+  struct MemExit *outer;
+  MemExitKind kind;
+  int scope_id;
+  int reached;
+  MemPath state;
+} MemExit;
+
+static void mem_exit_open(MemCtx *ctx, MemExit *into, MemExitKind kind,
+                          int scope_id) {
+  memset(into, 0, sizeof(*into));
+  into->outer = ctx->exits;
+  into->kind = kind;
+  into->scope_id = scope_id;
+  ctx->exits = into;
+}
+
+static void mem_exit_take(MemCtx *ctx, MemExit *into) {
+  if (!into->reached) {
+    into->reached = mem_path_save(ctx, &into->state);
+    return;
+  }
+  g_mem_join_smt = ctx->smt;
+  for (size_t i = 0; i < into->state.count && i < ctx->local_count; i++) {
+    MemLocal held = into->state.locals[i];
+    mem_local_join(&into->state.locals[i], &held, &ctx->locals[i]);
+  }
+}
+
+static int mem_exit_is_target(const MemExit *into, const ASTNode *jump) {
+  if (jump->type == AST_YIELD_STATEMENT) {
+    return into->kind == MEM_EXIT_VALUE &&
+           into->scope_id == ((const YieldStatement *)jump->data)->scope_id;
+  }
+  if (jump->type == AST_FALLTHROUGH_STATEMENT) {
+    return into->kind == MEM_EXIT_SWITCH;
+  }
+  if (into->kind != MEM_EXIT_LOOP) {
+    return 0;
+  }
+  return !jump->data ||
+         !((const LoopControlStatement *)jump->data)->target_label;
+}
+
+static void mem_note_jump(MemCtx *ctx, const ASTNode *jump) {
+  for (MemExit *into = ctx->exits; into; into = into->outer) {
+    mem_exit_take(ctx, into);
+    if (mem_exit_is_target(into, jump)) {
+      return;
+    }
+  }
+}
+
+static void mem_exit_close(MemCtx *ctx, MemExit *from) {
+  ctx->exits = from->outer;
+  g_mem_join_smt = ctx->smt;
+  for (size_t i = 0; from->reached && i < from->state.count &&
+                     i < ctx->local_count;
+       i++) {
+    MemLocal now = ctx->locals[i];
+    MemLocal *local = &ctx->locals[i];
+    mem_local_join(local, &now, &from->state.locals[i]);
+    local->out_of_scope = now.out_of_scope;
+    local->freed = now.freed;
+    local->freed_when = now.freed_when;
+    local->freed_loc = now.freed_loc;
+    local->freed_via = now.freed_via;
+    local->freed_alias = now.freed_alias;
+    local->freed_realloc = now.freed_realloc;
+    local->ever_freed = now.ever_freed;
+    local->handed_over = now.handed_over;
+    local->handover_loc = now.handover_loc;
+    local->handover_via = now.handover_via;
+  }
+  mem_path_free(&from->state);
+}
+
 static void mem_apply_arm_fact(MemCtx *ctx, const MemArmNull *fact,
                                size_t arm_index) {
   if (!fact || fact->slot == 0 || fact->slot > ctx->local_count ||
@@ -3680,6 +3762,13 @@ static void mem_walk_if(MemCtx *ctx, IfStatement *if_stmt) {
   free(arms);
 }
 
+static void mem_walk_value_scope(MemCtx *ctx, ValueScope *scope) {
+  MemExit exits;
+  mem_exit_open(ctx, &exits, MEM_EXIT_VALUE, scope->scope_id);
+  mem_walk_statement(ctx, scope->body);
+  mem_exit_close(ctx, &exits);
+}
+
 static void mem_walk_loop_body(MemCtx *ctx, ASTNode *condition, ASTNode *body,
                                ASTNode *increment) {
   ASTNode *arms[1] = {body};
@@ -3690,7 +3779,10 @@ static void mem_walk_loop_body(MemCtx *ctx, ASTNode *condition, ASTNode *body,
     guard = condition ? mem_condition_term(ctx, condition)
                       : smt_true(ctx->smt);
   }
+  MemExit exits;
+  mem_exit_open(ctx, &exits, MEM_EXIT_LOOP, 0);
   mem_walk_arms_on(ctx, arms, 1, 0, ctx->smt ? &guard : NULL);
+  mem_exit_close(ctx, &exits);
 }
 
 static void mem_note_field_store(MemCtx *ctx, ASTNode *target,
@@ -4010,8 +4102,16 @@ static void mem_walk_statement(MemCtx *ctx, ASTNode *statement) {
         mem_collect_param_store(ctx, source);
       }
     }
+    if (yield) {
+      mem_note_jump(ctx, statement);
+    }
     return;
   }
+  case AST_BREAK_STATEMENT:
+  case AST_CONTINUE_STATEMENT:
+  case AST_FALLTHROUGH_STATEMENT:
+    mem_note_jump(ctx, statement);
+    return;
   case AST_VALUE_SCOPE:
     mem_walk_expr(ctx, statement);
     return;
@@ -4089,7 +4189,10 @@ static void mem_walk_statement(MemCtx *ctx, ASTNode *statement) {
         has_default = 1;
       }
     }
+    MemExit exits;
+    mem_exit_open(ctx, &exits, MEM_EXIT_SWITCH, 0);
     mem_walk_arms(ctx, arms, arm_count, has_default);
+    mem_exit_close(ctx, &exits);
     free(arms);
     return;
   }

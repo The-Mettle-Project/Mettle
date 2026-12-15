@@ -225,6 +225,7 @@ typedef struct Symbol {
   ComptimeValue comptime_value;
   struct ASTNode *constant_initializer;
   int is_comptime_binding;
+  const Type *shared_with;
   union {
     struct {
       int register_id;
@@ -273,6 +274,8 @@ int symbol_table_declare_forward(SymbolTable *table, Symbol *symbol);
 int symbol_table_resolve_forward_declaration(SymbolTable *table,
                                              Symbol *symbol);
 int symbol_table_validate_declaration(SymbolTable *table, Symbol *symbol);
+Symbol *symbol_table_enum_constructor(SymbolTable *table, const Type *enum_type,
+                                      const char *variant);
 Scope *symbol_table_get_current_scope(SymbolTable *table);
 
 char *symbol_table_suggest_similar(SymbolTable *table, const char *name,
@@ -326,6 +329,7 @@ size_t type_field_count(const Type *type);
 int type_field_at(const Type *type, size_t index, TypeField *out);
 int type_field_by_name(const Type *type, const char *name, TypeField *out);
 
+int type_enum_member_value(const Type *type, const char *name, long long *out);
 int type_alloc_enum_members(Type *type, size_t count);
 int type_set_enum_member(Type *type, size_t index, const char *name,
                          long long value);

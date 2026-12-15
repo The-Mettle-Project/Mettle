@@ -1406,27 +1406,23 @@ static int type_checker_check_switch_exhaustive(
     int seen_default, const long long *case_values,
     size_t case_value_count) {
   if (switch_type->kind == TYPE_ENUM && !seen_default) {
-    Scope *global = checker->symbol_table->global_scope;
     long long *sorted = malloc((case_value_count + 1u) * sizeof(long long));
     if (!sorted) {
       return 0;
     }
     memcpy(sorted, case_values, case_value_count * sizeof(long long));
     qsort(sorted, case_value_count, sizeof(long long), case_value_order);
-    for (size_t i = 0; i < global->symbol_count; i++) {
-      Symbol *sym = global->symbols[i];
-      if (!sym || sym->kind != SYMBOL_CONSTANT || sym->type != switch_type) {
-        continue;
-      }
+    for (size_t i = 0; i < switch_type->enum_member_count; i++) {
+      const char *member = switch_type->enum_member_names[i];
       int covered = case_value_listed(sorted, case_value_count,
-                                      sym->data.constant.value);
+                                      switch_type->enum_member_values[i]);
       if (!covered) {
         free(sorted);
         type_checker_set_error_at_location(
             checker, statement->location,
             "Non-exhaustive switch on '%s': variant '%s' not covered; "
             "add a 'case %s:' arm or a 'default:' arm",
-            switch_type->name, sym->name, sym->name);
+            switch_type->name, member, member);
         return 0;
       }
     }
@@ -1595,13 +1591,9 @@ int type_checker_check_switch_statement(TypeChecker *checker,
           if (cma_obj && cma_obj->name) {
             Symbol *enum_sym =
                 type_checker_resolve_identifier(checker, cma_obj);
-            if (enum_sym && enum_sym->kind == SYMBOL_ENUM) {
-              Symbol *vsym =
-                  symbol_table_lookup(checker->symbol_table, cma->member);
-              if (vsym && vsym->kind == SYMBOL_CONSTANT) {
-                case_value = vsym->data.constant.value;
-                case_eval_ok = 1;
-              }
+            if (enum_sym && enum_sym->kind == SYMBOL_ENUM && enum_sym->type) {
+              case_eval_ok = type_enum_member_value(enum_sym->type,
+                                                    cma->member, &case_value);
             }
           }
         }

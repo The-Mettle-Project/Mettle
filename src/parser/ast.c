@@ -179,6 +179,7 @@ static ASTNode *ast_clone_method_declaration(ASTNode *clone, const ASTNode *node
   dst->is_generic_instance = src->is_generic_instance;
   dst->instance_site = src->instance_site;
   dst->instance_written = src->instance_written;
+  dst->overload_name = src->overload_name;
   dst->name = ast_intern_string(src->name);
   dst->return_type = ast_intern_string(src->return_type);
   dst->return_type_count = src->return_type_count;
@@ -204,6 +205,8 @@ static ASTNode *ast_clone_method_declaration(ASTNode *clone, const ASTNode *node
   dst->type_params = ast_copy_string_array(src->type_params, src->type_param_count);
   dst->type_param_traits =
       ast_copy_string_array(src->type_param_traits, src->type_param_count);
+  dst->type_param_defaults =
+      ast_copy_string_array(src->type_param_defaults, src->type_param_count);
   dst->is_inline = src->is_inline;
   dst->is_inline_contract = src->is_inline_contract;
   dst->is_noinline = src->is_noinline;
@@ -329,6 +332,8 @@ static ASTNode *ast_clone_struct_declaration(ASTNode *clone, const ASTNode *node
   dst->type_params = ast_copy_string_array(src->type_params, src->type_param_count);
   dst->type_param_traits =
       ast_copy_string_array(src->type_param_traits, src->type_param_count);
+  dst->type_param_defaults =
+      ast_copy_string_array(src->type_param_defaults, src->type_param_count);
   if (src->field_count > 0) {
     dst->field_names = malloc(src->field_count * sizeof(char *));
     dst->field_types = malloc(src->field_count * sizeof(char *));
@@ -418,6 +423,7 @@ static ASTNode *ast_clone_function_call(ASTNode *clone, const ASTNode *node) {
   dst->task_entry_name = src->task_entry_name;
   dst->type_arg_count = src->type_arg_count;
   dst->is_function_reference = src->is_function_reference;
+  dst->receiver_is_first = src->receiver_is_first;
   dst->written_name = ast_intern_string(src->written_name);
   dst->is_indirect_call = src->is_indirect_call;
   dst->c_variadic_fixed = src->c_variadic_fixed;
@@ -480,6 +486,13 @@ static ASTNode *ast_clone_trait_declaration(ASTNode *clone, const ASTNode *node)
   dst->meta_decorator_count = src->meta_decorator_count;
   dst->implementors = src->implementors;
   dst->implementor_count = src->implementor_count;
+  dst->type_param_count = src->type_param_count;
+  dst->type_params =
+      ast_copy_string_array(src->type_params, src->type_param_count);
+  dst->type_param_traits =
+      ast_copy_string_array(src->type_param_traits, src->type_param_count);
+  dst->type_param_defaults =
+      ast_copy_string_array(src->type_param_defaults, src->type_param_count);
   dst->name = ast_intern_string(src->name);
   dst->is_exported = src->is_exported;
   dst->method_count = src->method_count;
@@ -511,6 +524,11 @@ static ASTNode *ast_clone_impl_declaration(ASTNode *clone, const ASTNode *node) 
   }
   dst->trait_name = ast_intern_string(src->trait_name);
   dst->for_type_name = ast_intern_string(src->for_type_name);
+  dst->type_param_count = src->type_param_count;
+  dst->type_params =
+      ast_copy_string_array(src->type_params, src->type_param_count);
+  dst->type_param_traits =
+      ast_copy_string_array(src->type_param_traits, src->type_param_count);
   dst->method_count = src->method_count;
   if (src->method_count > 0) {
     dst->methods = malloc(src->method_count * sizeof(ASTNode *));
@@ -1218,6 +1236,10 @@ static ASTNode *ast_clone_enum_declaration(ASTNode *clone, const ASTNode *node) 
   dst->variants = NULL;
   dst->type_param_count = src ? src->type_param_count : 0;
   dst->type_params = NULL;
+  dst->type_param_defaults =
+      src ? ast_copy_string_array(src->type_param_defaults,
+                                  src->type_param_count)
+          : NULL;
   if (dst->variant_count > 0) {
     dst->variants = malloc(dst->variant_count * sizeof(EnumVariant));
     if (!dst->variants) {
@@ -1227,6 +1249,8 @@ static ASTNode *ast_clone_enum_declaration(ASTNode *clone, const ASTNode *node) 
     }
     for (size_t i = 0; i < dst->variant_count; i++) {
       dst->variants[i].name = ast_intern_string(src->variants[i].name);
+      dst->variants[i].bare_name =
+          ast_intern_string(src->variants[i].bare_name);
       dst->variants[i].payload_type =
           ast_intern_string(src->variants[i].payload_type);
       dst->variants[i].value = src->variants[i].value
@@ -1263,6 +1287,7 @@ static ASTNode *ast_clone_match_statement(ASTNode *clone, const ASTNode *node) {
     return NULL;
   }
   dst->arm_count = src ? src->arm_count : 0;
+  dst->is_try = src ? src->is_try : 0;
   dst->arms = NULL;
   dst->expression =
       src && src->expression ? ast_clone_node(src->expression) : NULL;
@@ -1279,6 +1304,7 @@ static ASTNode *ast_clone_match_statement(ASTNode *clone, const ASTNode *node) {
     for (size_t i = 0; i < dst->arm_count; i++) {
       dst->arms[i].variant_name =
           ast_intern_string(src->arms[i].variant_name);
+      dst->arms[i].qualifier = ast_intern_string(src->arms[i].qualifier);
       dst->arms[i].binding_name =
           ast_intern_string(src->arms[i].binding_name);
       dst->arms[i].is_default = src->arms[i].is_default;
@@ -1459,6 +1485,8 @@ void ast_destroy_node(ASTNode *node) {
       }
       free(func_decl->type_params);
       free(func_decl->type_param_traits);
+      ast_free_string_array(func_decl->type_param_defaults,
+                            func_decl->type_param_count);
       free(func_decl->numerics_contract);
       free(func_decl->theorem_script);
       for (size_t i = 0; i < func_decl->captured_count; i++) {
@@ -1498,6 +1526,8 @@ void ast_destroy_node(ASTNode *node) {
       }
       free(struct_decl->type_params);
       free(struct_decl->type_param_traits);
+      ast_free_string_array(struct_decl->type_param_defaults,
+                            struct_decl->type_param_count);
       ast_destroy_node(struct_decl->composed_name);
       free(struct_decl);
     }
@@ -1522,10 +1552,13 @@ void ast_destroy_node(ASTNode *node) {
       if (enum_decl->variants) {
         for (size_t i = 0; i < enum_decl->variant_count; i++) {
           ast_free_string(enum_decl->variants[i].name);
+          ast_free_string(enum_decl->variants[i].bare_name);
           ast_free_string(enum_decl->variants[i].payload_type);
         }
         free(enum_decl->variants);
       }
+      ast_free_string_array(enum_decl->type_param_defaults,
+                            enum_decl->type_param_count);
       ast_free_string_array(enum_decl->type_params,
                             enum_decl->type_param_count);
       free(enum_decl);
@@ -1538,6 +1571,7 @@ void ast_destroy_node(ASTNode *node) {
       if (match->arms) {
         for (size_t i = 0; i < match->arm_count; i++) {
           ast_free_string(match->arms[i].variant_name);
+          ast_free_string(match->arms[i].qualifier);
           ast_free_string(match->arms[i].binding_name);
         }
         free(match->arms);
@@ -1550,6 +1584,12 @@ void ast_destroy_node(ASTNode *node) {
     TraitDeclaration *trait_decl = (TraitDeclaration *)node->data;
     if (trait_decl) {
       ast_free_string(trait_decl->name);
+      ast_free_string_array(trait_decl->type_params,
+                            trait_decl->type_param_count);
+      ast_free_string_array(trait_decl->type_param_traits,
+                            trait_decl->type_param_count);
+      ast_free_string_array(trait_decl->type_param_defaults,
+                            trait_decl->type_param_count);
       free(trait_decl->methods);
       free(trait_decl);
     }
@@ -1568,6 +1608,10 @@ void ast_destroy_node(ASTNode *node) {
     if (impl_decl) {
       ast_free_string(impl_decl->trait_name);
       ast_free_string(impl_decl->for_type_name);
+      ast_free_string_array(impl_decl->type_params,
+                            impl_decl->type_param_count);
+      ast_free_string_array(impl_decl->type_param_traits,
+                            impl_decl->type_param_count);
       free(impl_decl->methods);
       free(impl_decl);
     }
@@ -2144,6 +2188,7 @@ ASTNode *ast_create_function_declaration(const char *name, char **param_names,
   func_decl->link_name = NULL;
   func_decl->type_params = NULL;
   func_decl->type_param_traits = NULL;
+  func_decl->type_param_defaults = NULL;
   func_decl->type_param_count = 0;
   func_decl->is_inline = 0;
   func_decl->is_inline_contract = 0;
@@ -2178,6 +2223,7 @@ ASTNode *ast_create_function_declaration(const char *name, char **param_names,
   func_decl->instance_site = location;
   func_decl->instance_site.line = 0;
   func_decl->instance_written = NULL;
+  func_decl->overload_name = NULL;
   func_decl->rewrite_role = 0;
   func_decl->effects_with = NULL;
   func_decl->effects_with_count = 0;
@@ -2244,6 +2290,7 @@ ASTNode *ast_create_struct_declaration(const char *name, char **field_names,
   struct_decl->is_exported = 0;
   struct_decl->type_params = NULL;
   struct_decl->type_param_traits = NULL;
+  struct_decl->type_param_defaults = NULL;
   struct_decl->type_param_count = 0;
   struct_decl->composed_name = NULL;
   struct_decl->meta_decorators = NULL;
@@ -2339,6 +2386,7 @@ ASTNode *ast_create_enum_declaration(const char *name, EnumVariant *variants,
     }
     for (size_t i = 0; i < variant_count; i++) {
       enum_decl->variants[i].name = ast_intern_string(variants[i].name);
+      enum_decl->variants[i].bare_name = ast_intern_string(variants[i].name);
       enum_decl->variants[i].payload_type =
           ast_intern_string(variants[i].payload_type);
       enum_decl->variants[i].value = variants[i].value;
@@ -2351,6 +2399,7 @@ ASTNode *ast_create_enum_declaration(const char *name, EnumVariant *variants,
   }
 
   enum_decl->type_params = NULL;
+  enum_decl->type_param_defaults = NULL;
   enum_decl->type_param_count = 0;
 
   node->data = enum_decl;
@@ -2375,6 +2424,7 @@ ASTNode *ast_create_match_statement(ASTNode *expression, MatchArm *arms,
     ast_add_child(node, expression);
 
   match->arm_count = arm_count;
+  match->is_try = 0;
   if (arm_count > 0 && arms) {
     match->arms = malloc(arm_count * sizeof(MatchArm));
     if (!match->arms) {
@@ -2384,6 +2434,7 @@ ASTNode *ast_create_match_statement(ASTNode *expression, MatchArm *arms,
     }
     for (size_t i = 0; i < arm_count; i++) {
       match->arms[i].variant_name = ast_intern_string(arms[i].variant_name);
+      match->arms[i].qualifier = ast_intern_string(arms[i].qualifier);
       match->arms[i].binding_name = ast_intern_string(arms[i].binding_name);
       match->arms[i].body = arms[i].body;
       match->arms[i].is_default = arms[i].is_default;
@@ -2484,6 +2535,10 @@ ASTNode *ast_create_trait_declaration(const char *name,
   trait_decl->meta_decorator_count = 0;
   trait_decl->implementors = NULL;
   trait_decl->implementor_count = 0;
+  trait_decl->type_params = NULL;
+  trait_decl->type_param_traits = NULL;
+  trait_decl->type_param_defaults = NULL;
+  trait_decl->type_param_count = 0;
   node->data = trait_decl;
   return node;
 }
@@ -2506,6 +2561,9 @@ ASTNode *ast_create_impl_declaration(const char *trait_name,
   impl_decl->for_type_name = ast_intern_string(for_type_name);
   impl_decl->methods = NULL;
   impl_decl->method_count = 0;
+  impl_decl->type_params = NULL;
+  impl_decl->type_param_traits = NULL;
+  impl_decl->type_param_count = 0;
   node->data = impl_decl;
   return node;
 }
@@ -2563,6 +2621,7 @@ ASTNode *ast_create_call_expression(const char *function_name,
   call_expr->type_args = NULL;
   call_expr->type_arg_count = 0;
   call_expr->is_function_reference = 0;
+  call_expr->receiver_is_first = 0;
   call_expr->written_name = NULL;
   call_expr->is_indirect_call = 0;
   call_expr->callee_closure_env = NULL;
@@ -3066,6 +3125,7 @@ ASTNode *ast_create_method_call(ASTNode *object, const char *method_name,
   call_expr->type_args = NULL;
   call_expr->type_arg_count = 0;
   call_expr->is_function_reference = 0;
+  call_expr->receiver_is_first = 0;
   call_expr->written_name = NULL;
   call_expr->is_indirect_call = 0;
   call_expr->callee_closure_env = NULL;

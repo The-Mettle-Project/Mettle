@@ -716,7 +716,8 @@ int type_checker_process_tagged_enum(TypeChecker *checker,
 
   for (size_t i = 0; i < enum_decl->variant_count; i++) {
     if (!type_checker_register_variant_constructor(
-            checker, te, enum_decl->name, enum_decl->variants[i].name, i, 0)) {
+            checker, te, enum_decl->name, enum_decl->variants[i].name,
+            enum_decl->variants[i].bare_name, i, 0)) {
       return 0;
     }
   }
@@ -742,6 +743,7 @@ static Symbol *type_checker_make_variant_constructor(Type *te,
 int type_checker_register_variant_constructor(TypeChecker *checker, Type *te,
                                               const char *enum_name,
                                               const char *variant_name,
+                                              const char *bare_name,
                                               size_t index, int from_generic) {
   size_t qualified_len = strlen(enum_name) + 2 + strlen(variant_name) + 1;
   char *qualified = malloc(qualified_len);
@@ -758,10 +760,12 @@ int type_checker_register_variant_constructor(TypeChecker *checker, Type *te,
     symbol_table_insert(checker->symbol_table, ctor);
   }
   free(qualified);
-  Symbol *bare = symbol_table_lookup(checker->symbol_table, variant_name);
+  if (type_checker_name_is_declared(checker, bare_name)) {
+    return 1;
+  }
+  Symbol *bare = symbol_table_lookup(checker->symbol_table, bare_name);
   if (!bare) {
-    Symbol *ctor =
-        type_checker_make_variant_constructor(te, variant_name, index);
+    Symbol *ctor = type_checker_make_variant_constructor(te, bare_name, index);
     if (!ctor) {
       return 0;
     }
@@ -813,48 +817,6 @@ static size_t type_checker_split_type_args(const char *text, char ***out) {
   return count;
 }
 
-static char *type_checker_mangle_generic_enum_name(const char *base,
-                                                   char **args,
-                                                   size_t count) {
-  size_t len = strlen(base) + 1;
-  for (size_t i = 0; i < count; i++) len += 2 + strlen(args[i]) * 4;
-  char *result = malloc(len);
-  if (!result) return NULL;
-  size_t pos = strlen(base);
-  memcpy(result, base, pos);
-  for (size_t i = 0; i < count; i++) {
-    result[pos++] = '_';
-    result[pos++] = '_';
-    for (const char *p = args[i]; *p; p++) {
-      if (*p == '*') {
-        memcpy(result + pos, "_ptr", 4);
-        pos += 4;
-      } else if (!isalnum((unsigned char)*p) && *p != '_') {
-        result[pos++] = '_';
-      } else {
-        result[pos++] = *p;
-      }
-    }
-  }
-  result[pos] = '\0';
-  if (count > 0) {
-    size_t written_length = strlen(base) + 3;
-    for (size_t i = 0; i < count; i++) written_length += strlen(args[i]) + 2;
-    char *written = malloc(written_length);
-    if (written) {
-      size_t at = (size_t)snprintf(written, written_length, "%s<", base);
-      for (size_t i = 0; i < count; i++) {
-        at += (size_t)snprintf(written + at, written_length - at, "%s%s",
-                               i ? ", " : "", args[i]);
-      }
-      snprintf(written + at, written_length - at, ">");
-      type_written_name_register(result, written);
-      free(written);
-    }
-  }
-  return result;
-}
-
 Type *type_checker_instantiate_generic_enum(TypeChecker *checker,
                                                     const char *generic_name,
                                                     const char *type_arg_str) {
@@ -867,7 +829,7 @@ Type *type_checker_instantiate_generic_enum(TypeChecker *checker,
     return NULL;
 
   char *mangled =
-      type_checker_mangle_generic_enum_name(generic_name, args, arg_count);
+      mono_mangle_name(generic_name, args, arg_count);
   if (!mangled) {
     for (size_t i = 0; i < arg_count; i++) free(args[i]);
     free(args);
@@ -920,6 +882,7 @@ Type *type_checker_instantiate_generic_enum(TypeChecker *checker,
   }
   for (size_t i = 0; i < tmpl->variant_count; i++) {
     concrete_variants[i].name = tmpl->variants[i].name;
+    concrete_variants[i].bare_name = tmpl->variants[i].bare_name;
     concrete_variants[i].value = NULL;
     concrete_variants[i].payload_type = mono_substitute_type_params(
         tmpl->variants[i].payload_type, tmpl->type_params, args, arg_count);
@@ -1016,7 +979,8 @@ static int type_checker_fill_lazy_enum(TypeChecker *checker, size_t index) {
   }
   for (size_t i = 0; ok && i < lazy.decl.variant_count; i++) {
     ok = type_checker_register_variant_constructor(
-        checker, lazy.te, lazy.te->name, lazy.decl.variants[i].name, i, 1);
+        checker, lazy.te, lazy.te->name, lazy.decl.variants[i].name,
+        lazy.decl.variants[i].bare_name, i, 1);
   }
   type_checker_free_lazy_enum(&lazy);
   return ok;
@@ -1504,19 +1468,20 @@ int type_checker_process_enum_declaration(TypeChecker *checker,
       }
     }
 
-    if (symbol_table_lookup_current_scope(checker->symbol_table,
-                                          variant->name)) {
-      type_checker_report_duplicate_declaration(
-          checker, enum_decl_node->location, variant->name);
-      return 0;
+    for (size_t earlier = 0; earlier < i; earlier++) {
+      if (strcmp(enum_decl->variants[earlier].name, variant->name) == 0) {
+        type_checker_set_error_at_location(
+            checker, enum_decl_node->location,
+            "Enum '%s' declares variant '%s' twice", enum_decl->name,
+            variant->name);
+        return 0;
+      }
     }
 
-    Symbol *sym = symbol_create(variant->name, SYMBOL_CONSTANT, new_enum_type);
-    if (!sym)
+    if (!type_checker_declare_enum_constant(checker, new_enum_type,
+                                            variant->bare_name, current_val)) {
       return 0;
-    sym->data.constant.value = current_val;
-    sym->is_initialized = 1;
-    symbol_table_insert(checker->symbol_table, sym);
+    }
     type_set_enum_member(new_enum_type, i, variant->name, current_val);
     current_val++;
   }

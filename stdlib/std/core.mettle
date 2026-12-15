@@ -11,3 +11,150 @@ export enum Option<T> {
 export fn std_ok() -> int32 {
   return 0;
 }
+
+export fn Result_is_ok<T, E>(r: Result<T, E>) -> bool {
+  match (r) {
+    case Ok(_): { return true; }
+    case Err(_): { return false; }
+  }
+}
+
+export fn Result_is_err<T, E>(r: Result<T, E>) -> bool {
+  match (r) {
+    case Ok(_): { return false; }
+    case Err(_): { return true; }
+  }
+}
+
+export fn Result_ok<T, E>(r: Result<T, E>) -> Option<T> {
+  match (r) {
+    case Ok(value): { return Some(value); }
+    case Err(_): { return None; }
+  }
+}
+
+export fn Result_err<T, E>(r: Result<T, E>) -> Option<E> {
+  match (r) {
+    case Ok(_): { return None; }
+    case Err(error): { return Some(error); }
+  }
+}
+
+export fn Result_unwrap<T, E>(r: Result<T, E>) -> T {
+  match (r) {
+    case Ok(value): { return value; }
+    case Err(_): { panic("unwrap of an Err"); }
+  }
+}
+
+export fn Result_expect<T, E>(r: Result<T, E>, what: string) -> T {
+  match (r) {
+    case Ok(value): { return value; }
+    case Err(_): { panic(what); }
+  }
+}
+
+export fn Result_unwrap_err<T, E>(r: Result<T, E>) -> E {
+  match (r) {
+    case Ok(_): { panic("unwrap_err of an Ok"); }
+    case Err(error): { return error; }
+  }
+}
+
+export fn Result_unwrap_or<T, E>(r: Result<T, E>, fallback: T) -> T {
+  match (r) {
+    case Ok(value): { return value; }
+    case Err(_): { return fallback; }
+  }
+}
+
+export fn Result_map<T, E, U>(r: Result<T, E>, f: Fn(T) -> U) -> Result<U, E> {
+  match (r) {
+    case Ok(value): { return Ok(f(value)); }
+    case Err(error): { return Err(error); }
+  }
+}
+
+export fn Result_map_err<T, E, F>(r: Result<T, E>, f: Fn(E) -> F) -> Result<T, F> {
+  match (r) {
+    case Ok(value): { return Ok(value); }
+    case Err(error): { return Err(f(error)); }
+  }
+}
+
+export fn Result_and_then<T, E, U>(r: Result<T, E>, f: Fn(T) -> Result<U, E>) -> Result<U, E> {
+  match (r) {
+    case Ok(value): { return f(value); }
+    case Err(error): { return Err(error); }
+  }
+}
+
+export fn Result_or_else<T, E, F>(r: Result<T, E>, f: Fn(E) -> Result<T, F>) -> Result<T, F> {
+  match (r) {
+    case Ok(value): { return Ok(value); }
+    case Err(error): { return f(error); }
+  }
+}
+
+export fn Option_is_some<T>(o: Option<T>) -> bool {
+  match (o) {
+    case Some(_): { return true; }
+    case None: { return false; }
+  }
+}
+
+export fn Option_is_none<T>(o: Option<T>) -> bool {
+  match (o) {
+    case Some(_): { return false; }
+    case None: { return true; }
+  }
+}
+
+export fn Option_unwrap<T>(o: Option<T>) -> T {
+  match (o) {
+    case Some(value): { return value; }
+    case None: { panic("unwrap of None"); }
+  }
+}
+
+export fn Option_expect<T>(o: Option<T>, what: string) -> T {
+  match (o) {
+    case Some(value): { return value; }
+    case None: { panic(what); }
+  }
+}
+
+export fn Option_unwrap_or<T>(o: Option<T>, fallback: T) -> T {
+  match (o) {
+    case Some(value): { return value; }
+    case None: { return fallback; }
+  }
+}
+
+export fn Option_ok_or<T, E>(o: Option<T>, error: E) -> Result<T, E> {
+  match (o) {
+    case Some(value): { return Ok(value); }
+    case None: { return Err(error); }
+  }
+}
+
+export fn Option_map<T, U>(o: Option<T>, f: Fn(T) -> U) -> Option<U> {
+  match (o) {
+    case Some(value): { return Some(f(value)); }
+    case None: { return None; }
+  }
+}
+
+export fn Option_and_then<T, U>(o: Option<T>, f: Fn(T) -> Option<U>) -> Option<U> {
+  match (o) {
+    case Some(value): { return f(value); }
+    case None: { return None; }
+  }
+}
+
+export fn Option_or_else<T>(o: Option<T>, f: Fn() -> Option<T>) -> Option<T> {
+  match (o) {
+    case Some(value): { return Some(value); }
+    case None: { return f(); }
+  }
+}

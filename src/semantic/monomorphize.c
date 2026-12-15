@@ -1,4 +1,7 @@
 #include "monomorphize.h"
+#include "generic_forms.h"
+#include "import_resolver.h"
+#include "overloads.h"
 #include "type_checker.h"
 #include "codegen/target.h"
 #include "common.h"
@@ -15,6 +18,8 @@ typedef struct {
   char *name;
   ASTNode **methods;
   size_t method_count;
+  char **type_params;
+  size_t type_param_count;
 } TraitDef;
 
 typedef struct {
@@ -22,6 +27,9 @@ typedef struct {
   char *for_type_name;
   ASTNode **methods;
   size_t method_count;
+  char **type_params;
+  char **type_param_traits;
+  size_t type_param_count;
 } TraitImpl;
 
 typedef struct {
@@ -65,6 +73,9 @@ typedef struct {
   const char **enum_uses;
   size_t enum_use_count;
   SourceLocation emitting_site;
+  const char *expected_type;
+  const char *return_type;
+  int has_operators;
 } MonoContext;
 
 static char *substitute_type_string(const char *type_str, char **param_names,
@@ -75,6 +86,19 @@ static void substitute_types_in_ast(ASTNode *node, char **param_names,
                                     MonoContext *ctx);
 static GenericDef *find_generic_def(MonoContext *ctx, const char *name);
 
+typedef struct MonoTypeBinding MonoTypeBinding;
+static int mono_unify(const char *pattern, const char *actual, char **params,
+                      size_t count, MonoTypeBinding *bindings);
+static int mono_same_type(const char *a, const char *b);
+static char *mono_written_form(MonoContext *ctx, char *text);
+static MonoTypeBinding *mono_match_impl(MonoContext *ctx, const TraitImpl *impl,
+                                        const char *type_name);
+static void mono_release_bindings(MonoTypeBinding *bindings, size_t count);
+static ASTNode *mono_find_declaration(MonoContext *ctx, ASTNodeType type,
+                                      const char *name, size_t *cursor);
+static char *mono_substitute_written(const char *text, char **params,
+                                     char **args, size_t count);
+
 static int mono_is_type_query(const char *name) {
   return name && (strcmp(name, "sizeof") == 0 || strcmp(name, "typeof") == 0 ||
                   strcmp(name, "layoutof") == 0);
@@ -82,18 +106,158 @@ static int mono_is_type_query(const char *name) {
 
 static char *written_generic_name(const char *base, char **type_args,
                                   size_t type_arg_count);
+static int parse_generic_type_name(const char *type_str, char **out_base,
+                                   char ***out_args, size_t *out_arg_count);
+static void free_string_array(char **values, size_t count);
+
+static int mono_is_word_char(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+         (c >= '0' && c <= '9') || c == '_';
+}
+
+static int mono_nesting_step(const char *text, const char *p) {
+  if (*p == '<' || *p == '(')
+    return 1;
+  if (*p == ')')
+    return -1;
+  return *p == '>' && !(p > text && p[-1] == '-') ? -1 : 0;
+}
+
+static size_t mono_generic_extent(const char *text) {
+  int depth = 0;
+  for (const char *p = text; *p; p++) {
+    depth += mono_nesting_step(text, p);
+    if (depth == 0) {
+      return (size_t)(p - text) + 1;
+    }
+  }
+  return 0;
+}
 
 static char *mangle_name(const char *base, char **type_args,
-                           size_t type_arg_count) {
+                         size_t type_arg_count);
+
+char *mono_canonical_argument(const char *text) {
+  char *out = mettle_strdup(text);
+  size_t from = 0;
+  while (out && out[from]) {
+    size_t run = 0;
+    size_t extent;
+    char *piece;
+    char *base = NULL;
+    char **args = NULL;
+    size_t count = 0;
+    while (mono_is_word_char(out[from + run])) {
+      run++;
+    }
+    extent = run > 0 && out[from + run] == '<'
+                 ? mono_generic_extent(out + from + run)
+                 : 0;
+    if (extent == 0) {
+      from += run ? run : 1;
+      continue;
+    }
+    piece = mettle_strdup(out + from);
+    if (!piece) {
+      return out;
+    }
+    piece[run + extent] = '\0';
+    if (parse_generic_type_name(piece, &base, &args, &count)) {
+      char *mangled = mangle_name(base, args, count);
+      size_t length = strlen(mangled);
+      char *joined = malloc(from + length + strlen(out + from + run + extent) +
+                            1);
+      if (joined) {
+        memcpy(joined, out, from);
+        memcpy(joined + from, mangled, length);
+        strcpy(joined + from + length, out + from + run + extent);
+        free(out);
+        out = joined;
+      }
+      from += length;
+      free(mangled);
+      free(base);
+      free_string_array(args, count);
+    } else {
+      from += run + extent;
+    }
+    free(piece);
+  }
+  return out;
+}
+
+static char *mono_displayed_argument(const char *text) {
+  size_t capacity = strlen(text) * 2 + 64;
+  size_t used = 0;
+  char *out = malloc(capacity);
+  while (out && *text) {
+    char word[256];
+    const char *shown = NULL;
+    size_t run = 0;
+    size_t length;
+    while (mono_is_word_char(text[run])) {
+      run++;
+    }
+    if (run > 0 && run < sizeof(word)) {
+      memcpy(word, text, run);
+      word[run] = '\0';
+      shown = type_written_name(word);
+    }
+    run = run ? run : 1;
+    length = shown ? strlen(shown) : run;
+    if (used + length + 1 > capacity) {
+      char *grown = realloc(out, (used + length + 1) * 2);
+      if (!grown) {
+        break;
+      }
+      out = grown;
+      capacity = (used + length + 1) * 2;
+    }
+    memcpy(out + used, shown ? shown : text, length);
+    used += length;
+    text += run;
+  }
+  if (out) {
+    out[used] = '\0';
+  }
+  return out;
+}
+
+static void mono_register_written(const char *mangled, const char *base,
+                                  char **args, size_t count) {
+  char **shown = calloc(count + 1, sizeof(char *));
+  char *written;
+  for (size_t i = 0; shown && i < count; i++) {
+    shown[i] = mono_displayed_argument(args[i]);
+  }
+  written = shown ? written_generic_name(base, shown, count) : NULL;
+  if (written) {
+    type_written_name_register(mangled, written);
+  }
+  free(written);
+  if (shown) {
+    free_string_array(shown, count);
+  }
+}
+
+static char *mangle_name(const char *base, char **type_args,
+                         size_t type_arg_count) {
   size_t len = strlen(base);
+  char **canonical = calloc(type_arg_count + 1, sizeof(char *));
+  if (!canonical) {
+    return NULL;
+  }
   for (size_t i = 0; i < type_arg_count; i++) {
-    len += 2 + strlen(type_args[i]) * 4;
+    canonical[i] = mono_canonical_argument(type_args[i]);
+    len += 2 + strlen(canonical[i]) * 4;
   }
   len += 1;
 
   char *result = malloc(len + 64);
-  if (!result)
+  if (!result) {
+    free_string_array(canonical, type_arg_count);
     return NULL;
+  }
 
   size_t base_len = strlen(base);
   memcpy(result, base, base_len);
@@ -102,7 +266,7 @@ static char *mangle_name(const char *base, char **type_args,
   for (size_t i = 0; i < type_arg_count; i++) {
     result[pos++] = '_';
     result[pos++] = '_';
-    for (const char *p = type_args[i]; *p; p++) {
+    for (const char *p = canonical[i]; *p; p++) {
       if (*p == '*') {
         memcpy(result + pos, "_ptr", 4);
         pos += 4;
@@ -115,12 +279,15 @@ static char *mangle_name(const char *base, char **type_args,
   }
   result[pos] = '\0';
 
+  free_string_array(canonical, type_arg_count);
   if (type_arg_count > 0) {
-    char *written = written_generic_name(base, type_args, type_arg_count);
-    type_written_name_register(result, written);
-    free(written);
+    mono_register_written(result, base, type_args, type_arg_count);
   }
   return result;
+}
+
+char *mono_mangle_name(const char *base, char **args, size_t count) {
+  return mangle_name(base, args, count);
 }
 
 static char *written_generic_name(const char *base, char **type_args,
@@ -160,18 +327,46 @@ static void free_string_array(char **values, size_t count) {
   mettle_free_string_array(values, count);
 }
 
-static int mono_has_trait(MonoContext *ctx, const char *trait_name) {
-  if (!ctx || !trait_name) {
-    return 0;
-  }
+static int mono_trait_is_named(const TraitDef *trait, const char *reference) {
+  size_t length = strcspn(reference, "<");
+  return strncmp(trait->name, reference, length) == 0 &&
+         trait->name[length] == '\0';
+}
 
-  for (size_t i = 0; i < ctx->trait_count; i++) {
-    if (strcmp(ctx->traits[i].name, trait_name) == 0) {
-      return 1;
+static TraitDef *mono_find_trait(MonoContext *ctx, const char *trait_name) {
+  for (size_t i = 0; ctx && trait_name && i < ctx->trait_count; i++) {
+    if (mono_trait_is_named(&ctx->traits[i], trait_name)) {
+      return &ctx->traits[i];
     }
   }
+  return NULL;
+}
 
-  return 0;
+static int mono_trait_arguments(const char *reference, char ***args,
+                                size_t *count) {
+  char *base = NULL;
+  *args = NULL;
+  *count = 0;
+  if (!strchr(reference, '<')) {
+    return 1;
+  }
+  if (!parse_generic_type_name(reference, &base, args, count)) {
+    return 0;
+  }
+  free(base);
+  return 1;
+}
+
+static int mono_has_trait(MonoContext *ctx, const char *trait_name) {
+  const TraitDef *trait = mono_find_trait(ctx, trait_name);
+  char **args = NULL;
+  size_t count = 0;
+  int fits = trait && mono_trait_arguments(trait_name, &args, &count) &&
+             count == trait->type_param_count;
+  if (args) {
+    free_string_array(args, count);
+  }
+  return fits;
 }
 
 static int mono_add_trait(MonoContext *ctx, const char *trait_name,
@@ -180,7 +375,7 @@ static int mono_add_trait(MonoContext *ctx, const char *trait_name,
     return 0;
   }
 
-  if (mono_has_trait(ctx, trait_name)) {
+  if (mono_find_trait(ctx, trait_name)) {
     char message[512];
     snprintf(message, sizeof(message), "Duplicate trait declaration '%s'",
              trait_name);
@@ -210,20 +405,6 @@ static int mono_add_trait(MonoContext *ctx, const char *trait_name,
   return 1;
 }
 
-static TraitDef *mono_find_trait(MonoContext *ctx, const char *trait_name) {
-  if (!ctx || !trait_name) {
-    return NULL;
-  }
-
-  for (size_t i = 0; i < ctx->trait_count; i++) {
-    if (strcmp(ctx->traits[i].name, trait_name) == 0) {
-      return &ctx->traits[i];
-    }
-  }
-
-  return NULL;
-}
-
 static ASTNode *mono_find_function_method(ASTNode **methods,
                                           size_t method_count,
                                           const char *name) {
@@ -245,6 +426,9 @@ static ASTNode *mono_find_function_method(ASTNode **methods,
   return NULL;
 }
 
+static char *mono_bound_text(const TraitImpl *impl, const char *text,
+                             MonoTypeBinding *bindings);
+
 static int mono_type_implements_trait(MonoContext *ctx, const char *trait_name,
                                       const char *type_name) {
   if (!ctx || !trait_name || !type_name) {
@@ -252,8 +436,19 @@ static int mono_type_implements_trait(MonoContext *ctx, const char *trait_name,
   }
 
   for (size_t i = 0; i < ctx->impl_count; i++) {
-    if (strcmp(ctx->impls[i].trait_name, trait_name) == 0 &&
-        strcmp(ctx->impls[i].for_type_name, type_name) == 0) {
+    MonoTypeBinding *bindings;
+    char *implemented = NULL;
+    int same;
+    if (strcspn(ctx->impls[i].trait_name, "<") != strcspn(trait_name, "<") ||
+        !(bindings = mono_match_impl(ctx, &ctx->impls[i], type_name))) {
+      continue;
+    }
+    implemented = mono_bound_text(&ctx->impls[i], ctx->impls[i].trait_name,
+                                  bindings);
+    same = implemented && mono_same_type(implemented, trait_name);
+    free(implemented);
+    mono_release_bindings(bindings, ctx->impls[i].type_param_count);
+    if (same) {
       return 1;
     }
   }
@@ -350,6 +545,7 @@ static int mono_type_satisfies_bounds(MonoContext *ctx, GenericDef *def,
                                       Instantiation *inst,
                                       const char *bounds, size_t arg_index) {
   char **traits = NULL;
+  char *named = NULL;
   size_t trait_count = 0;
   int ok = 1;
 
@@ -357,7 +553,10 @@ static int mono_type_satisfies_bounds(MonoContext *ctx, GenericDef *def,
     return 1;
   }
 
-  traits = mono_split_bounds(bounds, &trait_count);
+  named = mono_substitute_written(bounds, def->type_params, inst->type_args,
+                                  inst->type_arg_count);
+  traits = mono_split_bounds(named ? named : bounds, &trait_count);
+  free(named);
   if (!traits && trait_count == 0) {
     mono_report_error(ctx, inst->location,
                       "Failed to allocate storage for generic bounds");
@@ -390,21 +589,44 @@ static int mono_type_satisfies_bounds(MonoContext *ctx, GenericDef *def,
   return ok;
 }
 
-static int mono_add_impl(MonoContext *ctx, const char *trait_name,
-                         const char *for_type_name, SourceLocation location) {
+static int mono_impl_is_repeated(const MonoContext *ctx,
+                                 const ImplDeclaration *impl) {
+  for (size_t i = 0; i < ctx->impl_count; i++) {
+    const TraitImpl *other = &ctx->impls[i];
+    if (mono_same_type(other->trait_name, impl->trait_name) &&
+        mono_same_type(other->for_type_name, impl->for_type_name)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int mono_add_impl(MonoContext *ctx, const ImplDeclaration *impl,
+                         SourceLocation location) {
+  const char *trait_name = impl->trait_name;
+  const char *for_type_name = impl->for_type_name;
   if (!ctx || !trait_name || !for_type_name) {
     return 0;
   }
 
   if (!mono_has_trait(ctx, trait_name)) {
     char message[512];
-    snprintf(message, sizeof(message),
-             "Unknown trait '%s' in impl declaration", trait_name);
+    const TraitDef *named = mono_find_trait(ctx, trait_name);
+    if (named) {
+      snprintf(message, sizeof(message),
+               "Trait '%s' takes %zu type argument%s, and this impl writes "
+               "'%s'",
+               named->name, named->type_param_count,
+               named->type_param_count == 1 ? "" : "s", trait_name);
+    } else {
+      snprintf(message, sizeof(message),
+               "Unknown trait '%s' in impl declaration", trait_name);
+    }
     mono_report_error(ctx, location, message);
     return 0;
   }
 
-  if (mono_type_implements_trait(ctx, trait_name, for_type_name)) {
+  if (mono_impl_is_repeated(ctx, impl)) {
     char message[512];
     snprintf(message, sizeof(message), "Duplicate impl '%s for %s'", trait_name,
              for_type_name);
@@ -425,6 +647,9 @@ static int mono_add_impl(MonoContext *ctx, const char *trait_name,
   ctx->impls[ctx->impl_count].for_type_name = strdup(for_type_name);
   ctx->impls[ctx->impl_count].methods = NULL;
   ctx->impls[ctx->impl_count].method_count = 0;
+  ctx->impls[ctx->impl_count].type_params = impl->type_params;
+  ctx->impls[ctx->impl_count].type_param_traits = impl->type_param_traits;
+  ctx->impls[ctx->impl_count].type_param_count = impl->type_param_count;
   if (!ctx->impls[ctx->impl_count].trait_name ||
       !ctx->impls[ctx->impl_count].for_type_name) {
     free(ctx->impls[ctx->impl_count].trait_name);
@@ -488,32 +713,35 @@ static char *mono_mangle_impl_method_name(const char *trait_name,
   return result;
 }
 
-static char *mono_substitute_self_type(const char *type_name,
-                                       const char *for_type_name,
-                                       MonoContext *ctx) {
-  char *param = "Self";
-  char *arg = (char *)for_type_name;
-  return substitute_type_string(type_name, &param, &arg, 1, ctx);
-}
-
-static int mono_type_names_equal_with_self(const char *trait_type,
-                                           const char *impl_type,
-                                           const char *for_type_name,
-                                           MonoContext *ctx) {
-  char *expected = mono_substitute_self_type(trait_type, for_type_name, ctx);
-  char *actual = mono_substitute_self_type(impl_type, for_type_name, ctx);
-  int equal = 0;
-
-  if (!expected || !actual) {
-    free(expected);
-    free(actual);
-    return 0;
+static int mono_signature_types_agree(const TraitDef *trait,
+                                      const char *trait_type,
+                                      const char *impl_type,
+                                      const TraitImpl *impl) {
+  char *self = "Self";
+  char *named = impl->for_type_name;
+  char **args = NULL;
+  size_t count = 0;
+  char *written;
+  char *expected = NULL;
+  char *actual;
+  int agree;
+  mono_trait_arguments(impl->trait_name, &args, &count);
+  written = mono_substitute_written(trait_type, trait->type_params, args,
+                                    count < trait->type_param_count
+                                        ? count
+                                        : trait->type_param_count);
+  if (written) {
+    expected = mono_substitute_written(written, &self, &named, 1);
   }
-
-  equal = strcmp(expected, actual) == 0;
+  actual = mono_substitute_written(impl_type, &self, &named, 1);
+  agree = expected && actual && mono_same_type(expected, actual);
+  free(written);
   free(expected);
   free(actual);
-  return equal;
+  if (args) {
+    free_string_array(args, count);
+  }
+  return agree;
 }
 
 static int mono_validate_impl_methods(MonoContext *ctx, TraitImpl *impl,
@@ -563,9 +791,8 @@ static int mono_validate_impl_methods(MonoContext *ctx, TraitImpl *impl,
     }
 
     for (size_t j = 0; j < trait_fn->parameter_count; j++) {
-      if (!mono_type_names_equal_with_self(trait_fn->parameter_types[j],
-                                           impl_fn->parameter_types[j],
-                                           impl->for_type_name, ctx)) {
+      if (!mono_signature_types_agree(trait, trait_fn->parameter_types[j],
+                                      impl_fn->parameter_types[j], impl)) {
         char message[512];
         snprintf(message, sizeof(message),
                  "Impl method '%s' parameter %llu does not match trait '%s'",
@@ -577,13 +804,9 @@ static int mono_validate_impl_methods(MonoContext *ctx, TraitImpl *impl,
     }
 
     if ((trait_fn->return_type || impl_fn->return_type) &&
-        !mono_type_names_equal_with_self(trait_fn->return_type
-                                             ? trait_fn->return_type
-                                             : "void",
-                                         impl_fn->return_type
-                                             ? impl_fn->return_type
-                                             : "void",
-                                         impl->for_type_name, ctx)) {
+        !mono_signature_types_agree(
+            trait, trait_fn->return_type ? trait_fn->return_type : "void",
+            impl_fn->return_type ? impl_fn->return_type : "void", impl)) {
       char message[512];
       snprintf(message, sizeof(message),
                "Impl method '%s' return type does not match trait '%s'",
@@ -593,6 +816,23 @@ static int mono_validate_impl_methods(MonoContext *ctx, TraitImpl *impl,
     }
   }
 
+  return 1;
+}
+
+static char *mono_self_text(const char *text, const TraitImpl *impl) {
+  char *self = "Self";
+  char *named = impl->for_type_name;
+  return mono_substitute_written(text, &self, &named, 1);
+}
+
+static int mono_name_self(char **slot, ASTNode *owner, void *context) {
+  char *named = mono_self_text(*slot, (const TraitImpl *)context);
+  (void)owner;
+  if (named) {
+    mettle_free_string(*slot);
+    *slot = (char *)string_intern(named);
+    free(named);
+  }
   return 1;
 }
 
@@ -630,9 +870,7 @@ static ASTNode *mono_create_impl_method_function(MonoContext *ctx,
   fn->is_exported = 0;
 
   for (size_t i = 0; i < fn->parameter_count; i++) {
-    char *new_type =
-        mono_substitute_self_type(fn->parameter_types[i], impl->for_type_name,
-                                  ctx);
+    char *new_type = mono_self_text(fn->parameter_types[i], impl);
     if (new_type) {
       mettle_free_string(fn->parameter_types[i]);
       fn->parameter_types[i] = new_type;
@@ -640,8 +878,7 @@ static ASTNode *mono_create_impl_method_function(MonoContext *ctx,
   }
 
   if (fn->return_type) {
-    char *new_type =
-        mono_substitute_self_type(fn->return_type, impl->for_type_name, ctx);
+    char *new_type = mono_self_text(fn->return_type, impl);
     if (new_type) {
       mettle_free_string(fn->return_type);
       fn->return_type = new_type;
@@ -649,9 +886,21 @@ static ASTNode *mono_create_impl_method_function(MonoContext *ctx,
   }
 
   if (fn->body) {
-    char *param = "Self";
-    char *arg = impl->for_type_name;
-    substitute_types_in_ast(fn->body, &param, &arg, 1, ctx);
+    ast_visit_type_texts(fn->body, mono_name_self, impl);
+  }
+  if (impl->type_param_count > 0) {
+    fn->type_param_count = impl->type_param_count;
+    fn->type_params = calloc(impl->type_param_count, sizeof(char *));
+    fn->type_param_traits = calloc(impl->type_param_count, sizeof(char *));
+    for (size_t i = 0; fn->type_params && fn->type_param_traits &&
+                       i < impl->type_param_count;
+         i++) {
+      fn->type_params[i] = (char *)string_intern(impl->type_params[i]);
+      fn->type_param_traits[i] =
+          impl->type_param_traits && impl->type_param_traits[i]
+              ? (char *)string_intern(impl->type_param_traits[i])
+              : NULL;
+    }
   }
 
   return clone;
@@ -731,14 +980,6 @@ static int mono_add_instantiation(MonoContext *ctx, const char *generic_name,
 
   ctx->instance_count++;
   return 1;
-}
-
-static int mono_nesting_step(const char *text, const char *p) {
-  if (*p == '<' || *p == '(')
-    return 1;
-  if (*p == ')')
-    return -1;
-  return *p == '>' && !(p > text && p[-1] == '-') ? -1 : 0;
 }
 
 static int parse_generic_type_name(const char *type_str, char **out_base,
@@ -1033,7 +1274,7 @@ static char *substitute_type_string(const char *type_str, char **param_names,
   }
 
   if (lbr) {
-    array_suffix = strdup(lbr);
+    array_suffix = mono_substitute_written(lbr, param_names, arg_names, count);
     core_len = (size_t)(lbr - type_str);
   }
 
@@ -1120,6 +1361,15 @@ static char *substitute_type_string(const char *type_str, char **param_names,
     return result;
   }
 
+  if (array_suffix && strcmp(array_suffix, lbr) != 0) {
+    size_t result_len = core_len + ptr_count + strlen(array_suffix) + 1;
+    char *result = malloc(result_len);
+    snprintf(result, result_len, "%.*s%s", (int)(core_len + ptr_count),
+             type_str, array_suffix);
+    free(core);
+    free(array_suffix);
+    return result;
+  }
   free(core);
   free(array_suffix);
 
@@ -1151,6 +1401,30 @@ static int mono_walks_children(ASTNodeType type) {
          type == AST_YIELD_STATEMENT;
 }
 
+static void substitute_named_parameter(ASTNode *node, char **param_names,
+                                       char **arg_names, size_t count) {
+  Identifier *id = (Identifier *)node->data;
+  for (size_t i = 0; id && id->name && i < count; i++) {
+    if (strcmp(id->name, param_names[i]) != 0) {
+      continue;
+    }
+    if (!generic_argument_is_constant(arg_names[i])) {
+      mettle_free_string(id->name);
+      id->name = (char *)string_intern(arg_names[i]);
+      return;
+    }
+    ASTNode *number = ast_create_number_literal(
+        strtoll(arg_names[i], NULL, 10), node->location, 10);
+    if (number) {
+      free(node->data);
+      node->type = number->type;
+      node->data = number->data;
+      free(number);
+    }
+    return;
+  }
+}
+
 static void substitute_types_in_ast(ASTNode *node, char **param_names,
                                     char **arg_names, size_t count,
                                     MonoContext *ctx) {
@@ -1158,6 +1432,9 @@ static void substitute_types_in_ast(ASTNode *node, char **param_names,
     return;
 
   switch (node->type) {
+  case AST_IDENTIFIER:
+    substitute_named_parameter(node, param_names, arg_names, count);
+    break;
   case AST_VAR_DECLARATION: {
     VarDeclaration *vd = (VarDeclaration *)node->data;
     if (vd && vd->type_name) {
@@ -1182,6 +1459,10 @@ static void substitute_types_in_ast(ASTNode *node, char **param_names,
         mettle_free_string(ne->type_name);
         ne->type_name = new_type;
       }
+    }
+    for (size_t i = 0; i < node->child_count; i++) {
+      substitute_types_in_ast(node->children[i], param_names, arg_names, count,
+                              ctx);
     }
     break;
   }
@@ -1307,8 +1588,18 @@ static void substitute_types_in_ast(ASTNode *node, char **param_names,
     MatchStatement *ms = (MatchStatement *)node->data;
     if (ms) {
       substitute_types_in_ast(ms->expression, param_names, arg_names, count, ctx);
-      for (size_t i = 0; i < ms->arm_count; i++)
+      for (size_t i = 0; i < ms->arm_count; i++) {
+        char *named = ms->arms[i].qualifier
+                          ? substitute_type_string(ms->arms[i].qualifier,
+                                                   param_names, arg_names,
+                                                   count, ctx)
+                          : NULL;
+        if (named) {
+          mettle_free_string(ms->arms[i].qualifier);
+          ms->arms[i].qualifier = named;
+        }
         substitute_types_in_ast(ms->arms[i].body, param_names, arg_names, count, ctx);
+      }
     }
     break;
   }
@@ -1317,6 +1608,9 @@ static void substitute_types_in_ast(ASTNode *node, char **param_names,
     if (cc) {
       if (cc->value)
         substitute_types_in_ast(cc->value, param_names, arg_names, count, ctx);
+      if (cc->value_high)
+        substitute_types_in_ast(cc->value_high, param_names, arg_names, count,
+                                ctx);
       if (cc->body)
         substitute_types_in_ast(cc->body, param_names, arg_names, count, ctx);
     }
@@ -1395,6 +1689,36 @@ static void substitute_types_in_ast(ASTNode *node, char **param_names,
   }
 }
 
+static int mono_add_function_def(MonoContext *ctx, ASTNode *decl) {
+  FunctionDeclaration *fd = (FunctionDeclaration *)decl->data;
+  GenericDef *grown =
+      realloc(ctx->defs, (ctx->def_count + 1) * sizeof(GenericDef));
+  GenericDef *def;
+  if (!grown) {
+    mono_report_error(ctx, decl->location,
+                      "Out of memory collecting generic definitions");
+    return 0;
+  }
+  ctx->defs = grown;
+  def = &ctx->defs[ctx->def_count++];
+  def->name = strdup(fd->name);
+  def->node = decl;
+  def->type_param_count = fd->type_param_count;
+  def->type_params = malloc(fd->type_param_count * sizeof(char *));
+  def->type_param_traits = malloc(fd->type_param_count * sizeof(char *));
+  def->is_struct = 0;
+  for (size_t j = 0; j < fd->type_param_count; j++) {
+    def->type_params[j] = strdup(fd->type_params[j]);
+    def->type_param_traits[j] = fd->type_param_traits && fd->type_param_traits[j]
+                                    ? strdup(fd->type_param_traits[j])
+                                    : NULL;
+    mono_validate_bound_traits(ctx, def->type_param_traits[j],
+                               fd->overload_name ? fd->overload_name : fd->name,
+                               decl->location);
+  }
+  return 1;
+}
+
 static void collect_generic_defs(ASTNode *program, MonoContext *ctx) {
   Program *prog = (Program *)program->data;
   if (!prog)
@@ -1410,6 +1734,8 @@ static void collect_generic_defs(ASTNode *program, MonoContext *ctx) {
           if (trait) {
             trait->methods = td->methods;
             trait->method_count = td->method_count;
+            trait->type_params = td->type_params;
+            trait->type_param_count = td->type_param_count;
           }
         }
       }
@@ -1425,8 +1751,7 @@ static void collect_generic_defs(ASTNode *program, MonoContext *ctx) {
       ImplDeclaration *impl = (ImplDeclaration *)decl->data;
       if (impl && impl->trait_name && impl->for_type_name) {
         size_t old_count = ctx->impl_count;
-        if (mono_add_impl(ctx, impl->trait_name, impl->for_type_name,
-                          decl->location) &&
+        if (mono_add_impl(ctx, impl, decl->location) &&
             ctx->impl_count > old_count) {
           ctx->impls[ctx->impl_count - 1].methods = impl->methods;
           ctx->impls[ctx->impl_count - 1].method_count = impl->method_count;
@@ -1467,34 +1792,9 @@ static void collect_generic_defs(ASTNode *program, MonoContext *ctx) {
       }
     } else if (decl->type == AST_FUNCTION_DECLARATION) {
       FunctionDeclaration *fd = (FunctionDeclaration *)decl->data;
-      if (fd && fd->type_param_count > 0) {
-        GenericDef *new_defs =
-            realloc(ctx->defs, (ctx->def_count + 1) * sizeof(GenericDef));
-        if (!new_defs) {
-          mono_report_error(ctx, decl->location,
-                            "Out of memory collecting generic definitions");
-          return;
-        }
-        ctx->defs = new_defs;
-        GenericDef *def = &ctx->defs[ctx->def_count];
-        def->name = strdup(fd->name);
-        def->node = decl;
-        def->type_param_count = fd->type_param_count;
-        def->type_params = malloc(fd->type_param_count * sizeof(char *));
-        def->type_param_traits = malloc(fd->type_param_count * sizeof(char *));
-        for (size_t j = 0; j < fd->type_param_count; j++) {
-          def->type_params[j] = strdup(fd->type_params[j]);
-          def->type_param_traits[j] =
-              fd->type_param_traits && fd->type_param_traits[j]
-                  ? strdup(fd->type_param_traits[j])
-                  : NULL;
-          if (!mono_validate_bound_traits(ctx, def->type_param_traits[j],
-                                          fd->name, decl->location)) {
-            continue;
-          }
-        }
-        def->is_struct = 0;
-        ctx->def_count++;
+      if (fd && fd->type_param_count > 0 &&
+          !mono_add_function_def(ctx, decl)) {
+        return;
       }
     }
   }
@@ -2212,8 +2512,9 @@ static ASTNode *create_monomorphized_function(GenericDef *def,
   fd->is_generic_instance = 1;
   fd->instance_site = inst->user_site;
   {
-    char *written = written_generic_name(inst->generic_name, inst->type_args,
-                                         inst->type_arg_count);
+    char *written = written_generic_name(
+        fd->overload_name ? fd->overload_name : inst->generic_name,
+        inst->type_args, inst->type_arg_count);
     fd->instance_written = written ? string_intern(written) : NULL;
     free(written);
   }
@@ -2268,6 +2569,535 @@ typedef struct {
   size_t capacity;
 } MonoVarEnv;
 
+struct MonoTypeBinding {
+  const char *name;
+  char *bound;
+};
+
+static char *mono_static_type_of(MonoContext *ctx, ASTNode *expr,
+                                 MonoVarEnv *env);
+static char *mono_written_form(MonoContext *ctx, char *text);
+static const char *mono_receiver_type_name(MonoContext *ctx, ASTNode *node,
+                                           MonoVarEnv *env, int depth);
+static ASTNode *mono_find_declaration(MonoContext *ctx, ASTNodeType type,
+                                      const char *name, size_t *cursor);
+static int mono_type_param_index(char **params, size_t count, const char *text);
+static char *mono_text_trim_dup(const char *text);
+static int mono_literal_fits_type(const ASTNode *argument, const char *type);
+static int mono_is_numeric_constant(const ASTNode *node, int *has_float);
+static char *mono_argument_type_of(MonoContext *ctx, ASTNode *expr,
+                                   MonoVarEnv *env);
+static char *mono_substitute_written(const char *text, char **params,
+                                     char **args, size_t count);
+
+static void mono_release_bindings(MonoTypeBinding *bindings, size_t count) {
+  for (size_t i = 0; bindings && i < count; i++) {
+    free(bindings[i].bound);
+  }
+  free(bindings);
+}
+
+static char *mono_type_key(const char *text) {
+  char *key = text ? mono_canonical_argument(text) : NULL;
+  size_t used = 0;
+  for (size_t i = 0; key && key[i]; i++) {
+    if (key[i] != ' ') {
+      key[used++] = key[i];
+    }
+  }
+  if (key) {
+    key[used] = '\0';
+  }
+  return key;
+}
+
+static int mono_same_type(const char *a, const char *b) {
+  char *left = mono_type_key(a);
+  char *right = mono_type_key(b);
+  int same = left && right && strcmp(left, right) == 0;
+  free(left);
+  free(right);
+  return same;
+}
+
+static int mono_unify(const char *pattern, const char *actual, char **params,
+                      size_t count, MonoTypeBinding *bindings);
+
+static int mono_unify_instance(const char *pattern, const char *actual,
+                               char **params, size_t count,
+                               MonoTypeBinding *bindings) {
+  char *p_base = NULL;
+  char *a_base = NULL;
+  char **p_args = NULL;
+  char **a_args = NULL;
+  size_t p_count = 0;
+  size_t a_count = 0;
+  int ok = parse_generic_type_name(pattern, &p_base, &p_args, &p_count) &&
+           parse_generic_type_name(actual, &a_base, &a_args, &a_count) &&
+           strcmp(p_base, a_base) == 0 && p_count == a_count;
+  for (size_t i = 0; ok && i < p_count; i++) {
+    ok = mono_unify(p_args[i], a_args[i], params, count, bindings);
+  }
+  free(p_base);
+  free(a_base);
+  if (p_args) {
+    free_string_array(p_args, p_count);
+  }
+  if (a_args) {
+    free_string_array(a_args, a_count);
+  }
+  return ok;
+}
+
+static char *mono_last_bracket(char *text) {
+  size_t length = strlen(text);
+  int depth = 0;
+  for (size_t i = length; i > 0; i--) {
+    depth += text[i - 1] == ']';
+    depth -= text[i - 1] == '[';
+    if (depth == 0) {
+      return text + i - 1;
+    }
+  }
+  return NULL;
+}
+
+static int mono_unify_extent(const char *pattern, const char *actual,
+                             char **params, size_t count,
+                             MonoTypeBinding *bindings) {
+  int index;
+  if (pattern[0] == '\0' || strcmp(pattern, actual) == 0) {
+    return 1;
+  }
+  index = mono_type_param_index(params, count, pattern);
+  if (index < 0 || actual[0] == '\0') {
+    return 0;
+  }
+  char *folded = generic_forms_fold_constant(actual);
+  if (!bindings[index].bound) {
+    bindings[index].bound = folded;
+    return 1;
+  }
+  int same = folded && strcmp(bindings[index].bound, folded) == 0;
+  free(folded);
+  return same;
+}
+
+static int mono_unify(const char *pattern, const char *actual, char **params,
+                      size_t count, MonoTypeBinding *bindings) {
+  char *p = mono_text_trim_dup(pattern);
+  char *a = mono_text_trim_dup(actual);
+  size_t p_length = p ? strlen(p) : 0;
+  size_t a_length = a ? strlen(a) : 0;
+  int index = p ? mono_type_param_index(params, count, p) : -1;
+  int ok = 0;
+  if (p_length == 0 || a_length == 0) {
+    ok = 0;
+  } else if (index >= 0 && bindings[index].bound) {
+    ok = mono_same_type(bindings[index].bound, a);
+  } else if (index >= 0) {
+    bindings[index].bound = mettle_strdup(a);
+    ok = 1;
+  } else if (mono_same_type(p, a)) {
+    ok = 1;
+  } else if (p[p_length - 1] == '*' && a[a_length - 1] == '*') {
+    p[p_length - 1] = '\0';
+    a[a_length - 1] = '\0';
+    ok = mono_unify(p, a, params, count, bindings);
+  } else if (p[p_length - 1] == ']' && a[a_length - 1] == ']') {
+    char *p_open = mono_last_bracket(p);
+    char *a_open = mono_last_bracket(a);
+    if (p_open && a_open) {
+      p[p_length - 1] = '\0';
+      a[a_length - 1] = '\0';
+      *p_open = '\0';
+      *a_open = '\0';
+      ok = mono_unify(p, a, params, count, bindings) &&
+           mono_unify_extent(p_open + 1, a_open + 1, params, count, bindings);
+    }
+  } else {
+    ok = mono_unify_instance(p, a, params, count, bindings);
+  }
+  free(p);
+  free(a);
+  return ok;
+}
+
+static const char *mono_receiver_text(MonoContext *ctx, ASTNode *node,
+                                      MonoVarEnv *env) {
+  const char *known = mono_receiver_type_name(ctx, node, env, 0);
+  char *text = known ? mettle_strdup(known)
+                     : mono_static_type_of(ctx, node, env);
+  const char *kept;
+  text = mono_written_form(ctx, text);
+  kept = text ? string_intern(text) : NULL;
+  free(text);
+  return kept;
+}
+
+static int mono_named_base(const char *type, char *base, size_t size) {
+  size_t length = 0;
+  const char *rest;
+  if (!type || !(isalpha((unsigned char)type[0]) || type[0] == '_')) {
+    return 0;
+  }
+  while (mono_is_word_char(type[length])) {
+    length++;
+  }
+  rest = type + length;
+  if (length + 1 > size) {
+    return 0;
+  }
+  if (*rest == '<') {
+    rest += mono_generic_extent(rest);
+  }
+  while (*rest == '*') {
+    rest++;
+  }
+  if (*rest != '\0') {
+    return 0;
+  }
+  memcpy(base, type, length);
+  base[length] = '\0';
+  return 1;
+}
+
+static int mono_function_is_generic(MonoContext *ctx, const char *name) {
+  const OverloadSet *set = overloads_find(name);
+  const GenericDef *def = find_generic_def(ctx, name);
+  if (def && !def->is_struct) {
+    return 1;
+  }
+  for (size_t i = 0; set && i < set->count; i++) {
+    if (set->members[i].type_param_count > 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int mono_function_is_known(MonoContext *ctx, const char *name) {
+  size_t cursor = 0;
+  return mono_function_is_generic(ctx, name) || overloads_find(name) ||
+         mono_find_declaration(ctx, AST_FUNCTION_DECLARATION, name, &cursor);
+}
+
+static const char *mono_method_function(MonoContext *ctx, const char *base,
+                                        const char *method, const char *suffix,
+                                        const char *file) {
+  char expected[1024];
+  const char *actual;
+  int exists;
+  if (snprintf(expected, sizeof(expected), "%s_%s%s", base, method, suffix) >=
+      (int)sizeof(expected)) {
+    return NULL;
+  }
+  exists = mono_function_is_known(ctx, expected);
+  actual = import_resolver_method_name(expected, file, exists, NULL);
+  if (actual && mono_function_is_known(ctx, actual)) {
+    return actual;
+  }
+  return exists ? string_intern(expected) : NULL;
+}
+
+typedef struct {
+  const char *name;
+  const FunctionDeclaration *fd;
+  int rank;
+  size_t concrete;
+} MonoCandidate;
+
+static int mono_rank_plain(const FunctionDeclaration *fd, char **actual,
+                           ASTNode *const *arguments, size_t count) {
+  int rank = 0;
+  for (size_t i = 0; i < count; i++) {
+    const char *wanted = fd->parameter_types[i];
+    int has_float = 0;
+    if (!actual[i]) {
+      rank = rank < 2 ? 2 : rank;
+    } else if (mono_is_numeric_constant(arguments[i], &has_float)) {
+      if (!mono_same_type(wanted, actual[i])) {
+        if (!mono_literal_fits_type(arguments[i], wanted)) {
+          return 99;
+        }
+        rank = rank < 2 ? 2 : rank;
+      }
+    } else if (!mono_same_type(wanted, actual[i])) {
+      rank = 3;
+    }
+  }
+  return rank;
+}
+
+static int mono_rank_generic(const FunctionDeclaration *fd, char **actual,
+                             ASTNode *const *arguments, size_t count,
+                             char **given, size_t given_count,
+                             size_t *concrete) {
+  MonoTypeBinding *bindings =
+      calloc(fd->type_param_count + 1, sizeof(MonoTypeBinding));
+  int rank = 1;
+  *concrete = 0;
+  if (given_count > fd->type_param_count) {
+    rank = 99;
+  }
+  for (size_t i = 0; bindings && rank < 99 && i < given_count; i++) {
+    bindings[i].bound = mettle_strdup(given[i]);
+  }
+  for (size_t i = 0; bindings && i < count && rank < 99; i++) {
+    const char *wanted = fd->parameter_types[i];
+    int has_float = 0;
+    int bare = mono_type_param_index(fd->type_params, fd->type_param_count,
+                                     wanted) >= 0;
+    if (actual[i] && !bare &&
+        mono_is_numeric_constant(arguments[i], &has_float) &&
+        !strpbrk(wanted, "<*[")) {
+      rank = mono_literal_fits_type(arguments[i], wanted) ? rank : 99;
+    } else if (actual[i] &&
+               !mono_unify(wanted, actual[i], fd->type_params,
+                           fd->type_param_count, bindings)) {
+      rank = 99;
+    }
+    *concrete += strlen(wanted);
+  }
+  mono_release_bindings(bindings, fd->type_param_count);
+  return rank;
+}
+
+static const FunctionDeclaration *mono_overload_declaration(MonoContext *ctx,
+                                                            const char *name) {
+  const GenericDef *def = find_generic_def(ctx, name);
+  size_t cursor = 0;
+  const ASTNode *decl =
+      def && !def->is_struct
+          ? def->node
+          : mono_find_declaration(ctx, AST_FUNCTION_DECLARATION, name, &cursor);
+  return decl ? (const FunctionDeclaration *)decl->data : NULL;
+}
+
+static MonoCandidate mono_choose_overload(MonoContext *ctx,
+                                          const OverloadSet *set,
+                                          ASTNode *const *arguments,
+                                          char **actual, size_t count,
+                                          char **given, size_t given_count) {
+  int only_generic = given_count > 0;
+  MonoCandidate best = {NULL, NULL, 99, 0};
+  int tied = 0;
+  for (size_t m = 0; m < set->count; m++) {
+    MonoCandidate candidate = {set->members[m].name, NULL, 99, 0};
+    candidate.fd = mono_overload_declaration(ctx, candidate.name);
+    if (!candidate.fd || candidate.fd->parameter_count != count ||
+        (only_generic && candidate.fd->type_param_count == 0)) {
+      continue;
+    }
+    candidate.rank =
+        candidate.fd->type_param_count > 0
+            ? mono_rank_generic(candidate.fd, actual, arguments, count, given,
+                                given_count, &candidate.concrete)
+            : mono_rank_plain(candidate.fd, actual, arguments, count);
+    if (candidate.rank == 99) {
+      continue;
+    }
+    if (candidate.rank < best.rank ||
+        (candidate.rank == best.rank && candidate.concrete > best.concrete)) {
+      best = candidate;
+      tied = 0;
+    } else if (candidate.rank == best.rank &&
+               candidate.concrete == best.concrete) {
+      tied = 1;
+    }
+  }
+  if (tied) {
+    best.name = NULL;
+  }
+  return best;
+}
+
+static char **mono_argument_types(MonoContext *ctx, ASTNode *const *arguments,
+                                  size_t count, MonoVarEnv *env) {
+  char **actual = calloc(count + 1, sizeof(char *));
+  for (size_t i = 0; actual && i < count; i++) {
+    actual[i] =
+        mono_written_form(ctx, mono_argument_type_of(ctx, arguments[i], env));
+  }
+  return actual;
+}
+
+static MonoCandidate mono_overload_for(MonoContext *ctx, const char *name,
+                                       ASTNode *const *arguments, size_t count,
+                                       char **given, size_t given_count,
+                                       MonoVarEnv *env) {
+  MonoCandidate none = {NULL, NULL, 99, 0};
+  const OverloadSet *set = overloads_find(name);
+  char **actual = set ? mono_argument_types(ctx, arguments, count, env) : NULL;
+  if (actual) {
+    none = mono_choose_overload(ctx, set, arguments, actual, count, given,
+                                given_count);
+    free_string_array(actual, count);
+  }
+  return none;
+}
+
+static char *mono_call_return_text(MonoContext *ctx, const char *name,
+                                   ASTNode *const *arguments, size_t count,
+                                   MonoVarEnv *env) {
+  const FunctionDeclaration *fd = NULL;
+  char **actual = NULL;
+  MonoTypeBinding *bindings = NULL;
+  char **bound = NULL;
+  char *returned = NULL;
+  int complete = 1;
+  if (overloads_find(name)) {
+    MonoCandidate chosen =
+        mono_overload_for(ctx, name, arguments, count, NULL, 0, env);
+    fd = chosen.name && chosen.rank < 3 ? chosen.fd : NULL;
+  } else {
+    fd = mono_overload_declaration(ctx, name);
+  }
+  if (!fd || !fd->return_type || strcmp(fd->return_type, "void") == 0 ||
+      fd->meta_role != META_ROLE_NONE) {
+    return NULL;
+  }
+  if (fd->type_param_count == 0) {
+    return mettle_strdup(fd->return_type);
+  }
+  actual = mono_argument_types(ctx, arguments, count, env);
+  bindings = calloc(fd->type_param_count + 1, sizeof(MonoTypeBinding));
+  bound = calloc(fd->type_param_count + 1, sizeof(char *));
+  if (actual && bindings && bound && fd->parameter_count == count) {
+    for (size_t i = 0; i < count; i++) {
+      if (actual[i]) {
+        mono_unify(fd->parameter_types[i], actual[i], fd->type_params,
+                   fd->type_param_count, bindings);
+      }
+    }
+    for (size_t i = 0; i < fd->type_param_count; i++) {
+      bound[i] = bindings[i].bound;
+      complete = complete && bound[i];
+    }
+    returned = complete ? mono_substitute_written(fd->return_type,
+                                                  fd->type_params, bound,
+                                                  fd->type_param_count)
+                        : NULL;
+  }
+  free(bound);
+  mono_release_bindings(bindings, fd->type_param_count);
+  if (actual) {
+    free_string_array(actual, count);
+  }
+  return returned;
+}
+
+static const char *mono_operator_function(MonoContext *ctx, const ASTNode *site,
+                                          const char *method,
+                                          const char *suffix,
+                                          const char *left,
+                                          const char *right) {
+  const char *operands[2] = {left, right};
+  for (size_t i = 0; i < 2; i++) {
+    char base[512];
+    size_t length = operands[i] ? strlen(operands[i]) : 0;
+    const char *name;
+    if (length == 0 || operands[i][length - 1] == '*' ||
+        !mono_named_base(operands[i], base, sizeof(base))) {
+      continue;
+    }
+    name = mono_method_function(ctx, base, method, suffix,
+                                site->location.filename);
+    if (name) {
+      return name;
+    }
+  }
+  return NULL;
+}
+
+static const char *mono_operator_of(MonoContext *ctx, ASTNode *node,
+                                    MonoVarEnv *env, int *through_pointer) {
+  const char *method = NULL;
+  const char *left = NULL;
+  const char *right = NULL;
+  const char *found = NULL;
+  *through_pointer = 0;
+  if (!node->data || !ctx->has_operators) {
+    return NULL;
+  }
+  if (node->type == AST_BINARY_EXPRESSION) {
+    const BinaryExpression *binary = (const BinaryExpression *)node->data;
+    method = operator_method_name(binary->operator, 0);
+    if (method) {
+      left = mono_receiver_text(ctx, binary->left, env);
+      right = mono_receiver_text(ctx, binary->right, env);
+    }
+  } else if (node->type == AST_UNARY_EXPRESSION) {
+    const UnaryExpression *unary = (const UnaryExpression *)node->data;
+    method = operator_method_name(unary->operator, 1);
+    left = method ? mono_receiver_text(ctx, unary->operand, env) : NULL;
+  } else if (node->type == AST_INDEX_EXPRESSION) {
+    const ArrayIndexExpression *index = (const ArrayIndexExpression *)node->data;
+    method = "index";
+    left = mono_receiver_text(ctx, index->array, env);
+    if (left && type_checker_is_lvalue_expression(index->array)) {
+      found = mono_operator_function(ctx, node, method,
+                                     MONO_PTR_RECEIVER_SUFFIX, left, NULL);
+      *through_pointer = found != NULL;
+    }
+  }
+  if (!method || found) {
+    return found;
+  }
+  return mono_operator_function(ctx, node, method, "", left, right);
+}
+
+static char *mono_operator_type(MonoContext *ctx, ASTNode *node,
+                                MonoVarEnv *env) {
+  int through_pointer = 0;
+  const char *function = mono_operator_of(ctx, node, env, &through_pointer);
+  ASTNode *arguments[2] = {NULL, NULL};
+  size_t count = 2;
+  char *returned;
+  size_t length;
+  if (!function) {
+    return NULL;
+  }
+  if (node->type == AST_BINARY_EXPRESSION) {
+    const BinaryExpression *binary = (const BinaryExpression *)node->data;
+    const char *method = operator_method_name(binary->operator, 0);
+    if (strcmp(method, "eq") == 0 || strcmp(method, "cmp") == 0) {
+      return mettle_strdup("bool");
+    }
+    arguments[0] = binary->left;
+    arguments[1] = binary->right;
+  } else if (node->type == AST_UNARY_EXPRESSION) {
+    arguments[0] = ((const UnaryExpression *)node->data)->operand;
+    count = 1;
+  } else {
+    arguments[0] = ((const ArrayIndexExpression *)node->data)->array;
+    arguments[1] = ((const ArrayIndexExpression *)node->data)->index;
+  }
+  if (!through_pointer) {
+    return mono_call_return_text(ctx, function, arguments, count, env);
+  }
+  arguments[0] = ast_create_unary_expression("&", ast_clone_node(arguments[0]),
+                                             node->location);
+  returned = mono_call_return_text(ctx, function, arguments, count, env);
+  ast_destroy_node(arguments[0]);
+  length = returned ? strlen(returned) : 0;
+  if (length > 1 && returned[length - 1] == '*') {
+    returned[length - 1] = '\0';
+  }
+  return returned;
+}
+
+static int mono_rewrite_generic_operator(MonoContext *ctx, ASTNode *node,
+                                         MonoVarEnv *env) {
+  int through_pointer = 0;
+  const char *function = mono_operator_of(ctx, node, env, &through_pointer);
+  if (!function || !mono_function_is_generic(ctx, function)) {
+    return 1;
+  }
+  ctx->generic_method_rewrites++;
+  return operator_become_call(node, function, through_pointer);
+}
+
 static int mono_env_add(MonoVarEnv *env, char *name, char *type_name) {
   if (!env || !name) {
     return 1;
@@ -2316,27 +3146,59 @@ static int mono_node_opens_scope(const ASTNode *node) {
          node->type == AST_COMPTIME_FOR || node->type == AST_LAMBDA_EXPRESSION;
 }
 
-static int mono_impl_type_matches(const char *impl_type, const char *type_name) {
-  char *base = NULL;
-  char **args = NULL;
-  size_t count = 0;
-  int same = 0;
-  if (strcmp(impl_type, type_name) == 0) {
-    return 1;
+static char *mono_bound_text(const TraitImpl *impl, const char *text,
+                             MonoTypeBinding *bindings) {
+  char **args = calloc(impl->type_param_count + 1, sizeof(char *));
+  char *bound = NULL;
+  for (size_t i = 0; args && i < impl->type_param_count; i++) {
+    args[i] = bindings[i].bound;
   }
-  if (!strchr(impl_type, '<') ||
-      !parse_generic_type_name(impl_type, &base, &args, &count)) {
-    return 0;
-  }
-  char *mangled = mangle_name(base, args, count);
-  same = mangled && strcmp(mangled, type_name) == 0;
-  mettle_free_string(mangled);
-  free(base);
-  for (size_t i = 0; i < count; i++) {
-    free(args[i]);
+  if (args) {
+    bound = mono_substitute_written(text, impl->type_params, args,
+                                    impl->type_param_count);
   }
   free(args);
-  return same;
+  return bound;
+}
+
+static int mono_impl_bounds_hold(MonoContext *ctx, const TraitImpl *impl,
+                                 MonoTypeBinding *bindings) {
+  int ok = 1;
+  for (size_t i = 0; ok && i < impl->type_param_count; i++) {
+    size_t count = 0;
+    char **traits = impl->type_param_traits && impl->type_param_traits[i]
+                        ? mono_split_bounds(impl->type_param_traits[i], &count)
+                        : NULL;
+    for (size_t t = 0; ok && t < count; t++) {
+      char *named = mono_bound_text(impl, traits[t], bindings);
+      ok = named && mono_type_implements_trait(ctx, named, bindings[i].bound);
+      free(named);
+    }
+    if (traits) {
+      free_string_array(traits, count);
+    }
+  }
+  return ok;
+}
+
+static MonoTypeBinding *mono_match_impl(MonoContext *ctx, const TraitImpl *impl,
+                                        const char *type_name) {
+  MonoTypeBinding *bindings =
+      calloc(impl->type_param_count + 1, sizeof(MonoTypeBinding));
+  char *written = mono_written_form(ctx, mettle_strdup(type_name));
+  int ok = bindings && written && impl->for_type_name &&
+           mono_unify(impl->for_type_name, written, impl->type_params,
+                      impl->type_param_count, bindings);
+  for (size_t i = 0; ok && i < impl->type_param_count; i++) {
+    ok = bindings[i].bound != NULL;
+  }
+  ok = ok && mono_impl_bounds_hold(ctx, impl, bindings);
+  free(written);
+  if (!ok) {
+    mono_release_bindings(bindings, impl->type_param_count);
+    return NULL;
+  }
+  return bindings;
 }
 
 static TraitImpl *mono_find_impl_for_method(MonoContext *ctx,
@@ -2354,14 +3216,13 @@ static TraitImpl *mono_find_impl_for_method(MonoContext *ctx,
 
   for (size_t i = 0; i < ctx->impl_count; i++) {
     TraitImpl *impl = &ctx->impls[i];
-    if (!impl->for_type_name ||
-        !mono_impl_type_matches(impl->for_type_name, type_name)) {
-      continue;
-    }
+    MonoTypeBinding *bindings;
     if (!mono_find_function_method(impl->methods, impl->method_count,
-                                   method_name)) {
+                                   method_name) ||
+        !(bindings = mono_match_impl(ctx, impl, type_name))) {
       continue;
     }
+    mono_release_bindings(bindings, impl->type_param_count);
     if (found) {
       if (ambiguous) {
         *ambiguous = 1;
@@ -2549,113 +3410,114 @@ void mono_pointer_receiver_message(char *out, size_t size, const char *type,
   }
 }
 
-static int mono_value_receiver_fallback(MonoContext *ctx, ASTNode *node,
-                                        CallExpression *call, const char *type,
-                                        const char *name) {
-  char pointer_name[540];
-  char message[1024];
-  int ambiguous = 0;
-  GenericDef *def = NULL;
+static int mono_takes_receiver(MonoContext *ctx, ASTNode *node,
+                               CallExpression *call, ASTNode *receiver,
+                               const char *function) {
+  if (!mono_prepend_receiver(node, call, receiver, strdup(function))) {
+    mono_report_error(ctx, node->location,
+                      "Failed to rewrite a generic method call");
+    return 0;
+  }
+  call->receiver_is_first = 1;
+  ctx->generic_method_rewrites++;
+  return 1;
+}
 
-  snprintf(pointer_name, sizeof(pointer_name), "%s%s", name,
-           MONO_PTR_RECEIVER_SUFFIX);
-  def = find_generic_def(ctx, pointer_name);
-  if (!def || def->is_struct ||
-      mono_find_impl_for_method(ctx, type, call->function_name, &ambiguous) ||
-      ambiguous) {
-    return 1;
-  }
-  size_t type_length = strlen(type);
+static ASTNode *mono_dereferenced(ASTNode *receiver) {
+  UnaryExpression *unary = receiver->type == AST_UNARY_EXPRESSION
+                               ? (UnaryExpression *)receiver->data
+                               : NULL;
+  return unary && unary->operator && strcmp(unary->operator, "*") == 0
+             ? unary->operand
+             : NULL;
+}
+
+static int mono_call_through_address(MonoContext *ctx, ASTNode *node,
+                                     CallExpression *call, const char *type,
+                                     const char *function) {
   ASTNode *receiver = NULL;
-  if (type_length && type[type_length - 1] == '*') {
-    receiver = ast_clone_node(call->object);
-  } else if (type_checker_is_lvalue_expression(call->object)) {
-    receiver = ast_create_unary_expression("&", ast_clone_node(call->object),
-                                           call->object->location);
+  char message[1024];
+  int rewritten;
+  if (type[strlen(type) - 1] == '*') {
+    return mono_takes_receiver(ctx, node, call, call->object, function);
   }
-  if (receiver) {
-    int rewritten =
-        mono_prepend_receiver(node, call, receiver, strdup(pointer_name));
-    ast_destroy_node(receiver);
-    if (!rewritten) {
-      mono_report_error(ctx, node->location,
-                        "Failed to rewrite a generic method call");
-      return 0;
-    }
-    ctx->generic_method_rewrites++;
-    return 2;
+  if (!type_checker_is_lvalue_expression(call->object)) {
+    mono_pointer_receiver_message(message, sizeof(message), type,
+                                  call->function_name, function, call->object);
+    mono_report_error(ctx, node->location, message);
+    return 0;
   }
-  mono_pointer_receiver_message(message, sizeof(message), type,
-                                call->function_name, pointer_name, call->object);
-  mono_report_error(ctx, node->location, message);
-  return 0;
+  receiver = ast_create_unary_expression("&", ast_clone_node(call->object),
+                                         call->object->location);
+  rewritten = receiver &&
+              mono_takes_receiver(ctx, node, call, receiver, function);
+  ast_destroy_node(receiver);
+  return rewritten;
 }
 
 static int mono_rewrite_generic_method_call(MonoContext *ctx, ASTNode *node,
                                             MonoVarEnv *env) {
   CallExpression *call = (CallExpression *)node->data;
-  ASTNode *receiver = NULL;
+  ASTNode *pointer = NULL;
   const char *type = NULL;
-  const char *open = NULL;
-  int via_pointer = 0;
-  char name[512];
-  GenericDef *def = NULL;
+  const char *by_value = NULL;
+  const char *by_pointer = NULL;
+  const char *file = node->location.filename;
+  char base[512];
+  int ambiguous = 0;
 
   if (!call || !call->object || !call->function_name) {
     return 1;
   }
-  receiver = call->object;
-  if (receiver->type == AST_UNARY_EXPRESSION) {
-    UnaryExpression *unary = (UnaryExpression *)receiver->data;
-    if (unary && unary->operator && strcmp(unary->operator, "*") == 0) {
-      const char *pointer = mono_receiver_type_name(ctx, unary->operand, env, 0);
-      size_t length = pointer ? strlen(pointer) : 0;
-      open = pointer ? strchr(pointer, '<') : NULL;
-      if (length > 1 && pointer[length - 1] == '*' && open && open != pointer) {
-        snprintf(name, sizeof(name), "%.*s_%s%s", (int)(open - pointer), pointer,
-                 call->function_name, MONO_PTR_RECEIVER_SUFFIX);
-        def = find_generic_def(ctx, name);
-        if (def && !def->is_struct) {
-          receiver = unary->operand;
-          via_pointer = 1;
-        }
-      }
+  pointer = mono_dereferenced(call->object);
+  type = pointer ? mono_receiver_text(ctx, pointer, env) : NULL;
+  if (type && type[strlen(type) - 1] == '*' &&
+      mono_named_base(type, base, sizeof(base))) {
+    by_pointer = mono_method_function(ctx, base, call->function_name,
+                                      MONO_PTR_RECEIVER_SUFFIX, file);
+    if (by_pointer && mono_function_is_generic(ctx, by_pointer)) {
+      return mono_takes_receiver(ctx, node, call, pointer, by_pointer);
     }
   }
-  if (!via_pointer) {
-    type = mono_receiver_type_name(ctx, receiver, env, 0);
-    if (!type && receiver->type == AST_FUNCTION_CALL && receiver->data &&
-        ((CallExpression *)receiver->data)->function_name &&
-        ((CallExpression *)receiver->data)->type_arg_count == 0 &&
-        find_generic_def(ctx, ((CallExpression *)receiver->data)->function_name)) {
+  type = mono_receiver_text(ctx, call->object, env);
+  if (!type) {
+    const CallExpression *inner =
+        call->object->type == AST_FUNCTION_CALL
+            ? (const CallExpression *)call->object->data
+            : NULL;
+    if (inner && inner->function_name && inner->type_arg_count == 0 &&
+        mono_function_is_generic(ctx, inner->function_name)) {
       ctx->generic_method_rewrites++;
     }
-    if (!type) {
-      ctx->unknown_receivers++;
-    }
-    open = type ? strchr(type, '<') : NULL;
-    if (!open || open == type) {
-      return 1;
-    }
-    snprintf(name, sizeof(name), "%.*s_%s", (int)(open - type), type,
-             call->function_name);
-    def = find_generic_def(ctx, name);
-    if (!def) {
-      int fallback = mono_value_receiver_fallback(ctx, node, call, type, name);
-      if (fallback != 1) {
-        return fallback == 2;
-      }
-    }
-  }
-  if (!def || def->is_struct) {
+    ctx->unknown_receivers++;
     return 1;
   }
-  if (!mono_prepend_receiver(node, call, receiver, strdup(name))) {
-    mono_report_error(ctx, node->location, "Failed to rewrite a generic method call");
-    return 0;
+  if (!mono_named_base(type, base, sizeof(base))) {
+    return 1;
   }
-  ctx->generic_method_rewrites++;
-  return 1;
+  by_value = mono_method_function(ctx, base, call->function_name, "", file);
+  if (by_value && !mono_function_is_generic(ctx, by_value)) {
+    return 1;
+  }
+  if (by_value && type[strlen(type) - 1] == '*') {
+    ASTNode *loaded = ast_create_unary_expression(
+        "*", ast_clone_node(call->object), call->object->location);
+    int rewritten =
+        loaded && mono_takes_receiver(ctx, node, call, loaded, by_value);
+    ast_destroy_node(loaded);
+    return rewritten;
+  }
+  if (by_value) {
+    return mono_takes_receiver(ctx, node, call, call->object, by_value);
+  }
+  by_pointer = mono_method_function(ctx, base, call->function_name,
+                                    MONO_PTR_RECEIVER_SUFFIX, file);
+  if (!by_pointer || !mono_function_is_generic(ctx, by_pointer) ||
+      mono_find_impl_for_method(ctx, type, call->function_name, &ambiguous) ||
+      ambiguous) {
+    return 1;
+  }
+  return mono_call_through_address(ctx, node, call, type, by_pointer);
 }
 
 static int mono_impl_method_takes_pointer(TraitImpl *impl, const char *name) {
@@ -2712,6 +3574,129 @@ static int mono_address_trait_receiver(ASTNode *node, CallExpression *call) {
   return 1;
 }
 
+static int mono_take_impl_arguments(MonoContext *ctx, CallExpression *call,
+                                    const TraitImpl *impl, const char *type) {
+  MonoTypeBinding *bindings;
+  if (impl->type_param_count == 0) {
+    return 1;
+  }
+  bindings = mono_match_impl(ctx, impl, type);
+  call->type_args = bindings ? calloc(impl->type_param_count, sizeof(char *))
+                             : NULL;
+  if (!call->type_args) {
+    mono_release_bindings(bindings, impl->type_param_count);
+    return 0;
+  }
+  for (size_t i = 0; i < impl->type_param_count; i++) {
+    call->type_args[i] = bindings[i].bound;
+    bindings[i].bound = NULL;
+  }
+  call->type_arg_count = impl->type_param_count;
+  mono_release_bindings(bindings, impl->type_param_count);
+  return 1;
+}
+
+static const FunctionDeclaration *mono_impl_method(const TraitImpl *impl,
+                                                   const char *name) {
+  const ASTNode *method =
+      mono_find_function_method(impl->methods, impl->method_count, name);
+  return method ? (const FunctionDeclaration *)method->data : NULL;
+}
+
+static TraitImpl *mono_impl_for_arguments(MonoContext *ctx, const char *type,
+                                          const CallExpression *call,
+                                          MonoVarEnv *env) {
+  char **actual = mono_argument_types(ctx, call->arguments,
+                                      call->argument_count, env);
+  TraitImpl *found = NULL;
+  int best = 99;
+  for (size_t i = 0; actual && i < ctx->impl_count; i++) {
+    TraitImpl *impl = &ctx->impls[i];
+    const FunctionDeclaration *fd = mono_impl_method(impl, call->function_name);
+    MonoTypeBinding *bindings = fd ? mono_match_impl(ctx, impl, type) : NULL;
+    int rank = 0;
+    if (!bindings) {
+      continue;
+    }
+    for (size_t a = 0; a < call->argument_count &&
+                       a + 1 < fd->parameter_count && rank < 99;
+         a++) {
+      char *wanted =
+          mono_bound_text(impl, fd->parameter_types[a + 1], bindings);
+      if (wanted && actual[a] && !mono_same_type(wanted, actual[a])) {
+        rank = mono_literal_fits_type(call->arguments[a], wanted) ? rank + 1
+                                                                  : 99;
+      }
+      free(wanted);
+    }
+    mono_release_bindings(bindings, impl->type_param_count);
+    if (rank < best) {
+      best = rank;
+      found = impl;
+    } else if (rank == best) {
+      found = NULL;
+    }
+  }
+  if (actual) {
+    free_string_array(actual, call->argument_count);
+  }
+  return best < 99 ? found : NULL;
+}
+
+static const char *mono_named_type(MonoContext *ctx, const ASTNode *object,
+                                   MonoVarEnv *env) {
+  const char *name = object && object->type == AST_IDENTIFIER && object->data
+                         ? ((const Identifier *)object->data)->name
+                         : NULL;
+  size_t cursor = 0;
+  if (!name || mono_env_find(env, name) ||
+      mono_find_declaration(ctx, AST_VAR_DECLARATION, name, &cursor)) {
+    return NULL;
+  }
+  return name;
+}
+
+static int mono_rewrite_static_trait_call(MonoContext *ctx, ASTNode *node,
+                                          CallExpression *call,
+                                          const char *type) {
+  int ambiguous = 0;
+  TraitImpl *impl =
+      mono_find_impl_for_method(ctx, type, call->function_name, &ambiguous);
+  char *mangled;
+  size_t kept = 0;
+  if (ambiguous) {
+    char message[512];
+    snprintf(message, sizeof(message),
+             "'%s.%s' is declared by more than one trait that '%s' implements",
+             type, call->function_name, type);
+    mono_report_error(ctx, node->location, message);
+    return 0;
+  }
+  if (!impl) {
+    return 1;
+  }
+  mangled = mono_mangle_impl_method_name(impl->trait_name, impl->for_type_name,
+                                         call->function_name);
+  if (!mangled || !mono_take_impl_arguments(ctx, call, impl, type)) {
+    free(mangled);
+    return 0;
+  }
+  for (size_t i = 0; i < node->child_count; i++) {
+    if (node->children[i] != call->object) {
+      node->children[kept++] = node->children[i];
+    }
+  }
+  node->child_count = kept;
+  ast_destroy_node(call->object);
+  call->object = NULL;
+  if (!call->written_name) {
+    call->written_name = strdup(call->function_name);
+  }
+  mettle_free_string(call->function_name);
+  call->function_name = mangled;
+  return 1;
+}
+
 static int mono_rewrite_trait_method_call(MonoContext *ctx, ASTNode *node,
                                           MonoVarEnv *env) {
   CallExpression *call = NULL;
@@ -2737,14 +3722,16 @@ static int mono_rewrite_trait_method_call(MonoContext *ctx, ASTNode *node,
     return 1;
   }
 
-  object_type = mono_receiver_type_name(ctx, call->object, env, 0);
+  object_type = mono_receiver_text(ctx, call->object, env);
   if (!object_type) {
-    return 1;
+    const char *named = mono_named_type(ctx, call->object, env);
+    return !named || mono_rewrite_static_trait_call(ctx, node, call, named);
   }
 
   impl = mono_find_impl_for_method(ctx, object_type, call->function_name,
                                    &ambiguous);
   int through_pointer = 0;
+  const char *impl_type = object_type;
   size_t object_type_len = strlen(object_type);
   if (!impl && !ambiguous && object_type_len > 1 &&
       object_type[object_type_len - 1] == '*') {
@@ -2754,8 +3741,17 @@ static int mono_rewrite_trait_method_call(MonoContext *ctx, ASTNode *node,
       pointee[object_type_len - 1] = '\0';
       impl = mono_find_impl_for_method(ctx, pointee, call->function_name,
                                        &ambiguous);
+      if (ambiguous) {
+        impl = mono_impl_for_arguments(ctx, pointee, call, env);
+        ambiguous = impl == NULL;
+      }
+      impl_type = string_intern(pointee);
       through_pointer = impl != NULL;
     }
+  }
+  if (ambiguous) {
+    impl = mono_impl_for_arguments(ctx, object_type, call, env);
+    ambiguous = impl == NULL;
   }
   if (ambiguous) {
     char message[512];
@@ -2791,6 +3787,19 @@ static int mono_rewrite_trait_method_call(MonoContext *ctx, ASTNode *node,
       !mono_address_trait_receiver(node, call)) {
     mono_report_error(ctx, node->location,
                       "Failed to rewrite trait method call");
+    return 0;
+  }
+  const FunctionDeclaration *implementation =
+      mono_impl_method(impl, call->function_name);
+  if (implementation && implementation->parameter_count == 0) {
+    char message[512];
+    snprintf(message, sizeof(message),
+             "'%s' takes no receiver; call it on the type, as '%s.%s()'",
+             call->function_name, impl_type, call->function_name);
+    mono_report_error(ctx, node->location, message);
+    return 0;
+  }
+  if (!mono_take_impl_arguments(ctx, call, impl, impl_type)) {
     return 0;
   }
   mangled = mono_mangle_impl_method_name(impl->trait_name, impl->for_type_name,
@@ -2834,17 +3843,19 @@ static const char *mono_match_payload_type(MonoContext *ctx,
                                            const char *variant) {
   const char *open = enum_type ? strchr(enum_type, '<') : NULL;
   size_t length = enum_type ? strlen(enum_type) : 0;
-  if (!open || !ctx->module || !variant || enum_type[length - 1] != '>') {
+  if (!ctx->module || !variant || length == 0 ||
+      (open && enum_type[length - 1] != '>')) {
     return NULL;
   }
+  size_t named = open ? (size_t)(open - enum_type) : length;
   for (size_t d = 0; d < ctx->module->declaration_count; d++) {
     ASTNode *decl = ctx->module->declarations[d];
     EnumDeclaration *ed = decl && decl->type == AST_ENUM_DECLARATION
                               ? (EnumDeclaration *)decl->data
                               : NULL;
-    if (!ed || !ed->name || ed->type_param_count == 0 ||
-        strlen(ed->name) != (size_t)(open - enum_type) ||
-        strncmp(ed->name, enum_type, (size_t)(open - enum_type)) != 0) {
+    if (!ed || !ed->name || (ed->type_param_count == 0) != (open == NULL) ||
+        strlen(ed->name) != named ||
+        strncmp(ed->name, enum_type, named) != 0) {
       continue;
     }
     for (size_t v = 0; v < ed->variant_count; v++) {
@@ -2870,14 +3881,15 @@ static int mono_rewrite_in_match(MonoContext *ctx, ASTNode *node,
   if (!ms || !mono_rewrite_trait_method_calls_in_node(ctx, ms->expression, env)) {
     return ms ? 0 : 1;
   }
-  matched = mono_receiver_type_name(ctx, ms->expression, env, 0);
+  matched = mono_receiver_text(ctx, ms->expression, env);
   for (size_t a = 0; a < ms->arm_count; a++) {
     size_t scope = env->count;
     const char *payload =
         ms->arms[a].binding_name
             ? mono_match_payload_type(ctx, matched, ms->arms[a].variant_name)
             : NULL;
-    if (payload && !mono_env_add(env, ms->arms[a].binding_name, (char *)payload)) {
+    if (ms->arms[a].binding_name &&
+        !mono_env_add(env, ms->arms[a].binding_name, (char *)payload)) {
       return 0;
     }
     if (!mono_rewrite_trait_method_calls_in_node(ctx, ms->arms[a].body, env)) {
@@ -2897,6 +3909,19 @@ static int mono_rewrite_trait_method_calls_in_node(MonoContext *ctx,
 
   if (node->type == AST_MATCH_STATEMENT) {
     return mono_rewrite_in_match(ctx, node, env);
+  }
+
+  if (ctx->generic_method_pass && ctx->has_operators &&
+      (node->type == AST_BINARY_EXPRESSION ||
+       node->type == AST_UNARY_EXPRESSION ||
+       node->type == AST_INDEX_EXPRESSION)) {
+    for (size_t i = 0; i < node->child_count; i++) {
+      if (!mono_rewrite_trait_method_calls_in_node(ctx, node->children[i],
+                                                   env)) {
+        return 0;
+      }
+    }
+    return mono_rewrite_generic_operator(ctx, node, env);
   }
 
   if (node->type == AST_FUNCTION_CALL) {
@@ -2926,7 +3951,7 @@ static int mono_rewrite_trait_method_calls_in_node(MonoContext *ctx,
     if (decl && !local_type) {
       local_type = decl->capture_type
                        ? decl->capture_type
-                       : mono_receiver_type_name(ctx, decl->initializer, env, 0);
+                       : mono_receiver_text(ctx, decl->initializer, env);
     }
     if (decl && !mono_env_add(env, decl->name, (char *)local_type)) {
       mono_report_error(ctx, node->location,
@@ -2991,11 +4016,6 @@ cleanup:
   free(env.items);
   return ok;
 }
-
-typedef struct {
-  const char *name;
-  char *bound;
-} MonoTypeBinding;
 
 static char *mono_text_trim_dup(const char *text) {
   size_t start = 0;
@@ -3352,11 +4372,6 @@ static char *mono_function_return_text(MonoContext *ctx, const char *name) {
   return found;
 }
 
-static int mono_is_word_char(char c) {
-  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-         (c >= '0' && c <= '9') || c == '_';
-}
-
 static char *mono_substitute_written(const char *text, char **params,
                                      char **args, size_t count) {
   char *out = NULL;
@@ -3521,20 +4536,83 @@ static char *mono_struct_view_text(const MonoStructView *view,
                                  view->arg_count);
 }
 
+static char *mono_trait_return_text(MonoContext *ctx, const char *type,
+                                    const char *method) {
+  int ambiguous = 0;
+  const TraitImpl *impl =
+      mono_find_impl_for_method(ctx, type, method, &ambiguous);
+  const ASTNode *found =
+      impl ? mono_find_function_method(impl->methods, impl->method_count,
+                                       method)
+           : NULL;
+  const FunctionDeclaration *fd =
+      found ? (const FunctionDeclaration *)found->data : NULL;
+  if (!fd || !fd->return_type || strcmp(fd->return_type, "void") == 0 ||
+      impl->type_param_count > 0) {
+    return NULL;
+  }
+  return mettle_strdup(strcmp(fd->return_type, "Self") == 0
+                           ? impl->for_type_name
+                           : fd->return_type);
+}
+
+static char *mono_named_method_return(MonoContext *ctx, const char *receiver,
+                                      const CallExpression *call,
+                                      MonoVarEnv *env, const char *file) {
+  char base[512];
+  size_t length = strlen(receiver);
+  int is_pointer = length > 0 && receiver[length - 1] == '*';
+  ASTNode **arguments;
+  const char *function;
+  char *returned = NULL;
+  if (!mono_named_base(receiver, base, sizeof(base))) {
+    return NULL;
+  }
+  function = mono_method_function(ctx, base, call->function_name, "", file);
+  arguments = calloc(call->argument_count + 2, sizeof(ASTNode *));
+  if (!arguments) {
+    return NULL;
+  }
+  if (!function) {
+    ASTNode *pointed = mono_dereferenced(call->object);
+    function = mono_method_function(ctx, base, call->function_name,
+                                    MONO_PTR_RECEIVER_SUFFIX, file);
+    arguments[0] = is_pointer ? ast_clone_node(call->object)
+                   : pointed  ? ast_clone_node(pointed)
+                              : ast_create_unary_expression(
+                                    "&", ast_clone_node(call->object),
+                                    call->object->location);
+  } else {
+    arguments[0] = is_pointer ? ast_create_unary_expression(
+                                    "*", ast_clone_node(call->object),
+                                    call->object->location)
+                              : ast_clone_node(call->object);
+  }
+  for (size_t i = 0; i < call->argument_count; i++) {
+    arguments[i + 1] = call->arguments[i];
+  }
+  if (function && arguments[0]) {
+    returned = mono_call_return_text(ctx, function, arguments,
+                                     call->argument_count + 1, env);
+  }
+  ast_destroy_node(arguments[0]);
+  free(arguments);
+  return returned;
+}
+
 static char *mono_method_return_text(MonoContext *ctx, const char *receiver,
-                                     const char *method) {
+                                     const CallExpression *call,
+                                     MonoVarEnv *env, const char *file) {
   char *base = mono_without_pointer(receiver);
-  char *lifted = NULL;
   char *found = NULL;
   MonoStructView view;
-  size_t len;
   if (!base) {
     return NULL;
   }
   if (mono_struct_view(ctx, base, &view)) {
     for (size_t m = 0; m < view.sd->method_count; m++) {
       FunctionDeclaration *md = (FunctionDeclaration *)view.sd->methods[m]->data;
-      if (md && md->name && strcmp(md->name, method) == 0) {
+      if (md && md->name && strcmp(md->name, call->function_name) == 0) {
         found = md->return_type && strcmp(md->return_type, "void") != 0
                     ? mono_struct_view_text(&view, md->return_type)
                     : NULL;
@@ -3545,12 +4623,9 @@ static char *mono_method_return_text(MonoContext *ctx, const char *receiver,
     }
   }
   mono_struct_view_free(&view);
-  len = strlen(base) + strlen(method) + 2;
-  lifted = malloc(len);
-  if (lifted) {
-    snprintf(lifted, len, "%s_%s", base, method);
-    found = mono_function_return_text(ctx, lifted);
-    free(lifted);
+  found = mono_named_method_return(ctx, receiver, call, env, file);
+  if (!found) {
+    found = mono_trait_return_text(ctx, base, call->function_name);
   }
   free(base);
   return found;
@@ -3586,6 +4661,44 @@ static char *mono_pointer_call_return_text(const char *type) {
 static char *mono_static_type_of(MonoContext *ctx, ASTNode *expr,
                                  MonoVarEnv *env);
 
+static char *mono_enum_holding(MonoContext *ctx, const char *enum_name,
+                               const char *variant) {
+  const char *found = NULL;
+  for (size_t i = 0; ctx->module && variant &&
+                     i < ctx->module->declaration_count;
+       i++) {
+    const ASTNode *decl = ctx->module->declarations[i];
+    const EnumDeclaration *ed = decl && decl->type == AST_ENUM_DECLARATION
+                                    ? (const EnumDeclaration *)decl->data
+                                    : NULL;
+    if (!ed || !ed->name ||
+        (enum_name && strcmp(ed->name, enum_name) != 0)) {
+      continue;
+    }
+    for (size_t v = 0; v < ed->variant_count; v++) {
+      const char *name =
+          enum_name ? ed->variants[v].name : ed->variants[v].bare_name;
+      if (name && strcmp(name, variant) == 0) {
+        if (found || ed->type_param_count > 0) {
+          return NULL;
+        }
+        found = ed->name;
+      }
+    }
+  }
+  return found ? mettle_strdup(found) : NULL;
+}
+
+static char *mono_named_enum_value(MonoContext *ctx, const ASTNode *object,
+                                   const char *variant, MonoVarEnv *env) {
+  const char *name = object && object->type == AST_IDENTIFIER && object->data
+                         ? ((const Identifier *)object->data)->name
+                         : NULL;
+  return name && !mono_env_find(env, name)
+             ? mono_enum_holding(ctx, name, variant)
+             : NULL;
+}
+
 static char *mono_static_return_type_of_call(MonoContext *ctx, ASTNode *expr,
                                              MonoVarEnv *env) {
   CallExpression *call = (CallExpression *)expr->data;
@@ -3595,9 +4708,15 @@ static char *mono_static_return_type_of_call(MonoContext *ctx, ASTNode *expr,
     return NULL;
   }
   if (call->object) {
-    char *receiver = mono_static_type_of(ctx, call->object, env);
-    char *returned =
-        mono_method_return_text(ctx, receiver, call->function_name);
+    char *built =
+        mono_named_enum_value(ctx, call->object, call->function_name, env);
+    if (built) {
+      return built;
+    }
+    char *receiver =
+        mono_written_form(ctx, mono_static_type_of(ctx, call->object, env));
+    char *returned = mono_method_return_text(ctx, receiver, call, env,
+                                             expr->location.filename);
     free(receiver);
     return returned;
   }
@@ -3606,7 +4725,17 @@ static char *mono_static_return_type_of_call(MonoContext *ctx, ASTNode *expr,
     return mono_pointer_call_return_text(bound->type_name);
   }
   generic = mono_generic_return_text(ctx, call);
-  return generic ? generic : mono_function_return_text(ctx, call->function_name);
+  if (!generic && overloads_find(call->function_name)) {
+    return mono_call_return_text(ctx, call->function_name, call->arguments,
+                                 call->argument_count, env);
+  }
+  if (!generic) {
+    generic = mono_function_return_text(ctx, call->function_name);
+  }
+  if (!generic && !mono_function_is_known(ctx, call->function_name)) {
+    generic = mono_enum_holding(ctx, NULL, call->function_name);
+  }
+  return generic;
 }
 
 static char *mono_field_type_text(MonoContext *ctx, const char *owner,
@@ -3730,22 +4859,20 @@ static char *mono_promoted_number(const BinaryExpression *bin, char *left,
   return mono_number_rank(left) >= mono_number_rank(right) ? left : right;
 }
 
-static char *mono_exact_binary_type(MonoContext *ctx, BinaryExpression *bin,
-                                    MonoVarEnv *env) {
+static char *mono_exact_binary_type(BinaryExpression *bin, char *left,
+                                    char *right) {
   const char *op = bin->operator;
   int is_shift = strcmp(op, "<<") == 0 || strcmp(op, ">>") == 0;
   int is_bits = is_shift || strcmp(op, "&") == 0 || strcmp(op, "|") == 0 ||
                 strcmp(op, "^") == 0;
-  char *left;
-  char *right;
   char *result = NULL;
   if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0 || strcmp(op, "<") == 0 ||
       strcmp(op, ">") == 0 || strcmp(op, "<=") == 0 || strcmp(op, ">=") == 0 ||
       strcmp(op, "&&") == 0 || strcmp(op, "||") == 0) {
+    free(left);
+    free(right);
     return mettle_strdup("bool");
   }
-  left = mono_static_type_of(ctx, bin->left, env);
-  right = mono_static_type_of(ctx, bin->right, env);
   if (left && right) {
     size_t left_len = strlen(left);
     if (is_shift) {
@@ -3941,6 +5068,11 @@ static char *mono_identifier_type(MonoContext *ctx, Identifier *id,
       return mono_static_type_of(ctx, declared->initializer, NULL);
     }
   }
+  size_t known = 0;
+  if (!global && !mono_find_declaration(ctx, AST_FUNCTION_DECLARATION, id->name,
+                                        &known)) {
+    return mono_enum_holding(ctx, NULL, id->name);
+  }
   return NULL;
 }
 
@@ -3996,14 +5128,64 @@ static int mono_value_scope_agreed_type(MonoContext *ctx, ASTNode *node,
   return 1;
 }
 
+static char *mono_try_type(MonoContext *ctx, const MatchStatement *match,
+                           MonoVarEnv *env) {
+  const char *subject = mono_receiver_text(ctx, match->expression, env);
+  const char *carried = mono_match_payload_type(ctx, subject, "Ok");
+  if (!carried) {
+    carried = mono_match_payload_type(ctx, subject, "Some");
+  }
+  return carried ? mettle_strdup(carried) : NULL;
+}
+
+static char *mono_binary_type(MonoContext *ctx, ASTNode *expr,
+                              BinaryExpression *bin, MonoVarEnv *env) {
+  char *left = mono_static_type_of(ctx, bin->left, env);
+  char *right = mono_static_type_of(ctx, bin->right, env);
+  const char *method = ctx->has_operators
+                           ? operator_method_name(bin->operator, 0)
+                           : NULL;
+  if (method && (left || right)) {
+    char *left_written = mono_written_form(ctx, left ? mettle_strdup(left)
+                                                     : NULL);
+    char *right_written = mono_written_form(ctx, right ? mettle_strdup(right)
+                                                       : NULL);
+    const char *function = mono_operator_function(
+        ctx, expr, method, "", left_written, right_written);
+    free(left_written);
+    free(right_written);
+    if (function) {
+      ASTNode *arguments[2] = {bin->left, bin->right};
+      free(left);
+      free(right);
+      if (strcmp(method, "eq") == 0 || strcmp(method, "cmp") == 0) {
+        return mettle_strdup("bool");
+      }
+      return mono_call_return_text(ctx, function, arguments, 2, env);
+    }
+  }
+  return mono_exact_binary_type(bin, left, right);
+}
+
 static char *mono_static_type_of(MonoContext *ctx, ASTNode *expr,
                                  MonoVarEnv *env) {
   if (!expr) {
     return NULL;
   }
+  if (ctx->has_operators && (expr->type == AST_UNARY_EXPRESSION ||
+                             expr->type == AST_INDEX_EXPRESSION)) {
+    char *by_operator = mono_operator_type(ctx, expr, env);
+    if (by_operator) {
+      return by_operator;
+    }
+  }
   if (expr->type == AST_VALUE_SCOPE && expr->data) {
     ValueScope *scope = (ValueScope *)expr->data;
     char *agreed = NULL;
+    if (scope->body && scope->body->type == AST_MATCH_STATEMENT &&
+        scope->body->data && ((MatchStatement *)scope->body->data)->is_try) {
+      return mono_try_type(ctx, (MatchStatement *)scope->body->data, env);
+    }
     if (!mono_value_scope_agreed_type(ctx, scope->body, scope->scope_id, env,
                                       &agreed)) {
       free(agreed);
@@ -4043,6 +5225,12 @@ static char *mono_static_type_of(MonoContext *ctx, ASTNode *expr,
   }
   case AST_MEMBER_ACCESS: {
     MemberAccess *member = (MemberAccess *)expr->data;
+    char *named = member ? mono_named_enum_value(ctx, member->object,
+                                                 member->member, env)
+                         : NULL;
+    if (named) {
+      return named;
+    }
     char *owner = member ? mono_static_type_of(ctx, member->object, env) : NULL;
     char *field = owner ? mono_field_type_text(ctx, owner, member->member) : NULL;
     free(owner);
@@ -4050,7 +5238,7 @@ static char *mono_static_type_of(MonoContext *ctx, ASTNode *expr,
   }
   case AST_BINARY_EXPRESSION: {
     BinaryExpression *bin = (BinaryExpression *)expr->data;
-    return bin && bin->operator ? mono_exact_binary_type(ctx, bin, env) : NULL;
+    return bin && bin->operator ? mono_binary_type(ctx, expr, bin, env) : NULL;
   }
   case AST_FUNCTION_CALL:
     return mono_static_return_type_of_call(ctx, expr, env);
@@ -4227,134 +5415,214 @@ static int mono_receiver_is_value(MonoContext *ctx, ASTNode *receiver,
 static GenericDef *mono_generic_called(MonoContext *ctx, CallExpression *call,
                                        MonoVarEnv *env) {
   GenericDef *def;
-  if (!call || call->type_arg_count > 0 || !call->function_name) {
+  if (!call || !call->function_name) {
     return NULL;
+  }
+  if (call->object && mono_receiver_is_value(ctx, call->object, env)) {
+    return NULL;
+  }
+  if (!call->object && mono_env_find(env, call->function_name)) {
+    return NULL;
+  }
+  if (overloads_find(call->function_name)) {
+    MonoCandidate chosen =
+        mono_overload_for(ctx, call->function_name, call->arguments,
+                          call->argument_count, call->type_args,
+                          call->type_arg_count, env);
+    if (!chosen.name || !chosen.fd || chosen.fd->type_param_count == 0) {
+      return NULL;
+    }
+    if (!call->written_name) {
+      call->written_name = mettle_strdup(call->function_name);
+    }
+    mettle_free_string(call->function_name);
+    call->function_name = strdup(chosen.name);
   }
   def = find_generic_def(ctx, call->function_name);
   if (!def || def->is_struct || def->type_param_count == 0 || !def->node ||
-      !def->node->data) {
+      !def->node->data || call->type_arg_count >= def->type_param_count) {
     return NULL;
   }
-  if (call->object) {
-    return mono_receiver_is_value(ctx, call->object, env) ? NULL : def;
-  }
-  return mono_env_find(env, call->function_name) ||
+  return call->type_arg_count == 0 && !call->object &&
                  mono_names_plain_function(ctx, call->function_name)
              ? NULL
              : def;
 }
 
-static int mono_infer_call_type_args(MonoContext *ctx, ASTNode *node,
-                                     MonoVarEnv *env) {
+static void mono_bind_given(const CallExpression *call,
+                            const FunctionDeclaration *fd,
+                            MonoTypeBinding *bindings, char *receiver) {
+  size_t given = 0;
+  if (call->receiver_is_first && receiver && fd->parameter_count > 0) {
+    MonoTypeBinding *trial =
+        calloc(fd->type_param_count + 1, sizeof(MonoTypeBinding));
+    if (trial && mono_unify(fd->parameter_types[0], receiver, fd->type_params,
+                            fd->type_param_count, trial)) {
+      for (size_t i = 0; i < fd->type_param_count; i++) {
+        bindings[i].bound = trial[i].bound;
+        trial[i].bound = NULL;
+      }
+    }
+    mono_release_bindings(trial, fd->type_param_count);
+  }
+  for (size_t i = 0; i < fd->type_param_count && given < call->type_arg_count;
+       i++) {
+    if (!bindings[i].bound) {
+      bindings[i].bound = mettle_strdup(call->type_args[given++]);
+    }
+  }
+}
+
+static void mono_bind_expected(const CallExpression *call, const GenericDef *def,
+                               const FunctionDeclaration *fd,
+                               const char *expected,
+                               MonoTypeBinding *bindings) {
+  MonoTypeBinding *trial;
+  if (!expected || !fd->return_type) {
+    return;
+  }
+  trial = calloc(def->type_param_count + 1, sizeof(MonoTypeBinding));
+  if (!trial) {
+    return;
+  }
+  for (size_t i = 0; i < def->type_param_count; i++) {
+    trial[i].bound =
+        bindings[i].bound ? mettle_strdup(bindings[i].bound) : NULL;
+  }
+  if (mono_unify(fd->return_type, expected, def->type_params,
+                 def->type_param_count, trial)) {
+    for (size_t i = 0; i < call->argument_count; i++) {
+      int gathered = 0;
+      const char *parameter = mono_parameter_for_argument(fd, i, &gathered);
+      long bare = parameter ? mono_literal_param_index(def, parameter,
+                                                       call->arguments[i])
+                            : -1;
+      if (bare >= 0 && trial[bare].bound && !bindings[bare].bound &&
+          !mono_literal_fits_type(call->arguments[i], trial[bare].bound)) {
+        free(trial[bare].bound);
+        trial[bare].bound = NULL;
+      }
+    }
+    for (size_t i = 0; i < def->type_param_count; i++) {
+      if (!bindings[i].bound) {
+        bindings[i].bound = trial[i].bound;
+        trial[i].bound = NULL;
+      }
+    }
+  }
+  mono_release_bindings(trial, def->type_param_count);
+}
+
+static int mono_bind_arguments(MonoContext *ctx, ASTNode *node,
+                               const GenericDef *def,
+                               const FunctionDeclaration *fd, int pass,
+                               MonoTypeBinding *bindings, MonoVarEnv *env) {
   CallExpression *call = (CallExpression *)node->data;
-  GenericDef *def = NULL;
+  for (size_t i = 0; i < call->argument_count; i++) {
+    int gathered = 0;
+    const char *parameter_type = mono_parameter_for_argument(fd, i, &gathered);
+    long literal_param = -1;
+    char *actual = NULL;
+    if (!parameter_type) {
+      break;
+    }
+    literal_param =
+        mono_literal_param_index(def, parameter_type, call->arguments[i]);
+    actual = mono_argument_type_of(ctx, call->arguments[i], env);
+    if (!actual && mono_fn_type_head(parameter_type)) {
+      actual = mono_callable_type_of(ctx, call->arguments[i], env);
+    }
+    actual = mono_written_form(ctx, actual);
+    long view_param = actual && strcmp(actual, "string") == 0
+                          ? mono_bare_param_index(def, parameter_type)
+                          : -1;
+    if (!actual || (literal_param >= 0 || view_param >= 0) != (pass == 1) ||
+        (view_param >= 0 && bindings[view_param].bound &&
+         strcmp(bindings[view_param].bound, "String") == 0) ||
+        (gathered && actual[0] && actual[strlen(actual) - 1] == ']') ||
+        (literal_param >= 0 && bindings[literal_param].bound &&
+         mono_literal_fits_type(call->arguments[i],
+                                bindings[literal_param].bound))) {
+      free(actual);
+      continue;
+    }
+    if (!mono_match_type_text(parameter_type, actual, def->type_params,
+                              def->type_param_count, bindings)) {
+      char message[512];
+      snprintf(message, sizeof(message),
+               "Argument %zu of '%s' asks for a different type parameter "
+               "than an earlier argument did. Name the types at the call",
+               i + 1, call->function_name);
+      mono_report_error(ctx, node->location, message);
+      free(actual);
+      return 0;
+    }
+    free(actual);
+  }
+  return 1;
+}
+
+static int mono_infer_call_type_args(MonoContext *ctx, ASTNode *node,
+                                     MonoVarEnv *env, const char *expected) {
+  CallExpression *call = (CallExpression *)node->data;
+  GenericDef *def = mono_generic_called(ctx, call, env);
   FunctionDeclaration *fd = NULL;
   MonoTypeBinding *bindings = NULL;
-  size_t i;
+  char **grown;
   int ok = 1;
-
-  def = mono_generic_called(ctx, call, env);
   if (!def) {
     return 1;
   }
   fd = (FunctionDeclaration *)def->node->data;
-
   bindings = calloc(def->type_param_count, sizeof(MonoTypeBinding));
   if (!bindings) {
     return 1;
   }
-  for (i = 0; i < def->type_param_count; i++) {
+  for (size_t i = 0; i < def->type_param_count; i++) {
     bindings[i].name = def->type_params[i];
   }
-
-  for (int pass = 0; pass < 2; pass++) {
-    for (i = 0; i < call->argument_count; i++) {
-      int gathered = 0;
-      const char *parameter_type = mono_parameter_for_argument(fd, i, &gathered);
-      long literal_param = -1;
-      char *actual = NULL;
-      if (!parameter_type) {
-        break;
-      }
-      literal_param =
-          mono_literal_param_index(def, parameter_type, call->arguments[i]);
-      actual = mono_argument_type_of(ctx, call->arguments[i], env);
-      if (!actual && mono_fn_type_head(parameter_type)) {
-        actual = mono_callable_type_of(ctx, call->arguments[i], env);
-      }
-      actual = mono_written_form(ctx, actual);
-      long view_param = actual && strcmp(actual, "string") == 0
-                            ? mono_bare_param_index(def, parameter_type)
-                            : -1;
-      if ((literal_param >= 0 || view_param >= 0) != (pass == 1)) {
-        free(actual);
-        continue;
-      }
-      if (!actual) {
-        continue;
-      }
-      if (view_param >= 0 && bindings[view_param].bound &&
-          strcmp(bindings[view_param].bound, "String") == 0) {
-        free(actual);
-        continue;
-      }
-      if (gathered && actual[0] && actual[strlen(actual) - 1] == ']') {
-        free(actual);
-        continue;
-      }
-      if (literal_param >= 0 && bindings[literal_param].bound &&
-          mono_literal_fits_type(call->arguments[i],
-                                 bindings[literal_param].bound)) {
-        free(actual);
-        continue;
-      }
-      if (!mono_match_type_text(parameter_type, actual,
-                                def->type_params, def->type_param_count,
-                                bindings)) {
-        char message[512];
-        snprintf(message, sizeof(message),
-                 "Argument %zu of '%s' asks for a different type parameter "
-                 "than an earlier argument did. Name the types at the call",
-                 i + 1, call->function_name);
-        mono_report_error(ctx, node->location, message);
-        free(actual);
-        ok = 0;
-        goto done;
-      }
-      free(actual);
-    }
+  if (call->type_arg_count > 0) {
+    char *receiver =
+        call->receiver_is_first && call->argument_count > 0
+            ? mono_written_form(
+                  ctx, mono_argument_type_of(ctx, call->arguments[0], env))
+            : NULL;
+    mono_bind_given(call, fd, bindings, receiver);
+    free(receiver);
   }
-
-  for (i = 0; i < def->type_param_count; i++) {
+  ok = mono_bind_arguments(ctx, node, def, fd, 0, bindings, env);
+  if (ok) {
+    mono_bind_expected(call, def, fd, expected, bindings);
+    ok = mono_bind_arguments(ctx, node, def, fd, 1, bindings, env);
+  }
+  for (size_t i = 0; ok && i < def->type_param_count; i++) {
     if (!bindings[i].bound) {
       char message[512];
+      const char *shown =
+          call->written_name ? call->written_name : call->function_name;
       snprintf(message, sizeof(message),
                "Nothing in this call says what '%s' is in '%s'. Name it at "
                "the call, as '%s<sometype>(...)'",
-               bindings[i].name, call->function_name, call->function_name);
+               bindings[i].name, shown, shown);
       mono_report_error(ctx, node->location, message);
       ok = 0;
-      goto done;
     }
   }
-
-  call->type_args = malloc(def->type_param_count * sizeof(char *));
-  if (!call->type_args) {
-    ok = 0;
-    goto done;
+  grown = ok ? malloc(def->type_param_count * sizeof(char *)) : NULL;
+  if (grown) {
+    for (size_t i = 0; i < call->type_arg_count; i++) {
+      mettle_free_string(call->type_args[i]);
+    }
+    free(call->type_args);
+    call->type_args = grown;
+    for (size_t i = 0; i < def->type_param_count; i++) {
+      call->type_args[i] = bindings[i].bound;
+      bindings[i].bound = NULL;
+    }
+    call->type_arg_count = def->type_param_count;
   }
-  for (i = 0; i < def->type_param_count; i++) {
-    call->type_args[i] = bindings[i].bound;
-    bindings[i].bound = NULL;
-  }
-  call->type_arg_count = def->type_param_count;
-
-done:
-  for (i = 0; i < def->type_param_count; i++) {
-    mettle_free_string(bindings[i].bound);
-  }
-  free(bindings);
-  return ok;
+  mono_release_bindings(bindings, def->type_param_count);
+  return ok && grown;
 }
 
 static void mono_state_binding_type(MonoContext *ctx, VarDeclaration *decl,
@@ -4445,6 +5713,61 @@ static int mono_infer_range_loop(MonoContext *ctx, ASTNode *node,
   return ok;
 }
 
+static const char *mono_expected_text(MonoContext *ctx, const char *type) {
+  char *text = mono_written_form(ctx, mettle_strdup(type));
+  const char *kept = text ? string_intern(text) : NULL;
+  free(text);
+  return kept;
+}
+
+static const char *mono_plain_parameter_type(MonoContext *ctx,
+                                             const CallExpression *call,
+                                             size_t index, MonoVarEnv *env) {
+  size_t cursor = 0;
+  const ASTNode *decl;
+  const FunctionDeclaration *fd;
+  if (call->object || mono_env_find(env, call->function_name) ||
+      call->arguments[index]->type != AST_FUNCTION_CALL) {
+    return NULL;
+  }
+  decl = mono_find_declaration(ctx, AST_FUNCTION_DECLARATION,
+                               call->function_name, &cursor);
+  fd = decl ? (const FunctionDeclaration *)decl->data : NULL;
+  return fd && fd->type_param_count == 0 && index < fd->parameter_count &&
+                 !fd->is_variadic
+             ? mono_expected_text(ctx, fd->parameter_types[index])
+             : NULL;
+}
+
+static int mono_infer_remaining_values(MonoContext *ctx,
+                                       const ReturnStatement *ret,
+                                       MonoVarEnv *env) {
+  for (size_t i = 1; i < ret->value_count; i++) {
+    if (!mono_infer_type_args_in_node(ctx, ret->values[i], env)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int mono_infer_assignment(MonoContext *ctx, const Assignment *assign,
+                                 MonoVarEnv *env) {
+  const MonoVarBinding *bound =
+      assign->variable_name ? mono_env_find(env, assign->variable_name) : NULL;
+  if (assign->target && !mono_infer_type_args_in_node(ctx, assign->target,
+                                                      env)) {
+    return 0;
+  }
+  if (assign->value->type == AST_FUNCTION_CALL) {
+    ctx->expected_type =
+        bound && bound->type_name
+            ? mono_expected_text(ctx, bound->type_name)
+            : assign->target ? mono_receiver_text(ctx, assign->target, env)
+                             : NULL;
+  }
+  return mono_infer_type_args_in_node(ctx, assign->value, env);
+}
+
 static int mono_infer_type_args_in_node(MonoContext *ctx, ASTNode *node,
                                         MonoVarEnv *env) {
   size_t i;
@@ -4453,6 +5776,8 @@ static int mono_infer_type_args_in_node(MonoContext *ctx, ASTNode *node,
   if (!node) {
     return 1;
   }
+  const char *expected = ctx->expected_type;
+  ctx->expected_type = NULL;
   range_counter = mono_range_counter(node);
   if (range_counter) {
     return mono_infer_range_loop(ctx, node, range_counter, env);
@@ -4462,6 +5787,7 @@ static int mono_infer_type_args_in_node(MonoContext *ctx, ASTNode *node,
     CallExpression *call = (CallExpression *)node->data;
     if (call) {
       for (i = 0; i < call->argument_count; i++) {
+        ctx->expected_type = mono_plain_parameter_type(ctx, call, i, env);
         if (!mono_infer_type_args_in_node(ctx, call->arguments[i], env)) {
           return 0;
         }
@@ -4471,7 +5797,7 @@ static int mono_infer_type_args_in_node(MonoContext *ctx, ASTNode *node,
         return 0;
       }
     }
-    if (!mono_infer_call_type_args(ctx, node, env)) {
+    if (!mono_infer_call_type_args(ctx, node, env, expected)) {
       return 0;
     }
     return 1;
@@ -4479,6 +5805,9 @@ static int mono_infer_type_args_in_node(MonoContext *ctx, ASTNode *node,
 
   if (node->type == AST_VAR_DECLARATION) {
     VarDeclaration *decl = (VarDeclaration *)node->data;
+    ctx->expected_type = decl && decl->type_name
+                             ? mono_expected_text(ctx, decl->type_name)
+                             : NULL;
     if (decl && decl->initializer &&
         !mono_infer_type_args_in_node(ctx, decl->initializer, env)) {
       return 0;
@@ -4500,13 +5829,27 @@ static int mono_infer_type_args_in_node(MonoContext *ctx, ASTNode *node,
     return 1;
   }
 
+  if (node->type == AST_RETURN_STATEMENT && node->data) {
+    const ReturnStatement *ret = (const ReturnStatement *)node->data;
+    ctx->expected_type = ret->value_count <= 1 ? ctx->return_type : NULL;
+    return mono_infer_type_args_in_node(ctx, ret->value, env) &&
+           mono_infer_remaining_values(ctx, ret, env);
+  }
+
+  if (node->type == AST_ASSIGNMENT && node->data) {
+    const Assignment *assign = (const Assignment *)node->data;
+    if (assign->value && assign->target_count == 0) {
+      return mono_infer_assignment(ctx, assign, env);
+    }
+  }
+
   if (node->type == AST_MATCH_STATEMENT && node->data) {
     MatchStatement *match = (MatchStatement *)node->data;
     const char *matched = NULL;
     if (!mono_infer_type_args_in_node(ctx, match->expression, env)) {
       return 0;
     }
-    matched = mono_receiver_type_name(ctx, match->expression, env, 0);
+    matched = mono_receiver_text(ctx, match->expression, env);
     for (i = 0; i < match->arm_count; i++) {
       size_t scope = env->count;
       const char *payload =
@@ -4529,6 +5872,7 @@ static int mono_infer_type_args_in_node(MonoContext *ctx, ASTNode *node,
                       NULL)) {
       return 0;
     }
+    const char *returned = ctx->return_type;
     if (node->type == AST_LAMBDA_EXPRESSION && node->data) {
       FunctionDeclaration *lambda = (FunctionDeclaration *)node->data;
       for (i = 0; i < lambda->parameter_count; i++) {
@@ -4537,12 +5881,16 @@ static int mono_infer_type_args_in_node(MonoContext *ctx, ASTNode *node,
           return 0;
         }
       }
+      ctx->return_type =
+          lambda->return_type ? mono_expected_text(ctx, lambda->return_type)
+                              : NULL;
     }
     for (i = 0; i < node->child_count; i++) {
       if (!mono_infer_type_args_in_node(ctx, node->children[i], env)) {
         return 0;
       }
     }
+    ctx->return_type = returned;
     if (mono_node_opens_scope(node)) {
       env->count = scope;
     }
@@ -4566,7 +5914,12 @@ static int mono_infer_type_args_in_body(MonoContext *ctx,
     }
   }
   if (ok) {
+    const char *outer = ctx->return_type;
+    ctx->expected_type = NULL;
+    ctx->return_type =
+        fn->return_type ? mono_expected_text(ctx, fn->return_type) : NULL;
     ok = mono_infer_type_args_in_node(ctx, fn->body, &env);
+    ctx->return_type = outer;
   }
   free(env.items);
   return ok;
@@ -4680,6 +6033,9 @@ static int mono_emit_impl_method_functions(MonoContext *ctx, ASTNode *program) {
       prog->declarations = grown;
       prog->declarations[prog->declaration_count++] = fn;
       ast_add_child(program, fn);
+      if (impl->type_param_count > 0 && !mono_add_function_def(ctx, fn)) {
+        return 0;
+      }
     }
   }
 
@@ -5011,8 +6367,10 @@ static int mono_request_destructor(MonoContext *ctx, GenericDef *def,
   if (!sd || !def->name) {
     return 1;
   }
-  snprintf(name, sizeof(name), "%s_drop%s", def->name,
-           MONO_PTR_RECEIVER_SUFFIX);
+  const char *found = mono_method_function(
+      ctx, def->name, "drop", MONO_PTR_RECEIVER_SUFFIX,
+      def->node->location.filename);
+  snprintf(name, sizeof(name), "%s", found ? found : "");
   destructor = find_generic_def(ctx, name);
   if (!destructor || destructor->is_struct ||
       destructor->type_param_count != type_arg_count) {
@@ -5024,6 +6382,26 @@ static int mono_request_destructor(MonoContext *ctx, GenericDef *def,
   }
   return mono_add_instantiation(ctx, name, type_args, type_arg_count,
                                 mono_node->location);
+}
+
+static int mono_settle_instance(MonoContext *ctx, ASTNode *node) {
+  for (int round = 0; round < 8; round++) {
+    size_t before = ctx->generic_method_rewrites;
+    int rewritten;
+    ctx->generic_method_rewrites = 0;
+    ctx->generic_method_pass = 1;
+    rewritten = mono_rewrite_trait_method_calls_in_function(ctx, node);
+    ctx->generic_method_pass = 0;
+    rewritten = rewritten && mono_infer_type_args_in_function(ctx, node);
+    if (!rewritten) {
+      return 0;
+    }
+    if (ctx->generic_method_rewrites == 0) {
+      ctx->generic_method_rewrites = before;
+      return 1;
+    }
+  }
+  return 1;
 }
 
 static int mono_emit_instantiation(MonoContext *ctx, Program *prog,
@@ -5099,7 +6477,7 @@ static int mono_emit_instantiation(MonoContext *ctx, Program *prog,
   ast_add_child(program, mono_node);
 
   ctx->instances[index].emitted = 1;
-  if (!mono_infer_type_args_in_function(ctx, mono_node)) {
+  if (!mono_settle_instance(ctx, mono_node)) {
     *success = 0;
     return 0;
   }
@@ -7078,6 +8456,7 @@ int monomorphize_revisit(ASTNode *whole, ErrorReporter *reporter) {
   held->declaration_count = g_mono_retained_count;
   holder->data = held;
   ctx.reporter = reporter;
+  ctx.has_operators = overloads_declare_operators(prog);
   collect_generic_defs(holder, &ctx);
   if (ctx.had_error || ctx.def_count == 0) {
     return !ctx.had_error;
@@ -7218,6 +8597,18 @@ static int mono_infer_with_generic_methods(MonoContext *ctx, ASTNode *program) {
   return 1;
 }
 
+static int mono_emit_pending(MonoContext *ctx, Program *prog, ASTNode *program,
+                             size_t *emitted, int *success) {
+  while (*emitted < ctx->instance_count) {
+    size_t index = (*emitted)++;
+    if (!mono_emit_instantiation(ctx, prog, program, index, success) ||
+        !*success) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 int monomorphize_program(ASTNode *program, ErrorReporter *reporter) {
   if (!program || program->type != AST_PROGRAM)
     return 1;
@@ -7226,9 +8617,13 @@ int monomorphize_program(ASTNode *program, ErrorReporter *reporter) {
   if (!prog)
     return 1;
 
+  if (!generic_forms_settle(program, reporter) || !overloads_separate(program))
+    return 0;
+
   MonoContext ctx = {0};
   int success = 1;
   ctx.reporter = reporter;
+  ctx.has_operators = overloads_declare_operators(prog);
 
   collect_generic_defs(program, &ctx);
   if (ctx.had_error) {
@@ -7247,31 +8642,26 @@ int monomorphize_program(ASTNode *program, ErrorReporter *reporter) {
     goto cleanup;
   }
 
-  if (ctx.def_count > 0) {
-    collect_type_instantiations(program, &ctx);
-
-    size_t processed = 0;
-    while (processed < ctx.instance_count) {
-      size_t current_count = ctx.instance_count;
-      for (size_t i = processed; i < current_count; i++) {
-        if (!mono_emit_instantiation(&ctx, prog, program, i, &success)) {
-          goto cleanup;
-        }
-        if (!success) {
-          goto cleanup;
-        }
+  size_t emitted = 0;
+  for (int pass = 0; pass < 64; pass++) {
+    size_t known = ctx.instance_count;
+    if (ctx.def_count > 0) {
+      collect_type_instantiations(program, &ctx);
+      if (!mono_emit_pending(&ctx, prog, program, &emitted, &success)) {
+        goto cleanup;
       }
-      processed = current_count;
+      rewrite_generic_references(program, &ctx);
     }
-
-    rewrite_generic_references(program, &ctx);
-
-    mono_order_instantiations_before_use(&ctx, prog);
+    if (pass > 0 && ctx.instance_count == known) {
+      break;
+    }
+    if (!mono_rewrite_trait_method_calls(&ctx, program)) {
+      success = 0;
+      goto cleanup;
+    }
   }
-
-  if (!mono_rewrite_trait_method_calls(&ctx, program)) {
-    success = 0;
-    goto cleanup;
+  if (ctx.def_count > 0) {
+    mono_order_instantiations_before_use(&ctx, prog);
   }
 
   if (!mono_lift_struct_methods(&ctx, prog, program)) {

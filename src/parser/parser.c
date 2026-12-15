@@ -4152,6 +4152,13 @@ static void parser_free_type_param_list(char **params, char **traits,
 }
 
 static char *parser_parse_qualified_name(Parser *parser, const char *expected);
+static char *parser_parse_type_arguments(Parser *parser, char *type_name);
+
+static char *parser_parse_trait_reference(Parser *parser,
+                                          const char *expected) {
+  char *name = parser_parse_qualified_name(parser, expected);
+  return name ? parser_parse_type_arguments(parser, name) : NULL;
+}
 
 static int parser_append_type_param_bound(char **bounds,
                                           const char *trait_name) {
@@ -4202,7 +4209,7 @@ static int parser_parse_bound_list(Parser *parser, char **out_bounds) {
 
   do {
     char *trait_name =
-        parser_parse_qualified_name(parser, "Expected trait name in bound");
+        parser_parse_trait_reference(parser, "Expected trait name in bound");
     if (!trait_name) {
       return 0;
     }
@@ -4322,22 +4329,63 @@ static char *parser_parse_qualified_name(Parser *parser, const char *expected) {
   return name;
 }
 
+static char *parser_parse_type_argument(Parser *parser);
+
+static int parser_parse_type_param_default(Parser *parser, char ***defaults,
+                                           size_t index, size_t count) {
+  char *written;
+  char **grown;
+  if (parser->current_token.type != TOKEN_EQUALS) {
+    if (*defaults) {
+      parser_set_error(parser, "A type parameter after one with a default "
+                               "needs a default of its own");
+      return 0;
+    }
+    return 1;
+  }
+  parser_advance(parser);
+  written = parser_parse_type_argument(parser);
+  if (!written) {
+    if (!parser->has_error) {
+      parser_set_error(parser, "Expected a type or a constant after '='");
+    }
+    return 0;
+  }
+  grown = realloc(*defaults, count * sizeof(char *));
+  if (!grown) {
+    free(written);
+    parser_set_error(parser, "Out of memory in type parameter list");
+    return 0;
+  }
+  if (!*defaults) {
+    memset(grown, 0, count * sizeof(char *));
+  }
+  *defaults = grown;
+  grown[index] = (char *)string_intern(written);
+  free(written);
+  return 1;
+}
+
 static char **parser_parse_type_param_list(Parser *parser, char ***out_traits,
+                                           char ***out_defaults,
                                            size_t *out_count) {
   *out_count = 0;
   *out_traits = NULL;
+  *out_defaults = NULL;
   if (parser->current_token.type != TOKEN_LESS_THAN)
     return NULL;
   parser_advance(parser);
 
   char **params = NULL;
   char **traits = NULL;
+  char **defaults = NULL;
   size_t count = 0;
 
   while (parser->current_token.type != TOKEN_GREATER_THAN &&
          parser->current_token.type != TOKEN_EOF) {
     if (!parser_is_identifier_like(parser->current_token.type)) {
       parser_set_error(parser, "Expected type parameter name");
+      free(defaults);
       parser_free_type_param_list(params, traits, count);
       return NULL;
     }
@@ -4351,27 +4399,38 @@ static char **parser_parse_type_param_list(Parser *parser, char ***out_traits,
     if (parser->current_token.type == TOKEN_COLON) {
       parser_advance(parser);
       if (!parser_parse_bound_list(parser, &traits[count - 1])) {
+        free(defaults);
         parser_free_type_param_list(params, traits, count);
         return NULL;
       }
+    }
+
+    if (!parser_parse_type_param_default(parser, &defaults, count - 1,
+                                         count)) {
+      free(defaults);
+      parser_free_type_param_list(params, traits, count);
+      return NULL;
     }
 
     if (parser->current_token.type == TOKEN_COMMA) {
       parser_advance(parser);
     } else if (parser->current_token.type != TOKEN_GREATER_THAN) {
       parser_set_error(parser, "Expected ',' or '>' in type parameter list");
+      free(defaults);
       parser_free_type_param_list(params, traits, count);
       return NULL;
     }
   }
 
   if (!parser_expect(parser, TOKEN_GREATER_THAN)) {
+    free(defaults);
     parser_free_type_param_list(params, traits, count);
     return NULL;
   }
 
   *out_count = count;
   *out_traits = traits;
+  *out_defaults = defaults;
   return params;
 }
 
@@ -4666,7 +4725,7 @@ static char *parser_parse_type_arguments(Parser *parser, char *type_name) {
     }
     first = 0;
 
-    arg = parser_parse_type_annotation(parser);
+    arg = parser_parse_type_argument(parser);
     if (!arg) {
       if (!parser->has_error)
         parser_set_error(parser, "Expected type in type argument list");
@@ -5234,6 +5293,39 @@ static char *parser_parse_type_annotation_ex(Parser *parser, int allow_array) {
 
 static char *parser_parse_type_annotation(Parser *parser) {
   return parser_parse_type_annotation_ex(parser, 1);
+}
+
+static int parser_parse_integer_literal_string(Parser *parser,
+                                               const char *text,
+                                               long long *out_value,
+                                               unsigned char *out_radix);
+
+static char *parser_parse_type_argument(Parser *parser) {
+  int negative = parser->current_token.type == TOKEN_MINUS &&
+                 parser->peek_token.type == TOKEN_NUMBER;
+  long long value = 0;
+  unsigned char radix = 10;
+  char text[32];
+  if (!negative && parser->current_token.type != TOKEN_NUMBER) {
+    return parser_parse_type_annotation(parser);
+  }
+  if (negative) {
+    parser_advance(parser);
+  }
+  if (strpbrk(parser->current_token.value, ".") ||
+      (parser->current_token.lexeme.data &&
+       parser->current_token.lexeme.length > 0 &&
+       parser->current_token.lexeme.data[0] == '\'')) {
+    parser_set_error(parser, "A constant type argument is an integer");
+    return NULL;
+  }
+  if (!parser_parse_integer_literal_string(parser, parser->current_token.value,
+                                           &value, &radix)) {
+    return NULL;
+  }
+  parser_advance(parser);
+  snprintf(text, sizeof(text), "%s%lld", negative ? "-" : "", value);
+  return strdup(text);
 }
 
 static int parser_literal_radix_hint(const char *value) {
@@ -6552,6 +6644,17 @@ static int parser_try_parse_generic_call_type_args(Parser *parser,
                                                    size_t *out_type_arg_count,
                                                    int bare_ok);
 
+static ASTNode *parser_parse_try_expression(Parser *parser);
+
+static int parser_at_try(const Parser *parser) {
+  return parser->current_token.type == TOKEN_IDENTIFIER &&
+         parser->current_token.value &&
+         strcmp(parser->current_token.value, "try") == 0 &&
+         (parser_is_identifier_like(parser->peek_token.type) ||
+          parser->peek_token.type == TOKEN_THIS ||
+          parser->peek_token.type == TOKEN_MATCH);
+}
+
 ASTNode *parser_parse_unary_expression(Parser *parser) {
   if (!parser)
     return NULL;
@@ -6570,6 +6673,13 @@ ASTNode *parser_parse_unary_expression(Parser *parser) {
     if (cast) {
       return cast;
     }
+  }
+
+  if (parser_at_try(parser)) {
+    parser->expression_depth++;
+    ASTNode *attempt = parser_parse_try_expression(parser);
+    parser->expression_depth--;
+    return attempt;
   }
 
   if (parser_is_unary_operator(parser->current_token.type)) {
@@ -6644,7 +6754,7 @@ static int parser_try_parse_generic_call_type_args(Parser *parser,
       parser_advance(parser);
     }
 
-    char *arg = parser_parse_type_annotation(parser);
+    char *arg = parser_parse_type_argument(parser);
     if (!arg || parser->has_error) {
       free(arg);
       success = 0;
@@ -7039,10 +7149,17 @@ static ASTNode *parser_parse_call(Parser *parser, ASTNode *callee,
   return call;
 }
 
+static int parser_names_member(const Token *token) {
+  return token->value &&
+         (parser_is_identifier_like(token->type) ||
+          parser_is_type_keyword(token->type) ||
+          (token->type >= TOKEN_IMPORT && token->type <= TOKEN_BARRIER));
+}
+
 static char *parser_take_member_name(Parser *parser, const char *missing) {
   char *member;
   parser_advance(parser);
-  if (!parser_is_identifier_like(parser->current_token.type)) {
+  if (!parser_names_member(&parser->current_token)) {
     parser_set_error(parser, missing);
     return NULL;
   }
@@ -8255,10 +8372,12 @@ ASTNode *parser_parse_function_declaration(Parser *parser) {
 
   char **func_type_params = NULL;
   char **func_type_param_traits = NULL;
+  char **func_type_param_defaults = NULL;
   size_t func_type_param_count = 0;
   if (parser->current_token.type == TOKEN_LESS_THAN) {
     func_type_params = parser_parse_type_param_list(
-        parser, &func_type_param_traits, &func_type_param_count);
+        parser, &func_type_param_traits, &func_type_param_defaults,
+        &func_type_param_count);
     if (!func_type_params && parser->has_error) {
       free(func_name);
       return NULL;
@@ -8626,6 +8745,7 @@ ASTNode *parser_parse_function_declaration(Parser *parser) {
     fd->type_params = malloc(func_type_param_count * sizeof(char *));
     fd->type_param_traits = malloc(func_type_param_count * sizeof(char *));
     fd->type_param_count = func_type_param_count;
+    fd->type_param_defaults = func_type_param_defaults;
     for (size_t i = 0; i < func_type_param_count; i++) {
       fd->type_params[i] = (char *)string_intern(func_type_params[i]);
       fd->type_param_traits[i] = func_type_param_traits[i]
@@ -8654,6 +8774,14 @@ ASTNode *parser_parse_function_declaration(Parser *parser) {
   return func_decl;
 }
 
+static char **parser_intern_names(char **names, size_t count) {
+  char **copy = calloc(count ? count : 1, sizeof(char *));
+  for (size_t i = 0; copy && names && i < count; i++) {
+    copy[i] = names[i] ? (char *)string_intern(names[i]) : NULL;
+  }
+  return copy;
+}
+
 ASTNode *parser_parse_trait_declaration(Parser *parser) {
   if (!parser) {
     return NULL;
@@ -8673,10 +8801,22 @@ ASTNode *parser_parse_trait_declaration(Parser *parser) {
   ASTNode *trait_decl = NULL;
   ASTNode **methods = NULL;
   size_t method_count = 0;
+  char **type_params = NULL;
+  char **type_param_traits = NULL;
+  char **type_param_defaults = NULL;
+  size_t type_param_count = 0;
   parser_advance(parser);
 
   if (!trait_name) {
     return NULL;
+  }
+  if (parser->current_token.type == TOKEN_LESS_THAN) {
+    type_params = parser_parse_type_param_list(
+        parser, &type_param_traits, &type_param_defaults, &type_param_count);
+    if (!type_params && parser->has_error) {
+      free(trait_name);
+      return NULL;
+    }
   }
 
   parser_reach_open_brace(parser);
@@ -8722,6 +8862,15 @@ ASTNode *parser_parse_trait_declaration(Parser *parser) {
   }
 
   trait_decl = ast_create_trait_declaration(trait_name, location);
+  if (trait_decl && trait_decl->data && type_param_count > 0) {
+    TraitDeclaration *data = (TraitDeclaration *)trait_decl->data;
+    data->type_params = parser_intern_names(type_params, type_param_count);
+    data->type_param_traits =
+        parser_intern_names(type_param_traits, type_param_count);
+    data->type_param_defaults = type_param_defaults;
+    data->type_param_count = type_param_count;
+    type_param_defaults = NULL;
+  }
   if (trait_decl && trait_decl->data && method_count > 0) {
     TraitDeclaration *data = (TraitDeclaration *)trait_decl->data;
     data->methods = malloc(method_count * sizeof(ASTNode *));
@@ -8747,6 +8896,9 @@ trait_cleanup:
   }
   free(methods);
   free(trait_name);
+  free(type_param_defaults);
+  parser_free_type_param_list(type_params, type_param_traits,
+                              type_param_count);
   return trait_decl;
 }
 
@@ -8762,13 +8914,34 @@ ASTNode *parser_parse_impl_declaration(Parser *parser) {
   ASTNode **methods = NULL;
   size_t method_count = 0;
 
+  char **type_params = NULL;
+  char **type_param_traits = NULL;
+  char **type_param_defaults = NULL;
+  size_t type_param_count = 0;
+
   if (!parser_expect(parser, TOKEN_IMPL)) {
     return NULL;
   }
 
+  if (parser->current_token.type == TOKEN_LESS_THAN) {
+    type_params = parser_parse_type_param_list(
+        parser, &type_param_traits, &type_param_defaults, &type_param_count);
+    if (type_param_defaults) {
+      parser_set_error(parser, "An impl's type parameters take no defaults");
+      free(type_param_defaults);
+    }
+    if (parser->has_error) {
+      parser_free_type_param_list(type_params, type_param_traits,
+                                  type_param_count);
+      return NULL;
+    }
+  }
+
   trait_name =
-      parser_parse_qualified_name(parser, "Expected trait name after 'impl'");
+      parser_parse_trait_reference(parser, "Expected trait name after 'impl'");
   if (!trait_name) {
+    parser_free_type_param_list(type_params, type_param_traits,
+                                type_param_count);
     return NULL;
   }
 
@@ -8783,12 +8956,10 @@ ASTNode *parser_parse_impl_declaration(Parser *parser) {
     parser_set_error_with_suggestion(
         parser, "'impl' needs a trait: Mettle has no impl blocks for methods",
         help);
-    free(trait_name);
-    return NULL;
+    goto impl_cleanup;
   }
   if (!parser_expect(parser, TOKEN_FOR)) {
-    free(trait_name);
-    return NULL;
+    goto impl_cleanup;
   }
 
   for_type_name = parser_parse_type_annotation(parser);
@@ -8796,8 +8967,7 @@ ASTNode *parser_parse_impl_declaration(Parser *parser) {
     if (!parser->has_error) {
       parser_set_error(parser, "Expected type name after 'for' in impl");
     }
-    free(trait_name);
-    return NULL;
+    goto impl_cleanup;
   }
 
   parser_reach_open_brace(parser);
@@ -8842,6 +9012,13 @@ ASTNode *parser_parse_impl_declaration(Parser *parser) {
   }
 
   impl_decl = ast_create_impl_declaration(trait_name, for_type_name, location);
+  if (impl_decl && impl_decl->data && type_param_count > 0) {
+    ImplDeclaration *data = (ImplDeclaration *)impl_decl->data;
+    data->type_params = parser_intern_names(type_params, type_param_count);
+    data->type_param_traits =
+        parser_intern_names(type_param_traits, type_param_count);
+    data->type_param_count = type_param_count;
+  }
   if (impl_decl && impl_decl->data && method_count > 0) {
     ImplDeclaration *data = (ImplDeclaration *)impl_decl->data;
     data->methods = malloc(method_count * sizeof(ASTNode *));
@@ -8868,6 +9045,8 @@ impl_cleanup:
   free(methods);
   free(trait_name);
   free(for_type_name);
+  parser_free_type_param_list(type_params, type_param_traits,
+                              type_param_count);
   return impl_decl;
 }
 
@@ -8964,6 +9143,7 @@ static void parser_free_variants(EnumVariant *variants, size_t count,
 }
 
 static int parser_parse_enum_type_params(Parser *parser, char ***out,
+                                         char ***out_defaults,
                                          size_t *out_count) {
   if (parser->current_token.type != TOKEN_LESS_THAN) {
     return 1;
@@ -8989,6 +9169,10 @@ static int parser_parse_enum_type_params(Parser *parser, char ***out,
     *out = grown;
     (*out)[(*out_count)++] = strdup(parser->current_token.value);
     parser_advance(parser);
+    if (!parser_parse_type_param_default(parser, out_defaults, *out_count - 1,
+                                         *out_count)) {
+      break;
+    }
   }
   return parser->has_error || parser_expect(parser, TOKEN_GREATER_THAN);
 }
@@ -9066,9 +9250,13 @@ ASTNode *parser_parse_enum_declaration(Parser *parser) {
   parser_advance(parser);
 
   char **type_params = NULL;
+  char **type_param_defaults = NULL;
   size_t type_param_count = 0;
-  if (!parser_parse_enum_type_params(parser, &type_params, &type_param_count) ||
+  if (!parser_parse_enum_type_params(parser, &type_params,
+                                     &type_param_defaults,
+                                     &type_param_count) ||
       !parser_expect(parser, TOKEN_LBRACE)) {
+    free(type_param_defaults);
     parser_free_names(type_params, type_param_count);
     free(enum_name);
     return NULL;
@@ -9149,6 +9337,7 @@ ASTNode *parser_parse_enum_declaration(Parser *parser) {
     EnumDeclaration *decl = (EnumDeclaration *)node->data;
     if (decl && type_param_count > 0) {
       decl->type_params = type_params;
+      decl->type_param_defaults = type_param_defaults;
       decl->type_param_count = type_param_count;
       type_params = NULL;
       type_param_count = 0;
@@ -9181,10 +9370,11 @@ ASTNode *parser_parse_struct_declaration(Parser *parser) {
 
   char **type_params = NULL;
   char **type_param_traits = NULL;
+  char **type_param_defaults = NULL;
   size_t type_param_count = 0;
   if (parser->current_token.type == TOKEN_LESS_THAN) {
-    type_params = parser_parse_type_param_list(parser, &type_param_traits,
-                                               &type_param_count);
+    type_params = parser_parse_type_param_list(
+        parser, &type_param_traits, &type_param_defaults, &type_param_count);
     if (!type_params && parser->has_error) {
       free(struct_name);
       return NULL;
@@ -9352,6 +9542,7 @@ ASTNode *parser_parse_struct_declaration(Parser *parser) {
     sd->type_params = malloc(type_param_count * sizeof(char *));
     sd->type_param_traits = malloc(type_param_count * sizeof(char *));
     sd->type_param_count = type_param_count;
+    sd->type_param_defaults = type_param_defaults;
     for (size_t i = 0; i < type_param_count; i++) {
       sd->type_params[i] = (char *)string_intern(type_params[i]);
       sd->type_param_traits[i] =
@@ -11539,6 +11730,77 @@ static ASTNode *parser_spread_match_values(ASTNode *body, const char *payload,
   return block;
 }
 
+static char *parser_join_qualifier(const char *qualifier, const char *name) {
+  size_t length = (qualifier ? strlen(qualifier) + 1 : 0) + strlen(name) + 1;
+  char *joined = malloc(length);
+  if (joined) {
+    snprintf(joined, length, "%s%s%s", qualifier ? qualifier : "",
+             qualifier ? "." : "", name);
+  }
+  return joined;
+}
+
+static ASTNode *parser_try_arm_block(ASTNode *statement, int is_value) {
+  ASTNode *block = parser_open_block_around(statement);
+  if (block && block->type == AST_PROGRAM && block->data) {
+    ((Program *)block->data)->tail_open = is_value;
+  }
+  return block;
+}
+
+static ASTNode *parser_try_return(const char *variant, const char *binding,
+                                  SourceLocation location) {
+  ASTNode *value = NULL;
+  if (binding) {
+    ASTNode *carried = ast_create_identifier(binding, location);
+    value = ast_create_call_expression(variant, &carried, 1, location);
+  } else {
+    value = ast_create_identifier(variant, location);
+  }
+  return ast_create_implicit_return(value, RETURN_WRITTEN, location);
+}
+
+static ASTNode *parser_parse_try_expression(Parser *parser) {
+  SourceLocation location = parser_current_location(parser);
+  MatchArm arms[4];
+  ASTNode *operand = NULL;
+  ASTNode *node = NULL;
+  parser_advance(parser);
+  operand = parser_parse_unary_expression(parser);
+  if (!operand) {
+    if (!parser->has_error) {
+      parser_set_error(parser, "Expected an expression after 'try'");
+    }
+    return NULL;
+  }
+  memset(arms, 0, sizeof(arms));
+  arms[0].variant_name = "Ok";
+  arms[0].binding_name = "__try_value";
+  arms[0].body = parser_try_arm_block(
+      ast_create_identifier("__try_value", location), 1);
+  arms[1].variant_name = "Err";
+  arms[1].binding_name = "__try_error";
+  arms[1].body = parser_try_arm_block(
+      parser_try_return("Err", "__try_error", location), 0);
+  arms[2].variant_name = "Some";
+  arms[2].binding_name = "__try_value";
+  arms[2].body = parser_try_arm_block(
+      ast_create_identifier("__try_value", location), 1);
+  arms[3].variant_name = "None";
+  arms[3].body =
+      parser_try_arm_block(parser_try_return("None", NULL, location), 0);
+  for (size_t i = 0; i < 4; i++) {
+    arms[i].binding_count = arms[i].binding_name ? 1 : 0;
+  }
+  node = ast_create_match_statement(operand, arms, 4, location);
+  if (!node) {
+    return NULL;
+  }
+  ((MatchStatement *)node->data)->is_try = 1;
+  return parser_make_value_scope(parser, node, VALUE_SCOPE_MATCH, NULL,
+                                 location);
+}
+
 static ASTNode *parser_parse_match_core(Parser *parser, int is_expression) {
   if (!parser)
     return NULL;
@@ -11594,6 +11856,16 @@ static ASTNode *parser_parse_match_core(Parser *parser, int is_expression) {
       }
       arm.variant_name = strdup(parser->current_token.value);
       parser_advance(parser);
+      while (parser->current_token.type == TOKEN_DOT &&
+             parser_is_identifier_like(parser->peek_token.type)) {
+        char *longer = parser_join_qualifier(arm.qualifier, arm.variant_name);
+        free(arm.qualifier);
+        free(arm.variant_name);
+        arm.qualifier = longer;
+        parser_advance(parser);
+        arm.variant_name = strdup(parser->current_token.value);
+        parser_advance(parser);
+      }
 
       if (parser->current_token.type == TOKEN_LPAREN) {
         parser_advance(parser);
@@ -11721,6 +11993,7 @@ static ASTNode *parser_parse_match_core(Parser *parser, int is_expression) {
   ASTNode *node = ast_create_match_statement(expr, arms, arm_count, location);
   for (size_t i = 0; i < arm_count; i++) {
     free(arms[i].variant_name);
+    free(arms[i].qualifier);
     free(arms[i].binding_name);
   }
   free(arms);
@@ -11835,7 +12108,7 @@ ASTNode *parser_parse_method_declaration(Parser *parser) {
     return NULL;
   }
 
-  if (!parser_is_identifier_like(parser->current_token.type)) {
+  if (!parser_names_member(&parser->current_token)) {
     parser_set_error(parser, "Expected method name after 'method'");
     return NULL;
   }

@@ -1,6 +1,8 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include "generic_forms.h"
+#include "overloads.h"
 #include "import_resolver.h"
 #include <stdint.h>
 #include "codegen/binary_emitter.h"
@@ -600,6 +602,7 @@ static unsigned g_namespace_scope_counter = 0;
 
 typedef struct {
   char *alias;
+  const char *prefix;
   char **members;
   size_t member_count;
   size_t member_capacity;
@@ -756,38 +759,99 @@ static void import_context_destroy(ImportContext *ctx) {
   memset(ctx, 0, sizeof(*ctx));
 }
 
+static struct {
+  const NameRewrite *rewrites;
+  size_t count;
+  size_t *slots;
+  size_t slot_count;
+} g_rewrite_index;
+
+static size_t rewrite_name_hash(const char *name, size_t length) {
+  size_t hash = 1469598103934665603ull;
+  for (size_t i = 0; i < length; i++) {
+    hash = (hash ^ (unsigned char)name[i]) * 1099511628211ull;
+  }
+  return hash ^ (hash >> 29);
+}
+
+static void forget_rewrite_index(void) {
+  free(g_rewrite_index.slots);
+  memset(&g_rewrite_index, 0, sizeof(g_rewrite_index));
+}
+
+static void index_rewrites(const NameRewrite *rewrites, size_t count) {
+  size_t slots = 32;
+  forget_rewrite_index();
+  while (slots < count * 2) {
+    slots *= 2;
+  }
+  g_rewrite_index.slots = count > 8 ? calloc(slots, sizeof(size_t)) : NULL;
+  if (!g_rewrite_index.slots) {
+    return;
+  }
+  g_rewrite_index.rewrites = rewrites;
+  g_rewrite_index.count = count;
+  g_rewrite_index.slot_count = slots;
+  for (size_t i = 0; i < count; i++) {
+    const char *name = rewrites[i].old_name;
+    size_t at = rewrite_name_hash(name, strlen(name)) & (slots - 1);
+    while (g_rewrite_index.slots[at] &&
+           strcmp(rewrites[g_rewrite_index.slots[at] - 1].old_name, name) !=
+               0) {
+      at = (at + 1) & (slots - 1);
+    }
+    if (!g_rewrite_index.slots[at]) {
+      g_rewrite_index.slots[at] = i + 1;
+    }
+  }
+}
+
+static int rewrite_is_named(const NameRewrite *rewrite, const char *name,
+                            size_t length) {
+  return strncmp(rewrite->old_name, name, length) == 0 &&
+         rewrite->old_name[length] == '\0';
+}
+
+static size_t find_rewrite_at(const NameRewrite *rewrites, size_t count,
+                              const char *name, size_t length) {
+  size_t at;
+  if (!rewrites || !name) {
+    return SIZE_MAX;
+  }
+  if (g_rewrite_index.rewrites != rewrites || g_rewrite_index.count != count) {
+    for (size_t i = 0; i < count; i++) {
+      if (rewrite_is_named(&rewrites[i], name, length)) {
+        return i;
+      }
+    }
+    return SIZE_MAX;
+  }
+  at = rewrite_name_hash(name, length) & (g_rewrite_index.slot_count - 1);
+  while (g_rewrite_index.slots[at]) {
+    size_t found = g_rewrite_index.slots[at] - 1;
+    if (rewrite_is_named(&rewrites[found], name, length)) {
+      return found;
+    }
+    at = (at + 1) & (g_rewrite_index.slot_count - 1);
+  }
+  return SIZE_MAX;
+}
+
 static const char *find_name_rewrite(const NameRewrite *rewrites,
                                      size_t rewrite_count,
                                      const char *name) {
-  if (!rewrites || !name) {
-    return NULL;
-  }
-
-  for (size_t i = 0; i < rewrite_count; i++) {
-    if (strcmp(rewrites[i].old_name, name) == 0) {
-      return rewrites[i].new_name;
-    }
-  }
-
-  return NULL;
+  size_t at = name ? find_rewrite_at(rewrites, rewrite_count, name,
+                                     strlen(name))
+                   : SIZE_MAX;
+  return at == SIZE_MAX ? NULL : rewrites[at].new_name;
 }
 
 static const char *find_name_rewrite_slice(const NameRewrite *rewrites,
                                            size_t rewrite_count,
                                            const char *name,
                                            size_t name_len) {
-  if (!rewrites || !name) {
-    return NULL;
-  }
-
-  for (size_t i = 0; i < rewrite_count; i++) {
-    if (strlen(rewrites[i].old_name) == name_len &&
-        strncmp(rewrites[i].old_name, name, name_len) == 0) {
-      return rewrites[i].new_name;
-    }
-  }
-
-  return NULL;
+  size_t at = find_rewrite_at(rewrites, rewrite_count, name, name_len);
+  return at == SIZE_MAX ? NULL : rewrites[at].new_name;
 }
 
 static int add_name_rewrite(NameRewrite **rewrites, size_t *rewrite_count,
@@ -896,6 +960,7 @@ static int add_namespace_binding(NamespaceBinding **bindings,
   if (!(*bindings)[*binding_count].alias) {
     return 0;
   }
+  (*bindings)[*binding_count].prefix = NULL;
   (*bindings)[*binding_count].members = NULL;
   (*bindings)[*binding_count].member_count = 0;
   (*bindings)[*binding_count].member_capacity = 0;
@@ -1084,11 +1149,27 @@ static char *build_qualified_name(const char *alias, const char *name) {
   return qualified;
 }
 
+static unsigned char *g_capture_probe = NULL;
+
+static int probe_capture(const char *name, const NameRewrite *rewrites,
+                         size_t rewrite_count, const RewriteScope *scope) {
+  size_t at;
+  if (!g_capture_probe) {
+    return 0;
+  }
+  at = find_rewrite_at(rewrites, rewrite_count, name, strlen(name));
+  if (at != SIZE_MAX) {
+    g_capture_probe[at] |=
+        (unsigned char)scope_contains(scope, rewrites[at].new_name);
+  }
+  return 1;
+}
+
 static int rename_string_if_needed(char **slot, const NameRewrite *rewrites,
                                    size_t rewrite_count) {
   const char *replacement = NULL;
 
-  if (!slot || !*slot) {
+  if (!slot || !*slot || g_capture_probe) {
     return 1;
   }
 
@@ -1098,6 +1179,70 @@ static int rename_string_if_needed(char **slot, const NameRewrite *rewrites,
   }
 
   return replace_interned_string(slot, replacement);
+}
+
+static size_t dotted_name_length(const char *text) {
+  size_t length = 0;
+  for (;;) {
+    while (is_identifier_char(text[length])) {
+      length++;
+    }
+    if (text[length] != '.' || !is_identifier_start_char(text[length + 1])) {
+      return length;
+    }
+    length++;
+  }
+}
+
+static char *join_dotted_name(const char *text, size_t length) {
+  char *joined = malloc(length * 2 + 1);
+  size_t used = 0;
+  for (size_t i = 0; joined && i < length; i++) {
+    if (text[i] == '.') {
+      joined[used++] = '_';
+      joined[used++] = '_';
+    } else {
+      joined[used++] = text[i];
+    }
+  }
+  if (joined) {
+    joined[used] = '\0';
+  }
+  return joined;
+}
+
+static char *resolve_dotted_name(const char *text,
+                                 const NamespaceBinding *bindings,
+                                 size_t binding_count, size_t *consumed) {
+  size_t length = dotted_name_length(text);
+  const char *first_dot = memchr(text, '.', length);
+  char *alias = NULL;
+  char *found = NULL;
+  if (!first_dot) {
+    return NULL;
+  }
+  alias = duplicate_string_slice(text, (size_t)(first_dot - text));
+  while (alias && !found && text + length > first_dot) {
+    char *member = join_dotted_name(
+        first_dot + 1, length - (size_t)(first_dot + 1 - text));
+    if (member && namespace_binding_allows_member(bindings, binding_count,
+                                                  alias, member)) {
+      const NamespaceBinding *binding =
+          find_namespace_binding_const(bindings, binding_count, alias);
+      found = build_qualified_name(binding->prefix ? binding->prefix : alias,
+                                   member);
+      *consumed = length;
+    }
+    free(member);
+    while (length > 0 && text[length - 1] != '.') {
+      length--;
+    }
+    if (length > 0) {
+      length--;
+    }
+  }
+  free(alias);
+  return found;
 }
 
 static char *rewrite_type_string(const char *type_name,
@@ -1124,52 +1269,23 @@ static char *rewrite_type_string(const char *type_name,
         ident_len++;
       }
 
-      if (type_name[ident_start + ident_len] == '.' &&
-          is_identifier_start_char(type_name[ident_start + ident_len + 1])) {
-        size_t member_start = ident_start + ident_len + 1;
-        size_t member_len = 1;
-        char *alias =
-            duplicate_string_slice(type_name + ident_start, ident_len);
-        char *member = NULL;
-        char *qualified = NULL;
-
-        if (!alias) {
-          free(rewritten);
-          return NULL;
-        }
-
-        while (is_identifier_char(type_name[member_start + member_len])) {
-          member_len++;
-        }
-
-        member = duplicate_string_slice(type_name + member_start, member_len);
-        if (!member) {
-          free(alias);
-          free(rewritten);
-          return NULL;
-        }
-
-        if (namespace_binding_allows_member(bindings, binding_count, alias,
-                                            member)) {
-          qualified = build_qualified_name(alias, member);
-          if (!qualified ||
-              !append_text_fragment(&rewritten, &length, &capacity, qualified,
-                                    strlen(qualified))) {
-            free(alias);
-            free(member);
-            free(qualified);
+      if (binding_count > 0 && type_name[ident_start + ident_len] == '.' &&
+          is_identifier_start_char(type_name[ident_start + ident_len + 1]) &&
+          (ident_start == 0 || type_name[ident_start - 1] != '.')) {
+        size_t consumed = 0;
+        char *qualified = resolve_dotted_name(type_name + ident_start, bindings,
+                                              binding_count, &consumed);
+        if (qualified) {
+          int appended = append_text_fragment(&rewritten, &length, &capacity,
+                                              qualified, strlen(qualified));
+          free(qualified);
+          if (!appended) {
             free(rewritten);
             return NULL;
           }
-          free(alias);
-          free(member);
-          free(qualified);
-          i = member_start + member_len;
+          i = ident_start + consumed;
           continue;
         }
-
-        free(alias);
-        free(member);
       }
 
       if (ident_start == 0 || type_name[ident_start - 1] != '.') {
@@ -1300,7 +1416,7 @@ static int rewrite_type_string_in_place(char **slot, const NameRewrite *rewrites
                                         size_t binding_count) {
   char *rewritten = NULL;
 
-  if (!slot || !*slot) {
+  if (!slot || !*slot || g_capture_probe) {
     return 1;
   }
 
@@ -1388,6 +1504,15 @@ static int rewrite_program_names(ASTNode *program, const NameRewrite *rewrites,
   return 1;
 }
 
+static int rename_program(ASTNode *program, const NameRewrite *rewrites,
+                          size_t count) {
+  int ok;
+  index_rewrites(rewrites, count);
+  ok = rewrite_program_names(program, rewrites, count, NULL, 0, NULL, 0);
+  forget_rewrite_index();
+  return ok;
+}
+
 static int rewrite_declaration_names(ASTNode *node,
                                      const NameRewrite *rewrites,
                                      size_t rewrite_count,
@@ -1403,6 +1528,34 @@ static int rewrite_function_declaration_names(ASTNode *node,
 static void collect_declaration_dependency_names(ASTNode *node, char ***names,
                                                  size_t *count,
                                                  size_t *capacity);
+
+static int rewrite_arm_qualifier(MatchArm *arm, const NameRewrite *rewrites,
+                                 size_t rewrite_count,
+                                 const NamespaceBinding *bindings,
+                                 size_t binding_count) {
+  size_t length;
+  size_t consumed = 0;
+  char *path = NULL;
+  char *reached = NULL;
+  if (!arm->qualifier || !arm->variant_name) {
+    return 1;
+  }
+  length = strlen(arm->qualifier) + strlen(arm->variant_name) + 2;
+  path = binding_count > 0 ? malloc(length) : NULL;
+  if (path) {
+    snprintf(path, length, "%s.%s", arm->qualifier, arm->variant_name);
+    reached = resolve_dotted_name(path, bindings, binding_count, &consumed);
+    if (reached && path[consumed] == '\0') {
+      free(path);
+      free(reached);
+      return replace_interned_string(&arm->qualifier, NULL);
+    }
+    free(path);
+    free(reached);
+  }
+  return rewrite_type_string_in_place(&arm->qualifier, rewrites, rewrite_count,
+                                      bindings, binding_count);
+}
 
 static int rewrite_branch_names(ASTNode *node, const NameRewrite *rewrites,
                               size_t rewrite_count,
@@ -1466,9 +1619,8 @@ static int rewrite_branch_names(ASTNode *node, const NameRewrite *rewrites,
       RewriteScope arm_scope;
       RewriteScope *body_scope = scope;
 
-      if (!match->arms[i].is_default && match->arms[i].variant_name &&
-          !rename_string_if_needed(&match->arms[i].variant_name, rewrites,
-                                   rewrite_count)) {
+      if (!rewrite_arm_qualifier(&match->arms[i], rewrites, rewrite_count,
+                                 bindings, binding_count)) {
         return 0;
       }
 
@@ -1527,7 +1679,7 @@ static int rewrite_branch_names(ASTNode *node, const NameRewrite *rewrites,
     InlineAsm *asm_block = (InlineAsm *)node->data;
     char *rewritten = NULL;
 
-    if (!asm_block || !asm_block->assembly_code) {
+    if (!asm_block || !asm_block->assembly_code || g_capture_probe) {
       return 1;
     }
 
@@ -1782,6 +1934,54 @@ static int rewrite_operator_names(ASTNode *node, const NameRewrite *rewrites,
                                  binding_count, scope);
 }
 
+static char *written_member_path(const ASTNode *object, const char *member) {
+  char *head = NULL;
+  char *path = NULL;
+  size_t length;
+  if (object && object->type == AST_IDENTIFIER && object->data &&
+      ((const Identifier *)object->data)->name) {
+    head = strdup(((const Identifier *)object->data)->name);
+  } else if (object && object->type == AST_MEMBER_ACCESS && object->data) {
+    const MemberAccess *inner = (const MemberAccess *)object->data;
+    head = inner->member ? written_member_path(inner->object, inner->member)
+                         : NULL;
+  }
+  if (!head || !member) {
+    free(head);
+    return NULL;
+  }
+  length = strlen(head) + strlen(member) + 2;
+  path = malloc(length);
+  if (path) {
+    snprintf(path, length, "%s.%s", head, member);
+  }
+  free(head);
+  return path;
+}
+
+static char *resolve_member_path(const ASTNode *object, const char *member,
+                                 const NamespaceBinding *bindings,
+                                 size_t binding_count,
+                                 const RewriteScope *scope) {
+  char *path = written_member_path(object, member);
+  char *dot = path ? strchr(path, '.') : NULL;
+  char *qualified = NULL;
+  size_t consumed = 0;
+  if (dot) {
+    *dot = '\0';
+    if (!scope_contains(scope, path)) {
+      *dot = '.';
+      qualified = resolve_dotted_name(path, bindings, binding_count, &consumed);
+      if (qualified && path[consumed] != '\0') {
+        free(qualified);
+        qualified = NULL;
+      }
+    }
+  }
+  free(path);
+  return qualified;
+}
+
 static int rewrite_member_names(ASTNode *node, const NameRewrite *rewrites,
                               size_t rewrite_count,
                               const NamespaceBinding *bindings,
@@ -1805,18 +2005,11 @@ static int rewrite_member_names(ASTNode *node, const NameRewrite *rewrites,
       return 0;
     }
 
-    if (member->object && member->object->type == AST_IDENTIFIER) {
-      Identifier *object_ident = (Identifier *)member->object->data;
-      if (object_ident && object_ident->name &&
-          !scope_contains(scope, object_ident->name) &&
-          namespace_binding_allows_member(bindings, binding_count,
-                                          object_ident->name,
-                                          member->member)) {
+    if (member->object && binding_count > 0) {
+      char *qualified = resolve_member_path(member->object, member->member,
+                                            bindings, binding_count, scope);
+      if (qualified) {
         Identifier *identifier = NULL;
-        char *qualified = build_qualified_name(object_ident->name, member->member);
-        if (!qualified) {
-          return 0;
-        }
 
         old_children = node->children;
         node->children = NULL;
@@ -1866,7 +2059,10 @@ static int rewrite_identifier_name(Identifier *identifier,
       scope_contains(scope, identifier->name)) {
     return 1;
   }
-  if (strpbrk(identifier->name, "*[(")) {
+  if (probe_capture(identifier->name, rewrites, rewrite_count, scope)) {
+    return 1;
+  }
+  if (strpbrk(identifier->name, "*[(<.")) {
     return rewrite_type_string_in_place(&identifier->name, rewrites,
                                         rewrite_count, bindings, binding_count);
   }
@@ -1909,18 +2105,11 @@ static int rewrite_call_names(ASTNode *node, const NameRewrite *rewrites,
       }
     }
 
-    if (call->object && call->object->type == AST_IDENTIFIER) {
-      Identifier *object_ident = (Identifier *)call->object->data;
-      if (object_ident && object_ident->name &&
-          !scope_contains(scope, object_ident->name) &&
-          namespace_binding_allows_member(bindings, binding_count,
-                                          object_ident->name,
-                                          call->function_name)) {
-        char *qualified =
-            build_qualified_name(object_ident->name, call->function_name);
-        if (!qualified) {
-          return 0;
-        }
+    if (call->object && binding_count > 0) {
+      char *qualified =
+          resolve_member_path(call->object, call->function_name, bindings,
+                              binding_count, scope);
+      if (qualified) {
         if (!replace_interned_string(&call->function_name, qualified)) {
           free(qualified);
           return 0;
@@ -1936,6 +2125,7 @@ static int rewrite_call_names(ASTNode *node, const NameRewrite *rewrites,
 
     if (!call->object && call->function_name &&
         !scope_contains(scope, call->function_name) &&
+        !probe_capture(call->function_name, rewrites, rewrite_count, scope) &&
         !rename_string_if_needed(&call->function_name, rewrites,
                                  rewrite_count)) {
       return 0;
@@ -2077,6 +2267,8 @@ static int rewrite_node_names(ASTNode *node, const NameRewrite *rewrites,
 
     if (assignment->variable_name &&
         !scope_contains(scope, assignment->variable_name) &&
+        !probe_capture(assignment->variable_name, rewrites, rewrite_count,
+                       scope) &&
         !rename_string_if_needed(&assignment->variable_name, rewrites,
                                  rewrite_count)) {
       return 0;
@@ -2090,6 +2282,42 @@ static int rewrite_node_names(ASTNode *node, const NameRewrite *rewrites,
   }
   return rewrite_call_names(node, rewrites, rewrite_count, bindings,
                             binding_count, scope);
+}
+
+static int rewrite_type_param_texts(char **traits, char **defaults,
+                                    size_t count, const NameRewrite *rewrites,
+                                    size_t rewrite_count,
+                                    const NamespaceBinding *bindings,
+                                    size_t binding_count) {
+  for (size_t i = 0; i < count; i++) {
+    if ((traits &&
+         !rewrite_type_string_in_place(&traits[i], rewrites, rewrite_count,
+                                       bindings, binding_count)) ||
+        (defaults &&
+         !rewrite_type_string_in_place(&defaults[i], rewrites, rewrite_count,
+                                       bindings, binding_count))) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int rewrite_member_functions(ASTNode **methods, size_t count,
+                                    const NameRewrite *rewrites,
+                                    size_t rewrite_count,
+                                    const NamespaceBinding *bindings,
+                                    size_t binding_count,
+                                    RewriteScope *scope) {
+  RewriteScope members;
+  memset(&members, 0, sizeof(members));
+  members.parent = scope;
+  for (size_t i = 0; i < count; i++) {
+    if (!rewrite_node_names(methods[i], rewrites, rewrite_count, bindings,
+                            binding_count, &members, 1)) {
+      return 0;
+    }
+  }
+  return 1;
 }
 
 static int rewrite_declaration_names(ASTNode *node,
@@ -2122,23 +2350,19 @@ static int rewrite_declaration_names(ASTNode *node,
       }
     }
 
-    for (size_t i = 0; i < struct_decl->type_param_count; i++) {
-      if (struct_decl->type_param_traits &&
-          !rewrite_type_string_in_place(&struct_decl->type_param_traits[i],
-                                        rewrites, rewrite_count, bindings,
-                                        binding_count)) {
-        return 0;
-      }
+    if (!rename_string_if_needed(&struct_decl->variant_enum, rewrites,
+                                 rewrite_count) ||
+        !rewrite_type_param_texts(struct_decl->type_param_traits,
+                                  struct_decl->type_param_defaults,
+                                  struct_decl->type_param_count, rewrites,
+                                  rewrite_count, bindings, binding_count)) {
+      return 0;
     }
 
-    for (size_t i = 0; i < struct_decl->method_count; i++) {
-      if (!rewrite_node_names(struct_decl->methods[i], rewrites, rewrite_count,
-                              bindings, binding_count, scope, 1)) {
-        return 0;
-      }
-    }
-
-    return 1;
+    return rewrite_member_functions(struct_decl->methods,
+                                    struct_decl->method_count, rewrites,
+                                    rewrite_count, bindings, binding_count,
+                                    scope);
   }
 
   case AST_TYPE_DECLARATION: {
@@ -2176,14 +2400,24 @@ static int rewrite_declaration_names(ASTNode *node,
 
     if (!scope) {
       for (size_t i = 0; i < enum_decl->variant_count; i++) {
-        if (!rename_string_if_needed(&enum_decl->variants[i].name, rewrites,
-                                     rewrite_count)) {
+        if (!rename_string_if_needed(&enum_decl->variants[i].bare_name,
+                                     rewrites, rewrite_count)) {
           return 0;
         }
       }
     }
 
+    if (!rewrite_type_param_texts(NULL, enum_decl->type_param_defaults,
+                                  enum_decl->type_param_count, rewrites,
+                                  rewrite_count, bindings, binding_count)) {
+      return 0;
+    }
     for (size_t i = 0; i < enum_decl->variant_count; i++) {
+      if (!rewrite_type_string_in_place(&enum_decl->variants[i].payload_type,
+                                        rewrites, rewrite_count, bindings,
+                                        binding_count)) {
+        return 0;
+      }
       if (enum_decl->variants[i].value &&
           !rewrite_node_names(enum_decl->variants[i].value, rewrites,
                               rewrite_count, bindings, binding_count, scope,
@@ -2218,14 +2452,17 @@ static int rewrite_declaration_names(ASTNode *node,
       return 0;
     }
 
-    for (size_t i = 0; i < trait_decl->method_count; i++) {
-      if (!rewrite_node_names(trait_decl->methods[i], rewrites, rewrite_count,
-                              bindings, binding_count, scope, 1)) {
-        return 0;
-      }
+    if (!rewrite_type_param_texts(trait_decl->type_param_traits,
+                                  trait_decl->type_param_defaults,
+                                  trait_decl->type_param_count, rewrites,
+                                  rewrite_count, bindings, binding_count)) {
+      return 0;
     }
 
-    return 1;
+    return rewrite_member_functions(trait_decl->methods,
+                                    trait_decl->method_count, rewrites,
+                                    rewrite_count, bindings, binding_count,
+                                    scope);
   }
 
   case AST_IMPL_DECLARATION: {
@@ -2245,14 +2482,16 @@ static int rewrite_declaration_names(ASTNode *node,
       return 0;
     }
 
-    for (size_t i = 0; i < impl_decl->method_count; i++) {
-      if (!rewrite_node_names(impl_decl->methods[i], rewrites, rewrite_count,
-                              bindings, binding_count, scope, 1)) {
-        return 0;
-      }
+    if (!rewrite_type_param_texts(impl_decl->type_param_traits, NULL,
+                                  impl_decl->type_param_count, rewrites,
+                                  rewrite_count, bindings, binding_count)) {
+      return 0;
     }
 
-    return 1;
+    return rewrite_member_functions(impl_decl->methods,
+                                    impl_decl->method_count, rewrites,
+                                    rewrite_count, bindings, binding_count,
+                                    scope);
   }
   default:
     return 1;
@@ -2294,13 +2533,11 @@ static int rewrite_function_declaration_names(ASTNode *node,
       }
     }
 
-    for (size_t i = 0; i < func_decl->type_param_count; i++) {
-      if (func_decl->type_param_traits &&
-          !rewrite_type_string_in_place(&func_decl->type_param_traits[i],
-                                        rewrites, rewrite_count, bindings,
-                                        binding_count)) {
-        return 0;
-      }
+    if (!rewrite_type_param_texts(func_decl->type_param_traits,
+                                  func_decl->type_param_defaults,
+                                  func_decl->type_param_count, rewrites,
+                                  rewrite_count, bindings, binding_count)) {
+      return 0;
     }
 
     {
@@ -2421,10 +2658,10 @@ static int collect_namespaced_rewrites(NameRewrite **rewrites,
     if (enum_decl) {
       for (size_t i = 0; i < enum_decl->variant_count; i++) {
         qualified_name =
-            build_qualified_name(alias, enum_decl->variants[i].name);
+            build_qualified_name(alias, enum_decl->variants[i].bare_name);
         if (!qualified_name ||
             !add_name_rewrite(rewrites, rewrite_count, rewrite_capacity,
-                              enum_decl->variants[i].name, qualified_name)) {
+                              enum_decl->variants[i].bare_name, qualified_name)) {
           free(qualified_name);
           return 0;
         }
@@ -2458,7 +2695,7 @@ static int add_namespace_members_for_declaration(
       for (size_t i = 0; i < enum_decl->variant_count; i++) {
         if (!add_namespace_binding_member(bindings, binding_count,
                                           binding_capacity, alias,
-                                          enum_decl->variants[i].name)) {
+                                          enum_decl->variants[i].bare_name)) {
           return 0;
         }
       }
@@ -2603,10 +2840,10 @@ static int collect_private_dependency_rewrites(
     if (enum_decl) {
       for (size_t i = 0; i < enum_decl->variant_count; i++) {
         private_name =
-            build_private_import_name(module_path, enum_decl->variants[i].name);
+            build_private_import_name(module_path, enum_decl->variants[i].bare_name);
         if (!private_name ||
             !add_name_rewrite(rewrites, rewrite_count, rewrite_capacity,
-                              enum_decl->variants[i].name, private_name)) {
+                              enum_decl->variants[i].bare_name, private_name)) {
           free(private_name);
           return 0;
         }
@@ -2749,6 +2986,254 @@ static int note_namespaced_import(const char *scope, const char *path,
     free(key);
   }
   return 0;
+}
+
+typedef struct {
+  const char *alias;
+  const char *path;
+  const char *prefix;
+} AliasPrefix;
+
+static AliasPrefix *g_alias_prefixes = NULL;
+static size_t g_alias_prefix_count = 0;
+
+static int alias_prefix_taken(const char *prefix) {
+  for (size_t i = 0; i < g_alias_prefix_count; i++) {
+    if (strcmp(g_alias_prefixes[i].prefix, prefix) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static const char *alias_prefix(const char *alias, const char *path) {
+  AliasPrefix *grown;
+  size_t length = strlen(alias) + 24;
+  char *candidate;
+  const char *prefix;
+  for (size_t i = 0; i < g_alias_prefix_count; i++) {
+    if (strcmp(g_alias_prefixes[i].alias, alias) == 0 &&
+        strcmp(g_alias_prefixes[i].path, path) == 0) {
+      return g_alias_prefixes[i].prefix;
+    }
+  }
+  candidate = malloc(length);
+  grown = realloc(g_alias_prefixes,
+                  (g_alias_prefix_count + 1) * sizeof(AliasPrefix));
+  if (!candidate || !grown) {
+    free(candidate);
+    g_alias_prefixes = grown ? grown : g_alias_prefixes;
+    return alias;
+  }
+  g_alias_prefixes = grown;
+  snprintf(candidate, length, "%s", alias);
+  for (unsigned n = 2; alias_prefix_taken(candidate); n++) {
+    snprintf(candidate, length, "%s%u", alias, n);
+  }
+  prefix = string_intern(candidate);
+  free(candidate);
+  g_alias_prefixes[g_alias_prefix_count].alias = string_intern(alias);
+  g_alias_prefixes[g_alias_prefix_count].path = string_intern(path);
+  g_alias_prefixes[g_alias_prefix_count].prefix = prefix;
+  g_alias_prefix_count++;
+  return prefix;
+}
+
+typedef struct {
+  const ASTNode *node;
+  const char *module;
+  const char *source_name;
+  size_t index;
+  int exported;
+} DeclOrigin;
+
+static DeclOrigin *g_decl_origins = NULL;
+static size_t g_decl_origin_count = 0;
+static size_t g_decl_origin_slots = 0;
+
+static size_t decl_origin_slot(const DeclOrigin *table, size_t slots,
+                               const ASTNode *node) {
+  size_t at = (size_t)(((uintptr_t)node >> 4) * 11400714819323198485ull) &
+              (slots - 1);
+  while (table[at].node && table[at].node != node) {
+    at = (at + 1) & (slots - 1);
+  }
+  return at;
+}
+
+static void record_decl_origin(DeclOrigin origin) {
+  size_t at;
+  if ((g_decl_origin_count + 1) * 2 > g_decl_origin_slots) {
+    size_t slots = g_decl_origin_slots ? g_decl_origin_slots * 2 : 1024;
+    DeclOrigin *grown = calloc(slots, sizeof(DeclOrigin));
+    if (!grown) {
+      return;
+    }
+    for (size_t i = 0; i < g_decl_origin_slots; i++) {
+      if (g_decl_origins[i].node) {
+        grown[decl_origin_slot(grown, slots, g_decl_origins[i].node)] =
+            g_decl_origins[i];
+      }
+    }
+    free(g_decl_origins);
+    g_decl_origins = grown;
+    g_decl_origin_slots = slots;
+  }
+  at = decl_origin_slot(g_decl_origins, g_decl_origin_slots, origin.node);
+  g_decl_origin_count += g_decl_origins[at].node == NULL;
+  g_decl_origins[at] = origin;
+}
+
+static const DeclOrigin *find_decl_origin(const ASTNode *node) {
+  size_t at;
+  if (!g_decl_origin_slots) {
+    return NULL;
+  }
+  at = decl_origin_slot(g_decl_origins, g_decl_origin_slots, node);
+  return g_decl_origins[at].node ? &g_decl_origins[at] : NULL;
+}
+
+static void record_module_origins(const Program *program, const char *path,
+                                  int has_exports) {
+  const char *module = string_intern(path ? path : "");
+  for (size_t i = 0; program && i < program->declaration_count; i++) {
+    ASTNode *decl = program->declarations[i];
+    const char *name = get_declaration_name(decl);
+    DeclOrigin origin = {decl, module, name ? string_intern(name) : NULL, i,
+                         !has_exports || is_declaration_exported(decl)};
+    record_decl_origin(origin);
+  }
+}
+
+typedef struct {
+  const char *importer;
+  const char *module;
+  const char **selected;
+  size_t selected_count;
+} ImportLink;
+
+static ImportLink *g_import_links = NULL;
+static size_t g_import_link_count = 0;
+
+static void record_import_link(const char *importer, const char *module,
+                               const ImportDeclaration *import_decl) {
+  ImportLink *grown = realloc(g_import_links,
+                              (g_import_link_count + 1) * sizeof(ImportLink));
+  ImportLink *link;
+  if (!grown) {
+    return;
+  }
+  g_import_links = grown;
+  link = &g_import_links[g_import_link_count++];
+  link->importer = string_intern(importer ? importer : "");
+  link->module = string_intern(module);
+  link->selected_count = import_decl->selected_count;
+  link->selected = calloc(import_decl->selected_count + 1, sizeof(char *));
+  for (size_t i = 0; link->selected && i < import_decl->selected_count; i++) {
+    link->selected[i] = string_intern(import_decl->selected_names[i]);
+  }
+}
+
+static int module_reaches(const char *from, const char *module,
+                          const char *name, unsigned char *walked) {
+  for (size_t i = 0; i < g_import_link_count; i++) {
+    const ImportLink *link = &g_import_links[i];
+    if (walked[i] || strcmp(link->importer, from) != 0) {
+      continue;
+    }
+    walked[i] = 1;
+    if (link->selected_count > 0) {
+      for (size_t s = 0; strcmp(link->module, module) == 0 && link->selected &&
+                         s < link->selected_count;
+           s++) {
+        if (strcmp(link->selected[s], name) == 0) {
+          return 1;
+        }
+      }
+      continue;
+    }
+    if (strcmp(link->module, module) == 0 ||
+        module_reaches(link->module, module, name, walked)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+typedef struct {
+  const char *expected;
+  const char *actual;
+  const char *module;
+  const char *source_name;
+  int exported;
+} MethodName;
+
+static MethodName *g_method_names = NULL;
+static size_t g_method_name_count = 0;
+static const char *g_root_module = NULL;
+
+static int method_name_visible(const MethodName *method, const char *from) {
+  unsigned char *walked;
+  int visible;
+  if (!from) {
+    return 1;
+  }
+  if (strcmp(from, method->module) == 0) {
+    return 1;
+  }
+  if (!method->exported) {
+    return 0;
+  }
+  walked = calloc(g_import_link_count + 1, 1);
+  if (!walked) {
+    return 0;
+  }
+  visible = module_reaches(from, method->module, method->source_name, walked);
+  free(walked);
+  return visible;
+}
+
+const char *import_resolver_method_name(const char *expected,
+                                        const char *from_file,
+                                        int expected_exists,
+                                        const char **hidden_in) {
+  const char *from = from_file ? from_file : g_root_module;
+  for (size_t i = 0; expected && i < g_method_name_count; i++) {
+    if (strcmp(g_method_names[i].expected, expected) != 0) {
+      continue;
+    }
+    if (expected_exists &&
+        (!from || strcmp(from, g_method_names[i].module) != 0)) {
+      continue;
+    }
+    if (method_name_visible(&g_method_names[i], from)) {
+      return g_method_names[i].actual;
+    }
+    if (hidden_in) {
+      *hidden_in = g_method_names[i].module;
+    }
+  }
+  return NULL;
+}
+
+static void forget_import_identities(void) {
+  free(g_alias_prefixes);
+  g_alias_prefixes = NULL;
+  g_alias_prefix_count = 0;
+  free(g_decl_origins);
+  g_decl_origins = NULL;
+  g_decl_origin_count = 0;
+  g_decl_origin_slots = 0;
+  for (size_t i = 0; i < g_import_link_count; i++) {
+    free((void *)g_import_links[i].selected);
+  }
+  free(g_import_links);
+  g_import_links = NULL;
+  g_import_link_count = 0;
+  free(g_method_names);
+  g_method_names = NULL;
+  g_method_name_count = 0;
+  g_root_module = NULL;
 }
 
 static void import_path_cache_reset(void) {
@@ -3328,7 +3813,7 @@ static void collect_identifier_dependency(Identifier *id, char ***names,
   if (!id || !id->name || id->name[0] == '\0') {
     return;
   }
-  if (strpbrk(id->name, "*[(")) {
+  if (strpbrk(id->name, "*[(<.")) {
     collect_type_name_dependencies(id->name, names, count, capacity);
     return;
   }
@@ -4459,6 +4944,8 @@ static ASTNode *process_imports_recursive(ImportContext *ctx, ASTNode *program,
         continue;
       }
 
+      record_import_link(current_file_path, full_path, import_decl);
+
       if (path_set_contains(ctx->active_files, ctx->active_count, full_path)) {
         if (ctx->reporter) {
           char *chain = format_import_chain(ctx);
@@ -4610,6 +5097,7 @@ static ASTNode *process_imports_recursive(ImportContext *ctx, ASTNode *program,
               break;
             }
           }
+          record_module_origins(source_prog, full_path, source_has_export);
           imported_program = process_imports_recursive(import_ctx,
                                                        imported_program,
                                                        full_path, had_error, 1);
@@ -4790,9 +5278,8 @@ static ASTNode *process_imports_recursive(ImportContext *ctx, ASTNode *program,
             }
 
             if (import_succeeded && private_rewrite_count > 0 &&
-                !rewrite_program_names(imported_program, private_rewrites,
-                                       private_rewrite_count, NULL, 0, NULL,
-                                       0)) {
+                !rename_program(imported_program, private_rewrites,
+                                private_rewrite_count)) {
               if (ctx->reporter) {
                 error_reporter_add_error(
                     ctx->reporter, ERROR_INTERNAL, decl->location,
@@ -4806,12 +5293,18 @@ static ASTNode *process_imports_recursive(ImportContext *ctx, ASTNode *program,
           }
 
           if (import_succeeded && import_decl->namespace_alias) {
+            const NamespaceBinding *bound = find_namespace_binding_const(
+                namespace_bindings, namespace_binding_count,
+                import_decl->namespace_alias);
+            const char *prefix =
+                bound && bound->prefix
+                    ? bound->prefix
+                    : alias_prefix(import_decl->namespace_alias, full_path);
             for (size_t j = 0; j < imported_prog_data->declaration_count; j++) {
               if (!collect_namespaced_rewrites(
                       &name_rewrites, &name_rewrite_count,
                       &name_rewrite_capacity,
-                      imported_prog_data->declarations[j],
-                      import_decl->namespace_alias)) {
+                      imported_prog_data->declarations[j], prefix)) {
                 if (ctx->reporter) {
                   error_reporter_add_error(
                       ctx->reporter, ERROR_INTERNAL, decl->location,
@@ -4842,8 +5335,8 @@ static ASTNode *process_imports_recursive(ImportContext *ctx, ASTNode *program,
             }
 
             if (import_succeeded &&
-                !rewrite_program_names(imported_program, name_rewrites,
-                                       name_rewrite_count, NULL, 0, NULL, 0)) {
+                !rename_program(imported_program, name_rewrites,
+                                name_rewrite_count)) {
               if (ctx->reporter) {
                 error_reporter_add_error(
                     ctx->reporter, ERROR_INTERNAL, decl->location,
@@ -4865,6 +5358,12 @@ static ASTNode *process_imports_recursive(ImportContext *ctx, ASTNode *program,
               }
               *had_error = 1;
               import_succeeded = 0;
+            }
+            if (import_succeeded) {
+              find_namespace_binding(namespace_bindings,
+                                     namespace_binding_count,
+                                     import_decl->namespace_alias)
+                  ->prefix = prefix;
             }
           }
 
@@ -4992,8 +5491,7 @@ process_imports_cleanup:
   importer_rewrite_count = drop_declared_rewrites(prog_data, importer_rewrites,
                                                   importer_rewrite_count);
   if (importer_rewrite_count > 0 &&
-      !rewrite_program_names(program, importer_rewrites,
-                             importer_rewrite_count, NULL, 0, NULL, 0)) {
+      !rename_program(program, importer_rewrites, importer_rewrite_count)) {
     *had_error = 1;
   }
   hand_rewrites_to_importer(ctx, is_nested, importer_rewrites,
@@ -5051,6 +5549,319 @@ void import_resolver_strip_check_only(ASTNode *program) {
   }
 }
 
+typedef struct {
+  const char **from;
+  const char **to;
+  size_t count;
+  size_t capacity;
+} CopyNames;
+
+typedef struct {
+  ASTNode *node;
+  const DeclOrigin *origin;
+  size_t position;
+} PlacedDecl;
+
+static int copy_name_rank(const char *name, const char *source_name) {
+  if (strcmp(name, source_name) == 0) {
+    return 0;
+  }
+  return strstr(name, "__import_") ? 2 : 1;
+}
+
+static int copy_name_better(const char *candidate, const char *held,
+                            const char *source_name) {
+  int a = copy_name_rank(candidate, source_name);
+  int b = copy_name_rank(held, source_name);
+  return a != b ? a < b : strlen(candidate) < strlen(held);
+}
+
+static void copy_names_add(CopyNames *names, const char *from,
+                           const char *to) {
+  if (names->count == names->capacity) {
+    size_t capacity = names->capacity ? names->capacity * 2 : 64;
+    const char **grown_from =
+        realloc((void *)names->from, capacity * sizeof(char *));
+    const char **grown_to;
+    if (!grown_from) {
+      return;
+    }
+    names->from = grown_from;
+    grown_to = realloc((void *)names->to, capacity * sizeof(char *));
+    if (!grown_to) {
+      return;
+    }
+    names->to = grown_to;
+    names->capacity = capacity;
+  }
+  names->from[names->count] = from;
+  names->to[names->count++] = to;
+}
+
+static const char *declaration_slot_name(ASTNode *decl, size_t slot) {
+  EnumDeclaration *en;
+  if (slot == 0) {
+    return get_declaration_name(decl);
+  }
+  en = decl->type == AST_ENUM_DECLARATION ? (EnumDeclaration *)decl->data
+                                          : NULL;
+  return en && slot <= en->variant_count ? en->variants[slot - 1].bare_name
+                                         : NULL;
+}
+
+static const char *declaration_slot_source(const PlacedDecl *placed,
+                                           size_t slot) {
+  if (slot == 0) {
+    return placed->origin->source_name;
+  }
+  return ((EnumDeclaration *)placed->node->data)->variants[slot - 1].name;
+}
+
+static int names_are_taken(const DeclNameMap *taken, const char *name) {
+  size_t unused = 0;
+  return decl_name_map_get(taken, name, &unused);
+}
+
+static void settle_group_names(const PlacedDecl *copies, size_t count,
+                               const DeclNameMap *captured, CopyNames *out) {
+  for (size_t slot = 0;; slot++) {
+    const char *best = NULL;
+    const char *source = NULL;
+    if (!declaration_slot_name(copies[0].node, slot)) {
+      return;
+    }
+    source = declaration_slot_source(&copies[0], slot);
+    for (size_t i = 0; source && i < count; i++) {
+      const char *name = declaration_slot_name(copies[i].node, slot);
+      if (name && !names_are_taken(captured, name) &&
+          (!best || copy_name_better(name, best, source))) {
+        best = name;
+      }
+    }
+    for (size_t i = 0; best && i < count; i++) {
+      const char *name = declaration_slot_name(copies[i].node, slot);
+      if (name && strcmp(name, best) != 0) {
+        copy_names_add(out, string_intern(name), string_intern(best));
+      }
+    }
+  }
+}
+
+static int same_origin(const PlacedDecl *a, const PlacedDecl *b) {
+  return a->origin->module == b->origin->module &&
+         a->origin->index == b->origin->index;
+}
+
+static int placed_decl_order(const void *a, const void *b) {
+  const PlacedDecl *x = (const PlacedDecl *)a;
+  const PlacedDecl *y = (const PlacedDecl *)b;
+  int module = x->origin->module == y->origin->module
+                   ? 0
+                   : strcmp(x->origin->module, y->origin->module);
+  if (module != 0) {
+    return module;
+  }
+  if (x->origin->index != y->origin->index) {
+    return x->origin->index < y->origin->index ? -1 : 1;
+  }
+  return x->position < y->position ? -1 : x->position > y->position;
+}
+
+static size_t copies_at(const PlacedDecl *placed, size_t total, size_t at) {
+  size_t end = at + 1;
+  while (end < total && same_origin(&placed[at], &placed[end])) {
+    end++;
+  }
+  return end - at;
+}
+
+static void settle_all_names(const PlacedDecl *placed, size_t total,
+                             const DeclNameMap *captured, CopyNames *out) {
+  out->count = 0;
+  for (size_t at = 0; at < total; at += copies_at(placed, total, at)) {
+    size_t copies = copies_at(placed, total, at);
+    if (copies > 1) {
+      settle_group_names(placed + at, copies, captured, out);
+    }
+  }
+}
+
+static void drop_repeated_copies(ASTNode *program, const PlacedDecl *placed,
+                                 size_t total) {
+  Program *prog = (Program *)program->data;
+  size_t kept = 0;
+  for (size_t at = 0; at < total; at += copies_at(placed, total, at)) {
+    size_t copies = copies_at(placed, total, at);
+    for (size_t i = at + 1; i < at + copies; i++) {
+      placed[at].node->check_only =
+          placed[at].node->check_only && placed[i].node->check_only;
+    }
+    for (size_t i = at + 1; i < at + copies; i++) {
+      prog->declarations[placed[i].position] = NULL;
+      ast_destroy_node(placed[i].node);
+    }
+  }
+  for (size_t i = 0; i < prog->declaration_count; i++) {
+    if (prog->declarations[i]) {
+      prog->declarations[kept++] = prog->declarations[i];
+    }
+  }
+  prog->declaration_count = kept;
+  for (size_t i = 0; program->children && i < kept; i++) {
+    program->children[i] = prog->declarations[i];
+  }
+  program->child_count = program->children ? kept : 0;
+}
+
+static int rewrite_copy_names(ASTNode *program, const CopyNames *names,
+                              unsigned char *captured) {
+  NameRewrite *rewrites = calloc(names->count + 1, sizeof(NameRewrite));
+  int ok;
+  if (!rewrites) {
+    return 0;
+  }
+  for (size_t i = 0; i < names->count; i++) {
+    rewrites[i].old_name = (char *)names->from[i];
+    rewrites[i].new_name = (char *)names->to[i];
+  }
+  g_capture_probe = captured;
+  ok = rename_program(program, rewrites, names->count);
+  g_capture_probe = NULL;
+  free(rewrites);
+  return ok;
+}
+
+static int unify_placed_copies(ASTNode *program, const PlacedDecl *placed,
+                               size_t total) {
+  DeclNameMap captured_names = {0};
+  CopyNames names = {0};
+  unsigned char *captured;
+  int ok = 1;
+  settle_all_names(placed, total, &captured_names, &names);
+  captured = calloc(names.count + 1, 1);
+  if (captured && names.count > 0) {
+    ok = rewrite_copy_names(program, &names, captured);
+    decl_name_map_init(&captured_names, names.count);
+    for (size_t i = 0; i < names.count; i++) {
+      if (captured[i]) {
+        decl_name_map_put(&captured_names, names.to[i], i);
+      }
+    }
+    settle_all_names(placed, total, &captured_names, &names);
+  }
+  drop_repeated_copies(program, placed, total);
+  ok = ok && rewrite_copy_names(program, &names, NULL);
+  decl_name_map_destroy(&captured_names);
+  free(captured);
+  free((void *)names.from);
+  free((void *)names.to);
+  return ok;
+}
+
+static int unify_module_copies(ASTNode *program) {
+  const Program *prog = (const Program *)program->data;
+  PlacedDecl *placed =
+      malloc((prog->declaration_count + 1) * sizeof(PlacedDecl));
+  size_t total = 0;
+  int repeated = 0;
+  int ok = 1;
+  if (!placed) {
+    return 0;
+  }
+  for (size_t i = 0; i < prog->declaration_count; i++) {
+    const DeclOrigin *origin = find_decl_origin(prog->declarations[i]);
+    if (origin) {
+      placed[total].node = prog->declarations[i];
+      placed[total].origin = origin;
+      placed[total++].position = i;
+    }
+  }
+  qsort(placed, total, sizeof(PlacedDecl), placed_decl_order);
+  for (size_t i = 1; i < total && !repeated; i++) {
+    repeated = same_origin(&placed[i - 1], &placed[i]);
+  }
+  if (repeated) {
+    ok = unify_placed_copies(program, placed, total);
+  }
+  free(placed);
+  return ok;
+}
+
+static size_t type_base_length(const char *type_text) {
+  size_t length = 0;
+  while (is_identifier_char(type_text[length])) {
+    length++;
+  }
+  return length;
+}
+
+static void record_method_names(const ASTNode *program) {
+  const Program *prog = (const Program *)program->data;
+  DeclNameMap types;
+  decl_name_map_init(&types, prog->declaration_count);
+  for (size_t i = 0; i < prog->declaration_count; i++) {
+    ASTNode *decl = prog->declarations[i];
+    if (decl->type == AST_STRUCT_DECLARATION ||
+        decl->type == AST_ENUM_DECLARATION ||
+        decl->type == AST_TYPE_DECLARATION) {
+      decl_name_map_put(&types, get_declaration_name(decl), i);
+    }
+  }
+  for (size_t i = 0; i < prog->declaration_count; i++) {
+    ASTNode *decl = prog->declarations[i];
+    const DeclOrigin *origin = find_decl_origin(decl);
+    const FunctionDeclaration *fd =
+        decl->type == AST_FUNCTION_DECLARATION
+            ? (const FunctionDeclaration *)decl->data
+            : NULL;
+    const DeclOrigin *type_origin;
+    MethodName *grown;
+    char *base;
+    char *expected;
+    size_t at = 0;
+    size_t source_length;
+    if (!fd || !origin || !origin->source_name || fd->parameter_count == 0 ||
+        !fd->parameter_types[0]) {
+      continue;
+    }
+    base = duplicate_string_slice(fd->parameter_types[0],
+                                  type_base_length(fd->parameter_types[0]));
+    if (!base || !decl_name_map_get(&types, base, &at) ||
+        !(type_origin = find_decl_origin(prog->declarations[at])) ||
+        !type_origin->source_name) {
+      free(base);
+      continue;
+    }
+    source_length = strlen(type_origin->source_name);
+    if (strncmp(origin->source_name, type_origin->source_name,
+                source_length) != 0 ||
+        origin->source_name[source_length] != '_') {
+      free(base);
+      continue;
+    }
+    expected = malloc(strlen(base) + strlen(origin->source_name) + 1);
+    grown = expected && fd->name
+                ? realloc(g_method_names,
+                          (g_method_name_count + 1) * sizeof(MethodName))
+                : NULL;
+    if (grown) {
+      g_method_names = grown;
+      sprintf(expected, "%s%s", base, origin->source_name + source_length);
+      if (strcmp(expected, fd->name) != 0) {
+        MethodName *method = &g_method_names[g_method_name_count++];
+        method->expected = string_intern(expected);
+        method->actual = string_intern(fd->name);
+        method->module = origin->module;
+        method->source_name = origin->source_name;
+        method->exported = origin->exported;
+      }
+    }
+    free(expected);
+    free(base);
+  }
+  decl_name_map_destroy(&types);
+}
+
 static char **g_kept_resolved_files = NULL;
 static size_t g_kept_resolved_count = 0;
 static size_t g_kept_resolved_capacity = 0;
@@ -5066,6 +5877,9 @@ int resolve_imports_with_options(ASTNode *program, const char *base_path,
   if (!program || program->type != AST_PROGRAM)
     return 0;
   module_name_registry_reset();
+  forget_import_identities();
+  generic_forms_reset();
+  overloads_reset();
   for (size_t i = 0; i < g_privatized_module_count; i++) {
     free(g_privatized_modules[i]);
   }
@@ -5165,8 +5979,14 @@ static int resolve_imports_keeping(ASTNode *program, const char *base_path,
   }
 
   int had_error = 0;
+  g_root_module = g_root_module ? g_root_module : string_intern(base_path);
+  record_module_origins((const Program *)program->data, base_path, 0);
   process_imports_recursive(&ctx, program, base_path, &had_error, 0);
   process_import_strs_in_node(&ctx, program, base_path, &had_error);
+  if (!had_error) {
+    had_error = !unify_module_copies(program);
+    record_method_names(program);
+  }
 
   pop_import_chain(&ctx);
   g_kept_resolved_files = ctx.resolved_files;

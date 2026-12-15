@@ -82,6 +82,22 @@ int type_set_enum_member(Type *type, size_t index, const char *name,
   return type->enum_member_names[index] != NULL || name == NULL;
 }
 
+int type_enum_member_value(const Type *type, const char *name,
+                           long long *out) {
+  if (!type || type->kind != TYPE_ENUM || !name || !type->enum_member_names ||
+      !type->enum_member_values) {
+    return 0;
+  }
+  for (size_t i = 0; i < type->enum_member_count; i++) {
+    if (type->enum_member_names[i] &&
+        strcmp(type->enum_member_names[i], name) == 0) {
+      *out = type->enum_member_values[i];
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static int compute_struct_layout(Type *type) {
   size_t offset = 0;
   size_t max_align = 1;

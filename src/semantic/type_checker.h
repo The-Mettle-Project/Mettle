@@ -187,6 +187,9 @@ typedef struct TypeChecker {
   size_t borrow_fact_count;
   size_t *borrow_fact_index;
   size_t borrow_fact_slots;
+  const char **declared_names;
+  size_t declared_name_slots;
+  int has_operators;
 } TypeChecker;
 
 typedef struct TypeCheckerBorrowFact {
@@ -265,6 +268,7 @@ int type_checker_is_discrete_type(Type *type);
 int type_checker_register_variant_constructor(TypeChecker *checker, Type *te,
                                               const char *enum_name,
                                               const char *variant_name,
+                                              const char *bare_name,
                                               size_t index, int from_generic);
 int type_checker_is_floating_type(Type *type);
 int type_checker_is_numeric_type(Type *type);

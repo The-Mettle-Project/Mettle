@@ -249,6 +249,7 @@ void type_checker_destroy(TypeChecker *checker) {
     type_checker_sequences_destroy(checker->sequences);
     free(checker->waiting_constants);
     free(checker->generic_enum_templates);
+    free((void *)checker->declared_names);
 
     for (size_t i = 0; i < checker->tracked_var_count; i++) {
       free(checker->tracked_var_names[i]);
@@ -801,6 +802,7 @@ static int type_checker_register_types(TypeChecker *checker, Program *prog,
   size_t remaining = 0;
   size_t i;
 
+  type_checker_note_declared_names(checker, prog);
   for (i = 0; i < prog->declaration_count; i++) {
     ASTNode *decl = prog->declarations[i];
     ComptimeDeclScope expansion;
@@ -1270,6 +1272,7 @@ int type_checker_check_program(TypeChecker *checker, ASTNode *program) {
   if (!ok)
     return 0;
 
+  type_checker_note_operators(checker, prog);
   if (!type_checker_register_types(checker, prog, 1)) {
     ok = 0;
   }

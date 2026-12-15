@@ -155,28 +155,7 @@ static int type_checker_array_size_constant(TypeChecker *checker,
     memcpy(enum_name, size_name, enum_len);
     enum_name[enum_len] = '\0';
     Type *enum_type = type_checker_get_type_by_name(checker, enum_name);
-    if (!enum_type || enum_type->kind != TYPE_ENUM ||
-        !enum_type->enum_member_values) {
-      return 0;
-    }
-    char qualified[512];
-    size_t prefix_len = 0;
-    for (size_t i = 0; i + 1 < enum_len; i++) {
-      if (enum_name[i] == '_' && enum_name[i + 1] == '_') {
-        prefix_len = i + 2;
-      }
-    }
-    snprintf(qualified, sizeof(qualified), "%.*s%s", (int)prefix_len,
-             enum_name, dot + 1);
-    for (size_t i = 0; i < enum_type->enum_member_count; i++) {
-      const char *member = enum_type->enum_member_names[i];
-      if (member &&
-          (strcmp(member, dot + 1) == 0 || strcmp(member, qualified) == 0)) {
-        *out = enum_type->enum_member_values[i];
-        return 1;
-      }
-    }
-    return 0;
+    return enum_type && type_enum_member_value(enum_type, dot + 1, out);
   }
   Symbol *symbol = symbol_table_lookup(checker->symbol_table, size_name);
   if (!symbol ||

@@ -221,6 +221,7 @@ typedef struct {
   char *link_name;
   char **type_params;
   char **type_param_traits;
+  char **type_param_defaults;
   size_t type_param_count;
   int is_inline;
   int is_inline_contract;
@@ -271,6 +272,7 @@ typedef struct {
   int is_generic_instance;
   SourceLocation instance_site;
   const char *instance_written;
+  const char *overload_name;
   unsigned char body_checked;
   unsigned char body_visiting;
 } FunctionDeclaration;
@@ -293,6 +295,7 @@ typedef struct {
   int is_exported;
   char **type_params;
   char **type_param_traits;
+  char **type_param_defaults;
   size_t type_param_count;
   ASTNode *composed_name;
   MetaDecorator *meta_decorators;
@@ -307,6 +310,7 @@ typedef struct {
 
 typedef struct {
   char *name;
+  char *bare_name;
   ASTNode *value;
   char *payload_type;
 } EnumVariant;
@@ -333,11 +337,13 @@ typedef struct {
   size_t variant_count;
   int is_exported;
   char **type_params;
+  char **type_param_defaults;
   size_t type_param_count;
 } EnumDeclaration;
 
 typedef struct {
   char *variant_name;
+  char *qualifier;
   char *binding_name;
   ASTNode *body;
   int is_default;
@@ -348,6 +354,7 @@ typedef struct {
   ASTNode *expression;
   MatchArm *arms;
   size_t arm_count;
+  int is_try;
 } MatchStatement;
 
 typedef enum {
@@ -382,6 +389,10 @@ typedef struct {
   size_t meta_decorator_count;
   char **implementors;
   size_t implementor_count;
+  char **type_params;
+  char **type_param_traits;
+  char **type_param_defaults;
+  size_t type_param_count;
 } TraitDeclaration;
 
 typedef struct {
@@ -389,6 +400,9 @@ typedef struct {
   char *for_type_name;
   ASTNode **methods;
   size_t method_count;
+  char **type_params;
+  char **type_param_traits;
+  size_t type_param_count;
 } ImplDeclaration;
 
 typedef struct {
@@ -424,6 +438,7 @@ typedef struct {
   char **type_args;
   size_t type_arg_count;
   int is_function_reference;
+  int receiver_is_first;
   char *written_name;
   int is_indirect_call;
   int c_variadic_fixed;

@@ -23,6 +23,29 @@ typedef struct TrackedBufferExtent {
   struct TrackedBufferExtent *next;
 } TrackedBufferExtent;
 
+int type_checker_function_exists(TypeChecker *checker, const char *name);
+const char *type_checker_find_method(TypeChecker *checker,
+                                     const char *type_name, const char *method,
+                                     const char *suffix, const char *from_file,
+                                     const char **hidden_in);
+int type_checker_type_has_methods(const Type *type);
+int type_checker_settle_overload(TypeChecker *checker, ASTNode *expression,
+                                 CallExpression *call);
+int type_checker_settle_overload_name(TypeChecker *checker, Identifier *name,
+                                      SourceLocation location);
+int type_checker_apply_operator(TypeChecker *checker, ASTNode *expression);
+void type_checker_note_operators(TypeChecker *checker, const Program *program);
+
+void type_checker_note_declared_names(TypeChecker *checker,
+                                      const Program *program);
+int type_checker_name_is_declared(const TypeChecker *checker,
+                                  const char *name);
+int type_checker_declare_enum_constant(TypeChecker *checker, Type *enum_type,
+                                       const char *bare_name, long long value);
+void type_checker_note_other_declaration(TypeChecker *checker,
+                                         SourceLocation location,
+                                         const char *name);
+
 void type_checker_bake_local_sizes(TypeChecker *checker, char **type_text);
 int type_checker_explain_bad_array(TypeChecker *checker, const char *name,
                                    char *out, size_t out_size);

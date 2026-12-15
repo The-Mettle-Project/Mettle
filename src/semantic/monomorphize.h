@@ -19,6 +19,10 @@ int monomorphize_revisit(ASTNode *whole, ErrorReporter *reporter);
 
 char *mono_instance_type_name(const char *written);
 
+char *mono_canonical_argument(const char *text);
+
+char *mono_mangle_name(const char *base, char **args, size_t count);
+
 char *mono_substitute_type_params(const char *text, char **params,
                                   char **args, size_t count);
 

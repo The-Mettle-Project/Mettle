@@ -1315,12 +1315,20 @@ void type_checker_report_undefined_symbol(TypeChecker *checker,
   }
 }
 
+static void type_checker_report_duplicate_name(TypeChecker *checker,
+                                               SourceLocation location,
+                                               const char *symbol_name);
+
 void type_checker_report_duplicate_declaration_prev(TypeChecker *checker,
                                                     SourceLocation location,
                                                     const char *symbol_name,
                                                     const Symbol *previous) {
-  type_checker_report_duplicate_declaration(checker, location, symbol_name);
-  if (previous && previous->decl_line) {
+  if (!previous || !previous->decl_line) {
+    type_checker_report_duplicate_declaration(checker, location, symbol_name);
+    return;
+  }
+  type_checker_report_duplicate_name(checker, location, symbol_name);
+  {
     char note[256];
     snprintf(note, sizeof(note), "previous declaration of '%s' is here",
              symbol_name);
@@ -1334,6 +1342,15 @@ void type_checker_report_duplicate_declaration_prev(TypeChecker *checker,
 }
 
 void type_checker_report_duplicate_declaration(TypeChecker *checker,
+                                               SourceLocation location,
+                                               const char *symbol_name) {
+  type_checker_report_duplicate_name(checker, location, symbol_name);
+  if (checker && symbol_name) {
+    type_checker_note_other_declaration(checker, location, symbol_name);
+  }
+}
+
+static void type_checker_report_duplicate_name(TypeChecker *checker,
                                                SourceLocation location,
                                                const char *symbol_name) {
   if (!checker || !symbol_name)

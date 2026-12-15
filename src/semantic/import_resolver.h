@@ -41,6 +41,11 @@ int resolve_imports_of_generated(ASTNode *fragment, const char *base_path,
 int resolve_imports_isolated(ASTNode *program, const char *base_path,
                              ErrorReporter *reporter);
 
+const char *import_resolver_method_name(const char *expected,
+                                        const char *from_file,
+                                        int expected_exists,
+                                        const char **hidden_in);
+
 void import_resolver_strip_check_only(ASTNode *program);
 
 const char *import_resolver_module_for_file(const char *resolved_path);

@@ -3,6 +3,7 @@
 #include <math.h>
 #include "codegen/target.h"
 #include "monomorphize.h"
+#include "overloads.h"
 #include "string_intern.h"
 
 static void type_checker_report_not_function(TypeChecker *checker,
@@ -408,7 +409,7 @@ static ASTNode *type_checker_pointer_receiver(TypeChecker *checker,
   inner_type = type_checker_infer_type(checker, unary->operand);
   if (!inner_type ||
       (inner_type->kind != TYPE_POINTER && !type_is_element_ref(inner_type)) ||
-      !inner_type->base_type || inner_type->base_type->kind != TYPE_STRUCT) {
+      !type_checker_type_has_methods(inner_type->base_type)) {
     return NULL;
   }
   return unary->operand;
@@ -490,45 +491,26 @@ static void type_checker_report_undefined_method(TypeChecker *checker,
                           message, "no such method", help);
 }
 
-Type *type_checker_method_receiver_struct_type(Type *receiver_type) {
-  if (!receiver_type) {
-    return NULL;
-  }
-  if (type_is_element_ref(receiver_type)) {
-    return receiver_type->base_type;
-  }
-  if (receiver_type->kind == TYPE_STRUCT) {
-    return receiver_type;
-  }
-  if (receiver_type->kind == TYPE_POINTER && receiver_type->base_type &&
-      receiver_type->base_type->kind == TYPE_STRUCT) {
-    return receiver_type->base_type;
-  }
-  return NULL;
-}
-
 static int type_checker_auto_address_receiver(TypeChecker *checker,
                                               ASTNode *expression,
                                               CallExpression *call,
                                               Type *struct_type,
                                               Type *receiver_type,
                                               char **out_name) {
-  size_t length = strlen(struct_type->name) + 1 + strlen(call->function_name) +
-                  strlen(MONO_PTR_RECEIVER_SUFFIX) + 1;
-  char *name = malloc(length);
+  const char *found = type_checker_find_method(
+      checker, struct_type->name, call->function_name,
+      MONO_PTR_RECEIVER_SUFFIX, expression->location.filename, NULL);
   ASTNode *object = call->object;
+  char *name;
+  if (type_is_element_ref(receiver_type) || !found) {
+    return 0;
+  }
+  name = mettle_strdup(found);
   if (!name) {
     type_checker_set_error_at_location(
         checker, expression->location,
         "Out of memory while resolving struct method call");
     return -1;
-  }
-  snprintf(name, length, "%s_%s%s", struct_type->name, call->function_name,
-           MONO_PTR_RECEIVER_SUFFIX);
-  if (type_is_element_ref(receiver_type) ||
-      !symbol_table_lookup(checker->symbol_table, name)) {
-    free(name);
-    return 0;
   }
   if (receiver_type->kind == TYPE_POINTER) {
     *out_name = name;
@@ -624,6 +606,18 @@ static int type_checker_call_through_field(TypeChecker *checker,
   return 1;
 }
 
+static int type_checker_method_takes_value(TypeChecker *checker,
+                                           const char *name) {
+  const OverloadSet *set = overloads_find(name);
+  const Symbol *method = symbol_table_lookup_global(
+      checker->symbol_table, set ? set->members[0].name : name);
+  const Type *self = method && method->kind == SYMBOL_FUNCTION &&
+                             method->data.function.parameter_count > 0
+                         ? method->data.function.parameter_types[0]
+                         : NULL;
+  return type_checker_type_has_methods(self);
+}
+
 int type_checker_desugar_struct_method_call(TypeChecker *checker,
                                                    ASTNode *expression,
                                                    CallExpression *call) {
@@ -631,6 +625,7 @@ int type_checker_desugar_struct_method_call(TypeChecker *checker,
   Type *struct_type = NULL;
   ASTNode *pointer_receiver = NULL;
   char *mangled_name = NULL;
+  const char *hidden_in = NULL;
   ASTNode **new_args = NULL;
   size_t name_len = 0;
 
@@ -649,18 +644,11 @@ int type_checker_desugar_struct_method_call(TypeChecker *checker,
 
   pointer_receiver = type_checker_pointer_receiver(checker, call->object);
   if (pointer_receiver) {
-    name_len = strlen(struct_type->name) + 1 + strlen(call->function_name) +
-               strlen(MONO_PTR_RECEIVER_SUFFIX) + 1;
-    mangled_name = malloc(name_len);
-    if (!mangled_name) {
-      type_checker_set_error_at_location(
-          checker, expression->location,
-          "Out of memory while resolving struct method call");
-      return 0;
-    }
-    snprintf(mangled_name, name_len, "%s_%s%s", struct_type->name,
-             call->function_name, MONO_PTR_RECEIVER_SUFFIX);
-    if (symbol_table_lookup(checker->symbol_table, mangled_name)) {
+    const char *found = type_checker_find_method(
+        checker, struct_type->name, call->function_name,
+        MONO_PTR_RECEIVER_SUFFIX, expression->location.filename, NULL);
+    mangled_name = found ? mettle_strdup(found) : NULL;
+    if (mangled_name) {
       ASTNode *deref = call->object;
       UnaryExpression *unary = (UnaryExpression *)deref->data;
       for (size_t i = 0; i < expression->child_count; i++) {
@@ -674,26 +662,29 @@ int type_checker_desugar_struct_method_call(TypeChecker *checker,
       ast_destroy_node(deref);
       call->object = pointer_receiver;
     } else {
-      free(mangled_name);
-      mangled_name = NULL;
       pointer_receiver = NULL;
     }
   }
 
   if (!mangled_name) {
+    const char *found = type_checker_find_method(
+        checker, struct_type->name, call->function_name, "",
+        expression->location.filename, &hidden_in);
     name_len = strlen(struct_type->name) + 1 + strlen(call->function_name) + 1;
-    mangled_name = malloc(name_len);
+    mangled_name = found ? mettle_strdup(found) : malloc(name_len);
     if (!mangled_name) {
       type_checker_set_error_at_location(
           checker, expression->location,
           "Out of memory while resolving struct method call");
       return 0;
     }
-    snprintf(mangled_name, name_len, "%s_%s", struct_type->name,
-             call->function_name);
+    if (!found) {
+      snprintf(mangled_name, name_len, "%s_%s", struct_type->name,
+               call->function_name);
+    }
   }
 
-  if (!symbol_table_lookup(checker->symbol_table, mangled_name) &&
+  if (!type_checker_function_exists(checker, mangled_name) &&
       !pointer_receiver) {
     char *pointer_name = NULL;
     int addressed = type_checker_auto_address_receiver(
@@ -708,27 +699,35 @@ int type_checker_desugar_struct_method_call(TypeChecker *checker,
     }
   }
 
-  if (!symbol_table_lookup(checker->symbol_table, mangled_name)) {
+  if (!type_checker_function_exists(checker, mangled_name)) {
     Type *field_type = type_get_field_type(struct_type, call->function_name);
     if (field_type && field_type->kind == TYPE_FUNCTION_POINTER) {
       free(mangled_name);
       return type_checker_call_through_field(checker, expression, call);
     }
 
-    type_checker_report_undefined_method(checker, expression, call,
-                                         struct_type->name, mangled_name);
+    if (!hidden_in) {
+      type_checker_find_method(checker, struct_type->name, call->function_name,
+                               MONO_PTR_RECEIVER_SUFFIX,
+                               expression->location.filename, &hidden_in);
+    }
+    if (hidden_in) {
+      type_checker_set_error_at_location(
+          checker, expression->location,
+          "'%s.%s' exists in '%s', and this file does not import it; export "
+          "it there, and name it in a selective import",
+          type_written_name(struct_type->name), call->function_name, hidden_in);
+    } else {
+      type_checker_report_undefined_method(checker, expression, call,
+                                           struct_type->name, mangled_name);
+    }
     free(mangled_name);
     return 0;
   }
 
   if (receiver_type->kind == TYPE_POINTER &&
       !type_is_element_ref(receiver_type)) {
-    Symbol *method = symbol_table_lookup(checker->symbol_table, mangled_name);
-    Type *self = method && method->kind == SYMBOL_FUNCTION &&
-                         method->data.function.parameter_count > 0
-                     ? method->data.function.parameter_types[0]
-                     : NULL;
-    if (self && self->kind == TYPE_STRUCT) {
+    if (type_checker_method_takes_value(checker, mangled_name)) {
       ASTNode *object = call->object;
       ASTNode *deref =
           ast_create_unary_expression("*", object, object->location);
@@ -2881,6 +2880,11 @@ static Symbol *type_checker_retarget_constructor(TypeChecker *checker,
       ctor->data.constructor.enum_type == target || !target->name) {
     return ctor;
   }
+  const Type *made = ctor->data.constructor.enum_type;
+  size_t tag = (size_t)ctor->data.constructor.tag_value;
+  if (made && made->tagged_variant_names && tag < made->tagged_variant_count) {
+    variant = made->tagged_variant_names[tag];
+  }
   int found = 0;
   for (size_t i = 0; i < target->tagged_variant_count; i++) {
     if (strcmp(target->tagged_variant_names[i], variant) == 0) {
@@ -2972,6 +2976,10 @@ static Type *type_checker_infer_identifier(TypeChecker *checker,
   switch (expression->type) {
   case AST_IDENTIFIER: {
     Identifier *id = (Identifier *)expression->data;
+    if (!type_checker_settle_overload_name(checker, id,
+                                           expression->location)) {
+      return NULL;
+    }
     Symbol *symbol = type_checker_resolve_identifier(checker, id);
     if (symbol && symbol->kind == SYMBOL_TAGGED_ENUM_CONSTRUCTOR && id) {
       Type *ident_target = checker->aggregate_target_type;
@@ -2988,6 +2996,14 @@ static Type *type_checker_infer_identifier(TypeChecker *checker,
       }
       type_checker_report_undefined_symbol(checker, expression->location,
                                            id->name, "variable");
+      return NULL;
+    }
+    if (symbol->shared_with && symbol->type) {
+      type_checker_set_error_at_location(
+          checker, expression->location,
+          "'%s' is a variant of both '%s' and '%s'; write '%s.%s' or '%s.%s'",
+          id->name, symbol->type->name, symbol->shared_with->name,
+          symbol->type->name, id->name, symbol->shared_with->name, id->name);
       return NULL;
     }
     if (symbol->kind == SYMBOL_STRUCT || symbol->kind == SYMBOL_ENUM) {
@@ -3292,6 +3308,10 @@ static Type *type_checker_infer_address_of(TypeChecker *checker,
                                            UnaryExpression *unop) {
   if (unop->operand->type == AST_IDENTIFIER) {
     Identifier *id = (Identifier *)unop->operand->data;
+    if (!type_checker_settle_overload_name(checker, id,
+                                           unop->operand->location)) {
+      return NULL;
+    }
     if (id && id->name) {
       Symbol *sym = type_checker_resolve_identifier(checker, id);
       if (sym && sym->kind == SYMBOL_VARIABLE) {
@@ -4410,6 +4430,9 @@ static Type *type_checker_infer_user_call(TypeChecker *checker,
       return type_checker_infer_type_internal(checker, expression);
     }
   }
+  if (call && !type_checker_settle_overload(checker, expression, call)) {
+    return NULL;
+  }
 
   Symbol *func_symbol =
       symbol_table_lookup(checker->symbol_table, call->function_name);
@@ -4925,12 +4948,6 @@ static Type *type_checker_infer_enum_member(TypeChecker *checker,
                 strcmp(enum_ty->enum_member_names[i], member->member) == 0) {
               return enum_ty;
             }
-          }
-          Symbol *variant_sym =
-              symbol_table_lookup(checker->symbol_table, member->member);
-          if (variant_sym && variant_sym->kind == SYMBOL_CONSTANT &&
-              variant_sym->type == enum_ty) {
-            return enum_ty;
           }
           type_checker_report_missing_variant(checker, expression->location,
                                               enum_ty, obj_id->name,
@@ -5809,7 +5826,8 @@ Type *type_checker_infer_type_internal(TypeChecker *checker,
       type_checker_infer_match};
   size_t inferrer;
 
-  if (!checker || !expression)
+  if (!checker || !expression ||
+      !type_checker_apply_operator(checker, expression))
     return NULL;
 
   for (inferrer = 0; inferrer < sizeof(INFERRERS) / sizeof(INFERRERS[0]);
