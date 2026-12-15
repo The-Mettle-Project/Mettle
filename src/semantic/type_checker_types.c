@@ -700,6 +700,7 @@ Type *type_checker_volatile_of(TypeChecker *checker, Type *base) {
     qualified->enum_member_names = base->enum_member_names;
     qualified->enum_member_values = base->enum_member_values;
     qualified->enum_member_count = base->enum_member_count;
+    qualified->enum_base = base->enum_base;
     qualified->tagged_data_offset = base->tagged_data_offset;
     qualified->tagged_data_size = base->tagged_data_size;
     qualified->size = base->size;

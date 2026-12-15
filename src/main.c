@@ -5428,6 +5428,17 @@ static int parse_arguments(CompilerOptions *options, DriverFlags *flags,
       return 1;
     }
     if (!options->input_filename) {
+      if (!strpbrk(argv[i], "./\\:")) {
+        FILE *probe = fopen(argv[i], "rb");
+        if (!probe) {
+          fprintf(stderr,
+                  "Error: unknown command '%s'; run `mettle --help` for the "
+                  "commands\n",
+                  argv[i]);
+          return 1;
+        }
+        fclose(probe);
+      }
       options->input_filename = argv[i];
       continue;
     }
@@ -12412,6 +12423,35 @@ void print_usage(const char *program_name) {
          program_name);
   printf("       %s prove-compiler           Prove the optimizer's peephole\n"
          "                           identities against the IR semantics\n",
+         program_name);
+  printf("       %s expand <file> [--focus]   Print the program with every\n"
+         "                           drop and move the compiler inserts written out\n",
+         program_name);
+  printf("       %s why <file> <fn> <effect>  Print the chain that established\n"
+         "                           a fact the build rested on\n",
+         program_name);
+  printf("       %s translate <file.c> -o <file.mettle>   Translate C to Mettle\n",
+         program_name);
+  printf("       %s tune <file> --space S ...  Search a tuning space by building\n"
+         "                           and timing each point\n",
+         program_name);
+  printf("       %s machine <file>           Print the machine a description\n"
+         "                           declares\n",
+         program_name);
+  printf("       %s emulate <file>           Assemble the program for its machine,\n"
+         "                           decode it back and run it\n",
+         program_name);
+  printf("       %s swap-check <file> --old F --new G   Check that G can\n"
+         "                           replace F: same signature, same behavior\n",
+         program_name);
+  printf("       %s check-trace <file> <trace>   Check a recorded run against\n"
+         "                           the program's trace rules\n",
+         program_name);
+  printf("       %s live <file>              Run the program and apply each\n"
+         "                           saved change to it while it runs\n",
+         program_name);
+  printf("       %s gpu                      Report the GPU and driver this\n"
+         "                           machine has\n",
          program_name);
   printf("Options:\n");
   printf("  --error-format=F    Diagnostic output format: human (default), short\n"

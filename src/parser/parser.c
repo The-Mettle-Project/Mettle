@@ -209,6 +209,7 @@ Parser *parser_create_with_error_reporter(Lexer *lexer,
   parser->error_count = 0;
   parser->error_message = NULL;
   parser->error_reporter = error_reporter;
+  parser->joined_line_warned = 0;
   parser->error_recovery_mode = 0;
   parser->previous_token_type = TOKEN_EOF;
   parser->previous_token_text[0] = '\0';
@@ -1042,6 +1043,69 @@ static int parser_operator_opens_continuation_line(TokenType type) {
   default:
     return 0;
   }
+}
+
+static void parser_warn_joined_line(Parser *parser, const ASTNode *left) {
+  TokenType type = parser->peek_token.type;
+  if ((type != TOKEN_MINUS && type != TOKEN_PLUS && type != TOKEN_AMPERSAND) ||
+      !parser->error_reporter || parser->comptime_depth > 0 || !left ||
+      parser->joined_line_warned == parser->peek_token.line) {
+    return;
+  }
+  parser->joined_line_warned = parser->peek_token.line;
+  const char *source = parser->lexer ? parser->lexer->source : NULL;
+  const char *at = parser->peek_token.lexeme.data;
+  if (!source || !at || at < source ||
+      at > source + parser->lexer->length) {
+    return;
+  }
+  const char *above = at;
+  while (above > source && above[-1] != '\n') {
+    above--;
+  }
+  for (;;) {
+    if (above == source) {
+      return;
+    }
+    above--;
+    while (above > source && above[-1] != '\n') {
+      above--;
+    }
+    const char *first = above;
+    while (*first == ' ' || *first == '\t') {
+      first++;
+    }
+    if (*first == '\n' || *first == '\r' || *first == '\0' ||
+        strchr(".+-&|^/%<>=!", *first)) {
+      continue;
+    }
+    break;
+  }
+  size_t indent = 1;
+  while (above[indent - 1] == ' ' || above[indent - 1] == '\t') {
+    indent++;
+  }
+  if (parser->peek_token.column > indent) {
+    return;
+  }
+  SourceLocation location = source_location_create(parser->peek_token.line,
+                                                   parser->peek_token.column);
+  location.filename = parser->source_filename;
+  char message[256];
+  char help[320];
+  snprintf(message, sizeof(message),
+           "this line starts with '%s', so it continues the expression on "
+           "the line above",
+           parser->peek_token.value ? parser->peek_token.value : "?");
+  snprintf(help, sizeof(help),
+           "end the line above with ';' if this line is a statement of its "
+           "own, or move the '%s' to the end of the line above to keep one "
+           "expression",
+           parser->peek_token.value ? parser->peek_token.value : "?");
+  error_reporter_add_warning_span_suggestion(
+      parser->error_reporter, ERROR_SEMANTIC,
+      source_span_from_location(location, 1), message, help);
+  error_reporter_set_last_code(parser->error_reporter, "M0144");
 }
 
 int parser_is_unary_operator(TokenType type) {
@@ -7288,6 +7352,7 @@ static ASTNode *parser_parse_binary_from(Parser *parser, ASTNode *left,
         parser_operator_opens_continuation_line(parser->peek_token.type) &&
         parser_get_operator_precedence(parser->peek_token.type) >=
             min_precedence) {
+      parser_warn_joined_line(parser, left);
       parser_advance(parser);
     }
     if (!parser_is_binary_operator(parser->current_token.type)) {
@@ -9256,10 +9321,15 @@ ASTNode *parser_parse_enum_declaration(Parser *parser) {
   char **type_params = NULL;
   char **type_param_defaults = NULL;
   size_t type_param_count = 0;
+  char *base_type = NULL;
   if (!parser_parse_enum_type_params(parser, &type_params,
                                      &type_param_defaults,
                                      &type_param_count) ||
+      (parser->current_token.type == TOKEN_COLON &&
+       (parser_advance(parser),
+        !(base_type = parser_parse_type_annotation(parser)))) ||
       !parser_expect(parser, TOKEN_LBRACE)) {
+    free(base_type);
     free(type_param_defaults);
     parser_free_names(type_params, type_param_count);
     free(enum_name);
@@ -9331,6 +9401,7 @@ ASTNode *parser_parse_enum_declaration(Parser *parser) {
     parser_free_variants(variants, variant_count, 1);
     parser_free_names(type_params, type_param_count);
     free(enum_name);
+    free(base_type);
     return NULL;
   }
 
@@ -9339,6 +9410,9 @@ ASTNode *parser_parse_enum_declaration(Parser *parser) {
 
   if (node) {
     EnumDeclaration *decl = (EnumDeclaration *)node->data;
+    if (decl && base_type) {
+      decl->base_type = (char *)string_intern(base_type);
+    }
     if (decl && type_param_count > 0) {
       decl->type_params = type_params;
       decl->type_param_defaults = type_param_defaults;
@@ -9349,6 +9423,7 @@ ASTNode *parser_parse_enum_declaration(Parser *parser) {
   }
 
   free(enum_name);
+  free(base_type);
   parser_free_variants(variants, variant_count, 0);
   parser_free_names(type_params, type_param_count);
 
@@ -10750,6 +10825,7 @@ static ASTNode *parser_finish_string_for(Parser *parser, SourceLocation location
   if (!element_decl) {
     goto fail;
   }
+  ((VarDeclaration *)element_decl->data)->is_loop_element = 1;
   if (!type_name) {
     ((VarDeclaration *)element_decl->data)->structural_type = 1;
   }

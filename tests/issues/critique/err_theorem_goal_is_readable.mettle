@@ -1,0 +1,7 @@
+fn midpoint(lo: int32, hi: int32) -> int32 { return (lo + hi) / 2; }
+
+theorem midpoint_in_range(lo: int32, hi: int32) where lo >= 0 && hi >= lo {
+  midpoint(lo, hi) >= lo && midpoint(lo, hi) <= hi
+} by auto;
+
+fn main() -> int32 { return 0; }

@@ -124,6 +124,8 @@ static ASTNode *ast_clone_var_declaration(ASTNode *clone, const ASTNode *node) {
   dst->is_exported = src->is_exported;
   dst->is_const = src->is_const;
   dst->computed_initializer = src->computed_initializer;
+  dst->is_loop_element = src->is_loop_element;
+  dst->loop_element_type = src->loop_element_type;
   dst->structural_type = src->structural_type;
   dst->type_is_inferred = src->type_is_inferred;
   dst->capture_type = src->capture_type;
@@ -1071,6 +1073,7 @@ static ASTNode *ast_clone_switch_statement(ASTNode *clone, const ASTNode *node) 
   }
   dst->expression = src->expression ? ast_clone_node(src->expression) : NULL;
   dst->case_count = src->case_count;
+  dst->covers_every_value = src->covers_every_value;
   if (src->case_count > 0 && src->cases) {
     dst->cases = malloc(src->case_count * sizeof(ASTNode *));
     for (size_t i = 0; i < src->case_count; i++) {
@@ -1240,6 +1243,7 @@ static ASTNode *ast_clone_enum_declaration(ASTNode *clone, const ASTNode *node) 
     return NULL;
   }
   dst->name = ast_intern_string(src ? src->name : NULL);
+  dst->base_type = ast_intern_string(src ? src->base_type : NULL);
   dst->is_exported = src ? src->is_exported : 0;
   dst->variant_count = src ? src->variant_count : 0;
   dst->variants = NULL;
@@ -1559,6 +1563,7 @@ void ast_destroy_node(ASTNode *node) {
     EnumDeclaration *enum_decl = (EnumDeclaration *)node->data;
     if (enum_decl) {
       ast_free_string(enum_decl->name);
+      ast_free_string(enum_decl->base_type);
       if (enum_decl->variants) {
         for (size_t i = 0; i < enum_decl->variant_count; i++) {
           ast_free_string(enum_decl->variants[i].name);
@@ -2155,6 +2160,8 @@ ASTNode *ast_create_var_declaration(const char *name, const char *type_name,
   var_decl->alignment = 0;
   var_decl->type_is_inferred = 0;
   var_decl->computed_initializer = 0;
+  var_decl->is_loop_element = 0;
+  var_decl->loop_element_type = NULL;
   node->data = var_decl;
 
   if (initializer) {
@@ -2384,6 +2391,7 @@ ASTNode *ast_create_enum_declaration(const char *name, EnumVariant *variants,
   }
 
   enum_decl->name = ast_intern_string(name);
+  enum_decl->base_type = NULL;
   enum_decl->is_exported = 0;
   enum_decl->variant_count = variant_count;
 
@@ -3688,6 +3696,7 @@ ASTNode *ast_create_switch_statement(ASTNode *expression, ASTNode **cases,
 
   switch_stmt->expression = expression;
   switch_stmt->case_count = case_count;
+  switch_stmt->covers_every_value = 0;
 
   if (case_count > 0) {
     switch_stmt->cases = malloc(case_count * sizeof(ASTNode *));

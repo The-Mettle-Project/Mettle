@@ -21,10 +21,10 @@
 <p class="lede">Reported by the compiler as an error or warning.</p>
 <pre><code>mettle explain M0124</code></pre>
 
-<p>An integer literal with no other context is <code>int32</code>, and arithmetic on two of them happens in <code>int32</code>. When both operands are constants and the exact result does not fit the type, the program gets the wrapped value, whatever the destination is.</p>
+<p>An integer literal with no other context is <code>int32</code>, and arithmetic on two of them happens in <code>int32</code>. When both operands are constants and the exact result does not fit the type, the program gets the wrapped value. A declaration or assignment into <code>int64</code> or <code>uint64</code> computes a literal-only expression at 64 bits, so this happens where the destination is narrower or where a typed operand fixes the width.</p>
 <h3>Example</h3>
-<pre><code>var big: int64 = 100000 * 100000;    // M0124: stores 1410065408</code></pre>
-<p>Fix: widen one operand with a cast so the operation happens in the wider type:</p>
+<pre><code>var small: int32 = 100000 * 100000;  // M0124: stores 1410065408</code></pre>
+<p>Fix: widen one operand with a cast and store into the wider type:</p>
 <pre><code>var big: int64 = (int64)100000 * 100000;</code></pre>
 
 <h2>Related</h2>

@@ -133,6 +133,7 @@ typedef struct Type {
   char **enum_member_names;
   long long *enum_member_values;
   size_t enum_member_count;
+  struct Type *enum_base;
   size_t tagged_data_offset;
   size_t tagged_data_size;
 

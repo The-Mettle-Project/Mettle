@@ -197,6 +197,9 @@ MtlcType *mtlc_type_from_frontend(const Type *type) {
   if (type->kind == TYPE_SLICE && type->view_extents[0]) {
     out->kind = MTLC_TYPE_POINTER;
   }
+  if (type->kind == TYPE_ENUM && type->enum_base) {
+    out->kind = translate_kind(type->enum_base->kind);
+  }
   out->name = type->name;
   out->size = type->size;
   out->alignment = type->alignment;

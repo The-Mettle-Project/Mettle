@@ -4,6 +4,7 @@ fn main() -> int32 {
     var truncated: int32 = 2.5;
     var quoted: string = 42;
     var unquoted: int32 = "hi";
+    var digits: int32 = "42";
     var here: int32 = 1;
     var address: int32* = here;
     var value: int32 = &here;

@@ -1,0 +1,50 @@
+import "std/io";
+
+enum Format: uint32 { Undefined = 0, Rgba8 = 37, Depth = 126, Top = 0xFFFFFFFE }
+enum Small: uint8 { A = 1, B = 200 }
+enum Signed: int16 { Low = -300, High = 300 }
+enum Wide { X, Y }
+
+struct Image {
+  format: Format;
+  width: uint32;
+}
+
+struct Packed {
+  a: Small;
+  b: Small;
+  c: Signed;
+}
+
+fn name_of(f: Format) -> int32 {
+  switch (f) {
+    case Format.Undefined: return 0;
+    case Format.Rgba8: return 1;
+    case Format.Depth: return 2;
+    case Format.Top: return 3;
+  }
+}
+
+fn pick(big: bool) -> Format {
+  if (big) { return Format.Top; }
+  return Format.Depth;
+}
+
+fn main() -> int32 {
+  println("sizes {sizeof(Format)} {sizeof(Small)} {sizeof(Signed)} {sizeof(Wide)} {sizeof(Image)} {sizeof(Packed)}");
+  var image: Image = { format: Format.Rgba8, width: 640 };
+  image.format = pick(true);
+  println("image {(uint32)image.format} {image.width} {name_of(image.format)}");
+  var formats: Format[3];
+  formats[0] = Format.Depth;
+  formats[1] = Format.Top;
+  formats[2] = Format.Undefined;
+  var total: int32 = 0;
+  for (var i: int32 = 0; i < 3; i += 1) { total = total * 10 + name_of(formats[i]); }
+  println("names {total}");
+  var p: Packed = { a: Small.B, b: Small.A, c: Signed.Low };
+  println("packed {(int32)p.a} {(int32)p.b} {(int32)p.c} {p.c == Signed.Low} {p.a == Small.B}");
+  var raw: uint32 = 0xFFFFFFFE;
+  println("cast {(Format)raw == Format.Top} {(uint64)Format.Top}");
+  return 0;
+}

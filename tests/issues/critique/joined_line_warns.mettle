@@ -1,0 +1,10 @@
+import "std/io";
+
+fn main() -> int32 {
+    var x: int32 = 1
+    -1;
+    var y: int32 = 2
+        - 1;
+    println("{x} {y}");
+    return 0;
+}

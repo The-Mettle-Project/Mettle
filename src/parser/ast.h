@@ -198,6 +198,8 @@ typedef struct {
   ASTNode *composed_name;
   unsigned long long alignment;
   int computed_initializer;
+  int is_loop_element;
+  const char *loop_element_type;
 } VarDeclaration;
 
 typedef struct {
@@ -341,6 +343,7 @@ typedef struct {
   char **type_params;
   char **type_param_defaults;
   size_t type_param_count;
+  char *base_type;
 } EnumDeclaration;
 
 typedef struct {
@@ -691,6 +694,7 @@ typedef struct {
   ASTNode *expression;
   ASTNode **cases;
   size_t case_count;
+  int covers_every_value;
 } SwitchStatement;
 
 typedef struct {

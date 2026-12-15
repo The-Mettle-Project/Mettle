@@ -206,6 +206,47 @@ size_t type_checker_node_span_length(const ASTNode *node) {
   }
 }
 
+static char *type_checker_quoted_number_hint(TypeChecker *checker,
+                                             SourceLocation location) {
+  const char *source =
+      location.filename
+          ? error_reporter_source_for(checker->error_reporter,
+                                      location.filename)
+          : NULL;
+  if (!source) {
+    source = error_reporter_current_source_code(checker->error_reporter);
+  }
+  char *line = source && location.line
+                   ? error_reporter_get_line_from_source(source, location.line)
+                   : NULL;
+  const char *open = NULL;
+  if (line && location.column >= 1 && location.column <= strlen(line)) {
+    open = strchr(line + location.column - 1, '"');
+  }
+  const char *close = open ? strchr(open + 1, '"') : NULL;
+  int numeric = close && close > open + 1;
+  int digits = 0;
+  for (const char *c = open ? open + 1 : NULL; numeric && c < close; c++) {
+    if (*c >= '0' && *c <= '9') {
+      digits++;
+    } else if (!(*c == '-' || *c == '+' || *c == '.' || *c == 'e' ||
+                 *c == 'E' || *c == '_')) {
+      numeric = 0;
+    }
+  }
+  char hint[256];
+  if (numeric && digits) {
+    snprintf(hint, sizeof(hint), "drop the quotes: write %.*s, not %.*s",
+             (int)(close - open - 1), open + 1, (int)(close - open + 1), open);
+  } else {
+    snprintf(hint, sizeof(hint),
+             "a string is text and does not convert to a number; write a "
+             "numeric literal, or parse the text when the program runs");
+  }
+  free(line);
+  return mettle_strdup(hint);
+}
+
 static void type_checker_report_type_mismatch_span(TypeChecker *checker,
                                                    SourceLocation location,
                                                    size_t span_length,
@@ -233,6 +274,12 @@ static void type_checker_report_type_mismatch_span(TypeChecker *checker,
   if (checker->error_reporter) {
     char *suggestion =
         error_reporter_suggest_for_type_mismatch(expected, actual);
+    if (suggestion && strncmp(suggestion, "drop the quotes", 15) == 0) {
+      char *literal_hint =
+          type_checker_quoted_number_hint(checker, location);
+      free(suggestion);
+      suggestion = literal_hint;
+    }
     SourceSpan span = source_span_from_location(location, span_length);
     if (suggestion) {
       error_reporter_add_error_with_span_and_suggestion(
@@ -315,7 +362,9 @@ static void type_checker_format_bounds(const Type *type, char *out,
 
 static size_t type_checker_spell_function(const Type *type, char *room,
                                           size_t room_size, size_t used) {
-  const char *head = "fn(";
+  const char *head = type->name && strncmp(type->name, "Fn(", 3) == 0
+                         ? "Fn("
+                         : "fn(";
   for (const char *c = head; *c && used + 1 < room_size; c++) {
     room[used++] = *c;
   }
@@ -848,6 +897,78 @@ void type_checker_warn_copy_writes(TypeChecker *checker, ASTNode *decl) {
     free(w.nodes);
     free(w.loops);
   }
+}
+
+static void loop_copy_check(TypeChecker *checker, const ASTNode *node) {
+  if (!node) {
+    return;
+  }
+  if (node->type == AST_PROGRAM && node->data) {
+    const Program *block = (const Program *)node->data;
+    const ASTNode *first =
+        block->declaration_count == 2 ? block->declarations[0] : NULL;
+    const VarDeclaration *element =
+        first && first->type == AST_VAR_DECLARATION
+            ? (const VarDeclaration *)first->data
+            : NULL;
+    const char *element_type =
+        element ? (element->type_name ? element->type_name
+                                      : element->loop_element_type)
+                : NULL;
+    if (element && element->is_loop_element && element->name &&
+        element->name[0] != '_' && element_type) {
+      Type *type = type_checker_get_type_by_name(checker, element_type);
+      if (type && type->kind == TYPE_STRUCT &&
+          !ownership_type_owns(checker, type)) {
+        CopyWrites w;
+        memset(&w, 0, sizeof(w));
+        w.name = element->name;
+        copy_writes_walk(&w, block->declarations[1], 0);
+        for (size_t i = 0; !w.failed && !w.shadowed && !w.deferred_read &&
+                           i < w.count;
+             i++) {
+          if (w.kinds[i] != 1 || copy_writes_read_after(&w, i)) {
+            continue;
+          }
+          char message[512];
+          char help[512];
+          snprintf(message, sizeof(message),
+                   "this write changes '%s', the loop's copy of one %s, and "
+                   "nothing reads it afterwards; the element keeps its old "
+                   "value",
+                   element->name, element_type);
+          snprintf(help, sizeof(help),
+                   "to change the elements, loop over the indices and write "
+                   "'xs[i].field = ...'");
+          SourceSpan span = source_span_from_location(w.nodes[i]->location, 1);
+          error_reporter_add_warning_span_suggestion(
+              checker->error_reporter, ERROR_SEMANTIC, span, message, help);
+          error_reporter_set_last_code(checker->error_reporter, "M0143");
+          break;
+        }
+        free(w.kinds);
+        free(w.nodes);
+        free(w.loops);
+      }
+    }
+  }
+  for (size_t i = 0; i < node->child_count; i++) {
+    loop_copy_check(checker, node->children[i]);
+  }
+}
+
+void type_checker_warn_loop_copy_writes(TypeChecker *checker, ASTNode *decl) {
+  if (!checker || !checker->error_reporter || !decl ||
+      decl->type != AST_FUNCTION_DECLARATION || !decl->data) {
+    return;
+  }
+  const FunctionDeclaration *fd = (const FunctionDeclaration *)decl->data;
+  const char *main_file = checker->error_reporter->filename;
+  if (!fd->body || (decl->location.filename && main_file &&
+                    strcmp(decl->location.filename, main_file) != 0)) {
+    return;
+  }
+  loop_copy_check(checker, fd->body);
 }
 
 static int location_after(SourceLocation later, SourceLocation earlier) {

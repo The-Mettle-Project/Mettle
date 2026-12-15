@@ -742,13 +742,24 @@ fn main(argc: int32, argv: cstring*) -> int32 {
 }
 ```
 
-`stmt.switch.enum` The operand of `switch` is an integer. A plain enum
-operand needs a cast (`expr.cast.enum`).
+`stmt.switch.enum` The operand of `switch` is an integer or a plain enum. A
+`switch` on a plain enum lists every variant or has a `default`. One that
+lists every variant and has no `default` leaves only through its arms, so a
+function whose arms all return needs no `return` after it. A value that is
+none of the variants, which only a cast (`expr.cast.enum`) can make, stops the
+program with an error where the build keeps its run-time checks.
 
 ```mettle run
 import "std/io";
 
 enum Color { Red = 1, Green = 2 }
+
+fn name(c: Color) -> string {
+  switch (c) {
+    case Color.Red: return "red";
+    case Color.Green: return "green";
+  }
+}
 
 fn main() -> int32 {
   var c: Color = Color.Green;
@@ -756,12 +767,14 @@ fn main() -> int32 {
     case 1: { println("red"); }
     case 2: { println("green"); }
   }
+  println(name(Color.Red));
   return 0;
 }
 ```
 
 ```text
 green
+red
 ```
 
 ## 7.6 match

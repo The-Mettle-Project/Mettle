@@ -410,6 +410,13 @@ decay to an integer on its own:
 enum Color { Red = 1, Green = 2, Blue = 3 }
 ```
 
+An integer type after the name gives the enum that width, so it can sit in a
+struct shared with C, where an enum is usually 4 bytes. Each value must fit:
+
+```mettle
+enum VkFormat: uint32 { Undefined = 0, R8G8B8A8Unorm = 37, D32Sfloat = 126 }
+```
+
 Name a variant through its type, `Color.Green`. A variant indexes an array
 directly, and it can size one:
 

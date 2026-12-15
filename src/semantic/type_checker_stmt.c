@@ -1447,6 +1447,7 @@ static int type_checker_check_switch_exhaustive(
       }
     }
     free(sorted);
+    ((SwitchStatement *)statement->data)->covers_every_value = 1;
   }
 
   if (switch_type->kind == TYPE_BOOL && !seen_default) {
@@ -1462,8 +1463,14 @@ static int type_checker_check_switch_exhaustive(
           "'false', or add a 'default:' arm");
       return 0;
     }
+    ((SwitchStatement *)statement->data)->covers_every_value = 1;
   }
   return 1;
+}
+
+static int switch_data_covers_every_value(const ASTNode *statement) {
+  return statement && statement->data &&
+         ((const SwitchStatement *)statement->data)->covers_every_value;
 }
 
 static int switch_arm_breaks_out(const ASTNode *node, int nested) {
@@ -1904,16 +1911,16 @@ static int type_checker_check_switch_arms(TypeChecker *checker,
   type_checker_init_tracker_restore(checker, init_snapshot,
                                     init_snapshot_count);
   free(init_snapshot);
-  if (seen_default && *joined_out && !arms_break_out) {
-    type_checker_init_tracker_restore(checker, *joined_out,
-                                      init_snapshot_count);
-  }
-
   if (!type_checker_check_switch_exhaustive(checker, statement, switch_type,
                                             seen_default, case_values,
                                             case_value_count)) {
     free(case_values);
     return 0;
+  }
+  if ((seen_default || switch_data_covers_every_value(statement)) &&
+      *joined_out && !arms_break_out) {
+    type_checker_init_tracker_restore(checker, *joined_out,
+                                      init_snapshot_count);
   }
 
   free(case_values);

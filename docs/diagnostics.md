@@ -166,6 +166,8 @@ Memory and range diagnostics:
 | M0139 | Arithmetic on a signed and an unsigned integer of one width |
 | M0141 | A local that nothing reads |
 | M0142 | A statement that can never run |
+| M0143 | A write to a loop element's copy that nothing reads |
+| M0144 | A line that starts with an operator joins the line above |
 
 [Memory safety](memory-safety.md) and [Borrow checker](borrow-checker.md)
 cover the M codes in context.
@@ -296,7 +298,7 @@ where the human format spends about eight lines per error on frames:
 ```text
 $ mettle check --error-format=short bad.mettle
 bad.mettle:2:18: error[E0004]: Type mismatch: expected 'int32', found 'string'
-  help: drop the quotes: a numeric literal is 42, not "42"
+  help: drop the quotes: write 42, not "42"
 1 error, 0 warnings
 ```
 

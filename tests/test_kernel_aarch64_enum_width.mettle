@@ -1,0 +1,59 @@
+var stack: uint64[2048];
+
+@naked fn _start() {
+    asm {
+        adrp x9, __mettle_bss_end
+        add x9, x9, :lo12:__mettle_bss_end
+        mov sp, x9
+        bl kernel_main
+    park:
+        wfe
+        b park
+    }
+}
+
+enum Format: uint32 { Undefined = 0, Rgba8 = 37, Top = 0xFFFFFFFE }
+enum Small: uint8 { A = 1, B = 200 }
+enum Signed: int16 { Low = -300, High = 300 }
+
+struct Packed {
+  a: Small;
+  b: Small;
+  c: Signed;
+  f: Format;
+}
+
+fn putc(c: uint8) {
+  var uart: volatile uint32* = (volatile uint32*)0x09000000;
+  *uart = (uint32)c;
+}
+
+fn puts(s: string) {
+  for c in s { putc(c); }
+}
+
+fn power_off() {
+  asm {
+    movz x0, #0x0008
+    movk x0, #0x8400, lsl #16
+    hvc #0
+  }
+}
+
+fn name_of(f: Format) -> int32 {
+  switch (f) {
+    case Format.Undefined: return 0;
+    case Format.Rgba8: return 1;
+    case Format.Top: return 2;
+  }
+}
+
+fn kernel_main() {
+  puts("mettle aarch64 enum width\n");
+  var p: Packed = { a: Small.B, b: Small.A, c: Signed.Low, f: Format.Top };
+  if (sizeof(Packed) == 8) { puts("packed is 8 bytes\n"); }
+  if ((int32)p.a == 200 && p.a == Small.B) { puts("uint8 enum zero extends\n"); }
+  if ((int32)p.c == -300 && p.c == Signed.Low) { puts("int16 enum sign extends\n"); }
+  if ((uint64)p.f == 4294967294 && name_of(p.f) == 2) { puts("uint32 enum holds its top value\n"); }
+  power_off();
+}

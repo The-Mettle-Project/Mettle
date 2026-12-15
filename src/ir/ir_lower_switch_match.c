@@ -269,7 +269,13 @@ int ir_lower_switch_statement(IRLoweringContext *context,
     ir_operand_destroy(&case_value);
   }
 
-  if (!ir_emit_jump_instruction(context, function, default_label,
+  if ((switch_data->covers_every_value && default_label == end_label &&
+       (context->emit_bounds_checks || context->emit_runtime_checks) &&
+       !ir_emit_runtime_trap_ex(context, function, statement->location, 0u,
+                                "Fatal error: a switch that lists every "
+                                "variant got a value that is none of them",
+                                NULL, NULL)) ||
+      !ir_emit_jump_instruction(context, function, default_label,
                                 statement->location)) {
     for (size_t j = 0; j < switch_data->case_count; j++) {
       free(case_labels[j]);

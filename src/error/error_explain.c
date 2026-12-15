@@ -533,6 +533,28 @@ static const ErrorCodeDoc DOCS[] = {
      "\n"
      "`c.reset()` then changes `c`. A `method` declared inside the struct\n"
      "that writes to `this` already takes its receiver by pointer.\n"},
+    {"M0143", "A write to a loop element's copy that nothing reads",
+     "`for x in xs` gives the body a copy of each element. A write to a field\n"
+     "of `x` that nothing reads afterwards changes only that copy, and the\n"
+     "array keeps its old value.\n"
+     "\n"
+     "Example:\n"
+     "    for p in particles { p.x = p.x + p.vx; }   // M0143\n"
+     "\n"
+     "Fix: loop over the indices and write the element in place:\n"
+     "\n"
+     "    for i in 0..n { particles[i].x = particles[i].x + particles[i].vx; }\n"},
+    {"M0144", "A line that starts with an operator joins the line above",
+     "A statement ends at a ';' or at the end of a line, except that a line\n"
+     "starting with a binary operator continues the expression above it. With\n"
+     "'+', '-' or '&' that can read as a new statement:\n"
+     "\n"
+     "    var x: int32 = 1\n"
+     "    -1;                                   // M0144: x is 1 - 1\n"
+     "\n"
+     "The warning fires when the operator line is not indented past the line\n"
+     "above. Fix: end the line above with ';', or move the operator to the end\n"
+     "of the line above.\n"},
     {"M0141", "A local that nothing reads",
      "A `var` or `const` declared in a function is never read. Either the\n"
      "code that should read it is missing, or the declaration is left over.\n"
@@ -1505,7 +1527,7 @@ static const DecisionDoc DECISIONS[] = {
      "the expression into the statement that uses it.\n"},
     {"dot-shape-address", DECISION_VECTOR_REFUSAL,
      "Dot product with an address the kernel cannot follow",
-     "The loop is a float multiply and accumulate, which is the FMA dot\n"
+     "The loop is a float multiply and accumulate, which is the dot\n"
      "product kernel's shape, but the addresses do not match. The kernel needs\n"
      "each base to be a plain pointer indexed by the loop counter, `a[i]`;\n"
      "`a[r * cols + i]` does not qualify.\n"
@@ -1915,8 +1937,8 @@ static const DecisionDoc DECISIONS[] = {
      "The loop became a SIMD kernel",
      "The whole loop now runs as vector instructions, several elements per\n"
      "step. The remark names the kernel and the width, for example\n"
-     "`vfmadd231ps, 8-wide float32`, so you can check that the width matches\n"
-     "the element type you meant to use.\n"},
+     "`vmulps + vaddps, 8-wide float32`, so you can check that the width\n"
+     "matches the element type you meant to use.\n"},
     {"vectorized-inner", DECISION_APPLIED,
      "The inner loop of a nest became a kernel",
      "The inner loop vectorized and the outer loop stays scalar, driving it.\n"

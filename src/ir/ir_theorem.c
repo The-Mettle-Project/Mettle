@@ -212,11 +212,52 @@ static const char *thm_display_name(const char *name, char *buf, size_t cap) {
     snprintf(buf, cap, "%s", hash + 1);
     return buf;
   }
+  const char *call = strstr(name, "@call!");
+  if (call) {
+    if (call - name == 6 && strncmp(name, "memory", 6) == 0) {
+      snprintf(buf, cap, "memory_after_call_%s", call + 6);
+    } else {
+      snprintf(buf, cap, "%.*s_result_%s", (int)(call - name), name, call + 6);
+    }
+    return buf;
+  }
   if (strncmp(name, IR_THEOREM_CLAIM_PREFIX, strlen(IR_THEOREM_CLAIM_PREFIX)) ==
       0) {
     return name + strlen(IR_THEOREM_CLAIM_PREFIX);
   }
   return name;
+}
+
+static void thm_print(Prover *p, SmtTerm t, ThmText *out, int depth);
+
+static int thm_or_holds(const SmtCtx *ctx, SmtTerm disjunction, SmtTerm x) {
+  if (smt_term_kind(ctx, disjunction) != SMT_K_OR) {
+    return 0;
+  }
+  for (unsigned i = 0; i < smt_term_nargs(ctx, disjunction); i++) {
+    SmtTerm arg = smt_term_arg(ctx, disjunction, i);
+    if (arg == x || thm_or_holds(ctx, arg, x)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void thm_print_conjunction(Prover *p, SmtTerm x, SmtTerm y,
+                                  ThmText *out, int depth) {
+  if (thm_or_holds(p->ctx, y, x)) {
+    thm_print(p, x, out, depth);
+    return;
+  }
+  if (thm_or_holds(p->ctx, x, y)) {
+    thm_print(p, y, out, depth);
+    return;
+  }
+  tt_put(out, "(");
+  thm_print(p, x, out, depth);
+  tt_put(out, " && ");
+  thm_print(p, y, out, depth);
+  tt_put(out, ")");
 }
 
 static void thm_print(Prover *p, SmtTerm t, ThmText *out, int depth) {
@@ -225,6 +266,26 @@ static void thm_print(Prover *p, SmtTerm t, ThmText *out, int depth) {
   char nb[160];
   if (out->len > 4000 || depth > 60) {
     tt_put(out, "...");
+    return;
+  }
+  if (k == SMT_K_NOT) {
+    SmtTerm a = smt_term_arg(ctx, t, 0);
+    if (smt_term_kind(ctx, a) == SMT_K_NOT) {
+      thm_print(p, smt_term_arg(ctx, a, 0), out, depth + 1);
+      return;
+    }
+    if (smt_term_kind(ctx, a) == SMT_K_OR && smt_term_nargs(ctx, a) == 2 &&
+        smt_term_kind(ctx, smt_term_arg(ctx, a, 0)) == SMT_K_NOT &&
+        smt_term_kind(ctx, smt_term_arg(ctx, a, 1)) == SMT_K_NOT) {
+      thm_print_conjunction(p, smt_term_arg(ctx, smt_term_arg(ctx, a, 0), 0),
+                            smt_term_arg(ctx, smt_term_arg(ctx, a, 1), 0), out,
+                            depth + 1);
+      return;
+    }
+  }
+  if (k == SMT_K_AND && smt_term_nargs(ctx, t) == 2) {
+    thm_print_conjunction(p, smt_term_arg(ctx, t, 0), smt_term_arg(ctx, t, 1),
+                          out, depth + 1);
     return;
   }
   SmtTerm inner;
@@ -1472,6 +1533,14 @@ static void report_failed_goal(Prover *p, const char *tactic,
                  : verdict == 0 ? ", where the claim holds when it runs"
                                 : "",
                  plain);
+  } else if (!p->last_detail[0]) {
+    prover_error(p,
+                 verdict == 1
+                     ? "%s could not close the goal; the claim is false"
+                     : "%s could not close the goal; it may fail for some "
+                       "contents of memory, value of a global, or result of "
+                       "a call",
+                 tactic);
   } else if (verdict == 1) {
     prover_error(p, "%s could not close the goal; it fails at %s", tactic,
                  p->last_detail);
@@ -2067,6 +2136,10 @@ static int check_prove_sites(Prover *p, const IRFunction *f, int *checked) {
                kind, f->name);
     } else if (p->last_result == SMT_SAT && verdict == 1) {
       snprintf(fmt, sizeof(fmt), "does not hold%s; it fails at %%s", kind);
+    } else if (p->last_result == SMT_SAT && step && p->last_detail[0]) {
+      snprintf(fmt, sizeof(fmt),
+               "is not kept by the loop: a pass that starts at %%s, with it "
+               "true and the loop test true, can end with it false");
     } else if (p->last_result == SMT_SAT && step) {
       snprintf(fmt, sizeof(fmt),
                "is not kept by the loop: a pass that starts with it true "

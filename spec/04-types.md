@@ -682,8 +682,8 @@ fn main() -> int32 {
 
 `type.enum.plain` An enum with no payload on any variant is a plain enum.
 A variant with `= value` has that value; a variant without has the previous
-variant's value plus 1, or 0 if it is first. A plain enum is 8 bytes whatever
-its values.
+variant's value plus 1, or 0 if it is first. A plain enum with no width is 8
+bytes whatever its values.
 
 ```mettle run
 import "std/io";
@@ -700,6 +700,36 @@ fn main() -> int32 {
 
 ```text
 8 2 0 2
+```
+
+`type.enum.width` A plain enum may name an integer type after its name, as
+in `enum Format: uint32 { ... }`. The enum then has that type's size,
+alignment and signedness, so it lays out in a struct and passes to a C
+function as that integer would. Each variant's value must fit the width.
+
+```mettle run
+import "std/io";
+
+enum Format: uint32 { Undefined = 0, Rgba8 = 37, Top = 0xFFFFFFFE }
+enum Small: uint8 { A = 1, B = 200 }
+
+struct Image { format: Format; width: uint32; }
+
+fn main() -> int32 {
+  var image: Image = { format: Format.Top, width: 640 };
+  println("{sizeof(Format)} {sizeof(Small)} {sizeof(Image)} {(uint64)image.format}");
+  return 0;
+}
+```
+
+```text
+4 1 8 4294967294
+```
+
+```mettle reject E0003
+enum Small: uint8 { A = 1, B = 300 }
+
+fn main() -> int32 { return 0; }
 ```
 
 `type.enum.distinct` A plain enum is a type of its own. A value of one

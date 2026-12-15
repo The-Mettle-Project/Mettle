@@ -84,7 +84,7 @@ static int value_switch_completes(TypeChecker *checker, const ASTNode *node) {
       return 1;
     }
   }
-  return !has_default;
+  return !has_default && !branch->covers_every_value;
 }
 
 int type_checker_flow_completes(TypeChecker *checker, const ASTNode *node) {

@@ -97,6 +97,7 @@ Every rule in the standard, in chapter order. `tools/spec/check.py --write` gene
 - `type.struct.layout` in [4. Types](04-types.md)
 - `type.struct.nominal` in [4. Types](04-types.md)
 - `type.enum.plain` in [4. Types](04-types.md)
+- `type.enum.width` in [4. Types](04-types.md)
 - `type.enum.distinct` in [4. Types](04-types.md)
 - `type.enum.tagged` in [4. Types](04-types.md)
 - `type.fn.pointer` in [4. Types](04-types.md)

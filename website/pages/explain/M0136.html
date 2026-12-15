@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>M0136: A closure and its function disagree about a captured local | Mettle</title>
+<meta name="description" content="M0136: A closure and its function disagree about a captured local" />
+<link rel="icon" href="../favicon.svg" type="image/svg+xml" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Crimson+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Courier+Prime:ital,wght@0,400;0,700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="../assets/doc.css" />
+</head>
+<body>
+<header class="bar"><div class="wrap">
+  <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="22" height="22" />Mettle</a>
+  <nav><a href="../index.html">Home</a><a href="../internals.html">Internals</a><a href="../reading-diagnostics.html">Diagnostics</a><a href="../reading-the-report.html">The report</a><a href="index.html" aria-current="page">Codes</a></nav>
+</div></header>
+<main class="wrap">
+<h1><span class="code">M0136</span>A closure and its function disagree about a captured local</h1>
+<p class="lede">Reported by the compiler as an error or warning.</p>
+<pre><code>mettle explain M0136</code></pre>
+
+<p>A closure copies each local it names when the lambda is evaluated. After that the closure and the function hold two separate values. A write inside the closure changes only the closure&#x27;s copy, and a write in the function after the lambda changes only the function&#x27;s local. The warning fires when one side writes a captured local and the other side reads it afterwards, since that read sees the old value.</p>
+<h3>Example</h3>
+<pre><code>var count: int32 = 0;
+var inc = fn() -&gt; int32 { count = count + 1; return count; };
+inc();
+println(&quot;{count}&quot;);                  // M0136: prints 0</code></pre>
+<p>Fix: capture a pointer to the local and write through it:</p>
+<pre><code>var p: int32* = &amp;count;
+var inc = fn() -&gt; int32 { *p = *p + 1; return *p; };</code></pre>
+
+<h2>Related</h2>
+<ul class="codelist"><li><a href="E0001.html"><span class="c">E0001</span><span class="t">Lexical error</span></a></li><li><a href="E0002.html"><span class="c">E0002</span><span class="t">Syntax error</span></a></li><li><a href="E0003.html"><span class="c">E0003</span><span class="t">Semantic error</span></a></li><li><a href="E0004.html"><span class="c">E0004</span><span class="t">Type mismatch</span></a></li><li><a href="E0005.html"><span class="c">E0005</span><span class="t">Scope error</span></a></li><li><a href="E0006.html"><span class="c">E0006</span><span class="t">I/O error</span></a></li><li><a href="E0007.html"><span class="c">E0007</span><span class="t">Internal compiler error</span></a></li><li><a href="M0101.html"><span class="c">M0101</span><span class="t">Use after free</span></a></li></ul>
+
+</main>
+<footer class="foot"><div class="wrap">
+  <span>Generated from <code>src/error/error_explain.c</code>.</span>
+  <span class="sp"><a href="https://github.com/The-Mettle-Project/Mettle">GitHub</a></span>
+</div></footer>
+</body>
+</html>

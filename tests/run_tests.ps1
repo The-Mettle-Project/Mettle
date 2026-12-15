@@ -822,8 +822,8 @@ $cases = @(
       # and the simulation proves exactly that advice
       'fix: use int32 elements',
       # dot-product address pattern: the row-pointer hoist is simulated and the
-      # FMA dot kernel itself confirms it
-      'verified: simulated that fix and re-ran the optimizer: this loop then vectorizes -> vfmadd231ps, 8-wide float32 FMA dot product',
+      # dot kernel itself confirms it
+      'verified: simulated that fix and re-ran the optimizer: this loop then vectorizes -> vmulps \+ vaddps, 8-wide float32 dot product',
       # proven-inapplicable advice is REPLACED, never printed: skew''s index
       # half mutates every iteration, so the hoist advice would be wrong
       'none via hoisting. Re-checked: the index half that is not the loop counter changes every iteration',
@@ -1653,7 +1653,7 @@ $cases = @(
     Path          = "tests/err_loop_invariant.mettle"
     ShouldSucceed = $false
     Args          = @()
-    Pattern       = 'invariant in `double_up` is not kept by the loop: a pass that starts with it true and the loop test true can end with it false'
+    Pattern       = 'invariant in `double_up` is not kept by the loop: a pass that starts at n = \d+, with it true and the loop test true, can end with it false'
   },
   @{
     Name          = "err_prove_global_call"
@@ -1905,8 +1905,8 @@ $cases = @(
     Env           = @{ METTLE_EXPLAIN_REPORT_LINES = "0" }
     OutputMustMatch = @(
       'fix: keep the loop in float32: the float64 accesses are the minority',
-      'verified: simulated that fix and re-ran the optimizer: this loop then vectorizes -> vfmadd231ps, 8-wide float32 affine map',
-      'single32 \(loop @ line \d+\): vectorized -> vfmadd231ps, 8-wide float32 affine map',
+      'verified: simulated that fix and re-ran the optimizer: this loop then vectorizes -> vmulps \+ vaddps, 8-wide float32 affine map',
+      'single32 \(loop @ line \d+\): vectorized -> vmulps \+ vaddps, 8-wide float32 affine map',
       'fix: keep the loop in float64: the float32 accesses are the minority',
       'verified: simulated that fix and re-ran the optimizer: this loop then vectorizes -> 4-wide float64 element-wise map',
       'single64 \(loop @ line \d+\): vectorized -> 4-wide float64 element-wise map'
@@ -3333,7 +3333,8 @@ $cases = @(
     OutputMustMatch = @(
       'help: cast explicitly: \(int32\)value\. The fraction is discarded, not rounded',
       'help: turn the value into text with braces inside a string: "\{value\}"',
-      'help: drop the quotes: a numeric literal is 42, not "42"',
+      'help: a string is text and does not convert to a number',
+      'help: drop the quotes: write 42, not "42"',
       'help: take the address: `&value`',
       'help: read through the pointer: `\*value` or `value\[0\]`'
     )
@@ -5427,6 +5428,7 @@ $kernelCases = @(
   @{ Name = "kernel_multiboot_x86_64"; Source = "tests/test_kernel_multiboot.mettle"; Target = "x86_64-none"; Emit = "--emit-flat"; Base = "0x100000"; File = "kernel_mb.bin"; Qemu = "qemu-system-x86_64"; Expect = @("mettle multiboot kernel", "usable MiB 255", "float ok", "apic reachable") },
   @{ Name = "kernel_elf_aarch64"; Source = "tests/test_kernel_aarch64.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_a64.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 kernel", "data and bss ok") },
   @{ Name = "kernel_flat_aarch64"; Source = "tests/test_kernel_aarch64.mettle"; Target = "aarch64-none"; Emit = "--emit-flat"; Base = "0x40080000"; File = "kernel_a64.bin"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 kernel", "data and bss ok") },
+  @{ Name = "kernel_enum_width_aarch64"; Source = "tests/test_kernel_aarch64_enum_width.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_enum_width.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 enum width", "packed is 8 bytes", "uint8 enum zero extends", "int16 enum sign extends", "uint32 enum holds its top value") },
   @{ Name = "kernel_extern_result_aarch64"; Source = "tests/test_kernel_aarch64_extern_result.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_extern.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 extern result", "compare sees negative", "widens to -1", "stored -1") },
   @{ Name = "kernel_float16_calls_aarch64"; Source = "tests/test_kernel_aarch64_float16_calls.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_f16.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 float16", "arg ok", "return ok", "round trip ok", "mixed ok") },
   @{ Name = "kernel_struct_abi_aarch64"; Source = "tests/test_kernel_aarch64_struct_abi.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_abi.elf"; Qemu = "qemu-system-aarch64"; Expect = @("hfa2 arg ok", "hfa3d arg ok", "trio arg ok", "pair return ok", "hfa2 return ok", "trio return ok", "mixed ok") },
@@ -15160,8 +15162,8 @@ try {
   if ($proofs -match "get_stdin") { throw "raii proofs: the effects list reaches into the standard library:`n$proofs" }
   Assert-Screen (Invoke-ExplainScreen $raii "2 / text:trail_new enter") @("Callee instructions") "long field label"
   Assert-Screen (Invoke-ExplainScreen $demo "2 / text:saxpy enter" "150x46") @(
-      "Machine code  saxpy", "the machine loop, 9 instructions:", "vmulps ymm0, ymm0, ymm4",
-      "vfmadd231ps ymm0, ymm5, ymm1", "Vector body  9 instructions per pass, 5 of them vector") "vector machine loop"
+      "Machine code  saxpy", "the machine loop, 10 instructions:", "vmulps ymm0, ymm0, ymm4",
+      "vmulps ymm1, ymm5, ymm1", "vaddps ymm0, ymm0, ymm1", "Vector body  10 instructions per pass, 6 of them vector") "vector machine loop"
   Assert-Screen (Invoke-ExplainScreen $demo "2 / text:apply_bias enter" "150x46") @(
       "Machine loop  0.50 cycles per iteration, bound by port 6", "the machine loop, 5 instructions:",
       "movsxd rdx, dword ptr [rax]") "scalar machine loop"
@@ -15171,7 +15173,7 @@ try {
       "vpaddd ymm13, ymm13, [rcx+r12*4]") "lane kernel machine loop"
   if ($lanes -match "Machine loop  ") { throw "a lane kernel's loop is priced as its scalar tail:`n$lanes" }
   Assert-Screen (Invoke-ExplainScreen $demo "2 / text:saxpy enter d" "150x46") @(
-      "for i in 0..n {", "vfmadd231ps", "d back to the detail") "machine code view"
+      "for i in 0..n {", "vaddps", "d back to the detail") "machine code view"
   Assert-Screen (Invoke-ExplainScreen $demo "" "150x40") @("Hottest loops", "% ") "hottest loops"
   $undecoded = foreach ($program in @("tests/explain_demo.mettle", "examples/raii_demo/raii_demo.mettle", "examples/matrix_mul/matrix_mul.mettle")) {
     $env:METTLE_DISASM_CHECK = "1"
@@ -25322,7 +25324,18 @@ $issueRegressions = @(
   @{ Name = "caret_after_utf8"; Command = @("check", "tests/issues/critique/err_caret_after_utf8.mettle"); Expect = @("Undefined variable 'missing_name'") },
   @{ Name = "const_write_through_pointer_faults"; Entry = "tests/issues/critique/const_write_through_pointer_faults.mettle"; Args = @(); Expect = @("before 1", "Attempted to write inaccessible memory"); Refuse = @("after 7") },
   @{ Name = "err_kernel_calls_host_io"; Command = @("--build", "tests/issues/critique/err_kernel_calls_host_io.mettle", "-o", ".tmp/issue_gp.exe"); Expect = @("called from 'println' at", "called from 'talk' at") },
-  @{ Name = "unknown_option_is_named"; Command = @("--buidl", "tests/issues/critique/assert_in_ordinary_code.mettle"); Expect = @("unknown option '--buidl'") }
+  @{ Name = "unknown_option_is_named"; Command = @("--buidl", "tests/issues/critique/assert_in_ordinary_code.mettle"); Expect = @("unknown option '--buidl'") },
+  @{ Name = "enum_width"; Entry = "tests/issues/critique/enum_width.mettle"; Args = @(); Expect = @("sizes 4 1 2 8 8 4", "image 4294967294 640 3", "names 230", "packed 200 1 -300 true true", "cast true 4294967294") },
+  @{ Name = "enum_width_release"; Entry = "tests/issues/critique/enum_width.mettle"; Args = @("-O"); Expect = @("sizes 4 1 2 8 8 4", "image 4294967294 640 3", "names 230", "packed 200 1 -300 true true", "cast true 4294967294") },
+  @{ Name = "joined_line_warns"; Command = @("check", "tests/issues/critique/joined_line_warns.mettle"); Expect = @("warning[M0144]", "1 warning") },
+  @{ Name = "err_closure_for_function_pointer"; Command = @("check", "tests/issues/critique/err_closure_for_function_pointer.mettle"); Expect = @("Declare the parameter with 'Fn'") },
+  @{ Name = "loop_copy_write_warns"; Command = @("check", "tests/issues/critique/loop_copy_write_warns.mettle"); Expect = @("warning[M0143]") },
+  @{ Name = "switch_every_variant_returns"; Entry = "tests/issues/critique/switch_every_variant_returns.mettle"; Args = @(); Expect = @("3", "a switch that lists every variant") },
+  @{ Name = "err_theorem_without_parameters"; Command = @("prove", "tests/issues/critique/err_theorem_without_parameters.mettle"); Expect = @("goal 1 of 1", "|- false") },
+  @{ Name = "err_theorem_goal_is_readable"; Command = @("prove", "tests/issues/critique/err_theorem_goal_is_readable.mettle"); Expect = @("h1: ((0 <= lo) && (lo <= hi))") },
+  @{ Name = "unknown_command_is_named"; Command = @("fmt", "x.mettle"); Expect = @("unknown command 'fmt'") },
+  @{ Name = "no_implicit_fused_multiply_add"; Entry = "tests/issues/critique/no_implicit_fused_multiply_add.mettle"; Args = @(); Expect = @("axpy 6053501836271624425 67496354448307577", "affine 7230170788135500932") },
+  @{ Name = "no_implicit_fused_multiply_add_release"; Entry = "tests/issues/critique/no_implicit_fused_multiply_add.mettle"; Args = @("-O"); Expect = @("axpy 6053501836271624425 67496354448307577", "affine 7230170788135500932") }
 )
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
   $issueRegressions += @{ Name = "cuda_narrow_integers_wrap"; Entry = "tests/issues/critique/cuda_narrow_integers.mettle"; Args = @("-O"); Expect = @("cast8u 0 cast8s 0 cast16u 0 mul8s 0 add8u 0 mul16s 0") }

@@ -1423,6 +1423,22 @@ int type_checker_process_enum_declaration(TypeChecker *checker,
   }
   new_enum_type->size = 8;
   new_enum_type->alignment = 8;
+  if (enum_decl->base_type) {
+    Type *base = type_checker_get_type_by_name(checker, enum_decl->base_type);
+    if (!base || !type_checker_is_integer_type(base) ||
+        base->kind == TYPE_BOOL || base->kind == TYPE_CHAR) {
+      type_destroy(new_enum_type);
+      type_checker_set_error_at_location(
+          checker, enum_decl_node->location,
+          "Enum '%s' gives '%s' as its width; the width is an integer type "
+          "such as uint8, int32 or uint32",
+          enum_decl->name, enum_decl->base_type);
+      return 0;
+    }
+    new_enum_type->enum_base = base;
+    new_enum_type->size = base->size;
+    new_enum_type->alignment = base->size;
+  }
   if (!type_alloc_enum_members(new_enum_type, enum_decl->variant_count)) {
     type_destroy(new_enum_type);
     type_checker_set_error_at_location(checker, enum_decl_node->location,
@@ -1478,6 +1494,36 @@ int type_checker_process_enum_declaration(TypeChecker *checker,
       }
     }
 
+    if (new_enum_type->enum_base && new_enum_type->size < 8) {
+      int is_unsigned = new_enum_type->enum_base->kind == TYPE_UINT8 ||
+                        new_enum_type->enum_base->kind == TYPE_UINT16 ||
+                        new_enum_type->enum_base->kind == TYPE_UINT32;
+      unsigned bits = (unsigned)new_enum_type->size * 8u;
+      long long low = is_unsigned ? 0 : -(1LL << (bits - 1));
+      long long high =
+          is_unsigned ? (long long)((1ULL << bits) - 1) : (1LL << (bits - 1)) - 1;
+      if (current_val < low || current_val > high) {
+        type_checker_set_error_at_location(
+            checker,
+            variant->value ? variant->value->location
+                           : enum_decl_node->location,
+            "Enum '%s' variant '%s' is %lld, which does not fit its width "
+            "'%s' (%lld to %lld)",
+            enum_decl->name, variant->name, current_val,
+            enum_decl->base_type, low, high);
+        return 0;
+      }
+    }
+    if (new_enum_type->enum_base && new_enum_type->enum_base->kind ==
+                                        TYPE_UINT64 && current_val < 0) {
+      type_checker_set_error_at_location(
+          checker,
+          variant->value ? variant->value->location : enum_decl_node->location,
+          "Enum '%s' variant '%s' is negative, and its width 'uint64' holds "
+          "no negative value",
+          enum_decl->name, variant->name);
+      return 0;
+    }
     if (!type_checker_declare_enum_constant(checker, new_enum_type,
                                             variant->bare_name, current_val)) {
       return 0;
@@ -2074,6 +2120,10 @@ static int type_checker_check_variable_initializer(
                (var_decl->is_const &&
                 (!current_scope || current_scope->type == SCOPE_GLOBAL))) {
       var_type = init_type;
+      if (var_decl->is_loop_element && var_type &&
+          var_type->kind == TYPE_STRUCT && var_type->name) {
+        var_decl->loop_element_type = string_intern(var_type->name);
+      }
       if (var_decl->structural_type) {
         Type *narrowed = type_checker_narrow_to_target_word(checker, var_type);
         if (narrowed && narrowed->name) {
@@ -2792,7 +2842,8 @@ static int type_checker_function_result_missing(
              "the last path with 'return' or with an expression and no ';'",
              func_decl->name, return_type->name);
     snprintf(help, sizeof(help),
-             "an `if` with no `else` lets control fall past it; add a final "
+             "an `if` with no `else`, a loop that can stop, or a switch with "
+             "no `default` lets control fall past it; add a final "
              "`return ...;` before the closing '}' of '%s'",
              func_decl->name);
     type_checker_error_help(checker, declaration->location, func_decl->name,

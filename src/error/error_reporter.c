@@ -1453,6 +1453,19 @@ static int type_name_is_numeric(const char *name) {
          (type_name_is_integer(name) || type_name_is_float(name));
 }
 
+static char *hint_closure_for_function_pointer(const char *expected,
+                                               const char *actual) {
+  if (strncmp(expected, "fn(", 3) == 0 && strncmp(actual, "Fn(", 3) == 0 &&
+      strcmp(expected + 1, actual + 1) == 0) {
+    return mettle_strdup(
+        "the lambda captures locals, which makes it a closure 'Fn(...)'; a "
+        "plain 'fn(...)' pointer has no room for them. Declare the parameter "
+        "with 'Fn' to take closures, or pass what the lambda captures as an "
+        "argument");
+  }
+  return NULL;
+}
+
 static char *hint_literal_quoting(const char *expected, const char *actual) {
   if (type_name_is_numeric(expected) && strcmp(actual, "string") == 0) {
     return mettle_strdup("drop the quotes: a numeric literal is 42, not "
@@ -1648,7 +1661,8 @@ static char *hint_pointer_targets(const char *expected, const char *actual) {
 typedef char *(*TypeMismatchHint)(const char *expected, const char *actual);
 
 static const TypeMismatchHint TYPE_MISMATCH_HINTS[] = {
-    hint_generic_payload, hint_literal_quoting, hint_string_representation,
+    hint_generic_payload, hint_closure_for_function_pointer,
+    hint_literal_quoting, hint_string_representation,
     hint_owned_string_view, hint_numeric_cast,
     hint_boolean,         hint_address_or_value,      hint_element_layout,
     hint_device_space,    hint_pointer_targets};

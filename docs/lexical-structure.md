@@ -43,6 +43,15 @@ var n: int32 = compute()
 *p = 5;                     // two statements, not one expression
 ```
 
+A line that opens with `-`, `+` or `&` and is not indented past the statement
+above it draws warning M0144, because it reads as a statement of its own while
+the compiler joins it to the line above:
+
+```text
+var x: int32 = 1
+-1;                         // M0144: x is 1 - 1
+```
+
 ## Comments
 
 `//` starts a comment that runs to the end of the line. `/*` starts a comment

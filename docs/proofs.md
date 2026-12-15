@@ -119,7 +119,7 @@ from the test, derives `i == n`, substitutes it, and the `prove` follows. An
 invariant that one pass of the body can break is reported as not kept:
 
 ```text
-loop.mettle:5:18: error: invariant in `double_up` is not kept by the loop: a pass that starts with it true and the loop test true can end with it false
+loop.mettle:5:18: error: invariant in `double_up` is not kept by the loop: a pass that starts at n = 1, with it true and the loop test true, can end with it false
 ```
 
 Simple invariants are found without being written. For every variable the

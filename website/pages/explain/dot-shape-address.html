@@ -21,7 +21,7 @@
 <p class="lede">Reported by <code>--explain</code> after a verdict.</p>
 <pre><code>mettle explain dot-shape-address</code></pre>
 
-<p>The loop is a float multiply and accumulate, which is the FMA dot product kernel&#x27;s shape, but the addresses do not match. The kernel needs each base to be a plain pointer indexed by the loop counter, <code>a[i]</code>; <code>a[r * cols + i]</code> does not qualify.</p>
+<p>The loop is a float multiply and accumulate, which is the dot product kernel&#x27;s shape, but the addresses do not match. The kernel needs each base to be a plain pointer indexed by the loop counter, <code>a[i]</code>; <code>a[r * cols + i]</code> does not qualify.</p>
 <p>Example, an inner product over one row of a matrix, with the row&#x27;s base taken once outside the inner loop:</p>
 <pre><code>for r in 0..rows {
     var row: float32* = &amp;m[r * cols];

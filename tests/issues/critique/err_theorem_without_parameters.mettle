@@ -1,0 +1,7 @@
+fn seven() -> int32 { return 7; }
+
+theorem seven_is_eight() {
+  seven() == 8
+} by auto;
+
+fn main() -> int32 { return 0; }

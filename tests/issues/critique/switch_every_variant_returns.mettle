@@ -1,0 +1,18 @@
+import "std/io";
+
+enum Color { Red, Green, Blue }
+
+fn name(c: Color) -> int32 {
+  switch (c) {
+    case Color.Red: return 1;
+    case Color.Green: return 2;
+    case Color.Blue: return 3;
+  }
+}
+
+fn main() -> int32 {
+  var raw: int32 = 7;
+  println("{name(Color.Blue)}");
+  println("{name((Color)raw)}");
+  return 0;
+}

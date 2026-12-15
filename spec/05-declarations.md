@@ -675,7 +675,7 @@ fn main() -> int32 {
 ## 5.6 Enums
 
 ```ebnf
-enum-declaration = "enum" declared-name [ "<" enum-parameter { "," enum-parameter } ">" ] "{" { variant [ "," ] } "}" ;
+enum-declaration = "enum" declared-name [ "<" enum-parameter { "," enum-parameter } ">" ] [ ":" type ] "{" { variant [ "," ] } "}" ;
 enum-parameter = name [ "=" type-argument ] ;
 variant = declared-name [ "(" type { "," type } ")" ] [ "=" expression ] ;
 ```

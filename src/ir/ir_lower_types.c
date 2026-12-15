@@ -682,6 +682,9 @@ void ir_load_apply_unsigned(IRInstruction *load, Type *loaded_type) {
   if (!load || !loaded_type) {
     return;
   }
+  if (loaded_type->kind == TYPE_ENUM && loaded_type->enum_base) {
+    loaded_type = loaded_type->enum_base;
+  }
   if (loaded_type->kind == TYPE_UINT8 || loaded_type->kind == TYPE_UINT16 ||
       loaded_type->kind == TYPE_UINT32 || loaded_type->kind == TYPE_UINT64 ||
       loaded_type->kind == TYPE_CHAR || loaded_type->kind == TYPE_BOOL) {
@@ -783,6 +786,9 @@ int ir_type_array_element_stride(Type *element_type) {
 int ir_type_is_unsigned_integer(const Type *type) {
   if (!type) {
     return 0;
+  }
+  if (type->kind == TYPE_ENUM && type->enum_base) {
+    type = type->enum_base;
   }
   switch (type->kind) {
   case TYPE_UINT8:

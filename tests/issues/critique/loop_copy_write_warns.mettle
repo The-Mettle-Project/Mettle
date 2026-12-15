@@ -1,0 +1,19 @@
+import "std/io";
+
+enum Color { Red, Green, Blue }
+struct P { x: int32; }
+
+fn name(c: Color) -> int32 {
+  switch (c) {
+    case Color.Red: return 1;
+    case Color.Green: return 2;
+    case Color.Blue: return 3;
+  }
+}
+
+fn main() -> int32 {
+  var ps: P[3];
+  for p in ps { p.x = 5; }
+  println("{name(Color.Green)} {ps[0].x}");
+  return 0;
+}

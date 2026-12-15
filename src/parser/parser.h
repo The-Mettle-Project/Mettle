@@ -25,6 +25,7 @@ typedef struct {
   int recover_at_body_brace;
   int saw_lexical_error;
   size_t last_lexical_error_line;
+  size_t joined_line_warned;
   int unclosed_reported;
   const char *field_context;
   const char *source_filename;
