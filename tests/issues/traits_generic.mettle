@@ -1,0 +1,59 @@
+import "std/io";
+
+struct Buffer { n: int32; }
+struct Texture { n: int32; }
+struct Handle<T> { index: uint32; }
+struct Cell<T> { v: T; }
+
+trait Describe { fn describe(self: Self) -> string; }
+
+impl Describe for Handle<Buffer> {
+  fn describe(self: Handle<Buffer>) -> string { return "buffer handle"; }
+}
+impl Describe for Handle<Texture> {
+  fn describe(self: Handle<Texture>) -> string { return "texture handle"; }
+}
+impl Describe for int32 {
+  fn describe(self: int32) -> string { return "int32"; }
+}
+impl<T: Describe> Describe for Cell<T> {
+  fn describe(self: Cell<T>) -> string { return "cell of {self.v.describe()}"; }
+}
+
+trait Store<T> { fn put(self: Self*, v: T); }
+impl Store<int32> for Buffer {
+  fn put(self: Buffer*, v: int32) { self->n = v; }
+}
+impl Store<float64> for Buffer {
+  fn put(self: Buffer*, v: float64) { self->n = (int32)(v * 10.0); }
+}
+
+trait Resource { fn kind() -> string; fn size() -> int64; }
+impl Resource for Buffer {
+  fn kind() -> string { return "buffer"; }
+  fn size() -> int64 { return 64; }
+}
+impl Resource for Texture {
+  fn kind() -> string { return "texture"; }
+  fn size() -> int64 { return 4096; }
+}
+
+fn show<T: Describe>(x: T) { println(x.describe()); }
+fn fill<S: Store<int32>>(s: S*) { s->put(12); }
+fn name<T: Resource>() -> string { return "{T.kind()} {T.size()}"; }
+
+fn main() -> int32 {
+  var a: Handle<Buffer>;
+  var b: Handle<Texture>;
+  var c: Cell<int32> = { v: 3 };
+  println(a.describe());
+  show(b);
+  show(c);
+  var k: Buffer;
+  fill(&k);
+  println("store {k.n}");
+  k.put(2.5);
+  println("store {k.n}");
+  println("{name<Buffer>()} {name<Texture>()} {Buffer.kind()}");
+  return 0;
+}

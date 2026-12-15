@@ -1,0 +1,48 @@
+import "std/io";
+import "std/core";
+
+struct Buffer { n: int32; }
+enum Error { Bad, Worse }
+
+fn parse(n: int32) -> Result<int32, Error> {
+  if (n < 0) { return Err(Error.Bad); }
+  if (n > 100) { return Err(Error.Worse); }
+  return Ok(n);
+}
+fn find(n: int32) -> Option<int32> {
+  if (n == 0) { return None; }
+  return Some(n * 10);
+}
+struct Dev { base: int32; }
+fn Dev_open__ptr(d: Dev*, n: int32) -> Result<Buffer, Error> {
+  var got = try parse(n);
+  return Ok({ n: got + d->base });
+}
+fn sum(a: int32, b: int32) -> Result<int64, Error> {
+  defer println("done");
+  errdefer println("failed");
+  return Ok((int64)(try parse(a) + try parse(b)));
+}
+fn opt(a: int32) -> Option<string> {
+  var v: int32 = try find(a);
+  return Some("v {v}");
+}
+fn twice(x: int32) -> int32 { return x * 2; }
+
+fn main() -> int32 {
+  var d: Dev = { base: 5 };
+  println("{d.open(3).unwrap().n}");
+  println("{d.open(300).is_err()}");
+  println("{sum(1, 2).unwrap_or(-1)}");
+  println("{sum(1, -2).unwrap_or(-1)}");
+  match (opt(4)) { case Some(s): { println(s); } case None: { println("none"); } }
+  match (opt(0)) { case Some(s): { println(s); } case None: { println("none"); } }
+  println("{parse(7).map(&twice).unwrap()}");
+  var k: int32 = 3;
+  println("{parse(7).map(fn(x: int32) -> int64 { return (int64)(x + k); }).unwrap()}");
+  println("{find(2).ok_or(Error.Bad).unwrap()}");
+  println("{parse(-1).ok().is_none()}");
+  println("{find(1).and_then(fn(x: int32) -> Option<int32> { return find(x); }).unwrap()}");
+  println("{parse(50).expect("bad number")}");
+  return 0;
+}

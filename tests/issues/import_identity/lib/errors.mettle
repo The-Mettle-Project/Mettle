@@ -1,0 +1,4 @@
+export enum Error { NoDriver, Backend }
+
+export fn code() -> Error { return Error.Backend; }
+export fn bare() -> Error { return NoDriver; }

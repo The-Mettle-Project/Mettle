@@ -69,7 +69,9 @@ warning[E0003]: unused variable 'r'
 
 ## Keywords
 
-These words are reserved and cannot name anything:
+These words are reserved and cannot name a variable, a type or a function. A
+member name after `.` or `->` and a method name may still be one, so
+`list.dispatch(0)` calls `CommandList_dispatch`:
 
 ```text
 asm       barrier   break     case      const     continue  default
@@ -84,7 +86,7 @@ The built-in type names are also reserved: `int8`, `int16`, `int32`, `int64`,
 
 Some names are recognized by position and stay usable elsewhere: `bool`,
 `char`, `cstring`, `rawptr`, `comptime`, `volatile`, `in`, `sizeof`, `typeof`,
-`Fn`, `Type`, `Field`, `quiesce`, `fallthrough`, `kernel`. Writing one where a
+`Fn`, `Type`, `Field`, `quiesce`, `fallthrough`, `kernel`, `try`. Writing one where a
 type belongs gets you that type. Writing one as a variable name works. `quiesce;`
 and `fallthrough;` are statements only when a semicolon follows the name.
 `kernel` declares a GPU kernel only where a declaration starts and a name or

@@ -1,0 +1,16 @@
+import "std/io";
+
+struct CommandList {
+  raw: int64;
+  method match() -> int64 { return this.raw + 1; }
+}
+
+fn CommandList_dispatch(c: CommandList, x: int32) -> int32 { return x + (int32)c.raw; }
+fn CommandList_import__ptr(c: CommandList*, x: int64) { c->raw = x; }
+
+fn main() -> int32 {
+  var list: CommandList;
+  list.import(4);
+  println("{list.dispatch(3)} {list.match()}");
+  return 0;
+}

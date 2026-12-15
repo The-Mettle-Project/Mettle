@@ -1,0 +1,13 @@
+struct Buffer { n: int32; }
+struct Texture { n: int32; }
+struct Handle<T> { index: uint32; }
+trait Describe { fn describe(self: Self) -> string; }
+impl Describe for Handle<Buffer> {
+  fn describe(self: Handle<Buffer>) -> string { return "buffer handle"; }
+}
+fn show<T: Describe>(x: T) -> string { return x.describe(); }
+
+fn main() -> int32 {
+  var t: Handle<Texture>;
+  return (int32)show(t).length;
+}

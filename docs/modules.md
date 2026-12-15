@@ -29,7 +29,50 @@ public function's private helper is still compiled, under an internal name,
 and `h.secret()` does not resolve.
 
 Exported enum variants are namespace members too, so `status.NotFound` works
-after `import "http_status" as status`.
+after `import "http_status" as status`. The enum's own name reaches them as
+well, as `status.Code.NotFound`, and a `match` arm may name either form:
+
+```mettle
+import "lib/open" as open;
+
+match (open.make(3)) {
+  case open.Square(w): { println("square {w}"); }
+  case open.Shape.Circle(r): { println("circle {r}"); }
+  default: { println("other"); }
+}
+```
+
+An alias reaches through a module's own aliases, so `gfx.handle.Handle` names
+the `Handle` that `lib/gfx` imported as `handle`. A type name with a path works
+everywhere a type does, `sizeof(gfx.Buffer)` included.
+
+### One module, one set of declarations
+
+However a module is reached, its declarations exist once. A struct imported as
+`handle.Handle` in one file and as `Handle` in another is one type, and a
+function that a library returns through its own alias takes the same type the
+importer names:
+
+```mettle
+import "lib/gfx" as gfx;
+import "lib/handle" as handle;
+
+var h: handle.Handle<gfx.Buffer> = gfx.first();
+```
+
+Inside a module, its own names mean what they say whichever form its importer
+picks: `Error.Backend` and the bare `Backend` both resolve in a library that
+`main` imports as `errors`.
+
+A module's private functions stay callable as methods from inside it. When
+`lib/stack` exports `Stack` and `Stack_push__ptr`, and `push` calls the
+private `s->bump()`, a file that imports only `Stack` and `Stack_push__ptr`
+still compiles. A file that calls a method its imports do not give it gets:
+
+```text
+error[E0003]: 'Counter.bump' exists in 'lib/plain.mettle', and this file does
+not import it; export it there, and name it in a selective import
+```
 
 ### Selective
 
@@ -203,7 +246,21 @@ The resolver tracks canonical paths as it walks.
 - A second plain import of a resolved module is skipped.
 - A circular import is reported and the repeat traversal is skipped.
 - A namespaced or selective import is not treated as a duplicate of a plain
-  one, because each form exposes a different surface.
+  one, because each form exposes a different surface. The declarations behind
+  both are still the same declarations.
+
+Two declarations of one name in the program are an error, and the message
+names both places:
+
+```text
+error[E0003]: Duplicate declaration of 'Buffer'
+note: 'Buffer' is also declared here
+```
+
+A variant does not take a name from anything else. A plain import of
+`enum ShaderStage { Vertex, Fragment }` leaves `struct Vertex` free in the
+importer, and the variant is still `ShaderStage.Vertex`. When two enums share
+a bare variant name and neither is qualified, the error names both enums.
 
 Diagnostics carry the chain:
 

@@ -1,0 +1,2 @@
+import "errors" as errors;
+export fn first_error() -> errors.Error { return errors.Error.NoDriver; }

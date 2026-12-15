@@ -1,0 +1,22 @@
+import "std/io";
+import "std/core";
+
+struct Box<T> { v: T; }
+struct Handle<T> { index: uint32; }
+struct Buffer { n: int32; }
+
+fn mk<T>(x: T) -> Box<Box<T>> { var b: Box<T> = { v: x }; return { v: b }; }
+fn wrap<T>(x: T) -> Result<Box<T>, string> { return Ok({ v: x }); }
+fn found<T>(h: Handle<T>) -> Option<Handle<T>> { return Some(h); }
+
+fn main() -> int32 {
+  var q: Box<Box<int32>> = mk<int32>(5);
+  var r: Result<Box<int64>, string> = wrap<int64>(6);
+  var h: Handle<Buffer> = { index: 7 };
+  var o: Option<Handle<Buffer>> = found(h);
+  match (r) {
+    case Ok(b): { println("{q.v.v} {b.v} {o.unwrap().index}"); }
+    case Err(e): { println(e); }
+  }
+  return 0;
+}

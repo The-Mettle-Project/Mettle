@@ -1,0 +1,78 @@
+import "std/io";
+
+fn nested(scores: int32[], count: int32) -> int32 {
+  var table: int32[8];
+  var best: int32 = -1;
+  var best_rank: int32 = -1;
+  for a: int32 in 0..count {
+    for f: int32 in 0..2 {
+      if (scores[a] < f) { continue; }
+      if (scores[a] > best_rank) {
+        best = a;
+        best_rank = scores[a];
+      }
+      break;
+    }
+  }
+  if (best < 0) { return -1; }
+  table[best] = 40 + best;
+  return table[best];
+}
+
+fn switched(c: int32) -> int32 {
+  var table: int32[8];
+  var best: int32 = -1;
+  switch (c) {
+    case 1: { best = 2; break; }
+    default: { best = 3; break; }
+  }
+  return table[best] + best;
+}
+
+fn valued(c: int32) -> int32 {
+  var table: int32[8];
+  var best: int32 = -1;
+  var k: int32 = if (c > 0) { best = 3; 1 } else { best = 4; 2 };
+  return table[best] + k + best;
+}
+
+fn looped(c: int32) -> int32 {
+  var table: int32[8];
+  var best: int32 = -1;
+  while (true) {
+    best = c;
+    break;
+  }
+  return table[best] + best;
+}
+
+fn labelled(c: int32) -> int32 {
+  var table: int32[8];
+  var best: int32 = 0;
+  best = -1;
+  outer: for i: int32 in 0..c {
+    for j: int32 in 0..c {
+      if (j == 1) { best = j; continue outer; }
+      if (j == 2) { best = i; break outer; }
+    }
+  }
+  if (best < 0) { return -1; }
+  return table[best] + best;
+}
+
+fn fell(c: int32) -> int32 {
+  var table: int32[8];
+  var best: int32 = -1;
+  switch (c) {
+    case 1: { best = 5; fallthrough; }
+    case 2: { best = best + 1; }
+    default: { best = 0; }
+  }
+  return table[best] + best;
+}
+
+fn main() -> int32 {
+  var s: int32[3] = [1, 5, 2];
+  println("{nested(s, 3)} {switched(1)} {valued(1)} {looped(2)} {labelled(3)} {fell(1)}");
+  return 0;
+}

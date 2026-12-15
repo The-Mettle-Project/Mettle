@@ -1,0 +1,12 @@
+import "handle" as handle;
+
+export struct Buffer { size: int64; }
+
+export enum Stage { Vertex, Fragment }
+
+export fn first() -> handle.Handle<Buffer> {
+  var h: handle.Handle<Buffer> = { index: 1 };
+  return h;
+}
+
+export fn index_of(h: handle.Handle<Buffer>) -> uint32 { return h.index; }

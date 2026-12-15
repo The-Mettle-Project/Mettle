@@ -1,0 +1,11 @@
+import "std/core";
+
+enum Error { Bad }
+
+fn parse(n: int32) -> Result<int32, string> { return Ok(n); }
+fn run() -> Result<int32, Error> {
+  var v: int32 = try parse(3);
+  return Ok(v);
+}
+
+fn main() -> int32 { return 0; }

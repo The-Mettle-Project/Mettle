@@ -1,0 +1,98 @@
+import "std/io";
+import "std/core";
+
+struct Handle<T> { index: uint32; }
+struct Buffer { size: int64; }
+struct Texture { size: int64; }
+
+type BufferHandle = Handle<Buffer>;
+type Ring<T> = Handle<T>[4];
+
+const CAP = 4 * 2;
+enum Attrib { Position, Normal, Count }
+
+struct Fixed<T, N> { items: T[N]; count: int32; }
+struct Pool<T, A = int32, B = A> { v: T; a: A; b: B; }
+struct Box<T> { value: T; }
+struct Pair<T> { a: T; b: T; }
+struct Device { written: int64; }
+
+fn index_of(h: BufferHandle) -> uint32 { return h.index; }
+
+fn capacity<T, N>(f: Fixed<T, N>*) -> int64 { return N; }
+
+fn sum<N>(xs: int32[N]) -> int32 {
+  var total: int32 = 0;
+  for i: int64 in 0..N { total = total + xs[i]; }
+  return total;
+}
+
+fn Fixed_push__ptr<T, N>(f: Fixed<T, N>*, v: T) {
+  if (f->count < N) {
+    f->items[f->count] = v;
+    f->count = f->count + 1;
+  }
+}
+
+fn Device_write__ptr<T>(d: Device*, data: T[]) -> int64 {
+  d->written = data.length * sizeof(T);
+  return d->written;
+}
+
+fn Box_size<T, U>(b: Box<T>) -> int64 { return sizeof(U) + sizeof(T); }
+fn Box_get<T>(b: Box<T>) -> T { return b.value; }
+
+fn make<T>(a: T, b: T) -> Pair<T> { return { a: a, b: b }; }
+fn zero<T>() -> T { var v: T[1]; return v[0]; }
+
+enum Error { Bad }
+struct Dev { n: int32; }
+fn Dev_make__ptr(d: Dev*) -> Result<int32, Error> { return Ok(d->n); }
+fn value<T>(r: Result<T, Error>) -> T {
+  match (r) {
+    case Ok(v): { return v; }
+    case Err(e): { return zero<T>(); }
+  }
+}
+
+fn takes_wide(n: int64) -> int64 { return n; }
+fn half_of(p: Pair<float32>) -> float32 { return p.a / 2.0; }
+fn made() -> Pair<int64> { return make(3, 4); }
+
+fn main() -> int32 {
+  var a: Handle<Buffer> = { index: 5 };
+  var b: BufferHandle = a;
+  var ring: Ring<Texture>;
+  ring[3].index = 9;
+  println("alias {index_of(b)} {index_of(a)} {ring[3].index} {sizeof(Ring<Texture>)}");
+
+  var f: Fixed<int32, CAP>;
+  var g: Fixed<int32, 8> = f;
+  g.push(7);
+  g.push(9);
+  var by_enum: Fixed<float64, Attrib.Count>;
+  var values: int32[3] = [1, 2, 3];
+  println("constant {g.count} {g.items[1]} {capacity(&g)} {g.items.length} {by_enum.items.length} {sum(values)}");
+
+  var p: Pool<int64>;
+  p.a = 3;
+  p.b = 4;
+  var q: Pool<int64, int32, int32> = p;
+  println("default {q.a} {q.b} {sizeof(Pool<int8, int64>)}");
+
+  var d: Device;
+  var words: uint32[4] = [1, 2, 3, 4];
+  var box: Box<int32> = { value: 6 };
+  println("method {d.write(words)} {d.written} {box.size<int64>()} {box.get()}");
+
+  var dev: Dev = { n: 11 };
+  var r1: int32 = value(dev.make());
+  println("infer {r1}");
+
+  var pf: Pair<float32> = make(1.0, 2.0);
+  var pi: Pair<int64> = make(1, 2);
+  var wide: int64 = zero();
+  pi = make(5, 6);
+  println("expected {pf.b} {pi.a} {wide} {half_of(make(3.0, 1.0))} {made().b} {takes_wide(zero())}");
+  return 0;
+}

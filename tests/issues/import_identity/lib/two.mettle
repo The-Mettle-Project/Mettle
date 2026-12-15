@@ -1,0 +1,2 @@
+import "errors" as errors;
+export fn second_error() -> errors.Error { return errors.Backend; }

@@ -1,0 +1,7 @@
+enum Color { Red, Green }
+enum Light { Red, Off }
+
+fn main() -> int32 {
+  var picked: Color = Red;
+  return (int32)Red + (int32)picked;
+}

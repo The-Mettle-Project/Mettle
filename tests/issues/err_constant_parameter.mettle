@@ -1,0 +1,6 @@
+struct Fixed<T, N> { items: T[N]; }
+
+fn main() -> int32 {
+  var f: Fixed<int32, float32>;
+  return 0;
+}

@@ -90,6 +90,58 @@ false
 A `bool` converts to the integer types with no cast, so `var n: int32 = !flag;`
 still gives 1 or 0.
 
+## Operators on your own types
+
+A struct, an enum or a declared type gives an operator a meaning by declaring
+the method it stands for. `a + b` calls `Vec3_add(a, b)` when `a` is a
+`Vec3`:
+
+```mettle
+struct Vec3 { x: float32; y: float32; z: float32; }
+
+fn Vec3_add(a: Vec3, b: Vec3) -> Vec3 {
+  return { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z };
+}
+fn Vec3_mul(a: Vec3, k: float32) -> Vec3 { return { x: a.x * k, y: a.y * k, z: a.z * k }; }
+fn Vec3_mul(k: float32, a: Vec3) -> Vec3 { return a * k; }
+
+var c: Vec3 = a + b * 0.5;
+```
+
+| Written | Calls |
+|---------|-------|
+| `a + b`, `-`, `*`, `/`, `%` | `T_add`, `T_sub`, `T_mul`, `T_div`, `T_rem` |
+| `a & b`, `\|`, `^`, `<<`, `>>` | `T_bit_and`, `T_bit_or`, `T_bit_xor`, `T_shl`, `T_shr` |
+| `a == b`, `a != b` | `T_eq(a, b)`, `!T_eq(a, b)` |
+| `a < b`, `<=`, `>`, `>=` | `T_cmp(a, b) < 0` and the rest against zero |
+| `-a`, `~a` | `T_neg(a)`, `T_bit_not(a)` |
+| `m[i]` | `T_index(m, i)`, or `*T_index__ptr(&m, i)` |
+
+The left operand's type is tried first, then the right's, so `0.5 * v` finds
+`Vec3_mul(float32, Vec3)`. `T_index__ptr` returns a pointer, and indexing
+through it can be written to: `m[i] = v`. A compound assignment such as
+`a += b` is `a = a + b`. A method of a generic type works the same way:
+`fn Vec_add<T>(a: Vec<T>, b: Vec<T>) -> Vec<T>` serves every `Vec`.
+
+Inside `T_eq` or `T_add` of an enum or a declared type, the operator on two
+`T` values keeps its built-in meaning, so the method can be written in terms
+of it.
+
+## Overloads
+
+Several functions may share a name when their parameter types differ. A call
+takes the one whose parameters fit its arguments best: an exact type beats a
+literal that fits, which beats a widening conversion.
+
+```mettle
+fn destroy(h: Handle<Buffer>) -> string { return "buffer"; }
+fn destroy(h: Handle<Texture>) -> string { return "texture"; }
+fn destroy<T>(h: Pool<T>*) -> string { return "pool"; }
+```
+
+A call that fits two equally well is an error that lists them. A function
+value, `&destroy`, takes the overload its destination's type names.
+
 ## Assignment
 
 `=` assigns. The compound forms `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`,
@@ -163,6 +215,9 @@ size, so `b[i].x` on a `Body*` reads the i-th element's field.
 
 `s.length` is the byte count of a `string` and `s.chars` is the `uint8*`
 behind it.
+
+The name after `.` or `->` may be a keyword, so a method named
+`CommandList_dispatch` is called as `list.dispatch(0)`.
 
 ## Address-of
 

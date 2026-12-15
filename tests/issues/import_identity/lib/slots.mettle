@@ -1,0 +1,7 @@
+import "std/mem";
+
+export struct Slot<T> { value: T; generation: uint32; }
+
+export fn slots_new<T>(count: int64) -> Slot<T>* {
+  return malloc(count * sizeof(Slot<T>));
+}

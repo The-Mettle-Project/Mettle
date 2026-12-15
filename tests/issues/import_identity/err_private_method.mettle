@@ -1,0 +1,7 @@
+import "lib/plain";
+
+fn main() -> int32 {
+  var s: Counter;
+  s.bump();
+  return s.n;
+}

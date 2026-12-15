@@ -1,0 +1,19 @@
+import "std/core";
+
+export enum Shape { Circle(float64), Square(int32), Empty }
+
+export struct Point { x: int32; }
+
+export enum Hold { At(Point), Nowhere }
+
+export fn make(n: int32) -> Shape {
+  if (n > 0) { return Square(n); }
+  return Empty;
+}
+
+export fn open(ok: bool) -> Result<int32, string> {
+  if (!ok) { return Err("closed"); }
+  return Ok(7);
+}
+
+export fn held(x: int32) -> Hold { return At({ x: x }); }

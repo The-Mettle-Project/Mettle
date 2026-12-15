@@ -1,0 +1,7 @@
+struct Handle<T> { index: uint32; }
+type Pair<A, B> = Handle<A>;
+
+fn main() -> int32 {
+  var p: Pair<int32>;
+  return 0;
+}

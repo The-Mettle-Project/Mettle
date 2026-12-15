@@ -1,0 +1,9 @@
+export struct Counter { n: int32; }
+
+fn Counter_bump__ptr(c: Counter*) { c->n = c->n + 1; }
+fn Counter_twice(c: Counter) -> int32 { return c.n * 2; }
+
+export fn Counter_push__ptr(c: Counter*) -> int32 {
+  c->bump();
+  return (*c).twice();
+}

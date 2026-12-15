@@ -1,0 +1,60 @@
+import "std/io";
+import "std/core";
+import "lib/errors" as errors;
+import "lib/open" as open;
+import "lib/gfx" as gfx;
+import "lib/gfx";
+import "lib/handle" as handle;
+import "lib/slots" as slots;
+import "lib/stages";
+import "lib/one";
+import "lib/two";
+import { Stack, Stack_push__ptr } from "lib/stack";
+import { Counter, Counter_push__ptr } from "lib/plain";
+
+struct Vertex { x: float32; y: float32; }
+
+fn mine(ok: bool) -> Result<int32, string> { return open.open(ok); }
+
+fn main() -> int32 {
+  println("errors {(int32)errors.code()} {errors.bare() == errors.NoDriver}");
+  match (open.make(3)) {
+    case Square(w): { println("square {w}"); }
+    default: { println("other"); }
+  }
+  match (open.make(4)) {
+    case open.Square(w): { println("qualified {w}"); }
+    default: { println("other"); }
+  }
+  match (open.Shape.Square(5)) {
+    case open.Shape.Square(w): { println("enum qualified {w}"); }
+    default: { println("other"); }
+  }
+  match (mine(false)) {
+    case Ok(v): { println("ok {v}"); }
+    case Err(e): { println("err {e}"); }
+  }
+  match (open.held(6)) {
+    case At(p): { println("held {p.x}"); }
+    case Nowhere: { println("nowhere"); }
+  }
+  var h: handle.Handle<gfx.Buffer> = gfx.first();
+  var through: gfx.handle.Handle<gfx.Buffer> = h;
+  var b: Buffer = { size: 9 };
+  var c: gfx.Buffer = b;
+  println("handle {gfx.index_of(through)} {c.size} {sizeof(gfx.Buffer)}");
+  var s: slots.Slot<Buffer>* = slots.slots_new<Buffer>(4);
+  println("slots {sizeof(slots.Slot<Buffer>)} {s != 0}");
+  var stage: gfx.Stage = gfx.Stage.Fragment;
+  println("stage {stage == gfx.Fragment} {(int32)gfx.Stage.Fragment}");
+  var v: Vertex = { x: 1.0, y: 2.0 };
+  var shader: ShaderStage = ShaderStage.Vertex;
+  println("vertex {v.y} {(int32)shader}");
+  println("shared {first_error() == second_error()} {first_error() == errors.NoDriver}");
+  var st: Stack<int32>;
+  st.push(4);
+  st.push(5);
+  var counter: Counter;
+  println("stack {st.count} {st.items[1]} {counter.push()}");
+  return 0;
+}

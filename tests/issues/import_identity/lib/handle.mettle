@@ -1,0 +1,1 @@
+export struct Handle<T> { index: uint32; }

@@ -470,6 +470,32 @@ match (half(8)) {
 }
 ```
 
+`try` reads the value out of an `Ok` or a `Some`, and returns any other
+variant to the caller as it is:
+
+```mettle
+fn quarter(n: int32) -> Result<int32, string> {
+  var h = try half(n);
+  return half(h);
+}
+```
+
+The function holding `try` returns a `Result` with the same error type, or an
+`Option`. The return runs `defer` and `errdefer` as a written `return Err(e)`
+does. `try` binds tighter than any binary operator, so `try a() + try b()`
+adds two values.
+
+std/core gives both enums methods. `Result` has `is_ok`, `is_err`, `ok`,
+`err`, `unwrap`, `unwrap_err`, `expect(what)`, `unwrap_or(fallback)`,
+`map(f)`, `map_err(f)`, `and_then(f)` and `or_else(f)`. `Option` has
+`is_some`, `is_none`, `unwrap`, `expect(what)`, `unwrap_or(fallback)`,
+`ok_or(error)`, `map(f)`, `and_then(f)` and `or_else(f)`. `unwrap` and
+`expect` panic on the other variant.
+
+```mettle
+var size: int64 = open(path).map(file_size).unwrap_or(0);
+```
+
 ## Slices
 
 `T[]` is a pointer to `T` and a length, in one value. It is what a buffer looks
@@ -621,9 +647,22 @@ var swapped: int32 = first(&values[0], 3);
 var wide: int64 = id<int64>(7);
 ```
 
-An integer literal says `int32` and a fractional one says `float64`, so name
-the argument when a call needs a wider one. What no argument reaches is
-reported:
+An integer literal says `int32` and a fractional one says `float64` unless the
+call's result has somewhere typed to go. The type a binding, a return, an
+assignment or a parameter expects decides what the arguments leave open:
+
+```mettle
+struct Pair<T> { a: T; b: T; }
+fn make<T>(a: T, b: T) -> Pair<T> { return { a: a, b: b }; }
+
+var q: Pair<float32> = make(1.0, 2.0);
+var r: Pair<int64> = make(1, 2);
+```
+
+A literal that does not fit the expected type leaves the binding to the
+literal. A method call stands as an argument the same way a function call
+does, so `value(d.make())` reads `T` from what `make` returns. What no
+argument reaches is reported:
 
 ```text
 error[E0003]: Nothing in this call says what 'T' is in 'make'. Name it at the
@@ -652,7 +691,102 @@ Several bounds join with `+`, as in `<T: Addable + SignedNumber>`.
 Each set of type arguments produces its own copy of the function at compile
 time.
 
+### Constant parameters
+
+A parameter that is given a number is a constant. It sizes arrays and reads as
+a value in the body:
+
+```mettle
+struct Fixed<T, N> { items: T[N]; count: int32; }
+
+fn capacity<T, N>(f: Fixed<T, N>*) -> int64 { return N; }
+
+var f: Fixed<int32, 8>;
+```
+
+The argument is an integer literal, a `const` the compiler can fold, or an
+enum variant such as `Attrib.Count`. `Fixed<int32, CAP>` and `Fixed<int32, 8>`
+are one type when `CAP` is 8. A call infers a constant from an array argument,
+so `fn sum<N>(xs: int32[N])` takes `N` from `sum(values)`.
+
+### Default arguments
+
+A parameter may name a default, and every parameter after it needs one:
+
+```mettle
+struct Pool<T, A = int32> { v: T; a: A; }
+
+var p: Pool<int64>;
+var q: Pool<int64, int32> = p;
+```
+
+`Pool<int64>` and `Pool<int64, int32>` are one type. A default may name an
+earlier parameter, as in `<K, V = K>`.
+
+### Methods with their own parameters
+
+A method may take type parameters of its own, on a generic struct or a plain
+one. The receiver settles the struct's parameters, and the call names the rest
+or leaves them to the arguments:
+
+```mettle
+fn Device_write__ptr<T>(d: Device*, data: T[]) -> int64 { ... }
+fn Box_size<T, U>(b: Box<T>) -> int64 { return sizeof(U); }
+
+d.write(values);
+b.size<int64>();
+```
+
+### Traits over generic types
+
+An `impl` may name one instance or every instance:
+
+```mettle
+impl Describe for Handle<Buffer> {
+  fn describe(self: Handle<Buffer>) -> string { return "buffer"; }
+}
+
+impl<T> Describe for Cell<T> {
+  fn describe(self: Cell<T>) -> string { return "cell"; }
+}
+```
+
+A trait may take type parameters, and a bound names them:
+
+```mettle
+trait Store<T> { fn put(self: Self*, v: T); }
+impl Store<int32> for Buffer { fn put(self: Buffer*, v: int32) { self->n = v; } }
+
+fn fill<S: Store<int32>>(s: S*) { s->put(12); }
+```
+
+When a type implements one trait for several arguments, the argument types
+choose the `impl`.
+
+A trait function with no receiver is called on the type, directly or through a
+type parameter:
+
+```mettle
+trait Resource { fn kind() -> string; }
+impl Resource for Buffer { fn kind() -> string { return "buffer"; } }
+
+fn name<T: Resource>() -> string { return T.kind(); }
+```
+
 ## Declared types
+
+A `type` whose base is a generic instance, with no `where`, is a second name
+for that instance:
+
+```mettle
+type BufferHandle = Handle<Buffer>;
+type Slots<T> = Handle<T>[16];
+
+fn index(h: BufferHandle) -> uint32 { return h.index; }
+```
+
+`BufferHandle` and `Handle<Buffer>` are one type, so either converts to the
+other with no cast. Every other `type` declares a new one, as below.
 
 A type can carry a rule of its own. `type Name = Base where predicate;`
 declares a type whose every value is a `Base` that satisfies the predicate,

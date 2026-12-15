@@ -1,0 +1,1 @@
+export struct Buffer { b: int32; }

@@ -1,0 +1,1 @@
+export enum ShaderStage { Vertex, Fragment, Compute }

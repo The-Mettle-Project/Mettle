@@ -1,0 +1,8 @@
+export struct Stack<T> { items: T[8]; count: int32; }
+
+export fn Stack_bump__ptr<T>(s: Stack<T>*) { s->count = s->count + 1; }
+
+export fn Stack_push__ptr<T>(s: Stack<T>*, v: T) {
+  s->items[s->count] = v;
+  s->bump();
+}

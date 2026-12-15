@@ -25251,7 +25251,27 @@ $issueRegressions = @(
   @{ Name = "metaprogram_keeps_declared_types"; Entry = "tests/issues/metaprogram_keeps_declared_types.mettle"; Args = @(); Expect = @("8 7") },
   @{ Name = "err_mixed_width_bitwise"; Command = @("--build", "tests/issues/err_mixed_width_bitwise.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("Narrowing conversion from 'int64' to 'int32' needs a cast") },
   @{ Name = "docs_topic_riscv"; Command = @("docs", "riscv"); Refuse = @("no document named"); Expect = @("# RISC-V") },
-  @{ Name = "docs_topic_bare_metal"; Command = @("docs", "bare-metal"); Refuse = @("no document named"); Expect = @("# Bare metal") }
+  @{ Name = "docs_topic_bare_metal"; Command = @("docs", "bare-metal"); Refuse = @("no document named"); Expect = @("# Bare metal") },
+  @{ Name = "import_one_identity_per_module"; Entry = "tests/issues/import_identity/main.mettle"; Args = @(); Expect = @("errors 1 true", "square 3", "qualified 4", "enum qualified 5", "err closed", "held 6", "handle 1 9 8", "slots 16 true", "stage true 1", "vertex 2.0 0", "shared false true", "stack 2 5 2") },
+  @{ Name = "import_one_identity_per_module_release"; Entry = "tests/issues/import_identity/main.mettle"; Args = @("--release"); Expect = @("errors 1 true", "handle 1 9 8", "stack 2 5 2") },
+  @{ Name = "err_import_private_method_names_its_module"; Command = @("--build", "tests/issues/import_identity/err_private_method.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("'Counter.bump' exists in", "plain.mettle', and this file does not import it") },
+  @{ Name = "err_import_duplicate_names_both_places"; Command = @("--build", "tests/issues/import_identity/dup/main.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("Duplicate declaration of 'Buffer'", "'Buffer' is also declared here", "a.mettle:1:8") },
+  @{ Name = "err_shared_variant_names_both_enums"; Command = @("--build", "tests/issues/import_identity/err_shared_variant.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("'Red' is a variant of both 'Color' and 'Light'") },
+  @{ Name = "generic_aliases_constants_defaults"; Entry = "tests/issues/generic_forms.mettle"; Args = @(); Expect = @("alias 5 5 9 16", "constant 2 9 8 8 2 6", "default 3 4 24", "method 16 16 12 6", "infer 11", "expected 2.0 5 0 1.5 4 0") },
+  @{ Name = "generic_aliases_constants_defaults_release"; Entry = "tests/issues/generic_forms.mettle"; Args = @("--release"); Expect = @("alias 5 5 9 16", "constant 2 9 8 8 2 6", "default 3 4 24", "method 16 16 12 6", "infer 11", "expected 2.0 5 0 1.5 4 0") },
+  @{ Name = "err_alias_argument_count"; Command = @("--build", "tests/issues/err_alias_arguments.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("'Pair' takes 2 type arguments, and this names 1") },
+  @{ Name = "err_constant_parameter_given_a_type"; Command = @("--build", "tests/issues/err_constant_parameter.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("'N' of 'Fixed' sizes an array, so it takes a number; 'float32' is a type") },
+  @{ Name = "traits_over_generic_instances"; Entry = "tests/issues/traits_generic.mettle"; Args = @(); Expect = @("buffer handle", "texture handle", "cell of int32", "store 12", "store 25", "buffer 64 texture 4096 buffer") },
+  @{ Name = "err_trait_missing_for_one_instance"; Command = @("--build", "tests/issues/err_trait_no_impl_for_instance.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("Type 'Handle<Texture>' does not implement trait 'Describe' required by 'show'") },
+  @{ Name = "overloads_and_operators"; Entry = "tests/issues/overloads_operators.mettle"; Args = @(); Expect = @("buffer texture pool int32 int64 float32 int64", "vec 4.0 6.5 12.0 false true true true 12.0", "grid 9 9", "usage 5 true false false", "generic 4 1.0 2 9.0") },
+  @{ Name = "overloads_and_operators_release"; Entry = "tests/issues/overloads_operators.mettle"; Args = @("--release"); Expect = @("buffer texture pool int32 int64 float32 int64", "vec 4.0 6.5 12.0 false true true true 12.0", "grid 9 9", "usage 5 true false false", "generic 4 1.0 2 9.0") },
+  @{ Name = "err_overload_ambiguous_lists_both"; Command = @("--build", "tests/issues/err_overload_ambiguous.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("This call fits more than one 'pick'", "pick(int64, int32), pick(int32, int64)") },
+  @{ Name = "try_and_result_helpers"; Entry = "tests/issues/try_result.mettle"; Args = @(); Expect = @("8", "true", "done", "3", "failed", "-1", "v 40", "none", "14", "10", "20", "100", "50") },
+  @{ Name = "err_try_outside_result"; Command = @("--build", "tests/issues/err_try_outside_result.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("'try' returns the Err to the caller, so 'main' has to return a Result") },
+  @{ Name = "err_try_other_error_type"; Command = @("--build", "tests/issues/err_try_other_error.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("'try' returns this call's error, a 'string', and 'run' returns errors of type 'Error'") },
+  @{ Name = "memory_check_follows_break_and_values"; Entry = "tests/issues/memory_exits.mettle"; Args = @(); Expect = @("41 2 4 2 1 6") },
+  @{ Name = "keyword_after_dot_names_a_method"; Entry = "tests/issues/keyword_member.mettle"; Args = @(); Expect = @("7 5") },
+  @{ Name = "nested_generic_instances_are_one_type"; Entry = "tests/issues/nested_generic_identity.mettle"; Args = @(); Expect = @("5 6 7") }
 )
 if (-not $script:OnWindows) {
   $issueRegressions += @{

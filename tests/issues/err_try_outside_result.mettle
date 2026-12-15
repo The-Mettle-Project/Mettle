@@ -1,0 +1,8 @@
+import "std/core";
+
+fn parse(n: int32) -> Result<int32, string> { return Ok(n); }
+
+fn main() -> int32 {
+  var v: int32 = try parse(3);
+  return v;
+}
