@@ -292,6 +292,33 @@ static void thm_print_float(Prover *p, SmtTerm t, ThmText *out, int depth) {
   thm_print(p, t, out, depth + 1);
 }
 
+static int thm_print_label(Prover *p, SmtTerm t, ThmText *out, int depth) {
+  const char *op;
+  SmtTerm x, y;
+  if (!smt_term_label(p->ctx, t, &op, &x, &y)) {
+    return 0;
+  }
+  if (!y) {
+    tt_printf(out, "%s(", op);
+    thm_print_float(p, x, out, depth);
+    tt_put(out, ")");
+    return 1;
+  }
+  tt_put(out, "(");
+  thm_print_float(p, x, out, depth);
+  tt_printf(out, " %s ", op);
+  thm_print_float(p, y, out, depth);
+  tt_put(out, ")");
+  return 1;
+}
+
+static void thm_print_truth(Prover *p, SmtTerm inner, int neg, ThmText *out,
+                            int depth) {
+  tt_put(out, neg ? "!(" : "");
+  thm_print(p, inner, out, depth + 1);
+  tt_put(out, neg ? ")" : "");
+}
+
 static void thm_print(Prover *p, SmtTerm t, ThmText *out, int depth) {
   SmtCtx *ctx = p->ctx;
   SmtKind k = smt_term_kind(ctx, t);
@@ -300,20 +327,7 @@ static void thm_print(Prover *p, SmtTerm t, ThmText *out, int depth) {
     tt_put(out, "...");
     return;
   }
-  const char *label_op;
-  SmtTerm label_x, label_y;
-  if (smt_term_label(ctx, t, &label_op, &label_x, &label_y)) {
-    if (!label_y) {
-      tt_printf(out, "%s(", label_op);
-      thm_print_float(p, label_x, out, depth);
-      tt_put(out, ")");
-      return;
-    }
-    tt_put(out, "(");
-    thm_print_float(p, label_x, out, depth);
-    tt_printf(out, " %s ", label_op);
-    thm_print_float(p, label_y, out, depth);
-    tt_put(out, ")");
+  if (thm_print_label(p, t, out, depth)) {
     return;
   }
   if (k == SMT_K_NOT) {
@@ -384,13 +398,7 @@ static void thm_print(Prover *p, SmtTerm t, ThmText *out, int depth) {
     return;
   case SMT_K_ITE:
     if (thm_is_bool_word(p, t, &inner, &neg)) {
-      if (neg) {
-        tt_put(out, "!(");
-        thm_print(p, inner, out, depth + 1);
-        tt_put(out, ")");
-      } else {
-        thm_print(p, inner, out, depth + 1);
-      }
+      thm_print_truth(p, inner, neg, out, depth);
       return;
     }
     tt_put(out, "(if (");
@@ -408,13 +416,7 @@ static void thm_print(Prover *p, SmtTerm t, ThmText *out, int depth) {
       uint64_t w[4];
       if (smt_term_const_words(ctx, y, w) && !w[0] && !w[1] &&
           thm_is_bool_word(p, x, &inner, &neg)) {
-        if (neg) {
-          tt_put(out, "!(");
-          thm_print(p, inner, out, depth + 1);
-          tt_put(out, ")");
-        } else {
-          thm_print(p, inner, out, depth + 1);
-        }
+        thm_print_truth(p, inner, neg, out, depth);
         return;
       }
       tt_put(out, "(");
@@ -463,9 +465,7 @@ static void thm_print(Prover *p, SmtTerm t, ThmText *out, int depth) {
     uint64_t w[4];
     if (smt_term_const_words(ctx, x, w) && !w[0] && !w[1] &&
         thm_is_bool_word(p, y, &inner, &neg)) {
-      tt_put(out, neg ? "" : "!(");
-      thm_print(p, inner, out, depth + 1);
-      tt_put(out, neg ? "" : ")");
+      thm_print_truth(p, inner, !neg, out, depth);
       return;
     }
   }
