@@ -5355,10 +5355,10 @@ static const char *const IR_KERNEL_DESC[IR_OP_KIND_COUNT] = {
     [IR_OP_SIMD_MINMAX_I32] = "vpminsd or vpmaxsd, 8-wide int32 minimum or maximum scan (AVX2)",
     [IR_OP_SIMD_SUM_F64] = "vaddpd, 4-wide float64 sum, 2 accumulators (AVX)",
     [IR_OP_SIMD_SUM_F32] = "vaddps, 8-wide float32 sum, 2 accumulators (AVX)",
-    [IR_OP_SIMD_DOT_F64] = "vfmadd231pd, 4-wide float64 FMA dot product",
-    [IR_OP_SIMD_DOT_F32] = "vfmadd231ps, 8-wide float32 FMA dot product",
-    [IR_OP_SIMD_AFFINE_MAP_F64] = "vfmadd231pd, 4-wide float64 affine map",
-    [IR_OP_SIMD_AFFINE_MAP_F32] = "vfmadd231ps, 8-wide float32 affine map",
+    [IR_OP_SIMD_DOT_F64] = "vmulpd + vaddpd, 4-wide float64 dot product",
+    [IR_OP_SIMD_DOT_F32] = "vmulps + vaddps, 8-wide float32 dot product",
+    [IR_OP_SIMD_AFFINE_MAP_F64] = "vmulpd + vaddpd, 4-wide float64 affine map",
+    [IR_OP_SIMD_AFFINE_MAP_F32] = "vmulps + vaddps, 8-wide float32 affine map",
     [IR_OP_SIMD_EXP_F32] = "8-wide float32 exp (Cephes polynomial, AVX2)",
     [IR_OP_SIMD_SILU_F32] = "8-wide float32 SiLU and SwiGLU gate (AVX2 exp poly)",
     [IR_OP_SIMD_MATMUL_N32] = "32x32 int32 matrix-multiply kernel",
@@ -5407,8 +5407,8 @@ static int ir_explain_widened_dot_desc(const IRInstruction *ins, char *buf,
     return 0;
   }
   snprintf(buf, cap,
-           "vcvtps2pd + vfmadd231pd, float32 widened exactly into a 4-wide "
-           "float64 FMA dot product");
+           "vcvtps2pd + vmulpd + vaddpd, float32 widened exactly into a "
+           "4-wide float64 dot product");
   return 1;
 }
 

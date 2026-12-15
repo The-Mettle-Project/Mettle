@@ -1292,6 +1292,33 @@ int wcs_fmadd231sd(BinaryCodeBuffer *b, int dst, int s1, int s2) {
          binary_code_buffer_append_u8(
              b, (unsigned char)(0xC0 | ((dst & 7) << 3) | (s2 & 7)));
 }
+static int wcs_vex_scalar_rrr(BinaryCodeBuffer *b, int pp, unsigned char op,
+                              int dst, int s1, int s2) {
+  return wcs_vex3(b, 1, pp, 0, 0, dst, s2, s1) &&
+         binary_code_buffer_append_u8(b, op) &&
+         binary_code_buffer_append_u8(
+             b, (unsigned char)(0xC0 | ((dst & 7) << 3) | (s2 & 7)));
+}
+int wcs_mul_then_add_ss(BinaryCodeBuffer *b, int acc, int s1, int s2,
+                        int scratch) {
+  return wcs_vex_scalar_rrr(b, 2, 0x59, scratch, s1, s2) &&
+         wcs_vex_scalar_rrr(b, 2, 0x58, acc, acc, scratch);
+}
+int wcs_mul_then_add_sd(BinaryCodeBuffer *b, int acc, int s1, int s2,
+                        int scratch) {
+  return wcs_vex_scalar_rrr(b, 3, 0x59, scratch, s1, s2) &&
+         wcs_vex_scalar_rrr(b, 3, 0x58, acc, acc, scratch);
+}
+int wcs_mul_then_add_ps_ymm(BinaryCodeBuffer *b, int acc, int s1, int s2,
+                            int scratch) {
+  return wcs_avx_vmulps_ymm(b, scratch, s1, s2) &&
+         wcs_avx_vaddps_ymm(b, acc, acc, scratch);
+}
+int wcs_mul_then_add_pd_ymm(BinaryCodeBuffer *b, int acc, int s1, int s2,
+                            int scratch) {
+  return wcs_avx_vmulpd_ymm(b, scratch, s1, s2) &&
+         wcs_avx_vaddpd_ymm(b, acc, acc, scratch);
+}
 int wcs_fmadd231ss(BinaryCodeBuffer *b, int dst, int s1, int s2) {
   return wcs_vex3(b, 2, 1, 0, 0, dst, s2, s1) &&
          binary_code_buffer_append_u8(b, 0xB9) &&

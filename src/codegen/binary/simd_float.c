@@ -234,7 +234,7 @@ static int dot_f64_load_scalar(BinaryCodeBuffer *b, int reg, int base,
 static int dot_f64_step(BinaryCodeBuffer *b, int acc, int disp, int widen) {
   return dot_f64_load(b, 0, BINARY_GP_RCX, disp, widen) &&
          dot_f64_load(b, 1, BINARY_GP_RDX, disp, widen) &&
-         wcs_avx_vfmadd231pd_ymm(b, acc, 0, 1);
+         wcs_mul_then_add_pd_ymm(b, acc, 0, 1, 0);
 }
 
 static int dot_f64_advance(BinaryCodeBuffer *b, size_t loop_top,
@@ -312,7 +312,7 @@ int code_generator_binary_emit_simd_dot_f64(
       !wcs_patch_here(b, j_scalar) ||
       !dot_f64_load_scalar(b, 0, BINARY_GP_RCX, widen) ||
       !dot_f64_load_scalar(b, 1, BINARY_GP_RDX, widen) ||
-      !wcs_fmadd231sd(b, 3, 0, 1) ||
+      !wcs_mul_then_add_sd(b, 3, 0, 1, 0) ||
       !dot_f64_advance(b, loop_top, (unsigned char)size)) {
     return 0;
   }
@@ -334,7 +334,7 @@ static int wcs_affine_f64_scalar_step(BinaryCodeBuffer *b, int b_is_one,
     return 0;
   }
   if (b_is_one && c_is_zero) {
-    if (!wcs_fmadd231sd(b, 1, 0, 4) ||
+    if (!wcs_mul_then_add_sd(b, 1, 0, 4, 0) ||
         !wcs_vex_movsd_mem_xmm(b, BINARY_GP_RDX, 0, BINARY_XMM1)) {
       return 0;
     }
@@ -342,7 +342,7 @@ static int wcs_affine_f64_scalar_step(BinaryCodeBuffer *b, int b_is_one,
     if (!wcs_vex_mulsd_xmm_xmm(b, BINARY_XMM0, BINARY_XMM4)) {
       return 0;
     }
-    if (!b_is_zero && !wcs_fmadd231sd(b, 0, 5, 1)) {
+    if (!b_is_zero && !wcs_mul_then_add_sd(b, 0, 5, 1, 1)) {
       return 0;
     }
     if (!c_is_zero && !wcs_vex_addsd_xmm_xmm(b, BINARY_XMM0, BINARY_XMM3)) {
@@ -400,11 +400,11 @@ int code_generator_binary_emit_simd_affine_map_f64_loop(BinaryCodeBuffer *b,
     top64 = b->size;
     if (!wcs_avx_vmovups_ymm_mem(b, 0, BINARY_GP_RCX, 0) ||
         !wcs_avx_vmovups_ymm_mem(b, 1, BINARY_GP_RDX, 0) ||
-        !wcs_avx_vfmadd231pd_ymm(b, 1, 0, 4) ||
+        !wcs_mul_then_add_pd_ymm(b, 1, 0, 4, 0) ||
         !wcs_avx_vmovups_mem_ymm(b, BINARY_GP_RDX, 0, 1) ||
         !wcs_avx_vmovups_ymm_mem(b, 2, BINARY_GP_RCX, 32) ||
         !wcs_avx_vmovups_ymm_mem(b, 3, BINARY_GP_RDX, 32) ||
-        !wcs_avx_vfmadd231pd_ymm(b, 3, 2, 4) ||
+        !wcs_mul_then_add_pd_ymm(b, 3, 2, 4, 2) ||
         !wcs_avx_vmovups_mem_ymm(b, BINARY_GP_RDX, 32, 3)) {
       return 0;
     }
@@ -443,7 +443,7 @@ int code_generator_binary_emit_simd_affine_map_f64_loop(BinaryCodeBuffer *b,
     return 0;
   }
   if (b_is_one && c_is_zero) {
-    if (!wcs_avx_vfmadd231pd_ymm(b, 1, 0, 4) ||
+    if (!wcs_mul_then_add_pd_ymm(b, 1, 0, 4, 0) ||
         !wcs_avx_vmovups_mem_ymm(b, BINARY_GP_RDX, 0, 1)) {
       return 0;
     }
@@ -451,7 +451,7 @@ int code_generator_binary_emit_simd_affine_map_f64_loop(BinaryCodeBuffer *b,
     if (!wcs_avx_vmulpd_ymm(b, 0, 0, 4)) {
       return 0;
     }
-    if (!b_is_zero && !wcs_avx_vfmadd231pd_ymm(b, 0, 5, 1)) {
+    if (!b_is_zero && !wcs_mul_then_add_pd_ymm(b, 0, 5, 1, 1)) {
       return 0;
     }
     if (!c_is_zero && !wcs_avx_vaddpd_ymm(b, 0, 0, 3)) {
@@ -608,7 +608,7 @@ int code_generator_binary_emit_simd_affine_map_f32_loop(BinaryCodeBuffer *b,
     return 0;
   }
   if (b_is_one && c_is_zero) {
-    if (!wcs_avx_vfmadd231ps_ymm(b, 1, 0, 4) ||
+    if (!wcs_mul_then_add_ps_ymm(b, 1, 0, 4, 0) ||
         !wcs_avx_vmovups_mem_ymm(b, BINARY_GP_RDX, 0, 1)) {
       return 0;
     }
@@ -616,7 +616,7 @@ int code_generator_binary_emit_simd_affine_map_f32_loop(BinaryCodeBuffer *b,
     if (!wcs_avx_vmulps_ymm(b, 0, 0, 4)) {
       return 0;
     }
-    if (!b_is_zero && !wcs_avx_vfmadd231ps_ymm(b, 0, 5, 1)) {
+    if (!b_is_zero && !wcs_mul_then_add_ps_ymm(b, 0, 5, 1, 1)) {
       return 0;
     }
     if (!c_is_zero && !wcs_avx_vaddps_ymm(b, 0, 0, 3)) {
@@ -651,12 +651,12 @@ int code_generator_binary_emit_simd_affine_map_f32_loop(BinaryCodeBuffer *b,
       return 0;
     }
     if (b_is_one && c_is_zero) {
-      if (!wcs_fmadd231ss(b, 1, 0, 4) ||
+      if (!wcs_mul_then_add_ss(b, 1, 0, 4, 0) ||
           !wcs_vex_movss_mem_xmm(b, BINARY_GP_RDX, 0, BINARY_XMM1)) {
         return 0;
       }
     } else if (!wcs_vex_mulss_xmm_xmm(b, BINARY_XMM0, BINARY_XMM4) ||
-               (!b_is_zero && !wcs_fmadd231ss(b, 0, 5, 1)) ||
+               (!b_is_zero && !wcs_mul_then_add_ss(b, 0, 5, 1, 1)) ||
                (!c_is_zero &&
                 !wcs_vex_addss_xmm_xmm(b, BINARY_XMM0, BINARY_XMM3)) ||
                !wcs_vex_movss_mem_xmm(b, BINARY_GP_RDX, 0, BINARY_XMM0)) {
@@ -2073,10 +2073,10 @@ int code_generator_binary_emit_simd_dot_f32(
   if (!wcs_patch_here(b, j_vec2) ||
       !wcs_avx_vmovups_ymm_mem(b, 0, BINARY_GP_RCX, 0) ||
       !wcs_avx_vmovups_ymm_mem(b, 1, BINARY_GP_RDX, 0) ||
-      !wcs_avx_vfmadd231ps_ymm(b, 2, 0, 1) ||
+      !wcs_mul_then_add_ps_ymm(b, 2, 0, 1, 0) ||
       !wcs_avx_vmovups_ymm_mem(b, 0, BINARY_GP_RCX, 32) ||
       !wcs_avx_vmovups_ymm_mem(b, 1, BINARY_GP_RDX, 32) ||
-      !wcs_avx_vfmadd231ps_ymm(b, 4, 0, 1) ||
+      !wcs_mul_then_add_ps_ymm(b, 4, 0, 1, 0) ||
       !wcs_addsub_reg_imm8(b, BINARY_GP_RCX, 0, 64) ||
       !wcs_addsub_reg_imm8(b, BINARY_GP_RDX, 0, 64)) {
     return 0;
@@ -2091,7 +2091,7 @@ int code_generator_binary_emit_simd_dot_f32(
   if (!wcs_patch_here(b, j_vec) ||
       !wcs_avx_vmovups_ymm_mem(b, 0, BINARY_GP_RCX, 0) ||
       !wcs_avx_vmovups_ymm_mem(b, 1, BINARY_GP_RDX, 0) ||
-      !wcs_avx_vfmadd231ps_ymm(b, 2, 0, 1) ||
+      !wcs_mul_then_add_ps_ymm(b, 2, 0, 1, 0) ||
       !wcs_addsub_reg_imm8(b, BINARY_GP_RCX, 0, 32) ||
       !wcs_addsub_reg_imm8(b, BINARY_GP_RDX, 0, 32)) {
     return 0;
@@ -2106,7 +2106,7 @@ int code_generator_binary_emit_simd_dot_f32(
   if (!wcs_patch_here(b, j_scalar) ||
       !wcs_vex_movss_xmm_mem(b, 0, BINARY_GP_RCX, 0) ||
       !wcs_vex_movss_xmm_mem(b, 1, BINARY_GP_RDX, 0) ||
-      !wcs_fmadd231ss(b, 3, 0, 1) ||
+      !wcs_mul_then_add_ss(b, 3, 0, 1, 0) ||
       !wcs_addsub_reg_imm8(b, BINARY_GP_RCX, 0, 4) ||
       !wcs_addsub_reg_imm8(b, BINARY_GP_RDX, 0, 4)) {
     return 0;
@@ -2176,7 +2176,7 @@ static int multidot_step(BinaryCodeBuffer *b, int k_count, int d_count,
     }
   }
   for (int k = 0; k < k_count; k++) {
-    if (!wcs_avx_vfmadd231ps_ymm(b, acc_base + k, 8 + pa[k], 8 + pb[k])) {
+    if (!wcs_mul_then_add_ps_ymm(b, acc_base + k, 8 + pa[k], 8 + pb[k], 15)) {
       return 0;
     }
   }
@@ -2343,7 +2343,7 @@ static int multidot_emit_scalar_tail(BinaryCodeBuffer *b,
     }
   }
   for (int k = 0; k < s->k_count; k++) {
-    if (!wcs_fmadd231ss(b, k, 8 + s->pa[k], 8 + s->pb[k])) {
+    if (!wcs_mul_then_add_ss(b, k, 8 + s->pa[k], 8 + s->pb[k], 15)) {
       return 0;
     }
   }

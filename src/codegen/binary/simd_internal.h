@@ -109,6 +109,14 @@ int wcs_avx_vfmadd231pd_ymm(BinaryCodeBuffer *b, int dst, int s1, int s2);
 int wcs_avx_vfmadd231ps_ymm(BinaryCodeBuffer *b, int dst, int s1, int s2);
 int wcs_fmadd231sd(BinaryCodeBuffer *b, int dst, int s1, int s2);
 int wcs_fmadd231ss(BinaryCodeBuffer *b, int dst, int s1, int s2);
+int wcs_mul_then_add_ss(BinaryCodeBuffer *b, int acc, int s1, int s2,
+                        int scratch);
+int wcs_mul_then_add_sd(BinaryCodeBuffer *b, int acc, int s1, int s2,
+                        int scratch);
+int wcs_mul_then_add_ps_ymm(BinaryCodeBuffer *b, int acc, int s1, int s2,
+                            int scratch);
+int wcs_mul_then_add_pd_ymm(BinaryCodeBuffer *b, int acc, int s1, int s2,
+                            int scratch);
 
 int wcs_avx_vmovdqu_ymm_mem(BinaryCodeBuffer *b, int dst, int base, int disp);
 int wcs_avx_vmovdqu_mem_ymm(BinaryCodeBuffer *b, int base, int disp, int src);

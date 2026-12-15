@@ -72,17 +72,18 @@ machine loop itself, found from its back edge. This is the saxpy loop from
 `tests/explain_demo.mettle`:
 
 ```text
-Machine code  saxpy, lines 12 to 13: 70 instructions, 9 vector, 55 in a kernel
-        the machine loop, 9 instructions:
-    af                vmovups ymm0, [rcx]
-    b4                vmovups ymm1, [rdx]
-    b9                vmulps ymm0, ymm0, ymm4
-    be                vfmadd231ps ymm0, ymm5, ymm1
-    c3                vmovups [rdx], ymm0
-    c8                add rcx, 32
-    cc                add rdx, 32
-    d0                cmp rcx, r11
-    d3                jb 0xaf
+Machine code  saxpy, lines 12 to 13: 72 instructions, 18 vector, 57 in a kernel
+        the machine loop, 10 instructions:
+    b2                vmovups ymm0, [rcx]
+    b7                vmovups ymm1, [rdx]
+    bc                vmulps ymm0, ymm0, ymm4
+    c1                vmulps ymm1, ymm5, ymm1
+    c6                vaddps ymm0, ymm0, ymm1
+    cb                vmovups [rdx], ymm0
+    d0                add rcx, 32
+    d4                add rdx, 32
+    d8                cmp rcx, r11
+    db                jb 0xb2
 ```
 
 Each row is the byte offset in the function, the cost model's reciprocal

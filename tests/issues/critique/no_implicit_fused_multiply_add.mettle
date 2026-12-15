@@ -1,0 +1,42 @@
+import "std/io";
+
+fn axpy32(k: float32, a: float32*, b: float32*, n: int32) {
+  for (var i: int32 = 0; i < n; i += 1) { b[i] = b[i] + k * a[i]; }
+}
+
+fn axpy64(k: float64, a: float64*, b: float64*, n: int32) {
+  for (var i: int32 = 0; i < n; i += 1) { b[i] = b[i] + k * a[i]; }
+}
+
+fn affine64(p: float64, q: float64, r: float64, a: float64*, b: float64*, n: int32) {
+  for (var i: int32 = 0; i < n; i += 1) { b[i] = p * a[i] + q * b[i] + r; }
+}
+
+fn main() -> int32 {
+  var a: float32[67];
+  var b: float32[67];
+  var c: float64[67];
+  var d: float64[67];
+  for (var i: int32 = 0; i < 67; i += 1) {
+    a[i] = 0.1 * (float32)(i + 1);
+    b[i] = 0.3 / (float32)(i + 1);
+    c[i] = 0.1 * (float64)(i + 1);
+    d[i] = 0.3 / (float64)(i + 1);
+  }
+  axpy32(1.0 / 3.0, &a[0], &b[0], 67);
+  axpy64(1.0 / 3.0, &c[0], &d[0], 67);
+  var b_bits: uint64 = 0;
+  var d_bits: uint64 = 0;
+  for (var i: int32 = 0; i < 67; i += 1) {
+    b_bits = b_bits * (uint64)31 + (uint64)__mtl_f32_bits(b[i]);
+    d_bits = d_bits * (uint64)31 + (uint64)__mtl_f64_bits(d[i]);
+  }
+  println("axpy {b_bits} {d_bits}");
+  affine64(0.7, 1.0 / 7.0, 0.1, &c[0], &d[0], 67);
+  var e_bits: uint64 = 0;
+  for (var i: int32 = 0; i < 67; i += 1) {
+    e_bits = e_bits * (uint64)31 + (uint64)__mtl_f64_bits(d[i]);
+  }
+  println("affine {e_bits}");
+  return 0;
+}
