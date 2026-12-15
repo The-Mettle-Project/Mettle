@@ -1,0 +1,11 @@
+import "std/io";
+fn twice(f: Fn(int32) -> int32) -> Fn(int32) -> int32 {
+  return fn(x: int32) -> int32 { return f(f(x)); };
+}
+fn main() -> int32 {
+  var k: int32 = 5;
+  var g: Fn(int32) -> int32 = twice(fn(x: int32) -> int32 { return x + k; });
+  var h: Fn(int32) -> int32 = twice(fn(x: int32) -> int32 { return x * 100; });
+  println("{g(1)} {h(1)}");
+  return 0;
+}

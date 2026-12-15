@@ -605,6 +605,7 @@ typedef struct {
   size_t loop_capacity;
   int deferred_read;
   int shadowed;
+  int declared;
   int failed;
 } CopyWrites;
 
@@ -693,6 +694,7 @@ static void copy_writes_walk(CopyWrites *w, ASTNode *node, int deferred) {
     const VarDeclaration *var = (const VarDeclaration *)node->data;
     if (var && var->name && strcmp(var->name, w->name) == 0) {
       w->shadowed = 1;
+      w->declared++;
     }
     break;
   }
@@ -845,6 +847,108 @@ void type_checker_warn_copy_writes(TypeChecker *checker, ASTNode *decl) {
     free(w.nodes);
     free(w.loops);
   }
+}
+
+static int location_after(SourceLocation later, SourceLocation earlier) {
+  return later.line > earlier.line ||
+         (later.line == earlier.line && later.column > earlier.column);
+}
+
+static const ASTNode *closure_first_event(CopyWrites *w, int kind,
+                                          SourceLocation after) {
+  for (size_t i = 0; i < w->count; i++) {
+    if (w->kinds[i] == kind && location_after(w->nodes[i]->location, after)) {
+      return w->nodes[i];
+    }
+  }
+  return NULL;
+}
+
+static void closure_copy_check(TypeChecker *checker, ASTNode *body,
+                               ASTNode *lambda) {
+  const FunctionDeclaration *lam = (const FunctionDeclaration *)lambda->data;
+  if (!lam || !lam->captured_uses) {
+    return;
+  }
+  for (size_t c = 0; c < lam->captured_count; c++) {
+    const char *name = lam->captured_names ? lam->captured_names[c] : NULL;
+    if (!name || name[0] == '_') {
+      continue;
+    }
+    CopyWrites outer;
+    memset(&outer, 0, sizeof(outer));
+    outer.name = name;
+    copy_writes_walk(&outer, body, 0);
+    if (!outer.failed && outer.declared <= 1) {
+      int write_inside = (lam->captured_uses[c] & 2) != 0;
+      int read_inside = (lam->captured_uses[c] & 1) != 0;
+      const ASTNode *read_after = closure_first_event(&outer, 0, lambda->location);      const ASTNode *write_after = closure_first_event(&outer, 1, lambda->location);
+      char message[512];
+      char help[512];
+      const ASTNode *site = NULL;
+      if (write_inside && read_after) {
+        site = lambda;
+        snprintf(message, sizeof(message),
+                 "this closure writes its own copy of '%s'; the '%s' read "
+                 "on line %zu keeps the value it had when the closure was "
+                 "made",
+                 name, name, read_after->location.line);
+      } else if (read_inside && write_after) {
+        site = write_after;
+        snprintf(message, sizeof(message),
+                 "this write changes '%s' after a closure copied it; the "
+                 "closure keeps the value it had when it was made",
+                 name);
+      }
+      if (site) {
+        snprintf(help, sizeof(help),
+                 "a closure captures by value; to share '%s', capture a "
+                 "pointer to it, as in `var p: %s* = &%s;`",
+                 name,
+                 lam->captured_types && lam->captured_types[c]
+                     ? lam->captured_types[c]
+                     : "T",
+                 name);
+        SourceSpan span = source_span_from_location(site->location, 1);
+        error_reporter_add_warning_span_suggestion(
+            checker->error_reporter, ERROR_SEMANTIC, span, message, help);
+        error_reporter_set_last_code(checker->error_reporter, "M0136");
+      }
+    }
+    free(outer.kinds);
+    free(outer.nodes);
+    free(outer.loops);
+  }
+}
+
+static void closure_copy_walk(TypeChecker *checker, ASTNode *body,
+                              ASTNode *node) {
+  if (!node) {
+    return;
+  }
+  if (node->type == AST_LAMBDA_EXPRESSION) {    closure_copy_check(checker, body, node);
+    const FunctionDeclaration *lam = (const FunctionDeclaration *)node->data;
+    if (lam && lam->body) {
+      closure_copy_walk(checker, lam->body, lam->body);
+    }
+    return;
+  }
+  for (size_t i = 0; i < node->child_count; i++) {
+    closure_copy_walk(checker, body, node->children[i]);
+  }
+}
+
+void type_checker_warn_closure_copies(TypeChecker *checker, ASTNode *decl) {
+  if (!checker || !checker->error_reporter || !decl ||
+      decl->type != AST_FUNCTION_DECLARATION || !decl->data) {
+    return;
+  }
+  const FunctionDeclaration *fd = (const FunctionDeclaration *)decl->data;
+  const char *main_file = checker->error_reporter->filename;  if (!fd->body || (decl->location.filename && main_file &&
+                    strcmp(decl->location.filename, main_file) != 0)) {
+    return;
+  }
+  closure_copy_walk(checker, fd->body, fd->body);
 }
 
 void type_checker_note_declared_here(TypeChecker *checker,

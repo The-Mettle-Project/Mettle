@@ -1,5 +1,6 @@
 import "std/core";
 import "std/mem";
+import "std/hash";
 
 export struct List<T> {
   data: T*;
@@ -143,6 +144,16 @@ export fn hash_map_init<K, V>(hash_fn: fn(rawptr) -> uint64,
   out.used = (int64)0;
   out.hash_fn = hash_fn;
   out.equal_fn = equal_fn;
+  if (hash_fn == &hash_int64_ptr && sizeof(K) != 8) {
+    if (sizeof(K) == 4) { out.hash_fn = &hash_int32_ptr; }
+    if (sizeof(K) == 2) { out.hash_fn = &hash_int16_ptr; }
+    if (sizeof(K) == 1) { out.hash_fn = &hash_int8_ptr; }
+  }
+  if (equal_fn == &int64_equal_ptr && sizeof(K) != 8) {
+    if (sizeof(K) == 4) { out.equal_fn = &int32_equal_ptr; }
+    if (sizeof(K) == 2) { out.equal_fn = &int16_equal_ptr; }
+    if (sizeof(K) == 1) { out.equal_fn = &int8_equal_ptr; }
+  }
   return out;
 }
 

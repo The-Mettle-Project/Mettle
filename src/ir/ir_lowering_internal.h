@@ -421,6 +421,16 @@ int ir_emit_slice_bounds_check(IRLoweringContext *context, IRFunction *function,
                                SourceLocation location,
                                const IROperand *slice_address,
                                const IROperand *index);
+int ir_emit_allocation_count_check(IRLoweringContext *context,
+                                   IRFunction *function,
+                                   SourceLocation location,
+                                   const IROperand *count,
+                                   long long element_size);
+int ir_emit_allocation_result_check(IRLoweringContext *context,
+                                    IRFunction *function,
+                                    SourceLocation location,
+                                    const IROperand *pointer,
+                                    const IROperand *bytes);
 
 int ir_emit_bounds_check(IRLoweringContext *context,
                                 IRFunction *function, SourceLocation location,

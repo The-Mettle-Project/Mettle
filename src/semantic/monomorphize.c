@@ -7134,6 +7134,58 @@ static void cc_move_lambda_body(ASTNode *lambda, FunctionDeclaration *fd,
     ast_destroy_node(body);
 }
 
+static const char *g_cc_initializing[64];
+static size_t g_cc_initializing_count;
+
+static int cc_is_initializing(const char *name) {
+  for (size_t i = 0; name && i < g_cc_initializing_count; i++) {
+    if (g_cc_initializing[i] && strcmp(g_cc_initializing[i], name) == 0)
+      return 1;
+  }
+  return 0;
+}
+
+static int cc_root_is(const ASTNode *node, const char *name) {
+  while (node) {
+    if (node->type == AST_IDENTIFIER) {
+      const Identifier *id = (const Identifier *)node->data;
+      return id && id->name && strcmp(id->name, name) == 0;
+    }
+    if (node->type == AST_MEMBER_ACCESS) {
+      const MemberAccess *member = (const MemberAccess *)node->data;
+      node = member ? member->object : NULL;
+    } else if (node->type == AST_INDEX_EXPRESSION) {
+      const ArrayIndexExpression *index =
+          (const ArrayIndexExpression *)node->data;
+      node = index ? index->array : NULL;
+    } else {
+      return 0;
+    }
+  }
+  return 0;
+}
+
+static unsigned char cc_capture_uses(const ASTNode *node, const char *name) {
+  unsigned char uses = 0;
+  if (!node || node->type == AST_LAMBDA_EXPRESSION)
+    return 0;
+  if (node->type == AST_IDENTIFIER) {
+    const Identifier *id = (const Identifier *)node->data;
+    if (id && id->name && strcmp(id->name, name) == 0)
+      uses |= 1;
+  } else if (node->type == AST_ASSIGNMENT && node->data) {
+    const Assignment *a = (const Assignment *)node->data;
+    if ((a->variable_name && strcmp(a->variable_name, name) == 0) ||
+        (a->target && cc_root_is(a->target, name)))
+      uses |= 2;
+    if (a->compound && (uses & 2))
+      uses |= 1;
+  }
+  for (size_t i = 0; i < node->child_count; i++)
+    uses |= cc_capture_uses(node->children[i], name);
+  return uses;
+}
+
 static void cc_lift_lambda(ASTNode *lambda, ASTNode *program, Program *prog,
                            const CCEnv *enclosing, ErrorReporter *reporter,
                            int *had_error) {
@@ -7147,8 +7199,34 @@ static void cc_lift_lambda(ASTNode *lambda, ASTNode *program, Program *prog,
   cc_scan_captures(fd->body, enclosing, &bound, &caps);
   cc_env_free(&bound);
 
+  for (size_t i = 0; i < caps.count; i++) {
+    if (cc_is_initializing(caps.names[i])) {
+      char message[512];
+      snprintf(message, sizeof(message),
+               "closure captures '%s' while '%s' is being initialized; a "
+               "closure copies what it captures when it is made, and '%s' "
+               "has no value yet. For a closure that calls itself, declare a "
+               "named function",
+               caps.names[i], caps.names[i], caps.names[i]);
+      if (reporter)
+        error_reporter_add_error(reporter, ERROR_SEMANTIC, lambda->location,
+                                 message);
+      *had_error = 1;
+      cc_env_free(&caps);
+      return;
+    }
+  }
+
   if (caps.count > 0) {
+    unsigned char *uses = malloc(caps.count);
+    for (size_t i = 0; uses && i < caps.count; i++)
+      uses[i] = cc_capture_uses(fd->body, caps.names[i]);
     cc_emit_capturing(lambda, fd, &caps, program, prog, reporter, had_error);
+    if (fd->captured_count == caps.count && !fd->captured_uses) {
+      fd->captured_uses = uses;
+    } else {
+      free(uses);
+    }
     cc_env_free(&caps);
     return;
   }
@@ -7209,8 +7287,16 @@ static void cc_walk(ASTNode *node, CCEnv *enclosing, ASTNode *program,
   }
   if (node->type == AST_VAR_DECLARATION && node->data) {
     VarDeclaration *vd = (VarDeclaration *)node->data;
+    size_t mark = g_cc_initializing_count;
     cc_env_push(enclosing, vd->name,
                 vd->type_name ? vd->type_name : vd->capture_type);
+    if (g_cc_initializing_count < 64)
+      g_cc_initializing[g_cc_initializing_count++] = vd->name;
+    for (size_t i = 0; i < node->child_count; i++)
+      cc_walk(node->children[i], enclosing, program, prog, reporter,
+              had_error);
+    g_cc_initializing_count = mark;
+    return;
   }
   if (node->type == AST_MATCH_STATEMENT && node->data) {
     MatchStatement *match = (MatchStatement *)node->data;

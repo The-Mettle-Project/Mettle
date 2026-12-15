@@ -71,9 +71,13 @@ rules.mettle:1:1: error: rewrite `bad_div` changes meaning: its `from` and `to` 
 non-negative input the fixed table tries, and the probe at `-1` tells them
 apart.
 
-Floating-point results are compared the way `--verify` compares them, within
-one part in a million. A rule that is true in real arithmetic and false in
-float32 rounding is reported against the input that shows the gap.
+Floating-point results are compared bit for bit, with every NaN equal to every
+other NaN and `-0.0` apart from `0.0`. Float parameters take infinities, NaN,
+both zeros, the largest and smallest magnitudes and a run of ordinary values. A
+rule that is true in real arithmetic and false in IEEE arithmetic, such as
+`x * 0.0` to `0.0` or `(a + b) + c` to `a + (b + c)`, is reported against the
+input that shows the gap. A float rule that passes these inputs without a proof
+is applied with a warning that says it was not proved.
 
 Every function a rule changed is then executed before and after the change on
 the same kind of generated inputs. A difference undoes the rewrite and fails

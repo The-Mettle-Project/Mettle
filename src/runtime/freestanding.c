@@ -47,6 +47,7 @@ static int mt_stream_flush(struct MtFile *file);
 static void mt_open_write_track(struct MtFile *file);
 static void mt_open_write_forget(struct MtFile *file);
 static void mt_flush_open_streams(void);
+static int mt_stdout_flush(void);
 
 typedef struct MtFile {
   mt_i64 handle;
@@ -71,7 +72,11 @@ typedef struct MtFile {
 #define MT_FILE_BUFFER_BYTES 8192
 #define MT_FILE_WRITE_BUFFER_BYTES 65536
 
+#if defined(MTLC_HOST_PREFIX_H)
 static MtFile mt_stdin_file = {0, MT_FILE_STANDARD | MT_FILE_READ, 0, 0, 0, 0, 0, 0, 0};
+#else
+static MtFile mt_stdin_file = {0, MT_FILE_STANDARD | MT_FILE_READ | MT_FILE_BUFFERED, 0, 0, 0, 0, 0, 0, 0};
+#endif
 static MtFile mt_stdout_file = {1, MT_FILE_STANDARD | MT_FILE_WRITE, 0, 0, 0, 0, 0, 0, 0};
 static MtFile mt_stderr_file = {2, MT_FILE_STANDARD | MT_FILE_WRITE, 0, 0, 0, 0, 0, 0, 0};
 #if defined(MT_HOSTED)
@@ -5905,6 +5910,7 @@ int pclose(void *stream) {
 
 int system(const char *command) {
   if (!command) return 1;
+  mt_flush_open_streams();
 #if defined(_WIN32)
   {
     const char prefix[] = "cmd.exe /S /C ";
@@ -5947,6 +5953,9 @@ static mt_ssize mt_stream_read(MtFile *file, void *buffer, mt_size bytes) {
   mt_ssize got;
   if (bytes == 0) {
     return 0;
+  }
+  if (file == &mt_stdin_file) {
+    (void)mt_stdout_flush();
   }
   if (file->pushback) {
     out[0] = (unsigned char)(file->pushback - 1);
@@ -6071,8 +6080,96 @@ static int mt_stream_flush(struct MtFile *file) {
              : -1;
 }
 
+static mt_ssize mt_stream_write_unlocked(MtFile *file, const void *buffer,
+                                         mt_size bytes);
+
+#define MT_FILE_LINE_BUFFERED 64u
+
+static volatile mt_u64 mt_stdout_owner;
+static volatile int mt_stdout_prepared;
+int isatty(int descriptor);
+
+static mt_u64 mt_stdout_self(void) {
+  return (mt_u64)mettle_thread_current_id() + 1u;
+}
+
+static int mt_stdout_acquire(void) {
+  mt_u64 self = mt_stdout_self();
+  if (__atomic_load_n(&mt_stdout_owner, __ATOMIC_ACQUIRE) == self) {
+    return 0;
+  }
+  for (;;) {
+    mt_u64 expected = 0;
+    if (__atomic_compare_exchange_n(&mt_stdout_owner, &expected, self, 0,
+                                    __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+      return 1;
+    }
+  }
+}
+
+static void mt_stdout_release(void) {
+  __atomic_store_n(&mt_stdout_owner, 0, __ATOMIC_RELEASE);
+}
+
+static int mt_stdout_flush(void) {
+  int result;
+  if (mt_stdout_file.write_fill <= 0) {
+    return 0;
+  }
+  if (!mt_stdout_acquire()) {
+    return 0;
+  }
+  result = mt_stream_flush(&mt_stdout_file);
+  mt_stdout_release();
+  return result;
+}
+
+static void mt_stdout_prepare(void) {
+  int expected = 0;
+  if (__atomic_load_n(&mt_stdout_prepared, __ATOMIC_ACQUIRE) == 2) {
+    return;
+  }
+  if (__atomic_compare_exchange_n(&mt_stdout_prepared, &expected, 1, 0,
+                                  __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+#if !defined(MTLC_HOST_PREFIX_H)
+    mt_stdout_file.flags |= MT_FILE_WRITE_BUFFERED;
+    if (isatty(1)) {
+      mt_stdout_file.flags |= MT_FILE_LINE_BUFFERED;
+    }
+    mt_open_write_track(&mt_stdout_file);
+#endif
+    __atomic_store_n(&mt_stdout_prepared, 2, __ATOMIC_RELEASE);
+    return;
+  }
+  while (__atomic_load_n(&mt_stdout_prepared, __ATOMIC_ACQUIRE) != 2) {
+  }
+}
+
 static mt_ssize mt_stream_write(MtFile *file, const void *buffer,
                                 mt_size bytes) {
+  mt_ssize written;
+  if (file == &mt_stdout_file) {
+    int held;
+    mt_stdout_prepare();
+    held = mt_stdout_acquire();
+    written = mt_stream_write_unlocked(file, buffer, bytes);
+    if ((file->flags & MT_FILE_LINE_BUFFERED) && file->write_fill > 0 &&
+        memchr(buffer, '\n', bytes)) {
+      (void)mt_stream_flush(file);
+    }
+    if (held) {
+      mt_stdout_release();
+    }
+    return written;
+  }
+  if (file == &mt_stderr_file) {
+    (void)mt_stdout_flush();
+  }
+  return mt_stream_write_unlocked(file, buffer, bytes);
+}
+
+static mt_ssize mt_stream_write_unlocked(MtFile *file, const void *buffer,
+                                         mt_size bytes) {
   const unsigned char *in = (const unsigned char *)buffer;
   mt_size done = 0;
 
@@ -6124,7 +6221,11 @@ static void mt_flush_open_streams(void) {
 
   while (stream) {
     MtFile *next = stream->next_open;
-    mt_stream_flush(stream);
+    if (stream == &mt_stdout_file) {
+      mt_stdout_flush();
+    } else {
+      mt_stream_flush(stream);
+    }
     stream = next;
   }
 }
@@ -6213,6 +6314,9 @@ int fflush(void *stream) {
   if (!stream) {
     mt_flush_open_streams();
     return 0;
+  }
+  if (stream == (void *)&mt_stdout_file) {
+    return mt_stdout_flush();
   }
   return mt_stream_flush((MtFile *)stream);
 }

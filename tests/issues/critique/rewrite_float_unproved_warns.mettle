@@ -1,0 +1,22 @@
+import "std/io";
+
+rewrite double_by_add(v: float32) -> float32 {
+  from v * 2.0;
+  to v + v;
+}
+
+extern fn sqrtf(x: float32) -> float32 = "sqrtf";
+fn length(x: float32) -> float32 { return sqrtf(x * x); }
+
+rewrite length_is_abs(v: float32) -> float32 {
+  from length(v);
+  to v;
+  where v > 0.5 && v < 1000000.0;
+}
+
+@noinline fn f(x: float32) -> float32 { return x * 2.0 + length(x); }
+
+fn main() -> int32 {
+  println("{f(3.0)}");
+  return 0;
+}

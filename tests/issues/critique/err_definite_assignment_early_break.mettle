@@ -1,0 +1,10 @@
+fn b(n: int32) -> int32 {
+  var x: int32;
+  while (true) {
+    if (n > 3) { break; }
+    x = n * 2;
+    break;
+  }
+  return x;
+}
+fn main() -> int32 { return b(1); }

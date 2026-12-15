@@ -160,6 +160,8 @@ Memory and range diagnostics:
 | M0133 | A variable assigned to itself |
 | M0134 | Integer division stored as a float |
 | M0135 | Recursion that every path repeats before returning |
+| M0136 | A closure and its function disagree about a captured local |
+| M0137 | An operator that binds looser than the comparison beside it |
 
 [Memory safety](memory-safety.md) and [Borrow checker](borrow-checker.md)
 cover the M codes in context.

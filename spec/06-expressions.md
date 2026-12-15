@@ -90,9 +90,11 @@ fn main() -> int32 {
 precedence, and all binary operators are left-associative. The levels are
 C's, including the two that cause bugs there: `+` binds tighter than `<<`, so
 `1 << 2 + 1` is 8, and `&` binds looser than `==`, so `7 & 3 == 3` is
-`7 & (3 == 3)`, which is 1.
+`7 & (3 == 3)`, which is 1. The compiler warns (M0137) where `&`, `|` or `^`
+takes an unparenthesized comparison as an operand, and where a comparison
+takes an unparenthesized comparison as its left operand.
 
-```mettle run
+```mettle run warns=M0137
 import "std/io";
 
 fn main() -> int32 {
@@ -1237,9 +1239,12 @@ fn main() -> int32 {
 local of the enclosing function that the body names is copied into the
 closure when the lambda is evaluated, and a local of owning type moves there
 (`own.closure.capture`). A later assignment to the local does not change the
-copy.
+copy, and an assignment inside the body changes only the copy. The compiler
+warns (M0136) where the function writes a captured local after the lambda and
+the body reads it, or where the body writes a captured local that the function
+reads after the lambda.
 
-```mettle run
+```mettle run warns=M0136
 import "std/io";
 
 fn main() -> int32 {

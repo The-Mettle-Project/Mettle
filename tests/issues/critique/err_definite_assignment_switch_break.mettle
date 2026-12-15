@@ -1,0 +1,10 @@
+fn a(n: int32) -> int32 {
+  var x: int32;
+  switch (n) {
+    case 1: { x = 10; break; }
+    case 2: { break; }
+    default: { x = 20; }
+  }
+  return x;
+}
+fn main() -> int32 { return a(1); }

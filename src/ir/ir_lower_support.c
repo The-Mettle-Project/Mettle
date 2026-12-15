@@ -994,6 +994,127 @@ int ir_emit_binary_temp(IRLoweringContext *context, IRFunction *function,
   return 1;
 }
 
+static int ir_emit_compare_or_jump(IRLoweringContext *context,
+                                   IRFunction *function,
+                                   SourceLocation location, const char *op,
+                                   const IROperand *lhs, const IROperand *rhs,
+                                   const char *when_false) {
+  IROperand test = ir_operand_none();
+  IRInstruction compare = {0};
+  IRInstruction branch = {0};
+  int ok;
+  if (!ir_make_temp_operand(context, &test)) {
+    return 0;
+  }
+  compare.op = IR_OP_BINARY;
+  compare.location = location;
+  compare.dest = test;
+  compare.lhs = *lhs;
+  compare.rhs = *rhs;
+  compare.text = (char *)op;
+  branch.op = IR_OP_BRANCH_ZERO;
+  branch.location = location;
+  branch.lhs = test;
+  branch.text = (char *)when_false;
+  ok = ir_emit(context, function, &compare) && ir_emit(context, function, &branch);
+  ir_operand_destroy(&test);
+  return ok;
+}
+
+static int ir_emit_trap_block(IRLoweringContext *context, IRFunction *function,
+                              SourceLocation location, const char *trap_label,
+                              const char *ok_label, const char *message,
+                              const IROperand *arg0, const IROperand *arg1) {
+  IRInstruction jump = {0};
+  IRInstruction trap = {0};
+  IRInstruction after = {0};
+  jump.op = IR_OP_JUMP;
+  jump.location = location;
+  jump.text = (char *)ok_label;
+  trap.op = IR_OP_LABEL;
+  trap.location = location;
+  trap.text = (char *)trap_label;
+  after.op = IR_OP_LABEL;
+  after.location = location;
+  after.text = (char *)ok_label;
+  return ir_emit(context, function, &jump) &&
+         ir_emit(context, function, &trap) &&
+         ir_emit_runtime_trap_ex(context, function, location, 0u, message,
+                                 arg0, arg1) &&
+         ir_emit(context, function, &after);
+}
+
+int ir_emit_allocation_count_check(IRLoweringContext *context,
+                                   IRFunction *function,
+                                   SourceLocation location,
+                                   const IROperand *count,
+                                   long long element_size) {
+  char *trap_label = NULL;
+  char *ok_label = NULL;
+  IROperand zero = ir_operand_int(0);
+  IROperand limit =
+      ir_operand_int(element_size > 1 ? LLONG_MAX / element_size : LLONG_MAX);
+  IROperand size = ir_operand_int(element_size);
+  int ok = 0;
+  if (!context || !function || !count) {
+    return 0;
+  }
+  if (count->kind == IR_OPERAND_INT && count->int_value >= 0 &&
+      count->int_value <= limit.int_value) {
+    return 1;
+  }
+  trap_label = ir_new_label_name(context, "trap_alloc_count");
+  ok_label = ir_new_label_name(context, "alloc_count_fits");
+  if (trap_label && ok_label &&
+      ir_emit_compare_or_jump(context, function, location, ">=", count, &zero,
+                              trap_label) &&
+      ir_emit_compare_or_jump(context, function, location, "<=", count, &limit,
+                              trap_label) &&
+      ir_emit_trap_block(context, function, location, trap_label, ok_label,
+                         "Fatal error: allocation size does not fit: the "
+                         "element count is negative, or the count times the "
+                         "element size passes the 64-bit limit",
+                         count, &size)) {
+    ok = 1;
+  }
+  free(trap_label);
+  free(ok_label);
+  return ok;
+}
+
+int ir_emit_allocation_result_check(IRLoweringContext *context,
+                                    IRFunction *function,
+                                    SourceLocation location,
+                                    const IROperand *pointer,
+                                    const IROperand *bytes) {
+  char *trap_label = NULL;
+  char *ok_label = NULL;
+  IROperand zero = ir_operand_int(0);
+  IRInstruction empty = {0};
+  int ok = 0;
+  if (!context || !function || !pointer || !bytes) {
+    return 0;
+  }
+  trap_label = ir_new_label_name(context, "trap_alloc_failed");
+  ok_label = ir_new_label_name(context, "alloc_succeeded");
+  empty.op = IR_OP_BRANCH_ZERO;
+  empty.location = location;
+  empty.lhs = *bytes;
+  empty.text = ok_label;
+  if (trap_label && ok_label && ir_emit(context, function, &empty) &&
+      ir_emit_compare_or_jump(context, function, location, "!=", pointer,
+                              &zero, trap_label) &&
+      ir_emit_trap_block(context, function, location, trap_label, ok_label,
+                         "Fatal error: out of memory: an allocation of this "
+                         "many bytes failed",
+                         bytes, NULL)) {
+    ok = 1;
+  }
+  free(trap_label);
+  free(ok_label);
+  return ok;
+}
+
 int ir_emit_slice_bounds_check(IRLoweringContext *context, IRFunction *function,
                                SourceLocation location,
                                const IROperand *slice_address,

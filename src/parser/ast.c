@@ -255,6 +255,13 @@ static ASTNode *ast_clone_method_declaration(ASTNode *clone, const ASTNode *node
       ast_copy_string_array(src->captured_names, src->captured_count);
   dst->captured_types =
       ast_copy_string_array(src->captured_types, src->captured_count);
+  dst->captured_uses = NULL;
+  if (src->captured_uses && src->captured_count > 0) {
+    dst->captured_uses = malloc(src->captured_count);
+    if (dst->captured_uses) {
+      memcpy(dst->captured_uses, src->captured_uses, src->captured_count);
+    }
+  }
   dst->env_struct_name = ast_intern_string(src->env_struct_name);
   if (src->parameter_count > 0) {
     dst->parameter_names = malloc(src->parameter_count * sizeof(char *));
@@ -732,6 +739,7 @@ static ASTNode *ast_clone_binary_expression(ASTNode *clone, const ASTNode *node)
     return NULL;
   }
   dst->operator = ast_copy_string(src->operator);
+  dst->parenthesized = src->parenthesized;
   dst->left = src->left ? ast_clone_node(src->left) : NULL;
   dst->right = src->right ? ast_clone_node(src->right) : NULL;
   if (dst->left)
@@ -1495,6 +1503,7 @@ void ast_destroy_node(ASTNode *node) {
       }
       free(func_decl->captured_names);
       free(func_decl->captured_types);
+      free(func_decl->captured_uses);
       ast_free_string(func_decl->env_struct_name);
       ast_free_string(func_decl->reference_twin);
       ast_free_string(func_decl->explain_code);
@@ -2237,6 +2246,7 @@ ASTNode *ast_create_function_declaration(const char *name, char **param_names,
   func_decl->simd_mode = SIMD_ATTR_NONE;
   func_decl->captured_names = NULL;
   func_decl->captured_types = NULL;
+  func_decl->captured_uses = NULL;
   func_decl->captured_count = 0;
   func_decl->env_struct_name = NULL;
   func_decl->composed_name = NULL;
@@ -2927,6 +2937,96 @@ ASTNode *ast_create_number_literal(long long int_value,
   return node;
 }
 
+static int ast_literal_arithmetic_only(const ASTNode *node, int depth) {
+  if (!node || depth > 64) {
+    return 0;
+  }
+  if (node->type == AST_NUMBER_LITERAL) {
+    const NumberLiteral *literal = (const NumberLiteral *)node->data;
+    return literal && !literal->is_float && !literal->is_char;
+  }
+  if (node->type == AST_UNARY_EXPRESSION) {
+    const UnaryExpression *unary = (const UnaryExpression *)node->data;
+    return unary && unary->operator &&
+           (strcmp(unary->operator, "-") == 0 ||
+            strcmp(unary->operator, "+") == 0 ||
+            strcmp(unary->operator, "~") == 0) &&
+           ast_literal_arithmetic_only(unary->operand, depth + 1);
+  }
+  if (node->type == AST_BINARY_EXPRESSION) {
+    static const char *const ops[] = {"+",  "-", "*", "/", "%",
+                                      "<<", ">>", "&", "|", "^"};
+    const BinaryExpression *binary = (const BinaryExpression *)node->data;
+    int arithmetic = 0;
+    for (size_t i = 0;
+         binary && binary->operator && i < sizeof(ops) / sizeof(ops[0]); i++) {
+      arithmetic |= strcmp(binary->operator, ops[i]) == 0;
+    }
+    return arithmetic && ast_literal_arithmetic_only(binary->left, depth + 1) &&
+           ast_literal_arithmetic_only(binary->right, depth + 1);
+  }
+  return 0;
+}
+
+static int ast_literal_arithmetic_negates(const ASTNode *node) {
+  if (!node) {
+    return 0;
+  }
+  if (node->type == AST_UNARY_EXPRESSION) {
+    const UnaryExpression *unary = (const UnaryExpression *)node->data;
+    return (unary->operator && strcmp(unary->operator, "-") == 0) ||
+           ast_literal_arithmetic_negates(unary->operand);
+  }
+  if (node->type == AST_BINARY_EXPRESSION) {
+    const BinaryExpression *binary = (const BinaryExpression *)node->data;
+    return ast_literal_arithmetic_negates(binary->left) ||
+           ast_literal_arithmetic_negates(binary->right);
+  }
+  return 0;
+}
+
+static ASTNode *ast_literal_arithmetic_widen(ASTNode *node,
+                                             const char *type_name) {
+  if (node->type == AST_NUMBER_LITERAL) {
+    ASTNode *cast = ast_create_cast_expression(type_name, node, node->location);
+    return cast ? cast : node;
+  }
+  if (node->type == AST_UNARY_EXPRESSION) {
+    UnaryExpression *unary = (UnaryExpression *)node->data;
+    ASTNode *operand = ast_literal_arithmetic_widen(unary->operand, type_name);
+    if (operand != unary->operand) {
+      ast_replace_child(node, unary->operand, operand);
+      unary->operand = operand;
+    }
+  } else if (node->type == AST_BINARY_EXPRESSION) {
+    BinaryExpression *binary = (BinaryExpression *)node->data;
+    ASTNode *left = ast_literal_arithmetic_widen(binary->left, type_name);
+    ASTNode *right = ast_literal_arithmetic_widen(binary->right, type_name);
+    if (left != binary->left) {
+      ast_replace_child(node, binary->left, left);
+      binary->left = left;
+    }
+    if (right != binary->right) {
+      ast_replace_child(node, binary->right, right);
+      binary->right = right;
+    }
+  }
+  node->resolved_type = NULL;
+  return node;
+}
+
+void ast_widen_literal_arithmetic(const char *type_name, ASTNode *expression) {
+  if (!type_name || !expression ||
+      (strcmp(type_name, "int64") != 0 && strcmp(type_name, "uint64") != 0) ||
+      expression->type != AST_BINARY_EXPRESSION ||
+      !ast_literal_arithmetic_only(expression, 0) ||
+      (strcmp(type_name, "uint64") == 0 &&
+       ast_literal_arithmetic_negates(expression))) {
+    return;
+  }
+  (void)ast_literal_arithmetic_widen(expression, type_name);
+}
+
 ASTNode *ast_create_float_literal(double float_value, SourceLocation location) {
   ASTNode *node = ast_create_node(AST_NUMBER_LITERAL, location);
   if (!node)
@@ -2981,6 +3081,7 @@ ASTNode *ast_create_binary_expression(ASTNode *left, const char *operator,
   binary_expr->left = left;
   binary_expr->right = right;
   binary_expr->operator = ast_copy_string(operator);
+  binary_expr->parenthesized = 0;
   node->data = binary_expr;
 
   if (left) {

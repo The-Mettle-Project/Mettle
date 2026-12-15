@@ -1,0 +1,14 @@
+import "std/io";
+import "std/mem";
+
+fn main() -> int32 {
+  var p: int32* = new int32;
+  var f: float64* = new float64;
+  println("{*p} {*f}");
+  *p = 4;
+  *f = 2.5;
+  println("{*p} {*f}");
+  free(p);
+  free(f);
+  return 0;
+}

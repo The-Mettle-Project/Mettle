@@ -1,0 +1,12 @@
+import "std/io";
+fn greeter(name: string) -> Fn() -> void {
+  return fn() -> void { println("hi {name}"); };
+}
+fn main() -> int32 {
+  var n: int32 = 7;
+  var g: Fn() -> void = greeter("user-{n}");
+  var noise: string = "zzzzzzzzzzzz-{n}";
+  g();
+  println(noise);
+  return 0;
+}

@@ -1,0 +1,23 @@
+import "std/io";
+fn a(n: int32) -> int32 {
+  var x: int32;
+  switch (n) {
+    case 1: { x = 10; }
+    default: { x = 20; }
+  }
+  return x;
+}
+fn b(n: int32) -> int32 {
+  var x: int32;
+  while (true) {
+    x = n * 2;
+    break;
+  }
+  return x;
+}
+fn c(n: int32) -> int32 {
+  var x: int32;
+  if (n > 0) { x = 1; } else { panic("negative"); }
+  return x;
+}
+fn main() -> int32 { println("{a(1)} {b(2)} {c(3)}"); return 0; }

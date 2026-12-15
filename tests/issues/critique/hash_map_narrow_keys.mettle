@@ -1,0 +1,16 @@
+import "std/io";
+import "std/collections";
+import "std/hash";
+
+fn main() -> int32 {
+  var m: HashMap<int32, int32> = hash_map_init<int32, int32>(&hash_int64_ptr, &int64_equal_ptr);
+  for i in 0..100 { hash_map_put(&m, i, i * 2); }
+  var hits: int32 = 0;
+  for i in 0..100 { if (hash_map_contains(&m, i)) { hits = hits + 1; } }
+  var s: HashMap<uint8, int32> = hash_map_init<uint8, int32>(&hash_int64_ptr, &int64_equal_ptr);
+  for i in 0..200 { hash_map_put(&s, (uint8)i, 1); }
+  var bytes: int32 = 0;
+  for i in 0..200 { if (hash_map_contains(&s, (uint8)i)) { bytes = bytes + 1; } }
+  println("len {m.length} hits {hits} bytes {bytes}");
+  return 0;
+}

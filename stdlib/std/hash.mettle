@@ -26,16 +26,53 @@ export fn string_equal_ptr(a: rawptr, b: rawptr) -> bool {
   return *left == *right;
 }
 
-export fn hash_int64_ptr(value: rawptr) -> uint64 {
-  var number: int64* = (int64*)value;
-  var bits: uint64 = (uint64)*number;
+export fn hash_mix64(value: uint64) -> uint64 {
+  var bits: uint64 = value;
   bits = (bits ^ (bits >> (uint64)30)) * (uint64)13179938705083194719;
   bits = (bits ^ (bits >> (uint64)27)) * (uint64)14204830363858196479;
   return bits ^ (bits >> (uint64)31);
 }
 
+export fn hash_int64_ptr(value: rawptr) -> uint64 {
+  var number: int64* = (int64*)value;
+  return hash_mix64((uint64)*number);
+}
+
 export fn int64_equal_ptr(a: rawptr, b: rawptr) -> bool {
   var left: int64* = (int64*)a;
   var right: int64* = (int64*)b;
+  return *left == *right;
+}
+
+export fn hash_int32_ptr(value: rawptr) -> uint64 {
+  var number: uint32* = (uint32*)value;
+  return hash_mix64((uint64)*number);
+}
+
+export fn int32_equal_ptr(a: rawptr, b: rawptr) -> bool {
+  var left: uint32* = (uint32*)a;
+  var right: uint32* = (uint32*)b;
+  return *left == *right;
+}
+
+export fn hash_int16_ptr(value: rawptr) -> uint64 {
+  var number: uint16* = (uint16*)value;
+  return hash_mix64((uint64)*number);
+}
+
+export fn int16_equal_ptr(a: rawptr, b: rawptr) -> bool {
+  var left: uint16* = (uint16*)a;
+  var right: uint16* = (uint16*)b;
+  return *left == *right;
+}
+
+export fn hash_int8_ptr(value: rawptr) -> uint64 {
+  var number: uint8* = (uint8*)value;
+  return hash_mix64((uint64)*number);
+}
+
+export fn int8_equal_ptr(a: rawptr, b: rawptr) -> bool {
+  var left: uint8* = (uint8*)a;
+  var right: uint8* = (uint8*)b;
   return *left == *right;
 }

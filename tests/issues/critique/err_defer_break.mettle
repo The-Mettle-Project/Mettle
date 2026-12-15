@@ -1,0 +1,8 @@
+import "std/io";
+fn main() -> int32 {
+  for i in 0..3 {
+    defer { break; }
+    println("{i}");
+  }
+  return 0;
+}

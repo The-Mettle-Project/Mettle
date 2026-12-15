@@ -258,6 +258,7 @@ typedef struct {
   int simd_mode;
   char **captured_names;
   char **captured_types;
+  unsigned char *captured_uses;
   size_t captured_count;
   char *env_struct_name;
   ASTNode *composed_name;
@@ -578,6 +579,7 @@ typedef struct {
   ASTNode *left;
   ASTNode *right;
   char *operator;
+  int parenthesized;
 } BinaryExpression;
 
 typedef struct {
@@ -820,6 +822,7 @@ ASTNode *ast_create_field_assignment(ASTNode *target, ASTNode *value,
                                      SourceLocation location);
 ASTNode *ast_create_cast_expression(const char *type_name, ASTNode *operand,
                                     SourceLocation location);
+void ast_widen_literal_arithmetic(const char *type_name, ASTNode *expression);
 ASTNode *ast_create_closure_adapt(ASTNode *inner, const char *ctor_name,
                                   char **param_types, size_t param_count,
                                   const char *return_type,

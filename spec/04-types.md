@@ -189,6 +189,31 @@ fn main() -> int32 {
 }
 ```
 
+`type.int.literal.wide` Where a declaration or an assignment stores into
+`int64` or `uint64` a binary expression built only from integer literals and
+the operators `+ - * / % << >> & | ^`, every literal in it takes the
+destination's type, so the expression computes at 64 bits. For `uint64`
+the rule applies only where no literal is negated. An expression with any
+typed operand keeps `type.int.literal`.
+
+```mettle run
+import "std/io";
+
+const SHIFT: int64 = 1 << 40;
+const WIDE: int64 = 2147483647 * 2;
+
+fn main() -> int32 {
+  var local: int64 = 0;
+  local = 3000000000 + 3000000000;
+  println("{SHIFT} {WIDE} {local}");
+  return 0;
+}
+```
+
+```text
+1099511627776 4294967294 6000000000
+```
+
 ## 4.3 Floating-point types
 
 `type.float.kinds` `float32` is the IEEE 754 binary32 format and `float64`

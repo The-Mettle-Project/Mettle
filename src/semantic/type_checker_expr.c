@@ -5619,13 +5619,22 @@ static Type *type_checker_infer_allocation(TypeChecker *checker,
     Symbol *type_symbol =
         symbol_table_lookup(checker->symbol_table, new_expr->type_name);
     if (!type_symbol || type_symbol->kind != SYMBOL_STRUCT) {
-      char error_msg[512];
-      snprintf(error_msg, sizeof(error_msg),
-               "Struct type '%s' not found for allocation",
-               new_expr->type_name);
-      type_checker_set_error_at_location(checker, expression->location,
-                                         error_msg);
-      return NULL;
+      Type *allocated =
+          type_checker_get_type_by_name(checker, new_expr->type_name);
+      if (!allocated) {
+        type_checker_set_error_at_location(
+            checker, expression->location,
+            "Unknown type '%s' in 'new %s'", new_expr->type_name,
+            new_expr->type_name);
+        return NULL;
+      }
+      if (allocated->size == 0 || allocated->kind == TYPE_VOID) {
+        type_checker_set_error_at_location(
+            checker, expression->location,
+            "'%s' has no size, so 'new %s' has nothing to allocate",
+            new_expr->type_name, new_expr->type_name);
+        return NULL;
+      }
     }
 
     size_t pointer_name_len = strlen(new_expr->type_name) + 2;
@@ -5895,12 +5904,79 @@ static int type_checker_report_call_without_parens(TypeChecker *checker,
   return 1;
 }
 
+static const char *bare_comparison_operator(const ASTNode *node) {
+  static const char *const comparisons[] = {"==", "!=", "<", "<=", ">", ">="};
+  const BinaryExpression *binary =
+      node && node->type == AST_BINARY_EXPRESSION
+          ? (const BinaryExpression *)node->data
+          : NULL;
+  if (!binary || !binary->operator || binary->parenthesized) {
+    return NULL;
+  }
+  for (size_t i = 0; i < sizeof(comparisons) / sizeof(comparisons[0]); i++) {
+    if (strcmp(binary->operator, comparisons[i]) == 0) {
+      return comparisons[i];
+    }
+  }
+  return NULL;
+}
+
+static void type_checker_warn_loose_bitwise(TypeChecker *checker,
+                                            const char *op,
+                                            BinaryExpression *binop) {
+  const ASTNode *side = binop->right;
+  const char *inner = bare_comparison_operator(side);
+  char message[512];
+  char help[512];
+  if (!inner) {
+    side = binop->left;
+    inner = bare_comparison_operator(side);
+  }
+  if (!inner || !checker->error_reporter) {
+    return;
+  }
+  snprintf(message, sizeof(message),
+           "`%s` binds looser than `%s`, so the comparison runs first and "
+           "`%s` applies to its 0 or 1 result",
+           op, inner, op);
+  snprintf(help, sizeof(help),
+           "to test bits, write `(x %s mask) %s value`; to combine two "
+           "conditions, use `%s`",
+           op, inner, op[0] == '|' ? "||" : "&&");
+  error_reporter_add_warning_with_suggestion(
+      checker->error_reporter, ERROR_SEMANTIC, side->location, message, help);
+  error_reporter_set_last_code(checker->error_reporter, "M0137");
+}
+
+static void type_checker_warn_chained_compare(TypeChecker *checker,
+                                              const char *op,
+                                              BinaryExpression *binop) {
+  const char *inner = bare_comparison_operator(binop->left);
+  char message[512];
+  char help[512];
+  if (!inner || !checker->error_reporter) {
+    return;
+  }
+  snprintf(message, sizeof(message),
+           "`a %s b %s c` compares the bool result of `a %s b` with `c`",
+           inner, op, inner);
+  snprintf(help, sizeof(help),
+           "to test both, write `a %s b && b %s c`; to compare the bool, "
+           "write `(a %s b) %s c`",
+           inner, op, inner, op);
+  error_reporter_add_warning_with_suggestion(
+      checker->error_reporter, ERROR_SEMANTIC, binop->left->location, message,
+      help);
+  error_reporter_set_last_code(checker->error_reporter, "M0137");
+}
+
 static Type *type_checker_comparison_result(TypeChecker *checker,
                                             SourceLocation location,
                                             const char *op, int is_equality,
                                             BinaryExpression *binop,
                                             Type *left_type, Type *right_type) {
   (void)is_equality;
+  type_checker_warn_chained_compare(checker, op, binop);
   type_checker_warn_mixed_sign_compare(checker, location, op, binop->left,
                                        left_type, binop->right, right_type);
   type_checker_warn_decided_compare(checker, location, op, binop->left,
@@ -6249,6 +6325,9 @@ Type *type_checker_check_binary_expression(TypeChecker *checker,
       type_checker_report_type_mismatch(checker, binop->right->location,
                                         "integer type", right_type->name);
       return NULL;
+    }
+    if (op[1] == '\0') {
+      type_checker_warn_loose_bitwise(checker, op, binop);
     }
     return binary_bits_type(checker, binop, left_type, right_type);
   }

@@ -6432,6 +6432,9 @@ ASTNode *parser_parse_primary_expression(Parser *parser) {
       return NULL;
     }
     parser->group_context = saved_group;
+    if (expr && expr->type == AST_BINARY_EXPRESSION && expr->data) {
+      ((BinaryExpression *)expr->data)->parenthesized = 1;
+    }
     return expr;
   }
   case TOKEN_LBRACKET:
@@ -7732,6 +7735,7 @@ ASTNode *parser_parse_var_declaration(Parser *parser) {
 
   parser_expect_statement_end(parser);
 
+  ast_widen_literal_arithmetic(type_name, initializer);
   ASTNode *var_decl =
       ast_create_var_declaration(var_name, type_name, initializer, location);
   if (var_decl && var_decl->data) {

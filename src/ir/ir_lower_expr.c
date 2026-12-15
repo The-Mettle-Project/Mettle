@@ -1816,7 +1816,7 @@ static int ir_lower_native_assert(IRLoweringContext *context,
   int ok;
   if (call->argument_count == 2) {
     BinaryExpression same = {call->arguments[0], call->arguments[1],
-                             (char *)"=="};
+                             (char *)"==", 0};
     ASTNode node;
     memset(&node, 0, sizeof(node));
     node.type = AST_BINARY_EXPRESSION;
@@ -4796,10 +4796,24 @@ static int ir_lower_new_expression(IRLoweringContext *context,
       return 0;
     }
 
-    if (!ir_emit_layout_bytes(context, function, element, &count,
+    Type *count_type = new_expression->count->resolved_type;
+    if (count_type && count_type->size > 0 && count_type->size < 8 &&
+        count.kind != IR_OPERAND_INT &&
+        !ir_widen_for_format(context, function, expression->location, &count,
+                             "int64", 0)) {
+      ir_operand_destroy(&pointer);
+      return 0;
+    }
+    if (!ir_emit_allocation_count_check(context, function,
+                                        expression->location, &count,
+                                        (long long)element->size) ||
+        !ir_emit_layout_bytes(context, function, element, &count,
                               expression->location, &bytes) ||
         !ir_emit_layout_storage(context, function, element, &bytes, &count,
-                                &pointer, expression->location)) {
+                                &pointer, expression->location) ||
+        !ir_emit_allocation_result_check(context, function,
+                                         expression->location, &pointer,
+                                         &bytes)) {
       ir_operand_destroy(&count);
       ir_operand_destroy(&bytes);
       ir_operand_destroy(&pointer);

@@ -23,6 +23,7 @@ export extern fn srand(seed: int32) = "srand";
 
 extern fn proc_c_errno() -> int32* = "__error";
 extern fn proc_c_fork() -> int32 = "fork";
+extern fn proc_flush_streams(stream: rawptr) -> int32 = "fflush";
 extern fn proc_c_execve(path: uint8*, argv: uint8**, envp: uint8**) -> int32 = "execve";
 extern fn proc_c_exit_now(code: int32) = "_exit";
 extern fn proc_c_waitpid(pid: int32, status: int32*, options: int32) -> int32 = "waitpid";
@@ -485,6 +486,7 @@ export fn proc_spawn(opts: ProcOptions*, out: Proc*) -> int64 {
   if (opts->stderr == PROC_TO_STDOUT) { x.err_to_out = 1; }
   x.errw = f.ew;
 
+  proc_flush_streams((rawptr)0);
   var pid: int64 = proc_ret((int64)proc_c_fork());
   if (pid == 0) {
     proc_child(&x);

@@ -1,0 +1,13 @@
+import "std/io";
+const WIDE: int64 = 2147483647 * 2;
+const SHIFT: int64 = 1 << 40;
+const OVER: int32 = 2147483647 + 1;
+const UMAX: uint64 = (1 << 63) | 5;
+fn main() -> int32 {
+  var local: int64 = 1 << 40;
+  var later: int64 = 0;
+  later = 3000000000 + 3000000000;
+  var neg: int64 = -5 * 1000000000;
+  println("{WIDE} {SHIFT} {OVER} {UMAX} {local} {later} {neg}");
+  return 0;
+}

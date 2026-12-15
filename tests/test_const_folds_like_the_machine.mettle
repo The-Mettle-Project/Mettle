@@ -7,8 +7,9 @@
 //   (uint8)2 - (uint8)249   is 9,     folded to -247
 //   (int8)100 + (int8)100   is -56,   folded to 200
 //   (int8)100 * (int8)3     is 44,    folded to 300
-//   2147483647 + 1          is        -2147483648 (an untyped integer literal
-//                                     is int32), folded to 2147483648
+//   (int32)2147483647 + 1   is        -2147483648, folded to 2147483648
+//   2147483647 + 1 into an int64 const computes at 64 bits
+//                                     (type.int.literal.wide): 2147483648
 //   (uint8)1 << (uint8)9    is 2      (the count masks to the operand's
 //                                     width), folded to 512 then cut to 0
 //
@@ -74,7 +75,7 @@ fn main(argc: int32, argv: cstring*) -> int32 {
   if (ADD != (int64)(-56)) { wrong = wrong + 2; }
   if (MUL != (int64)(44)) { wrong = wrong + 4; }
   if (OVF != (int64)(-2147483648)) { wrong = wrong + 8; }
-  if (LIT != (int64)(-2147483648)) { wrong = wrong + 16; }
+  if (LIT != (int64)(2147483648)) { wrong = wrong + 16; }
   if (NEG != (int64)(-128)) { wrong = wrong + 32; }
   if (NOT != (int64)(252)) { wrong = wrong + 64; }
   if (NARROW != (uint8)(9)) { wrong = wrong + 128; }

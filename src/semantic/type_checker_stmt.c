@@ -473,13 +473,32 @@ static int type_checker_condition_is_constant_true(const ASTNode *condition) {
   return 0;
 }
 
+static int type_checker_arm_ends_in_noreturn(TypeChecker *checker,
+                                             const ASTNode *arm) {
+  const ASTNode *last = arm;
+  while (last && last->type == AST_PROGRAM && last->child_count > 0) {
+    last = last->children[last->child_count - 1];
+  }
+  if (!last || last->type != AST_FUNCTION_CALL || !last->data) {
+    return 0;
+  }
+  const CallExpression *call = (const CallExpression *)last->data;
+  if (!call->function_name || call->object || call->is_indirect_call) {
+    return 0;
+  }
+  Symbol *symbol =
+      symbol_table_lookup(checker->symbol_table, call->function_name);
+  return symbol && symbol->kind == SYMBOL_FUNCTION && symbol->is_noreturn;
+}
+
 static void type_checker_if_join_arm(TypeChecker *checker,
                                      unsigned char *joined, size_t joined_count,
                                      ASTNode *arm) {
   unsigned char *arm_state = NULL;
   size_t arm_count = 0;
 
-  if (!joined || !arm || type_checker_statement_guarantees_termination(arm)) {
+  if (!joined || !arm || type_checker_statement_guarantees_termination(arm) ||
+      type_checker_arm_ends_in_noreturn(checker, arm)) {
     return;
   }
   arm_state = type_checker_init_tracker_capture(checker, &arm_count);
@@ -1376,12 +1395,12 @@ static size_t case_value_set_room(size_t count) {
 static long long *case_values_with_set(size_t count, CaseValueSet *set) {
   size_t cap = case_value_set_room(count);
   long long *values =
-      malloc(count * sizeof(long long) + cap * sizeof(long long) + cap);
+      malloc(3 * count * sizeof(long long) + cap * sizeof(long long) + cap);
   if (!values) {
     return NULL;
   }
-  set->values = values + count;
-  set->used = (unsigned char *)(values + count + cap);
+  set->values = values + 3 * count;
+  set->used = (unsigned char *)(values + 3 * count + cap);
   set->mask = cap - 1u;
   memset(set->used, 0, cap);
   return values;
@@ -1446,8 +1465,93 @@ static int type_checker_check_switch_exhaustive(
   return 1;
 }
 
+static int switch_arm_breaks_out(const ASTNode *node, int nested) {
+  if (!node) {
+    return 0;
+  }
+  switch (node->type) {
+  case AST_BREAK_STATEMENT: {
+    const LoopControlStatement *jump = (const LoopControlStatement *)node->data;
+    return !nested && !(jump && jump->target_label);
+  }
+  case AST_LAMBDA_EXPRESSION:
+  case AST_FUNCTION_DECLARATION:
+    return 0;
+  case AST_WHILE_STATEMENT: {
+    const WhileStatement *loop = (const WhileStatement *)node->data;
+    return loop && switch_arm_breaks_out(loop->body, 1);
+  }
+  case AST_FOR_STATEMENT: {
+    const ForStatement *loop = (const ForStatement *)node->data;
+    return loop && switch_arm_breaks_out(loop->body, 1);
+  }
+  case AST_SWITCH_STATEMENT: {
+    const SwitchStatement *inner = (const SwitchStatement *)node->data;
+    for (size_t i = 0; inner && i < inner->case_count; i++) {
+      const CaseClause *clause =
+          inner->cases[i] ? (const CaseClause *)inner->cases[i]->data : NULL;
+      if (clause && switch_arm_breaks_out(clause->body, 1)) {
+        return 1;
+      }
+    }
+    return 0;
+  }
+  case AST_IF_STATEMENT: {
+    const IfStatement *branch = (const IfStatement *)node->data;
+    if (!branch) {
+      return 0;
+    }
+    if (switch_arm_breaks_out(branch->then_branch, nested) ||
+        switch_arm_breaks_out(branch->else_branch, nested)) {
+      return 1;
+    }
+    for (size_t i = 0; i < branch->else_if_count; i++) {
+      if (switch_arm_breaks_out(branch->else_ifs[i].body, nested)) {
+        return 1;
+      }
+    }
+    return 0;
+  }
+  case AST_MATCH_STATEMENT: {
+    const MatchStatement *match = (const MatchStatement *)node->data;
+    for (size_t i = 0; match && i < match->arm_count; i++) {
+      if (switch_arm_breaks_out(match->arms[i].body, nested)) {
+        return 1;
+      }
+    }
+    return 0;
+  }
+  case AST_VALUE_SCOPE: {
+    const ValueScope *scope = (const ValueScope *)node->data;
+    return scope && switch_arm_breaks_out(
+                        scope->body, nested || scope->kind == VALUE_SCOPE_LOOP);
+  }
+  default:
+    for (size_t i = 0; i < node->child_count; i++) {
+      if (switch_arm_breaks_out(node->children[i], nested)) {
+        return 1;
+      }
+    }
+    return 0;
+  }
+}
+
+static int type_checker_check_switch_arms(TypeChecker *checker,
+                                          ASTNode *statement,
+                                          unsigned char **joined_out);
+
 int type_checker_check_switch_statement(TypeChecker *checker,
-                                               ASTNode *statement) {
+                                        ASTNode *statement) {
+  unsigned char *joined = NULL;
+  int ok = type_checker_check_switch_arms(checker, statement, &joined);
+  free(joined);
+  return ok;
+}
+
+static int type_checker_check_switch_arms(TypeChecker *checker,
+                                          ASTNode *statement,
+                                          unsigned char **joined_out) {
+  int arms_break_out = 0;
   SwitchStatement *switch_stmt = (SwitchStatement *)statement->data;
   void *arms_join = checker->arms_join;
   checker->arms_join = NULL;
@@ -1485,6 +1589,7 @@ int type_checker_check_switch_statement(TypeChecker *checker,
 
   long long *case_values = NULL;
   size_t case_value_count = 0;
+  size_t case_range_count = 0;
   int seen_default = 0;
   CaseValueSet seen_values;
   memset(&seen_values, 0, sizeof(seen_values));
@@ -1661,7 +1766,68 @@ int type_checker_check_switch_statement(TypeChecker *checker,
           free(case_values);
           return 0;
         }
+        {
+          long long *ranges = case_values + switch_stmt->case_count;
+          const char *overlap = NULL;
+          long long other_low = 0;
+          long long other_high = 0;
+          for (size_t k = 0; !overlap && k < case_value_count; k++) {
+            if (case_values[k] >= case_value &&
+                case_values[k] <= case_high_value) {
+              overlap = "value";
+              other_low = other_high = case_values[k];
+            }
+          }
+          for (size_t k = 0; !overlap && k < case_range_count; k++) {
+            if (ranges[2 * k] <= case_high_value &&
+                case_value <= ranges[2 * k + 1]) {
+              overlap = "range";
+              other_low = ranges[2 * k];
+              other_high = ranges[2 * k + 1];
+            }
+          }
+          if (overlap) {
+            if (other_low == other_high) {
+              type_checker_set_error_at_location(
+                  checker, case_clause->value->location,
+                  "Case range '%lld..%lld' covers '%lld', which an earlier "
+                  "case already handles; the switch would run only the "
+                  "first",
+                  case_value, case_high_value, other_low);
+            } else {
+              type_checker_set_error_at_location(
+                  checker, case_clause->value->location,
+                  "Case range '%lld..%lld' overlaps the earlier range "
+                  "'%lld..%lld'; the switch would run only the first",
+                  case_value, case_high_value, other_low, other_high);
+            }
+            checker->switch_depth--;
+            free(init_snapshot);
+            free(case_values);
+            return 0;
+          }
+          ranges[2 * case_range_count] = case_value;
+          ranges[2 * case_range_count + 1] = case_high_value;
+          case_range_count++;
+        }
       } else {
+        {
+          long long *ranges = case_values + switch_stmt->case_count;
+          for (size_t k = 0; k < case_range_count; k++) {
+            if (case_value >= ranges[2 * k] &&
+                case_value <= ranges[2 * k + 1]) {
+              type_checker_set_error_at_location(
+                  checker, case_clause->value->location,
+                  "Case value '%lld' is already covered by the earlier range "
+                  "'%lld..%lld'; the switch would run only the range",
+                  case_value, ranges[2 * k], ranges[2 * k + 1]);
+              checker->switch_depth--;
+              free(init_snapshot);
+              free(case_values);
+              return 0;
+            }
+          }
+        }
         if (!case_value_set_add(&seen_values, case_value)) {
           type_checker_set_error_at_location(
               checker, case_clause->value->location,
@@ -1710,6 +1876,26 @@ int type_checker_check_switch_statement(TypeChecker *checker,
         return 0;
       }
     }
+    if (switch_arm_breaks_out(case_clause->body, 0)) {
+      arms_break_out = 1;
+    } else if (!type_checker_statement_guarantees_termination(
+                   case_clause->body) &&
+               !type_checker_arm_ends_in_noreturn(checker, case_clause->body)) {
+      size_t arm_count = 0;
+      unsigned char *arm_state =
+          type_checker_init_tracker_capture(checker, &arm_count);
+      if (arm_state && !*joined_out) {
+        *joined_out = arm_state;
+      } else if (arm_state) {
+        type_checker_init_tracker_join(*joined_out, arm_state,
+                                       arm_count < init_snapshot_count
+                                           ? arm_count
+                                           : init_snapshot_count);
+        free(arm_state);
+      } else {
+        arms_break_out = 1;
+      }
+    }
     type_checker_init_tracker_restore(checker, init_snapshot,
                                       init_snapshot_count);
   }
@@ -1717,6 +1903,10 @@ int type_checker_check_switch_statement(TypeChecker *checker,
   type_checker_init_tracker_restore(checker, init_snapshot,
                                     init_snapshot_count);
   free(init_snapshot);
+  if (seen_default && *joined_out && !arms_break_out) {
+    type_checker_init_tracker_restore(checker, *joined_out,
+                                      init_snapshot_count);
+  }
 
   if (!type_checker_check_switch_exhaustive(checker, statement, switch_type,
                                             seen_default, case_values,
@@ -2252,6 +2442,28 @@ static int type_checker_check_while(TypeChecker *checker, ASTNode *statement) {
     type_checker_init_tracker_restore(checker, init_snapshot,
                                       init_snapshot_count);
     free(init_snapshot);
+    if (!while_stmt->label && while_stmt->body &&
+        while_stmt->body->type == AST_PROGRAM &&
+        type_checker_condition_is_constant_true(while_stmt->condition)) {
+      for (size_t i = 0; i < while_stmt->body->child_count; i++) {
+        const ASTNode *step = while_stmt->body->children[i];
+        if (!step || switch_arm_breaks_out(step, 0)) {
+          break;
+        }
+        if (step->type == AST_ASSIGNMENT && step->data) {
+          const Assignment *assignment = (const Assignment *)step->data;
+          long long index =
+              assignment->variable_name && !assignment->target &&
+                      assignment->target_count == 0
+                  ? type_checker_init_tracker_find(checker,
+                                                   assignment->variable_name)
+                  : -1;
+          if (index >= 0 && (size_t)index < init_snapshot_count) {
+            checker->tracked_var_initialized[index] = 1;
+          }
+        }
+      }
+    }
 
     return 1;
 }
@@ -2418,6 +2630,159 @@ static int type_checker_check_barrier(TypeChecker *checker, ASTNode *statement) 
     return 1;
 }
 
+typedef struct {
+  int loops;
+  int switches;
+  int value_scopes;
+  const char *labels[32];
+  int label_count;
+} DeferEscape;
+
+static int defer_label_inside(const DeferEscape *scan, const char *label) {
+  for (int i = 0; i < scan->label_count; i++) {
+    if (scan->labels[i] && strcmp(scan->labels[i], label) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static const ASTNode *defer_escape(DeferEscape *scan, const ASTNode *node);
+
+static const ASTNode *defer_escape_loop(DeferEscape *scan, const char *label,
+                                        const ASTNode *body) {
+  const ASTNode *found;
+  int pushed = label && scan->label_count < 32;
+  if (pushed) {
+    scan->labels[scan->label_count++] = label;
+  }
+  scan->loops++;
+  found = defer_escape(scan, body);
+  scan->loops--;
+  if (pushed) {
+    scan->label_count--;
+  }
+  return found;
+}
+
+static const ASTNode *defer_escape(DeferEscape *scan, const ASTNode *node) {
+  const ASTNode *found = NULL;
+  if (!node) {
+    return NULL;
+  }
+  switch (node->type) {
+  case AST_RETURN_STATEMENT:
+    return node;
+  case AST_BREAK_STATEMENT:
+  case AST_CONTINUE_STATEMENT: {
+    const LoopControlStatement *jump = (const LoopControlStatement *)node->data;
+    if (jump && jump->target_label) {
+      return defer_label_inside(scan, jump->target_label) ? NULL : node;
+    }
+    if (node->type == AST_BREAK_STATEMENT) {
+      return scan->loops > 0 || scan->switches > 0 ? NULL : node;
+    }
+    return scan->loops > 0 ? NULL : node;
+  }
+  case AST_FALLTHROUGH_STATEMENT:
+    return scan->switches > 0 ? NULL : node;
+  case AST_YIELD_STATEMENT:
+    return scan->value_scopes > 0 ? NULL : node;
+  case AST_LAMBDA_EXPRESSION:
+  case AST_FUNCTION_DECLARATION:
+    return NULL;
+  case AST_WHILE_STATEMENT: {
+    const WhileStatement *loop = (const WhileStatement *)node->data;
+    return loop ? defer_escape_loop(scan, loop->label, loop->body) : NULL;
+  }
+  case AST_FOR_STATEMENT: {
+    const ForStatement *loop = (const ForStatement *)node->data;
+    return loop ? defer_escape_loop(scan, loop->label, loop->body) : NULL;
+  }
+  case AST_COMPTIME_FOR: {
+    const ComptimeForStatement *loop = (const ComptimeForStatement *)node->data;
+    return loop ? defer_escape(scan, loop->body) : NULL;
+  }
+  case AST_IF_STATEMENT: {
+    const IfStatement *branch = (const IfStatement *)node->data;
+    if (!branch) {
+      return NULL;
+    }
+    found = defer_escape(scan, branch->then_branch);
+    for (size_t i = 0; !found && i < branch->else_if_count; i++) {
+      found = defer_escape(scan, branch->else_ifs[i].body);
+    }
+    return found ? found : defer_escape(scan, branch->else_branch);
+  }
+  case AST_SWITCH_STATEMENT: {
+    const SwitchStatement *choice = (const SwitchStatement *)node->data;
+    scan->switches++;
+    for (size_t i = 0; choice && !found && i < choice->case_count; i++) {
+      const ASTNode *arm = choice->cases[i];
+      const CaseClause *clause =
+          arm ? (const CaseClause *)arm->data : NULL;
+      found = clause ? defer_escape(scan, clause->body) : NULL;
+    }
+    scan->switches--;
+    return found;
+  }
+  case AST_MATCH_STATEMENT: {
+    const MatchStatement *match = (const MatchStatement *)node->data;
+    for (size_t i = 0; match && !found && i < match->arm_count; i++) {
+      found = defer_escape(scan, match->arms[i].body);
+    }
+    return found;
+  }
+  case AST_VALUE_SCOPE: {
+    const ValueScope *scope = (const ValueScope *)node->data;
+    scan->value_scopes++;
+    found = scope ? defer_escape(scan, scope->body) : NULL;
+    scan->value_scopes--;
+    return found;
+  }
+  default:
+    for (size_t i = 0; !found && i < node->child_count; i++) {
+      found = defer_escape(scan, node->children[i]);
+    }
+    return found;
+  }
+}
+
+static int type_checker_refuse_defer_escape(TypeChecker *checker,
+                                            const ASTNode *body,
+                                            const char *keyword) {
+  DeferEscape scan;
+  const ASTNode *jump;
+  const char *word = "return";
+  memset(&scan, 0, sizeof(scan));
+  jump = defer_escape(&scan, body);
+  if (!jump) {
+    return 1;
+  }
+  switch (jump->type) {
+  case AST_BREAK_STATEMENT:
+    word = "break";
+    break;
+  case AST_CONTINUE_STATEMENT:
+    word = "continue";
+    break;
+  case AST_FALLTHROUGH_STATEMENT:
+    word = "fallthrough";
+    break;
+  case AST_YIELD_STATEMENT:
+    word = "yield";
+    break;
+  default:
+    break;
+  }
+  type_checker_set_error_at_location(
+      checker, jump->location,
+      "`%s` cannot leave a `%s` body; the %s runs while its scope is "
+      "already ending, so control cannot go anywhere else from it",
+      word, keyword, keyword);
+  return 0;
+}
+
 static int type_checker_check_errdefer(TypeChecker *checker, ASTNode *statement) {
     if (!checker->current_function) {
       type_checker_set_error_at_location(
@@ -2446,6 +2811,10 @@ static int type_checker_check_errdefer(TypeChecker *checker, ASTNode *statement)
       return 0;
     }
 
+    if (!type_checker_refuse_defer_escape(checker, defer_stmt->statement,
+                                          "errdefer")) {
+      return 0;
+    }
     return type_checker_check_statement(checker, defer_stmt->statement);
 }
 
@@ -2769,5 +3138,9 @@ static int type_checker_check_defer_statement(TypeChecker *checker,
     return 0;
   }
 
+  if (!type_checker_refuse_defer_escape(checker, defer_stmt->statement,
+                                        "defer")) {
+    return 0;
+  }
   return type_checker_check_statement(checker, defer_stmt->statement);
 }

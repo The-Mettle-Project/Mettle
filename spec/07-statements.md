@@ -230,13 +230,25 @@ fn main() -> int32 {
 }
 ```
 
-`stmt.assign.const` Assigning to a `const` is ill-formed.
+`stmt.assign.const` Assigning to a `const`, or to any element or field
+reached from it through arrays and struct values, is ill-formed. A write
+through a pointer that a `const` holds writes the pointed-to object and is not
+affected.
 
 ```mettle reject E0003
 fn main() -> int32 {
   const limit: int32 = 4;
   limit = 5;
   return limit;
+}
+```
+
+```mettle reject E0003
+const TABLE: int32[3] = [1, 2, 3];
+
+fn main() -> int32 {
+  TABLE[1] = 50;
+  return TABLE[1];
 }
 ```
 
@@ -630,7 +642,20 @@ other
 
 `stmt.switch.label` A case label is an integer constant expression or a
 range `lo..hi` of two such constants. In a case label the range includes
-`hi`, unlike `stmt.for.range`. Labels separated by commas share one body.
+`hi`, unlike `stmt.for.range`. Labels separated by commas share one body. Two
+labels of one switch that cover a common value make the switch ill-formed.
+
+```mettle reject E0003
+fn pick(n: int32) -> int32 {
+  switch (n) {
+    case 4..6: { return 1; }
+    case 5: { return 2; }
+    default: { return 0; }
+  }
+}
+
+fn main() -> int32 { return pick(5); }
+```
 
 ```mettle run
 import "std/io";
@@ -1048,6 +1073,23 @@ body saw 2
 first saw 1
 tally 1 holds 11
 deferred saw 1
+```
+
+`stmt.defer.jumps` A deferred statement runs while its scope is already
+ending, so control cannot leave it for anywhere else. A `return`, a
+`break` or `continue` whose loop encloses the `defer`, a `fallthrough`
+whose switch encloses it, or a `yield` whose value block encloses it, inside a
+`defer` or `errdefer` body, is ill-formed. A jump to a loop, switch or value
+block written inside the body is well-formed, and so is a `return` inside a
+lambda written inside the body.
+
+```mettle reject E0003
+fn main() -> int32 {
+  for i in 0..3 {
+    defer { break; }
+  }
+  return 0;
+}
 ```
 
 `stmt.defer.fault` Deferred statements do not run when execution ends in a

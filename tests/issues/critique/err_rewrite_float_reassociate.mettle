@@ -1,0 +1,7 @@
+import "std/io";
+rewrite reassoc(a: float64, b: float64, c: float64) -> float64 {
+  from (a + b) + c;
+  to a + (b + c);
+}
+@noinline fn f(a: float64, b: float64, c: float64) -> float64 { return (a + b) + c; }
+fn main() -> int32 { println("{f(1e20, -1e20, 1.0)}"); return 0; }

@@ -1108,7 +1108,14 @@ static void note_source_site(Ctx *ctx, EFn *efn, size_t bit) {
     snprintf(text, sizeof(text), "`%s` is declared `with %s`", name, effect);
   } else {
     const IRInstruction *insn = &efn->fn->instructions[site];
-    if (insn->op == IR_OP_CALL && insn->text && !find_fn(ctx, insn->text)) {
+    if (insn->op == IR_OP_CALL && insn->text && !find_fn(ctx, insn->text) &&
+        strncmp(insn->text, "mettle_string_", 14) == 0) {
+      snprintf(text, sizeof(text),
+               "`%s` builds a string here, and building a string allocates "
+               "its bytes; format into a buffer the caller passes in",
+               name);
+    } else if (insn->op == IR_OP_CALL && insn->text &&
+               !find_fn(ctx, insn->text)) {
       snprintf(text, sizeof(text),
                "`%s` calls `%s` here, which is outside the program and "
                "declares no effects, so it may perform '%s'; declare it "

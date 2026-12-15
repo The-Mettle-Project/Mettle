@@ -12212,14 +12212,37 @@ static int compile_stage_check_done(CompileContext *ctx) {
     return COMPILE_CONTINUE;
   }
   int warnings = error_reporter_get_warning_count(ctx->error_reporter);
+  int unverified = 0;
   if (ctx->error_reporter->count > 0) {
     error_reporter_print_errors(ctx->error_reporter);
+  }
+  if (ctx->program && ctx->program->type == AST_PROGRAM &&
+      ctx->program->data) {
+    Program *prog = (Program *)ctx->program->data;
+    for (size_t i = 0; i < prog->declaration_count; i++) {
+      ASTNode *decl = prog->declarations[i];
+      const FunctionDeclaration *fn =
+          decl && decl->type == AST_FUNCTION_DECLARATION
+              ? (const FunctionDeclaration *)decl->data
+              : NULL;
+      if (fn && (fn->is_noalloc || fn->is_inline_contract) &&
+          decl->location.filename && ctx->input_filename &&
+          strcmp(decl->location.filename, ctx->input_filename) == 0) {
+        unverified++;
+      }
+    }
   }
   if (warnings > 0) {
     printf("%s: no errors, %d warning%s\n", ctx->input_filename, warnings,
            warnings == 1 ? "" : "s");
   } else {
     printf("%s: no errors\n", ctx->input_filename);
+  }
+  if (unverified > 0) {
+    printf("%s: %d `@noalloc`/`@inline!` contract%s not checked; run "
+           "`mettle --build -O` to check %s\n",
+           ctx->input_filename, unverified, unverified == 1 ? "" : "s",
+           unverified == 1 ? "it" : "them");
   }
   return 0;
 }

@@ -377,6 +377,17 @@ static void rw_strip_side_prefix(char *text) {
   }
 }
 
+static int rw_function_uses_float(const IRFunction *fn) {
+  for (size_t i = 0; fn && i < fn->instruction_count; i++) {
+    const IRInstruction *insn = &fn->instructions[i];
+    if (insn->is_float || insn->lhs.kind == IR_OPERAND_FLOAT ||
+        insn->rhs.kind == IR_OPERAND_FLOAT) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static int rw_self_check(RwRule *rule) {
   IRFunction *from = rule->from.fn;
   IRFunction *to = rule->to.fn;
@@ -418,9 +429,11 @@ static int rw_self_check(RwRule *rule) {
                     rule->name);
     return 0;
   }
+  ir_verify_set_exact_floats(1);
   IRVerifyRewriteVerdict verdict = ir_verify_check_rewrite_probed(
       g_program, to, before, rule->where, &rule->guard_hits, probes,
       probe_count, why, sizeof(why), cex, sizeof(cex), skip, sizeof(skip));
+  ir_verify_set_exact_floats(0);
   ir_verify_snapshot_free(before);
   rule->checked_runs = ir_verify_last_input_run_count();
   if (refuted && verdict != IR_VERIFY_REWRITE_DIVERGED) {
@@ -447,6 +460,17 @@ static int rw_self_check(RwRule *rule) {
   }
   switch (verdict) {
   case IR_VERIFY_REWRITE_VALIDATED:
+    if (rw_function_uses_float(from) || rw_function_uses_float(to)) {
+      const char *file =
+          from->location.filename ? from->location.filename : "?";
+      fprintf(stderr,
+              "%s:%zu:%zu: warning: rewrite `%s` is applied unproved: the SMT "
+              "solver could not decide it, and `from` and `to` agreed bit for "
+              "bit on %d generated inputs, infinities, NaN and signed zeros "
+              "among them\n",
+              file, from->location.line, from->location.column, rule->name,
+              ir_verify_last_input_run_count());
+    }
     return 1;
   case IR_VERIFY_REWRITE_DIVERGED: {
     rw_strip_side_prefix(cex);

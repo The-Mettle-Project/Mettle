@@ -2928,6 +2928,13 @@ int meta_stage_fold_constants(ASTNode *program, ErrorReporter *reporter,
     } else {
       literal = ast_create_number_literal(folded->init_bits,
                                           var->initializer->location, 10);
+      if (literal && (long long)folded->init_bits < 0 && var->type_name) {
+        ASTNode *typed = ast_create_cast_expression(
+            var->type_name, literal, var->initializer->location);
+        if (typed) {
+          literal = typed;
+        }
+      }
     }
     if (!literal) {
       continue;

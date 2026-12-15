@@ -62,5 +62,6 @@ IRVerifyRewriteVerdict ir_verify_check_rewrite_probed(
     IRFunction *guard, int *guard_hits, const long long *probes,
     int probe_count, char *why, size_t why_capacity, char *counterexample,
     size_t cex_capacity, char *skip_reason, size_t skip_capacity);
+void ir_verify_set_exact_floats(int exact);
 
 #endif

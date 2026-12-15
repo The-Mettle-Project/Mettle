@@ -1,0 +1,15 @@
+import "std/io";
+
+@noinline fn nowhere(k: int64) -> int32* { return (int32*)k; }
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  for i in 0..100000 { println("line {i}"); }
+  println("one");
+  println_err("two");
+  println("three");
+  print("four ");
+  if (argc > 5) { return 1; }
+  var p: int32* = nowhere((int64)argc - 1);
+  println("{*p}");
+  return 0;
+}

@@ -1,0 +1,27 @@
+import "std/io";
+
+fn counter() -> int32 {
+  var count: int32 = 0;
+  var inc = fn() -> int32 { count = count + 1; return count; };
+  inc();
+  return count;
+}
+
+fn stale() -> int32 {
+  var base: int32 = 1;
+  var add = fn(x: int32) -> int32 { return x + base; };
+  base = 100;
+  return add(1);
+}
+
+fn private_state() -> int32 {
+  var n: int32 = 0;
+  var next = fn() -> int32 { n = n + 1; return n; };
+  next();
+  return next();
+}
+
+fn main() -> int32 {
+  println("{counter()} {stale()} {private_state()}");
+  return 0;
+}

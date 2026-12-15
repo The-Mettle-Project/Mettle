@@ -1,0 +1,11 @@
+import "std/io";
+struct P { x: int32; y: int32; }
+const ORIGIN: P = { x: 1, y: 2 };
+var G: P = { x: 1, y: 2 };
+fn main() -> int32 {
+  G.x = 4;
+  var q: P* = &G;
+  q.y = 5;
+  ORIGIN.x = 9;
+  return 0;
+}

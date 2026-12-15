@@ -30,6 +30,7 @@ export extern fn rand() -> int32 = "rand";
 export extern fn srand(seed: int32) = "srand";
 
 extern fn proc_w_error() -> uint32 = "GetLastError";
+extern fn proc_flush_streams(stream: rawptr) -> int32 = "fflush";
 extern fn proc_w_create_process(app: uint8*, cmd: uint8*, psa: uint8*, tsa: uint8*, inherit: int32, flags: uint32, env: uint8*, dir: uint8*, si: uint8*, pi: uint8*) -> int32 = "CreateProcessA";
 extern fn proc_w_create_pipe(rd: int64*, wr: int64*, sa: uint8*, size: uint32) -> int32 = "CreatePipe";
 extern fn proc_w_set_inherit(h: int64, mask: uint32, flags: uint32) -> int32 = "SetHandleInformation";
@@ -376,6 +377,7 @@ export fn proc_spawn(opts: ProcOptions*, out: Proc*) -> int64 {
     // PROCESS_INFORMATION is 24 bytes: process handle, thread handle, ids.
     var pi: uint8[24];
     for i in 0..24 { pi[i] = (uint8)0; }
+    proc_flush_streams((rawptr)0);
     if (proc_w_create_process((uint8*)0, cmd, (uint8*)0, (uint8*)0, 1, (uint32)0, envblock, dir, &si[0], &pi[0]) == 0) {
       r = proc_fail();
     } else {

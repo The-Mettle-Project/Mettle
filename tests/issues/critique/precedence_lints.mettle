@@ -1,0 +1,15 @@
+import "std/io";
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  var m: int32 = argc + 5;
+  var a: int32 = 1;
+  var b: int32 = 2;
+  var c: int32 = 3;
+  if (m & 4 == 4) { println("bit"); }
+  if (a < b < c) { println("chain"); }
+  if ((m & 4) == 4) { println("masked"); }
+  var quiet: int32 = m & (a == 1);
+  var both: bool = a < b && b < c;
+  println("{quiet} {both}");
+  return 0;
+}

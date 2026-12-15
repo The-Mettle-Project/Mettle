@@ -1,0 +1,9 @@
+import "std/io";
+fn first(s: string) -> uint8* { return s.chars; }
+fn main() -> int32 {
+  var n: int32 = 42;
+  var p: uint8* = first("value-{n}");
+  var noise: string = "XXXXXXXXXXXX-{n}";
+  println("{(char)p[0]}{(char)p[1]}{(char)p[2]} {noise}");
+  return 0;
+}

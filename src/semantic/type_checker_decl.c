@@ -1896,6 +1896,86 @@ static int type_checker_settle_inferred_binding(
                                           current_scope, var_type_io);
 }
 
+static int signed_integer_bits(const Type *type) {
+  switch (type ? type->kind : TYPE_VOID) {
+  case TYPE_INT8: return 8;
+  case TYPE_INT16: return 16;
+  case TYPE_INT32: return 32;
+  case TYPE_INT64: return 64;
+  default: return 0;
+  }
+}
+
+static void type_checker_warn_global_constant_wrap(TypeChecker *checker,
+                                                   ASTNode *expression,
+                                                   int depth) {
+  if (!expression || depth > 64 || !checker->error_reporter) {
+    return;
+  }
+  for (size_t i = 0; i < expression->child_count; i++) {
+    type_checker_warn_global_constant_wrap(checker, expression->children[i],
+                                           depth + 1);
+  }
+  if (expression->type != AST_BINARY_EXPRESSION || !expression->data) {
+    return;
+  }
+  BinaryExpression *binary = (BinaryExpression *)expression->data;
+  int bits = signed_integer_bits(expression->resolved_type);
+  long long left = 0;
+  long long right = 0;
+  long long result = 0;
+  int wraps;
+  if (!bits || !binary->operator || binary->operator[1] != '\0' ||
+      (binary->operator[0] != '+' && binary->operator[0] != '-' &&
+       binary->operator[0] != '*') ||
+      !signed_integer_bits(binary->left ? binary->left->resolved_type : NULL) ||
+      !signed_integer_bits(binary->right ? binary->right->resolved_type
+                                         : NULL) ||
+      !type_checker_eval_integer_constant_with_checker(checker, binary->left,
+                                                       &left) ||
+      !type_checker_eval_integer_constant_with_checker(checker, binary->right,
+                                                       &right)) {
+    return;
+  }
+  wraps = binary->operator[0] == '+'   ? __builtin_add_overflow(left, right, &result)
+          : binary->operator[0] == '-' ? __builtin_sub_overflow(left, right, &result)
+                                       : __builtin_mul_overflow(left, right, &result);
+  if (!wraps && bits < 64) {
+    long long limit = 1LL << (bits - 1);
+    wraps = result < -limit || result >= limit;
+  }
+  if (!wraps) {
+    return;
+  }
+  char message[512];
+  char help[256];
+  snprintf(message, sizeof(message),
+           "The constant `%lld %s %lld` does not fit `%s` and wraps", left,
+           binary->operator, right, expression->resolved_type->name);
+  if (bits < 64) {
+    snprintf(help, sizeof(help),
+             "write one operand with a cast to a wider type, for example "
+             "`(int64)%lld`, and declare the constant that wide",
+             left);
+  } else {
+    snprintf(help, sizeof(help),
+             "no wider integer exists; write it in `uint64` if the wrap is "
+             "intended");
+  }
+  error_reporter_add_warning_with_suggestion(checker->error_reporter,
+                                             ERROR_SEMANTIC,
+                                             expression->location, message,
+                                             help);
+  error_reporter_set_last_code(checker->error_reporter, "M0124");
+}
+
+static void type_checker_widen_literal_arithmetic(Type *destination,
+                                                  ASTNode *expression) {
+  if (destination && destination->name) {
+    ast_widen_literal_arithmetic(destination->name, expression);
+  }
+}
+
 static int type_checker_check_variable_initializer(
     TypeChecker *checker, ASTNode *declaration,
     VarDeclaration *var_decl, Scope *current_scope, Type **var_type_io,
@@ -1945,6 +2025,13 @@ static int type_checker_check_variable_initializer(
         return 0;
       }
       poisoned = 1;
+    }
+    if (init_type && current_scope && current_scope->type == SCOPE_GLOBAL &&
+        checker->error_reporter && checker->error_reporter->filename &&
+        declaration->location.filename &&
+        strcmp(declaration->location.filename,
+               checker->error_reporter->filename) == 0) {
+      type_checker_warn_global_constant_wrap(checker, var_decl->initializer, 0);
     }
     if (!poisoned &&
         !type_checker_settle_inferred_binding(checker, declaration, var_decl,
@@ -3463,9 +3550,67 @@ static int type_checker_check_member_assignment(
   return 1;
 }
 
+static int type_checker_refuse_constant_place(TypeChecker *checker,
+                                              ASTNode *target) {
+  ASTNode *node = target;
+  while (node) {
+    if (node->type == AST_MEMBER_ACCESS) {
+      MemberAccess *member = (MemberAccess *)node->data;
+      Type *object_type =
+          member && member->object
+              ? type_checker_infer_type(checker, member->object)
+              : NULL;
+      if (!object_type || object_type->kind == TYPE_POINTER ||
+          type_is_element_ref(object_type)) {
+        return 1;
+      }
+      node = member->object;
+    } else if (node->type == AST_INDEX_EXPRESSION) {
+      ArrayIndexExpression *index = (ArrayIndexExpression *)node->data;
+      Type *array_type = index && index->array
+                             ? type_checker_infer_type(checker, index->array)
+                             : NULL;
+      if (!array_type || array_type->kind != TYPE_ARRAY) {
+        return 1;
+      }
+      node = index->array;
+    } else if (node->type == AST_IDENTIFIER) {
+      Identifier *identifier = (Identifier *)node->data;
+      Symbol *symbol = identifier && identifier->name
+                           ? type_checker_resolve_identifier(checker,
+                                                             identifier)
+                           : NULL;
+      if (symbol && (symbol->is_immutable ||
+                     symbol->kind == SYMBOL_CONSTANT)) {
+        char message[512];
+        snprintf(message, sizeof(message),
+                 "'%s' is a constant; no part of it can be assigned to",
+                 identifier->name);
+        type_checker_error_help(
+            checker, target->location, identifier->name, message,
+            "assigned here",
+            "declare it with `var` where it is defined if it needs to "
+            "change, or copy it into a `var` and change the copy");
+        type_checker_note_declared_here(checker, symbol, "constant");
+        return 0;
+      }
+      return 1;
+    } else {
+      return 1;
+    }
+  }
+  return 1;
+}
+
 static int type_checker_check_target_assignment(
     TypeChecker *checker, Assignment *assignment, int *handled) {
   *handled = 1;
+  if (assignment->target &&
+      (assignment->target->type == AST_MEMBER_ACCESS ||
+       assignment->target->type == AST_INDEX_EXPRESSION) &&
+      !type_checker_refuse_constant_place(checker, assignment->target)) {
+    return 0;
+  }
   if (assignment->target) {
     if (assignment->target->type == AST_MEMBER_ACCESS) {
       MemberAccess *member = (MemberAccess *)assignment->target->data;
@@ -3693,6 +3838,10 @@ static int type_checker_process_assignment(TypeChecker *checker,
       return 0;
     }
 
+    if (!assignment->compound) {
+      type_checker_widen_literal_arithmetic(var_symbol->type,
+                                            assignment->value);
+    }
     checker->aggregate_target_type = var_symbol->type;
     Type *value_type = type_checker_infer_type(checker, assignment->value);
     checker->aggregate_target_type = NULL;

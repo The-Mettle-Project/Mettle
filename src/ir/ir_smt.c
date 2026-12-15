@@ -2275,9 +2275,21 @@ static void irs_step_load(IrsEnc *e, const IRInstruction *insn) {
   }
   SmtTerm addr = irs_read(e, &insn->lhs);
   irs_trap(e, irs_access_trap(e, addr, size));
-  irs_write(
-      e, &insn->dest,
-      irs_load_bytes(e, addr, size, insn->is_unsigned || insn->is_float));
+  if (insn->is_volatile) {
+    SmtTerm read = smt_fresh(e->ctx, "volatile@read",
+                             smt_bv_sort(e->ctx, (unsigned)size * 8u));
+    unsigned extra = 64u - (unsigned)size * 8u;
+    if (extra) {
+      read = insn->is_unsigned || insn->is_float
+                 ? smt_zext(e->ctx, read, extra)
+                 : smt_sext(e->ctx, read, extra);
+    }
+    irs_write(e, &insn->dest, read);
+  } else {
+    irs_write(
+        e, &insn->dest,
+        irs_load_bytes(e, addr, size, insn->is_unsigned || insn->is_float));
+  }
   if (insn->is_float) {
     irs_mark_fp(e, &insn->dest, size * 8);
   }
@@ -2365,6 +2377,15 @@ static void irs_step(IrsEnc *e, size_t pc) {
     irs_step_declare_local(e, insn);
     return;
   case IR_OP_ASSIGN:
+    if (insn->is_volatile && insn->lhs.kind == IR_OPERAND_SYMBOL &&
+        (insn->dest.kind == IR_OPERAND_TEMP ||
+         insn->dest.kind == IR_OPERAND_SYMBOL) &&
+        !(insn->dest.name && insn->lhs.name &&
+          strcmp(insn->dest.name, insn->lhs.name) == 0)) {
+      irs_step_assign(e, insn);
+      irs_write(e, &insn->dest, smt_fresh(ctx, "volatile@read", irs_word(ctx)));
+      return;
+    }
     irs_step_assign(e, insn);
     return;
   case IR_OP_BINARY:

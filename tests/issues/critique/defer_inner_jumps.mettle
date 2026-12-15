@@ -1,0 +1,26 @@
+import "std/io";
+
+var seen: int32 = 0;
+
+fn g() -> int32 {
+  defer {
+    for i in 0..5 {
+      if (i == 3) { break; }
+      if (i == 1) { continue; }
+      seen = seen + 10;
+    }
+    var k = fn() -> int32 { return 4; };
+    seen = seen + k();
+    switch (seen) {
+      case 24: { break; }
+      default: { seen = 0; }
+    }
+  }
+  return 1;
+}
+
+fn main() -> int32 {
+  var r: int32 = g();
+  println("{r} {seen}");
+  return 0;
+}

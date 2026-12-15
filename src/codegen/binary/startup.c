@@ -87,6 +87,18 @@ static int binary_write_elf_start_object(const char *path, int profile_runtime,
     }
   }
 
+  {
+    size_t flush_call_offset = 0;
+    if (!binary_emit_mov_reg_reg(&code, BINARY_GP_RBX, BINARY_GP_RAX) ||
+        !binary_emit_mov_reg_imm32_zero_extend(&code, BINARY_GP_RDI, 0) ||
+        !binary_emit_call_placeholder(&code, &flush_call_offset) ||
+        !binary_call_relocation_table_add(&relocations, "fflush",
+                                          flush_call_offset) ||
+        !binary_emit_mov_reg_reg(&code, BINARY_GP_RAX, BINARY_GP_RBX)) {
+      goto cleanup;
+    }
+  }
+
   if (!binary_emit_mov_reg_reg(&code, BINARY_GP_RDI, BINARY_GP_RAX) ||
       !binary_emit_mov_reg_imm32_zero_extend(&code, BINARY_GP_RAX, 231) ||
       !binary_emit_syscall(&code)) {
@@ -114,7 +126,8 @@ static int binary_write_elf_start_object(const char *path, int profile_runtime,
       !binary_emitter_append_bytes(emitter, text_section, code.data, code.size,
                                    NULL) ||
       !binary_emitter_declare_external(emitter, "main") ||
-      !binary_emitter_declare_external(emitter, "mettle_rt_startup")) {
+      !binary_emitter_declare_external(emitter, "mettle_rt_startup") ||
+      !binary_emitter_declare_external(emitter, "fflush")) {
     goto cleanup;
   }
 
@@ -216,6 +229,11 @@ static int binary_write_elf_arm64_start_object(const char *path,
     goto cleanup;
   }
 
+  if (!append_arm64_word(&code, arm64_movz(1, ARM64_X0, 0, 0)) ||
+      !append_arm64_call(&code, &relocations, "fflush")) {
+    goto cleanup;
+  }
+
   if (!append_arm64_word(&code,
                          arm64_mov_reg(0, ARM64_X0, ARM64_X20)) ||
       !append_arm64_word(&code, arm64_movz(1, ARM64_X8, 94, 0)) ||
@@ -244,7 +262,8 @@ static int binary_write_elf_arm64_start_object(const char *path,
       !binary_emitter_append_bytes(emitter, text_section, code.data, code.size,
                                    NULL) ||
       !binary_emitter_declare_external(emitter, "main") ||
-      !binary_emitter_declare_external(emitter, "mettle_rt_startup")) {
+      !binary_emitter_declare_external(emitter, "mettle_rt_startup") ||
+      !binary_emitter_declare_external(emitter, "fflush")) {
     goto cleanup;
   }
   if (stack_trace_init &&
@@ -358,6 +377,18 @@ int binary_write_program_startup_object_for_target(
     }
   }
 
+  {
+    size_t flush_call_offset = 0;
+    if (!binary_emit_mov_reg_reg(&code, BINARY_GP_RBX, BINARY_GP_RAX) ||
+        !binary_emit_mov_reg_imm32_zero_extend(&code, BINARY_GP_RCX, 0) ||
+        !binary_emit_call_placeholder(&code, &flush_call_offset) ||
+        !binary_call_relocation_table_add(&relocations, "fflush",
+                                          flush_call_offset) ||
+        !binary_emit_mov_reg_reg(&code, BINARY_GP_RAX, BINARY_GP_RBX)) {
+      goto cleanup;
+    }
+  }
+
   if (!binary_emit_mov_reg_reg(&code, BINARY_GP_RCX, BINARY_GP_RAX) ||
       !binary_emit_call_placeholder(&code, &exit_call_offset) ||
       !binary_call_relocation_table_add(&relocations, "ExitProcess",
@@ -388,6 +419,7 @@ int binary_write_program_startup_object_for_target(
                                    NULL) ||
       !binary_emitter_declare_external(emitter, "main") ||
       !binary_emitter_declare_external(emitter, "mettle_rt_startup") ||
+      !binary_emitter_declare_external(emitter, "fflush") ||
       !binary_emitter_declare_external(emitter, "ExitProcess")) {
     goto cleanup;
   }

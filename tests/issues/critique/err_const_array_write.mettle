@@ -1,0 +1,12 @@
+import "std/io";
+const TABLE: int32[3] = [1, 2, 3];
+struct P { x: int32; y: int32; }
+const ORIGIN: P = { x: 1, y: 2 };
+fn main() -> int32 {
+  TABLE[1] = 50;
+  ORIGIN.x = 9;
+  var p: int32* = &TABLE[0];
+  *p = 7;
+  println("{TABLE[0]} {TABLE[1]} {ORIGIN.x}");
+  return 0;
+}

@@ -1,0 +1,20 @@
+fn twice(reg: volatile uint32*) -> uint32 {
+  var a: uint32 = *reg;
+  var b: uint32 = *reg;
+  prove(a == b);
+  return a;
+}
+fn echo(reg: volatile uint32*) -> uint32 {
+  *reg = 5;
+  var r: uint32 = *reg;
+  prove(r == 5);
+  return r;
+}
+var flag: volatile int32 = 0;
+fn flagged() -> int32 {
+  flag = 3;
+  var f: int32 = flag;
+  prove(f == 3);
+  return f;
+}
+fn main() -> int32 { return 0; }

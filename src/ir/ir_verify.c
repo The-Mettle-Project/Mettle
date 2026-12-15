@@ -3,6 +3,7 @@
 #include "ir_smt.h"
 #include "../common.h"
 #include "optimizer/ir_optimize_internal.h"
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -681,6 +682,25 @@ static const double IRV_FLOAT_PROBES[] = {0.0,  -0.0, -1.0, 1e-30,
 #define IRV_FLOAT_PROBE_COUNT \
   ((int)(sizeof(IRV_FLOAT_PROBES) / sizeof(IRV_FLOAT_PROBES[0])))
 
+static MTLC_THREAD_LOCAL int g_rewrite_exact = 0;
+
+static const double IRV_EXACT_FLOAT_PROBES[] = {
+    INFINITY, -INFINITY, NAN,     -0.0,   0.0,     1e20,  -1e20, 1.0,
+    DBL_MAX,  -DBL_MAX,  5e-324,  0.1,    3.0,     -2.5,  1e-30, 65536.0,
+    0.5,      -7.0,      1e308,   -1e308, 3.4e38f, 1e-45, -1.0,  2.0};
+#define IRV_EXACT_FLOAT_PROBE_COUNT \
+  ((int)(sizeof(IRV_EXACT_FLOAT_PROBES) / sizeof(IRV_EXACT_FLOAT_PROBES[0])))
+
+void ir_verify_set_exact_floats(int exact) { g_rewrite_exact = exact != 0; }
+
+static double irv_float_probe(int ordinal, size_t p) {
+  if (g_rewrite_exact) {
+    return IRV_EXACT_FLOAT_PROBES[(ordinal + (int)p) %
+                                  IRV_EXACT_FLOAT_PROBE_COUNT];
+  }
+  return IRV_FLOAT_PROBES[(ordinal + (int)p) % IRV_FLOAT_PROBE_COUNT];
+}
+
 static int irv_setup_machine(IRInterpMachine *machine, IRFunction *shape,
                              const IRProgram *program,
                              const IRVParamInfo *params, size_t param_count,
@@ -697,10 +717,8 @@ static int irv_setup_machine(IRInterpMachine *machine, IRFunction *shape,
       break;
     case IRV_PARAM_FLOAT:
       args[p].i = 0;
-      args[p].f = probe_ordinal >= 0
-                      ? IRV_FLOAT_PROBES[(probe_ordinal + (int)p) %
-                                         IRV_FLOAT_PROBE_COUNT]
-                      : irv_float_arg(run, p);
+      args[p].f = probe_ordinal >= 0 ? irv_float_probe(probe_ordinal, p)
+                                     : irv_float_arg(run, p);
       args[p].is_float = 1;
       break;
     case IRV_PARAM_CSTRING: {
@@ -830,6 +848,12 @@ static int irv_setup_machine(IRInterpMachine *machine, IRFunction *shape,
 }
 
 static int irv_float_close(double a, double b) {
+  if (g_rewrite_exact) {
+    if (isnan(a) || isnan(b)) {
+      return isnan(a) && isnan(b);
+    }
+    return a == b && signbit(a) == signbit(b);
+  }
   if (a == b) {
     return 1;
   }

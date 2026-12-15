@@ -1,0 +1,4 @@
+import "std/io";
+fn neg(x: int64) -> int64 { return -x; }
+const A: int64 = neg(5);
+fn main() -> int32 { println("{A}"); return 0; }

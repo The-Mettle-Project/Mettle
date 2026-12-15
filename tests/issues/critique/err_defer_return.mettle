@@ -1,0 +1,7 @@
+import "std/io";
+fn f() -> int32 {
+  var r: int32 = 1;
+  defer { return 7; }
+  return r;
+}
+fn main() -> int32 { println("{f()}"); return 0; }

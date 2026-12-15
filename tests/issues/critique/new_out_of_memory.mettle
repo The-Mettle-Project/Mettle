@@ -1,0 +1,7 @@
+import "std/io";
+fn main() -> int32 {
+  var n: int64 = 288230376151711744;
+  var xs: int64[] = new int64[n];
+  println("{xs.length}");
+  return 0;
+}

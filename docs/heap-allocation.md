@@ -528,7 +528,7 @@ fn main() -> int32 {
 $ mettle run --leaks leak.mettle
 leaks: 2 blocks still allocated at exit, 4352 bytes
   4096 bytes in 1 block from realloc at leak.mettle:17 in main
-  256 bytes in 1 block from new at std/collections.mettle:32 in list_reserve<int64>, called from leak.mettle:8 in build_list
+  256 bytes in 1 block from new at std/collections.mettle:33 in list_reserve<int64>, called from leak.mettle:8 in build_list
 ```
 
 A block taken inside the standard library also names the line of your code

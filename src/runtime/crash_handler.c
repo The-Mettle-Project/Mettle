@@ -83,6 +83,7 @@ static int mettle_crash_handler_enter(void) {
     uintptr_t expected = 0;
     if (__atomic_compare_exchange_n(&g_runtime_debug_owner, &expected, self, 0,
                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+      (void)fflush(NULL);
       return 1;
     }
   }

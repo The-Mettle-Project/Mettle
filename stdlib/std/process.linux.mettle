@@ -21,6 +21,8 @@ export extern fn rand() -> int32 = "rand";
 
 export extern fn srand(seed: int32) = "srand";
 
+extern fn proc_flush_streams(stream: rawptr) -> int32 = "fflush";
+
 // What a child does with each of its standard streams.
 export const PROC_INHERIT = 0;     // share the parent's
 export const PROC_PIPE = 1;        // a pipe; the parent gets the other end
@@ -512,6 +514,7 @@ export fn proc_spawn(opts: ProcOptions*, out: Proc*) -> int64 {
   if (opts->stderr == PROC_TO_STDOUT) { x.err_to_out = 1; }
   x.errw = f.ew;
 
+  proc_flush_streams((rawptr)0);
   var pid: int64 = syscall(LINUX_SYS_CLONE, 17, 0, 0, 0, 0);   // SIGCHLD: a plain fork
   if (pid == 0) {
     proc_child(&x);

@@ -2934,6 +2934,22 @@ static void mem_walk_expr(MemCtx *ctx, ASTNode *expr) {
   case AST_VALUE_SCOPE:
     mem_walk_value_scope(ctx, (ValueScope *)expr->data);
     return;
+  case AST_LAMBDA_EXPRESSION: {
+    const FunctionDeclaration *lambda = (const FunctionDeclaration *)expr->data;
+    for (size_t i = 0; lambda && lambda->captured_names &&
+                       i < lambda->captured_count;
+         i++) {
+      MemLocal *captured = mem_find_local(ctx, lambda->captured_names[i]);
+      if (captured && captured->param_index >= 0) {
+        captured->escaped = 1;
+        mem_collect_param_store(ctx, captured);
+      }
+    }
+    for (size_t i = 0; i < expr->child_count; i++) {
+      mem_walk_expr(ctx, expr->children[i]);
+    }
+    return;
+  }
   default:
     for (size_t i = 0; i < expr->child_count; i++) {
       mem_walk_expr(ctx, expr->children[i]);
@@ -3997,6 +4013,16 @@ static void mem_walk_return(MemCtx *ctx, ASTNode *statement) {
       unsigned elsewhere = ctx->collect->stores_elsewhere;
       mem_collect_param_store(ctx, returned);
       ctx->collect->stores_elsewhere = elsewhere;
+    }
+  } else if (!returned) {
+    MemLocal *viewed = mem_expr_view_source(ctx, ret->value);
+    if (viewed) {
+      viewed->escaped = 1;
+      if (ctx->mode == MEM_MODE_SUMMARY && ctx->collect) {
+        unsigned elsewhere = ctx->collect->stores_elsewhere;
+        mem_collect_param_store(ctx, viewed);
+        ctx->collect->stores_elsewhere = elsewhere;
+      }
     }
   }
   if (!ctx->fn_returns_pointer) {
