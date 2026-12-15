@@ -5671,6 +5671,25 @@ static int mono_bind_arguments(MonoContext *ctx, ASTNode *node,
   return 1;
 }
 
+static void mono_bind_defaults(const GenericDef *def,
+                               const FunctionDeclaration *fd,
+                               MonoTypeBinding *bindings) {
+  for (size_t i = 0; fd->type_param_defaults && i < def->type_param_count;
+       i++) {
+    char **bound = calloc(i + 1, sizeof(char *));
+    int complete = bound != NULL;
+    for (size_t k = 0; complete && k < i; k++) {
+      bound[k] = bindings[k].bound;
+      complete = bound[k] != NULL;
+    }
+    if (complete && !bindings[i].bound && fd->type_param_defaults[i]) {
+      bindings[i].bound = mono_substitute_written(fd->type_param_defaults[i],
+                                                  def->type_params, bound, i);
+    }
+    free(bound);
+  }
+}
+
 static int mono_infer_call_type_args(MonoContext *ctx, ASTNode *node,
                                      MonoVarEnv *env, const char *expected) {
   CallExpression *call = (CallExpression *)node->data;
@@ -5704,6 +5723,7 @@ static int mono_infer_call_type_args(MonoContext *ctx, ASTNode *node,
     mono_bind_expected(call, def, fd, expected, bindings);
     ok = mono_bind_arguments(ctx, node, def, fd, 1, bindings, env);
   }
+  mono_bind_defaults(def, fd, bindings);
   for (size_t i = 0; ok && i < def->type_param_count; i++) {
     if (!bindings[i].bound) {
       char message[512];
