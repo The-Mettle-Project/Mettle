@@ -238,6 +238,33 @@ static int module_type_signed(const MtlcType *type) {
                   type->kind == MTLC_TYPE_INT64);
 }
 
+static void emit_extend_foreign_result(Arm64Emit *e, const MtlcType *type,
+                                       Arm64Reg reg) {
+  switch (type ? type->kind : MTLC_TYPE_INT64) {
+  case MTLC_TYPE_INT32:
+    arm64_emit_word(e, arm64_sxtw(reg, reg));
+    break;
+  case MTLC_TYPE_UINT32:
+    arm64_emit_word(e, arm64_mov_reg(0, reg, reg));
+    break;
+  case MTLC_TYPE_INT16:
+    arm64_emit_word(e, arm64_sxth(reg, reg));
+    break;
+  case MTLC_TYPE_UINT16:
+    arm64_emit_word(e, arm64_uxth(reg, reg));
+    break;
+  case MTLC_TYPE_INT8:
+    arm64_emit_word(e, arm64_sxtb(reg, reg));
+    break;
+  case MTLC_TYPE_UINT8:
+  case MTLC_TYPE_BOOL:
+    arm64_emit_word(e, arm64_uxtb(reg, reg));
+    break;
+  default:
+    break;
+  }
+}
+
 static void emit_load_sized(Arm64Emit *e, Arm64Reg dest, Arm64Reg address,
                             int size, int sign_extend) {
   switch (size) {
@@ -450,6 +477,16 @@ static int type_text_is_float_scalar(const char *t) {
 
 static int type_text_float_bits(const char *t) {
   return type_text_base_is(t, "float32") ? 32 : 64;
+}
+
+static int param_text_is_float(const char *t) {
+  return type_text_is_float_scalar(t) ||
+         (t && !strchr(t, '*') && !strchr(t, '[') &&
+          (type_text_base_is(t, "float16") || type_text_base_is(t, "bfloat16")));
+}
+
+static int param_text_float_bits(const char *t) {
+  return type_text_base_is(t, "float64") ? 64 : 32;
 }
 
 static int darwin_packs_stack_args(void);
@@ -886,10 +923,9 @@ static void build_float_set(const IRFunction *fn, const IRProgram *prog,
     }
   }
   for (size_t i = 0; i < fn->parameter_count; i++) {
-    if (fn->parameter_types &&
-        type_text_is_float_scalar(fn->parameter_types[i])) {
+    if (fn->parameter_types && param_text_is_float(fn->parameter_types[i])) {
       set_add_bits(fs, fn->parameter_names[i],
-                   type_text_float_bits(fn->parameter_types[i]));
+                   param_text_float_bits(fn->parameter_types[i]));
     }
   }
   for (size_t i = 0; i < fn->instruction_count; i++) {
@@ -1829,7 +1865,7 @@ static int call_arg_float_bits(const IRProgram *program,
                                const IRInstruction *call, size_t index) {
   const MtlcType *type = call_arg_type(program, call, index);
   if (type) {
-    return type->kind == MTLC_TYPE_FLOAT32 ? 32 : 64;
+    return type->kind == MTLC_TYPE_FLOAT64 ? 64 : 32;
   }
   return call->arguments[index].float_bits == 32 ? 32 : 64;
 }
@@ -2042,6 +2078,63 @@ static void aggregate_address(Arm64Emit *e, SlotMap *s, const IROperand *op,
   } else {
     emit_lea_local(e, dest, slot_off(s, op->name));
   }
+}
+
+static int aapcs_hfa_walk(const MtlcType *t, MtlcTypeKind *elem, int *count,
+                          size_t base, size_t *offsets) {
+  if (!t) {
+    return 0;
+  }
+  switch (t->kind) {
+  case MTLC_TYPE_FLOAT32:
+  case MTLC_TYPE_FLOAT64:
+    if (*count == 0) {
+      *elem = t->kind;
+    } else if (*elem != t->kind) {
+      return 0;
+    }
+    if (*count >= 4) {
+      return 0;
+    }
+    offsets[(*count)++] = base;
+    return 1;
+  case MTLC_TYPE_STRUCT:
+    if (t->field_count == 0 || !t->field_types || !t->field_offsets) {
+      return 0;
+    }
+    for (size_t i = 0; i < t->field_count; i++) {
+      if (!aapcs_hfa_walk(t->field_types[i], elem, count,
+                          base + t->field_offsets[i], offsets)) {
+        return 0;
+      }
+    }
+    return 1;
+  case MTLC_TYPE_ARRAY:
+    if (!t->base_type || t->array_size == 0) {
+      return 0;
+    }
+    for (size_t i = 0; i < t->array_size; i++) {
+      if (!aapcs_hfa_walk(t->base_type, elem, count,
+                          base + i * t->base_type->size, offsets)) {
+        return 0;
+      }
+    }
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+static int aapcs_hfa(const MtlcType *t, int *is_double, int *count,
+                     size_t offsets[4]) {
+  MtlcTypeKind elem = MTLC_TYPE_FLOAT32;
+  *count = 0;
+  if (!t || (t->kind != MTLC_TYPE_STRUCT && t->kind != MTLC_TYPE_ARRAY) ||
+      !aapcs_hfa_walk(t, &elem, count, 0, offsets) || *count < 1) {
+    return 0;
+  }
+  *is_double = elem == MTLC_TYPE_FLOAT64;
+  return t->size == (size_t)*count * (*is_double ? 8u : 4u);
 }
 
 static int fn_aggregate_return_size(const IRProgram *prog, const char *name) {
@@ -2282,6 +2375,194 @@ static int emit_call_arguments(Arm64Emit *e, SlotMap *slots,
   free(is_float);
   free(locations);
   return !e->error;
+}
+
+enum {
+  AAPCS_GP = 0,
+  AAPCS_VEC,
+  AAPCS_GP_PAIR,
+  AAPCS_HFA
+};
+
+typedef struct {
+  int kind;
+  int reg;
+  int is_double;
+  int count;
+  size_t offsets[4];
+  size_t size;
+} AapcsArg;
+
+static int emit_aapcs_external_arguments(Arm64Emit *e, SlotMap *slots,
+                                         const IRProgram *prog,
+                                         const StrSet *fs,
+                                         const IRInstruction *in) {
+  int count = (int)in->argument_count;
+  int ngrn = 0;
+  int nsrn = 0;
+  int composite = 0;
+  if (count <= 0 || count > 16) {
+    return -1;
+  }
+  AapcsArg plan[16];
+  memset(plan, 0, sizeof(plan));
+  for (int k = 0; k < count; k++) {
+    const MtlcType *t = call_arg_type(prog, in, (size_t)k);
+    AapcsArg *a = &plan[k];
+    if (t && type_is_aggregate(t)) {
+      a->size = mtlc_type_size(t);
+      if (in->arguments[k].kind != IR_OPERAND_SYMBOL) {
+        return -1;
+      }
+      if (aapcs_hfa(t, &a->is_double, &a->count, a->offsets)) {
+        if (nsrn + a->count > 8) {
+          return -1;
+        }
+        a->kind = AAPCS_HFA;
+        a->reg = nsrn;
+        nsrn += a->count;
+        composite = 1;
+        continue;
+      }
+      if (a->size > 8 && a->size <= 16) {
+        if (ngrn + 2 > 8) {
+          return -1;
+        }
+        a->kind = AAPCS_GP_PAIR;
+        a->reg = ngrn;
+        ngrn += 2;
+        composite = 1;
+        continue;
+      }
+    } else if (call_arg_is_float(prog, in, (size_t)k, fs)) {
+      if (nsrn >= 8) {
+        return -1;
+      }
+      a->kind = AAPCS_VEC;
+      a->reg = nsrn++;
+      a->is_double = call_arg_float_bits(prog, in, (size_t)k) != 32;
+      continue;
+    }
+    if (ngrn >= 8) {
+      return -1;
+    }
+    a->kind = AAPCS_GP;
+    a->reg = ngrn++;
+  }
+  if (!composite) {
+    return -1;
+  }
+  for (int k = 0; k < count && !e->error; k++) {
+    const IROperand *arg = &in->arguments[k];
+    AapcsArg *a = &plan[k];
+    switch (a->kind) {
+    case AAPCS_VEC:
+      load_float_operand(e, slots, fs, arg, a->is_double, a->reg, R_LHS);
+      break;
+    case AAPCS_GP_PAIR:
+      aggregate_address(e, slots, arg, R_RHS);
+      arm64_emit_word(e, arm64_ldr_imm(1, (Arm64Reg)(ARM64_X0 + a->reg),
+                                       R_RHS, 0));
+      arm64_emit_word(e, arm64_ldr_imm(1, (Arm64Reg)(ARM64_X0 + a->reg + 1),
+                                       R_RHS, 8));
+      break;
+    case AAPCS_HFA:
+      if (a->size > 8) {
+        aggregate_address(e, slots, arg, R_RHS);
+        for (int i = 0; i < a->count; i++) {
+          arm64_emit_word(e, arm64_ldr_fp(a->is_double, a->reg + i, R_RHS,
+                                          (int)a->offsets[i]));
+        }
+      } else {
+        load_call_argument(e, slots, prog, in, arg, R_LHS);
+        for (int i = 0; i < a->count; i++) {
+          if (a->offsets[i]) {
+            arm64_emit_word(e, arm64_lsr_imm(1, R_RHS, R_LHS,
+                                             (int)a->offsets[i] * 8));
+            arm64_emit_word(e, arm64_fmov_gp(a->is_double, a->reg + i, R_RHS));
+          } else {
+            arm64_emit_word(e, arm64_fmov_gp(a->is_double, a->reg + i, R_LHS));
+          }
+        }
+      }
+      break;
+    default:
+      load_call_argument(e, slots, prog, in, arg,
+                         (Arm64Reg)(ARM64_X0 + a->reg));
+      break;
+    }
+  }
+  return e->error ? 0 : 1;
+}
+
+static int aapcs_external_return_in_registers(const IRProgram *prog,
+                                              const IRInstruction *in) {
+  const IRModuleSymbol *callee = module_function(prog, in->text);
+  const MtlcType *t = callee ? callee->return_type : NULL;
+  int is_double = 0;
+  int count = 0;
+  size_t offsets[4];
+  if (!t || !type_is_aggregate(t)) {
+    return 0;
+  }
+  return aapcs_hfa(t, &is_double, &count, offsets) ||
+         (mtlc_type_size(t) > 8 && mtlc_type_size(t) <= 16);
+}
+
+static void emit_aapcs_external_return(Arm64Emit *e, SlotMap *slots,
+                                       const IRProgram *prog,
+                                       const AggMap *ag,
+                                       const IRInstruction *in) {
+  const IRModuleSymbol *callee = module_function(prog, in->text);
+  const MtlcType *t = callee ? callee->return_type : NULL;
+  int is_double = 0;
+  int count = 0;
+  size_t offsets[4];
+  size_t size = mtlc_type_size(t);
+  int in_memory = in->dest.kind == IR_OPERAND_SYMBOL &&
+                  agg_size_of(ag, in->dest.name) > 0;
+  int via_buffer = !in_memory && size > 8;
+  if (in_memory) {
+    aggregate_address(e, slots, &in->dest, R_RHS);
+  } else if (via_buffer) {
+    emit_lea_local(e, R_RHS, sret_buffer_for(slots, in));
+  }
+  if (aapcs_hfa(t, &is_double, &count, offsets)) {
+    if (in_memory || via_buffer) {
+      for (int i = 0; i < count; i++) {
+        arm64_emit_word(e, arm64_str_fp(is_double, i, R_RHS, (int)offsets[i]));
+      }
+      if (via_buffer) {
+        store_dest(e, slots, &in->dest, R_RHS);
+      }
+      return;
+    }
+    arm64_emit_word(e, arm64_fmov_to_gp(is_double, R_LHS, 0));
+    for (int i = 1; i < count; i++) {
+      arm64_emit_word(e, arm64_fmov_to_gp(is_double, R_RHS, i));
+      arm64_emit_word(e, arm64_lsl_imm(1, R_RHS, R_RHS, (int)offsets[i] * 8));
+      arm64_emit_word(e, arm64_orr_reg(1, R_LHS, R_LHS, R_RHS));
+    }
+    store_dest(e, slots, &in->dest, R_LHS);
+    return;
+  }
+  if (!in_memory && !via_buffer) {
+    store_dest(e, slots, &in->dest, ARM64_X0);
+    return;
+  }
+  arm64_emit_word(e, arm64_str_imm(1, ARM64_X0, R_RHS, 0));
+  if (size - 8 <= 1) {
+    arm64_emit_word(e, arm64_strb_imm(ARM64_X1, R_RHS, 8));
+  } else if (size - 8 <= 2) {
+    arm64_emit_word(e, arm64_strh_imm(ARM64_X1, R_RHS, 8));
+  } else if (size - 8 <= 4) {
+    arm64_emit_word(e, arm64_str_imm(0, ARM64_X1, R_RHS, 8));
+  } else {
+    arm64_emit_word(e, arm64_str_imm(1, ARM64_X1, R_RHS, 8));
+  }
+  if (via_buffer) {
+    store_dest(e, slots, &in->dest, R_RHS);
+  }
 }
 
 typedef struct {
@@ -2954,9 +3235,18 @@ static int encode_call_instruction(const Arm64Scope *scope,
       break;
     }
 
-    if (!emit_call_arguments(e, slots, prog, fs, in)) break;
+    int foreign = object && prog_fn_index(prog, in->text) < 0 &&
+                  call_stub_index(prog, in->text) < 0;
+    int planned = foreign
+                      ? emit_aapcs_external_arguments(e, slots, prog, fs, in)
+                      : -1;
+    if (planned == 0) break;
+    if (planned < 0 && !emit_call_arguments(e, slots, prog, fs, in)) break;
 
-    int callee_sret = fn_aggregate_return_size(prog, in->text);
+    int foreign_return =
+        foreign && aapcs_external_return_in_registers(prog, in);
+    int callee_sret =
+        foreign_return ? 0 : fn_aggregate_return_size(prog, in->text);
     if (callee_sret) {
       emit_lea_local(e, ARM64_X8, sret_buffer_for(slots, in));
     }
@@ -2984,7 +3274,9 @@ static int encode_call_instruction(const Arm64Scope *scope,
                          : 0;
       int resf = call_returns_float(prog, in, retf) ||
                  set_has(fs, in->dest.name);
-      if (callee_sret && dest_agg > 8) {
+      if (foreign_return) {
+        emit_aapcs_external_return(e, slots, prog, ag, in);
+      } else if (callee_sret && dest_agg > 8) {
         emit_lea_local(e, R_RHS, slot_off(slots, in->dest.name));
         arm64_emit_mov(e, 1, R_LHS, ARM64_X0);
         emit_fixed_copy(e, R_RHS, R_LHS,
@@ -2994,6 +3286,9 @@ static int encode_call_instruction(const Arm64Scope *scope,
         arm64_emit_word(e, arm64_fmov_to_gp(d, R_RES, 0));
         store_dest(e, slots, &in->dest, R_RES);
       } else {
+        if (prog_fn_index(prog, in->text) < 0) {
+          emit_extend_foreign_result(e, in->value_type, ARM64_X0);
+        }
         store_dest(e, slots, &in->dest, ARM64_X0);
       }
     }
@@ -3065,6 +3360,7 @@ static int encode_runtime_instruction(const Arm64Scope *scope,
         arm64_emit_word(e, arm64_fmov_to_gp(d, R_RES, 0));
         store_dest(e, slots, &in->dest, R_RES);
       } else {
+        emit_extend_foreign_result(e, in->value_type, ARM64_X0);
         store_dest(e, slots, &in->dest, ARM64_X0);
       }
     }
@@ -4566,7 +4862,7 @@ static int encode_function(Arm64Emit *e, const IRFunction *fn, LblMap *fns,
     }
     for (int i = 0; i < count; i++) {
       const char *type = fn->parameter_types ? fn->parameter_types[i] : NULL;
-      is_float[i] = type_text_is_float_scalar(type);
+      is_float[i] = param_text_is_float(type);
       stack_sizes[i] = stack_size_of_type_text(type);
     }
     if (!arm64_compute_arg_layout_packed(is_float, stack_sizes, count,
@@ -4582,7 +4878,7 @@ static int encode_function(Arm64Emit *e, const IRFunction *fn, LblMap *fns,
       if (location.kind == ARM64_ARG_IN_VEC_REGISTER) {
         const char *type =
             fn->parameter_types ? fn->parameter_types[i] : NULL;
-        int is_double = type_text_float_bits(type) == 64;
+        int is_double = param_text_float_bits(type) == 64;
         if (fp_home >= 0) {
           arm64_emit_word(e, arm64_fmov_reg(is_double, fp_home,
                                             (int)location.reg));

@@ -1,0 +1,129 @@
+var stack: uint64[2048];
+
+@naked fn _start() {
+    asm {
+        adrp x9, __mettle_bss_end
+        add x9, x9, :lo12:__mettle_bss_end
+        mov sp, x9
+        movz x0, #0x30, lsl #16
+        msr cpacr_el1, x0
+        isb
+        bl kernel_main
+    park:
+        wfe
+        b park
+    }
+}
+
+struct Hfa2 { x: float32; y: float32; }
+struct Hfa3d { x: float64; y: float64; z: float64; }
+struct Trio { a: int32; b: int32; c: int32; }
+struct Pair { a: int64; b: int64; }
+
+@naked fn c_sum_hfa2() {
+    asm {
+        fadd s0, s0, s1
+        ret
+    }
+}
+
+@naked fn c_sum_hfa3d() {
+    asm {
+        fadd d0, d0, d1
+        fadd d0, d0, d2
+        ret
+    }
+}
+
+@naked fn c_sum_trio() {
+    asm {
+        lsr x2, x0, #32
+        add w0, w0, w2
+        add w0, w0, w1
+        ret
+    }
+}
+
+@naked fn c_make_pair() {
+    asm {
+        movz x0, #7
+        movz x1, #9
+        ret
+    }
+}
+
+@naked fn c_make_hfa2() {
+    asm {
+        movz w9, #0x3fc0, lsl #16
+        fmov s0, w9
+        movz w9, #0x4020, lsl #16
+        fmov s1, w9
+        ret
+    }
+}
+
+@naked fn c_make_trio() {
+    asm {
+        movz x0, #1
+        movk x0, #2, lsl #32
+        movz x1, #3
+        ret
+    }
+}
+
+@naked fn c_mixed() {
+    asm {
+        fadd s0, s0, s1
+        fcvtzs w4, s0
+        add w0, w0, w4
+        add w0, w0, w1
+        add w0, w0, w2
+        lsr x5, x2, #32
+        add w0, w0, w5
+        add w0, w0, w3
+        ret
+    }
+}
+
+extern fn sum_hfa2(h: Hfa2) -> float32 = "c_sum_hfa2";
+extern fn sum_hfa3d(h: Hfa3d) -> float64 = "c_sum_hfa3d";
+extern fn sum_trio(t: Trio) -> int32 = "c_sum_trio";
+extern fn make_pair() -> Pair = "c_make_pair";
+extern fn make_hfa2() -> Hfa2 = "c_make_hfa2";
+extern fn make_trio() -> Trio = "c_make_trio";
+extern fn mixed(a: int32, h: Hfa2, b: int32, t: Trio) -> int32 = "c_mixed";
+
+fn putc(c: uint8) {
+  var uart: volatile uint32* = (volatile uint32*)0x09000000;
+  *uart = (uint32)c;
+}
+
+fn puts(s: string) {
+  for c in s { putc(c); }
+}
+
+fn power_off() {
+  asm {
+    movz x0, #0x0008
+    movk x0, #0x8400, lsl #16
+    hvc #0
+  }
+}
+
+fn kernel_main() {
+  puts("mettle aarch64 struct abi\n");
+  var h: Hfa2 = { x: 1.25, y: 2.5 };
+  if (sum_hfa2(h) == 3.75) { puts("hfa2 arg ok\n"); }
+  var d: Hfa3d = { x: 1.0, y: 2.0, z: 4.5 };
+  if (sum_hfa3d(d) == 7.5) { puts("hfa3d arg ok\n"); }
+  var t: Trio = { a: 10, b: 20, c: 30 };
+  if (sum_trio(t) == 60) { puts("trio arg ok\n"); }
+  var p: Pair = make_pair();
+  if (p.a == 7 && p.b == 9) { puts("pair return ok\n"); }
+  var r: Hfa2 = make_hfa2();
+  if (r.x == 1.5 && r.y == 2.5) { puts("hfa2 return ok\n"); }
+  var m: Trio = make_trio();
+  if (m.a == 1 && m.b == 2 && m.c == 3) { puts("trio return ok\n"); }
+  if (mixed(100, h, 1000, t) == 1163) { puts("mixed ok\n"); }
+  power_off();
+}

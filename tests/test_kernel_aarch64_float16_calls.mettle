@@ -1,0 +1,48 @@
+var stack: uint64[2048];
+
+@naked fn _start() {
+    asm {
+        adrp x9, __mettle_bss_end
+        add x9, x9, :lo12:__mettle_bss_end
+        mov sp, x9
+        movz x0, #0x30, lsl #16
+        msr cpacr_el1, x0
+        isb
+        bl kernel_main
+    park:
+        wfe
+        b park
+    }
+}
+
+fn putc(c: uint8) {
+  var uart: volatile uint32* = (volatile uint32*)0x09000000;
+  *uart = (uint32)c;
+}
+
+fn puts(s: string) {
+  for c in s { putc(c); }
+}
+
+fn power_off() {
+  asm {
+    movz x0, #0x0008
+    movk x0, #0x8400, lsl #16
+    hvc #0
+  }
+}
+
+@noinline fn twice(h: float16) -> float16 { return (float16)((float32)h * 2.0); }
+@noinline fn widen(h: float16) -> float32 { return (float32)h; }
+@noinline fn make(x: float32) -> float16 { return (float16)x; }
+@noinline fn mix(a: int32, h: float16, b: float32) -> float32 { return (float32)a + (float32)h + b; }
+
+fn kernel_main() {
+  puts("mettle aarch64 float16\n");
+  var h: float16 = (float16)1.5;
+  if (widen(h) == 1.5) { puts("arg ok\n"); }
+  if ((float32)make(2.25) == 2.25) { puts("return ok\n"); }
+  if ((float32)twice(h) == 3.0) { puts("round trip ok\n"); }
+  if (mix(1, h, 0.25) == 2.75) { puts("mixed ok\n"); }
+  power_off();
+}
