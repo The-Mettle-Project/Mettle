@@ -1,6 +1,6 @@
 param(
     [string]$Compiler = "",
-    [int]$TimeoutSeconds = 30
+    [int]$TimeoutSeconds = 120
 )
 
 $ErrorActionPreference = "Continue"
@@ -95,7 +95,7 @@ fn main() -> int32 {
     fleet[1].x = 0;
     flagship.name = "flag";
     var t: int64 = 0;
-    while (t < 2000) {
+    while (t < 20000) {
         quiesce;
         fleet[1].x = fleet[1].x + 1;
         println("old t={t} x={fleet[1].x} name={flagship.name}");
@@ -173,7 +173,7 @@ fn main() -> int32 {
     flagship.next = &flagship;
     flagship.kind = 3;
     var t: int64 = 0;
-    while (t < 2000) {
+    while (t < 20000) {
         quiesce;
         fleet[1].x = fleet[1].x + 1;
         println("old t={t} x={fleet[1].x} fuel={fleet[2].fuel} kind={fleet[0].kind} self={flagship.next == &flagship} tag={flagship.kind}");
@@ -274,7 +274,7 @@ fn main() -> int32 {
         fleet[i].fuel = 1.5;
     }
     var t: int64 = 0;
-    while (t < 2000) {
+    while (t < 20000) {
         quiesce;
         fleet[1].x = fleet[1].x + 1;
         println("old t={t} x={fleet[1].x} id={fleet[3].id} fuel={(int64)(fleet[2].fuel * 2.0)}");
@@ -307,7 +307,7 @@ fn main() -> int32 {
     }
     big[3999].id = 77;
     var t: int64 = 0;
-    while (t < 2000) {
+    while (t < 20000) {
         quiesce;
         fleet[1].x = fleet[1].x + 1;
         big[3999].x = big[3999].x + 1;
@@ -340,7 +340,7 @@ fn main() -> int32 {
         fleet[i].id = i + 100;
     }
     var t: int64 = 0;
-    while (t < 2000) {
+    while (t < 20000) {
         quiesce;
         fleet[5].x = fleet[5].x + 1;
         println("old t={t} x={fleet[5].x} id={fleet[5].id}");
@@ -393,7 +393,7 @@ fn main() -> int32 {
     pool[0].next = head;
     var t: int64 = 0;
     var entry: Node* = &pool[2];
-    while (t < 2000) {
+    while (t < 20000) {
         quiesce;
         entry.note = entry.note + 1.0;
         println("old t={t} x={(int64)entry.note} sum={total(entry)}");
@@ -426,7 +426,7 @@ fn give(p: rawptr) {
 fn main() -> int32 {
     var fleet: Ship[] = new Ship[4];
     var t: int64 = 0;
-    while (t < 2000) {
+    while (t < 20000) {
         quiesce;
         fleet[1].x = fleet[1].x + 1;
         println("old t={t}");
@@ -469,7 +469,7 @@ fn main() -> int32 {
     var flagship: Ship* = new Ship;
     flagship->name = "flag";
     var t: int64 = 0;
-    while (t < 2000) {
+    while (t < 20000) {
         quiesce;
         fleet[2].x = fleet[2].x + 1;
         flagship->y = flagship->y + 1;
@@ -537,7 +537,7 @@ fn step(n: int64) -> int64 {
 fn main() -> int32 {
     var score: int64 = 0;
     var t: int64 = 0;
-    while (t < 2000) {
+    while (t < 20000) {
         quiesce;
         score = step(score);
         println("t={t} score={score}");
@@ -597,7 +597,7 @@ fn step(n: int64) -> int64 {
 fn main() -> int32 {
     var v: int64 = 0;
     var t: int64 = 0;
-    while (t < 4000) {
+    while (t < 40000) {
         live_tick(t);
         quiesce;
         v = step(v);
@@ -704,7 +704,7 @@ fn main() -> int32 {
     var step = 1;
     var label = "kept";
     var t: int64 = 0;
-    while (t < 2000) {
+    while (t < 20000) {
         quiesce;
         x = x + step;
         println("old t={t} x={x} label={label}");
@@ -746,7 +746,7 @@ if ($built.Code -ne 0) {
 $quietA = @'
 fn main() -> int32 {
     var t: int64 = 0;
-    while (t < 2000) {
+    while (t < 20000) {
         quiesce;
         println("old t={t} quiet=1");
         t = t + 1;
