@@ -1606,22 +1606,16 @@ typedef struct {
   unsigned bound_count;
   unsigned bound_cap;
   SmtMap added;
-  uint32_t stamp;
+  SmtMap top;
 } SmtFreeVars;
 
 static void smt_free_vars_rec(SmtCtx *ctx, SmtTerm t, SmtFreeVars *fv) {
   const SmtNode *n = &ctx->nodes[t];
-  if (fv->bound_count == 0) {
-    if (smt_mark_test_set(ctx, t, fv->stamp)) {
-      return;
-    }
-  } else {
-    SmtMap *seen = &fv->seen[fv->bound_count - 1u];
-    if (smt_map_get(seen, t)) {
-      return;
-    }
-    smt_map_put(seen, t, 1);
+  SmtMap *seen = fv->bound_count ? &fv->seen[fv->bound_count - 1u] : &fv->top;
+  if (smt_map_get(seen, t)) {
+    return;
   }
+  smt_map_put(seen, t, 1);
   if (n->kind == SMT_K_VAR) {
     for (unsigned i = 0; i < fv->bound_count; i++) {
       if (fv->bound[i] == t) {
@@ -1668,11 +1662,12 @@ unsigned smt_term_free_vars(SmtCtx *ctx, SmtTerm t, SmtTerm *out,
   fv.bound_count = 0;
   fv.bound_cap = 0;
   smt_map_init(&fv.added);
-  fv.stamp = smt_mark_begin(ctx);
+  smt_map_init(&fv.top);
   smt_free_vars_rec(ctx, t, &fv);
   free(fv.bound);
   free(fv.seen);
   smt_map_free(&fv.added);
+  smt_map_free(&fv.top);
   return fv.count;
 }
 
