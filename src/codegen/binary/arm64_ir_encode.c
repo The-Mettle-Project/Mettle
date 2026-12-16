@@ -2504,6 +2504,11 @@ static int emit_aapcs_external_arguments(Arm64Emit *e, SlotMap *slots,
   return e->error ? 0 : 1;
 }
 
+static int aapcs_foreign_callee(const IRProgram *prog, const char *name) {
+  return prog_fn_index(prog, name) < 0 && call_stub_index(prog, name) < 0 &&
+         !(name && strncmp(name, "mettle_", 7) == 0);
+}
+
 static int aapcs_external_return_in_registers(const IRProgram *prog,
                                               const IRInstruction *in) {
   const IRModuleSymbol *callee = module_function(prog, in->text);
@@ -3244,8 +3249,7 @@ static int encode_call_instruction(const Arm64Scope *scope,
       break;
     }
 
-    int foreign = object && prog_fn_index(prog, in->text) < 0 &&
-                  call_stub_index(prog, in->text) < 0;
+    int foreign = object && aapcs_foreign_callee(prog, in->text);
     int planned = foreign
                       ? emit_aapcs_external_arguments(e, slots, prog, fs, in)
                       : -1;
