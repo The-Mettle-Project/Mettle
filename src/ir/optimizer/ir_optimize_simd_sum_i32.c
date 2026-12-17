@@ -121,7 +121,7 @@ int ir_label_is_while_header(const char *label) {
       strncmp(label, "ir_for_cond_", 12) == 0) {
     return 1;
   }
-  const char *inlined = strstr(label, "_lbl_ir_");
+  const char *inlined = mettle_text_find(label, "_lbl_ir_");
   return inlined && (strncmp(inlined + 8, "while_", 6) == 0 ||
                      strncmp(inlined + 8, "for_cond_", 9) == 0);
 }

@@ -1922,9 +1922,9 @@ static int re_label_is_loop_header(const char *text) {
     return 0;
   }
   return strncmp(text, "ir_while_", 9) == 0 ||
-         strstr(text, "_lbl_ir_while_") != NULL ||
+         mettle_text_find(text, "_lbl_ir_while_") != NULL ||
          strncmp(text, "ir_for_cond_", 12) == 0 ||
-         strstr(text, "_lbl_ir_for_cond_") != NULL;
+         mettle_text_find(text, "_lbl_ir_for_cond_") != NULL;
 }
 
 static size_t re_loop_latch(const IRFunction *function, size_t header) {

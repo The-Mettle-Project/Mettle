@@ -178,6 +178,26 @@ int mettle_name_hash(const char *str, unsigned int *hash, size_t *length) {
   return 0;
 }
 
+const char *mettle_text_find(const char *text, const char *needle) {
+  char first = needle[0];
+  if (!first) {
+    return text;
+  }
+  for (const char *p = text; *p; p++) {
+    size_t k = 1;
+    if (*p != first) {
+      continue;
+    }
+    while (needle[k] && p[k] == needle[k]) {
+      k++;
+    }
+    if (!needle[k]) {
+      return p;
+    }
+  }
+  return NULL;
+}
+
 const char *mettle_env_once(MettleEnvOnce *once, const char *name) {
   if (!__atomic_load_n(&once->read, __ATOMIC_ACQUIRE)) {
     __atomic_store_n(&once->value, getenv(name), __ATOMIC_RELEASE);

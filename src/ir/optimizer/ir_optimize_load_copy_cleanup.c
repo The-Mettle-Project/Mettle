@@ -74,11 +74,11 @@ static int ir_cleanup_label_is_loop_header(const char *label) {
   if (!label) {
     return 0;
   }
-  if (strstr(label, "ir_for_cond_") != NULL) {
+  if (mettle_text_find(label, "ir_for_cond_") != NULL) {
     return 1;
   }
-  return strstr(label, "ir_while_") != NULL &&
-         strstr(label, "ir_while_end_") == NULL;
+  return mettle_text_find(label, "ir_while_") != NULL &&
+         mettle_text_find(label, "ir_while_end_") == NULL;
 }
 
 static size_t ir_cleanup_loop_latch(const IRFunction *function, size_t header,
