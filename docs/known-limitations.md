@@ -423,8 +423,9 @@ here and linking it there.
 
 ## RISC-V
 
-Only a test loader has run a RISC-V shared library or dynamic program. An
-`-O` or `--release` build gives the debugger no locations for locals. Loops
+glibc's `ld.so` loads rv64 lp64d shared libraries and dynamic programs. Only
+a test loader has run the rv64 lp64 and rv32 ilp32 ones. An `-O` or
+`--release` build gives the debugger no locations for locals. Loops
 in shapes other than the ones under [Vectors](riscv.md#vectors) are not
 vectorized.
 [What doesn't work yet](riscv.md#what-doesnt-work-yet) has the full list.

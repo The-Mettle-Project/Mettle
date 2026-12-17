@@ -37,7 +37,12 @@ and runs main.mettle and the run_*.mettle programs with `qemu -L prefix`,
 once looking names up through .gnu.hash and once through .hash
 (METTLE_LOADER_HASH=sysv). Each must print what the same sources print
 joined into one file and linked statically, on RISC-V and on x86-64.
-Without the emulator the programs do not run and the output says so.
+When a RISC-V glibc holds the loader the PT_INTERP of an ABI names, under
+$METTLE_RISCV_GLIBC or else /usr/riscv64-linux-gnu or /usr/riscv32-linux-gnu
+where gcc-riscv64-linux-gnu installs it, the same programs also run under
+that ld.so with `qemu -L root` and LD_LIBRARY_PATH naming the libraries,
+and must print the same. Without the emulator the programs do not run and
+the output says so.
 
 Last, requires a library reading an imported variable, a program reading a
 library's variable, a program taking a library function's address,
@@ -645,6 +650,25 @@ def user_qemu(xlen):
     return which(name, home, "qemu-riscv%d" % xlen)
 
 
+def glibc_root(target):
+    label, xlen = target[0], target[1]
+    for root in (os.environ.get("METTLE_RISCV_GLIBC", ""),
+                 "/usr/riscv%d-linux-gnu" % xlen):
+        if root and os.path.exists(root + LOADERS[label]):
+            return root
+    return None
+
+
+def run_under(qemu, prefix, exe, env):
+    try:
+        done = subprocess.run([qemu, "-L", str(prefix), str(exe)],
+                              capture_output=True, text=True, timeout=120,
+                              env=env)
+        return done.returncode, done.stdout + done.stderr
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return 127, str(error)
+
+
 def c_object(clang, target, source, out, pic):
     label, xlen, triple, march, mabi, flags = target
     command = [clang, "-O2", "-c", str(DIR / (source + ".c")), "-o",
@@ -721,14 +745,15 @@ def build_loader(target, root):
     return None
 
 
-def dynamic_run(target, work, clang, qemu):
+def dynamic_run(target, work, clang, qemu, glibc):
     label, xlen, triple, march, mabi, flags = target
     root = work / "root"
     problem = build_loader(target, root)
     if problem:
-        return [problem], 0
+        return [problem], 0, 0
     problems = []
     ran = 0
+    under_glibc = 0
     host = (label, 64, None, None, None, [])
     for prog, libs in RUNS:
         bad = None
@@ -768,13 +793,7 @@ def dynamic_run(target, work, clang, qemu):
                                                 " (%s)" % why if why else ""))
         for hash_table in ("gnu", "sysv"):
             env = dict(os.environ, METTLE_LOADER_HASH=hash_table)
-            try:
-                done = subprocess.run([qemu, "-L", str(root), str(exe)],
-                                      capture_output=True, text=True,
-                                      timeout=120, env=env)
-                code, out = done.returncode, done.stdout + done.stderr
-            except (OSError, subprocess.TimeoutExpired) as error:
-                code, out = 127, str(error)
+            code, out = run_under(qemu, root, exe, env)
             if code or out != want:
                 problems.append("%s through the loader (%s hash) exits %d "
                                 "and prints %r; linked statically it "
@@ -782,7 +801,17 @@ def dynamic_run(target, work, clang, qemu):
                                                out[:300], want))
             else:
                 ran += 1
-    return problems, ran
+        if glibc:
+            env = dict(os.environ, LD_LIBRARY_PATH=str(root / "lib"))
+            code, out = run_under(qemu, glibc, exe, env)
+            if code or out != want:
+                problems.append("%s under the glibc ld.so in %s exits %d "
+                                "and prints %r; linked statically it "
+                                "prints %r" % (prog, glibc, code, out[:300],
+                                               want))
+            else:
+                under_glibc += 1
+    return problems, ran, under_glibc
 
 
 def main():
@@ -820,7 +849,9 @@ def main():
                 print("not run %s: no qemu-riscv%d, so the programs did not "
                       "run" % (target[0], target[1]))
                 continue
-            problems, ran = dynamic_run(target, work, clang, qemu)
+            glibc = glibc_root(target)
+            problems, ran, under_glibc = dynamic_run(target, work, clang,
+                                                     qemu, glibc)
             for p in problems:
                 print("FAIL %s: %s" % (target[0], p))
             if not problems:
@@ -828,6 +859,13 @@ def main():
                       "the test loader under %s, each printing what it "
                       "prints linked statically and on x86-64" % (
                           target[0], ran // 2, os.path.basename(qemu)))
+                if glibc:
+                    print("ran %s: %d programs under the glibc ld.so in %s"
+                          % (target[0], under_glibc, glibc))
+                else:
+                    print("not run %s under glibc: no %s in "
+                          "$METTLE_RISCV_GLIBC or /usr/riscv%d-linux-gnu" % (
+                              target[0], LOADERS[target[0]], target[1]))
             failures += bool(problems)
         extra = refused(pathlib.Path(root)) + \
             refused_c(pathlib.Path(root), clang)

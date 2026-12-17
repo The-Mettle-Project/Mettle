@@ -5,8 +5,8 @@ for boards. It needs no assembler, linker, C library or vendor SDK. There are
 four targets:
 
 ```text
-riscv64-linux   a static ELF executable, or an object
-riscv32-linux   a static ELF executable, or an object
+riscv64-linux   an ELF executable, a shared library or an object
+riscv32-linux   an ELF executable, a shared library or an object
 riscv64-none    a flat image for a board
 riscv32-none    a flat image for a board
 ```
@@ -240,8 +240,7 @@ imports, exports, slots, relocations and calls equal what `ld.lld` links
 from the same objects. `ld.lld` also links a C program against a Mettle
 library.
 
-No RISC-V glibc is on the build machine, so the same tool runs the programs
-with a small loader written in Mettle,
+The same tool runs the programs with a small loader written in Mettle,
 `tests/riscv/linux/shared/loader.mettle`. It is built with `--pie` and put
 at the `PT_INTERP` path under a prefix that `qemu-riscv64 -L` or
 `qemu-riscv32 -L` reads. It maps each `DT_NEEDED` library, looks names up
@@ -254,7 +253,12 @@ through the PLT, function pointers made in a library, compared and called
 in the program, library data reached through the GOT of a C object, floats
 passed both ways, and a library that calls a second library. Each prints
 what the same sources print linked statically, on RISC-V and on x86-64.
-No glibc `ld.so` has loaded these files.
+
+When glibc's `ld.so` for the ABI is in `$METTLE_RISCV_GLIBC`, or in
+`/usr/riscv64-linux-gnu` where `gcc-riscv64-linux-gnu` installs it, the tool
+runs the five programs under that `ld.so` too, and each prints the same.
+Debian and Ubuntu ship RISC-V glibc for rv64 lp64d only, so the rv64 lp64
+and rv32 ilp32 programs run under the test loader alone.
 
 ## Position independent executables
 
@@ -530,9 +534,9 @@ rules no frame, spill or loop record to read. Rules over the program, its types
 and its borrows run as they do on x86-64.
 
 A `@parallel` loop on a board runs on one thread. Only the test loader has
-run a shared library or a dynamic program built for RISC-V. Mettle has no
-thread-local variables on any target. C objects linked into a Linux program
-can have them.
+run a shared library or a dynamic program built for rv64 lp64 or rv32 ilp32.
+Mettle has no thread-local variables on any target. C objects linked into a
+Linux program can have them.
 
 ## Where to read more
 
