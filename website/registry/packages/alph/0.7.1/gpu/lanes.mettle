@@ -1,0 +1,383 @@
+// a piece's lanes: the piece's body once for several pieces, so their chains of steps overlap.
+
+import "std/meta";
+
+// pieces a lanes function runs at once
+export const ALPH_LANES: int64 = 4;
+
+const NODE_SEQ: int64 = 0;
+const NODE_CODE: int64 = 1;
+const NODE_IF: int64 = 2;
+const NODE_LOOP: int64 = 3;
+const NODE_BLOCK: int64 = 4;
+const NODE_RETURN: int64 = 8;
+
+const VALUE_TEMP: int64 = 1;
+const VALUE_LOCAL: int64 = 2;
+const VALUE_INT: int64 = 3;
+
+// the values that differ from piece to piece, and why lanes were refused, if they were
+struct Lanes {
+  varying: string[];
+  count: int64;
+  refused: string;
+}
+
+fn lanes_has(l: Lanes*, name: string) -> bool {
+  for i in 0..l.count {
+    if (l.varying[i] == name) {
+      return true;
+    }
+  }
+  return false;
+}
+
+fn lanes_add(l: Lanes*, name: string) -> bool {
+  if (lanes_has(l, name)) {
+    return false;
+  }
+  if (l.count == l.varying.length) {
+    var more: string[] = new string[l.varying.length * 2 + 8];
+    for i in 0..l.count {
+      more[i] = l.varying[i];
+    }
+    l.varying = more;
+  }
+  l.varying[l.count] = name;
+  l.count++;
+  return true;
+}
+
+fn lanes_varies(l: Lanes*, v: IRValue) -> bool {
+  return (v.kind == VALUE_TEMP || v.kind == VALUE_LOCAL) && lanes_has(l, v.text);
+}
+
+fn lanes_op_varies(l: Lanes*, op: IROp) -> bool {
+  if (lanes_varies(l, op.lhs) || lanes_varies(l, op.rhs)) {
+    return true;
+  }
+  for i in 0..op.args.length {
+    if (lanes_varies(l, op.args[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// marks what each op writes as varying when it reads a varying value. true when one was new.
+fn lanes_mark(l: Lanes*, nodes: IRNode[]) -> bool {
+  var grew: bool = false;
+  for i in 0..nodes.length {
+    var n: IRNode = nodes[i];
+    for j in 0..n.ops.length {
+      var op: IROp = n.ops[j];
+      if (op.op != "assign" && op.op != "binary" && op.op != "unary" && op.op != "cast" &&
+          op.op != "call" && op.op != "load") {
+        l.refused = "it does '{op.op}'";
+      }
+      if ((op.dest.kind == VALUE_TEMP || op.dest.kind == VALUE_LOCAL) &&
+          lanes_op_varies(l, op) && lanes_add(l, op.dest.text)) {
+        grew = true;
+      }
+    }
+    grew = lanes_mark(l, n.children) || grew;
+    grew = lanes_mark(l, n.then_body) || grew;
+    grew = lanes_mark(l, n.else_body) || grew;
+    grew = lanes_mark(l, n.body) || grew;
+  }
+  return grew;
+}
+
+// true when nodes do nothing: sequences and code with no ops
+fn lanes_empty(nodes: IRNode[]) -> bool {
+  for i in 0..nodes.length {
+    var n: IRNode = nodes[i];
+    if ((n.kind != NODE_SEQ && n.kind != NODE_CODE) || n.ops.length > 0 ||
+        !lanes_empty(n.children)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// refuses a branch on a varying value with work in it, and a return before the body's end
+fn lanes_check(l: Lanes*, nodes: IRNode[], top: bool) {
+  for i in 0..nodes.length {
+    var n: IRNode = nodes[i];
+    var last: bool = top && i == nodes.length - 1;
+    if (n.kind == NODE_IF && (lanes_varies(l, n.condition.lhs) ||
+                              lanes_varies(l, n.condition.rhs)) &&
+        (!lanes_empty(n.then_body) || !lanes_empty(n.else_body))) {
+      l.refused = "a branch depends on the piece";
+    }
+    if (n.kind == NODE_RETURN && !last) {
+      l.refused = "it returns before its end";
+    }
+    lanes_check(l, n.children, last && n.kind == NODE_SEQ);
+    lanes_check(l, n.then_body, false);
+    lanes_check(l, n.else_body, false);
+    lanes_check(l, n.body, false);
+  }
+}
+
+fn lanes_value(l: Lanes*, v: IRValue, k: int64) -> IRValue {
+  var out: IRValue = v;
+  if (lanes_varies(l, v)) {
+    out.text = "{v.text}__l{k}";
+  }
+  return out;
+}
+
+fn lanes_op(l: Lanes*, op: IROp, k: int64) -> IROp {
+  var out: IROp = op;
+  out.dest = lanes_value(l, op.dest, k);
+  out.lhs = lanes_value(l, op.lhs, k);
+  out.rhs = lanes_value(l, op.rhs, k);
+  out.args = new IRValue[op.args.length];
+  for i in 0..op.args.length {
+    out.args[i] = lanes_value(l, op.args[i], k);
+  }
+  return out;
+}
+
+// an op once if it writes a value the same in every lane, else once a lane, each op's copies
+// side by side
+fn lanes_code(l: Lanes*, ops: IROp[]) -> IROp[] {
+  var count: int64 = 0;
+  for i in 0..ops.length {
+    count = count + (if (lanes_varies(l, ops[i].dest) || lanes_op_varies(l, ops[i])) ALPH_LANES
+                     else 1);
+  }
+  var out: IROp[] = new IROp[count];
+  var at: int64 = 0;
+  for i in 0..ops.length {
+    if (lanes_varies(l, ops[i].dest) || lanes_op_varies(l, ops[i])) {
+      for k in 0..ALPH_LANES {
+        out[at] = lanes_op(l, ops[i], k);
+        at++;
+      }
+    } else {
+      out[at] = ops[i];
+      at++;
+    }
+  }
+  return out;
+}
+
+// the return's value put through each lane's out pointer, o0 to o3
+fn lanes_return(l: Lanes*, n: IRNode) -> IRNode {
+  var out: IRNode = n;
+  out.kind = NODE_CODE;
+  out.ops = new IROp[ALPH_LANES];
+  for k in 0..ALPH_LANES {
+    var op: IROp;
+    op.op = "store";
+    op.dest.kind = VALUE_LOCAL;
+    op.dest.text = "o{k}";
+    op.dest.type_name = "Word*";
+    op.lhs = lanes_value(l, n.returned, k);
+    op.rhs.kind = VALUE_INT;
+    op.rhs.text = "8";
+    op.rhs.type_name = "int64";
+    out.ops[k] = op;
+  }
+  return out;
+}
+
+fn lanes_nodes(l: Lanes*, nodes: IRNode[]) -> IRNode[] {
+  var out: IRNode[] = new IRNode[nodes.length];
+  for i in 0..nodes.length {
+    var n: IRNode = nodes[i];
+    if (n.kind == NODE_RETURN) {
+      out[i] = lanes_return(l, n);
+    } else if (n.kind == NODE_IF && (lanes_varies(l, n.condition.lhs) ||
+                                     lanes_varies(l, n.condition.rhs))) {
+      // lanes_check let it through as empty
+      var none: IRNode;
+      none.kind = NODE_CODE;
+      none.ops = new IROp[0];
+      out[i] = none;
+    } else {
+      n.ops = lanes_code(l, n.ops);
+      n.children = lanes_nodes(l, n.children);
+      n.then_body = lanes_nodes(l, n.then_body);
+      n.else_body = lanes_nodes(l, n.else_body);
+      n.body = lanes_nodes(l, n.body);
+      out[i] = n;
+    }
+  }
+  return out;
+}
+
+fn lanes_locals(l: Lanes*, all: LocalInfo[]) -> LocalInfo[] {
+  var count: int64 = 0;
+  for i in 0..all.length {
+    count += if (lanes_has(l, all[i].name)) ALPH_LANES else 1;
+  }
+  var out: LocalInfo[] = new LocalInfo[count];
+  var at: int64 = 0;
+  for i in 0..all.length {
+    if (lanes_has(l, all[i].name)) {
+      for k in 0..ALPH_LANES {
+        out[at] = all[i];
+        out[at].name = "{all[i].name}__l{k}";
+        at++;
+      }
+    } else {
+      out[at] = all[i];
+      at++;
+    }
+  }
+  return out;
+}
+
+// an integer literal past 32 bits signed, which x86 arithmetic can't take as an immediate
+fn lanes_wide(v: IRValue) -> bool {
+  if (v.kind != VALUE_INT || v.text.length == 0) {
+    return false;
+  }
+  var first: int64 = if (v.text[0] == '-') 1 else 0;
+  var n: uint64 = 0;
+  for i in first..(int64)v.text.length {
+    var c = (int64)v.text[i];
+    if (c < 48 || c > 57) {
+      return false;
+    }
+    if (n > 1000000000000) {
+      return true;
+    }
+    n = n * 10 + (uint64)(c - 48);
+  }
+  return n > (uint64)(2147483647 + first);
+}
+
+// the wide literals read in loops, each read from a local set once at the start
+struct Wide {
+  values: IRValue[];
+  count: int64;
+}
+
+fn wide_value(w: Wide*, v: IRValue) -> IRValue {
+  if (!lanes_wide(v)) {
+    return v;
+  }
+  var k: int64 = 0;
+  while (k < w.count && w.values[k].text != v.text) {
+    k++;
+  }
+  if (k == w.count) {
+    if (k == w.values.length) {
+      var more: IRValue[] = new IRValue[k * 2 + 4];
+      for i in 0..k {
+        more[i] = w.values[i];
+      }
+      w.values = more;
+    }
+    w.values[k] = v;
+    w.count = k + 1;
+  }
+  var out: IRValue = v;
+  out.kind = VALUE_LOCAL;
+  out.text = "v__wide{k}";
+  out.type_name = "int64";
+  return out;
+}
+
+fn wide_op(w: Wide*, op: IROp) -> IROp {
+  var out: IROp = op;
+  out.lhs = wide_value(w, op.lhs);
+  out.rhs = wide_value(w, op.rhs);
+  out.args = new IRValue[op.args.length];
+  for i in 0..op.args.length {
+    out.args[i] = wide_value(w, op.args[i]);
+  }
+  return out;
+}
+
+fn wide_nodes(w: Wide*, nodes: IRNode[], looped: bool) -> IRNode[] {
+  var out: IRNode[] = new IRNode[nodes.length];
+  for i in 0..nodes.length {
+    var n: IRNode = nodes[i];
+    var inner: bool = looped || n.kind == NODE_LOOP;
+    if (looped) {
+      var ops: IROp[] = new IROp[n.ops.length];
+      for j in 0..n.ops.length {
+        ops[j] = wide_op(w, n.ops[j]);
+      }
+      n.ops = ops;
+      n.condition = wide_op(w, n.condition);
+    }
+    n.children = wide_nodes(w, n.children, looped);
+    n.then_body = wide_nodes(w, n.then_body, inner);
+    n.else_body = wide_nodes(w, n.else_body, inner);
+    n.body = wide_nodes(w, n.body, inner);
+    out[i] = n;
+  }
+  return out;
+}
+
+// moves wide literals out of g's loops, so the backend keeps each in a register
+fn lanes_hoist(g: FunctionInfo*) {
+  var w: Wide;
+  w.values = new IRValue[4];
+  w.count = 0;
+  var body: IRNode[] = wide_nodes(&w, g.body, false);
+  if (w.count == 0) {
+    return;
+  }
+  var set: IRNode;
+  set.kind = NODE_CODE;
+  set.ops = new IROp[w.count];
+  var locals: LocalInfo[] = new LocalInfo[g.locals.length + w.count];
+  for i in 0..g.locals.length {
+    locals[i] = g.locals[i];
+  }
+  for k in 0..w.count {
+    set.ops[k].op = "assign";
+    set.ops[k].dest = wide_value(&w, w.values[k]);
+    set.ops[k].lhs = w.values[k];
+    locals[g.locals.length + k].name = "v__wide{k}";
+    locals[g.locals.length + k].source_name = "v__wide{k}";
+    locals[g.locals.length + k].type_name = "int64";
+  }
+  g.locals = locals;
+  g.body = new IRNode[body.length + 1];
+  g.body[0] = set;
+  for i in 0..body.length {
+    g.body[i + 1] = body[i];
+  }
+}
+
+// writes fn name(n__l0, .., n__l3, o0, .., o3) running f for four pieces at once, each answer put
+// through its o. refuses when a piece's control flow or memory differs from piece to piece.
+export fn alph_lanes(f: FunctionInfo, name: string) -> Generated {
+  if (f.refused.length > 0 || f.params.length != 1 || f.return_type != "Word") {
+    return refuse("not a fn(n: Word) -> Word that can be read");
+  }
+  var l: Lanes;
+  l.varying = new string[16];
+  l.count = 0;
+  l.refused = "";
+  lanes_add(&l, f.params[0].name);
+  while (lanes_mark(&l, f.body)) {
+  }
+  lanes_check(&l, f.body, true);
+  if (l.refused.length > 0) {
+    return refuse(l.refused);
+  }
+  var g: FunctionInfo = f;
+  g.params = new LocalInfo[ALPH_LANES * 2];
+  for k in 0..ALPH_LANES {
+    g.params[k] = f.params[0];
+    g.params[k].name = "{f.params[0].name}__l{k}";
+    g.params[ALPH_LANES + k].name = "o{k}";
+    g.params[ALPH_LANES + k].source_name = "o{k}";
+    g.params[ALPH_LANES + k].type_name = "Word*";
+  }
+  g.locals = lanes_locals(&l, f.locals);
+  g.temps = lanes_locals(&l, f.temps);
+  g.return_type = "void";
+  g.body = lanes_nodes(&l, f.body);
+  lanes_hoist(&g);
+  return render_function(g, name);
+}

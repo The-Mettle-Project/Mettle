@@ -1,0 +1,404 @@
+// other programs: start one with its words, environment, folder and pipes, and hear when it ends.
+
+import "port/sys";
+
+const P_PIDFD: int64 = 3;
+const WNOHANG: int64 = 1;
+const WEXITED: int64 = 4;
+const CLD_EXITED: int32 = 1;
+const CLONE_VM: int64 = 256;
+const CLONE_PIDFD: int64 = 4096;
+const CLONE_VFORK: int64 = 16384;
+// the kernel puts back the plain handling of every handled signal in the child (linux 5.5)
+const CLONE_CLEAR_SIGHAND: int64 = 4294967296;
+const EINVAL: int64 = -22;
+const ENOSYS: int64 = -38;
+const SIGKILL: int64 = 9;
+const SIGSTOP: int64 = 19;
+// the child's stack, on the stack of the thread that starts it: that thread waits until the exec
+const STACK: int64 = 32768;
+const SIGCHLD: int64 = 17;
+const SIGPIPE: int64 = 13;
+const SIG_SETMASK: int64 = 2;
+const F_SETFD: int64 = 2;
+const F_SETFL: int64 = 4;
+const O_RDWR: int64 = 2;
+const O_NONBLOCK: int64 = 2048;
+const O_CLOEXEC: int64 = 524288;
+const ENOENT: int64 = -2;
+const ENOTDIR: int64 = -20;
+const EACCES: int64 = -13;
+const EINTR: int64 = -4;
+
+export const ALPH_RUNNING: int64 = -1;  // the program has not ended yet
+export const ALPH_NO_PROGRAM: int64 = -2;  // the program could not be started
+// a result of ALPH_KILLED + n: signal n ended the program
+export const ALPH_KILLED: int64 = 256;
+
+export const ALPH_PROC_SAME: int64 = -1;  // the program shares this one's descriptor
+export const ALPH_PROC_PIPE: int64 = -2;  // a pipe, whose other end is in ends after the start
+export const ALPH_PROC_NULL: int64 = -3;  // /dev/null
+
+// a program to start. after alph_proc_run, ends holds this program's end of each pipe (-1 for
+// the rest), and ended a descriptor ready for reading once the program has ended.
+export struct AlphProc {
+  argv: cstring*;  // ends in 0. a first word without a slash is looked for along PATH
+  envp: cstring*;  // ends in 0, or 0 for what alph_proc_env was given
+  dir: cstring;    // where it starts, or 0 for here
+  io: int64[3];    // its 0, 1 and 2: a descriptor or ALPH_PROC_SAME, ALPH_PROC_PIPE, ALPH_PROC_NULL
+  group: bool;     // a process group of its own, which alph_proc_kill stops whole
+  pid: int64;
+  ended: int64;
+  ends: int64[3];  // nonblocking: write the first, read the others
+}
+
+var g_envp: cstring* = 0;
+var g_plain: cstring[2];
+
+// the environment programs are started with: what main was given, as
+// argv + argc + 1. without it they get only a PATH.
+export fn alph_proc_env(envp: cstring*) {
+  g_envp = envp;
+}
+
+// a program with this one's descriptors, environment and folder.
+export fn AlphProc_init__ptr(p: AlphProc*, argv: cstring*) {
+  p->argv = argv;
+  p->envp = 0;
+  p->dir = 0;
+  p->group = false;
+  p->pid = 0;
+  p->ended = -1;
+  for i in 0..3 {
+    p->io[i] = ALPH_PROC_SAME;
+    p->ends[i] = -1;
+  }
+}
+
+fn alph_proc_path(env: cstring*) -> cstring {
+  var i: int64 = 0;
+  while (env[i] != 0) {
+    var e: cstring = env[i];
+    if (e[0] == 80 && e[1] == 65 && e[2] == 84 && e[3] == 72 && e[4] == 61) {
+      return (cstring)((int64)e + 5);
+    }
+    i++;
+  }
+  return "/usr/local/bin:/usr/bin:/bin";
+}
+
+// execve along PATH as execvp does. returns -errno when no try worked.
+fn alph_proc_exec(argv: cstring*, env: cstring*) -> int64 {
+  var name: cstring = argv[0];
+  var size: int64 = 0;
+  var slash: bool = false;
+  while (name[size] != 0) {
+    if (name[size] == 47) {
+      slash = true;
+    }
+    size++;
+  }
+  if (slash) {
+    return syscall(ALPH_NR_EXECVE, (int64)name, (int64)argv, (int64)env);
+  }
+  var path = alph_proc_path(env);
+  var full: uint8[4096];
+  var error: int64 = ENOENT;
+  var at: int64 = 0;
+  while (true) {
+    var start: int64 = at;
+    while (path[at] != 0 && path[at] != 58) {
+      at++;
+    }
+    var put: int64 = 0;
+    if (at == start) {
+      full[0] = 46;
+      put = 1;
+    }
+    if (at - start + size + 2 <= 4096) {
+      for j in start..at {
+        full[put] = (uint8)path[j];
+        put++;
+      }
+      full[put] = 47;
+      for j in 0..size {
+        full[put + 1 + j] = (uint8)name[j];
+      }
+      full[put + 1 + size] = 0;
+      var out: int64 = syscall(ALPH_NR_EXECVE, (int64)&full[0], (int64)argv, (int64)env);
+      if (out == EACCES) {
+        error = out;
+      } else if (out != ENOENT && out != ENOTDIR) {
+        return out;
+      }
+    }
+    if (path[at] == 0) {
+      return error;
+    }
+    at++;
+  }
+  return error;
+}
+
+// what alph_proc_run hands the new process, which shares its memory until the exec.
+struct AlphSpawn {
+  p: AlphProc*;
+  give: int64*;
+  env: cstring*;
+  error: int64;  // -errno, written by the child when it could not run the program
+  cleared: bool;  // the kernel put back the handling of the signals this program handles
+}
+
+// 0 once the kernel refused CLONE_CLEAR_SIGHAND
+var g_clear: int32 = 1;
+// 1 once clone3 was refused, as qemu and older seccomp profiles refuse it
+var g_old: int32 = 0;
+
+// the new process, which never returns: it puts back the signals' plain handling, sets its
+// descriptors, group and folder, then runs the program, or notes why it could not and exits.
+fn alph_proc_child(arg: rawptr) {
+  var s = (AlphSpawn*)arg;
+  var plain: int64[4];
+  var had: int64[4];
+  for i in 0..4 {
+    plain[i] = 0;
+  }
+  // a handler of this program must never run here, in memory this program is still using
+  if (s->cleared) {
+    syscall(ALPH_NR_RT_SIGACTION, SIGPIPE, (int64)&plain[0], 0, 8);
+  }
+  var sig: int64 = 1;
+  while (!s->cleared && sig <= 64) {
+    if (sig != SIGKILL && sig != SIGSTOP &&
+        syscall(ALPH_NR_RT_SIGACTION, sig, 0, (int64)&had[0], 8) == 0 &&
+        (had[0] > 1 || sig == SIGPIPE)) {
+      syscall(ALPH_NR_RT_SIGACTION, sig, (int64)&plain[0], 0, 8);
+    }
+    sig++;
+  }
+  syscall(ALPH_NR_RT_SIGPROCMASK, SIG_SETMASK, (int64)&plain[0], 0, 8);
+  var p = s->p;
+  if (p->group) {
+    syscall(ALPH_NR_SETPGID, 0, 0);
+  }
+  for i in 0..3 {
+    if (s->give[i] == (int64)i) {
+      syscall(ALPH_NR_FCNTL, s->give[i], F_SETFD, 0);
+    } else if (s->give[i] >= 0) {
+      syscall(ALPH_NR_DUP3, s->give[i], (int64)i, 0);
+    }
+  }
+  var error: int64 = if (p->dir != 0) syscall(ALPH_NR_CHDIR, (int64)p->dir) else 0;
+  if (error == 0) {
+    error = alph_proc_exec(p->argv, s->env);
+  }
+  var put: volatile int64* = (volatile int64*)&s->error;
+  *put = error;
+  syscall(ALPH_NR_EXIT_GROUP, 127);
+}
+
+// clone3 with args, or clone where clone3 is refused. clone cannot reset the handlers, so asked to
+// this says EINVAL, as clone3 on a kernel before 5.5 does.
+fn alph_proc_clone(args: int64*, spawn: AlphSpawn*) -> int64 {
+  if (g_old == 0) {
+    var pid: int64 = alph_sys_clone_into(args, 64, &alph_proc_child, (rawptr)spawn);
+    if (pid != ENOSYS) {
+      return pid;
+    }
+    g_old = 1;
+  }
+  if ((args[0] & CLONE_CLEAR_SIGHAND) != 0) {
+    return EINVAL;
+  }
+  return alph_sys_clone_old(
+    args[0] | args[4],
+    args[5] + args[6],
+    (int32*)args[1],
+    &alph_proc_child,
+    (rawptr)spawn
+  );
+}
+
+fn alph_proc_drop(made: int64*, mine: int64*) {
+  for i in 0..3 {
+    if (made[i] >= 0) {
+      syscall(ALPH_NR_CLOSE, made[i]);
+    }
+    if (mine[i] >= 0) {
+      syscall(ALPH_NR_CLOSE, mine[i]);
+    }
+  }
+}
+
+// starts p. returns 0, or ALPH_NO_PROGRAM when a pipe, the process or the program could not be
+// had, which also covers a program not found and a folder that is not there.
+export fn alph_proc_run(p: AlphProc*) -> int64 {
+  var give: int64[3];  // what the program's 0, 1 and 2 become, -1 to keep them
+  var made: int64[3];  // ends opened here for the program, closed here after the start
+  var mine: int64[3];
+  var pair: int32[2];
+  for i in 0..3 {
+    give[i] = -1;
+    made[i] = -1;
+    mine[i] = -1;
+    var how: int64 = p->io[i];
+    if (how == ALPH_PROC_PIPE) {
+      if (syscall(ALPH_NR_PIPE2, (int64)&pair[0], O_CLOEXEC) < 0) {
+        alph_proc_drop(&made[0], &mine[0]);
+        return ALPH_NO_PROGRAM;
+      }
+      made[i] = (int64)pair[1];
+      mine[i] = (int64)pair[0];
+      if (i == 0) {
+        made[i] = (int64)pair[0];
+        mine[i] = (int64)pair[1];
+      }
+      syscall(ALPH_NR_FCNTL, mine[i], F_SETFL, O_NONBLOCK);
+      give[i] = made[i];
+    } else if (how == ALPH_PROC_NULL) {
+      made[i] = alph_sys_open("/dev/null", O_RDWR, 0);
+      if (made[i] < 0) {
+        made[i] = -1;
+        alph_proc_drop(&made[0], &mine[0]);
+        return ALPH_NO_PROGRAM;
+      }
+      give[i] = made[i];
+    } else if (how >= 0) {
+      give[i] = how;
+    }
+  }
+  var env = p->envp;
+  if (env == 0) {
+    env = g_envp;
+  }
+  if (env == 0) {
+    g_plain[0] = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+    g_plain[1] = 0;
+    env = &g_plain[0];
+  }
+  // the child runs on this stack, sharing memory, until its exec. no handler may run in it: the
+  // kernel resets the handlers, or signals are held off until the child has reset them.
+  var stack: uint8[32768];
+  var spawn: AlphSpawn = { p: p, give: &give[0], env: env, error: 0, cleared: g_clear != 0 };
+  var all: int64 = -1;
+  var held: int64 = 0;
+  if (!spawn.cleared) {
+    syscall(ALPH_NR_RT_SIGPROCMASK, SIG_SETMASK, (int64)&all, (int64)&held, 8);
+  }
+  var ended: int32 = -1;
+  var args: int64[8];
+  for i in 0..8 {
+    args[i] = 0;
+  }
+  var base: int64 = ((int64)&stack[0] + 15) & -16;
+  args[0] = CLONE_VM | CLONE_VFORK | CLONE_PIDFD;
+  if (spawn.cleared) {
+    args[0] |= CLONE_CLEAR_SIGHAND;
+  }
+  args[1] = (int64)&ended;
+  args[4] = SIGCHLD;
+  args[5] = base;
+  args[6] = STACK - 16;
+  var pid = alph_proc_clone(&args[0], &spawn);
+  if (pid == EINVAL && spawn.cleared) {
+    g_clear = 0;
+    spawn.cleared = false;
+    syscall(ALPH_NR_RT_SIGPROCMASK, SIG_SETMASK, (int64)&all, (int64)&held, 8);
+    args[0] = CLONE_VM | CLONE_VFORK | CLONE_PIDFD;
+    pid = alph_proc_clone(&args[0], &spawn);
+  }
+  if (!spawn.cleared) {
+    syscall(ALPH_NR_RT_SIGPROCMASK, SIG_SETMASK, (int64)&held, 0, 8);
+  }
+  for i in 0..3 {
+    if (made[i] >= 0) {
+      syscall(ALPH_NR_CLOSE, made[i]);
+      made[i] = -1;
+    }
+  }
+  if (pid < 0) {
+    alph_proc_drop(&made[0], &mine[0]);
+    return ALPH_NO_PROGRAM;
+  }
+  var why: volatile int64* = (volatile int64*)&spawn.error;
+  if (*why != 0) {
+    alph_proc_ended((int64)ended, WEXITED);
+    syscall(ALPH_NR_CLOSE, (int64)ended);
+    alph_proc_drop(&made[0], &mine[0]);
+    return ALPH_NO_PROGRAM;
+  }
+  p->pid = pid;
+  p->ended = (int64)ended;
+  for i in 0..3 {
+    p->ends[i] = mine[i];
+  }
+  return 0;
+}
+
+// sends a signal to the program, or to its whole group when it has one. returns 0 or -errno.
+export fn alph_proc_kill(p: AlphProc*, signal: int64) -> int64 {
+  if (p->group) {
+    return syscall(ALPH_NR_KILL, 0 - p->pid, signal);
+  }
+  return syscall(ALPH_NR_PIDFD_SEND_SIGNAL, p->ended, signal, 0, 0);
+}
+
+// closes the descriptors alph_proc_run gave, ended and the pipe ends.
+export fn alph_proc_close(p: AlphProc*) {
+  if (p->ended >= 0) {
+    syscall(ALPH_NR_CLOSE, p->ended);
+    p->ended = -1;
+  }
+  for i in 0..3 {
+    if (p->ends[i] >= 0) {
+      syscall(ALPH_NR_CLOSE, p->ends[i]);
+      p->ends[i] = -1;
+    }
+  }
+}
+
+// starts a command with /bin/sh -c and returns a descriptor that is ready for reading once the
+// program has ended, or ALPH_NO_PROGRAM. the caller closes it after reading the result.
+export fn alph_proc_start(command: cstring) -> int64 {
+  var argv: cstring[4];
+  argv[0] = "/bin/sh";
+  argv[1] = "-c";
+  argv[2] = command;
+  argv[3] = 0;
+  var p: AlphProc;
+  p.init(&argv[0]);
+  if (alph_proc_run(&p) != 0) {
+    return ALPH_NO_PROGRAM;
+  }
+  return p.ended;
+}
+
+fn alph_proc_ended(fd: int64, options: int64) -> int64 {
+  var info: int32[32];
+  for i in 0..32 {
+    info[i] = 0;
+  }
+  var out: int64 = syscall(ALPH_NR_WAITID, P_PIDFD, fd, (int64)&info[0], options, 0);
+  while (out == EINTR) {
+    out = syscall(ALPH_NR_WAITID, P_PIDFD, fd, (int64)&info[0], options, 0);
+  }
+  if (out < 0) {
+    return ALPH_NO_PROGRAM;
+  }
+  if (info[4] == 0) {
+    return ALPH_RUNNING;
+  }
+  return if (info[2] == CLD_EXITED) (int64)info[6] else ALPH_KILLED + (int64)info[6];
+}
+
+// the exit status (0 to 255), or ALPH_KILLED plus the signal. ALPH_RUNNING while it
+// runs. call it once per program: after it the system forgets the program.
+export fn alph_proc_result(fd: int64) -> int64 {
+  return alph_proc_ended(fd, WEXITED | WNOHANG);
+}
+
+// waits for the program to end and returns its result as alph_proc_result does. use it in a
+// thread that only runs the program, never in a handler that others wait behind.
+export fn alph_proc_wait(fd: int64) -> int64 {
+  return alph_proc_ended(fd, WEXITED);
+}

@@ -1,0 +1,160 @@
+// a guard brings a thread back when a handler crashes: the crash ends the handler alone.
+
+import "port/sys";
+
+extern fn mettle_crash_set_live_recovery(point: int64, wait: int64, jump: int64) with none;
+extern fn mettle_crash_set_quiet_recovery(on: int32) with none;
+
+const GUARDS: int64 = 64;
+const BELOW: int64 = 1048576;
+const ABOVE: int64 = 65536;
+
+// a saved place to resume, like setjmp. build with -s: without it a trap is an
+// inline exit that never reaches the hook.
+export struct AlphGuard {
+  // x19 to x28, x29, sp, the pc to resume at and d8 to d15: the order the runtime's signal path
+  // restores them in.
+  regs: int64[21];
+  lo: int64;
+  hi: int64;
+  armed: int64;
+  crashes: int64;
+}
+
+var g_guards: int64[64];
+var g_guard_lock: int32 = 0;
+var g_guard_hooked: int32 = 0;
+var g_guard_told: int32 = 0;
+
+// saves where to resume. returns 0 when it saves, and 1 a second time when a
+// crash comes back here. the frame that calls it must still be running then.
+@naked export fn AlphGuard_save__ptr(g: AlphGuard*) -> int64 {
+  asm {
+    stp x19, x20, [x0]
+    stp x21, x22, [x0, #16]
+    stp x23, x24, [x0, #32]
+    stp x25, x26, [x0, #48]
+    stp x27, x28, [x0, #64]
+    str x29, [x0, #80]
+    mov x9, sp
+    str x9, [x0, #88]
+    str x30, [x0, #96]
+    stp d8, d9, [x0, #104]
+    stp d10, d11, [x0, #120]
+    stp d12, d13, [x0, #136]
+    stp d14, d15, [x0, #152]
+    mov x0, #0
+    ret
+  }
+}
+
+@naked fn alph_guard_resume(regs: int64) {
+  asm {
+    ldp x19, x20, [x0]
+    ldp x21, x22, [x0, #16]
+    ldp x23, x24, [x0, #32]
+    ldp x25, x26, [x0, #48]
+    ldp x27, x28, [x0, #64]
+    ldr x29, [x0, #80]
+    ldr x9, [x0, #88]
+    mov sp, x9
+    ldr x30, [x0, #96]
+    ldp d8, d9, [x0, #104]
+    ldp d10, d11, [x0, #120]
+    ldp d12, d13, [x0, #136]
+    ldp d14, d15, [x0, #152]
+    mov x0, #1
+    br x30
+  }
+}
+
+// the runtime calls these on a crash. this one runs inside a signal handler, so it only reads.
+fn alph_guard_point(stack: int64) -> int64 {
+  for i in 0..GUARDS {
+    var g = (AlphGuard*)g_guards[i];
+    if (g != 0 && g->armed != 0 && stack >= g->lo && stack < g->hi) {
+      return (int64)g;
+    }
+  }
+  return 0;
+}
+
+fn alph_guard_wait(slot: int64) -> int64 {
+  var g = (AlphGuard*)slot;
+  g->armed = 0;
+  g->crashes++;
+  // the runtime has reported this crash, as recovery is quiet only after the first
+  if (mettle_atomic_exchange_i32(&g_guard_told, 1) == 0) {
+    var said: string =
+      "alph: that handler ended and its thread went on; later crashes print nothing\n";
+    var put: int64 = syscall(ALPH_NR_WRITE, 2, (int64)said.chars, said.length);
+    mettle_crash_set_quiet_recovery(1);
+  }
+  return 1;
+}
+
+fn alph_guard_jump(slot: int64) {
+  alph_guard_resume(slot);
+}
+
+// makes g the calling thread's guard. false when 64 threads have one.
+export fn AlphGuard_open__ptr(g: AlphGuard*) -> bool {
+  var here: int64 = 0;
+  var found: bool = false;
+  g->lo = (int64)&here - BELOW;
+  g->hi = (int64)&here + ABOVE;
+  g->armed = 0;
+  g->crashes = 0;
+  if (mettle_atomic_compare_exchange_i32(&g_guard_hooked, 1, 0) == 0) {
+    mettle_crash_set_live_recovery(
+      (int64)&alph_guard_point,
+      (int64)&alph_guard_wait,
+      (int64)&alph_guard_jump
+    );
+  }
+  while (mettle_atomic_exchange_i32(&g_guard_lock, 1) != 0) {
+  }
+  for i in 0..GUARDS {
+    if (g_guards[i] == 0) {
+      g_guards[i] = (int64)g;
+      found = true;
+      break;
+    }
+  }
+  mettle_atomic_compare_exchange_i32(&g_guard_lock, 0, 1);
+  return found;
+}
+
+export fn AlphGuard_close__ptr(g: AlphGuard*) {
+  g->armed = 0;
+  for i in 0..GUARDS {
+    if (g_guards[i] == (int64)g) {
+      g_guards[i] = 0;
+    }
+  }
+}
+
+// whether a handler runs under the guard now. read from any thread.
+@inline export fn AlphGuard_busy__ptr(g: AlphGuard*) -> bool {
+  return g->armed != 0;
+}
+
+// leaves the handler that runs for the last save, as a crash does, when the caller is the
+// guard's own thread with a handler running. else it returns.
+export fn AlphGuard_back__ptr(g: AlphGuard*) {
+  var here: int64 = 0;
+  if (g->armed == 0 || (int64)&here < g->lo || (int64)&here >= g->hi) {
+    return;
+  }
+  g->armed = 0;
+  alph_guard_resume((int64)g);
+}
+
+// from here a crash on this thread resumes at the last save.
+export fn AlphGuard_arm__ptr(g: AlphGuard*) {
+  g->armed = 1;
+}
+
+export fn AlphGuard_disarm__ptr(g: AlphGuard*) {
+  g->armed = 0;
+}

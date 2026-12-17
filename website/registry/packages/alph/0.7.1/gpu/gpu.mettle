@@ -1,0 +1,252 @@
+// one function for the cores and the gpu: @alph_piece writes a piece's gpu way.
+
+import "std/meta";
+import "std/gpu";
+import "port/port";
+import "alph/gpu/lanes";
+
+// answers a generated gpu way has room for: the machine runs up to half of them at once
+export const ALPH_GPU_ROOM: Word = 65536;
+
+const WORD: int32 = 0;   // fn(n: Word) -> Word
+const BYTES: int32 = 1;  // fn(n: Word, bytes: uint8*, each: Word) -> Word
+const ONE: int32 = 2;    // fn(n: Word, x: T*) -> Word
+
+var g_gpu_state: int32 = 0;  // 0 untried, 1 ready, 2 no gpu
+
+// true once the gpu is ready and *at holds bytes of its memory, *room being what it holds. call
+// it only from the gpu place's core.
+export fn alph_gpu_room(at: int64*, room: Word*, bytes: Word) -> bool {
+  if (g_gpu_state == 0) {
+    g_gpu_state = 2;
+    if (gpu_init() != 0) {
+      g_gpu_state = 1;
+    }
+  }
+  if (g_gpu_state != 1) {
+    return false;
+  }
+  if (*room < bytes) {
+    if (*at != 0) {
+      gpu_free(*at);
+    }
+    *room = 0;
+    *at = gpu_malloc((int64)bytes);
+    if (*at == 0) {
+      return false;
+    }
+    *room = bytes;
+  }
+  return true;
+}
+
+fn alph_piece_word(name: string) -> bool {
+  return name == "Word" || name == "int64";
+}
+
+fn alph_piece_float(name: string) -> bool {
+  return name.length >= 5 && name[0] == 'f' && name[1] == 'l' && name[2] == 'o' &&
+      name[3] == 'a' && name[4] == 't';
+}
+
+// whether f or anything it calls holds a float, which a gpu may round differently from the cores.
+fn alph_piece_floats(f: FunctionInfo) -> bool {
+  if (alph_piece_float(f.return_type)) {
+    return true;
+  }
+  for i in 0..f.params.length {
+    if (alph_piece_float(f.params[i].type_name)) {
+      return true;
+    }
+  }
+  for i in 0..f.locals.length {
+    if (alph_piece_float(f.locals[i].type_name)) {
+      return true;
+    }
+  }
+  for i in 0..f.temps.length {
+    if (alph_piece_float(f.temps[i].type_name)) {
+      return true;
+    }
+  }
+  for held in f.reached {
+    if (alph_piece_floats(held)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+fn alph_piece_shape(f: FunctionInfo) -> int32 {
+  if (!alph_piece_word(f.return_type) || f.params.length == 0 ||
+      !alph_piece_word(f.params[0].type_name)) {
+    return -1;
+  }
+  if (f.params.length == 1) {
+    return WORD;
+  }
+  var second: string = f.params[1].type_name;
+  if (f.params.length == 3 && second == "uint8*" && alph_piece_word(f.params[2].type_name)) {
+    return BYTES;
+  }
+  if (f.params.length == 2 && second.length > 1 && second[second.length - 1] == '*') {
+    return ONE;
+  }
+  return -1;
+}
+
+// the type a piece of shape ONE points at.
+fn alph_piece_item(f: FunctionInfo) -> string {
+  var t: Text;
+  var second: string = f.params[1].type_name;
+  for i in 0..second.length - 1 {
+    text_add(&t, "{second[i]}");
+  }
+  return text_done(&t);
+}
+
+fn alph_piece_call(f: FunctionInfo, shape: int32, item: string) -> string {
+  if (shape == WORD) {
+    return "{f.inner_name}(first + i)";
+  }
+  if (shape == BYTES) {
+    return "{f.inner_name}(first + i, bytes + i * each, each)";
+  }
+  return "{f.inner_name}(first + i, ({item}*)(bytes + i * each))";
+}
+
+fn alph_piece_kernel(t: Text*, f: FunctionInfo, shape: int32, item: string) {
+  var name: string = f.name;
+  if (shape == WORD) {
+    text_add(t, "kernel(block = 256) {name}__kernel(outs: Word*, first: Word, count: Word) {{\n");
+  } else {
+    text_add(t, "kernel(block = 256) {name}__kernel(\n  outs: Word*,\n  bytes: uint8*,\n");
+    text_add(t, "  each: Word,\n  first: Word,\n  count: Word\n) {{\n");
+  }
+  text_add(t, "  var i: Word = (Word)(block.x * block_dim.x + thread.x);\n");
+  text_add(t, "  if (i < count) {{\n");
+  text_add(t, "    outs[i] = {alph_piece_call(f, shape, item)};\n");
+  text_add(t, "  }\n}\n\n");
+}
+
+fn alph_piece_gpu(t: Text*, f: FunctionInfo, shape: int32) {
+  var name: string = f.name;
+  text_add(t, "var {name}__device: int64 = 0;\n");
+  text_add(t, "var {name}__room: Word = 0;\n");
+  text_add(t, "var {name}__bytes: int64 = 0;\n");
+  text_add(t, "var {name}__bytes_room: Word = 0;\n");
+  text_add(t, "var {name}__outs: Word[{ALPH_GPU_ROOM}];\n\n");
+  text_add(t, "fn {name}__gpu(\n  first: Word,\n  bytes: uint8*,\n  each: Word,\n");
+  text_add(t, "  count: Word,\n  outs: Word*\n) -> Word {{\n");
+  text_add(t, "  if (!alph_gpu_room(&{name}__device, &{name}__room, (Word)(count * 8))) {{\n");
+  text_add(t, "    return 1;\n  }\n");
+  if (shape == WORD) {
+    text_add(t, "  dispatch {name}__kernel[work: count]({name}__device, first, count);\n");
+  } else {
+    text_add(t, "  if (!alph_gpu_room(&{name}__bytes, &{name}__bytes_room, ");
+    text_add(t, "(Word)(count * each)) ||\n");
+    text_add(t, "      gpu_to_device({name}__bytes, bytes, (int64)(count * each)) != 0) {{\n");
+    text_add(t, "    return 1;\n  }\n");
+    text_add(t, "  dispatch {name}__kernel[work: count](\n    {name}__device,\n");
+    text_add(t, "    {name}__bytes,\n    each,\n    first,\n    count\n  );\n");
+  }
+  text_add(t, "  if (gpu_sync() != 0) {{\n    return 1;\n  }\n");
+  text_add(t, "  if (gpu_to_host((uint8*)outs, {name}__device, (int64)(count * 8)) != 0) {{\n");
+  text_add(t, "    return 1;\n  }\n  return 0;\n}\n\n");
+}
+
+// the cores' way of a run: a direct call the compiler can inline, and vectorize when it can. a
+// fn(n: Word) -> Word whose steps do not branch on n runs ALPH_LANES pieces at a time.
+fn alph_piece_rows(t: Text*, f: FunctionInfo, shape: int32, item: string) {
+  var name: string = f.name;
+  var lanes: Generated = refuse("");
+  if (shape == WORD) {
+    lanes = alph_lanes(f, "{name}__lanes");
+  }
+  var ran = lanes.refused.length == 0 && lanes.text.length > 2 && lanes.text[0] == 'f';
+  if (ran) {
+    text_add(t, lanes.text);
+    text_add(t, "\n");
+  }
+  text_add(t, "fn {name}__rows(\n  first: Word,\n  bytes: uint8*,\n  each: Word,\n");
+  text_add(t, "  count: Word,\n  outs: Word*\n) -> Word {{\n");
+  text_add(t, "  var i: Word = 0;\n");
+  if (ran) {
+    text_add(t, "  while (i + {ALPH_LANES} <= count) {{\n    {name}__lanes(");
+    for k in 0..ALPH_LANES {
+      text_add(t, "first + i + {k}, ");
+    }
+    for k in 0..ALPH_LANES {
+      text_add(t, "&outs[i + {k}]");
+      text_add(t, if (k + 1 < ALPH_LANES) ", " else ");\n");
+    }
+    text_add(t, "    i = i + {ALPH_LANES};\n  }\n");
+  }
+  text_add(t, "  while (i < count) {{\n");
+  text_add(t, "    outs[i] = {alph_piece_call(f, shape, item)};\n");
+  text_add(t, "    i = i + 1;\n  }\n  return 0;\n}\n\n");
+}
+
+fn alph_piece_cores(t: Text*, f: FunctionInfo, shape: int32) {
+  if (shape == WORD) {
+    text_add(t, "  m->piece(kind, &{f.name});\n");
+  } else if (shape == BYTES) {
+    text_add(t, "  m->piece_of(kind, &{f.name});\n");
+  } else {
+    text_add(t, "  m->piece_of(kind, &{f.name}__of);\n");
+  }
+  text_add(t, "  m->piece_rows(kind, &{f.name}__rows);\n");
+}
+
+fn alph_piece_setup(t: Text*, f: FunctionInfo, shape: int32, item: string) {
+  var name: string = f.name;
+  if (shape == ONE) {
+    text_add(t, "fn {name}__of(n: Word, bytes: uint8*, each: Word) -> Word {{\n");
+    text_add(t, "  return {f.inner_name}(n, ({item}*)bytes);\n}\n\n");
+    text_add(t, "fn {name}__all(\n  m: AlphMachine*,\n  kind: Word,\n  items: {item}[],\n");
+    text_add(t, "  outs: Word[]\n) -> Word {{\n");
+    text_add(t, "  var each: Word = (Word)sizeof({item});\n");
+    text_add(t, "  var bytes: uint8[] = {{ data: (uint8*)items.data, ");
+    text_add(t, "length: items.length * each };\n");
+    text_add(t, "  return m->pieces_of_into(kind, bytes, each, outs);\n");
+    text_add(t, "}\n\n");
+  }
+  text_add(t, "fn {name}__on(m: AlphMachine*, kind: Word) {{\n");
+  alph_piece_cores(t, f, shape);
+  text_add(t, "  m->piece_gpu(kind, &{name}__gpu, {name}__outs);\n}\n\n");
+  text_add(t, "fn {name}__on_exact(m: AlphMachine*, kind: Word) {{\n");
+  if (alph_piece_floats(f)) {
+    alph_piece_cores(t, f, shape);
+  } else {
+    text_add(t, "  {name}__on(m, kind);\n");
+  }
+  text_add(t, "}\n\n");
+}
+
+// writes f as a gpu kernel and a run for the cores, f__on(m, kind) for both, f__on_exact for the
+// cores alone if f holds a float, f__all(m, kind, items, outs) for fn(n, x: T*). f is pure.
+@generate export fn alph_piece(f: FunctionInfo) -> Generated {
+  var shape = alph_piece_shape(f);
+  if (shape < 0) {
+    return refuse("@alph_piece on '{f.name}': a piece is fn(n: Word) -> Word, " +
+                  "fn(n: Word, x: T*) -> Word or fn(n: Word, bytes: uint8*, each: Word) -> Word");
+  }
+  var item: string = if (shape == ONE) alph_piece_item(f) else "";
+  var t: Text;
+  text_add(&t, "import \"std/meta\";\nimport \"std/gpu\";\n");
+  text_add(&t, "import \"alph/gpu/gpu\";\nimport \"alph/machine/machine\";\n\n");
+  text_add(&t, "{signature_text(f.name, f)} {{\n");
+  text_add(&t, "  return {f.inner_name}({arguments_text(f)});\n}\n\n");
+  alph_piece_kernel(&t, f, shape, item);
+  alph_piece_gpu(&t, f, shape);
+  alph_piece_rows(&t, f, shape, item);
+  alph_piece_setup(&t, f, shape, item);
+  text_add(&t, "@rule fn {f.name}__pure(p: Program) -> Verdict {{\n");
+  text_add(&t, "  var why: string = purity_problem(p, \"{f.inner_name}\", \"{f.name}\");\n");
+  text_add(&t, "  if (why.length > 0) {{\n");
+  text_add(&t, "    return verdict_fail(\n      function_site(p, \"{f.inner_name}\"),\n");
+  text_add(&t, "      \"@alph_piece needs a pure function, as the gpu cannot reach this \" +\n");
+  text_add(&t, "      \"program's memory: {{why}\"\n    );\n  }\n");
+  text_add(&t, "  return verdict_pass();\n}\n");
+  return generated_as(f.name, text_done(&t));
+}

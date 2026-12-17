@@ -1,0 +1,297 @@
+// datagrams between machines: udp over ipv4.
+
+import "port/sys";
+
+const AF_INET: int64 = 2;
+const SOCK_DGRAM: int64 = 2;
+const SOCK_CLOEXEC: int64 = 524288;
+const SOL_SOCKET: int64 = 1;
+const SO_RCVTIMEO: int64 = 20;
+const SO_REUSEADDR: int64 = 2;
+const SO_BROADCAST: int64 = 6;
+const SOL_UDP: int32 = 17;
+const UDP_SEGMENT: int32 = 103;
+const UDP_GRO: int32 = 104;
+
+// what sendmsg takes: the address, one buffer and one control word.
+struct AlphSendHead {
+  name: int64;
+  name_len: int64;
+  io: int64;
+  io_len: int64;
+  control: int64;
+  control_len: int64;
+  flags: int64;
+}
+
+// a control word that cuts a send into datagrams of size bytes (UDP GSO).
+struct AlphSegments {
+  len: int64;
+  level: int32;
+  kind: int32;
+  size: uint16;
+  unused: uint16[3];
+}
+
+// a udp socket.
+export struct AlphWire {
+  fd: int64;
+  parts: int64;  // 1 when the kernel cuts one send into datagrams (UDP GSO)
+  aimed: int64;  // 1 when every send goes to the one address it was aimed at
+}
+
+// a kernel with UDP GSO answers for UDP_SEGMENT.
+fn alph_wire_parts(w: AlphWire*) {
+  var size: int32 = 0;
+  var len: int32 = 4;
+  w->parts = 0;
+  var asked: int64 = syscall(
+    ALPH_NR_GETSOCKOPT,
+    w->fd,
+    (int64)SOL_UDP,
+    (int64)UDP_SEGMENT,
+    (int64)&size,
+    (int64)&len
+  );
+  if (asked == 0) {
+    w->parts = 1;
+  }
+}
+
+// asks the kernel to join datagrams of one sender, so that a read may bring several, back to back.
+// false on a kernel without UDP GRO.
+export fn AlphWire_gather__ptr(w: AlphWire*) -> bool {
+  var one: int32 = 1;
+  var asked: int64 =
+      syscall(ALPH_NR_SETSOCKOPT, w->fd, (int64)SOL_UDP, (int64)UDP_GRO, (int64)&one, 4);
+  return asked == 0;
+}
+
+// the address a.b.c.d as one number.
+export fn alph_ip4(a: int64, b: int64, c: int64, d: int64) -> uint32 {
+  return (uint32)((a << 24) | (b << 16) | (c << 8) | d);
+}
+
+fn alph_wire_address(out: uint8*, ip: uint32, port: int64) {
+  for i in 0..16 {
+    out[i] = 0;
+  }
+  out[0] = (uint8)AF_INET;
+  out[2] = (uint8)((port >> 8) & 255);
+  out[3] = (uint8)(port & 255);
+  out[4] = (uint8)((ip >> 24) & 255);
+  out[5] = (uint8)((ip >> 16) & 255);
+  out[6] = (uint8)((ip >> 8) & 255);
+  out[7] = (uint8)(ip & 255);
+}
+
+// listens on a port. recv gives up after wait_ms with nothing. false when the port cannot be had.
+export fn AlphWire_open__ptr(w: AlphWire*, port: int64, wait_ms: int64) -> bool {
+  var address: uint8[16];
+  var wait: int64[2];
+  w->aimed = 0;
+  w->fd = syscall(ALPH_NR_SOCKET, AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  if (w->fd < 0) {
+    return false;
+  }
+  wait[0] = wait_ms / 1000;
+  wait[1] = (wait_ms % 1000) * 1000;
+  syscall(ALPH_NR_SETSOCKOPT, w->fd, SOL_SOCKET, SO_RCVTIMEO, (int64)&wait[0], 16);
+  alph_wire_address(&address[0], 0, port);
+  if (syscall(ALPH_NR_BIND, w->fd, (int64)&address[0], 16) < 0) {
+    syscall(ALPH_NR_CLOSE, w->fd);
+    w->fd = -1;
+    return false;
+  }
+  alph_wire_parts(w);
+  return true;
+}
+
+// opens a socket on a port the kernel picks, for sending to ip and port alone, so the kernel looks
+// up no route for each datagram. false when it cannot.
+export fn AlphWire_open_to__ptr(w: AlphWire*, ip: uint32, port: int64) -> bool {
+  w->aimed = 0;
+  w->fd = syscall(ALPH_NR_SOCKET, AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  if (w->fd < 0) {
+    return false;
+  }
+  alph_wire_parts(w);
+  if (!w->aim(ip, port)) {
+    syscall(ALPH_NR_CLOSE, w->fd);
+    w->fd = -1;
+    return false;
+  }
+  return true;
+}
+
+// aims a socket from open_to at ip and port instead. false, aimed as before, when it cannot.
+export fn AlphWire_aim__ptr(w: AlphWire*, ip: uint32, port: int64) -> bool {
+  var address: uint8[16];
+  alph_wire_address(&address[0], ip, port);
+  if (syscall(ALPH_NR_CONNECT, w->fd, (int64)&address[0], 16) < 0) {
+    return false;
+  }
+  w->aimed = 1;
+  return true;
+}
+
+// a socket that sends and hears broadcasts on a port other sockets on this
+// machine may listen on too.
+export fn AlphWire_open_shared__ptr(w: AlphWire*, port: int64) -> bool {
+  var address: uint8[16];
+  var one: int32 = 1;
+  w->aimed = 0;
+  w->fd = syscall(ALPH_NR_SOCKET, AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  if (w->fd < 0) {
+    return false;
+  }
+  syscall(ALPH_NR_SETSOCKOPT, w->fd, SOL_SOCKET, SO_REUSEADDR, (int64)&one, 4);
+  syscall(ALPH_NR_SETSOCKOPT, w->fd, SOL_SOCKET, SO_BROADCAST, (int64)&one, 4);
+  alph_wire_address(&address[0], 0, port);
+  if (syscall(ALPH_NR_BIND, w->fd, (int64)&address[0], 16) < 0) {
+    syscall(ALPH_NR_CLOSE, w->fd);
+    w->fd = -1;
+    return false;
+  }
+  alph_wire_parts(w);
+  return true;
+}
+
+// any thread may send. an aimed wire sends where it is aimed. false when the datagram could not go
+// out.
+export fn AlphWire_send__ptr(
+  w: AlphWire*,
+  ip: uint32,
+  port: int64,
+  bytes: uint8*,
+  count: int64
+) -> bool {
+  if (w->aimed != 0) {
+    var sent: int64 = syscall(ALPH_NR_SENDTO, w->fd, (int64)bytes, count, 0, 0, 0);
+    // ECONNREFUSED: an earlier datagram found no one listening, and this one did not go
+    if (sent == -111) {
+      sent = syscall(ALPH_NR_SENDTO, w->fd, (int64)bytes, count, 0, 0, 0);
+    }
+    return sent == count;
+  }
+  var address: uint8[16];
+  alph_wire_address(&address[0], ip, port);
+  return syscall(ALPH_NR_SENDTO, w->fd, (int64)bytes, count, 0, (int64)&address[0], 16) == count;
+}
+
+// sends count bytes to ip and port as datagrams of part bytes each, the last as long or shorter,
+// in one system call (UDP GSO). false when not sent, as on a kernel without GSO.
+export fn AlphWire_send_parts__ptr(
+  w: AlphWire*,
+  ip: uint32,
+  port: int64,
+  bytes: uint8*,
+  count: int64,
+  part: int64
+) -> bool {
+  if (w->parts == 0) {
+    return false;
+  }
+  var address: uint8[16];
+  var io: int64[2];
+  io[0] = (int64)bytes;
+  io[1] = count;
+  var cut: AlphSegments;
+  cut.len = 18;
+  cut.level = SOL_UDP;
+  cut.kind = UDP_SEGMENT;
+  cut.size = (uint16)part;
+  var head: AlphSendHead;
+  if (w->aimed == 0) {
+    alph_wire_address(&address[0], ip, port);
+    head.name = (int64)&address[0];
+    head.name_len = 16;
+  }
+  head.io = (int64)&io[0];
+  head.io_len = 1;
+  head.control = (int64)&cut;
+  head.control_len = 24;
+  var sent: int64 = syscall(ALPH_NR_SENDMSG, w->fd, (int64)&head, 0);
+  if (sent == -111) {
+    sent = syscall(ALPH_NR_SENDMSG, w->fd, (int64)&head, 0);
+  }
+  // EIO or EINVAL: the kernel or the device cannot cut a send
+  if (sent == -5 || sent == -22) {
+    w->parts = 0;
+  }
+  return sent == count;
+}
+
+// the next datagram and who sent it. returns its length, or 0 when none came in time.
+export fn AlphWire_recv__ptr(
+  w: AlphWire*,
+  bytes: uint8*,
+  room: int64,
+  ip: uint32*,
+  port: int64*
+) -> int64 {
+  var address: uint8[16];
+  var size: int32 = 16;
+  var got: int64 = syscall(
+    ALPH_NR_RECVFROM,
+    w->fd,
+    (int64)bytes,
+    room,
+    0,
+    (int64)&address[0],
+    (int64)&size
+  );
+  if (got <= 0) {
+    return 0;
+  }
+  *port = ((int64)address[2] << 8) | (int64)address[3];
+  *ip = alph_ip4((int64)address[4], (int64)address[5], (int64)address[6], (int64)address[7]);
+  return got;
+}
+
+// the next datagram if one is here already. returns its length, or 0 for none.
+export fn AlphWire_recv_now__ptr(
+  w: AlphWire*,
+  bytes: uint8*,
+  room: int64,
+  ip: uint32*,
+  port: int64*
+) -> int64 {
+  var address: uint8[16];
+  var size: int32 = 16;
+  // MSG_DONTWAIT
+  var got: int64 = syscall(
+    ALPH_NR_RECVFROM,
+    w->fd,
+    (int64)bytes,
+    room,
+    64,
+    (int64)&address[0],
+    (int64)&size
+  );
+  if (got <= 0) {
+    return 0;
+  }
+  *port = ((int64)address[2] << 8) | (int64)address[3];
+  *ip = alph_ip4((int64)address[4], (int64)address[5], (int64)address[6], (int64)address[7]);
+  return got;
+}
+
+// waits until a datagram is here or `ns` nanoseconds pass.
+export fn AlphWire_wait__ptr(w: AlphWire*, ns: int64) {
+  // the kernel's pollfd: the descriptor, the events asked for and the events returned
+  var fd: int32[2];
+  var most: int64[2];
+  fd[0] = (int32)w->fd;
+  fd[1] = 1;
+
+  most[0] = ns / 1000000000;
+  most[1] = ns % 1000000000;
+  syscall(ALPH_NR_PPOLL, (int64)&fd[0], 1, (int64)&most[0], 0, 0);
+}
+
+// closes the socket.
+export fn AlphWire_close__ptr(w: AlphWire*) {
+  syscall(ALPH_NR_CLOSE, w->fd);
+  w->fd = -1;
+}

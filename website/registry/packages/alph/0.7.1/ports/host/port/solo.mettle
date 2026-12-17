@@ -1,0 +1,3 @@
+// whether no gate takes a lock: ports/solo says so, before ports/host, for a program of one thread.
+
+export const ALPH_SOLO: int64 = 0;

@@ -1,0 +1,80 @@
+// the walk a port layer's rule makes over a program's calls.
+
+import "std/rule";
+import "std/mem";
+
+export struct AlphReach {
+  path: string;  // from main to the first function the walk wanted, "" when none
+  own: int64;    // the program's own function on the path nearest that one, -1 when none
+}
+
+// walks every call from main until wanted says yes. a call through a pointer is taken to reach
+// every function whose address the program takes.
+export fn alph_reach(p: Program, wanted: fn(Function) -> bool) -> AlphReach {
+  var r: AlphReach = { path: "", own: -1 };
+  var count: int64 = p.functions.length;
+  var start: int64 = program_function_index(p, "main");
+  if (start < 0) {
+    return r;
+  }
+  // the function each was reached from, -1 while not reached
+  var from: int64[] = new int64[count];
+  var jumped: bool[] = new bool[count];
+  var queue: int64[] = new int64[count];
+  for i in 0..count {
+    from[i] = -1;
+    jumped[i] = false;
+  }
+  from[start] = start;
+  queue[0] = start;
+  var head: int64 = 0;
+  var tail: int64 = 1;
+  var pointers: bool = false;
+  var found: int64 = -1;
+  while (head < tail) {
+    var at: int64 = queue[head];
+    head++;
+    if (wanted(p.functions[at])) {
+      found = at;
+      break;
+    }
+    for c in p.functions[at].callees {
+      var to: int64 = program_function_index(p, c);
+      if (to >= 0 && from[to] < 0) {
+        from[to] = at;
+        queue[tail] = to;
+        tail++;
+      }
+    }
+    if (p.functions[at].has_indirect_calls && !pointers) {
+      pointers = true;
+      for to in 0..count {
+        if (p.functions[to].is_address_taken && from[to] < 0) {
+          from[to] = at;
+          jumped[to] = true;
+          queue[tail] = to;
+          tail++;
+        }
+      }
+    }
+  }
+  if (found >= 0) {
+    var at: int64 = found;
+    r.path = p.functions[at].name;
+    r.own = start;
+    while (at != start) {
+      if (jumped[at]) {
+        r.path = "a pointer to " + r.path;
+      }
+      at = from[at];
+      r.path = p.functions[at].name + " > " + r.path;
+      if (r.own == start && p.functions[at].module == "") {
+        r.own = at;
+      }
+    }
+  }
+  free(from.data);
+  free(jumped.data);
+  free(queue.data);
+  return r;
+}

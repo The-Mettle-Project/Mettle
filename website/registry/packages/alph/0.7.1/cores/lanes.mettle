@@ -1,0 +1,359 @@
+// lanes between cores on linux: a ring for each pair, written by the sender, read by the receiver.
+
+import "port/port";
+import "port/sys";
+import "alph/actor/actor";
+import "alph/cores/cores";
+
+// a message in a lane, with the pid it is for. lap is 1 or 2 by turns each time the ring comes
+// round, so the receiver learns a letter is new from the letter alone.
+export struct AlphLetter {
+  lap: int32;
+  unused: int32;
+  to: AlphPid;
+  msg: AlphMsg;
+  after: int64[2];  // a letter fills one 64-byte line
+}
+
+// the sender's words and the receiver's lie 64 bytes apart, and from the next lane's, wherever
+// the array starts. a core's lane to itself carries none: its tail says the core sleeps.
+export struct AlphLane {
+  before: int64[8];
+  mail: AlphLetter*;
+  room: int32;
+  tail: int32;
+  head_seen: int32;
+  lap: int32;
+  between: int64[8];
+  box: AlphLetter*;
+  box_room: int32;
+  head: int32;
+  lap_taken: int32;
+  start: int32;  // in a core's lane to itself: the lane its next gather takes first
+  turn: AlphLaneTurn;  // in a core's lane to itself: the turn of letters its node runs
+  after: int64[2];
+}
+
+// the most letters one turn reads in place
+const RUN: Word = 256;
+
+// a read the compiler must make each time: another core writes the value.
+fn alph_look(at: int32*) -> int32 {
+  var v = (volatile int32*)at;
+  return *v;
+}
+
+fn alph_lane(c: AlphCores*, from: Word, to: Word) -> AlphLane* {
+  var lanes = (AlphLane*)c->ways;
+  return &lanes[from * c->count + to];
+}
+
+fn alph_guest(c: AlphCores*, to: Word) -> AlphLane* {
+  var lanes = (AlphLane*)c->guests;
+  return &lanes[to];
+}
+
+// the place after a lane's tail stays in the lane, and the lap that marks a letter as new is 1
+// and 2 by turns, so a letter left from the round before never reads as new.
+theorem alph_lane_steps(
+  room: int32,
+  tail: int32,
+  lap: int32
+) where room > 1 && tail >= 0 && tail < room && (lap == 1 || lap == 2) {
+  (if (tail + 1 == room) 0 else tail + 1) >= 0 && (if (tail + 1 == room) 0 else tail + 1) < room &&
+      (3 - lap == 1 || 3 - lap == 2) && 3 - lap != lap
+}
+
+// only the thread that runs n gets here.
+fn alph_lane_put(c: AlphCores*, n: AlphNode*, to: AlphPid, m: AlphMsg*) -> Word {
+  var core: Word = alph_pid_place(to) - c->first;
+  return alph_lane_post(c, alph_lane(c, n->place - c->first, core), core, to, m);
+}
+
+// puts a letter in l, which goes to core, from l's one sender. publishing the letter is a full
+// barrier, so either the receiver sees the letter or this sees it idle and wakes it.
+@inline fn alph_lane_post(
+  c: AlphCores*,
+  l: AlphLane*,
+  core: Word,
+  to: AlphPid,
+  m: AlphMsg*
+) -> Word provides AlphGated {
+  var next: int32 = l->tail + 1;
+  if (next == l->room) {
+    next = 0;
+  }
+  if (next == l->head_seen) {
+    l->head_seen = alph_look(&l->head);
+    if (next == l->head_seen) {
+      return ALPH_FULL;
+    }
+  }
+  var at = &l->mail[l->tail];
+  var lap = l->lap;
+  at->to = to;
+  alph_msg_copy(&at->msg, m);
+  l->tail = next;
+  if (next == 0) {
+    l->lap = 3 - lap;
+  }
+  alph_sys_publish(&at->lap, lap);
+  if (alph_look(&alph_lane(c, core, core)->tail) != 0) {
+    var g = &c->cores[core].node.gate;
+    var was = g->enter();
+    g->wake();
+    g->leave(was);
+  }
+  return ALPH_OK;
+}
+
+// the letter is read through volatile words after its lap, which no read of it may precede.
+// a run of letters for an actor with no mail stays in the lane, and its turn reads them in place.
+fn alph_lane_take(n: AlphNode*, l: AlphLane*) {
+  var head = l->head;
+  var lap = l->lap_taken;
+  while (alph_sys_seen(&l->box[head].lap) == lap) {
+    var w: volatile Word* = (volatile Word*)&l->box[head];
+    var to = (AlphPid)w[1];
+    var queued: AlphActor* = n->turn->queued;
+    if (queued != 0 && queued->pid == to) {
+      break;
+    }
+    var a = n->lane_actor(to);
+    if (a != 0) {
+      var count: Word = 1;
+      var at: int32 = head + 1;
+      while (count < RUN && at < l->box_room && alph_sys_seen(&l->box[at].lap) == lap &&
+             (Word)((volatile Word*)&l->box[at])[1] == (Word)to) {
+        count++;
+        at++;
+      }
+      n->lane_turn(a, (rawptr)l, &l->box[head].msg, count);
+      break;
+    }
+    var m: AlphMsg = { tag: (Word)w[2], from: (AlphPid)w[3], arg: (Word)w[4], ref: (Word)w[5] };
+    if (n->deliver(to, &m) == ALPH_FULL) {
+      break;
+    }
+    head++;
+    if (head == l->box_room) {
+      head = 0;
+      lap = 3 - lap;
+    }
+  }
+  if (head != l->head) {
+    l->lap_taken = lap;
+    alph_sys_release(&l->head, head);
+  }
+}
+
+// the node's thread ran count letters from the lane's head in a turn: their room goes back.
+fn alph_lane_ran(n: AlphNode*, lane: rawptr, count: Word) {
+  var l = (AlphLane*)lane;
+  var head: int32 = l->head + (int32)count;
+  if (head == l->box_room) {
+    head = 0;
+    l->lap_taken = 3 - l->lap_taken;
+  }
+  alph_sys_release(&l->head, head);
+}
+
+// the core is running, so its senders need not wake it.
+fn alph_lanes_gather(near: rawptr) requires AlphGated {
+  var n = (AlphNode*)near;
+  var c = (AlphCores*)n->world;
+  var core: Word = n->place - c->first;
+  var idle = alph_lane(c, core, core);
+  if (idle->tail != 0) {
+    alph_sys_publish(&idle->tail, 0);
+  }
+  // the first lane turns round, so one busy sender cannot keep the mailboxes full alone. the
+  // guest's lane comes after the last core's
+  var senders: Word = if (c->guests != 0) c->count + 1 else c->count;
+  var from = (Word)idle->start;
+  idle->start = (int32)(if (from + 1 >= senders) 0 else from + 1);
+  for k in 0..senders {
+    var i: Word = from + (Word)k;
+    if (i >= senders) {
+      i -= senders;
+    }
+    if (i == c->count) {
+      alph_lane_take(n, alph_guest(c, core));
+    } else if (i != core) {
+      alph_lane_take(n, alph_lane(c, i, core));
+    }
+  }
+}
+
+// before a sleep idle is set first, with a full barrier, so a message put after
+// this look meets idle and its sender wakes the core.
+fn alph_lanes_look(near: rawptr, sleeping: bool) -> bool {
+  var n = (AlphNode*)near;
+  var c = (AlphCores*)n->world;
+  var core: Word = n->place - c->first;
+  var idle = alph_lane(c, core, core);
+  if (sleeping) {
+    alph_sys_publish(&idle->tail, 1);
+  }
+  var found = false;
+  for i in 0..c->count {
+    var l = alph_lane(c, (Word)i, core);
+    if ((Word)i != core && alph_look(&l->box[l->head].lap) == l->lap_taken) {
+      found = true;
+    }
+  }
+  if (c->guests != 0) {
+    var g = alph_guest(c, core);
+    if (alph_look(&g->box[g->head].lap) == g->lap_taken) {
+      found = true;
+    }
+  }
+  if (found && sleeping) {
+    alph_sys_publish(&idle->tail, 0);
+  }
+  return found;
+}
+
+// lanes: one for each pair of cores, count * count. each lane gets an even share of mail and holds
+// one letter less. false when lanes is short or a share is under 2. call before run.
+export fn AlphCores_lanes__ptr(c: AlphCores*, lanes: AlphLane[], mail: AlphLetter[]) -> bool {
+  var ways: Word = (Word)(c->count * c->count);
+  if (ways == 0 || (Word)lanes.length < ways) {
+    return false;
+  }
+  var room: Word = (Word)((Word)mail.length / ways);
+  if (room < 2) {
+    return false;
+  }
+  // letters begin on a 64-byte line. the bytes skipped come out of the last lane's room, which is a
+  // core's own and carries none
+  var at: AlphLetter* = (AlphLetter*)(((Word)mail.data + 63) & ~(Word)63);
+  for i in 0..ways {
+    lanes[i].tail = 0;
+    lanes[i].head_seen = 0;
+    lanes[i].lap = 1;
+    lanes[i].head = 0;
+    lanes[i].lap_taken = 1;
+    lanes[i].start = 0;
+    lanes[i].room = (int32)room;
+    lanes[i].mail = &at[(Word)i * room];
+    lanes[i].box_room = (int32)room;
+    lanes[i].box = lanes[i].mail;
+  }
+  for i in 0..(ways - 1) * room {
+    at[i].lap = 0;
+  }
+  c->ways = (rawptr)lanes.data;
+  c->cross = &alph_lane_put;
+  for i in 0..c->count {
+    var n = &c->cores[i].node;
+    n->gate.collect = &alph_lanes_gather;
+    var t: AlphLaneTurn* = &alph_lane(c, (Word)i, (Word)i)->turn;
+    t->queued = 0;
+    t->runs = 0;
+    t->stride = (Word)sizeof(AlphLetter);
+    t->ran = &alph_lane_ran;
+    n->turn = t;
+    n->gate.look = &alph_lanes_look;
+    n->gate.near = (rawptr)n;
+  }
+  return true;
+}
+
+// lanes from one thread that runs no core, one to each core, with an even share of mail each.
+// false when lanes is short or a share is under 2. call after lanes, before run.
+export fn AlphCores_guest__ptr(c: AlphCores*, lanes: AlphLane[], mail: AlphLetter[]) -> bool {
+  if (c->count == 0 || (Word)lanes.length < c->count) {
+    return false;
+  }
+  var room: Word = (Word)((Word)mail.length / c->count);
+  if (room < 2) {
+    return false;
+  }
+  var at: AlphLetter* = (AlphLetter*)(((Word)mail.data + 63) & ~(Word)63);
+  // letters begin on a 64-byte line: when bytes are skipped for that, the last lane holds one less
+  var last: Word = if ((Word)at == (Word)mail.data) room else room - 1;
+  for i in 0..c->count {
+    lanes[i].tail = 0;
+    lanes[i].head_seen = 0;
+    lanes[i].lap = 1;
+    lanes[i].head = 0;
+    lanes[i].lap_taken = 1;
+    lanes[i].start = 0;
+    lanes[i].room = (int32)(if ((Word)i + 1 == c->count) last else room);
+    lanes[i].mail = &at[(Word)i * room];
+    lanes[i].box_room = lanes[i].room;
+    lanes[i].box = lanes[i].mail;
+  }
+  for i in 0..(c->count - 1) * room + last {
+    at[i].lap = 0;
+  }
+  c->guests = (rawptr)lanes.data;
+  return true;
+}
+
+// from the guest's thread: sends m to an actor on one of the cores through the guest's lane, with
+// no gate. ALPH_FULL when the lane is full, ALPH_GONE for a place none of the cores has.
+export fn AlphCores_guest_send__ptr(c: AlphCores*, to: AlphPid, m: AlphMsg*) -> Word forbids alloc {
+  var core: Word = alph_pid_place(to) - c->first;
+  if (c->guests == 0 || core < 0 || core >= c->count) {
+    return ALPH_GONE;
+  }
+  return alph_lane_post(c, alph_guest(c, core), core, to, m);
+}
+
+// from the guest's thread: a copy of m for each of args, with it as arg. returns how many the lane
+// took, from the first.
+export fn AlphCores_guest_args__ptr(
+  c: AlphCores*,
+  to: AlphPid,
+  m: AlphMsg*,
+  args: int64[]
+) -> Word provides AlphGated forbids alloc {
+  var count = (Word)args.length;
+  var core: Word = alph_pid_place(to) - c->first;
+  if (c->guests == 0 || core < 0 || core >= c->count) {
+    return 0;
+  }
+  var l = alph_guest(c, core);
+  var took: Word = 0;
+  var at: AlphLetter* = 0;
+  var lap: int32 = 0;
+  while (took < count) {
+    var next: int32 = l->tail + 1;
+    if (next == l->room) {
+      next = 0;
+    }
+    if (next == l->head_seen) {
+      l->head_seen = alph_look(&l->head);
+      if (next == l->head_seen) {
+        break;
+      }
+    }
+    at = &l->mail[l->tail];
+    lap = l->lap;
+    at->to = to;
+    at->msg.tag = m->tag;
+    at->msg.from = m->from;
+    at->msg.arg = (Word)args[took];
+    at->msg.ref = m->ref;
+    l->tail = next;
+    if (next == 0) {
+      l->lap = 3 - lap;
+    }
+    alph_sys_release(&at->lap, lap);
+    took++;
+  }
+  if (took == 0) {
+    return 0;
+  }
+  // the last letter's lap once more, as a full barrier before the look at the core's sleep
+  alph_sys_publish(&at->lap, lap);
+  if (alph_look(&alph_lane(c, core, core)->tail) != 0) {
+    var g = &c->cores[core].node.gate;
+    var was = g->enter();
+    g->wake();
+    g->leave(was);
+  }
+  return took;
+}

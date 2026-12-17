@@ -1,0 +1,463 @@
+// file io for actors: helper threads make the calls that can block, and each answer is a message.
+
+import "std/thread";
+import "port/cpu";
+import "port/port";
+import "port/sys";
+import "alph/actor/actor";
+import "alph/cores/cores";
+
+const OPEN: Word = 1;
+const CLOSE: Word = 2;
+const READ: Word = 3;
+const WRITE: Word = 4;
+const SYNC: Word = 5;
+const SIZE: Word = 6;
+const RENAME: Word = 7;
+const REMOVE: Word = 8;
+const HOLD: Word = 9;
+
+const FUTEX_WAIT: int64 = 128;
+const FUTEX_WAKE: int64 = 129;
+const AT_FDCWD: int64 = -100;
+const RWF_NOWAIT: int64 = 8;
+const MOST_HELPERS: Word = 16;
+
+// one call on its way to a helper, and the answer it is to bring.
+export struct AlphFileAsk {
+  op: Word;
+  fd: int64;
+  path: cstring;
+  other: cstring;
+  bytes: uint8*;
+  count: Word;
+  at: Word;
+  to: AlphPid;
+  tag: Word;
+  ref: Word;
+  next: Word;
+  held: int32;  // a hold's turn: 1 when it leads its helper's asks, 2 when its rename is done
+  unused: int32;
+}
+
+// a helper does the asks on its files in the order they were made: an ask on a descriptor
+// goes to helper fd % helpers, one on a path to the helper its name hashes to.
+export struct AlphFileHelper {
+  files: AlphFiles*;
+  thread: int64;
+  first: Word;  // its asks, oldest first, -1 for none
+  last: Word;
+  posted: int32;
+}
+
+// files for actors: calls handed to helper threads, each answered by a message.
+export struct AlphFiles {
+  cores: AlphCores*;
+  asks: AlphFileAsk*;
+  room: Word;
+  free: Word;
+  refs: Word;
+  lock: int32;
+  stopping: int32;
+  // asks queued or running by descriptor, fd & 63: a read is done on the asking core only at 0
+  busy: int32[64];
+  helpers: Word;
+  helper: AlphFileHelper[16];
+}
+
+fn alph_files_enter(f: AlphFiles*) {
+  while (mettle_atomic_exchange_i32(&f->lock, 1) != 0) {
+    syscall(ALPH_NR_SCHED_YIELD);
+  }
+}
+
+fn alph_files_leave(f: AlphFiles*) {
+  mettle_atomic_compare_exchange_i32(&f->lock, 0, 1);
+}
+
+fn alph_files_free(f: AlphFiles*, i: Word) {
+  alph_files_enter(f);
+  f->asks[i].next = f->free;
+  f->free = i;
+  alph_files_leave(f);
+}
+
+fn alph_files_wait(h: AlphFileAsk*, turn: int32) {
+  var held = alph_sys_seen(&h->held);
+  while (held < turn) {
+    syscall(ALPH_NR_FUTEX, (int64)&h->held, FUTEX_WAIT, (int64)held, 0);
+    held = alph_sys_seen(&h->held);
+  }
+}
+
+fn alph_files_turn(h: AlphFileAsk*, turn: int32) {
+  alph_sys_publish(&h->held, turn);
+  syscall(ALPH_NR_FUTEX, (int64)&h->held, FUTEX_WAKE, 1);
+}
+
+fn alph_files_answer(f: AlphFiles*, to: AlphPid, tag: Word, result: Word, ref: Word) {
+  var m: AlphMsg = { tag: tag, from: 0, arg: result, ref: ref };
+  var nap: int64[2];
+  nap[0] = 0;
+  nap[1] = 1000000;
+  while (f->cores->cores[0].node.put(to, &m) == ALPH_FULL && f->stopping == 0) {
+    syscall(ALPH_NR_NANOSLEEP, (int64)&nap[0], 0);
+  }
+}
+
+fn alph_files_do(q: AlphFileAsk*) -> Word {
+  if (q->op == OPEN) {
+    return (Word)alph_sys_open(q->path, (int64)q->count, (int64)q->at);
+  }
+  if (q->op == CLOSE) {
+    return (Word)syscall(ALPH_NR_CLOSE, q->fd);
+  }
+  if (q->op == READ) {
+    return (Word)syscall(ALPH_NR_PREAD64, q->fd, (int64)q->bytes, (int64)q->count, (int64)q->at);
+  }
+  if (q->op == WRITE) {
+    return (Word)syscall(ALPH_NR_PWRITE64, q->fd, (int64)q->bytes, (int64)q->count, (int64)q->at);
+  }
+  if (q->op == SYNC) {
+    return (Word)syscall(ALPH_NR_FSYNC, q->fd);
+  }
+  if (q->op == SIZE) {
+    return (Word)syscall(ALPH_NR_LSEEK, q->fd, 0, 2);
+  }
+  if (q->op == RENAME) {
+    return (Word)syscall(ALPH_NR_RENAMEAT2, AT_FDCWD, (int64)q->path, AT_FDCWD, (int64)q->other, 0);
+  }
+  return (Word)alph_sys_unlink(q->path);
+}
+
+fn alph_files_helper(arg: cstring) -> uint32 {
+  var h = (AlphFileHelper*)arg;
+  var f = h->files;
+  while (true) {
+    var seen = mettle_atomic_compare_exchange_i32(&h->posted, 0, 0);
+    alph_files_enter(f);
+    var i = h->first;
+    if (i >= 0) {
+      h->first = f->asks[i].next;
+      if (h->first < 0) {
+        h->last = -1;
+      }
+    }
+    alph_files_leave(f);
+    if (i < 0) {
+      if (f->stopping != 0) {
+        return 0;
+      }
+      syscall(ALPH_NR_FUTEX, (int64)&h->posted, FUTEX_WAIT, (int64)seen, 0);
+      continue;
+    }
+    var q = &f->asks[i];
+    if (q->op == HOLD) {
+      alph_files_turn(q, 1);
+      alph_files_wait(q, 2);
+      alph_files_free(f, i);
+      continue;
+    }
+    // a rename whose names go to two helpers waits until its hold leads the other one's asks
+    var hold: AlphFileAsk* = 0;
+    if (q->op == RENAME && q->at >= 0) {
+      hold = &f->asks[q->at];
+      alph_files_wait(hold, 1);
+    }
+    var result = alph_files_do(q);
+    if (hold != 0) {
+      alph_files_turn(hold, 2);
+    }
+    var to: AlphPid = q->to;
+    var tag: Word = q->tag;
+    var ref: Word = q->ref;
+    var fd: int64 = q->fd;
+    alph_files_free(f, i);
+    alph_files_answer(f, to, tag, result, ref);
+    // lowered once the answer has gone, so no read on the asking core answers ahead of it
+    if (fd >= 0) {
+      alph_files_enter(f);
+      f->busy[fd & 63] = f->busy[fd & 63] - 1;
+      alph_files_leave(f);
+    }
+  }
+  return 0;
+}
+
+// an ask for each call in flight. helpers is at most 16.
+export fn AlphFiles_init__ptr(
+  f: AlphFiles*,
+  cores: AlphCores*,
+  asks: AlphFileAsk[],
+  helpers: Word
+) {
+  *f = {
+    cores: cores,
+    asks: asks.data,
+    room: (Word)asks.length,
+    free: -1,
+    helpers: if (helpers > MOST_HELPERS) MOST_HELPERS else helpers
+  };
+  for i in 0..asks.length {
+    asks[i].next = f->free;
+    f->free = (Word)i;
+  }
+  f->helper[0].first = -1;
+  f->helper[0].last = -1;
+  for i in 0..f->helpers {
+    f->helper[i] = { files: f, first: -1, last: -1 };
+    f->helper[i].thread = alph_thread(&alph_files_helper, (cstring)&f->helper[i]);
+  }
+}
+
+// no answer comes after this returns.
+export fn AlphFiles_stop__ptr(f: AlphFiles*) {
+  alph_sys_publish(&f->stopping, 1);
+  for i in 0..f->helpers {
+    mettle_atomic_inc_i32(&f->helper[i].posted);
+    syscall(ALPH_NR_FUTEX, (int64)&f->helper[i].posted, FUTEX_WAKE, 1);
+  }
+  for i in 0..f->helpers {
+    thread_join_infinite(f->helper[i].thread);
+    thread_close(f->helper[i].thread);
+  }
+}
+
+fn alph_files_ask(f: AlphFiles*, a: AlphActor*, op: Word, tag: Word) -> AlphFileAsk* {
+  alph_files_enter(f);
+  var i = f->free;
+  var q: AlphFileAsk* = 0;
+  if (i >= 0) {
+    f->free = f->asks[i].next;
+    f->refs++;
+    q = &f->asks[i];
+    q->op = op;
+    q->to = a->pid;
+    q->tag = tag;
+    q->ref = f->refs;
+    q->next = -1;
+    q->fd = -1;
+    q->path = 0;
+    q->held = 0;
+  }
+  alph_files_leave(f);
+  return q;
+}
+
+fn alph_files_index(f: AlphFiles*, q: AlphFileAsk*) -> Word {
+  return (Word)(((int64)q - (int64)f->asks) / (int64)sizeof(AlphFileAsk));
+}
+
+fn alph_files_helper_at(f: AlphFiles*, key: Word) -> AlphFileHelper* {
+  if (f->helpers == 0) {
+    return &f->helper[0];  // with no helper threads the ask waits where no thread runs
+  }
+  return &f->helper[key % f->helpers];
+}
+
+fn alph_files_path_helper(f: AlphFiles*, path: cstring) -> AlphFileHelper* {
+  var key: Word = 0;
+  if (path != 0) {
+    var n: int32 = 0;
+    while (path[n] != 0) {
+      key = (Word)((key * 31 + (Word)path[n]) & 1073741823);
+      n++;
+    }
+  }
+  return alph_files_helper_at(f, key);
+}
+
+fn alph_files_helper_of(f: AlphFiles*, q: AlphFileAsk*) -> AlphFileHelper* {
+  if (q->fd >= 0) {
+    return alph_files_helper_at(f, (Word)q->fd);
+  }
+  return alph_files_path_helper(f, q->path);
+}
+
+// called inside the lock.
+fn alph_files_queue(f: AlphFiles*, q: AlphFileAsk*) -> AlphFileHelper* {
+  var i = alph_files_index(f, q);
+  var h = alph_files_helper_of(f, q);
+  if (h->last >= 0) {
+    f->asks[h->last].next = i;
+  } else {
+    h->first = i;
+  }
+  h->last = i;
+  if (q->fd >= 0) {
+    f->busy[q->fd & 63] = f->busy[q->fd & 63] + 1;
+  }
+  return h;
+}
+
+fn alph_files_wake(h: AlphFileHelper*) {
+  mettle_atomic_inc_i32(&h->posted);
+  syscall(ALPH_NR_FUTEX, (int64)&h->posted, FUTEX_WAKE, 1);
+}
+
+fn alph_files_post(f: AlphFiles*, q: AlphFileAsk*) -> Word {
+  var ref = q->ref;
+  alph_files_enter(f);
+  var h = alph_files_queue(f, q);
+  alph_files_leave(f);
+  alph_files_wake(h);
+  return ref;
+}
+
+// each call returns the ref its answer will carry, or ALPH_FULL when every ask is in use. asks on
+// one descriptor or path are done in the order they were made. path, other and bytes stay put.
+export fn AlphFiles_open__ptr(
+  f: AlphFiles*,
+  a: AlphActor*,
+  path: cstring,
+  flags: Word,
+  mode: Word,
+  tag: Word
+) -> Word {
+  var q = alph_files_ask(f, a, OPEN, tag);
+  if (q == 0) {
+    return ALPH_FULL;
+  }
+  q->path = path;
+  q->count = flags;
+  q->at = mode;
+  return alph_files_post(f, q);
+}
+
+// closes fd once the calls on it before this one are done.
+export fn AlphFiles_close__ptr(f: AlphFiles*, a: AlphActor*, fd: int64, tag: Word) -> Word {
+  var q = alph_files_ask(f, a, CLOSE, tag);
+  if (q == 0) {
+    return ALPH_FULL;
+  }
+  q->fd = fd;
+  return alph_files_post(f, q);
+}
+
+// a read the page cache can serve whole, with no other ask on fd queued, is done on the asking
+// core and answered at once.
+export fn AlphFiles_read__ptr(
+  f: AlphFiles*,
+  a: AlphActor*,
+  fd: int64,
+  bytes: uint8[],
+  at: Word,
+  tag: Word
+) -> Word {
+  var count = (Word)bytes.length;
+  var q = alph_files_ask(f, a, READ, tag);
+  if (q == 0) {
+    return ALPH_FULL;
+  }
+  q->fd = fd;
+  q->bytes = bytes.data;
+  q->count = count;
+  q->at = at;
+  alph_files_enter(f);
+  var clear = fd >= 0 && f->busy[fd & 63] == 0;
+  alph_files_leave(f);
+  var piece: int64[2];
+  piece[0] = (int64)bytes.data;
+  piece[1] = (int64)count;
+  var got: int64 = 0;
+  if (clear) {
+    got = syscall(ALPH_NR_PREADV2, fd, (int64)&piece[0], 1, (int64)at, 0, RWF_NOWAIT);
+  }
+  if (got == (int64)count && got > 0) {
+    var m: AlphMsg = { tag: tag, from: 0, arg: (Word)got, ref: q->ref };
+    if (a->node->put(a->pid, &m) == ALPH_OK) {
+      var ref: Word = q->ref;
+      alph_files_free(f, alph_files_index(f, q));
+      return ref;
+    }
+  }
+  return alph_files_post(f, q);
+}
+
+// answers how many bytes were written at `at`.
+export fn AlphFiles_write__ptr(
+  f: AlphFiles*,
+  a: AlphActor*,
+  fd: int64,
+  bytes: uint8[],
+  at: Word,
+  tag: Word
+) -> Word {
+  var q = alph_files_ask(f, a, WRITE, tag);
+  if (q == 0) {
+    return ALPH_FULL;
+  }
+  q->fd = fd;
+  q->bytes = bytes.data;
+  q->count = (Word)bytes.length;
+  q->at = at;
+  return alph_files_post(f, q);
+}
+
+// answers 0 once the file's bytes are on the disk.
+export fn AlphFiles_sync__ptr(f: AlphFiles*, a: AlphActor*, fd: int64, tag: Word) -> Word {
+  var q = alph_files_ask(f, a, SYNC, tag);
+  if (q == 0) {
+    return ALPH_FULL;
+  }
+  q->fd = fd;
+  return alph_files_post(f, q);
+}
+
+// answers the file's length in bytes.
+export fn AlphFiles_size__ptr(f: AlphFiles*, a: AlphActor*, fd: int64, tag: Word) -> Word {
+  var q = alph_files_ask(f, a, SIZE, tag);
+  if (q == 0) {
+    return ALPH_FULL;
+  }
+  q->fd = fd;
+  return alph_files_post(f, q);
+}
+
+// replaces `to` if it is there, after the asks on either name made before it and before those after
+// it. it takes two asks when the names go to two helpers.
+export fn AlphFiles_rename__ptr(
+  f: AlphFiles*,
+  a: AlphActor*,
+  from: cstring,
+  to: cstring,
+  tag: Word
+) -> Word {
+  var q = alph_files_ask(f, a, RENAME, tag);
+  if (q == 0) {
+    return ALPH_FULL;
+  }
+  q->path = from;
+  q->other = to;
+  q->at = -1;
+  var h = alph_files_path_helper(f, from);
+  if (alph_files_path_helper(f, to) == h) {
+    return alph_files_post(f, q);
+  }
+  var hold = alph_files_ask(f, a, HOLD, tag);
+  if (hold == 0) {
+    alph_files_free(f, alph_files_index(f, q));
+    return ALPH_FULL;
+  }
+  hold->path = to;
+  q->at = alph_files_index(f, hold);
+  var ref: Word = q->ref;
+  // posted under one hold of the lock, so two renames cannot each wait on the other's hold
+  alph_files_enter(f);
+  alph_files_queue(f, q);
+  var other = alph_files_queue(f, hold);
+  alph_files_leave(f);
+  alph_files_wake(h);
+  alph_files_wake(other);
+  return ref;
+}
+
+// removes the file at path.
+export fn AlphFiles_remove__ptr(f: AlphFiles*, a: AlphActor*, path: cstring, tag: Word) -> Word {
+  var q = alph_files_ask(f, a, REMOVE, tag);
+  if (q == 0) {
+    return ALPH_FULL;
+  }
+  q->path = path;
+  return alph_files_post(f, q);
+}

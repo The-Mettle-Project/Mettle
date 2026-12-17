@@ -1,0 +1,144 @@
+// groups: sets of pids under numbers a program picks, in the caller's array, sent to with one call.
+
+import "port/port";
+import "alph/actor/actor";
+
+// pids sent to for each pass through the gate
+const BATCH: Word = 16;
+
+// one pid in one group.
+export struct AlphMember {
+  group: Word;
+  pid: AlphPid;  // 0 while the slot is free
+}
+
+// the groups of one machine.
+export struct AlphGroups {
+  gate: AlphGate;
+  slots: AlphMember*;
+  room: Word;
+}
+
+// slots holds room members, counted over all groups.
+export fn AlphGroups_init__ptr(g: AlphGroups*, slots: AlphMember[]) {
+  var room = (Word)slots.length;
+  g->gate.init();
+  g->slots = slots.data;
+  g->room = room;
+  for i in 0..room {
+    slots[i].pid = 0;
+  }
+}
+
+// puts pid in group, once however often it joins. ALPH_FULL when every slot is in use, ALPH_GONE
+// for pid 0.
+export fn AlphGroups_join__ptr(
+  g: AlphGroups*,
+  group: Word,
+  pid: AlphPid
+) -> Word provides AlphGated {
+  if (pid == 0) {
+    return ALPH_GONE;
+  }
+  var open: AlphMember* = 0;
+  var found = false;
+  var out: Word = ALPH_OK;
+  var was = g->gate.enter();
+  for i in 0..g->room {
+    var s = &g->slots[i];
+    if (s->pid == pid && s->group == group) {
+      found = true;
+      break;
+    }
+    if (s->pid == 0 && open == 0) {
+      open = s;
+    }
+  }
+  if (!found && open == 0) {
+    out = ALPH_FULL;
+  } else if (!found) {
+    open->group = group;
+    open->pid = pid;
+  }
+  g->gate.leave(was);
+  return out;
+}
+
+// takes pid out of group.
+export fn AlphGroups_leave__ptr(g: AlphGroups*, group: Word, pid: AlphPid) provides AlphGated {
+  var was = g->gate.enter();
+  for i in 0..g->room {
+    if (g->slots[i].pid == pid && g->slots[i].group == group) {
+      g->slots[i].pid = 0;
+    }
+  }
+  g->gate.leave(was);
+}
+
+// takes pid out of every group.
+export fn AlphGroups_leave_all__ptr(g: AlphGroups*, pid: AlphPid) provides AlphGated {
+  var was = g->gate.enter();
+  for i in 0..g->room {
+    if (g->slots[i].pid == pid) {
+      g->slots[i].pid = 0;
+    }
+  }
+  g->gate.leave(was);
+}
+
+// how many pids are in group, as many as fit copied to pids. an actor that ended stays until a send
+// finds it gone.
+export fn AlphGroups_members__ptr(
+  g: AlphGroups*,
+  group: Word,
+  pids: AlphPid[]
+) -> Word provides AlphGated {
+  var room = (Word)pids.length;
+  var count: Word = 0;
+  var was = g->gate.enter();
+  for i in 0..g->room {
+    if (g->slots[i].pid != 0 && g->slots[i].group == group) {
+      if (count < room) {
+        pids[count] = g->slots[i].pid;
+      }
+      count++;
+    }
+  }
+  g->gate.leave(was);
+  return count;
+}
+
+// sends from a to each member of group and returns how many took it. a member found gone leaves
+// the group, and one that joins or leaves during the send may miss it.
+export fn AlphGroups_send__ptr(
+  g: AlphGroups*,
+  a: AlphActor*,
+  group: Word,
+  tag: Word,
+  arg: Word
+) -> Word provides AlphGated forbids alloc {
+  var pids: AlphPid[BATCH];
+  var sent: Word = 0;
+  var at: Word = 0;
+  while (at < g->room) {
+    var n: Word = 0;
+    var was = g->gate.enter();
+    while (at < g->room && n < BATCH) {
+      if (g->slots[at].pid != 0 && g->slots[at].group == group) {
+        pids[n] = g->slots[at].pid;
+        n++;
+      }
+      at++;
+    }
+    g->gate.leave(was);
+    for i in 0..n {
+      var out: Word = a->send(pids[i], tag, arg);
+      if (out == ALPH_OK) {
+        sent++;
+      } else if (out == ALPH_GONE) {
+        g->leave(group, pids[i]);
+      }
+    }
+  }
+  return sent;
+}

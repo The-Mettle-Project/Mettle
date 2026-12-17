@@ -1,0 +1,188 @@
+// the last messages a node ran, read after a failure. needs a port with ALPH_ON_RUN.
+
+import "port/port";
+import "alph/actor/actor";
+
+const MARK: Word = 0x616c7068;
+
+// one message that was run.
+export struct AlphSeen {
+  to: AlphPid;
+  tag: Word;
+  from: AlphPid;
+  arg: Word;
+  ref: Word;
+  at: Word;  // by the record's clock, 0 without one
+}
+
+// what a record's memory begins with.
+export struct AlphRecordHead {
+  mark: Word;
+  room: Word;  // entries held, a power of two
+  count: Word;
+  place: Word;
+  per_ms: Word;  // clock steps in a millisecond, 0 with no clock
+  stamp: Word;
+  now: Word;  // time at the stamp, in nanoseconds
+  spare: Word;
+}
+
+// one node's record.
+export struct AlphRecord {
+  head: AlphRecordHead*;
+  seen: AlphSeen*;
+  mask: Word;
+  clock: fn() -> Word;
+}
+
+fn alph_record_seen(n: AlphNode*, a: AlphActor*, m: AlphMsg*) {
+  var r = (AlphRecord*)n->seer;
+  var h = r->head;
+  var s: AlphSeen* = &r->seen[h->count & r->mask];
+  s->to = a->pid;
+  s->tag = m->tag;
+  s->from = m->from;
+  s->arg = m->arg;
+  s->ref = m->ref;
+  if (r->clock != 0) {
+    s->at = r->clock();
+  }
+  h->count++;
+}
+
+// an empty record in memory. returns the messages it holds (a power of two, 48 bytes each after
+// the first 64), 0 when none fits.
+export fn AlphRecord_init__ptr(r: AlphRecord*, memory: uint8[]) -> Word {
+  var bytes = (Word)memory.length;
+  var room: Word = 0;
+  var fits: Word = (Word)((bytes - (Word)sizeof(AlphRecordHead)) / (Word)sizeof(AlphSeen));
+  if (fits >= 1) {
+    room = 1;
+    while (room * 2 <= fits) {
+      room *= 2;
+    }
+  }
+  r->head = (AlphRecordHead*)memory.data;
+  r->seen = (AlphSeen*)&memory.data[sizeof(AlphRecordHead)];
+  r->mask = room - 1;
+  r->clock = 0;
+  if (room != 0) {
+    r->head->room = room;
+    r->head->count = 0;
+    r->head->place = 0;
+    r->head->per_ms = 0;
+    r->head->stamp = 0;
+    r->head->now = 0;
+    for i in 0..room {
+      r->seen[i].at = 0;
+    }
+    r->head->mark = MARK;
+  }
+  return room;
+}
+
+// reads a record left in memory by an earlier run. returns its messages, or -1
+// when the memory is not a record.
+export fn AlphRecord_open__ptr(r: AlphRecord*, memory: uint8[]) -> Word {
+  var bytes = (Word)memory.length;
+  r->head = (AlphRecordHead*)memory.data;
+  r->seen = (AlphSeen*)&memory.data[sizeof(AlphRecordHead)];
+  r->clock = 0;
+  r->mask = 0;
+  if (bytes < (Word)sizeof(AlphRecordHead) || r->head->mark != MARK) {
+    return -1;
+  }
+  var room: Word = r->head->room;
+  if (room < 1 || (Word)(room & (room - 1)) != 0 ||
+      room > (Word)((bytes - (Word)sizeof(AlphRecordHead)) / (Word)sizeof(AlphSeen))) {
+    return -1;
+  }
+  r->mask = room - 1;
+  return r->held();
+}
+
+// stamps every entry with clock(), called once a message. per_ms is its steps in a millisecond.
+export fn AlphRecord_timed__ptr(r: AlphRecord*, clock: fn() -> Word, per_ms: Word) {
+  r->clock = clock;
+  r->head->per_ms = per_ms;
+}
+
+// says what time it was, in nanoseconds, when the clock read stamp. call it again
+// when the time is known better.
+export fn AlphRecord_at__ptr(r: AlphRecord*, stamp: Word, now: Word) {
+  r->head->stamp = stamp;
+  r->head->now = now;
+}
+
+// when an entry ran, in nanoseconds of the time given with at. needs a clock.
+export fn AlphRecord_when__ptr(r: AlphRecord*, s: AlphSeen*) -> Word {
+  var h = r->head;
+  var d: Word = s->at - h->stamp;
+  return h->now + (Word)(d / h->per_ms) * 1000000 +
+         (Word)((Word)(d % h->per_ms) * 1000000 / h->per_ms);
+}
+
+// bytes of memory the record uses, which is where the next record starts.
+export fn AlphRecord_bytes__ptr(r: AlphRecord*) -> Word {
+  return (Word)sizeof(AlphRecordHead) + (r->mask + 1) * (Word)sizeof(AlphSeen);
+}
+
+// starts recording what a node runs. call it before the node runs. a node has one record.
+export fn AlphRecord_on__ptr(r: AlphRecord*, n: AlphNode*) {
+  if (r->mask < 0) {
+    return;
+  }
+  r->head->place = n->place;
+  n->on_run(&alph_record_seen, (rawptr)r);
+}
+
+// messages the record holds.
+export fn AlphRecord_held__ptr(r: AlphRecord*) -> Word {
+  return if (r->head->count > r->mask) r->mask + 1 else r->head->count;
+}
+
+// messages recorded since setup, forgotten ones too.
+export fn AlphRecord_count__ptr(r: AlphRecord*) -> Word {
+  return r->head->count;
+}
+
+// the message run back messages before the last (0 is the last). back must be below held.
+export fn AlphRecord_back__ptr(r: AlphRecord*, back: Word) -> AlphSeen* {
+  var i: Word = (Word)((r->head->count - 1 - back) & r->mask);
+  return &r->seen[i];
+}
+
+// records one after another in memory, the same room each. returns it, 0 if memory is too small.
+export fn alph_records_init(r: AlphRecord[], memory: uint8[]) -> Word {
+  var count = (Word)r.length;
+  if (count == 0) {
+    return 0;
+  }
+  var first: uint8[] = { data: memory.data, length: (Word)((Word)memory.length / count) };
+  var room: Word = r[0].init(first);
+  if (room == 0) {
+    return 0;
+  }
+  var each: Word = r[0].bytes();
+  for i in 1..count {
+    var part: uint8[] = { data: &memory[(Word)i * each], length: each };
+    r[i].init(part);
+  }
+  return room;
+}
+
+// reads the records one after another, up to r's length. returns how many there are.
+export fn alph_records_open(r: AlphRecord[], memory: uint8[]) -> Word {
+  var bytes = (Word)memory.length;
+  var count: Word = 0;
+  var at: Word = 0;
+  while (count < (Word)r.length) {
+    var rest: uint8[] = { data: &memory.data[at], length: bytes - at };
+    if (r[count].open(rest) < 0) {
+      break;
+    }
+    at += r[count].bytes();
+    count++;
+  }
+  return count;
+}

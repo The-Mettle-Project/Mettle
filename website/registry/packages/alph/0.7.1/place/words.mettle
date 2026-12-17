@@ -1,0 +1,28 @@
+// the messages between a machine that hands out work and a worker on another machine.
+
+import "port/port";
+
+// to a worker on another machine: arg is the job's in.
+export const ALPH_WORK: Word = -13;
+// its answer: arg is the job's out, with the same ref.
+export const ALPH_WORKED: Word = -14;
+// as ALPH_WORK for a job with bytes: arg is a parcel.
+export const ALPH_WORK_BYTES: Word = -17;
+// as ALPH_WORKED for bytes given back: arg is a parcel, its first 8 bytes the out.
+export const ALPH_WORKED_BYTES: Word = -20;
+// a worker's answer when it cannot take the job: arg is ALPH_FULL when it may take it later,
+// ALPH_GONE when it never will.
+export const ALPH_REFUSED: Word = -18;
+// as ALPH_WORK, for a job that must not be done twice (see alph/place/once).
+export const ALPH_WORK_ONCE: Word = -21;
+// sent before the first ALPH_WORK_ONCE: a run of refs starts at ref.
+export const ALPH_HELLO: Word = -22;
+// as ALPH_WORK_BYTES, for bytes beyond a parcel: arg is a long buffer, 0 if they did not fit.
+export const ALPH_WORK_LONG: Word = -23;
+// as ALPH_WORKED_BYTES, the same way.
+export const ALPH_WORKED_LONG: Word = -24;
+// the worker name for a shared kind is this plus the kind.
+export const ALPH_SHARED: Word = 1073741824;
+// as ALPH_WORK_ONCE with bytes, carried as in ALPH_WORK_BYTES and ALPH_WORK_LONG.
+export const ALPH_WORK_ONCE_BYTES: Word = -28;
+export const ALPH_WORK_ONCE_LONG: Word = -29;

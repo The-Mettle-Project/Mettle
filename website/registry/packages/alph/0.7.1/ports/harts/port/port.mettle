@@ -1,0 +1,170 @@
+// several harts, no os: build with -I ports/harts -I ports/mcu.
+
+export type Word = int32;
+// an actor's address: its place, a generation and its slot. a type of its own, so the compiler
+// refuses a tag or an arg where a pid goes. (Word)pid and (AlphPid)word convert.
+export type AlphPid = int32;
+export const ALPH_INDEX_BITS: Word = 10;
+// 13 bits of generation, then 8 of place
+export const ALPH_PLACE_SHIFT: Word = 23;
+// held by code inside one of alph's gates, a node's or a peer's in the link: what needs a gate
+// requires it, and what enters one provides it. a function's comment says which gate.
+export effect AlphGated;
+
+export const ALPH_GATHER: Word = 0;  // mail comes only through put
+// messages of one actor a node takes at once and runs in one turn
+export const ALPH_DRAIN: Word = 1;
+// 1: a message for an actor that waits for no turn, sent while a turn runs and no other actor
+// waits, is run next from a slot in the node, past the mailbox and the queue
+export const ALPH_DIRECT: Word = 0;
+// 1: a watcher can find a handler past its time, and that handler's next send ends its turn
+export const ALPH_LIMIT: Word = 0;
+// no on_run: it would cost every image 64 bytes
+export const ALPH_ON_RUN: Word = 0;
+// an idle core does not run another core's actors
+export const ALPH_LEND: Word = 0;
+// an actor can be ended from outside its handlers: see AlphNode_end
+export const ALPH_ENDS: Word = 0;
+// a sender can wait for room in a full mailbox: see AlphActor_room
+export const ALPH_ROOMS: Word = 0;
+// an actor can run ahead of the queue: see AlphNode_urgent
+export const ALPH_URGENT: Word = 1;
+
+const SOFTWARE: uint64 = 8;
+// the clint: one word a hart, at 0x2000000
+const WAKE_BASE: int32 = 33554432;
+
+extern fn mettle_atomic_exchange_i32(target: int32*, value: int32) -> int32 with none =
+    "mettle_atomic_exchange_i32";
+extern fn mettle_atomic_compare_exchange_i32(
+  target: int32*,
+  exchange: int32,
+  comparand: int32
+) -> int32 with none = "mettle_atomic_compare_exchange_i32";
+
+// a lock as well as interrupts off: another hart's interrupts do not keep this hart out.
+export struct AlphGate {
+  lock: int32;
+  asleep: int32;
+  hart: int32;
+}
+
+fn alph_hart_poke(hart: int32, value: uint32) {
+  var word: volatile uint32* = (volatile uint32*)(WAKE_BASE + 4 * hart);
+  *word = value;
+}
+
+export fn AlphGate_init__ptr(g: AlphGate*) {
+  g->lock = 0;
+  g->asleep = 0;
+  g->hart = 0;
+}
+
+export fn AlphGate_enter__ptr(g: AlphGate*) -> int32 {
+  var was: int32 = mettle_irq_disable();
+  while (mettle_atomic_exchange_i32(&g->lock, 1) != 0) {
+  }
+  return was;
+}
+
+export fn AlphGate_leave__ptr(g: AlphGate*, was: int32) {
+  mettle_atomic_compare_exchange_i32(&g->lock, 0, 1);
+  mettle_irq_restore(was);
+}
+
+// wfi returns on a pending interrupt even with interrupts off, so a wake that
+// comes after the lock is let go and before the wfi is not missed.
+export fn AlphGate_sleep__ptr(g: AlphGate*, was: int32) {
+  var hart = (int32)mettle_csr_mhartid();
+  g->hart = hart;
+  g->asleep = 1;
+  mettle_atomic_compare_exchange_i32(&g->lock, 0, 1);
+  mettle_csr_set_mie(SOFTWARE);
+  mettle_irq_wait();
+  g->asleep = 0;
+  alph_hart_poke(hart, 0);
+  mettle_irq_restore(was);
+}
+
+// called inside the gate.
+export fn AlphGate_wake__ptr(g: AlphGate*) {
+  if (g->asleep != 0) {
+    g->asleep = 0;
+    alph_hart_poke(g->hart, 1);
+  }
+}
+
+@inline export fn AlphGate_home__ptr(g: AlphGate*) {
+}
+
+export fn AlphGate_gather__ptr(g: AlphGate*) {
+}
+
+export fn AlphGate_peek__ptr(g: AlphGate*) {
+}
+
+export fn AlphGate_done__ptr(g: AlphGate*) {
+}
+
+export fn AlphGate_halt__ptr(g: AlphGate*) {
+}
+
+// nothing is held back on a board.
+export fn AlphGate_pass__ptr(g: AlphGate*, was: int32, busy: bool, late: bool) -> int32 {
+  return was;
+}
+
+@interrupt fn mettle_trap_software() {
+  alph_hart_poke((int32)mettle_csr_mhartid(), 0);
+}
+
+// a board's node does not look before it sleeps.
+export fn alph_gate_look(g: AlphGate*, most: int32) {
+}
+
+// a board does not lend actors between cores.
+export fn AlphGate_lend_by__ptr(
+  g: AlphGate*,
+  lend: fn(rawptr, bool) -> bool,
+  offer: fn(rawptr) -> void with syscall, asm,
+  lender: rawptr
+) {
+}
+
+export fn AlphGate_lend__ptr(g: AlphGate*, run: bool) -> bool {
+  return false;
+}
+
+export fn AlphGate_lends__ptr(g: AlphGate*) -> bool {
+  return false;
+}
+
+export fn AlphGate_offer__ptr(g: AlphGate*) {
+}
+
+export fn AlphGate_poke__ptr(g: AlphGate*) -> bool {
+  return false;
+}
+
+// harts take no mail in a hand: a sender files it.
+@inline export fn AlphGate_give__ptr(
+  g: AlphGate*,
+  to: AlphPid,
+  tag: Word,
+  from: AlphPid,
+  arg: Word,
+  ref: Word
+) -> bool {
+  return false;
+}
+
+@inline export fn AlphGate_up__ptr(g: AlphGate*) {
+}
+
+@inline export fn AlphGate_handed__ptr(g: AlphGate*) -> AlphPid {
+  return 0;
+}
+
+export fn AlphGate_take__ptr(g: AlphGate*, out: Word*) -> AlphPid {
+  return 0;
+}

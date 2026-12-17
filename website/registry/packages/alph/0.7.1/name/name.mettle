@@ -1,0 +1,77 @@
+// names: a number a program chooses for a pid it wants found, kept in the caller's array.
+
+import "port/port";
+import "alph/actor/actor";
+
+// one name and the pid behind it.
+export struct AlphName {
+  name: Word;
+  pid: AlphPid;  // 0 while the slot is free
+}
+
+// the names of one machine.
+export struct AlphNames {
+  gate: AlphGate;
+  slots: AlphName*;
+  room: Word;
+}
+
+// slots holds room names.
+export fn AlphNames_init__ptr(n: AlphNames*, slots: AlphName[]) {
+  var room = (Word)slots.length;
+  n->gate.init();
+  n->slots = slots.data;
+  n->room = room;
+  for i in 0..room {
+    slots[i].pid = 0;
+  }
+}
+
+// gives a pid a name, or moves the name to another pid. returns ALPH_FULL when
+// every name is in use.
+export fn AlphNames_set__ptr(n: AlphNames*, name: Word, pid: AlphPid) -> Word provides AlphGated {
+  var mine: AlphName* = 0;
+  var was = n->gate.enter();
+  for i in 0..n->room {
+    var s = &n->slots[i];
+    if (s->pid != 0 && s->name == name) {
+      mine = s;
+      break;
+    }
+    if (s->pid == 0 && mine == 0) {
+      mine = s;
+    }
+  }
+  if (mine != 0) {
+    mine->name = name;
+    mine->pid = pid;
+  }
+  n->gate.leave(was);
+  return if (mine == 0) ALPH_FULL else ALPH_OK;
+}
+
+// the pid with this name, or 0.
+export fn AlphNames_get__ptr(n: AlphNames*, name: Word) -> AlphPid provides AlphGated {
+  var pid: AlphPid = 0;
+  var was = n->gate.enter();
+  for i in 0..n->room {
+    if (n->slots[i].pid != 0 && n->slots[i].name == name) {
+      pid = n->slots[i].pid;
+      break;
+    }
+  }
+  n->gate.leave(was);
+  return pid;
+}
+
+// takes a name away. it is not taken away when its actor ends: sends to it are
+// then refused as for any gone actor.
+export fn AlphNames_forget__ptr(n: AlphNames*, name: Word) provides AlphGated {
+  var was = n->gate.enter();
+  for i in 0..n->room {
+    if (n->slots[i].pid != 0 && n->slots[i].name == name) {
+      n->slots[i].pid = 0;
+    }
+  }
+  n->gate.leave(was);
+}

@@ -1,0 +1,26 @@
+// a raspberry pi pico 2 on its risc-v cores, built with --board on hal's src/board/pico2.mettle.
+
+// starts clocks, timer, uart0 (gp0 out, gp1 in, 115200 baud) and the trap handlers. call it first.
+// the console sends every byte as it is, since it is also the line to another machine.
+export fn alph_board_start() {
+  pico2_init();
+  mettle_board_trap_install();
+  pico2_console_raw(true);
+}
+
+// 18 random bits from the chip's ring oscillator (rosc randombit, 0x400e8020),
+// most likely not given before.
+
+// consecutive readings are alike, so each bit folds 64 readings.
+export fn alph_board_fresh() -> Word {
+  var bit = (volatile uint32*)1074692128;
+  var out: Word = 0;
+  for i in 0..18 {
+    var folded: uint32 = 0;
+    for j in 0..64 {
+      folded ^= *bit & 1;
+    }
+    out = (Word)((out << 1) | (Word)folded);
+  }
+  return out;
+}

@@ -1,0 +1,127 @@
+// a relay passes mail between the link and a board on a serial line, both ways.
+
+import "std/thread";
+import "port/cpu";
+import "port/port";
+import "port/sys";
+import "port/alarm";
+import "alph/actor/actor";
+import "alph/cores/cores";
+import "alph/link/link";
+import "alph/tether/tether";
+
+const FUTEX_WAIT: int64 = 128;
+const FUTEX_WAKE: int64 = 129;
+const ROOM: int32 = 64;  // queue size: when full, a sender gets ALPH_FULL and remote mail drops
+const TICK_MS: Word = 50;
+
+struct Waiting {
+  to: AlphPid;
+  m: AlphMsg;
+}
+
+struct Relay {
+  tether: AlphTether*;
+  first: int32;
+  count: int32;
+  lock: int32;
+  // goes up with every message queued, so the writer looks again
+  news: int32;
+  waiting: Waiting[64];
+}
+
+var g_relays: Relay[4];
+var g_relay_count: int32 = 0;
+
+// writes the board's queue to its line and sleeps when it is empty. ticks the
+// tether. a message a sure line cannot keep yet waits here.
+fn alph_relay_main(arg: cstring) -> uint32 {
+  var r = (Relay*)arg;
+  var next: Waiting;
+  var have = false;
+  var ticked = alph_now();
+  var nap: int64[2];
+  while (true) {
+    var seen = mettle_atomic_compare_exchange_i32(&r->news, 0, 0);
+    if ((Word)(alph_now() - ticked) >= alph_ms(TICK_MS)) {
+      ticked = alph_now();
+      r->tether->tick();
+    }
+    if (!have) {
+      while (mettle_atomic_exchange_i32(&r->lock, 1) != 0) {
+      }
+      if (r->count > 0) {
+        next = r->waiting[r->first];
+        r->first = (r->first + 1) % ROOM;
+        r->count--;
+        have = true;
+      }
+      mettle_atomic_compare_exchange_i32(&r->lock, 0, 1);
+    }
+    if (have && r->tether->keep(next.to, &next.m) == ALPH_OK) {
+      have = false;
+    } else {
+      nap[0] = 0;
+      nap[1] = (int64)TICK_MS * 1000000;
+      if (have) {
+        nap[1] = 2000000;
+      }
+      syscall(ALPH_NR_FUTEX, (int64)&r->news, FUTEX_WAIT, (int64)seen, (int64)&nap[0]);
+    }
+  }
+  return 0;
+}
+
+// mail for a place the link does not know goes to the board that has it, if any.
+fn alph_relay_beyond(l: AlphLink*, to: AlphPid, m: AlphMsg*) -> Word {
+  var place = alph_pid_place(to);
+  var out: Word = ALPH_FULL;
+  var r: Relay* = 0;
+  for i in 0..g_relay_count {
+    var t: AlphTether* = g_relays[i].tether;
+    if (place >= t->first && place < t->first + t->count) {
+      r = &g_relays[i];
+    }
+  }
+  if (r == 0) {
+    return ALPH_GONE;
+  }
+  while (mettle_atomic_exchange_i32(&r->lock, 1) != 0) {
+  }
+  if (r->count < ROOM) {
+    var at: int32 = (r->first + r->count) % ROOM;
+    r->waiting[at].to = to;
+    r->waiting[at].m = *m;
+    r->count++;
+    out = ALPH_OK;
+  } else {
+    r->tether->dropped++;
+  }
+  mettle_atomic_compare_exchange_i32(&r->lock, 0, 1);
+  if (out == ALPH_OK) {
+    mettle_atomic_inc_i32(&r->news);
+    syscall(ALPH_NR_FUTEX, (int64)&r->news, FUTEX_WAKE, 1);
+  }
+  return out;
+}
+
+// puts the board on the line opened last (alph_line_open) behind the link. its places are first,
+// first + 1 and so on. call between the link's init and start. linux only, at most four relays.
+export fn AlphTether_relay__ptr(t: AlphTether*, link: AlphLink*, first: Word, count: Word) {
+  if (g_relay_count >= 4) {
+    return;
+  }
+  var r = &g_relays[g_relay_count];
+  r->tether = t;
+  r->first = 0;
+  r->count = 0;
+  r->lock = 0;
+  r->news = 0;
+  // set before the line is opened: its thread may take a message at once.
+  t->relay = 1;
+  link->beyond = &alph_relay_beyond;
+  link->beyond_ctx = 0;
+  t->open(&link->cores->cores[0].node, first, count);
+  g_relay_count++;
+  alph_thread(&alph_relay_main, (cstring)r);
+}

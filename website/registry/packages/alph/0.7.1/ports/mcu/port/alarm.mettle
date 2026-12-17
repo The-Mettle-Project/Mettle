@@ -1,0 +1,45 @@
+// the board's one timer: its interrupt calls ring once the program turns interrupts on.
+
+import "port/port";
+
+var g_ring: fn(rawptr) -> void;
+var g_ctx: rawptr;
+
+export struct AlphAlarm {
+  unused: int32;
+}
+
+// time in ticks of 1,024 microseconds, so a shift replaces a 64-bit division on a 32-bit cpu.
+// a 32-bit count wraps every 50 days, so compare times by their difference.
+@noinline export fn alph_now() -> Word {
+  return (Word)(mettle_board_time_us() >> 10);
+}
+
+// milliseconds as ticks: ms less 3/128 of it, which is 1000/1024 to 4 parts in 100,000.
+export fn alph_ms(ms: Word) -> Word {
+  return ms - (Word)((ms >> 7) * 3) - (Word)(((ms & 127) * 3) >> 7);
+}
+
+export fn AlphAlarm_start__ptr(al: AlphAlarm*, ring: fn(rawptr) -> void, ctx: rawptr) {
+  g_ring = ring;
+  g_ctx = ctx;
+}
+
+// rings once the time reaches at, at once if it already has.
+export fn AlphAlarm_set__ptr(al: AlphAlarm*, at: Word) {
+  var now: int64 = mettle_board_time_us();
+  var ticks: Word = at - (Word)(now >> 10);
+  mettle_board_timer_at(now + ((int64)ticks << 10));
+}
+
+export fn AlphAlarm_clear__ptr(al: AlphAlarm*) {
+  mettle_board_timer_cancel();
+}
+
+export fn AlphAlarm_stop__ptr(al: AlphAlarm*) {
+  mettle_board_timer_cancel();
+}
+
+@interrupt fn mettle_trap_timer() {
+  g_ring(g_ctx);
+}

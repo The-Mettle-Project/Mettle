@@ -1,0 +1,71 @@
+// the other harts of the chip for src/cores: core i runs on hart i, with a 4 kib stack from here.
+
+const HARTS: int32 = 4;
+const STACK: int32 = 4096;
+
+var g_run: (fn(cstring) -> uint32)[4];
+var g_arg: cstring[4];
+var g_done: int32[4];
+var g_stacks: int64[2048];
+
+extern fn mettle_atomic_compare_exchange_i32(
+  target: int32*,
+  exchange: int32,
+  comparand: int32
+) -> int32 with none = "mettle_atomic_compare_exchange_i32";
+
+fn alph_cpu_entry(hart: int32) {
+  var run: fn(cstring) -> uint32 = g_run[hart];
+  var ended: uint32 = run(g_arg[hart]);
+  mettle_atomic_compare_exchange_i32(&g_done[hart], 1, 0);
+}
+
+// the least padding around each core's part: a board has little memory to spend on it
+export const ALPH_APART: int64 = 1;
+
+// returns a handle for alph_cpu_join, or -1 when the chip has no such hart.
+export fn alph_cpu_start(index: int32, run: fn(cstring) -> uint32, arg: cstring) -> int64 {
+  if (index <= 0 || index >= HARTS || index >= mettle_board_hart_count()) {
+    return -1;
+  }
+  var top: int32 = (int32)&g_stacks[0] + (index + 1) * STACK;
+  top -= top % 16;
+  g_run[index] = run;
+  g_arg[index] = arg;
+  g_done[index] = 0;
+  if (mettle_board_hart_start(index, &alph_cpu_entry, (uint8*)top) != 0) {
+    return -1;
+  }
+  return (int64)index;
+}
+
+export fn alph_cpu_doze(word: int32*, was: int32, ns: int64) {
+}
+
+export fn alph_cpu_rouse(word: int32*) {
+}
+
+// waits until the hart has returned.
+export fn alph_cpu_join(handle: int64) {
+  if (handle <= 0) {
+    return;
+  }
+  while (mettle_atomic_compare_exchange_i32(&g_done[(int32)handle], 0, 0) == 0) {
+  }
+}
+
+// always 0: an interrupt runs on the hart it stops, so lanes are not used.
+export fn alph_cpu_self() -> int32 {
+  return 0;
+}
+
+// a hart is its own cpu: nothing to pin.
+export fn alph_cpu_pin(cpu: int32) {
+}
+
+export fn alph_cpu_unpin() {
+}
+
+export fn alph_cpu_pick(out: int32*, count: int32) -> bool {
+  return false;
+}

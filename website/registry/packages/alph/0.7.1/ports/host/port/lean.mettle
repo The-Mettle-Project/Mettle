@@ -1,0 +1,3 @@
+// whether turns skip the checks a lean program never needs: ports/lean says so before ports/host.
+
+export const ALPH_LEAN: int64 = 0;

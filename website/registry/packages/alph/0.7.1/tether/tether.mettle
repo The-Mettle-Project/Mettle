@@ -1,0 +1,545 @@
+// a tether: a node tied to one other machine by a line of bytes, such as a board's serial port.
+
+import "port/port";
+import "port/line";
+import "alph/actor/actor";
+
+// a message is nine numbers in seven bit bytes (to and from pids in three parts each, tag, arg,
+// ref) and a two byte sum and END. tag, arg and ref are cut to 32 bits.
+const END: int32 = 192;
+const ESC: int32 = 219;
+const ESC_END: int32 = 220;
+const ESC_ESC: int32 = 221;
+const MOST: Word = 47;
+const LEAST: Word = 11;
+
+// each message on a sure line follows a 7 byte header: kind, message number, how far the sender has
+// the other side's, both lives, a two byte sum. all bytes are below 128, so none needs an escape.
+const HEAD: Word = 7;
+const ACK: Word = 0;
+const CHASE: Word = 1;  // asks again for what is not yet had
+const MSG: Word = 2;
+const OWE_ACK: Word = 1;
+const OWE_CHASE: Word = 2;  // shifted down, it is the kind CHASE
+
+// a message kept on a sure line until the other side acks it.
+export struct AlphKept {
+  to: AlphPid;
+  m: AlphMsg;
+}
+
+// one end of a line: the node it serves and the message being taken off the line. a message goes
+// over once, so a lost byte loses it, unless both ends make the line sure (AlphTether_sure).
+export struct AlphTether {
+  node: AlphNode*;
+  first: Word;
+  count: Word;
+  have: Word;
+  escaped: Word;
+  dropped: Word;
+  // mail off the line for places other than this node's is passed on
+  relay: Word;
+  line: Word;     // which of the port's lines this is: 0 on a board
+  // the last message off the line found its actor's mailbox full
+  full: Word;
+  sure: AlphSure*;  // what makes the line sure, 0 when it is not
+  frame: uint8[48];
+}
+
+// what a sure line keeps. a tether that is not sure has none of it.
+export struct AlphSure {
+  t: AlphTether*;
+  kept: AlphKept*;
+  room: Word;
+  held: Word;
+  // of those, how many are on the line since they were last asked for again
+  posted: Word;
+  acked: Word;    // the other side has every message up to this number
+  got: Word;      // every message from it up to this number was taken
+  life: Word;     // this run, 0 until a sound header is heard
+  their: Word;    // the other side's run, 0 while it has none
+  owe: Word;
+  stale: Word;
+  again: Word;
+  quiet: Word;
+  ask: Word;
+  // one came early, and the other side was asked to send again
+  gap: Word;
+  helper: AlphPid;
+  next: Word;     // 128 and its number while a message's header has come
+  gate: AlphGate;
+  frames: Word;
+  resent: Word;
+  lose: Word;     // for tests: about one frame in so many is not sent
+  damage: Word;   // for tests: about one frame in so many has a byte changed
+}
+
+// seven bits a byte, least first, every byte but the last with its top bit set.
+// only the low 32 bits go. returns the byte count.
+@noinline fn alph_tether_small(out: uint8*, value: Word) -> Word {
+  var v: Word = value;
+  var n: Word = 0;
+  while (true) {
+    var low: Word = (Word)(v & 127);
+    v = (Word)((v >> 7) & 33554431);
+    if (v == 0) {
+      out[n] = (uint8)low;
+      return n + 1;
+    }
+    out[n] = (uint8)(low | 128);
+    n++;
+  }
+  return n;
+}
+
+// reads such a number at *at and moves *at past it, or past end when it does not end in time.
+@noinline fn alph_tether_big(from: uint8*, at: Word*, end: Word) -> Word {
+  var v: Word = 0;
+  var shift: Word = 0;
+  while (*at < end && shift <= 28) {
+    var b: Word = (Word)from[*at];
+    *at = *at + 1;
+    v = (Word)(v | ((Word)(b & 127) << shift));
+    if (b < 128) {
+      return v;
+    }
+    shift += 7;
+  }
+  *at = end + 1;
+  return 0;
+}
+
+// maps a number near 0 to a small one: twice it, with every bit of that flipped when it is below 0.
+@noinline fn alph_tether_fold(value: Word) -> Word {
+  var z: Word = (Word)(value << 1);
+  if ((Word)((value >> 31) & 1) != 0) {
+    z = (Word)(-z - 1);
+  }
+  return z;
+}
+
+@noinline fn alph_tether_unfold(z: Word) -> Word {
+  var value: Word = (Word)((z >> 1) & 2147483647);
+  if ((Word)(z & 1) != 0) {
+    value = (Word)(-value - 1);
+  }
+  return value;
+}
+
+theorem alph_tether_fold_back(
+  value: Word
+) where value >= -2147483647 - 1 && value <= 2147483647 {
+  alph_tether_unfold(alph_tether_fold(value)) == value &&
+      (value < -64 || value > 63 || alph_tether_fold(value) >= 0 && alph_tether_fold(value) < 128)
+}
+
+@noinline fn alph_sure_sum(f: uint8*, count: Word) -> Word {
+  var sum: Word = 0;
+  for i in 0..count {
+    sum = (Word)((sum + (Word)f[i] * ((Word)i + 1)) & 65535);
+  }
+  return sum;
+}
+
+// writes a pid's three parts (they differ between a 32-bit board and a 64-bit server) and returns
+// the byte count. a bigger machine's pid needs place below 256, slot 1,024, generation 8,192.
+@noinline fn alph_tether_pack(out: uint8*, pid: AlphPid) -> Word {
+  var n = alph_tether_small(out, alph_pid_place(pid));
+  n += alph_tether_small(&out[n], alph_pid_gen(pid));
+  return n + alph_tether_small(&out[n], alph_pid_slot(pid));
+}
+
+// reads a pid's three parts at *at. returns -1 when they do not fit a pid here.
+@noinline fn alph_tether_unpack(from: uint8*, at: Word*, end: Word) -> Word {
+  var place = alph_tether_big(from, at, end);
+  var gen = alph_tether_big(from, at, end);
+  var slot = alph_tether_big(from, at, end);
+  if (gen < 0 || slot < 0 || (Word)(gen >> (ALPH_PLACE_SHIFT - ALPH_INDEX_BITS)) != 0 ||
+      (Word)(slot >> ALPH_INDEX_BITS) != 0) {
+    return -1;
+  }
+  var pid: Word = (Word)((place << ALPH_PLACE_SHIFT) | (gen << ALPH_INDEX_BITS) | slot);
+  return if (pid < 0 || (Word)(pid >> ALPH_PLACE_SHIFT) != place) -1 else pid;
+}
+
+fn alph_tether_byte(byte: int32) {
+  if (byte == END) {
+    alph_line_put((uint8)ESC);
+    alph_line_put((uint8)ESC_END);
+  } else if (byte == ESC) {
+    alph_line_put((uint8)ESC);
+    alph_line_put((uint8)ESC_ESC);
+  } else {
+    alph_line_put((uint8)byte);
+  }
+}
+
+// puts a message on the line, whoever it is for.
+export fn AlphTether_send__ptr(t: AlphTether*, to: AlphPid, m: AlphMsg*) -> Word forbids alloc {
+  var out: uint8[47];
+  var n = alph_tether_pack(&out[0], to);
+  n += alph_tether_pack(&out[n], m->from);
+  n += alph_tether_small(&out[n], alph_tether_fold(m->tag));
+  n += alph_tether_small(&out[n], alph_tether_fold(m->arg));
+  n += alph_tether_small(&out[n], alph_tether_fold(m->ref));
+  var sum = alph_sure_sum(&out[0], n);
+  out[n] = (uint8)(sum & 255);
+  out[n + 1] = (uint8)(sum >> 8);
+  // one message at a time on the line, under the line's own lock while the node's gate stays open:
+  // a slow line must not stop the node, and both machines must keep reading while they write.
+  alph_line_use(t->line);
+  for i in 0..(n + 2) {
+    alph_tether_byte((int32)out[i]);
+  }
+  alph_line_put((uint8)END);
+  alph_line_flush();
+  alph_line_unlock();
+  return ALPH_OK;
+}
+
+fn alph_tether_far(n: AlphNode*, to: AlphPid, m: AlphMsg*) -> Word {
+  var t = (AlphTether*)n->world;
+  var place = alph_pid_place(to);
+  return if (place < t->first || place >= t->first + t->count) ALPH_GONE else t->send(to, m);
+}
+
+fn alph_tether_take(ctx: rawptr, byte: int32) {
+  var t = (AlphTether*)ctx;
+  if (byte != END) {
+    var b: int32 = byte;
+    if (t->escaped != 0) {
+      t->escaped = 0;
+      b = if (b == ESC_END) END else ESC;
+    } else if (b == ESC) {
+      t->escaped = 1;
+      return;
+    }
+    // counted only to one past the longest length, so a line that never ends a
+    // message cannot run the count round.
+    if (t->have < MOST) {
+      t->frame[t->have] = (uint8)b;
+    }
+    if (t->have <= MOST) {
+      t->have++;
+    }
+    return;
+  }
+  var had = t->have;
+  t->have = 0;
+  t->escaped = 0;
+  if (had == 0) {
+    return;
+  }
+  var f = &t->frame[0];
+  var end: Word = had - 2;
+  var whole: bool = had >= LEAST && had <= MOST
+      && (Word)((Word)f[end] | ((Word)f[end + 1] << 8)) == alph_sure_sum(f, end);
+  var at: Word = 0;
+  var to: Word = -1;
+  var from: Word = -1;
+  var m: AlphMsg;
+  if (whole) {
+    to = alph_tether_unpack(f, &at, end);
+    from = alph_tether_unpack(f, &at, end);
+    m.tag = alph_tether_unfold(alph_tether_big(f, &at, end));
+    m.arg = alph_tether_unfold(alph_tether_big(f, &at, end));
+    m.ref = alph_tether_unfold(alph_tether_big(f, &at, end));
+    m.from = (AlphPid)from;
+    whole = at == end;
+  }
+  // for this node, or, on a machine that passes mail on, for anywhere but back down the line.
+  var place: Word = (Word)(to >> ALPH_PLACE_SHIFT);
+  var mine = place == t->node->place;
+  if (t->relay != 0 && to >= 0) {
+    mine = place < t->first || place >= t->first + t->count;
+  }
+  if (!whole || to < 0 || from < 0 || !mine) {
+    t->dropped++;
+    return;
+  }
+  t->full = 0;
+  if (t->node->put((AlphPid)to, &m) == ALPH_FULL) {
+    t->full = 1;
+  }
+}
+
+// starts the line for a node that is already placed. the other machine's places
+// are first, first + 1, ... whether mail is passed on (relay) is kept.
+export fn AlphTether_open__ptr(t: AlphTether*, node: AlphNode*, first: Word, count: Word) {
+  t->node = node;
+  t->first = first;
+  t->count = count;
+  t->have = 0;
+  t->escaped = 0;
+  t->dropped = 0;
+  t->sure = 0;
+  t->line = alph_line_which();
+  alph_line_use(t->line);
+  alph_line_put((uint8)END);
+  alph_line_flush();
+  alph_line_start(&alph_tether_take, (rawptr)t);
+  alph_line_unlock();
+}
+
+// ties a node, place `place`, to the machine at the other end of the port's
+// line, whose places are first, first + 1, ... call it before the first spawn.
+export fn AlphTether_init__ptr(
+  t: AlphTether*,
+  node: AlphNode*,
+  place: Word,
+  first: Word,
+  count: Word
+) {
+  node->join(place, &alph_tether_far, (rawptr)t);
+  t->relay = 0;
+  t->open(node, first, count);
+}
+
+// has the helper send what is owed. on a board the line's bytes arrive in an
+// interrupt, which must not write: a message may be half on the line.
+fn alph_sure_wake(s: AlphSure*) {
+  var m: AlphMsg;
+  s->t->node->put(s->helper, &m);
+}
+
+// the one actor that writes on a sure line, one frame at a time: kept messages
+// first, then an owed header.
+fn alph_sure_helper(a: AlphActor*, m: AlphMsg*) -> Word provides AlphGated {
+  var s = (AlphSure*)a->state;
+  while (true) {
+    var out: uint8[7];
+    var slot: Word = -1;
+    var was = s->gate.enter();
+    out[0] = (uint8)(s->owe >> 1);
+    out[1] = 0;
+    if (s->posted < s->held) {
+      // read after the gate is left: an ack may free its place and another message take it, but
+      // then the other side has this number already and drops what comes with it.
+      slot = (Word)((s->acked + s->posted + 1) & (s->room - 1));
+      out[0] = (uint8)MSG;
+      out[1] = (uint8)((s->acked + s->posted + 1) & 127);
+      s->posted++;
+      s->owe = (Word)(s->owe & OWE_CHASE);
+    } else if (s->owe != 0) {
+      s->owe = 0;
+    } else {
+      s->gate.leave(was);
+      return 0;
+    }
+    out[2] = (uint8)s->got;
+    out[3] = (uint8)s->life;
+    out[4] = (uint8)s->their;
+    s->gate.leave(was);
+    var sum = alph_sure_sum(&out[0], 5);
+    out[5] = (uint8)(sum & 127);
+    out[6] = (uint8)(sum >> 7);
+    // a cheap random number, so the frames the test fields lose or damage do not repeat in step
+    // with the frames sent again.
+    s->frames = (Word)(s->frames * 1103515245 + 12345);
+    var n: Word = (Word)((s->frames >> 16) & 32767);
+    if (s->damage != 0 && (Word)(n % s->damage) == 0) {
+      out[2]++;
+    }
+    if (s->lose == 0 || (Word)(n % s->lose) != 0) {
+      alph_line_use(s->t->line);
+      for i in 0..7 {
+        alph_line_put(out[i]);
+      }
+      alph_line_put((uint8)END);
+      alph_line_flush();
+      alph_line_unlock();
+      if (slot >= 0) {
+        var at = &s->kept[slot];
+        s->t->send(at->to, &at->m);
+      }
+    }
+  }
+  return 0;
+}
+
+// a board has no clock that differs between starts, so a run takes for its life one more than the
+// life named by the first sound header it hears, which the other side does not know it by.
+fn alph_sure_heard(s: AlphSure*, f: uint8*) provides AlphGated {
+  var to = (Word)f[4];
+  var was = s->gate.enter();
+  if (s->life == 0) {
+    s->life = (Word)((to & 63) + 1);
+  }
+  if ((Word)f[3] != s->their) {
+    if (s->their != 0) {
+      s->held = 0;
+      s->posted = 0;
+      s->acked = 0;
+      s->got = 0;
+    }
+    s->their = (Word)f[3];
+  }
+  if (to != s->life) {
+    s->owe = (Word)(s->owe | OWE_ACK);
+  } else {
+    var had: Word = (Word)(((Word)f[2] - s->acked) & 127);
+    if (had != 0 && had <= s->held) {
+      s->acked = (Word)f[2];
+      s->held -= had;
+      s->posted -= had;
+      if (s->posted < 0) {
+        s->posted = 0;
+      }
+      s->stale = 0;
+    }
+    if ((Word)f[0] == MSG) {
+      s->next = (Word)f[1] + 128;
+    } else if ((Word)f[0] == CHASE) {
+      s->resent += s->posted;
+      s->posted = 0;
+    }
+  }
+  s->gate.leave(was);
+}
+
+fn alph_sure_take(ctx: rawptr, byte: int32) provides AlphGated {
+  var s = (AlphSure*)ctx;
+  var t = s->t;
+  if (byte != END) {
+    alph_tether_take((rawptr)t, byte);
+    return;
+  }
+  var had: Word = t->have;
+  var next = s->next;
+  var f = &t->frame[0];
+  s->next = 0;
+  t->have = 0;
+  t->escaped = 0;
+  var bits: Word = if (had == HEAD) 7 else 8;
+  var sound: bool = had >= HEAD && had <= MOST
+      && (Word)((Word)f[had - 2] | ((Word)f[had - 1] << bits)) == alph_sure_sum(f, had - 2);
+  if (sound && had == HEAD) {
+    alph_sure_heard(s, f);
+  } else if (sound && had >= LEAST && next != 0) {
+    // taken if next in turn, said to be had either way. an early one means a loss: ask again, once
+    // per gap. said to be had only once in its actor's mailbox, so a full mailbox loses nothing.
+    var ahead: Word = (Word)((next - s->got - 1) & 127);
+    t->full = 0;
+    if (ahead == 0) {
+      t->have = had;
+      alph_tether_take((rawptr)t, END);
+    }
+    var was = s->gate.enter();
+    s->owe = (Word)(s->owe | OWE_ACK);
+    if (ahead == 0 && t->full == 0) {
+      s->got = (Word)(next & 127);
+      s->quiet = 0;
+      s->gap = 0;
+    } else if (ahead != 0 && ahead < 64 && s->gap == 0) {
+      s->gap = 1;
+      s->owe = (Word)(OWE_ACK | OWE_CHASE);
+    }
+    s->gate.leave(was);
+  } else {
+    if (had != 0) {
+      t->dropped++;
+    }
+    return;
+  }
+  alph_sure_wake(s);
+}
+
+// sends on a sure line: the message is kept and sent again until the other side has it. returns
+// ALPH_FULL when room messages are kept already. on a line that is not sure it is send.
+export fn AlphTether_keep__ptr(
+  t: AlphTether*,
+  to: AlphPid,
+  m: AlphMsg*
+) -> Word provides AlphGated {
+  var s = t->sure;
+  if (s == 0) {
+    return t->send(to, m);
+  }
+  var was = s->gate.enter();
+  if (s->held >= s->room) {
+    s->gate.leave(was);
+    return ALPH_FULL;
+  }
+  s->held++;
+  var at: AlphKept* = &s->kept[(Word)((s->acked + s->held) & (s->room - 1))];
+  at->to = to;
+  at->m.tag = m->tag;
+  at->m.from = m->from;
+  at->m.arg = m->arg;
+  at->m.ref = m->ref;
+  s->gate.leave(was);
+  alph_sure_wake(s);
+  return ALPH_OK;
+}
+
+fn alph_sure_far(n: AlphNode*, to: AlphPid, m: AlphMsg*) -> Word {
+  var t = (AlphTether*)n->world;
+  var place = alph_pid_place(to);
+  return if (place < t->first || place >= t->first + t->count) ALPH_GONE else t->keep(to, m);
+}
+
+fn alph_sure_longer(ticks: Word) -> Word {
+  return if (ticks < 8) (Word)(ticks * 2) else ticks;
+}
+
+// one side of a sure line calls it about every round trip (20 to 100 ms on a serial line). a kept
+// message not acked for a tick is sent again, and a quiet tick asks for a resend.
+export fn AlphTether_tick__ptr(t: AlphTether*) provides AlphGated {
+  var s = t->sure;
+  if (s == 0) {
+    return;
+  }
+  var was = s->gate.enter();
+  if (s->stale == 0) {
+    s->again = 1;
+  }
+  s->stale++;
+  if (s->held == 0) {
+    s->stale = 0;
+  }
+  if (s->stale > s->again) {
+    s->resent += s->posted;
+    s->posted = 0;
+    s->stale = 1;
+    s->again = alph_sure_longer(s->again);
+  }
+  if (s->quiet == 0 || s->gap != 0) {
+    s->ask = 1;
+  }
+  s->quiet++;
+  if (s->quiet > s->ask) {
+    s->owe = (Word)(s->owe | OWE_CHASE);
+    s->quiet = 1;
+    s->ask = alph_sure_longer(s->ask);
+  }
+  s->gap = 0;  // one more early message may ask again
+  s->gate.leave(was);
+  alph_sure_wake(s);
+}
+
+// makes the line sure: messages arrive once, in order. both ends call it after init or relay, one
+// calls tick. s is all 0. kept is cut to a power of 2, 64 at most. ALPH_FULL: no actor left.
+export fn AlphTether_sure__ptr(t: AlphTether*, s: AlphSure*, kept: AlphKept[]) -> Word {
+  var room = (Word)kept.length;
+  s->helper = t->node->spawn(&alph_sure_helper, (rawptr)s);
+  if (s->helper == 0) {
+    return ALPH_FULL;
+  }
+  s->gate.init();
+  s->t = t;
+  s->kept = kept.data;
+  s->room = 64;
+  while (s->room > room) {
+    s->room = (Word)(s->room >> 1);
+  }
+  s->owe = OWE_CHASE;
+  t->sure = s;
+  if (t->relay == 0) {
+    t->node->far = &alph_sure_far;
+  }
+  alph_line_use(t->line);
+  alph_line_start(&alph_sure_take, (rawptr)s);
+  alph_line_unlock();
+  alph_sure_wake(s);
+  return ALPH_OK;
+}

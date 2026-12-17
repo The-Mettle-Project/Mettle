@@ -1,0 +1,247 @@
+// threads for src/cores: each core after the first runs on its own thread.
+
+import "std/thread";
+import "port/sys";
+
+const FUTEX_WAIT: int64 = 128;  // FUTEX_WAIT with FUTEX_PRIVATE_FLAG
+const FUTEX_WAKE: int64 = 129;
+// threads kept: a core past these gets a thread of its own each run
+const KEPT: int32 = 64;
+
+// words of padding around each core's part, so what one core writes never shares a 64-byte line
+// with what another core or the program beside it reads
+export const ALPH_APART: int64 = 8;
+
+// a core keeps its thread between runs, so what belongs to a thread (a gpu a handler opened) lasts.
+struct AlphKept {
+  arg: cstring;  // what it was first started on: a core is known by it
+  run: fn(cstring) -> uint32;
+  go: int32;
+  done: int32;
+  busy: int32;   // started and not yet joined
+  used: int32;
+  ending: int32;  // the next go ends the thread
+}
+
+// the signals a program takes as messages through port/signal: alph's own threads leave them to
+// the program's threads, so alph_signal_fd may be called at any time.
+const QUIET: int64 = 134314503;  // hup int quit usr1 usr2 pipe alrm term chld winch
+const SIG_BLOCK: int64 = 0;
+const SIG_SETMASK: int64 = 2;
+
+var g_kept: AlphKept[64];
+var g_kept_lock: int32 = 0;
+var g_stack: uint64 = 0;
+
+// the stack in bytes of each thread alph starts after this. a kept thread keeps the stack it began
+// with, and 0 gives the runtime's own size, 1 MB.
+export fn alph_thread_stack(bytes: uint64) {
+  g_stack = bytes;
+}
+
+fn alph_cpu_kept(arg: cstring) -> uint32 {
+  var k = (AlphKept*)arg;
+  while (true) {
+    while (mettle_atomic_compare_exchange_i32(&k->go, 0, 1) != 1) {
+      syscall(ALPH_NR_FUTEX, (int64)&k->go, FUTEX_WAIT, 0, 0);
+    }
+    if (k->ending != 0) {
+      alph_sys_publish(&k->done, 1);
+      syscall(ALPH_NR_FUTEX, (int64)&k->done, FUTEX_WAKE, 1);
+      return 0;
+    }
+    k->run(k->arg);
+    alph_sys_publish(&k->done, 1);
+    syscall(ALPH_NR_FUTEX, (int64)&k->done, FUTEX_WAKE, 1);
+  }
+  return 0;
+}
+
+fn alph_cpu_wait(k: AlphKept*) {
+  while (mettle_atomic_compare_exchange_i32(&k->done, 0, 0) == 0) {
+    syscall(ALPH_NR_FUTEX, (int64)&k->done, FUTEX_WAIT, 0, 0);
+  }
+}
+
+// a thread for alph's own work, with QUIET blocked. returns its handle.
+export fn alph_thread(run: fn(cstring) -> uint32, arg: cstring) -> int64 {
+  var quiet: int64 = QUIET;
+  var was: int64 = 0;
+  syscall(ALPH_NR_RT_SIGPROCMASK, SIG_BLOCK, (int64)&quiet, (int64)&was, 8);
+  var t: int64 = CreateThread(0, g_stack, run, arg, 0, 0);
+  syscall(ALPH_NR_RT_SIGPROCMASK, SIG_SETMASK, (int64)&was, 0, 8);
+  return t;
+}
+
+// reuses the thread that ran this arg before. returns a handle for alph_cpu_join.
+export fn alph_cpu_start(index: int32, run: fn(cstring) -> uint32, arg: cstring) -> int64 {
+  var mine: int32 = -1;
+  var fresh: bool = false;
+  while (mettle_atomic_exchange_i32(&g_kept_lock, 1) != 0) {
+  }
+  for i in 0..KEPT {
+    if (g_kept[i].used != 0 && g_kept[i].arg == arg && g_kept[i].busy == 0) {
+      mine = i;
+      break;
+    }
+  }
+  if (mine < 0) {
+    for i in 0..KEPT {
+      if (g_kept[i].used == 0) {
+        mine = i;
+        fresh = true;
+        g_kept[i].used = 1;
+        g_kept[i].arg = arg;
+        break;
+      }
+    }
+  }
+  if (mine >= 0) {
+    g_kept[mine].busy = 1;
+  }
+  alph_sys_publish(&g_kept_lock, 0);
+  if (mine < 0) {
+    return alph_thread(run, arg);
+  }
+  var k: AlphKept* = &g_kept[mine];
+  k->run = run;
+  alph_sys_publish(&k->done, 0);
+  alph_sys_publish(&k->go, 1);
+  if (fresh) {
+    thread_close(alph_thread(&alph_cpu_kept, (cstring)k));
+  } else {
+    syscall(ALPH_NR_FUTEX, (int64)&k->go, FUTEX_WAKE, 1);
+  }
+  return (int64)(0 - mine - 2);
+}
+
+// ends the kept threads that wait for work, so a host program done with alph holds none of them.
+// a thread a run still holds is left. returns how many ended.
+export fn alph_cpu_release() -> int32 {
+  var ended: int32 = 0;
+  while (mettle_atomic_exchange_i32(&g_kept_lock, 1) != 0) {
+  }
+  for i in 0..KEPT {
+    var k: AlphKept* = &g_kept[i];
+    if (k->used != 0 && k->busy == 0) {
+      k->ending = 1;
+      alph_sys_publish(&k->done, 0);
+      alph_sys_publish(&k->go, 1);
+      syscall(ALPH_NR_FUTEX, (int64)&k->go, FUTEX_WAKE, 1);
+      alph_cpu_wait(k);
+      k->ending = 0;
+      k->used = 0;
+      ended++;
+    }
+  }
+  alph_sys_publish(&g_kept_lock, 0);
+  return ended;
+}
+
+// sleeps for ns, or until alph_cpu_rouse(word) once *word is no longer was.
+export fn alph_cpu_doze(word: int32*, was: int32, ns: int64) {
+  var until: int64[2];
+  until[0] = ns / 1000000000;
+  until[1] = ns % 1000000000;
+  syscall(ALPH_NR_FUTEX, (int64)word, FUTEX_WAIT, (int64)was, (int64)&until[0]);
+}
+
+export fn alph_cpu_rouse(word: int32*) {
+  syscall(ALPH_NR_FUTEX, (int64)word, FUTEX_WAKE, 1);
+}
+
+// waits until what a thread was started on has returned.
+export fn alph_cpu_join(handle: int64) {
+  if (handle > -2) {
+    thread_join_infinite(handle);
+    thread_close(handle);
+    return;
+  }
+  var k: AlphKept* = &g_kept[(int32)(0 - handle - 2)];
+  alph_cpu_wait(k);
+  alph_sys_publish(&k->busy, 0);
+}
+
+// the calling thread's id, never 0: a core knows by it that a send comes from its own thread.
+export fn alph_cpu_self() -> int32 {
+  return (int32)GetCurrentThreadId();
+}
+
+// the cpus a thread may run on outside a run, a bit each: what the thread that last called
+// alph_cpu_pick could use then.
+var g_cpu_free: uint64[16];
+
+// the calling thread runs on cpu alone from now.
+export fn alph_cpu_pin(cpu: int32) {
+  var mask: uint64[16];
+  for i in 0..16 {
+    mask[i] = 0;
+  }
+  mask[cpu / 64] = (uint64)1 << (uint64)(cpu % 64);
+  syscall(ALPH_NR_SCHED_SETAFFINITY, 0, 128, (int64)&mask[0]);
+}
+
+// the calling thread may run again on every cpu alph_cpu_pick found.
+export fn alph_cpu_unpin() {
+  syscall(ALPH_NR_SCHED_SETAFFINITY, 0, 128, (int64)&g_cpu_free[0]);
+}
+
+// the lowest cpu on cpu's physical core, cpu itself where the system does not say.
+fn alph_cpu_first(cpu: int32) -> int32 {
+  var head: string = "/sys/devices/system/cpu/cpu";
+  var tail: string = "/topology/thread_siblings_list";
+  var path: uint8[80];
+  var at: int32 = 0;
+  for i in 0..head.length {
+    path[at] = (uint8)head[i];
+    at++;
+  }
+  var tens: int32 = 1000;
+  while (tens > 1 && cpu / tens == 0) {
+    tens /= 10;
+  }
+  while (tens > 0) {
+    path[at] = (uint8)(48 + cpu / tens % 10);
+    at++;
+    tens /= 10;
+  }
+  for i in 0..tail.length {
+    path[at] = (uint8)tail[i];
+    at++;
+  }
+  path[at] = 0;
+  var fd = alph_sys_open((cstring)&path[0], 0, 0);
+  if (fd < 0) {
+    return cpu;
+  }
+  var text: uint8[16];
+  var got: int64 = syscall(ALPH_NR_READ, fd, (int64)&text[0], 16);
+  syscall(ALPH_NR_CLOSE, fd);
+  var first: int32 = 0;
+  var digits: int64 = 0;
+  while (digits < got && text[digits] >= 48 && text[digits] <= 57) {
+    first = first * 10 + (int32)(text[digits] - 48);
+    digits++;
+  }
+  return if (digits > 0) first else cpu;
+}
+
+// picks count of the cpus the calling thread may run on into out, the lowest cpu of each physical
+// core before any other. false when it may run on fewer.
+export fn alph_cpu_pick(out: int32*, count: int32) -> bool {
+  for i in 0..16 {
+    g_cpu_free[i] = 0;
+  }
+  syscall(ALPH_NR_SCHED_GETAFFINITY, 0, 128, (int64)&g_cpu_free[0]);
+  var picked: int32 = 0;
+  for pass in 0..2 {
+    for cpu in 0..1024 {
+      if (picked < count && ((g_cpu_free[cpu / 64] >> (uint64)(cpu % 64)) & 1) != 0 &&
+          (alph_cpu_first((int32)cpu) == (int32)cpu) == (pass == 0)) {
+        out[picked] = (int32)cpu;
+        picked++;
+      }
+    }
+  }
+  return picked == count;
+}

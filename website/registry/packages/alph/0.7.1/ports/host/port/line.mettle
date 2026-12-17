@@ -1,0 +1,147 @@
+// a line of bytes to one other machine over a two-way descriptor, such as a serial port.
+
+import "std/thread";
+import "port/cpu";
+import "port/sys";
+import "port/port";
+
+const MSG_NOSIGNAL: int64 = 16384;
+const EINTR: int64 = -4;
+const ENOTSOCK: int64 = -88;
+
+const MSG_DONTWAIT: int64 = 64;
+const EAGAIN: int64 = -11;
+
+struct Line {
+  fd: int64;
+  take: fn(rawptr, int32) -> void;
+  ctx: rawptr;
+  have: int64;
+  started: int32;
+  lock: int32;
+  holder: int32;
+  out: uint8[128];
+}
+
+var g_lines: Line[4];
+var g_count: int32 = 0;
+var g_setup: int32 = 0;
+var g_lock: int32 = 0;
+
+// adds a line on fd, which must block when read. at most four: a fifth takes the fourth's
+// place, and alph_line_which names it until the next opens.
+export fn alph_line_open(fd: int64) {
+  while (mettle_atomic_exchange_i32(&g_lock, 1) != 0) {
+  }
+  if (g_count < 4) {
+    g_count++;
+  }
+  g_setup = g_count - 1;
+  g_lines[g_setup].fd = fd;
+  g_lines[g_setup].have = 0;
+  mettle_atomic_compare_exchange_i32(&g_lock, 0, 1);
+}
+
+// which line was opened last: 0 for the first.
+export fn alph_line_which() -> Word {
+  return (Word)g_setup;
+}
+
+fn alph_line_main(arg: cstring) -> uint32 {
+  var l = (Line*)arg;
+  var bytes: uint8[256];
+  while (true) {
+    var got: int64 = syscall(ALPH_NR_READ, l->fd, (int64)&bytes[0], 256);
+    if (got <= 0) {
+      return 0;
+    }
+    for i in 0..got {
+      l->take(l->ctx, (int32)bytes[i]);
+    }
+  }
+  return 0;
+}
+
+fn alph_line_held() -> Line* {
+  var me = (int32)GetCurrentThreadId();
+  for i in 0..g_count {
+    if (g_lines[i].holder == me) {
+      return &g_lines[i];
+    }
+  }
+  return &g_lines[g_setup];
+}
+
+// takes a line for one whole message. give it back with alph_line_unlock.
+export fn alph_line_use(line: Word) {
+  var l: Line* = &g_lines[line];
+  while (mettle_atomic_exchange_i32(&l->lock, 1) != 0) {
+  }
+  l->holder = (int32)GetCurrentThreadId();
+}
+
+// takes the line opened last: for a program with one line.
+export fn alph_line_lock() {
+  alph_line_use((Word)g_setup);
+}
+
+// hands the line this thread holds to the next sender.
+export fn alph_line_unlock() {
+  var l = alph_line_held();
+  l->holder = 0;
+  mettle_atomic_compare_exchange_i32(&l->lock, 0, 1);
+}
+
+// starts reading the line and hands each arriving byte to take. called again,
+// it only changes where they go.
+export fn alph_line_start(take: fn(rawptr, int32) -> void, ctx: rawptr) {
+  var l = alph_line_held();
+  l->ctx = ctx;
+  l->take = take;
+  if (l->started == 0) {
+    l->started = 1;
+    alph_thread(&alph_line_main, (cstring)l);
+  }
+}
+
+// buffers a byte: it goes out at the next flush, or when 128 are waiting.
+export fn alph_line_put(byte: uint8) {
+  var l = alph_line_held();
+  if (l->have == 128) {
+    alph_line_send(l);
+  }
+  l->out[l->have] = byte;
+  l->have++;
+}
+
+// sends what was put without waiting: a line whose other end is gone or full drops the rest.
+export fn alph_line_flush() {
+  alph_line_send(alph_line_held());
+}
+
+fn alph_line_send(l: Line*) {
+  var sent: int64 = 0;
+  while (sent < l->have) {
+    // MSG_NOSIGNAL: a plain write to a closed connection would end the process with sigpipe.
+    var put: int64 = syscall(
+      ALPH_NR_SENDTO,
+      l->fd,
+      (int64)&l->out[sent],
+      l->have - sent,
+      MSG_NOSIGNAL | MSG_DONTWAIT,
+      0,
+      0
+    );
+    if (put == ENOTSOCK) {
+      put = syscall(ALPH_NR_WRITE, l->fd, (int64)&l->out[sent], l->have - sent);
+    }
+    if (put == EINTR) {
+      continue;
+    }
+    if (put <= 0) {
+      break;
+    }
+    sent += put;
+  }
+  l->have = 0;
+}

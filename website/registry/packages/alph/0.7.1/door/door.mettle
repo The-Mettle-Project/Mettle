@@ -1,0 +1,194 @@
+// the door: a machine's first actor, at a pid every machine can compute.
+
+import "port/port";
+import "alph/actor/actor";
+import "alph/cores/cores";
+import "alph/link/link";
+import "alph/name/name";
+import "alph/life/life";
+import "alph/door/words";
+
+// door to door: arg is the actor to watch, under this ref.
+const ALPH_WATCH: Word = -12;
+// to a door, as from an actor on another machine: tie arg, an actor here, to it. ref is the ref of
+// the half there, and the answer is ALPH_WATCH for the half here, or ALPH_ENDED.
+const ALPH_TIE: Word = -39;
+
+// a machine's door and the layers it answers from.
+export struct AlphDoor {
+  cores: AlphCores*;
+  link: AlphLink*;
+  names: AlphNames*;
+  life: AlphLife*;
+  pid: AlphPid;
+  tell: AlphPid;  // the actor told of machines coming and going, 0 for none
+  // answers the link refused because too much waited for the asker's machine, sent on ALPH_ROOM
+  owed_to: AlphPid[8];
+  owed: AlphMsg[8];
+  owed_count: Word;
+}
+
+// keeps an answer for an asker on another machine whose way is full. false for a local asker, or
+// with no room left: then the door sends itself the question again.
+fn alph_door_owe(d: AlphDoor*, to: AlphPid, m: AlphMsg*) -> bool {
+  var place = alph_pid_place(to);
+  var first: Word = d->cores->first;
+  if ((place >= first && place < first + d->cores->count) || d->owed_count == 8) {
+    return false;
+  }
+  d->owed_to[d->owed_count] = to;
+  d->owed[d->owed_count] = *m;
+  d->owed_count++;
+  return true;
+}
+
+// sends the answers kept for a full way, in order. those refused again stay.
+fn alph_door_settle(a: AlphActor*, d: AlphDoor*) {
+  var kept: Word = 0;
+  for i in 0..d->owed_count {
+    if (a->node->put(d->owed_to[i], &d->owed[i]) == ALPH_FULL) {
+      d->owed_to[kept] = d->owed_to[i];
+      d->owed[kept] = d->owed[i];
+      kept++;
+    }
+  }
+  d->owed_count = kept;
+}
+
+fn alph_door_run(a: AlphActor*, m: AlphMsg*) -> Word {
+  var d = (AlphDoor*)a->state;
+  // an answer that finds the way to its machine full is kept, and tried again before whatever
+  // comes next: ALPH_ROOM from the link, or any other message.
+  if (d->owed_count > 0) {
+    alph_door_settle(a, d);
+  }
+  if (m->tag == ALPH_WHERE) {
+    // the answer is sent as from the actor found: a message's arg crosses a
+    // board's line as 32 bits, but from always crosses whole.
+    var found: AlphPid = d->names->get(m->arg);
+    var here: AlphMsg = { tag: ALPH_HERE, from: a->pid, arg: (Word)found, ref: m->ref };
+    if (found != 0) {
+      here.from = found;
+    }
+    if (a->node->put(m->from, &here) == ALPH_FULL && !alph_door_owe(d, m->from, &here)) {
+      a->node->put(a->pid, m);
+    }
+  } else if (m->tag == ALPH_WATCH) {
+    var out = d->life->watch_as(m->from, (AlphPid)m->arg, m->ref);
+    if (out != ALPH_OK) {
+      var gone: AlphMsg = { tag: ALPH_ENDED, from: (AlphPid)m->arg, arg: out, ref: m->ref };
+      if (a->node->put(m->from, &gone) == ALPH_FULL && !alph_door_owe(d, m->from, &gone)) {
+        a->node->put(a->pid, m);
+      }
+    }
+  } else if (m->tag == ALPH_TIE) {
+    var first = d->link->first_of(alph_pid_place(m->from));
+    var to = alph_door_of(first);
+    var ref: Word = ALPH_GONE;
+    if (first >= 0) {
+      ref = d->life->tie_far((AlphPid)m->arg, m->from, to, m->ref);
+    }
+    // a tie this machine cannot keep ends the actor that asked for it, as an end of arg would
+    var answer: AlphMsg = { tag: ALPH_ENDED, from: (AlphPid)m->arg, arg: ref, ref: m->ref };
+    if (ref > 0) {
+      answer.tag = ALPH_WATCH;
+      answer.from = d->pid;
+      answer.arg = (Word)m->from;
+      answer.ref = ref;
+    }
+    if (first >= 0 && a->node->put(to, &answer) == ALPH_FULL && !alph_door_owe(d, to, &answer)) {
+      a->node->put(a->pid, m);
+    }
+  } else if (m->tag == ALPH_ENDED) {
+    // only another machine's door speaks for an actor that ended there.
+    if (d->link->first_of(alph_pid_place(m->from)) != d->cores->first) {
+      d->life->ended_far(m->from, m->ref, m->arg);
+    }
+  } else if (m->tag == ALPH_DOWN || m->tag == ALPH_UP) {
+    if (m->tag == ALPH_DOWN) {
+      d->life->lost(m->arg, d->link->count_of(m->arg));
+    }
+    // the link says it once: when the actor to tell has no room, the door resends the word to
+    // itself.
+    if (d->tell != 0 && a->send(d->tell, m->tag, m->arg) == ALPH_FULL) {
+      a->node->put(a->pid, m);
+    }
+  }
+  return 0;
+}
+
+// must be the first actor spawned on cores, after link, names and life are set up and before link
+// starts. returns its pid, or 0 when it was not first.
+export fn AlphDoor_init__ptr(
+  d: AlphDoor*,
+  cores: AlphCores*,
+  link: AlphLink*,
+  names: AlphNames*,
+  life: AlphLife*
+) -> AlphPid {
+  *d = { cores: cores, link: link, names: names, life: life };
+  if (cores->cores[0].node.live != 0) {
+    return 0;
+  }
+  d->pid = cores->spawn_on(0, &alph_door_run, (rawptr)d);
+  if (d->pid != alph_door_of(cores->first)) {
+    return 0;
+  }
+  link->watch(d->pid);
+  link->on_room(d->pid);
+  return d->pid;
+}
+
+// pid is sent ALPH_UP and ALPH_DOWN as machines come and go.
+export fn AlphDoor_tell__ptr(d: AlphDoor*, pid: AlphPid) {
+  d->tell = pid;
+}
+
+// asks the machine holding place for the pid behind name. ALPH_HERE answers under the returned
+// ref, arg 0 for no such name. returns ALPH_GONE when the place is unreachable.
+export fn AlphDoor_find__ptr(d: AlphDoor*, a: AlphActor*, place: Word, name: Word) -> Word {
+  var first = d->link->first_of(place);
+  return if (first < 0) ALPH_GONE else a->ask(alph_door_of(first), ALPH_WHERE, name);
+}
+
+// ties a, an actor here, to b on any machine, as AlphLife_tie does. a tie across machines also ends
+// either actor with ALPH_TIED when the other's machine is lost or cannot keep the tie.
+export fn AlphDoor_tie__ptr(d: AlphDoor*, a: AlphPid, b: AlphPid) -> Word {
+  var first = d->link->first_of(alph_pid_place(b));
+  if (first == d->cores->first) {
+    return d->life->tie(a, b);
+  }
+  if (first < 0) {
+    return ALPH_GONE;
+  }
+  var ref = d->life->tie_near(a, b);
+  if (ref <= 0) {
+    return ref;
+  }
+  var ask: AlphMsg = { tag: ALPH_TIE, from: a, arg: (Word)b, ref: ref };
+  var out: Word = d->cores->cores[0].node.put(alph_door_of(first), &ask);
+  if (out != ALPH_OK) {
+    d->life->untie_near(a, b);
+  }
+  return out;
+}
+
+// sends watcher ALPH_ENDED when target ends, on any machine. returns the ref, ALPH_FULL when no
+// watch or way is free, ALPH_GONE when unreachable. actors of a lost machine end with ALPH_LOST.
+export fn AlphDoor_watch__ptr(d: AlphDoor*, watcher: AlphPid, target: AlphPid) -> Word {
+  var ref = d->life->watch(watcher, target);
+  var first = d->link->first_of(alph_pid_place(target));
+  if (ref <= 0 || first == d->cores->first) {
+    return ref;
+  }
+  var out: Word = ALPH_GONE;
+  if (first >= 0) {
+    var ask: AlphMsg = { tag: ALPH_WATCH, from: d->pid, arg: (Word)target, ref: ref };
+    out = d->cores->cores[0].node.put(alph_door_of(first), &ask);
+  }
+  if (out != ALPH_OK && d->life->unwatch(ref) == ALPH_OK) {
+    return out;
+  }
+  // asked, or already told: the machine was lost meanwhile and the watcher has its ALPH_ENDED.
+  return ref;
+}

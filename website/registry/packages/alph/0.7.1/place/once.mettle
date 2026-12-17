@@ -1,0 +1,187 @@
+// what a worker remembers so that a job sent as ALPH_WORK_ONCE is never done twice.
+
+import "port/port";
+
+// first sight: do it, then call done or undo.
+export const ALPH_ONCE_RUN: Word = 0;
+// done before: answer again with what it gave.
+export const ALPH_ONCE_DONE: Word = 1;
+// being done: say nothing.
+export const ALPH_ONCE_BUSY: Word = 2;
+// a copy from below the floor: say nothing.
+export const ALPH_ONCE_OLD: Word = 3;
+// not of this asker's run: refuse with ALPH_LOST.
+export const ALPH_ONCE_STRANGER: Word = 4;
+// begun and ended with no result, maybe done in part: refuse with what *out says.
+export const ALPH_ONCE_SPOILT: Word = 5;
+const RUN_BITS: Word = 12;
+
+// one asker: the floor of its run and its last four jobs.
+export struct AlphOnceRow {
+  asker: AlphPid;  // 0 while the row is free
+  floor: Word;
+  last: Word;
+  ref: Word[4];
+  out: Word[4];
+  busy: Word[4];  // 1 while it runs, 2 once it ended with no result
+}
+
+// what one worker remembers. a ref is a run in the high bits and a number in the
+// low twelve. the way must deliver no message twice.
+export struct AlphOnce {
+  rows: AlphOnceRow*;
+  room: Word;
+  clock: Word;
+}
+
+// no asker is known after this.
+export fn AlphOnce_forget__ptr(o: AlphOnce*) {
+  o->clock = 0;
+  for i in 0..o->room {
+    o->rows[i].asker = 0;
+  }
+}
+
+// a row for each asker at once.
+export fn AlphOnce_init__ptr(o: AlphOnce*, rows: AlphOnceRow[]) {
+  alph_once_lay(o, rows.data, (Word)rows.length);
+}
+
+// init without a slice, for the board.
+export fn alph_once_lay(o: AlphOnce*, rows: AlphOnceRow*, room: Word) {
+  o->rows = rows;
+  o->room = room;
+  AlphOnce_forget__ptr(o);
+}
+
+@noinline fn alph_once_row(o: AlphOnce*, from: AlphPid) -> AlphOnceRow* {
+  for i in 0..o->room {
+    var r = &o->rows[i];
+    if (r->asker == from) {
+      o->clock++;
+      r->last = o->clock;
+      return r;
+    }
+  }
+  return 0;
+}
+
+fn alph_once_working(r: AlphOnceRow*) -> bool {
+  for j in 0..4 {
+    if (r->ref[j] != 0 && r->busy[j] != 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// a fresh run of refs starts at h and that asker's jobs are forgotten. with every row taken it
+// takes the row of the idle asker heard from longest ago. false when none is idle: say hello again.
+export fn AlphOnce_hello__ptr(o: AlphOnce*, from: AlphPid, h: Word) -> bool {
+  var row = alph_once_row(o, from);
+  if (row == 0) {
+    for i in 0..o->room {
+      var r = &o->rows[i];
+      if (r->asker == 0) {
+        row = r;
+        break;
+      }
+      if (!alph_once_working(r) && (row == 0 || r->last < row->last)) {
+        row = r;
+      }
+    }
+    if (row == 0) {
+      return false;
+    }
+    row->asker = from;
+    o->clock++;
+    row->last = o->clock;
+  }
+  row->floor = h;
+  for i in 0..4 {
+    row->ref[i] = 0;
+  }
+  return true;
+}
+
+// what to do with a job: one of the ALPH_ONCE values. for ALPH_ONCE_DONE *out is
+// what the job gave when it was done.
+export fn AlphOnce_seen__ptr(o: AlphOnce*, from: AlphPid, ref: Word, out: Word*) -> Word {
+  var row = alph_once_row(o, from);
+  if (row == 0 || (Word)(ref >> RUN_BITS) != (Word)(row->floor >> RUN_BITS)) {
+    return ALPH_ONCE_STRANGER;
+  }
+  if (ref <= row->floor) {
+    return ALPH_ONCE_OLD;
+  }
+  for i in 0..4 {
+    if (row->ref[i] == ref) {
+      if (row->busy[i] == 1) {
+        return ALPH_ONCE_BUSY;
+      }
+      *out = row->out[i];
+      if (row->busy[i] == 2) {
+        return ALPH_ONCE_SPOILT;
+      }
+      return ALPH_ONCE_DONE;
+    }
+  }
+  return ALPH_ONCE_RUN;
+}
+
+// call only after seen said ALPH_ONCE_RUN. the fifth job for an asker moves the floor up.
+export fn AlphOnce_begin__ptr(o: AlphOnce*, from: AlphPid, ref: Word) {
+  var row = alph_once_row(o, from);
+  if (row == 0) {
+    return;
+  }
+  var at: Word = 0;
+  for i in 0..4 {
+    if (row->ref[i] == 0) {
+      at = (Word)i;
+      break;
+    }
+    if (row->ref[i] < row->ref[at]) {
+      at = (Word)i;
+    }
+  }
+  if (row->ref[at] != 0) {
+    row->floor = row->ref[at];
+  }
+  row->ref[at] = ref;
+  row->busy[at] = 1;
+  row->out[at] = 0;
+}
+
+// records what the job gave.
+export fn AlphOnce_done__ptr(o: AlphOnce*, from: AlphPid, ref: Word, out: Word) {
+  var row = alph_once_row(o, from);
+  for i in 0..4 {
+    if (row != 0 && row->ref[i] == ref) {
+      row->out[i] = out;
+      row->busy[i] = 0;
+    }
+  }
+}
+
+// records a job that ended with no result for reason why, such as ALPH_CRASHED or ALPH_LOST: a
+// copy sent again is refused with it.
+export fn AlphOnce_spoil__ptr(o: AlphOnce*, from: AlphPid, ref: Word, why: Word) {
+  var row = alph_once_row(o, from);
+  for i in 0..4 {
+    if (row != 0 && row->ref[i] == ref) {
+      row->out[i] = why;
+      row->busy[i] = 2;
+    }
+  }
+}
+
+// forgets a job that had no room, so a copy sent again may run.
+export fn AlphOnce_undo__ptr(o: AlphOnce*, from: AlphPid, ref: Word) {
+  var row = alph_once_row(o, from);
+  for i in 0..4 {
+    if (row != 0 && row->ref[i] == ref) {
+      row->ref[i] = 0;
+    }
+  }
+}

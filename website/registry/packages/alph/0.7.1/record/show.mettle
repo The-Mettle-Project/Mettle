@@ -1,0 +1,84 @@
+// prints what records hold.
+
+import "std/io";
+import "port/port";
+import "alph/record/record";
+
+fn alph_record_pid(pid: AlphPid) {
+  if (pid == 0) {
+    print("-");
+    return;
+  }
+  print("{alph_pid_place(pid)}:{alph_pid_slot(pid)}.{alph_pid_gen(pid)}");
+}
+
+// prints the last most messages of up to 64 records, oldest first: microseconds before the last,
+// actor as place:slot.turn, tag, arg, ref and sender. records with clocks merge in running order.
+export fn alph_record_show(r: AlphRecord[], most: Word) {
+  var count = (Word)r.length;
+  if (count > 64) {
+    count = 64;
+  }
+  var left: Word[64];
+  var total: Word = 0;
+  var timed = true;
+  var last: Word = 0;
+  var any = false;
+  for i in 0..count {
+    left[i] = r[i].held();
+    if (left[i] > most) {
+      left[i] = most;
+    }
+    total += left[i];
+    if (r[i].head->per_ms == 0) {
+      timed = false;
+    }
+  }
+  if (timed) {
+    for i in 0..count {
+      if (left[i] > 0) {
+        var t: Word = r[i].when(r[i].back(0));
+        if (!any || t > last) {
+          last = t;
+          any = true;
+        }
+      }
+    }
+  }
+  var skip: Word = if (timed && total > most) total - most else 0;
+  while (total > 0) {
+    var pick: Word = -1;
+    var first: Word = 0;
+    for i in 0..count {
+      if (left[i] > 0) {
+        var t: Word = if (timed) r[i].when(r[i].back(left[i] - 1)) else 0;
+        if (pick < 0 || t < first) {
+          pick = (Word)i;
+          first = t;
+        }
+      }
+    }
+    var s: AlphSeen* = r[pick].back(left[pick] - 1);
+    left[pick]--;
+    total--;
+    if (skip > 0) {
+      skip--;
+      continue;
+    }
+    if (timed) {
+      var ago: Word = last - first;
+      var part: Word = (Word)(ago % 1000);
+      var zeros: string = "";
+      if (part < 10) {
+        zeros = "00";
+      } else if (part < 100) {
+        zeros = "0";
+      }
+      print("-{(Word)(ago / 1000)}.{zeros}{part} us  ");
+    }
+    alph_record_pid(s->to);
+    print("  tag {s->tag}  arg {s->arg}  ref {s->ref}  from ");
+    alph_record_pid(s->from);
+    println("");
+  }
+}

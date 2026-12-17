@@ -1,0 +1,12 @@
+// how mbuild new APP --from alph starts a project: one actor that adds up what it is sent.
+import "mbuild/init";
+
+fn options() {
+}
+
+fn plan() {
+  mi_template("templates/main.mettle.tmpl", "src/main.mettle");
+  mi_line("mb_flags(\"-I,.mbuild/deps/alph/ports/host\");");
+  mi_set("release", "stack-trace", "true");
+  mi_next("mbuild run");
+}

@@ -1,0 +1,194 @@
+// a range of indices spread over the cores, each runner taking chunks from a part of its own.
+
+import "port/port";
+import "port/cpu";
+import "port/sys";
+import "alph/actor/actor";
+import "alph/cores/cores";
+
+const GO: Word = -36;
+const TELL: Word = -37;
+// chunks a core does in one turn before its other actors run
+const TURN: Word = 64;
+const MOST: Word = 2000000000;  // the most indices: chunks are counted in 32 bits
+const PARTS: Word = 32;
+const LOW: Word = 4294967295;
+
+// the chunks from next to end - 1 as next << 32 | end, on a line of its own.
+export struct AlphPart {
+  span: int64;
+  after: int64[ALPH_APART];
+}
+
+// one spread. runners past the parts own none and take one chunk at a time from the fullest.
+export struct AlphSpread {
+  before: int64[ALPH_APART];
+  left: int32;  // runners not yet done
+  apart: int64[ALPH_APART];
+  count: Word;
+  chunk: Word;
+  chunks: Word;
+  parts: Word;
+  work: fn(rawptr, Word, Word, Word) -> void;
+  ctx: rawptr;
+  to: AlphPid;
+  tag: Word;
+  part: AlphPart[32];
+}
+
+@inline fn alph_spread_span(next: Word, end: Word) -> int64 = (int64)((next << 32) | end);
+@inline fn alph_spread_next(span: int64) -> Word = (Word)(span >> 32);
+@inline fn alph_spread_end(span: int64) -> Word = (Word)(span & LOW);
+@inline fn alph_spread_left(span: int64) -> Word = alph_spread_end(span) - alph_spread_next(span);
+
+// a take leaves one chunk fewer. a steal at a mid inside a part keeps every chunk once: the
+// owner's, mid and the thief's part. next + have / 2 is such a mid.
+theorem alph_spread_steal(
+  next: Word,
+  mid: Word,
+  end: Word
+) where next >= 0 && next < mid && mid < end && end < 2147483648 {
+  alph_spread_left(alph_spread_span(next, end) + ((int64)1 << 32)) == end - next - 1 &&
+      alph_spread_left(alph_spread_span(next, mid)) >= 1 &&
+      alph_spread_left(alph_spread_span(mid + 1, end)) >= 0 &&
+      alph_spread_left(alph_spread_span(next, mid)) + 1 +
+          alph_spread_left(alph_spread_span(mid + 1, end)) == end - next &&
+      next + (end - next) / 2 > next && next + (end - next) / 2 < end
+}
+
+// the next chunk for runner me, or -1 once every part is empty.
+fn alph_spread_take(s: AlphSpread*, me: Word) -> Word {
+  var own = (int64*)0;
+  if (me < s->parts) {
+    own = &s->part[me].span;
+  }
+  while (true) {
+    if (own != (int64*)0) {
+      var w: int64 = *(volatile int64*)own;
+      if (alph_spread_left(w) > 0) {
+        if (alph_sys_cas64(own, w, w + ((int64)1 << 32)) == w) {
+          return alph_spread_next(w);
+        }
+        continue;
+      }
+    }
+    var best: Word = -1;
+    var most: Word = 0;
+    for i in 0..s->parts {
+      var have = alph_spread_left(*(volatile int64*)&s->part[i].span);
+      if (have > most) {
+        most = have;
+        best = (Word)i;
+      }
+    }
+    if (best < 0) {
+      return -1;
+    }
+    var at = &s->part[best].span;
+    var v: int64 = *(volatile int64*)at;
+    var have = alph_spread_left(v);
+    if (have <= 0) {
+      continue;
+    }
+    var next = alph_spread_next(v);
+    var end = alph_spread_end(v);
+    if (have == 1 || own == (int64*)0) {
+      if (alph_sys_cas64(at, v, v + ((int64)1 << 32)) == v) {
+        return next;
+      }
+      continue;
+    }
+    // the thief does mid and keeps the rest of the back half as its own part
+    var mid: Word = next + have / 2;
+    if (alph_sys_cas64(at, v, alph_spread_span(next, mid)) == v) {
+      var empty: int64 = *(volatile int64*)own;
+      alph_sys_cas64(own, empty, alph_spread_span(mid + 1, end));
+      return mid;
+    }
+  }
+  return -1;
+}
+
+fn alph_spread_done(a: AlphActor*, s: AlphSpread*) -> Word {
+  if (s->to == 0 || a->send(s->to, s->tag, s->count) != ALPH_FULL) {
+    return ALPH_END;
+  }
+  a->send(a->pid, TELL, 0);
+  return 0;
+}
+
+fn alph_spread_run(a: AlphActor*, m: AlphMsg*) -> Word {
+  var s = (AlphSpread*)a->state;
+  if (m->tag == TELL) {
+    return alph_spread_done(a, s);
+  }
+  for t in 0..TURN {
+    var k = alph_spread_take(s, m->arg);
+    if (k < 0) {
+      if (mettle_atomic_dec_i32(&s->left) == 0) {
+        return alph_spread_done(a, s);
+      }
+      return ALPH_END;
+    }
+    var from: Word = (Word)(k * s->chunk);
+    var to: Word = from + s->chunk;
+    if (to > s->count) {
+      to = s->count;
+    }
+    s->work(s->ctx, from, to, m->arg);
+  }
+  a->send(a->pid, GO, m->arg);
+  return 0;
+}
+
+// spreads indices 0 to count - 1 over the cores in chunks: work(ctx, from, to, runner) does from
+// to to - 1. to, unless 0, hears tag with count when all are done. returns the runners started.
+export fn AlphCores_spread__ptr(
+  c: AlphCores*,
+  s: AlphSpread*,
+  count: Word,
+  chunk: Word,
+  work: fn(rawptr, Word, Word, Word) -> void,
+  ctx: rawptr,
+  to: AlphPid,
+  tag: Word
+) -> Word {
+  if (chunk < 1) {
+    chunk = 1;
+  }
+  if (count < 0 || count > MOST) {
+    return 0;
+  }
+  s->left = (int32)c->count;
+  s->count = count;
+  s->chunk = chunk;
+  s->chunks = (Word)((count + chunk - 1) / chunk);
+  s->parts = if (c->count < PARTS) c->count else PARTS;
+  for i in 0..s->parts {
+    var from: Word = (Word)(s->chunks * (Word)i / s->parts);
+    var to_part: Word = (Word)(s->chunks * ((Word)i + 1) / s->parts);
+    s->part[i].span = alph_spread_span(from, to_part);
+  }
+  s->work = work;
+  s->ctx = ctx;
+  s->to = to;
+  s->tag = tag;
+  var started: Word = 0;
+  var last = false;
+  for i in 0..c->count {
+    var pid: AlphPid = c->cores[i].node.spawn(&alph_spread_run, (rawptr)s);
+    if (pid != 0 && c->send(pid, GO, started) == ALPH_OK) {
+      started++;
+    } else {
+      if (pid != 0) {
+        c->end(pid, ALPH_STOPPED);
+      }
+      last = mettle_atomic_dec_i32(&s->left) == 0;
+    }
+  }
+  // the runners that started all ended before the last refusal: no runner tells to
+  if (last && started > 0 && to != 0) {
+    c->send(to, tag, count);
+  }
+  return started;
+}

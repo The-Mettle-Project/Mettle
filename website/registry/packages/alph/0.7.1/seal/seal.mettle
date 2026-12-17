@@ -1,0 +1,134 @@
+// a link that only holders of one key can read or speak on: xchacha20-poly1305 on each datagram.
+
+import "cryptex/cryptex";
+import "port/port";
+import "port/sys";
+import "alph/actor/actor";
+import "alph/cores/cores";
+import "alph/link/link";
+
+// place 4, run 8, count 8, salt 4 are sent in the clear and make the nonce. the receiver's first
+// place is signed with them and not sent, so a datagram opens only where it was sent.
+const HEAD: int64 = 24;
+const TAG: int64 = 16;
+
+// a sealed link's key (32 bytes, the same on every machine) and its count of datagrams sent. any
+// holder can speak as any machine. sizes, timing and who talks to whom are visible.
+export struct AlphSeal {
+  key: CrKey32;
+  salt: uint8[4];
+  link: AlphLink*;
+  lock: int32;
+  count: int64;
+}
+
+fn alph_seal_put(out: uint8*, value: int64, bytes: int64) {
+  for i in 0..bytes {
+    out[i] = (uint8)((value >> ((int64)i * 8)) & 255);
+  }
+}
+
+fn alph_seal_get(from: uint8*, bytes: int64) -> int64 {
+  var value: int64 = 0;
+  for i in 0..bytes {
+    value |= (int64)from[i] << ((int64)i * 8);
+  }
+  return value;
+}
+
+// returns the sealed length, 0 when it could not be sealed.
+fn alph_seal_seal(ctx: rawptr, to: Word, out: uint8*, plain: uint8*, count: int64) -> int64 {
+  var s = (AlphSeal*)ctx;
+  var nonce: CrNonce24;
+  var sealed: int64 = 0;
+  while (mettle_atomic_exchange_i32(&s->lock, 1) != 0) {
+  }
+  s->count++;
+  var mine = s->count;
+  mettle_atomic_compare_exchange_i32(&s->lock, 0, 1);
+  alph_seal_put(&out[0], (int64)s->link->cores->first, 4);
+  alph_seal_put(&out[4], (int64)s->link->born, 8);
+  alph_seal_put(&out[12], mine, 8);
+  for i in 0..4 {
+    out[20 + i] = s->salt[i];
+  }
+  for i in 0..24 {
+    nonce.b[i] = out[i];
+  }
+  var signed: uint8[28];
+  for i in 0..24 {
+    signed[i] = out[i];
+  }
+  alph_seal_put(&signed[24], (int64)to, 4);
+  if (cr_aead_encrypt(&out[HEAD], count + TAG, &sealed, plain, count, &signed[0], 28, &nonce,
+                      &s->key) != CR_OK) {
+    return 0;
+  }
+  return HEAD + sealed;
+}
+
+// returns the plain length, 0 for a datagram not sealed with the key, replayed or from a past run.
+// a machine whose clock was set back before a restart is not heard until it passes its last start.
+fn alph_seal_open(
+  ctx: rawptr,
+  out: uint8*,
+  sealed: uint8*,
+  count: int64,
+  place: uint32*,
+  born: Word*,
+  which: Word*
+) -> int64 {
+  var s = (AlphSeal*)ctx;
+  var nonce: CrNonce24;
+  var plain: int64 = 0;
+  if (count < HEAD + TAG) {
+    return 0;
+  }
+  var signed: uint8[28];
+  for i in 0..24 {
+    nonce.b[i] = sealed[i];
+    signed[i] = sealed[i];
+  }
+  alph_seal_put(&signed[24], (int64)s->link->cores->first, 4);
+  if (cr_aead_decrypt(out, ALPH_DATAGRAM, &plain, &sealed[HEAD], count - HEAD, &signed[0], 28,
+                      &nonce, &s->key) != CR_OK) {
+    return 0;
+  }
+  *place = (uint32)alph_seal_get(&sealed[0], 4);
+  *born = (Word)alph_seal_get(&sealed[4], 8);
+  *which = (Word)alph_seal_get(&sealed[12], 8);
+  return if (*which <= 0 || *born <= 0) 0 else plain;
+}
+
+// seals a link with a 32 byte key. call it once, between the link's init and start. returns
+// ALPH_GONE when the link is sealed already or the system gave no random bytes.
+export fn AlphSeal_init__ptr(s: AlphSeal*, link: AlphLink*, key: uint8*) -> Word {
+  if (link->sealer != 0) {
+    return ALPH_GONE;
+  }
+  for i in 0..32 {
+    s->key.b[i] = key[i];
+  }
+  s->link = link;
+  s->lock = 0;
+  s->count = 0;
+  if (cr_random_bytes(&s->salt[0], 4) != CR_OK) {
+    return ALPH_GONE;
+  }
+  link->seal = &alph_seal_seal;
+  link->open = &alph_seal_open;
+  link->sealer = (rawptr)s;
+  return ALPH_OK;
+}
+
+// a datagram sealed as this machine would seal it for the machine whose places start at to, for
+// tests.
+export fn AlphSeal_make__ptr(
+  s: AlphSeal*,
+  to: Word,
+  out: uint8*,
+  plain: uint8*,
+  count: int64
+) -> int64 {
+  return alph_seal_seal((rawptr)s, to, out, plain, count);
+}

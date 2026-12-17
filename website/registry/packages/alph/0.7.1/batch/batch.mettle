@@ -1,0 +1,210 @@
+// a batch: one kind of work in pieces for the places, owned by an actor that passes it its mail.
+
+import "port/port";
+import "alph/actor/actor";
+import "alph/place/place";
+
+// from a batch's actor to itself: try the pieces that were refused. arg names the batch.
+const ALPH_BATCH_MORE: Word = -16;
+const OUT: Word = 16;
+
+// room for one piece that is out: its job and three words of the batch's lists.
+export struct AlphBatchSlot {
+  job: AlphJob;
+  piece: Word;
+  free: Word;   // a list of slots not in use
+  again: Word;  // a list of pieces to hand out again
+}
+
+// one batch, and the sixteen slots its pieces go out in.
+export struct AlphBatch {
+  places: AlphPlaces*;
+  kind: Word;
+  total: Word;
+  next: Word;
+  back: Word;
+  // gone: pieces no place could run. lost: at most once pieces whose worker was lost (done or not,
+  // no one can say). crashed: pieces whose way crashed, given to took and not handed out again
+  gone: Word;
+  lost: Word;
+  crashed: Word;
+  out: Word;
+  by_way: Word[3];   // how many each way did: ALPH_CPU, ALPH_GPU, ALPH_FAR
+  fill: fn(AlphBatch*, AlphJob*, Word) -> void;
+  each: fn(AlphBatch*, AlphJob*, Word) -> void;
+  ctx: rawptr;
+  nudged: Word;
+  begun: Word;
+  again_count: Word;
+  free_count: Word;
+  slots: AlphBatchSlot*;  // its own, or the room the program gave (wide)
+  room: Word;
+  own: AlphBatchSlot[16];
+}
+
+// ties a batch to the places its pieces will go to. call it once, before begin.
+export fn AlphBatch_init__ptr(b: AlphBatch*, places: AlphPlaces*) {
+  *b = { places: places, room: OUT };
+  b->slots = &b->own[0];
+}
+
+// a slot for each piece out at once, in place of the own 16. call after init, no batch running.
+export fn AlphBatch_wide__ptr(b: AlphBatch*, slots: AlphBatchSlot[]) {
+  if (b->out == 0 && slots.length > 0) {
+    b->slots = slots.data;
+    b->room = (Word)slots.length;
+  }
+}
+
+fn alph_batch_more(b: AlphBatch*, a: AlphActor*) {
+  while (b->free_count > 0 && (b->again_count > 0 || b->next < b->total)) {
+    var i: Word = b->next;
+    var retried = b->again_count > 0;
+    if (retried) {
+      i = b->slots[b->again_count - 1].again;
+    }
+    var slot: Word = b->slots[b->free_count - 1].free;
+    var job = &b->slots[slot].job;
+    job->kind = b->kind;
+    job->size = 1;
+    job->home = ALPH_NOWHERE;
+    job->data = 0;
+    job->in = i;
+    job->bytes = 0;
+    job->count = 0;
+    job->back = 0;
+    job->back_room = 0;
+    job->back_count = 0;
+    job->stay = 0;
+    if (b->fill != 0) {
+      b->fill(b, job, i);
+    }
+    var asked = b->places->offer(a, job);
+    if (asked == ALPH_GONE) {
+      job->status = ALPH_GONE;
+      b->gone++;
+      b->back++;
+      if (retried) {
+        b->again_count--;
+      } else {
+        b->next++;
+      }
+      b->each(b, job, i);
+      continue;
+    }
+    if (asked < 0) {
+      // no place has room. with pieces out, the next answer tries again. with none out, the actor
+      // sends itself a word, two milliseconds on if the places have a clock, else at once.
+      if (b->out == 0 && b->nudged == 0) {
+        var clock: AlphTime* = b->places->time;
+        if (clock != 0 && clock->after(2, a->pid, ALPH_BATCH_MORE, (Word)(int64)b) > 0) {
+          b->nudged = 1;
+        } else if (a->send(a->pid, ALPH_BATCH_MORE, (Word)(int64)b) == ALPH_OK) {
+          b->nudged = 1;
+        }
+      }
+      return;
+    }
+    b->slots[slot].piece = i;
+    b->free_count--;
+    b->out++;
+    if (retried) {
+      b->again_count--;
+    } else {
+      b->next++;
+    }
+  }
+}
+
+// hands out total pieces of a kind, answered to a. returns ALPH_FULL while a batch has pieces out.
+// fill may be 0. took gets ALPH_OK, ALPH_GONE, ALPH_LOST or ALPH_CRASHED in each job's status.
+export fn AlphBatch_begin__ptr(
+  b: AlphBatch*,
+  a: AlphActor*,
+  kind: Word,
+  total: Word,
+  fill: fn(AlphBatch*, AlphJob*, Word) -> void,
+  took: fn(AlphBatch*, AlphJob*, Word) -> void,
+  ctx: rawptr
+) -> Word {
+  if (b->out != 0) {
+    return ALPH_FULL;
+  }
+  b->begun = 1;
+  b->kind = kind;
+  b->total = total;
+  b->next = 0;
+  b->back = 0;
+  b->gone = 0;
+  b->lost = 0;
+  b->crashed = 0;
+  b->out = 0;
+  b->fill = fill;
+  b->each = took;
+  b->ctx = ctx;
+  b->nudged = 0;
+  b->again_count = 0;
+  b->free_count = b->room;
+  for i in 0..b->room {
+    b->slots[i].free = (Word)i;
+  }
+  for i in 0..3 {
+    b->by_way[i] = 0;
+  }
+  alph_batch_more(b, a);
+  return ALPH_OK;
+}
+
+// gives the batch every message its actor gets. returns true when it was the
+// batch's: an answer, passed to took, or its own word to itself.
+export fn AlphBatch_took__ptr(b: AlphBatch*, a: AlphActor*, m: AlphMsg*) -> bool {
+  if (m->tag == ALPH_BATCH_MORE) {
+    if (m->arg != (Word)(int64)b) {
+      return false;
+    }
+    b->nudged = 0;
+    alph_batch_more(b, a);
+    return true;
+  }
+  if (b->begun != 0 && b->out == 0 && b->nudged == 0) {
+    alph_batch_more(b, a);
+  }
+  if (m->tag != ALPH_DONE) {
+    return false;
+  }
+  var job = (AlphJob*)m->arg;
+  var off: int64 = (int64)job - (int64)b->slots;
+  if (off < 0 || off >= (int64)b->room * (int64)sizeof(AlphBatchSlot)) {
+    return false;
+  }
+  var slot: Word = (Word)(off / (int64)sizeof(AlphBatchSlot));
+  var piece = b->slots[slot].piece;
+  b->out--;
+  b->slots[b->free_count].free = slot;
+  b->free_count++;
+  if (job->status == ALPH_OK) {
+    b->back++;
+    b->by_way[job->way]++;
+    b->each(b, job, piece);
+  } else if (job->status == ALPH_LOST || job->status == ALPH_CRASHED) {
+    // it may have been done, or would crash again: it is not handed out again, and the program is
+    // told and decides.
+    b->back++;
+    if (job->status == ALPH_LOST) {
+      b->lost++;
+    } else {
+      b->crashed++;
+    }
+    b->each(b, job, piece);
+  } else {
+    b->slots[b->again_count].again = piece;
+    b->again_count++;
+  }
+  alph_batch_more(b, a);
+  return true;
+}
+
+// whether every piece of a begun batch has been answered. a batch of no pieces is over at once.
+export fn AlphBatch_over__ptr(b: AlphBatch*) -> bool {
+  return b->begun != 0 && b->back == b->total;
+}

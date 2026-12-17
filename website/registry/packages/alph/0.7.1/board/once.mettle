@@ -1,0 +1,67 @@
+// work a board does at most once, apart from alph/board/board so a board without it pays nothing.
+
+import "port/port";
+import "alph/actor/actor";
+import "alph/board/board";
+import "alph/place/words";
+import "alph/place/once";
+
+// one kind done at most once. a job sent again is answered from memory (alph/place/once), and one
+// from an asker the board does not know is refused as lost.
+export struct AlphBoardOnce {
+  board: AlphBoard*;
+  run: fn(Word) -> Word;
+  memory: AlphOnce;
+  rows: AlphOnceRow[8];  // eight machines that ask at once
+}
+
+fn alph_board_serve_once(a: AlphActor*, m: AlphMsg*) -> Word {
+  var k = (AlphBoardOnce*)a->state;
+  var run = k->run;
+  var answer: AlphMsg = { tag: ALPH_WORKED, from: a->pid, arg: 0, ref: m->ref };
+  if (m->tag == ALPH_HELLO) {
+    if (!k->memory.hello(m->from, m->ref)) {
+      return 0;
+    }
+    answer.tag = ALPH_HELLO;
+  } else if (m->tag == ALPH_WORK_ONCE) {
+    var seen = k->memory.seen(m->from, m->ref, &answer.arg);
+    if (seen == ALPH_ONCE_STRANGER) {
+      answer.tag = ALPH_REFUSED;
+      answer.arg = ALPH_LOST;
+    } else if (seen == ALPH_ONCE_RUN) {
+      k->memory.begin(m->from, m->ref);
+      answer.arg = run(m->arg);
+      k->memory.done(m->from, m->ref, answer.arg);
+      k->board->served++;
+    } else if (seen != ALPH_ONCE_DONE) {
+      return 0;
+    }
+  } else {
+    return 0;
+  }
+  a->node->put(m->from, &answer);
+  return 0;
+}
+
+// as AlphBoard_share, with each job done at most once: `once` is its memory. the machines must ask
+// for the kind the same way (AlphMachine_once). returns what AlphBoard_share returns.
+export fn AlphBoard_share_once__ptr(
+  b: AlphBoard*,
+  kind: Word,
+  run: fn(Word) -> Word,
+  once: AlphBoardOnce*
+) -> Word {
+  if (kind < 0 || kind >= 8 || b->workers[kind] != 0) {
+    return ALPH_GONE;
+  }
+  once->board = b;
+  once->run = run;
+  alph_once_lay(&once->memory, &once->rows[0], 8);
+  var pid: AlphPid = b->node.spawn(&alph_board_serve_once, (rawptr)once);
+  if (pid == 0) {
+    return ALPH_FULL;
+  }
+  b->workers[kind] = pid;
+  return ALPH_OK;
+}

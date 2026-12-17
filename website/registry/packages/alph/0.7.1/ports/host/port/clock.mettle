@@ -1,0 +1,145 @@
+// the monotonic and wall clocks in ns, through the kernel's vdso when there is one.
+
+import "port/sys";
+
+const AT_SYSINFO_EHDR: int64 = 33;
+
+// where the vdso's clock_gettime is: 0 before the first look, -1 for none.
+var g_vdso_clock: int64 = 0;
+
+fn alph_auxv(key: int64) -> int64 {
+  var buf: int64[128];
+  var fd = alph_sys_open((cstring)"/proc/self/auxv\0".chars, 0, 0);
+  if (fd < 0) {
+    return 0;
+  }
+  var n: int64 = syscall(ALPH_NR_READ, fd, (int64)&buf[0], 1024);
+  syscall(ALPH_NR_CLOSE, fd);
+  var i: int64 = 0;
+  while (i + 1 < n / 8) {
+    if (buf[i] == key) {
+      return buf[i + 1];
+    }
+    i += 2;
+  }
+  return 0;
+}
+
+fn alph_rd16(p: int64) -> int64 {
+  return (int64)*(uint16*)p;
+}
+
+fn alph_rd32(p: int64) -> int64 {
+  return (int64)*(uint32*)p;
+}
+
+fn alph_rd64(p: int64) -> int64 {
+  return *(int64*)p;
+}
+
+fn alph_named(p: int64, want: string) -> bool {
+  var c = (uint8*)p;
+  for i: int64 in 0..(int64)want.length {
+    if (c[i] != want.chars[i]) {
+      return false;
+    }
+  }
+  return c[want.length] == 0;
+}
+
+// the address of a symbol of the vdso at base, 0 when absent. the symbols are counted by DT_HASH,
+// or without one by the gap from the symbol table to the string table that follows it.
+fn alph_vdso_sym(base: int64, want: string) -> int64 {
+  var phoff = alph_rd64(base + 32);
+  var phnum = alph_rd16(base + 56);
+  var bias: int64 = -1;
+  var dyn: int64 = 0;
+  for i: int64 in 0..phnum {
+    var ph: int64 = base + phoff + i * 56;
+    var kind = alph_rd32(ph);
+    if (kind == 1 && bias < 0) {
+      bias = base + alph_rd64(ph + 8) - alph_rd64(ph + 16);
+    } else if (kind == 2) {
+      dyn = base + alph_rd64(ph + 8);
+    }
+  }
+  if (bias < 0 || dyn == 0) {
+    return 0;
+  }
+  var symtab: int64 = 0;
+  var strtab: int64 = 0;
+  var hash: int64 = 0;
+  while (alph_rd64(dyn) != 0) {
+    var tag = alph_rd64(dyn);
+    var val: int64 = bias + alph_rd64(dyn + 8);
+    if (tag == 6) {
+      symtab = val;
+    } else if (tag == 5) {
+      strtab = val;
+    } else if (tag == 4) {
+      hash = val;
+    }
+    dyn += 16;
+  }
+  if (symtab == 0 || strtab == 0) {
+    return 0;
+  }
+  var count: int64 = 0;
+  if (hash != 0) {
+    count = alph_rd32(hash + 4);
+  } else if (strtab > symtab) {
+    count = (strtab - symtab) / 24;
+  }
+  for i: int64 in 0..count {
+    var sym: int64 = symtab + i * 24;
+    var value = alph_rd64(sym + 8);
+    if (value != 0 && alph_named(strtab + alph_rd32(sym), want)) {
+      return bias + value;
+    }
+  }
+  return 0;
+}
+
+fn alph_vdso_find() -> int64 {
+  var base = alph_auxv(AT_SYSINFO_EHDR);
+  if (base == 0) {
+    return -1;
+  }
+  var at = alph_vdso_sym(base, "__vdso_clock_gettime");
+  if (at == 0) {
+    at = alph_vdso_sym(base, "__kernel_clock_gettime");
+  }
+  return if (at == 0) -1 else at;
+}
+
+// every thread finds the same address, so a race only repeats the look.
+fn alph_clock_read(which: int64) -> int64 {
+  var ts: int64[2];
+  ts[0] = 0;
+  ts[1] = 0;
+  var at: int64 = g_vdso_clock;
+  if (at == 0) {
+    // several threads may look at once: each finds the same place, and one swap keeps it
+    at = alph_vdso_find();
+    alph_sys_cas64(&g_vdso_clock, 0, at);
+  }
+  if (at > 0) {
+    var gettime: fn(int64, int64*) -> int64 with syscall =
+        (fn(int64, int64*) -> int64 with syscall)(rawptr)at;
+    if (gettime(which, &ts[0]) == 0) {
+      return ts[0] * 1000000000 + ts[1];
+    }
+  }
+  syscall(ALPH_NR_CLOCK_GETTIME, which, (int64)&ts[0]);
+  return ts[0] * 1000000000 + ts[1];
+}
+
+// ns on the monotonic clock: only differences mean anything.
+export fn alph_ns() -> int64 {
+  return alph_clock_read(1);
+}
+
+// ns since 1970. it jumps when the time is set.
+export fn alph_wall_ns() -> int64 {
+  return alph_clock_read(0);
+}

@@ -1,0 +1,62 @@
+// interrupts as messages to a source's actor, the source in arg and the count so far in ref.
+
+import "port/port";
+import "port/line";
+import "alph/actor/actor";
+
+// one source: who is told, and how.
+export struct AlphIrq {
+  source: Word;
+  to: AlphPid;
+  tag: Word;
+  count: Word;
+  quiet: fn(Word) -> void;
+}
+
+var g_node: AlphNode* = 0;
+var g_irqs: AlphIrq* = 0;
+var g_room: Word = 0;
+var g_count: Word = 0;
+
+fn alph_irq_trap(source: int32) {
+  for i in 0..g_count {
+    var q = &g_irqs[i];
+    if (q->source == (Word)source) {
+      var quiet: fn(Word) -> void = q->quiet;
+      if (quiet != 0) {
+        quiet(q->source);
+      }
+      q->count++;
+      var m: AlphMsg = { tag: q->tag, from: 0, arg: q->source, ref: q->count };
+      g_node->put(q->to, &m);
+    }
+  }
+}
+
+// gives the interrupts their node and a place for each source. call it once, before the first on.
+export fn alph_irqs(node: AlphNode*, irqs: AlphIrq[]) {
+  g_node = node;
+  g_irqs = irqs.data;
+  g_room = (Word)irqs.length;
+  g_count = 0;
+  alph_board_others(&alph_irq_trap);
+}
+
+// each interrupt from `source` sends `to` a message with this tag. quiet, if not 0, runs in the
+// interrupt first. a full mailbox loses the message but ref counts it. ALPH_FULL: no source free.
+export fn alph_irq(source: Word, to: AlphPid, tag: Word, quiet: fn(Word) -> void) -> Word {
+  if (g_count >= g_room) {
+    return ALPH_FULL;
+  }
+  var was: int32 = mettle_irq_disable();
+  var q = &g_irqs[g_count];
+  q->source = source;
+  q->to = to;
+  q->tag = tag;
+  q->count = 0;
+  q->quiet = quiet;
+  g_count++;
+  mettle_irq_restore(was);
+  mettle_board_irq_enable((int32)source);
+  return ALPH_OK;
+}

@@ -1,0 +1,61 @@
+// a record in a file that outlives the program (in /dev/shm until a restart), timed in cycles.
+
+import "port/port";
+import "port/sys";
+import "port/clock";
+
+const O_RDWR: int64 = 2;
+const O_CREAT: int64 = 64;
+const SEEK_END: int64 = 2;
+const READ_WRITE: int64 = 3;
+const MAP_SHARED: int64 = 1;
+
+// opens a file as memory, making it when missing. bytes above 0 sets its length, 0 keeps it. empty
+// when the file cannot be opened.
+export fn alph_record_file(path: cstring, bytes: Word) -> uint8[] {
+  var none: uint8[] = { data: (uint8*)0, length: 0 };
+  var fd = alph_sys_open(path, O_RDWR | O_CREAT, 420);
+  if (fd < 0) {
+    return none;
+  }
+  var size = (int64)bytes;
+  if (size > 0) {
+    if (syscall(ALPH_NR_FTRUNCATE, fd, size) < 0) {
+      size = 0;
+    }
+  } else {
+    size = syscall(ALPH_NR_LSEEK, fd, 0, SEEK_END);
+  }
+  var at: int64 = -1;
+  if (size > 0) {
+    at = syscall(ALPH_NR_MMAP, 0, size, READ_WRITE, MAP_SHARED, fd, 0);
+  }
+  syscall(ALPH_NR_CLOSE, fd);
+  if (at < 0 && at > -4096) {
+    return none;
+  }
+  var memory: uint8[] = { data: (uint8*)at, length: size };
+  return memory;
+}
+
+// the cpu's cycle count.
+export fn alph_record_stamp() -> Word {
+  return (Word)alph_sys_stamp();
+}
+
+fn alph_record_ns() -> int64 {
+  return alph_ns();
+}
+
+// clock steps in a millisecond, measured over a two millisecond sleep.
+export fn alph_record_per_ms() -> Word {
+  var ts: int64[2];
+  ts[0] = 0;
+  ts[1] = 2000000;
+  var ns = alph_record_ns();
+  var stamp = alph_sys_stamp();
+  syscall(ALPH_NR_NANOSLEEP, (int64)&ts[0], 0);
+  stamp = alph_sys_stamp() - stamp;
+  ns = alph_record_ns() - ns;
+  return (Word)(stamp * 1000 / (ns / 1000));
+}

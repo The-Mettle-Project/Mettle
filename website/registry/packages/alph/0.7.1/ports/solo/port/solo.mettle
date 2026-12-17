@@ -1,0 +1,21 @@
+// for a program that starts no thread, put before ports/host: no gate takes a lock.
+
+import "std/rule";
+import "port/reach";
+
+export const ALPH_SOLO: int64 = 1;
+
+fn alph_solo_starts(f: Function) -> bool {
+  return f.is_extern && f.name == "CreateThread";
+}
+
+@rule export fn alph_solo_alone(p: Program) -> Verdict {
+  var r: AlphReach = alph_reach(p, &alph_solo_starts);
+  if (r.own < 0) {
+    return verdict_pass();
+  }
+  return verdict_fail(
+    p.functions[r.own].site,
+    "ports/solo takes no lock, so the program may start no thread, and it can: " + r.path
+  );
+}

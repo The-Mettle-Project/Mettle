@@ -1,0 +1,24 @@
+// for a program with no watch of turns, no end from outside, no wait for room and no urgent actor.
+
+import "std/rule";
+import "port/reach";
+
+export const ALPH_LEAN: int64 = 1;
+
+fn alph_lean_drops(f: Function) -> bool {
+  return f.qualified == "alph/actor/actor.AlphNode_on_run__ptr" ||
+         f.qualified == "alph/actor/actor.AlphNode_end__ptr" ||
+         f.qualified == "alph/actor/actor.AlphActor_room__ptr" ||
+         f.qualified == "alph/actor/actor.AlphNode_urgent__ptr";
+}
+
+@rule export fn alph_lean_unused(p: Program) -> Verdict {
+  var r: AlphReach = alph_reach(p, &alph_lean_drops);
+  if (r.own < 0) {
+    return verdict_pass();
+  }
+  return verdict_fail(
+    p.functions[r.own].site,
+    "ports/lean drops what this calls: " + r.path
+  );
+}

@@ -1,0 +1,151 @@
+// claims about alph's own code that the compiler checks in every build that imports this.
+
+import "std/rule";
+import "std/mem";
+
+fn alph_begins(s: string, with: string) -> bool {
+  if (s.length < with.length) {
+    return false;
+  }
+  for i in 0..with.length {
+    if (s[i] != with[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// whether a function is alph's own: a layer under alph/ or a port's part under port/.
+fn alph_own(f: Function) -> bool {
+  return alph_begins(f.module, "alph/") || alph_begins(f.module, "port/");
+}
+
+// the functions of a program by qualified name: a rule that reads every callee looks each up
+// here in a few steps, where program_function_index reads the whole list.
+struct AlphIndex {
+  slots: int64[];
+  mask: int64;
+}
+
+fn alph_hash(s: string) -> int64 {
+  var h: int64 = 7;
+  for i in 0..s.length {
+    h = (h * 31 + (int64)s[i]) & 1073741823;
+  }
+  return h;
+}
+
+// the caller frees slots.data.
+fn alph_index(p: Program) -> AlphIndex {
+  var size: int64 = 64;
+  while (size < p.functions.length * 2) {
+    size *= 2;
+  }
+  var ix: AlphIndex = { slots: new int64[size], mask: size - 1 };
+  for i in 0..size {
+    ix.slots[i] = -1;
+  }
+  for i in 0..p.functions.length {
+    var at: int64 = alph_hash(p.functions[i].qualified) & ix.mask;
+    while (ix.slots[at] >= 0) {
+      at = (at + 1) & ix.mask;
+    }
+    ix.slots[at] = (int64)i;
+  }
+  return ix;
+}
+
+// where the function named is in p.functions, -1 for none.
+fn alph_find(p: Program, ix: AlphIndex, name: string) -> int64 {
+  var at: int64 = alph_hash(name) & ix.mask;
+  while (ix.slots[at] >= 0) {
+    if (p.functions[ix.slots[at]].qualified == name) {
+      return ix.slots[at];
+    }
+    at = (at + 1) & ix.mask;
+  }
+  return -1;
+}
+
+// the places where alph may ask the system for memory: a thread's stack, memory the gpu shares,
+// what alph/record/show prints, and the functions that run only while a program compiles.
+fn alph_may_allocate(f: Function) -> bool {
+  return f.qualified == "port/cpu.alph_thread" || f.qualified == "alph/gpu/gpu.alph_gpu_room" ||
+      f.module == "alph/record/show" || f.module == "alph/gpu/lanes" ||
+      f.module == "alph/rule/rule" ||
+      (f.module == "alph/gpu/gpu" && alph_begins(f.name, "alph_piece_"));
+}
+
+// alph's own code asks the system for memory only where alph_may_allocate says. every send, turn,
+// lane and link call allocates nothing, and a function that reaches one of those places is passed.
+@rule export fn alph_allocates_in_named_places(p: Program) -> Verdict {
+  var ix = alph_index(p);
+  var verdict: Verdict = verdict_pass();
+  var found: bool = false;
+  for f in p.functions {
+    if (!found && alph_own(f) && function_performs(f, "alloc") && !alph_may_allocate(f)) {
+      // one that allocates only by calling others of alph's own is judged where they are
+      var below: bool = false;
+      for c in f.callees {
+        var to = alph_find(p, ix, c);
+        if (!found && to >= 0 && function_performs(p.functions[to], "alloc")) {
+          if (!alph_own(p.functions[to])) {
+            verdict = verdict_fail(f.site, "alph allocates here by calling " + c);
+            found = true;
+          }
+          below = true;
+        }
+      }
+      if (!below) {
+        verdict = verdict_fail(f.site, "alph allocates here");
+        found = true;
+      }
+    }
+  }
+  free(ix.slots.data);
+  return verdict;
+}
+
+// no function of alph's own calls itself, directly or round a ring of calls: a turn's stack has a
+// depth the program can know. a handler that sends from inside a handler is no such call.
+@rule export fn alph_calls_no_ring(p: Program) -> Verdict {
+  for f in p.functions {
+    if (alph_own(f) && f.is_recursive && !alph_may_allocate(f)) {
+      return verdict_fail(f.site, "alph calls round in a ring here");
+    }
+  }
+  return verdict_pass();
+}
+
+// whether a layer is one that talks to the system itself: a port, or a layer named for a device.
+fn alph_may_call_system(f: Function) -> bool {
+  return alph_begins(f.module, "port/") || f.module == "alph/poll/poll" ||
+      f.module == "alph/ring/ring" || f.module == "alph/file/file" ||
+      f.module == "alph/record/file" || f.module == "alph/tether/relay" ||
+      f.module == "alph/link/link";
+}
+
+// the layers that carry messages make no system call of their own: each one alph makes sits in a
+// port or in a layer named for a device, so a new system needs only those.
+@rule export fn alph_system_calls_in_named_layers(p: Program) -> Verdict {
+  var ix = alph_index(p);
+  var verdict: Verdict = verdict_pass();
+  var found: bool = false;
+  for f in p.functions {
+    if (!found && alph_own(f) && function_performs(f, "syscall") && !alph_may_call_system(f)) {
+      var below: bool = false;
+      for c in f.callees {
+        var to = alph_find(p, ix, c);
+        if (to >= 0 && function_performs(p.functions[to], "syscall")) {
+          below = true;
+        }
+      }
+      if (!below) {
+        verdict = verdict_fail(f.site, "a system call outside a port or a device layer");
+        found = true;
+      }
+    }
+  }
+  free(ix.slots.data);
+  return verdict;
+}

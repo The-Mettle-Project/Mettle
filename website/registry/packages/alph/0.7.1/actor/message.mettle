@@ -1,0 +1,56 @@
+// typed messages: @alph_message on a struct that fits a Word writes its tag and its calls.
+
+import "std/meta";
+import "std/rule";
+
+// a tag from the struct's name, from 2^30 to 2^31 - 1: a board's 32-bit Word holds the same tag
+// as a host's, and no small tag takes it.
+fn alph_message_tag(name: string) -> int64 {
+  var h: int64 = 1469598103934665603;
+  for i in 0..name.length {
+    h ^= (int64)name[i];
+    h *= 1099511628211;
+  }
+  return 1073741824 + (h & 1073741823);
+}
+
+// for struct T: T__tag, T__word(v) the word it travels in, T__is(m), T__of(m) the value a message
+// holds, and v.send(a, to), v.ask(a, to) and v.reply(a, m) from actor a.
+@generate export fn alph_message(t: TypeInfo) -> Generated {
+  if (t.size > 8) {
+    return refuse("@alph_message on '{t.name}': it is {t.size} bytes, and a message holds 8");
+  }
+  for f in t.fields {
+    if (type_is_pointer(f.type_name)) {
+      return refuse("@alph_message on '{t.name}': '{f.name}' is a pointer, which another " +
+                    "machine cannot follow");
+    }
+  }
+  var n: string = t.name;
+  var o: Text;
+  text_add(&o, "import \"std/meta\";\nimport \"alph/actor/actor\";\n\n");
+  text_add(&o, "// a message carries {n} in one Word, which is 4 bytes on a 32-bit board\n");
+  text_add(&o, "static_assert(sizeof({n}) <= sizeof(Word));\n\n");
+  text_add(&o, "export const {n}__tag: Word = {alph_message_tag(t.qualified)};\n\n");
+  text_add(&o, "export fn {n}__word(v: {n}) -> Word {{\n");
+  text_add(&o, "  var w: Word = 0;\n  *({n}*)&w = v;\n  return w;\n}\n\n");
+  text_add(&o, "export fn {n}__is(m: AlphMsg*) -> bool {{\n");
+  text_add(&o, "  return m->tag == {n}__tag;\n}\n\n");
+  text_add(&o, "export fn {n}__of(m: AlphMsg*) -> {n} {{\n");
+  text_add(&o, "  var w: Word = m->arg;\n  return *({n}*)&w;\n}\n\n");
+  text_add(&o, "export fn {n}_send__ptr(v: {n}*, a: AlphActor*, to: AlphPid) -> Word {{\n");
+  text_add(&o, "  return a->send(to, {n}__tag, {n}__word(*v));\n}\n\n");
+  text_add(&o, "export fn {n}_ask__ptr(v: {n}*, a: AlphActor*, to: AlphPid) -> Word {{\n");
+  text_add(&o, "  return a->ask(to, {n}__tag, {n}__word(*v));\n}\n\n");
+  text_add(&o, "export fn {n}_reply__ptr(v: {n}*, a: AlphActor*, m: AlphMsg*) -> Word {{\n");
+  text_add(&o, "  return a->reply(m, {n}__tag, {n}__word(*v));\n}\n\n");
+  text_add(&o, "@rule fn {n}__in_a_word(p: Program) -> Verdict {{\n");
+  text_add(&o, "  for f in p.functions {{\n");
+  text_add(&o, "    if (f.name == \"{n}__word\" || f.name == \"{n}__of\") {{\n");
+  text_add(&o, "      var why: string = purity_problem(p, f.name, \"\");\n");
+  text_add(&o, "      if (why.length > 0) {{\n");
+  text_add(&o, "        return verdict_fail(f.site, \"@alph_message: \" + f.name +\n");
+  text_add(&o, "                            \" does more than move the value: \" + why);\n");
+  text_add(&o, "      }\n    }\n  }\n  return verdict_pass();\n}\n");
+  return generated(text_done(&o));
+}

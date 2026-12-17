@@ -1,0 +1,311 @@
+// supervisors: children started in order, started again by a strategy, stopped in reverse order.
+
+import "port/port";
+import "port/clock";
+import "alph/actor/actor";
+import "alph/cores/cores";
+import "alph/life/life";
+import "alph/time/time";
+
+// strategies: start again only the child that ended, every child, or it and those after it.
+export const ALPH_ONE_FOR_ONE: Word = 0;
+export const ALPH_ONE_FOR_ALL: Word = 1;
+export const ALPH_REST_FOR_ONE: Word = 2;
+// a child is started again whatever its end, only after a failure (any reason but ALPH_END), or
+// never.
+export const ALPH_PERMANENT: Word = 0;
+export const ALPH_TRANSIENT: Word = 1;
+export const ALPH_TEMPORARY: Word = 2;
+// to a child that starts, with its place in the list in arg. a supervisor that gets it starts its
+// own children, so a supervisor can be another's child.
+export const ALPH_BEGIN: Word = -31;
+// to a child or a supervisor: end now. a child returns ALPH_END for it, and a supervisor stops its
+// children in the reverse order first.
+export const ALPH_QUIT: Word = -32;
+// the reason a supervisor ends with when its children ended more often than it may start them.
+export const ALPH_GAVE_UP: Word = -33;
+const LATE: Word = -34;
+const RUNNING: Word = 0;
+const AGAIN: Word = 1;  // stopping children, to start them again
+const ENDING: Word = 2;  // stopping children, to end
+const STAMPS: Word = 16;
+
+// one child: what it runs, where, and when it is started again.
+export struct AlphChild {
+  handle: fn(AlphActor*, AlphMsg*) -> Word;
+  state: rawptr;
+  fresh: fn(rawptr) -> void;  // sets state up before each start, or 0
+  core: Word;     // the core it starts on, -1 for the one with fewest actors
+  restart: Word;  // ALPH_PERMANENT, ALPH_TRANSIENT or ALPH_TEMPORARY
+  pid: AlphPid;   // 0 while it is not running
+  watch: Word;
+  over: Word;     // 1 once it ended for good
+  starts: Word;
+}
+
+// a supervisor's state. most and period_ms bound the starts again: more than most within
+// period_ms ends it with ALPH_GAVE_UP, after its children are stopped.
+export struct AlphSup {
+  cores: AlphCores*;
+  life: AlphLife*;
+  time: AlphTime*;  // ends a child that has not ended stop_ms after ALPH_QUIT, or 0 to wait
+  children: AlphChild*;
+  count: Word;
+  strategy: Word;
+  most: Word;       // at most 16
+  period_ms: Word;
+  stop_ms: Word;    // ms a child gets after ALPH_QUIT, except a supervisor, which is waited for
+  self: AlphPid;
+  phase: Word;
+  low: Word;        // the first child stopping and starting again
+  at: Word;         // the child being stopped, -1 for none
+  turn: Word;       // which stop a late timer is for
+  reason: Word;     // what the supervisor ends with once its children are stopped
+  stamps: Word[16]; // when the last starts again were, in ms
+  stamped: Word;
+  restarts: Word;
+}
+
+// each child comes with handle, state, fresh, core and restart set. life needs a free watch for
+// each. time may be 0.
+export fn AlphSup_init__ptr(
+  s: AlphSup*,
+  cores: AlphCores*,
+  life: AlphLife*,
+  time: AlphTime*,
+  children: AlphChild[],
+  strategy: Word
+) {
+  *s = {
+    cores: cores,
+    life: life,
+    time: time,
+    children: children.data,
+    count: (Word)children.length,
+    strategy: strategy,
+    most: 3,
+    period_ms: 5000,
+    stop_ms: 5000,
+    phase: RUNNING,
+    at: -1,
+    reason: ALPH_END
+  };
+  for i in 0..children.length {
+    children[i].pid = 0;
+    children[i].watch = 0;
+    children[i].over = 0;
+    children[i].starts = 0;
+  }
+}
+
+// at most most starts again within period_ms, most from 0 to 16. the default is 3 in 5 seconds.
+export fn AlphSup_limit__ptr(s: AlphSup*, most: Word, period_ms: Word) {
+  if (most > STAMPS) {
+    most = STAMPS;
+  }
+  s->most = most;
+  s->period_ms = period_ms;
+}
+
+// spawns the supervisor on a core and starts its children. returns its pid, or 0 when the core is
+// full.
+export fn AlphSup_start__ptr(s: AlphSup*, core: Word) -> AlphPid {
+  var pid: AlphPid = s->cores->spawn_on(core, &alph_sup_run, (rawptr)s);
+  if (pid != 0 && s->cores->send(pid, ALPH_BEGIN, 0) != ALPH_OK) {
+    s->cores->end(pid, ALPH_STOPPED);
+    return 0;
+  }
+  return pid;
+}
+
+fn alph_sup_ms() -> Word {
+  return (Word)(alph_ns() / 1000000);
+}
+
+// whether one more start again breaks the limit. counts it when it does not.
+fn alph_sup_too_often(s: AlphSup*) -> bool {
+  if (s->most <= 0) {
+    return true;
+  }
+  var now = alph_sup_ms();
+  var slot: Word = (Word)(s->stamped % s->most);
+  if (s->stamped >= s->most && now - s->stamps[slot] < s->period_ms) {
+    return true;
+  }
+  s->stamps[slot] = now;
+  s->stamped++;
+  s->restarts++;
+  return false;
+}
+
+fn alph_sup_start_one(a: AlphActor*, s: AlphSup*, i: Word) -> bool {
+  var c = &s->children[i];
+  if (c->fresh != 0) {
+    c->fresh(c->state);
+  }
+  var pid: AlphPid = 0;
+  if (c->core >= 0) {
+    pid = s->cores->spawn_on(c->core, c->handle, c->state);
+  } else {
+    pid = s->cores->spawn(c->handle, c->state);
+  }
+  if (pid == 0) {
+    return false;
+  }
+  var watch = s->life->watch(s->self, pid);
+  if (watch <= 0) {
+    s->cores->end(pid, ALPH_STOPPED);
+    return false;
+  }
+  c->pid = pid;
+  c->watch = watch;
+  c->starts++;
+  a->send(pid, ALPH_BEGIN, i);
+  return true;
+}
+
+// starts the children from low on that have not ended for good. false when one could not start.
+fn alph_sup_start_from(a: AlphActor*, s: AlphSup*, low: Word) -> bool {
+  for i in low..s->count {
+    if (s->children[i].over == 0 && s->children[i].pid == 0 && !alph_sup_start_one(a, s, i)) {
+      return false;
+    }
+  }
+  s->phase = RUNNING;
+  return true;
+}
+
+// stops the last running child from low on, or ends the stop when none is left. returns what the
+// handler returns.
+fn alph_sup_stop_next(a: AlphActor*, s: AlphSup*) -> Word {
+  while (true) {
+    var j: Word = s->count - 1;
+    while (j >= s->low && s->children[j].pid == 0) {
+      j--;
+    }
+    if (j >= s->low) {
+      s->at = j;
+      s->turn++;
+      if (a->send(s->children[j].pid, ALPH_QUIT, 0) != ALPH_OK) {
+        s->cores->end(s->children[j].pid, ALPH_STOPPED);
+      } else if (s->time != 0 && s->children[j].handle != &alph_sup_run &&
+          s->time->after(s->stop_ms, s->self, LATE, s->turn) <= 0) {
+        s->cores->end(s->children[j].pid, ALPH_STOPPED);
+      }
+      return 0;
+    }
+    s->at = -1;
+    if (s->phase == ENDING) {
+      return s->reason;
+    }
+    if (alph_sup_start_from(a, s, s->low)) {
+      return 0;
+    }
+    // a child would not start: the ones that did are stopped, then it gives up
+    s->phase = ENDING;
+    s->low = 0;
+    s->reason = ALPH_GAVE_UP;
+  }
+  return 0;
+}
+
+// stops every child, then ends with reason.
+fn alph_sup_end(a: AlphActor*, s: AlphSup*, reason: Word) -> Word {
+  s->phase = ENDING;
+  s->low = 0;
+  s->reason = reason;
+  return if (s->at >= 0 && s->children[s->at].pid != 0) 0 else alph_sup_stop_next(a, s);
+}
+
+// a child ended: it is started again, with others by the strategy, or the supervisor gives up.
+fn alph_sup_ended(a: AlphActor*, s: AlphSup*, i: Word, reason: Word) -> Word {
+  var c = &s->children[i];
+  c->pid = 0;
+  c->watch = 0;
+  var again: bool = c->restart == ALPH_PERMANENT ||
+      (c->restart == ALPH_TRANSIENT && reason != ALPH_END);
+  if (s->phase != RUNNING) {
+    if (i == s->at) {
+      // it ended while being stopped: it starts again with the rest unless it is temporary
+      if (c->restart == ALPH_TEMPORARY) {
+        c->over = 1;
+      }
+      return alph_sup_stop_next(a, s);
+    }
+    if (!again) {
+      c->over = 1;
+    } else if (s->phase == AGAIN) {
+      if (alph_sup_too_often(s)) {
+        return alph_sup_end(a, s, ALPH_GAVE_UP);
+      }
+      if (i < s->low) {
+        s->low = i;
+      }
+    }
+    return 0;
+  }
+  if (!again) {
+    c->over = 1;
+    return 0;
+  }
+  if (alph_sup_too_often(s)) {
+    return alph_sup_end(a, s, ALPH_GAVE_UP);
+  }
+  if (s->strategy == ALPH_ONE_FOR_ONE) {
+    if (!alph_sup_start_one(a, s, i)) {
+      return alph_sup_end(a, s, ALPH_GAVE_UP);
+    }
+    return 0;
+  }
+  s->phase = AGAIN;
+  s->low = 0;
+  if (s->strategy == ALPH_REST_FOR_ONE) {
+    s->low = i;
+  }
+  return alph_sup_stop_next(a, s);
+}
+
+// the supervisor's handler: spawn it with an AlphSup as state, or start it with AlphSup_start.
+export fn alph_sup_run(a: AlphActor*, m: AlphMsg*) -> Word {
+  var s = (AlphSup*)a->state;
+  if (m->tag == ALPH_BEGIN) {
+    // a supervisor ended by force left its children running: they are stopped before all start
+    s->self = a->pid;
+    s->at = -1;
+    s->stamped = 0;
+    s->reason = ALPH_END;
+    for i in 0..s->count {
+      var c = &s->children[i];
+      c->over = 0;
+      if (c->pid != 0) {
+        c->watch = s->life->watch(s->self, c->pid);
+        if (c->watch <= 0) {
+          s->cores->end(c->pid, ALPH_STOPPED);
+          c->pid = 0;
+          c->watch = 0;
+        }
+      }
+    }
+    s->phase = AGAIN;
+    s->low = 0;
+    return alph_sup_stop_next(a, s);
+  }
+  if (m->tag == ALPH_QUIT) {
+    return if (s->phase == ENDING) 0 else alph_sup_end(a, s, ALPH_END);
+  }
+  if (m->tag == LATE) {
+    if (m->arg == s->turn && s->at >= 0 && s->children[s->at].pid != 0) {
+      s->cores->end(s->children[s->at].pid, ALPH_STOPPED);
+    }
+    return 0;
+  }
+  if (m->tag == ALPH_ENDED) {
+    for i in 0..s->count {
+      var c = &s->children[i];
+      if (c->pid != 0 && c->pid == m->from && c->watch == m->ref) {
+        return alph_sup_ended(a, s, (Word)i, m->arg);
+      }
+    }
+  }
+  return 0;
+}

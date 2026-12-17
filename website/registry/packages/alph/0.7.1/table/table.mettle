@@ -1,0 +1,329 @@
+// a table of words to words in the caller's groups: any thread reads it without a lock.
+
+import "port/port";
+import "port/sys";
+import "alph/actor/actor";
+
+// a slot's control byte: EMPTY when no probe goes on past its group, GONE when a key was taken
+// from it and a probe may go on past, and 7 bits of the key's hash where a key is.
+const EMPTY: uint64 = 255;
+const GONE: uint64 = 128;
+const ONES: uint64 = 0x0101010101010101;
+const HIGHS: uint64 = 0x8080808080808080;
+const SPREAD: uint64 = 0x9E3779B97F4A7C15;  // 2^64 over the golden ratio, made odd
+const PLACES: uint64 = 0x0001020304050607;  // byte k holds 7 - k
+
+// a key and its value, in one slot.
+export struct AlphTablePair {
+  key: Word;
+  value: Word;
+}
+
+// a group of eight slots: ctrl holds a byte for each, the first slot's in its lowest byte.
+export struct AlphTableGroup {
+  seq: int32;  // odd while a writer changes the group
+  unused: int32;
+  ctrl: uint64;
+  pairs: AlphTablePair[8];
+}
+
+// a table over the caller's groups.
+export struct AlphTable {
+  groups: AlphTableGroup*;
+  mask: Word;    // the count of groups, a power of two, less 1
+  moves: int32;  // odd while a writer moves a key nearer its start, and 2 more after each move
+  unused: int32;
+  apart: Word[8];  // puts the gate writers take on another cache line than what readers read
+  gate: AlphGate;
+  used: Word;    // slots that hold a key or are GONE
+  most: Word;
+  live: Word;
+}
+
+// the slot a writer found its key in, or the first free slot on the key's probe.
+struct AlphTableSpot {
+  x: AlphTableGroup*;
+  slot: Word;
+  free: AlphTableGroup*;
+  free_slot: Word;
+  tag: uint64;
+}
+
+// groups holds count groups of 8 slots, count at least 1. 7 slots in 8 may hold keys. a count that
+// is not a power of two is cut to one.
+export fn AlphTable_init__ptr(t: AlphTable*, groups: AlphTableGroup[]) {
+  var count = (Word)groups.length;
+  var n: Word = 1;
+  while (n * 2 <= count) {
+    n *= 2;
+  }
+  *t = { groups: groups.data, mask: n - 1, most: n * 7 };
+  t->gate.init();
+  for i in 0..n {
+    groups[i] = { ctrl: ~(uint64)0 };
+  }
+}
+
+// the product's top bits are its best mixed: the xor brings them down to pick the group.
+fn alph_table_hash(key: Word) -> uint64 {
+  var h: uint64 = (uint64)key * SPREAD;
+  return h ^ (h >> 32);
+}
+
+// sets the high bit of each zero byte of x, and may set it in a byte above a zero byte too.
+fn alph_table_zeros(x: uint64) -> uint64 {
+  return (x - ONES) & ~x & HIGHS;
+}
+
+fn alph_table_empties(ctrl: uint64) -> uint64 {
+  return ctrl & (ctrl << 1) & HIGHS;
+}
+
+fn alph_table_gones(ctrl: uint64) -> uint64 {
+  return ctrl & ~(ctrl << 1) & HIGHS;
+}
+
+// the slot of the lowest high bit in bits: that bit alone is 2^(8j + 7), and 256^j times PLACES
+// holds j in its top byte.
+fn alph_table_slot(bits: uint64) -> Word {
+  var low: uint64 = bits & (~bits + 1);
+  return (Word)(((low >> 7) * PLACES) >> 56);
+}
+
+fn alph_table_open(x: AlphTableGroup*) {
+  alph_sys_publish(&x->seq, x->seq + 1);
+}
+
+fn alph_table_close(x: AlphTableGroup*) {
+  alph_sys_release(&x->seq, x->seq + 1);
+}
+
+fn alph_table_mark(x: AlphTableGroup*, slot: Word, byte: uint64) {
+  var shift: uint64 = (uint64)(slot * 8);
+  x->ctrl = (x->ctrl & ~((uint64)255 << shift)) | (byte << shift);
+}
+
+// reads the value under key into value, or returns false when key is not there. a value a writer
+// changes meanwhile is read whole, before the change or after it.
+export fn AlphTable_get__ptr(t: AlphTable*, key: Word, value: Word*) -> bool {
+  while (true) {
+    var moves = alph_sys_seen(&t->moves);
+    if ((moves & 1) == 0) {
+      if (alph_table_look(t, key, value)) {
+        return true;
+      }
+      // a key moved meanwhile may have gone from where the probe had yet to look to where it had
+      alph_sys_loads_done();
+      if (alph_sys_seen(&t->moves) == moves) {
+        return false;
+      }
+    }
+    alph_sys_relax();
+  }
+  return false;
+}
+
+// a reader's probe: each group's words read whole, or read again.
+fn alph_table_look(t: AlphTable*, key: Word, value: Word*) -> bool {
+  var h = alph_table_hash(key);
+  var want: uint64 = (h >> 57) * ONES;
+  var g: Word = (Word)(h & (uint64)t->mask);
+  var step: Word = 0;
+  while (step <= t->mask) {
+    var x = &t->groups[g];
+    var seq = alph_sys_seen(&x->seq);
+    var ctrl = x->ctrl;
+    var hits = alph_table_zeros(ctrl ^ want);
+    var found = false;
+    var v: Word = 0;
+    while (hits != 0) {
+      var j = alph_table_slot(hits);
+      if (x->pairs[j].key == key) {
+        v = x->pairs[j].value;
+        found = true;
+        break;
+      }
+      hits &= hits - 1;
+    }
+    alph_sys_loads_done();
+    if ((seq & 1) != 0 || alph_sys_seen(&x->seq) != seq) {
+      alph_sys_relax();
+      continue;
+    }
+    if (found) {
+      *value = v;
+      return true;
+    }
+    if (alph_table_empties(ctrl) != 0) {
+      return false;
+    }
+    step++;
+    g = (Word)((g + step) & t->mask);
+  }
+  return false;
+}
+
+// a writer's search, inside the gate: true with the key's slot, or false with the first free slot
+// on its probe, a GONE one before an EMPTY one in the same group.
+fn alph_table_seek(t: AlphTable*, key: Word, s: AlphTableSpot*) -> bool requires AlphGated {
+  var h = alph_table_hash(key);
+  var want: uint64 = (h >> 57) * ONES;
+  var g: Word = (Word)(h & (uint64)t->mask);
+  var step: Word = 0;
+  s->tag = h >> 57;
+  s->free = 0;
+  while (step <= t->mask) {
+    var x = &t->groups[g];
+    var ctrl = x->ctrl;
+    var hits = alph_table_zeros(ctrl ^ want);
+    while (hits != 0) {
+      var j = alph_table_slot(hits);
+      if (x->pairs[j].key == key) {
+        s->x = x;
+        s->slot = j;
+        return true;
+      }
+      hits &= hits - 1;
+    }
+    if (s->free == 0 && (ctrl & HIGHS) != 0) {
+      s->free = x;
+      var gones = alph_table_gones(ctrl);
+      s->free_slot = alph_table_slot(if (gones != 0) gones else ctrl & HIGHS);
+    }
+    if (alph_table_empties(ctrl) != 0) {
+      return false;
+    }
+    step++;
+    g = (Word)((g + step) & t->mask);
+  }
+  return false;
+}
+
+// moves a key from slot j of x to slot k of y, nearer its probe's start.
+fn alph_table_move(t: AlphTable*, x: AlphTableGroup*, j: Word, y: AlphTableGroup*, k: Word) {
+  alph_sys_publish(&t->moves, t->moves + 1);
+  alph_table_open(y);
+  y->pairs[k] = x->pairs[j];
+  alph_table_mark(y, k, (x->ctrl >> (uint64)(j * 8)) & 255);
+  alph_table_close(y);
+  alph_table_open(x);
+  alph_table_mark(x, j, GONE);
+  alph_table_close(x);
+  alph_sys_release(&t->moves, t->moves + 1);
+}
+
+// moves each key to the first GONE slot on its probe until none can move, so no probe passes a
+// group with a GONE slot before its key. then it makes every GONE slot EMPTY and returns how many.
+fn alph_table_tidy(t: AlphTable*) -> Word {
+  var n: Word = t->mask + 1;
+  var moved = true;
+  while (moved) {
+    moved = false;
+    for i in 0..n {
+      var x = &t->groups[i];
+      var full: uint64 = ~x->ctrl & HIGHS;
+      while (full != 0) {
+        var j = alph_table_slot(full);
+        full &= full - 1;
+        var h = alph_table_hash(x->pairs[j].key);
+        var g: Word = (Word)(h & (uint64)t->mask);
+        var step: Word = 0;
+        while (g != (Word)i && step <= t->mask) {
+          var gones = alph_table_gones(t->groups[g].ctrl);
+          if (gones != 0) {
+            alph_table_move(t, x, j, &t->groups[g], alph_table_slot(gones));
+            moved = true;
+            break;
+          }
+          step++;
+          g = (Word)((g + step) & t->mask);
+        }
+      }
+    }
+  }
+  var freed: Word = 0;
+  for i in 0..n {
+    var x = &t->groups[i];
+    var gones = alph_table_gones(x->ctrl);
+    if (gones == 0) {
+      continue;
+    }
+    alph_table_open(x);
+    x->ctrl |= (gones >> 7) * 127;
+    alph_table_close(x);
+    while (gones != 0) {
+      freed++;
+      gones &= gones - 1;
+    }
+  }
+  t->used -= freed;
+  return freed;
+}
+
+// puts value under key, in place of the value there. ALPH_FULL when keys fill 7 slots in 8, or 27
+// in 32 when the slots of keys taken fill the rest.
+export fn AlphTable_put__ptr(
+  t: AlphTable*,
+  key: Word,
+  value: Word
+) -> Word provides AlphGated forbids alloc {
+  var s: AlphTableSpot;
+  var was = t->gate.enter();
+  if (alph_table_seek(t, key, &s)) {
+    alph_table_open(s.x);
+    s.x->pairs[s.slot].value = value;
+    alph_table_close(s.x);
+    t->gate.leave(was);
+    return ALPH_OK;
+  }
+  var fresh = s.free != 0 && ((s.free->ctrl >> (uint64)(s.free_slot * 8)) & 255) == EMPTY;
+  // a tidy reads every slot, so it waits until it frees 1 slot in 32
+  if ((s.free == 0 || fresh) && t->used >= t->most && (t->used - t->live) * 4 > t->mask &&
+      alph_table_tidy(t) > 0) {
+    alph_table_seek(t, key, &s);
+    fresh = s.free != 0 && ((s.free->ctrl >> (uint64)(s.free_slot * 8)) & 255) == EMPTY;
+  }
+  if (s.free == 0 || (fresh && t->used >= t->most)) {
+    t->gate.leave(was);
+    return ALPH_FULL;
+  }
+  var x: AlphTableGroup* = s.free;
+  alph_table_open(x);
+  x->pairs[s.free_slot].key = key;
+  x->pairs[s.free_slot].value = value;
+  alph_table_mark(x, s.free_slot, s.tag);
+  alph_table_close(x);
+  if (fresh) {
+    t->used++;
+  }
+  t->live++;
+  t->gate.leave(was);
+  return ALPH_OK;
+}
+
+// takes key and its value out. false when key was not there.
+export fn AlphTable_take__ptr(t: AlphTable*, key: Word) -> bool provides AlphGated {
+  var s: AlphTableSpot;
+  var was = t->gate.enter();
+  if (!alph_table_seek(t, key, &s)) {
+    t->gate.leave(was);
+    return false;
+  }
+  // a group with an EMPTY slot ends every probe that reaches it, so none passes it to a key
+  var byte: uint64 = GONE;
+  if (alph_table_empties(s.x->ctrl) != 0) {
+    byte = EMPTY;
+    t->used--;
+  }
+  alph_table_open(s.x);
+  alph_table_mark(s.x, s.slot, byte);
+  alph_table_close(s.x);
+  t->live--;
+  t->gate.leave(was);
+  return true;
+}
+
+// how many keys the table holds.
+export fn AlphTable_count__ptr(t: AlphTable*) -> Word {
+  return t->live;
+}

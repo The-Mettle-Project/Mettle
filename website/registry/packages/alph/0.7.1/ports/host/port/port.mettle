@@ -1,0 +1,560 @@
+// a 64-bit linux process: any thread may send, one thread runs the actors.
+
+import "port/sys";
+import "port/clock";
+import "port/solo";
+import "port/lean";
+
+export type Word = int64;
+// an actor's address: its place, a generation and its slot. a type of its own, so the compiler
+// refuses a tag or an arg where a pid goes. (Word)pid and (AlphPid)word convert.
+export type AlphPid = int64;
+export const ALPH_INDEX_BITS: Word = 24;
+// 24 bits of generation, then 15 of place
+export const ALPH_PLACE_SHIFT: Word = 48;
+// what a gate asks of its napper: sleep until a descriptor or a rouse, look as a busy node, look
+// as an idle one and say if one is ready, or end its requests as the node stops.
+export const ALPH_NAP_SLEEP: int32 = 1;
+export const ALPH_NAP_PEEK: int32 = 2;
+export const ALPH_NAP_LOOK: int32 = 3;
+export const ALPH_NAP_HALT: int32 = 4;
+
+// held by code inside one of alph's gates, a node's or a peer's in the link: what needs a gate
+// requires it, and what enters one provides it. a function's comment says which gate.
+export effect AlphGated;
+
+// messages a node runs between gathers while it is busy. with ports/solo no other thread leaves
+// mail to gather.
+export const ALPH_GATHER: Word = (Word)(16 - 16 * ALPH_SOLO);
+// messages of one actor a node takes at once and runs in one turn
+export const ALPH_DRAIN: Word = 8;
+// 1: a message for an actor that waits for no turn, sent while a turn runs and no other actor
+// waits, is run next from a slot in the node, past the mailbox and the queue
+export const ALPH_DIRECT: Word = 1;
+// 1: a watcher can find a handler past its time, and that handler's next send ends its turn.
+// a program that starts no thread has no watcher
+export const ALPH_LIMIT: Word = (Word)(1 - ALPH_SOLO);
+// a node can be watched: see AlphNode on_run. ports/lean drops it.
+export const ALPH_ON_RUN: Word = (Word)(1 - ALPH_LEAN);
+// an idle core may run another core's free actors: see AlphCores spawn_free. ports/solo has no
+// other core.
+export const ALPH_LEND: Word = (Word)(1 - ALPH_SOLO);
+// an actor can be ended from outside its handlers: see AlphNode_end. ports/lean drops it.
+export const ALPH_ENDS: Word = (Word)(1 - ALPH_LEAN);
+// a sender can wait for room in a full mailbox: see AlphActor_room. ports/lean drops it.
+export const ALPH_ROOMS: Word = (Word)(1 - ALPH_LEAN);
+// an actor can run ahead of the queue: see AlphNode_urgent. ports/lean drops it.
+export const ALPH_URGENT: Word = (Word)(1 - ALPH_LEAN);
+
+const FUTEX_WAIT: int64 = 128;  // FUTEX_WAIT with FUTEX_PRIVATE_FLAG
+const FUTEX_WAKE: int64 = 129;
+const SPINS: int32 = 100;
+// look times in microseconds
+const IDLE_SPINS: int32 = 4;
+const MOST_SPINS: int32 = 32;
+const LEAST_SPINS: int32 = 1;
+const LONG_NS: int64 = 200000;
+const YIELD_US: int64 = 4;
+const AWAKE: int16 = 0;
+const LOOKING: int16 = 1;  // spinning: a wake only has to change state
+const ASLEEP: int16 = 2;   // in the kernel: a wake changes wakes and makes a system call
+
+// the threads that run a node or the link and the cpus the process may use. each such thread has a
+// seat: the cpu it last waited on plus 1, 0 while it sleeps.
+const SEATS: int32 = 64;
+var g_runners: int32 = 0;
+var g_cpus: int32 = 0;
+var g_taken: int32[64];
+var g_on: int32[64];
+var g_seats: int32 = 0;  // seats ever taken: a scan ends there
+
+// all a sender touches while the node is awake, in one cache line
+struct AlphHot {
+  lock: int32;
+  state: int16;
+  owed: int16;  // a wake to make once the lock is free
+  // mail a sender left for a node that was looking: the pid, 0 when empty, then tag, from, arg
+  // and ref
+  hand: Word[5];
+}
+
+export struct AlphGate {
+  hot: AlphHot*;   // in area, set by init: a gate is never copied
+  area: Word[15];  // the AlphHot and the rest of its line, from the first 64-byte boundary on
+  wakes: int32;
+  seat: int32;  // its thread's seat plus 1, 0 while the thread is not counted
+  collect: fn(rawptr) -> void with syscall, asm requires AlphGated;
+  // whether mail the gate does not see is waiting, such as in lanes. sleeping is true right before
+  // a sleep.
+  look: fn(rawptr, bool) -> bool with syscall, asm;
+  near: rawptr;
+  send: fn(rawptr) -> void with syscall, asm;
+  sender: rawptr;
+  unsent: int32*;    // *unsent not 0: mail for other machines is held back
+  unsent_at: Word*;  // when the oldest held mail was held, in ns
+  helper: int32;     // 1: another thread sends what this node holds back, as a link's own does
+  stack: int64;
+  // microseconds this node looks for mail before it sleeps, and the most ever:
+  // 0 sleeps at once (AlphCores_look)
+  spins: int32;
+  most: int32;
+  slept: int64;
+  // a node waiting on descriptors (src/poll): nap is called outside the gate with one of
+  // ALPH_NAP_SLEEP to ALPH_NAP_HALT, and tell inside it, to give the actors what is ready.
+  nap: fn(rawptr, int32) -> bool with syscall, asm;
+  tell: fn(rawptr) -> bool with syscall, asm requires AlphGated;
+  rouse: fn(rawptr) -> void with syscall, asm;
+  napper: rawptr;
+  // borrow(lender, true) runs another core's waiting free actor here, false only says whether
+  // one waits. offer_to wakes idle cores when this one has such actors waiting (src/cores).
+  borrow: fn(rawptr, bool) -> bool;
+  offer_to: fn(rawptr) -> void with syscall, asm;
+  lender: rawptr;
+}
+
+@inline fn alph_hot(g: AlphGate*) -> AlphHot* {
+  return g->hot;
+}
+
+export fn AlphGate_init__ptr(g: AlphGate*) {
+  *g = { spins: IDLE_SPINS, most: MOST_SPINS };
+  var h = (AlphHot*)(((int64)(rawptr)&g->area[0] + 63) & -64);
+  g->hot = h;
+  h->state = AWAKE;
+}
+
+// set once: a reader that sees borrow before lender takes lending as off.
+fn alph_gate_lending(g: AlphGate*) -> bool {
+  return g->borrow != 0 && g->lender != 0;
+}
+
+export fn AlphGate_lend_by__ptr(
+  g: AlphGate*,
+  lend: fn(rawptr, bool) -> bool,
+  offer: fn(rawptr) -> void with syscall, asm,
+  lender: rawptr
+) {
+  g->lender = lender;
+  g->offer_to = offer;
+  g->borrow = lend;
+}
+
+// called outside the gate.
+export fn AlphGate_lend__ptr(g: AlphGate*, run: bool) -> bool {
+  return alph_gate_lending(g) && g->borrow(g->lender, run);
+}
+
+export fn AlphGate_lends__ptr(g: AlphGate*) -> bool {
+  return alph_gate_lending(g);
+}
+
+// called outside the gate.
+export fn AlphGate_offer__ptr(g: AlphGate*) {
+  if (alph_gate_lending(g)) {
+    g->offer_to(g->lender);
+  }
+}
+
+// wakes a node that sleeps or looks, and says whether it did. one awake looks again before it
+// sleeps. called outside any gate.
+export fn AlphGate_poke__ptr(g: AlphGate*) -> bool provides AlphGated {
+  if (alph_hot(g)->state == AWAKE) {
+    return false;
+  }
+  g->enter();
+  g->wake();
+  g->leave(0);
+  return true;
+}
+
+// sends held-back mail to other machines, several to a datagram, inside the gate, which it opens
+// meanwhile. a busy node waits until the oldest is 50 microseconds old, or late with no helper.
+export fn AlphGate_pass__ptr(
+  g: AlphGate*,
+  was: int32,
+  busy: bool,
+  late: bool
+) -> int32 requires AlphGated {
+  if (g->send == 0 || *g->unsent == 0) {
+    return was;
+  }
+  if (busy) {
+    // with a helper the clock is read only when late is set: the helper sends meanwhile
+    if (g->helper != 0 && !late) {
+      return was;
+    }
+    if ((!late || g->helper != 0) && (Word)alph_ns() - *g->unsent_at < 50000) {
+      return was;
+    }
+  }
+  g->leave(was);
+  g->send(g->sender);
+  return g->enter();
+}
+
+// the node's thread ends a run that a stop ended, outside the gate.
+export fn AlphGate_halt__ptr(g: AlphGate*) {
+  if (g->nap != 0) {
+    g->nap(g->napper, ALPH_NAP_HALT);
+  }
+}
+
+// the node's thread stops running the node: its stack note is cleared and its seat given up.
+export fn AlphGate_done__ptr(g: AlphGate*) {
+  g->stack = 0;
+  if (g->seat != 0) {
+    alph_gate_out(g->seat - 1);
+    g->seat = 0;
+  }
+}
+
+// whether the calling thread runs this gate's node: its stack is near where
+// that thread's was at its last pass.
+@inline export fn AlphGate_mine__ptr(g: AlphGate*) -> bool {
+  var here: int32 = 0;
+  var apart: int64 = (int64)&here - g->stack;
+  return g->stack != 0 && apart > -65536 && apart < 65536;
+}
+
+// called by the thread that starts to run the node: mine holds from its first turn.
+export fn AlphGate_home__ptr(g: AlphGate*) requires AlphGated {
+  var here: int32 = 0;
+  if (g->stack != (int64)&here) {
+    g->stack = (int64)&here;
+  }
+}
+
+// called by the sleeping node. the stack note is written only
+// when it changes, since senders read it.
+export fn AlphGate_gather__ptr(g: AlphGate*) requires AlphGated {
+  var here: int32 = 0;
+  if (g->stack != (int64)&here) {
+    g->stack = (int64)&here;
+  }
+  if (g->collect != 0) {
+    g->collect(g->near);
+  }
+  if (g->tell != 0) {
+    g->tell(g->napper);
+  }
+}
+
+// called by the node's thread outside the gate after a gather: a busy node looks for ready
+// descriptors here, so the system call holds up no sender.
+export fn AlphGate_peek__ptr(g: AlphGate*) {
+  if (g->nap != 0) {
+    g->nap(g->napper, ALPH_NAP_PEEK);
+  }
+}
+
+// what was written inside the gate is visible before the lock reads as free.
+fn alph_unlock(g: AlphGate*) {
+  alph_sys_release(&alph_hot(g)->lock, 0);
+}
+
+// waits reading the lock, so the holder keeps its line, and yields every SPINS reads: fewer waiters
+// swap at once when it comes free, and a holder that lost its cpu gets it back.
+@noinline fn alph_gate_wait(g: AlphGate*) {
+  var tries: int32 = 0;
+  var h = alph_hot(g);
+  var lock: volatile int32* = (volatile int32*)&h->lock;
+  while (mettle_atomic_exchange_i32(&h->lock, 1) != 0) {
+    while (*lock != 0) {
+      tries++;
+      if (tries == SPINS) {
+        tries = 0;
+        syscall(ALPH_NR_SCHED_YIELD);
+      }
+    }
+  }
+}
+
+// the spin loop is in its own function, so taking a free lock saves only the register it uses.
+@inline export fn AlphGate_enter__ptr(g: AlphGate*) -> int32 {
+  if (ALPH_SOLO != 0) {
+    return 0;
+  }
+  if (mettle_atomic_exchange_i32(&alph_hot(g)->lock, 1) != 0) {
+    alph_gate_wait(g);
+  }
+  return 0;
+}
+
+@inline export fn AlphGate_leave__ptr(g: AlphGate*, was: int32) {
+  if (ALPH_SOLO != 0) {
+    return;
+  }
+  var h = alph_hot(g);
+  var owed: int16 = h->owed;
+  h->owed = 0;
+  alph_unlock(g);
+  if (owed != 0) {
+    if (g->rouse != 0) {
+      g->rouse(g->napper);
+    } else {
+      syscall(ALPH_NR_FUTEX, (int64)&g->wakes, FUTEX_WAKE, 1);
+    }
+  }
+}
+
+var g_stamps_per_us: int64 = 0;
+
+fn alph_gate_cpus() {
+  var mask: uint64[16];
+  var size: int64 = syscall(ALPH_NR_SCHED_GETAFFINITY, 0, 128, (int64)&mask[0]);
+  var cpus: int32 = 0;
+  for i in 0..(int32)(size / 8) {
+    var left: uint64 = mask[i];
+    while (left != 0) {
+      cpus++;
+      left &= left - 1;
+    }
+  }
+  g_cpus = if (cpus > 0) cpus else 1;
+}
+
+fn alph_gate_add(at: int32*, add: int32) {
+  var was: int32 = *at;
+  while (mettle_atomic_compare_exchange_i32(at, was + add, was) != was) {
+    was = *at;
+  }
+}
+
+// counts the calling thread in as one that runs a node or the link. returns its seat, SEATS when
+// every seat is taken.
+export fn alph_gate_in() -> int32 {
+  if (g_cpus == 0) {
+    alph_gate_cpus();
+  }
+  alph_gate_add(&g_runners, 1);
+  for i in 0..SEATS {
+    if (mettle_atomic_compare_exchange_i32(&g_taken[i], 1, 0) == 0) {
+      var top: int32 = g_seats;
+      while (top <= i && mettle_atomic_compare_exchange_i32(&g_seats, i + 1, top) != top) {
+        top = g_seats;
+      }
+      return i;
+    }
+  }
+  return SEATS;
+}
+
+// counts the thread at seat out.
+export fn alph_gate_out(seat: int32) {
+  if (seat < SEATS) {
+    g_on[seat] = 0;
+    alph_sys_publish(&g_taken[seat], 0);
+  }
+  alph_gate_add(&g_runners, -1);
+}
+
+// the thread at seat goes to sleep: none waits for its cpu.
+export fn alph_gate_away(seat: int32) {
+  if (seat >= 0 && seat < SEATS) {
+    g_on[seat] = 0;
+  }
+}
+
+// the thread at seat is up: notes its cpu. returns the cpu plus 1, 0 when not known.
+export fn alph_gate_here(seat: int32) -> int32 {
+  if (seat < 0 || seat >= SEATS) {
+    return 0;
+  }
+  var cpu: int32 = (int32)alph_sys_cpu() + 1;
+  if (g_on[seat] != cpu) {
+    g_on[seat] = cpu;
+  }
+  return cpu;
+}
+
+// whether a thread may wait for the cpu of the one at seat, -1 for none: alph's threads outnumber
+// the cpus, or another that is not asleep last waited on this cpu.
+export fn alph_gate_crowded(seat: int32) -> bool {
+  if (g_runners > g_cpus) {
+    return true;
+  }
+  var cpu = alph_gate_here(seat);
+  if (cpu <= 0) {
+    return false;
+  }
+  for i in 0..g_seats {
+    if (i != seat && g_on[i] == cpu) {
+      return true;
+    }
+  }
+  return false;
+}
+
+fn alph_gate_rate() {
+  var began = alph_ns();
+  var first = alph_sys_stamp();
+  var now: int64 = began;
+  while (now - began < 200000) {
+    now = alph_ns();
+  }
+  var rate: int64 = (alph_sys_stamp() - first) * 1000 / (now - began);
+  if (rate < 1) {
+    rate = 1;
+  }
+  g_stamps_per_us = rate;
+}
+
+// looks for mail before sleeping, as a sleep and its wake cost two system calls. the look doubles
+// when the most would have reached what ended the sleep, else halves, below 4 us only after 200 us.
+export fn AlphGate_sleep__ptr(g: AlphGate*, was: int32) requires AlphGated {
+  if (g->seat == 0) {
+    g->seat = alph_gate_in() + 1;
+  }
+  var seen = g->wakes;
+  var h = alph_hot(g);
+  h->state = LOOKING;
+  alph_unlock(g);
+  if (g_stamps_per_us == 0) {
+    alph_gate_rate();
+  }
+  var now = alph_sys_stamp();
+  var until: int64 = now + (int64)g->spins * g_stamps_per_us;
+  var yield_at: int64 = now + YIELD_US * g_stamps_per_us;
+  var state: volatile int16* = (volatile int16*)&h->state;
+  var looks: int32 = 0;
+  while (g->most > 0) {
+    if (*state != LOOKING) {
+      return;
+    }
+    if (g->look != 0 && g->look(g->near, false)) {
+      return;
+    }
+    alph_sys_relax();
+    looks++;
+    if (looks == 8) {
+      looks = 0;
+      if (alph_gate_lending(g) && g->borrow(g->lender, false)) {
+        return;
+      }
+      // a ready descriptor changes no state here: without a look it would wait out the spin
+      if (g->nap != 0 && g->nap(g->napper, ALPH_NAP_LOOK)) {
+        return;
+      }
+      now = alph_sys_stamp();
+      if (now >= until) {
+        break;
+      }
+      // a thread waiting for this cpu, such as the link's, gets it within YIELD_US
+      if (now >= yield_at) {
+        if (alph_gate_crowded(g->seat - 1)) {
+          syscall(ALPH_NR_SCHED_YIELD);
+        }
+        yield_at = now + YIELD_US * g_stamps_per_us;
+      }
+    }
+  }
+  g->enter();
+  if (h->state != LOOKING || (g->look != 0 && g->look(g->near, true)) ||
+      (alph_gate_lending(g) && g->borrow(g->lender, false))) {
+    g->leave(0);
+    return;
+  }
+  h->state = ASLEEP;
+  alph_unlock(g);
+  alph_gate_away(g->seat - 1);
+  var began = alph_ns();
+  if (g->nap != 0) {
+    g->nap(g->napper, ALPH_NAP_SLEEP);
+    // a descriptor may have ended the nap, with no wake to say so.
+    g->rise();
+  } else {
+    syscall(ALPH_NR_FUTEX, (int64)&g->wakes, FUTEX_WAIT, (int64)seen, 0);
+  }
+  alph_gate_here(g->seat - 1);
+  var slept: int64 = alph_ns() - began;
+  g->slept += slept;
+  if ((int64)g->spins * 1000 + slept <= (int64)g->most * 1000) {
+    g->spins = if (g->spins * 2 > g->most) g->most else g->spins * 2;
+  } else if (g->spins > LEAST_SPINS && (slept > LONG_NS || g->spins > IDLE_SPINS)) {
+    g->spins /= 2;
+  }
+}
+
+// a napping node's own thread is up: a wake from here needs no rouse. called outside the gate.
+export fn AlphGate_rise__ptr(g: AlphGate*) provides AlphGated {
+  g->enter();
+  var h = alph_hot(g);
+  if (h->state == ASLEEP) {
+    h->state = AWAKE;
+  }
+  alph_unlock(g);
+}
+
+export fn AlphGate_wake__ptr(g: AlphGate*) requires AlphGated {
+  if (ALPH_SOLO != 0) {
+    return;
+  }
+  var h = alph_hot(g);
+  if (h->state != AWAKE) {
+    if (h->state == ASLEEP) {
+      h->owed = 1;
+      mettle_atomic_exchange_i32(&g->wakes, g->wakes + 1);
+    }
+    h->state = AWAKE;
+  }
+}
+
+// called by a sender: when the node is looking and the hand is empty, leaves the
+// message there, so it crosses with the lock's line, and wakes the node. false changes nothing.
+@inline export fn AlphGate_give__ptr(
+  g: AlphGate*,
+  to: AlphPid,
+  tag: Word,
+  from: AlphPid,
+  arg: Word,
+  ref: Word
+) -> bool requires AlphGated {
+  if (ALPH_SOLO != 0) {
+    return false;
+  }
+  var h = alph_hot(g);
+  if (h->state != LOOKING || h->hand[0] != 0) {
+    return false;
+  }
+  h->hand[1] = tag;
+  h->hand[2] = (Word)from;
+  h->hand[3] = arg;
+  h->hand[4] = ref;
+  h->hand[0] = (Word)to;
+  h->state = AWAKE;
+  return true;
+}
+
+// called by the node's own thread back from sleep: a sleep may end on other work
+// while the node still looks, and mail handed then would wait for that work.
+@inline export fn AlphGate_up__ptr(g: AlphGate*) requires AlphGated {
+  alph_hot(g)->state = AWAKE;
+}
+
+// the pid of the message in the hand, 0 when it is empty.
+@inline export fn AlphGate_handed__ptr(g: AlphGate*) -> AlphPid requires AlphGated {
+  return if (ALPH_SOLO != 0) 0 else (AlphPid)alph_hot(g)->hand[0];
+}
+
+// empties the hand: its tag, from, arg and ref go to out[0] to out[3]. returns its pid.
+export fn AlphGate_take__ptr(g: AlphGate*, out: Word*) -> AlphPid requires AlphGated {
+  var h = alph_hot(g);
+  var to = (AlphPid)h->hand[0];
+  out[0] = h->hand[1];
+  out[1] = h->hand[2];
+  out[2] = h->hand[3];
+  out[3] = h->hand[4];
+  h->hand[0] = 0;
+  return to;
+}
+
+// sets the most microseconds a node looks for mail before it sleeps.
+export fn alph_gate_look(g: AlphGate*, most: int32) {
+  g->most = most;
+  if (g->spins > most) {
+    g->spins = most;
+  }
+  if (g->spins < 1) {
+    g->spins = 1;
+  }
+}

@@ -1,0 +1,29 @@
+// what a board needs before alph runs on it. each other board has its own in its port folder.
+
+// does what this board needs before anything else. call it first in main.
+export fn alph_board_start() {
+  mettle_board_trap_install();
+}
+
+var g_fresh_waited: int32 = 0;
+
+fn alph_board_step() -> Word {
+  // 0x101000: reading it holds the high half
+  var low: uint32 = *(volatile uint32*)1052672;
+  var high: uint32 = *(volatile uint32*)1052676;
+  return (Word)(((high << 5) | (low >> 27)) & 262143);
+}
+
+// a number this board has not given before, for work done at most once (alph/board/asks).
+// the first call waits for qemu's 134 ms clock to step, so no number repeats across restarts.
+export fn alph_board_fresh() -> Word {
+  var now = alph_board_step();
+  if (g_fresh_waited == 0) {
+    g_fresh_waited = 1;
+    var first: Word = now;
+    while (now == first) {
+      now = alph_board_step();
+    }
+  }
+  return now;
+}

@@ -1,0 +1,421 @@
+// many nodes, one per core: a thread each on linux, a hart each on a chip with several.
+
+import "port/cpu";
+import "alph/actor/actor";
+
+extern fn mettle_atomic_compare_exchange_i32(
+  target: int32*,
+  exchange: int32,
+  comparand: int32
+) -> int32 with none = "mettle_atomic_compare_exchange_i32";
+
+// one core: its node and the thread or hart that runs it.
+export struct AlphCore {
+  before: int64[ALPH_CORE_BEFORE];
+  node: AlphNode;
+  thread: int64;
+  self: int32;  // the thread running this core, 0 when none
+  cpu: int32;   // the cpu its thread keeps to during a run, -1 for none (pin)
+  watched: Word;  // what cores.limit's watcher last found it at, and what it last told of
+  told: Word;
+  after: int64[ALPH_CORE_AFTER];
+}
+
+// a core takes whole lines, so each in an array aligned to 64 lies alike. the word past
+// ALPH_APART keeps node.first off 24 bytes into 32, where a cross-core round trip runs slow
+const ALPH_CORE_BEFORE: int64 = ALPH_APART + ALPH_APART / 8;
+const ALPH_CORE_LINE: int64 = ALPH_APART * 8;
+const ALPH_CORE_BODY: int64 = (int64)sizeof(AlphNode) + 32 + ALPH_CORE_BEFORE * 8;
+const ALPH_CORE_AFTER: int64 =
+  ALPH_APART + (ALPH_CORE_LINE - ALPH_CORE_BODY % ALPH_CORE_LINE) % ALPH_CORE_LINE / 8;
+
+// the cores of one machine, a node on each.
+export struct AlphCores {
+  cores: AlphCore*;
+  count: Word;
+  first: Word;  // the first core's place: the cores are first, first + 1, ...
+  far: fn(AlphCores*, AlphNode*, AlphPid, AlphMsg*) -> Word with syscall, asm;
+  world: rawptr;
+  // tried first for mail between the cores, only on the thread that runs the sending node
+  // (src/cores/lanes). ALPH_GATHER is 0 on a board, so the compiler drops the lanes there.
+  cross: fn(AlphCores*, AlphNode*, AlphPid, AlphMsg*) -> Word with syscall, asm;
+  ways: rawptr;
+  guests: rawptr;  // a lane to each core for one thread that runs none, 0 for none (guest)
+  // set by limit: a handler's time in ns, the actor told of one past it, and 1 while run watches
+  limit_ns: Word;
+  limit_to: AlphPid;
+  watching: int32;
+}
+
+// read outside the gate: a free actor's pid stays free while it lives, and a stale read only takes
+// the gate's way, which delivers too.
+fn alph_cores_free(home: AlphNode*, to: AlphPid) -> bool {
+  var slot = alph_pid_slot(to);
+  return home->frees != 0 && slot < home->slots && home->actors[slot].alive == 2;
+}
+
+fn alph_cores_far(n: AlphNode*, to: AlphPid, m: AlphMsg*) -> Word {
+  var c = (AlphCores*)n->world;
+  var core: Word = alph_pid_place(to) - c->first;
+  if (core >= 0 && core < c->count) {
+    var home = &c->cores[core].node;
+    if (ALPH_GATHER != 0 && c->cross != 0) {
+      // mail for a free actor takes the gate's way, as send_last's does, so neither passes the
+      // other and a core that borrows the actor sees it
+      if (ALPH_LEND != 0 && alph_cores_free(home, to)) {
+        return home->put(to, m);
+      }
+      var self: int32 = c->cores[n->place - c->first].self;
+      // a free actor's mail does not use the lanes: it may run on another core's thread next, and
+      // its later mail must not pass this one.
+      if (self != 0 && self == alph_cpu_self() &&
+          (ALPH_LEND == 0 || n->running == 0 || n->running->alive != 2)) {
+        return c->cross(c, n, to, m);
+      }
+    }
+    return home->put(to, m);
+  }
+  return if (c->far == 0) ALPH_GONE else c->far(c, n, to, m);
+}
+
+// far for send_last: only the thread that runs n may leave a free actor's core asleep, as n's
+// loop runs the actor after the turn.
+fn alph_cores_near(n: AlphNode*, to: AlphPid, m: AlphMsg*) -> Word {
+  var c = (AlphCores*)n->world;
+  var core: Word = alph_pid_place(to) - c->first;
+  if (core >= 0 && core < c->count && alph_cores_free(&c->cores[core].node, to)) {
+    var self: int32 = c->cores[n->place - c->first].self;
+    if (self != 0 && self == alph_cpu_self()) {
+      return c->cores[core].node.put_near(n, to, m);
+    }
+  }
+  return alph_cores_far(n, to, m);
+}
+
+// a sender waits for room with the core that holds to.
+fn alph_cores_room(n: AlphNode*, to: AlphPid, waiter: AlphPid) -> Word {
+  var c = (AlphCores*)n->world;
+  var core: Word = alph_pid_place(to) - c->first;
+  return if (core < 0 || core >= c->count) ALPH_FULL else c->cores[core].node.wait_room(to, waiter);
+}
+
+// makes the cores some of the places of a wider world: theirs start at first,
+// and far takes the mail for the rest. call it before the first spawn.
+export fn AlphCores_join__ptr(
+  c: AlphCores*,
+  first: Word,
+  far: fn(AlphCores*, AlphNode*, AlphPid, AlphMsg*) -> Word with syscall, asm,
+  world: rawptr
+) {
+  c->first = first;
+  c->far = far;
+  c->world = world;
+  for i in 0..c->count {
+    c->cores[i].node.join(first + (Word)i, &alph_cores_far, (rawptr)c);
+  }
+}
+
+// cores share actors evenly, actors share mail evenly.
+export fn AlphCores_init__ptr(
+  c: AlphCores*,
+  cores: AlphCore[],
+  actors: AlphActor[],
+  mail: AlphMsg[]
+) {
+  var count = (Word)cores.length;
+  var slots: Word = if (count > 0) (Word)((Word)actors.length / count) else 0;
+  var room: Word = if (slots > 0) (Word)((Word)mail.length / (count * slots)) else 0;
+  c->cores = cores.data;
+  c->count = count;
+  c->first = 0;
+  c->far = 0;
+  c->world = 0;
+  c->limit_ns = 0;
+  c->watching = 0;
+  if (ALPH_GATHER != 0) {
+    c->cross = 0;
+    c->guests = 0;
+  }
+  for i in 0..count {
+    var n = &cores[i].node;
+    cores[i].cpu = -1;
+    cores[i].thread = 0;
+    if (ALPH_GATHER != 0) {
+      cores[i].self = 0;
+    }
+    alph_node_lay(n, &actors[i * slots], slots, &mail[i * slots * room], room);
+    n->join((Word)i, &alph_cores_far, (rawptr)c);
+    if (ALPH_LEND != 0 && ALPH_GATHER != 0) {
+      n->near = &alph_cores_near;
+    }
+  }
+}
+
+// rooms shared evenly by the cores, for senders waiting for room (AlphActor_room). call before run.
+export fn AlphCores_rooms__ptr(c: AlphCores*, rooms: AlphRoom[]) {
+  var all = (Word)rooms.length;
+  var count: Word = (Word)(all / c->count);
+  for i in 0..c->count {
+    var share: AlphRoom[] = { data: &rooms[(Word)i * count], length: count };
+    c->cores[i].node.rooms(share);
+    c->cores[i].node.far_room = &alph_cores_room;
+  }
+}
+
+// spawns on a chosen core, counted from 0. returns the pid, or 0 when that core is full.
+export fn AlphCores_spawn_on__ptr(
+  c: AlphCores*,
+  core: Word,
+  handle: fn(AlphActor*, AlphMsg*) -> Word,
+  state: rawptr
+) -> AlphPid {
+  return c->cores[core].node.spawn(handle, state);
+}
+
+// spawns on the core with the fewest actors. returns the pid, or 0 when every core is full.
+export fn AlphCores_spawn__ptr(
+  c: AlphCores*,
+  handle: fn(AlphActor*, AlphMsg*) -> Word,
+  state: rawptr
+) -> AlphPid {
+  var best: Word = 0;
+  for i in 1..c->count {
+    if (c->cores[i].node.live < c->cores[best].node.live) {
+      best = (Word)i;
+    }
+  }
+  var pid: AlphPid = c->cores[best].node.spawn(handle, state);
+  var i: Word = 0;
+  while (pid == 0 && i < c->count) {
+    pid = c->cores[i].node.spawn(handle, state);
+    i++;
+  }
+  return pid;
+}
+
+// spawns an actor on the core with the fewest, and any idle core may run it while it waits, one
+// core at a time. it must not keep thread state (a gpu, a poll). returns its pid, or 0 when full.
+export fn AlphCores_spawn_free__ptr(
+  c: AlphCores*,
+  handle: fn(AlphActor*, AlphMsg*) -> Word,
+  state: rawptr
+) -> AlphPid {
+  alph_cores_lending(c);
+  var best: Word = 0;
+  for i in 1..c->count {
+    if (c->cores[i].node.live < c->cores[best].node.live) {
+      best = (Word)i;
+    }
+  }
+  var pid: AlphPid = c->cores[best].node.spawn_free(handle, state);
+  var i: Word = 0;
+  while (pid == 0 && i < c->count) {
+    pid = c->cores[i].node.spawn_free(handle, state);
+    i++;
+  }
+  return pid;
+}
+
+// as spawn_free, on a chosen core.
+export fn AlphCores_spawn_free_on__ptr(
+  c: AlphCores*,
+  core: Word,
+  handle: fn(AlphActor*, AlphMsg*) -> Word,
+  state: rawptr
+) -> AlphPid {
+  alph_cores_lending(c);
+  return c->cores[core].node.spawn_free(handle, state);
+}
+
+// a core asleep from before is woken, so it sleeps again with lending on.
+fn alph_cores_lending(c: AlphCores*) provides AlphGated {
+  if (ALPH_LEND != 0 && c->count > 1 && !c->cores[0].node.gate.lends()) {
+    for i in 0..c->count {
+      c->cores[i].node.gate.lend_by(&alph_cores_lend, &alph_cores_offer, (rawptr)&c->cores[i]);
+    }
+    for i in 0..c->count {
+      var was: int32 = c->cores[i].node.gate.enter();
+      c->cores[i].node.gate.wake();
+      c->cores[i].node.gate.leave(was);
+    }
+  }
+}
+
+// borrows a free actor from the next core that has one waiting behind another,
+// or with run false only says whether one does.
+fn alph_cores_lend(ctx: rawptr, run: bool) -> bool {
+  var core = (AlphCore*)ctx;
+  var n = &core->node;
+  var c = (AlphCores*)n->world;
+  var me: Word = n->place - c->first;
+  for k in 1..c->count {
+    var home: AlphNode* = &c->cores[(me + (Word)k) % c->count].node;
+    if (!home->lendable()) {
+      continue;
+    }
+    if (!run) {
+      return true;
+    }
+    if (n->lend(home)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// a core with free actors waiting wakes the next idle core. one that borrows an actor and finds
+// more waiting offers again, so cores wake one by one while there is work for them.
+fn alph_cores_offer(ctx: rawptr) {
+  var core = (AlphCore*)ctx;
+  var c = (AlphCores*)core->node.world;
+  var me: Word = core->node.place - c->first;
+  for k in 1..c->count {
+    if (c->cores[(me + (Word)k) % c->count].node.gate.poke()) {
+      return;
+    }
+  }
+}
+
+// whether a pid names a live actor on one of these cores.
+export fn AlphCores_alive__ptr(c: AlphCores*, pid: AlphPid) -> bool {
+  var core: Word = alph_pid_place(pid) - c->first;
+  return if (core < 0 || core >= c->count) false else c->cores[core].node.alive(pid);
+}
+
+// ends actor pid at its next turn with reason why, as AlphNode_end does, on whichever core it is.
+export fn AlphCores_end__ptr(c: AlphCores*, pid: AlphPid, why: Word) -> Word {
+  var core: Word = alph_pid_place(pid) - c->first;
+  return if (core < 0 || core >= c->count) ALPH_GONE else c->cores[core].node.end(pid, why);
+}
+
+// calls AlphNode_urgent on the core that holds pid.
+export fn AlphCores_urgent__ptr(c: AlphCores*, pid: AlphPid, on: bool) -> Word {
+  var core: Word = alph_pid_place(pid) - c->first;
+  return if (core < 0 || core >= c->count) ALPH_GONE else c->cores[core].node.urgent(pid, on);
+}
+
+// sends from outside an actor.
+export fn AlphCores_send__ptr(
+  c: AlphCores*,
+  to: AlphPid,
+  tag: Word,
+  arg: Word
+) -> Word forbids alloc {
+  return c->cores[0].node.send(to, tag, arg);
+}
+
+// the cores an actor runs among.
+export fn AlphActor_cores__ptr(a: AlphActor*) -> AlphCores* {
+  return (AlphCores*)a->node->world;
+}
+
+// self is cleared with a full barrier before the thread can end, so a later
+// thread given the same id cannot take it for its own.
+fn alph_core_main(arg: cstring) -> uint32 {
+  var core = (AlphCore*)arg;
+  if (ALPH_GATHER != 0) {
+    core->self = alph_cpu_self();
+    if (core->cpu >= 0) {
+      alph_cpu_pin(core->cpu);
+    }
+  }
+  core->node.run();
+  if (ALPH_GATHER != 0) {
+    mettle_atomic_compare_exchange_i32(&core->self, 0, core->self);
+    if (core->cpu >= 0) {
+      alph_cpu_unpin();
+    }
+  }
+  return 0;
+}
+
+// the watcher's thread: twice in each limit it looks at what every core runs, and a handler it
+// finds on the same message twice is past its time.
+fn alph_cores_watch(arg: cstring) -> uint32 {
+  var c = (AlphCores*)arg;
+  while (c->watching != 0) {
+    alph_cpu_doze(&c->watching, 1, (int64)(c->limit_ns / 2));
+    for i in 0..c->count {
+      var core = &c->cores[i];
+      var n = &core->node;
+      var at: Word = if (n->guard.busy()) n->ran + n->done + 1 else 0;
+      if (at != 0 && at == core->watched) {
+        // told before the mark, so the actor hears of it before it hears of the end
+        if (core->told != at) {
+          core->told = at;
+          c->send(c->limit_to, ALPH_OVERDUE, (Word)n->running->pid);
+        }
+        n->overdue = at;
+      }
+      core->watched = at;
+    }
+  }
+  return 0;
+}
+
+// runs every core until stop: the first on this thread, the rest on their own. on linux a core
+// keeps its thread between runs, so thread state (a gpu a handler opened) lasts.
+export fn AlphCores_run__ptr(c: AlphCores*) {
+  var watcher: int64 = 0;
+  var watches = ALPH_LIMIT != 0 && c->limit_ns != 0;
+  if (watches) {
+    // a run counts its turns from 0, so what the last run's watcher found names nothing now
+    for i in 0..c->count {
+      c->cores[i].watched = 0;
+      c->cores[i].told = 0;
+      c->cores[i].node.overdue = 0;
+    }
+    c->watching = 1;
+    watcher = alph_cpu_start((int32)c->count, &alph_cores_watch, (cstring)c);
+  }
+  for i in 1..c->count {
+    c->cores[i].thread = alph_cpu_start((int32)i, &alph_core_main, (cstring)&c->cores[i]);
+  }
+  alph_core_main((cstring)&c->cores[0]);
+  for i in 1..c->count {
+    alph_cpu_join(c->cores[i].thread);
+  }
+  if (watches) {
+    mettle_atomic_compare_exchange_i32(&c->watching, 0, 1);
+    alph_cpu_rouse(&c->watching);
+    alph_cpu_join(watcher);
+  }
+}
+
+// the most cores pin places: more are too many for it
+const PINS: Word = 64;
+
+// keeps each core's thread on a cpu of its own in every run after this, of those the caller may use
+// now, a physical core each first. false, with none kept, when they are too few. linux only.
+export fn AlphCores_pin__ptr(c: AlphCores*) -> bool {
+  var cpus: int32[PINS];
+  var fits = ALPH_GATHER != 0 && c->count <= PINS && alph_cpu_pick(&cpus[0], (int32)c->count);
+  for i in 0..c->count {
+    c->cores[i].cpu = if (fits) cpus[i] else -1;
+  }
+  return fits;
+}
+
+// tells the actor to, with ALPH_OVERDUE and the pid, of a handler that has run for ms or up to half
+// as long again. its next send ends its turn with ALPH_STUCK. linux only. call it before run.
+export fn AlphCores_limit__ptr(c: AlphCores*, ms: Word, to: AlphPid) {
+  c->limit_ns = (Word)(ms * 1000000);
+  c->limit_to = to;
+}
+
+// the most microseconds an idle core looks for mail before it sleeps, 32 at first. 0 uses the least
+// cpu, and a message then waits for its core to wake. linux only. call it before run.
+export fn AlphCores_look__ptr(c: AlphCores*, microseconds: Word) {
+  if (ALPH_GATHER != 0) {
+    for i in 0..c->count {
+      alph_gate_look(&c->cores[i].node.gate, (int32)microseconds);
+    }
+  }
+}
+
+// stops every core, so run returns. any actor or thread may call it.
+export fn AlphCores_stop__ptr(c: AlphCores*) {
+  for i in 0..c->count {
+    c->cores[i].node.stop();
+  }
+}

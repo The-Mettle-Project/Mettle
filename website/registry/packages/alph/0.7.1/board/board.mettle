@@ -1,0 +1,127 @@
+// a board: a node, its line to the machine at the other end, and an actor for each kind of work.
+
+import "port/port";
+import "alph/actor/actor";
+import "alph/tether/tether";
+import "alph/door/words";
+import "alph/place/words";
+
+const SLOTS: Word = 12;
+const ROOM: Word = 8;
+
+struct AlphBoardKind {
+  board: AlphBoard*;
+  run: fn(Word) -> Word;
+}
+
+// a board: its node, its line, what it shares, and the memory they work in.
+export struct AlphBoard {
+  node: AlphNode;
+  tether: AlphTether;
+  served: Word;
+  // counts each ask to this board's door. a sharing machine asks twice a second, so a count
+  // unchanged for a second or two means the machine is gone or the line is cut: the board stops.
+  heard: Word;
+  workers: AlphPid[8];  // by kind: the actor that does it, 0 for none
+  // by kind: the actor down the line that does it, 0 while not known
+  helpers: AlphPid[8];
+  door: AlphPid;
+  // the board's own clock, 0 for none: its door says what it reads, so the machine at the other
+  // end can turn the board's stamps into shared time (AlphMachine_board_now).
+  clock: fn() -> Word;
+  kinds: AlphBoardKind[8];
+  actors: AlphActor[12];
+  mail: AlphMsg[96];
+}
+
+// answers who does a shared kind here, standing where a machine's door does. a pid inside a message
+// does not cross the line whole, so the answer is sent as from the worker itself.
+fn alph_board_door(a: AlphActor*, m: AlphMsg*) -> Word {
+  var b = (AlphBoard*)a->state;
+  b->heard++;
+  if (m->tag == ALPH_HERE && m->arg != 0 && m->ref >= 1 && m->ref <= 8) {
+    b->helpers[m->ref - 1] = m->from;
+  }
+  if (m->tag != ALPH_WHERE) {
+    return 0;
+  }
+  var answer: AlphMsg = { tag: ALPH_HERE, from: a->pid, arg: 0, ref: m->ref };
+  var kind: Word = m->arg - ALPH_SHARED;
+  if (kind >= 0 && kind < 8 && b->workers[kind] != 0) {
+    answer.from = b->workers[kind];
+    answer.arg = 1;
+    if (b->clock != 0) {
+      answer.arg = (Word)(b->clock() | 1);
+    }
+  }
+  a->node->put(m->from, &answer);
+  return 0;
+}
+
+fn alph_board_serve(a: AlphActor*, m: AlphMsg*) -> Word {
+  var k = (AlphBoardKind*)a->state;
+  if (m->tag != ALPH_WORK) {
+    return 0;
+  }
+  var run = k->run;
+  var answer: AlphMsg = { tag: ALPH_WORKED, from: a->pid, arg: run(m->arg), ref: m->ref };
+  k->board->served++;
+  a->node->put(m->from, &answer);
+  return 0;
+}
+
+// sets the board up as place `place`, tied by the port's line to a machine whose places are first,
+// first + 1, ... call it before anything else. the program's own actors are spawned on b->node.
+export fn AlphBoard_init__ptr(b: AlphBoard*, place: Word, first: Word, count: Word) {
+  b->clock = 0;
+  b->served = 0;
+  b->heard = 0;
+  for k in 0..8 {
+    b->workers[k] = 0;
+    b->helpers[k] = 0;
+  }
+  alph_node_lay(&b->node, &b->actors[0], SLOTS, &b->mail[0], ROOM);
+  b->tether.init(&b->node, place, first, count);
+  b->door = b->node.spawn(&alph_board_door, (rawptr)b);
+}
+
+// does a kind of work (0 to 7): run maps a job's in to its out. a machine takes the board for lost
+// after two silent seconds. returns ALPH_FULL (no actor left) or ALPH_GONE (bad or shared kind).
+export fn AlphBoard_share__ptr(b: AlphBoard*, kind: Word, run: fn(Word) -> Word) -> Word {
+  if (kind < 0 || kind >= 8 || b->workers[kind] != 0) {
+    return ALPH_GONE;
+  }
+  b->kinds[kind].board = b;
+  b->kinds[kind].run = run;
+  var pid: AlphPid = b->node.spawn(&alph_board_serve, (rawptr)&b->kinds[kind]);
+  if (pid == 0) {
+    return ALPH_FULL;
+  }
+  b->workers[kind] = pid;
+  return ALPH_OK;
+}
+
+// asks the other machine for a job of a shared kind. ALPH_WORKED or ALPH_REFUSED answers `a` with
+// the out in arg and the ref returned. ALPH_FULL: ask again later. ALPH_GONE: no kind or worker.
+export fn AlphBoard_ask__ptr(b: AlphBoard*, a: AlphActor*, kind: Word, in: Word) -> Word {
+  if (kind < 0 || kind >= 8) {
+    return ALPH_GONE;
+  }
+  if (b->helpers[kind] == 0) {
+    var where_is: AlphMsg = { tag: ALPH_WHERE, from: b->door, arg: ALPH_SHARED + kind,
+      ref: kind + 1 };
+    b->node.put(alph_door_of(b->tether.first), &where_is);
+    return ALPH_FULL;
+  }
+  return a->ask(b->helpers[kind], ALPH_WORK, in);
+}
+
+// runs the board until stop.
+export fn AlphBoard_run__ptr(b: AlphBoard*) {
+  b->node.run();
+}
+
+// stops the board, so run returns.
+export fn AlphBoard_stop__ptr(b: AlphBoard*) {
+  b->node.stop();
+}

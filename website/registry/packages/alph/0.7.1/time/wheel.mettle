@@ -1,0 +1,264 @@
+// a timer wheel for thousands of timers: as AlphTime, with sets and cancels in constant time.
+
+import "port/port";
+import "port/alarm";
+import "alph/actor/actor";
+
+const NONE: Word = -1;
+
+// one timer on the wheel: the message it will send, when, and its neighbours in its spoke.
+export struct AlphWheelTimer {
+  at: Word;  // in the port's ticks
+  to: AlphPid;
+  tag: Word;
+  arg: Word;
+  ref: Word;  // 0 while the slot is free
+  // slot indexes. a spoke's list is a ring, so its first's prev is its last.
+  next: Word;
+  prev: Word;
+}
+
+// the timers and the spokes they wait in.
+export struct AlphWheel {
+  gate: AlphGate;
+  alarm: AlphAlarm;
+  node: AlphNode*;
+  slots: AlphWheelTimer*;
+  room: Word;
+  spokes: Word*;
+  mask: Word;
+  free: Word;
+  waiting: Word;
+  done: Word;
+  armed: Word;
+  next: Word;
+  serial: Word;
+  serials: Word;  // serial stays below this, so a ref never overflows
+}
+
+fn alph_wheel_append(w: AlphWheel*, head: Word*, i: Word) {
+  var x = &w->slots[i];
+  if (*head == NONE) {
+    *head = i;
+    x->next = i;
+    x->prev = i;
+    return;
+  }
+  var first: AlphWheelTimer* = &w->slots[*head];
+  var last = first->prev;
+  x->next = *head;
+  x->prev = last;
+  w->slots[last].next = i;
+  first->prev = i;
+}
+
+// doubly linked, so cancel takes a timer out without walking its spoke.
+fn alph_wheel_unlink(w: AlphWheel*, i: Word) {
+  var x = &w->slots[i];
+  var head: Word* = &w->spokes[(Word)(x->at & w->mask)];
+  if (x->next == i) {
+    *head = NONE;
+    return;
+  }
+  w->slots[x->prev].next = x->next;
+  w->slots[x->next].prev = x->prev;
+  if (*head == i) {
+    *head = x->next;
+  }
+}
+
+fn alph_wheel_free(w: AlphWheel*, i: Word) {
+  w->slots[i].ref = 0;
+  w->slots[i].next = w->free;
+  w->free = i;
+  w->waiting--;
+}
+
+fn alph_wheel_empty(w: AlphWheel*) {
+  for i in 0..(w->mask + 1) {
+    w->spokes[i] = NONE;
+  }
+  w->free = NONE;
+  var i = w->room;
+  while (i > 0) {
+    i--;
+    w->slots[i].ref = 0;
+    w->slots[i].next = w->free;
+    w->free = i;
+  }
+  w->waiting = 0;
+  w->armed = 0;
+}
+
+fn alph_wheel_rearm(w: AlphWheel*) {
+  if (w->waiting == 0) {
+    w->armed = 0;
+    w->alarm.clear();
+    return;
+  }
+  var t = w->done;
+  while (true) {
+    t++;
+    if (w->spokes[(Word)(t & w->mask)] != NONE) {
+      break;
+    }
+  }
+  w->armed = 1;
+  w->next = t;
+  w->alarm.set(t);
+}
+
+// steps tick by tick from the last tick sent. a full mailbox retries its timer a tick later,
+// before those due then. a ring over a turn late sends by spoke, so the soonest may not go first.
+fn alph_wheel_ring(ctx: rawptr) provides AlphGated {
+  var w = (AlphWheel*)ctx;
+  var was = w->gate.enter();
+  var now = alph_now();
+  if ((Word)(now - w->done) > w->mask + 1) {
+    w->done = now - (w->mask + 1);
+  }
+  var again: Word = NONE;
+  while ((Word)(now - w->done) > 0) {
+    w->done++;
+    var head: Word* = &w->spokes[(Word)(w->done & w->mask)];
+    if (*head == NONE) {
+      continue;
+    }
+    var last = w->slots[*head].prev;
+    var i: Word = *head;
+    while (true) {
+      var x = &w->slots[i];
+      var after: Word = x->next;
+      if ((Word)(x->at - w->done) <= 0) {
+        alph_wheel_unlink(w, i);
+        var m: AlphMsg = { tag: x->tag, from: 0, arg: x->arg, ref: x->ref };
+        if (w->node->put(x->to, &m) == ALPH_FULL) {
+          x->at = now + 1;
+          alph_wheel_append(w, &again, i);
+        } else {
+          alph_wheel_free(w, i);
+        }
+      }
+      if (i == last) {
+        break;
+      }
+      i = after;
+    }
+  }
+  if (again != NONE) {
+    var head: Word* = &w->spokes[(Word)((now + 1) & w->mask)];
+    if (*head != NONE) {
+      var a_last = w->slots[again].prev;
+      var h_last = w->slots[*head].prev;
+      w->slots[a_last].next = *head;
+      w->slots[*head].prev = a_last;
+      w->slots[h_last].next = again;
+      w->slots[again].prev = h_last;
+    }
+    *head = again;
+  }
+  alph_wheel_rearm(w);
+  w->gate.leave(was);
+}
+
+// timers holds room timers, and spokes holds spoke_count list heads (at least 1, rounded down to a
+// power of two). make a turn longer than most delays, or the alarm rings once a turn for nothing.
+export fn AlphWheel_init__ptr(
+  w: AlphWheel*,
+  node: AlphNode*,
+  timers: AlphWheelTimer[],
+  spokes: Word[]
+) {
+  var room = (Word)timers.length;
+  var spoke_count = (Word)spokes.length;
+  w->gate.init();
+  w->node = node;
+  w->slots = timers.data;
+  w->room = room;
+  w->spokes = spokes.data;
+  var n: Word = 1;
+  while (n <= spoke_count - n) {
+    n += n;
+  }
+  w->mask = n - 1;
+  var top: Word = 1;
+  while (top + top + 1 > 0 && (Word)((top + top + 1) * room) / room == top + top + 1) {
+    top += top;
+  }
+  w->serials = top;
+  w->serial = 0;
+  w->done = alph_now();
+  alph_wheel_empty(w);
+  w->alarm.start(&alph_wheel_ring, (rawptr)w);
+}
+
+// sends tag and arg to an actor ms milliseconds after the call, up to a tick late, from pid 0 with
+// the ref this returns (above 0). returns ALPH_FULL when every timer is in use.
+export fn AlphWheel_after__ptr(
+  w: AlphWheel*,
+  ms: Word,
+  to: AlphPid,
+  tag: Word,
+  arg: Word
+) -> Word provides AlphGated {
+  var was = w->gate.enter();
+  var i = w->free;
+  if (i == NONE) {
+    w->gate.leave(was);
+    return ALPH_FULL;
+  }
+  var now = alph_now();
+  if (w->waiting == 0) {
+    w->done = now;  // nothing to catch up on after a quiet spell
+  }
+  var x = &w->slots[i];
+  w->free = x->next;
+  w->waiting++;
+  w->serial++;
+  if (w->serial >= w->serials) {
+    w->serial = 0;
+  }
+  x->at = now + alph_ms(ms);
+  if (ms > 0) {
+    x->at = x->at + 1;  // the running tick is partly gone: never early
+  }
+  if ((Word)(x->at - w->done) <= 0) {
+    x->at = w->done + 1;  // that spoke was sent already
+  }
+  x->to = to;
+  x->tag = tag;
+  x->arg = arg;
+  x->ref = (Word)(w->serial * w->room) + i + 1;
+  alph_wheel_append(w, &w->spokes[(Word)(x->at & w->mask)], i);
+  if (w->armed == 0 || (Word)(x->at - w->next) < 0) {
+    w->armed = 1;
+    w->next = x->at;
+    w->alarm.set(x->at);
+  }
+  var out: Word = x->ref;
+  w->gate.leave(was);
+  return out;
+}
+
+// takes a timer back. ALPH_GONE when its message was already sent.
+export fn AlphWheel_cancel__ptr(w: AlphWheel*, ref: Word) -> Word provides AlphGated {
+  if (ref <= 0) {
+    return ALPH_GONE;
+  }
+  var i: Word = (Word)((ref - 1) % w->room);
+  var out: Word = ALPH_GONE;
+  var was = w->gate.enter();
+  if (w->slots[i].ref == ref) {
+    alph_wheel_unlink(w, i);
+    alph_wheel_free(w, i);
+    out = ALPH_OK;
+  }
+  w->gate.leave(was);
+  return out;
+}
+
+// no timer's message is sent after this returns. waiting timers are dropped.
+export fn AlphWheel_stop__ptr(w: AlphWheel*) {
+  w->alarm.stop();
+  alph_wheel_empty(w);
+}

@@ -1,0 +1,13 @@
+// what is said to a door and what it says back, apart from the door so a small board can answer.
+
+import "port/port";
+
+// to a door: arg is a name. from a door: arg is the pid with that name, or 0, sent as from that
+// actor.
+export const ALPH_WHERE: Word = -10;
+export const ALPH_HERE: Word = -11;
+
+// the pid of the door on the machine whose places start at first.
+export fn alph_door_of(first: Word) -> AlphPid {
+  return (AlphPid)((first << ALPH_PLACE_SHIFT) | ((Word)1 << ALPH_INDEX_BITS));
+}
