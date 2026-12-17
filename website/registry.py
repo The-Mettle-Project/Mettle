@@ -29,6 +29,7 @@ DOCS_URL = f"{REPOSITORY}/blob/master/docs/packages.md"
 INDEX_HEADER = "mettle-registry-1"
 MANIFEST = "mettle.package"
 LEDGER = "versions"
+INCLUDES = "includes"
 TAR_BLOCK = 512
 MAX_ARCHIVE = 16 << 20
 MAX_FILES = 4096
@@ -798,6 +799,16 @@ def host_platform():
     return "macos" if sys.platform == "darwin" else "windows"
 
 
+def include_flags(name, root):
+    listing = PACKAGES / name / INCLUDES
+    flags = []
+    for directory in listing.read_text(encoding="utf-8").split() if listing.is_file() else []:
+        if not path_is_valid(directory) or not (root / directory).is_dir():
+            raise RegistryError(f"{listing}: `{directory}` is not a directory in {root.name}")
+        flags += ["-I", str(root / directory)]
+    return flags
+
+
 def check_latest(name, package, compiler, scratch, environment):
     platforms = package["manifest"].get("platforms")
     if platforms and host_platform() not in platforms.split():
@@ -807,11 +818,12 @@ def check_latest(name, package, compiler, scratch, environment):
     project.mkdir()
     run_tool([compiler, "pkg", "add", f"{name}@{package['version']}"], project, environment)
     (project / "main.mettle").write_text(f'import "{name}";\n\nfn main() -> int32 {{\n  return 0;\n}}\n', encoding="ascii")
-    run_tool([compiler, "main.mettle", "-o", "main.obj"], project)
     installed = project / ".mettle" / "packages" / f"{name}-{package['version']}"
+    includes = include_flags(name, installed)
+    run_tool([compiler, "main.mettle", "-o", "main.obj", *includes], project)
     for path in package["files"]:
         if path.endswith(".mettle") and "@test" in (installed / path).read_text(encoding="utf-8"):
-            output = run_tool([compiler, "test", path], installed)
+            output = run_tool([compiler, "test", path, *includes], installed)
             print(f"{name} {package['version']}: {output.strip().splitlines()[-1]}")
 
 

@@ -137,6 +137,10 @@ names start with a dot are left out. Binaries, archives and links are refused, a
 the limit is 16 MiB. `README.md` appears on the package's page, along with the
 signature of everything it exports. Put `@test` functions in the source.
 
+A package that needs a `-I` directory of its own to build lists it in
+`website/registry/packages/mylib/includes`, one directory per line, relative to the
+package's root. The registry check passes each one to the compiler.
+
 Check it, then add it to a clone of this repository and open a pull request:
 
 ```bash
