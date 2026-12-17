@@ -7230,11 +7230,11 @@ try {
     if ($code -ne $programs[$machine].Code) { throw "$machine exited $code, not $($programs[$machine].Code): $printed" }
     if (-not $printed.StartsWith($programs[$machine].Out)) { throw "$machine printed '$printed'" }
   }
-  $refusals = @{ "trap" = "N0112"; "minimum" = "N0113"; "overlap" = "N0106"; "field_type" = "N0104"; "alias" = "N0109"; "device" = "N0105" }
+  $refusals = @{ "test_isa_trap" = "N0112"; "test_isa_minimum" = "N0113"; "test_isa_overlap" = "N0106"; "test_isa_field_type" = "N0104"; "test_isa_alias" = "N0109"; "test_isa_device" = "N0105" }
   foreach ($name in $refusals.Keys) {
-    $out = & $CompilerPath isa check "tests/test_isa_$name.mettle" 2>&1 | Out-String
-    if ($LASTEXITCODE -eq 0) { throw "tests/test_isa_$name.mettle was accepted" }
-    if ($out -notmatch "error\[$($refusals[$name])\]") { throw "tests/test_isa_$name.mettle was not refused with $($refusals[$name]): $out" }
+    $out = & $CompilerPath isa check "tests/$name.mettle" 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0) { throw "tests/$name.mettle was accepted" }
+    if ($out -notmatch "error\[$($refusals[$name])\]") { throw "tests/$name.mettle was not refused with $($refusals[$name]): $out" }
   }
   $out = & $CompilerPath explain N0112 2>&1 | Out-String
   if ($out -notmatch "defined for every operand it can encode") { throw "explain N0112 says nothing: $out" }

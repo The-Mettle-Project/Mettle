@@ -1120,18 +1120,16 @@ static void build_alias(Lift *l) {
   }
 }
 
-static int lift(Lift *l, IRProgram *program, IRSmtFrame *frame,
-                IRSmtOutcome *outcome, IsaError *error) {
+static int encode_semantics(Lift *l, IRProgram *program, IRSmtFrame *frame,
+                            IRSmtOutcome *outcome, IsaError *error) {
   IRFunction *fn = ir_program_find_function(program, l->insn->function);
-  SmtCtx *ctx = l->ctx;
   char message[400];
-  size_t vi;
   if (!fn || fn->parameter_count != l->insn->operand_count + 1) {
     snprintf(message, sizeof(message), "the semantics of '%s' were not lowered",
              l->insn->name);
     return fail_at(error, l->insn, "N0111", message);
   }
-  ir_smt_frame_init(frame, ctx, fn, program);
+  ir_smt_frame_init(frame, l->ctx, fn, program);
   frame->opaque = opaque_call;
   memset(outcome, 0, sizeof(*outcome));
   if (!ir_smt_encode(frame, fn, fn->instructions, fn->instruction_count, outcome)) {
@@ -1148,14 +1146,11 @@ static int lift(Lift *l, IRProgram *program, IRSmtFrame *frame,
              l->insn->name, MAX_CALLS);
     return fail_at(error, l->insn, "N0111", message);
   }
-  for (size_t s = 0; s < frame->shared_count; s++) {
-    if (strcmp(frame->shared[s].name, "memory:") == 0) {
-      l->m0 = frame->shared[s].term;
-    }
-  }
-  if (!l->m0) {
-    l->m0 = smt_var(ctx, "memory:", smt_term_sort(ctx, outcome->memory));
-  }
+  return 1;
+}
+
+static int bind_operands(Lift *l, const IRSmtFrame *frame, IsaError *error) {
+  SmtCtx *ctx = l->ctx;
   l->pin_from[0] = frame->params[0];
   l->pin_to[0] = constant(l, STATE_BASE);
   l->pins = 1;
@@ -1189,6 +1184,55 @@ static int lift(Lift *l, IRProgram *program, IRSmtFrame *frame,
                      "a register wider than 64 bits is not something the effects "
                      "check can follow");
     }
+  }
+  return 1;
+}
+
+static int abstract_results(Lift *l, IsaError *error) {
+  SmtCtx *ctx = l->ctx;
+  l->abs_limit = smt_ctx_term_count(ctx);
+  l->abs_memo = calloc(l->abs_limit ? l->abs_limit : 1u, sizeof(SmtTerm));
+  l->taint = calloc(l->abs_limit ? l->abs_limit : 1u, 1);
+  l->abs.bytes = calloc(l->size ? l->size : 1u, sizeof(SmtTerm));
+  if (!l->abs_memo || !l->taint || !l->abs.bytes) {
+    return fail_at(error, l->insn, "N0111", "out of memory");
+  }
+  for (size_t k = 0; k < l->size; k++) {
+    l->abs.bytes[k] = abstract(l, l->base.bytes[k]);
+  }
+  for (size_t o = 0; o < l->insn->operand_count; o++) {
+    for (size_t j = 0; j < l->esize[o]; j++) {
+      l->abs.operand[o][j] = abstract(l, l->base.operand[o][j]);
+    }
+  }
+  l->abs.trap = abstract(l, l->base.trap);
+  for (size_t c = 0; c < l->call_count; c++) {
+    l->abs.reach[c] = abstract(l, l->base.reach[c]);
+    l->abs.arg_count[c] = l->base.arg_count[c];
+    for (size_t a = 0; a < l->base.arg_count[c]; a++) {
+      l->abs.args[c][a] = abstract(l, l->base.args[c][a]);
+    }
+  }
+  return 1;
+}
+
+static int lift(Lift *l, IRProgram *program, IRSmtFrame *frame,
+                IRSmtOutcome *outcome, IsaError *error) {
+  SmtCtx *ctx = l->ctx;
+  size_t vi;
+  if (!encode_semantics(l, program, frame, outcome, error)) {
+    return 0;
+  }
+  for (size_t s = 0; s < frame->shared_count; s++) {
+    if (strcmp(frame->shared[s].name, "memory:") == 0) {
+      l->m0 = frame->shared[s].term;
+    }
+  }
+  if (!l->m0) {
+    l->m0 = smt_var(ctx, "memory:", smt_term_sort(ctx, outcome->memory));
+  }
+  if (!bind_operands(l, frame, error)) {
+    return 0;
   }
   pin(l, outcome->memory);
   pin(l, outcome->trap);
@@ -1241,30 +1285,7 @@ static int lift(Lift *l, IRProgram *program, IRSmtFrame *frame,
     }
   }
   build_alias(l);
-  l->abs_limit = smt_ctx_term_count(ctx);
-  l->abs_memo = calloc(l->abs_limit ? l->abs_limit : 1u, sizeof(SmtTerm));
-  l->taint = calloc(l->abs_limit ? l->abs_limit : 1u, 1);
-  l->abs.bytes = calloc(l->size ? l->size : 1u, sizeof(SmtTerm));
-  if (!l->abs_memo || !l->taint || !l->abs.bytes) {
-    return fail_at(error, l->insn, "N0111", "out of memory");
-  }
-  for (size_t k = 0; k < l->size; k++) {
-    l->abs.bytes[k] = abstract(l, l->base.bytes[k]);
-  }
-  for (size_t o = 0; o < l->insn->operand_count; o++) {
-    for (size_t j = 0; j < l->esize[o]; j++) {
-      l->abs.operand[o][j] = abstract(l, l->base.operand[o][j]);
-    }
-  }
-  l->abs.trap = abstract(l, l->base.trap);
-  for (size_t c = 0; c < l->call_count; c++) {
-    l->abs.reach[c] = abstract(l, l->base.reach[c]);
-    l->abs.arg_count[c] = l->base.arg_count[c];
-    for (size_t a = 0; a < l->base.arg_count[c]; a++) {
-      l->abs.args[c][a] = abstract(l, l->base.args[c][a]);
-    }
-  }
-  return 1;
+  return abstract_results(l, error);
 }
 
 static void operand_facts(Lift *l, size_t cls, uint64_t e, Facts *f) {

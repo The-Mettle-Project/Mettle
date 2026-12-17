@@ -581,17 +581,199 @@ static int read_number(const char **cursor, int *out) {
   return 1;
 }
 
+typedef struct {
+  PatternItem items[160];
+  size_t count;
+  int total;
+} PatternWord;
+
+static PatternItem *add_item(Reader *r, const IsaInsn *insn, PatternWord *w,
+                             int width) {
+  PatternItem *item;
+  if (w->count >= sizeof(w->items) / sizeof(w->items[0])) {
+    fail(r, insn->location, "N0103",
+         "'%s' has more than %zu pattern items in one word", insn->name,
+         sizeof(w->items) / sizeof(w->items[0]));
+    return NULL;
+  }
+  item = &w->items[w->count++];
+  memset(item, 0, sizeof(*item));
+  w->total += width;
+  return item;
+}
+
+static int add_field(Reader *r, const IsaInsn *insn, PatternWord *w,
+                     IsaOperand *operand, int hi, int lo) {
+  PatternItem *item = add_item(r, insn, w, hi - lo + 1);
+  if (!item) {
+    return 0;
+  }
+  item->operand = operand;
+  item->value_hi = hi;
+  item->value_lo = lo;
+  return 1;
+}
+
+static size_t pattern_token_end(const char *text, size_t length, size_t at) {
+  if (!isalpha((unsigned char)text[at]) && text[at] != '_') {
+    while (at < length && !isspace((unsigned char)text[at])) {
+      at++;
+    }
+    return at;
+  }
+  while (at < length && text[at] != ' ' && text[at] != '\t') {
+    if (text[at] == '[') {
+      while (at < length && text[at] != ']') {
+        at++;
+      }
+    }
+    if (at < length) {
+      at++;
+    }
+  }
+  return at;
+}
+
+static int parse_fixed_bits(Reader *r, const IsaInsn *insn, PatternWord *w,
+                            const char *token) {
+  for (const char *bit = token; *bit; bit++) {
+    PatternItem *item;
+    if (*bit != '0' && *bit != '1' && *bit != '.') {
+      return fail(r, insn->location, "N0103",
+                  "'%s' has the pattern token '%s'; a run of fixed bits "
+                  "is only 0, 1 and . for a bit the decoder ignores",
+                  insn->name, token);
+    }
+    item = add_item(r, insn, w, 1);
+    if (!item) {
+      return 0;
+    }
+    item->fixed = *bit == '.' ? 2 : 1;
+    item->bit = *bit == '1';
+  }
+  return 1;
+}
+
+static int parse_slices(Reader *r, const IsaInsn *insn, PatternWord *w,
+                        IsaOperand *operand, const char *token,
+                        const char *cursor) {
+  for (;;) {
+    int hi;
+    int lo;
+    if (!read_number(&cursor, &hi)) {
+      return fail(r, insn->location, "N0103",
+                  "'%s' writes '%s'; a slice lists bit numbers such as "
+                  "imm[12|10:5]",
+                  insn->name, token);
+    }
+    lo = hi;
+    if (*cursor == ':') {
+      cursor++;
+      if (!read_number(&cursor, &lo)) {
+        return fail(r, insn->location, "N0103",
+                    "'%s' writes '%s'; a range is hi:lo", insn->name, token);
+      }
+    }
+    if (hi < lo || hi > 63) {
+      return fail(r, insn->location, "N0103",
+                  "'%s' writes the range %d:%d in '%s'; a range runs from "
+                  "its high bit down to its low bit, below 64",
+                  insn->name, hi, lo, token);
+    }
+    if (!add_field(r, insn, w, operand, hi, lo)) {
+      return 0;
+    }
+    if (*cursor == '|') {
+      cursor++;
+      continue;
+    }
+    if (*cursor == ']' && cursor[1] == '\0') {
+      return 1;
+    }
+    return fail(r, insn->location, "N0103",
+                "'%s' writes '%s'; a slice closes with ']' after its last "
+                "range",
+                insn->name, token);
+  }
+}
+
+static int parse_field(Reader *r, IsaInsn *insn, PatternWord *w,
+                       const char *token) {
+  char name[ISA_NAME];
+  size_t n = 0;
+  const char *cursor = token;
+  IsaOperand *operand;
+  while (*cursor && (isalnum((unsigned char)*cursor) || *cursor == '_') &&
+         n + 1 < sizeof(name)) {
+    name[n++] = *cursor++;
+  }
+  name[n] = '\0';
+  operand = operand_named(insn, name);
+  if (!operand) {
+    return fail(r, insn->location, "N0103",
+                "'%s' has the field '%s' in its pattern, and its "
+                "semantics function '%s' has no parameter of that name",
+                insn->name, name, insn->function);
+  }
+  if (*cursor == ':') {
+    int width;
+    cursor++;
+    if (!read_number(&cursor, &width) || *cursor || width < 1 || width > 64) {
+      return fail(r, insn->location, "N0103",
+                  "'%s' writes '%s'; a field is name:width with a width "
+                  "of 1 to 64",
+                  insn->name, token);
+    }
+    return add_field(r, insn, w, operand, width - 1, 0);
+  }
+  if (*cursor != '[') {
+    return fail(r, insn->location, "N0103",
+                "'%s' writes '%s'; a field is name:width or "
+                "name[hi:lo|bit|...]",
+                insn->name, token);
+  }
+  return parse_slices(r, insn, w, operand, token, cursor + 1);
+}
+
+static int place_items(Reader *r, IsaInsn *insn, const PatternWord *w,
+                       int word) {
+  int position = w->total;
+  for (size_t i = 0; i < w->count; i++) {
+    const PatternItem *item = &w->items[i];
+    IsaOperand *op = item->operand;
+    if (item->fixed) {
+      position--;
+      if (item->fixed == 1) {
+        insn->mask[word] |= 1ull << position;
+        insn->value[word] |= (uint64_t)item->bit << position;
+      }
+      continue;
+    }
+    position -= item->value_hi - item->value_lo + 1;
+    if (op->slice_count >= ISA_MAX_SLICES) {
+      return fail(r, insn->location, "N0103",
+                  "'%s' splits '%s' into more than %d pieces", insn->name,
+                  op->name, ISA_MAX_SLICES);
+    }
+    op->slices[op->slice_count].word = word;
+    op->slices[op->slice_count].word_lo = position;
+    op->slices[op->slice_count].value_lo = item->value_lo;
+    op->slices[op->slice_count].width = item->value_hi - item->value_lo + 1;
+    op->slice_count++;
+  }
+  return 1;
+}
+
 static int parse_word(Reader *r, IsaInsn *insn, const char *text, size_t length,
                       int word) {
-  PatternItem items[160];
-  size_t count = 0;
+  PatternWord w;
   size_t at = 0;
-  int total = 0;
-  int position;
-  while (at < length) {
+  w.count = 0;
+  w.total = 0;
+  for (;;) {
     char token[96];
     size_t start;
-    size_t token_length;
+    int fixed;
     while (at < length && isspace((unsigned char)text[at])) {
       at++;
     }
@@ -599,186 +781,30 @@ static int parse_word(Reader *r, IsaInsn *insn, const char *text, size_t length,
       break;
     }
     start = at;
-    if (isalpha((unsigned char)text[at]) || text[at] == '_') {
-      while (at < length && text[at] != ' ' && text[at] != '\t') {
-        if (text[at] == '[') {
-          while (at < length && text[at] != ']') {
-            at++;
-          }
-        }
-        if (at < length) {
-          at++;
-        }
-      }
-    } else {
-      while (at < length && !isspace((unsigned char)text[at])) {
-        at++;
-      }
-    }
-    token_length = at - start;
-    if (token_length >= sizeof(token)) {
+    at = pattern_token_end(text, length, at);
+    if (at - start >= sizeof(token)) {
       return fail(r, insn->location, "N0103",
                   "'%s' has a pattern token longer than %zu characters",
                   insn->name, sizeof(token) - 1);
     }
-    memcpy(token, text + start, token_length);
-    token[token_length] = '\0';
-    if (token[0] == '0' || token[0] == '1' || token[0] == '.') {
-      for (size_t k = 0; k < token_length; k++) {
-        if (token[k] != '0' && token[k] != '1' && token[k] != '.') {
-          return fail(r, insn->location, "N0103",
-                      "'%s' has the pattern token '%s'; a run of fixed bits "
-                      "is only 0, 1 and . for a bit the decoder ignores",
-                      insn->name, token);
-        }
-        if (count >= sizeof(items) / sizeof(items[0])) {
-          return fail(r, insn->location, "N0103",
-                      "'%s' has more than %zu pattern items in one word",
-                      insn->name, sizeof(items) / sizeof(items[0]));
-        }
-        memset(&items[count], 0, sizeof(items[count]));
-        items[count].fixed = token[k] == '.' ? 2 : 1;
-        items[count].bit = token[k] == '1';
-        items[count].value_hi = 0;
-        items[count].value_lo = 0;
-        count++;
-        total++;
-      }
-      continue;
-    }
-    {
-      char name[ISA_NAME];
-      size_t n = 0;
-      const char *cursor = token;
-      IsaOperand *operand;
-      while (*cursor && (isalnum((unsigned char)*cursor) || *cursor == '_') &&
-             n + 1 < sizeof(name)) {
-        name[n++] = *cursor++;
-      }
-      name[n] = '\0';
-      operand = operand_named(insn, name);
-      if (!operand) {
-        return fail(r, insn->location, "N0103",
-                    "'%s' has the field '%s' in its pattern, and its "
-                    "semantics function '%s' has no parameter of that name",
-                    insn->name, name, insn->function);
-      }
-      if (*cursor == ':') {
-        int width;
-        cursor++;
-        if (!read_number(&cursor, &width) || *cursor || width < 1 ||
-            width > 64) {
-          return fail(r, insn->location, "N0103",
-                      "'%s' writes '%s'; a field is name:width with a width "
-                      "of 1 to 64",
-                      insn->name, token);
-        }
-        if (count >= sizeof(items) / sizeof(items[0])) {
-          return fail(r, insn->location, "N0103",
-                      "'%s' has too many pattern items", insn->name);
-        }
-        memset(&items[count], 0, sizeof(items[count]));
-        items[count].operand = operand;
-        items[count].value_hi = width - 1;
-        items[count].value_lo = 0;
-        count++;
-        total += width;
-        continue;
-      }
-      if (*cursor != '[') {
-        return fail(r, insn->location, "N0103",
-                    "'%s' writes '%s'; a field is name:width or "
-                    "name[hi:lo|bit|...]",
-                    insn->name, token);
-      }
-      cursor++;
-      for (;;) {
-        int hi;
-        int lo;
-        if (!read_number(&cursor, &hi)) {
-          return fail(r, insn->location, "N0103",
-                      "'%s' writes '%s'; a slice lists bit numbers such as "
-                      "imm[12|10:5]",
-                      insn->name, token);
-        }
-        lo = hi;
-        if (*cursor == ':') {
-          cursor++;
-          if (!read_number(&cursor, &lo)) {
-            return fail(r, insn->location, "N0103",
-                        "'%s' writes '%s'; a range is hi:lo", insn->name,
-                        token);
-          }
-        }
-        if (hi < lo || hi > 63) {
-          return fail(r, insn->location, "N0103",
-                      "'%s' writes the range %d:%d in '%s'; a range runs from "
-                      "its high bit down to its low bit, below 64",
-                      insn->name, hi, lo, token);
-        }
-        if (count >= sizeof(items) / sizeof(items[0])) {
-          return fail(r, insn->location, "N0103",
-                      "'%s' has too many pattern items", insn->name);
-        }
-        memset(&items[count], 0, sizeof(items[count]));
-        items[count].operand = operand;
-        items[count].value_hi = hi;
-        items[count].value_lo = lo;
-        count++;
-        total += hi - lo + 1;
-        if (*cursor == '|') {
-          cursor++;
-          continue;
-        }
-        if (*cursor == ']' && cursor[1] == '\0') {
-          break;
-        }
-        return fail(r, insn->location, "N0103",
-                    "'%s' writes '%s'; a slice closes with ']' after its last "
-                    "range",
-                    insn->name, token);
-      }
+    memcpy(token, text + start, at - start);
+    token[at - start] = '\0';
+    fixed = token[0] == '0' || token[0] == '1' || token[0] == '.';
+    if (!(fixed ? parse_fixed_bits(r, insn, &w, token)
+                : parse_field(r, insn, &w, token))) {
+      return 0;
     }
   }
-  if (total == 0 || total % 8 != 0 || total > 64) {
+  if (w.total == 0 || w.total % 8 != 0 || w.total > 64) {
     return fail(r, insn->location, "N0103",
                 "word %d of '%s' is %d bits; a word is a whole number of "
                 "bytes, up to 64 bits",
-                word + 1, insn->name, total);
+                word + 1, insn->name, w.total);
   }
-  insn->word_bits[word] = total;
+  insn->word_bits[word] = w.total;
   insn->mask[word] = 0;
   insn->value[word] = 0;
-  position = total;
-  for (size_t i = 0; i < count; i++) {
-    PatternItem *item = &items[i];
-    if (item->fixed) {
-      position--;
-      if (item->fixed == 1) {
-        insn->mask[word] |= 1ull << position;
-        if (item->bit) {
-          insn->value[word] |= 1ull << position;
-        }
-      }
-      continue;
-    }
-    {
-      int width = item->value_hi - item->value_lo + 1;
-      IsaOperand *op = item->operand;
-      position -= width;
-      if (op->slice_count >= ISA_MAX_SLICES) {
-        return fail(r, insn->location, "N0103",
-                    "'%s' splits '%s' into more than %d pieces", insn->name,
-                    op->name, ISA_MAX_SLICES);
-      }
-      op->slices[op->slice_count].word = word;
-      op->slices[op->slice_count].word_lo = position;
-      op->slices[op->slice_count].value_lo = item->value_lo;
-      op->slices[op->slice_count].width = width;
-      op->slice_count++;
-    }
-  }
-  return 1;
+  return place_items(r, insn, &w, word);
 }
 
 static uint64_t field_mask(int width) {
@@ -893,30 +919,10 @@ static int state_of(const FunctionDeclaration *fd, char *out, size_t size) {
   return 1;
 }
 
-static int read_insn(Reader *r, const ASTNode *decl,
-                     const FunctionDeclaration *fd, const MetaDecorator *deco) {
-  IsaDesc *d = r->desc;
-  IsaInsn *insn;
-  const char *pattern = decorator_positional(deco, 0);
-  const char *mnemonic = decorator_arg(deco, "name");
-  const char *syntax = decorator_arg(deco, "asm");
+static int read_insn_arguments(Reader *r, IsaInsn *insn,
+                               const MetaDecorator *deco) {
   const char *cycles = decorator_arg(deco, "cycles");
   const char *delay = decorator_arg(deco, "delay");
-  char state[ISA_NAME];
-  const char *cursor;
-  int word = 0;
-  if (d->insn_count >= ISA_MAX_INSNS) {
-    return fail(r, deco->location, "N0103",
-                "a machine describes at most %d instructions", ISA_MAX_INSNS);
-  }
-  insn = &d->insns[d->insn_count];
-  memset(insn, 0, sizeof(*insn));
-  insn->location = decl->location;
-  copy_text(insn->function, sizeof(insn->function), fd->name);
-  if (!copy_text(insn->name, sizeof(insn->name), mnemonic ? mnemonic : fd->name)) {
-    return fail(r, deco->location, "N0103", "the mnemonic of '%s' is too long",
-                fd->name);
-  }
   for (size_t a = 0; a < deco->arg_count; a++) {
     const char *label = deco->arg_names ? deco->arg_names[a] : NULL;
     if (label && strcmp(label, "name") != 0 && strcmp(label, "asm") != 0 &&
@@ -927,7 +933,7 @@ static int read_insn(Reader *r, const ASTNode *decl,
                   label);
     }
   }
-  if (!pattern || decorator_positional(deco, 1)) {
+  if (!decorator_positional(deco, 0) || decorator_positional(deco, 1)) {
     return fail(r, deco->location, "N0103",
                 "'@insn' takes one bit pattern, such as \"0001 rd:4 ra:4 "
                 "rb:4\"");
@@ -953,6 +959,13 @@ static int read_insn(Reader *r, const ASTNode *decl,
     }
     insn->delay = (int)slots;
   }
+  return 1;
+}
+
+static int read_insn_signature(Reader *r, const ASTNode *decl,
+                               const FunctionDeclaration *fd) {
+  IsaDesc *d = r->desc;
+  char state[ISA_NAME];
   if (!state_of(fd, state, sizeof(state))) {
     return fail(r, decl->location, "N0102",
                 "'%s' is an instruction, so its first parameter is a pointer "
@@ -978,6 +991,12 @@ static int read_insn(Reader *r, const ASTNode *decl,
                 "'%s' takes %zu operands, and an instruction takes at most %d",
                 fd->name, fd->parameter_count - 1, ISA_MAX_OPERANDS);
   }
+  return 1;
+}
+
+static int read_insn_operands(Reader *r, const ASTNode *decl,
+                              const FunctionDeclaration *fd, IsaInsn *insn) {
+  IsaDesc *d = r->desc;
   for (size_t p = 1; p < fd->parameter_count; p++) {
     IsaOperand *op = &insn->operands[insn->operand_count++];
     const char *type = fd->parameter_types[p];
@@ -1003,7 +1022,13 @@ static int read_insn(Reader *r, const ASTNode *decl,
                   fd->name, op->name, op->type_name);
     }
   }
-  cursor = pattern;
+  return 1;
+}
+
+static int read_insn_pattern(Reader *r, IsaInsn *insn,
+                             const MetaDecorator *deco) {
+  const char *cursor = decorator_positional(deco, 0);
+  int word = 0;
   while (*cursor) {
     const char *end = cursor;
     int depth = 0;
@@ -1043,23 +1068,55 @@ static int read_insn(Reader *r, const ASTNode *decl,
       return 0;
     }
   }
+  return 1;
+}
+
+static int read_insn_syntax(Reader *r, IsaInsn *insn,
+                            const MetaDecorator *deco) {
+  const char *syntax = decorator_arg(deco, "asm");
+  size_t used = 0;
   if (syntax) {
     if (!copy_text(insn->syntax, sizeof(insn->syntax), syntax)) {
       return fail(r, deco->location, "N0103", "the asm form of '%s' is too long",
                   insn->name);
     }
-  } else {
-    size_t used = 0;
-    insn->syntax[0] = '\0';
-    for (size_t i = 0; i < insn->operand_count; i++) {
-      int n = snprintf(insn->syntax + used, sizeof(insn->syntax) - used,
-                       "%s{%s}", i ? ", " : "", insn->operands[i].name);
-      if (n < 0 || (size_t)n >= sizeof(insn->syntax) - used) {
-        return fail(r, deco->location, "N0103",
-                    "the asm form of '%s' is too long", insn->name);
-      }
-      used += (size_t)n;
+    return 1;
+  }
+  insn->syntax[0] = '\0';
+  for (size_t i = 0; i < insn->operand_count; i++) {
+    int n = snprintf(insn->syntax + used, sizeof(insn->syntax) - used,
+                     "%s{%s}", i ? ", " : "", insn->operands[i].name);
+    if (n < 0 || (size_t)n >= sizeof(insn->syntax) - used) {
+      return fail(r, deco->location, "N0103", "the asm form of '%s' is too long",
+                  insn->name);
     }
+    used += (size_t)n;
+  }
+  return 1;
+}
+
+static int read_insn(Reader *r, const ASTNode *decl,
+                     const FunctionDeclaration *fd, const MetaDecorator *deco) {
+  IsaDesc *d = r->desc;
+  IsaInsn *insn;
+  const char *mnemonic = decorator_arg(deco, "name");
+  if (d->insn_count >= ISA_MAX_INSNS) {
+    return fail(r, deco->location, "N0103",
+                "a machine describes at most %d instructions", ISA_MAX_INSNS);
+  }
+  insn = &d->insns[d->insn_count];
+  memset(insn, 0, sizeof(*insn));
+  insn->location = decl->location;
+  copy_text(insn->function, sizeof(insn->function), fd->name);
+  if (!copy_text(insn->name, sizeof(insn->name), mnemonic ? mnemonic : fd->name)) {
+    return fail(r, deco->location, "N0103", "the mnemonic of '%s' is too long",
+                fd->name);
+  }
+  if (!read_insn_arguments(r, insn, deco) ||
+      !read_insn_signature(r, decl, fd) ||
+      !read_insn_operands(r, decl, fd, insn) ||
+      !read_insn_pattern(r, insn, deco) || !read_insn_syntax(r, insn, deco)) {
+    return 0;
   }
   if (insn->length > d->max_length) {
     d->max_length = insn->length;

@@ -6064,6 +6064,20 @@ static int machine_arguments(int argc, char *argv[],
   return argc;
 }
 
+static int names_described_machine(const char *word) {
+  return strcmp(word, "isa") == 0 || strcmp(word, "machine") == 0 ||
+         strcmp(word, "emulate") == 0;
+}
+
+static int described_machine_arguments(int argc, char *argv[],
+                                       CompilerOptions *options) {
+  int names_isa = strcmp(argv[1], "isa") == 0;
+  if (names_isa || (strcmp(argv[1], "emulate") == 0 && argc >= 4)) {
+    return isa_arguments(argc, argv, options, names_isa);
+  }
+  return machine_arguments(argc, argv, options);
+}
+
 static int live_undo_main(const char *patch) {
   LivePatchSummary summary;
   char *live_error = NULL;
@@ -6224,15 +6238,8 @@ static int compiler_main(int argc, char *argv[]) {
         return 1;
       }
     }
-    if (strcmp(argv[1], "isa") == 0 ||
-        (strcmp(argv[1], "emulate") == 0 && argc >= 4)) {
-      argc = isa_arguments(argc, argv, &options, strcmp(argv[1], "isa") == 0);
-      if (argc < 0) {
-        return 1;
-      }
-    } else if (strcmp(argv[1], "machine") == 0 ||
-               strcmp(argv[1], "emulate") == 0) {
-      argc = machine_arguments(argc, argv, &options);
+    if (names_described_machine(argv[1])) {
+      argc = described_machine_arguments(argc, argv, &options);
       if (argc < 0) {
         return 1;
       }
