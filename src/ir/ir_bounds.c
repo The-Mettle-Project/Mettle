@@ -84,6 +84,7 @@ typedef struct {
   BoundsModel models[BOUNDS_MODELS];
   size_t model_count;
   SmtSession *session;
+  SmtSession *within;
   SmtTerm facts;
   Terms items;
   SmtTerm **vars;
@@ -521,7 +522,7 @@ static void note_verdict(const Query *q, SmtTerm claim, SmtTerm flag) {
   bounds_map_put(&w->verdicts, claim, verdict_of(q, claim) | flag);
 }
 
-static SmtResult ask_session(const Query *q, SmtTerm claim) {
+static SmtResult ask_session(const Query *q, SmtTerm claim, SmtTerm part) {
   FactIndex *x = q->fact_index;
   if (!x) {
     return SMT_UNKNOWN;
@@ -532,11 +533,20 @@ static SmtResult ask_session(const Query *q, SmtTerm claim) {
   if (!x->session) {
     return SMT_UNKNOWN;
   }
-  return smt_session_prove(x->session, claim);
+  if (!part) {
+    return smt_session_prove(x->session, claim);
+  }
+  if (!x->within) {
+    x->within = smt_session_new(q->ctx, BOUNDS_SESSION_CONFLICTS);
+  }
+  if (!x->within) {
+    return SMT_UNKNOWN;
+  }
+  return smt_session_prove_within(x->within, q->f->facts, part);
 }
 
-static SmtResult ask(const Query *q, SmtTerm claim, SmtSolver **keep,
-                     int certify) {
+static SmtResult ask_part(const Query *q, SmtTerm claim, SmtTerm part,
+                          SmtSolver **keep, int certify) {
   SmtTerm known = verdict_of(q, claim);
   if (known & (certify ? VERDICT_CERTIFIED : VERDICT_PROVED)) {
     return SMT_UNSAT;
@@ -561,7 +571,7 @@ static SmtResult ask(const Query *q, SmtTerm claim, SmtSolver **keep,
     return SMT_SAT;
   }
   if (!certify && !keep) {
-    SmtResult quick = ask_session(q, claim);
+    SmtResult quick = ask_session(q, claim, part);
     if (quick != SMT_UNKNOWN) {
       note_verdict(q, claim, quick == SMT_SAT ? VERDICT_REFUTED : VERDICT_PROVED);
       return quick;
@@ -575,6 +585,11 @@ static SmtResult ask(const Query *q, SmtTerm claim, SmtSolver **keep,
     note_verdict(q, claim, VERDICT_REFUTED);
   }
   return r;
+}
+
+static SmtResult ask(const Query *q, SmtTerm claim, SmtSolver **keep,
+                     int certify) {
+  return ask_part(q, claim, 0, keep, certify);
 }
 
 static SmtTerm out_of_bounds(SmtCtx *ctx, const BoundsSite *site) {
@@ -775,6 +790,7 @@ static void conjuncts_without(SmtCtx *ctx, SmtTerm t, SmtTerm skip, Terms *out,
 
 static void index_free(FactIndex *x) {
   smt_session_free(x->session);
+  smt_session_free(x->within);
   for (size_t i = 0; i < x->model_count; i++) {
     free(x->models[i].vars);
     free(x->models[i].values);
@@ -2507,8 +2523,9 @@ static SmtTerm result_when(Query *q, SmtTerm reach) {
   SmtTerm only = 0;
   for (size_t i = 0; i < f->return_count; i++) {
     const BoundsReturn *r = &f->returns[i];
-    SmtTerm both = smt_and(ctx, smt_and(ctx, reach, r->reach), f->facts);
-    if (ask(q, smt_not(ctx, both), NULL, 0) != SMT_SAT) {
+    SmtTerm part = smt_and(ctx, reach, r->reach);
+    SmtTerm both = smt_and(ctx, part, f->facts);
+    if (ask_part(q, smt_not(ctx, both), part, NULL, 0) != SMT_SAT) {
       continue;
     }
     if (r->value.object != BOUNDS_NO_OBJECT || !r->value.term ||
