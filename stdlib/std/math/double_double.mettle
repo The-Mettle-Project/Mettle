@@ -1,3 +1,12 @@
+// Portions derived from CCMath.
+// Copyright (c) Ian Pike
+// Copyright (c) CCMath contributors
+//
+// Translated to Mettle and modified by The Mettle Project.
+//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// See ccmath.license.txt for license information.
+
 import "std/math/wide" as wide;
 
 export fn ln2_high() -> float64 { return 6.93147180369123816490e-01; }

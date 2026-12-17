@@ -1,3 +1,12 @@
+// Portions derived from CCMath.
+// Copyright (c) Ian Pike
+// Copyright (c) CCMath contributors
+//
+// Translated to Mettle and modified by The Mettle Project.
+//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// See ccmath.license.txt for license information.
+
 import "std/math/double_double" as double_double;
 import "std/math/exp_stages" as exp_stages;
 import "std/math/log_stages" as log_stages;
