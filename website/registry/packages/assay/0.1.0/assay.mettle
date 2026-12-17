@@ -1,0 +1,4 @@
+// one import for hosts that passes on the generators and the machine and the shared types
+import "assay/bind";
+import "assay/machine";
+import "assay/program";

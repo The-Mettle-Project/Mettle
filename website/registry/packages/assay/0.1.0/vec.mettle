@@ -1,0 +1,102 @@
+// growable array of plain values it owns nothing so a vec never drops its elements
+import "std/io";
+import "std/mem";
+
+extern fn host_exit(code: int32) = "exit";
+
+const MOST: int64 = 0x7FFFFFFF;
+
+// nothing can go on once the system gives no memory so the process ends
+@noinline export fn no_memory() {
+  println_err("error: out of memory");
+  host_exit(1);
+}
+
+export fn grab(n: int64) -> rawptr {
+  var block: rawptr = if (n > 0 && n <= MOST * 8) { malloc(n) } else { 0 };
+  if (block == 0) {
+    no_memory();
+  }
+  return block;
+}
+
+export fn grab_zero(n: int64, size: int64) -> rawptr {
+  var block: rawptr = if (n > 0 && size > 0 && n <= MOST) { calloc(n, size) } else { 0 };
+  if (block == 0) {
+    no_memory();
+  }
+  return block;
+}
+
+export fn regrab(old: rawptr, n: int64) -> rawptr {
+  var block: rawptr = if (n > 0 && n <= MOST * 8) { realloc(old, n) } else { 0 };
+  if (block == 0) {
+    no_memory();
+  }
+  return block;
+}
+
+// moves `len` items of `size` bytes to a block of twice the capacity
+@noinline export fn vec_grow(data: rawptr*, len: int32, cap: int32*, size: int64) {
+  if ((int64)*cap >= MOST) {
+    no_memory();
+  }
+  var wide: int64 = if (*cap < 4) { 8 } else { (int64)*cap * 2 };
+  var next: int32 = (int32)(if (wide > MOST) { MOST } else { wide });
+  var block: rawptr = grab_zero((int64)next, size);
+  if (len > 0) {
+    mem_copy((cstring)block, (cstring)*data, (int64)len * size);
+  }
+  if (*data != 0) {
+    free(*data);
+  }
+  *data = block;
+  *cap = next;
+}
+
+// appends `n` bytes with one copy
+export fn bytes_add(v: Vec<uint8>*, src: uint8*, n: int64) {
+  var need: int64 = (int64)v->len + n;
+  if (need > MOST) {
+    no_memory();
+  }
+  if ((int64)v->cap < need) {
+    var next: int64 = if ((int64)v->cap * 2 > need) { (int64)v->cap * 2 } else { need };
+    next = if (next > MOST) { MOST } else { next };
+    var block: uint8* = grab(next);
+    if (v->len > 0) {
+      mem_copy((cstring)block, (cstring)v->data, (int64)v->len);
+    }
+    if (v->data != 0) {
+      free(v->data);
+    }
+    v->data = block;
+    v->cap = (int32)next;
+  }
+  mem_copy((cstring)v->data + v->len, (cstring)src, n);
+  v->len = v->len + (int32)n;
+}
+
+export struct Vec<T> {
+  data: T*;
+  len: int32;
+  cap: int32;
+
+  method push(x: T) -> int32 {
+    if (this.len == this.cap) {
+      vec_grow((rawptr*)&this.data, this.len, &this.cap, sizeof(T));
+    }
+    this.data[this.len] = x;
+    this.len = this.len + 1;
+    return this.len - 1;
+  }
+
+  method release() {
+    if (this.data != 0) {
+      free(this.data);
+    }
+    this.data = 0;
+    this.len = 0;
+    this.cap = 0;
+  }
+}

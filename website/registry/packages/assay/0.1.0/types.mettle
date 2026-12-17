@@ -1,0 +1,118 @@
+// the types a script can name and how many words each takes
+import "assay/program";
+
+export const TY_VOID: int32 = 0;
+export const TY_BOOL: int32 = 1;
+export const TY_CHAR: int32 = 2;
+export const TY_I8: int32 = 3;
+export const TY_I16: int32 = 4;
+export const TY_I32: int32 = 5;
+export const TY_I64: int32 = 6;
+export const TY_U8: int32 = 7;
+export const TY_U16: int32 = 8;
+export const TY_U32: int32 = 9;
+export const TY_U64: int32 = 10;
+export const TY_STR: int32 = 11;
+export const TY_BYTES: int32 = 12;
+export const TY_LIT: int32 = 13;
+export const TY_SHAPE: int32 = 16;
+
+export fn is_int(t: int32) -> bool {
+  return t >= TY_CHAR && t <= TY_U64;
+}
+
+export fn is_signed(t: int32) -> bool {
+  return t >= TY_I8 && t <= TY_I64;
+}
+
+export fn bits(t: int32) -> int32 {
+  if (t == TY_CHAR || t == TY_I8 || t == TY_U8 || t == TY_BOOL) { return 8; }
+  if (t == TY_I16 || t == TY_U16) { return 16; }
+  if (t == TY_I32 || t == TY_U32) { return 32; }
+  return 64;
+}
+
+export fn is_pointer(t: int32) -> bool {
+  return t >= TY_SHAPE && (t - TY_SHAPE) % 2 == 0;
+}
+
+// a struct reached through a field, which only a further field access may use
+export fn is_place(t: int32) -> bool {
+  return t >= TY_SHAPE && (t - TY_SHAPE) % 2 == 1;
+}
+
+export fn shape_of(t: int32) -> int32 {
+  return (t - TY_SHAPE) / 2;
+}
+
+export fn words(t: int32) -> int32 {
+  if (t == TY_VOID) { return 0; }
+  if (t == TY_STR || t == TY_BYTES) { return 2; }
+  return 1;
+}
+
+fn find_shape(name: string, h: AssayHost*) -> int32 {
+  for i in 0..h.shapes.len {
+    if (h.shapes.data[i].name == name) {
+      return (int32)i;
+    }
+  }
+  return -1;
+}
+
+// the type a Mettle type name stands for, or -1
+export fn type_named(name: string, h: AssayHost*) -> int32 {
+  if (name == "void") { return TY_VOID; }
+  if (name == "bool") { return TY_BOOL; }
+  if (name == "char") { return TY_CHAR; }
+  if (name == "int8") { return TY_I8; }
+  if (name == "int16") { return TY_I16; }
+  if (name == "int32") { return TY_I32; }
+  if (name == "int64") { return TY_I64; }
+  if (name == "uint8") { return TY_U8; }
+  if (name == "uint16") { return TY_U16; }
+  if (name == "uint32") { return TY_U32; }
+  if (name == "uint64") { return TY_U64; }
+  if (name == "string") { return TY_STR; }
+  if (name == "uint8[]") { return TY_BYTES; }
+  if (name.length > 1 && name[name.length - 1] == '*') {
+    var k: int32 = find_shape(str_from_bytes(name.chars, name.length - 1), h);
+    return if (k < 0) { -1 } else { TY_SHAPE + 2 * k };
+  }
+  var k: int32 = find_shape(name, h);
+  return if (k < 0) { -1 } else { TY_SHAPE + 2 * k + 1 };
+}
+
+export fn type_text(t: int32, h: AssayHost*) -> string {
+  if (t >= TY_SHAPE) {
+    var name: string = h.shapes.data[shape_of(t)].name;
+    return if (is_pointer(t)) { "{name}*" } else { name };
+  }
+  return switch (t) {
+    case 0: "void",
+    case 1: "bool",
+    case 2: "char",
+    case 3: "int8",
+    case 4: "int16",
+    case 5: "int32",
+    case 6: "int64",
+    case 7: "uint8",
+    case 8: "uint16",
+    case 9: "uint32",
+    case 10: "uint64",
+    case 11: "string",
+    case 12: "uint8[]",
+    default: "a number",
+  };
+}
+
+// whether a number fits a type
+export fn fits(v: int64, t: int32) -> bool {
+  if (t == TY_I8) { return v >= -128 && v <= 127; }
+  if (t == TY_I16) { return v >= -32768 && v <= 32767; }
+  if (t == TY_I32) { return v >= -2147483648 && v <= 2147483647; }
+  if (t == TY_U8 || t == TY_CHAR) { return v >= 0 && v <= 255; }
+  if (t == TY_U16) { return v >= 0 && v <= 65535; }
+  if (t == TY_U32) { return v >= 0 && v <= 4294967295; }
+  return true;
+}

@@ -1,0 +1,231 @@
+// the compiled form of a script and what the host offers it
+import "assay/vec";
+
+export const OP_MOVE: int32 = 1;
+export const OP_MOVE2: int32 = 2;
+export const OP_INT: int32 = 3;
+export const OP_CONST: int32 = 4;
+export const OP_STR: int32 = 5;
+export const OP_GGET: int32 = 6;
+export const OP_GGET2: int32 = 7;
+export const OP_GSET: int32 = 8;
+export const OP_GSET2: int32 = 9;
+export const OP_ADD: int32 = 10;
+export const OP_SUB: int32 = 11;
+export const OP_MUL: int32 = 12;
+export const OP_DIV: int32 = 13;
+export const OP_DIVU: int32 = 14;
+export const OP_REM: int32 = 15;
+export const OP_REMU: int32 = 16;
+export const OP_AND: int32 = 17;
+export const OP_OR: int32 = 18;
+export const OP_XOR: int32 = 19;
+export const OP_SHL: int32 = 20;
+export const OP_SHR: int32 = 21;
+export const OP_SHRU: int32 = 22;
+export const OP_SHL32: int32 = 23;
+export const OP_SHR32: int32 = 24;
+export const OP_SHRU32: int32 = 25;
+export const OP_ADDI: int32 = 26;
+export const OP_NEG: int32 = 27;
+export const OP_BNOT: int32 = 28;
+export const OP_NOT: int32 = 29;
+export const OP_SX8: int32 = 30;
+export const OP_SX16: int32 = 31;
+export const OP_SX32: int32 = 32;
+export const OP_ZX8: int32 = 33;
+export const OP_ZX16: int32 = 34;
+export const OP_ZX32: int32 = 35;
+export const OP_EQ: int32 = 36;
+export const OP_NE: int32 = 37;
+export const OP_LT: int32 = 38;
+export const OP_LE: int32 = 39;
+export const OP_LTU: int32 = 40;
+export const OP_LEU: int32 = 41;
+export const OP_STREQ: int32 = 42;
+export const OP_STRNE: int32 = 43;
+export const OP_JMP: int32 = 44;
+export const OP_LOOP: int32 = 45;
+export const OP_JT: int32 = 46;
+export const OP_JF: int32 = 47;
+export const OP_JEQ: int32 = 48;
+export const OP_JNE: int32 = 49;
+export const OP_JLT: int32 = 50;
+export const OP_JLE: int32 = 51;
+export const OP_JLTU: int32 = 52;
+export const OP_JLEU: int32 = 53;
+export const OP_CALL: int32 = 54;
+export const OP_HOST: int32 = 55;
+export const OP_RET: int32 = 56;
+export const OP_RET2: int32 = 57;
+export const OP_RET0: int32 = 58;
+export const OP_LD8S: int32 = 59;
+export const OP_LD8U: int32 = 60;
+export const OP_LD16S: int32 = 61;
+export const OP_LD16U: int32 = 62;
+export const OP_LD32S: int32 = 63;
+export const OP_LD32U: int32 = 64;
+export const OP_LD64: int32 = 65;
+export const OP_LDPTR: int32 = 66;
+export const OP_LDSTR: int32 = 67;
+export const OP_LDBYTES: int32 = 68;
+export const OP_ADDR: int32 = 69;
+export const OP_ST8: int32 = 70;
+export const OP_ST16: int32 = 71;
+export const OP_ST32: int32 = 72;
+export const OP_ST64: int32 = 73;
+export const OP_STPTR: int32 = 74;
+export const OP_STSTR: int32 = 75;
+export const OP_STBYTES: int32 = 76;
+export const OP_IDX: int32 = 77;
+export const OP_SETIDX: int32 = 78;
+export const OP_END: int32 = 79;
+export const OP_ANDI: int32 = 80;
+export const OP_ORI: int32 = 81;
+export const OP_XORI: int32 = 82;
+export const OP_SHLI: int32 = 83;
+export const OP_SHRI: int32 = 84;
+export const OP_SHRUI: int32 = 85;
+export const OP_IDXK: int32 = 86;
+export const OP_JEQI: int32 = 87;
+export const OP_JNEI: int32 = 88;
+export const OP_JLTI: int32 = 89;
+export const OP_JLEI: int32 = 90;
+export const OP_JGTI: int32 = 91;
+export const OP_JGEI: int32 = 92;
+export const OP_SHL8: int32 = 93;
+export const OP_SHL16: int32 = 94;
+export const OP_SHR8: int32 = 95;
+export const OP_SHR16: int32 = 96;
+export const OP_SHRU8: int32 = 97;
+export const OP_SHRU16: int32 = 98;
+export const OP_NEXT: int32 = 99;
+export const OP_NEXTU: int32 = 100;
+// jumps back to the top of a while loop that charge one unit of fuel when taken
+export const OP_BT: int32 = 101;
+export const OP_BF: int32 = 102;
+export const OP_BEQ: int32 = 103;
+export const OP_BNE: int32 = 104;
+export const OP_BLT: int32 = 105;
+export const OP_BLE: int32 = 106;
+export const OP_BLTU: int32 = 107;
+export const OP_BLEU: int32 = 108;
+export const OP_BEQI: int32 = 109;
+export const OP_BNEI: int32 = 110;
+export const OP_BLTI: int32 = 111;
+export const OP_BLEI: int32 = 112;
+export const OP_BGTI: int32 = 113;
+export const OP_BGEI: int32 = 114;
+export const OP_TMARK: int32 = 115;
+export const OP_TDROP: int32 = 116;
+export const OP_TBEGIN: int32 = 117;
+export const OP_TADDK: int32 = 118;
+export const OP_TADDS: int32 = 119;
+export const OP_TADDI: int32 = 120;
+export const OP_TADDU: int32 = 121;
+export const OP_TADDC: int32 = 122;
+export const OP_TADDB: int32 = 123;
+
+export struct AssayIns {
+  op: int32;
+  a: int32;
+  b: int32;
+  c: int32;
+}
+
+// one field of a host struct as the shape generator writes it
+export struct AssayField {
+  name: string;
+  kind: string;
+  offset: int64;
+  size: int64;
+}
+
+export struct AssayShape {
+  name: string;
+  size: int64;
+  fields: AssayField*;
+  count: int64;
+}
+
+// a host function a script may call; call reads its arguments from the words and writes its
+// result over them
+export struct AssayGive {
+  name: string;
+  params: string;
+  result: string;
+  call: fn(int64*) -> void;
+}
+
+// where an open function looks for the machine and the script function that replace it
+export struct AssayPatch {
+  owner: rawptr;
+  index: int32;
+}
+
+export struct AssayOpen {
+  name: string;
+  params: string;
+  result: string;
+  slot: AssayPatch*;
+}
+
+export struct AssayHost {
+  gives: Vec<AssayGive>;
+  shapes: Vec<AssayShape>;
+  opens: Vec<AssayOpen>;
+}
+
+export struct AssayFunc {
+  name: string;
+  at: int32;
+  slots: int32;
+  params: int32;
+  result: int32;
+  types: int32;
+  count: int32;
+  ret: int32;
+}
+
+export struct AssayScript {
+  file: string;
+  code: Vec<AssayIns>;
+  lines: Vec<int32>;
+  consts: Vec<int64>;
+  bytes: Vec<uint8>;
+  funcs: Vec<AssayFunc>;
+  types: Vec<int32>;
+  bound: Vec<int32>;
+  globals: int32;
+  init: int32;
+}
+
+export fn script_release(p: AssayScript*) {
+  p.code.release();
+  p.lines.release();
+  p.consts.release();
+  p.bytes.release();
+  p.funcs.release();
+  p.types.release();
+  p.bound.release();
+  p.globals = 0;
+  p.init = -1;
+}
+
+struct AssayRaw {
+  data: uint8*;
+  length: int64;
+}
+
+// a host struct field of type uint8[], read through a pointer
+export struct AssayBytes {
+  v: uint8[];
+}
+
+// the n bytes at p as a uint8[]
+export fn bytes_at(p: uint8*, n: int64) -> uint8[] {
+  var r: AssayRaw;
+  r.data = p;
+  r.length = n;
+  return ((AssayBytes*)(rawptr)&r).v;
+}

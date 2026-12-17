@@ -1,0 +1,214 @@
+// generators that write the glue between Mettle code and scripts
+import "std/meta";
+
+fn is_int_name(t: string) -> bool {
+  return t == "int8" || t == "int16" || t == "int32" || t == "int64" || t == "uint8"
+    || t == "uint16" || t == "uint32" || t == "uint64" || t == "char";
+}
+
+fn is_struct_pointer(t: string) -> bool {
+  if (t.length < 2 || t[t.length - 1] != '*') {
+    return false;
+  }
+  var c: char = t[0];
+  return c >= 'A' && c <= 'Z';
+}
+
+fn reachable(t: string) -> bool {
+  return is_int_name(t) || t == "bool" || t == "string" || t == "uint8[]" || is_struct_pointer(t);
+}
+
+fn words(t: string) -> int64 {
+  if (t == "void") { return 0; }
+  if (t == "string" || t == "uint8[]") { return 2; }
+  return 1;
+}
+
+// the statements that write value `v` of type t into a[k]
+fn put(t: string, v: string, k: int64) -> string {
+  if (t == "string") {
+    return "a[{k}] = (int64)(rawptr){v}.chars;\n  a[{k + 1}] = {v}.length;\n";
+  }
+  if (t == "uint8[]") {
+    return "a[{k}] = (int64)(rawptr){v}.data;\n  a[{k + 1}] = {v}.length;\n";
+  }
+  if (t == "bool") {
+    return "a[{k}] = if ({v}) {{ 1 } else {{ 0 };\n";
+  }
+  if (is_struct_pointer(t)) {
+    return "a[{k}] = (int64)(rawptr){v};\n";
+  }
+  return "a[{k}] = (int64){v};\n";
+}
+
+// the statements that declare `name` of type t from the words at a[k]
+fn take(t: string, name: string, k: int64) -> string {
+  if (t == "string") {
+    return "var {name}: string = str_from_bytes((cstring)a[{k}], a[{k + 1}]);\n";
+  }
+  if (t == "uint8[]") {
+    return "var {name}: uint8[] = bytes_at((uint8*)(rawptr)a[{k}], a[{k + 1}]);\n";
+  }
+  if (t == "bool") {
+    return "var {name}: bool = a[{k}] != 0;\n";
+  }
+  if (is_struct_pointer(t)) {
+    return "var {name}: {t} = ({t})(rawptr)a[{k}];\n";
+  }
+  return "var {name}: {t} = ({t})a[{k}];\n";
+}
+
+fn holds(name: string) -> string {
+  return "@rule fn {name}_holds(p: Program) -> Verdict {{\n  return verdict_pass();\n}\n";
+}
+
+fn checked(f: FunctionInfo) -> string {
+  for i in 0..f.params.length {
+    if (!reachable(f.params[i].type_name)) {
+      return "{f.params[i].name} is {f.params[i].type_name}, which a script cannot hold";
+    }
+  }
+  if (f.return_type != "void" && !reachable(f.return_type)) {
+    return "{f.name} gives {f.return_type}, which a script cannot hold";
+  }
+  return "";
+}
+
+fn type_names(f: FunctionInfo) -> string {
+  var t: Text;
+  for i in 0..f.params.length {
+    if (i > 0) {
+      text_add(&t, ",");
+    }
+    text_add(&t, f.params[i].type_name);
+  }
+  return text_done(&t);
+}
+
+// lets scripts call the function; NAME__give() gives the entry for assay_give
+@generate export fn give(f: FunctionInfo) -> Generated {
+  var why: string = checked(f);
+  if (why.length > 0) {
+    return refuse(why);
+  }
+  var t: Text;
+  text_add(&t, "{signature_text(f.name, f)} {{\n  ");
+  if (f.return_type != "void") {
+    text_add(&t, "return ");
+  }
+  text_add(&t, "{f.inner_name}({arguments_text(f)});\n}\n");
+  text_add(&t, "export fn {f.name}__thunk(a: int64*) {{\n");
+  var k: int64 = 0;
+  for i in 0..f.params.length {
+    text_add(&t, "  {take(f.params[i].type_name, "p{i}", k)}");
+    k = k + words(f.params[i].type_name);
+  }
+  var args: Text;
+  for i in 0..f.params.length {
+    if (i > 0) {
+      text_add(&args, ", ");
+    }
+    text_add(&args, "p{i}");
+  }
+  var call: string = "{f.inner_name}({text_done(&args)})";
+  if (f.return_type == "void") {
+    text_add(&t, "  {call};\n}\n");
+  } else {
+    text_add(&t, "  var r: {f.return_type} = {call};\n  {put(f.return_type, "r", 0)}}\n");
+  }
+  text_add(&t, "export fn {f.name}__give() -> AssayGive {{\n  var g: AssayGive;\n");
+  text_add(&t, "  g.name = \"{f.name}\";\n  g.params = \"{type_names(f)}\";\n");
+  text_add(&t, "  g.result = \"{f.return_type}\";\n  g.call = &{f.name}__thunk;\n");
+  text_add(&t, "  return g;\n}\n");
+  text_add(&t, holds("{f.name}__give"));
+  return generated_as(f.name, text_done(&t));
+}
+
+// lets a script replace the function; NAME__open() gives the entry for assay_open
+@generate export fn open(f: FunctionInfo) -> Generated {
+  var why: string = checked(f);
+  if (why.length > 0) {
+    return refuse(why);
+  }
+  var n: int64 = words(f.return_type);
+  for i in 0..f.params.length {
+    n = n + words(f.params[i].type_name);
+  }
+  if (n < words(f.return_type)) {
+    n = words(f.return_type);
+  }
+  if (n < 1) {
+    n = 1;
+  }
+  var t: Text;
+  var void: bool = f.return_type == "void";
+  var params: Text;
+  for i in 0..f.params.length {
+    if (i > 0) {
+      text_add(&params, ", ");
+    }
+    text_add(&params, "{f.params[i].name}: {f.params[i].type_name}");
+  }
+  var inside: string = text_done(&params);
+  var out: string = if (void) { "" } else { ", out: {f.return_type}*" };
+  if (f.params.length == 0 && !void) {
+    out = "out: {f.return_type}*";
+  }
+  text_add(&t, "export var {f.name}__patch: AssayPatch;\n");
+  text_add(&t, "@noinline fn {f.name}__script({inside}{out}) -> bool {{\n");
+  text_add(&t, "  var a: int64[{n}];\n");
+  var k: int64 = 0;
+  for i in 0..f.params.length {
+    text_add(&t, "  {put(f.params[i].type_name, f.params[i].name, k)}");
+    k = k + words(f.params[i].type_name);
+  }
+  var run: string = "assay_run({f.name}__patch.owner, {f.name}__patch.index, &a[0])";
+  text_add(&t, "  if (!{run}) {{\n    return false;\n  }\n");
+  if (!void) {
+    text_add(&t, "  {take(f.return_type, "r", 0)}  *out = r;\n");
+  }
+  text_add(&t, "  return true;\n}\n");
+  text_add(&t, "@inline {signature_text(f.name, f)} {{\n");
+  text_add(&t, "  if ({f.name}__patch.owner != 0) {{\n");
+  var args: string = arguments_text(f);
+  if (void) {
+    text_add(&t, "    if ({f.name}__script({args})) {{\n      return;\n    }\n");
+  } else {
+    var comma: string = if (f.params.length > 0) { ", " } else { "" };
+    text_add(&t, "    var r: {f.return_type};\n");
+    text_add(&t, "    if ({f.name}__script({args}{comma}&r)) {{\n      return r;\n    }\n");
+  }
+  text_add(&t, "  }\n  ");
+  if (!void) {
+    text_add(&t, "return ");
+  }
+  text_add(&t, "{f.inner_name}({args});\n}\n");
+  text_add(&t, "export fn {f.name}__open() -> AssayOpen {{\n  var o: AssayOpen;\n");
+  text_add(&t, "  o.name = \"{f.name}\";\n  o.params = \"{type_names(f)}\";\n");
+  text_add(&t, "  o.result = \"{f.return_type}\";\n  o.slot = &{f.name}__patch;\n");
+  text_add(&t, "  return o;\n}\n");
+  text_add(&t, holds("{f.name}__open"));
+  return generated_as(f.name, text_done(&t));
+}
+
+// lets scripts read and store the struct's fields; NAME__shape() gives the entry for
+// assay_shape
+@generate export fn shape(t: TypeInfo) -> Generated {
+  var o: Text;
+  text_add(&o, "export const {t.name}__fields: AssayField[{t.fields.length}] = [\n");
+  for i in 0..t.fields.length {
+    var f: FieldInfo = t.fields[i];
+    if (i > 0) {
+      text_add(&o, ",\n");
+    }
+    var at: string = "offset: {f.offset}, size: {f.size}";
+    text_add(&o, "  {{name: \"{f.name}\", kind: \"{f.type_name}\", {at}}");
+  }
+  text_add(&o, "\n];\n");
+  text_add(&o, "export fn {t.name}__shape() -> AssayShape {{\n  var s: AssayShape;\n");
+  text_add(&o, "  s.name = \"{t.name}\";\n  s.size = {t.size};\n");
+  text_add(&o, "  s.fields = &{t.name}__fields[0];\n  s.count = {t.fields.length};\n");
+  text_add(&o, "  return s;\n}\n");
+  text_add(&o, holds("{t.name}__shape"));
+  return generated(text_done(&o));
+}

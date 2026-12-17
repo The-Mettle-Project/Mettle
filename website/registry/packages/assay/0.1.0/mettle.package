@@ -1,0 +1,7 @@
+name = assay
+version = 0.1.0
+description = A scripting language that Mettle programs embed for patches, plugins and config
+license = Apache-2.0
+source = https://github.com/Lex-Dellimere/Assay
+compiler = 0.18.0
+platforms = linux

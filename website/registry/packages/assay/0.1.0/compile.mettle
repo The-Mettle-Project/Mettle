@@ -1,0 +1,2800 @@
+// checks a script against the host and writes its bytecode
+import "std/conv";
+import "assay/vec";
+import "assay/lex";
+import "assay/program";
+import "assay/types";
+
+const N_NUM: int32 = 1;
+const N_CHAR: int32 = 2;
+const N_STR: int32 = 3;
+const N_BOOL: int32 = 4;
+const N_NAME: int32 = 5;
+const N_BIN: int32 = 6;
+const N_UNARY: int32 = 7;
+const N_CAST: int32 = 8;
+const N_CALL: int32 = 9;
+const N_FIELD: int32 = 10;
+const N_INDEX: int32 = 11;
+const N_FMT: int32 = 12;
+const N_PIECE: int32 = 13;
+const N_IF: int32 = 14;
+const N_SWITCH: int32 = 15;
+const N_ARM: int32 = 16;
+const N_ENTRY: int32 = 17;
+const N_SPEC: int32 = 18;
+const N_METHOD: int32 = 19;
+
+struct AssayNode {
+  kind: int32;
+  deep: int32;
+  tok: int32;
+  a: int32;
+  b: int32;
+  next: int32;
+  num: int64;
+}
+
+// big marks a number typed uint64 and long marks one typed int64 whose value fits int32
+struct AssayVal {
+  ty: int32;
+  src: int32;
+  reg: int32;
+  lit: bool;
+  big: bool;
+  long: bool;
+  num: int64;
+}
+
+struct AssayArms {
+  hint: int32;
+  ty: int32;
+  lits: Vec<AssayVal>;
+  at: Vec<int32>;
+}
+
+struct AssayLocal {
+  name: string;
+  ty: int32;
+  slot: int32;
+  fixed: bool;
+}
+
+struct AssayGlobal {
+  name: string;
+  ty: int32;
+  slot: int32;
+  fixed: bool;
+  init: int32;
+  tok: int32;
+}
+
+struct AssayComp {
+  src: string;
+  file: string;
+  toks: AssayTok*;
+  pos: int32;
+  host: AssayHost*;
+  prog: AssayScript*;
+  nodes: Vec<AssayNode>;
+  locals: Vec<AssayLocal>;
+  globals: Vec<AssayGlobal>;
+  heads: Vec<int32>;
+  jumps: Vec<int32>;
+  breaks: Vec<int32>;
+  conts: Vec<int32>;
+  loop_breaks: int32;
+  loop_conts: int32;
+  in_loop: bool;
+  in_switch: bool;
+  hint: int32;
+  mark: int32;
+  top: int32;
+  most: int32;
+  ret: int32;
+  nest: int32;
+  failed: bool;
+  error: string;
+}
+
+// how deep expressions and blocks may nest, which bounds the compiler's own recursion
+const MOST_NEST: int32 = 256;
+
+fn fail(c: AssayComp*, at: int32, msg: string) {
+  if (c.failed) {
+    return;
+  }
+  var t: AssayTok = c.toks[at];
+  c.failed = true;
+  c.error = "{c.file}:{t.line}:{t.col}: {msg}";
+}
+
+fn peek(c: AssayComp*) -> int32 {
+  return c.toks[c.pos].kind;
+}
+
+fn text(c: AssayComp*, at: int32) -> string {
+  var t: AssayTok = c.toks[at];
+  return str_from_bytes(c.src.chars + t.start, t.len);
+}
+
+fn accept(c: AssayComp*, kind: int32) -> bool {
+  if (peek(c) == kind) {
+    c.pos = c.pos + 1;
+    return true;
+  }
+  return false;
+}
+
+fn expect(c: AssayComp*, kind: int32, what: string) -> bool {
+  if (accept(c, kind)) {
+    return true;
+  }
+  if (peek(c) == T_INC || peek(c) == T_DEC) {
+    fail(c, c.pos, "++ and -- are statements, so they give no value to use here");
+    return false;
+  }
+  fail(c, c.pos, "expected {what} here");
+  return false;
+}
+
+fn name_tok(c: AssayComp*) -> int32 {
+  if (peek(c) != T_NAME) {
+    fail(c, c.pos, "expected a name here");
+    return -1;
+  }
+  c.pos = c.pos + 1;
+  return c.pos - 1;
+}
+
+fn emit(c: AssayComp*, op: int32, a: int32, b: int32, x: int32) -> int32 {
+  var i: AssayIns;
+  i.op = op;
+  i.a = a;
+  i.b = b;
+  i.c = x;
+  var back: bool = op == OP_LOOP || op == OP_NEXT || op == OP_NEXTU;
+  var at: int32 = if (back && c.pos > 0) { c.pos - 1 } else { c.pos };
+  c.prog.lines.push(c.toks[at].line);
+  return c.prog.code.push(i);
+}
+
+fn here(c: AssayComp*) -> int32 {
+  return c.prog.code.len;
+}
+
+fn patch(c: AssayComp*, from: int32, to: int32) {
+  for i in from..c.jumps.len {
+    c.prog.code.data[c.jumps.data[i]].c = to;
+  }
+  c.jumps.len = from;
+}
+
+fn tmp(c: AssayComp*, n: int32) -> int32 {
+  var r: int32 = c.top;
+  c.top = c.top + n;
+  if (c.top > c.most) {
+    c.most = c.top;
+  }
+  return r;
+}
+
+fn dest(c: AssayComp*, want: int32, n: int32) -> int32 {
+  return if (want >= 0) { want } else { tmp(c, n) };
+}
+
+fn node(c: AssayComp*, kind: int32, tok: int32, a: int32, b: int32) -> int32 {
+  var n: AssayNode;
+  n.kind = kind;
+  n.tok = tok;
+  n.a = a;
+  n.b = b;
+  n.next = -1;
+  n.deep = 1;
+  if (a >= 0 && c.nodes.data[a].deep >= n.deep) {
+    n.deep = c.nodes.data[a].deep + 1;
+  }
+  if (b >= 0 && c.nodes.data[b].deep >= n.deep) {
+    n.deep = c.nodes.data[b].deep + 1;
+  }
+  if (n.deep > MOST_NEST) {
+    fail(c, tok, "an expression nested deeper than {MOST_NEST}");
+  }
+  return c.nodes.push(n);
+}
+
+fn parse_type(c: AssayComp*) -> int32 {
+  var at: int32 = name_tok(c);
+  if (at < 0) {
+    return -1;
+  }
+  var name: string = text(c, at);
+  if (accept(c, T_STAR)) {
+    name = "{name}*";
+  } else if (accept(c, T_LBRACK)) {
+    if (!expect(c, T_RBRACK, "]")) {
+      return -1;
+    }
+    name = "{name}[]";
+  }
+  var t: int32 = type_named(name, c.host);
+  if (t < 0 || is_place(t)) {
+    fail(c, at, "no type a script can hold is named {name}");
+    return -1;
+  }
+  return t;
+}
+
+fn deeper(c: AssayComp*) -> bool {
+  c.nest = c.nest + 1;
+  if (c.nest > MOST_NEST) {
+    fail(c, c.pos, "code nested deeper than {MOST_NEST}");
+    return false;
+  }
+  return true;
+}
+
+fn parse_expr(c: AssayComp*, least: int32) -> int32 {
+  var n: int32 = if (deeper(c)) { parse_level(c, least) } else { -1 };
+  c.nest = c.nest - 1;
+  return n;
+}
+
+fn unary(c: AssayComp*) -> int32 {
+  var n: int32 = if (deeper(c)) { unary_level(c) } else { -1 };
+  c.nest = c.nest - 1;
+  return n;
+}
+
+fn block(c: AssayComp*) -> bool {
+  var done: bool = if (deeper(c)) { block_level(c) } else { false };
+  c.nest = c.nest - 1;
+  return done;
+}
+
+fn prec(kind: int32) -> int32 {
+  return switch (kind) {
+    case T_OR: 2,
+    case T_AND: 3,
+    case T_PIPE: 4,
+    case T_CARET: 5,
+    case T_AMP: 6,
+    case T_EQ: 7,
+    case T_NE: 7,
+    case T_LT: 8,
+    case T_LE: 8,
+    case T_GT: 8,
+    case T_GE: 8,
+    case T_SHL: 9,
+    case T_SHR: 9,
+    case T_PLUS: 10,
+    case T_MINUS: 10,
+    case T_STAR: 11,
+    case T_SLASH: 11,
+    case T_PERCENT: 11,
+    default: 0,
+  };
+}
+
+fn is_cast(c: AssayComp*) -> bool {
+  if (peek(c) != T_LPAREN || c.toks[c.pos + 1].kind != T_NAME) {
+    return false;
+  }
+  if (c.toks[c.pos + 2].kind != T_RPAREN) {
+    return false;
+  }
+  var t: int32 = type_named(text(c, c.pos + 1), c.host);
+  return is_int(t);
+}
+
+fn primary(c: AssayComp*) -> int32 {
+  var at: int32 = c.pos;
+  var k: int32 = peek(c);
+  if (k == T_INT || k == T_CHAR) {
+    c.pos = c.pos + 1;
+    var n: int32 = node(c, if (k == T_INT) { N_NUM } else { N_CHAR }, at, -1, -1);
+    c.nodes.data[n].num = c.toks[at].num;
+    return n;
+  }
+  if (k == T_STR) {
+    c.pos = c.pos + 1;
+    return node(c, N_STR, at, -1, -1);
+  }
+  if (k == T_FMT) {
+    return format(c);
+  }
+  if (k == T_IF) {
+    return if_value(c);
+  }
+  if (k == T_SWITCH) {
+    return switch_value(c);
+  }
+  if (k == T_TRUE || k == T_FALSE) {
+    c.pos = c.pos + 1;
+    var n: int32 = node(c, N_BOOL, at, -1, -1);
+    c.nodes.data[n].num = if (k == T_TRUE) { 1 } else { 0 };
+    return n;
+  }
+  if (k == T_NAME) {
+    c.pos = c.pos + 1;
+    if (!accept(c, T_LPAREN)) {
+      return node(c, N_NAME, at, -1, -1);
+    }
+    var call: int32 = node(c, N_CALL, at, -1, -1);
+    return if (arguments(c, call, false)) { call } else { -1 };
+  }
+  if (accept(c, T_LPAREN)) {
+    var inner: int32 = parse_expr(c, 1);
+    if (!expect(c, T_RPAREN, ")")) {
+      return -1;
+    }
+    return inner;
+  }
+  fail(c, at, "expected a value here");
+  return -1;
+}
+
+// a string with expressions whose pieces and expressions chain through next from a
+fn format(c: AssayComp*) -> int32 {
+  var f: int32 = node(c, N_FMT, c.pos, -1, -1);
+  c.pos = c.pos + 1;
+  var last: int32 = -1;
+  while (!accept(c, T_FMT_END)) {
+    var part: int32 = -1;
+    if (peek(c) == T_PIECE) {
+      part = node(c, N_PIECE, c.pos, -1, -1);
+      c.pos = c.pos + 1;
+    } else {
+      var at: int32 = c.pos;
+      c.pos = c.pos + 1;
+      if (peek(c) == T_HOLE_END) {
+        fail(c, at, "a string holds an empty {{}");
+        return -1;
+      }
+      part = parse_expr(c, 1);
+      if (part < 0) {
+        return -1;
+      }
+      if (peek(c) == T_SPEC) {
+        var spec: int32 = node(c, N_SPEC, c.pos, -1, -1);
+        c.nodes.data[part].next = spec;
+        c.pos = c.pos + 1;
+      }
+      if (!expect(c, T_HOLE_END, "}")) {
+        return -1;
+      }
+    }
+    if (last < 0) {
+      c.nodes.data[f].a = part;
+    } else {
+      c.nodes.data[last].next = part;
+    }
+    last = part;
+    if (c.nodes.data[part].next >= 0) {
+      last = c.nodes.data[part].next;
+    }
+  }
+  return f;
+}
+
+// reads [[fill]align][0][width][type] into the word the text ops take with the width in the low
+// byte and above it two bits of align then bits for zero and base and upper case and the fill
+fn parse_spec(c: AssayComp*, at: int32, ty: int32) -> int32 {
+  var t: AssayTok = c.toks[at];
+  var f: string = str_from_bytes(c.src.chars + t.start, t.len);
+  var i: int64 = 0;
+  var fill: int32 = 0;
+  var align: int32 = 0;
+  var zero: int32 = 0;
+  var width: int32 = 0;
+  var base: int32 = 0;
+  var upper: int32 = 0;
+  if (f.length >= 2 && (f[1] == '<' || f[1] == '>' || f[1] == '^')) {
+    fill = (int32)(uint8)f[0];
+    i = 1;
+  }
+  if (i < f.length && (f[i] == '<' || f[i] == '>' || f[i] == '^')) {
+    align = if (f[i] == '<') { 1 } else if (f[i] == '>') { 2 } else { 3 };
+    i = i + 1;
+  }
+  if (i < f.length && f[i] == '0') {
+    zero = 1;
+    i = i + 1;
+  }
+  while (i < f.length && f[i] >= '0' && f[i] <= '9') {
+    width = width * 10 + (int32)(f[i] - '0');
+    if (width > 255) {
+      fail(c, at, "a format is at most 255 wide");
+      return 0;
+    }
+    i = i + 1;
+  }
+  if (i < f.length && (f[i] == 'x' || f[i] == 'X' || f[i] == 'b' || f[i] == 'o')) {
+    base = if (f[i] == 'b') { 2 } else if (f[i] == 'o') { 3 } else { 1 };
+    upper = if (f[i] == 'X') { 1 } else { 0 };
+    i = i + 1;
+    if (!is_int(ty) || ty == TY_CHAR) {
+      fail(c, at, "x, X, b and o format integers");
+      return 0;
+    }
+  }
+  if (i < f.length) {
+    fail(c, at, "a format is [[fill]align][0][width][x|X|b|o]");
+    return 0;
+  }
+  return width | align << 8 | zero << 10 | base << 11 | upper << 13 | fill << 14;
+}
+
+fn arm(c: AssayComp*) -> int32 {
+  if (!accept(c, T_LBRACE)) {
+    return parse_expr(c, 1);
+  }
+  var e: int32 = parse_expr(c, 1);
+  if (e < 0 || !expect(c, T_RBRACE, "}")) {
+    return -1;
+  }
+  return e;
+}
+
+// an if used as a value keeps its else arm in num
+fn if_value(c: AssayComp*) -> int32 {
+  var at: int32 = c.pos;
+  c.pos = c.pos + 1;
+  var cond: int32 = parse_expr(c, 1);
+  if (cond < 0) {
+    return -1;
+  }
+  var yes: int32 = arm(c);
+  if (yes < 0) {
+    return -1;
+  }
+  if (!accept(c, T_ELSE)) {
+    fail(c, at, "an if used as a value needs an else");
+    return -1;
+  }
+  var no: int32 = if (peek(c) == T_IF) { parse_expr(c, 1) } else { arm(c) };
+  if (no < 0) {
+    return -1;
+  }
+  var n: int32 = node(c, N_IF, at, cond, yes);
+  c.nodes.data[n].num = (int64)no;
+  return n;
+}
+
+// the entries of one case chained through next where a holds a value and b the end of a range
+fn case_entries(c: AssayComp*) -> int32 {
+  var first: int32 = -1;
+  var last: int32 = -1;
+  while (!c.failed) {
+    var at: int32 = c.pos;
+    var lo: int32 = parse_expr(c, 1);
+    if (lo < 0) {
+      return -1;
+    }
+    var hi: int32 = -1;
+    if (accept(c, T_DOTS)) {
+      hi = parse_expr(c, 1);
+      if (hi < 0) {
+        return -1;
+      }
+    }
+    var e: int32 = node(c, N_ENTRY, at, lo, hi);
+    if (last < 0) {
+      first = e;
+    } else {
+      c.nodes.data[last].next = e;
+    }
+    last = e;
+    if (!accept(c, T_COMMA)) {
+      break;
+    }
+  }
+  return if (c.failed) { -1 } else { first };
+}
+
+// a switch used as a value whose arms chain through next from b with default last
+fn switch_value(c: AssayComp*) -> int32 {
+  var at: int32 = c.pos;
+  c.pos = c.pos + 1;
+  var subject: int32 = parse_expr(c, 1);
+  if (subject < 0 || !expect(c, T_LBRACE, "{{")) {
+    return -1;
+  }
+  var sw: int32 = node(c, N_SWITCH, at, subject, -1);
+  var last: int32 = -1;
+  var fallback: bool = false;
+  while (!accept(c, T_RBRACE)) {
+    if (fallback) {
+      fail(c, c.pos, "default comes last in a switch");
+      return -1;
+    }
+    var arm_at: int32 = c.pos;
+    var entries: int32 = -1;
+    if (accept(c, T_DEFAULT)) {
+      fallback = true;
+    } else if (!expect(c, T_CASE, "case or default")) {
+      return -1;
+    } else {
+      entries = case_entries(c);
+      if (entries < 0) {
+        return -1;
+      }
+    }
+    if (!expect(c, T_COLON, ":")) {
+      return -1;
+    }
+    var value: int32 = parse_expr(c, 1);
+    if (value < 0) {
+      return -1;
+    }
+    var a: int32 = node(c, N_ARM, arm_at, entries, value);
+    if (last < 0) {
+      c.nodes.data[sw].b = a;
+    } else {
+      c.nodes.data[last].next = a;
+    }
+    last = a;
+    if (!accept(c, T_COMMA)) {
+      if (!expect(c, T_RBRACE, "}")) {
+        return -1;
+      }
+      break;
+    }
+  }
+  if (!fallback) {
+    fail(c, at, "a switch used as a value needs a default");
+    return -1;
+  }
+  return sw;
+}
+
+// parses the arguments after ( chained from a or from b when a holds a method's receiver
+fn arguments(c: AssayComp*, call: int32, receiver: bool) -> bool {
+  var last: int32 = -1;
+  if (accept(c, T_RPAREN)) {
+    return true;
+  }
+  while (!c.failed) {
+    var arg: int32 = parse_expr(c, 1);
+    if (arg < 0) {
+      return false;
+    }
+    if (last >= 0) {
+      c.nodes.data[last].next = arg;
+    } else if (receiver) {
+      c.nodes.data[call].b = arg;
+    } else {
+      c.nodes.data[call].a = arg;
+    }
+    last = arg;
+    if (accept(c, T_RPAREN)) {
+      return true;
+    }
+    if (!expect(c, T_COMMA, ", or )")) {
+      return false;
+    }
+  }
+  return false;
+}
+
+fn postfix(c: AssayComp*) -> int32 {
+  var n: int32 = primary(c);
+  while (n >= 0 && !c.failed) {
+    var at: int32 = c.pos;
+    if (accept(c, T_DOT) || accept(c, T_ARROW)) {
+      var f: int32 = name_tok(c);
+      if (f < 0) {
+        return -1;
+      }
+      if (accept(c, T_LPAREN)) {
+        n = node(c, N_METHOD, f, n, -1);
+        if (!arguments(c, n, true)) {
+          return -1;
+        }
+      } else {
+        n = node(c, N_FIELD, f, n, -1);
+      }
+    } else if (accept(c, T_LBRACK)) {
+      var i: int32 = parse_expr(c, 1);
+      if (!expect(c, T_RBRACK, "]")) {
+        return -1;
+      }
+      n = node(c, N_INDEX, at, n, i);
+    } else {
+      break;
+    }
+  }
+  return n;
+}
+
+fn unary_level(c: AssayComp*) -> int32 {
+  var at: int32 = c.pos;
+  var k: int32 = peek(c);
+  if (k == T_INC || k == T_DEC) {
+    fail(c, at, "++ and -- are statements, so two signs go in parentheses as - (-x)");
+    return -1;
+  }
+  if (k == T_MINUS || k == T_BANG || k == T_TILDE) {
+    c.pos = c.pos + 1;
+    var a: int32 = unary(c);
+    if (a < 0) {
+      return -1;
+    }
+    var n: int32 = node(c, N_UNARY, at, a, -1);
+    c.nodes.data[n].num = (int64)k;
+    return n;
+  }
+  if (is_cast(c)) {
+    var t: int32 = type_named(text(c, c.pos + 1), c.host);
+    c.pos = c.pos + 3;
+    var a: int32 = unary(c);
+    if (a < 0) {
+      return -1;
+    }
+    var n: int32 = node(c, N_CAST, at, a, -1);
+    c.nodes.data[n].num = (int64)t;
+    return n;
+  }
+  return postfix(c);
+}
+
+fn parse_level(c: AssayComp*, least: int32) -> int32 {
+  var left: int32 = unary(c);
+  while (left >= 0 && !c.failed) {
+    var k: int32 = peek(c);
+    var p: int32 = prec(k);
+    if (p == 0 || p < least) {
+      break;
+    }
+    var at: int32 = c.pos;
+    c.pos = c.pos + 1;
+    var right: int32 = parse_expr(c, p + 1);
+    if (right < 0) {
+      return -1;
+    }
+    left = node(c, N_BIN, at, left, right);
+    c.nodes.data[left].num = (int64)k;
+  }
+  return if (c.failed) { -1 } else { left };
+}
+
+fn lit(ty: int32, num: int64) -> AssayVal {
+  var v: AssayVal;
+  v.ty = ty;
+  v.src = ty;
+  v.reg = -1;
+  v.lit = true;
+  v.num = num;
+  return v;
+}
+
+fn held(ty: int32, reg: int32) -> AssayVal {
+  var v: AssayVal;
+  v.ty = ty;
+  v.src = ty;
+  v.reg = reg;
+  return v;
+}
+
+fn bad() -> AssayVal {
+  var v: AssayVal;
+  v.ty = -1;
+  v.reg = -1;
+  return v;
+}
+
+fn load_int(c: AssayComp*, dst: int32, num: int64) {
+  if (num >= -2147483648 && num <= 2147483647) {
+    emit(c, OP_INT, dst, 0, (int32)num);
+  } else {
+    emit(c, OP_CONST, dst, c.prog.consts.push(num), 0);
+  }
+}
+
+// a literal number takes the type its context asks for if it fits
+fn settle(c: AssayComp*, v: AssayVal*, ty: int32, at: int32) -> bool {
+  if (!v.lit || v.ty != TY_LIT) {
+    return true;
+  }
+  if (!is_int(ty) || ty == TY_CHAR) {
+    fail(c, at, "a number where {type_text(ty, c.host)} belongs");
+    return false;
+  }
+  var ok: bool = if (v.big) { ty == TY_U64 } else { fits(v.num, ty) };
+  if (ty == TY_U64 && !v.big && v.num < 0) {
+    ok = false;
+  }
+  if (!ok) {
+    fail(c, at, "{v.num} does not fit {type_text(ty, c.host)}");
+    return false;
+  }
+  v.ty = ty;
+  return true;
+}
+
+fn reg_of(c: AssayComp*, v: AssayVal, want: int32) -> int32 {
+  if (!v.lit) {
+    return v.reg;
+  }
+  var r: int32 = dest(c, want, 1);
+  load_int(c, r, v.num);
+  return r;
+}
+
+fn move_to(c: AssayComp*, v: AssayVal, dst: int32) {
+  if (v.lit) {
+    load_int(c, dst, v.num);
+  } else if (v.reg != dst) {
+    emit(c, if (words(v.ty) == 2) { OP_MOVE2 } else { OP_MOVE }, dst, v.reg, 0);
+  }
+}
+
+// whether every value of one integer type is a value of another, which Mettle converts with
+// no cast; a char also passes where uint8 is expected
+fn widens(from: int32, to: int32) -> bool {
+  if (!is_int(from) || !is_int(to)) {
+    return false;
+  }
+  if (from == TY_CHAR) {
+    return to != TY_CHAR && to != TY_I8;
+  }
+  if (bits(to) <= bits(from)) {
+    return false;
+  }
+  return is_signed(to) || !is_signed(from);
+}
+
+
+
+// evaluates a node of a known type into dst
+fn gen_to(c: AssayComp*, n: int32, ty: int32, dst: int32) -> bool {
+  var at: int32 = c.nodes.data[n].tok;
+  c.hint = ty;
+  var v: AssayVal = gen(c, n, dst);
+  if (c.failed) {
+    return false;
+  }
+  if (!settle(c, &v, ty, at)) {
+    return false;
+  }
+  var back: bool = v.ty != ty && is_int(ty) && (v.src == ty || widens(v.src, ty));
+  if (v.ty != ty && !widens(v.ty, ty) && !back) {
+    var want: string = type_text(ty, c.host);
+    var hint: string = if (is_int(v.ty) && is_int(ty)) { "; cast it" } else { "" };
+    fail(c, at, "this is {type_text(v.ty, c.host)} where {want} belongs{hint}");
+    return false;
+  }
+  move_to(c, v, dst);
+  if (back && !v.lit) {
+    narrow(c, ty, dst);
+  }
+  return true;
+}
+
+fn narrow(c: AssayComp*, ty: int32, r: int32) {
+  var op: int32 = switch (ty) {
+    case TY_I8: OP_SX8,
+    case TY_I16: OP_SX16,
+    case TY_I32: OP_SX32,
+    case TY_U8: OP_ZX8,
+    case TY_CHAR: OP_ZX8,
+    case TY_U16: OP_ZX16,
+    case TY_U32: OP_ZX32,
+    default: 0,
+  };
+  if (op != 0) {
+    emit(c, op, r, r, 0);
+  }
+}
+
+fn wrap(num: int64, ty: int32) -> int64 {
+  return switch (ty) {
+    case TY_I8: (int64)(int8)num,
+    case TY_I16: (int64)(int16)num,
+    case TY_I32: (int64)(int32)num,
+    case TY_U8: (int64)(uint8)num,
+    case TY_CHAR: (int64)(uint8)num,
+    case TY_U16: (int64)(uint16)num,
+    case TY_U32: (int64)(uint32)num,
+    default: num,
+  };
+}
+
+fn string_lit(c: AssayComp*, at: int32, want: int32) -> AssayVal {
+  var t: AssayTok = c.toks[at];
+  var off: int32 = c.prog.bytes.len;
+  var len: int32 = put_text(c, t.start + 1, t.start + t.len - 1);
+  var r: int32 = dest(c, want, 2);
+  emit(c, OP_STR, r, off, len);
+  return held(TY_STR, r);
+}
+
+// copies source text into the script's bytes reading its escapes and {{ and gives the length
+fn put_text(c: AssayComp*, from: int64, end: int64) -> int32 {
+  var off: int32 = c.prog.bytes.len;
+  var i: int64 = from;
+  while (i < end) {
+    var ch: char = c.src[i];
+    var b: int32 = (int32)(uint8)ch;
+    if (ch == '\\') {
+      b = escape_byte(c.src[i + 1]);
+      i = i + 1;
+    } else if (ch == '{') {
+      i = i + 1;
+    }
+    c.prog.bytes.push((uint8)b);
+    i = i + 1;
+  }
+  var len: int32 = c.prog.bytes.len - off;
+  c.prog.bytes.push(0);
+  return len;
+}
+
+// builds a string with expressions into the two words at dst and runs every expression first
+// so a call inside one cannot write its own text into the middle of this one
+fn gen_fmt(c: AssayComp*, n: int32, dst: int32) -> bool {
+  var regs: Vec<int32>;
+  var tys: Vec<int32>;
+  var part: int32 = c.nodes.data[n].a;
+  while (part >= 0 && !c.failed) {
+    var x: AssayNode = c.nodes.data[part];
+    if (x.kind != N_PIECE && x.kind != N_SPEC) {
+      var v: AssayVal = gen(c, part, -1);
+      if (v.lit && v.ty == TY_LIT) {
+        v.ty = number_type(v);
+      }
+      var ok: bool = is_int(v.ty) || v.ty == TY_BOOL || v.ty == TY_STR;
+      if (!c.failed && !ok) {
+        var have: string = type_text(v.ty, c.host);
+        fail(c, x.tok, "a {{} in a string takes integers, chars, bools and strings, not {have}");
+      }
+      if (!c.failed) {
+        regs.push(reg_of(c, v, -1));
+        tys.push(v.ty);
+      }
+    }
+    part = x.next;
+  }
+  if (c.failed) {
+    regs.release();
+    tys.release();
+    return false;
+  }
+  emit(c, OP_TBEGIN, dst, 0, 0);
+  var k: int32 = 0;
+  part = c.nodes.data[n].a;
+  while (part >= 0) {
+    var x: AssayNode = c.nodes.data[part];
+    if (x.kind == N_PIECE) {
+      var t: AssayTok = c.toks[x.tok];
+      var off: int32 = c.prog.bytes.len;
+      var len: int32 = put_text(c, t.start, t.start + t.len);
+      emit(c, OP_TADDK, dst, off, len);
+    } else if (x.kind != N_SPEC) {
+      var ty: int32 = tys.data[k];
+      var spec: int32 = 0;
+      if (x.next >= 0 && c.nodes.data[x.next].kind == N_SPEC) {
+        spec = parse_spec(c, c.nodes.data[x.next].tok, ty);
+      }
+      var op: int32 = OP_TADDI;
+      if (ty == TY_STR) {
+        op = OP_TADDS;
+      } else if (ty == TY_BOOL) {
+        op = OP_TADDB;
+      } else if (ty == TY_CHAR) {
+        op = OP_TADDC;
+      } else if (!is_signed(ty)) {
+        op = OP_TADDU;
+      }
+      emit(c, op, dst, regs.data[k], spec);
+      k = k + 1;
+    }
+    part = x.next;
+  }
+  regs.release();
+  tys.release();
+  return true;
+}
+
+fn find_local(c: AssayComp*, name: string) -> int32 {
+  var i: int32 = c.locals.len - 1;
+  while (i >= 0) {
+    if (c.locals.data[i].name == name) {
+      return i;
+    }
+    i = i - 1;
+  }
+  return -1;
+}
+
+fn find_global(c: AssayComp*, name: string) -> int32 {
+  for i in 0..c.globals.len {
+    if (c.globals.data[i].name == name) {
+      return (int32)i;
+    }
+  }
+  return -1;
+}
+
+fn find_func(c: AssayComp*, name: string) -> int32 {
+  for i in 0..c.prog.funcs.len {
+    if (c.prog.funcs.data[i].name == name) {
+      return (int32)i;
+    }
+  }
+  return -1;
+}
+
+fn find_give(c: AssayComp*, name: string) -> int32 {
+  for i in 0..c.host.gives.len {
+    if (c.host.gives.data[i].name == name) {
+      return (int32)i;
+    }
+  }
+  return -1;
+}
+
+// the types in a comma separated list a generator wrote, pushed onto out
+fn type_list(c: AssayComp*, list: string, out: Vec<int32>*) -> bool {
+  var start: int64 = 0;
+  var i: int64 = 0;
+  while (i <= list.length) {
+    if (i == list.length || list[i] == ',') {
+      if (i > start) {
+        var t: int32 = type_named(str_from_bytes(list.chars + start, i - start), c.host);
+        if (t < 0 || is_place(t) || t == TY_VOID) {
+          return false;
+        }
+        out.push(t);
+      }
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn gen_name(c: AssayComp*, n: AssayNode, want: int32) -> AssayVal {
+  var name: string = text(c, n.tok);
+  var l: int32 = find_local(c, name);
+  if (l >= 0) {
+    var loc: AssayLocal = c.locals.data[l];
+    return held(loc.ty, loc.slot);
+  }
+  var g: int32 = find_global(c, name);
+  if (g >= 0) {
+    var gl: AssayGlobal = c.globals.data[g];
+    var w: int32 = words(gl.ty);
+    var r: int32 = dest(c, want, w);
+    emit(c, if (w == 2) { OP_GGET2 } else { OP_GGET }, r, gl.slot, 0);
+    return held(gl.ty, r);
+  }
+  fail(c, n.tok, "nothing is named {name}");
+  return bad();
+}
+
+fn gen_call(c: AssayComp*, n: AssayNode, want: int32) -> AssayVal {
+  return call_named(c, text(c, n.tok), n.tok, bad(), n.a, want);
+}
+
+// a method on a Shape* calls Shape_name__ptr with the receiver first as Mettle does
+fn gen_method(c: AssayComp*, n: AssayNode, want: int32) -> AssayVal {
+  var self: AssayVal = gen(c, n.a, -1);
+  if (c.failed) {
+    return bad();
+  }
+  if (is_place(self.ty)) {
+    self.ty = self.ty - 1;
+  }
+  var m: string = text(c, n.tok);
+  if (!is_pointer(self.ty)) {
+    var have: string = type_text(self.ty, c.host);
+    fail(c, n.tok, "{m} is called on a pointer to a shaped struct, not {have}");
+    return bad();
+  }
+  var shape: string = c.host.shapes.data[shape_of(self.ty)].name;
+  return call_named(c, "{shape}_{m}__ptr", n.tok, self, n.b, want);
+}
+
+// calls name with self first when self holds a value and then the arguments chained from first
+fn call_named(
+  c: AssayComp*,
+  name: string,
+  at: int32,
+  self: AssayVal,
+  first: int32,
+  want: int32
+) -> AssayVal {
+  var f: int32 = find_func(c, name);
+  var g: int32 = -1;
+  var types: Vec<int32>;
+  var ret: int32 = TY_VOID;
+  if (f >= 0) {
+    var fn_: AssayFunc = c.prog.funcs.data[f];
+    for i in 0..fn_.count {
+      types.push(c.prog.types.data[fn_.types + i]);
+    }
+    ret = fn_.ret;
+  } else {
+    g = find_give(c, name);
+    if (g < 0) {
+      fail(c, at, "no function is named {name}");
+      return bad();
+    }
+    var give: AssayGive = c.host.gives.data[g];
+    ret = type_named(give.result, c.host);
+    if (!type_list(c, give.params, &types) || ret < 0 || is_place(ret)) {
+      fail(c, at, "the host gives {name} with a type no script can hold");
+      types.release();
+      return bad();
+    }
+  }
+  var total: int32 = 0;
+  for i in 0..types.len {
+    total = total + words(types.data[i]);
+  }
+  var mark: int32 = -1;
+  var arg: int32 = first;
+  while (g >= 0 && arg >= 0) {
+    if (c.nodes.data[arg].kind == N_FMT && mark < 0) {
+      mark = tmp(c, 1);
+      emit(c, OP_TMARK, mark, 0, 0);
+    }
+    arg = c.nodes.data[arg].next;
+  }
+  var base: int32 = c.top;
+  var room: int32 = if (total > words(ret)) { total } else { words(ret) };
+  tmp(c, room);
+  arg = first;
+  var off: int32 = 0;
+  var count: int32 = 0;
+  if (self.ty >= 0) {
+    if (types.len == 0 || types.data[0] != self.ty) {
+      fail(c, at, "{name} does not take a {type_text(self.ty, c.host)} first");
+    } else {
+      move_to(c, self, base);
+      off = 1;
+      count = 1;
+    }
+  }
+  while (arg >= 0 && !c.failed) {
+    if (count >= types.len) {
+      fail(c, c.nodes.data[arg].tok, "{name} takes {count_text(types.len)}");
+      break;
+    }
+    var ty: int32 = types.data[count];
+    if (mark >= 0 && c.nodes.data[arg].kind == N_FMT) {
+      if (ty != TY_STR) {
+        var need: string = type_text(ty, c.host);
+        fail(c, c.nodes.data[arg].tok, "this is string where {need} belongs");
+      }
+      gen_fmt(c, arg, base + off);
+    } else {
+      gen_to(c, arg, ty, base + off);
+    }
+    off = off + words(ty);
+    count = count + 1;
+    arg = c.nodes.data[arg].next;
+  }
+  if (!c.failed && count < types.len) {
+    fail(c, at, "{name} takes {count_text(types.len)}");
+  }
+  types.release();
+  if (c.failed) {
+    return bad();
+  }
+  if (f >= 0) {
+    emit(c, OP_CALL, base, f, 0);
+  } else {
+    emit(c, OP_HOST, base, g, 0);
+  }
+  if (mark >= 0) {
+    emit(c, OP_TDROP, mark, 0, 0);
+  }
+  c.top = base + words(ret);
+  if (c.top > c.most) {
+    c.most = c.top;
+  }
+  return held(ret, base);
+}
+
+fn count_text(n: int32) -> string {
+  return switch (n) {
+    case 0: "no arguments",
+    case 1: "one argument",
+    default: "{n} arguments",
+  };
+}
+
+fn field_of(c: AssayComp*, shape: int32, name: string) -> int32 {
+  var s: AssayShape = c.host.shapes.data[shape];
+  for i in 0..s.count {
+    if (s.fields[i].name == name) {
+      return (int32)i;
+    }
+  }
+  return -1;
+}
+
+fn load_op(ty: int32) -> int32 {
+  if (is_place(ty)) { return OP_ADDR; }
+  if (is_pointer(ty)) { return OP_LDPTR; }
+  return switch (ty) {
+    case TY_BOOL: OP_LD8U,
+    case TY_CHAR: OP_LD8U,
+    case TY_U8: OP_LD8U,
+    case TY_I8: OP_LD8S,
+    case TY_I16: OP_LD16S,
+    case TY_U16: OP_LD16U,
+    case TY_I32: OP_LD32S,
+    case TY_U32: OP_LD32U,
+    case TY_STR: OP_LDSTR,
+    case TY_BYTES: OP_LDBYTES,
+    default: OP_LD64,
+  };
+}
+
+fn store_op(ty: int32) -> int32 {
+  if (is_pointer(ty)) { return OP_STPTR; }
+  if (ty == TY_STR) { return OP_STSTR; }
+  if (ty == TY_BYTES) { return OP_STBYTES; }
+  var b: int32 = bits(ty);
+  return switch (b) {
+    case 8: OP_ST8,
+    case 16: OP_ST16,
+    case 32: OP_ST32,
+    default: OP_ST64,
+  };
+}
+
+// the struct a field access reaches, its field and the field's type
+struct AssayReach {
+  base: int32;
+  off: int32;
+  ty: int32;
+}
+
+fn reach(c: AssayComp*, n: AssayNode) -> AssayReach {
+  var b: AssayVal = gen(c, n.a, -1);
+  return reach_from(c, n, b);
+}
+
+fn reach_from(c: AssayComp*, n: AssayNode, b: AssayVal) -> AssayReach {
+  var r: AssayReach;
+  r.ty = -1;
+  if (c.failed) {
+    return r;
+  }
+  if (!is_pointer(b.ty) && !is_place(b.ty)) {
+    fail(c, n.tok, "a {type_text(b.ty, c.host)} has no field {text(c, n.tok)}");
+    return r;
+  }
+  var s: int32 = shape_of(b.ty);
+  var f: int32 = field_of(c, s, text(c, n.tok));
+  if (f < 0) {
+    var sn: string = c.host.shapes.data[s].name;
+    fail(c, n.tok, "{sn} has no field {text(c, n.tok)}");
+    return r;
+  }
+  var row: AssayField = c.host.shapes.data[s].fields[f];
+  var ty: int32 = type_named(row.kind, c.host);
+  if (ty < 0 || ty == TY_VOID) {
+    fail(c, n.tok, "field {row.name} is {row.kind}, which no script can hold");
+    return r;
+  }
+  r.base = b.reg;
+  r.off = (int32)row.offset;
+  r.ty = ty;
+  return r;
+}
+
+fn gen_field(c: AssayComp*, n: AssayNode, want: int32) -> AssayVal {
+  var b: AssayVal = gen(c, n.a, -1);
+  if (c.failed) {
+    return bad();
+  }
+  if (b.ty == TY_STR || b.ty == TY_BYTES) {
+    if (text(c, n.tok) == "length") {
+      return held(TY_I64, b.reg + 1);
+    }
+    fail(c, n.tok, "a {type_text(b.ty, c.host)} has a length and no other field");
+    return bad();
+  }
+  var r: AssayReach = reach_from(c, n, b);
+  if (c.failed) {
+    return bad();
+  }
+  var dst: int32 = dest(c, want, words(r.ty));
+  emit(c, load_op(r.ty), dst, r.base, r.off);
+  return held(r.ty, dst);
+}
+
+fn gen_index(c: AssayComp*, n: AssayNode, want: int32) -> AssayVal {
+  var b: AssayVal = gen(c, n.a, -1);
+  if (c.failed) {
+    return bad();
+  }
+  if (b.ty != TY_STR && b.ty != TY_BYTES) {
+    fail(c, n.tok, "a {type_text(b.ty, c.host)} cannot be indexed");
+    return bad();
+  }
+  var kind: int32 = c.nodes.data[n.b].kind;
+  var dst: int32 = -1;
+  if (kind == N_NUM && c.nodes.data[n.b].num >= 0 && c.nodes.data[n.b].num <= 2147483647) {
+    dst = dest(c, want, 1);
+    emit(c, OP_IDXK, dst, b.reg, (int32)c.nodes.data[n.b].num);
+  } else {
+    var i: int32 = tmp(c, 1);
+    if (!gen_to(c, n.b, TY_I64, i)) {
+      return bad();
+    }
+    dst = dest(c, want, 1);
+    emit(c, OP_IDX, dst, b.reg, i);
+  }
+  return held(if (b.ty == TY_STR) { TY_CHAR } else { TY_U8 }, dst);
+}
+
+// folds two numbers where a uint64 number on either side makes / % and >> unsigned
+fn fold(c: AssayComp*, op: int64, a: int64, b: int64, unsigned: bool, at: int32) -> int64 {
+  if ((op == (int64)T_SLASH || op == (int64)T_PERCENT) && b == 0) {
+    fail(c, at, "a division by zero");
+    return 0;
+  }
+  var ua: uint64 = (uint64)a;
+  var ub: uint64 = (uint64)b;
+  if (unsigned && op == (int64)T_SLASH) {
+    return (int64)(ua / ub);
+  }
+  if (unsigned && op == (int64)T_PERCENT) {
+    return (int64)(ua % ub);
+  }
+  if (unsigned && op == (int64)T_SHR) {
+    return (int64)(ua >> (ub & 63));
+  }
+  return switch ((int32)op) {
+    case T_PLUS: a + b,
+    case T_MINUS: a - b,
+    case T_STAR: a * b,
+    case T_SLASH: if (b == -1) { 0 - a } else { a / b },
+    case T_PERCENT: if (b == -1) { 0 } else { a % b },
+    case T_AMP: a & b,
+    case T_PIPE: a | b,
+    case T_CARET: a ^ b,
+    case T_SHL: a << (b & 63),
+    case T_SHR: a >> (b & 63),
+    default: 0,
+  };
+}
+
+fn is_compare(op: int32) -> bool {
+  return op >= T_EQ && op <= T_GE;
+}
+
+// both sides of a binary operator, settled to one type
+struct AssaySides {
+  ty: int32;
+  src: int32;
+  k: bool;
+  num: int64;
+  l: int32;
+  r: int32;
+}
+
+fn pair(c: AssayComp*, n: AssayNode, arith: bool, imm: bool) -> AssaySides {
+  var p: AssaySides;
+  p.ty = -1;
+  var l: AssayVal = gen(c, n.a, -1);
+  var r: AssayVal = gen(c, n.b, -1);
+  if (c.failed) {
+    return p;
+  }
+  return pair_of(c, n, l, r, arith, imm);
+}
+
+// the type an unmarked number has on its own, as in Mettle
+fn number_type(v: AssayVal) -> int32 {
+  if (v.big) {
+    return TY_U64;
+  }
+  if (v.long) {
+    return TY_I64;
+  }
+  return if (fits(v.num, TY_I32)) { TY_I32 } else { TY_I64 };
+}
+
+// with imm a right side that is a number fitting int32 stays in p.num for an immediate form
+// gives an operand the word an operation of type ty reads as Mettle converts it first where a
+// value that widens keeps its word and 64-bit words already agree
+fn convert(c: AssayComp*, v: AssayVal, ty: int32) -> AssayVal {
+  if (v.ty == ty || bits(ty) == 64 || !is_int(v.ty)) {
+    return v;
+  }
+  var out: AssayVal = v;
+  out.ty = ty;
+  if (v.lit) {
+    out.num = wrap(v.num, ty);
+    out.big = false;
+    return out;
+  }
+  if (bits(v.ty) < bits(ty) && (is_signed(ty) || !is_signed(v.ty))) {
+    return out;
+  }
+  out.reg = tmp(c, 1);
+  emit(c, OP_MOVE, out.reg, v.reg, 0);
+  narrow(c, ty, out.reg);
+  return out;
+}
+
+fn pair_of(
+  c: AssayComp*,
+  n: AssayNode,
+  l: AssayVal,
+  r: AssayVal,
+  arith: bool,
+  imm: bool
+) -> AssaySides {
+  var p: AssaySides;
+  p.ty = -1;
+  p.src = -1;
+  var shift: bool = n.num == (int64)T_SHL || n.num == (int64)T_SHR;
+  var ls: int32 = l.src;
+  var rs: int32 = r.src;
+  if (l.ty == TY_LIT) {
+    ls = rs;
+    settle(c, &l, number_type(l), n.tok);
+  }
+  if (r.ty == TY_LIT) {
+    rs = ls;
+    settle(c, &r, number_type(r), n.tok);
+  }
+  if (arith && l.ty == TY_CHAR) {
+    l.ty = TY_I32;
+  }
+  if (arith && r.ty == TY_CHAR) {
+    r.ty = TY_I32;
+  }
+  if (c.failed) {
+    return p;
+  }
+  var lt: string = type_text(l.ty, c.host);
+  var both: string = "{lt} and {type_text(r.ty, c.host)}";
+  var ty: int32 = l.ty;
+  if (shift) {
+    if (!is_int(l.ty) || !is_int(r.ty)) {
+      fail(c, n.tok, "a shift of {lt} by {type_text(r.ty, c.host)}");
+      return p;
+    }
+  } else if (l.ty != r.ty) {
+    if (is_pointer(l.ty) && r.lit && r.num == 0) {
+      r.ty = l.ty;
+    } else if (is_int(l.ty) && is_int(r.ty) && bits(l.ty) != bits(r.ty)) {
+      ty = if (bits(l.ty) > bits(r.ty)) { l.ty } else { r.ty };
+    } else if (is_int(l.ty) && is_int(r.ty) && (l.lit || r.lit)) {
+      ty = if (!arith && is_signed(l.ty)) { r.ty } else { l.ty };
+    } else {
+      fail(c, n.tok, "the two sides are {both}; cast one to the other");
+      return p;
+    }
+  }
+  p.ty = ty;
+  p.src = if (shift) { ls } else if (ls == rs) { ls } else { ty };
+  if (!shift && is_int(ty)) {
+    l = convert(c, l, ty);
+    r = convert(c, r, ty);
+  }
+  p.l = reg_of(c, l, -1);
+  if (imm && r.lit && !r.big && fits(r.num, TY_I32) && is_int(p.ty)) {
+    p.k = true;
+    p.num = r.num;
+    p.r = -1;
+    return p;
+  }
+  p.r = reg_of(c, r, -1);
+  return p;
+}
+
+fn sides_reg(c: AssayComp*, p: AssaySides*) {
+  if (p.k) {
+    p.r = tmp(c, 1);
+    load_int(c, p.r, p.num);
+    p.k = false;
+  }
+}
+
+fn gen_bin(c: AssayComp*, n: AssayNode, at: int32, want: int32) -> AssayVal {
+  var op: int32 = (int32)n.num;
+  if (op == T_AND || op == T_OR) {
+    return gen_logic(c, at, want);
+  }
+  var a: AssayVal = gen(c, n.a, -1);
+  var b: AssayVal = gen(c, n.b, -1);
+  if (c.failed) {
+    return bad();
+  }
+  if ((op == T_SLASH || op == T_PERCENT) && b.lit && b.num == 0) {
+    fail(c, n.tok, "a division by zero");
+    return bad();
+  }
+  if (a.lit && b.lit && a.ty == TY_LIT && b.ty == TY_LIT && !is_compare(op)) {
+    var unsigned: bool = a.big || b.big;
+    var v: AssayVal = lit(TY_LIT, fold(c, n.num, a.num, b.num, unsigned, n.tok));
+    v.big = unsigned;
+    v.long = !unsigned && (number_type(a) == TY_I64 || number_type(b) == TY_I64);
+    return v;
+  }
+  var quick: bool = op == T_PLUS || op == T_MINUS || op == T_AMP || op == T_PIPE;
+  quick = quick || op == T_CARET || op == T_SHL || op == T_SHR;
+  var p: AssaySides = pair_of(c, n, a, b, !is_compare(op), quick);
+  if (c.failed) {
+    return bad();
+  }
+  var ty: int32 = p.ty;
+  if (is_compare(op)) {
+    var dst: int32 = dest(c, want, 1);
+    if (ty == TY_STR && (op == T_EQ || op == T_NE)) {
+      emit(c, if (op == T_EQ) { OP_STREQ } else { OP_STRNE }, dst, p.l, p.r);
+      return held(TY_BOOL, dst);
+    }
+    var ordered: bool = op != T_EQ && op != T_NE;
+    if (!is_int(ty) && (ordered || ty == TY_BYTES || is_place(ty))) {
+      fail(c, n.tok, "{type_text(ty, c.host)} values cannot be compared this way");
+      return bad();
+    }
+    var u: bool = !is_signed(ty);
+    switch (op) {
+      case T_EQ: { emit(c, OP_EQ, dst, p.l, p.r); }
+      case T_NE: { emit(c, OP_NE, dst, p.l, p.r); }
+      case T_LT: { emit(c, if (u) { OP_LTU } else { OP_LT }, dst, p.l, p.r); }
+      case T_LE: { emit(c, if (u) { OP_LEU } else { OP_LE }, dst, p.l, p.r); }
+      case T_GT: { emit(c, if (u) { OP_LTU } else { OP_LT }, dst, p.r, p.l); }
+      default: { emit(c, if (u) { OP_LEU } else { OP_LE }, dst, p.r, p.l); }
+    }
+    return held(TY_BOOL, dst);
+  }
+  if (!is_int(ty)) {
+    fail(c, n.tok, "arithmetic on {type_text(ty, c.host)}");
+    return bad();
+  }
+  var u: bool = !is_signed(ty);
+  var small: bool = bits(ty) <= 32;
+  var code: int32 = switch (op) {
+    case T_PLUS: OP_ADD,
+    case T_MINUS: OP_SUB,
+    case T_STAR: OP_MUL,
+    case T_SLASH: if (u) { OP_DIVU } else { OP_DIV },
+    case T_PERCENT: if (u) { OP_REMU } else { OP_REM },
+    case T_AMP: OP_AND,
+    case T_PIPE: OP_OR,
+    case T_CARET: OP_XOR,
+    case T_SHL: shift_op(OP_SHL8, OP_SHL16, OP_SHL32, OP_SHL, bits(ty)),
+    default: 0,
+  };
+  if (op == T_SHR) {
+    code = if (u) {
+      shift_op(OP_SHRU8, OP_SHRU16, OP_SHRU32, OP_SHRU, bits(ty))
+    } else {
+      shift_op(OP_SHR8, OP_SHR16, OP_SHR32, OP_SHR, bits(ty))
+    };
+  }
+  var dst: int32 = dest(c, want, 1);
+  if (p.k) {
+    var mask: int64 = (int64)bits(ty) - 1;
+    var k: int64 = p.num;
+    var icode: int32 = switch (op) {
+      case T_PLUS: OP_ADDI,
+      case T_MINUS: OP_ADDI,
+      case T_AMP: OP_ANDI,
+      case T_PIPE: OP_ORI,
+      case T_CARET: OP_XORI,
+      case T_SHL: OP_SHLI,
+      default: if (u) { OP_SHRUI } else { OP_SHRI },
+    };
+    if (op == T_MINUS) {
+      k = 0 - k;
+    }
+    if (op == T_SHL || op == T_SHR) {
+      k = k & mask;
+    }
+    emit(c, icode, dst, p.l, (int32)k);
+    code = icode;
+  } else {
+    emit(c, code, dst, p.l, p.r);
+  }
+  var keeps: bool = code == OP_AND || code == OP_OR || code == OP_XOR || code == OP_ANDI;
+  keeps = keeps || code == OP_ORI || code == OP_XORI || code == OP_REM || code == OP_REMU;
+  keeps = keeps || code == OP_SHR || code == OP_SHRU || code == OP_SHR32 || code == OP_SHRU32;
+  keeps = keeps || code == OP_SHR8 || code == OP_SHRU8 || code == OP_SHR16 || code == OP_SHRU16;
+  keeps = keeps || code == OP_SHRI || code == OP_SHRUI;
+  if (!keeps) {
+    narrow(c, ty, dst);
+  }
+  var out: AssayVal = held(ty, dst);
+  out.src = p.src;
+  return out;
+}
+
+fn shift_op(a: int32, b: int32, c: int32, d: int32, width: int32) -> int32 {
+  return switch (width) {
+    case 8: a,
+    case 16: b,
+    case 32: c,
+    default: d,
+  };
+}
+
+fn gen_logic(c: AssayComp*, n: int32, want: int32) -> AssayVal {
+  var dst: int32 = dest(c, want, 1);
+  var from: int32 = c.jumps.len;
+  jump_if(c, n, false);
+  emit(c, OP_INT, dst, 0, 1);
+  var over: int32 = emit(c, OP_JMP, 0, 0, 0);
+  patch(c, from, here(c));
+  emit(c, OP_INT, dst, 0, 0);
+  c.prog.code.data[over].c = here(c);
+  return held(TY_BOOL, dst);
+}
+
+fn gen_unary(c: AssayComp*, n: AssayNode, want: int32) -> AssayVal {
+  var v: AssayVal = gen(c, n.a, -1);
+  if (c.failed) {
+    return bad();
+  }
+  var op: int32 = (int32)n.num;
+  if (op == T_BANG) {
+    if (v.ty != TY_BOOL) {
+      fail(c, n.tok, "! takes a bool");
+      return bad();
+    }
+    if (v.lit) {
+      return lit(TY_BOOL, 1 - v.num);
+    }
+    var dst: int32 = dest(c, want, 1);
+    emit(c, OP_NOT, dst, v.reg, 0);
+    return held(TY_BOOL, dst);
+  }
+  if (v.lit && v.ty == TY_LIT) {
+    var r: AssayVal = lit(TY_LIT, if (op == T_MINUS) { 0 - v.num } else { ~v.num });
+    r.big = v.big && op == T_TILDE;
+    r.long = number_type(v) == TY_I64;
+    return r;
+  }
+  var ty: int32 = if (v.ty == TY_CHAR) { TY_I32 } else { v.ty };
+  if (!is_int(ty)) {
+    fail(c, n.tok, "{type_text(v.ty, c.host)} has no sign or bits to flip");
+    return bad();
+  }
+  var r: int32 = reg_of(c, v, -1);
+  var dst: int32 = dest(c, want, 1);
+  emit(c, if (op == T_MINUS) { OP_NEG } else { OP_BNOT }, dst, r, 0);
+  narrow(c, ty, dst);
+  return held(ty, dst);
+}
+
+fn gen_cast(c: AssayComp*, n: AssayNode, want: int32) -> AssayVal {
+  var ty: int32 = (int32)n.num;
+  var v: AssayVal = gen(c, n.a, -1);
+  if (c.failed) {
+    return bad();
+  }
+  if (v.lit && v.ty != TY_BOOL) {
+    return lit(ty, wrap(v.num, ty));
+  }
+  if (!is_int(v.ty)) {
+    fail(c, n.tok, "a cast from {type_text(v.ty, c.host)}");
+    return bad();
+  }
+  var dst: int32 = dest(c, want, 1);
+  emit(c, OP_MOVE, dst, v.reg, 0);
+  narrow(c, ty, dst);
+  return held(ty, dst);
+}
+
+// puts one arm of an if or switch value in r where with no type to go to the arms must agree
+// and a number written with no sign takes the type of the others
+fn arm_value(c: AssayComp*, st: AssayArms*, n: int32, r: int32) {
+  if (c.failed) {
+    return;
+  }
+  if (st.hint > TY_VOID) {
+    gen_to(c, n, st.hint, r);
+    return;
+  }
+  var at: int32 = c.nodes.data[n].tok;
+  var v: AssayVal = gen(c, n, r);
+  if (c.failed) {
+    return;
+  }
+  if (v.ty == TY_VOID) {
+    fail(c, at, "this arm gives no value");
+    return;
+  }
+  if (v.lit && v.ty == TY_LIT && c.nodes.data[n].kind == N_NUM) {
+    load_int(c, r, v.num);
+    st.lits.push(v);
+    st.at.push(at);
+    return;
+  }
+  if (v.lit && v.ty == TY_LIT) {
+    v.ty = number_type(v);
+  }
+  move_to(c, v, r);
+  if (st.ty < 0) {
+    st.ty = v.ty;
+  } else if (st.ty != v.ty) {
+    var was: string = type_text(st.ty, c.host);
+    fail(c, at, "the arms give {was} and {type_text(v.ty, c.host)}; cast one so they agree");
+  }
+}
+
+fn arms_done(c: AssayComp*, st: AssayArms*, r: int32) -> AssayVal {
+  var ty: int32 = if (st.hint > TY_VOID) { st.hint } else { st.ty };
+  if (ty < 0) {
+    ty = TY_I32;
+    for i in 0..st.lits.len {
+      var t: int32 = number_type(st.lits.data[i]);
+      if (t == TY_U64 || (t == TY_I64 && ty == TY_I32)) {
+        ty = t;
+      }
+    }
+  }
+  for i in 0..st.lits.len {
+    var v: AssayVal = st.lits.data[i];
+    settle(c, &v, ty, st.at.data[i]);
+  }
+  st.lits.release();
+  st.at.release();
+  if (c.failed) {
+    return bad();
+  }
+  return held(ty, r);
+}
+
+fn gen_if(c: AssayComp*, x: AssayNode, want: int32, hint: int32) -> AssayVal {
+  var r: int32 = dest(c, want, 2);
+  var st: AssayArms;
+  st.hint = hint;
+  st.ty = -1;
+  var from: int32 = c.jumps.len;
+  jump_if(c, x.a, false);
+  var skip: Vec<int32>;
+  for i in from..c.jumps.len {
+    skip.push(c.jumps.data[i]);
+  }
+  c.jumps.len = from;
+  arm_value(c, &st, x.b, r);
+  var over: int32 = emit(c, OP_JMP, 0, 0, 0);
+  for i in 0..skip.len {
+    c.prog.code.data[skip.data[i]].c = here(c);
+  }
+  skip.release();
+  arm_value(c, &st, (int32)x.num, r);
+  c.prog.code.data[over].c = here(c);
+  return arms_done(c, &st, r);
+}
+
+fn above(a: int64, b: int64, unsigned: bool) -> bool {
+  return if (unsigned) { (uint64)a > (uint64)b } else { a > b };
+}
+
+fn case_value(c: AssayComp*, n: int32, ty: int32) -> int64 {
+  var at: int32 = c.nodes.data[n].tok;
+  var v: AssayVal = gen(c, n, -1);
+  if (c.failed) {
+    return 0;
+  }
+  if (!v.lit) {
+    fail(c, at, "a case takes a number or a character written out");
+    return 0;
+  }
+  if (!settle(c, &v, ty, at)) {
+    return 0;
+  }
+  if (v.ty != ty && !widens(v.ty, ty)) {
+    fail(c, at, "this is {type_text(v.ty, c.host)} where {type_text(ty, c.host)} belongs");
+  }
+  return v.num;
+}
+
+fn case_reg(c: AssayComp*, num: int64) -> int32 {
+  var t: int32 = tmp(c, 1);
+  load_int(c, t, num);
+  return t;
+}
+
+// emits a jump onto hits for each entry the value in s matches and keeps each range in seen
+fn case_tests(
+  c: AssayComp*,
+  s: int32,
+  ty: int32,
+  entry: int32,
+  seen: Vec<int64>*,
+  hits: Vec<int32>*
+) {
+  var unsigned: bool = ty == TY_U64;
+  var e: int32 = entry;
+  while (e >= 0 && !c.failed) {
+    var x: AssayNode = c.nodes.data[e];
+    var lo: int64 = case_value(c, x.a, ty);
+    var hi: int64 = if (x.b >= 0) { case_value(c, x.b, ty) } else { lo };
+    if (c.failed) {
+      return;
+    }
+    if (above(lo, hi, unsigned)) {
+      fail(c, x.tok, "this case range runs backward");
+      return;
+    }
+    var k: int64 = 0;
+    while (k < seen.len) {
+      if (!above(lo, seen.data[k + 1], unsigned) && !above(seen.data[k], hi, unsigned)) {
+        fail(c, x.tok, "a case value comes twice in this switch");
+        return;
+      }
+      k = k + 2;
+    }
+    seen.push(lo);
+    seen.push(hi);
+    var small: bool = fits(lo, TY_I32) && fits(hi, TY_I32);
+    if (x.b < 0 && small) {
+      hits.push(emit(c, OP_JEQI, s, (int32)lo, 0));
+    } else if (x.b < 0) {
+      hits.push(emit(c, OP_JEQ, s, case_reg(c, lo), 0));
+    } else if (small && !unsigned) {
+      var skip: int32 = emit(c, OP_JLTI, s, (int32)lo, 0);
+      hits.push(emit(c, OP_JLEI, s, (int32)hi, 0));
+      c.prog.code.data[skip].c = here(c);
+    } else {
+      var lt: int32 = if (unsigned) { OP_JLTU } else { OP_JLT };
+      var le: int32 = if (unsigned) { OP_JLEU } else { OP_JLE };
+      var skip: int32 = emit(c, lt, s, case_reg(c, lo), 0);
+      hits.push(emit(c, le, s, case_reg(c, hi), 0));
+      c.prog.code.data[skip].c = here(c);
+    }
+    e = x.next;
+  }
+}
+
+fn switch_subject(c: AssayComp*, n: int32) -> AssayVal {
+  var v: AssayVal = gen(c, n, -1);
+  if (c.failed) {
+    return bad();
+  }
+  if (v.lit && v.ty == TY_LIT) {
+    v.ty = number_type(v);
+  }
+  if (!is_int(v.ty)) {
+    var have: string = type_text(v.ty, c.host);
+    fail(c, c.nodes.data[n].tok, "a switch takes an integer or a char, not {have}");
+    return bad();
+  }
+  return v;
+}
+
+fn patch_all(c: AssayComp*, jumps: Vec<int32>*) {
+  for i in 0..jumps.len {
+    c.prog.code.data[jumps.data[i]].c = here(c);
+  }
+  jumps.len = 0;
+}
+
+fn gen_switch(c: AssayComp*, x: AssayNode, want: int32, hint: int32) -> AssayVal {
+  var sv: AssayVal = switch_subject(c, x.a);
+  if (c.failed) {
+    return bad();
+  }
+  var s: int32 = reg_of(c, sv, -1);
+  var r: int32 = dest(c, want, 2);
+  var st: AssayArms;
+  st.hint = hint;
+  st.ty = -1;
+  var seen: Vec<int64>;
+  var hits: Vec<int32>;
+  var ends: Vec<int32>;
+  var a: int32 = x.b;
+  while (a >= 0 && !c.failed) {
+    var arm_: AssayNode = c.nodes.data[a];
+    if (arm_.a < 0) {
+      arm_value(c, &st, arm_.b, r);
+    } else {
+      case_tests(c, s, sv.ty, arm_.a, &seen, &hits);
+      var next: int32 = emit(c, OP_JMP, 0, 0, 0);
+      patch_all(c, &hits);
+      arm_value(c, &st, arm_.b, r);
+      ends.push(emit(c, OP_JMP, 0, 0, 0));
+      c.prog.code.data[next].c = here(c);
+    }
+    a = arm_.next;
+  }
+  patch_all(c, &ends);
+  seen.release();
+  hits.release();
+  ends.release();
+  return arms_done(c, &st, r);
+}
+
+fn gen(c: AssayComp*, n: int32, want: int32) -> AssayVal {
+  if (c.failed || n < 0) {
+    return bad();
+  }
+  var x: AssayNode = c.nodes.data[n];
+  var hint: int32 = c.hint;
+  c.hint = TY_VOID;
+  switch (x.kind) {
+    case N_NUM: {
+      var v: AssayVal = lit(TY_LIT, x.num);
+      v.big = x.num < 0;
+      return v;
+    }
+    case N_CHAR: { return lit(TY_CHAR, x.num); }
+    case N_BOOL: { return lit(TY_BOOL, x.num); }
+    case N_STR: { return string_lit(c, x.tok, want); }
+    case N_NAME: { return gen_name(c, x, want); }
+    case N_CALL: { return gen_call(c, x, want); }
+    case N_METHOD: { return gen_method(c, x, want); }
+    case N_FIELD: { return gen_field(c, x, want); }
+    case N_INDEX: { return gen_index(c, x, want); }
+    case N_UNARY: { return gen_unary(c, x, want); }
+    case N_CAST: { return gen_cast(c, x, want); }
+    case N_IF: { return gen_if(c, x, want, hint); }
+    case N_SWITCH: { return gen_switch(c, x, want, hint); }
+    case N_FMT: {
+      fail(c, x.tok, "a string with {{} can only be passed to a host function");
+      return bad();
+    }
+    default: { return gen_bin(c, x, n, want); }
+  }
+  return bad();
+}
+
+fn jump_op(op: int32, sense: bool, u: bool) -> int32 {
+  var eq: bool = (op == T_EQ) == sense;
+  if (op == T_EQ || op == T_NE) {
+    return if (eq) { OP_JEQ } else { OP_JNE };
+  }
+  var lt: bool = op == T_LT || op == T_GT;
+  var strict: bool = lt == sense;
+  if (strict) {
+    return if (u) { OP_JLTU } else { OP_JLT };
+  }
+  return if (u) { OP_JLEU } else { OP_JLE };
+}
+
+// jumps when the node is sense, with the jumps left on c.jumps for the caller to patch
+fn jump_if(c: AssayComp*, n: int32, sense: bool) {
+  if (c.failed) {
+    return;
+  }
+  var x: AssayNode = c.nodes.data[n];
+  if (x.kind == N_BOOL) {
+    if ((x.num == 1) == sense) {
+      c.jumps.push(emit(c, OP_JMP, 0, 0, 0));
+    }
+    return;
+  }
+  if (x.kind == N_UNARY && x.num == (int64)T_BANG) {
+    jump_if(c, x.a, !sense);
+    return;
+  }
+  var op: int32 = (int32)x.num;
+  if (x.kind == N_BIN && (op == T_AND || op == T_OR)) {
+    if ((op == T_AND) != sense) {
+      jump_if(c, x.a, sense);
+      jump_if(c, x.b, sense);
+      return;
+    }
+    var from: int32 = c.jumps.len;
+    jump_if(c, x.a, !sense);
+    var skip: Vec<int32>;
+    for i in from..c.jumps.len {
+      skip.push(c.jumps.data[i]);
+    }
+    c.jumps.len = from;
+    jump_if(c, x.b, sense);
+    for i in 0..skip.len {
+      c.prog.code.data[skip.data[i]].c = here(c);
+    }
+    skip.release();
+    return;
+  }
+  if (x.kind == N_BIN && is_compare(op)) {
+    var p: AssaySides = pair(c, x, false, true);
+    if (c.failed) {
+      return;
+    }
+    var ordered: bool = op != T_EQ && op != T_NE;
+    if (p.k && ordered && p.ty == TY_U64) {
+      sides_reg(c, &p);
+    }
+    if (p.k) {
+      var ij: int32 = switch (op) {
+        case T_EQ: if (sense) { OP_JEQI } else { OP_JNEI },
+        case T_NE: if (sense) { OP_JNEI } else { OP_JEQI },
+        case T_LT: if (sense) { OP_JLTI } else { OP_JGEI },
+        case T_LE: if (sense) { OP_JLEI } else { OP_JGTI },
+        case T_GT: if (sense) { OP_JGTI } else { OP_JLEI },
+        default: if (sense) { OP_JGEI } else { OP_JLTI },
+      };
+      c.jumps.push(emit(c, ij, p.l, (int32)p.num, 0));
+      return;
+    }
+    var plain: bool = p.ty != TY_STR && p.ty != TY_BYTES && !is_place(p.ty);
+    if (is_int(p.ty) || ((op == T_EQ || op == T_NE) && plain)) {
+      var j: int32 = jump_op(op, sense, !is_signed(p.ty));
+      var swap: bool = (op == T_GT || op == T_GE) == sense;
+      if (op == T_EQ || op == T_NE) {
+        swap = false;
+      }
+      var a: int32 = if (swap) { p.r } else { p.l };
+      var b: int32 = if (swap) { p.l } else { p.r };
+      c.jumps.push(emit(c, j, a, b, 0));
+      return;
+    }
+  }
+  var v: AssayVal = gen(c, n, -1);
+  if (c.failed) {
+    return;
+  }
+  if (v.ty != TY_BOOL) {
+    fail(c, x.tok, "a condition is a bool, and this is {type_text(v.ty, c.host)}");
+    return;
+  }
+  var r: int32 = reg_of(c, v, -1);
+  c.jumps.push(emit(c, if (sense) { OP_JT } else { OP_JF }, r, 0, 0));
+}
+
+fn block_level(c: AssayComp*) -> bool {
+  if (!expect(c, T_LBRACE, "{{")) {
+    return false;
+  }
+  var locals: int32 = c.locals.len;
+  var mark: int32 = c.mark;
+  var done: bool = false;
+  while (peek(c) != T_RBRACE && peek(c) != T_END && !c.failed) {
+    if (done) {
+      fail(c, c.pos, "nothing after a return, break or continue runs");
+      return false;
+    }
+    done = statement(c);
+  }
+  expect(c, T_RBRACE, "}");
+  c.locals.len = locals;
+  c.mark = mark;
+  c.top = mark;
+  return done;
+}
+
+fn add_local(c: AssayComp*, name: string, ty: int32, fixed: bool) -> int32 {
+  var l: AssayLocal;
+  l.name = name;
+  l.ty = ty;
+  l.slot = c.mark;
+  l.fixed = fixed;
+  c.locals.push(l);
+  c.mark = c.mark + words(ty);
+  if (c.top < c.mark) {
+    c.top = c.mark;
+  }
+  if (c.most < c.mark) {
+    c.most = c.mark;
+  }
+  return l.slot;
+}
+
+fn declare(c: AssayComp*) {
+  var fixed: bool = peek(c) == T_CONST;
+  c.pos = c.pos + 1;
+  var at: int32 = name_tok(c);
+  if (at < 0) {
+    return;
+  }
+  var ty: int32 = -1;
+  if (accept(c, T_COLON)) {
+    ty = parse_type(c);
+    if (ty < 0) {
+      return;
+    }
+  }
+  var name: string = text(c, at);
+  if (!accept(c, T_ASSIGN)) {
+    if (ty < 0 || fixed) {
+      fail(c, at, "{name} needs a type and a value");
+      return;
+    }
+    var slot: int32 = add_local(c, name, ty, false);
+    emit(c, OP_INT, slot, 0, 0);
+    if (words(ty) == 2) {
+      emit(c, OP_INT, slot + 1, 0, 0);
+    }
+    expect(c, T_SEMI, ";");
+    return;
+  }
+  var e: int32 = parse_expr(c, 1);
+  if (e < 0) {
+    return;
+  }
+  if (ty < 0) {
+    var v: AssayVal = gen(c, e, -1);
+    if (c.failed) {
+      return;
+    }
+    ty = v.ty;
+    if (v.ty == TY_LIT) {
+      ty = if (!v.big && fits(v.num, TY_I32)) { TY_I32 } else { TY_I64 };
+      settle(c, &v, ty, at);
+    }
+    if (ty == TY_VOID || is_place(ty) || ty < 0) {
+      fail(c, at, "{name} cannot hold this");
+      return;
+    }
+    var slot: int32 = add_local(c, name, ty, fixed);
+    move_to(c, v, slot);
+  } else {
+    var slot: int32 = c.mark;
+    c.top = c.mark + words(ty);
+    if (c.most < c.top) {
+      c.most = c.top;
+    }
+    gen_to(c, e, ty, slot);
+    add_local(c, name, ty, fixed);
+  }
+  expect(c, T_SEMI, ";");
+}
+
+fn assign(c: AssayComp*, target: int32) {
+  var e: int32 = parse_expr(c, 1);
+  if (e >= 0) {
+    store(c, target, e, c.nodes.data[target].tok);
+  }
+}
+
+fn calls_in(c: AssayComp*, n: int32) -> bool {
+  if (n < 0) {
+    return false;
+  }
+  var x: AssayNode = c.nodes.data[n];
+  if (x.kind == N_CALL || x.kind == N_METHOD || x.kind == N_IF || x.kind == N_SWITCH) {
+    return true;
+  }
+  return calls_in(c, x.a) || calls_in(c, x.b);
+}
+
+// stores target op value back into target for += and the rest and for ++ and --
+fn compound(c: AssayComp*, target: int32, op: int32, value: int32, at: int32) {
+  if (calls_in(c, target)) {
+    fail(c, at, "this place holds a call, so keep the call's result in a var first");
+    return;
+  }
+  var e: int32 = node(c, N_BIN, at, target, value);
+  c.nodes.data[e].num = (int64)op;
+  store(c, target, e, at);
+}
+
+fn store(c: AssayComp*, target: int32, e: int32, at: int32) {
+  var x: AssayNode = c.nodes.data[target];
+  if (x.kind == N_NAME) {
+    var name: string = text(c, x.tok);
+    var l: int32 = find_local(c, name);
+    if (l >= 0) {
+      var loc: AssayLocal = c.locals.data[l];
+      if (loc.fixed) {
+        fail(c, x.tok, "{name} is fixed");
+        return;
+      }
+      gen_to(c, e, loc.ty, loc.slot);
+      return;
+    }
+    var g: int32 = find_global(c, name);
+    if (g < 0) {
+      fail(c, x.tok, "nothing is named {name}");
+      return;
+    }
+    var gl: AssayGlobal = c.globals.data[g];
+    if (gl.fixed) {
+      fail(c, x.tok, "{name} is fixed");
+      return;
+    }
+    var r: int32 = tmp(c, words(gl.ty));
+    if (gen_to(c, e, gl.ty, r)) {
+      emit(c, if (words(gl.ty) == 2) { OP_GSET2 } else { OP_GSET }, r, gl.slot, 0);
+    }
+    return;
+  }
+  if (x.kind == N_FIELD) {
+    var r: AssayReach = reach(c, x);
+    if (c.failed) {
+      return;
+    }
+    if (is_place(r.ty)) {
+      fail(c, x.tok, "a whole struct cannot be stored from a script");
+      return;
+    }
+    var v: int32 = tmp(c, words(r.ty));
+    if (gen_to(c, e, r.ty, v)) {
+      emit(c, store_op(r.ty), r.base, v, r.off);
+    }
+    return;
+  }
+  if (x.kind == N_INDEX) {
+    var b: AssayVal = gen(c, x.a, -1);
+    if (c.failed) {
+      return;
+    }
+    if (b.ty != TY_BYTES) {
+      fail(c, x.tok, "only the bytes of a uint8[] can be stored to");
+      return;
+    }
+    var i: int32 = tmp(c, 1);
+    var v: int32 = tmp(c, 1);
+    if (gen_to(c, x.b, TY_I64, i) && gen_to(c, e, TY_U8, v)) {
+      emit(c, OP_SETIDX, b.reg, i, v);
+    }
+    return;
+  }
+  fail(c, at, "this cannot be stored to");
+}
+
+fn if_statement(c: AssayComp*) -> bool {
+  c.pos = c.pos + 1;
+  var cond: int32 = parse_expr(c, 1);
+  if (cond < 0) {
+    return false;
+  }
+  var from: int32 = c.jumps.len;
+  jump_if(c, cond, false);
+  var mine: Vec<int32>;
+  for i in from..c.jumps.len {
+    mine.push(c.jumps.data[i]);
+  }
+  c.jumps.len = from;
+  c.top = c.mark;
+  var a: bool = block(c);
+  var b: bool = false;
+  if (accept(c, T_ELSE)) {
+    var over: int32 = emit(c, OP_JMP, 0, 0, 0);
+    for i in 0..mine.len {
+      c.prog.code.data[mine.data[i]].c = here(c);
+    }
+    c.nodes.len = 0;
+    if (peek(c) == T_IF) {
+      b = if_statement(c);
+    } else {
+      b = block(c);
+    }
+    c.prog.code.data[over].c = here(c);
+  } else {
+    for i in 0..mine.len {
+      c.prog.code.data[mine.data[i]].c = here(c);
+    }
+  }
+  mine.release();
+  return a && b;
+}
+
+fn loop_body(c: AssayComp*) {
+  var breaks: int32 = c.loop_breaks;
+  var conts: int32 = c.loop_conts;
+  var inside: bool = c.in_loop;
+  c.loop_breaks = c.breaks.len;
+  c.loop_conts = c.conts.len;
+  c.in_loop = true;
+  block(c);
+  var cont: int32 = here(c);
+  for i in c.loop_conts..c.conts.len {
+    c.prog.code.data[c.conts.data[i]].c = cont;
+  }
+  c.conts.len = c.loop_conts;
+  c.loop_breaks = breaks;
+  c.loop_conts = conts;
+  c.in_loop = inside;
+}
+
+fn end_breaks(c: AssayComp*, from: int32) {
+  for i in from..c.breaks.len {
+    c.prog.code.data[c.breaks.data[i]].c = here(c);
+  }
+  c.breaks.len = from;
+}
+
+fn back_op(op: int32) -> int32 {
+  if (op == OP_JMP) {
+    return OP_LOOP;
+  }
+  if (op >= OP_JT && op <= OP_JLEU) {
+    return op - OP_JT + OP_BT;
+  }
+  return op - OP_JEQI + OP_BEQI;
+}
+
+// the test runs once on entry and again after each pass where its jump back charges the fuel
+fn while_statement(c: AssayComp*) {
+  c.pos = c.pos + 1;
+  var start: int32 = c.pos;
+  var cond: int32 = parse_expr(c, 1);
+  if (cond < 0) {
+    return;
+  }
+  var from: int32 = c.breaks.len;
+  var j: int32 = c.jumps.len;
+  jump_if(c, cond, false);
+  for i in j..c.jumps.len {
+    c.breaks.push(c.jumps.data[i]);
+  }
+  c.jumps.len = j;
+  c.top = c.mark;
+  var top: int32 = here(c);
+  loop_body(c);
+  if (c.failed) {
+    return;
+  }
+  var after: int32 = c.pos;
+  c.pos = start;
+  c.nodes.len = 0;
+  cond = parse_expr(c, 1);
+  jump_if(c, cond, true);
+  for i in j..c.jumps.len {
+    var at: int32 = c.jumps.data[i];
+    c.prog.code.data[at].op = back_op(c.prog.code.data[at].op);
+    c.prog.code.data[at].c = top;
+  }
+  c.jumps.len = j;
+  c.pos = after;
+  c.top = c.mark;
+  end_breaks(c, from);
+}
+
+fn for_statement(c: AssayComp*) {
+  c.pos = c.pos + 1;
+  var at: int32 = name_tok(c);
+  if (at < 0 || !expect(c, T_IN, "in")) {
+    return;
+  }
+  var lo: int32 = parse_expr(c, 1);
+  if (lo < 0) {
+    return;
+  }
+  if (!accept(c, T_DOTS)) {
+    for_each(c, at, lo);
+    return;
+  }
+  var hi: int32 = parse_expr(c, 1);
+  if (hi < 0) {
+    return;
+  }
+  var locals: int32 = c.locals.len;
+  var mark: int32 = c.mark;
+  var a: AssayVal = gen(c, lo, -1);
+  var b: AssayVal = gen(c, hi, -1);
+  if (c.failed) {
+    return;
+  }
+  var ty: int32 = if (a.ty == TY_LIT) { b.ty } else { a.ty };
+  if (ty == TY_LIT) {
+    ty = TY_I32;
+  }
+  if (!is_int(ty) || !settle(c, &a, ty, at) || !settle(c, &b, ty, at)) {
+    fail(c, at, "a for loop counts over a range of integers");
+    return;
+  }
+  if (a.ty != b.ty) {
+    fail(c, at, "the range runs from {type_text(a.ty, c.host)} to {type_text(b.ty, c.host)}");
+    return;
+  }
+  var end: int32 = add_local(c, "", ty, true);
+  var i: int32 = add_local(c, text(c, at), ty, true);
+  move_to(c, b, end);
+  move_to(c, a, i);
+  var from: int32 = c.breaks.len;
+  c.breaks.push(emit(c, if (is_signed(ty)) { OP_JLE } else { OP_JLEU }, end, i, 0));
+  var top: int32 = here(c);
+  var breaks: int32 = c.loop_breaks;
+  var conts: int32 = c.loop_conts;
+  var inside: bool = c.in_loop;
+  c.loop_breaks = from;
+  c.loop_conts = c.conts.len;
+  c.in_loop = true;
+  c.top = c.mark;
+  block(c);
+  for k in c.loop_conts..c.conts.len {
+    c.prog.code.data[c.conts.data[k]].c = here(c);
+  }
+  c.conts.len = c.loop_conts;
+  emit(c, if (is_signed(ty)) { OP_NEXT } else { OP_NEXTU }, i, end, top);
+  c.loop_breaks = breaks;
+  c.loop_conts = conts;
+  c.in_loop = inside;
+  end_breaks(c, from);
+  c.locals.len = locals;
+  c.mark = mark;
+  c.top = mark;
+}
+
+fn switch_statement(c: AssayComp*) {
+  c.pos = c.pos + 1;
+  var subject: int32 = parse_expr(c, 1);
+  if (subject < 0) {
+    return;
+  }
+  var sv: AssayVal = switch_subject(c, subject);
+  if (c.failed || !expect(c, T_LBRACE, "{{")) {
+    return;
+  }
+  var locals: int32 = c.locals.len;
+  var mark: int32 = c.mark;
+  var s: int32 = add_local(c, "", sv.ty, true);
+  move_to(c, sv, s);
+  var from: int32 = c.breaks.len;
+  var inside: bool = c.in_switch;
+  c.in_switch = true;
+  var seen: Vec<int64>;
+  var hits: Vec<int32>;
+  var ends: Vec<int32>;
+  var fallback: bool = false;
+  while (!c.failed && !accept(c, T_RBRACE)) {
+    if (fallback) {
+      fail(c, c.pos, "default comes last in a switch");
+      break;
+    }
+    c.nodes.len = 0;
+    c.top = c.mark;
+    if (accept(c, T_DEFAULT)) {
+      fallback = true;
+      if (expect(c, T_COLON, ":")) {
+        patch_all(c, &hits);
+        block(c);
+      }
+      continue;
+    }
+    if (!expect(c, T_CASE, "case or default")) {
+      break;
+    }
+    var entries: int32 = case_entries(c);
+    if (entries < 0 || !expect(c, T_COLON, ":")) {
+      break;
+    }
+    case_tests(c, s, sv.ty, entries, &seen, &hits);
+    if (peek(c) != T_LBRACE) {
+      continue;
+    }
+    var next: int32 = emit(c, OP_JMP, 0, 0, 0);
+    patch_all(c, &hits);
+    block(c);
+    ends.push(emit(c, OP_JMP, 0, 0, 0));
+    c.prog.code.data[next].c = here(c);
+  }
+  patch_all(c, &hits);
+  patch_all(c, &ends);
+  seen.release();
+  hits.release();
+  ends.release();
+  c.in_switch = inside;
+  end_breaks(c, from);
+  c.locals.len = locals;
+  c.mark = mark;
+  c.top = mark;
+}
+
+// walks the bytes of a string as chars or of a uint8[] as uint8 and reads the value once
+fn for_each(c: AssayComp*, at: int32, subject: int32) {
+  var locals: int32 = c.locals.len;
+  var mark: int32 = c.mark;
+  var v: AssayVal = gen(c, subject, -1);
+  if (c.failed) {
+    return;
+  }
+  if (v.ty != TY_STR && v.ty != TY_BYTES) {
+    fail(c, at, "a for loop walks a range, a string or a uint8[], not {type_text(v.ty, c.host)}");
+    return;
+  }
+  var whole: int32 = add_local(c, "", v.ty, true);
+  move_to(c, v, whole);
+  var i: int32 = add_local(c, "", TY_I64, true);
+  var item: int32 = add_local(c, text(c, at), if (v.ty == TY_STR) { TY_CHAR } else { TY_U8 }, true);
+  emit(c, OP_INT, i, 0, 0);
+  var from: int32 = c.breaks.len;
+  c.breaks.push(emit(c, OP_JLE, whole + 1, i, 0));
+  var top: int32 = here(c);
+  emit(c, OP_IDX, item, whole, i);
+  var breaks: int32 = c.loop_breaks;
+  var conts: int32 = c.loop_conts;
+  var inside: bool = c.in_loop;
+  c.loop_breaks = from;
+  c.loop_conts = c.conts.len;
+  c.in_loop = true;
+  c.top = c.mark;
+  block(c);
+  for k in c.loop_conts..c.conts.len {
+    c.prog.code.data[c.conts.data[k]].c = here(c);
+  }
+  c.conts.len = c.loop_conts;
+  emit(c, OP_NEXT, i, whole + 1, top);
+  c.loop_breaks = breaks;
+  c.loop_conts = conts;
+  c.in_loop = inside;
+  end_breaks(c, from);
+  c.locals.len = locals;
+  c.mark = mark;
+  c.top = mark;
+}
+
+fn return_statement(c: AssayComp*) {
+  var at: int32 = c.pos;
+  c.pos = c.pos + 1;
+  if (c.ret == TY_VOID) {
+    emit(c, OP_RET0, 0, 0, 0);
+    expect(c, T_SEMI, ";");
+    return;
+  }
+  if (peek(c) == T_SEMI) {
+    fail(c, at, "this function gives {type_text(c.ret, c.host)}");
+    return;
+  }
+  var e: int32 = parse_expr(c, 1);
+  if (e < 0) {
+    return;
+  }
+  var r: int32 = tmp(c, words(c.ret));
+  if (gen_to(c, e, c.ret, r)) {
+    emit(c, if (words(c.ret) == 2) { OP_RET2 } else { OP_RET }, r, 0, 0);
+  }
+  expect(c, T_SEMI, ";");
+}
+
+// compiles one statement and says whether control never goes past it
+fn statement(c: AssayComp*) -> bool {
+  c.nodes.len = 0;
+  c.top = c.mark;
+  var k: int32 = peek(c);
+  if (k == T_VAR || k == T_CONST) {
+    declare(c);
+    return false;
+  }
+  if (k == T_IF) {
+    return if_statement(c);
+  }
+  if (k == T_WHILE) {
+    while_statement(c);
+    return false;
+  }
+  if (k == T_FOR) {
+    for_statement(c);
+    return false;
+  }
+  if (k == T_SWITCH) {
+    switch_statement(c);
+    return false;
+  }
+  if (k == T_RETURN) {
+    return_statement(c);
+    return true;
+  }
+  if (k == T_BREAK || k == T_CONTINUE) {
+    if (!c.in_loop && (k == T_CONTINUE || !c.in_switch)) {
+      fail(c, c.pos, "break belongs in a loop or a switch, and continue in a loop");
+      return true;
+    }
+    c.pos = c.pos + 1;
+    var j: int32 = emit(c, OP_JMP, 0, 0, 0);
+    if (k == T_BREAK) {
+      c.breaks.push(j);
+    } else {
+      c.conts.push(j);
+    }
+    expect(c, T_SEMI, ";");
+    return true;
+  }
+  if (k == T_LBRACE) {
+    return block(c);
+  }
+  var e: int32 = parse_expr(c, 1);
+  if (e < 0) {
+    return false;
+  }
+  var at: int32 = c.pos;
+  if (accept(c, T_ASSIGN)) {
+    assign(c, e);
+  } else if (accept(c, T_OPEQ)) {
+    var value: int32 = parse_expr(c, 1);
+    if (value >= 0) {
+      compound(c, e, (int32)c.toks[at].num, value, at);
+    }
+  } else if (accept(c, T_INC) || accept(c, T_DEC)) {
+    var one: int32 = node(c, N_NUM, at, -1, -1);
+    c.nodes.data[one].num = 1;
+    var op: int32 = if (c.toks[at].kind == T_INC) { T_PLUS } else { T_MINUS };
+    compound(c, e, op, one, at);
+  } else {
+    var kind: int32 = c.nodes.data[e].kind;
+    if (kind != N_CALL && kind != N_METHOD) {
+      fail(c, c.nodes.data[e].tok, "a statement here would do nothing");
+      return false;
+    }
+    gen(c, e, -1);
+  }
+  expect(c, T_SEMI, ";");
+  return false;
+}
+
+fn skip_braces(c: AssayComp*) {
+  var depth: int32 = 0;
+  while (peek(c) != T_END) {
+    var k: int32 = peek(c);
+    c.pos = c.pos + 1;
+    if (k == T_LBRACE) {
+      depth = depth + 1;
+    } else if (k == T_RBRACE) {
+      depth = depth - 1;
+      if (depth == 0) {
+        return;
+      }
+    }
+  }
+  fail(c, c.pos, "a {{ with no }}");
+}
+
+fn taken(c: AssayComp*, at: int32, name: string) -> bool {
+  if (find_func(c, name) >= 0 || find_global(c, name) >= 0 || find_give(c, name) >= 0) {
+    fail(c, at, "{name} is named twice");
+    return true;
+  }
+  return false;
+}
+
+fn head(c: AssayComp*) {
+  c.pos = c.pos + 1;
+  var at: int32 = name_tok(c);
+  if (at < 0) {
+    return;
+  }
+  var name: string = text(c, at);
+  if (taken(c, at, name)) {
+    return;
+  }
+  var f: AssayFunc;
+  f.name = name;
+  f.types = c.prog.types.len;
+  c.heads.push(c.pos);
+  if (!expect(c, T_LPAREN, "(")) {
+    return;
+  }
+  if (!accept(c, T_RPAREN)) {
+    while (!c.failed) {
+      if (name_tok(c) < 0 || !expect(c, T_COLON, ":")) {
+        return;
+      }
+      var t: int32 = parse_type(c);
+      if (t < 0) {
+        return;
+      }
+      c.prog.types.push(t);
+      f.count = f.count + 1;
+      f.params = f.params + words(t);
+      if (accept(c, T_RPAREN)) {
+        break;
+      }
+      if (!expect(c, T_COMMA, ", or )")) {
+        return;
+      }
+    }
+  }
+  f.ret = TY_VOID;
+  if (accept(c, T_ARROW)) {
+    f.ret = parse_type(c);
+    if (f.ret < 0) {
+      return;
+    }
+  }
+  f.result = words(f.ret);
+  c.prog.funcs.push(f);
+  if (peek(c) != T_LBRACE) {
+    fail(c, c.pos, "expected the body of {name} here");
+    return;
+  }
+  skip_braces(c);
+}
+
+fn global(c: AssayComp*) {
+  var g: AssayGlobal;
+  g.fixed = peek(c) == T_CONST;
+  c.pos = c.pos + 1;
+  var at: int32 = name_tok(c);
+  if (at < 0) {
+    return;
+  }
+  g.name = text(c, at);
+  g.tok = at;
+  g.ty = -1;
+  g.init = -1;
+  if (taken(c, at, g.name)) {
+    return;
+  }
+  if (accept(c, T_COLON)) {
+    g.ty = parse_type(c);
+    if (g.ty < 0) {
+      return;
+    }
+  }
+  if (accept(c, T_ASSIGN)) {
+    g.init = c.pos;
+    if (g.ty < 0 && c.toks[c.pos + 1].kind == T_SEMI) {
+      var k: int32 = peek(c);
+      if (k == T_STR) { g.ty = TY_STR; }
+      if (k == T_CHAR) { g.ty = TY_CHAR; }
+      if (k == T_TRUE || k == T_FALSE) { g.ty = TY_BOOL; }
+      if (k == T_INT) {
+        var v: int64 = c.toks[c.pos].num;
+        g.ty = if (v >= 0 && fits(v, TY_I32)) { TY_I32 } else { TY_I64 };
+      }
+    }
+    var depth: int32 = 0;
+    while (peek(c) != T_END && (depth > 0 || peek(c) != T_SEMI)) {
+      if (peek(c) == T_LPAREN) { depth = depth + 1; }
+      if (peek(c) == T_RPAREN) { depth = depth - 1; }
+      c.pos = c.pos + 1;
+    }
+  }
+  if (g.ty < 0) {
+    fail(c, at, "{g.name} needs its type written out");
+    return;
+  }
+  if (g.fixed && g.init < 0) {
+    fail(c, at, "{g.name} is fixed and needs a value");
+    return;
+  }
+  g.slot = c.prog.globals;
+  c.prog.globals = c.prog.globals + words(g.ty);
+  c.globals.push(g);
+  expect(c, T_SEMI, ";");
+}
+
+fn body(c: AssayComp*, fi: int32) {
+  var f: AssayFunc* = &c.prog.funcs.data[fi];
+  c.pos = c.heads.data[fi];
+  c.locals.len = 0;
+  c.mark = 0;
+  c.top = 0;
+  c.most = 0;
+  c.ret = f.ret;
+  expect(c, T_LPAREN, "(");
+  for i in 0..f.count {
+    var at: int32 = name_tok(c);
+    c.pos = c.pos + 1;
+    parse_type(c);
+    accept(c, T_COMMA);
+    add_local(c, text(c, at), c.prog.types.data[f.types + i], false);
+  }
+  expect(c, T_RPAREN, ")");
+  if (accept(c, T_ARROW)) {
+    parse_type(c);
+  }
+  f = &c.prog.funcs.data[fi];
+  f.at = here(c);
+  var done: bool = block(c);
+  if (!done) {
+    if (c.ret != TY_VOID) {
+      fail(c, c.pos - 1, "{f.name} can reach its end without giving a value");
+      return;
+    }
+    emit(c, OP_RET0, 0, 0, 0);
+  }
+  f = &c.prog.funcs.data[fi];
+  f.slots = c.most + 1;
+}
+
+fn init(c: AssayComp*) {
+  var f: AssayFunc;
+  f.name = "";
+  f.at = here(c);
+  c.locals.len = 0;
+  c.mark = 0;
+  c.most = 0;
+  var any: bool = false;
+  for i in 0..c.globals.len {
+    var g: AssayGlobal = c.globals.data[i];
+    if (g.init < 0) {
+      continue;
+    }
+    any = true;
+    c.pos = g.init;
+    c.nodes.len = 0;
+    c.top = 0;
+    var e: int32 = parse_expr(c, 1);
+    if (e < 0) {
+      return;
+    }
+    var r: int32 = tmp(c, words(g.ty));
+    if (!gen_to(c, e, g.ty, r)) {
+      return;
+    }
+    emit(c, if (words(g.ty) == 2) { OP_GSET2 } else { OP_GSET }, r, g.slot, 0);
+  }
+  if (!any) {
+    return;
+  }
+  emit(c, OP_RET0, 0, 0, 0);
+  f.slots = c.most + 1;
+  c.prog.init = c.prog.funcs.push(f);
+}
+
+fn bind(c: AssayComp*) {
+  for i in 0..c.host.opens.len {
+    var o: AssayOpen = c.host.opens.data[i];
+    var f: int32 = find_func(c, o.name);
+    c.prog.bound.push(f);
+    if (f < 0) {
+      continue;
+    }
+    var fn_: AssayFunc = c.prog.funcs.data[f];
+    var types: Vec<int32>;
+    var same: bool = type_list(c, o.params, &types) && types.len == fn_.count;
+    if (same) {
+      for k in 0..types.len {
+        if (types.data[k] != c.prog.types.data[fn_.types + k]) {
+          same = false;
+        }
+      }
+    }
+    types.release();
+    if (!same || type_named(o.result, c.host) != fn_.ret) {
+      var want: string = "({o.params}) -> {o.result}";
+      fail(c, c.heads.data[f] - 1, "{o.name} replaces the host's {o.name}, so it takes {want}");
+      return;
+    }
+  }
+}
+
+export fn compile(
+  file: string,
+  src: string,
+  host: AssayHost*,
+  prog: AssayScript*,
+  error: string*
+) -> bool {
+  var x: AssayLexed;
+  if (!lex(src, &x)) {
+    *error = "{file}:{x.line}:{x.col}: {x.error}";
+    x.toks.release();
+    return false;
+  }
+  var c: AssayComp;
+  c.src = src;
+  c.file = file;
+  c.toks = x.toks.data;
+  c.host = host;
+  c.prog = prog;
+  prog.file = file;
+  prog.init = -1;
+  while (peek(&c) != T_END && !c.failed) {
+    var k: int32 = peek(&c);
+    if (k == T_FN) {
+      head(&c);
+    } else if (k == T_VAR || k == T_CONST) {
+      global(&c);
+    } else {
+      fail(&c, c.pos, "a script holds fn, var and const at its top");
+    }
+  }
+  for i in 0..prog.funcs.len {
+    if (c.failed) {
+      break;
+    }
+    body(&c, (int32)i);
+  }
+  if (!c.failed) {
+    init(&c);
+  }
+  if (!c.failed) {
+    bind(&c);
+  }
+  c.nodes.release();
+  c.locals.release();
+  c.globals.release();
+  c.heads.release();
+  c.jumps.release();
+  c.breaks.release();
+  c.conts.release();
+  x.toks.release();
+  if (c.failed) {
+    *error = c.error;
+    return false;
+  }
+  return true;
+}

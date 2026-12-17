@@ -1,0 +1,927 @@
+// loads scripts and runs their bytecode for a Mettle host
+import "std/conv";
+import "std/mem";
+import "assay/vec";
+import "assay/program";
+import "assay/compile";
+
+struct AssayFrame {
+  pc: int32;
+  func: int32;
+  fp: int64;
+}
+
+export struct Assay {
+  host: AssayHost;
+  prog: AssayScript;
+  ready: bool;
+  stack: int64*;
+  size: int64;
+  frames: AssayFrame*;
+  most: int32;
+  depth: int32;
+  globals: int64*;
+  top: int64;
+  fuel: int64;
+  left: int64;
+  running: bool;
+  failures: int64;
+  error: string;
+  kept: Vec<uint8*>;
+  text: uint8*;
+  text_size: int64;
+  text_top: int64;
+}
+
+const NO_FUEL: int64 = 0x7fffffffffffffff;
+
+// a machine with room for `words` stack words and calls `most` deep
+export fn assay_new(words: int64, most: int32) -> Assay {
+  var m: Assay;
+  m.size = if (words < 64) { 64 } else { words };
+  m.most = if (most < 1) { 1 } else { most };
+  m.stack = (int64*)grab_zero(m.size, 8);
+  m.frames = (AssayFrame*)grab_zero((int64)m.most, sizeof(AssayFrame));
+  m.text_size = 4096;
+  m.text = (uint8*)grab(m.text_size);
+  m.prog.init = -1;
+  return m;
+}
+
+// how many bytes the strings with {} that one call from the host builds may hold at once
+export fn assay_text(m: Assay*, bytes: int64) {
+  if (m.running) {
+    return;
+  }
+  m.text_size = if (bytes < 64) { 64 } else { bytes };
+  m.text = (uint8*)regrab(m.text, m.text_size);
+}
+
+export fn assay_give(m: Assay*, g: AssayGive) {
+  m.host.gives.push(g);
+}
+
+export fn assay_shape(m: Assay*, s: AssayShape) {
+  m.host.shapes.push(s);
+}
+
+export fn assay_open(m: Assay*, o: AssayOpen) {
+  o.slot.owner = 0;
+  m.host.opens.push(o);
+}
+
+// how many steps one call from the host may take, where a step is a call or a loop pass;
+// 0 lets it run without a bound
+export fn assay_fuel(m: Assay*, steps: int64) {
+  m.fuel = steps;
+}
+
+export fn assay_error(m: Assay*) -> string {
+  return m.error;
+}
+
+// how many calls from the host failed and ran the host's own function in their place
+export fn assay_failures(m: Assay*) -> int64 {
+  return m.failures;
+}
+
+fn unbind(m: Assay*) {
+  for i in 0..m.host.opens.len {
+    m.host.opens.data[i].slot.owner = 0;
+  }
+}
+
+fn bind(m: Assay*) {
+  for i in 0..m.host.opens.len {
+    var slot: AssayPatch* = m.host.opens.data[i].slot;
+    var f: int32 = if (i < m.prog.bound.len) { m.prog.bound.data[i] } else { -1 };
+    slot.index = f;
+    slot.owner = if (f >= 0) { (rawptr)m } else { 0 };
+  }
+}
+
+fn trap(m: Assay*, pc: int32, func: int32, msg: string) -> bool {
+  var line: int32 = m.prog.lines.data[pc];
+  var name: string = m.prog.funcs.data[func].name;
+  var place: string = if (name.length > 0) { " in {name}" } else { "" };
+  m.error = "{m.prog.file}:{line}: {msg}{place}";
+  return false;
+}
+
+// appends n bytes at p to the string in the two words at s which ends the buffer's text
+fn text_put(m: Assay*, s: int64*, p: int64, n: int64) -> bool {
+  if (n > m.text_size - m.text_top) {
+    return false;
+  }
+  var from: uint8* = (uint8*)p;
+  for k in 0..n {
+    m.text[m.text_top + k] = from[k];
+  }
+  m.text_top = m.text_top + n;
+  s[1] = s[1] + n;
+  return true;
+}
+
+fn text_fill(m: Assay*, s: int64*, b: uint8, count: int64) -> bool {
+  var one: uint8 = b;
+  for k in 0..count {
+    if (!text_put(m, s, (int64)&one, 1)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// appends n bytes at p padded as the spec word from the checker says where numbers go right
+// and text goes left unless the spec names a side
+fn text_spec(m: Assay*, s: int64*, p: int64, n: int64, spec: int32, number: bool) -> bool {
+  var width: int64 = (int64)(spec & 255);
+  if (n >= width) {
+    return text_put(m, s, p, n);
+  }
+  var pad: int64 = width - n;
+  var align: int32 = spec >> 8 & 3;
+  var zero: bool = (spec >> 10 & 1) == 1 && number && align == 0;
+  var fill: uint8 = (uint8)(spec >> 14 & 255);
+  if (fill == 0) {
+    fill = 32;
+  }
+  if (zero) {
+    var from: uint8* = (uint8*)p;
+    var sign: int64 = if (n > 0 && from[0] == 45) { 1 } else { 0 };
+    var head: bool = text_put(m, s, p, sign) && text_fill(m, s, 48, pad);
+    return head && text_put(m, s, p + sign, n - sign);
+  }
+  if (align == 0) {
+    align = if (number) { 2 } else { 1 };
+  }
+  var before: int64 = if (align == 2) { pad } else if (align == 3) { pad / 2 } else { 0 };
+  var body: bool = text_fill(m, s, fill, before) && text_put(m, s, p, n);
+  return body && text_fill(m, s, fill, pad - before);
+}
+
+fn text_num(m: Assay*, s: int64*, v: uint64, minus: bool, spec: int32) -> bool {
+  var d: uint8[72];
+  var n: int64 = 0;
+  var left: uint64 = v;
+  var kind: int32 = spec >> 11 & 3;
+  var base: uint64 = switch (kind) {
+    case 1: 16,
+    case 2: 2,
+    case 3: 8,
+    default: 10,
+  };
+  var letter: uint8 = if ((spec >> 13 & 1) == 1) { 55 } else { 87 };
+  while (true) {
+    var digit: uint8 = (uint8)(left % base);
+    d[71 - n] = if (digit < 10) { digit + 48 } else { digit + letter };
+    n = n + 1;
+    left = left / base;
+    if (left == 0) {
+      break;
+    }
+  }
+  if (minus) {
+    d[71 - n] = 45;
+    n = n + 1;
+  }
+  return text_spec(m, s, (int64)&d[72 - n], n, spec, true);
+}
+
+fn text_signed(m: Assay*, s: int64*, v: int64, spec: int32) -> bool {
+  if (v < 0) {
+    return text_num(m, s, (uint64)(-(v + 1)) + 1, true, spec);
+  }
+  return text_num(m, s, (uint64)v, false, spec);
+}
+
+fn text_word(m: Assay*, s: int64*, w: string, spec: int32) -> bool {
+  return text_spec(m, s, (int64)w.chars, w.length, spec, false);
+}
+
+fn text_char(m: Assay*, s: int64*, v: int64, spec: int32) -> bool {
+  var ch: uint8 = (uint8)v;
+  return text_spec(m, s, (int64)&ch, 1, spec, false);
+}
+
+fn exec(m: Assay*, entry: int32, base: int64) -> bool {
+  var code: AssayIns* = m.prog.code.data;
+  var funcs: AssayFunc* = m.prog.funcs.data;
+  var consts: int64* = m.prog.consts.data;
+  var bytes: uint8* = m.prog.bytes.data;
+  var stack: int64* = m.stack;
+  var g: int64* = m.globals;
+  var frames: AssayFrame* = m.frames;
+  var floor: int32 = m.depth;
+  var depth: int32 = floor;
+  var cur: int32 = entry;
+  var fp: int64 = base;
+  var f: int64* = stack + base;
+  var pc: int32 = funcs[entry].at;
+  var left: int64 = m.left;
+  var ok: bool = true;
+  run: while (true) {
+    var i: AssayIns = code[pc];
+    pc = pc + 1;
+    switch (i.op) {
+      case OP_MOVE: { f[i.a] = f[i.b]; }
+      case OP_MOVE2: {
+        f[i.a] = f[i.b];
+        f[i.a + 1] = f[i.b + 1];
+      }
+      case OP_INT: { f[i.a] = (int64)i.c; }
+      case OP_CONST: { f[i.a] = consts[i.b]; }
+      case OP_STR: {
+        f[i.a] = (int64)(bytes + i.b);
+        f[i.a + 1] = (int64)i.c;
+      }
+      case OP_GGET: { f[i.a] = g[i.b]; }
+      case OP_GGET2: {
+        f[i.a] = g[i.b];
+        f[i.a + 1] = g[i.b + 1];
+      }
+      case OP_GSET: { g[i.b] = f[i.a]; }
+      case OP_GSET2: {
+        g[i.b] = f[i.a];
+        g[i.b + 1] = f[i.a + 1];
+      }
+      case OP_ADD: { f[i.a] = f[i.b] + f[i.c]; }
+      case OP_SUB: { f[i.a] = f[i.b] - f[i.c]; }
+      case OP_MUL: { f[i.a] = f[i.b] * f[i.c]; }
+      case OP_DIV: {
+        var d: int64 = f[i.c];
+        if (d == 0) {
+          ok = trap(m, pc - 1, cur, "a division by zero");
+          break run;
+        }
+        f[i.a] = if (d == -1) { 0 - f[i.b] } else { f[i.b] / d };
+      }
+      case OP_DIVU: {
+        var d: int64 = f[i.c];
+        if (d == 0) {
+          ok = trap(m, pc - 1, cur, "a division by zero");
+          break run;
+        }
+        f[i.a] = (int64)((uint64)f[i.b] / (uint64)d);
+      }
+      case OP_REM: {
+        var d: int64 = f[i.c];
+        if (d == 0) {
+          ok = trap(m, pc - 1, cur, "a division by zero");
+          break run;
+        }
+        f[i.a] = if (d == -1) { 0 } else { f[i.b] % d };
+      }
+      case OP_REMU: {
+        var d: int64 = f[i.c];
+        if (d == 0) {
+          ok = trap(m, pc - 1, cur, "a division by zero");
+          break run;
+        }
+        f[i.a] = (int64)((uint64)f[i.b] % (uint64)d);
+      }
+      case OP_AND: { f[i.a] = f[i.b] & f[i.c]; }
+      case OP_OR: { f[i.a] = f[i.b] | f[i.c]; }
+      case OP_XOR: { f[i.a] = f[i.b] ^ f[i.c]; }
+      case OP_SHL: { f[i.a] = f[i.b] << (f[i.c] & 63); }
+      case OP_SHR: { f[i.a] = f[i.b] >> (f[i.c] & 63); }
+      case OP_SHRU: { f[i.a] = (int64)((uint64)f[i.b] >> (uint64)(f[i.c] & 63)); }
+      case OP_SHL32: { f[i.a] = f[i.b] << (f[i.c] & 31); }
+      case OP_SHR32: { f[i.a] = f[i.b] >> (f[i.c] & 31); }
+      case OP_SHRU32: { f[i.a] = (int64)((uint64)f[i.b] >> (uint64)(f[i.c] & 31)); }
+      case OP_SHL8: { f[i.a] = f[i.b] << (f[i.c] & 7); }
+      case OP_SHL16: { f[i.a] = f[i.b] << (f[i.c] & 15); }
+      case OP_SHR8: { f[i.a] = f[i.b] >> (f[i.c] & 7); }
+      case OP_SHR16: { f[i.a] = f[i.b] >> (f[i.c] & 15); }
+      case OP_SHRU8: { f[i.a] = (int64)((uint64)f[i.b] >> (uint64)(f[i.c] & 7)); }
+      case OP_SHRU16: { f[i.a] = (int64)((uint64)f[i.b] >> (uint64)(f[i.c] & 15)); }
+      case OP_ADDI: { f[i.a] = f[i.b] + (int64)i.c; }
+      case OP_NEG: { f[i.a] = 0 - f[i.b]; }
+      case OP_BNOT: { f[i.a] = ~f[i.b]; }
+      case OP_NOT: { f[i.a] = f[i.b] ^ 1; }
+      case OP_SX8: { f[i.a] = (int64)(int8)f[i.b]; }
+      case OP_SX16: { f[i.a] = (int64)(int16)f[i.b]; }
+      case OP_SX32: { f[i.a] = (int64)(int32)f[i.b]; }
+      case OP_ZX8: { f[i.a] = (int64)(uint8)f[i.b]; }
+      case OP_ZX16: { f[i.a] = (int64)(uint16)f[i.b]; }
+      case OP_ZX32: { f[i.a] = (int64)(uint32)f[i.b]; }
+      case OP_EQ: { f[i.a] = if (f[i.b] == f[i.c]) { 1 } else { 0 }; }
+      case OP_NE: { f[i.a] = if (f[i.b] != f[i.c]) { 1 } else { 0 }; }
+      case OP_LT: { f[i.a] = if (f[i.b] < f[i.c]) { 1 } else { 0 }; }
+      case OP_LE: { f[i.a] = if (f[i.b] <= f[i.c]) { 1 } else { 0 }; }
+      case OP_LTU: { f[i.a] = if ((uint64)f[i.b] < (uint64)f[i.c]) { 1 } else { 0 }; }
+      case OP_LEU: { f[i.a] = if ((uint64)f[i.b] <= (uint64)f[i.c]) { 1 } else { 0 }; }
+      case OP_STREQ: {
+        var x: string = str_from_bytes((cstring)f[i.b], f[i.b + 1]);
+        var y: string = str_from_bytes((cstring)f[i.c], f[i.c + 1]);
+        f[i.a] = if (x == y) { 1 } else { 0 };
+      }
+      case OP_STRNE: {
+        var x: string = str_from_bytes((cstring)f[i.b], f[i.b + 1]);
+        var y: string = str_from_bytes((cstring)f[i.c], f[i.c + 1]);
+        f[i.a] = if (x != y) { 1 } else { 0 };
+      }
+      case OP_JMP: { pc = i.c; }
+      case OP_LOOP: {
+        left = left - 1;
+        if (left < 0) {
+          ok = trap(m, pc - 1, cur, "the call ran out of fuel");
+          break run;
+        }
+        pc = i.c;
+      }
+      case OP_NEXT: {
+        var n: int64 = f[i.a] + 1;
+        f[i.a] = n;
+        left = left - 1;
+        if (left < 0) {
+          ok = trap(m, pc - 1, cur, "the call ran out of fuel");
+          break run;
+        }
+        if (n < f[i.b]) { pc = i.c; }
+      }
+      case OP_NEXTU: {
+        var n: int64 = f[i.a] + 1;
+        f[i.a] = n;
+        left = left - 1;
+        if (left < 0) {
+          ok = trap(m, pc - 1, cur, "the call ran out of fuel");
+          break run;
+        }
+        if ((uint64)n < (uint64)f[i.b]) { pc = i.c; }
+      }
+      case OP_JT: {
+        if (f[i.a] != 0) { pc = i.c; }
+      }
+      case OP_JF: {
+        if (f[i.a] == 0) { pc = i.c; }
+      }
+      case OP_JEQ: {
+        if (f[i.a] == f[i.b]) { pc = i.c; }
+      }
+      case OP_JNE: {
+        if (f[i.a] != f[i.b]) { pc = i.c; }
+      }
+      case OP_JLT: {
+        if (f[i.a] < f[i.b]) { pc = i.c; }
+      }
+      case OP_JLE: {
+        if (f[i.a] <= f[i.b]) { pc = i.c; }
+      }
+      case OP_JLTU: {
+        if ((uint64)f[i.a] < (uint64)f[i.b]) { pc = i.c; }
+      }
+      case OP_JLEU: {
+        if ((uint64)f[i.a] <= (uint64)f[i.b]) { pc = i.c; }
+      }
+      case OP_CALL: {
+        var callee: AssayFunc* = &funcs[i.b];
+        var nb: int64 = fp + (int64)i.a;
+        left = left - 1;
+        if (left < 0) {
+          ok = trap(m, pc - 1, cur, "the call ran out of fuel");
+          break run;
+        }
+        if (depth >= m.most || nb + (int64)callee.slots > m.size) {
+          ok = trap(m, pc - 1, cur, "calls nest past the machine's stack");
+          break run;
+        }
+        frames[depth].pc = pc;
+        frames[depth].func = cur;
+        frames[depth].fp = fp;
+        depth = depth + 1;
+        cur = i.b;
+        fp = nb;
+        f = stack + fp;
+        pc = callee.at;
+      }
+      case OP_HOST: {
+        m.top = fp + (int64)funcs[cur].slots;
+        m.depth = depth;
+        m.left = left;
+        m.host.gives.data[i.b].call(f + i.a);
+        left = m.left;
+      }
+      case OP_RET: {
+        f[0] = f[i.a];
+        if (depth == floor) {
+          break run;
+        }
+        depth = depth - 1;
+        pc = frames[depth].pc;
+        cur = frames[depth].func;
+        fp = frames[depth].fp;
+        f = stack + fp;
+      }
+      case OP_RET2: {
+        var lo: int64 = f[i.a];
+        var hi: int64 = f[i.a + 1];
+        f[0] = lo;
+        f[1] = hi;
+        if (depth == floor) {
+          break run;
+        }
+        depth = depth - 1;
+        pc = frames[depth].pc;
+        cur = frames[depth].func;
+        fp = frames[depth].fp;
+        f = stack + fp;
+      }
+      case OP_RET0: {
+        if (depth == floor) {
+          break run;
+        }
+        depth = depth - 1;
+        pc = frames[depth].pc;
+        cur = frames[depth].func;
+        fp = frames[depth].fp;
+        f = stack + fp;
+      }
+      case OP_LD8S: {
+        var p: int64 = f[i.b];
+        if (p == 0) {
+          ok = trap(m, pc - 1, cur, "a field read through a null pointer");
+          break run;
+        }
+        f[i.a] = (int64)*(int8*)(p + (int64)i.c);
+      }
+      case OP_LD8U: {
+        var p: int64 = f[i.b];
+        if (p == 0) {
+          ok = trap(m, pc - 1, cur, "a field read through a null pointer");
+          break run;
+        }
+        f[i.a] = (int64)*(uint8*)(p + (int64)i.c);
+      }
+      case OP_LD16S: {
+        var p: int64 = f[i.b];
+        if (p == 0) {
+          ok = trap(m, pc - 1, cur, "a field read through a null pointer");
+          break run;
+        }
+        f[i.a] = (int64)*(int16*)(p + (int64)i.c);
+      }
+      case OP_LD16U: {
+        var p: int64 = f[i.b];
+        if (p == 0) {
+          ok = trap(m, pc - 1, cur, "a field read through a null pointer");
+          break run;
+        }
+        f[i.a] = (int64)*(uint16*)(p + (int64)i.c);
+      }
+      case OP_LD32S: {
+        var p: int64 = f[i.b];
+        if (p == 0) {
+          ok = trap(m, pc - 1, cur, "a field read through a null pointer");
+          break run;
+        }
+        f[i.a] = (int64)*(int32*)(p + (int64)i.c);
+      }
+      case OP_LD32U: {
+        var p: int64 = f[i.b];
+        if (p == 0) {
+          ok = trap(m, pc - 1, cur, "a field read through a null pointer");
+          break run;
+        }
+        f[i.a] = (int64)*(uint32*)(p + (int64)i.c);
+      }
+      case OP_LD64: {
+        var p: int64 = f[i.b];
+        if (p == 0) {
+          ok = trap(m, pc - 1, cur, "a field read through a null pointer");
+          break run;
+        }
+        f[i.a] = *(int64*)(p + (int64)i.c);
+      }
+      case OP_LDPTR: {
+        var p: int64 = f[i.b];
+        if (p == 0) {
+          ok = trap(m, pc - 1, cur, "a field read through a null pointer");
+          break run;
+        }
+        f[i.a] = (int64)*(rawptr*)(p + (int64)i.c);
+      }
+      case OP_LDSTR: {
+        var p: int64 = f[i.b];
+        if (p == 0) {
+          ok = trap(m, pc - 1, cur, "a field read through a null pointer");
+          break run;
+        }
+        var s: string = *(string*)(p + (int64)i.c);
+        f[i.a] = (int64)s.chars;
+        f[i.a + 1] = s.length;
+      }
+      case OP_LDBYTES: {
+        var p: int64 = f[i.b];
+        if (p == 0) {
+          ok = trap(m, pc - 1, cur, "a field read through a null pointer");
+          break run;
+        }
+        var v: uint8[] = ((AssayBytes*)(p + (int64)i.c)).v;
+        f[i.a] = (int64)v.data;
+        f[i.a + 1] = v.length;
+      }
+      case OP_ADDR: {
+        var p: int64 = f[i.b];
+        if (p == 0) {
+          ok = trap(m, pc - 1, cur, "a field read through a null pointer");
+          break run;
+        }
+        f[i.a] = p + (int64)i.c;
+      }
+      case OP_ST8: {
+        var p: int64 = f[i.a];
+        if (p == 0) {
+          ok = trap(m, pc - 1, cur, "a field stored through a null pointer");
+          break run;
+        }
+        *(uint8*)(p + (int64)i.c) = (uint8)f[i.b];
+      }
+      case OP_ST16: {
+        var p: int64 = f[i.a];
+        if (p == 0) {
+          ok = trap(m, pc - 1, cur, "a field stored through a null pointer");
+          break run;
+        }
+        *(uint16*)(p + (int64)i.c) = (uint16)f[i.b];
+      }
+      case OP_ST32: {
+        var p: int64 = f[i.a];
+        if (p == 0) {
+          ok = trap(m, pc - 1, cur, "a field stored through a null pointer");
+          break run;
+        }
+        *(uint32*)(p + (int64)i.c) = (uint32)f[i.b];
+      }
+      case OP_ST64: {
+        var p: int64 = f[i.a];
+        if (p == 0) {
+          ok = trap(m, pc - 1, cur, "a field stored through a null pointer");
+          break run;
+        }
+        *(int64*)(p + (int64)i.c) = f[i.b];
+      }
+      case OP_STPTR: {
+        var p: int64 = f[i.a];
+        if (p == 0) {
+          ok = trap(m, pc - 1, cur, "a field stored through a null pointer");
+          break run;
+        }
+        *(rawptr*)(p + (int64)i.c) = (rawptr)f[i.b];
+      }
+      case OP_STSTR: {
+        var p: int64 = f[i.a];
+        if (p == 0) {
+          ok = trap(m, pc - 1, cur, "a field stored through a null pointer");
+          break run;
+        }
+        *(string*)(p + (int64)i.c) = str_from_bytes((cstring)f[i.b], f[i.b + 1]);
+      }
+      case OP_STBYTES: {
+        var p: int64 = f[i.a];
+        if (p == 0) {
+          ok = trap(m, pc - 1, cur, "a field stored through a null pointer");
+          break run;
+        }
+        ((AssayBytes*)(p + (int64)i.c)).v = bytes_at((uint8*)f[i.b], f[i.b + 1]);
+      }
+      case OP_IDX: {
+        var n: int64 = f[i.c];
+        if (n < 0 || n >= f[i.b + 1]) {
+          ok = trap(m, pc - 1, cur, "index {n} is past the length {f[i.b + 1]}");
+          break run;
+        }
+        f[i.a] = (int64)*((uint8*)f[i.b] + n);
+      }
+      case OP_SETIDX: {
+        var n: int64 = f[i.b];
+        if (n < 0 || n >= f[i.a + 1]) {
+          ok = trap(m, pc - 1, cur, "index {n} is past the length {f[i.a + 1]}");
+          break run;
+        }
+        *((uint8*)f[i.a] + n) = (uint8)f[i.c];
+      }
+      case OP_ANDI: { f[i.a] = f[i.b] & (int64)i.c; }
+      case OP_ORI: { f[i.a] = f[i.b] | (int64)i.c; }
+      case OP_XORI: { f[i.a] = f[i.b] ^ (int64)i.c; }
+      case OP_SHLI: { f[i.a] = f[i.b] << (int64)i.c; }
+      case OP_SHRI: { f[i.a] = f[i.b] >> (int64)i.c; }
+      case OP_SHRUI: { f[i.a] = (int64)((uint64)f[i.b] >> (uint64)i.c); }
+      case OP_IDXK: {
+        var n: int64 = (int64)i.c;
+        if (n >= f[i.b + 1]) {
+          ok = trap(m, pc - 1, cur, "index {n} is past the length {f[i.b + 1]}");
+          break run;
+        }
+        f[i.a] = (int64)*((uint8*)f[i.b] + n);
+      }
+      case OP_JEQI: {
+        if (f[i.a] == (int64)i.b) { pc = i.c; }
+      }
+      case OP_JNEI: {
+        if (f[i.a] != (int64)i.b) { pc = i.c; }
+      }
+      case OP_JLTI: {
+        if (f[i.a] < (int64)i.b) { pc = i.c; }
+      }
+      case OP_JLEI: {
+        if (f[i.a] <= (int64)i.b) { pc = i.c; }
+      }
+      case OP_JGTI: {
+        if (f[i.a] > (int64)i.b) { pc = i.c; }
+      }
+      case OP_JGEI: {
+        if (f[i.a] >= (int64)i.b) { pc = i.c; }
+      }
+      case OP_BT: {
+        if (f[i.a] != 0) {
+          left = left - 1;
+          if (left < 0) {
+            ok = trap(m, pc - 1, cur, "the call ran out of fuel");
+            break run;
+          }
+          pc = i.c;
+        }
+      }
+      case OP_BF: {
+        if (f[i.a] == 0) {
+          left = left - 1;
+          if (left < 0) {
+            ok = trap(m, pc - 1, cur, "the call ran out of fuel");
+            break run;
+          }
+          pc = i.c;
+        }
+      }
+      case OP_BEQ: {
+        if (f[i.a] == f[i.b]) {
+          left = left - 1;
+          if (left < 0) {
+            ok = trap(m, pc - 1, cur, "the call ran out of fuel");
+            break run;
+          }
+          pc = i.c;
+        }
+      }
+      case OP_BNE: {
+        if (f[i.a] != f[i.b]) {
+          left = left - 1;
+          if (left < 0) {
+            ok = trap(m, pc - 1, cur, "the call ran out of fuel");
+            break run;
+          }
+          pc = i.c;
+        }
+      }
+      case OP_BLT: {
+        if (f[i.a] < f[i.b]) {
+          left = left - 1;
+          if (left < 0) {
+            ok = trap(m, pc - 1, cur, "the call ran out of fuel");
+            break run;
+          }
+          pc = i.c;
+        }
+      }
+      case OP_BLE: {
+        if (f[i.a] <= f[i.b]) {
+          left = left - 1;
+          if (left < 0) {
+            ok = trap(m, pc - 1, cur, "the call ran out of fuel");
+            break run;
+          }
+          pc = i.c;
+        }
+      }
+      case OP_BLTU: {
+        if ((uint64)f[i.a] < (uint64)f[i.b]) {
+          left = left - 1;
+          if (left < 0) {
+            ok = trap(m, pc - 1, cur, "the call ran out of fuel");
+            break run;
+          }
+          pc = i.c;
+        }
+      }
+      case OP_BLEU: {
+        if ((uint64)f[i.a] <= (uint64)f[i.b]) {
+          left = left - 1;
+          if (left < 0) {
+            ok = trap(m, pc - 1, cur, "the call ran out of fuel");
+            break run;
+          }
+          pc = i.c;
+        }
+      }
+      case OP_BEQI: {
+        if (f[i.a] == (int64)i.b) {
+          left = left - 1;
+          if (left < 0) {
+            ok = trap(m, pc - 1, cur, "the call ran out of fuel");
+            break run;
+          }
+          pc = i.c;
+        }
+      }
+      case OP_BNEI: {
+        if (f[i.a] != (int64)i.b) {
+          left = left - 1;
+          if (left < 0) {
+            ok = trap(m, pc - 1, cur, "the call ran out of fuel");
+            break run;
+          }
+          pc = i.c;
+        }
+      }
+      case OP_BLTI: {
+        if (f[i.a] < (int64)i.b) {
+          left = left - 1;
+          if (left < 0) {
+            ok = trap(m, pc - 1, cur, "the call ran out of fuel");
+            break run;
+          }
+          pc = i.c;
+        }
+      }
+      case OP_BLEI: {
+        if (f[i.a] <= (int64)i.b) {
+          left = left - 1;
+          if (left < 0) {
+            ok = trap(m, pc - 1, cur, "the call ran out of fuel");
+            break run;
+          }
+          pc = i.c;
+        }
+      }
+      case OP_BGTI: {
+        if (f[i.a] > (int64)i.b) {
+          left = left - 1;
+          if (left < 0) {
+            ok = trap(m, pc - 1, cur, "the call ran out of fuel");
+            break run;
+          }
+          pc = i.c;
+        }
+      }
+      case OP_BGEI: {
+        if (f[i.a] >= (int64)i.b) {
+          left = left - 1;
+          if (left < 0) {
+            ok = trap(m, pc - 1, cur, "the call ran out of fuel");
+            break run;
+          }
+          pc = i.c;
+        }
+      }
+      case OP_TMARK: { f[i.a] = m.text_top; }
+      case OP_TDROP: { m.text_top = f[i.a]; }
+      case OP_TBEGIN: {
+        f[i.a] = (int64)(m.text + m.text_top);
+        f[i.a + 1] = 0;
+      }
+      case OP_TADDK: {
+        if (!text_put(m, f + i.a, (int64)(bytes + i.b), (int64)i.c)) {
+          ok = trap(m, pc - 1, cur, "strings with {{} built in one call pass {m.text_size} bytes");
+          break run;
+        }
+      }
+      case OP_TADDS: {
+        if (!text_spec(m, f + i.a, f[i.b], f[i.b + 1], i.c, false)) {
+          ok = trap(m, pc - 1, cur, "strings with {{} built in one call pass {m.text_size} bytes");
+          break run;
+        }
+      }
+      case OP_TADDI: {
+        if (!text_signed(m, f + i.a, f[i.b], i.c)) {
+          ok = trap(m, pc - 1, cur, "strings with {{} built in one call pass {m.text_size} bytes");
+          break run;
+        }
+      }
+      case OP_TADDU: {
+        if (!text_num(m, f + i.a, (uint64)f[i.b], false, i.c)) {
+          ok = trap(m, pc - 1, cur, "strings with {{} built in one call pass {m.text_size} bytes");
+          break run;
+        }
+      }
+      case OP_TADDC: {
+        if (!text_char(m, f + i.a, f[i.b], i.c)) {
+          ok = trap(m, pc - 1, cur, "strings with {{} built in one call pass {m.text_size} bytes");
+          break run;
+        }
+      }
+      case OP_TADDB: {
+        if (!text_word(m, f + i.a, if (f[i.b] != 0) { "true" } else { "false" }, i.c)) {
+          ok = trap(m, pc - 1, cur, "strings with {{} built in one call pass {m.text_size} bytes");
+          break run;
+        }
+      }
+      default: {
+        ok = trap(m, pc - 1, cur, "the bytecode is broken");
+        break run;
+      }
+    }
+  }
+  m.left = left;
+  m.depth = floor;
+  return ok;
+}
+
+// runs script function `index` with its argument words in a and leaves its result words there
+export fn assay_run(raw: rawptr, index: int32, a: int64*) -> bool {
+  var m: Assay* = (Assay*)raw;
+  var fn_: AssayFunc = m.prog.funcs.data[index];
+  var base: int64 = m.top;
+  if (base + (int64)fn_.slots > m.size) {
+    m.error = "{m.prog.file}: calls nest past the machine's stack in {fn_.name}";
+    m.failures = m.failures + 1;
+    return false;
+  }
+  var outer: bool = !m.running;
+  if (outer) {
+    m.running = true;
+    m.left = if (m.fuel > 0) { m.fuel } else { NO_FUEL };
+    m.text_top = 0;
+  }
+  for k in 0..fn_.params {
+    m.stack[base + (int64)k] = a[k];
+  }
+  var ok: bool = exec(m, index, base);
+  m.top = base;
+  if (outer) {
+    m.running = false;
+  }
+  if (!ok) {
+    m.failures = m.failures + 1;
+    return false;
+  }
+  for k in 0..fn_.result {
+    a[k] = m.stack[base + (int64)k];
+  }
+  return true;
+}
+
+// compiles text and puts it in place of the script the machine holds; a script that fails to
+// compile or to set its globals leaves the old one running, and the strings of every script
+// loaded stay valid until assay_free
+export fn assay_load(m: Assay*, file: string, text: string) -> bool {
+  var next: AssayScript;
+  var error: string;
+  if (!compile(file, text, &m.host, &next, &error)) {
+    m.error = error;
+    script_release(&next);
+    return false;
+  }
+  var old: AssayScript = m.prog;
+  var old_globals: int64* = m.globals;
+  var was_ready: bool = m.ready;
+  unbind(m);
+  m.prog = next;
+  var n: int64 = if (next.globals > 0) { (int64)next.globals } else { 1 };
+  m.globals = (int64*)grab_zero(n, 8);
+  if (next.init >= 0) {
+    var none: int64[2];
+    if (!assay_run((rawptr)m, next.init, &none[0])) {
+      script_release(&m.prog);
+      free(m.globals);
+      m.prog = old;
+      m.globals = old_globals;
+      if (was_ready) {
+        bind(m);
+      }
+      return false;
+    }
+  }
+  if (old.bytes.data != 0) {
+    m.kept.push(old.bytes.data);
+    old.bytes.data = 0;
+    old.bytes.len = 0;
+    old.bytes.cap = 0;
+  }
+  script_release(&old);
+  if (old_globals != 0) {
+    free(old_globals);
+  }
+  m.ready = true;
+  bind(m);
+  return true;
+}
+
+export fn assay_free(m: Assay*) {
+  unbind(m);
+  script_release(&m.prog);
+  if (m.globals != 0) {
+    free(m.globals);
+  }
+  free(m.stack);
+  free(m.frames);
+  free(m.text);
+  for i in 0..m.kept.len {
+    free(m.kept.data[i]);
+  }
+  m.kept.release();
+  m.host.gives.release();
+  m.host.shapes.release();
+  m.host.opens.release();
+  m.globals = 0;
+  m.ready = false;
+}

@@ -1,0 +1,462 @@
+// splits script text into tokens
+import "std/conv";
+import "assay/vec";
+
+export const T_END: int32 = 0;
+export const T_NAME: int32 = 1;
+export const T_INT: int32 = 2;
+export const T_CHAR: int32 = 3;
+export const T_STR: int32 = 4;
+export const T_LPAREN: int32 = 5;
+export const T_RPAREN: int32 = 6;
+export const T_LBRACE: int32 = 7;
+export const T_RBRACE: int32 = 8;
+export const T_LBRACK: int32 = 9;
+export const T_RBRACK: int32 = 10;
+export const T_COMMA: int32 = 11;
+export const T_SEMI: int32 = 12;
+export const T_COLON: int32 = 13;
+export const T_DOT: int32 = 14;
+export const T_DOTS: int32 = 15;
+export const T_ARROW: int32 = 16;
+export const T_PLUS: int32 = 17;
+export const T_MINUS: int32 = 18;
+export const T_STAR: int32 = 19;
+export const T_SLASH: int32 = 20;
+export const T_PERCENT: int32 = 21;
+export const T_AMP: int32 = 22;
+export const T_PIPE: int32 = 23;
+export const T_CARET: int32 = 24;
+export const T_TILDE: int32 = 25;
+export const T_BANG: int32 = 26;
+export const T_ASSIGN: int32 = 27;
+export const T_EQ: int32 = 28;
+export const T_NE: int32 = 29;
+export const T_LT: int32 = 30;
+export const T_LE: int32 = 31;
+export const T_GT: int32 = 32;
+export const T_GE: int32 = 33;
+export const T_SHL: int32 = 34;
+export const T_SHR: int32 = 35;
+export const T_AND: int32 = 36;
+export const T_OR: int32 = 37;
+export const T_FN: int32 = 40;
+export const T_VAR: int32 = 41;
+export const T_CONST: int32 = 42;
+export const T_IF: int32 = 43;
+export const T_ELSE: int32 = 44;
+export const T_WHILE: int32 = 45;
+export const T_FOR: int32 = 46;
+export const T_IN: int32 = 47;
+export const T_RETURN: int32 = 48;
+export const T_BREAK: int32 = 49;
+export const T_CONTINUE: int32 = 50;
+export const T_TRUE: int32 = 51;
+export const T_FALSE: int32 = 52;
+export const T_FMT: int32 = 53;
+export const T_PIECE: int32 = 54;
+export const T_HOLE: int32 = 55;
+export const T_HOLE_END: int32 = 56;
+export const T_FMT_END: int32 = 57;
+export const T_SWITCH: int32 = 58;
+export const T_CASE: int32 = 59;
+export const T_DEFAULT: int32 = 60;
+export const T_OPEQ: int32 = 61;
+export const T_INC: int32 = 62;
+export const T_DEC: int32 = 63;
+export const T_SPEC: int32 = 64;
+
+export struct AssayTok {
+  kind: int32;
+  line: int32;
+  col: int32;
+  start: int64;
+  len: int64;
+  num: int64;
+}
+
+export struct AssayLexed {
+  toks: Vec<AssayTok>;
+  error: string;
+  line: int32;
+  col: int32;
+}
+
+fn is_digit(c: char) -> bool {
+  return c >= '0' && c <= '9';
+}
+
+fn is_word(c: char) -> bool {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || is_digit(c);
+}
+
+fn keyword(w: string) -> int32 {
+  if (w == "fn") { return T_FN; }
+  if (w == "var") { return T_VAR; }
+  if (w == "const") { return T_CONST; }
+  if (w == "if") { return T_IF; }
+  if (w == "else") { return T_ELSE; }
+  if (w == "while") { return T_WHILE; }
+  if (w == "for") { return T_FOR; }
+  if (w == "in") { return T_IN; }
+  if (w == "return") { return T_RETURN; }
+  if (w == "break") { return T_BREAK; }
+  if (w == "continue") { return T_CONTINUE; }
+  if (w == "true") { return T_TRUE; }
+  if (w == "false") { return T_FALSE; }
+  if (w == "switch") { return T_SWITCH; }
+  if (w == "case") { return T_CASE; }
+  if (w == "default") { return T_DEFAULT; }
+  return T_NAME;
+}
+
+fn digit_value(c: char) -> int32 {
+  if (c >= '0' && c <= '9') { return (int32)(c - '0'); }
+  if (c >= 'a' && c <= 'f') { return (int32)(c - 'a') + 10; }
+  if (c >= 'A' && c <= 'F') { return (int32)(c - 'A') + 10; }
+  return 99;
+}
+
+// the byte an escape after a backslash stands for or -1
+export fn escape_byte(c: char) -> int32 {
+  if (c == 'n') { return 10; }
+  if (c == 't') { return 9; }
+  if (c == 'r') { return 13; }
+  if (c == '0') { return 0; }
+  if (c == '\\') { return 92; }
+  if (c == '"') { return 34; }
+  if (c == '\'') { return 39; }
+  return -1;
+}
+
+fn fail(x: AssayLexed*, line: int32, col: int32, msg: string) -> bool {
+  x.error = msg;
+  x.line = line;
+  x.col = col;
+  return false;
+}
+
+fn number(src: string, i: int64, t: AssayTok*, x: AssayLexed*) -> int64 {
+  var base: int64 = 10;
+  var j: int64 = i;
+  if (src[i] == '0' && i + 1 < src.length && (src[i + 1] == 'x' || src[i + 1] == 'b')) {
+    base = if (src[i + 1] == 'x') { 16 } else { 2 };
+    j = i + 2;
+  }
+  var v: uint64 = 0;
+  var digits: int32 = 0;
+  var over: bool = false;
+  while (j < src.length && is_word(src[j])) {
+    var d: int32 = digit_value(src[j]);
+    if ((int64)d >= base) {
+      fail(x, t.line, t.col, "a number holds a digit its base does not have");
+      return -1;
+    }
+    var next: uint64 = v * (uint64)base + (uint64)d;
+    if ((next - (uint64)d) / (uint64)base != v) {
+      over = true;
+    }
+    v = next;
+    digits = digits + 1;
+    j = j + 1;
+  }
+  if (digits == 0 || over) {
+    fail(x, t.line, t.col, "a number with no digits or past 64 bits");
+    return -1;
+  }
+  t.kind = T_INT;
+  t.num = (int64)v;
+  return j;
+}
+
+fn quoted(src: string, i: int64, t: AssayTok*, x: AssayLexed*) -> int64 {
+  var j: int64 = i + 1;
+  while (j < src.length && src[j] != '"') {
+    var c: char = src[j];
+    if (c == '\n') {
+      break;
+    }
+    if (c == '\\') {
+      if (j + 1 >= src.length || escape_byte(src[j + 1]) < 0) {
+        fail(x, t.line, t.col, "a string holds an escape that does not exist");
+        return -1;
+      }
+      j = j + 1;
+    } else if (c == '{') {
+      j = j + 1;
+    }
+    j = j + 1;
+  }
+  if (j >= src.length || src[j] != '"') {
+    fail(x, t.line, t.col, "a string with no closing quote on its line");
+    return -1;
+  }
+  t.kind = T_STR;
+  return j + 1;
+}
+
+// whether the string that opens at i holds a { that starts an expression
+fn has_hole(src: string, i: int64) -> bool {
+  var j: int64 = i + 1;
+  while (j < src.length && src[j] != '"' && src[j] != '\n') {
+    if (src[j] == '\\') {
+      j = j + 2;
+    } else if (src[j] == '{') {
+      if (j + 1 < src.length && src[j + 1] == '{') {
+        j = j + 2;
+      } else {
+        return true;
+      }
+    } else {
+      j = j + 1;
+    }
+  }
+  return false;
+}
+
+fn push_tok(x: AssayLexed*, kind: int32, line: int32, bol: int64, start: int64, len: int64) {
+  var t: AssayTok;
+  t.kind = kind;
+  t.line = line;
+  t.col = (int32)(start - bol) + 1;
+  t.start = start;
+  t.len = len;
+  x.toks.push(t);
+}
+
+// lexes the text of a string with expressions from p up to its next { or its closing quote
+fn pieces(src: string, p: int64, x: AssayLexed*, line: int32, bol: int64) -> int64 {
+  var j: int64 = p;
+  while (j < src.length && src[j] != '"' && src[j] != '\n') {
+    if (src[j] == '\\') {
+      if (j + 1 >= src.length || escape_byte(src[j + 1]) < 0) {
+        fail(x, line, (int32)(j - bol) + 1, "a string holds an escape that does not exist");
+        return -1;
+      }
+      j = j + 2;
+    } else if (src[j] == '{') {
+      if (j + 1 < src.length && src[j + 1] == '{') {
+        j = j + 2;
+      } else {
+        break;
+      }
+    } else {
+      j = j + 1;
+    }
+  }
+  if (j >= src.length || src[j] == '\n') {
+    fail(x, line, (int32)(p - bol) + 1, "a string with no closing quote on its line");
+    return -1;
+  }
+  if (j > p) {
+    push_tok(x, T_PIECE, line, bol, p, j - p);
+  }
+  push_tok(x, if (src[j] == '"') { T_FMT_END } else { T_HOLE }, line, bol, j, 1);
+  return j + 1;
+}
+
+fn character(src: string, i: int64, t: AssayTok*, x: AssayLexed*) -> int64 {
+  var j: int64 = i + 1;
+  var v: int32 = -1;
+  if (j < src.length && src[j] == '\\') {
+    if (j + 1 < src.length) {
+      v = escape_byte(src[j + 1]);
+    }
+    j = j + 2;
+  } else if (j < src.length && src[j] != '\'' && src[j] != '\n') {
+    v = (int32)(uint8)src[j];
+    j = j + 1;
+  }
+  if (v < 0 || j >= src.length || src[j] != '\'') {
+    fail(x, t.line, t.col, "a character literal holds one character");
+    return -1;
+  }
+  t.kind = T_CHAR;
+  t.num = (int64)v;
+  return j + 1;
+}
+
+fn punct(src: string, i: int64, t: AssayTok*) -> int64 {
+  var c: char = src[i];
+  var d: char = if (i + 1 < src.length) { src[i + 1] } else { '\0' };
+  var e: char = if (i + 2 < src.length) { src[i + 2] } else { '\0' };
+  if (c == '+' && d == '+') { t.kind = T_INC; return i + 2; }
+  if (c == '-' && d == '-') { t.kind = T_DEC; return i + 2; }
+  if ((c == '<' || c == '>') && d == c && e == '=') {
+    t.kind = T_OPEQ;
+    t.num = if (c == '<') { (int64)T_SHL } else { (int64)T_SHR };
+    return i + 3;
+  }
+  var op: int32 = switch (c) {
+    case '+': T_PLUS,
+    case '-': T_MINUS,
+    case '*': T_STAR,
+    case '/': T_SLASH,
+    case '%': T_PERCENT,
+    case '&': T_AMP,
+    case '|': T_PIPE,
+    case '^': T_CARET,
+    default: -1,
+  };
+  if (op >= 0 && d == '=') {
+    t.kind = T_OPEQ;
+    t.num = (int64)op;
+    return i + 2;
+  }
+  if (c == '.' && d == '.') { t.kind = T_DOTS; return i + 2; }
+  if (c == '-' && d == '>') { t.kind = T_ARROW; return i + 2; }
+  if (c == '=' && d == '=') { t.kind = T_EQ; return i + 2; }
+  if (c == '!' && d == '=') { t.kind = T_NE; return i + 2; }
+  if (c == '<' && d == '=') { t.kind = T_LE; return i + 2; }
+  if (c == '>' && d == '=') { t.kind = T_GE; return i + 2; }
+  if (c == '<' && d == '<') { t.kind = T_SHL; return i + 2; }
+  if (c == '>' && d == '>') { t.kind = T_SHR; return i + 2; }
+  if (c == '&' && d == '&') { t.kind = T_AND; return i + 2; }
+  if (c == '|' && d == '|') { t.kind = T_OR; return i + 2; }
+  var k: int32 = switch (c) {
+    case '(': T_LPAREN,
+    case ')': T_RPAREN,
+    case '{': T_LBRACE,
+    case '}': T_RBRACE,
+    case '[': T_LBRACK,
+    case ']': T_RBRACK,
+    case ',': T_COMMA,
+    case ';': T_SEMI,
+    case ':': T_COLON,
+    case '.': T_DOT,
+    case '+': T_PLUS,
+    case '-': T_MINUS,
+    case '*': T_STAR,
+    case '/': T_SLASH,
+    case '%': T_PERCENT,
+    case '&': T_AMP,
+    case '|': T_PIPE,
+    case '^': T_CARET,
+    case '~': T_TILDE,
+    case '!': T_BANG,
+    case '=': T_ASSIGN,
+    case '<': T_LT,
+    case '>': T_GT,
+    default: -1,
+  };
+  if (k < 0) {
+    return -1;
+  }
+  t.kind = k;
+  return i + 1;
+}
+
+export fn lex(src: string, x: AssayLexed*) -> bool {
+  var holes: Vec<int32>;
+  var ok: bool = lex_all(src, x, &holes);
+  holes.release();
+  return ok;
+}
+
+// holes holds how many braces each open { of a string has inside it
+fn lex_all(src: string, x: AssayLexed*, holes: Vec<int32>*) -> bool {
+  var i: int64 = 0;
+  var line: int32 = 1;
+  var bol: int64 = 0;
+  while (true) {
+    while (i < src.length) {
+      var c: char = src[i];
+      if (c == '\n') {
+        line = line + 1;
+        bol = i + 1;
+        i = i + 1;
+      } else if (c == ' ' || c == '\t' || c == '\r') {
+        i = i + 1;
+      } else if (c == '/' && i + 1 < src.length && src[i + 1] == '/') {
+        while (i < src.length && src[i] != '\n') {
+          i = i + 1;
+        }
+      } else {
+        break;
+      }
+    }
+    var t: AssayTok;
+    t.line = line;
+    t.col = (int32)(i - bol) + 1;
+    t.start = i;
+    if (i >= src.length) {
+      if (holes.len > 0) {
+        return fail(x, t.line, t.col, "a {{ in a string has no closing }");
+      }
+      t.kind = T_END;
+      x.toks.push(t);
+      return true;
+    }
+    var c: char = src[i];
+    var j: int64 = -1;
+    if (is_digit(c)) {
+      j = number(src, i, &t, x);
+    } else if (is_word(c)) {
+      j = i;
+      while (j < src.length && is_word(src[j])) {
+        j = j + 1;
+      }
+      t.kind = keyword(str_from_bytes(src.chars + i, j - i));
+    } else if (c == '"' && has_hole(src, i)) {
+      push_tok(x, T_FMT, line, bol, i, 1);
+      j = pieces(src, i + 1, x, line, bol);
+      if (j < 0) {
+        return false;
+      }
+      if (x.toks.data[x.toks.len - 1].kind == T_HOLE) {
+        holes.push(0);
+      }
+      i = j;
+      continue;
+    } else if (c == '"') {
+      j = quoted(src, i, &t, x);
+    } else if (c == ':' && holes.len > 0 && holes.data[holes.len - 1] == 0) {
+      j = i + 1;
+      while (j < src.length && src[j] != '}' && src[j] != '\n') {
+        j = j + 1;
+      }
+      if (j >= src.length || src[j] != '}') {
+        return fail(x, t.line, t.col, "a format in a string has no closing }");
+      }
+      t.kind = T_SPEC;
+      t.start = i + 1;
+      t.len = j - i - 1;
+      x.toks.push(t);
+      i = j;
+      continue;
+    } else if (c == '\'') {
+      j = character(src, i, &t, x);
+    } else {
+      j = punct(src, i, &t);
+      if (j < 0) {
+        return fail(x, t.line, t.col, "a character no token starts with");
+      }
+    }
+    if (j < 0) {
+      return false;
+    }
+    t.len = j - i;
+    var open: int32 = holes.len - 1;
+    if (open >= 0 && t.kind == T_LBRACE) {
+      holes.data[open] = holes.data[open] + 1;
+    } else if (open >= 0 && t.kind == T_RBRACE && holes.data[open] > 0) {
+      holes.data[open] = holes.data[open] - 1;
+    } else if (open >= 0 && t.kind == T_RBRACE) {
+      t.kind = T_HOLE_END;
+      holes.len = open;
+      x.toks.push(t);
+      j = pieces(src, j, x, line, bol);
+      if (j < 0) {
+        return false;
+      }
+      if (x.toks.data[x.toks.len - 1].kind == T_HOLE) {
+        holes.push(0);
+      }
+      i = j;
+      continue;
+    }
+    x.toks.push(t);
+    i = j;
+  }
+  return true;
+}
