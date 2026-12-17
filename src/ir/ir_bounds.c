@@ -2537,6 +2537,9 @@ static SmtTerm result_when(Query *q, SmtTerm reach) {
   SmtTerm only = 0;
   for (size_t i = 0; i < f->return_count; i++) {
     const BoundsReturn *r = &f->returns[i];
+    if (only && r->value.object == BOUNDS_NO_OBJECT && r->value.term == only) {
+      continue;
+    }
     SmtTerm part = smt_and(ctx, reach, r->reach);
     SmtTerm both = smt_and(ctx, part, f->facts);
     if (ask_part(q, smt_not(ctx, both), part, NULL, 0) != SMT_SAT) {
