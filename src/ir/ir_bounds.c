@@ -521,14 +521,9 @@ static void note_verdict(const Query *q, SmtTerm claim, SmtTerm flag) {
   bounds_map_put(&w->verdicts, claim, verdict_of(q, claim) | flag);
 }
 
-static int sample_satisfies(const Query *q, SmtTerm formula);
-static int models_satisfy(const Query *q, SmtTerm formula);
 static void remember_model(const Query *q, SmtTerm formula, SmtSolver *solver);
 
 static SmtResult ask_session(const Query *q, SmtTerm claim, SmtTerm goal) {
-  if (models_satisfy(q, goal) || sample_satisfies(q, goal)) {
-    return SMT_SAT;
-  }
   FactIndex *x = q->fact_index;
   if (!x) {
     return SMT_UNKNOWN;
