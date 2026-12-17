@@ -15,6 +15,7 @@ typedef struct {
   MettleFunctionJobRun run;
   MettleFunctionJobFinish finish;
   MettleFunctionJobThread enter_thread;
+  MettleFunctionJobThread leave_thread;
   void *context;
   int in_order;
 } MettleFunctionJobs;

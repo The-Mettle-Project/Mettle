@@ -407,6 +407,9 @@ static unsigned job_thread_entry(void *argument) {
     run->jobs->enter_thread(run->jobs->context);
   }
   job_run_claimed(run);
+  if (run->jobs->leave_thread) {
+    run->jobs->leave_thread(run->jobs->context);
+  }
   mettle_compiler_ctx_release();
   return 0;
 }

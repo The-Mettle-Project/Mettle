@@ -3331,6 +3331,12 @@ static unsigned bounds_worker(void *argument) {
 static unsigned long __stdcall bounds_thread_entry(void *argument) {
   return bounds_worker(argument);
 }
+#else
+static unsigned bounds_thread_entry(void *argument) {
+  unsigned result = bounds_worker(argument);
+  ir_thread_caches_release();
+  return result;
+}
 #endif
 
 static unsigned bounds_threads(void) {
@@ -3368,8 +3374,8 @@ static void start_threads(BoundsPool *p, BoundsThreads *t, unsigned want) {
     t->native[t->count++] = h;
 #else
     unsigned id = 0;
-    long long h =
-        mtlc_host_thread_create(NULL, BOUNDS_STACK, bounds_worker, p, 0, &id);
+    long long h = mtlc_host_thread_create(NULL, BOUNDS_STACK,
+                                          bounds_thread_entry, p, 0, &id);
     if (!h) {
       break;
     }

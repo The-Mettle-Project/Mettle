@@ -544,6 +544,8 @@ int ir_fold_kernighan_popcount_pass(IRFunction *function, int *changed);
 int ir_drop_redundant_int_casts_pass(IRFunction *function, int *changed);
 int ir_guard_loop_and_hoist_load_pass(IRFunction *function, int *changed);
 void ir_function_index_reset(void);
+void ir_simd_lane_verdicts_release(void);
+void ir_pass_latches_drop(void);
 
 const char *ir_function_local_declared_type(const IRFunction *function,
                                                    const char *symbol_name);

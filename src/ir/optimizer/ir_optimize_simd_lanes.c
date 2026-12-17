@@ -81,6 +81,16 @@ static MTLC_THREAD_LOCAL LaneVerdict *g_lane_verdicts;
 static MTLC_THREAD_LOCAL size_t g_lane_verdict_count;
 static MTLC_THREAD_LOCAL size_t g_lane_verdict_capacity;
 
+void ir_simd_lane_verdicts_release(void) {
+  for (size_t i = 0; i < g_lane_verdict_count; i++) {
+    free(g_lane_verdicts[i].fn);
+  }
+  free(g_lane_verdicts);
+  g_lane_verdicts = NULL;
+  g_lane_verdict_count = 0;
+  g_lane_verdict_capacity = 0;
+}
+
 static void lane_why(LaneBuild *B, int why, const char *reason,
                      const char *fix) {
   if (B->why != LANE_WHY_NONE) {

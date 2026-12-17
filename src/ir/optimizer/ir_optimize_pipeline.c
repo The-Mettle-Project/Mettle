@@ -1119,6 +1119,18 @@ static void ir_stage_job_thread(void *context) {
   ir_operand_writes_enter_thread();
 }
 
+void ir_optimize_thread_caches_release(void) {
+  ir_function_index_reset();
+  ir_simd_lane_verdicts_release();
+  ir_pass_latches_drop();
+  ir_thread_caches_release();
+}
+
+static void ir_stage_job_leave(void *context) {
+  (void)context;
+  ir_optimize_thread_caches_release();
+}
+
 static int ir_stage_checks_requested(void) {
   static const char *const names[] = {
       "METTLE_ANALYSIS_STATS", "METTLE_SSA_STATS",   "METTLE_VALUE_IDS",
@@ -1198,6 +1210,7 @@ static int ir_run_program_stage_for_each_function(
     jobs.run = ir_stage_job_run;
     jobs.finish = ir_stage_job_finish;
     jobs.enter_thread = ir_stage_job_thread;
+    jobs.leave_thread = ir_stage_job_leave;
     jobs.context = &stage;
     jobs.in_order = ir_stage_needs_order();
     ir_stage_fill_lazy_tables(program);

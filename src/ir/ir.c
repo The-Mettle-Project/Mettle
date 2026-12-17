@@ -2284,6 +2284,8 @@ IRProgram *ir_program_create(void) {
   program->dead_functions_eliminated = 0;
   program->next_inline_id = 0;
   program->name_stage = 0;
+  program->dead_functions = NULL;
+  program->dead_function_count = 0;
   program->alias_globals = NULL;
   program->alias_global_count = 0;
   program->alias_globals_computed = 0;
@@ -2322,6 +2324,10 @@ void ir_program_destroy(IRProgram *program) {
   }
   ir_symbol_index_invalidate(program);
   ir_type_index_invalidate(program);
+  for (size_t k = 0; k < program->dead_function_count; k++) {
+    ir_function_destroy(program->dead_functions[k]);
+  }
+  free(program->dead_functions);
   for (size_t k = 0; k < program->alias_global_count; k++) {
     mettle_free_string((char *)program->alias_globals[k]);
   }
@@ -7349,6 +7355,16 @@ static MTLC_THREAD_LOCAL struct {
 } g_ir_declaration_maps[IR_DECLARATION_MAP_SLOTS];
 static MTLC_THREAD_LOCAL size_t g_ir_declaration_map_next;
 
+void ir_thread_caches_release(void) {
+  ir_type_index_reset();
+  ir_symbol_index_reset();
+  for (size_t i = 0; i < IR_DECLARATION_MAP_SLOTS; i++) {
+    free(g_ir_declaration_maps[i].buckets);
+    memset(&g_ir_declaration_maps[i], 0, sizeof(g_ir_declaration_maps[i]));
+  }
+  g_ir_declaration_map_next = 0;
+}
+
 static size_t ir_declaration_name_hash(const char *name) {
   size_t hash = mettle_fnv1a_hash(name);
 
@@ -7659,6 +7675,17 @@ int ir_program_embed_device_image(IRProgram *program, const char *image,
   return 1;
 }
 
+static void ir_program_keep_dead_function(IRProgram *program,
+                                          IRFunction *function) {
+  IRFunction **grown =
+      realloc(program->dead_functions,
+              (program->dead_function_count + 1u) * sizeof(IRFunction *));
+  if (grown) {
+    program->dead_functions = grown;
+    program->dead_functions[program->dead_function_count++] = function;
+  }
+}
+
 int ir_program_eliminate_dead_functions(IRProgram *program, int keep_exports) {
   IrFnNameTable table;
   unsigned char *live = NULL;
@@ -7766,6 +7793,8 @@ int ir_program_eliminate_dead_functions(IRProgram *program, int keep_exports) {
     } else if (program->functions[i]) {
       if (full_cleanup) {
         ir_function_destroy(program->functions[i]);
+      } else {
+        ir_program_keep_dead_function(program, program->functions[i]);
       }
     }
   }

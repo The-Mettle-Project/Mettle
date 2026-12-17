@@ -505,6 +505,8 @@ typedef struct {
   int dead_functions_eliminated;
   size_t next_inline_id;
   unsigned name_stage;
+  IRFunction **dead_functions;
+  size_t dead_function_count;
   IRSourceType *source_types;
   size_t source_type_count;
 } IRProgram;
@@ -587,6 +589,7 @@ const IRBasicBlock *ir_function_blocks(IRFunction *function,
 extern MTLC_THREAD_LOCAL uint64_t g_ir_operand_writes;
 void ir_operand_writes_enter_thread(void);
 void ir_operand_writes_leave_stage(void);
+void ir_thread_caches_release(void);
 void ir_instruction_destroy(IRInstruction *instruction);
 int ir_promote_scalar_locals_pass(IRFunction *function, int *changed);
 int ir_leave_ssa_pass(IRFunction *function, int *changed);

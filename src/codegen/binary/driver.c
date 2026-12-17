@@ -601,6 +601,12 @@ static void binary_job_set_thread(void *context) {
   ir_operand_writes_enter_thread();
 }
 
+static void binary_job_set_leave(void *context) {
+  (void)context;
+  binary_ir_function_index_reset();
+  ir_optimize_thread_caches_release();
+}
+
 static void binary_job_set_prepare(BinaryJobSet *set, size_t function_count) {
   unsigned stage = ++set->generator->ir_program->name_stage;
 
@@ -648,6 +654,7 @@ static int binary_emit_functions(CodeGenerator *generator,
     jobs.run = binary_job_set_run;
     jobs.finish = binary_job_set_finish;
     jobs.enter_thread = binary_job_set_thread;
+    jobs.leave_thread = binary_job_set_leave;
     jobs.context = &set;
     jobs.in_order = binary_jobs_need_order(generator);
     set.ordered = mettle_function_jobs_ordered(&jobs);

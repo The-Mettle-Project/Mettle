@@ -2235,7 +2235,7 @@ static MTLC_THREAD_LOCAL struct {
   int built;
 } g_pass_latches;
 
-static void ir_pass_latches_drop(void) {
+void ir_pass_latches_drop(void) {
   if (g_pass_latches.built) {
     ir_name_index_destroy(&g_pass_latches.last);
   }
