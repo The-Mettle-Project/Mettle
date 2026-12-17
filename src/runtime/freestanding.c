@@ -3969,7 +3969,7 @@ static volatile int mt_heap_lock;
 
 #if defined(MT_HOSTED) || defined(MT_SHARED_RUNTIME)
 #define MT_HEAP_CACHED 0
-#else
+#elif defined(MTLC_HOST_PREFIX_H)
 #define MT_HEAP_CACHED 16
 #define MT_HEAP_KEPT 4
 #define MT_HEAP_KEPT_BYTES ((mt_size)1 << 20)
@@ -3990,6 +3990,18 @@ static __thread mt_u32 mt_heap_allocs_local;
 static __thread mt_u32 mt_heap_frees_local;
 static const mt_u16 mt_heap_batch_size[MT_HEAP_CACHED] = {
     256, 256, 128, 128, 64, 32, 16, 8, 8, 4, 4, 2, 2, 2, 2, 2};
+#else
+#define MT_HEAP_CACHED 9
+typedef struct MtHeapBin {
+  mt_u64 *head;
+  mt_u32 count;
+} MtHeapBin;
+
+static __thread MtHeapBin mt_heap_bins[MT_HEAP_CACHED];
+static __thread mt_u32 mt_heap_allocs_local;
+static __thread mt_u32 mt_heap_frees_local;
+static const mt_u8 mt_heap_batch_size[MT_HEAP_CACHED] = {64, 64, 64, 64, 64,
+                                                          32, 16, 8,  4};
 #endif
 
 __attribute__((noinline)) static void mt_heap_lock_contended(void) {
@@ -4416,6 +4428,7 @@ static void mt_heap_flush_bins(void) {
       bin->count = 0;
     }
   }
+#if defined(MT_HEAP_KEPT)
   for (int i = 0; i < MT_HEAP_KEPT; i++) {
     MtHeapKept *kept = &mt_heap_kept[i];
     if (kept->base) {
@@ -4425,10 +4438,11 @@ static void mt_heap_flush_bins(void) {
     }
   }
 #endif
+#endif
 }
 
+#if defined(MT_HEAP_KEPT)
 static void *mt_heap_large_reuse(mt_size bytes) {
-#if MT_HEAP_CACHED
   MtHeapKept *best = MT_NULL;
   for (int i = 0; i < MT_HEAP_KEPT; i++) {
     MtHeapKept *kept = &mt_heap_kept[i];
@@ -4450,14 +4464,10 @@ static void *mt_heap_large_reuse(mt_size bytes) {
       return base;
     }
   }
-#else
-  (void)bytes;
-#endif
   return MT_NULL;
 }
 
 static void mt_heap_large_release(void *memory, mt_size bytes) {
-#if MT_HEAP_CACHED
   if (bytes <= MT_HEAP_KEPT_BYTES) {
     MtHeapKept *slot = MT_NULL;
     char *evicted;
@@ -4480,9 +4490,9 @@ static void mt_heap_large_release(void *memory, mt_size bytes) {
     memory = evicted;
     bytes = evicted_bytes;
   }
-#endif
   mt_heap_unmap(memory, bytes);
 }
+#endif
 
 int malloc_trim(mt_size pad) {
   int released = 0;
@@ -4554,8 +4564,7 @@ mt_heap_give(mt_u64 *base, int class_index) {
   mt_heap_push(base);
 }
 
-__attribute__((noinline)) static void *mt_heap_large(mt_size size,
-                                                     int *reused) {
+__attribute__((noinline)) static void *mt_heap_large(mt_size size) {
   mt_size page = (mt_size)1 << mt_heap_page_shift();
   mt_size bytes;
   char *mapping;
@@ -4563,17 +4572,10 @@ __attribute__((noinline)) static void *mt_heap_large(mt_size size,
   mt_size head;
   int owned;
 
-  *reused = 0;
   if (size > MT_SIZE_MAX - 2 * MT_HEAP_REGION) {
     return MT_NULL;
   }
   bytes = (size + page - 1) & ~(page - 1);
-  aligned = (char *)mt_heap_large_reuse(bytes);
-  if (aligned) {
-    *reused = 1;
-    mt_heap_count_alloc();
-    return aligned;
-  }
   mapping = (char *)mt_heap_map(bytes + MT_HEAP_REGION);
   if (!mapping) {
     return MT_NULL;
@@ -4598,12 +4600,32 @@ __attribute__((noinline)) static void *mt_heap_large(mt_size size,
   return aligned;
 }
 
+#if defined(MT_HEAP_KEPT)
+static void *mt_heap_large_kept(mt_size size, int *reused) {
+  mt_size page = (mt_size)1 << mt_heap_page_shift();
+  *reused = 0;
+  if (size <= MT_SIZE_MAX - 2 * MT_HEAP_REGION) {
+    void *kept = mt_heap_large_reuse((size + page - 1) & ~(page - 1));
+    if (kept) {
+      *reused = 1;
+      mt_heap_count_alloc();
+      return kept;
+    }
+  }
+  return mt_heap_large(size);
+}
+#endif
+
 void *malloc(mt_size size) {
   mt_u64 *base;
 
   if (size > MT_HEAP_LARGE_MIN) {
+#if defined(MT_HEAP_KEPT)
     int reused;
-    return mt_heap_large(size, &reused);
+    return mt_heap_large_kept(size, &reused);
+#else
+    return mt_heap_large(size);
+#endif
   }
   base = mt_heap_take(mt_heap_class_for(size));
   if (base) {
@@ -4618,12 +4640,16 @@ void *calloc(mt_size count, mt_size size) {
   }
   mt_size total = count * size;
   if (total > MT_HEAP_LARGE_MIN) {
+#if defined(MT_HEAP_KEPT)
     int reused;
-    void *large = mt_heap_large(total, &reused);
+    void *large = mt_heap_large_kept(total, &reused);
     if (large && reused) {
       memset(large, 0, total);
     }
     return large;
+#else
+    return mt_heap_large(total);
+#endif
   }
   void *memory = malloc(total);
   if (memory && total > 16) {
@@ -4665,7 +4691,11 @@ void free(void *memory) {
   mt_heap_acquire();
   (void)mt_heap_own(memory, 0);
   mt_heap_release();
+#if defined(MT_HEAP_KEPT)
   mt_heap_large_release(memory, (mt_size)bytes);
+#else
+  mt_heap_unmap(memory, (mt_size)bytes);
+#endif
 }
 
 void *realloc(void *memory, mt_size size) {
