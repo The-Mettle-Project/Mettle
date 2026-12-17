@@ -975,6 +975,39 @@ IRProgram *ir_optimize_get_program(void) {
   return g_ir_optimize_program;
 }
 
+static int ir_tvm_fill_empty(IRTempValueMap *map, const char **names,
+                             size_t count, const IROperand *value) {
+  if (map->capacity < count) {
+    size_t new_capacity = map->capacity == 0 ? 16 : map->capacity;
+    IRTempValueEntry *new_items = NULL;
+    while (new_capacity < count) {
+      new_capacity *= 2;
+    }
+    new_items = realloc(map->items, new_capacity * sizeof(IRTempValueEntry));
+    if (!new_items) {
+      return 0;
+    }
+    map->items = new_items;
+    map->capacity = new_capacity;
+  }
+  for (size_t i = 0; i < count; i++) {
+    char *name_copy = ir_name_share(names[i]);
+    IROperand cloned = ir_operand_none();
+    if (!name_copy || !ir_operand_clone(value, &cloned)) {
+      mettle_free_string(name_copy);
+      ir_operand_destroy(&cloned);
+      ir_temp_value_map_reindex(map);
+      return 0;
+    }
+    map->items[i].name = name_copy;
+    map->items[i].value = cloned;
+    map->count = i + 1;
+    ir_tvm_vsym_note_value(map, &map->items[i].value, 1);
+  }
+  ir_temp_value_map_reindex(map);
+  return 1;
+}
+
 static int ir_addr_taken_seed_module_globals(IRTempValueMap *set,
                                              const IROperand *one) {
   IRProgram *p = g_ir_optimize_program;
@@ -982,6 +1015,9 @@ static int ir_addr_taken_seed_module_globals(IRTempValueMap *set,
     return 1;
   }
   (void)ir_program_global_address_taken(p, "");
+  if (set->count == 0 && p->alias_global_count > 0) {
+    return ir_tvm_fill_empty(set, p->alias_globals, p->alias_global_count, one);
+  }
   for (size_t k = 0; k < p->alias_global_count; k++) {
     if (!ir_temp_value_map_set(set, p->alias_globals[k], one)) {
       return 0;

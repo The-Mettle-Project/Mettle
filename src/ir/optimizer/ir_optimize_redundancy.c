@@ -2540,7 +2540,7 @@ static int re_try_hoist_one_load(IRFunction *function, const REDefs *defs_in,
     size_t body_prefix_end;
     int runs_at_least_once;
     int many_names = 0;
-    int nested_full;
+    int nested_full = -1;
 
     if (label->op != IR_OP_LABEL || !re_label_is_loop_header(label->text)) {
       continue;
@@ -2561,9 +2561,6 @@ static int re_try_hoist_one_load(IRFunction *function, const REDefs *defs_in,
       re_kills_destroy(&writes);
       continue;
     }
-    nested_full = re_max_nested_live_in(function, header, latch) >=
-                  RE_HOIST_MAX_NESTED_LIVE_IN;
-
     prefix_end = re_straight_line_end(function, header + 1, latch, latch);
 
     body_prefix_end = re_straight_line_end(function, prefix_end + 1, latch,
@@ -2577,8 +2574,14 @@ static int re_try_hoist_one_load(IRFunction *function, const REDefs *defs_in,
       int hoisted;
       if (!re_load_is_hoistable(function, &defs, &writes, header, i, latch,
                                 prefix_end, body_prefix_end, entry_end,
-                                runs_at_least_once, &addr) ||
-          !re_hoist_pays(function, &defs, header, latch, body_prefix_end,
+                                runs_at_least_once, &addr)) {
+        continue;
+      }
+      if (nested_full < 0) {
+        nested_full = re_max_nested_live_in(function, header, latch) >=
+                      RE_HOIST_MAX_NESTED_LIVE_IN;
+      }
+      if (!re_hoist_pays(function, &defs, header, latch, body_prefix_end,
                          &function->instructions[i], &addr, many_names,
                          nested_full)) {
         continue;

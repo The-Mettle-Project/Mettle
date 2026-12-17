@@ -1269,7 +1269,7 @@ static int ir_cp_prepare_round(IRFunction *function, IRCopyPropState *state,
     return 0;
   }
   *forward_only = ir_cp_all_edges_forward(function, state);
-  return ir_cp_note_uses(function, state);
+  return !*forward_only || ir_cp_note_uses(function, state);
 }
 
 static int ir_cp_flow_pass(IRFunction *function, IRCopyPropState *state,
