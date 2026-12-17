@@ -23612,7 +23612,6 @@ else {
   }
 }
 
-# One program built in order, in shuffled order and on three threads gives the same object.
 $total++
 try {
   if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
