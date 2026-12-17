@@ -2531,11 +2531,21 @@ static SmtTerm guard_definitions(const BoundsFunction *f, SmtTerm t) {
   return out;
 }
 
+static int returns_constant(SmtCtx *ctx, const BoundsReturn *r) {
+  return r->value.object == BOUNDS_NO_OBJECT && r->value.term &&
+         smt_term_is_const(ctx, r->value.term);
+}
+
 static SmtTerm result_when(Query *q, SmtTerm reach) {
   const BoundsFunction *f = q->f;
   SmtCtx *ctx = q->ctx;
+  size_t constant_end = f->return_count;
+  while (constant_end > 0 &&
+         !returns_constant(ctx, &f->returns[constant_end - 1])) {
+    constant_end--;
+  }
   SmtTerm only = 0;
-  for (size_t i = 0; i < f->return_count; i++) {
+  for (size_t i = 0; i < f->return_count && (only || i < constant_end); i++) {
     const BoundsReturn *r = &f->returns[i];
     if (only && r->value.object == BOUNDS_NO_OBJECT && r->value.term == only) {
       continue;
@@ -2545,9 +2555,7 @@ static SmtTerm result_when(Query *q, SmtTerm reach) {
     if (ask_part(q, smt_not(ctx, both), part, NULL, 0) != SMT_SAT) {
       continue;
     }
-    if (r->value.object != BOUNDS_NO_OBJECT || !r->value.term ||
-        !smt_term_is_const(ctx, r->value.term) ||
-        (only && only != r->value.term)) {
+    if (!returns_constant(ctx, r) || (only && only != r->value.term)) {
       return 0;
     }
     only = r->value.term;
