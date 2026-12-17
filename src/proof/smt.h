@@ -211,8 +211,8 @@ void smt_session_free(SmtSession *session);
 SmtSolver *smt_session_solver(SmtSession *session);
 SmtResult smt_session_prove(SmtSession *session, SmtTerm formula);
 void smt_ctx_shrink(SmtCtx *ctx);
-int smt_interval_refutes(SmtCtx *ctx, SmtTerm formula);
-SmtSolver *smt_witness(SmtCtx *ctx, SmtTerm formula);
+SmtResult smt_interval_decide(SmtCtx *ctx, SmtTerm formula, int refute,
+                              SmtSolver **witness);
 SmtResult smt_prove(SmtCtx *ctx, SmtTerm formula, int certify,
                     uint64_t conflict_limit, SmtSolver **keep);
 

@@ -551,17 +551,19 @@ static SmtResult ask(const Query *q, SmtTerm claim, SmtSolver **keep,
     return SMT_SAT;
   }
   SmtTerm goal = smt_not(q->ctx, claim);
-  if (!certify && smt_interval_refutes(q->ctx, goal)) {
+  SmtSolver *witness = NULL;
+  SmtResult settled =
+      smt_interval_decide(q->ctx, goal, !certify, keep ? NULL : &witness);
+  smt_solver_free(witness);
+  if (settled == SMT_UNSAT) {
     note_verdict(q, claim, VERDICT_PROVED);
     if (keep) {
       *keep = NULL;
     }
     return SMT_UNSAT;
   }
-  SmtSolver *witness = keep ? NULL : smt_witness(q->ctx, goal);
-  if (witness) {
+  if (settled == SMT_SAT) {
     note_verdict(q, claim, VERDICT_REFUTED);
-    smt_solver_free(witness);
     return SMT_SAT;
   }
   if (!certify && !keep) {
@@ -1224,14 +1226,15 @@ static int implied_once(const Query *q, SmtTerm goal, SmtTerm useful) {
   if (sample_satisfies(q, against) || models_satisfy(q, against)) {
     return 0;
   }
-  SmtSolver *witness = smt_witness(q->ctx, against);
-  if (witness) {
+  SmtSolver *witness = NULL;
+  SmtResult settled = smt_interval_decide(q->ctx, against, 1, &witness);
+  if (settled == SMT_SAT) {
     remember_model(q, against, witness);
     smt_solver_free(witness);
     return 0;
   }
   SmtTerm claim = smt_implies(q->ctx, useful, goal);
-  if (smt_interval_refutes(q->ctx, against)) {
+  if (settled == SMT_UNSAT) {
     return ask(q, claim, NULL, 1) == SMT_UNSAT;
   }
   FactIndex *x = q->fact_index;

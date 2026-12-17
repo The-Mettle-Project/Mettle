@@ -1402,15 +1402,21 @@ SmtResult smt_session_prove(SmtSession *x, SmtTerm formula) {
   return result;
 }
 
-SmtSolver *smt_witness(SmtCtx *ctx, SmtTerm formula) {
-  SmtSolver *s = smt_solver_new(ctx);
-  if (s && smt_interval_witness(ctx, formula, &s->model)) {
+SmtResult smt_interval_decide(SmtCtx *ctx, SmtTerm formula, int refute,
+                              SmtSolver **witness) {
+  SmtSolver *s = witness ? smt_solver_new(ctx) : NULL;
+  if (witness && !s) {
+    return SMT_UNKNOWN;
+  }
+  SmtResult r = smt_interval_check(ctx, formula, refute, s ? &s->model : NULL);
+  if (r == SMT_SAT) {
     s->has_model = 1;
     s->last = SMT_SAT;
-    return s;
+    *witness = s;
+    return r;
   }
   smt_solver_free(s);
-  return NULL;
+  return r;
 }
 
 SmtResult smt_prove(SmtCtx *ctx, SmtTerm formula, int certify,
