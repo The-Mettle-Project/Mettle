@@ -949,7 +949,18 @@ IROperand ir_operand_copy(const IROperand *operand) {
   }
 }
 
-uint64_t g_ir_operand_writes = 1;
+MTLC_THREAD_LOCAL uint64_t g_ir_operand_writes = 1;
+static uint64_t g_ir_operand_write_threads;
+
+void ir_operand_writes_enter_thread(void) {
+  uint64_t number =
+      __atomic_add_fetch(&g_ir_operand_write_threads, 1u, __ATOMIC_RELAXED);
+  g_ir_operand_writes = (number << 40) + 1u;
+}
+
+void ir_operand_writes_leave_stage(void) {
+  g_ir_operand_writes++;
+}
 
 void ir_operand_destroy(IROperand *operand) {
   if (!operand) {
@@ -2228,7 +2239,7 @@ int ir_program_global_address_taken(IRProgram *program, const char *name) {
         }
         program->alias_globals = grown;
         {
-          char *owned = mettle_strdup(in->lhs.name);
+          char *owned = ir_name_share(in->lhs.name);
           if (!owned) {
             return 1;
           }
@@ -2272,6 +2283,9 @@ IRProgram *ir_program_create(void) {
   program->main_wants_argc_argv = 0;
   program->dead_functions_eliminated = 0;
   program->next_inline_id = 0;
+  program->name_stage = 0;
+  program->dead_functions = NULL;
+  program->dead_function_count = 0;
   program->alias_globals = NULL;
   program->alias_global_count = 0;
   program->alias_globals_computed = 0;
@@ -2310,8 +2324,12 @@ void ir_program_destroy(IRProgram *program) {
   }
   ir_symbol_index_invalidate(program);
   ir_type_index_invalidate(program);
+  for (size_t k = 0; k < program->dead_function_count; k++) {
+    ir_function_destroy(program->dead_functions[k]);
+  }
+  free(program->dead_functions);
   for (size_t k = 0; k < program->alias_global_count; k++) {
-    free((void *)program->alias_globals[k]);
+    mettle_free_string((char *)program->alias_globals[k]);
   }
   free(program->alias_globals);
   for (size_t k = 0; k < program->source_type_count; k++) {
@@ -2473,7 +2491,7 @@ typedef struct {
   size_t entry_count;
 } IRTypeIndex;
 
-static IRTypeIndex g_ir_type_index = {0};
+static MTLC_THREAD_LOCAL IRTypeIndex g_ir_type_index = {0};
 
 static void ir_type_index_reset(void) {
   free(g_ir_type_index.slots);
@@ -2695,7 +2713,7 @@ typedef struct {
   size_t symbol_count;
 } IRSymbolIndex;
 
-static IRSymbolIndex g_ir_symbol_index = {0};
+static MTLC_THREAD_LOCAL IRSymbolIndex g_ir_symbol_index = {0};
 
 static void ir_symbol_index_reset(void) {
   free(g_ir_symbol_index.slots);
@@ -7286,7 +7304,7 @@ int ir_init_image_is_all_zero(const IRModuleSymbol *symbol) {
 
 #define IR_DECLARATION_HINT_SLOTS 8192u
 
-static struct {
+static MTLC_THREAD_LOCAL struct {
   const IRFunction *function;
   size_t index;
 } g_ir_declaration_hints[IR_DECLARATION_HINT_SLOTS];
@@ -7337,13 +7355,19 @@ static MTLC_THREAD_LOCAL struct {
 } g_ir_declaration_maps[IR_DECLARATION_MAP_SLOTS];
 static MTLC_THREAD_LOCAL size_t g_ir_declaration_map_next;
 
-static size_t ir_declaration_name_hash(const char *name) {
-  size_t hash = METTLE_FNV1A_OFFSET_BASIS;
-
-  for (const unsigned char *p = (const unsigned char *)name; *p; p++) {
-    hash ^= (size_t)*p;
-    hash *= METTLE_FNV1A_PRIME;
+void ir_thread_caches_release(void) {
+  ir_type_index_reset();
+  ir_symbol_index_reset();
+  for (size_t i = 0; i < IR_DECLARATION_MAP_SLOTS; i++) {
+    free(g_ir_declaration_maps[i].buckets);
+    memset(&g_ir_declaration_maps[i], 0, sizeof(g_ir_declaration_maps[i]));
   }
+  g_ir_declaration_map_next = 0;
+}
+
+static size_t ir_declaration_name_hash(const char *name) {
+  size_t hash = mettle_fnv1a_hash(name);
+
   hash ^= hash >> 31;
   return hash * 0xff51afd7ed558ccdull;
 }
@@ -7651,6 +7675,17 @@ int ir_program_embed_device_image(IRProgram *program, const char *image,
   return 1;
 }
 
+static void ir_program_keep_dead_function(IRProgram *program,
+                                          IRFunction *function) {
+  IRFunction **grown =
+      realloc(program->dead_functions,
+              (program->dead_function_count + 1u) * sizeof(IRFunction *));
+  if (grown) {
+    program->dead_functions = grown;
+    program->dead_functions[program->dead_function_count++] = function;
+  }
+}
+
 int ir_program_eliminate_dead_functions(IRProgram *program, int keep_exports) {
   IrFnNameTable table;
   unsigned char *live = NULL;
@@ -7748,7 +7783,7 @@ int ir_program_eliminate_dead_functions(IRProgram *program, int keep_exports) {
     }
   }
 
-  static int full_cleanup = -1;
+  static MTLC_THREAD_LOCAL int full_cleanup = -1;
   if (full_cleanup < 0) {
     full_cleanup = mettle_env_flag("METTLE_FULL_CLEANUP");
   }
@@ -7758,6 +7793,8 @@ int ir_program_eliminate_dead_functions(IRProgram *program, int keep_exports) {
     } else if (program->functions[i]) {
       if (full_cleanup) {
         ir_function_destroy(program->functions[i]);
+      } else {
+        ir_program_keep_dead_function(program, program->functions[i]);
       }
     }
   }

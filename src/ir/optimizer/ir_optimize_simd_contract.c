@@ -25,17 +25,25 @@ static const char *ir_simd_scalar_target_reason(void) {
 static int g_simd_contract_user_error = 0;
 static int g_simd_report = 0;
 
-void ir_optimize_reset_user_error(void) { g_simd_contract_user_error = 0; }
+void ir_optimize_reset_user_error(void) {
+  __atomic_store_n(&g_simd_contract_user_error, 0, __ATOMIC_RELAXED);
+}
 
-int ir_optimize_had_user_error(void) { return g_simd_contract_user_error; }
+int ir_optimize_had_user_error(void) {
+  return __atomic_load_n(&g_simd_contract_user_error, __ATOMIC_RELAXED);
+}
 
-void ir_optimize_note_user_error(void) { g_simd_contract_user_error = 1; }
+void ir_optimize_note_user_error(void) {
+  __atomic_store_n(&g_simd_contract_user_error, 1, __ATOMIC_RELAXED);
+}
 
 void ir_optimize_set_simd_report(int enabled) { g_simd_report = enabled; }
 
 static MTLC_THREAD_LOCAL IRProgram *g_explain_program = NULL;
 
 void ir_explain_set_program(IRProgram *program) { g_explain_program = program; }
+
+IRProgram *ir_explain_program(void) { return g_explain_program; }
 
 void ir_explain_forget_program(const IRProgram *program) {
   if (g_explain_program == program) {
@@ -557,7 +565,7 @@ static size_t ir_region_header_line(const IRFunction *function, size_t begin,
 
 static const char *ir_simd_bail_reason(const IRFunction *function, size_t begin,
                                        size_t end) {
-  static char reason_buffer[512];
+  static MTLC_THREAD_LOCAL char reason_buffer[512];
   int has_call = 0, has_new = 0, has_asm = 0;
   int branch_count = 0, jump_count = 0;
   int has_i16 = 0;
@@ -630,7 +638,7 @@ static const char *ir_simd_bail_reason(const IRFunction *function, size_t begin,
                  "inlined call); only the innermost loop of a nest vectorizes");
   }
   {
-    static char verdict[320];
+    static MTLC_THREAD_LOCAL char verdict[320];
     char fix[240];
     int why = ir_simd_lanes_verdict(function->name,
                                     ir_region_header_line(function, begin, end),
@@ -666,7 +674,7 @@ static const char *ir_simd_bail_reason(const IRFunction *function, size_t begin,
 
 static const char *ir_simd_contract_reason(const IRFunction *function,
                                            size_t begin, size_t end) {
-  static char declined[384];
+  static MTLC_THREAD_LOCAL char declined[384];
   const char *op;
   const char *why;
   if (!ir_optimize_vector_gate()) {
@@ -3583,7 +3591,7 @@ int ir_verify_simd_contracts(IRFunction *function) {
     } else if (loop_mode == SIMD_ATTR_CONTRACT) {
       fprintf(stderr, "%s:%zu:%zu: error: @simd! loop was not vectorized: %s\n",
               file, loc.line, loc.column, reason);
-      g_simd_contract_user_error = 1;
+      ir_optimize_note_user_error();
       had_fatal = 1;
     } else {
       fprintf(stderr,

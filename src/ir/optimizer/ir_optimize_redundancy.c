@@ -8,39 +8,72 @@
 #define RE_NAME_MAX 128
 
 typedef struct {
-  char **keys;
-  long long *values;
+  const char *name;
+  unsigned int hash;
+  char kind;
+  char interned;
+} REKey;
+
+typedef struct {
+  char *name;
+  long long value;
+  unsigned int hash;
+  char kind;
+  char owned;
+} RESlot;
+
+typedef struct {
+  RESlot *slots;
   size_t capacity;
   size_t count;
 } REMap;
 
-static unsigned long long re_hash(const char *text) {
-  unsigned long long h = 1469598103934665603ULL;
-  for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
-    h ^= (unsigned long long)*p;
-    h *= 1099511628211ULL;
-  }
-  return h;
-}
-
 static void re_map_destroy(REMap *map) {
-  if (!map || !map->keys) {
+  if (!map || !map->slots) {
     return;
   }
   for (size_t i = 0; i < map->capacity; i++) {
-    free(map->keys[i]);
+    if (map->slots[i].owned) {
+      free(map->slots[i].name);
+    }
   }
-  free(map->keys);
-  free(map->values);
-  map->keys = NULL;
-  map->values = NULL;
+  free(map->slots);
+  map->slots = NULL;
   map->capacity = 0;
   map->count = 0;
 }
 
-static int re_map_grow(REMap *map, size_t capacity);
+static int re_map_grow(REMap *map, size_t capacity) {
+  RESlot *grown = NULL;
+  size_t mask = 0;
+  if (capacity < 64) {
+    capacity = 64;
+  }
+  grown = calloc(capacity, sizeof(RESlot));
+  if (!grown) {
+    return 0;
+  }
+  mask = capacity - 1;
+  for (size_t i = 0; i < map->capacity; i++) {
+    size_t at = 0;
+    if (!map->slots[i].name) {
+      continue;
+    }
+    at = (size_t)map->slots[i].hash & mask;
+    while (grown[at].name) {
+      at = (at + 1) & mask;
+    }
+    grown[at] = map->slots[i];
+  }
+  free(map->slots);
+  map->slots = grown;
+  map->capacity = capacity;
+  return 1;
+}
 
-static long long *re_map_slot(REMap *map, const char *key, int create) {
+static long long *re_map_slot(REMap *map, const REKey *key, int create) {
+  size_t mask = 0;
+  size_t at = 0;
   if (!map || !key) {
     return NULL;
   }
@@ -52,76 +85,40 @@ static long long *re_map_slot(REMap *map, const char *key, int create) {
     return NULL;
   }
 
-  size_t mask = map->capacity - 1;
-  size_t slot = (size_t)re_hash(key) & mask;
+  mask = map->capacity - 1;
+  at = (size_t)key->hash & mask;
   for (;;) {
-    if (!map->keys[slot]) {
+    RESlot *slot = &map->slots[at];
+    if (!slot->name) {
       if (!create) {
         return NULL;
       }
-      map->keys[slot] = mettle_strdup(key);
-      if (!map->keys[slot]) {
+      slot->name =
+          key->interned ? (char *)key->name : mettle_strdup(key->name);
+      if (!slot->name) {
         return NULL;
       }
-      map->values[slot] = 0;
+      slot->owned = !key->interned;
+      slot->hash = key->hash;
+      slot->kind = key->kind;
+      slot->value = 0;
       map->count++;
-      return &map->values[slot];
+      return &slot->value;
     }
-    if (map->keys[slot][0] == key[0] && strcmp(map->keys[slot], key) == 0) {
-      return &map->values[slot];
+    if (slot->hash == key->hash && slot->kind == key->kind &&
+        (slot->name == key->name || strcmp(slot->name, key->name) == 0)) {
+      return &slot->value;
     }
-    slot = (slot + 1) & mask;
+    at = (at + 1) & mask;
   }
 }
 
-static int re_map_grow(REMap *map, size_t capacity) {
-  REMap grown = {0};
-  if (capacity < 64) {
-    capacity = 64;
-  }
-  grown.keys = calloc(capacity, sizeof(char *));
-  grown.values = calloc(capacity, sizeof(long long));
-  if (!grown.keys || !grown.values) {
-    free(grown.keys);
-    free(grown.values);
-    return 0;
-  }
-  grown.capacity = capacity;
-
-  for (size_t i = 0; i < map->capacity; i++) {
-    if (!map->keys[i]) {
-      continue;
-    }
-    size_t mask = capacity - 1;
-    size_t slot = (size_t)re_hash(map->keys[i]) & mask;
-    while (grown.keys[slot]) {
-      slot = (slot + 1) & mask;
-    }
-    grown.keys[slot] = map->keys[i];
-    grown.values[slot] = map->values[i];
-    grown.count++;
-    map->keys[i] = NULL;
-  }
-  re_map_destroy(map);
-  *map = grown;
-  return 1;
-}
-
-static long long re_map_get(const REMap *map, const char *key) {
+static long long re_map_get(const REMap *map, const REKey *key) {
   long long *slot = re_map_slot((REMap *)map, key, 0);
   return slot ? *slot : 0;
 }
 
-static int re_map_add(REMap *map, const char *key, long long delta) {
-  long long *slot = re_map_slot(map, key, 1);
-  if (!slot) {
-    return 0;
-  }
-  *slot += delta;
-  return 1;
-}
-
-static int re_map_set(REMap *map, const char *key, long long value) {
+static int re_map_set(REMap *map, const REKey *key, long long value) {
   long long *slot = re_map_slot(map, key, 1);
   if (!slot) {
     return 0;
@@ -130,15 +127,54 @@ static int re_map_set(REMap *map, const char *key, long long value) {
   return 1;
 }
 
-static int re_name_key(char *out, size_t size, IROperandKind kind,
-                       const char *name) {
+static int re_text_key(REKey *out, const char *text) {
+  size_t length = 0;
+  if (!text) {
+    return 0;
+  }
+  out->interned = (char)mettle_name_hash(text, &out->hash, &length);
+  out->kind = 0;
+  out->name = text;
+  return 1;
+}
+
+static long long re_map_get_text(const REMap *map, const char *text) {
+  REKey key;
+  return re_text_key(&key, text) ? re_map_get(map, &key) : 0;
+}
+
+static int re_map_add_text(REMap *map, const char *text, long long delta) {
+  REKey key;
+  long long *slot = re_text_key(&key, text) ? re_map_slot(map, &key, 1) : NULL;
+  if (!slot) {
+    return 0;
+  }
+  *slot += delta;
+  return 1;
+}
+
+static int re_map_set_text(REMap *map, const char *text, long long value) {
+  REKey key;
+  return re_text_key(&key, text) && re_map_set(map, &key, value);
+}
+
+static int re_name_key(REKey *out, IROperandKind kind, const char *name) {
+  size_t length = 0;
   if (!name) {
     return 0;
   }
-  char tag = (kind == IR_OPERAND_SYMBOL) ? 's' : 't';
-  int written = snprintf(out, size, "%c%s", tag, name);
-  return written > 0 && (size_t)written < size;
+  out->interned = (char)mettle_name_hash(name, &out->hash, &length);
+  if (length + 1 >= RE_NAME_MAX) {
+    return 0;
+  }
+  out->kind = (kind == IR_OPERAND_SYMBOL) ? 's' : 't';
+  out->name = name;
+  out->hash ^= (unsigned int)out->kind * 2654435761u;
+  return 1;
 }
+
+#define RE_DEF_AT_SHIFT 32
+#define RE_DEF_COUNT_MASK 0xFFFFFFFFll
 
 typedef struct {
   REMap defs;
@@ -148,16 +184,19 @@ typedef struct {
 } REDefs;
 
 static int re_note_def(REDefs *defs, const IROperand *operand, size_t index) {
-  char key[RE_NAME_MAX];
+  REKey key;
   if (!operand ||
       (operand->kind != IR_OPERAND_TEMP && operand->kind != IR_OPERAND_SYMBOL) ||
-      !re_name_key(key, sizeof(key), operand->kind, operand->name)) {
+      !re_name_key(&key, operand->kind, operand->name)) {
     return 1;
   }
-  if (!re_map_add(&defs->defs, key, 1)) {
+  long long *slot = re_map_slot(&defs->defs, &key, 1);
+  if (!slot) {
     return 0;
   }
-  return re_map_set(&defs->def_at, key, (long long)index + 1);
+  *slot = (long long)(((unsigned long long)index + 1) << RE_DEF_AT_SHIFT) |
+          ((*slot & RE_DEF_COUNT_MASK) + 1);
+  return 1;
 }
 
 static int re_opcode_is_scalar(IROpcode op) {
@@ -217,11 +256,11 @@ static int re_collect_defs(const IRFunction *function, REDefs *defs) {
 
 static long long re_def_count(const REDefs *defs, IROperandKind kind,
                               const char *name) {
-  char key[RE_NAME_MAX];
-  if (!re_name_key(key, sizeof(key), kind, name)) {
+  REKey key;
+  if (!re_name_key(&key, kind, name)) {
     return 2;
   }
-  return re_map_get(&defs->defs, key);
+  return re_map_get(&defs->defs, &key) & RE_DEF_COUNT_MASK;
 }
 
 static int re_symbol_is_aliasable(const REDefs *defs, const char *name) {
@@ -250,14 +289,15 @@ static const IRInstruction *re_unique_def(const IRFunction *function,
                                           const REDefs *defs,
                                           IROperandKind kind,
                                           const char *name) {
-  char key[RE_NAME_MAX];
-  if (!re_name_key(key, sizeof(key), kind, name)) {
+  REKey key;
+  if (!re_name_key(&key, kind, name)) {
     return NULL;
   }
-  if (re_map_get(&defs->defs, key) != 1) {
+  long long packed = re_map_get(&defs->defs, &key);
+  if ((packed & RE_DEF_COUNT_MASK) != 1) {
     return NULL;
   }
-  long long at = re_map_get(&defs->def_at, key);
+  long long at = (long long)((unsigned long long)packed >> RE_DEF_AT_SHIFT);
   if (at <= 0 || (size_t)(at - 1) >= function->instruction_count) {
     return NULL;
   }
@@ -515,12 +555,12 @@ static int re_local_op_is_plain(IROpcode op) {
 
 static long long re_local_derived(const RELocalAddrs *facts,
                                   const IROperand *operand) {
-  char key[RE_NAME_MAX];
+  REKey key;
   if (!operand || operand->kind != IR_OPERAND_TEMP || !operand->name ||
-      !re_name_key(key, sizeof(key), IR_OPERAND_TEMP, operand->name)) {
+      !re_name_key(&key, IR_OPERAND_TEMP, operand->name)) {
     return 0;
   }
-  return re_map_get(&facts->derived, key);
+  return re_map_get(&facts->derived, &key);
 }
 
 static int re_local_root_index(RELocalAddrs *facts, const char *name) {
@@ -541,31 +581,31 @@ static int re_local_root_index(RELocalAddrs *facts, const char *name) {
 }
 
 static int re_local_escape(RELocalAddrs *facts, long long derived) {
-  char key[RE_NAME_MAX];
+  REKey key;
   const char *root = facts->roots[(derived - 1) >> 8];
-  if (!re_name_key(key, sizeof(key), IR_OPERAND_SYMBOL, root)) {
+  if (!re_name_key(&key, IR_OPERAND_SYMBOL, root)) {
     return 0;
   }
-  return re_map_set(&facts->kept, key, -1);
+  return re_map_set(&facts->kept, &key, -1);
 }
 
 static int re_local_extend(RELocalAddrs *facts, const REDefs *defs,
                            const IRInstruction *ins, long long from,
                            int *grew) {
-  char key[RE_NAME_MAX];
+  REKey key;
   long long depth = (from - 1) & 0xff;
   long long value = from + 1;
   if (ins->dest.kind != IR_OPERAND_TEMP || !ins->dest.name ||
       re_def_count(defs, IR_OPERAND_TEMP, ins->dest.name) != 1 ||
       depth + 2 >= RE_MAX_ADDR_DEPTH ||
-      !re_name_key(key, sizeof(key), IR_OPERAND_TEMP, ins->dest.name)) {
+      !re_name_key(&key, IR_OPERAND_TEMP, ins->dest.name)) {
     return re_local_escape(facts, from);
   }
-  if (re_map_get(&facts->derived, key) == value) {
+  if (re_map_get(&facts->derived, &key) == value) {
     return 1;
   }
   *grew = 1;
-  return re_map_set(&facts->derived, key, value);
+  return re_map_set(&facts->derived, &key, value);
 }
 
 static int re_local_offset_add(const IRInstruction *ins, long long lhs,
@@ -599,9 +639,9 @@ static int re_local_visit(RELocalAddrs *facts, const REDefs *defs,
   if (ins->dest.kind == IR_OPERAND_SYMBOL && ins->dest.name &&
       ir_instruction_writes_destination(ins) &&
       !re_local_write_is_logged(ins->op)) {
-    char key[RE_NAME_MAX];
-    if (!re_name_key(key, sizeof(key), IR_OPERAND_SYMBOL, ins->dest.name) ||
-        !re_map_set(&facts->kept, key, -1)) {
+    REKey key;
+    if (!re_name_key(&key, IR_OPERAND_SYMBOL, ins->dest.name) ||
+        !re_map_set(&facts->kept, &key, -1)) {
       return 0;
     }
   }
@@ -623,12 +663,12 @@ static int re_local_visit(RELocalAddrs *facts, const REDefs *defs,
       return 0;
     }
     {
-      char key[RE_NAME_MAX];
-      if (!re_name_key(key, sizeof(key), IR_OPERAND_SYMBOL, ins->lhs.name)) {
+      REKey key;
+      if (!re_name_key(&key, IR_OPERAND_SYMBOL, ins->lhs.name)) {
         return 0;
       }
-      if (re_map_get(&facts->kept, key) == 0 &&
-          !re_map_set(&facts->kept, key, 1)) {
+      if (re_map_get(&facts->kept, &key) == 0 &&
+          !re_map_set(&facts->kept, &key, 1)) {
         return 0;
       }
     }
@@ -690,13 +730,13 @@ static void re_local_addrs_build(const IRFunction *function,
 
 static int re_base_stays_local(const IRFunction *function, const char *base) {
   const RELocalAddrs *facts = g_re_local_addrs;
-  char key[RE_NAME_MAX];
+  REKey key;
   if (!facts || facts->function != function || facts->all || !base ||
       base[0] != '&' ||
-      !re_name_key(key, sizeof(key), IR_OPERAND_SYMBOL, base + 1)) {
+      !re_name_key(&key, IR_OPERAND_SYMBOL, base + 1)) {
     return 0;
   }
-  return re_map_get(&facts->kept, key) > 0;
+  return re_map_get(&facts->kept, &key) > 0;
 }
 
 static int re_kill_hits(const IRFunction *function, const REMemRegion *kill,
@@ -1313,17 +1353,17 @@ static int sel_operand_matches(const IROperand *a, const IROperand *b,
   }
   switch (a->kind) {
   case IR_OPERAND_TEMP: {
-    char key[RE_NAME_MAX];
+    REKey key;
     if (!a->name || !b->name) {
       return 0;
     }
     if (ir_operand_names_match(a, b)) {
       return 1;
     }
-    if (!re_name_key(key, sizeof(key), IR_OPERAND_TEMP, b->name)) {
+    if (!re_name_key(&key, IR_OPERAND_TEMP, b->name)) {
       return 0;
     }
-    return re_map_get(rename, key) == 1;
+    return re_map_get(rename, &key) == 1;
   }
   case IR_OPERAND_STRING: {
     size_t a_length = ir_operand_string_length(a);
@@ -1381,12 +1421,12 @@ static int sel_labels_build(const IRFunction *function, SelLabels *labels) {
       continue;
     }
     if (ins->op == IR_OP_LABEL) {
-      if (!re_map_set(&labels->at, ins->text, (long long)i + 1)) {
+      if (!re_map_set_text(&labels->at, ins->text, (long long)i + 1)) {
         return 0;
       }
     } else if ((ins->op == IR_OP_JUMP || ins->op == IR_OP_BRANCH_ZERO ||
                 ins->op == IR_OP_BRANCH_EQ) &&
-               !re_map_add(&labels->references, ins->text, 1)) {
+               !re_map_add_text(&labels->references, ins->text, 1)) {
       return 0;
     }
   }
@@ -1395,7 +1435,7 @@ static int sel_labels_build(const IRFunction *function, SelLabels *labels) {
 
 static int sel_label_index(const SelLabels *labels, const char *label,
                            size_t from, size_t *out) {
-  long long at = label ? re_map_get(&labels->at, label) : 0;
+  long long at = re_map_get_text(&labels->at, label);
   if (at <= 0 || (size_t)(at - 1) < from) {
     return 0;
   }
@@ -1405,7 +1445,7 @@ static int sel_label_index(const SelLabels *labels, const char *label,
 
 static int sel_label_referenced_elsewhere(const SelLabels *labels,
                                           const char *label) {
-  return re_map_get(&labels->references, label) > 1;
+  return re_map_get_text(&labels->references, label) > 1;
 }
 
 static int sel_reads_temp(const IRInstruction *ins, const char *name) {
@@ -1529,10 +1569,10 @@ static int sel_match_at(const IRFunction *function, const SelLabels *labels,
       break;
     }
     if (a->dest.kind == IR_OPERAND_TEMP) {
-      char key[RE_NAME_MAX];
+      REKey key;
       if (!a->dest.name || !b->dest.name ||
-          !re_name_key(key, sizeof(key), IR_OPERAND_TEMP, b->dest.name) ||
-          !re_map_set(&rename, key, 1)) {
+          !re_name_key(&key, IR_OPERAND_TEMP, b->dest.name) ||
+          !re_map_set(&rename, &key, 1)) {
         ok = 0;
       }
     } else if (a->dest.kind != IR_OPERAND_NONE) {
@@ -1613,7 +1653,7 @@ static int sel_open_room(IRFunction *function, SelMatch *m, size_t body_count) {
 
 static int sel_apply(IRFunction *function, const REDefs *defs, SelMatch *m,
                      int *changed) {
-  static int counter;
+  char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
   IRInstruction body[SEL_MAX_ARM];
   IRInstruction *br = &function->instructions[m->branch];
   IROperand cond = ir_operand_copy(&br->lhs);
@@ -1623,14 +1663,14 @@ static int sel_apply(IRFunction *function, const REDefs *defs, SelMatch *m,
   size_t body_count = m->then_arm.count;
   int opened;
   size_t at;
-  char sel_name[48];
-  char scaled_name[48];
-  char offset_name[48];
+  char sel_name[128];
+  char scaled_name[128];
+  char offset_name[128];
 
-  snprintf(sel_name, sizeof(sel_name), "__fsel_%d", counter);
-  snprintf(scaled_name, sizeof(scaled_name), "__fselm_%d", counter);
-  snprintf(offset_name, sizeof(offset_name), "__fselk_%d", counter);
-  counter++;
+  mettle_function_job_tag(tag);
+  snprintf(sel_name, sizeof(sel_name), "__fsel_%s", tag);
+  snprintf(scaled_name, sizeof(scaled_name), "__fselm_%s", tag);
+  snprintf(offset_name, sizeof(offset_name), "__fselk_%s", tag);
 
   opened = sel_open_room(function, m, body_count);
   if (opened < 0) {
@@ -1882,9 +1922,9 @@ static int re_label_is_loop_header(const char *text) {
     return 0;
   }
   return strncmp(text, "ir_while_", 9) == 0 ||
-         strstr(text, "_lbl_ir_while_") != NULL ||
+         mettle_text_find(text, "_lbl_ir_while_") != NULL ||
          strncmp(text, "ir_for_cond_", 12) == 0 ||
-         strstr(text, "_lbl_ir_for_cond_") != NULL;
+         mettle_text_find(text, "_lbl_ir_for_cond_") != NULL;
 }
 
 static size_t re_loop_latch(const IRFunction *function, size_t header) {
@@ -2079,7 +2119,7 @@ static int re_symbol_load_dest_is_hoistable(const IRFunction *function,
   return !ir_symbol_live_after_loop(function, latch + 1, name);
 }
 
-static int re_hoist_descriptor_loads_only;
+static MTLC_THREAD_LOCAL int re_hoist_descriptor_loads_only;
 
 static int re_symbol_is_descriptor(const IRFunction *function,
                                    const char *name) {
@@ -2314,16 +2354,20 @@ static int re_emit_hoist(IRFunction *function, size_t header, size_t index,
 
 typedef struct {
   const char *names[RE_PRESSURE_MAX_NAMES];
+  unsigned hashes[RE_PRESSURE_MAX_NAMES];
   size_t count;
   int overflowed;
 } RENameSet;
 
 static int re_name_set_add(RENameSet *set, const char *name) {
-  if (!name) {
+  unsigned hash;
+  if (!name || set->overflowed) {
     return 0;
   }
+  hash = mettle_fnv1a32_hash(name);
   for (size_t i = 0; i < set->count; i++) {
-    if (set->names[i] == name || strcmp(set->names[i], name) == 0) {
+    if (set->names[i] == name ||
+        (set->hashes[i] == hash && strcmp(set->names[i], name) == 0)) {
       return 0;
     }
   }
@@ -2331,6 +2375,7 @@ static int re_name_set_add(RENameSet *set, const char *name) {
     set->overflowed = 1;
     return 0;
   }
+  set->hashes[set->count] = hash;
   set->names[set->count++] = name;
   return 1;
 }
@@ -2341,7 +2386,7 @@ static void re_pressure_note_read(RENameSet *read, RENameSet *live_in,
     return;
   }
   re_name_set_add(read, op->name);
-  if (!re_map_get(written, op->name)) {
+  if (!re_map_get_text(written, op->name)) {
     re_name_set_add(live_in, op->name);
   }
 }
@@ -2381,8 +2426,12 @@ static size_t re_max_nested_live_in(const IRFunction *function, size_t header,
 static size_t re_loop_live_in_count(const IRFunction *function, size_t header,
                                     size_t latch, int *many_names) {
   REMap written = {0};
-  RENameSet read = {{0}, 0, 0};
-  RENameSet live_in = {{0}, 0, 0};
+  RENameSet read;
+  RENameSet live_in;
+  read.count = 0;
+  read.overflowed = 0;
+  live_in.count = 0;
+  live_in.overflowed = 0;
 
   *many_names = 1;
   for (size_t i = header; i < latch; i++) {
@@ -2393,7 +2442,7 @@ static size_t re_loop_live_in_count(const IRFunction *function, size_t header,
         !in->dest.name) {
       continue;
     }
-    if (!re_map_add(&written, in->dest.name, 1)) {
+    if (!re_map_add_text(&written, in->dest.name, 1)) {
       re_map_destroy(&written);
       return RE_PRESSURE_MAX_NAMES;
     }
@@ -2408,6 +2457,9 @@ static size_t re_loop_live_in_count(const IRFunction *function, size_t header,
     }
     if (in->op == IR_OP_STORE) {
       re_pressure_note_read(&read, &live_in, &written, &in->dest);
+    }
+    if (live_in.overflowed) {
+      break;
     }
   }
   *many_names = written.count > RE_PRESSURE_MAX_NAMES || read.overflowed;
@@ -2477,7 +2529,7 @@ static int re_try_hoist_one_load(IRFunction *function, const REDefs *defs_in,
                                  const IRTempValueMap *addr_taken,
                                  int *changed) {
   const REDefs defs = *defs_in;
-  static int counter;
+  char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
   size_t entry_end = re_entry_block_end(function);
 
   for (size_t header = 0; header < function->instruction_count; header++) {
@@ -2488,7 +2540,7 @@ static int re_try_hoist_one_load(IRFunction *function, const REDefs *defs_in,
     size_t body_prefix_end;
     int runs_at_least_once;
     int many_names = 0;
-    int nested_full;
+    int nested_full = -1;
 
     if (label->op != IR_OP_LABEL || !re_label_is_loop_header(label->text)) {
       continue;
@@ -2509,9 +2561,6 @@ static int re_try_hoist_one_load(IRFunction *function, const REDefs *defs_in,
       re_kills_destroy(&writes);
       continue;
     }
-    nested_full = re_max_nested_live_in(function, header, latch) >=
-                  RE_HOIST_MAX_NESTED_LIVE_IN;
-
     prefix_end = re_straight_line_end(function, header + 1, latch, latch);
 
     body_prefix_end = re_straight_line_end(function, prefix_end + 1, latch,
@@ -2521,12 +2570,18 @@ static int re_try_hoist_one_load(IRFunction *function, const REDefs *defs_in,
 
     for (size_t i = header + 1; i < latch; i++) {
       REAddr addr = {0};
-      char addr_name[48];
+      char addr_name[RE_NAME_MAX];
       int hoisted;
       if (!re_load_is_hoistable(function, &defs, &writes, header, i, latch,
                                 prefix_end, body_prefix_end, entry_end,
-                                runs_at_least_once, &addr) ||
-          !re_hoist_pays(function, &defs, header, latch, body_prefix_end,
+                                runs_at_least_once, &addr)) {
+        continue;
+      }
+      if (nested_full < 0) {
+        nested_full = re_max_nested_live_in(function, header, latch) >=
+                      RE_HOIST_MAX_NESTED_LIVE_IN;
+      }
+      if (!re_hoist_pays(function, &defs, header, latch, body_prefix_end,
                          &function->instructions[i], &addr, many_names,
                          nested_full)) {
         continue;
@@ -2534,7 +2589,8 @@ static int re_try_hoist_one_load(IRFunction *function, const REDefs *defs_in,
       if (!re_hoist_descriptor_loads_only) {
         re_merge_repeated_loads(function, &defs, header, i, latch, &addr);
       }
-      snprintf(addr_name, sizeof(addr_name), "__licm_%d", counter++);
+      snprintf(addr_name, sizeof(addr_name), "__licm_%s",
+               mettle_function_job_tag(tag));
       hoisted = re_emit_hoist(function, header, i, &addr, addr_name, changed);
       re_kills_destroy(&writes);
       return hoisted;
@@ -2828,17 +2884,18 @@ static int re_promote_insert_exit_store(IRFunction *function, size_t at,
                                         long long region_offset,
                                         const char *local_name, long long size,
                                         unsigned char promoted_class,
-                                        SourceLocation location, int counter,
+                                        SourceLocation location,
+                                        const char *counter,
                                         size_t exit_index,
                                         size_t *inserted_out) {
-  char addr_name[64];
-  char root_name[64];
+  char addr_name[RE_NAME_MAX];
+  char root_name[RE_NAME_MAX];
   IRInstruction pieces[3];
   size_t inserted = 0;
   int failed = 0;
-  snprintf(addr_name, sizeof(addr_name), "__proma_%d_x%zu", counter,
+  snprintf(addr_name, sizeof(addr_name), "__proma_%s_x%zu", counter,
            exit_index);
-  snprintf(root_name, sizeof(root_name), "__proma_%d_x%zu_r", counter,
+  snprintf(root_name, sizeof(root_name), "__proma_%s_x%zu_r", counter,
            exit_index);
   memset(pieces, 0, sizeof(pieces));
   if (is_address_of) {
@@ -2912,11 +2969,11 @@ typedef struct {
   const char *local_name;
   long long size;
   unsigned char promoted_class;
-  int id;
+  char id[METTLE_FUNCTION_JOB_TAG_SIZE];
 } REPromotion;
 
 static int re_prom_trace(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
 
   if (cached < 0) {
     cached = mettle_env_flag("METTLE_PROM_TRACE");
@@ -3170,7 +3227,7 @@ static int re_promote_branch_exit(REPromotion *pr, REPromoteSites *sites,
   SourceLocation where = br->location;
   IRInstruction tail_label = {0};
   IRInstruction tail_jump = {0};
-  char tail_name[64];
+  char tail_name[RE_NAME_MAX];
   char *old_target;
   size_t inserted = 0;
   size_t end;
@@ -3182,7 +3239,7 @@ static int re_promote_branch_exit(REPromotion *pr, REPromoteSites *sites,
     br->text = mettle_strdup(tails->tail[shared]);
     return br->text != NULL;
   }
-  snprintf(tail_name, sizeof(tail_name), "__promx_%d_%zu", pr->id, k);
+  snprintf(tail_name, sizeof(tail_name), "__promx_%s_%zu", pr->id, k);
   old_target = mettle_strdup(br->text);
   if (!old_target) {
     return 0;
@@ -3292,7 +3349,7 @@ static void re_promote_keep_pointer_unsigned(REPromoteSites *sites,
 
 static int re_promote_seed(IRFunction *function, const REDefs *defs,
                            const IRTempValueMap *addr_taken, size_t *header,
-                           size_t *latch, size_t s, int *counter,
+                           size_t *latch, size_t s,
                            int *changed, int *applied) {
   const IRInstruction *seed = &function->instructions[s];
   REAddr region = {0};
@@ -3300,8 +3357,8 @@ static int re_promote_seed(IRFunction *function, const REDefs *defs,
   REPromotion pr;
   char region_base[RE_NAME_MAX + 1];
   char region_name[RE_NAME_MAX + 1];
-  char local_name[48];
-  char addr_name[48];
+  char local_name[RE_NAME_MAX];
+  char addr_name[RE_NAME_MAX];
   const char *type_name;
   IRInstruction pieces[4];
   size_t inserted = 0;
@@ -3334,10 +3391,10 @@ static int re_promote_seed(IRFunction *function, const REDefs *defs,
   if (!re_promote_is_viable(&sites, function, *header, *latch, &strong)) {
     return 1;
   }
-  pr.id = (*counter)++;
+  mettle_function_job_tag(pr.id);
   pr.promoted_class = sites.promoted_class;
-  snprintf(local_name, sizeof(local_name), "__prom_%d", pr.id);
-  snprintf(addr_name, sizeof(addr_name), "__proma_%d", pr.id);
+  snprintf(local_name, sizeof(local_name), "__prom_%s", pr.id);
+  snprintf(addr_name, sizeof(addr_name), "__proma_%s", pr.id);
   pr.local_name = local_name;
   re_promote_keep_pointer_unsigned(&sites, pr.size);
   type_name = pr.size == 8 ? "int64"
@@ -3380,7 +3437,6 @@ static int re_promote_seed(IRFunction *function, const REDefs *defs,
 static int re_try_promote_one(IRFunction *function, const REDefs *defs_in,
                               const IRTempValueMap *addr_taken, int *changed) {
   const REDefs defs = *defs_in;
-  static int counter;
 
   for (size_t header = 0; header < function->instruction_count; header++) {
     const IRInstruction *label = &function->instructions[header];
@@ -3396,7 +3452,7 @@ static int re_try_promote_one(IRFunction *function, const REDefs *defs_in,
     for (size_t s = header + 1; s < latch; s++) {
       int applied = 0;
       if (!re_promote_seed(function, &defs, addr_taken, &header, &latch, s,
-                           &counter, changed, &applied)) {
+                           changed, &applied)) {
         return 0;
       }
       if (applied) {
@@ -3642,11 +3698,12 @@ static int bp_note(BPMatch *m, size_t index) {
 
 static long long bp_index_of(const REDefs *defs, IROperandKind kind,
                              const char *name) {
-  char key[RE_NAME_MAX];
-  if (!re_name_key(key, sizeof(key), kind, name)) {
+  REKey key;
+  if (!re_name_key(&key, kind, name)) {
     return 0;
   }
-  return re_map_get(&defs->def_at, key);
+  return (long long)((unsigned long long)re_map_get(&defs->defs, &key) >>
+                     RE_DEF_AT_SHIFT);
 }
 
 static const IRInstruction *bp_trace_byte_load(const IRFunction *function,
@@ -3868,13 +3925,13 @@ static int bp_build_consumed(const IRFunction *function, REMap *consumed) {
     sides[0] = &ins->lhs;
     sides[1] = &ins->rhs;
     for (int s = 0; s < 2; s++) {
-      char key[RE_NAME_MAX];
+      REKey key;
       if ((sides[s]->kind != IR_OPERAND_TEMP &&
            sides[s]->kind != IR_OPERAND_SYMBOL) ||
-          !re_name_key(key, sizeof(key), sides[s]->kind, sides[s]->name)) {
+          !re_name_key(&key, sides[s]->kind, sides[s]->name)) {
         continue;
       }
-      if (!re_map_set(consumed, key, 1)) {
+      if (!re_map_set(consumed, &key, 1)) {
         return 0;
       }
     }
@@ -3992,17 +4049,17 @@ static void bp_retire(IRFunction *function, const BPMatch *m, size_t at,
 static int bp_pack_anchor_is_root(const IRFunction *function,
                                   const REMap *consumed, size_t at) {
   const IRInstruction *terminal = &function->instructions[at];
-  char key[RE_NAME_MAX];
+  REKey key;
   if (terminal->op != IR_OP_BINARY || terminal->is_float || !terminal->text ||
       strcmp(terminal->text, "|") != 0 ||
       terminal->dest.kind != IR_OPERAND_TEMP || !terminal->dest.name) {
     return 0;
   }
-  if (!re_name_key(key, sizeof(key), terminal->dest.kind,
+  if (!re_name_key(&key, terminal->dest.kind,
                    terminal->dest.name)) {
     return 0;
   }
-  return re_map_get(consumed, key) == 0;
+  return re_map_get(consumed, &key) == 0;
 }
 
 static int bp_try_at(IRFunction *function, const REDefs *defs,

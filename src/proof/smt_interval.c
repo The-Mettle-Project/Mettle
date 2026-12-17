@@ -821,24 +821,18 @@ static void ranges_free(Ranges *r) {
   memset(r, 0, sizeof(*r));
 }
 
-int smt_interval_refutes(SmtCtx *ctx, SmtTerm formula) {
-  if (!formula || smt_ctx_error(ctx, NULL)) {
-    return 0;
-  }
-  if (formula == ctx->bool_false) {
-    return 1;
-  }
-  Ranges r;
-  memset(&r, 0, sizeof(r));
-  r.ctx = ctx;
-  Atom *atoms = NULL;
-  uint32_t count = 0, cap = 0;
-  gather(ctx, formula, &atoms, &count, &cap);
-  settle(&r, atoms, count, ROUNDS);
-  int refuted = r.empty == 1;
-  free(atoms);
-  ranges_free(&r);
-  return refuted;
+typedef struct {
+  Atom *items;
+  uint32_t count;
+  uint32_t cap;
+} Atoms;
+
+static void settle_formula(Ranges *r, SmtCtx *ctx, SmtTerm formula,
+                           Atoms *atoms) {
+  memset(r, 0, sizeof(*r));
+  r->ctx = ctx;
+  gather(ctx, formula, &atoms->items, &atoms->count, &atoms->cap);
+  settle(r, atoms->items, atoms->count, ROUNDS);
 }
 
 #define POLICIES 4u
@@ -857,9 +851,19 @@ static Wide choose(Ival v, unsigned policy) {
   }
 }
 
-static int try_policy(SmtCtx *ctx, SmtTerm formula, const SmtTerm *vars,
-                      unsigned nvars, unsigned policy, Ranges *base,
-                      SmtModel *model) {
+static int atoms_hold(SmtEval *e, const Atoms *atoms) {
+  int hold = 1;
+  for (uint32_t i = 0; i < atoms->count && hold; i++) {
+    SmtBits value;
+    hold = smt_eval(e, atoms->items[i].term, &value) &&
+           (int)(value.w[0] & 1u) == atoms->items[i].polarity;
+  }
+  return hold;
+}
+
+static int try_policy(SmtCtx *ctx, SmtTerm formula, const Atoms *atoms,
+                      const SmtTerm *vars, unsigned nvars, unsigned policy,
+                      Ranges *base, SmtModel *model) {
   smt_model_free(model);
   smt_model_init(model);
   for (unsigned k = 0; k < nvars; k++) {
@@ -885,15 +889,13 @@ static int try_policy(SmtCtx *ctx, SmtTerm formula, const SmtTerm *vars,
   SmtEval e;
   smt_eval_init(&e, ctx, model);
   SmtBits value;
-  int found = smt_eval(&e, formula, &value) && (value.w[0] & 1u);
+  int found = atoms_hold(&e, atoms) && smt_eval(&e, formula, &value) &&
+              (value.w[0] & 1u);
   smt_eval_free(&e);
   return found;
 }
 
-int smt_interval_witness(SmtCtx *ctx, SmtTerm formula, SmtModel *model) {
-  if (!formula || smt_ctx_error(ctx, NULL) || formula == ctx->bool_false) {
-    return 0;
-  }
+static unsigned witness_vars(SmtCtx *ctx, SmtTerm formula, SmtTerm **out) {
   SmtTerm *vars = NULL;
   unsigned nvars = 0;
   for (unsigned cap = 64;; cap = nvars) {
@@ -907,23 +909,58 @@ int smt_interval_witness(SmtCtx *ctx, SmtTerm formula, SmtModel *model) {
   for (unsigned k = 0; k < nvars; k++) {
     if (smt_sort_is_array(ctx, ctx->nodes[vars[k]].sort)) {
       free(vars);
-      return 0;
+      *out = NULL;
+      return UINT32_MAX;
     }
   }
-  Atom *atoms = NULL;
-  uint32_t count = 0, cap = 0;
-  gather(ctx, formula, &atoms, &count, &cap);
+  *out = vars;
+  return nvars;
+}
+
+static int find_witness(SmtCtx *ctx, SmtTerm formula, const Atoms *atoms,
+                        const SmtTerm *vars, unsigned nvars, Ranges *base,
+                        SmtModel *model) {
   int found = 0;
-  Ranges base;
-  memset(&base, 0, sizeof(base));
-  base.ctx = ctx;
-  settle(&base, atoms, count, ROUNDS);
-  for (unsigned policy = 0; policy < POLICIES && !found && !base.empty;
+  for (unsigned policy = 0; policy < POLICIES && !found && !base->empty;
        policy++) {
-    found = try_policy(ctx, formula, vars, nvars, policy, &base, model);
+    found = try_policy(ctx, formula, atoms, vars, nvars, policy, base, model);
   }
-  ranges_free(&base);
-  free(atoms);
-  free(vars);
   return found;
+}
+
+SmtResult smt_interval_check(SmtCtx *ctx, SmtTerm formula, int refute,
+                             SmtModel *witness) {
+  if (!formula || smt_ctx_error(ctx, NULL) || (!refute && !witness)) {
+    return SMT_UNKNOWN;
+  }
+  if (formula == ctx->bool_false) {
+    return refute ? SMT_UNSAT : SMT_UNKNOWN;
+  }
+  SmtTerm *vars = NULL;
+  unsigned nvars = 0;
+  if (!refute) {
+    nvars = witness_vars(ctx, formula, &vars);
+    if (nvars == UINT32_MAX) {
+      return SMT_UNKNOWN;
+    }
+  }
+  Ranges base;
+  Atoms atoms = {NULL, 0, 0};
+  settle_formula(&base, ctx, formula, &atoms);
+  SmtResult result = SMT_UNKNOWN;
+  if (refute && base.empty == 1) {
+    result = SMT_UNSAT;
+  } else if (witness && !base.empty) {
+    if (refute) {
+      nvars = witness_vars(ctx, formula, &vars);
+    }
+    if (nvars != UINT32_MAX &&
+        find_witness(ctx, formula, &atoms, vars, nvars, &base, witness)) {
+      result = SMT_SAT;
+    }
+  }
+  free(vars);
+  free(atoms.items);
+  ranges_free(&base);
+  return result;
 }

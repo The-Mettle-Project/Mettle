@@ -98,6 +98,7 @@ typedef struct {
   size_t relocation_count;
   size_t relocation_capacity;
   char *error_message;
+  int frozen;
 } BinaryEmitter;
 
 BinaryEmitter *binary_emitter_create(BinaryTargetFormat target_format);

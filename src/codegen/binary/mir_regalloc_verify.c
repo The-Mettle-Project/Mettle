@@ -10,7 +10,7 @@
 #define MIR_VERIFY_MAX_WORK 4000000u
 #define MIR_VERIFY_MAX_SUCC 8
 
-extern const char *g_mir_ra_trace_name;
+extern MTLC_THREAD_LOCAL const char *g_mir_ra_trace_name;
 const char *mir_external_allocator_name(void);
 
 typedef struct {
@@ -36,7 +36,7 @@ typedef struct {
 } MirVerify;
 
 int mir_regalloc_verify_enabled(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     cached = mettle_env_flag("METTLE_REGALLOC_VERIFY");
   }
@@ -44,7 +44,7 @@ int mir_regalloc_verify_enabled(void) {
 }
 
 int mir_regalloc_verify_sabotage_enabled(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     cached = mettle_env_flag("METTLE_REGALLOC_VERIFY_BREAK");
   }

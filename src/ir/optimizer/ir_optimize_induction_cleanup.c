@@ -282,7 +282,6 @@ int ir_eliminate_congruent_ivs_pass(IRFunction *function, int *changed) {
     return 1;
   }
 
-  static unsigned long long civ_tmp_serial = 0;
   size_t i = 0;
   while (i < function->instruction_count) {
     IRInstruction *insn = &function->instructions[i];
@@ -327,8 +326,10 @@ int ir_eliminate_congruent_ivs_pass(IRFunction *function, int *changed) {
 
     if (hit >= 0 || hit_rhs >= 0) {
       int d = hit >= 0 ? hit : hit_rhs;
-      char tmpname[64];
-      snprintf(tmpname, sizeof(tmpname), "__civ%llu", civ_tmp_serial++);
+      char tmpname[128];
+      char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
+      snprintf(tmpname, sizeof(tmpname), "__civ%s",
+               mettle_function_job_tag(tag));
 
       IRInstruction recompute;
       memset(&recompute, 0, sizeof(recompute));

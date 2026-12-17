@@ -40,6 +40,7 @@ typedef struct {
   } data;
 } CgSym;
 
+void code_generator_fill_symbol_views(CodeGenerator *generator);
 const CgSym *code_generator_lookup_symbol(CodeGenerator *generator,
                                           const char *name);
 const MtlcType *code_generator_named_type(CodeGenerator *generator,

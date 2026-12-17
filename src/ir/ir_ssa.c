@@ -9,7 +9,7 @@
 #define IR_SSA_BLOCK_LABEL_PREFIX "__ssa_blk_"
 
 int ir_ssa_enabled(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     const char *setting = getenv("METTLE_IR_SSA");
     cached = (setting && *setting && strcmp(setting, "0") == 0) ? 0 : 1;

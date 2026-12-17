@@ -74,11 +74,11 @@ static int ir_cleanup_label_is_loop_header(const char *label) {
   if (!label) {
     return 0;
   }
-  if (strstr(label, "ir_for_cond_") != NULL) {
+  if (mettle_text_find(label, "ir_for_cond_") != NULL) {
     return 1;
   }
-  return strstr(label, "ir_while_") != NULL &&
-         strstr(label, "ir_while_end_") == NULL;
+  return mettle_text_find(label, "ir_while_") != NULL &&
+         mettle_text_find(label, "ir_while_end_") == NULL;
 }
 
 static size_t ir_cleanup_loop_latch(const IRFunction *function, size_t header,
@@ -554,6 +554,10 @@ void ir_devirtualize_set_program(IRProgram *program) {
   g_devirtualize_program = program;
 }
 
+IRProgram *ir_devirtualize_program(void) {
+  return g_devirtualize_program;
+}
+
 void ir_devirtualize_forget_program(const IRProgram *program) {
   if (g_devirtualize_program == program) {
     g_devirtualize_program = NULL;
@@ -745,7 +749,6 @@ static int ir_column_operand_invariant(const IRFunction *function, size_t header
 }
 
 int ir_hoist_column_bases_pass(IRFunction *function, int *changed) {
-  static int g_column_base_counter;
   if (!function) {
     return 0;
   }
@@ -793,14 +796,15 @@ int ir_hoist_column_bases_pass(IRFunction *function, int *changed) {
       if (mark == 2 && temp[0]) {
         const char *ptr_type =
             ir_hoist_base_pointer_type(function, header, latch, temp);
-        char base_name[64];
+        char base_name[128];
+        char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
         IRInstruction decl = {0};
         IRInstruction init = {0};
         if (!ptr_type) {
           continue;
         }
-        snprintf(base_name, sizeof(base_name), "__cbase_%d",
-                 g_column_base_counter++);
+        snprintf(base_name, sizeof(base_name), "__cbase_%s",
+                 mettle_function_job_tag(tag));
         decl.op = IR_OP_DECLARE_LOCAL;
         decl.dest = ir_operand_symbol(base_name);
         decl.text = mettle_strdup(ptr_type);
@@ -827,7 +831,6 @@ int ir_hoist_column_bases_pass(IRFunction *function, int *changed) {
 }
 
 int ir_hoist_load_bases_pass(IRFunction *function, int *changed) {
-  static int g_load_base_counter;
   if (!function) {
     return 0;
   }
@@ -861,6 +864,7 @@ int ir_hoist_load_bases_pass(IRFunction *function, int *changed) {
       size_t i = cand[c];
       char temp[128];
       char base_name[128];
+      char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
       char key[160];
       const char *ptr_type = NULL;
       const char *reuse = NULL;
@@ -901,11 +905,10 @@ int ir_hoist_load_bases_pass(IRFunction *function, int *changed) {
         }
         continue;
       }
-      if (snprintf(base_name, sizeof(base_name), "__lbase_%d",
-                   g_load_base_counter) >= (int)sizeof(base_name)) {
+      if (snprintf(base_name, sizeof(base_name), "__lbase_%s",
+                   mettle_function_job_tag(tag)) >= (int)sizeof(base_name)) {
         continue;
       }
-      g_load_base_counter++;
       decl.op = IR_OP_DECLARE_LOCAL;
       decl.dest = ir_operand_symbol(base_name);
       decl.text = mettle_strdup(ptr_type);
@@ -1631,7 +1634,7 @@ static int ir_row_index_is_read_in_loop(const IRFunction *function, size_t s,
 
 static size_t ir_narrowing_width(const char *type_name);
 
-static struct {
+static MTLC_THREAD_LOCAL struct {
   const IRFunction *function;
   int valid;
   IRNameIndex count;
@@ -2178,7 +2181,7 @@ static int ir_row_emit_row_add(IRRowPass *pass, size_t *at, size_t *inserted,
 
 static int ir_row_emit_declarations(IRRowPass *pass, size_t *at,
                                     size_t *inserted, size_t count,
-                                    char row_names[][48],
+                                    char row_names[][128],
                                     char ptr_types[][64]) {
   for (size_t c = 0; c < count; c++) {
     IRInstruction decl = {0};
@@ -2216,16 +2219,16 @@ static void ir_row_cache_record(IRRowPass *pass, const char *base,
 }
 
 static int ir_row_hoist_shift(IRRowPass *pass, size_t s, size_t *out_inserted) {
-  static int g_row_counter;
+  char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
   IRFunction *function = pass->function;
   IRRowShape shape = {0};
   size_t consumers[IR_ROW_MAX_CONSUMERS];
   size_t consumer_count = 0;
   char base_names[IR_ROW_MAX_CONSUMERS][128];
   char ptr_types[IR_ROW_MAX_CONSUMERS][64];
-  char row_names[IR_ROW_MAX_CONSUMERS][48];
-  char off_name[48];
-  char bias_name[48];
+  char row_names[IR_ROW_MAX_CONSUMERS][128];
+  char off_name[128];
+  char bias_name[128];
   size_t at = pass->header;
   size_t inserted = 0;
   int need_off_temp;
@@ -2253,16 +2256,15 @@ static int ir_row_hoist_shift(IRRowPass *pass, size_t s, size_t *out_inserted) {
   }
 
   need_off_temp = shape.k != 0 && shape.inv.kind != IR_OPERAND_INT;
-  snprintf(off_name, sizeof(off_name), "__rowoff_%d", g_row_counter);
-  snprintf(bias_name, sizeof(bias_name), "__rowbias_%d", g_row_counter);
+  mettle_function_job_tag(tag);
+  snprintf(off_name, sizeof(off_name), "__rowoff_%s", tag);
+  snprintf(bias_name, sizeof(bias_name), "__rowbias_%s", tag);
   for (size_t c = 0; c < consumer_count; c++) {
     IRInstruction *addr = &function->instructions[consumers[c]];
-    snprintf(row_names[c], sizeof(row_names[c]), "__rowp_%d_%zu",
-             g_row_counter, c);
+    snprintf(row_names[c], sizeof(row_names[c]), "__rowp_%s_%zu", tag, c);
     ir_operand_destroy(&addr->lhs);
     addr->lhs = ir_operand_symbol(row_names[c]);
   }
-  g_row_counter++;
   ir_row_retarget_shift(function, s, shape.k, &shape.var);
   if (shape.k != 0) {
     ir_row_drop_dead_index(function, shape.idx_pos);
@@ -2557,15 +2559,15 @@ static int ir_row_merge_rewrite_use(IRFunction *function, size_t at,
                                     const char *leader, long long displacement) {
   IRInstruction *use = &function->instructions[at];
   IRInstruction shift = {0};
-  char raw[48];
-  static int raw_counter;
+  char raw[128];
+  char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
 
   ir_operand_destroy(&use->lhs);
   use->lhs = ir_operand_symbol(leader);
   if (displacement == 0) {
     return use->lhs.name != NULL;
   }
-  snprintf(raw, sizeof(raw), "__rowraw_%d", raw_counter++);
+  snprintf(raw, sizeof(raw), "__rowraw_%s", mettle_function_job_tag(tag));
   shift.op = IR_OP_BINARY;
   shift.location = use->location;
   shift.text = mettle_strdup("+");
@@ -3129,13 +3131,14 @@ static int ir_accum_match_arm(const IRFunction *function, size_t header,
 }
 
 static int ir_accum_scale_addend(IRFunction *function, const IRAccumArm *arm,
-                                 const char *cond, unsigned *minted) {
+                                 const char *cond) {
   IRInstruction *add = &function->instructions[arm->add_index];
-  char product[64];
+  char product[128];
+  char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
   IRInstruction mul = {0};
   IRInstruction sum = {0};
 
-  snprintf(product, sizeof(product), ".ifacc%u", (*minted)++);
+  snprintf(product, sizeof(product), ".ifacc%s", mettle_function_job_tag(tag));
   mul.op = IR_OP_BINARY;
   mul.location = add->location;
   mul.text = mettle_strdup("*");
@@ -3163,16 +3166,16 @@ static int ir_accum_scale_addend(IRFunction *function, const IRAccumArm *arm,
 
 static int ir_accum_rewrite_arm(IRFunction *function, size_t branch_index,
                                 const IRAccumArm *arm, const char *cond,
-                                size_t rematerialize_at, unsigned *minted,
-                                int *changed) {
+                                size_t rematerialize_at, int *changed) {
   IRInstruction *add = &function->instructions[arm->add_index];
   int addend_is_one =
       add->rhs.kind == IR_OPERAND_INT && add->rhs.int_value == 1;
-  char boolean[64];
+  char boolean[128];
+  char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
 
   if (rematerialize_at) {
     IRInstruction cmp = {0};
-    snprintf(boolean, sizeof(boolean), ".ifne%u", (*minted)++);
+    snprintf(boolean, sizeof(boolean), ".ifne%s", mettle_function_job_tag(tag));
     cmp.op = IR_OP_BINARY;
     cmp.location = function->instructions[branch_index].location;
     cmp.text = mettle_strdup("!=");
@@ -3195,7 +3198,7 @@ static int ir_accum_rewrite_arm(IRFunction *function, size_t branch_index,
       return 0;
     }
     ir_instruction_make_nop(&function->instructions[arm->jump]);
-  } else if (!ir_accum_scale_addend(function, arm, cond, minted)) {
+  } else if (!ir_accum_scale_addend(function, arm, cond)) {
     return 0;
   }
   ir_instruction_make_nop(&function->instructions[branch_index]);
@@ -3215,8 +3218,6 @@ static int ir_accum_rewrite_arm(IRFunction *function, size_t branch_index,
 }
 
 int ir_if_convert_accumulate_pass(IRFunction *function, int *changed) {
-  static unsigned minted;
-
   if (!function) {
     return 0;
   }
@@ -3264,7 +3265,7 @@ int ir_if_convert_accumulate_pass(IRFunction *function, int *changed) {
         continue;
       }
       if (!ir_accum_rewrite_arm(function, i, &arm, cond, rematerialize_at,
-                                &minted, changed)) {
+                                changed)) {
         return 0;
       }
       i = arm.end_label;
@@ -4052,15 +4053,14 @@ static int ir_guard_emit(IRFunction *function, size_t header, size_t pick,
 }
 
 int ir_guard_loop_and_hoist_load_pass(IRFunction *function, int *changed) {
-  static int g_guard_counter;
-
   if (!function || function->instruction_count == 0) {
     return 1;
   }
   for (size_t header = 0; header + 3 < function->instruction_count; header++) {
     IRGuardLoop loop = {0};
     size_t pick;
-    char guard_name[48];
+    char guard_name[128];
+    char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
 
     if (!ir_guard_match_loop(function, header, &loop)) {
       continue;
@@ -4071,7 +4071,8 @@ int ir_guard_loop_and_hoist_load_pass(IRFunction *function, int *changed) {
     if (pick == (size_t)-1) {
       continue;
     }
-    snprintf(guard_name, sizeof(guard_name), "__lguard_%d", g_guard_counter++);
+    snprintf(guard_name, sizeof(guard_name), "__lguard_%s",
+             mettle_function_job_tag(tag));
     if (!ir_guard_emit(function, header, pick, guard_name)) {
       return 0;
     }

@@ -1,8 +1,6 @@
 #include "ir_optimize_internal.h"
 #include "../../common.h"
 
-static MTLC_THREAD_LOCAL unsigned long g_private_array_serial;
-
 static int ir_pa_is_candidate(const IRInstruction *in) {
   return in->op == IR_OP_ADDRESS_SPACE_ALLOC &&
          in->address_space == MTLC_ADDRESS_SPACE_PRIVATE &&
@@ -102,8 +100,9 @@ static int ir_pa_declare(IRInstructionVector *vector, const IRInstruction *alloc
 
 static int ir_pa_address(IRInstructionVector *vector, const IRInstruction *use,
                          const char *name, IROperand *slot) {
-  char temp[64];
-  snprintf(temp, sizeof(temp), ".pa%lu", ++g_private_array_serial);
+  char temp[128];
+  char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
+  snprintf(temp, sizeof(temp), ".pa%s", mettle_function_job_tag(tag));
   IRInstruction address = {0};
   address.op = IR_OP_ADDRESS_OF;
   address.location = use->location;

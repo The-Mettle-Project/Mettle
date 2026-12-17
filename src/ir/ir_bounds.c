@@ -1,5 +1,6 @@
 #include "../common.h"
 #include "ir_bounds_internal.h"
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -83,6 +84,7 @@ typedef struct {
   BoundsModel models[BOUNDS_MODELS];
   size_t model_count;
   SmtSession *session;
+  SmtSession *within;
   SmtTerm facts;
   Terms items;
   SmtTerm **vars;
@@ -520,8 +522,48 @@ static void note_verdict(const Query *q, SmtTerm claim, SmtTerm flag) {
   bounds_map_put(&w->verdicts, claim, verdict_of(q, claim) | flag);
 }
 
-static SmtResult ask(const Query *q, SmtTerm claim, SmtSolver **keep,
-                     int certify) {
+static SmtSession *within_session(const Query *q) {
+  FactIndex *x = q->fact_index;
+  if (x && !x->within) {
+    x->within = smt_session_new(q->ctx, BOUNDS_SESSION_CONFLICTS);
+  }
+  return x ? x->within : NULL;
+}
+
+static SmtResult ask_session(const Query *q, SmtTerm claim, SmtTerm part) {
+  FactIndex *x = q->fact_index;
+  if (!x) {
+    return SMT_UNKNOWN;
+  }
+  if (part) {
+    SmtSession *within = within_session(q);
+    return within ? smt_session_prove_within(within, q->f->facts, part)
+                  : SMT_UNKNOWN;
+  }
+  if (!x->session) {
+    x->session = smt_session_new(q->ctx, BOUNDS_SESSION_CONFLICTS);
+  }
+  if (!x->session) {
+    return SMT_UNKNOWN;
+  }
+  return smt_session_prove(x->session, claim);
+}
+
+static SmtResult settle(const Query *q, SmtTerm goal, SmtTerm part,
+                        SmtSolver **keep, int certify) {
+  SmtSession *within = part && !certify && !keep ? within_session(q) : NULL;
+  if (within) {
+    return smt_session_settle_within(within, q->f->facts, part);
+  }
+  SmtSolver *witness = NULL;
+  SmtResult r =
+      smt_interval_decide(q->ctx, goal, !certify, keep ? NULL : &witness);
+  smt_solver_free(witness);
+  return r;
+}
+
+static SmtResult ask_part(const Query *q, SmtTerm claim, SmtTerm part,
+                          SmtSolver **keep, int certify) {
   SmtTerm known = verdict_of(q, claim);
   if (known & (certify ? VERDICT_CERTIFIED : VERDICT_PROVED)) {
     return SMT_UNSAT;
@@ -530,18 +572,24 @@ static SmtResult ask(const Query *q, SmtTerm claim, SmtSolver **keep,
     return SMT_SAT;
   }
   SmtTerm goal = smt_not(q->ctx, claim);
-  if (!certify && smt_interval_refutes(q->ctx, goal)) {
+  SmtResult settled = settle(q, goal, part, keep, certify);
+  if (settled == SMT_UNSAT) {
     note_verdict(q, claim, VERDICT_PROVED);
     if (keep) {
       *keep = NULL;
     }
     return SMT_UNSAT;
   }
-  SmtSolver *witness = keep ? NULL : smt_witness(q->ctx, goal);
-  if (witness) {
+  if (settled == SMT_SAT) {
     note_verdict(q, claim, VERDICT_REFUTED);
-    smt_solver_free(witness);
     return SMT_SAT;
+  }
+  if (!certify && !keep) {
+    SmtResult quick = ask_session(q, claim, part);
+    if (quick != SMT_UNKNOWN) {
+      note_verdict(q, claim, quick == SMT_SAT ? VERDICT_REFUTED : VERDICT_PROVED);
+      return quick;
+    }
   }
   SmtResult r = smt_prove(q->ctx, claim, certify, BOUNDS_CONFLICTS, keep);
   if (r == SMT_UNSAT) {
@@ -551,6 +599,11 @@ static SmtResult ask(const Query *q, SmtTerm claim, SmtSolver **keep,
     note_verdict(q, claim, VERDICT_REFUTED);
   }
   return r;
+}
+
+static SmtResult ask(const Query *q, SmtTerm claim, SmtSolver **keep,
+                     int certify) {
+  return ask_part(q, claim, 0, keep, certify);
 }
 
 static SmtTerm out_of_bounds(SmtCtx *ctx, const BoundsSite *site) {
@@ -751,6 +804,7 @@ static void conjuncts_without(SmtCtx *ctx, SmtTerm t, SmtTerm skip, Terms *out,
 
 static void index_free(FactIndex *x) {
   smt_session_free(x->session);
+  smt_session_free(x->within);
   for (size_t i = 0; i < x->model_count; i++) {
     free(x->models[i].vars);
     free(x->models[i].values);
@@ -1196,14 +1250,15 @@ static int implied_once(const Query *q, SmtTerm goal, SmtTerm useful) {
   if (sample_satisfies(q, against) || models_satisfy(q, against)) {
     return 0;
   }
-  SmtSolver *witness = smt_witness(q->ctx, against);
-  if (witness) {
+  SmtSolver *witness = NULL;
+  SmtResult settled = smt_interval_decide(q->ctx, against, 1, &witness);
+  if (settled == SMT_SAT) {
     remember_model(q, against, witness);
     smt_solver_free(witness);
     return 0;
   }
   SmtTerm claim = smt_implies(q->ctx, useful, goal);
-  if (smt_interval_refutes(q->ctx, against)) {
+  if (settled == SMT_UNSAT) {
     return ask(q, claim, NULL, 1) == SMT_UNSAT;
   }
   FactIndex *x = q->fact_index;
@@ -1815,7 +1870,7 @@ static void list_proof(const Query *q, int safe) {
   static const char *why[] = {"unseen",  "proved",  "no extent",
                               "not asked", "sampled", "refuted",
                               "undecided", "repeated"};
-  static int level = -1;
+  static MTLC_THREAD_LOCAL int level = -1;
   if (level < 0) {
     const char *spec = getenv("METTLE_BOUNDS_PROOFS");
     level = spec ? atoi(spec) : 0;
@@ -2476,19 +2531,31 @@ static SmtTerm guard_definitions(const BoundsFunction *f, SmtTerm t) {
   return out;
 }
 
+static int returns_constant(SmtCtx *ctx, const BoundsReturn *r) {
+  return r->value.object == BOUNDS_NO_OBJECT && r->value.term &&
+         smt_term_is_const(ctx, r->value.term);
+}
+
 static SmtTerm result_when(Query *q, SmtTerm reach) {
   const BoundsFunction *f = q->f;
   SmtCtx *ctx = q->ctx;
+  size_t constant_end = f->return_count;
+  while (constant_end > 0 &&
+         !returns_constant(ctx, &f->returns[constant_end - 1])) {
+    constant_end--;
+  }
   SmtTerm only = 0;
-  for (size_t i = 0; i < f->return_count; i++) {
+  for (size_t i = 0; i < f->return_count && (only || i < constant_end); i++) {
     const BoundsReturn *r = &f->returns[i];
-    SmtTerm both = smt_and(ctx, smt_and(ctx, reach, r->reach), f->facts);
-    if (ask(q, smt_not(ctx, both), NULL, 0) != SMT_SAT) {
+    if (only && r->value.object == BOUNDS_NO_OBJECT && r->value.term == only) {
       continue;
     }
-    if (r->value.object != BOUNDS_NO_OBJECT || !r->value.term ||
-        !smt_term_is_const(ctx, r->value.term) ||
-        (only && only != r->value.term)) {
+    SmtTerm part = smt_and(ctx, reach, r->reach);
+    SmtTerm both = smt_and(ctx, part, f->facts);
+    if (ask_part(q, smt_not(ctx, both), part, NULL, 0) != SMT_SAT) {
+      continue;
+    }
+    if (!returns_constant(ctx, r) || (only && only != r->value.term)) {
       return 0;
     }
     only = r->value.term;
@@ -2985,11 +3052,11 @@ static void publish(Bounds *b, BoundsWork *w) {
     s->ctx = w->stage;
   }
   s->order = w->order;
-  s->ready = 0;
   w->stage = NULL;
   BoundsSummary *out = &b->summaries.items[w->function];
   summary_release(out);
-  *out = *s;
+  size_t early = offsetof(BoundsSummary, order);
+  memcpy((char *)out + early, (const char *)s + early, sizeof(*s) - early);
   __atomic_store_n(&out->ready, 1, __ATOMIC_RELEASE);
 }
 
@@ -3050,8 +3117,8 @@ typedef struct {
   size_t **dependents;
   size_t *dependent_count;
   size_t *ready;
-  size_t ready_head;
-  size_t ready_tail;
+  size_t ready_count;
+  uint64_t *priority;
   char queue_lock;
   size_t finished;
 } BoundsPool;
@@ -3078,11 +3145,50 @@ static void queue_unlock(BoundsPool *p) {
   __atomic_clear(&p->queue_lock, __ATOMIC_RELEASE);
 }
 
+static int ready_before(const BoundsPool *p, size_t a, size_t b) {
+  return p->priority[a] != p->priority[b] ? p->priority[a] > p->priority[b]
+                                          : a < b;
+}
+
+static void heap_push(BoundsPool *p, size_t item) {
+  size_t at = p->ready_count++;
+  while (at && ready_before(p, item, p->ready[(at - 1u) / 2u])) {
+    p->ready[at] = p->ready[(at - 1u) / 2u];
+    at = (at - 1u) / 2u;
+  }
+  p->ready[at] = item;
+}
+
+static size_t heap_pop(BoundsPool *p) {
+  size_t top = p->ready[0];
+  size_t last = p->ready[--p->ready_count];
+  size_t at = 0;
+  for (;;) {
+    size_t child = 2u * at + 1u;
+    if (child >= p->ready_count) {
+      break;
+    }
+    if (child + 1u < p->ready_count &&
+        ready_before(p, p->ready[child + 1u], p->ready[child])) {
+      child++;
+    }
+    if (!ready_before(p, p->ready[child], last)) {
+      break;
+    }
+    p->ready[at] = p->ready[child];
+    at = child;
+  }
+  if (p->ready_count) {
+    p->ready[at] = last;
+  }
+  return top;
+}
+
 static int take_ready(BoundsPool *p, size_t *out) {
   queue_lock(p);
-  int found = p->ready_head < p->ready_tail;
+  int found = p->ready_count > 0;
   if (found) {
-    *out = p->ready[p->ready_head++];
+    *out = heap_pop(p);
   }
   queue_unlock(p);
   return found;
@@ -3090,7 +3196,7 @@ static int take_ready(BoundsPool *p, size_t *out) {
 
 static void push_ready(BoundsPool *p, size_t item) {
   queue_lock(p);
-  p->ready[p->ready_tail++] = item;
+  heap_push(p, item);
   queue_unlock(p);
 }
 
@@ -3225,6 +3331,12 @@ static unsigned bounds_worker(void *argument) {
 static unsigned long __stdcall bounds_thread_entry(void *argument) {
   return bounds_worker(argument);
 }
+#else
+static unsigned bounds_thread_entry(void *argument) {
+  unsigned result = bounds_worker(argument);
+  ir_thread_caches_release();
+  return result;
+}
 #endif
 
 static unsigned bounds_threads(void) {
@@ -3262,8 +3374,8 @@ static void start_threads(BoundsPool *p, BoundsThreads *t, unsigned want) {
     t->native[t->count++] = h;
 #else
     unsigned id = 0;
-    long long h =
-        mtlc_host_thread_create(NULL, BOUNDS_STACK, bounds_worker, p, 0, &id);
+    long long h = mtlc_host_thread_create(NULL, BOUNDS_STACK,
+                                          bounds_thread_entry, p, 0, &id);
     if (!h) {
       break;
     }
@@ -3327,9 +3439,19 @@ static void check_program(Bounds *b) {
       pool.dependents[d][pool.dependent_count[d]++] = k;
     }
   }
+  pool.priority = calloc(count + 1u, sizeof(uint64_t));
+  for (size_t k = count; k-- > 0;) {
+    uint64_t longest = 0;
+    for (size_t j = 0; j < pool.dependent_count[k]; j++) {
+      uint64_t after = pool.priority[pool.dependents[k][j]];
+      longest = after > longest ? after : longest;
+    }
+    pool.priority[k] =
+        longest + b->program->functions[order[k]]->instruction_count + 1u;
+  }
   for (size_t k = 0; k < count; k++) {
     if (!pool.waiting[k]) {
-      pool.ready[pool.ready_tail++] = k;
+      heap_push(&pool, k);
     }
   }
   ir_program_lookup_type(b->program, "");
@@ -3348,6 +3470,7 @@ static void check_program(Bounds *b) {
   free(pool.dependents);
   free(pool.dependent_count);
   free(pool.ready);
+  free(pool.priority);
   free(capacity);
   free(deps);
   free(seen);
