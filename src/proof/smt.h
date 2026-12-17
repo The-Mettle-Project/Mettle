@@ -210,6 +210,8 @@ SmtSession *smt_session_new(SmtCtx *ctx, uint64_t conflict_limit);
 void smt_session_free(SmtSession *session);
 SmtSolver *smt_session_solver(SmtSession *session);
 SmtResult smt_session_prove(SmtSession *session, SmtTerm formula);
+SmtResult smt_session_prove_within(SmtSession *session, SmtTerm base,
+                                   SmtTerm part);
 void smt_ctx_shrink(SmtCtx *ctx);
 SmtResult smt_interval_decide(SmtCtx *ctx, SmtTerm formula, int refute,
                               SmtSolver **witness);
