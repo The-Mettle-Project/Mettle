@@ -1,3 +1,12 @@
+// Portions derived from CCMath.
+// Copyright (c) Ian Pike
+// Copyright (c) CCMath contributors
+//
+// Translated to Mettle and modified by The Mettle Project.
+//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// See ccmath.license.txt for license information.
+
 @inline export fn f64_bits(x: float64) -> int64 {
   return __mtl_f64_bits(x);
 }
