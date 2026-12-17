@@ -521,6 +521,31 @@ static void note_verdict(const Query *q, SmtTerm claim, SmtTerm flag) {
   bounds_map_put(&w->verdicts, claim, verdict_of(q, claim) | flag);
 }
 
+static int sample_satisfies(const Query *q, SmtTerm formula);
+static int models_satisfy(const Query *q, SmtTerm formula);
+static void remember_model(const Query *q, SmtTerm formula, SmtSolver *solver);
+
+static SmtResult ask_session(const Query *q, SmtTerm claim, SmtTerm goal) {
+  if (models_satisfy(q, goal) || sample_satisfies(q, goal)) {
+    return SMT_SAT;
+  }
+  FactIndex *x = q->fact_index;
+  if (!x) {
+    return SMT_UNKNOWN;
+  }
+  if (!x->session) {
+    x->session = smt_session_new(q->ctx, BOUNDS_SESSION_CONFLICTS);
+  }
+  if (!x->session) {
+    return SMT_UNKNOWN;
+  }
+  SmtResult r = smt_session_prove(x->session, claim);
+  if (r == SMT_SAT) {
+    remember_model(q, goal, smt_session_solver(x->session));
+  }
+  return r;
+}
+
 static SmtResult ask(const Query *q, SmtTerm claim, SmtSolver **keep,
                      int certify) {
   SmtTerm known = verdict_of(q, claim);
@@ -543,6 +568,13 @@ static SmtResult ask(const Query *q, SmtTerm claim, SmtSolver **keep,
     note_verdict(q, claim, VERDICT_REFUTED);
     smt_solver_free(witness);
     return SMT_SAT;
+  }
+  if (!certify && !keep) {
+    SmtResult quick = ask_session(q, claim, goal);
+    if (quick != SMT_UNKNOWN) {
+      note_verdict(q, claim, quick == SMT_SAT ? VERDICT_REFUTED : VERDICT_PROVED);
+      return quick;
+    }
   }
   SmtResult r = smt_prove(q->ctx, claim, certify, BOUNDS_CONFLICTS, keep);
   if (r == SMT_UNSAT) {
