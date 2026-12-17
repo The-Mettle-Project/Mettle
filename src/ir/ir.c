@@ -2239,7 +2239,7 @@ int ir_program_global_address_taken(IRProgram *program, const char *name) {
         }
         program->alias_globals = grown;
         {
-          char *owned = mettle_strdup(in->lhs.name);
+          char *owned = ir_name_share(in->lhs.name);
           if (!owned) {
             return 1;
           }
@@ -2323,7 +2323,7 @@ void ir_program_destroy(IRProgram *program) {
   ir_symbol_index_invalidate(program);
   ir_type_index_invalidate(program);
   for (size_t k = 0; k < program->alias_global_count; k++) {
-    free((void *)program->alias_globals[k]);
+    mettle_free_string((char *)program->alias_globals[k]);
   }
   free(program->alias_globals);
   for (size_t k = 0; k < program->source_type_count; k++) {
@@ -7350,12 +7350,8 @@ static MTLC_THREAD_LOCAL struct {
 static MTLC_THREAD_LOCAL size_t g_ir_declaration_map_next;
 
 static size_t ir_declaration_name_hash(const char *name) {
-  size_t hash = METTLE_FNV1A_OFFSET_BASIS;
+  size_t hash = mettle_fnv1a_hash(name);
 
-  for (const unsigned char *p = (const unsigned char *)name; *p; p++) {
-    hash ^= (size_t)*p;
-    hash *= METTLE_FNV1A_PRIME;
-  }
   hash ^= hash >> 31;
   return hash * 0xff51afd7ed558ccdull;
 }

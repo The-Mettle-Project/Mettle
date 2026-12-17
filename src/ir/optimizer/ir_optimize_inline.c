@@ -577,9 +577,9 @@ static size_t ir_function_non_nop_instruction_count(const IRFunction *function) 
   for (size_t i = 0; i < function->instruction_count; i++) {
     const IRInstruction *ins = &function->instructions[i];
     if (ins->op == IR_OP_LABEL && ins->text &&
-        (strstr(ins->text, "ir_trap_bounds") ||
-         strstr(ins->text, "ir_trap_slice_bounds") ||
-         strstr(ins->text, "ir_bounds_slow_"))) {
+        (mettle_text_find(ins->text, "ir_trap_bounds") ||
+         mettle_text_find(ins->text, "ir_trap_slice_bounds") ||
+         mettle_text_find(ins->text, "ir_bounds_slow_"))) {
       i = ir_inline_cold_end(function, i);
       continue;
     }
