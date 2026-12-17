@@ -1,0 +1,122 @@
+var stack: uint64[2048];
+
+@naked fn _start() {
+    asm {
+        adrp x9, __mettle_bss_end
+        add x9, x9, :lo12:__mettle_bss_end
+        mov sp, x9
+        movz x0, #0x30, lsl #16
+        msr cpacr_el1, x0
+        isb
+        bl kernel_main
+    park:
+        wfe
+        b park
+    }
+}
+
+struct Hfa1d { x: float64; }
+struct Hfa2 { x: float32; y: float32; }
+struct Hfa3 { x: float32; y: float32; z: float32; }
+struct Hfa4d { x: float64; y: float64; z: float64; w: float64; }
+struct Small { a: int32; b: int32; }
+struct Trio { a: int32; b: int32; c: int32; }
+struct Pair { a: int64; b: int64; }
+struct Big { a: int64; b: int64; c: int64; }
+
+export fn m_pair(a: int64, b: int64) -> Pair { return { a: a + 1, b: b + 2 }; }
+export fn m_text(n: int64) -> string { if (n == 1) { return "one"; } return "other"; }
+export fn m_text_length(a: string, b: string) -> int64 { return a.length * 100 + b.length; }
+export fn m_hfa1d(h: Hfa1d, k: float64) -> Hfa1d { return { x: h.x * k }; }
+export fn m_hfa2(h: Hfa2) -> Hfa2 { return { x: h.y, y: h.x }; }
+export fn m_hfa3(h: Hfa3, s: float32) -> Hfa3 { return { x: h.x * s, y: h.y * s, z: h.z * s }; }
+export fn m_hfa4d(h: Hfa4d) -> Hfa4d { return { x: h.w, y: h.z, z: h.y, w: h.x }; }
+export fn m_small(s: Small) -> Small { return { a: s.b, b: s.a }; }
+export fn m_big(b: Big, t: Trio) -> Big { return { a: b.a + (int64)t.a, b: b.b + (int64)t.b, c: b.c + (int64)t.c }; }
+export fn m_mixed(a: int32, h: Hfa2, b: float64, t: Trio, p: Pair, c: int32) -> int64 {
+  return (int64)a + (int64)(h.x * 10.0) + (int64)(h.y * 100.0) + (int64)(b * 1000.0)
+      + (int64)(t.a + t.b + t.c) * 10000 + p.a * 1000000 + p.b * 10000000 + (int64)c * 100000000;
+}
+export fn m_many(a: int64, b: int64, c: int64, d: int64, e: int64, f: int64, g: int64, h: int64, i: int64, j: int64) -> Pair {
+  return { a: a + b + c + d + e + f + g + h, b: i * 10 + j };
+}
+export fn m_spill(a: int64, b: int64, c: int64, d: int64, e: int64, f: int64, g: int64, h: int64, v: Hfa3) -> float32 {
+  return v.x + v.y + v.z + (float32)(a + h);
+}
+
+extern fn x_pair(a: int64, b: int64) -> Pair = "m_pair";
+extern fn x_text(n: int64) -> string = "m_text";
+extern fn x_text_length(a: string, b: string) -> int64 = "m_text_length";
+extern fn x_hfa1d(h: Hfa1d, k: float64) -> Hfa1d = "m_hfa1d";
+extern fn x_hfa2(h: Hfa2) -> Hfa2 = "m_hfa2";
+extern fn x_hfa3(h: Hfa3, s: float32) -> Hfa3 = "m_hfa3";
+extern fn x_hfa4d(h: Hfa4d) -> Hfa4d = "m_hfa4d";
+extern fn x_small(s: Small) -> Small = "m_small";
+extern fn x_big(b: Big, t: Trio) -> Big = "m_big";
+extern fn x_mixed(a: int32, h: Hfa2, b: float64, t: Trio, p: Pair, c: int32) -> int64 = "m_mixed";
+extern fn x_many(a: int64, b: int64, c: int64, d: int64, e: int64, f: int64, g: int64, h: int64, i: int64, j: int64) -> Pair = "m_many";
+extern fn x_spill(a: int64, b: int64, c: int64, d: int64, e: int64, f: int64, g: int64, h: int64, v: Hfa3) -> float32 = "m_spill";
+
+extern fn first_of_pair(a: int64, b: int64) -> int64 = "m_pair";
+extern fn swap_as_floats(x: float32, y: float32) -> float32 = "m_hfa2";
+extern fn scale_as_floats(x: float32, y: float32, z: float32, s: float32) -> float32 = "m_hfa3";
+
+export fn m_shift(p: Pair) -> Pair { return { a: p.b, b: p.a }; }
+var table: fn(Pair) -> Pair = &m_shift;
+
+fn putc(c: uint8) {
+  var uart: volatile uint32* = (volatile uint32*)0x09000000;
+  *uart = (uint32)c;
+}
+
+fn puts(s: string) {
+  for c in s { putc(c); }
+}
+
+fn power_off() {
+  asm {
+    movz x0, #0x0008
+    movk x0, #0x8400, lsl #16
+    hvc #0
+  }
+}
+
+fn kernel_main() {
+  puts("mettle aarch64 exported struct abi\n");
+  var p = x_pair(10, 20);
+  if (p.a == 11 && p.b == 22) { puts("pair ok\n"); }
+  puts(x_text(1)); puts(" text ok\n");
+  var word = "four";
+  if (x_text_length(word, "seventh") == 407) { puts("text args ok\n"); }
+  var d1 = x_hfa1d({ x: 1.5 }, 4.0);
+  if (d1.x == 6.0) { puts("hfa1d ok\n"); }
+  var h: Hfa2 = { x: 1.5, y: 2.5 };
+  var h2 = x_hfa2(h);
+  if (h2.x == 2.5 && h2.y == 1.5) { puts("hfa2 ok\n"); }
+  var h3: Hfa3 = { x: 1.0, y: 2.0, z: 3.0 };
+  var s3 = x_hfa3(h3, 2.0);
+  if (s3.x == 2.0 && s3.y == 4.0 && s3.z == 6.0) { puts("hfa3 ok\n"); }
+  var h4: Hfa4d = { x: 1.0, y: 2.0, z: 3.0, w: 4.0 };
+  var r4 = x_hfa4d(h4);
+  if (r4.x == 4.0 && r4.y == 3.0 && r4.z == 2.0 && r4.w == 1.0) { puts("hfa4d ok\n"); }
+  var sm: Small = { a: 5, b: 9 };
+  var rs = x_small(sm);
+  if (rs.a == 9 && rs.b == 5) { puts("small ok\n"); }
+  var big: Big = { a: 100, b: 200, c: 300 };
+  var t: Trio = { a: 1, b: 2, c: 3 };
+  var rb = x_big(big, t);
+  if (rb.a == 101 && rb.b == 202 && rb.c == 303) { puts("big ok\n"); }
+  var q: Pair = { a: 7, b: 8 };
+  if (x_mixed(3, h, 2.0, t, q, 1) == 187062268) { puts("mixed ok\n"); }
+  var many = x_many(1, 2, 3, 4, 5, 6, 7, 8, 9, 4);
+  if (many.a == 36 && many.b == 94) { puts("stack args ok\n"); }
+  if (x_spill(1, 2, 3, 4, 5, 6, 7, 8, h3) == 15.0) { puts("spilled aggregate ok\n"); }
+  var moved = table(q);
+  var direct = m_shift(q);
+  if (moved.a == 8 && moved.b == 7 && direct.a == 8) { puts("internal calls ok\n"); }
+  if (first_of_pair(40, 50) == 41 && swap_as_floats(1.5, 2.5) == 2.5 && scale_as_floats(1.5, 2.0, 3.0, 4.0) == 6.0) {
+    puts("registers ok\n");
+  }
+  puts("done\n");
+  power_off();
+}
