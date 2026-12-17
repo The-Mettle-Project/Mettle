@@ -522,10 +522,23 @@ static void note_verdict(const Query *q, SmtTerm claim, SmtTerm flag) {
   bounds_map_put(&w->verdicts, claim, verdict_of(q, claim) | flag);
 }
 
+static SmtSession *within_session(const Query *q) {
+  FactIndex *x = q->fact_index;
+  if (x && !x->within) {
+    x->within = smt_session_new(q->ctx, BOUNDS_SESSION_CONFLICTS);
+  }
+  return x ? x->within : NULL;
+}
+
 static SmtResult ask_session(const Query *q, SmtTerm claim, SmtTerm part) {
   FactIndex *x = q->fact_index;
   if (!x) {
     return SMT_UNKNOWN;
+  }
+  if (part) {
+    SmtSession *within = within_session(q);
+    return within ? smt_session_prove_within(within, q->f->facts, part)
+                  : SMT_UNKNOWN;
   }
   if (!x->session) {
     x->session = smt_session_new(q->ctx, BOUNDS_SESSION_CONFLICTS);
@@ -533,16 +546,20 @@ static SmtResult ask_session(const Query *q, SmtTerm claim, SmtTerm part) {
   if (!x->session) {
     return SMT_UNKNOWN;
   }
-  if (!part) {
-    return smt_session_prove(x->session, claim);
+  return smt_session_prove(x->session, claim);
+}
+
+static SmtResult settle(const Query *q, SmtTerm goal, SmtTerm part,
+                        SmtSolver **keep, int certify) {
+  SmtSession *within = part && !certify && !keep ? within_session(q) : NULL;
+  if (within) {
+    return smt_session_settle_within(within, q->f->facts, part);
   }
-  if (!x->within) {
-    x->within = smt_session_new(q->ctx, BOUNDS_SESSION_CONFLICTS);
-  }
-  if (!x->within) {
-    return SMT_UNKNOWN;
-  }
-  return smt_session_prove_within(x->within, q->f->facts, part);
+  SmtSolver *witness = NULL;
+  SmtResult r =
+      smt_interval_decide(q->ctx, goal, !certify, keep ? NULL : &witness);
+  smt_solver_free(witness);
+  return r;
 }
 
 static SmtResult ask_part(const Query *q, SmtTerm claim, SmtTerm part,
@@ -555,10 +572,7 @@ static SmtResult ask_part(const Query *q, SmtTerm claim, SmtTerm part,
     return SMT_SAT;
   }
   SmtTerm goal = smt_not(q->ctx, claim);
-  SmtSolver *witness = NULL;
-  SmtResult settled =
-      smt_interval_decide(q->ctx, goal, !certify, keep ? NULL : &witness);
-  smt_solver_free(witness);
+  SmtResult settled = settle(q, goal, part, keep, certify);
   if (settled == SMT_UNSAT) {
     note_verdict(q, claim, VERDICT_PROVED);
     if (keep) {

@@ -1482,6 +1482,37 @@ static int base_blast(SmtSession *x) {
   return 1;
 }
 
+static int base_ready(SmtSession *x, SmtTerm base, SmtTerm part) {
+  SmtCtx *ctx = x->solver->ctx;
+  if (x->base.term != base) {
+    if (x->base.term) {
+      session_restart(x);
+    }
+    base_prepare(x, base);
+  }
+  return x->base.usable && !needs_lowering_rec(ctx, part, smt_mark_begin(ctx));
+}
+
+SmtResult smt_session_settle_within(SmtSession *x, SmtTerm base, SmtTerm part) {
+  SmtCtx *ctx = x->solver->ctx;
+  if (smt_ctx_error(ctx, NULL)) {
+    return SMT_UNKNOWN;
+  }
+  if (!base_ready(x, base, part)) {
+    SmtSolver *witness = NULL;
+    SmtResult r = smt_interval_decide(ctx, smt_and(ctx, part, base), 1, &witness);
+    smt_solver_free(witness);
+    return r;
+  }
+  SmtTerm local = resolve_term(ctx, &x->base.resolved, part);
+  SmtModel model;
+  smt_model_init(&model);
+  SmtResult r =
+      smt_interval_check(ctx, smt_and(ctx, x->base.whole, local), 1, &model);
+  smt_model_free(&model);
+  return r;
+}
+
 SmtResult smt_session_prove_within(SmtSession *x, SmtTerm base, SmtTerm part) {
   SmtSolver *s = x->solver;
   SmtCtx *ctx = s->ctx;
@@ -1489,14 +1520,8 @@ SmtResult smt_session_prove_within(SmtSession *x, SmtTerm base, SmtTerm part) {
   if (smt_ctx_error(ctx, NULL)) {
     return SMT_UNKNOWN;
   }
-  if (x->base.term != base) {
-    if (x->base.term) {
-      session_restart(x);
-    }
-    base_prepare(x, base);
-  }
   SmtTerm goal = smt_and(ctx, part, base);
-  if (!x->base.usable || needs_lowering_rec(ctx, part, smt_mark_begin(ctx))) {
+  if (!base_ready(x, base, part)) {
     return smt_session_prove(x, smt_not(ctx, goal));
   }
   SmtTerm local = resolve_term(ctx, &x->base.resolved, part);
