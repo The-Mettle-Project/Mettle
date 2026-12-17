@@ -270,6 +270,10 @@ part. A part uses the names `std/math` uses, so a program imports one of the
 two plainly, or the other under a name. A program that needs one part can
 import it alone, such as `import "std/math/trig";`.
 
+The function set, the special-value tests and the stated error bounds follow
+Ian Pike's [ccmath](https://github.com/Rinzii/ccmath), which is under the Apache
+License v2.0 with LLVM Exception; its license is in `std/math/ccmath.license.txt`.
+
 - `std/math/float`: bit access, classification, comparison, sign and range,
   `ldexp`, `scalbn`, `frexp`, `nextafter`, `ilogb`, `logb`, `fdim`, the rounding
   mode, `approx_eq` and `approx_zero`
