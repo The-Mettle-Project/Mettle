@@ -521,9 +521,7 @@ static void note_verdict(const Query *q, SmtTerm claim, SmtTerm flag) {
   bounds_map_put(&w->verdicts, claim, verdict_of(q, claim) | flag);
 }
 
-static void remember_model(const Query *q, SmtTerm formula, SmtSolver *solver);
-
-static SmtResult ask_session(const Query *q, SmtTerm claim, SmtTerm goal) {
+static SmtResult ask_session(const Query *q, SmtTerm claim) {
   FactIndex *x = q->fact_index;
   if (!x) {
     return SMT_UNKNOWN;
@@ -534,11 +532,7 @@ static SmtResult ask_session(const Query *q, SmtTerm claim, SmtTerm goal) {
   if (!x->session) {
     return SMT_UNKNOWN;
   }
-  SmtResult r = smt_session_prove(x->session, claim);
-  if (r == SMT_SAT) {
-    remember_model(q, goal, smt_session_solver(x->session));
-  }
-  return r;
+  return smt_session_prove(x->session, claim);
 }
 
 static SmtResult ask(const Query *q, SmtTerm claim, SmtSolver **keep,
@@ -567,7 +561,7 @@ static SmtResult ask(const Query *q, SmtTerm claim, SmtSolver **keep,
     return SMT_SAT;
   }
   if (!certify && !keep) {
-    SmtResult quick = ask_session(q, claim, goal);
+    SmtResult quick = ask_session(q, claim);
     if (quick != SMT_UNKNOWN) {
       note_verdict(q, claim, quick == SMT_SAT ? VERDICT_REFUTED : VERDICT_PROVED);
       return quick;
