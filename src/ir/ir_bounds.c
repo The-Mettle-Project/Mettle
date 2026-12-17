@@ -3106,8 +3106,8 @@ typedef struct {
   size_t **dependents;
   size_t *dependent_count;
   size_t *ready;
-  size_t ready_head;
-  size_t ready_tail;
+  size_t ready_count;
+  uint64_t *priority;
   char queue_lock;
   size_t finished;
 } BoundsPool;
@@ -3134,11 +3134,50 @@ static void queue_unlock(BoundsPool *p) {
   __atomic_clear(&p->queue_lock, __ATOMIC_RELEASE);
 }
 
+static int ready_before(const BoundsPool *p, size_t a, size_t b) {
+  return p->priority[a] != p->priority[b] ? p->priority[a] > p->priority[b]
+                                          : a < b;
+}
+
+static void heap_push(BoundsPool *p, size_t item) {
+  size_t at = p->ready_count++;
+  while (at && ready_before(p, item, p->ready[(at - 1u) / 2u])) {
+    p->ready[at] = p->ready[(at - 1u) / 2u];
+    at = (at - 1u) / 2u;
+  }
+  p->ready[at] = item;
+}
+
+static size_t heap_pop(BoundsPool *p) {
+  size_t top = p->ready[0];
+  size_t last = p->ready[--p->ready_count];
+  size_t at = 0;
+  for (;;) {
+    size_t child = 2u * at + 1u;
+    if (child >= p->ready_count) {
+      break;
+    }
+    if (child + 1u < p->ready_count &&
+        ready_before(p, p->ready[child + 1u], p->ready[child])) {
+      child++;
+    }
+    if (!ready_before(p, p->ready[child], last)) {
+      break;
+    }
+    p->ready[at] = p->ready[child];
+    at = child;
+  }
+  if (p->ready_count) {
+    p->ready[at] = last;
+  }
+  return top;
+}
+
 static int take_ready(BoundsPool *p, size_t *out) {
   queue_lock(p);
-  int found = p->ready_head < p->ready_tail;
+  int found = p->ready_count > 0;
   if (found) {
-    *out = p->ready[p->ready_head++];
+    *out = heap_pop(p);
   }
   queue_unlock(p);
   return found;
@@ -3146,7 +3185,7 @@ static int take_ready(BoundsPool *p, size_t *out) {
 
 static void push_ready(BoundsPool *p, size_t item) {
   queue_lock(p);
-  p->ready[p->ready_tail++] = item;
+  heap_push(p, item);
   queue_unlock(p);
 }
 
@@ -3383,9 +3422,19 @@ static void check_program(Bounds *b) {
       pool.dependents[d][pool.dependent_count[d]++] = k;
     }
   }
+  pool.priority = calloc(count + 1u, sizeof(uint64_t));
+  for (size_t k = count; k-- > 0;) {
+    uint64_t longest = 0;
+    for (size_t j = 0; j < pool.dependent_count[k]; j++) {
+      uint64_t after = pool.priority[pool.dependents[k][j]];
+      longest = after > longest ? after : longest;
+    }
+    pool.priority[k] =
+        longest + b->program->functions[order[k]]->instruction_count + 1u;
+  }
   for (size_t k = 0; k < count; k++) {
     if (!pool.waiting[k]) {
-      pool.ready[pool.ready_tail++] = k;
+      heap_push(&pool, k);
     }
   }
   ir_program_lookup_type(b->program, "");
@@ -3404,6 +3453,7 @@ static void check_program(Bounds *b) {
   free(pool.dependents);
   free(pool.dependent_count);
   free(pool.ready);
+  free(pool.priority);
   free(capacity);
   free(deps);
   free(seen);
