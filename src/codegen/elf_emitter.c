@@ -251,6 +251,8 @@ int binary_emitter_write_elf_object_file(BinaryEmitter *emitter,
   uint32_t *content_shndx = NULL;
   uint32_t *symbol_symtab_index = NULL;
   size_t *reloc_counts = NULL;
+  size_t *reloc_start = NULL;
+  size_t *reloc_order = NULL;
   size_t *rela_shndx = NULL;
 
   unsigned char *symtab_bytes = NULL;
@@ -295,6 +297,26 @@ int binary_emitter_write_elf_object_file(BinaryEmitter *emitter,
       goto cleanup;
     }
     reloc_counts[reloc->section_index]++;
+  }
+
+  if (emitter->relocation_count > 0) {
+    reloc_start = calloc(content_count + 1u, sizeof(size_t));
+    reloc_order = malloc(emitter->relocation_count * sizeof(size_t));
+    if (!reloc_start || !reloc_order) {
+      binary_emitter_record_error(emitter, "Out of memory preparing ELF tables");
+      goto cleanup;
+    }
+    for (size_t i = 0; i < content_count; i++) {
+      reloc_start[i + 1u] = reloc_start[i] + reloc_counts[i];
+    }
+    for (size_t r = 0; r < emitter->relocation_count; r++) {
+      size_t section = emitter->relocations[r].section_index;
+      reloc_order[reloc_start[section]++] = r;
+    }
+    for (size_t i = content_count; i > 0; i--) {
+      reloc_start[i] = reloc_start[i - 1u];
+    }
+    reloc_start[0] = 0;
   }
 
   header_capacity = 1 + content_count;
@@ -617,11 +639,8 @@ int binary_emitter_write_elf_object_file(BinaryEmitter *emitter,
       goto write_error;
     }
     written = header->offset;
-    for (size_t r = 0; r < emitter->relocation_count; r++) {
-      const BinaryRelocation *reloc = &emitter->relocations[r];
-      if (reloc->section_index != i) {
-        continue;
-      }
+    for (size_t k = reloc_start[i]; k < reloc_start[i] + reloc_counts[i]; k++) {
+      const BinaryRelocation *reloc = &emitter->relocations[reloc_order[k]];
       uint32_t type = 0;
       int64_t implicit_addend = 0;
       if (!elf_map_relocation(emitter->target_format, reloc->kind, &type,
@@ -737,6 +756,8 @@ cleanup:
   free(content_shndx);
   free(symbol_symtab_index);
   free(reloc_counts);
+  free(reloc_start);
+  free(reloc_order);
   free(rela_shndx);
   free(symtab_bytes);
   return ok;
