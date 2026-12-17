@@ -2027,6 +2027,58 @@ static void ir_expression_map_invalidate_after_store(
   ir_expression_map_maybe_compact(map);
 }
 
+static const char *ir_cse_symbol_type(const IRFunction *function,
+                                      const char *name) {
+  const char *type = ir_function_local_declared_type(function, name);
+  if (type || !function->parameter_names || !function->parameter_types) {
+    return type;
+  }
+  for (size_t p = 0; p < function->parameter_count; p++) {
+    if (function->parameter_names[p] &&
+        strcmp(function->parameter_names[p], name) == 0) {
+      return function->parameter_types[p];
+    }
+  }
+  return NULL;
+}
+
+static int ir_cse_op_is_comparison(const IRInstruction *instruction) {
+  static const char *const COMPARISONS[] = {"<",  "<=", ">",  ">=",
+                                            "==", "!=", "&&", "||"};
+  if (instruction->op != IR_OP_BINARY) {
+    return 0;
+  }
+  for (size_t i = 0; i < sizeof(COMPARISONS) / sizeof(COMPARISONS[0]); i++) {
+    if (strcmp(instruction->text, COMPARISONS[i]) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int ir_cse_destination_holds_result(const IRFunction *function,
+                                           const IRInstruction *instruction) {
+  const char *type;
+  if (instruction->dest.kind != IR_OPERAND_SYMBOL || !instruction->dest.name ||
+      instruction->is_float || instruction->op == IR_OP_ADDRESS_OF ||
+      ir_cse_op_is_comparison(instruction)) {
+    return 1;
+  }
+  type = ir_cse_symbol_type(function, instruction->dest.name);
+  if (!type) {
+    return 0;
+  }
+  if (instruction->op == IR_OP_CAST && strcmp(instruction->text, type) == 0) {
+    return 1;
+  }
+  if (strcmp(type, "uint32") == 0) {
+    return instruction->is_unsigned;
+  }
+  return strcmp(type, "int32") == 0 || strcmp(type, "int64") == 0 ||
+         strcmp(type, "uint64") == 0 || strcmp(type, "rawptr") == 0 ||
+         strcmp(type, "cstring") == 0 || strchr(type, '*') != NULL;
+}
+
 int ir_common_subexpression_elimination_pass(IRFunction *function,
                                                     int *changed) {
   if (!function) {
@@ -2066,7 +2118,8 @@ int ir_common_subexpression_elimination_pass(IRFunction *function,
           ir_temp_value_map_destroy(&addr_taken);
           return 0;
         }
-      } else if (!ir_expression_map_store_value_for_instruction(&map,
+      } else if (ir_cse_destination_holds_result(function, instruction) &&
+                 !ir_expression_map_store_value_for_instruction(&map,
                                                                 instruction)) {
         ir_expression_map_destroy(&map);
         ir_temp_value_map_destroy(&addr_taken);

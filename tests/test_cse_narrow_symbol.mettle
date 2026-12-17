@@ -1,0 +1,46 @@
+var small: uint8 = (uint8)255;
+
+@noinline fn from_byte(a: uint8) -> int64 {
+  var x: uint8 = (uint8)(a + 1);
+  var y: int64 = (int64)(a + 1);
+  return y * 1000 + (int64)x;
+}
+
+@noinline fn from_char(a: char) -> int64 {
+  var x: uint8 = (uint8)(a + 200);
+  var y: int64 = (int64)(a + 200);
+  return y * 1000 + (int64)x;
+}
+
+@noinline fn from_global() -> int64 {
+  var x: uint8 = (uint8)(small + 1);
+  var y: int64 = (int64)(small + 1);
+  return y * 1000 + (int64)x;
+}
+
+@noinline fn from_constant() -> int64 {
+  var x: uint16 = (uint16)(~5);
+  var y: int32 = ~5;
+  return (int64)y * 100 + (int64)x;
+}
+
+@noinline fn from_sign() -> int64 {
+  var x: uint32 = (uint32)(~5);
+  var y: int64 = (int64)(~5);
+  return y * 2 + (int64)x;
+}
+
+fn minus_one() -> int16 {
+  var x: uint8 = (uint8)((int16)(-1));
+  return (int16)(-1);
+}
+
+fn main() -> int32 {
+  if (from_byte((uint8)255) != 256000) { return 1; }
+  if (from_char('a') != 297041) { return 2; }
+  if (from_global() != 256000) { return 3; }
+  if (from_constant() != 64930) { return 4; }
+  if (from_sign() != 4294967278) { return 5; }
+  if (minus_one() != (int16)(-1)) { return 6; }
+  return 0;
+}

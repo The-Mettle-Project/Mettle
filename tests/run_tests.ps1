@@ -2444,6 +2444,9 @@ $cases = @(
   # lives in, so a constant held in an address-taken local outlived a store
   # through that address and was reused as a stale read.
   @{ Name = "cse_value_through_alias"; Path = "tests/test_cse_value_through_alias.mettle"; ShouldSucceed = $true },
+  @{ Name = "cse_narrow_symbol_O"; Path = "tests/test_cse_narrow_symbol.mettle"; ShouldSucceed = $true; Args = @("-O") },
+  @{ Name = "cse_narrow_symbol_release"; Path = "tests/test_cse_narrow_symbol.mettle"; ShouldSucceed = $true; Args = @("--release") },
+  @{ Name = "float_global_store_kept"; Path = "tests/test_float_global_store_kept.mettle"; ShouldSucceed = $true; Args = @("--release") },
   # A struct at or below 8 bytes moves by word-sized load/store, because the
   # backend keeps it in a register. The compile-time interpreter modelled every
   # aggregate as an address, so it stored the low bytes of one and trapped

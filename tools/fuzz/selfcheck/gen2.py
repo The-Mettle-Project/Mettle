@@ -93,6 +93,7 @@ class Gen2(G.Gen):
         super().__init__(seed, opts)
         self.f2i_used = set()
         self.globals = {}
+        self.loop_depth = 0
         self.f2i_deco = self.r.choice(["", "@noinline ", "@inline "])
 
     def rtype(self):
@@ -293,16 +294,30 @@ class Gen2(G.Gen):
             self.depth -= 1
         raise RuntimeError("no return")
 
+    def emit_float_in_loop(self, s, ind, out):
+        p = "  " * ind
+        target = {"decl": f"var {s[1]}: {s[2]}", "sstore": f"{s[1]}.{s[2]}"}.get(s[0], s[1])
+        out.append(f"{p}{target} = in_order_{s[3][1]}({self.emit_e(s[3])});")
+
     def emit_block(self, stmts, ind, out):
         p = "  " * ind
         for s in stmts:
             k = s[0]
-            if k == "eret":
+            if self.loop_depth and k in ("decl", "asg", "gasg", "sstore") and s[3][1] in FT and s[3][0] not in ("var", "lit"):
+                self.emit_float_in_loop(s, ind, out)
+            elif k in ("for", "while"):
+                self.loop_depth += 1
+                super().emit_block([s], ind, out)
+                self.loop_depth -= 1
+            elif k == "eret":
                 out.append(f"{p}if {self.emit_c(s[1])} {{ return {self.emit_e(s[2])}; }}")
             elif k == "gasg":
                 out.append(f"{p}{s[1]} = {self.emit_e(s[3])};")
             elif k == "smk":
-                out.append(f"{p}{s[1]} = {s[2]}({', '.join(self.emit_e(a) for a in s[3])});")
+                args = [self.emit_e(a) for a in s[3]]
+                if self.loop_depth:
+                    args = [f"in_order_{a[1]}({x})" if a[1] in FT else x for a, x in zip(s[3], args)]
+                out.append(f"{p}{s[1]} = {s[2]}({', '.join(args)});")
             elif k == "sdecl":
                 out.append(f"{p}var {s[1]}: {s[2]['name']};")
                 for f, ft in s[2]["fields"]:
@@ -451,6 +466,8 @@ class Gen2(G.Gen):
             out.append(f"var {g}: {t} = {self.emit_e(('lit', t, self.ginit[g]))};")
         out.append("@noinline fn bits_float64(x: float64) -> uint64 { var y: float64 = x; return *((uint64*)&y); }")
         out.append("@noinline fn bits_float32(x: float32) -> uint32 { var y: float32 = x; return *((uint32*)&y); }")
+        for ft in FT:
+            out.append(f"@noinline fn in_order_{ft}(x: {ft}) -> {ft} {{ return x; }}")
         for ft, it in sorted(self.f2i_used):
             lo, hi = f2i_bounds(it, ft)
             lo_s = frepr(lo) if ft == "float64" else f"((float32)({frepr(lo)}))"
