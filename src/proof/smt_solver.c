@@ -1276,6 +1276,7 @@ struct SmtSession {
 static void session_start(SmtSession *x) {
   x->sat = sat_new();
   sat_set_preprocess(x->sat, 0);
+  sat_set_lazy_collect(x->sat, 1);
   sat_set_scope_until(x->sat, INPUT_DECISION_CONFLICTS);
   blast_init(&x->blaster, x->solver->ctx, x->sat);
 }

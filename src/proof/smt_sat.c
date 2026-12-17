@@ -78,6 +78,7 @@ struct SatSolver {
   int scoped;
   U32Vec elim_stack;
   int preprocess;
+  int lazy_collect;
   int preprocessed;
   int watched;
   const SatLit *assume;
@@ -1113,7 +1114,7 @@ static void simplify_db(SatSolver *s) {
     }
     v->count = j;
   }
-  if (removed) {
+  if (removed && (!s->lazy_collect || s->arena_wasted * 2u > s->arena_size)) {
     garbage_collect(s);
   }
 }
@@ -1598,6 +1599,10 @@ void sat_freeze(SatSolver *s, uint32_t var) {
 }
 
 void sat_set_preprocess(SatSolver *s, int enabled) { s->preprocess = enabled; }
+
+void sat_set_lazy_collect(SatSolver *s, int enabled) {
+  s->lazy_collect = enabled;
+}
 
 void sat_set_propagation_limit(SatSolver *s, uint64_t limit) {
   s->propagation_limit = limit;
