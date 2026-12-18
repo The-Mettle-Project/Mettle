@@ -1,0 +1,73 @@
+// mem_copy and mem_move at every length to 64 and every offset to 7, overlapping both ways.
+import "std/io";
+import "std/mem";
+
+var g_src: uint8[96];
+var g_dst: uint8[96];
+var g_buf: uint8[128];
+var g_want: uint8[128];
+
+fn fill() {
+  for i in 0..96 {
+    g_src[i] = (uint8)(i * 7 + 1);
+    g_dst[i] = (uint8)(255 - i);
+  }
+}
+
+fn copied(n: int64, from: int64, at: int64) -> bool {
+  for i in 0..96 {
+    var want: uint8 = (uint8)(255 - i);
+    if ((int64)i >= at && (int64)i < at + n) {
+      want = g_src[(int64)i - at + from];
+    }
+    if (g_dst[i] != want || g_src[i] != (uint8)(i * 7 + 1)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// moves n bytes from from to at inside g_buf and checks them against a copy made byte by byte.
+fn moved(n: int64, from: int64, at: int64) -> bool {
+  for i in 0..128 {
+    g_buf[i] = (uint8)(i * 13 + 5);
+    g_want[i] = g_buf[i];
+  }
+  for i in 0..n {
+    g_want[at + i] = g_buf[from + i];
+  }
+  mem_move((cstring)&g_buf[at], (cstring)&g_buf[from], n);
+  for i in 0..128 {
+    if (g_buf[i] != g_want[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+fn main() -> int32 {
+  var bad: int32 = 0;
+  for n in 0..65 {
+    for from in 0..8 {
+      for at in 0..8 {
+        fill();
+        mem_copy((cstring)&g_dst[at + 8], (cstring)&g_src[from + 8], (int64)n);
+        if (!copied((int64)n, (int64)(from + 8), (int64)(at + 8))) {
+          println("mem_copy of {n} from offset {from} to {at} is wrong");
+          bad = bad + 1;
+        }
+        for gap in 0..24 {
+          if (!moved((int64)n, (int64)(at + gap), (int64)at) ||
+              !moved((int64)n, (int64)at, (int64)(at + gap))) {
+            println("mem_move of {n} at offset {at} with a gap of {gap} is wrong");
+            bad = bad + 1;
+          }
+        }
+      }
+    }
+  }
+  if (bad != 0) {
+    return 1;
+  }
+  return 0;
+}
