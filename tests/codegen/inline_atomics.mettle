@@ -1,0 +1,143 @@
+// the int32 atomics on globals and locals, around values the allocator and the f64 pairing must
+// keep in order, then four threads adding with them and taking a spinlock built from them
+import "std/thread";
+
+struct Two {
+  x: float64;
+  y: float64;
+}
+
+struct Holder {
+  q: Two*;
+}
+
+var g_word: int32 = 5;
+var g_count: int32 = 0;
+var g_lock: int32 = 0;
+var g_plain: int64 = 0;
+var g_p: Two;
+var g_q: Two;
+var g_t1: Two;
+var g_t2: Two;
+var g_h: Holder;
+
+@noinline fn swap(at: int32*, value: int32) -> int32 {
+  return InterlockedExchange(at, value);
+}
+
+@noinline fn cas(at: int32*, value: int32, expect: int32) -> int32 {
+  return InterlockedCompareExchange(at, value, expect);
+}
+
+@noinline fn bump(at: int32*) -> int32 {
+  return InterlockedIncrement(at);
+}
+
+@noinline fn sink(at: int32*) -> int32 {
+  return InterlockedDecrement(at);
+}
+
+@noinline fn reread(at: int32*) -> int32 {
+  var before: int32 = *at;
+  InterlockedIncrement(at);
+  return *at - before;
+}
+
+@noinline fn cas_reread(at: int32*) -> int32 {
+  var before: int32 = *at;
+  InterlockedCompareExchange(at, before + 5, before);
+  return *at - before;
+}
+
+@noinline fn cas_drop(at: int32*, value: int32, expect: int32) {
+  InterlockedCompareExchange(at, value, expect);
+}
+
+@noinline fn slot() -> int32* {
+  return &g_word;
+}
+
+@noinline fn made(n: int32) -> int32 {
+  return n + 1;
+}
+
+@noinline fn cas_at_call(value: int32, expect: int32) -> int32 {
+  return InterlockedCompareExchange(slot(), value, expect);
+}
+
+@noinline fn cas_value_call(at: int32*, expect: int32) -> int32 {
+  return InterlockedCompareExchange(at, made(expect), expect);
+}
+
+@noinline fn store_across(q: Two*, p: Two*, k: float64) -> int32 {
+  var x: float64 = p->x * k;
+  var y: float64 = p->y * k;
+  q->x = x;
+  var old: int32 = InterlockedExchange((int32*)(rawptr)q, 7);
+  q->y = y;
+  return old;
+}
+
+@noinline fn base_across(h: Holder*, p: Two*, k: float64, low: int32) -> int32 {
+  var q1: Two* = h->q;
+  var old: int32 = InterlockedExchange((int32*)(rawptr)h, low);
+  var q2: Two* = h->q;
+  var x: float64 = p->x * k;
+  var y: float64 = p->y * k;
+  q1->x = x;
+  q2->y = y;
+  return old;
+}
+
+fn worker(arg: cstring) -> uint32 {
+  for i in 0..100000 {
+    InterlockedIncrement(&g_count);
+    while (InterlockedCompareExchange(&g_lock, 1, 0) != 0) {
+    }
+    g_plain = g_plain + 1;
+    InterlockedExchange(&g_lock, 0);
+  }
+  return 0;
+}
+
+fn main() -> int32 {
+  if (swap(&g_word, 7) != 5 || g_word != 7) { return 1; }
+  if (cas(&g_word, 9, 6) != 7 || g_word != 7) { return 2; }
+  if (cas(&g_word, 9, 7) != 7 || g_word != 9) { return 3; }
+  if (bump(&g_word) != 10 || sink(&g_word) != 9 || g_word != 9) { return 4; }
+  var local: int32 = 3;
+  if (swap(&local, -2) != 3 || local != -2) { return 5; }
+  if (bump(&local) != -1 || bump(&local) != 0 || sink(&local) != -1 || local != -1) { return 6; }
+  if (cas(&local, -7, -1) != -1 || local != -7) { return 7; }
+  if (reread(&local) != 1 || local != -6) { return 8; }
+  if (cas_reread(&local) != 5 || local != -1) { return 9; }
+  cas_drop(&local, 4, -1);
+  cas_drop(&local, 5, -1);
+  if (local != 4) { return 10; }
+  if (cas_at_call(12, 9) != 9 || g_word != 12) { return 11; }
+  if (cas_value_call(&g_word, 12) != 12 || g_word != 13) { return 12; }
+  g_p.x = 1.5;
+  g_p.y = 2.5;
+  *(int32*)(rawptr)&g_q = 99;
+  if (store_across(&g_q, &g_p, 2.0) != 0 || *(int32*)(rawptr)&g_q != 7 || g_q.y != 5.0) {
+    return 13;
+  }
+  g_h.q = &g_t1;
+  var low: int32 = (int32)(int64)(rawptr)&g_t2;
+  if (base_across(&g_h, &g_p, 2.0, low) != (int32)(int64)(rawptr)&g_t1 || g_h.q != &g_t2 ||
+      g_t1.x != 3.0 || g_t1.y != 0.0 || g_t2.y != 5.0) {
+    return 14;
+  }
+  var tid: uint32 = 0;
+  var threads: int64[4];
+  for t in 0..4 {
+    threads[t] = CreateThread(0, (uint64)0, &worker, 0, (uint32)0, &tid);
+    if (threads[t] == 0) { return 15; }
+  }
+  for t in 0..4 {
+    thread_join_infinite(threads[t]);
+  }
+  if (g_count != 400000) { return 16; }
+  if (g_plain != 400000) { return 17; }
+  return 0;
+}
