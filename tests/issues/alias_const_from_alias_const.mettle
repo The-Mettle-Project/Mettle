@@ -1,0 +1,18 @@
+// a global constant of a declared type is built from another one
+import "std/io";
+
+type Word = int64;
+type Count = Word;
+
+const OUT_ROOM: Word = 4096;
+const RUN_MOST: Word = OUT_ROOM / 8;
+const HALF: Count = (Count)(RUN_MOST / 2);
+const NEAR: Word = -RUN_MOST + 1;
+
+fn main() -> int32 {
+  var x: Word = OUT_ROOM / 8;
+  var buf: uint8[HALF];
+  buf[HALF - 1] = 7;
+  println("{RUN_MOST} {x} {HALF} {NEAR} {buf[255]}");
+  return 0;
+}
