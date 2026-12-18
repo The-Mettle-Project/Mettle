@@ -43,7 +43,7 @@ SKIP_ALL_PASSES = ",".join([
     "eliminate_single_use_float_symbol_copies",
     "common_subexpression_elimination", "constant_and_branch_simplify",
     "reassociate_constants", "count_word_starts", "eliminate_dead_temp_writes",
-    "thread_jump_targets", "null_check_licm",
+    "thread_jump_targets", "null_check_licm", "null_check_repeat",
     "remove_empty_conditional_diamonds",
     "remove_redundant_fallthrough_branches", "remove_redundant_jumps",
     "eliminate_unreachable_straightline", "eliminate_unreachable_blocks",

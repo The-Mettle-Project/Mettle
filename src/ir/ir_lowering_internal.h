@@ -84,6 +84,7 @@ typedef struct {
   long drop_root_index;
   ASTNode *current_function_node;
   struct IRHeldPlace *held_place;
+  long long deref_reach;
 } IRLoweringContext;
 
 #define IR_HELD_PLACE_PARTS 16

@@ -327,6 +327,9 @@ static const IROptScheduledPass g_ir_fixpoint_passes[] = {
     IR_OPT_PASS_WHEN_ALL(NULL_CHECK_LICM, ir_null_check_licm_pass,
                          IR_OPT_FEATURE_LABEL | IR_OPT_FEATURE_BRANCH_ZERO |
                              IR_OPT_FEATURE_CALL),
+    IR_OPT_PASS_WHEN_ALL(NULL_CHECK_REPEAT, ir_null_check_repeat_pass,
+                         IR_OPT_FEATURE_LABEL | IR_OPT_FEATURE_BRANCH_ZERO |
+                             IR_OPT_FEATURE_CALL),
     IR_OPT_PASS_WHEN_ALL_ANY(REMOVE_EMPTY_CONDITIONAL_DIAMONDS,
                              ir_remove_empty_conditional_diamonds_pass,
                              IR_OPT_LABEL_JUMP,
