@@ -1,0 +1,79 @@
+// branches on a compare's bool that is read again: each answer is checked, and the suite counts
+// the tests in each function's code.
+import "std/io";
+
+@noinline fn kept(a: int64, b: int64) -> int64 {
+  var ok: bool = a < b;
+  var x: int64 = 0;
+  if (ok) {
+    x = 10;
+  }
+  return x + (int64)ok;
+}
+
+@noinline fn negated(a: int64, b: int64) -> int64 {
+  var ok: bool = a < b;
+  var x: int64 = 0;
+  if (!ok) {
+    x = 10;
+  }
+  return x + (int64)ok;
+}
+
+@noinline fn clobbered(a: int64, b: int64, c: int64) -> int64 {
+  var ok: bool = a < b;
+  var y: int64 = c - b;
+  if (ok) {
+    y = y * 3;
+  }
+  return y + (int64)ok;
+}
+
+@noinline fn replaced(a: int64, b: int64, p: bool, out: int64*) -> int64 {
+  var ok: bool = a < b;
+  *out = (int64)ok;
+  ok = p;
+  if (ok) {
+    return 10;
+  }
+  return 20;
+}
+
+@noinline fn merged(a: int64, b: int64, c: int64) -> int64 {
+  var ok: bool = false;
+  if (c > 0) {
+    ok = a < b;
+  } else {
+    ok = a > b;
+  }
+  if (ok) {
+    return 10 + (int64)ok;
+  }
+  return 20 + (int64)ok;
+}
+
+fn main() -> int32 {
+  var wrong: int32 = 0;
+  if (kept(1, 2) != 11 || kept(2, 1) != 0) {
+    wrong = wrong + 1;
+  }
+  if (negated(1, 2) != 1 || negated(2, 1) != 10) {
+    wrong = wrong + 1;
+  }
+  if (clobbered(1, 2, 7) != 16 || clobbered(2, 1, 7) != 6 || clobbered(2, 1, 0) != -1) {
+    wrong = wrong + 1;
+  }
+  var seen: int64 = 0;
+  if (replaced(1, 2, false, &seen) != 20 || seen != 1 || replaced(2, 1, true, &seen) != 10) {
+    wrong = wrong + 1;
+  }
+  if (merged(1, 2, 1) != 11 || merged(1, 2, 0) != 20 || merged(2, 1, 0) != 11) {
+    wrong = wrong + 1;
+  }
+  if (wrong != 0) {
+    println("{wrong} wrong");
+    return 1;
+  }
+  println("ok");
+  return 0;
+}
