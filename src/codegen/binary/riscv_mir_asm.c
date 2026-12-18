@@ -421,7 +421,6 @@ static char *rv_inline_text(const char *text, int rets) {
   return out;
 }
 
-/* asm that reads ra other than to return stays a call: inlined, ra would be the caller's */
 static int rv_fx_inlinable(const RvAsmFx *fx) {
   unsigned frame = (1u << RISCV_RA) | (1u << RISCV_SP);
   return !fx->unknown && !fx->leaves && !fx->floats && !fx->functions &&
