@@ -1479,16 +1479,12 @@ int ir_sroa_pass(IRFunction *function, int *changed) {
 }
 
 typedef struct {
-  char *local;
-  int bytes;
-  int is_unsigned;
-  size_t decl_index;
-  size_t address_index;
-  char *address_temp;
-  char *alias_symbol;
-  size_t alias_index;
-  int eligible;
-} IRDemoteCandidate;
+  IROperandKind kind;
+  const char *name;
+  size_t def_index;
+} IRDemotePointer;
+
+#define IR_DEMOTE_POINTER_CAP 32
 
 static int ir_demote_name_matches(const IROperand *operand, IROperandKind kind,
                                   const char *name) {
@@ -1512,9 +1508,9 @@ static int ir_demote_operand_mentions(const IRInstruction *in,
 }
 
 static int ir_demote_access_ok(const IRInstruction *in, IROperandKind kind,
-                               const char *pointer, int bytes) {
+                               const char *pointer, int bytes, int is_float) {
   if (in->is_volatile || in->rhs.kind != IR_OPERAND_INT ||
-      in->rhs.int_value != bytes || in->is_float) {
+      in->rhs.int_value != bytes || (in->is_float ? 1 : 0) != is_float) {
     return 0;
   }
   if (in->op == IR_OP_LOAD) {
@@ -1526,35 +1522,11 @@ static int ir_demote_access_ok(const IRInstruction *in, IROperandKind kind,
     return ir_demote_name_matches(&in->dest, kind, pointer) &&
            (in->lhs.kind == IR_OPERAND_TEMP ||
             in->lhs.kind == IR_OPERAND_SYMBOL ||
-            in->lhs.kind == IR_OPERAND_INT) &&
+            in->lhs.kind == IR_OPERAND_INT ||
+            (is_float && in->lhs.kind == IR_OPERAND_FLOAT)) &&
            !ir_demote_name_matches(&in->lhs, kind, pointer);
   }
   return 0;
-}
-
-static int ir_demote_uses_are_direct(const IRFunction *function,
-                                     IROperandKind kind, const char *pointer,
-                                     size_t def_index, int bytes,
-                                     size_t *alias_out) {
-  for (size_t i = 0; i < function->instruction_count; i++) {
-    const IRInstruction *in = &function->instructions[i];
-    if (i == def_index || in->op == IR_OP_NOP ||
-        in->op == IR_OP_DECLARE_LOCAL ||
-        !ir_demote_operand_mentions(in, kind, pointer)) {
-      continue;
-    }
-    if (ir_demote_access_ok(in, kind, pointer, bytes)) {
-      continue;
-    }
-    if (kind == IR_OPERAND_TEMP && alias_out && *alias_out == SIZE_MAX &&
-        in->op == IR_OP_ASSIGN && in->dest.kind == IR_OPERAND_SYMBOL &&
-        in->dest.name && ir_demote_name_matches(&in->lhs, kind, pointer)) {
-      *alias_out = i;
-      continue;
-    }
-    return 0;
-  }
-  return 1;
 }
 
 static int ir_demote_symbol_written_once(const IRFunction *function,
@@ -1579,19 +1551,73 @@ static int ir_demote_symbol_written_once(const IRFunction *function,
   return 1;
 }
 
+static int ir_demote_pointer_known(const IRDemotePointer *pointers,
+                                   size_t count, const char *name) {
+  for (size_t p = 0; p < count; p++) {
+    if (pointers[p].kind == IR_OPERAND_SYMBOL &&
+        strcmp(pointers[p].name, name) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int ir_demote_collect_pointers(const IRFunction *function,
+                                      IRDemotePointer *pointers, size_t *count,
+                                      int bytes, int is_float) {
+  for (size_t p = 0; p < *count; p++) {
+    IRDemotePointer current = pointers[p];
+    for (size_t i = 0; i < function->instruction_count; i++) {
+      const IRInstruction *in = &function->instructions[i];
+      if (i == current.def_index || in->op == IR_OP_NOP ||
+          in->op == IR_OP_DECLARE_LOCAL ||
+          !ir_demote_operand_mentions(in, current.kind, current.name)) {
+        continue;
+      }
+      if (ir_demote_access_ok(in, current.kind, current.name, bytes,
+                              is_float)) {
+        continue;
+      }
+      if (in->op == IR_OP_ASSIGN && in->dest.kind == IR_OPERAND_SYMBOL &&
+          in->dest.name &&
+          ir_demote_name_matches(&in->lhs, current.kind, current.name) &&
+          !ir_demote_pointer_known(pointers, *count, in->dest.name) &&
+          *count < IR_DEMOTE_POINTER_CAP &&
+          ir_function_local_declared_type(function, in->dest.name) &&
+          !ir_function_symbol_is_parameter(function, in->dest.name) &&
+          ir_demote_symbol_written_once(function, in->dest.name, i)) {
+        pointers[*count].kind = IR_OPERAND_SYMBOL;
+        pointers[*count].name = in->dest.name;
+        pointers[*count].def_index = i;
+        (*count)++;
+        continue;
+      }
+      return 0;
+    }
+  }
+  return 1;
+}
+
 static int ir_demote_rewrite_access(IRInstruction *in, const char *local,
-                                    int is_unsigned, int *changed) {
+                                    int is_unsigned, int float_bits,
+                                    int *changed) {
   if (in->op == IR_OP_LOAD) {
     IROperand source = ir_operand_symbol(local);
     int keep_unsigned = in->is_unsigned;
     MtlcType *keep_type = in->value_type;
-    if (!source.name || !ir_rewrite_to_assign_operand(in, &source, changed)) {
+    if (!source.name) {
+      return 0;
+    }
+    source.float_bits = float_bits;
+    if (!ir_rewrite_to_assign_operand(in, &source, changed)) {
       ir_operand_destroy(&source);
       return 0;
     }
     ir_operand_destroy(&source);
     in->is_unsigned = keep_unsigned;
     in->value_type = keep_type;
+    in->is_float = float_bits != 0;
+    in->float_bits = float_bits;
     return 1;
   }
   IROperand value = ir_operand_copy(&in->lhs);
@@ -1600,15 +1626,44 @@ static int ir_demote_rewrite_access(IRInstruction *in, const char *local,
     ir_operand_destroy(&value);
     return 0;
   }
+  target.float_bits = float_bits;
   ir_instruction_destroy_storage(in);
   memset(in, 0, sizeof(*in));
   in->op = IR_OP_ASSIGN;
   in->dest = target;
   in->lhs = value;
   in->is_unsigned = is_unsigned;
+  in->is_float = float_bits != 0;
+  in->float_bits = float_bits;
   if (changed) {
     *changed = 1;
   }
+  return 1;
+}
+
+static int ir_demote_local_shape(const char *type_name, int *bytes,
+                                 int *is_unsigned, int *float_bits) {
+  int bits = 0;
+  *is_unsigned = 0;
+  *float_bits = 0;
+  if (!type_name) {
+    return 0;
+  }
+  if (strcmp(type_name, "float64") == 0 || strcmp(type_name, "float32") == 0) {
+    *float_bits = type_name[5] == '6' ? 64 : 32;
+    *bytes = *float_bits / 8;
+    return 1;
+  }
+  if (strcmp(type_name, "bool") == 0) {
+    *bytes = 1;
+    *is_unsigned = 1;
+    return 1;
+  }
+  if (!ir_int_type_name_info(type_name, &bits, is_unsigned) || bits < 8 ||
+      bits > 64) {
+    return 0;
+  }
+  *bytes = bits / 8;
   return 1;
 }
 
@@ -1616,6 +1671,7 @@ int ir_demote_scalar_addresses_pass(IRFunction *function, int *changed) {
   if (!function || function->instruction_count == 0) {
     return 1;
   }
+  IRDemotePointer pointers[IR_DEMOTE_POINTER_CAP];
   for (size_t i = 0; i < function->instruction_count; i++) {
     const IRInstruction *addr = &function->instructions[i];
     if (addr->op != IR_OP_ADDRESS_OF || addr->lhs.kind != IR_OPERAND_SYMBOL ||
@@ -1623,59 +1679,62 @@ int ir_demote_scalar_addresses_pass(IRFunction *function, int *changed) {
         !addr->dest.name) {
       continue;
     }
-    const char *type_name =
-        ir_function_local_declared_type(function, addr->lhs.name);
-    int bits = 0;
+    const char *local = addr->lhs.name;
+    int bytes = 0;
     int is_unsigned = 0;
-    if (!type_name || !ir_int_type_name_info(type_name, &bits, &is_unsigned) ||
-        bits < 8 || bits > 64) {
+    int float_bits = 0;
+    if (!ir_demote_local_shape(ir_function_local_declared_type(function, local),
+                               &bytes, &is_unsigned, &float_bits)) {
       continue;
     }
-    int bytes = bits / 8;
-    size_t other_address = SIZE_MAX;
+    size_t count = 0;
+    int usable = 1;
     for (size_t k = 0; k < function->instruction_count; k++) {
       const IRInstruction *in = &function->instructions[k];
-      if (k != i && in->op == IR_OP_ADDRESS_OF &&
-          ir_demote_name_matches(&in->lhs, IR_OPERAND_SYMBOL, addr->lhs.name)) {
-        other_address = k;
-        break;
-      }
-    }
-    if (other_address != SIZE_MAX) {
-      continue;
-    }
-    size_t alias_at = SIZE_MAX;
-    if (!ir_demote_uses_are_direct(function, IR_OPERAND_TEMP, addr->dest.name,
-                                   i, bytes, &alias_at)) {
-      continue;
-    }
-    const char *alias_symbol = NULL;
-    if (alias_at != SIZE_MAX) {
-      alias_symbol = function->instructions[alias_at].dest.name;
-      if (!ir_demote_symbol_written_once(function, alias_symbol, alias_at) ||
-          !ir_demote_uses_are_direct(function, IR_OPERAND_SYMBOL, alias_symbol,
-                                     alias_at, bytes, NULL)) {
+      if (in->op != IR_OP_ADDRESS_OF ||
+          !ir_demote_name_matches(&in->lhs, IR_OPERAND_SYMBOL, local)) {
         continue;
       }
+      if (k < i || in->dest.kind != IR_OPERAND_TEMP || !in->dest.name ||
+          count >= IR_DEMOTE_POINTER_CAP) {
+        usable = 0;
+        break;
+      }
+      pointers[count].kind = IR_OPERAND_TEMP;
+      pointers[count].name = in->dest.name;
+      pointers[count].def_index = k;
+      count++;
+    }
+    if (!usable ||
+        !ir_demote_collect_pointers(function, pointers, &count, bytes,
+                                    float_bits != 0)) {
+      continue;
+    }
+    char *local_name = mettle_strdup(local);
+    if (!local_name) {
+      return 0;
     }
     for (size_t k = 0; k < function->instruction_count; k++) {
       IRInstruction *in = &function->instructions[k];
       if (in->op != IR_OP_LOAD && in->op != IR_OP_STORE) {
         continue;
       }
-      if (ir_demote_access_ok(in, IR_OPERAND_TEMP, addr->dest.name, bytes) ||
-          (alias_symbol &&
-           ir_demote_access_ok(in, IR_OPERAND_SYMBOL, alias_symbol, bytes))) {
-        if (!ir_demote_rewrite_access(in, addr->lhs.name, is_unsigned,
-                                      changed)) {
-          return 0;
+      for (size_t p = 0; p < count; p++) {
+        if (ir_demote_access_ok(in, pointers[p].kind, pointers[p].name, bytes,
+                                float_bits != 0)) {
+          if (!ir_demote_rewrite_access(in, local_name, is_unsigned,
+                                        float_bits, changed)) {
+            free(local_name);
+            return 0;
+          }
+          break;
         }
       }
     }
-    if (alias_at != SIZE_MAX) {
-      ir_instruction_make_nop(&function->instructions[alias_at]);
+    free(local_name);
+    for (size_t p = count; p > 0; p--) {
+      ir_instruction_make_nop(&function->instructions[pointers[p - 1].def_index]);
     }
-    ir_instruction_make_nop(&function->instructions[i]);
     if (changed) {
       *changed = 1;
     }
