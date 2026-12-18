@@ -5131,6 +5131,110 @@ foreach ($flagsCase in @(
   }
 }
 
+# floats that do not cross a call take xmm4 to xmm7 under both allocators. wide spills none of its
+# thirteen live floats, and held saves only the float it keeps across its call.
+$lowExes = @{}
+foreach ($lowCase in @(
+    @{ Fn = "wide"; Linear = $false; Saves = 0 },
+    @{ Fn = "held"; Linear = $false; Saves = 1 },
+    @{ Fn = "held"; Linear = $true; Saves = 1 })) {
+  $total++
+  $lowAlloc = if ($lowCase.Linear) { "linear" } else { "color" }
+  $lowName = "xmm_low_regs_$($lowCase.Fn)_$lowAlloc"
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+    $lowExe = $lowExes[$lowAlloc]
+    if ($null -eq $lowExe) {
+      $lowExe = Join-Path $tmpDir "xmm_low_regs_$lowAlloc.exe"
+      $lowSource = "tests/codegen/xmm_low_regs.mettle"
+      if ($lowCase.Linear) { $env:METTLE_LINEAR_ALLOC = "1" }
+      $buildOut = & $CompilerPath --build -s --release $lowSource -o $lowExe 2>&1 | Out-String
+      $buildCode = $LASTEXITCODE
+      if (Test-Path Env:METTLE_LINEAR_ALLOC) { Remove-Item Env:METTLE_LINEAR_ALLOC }
+      if ($buildCode -ne 0) { throw "build failed: $buildOut" }
+      $lowExes[$lowAlloc] = $lowExe
+      $runOut = & $lowExe 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { throw "program returned ${LASTEXITCODE}: $runOut" }
+    }
+    $tools = (Get-Command nm -ErrorAction SilentlyContinue) -and
+      (Get-Command objdump -ErrorAction SilentlyContinue)
+    if ($tools -and -not $script:OnWindows) {
+      $symbols = @(& nm -n $lowExe | Where-Object { $_ -notmatch "Lmettledbg" })
+      $at = -1
+      for ($k = 0; $k -lt $symbols.Count; $k++) {
+        if ($symbols[$k] -match " $($lowCase.Fn)$") { $at = $k; break }
+      }
+      if ($at -lt 0 -or $at + 1 -ge $symbols.Count) { throw "no symbol $($lowCase.Fn)" }
+      $lo = ($symbols[$at] -split " ")[0]
+      $hi = ($symbols[$at + 1] -split " ")[0]
+      $range = @("--start-address=0x$lo", "--stop-address=0x$hi")
+      $code = & objdump -d --no-show-raw-insn @range $lowExe | Out-String
+      foreach ($reg in 4..7) {
+        if ($code -notmatch "%xmm$reg\b") { throw "$($lowCase.Fn) never uses xmm$reg" }
+      }
+      $saves = [regex]::Matches($code, "%xmm\d+,(-?0x[0-9a-f]+\(%r[sb]p\))")
+      if ($saves.Count -ne $lowCase.Saves) {
+        throw "$($saves.Count) floats saved to the stack where $($lowCase.Saves)"
+      }
+      $call = [regex]::Match($code, "\tcall\s")
+      foreach ($save in $saves) {
+        $slot = $save.Groups[1].Value
+        if (-not $call.Success -or $save.Index -gt $call.Index) {
+          throw "$slot saved after the call"
+        }
+        if ($code.IndexOf($slot, $call.Index) -lt 0) { throw "$slot never read after the call" }
+      }
+    }
+    Write-CaseResult -Name $lowName -Passed $true
+  }
+  catch {
+    if (Test-Path Env:METTLE_LINEAR_ALLOC) { Remove-Item Env:METTLE_LINEAR_ALLOC }
+    $failed++
+    Write-CaseResult -Name $lowName -Passed $false -Reason $_.Exception.Message
+  }
+}
+
+# a float's bits read once from a table load straight into an xmm register, with no general
+# register and vmovq or vmovd between the load and the float.
+$bitsExe = $null
+foreach ($bitsFn in @("lookup64", "lookup32")) {
+  $total++
+  $bitsName = "float_bits_load_$bitsFn"
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+    if ($null -eq $bitsExe) {
+      $bitsExe = Join-Path $tmpDir "float_bits_load.exe"
+      $bitsSource = "tests/codegen/float_bits_load.mettle"
+      $buildOut = & $CompilerPath --build -s --release $bitsSource -o $bitsExe 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { $bitsExe = $null; throw "build failed: $buildOut" }
+      $runOut = & $bitsExe 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { throw "program returned ${LASTEXITCODE}: $runOut" }
+    }
+    $tools = (Get-Command nm -ErrorAction SilentlyContinue) -and
+      (Get-Command objdump -ErrorAction SilentlyContinue)
+    if ($tools -and -not $script:OnWindows) {
+      $symbols = @(& nm -n $bitsExe | Where-Object { $_ -notmatch "Lmettledbg" })
+      $at = -1
+      for ($k = 0; $k -lt $symbols.Count; $k++) {
+        if ($symbols[$k] -match " $bitsFn$") { $at = $k; break }
+      }
+      if ($at -lt 0 -or $at + 1 -ge $symbols.Count) { throw "no symbol $bitsFn" }
+      $lo = ($symbols[$at] -split " ")[0]
+      $hi = ($symbols[$at + 1] -split " ")[0]
+      $range = @("--start-address=0x$lo", "--stop-address=0x$hi")
+      $code = & objdump -d --no-show-raw-insn @range $bitsExe | Out-String
+      $moves = [regex]::Matches($code, "\tv?mov[dq]\s+%(?!xmm)\w+,%xmm").Count
+      if ($moves -ne 0) { throw "$moves moves from a general register into xmm" }
+      if ($code -notmatch "\tv?movs[sd]\s+\S*\(\S+\),%xmm\d") { throw "no load into xmm" }
+    }
+    Write-CaseResult -Name $bitsName -Passed $true
+  }
+  catch {
+    $failed++
+    Write-CaseResult -Name $bitsName -Passed $false -Reason $_.Exception.Message
+  }
+}
+
 # Which loads leave a loop, read from the IR after each pass. A fixture only
 # proves the answer is right, and a hoist that stopped firing leaves it right.
 foreach ($hoistCase in @(

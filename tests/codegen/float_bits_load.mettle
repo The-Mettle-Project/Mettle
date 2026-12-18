@@ -1,0 +1,31 @@
+// float bits looked up in tables: answers are checked here, the loads into xmm by the suite.
+import "std/io";
+import "std/math";
+
+const STEPS: uint64[4] = [0x3FF0000000000000, 0x4000000000000000, 0xBFE0000000000000,
+  0x4024000000000000];
+const STEPS32: int32[4] = [0x3F800000, 0x40000000, -1090519040, 0x41200000];
+
+@noinline fn lookup64(i: int64) -> float64 {
+  return f64_from_bits((int64)STEPS[i & 3]);
+}
+
+@noinline fn lookup32(i: int64) -> float32 {
+  return f32_from_bits((uint32)STEPS32[i & 3]);
+}
+
+fn main() -> int32 {
+  var wrong: int32 = 0;
+  if (lookup64(0) != 1.0 || lookup64(1) != 2.0 || lookup64(2) != -0.5 || lookup64(7) != 10.0) {
+    wrong = wrong + 1;
+  }
+  if (lookup32(0) != 1.0 || lookup32(1) != 2.0 || lookup32(2) != -0.5 || lookup32(7) != 10.0) {
+    wrong = wrong + 1;
+  }
+  if (wrong != 0) {
+    println("{wrong} wrong");
+    return 1;
+  }
+  println("ok");
+  return 0;
+}
