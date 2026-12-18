@@ -1,0 +1,155 @@
+// branches on a compare's bool: each answer is checked, and the suite counts the
+// compares and branches in the functions' MIR.
+import "std/io";
+
+struct Conn {
+  open: bool;
+  sent: int64;
+  out: uint8[8192];
+}
+
+var g_kept: bool = false;
+
+@noinline fn closed(c: Conn*) -> int64 {
+  if (!c->open) {
+    return 1;
+  }
+  return 2;
+}
+
+@noinline fn fill(c: Conn*, s: uint8[], start: int64, step: int64) -> int64 {
+  var done: int64 = start;
+  while (done < s.length) {
+    if (c->sent == 8192) {
+      return -1;
+    }
+    c->sent = c->sent + 1;
+    done = done + step;
+  }
+  return done;
+}
+
+@noinline fn kept(a: int64, b: int64, c: Conn*) -> int64 {
+  var ok: bool = a <= b;
+  c->sent = c->sent + 1;
+  if (ok) {
+    return 1;
+  }
+  return 2;
+}
+
+@noinline fn shared(a: int64, b: int64) -> int64 {
+  var ok: bool = a < b;
+  g_kept = ok;
+  if (ok) {
+    return 1;
+  }
+  return 2;
+}
+
+@noinline fn again(c: Conn*, b: int64, n: int64) -> int64 {
+  var x: int64 = c->sent;
+  var ok: bool = x < b;
+  var count: int64 = 0;
+  var i: int64 = 0;
+  while (true) {
+    if (ok) {
+      count = count + 1;
+      x = x + 1;
+    }
+    i = i + 1;
+    if (i == n) {
+      break;
+    }
+  }
+  return count + x;
+}
+
+@noinline fn grown(c: Conn*, b: int64, n: int64) -> int64 {
+  var x: int64 = c->sent;
+  var ok: bool = x < b;
+  var i: int64 = 0;
+  while (true) {
+    x = x + 1;
+    i = i + 1;
+    if (i >= n) {
+      break;
+    }
+  }
+  c->sent = x;
+  if (ok) {
+    return 1;
+  }
+  return 2;
+}
+
+@noinline fn rendered(n: int64) -> int64 {
+  var i: int64 = 0;
+  var sum: int64 = 0;
+  var t: int64 = 0;
+  while (true) {
+    t = (int64)(i < n);
+    if (t == 0) {
+      break;
+    }
+    sum = sum + i;
+    i = i + 1;
+  }
+  return sum;
+}
+
+@noinline fn copied(a: int64, b: int64) -> int64 {
+  var ok: bool = a < b;
+  var keep: bool = ok;
+  var r: int64 = 0;
+  if (ok) {
+    r = 4;
+  }
+  return r + (int64)keep;
+}
+
+var g_c: Conn;
+
+fn main() -> int32 {
+  var bytes: uint8[10];
+  var bad: int32 = 0;
+  if (closed(&g_c) != 1 || fill(&g_c, bytes, 0, 3) != 12 || g_c.sent != 4 ||
+      fill(&g_c, bytes, 10, 1) != 10 || g_c.sent != 4) {
+    bad = bad + 1;
+  }
+  g_c.open = true;
+  g_c.sent = 8191;
+  if (closed(&g_c) != 2 || fill(&g_c, bytes, 0, 1) != -1 || g_c.sent != 8192) {
+    bad = bad + 1;
+  }
+  g_c.sent = 0;
+  if (kept(1, 2, &g_c) != 1 || kept(2, 2, &g_c) != 1 || kept(3, 2, &g_c) != 2 ||
+      g_c.sent != 3) {
+    bad = bad + 1;
+  }
+  if (shared(1, 2) != 1 || !g_kept || shared(2, 2) != 2 || g_kept) {
+    bad = bad + 1;
+  }
+  g_c.sent = 0;
+  if (again(&g_c, 2, 5) != 10) {
+    bad = bad + 1;
+  }
+  g_c.sent = 2;
+  if (again(&g_c, 2, 5) != 2) {
+    bad = bad + 1;
+  }
+  g_c.sent = 1;
+  if (grown(&g_c, 2, 1) != 1 || g_c.sent != 2 || grown(&g_c, 2, 0) != 2) {
+    bad = bad + 1;
+  }
+  if (rendered(5) != 10 || rendered(0) != 0) {
+    bad = bad + 1;
+  }
+  if (copied(1, 2) != 5 || copied(2, 1) != 0) {
+    bad = bad + 1;
+  }
+  if (bad != 0) {
+    println("{bad} wrong");
+  }
+  return bad;
+}

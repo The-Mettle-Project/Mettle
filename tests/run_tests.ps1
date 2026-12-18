@@ -1,4 +1,4 @@
-﻿param(
+param(
   [string]$CompilerPath = "",
   [switch]$BuildCompiler,
   [switch]$SkipRuntime,
@@ -5004,6 +5004,38 @@ foreach ($padCase in @(
   }
 }
 
+# a compare's bool that only a branch reads becomes cmp and jcc. a bool with
+# another reader, a changed input or a path back into the test keeps setcc.
+foreach ($fuseCase in @(
+    @{ Fn = "closed"; Setcc = 0 },
+    @{ Fn = "fill"; Setcc = 0 },
+    @{ Fn = "kept"; Setcc = 0 },
+    @{ Fn = "grown"; Setcc = 1 },
+    @{ Fn = "shared"; Setcc = 1 },
+    @{ Fn = "again"; Setcc = 1 },
+    @{ Fn = "rendered"; Setcc = 0 },
+    @{ Fn = "copied"; Setcc = 1 })) {
+  $total++
+  $fuseName = "setcc_branch_$($fuseCase.Fn)"
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+    $exePath = Join-Path $tmpDir "$fuseName.exe"
+    $env:METTLE_MIR_DUMP = $fuseCase.Fn
+    $dump = & $CompilerPath --build --release "tests/codegen/setcc_branch.mettle" -o $exePath 2>&1 | Out-String
+    Remove-Item Env:METTLE_MIR_DUMP
+    $setcc = [regex]::Matches($dump, "(?m)^\s+\d+: setcc\s").Count
+    if ($setcc -ne $fuseCase.Setcc) { throw "$setcc setcc where $($fuseCase.Setcc)" }
+    $runOut = & $exePath 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "program returned ${LASTEXITCODE}: $runOut" }
+    Write-CaseResult -Name $fuseName -Passed $true
+  }
+  catch {
+    Remove-Item Env:METTLE_MIR_DUMP -ErrorAction SilentlyContinue
+    $failed++
+    Write-CaseResult -Name $fuseName -Passed $false -Reason $_.Exception.Message
+  }
+}
+
 # Code moved after register allocation must leave live positions that still
 # cover it, or a scratch register can land on a live value. A miscompile from
 # this shows up only under spill pressure, so the verifier checks it directly.
@@ -5032,7 +5064,7 @@ foreach ($movedPath in @("tests/codegen/threaded_dispatch.mettle", "tests/codege
 $flagsExe = $null
 foreach ($flagsCase in @(
     @{ Fn = "kept"; Tests = 0 },
-    @{ Fn = "negated"; Tests = 1 },
+    @{ Fn = "negated"; Tests = 0 },
     @{ Fn = "clobbered"; Tests = 1 },
     @{ Fn = "replaced"; Tests = 1 },
     @{ Fn = "merged"; Tests = 2 })) {
