@@ -34,6 +34,7 @@ string_values 129
 strlit_heap 41
 console_strings 55
 float_shapes 14
+mem_unaligned 147
 float32_pressure 53
 float64_pressure 20
 float_nan_compares 226
