@@ -25901,6 +25901,7 @@ $issueRegressions = @(
   @{ Name = "string_const_into_byte_field"; Entry = "tests/issues/string_const_into_byte_field.mettle"; Args = @(); Expect = @("3 5 5 116") },
   @{ Name = "metaprogram_keeps_declared_types"; Entry = "tests/issues/metaprogram_keeps_declared_types.mettle"; Args = @(); Expect = @("8 7") },
   @{ Name = "cast_opens_condition"; Entry = "tests/issues/cast_opens_condition.mettle"; Args = @(); Expect = @("four", "1 2 3", "10 20 3 3") },
+  @{ Name = "aggregate_cast_to_own_type"; Entry = "tests/issues/aggregate_cast_to_own_type.mettle"; Args = @(); Expect = @("square 5", "3 4 12 3 6 hey") },
   @{ Name = "err_mixed_width_bitwise"; Command = @("--build", "tests/issues/err_mixed_width_bitwise.mettle", "-o", ".tmp/issue_err.exe"); Expect = @("Narrowing conversion from 'int64' to 'int32' needs a cast") },
   @{ Name = "docs_topic_riscv"; Command = @("docs", "riscv"); Refuse = @("no document named"); Expect = @("# RISC-V") },
   @{ Name = "docs_topic_bare_metal"; Command = @("docs", "bare-metal"); Refuse = @("no document named"); Expect = @("# Bare metal") },
