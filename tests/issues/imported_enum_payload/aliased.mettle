@@ -1,0 +1,8 @@
+import "std/io";
+import "./shape" as sh;
+
+fn main() -> int32 {
+  var r: sh.Shape = sh.Rect(2, 7);
+  println("{sh.area(r)}");
+  return 0;
+}
