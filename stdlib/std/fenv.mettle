@@ -1,5 +1,6 @@
-extern fn __mettle_fe_get() -> uint32 = "__mettle_fe_get";
-extern fn __mettle_fe_put(word: uint32) = "__mettle_fe_put";
+// the hooks read and write the hardware's control word in an asm block, or a word of their own
+extern fn __mettle_fe_get() -> uint32 with asm = "__mettle_fe_get";
+extern fn __mettle_fe_put(word: uint32) with asm = "__mettle_fe_put";
 
 export const FE_INEXACT: uint32 = 1;
 export const FE_UNDERFLOW: uint32 = 2;
@@ -30,8 +31,9 @@ export fn fe_raise(flags: uint32) {
 
 export fn fe_round() -> uint32 { return (__mettle_fe_get() >> 5) & 7; }
 
+// false when the target has no such mode, as x86-64 has no nearest with ties away from zero
 export fn fe_set_round(mode: uint32) -> bool {
   if (mode > FE_TONEARESTMAX) { return false; }
   __mettle_fe_put((__mettle_fe_get() & FE_ALL_EXCEPT) | (mode << 5));
-  return true;
+  return fe_round() == mode;
 }
