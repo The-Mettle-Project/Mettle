@@ -1,0 +1,1474 @@
+// Portions derived from CCMath.
+// Copyright (c) Ian Pike
+// Copyright (c) CCMath contributors
+//
+// Translated to Mettle and modified by The Mettle Project.
+//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// See ccmath.license.txt for license information.
+
+// sin, cos and tan kernels and their pi forms: reductions, pairs, then fixed point
+import "std/math/double_double" as double_double;
+
+// sin(j pi / 128) then cos(j pi / 128) for j in 0..32 as pairs: tests/math/sollya/trig.sol
+const TRIG_TABLE: uint64[132] = [
+  0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000,
+  0x3f992155f7a3667e, 0xbbfb1d63091a0130, 0x3feffd886084cd0d, 0xbc81354d4556e4cb,
+  0x3fa91f65f10dd814, 0xbc2912bd0d569a90, 0x3feff621e3796d7e, 0xbc6c57bc2e24aa15,
+  0x3fb2d52092ce19f6, 0xbc49a088a8bf6b2c, 0x3fefe9cdad01883a, 0x3c6521ecd0c67e35,
+  0x3fb917a6bc29b42c, 0xbc3e2718d26ed688, 0x3fefd88da3d12526, 0xbc887df6378811c7,
+  0x3fbf564e56a9730e, 0x3c4a2704729ae56d, 0x3fefc26470e19fd3, 0x3c81ec8668ecacee,
+  0x3fc2c8106e8e613a, 0x3c513000a89a11e0, 0x3fefa7557f08a517, 0xbc87a0a8ca13571f,
+  0x3fc5e214448b3fc6, 0x3c6531ff779ddac6, 0x3fef8764fa714ba9, 0x3c7ab256778ffcb6,
+  0x3fc8f8b83c69a60b, 0xbc626d19b9ff8d82, 0x3fef6297cff75cb0, 0x3c7562172a361fd3,
+  0x3fcc0b826a7e4f63, 0xbc1af1439e521935, 0x3fef38f3ac64e589, 0xbc7d7bafb51f72e6,
+  0x3fcf19f97b215f1b, 0xbc642deef11da2c4, 0x3fef0a7efb9230d7, 0x3c752c7adc6b4989,
+  0x3fd111d262b1f677, 0x3c7824c20ab7aa9a, 0x3feed740e7684963, 0x3c7e82c791f59cc2,
+  0x3fd294062ed59f06, 0xbc75d28da2c4612d, 0x3fee9f4156c62dda, 0x3c8760b1e2e3f81e,
+  0x3fd4135c94176601, 0x3c70c97c4afa2518, 0x3fee6288ec48e112, 0xbc616b56f2847754,
+  0x3fd58f9a75ab1fdd, 0xbc1efdc0d58cf620, 0x3fee212104f686e5, 0xbc8014c76c126527,
+  0x3fd7088530fa459f, 0xbc744b19e0864c5d, 0x3feddb13b6ccc23c, 0x3c883c37c6107db3,
+  0x3fd87de2a6aea963, 0xbc672cedd3d5a610, 0x3fed906bcf328d46, 0x3c7457e610231ac2,
+  0x3fd9ef7943a8ed8a, 0x3c66da81290bdbab, 0x3fed4134d14dc93a, 0xbc84ef5295d25af2,
+  0x3fdb5d1009e15cc0, 0x3c65b362cb974183, 0x3feced7af43cc773, 0xbc5e7b6bb5ab58ae,
+  0x3fdcc66e9931c45e, 0x3c56850e59c37f8f, 0x3fec954b213411f5, 0xbc52fb761e946603,
+  0x3fde2b5d3806f63b, 0x3c5e0d891d3c6841, 0x3fec38b2f180bdb1, 0xbc76e0b1757c8d07,
+  0x3fdf8ba4dbf89aba, 0xbc32ec1fc1b776b8, 0x3febd7c0ac6f952a, 0xbc8825a732ac700a,
+  0x3fe073879922ffee, 0xbc8a5a014347406c, 0x3feb728345196e3e, 0xbc8bc69f324e6d61,
+  0x3fe11eb3541b4b23, 0xbc8ef23b69abe4f1, 0x3feb090a58150200, 0xbc8926da300ffcce,
+  0x3fe1c73b39ae68c8, 0x3c8b25dd267f6600, 0x3fea9b66290ea1a3, 0x3c39f630e8b6dac8,
+  0x3fe26d054cdd12df, 0xbc85da743ef3770c, 0x3fea29a7a0462782, 0xbc7128bb015df175,
+  0x3fe30ff7fce17035, 0xbc6efcc626f74a6f, 0x3fe9b3e047f38741, 0xbc830ee286712474,
+  0x3fe3affa292050b9, 0x3c7e3e25e3954964, 0x3fe93a22499263fb, 0x3c83d419a920df0b,
+  0x3fe44cf325091dd6, 0x3c68076a2cfdc6b3, 0x3fe8bc806b151741, 0xbc82c5e12ed1336d,
+  0x3fe4e6cabbe3e5e9, 0x3c63c293edceb327, 0x3fe83b0e0bff976e, 0xbc76f420f8ea3475,
+  0x3fe57d69348ceca0, 0xbc875720992bfbb2, 0x3fe7b5df226aafaf, 0xbc70f537acdf0ad7,
+  0x3fe610b7551d2cdf, 0xbc7251b352ff2a37, 0x3fe72d0837efff96, 0x3c80d4ef0f1d915c,
+  0x3fe6a09e667f3bcd, 0xbc8bdd3413b26456, 0x3fe6a09e667f3bcd, 0xbc8bdd3413b26456
+];
+
+// sin and cos of r + r_low for |r| <= pi / 4 as pairs, within 2^-65
+fn sine_cosine(
+  r: float64,
+  r_low: float64,
+  sine_low_out: float64*,
+  cosine_out: float64*,
+  cosine_low_out: float64*
+) -> float64 {
+  var sign: float64 = 1.0;
+  var a: float64 = r;
+  var a_low: float64 = r_low;
+  if (r < 0.0) {
+    sign = -1.0;
+    a = -r;
+    a_low = -r_low;
+  }
+  var j: int64 = (int64)(a * 40.74366543152521 + 0.5);
+  if (j > 32) { j = 32; }
+  var multiple: float64 = (float64)j;
+  // pi / 128 in parts of 46, 46 and 53 bits, so j times the first two is exact
+  var first: float64 = a - multiple * 0.024543692606170175;
+  var y_error: float64 = 0.0;
+  var y: float64 = double_double.two_sum(first, -(multiple * 8.42234821587208e-17), &y_error);
+  var y_low: float64 = y_error + (a_low + multiple * 1.958904719833203e-31);
+  var y_sum: float64 = y + y_low;
+  y_low = y_low - (y_sum - y);
+  y = y_sum;
+  var square: float64 = y * y;
+  var sine_tail: float64 = y * square * (-0.16666666666666666 + square *
+                                         (0.008333333333333333 + square * -0.0001984126984126984));
+  var cosine_tail: float64 = square * (-0.5 + square * (0.041666666666666664 + square *
+                                       (-0.001388888888888889 + square * 2.48015873015873e-05)));
+  var sine_high: float64 = __mtl_f64_from_bits((int64)TRIG_TABLE[j * 4]);
+  var sine_part_low: float64 = __mtl_f64_from_bits((int64)TRIG_TABLE[j * 4 + 1]);
+  var cosine_high: float64 = __mtl_f64_from_bits((int64)TRIG_TABLE[j * 4 + 2]);
+  var cosine_part_low: float64 = __mtl_f64_from_bits((int64)TRIG_TABLE[j * 4 + 3]);
+  var product_error: float64 = 0.0;
+  var product: float64 = double_double.exact_product(cosine_high, y, &product_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(sine_high, product, &sum_error);
+  var low: float64 = sum_error + product_error + sine_part_low +
+                     (cosine_high * y_low + cosine_part_low * y) +
+                     (cosine_high * sine_tail + sine_high * cosine_tail);
+  var sine: float64 = sum + low;
+  *sine_low_out = sign * (low - (sine - sum));
+  product = double_double.exact_product(sine_high, y, &product_error);
+  sum = double_double.two_sum(cosine_high, -product, &sum_error);
+  low = sum_error - product_error + cosine_part_low -
+        (sine_high * y_low + sine_part_low * y) +
+        (cosine_high * cosine_tail - sine_high * sine_tail);
+  var cosine: float64 = sum + low;
+  *cosine_out = cosine;
+  *cosine_low_out = low - (cosine - sum);
+  return sign * sine;
+}
+
+// x - k pi/128 = y + low for |x| < 1647099, k in k_out; found_out false when |y| < 2^-30
+@inline fn reduce_eighth(
+  x: float64,
+  low_out: float64*,
+  k_out: int64*,
+  found_out: bool*
+) -> float64 {
+  var bits: int64 = __mtl_f64_bits(x);
+  var half: float64 = __mtl_f64_from_bits((bits & (int64)0x8000000000000000) | 0x3FE0000000000000);
+  var k: int64 = (int64)(x * 40.74366543152521 + half);
+  var steps: float64 = (float64)k;
+  // pi / 128 in parts of 27, 27, 27 and 53 bits, so k times the first three is exact
+  var first: float64 = x - steps * 0.024543692590668797;
+  var second_error: float64 = 0.0;
+  var second: float64 = double_double.two_sum(
+    first,
+    -(steps * 1.550146209311487e-11),
+    &second_error
+  );
+  var third_error: float64 = 0.0;
+  var third: float64 = double_double.two_sum(
+    second,
+    -(steps * 8.939357358849336e-20),
+    &third_error
+  );
+  var tail: float64 = (second_error + third_error) - steps * 2.5697276463006653e-28;
+  var y: float64 = third + tail;
+  *low_out = tail - (y - third);
+  *found_out = double_double.magnitude(y) >= 9.313225746154785e-10;
+  *k_out = k;
+  return y;
+}
+
+// sin(j pi/128 + quadrant pi/2 + y + y_low) as a pair for j in 0..63, |y| <= pi/256
+@inline fn turned_sine(
+  y: float64,
+  y_low: float64,
+  sine_tail: float64,
+  cosine_tail: float64,
+  j: int64,
+  quadrant: int64,
+  low_out: float64*
+) -> float64 {
+  var swap: int64 = ((32 - j) >> 63) & 1;
+  var index: int64 = j + swap * (64 - 2 * j);
+  var cosine: int64 = quadrant & 1;
+  var flip: int64 = swap ^ cosine;
+  var a_sign: float64 = (float64)(1 - 2 * ((quadrant >> 1) & 1));
+  var b_sign: float64 = (float64)(1 - 2 * (((quadrant >> 1) ^ cosine) & 1));
+  var a_at: int64 = index * 4 + 2 * flip;
+  var b_at: int64 = index * 4 + 2 - 2 * flip;
+  var a_high: float64 = a_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[a_at]);
+  var a_part_low: float64 = a_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[a_at + 1]);
+  var b_high: float64 = b_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[b_at]);
+  var b_part_low: float64 = b_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[b_at + 1]);
+  var product_error: float64 = 0.0;
+  var product: float64 = double_double.exact_product(b_high, y, &product_error);
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(a_high, product, &sum_error);
+  var low: float64 = ((sum_error + product_error) + (a_part_low + b_part_low * y)) +
+                     ((b_high * y_low + b_high * sine_tail) + a_high * cosine_tail);
+  var result: float64 = sum + low;
+  *low_out = low - (result - sum);
+  return result;
+}
+
+// sin y - y for |y| <= pi/256 by taylor terms to y^7
+@inline fn sine_tail(y: float64) -> float64 {
+  var square: float64 = y * y;
+  return y * square * ((-0.16666666666666666 + square * 0.008333333333333333) +
+                       square * square * -0.0001984126984126984);
+}
+
+// cos y - 1 for |y| <= pi/256 by taylor terms to y^8
+@inline fn cosine_tail(y: float64) -> float64 {
+  var square: float64 = y * y;
+  return square * ((-0.5 + square * 0.041666666666666664) + square * square *
+                   (-0.001388888888888889 + square * 2.48015873015873e-05));
+}
+
+// sin(j pi / 128) for j in 0..256 as pairs, so cos is entry j + 64: tests/math/sollya/trig_fast.py
+const SINE_STEPS: uint64[512] = [
+  0x0000000000000000, 0x0000000000000000, 0x3f992155f7a3667e, 0xbbfb1d63091a0130,
+  0x3fa91f65f10dd814, 0xbc2912bd0d569a90, 0x3fb2d52092ce19f6, 0xbc49a088a8bf6b2c,
+  0x3fb917a6bc29b42c, 0xbc3e2718d26ed688, 0x3fbf564e56a9730e, 0x3c4a2704729ae56d,
+  0x3fc2c8106e8e613a, 0x3c513000a89a11e0, 0x3fc5e214448b3fc6, 0x3c6531ff779ddac6,
+  0x3fc8f8b83c69a60b, 0xbc626d19b9ff8d82, 0x3fcc0b826a7e4f63, 0xbc1af1439e521935,
+  0x3fcf19f97b215f1b, 0xbc642deef11da2c4, 0x3fd111d262b1f677, 0x3c7824c20ab7aa9a,
+  0x3fd294062ed59f06, 0xbc75d28da2c4612d, 0x3fd4135c94176601, 0x3c70c97c4afa2518,
+  0x3fd58f9a75ab1fdd, 0xbc1efdc0d58cf620, 0x3fd7088530fa459f, 0xbc744b19e0864c5d,
+  0x3fd87de2a6aea963, 0xbc672cedd3d5a610, 0x3fd9ef7943a8ed8a, 0x3c66da81290bdbab,
+  0x3fdb5d1009e15cc0, 0x3c65b362cb974183, 0x3fdcc66e9931c45e, 0x3c56850e59c37f8f,
+  0x3fde2b5d3806f63b, 0x3c5e0d891d3c6841, 0x3fdf8ba4dbf89aba, 0xbc32ec1fc1b776b8,
+  0x3fe073879922ffee, 0xbc8a5a014347406c, 0x3fe11eb3541b4b23, 0xbc8ef23b69abe4f1,
+  0x3fe1c73b39ae68c8, 0x3c8b25dd267f6600, 0x3fe26d054cdd12df, 0xbc85da743ef3770c,
+  0x3fe30ff7fce17035, 0xbc6efcc626f74a6f, 0x3fe3affa292050b9, 0x3c7e3e25e3954964,
+  0x3fe44cf325091dd6, 0x3c68076a2cfdc6b3, 0x3fe4e6cabbe3e5e9, 0x3c63c293edceb327,
+  0x3fe57d69348ceca0, 0xbc875720992bfbb2, 0x3fe610b7551d2cdf, 0xbc7251b352ff2a37,
+  0x3fe6a09e667f3bcd, 0xbc8bdd3413b26456, 0x3fe72d0837efff96, 0x3c80d4ef0f1d915c,
+  0x3fe7b5df226aafaf, 0xbc70f537acdf0ad7, 0x3fe83b0e0bff976e, 0xbc76f420f8ea3475,
+  0x3fe8bc806b151741, 0xbc82c5e12ed1336d, 0x3fe93a22499263fb, 0x3c83d419a920df0b,
+  0x3fe9b3e047f38741, 0xbc830ee286712474, 0x3fea29a7a0462782, 0xbc7128bb015df175,
+  0x3fea9b66290ea1a3, 0x3c39f630e8b6dac8, 0x3feb090a58150200, 0xbc8926da300ffcce,
+  0x3feb728345196e3e, 0xbc8bc69f324e6d61, 0x3febd7c0ac6f952a, 0xbc8825a732ac700a,
+  0x3fec38b2f180bdb1, 0xbc76e0b1757c8d07, 0x3fec954b213411f5, 0xbc52fb761e946603,
+  0x3feced7af43cc773, 0xbc5e7b6bb5ab58ae, 0x3fed4134d14dc93a, 0xbc84ef5295d25af2,
+  0x3fed906bcf328d46, 0x3c7457e610231ac2, 0x3feddb13b6ccc23c, 0x3c883c37c6107db3,
+  0x3fee212104f686e5, 0xbc8014c76c126527, 0x3fee6288ec48e112, 0xbc616b56f2847754,
+  0x3fee9f4156c62dda, 0x3c8760b1e2e3f81e, 0x3feed740e7684963, 0x3c7e82c791f59cc2,
+  0x3fef0a7efb9230d7, 0x3c752c7adc6b4989, 0x3fef38f3ac64e589, 0xbc7d7bafb51f72e6,
+  0x3fef6297cff75cb0, 0x3c7562172a361fd3, 0x3fef8764fa714ba9, 0x3c7ab256778ffcb6,
+  0x3fefa7557f08a517, 0xbc87a0a8ca13571f, 0x3fefc26470e19fd3, 0x3c81ec8668ecacee,
+  0x3fefd88da3d12526, 0xbc887df6378811c7, 0x3fefe9cdad01883a, 0x3c6521ecd0c67e35,
+  0x3feff621e3796d7e, 0xbc6c57bc2e24aa15, 0x3feffd886084cd0d, 0xbc81354d4556e4cb,
+  0x3ff0000000000000, 0x0000000000000000, 0x3feffd886084cd0d, 0xbc81354d4556e4cb,
+  0x3feff621e3796d7e, 0xbc6c57bc2e24aa15, 0x3fefe9cdad01883a, 0x3c6521ecd0c67e35,
+  0x3fefd88da3d12526, 0xbc887df6378811c7, 0x3fefc26470e19fd3, 0x3c81ec8668ecacee,
+  0x3fefa7557f08a517, 0xbc87a0a8ca13571f, 0x3fef8764fa714ba9, 0x3c7ab256778ffcb6,
+  0x3fef6297cff75cb0, 0x3c7562172a361fd3, 0x3fef38f3ac64e589, 0xbc7d7bafb51f72e6,
+  0x3fef0a7efb9230d7, 0x3c752c7adc6b4989, 0x3feed740e7684963, 0x3c7e82c791f59cc2,
+  0x3fee9f4156c62dda, 0x3c8760b1e2e3f81e, 0x3fee6288ec48e112, 0xbc616b56f2847754,
+  0x3fee212104f686e5, 0xbc8014c76c126527, 0x3feddb13b6ccc23c, 0x3c883c37c6107db3,
+  0x3fed906bcf328d46, 0x3c7457e610231ac2, 0x3fed4134d14dc93a, 0xbc84ef5295d25af2,
+  0x3feced7af43cc773, 0xbc5e7b6bb5ab58ae, 0x3fec954b213411f5, 0xbc52fb761e946603,
+  0x3fec38b2f180bdb1, 0xbc76e0b1757c8d07, 0x3febd7c0ac6f952a, 0xbc8825a732ac700a,
+  0x3feb728345196e3e, 0xbc8bc69f324e6d61, 0x3feb090a58150200, 0xbc8926da300ffcce,
+  0x3fea9b66290ea1a3, 0x3c39f630e8b6dac8, 0x3fea29a7a0462782, 0xbc7128bb015df175,
+  0x3fe9b3e047f38741, 0xbc830ee286712474, 0x3fe93a22499263fb, 0x3c83d419a920df0b,
+  0x3fe8bc806b151741, 0xbc82c5e12ed1336d, 0x3fe83b0e0bff976e, 0xbc76f420f8ea3475,
+  0x3fe7b5df226aafaf, 0xbc70f537acdf0ad7, 0x3fe72d0837efff96, 0x3c80d4ef0f1d915c,
+  0x3fe6a09e667f3bcd, 0xbc8bdd3413b26456, 0x3fe610b7551d2cdf, 0xbc7251b352ff2a37,
+  0x3fe57d69348ceca0, 0xbc875720992bfbb2, 0x3fe4e6cabbe3e5e9, 0x3c63c293edceb327,
+  0x3fe44cf325091dd6, 0x3c68076a2cfdc6b3, 0x3fe3affa292050b9, 0x3c7e3e25e3954964,
+  0x3fe30ff7fce17035, 0xbc6efcc626f74a6f, 0x3fe26d054cdd12df, 0xbc85da743ef3770c,
+  0x3fe1c73b39ae68c8, 0x3c8b25dd267f6600, 0x3fe11eb3541b4b23, 0xbc8ef23b69abe4f1,
+  0x3fe073879922ffee, 0xbc8a5a014347406c, 0x3fdf8ba4dbf89aba, 0xbc32ec1fc1b776b8,
+  0x3fde2b5d3806f63b, 0x3c5e0d891d3c6841, 0x3fdcc66e9931c45e, 0x3c56850e59c37f8f,
+  0x3fdb5d1009e15cc0, 0x3c65b362cb974183, 0x3fd9ef7943a8ed8a, 0x3c66da81290bdbab,
+  0x3fd87de2a6aea963, 0xbc672cedd3d5a610, 0x3fd7088530fa459f, 0xbc744b19e0864c5d,
+  0x3fd58f9a75ab1fdd, 0xbc1efdc0d58cf620, 0x3fd4135c94176601, 0x3c70c97c4afa2518,
+  0x3fd294062ed59f06, 0xbc75d28da2c4612d, 0x3fd111d262b1f677, 0x3c7824c20ab7aa9a,
+  0x3fcf19f97b215f1b, 0xbc642deef11da2c4, 0x3fcc0b826a7e4f63, 0xbc1af1439e521935,
+  0x3fc8f8b83c69a60b, 0xbc626d19b9ff8d82, 0x3fc5e214448b3fc6, 0x3c6531ff779ddac6,
+  0x3fc2c8106e8e613a, 0x3c513000a89a11e0, 0x3fbf564e56a9730e, 0x3c4a2704729ae56d,
+  0x3fb917a6bc29b42c, 0xbc3e2718d26ed688, 0x3fb2d52092ce19f6, 0xbc49a088a8bf6b2c,
+  0x3fa91f65f10dd814, 0xbc2912bd0d569a90, 0x3f992155f7a3667e, 0xbbfb1d63091a0130,
+  0x0000000000000000, 0x0000000000000000, 0xbf992155f7a3667e, 0x3bfb1d63091a0130,
+  0xbfa91f65f10dd814, 0x3c2912bd0d569a90, 0xbfb2d52092ce19f6, 0x3c49a088a8bf6b2c,
+  0xbfb917a6bc29b42c, 0x3c3e2718d26ed688, 0xbfbf564e56a9730e, 0xbc4a2704729ae56d,
+  0xbfc2c8106e8e613a, 0xbc513000a89a11e0, 0xbfc5e214448b3fc6, 0xbc6531ff779ddac6,
+  0xbfc8f8b83c69a60b, 0x3c626d19b9ff8d82, 0xbfcc0b826a7e4f63, 0x3c1af1439e521935,
+  0xbfcf19f97b215f1b, 0x3c642deef11da2c4, 0xbfd111d262b1f677, 0xbc7824c20ab7aa9a,
+  0xbfd294062ed59f06, 0x3c75d28da2c4612d, 0xbfd4135c94176601, 0xbc70c97c4afa2518,
+  0xbfd58f9a75ab1fdd, 0x3c1efdc0d58cf620, 0xbfd7088530fa459f, 0x3c744b19e0864c5d,
+  0xbfd87de2a6aea963, 0x3c672cedd3d5a610, 0xbfd9ef7943a8ed8a, 0xbc66da81290bdbab,
+  0xbfdb5d1009e15cc0, 0xbc65b362cb974183, 0xbfdcc66e9931c45e, 0xbc56850e59c37f8f,
+  0xbfde2b5d3806f63b, 0xbc5e0d891d3c6841, 0xbfdf8ba4dbf89aba, 0x3c32ec1fc1b776b8,
+  0xbfe073879922ffee, 0x3c8a5a014347406c, 0xbfe11eb3541b4b23, 0x3c8ef23b69abe4f1,
+  0xbfe1c73b39ae68c8, 0xbc8b25dd267f6600, 0xbfe26d054cdd12df, 0x3c85da743ef3770c,
+  0xbfe30ff7fce17035, 0x3c6efcc626f74a6f, 0xbfe3affa292050b9, 0xbc7e3e25e3954964,
+  0xbfe44cf325091dd6, 0xbc68076a2cfdc6b3, 0xbfe4e6cabbe3e5e9, 0xbc63c293edceb327,
+  0xbfe57d69348ceca0, 0x3c875720992bfbb2, 0xbfe610b7551d2cdf, 0x3c7251b352ff2a37,
+  0xbfe6a09e667f3bcd, 0x3c8bdd3413b26456, 0xbfe72d0837efff96, 0xbc80d4ef0f1d915c,
+  0xbfe7b5df226aafaf, 0x3c70f537acdf0ad7, 0xbfe83b0e0bff976e, 0x3c76f420f8ea3475,
+  0xbfe8bc806b151741, 0x3c82c5e12ed1336d, 0xbfe93a22499263fb, 0xbc83d419a920df0b,
+  0xbfe9b3e047f38741, 0x3c830ee286712474, 0xbfea29a7a0462782, 0x3c7128bb015df175,
+  0xbfea9b66290ea1a3, 0xbc39f630e8b6dac8, 0xbfeb090a58150200, 0x3c8926da300ffcce,
+  0xbfeb728345196e3e, 0x3c8bc69f324e6d61, 0xbfebd7c0ac6f952a, 0x3c8825a732ac700a,
+  0xbfec38b2f180bdb1, 0x3c76e0b1757c8d07, 0xbfec954b213411f5, 0x3c52fb761e946603,
+  0xbfeced7af43cc773, 0x3c5e7b6bb5ab58ae, 0xbfed4134d14dc93a, 0x3c84ef5295d25af2,
+  0xbfed906bcf328d46, 0xbc7457e610231ac2, 0xbfeddb13b6ccc23c, 0xbc883c37c6107db3,
+  0xbfee212104f686e5, 0x3c8014c76c126527, 0xbfee6288ec48e112, 0x3c616b56f2847754,
+  0xbfee9f4156c62dda, 0xbc8760b1e2e3f81e, 0xbfeed740e7684963, 0xbc7e82c791f59cc2,
+  0xbfef0a7efb9230d7, 0xbc752c7adc6b4989, 0xbfef38f3ac64e589, 0x3c7d7bafb51f72e6,
+  0xbfef6297cff75cb0, 0xbc7562172a361fd3, 0xbfef8764fa714ba9, 0xbc7ab256778ffcb6,
+  0xbfefa7557f08a517, 0x3c87a0a8ca13571f, 0xbfefc26470e19fd3, 0xbc81ec8668ecacee,
+  0xbfefd88da3d12526, 0x3c887df6378811c7, 0xbfefe9cdad01883a, 0xbc6521ecd0c67e35,
+  0xbfeff621e3796d7e, 0x3c6c57bc2e24aa15, 0xbfeffd886084cd0d, 0x3c81354d4556e4cb,
+  0xbff0000000000000, 0x0000000000000000, 0xbfeffd886084cd0d, 0x3c81354d4556e4cb,
+  0xbfeff621e3796d7e, 0x3c6c57bc2e24aa15, 0xbfefe9cdad01883a, 0xbc6521ecd0c67e35,
+  0xbfefd88da3d12526, 0x3c887df6378811c7, 0xbfefc26470e19fd3, 0xbc81ec8668ecacee,
+  0xbfefa7557f08a517, 0x3c87a0a8ca13571f, 0xbfef8764fa714ba9, 0xbc7ab256778ffcb6,
+  0xbfef6297cff75cb0, 0xbc7562172a361fd3, 0xbfef38f3ac64e589, 0x3c7d7bafb51f72e6,
+  0xbfef0a7efb9230d7, 0xbc752c7adc6b4989, 0xbfeed740e7684963, 0xbc7e82c791f59cc2,
+  0xbfee9f4156c62dda, 0xbc8760b1e2e3f81e, 0xbfee6288ec48e112, 0x3c616b56f2847754,
+  0xbfee212104f686e5, 0x3c8014c76c126527, 0xbfeddb13b6ccc23c, 0xbc883c37c6107db3,
+  0xbfed906bcf328d46, 0xbc7457e610231ac2, 0xbfed4134d14dc93a, 0x3c84ef5295d25af2,
+  0xbfeced7af43cc773, 0x3c5e7b6bb5ab58ae, 0xbfec954b213411f5, 0x3c52fb761e946603,
+  0xbfec38b2f180bdb1, 0x3c76e0b1757c8d07, 0xbfebd7c0ac6f952a, 0x3c8825a732ac700a,
+  0xbfeb728345196e3e, 0x3c8bc69f324e6d61, 0xbfeb090a58150200, 0x3c8926da300ffcce,
+  0xbfea9b66290ea1a3, 0xbc39f630e8b6dac8, 0xbfea29a7a0462782, 0x3c7128bb015df175,
+  0xbfe9b3e047f38741, 0x3c830ee286712474, 0xbfe93a22499263fb, 0xbc83d419a920df0b,
+  0xbfe8bc806b151741, 0x3c82c5e12ed1336d, 0xbfe83b0e0bff976e, 0x3c76f420f8ea3475,
+  0xbfe7b5df226aafaf, 0x3c70f537acdf0ad7, 0xbfe72d0837efff96, 0xbc80d4ef0f1d915c,
+  0xbfe6a09e667f3bcd, 0x3c8bdd3413b26456, 0xbfe610b7551d2cdf, 0x3c7251b352ff2a37,
+  0xbfe57d69348ceca0, 0x3c875720992bfbb2, 0xbfe4e6cabbe3e5e9, 0xbc63c293edceb327,
+  0xbfe44cf325091dd6, 0xbc68076a2cfdc6b3, 0xbfe3affa292050b9, 0xbc7e3e25e3954964,
+  0xbfe30ff7fce17035, 0x3c6efcc626f74a6f, 0xbfe26d054cdd12df, 0x3c85da743ef3770c,
+  0xbfe1c73b39ae68c8, 0xbc8b25dd267f6600, 0xbfe11eb3541b4b23, 0x3c8ef23b69abe4f1,
+  0xbfe073879922ffee, 0x3c8a5a014347406c, 0xbfdf8ba4dbf89aba, 0x3c32ec1fc1b776b8,
+  0xbfde2b5d3806f63b, 0xbc5e0d891d3c6841, 0xbfdcc66e9931c45e, 0xbc56850e59c37f8f,
+  0xbfdb5d1009e15cc0, 0xbc65b362cb974183, 0xbfd9ef7943a8ed8a, 0xbc66da81290bdbab,
+  0xbfd87de2a6aea963, 0x3c672cedd3d5a610, 0xbfd7088530fa459f, 0x3c744b19e0864c5d,
+  0xbfd58f9a75ab1fdd, 0x3c1efdc0d58cf620, 0xbfd4135c94176601, 0xbc70c97c4afa2518,
+  0xbfd294062ed59f06, 0x3c75d28da2c4612d, 0xbfd111d262b1f677, 0xbc7824c20ab7aa9a,
+  0xbfcf19f97b215f1b, 0x3c642deef11da2c4, 0xbfcc0b826a7e4f63, 0x3c1af1439e521935,
+  0xbfc8f8b83c69a60b, 0x3c626d19b9ff8d82, 0xbfc5e214448b3fc6, 0xbc6531ff779ddac6,
+  0xbfc2c8106e8e613a, 0xbc513000a89a11e0, 0xbfbf564e56a9730e, 0xbc4a2704729ae56d,
+  0xbfb917a6bc29b42c, 0x3c3e2718d26ed688, 0xbfb2d52092ce19f6, 0x3c49a088a8bf6b2c,
+  0xbfa91f65f10dd814, 0x3c2912bd0d569a90, 0xbf992155f7a3667e, 0x3bfb1d63091a0130
+];
+
+// tan(k pi / 256 + t) for k = 0 .. 64 and |t| <= pi / 512, 12 words a cell: c0 and c1 as pairs,
+// then c2 .. c9; cells 65 .. 127 are cells 63 .. 1 at -t: tests/math/sollya/tan.sol
+const TANGENT_CELLS: uint64[1536] = [
+  0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000,
+  0x0000000000000000, 0x3fd5555555555555, 0x0000000000000000, 0x3fc1111111133a6e,
+  0x0000000000000000, 0x3faba1b31964844b, 0x0000000000000000, 0x3f99a420b484cabf,
+  0x3f89224e047e368e, 0xbc1a3daa43f2b094, 0x3ff0009dedf56c68, 0xbc914d34616171ba,
+  0x3f8923461ae96ddc, 0x3fd5589fb823068d, 0x3f80c326dc978a39, 0x3fc116a95774629b,
+  0x3f7300cac9f32e87, 0x3fabb14a67175614, 0x3f63c794d6f8161d, 0x3f952f10a07bc1d9,
+  0x3f992346247a91f0, 0xbbf13b609d6ad0f0, 0x3ff00277e88f6122, 0xbc47f5cc67066760,
+  0x3f992726f0f98d81, 0x3fd5628108efc23b, 0x3f90c8a6064f19a2, 0x3fc1277876f09dc8,
+  0x3f830b7d82f51495, 0x3fabe00afff793f8, 0x3f73d25958065669, 0x3f955ff8f3e9aece,
+  0x3fa2dbaae9a05db0, 0xbc43753d65afa875, 0x3ff0058e821ae183, 0xbc94ce9930807266,
+  0x3fa2e23785eeb4a7, 0x3fd572ffc354713d, 0x3f993abd2267e70c, 0x3fc143915f47b7a6,
+  0x3f8cac0c0a6a1f49, 0x3fac2e3fff0e67c3, 0x3f7e630cd506bbc5, 0x3f9bf995a1c3847b,
+  0x3fa927278a3b1162, 0x3bfad9b08721ace0, 0x3ff009e2aed8470b, 0x3c8a2713edfa4462,
+  0x3fa936b1ec652163, 0x3fd58a26bd6d3e25, 0x3fa0deb5447062dc, 0x3fc16b13c42b2751,
+  0x3f933680467172fd, 0x3fac9cb016ea8f74, 0x3f83c95132d2098f, 0x3f908c7446887df9,
+  0x3faf7495ea3f3783, 0xbc407ea98f586176, 0x3ff00f75c59bbd8d, 0xbc19408ce6d17a00,
+  0x3faf92fabfd0b79c, 0x3fd5a80534143be2, 0x3fa52b295e5d679f, 0x3fc19e2c5451b15c,
+  0x3f982cba3e7f6e30, 0x3fad2bbd9626a8c7, 0x3f895982e36e2e84, 0x3f96928bde36718d,
+  0x3fb2e239ccff3831, 0x3c587a2c6b45141c, 0x3ff0164980aeee37, 0x3c8fbddc9eca0596,
+  0x3fb2fc879c81122e, 0x3fd5ccaedc1dce80, 0x3fa98599b7576f2f, 0x3fc1dd15064bedb4,
+  0x3f9d3e6d8395e655, 0x3faddc98df843da9, 0x3f8ed5fade246e1b, 0x3f98882571376200,
+  0x3fb60b9f7597fdec, 0x3c3d22ac5e99fff0, 0x3ff01e5ffef4d8e0, 0xbc86380b1a0a3e06,
+  0x3fb6357984e1249b, 0x3fd5f83bf8b4ab4b, 0x3fadf0f50cfec7c1, 0x3fc228157d8061e5,
+  0x3fa138c0e309a366, 0x3faeb08639500c2d, 0x3f91ecaf98b7590e, 0x3f90c6e46e9aeb92,
+  0x3fb936bb8c5b2da2, 0x3c587d02da1eae3b, 0x3ff027bbc55126bc, 0xbc937f5f426397e9,
+  0x3fb97558dc230b9b, 0x3fd62ac976fc4987, 0x3fb1381eb623d250, 0x3fc27f838740aa56,
+  0x3fa3e609fd9f6487, 0x3fafa8bbb7b5f830, 0x3f94f74027748e7f, 0x3f9638e5b5752cd8,
+  0x3fbc63ce377fc802, 0xbc543faaa2e0a0d5, 0x3ff0325fc0548fdf, 0x3c85ecfeb6872866,
+  0x3fbcbd3001c956b6, 0x3fd664790f29ffd9, 0x3fb38345dea46164, 0x3fc2e3c3b10a3207,
+  0x3fa6aa45c27d767d, 0x3fb0638894532447, 0x3f986261e418676f, 0x3f9cbc6e8869d602,
+  0x3fbf93183a8db9e9, 0xbc41220dd6c94c58, 0x3ff03e4f46303dcd, 0x3c7de83c086495c8,
+  0x3fc00707549d7eba, 0x3fd6a5716b4ee505, 0x3fb5db89bba76448, 0x3fc35549fa4355f5,
+  0x3fa988d2a2499d41, 0x3fb106d1843b9399, 0x3f9b3c08531a53f7, 0x3f97f01c02539c47,
+  0x3fc1626d85a91e70, 0xbc5007ba54fe1680, 0x3ff04b8e18f269a7, 0x3c9f67a6c6acfb42,
+  0x3fc1b4854bb2b138, 0x3fd6edde5416f720, 0x3fb842934209645b, 0x3fc3d49aa2bbda21,
+  0x3fac8535a8db0a52, 0x3fb1bf2f7a38d391, 0x3f9fbd96f7858f77, 0x3fa5703248172c7e,
+  0x3fc2fcac73a60640, 0x3c52cfb4bd8d6dde, 0x3ff05a20690eccd6, 0x3c8551fe4ea930c4,
+  0x3fc367a033b52f51, 0x3fd73df0e3cd24d7, 0x3fbaba1cac8bda1b, 0x3fc4624b17371992,
+  0x3fafa337f5c03980, 0x3fb28e3526af814e, 0x3fa159e4032852bf, 0x3fa09dc25d85925b,
+  0x3fc4986a74cf4e57, 0x3c69ab2fa9151d43, 0x3ff06a0ad835d7d7, 0xbc75b0e73e7cb974,
+  0x3fc520ea2ba6a09e, 0x3fd795dfbfffb631, 0x3fbd43f3a7cd1e33, 0x3fc4ff03008849b9,
+  0x3fb17367997abfe3, 0x3fb3751d1251ac89, 0x3fa396d4d378e78b, 0x3fa56eb6cea4f92a,
+  0x3fc635c990ce0d36, 0xbc59deb847ca06de, 0x3ff07b527c7e0513, 0x3c684a9dd35207b8,
+  0x3fc6e0f98ed00c1c, 0x3fd7f5e75a2d6099, 0x3fbfe1fba164947c, 0x3fc5ab7d74fb2b48,
+  0x3fb32a2196639761, 0x3fb475b85f00916b, 0x3fa5a0d33829ffae, 0x3fa52d7a63d0ae7f,
+  0x3fc7d4ec54fb5968, 0x3c4fb9241c3a6398, 0x3ff08dfce3e305ca, 0x3c7b3a5513c75290,
+  0x3fc8a86964a17951, 0x3fd85e4a37f12b17, 0x3fc14b181f8c3f03, 0x3fc6688a5214dd12,
+  0x3fb4f81169671f53, 0x3fb591d61862b204, 0x3fa7bed54ba3e905, 0x3fa591c6ba82a572,
+  0x3fc975f5e0553158, 0x3c2ef5a83960f910, 0x3ff0a210181ef62a, 0x3c9f19f0e6d4c075,
+  0x3fca77d9d62ca5f8, 0x3fd8cf51433258fc, 0x3fc2b15401766a46, 0x3fc7370fc0212b06,
+  0x3fb6dfaaf303a2bf, 0x3fb6cb96e7dac7fb, 0x3fa9e4cefa1f2ed4, 0x3fa3a9d8b587205c,
+  0x3fcb1909efd8b762, 0x3c58448ad3f34722, 0x3ff0b792a2e23c70, 0x3c7eab3dbed7ab18,
+  0x3fcc4ff0a9d74f52, 0x3fd9494c22ee00b3, 0x3fc424cb90d376d1, 0x3fc8180be4dd360b,
+  0x3fb8e391207acba2, 0x3fb8253ef9d5839e, 0x3facaa5a1b78dcb4, 0x3fa6a84259ca9c27,
+  0x3fccbe4ceb4b4cf2, 0x3c64a5bf44c5c8f4, 0x3ff0ce8b926f364a, 0x3c69647e31712090,
+  0x3fce3159c5ed3a2f, 0x3fd9cc919d41f684, 0x3fc5a6a948d828f6, 0x3fc90c96c907ad23,
+  0x3fbb069f7a667804, 0x3fb9a171a9ded674, 0x3fafd5570b808886, 0x3fac227d6a1da8c9,
+  0x3fce65e3f27c9f2a, 0x3c6f63631402c2c0, 0x3ff0e7027e9f60e5, 0xbc9c0eca55781285,
+  0x3fd00e63dd639a34, 0x3fda598003747b40, 0x3fc73829ac8449ee, 0x3fca15e476ad59bd,
+  0x3fbd4bee5bdec5e2, 0x3fbb4323c3de7806, 0x3fb191befacdaca2, 0x3fb018541d2b770d,
+  0x3fd007fa758626ae, 0x3c65a6dbbad9b760, 0x3ff100ff8e583bec, 0xbc82cf01c4a803ec,
+  0x3fd1097a2aa570e1, 0x3fdaf07da8c9eb98, 0x3fc8da9d10c212ae, 0x3fcb354755dce6aa,
+  0x3fbfb6d8a5263e45, 0x3fbd0d8f37555e25, 0x3fb36270fdc67a99, 0x3fb26e59d4aa320c,
+  0x3fd0de53475f3b3c, 0x3c67b358ba944920, 0x3ff11c8b7d76c7ee, 0xbc7751ba107bbb70,
+  0x3fd20a509d4bb6af, 0x3fdb91f96511c1a7, 0x3fca8f698daef1b0, 0x3fcc6c32ce310571,
+  0x3fc125844a04dc7c, 0x3fbf0470c57c34a8, 0x3fb4b563b5c54cb4, 0x3fae8c5ad943468f,
+  0x3fd1b6103d3597e9, 0x3c6cbda114bcd1ba, 0x3ff139afa3392e16, 0x3c93b4b533b0ca14,
+  0x3fd3114c46e2aedd, 0x3fdc3e6b23eee3e0, 0x3fcc580d1b9a972c, 0x3fcdbc3e359b9082,
+  0x3fc28639555f0f55, 0x3fc095cb4031918d, 0x3fb6ba59aa9e472a, 0x3fb1609d21c79523,
+  0x3fd28f459ecad74d, 0x3c303331e39c9b90, 0x3ff15875f92edbdf, 0x3c89d7217f2595ec,
+  0x3fd41ed6d059fff9, 0x3fdcf65481fcd391, 0x3fce361fe086538c, 0x3fcf27281366e254,
+  0x3fc3ffb94209c052, 0x3fc1c3cf55836b4d, 0x3fb8d12c4fafd2cb, 0x3fb2666b87124351,
+  0x3fd36a08355c63dc, 0xbc6d704bd9555842, 0x3ff178e922b82ab6, 0x3c8b712a8ea0c9a0,
+  0x3fd5335ed87ab0bb, 0x3fddba4179143126, 0x3fd015ab59f24450, 0x3fd0576ce1a09ec8,
+  0x3fc594628f43a7b7, 0x3fc30eb7317772f0, 0x3fbba1bce188cbfe, 0x3fb73de412fb8318,
+  0x3fd4466d542bac92, 0xbc704fe9f2d4661e, 0x3ff19b14751f8ba2, 0x3c4938d101f8bf80,
+  0x3fd64f5859017086, 0x3fde8ac91d15b145, 0x3fd11cc2ef42afba, 0x3fd12ab5c09fa23e,
+  0x3fc746d2b72435ed, 0x3fc479629d1d66bf, 0x3fbdf29c47df9886, 0x3fb709ded72e4992,
+  0x3fd5248ae1701b17, 0x3c7be97716c4fe56, 0x3ff1bf04005723cd, 0xbc82d0b3c5288a26,
+  0x3fd7733d1300256a, 0x3fdf688e6acb7e09, 0x3fd231520ee777e2, 0x3fd20e94769f4b14,
+  0x3fc919e0d1d7d394, 0x3fc606d0b61860ff, 0x3fc09a37660561fe, 0x3fbc14e8ecac4355,
+  0x3fd604775fbb27df, 0x3c6ac7816cad46d6, 0x3ff1e4c49866d2d7, 0x3c99ec0dd0c28de5,
+  0x3fd89f8d033946b3, 0x3fe02a20954f5840, 0x3fd35466f8d1eaed, 0x3fd3044b08c94850,
+  0x3fcb10b1cb06aeb4, 0x3fc7ba8714772d4f, 0x3fc255e711332e1f, 0x3fc039990424dc46,
+  0x3fd6e649f7d78649, 0x3c678e90ee959046, 0x3ff20c63df97c1a3, 0xbc910d81ef2490b5,
+  0x3fd9d4cedf38dfa8, 0x3fe0a74f7488d81e, 0x3fd487249eef0901, 0x3fd40d3a7f926911,
+  0x3fcd2ebaf997cc11, 0x3fc9986c0e2628f6, 0x3fc3cf494e72af7c, 0x3fc0306681184f6a,
+  0x3fd7ca1a832d0f84, 0xbc7ee4e0a996c09f, 0x3ff235f0516bdace, 0x3c9ee94319f900fb,
+  0x3fdb13909c026979, 0x3fe12c3a0394cd24, 0x3fd5cac4a47497c2, 0x3fd52ae608137728,
+  0x3fcf77c49d95e128, 0x3fcba4b47ed4a199, 0x3fc5f755ca5f84fa, 0x3fc337ab99f9740b,
+  0x3fd8b00196b3d022, 0xbc6732772445acce, 0x3ff261794e70f0cb, 0xbc96d70f8e374254,
+  0x3fdc5c67ff403b46, 0x3fe1b94e7298952a, 0x3fd7209991168ca2, 0x3fd65ef672b49f56,
+  0x3fd0f80209e70902, 0x3fcde44a3403a061, 0x3fc8160964601b4c, 0x3fc4d945ed3b4b90,
+  0x3fd998188e816bf0, 0x3c73dc16ef895abf, 0x3ff28f0f2900dbcd, 0xbc92c2e342fc8786,
+  0x3fddaff33bf96243, 0x3fe24f039543fbfb, 0x3fd88a113e6af942, 0x3fd7ab3e1bdfd7d6,
+  0x3fd24e0d3e08090a, 0x3fd02e46b07143ca, 0x3fca4b7260816551, 0x3fc6004398fa6456,
+  0x3fda827999fcef32, 0x3c708b2caf897fc1, 0x3ff2bec333018867, 0xbc808b37491e31e0,
+  0x3fdf0ed99bed9b2e, 0x3fe2edd996c125e6, 0x3fda08b78635655d, 0x3fd911bd4b44ed28,
+  0x3fd3c09308289619, 0x3fd189c0c25babe1, 0x3fccd083aaaab736, 0x3fc8082d4642b952,
+  0x3fdb6f3fc8c61e5b, 0xbc6a1a758c7302b4, 0x3ff2f0a7ccb9caa4, 0x3c9cb4b887f7d523,
+  0x3fe03ce61b6a9e45, 0x3fe3965abf5ccfa3, 0x3fdb9e39396b6db3, 0x3fda94a7196245d8,
+  0x3fd55269a2aae692, 0x3fd307f93afa4057, 0x3fcf9662a33c8a35, 0x3fc9e181d202929d,
+  0x3fdc5e87185e67b6, 0x3c4ff58269338698, 0x3ff324d074d1d6ba, 0xbc7f952b9ba8f870,
+  0x3fe0f8c35c7247a6, 0x3fe4491c4dcabf7c, 0x3fdd4c6768b99d9f, 0x3fdc3666ecf947e7,
+  0x3fd706b4a64c876e, 0x3fd4acb4770c4c6f, 0x3fd192ed45a6dc03, 0x3fcebeae56e41672,
+  0x3fdd506c82a2c800, 0x3c6e1981ecf32fb4, 0x3ff35b51d9988589, 0x3c704406c30587e8,
+  0x3fe1bb681d0be882, 0x3fe506bf6624d8e1, 0x3fdf153b085fe1c1, 0x3fddf9a6a3f1abb3,
+  0x3fd8e0f3a8a22d01, 0x3fd67c4251823091, 0x3fd361030d6ef741, 0x3fd13e3e35707297,
+  0x3fde450e0d273e7a, 0x3c7415293c398e72, 0x3ff39441eba90f3d, 0x3c9426bf92b35fe1,
+  0x3fe2853e13fbb79e, 0x3fe5cff2190593dc, 0x3fe07d6c7d6037dd, 0x3fdfe1557f6777dd,
+  0x3fdae5062f5c084f, 0x3fd87b684851a563, 0x3fd589b737270772, 0x3fd40e31d1855410,
+  0x3fdf3c8ad985d9ee, 0x3c45697f30ee9f88, 0x3ff3cfb7f20fb0c3, 0xbc6d5a37e6cb4c08,
+  0x3fe356b5a1d9ca2e, 0x3fe6a5708569c6d5, 0x3fe17fcb4717aea4, 0x3fe0f857f61ce69b,
+  0x3fdd174043206796, 0x3fdaaf9c8474e15b, 0x3fd78c5062a2ed98, 0x3fd52993df283202,
+  0x3fe01b819b5a7cf7, 0x3c80bfd22b8be615, 0x3ff40dcca00eca93, 0xbc669b68050d3f38,
+  0x3fe430465b55c68e, 0x3fe78806185b064a, 0x3fe292ff3e5ace8b, 0x3fe215a423be1a24,
+  0x3fdf7c6d235a0c46, 0x3fdd1ee1d26d6151, 0x3fda40df11d0654d, 0x3fd8b81b6aa1cb44,
+  0x3fe09a4c59bd0d4d, 0xbc450cd27b353170, 0x3ff44e9a2ca97a15, 0x3c94d9d3519d37bd,
+  0x3fe5126f9fd8d869, 0x3fe8788eedc4e0e8, 0x3fe3b86b3ef5954d, 0x3fe34a885ffee20e,
+  0x3fe10cf818518316, 0x3fdfd03398e379aa, 0x3fdcad7cbbc1f150, 0x3fd9d5a8338f64ac,
+  0x3fe11ab7190834ec, 0xbc8e564ec80ab69d, 0x3ff4923c6c1c85f9, 0xbc84065d34f1ffc8,
+  0x3fe5fdb93dd01cca, 0x3fe977f95645ad0d, 0x3fe4f192bf0b342d, 0x3fe499333f885d93,
+  0x3fe27ae1cc8fc5b4, 0x3fe165a0dd388d7d, 0x3fdfc5c65f9e29b8, 0x3fdcf8a02247445e,
+  0x3fe19cd3fe8e405d, 0xbc84e480cd45d280, 0x3ff4d8d0eb72be19, 0x3c9c8844cae8f46c,
+  0x3fe6f2b4260ff666, 0x3fea87478649862e, 0x3fe6401d47bc4f02, 0x3fe6040f22382490,
+  0x3fe40b4f0f3b6c86, 0x3fe30c712b793388, 0x3fe1a16bd45fa50f, 0x3fe046d127100368,
+  0x3fe220b5ef047825, 0x3c5aed56b887b880, 0x3ff522770e66b77b, 0xbc766c9e645cad90,
+  0x3fe7f1fb2febe87c, 0x3feba791734dd99a, 0x3fe7a5da57505950, 0x3fe78dc95652b51a,
+  0x3fe5c201a7409986, 0x3fe4e187de5bc0bf, 0x3fe391bfaab2180d, 0x3fe24aba69fb919e,
+  0x3fe2a6709a74f289, 0x3c76e6d6c16fda54, 0x3ff56f502fc92525, 0x3c997998444d8f99,
+  0x3fe8fc33efcf6ee8, 0x3fecda06e4d046c2, 0x3fe924c5bac30959, 0x3fe9395a2f54b8a9,
+  0x3fe7a32f5ee6b7fe, 0x3fe6ea8b4481803b, 0x3fe5e0fb15706443, 0x3fe52b8f79223474,
+  0x3fe32e1889047ffd, 0xbc810b42227b05dc, 0x3ff5bf7fc4a90a5f, 0xbc8ef56af35f2334,
+  0x3fea120fa25b9d27, 0x3fee1ff1bf27dc7a, 0x3feabf0c6ebe7c84, 0x3feb0a0e344dcca1,
+  0x3fe9b394c82d6d92, 0x3fe92df01c07ca19, 0x3fe85e4454f9f603, 0x3fe7f2c5fceb9baf,
+  0x3fe3b7c3289ed6f3, 0xbc8c4afdb73a235c, 0x3ff6132b8281b79f, 0xbc644897f4a7f800,
+  0x3feb344c2e4c0ee1, 0x3fef7ab88f5fb32d, 0x3fec77121a78217b, 0x3fed03908f9f12c8,
+  0x3febf8847aa14637, 0x3febb30a76061319, 0x3feb0d579e580493, 0x3fea8b6c2f740502,
+  0x3fe44386db9ce5db, 0xbc8a7d46a949ff74, 0x3ff66a7b88ba0abc, 0x3c9e4e83833c1edf,
+  0x3fec63b53facfca9, 0x3ff075f0b0110229, 0x3fee4f77398a0cd1, 0x3fef29f6f04fdd2f,
+  0x3fee77fbf73d8c0a, 0x3fee822f08293392, 0x3fee2d96a6f21286, 0x3fee040e2218de9b,
+  0x3fe4d17b087b265d, 0xbc7885b417606a7a, 0x3ff6c59a8dc8e0e7, 0x3c6557c0e7237e50,
+  0x3feda1257f3d5e07, 0x3ff13a8a70703571, 0x3ff02590069404ba, 0x3ff0c0e78ab21331,
+  0x3ff09c5f195611b8, 0x3ff0d2742a301b60, 0x3ff0e5f58f0a59c7, 0x3ff11c32ef74e772,
+  0x3fe561b82ab7f990, 0x3c87a8c3a68866ff, 0x3ff724b6105c2f32, 0xbc996fe3a4606667,
+  0x3feeed87e93463bd, 0x3ff20c10f4d790a4, 0x3ff1369e386a9c7a, 0x3ff2081722a90b82,
+  0x3ff22137f9943bc4, 0x3ff2931166c10bf4, 0x3ff2d99a9ad2dd69, 0x3ff32ff66eb3c539,
+  0x3fe5f457e4f4812e, 0x3c8f71fc87c81ecb, 0x3ff787fe8ceaf2cb, 0x3c957fcb7297e67e,
+  0x3ff024eca3857f8f, 0x3ff2eb80b3e293ea, 0x3ff25ca8598e6dcc, 0x3ff36d617f4eeccb,
+  0x3ff3ced9fd26676b, 0x3ff4892c2b0044ba, 0x3ff51e7bfe9e2cfd, 0x3ff5beb513a15390,
+  0x3fe6897514751db6, 0x3c7439b49a93966a, 0x3ff7efa7b82648a7, 0x3c872b9ebc08a8f4,
+  0x3ff0db94e8315270, 0x3ff3d9ed60257494, 0x3ff3999fcbea17ee, 0x3ff4f3f49ddedc20,
+  0x3ff5aa2b045046de, 0x3ff6bbf167a3922f, 0x3ff7a6dcaf90422b, 0x3ff87f91912a2f9b,
+  0x3fe7212be621be6d, 0x3c8ad523b3ed7499, 0x3ff85be8becbb024, 0xbc7f872edaf3dcb0,
+  0x3ff19b4f7bd631a2, 0x3ff4d8845c8f3895, 0x3ff4efaad7d3a7dc, 0x3ff69f60da624bb9,
+  0x3ff7b8b960e4b965, 0x3ff9339d3a2dd47c, 0x3ffa882e4e569c46, 0x3ffbc70346f757a5,
+  0x3fe7bb99ed2990cf, 0xbc8aa75467c6e74d, 0x3ff8ccfc8b6a0058, 0x3c91b9be6d1a88b1,
+  0x3ff264bab3e8c38b, 0x3ff5e88f7cc1e6cc, 0x3ff6612b1bc6cedd, 0x3ff873a64dacc55d,
+  0x3ffa00d58227fb64, 0x3ffbf9ab14a0cff4, 0x3ffdf1559a3c729a, 0x400003d1cec76640,
+  0x3fe858de3b716571, 0x3c8c682361f106a6, 0x3ff9432212bc3086, 0xbc6a606451c64580,
+  0x3ff338819c6a57dc, 0x3ff70b781bb419c1, 0x3ff7f0c4dd9661ca, 0x3ffa754432281972,
+  0x3ffc89b2195406cb, 0x3fff1911e8a478fc, 0x4000da65028287d0, 0x400240e7454b2d2f,
+  0x3fe8f9197bf85eeb, 0xbc778bf5ab5a34a0, 0x3ff9be9ca751119d, 0xbc81c8146daac3e2,
+  0x3ff4175d31199a7c, 0x3ff842ca94802b86, 0x3ff9a1675f923f12, 0x3ffca94aa6932f3f,
+  0x3fff5b8289074a87, 0x40014f3ab8e61629, 0x40030c477000603c, 0x4005031c5997b2ae,
+  0x3fe99c6e0f634394, 0x3c81a7717f5692d7, 0x3ffa3fb4554dd59e, 0x3c8ab97763864828,
+  0x3ff50215b95fd89d, 0x3ff9903a2b195892, 0x3ffb765661c6d2d3, 0x3fff156f3568025a,
+  0x40013fd3a3814585, 0x40034c3f5fa855bd, 0x4005913147ec33a3, 0x400834583d7e73ab,
+  0x3fea43002ae42850, 0xbc7a6dabf4d3da40, 0x3ffac6b647332e92, 0xbc54f995ff4714e0,
+  0x3ff5f9844b6261cb, 0x3ffaf5a574c30016, 0x3ffd7334fe8f1f90, 0x4000e0124dbb569b,
+  0x4003006e2d30ebb6, 0x40058c1800faf78b, 0x40086a0141c1b6c1, 0x400bcb4a23f09352,
+  0x3feaecf5f9ba35a6, 0x3c45b61bfd88c310, 0x3ffb53f534aa68ab, 0xbc96582cd0b5e107,
+  0x3ff6fe947b408adb, 0x3ffc751b52a8765c, 0x3fff9c1219c3a319, 0x4002585b2f7c1cf8,
+  0x4004f5b85fda3dc6, 0x400818a7fe345770, 0x400ba7f973c6ba98, 0x400fc509e8033b1c,
+  0x3feb9a77c18c1af2, 0x3c76fc8b2ca72f9c, 0x3ffbe7c9dc81bf08, 0x3c96ac51208faab3,
+  0x3ff812463c417ca5, 0x3ffe10e093e69d3c, 0x4000fabb51cd778d, 0x4003f7b4724e8132,
+  0x400726c428ed9e81, 0x400afd7179640fea, 0x400f739fa22bb6df, 0x40125d8b00b0e542,
+  0x3fec4bb009e77983, 0xbc52f33ff282d930, 0x3ffc82938b25f752, 0x3c5d5c4beaa457f0,
+  0x3ff935affa8dcb0f, 0x3fffcb7657d14c9a, 0x4002423afdf86606, 0x4005c2cf68cf2eb4,
+  0x40099bb6a7193d88, 0x400e47eafb1677a2, 0x4011de565634bafa, 0x401518e164a2e235,
+  0x3fed00cbc7384d2e, 0x3c78dcbaa02d27fa, 0x3ffd24b8af13dc2b, 0x3c847f7865e203ae,
+  0x3ffa6a00f50d393b, 0x4000d3d0a6abd8d0, 0x4003a760685a2aa6, 0x4007bf0259d4f56d,
+  0x400c5df35e341e45, 0x401103e6fd7a73f3, 0x4014687891995a83, 0x40188e1ee774c79e,
+  0x3fedb9fa89953fcf, 0x3c2bd336c6a7f300, 0x3ffdcea77cef6cb2, 0x3c914b02978f897f,
+  0x3ffbb083e0278577, 0x4001d438f8a1fd4a, 0x40052d5d715b855c, 0x4009f2620c24b283,
+  0x400f78575cf627a9, 0x401327cb455e4ca2, 0x4017495df67e600e, 0x401c516118cbd47c,
+  0x3fee776eafc91706, 0x3c8915f0e9d0ad36, 0x3ffe80d6a529a78a, 0xbc9435330a0036ce,
+  0x3ffd0aa1db7f5cc5, 0x4002e8a6f969493c, 0x4006d7ca184a4a3a, 0x400c63dfbe03c41c,
+  0x40117bbaf0880321, 0x40159a7a275d188a, 0x401ab0e4803ab7f7, 0x402081b3923bde74,
+  0x3fef395d9f0e3c92, 0xbc547d37ad5dac58, 0x3fff3bc61d620fd6, 0xbc664ceb716ffe10,
+  0x3ffe79e5c6520110, 0x400412fd76798965, 0x4008aab30f9b6b65, 0x400f1b6c611f8eaa,
+  0x401374f5b517e7f5, 0x401868c0b9a661a1, 0x401e94f51af346c9, 0x402329477f9475e0,
+  0x3ff0000000000000, 0xbb06d60be3000000, 0x4000000000000000, 0x3b83115517980000,
+  0x4000000000000000, 0x4005555555555555, 0x400aaaaaaaaaad1b, 0x40111111111149c7,
+  0x4015b05b038a97fc, 0x401ba1b9fd7b5591, 0x402196f570d4a229, 0x4026680d968ee716,
+  0x3fef395d9f0e3c92, 0xbc547d37ad5dac58, 0xbfff3bc61d620fd6, 0x3c664ceb716ffe10,
+  0x3ffe79e5c6520110, 0xc00412fd76798965, 0x4008aab30f9b6b65, 0xc00f1b6c611f8eaa,
+  0x401374f5b517e7f5, 0xc01868c0b9a661a1, 0x401e94f51af346c9, 0xc02329477f9475e0,
+  0x3fee776eafc91706, 0x3c8915f0e9d0ad36, 0xbffe80d6a529a78a, 0x3c9435330a0036ce,
+  0x3ffd0aa1db7f5cc5, 0xc002e8a6f969493c, 0x4006d7ca184a4a3a, 0xc00c63dfbe03c41c,
+  0x40117bbaf0880321, 0xc0159a7a275d188a, 0x401ab0e4803ab7f7, 0xc02081b3923bde74,
+  0x3fedb9fa89953fcf, 0x3c2bd336c6a7f300, 0xbffdcea77cef6cb2, 0xbc914b02978f897f,
+  0x3ffbb083e0278577, 0xc001d438f8a1fd4a, 0x40052d5d715b855c, 0xc009f2620c24b283,
+  0x400f78575cf627a9, 0xc01327cb455e4ca2, 0x4017495df67e600e, 0xc01c516118cbd47c,
+  0x3fed00cbc7384d2e, 0x3c78dcbaa02d27fa, 0xbffd24b8af13dc2b, 0xbc847f7865e203ae,
+  0x3ffa6a00f50d393b, 0xc000d3d0a6abd8d0, 0x4003a760685a2aa6, 0xc007bf0259d4f56d,
+  0x400c5df35e341e45, 0xc01103e6fd7a73f3, 0x4014687891995a83, 0xc0188e1ee774c79e,
+  0x3fec4bb009e77983, 0xbc52f33ff282d930, 0xbffc82938b25f752, 0xbc5d5c4beaa457f0,
+  0x3ff935affa8dcb0f, 0xbfffcb7657d14c9a, 0x4002423afdf86606, 0xc005c2cf68cf2eb4,
+  0x40099bb6a7193d88, 0xc00e47eafb1677a2, 0x4011de565634bafa, 0xc01518e164a2e235,
+  0x3feb9a77c18c1af2, 0x3c76fc8b2ca72f9c, 0xbffbe7c9dc81bf08, 0xbc96ac51208faab3,
+  0x3ff812463c417ca5, 0xbffe10e093e69d3c, 0x4000fabb51cd778d, 0xc003f7b4724e8132,
+  0x400726c428ed9e81, 0xc00afd7179640fea, 0x400f739fa22bb6df, 0xc0125d8b00b0e542,
+  0x3feaecf5f9ba35a6, 0x3c45b61bfd88c310, 0xbffb53f534aa68ab, 0x3c96582cd0b5e107,
+  0x3ff6fe947b408adb, 0xbffc751b52a8765c, 0x3fff9c1219c3a319, 0xc002585b2f7c1cf8,
+  0x4004f5b85fda3dc6, 0xc00818a7fe345770, 0x400ba7f973c6ba98, 0xc00fc509e8033b1c,
+  0x3fea43002ae42850, 0xbc7a6dabf4d3da40, 0xbffac6b647332e92, 0x3c54f995ff4714e0,
+  0x3ff5f9844b6261cb, 0xbffaf5a574c30016, 0x3ffd7334fe8f1f90, 0xc000e0124dbb569b,
+  0x4003006e2d30ebb6, 0xc0058c1800faf78b, 0x40086a0141c1b6c1, 0xc00bcb4a23f09352,
+  0x3fe99c6e0f634394, 0x3c81a7717f5692d7, 0xbffa3fb4554dd59e, 0xbc8ab97763864828,
+  0x3ff50215b95fd89d, 0xbff9903a2b195892, 0x3ffb765661c6d2d3, 0xbfff156f3568025a,
+  0x40013fd3a3814585, 0xc0034c3f5fa855bd, 0x4005913147ec33a3, 0xc00834583d7e73ab,
+  0x3fe8f9197bf85eeb, 0xbc778bf5ab5a34a0, 0xbff9be9ca751119d, 0x3c81c8146daac3e2,
+  0x3ff4175d31199a7c, 0xbff842ca94802b86, 0x3ff9a1675f923f12, 0xbffca94aa6932f3f,
+  0x3fff5b8289074a87, 0xc0014f3ab8e61629, 0x40030c477000603c, 0xc005031c5997b2ae,
+  0x3fe858de3b716571, 0x3c8c682361f106a6, 0xbff9432212bc3086, 0x3c6a606451c64580,
+  0x3ff338819c6a57dc, 0xbff70b781bb419c1, 0x3ff7f0c4dd9661ca, 0xbffa754432281972,
+  0x3ffc89b2195406cb, 0xbfff1911e8a478fc, 0x4000da65028287d0, 0xc00240e7454b2d2f,
+  0x3fe7bb99ed2990cf, 0xbc8aa75467c6e74d, 0xbff8ccfc8b6a0058, 0xbc91b9be6d1a88b1,
+  0x3ff264bab3e8c38b, 0xbff5e88f7cc1e6cc, 0x3ff6612b1bc6cedd, 0xbff873a64dacc55d,
+  0x3ffa00d58227fb64, 0xbffbf9ab14a0cff4, 0x3ffdf1559a3c729a, 0xc00003d1cec76640,
+  0x3fe7212be621be6d, 0x3c8ad523b3ed7499, 0xbff85be8becbb024, 0x3c7f872edaf3dcb0,
+  0x3ff19b4f7bd631a2, 0xbff4d8845c8f3895, 0x3ff4efaad7d3a7dc, 0xbff69f60da624bb9,
+  0x3ff7b8b960e4b965, 0xbff9339d3a2dd47c, 0x3ffa882e4e569c46, 0xbffbc70346f757a5,
+  0x3fe6897514751db6, 0x3c7439b49a93966a, 0xbff7efa7b82648a7, 0xbc872b9ebc08a8f4,
+  0x3ff0db94e8315270, 0xbff3d9ed60257494, 0x3ff3999fcbea17ee, 0xbff4f3f49ddedc20,
+  0x3ff5aa2b045046de, 0xbff6bbf167a3922f, 0x3ff7a6dcaf90422b, 0xbff87f91912a2f9b,
+  0x3fe5f457e4f4812e, 0x3c8f71fc87c81ecb, 0xbff787fe8ceaf2cb, 0xbc957fcb7297e67e,
+  0x3ff024eca3857f8f, 0xbff2eb80b3e293ea, 0x3ff25ca8598e6dcc, 0xbff36d617f4eeccb,
+  0x3ff3ced9fd26676b, 0xbff4892c2b0044ba, 0x3ff51e7bfe9e2cfd, 0xbff5beb513a15390,
+  0x3fe561b82ab7f990, 0x3c87a8c3a68866ff, 0xbff724b6105c2f32, 0x3c996fe3a4606667,
+  0x3feeed87e93463bd, 0xbff20c10f4d790a4, 0x3ff1369e386a9c7a, 0xbff2081722a90b82,
+  0x3ff22137f9943bc4, 0xbff2931166c10bf4, 0x3ff2d99a9ad2dd69, 0xbff32ff66eb3c539,
+  0x3fe4d17b087b265d, 0xbc7885b417606a7a, 0xbff6c59a8dc8e0e7, 0xbc6557c0e7237e50,
+  0x3feda1257f3d5e07, 0xbff13a8a70703571, 0x3ff02590069404ba, 0xbff0c0e78ab21331,
+  0x3ff09c5f195611b8, 0xbff0d2742a301b60, 0x3ff0e5f58f0a59c7, 0xbff11c32ef74e772,
+  0x3fe44386db9ce5db, 0xbc8a7d46a949ff74, 0xbff66a7b88ba0abc, 0xbc9e4e83833c1edf,
+  0x3fec63b53facfca9, 0xbff075f0b0110229, 0x3fee4f77398a0cd1, 0xbfef29f6f04fdd2f,
+  0x3fee77fbf73d8c0a, 0xbfee822f08293392, 0x3fee2d96a6f21286, 0xbfee040e2218de9b,
+  0x3fe3b7c3289ed6f3, 0xbc8c4afdb73a235c, 0xbff6132b8281b79f, 0x3c644897f4a7f800,
+  0x3feb344c2e4c0ee1, 0xbfef7ab88f5fb32d, 0x3fec77121a78217b, 0xbfed03908f9f12c8,
+  0x3febf8847aa14637, 0xbfebb30a76061319, 0x3feb0d579e580493, 0xbfea8b6c2f740502,
+  0x3fe32e1889047ffd, 0xbc810b42227b05dc, 0xbff5bf7fc4a90a5f, 0x3c8ef56af35f2334,
+  0x3fea120fa25b9d27, 0xbfee1ff1bf27dc7a, 0x3feabf0c6ebe7c84, 0xbfeb0a0e344dcca1,
+  0x3fe9b394c82d6d92, 0xbfe92df01c07ca19, 0x3fe85e4454f9f603, 0xbfe7f2c5fceb9baf,
+  0x3fe2a6709a74f289, 0x3c76e6d6c16fda54, 0xbff56f502fc92525, 0xbc997998444d8f99,
+  0x3fe8fc33efcf6ee8, 0xbfecda06e4d046c2, 0x3fe924c5bac30959, 0xbfe9395a2f54b8a9,
+  0x3fe7a32f5ee6b7fe, 0xbfe6ea8b4481803b, 0x3fe5e0fb15706443, 0xbfe52b8f79223474,
+  0x3fe220b5ef047825, 0x3c5aed56b887b880, 0xbff522770e66b77b, 0x3c766c9e645cad90,
+  0x3fe7f1fb2febe87c, 0xbfeba791734dd99a, 0x3fe7a5da57505950, 0xbfe78dc95652b51a,
+  0x3fe5c201a7409986, 0xbfe4e187de5bc0bf, 0x3fe391bfaab2180d, 0xbfe24aba69fb919e,
+  0x3fe19cd3fe8e405d, 0xbc84e480cd45d280, 0xbff4d8d0eb72be19, 0xbc9c8844cae8f46c,
+  0x3fe6f2b4260ff666, 0xbfea87478649862e, 0x3fe6401d47bc4f02, 0xbfe6040f22382490,
+  0x3fe40b4f0f3b6c86, 0xbfe30c712b793388, 0x3fe1a16bd45fa50f, 0xbfe046d127100368,
+  0x3fe11ab7190834ec, 0xbc8e564ec80ab69d, 0xbff4923c6c1c85f9, 0x3c84065d34f1ffc8,
+  0x3fe5fdb93dd01cca, 0xbfe977f95645ad0d, 0x3fe4f192bf0b342d, 0xbfe499333f885d93,
+  0x3fe27ae1cc8fc5b4, 0xbfe165a0dd388d7d, 0x3fdfc5c65f9e29b8, 0xbfdcf8a02247445e,
+  0x3fe09a4c59bd0d4d, 0xbc450cd27b353170, 0xbff44e9a2ca97a15, 0xbc94d9d3519d37bd,
+  0x3fe5126f9fd8d869, 0xbfe8788eedc4e0e8, 0x3fe3b86b3ef5954d, 0xbfe34a885ffee20e,
+  0x3fe10cf818518316, 0xbfdfd03398e379aa, 0x3fdcad7cbbc1f150, 0xbfd9d5a8338f64ac,
+  0x3fe01b819b5a7cf7, 0x3c80bfd22b8be615, 0xbff40dcca00eca93, 0x3c669b68050d3f38,
+  0x3fe430465b55c68e, 0xbfe78806185b064a, 0x3fe292ff3e5ace8b, 0xbfe215a423be1a24,
+  0x3fdf7c6d235a0c46, 0xbfdd1ee1d26d6151, 0x3fda40df11d0654d, 0xbfd8b81b6aa1cb44,
+  0x3fdf3c8ad985d9ee, 0x3c45697f30ee9f88, 0xbff3cfb7f20fb0c3, 0x3c6d5a37e6cb4c08,
+  0x3fe356b5a1d9ca2e, 0xbfe6a5708569c6d5, 0x3fe17fcb4717aea4, 0xbfe0f857f61ce69b,
+  0x3fdd174043206796, 0xbfdaaf9c8474e15b, 0x3fd78c5062a2ed98, 0xbfd52993df283202,
+  0x3fde450e0d273e7a, 0x3c7415293c398e72, 0xbff39441eba90f3d, 0xbc9426bf92b35fe1,
+  0x3fe2853e13fbb79e, 0xbfe5cff2190593dc, 0x3fe07d6c7d6037dd, 0xbfdfe1557f6777dd,
+  0x3fdae5062f5c084f, 0xbfd87b684851a563, 0x3fd589b737270772, 0xbfd40e31d1855410,
+  0x3fdd506c82a2c800, 0x3c6e1981ecf32fb4, 0xbff35b51d9988589, 0xbc704406c30587e8,
+  0x3fe1bb681d0be882, 0xbfe506bf6624d8e1, 0x3fdf153b085fe1c1, 0xbfddf9a6a3f1abb3,
+  0x3fd8e0f3a8a22d01, 0xbfd67c4251823091, 0x3fd361030d6ef741, 0xbfd13e3e35707297,
+  0x3fdc5e87185e67b6, 0x3c4ff58269338698, 0xbff324d074d1d6ba, 0x3c7f952b9ba8f870,
+  0x3fe0f8c35c7247a6, 0xbfe4491c4dcabf7c, 0x3fdd4c6768b99d9f, 0xbfdc3666ecf947e7,
+  0x3fd706b4a64c876e, 0xbfd4acb4770c4c6f, 0x3fd192ed45a6dc03, 0xbfcebeae56e41672,
+  0x3fdb6f3fc8c61e5b, 0xbc6a1a758c7302b4, 0xbff2f0a7ccb9caa4, 0xbc9cb4b887f7d523,
+  0x3fe03ce61b6a9e45, 0xbfe3965abf5ccfa3, 0x3fdb9e39396b6db3, 0xbfda94a7196245d8,
+  0x3fd55269a2aae692, 0xbfd307f93afa4057, 0x3fcf9662a33c8a35, 0xbfc9e181d202929d,
+  0x3fda827999fcef32, 0x3c708b2caf897fc1, 0xbff2bec333018867, 0x3c808b37491e31e0,
+  0x3fdf0ed99bed9b2e, 0xbfe2edd996c125e6, 0x3fda08b78635655d, 0xbfd911bd4b44ed28,
+  0x3fd3c09308289619, 0xbfd189c0c25babe1, 0x3fccd083aaaab736, 0xbfc8082d4642b952,
+  0x3fd998188e816bf0, 0x3c73dc16ef895abf, 0xbff28f0f2900dbcd, 0x3c92c2e342fc8786,
+  0x3fddaff33bf96243, 0xbfe24f039543fbfb, 0x3fd88a113e6af942, 0xbfd7ab3e1bdfd7d6,
+  0x3fd24e0d3e08090a, 0xbfd02e46b07143ca, 0x3fca4b7260816551, 0xbfc6004398fa6456,
+  0x3fd8b00196b3d022, 0xbc6732772445acce, 0xbff261794e70f0cb, 0x3c96d70f8e374254,
+  0x3fdc5c67ff403b46, 0xbfe1b94e7298952a, 0x3fd7209991168ca2, 0xbfd65ef672b49f56,
+  0x3fd0f80209e70902, 0xbfcde44a3403a061, 0x3fc8160964601b4c, 0xbfc4d945ed3b4b90,
+  0x3fd7ca1a832d0f84, 0xbc7ee4e0a996c09f, 0xbff235f0516bdace, 0xbc9ee94319f900fb,
+  0x3fdb13909c026979, 0xbfe12c3a0394cd24, 0x3fd5cac4a47497c2, 0xbfd52ae608137728,
+  0x3fcf77c49d95e128, 0xbfcba4b47ed4a199, 0x3fc5f755ca5f84fa, 0xbfc337ab99f9740b,
+  0x3fd6e649f7d78649, 0x3c678e90ee959046, 0xbff20c63df97c1a3, 0x3c910d81ef2490b5,
+  0x3fd9d4cedf38dfa8, 0xbfe0a74f7488d81e, 0x3fd487249eef0901, 0xbfd40d3a7f926911,
+  0x3fcd2ebaf997cc11, 0xbfc9986c0e2628f6, 0x3fc3cf494e72af7c, 0xbfc0306681184f6a,
+  0x3fd604775fbb27df, 0x3c6ac7816cad46d6, 0xbff1e4c49866d2d7, 0xbc99ec0dd0c28de5,
+  0x3fd89f8d033946b3, 0xbfe02a20954f5840, 0x3fd35466f8d1eaed, 0xbfd3044b08c94850,
+  0x3fcb10b1cb06aeb4, 0xbfc7ba8714772d4f, 0x3fc255e711332e1f, 0xbfc039990424dc46,
+  0x3fd5248ae1701b17, 0x3c7be97716c4fe56, 0xbff1bf04005723cd, 0x3c82d0b3c5288a26,
+  0x3fd7733d1300256a, 0xbfdf688e6acb7e09, 0x3fd231520ee777e2, 0xbfd20e94769f4b14,
+  0x3fc919e0d1d7d394, 0xbfc606d0b61860ff, 0x3fc09a37660561fe, 0xbfbc14e8ecac4355,
+  0x3fd4466d542bac92, 0xbc704fe9f2d4661e, 0xbff19b14751f8ba2, 0xbc4938d101f8bf80,
+  0x3fd64f5859017086, 0xbfde8ac91d15b145, 0x3fd11cc2ef42afba, 0xbfd12ab5c09fa23e,
+  0x3fc746d2b72435ed, 0xbfc479629d1d66bf, 0x3fbdf29c47df9886, 0xbfb709ded72e4992,
+  0x3fd36a08355c63dc, 0xbc6d704bd9555842, 0xbff178e922b82ab6, 0xbc8b712a8ea0c9a0,
+  0x3fd5335ed87ab0bb, 0xbfddba4179143126, 0x3fd015ab59f24450, 0xbfd0576ce1a09ec8,
+  0x3fc594628f43a7b7, 0xbfc30eb7317772f0, 0x3fbba1bce188cbfe, 0xbfb73de412fb8318,
+  0x3fd28f459ecad74d, 0x3c303331e39c9b90, 0xbff15875f92edbdf, 0xbc89d7217f2595ec,
+  0x3fd41ed6d059fff9, 0xbfdcf65481fcd391, 0x3fce361fe086538c, 0xbfcf27281366e254,
+  0x3fc3ffb94209c052, 0xbfc1c3cf55836b4d, 0x3fb8d12c4fafd2cb, 0xbfb2666b87124351,
+  0x3fd1b6103d3597e9, 0x3c6cbda114bcd1ba, 0xbff139afa3392e16, 0xbc93b4b533b0ca14,
+  0x3fd3114c46e2aedd, 0xbfdc3e6b23eee3e0, 0x3fcc580d1b9a972c, 0xbfcdbc3e359b9082,
+  0x3fc28639555f0f55, 0xbfc095cb4031918d, 0x3fb6ba59aa9e472a, 0xbfb1609d21c79523,
+  0x3fd0de53475f3b3c, 0x3c67b358ba944920, 0xbff11c8b7d76c7ee, 0x3c7751ba107bbb70,
+  0x3fd20a509d4bb6af, 0xbfdb91f96511c1a7, 0x3fca8f698daef1b0, 0xbfcc6c32ce310571,
+  0x3fc125844a04dc7c, 0xbfbf0470c57c34a8, 0x3fb4b563b5c54cb4, 0xbfae8c5ad943468f,
+  0x3fd007fa758626ae, 0x3c65a6dbbad9b760, 0xbff100ff8e583bec, 0x3c82cf01c4a803ec,
+  0x3fd1097a2aa570e1, 0xbfdaf07da8c9eb98, 0x3fc8da9d10c212ae, 0xbfcb354755dce6aa,
+  0x3fbfb6d8a5263e45, 0xbfbd0d8f37555e25, 0x3fb36270fdc67a99, 0xbfb26e59d4aa320c,
+  0x3fce65e3f27c9f2a, 0x3c6f63631402c2c0, 0xbff0e7027e9f60e5, 0x3c9c0eca55781285,
+  0x3fd00e63dd639a34, 0xbfda598003747b40, 0x3fc73829ac8449ee, 0xbfca15e476ad59bd,
+  0x3fbd4bee5bdec5e2, 0xbfbb4323c3de7806, 0x3fb191befacdaca2, 0xbfb018541d2b770d,
+  0x3fccbe4ceb4b4cf2, 0x3c64a5bf44c5c8f4, 0xbff0ce8b926f364a, 0xbc69647e31712090,
+  0x3fce3159c5ed3a2f, 0xbfd9cc919d41f684, 0x3fc5a6a948d828f6, 0xbfc90c96c907ad23,
+  0x3fbb069f7a667804, 0xbfb9a171a9ded674, 0x3fafd5570b808886, 0xbfac227d6a1da8c9,
+  0x3fcb1909efd8b762, 0x3c58448ad3f34722, 0xbff0b792a2e23c70, 0xbc7eab3dbed7ab18,
+  0x3fcc4ff0a9d74f52, 0xbfd9494c22ee00b3, 0x3fc424cb90d376d1, 0xbfc8180be4dd360b,
+  0x3fb8e391207acba2, 0xbfb8253ef9d5839e, 0x3facaa5a1b78dcb4, 0xbfa6a84259ca9c27,
+  0x3fc975f5e0553158, 0x3c2ef5a83960f910, 0xbff0a210181ef62a, 0xbc9f19f0e6d4c075,
+  0x3fca77d9d62ca5f8, 0xbfd8cf51433258fc, 0x3fc2b15401766a46, 0xbfc7370fc0212b06,
+  0x3fb6dfaaf303a2bf, 0xbfb6cb96e7dac7fb, 0x3fa9e4cefa1f2ed4, 0xbfa3a9d8b587205c,
+  0x3fc7d4ec54fb5968, 0x3c4fb9241c3a6398, 0xbff08dfce3e305ca, 0xbc7b3a5513c75290,
+  0x3fc8a86964a17951, 0xbfd85e4a37f12b17, 0x3fc14b181f8c3f03, 0xbfc6688a5214dd12,
+  0x3fb4f81169671f53, 0xbfb591d61862b204, 0x3fa7bed54ba3e905, 0xbfa591c6ba82a572,
+  0x3fc635c990ce0d36, 0xbc59deb847ca06de, 0xbff07b527c7e0513, 0xbc684a9dd35207b8,
+  0x3fc6e0f98ed00c1c, 0xbfd7f5e75a2d6099, 0x3fbfe1fba164947c, 0xbfc5ab7d74fb2b48,
+  0x3fb32a2196639761, 0xbfb475b85f00916b, 0x3fa5a0d33829ffae, 0xbfa52d7a63d0ae7f,
+  0x3fc4986a74cf4e57, 0x3c69ab2fa9151d43, 0xbff06a0ad835d7d7, 0x3c75b0e73e7cb974,
+  0x3fc520ea2ba6a09e, 0xbfd795dfbfffb631, 0x3fbd43f3a7cd1e33, 0xbfc4ff03008849b9,
+  0x3fb17367997abfe3, 0xbfb3751d1251ac89, 0x3fa396d4d378e78b, 0xbfa56eb6cea4f92a,
+  0x3fc2fcac73a60640, 0x3c52cfb4bd8d6dde, 0xbff05a20690eccd6, 0xbc8551fe4ea930c4,
+  0x3fc367a033b52f51, 0xbfd73df0e3cd24d7, 0x3fbaba1cac8bda1b, 0xbfc4624b17371992,
+  0x3fafa337f5c03980, 0xbfb28e3526af814e, 0x3fa159e4032852bf, 0xbfa09dc25d85925b,
+  0x3fc1626d85a91e70, 0xbc5007ba54fe1680, 0xbff04b8e18f269a7, 0xbc9f67a6c6acfb42,
+  0x3fc1b4854bb2b138, 0xbfd6edde5416f720, 0x3fb842934209645b, 0xbfc3d49aa2bbda21,
+  0x3fac8535a8db0a52, 0xbfb1bf2f7a38d391, 0x3f9fbd96f7858f77, 0xbfa5703248172c7e,
+  0x3fbf93183a8db9e9, 0xbc41220dd6c94c58, 0xbff03e4f46303dcd, 0xbc7de83c086495c8,
+  0x3fc00707549d7eba, 0xbfd6a5716b4ee505, 0x3fb5db89bba76448, 0xbfc35549fa4355f5,
+  0x3fa988d2a2499d41, 0xbfb106d1843b9399, 0x3f9b3c08531a53f7, 0xbf97f01c02539c47,
+  0x3fbc63ce377fc802, 0xbc543faaa2e0a0d5, 0xbff0325fc0548fdf, 0xbc85ecfeb6872866,
+  0x3fbcbd3001c956b6, 0xbfd664790f29ffd9, 0x3fb38345dea46164, 0xbfc2e3c3b10a3207,
+  0x3fa6aa45c27d767d, 0xbfb0638894532447, 0x3f986261e418676f, 0xbf9cbc6e8869d602,
+  0x3fb936bb8c5b2da2, 0x3c587d02da1eae3b, 0xbff027bbc55126bc, 0x3c937f5f426397e9,
+  0x3fb97558dc230b9b, 0xbfd62ac976fc4987, 0x3fb1381eb623d250, 0xbfc27f838740aa56,
+  0x3fa3e609fd9f6487, 0xbfafa8bbb7b5f830, 0x3f94f74027748e7f, 0xbf9638e5b5752cd8,
+  0x3fb60b9f7597fdec, 0x3c3d22ac5e99fff0, 0xbff01e5ffef4d8e0, 0x3c86380b1a0a3e06,
+  0x3fb6357984e1249b, 0xbfd5f83bf8b4ab4b, 0x3fadf0f50cfec7c1, 0xbfc228157d8061e5,
+  0x3fa138c0e309a366, 0xbfaeb08639500c2d, 0x3f91ecaf98b7590e, 0xbf90c6e46e9aeb92,
+  0x3fb2e239ccff3831, 0x3c587a2c6b45141c, 0xbff0164980aeee37, 0xbc8fbddc9eca0596,
+  0x3fb2fc879c81122e, 0xbfd5ccaedc1dce80, 0x3fa98599b7576f2f, 0xbfc1dd15064bedb4,
+  0x3f9d3e6d8395e655, 0xbfaddc98df843da9, 0x3f8ed5fade246e1b, 0xbf98882571376200,
+  0x3faf7495ea3f3783, 0xbc407ea98f586176, 0xbff00f75c59bbd8d, 0x3c19408ce6d17a00,
+  0x3faf92fabfd0b79c, 0xbfd5a80534143be2, 0x3fa52b295e5d679f, 0xbfc19e2c5451b15c,
+  0x3f982cba3e7f6e30, 0xbfad2bbd9626a8c7, 0x3f895982e36e2e84, 0xbf96928bde36718d,
+  0x3fa927278a3b1162, 0x3bfad9b08721ace0, 0xbff009e2aed8470b, 0xbc8a2713edfa4462,
+  0x3fa936b1ec652163, 0xbfd58a26bd6d3e25, 0x3fa0deb5447062dc, 0xbfc16b13c42b2751,
+  0x3f933680467172fd, 0xbfac9cb016ea8f74, 0x3f83c95132d2098f, 0xbf908c7446887df9,
+  0x3fa2dbaae9a05db0, 0xbc43753d65afa875, 0xbff0058e821ae183, 0x3c94ce9930807266,
+  0x3fa2e23785eeb4a7, 0xbfd572ffc354713d, 0x3f993abd2267e70c, 0xbfc143915f47b7a6,
+  0x3f8cac0c0a6a1f49, 0xbfac2e3fff0e67c3, 0x3f7e630cd506bbc5, 0xbf9bf995a1c3847b,
+  0x3f992346247a91f0, 0xbbf13b609d6ad0f0, 0xbff00277e88f6122, 0x3c47f5cc67066760,
+  0x3f992726f0f98d81, 0xbfd5628108efc23b, 0x3f90c8a6064f19a2, 0xbfc1277876f09dc8,
+  0x3f830b7d82f51495, 0xbfabe00afff793f8, 0x3f73d25958065669, 0xbf955ff8f3e9aece,
+  0x3f89224e047e368e, 0xbc1a3daa43f2b094, 0xbff0009dedf56c68, 0x3c914d34616171ba,
+  0x3f8923461ae96ddc, 0xbfd5589fb823068d, 0x3f80c326dc978a39, 0xbfc116a95774629b,
+  0x3f7300cac9f32e87, 0xbfabb14a67175614, 0x3f63c794d6f8161d, 0xbf952f10a07bc1d9
+];
+
+// x - k pi/128 as y + y_low for |x| < 1647099 with k in k_out, within 2^-111.7 |k| + 2^-103 |y|
+@inline fn reduce_pair(x: float64, low_out: float64*, k_out: int64*) -> float64 {
+  var bits: int64 = __mtl_f64_bits(x);
+  var half: float64 = __mtl_f64_from_bits((bits & (int64)0x8000000000000000) | 0x3FE0000000000000);
+  var k: int64 = (int64)(x * 40.74366543152521 + half);
+  var steps: float64 = (float64)k;
+  // x and k pi/128 high are multiples of 2^-59 when k is not 0, so the difference is exact
+  var reduced: float64 = __mtl_fma(steps, -0.02454369260617026, x);
+  var y: float64 = __mtl_fma(steps, -9.567553118338697e-19, reduced);
+  *low_out = __mtl_fma(steps, -9.567553118338697e-19, reduced - y);
+  *k_out = k;
+  return y;
+}
+
+// sin y - y by taylor terms to y^7 for |y| <= 0.01228
+@inline fn sine_part(y: float64, square: float64) -> float64 {
+  var inner: float64 = __mtl_fma(square, -0.0001984126984126984, 0.008333333333333333);
+  return (y * square) * __mtl_fma(square, inner, -0.16666666666666666);
+}
+
+// cos y - 1 by taylor terms to y^8 for |y| <= 0.01228
+@inline fn cosine_part(square: float64) -> float64 {
+  var inner: float64 = __mtl_fma(square, 2.48015873015873e-05, -0.001388888888888889);
+  return square * __mtl_fma(square, __mtl_fma(square, inner, 0.041666666666666664), -0.5);
+}
+
+// sin(j pi/128 + y + y_low) as high + low for |y| <= 0.01228 from sine_part and cosine_part
+@inline fn turned_pair(
+  j: int64,
+  y: float64,
+  y_low: float64,
+  sine: float64,
+  cosine: float64,
+  low_out: float64*
+) -> float64 {
+  var at: int64 = (j & 255) * 2;
+  var turned: int64 = ((j + 64) & 255) * 2;
+  var sine_high: float64 = __mtl_f64_from_bits((int64)SINE_STEPS[at]);
+  var sine_low: float64 = __mtl_f64_from_bits((int64)SINE_STEPS[at + 1]);
+  var cosine_high: float64 = __mtl_f64_from_bits((int64)SINE_STEPS[turned]);
+  var cosine_low: float64 = __mtl_f64_from_bits((int64)SINE_STEPS[turned + 1]);
+  var product: float64 = cosine_high * y;
+  var high: float64 = sine_high + product;
+  var tail: float64 = __mtl_fma(
+    cosine_high,
+    sine + y_low,
+    __mtl_fma(sine_high, __mtl_fma(-y, y_low, cosine), __mtl_fma(cosine_low, y, sine_low))
+  );
+  // sine_high is 0 or at least sin(pi/128) > |product|, so the sum's error is one rounding
+  *low_out = ((sine_high - high) + product) + (__mtl_fma(cosine_high, y, -product) + tail);
+  return high;
+}
+
+// sin(x + turns pi/2) for |x| < 1647099 as high + low, within 3.4e-19 |high| + 2.5e-32 |x| in
+// every mode: tests/math/gappa/sine_pair*.g
+@inline export fn sine_pair(x: float64, turns: int64, low_out: float64*) -> float64 {
+  var y_low: float64 = 0.0;
+  var k: int64 = 0;
+  var y: float64 = reduce_pair(x, &y_low, &k);
+  var square: float64 = y * y;
+  return turned_pair(
+    k + 64 * turns,
+    y,
+    y_low,
+    sine_part(y, square),
+    cosine_part(square),
+    low_out
+  );
+}
+
+@inline fn cell(c: uint64*, index: int64) -> float64 {
+  return __mtl_f64_from_bits((int64)c[index]);
+}
+
+// tan(k pi / 256 + t + t_low) for |t| <= pi / 512 as a pair from cell k; c2 t^2 stays in the low
+// part, up to 2^-13 of the high part
+@inline fn tangent_cell(c: uint64*, t: float64, t_low: float64, low_out: float64*) -> float64 {
+  var square: float64 = t * t;
+  var near: float64 = __mtl_fma(
+    square,
+    __mtl_fma(t, cell(c, 8), cell(c, 7)),
+    __mtl_fma(t, cell(c, 6), cell(c, 5))
+  );
+  var far: float64 = __mtl_fma(
+    square,
+    cell(c, 11),
+    __mtl_fma(t, cell(c, 10), cell(c, 9))
+  );
+  var rest: float64 = __mtl_fma(square * square, far, near);
+  var slope: float64 = cell(c, 2);
+  var c2: float64 = cell(c, 4);
+  var linear: float64 = slope * t;
+  var tail: float64 = __mtl_fma(slope, t, -linear) + __mtl_fma(t, cell(c, 3), cell(c, 1));
+  tail = __mtl_fma(t_low, __mtl_fma(t, c2 + c2, slope), tail);
+  tail = __mtl_fma(square * t, rest, tail);
+  var c0: float64 = cell(c, 0);
+  var high: float64 = c0 + linear;
+  *low_out = __mtl_fma(c2, square, ((c0 - high) + linear) + tail);
+  return high;
+}
+
+// tan a for 0 <= a < 1647099 as a pair to multiply by outward_out, -1 when exactly one of sign's
+// top bit and bit 7 of k is set: a = k pi / 256 + y + y_low, then tan of a cell within the first
+// eighth turn or its reciprocal past it, with found_out false where |y| < 2^-40 k
+@inline export fn tangent_pair(
+  a: float64,
+  sign: int64,
+  low_out: float64*,
+  found_out: bool*,
+  outward_out: float64*
+) -> float64 {
+  var k: int64 = (int64)__mtl_fma(a, 81.48733086305042, 0.5);
+  var steps: float64 = (float64)k;
+  // a and k pi/256 high are multiples of 2^-60 when k is not 0, so the difference is exact
+  var reduced: float64 = __mtl_fma(steps, -0.01227184630308513, a);
+  var y: float64 = __mtl_fma(steps, -4.783776559169348e-19, reduced);
+  var y_low: float64 = __mtl_fma(steps, -4.783776559169348e-19, reduced - y);
+  var within: int64 = k & 127;
+  var turn: int64 = (64 - within) >> 63;
+  *outward_out = __mtl_f64_from_bits(
+    (((k << 56) ^ sign) & (int64)0x8000000000000000) | 0x3FF0000000000000
+  );
+  *found_out = within != 0 || double_double.magnitude(y) >= steps * 9.094947017729282e-13;
+  var low: float64 = 0.0;
+  var high: float64 = tangent_cell(&TANGENT_CELLS[0] + within * 12, y, y_low, &low);
+  if ((((k >> 7) ^ turn) & 1) == 0) {
+    *low_out = low;
+    return high;
+  }
+  var whole: float64 = high + low;
+  var inverse: float64 = 1.0 / whole;
+  var inverse_low: float64 = inverse * __mtl_fma(
+    -inverse,
+    (high - whole) + low,
+    __mtl_fma(-inverse, whole, 1.0)
+  );
+  *low_out = inverse_low;
+  return inverse;
+}
+
+// sin(k pi/128 + r) for |r| <= pi/128 within 2^-51 of it, for float32 results
+@inline export fn sine_steps_coarse(k: int64, r: float64) -> float64 {
+  var sine: float64 = __mtl_f64_from_bits((int64)SINE_STEPS[(k & 255) * 2]);
+  var cosine: float64 = __mtl_f64_from_bits((int64)SINE_STEPS[((k + 64) & 255) * 2]);
+  var square: float64 = r * r;
+  var sine_tail: float64 = square * __mtl_fma(
+    square,
+    __mtl_fma(square, -1.984126984126984e-04, 0.008333333333333333),
+    -0.16666666666666666
+  );
+  var cosine_tail: float64 = square * __mtl_fma(
+    square,
+    __mtl_fma(square, -0.001388888888888889, 0.041666666666666664),
+    -0.5
+  );
+  var turned: float64 = cosine * r;
+  return __mtl_fma(sine, cosine_tail, __mtl_fma(turned, sine_tail, turned)) + sine;
+}
+
+// x - k pi/128 for |x| < 2^20 with k the nearest step, or one off it in a directed mode, in the
+// low bits of shifted_out as the bits of 1.5 2^52 + k
+@inline export fn reduce_steps_coarse(x: float64, shifted_out: int64*) -> float64 {
+  var shifted: float64 = __mtl_fma(x, 40.74366543152521, 6755399441055744.0);
+  var steps: float64 = shifted - 6755399441055744.0;
+  *shifted_out = __mtl_f64_bits(shifted);
+  return __mtl_fma(
+    steps,
+    -1.550146209311487e-11,
+    __mtl_fma(steps, -0.024543692590668797, x)
+  ) - steps * 8.939357358849336e-20;
+}
+
+// 128 / pi in three pieces for each group of 8 float32 exponents from 2^20, the first two exact
+// in a product with x: tests/math/sollya/inverse_step_pieces.py
+const INVERSE_STEP_PIECES: uint64[42] = [
+  0x40445F3040000000, 0x3ED6E4E440000000, 0x3D1529FC2757D1F5,
+  0x3FE7CC1B70000000, 0x3E33910548000000, 0x3C83F84EAFA3EA6A,
+  0x3F99836E4E000000, 0x3DB1054A78000000, 0x3C1C2757D1F534DE,
+  0x3EEB727220000000, 0x3D1529FC20000000, 0x3B7D5F47D4D37703,
+  0x3E8C9C8828000000, 0x3CD29FC274000000, 0x3B17D1F534DDC0DB,
+  0x3E0C882A50000000, 0x3C5FC2757C000000, 0x3A91F534DDC0DB63,
+  0x3D7054A7F0000000, 0x3BA3ABE8F0000000, 0x3A1534DDC0DB6296,
+  0x3D1529FC26000000, 0x3B557D1F52000000, 0x3994DDC0DB629599,
+  0x3C83F84EAC000000, 0x3ADD1F534C000000, 0x391DC0DB6295993C,
+  0x3C1C2757D0000000, 0x3A5F534DDC000000, 0x384B6C52B3278872,
+  0x3B7D5F47D0000000, 0x39D34DDC0C000000, 0x381B6295993C4390,
+  0x3B17D1F534000000, 0x394BB81B6C000000, 0x3764ACC9E21C8210,
+  0x3A91F534DC000000, 0x38DC0DB628000000, 0x3715993C439041FE,
+  0x3A1534DDC0000000, 0x384B6C52B0000000, 0x36993C439041FE51,
+];
+
+// x - k pi/128 for float32 x with 2^20 <= |x| < 2^128 within 2^-58, k the nearest step or one off
+// it in a directed mode, k mod 256 in the low bits of shifted_out
+export fn reduce_steps_far(x: float64, shifted_out: int64*) -> float64 {
+  var group: int64 = (((__mtl_f64_bits(x) >> 52) & 0x7FF) - 1043) >> 3;
+  var c: uint64* = &INVERSE_STEP_PIECES[0] + group * 3;
+  var first: float64 = x * cell(c, 0);
+  var shifted_first: float64 = first + 6755399441055744.0;
+  // the part of x 128 / pi less a multiple of 256 to the second piece is exact
+  var steps: float64 = (first - (shifted_first - 6755399441055744.0)) + x * cell(c, 1);
+  var shifted: float64 = steps + 6755399441055744.0;
+  var t: float64 = steps - (shifted - 6755399441055744.0);
+  *shifted_out = __mtl_f64_bits(shifted_first) + __mtl_f64_bits(shifted);
+  return __mtl_fma(
+    t,
+    0.02454369260617026,
+    __mtl_fma(x * cell(c, 2), 0.02454369260617026, t * 9.567553118338697e-19)
+  );
+}
+
+// sin(x + quarter_turns pi/2) for |x| < 1647099 within 2^-49, for float32 results
+export fn sine_coarse(x: float64, quarter_turns: int32, found_out: bool*) -> float64 {
+  var k: int64 = 0;
+  var y: float64 = reduce_coarse(x, &k);
+  var result: float64 = turned_sine_coarse(y, k & 63, ((k >> 6) + (int64)quarter_turns) & 3);
+  *found_out = k == 0 || double_double.magnitude(result) >= 1.52587890625e-05;
+  return result;
+}
+
+// tan x for |x| < 1647099 within 2^-48
+export fn tangent_coarse(x: float64, found_out: bool*) -> float64 {
+  var k: int64 = 0;
+  var y: float64 = reduce_coarse(x, &k);
+  var quadrant: int64 = (k >> 6) & 3;
+  var sine: float64 = turned_sine_coarse(y, k & 63, quadrant);
+  var cosine: float64 = turned_sine_coarse(y, k & 63, (quadrant + 1) & 3);
+  *found_out = (k == 0 || double_double.magnitude(sine) >= 1.52587890625e-05) &&
+               double_double.magnitude(cosine) >= 1.52587890625e-05;
+  return sine / cosine;
+}
+
+// x - k pi/128 with k in k_out for |x| < 1647099, within 2^-62, exact when k is 0
+@inline fn reduce_coarse(x: float64, k_out: int64*) -> float64 {
+  var bits: int64 = __mtl_f64_bits(x);
+  var half: float64 = __mtl_f64_from_bits((bits & (int64)0x8000000000000000) | 0x3FE0000000000000);
+  var k: int64 = (int64)(x * 40.74366543152521 + half);
+  var steps: float64 = (float64)k;
+  *k_out = k;
+  return ((x - steps * 0.024543692590668797) - steps * 1.550146209311487e-11) -
+         steps * 8.939357358849336e-20;
+}
+
+// sin(j pi/128 + quadrant pi/2 + y) for j in 0..63, |y| <= pi/256, from high parts only
+@inline fn turned_sine_coarse(y: float64, j: int64, quadrant: int64) -> float64 {
+  var swap: int64 = ((32 - j) >> 63) & 1;
+  var index: int64 = j + swap * (64 - 2 * j);
+  var cosine: int64 = quadrant & 1;
+  var flip: int64 = swap ^ cosine;
+  var a_sign: float64 = (float64)(1 - 2 * ((quadrant >> 1) & 1));
+  var b_sign: float64 = (float64)(1 - 2 * (((quadrant >> 1) ^ cosine) & 1));
+  var a: float64 = a_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[index * 4 + 2 * flip]);
+  var b: float64 = b_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[index * 4 + 2 - 2 * flip]);
+  var square: float64 = y * y;
+  var sine_tail: float64 = y * square * (-0.16666666666666666 + square *
+                                         (0.008333333333333333 - square * 1.984126984126984e-04));
+  var cosine_tail: float64 = square * (-0.5 + square * (0.041666666666666664 - square *
+                                                        0.001388888888888889));
+  return a + (b * y + (b * sine_tail + a * cosine_tail));
+}
+
+// pi g as a pair for |g| <= 1/256, within 2^-106
+@inline fn times_pi(g: float64, low_out: float64*) -> float64 {
+  var error: float64 = 0.0;
+  var product: float64 = double_double.exact_product(g, 3.141592653589793, &error);
+  *low_out = error + g * 1.2246467991473532e-16;
+  return product;
+}
+
+// sin(pi a + quadrant pi/2) as a pair for 0 <= a <= 1/4 past 2^-970, within 2^-61.4
+export fn sine_pi_quick(a: float64, quadrant: int64, low_out: float64*) -> float64 {
+  var j: int64 = (int64)(a * 128.0 + 0.5);
+  var y_low: float64 = 0.0;
+  var y: float64 = times_pi(a - (float64)j * 0.0078125, &y_low);
+  return turned_sine(y, y_low, sine_tail(y), cosine_tail(y), j, quadrant, low_out);
+}
+
+// tan(pi a), or -1 / tan(pi a) when odd, for 0 < a < 1/4 past 2^-970, within 2^-60.4
+export fn tangent_pi_quick(a: float64, odd: int64, low_out: float64*) -> float64 {
+  var j: int64 = (int64)(a * 128.0 + 0.5);
+  var y_low: float64 = 0.0;
+  var y: float64 = times_pi(a - (float64)j * 0.0078125, &y_low);
+  var sine_part: float64 = sine_tail(y);
+  var cosine_part: float64 = cosine_tail(y);
+  var numerator_low: float64 = 0.0;
+  var numerator: float64 = turned_sine(
+    y,
+    y_low,
+    sine_part,
+    cosine_part,
+    j,
+    3 * odd,
+    &numerator_low
+  );
+  var denominator_low: float64 = 0.0;
+  var denominator: float64 = turned_sine(
+    y,
+    y_low,
+    sine_part,
+    cosine_part,
+    j,
+    1 - odd,
+    &denominator_low
+  );
+  return double_double.quotient(numerator, numerator_low, denominator, denominator_low, low_out);
+}
+
+// 2/pi in 32-bit words from the binary point
+const TWO_OVER_PI: uint64[48] = [
+  0xA2F9836E, 0x4E441529, 0xFC2757D1, 0xF534DDC0, 0xDB629599, 0x3C439041, 0xFE5163AB,
+  0xDEBBC561, 0xB7246E3A, 0x424DD2E0, 0x06492EEA, 0x09D1921C, 0xFE1DEB1C, 0xB129A73E,
+  0xE88235F5, 0x2EBB4484, 0xE99C7026, 0xB45F7E41, 0x3991D639, 0x835339F4, 0x9C845F8B,
+  0xBDF9283B, 0x1FF897FF, 0xDE05980F, 0xEF2F118B, 0x5A0A6D1F, 0x6D367ECF, 0x27CB09B7,
+  0x4F463F66, 0x9E5FEA2D, 0x7527BAC7, 0xEBE5F17B, 0x3D0739F7, 0x8A5292EA, 0x6BFB5FB1,
+  0x1F8D5D08, 0x56033046, 0xFC7B6BAB, 0xF0CFBC20, 0x9AF4361D, 0xA9E39161, 0x5EE61B08,
+  0x6599855F, 0x14A06840, 0x8DFFD880, 0x4D732731, 0x06061556, 0xCA73A8C9
+];
+
+// 64 bits of the product starting at bit position, from 32-bit limbs
+fn bits_at(limbs: uint64*, position: int32) -> uint64 {
+  var word: int32 = position / 32;
+  var shift: int32 = position % 32;
+  var pair: uint64 = limbs[word] | (limbs[word + 1] << 32);
+  if (shift == 0) { return pair; }
+  return (pair >> (uint64)shift) | (limbs[word + 2] << (uint64)(64 - shift));
+}
+
+// x - k pi/128 = y + low for x >= 1/128, k mod 256 in k_out, y within 2^-103 of itself
+fn reduce_accurate(x: float64, low_out: float64*, k_out: int64*) -> float64 {
+  var limbs: uint64[14];
+  for i in 0..14 { limbs[i] = 0; }
+  var bits: int64 = __mtl_f64_bits(x);
+  var mantissa: uint64 = (uint64)((bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000);
+  var exponent: int32 = (int32)((bits >> 52) & 0x7FF) - 1075;
+  var first_word: int32 = 0;
+  if (exponent >= 2) { first_word = (exponent - 2) / 32; }
+  for j in 0..9 {
+    var digit: uint64 = TWO_OVER_PI[(int64)first_word + (int64)j];
+    var limb: int32 = 8 - (int32)j;
+    var product_low: uint64 = (mantissa & 0xFFFFFFFF) * digit;
+    var product_high: uint64 = (mantissa >> 32) * digit;
+    limbs[limb] = limbs[limb] + (product_low & 0xFFFFFFFF);
+    limbs[limb + 1] = limbs[limb + 1] + (product_low >> 32) + (product_high & 0xFFFFFFFF);
+    limbs[limb + 2] = limbs[limb + 2] + (product_high >> 32);
+  }
+  for i in 0..13 {
+    limbs[i + 1] = limbs[i + 1] + (limbs[i] >> 32);
+    limbs[i] = limbs[i] & 0xFFFFFFFF;
+  }
+  var point: int32 = 32 * (first_word + 9) - exponent - 6;
+  var k: uint64 = bits_at(&limbs[0], point);
+  var high: uint64 = bits_at(&limbs[0], point - 64);
+  var middle: uint64 = bits_at(&limbs[0], point - 128);
+  var low: uint64 = bits_at(&limbs[0], point - 192);
+  var sign: float64 = 1.0;
+  if ((high >> 63) != 0) {
+    k = k + 1;
+    sign = -1.0;
+    low = ~low + 1;
+    middle = ~middle;
+    high = ~high;
+    if (low == 0) {
+      middle = middle + 1;
+      if (middle == 0) { high = high + 1; }
+    }
+  }
+  var top: float64 = (float64)(high >> 11) * 1.1102230246251565e-16;
+  var next: float64 = (float64)(((high & 0x7FF) << 42) | (middle >> 22)) * 1.232595164407831e-32;
+  var last: float64 = (float64)(((middle & 0x3FFFFF) << 31) | (low >> 33)) *
+                      1.3684555315672042e-48;
+  var f_error: float64 = 0.0;
+  var f: float64 = double_double.two_sum(top, next, &f_error);
+  var f_low: float64 = f_error + last;
+  var whole: float64 = f + f_low;
+  f_low = f_low - (whole - f);
+  var y_low: float64 = 0.0;
+  var y: float64 = double_double.multiply(
+    whole,
+    f_low,
+    0.02454369260617026,
+    9.567553118338697e-19,
+    &y_low
+  );
+  *k_out = (int64)(k & 255);
+  *low_out = sign * y_low;
+  return sign * y;
+}
+
+// -1/7!, 1/5! and -1/3!, then -1/6!, 1/4! and -1/2, as pairs
+const SINE_SERIES: float64[6] = [
+  -0.0001984126984126984, -1.7209558293420705e-22, 0.008333333333333333, 1.1564823173178714e-19,
+  -0.16666666666666666, -9.25185853854297e-18
+];
+const COSINE_SERIES: float64[6] = [
+  -0.001388888888888889, 5.300543954373577e-20, 0.041666666666666664, 2.3129646346357427e-18,
+  -0.5, 0.0
+];
+
+// sin y and cos y - 1 as pairs for |y| <= pi/256, within 2^-104 and 2^-109
+fn sine_cosine_accurate(
+  y: float64,
+  y_low: float64,
+  sine_low_out: float64*,
+  cosine_tail_out: float64*,
+  cosine_tail_low_out: float64*
+) -> float64 {
+  var z_low: float64 = 0.0;
+  var z: float64 = double_double.multiply(y, y_low, y, y_low, &z_low);
+  var s: float64 = 2.7557319223985893e-06 + z * (-2.505210838544172e-08 +
+                                                 z * 1.6059043836821613e-10);
+  var s_low: float64 = 0.0;
+  s = double_double.horner_pair(&SINE_SERIES[0], z, z_low, s, 0.0, &s_low);
+  s = double_double.horner_pair(&SINE_SERIES[2], z, z_low, s, s_low, &s_low);
+  s = double_double.horner_pair(&SINE_SERIES[4], z, z_low, s, s_low, &s_low);
+  var c: float64 = 2.48015873015873e-05 + z * (-2.755731922398589e-07 + z * 2.08767569878681e-09);
+  var c_low: float64 = 0.0;
+  c = double_double.horner_pair(&COSINE_SERIES[0], z, z_low, c, 0.0, &c_low);
+  c = double_double.horner_pair(&COSINE_SERIES[2], z, z_low, c, c_low, &c_low);
+  c = double_double.horner_pair(&COSINE_SERIES[4], z, z_low, c, c_low, &c_low);
+  var cube_low: float64 = 0.0;
+  var cube: float64 = double_double.multiply(z, z_low, y, y_low, &cube_low);
+  var sine_tail_low: float64 = 0.0;
+  var sine_tail: float64 = double_double.multiply(cube, cube_low, s, s_low, &sine_tail_low);
+  *cosine_tail_out = double_double.multiply(z, z_low, c, c_low, cosine_tail_low_out);
+  return double_double.add_pairs(y, y_low, sine_tail, sine_tail_low, sine_low_out);
+}
+
+// sin(j pi/128 + quadrant pi/2 + y) as a pair within 2^-100 for j in 0..63, |y| <= pi/256
+fn turned_sine_accurate(
+  sine: float64,
+  sine_low: float64,
+  cosine_tail: float64,
+  cosine_tail_low: float64,
+  j: int64,
+  quadrant: int64,
+  low_out: float64*
+) -> float64 {
+  var swap: int64 = ((32 - j) >> 63) & 1;
+  var index: int64 = j + swap * (64 - 2 * j);
+  var cosine: int64 = quadrant & 1;
+  var flip: int64 = swap ^ cosine;
+  var a_sign: float64 = (float64)(1 - 2 * ((quadrant >> 1) & 1));
+  var b_sign: float64 = (float64)(1 - 2 * (((quadrant >> 1) ^ cosine) & 1));
+  var a_at: int64 = index * 4 + 2 * flip;
+  var b_at: int64 = index * 4 + 2 - 2 * flip;
+  var a: float64 = a_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[a_at]);
+  var a_low: float64 = a_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[a_at + 1]);
+  var b: float64 = b_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[b_at]);
+  var b_low: float64 = b_sign * __mtl_f64_from_bits((int64)TRIG_TABLE[b_at + 1]);
+  var first_low: float64 = 0.0;
+  var first: float64 = double_double.multiply(a, a_low, cosine_tail, cosine_tail_low, &first_low);
+  var second_low: float64 = 0.0;
+  var second: float64 = double_double.multiply(b, b_low, sine, sine_low, &second_low);
+  var turn_low: float64 = 0.0;
+  var turn: float64 = double_double.add_pairs(first, first_low, second, second_low, &turn_low);
+  return double_double.add_pairs(a, a_low, turn, turn_low, low_out);
+}
+
+// x - k pi/128 = y + y_low for finite x with k mod 256 in k_out, by reduce_accurate from 1/128 up
+fn reduce_signed(x: float64, y_low_out: float64*, k_out: int64*) -> float64 {
+  var size: float64 = double_double.magnitude(x);
+  var k: int64 = 0;
+  var y: float64 = size;
+  var y_low: float64 = 0.0;
+  if (size >= 0.0078125) { y = reduce_accurate(size, &y_low, &k); }
+  if (x < 0.0) {
+    y = -y;
+    y_low = -y_low;
+    k = (256 - k) & 255;
+  }
+  *y_low_out = y_low;
+  *k_out = k;
+  return y;
+}
+
+// x - k pi/128 = y + y_low for finite x, k mod 256 in k_out, within 2^-101 of y
+fn reduce_fine(x: float64, y_low_out: float64*, k_out: int64*) -> float64 {
+  if (double_double.magnitude(x) < 1647099.0) {
+    var found: bool = false;
+    var k: int64 = 0;
+    var y_low: float64 = 0.0;
+    var y: float64 = reduce_eighth(x, &y_low, &k, &found);
+    if ((k & 63) != 0 || double_double.magnitude(y) >= 7.62939453125e-06) {
+      *y_low_out = y_low;
+      *k_out = k & 255;
+      return y;
+    }
+  }
+  return reduce_signed(x, y_low_out, k_out);
+}
+
+// sin(x + quarter_turns pi/2) as a pair within 2^-100 of it for finite x
+@noinline export fn sine_accurate(x: float64, quarter_turns: int32, low_out: float64*) -> float64 {
+  var k: int64 = 0;
+  var y_low: float64 = 0.0;
+  var y: float64 = reduce_fine(x, &y_low, &k);
+  var sine_low: float64 = 0.0;
+  var cosine_tail: float64 = 0.0;
+  var cosine_tail_low: float64 = 0.0;
+  var sine: float64 = sine_cosine_accurate(y, y_low, &sine_low, &cosine_tail, &cosine_tail_low);
+  var quadrant: int64 = ((k >> 6) + (int64)quarter_turns) & 3;
+  return turned_sine_accurate(
+    sine,
+    sine_low,
+    cosine_tail,
+    cosine_tail_low,
+    k & 63,
+    quadrant,
+    low_out
+  );
+}
+
+// tan x as a pair within 2^-99 for finite x
+@noinline export fn tangent_accurate(x: float64, low_out: float64*) -> float64 {
+  var k: int64 = 0;
+  var y_low: float64 = 0.0;
+  var y: float64 = reduce_fine(x, &y_low, &k);
+  var sine_low: float64 = 0.0;
+  var cosine_tail: float64 = 0.0;
+  var cosine_tail_low: float64 = 0.0;
+  var sine: float64 = sine_cosine_accurate(y, y_low, &sine_low, &cosine_tail, &cosine_tail_low);
+  var odd: int64 = (k >> 6) & 1;
+  var numerator_low: float64 = 0.0;
+  var numerator: float64 = turned_sine_accurate(
+    sine,
+    sine_low,
+    cosine_tail,
+    cosine_tail_low,
+    k & 63,
+    3 * odd,
+    &numerator_low
+  );
+  var denominator_low: float64 = 0.0;
+  var denominator: float64 = turned_sine_accurate(
+    sine,
+    sine_low,
+    cosine_tail,
+    cosine_tail_low,
+    k & 63,
+    1 - odd,
+    &denominator_low
+  );
+  return double_double.divide(numerator, numerator_low, denominator, denominator_low, low_out);
+}
+
+// sin(pi a + quadrant pi/2) as a pair within 2^-100 of it for 0 <= a <= 1/4 past 2^-970
+@noinline export fn sine_pi_accurate(a: float64, quadrant: int64, low_out: float64*) -> float64 {
+  var j: int64 = (int64)(a * 128.0 + 0.5);
+  var y_low: float64 = 0.0;
+  var y: float64 = times_pi(a - (float64)j * 0.0078125, &y_low);
+  var sine_low: float64 = 0.0;
+  var cosine_tail: float64 = 0.0;
+  var cosine_tail_low: float64 = 0.0;
+  var sine: float64 = sine_cosine_accurate(y, y_low, &sine_low, &cosine_tail, &cosine_tail_low);
+  return turned_sine_accurate(sine, sine_low, cosine_tail, cosine_tail_low, j, quadrant, low_out);
+}
+
+// tan(pi a), or -1 / tan(pi a) when odd, as a pair within 2^-99 for 0 < a < 1/4 past 2^-970
+@noinline export fn tangent_pi_accurate(a: float64, odd: int64, low_out: float64*) -> float64 {
+  var j: int64 = (int64)(a * 128.0 + 0.5);
+  var y_low: float64 = 0.0;
+  var y: float64 = times_pi(a - (float64)j * 0.0078125, &y_low);
+  var sine_low: float64 = 0.0;
+  var cosine_tail: float64 = 0.0;
+  var cosine_tail_low: float64 = 0.0;
+  var sine: float64 = sine_cosine_accurate(y, y_low, &sine_low, &cosine_tail, &cosine_tail_low);
+  var numerator_low: float64 = 0.0;
+  var numerator: float64 = turned_sine_accurate(
+    sine,
+    sine_low,
+    cosine_tail,
+    cosine_tail_low,
+    j,
+    3 * odd,
+    &numerator_low
+  );
+  var denominator_low: float64 = 0.0;
+  var denominator: float64 = turned_sine_accurate(
+    sine,
+    sine_low,
+    cosine_tail,
+    cosine_tail_low,
+    j,
+    1 - odd,
+    &denominator_low
+  );
+  return double_double.divide(numerator, numerator_low, denominator, denominator_low, low_out);
+}
+
+// pi/2 in 64-bit limbs: a fixed value holds its whole part in limb 0, 320 bits in limbs 1 to 5
+export const HALF_PI_FIXED: uint64[6] = [
+  0x0000000000000001, 0x921FB54442D18469, 0x898CC51701B839A2, 0x52049C1114CF98E8,
+  0x04177D4C76273644, 0xA29410F31C6809BB
+];
+
+// |x| 2/pi = q + t, |t| <= 1/2, for |x| >= 3/4: |t| pi/2 within 2^-316, q mod 4, sign of t
+fn reduce_fixed(magnitude: float64, y_out: uint64*, quadrant_out: int64*) -> int64 {
+  *quadrant_out = 0;
+  if (magnitude < 0.75) {
+    double_double.fixed_from_double(y_out, magnitude);
+    return 1;
+  }
+  var limbs: uint64[20];
+  for i in 0..20 { limbs[i] = 0; }
+  var bits: int64 = __mtl_f64_bits(magnitude);
+  var mantissa: uint64 = (uint64)((bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000);
+  var exponent: int32 = (int32)((bits >> 52) & 0x7FF) - 1075;
+  var first_word: int32 = 0;
+  if (exponent >= 2) { first_word = (exponent - 2) / 32; }
+  for j in 0..14 {
+    var digit: uint64 = TWO_OVER_PI[(int64)first_word + (int64)j];
+    var limb: int32 = 13 - (int32)j;
+    var product_low: uint64 = (mantissa & 0xFFFFFFFF) * digit;
+    var product_high: uint64 = (mantissa >> 32) * digit;
+    limbs[limb] = limbs[limb] + (product_low & 0xFFFFFFFF);
+    limbs[limb + 1] = limbs[limb + 1] + (product_low >> 32) + (product_high & 0xFFFFFFFF);
+    limbs[limb + 2] = limbs[limb + 2] + (product_high >> 32);
+  }
+  for i in 0..19 {
+    limbs[i + 1] = limbs[i + 1] + (limbs[i] >> 32);
+    limbs[i] = limbs[i] & 0xFFFFFFFF;
+  }
+  var point: int32 = 32 * (first_word + 14) - exponent;
+  var quadrant: uint64 = bits_at(&limbs[0], point) & 3;
+  var fraction: uint64[6];
+  for i in 0..6 { fraction[i] = bits_at(&limbs[0], point - 64 * ((int32)i + 1)); }
+  var sign: int64 = 1;
+  if ((fraction[0] >> 63) != 0) {
+    quadrant = quadrant + 1;
+    sign = -1;
+    var carry: uint64 = 1;
+    var i: int64 = 5;
+    while (i >= 0) {
+      var flipped: uint64 = ~fraction[i];
+      fraction[i] = flipped + carry;
+      carry = if (fraction[i] < carry) (uint64)1 else (uint64)0;
+      i = i - 1;
+    }
+  }
+  var t: uint64[6];
+  t[0] = 0;
+  for i in 1..6 { t[i] = fraction[i - 1]; }
+  double_double.fixed_multiply(y_out, &t[0], &HALF_PI_FIXED[0]);
+  *quadrant_out = (int64)(quadrant & 3);
+  return sign;
+}
+
+// sin y and cos y for 0 <= y <= pi/4 by their taylor series, each within 2^-308
+fn sine_cosine_fixed(y: uint64*, sine: uint64*, cosine: uint64*) {
+  var term: uint64[6];
+  double_double.fixed_copy(&term[0], y);
+  double_double.fixed_copy(sine, y);
+  double_double.fixed_set(cosine, 1);
+  var n: uint64 = 2;
+  while (n < 200 && !double_double.fixed_is_zero(&term[0])) {
+    double_double.fixed_multiply(&term[0], &term[0], y);
+    double_double.fixed_divide_small(&term[0], n);
+    var subtract: bool = ((n >> 1) & 1) == 1;
+    if ((n & 1) == 0) {
+      if (subtract) { double_double.fixed_subtract(cosine, cosine, &term[0]); }
+      else { double_double.fixed_add(cosine, cosine, &term[0]); }
+    } else {
+      if (subtract) { double_double.fixed_subtract(sine, sine, &term[0]); }
+      else { double_double.fixed_add(sine, sine, &term[0]); }
+    }
+    n = n + 1;
+  }
+}
+
+// sin(x + quarter_turns pi/2) rounded once in the current mode, from values within 2^-240 of it
+@noinline export fn sine_fixed(x: float64, quarter_turns: int32) -> float64 {
+  var y: uint64[6];
+  var quadrant: int64 = 0;
+  var sign: int64 = reduce_fixed(fabs(x), &y[0], &quadrant);
+  var sine: uint64[6];
+  var cosine: uint64[6];
+  sine_cosine_fixed(&y[0], &sine[0], &cosine[0]);
+  var turn: int64 = (quadrant + (int64)quarter_turns) & 3;
+  var negative: bool = turn >= 2;
+  if ((turn & 1) == 0 && sign < 0) { negative = !negative; }
+  if (x < 0.0 && (quarter_turns & 1) == 0) { negative = !negative; }
+  if ((turn & 1) == 1) { return double_double.fixed_round(&cosine[0], 0, negative); }
+  return double_double.fixed_round(&sine[0], 0, negative);
+}
+
+// sin and cos of pi a for 0 < a <= 1/4 in fixed point, within 2^-300
+fn sine_cosine_pi_fixed(a: float64, sine: uint64*, cosine: uint64*) {
+  var size: uint64[6];
+  double_double.fixed_from_double(&size[0], a);
+  var angle: uint64[6];
+  double_double.fixed_multiply(&angle[0], &size[0], &HALF_PI_FIXED[0]);
+  double_double.fixed_shift_left(&angle[0], 1);
+  sine_cosine_fixed(&angle[0], sine, cosine);
+}
+
+// sin(pi a + quadrant pi/2) for 2^-60 <= a <= 1/4, rounded once
+@noinline export fn sine_pi_fixed(a: float64, quadrant: int64, negative: bool) -> float64 {
+  var sine: uint64[6];
+  var cosine: uint64[6];
+  sine_cosine_pi_fixed(a, &sine[0], &cosine[0]);
+  var flipped: bool = if (quadrant >= 2) !negative else negative;
+  if ((quadrant & 1) == 1) { return double_double.fixed_round(&cosine[0], 0, flipped); }
+  return double_double.fixed_round(&sine[0], 0, flipped);
+}
+
+// tan(pi a), or -1 / tan(pi a) when odd, for 2^-60 <= a < 1/4, rounded once
+@noinline export fn tangent_pi_fixed(a: float64, odd: bool, negative: bool) -> float64 {
+  var sine: uint64[6];
+  var cosine: uint64[6];
+  sine_cosine_pi_fixed(a, &sine[0], &cosine[0]);
+  if (odd) { return double_double.fixed_ratio_round(&cosine[0], &sine[0], !negative); }
+  return double_double.fixed_ratio_round(&sine[0], &cosine[0], negative);
+}
+
+// sin(pi y), or tan(pi y), for y = size 2^shift under 2^-60, rounded once, within 2^-238
+@noinline export fn sine_pi_tiny_fixed(
+  size: float64,
+  shift: int32,
+  negative: bool,
+  tangent: bool
+) -> float64 {
+  var scaled: uint64[6];
+  double_double.fixed_from_double(&scaled[0], size);
+  var value: uint64[6];
+  double_double.fixed_multiply(&value[0], &scaled[0], &HALF_PI_FIXED[0]);
+  double_double.fixed_shift_left(&value[0], 1);
+  var cube: uint64[6];
+  double_double.fixed_multiply(&cube[0], &value[0], &value[0]);
+  double_double.fixed_multiply(&cube[0], &cube[0], &value[0]);
+  double_double.fixed_divide_small(&cube[0], if (tangent) 3 else 6);
+  double_double.fixed_shift_right(&cube[0], (int64)(-2 * shift));
+  if (tangent) { double_double.fixed_add(&value[0], &value[0], &cube[0]); }
+  else { double_double.fixed_subtract(&value[0], &value[0], &cube[0]); }
+  return double_double.fixed_round(&value[0], (int64)shift, negative);
+}
+
+// tan x rounded once in the current mode: sin over cos, or -cos over sin in an odd quadrant
+@noinline export fn tangent_fixed(x: float64) -> float64 {
+  var y: uint64[6];
+  var quadrant: int64 = 0;
+  var sign: int64 = reduce_fixed(fabs(x), &y[0], &quadrant);
+  var sine: uint64[6];
+  var cosine: uint64[6];
+  sine_cosine_fixed(&y[0], &sine[0], &cosine[0]);
+  var odd: bool = (quadrant & 1) == 1;
+  var numerator: uint64* = &sine[0];
+  var denominator: uint64* = &cosine[0];
+  if (odd) {
+    numerator = &cosine[0];
+    denominator = &sine[0];
+  }
+  var negative: bool = sign < 0;
+  if (odd) { negative = !negative; }
+  if (x < 0.0) { negative = !negative; }
+  return double_double.fixed_ratio_round(numerator, denominator, negative);
+}
+
+export fn fixed_sine_cosine_right(angle: uint64*, sine: uint64*, cosine: uint64*) {
+  var quarter: uint64[6];
+  double_double.fixed_copy(&quarter[0], &HALF_PI_FIXED[0]);
+  double_double.fixed_shift_right(&quarter[0], 1);
+  if (!double_double.fixed_less(&quarter[0], angle)) {
+    sine_cosine_fixed(angle, sine, cosine);
+    return;
+  }
+  var complement: uint64[6];
+  double_double.fixed_subtract(&complement[0], &HALF_PI_FIXED[0], angle);
+  sine_cosine_fixed(&complement[0], cosine, sine);
+}

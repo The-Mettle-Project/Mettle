@@ -1,0 +1,2 @@
+import "std/math/correct";
+export fn plain_value() -> float64 { return sin(0.0) + exp(0.0); }

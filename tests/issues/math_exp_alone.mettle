@@ -1,0 +1,8 @@
+// std/math/exp imported alone brings in what exp10 and exp2m1 call
+import "std/io";
+import "std/math/exp";
+
+fn main() -> int32 {
+  println("{exp10(2.0)} {exp2m1(3.0)} {exp10m1(1.0)}");
+  return 0;
+}

@@ -1,0 +1,109 @@
+// Portions derived from CCMath.
+// Copyright (c) Ian Pike
+// Copyright (c) CCMath contributors
+//
+// Translated to Mettle and modified by The Mettle Project.
+//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// See ccmath.license.txt for license information.
+
+// erf and erfc
+import "std/math/float";
+import "std/math/double_double" as double_double;
+import "std/math/erf_stages" as erf_stages;
+
+// erf_piece.py puts each piece within 3.6e-20 of a polynomial that erf.sol puts within 2^-67.1
+// of erf, and erf_small.g puts erf_small within 1.1e-21 of one within 2^-69.2
+const ERF_BOUND: float64 = 4.3e-20;
+// 1 - erf below 1/2: each piece's bound times erf / (1 - erf) or erf / (1 + erf) at its end
+const ERFC_BOUND: float64 = 1.0e-20;
+// erfc_far: exp_pair within 4.8e-20, the piece within 6.8e-21 and 2^-65.6, the product 1.1e-20
+const ERFC_FAR_BOUND: float64 = 8.6e-20;
+// the bits of 27.2263 less those of 1/2
+const FAR_SPAN: uint64 = 0x005B39EECBFB15B5;
+
+export fn erf(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (a < 5.921587195794507) {
+    var low: float64 = 0.0;
+    var high: float64 = 0.0;
+    if (a >= 0.0625) {
+      high = erf_stages.erf_piece(a, &low);
+    } else {
+      if (a < 1.0261342003245941e-289) { return erf_tiny(x); }
+      high = erf_stages.erf_small(a, &low);
+    }
+    var sign: float64 = f64_from_bits(
+      (f64_bits(x) & (int64)0x8000000000000000) | 0x3FF0000000000000
+    );
+    var bound: float64 = high * ERF_BOUND;
+    var rounded: float64 = sign * high + __mtl_fma(sign, low, -bound);
+    if (rounded == sign * high + __mtl_fma(sign, low, bound)) { return rounded; }
+    return erf_stages.erf_settled(x);
+  }
+  if (x != x) { return x; }
+  // from 5.921587195794507, erfc(|x|) is under 2^-54 and the result rounds to 1 or its neighbor
+  if (is_inf(x) != 0) { return copysign(1.0, x); }
+  return if (x > 0.0) round_with_tail(1.0, false) else round_with_tail(-1.0, true);
+}
+
+// scale by 2^200 so the products keep their low parts, then round once on the way down
+@noinline fn erf_tiny(x: float64) -> float64 {
+  if (x == 0.0) { return x; }
+  var low: float64 = 0.0;
+  var high: float64 = erf_stages.erf_small(x * 1.6069380442589903e+60, &low);
+  var bound: float64 = fabs(high) * ERF_BOUND;
+  var rounded: float64 = double_double.scale_pair(high, low - bound, -200);
+  if (rounded == double_double.scale_pair(high, low + bound, -200)) { return rounded; }
+  return erf_stages.erf_fixed(x);
+}
+
+export fn erfc(x: float64) -> float64 {
+  var bits: int64 = f64_bits(x);
+  // 1/2 <= x < 27.2263
+  if ((uint64)(bits - 0x3FE0000000000000) < FAR_SPAN) {
+    var exponent: int64 = 0;
+    var low: float64 = 0.0;
+    var high: float64 = erf_stages.erfc_far(x, &low, &exponent);
+    var bound: float64 = high * ERFC_FAR_BOUND;
+    // high is at least 0.02, so from an exponent of -1015 the result is normal and scales exactly
+    if (exponent > -1016) {
+      var rounded: float64 = high + (low - bound);
+      if (rounded == high + (low + bound)) {
+        return rounded * f64_from_bits((1023 + exponent) << 52);
+      }
+    } else {
+      var down: float64 = double_double.scale_pair(high, low - bound, (int32)exponent);
+      if (down == double_double.scale_pair(high, low + bound, (int32)exponent)) { return down; }
+    }
+    return erf_stages.erfc_settled(x);
+  }
+  var magnitude_bits: int64 = bits & 0x7FFFFFFFFFFFFFFF;
+  // with the far range taken, |x| < 5.921587195794507 leaves x < 1/2
+  if (magnitude_bits < 0x4017AFB48DC96627) {
+    var a: float64 = fabs(x);
+    var low: float64 = 0.0;
+    var high: float64 = 0.0;
+    if (magnitude_bits >= 0x3FB0000000000000) {
+      high = erf_stages.erf_piece(a, &low);
+    } else {
+      if (x == 0.0) { return 1.0; }
+      // below 2^-56, erfc(x) = 1 - 2 x / sqrt(pi) with the product under half an ulp of 1
+      if (magnitude_bits < 0x3C70000000000000) { return round_with_tail(1.0, x < 0.0); }
+      high = erf_stages.erf_small(a, &low);
+    }
+    var sign: float64 = f64_from_bits((bits & (int64)0x8000000000000000) | 0x3FF0000000000000);
+    var signed: float64 = sign * high;
+    var difference: float64 = 1.0 - signed;
+    var difference_low: float64 = ((1.0 - difference) - signed) - sign * low;
+    var bound: float64 = difference * ERFC_BOUND;
+    var rounded: float64 = difference + (difference_low - bound);
+    if (rounded == difference + (difference_low + bound)) { return rounded; }
+    return erf_stages.erfc_settled(x);
+  }
+  if (x != x) { return x; }
+  // past 27.2263 the result is under 2^-1075 and rounds to 0 or the smallest subnormal
+  if (x > 0.0) { return if (is_inf(x) != 0) 0.0 else f64_from_bits(1) * 0.25; }
+  // from 5.921587195794507, erfc(|x|) is under 2^-54 and the result rounds to 2 or its neighbor
+  return if (is_inf(x) != 0) 2.0 else round_with_tail(2.0, false);
+}

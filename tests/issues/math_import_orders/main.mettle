@@ -1,0 +1,8 @@
+import "std/io";
+import "plain";
+import "picked";
+import "aliased";
+fn main() -> int32 {
+  println("{plain_value()} {picked_value()} {aliased_value()}");
+  return 0;
+}
