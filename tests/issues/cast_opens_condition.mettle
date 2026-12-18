@@ -1,0 +1,33 @@
+// a condition without parentheses may open with a cast
+import "std/io";
+
+type Word = int64;
+
+fn classify(x: int64, y: uint32) -> int32 {
+  if (uint32)x == y { return 1; } else if (int64)y > x { return 2; }
+  return 3;
+}
+
+fn pick(x: int64, y: uint32) -> int32 {
+  return if (uint32)x == y { 10 } else { 20 };
+}
+
+fn main() -> int32 {
+  var x: int64 = 0;
+  var y: uint32 = 3;
+  while (uint32)x < y { x = x + 1; }
+  var buf: uint8[2];
+  var p: uint8* = &buf[0];
+  var hits: int32 = 0;
+  if (uint8*)p == &buf[0] { hits = hits + 1; }
+  if (Word)hits == x - 2 { hits = hits + 1; }
+  var ready = true;
+  if (ready) hits = hits + 1;
+  switch (int32)x + 1 {
+    case 4: { println("four"); }
+    default: { println("other"); }
+  }
+  println("{classify(5, 5)} {classify(4, 5)} {classify(6, 5)}");
+  println("{pick(3, 3)} {pick(4, 3)} {x} {hits}");
+  return 0;
+}
