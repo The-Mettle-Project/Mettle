@@ -13,7 +13,7 @@ export const dbusi_dbus_max_array: int64 = 67108864;
 const DBUS_MAX_DEPTH: int32 = 64;
 
 export struct DbusIter {
-  p: uint8*;
+  data: uint8*;
   pos: int64;
   end: int64;
   sig: uint8*;
@@ -26,7 +26,7 @@ export struct DbusIter {
 }
 
 export struct DbusiWalk {
-  p: uint8*;
+  data: uint8*;
   pos: int64;
   end: int64;
   swap: bool;
@@ -34,23 +34,24 @@ export struct DbusiWalk {
   nfds: int64;
 }
 
-fn dbusi_rd16(p: uint8*, o: int64) -> int64 {
-  return (int64)p[o] | ((int64)p[o + 1] << 8);
+fn dbusi_rd16(data: uint8*, offset: int64) -> int64 {
+  return (int64)data[offset] | ((int64)data[offset + 1] << 8);
 }
 
-export fn dbusi_rd32(p: uint8*, o: int64) -> int64 {
-  return (int64)p[o] | ((int64)p[o + 1] << 8) | ((int64)p[o + 2] << 16) | ((int64)p[o + 3] << 24);
+export fn dbusi_rd32(data: uint8*, offset: int64) -> int64 {
+  return (int64)data[offset] | ((int64)data[offset + 1] << 8) | ((int64)data[offset + 2] << 16) |
+      ((int64)data[offset + 3] << 24);
 }
 
-export fn dbusi_rd64(p: uint8*, o: int64) -> int64 {
-  return dbusi_rd32(p, o) | (dbusi_rd32(p, o + 4) << 32);
+export fn dbusi_rd64(data: uint8*, offset: int64) -> int64 {
+  return dbusi_rd32(data, offset) | (dbusi_rd32(data, offset + 4) << 32);
 }
 
-export fn dbusi_wr32(p: uint8*, o: int64, v: int64) {
-  p[o] = (uint8)(v & 255);
-  p[o + 1] = (uint8)((v >> 8) & 255);
-  p[o + 2] = (uint8)((v >> 16) & 255);
-  p[o + 3] = (uint8)((v >> 24) & 255);
+export fn dbusi_wr32(data: uint8*, offset: int64, raw: int64) {
+  data[offset] = (uint8)(raw & 255);
+  data[offset + 1] = (uint8)((raw >> 8) & 255);
+  data[offset + 2] = (uint8)((raw >> 16) & 255);
+  data[offset + 3] = (uint8)((raw >> 24) & 255);
 }
 
 export fn dbusi_sys_sendmsg() -> int64 {
@@ -73,12 +74,12 @@ export fn dbusi_close_fd(fd: int64) {
   syscall(LINUX_SYS_CLOSE, fd);
 }
 
-export fn dbusi_align(n: int64, a: int64) -> int64 {
-  return (n + a - 1) & ~(a - 1);
+export fn dbusi_align(count: int64, low: int64) -> int64 {
+  return (count + low - 1) & ~(low - 1);
 }
 
-export fn dbusi_align_of(t: int32) -> int64 {
-  return switch (t) {
+export fn dbusi_align_of(code: int32) -> int64 {
+  return switch (code) {
     case 110, 113: 2,
     case 98, 105, 117, 104, 115, 111, 97: 4,
     case 120, 116, 100, 40, 123: 8,
@@ -86,77 +87,77 @@ export fn dbusi_align_of(t: int32) -> int64 {
   };
 }
 
-fn dbusi_basic(t: int32) -> bool {
-  return switch (t) {
+fn dbusi_basic(code: int32) -> bool {
+  return switch (code) {
     case 121, 98, 110, 113, 105, 117, 120, 116, 100, 104, 115, 111, 103: true,
     default: false,
   };
 }
 
-export fn dbusi_byte_at(s: uint8*, i: int64) -> int32 {
-  return (int32)s[i];
+export fn dbusi_byte_at(sig: uint8*, index: int64) -> int32 {
+  return (int32)sig[index];
 }
 
-fn dbusi_sig_end(s: uint8*, n: int64, pos: int64, ad: int32, sd: int32) -> int64 {
-  if pos >= n {
+fn dbusi_sig_end(sig: uint8*, count: int64, pos: int64, ad: int32, sd: int32) -> int64 {
+  if pos >= count {
     return -1;
   }
-  var t: int32 = dbusi_byte_at(s, pos);
-  if dbusi_basic(t) || t == 118 {
+  var code: int32 = dbusi_byte_at(sig, pos);
+  if dbusi_basic(code) || code == 118 {
     return pos + 1;
   }
-  if t == 97 {
+  if code == 97 {
     if ad >= 32 {
       return -1;
     }
-    if pos + 1 < n && dbusi_byte_at(s, pos + 1) == 123 {
-      if sd >= 32 || pos + 2 >= n || !dbusi_basic(dbusi_byte_at(s, pos + 2)) {
+    if pos + 1 < count && dbusi_byte_at(sig, pos + 1) == 123 {
+      if sd >= 32 || pos + 2 >= count || !dbusi_basic(dbusi_byte_at(sig, pos + 2)) {
         return -1;
       }
-      var e: int64 = dbusi_sig_end(s, n, pos + 3, ad + 1, sd + 1);
-      if e < 0 || e >= n || dbusi_byte_at(s, e) != 125 {
+      var end: int64 = dbusi_sig_end(sig, count, pos + 3, ad + 1, sd + 1);
+      if end < 0 || end >= count || dbusi_byte_at(sig, end) != 125 {
         return -1;
       }
-      return e + 1;
+      return end + 1;
     }
-    return dbusi_sig_end(s, n, pos + 1, ad + 1, sd);
+    return dbusi_sig_end(sig, count, pos + 1, ad + 1, sd);
   }
-  if t == 40 {
+  if code == 40 {
     if sd >= 32 {
       return -1;
     }
-    var q: int64 = pos + 1;
-    if q >= n || dbusi_byte_at(s, q) == 41 {
+    var cursor: int64 = pos + 1;
+    if cursor >= count || dbusi_byte_at(sig, cursor) == 41 {
       return -1;
     }
-    while q < n && dbusi_byte_at(s, q) != 41 {
-      q = dbusi_sig_end(s, n, q, ad, sd + 1);
-      if q < 0 {
+    while cursor < count && dbusi_byte_at(sig, cursor) != 41 {
+      cursor = dbusi_sig_end(sig, count, cursor, ad, sd + 1);
+      if cursor < 0 {
         return -1;
       }
     }
-    if q >= n {
+    if cursor >= count {
       return -1;
     }
-    return q + 1;
+    return cursor + 1;
   }
   return -1;
 }
 
-fn elem_end(s: uint8*, n: int64, pos: int64) -> int64 {
-  if pos > 0 && dbusi_byte_at(s, pos) == 123 {
-    return dbusi_sig_end(s, n, pos - 1, 0, 0);
+fn elem_end(sig: uint8*, count: int64, pos: int64) -> int64 {
+  if pos > 0 && dbusi_byte_at(sig, pos) == 123 {
+    return dbusi_sig_end(sig, count, pos - 1, 0, 0);
   }
-  return dbusi_sig_end(s, n, pos, 0, 0);
+  return dbusi_sig_end(sig, count, pos, 0, 0);
 }
 
-fn dbusi_sig_ok(s: uint8*, n: int64) -> bool {
-  if n > 255 {
+fn dbusi_sig_ok(sig: uint8*, count: int64) -> bool {
+  if count > 255 {
     return false;
   }
   var pos: int64 = 0;
-  while pos < n {
-    pos = dbusi_sig_end(s, n, pos, 0, 0);
+  while pos < count {
+    pos = dbusi_sig_end(sig, count, pos, 0, 0);
     if pos < 0 {
       return false;
     }
@@ -164,225 +165,229 @@ fn dbusi_sig_ok(s: uint8*, n: int64) -> bool {
   return true;
 }
 
-export fn dbusi_single_ok(s: uint8*, n: int64) -> bool {
-  return n > 0 && n <= 255 && dbusi_sig_end(s, n, 0, 0, 0) == n;
+export fn dbusi_single_ok(sig: uint8*, count: int64) -> bool {
+  return count > 0 && count <= 255 && dbusi_sig_end(sig, count, 0, 0, 0) == count;
 }
 
-export fn dbus_sig_valid(s: string) -> bool {
-  return dbusi_sig_ok(s.chars, (int64)s.length);
+export fn dbus_sig_valid(sig: string) -> bool {
+  return dbusi_sig_ok(sig.chars, (int64)sig.length);
 }
 
-fn path_char(c: int32) -> bool {
-  return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95;
+fn path_char(byte: int32) -> bool {
+  return (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57) ||
+      byte == 95;
 }
 
-fn dbusi_path_ok(s: uint8*, n: int64) -> bool {
-  if n == 0 || dbusi_byte_at(s, 0) != 47 {
+fn dbusi_path_ok(sig: uint8*, count: int64) -> bool {
+  if count == 0 || dbusi_byte_at(sig, 0) != 47 {
     return false;
   }
-  if n == 1 {
+  if count == 1 {
     return true;
   }
-  if dbusi_byte_at(s, n - 1) == 47 {
+  if dbusi_byte_at(sig, count - 1) == 47 {
     return false;
   }
-  for i in 1..n {
-    var c: int32 = dbusi_byte_at(s, i);
-    if c == 47 {
-      if dbusi_byte_at(s, i - 1) == 47 {
+  for index in 1..count {
+    var byte: int32 = dbusi_byte_at(sig, index);
+    if byte == 47 {
+      if dbusi_byte_at(sig, index - 1) == 47 {
         return false;
       }
-    } else if !path_char(c) {
+    } else if !path_char(byte) {
       return false;
     }
   }
   return true;
 }
 
-export fn dbus_path_valid(s: string) -> bool {
-  return dbusi_path_ok(s.chars, (int64)s.length);
+export fn dbus_path_valid(sig: string) -> bool {
+  return dbusi_path_ok(sig.chars, (int64)sig.length);
 }
 
-fn wpad(w: DbusiWalk*, a: int64) -> bool {
-  var np: int64 = dbusi_align(w->pos, a);
-  if np > w->end {
+fn wpad(walk: DbusiWalk*, low: int64) -> bool {
+  var next_pos: int64 = dbusi_align(walk->pos, low);
+  if next_pos > walk->end {
     return false;
   }
-  if w->check {
-    while w->pos < np {
-      if w->p[w->pos] != (uint8)0 {
+  if walk->check {
+    while walk->pos < next_pos {
+      if walk->data[walk->pos] != (uint8)0 {
         return false;
       }
-      w->pos = w->pos + 1;
+      walk->pos = walk->pos + 1;
     }
   }
-  w->pos = np;
+  walk->pos = next_pos;
   return true;
 }
 
-fn wfix(w: DbusiWalk*, n: int64) -> bool {
-  if !wpad(w, n) || w->pos + n > w->end {
+fn wfix(walk: DbusiWalk*, count: int64) -> bool {
+  if !wpad(walk, count) || walk->pos + count > walk->end {
     return false;
   }
-  if w->swap {
-    var a: int64 = w->pos;
-    var b: int64 = w->pos + n - 1;
-    while a < b {
-      var t: uint8 = w->p[a];
-      w->p[a] = w->p[b];
-      w->p[b] = t;
-      a = a + 1;
-      b = b - 1;
+  if walk->swap {
+    var low: int64 = walk->pos;
+    var high: int64 = walk->pos + count - 1;
+    while low < high {
+      var code: uint8 = walk->data[low];
+      walk->data[low] = walk->data[high];
+      walk->data[high] = code;
+      low = low + 1;
+      high = high - 1;
     }
   }
   return true;
 }
 
-fn text_ok(p: uint8*, n: int64) -> bool {
-  if mem_find_byte((cstring)p, 0, n) >= 0 {
+fn text_ok(data: uint8*, count: int64) -> bool {
+  if mem_find_byte((cstring)data, 0, count) >= 0 {
     return false;
   }
-  return utf8_valid(str_from_bytes((cstring)p, n));
+  return utf8_valid(str_from_bytes((cstring)data, count));
 }
 
-export fn dbusi_walk(w: DbusiWalk*, s: uint8*, sn: int64, spos: int64, depth: int32) -> int64 {
-  if depth > DBUS_MAX_DEPTH || spos >= sn {
+export fn dbusi_walk(walk: DbusiWalk*, sig: uint8*, sig_len: int64, spos: int64,
+    depth: int32) -> int64 {
+  if depth > DBUS_MAX_DEPTH || spos >= sig_len {
     return -1;
   }
-  var t: int32 = dbusi_byte_at(s, spos);
-  switch (t) {
+  var code: int32 = dbusi_byte_at(sig, spos);
+  switch (code) {
     case 121: {
-      if w->pos + 1 > w->end {
+      if walk->pos + 1 > walk->end {
         return -1;
       }
-      w->pos = w->pos + 1;
+      walk->pos = walk->pos + 1;
       return spos + 1;
     }
     case 110, 113: {
-      if !wfix(w, 2) {
+      if !wfix(walk, 2) {
         return -1;
       }
-      w->pos = w->pos + 2;
+      walk->pos = walk->pos + 2;
       return spos + 1;
     }
     case 98, 105, 117, 104: {
-      if !wfix(w, 4) {
+      if !wfix(walk, 4) {
         return -1;
       }
-      var v: int64 = dbusi_rd32(w->p, w->pos);
-      if w->check && ((t == 98 && v > 1) || (t == 104 && v >= w->nfds)) {
+      var raw: int64 = dbusi_rd32(walk->data, walk->pos);
+      if walk->check && ((code == 98 && raw > 1) || (code == 104 && raw >= walk->nfds)) {
         return -1;
       }
-      w->pos = w->pos + 4;
+      walk->pos = walk->pos + 4;
       return spos + 1;
     }
     case 120, 116, 100: {
-      if !wfix(w, 8) {
+      if !wfix(walk, 8) {
         return -1;
       }
-      w->pos = w->pos + 8;
+      walk->pos = walk->pos + 8;
       return spos + 1;
     }
     case 115, 111: {
-      if !wfix(w, 4) {
+      if !wfix(walk, 4) {
         return -1;
       }
-      var len: int64 = dbusi_rd32(w->p, w->pos);
-      w->pos = w->pos + 4;
-      if len > w->end - w->pos - 1 {
+      var len: int64 = dbusi_rd32(walk->data, walk->pos);
+      walk->pos = walk->pos + 4;
+      if len > walk->end - walk->pos - 1 {
         return -1;
       }
-      var at: uint8* = &w->p[w->pos];
-      if w->check {
-        if w->p[w->pos + len] != (uint8)0 || !text_ok(at, len) {
+      var at: uint8* = &walk->data[walk->pos];
+      if walk->check {
+        if walk->data[walk->pos + len] != (uint8)0 || !text_ok(at, len) {
           return -1;
         }
-        if t == 111 && !dbusi_path_ok(at, len) {
+        if code == 111 && !dbusi_path_ok(at, len) {
           return -1;
         }
       }
-      w->pos = w->pos + len + 1;
+      walk->pos = walk->pos + len + 1;
       return spos + 1;
     }
     case 103: {
-      if w->pos >= w->end {
+      if walk->pos >= walk->end {
         return -1;
       }
-      var len: int64 = (int64)w->p[w->pos];
-      if len > w->end - w->pos - 2 {
+      var len: int64 = (int64)walk->data[walk->pos];
+      if len > walk->end - walk->pos - 2 {
         return -1;
       }
-      if w->check {
-        if w->p[w->pos + 1 + len] != (uint8)0 || !dbusi_sig_ok(&w->p[w->pos + 1], len) {
+      if walk->check {
+        if walk->data[walk->pos + 1 + len] != (uint8)0 || !dbusi_sig_ok(&walk->data[walk->pos + 1],
+            len) {
           return -1;
         }
       }
-      w->pos = w->pos + len + 2;
+      walk->pos = walk->pos + len + 2;
       return spos + 1;
     }
     case 97: {
-      if !wfix(w, 4) {
+      if !wfix(walk, 4) {
         return -1;
       }
-      var len: int64 = dbusi_rd32(w->p, w->pos);
-      w->pos = w->pos + 4;
-      var e: int64 = dbusi_sig_end(s, sn, spos, 0, 0);
-      if len > dbusi_dbus_max_array || e < 0 || !wpad(w, dbusi_align_of(dbusi_byte_at(s, spos + 1))) {
+      var len: int64 = dbusi_rd32(walk->data, walk->pos);
+      walk->pos = walk->pos + 4;
+      var end: int64 = dbusi_sig_end(sig, sig_len, spos, 0, 0);
+      if len > dbusi_dbus_max_array || end < 0 || !wpad(walk, dbusi_align_of(dbusi_byte_at(sig,
+          spos + 1))) {
         return -1;
       }
-      var stop: int64 = w->pos + len;
-      if stop > w->end {
+      var stop: int64 = walk->pos + len;
+      if stop > walk->end {
         return -1;
       }
-      if !w->check && !w->swap {
-        w->pos = stop;
-        return e;
+      if !walk->check && !walk->swap {
+        walk->pos = stop;
+        return end;
       }
-      var outer: int64 = w->end;
-      w->end = stop;
-      while w->pos < stop {
-        if dbusi_walk(w, s, sn, spos + 1, depth + 1) < 0 {
-          w->end = outer;
+      var outer: int64 = walk->end;
+      walk->end = stop;
+      while walk->pos < stop {
+        if dbusi_walk(walk, sig, sig_len, spos + 1, depth + 1) < 0 {
+          walk->end = outer;
           return -1;
         }
       }
-      w->end = outer;
-      return e;
+      walk->end = outer;
+      return end;
     }
     case 40, 123: {
-      if !wpad(w, 8) {
+      if !wpad(walk, 8) {
         return -1;
       }
-      var close: int32 = if t == 40 { 41 } else { 125 };
-      var q: int64 = spos + 1;
-      while q < sn && dbusi_byte_at(s, q) != close {
-        q = dbusi_walk(w, s, sn, q, depth + 1);
-        if q < 0 {
+      var close: int32 = if code == 40 { 41 } else { 125 };
+      var cursor: int64 = spos + 1;
+      while cursor < sig_len && dbusi_byte_at(sig, cursor) != close {
+        cursor = dbusi_walk(walk, sig, sig_len, cursor, depth + 1);
+        if cursor < 0 {
           return -1;
         }
       }
-      if q >= sn {
+      if cursor >= sig_len {
         return -1;
       }
-      return q + 1;
+      return cursor + 1;
     }
     case 118: {
-      if w->pos >= w->end {
+      if walk->pos >= walk->end {
         return -1;
       }
-      var len: int64 = (int64)w->p[w->pos];
-      if len > w->end - w->pos - 2 {
+      var len: int64 = (int64)walk->data[walk->pos];
+      if len > walk->end - walk->pos - 2 {
         return -1;
       }
-      var vs: uint8* = &w->p[w->pos + 1];
+      var vs: uint8* = &walk->data[walk->pos + 1];
       if !dbusi_single_ok(vs, len) {
         return -1;
       }
-      if w->check && w->p[w->pos + 1 + len] != (uint8)0 {
+      if walk->check && walk->data[walk->pos + 1 + len] != (uint8)0 {
         return -1;
       }
-      w->pos = w->pos + len + 2;
-      if dbusi_walk(w, vs, len, 0, depth + 1) < 0 {
+      walk->pos = walk->pos + len + 2;
+      if dbusi_walk(walk, vs, len, 0, depth + 1) < 0 {
         return -1;
       }
       return spos + 1;
@@ -393,256 +398,257 @@ export fn dbusi_walk(w: DbusiWalk*, s: uint8*, sn: int64, spos: int64, depth: in
   }
 }
 
-export fn dbusi_walk_all(w: DbusiWalk*, s: uint8*, sn: int64) -> bool {
-  var q: int64 = 0;
-  while q < sn {
-    q = dbusi_walk(w, s, sn, q, 0);
-    if q < 0 {
+export fn dbusi_walk_all(walk: DbusiWalk*, sig: uint8*, sig_len: int64) -> bool {
+  var cursor: int64 = 0;
+  while cursor < sig_len {
+    cursor = dbusi_walk(walk, sig, sig_len, cursor, 0);
+    if cursor < 0 {
       return false;
     }
   }
-  return w->pos == w->end;
+  return walk->pos == walk->end;
 }
 
 export fn dbusi_iter_make(
-  p: uint8*,
+  data: uint8*,
   pos: int64,
   end: int64,
   sig: uint8*,
-  sn: int64,
+  sig_len: int64,
   bad: int32*
 ) -> DbusIter {
-  var it: DbusIter;
-  it.p = p;
-  it.pos = pos;
-  it.end = end;
-  it.sig = sig;
-  it.spos = 0;
-  it.send = sn;
-  it.arr = false;
-  it.bad = bad;
-  return it;
+  var iter: DbusIter;
+  iter.data = data;
+  iter.pos = pos;
+  iter.end = end;
+  iter.sig = sig;
+  iter.spos = 0;
+  iter.send = sig_len;
+  iter.arr = false;
+  iter.bad = bad;
+  return iter;
 }
 
-export fn dbus_iter_type(it: DbusIter*) -> int32 {
-  if it->arr {
-    if it->pos >= it->end {
+export fn dbus_iter_type(iter: DbusIter*) -> int32 {
+  if iter->arr {
+    if iter->pos >= iter->end {
       return 0;
     }
-    return dbusi_byte_at(it->sig, it->spos);
+    return dbusi_byte_at(iter->sig, iter->spos);
   }
-  if it->spos >= it->send {
+  if iter->spos >= iter->send {
     return 0;
   }
-  return dbusi_byte_at(it->sig, it->spos);
+  return dbusi_byte_at(iter->sig, iter->spos);
 }
 
-export fn dbus_iter_ok(it: DbusIter*) -> bool {
-  return *it->bad == 0;
+export fn dbus_iter_ok(iter: DbusIter*) -> bool {
+  return *iter->bad == 0;
 }
 
-fn ifail(it: DbusIter*) {
-  *it->bad = 1;
+fn ifail(iter: DbusIter*) {
+  *iter->bad = 1;
 }
 
-fn inext(it: DbusIter*) {
-  if !it->arr {
-    var e: int64 = dbusi_sig_end(it->sig, it->send, it->spos, 0, 0);
-    it->spos = if e < 0 { it->send } else { e };
+fn inext(iter: DbusIter*) {
+  if !iter->arr {
+    var end: int64 = dbusi_sig_end(iter->sig, iter->send, iter->spos, 0, 0);
+    iter->spos = if end < 0 { iter->send } else { end };
   }
 }
 
-fn ibegin(it: DbusIter*, t: int32, n: int64) -> bool {
-  if dbus_iter_type(it) != t {
-    ifail(it);
+fn ibegin(iter: DbusIter*, code: int32, count: int64) -> bool {
+  if dbus_iter_type(iter) != code {
+    ifail(iter);
     return false;
   }
-  var np: int64 = dbusi_align(it->pos, dbusi_align_of(t));
-  if np + n > it->end {
-    ifail(it);
+  var next_pos: int64 = dbusi_align(iter->pos, dbusi_align_of(code));
+  if next_pos + count > iter->end {
+    ifail(iter);
     return false;
   }
-  it->pos = np;
+  iter->pos = next_pos;
   return true;
 }
 
-export fn dbusi_ifixed(it: DbusIter*, t: int32, n: int64) -> int64 {
-  if !ibegin(it, t, n) {
+export fn dbusi_ifixed(iter: DbusIter*, code: int32, count: int64) -> int64 {
+  if !ibegin(iter, code, count) {
     return 0;
   }
-  var v: int64 = switch (n) {
-    case 1: (int64)it->p[it->pos],
-    case 2: dbusi_rd16(it->p, it->pos),
-    case 4: dbusi_rd32(it->p, it->pos),
-    default: dbusi_rd64(it->p, it->pos),
+  var raw: int64 = switch (count) {
+    case 1: (int64)iter->data[iter->pos],
+    case 2: dbusi_rd16(iter->data, iter->pos),
+    case 4: dbusi_rd32(iter->data, iter->pos),
+    default: dbusi_rd64(iter->data, iter->pos),
   };
-  it->pos = it->pos + n;
-  inext(it);
-  return v;
+  iter->pos = iter->pos + count;
+  inext(iter);
+  return raw;
 }
 
-export fn dbus_get_u8(it: DbusIter*) -> uint8 {
-  return (uint8)dbusi_ifixed(it, 121, 1);
+export fn dbus_get_u8(iter: DbusIter*) -> uint8 {
+  return (uint8)dbusi_ifixed(iter, 121, 1);
 }
 
-export fn dbus_get_bool(it: DbusIter*) -> bool {
-  return dbusi_ifixed(it, 98, 4) != 0;
+export fn dbus_get_bool(iter: DbusIter*) -> bool {
+  return dbusi_ifixed(iter, 98, 4) != 0;
 }
 
-export fn dbus_get_i16(it: DbusIter*) -> int16 {
-  return (int16)dbusi_ifixed(it, 110, 2);
+export fn dbus_get_i16(iter: DbusIter*) -> int16 {
+  return (int16)dbusi_ifixed(iter, 110, 2);
 }
 
-export fn dbus_get_u16(it: DbusIter*) -> uint16 {
-  return (uint16)dbusi_ifixed(it, 113, 2);
+export fn dbus_get_u16(iter: DbusIter*) -> uint16 {
+  return (uint16)dbusi_ifixed(iter, 113, 2);
 }
 
-export fn dbus_get_i32(it: DbusIter*) -> int32 {
-  return (int32)dbusi_ifixed(it, 105, 4);
+export fn dbus_get_i32(iter: DbusIter*) -> int32 {
+  return (int32)dbusi_ifixed(iter, 105, 4);
 }
 
-export fn dbus_get_u32(it: DbusIter*) -> uint32 {
-  return (uint32)dbusi_ifixed(it, 117, 4);
+export fn dbus_get_u32(iter: DbusIter*) -> uint32 {
+  return (uint32)dbusi_ifixed(iter, 117, 4);
 }
 
-export fn dbus_get_i64(it: DbusIter*) -> int64 {
-  return dbusi_ifixed(it, 120, 8);
+export fn dbus_get_i64(iter: DbusIter*) -> int64 {
+  return dbusi_ifixed(iter, 120, 8);
 }
 
-export fn dbus_get_u64(it: DbusIter*) -> uint64 {
-  return (uint64)dbusi_ifixed(it, 116, 8);
+export fn dbus_get_u64(iter: DbusIter*) -> uint64 {
+  return (uint64)dbusi_ifixed(iter, 116, 8);
 }
 
-export fn dbus_get_f64(it: DbusIter*) -> float64 {
-  return f64_from_bits(dbusi_ifixed(it, 100, 8));
+export fn dbus_get_f64(iter: DbusIter*) -> float64 {
+  return f64_from_bits(dbusi_ifixed(iter, 100, 8));
 }
 
-export fn dbus_get_str(it: DbusIter*) -> string {
-  var t: int32 = dbus_iter_type(it);
+export fn dbus_get_str(iter: DbusIter*) -> string {
+  var code: int32 = dbus_iter_type(iter);
   var len: int64 = 0;
-  if t == 115 || t == 111 {
-    if ibegin(it, t, 4) {
-      len = dbusi_rd32(it->p, it->pos);
-      it->pos = it->pos + 4;
+  if code == 115 || code == 111 {
+    if ibegin(iter, code, 4) {
+      len = dbusi_rd32(iter->data, iter->pos);
+      iter->pos = iter->pos + 4;
     }
-  } else if t == 103 && it->pos < it->end {
-    len = (int64)it->p[it->pos];
-    it->pos = it->pos + 1;
+  } else if code == 103 && iter->pos < iter->end {
+    len = (int64)iter->data[iter->pos];
+    iter->pos = iter->pos + 1;
   } else {
-    ifail(it);
+    ifail(iter);
   }
-  if *it->bad != 0 || len > it->end - it->pos - 1 {
-    ifail(it);
+  if *iter->bad != 0 || len > iter->end - iter->pos - 1 {
+    ifail(iter);
     return "";
   }
-  var s: string = str_from_bytes((cstring)&it->p[it->pos], len);
-  it->pos = it->pos + len + 1;
-  inext(it);
-  return s;
+  var sig: string = str_from_bytes((cstring)&iter->data[iter->pos], len);
+  iter->pos = iter->pos + len + 1;
+  inext(iter);
+  return sig;
 }
 
-export fn dbus_get_fd(it: DbusIter*) -> int64 {
-  var i: int64 = dbusi_ifixed(it, 104, 4);
-  if *it->bad != 0 || i >= it->nfds {
-    ifail(it);
+export fn dbus_get_fd(iter: DbusIter*) -> int64 {
+  var index: int64 = dbusi_ifixed(iter, 104, 4);
+  if *iter->bad != 0 || index >= iter->nfds {
+    ifail(iter);
     return -1;
   }
-  var fd: int64 = dbusi_dup((int64)it->fds[i]);
+  var fd: int64 = dbusi_dup((int64)iter->fds[index]);
   if fd < 0 {
-    ifail(it);
+    ifail(iter);
   }
   return fd;
 }
 
-fn iskip_raw(it: DbusIter*) -> bool {
-  var w: DbusiWalk;
-  w.p = it->p;
-  w.pos = it->pos;
-  w.end = it->end;
-  w.nfds = it->nfds;
-  var e: int64 = dbusi_walk(&w, it->sig, it->send, it->spos, 0);
-  if e < 0 {
-    ifail(it);
+fn iskip_raw(iter: DbusIter*) -> bool {
+  var walk: DbusiWalk;
+  walk.data = iter->data;
+  walk.pos = iter->pos;
+  walk.end = iter->end;
+  walk.nfds = iter->nfds;
+  var end: int64 = dbusi_walk(&walk, iter->sig, iter->send, iter->spos, 0);
+  if end < 0 {
+    ifail(iter);
     return false;
   }
-  it->pos = w.pos;
-  inext(it);
+  iter->pos = walk.pos;
+  inext(iter);
   return true;
 }
 
-export fn dbus_skip(it: DbusIter*) {
-  if dbus_iter_type(it) == 0 {
-    ifail(it);
+export fn dbus_skip(iter: DbusIter*) {
+  if dbus_iter_type(iter) == 0 {
+    ifail(iter);
     return;
   }
-  iskip_raw(it);
+  iskip_raw(iter);
 }
 
-export fn dbus_enter(it: DbusIter*) -> DbusIter {
-  var sub: DbusIter = *it;
+export fn dbus_enter(iter: DbusIter*) -> DbusIter {
+  var sub: DbusIter = *iter;
   sub.arr = false;
   sub.spos = 0;
   sub.send = 0;
-  var t: int32 = dbus_iter_type(it);
-  switch (t) {
+  var code: int32 = dbus_iter_type(iter);
+  switch (code) {
     case 97: {
-      if !ibegin(it, 97, 4) {
+      if !ibegin(iter, 97, 4) {
         return sub;
       }
-      var len: int64 = dbusi_rd32(it->p, it->pos);
-      var np: int64 = dbusi_align(it->pos + 4, dbusi_align_of(dbusi_byte_at(it->sig, it->spos + 1)));
-      if len > it->end - np {
-        ifail(it);
+      var len: int64 = dbusi_rd32(iter->data, iter->pos);
+      var next_pos: int64 = dbusi_align(iter->pos + 4, dbusi_align_of(dbusi_byte_at(iter->sig,
+          iter->spos + 1)));
+      if len > iter->end - next_pos {
+        ifail(iter);
         return sub;
       }
-      sub.pos = np;
-      sub.end = np + len;
-      sub.spos = it->spos + 1;
-      sub.send = it->send;
+      sub.pos = next_pos;
+      sub.end = next_pos + len;
+      sub.spos = iter->spos + 1;
+      sub.send = iter->send;
       sub.arr = true;
-      it->pos = np + len;
-      inext(it);
+      iter->pos = next_pos + len;
+      inext(iter);
     }
     case 40, 123: {
-      var e: int64 = elem_end(it->sig, it->send, it->spos);
-      if e < 0 || !ibegin(it, t, 0) {
-        ifail(it);
+      var end: int64 = elem_end(iter->sig, iter->send, iter->spos);
+      if end < 0 || !ibegin(iter, code, 0) {
+        ifail(iter);
         return sub;
       }
-      sub.pos = it->pos;
-      sub.spos = it->spos + 1;
-      sub.send = e - 1;
-      iskip_raw(it);
+      sub.pos = iter->pos;
+      sub.spos = iter->spos + 1;
+      sub.send = end - 1;
+      iskip_raw(iter);
     }
     case 118: {
-      if it->pos >= it->end {
-        ifail(it);
+      if iter->pos >= iter->end {
+        ifail(iter);
         return sub;
       }
-      var len: int64 = (int64)it->p[it->pos];
-      if len > it->end - it->pos - 2 {
-        ifail(it);
+      var len: int64 = (int64)iter->data[iter->pos];
+      if len > iter->end - iter->pos - 2 {
+        ifail(iter);
         return sub;
       }
-      sub.sig = &it->p[it->pos + 1];
+      sub.sig = &iter->data[iter->pos + 1];
       sub.send = len;
-      sub.pos = it->pos + len + 2;
-      iskip_raw(it);
+      sub.pos = iter->pos + len + 2;
+      iskip_raw(iter);
     }
     default: {
-      ifail(it);
+      ifail(iter);
     }
   }
   return sub;
 }
 
-export fn dbus_iter_sig(it: DbusIter*) -> string {
-  if dbus_iter_type(it) == 0 {
+export fn dbus_iter_sig(iter: DbusIter*) -> string {
+  if dbus_iter_type(iter) == 0 {
     return "";
   }
-  var e: int64 = elem_end(it->sig, it->send, it->spos);
-  if e < 0 {
+  var end: int64 = elem_end(iter->sig, iter->send, iter->spos);
+  if end < 0 {
     return "";
   }
-  return str_from_bytes((cstring)&it->sig[it->spos], e - it->spos);
+  return str_from_bytes((cstring)&iter->sig[iter->spos], end - iter->spos);
 }
