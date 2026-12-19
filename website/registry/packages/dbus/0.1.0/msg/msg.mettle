@@ -1,0 +1,755 @@
+// messages: building, encoding and parsing
+import "std/mem";
+import "std/conv";
+import "std/core";
+import "std/env";
+import "std/math";
+import "std/utf8";
+import "std/linux";
+import "std/linux_sys";
+import "dbus/wire/wire";
+
+export const DBUS_METHOD_CALL: int32 = 1;
+export const DBUS_METHOD_RETURN: int32 = 2;
+export const DBUS_ERROR: int32 = 3;
+export const DBUS_SIGNAL: int32 = 4;
+
+export const DBUS_NO_REPLY: int32 = 1;
+export const DBUS_NO_AUTO_START: int32 = 2;
+export const DBUS_INTERACTIVE: int32 = 4;
+
+struct DbusiFrame {
+  kind: int32;
+  start: int64;
+  data: int64;
+}
+
+export struct DbusMsg {
+  kind: int32;
+  flags: int32;
+  serial: uint32;
+  reply_serial: uint32;
+  path: string;
+  iface: string;
+  member: string;
+  error_name: string;
+  dest: string;
+  sender: string;
+  sig: string;
+  buf: uint8*;
+  len: int64;
+  cap: int64;
+  body: int64;
+  fds: int32*;
+  nfds: int64;
+  fdcap: int64;
+  want_fds: int64;
+  bad: int32;
+  swap: bool;
+  built: bool;
+  kept: bool;
+  dbusi_werr: string;
+  sigbuf: uint8[256];
+  siglen: int64;
+  frames: DbusiFrame[64];
+  depth: int32;
+  quiet: int32;
+}
+
+fn msg_alloc() -> DbusMsg* {
+  return (DbusMsg*)alloc_zeroed(sizeof(DbusMsg));
+}
+
+export fn dbusi_keep(s: string) -> string {
+  var n: int64 = (int64)s.length;
+  if n == 0 {
+    return "";
+  }
+  var p: uint8* = (uint8*)malloc(n + 1);
+  if p == (uint8*)0 {
+    return "";
+  }
+  mem_copy((cstring)p, (cstring)s.chars, n);
+  p[n] = (uint8)0;
+  return str_from_bytes((cstring)p, n);
+}
+
+export fn dbusi_drop_kept(s: string) {
+  if s.length > 0 {
+    free(s.chars);
+  }
+}
+
+export fn dbusi_werr(m: DbusMsg*, e: string) {
+  if m->dbusi_werr.length == (uint64)0 {
+    m->dbusi_werr = e;
+  }
+}
+
+fn built(kind: int32, dest: string, path: string, iface: string, member: string) -> DbusMsg* {
+  var m: DbusMsg* = msg_alloc();
+  if m == (DbusMsg*)0 {
+    return m;
+  }
+  m->kind = kind;
+  m->built = true;
+  m->dest = dbusi_keep(dest);
+  m->path = dbusi_keep(path);
+  m->iface = dbusi_keep(iface);
+  m->member = dbusi_keep(member);
+  m->sig = str_from_bytes((cstring)&m->sigbuf[0], 0);
+  if path.length > 0 && !dbus_path_valid(path) {
+    dbusi_werr(m, "bad object path");
+  }
+  return m;
+}
+
+export fn dbus_new_call(dest: string, path: string, iface: string, member: string) -> DbusMsg* {
+  return built(DBUS_METHOD_CALL, dest, path, iface, member);
+}
+
+export fn dbus_new_signal(path: string, iface: string, member: string) -> DbusMsg* {
+  return built(DBUS_SIGNAL, "", path, iface, member);
+}
+
+export fn dbus_new_return(call: DbusMsg*) -> DbusMsg* {
+  var m: DbusMsg* = built(DBUS_METHOD_RETURN, call->sender, "", "", "");
+  if m != (DbusMsg*)0 {
+    m->reply_serial = call->serial;
+    m->flags = DBUS_NO_REPLY;
+  }
+  return m;
+}
+
+export fn dbus_new_error(call: DbusMsg*, name: string, text: string) -> DbusMsg* {
+  var m: DbusMsg* = built(DBUS_ERROR, call->sender, "", "", "");
+  if m != (DbusMsg*)0 {
+    m->reply_serial = call->serial;
+    m->flags = DBUS_NO_REPLY;
+    m->error_name = dbusi_keep(name);
+    if text.length > 0 {
+      dbus_put_str(m, text);
+    }
+  }
+  return m;
+}
+
+export fn dbus_msg_free(m: DbusMsg*) {
+  if m == (DbusMsg*)0 {
+    return;
+  }
+  if m->built {
+    dbusi_drop_kept(m->dest);
+    dbusi_drop_kept(m->path);
+    dbusi_drop_kept(m->iface);
+    dbusi_drop_kept(m->member);
+    dbusi_drop_kept(m->error_name);
+  }
+  for i in 0..m->nfds {
+    dbusi_close_fd((int64)m->fds[i]);
+  }
+  if m->fds != (int32*)0 {
+    free(m->fds);
+  }
+  if m->buf != (uint8*)0 {
+    free(m->buf);
+  }
+  free(m);
+}
+
+fn grow(m: DbusMsg*, extra: int64) -> bool {
+  var need: int64 = m->len + extra;
+  if need <= m->cap {
+    return true;
+  }
+  if need > dbusi_dbus_max_msg {
+    dbusi_werr(m, "message too large");
+    return false;
+  }
+  var nc: int64 = if m->cap < 64 { 64 } else { m->cap * 2 };
+  while nc < need {
+    nc = nc * 2;
+  }
+  var p: uint8* = (uint8*)realloc(m->buf, nc);
+  if p == (uint8*)0 {
+    dbusi_werr(m, "out of memory");
+    return false;
+  }
+  m->buf = p;
+  m->cap = nc;
+  return true;
+}
+
+fn pad(m: DbusMsg*, a: int64) -> bool {
+  var np: int64 = dbusi_align(m->len, a);
+  if !grow(m, np - m->len + 8) {
+    return false;
+  }
+  while m->len < np {
+    m->buf[m->len] = (uint8)0;
+    m->len = m->len + 1;
+  }
+  return true;
+}
+
+fn sig_add(m: DbusMsg*, s: uint8*, n: int64) -> bool {
+  if m->quiet > 0 {
+    return true;
+  }
+  if m->siglen + n > 255 {
+    dbusi_werr(m, "signature longer than 255");
+    return false;
+  }
+  for i in 0..n {
+    m->sigbuf[m->siglen + i] = s[i];
+  }
+  m->siglen = m->siglen + n;
+  m->sig.length = m->siglen;
+  return true;
+}
+
+fn sig_add1(m: DbusMsg*, t: int32) -> bool {
+  var b: uint8 = (uint8)t;
+  return sig_add(m, &b, 1);
+}
+
+fn put_le(m: DbusMsg*, v: int64, n: int64) {
+  for i in 0..n {
+    m->buf[m->len + i] = (uint8)((v >> (i * 8)) & 255);
+  }
+  m->len = m->len + n;
+}
+
+fn put_fixed(m: DbusMsg*, t: int32, n: int64, v: int64) {
+  if !sig_add1(m, t) || !pad(m, n) || !grow(m, n) {
+    return;
+  }
+  put_le(m, v, n);
+}
+
+export fn dbus_put_u8(m: DbusMsg*, v: uint8) {
+  put_fixed(m, 121, 1, (int64)v);
+}
+
+export fn dbus_put_bool(m: DbusMsg*, v: bool) {
+  put_fixed(m, 98, 4, if v { 1 } else { 0 });
+}
+
+export fn dbus_put_i16(m: DbusMsg*, v: int16) {
+  put_fixed(m, 110, 2, (int64)v);
+}
+
+export fn dbus_put_u16(m: DbusMsg*, v: uint16) {
+  put_fixed(m, 113, 2, (int64)v);
+}
+
+export fn dbus_put_i32(m: DbusMsg*, v: int32) {
+  put_fixed(m, 105, 4, (int64)v);
+}
+
+export fn dbus_put_u32(m: DbusMsg*, v: uint32) {
+  put_fixed(m, 117, 4, (int64)v);
+}
+
+export fn dbus_put_i64(m: DbusMsg*, v: int64) {
+  put_fixed(m, 120, 8, v);
+}
+
+export fn dbus_put_u64(m: DbusMsg*, v: uint64) {
+  put_fixed(m, 116, 8, (int64)v);
+}
+
+export fn dbus_put_f64(m: DbusMsg*, v: float64) {
+  put_fixed(m, 100, 8, f64_bits(v));
+}
+
+fn put_text(m: DbusMsg*, t: int32, s: string) {
+  var n: int64 = (int64)s.length;
+  if !sig_add1(m, t) || !pad(m, 4) || !grow(m, n + 5) {
+    return;
+  }
+  put_le(m, n, 4);
+  mem_copy((cstring)&m->buf[m->len], (cstring)s.chars, n);
+  m->buf[m->len + n] = (uint8)0;
+  m->len = m->len + n + 1;
+}
+
+export fn dbus_put_str(m: DbusMsg*, s: string) {
+  put_text(m, 115, s);
+}
+
+export fn dbus_put_path(m: DbusMsg*, s: string) {
+  if !dbus_path_valid(s) {
+    dbusi_werr(m, "bad object path");
+  }
+  put_text(m, 111, s);
+}
+
+export fn dbus_put_sig(m: DbusMsg*, s: string) {
+  var n: int64 = (int64)s.length;
+  if !dbus_sig_valid(s) {
+    dbusi_werr(m, "bad signature");
+    return;
+  }
+  if !sig_add1(m, 103) || !grow(m, n + 2) {
+    return;
+  }
+  m->buf[m->len] = (uint8)n;
+  mem_copy((cstring)&m->buf[m->len + 1], (cstring)s.chars, n);
+  m->buf[m->len + 1 + n] = (uint8)0;
+  m->len = m->len + n + 2;
+}
+
+export fn dbus_put_fd(m: DbusMsg*, fd: int64) {
+  if m->nfds >= 253 {
+    dbusi_werr(m, "too many descriptors");
+    return;
+  }
+  var d: int64 = dbusi_dup(fd);
+  if d < 0 {
+    dbusi_werr(m, "cannot duplicate descriptor");
+    return;
+  }
+  if m->nfds == m->fdcap {
+    var nc: int64 = if m->fdcap == 0 { 4 } else { m->fdcap * 2 };
+    var p: int32* = (int32*)realloc(m->fds, nc * 4);
+    if p == (int32*)0 {
+      dbusi_close_fd(d);
+      dbusi_werr(m, "out of memory");
+      return;
+    }
+    m->fds = p;
+    m->fdcap = nc;
+  }
+  m->fds[m->nfds] = (int32)d;
+  m->nfds = m->nfds + 1;
+  put_fixed(m, 104, 4, m->nfds - 1);
+}
+
+fn push(m: DbusMsg*, kind: int32, start: int64) -> bool {
+  if m->depth >= 64 {
+    dbusi_werr(m, "containers nested too deep");
+    return false;
+  }
+  m->frames[m->depth].kind = kind;
+  m->frames[m->depth].start = start;
+  m->frames[m->depth].data = m->len;
+  m->depth = m->depth + 1;
+  return true;
+}
+
+export fn dbus_open_array(m: DbusMsg*, elem: string) {
+  var n: int64 = (int64)elem.length;
+  var whole: uint8[256];
+  whole[0] = (uint8)97;
+  for i in 0..n {
+    if i < 255 {
+      whole[i + 1] = elem.chars[i];
+    }
+  }
+  if n == 0 || !dbusi_single_ok(&whole[0], n + 1) {
+    dbusi_werr(m, "bad array element signature");
+    return;
+  }
+  if !sig_add1(m, 97) || !sig_add(m, elem.chars, n) || !pad(m, 4) || !grow(m, 4) {
+    return;
+  }
+  var start: int64 = m->len;
+  put_le(m, 0, 4);
+  if !pad(m, dbusi_align_of((int32)elem[0])) {
+    return;
+  }
+  if push(m, 97, start) {
+    m->quiet = m->quiet + 1;
+  }
+}
+
+export fn dbus_open_struct(m: DbusMsg*) {
+  if sig_add1(m, 40) && pad(m, 8) {
+    push(m, 40, m->len);
+  }
+}
+
+export fn dbus_open_dict(m: DbusMsg*) {
+  if m->depth == 0 || m->frames[m->depth - 1].kind != 97 {
+    dbusi_werr(m, "a dict entry belongs in an array");
+    return;
+  }
+  if pad(m, 8) {
+    push(m, 123, m->len);
+  }
+}
+
+export fn dbus_open_variant(m: DbusMsg*, sig: string) {
+  var n: int64 = (int64)sig.length;
+  if !dbusi_single_ok(sig.chars, n) {
+    dbusi_werr(m, "bad variant signature");
+    return;
+  }
+  if !sig_add1(m, 118) || !grow(m, n + 2) {
+    return;
+  }
+  var start: int64 = m->len;
+  m->buf[m->len] = (uint8)n;
+  mem_copy((cstring)&m->buf[m->len + 1], (cstring)sig.chars, n);
+  m->buf[m->len + 1 + n] = (uint8)0;
+  m->len = m->len + n + 2;
+  if push(m, 118, start) {
+    m->quiet = m->quiet + 1;
+  }
+}
+
+export fn dbus_end(m: DbusMsg*) {
+  if m->depth == 0 {
+    dbusi_werr(m, "end without open");
+    return;
+  }
+  m->depth = m->depth - 1;
+  var f: DbusiFrame = m->frames[m->depth];
+  switch (f.kind) {
+    case 97: {
+      m->quiet = m->quiet - 1;
+      var n: int64 = m->len - f.data;
+      if n > dbusi_dbus_max_array {
+        dbusi_werr(m, "array too large");
+      }
+      dbusi_wr32(m->buf, f.start, n);
+    }
+    case 40: {
+      sig_add1(m, 41);
+    }
+    case 118: {
+      m->quiet = m->quiet - 1;
+    }
+    default: {}
+  }
+}
+
+export fn dbus_iter(m: DbusMsg*) -> DbusIter {
+  var sn: int64 = (int64)m->sig.length;
+  var it: DbusIter = dbusi_iter_make(m->buf, m->body, m->len, m->sig.chars, sn, &m->bad);
+  it.fds = m->fds;
+  it.nfds = m->nfds;
+  return it;
+}
+
+export fn dbusi_ready(m: DbusMsg*) -> string {
+  if m->dbusi_werr.length > 0 {
+    return m->dbusi_werr;
+  }
+  if m->depth != 0 {
+    return "container left open";
+  }
+  if m->len > dbusi_dbus_max_array {
+    return "message too large";
+  }
+  var w: DbusiWalk;
+  w.p = m->buf;
+  w.pos = 0;
+  w.end = m->len;
+  w.check = true;
+  w.nfds = m->nfds;
+  if !dbusi_walk_all(&w, m->sig.chars, (int64)m->sig.length) {
+    return "body does not match its signature";
+  }
+  var ok: bool = switch (m->kind) {
+    case 1: m->path.length > 0 && m->member.length > 0,
+    case 4: m->path.length > 0 && m->iface.length > 0 && m->member.length > 0,
+    case 3: m->error_name.length > 0,
+    default: true,
+  };
+  if !ok {
+    return "missing header field";
+  }
+  return "";
+}
+
+export struct DbusiBuf {
+  p: uint8*;
+  len: int64;
+  cap: int64;
+}
+
+export fn dbusi_buf_grow(b: DbusiBuf*, extra: int64) -> bool {
+  var need: int64 = b->len + extra;
+  if need <= b->cap {
+    return true;
+  }
+  var nc: int64 = if b->cap < 256 { 256 } else { b->cap * 2 };
+  while nc < need {
+    nc = nc * 2;
+  }
+  var p: uint8* = (uint8*)realloc(b->p, nc);
+  if p == (uint8*)0 {
+    return false;
+  }
+  b->p = p;
+  b->cap = nc;
+  return true;
+}
+
+fn bpad(b: DbusiBuf*, a: int64) {
+  while (b->len & (a - 1)) != 0 {
+    b->p[b->len] = (uint8)0;
+    b->len = b->len + 1;
+  }
+}
+
+fn bfield(b: DbusiBuf*, code: int32, t: int32, s: string) {
+  var n: int64 = (int64)s.length;
+  if n == 0 {
+    return;
+  }
+  if !dbusi_buf_grow(b, n + 24) {
+    return;
+  }
+  bpad(b, 8);
+  b->p[b->len] = (uint8)code;
+  b->p[b->len + 1] = (uint8)1;
+  b->p[b->len + 2] = (uint8)t;
+  b->p[b->len + 3] = (uint8)0;
+  b->len = b->len + 4;
+  if t == 103 {
+    b->p[b->len] = (uint8)n;
+    b->len = b->len + 1;
+  } else {
+    dbusi_wr32(b->p, b->len, n);
+    b->len = b->len + 4;
+  }
+  mem_copy((cstring)&b->p[b->len], (cstring)s.chars, n);
+  b->p[b->len + n] = (uint8)0;
+  b->len = b->len + n + 1;
+}
+
+fn bfield_u32(b: DbusiBuf*, code: int32, v: int64) {
+  if !dbusi_buf_grow(b, 16) {
+    return;
+  }
+  bpad(b, 8);
+  b->p[b->len] = (uint8)code;
+  b->p[b->len + 1] = (uint8)1;
+  b->p[b->len + 2] = (uint8)117;
+  b->p[b->len + 3] = (uint8)0;
+  dbusi_wr32(b->p, b->len + 4, v);
+  b->len = b->len + 8;
+}
+
+export fn dbusi_header(m: DbusMsg*, b: DbusiBuf*) -> bool {
+  b->len = 0;
+  if !dbusi_buf_grow(b, 16) {
+    return false;
+  }
+  b->p[0] = (uint8)108;
+  b->p[1] = (uint8)m->kind;
+  b->p[2] = (uint8)m->flags;
+  b->p[3] = (uint8)1;
+  dbusi_wr32(b->p, 4, m->len);
+  dbusi_wr32(b->p, 8, (int64)m->serial);
+  b->len = 16;
+  bfield(b, 1, 111, m->path);
+  bfield(b, 2, 115, m->iface);
+  bfield(b, 3, 115, m->member);
+  bfield(b, 4, 115, m->error_name);
+  if m->reply_serial != (uint32)0 {
+    bfield_u32(b, 5, (int64)m->reply_serial);
+  }
+  bfield(b, 6, 115, m->dest);
+  bfield(b, 8, 103, m->sig);
+  if m->nfds > 0 {
+    bfield_u32(b, 9, m->nfds);
+  }
+  dbusi_wr32(b->p, 12, b->len - 16);
+  if !dbusi_buf_grow(b, 8) {
+    return false;
+  }
+  bpad(b, 8);
+  return true;
+}
+
+export fn dbus_msg_encode(m: DbusMsg*, serial: uint32) -> Result<string, string> {
+  var e: string = dbusi_ready(m);
+  if e.length > 0 {
+    return Err(e);
+  }
+  m->serial = serial;
+  var b: DbusiBuf;
+  if !dbusi_header(m, &b) || !dbusi_buf_grow(&b, m->len + 1) {
+    return Err("out of memory");
+  }
+  mem_copy((cstring)&b.p[b.len], (cstring)m->buf, m->len);
+  return Ok(str_from_bytes((cstring)b.p, b.len + m->len));
+}
+
+fn rd32e(p: uint8*, o: int64, swap: bool) -> int64 {
+  if swap {
+    return ((int64)p[o] << 24) | ((int64)p[o + 1] << 16) | ((int64)p[o + 2] << 8) | (int64)p[o + 3];
+  }
+  return dbusi_rd32(p, o);
+}
+
+export fn dbusi_frame_size(p: uint8*) -> int64 {
+  var c: int32 = (int32)p[0];
+  if c != 108 && c != 66 {
+    return -1;
+  }
+  var swap: bool = c == 66;
+  var body: int64 = rd32e(p, 4, swap);
+  var fields: int64 = rd32e(p, 12, swap);
+  if fields > dbusi_dbus_max_array || body > dbusi_dbus_max_msg {
+    return -1;
+  }
+  var total: int64 = dbusi_align(16 + fields, 8) + body;
+  if total > dbusi_dbus_max_msg {
+    return -1;
+  }
+  return total;
+}
+
+const HDR_SIG: string = "a(yv)";
+
+fn field_type(code: int32) -> int32 {
+  return switch (code) {
+    case 1: 111,
+    case 2, 3, 4, 6, 7: 115,
+    case 5, 9: 117,
+    case 8: 103,
+    default: 0,
+  };
+}
+
+export fn dbusi_parse_header(buf: uint8*, len: int64) -> Result<DbusMsg*, string> {
+  if len < 16 {
+    free(buf);
+    return Err("message too short");
+  }
+  var total: int64 = dbusi_frame_size(buf);
+  if total != len {
+    free(buf);
+    return Err("bad message length");
+  }
+  var swap: bool = (int32)buf[0] == 66;
+  if buf[3] != (uint8)1 {
+    free(buf);
+    return Err("unknown protocol version");
+  }
+  var m: DbusMsg* = msg_alloc();
+  if m == (DbusMsg*)0 {
+    free(buf);
+    return Err("out of memory");
+  }
+  m->buf = buf;
+  m->len = len;
+  m->cap = len;
+  m->swap = swap;
+  m->kind = (int32)buf[1];
+  m->flags = (int32)buf[2];
+  m->serial = (uint32)rd32e(buf, 8, swap);
+  var fend: int64 = 16 + rd32e(buf, 12, swap);
+  m->body = dbusi_align(fend, 8);
+  var w: DbusiWalk;
+  w.p = buf;
+  w.pos = 12;
+  w.end = fend;
+  w.swap = swap;
+  w.check = true;
+  if dbusi_walk(&w, HDR_SIG.chars, 5, 0, 0) < 0 || w.pos != fend {
+    dbus_msg_free(m);
+    return Err("bad header fields");
+  }
+  for i in fend..m->body {
+    if buf[i] != (uint8)0 {
+      dbus_msg_free(m);
+      return Err("bad header padding");
+    }
+  }
+  if swap {
+    buf[0] = (uint8)108;
+    dbusi_wr32(buf, 4, len - m->body);
+    dbusi_wr32(buf, 8, (int64)m->serial);
+  }
+  if m->serial == (uint32)0 {
+    dbus_msg_free(m);
+    return Err("zero serial");
+  }
+  var it: DbusIter = dbusi_iter_make(buf, 12, fend, HDR_SIG.chars, 5, &m->bad);
+  var arr: DbusIter = dbus_enter(&it);
+  while dbus_iter_type(&arr) != 0 && m->bad == 0 {
+    var st: DbusIter = dbus_enter(&arr);
+    var code: int32 = (int32)dbus_get_u8(&st);
+    var v: DbusIter = dbus_enter(&st);
+    var want: int32 = field_type(code);
+    if want == 0 {
+      continue;
+    }
+    if dbus_iter_type(&v) != want {
+      dbus_msg_free(m);
+      return Err("header field has the wrong type");
+    }
+    switch (code) {
+      case 1: { m->path = dbus_get_str(&v); }
+      case 2: { m->iface = dbus_get_str(&v); }
+      case 3: { m->member = dbus_get_str(&v); }
+      case 4: { m->error_name = dbus_get_str(&v); }
+      case 5: { m->reply_serial = dbus_get_u32(&v); }
+      case 6: { m->dest = dbus_get_str(&v); }
+      case 7: { m->sender = dbus_get_str(&v); }
+      case 8: { m->sig = dbus_get_str(&v); }
+      default: { m->want_fds = (int64)dbus_get_u32(&v); }
+    }
+  }
+  if m->bad != 0 {
+    dbus_msg_free(m);
+    return Err("bad header fields");
+  }
+  var ok: bool = switch (m->kind) {
+    case 1: m->path.length > 0 && m->member.length > 0,
+    case 2: m->reply_serial != (uint32)0,
+    case 3: m->reply_serial != (uint32)0 && m->error_name.length > 0,
+    case 4: m->path.length > 0 && m->iface.length > 0 && m->member.length > 0,
+    default: false,
+  };
+  if !ok {
+    dbus_msg_free(m);
+    return Err("missing or unknown header fields");
+  }
+  if m->want_fds > 253 {
+    dbus_msg_free(m);
+    return Err("too many descriptors");
+  }
+  return Ok(m);
+}
+
+export fn dbusi_check_body(m: DbusMsg*) -> bool {
+  var w: DbusiWalk;
+  w.p = m->buf;
+  w.pos = m->body;
+  w.end = m->len;
+  w.swap = m->swap;
+  w.check = true;
+  w.nfds = m->nfds;
+  return dbusi_walk_all(&w, m->sig.chars, (int64)m->sig.length);
+}
+
+export fn dbus_msg_parse(p: uint8*, n: int64) -> Result<DbusMsg*, string> {
+  if n < 16 || n > dbusi_dbus_max_msg {
+    return Err("bad message length");
+  }
+  var buf: uint8* = (uint8*)malloc(n);
+  if buf == (uint8*)0 {
+    return Err("out of memory");
+  }
+  mem_copy((cstring)buf, (cstring)p, n);
+  var m: DbusMsg* = match (dbusi_parse_header(buf, n)) {
+    case Ok(v): v,
+    case Err(e): return Err(e),
+  };
+  if m->want_fds != 0 {
+    dbus_msg_free(m);
+    return Err("message needs descriptors");
+  }
+  if !dbusi_check_body(m) {
+    dbus_msg_free(m);
+    return Err("body does not match its signature");
+  }
+  return Ok(m);
+}
