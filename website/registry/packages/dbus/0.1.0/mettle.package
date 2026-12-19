@@ -1,0 +1,7 @@
+name = dbus
+version = 0.1.0
+description = D-Bus client and service library in pure Mettle
+license = Apache-2.0
+source = https://github.com/Lex-Dellimere/DBus
+compiler = 0.18.0
+platforms = linux
