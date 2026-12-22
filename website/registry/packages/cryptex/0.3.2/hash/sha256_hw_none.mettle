@@ -1,0 +1,8 @@
+// no SHA-256 hardware path on aarch64 and riscv64, so sha2.mettle never calls crx_sha256_hw_blocks.
+
+export fn crx_sha256_hw_available() -> uint32 {
+  return 0;
+}
+
+export fn crx_sha256_hw_blocks(h: uint32*, data: uint8*, nblocks: int64, k: uint32*) {
+}
