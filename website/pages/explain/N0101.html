@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>N0101: An instruction set description is not one the compiler can read | Mettle</title>
+<meta name="description" content="N0101: An instruction set description is not one the compiler can read" />
+<link rel="icon" href="../favicon.svg" type="image/svg+xml" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Crimson+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Courier+Prime:ital,wght@0,400;0,700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="../assets/doc.css" />
+</head>
+<body>
+<header class="bar"><div class="wrap">
+  <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="22" height="22" />Mettle</a>
+  <nav><a href="../index.html">Home</a><a href="../internals.html">Internals</a><a href="../reading-diagnostics.html">Diagnostics</a><a href="../reading-the-report.html">The report</a><a href="index.html" aria-current="page">Codes</a></nav>
+</div></header>
+<main class="wrap">
+<h1><span class="code">N0101</span>An instruction set description is not one the compiler can read</h1>
+<p class="lede">Reported by the compiler as an error or warning.</p>
+<pre><code>mettle explain N0101</code></pre>
+
+<p>An instruction set is one <code>const</code> of std/isa&#x27;s IsaDesc, written as a struct literal the compiler reads while compiling. Each field holds a literal: a string, a number, a list of strings, or a list of struct literals for register classes and named operand values.</p>
+<h3>Example</h3>
+<pre><code>const LITTLE: IsaDesc = {
+  name: &quot;little&quot;, word_bits: 32, endian: ENDIAN_LITTLE,
+  registers: [ { type_name: &quot;Reg&quot;, field: &quot;r&quot;, count: 16 } ],
+  ram_base: 0, ram_bytes: 0x100000,
+};</code></pre>
+
+<h2>Related</h2>
+<ul class="codelist"><li><a href="E0001.html"><span class="c">E0001</span><span class="t">Lexical error</span></a></li><li><a href="E0002.html"><span class="c">E0002</span><span class="t">Syntax error</span></a></li><li><a href="E0003.html"><span class="c">E0003</span><span class="t">Semantic error</span></a></li><li><a href="E0004.html"><span class="c">E0004</span><span class="t">Type mismatch</span></a></li><li><a href="E0005.html"><span class="c">E0005</span><span class="t">Scope error</span></a></li><li><a href="E0006.html"><span class="c">E0006</span><span class="t">I/O error</span></a></li><li><a href="E0007.html"><span class="c">E0007</span><span class="t">Internal compiler error</span></a></li><li><a href="M0101.html"><span class="c">M0101</span><span class="t">Use after free</span></a></li></ul>
+
+</main>
+<footer class="foot"><div class="wrap">
+  <span>Generated from <code>src/error/error_explain.c</code>.</span>
+  <span class="sp"><a href="https://github.com/The-Mettle-Project/Mettle">GitHub</a></span>
+</div></footer>
+</body>
+</html>
