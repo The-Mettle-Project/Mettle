@@ -415,7 +415,6 @@ static const MtlcType *rv_operand_type(RvFunc *f, const IROperand *op) {
   return v ? v->type : NULL;
 }
 
-/* a closure environment's first field is its code pointer, whose type is the call's signature */
 static const MtlcType *rv_env_code_type(const MtlcType *env) {
   const MtlcType *s;
   const MtlcType *code;
