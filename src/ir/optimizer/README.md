@@ -51,6 +51,8 @@ Loop recognizers:
 - `ir_optimize_loop_unroll.c`: counted-loop parsing, small-loop unrolling, and
   reduction unrolling.
 - `ir_optimize_null_check_licm.c`: loop-invariant null-check hoisting.
+- `ir_optimize_null_check_repeat.c`: drops a null check repeated on an unchanged
+  symbol in straight-line code.
 
 Intrinsic and SIMD lowering:
 
