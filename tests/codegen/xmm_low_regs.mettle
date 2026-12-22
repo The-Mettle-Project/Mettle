@@ -1,0 +1,64 @@
+import "std/io";
+
+@noinline fn wide(p: float64*) -> float64 {
+  var a0: float64 = p[0];
+  var a1: float64 = p[1];
+  var a2: float64 = p[2];
+  var a3: float64 = p[3];
+  var a4: float64 = p[4];
+  var a5: float64 = p[5];
+  var a6: float64 = p[6];
+  var a7: float64 = p[7];
+  var a8: float64 = p[8];
+  var a9: float64 = p[9];
+  var a10: float64 = p[10];
+  var a11: float64 = p[11];
+  var a12: float64 = p[12];
+  var s: float64 = a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12;
+  return a0 * s - a1 * s + a2 * s - a3 * s + a4 * s - a5 * s + a6 * s - a7 * s + a8 * s -
+    a9 * s + a10 * s - a11 * s + a12 * s;
+}
+
+@noinline fn twice(x: float64) -> float64 {
+  return x * 2.0;
+}
+
+@noinline fn held(p: float64*) -> float64 {
+  var k: float64 = p[0] * p[1];
+  var r: float64 = twice(p[2]);
+  var b0: float64 = p[3];
+  var b1: float64 = p[4];
+  var b2: float64 = p[5];
+  var b3: float64 = p[6];
+  var b4: float64 = p[7];
+  var b5: float64 = p[8];
+  var b6: float64 = p[9];
+  var s: float64 = r + b0 + b1 + b2 + b3 + b4 + b5 + b6;
+  return b0 * s - b1 * s + b2 * s - b3 * s + b4 * s - b5 * s + b6 * s + k;
+}
+
+fn main() -> int32 {
+  var v: float64[13] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0];
+  var wrong: int32 = 0;
+  if (wide(&v[0]) != 637.0) {
+    wrong = wrong + 1;
+  }
+  if (held(&v[0]) != 387.0) {
+    wrong = wrong + 1;
+  }
+  v[0] = -3.0;
+  v[2] = 0.5;
+  v[12] = -1.0;
+  if (wide(&v[0]) != -951.75) {
+    wrong = wrong + 1;
+  }
+  if (held(&v[0]) != 344.0) {
+    wrong = wrong + 1;
+  }
+  if (wrong != 0) {
+    println("{wrong} wrong");
+    return 1;
+  }
+  println("ok");
+  return 0;
+}
