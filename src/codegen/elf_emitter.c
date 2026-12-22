@@ -236,6 +236,38 @@ static uint64_t elf_align_up(uint64_t value, uint64_t align) {
   return remainder ? value + (align - remainder) : value;
 }
 
+static int elf_order_relocations(
+    BinaryEmitter *emitter,
+    const size_t *reloc_counts,
+    size_t **out_start,
+    size_t **out_order
+) {
+  size_t content_count = emitter->section_count;
+  if (emitter->relocation_count == 0) {
+    return 1;
+  }
+  size_t *start = calloc(content_count + 1u, sizeof(size_t));
+  size_t *order = malloc(emitter->relocation_count * sizeof(size_t));
+  *out_start = start;
+  *out_order = order;
+  if (!start || !order) {
+    binary_emitter_record_error(emitter, "Out of memory preparing ELF tables");
+    return 0;
+  }
+  for (size_t i = 0; i < content_count; i++) {
+    start[i + 1u] = start[i] + reloc_counts[i];
+  }
+  for (size_t r = 0; r < emitter->relocation_count; r++) {
+    size_t section = emitter->relocations[r].section_index;
+    order[start[section]++] = r;
+  }
+  for (size_t i = content_count; i > 0; i--) {
+    start[i] = start[i - 1u];
+  }
+  start[0] = 0;
+  return 1;
+}
+
 int binary_emitter_write_elf_object_file(BinaryEmitter *emitter,
                                          const char *filename) {
   size_t content_count = emitter->section_count;
@@ -299,24 +331,13 @@ int binary_emitter_write_elf_object_file(BinaryEmitter *emitter,
     reloc_counts[reloc->section_index]++;
   }
 
-  if (emitter->relocation_count > 0) {
-    reloc_start = calloc(content_count + 1u, sizeof(size_t));
-    reloc_order = malloc(emitter->relocation_count * sizeof(size_t));
-    if (!reloc_start || !reloc_order) {
-      binary_emitter_record_error(emitter, "Out of memory preparing ELF tables");
-      goto cleanup;
-    }
-    for (size_t i = 0; i < content_count; i++) {
-      reloc_start[i + 1u] = reloc_start[i] + reloc_counts[i];
-    }
-    for (size_t r = 0; r < emitter->relocation_count; r++) {
-      size_t section = emitter->relocations[r].section_index;
-      reloc_order[reloc_start[section]++] = r;
-    }
-    for (size_t i = content_count; i > 0; i--) {
-      reloc_start[i] = reloc_start[i - 1u];
-    }
-    reloc_start[0] = 0;
+  if (!elf_order_relocations(
+          emitter,
+          reloc_counts,
+          &reloc_start,
+          &reloc_order
+      )) {
+    goto cleanup;
   }
 
   header_capacity = 1 + content_count;
