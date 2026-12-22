@@ -1,0 +1,20 @@
+import "std/gpu";
+import "std/io";
+
+kernel(block = 64) fill(out: int32*, count: int32) {
+  var index: int32 = block.x * block_dim.x + thread.x;
+  if (index < count) {
+    out[index] = 7;
+  }
+}
+
+fn find() -> int64 {
+  return mtlc_gpu_kernel_handle("fill");
+}
+
+var g_handle: int64 = find();
+
+fn main() -> int32 {
+  println("handle {g_handle}");
+  return 0;
+}

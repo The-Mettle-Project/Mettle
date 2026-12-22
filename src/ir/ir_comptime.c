@@ -210,6 +210,7 @@ int ir_comptime_run_tests(IRProgram *program, ErrorReporter *reporter,
     }
     ir_interp_recheck_inferred_purity(machine, 1);
     ir_interp_echo_output(machine, 1);
+    ir_interp_run_kernels(machine, 1);
     ir_interp_set_deadline(machine, g_ict_test_timeout_s, ICT_TEST_FUEL);
     if (ir_trace_collecting()) {
       ir_trace_begin(ict_display_name(fn->name));

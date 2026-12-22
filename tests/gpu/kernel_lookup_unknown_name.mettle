@@ -1,0 +1,13 @@
+extern fn mtlc_gpu_kernel_handle(name: cstring) -> int64;
+
+kernel(block = 64) fill(out: int32*, count: int32) {
+  var index: int32 = block.x * block_dim.x + thread.x;
+  if (index < count) {
+    out[index] = 7;
+  }
+}
+
+@test fn an_unknown_kernel_has_none() -> int32 {
+  if (mtlc_gpu_kernel_handle("no_such_kernel") != 0) { return 1; }
+  return 0;
+}

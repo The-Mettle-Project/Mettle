@@ -331,6 +331,7 @@ typedef struct {
 
 struct IRInterpMachine {
   int echo_output;
+  int runs_kernels;
   IRProgram *program;
   unsigned long long addr_base;
   unsigned long long addr_stride;
@@ -3711,6 +3712,12 @@ void ir_interp_echo_output(IRInterpMachine *machine, int on) {
   }
 }
 
+void ir_interp_run_kernels(IRInterpMachine *machine, int on) {
+  if (machine) {
+    machine->runs_kernels = on != 0;
+  }
+}
+
 static int ii_extern_stream(IRInterpMachine *machine, const char *name,
                         const IRInterpValue *args, size_t arg_count,
                         IRInterpValue *result) {
@@ -6665,9 +6672,21 @@ static int ii_gpu_check_pointer_claim(IRInterpMachine *machine,
   return 1;
 }
 
-static int ii_is_kernel_lookup(const IRInstruction *insn) {
-  return insn->op == IR_OP_CALL && insn->text &&
-         strcmp(insn->text, "mtlc_gpu_kernel_handle") == 0;
+static const char *ii_looked_up_kernel(const IRInstruction *insn) {
+  if (insn->op != IR_OP_CALL || !insn->text ||
+      strcmp(insn->text, "mtlc_gpu_kernel_handle") != 0 ||
+      insn->argument_count != 1 ||
+      insn->arguments[0].kind != IR_OPERAND_STRING) {
+    return NULL;
+  }
+  return insn->arguments[0].name;
+}
+
+static int ii_answers_kernel_lookup(IRInterpMachine *machine,
+                                    const IRInstruction *insn) {
+  const char *name = machine->runs_kernels ? ii_looked_up_kernel(insn) : NULL;
+  const IRFunction *kernel = name ? ii_find_function(machine, name) : NULL;
+  return kernel && kernel->is_kernel && kernel->instruction_count > 0;
 }
 
 static const char *ii_gpu_launch_kernel_name(IIFrame *frame,
@@ -6683,10 +6702,7 @@ static const char *ii_gpu_launch_kernel_name(IIFrame *frame,
     const IRInstruction *producer = &frame->fn->instructions[i - 1];
     if (!producer->dest.name || strcmp(producer->dest.name, insn->lhs.name) != 0)
       continue;
-    if (ii_is_kernel_lookup(producer) && producer->argument_count == 1 &&
-        producer->arguments[0].kind == IR_OPERAND_STRING)
-      return producer->arguments[0].name;
-    return NULL;
+    return ii_looked_up_kernel(producer);
   }
   return NULL;
 }
@@ -6957,7 +6973,8 @@ static int ii_call_extern(IRInterpMachine *machine, const IRInstruction *insn,
   if (machine->fuel != fuel_before) {
     buffers_before = machine->buffer_count;
   }
-  if (machine->num && handled == 0 && machine->status == IR_INTERP_OK) {
+  if (machine->num && handled == 0 && machine->status == IR_INTERP_OK &&
+      strcmp(insn->text, "mtlc_gpu_kernel_handle") != 0) {
     ii_misuse();
   }
   if (strncmp(insn->text, "mettle_string_", 14) != 0) {
@@ -6985,7 +7002,7 @@ static int ii_op_call(IRInterpMachine *machine, IIFrame *frame,
       strcmp(insn->text, "__mettle_invariant") == 0) {
     return ii_check_prove(machine, frame, insn);
   }
-  if (ii_is_kernel_lookup(insn)) {
+  if (ii_answers_kernel_lookup(machine, insn)) {
     IRInterpValue handle = ii_int_value(1);
     return ii_store_dest(machine, frame, &insn->dest, &handle);
   }

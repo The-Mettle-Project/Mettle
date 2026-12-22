@@ -1,0 +1,22 @@
+import "std/gpu";
+import "std/io";
+
+kernel(block = 64) fill(out: int32*, count: int32) {
+  var index: int32 = block.x * block_dim.x + thread.x;
+  if (index < count) {
+    out[index] = 7;
+  }
+}
+
+fn filled() -> int32 {
+  var out: int32[4];
+  dispatch fill[work: 4]((int64)&out[0], 4);
+  return out[3];
+}
+
+var g_filled: int32 = filled();
+
+fn main() -> int32 {
+  println("filled {g_filled}");
+  return 0;
+}
