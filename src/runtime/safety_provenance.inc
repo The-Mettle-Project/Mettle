@@ -28,15 +28,10 @@ void mettle_safety_cache_fill(uint64_t *cache, uint64_t identity, int64_t size) 
   cache[2] = holds ? region.size - (uint64_t)size : 0;
 }
 
-// Two different identities met in one value, as in a table pointer plus an
-// index hashed from another pointer. Which one is the base is unknown, so
-// the address decides.
 static uint64_t safety_resolve_identity(const void *base, uint64_t identity) {
   return identity == UINT64_MAX ? mettle_safety_identity(base) : identity;
 }
 
-// A pointer with no identity may still sit in memory the program named with
-// memory_region, in any module. Only those regions answer by address.
 static uint64_t safety_foreign_identity(const void *base) {
   if (!base) return 0;
   SafetyRegion region = safety_snapshot((uintptr_t)base);
@@ -585,8 +580,6 @@ uint64_t mettle_safety_string_identity(const void *record, uint64_t size) {
   return identity;
 }
 
-// The runtime's own string builders allocate behind the tracker's back. The
-// compiler calls this on each result, where the record sits.
 void mettle_safety_global_pointer(void *slot, uint64_t mode, uint64_t size) {
   if (mode == 3) {
     mettle_safety_string_identity(slot, size);
