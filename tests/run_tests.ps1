@@ -7261,8 +7261,12 @@ try {
     $out = & $CompilerPath isa corpus $isa -o $corpus --count 48 --base 0x80000000 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) { throw "the corpus did not build: $out" }
     $mine = @(Get-Content (Join-Path $corpus "corpus.txt") | ForEach-Object { ($_ -replace ", ", ",").TrimEnd() })
-    $monitor = "`nxp/$($mine.Count)i 0x80000000`nquit`n"
-    $raw = $monitor | & $qemu -M virt -cpu rv32 -bios none -S -display none -serial none -monitor stdio -device "loader,file=$(Join-Path $corpus 'corpus.bin'),addr=0x80000000,force-raw=on" 2>$null | Out-String
+    $raw = ""
+    for ($start = 0; $start -lt $mine.Count; $start += 512) {
+      $count = [Math]::Min(512, $mine.Count - $start)
+      $monitor = "`nxp/${count}i 0x$('{0:x}' -f (2147483648 + 4 * $start))`nquit`n"
+      $raw += $monitor | & $qemu -M virt -cpu rv32 -bios none -S -display none -serial none -monitor stdio -device "loader,file=$(Join-Path $corpus 'corpus.bin'),addr=0x80000000,force-raw=on" 2>$null | Out-String
+    }
     $escape = [string][char]27
     $theirs = @()
     foreach ($line in ($raw -split "`n")) {
