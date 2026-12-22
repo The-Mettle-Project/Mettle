@@ -7252,11 +7252,13 @@ catch {
 # description. Where QEMU is not installed the case says so and is skipped.
 $total++
 try {
-  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
   $qemu = Find-Qemu "qemu-system-riscv32"
   if (-not $qemu) {
     Write-Host "[SKIP] isa_rv32im_against_qemu (qemu-system-riscv32 not found)"
     $total--
+  }
+  elseif (-not (Test-CaseIsMine)) {
+    throw $script:ShardSkip
   }
   else {
     $isa = "examples/isa/rv32im.mettle"
