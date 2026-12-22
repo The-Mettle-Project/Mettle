@@ -1091,7 +1091,7 @@ typedef struct {
   MirClobberList rdx_implicit;
 } MirClobberIndex;
 
-static MirClobberIndex g_mir_clobber_index = {0};
+static MTLC_THREAD_LOCAL MirClobberIndex g_mir_clobber_index = {0};
 
 static void mir_clobber_list_free(MirClobberList *l) {
   free(l->pos);
@@ -1285,13 +1285,36 @@ static int mir_reg_clobbered_while_live(const MirFunction *fn,
 }
 
 static uint32_t mir_ra_insn_busy_mask(const MirInst *in) {
-  uint32_t m = 0;
-  for (int r = 0; r < 16; r++) {
-    if (mir_inst_clobbers_reg(in, (BinaryGpRegister)r)) {
-      m |= 1u << (unsigned)r;
+  if (in->op == MIR_INLINE_ASM) {
+    return 0xffffu;
+  }
+
+  uint32_t mask = 0;
+  const MirOperand *fixed[3] = {&in->dst, &in->a, &in->b};
+  for (int index = 0; index < 3; index++) {
+    if (fixed[index]->kind == MIR_OPK_PHYS && fixed[index]->rclass == MIR_RC_GP &&
+        fixed[index]->phys >= 0 && fixed[index]->phys < 16) {
+      mask |= 1u << (unsigned)fixed[index]->phys;
     }
   }
-  return m;
+
+  if (in->op == MIR_IR_KERNEL) {
+    const MirKernelAux *aux = (const MirKernelAux *)in->aux;
+    const MirIrKernel *kernel = aux ? mir_ir_kernel_at(aux->kernel_index) : NULL;
+    if (kernel) {
+      mask |= kernel->gp_clobbers & 0xffffu;
+    }
+  }
+
+  for (int reg = 0; reg < 16; reg++) {
+    uint32_t bit = 1u << (unsigned)reg;
+    if (!(mask & bit) && mir_reg_is_pinned((BinaryGpRegister)reg) &&
+        mir_inst_pins_reg(in, (BinaryGpRegister)reg)) {
+      mask |= bit;
+    }
+  }
+
+  return mask;
 }
 
 static void mir_ra_facts_free(MirRaFacts *facts) {
@@ -1472,7 +1495,8 @@ static void mir_ra_facts_at(MirRaFacts *facts, MirRaScan *scan,
 static int mir_ra_facts_build(MirRaFacts *facts, MirFunction *fn) {
   MirCfgCursor cur;
   MirRaScan scan;
-  static int interval_only = -1;
+  static MTLC_THREAD_LOCAL int interval_only = -1;
+
   memset(facts, 0, sizeof(*facts));
   if (interval_only < 0) {
     interval_only = mettle_env_flag("METTLE_INTERVAL_INTERFERENCE");
@@ -1580,7 +1604,7 @@ static int mir_vreg_is_param_in_reg(const MirFunction *fn, MirVregId v,
 }
 
 static uint32_t mir_ra_stress_mask(uint32_t m) {
-  static int limit = -2;
+  static MTLC_THREAD_LOCAL int limit = -2;
   if (limit == -2) {
     const char *env = getenv("METTLE_RA_STRESS");
     limit = env ? atoi(env) : -1;
@@ -1773,10 +1797,10 @@ static int mir_spill_rank(const MirFunction *fn, const unsigned char *use_depth,
   return (int)use_depth[v];
 }
 
-const char *g_mir_ra_trace_name = NULL;
+MTLC_THREAD_LOCAL const char *g_mir_ra_trace_name = NULL;
 
 static int mir_env_no_coalesce(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     cached = mettle_env_flag("METTLE_RA_NO_COALESCE");
   }
@@ -1784,7 +1808,7 @@ static int mir_env_no_coalesce(void) {
 }
 
 static int mir_env_regalloc_trace(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     cached = mettle_env_flag("METTLE_REGALLOC_TRACE");
   }
@@ -3100,7 +3124,7 @@ int mir_regalloc(MirFunction *fn) {
   }
 
   {
-    static int linear = -1;
+    static MTLC_THREAD_LOCAL int linear = -1;
     if (linear < 0) {
       linear = mettle_env_flag("METTLE_LINEAR_ALLOC");
     }

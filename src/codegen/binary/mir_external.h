@@ -26,6 +26,7 @@ typedef int (*MirExternalAllocator)(const MirAllocRequest *request,
                                     int *out_registers, char *why,
                                     size_t why_size);
 
+const char *mir_external_allocator_name(void);
 void mir_set_external_allocator(MirExternalAllocator allocator,
                                 const char *name);
 

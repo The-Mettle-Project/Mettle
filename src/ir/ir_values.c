@@ -211,7 +211,7 @@ typedef enum {
   IR_VALUE_MODE_STRICT
 } IRValueCheckMode;
 
-static IRValueCheckMode g_value_check_mode = IR_VALUE_MODE_UNSET;
+static MTLC_THREAD_LOCAL IRValueCheckMode g_value_check_mode = IR_VALUE_MODE_UNSET;
 static size_t g_value_stale_reports = 0;
 static size_t g_value_unnumbered_total = 0;
 

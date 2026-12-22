@@ -7245,18 +7245,15 @@ catch {
   Write-CaseResult -Name "isa_described_in_mettle" -Passed $false -Reason $_.Exception.Message
 }
 
-# The RV32IM written from the manual against a CPU nobody here wrote. Enforce:
-# QEMU's decoder prints every word of the corpus as the description prints
-# it, and the hand-assembled program prints the same text and stops with the
-# same code on QEMU's virt board as on the emulator compiled from the
-# description. Where QEMU is not installed the case says so and is skipped.
 $total++
 try {
-  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
   $qemu = Find-Qemu "qemu-system-riscv32"
   if (-not $qemu) {
     Write-Host "[SKIP] isa_rv32im_against_qemu (qemu-system-riscv32 not found)"
     $total--
+  }
+  elseif (-not (Test-CaseIsMine)) {
+    throw $script:ShardSkip
   }
   else {
     $isa = "examples/isa/rv32im.mettle"
@@ -7264,8 +7261,12 @@ try {
     $out = & $CompilerPath isa corpus $isa -o $corpus --count 48 --base 0x80000000 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) { throw "the corpus did not build: $out" }
     $mine = @(Get-Content (Join-Path $corpus "corpus.txt") | ForEach-Object { ($_ -replace ", ", ",").TrimEnd() })
-    $monitor = "`nxp/$($mine.Count)i 0x80000000`nquit`n"
-    $raw = $monitor | & $qemu -M virt -cpu rv32 -bios none -S -display none -serial none -monitor stdio -device "loader,file=$(Join-Path $corpus 'corpus.bin'),addr=0x80000000,force-raw=on" 2>$null | Out-String
+    $raw = ""
+    for ($start = 0; $start -lt $mine.Count; $start += 512) {
+      $count = [Math]::Min(512, $mine.Count - $start)
+      $monitor = "`nxp/${count}i 0x$('{0:x}' -f (2147483648 + 4 * $start))`nquit`n"
+      $raw += $monitor | & $qemu -M virt -cpu rv32 -bios none -S -display none -serial none -monitor stdio -device "loader,file=$(Join-Path $corpus 'corpus.bin'),addr=0x80000000,force-raw=on" 2>$null | Out-String
+    }
     $escape = [string][char]27
     $theirs = @()
     foreach ($line in ($raw -split "`n")) {
@@ -23741,6 +23742,67 @@ else {
     $failed++
     Write-CaseResult -Name "calc_frontend" -Passed $false -Reason $_.Exception.Message
   }
+}
+
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+
+  $jobRuns = @(
+    @{ name = "in order"; set = @{ METTLE_JOBS = "1" } },
+    @{ name = "shuffled"; set = @{ METTLE_JOBS = "1"; METTLE_JOB_ORDER = "shuffle:7" } },
+    @{ name = "three threads"; set = @{ METTLE_JOBS = "3"; METTLE_JOBS_MIN_WORK = "0" } }
+  )
+  $jobSources = @(
+    "tests/_mid.mettle",
+    "tests/test_std_websocket.mettle",
+    "tests/test_std_http_stream.mettle"
+  )
+  $jobFlags = @(@("--release"), @("--release", "-s"), @("-s"))
+  $jobObject = Join-Path $tmpDir "function_jobs.o"
+
+  foreach ($source in $jobSources) {
+    foreach ($flags in $jobFlags) {
+      $label = "$source ($($flags -join ' '))"
+      $wantHash = $null
+      $wantText = $null
+
+      foreach ($run in $jobRuns) {
+        foreach ($key in $run.set.Keys) {
+          Set-Item -Path ("Env:" + $key) -Value $run.set[$key]
+        }
+
+        $text = & $CompilerPath @flags --emit-obj $source -o $jobObject 2>&1 | Out-String
+        $code = $LASTEXITCODE
+
+        foreach ($key in $run.set.Keys) {
+          Remove-Item -Path ("Env:" + $key) -ErrorAction SilentlyContinue
+        }
+
+        if ($code -ne 0) {
+          throw "${label}: the build run $($run.name) failed: $text"
+        }
+
+        $hash = (Get-FileHash -Algorithm SHA256 -Path $jobObject).Hash
+        if ($null -eq $wantHash) {
+          $wantHash = $hash
+          $wantText = $text
+        }
+        elseif ($hash -ne $wantHash) {
+          throw "${label}: the object built $($run.name) differs from the one built in order"
+        }
+        elseif ($text -ne $wantText) {
+          throw "${label}: the messages printed $($run.name) differ from the ones in order"
+        }
+      }
+    }
+  }
+
+  Write-CaseResult -Name "function_jobs_same_output" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "function_jobs_same_output" -Passed $false -Reason $_.Exception.Message
 }
 
 # Import gate: a module's private declarations are renamed so two modules may

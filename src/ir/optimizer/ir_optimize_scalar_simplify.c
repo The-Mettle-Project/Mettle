@@ -910,76 +910,163 @@ static void ir_cp_fold_constant_binary(const IRFunction *function,
 }
 
 typedef struct {
+  IRTempValueMap in_map;
+  const char *text;
+  size_t position;
+  int initialized;
+} IRCpLabel;
+
+typedef struct {
+  IRCpLabel *items;
+  size_t count;
+  uint32_t *slots;
+  size_t mask;
+  uint32_t *instruction_labels;
+  size_t instruction_count;
+} IRCpLabels;
+
+typedef struct {
   IRTempValueMap map;
   IRTempValueMap symbol_map;
   IRTempValueMap addr_taken;
   IRTempValueMap temp_last_use;
   IRTempValueMap sym_last_use;
   IRTempValueMap storage_syms;
-  IRTempValueMap label_index;
-  IRLabelValueMap label_in;
-  int label_in_live;
+  IRCpLabels labels;
 } IRCopyPropState;
 
-static void ir_cp_state_destroy(IRCopyPropState *state) {
-  if (state->label_in_live) {
-    ir_label_value_map_destroy(&state->label_in);
-    state->label_in_live = 0;
+static void ir_cp_labels_destroy(IRCpLabels *labels) {
+  for (size_t index = 0; index < labels->count; index++) {
+    ir_temp_value_map_destroy(&labels->items[index].in_map);
   }
+
+  free(labels->items);
+  free(labels->slots);
+  free(labels->instruction_labels);
+  memset(labels, 0, sizeof(*labels));
+}
+
+static int ir_cp_names_label(const IRInstruction *instruction) {
+  return instruction->text &&
+         (instruction->op == IR_OP_LABEL || instruction->op == IR_OP_JUMP ||
+          instruction->op == IR_OP_BRANCH_ZERO || instruction->op == IR_OP_BRANCH_EQ);
+}
+
+static uint32_t ir_cp_label_number(IRCpLabels *labels, const char *text) {
+  size_t slot = (size_t)mettle_fnv1a_hash(text) & labels->mask;
+  IRCpLabel *label = NULL;
+
+  while (labels->slots[slot]) {
+    label = &labels->items[labels->slots[slot] - 1u];
+    if (label->text == text || strcmp(label->text, text) == 0) {
+      return labels->slots[slot];
+    }
+
+    slot = (slot + 1u) & labels->mask;
+  }
+
+  label = &labels->items[labels->count];
+  label->text = text;
+  label->position = SIZE_MAX;
+  labels->slots[slot] = (uint32_t)(++labels->count);
+  return labels->slots[slot];
+}
+
+static int ir_cp_labels_build(const IRFunction *function, IRCpLabels *labels) {
+  size_t named = 0;
+  size_t capacity = 16;
+
+  ir_cp_labels_destroy(labels);
+  for (size_t index = 0; index < function->instruction_count; index++) {
+    named += ir_cp_names_label(&function->instructions[index]) ? 1u : 0u;
+  }
+
+  if (named == 0) {
+    return 1;
+  }
+
+  while (capacity < named * 2u) {
+    capacity *= 2u;
+  }
+
+  labels->items = calloc(named, sizeof(IRCpLabel));
+  labels->slots = calloc(capacity, sizeof(uint32_t));
+  labels->instruction_labels = calloc(function->instruction_count, sizeof(uint32_t));
+  if (!labels->items || !labels->slots || !labels->instruction_labels) {
+    ir_cp_labels_destroy(labels);
+    return 0;
+  }
+
+  labels->mask = capacity - 1u;
+  labels->instruction_count = function->instruction_count;
+  for (size_t index = 0; index < function->instruction_count; index++) {
+    const IRInstruction *instruction = &function->instructions[index];
+    if (!ir_cp_names_label(instruction)) {
+      continue;
+    }
+
+    labels->instruction_labels[index] = ir_cp_label_number(labels, instruction->text);
+    if (instruction->op == IR_OP_LABEL) {
+      labels->items[labels->instruction_labels[index] - 1u].position = index;
+    }
+  }
+
+  return 1;
+}
+
+static IRCpLabel *ir_cp_label_at(const IRCpLabels *labels, size_t position) {
+  if (position >= labels->instruction_count || labels->instruction_labels[position] == 0) {
+    return NULL;
+  }
+
+  return &labels->items[labels->instruction_labels[position] - 1u];
+}
+
+static int ir_cp_label_merge(IRCpLabel *label, const IRTempValueMap *incoming, int *changed) {
+  if (!label) {
+    return 0;
+  }
+
+  if (!label->initialized) {
+    if (!ir_temp_value_map_clone(&label->in_map, incoming)) {
+      return 0;
+    }
+
+    label->initialized = 1;
+    if (changed) {
+      *changed = 1;
+    }
+
+    return 1;
+  }
+
+  return ir_temp_value_map_intersect(&label->in_map, incoming, changed);
+}
+
+static void ir_cp_state_destroy(IRCopyPropState *state) {
+  ir_cp_labels_destroy(&state->labels);
   ir_temp_value_map_destroy(&state->map);
   ir_temp_value_map_destroy(&state->symbol_map);
   ir_temp_value_map_destroy(&state->addr_taken);
   ir_temp_value_map_destroy(&state->temp_last_use);
   ir_temp_value_map_destroy(&state->sym_last_use);
   ir_temp_value_map_destroy(&state->storage_syms);
-  ir_temp_value_map_destroy(&state->label_index);
 }
 
 static int ir_cp_state_init(IRCopyPropState *state, IRFunction *function) {
   memset(state, 0, sizeof(*state));
-  if (!ir_temp_value_map_init(&state->map) ||
-      !ir_temp_value_map_init(&state->symbol_map) ||
+  if (!ir_temp_value_map_init(&state->map) || !ir_temp_value_map_init(&state->symbol_map) ||
       !ir_temp_value_map_init(&state->addr_taken) ||
       !ir_temp_value_map_init(&state->temp_last_use) ||
       !ir_temp_value_map_init(&state->sym_last_use) ||
-      !ir_temp_value_map_init(&state->storage_syms) ||
-      !ir_temp_value_map_init(&state->label_index) ||
-      !ir_label_value_map_init(&state->label_in)) {
+      !ir_temp_value_map_init(&state->storage_syms)) {
     ir_cp_state_destroy(state);
     return 0;
   }
-  state->label_in_live = 1;
   if (!ir_addr_taken_set_build(function, &state->addr_taken) ||
       !ir_storage_symbol_set_build(function, &state->storage_syms)) {
     ir_cp_state_destroy(state);
     return 0;
-  }
-  return 1;
-}
-
-static int ir_cp_reset_label_flow(IRCopyPropState *state) {
-  ir_label_value_map_destroy(&state->label_in);
-  state->label_in_live = 0;
-  if (!ir_label_value_map_init(&state->label_in)) {
-    return 0;
-  }
-  state->label_in_live = 1;
-  return 1;
-}
-
-static int ir_cp_index_labels(const IRFunction *function,
-                              IRCopyPropState *state) {
-  for (size_t i = 0; i < function->instruction_count; i++) {
-    const IRInstruction *in = &function->instructions[i];
-    IROperand at;
-
-    if (in->op != IR_OP_LABEL || !in->text) {
-      continue;
-    }
-    at = ir_operand_int((long long)i);
-    if (!ir_temp_value_map_set(&state->label_index, in->text, &at)) {
-      return 0;
-    }
   }
   return 1;
 }
@@ -999,16 +1086,16 @@ static int ir_cp_note_uses(const IRFunction *function,
 static int ir_cp_branches_forward(const IRFunction *function, size_t at,
                                   const IRCopyPropState *state) {
   const IRInstruction *br = &function->instructions[at];
-  const IROperand *target;
+  const IRCpLabel *target;
 
   if ((br->op != IR_OP_JUMP && br->op != IR_OP_BRANCH_ZERO &&
        br->op != IR_OP_BRANCH_EQ) ||
       !br->text) {
     return 1;
   }
-  target = ir_temp_value_map_lookup(&state->label_index, br->text);
-  return target && target->kind == IR_OPERAND_INT &&
-         target->int_value > (long long)at;
+
+  target = ir_cp_label_at(&state->labels, at);
+  return target && target->position != SIZE_MAX && target->position > at;
 }
 
 static int ir_cp_all_edges_forward(const IRFunction *function,
@@ -1039,22 +1126,20 @@ static int ir_cp_falls_into_label(const IRFunction *function, size_t at) {
 
 static int ir_cp_enter_label(const IRFunction *function,
                              IRCopyPropState *state, size_t at,
-                             const IRInstruction *instruction,
                              int forward_only, int *flow_changed) {
-  const IRLabelValueEntry *entry;
+  IRCpLabel *label = ir_cp_label_at(&state->labels, at);
 
   if (forward_only) {
     ir_cp_prune_dead_entries(&state->map, &state->temp_last_use, at);
     ir_cp_prune_dead_entries(&state->symbol_map, &state->sym_last_use, at);
   }
   if (ir_cp_falls_into_label(function, at) &&
-      !ir_label_value_map_merge_incoming(&state->label_in, instruction->text,
-                                         &state->map, flow_changed)) {
+      !ir_cp_label_merge(label, &state->map, flow_changed)) {
     return 0;
   }
-  entry = ir_label_value_map_lookup(&state->label_in, instruction->text);
-  if (entry && entry->initialized) {
-    if (!ir_temp_value_map_clone(&state->map, &entry->in_map)) {
+
+  if (label && label->initialized) {
+    if (!ir_temp_value_map_clone(&state->map, &label->in_map)) {
       return 0;
     }
   } else {
@@ -1153,8 +1238,8 @@ static int ir_cp_leave_block(IRCopyPropState *state,
     if (forward_only) {
       ir_cp_prune_dead_entries(&state->map, &state->temp_last_use, at);
     }
-    if (!ir_label_value_map_merge_incoming(&state->label_in, instruction->text,
-                                           &state->map, flow_changed)) {
+
+    if (!ir_cp_label_merge(ir_cp_label_at(&state->labels, at), &state->map, flow_changed)) {
       return 0;
     }
   }
@@ -1171,8 +1256,7 @@ static int ir_cp_visit(IRFunction *function, IRCopyPropState *state, size_t at,
   IRInstruction *instruction = &function->instructions[at];
 
   if (instruction->op == IR_OP_LABEL && instruction->text &&
-      !ir_cp_enter_label(function, state, at, instruction, forward_only,
-                         flow_changed)) {
+      !ir_cp_enter_label(function, state, at, forward_only, flow_changed)) {
     return 0;
   }
   if (rewrite) {
@@ -1197,12 +1281,11 @@ static int ir_cp_prepare_round(IRFunction *function, IRCopyPropState *state,
                                int *forward_only) {
   ir_temp_value_map_clear(&state->temp_last_use);
   ir_temp_value_map_clear(&state->sym_last_use);
-  ir_temp_value_map_clear(&state->label_index);
-  if (!ir_cp_reset_label_flow(state) || !ir_cp_index_labels(function, state)) {
+  if (!ir_cp_labels_build(function, &state->labels)) {
     return 0;
   }
   *forward_only = ir_cp_all_edges_forward(function, state);
-  return ir_cp_note_uses(function, state);
+  return !*forward_only || ir_cp_note_uses(function, state);
 }
 
 static int ir_cp_flow_pass(IRFunction *function, IRCopyPropState *state,

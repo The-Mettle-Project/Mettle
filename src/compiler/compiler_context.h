@@ -47,6 +47,7 @@ const char *mettle_compiler_phase_name(MettleCompilerPhase phase);
 MettleCompilerContext *mettle_compiler_ctx(void);
 
 void mettle_compiler_ctx_reset(void);
+void mettle_compiler_ctx_release(void);
 
 void mettle_compiler_ctx_set_phase(MettleCompilerPhase phase);
 

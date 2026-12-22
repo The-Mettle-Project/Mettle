@@ -19,7 +19,7 @@ const char *ir_opt_pass_name(IROptPassId pass_id) {
 }
 
 static int ir_pass_time_enabled(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     const char *spec = getenv("METTLE_TIME_IR_PASSES");
     cached = (spec && spec[0] != '\0' && strcmp(spec, "0") != 0) ? 1 : 0;
@@ -36,10 +36,10 @@ static int ir_pass_time_covers(const IRFunction *function) {
   return function && function->name && strcmp(function->name, only) == 0;
 }
 
-static size_t g_cfg_repairs = 0;
+static MTLC_THREAD_LOCAL size_t g_cfg_repairs = 0;
 
 static int ir_cfg_repair_enabled(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     const char *setting = getenv("METTLE_CFG_REPAIR");
     cached = (setting && strcmp(setting, "0") == 0) ? 0 : 1;
@@ -141,7 +141,7 @@ static int ir_skip_token_equals(const char *token, size_t token_len,
 }
 
 static int ir_pass_trace_enabled(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     const char *spec = getenv("METTLE_TRACE_IR_PASSES");
     cached = (spec && spec[0] != '\0' && strcmp(spec, "0") != 0) ? 1 : 0;
@@ -150,8 +150,9 @@ static int ir_pass_trace_enabled(void) {
 }
 
 static const char *ir_dump_passes_function(void) {
-  static int fetched = 0;
-  static const char *spec = NULL;
+  static MTLC_THREAD_LOCAL int fetched = 0;
+  static MTLC_THREAD_LOCAL const char *spec = NULL;
+
   if (!fetched) {
     const char *raw = getenv("METTLE_DUMP_IR_PASSES");
     spec = (raw && raw[0] != '\0') ? raw : NULL;
@@ -208,8 +209,8 @@ static void ir_trace_pass_event(const char *pass_name, const char *event,
 }
 
 static int ir_skip_spec_matches(const char *id_text, const char *pass_name) {
-  static const char *spec = NULL;
-  static int fetched = 0;
+  static MTLC_THREAD_LOCAL const char *spec = NULL;
+  static MTLC_THREAD_LOCAL int fetched = 0;
   if (!fetched) {
     const char *raw = getenv("METTLE_SKIP_PASS");
     spec = raw ? mettle_strdup(raw) : NULL;
@@ -288,6 +289,25 @@ void ir_optimize_set_vector_gate(int (*ok)(const IRFunction *function,
 
 int ir_optimize_vector_gate(void) { return g_vector_gate != NULL; }
 
+static MTLC_THREAD_LOCAL int g_compact_target;
+static MTLC_THREAD_LOCAL int g_threaded_loops;
+
+void ir_pass_driver_ambient_capture(IROptimizeAmbient *ambient) {
+  ambient->scalar_target = g_scalar_target;
+  ambient->vector_gate = g_vector_gate;
+  ambient->vector_why = g_vector_why;
+  ambient->compact_target = g_compact_target;
+  ambient->threaded_loops = g_threaded_loops;
+}
+
+void ir_pass_driver_ambient_apply(const IROptimizeAmbient *ambient) {
+  g_scalar_target = ambient->scalar_target;
+  ir_optimize_set_vector_gate(ambient->vector_gate);
+  g_vector_why = ambient->vector_why;
+  g_compact_target = ambient->compact_target;
+  g_threaded_loops = ambient->threaded_loops;
+}
+
 const char *ir_optimize_vector_declined(const IRFunction *function) {
   return function && function == g_vector_declined_fn ? g_vector_declined_op
                                                       : NULL;
@@ -342,8 +362,6 @@ static int ir_vector_gate_refuses(const IRFunction *function) {
 
 int ir_optimize_scalar_target(void) { return g_scalar_target; }
 
-static MTLC_THREAD_LOCAL int g_compact_target = 0;
-
 void ir_optimize_set_compact_target(int enabled) { g_compact_target = enabled; }
 
 int ir_optimize_compact_target(void) { return g_compact_target; }
@@ -354,8 +372,6 @@ static int ir_pass_grows_compact_code(const char *name) {
 
 static int ir_pass_is_vectorizer(const char *name);
 static int ir_pass_needs_vector_target(const char *name);
-
-static MTLC_THREAD_LOCAL int g_threaded_loops = 0;
 
 void ir_optimize_set_threaded_loops(int enabled) { g_threaded_loops = enabled; }
 
@@ -423,12 +439,13 @@ int ir_pass_is_skipped(IROptPassId pass_id) {
 }
 
 static int ir_no_simd_enabled(void) {
-  static int v = -1;
-  if (v < 0) {
-    const char *e = getenv("METTLE_NO_SIMD");
-    v = (e && e[0] && !(e[0] == '0' && e[1] == '\0')) ? 1 : 0;
+  static MTLC_THREAD_LOCAL int cached = -1;
+  if (cached < 0) {
+    const char *setting = getenv("METTLE_NO_SIMD");
+    cached = (setting && setting[0] && !(setting[0] == '0' && setting[1] == '\0')) ? 1 : 0;
   }
-  return v;
+
+  return cached;
 }
 
 static int ir_pass_is_vectorizer(const char *name) {
@@ -446,12 +463,13 @@ static int ir_pass_rewrites_whole_loop(const char *name) {
 }
 
 static int ir_no_slp_enabled(void) {
-  static int v = -1;
-  if (v < 0) {
-    const char *e = getenv("NO_SLP");
-    v = (e && e[0] && !(e[0] == '0' && e[1] == '\0')) ? 1 : 0;
+  static MTLC_THREAD_LOCAL int cached = -1;
+  if (cached < 0) {
+    const char *setting = getenv("NO_SLP");
+    cached = (setting && setting[0] && !(setting[0] == '0' && setting[1] == '\0')) ? 1 : 0;
   }
-  return v;
+
+  return cached;
 }
 
 static int ir_pass_is_slp(const char *name) {
@@ -509,6 +527,8 @@ static int ir_run_named_pass(IRFunction *function, const IROptNamedPass *pass,
   if (!pass || !pass->name || !pass->run) {
     return 0;
   }
+
+  mettle_function_jobs_checkpoint();
 
   if (ir_no_simd_enabled() && ir_pass_is_vectorizer(pass->name)) {
     ir_trace_pass_event(pass->name, "skipped", NULL, -1);
@@ -643,6 +663,10 @@ static int g_library_running = 0;
 void ir_library_passes_set(const IRLibraryPass *passes, size_t count) {
   g_library_passes = passes;
   g_library_pass_count = count;
+}
+
+int ir_pass_driver_needs_order(void) {
+  return ir_pass_time_enabled() || g_library_pass_count != 0;
 }
 
 static int ir_library_trampoline(IRFunction *function, int *changed) {
@@ -798,6 +822,7 @@ int ir_run_fixpoint_pass(IRFunction *function, IROptPassId pass_id,
   }
 
   const char *pass_name = ir_opt_pass_name(pass_id);
+  mettle_function_jobs_checkpoint();
   if (!enabled) {
     ir_trace_pass_event(pass_name, "disabled", version, -1);
     clean_version[pass_id] = *version;

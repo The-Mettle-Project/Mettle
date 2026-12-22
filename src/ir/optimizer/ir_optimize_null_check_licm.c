@@ -187,10 +187,14 @@ int ir_null_check_licm_pass(IRFunction *function, int *changed) {
         continue;
       }
 
-      static size_t nullhoist_label_counter = 0;
-      char skip_label[48];
-      snprintf(skip_label, sizeof(skip_label), "ir_nullhoist_skip_%zu",
-               nullhoist_label_counter++);
+      char skip_label[128];
+      char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
+      snprintf(
+          skip_label,
+          sizeof(skip_label),
+          "ir_nullhoist_skip_%s",
+          mettle_function_job_tag(tag)
+      );
 
       IRInstruction snapshot[35];
       size_t total = 0;

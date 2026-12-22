@@ -78,6 +78,7 @@ struct SatSolver {
   int scoped;
   U32Vec elim_stack;
   int preprocess;
+  int lazy_collect;
   int preprocessed;
   int watched;
   const SatLit *assume;
@@ -364,13 +365,22 @@ static void attach_all(SatSolver *s) {
     w->count = 0;
     if (need[i] > w->cap) {
       w->cap = need[i] + need[i] / 4u + 2u;
-      w->items = sat_grow(w->items, w->cap * sizeof(Watcher));
+      free(w->items);
+      w->items = sat_grow(NULL, w->cap * sizeof(Watcher));
     }
   }
   free(need);
   for (int l = 0; l < 2; l++) {
     for (size_t i = 0; i < lists[l]->count; i++) {
-      attach(s, lists[l]->items[i]);
+      uint32_t clause = lists[l]->items[i];
+      SatLit *literals = clause_lits(s, clause);
+      uint32_t tagged = clause | (clause_size(s, clause) == 2 ? WATCH_BINARY : 0u);
+      WatchList *first = &s->watches[literals[0]];
+      WatchList *second = &s->watches[literals[1]];
+      first->items[first->count].cref = tagged;
+      first->items[first->count++].blocker = literals[1];
+      second->items[second->count].cref = tagged;
+      second->items[second->count++].blocker = literals[0];
     }
   }
   s->watched = 1;
@@ -1113,7 +1123,8 @@ static void simplify_db(SatSolver *s) {
     }
     v->count = j;
   }
-  if (removed) {
+
+  if (removed && (!s->lazy_collect || s->arena_wasted * 2u > s->arena_size)) {
     garbage_collect(s);
   }
 }
@@ -1598,6 +1609,10 @@ void sat_freeze(SatSolver *s, uint32_t var) {
 }
 
 void sat_set_preprocess(SatSolver *s, int enabled) { s->preprocess = enabled; }
+
+void sat_set_lazy_collect(SatSolver *solver, int enabled) {
+  solver->lazy_collect = enabled;
+}
 
 void sat_set_propagation_limit(SatSolver *s, uint64_t limit) {
   s->propagation_limit = limit;

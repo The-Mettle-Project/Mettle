@@ -30,12 +30,13 @@
 
 static int g_compiler_crash_installed = 0;
 static int g_compiler_in_ice_handler = 0;
+static void (*g_compiler_ice_output_hook)(void);
 static int g_compiler_argc = 0;
 static char **g_compiler_argv = NULL;
 static int g_ice_bundle_state = 0;
 static char g_ice_bundle_dir[1024];
-static MettleIceBackendDump g_ice_backend_dump = NULL;
-static const void *g_ice_backend_arg = NULL;
+static MTLC_THREAD_LOCAL MettleIceBackendDump g_ice_backend_dump = NULL;
+static MTLC_THREAD_LOCAL const void *g_ice_backend_arg = NULL;
 #if defined(_WIN32) || defined(_WIN64)
 static int g_sym_initialized = 0;
 static CONTEXT *g_compiler_crash_context = NULL;
@@ -444,6 +445,10 @@ static void mettle_ice_bundle_finish(void) {
   }
 }
 
+void mettle_compiler_ice_set_output_hook(void (*hook)(void)) {
+  g_compiler_ice_output_hook = hook;
+}
+
 void mettle_compiler_ice_report(const char *reason, const char *detail) {
   int bundle = 0;
 
@@ -453,6 +458,10 @@ void mettle_compiler_ice_report(const char *reason, const char *detail) {
   }
 
   g_compiler_in_ice_handler = 1;
+  if (g_compiler_ice_output_hook) {
+    g_compiler_ice_output_hook();
+  }
+
   mettle_compiler_ctx_write_snapshot();
   mettle_compiler_ctx_write_report(stderr, reason, detail);
   bundle = mettle_ice_bundle_begin(reason, detail);

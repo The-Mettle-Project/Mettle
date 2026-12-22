@@ -58,12 +58,12 @@ static int safety_env_flag(const char *name, int *cache) {
 }
 
 static int safety_trace_enabled(void) {
-  static int state = -1;
+  static MTLC_THREAD_LOCAL int state = -1;
   return safety_env_flag("METTLE_SAFETY_TRACE", &state);
 }
 
 static int safety_time_enabled(void) {
-  static int state = -1;
+  static MTLC_THREAD_LOCAL int state = -1;
   return safety_env_flag("METTLE_SAFETY_TIME", &state);
 }
 

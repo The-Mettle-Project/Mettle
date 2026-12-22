@@ -217,6 +217,7 @@ typedef struct Symbol {
   long long post_min;
   long long post_max;
   int move_computed;
+  unsigned long long move_epoch;
   int move_direction;
   int move_safe;
   int move_tries;

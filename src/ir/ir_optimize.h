@@ -100,4 +100,9 @@ void ir_explain_ml_opt(const char *path);
 
 void ir_note_simd_contracts_unverified(IRProgram *program);
 
+int ir_optimize_explaining(void);
+void *ir_optimize_ambient_snapshot(void);
+void ir_optimize_ambient_adopt(const void *snapshot);
+void ir_optimize_thread_caches_release(void);
+
 #endif

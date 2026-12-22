@@ -1,6 +1,7 @@
 #ifndef IR_H
 #define IR_H
 
+#include "../common.h"
 #include "../simd_attr.h"
 #include "../source_location.h"
 #include "ir_analysis.h"
@@ -496,13 +497,15 @@ typedef struct {
   size_t module_symbol_count;
   size_t module_symbol_capacity;
   int main_wants_argc_argv;
-  /* -s: a failed check calls the crash handler, which can resume at a recovery point */
   int traced_traps;
   const char **alias_globals;
   size_t alias_global_count;
   int alias_globals_computed;
   int dead_functions_eliminated;
   size_t next_inline_id;
+  unsigned name_stage;
+  IRFunction **dead_functions;
+  size_t dead_function_count;
   IRSourceType *source_types;
   size_t source_type_count;
 } IRProgram;
@@ -582,7 +585,10 @@ int ir_function_rebuild_cfg(IRFunction *function);
 const IRBasicBlock *ir_function_blocks(IRFunction *function,
                                        size_t *block_count);
 
-extern uint64_t g_ir_operand_writes;
+extern MTLC_THREAD_LOCAL uint64_t g_ir_operand_writes;
+void ir_operand_writes_enter_thread(void);
+void ir_operand_writes_leave_stage(void);
+void ir_thread_caches_release(void);
 void ir_instruction_destroy(IRInstruction *instruction);
 int ir_promote_scalar_locals_pass(IRFunction *function, int *changed);
 int ir_leave_ssa_pass(IRFunction *function, int *changed);

@@ -1,5 +1,7 @@
 #include "compiler_context.h"
 
+#include "../common.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,15 +67,23 @@ static void mettle_compiler_context_unlock(void) {
   __atomic_store_n(&g_compiler_context_lock, 0, __ATOMIC_RELEASE);
 }
 
+static MTLC_THREAD_LOCAL MettleCompilerContext *g_compiler_thread_context;
+
 static MettleCompilerContext *mettle_compiler_ctx_storage(void) {
-  unsigned long thread_id = (unsigned long)mettle_thread_current_id();
+  unsigned long thread_id = 0;
   MettleCompilerContextSlot *free_slot = NULL;
 
+  if (g_compiler_thread_context) {
+    return g_compiler_thread_context;
+  }
+
+  thread_id = (unsigned long)mettle_thread_current_id();
   mettle_compiler_context_lock();
   for (size_t i = 0; i < METTLE_COMPILER_CONTEXT_SLOT_COUNT; i++) {
     MettleCompilerContextSlot *slot = &g_compiler_context_slots[i];
     if (slot->used && slot->thread_id == thread_id) {
       mettle_compiler_context_unlock();
+      g_compiler_thread_context = &slot->context;
       return &slot->context;
     }
     if (!slot->used && !free_slot) {
@@ -91,9 +101,25 @@ static MettleCompilerContext *mettle_compiler_ctx_storage(void) {
   free_slot->context.phase = METTLE_COMPILER_PHASE_UNKNOWN;
   free_slot->context.ir_instruction_index = IR_INSTRUCTION_INDEX_NONE;
   mettle_compiler_context_unlock();
+  g_compiler_thread_context = &free_slot->context;
   return &free_slot->context;
 }
 #endif
+
+void mettle_compiler_ctx_release(void) {
+#if !defined(_WIN32) && !defined(_WIN64)
+  mettle_compiler_context_lock();
+  for (size_t index = 0; index < METTLE_COMPILER_CONTEXT_SLOT_COUNT; index++) {
+    MettleCompilerContextSlot *slot = &g_compiler_context_slots[index];
+    if (slot->used && &slot->context == g_compiler_thread_context) {
+      slot->used = 0;
+    }
+  }
+
+  mettle_compiler_context_unlock();
+  g_compiler_thread_context = NULL;
+#endif
+}
 
 const char *mettle_compiler_phase_name(MettleCompilerPhase phase) {
   static const char *phase_names[METTLE_COMPILER_PHASE_COUNT] = {
@@ -150,7 +176,7 @@ void mettle_compiler_ctx_set_function_name(const char *name) {
   mettle_compiler_ctx()->function_name = name;
 }
 
-static unsigned long long g_mettle_pass_serial;
+static MTLC_THREAD_LOCAL unsigned long long g_mettle_pass_serial;
 
 void mettle_compiler_ctx_set_pass_name(const char *pass_name) {
   mettle_compiler_ctx()->pass_name = pass_name;

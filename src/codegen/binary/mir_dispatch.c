@@ -1,5 +1,6 @@
 #include "codegen/binary/mir_cfg.h"
 #include "codegen/binary/mir_machine.h"
+#include "compiler/function_jobs.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -651,13 +652,16 @@ void mir_fold_shared_address(MirFunction *fn) {
   free(defs);
 }
 
+#define MIR_FRESH_LABEL_SIZE 160
+
 static char *mir_fresh_label(MirFunction *fn, const char *prefix) {
-  static unsigned long long counter = 0;
-  char *name = (char *)malloc(48);
+  char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
+  char *name = (char *)malloc(MIR_FRESH_LABEL_SIZE);
   if (!name) {
     return NULL;
   }
-  snprintf(name, 48, ".mir_%s_%llu", prefix, ++counter);
+
+  snprintf(name, MIR_FRESH_LABEL_SIZE, ".mir_%s_%s", prefix, mettle_function_job_tag(tag));
   if (!mir_function_own_aux(fn, name)) {
     return NULL;
   }
@@ -1166,14 +1170,20 @@ static int mir_def_is_dead(const MirFunction *fn, const MirCfg *cfg, size_t at,
 
 static void mir_test_drop_dead_constants(MirFunction *fn, MirVregId v) {
   MirCfg cfg;
-  if (!mir_cfg_build(&cfg, fn)) {
-    return;
-  }
   size_t defs = 0;
   int read = 0;
+  int constants = 0;
+
   for (size_t i = 0; i < fn->insn_count; i++) {
-    defs += mir_cfg_insn_def(&fn->insns[i]) == v;
-    read |= mir_inst_reads(&fn->insns[i], v);
+    const MirInst *in = &fn->insns[i];
+    defs += mir_cfg_insn_def(in) == v;
+    read |= mir_inst_reads(in, v);
+    constants |= in->op == MIR_MOV && in->dst.kind == MIR_OPK_VREG && in->dst.vreg == v &&
+                 in->a.kind == MIR_OPK_IMM;
+  }
+
+  if (!constants || (defs <= 1 && read) || !mir_cfg_build(&cfg, fn)) {
+    return;
   }
   for (size_t i = 0; i < fn->insn_count && (defs > 1 || !read); i++) {
     MirInst *in = &fn->insns[i];
@@ -1282,7 +1292,8 @@ static int mir_test_round(MirFunction *fn, size_t *cursor, MirVregId *dirty) {
   while (*cursor < fn->insn_count && !mir_test_shape(fn, *cursor)) {
     (*cursor)++;
   }
-  if (*cursor >= fn->insn_count || !mir_cfg_build(&cfg, fn)) {
+
+  if (*cursor >= fn->insn_count || !mir_cfg_build_shape(&cfg, fn)) {
     return 0;
   }
   if (cfg.block_count > MIR_TEST_MAX_BLOCKS) {

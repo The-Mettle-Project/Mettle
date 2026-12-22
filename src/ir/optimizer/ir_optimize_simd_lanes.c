@@ -77,9 +77,20 @@ typedef struct {
   char fix[240];
 } LaneVerdict;
 
-static LaneVerdict *g_lane_verdicts;
-static size_t g_lane_verdict_count;
-static size_t g_lane_verdict_capacity;
+static MTLC_THREAD_LOCAL LaneVerdict *g_lane_verdicts;
+static MTLC_THREAD_LOCAL size_t g_lane_verdict_count;
+static MTLC_THREAD_LOCAL size_t g_lane_verdict_capacity;
+
+void ir_simd_lane_verdicts_release(void) {
+  for (size_t index = 0; index < g_lane_verdict_count; index++) {
+    free(g_lane_verdicts[index].fn);
+  }
+
+  free(g_lane_verdicts);
+  g_lane_verdicts = NULL;
+  g_lane_verdict_count = 0;
+  g_lane_verdict_capacity = 0;
+}
 
 static void lane_why(LaneBuild *B, int why, const char *reason,
                      const char *fix) {

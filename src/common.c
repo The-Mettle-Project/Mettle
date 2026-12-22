@@ -87,8 +87,66 @@ char *mettle_strdup(const char *text) {
   return copy;
 }
 
+#define METTLE_HASH_MEMO_SLOTS 8192u
+
+typedef struct {
+  const char *key;
+  size_t wide;
+  unsigned int narrow;
+  unsigned int length;
+} MettleHashMemo;
+
+static MTLC_THREAD_LOCAL MettleHashMemo g_hash_memo[METTLE_HASH_MEMO_SLOTS];
+static MTLC_THREAD_LOCAL unsigned long long g_hash_memo_epoch;
+
+static const MettleHashMemo *mettle_hash_memo(const char *str) {
+  uintptr_t address = (uintptr_t)str;
+  unsigned long long epoch = string_intern_epoch();
+  MettleHashMemo *memo = NULL;
+  const unsigned char *cursor = (const unsigned char *)str;
+  size_t wide = METTLE_FNV1A_OFFSET_BASIS;
+  unsigned int narrow = METTLE_FNV1A32_OFFSET_BASIS;
+
+  if (!str) {
+    return NULL;
+  }
+
+  if (g_hash_memo_epoch != epoch) {
+    memset(g_hash_memo, 0, sizeof(g_hash_memo));
+    g_hash_memo_epoch = epoch;
+  }
+
+  memo = &g_hash_memo[(address ^ (address >> 13)) & (METTLE_HASH_MEMO_SLOTS - 1u)];
+  if (memo->key == str) {
+    return memo;
+  }
+
+  if (!string_is_interned(str)) {
+    return NULL;
+  }
+
+  for (; *cursor; cursor++) {
+    wide ^= (size_t)*cursor;
+    wide *= METTLE_FNV1A_PRIME;
+    narrow ^= *cursor;
+    narrow *= METTLE_FNV1A32_PRIME;
+  }
+
+  memo->key = str;
+  memo->wide = wide;
+  memo->narrow = narrow;
+  memo->length = (unsigned int)(cursor - (const unsigned char *)str);
+  return memo;
+}
+
 size_t mettle_fnv1a_hash(const char *str) {
+  const MettleHashMemo *memo = mettle_hash_memo(str);
   size_t hash = METTLE_FNV1A_OFFSET_BASIS;
+
+  if (memo) {
+    return memo->wide;
+  }
+
   for (const unsigned char *p = (const unsigned char *)str; *p; p++) {
     hash ^= (size_t)*p;
     hash *= METTLE_FNV1A_PRIME;
@@ -96,12 +154,74 @@ size_t mettle_fnv1a_hash(const char *str) {
   return hash;
 }
 
-const char *mettle_env_once(MettleEnvOnce *once, const char *name) {
-  if (!once->read) {
-    once->value = getenv(name);
-    once->read = 1;
+unsigned int mettle_fnv1a32_hash(const char *str) {
+  const MettleHashMemo *memo = mettle_hash_memo(str);
+  unsigned int hash = METTLE_FNV1A32_OFFSET_BASIS;
+
+  if (memo) {
+    return memo->narrow;
   }
-  return once->value;
+
+  for (const unsigned char *cursor = (const unsigned char *)str; *cursor; cursor++) {
+    hash ^= *cursor;
+    hash *= METTLE_FNV1A32_PRIME;
+  }
+
+  return hash;
+}
+
+int mettle_name_hash(const char *str, unsigned int *hash, size_t *length) {
+  const MettleHashMemo *memo = mettle_hash_memo(str);
+  const unsigned char *cursor = (const unsigned char *)str;
+  unsigned int narrow = METTLE_FNV1A32_OFFSET_BASIS;
+
+  if (memo) {
+    *hash = memo->narrow;
+    *length = memo->length;
+    return 1;
+  }
+
+  for (; *cursor; cursor++) {
+    narrow ^= *cursor;
+    narrow *= METTLE_FNV1A32_PRIME;
+  }
+
+  *hash = narrow;
+  *length = (size_t)(cursor - (const unsigned char *)str);
+  return 0;
+}
+
+const char *mettle_text_find(const char *text, const char *needle) {
+  char first = needle[0];
+  if (!first) {
+    return text;
+  }
+
+  for (const char *start = text; *start; start++) {
+    size_t matched = 1;
+    if (*start != first) {
+      continue;
+    }
+
+    while (needle[matched] && start[matched] == needle[matched]) {
+      matched++;
+    }
+
+    if (!needle[matched]) {
+      return start;
+    }
+  }
+
+  return NULL;
+}
+
+const char *mettle_env_once(MettleEnvOnce *once, const char *name) {
+  if (!__atomic_load_n(&once->read, __ATOMIC_ACQUIRE)) {
+    __atomic_store_n(&once->value, getenv(name), __ATOMIC_RELEASE);
+    __atomic_store_n(&once->read, 1, __ATOMIC_RELEASE);
+  }
+
+  return __atomic_load_n(&once->value, __ATOMIC_ACQUIRE);
 }
 
 void mettle_set_error(char **dest, const char *fmt, ...) {

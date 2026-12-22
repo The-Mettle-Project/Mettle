@@ -34,8 +34,10 @@ typedef ptrdiff_t ssize_t;
 #define MTLC_THREAD_LOCAL __thread
 #endif
 
-#define METTLE_FNV1A_OFFSET_BASIS ((size_t)1469598103934665603ULL)
-#define METTLE_FNV1A_PRIME        ((size_t)1099511628211ULL)
+#define METTLE_FNV1A_OFFSET_BASIS   ((size_t)1469598103934665603ULL)
+#define METTLE_FNV1A_PRIME          ((size_t)1099511628211ULL)
+#define METTLE_FNV1A32_OFFSET_BASIS 2166136261u
+#define METTLE_FNV1A32_PRIME        16777619u
 
 typedef struct {
   int read;
@@ -44,6 +46,9 @@ typedef struct {
 
 char *mettle_strdup(const char *text);
 size_t mettle_fnv1a_hash(const char *str);
+unsigned int mettle_fnv1a32_hash(const char *str);
+int mettle_name_hash(const char *str, unsigned int *hash, size_t *length);
+const char *mettle_text_find(const char *text, const char *needle);
 const char *mettle_env_once(MettleEnvOnce *once, const char *name);
 void mettle_set_error(char **dest, const char *fmt, ...);
 void mettle_free_string(char *str);

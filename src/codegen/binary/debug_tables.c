@@ -93,9 +93,34 @@ int code_generator_binary_emit_runtime_location_marker(
     return 0;
   }
 
-  debug_info_add_runtime_location_mapping(
-      generator->debug_info, generator->current_function_name, label, filename,
-      source_line, source_column);
+  if (generator->deferred) {
+    BinaryDeferredItem *item =
+        binary_deferred_add(generator->deferred, BINARY_DEFERRED_LOCATION_MAPPING);
+    if (!item || !binary_deferred_set(&item->function_name, generator->current_function_name) ||
+        !binary_deferred_set(&item->name, label) ||
+        !binary_deferred_set(&item->filename, filename)) {
+      code_generator_set_error(
+          generator,
+          "Out of memory while recording runtime location in function '%s'",
+          context->function_name
+      );
+      free(label);
+      return 0;
+    }
+
+    item->line = source_line;
+    item->column = source_column;
+  } else {
+    debug_info_add_runtime_location_mapping(
+        generator->debug_info,
+        generator->current_function_name,
+        label,
+        filename,
+        source_line,
+        source_column
+    );
+  }
+
   generator->last_runtime_location_line = source_line;
   generator->last_runtime_location_column = source_column;
   free(label);
@@ -103,9 +128,15 @@ int code_generator_binary_emit_runtime_location_marker(
 }
 
 int code_generator_binary_export_debug_symbols(
-    CodeGenerator *generator, BinaryFunctionContext *context,
-    size_t text_section, size_t function_offset, size_t end_offset) {
+    CodeGenerator *generator,
+    BinaryFunctionContext *context,
+    size_t text_section,
+    size_t function_offset,
+    size_t end_offset,
+    int label_base
+) {
   BinaryEmitter *emitter = NULL;
+  char resolved[BINARY_JOB_LABEL_SIZE];
 
   if (!generator || !context) {
     return 0;
@@ -117,20 +148,40 @@ int code_generator_binary_export_debug_symbols(
     return 0;
   }
 
-  if (context->runtime_end_label &&
-      !binary_emitter_define_symbol(emitter, context->runtime_end_label,
-                                    BINARY_SYMBOL_LOCAL, text_section,
-                                    function_offset + end_offset, 0)) {
-    code_generator_binary_emitter_error(
-        generator, emitter, "Failed to define runtime function end label");
-    return 0;
+  if (context->runtime_end_label) {
+    const char *end_label = binary_job_label_resolve(
+        context->runtime_end_label,
+        label_base,
+        resolved,
+        sizeof(resolved)
+    );
+    if (!binary_emitter_define_symbol(
+            emitter,
+            end_label,
+            BINARY_SYMBOL_LOCAL,
+            text_section,
+            function_offset + end_offset,
+            0
+        )) {
+      code_generator_binary_emitter_error(
+          generator,
+          emitter,
+          "Failed to define runtime function end label"
+      );
+      return 0;
+    }
   }
 
   for (size_t i = 0; i < context->debug_export_labels.count; i++) {
     BinaryDebugLabelExport *entry = &context->debug_export_labels.items[i];
-    if (!binary_emitter_define_symbol(emitter, entry->name, BINARY_SYMBOL_LOCAL,
-                                      text_section,
-                                      function_offset + entry->offset, 0)) {
+    if (!binary_emitter_define_symbol(
+            emitter,
+            binary_job_label_resolve(entry->name, label_base, resolved, sizeof(resolved)),
+            BINARY_SYMBOL_LOCAL,
+            text_section,
+            function_offset + entry->offset,
+            0
+        )) {
       code_generator_binary_emitter_error(
         generator, emitter, "Failed to define runtime location label");
       return 0;

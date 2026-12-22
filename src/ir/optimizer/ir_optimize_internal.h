@@ -7,6 +7,7 @@
 #include "../../common.h"
 #include "../../compiler/compiler_context.h"
 #include "../../compiler/compiler_crash.h"
+#include "../../compiler/function_jobs.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,19 +44,6 @@ typedef struct IRTempValueMap {
 } IRTempValueMap;
 
 typedef IRTempValueMap IRSymbolValueMap;
-
-typedef struct {
-  char *label;
-  IRTempValueMap in_map;
-  int initialized;
-} IRLabelValueEntry;
-
-typedef struct {
-  IRLabelValueEntry *items;
-  size_t count;
-  size_t capacity;
-  IRTempValueMap index;
-} IRLabelValueMap;
 
 typedef struct {
   char *name;
@@ -556,6 +544,8 @@ int ir_fold_kernighan_popcount_pass(IRFunction *function, int *changed);
 int ir_drop_redundant_int_casts_pass(IRFunction *function, int *changed);
 int ir_guard_loop_and_hoist_load_pass(IRFunction *function, int *changed);
 void ir_function_index_reset(void);
+void ir_simd_lane_verdicts_release(void);
+void ir_pass_latches_drop(void);
 
 const char *ir_function_local_declared_type(const IRFunction *function,
                                                    const char *symbol_name);
@@ -618,15 +608,6 @@ int ir_instruction_writes_temp(const IRInstruction *instruction);
 int ir_label_is_while_header(const char *label);
 int ir_fused_loop_exit_is_adjacent(const IRFunction *function,
                                    size_t jump_index, const char *exit_label);
-void ir_label_value_map_destroy(IRLabelValueMap *map);
-int ir_label_value_map_init(IRLabelValueMap *map);
-
-const IRLabelValueEntry *ir_label_value_map_lookup(
-    const IRLabelValueMap *map, const char *label);
-int ir_label_value_map_merge_incoming(IRLabelValueMap *map,
-                                             const char *label,
-                                             const IRTempValueMap *incoming,
-                                             int *changed);
 int ir_fused_loop_claims_body(const IRFunction *function, size_t header_index,
                               size_t jump_index, const IRInstruction *fused);
 int ir_fused_loop_claims_body_with(const IRFunction *function,
@@ -714,6 +695,28 @@ int ir_optimize_had_user_error(void);
 void ir_optimize_note_user_error(void);
 int ir_inline_enforce_contracts(IRProgram *program);
 int ir_enforce_noalloc_contracts(IRProgram *program);
+
+typedef struct {
+  IRProgram *program;
+  IRProgram *devirtualize_program;
+  IRProgram *explain_program;
+  int (*vector_gate)(const IRFunction *function, const IRInstruction *instruction);
+  const char *(*vector_why)(void);
+  int scalar_target;
+  int compact_target;
+  int threaded_loops;
+  int device_code;
+  int nonzero_pointers;
+} IROptimizeAmbient;
+
+void ir_pass_driver_ambient_capture(IROptimizeAmbient *ambient);
+void ir_pass_driver_ambient_apply(const IROptimizeAmbient *ambient);
+int ir_optimize_device_code(void);
+int ir_optimize_nonzero_pointers(void);
+IRProgram *ir_devirtualize_program(void);
+IRProgram *ir_explain_program(void);
+int ir_user_rewrite_active(void);
+int ir_pass_driver_needs_order(void);
 int ir_user_rewrite_begin(IRProgram *program);
 int ir_user_rewrite_pass(IRFunction *function, int *changed);
 int ir_user_rewrite_end(IRProgram *program);
@@ -967,6 +970,7 @@ int ir_temp_use_map_init(IRTempUseMap *map);
 void ir_temp_value_map_clear(IRTempValueMap *map);
 int ir_temp_value_map_clone(IRTempValueMap *dest,
                                    const IRTempValueMap *src);
+int ir_temp_value_map_intersect(IRTempValueMap *dest, const IRTempValueMap *other, int *changed);
 void ir_temp_value_map_destroy(IRTempValueMap *map);
 int ir_temp_value_map_init(IRTempValueMap *map);
 

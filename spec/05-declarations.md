@@ -10,7 +10,7 @@ item = function-declaration | kernel-declaration | variable-declaration
      | extern-declaration | rewrite-declaration | theorem-declaration
      | comptime-for ;
 decorator = "@" name [ "!" ] [ "(" [ decorator-argument { "," decorator-argument } ] ")" ] ;
-decorator-argument = name | number | string-literal ;
+decorator-argument = [ member-word ":" ] ( name | number | string-literal ) ;
 ```
 
 Chapter 3 defines `import-declaration` and `export`. Traits and `impl` are in
@@ -788,10 +788,27 @@ fn main() -> int32 {
 implementation defines. Those of `mettle` 0.18.0 are `@inline`, `@noinline`,
 `@pure`, `@noalloc`, `@noreturn`, `@simd`, `@unroll`, `@parallel`, `@test`,
 `@rule`, `@naked`, `@interrupt`, `@explicit`, `@swappable`, `@numerics`,
-`@uniform`, `@conflict_free`, `@layout`, `@generate`, `@pass` and
-`@regalloc`. A program adds decorators by declaring `@layout` and `@generate`
-functions ([metaprogramming.md](../docs/metaprogramming.md)). Any other name
-after `@` is ill-formed.
+`@uniform`, `@conflict_free`, `@layout`, `@generate`, `@pass`, `@regalloc`,
+`@insn`, `@alias` and `@device`. A program adds decorators by declaring
+`@layout` and `@generate` functions
+([metaprogramming.md](../docs/metaprogramming.md)). Any other name after `@`
+is ill-formed. An argument may carry a label, and the decorator gives the
+label its meaning ([isa.md](../docs/isa.md)).
+
+```mettle accept
+struct Machine {
+  registers: uint32[4];
+}
+
+@insn("01 rd:2 0000 | imm:8", name: "li", asm: "{rd}, {imm}")
+fn load_immediate(machine: Machine*, rd: uint32, imm: uint32) {
+  machine->registers[rd] = imm;
+}
+
+fn main() -> int32 {
+  return 0;
+}
+```
 
 ```mettle reject L0001
 @fast fn work() -> int32 { return 1; }

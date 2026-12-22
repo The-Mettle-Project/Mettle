@@ -10,6 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+struct BinaryDeferred;
+
 typedef struct {
   DebugInfo *debug_info;
   int current_label_id;
@@ -33,6 +35,8 @@ typedef struct {
   char **profile_function_names;
   size_t profile_function_count;
   size_t profile_function_capacity;
+  struct BinaryDeferred *deferred;
+  int job_labels;
 } CodeGenerator;
 
 CodeGenerator *code_generator_create(void);

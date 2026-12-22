@@ -33,6 +33,15 @@ static void binary_emitter_set_error(BinaryEmitter *emitter,
   emitter->error_message = mettle_strdup(message);
 }
 
+static int binary_emitter_refuses_write(BinaryEmitter *emitter) {
+  if (!emitter || !emitter->frozen) {
+    return 0;
+  }
+
+  binary_emitter_set_error(emitter, "the object is frozen while function jobs run");
+  return 1;
+}
+
 static void binary_section_clear(BinarySection *section) {
   if (!section) {
     return;
@@ -427,6 +436,7 @@ void binary_emitter_reset(BinaryEmitter *emitter) {
   emitter->symbol_index_bucket_count = 0;
   free(emitter->error_message);
   emitter->error_message = NULL;
+  emitter->frozen = 0;
 }
 
 void binary_emitter_destroy(BinaryEmitter *emitter) {
@@ -507,6 +517,10 @@ size_t binary_emitter_get_or_create_section(BinaryEmitter *emitter,
     return BINARY_SECTION_INDEX_NONE;
   }
 
+  if (binary_emitter_refuses_write(emitter)) {
+    return BINARY_SECTION_INDEX_NONE;
+  }
+
   size_t found = binary_emitter_find_section_index(emitter, name);
   if (found != BINARY_SECTION_INDEX_NONE) {
     BinarySection *existing = &emitter->sections[found];
@@ -562,6 +576,10 @@ const BinarySection *binary_emitter_get_section_const(
 
 int binary_emitter_align_section(BinaryEmitter *emitter, size_t section_index,
                                  size_t alignment, unsigned char fill_byte) {
+  if (binary_emitter_refuses_write(emitter)) {
+    return 0;
+  }
+
   BinarySection *section = binary_emitter_get_section(emitter, section_index);
   if (!section || alignment == 0) {
     return 0;
@@ -592,6 +610,10 @@ int binary_emitter_align_section(BinaryEmitter *emitter, size_t section_index,
 int binary_emitter_append_bytes(BinaryEmitter *emitter, size_t section_index,
                                 const void *data, size_t size,
                                 size_t *offset_out) {
+  if (binary_emitter_refuses_write(emitter)) {
+    return 0;
+  }
+
   BinarySection *section = binary_emitter_get_section(emitter, section_index);
   if (!section || (!data && size != 0)) {
     return 0;
@@ -616,6 +638,10 @@ int binary_emitter_append_bytes(BinaryEmitter *emitter, size_t section_index,
 
 int binary_emitter_append_zeros(BinaryEmitter *emitter, size_t section_index,
                                 size_t size, size_t *offset_out) {
+  if (binary_emitter_refuses_write(emitter)) {
+    return 0;
+  }
+
   BinarySection *section = binary_emitter_get_section(emitter, section_index);
   if (!section) {
     return 0;
@@ -641,6 +667,10 @@ int binary_emitter_append_zeros(BinaryEmitter *emitter, size_t section_index,
 int binary_emitter_set_section_virtual_size(BinaryEmitter *emitter,
                                             size_t section_index,
                                             size_t virtual_size) {
+  if (binary_emitter_refuses_write(emitter)) {
+    return 0;
+  }
+
   BinarySection *section = binary_emitter_get_section(emitter, section_index);
   if (!section || virtual_size < section->size) {
     return 0;
@@ -655,6 +685,10 @@ int binary_emitter_define_symbol(BinaryEmitter *emitter, const char *name,
                                  size_t section_index, size_t value,
                                  size_t size) {
   if (!emitter || !name || name[0] == '\0') {
+    return 0;
+  }
+
+  if (binary_emitter_refuses_write(emitter)) {
     return 0;
   }
 
@@ -699,6 +733,10 @@ int binary_emitter_define_symbol(BinaryEmitter *emitter, const char *name,
 }
 
 int binary_emitter_declare_external(BinaryEmitter *emitter, const char *name) {
+  if (binary_emitter_refuses_write(emitter)) {
+    return 0;
+  }
+
   int existing_index =
       emitter && name ? binary_emitter_find_symbol_index(emitter, name) : -1;
   if (existing_index >= 0 &&
@@ -723,6 +761,10 @@ const BinarySymbol *binary_emitter_find_symbol(const BinaryEmitter *emitter,
 int binary_emitter_add_relocation(BinaryEmitter *emitter, size_t section_index,
                                   size_t offset, BinaryRelocationKind kind,
                                   const char *symbol_name, int32_t addend) {
+  if (binary_emitter_refuses_write(emitter)) {
+    return 0;
+  }
+
   if (!emitter || !symbol_name || symbol_name[0] == '\0' ||
       section_index >= emitter->section_count) {
     return 0;

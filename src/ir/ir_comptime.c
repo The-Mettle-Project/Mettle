@@ -42,7 +42,7 @@ static int ict_trap_detail_is_message(const char *detail) {
 }
 
 static int ict_color(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     const char *no_color = getenv("NO_COLOR");
     cached = (!no_color || !no_color[0]) && ICT_ISATTY(ICT_FILENO(stdout));

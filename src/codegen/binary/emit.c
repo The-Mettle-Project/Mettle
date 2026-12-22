@@ -27,6 +27,16 @@ int code_generator_binary_declare_external_symbol(
     return 0;
   }
 
+  if (generator->deferred) {
+    BinaryDeferredItem *item = binary_deferred_add(generator->deferred, BINARY_DEFERRED_EXTERNAL);
+    if (!item || !binary_deferred_set(&item->name, symbol_name)) {
+      code_generator_set_error(generator, "Out of memory while recording an external");
+      return 0;
+    }
+
+    return 1;
+  }
+
   emitter = code_generator_get_binary_emitter(generator);
   if (!emitter) {
     code_generator_set_error(generator, "Binary emitter is not initialized");
@@ -69,14 +79,66 @@ int code_generator_binary_emit_symbol_address(
   return 1;
 }
 
-int code_generator_binary_emit_cstring_literal_address(
-    CodeGenerator *generator, BinaryFunctionContext *context,
-    const char *value, BinaryGpRegister target_register) {
-  BinaryEmitter *emitter = NULL;
+static int binary_place_cstring_literal(
+    CodeGenerator *generator,
+    const char *value,
+    const char *label
+) {
+  BinaryEmitter *emitter = code_generator_get_binary_emitter(generator);
   size_t rdata_section = 0;
   size_t literal_offset = 0;
-  size_t length = 0;
+  size_t length = strlen(value);
   unsigned char terminator = 0;
+
+  rdata_section =
+      binary_emitter_get_or_create_section(emitter, ".rdata", BINARY_SECTION_RDATA, 0, 1);
+  if (rdata_section == (size_t)-1) {
+    code_generator_binary_emitter_error(generator, emitter, "Failed to create .rdata section");
+    return 0;
+  }
+
+  if (!binary_emitter_append_bytes(emitter, rdata_section, value, length, &literal_offset) ||
+      !binary_emitter_append_bytes(emitter, rdata_section, &terminator, 1, NULL) ||
+      !binary_emitter_define_symbol(
+          emitter,
+          label,
+          BINARY_SYMBOL_LOCAL,
+          rdata_section,
+          literal_offset,
+          length + 1
+      )) {
+    code_generator_binary_emitter_error(generator, emitter, "Failed to emit string literal");
+    return 0;
+  }
+
+  return 1;
+}
+
+static int binary_defer_literal(
+    CodeGenerator *generator,
+    BinaryDeferredKind kind,
+    const char *value,
+    size_t length,
+    const char *label,
+    const char *second_label
+) {
+  BinaryDeferredItem *item = binary_deferred_add(generator->deferred, kind);
+  if (!item || !binary_deferred_set(&item->name, label) ||
+      !binary_deferred_set(&item->second_name, second_label) ||
+      !binary_deferred_set_bytes(item, value, length)) {
+    code_generator_set_error(generator, "Out of memory while recording a string literal");
+    return 0;
+  }
+
+  return 1;
+}
+
+int code_generator_binary_emit_cstring_literal_address(
+    CodeGenerator *generator,
+    BinaryFunctionContext *context,
+    const char *value,
+    BinaryGpRegister target_register
+) {
   char *label = NULL;
   int success = 0;
 
@@ -84,63 +146,124 @@ int code_generator_binary_emit_cstring_literal_address(
     return 0;
   }
 
-  emitter = code_generator_get_binary_emitter(generator);
-  if (!emitter) {
+  if (!code_generator_get_binary_emitter(generator)) {
     code_generator_set_error(generator, "Binary emitter is not initialized");
     return 0;
   }
 
   label = code_generator_generate_label(generator, "str_chars");
   if (!label) {
-    code_generator_set_error(generator,
-                             "Out of memory while creating string label");
+    code_generator_set_error(generator, "Out of memory while creating string label");
     return 0;
   }
 
-  rdata_section = binary_emitter_get_or_create_section(
-      emitter, ".rdata", BINARY_SECTION_RDATA, 0, 1);
-  if (rdata_section == (size_t)-1) {
-    code_generator_binary_emitter_error(
-        generator, emitter, "Failed to create .rdata section");
-    goto cleanup;
+  if (generator->deferred) {
+    success =
+        binary_defer_literal(generator, BINARY_DEFERRED_CSTRING, value, strlen(value), label, NULL);
+  } else {
+    success = binary_place_cstring_literal(generator, value, label);
   }
 
-  length = strlen(value);
-  if (!binary_emitter_append_bytes(emitter, rdata_section, value, length,
-                                   &literal_offset) ||
-      !binary_emitter_append_bytes(emitter, rdata_section, &terminator, 1,
-                                   NULL) ||
-      !binary_emitter_define_symbol(emitter, label, BINARY_SYMBOL_LOCAL,
-                                    rdata_section, literal_offset,
-                                    length + 1) ||
-      !code_generator_binary_emit_symbol_address(generator, context, label, 0,
-                                                 target_register)) {
-    if (!generator->has_error) {
-      code_generator_binary_emitter_error(
-        generator, emitter, "Failed to emit string literal");
-    }
-    goto cleanup;
-  }
-
-  success = 1;
-
-cleanup:
+  success =
+      success &&
+      code_generator_binary_emit_symbol_address(generator, context, label, 0, target_register);
   free(label);
   return success;
 }
 
-int code_generator_binary_emit_string_literal_value_address(
-    CodeGenerator *generator, BinaryFunctionContext *context,
-    const char *value, size_t value_length,
-    BinaryGpRegister target_register) {
-  BinaryEmitter *emitter = NULL;
+static int binary_place_string_value_literal(
+    CodeGenerator *generator,
+    const char *value,
+    size_t value_length,
+    const char *chars_label,
+    const char *struct_label
+) {
+  BinaryEmitter *emitter = code_generator_get_binary_emitter(generator);
   BinarySection *section = NULL;
   size_t rdata_section = 0;
   size_t chars_offset = 0;
   size_t struct_offset = 0;
-  size_t length = 0;
   unsigned char terminator = 0;
-  uint64_t string_length = 0;
+  uint64_t string_length = (uint64_t)value_length;
+  const char *rdata_name = ".rdata";
+  char granular_name[128];
+  uint32_t rdata_characteristics = 0;
+
+  if (emitter->target_format == BINARY_TARGET_FORMAT_COFF_WIN64 &&
+      emitter->section_count < 60000u && strlen(struct_label) + 8u <= sizeof(granular_name)) {
+    snprintf(granular_name, sizeof(granular_name), ".rdata$%s", struct_label);
+    rdata_name = granular_name;
+    rdata_characteristics = 0x40000040u | 0x00400000u;
+  }
+
+  rdata_section = binary_emitter_get_or_create_section(
+      emitter,
+      rdata_name,
+      BINARY_SECTION_RDATA,
+      rdata_characteristics,
+      8
+  );
+  if (rdata_section == (size_t)-1) {
+    code_generator_binary_emitter_error(
+        generator, emitter, "Failed to create .rdata section");
+    return 0;
+  }
+
+  if (!binary_emitter_append_bytes(emitter, rdata_section, value, value_length, &chars_offset) ||
+      !binary_emitter_append_bytes(emitter, rdata_section, &terminator, 1, NULL) ||
+      !binary_emitter_define_symbol(
+          emitter,
+          chars_label,
+          BINARY_SYMBOL_LOCAL,
+          rdata_section,
+          chars_offset,
+          value_length + 1
+      ) ||
+      !binary_emitter_align_section(emitter, rdata_section, 8, 0) ||
+      !binary_emitter_append_zeros(emitter, rdata_section, 16, &struct_offset)) {
+    code_generator_binary_emitter_error(generator, emitter, "Failed to emit string literal");
+    return 0;
+  }
+
+  section = binary_emitter_get_section(emitter, rdata_section);
+  if (!section || !section->data || struct_offset + 16 > section->size) {
+    code_generator_set_error(generator,
+                             "Failed to access emitted string literal storage");
+    return 0;
+  }
+
+  memcpy(section->data + struct_offset + 8, &string_length,
+         sizeof(string_length));
+  if (!binary_emitter_define_symbol(
+          emitter,
+          struct_label,
+          BINARY_SYMBOL_LOCAL,
+          rdata_section,
+          struct_offset,
+          16
+      ) ||
+      !binary_emitter_add_relocation(
+          emitter,
+          rdata_section,
+          struct_offset,
+          BINARY_RELOCATION_ADDR64,
+          chars_label,
+          0
+      )) {
+    code_generator_binary_emitter_error(generator, emitter, "Failed to emit string literal");
+    return 0;
+  }
+
+  return 1;
+}
+
+int code_generator_binary_emit_string_literal_value_address(
+    CodeGenerator *generator,
+    BinaryFunctionContext *context,
+    const char *value,
+    size_t value_length,
+    BinaryGpRegister target_register
+) {
   char *chars_label = NULL;
   char *struct_label = NULL;
   int success = 0;
@@ -149,8 +272,7 @@ int code_generator_binary_emit_string_literal_value_address(
     return 0;
   }
 
-  emitter = code_generator_get_binary_emitter(generator);
-  if (!emitter) {
+  if (!code_generator_get_binary_emitter(generator)) {
     code_generator_set_error(generator, "Binary emitter is not initialized");
     return 0;
   }
@@ -158,77 +280,118 @@ int code_generator_binary_emit_string_literal_value_address(
   chars_label = code_generator_generate_label(generator, "str_chars");
   struct_label = code_generator_generate_label(generator, "str_struct");
   if (!chars_label || !struct_label) {
-    code_generator_set_error(generator,
-                             "Out of memory while creating string labels");
-    goto cleanup;
+    code_generator_set_error(generator, "Out of memory while creating string labels");
+    free(chars_label);
+    free(struct_label);
+    return 0;
   }
 
-  {
-    const char *rdata_name = ".rdata";
-    char granular_name[128];
-    uint32_t rdata_characteristics = 0;
-
-    if (emitter->target_format == BINARY_TARGET_FORMAT_COFF_WIN64 &&
-        emitter->section_count < 60000u &&
-        strlen(struct_label) + 8u <= sizeof(granular_name)) {
-      snprintf(granular_name, sizeof(granular_name), ".rdata$%s", struct_label);
-      rdata_name = granular_name;
-      rdata_characteristics = 0x40000040u | 0x00400000u;
-    }
-    rdata_section = binary_emitter_get_or_create_section(
-        emitter, rdata_name, BINARY_SECTION_RDATA, rdata_characteristics, 8);
-  }
-  if (rdata_section == (size_t)-1) {
-    code_generator_binary_emitter_error(
-        generator, emitter, "Failed to create .rdata section");
-    goto cleanup;
+  if (generator->deferred) {
+    success = binary_defer_literal(
+        generator,
+        BINARY_DEFERRED_STRING_VALUE,
+        value,
+        value_length,
+        chars_label,
+        struct_label
+    );
+  } else {
+    success = binary_place_string_value_literal(
+        generator,
+        value,
+        value_length,
+        chars_label,
+        struct_label
+    );
   }
 
-  length = value_length;
-  string_length = (uint64_t)length;
-  if (!binary_emitter_append_bytes(emitter, rdata_section, value, length,
-                                   &chars_offset) ||
-      !binary_emitter_append_bytes(emitter, rdata_section, &terminator, 1,
-                                   NULL) ||
-      !binary_emitter_define_symbol(emitter, chars_label, BINARY_SYMBOL_LOCAL,
-                                    rdata_section, chars_offset, length + 1) ||
-      !binary_emitter_align_section(emitter, rdata_section, 8, 0) ||
-      !binary_emitter_append_zeros(emitter, rdata_section, 16, &struct_offset)) {
-    if (!generator->has_error) {
-      code_generator_binary_emitter_error(
-        generator, emitter, "Failed to emit string literal");
-    }
-    goto cleanup;
-  }
-
-  section = binary_emitter_get_section(emitter, rdata_section);
-  if (!section || !section->data || struct_offset + 16 > section->size) {
-    code_generator_set_error(generator,
-                             "Failed to access emitted string literal storage");
-    goto cleanup;
-  }
-
-  memcpy(section->data + struct_offset + 8, &string_length,
-         sizeof(string_length));
-  if (!binary_emitter_define_symbol(emitter, struct_label, BINARY_SYMBOL_LOCAL,
-                                    rdata_section, struct_offset, 16) ||
-      !binary_emitter_add_relocation(emitter, rdata_section, struct_offset,
-                                     BINARY_RELOCATION_ADDR64, chars_label, 0) ||
-      !code_generator_binary_emit_symbol_address(generator, context, struct_label,
-                                                 0, target_register)) {
-    if (!generator->has_error) {
-      code_generator_binary_emitter_error(
-        generator, emitter, "Failed to emit string literal");
-    }
-    goto cleanup;
-  }
-
-  success = 1;
-
-cleanup:
+  success = success && code_generator_binary_emit_symbol_address(
+                           generator,
+                           context,
+                           struct_label,
+                           0,
+                           target_register
+                       );
   free(chars_label);
   free(struct_label);
   return success;
+}
+
+static int binary_replay_deferred_item(
+    CodeGenerator *generator,
+    const BinaryDeferredItem *item,
+    int label_base
+) {
+  char first[BINARY_JOB_LABEL_SIZE];
+  char second[BINARY_JOB_LABEL_SIZE];
+  const char *name = binary_job_label_resolve(item->name, label_base, first, sizeof(first));
+
+  const char *second_name =
+      binary_job_label_resolve(item->second_name, label_base, second, sizeof(second));
+
+  switch (item->kind) {
+  case BINARY_DEFERRED_EXTERNAL:
+    return code_generator_binary_declare_external_symbol(generator, name);
+  case BINARY_DEFERRED_CSTRING:
+    return binary_place_cstring_literal(generator, item->bytes, name);
+  case BINARY_DEFERRED_STRING_VALUE:
+    return binary_place_string_value_literal(
+        generator,
+        item->bytes,
+        item->byte_count,
+        name,
+        second_name
+    );
+  case BINARY_DEFERRED_FUNCTION_MAPPING:
+    code_generator_add_runtime_function_mapping(
+        generator,
+        item->function_name,
+        name,
+        second_name,
+        item->line,
+        item->column,
+        item->filename
+    );
+    return 1;
+  case BINARY_DEFERRED_LOCATION_MAPPING:
+    debug_info_add_runtime_location_mapping(
+        generator->debug_info,
+        item->function_name,
+        name,
+        item->filename,
+        item->line,
+        item->column
+    );
+    return 1;
+  case BINARY_DEFERRED_TRAP_SITE:
+    code_generator_record_runtime_trap_site(
+        generator,
+        name,
+        item->trap_kind,
+        item->line,
+        item->column,
+        item->filename,
+        item->message,
+        item->detail
+    );
+    return 1;
+  }
+
+  return 0;
+}
+
+int code_generator_binary_replay_deferred(
+    CodeGenerator *generator,
+    const BinaryDeferred *deferred,
+    int label_base
+) {
+  for (size_t index = 0; index < deferred->count; index++) {
+    if (!binary_replay_deferred_item(generator, &deferred->items[index], label_base)) {
+      return 0;
+    }
+  }
+
+  return 1;
 }
 
 int code_generator_binary_emit_global_string_variable(

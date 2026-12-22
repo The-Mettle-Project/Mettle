@@ -2250,6 +2250,15 @@ void type_checker_movement_index_drop(TypeChecker *checker) {
   checker->movement_index = NULL;
 }
 
+void type_checker_movement_changed(TypeChecker *checker) {
+  if (!checker) {
+    return;
+  }
+
+  type_checker_movement_index_drop(checker);
+  checker->movement_epoch++;
+}
+
 static const MovementIndex *movement_index_for(TypeChecker *checker,
                                                ASTNode *body) {
   MovementIndex *index = (MovementIndex *)checker->movement_index;
@@ -2614,10 +2623,12 @@ static Symbol *movement_of(TypeChecker *checker, const char *name) {
   if (!symbol) {
     return NULL;
   }
-  if (symbol->move_computed) {
+
+  if (symbol->move_computed && symbol->move_epoch == checker->movement_epoch) {
     return symbol;
   }
   symbol->move_computed = 1;
+  symbol->move_epoch = checker->movement_epoch;
   symbol->move_direction = 0;
   symbol->move_safe = 0;
   symbol->move_step = 0;

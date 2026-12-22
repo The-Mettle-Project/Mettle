@@ -239,6 +239,8 @@ typedef struct {
 
 typedef struct {
   int ready;
+  int never_returns;
+  int may_exit;
   size_t order;
   SmtCtx *ctx;
   int writes_shared;
@@ -246,8 +248,6 @@ typedef struct {
   size_t written_global_count;
   unsigned char *writes_argument;
   unsigned char *exact_writes;
-  int never_returns;
-  int may_exit;
   SmtTerm *parameters;
   size_t parameter_count;
   BoundsSummarySite *sites;

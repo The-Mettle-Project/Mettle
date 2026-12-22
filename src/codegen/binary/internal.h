@@ -2,6 +2,7 @@
 #define CODEGEN_BINARY_INTERNAL_H
 
 #include "codegen/code_generator_internal.h"
+#include "codegen/binary/deferred.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -345,7 +346,7 @@ int code_generator_binary_compute_arg_layout_ex(const BinaryAbi *abi,
                                                 int *stack_bytes_out);
 
 extern BinaryGlobalConstTable g_binary_global_consts;
-extern BinaryIRFunctionIndex g_binary_ir_function_index;
+extern MTLC_THREAD_LOCAL BinaryIRFunctionIndex g_binary_ir_function_index;
 
 BinaryLabelEntry *binary_label_table_get(BinaryLabelTable *table, const char *name);
 size_t *code_generator_binary_build_loop_weights( const IRFunction *function);
@@ -535,6 +536,11 @@ int code_generator_binary_collect_symbol_aliases( CodeGenerator *generator, Bina
 int code_generator_binary_context_add_saved_register( BinaryFunctionContext *context, BinaryGpRegister reg);
 int code_generator_binary_context_add_saved_xmm_register( BinaryFunctionContext *context, BinaryXmmRegister reg);
 int code_generator_binary_declare_external_symbol( CodeGenerator *generator, const char *symbol_name);
+int code_generator_binary_replay_deferred(
+    CodeGenerator *generator,
+    const BinaryDeferred *deferred,
+    int label_base
+);
 int code_generator_binary_emit_count_word_starts( CodeGenerator *generator, BinaryFunctionContext *context, const IRInstruction *instruction);
 int code_generator_binary_emit_cstring_literal_address( CodeGenerator *generator, BinaryFunctionContext *context, const char *value, BinaryGpRegister target_register);
 int code_generator_binary_emit_destination_store( CodeGenerator *generator, BinaryFunctionContext *context, const IROperand *destination, BinaryGpRegister source_register);
@@ -570,8 +576,13 @@ int code_generator_binary_emit_runtime_location_marker(
 int code_generator_binary_record_debug_label_export(
     BinaryFunctionContext *context, const char *name, size_t offset);
 int code_generator_binary_export_debug_symbols(
-    CodeGenerator *generator, BinaryFunctionContext *context,
-    size_t text_section, size_t function_offset, size_t end_offset);
+    CodeGenerator *generator,
+    BinaryFunctionContext *context,
+    size_t text_section,
+    size_t function_offset,
+    size_t end_offset,
+    int label_base
+);
 int code_generator_binary_emit_rep_movsb( CodeGenerator *generator, BinaryFunctionContext *context, BinaryGpRegister src_addr_reg, BinaryGpRegister dst_addr_reg, size_t size);
 int code_generator_binary_emit_rep_movsq( CodeGenerator *generator, BinaryFunctionContext *context, BinaryGpRegister src_addr_reg, BinaryGpRegister dst_addr_reg, size_t qword_count);
 int code_generator_binary_emit_runtime_trap_call( CodeGenerator *generator, BinaryFunctionContext *context, const IRInstruction *instruction);
@@ -684,8 +695,6 @@ int code_generator_binary_type_is_string(MtlcType *type);
 const MtlcType *code_generator_binary_indirect_callee_type( CodeGenerator *generator, BinaryFunctionContext *context, const IRInstruction *instruction);
 int code_generator_binary_validate_signature(CodeGenerator *generator, IRFunction *ir_function);
 int code_generator_declare_binary_externs(CodeGenerator *generator);
-int code_generator_emit_binary_function(CodeGenerator *generator,
-                                        IRFunction *ir_function);
 int code_generator_emit_binary_global_variable(CodeGenerator *generator, const IRModuleSymbol *sym);
 int code_generator_generate_program_binary_object(CodeGenerator *generator);
 int simd_emit_xmm_mem_disp(BinaryCodeBuffer *b, unsigned char opcode, int xmm, int gpr, int displacement);

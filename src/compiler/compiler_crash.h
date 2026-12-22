@@ -16,6 +16,7 @@ void mettle_compiler_ice_set_backend_dump(MettleIceBackendDump dump,
 
 void mettle_compiler_ice_capture_backend(void);
 
+void mettle_compiler_ice_set_output_hook(void (*hook)(void));
 void mettle_compiler_ice_report(const char *reason, const char *detail);
 
 void mettle_compiler_ice(const char *reason);

@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern const char *g_mir_ra_trace_name;
+extern MTLC_THREAD_LOCAL const char *g_mir_ra_trace_name;
 
 typedef struct {
   MirFunction *fn;
@@ -19,7 +19,7 @@ typedef struct {
 } MirShape;
 
 int mir_verify_enabled(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     cached = mettle_env_flag("METTLE_MIR_VERIFY");
   }
@@ -27,7 +27,7 @@ int mir_verify_enabled(void) {
 }
 
 int mir_verify_sabotage_enabled(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     cached = mettle_env_flag("METTLE_MIR_VERIFY_BREAK");
   }

@@ -876,6 +876,22 @@ int mir_cfg_build(MirCfg *cfg, const MirFunction *fn) {
   return mir_cfg_build_with(cfg, fn, 0);
 }
 
+int mir_cfg_build_shape(MirCfg *cfg, const MirFunction *fn) {
+  memset(cfg, 0, sizeof(*cfg));
+  cfg->fn = fn;
+  cfg->words = (fn->vreg_count + 63) / 64;
+  if (fn->insn_count == 0 || fn->vreg_count == 0) {
+    return 0;
+  }
+
+  if (!mir_cfg_split_blocks(cfg) || !mir_cfg_build_edges(cfg)) {
+    mir_cfg_free(cfg);
+    return 0;
+  }
+
+  return 1;
+}
+
 int mir_cfg_build_defined(MirCfg *cfg, const MirFunction *fn) {
   return mir_cfg_build_with(cfg, fn, 1);
 }

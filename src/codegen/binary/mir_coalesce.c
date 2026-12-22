@@ -10,7 +10,7 @@
 #define MIR_COALESCE_WORK_PER_INSN 256ull
 #define MIR_COALESCE_MIN_WORK 16000000ull
 
-extern const char *g_mir_ra_trace_name;
+extern MTLC_THREAD_LOCAL const char *g_mir_ra_trace_name;
 
 MirVregId mir_color_find(const MirColorState *st, MirVregId v) {
   MirVregId root = v;
@@ -29,7 +29,7 @@ MirVregId mir_color_find(const MirColorState *st, MirVregId v) {
 }
 
 static int mir_coalesce_aggressive(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     cached = mettle_env_flag("METTLE_RA_COALESCE_AGGRESSIVE");
   }
@@ -37,7 +37,7 @@ static int mir_coalesce_aggressive(void) {
 }
 
 static int mir_coalesce_trace(void) {
-  static int cached = -1;
+  static MTLC_THREAD_LOCAL int cached = -1;
   if (cached < 0) {
     cached = mettle_env_flag("METTLE_REGALLOC_TRACE");
   }

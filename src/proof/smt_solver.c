@@ -1257,15 +1257,26 @@ static int undecided_by_effort(const SmtSolver *s) {
   return undecided_reason(s->reason);
 }
 
+typedef struct {
+  SmtTerm term;
+  SmtTerm whole;
+  Substitutions substitutions;
+  SmtMap resolved;
+  int blasted;
+  int usable;
+} SessionBase;
+
 struct SmtSession {
   SmtSolver *solver;
   SatSolver *sat;
   Blaster blaster;
+  SessionBase base;
 };
 
 static void session_start(SmtSession *x) {
   x->sat = sat_new();
   sat_set_preprocess(x->sat, 0);
+  sat_set_lazy_collect(x->sat, 1);
   sat_set_scope_until(x->sat, INPUT_DECISION_CONFLICTS);
   blast_init(&x->blaster, x->solver->ctx, x->sat);
 }
@@ -1285,12 +1296,25 @@ static void session_restart(SmtSession *x) {
   blast_free(&x->blaster);
   sat_free(x->sat);
   session_start(x);
+  x->base.blasted = 0;
+}
+
+static void base_clear(SessionBase *base) {
+  free(base->substitutions.vars);
+  free(base->substitutions.values);
+  if (base->term) {
+    smt_map_free(&base->resolved);
+  }
+
+  memset(base, 0, sizeof(*base));
 }
 
 void smt_session_free(SmtSession *x) {
   if (!x) {
     return;
   }
+
+  base_clear(&x->base);
   blast_free(&x->blaster);
   sat_free(x->sat);
   smt_solver_free(x->solver);
@@ -1402,15 +1426,182 @@ SmtResult smt_session_prove(SmtSession *x, SmtTerm formula) {
   return result;
 }
 
-SmtSolver *smt_witness(SmtCtx *ctx, SmtTerm formula) {
-  SmtSolver *s = smt_solver_new(ctx);
-  if (s && smt_interval_witness(ctx, formula, &s->model)) {
-    s->has_model = 1;
-    s->last = SMT_SAT;
-    return s;
+static SmtTerm resolve_term(SmtCtx *ctx, SmtMap *resolved, SmtTerm term) {
+  SmtTerm known = smt_map_get(resolved, term);
+  if (known) {
+    return known;
   }
-  smt_solver_free(s);
-  return NULL;
+
+  unsigned count = ctx->nodes[term].nargs;
+  if (!count) {
+    return term;
+  }
+
+  SmtTerm small_arguments[4];
+  SmtTerm *arguments = count <= 4u ? small_arguments : malloc(count * sizeof(SmtTerm));
+  int changed = 0;
+  for (unsigned index = 0; index < count; index++) {
+    SmtTerm argument = smt_arg(ctx, term, index);
+    arguments[index] = resolve_term(ctx, resolved, argument);
+    changed |= arguments[index] != argument;
+  }
+
+  SmtTerm rebuilt = changed ? smt_term_rebuild(ctx, term, arguments) : term;
+  if (arguments != small_arguments) {
+    free(arguments);
+  }
+
+  smt_map_put(resolved, term, rebuilt);
+  return rebuilt;
+}
+
+static void base_prepare(SmtSession *session, SmtTerm term) {
+  SessionBase *base = &session->base;
+  SmtSolver *solver = session->solver;
+  SmtCtx *ctx = solver->ctx;
+
+  base_clear(base);
+  base->term = term;
+  smt_map_init(&base->resolved);
+  if (needs_lowering_rec(ctx, term, smt_mark_begin(ctx))) {
+    return;
+  }
+
+  base->whole = simplify_rounds(solver, term, &base->substitutions);
+  for (uint32_t index = base->substitutions.count; index-- > 0;) {
+    SmtTerm value = resolve_term(ctx, &base->resolved, base->substitutions.values[index]);
+    smt_map_put(&base->resolved, base->substitutions.vars[index], value);
+  }
+
+  base->usable = !circuit_too_large(solver, base->whole);
+}
+
+static int base_blast(SmtSession *session) {
+  SessionBase *base = &session->base;
+  if (base->blasted) {
+    return 1;
+  }
+
+  blast_term(&session->blaster, base->whole);
+  if (session->blaster.failed) {
+    return 0;
+  }
+
+  SatLit root = blast_bits(&session->blaster, base->whole)[0];
+  sat_add_clause(session->sat, &root, 1);
+  base->blasted = 1;
+  return 1;
+}
+
+static int base_ready(SmtSession *session, SmtTerm base, SmtTerm part) {
+  SmtCtx *ctx = session->solver->ctx;
+  if (session->base.term != base) {
+    if (session->base.term) {
+      session_restart(session);
+    }
+
+    base_prepare(session, base);
+  }
+
+  return session->base.usable && !needs_lowering_rec(ctx, part, smt_mark_begin(ctx));
+}
+
+SmtResult smt_session_settle_within(SmtSession *session, SmtTerm base, SmtTerm part) {
+  SmtCtx *ctx = session->solver->ctx;
+  if (smt_ctx_error(ctx, NULL)) {
+    return SMT_UNKNOWN;
+  }
+
+  if (!base_ready(session, base, part)) {
+    SmtSolver *witness = NULL;
+    SmtResult result = smt_interval_decide(ctx, smt_and(ctx, part, base), 1, &witness);
+    smt_solver_free(witness);
+    return result;
+  }
+
+  SmtTerm local = resolve_term(ctx, &session->base.resolved, part);
+  SmtModel model;
+  smt_model_init(&model);
+  SmtResult result = smt_interval_check(ctx, smt_and(ctx, session->base.whole, local), 1, &model);
+  smt_model_free(&model);
+  return result;
+}
+
+SmtResult smt_session_prove_within(SmtSession *session, SmtTerm base, SmtTerm part) {
+  SmtSolver *solver = session->solver;
+  SmtCtx *ctx = solver->ctx;
+
+  solver->has_model = 0;
+  if (smt_ctx_error(ctx, NULL)) {
+    return SMT_UNKNOWN;
+  }
+
+  SmtTerm goal = smt_and(ctx, part, base);
+  if (!base_ready(session, base, part)) {
+    return smt_session_prove(session, smt_not(ctx, goal));
+  }
+
+  SmtTerm local = resolve_term(ctx, &session->base.resolved, part);
+  SmtTerm whole = smt_and(ctx, session->base.whole, local);
+  if (circuit_too_large(solver, whole)) {
+    return SMT_UNKNOWN;
+  }
+
+  if (session->blaster.failed ||
+      (g_propagation_cap && session->blaster.gate_count > g_propagation_cap / 4u)) {
+    session_restart(session);
+  }
+
+  if (!base_blast(session)) {
+    return SMT_UNKNOWN;
+  }
+
+  if (sat_is_unsat(session->sat)) {
+    return SMT_UNSAT;
+  }
+
+  blast_term(&session->blaster, local);
+  if (session->blaster.failed) {
+    return SMT_UNKNOWN;
+  }
+
+  SatLit root = blast_bits(&session->blaster, local)[0];
+  SatLit activation = SAT_LIT(sat_new_var(session->sat), 0);
+  SatLit clause[2] = {activation ^ 1u, root};
+  sat_add_clause(session->sat, clause, 2);
+  sat_set_propagation_limit(session->sat, solver_propagation_limit(solver));
+  decide_inputs(&session->blaster, whole);
+  int status = sat_solve_assuming(session->sat, &activation, 1, solver->conflict_limit);
+  sat_set_scope(session->sat, NULL, 0);
+  SmtResult result = SMT_UNKNOWN;
+  if (status == SAT_RESULT_SAT && session_model(session, goal, &session->base.substitutions)) {
+    result = SMT_SAT;
+  } else if (status == SAT_RESULT_UNSAT) {
+    result = SMT_UNSAT;
+  }
+
+  sat_backtrack_root(session->sat);
+  SatLit deactivation = activation ^ 1u;
+  sat_add_clause(session->sat, &deactivation, 1);
+  return result;
+}
+
+SmtResult smt_interval_decide(SmtCtx *ctx, SmtTerm formula, int refute, SmtSolver **witness) {
+  SmtSolver *solver = witness ? smt_solver_new(ctx) : NULL;
+  if (witness && !solver) {
+    return SMT_UNKNOWN;
+  }
+
+  SmtResult result = smt_interval_check(ctx, formula, refute, solver ? &solver->model : NULL);
+  if (result == SMT_SAT) {
+    solver->has_model = 1;
+    solver->last = SMT_SAT;
+    *witness = solver;
+    return result;
+  }
+
+  smt_solver_free(solver);
+  return result;
 }
 
 SmtResult smt_prove(SmtCtx *ctx, SmtTerm formula, int certify,

@@ -236,6 +236,43 @@ static uint64_t elf_align_up(uint64_t value, uint64_t align) {
   return remainder ? value + (align - remainder) : value;
 }
 
+static int elf_order_relocations(
+    BinaryEmitter *emitter,
+    const size_t *reloc_counts,
+    size_t **out_start,
+    size_t **out_order
+) {
+  size_t content_count = emitter->section_count;
+  if (emitter->relocation_count == 0) {
+    return 1;
+  }
+
+  size_t *start = calloc(content_count + 1u, sizeof(size_t));
+  size_t *order = malloc(emitter->relocation_count * sizeof(size_t));
+  *out_start = start;
+  *out_order = order;
+  if (!start || !order) {
+    binary_emitter_record_error(emitter, "Out of memory preparing ELF tables");
+    return 0;
+  }
+
+  for (size_t section = 0; section < content_count; section++) {
+    start[section + 1u] = start[section] + reloc_counts[section];
+  }
+
+  for (size_t index = 0; index < emitter->relocation_count; index++) {
+    size_t section = emitter->relocations[index].section_index;
+    order[start[section]++] = index;
+  }
+
+  for (size_t section = content_count; section > 0; section--) {
+    start[section] = start[section - 1u];
+  }
+
+  start[0] = 0;
+  return 1;
+}
+
 int binary_emitter_write_elf_object_file(BinaryEmitter *emitter,
                                          const char *filename) {
   size_t content_count = emitter->section_count;
@@ -251,6 +288,8 @@ int binary_emitter_write_elf_object_file(BinaryEmitter *emitter,
   uint32_t *content_shndx = NULL;
   uint32_t *symbol_symtab_index = NULL;
   size_t *reloc_counts = NULL;
+  size_t *reloc_start = NULL;
+  size_t *reloc_order = NULL;
   size_t *rela_shndx = NULL;
 
   unsigned char *symtab_bytes = NULL;
@@ -295,6 +334,10 @@ int binary_emitter_write_elf_object_file(BinaryEmitter *emitter,
       goto cleanup;
     }
     reloc_counts[reloc->section_index]++;
+  }
+
+  if (!elf_order_relocations(emitter, reloc_counts, &reloc_start, &reloc_order)) {
+    goto cleanup;
   }
 
   header_capacity = 1 + content_count;
@@ -617,11 +660,9 @@ int binary_emitter_write_elf_object_file(BinaryEmitter *emitter,
       goto write_error;
     }
     written = header->offset;
-    for (size_t r = 0; r < emitter->relocation_count; r++) {
-      const BinaryRelocation *reloc = &emitter->relocations[r];
-      if (reloc->section_index != i) {
-        continue;
-      }
+    for (size_t position = reloc_start[i]; position < reloc_start[i] + reloc_counts[i];
+         position++) {
+      const BinaryRelocation *reloc = &emitter->relocations[reloc_order[position]];
       uint32_t type = 0;
       int64_t implicit_addend = 0;
       if (!elf_map_relocation(emitter->target_format, reloc->kind, &type,
@@ -737,6 +778,8 @@ cleanup:
   free(content_shndx);
   free(symbol_symtab_index);
   free(reloc_counts);
+  free(reloc_start);
+  free(reloc_order);
   free(rela_shndx);
   free(symtab_bytes);
   return ok;
