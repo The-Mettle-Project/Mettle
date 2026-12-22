@@ -1,0 +1,385 @@
+// Portions derived from CCMath.
+// Copyright (c) Ian Pike
+// Copyright (c) CCMath contributors
+//
+// Translated to Mettle and modified by The Mettle Project.
+//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// See ccmath.license.txt for license information.
+
+import "std/math/float";
+import "std/math/constants";
+import "std/math/root";
+import "std/math/double_double" as double_double;
+import "std/math/log_stages" as log_stages;
+import "std/math/hyper_stages" as hyper_stages;
+
+@inline fn one_with_sign(x: float64) -> float64 {
+  return f64_from_bits((f64_bits(x) & (-9223372036854775807 - 1)) | 0x3FF0000000000000);
+}
+
+@inline fn half_with_sign(x: float64) -> float64 {
+  return f64_from_bits((f64_bits(x) & (-9223372036854775807 - 1)) | 0x3FE0000000000000);
+}
+
+export fn sinh(x: float64) -> float64 {
+  var magnitude_bits: int64 = f64_bits(x) & 0x7FFFFFFFFFFFFFFF;
+  if ((uint64)(magnitude_bits - 0x3FD0000000000000) < 0x0066000000000000) {
+    var size: float64 = 0.0;
+    var low: float64 = 0.0;
+    var half: float64 = half_with_sign(x);
+    var high: float64 = half * hyper_stages.exp_spread(fabs(x), -1.0, &low, &size);
+    var bound: float64 = size * 4.2e-20;
+    var rounded: float64 = high + (half * low - bound);
+    if (rounded == high + (half * low + bound)) { return rounded; }
+    return sinh_settled(x);
+  }
+  if (magnitude_bits < 0x3FD0000000000000) {
+    if (magnitude_bits < 0x3E30000000000000) { return round_with_tail(x, x > 0.0); }
+    var low: float64 = 0.0;
+    var high: float64 = hyper_stages.sinh_small(x, &low);
+    var bound: float64 = high * 7.0e-20;
+    var rounded: float64 = high + (low - bound);
+    if (rounded == high + (low + bound)) { return rounded; }
+  }
+  return sinh_settled(x);
+}
+
+@noinline fn sinh_settled(x: float64) -> float64 {
+  if (x != x) { return x; }
+  var a: float64 = fabs(x);
+  if (a > 711.0) { return x * 8.98846567431158e+307; }
+  var sign: float64 = one_with_sign(x);
+  if (a >= 22.0) { return hyper_stages.half_exp(a, -1.0, sign); }
+  if (a >= 0.03125) {
+    var growth_low: float64 = 0.0;
+    var growth: float64 = hyper_stages.exp_pair(a, &growth_low);
+    var inverse_low: float64 = 0.0;
+    var inverse: float64 = double_double.quotient(1.0, 0.0, growth, growth_low, &inverse_low);
+    var difference_low: float64 = 0.0;
+    var difference: float64 = double_double.two_sum(growth, -inverse, &difference_low);
+    difference_low = difference_low + (growth_low - inverse_low);
+    var pair_clear: bool = false;
+    var pair: float64 = double_double.round_if_within(
+      (0.5 * sign) * difference,
+      (0.5 * sign) * difference_low,
+      (growth + inverse) * 6.0e-21,
+      &pair_clear
+    );
+    if (pair_clear) { return pair; }
+  }
+  var clear: bool = false;
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.sinh_accurate(a, sign, &low, &bound);
+  var accurate: float64 = double_double.round_if_within(high, low, bound, &clear);
+  if (clear) { return accurate; }
+  return hyper_stages.hyperbolic_fixed(a, -1, sign < 0.0);
+}
+
+export fn cosh(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  var cell: int64 = ((f64_bits(x) & 0x7FFFFFFFFFFFFFFF) >> 48) - 0x3FA0;
+  if ((uint64)cell < 112) {
+    var cell_low: float64 = 0.0;
+    var cell_high: float64 = hyper_stages.cosh_cell(a, cell, &cell_low);
+    var cell_bound: float64 = cell_high * 6.9e-20;
+    var cell_rounded: float64 = cell_high + (cell_low - cell_bound);
+    if (cell_rounded == cell_high + (cell_low + cell_bound)) { return cell_rounded; }
+    return cosh_settled(x);
+  }
+  if (a < 22.0) {
+    if (a < 7.450580596923828e-09) {
+      if (a == 0.0) { return 1.0; }
+      return round_with_tail(1.0, true);
+    }
+    var size: float64 = 0.0;
+    var low: float64 = 0.0;
+    var high: float64 = 0.5 * hyper_stages.exp_spread(a, 1.0, &low, &size);
+    var bound: float64 = size * 4.2e-20;
+    var rounded: float64 = high + (0.5 * low - bound);
+    if (rounded == high + (0.5 * low + bound)) { return rounded; }
+  }
+  return cosh_settled(x);
+}
+
+@noinline fn cosh_settled(x: float64) -> float64 {
+  if (x != x) { return x; }
+  var a: float64 = fabs(x);
+  if (a > 711.0) { return a * 8.98846567431158e+307; }
+  if (a >= 22.0) { return hyper_stages.half_exp(a, 1.0, 1.0); }
+  var growth_low: float64 = 0.0;
+  var growth: float64 = hyper_stages.exp_pair(a, &growth_low);
+  var inverse_low: float64 = 0.0;
+  var inverse: float64 = double_double.quotient(1.0, 0.0, growth, growth_low, &inverse_low);
+  var sum_low: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(growth, inverse, &sum_low);
+  sum_low = sum_low + (growth_low + inverse_low);
+  var clear: bool = false;
+  var rounded: float64 = double_double.round_if_within(
+    0.5 * sum,
+    0.5 * sum_low,
+    sum * 6.0e-21,
+    &clear
+  );
+  if (clear) { return rounded; }
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.cosh_accurate(a, &low, &bound);
+  var accurate: float64 = double_double.round_if_within(high, low, bound, &clear);
+  if (clear) { return accurate; }
+  return hyper_stages.hyperbolic_fixed(a, 1, false);
+}
+
+export fn tanh(x: float64) -> float64 {
+  var a: float64 = fabs(x);
+  if (a < 0.125) {
+    if (a < 3.725290298461914e-09) { return round_with_tail(x, x < 0.0); }
+    var low: float64 = 0.0;
+    var high: float64 = hyper_stages.tanh_small(x, &low);
+    var bound: float64 = high * 7.0e-20;
+    var rounded: float64 = high + (low - bound);
+    if (rounded == high + (low + bound)) { return rounded; }
+  } else if (a < 22.0) {
+    var low: float64 = 0.0;
+    var sign: float64 = one_with_sign(x);
+    var ratio: float64 = sign * hyper_stages.tanh_ratio(a, &low);
+    var rounded: float64 = ratio + (sign * low - 3.8e-20);
+    if (rounded == ratio + (sign * low + 3.8e-20)) { return rounded; }
+  }
+  return tanh_settled(x);
+}
+
+@noinline fn tanh_settled(x: float64) -> float64 {
+  if (x != x) { return x; }
+  var a: float64 = fabs(x);
+  var sign: float64 = one_with_sign(x);
+  if (is_inf(x) != 0) { return sign; }
+  if (a > 22.0) { return sign + sign * -1.0e-30; }
+  if (a >= 0.03125) {
+    var growth_low: float64 = 0.0;
+    var growth: float64 = hyper_stages.exp_pair(a, &growth_low);
+    var inverse_low: float64 = 0.0;
+    var inverse: float64 = double_double.quotient(1.0, 0.0, growth, growth_low, &inverse_low);
+    var difference_low: float64 = 0.0;
+    var difference: float64 = double_double.two_sum(growth, -inverse, &difference_low);
+    difference_low = difference_low + (growth_low - inverse_low);
+    var sum_low: float64 = 0.0;
+    var sum: float64 = double_double.two_sum(growth, inverse, &sum_low);
+    sum_low = sum_low + (growth_low + inverse_low);
+    var ratio_low: float64 = 0.0;
+    var ratio: float64 = double_double.quotient(
+      difference,
+      difference_low,
+      sum,
+      sum_low,
+      &ratio_low
+    );
+    var pair_clear: bool = false;
+    var pair: float64 = double_double.round_if_within(
+      sign * ratio,
+      sign * ratio_low,
+      2.4e-20,
+      &pair_clear
+    );
+    if (pair_clear) { return pair; }
+  }
+  var clear: bool = false;
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.tanh_accurate(a, sign, &low, &bound);
+  var accurate: float64 = double_double.round_if_within(high, low, bound, &clear);
+  if (clear) { return accurate; }
+  return hyper_stages.tanh_fixed(a, sign < 0.0);
+}
+
+export fn asinh(x: float64) -> float64 {
+  var magnitude_bits: int64 = f64_bits(x) & 0x7FFFFFFFFFFFFFFF;
+  if ((uint64)(magnitude_bits - 0x3E40000000000000) < 0x0370000000000000) {
+    var a: float64 = fabs(x);
+    var sign: float64 = one_with_sign(x);
+    var cell: int64 = (magnitude_bits >> 48) - 0x3FA0;
+    if ((uint64)cell < 144) {
+      var cell_low: float64 = 0.0;
+      var cell_high: float64 = hyper_stages.asinh_cell(a, cell, &cell_low);
+      var cell_bound: float64 = cell_high * 6.3e-21;
+      var cell_rounded: float64 = sign * cell_high + __mtl_fma(sign, cell_low, -cell_bound);
+      if (cell_rounded == sign * cell_high + __mtl_fma(sign, cell_low, cell_bound)) {
+        return cell_rounded;
+      }
+      return asinh_settled(x);
+    }
+    var radicand: float64 = __mtl_fma(a, a, 1.0);
+    var root: float64 = __mtl_sqrt(radicand);
+    var twice: float64 = root + root;
+    var square: float64 = a * a;
+    var square_error: float64 = __mtl_fma(a, a, -square);
+    var residual: float64 = __mtl_fma(-root, root, radicand);
+    var bound: float64 = 1.7e-20;
+    var quick_low: float64 = 0.0;
+    var quick: float64 = 0.0;
+    if (a < 1.0) {
+      residual = residual + (((1.0 - radicand) + square) + square_error);
+      var growth_low: float64 = 0.0;
+      var growth: float64 = double_double.two_sum(
+        root - 1.0,
+        residual * (root * (0.5 / radicand)),
+        &growth_low
+      );
+      var f: float64 = a + growth;
+      var f_low: float64 = ((a - f) + growth) + growth_low;
+      quick = log_stages.log1p_quick(f, f_low, &quick_low, &bound);
+    } else {
+      residual = residual + (((square - radicand) + 1.0) + square_error);
+      var s: float64 = a + root;
+      var s_low: float64 = (root - s) + a;
+      quick = log_stages.log_fast(s, &quick_low);
+      quick_low = quick_low + __mtl_fma(s_low, twice, residual) / (twice * s);
+    }
+    var rounded: float64 = sign * quick + __mtl_fma(sign, quick_low, -bound);
+    if (rounded == sign * quick + __mtl_fma(sign, quick_low, bound)) { return rounded; }
+  }
+  return asinh_settled(x);
+}
+
+@noinline fn asinh_settled(x: float64) -> float64 {
+  if (is_finite(x) == 0) { return x; }
+  var a: float64 = fabs(x);
+  var sign: float64 = one_with_sign(x);
+  if (a < 7.450580596923828e-09) { return round_with_tail(x, x < 0.0); }
+  if (a >= 268435456.0) {
+    var log_low: float64 = 0.0;
+    var log_high: float64 = log_stages.log(a, &log_low);
+    var sum_low: float64 = 0.0;
+    var sum: float64 = double_double.two_sum(log_high, 6.931471805599453e-01, &sum_low);
+    var inverse: float64 = 0.5 / a;
+    sum_low = sum_low + ((log_low + 2.3190468138462996e-17) + inverse * inverse);
+    var far_clear: bool = false;
+    var far: float64 = double_double.round_if_within(
+      sign * sum,
+      sign * sum_low,
+      sum * 6.310887241768095e-30,
+      &far_clear
+    );
+    if (far_clear) { return far; }
+    return hyper_stages.asinh_fixed(a, x < 0.0);
+  }
+  var clear: bool = false;
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.asinh_accurate(x, &low, &bound);
+  var accurate: float64 = double_double.round_if_within(high, low, bound, &clear);
+  if (clear) { return accurate; }
+  return hyper_stages.asinh_fixed(a, x < 0.0);
+}
+
+export fn acosh(x: float64) -> float64 {
+  if ((uint64)(f64_bits(x) - 0x3FF0000000000001) < 0x01BFFFFFFFFFFFFF) {
+    var low: float64 = 0.0;
+    var high: float64 = 0.0;
+    var bound: float64 = 1.7e-20;
+    if (x < 2.0) {
+      var t: float64 = x - 1.0;
+      var radicand: float64 = __mtl_fma(t, t, t + t);
+      var radicand_low: float64 = __mtl_fma(t, t, (t + t) - radicand);
+      var root: float64 = __mtl_sqrt(radicand);
+      var residual: float64 = __mtl_fma(-root, root, radicand) + radicand_low;
+      var f_low: float64 = 0.0;
+      var f: float64 = double_double.two_sum(t, root, &f_low);
+      var half_root: float64 = root * (0.5 / radicand);
+      high = log_stages.log1p_quick(f, f_low + residual * half_root, &low, &bound);
+    } else {
+      var radicand: float64 = __mtl_fma(x, x, -1.0);
+      var root: float64 = __mtl_sqrt(radicand);
+      var twice: float64 = root + root;
+      var square: float64 = x * x;
+      var radicand_low: float64 = ((square - radicand) - 1.0) + __mtl_fma(x, x, -square);
+      var residual: float64 = __mtl_fma(-root, root, radicand) + radicand_low;
+      var s: float64 = x + root;
+      var s_low: float64 = (x - s) + root;
+      high = log_stages.log_fast(s, &low);
+      low = low + __mtl_fma(s_low, twice, residual) / (twice * s);
+    }
+    var rounded: float64 = high + (low - bound);
+    if (rounded == high + (low + bound)) { return rounded; }
+  }
+  return acosh_settled(x);
+}
+
+@noinline fn acosh_settled(x: float64) -> float64 {
+  if (is_nan(x) != 0) { return x; }
+  if (x < 1.0) { return NAN(); }
+  if (is_inf(x) != 0) { return x; }
+  if (x >= 268435456.0) {
+    var log_low: float64 = 0.0;
+    var log_high: float64 = log_stages.log(x, &log_low);
+    var sum_low: float64 = 0.0;
+    var sum: float64 = double_double.two_sum(log_high, 6.931471805599453e-01, &sum_low);
+    var inverse: float64 = 0.5 / x;
+    sum_low = sum_low + ((log_low + 2.3190468138462996e-17) - inverse * inverse);
+    var far_clear: bool = false;
+    var far: float64 = double_double.round_if_within(
+      sum,
+      sum_low,
+      sum * 6.310887241768095e-30,
+      &far_clear
+    );
+    if (far_clear) { return far; }
+    return hyper_stages.acosh_fixed(x);
+  }
+  var t: float64 = x - 1.0;
+  if (t == 0.0) { return 0.0; }
+  var clear: bool = false;
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.acosh_accurate(x, &low, &bound);
+  var accurate: float64 = double_double.round_if_within(high, low, bound, &clear);
+  if (clear) { return accurate; }
+  return hyper_stages.acosh_fixed(x);
+}
+
+export fn atanh(x: float64) -> float64 {
+  var magnitude_bits: int64 = f64_bits(x) & 0x7FFFFFFFFFFFFFFF;
+  if ((uint64)(magnitude_bits - 0x3E30000000000000) < 0x01C0000000000000) {
+    var a: float64 = fabs(x);
+    var cell: int64 = (magnitude_bits >> 48) - 0x3FA0;
+    if ((uint64)cell < 64) {
+      var sign: float64 = one_with_sign(x);
+      var cell_low: float64 = 0.0;
+      var cell_high: float64 = hyper_stages.atanh_cell(a, cell, &cell_low);
+      var cell_bound: float64 = cell_high * 1.9e-21;
+      var cell_rounded: float64 = sign * cell_high + __mtl_fma(sign, cell_low, -cell_bound);
+      if (cell_rounded == sign * cell_high + __mtl_fma(sign, cell_low, cell_bound)) {
+        return cell_rounded;
+      }
+      return atanh_settled(x);
+    }
+    var half: float64 = half_with_sign(x);
+    var rest_low: float64 = 0.0;
+    var rest: float64 = double_double.two_sum(1.0, -a, &rest_low);
+    var quotient_low: float64 = 0.0;
+    var quotient: float64 = double_double.divide(2.0 * a, 0.0, rest, rest_low, &quotient_low);
+    var bound: float64 = 0.0;
+    var quick_low: float64 = 0.0;
+    var quick: float64 = log_stages.log1p_quick(quotient, quotient_low, &quick_low, &bound);
+    bound = 0.5000001 * bound;
+    var rounded: float64 = half * quick + __mtl_fma(half, quick_low, -bound);
+    if (rounded == half * quick + __mtl_fma(half, quick_low, bound)) { return rounded; }
+  }
+  return atanh_settled(x);
+}
+
+@noinline fn atanh_settled(x: float64) -> float64 {
+  if (is_nan(x) != 0) { return x; }
+  var a: float64 = fabs(x);
+  if (a > 1.0) { return NAN(); }
+  if (a == 1.0) { return copysign(INF(), x); }
+  if (a < 3.725290298461914e-09) { return round_with_tail(x, x > 0.0); }
+  var clear: bool = false;
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.atanh_accurate(x, &low, &bound);
+  var accurate: float64 = double_double.round_if_within(high, low, bound, &clear);
+  if (clear) { return accurate; }
+  return hyper_stages.atanh_fixed(a, x < 0.0);
+}

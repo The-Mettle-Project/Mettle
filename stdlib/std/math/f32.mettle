@@ -1,0 +1,2172 @@
+// Portions derived from CCMath.
+// Copyright (c) Ian Pike
+// Copyright (c) CCMath contributors
+//
+// Translated to Mettle and modified by The Mettle Project.
+//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// See ccmath.license.txt for license information.
+
+import "std/math/float";
+import "std/math/pow";
+import "std/math/round";
+import "std/math/trig";
+import "std/math/arc";
+import "std/math/hyper";
+import "std/math/root";
+import "std/math/exp";
+import "std/math/log";
+import "std/math/erf";
+import "std/math/double_double" as double_double;
+import "std/math/gamma";
+import "std/math/exp_stages" as exp_stages;
+import "std/math/trig_stages" as trig_stages;
+import "std/math/arc_stages" as arc_stages;
+import "std/math/log_stages" as log_stages;
+import "std/math/hyper_stages" as hyper_stages;
+import "std/math/erf_stages" as erf_stages;
+import "std/math/gamma_stages" as gamma_stages;
+
+@inline fn float32_midpoint(wide: float64) -> bool {
+  var bits: int64 = f64_bits(wide) & 0x7FFFFFFFFFFFFFFF;
+  if (bits >= 0x3810000000000000) { return (bits & 0x1FFFFFFF) == 0x10000000; }
+  if (bits < 0x3690000000000000) { return false; }
+  var place: int64 = 925 - (bits >> 52);
+  var significand: int64 = (bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000;
+  return (significand & (((int64)2 << place) - 1)) == ((int64)1 << place);
+}
+
+fn narrow_side(wide: float64, side: int32) -> float32 {
+  if (side == 0) { return (float32)wide; }
+  return (float32)f64_from_bits(f64_bits(wide) + (if (side > 0) 1 else -1));
+}
+
+@inline fn settle(y: float64, bound: float64, found_out: bool*) -> float32 {
+  var lower: float32 = (float32)(y - bound);
+  *found_out = lower == (float32)(y + bound) && y != 0.0;
+  return lower;
+}
+
+fn narrow_pair(high: float64, low: float64) -> float32 {
+  var y: float64 = high + low;
+  if (!float32_midpoint(y)) { return (float32)y; }
+  var rest: float64 = (high - y) + low;
+  return narrow_side(y, if (rest == 0.0) 0 else if ((rest > 0.0) == (y > 0.0)) 1 else -1);
+}
+
+fn narrow_scaled(fraction: float64, low: float64, exponent: int32, sign: float64) -> float32 {
+  var one: float64 = 1.0 + fraction;
+  var one_low: float64 = (fraction - (one - 1.0)) + low;
+  var scale: float64 = sign * __mtl_f64_from_bits((int64)(1023 + exponent) << 52);
+  return narrow_pair(one * scale, one_low * scale);
+}
+
+fn half_exp_narrowed(a: float64, side: float64, sign: float64) -> float32 {
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = exp_stages.exp_accurate_parts(a, 0.0, &exponent, &low);
+  var fall: float64 = double_double.power_of_two(-2 * exponent) / (1.0 + fraction);
+  return narrow_scaled(fraction, low + side * fall, exponent - 1, sign);
+}
+
+@inline fn not_a_number() -> float32 {
+  return f32_from_bits((uint32)0x7FC00000);
+}
+
+@inline export fn f32_abs(x: float32) -> float32 {
+  return f32_from_bits(bits_from_f32(x) & (uint32)0x7FFFFFFF);
+}
+
+@inline export fn f32_copysign(magnitude: float32, sign: float32) -> float32 {
+  return f32_from_bits(
+    (bits_from_f32(magnitude) & (uint32)0x7FFFFFFF) | (bits_from_f32(sign) & (uint32)0x80000000)
+  );
+}
+
+@inline export fn f32_min(a: float32, b: float32) -> float32 {
+  if (a != a) { return b; }
+  if (b != b) { return a; }
+  if (a < b) { return a; }
+  if (b < a) { return b; }
+  return f32_from_bits(bits_from_f32(a) | bits_from_f32(b));
+}
+
+@inline export fn f32_max(a: float32, b: float32) -> float32 {
+  if (a != a) { return b; }
+  if (b != b) { return a; }
+  if (a > b) { return a; }
+  if (b > a) { return b; }
+  return f32_from_bits(bits_from_f32(a) & bits_from_f32(b));
+}
+
+@inline export fn f32_clamp(value: float32, lo: float32, hi: float32) -> float32 {
+  var low: float32 = if (value < lo) lo else value;
+  return if (low > hi) hi else low;
+}
+
+@inline export fn f32_lerp(a: float32, b: float32, t: float32) -> float32 {
+  return a + (b - a) * t;
+}
+
+@inline export fn f32_sqrt(x: float32) -> float32 {
+  return __mtl_sqrt(x);
+}
+
+@inline export fn f32_rsqrt(x: float32) -> float32 {
+  if (!(x > 0.0 && x <= 3.40282347e38)) {
+    return (float32)(1.0 / __mtl_sqrt(if (x == 0.0) 0.0 else (float64)x));
+  }
+  var y: float64 = 1.0 / __mtl_sqrt((float64)x);
+  var found: bool = false;
+  var rounded: float32 = settle(y, y * 8.881784197001252e-16, &found);
+  if (found) { return rounded; }
+  return rsqrt_narrowed(x);
+}
+
+@noinline fn rsqrt_narrowed(x: float32) -> float32 {
+  return (float32)rsqrt((float64)x);
+}
+
+@inline export fn f32_trunc(x: float32) -> float32 {
+  var whole: float32 = f32_copysign((float32)(int32)x, x);
+  return if (f32_abs(x) < 8388608.0) whole else x;
+}
+
+@inline export fn f32_floor(x: float32) -> float32 {
+  var truncated: float32 = f32_trunc(x);
+  return if (truncated > x) truncated - 1.0 else truncated;
+}
+
+@inline export fn f32_ceil(x: float32) -> float32 {
+  var truncated: float32 = f32_trunc(x);
+  return if (truncated < x) truncated + 1.0 else truncated;
+}
+
+@inline export fn f32_round(x: float32) -> float32 {
+  var truncated: float32 = f32_trunc(x);
+  var away: float32 = truncated + f32_copysign(1.0, x);
+  return if (f32_abs(x - truncated) >= 0.5) away else truncated;
+}
+
+@inline export fn f32_exp(x: float32) -> float32 {
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) < 0x42AE0000) {
+    var wide: float64 = (float64)x;
+    var shifted: float64 = __mtl_fma(wide, 184.6649652337873, 6755399441055744.0);
+    var steps: float64 = shifted - 6755399441055744.0;
+    var r: float64 = __mtl_fma(steps, -0.0054152123482253955, wide) +
+                     steps * 1.0082281460979481e-13;
+    var y: float64 = exp_stages.exp_coarse_shifted(__mtl_f64_bits(shifted), r);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return exp_slow(x);
+}
+
+@noinline fn exp_slow(x: float32) -> float32 {
+  if (x != x) { return x; }
+  if (x > 89.0) { return if (x > 3.40282347e38) x else (float32)(1.0e300 * (float64)x); }
+  if (x < -3.40282347e38) { return 0.0; }
+  var clamped: float64 = if (x < -104.0) -104.0 else (float64)x;
+  var y: float64 = exp_stages.exp_coarse(clamped);
+  var found: bool = false;
+  var rounded: float32 = settle(y, y * 1.4210854715202004e-14, &found);
+  if (found) { return rounded; }
+  return exp_narrowed(x);
+}
+
+@noinline fn exp_narrowed(x: float32) -> float32 {
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = exp_stages.exp_accurate_parts((float64)x, 0.0, &exponent, &low);
+  return narrow_scaled(fraction, low, exponent, 1.0);
+}
+
+@inline export fn f32_exp2(x: float32) -> float32 {
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) < 0x42FA0000) {
+    var wide: float64 = (float64)x;
+    var shifted: float64 = __mtl_fma(wide, 128.0, 6755399441055744.0);
+    var steps: float64 = shifted - 6755399441055744.0;
+    var r: float64 = __mtl_fma(steps, -0.0078125, wide) * 0.6931471805599453;
+    var y: float64 = exp_stages.exp_coarse_shifted(__mtl_f64_bits(shifted), r);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return exp2_slow(x);
+}
+
+@noinline fn exp2_slow(x: float32) -> float32 {
+  if (x != x) { return x; }
+  if (x > 129.0) { return if (x > 3.40282347e38) x else (float32)(1.0e300 * (float64)x); }
+  if (x < -3.40282347e38) { return 0.0; }
+  var clamped: float64 = if (x < -151.0) -151.0 else (float64)x;
+  var scaled: float64 = clamped * 128.0;
+  var k: int64 = double_double.round_away(scaled);
+  var r: float64 = (clamped - (float64)k * 0.0078125) * 0.6931471805599453;
+  var y: float64 = exp_stages.exp_coarse_reduced(k, r);
+  var found: bool = false;
+  var rounded: float32 = settle(y, y * 1.4210854715202004e-14, &found);
+  if (found) { return rounded; }
+  return exp2_narrowed(x);
+}
+
+@noinline fn exp2_narrowed(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  var k: int64 = double_double.round_away(wide * 128.0);
+  var t: float64 = wide - (float64)k * 0.0078125;
+  var r_low: float64 = 0.0;
+  var r: float64 = double_double.exact_product(t, 0.6931471805599453, &r_low);
+  r_low = r_low + t * 2.3190468138462996e-17;
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = exp_stages.exp_accurate_reduced(k, r, r_low, &exponent, &low);
+  return narrow_scaled(fraction, low, exponent, 1.0);
+}
+
+export fn f32_exp10(x: float32) -> float32 {
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) < 0x42160000) {
+    var wide: float64 = (float64)x;
+    var shifted: float64 = __mtl_fma(wide, 425.20679614558236, 6755399441055744.0);
+    var r: float64 = ten_reduced(wide, shifted - 6755399441055744.0);
+    var y: float64 = exp_stages.exp_coarse_shifted(__mtl_f64_bits(shifted), r);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return exp10_slow(x);
+}
+
+@noinline fn exp10_slow(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  if (wide > -46.0 && wide < 39.0) {
+    var k: int64 = double_double.round_away(wide * 425.20679614558236);
+    var r: float64 = ten_reduced(wide, (float64)k);
+    var y: float64 = exp_stages.exp_coarse_reduced(k, r);
+    var found: bool = false;
+    var rounded: float32 = settle(y, y * 1.4210854715202004e-14, &found);
+    if (found) { return rounded; }
+  }
+  return exp10_narrowed(x);
+}
+
+@inline fn ten_reduced(x: float64, steps: float64) -> float64 {
+  return __mtl_fma(x, 2.302585092994046, -(steps * 0.0054152123482253955)) +
+         (steps * 1.0082281460979481e-13 + x * -2.1707562233822494e-16);
+}
+
+@noinline fn exp10_narrowed(x: float32) -> float32 {
+  var wide: float64 = exp10((float64)x);
+  if (!float32_midpoint(wide)) { return (float32)wide; }
+  var k: int64 = 0;
+  var r_low: float64 = 0.0;
+  var r: float64 = exp_stages.reduce_ten((float64)x, &k, &r_low);
+  var exponent: int32 = 0;
+  var low: float64 = 0.0;
+  var fraction: float64 = exp_stages.exp_accurate_reduced(k, r, r_low, &exponent, &low);
+  return narrow_scaled(fraction, low, exponent, 1.0);
+}
+
+export fn f32_exp2m1(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (size - (uint32)0x01000000 < (uint32)0x3C800000) {
+    var y: float64 = minus_one_small(wide * 0.6931471805599453);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  } else if (size >= 0x3D800000 && wide > -40.0 && wide < 127.5) {
+    var shifted: float64 = __mtl_fma(wide, 128.0, 6755399441055744.0);
+    var r: float64 = __mtl_fma(shifted - 6755399441055744.0, -0.0078125, wide) *
+                     0.6931471805599453;
+    var y: float64 = exp_stages.exp_coarse_shifted(__mtl_f64_bits(shifted), r) - 1.0;
+    if (((__mtl_f64_bits(y) + 512) & 0x0FFFFFFF) > 1024) { return (float32)y; }
+  }
+  return exp_base_minus_one_slow(x, false);
+}
+
+export fn f32_exp10m1(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (size - (uint32)0x01000000 < (uint32)0x3B800000) {
+    var y: float64 = minus_one_small(wide * 2.302585092994046);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  } else if (size >= 0x3C800000 && wide > -40.0 && wide < 38.4) {
+    var shifted: float64 = __mtl_fma(wide, 425.20679614558236, 6755399441055744.0);
+    var r: float64 = ten_reduced(wide, shifted - 6755399441055744.0);
+    var y: float64 = exp_stages.exp_coarse_shifted(__mtl_f64_bits(shifted), r) - 1.0;
+    if (((__mtl_f64_bits(y) + 512) & 0x0FFFFFFF) > 1024) { return (float32)y; }
+  }
+  return exp_base_minus_one_slow(x, true);
+}
+
+@noinline fn exp_base_minus_one_slow(x: float32, ten: bool) -> float32 {
+  var wide: float64 = (float64)x;
+  var t: float64 = wide * (if (ten) 2.302585092994046 else 0.6931471805599453);
+  if (t > -18.0 && t < 89.0) {
+    var y: float64 = 0.0;
+    if (fabs(t) < 0.5) {
+      y = t + t * t * (0.5 + t * (0.16666666666666666 + t * (0.041666666666666664 + t *
+                       (0.008333333333333333 + t * (0.001388888888888889 + t *
+                        (1.984126984126984e-04 + t * (2.48015873015873e-05 + t *
+                         (2.7557319223985893e-06 + t * (2.755731922398589e-07 + t *
+                          (2.505210838544172e-08 + t * (2.08767569878681e-09 + t *
+                           (1.6059043836821613e-10 + t * 1.1470745597729725e-11))))))))))));
+    } else {
+      var k: int64 = double_double.round_away(wide * (if (ten) 425.20679614558236 else 128.0));
+      var steps: float64 = (float64)k;
+      var r: float64 = (wide - steps * 0.0078125) * 0.6931471805599453;
+      if (ten) { r = ten_reduced(wide, steps); }
+      y = exp_stages.exp_coarse_reduced(k, r) - 1.0;
+    }
+    var found: bool = false;
+    var rounded: float32 = settle_coarse(y, &found);
+    if (found) { return rounded; }
+  }
+  return exp_base_minus_one_narrowed(x, ten);
+}
+
+@noinline fn exp_base_minus_one_narrowed(x: float32, ten: bool) -> float32 {
+  var wide: float64 = (float64)x;
+  var rounded: float64 = if (ten) exp10m1(wide) else exp2m1(wide);
+  if (!float32_midpoint(rounded) || wide == trunc(wide)) { return (float32)rounded; }
+  var log_high: float64 = if (ten) 2.302585092994046 else 0.6931471805599453;
+  var low: float64 = 0.0;
+  var high: float64 = 0.0;
+  if (fabs(wide * log_high) < 0.03125) {
+    var y_low: float64 = 0.0;
+    var y: float64 = double_double.exact_product(wide, log_high, &y_low);
+    y_low = y_low + wide * (if (ten) -2.1707562233822494e-16 else 2.3190468138462996e-17);
+    if (fabs(y) < 5.551115123125783e-17) { return narrow_pair(y, y_low + y * y * 0.5); }
+    high = exp_stages.expm1_small_accurate(y, &low);
+    low = low + (1.0 + high) * y_low;
+  } else {
+    var k: int64 = 0;
+    var r_low: float64 = 0.0;
+    var r: float64 = exp_stages.reduce_base(wide, ten, &k, &r_low);
+    var exponent: int32 = 0;
+    var fraction_low: float64 = 0.0;
+    var fraction: float64 = exp_stages.exp_accurate_reduced(k, r, r_low, &exponent, &fraction_low);
+    high = exp_stages.less_one(fraction, fraction_low, exponent, &low);
+  }
+  return narrow_pair(high, low);
+}
+
+fn log_parts(x: float64, exponent_out: float64*) -> float64 {
+  var bits: int64 = __mtl_f64_bits(x);
+  var exponent: int64 = ((bits >> 52) & 2047) - 1023;
+  var mantissa: float64 = __mtl_f64_from_bits((bits & 0x000FFFFFFFFFFFFF) | 0x3FF0000000000000);
+  if (mantissa > 1.4142135623730951) {
+    mantissa = mantissa * 0.5;
+    exponent = exponent + 1;
+  }
+  *exponent_out = (float64)exponent;
+  var t: float64 = (mantissa - 1.0) / (mantissa + 1.0);
+  var z: float64 = t * t;
+  var series: float64 = 1.0 + z * (0.3333333333333333 + z * (0.2 + z * (0.14285714285714285 +
+                        z * (0.1111111111111111 + z * (0.09090909090909091 +
+                            z * (0.07692307692307693 + z * 0.06666666666666667))))));
+  return 2.0 * t * series;
+}
+
+fn f32_log_edge(x: float32, result_out: float32*) -> bool {
+  if (x != x || x > 3.40282347e38) {
+    *result_out = x;
+    return true;
+  }
+  if (x <= 0.0) {
+    var bits: uint32 = if (x == 0.0) (uint32)0xFF800000 else (uint32)0x7FC00000;
+    *result_out = f32_from_bits(bits);
+    return true;
+  }
+  if (x == 1.0) {
+    *result_out = 0.0;
+    return true;
+  }
+  return false;
+}
+
+@inline export fn f32_log(x: float32) -> float32 {
+  var bits: uint32 = __mtl_f32_bits(x);
+  if (bits - (uint32)0x00800000 < (uint32)0x7F000000) {
+    var wide: float64 = (float64)x;
+    var y: float64 = 0.0;
+    if (bits - (uint32)0x3F7E0000 < (uint32)0x00030000) {
+      y = log_stages.log1p_coarse_series(wide - 1.0);
+    } else {
+      y = log_stages.log_coarse(wide);
+    }
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return log_slow(x);
+}
+
+@noinline fn log_slow(x: float32) -> float32 {
+  var edge: float32 = 0.0;
+  if (f32_log_edge(x, &edge)) { return edge; }
+  var exponent: float64 = 0.0;
+  var log_mantissa: float64 = log_parts((float64)x, &exponent);
+  var y: float64 = exponent * 0.6931471805599453 + log_mantissa;
+  var found: bool = false;
+  var rounded: float32 = settle(y, fabs(y) * 1.1368683772161603e-13, &found);
+  if (found) { return rounded; }
+  return log_narrowed(x);
+}
+
+@noinline fn log_narrowed(x: float32) -> float32 {
+  var low: float64 = 0.0;
+  var high: float64 = log_stages.log((float64)x, &low);
+  return narrow_pair(high, low);
+}
+
+@inline export fn f32_log2(x: float32) -> float32 {
+  var bits: uint32 = __mtl_f32_bits(x);
+  if (bits - (uint32)0x00800000 < (uint32)0x7F000000) {
+    if ((bits & (uint32)0x007FFFFF) == 0) { return (float32)((int32)(bits >> 23) - 127); }
+    var wide: float64 = (float64)x;
+    var y: float64 = 0.0;
+    if (bits - (uint32)0x3F7E0000 < (uint32)0x00030000) {
+      y = log_stages.log1p_coarse_series(wide - 1.0) * 1.4426950408889634;
+    } else {
+      y = log_stages.log2_coarse(wide);
+    }
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return log2_slow(x);
+}
+
+@noinline fn log2_slow(x: float32) -> float32 {
+  var edge: float32 = 0.0;
+  if (f32_log_edge(x, &edge)) { return edge; }
+  var exponent: float64 = 0.0;
+  var log_mantissa: float64 = log_parts((float64)x, &exponent);
+  var y: float64 = exponent + log_mantissa * 1.4426950408889634;
+  var found: bool = false;
+  var rounded: float32 = settle(y, fabs(y) * 1.1368683772161603e-13, &found);
+  if (found) { return rounded; }
+  return log2_narrowed(x);
+}
+
+@noinline fn log2_narrowed(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  var exponent: int32 = ilogb(wide);
+  if (wide == ldexp(1.0, exponent)) { return (float32)exponent; }
+  var log_low: float64 = 0.0;
+  var log_high: float64 = log_stages.log(wide, &log_low);
+  var low: float64 = 0.0;
+  var high: float64 = double_double.multiply(
+    log_high,
+    log_low,
+    1.4426950408889634,
+    2.0355273740931033e-17,
+    &low
+  );
+  return narrow_pair(high, low);
+}
+
+@inline export fn f32_log10(x: float32) -> float32 {
+  var bits: uint32 = __mtl_f32_bits(x);
+  if (bits - (uint32)0x00800000 < (uint32)0x7F000000) {
+    var wide: float64 = (float64)x;
+    var y: float64 = 0.0;
+    if (bits - (uint32)0x3F7E0000 < (uint32)0x00030000) {
+      y = log_stages.log1p_coarse_series(wide - 1.0) * 0.4342944819032518;
+    } else {
+      y = log_stages.log10_coarse(wide);
+    }
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return log10_slow(x);
+}
+
+@noinline fn log10_slow(x: float32) -> float32 {
+  var edge: float32 = 0.0;
+  if (f32_log_edge(x, &edge)) { return edge; }
+  if (x >= 10.0 && x <= 1.0e10) {
+    var power: float32 = 10.0;
+    for k in 1..11 {
+      if (power == x) { return (float32)k; }
+      power = power * 10.0;
+    }
+  }
+  var exponent: float64 = 0.0;
+  var log_mantissa: float64 = log_parts((float64)x, &exponent);
+  var y: float64 = exponent * 0.30102999566398120 + log_mantissa * 0.4342944819032518;
+  var found: bool = false;
+  var rounded: float32 = settle(y, fabs(y) * 1.1368683772161603e-13, &found);
+  if (found) { return rounded; }
+  return log10_narrowed(x);
+}
+
+@noinline fn log10_narrowed(x: float32) -> float32 {
+  var log_low: float64 = 0.0;
+  var log_high: float64 = log_stages.log((float64)x, &log_low);
+  var low: float64 = 0.0;
+  var high: float64 = double_double.multiply(
+    log_high,
+    log_low,
+    0.4342944819032518,
+    1.098319650216765e-17,
+    &low
+  );
+  return narrow_pair(high, low);
+}
+
+export fn f32_pow(base: float32, exponent: float32) -> float32 {
+  var bits: uint32 = __mtl_f32_bits(base);
+  if (bits - (uint32)0x00800000 < (uint32)0x7F000000 &&
+      (__mtl_f32_bits(exponent) & 0x7FFFFFFF) < 0x7F800000) {
+    var wide: float64 = (float64)base;
+    var size: float64 = 0.0;
+    if (bits - (uint32)0x3F7E0000 < (uint32)0x00030000) {
+      size = log_stages.log1p_coarse_series(wide - 1.0) * 1.4426950408889634;
+    } else {
+      size = log_stages.log2_coarse(wide);
+    }
+    var t: float64 = (float64)exponent * size;
+    if (t > -125.5 && t < 128.0) {
+      var shifted: float64 = __mtl_fma(t, 128.0, 6755399441055744.0);
+      var reduced: float64 = __mtl_fma(shifted - 6755399441055744.0, -0.0078125, t) *
+                             0.6931471805599453;
+      var y: float64 = exp_stages.exp_coarse_shifted(__mtl_f64_bits(shifted), reduced);
+      if (((__mtl_f64_bits(y) + 1024) & 0x0FFFFFFF) > 2048) { return (float32)y; }
+    }
+  }
+  return pow_slow(base, exponent);
+}
+
+@noinline fn pow_slow(base: float32, exponent: float32) -> float32 {
+  var wide: float64 = pow((float64)base, (float64)exponent);
+  if (!float32_midpoint(wide)) { return (float32)wide; }
+  return narrow_side(wide, pow_side((float64)base, (float64)exponent, fabs(wide)));
+}
+
+@inline export fn f32_tanh(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (size < 0x39800000) {
+    if (size == 0) { return x; }
+    return (float32)(wide - wide * wide * wide * 0.3333333333333333);
+  }
+  if (size > 0x41200000) { return tanh_slow(x); }
+  var t: float64 = 2.0 * wide;
+  var e: float64 = 0.0;
+  if (size < 0x3C800000) {
+    e = minus_one_small(t);
+  } else {
+    var shifted: float64 = __mtl_fma(t, 184.6649652337873, 6755399441055744.0);
+    var steps: float64 = shifted - 6755399441055744.0;
+    var r: float64 = __mtl_fma(steps, -0.0054152123482253955, t) +
+                     steps * 1.0082281460979481e-13;
+    e = exp_stages.exp_coarse_shifted(__mtl_f64_bits(shifted), r) - 1.0;
+  }
+  var y: float64 = e / (e + 2.0);
+  if (((__mtl_f64_bits(y) + 512) & 0x0FFFFFFF) > 1024) { return (float32)y; }
+  return tanh_slow(x);
+}
+
+@noinline fn tanh_slow(x: float32) -> float32 {
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (a > 10.0) { return (float32)copysign(if (is_inf(wide) != 0) 1.0 else 1.0 - 1.0e-9, wide); }
+  var y: float64 = 0.0;
+  if (a < 0.0625) {
+    var square: float64 = wide * wide;
+    y = wide + wide * square * (-0.3333333333333333 + square * (0.13333333333333333 + square *
+                                (-0.05396825396825397 + square * 0.021869488536155203)));
+  } else {
+    var e: float64 = exp_stages.exp_coarse(2.0 * a);
+    y = copysign((e - 1.0) / (e + 1.0), wide);
+  }
+  var found: bool = false;
+  var rounded: float32 = settle(y, fabs(y) * 1.1368683772161603e-13, &found);
+  if (found) { return rounded; }
+  return tanh_narrowed(x);
+}
+
+@noinline fn tanh_narrowed(x: float32) -> float32 {
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (a < 3.725290298461914e-09) {
+    return (float32)(wide - wide * wide * wide * 0.3333333333333333);
+  }
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.tanh_accurate(a, copysign(1.0, wide), &low, &bound);
+  return narrow_pair(high, low);
+}
+
+@inline export fn f32_sigmoid(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var a: float64 = fabs((float64)x);
+  var e: float64 = exp_stages.exp_coarse(if (a > 120.0) -120.0 else -a);
+  var denominator: float64 = 1.0 + e;
+  return (float32)(if (x >= 0.0) 1.0 / denominator else e / denominator);
+}
+
+@inline fn erf_quick_pair(a: float64, low_out: float64*) -> float64 {
+  if (a >= 0.0625) { return erf_stages.erf_piece(a, low_out); }
+  return erf_stages.erf_small(a, low_out);
+}
+
+fn erfc_double(z: float64) -> float64 {
+  if (z > 27.2263) { return 0.0; }
+  if (z < -6.0) { return 2.0; }
+  var a: float64 = fabs(z);
+  var low: float64 = 0.0;
+  if (a < 0.5) {
+    if (z == 0.0) { return 1.0; }
+    var sign: float64 = copysign(1.0, z);
+    var high: float64 = erf_quick_pair(a, &low);
+    return (1.0 - sign * high) - sign * low;
+  }
+  var exponent: int64 = 0;
+  var high: float64 = erf_stages.erfc_far(a, &low, &exponent);
+  var tail: float64 = (high + low) * ldexp(1.0, (int32)exponent);
+  return if (z > 0.0) tail else 2.0 - tail;
+}
+
+export fn f32_erf(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  if (size - (uint32)0x00800000 < (uint32)0x40000000) {
+    var wide: float64 = (float64)x;
+    var y: float64 = 0.0;
+    if (size < 0x3D800000) {
+      y = erf_stages.erf_small_coarse(wide);
+    } else {
+      y = erf_stages.erf_piece_coarse(fabs(wide)) * sign_with(wide, 0x3FF0000000000000);
+    }
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return erf_slow(x);
+}
+
+@noinline fn erf_slow(x: float32) -> float32 {
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  var sign: float64 = copysign(1.0, wide);
+  if (a >= 4.0) { return (float32)(if (is_inf(wide) != 0) sign else sign + sign * -1.0e-30); }
+  var y: float64 = 0.0;
+  if (a < 0.5) {
+    var low: float64 = 0.0;
+    var high: float64 = erf_quick_pair(a, &low);
+    y = sign * (high + low);
+  } else {
+    y = sign - sign * erfc_double(a);
+  }
+  var found: bool = false;
+  var rounded: float32 = settle(y, fabs(y) * 4.440892098500626e-16, &found);
+  if (found) { return rounded; }
+  return erf_narrowed(x);
+}
+
+@noinline fn erf_narrowed(x: float32) -> float32 {
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = erf_stages.erf_accurate_pair((float64)x, &low, &bound);
+  return narrow_pair(high, low);
+}
+
+export fn f32_erfc(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (wide > -4.0 && wide < 10.5) {
+    var y: float64 = 0.0;
+    if (wide >= 0.5) {
+      y = erf_stages.erfc_far_coarse(wide);
+      if (y < 1.1754943508222875e-38) {
+        var raised: float64 = y + 1.1754943508222875e-38;
+        if (((__mtl_f64_bits(raised) + 64) & 0x0FFFFFFF) > 128) {
+          return f32_from_bits(__mtl_f32_bits((float32)raised) - (uint32)0x00800000);
+        }
+        return erfc_slow(x);
+      }
+    } else if (size < 0x3D800000) {
+      y = 1.0 - erf_stages.erf_small_coarse(wide);
+    } else {
+      y = __mtl_fma(
+        erf_stages.erf_piece_coarse(fabs(wide)),
+        -sign_with(wide, 0x3FF0000000000000),
+        1.0
+      );
+    }
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return erfc_slow(x);
+}
+
+@noinline fn erfc_slow(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (wide > 27.2263) { return (float32)(if (is_inf(wide) != 0) 0.0 else f64_from_bits(1) * 0.25); }
+  if (wide < -4.0) { return (float32)(if (is_inf(wide) != 0) 2.0 else 2.0 - 1.0e-30); }
+  if (a < 1.3877787807814457e-17) { return (float32)(1.0 - wide); }
+  var y: float64 = erfc_double(wide);
+  var found: bool = false;
+  var rounded: float32 = settle(y, fabs(y) * 4.440892098500626e-16, &found);
+  if (found) { return rounded; }
+  return erfc_narrowed(x);
+}
+
+@noinline fn erfc_narrowed(x: float32) -> float32 {
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var exponent: int32 = 0;
+  var high: float64 = erf_stages.erfc_accurate_pair((float64)x, &low, &bound, &exponent);
+  if (exponent < -1000) { return (float32)(f64_from_bits(1) * 0.25); }
+  var scale: float64 = double_double.power_of_two(exponent);
+  return narrow_pair(high * scale, low * scale);
+}
+
+export fn f32_gelu(x: float32) -> float32 {
+  if (x != x) { return x; }
+  if (x < -40.0) { return (float32)-f64_from_bits(1); }
+  var wide: float64 = (float64)x;
+  return (float32)(0.5 * wide * erfc_double(wide * -0.7071067811865476));
+}
+
+export fn f32_sin(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (size < 0x39800000) {
+    if (size == 0) { return x; }
+    return (float32)(wide - wide * wide * wide * 0.16666666666666666);
+  }
+  if (size < 0x7F800000) {
+    var k: int64 = 0;
+    var r: float64 = wide;
+    var least: int64 = 0;
+    if (size >= 0x49800000) {
+      r = trig_stages.reduce_steps_far(wide, &k);
+      least = 0x3F80000000000000;
+    } else if (size >= 0x3C800000) {
+      r = trig_stages.reduce_steps_coarse(wide, &k);
+      least = 0x3F80000000000000;
+    }
+    var y: float64 = trig_stages.sine_steps_coarse(k, r);
+    var size_bits: int64 = __mtl_f64_bits(y) & 0x7FFFFFFFFFFFFFFF;
+    if (size_bits >= least && ((size_bits + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return sin_slow(x);
+}
+
+@inline fn steps_nearest(a: float64, k_out: int64*) -> float64 {
+  var k: int64 = (int64)__mtl_fma(a, 40.74366543152521, 0.5);
+  var steps: float64 = (float64)k;
+  *k_out = k;
+  return __mtl_fma(
+    steps,
+    -1.550146209311487e-11,
+    __mtl_fma(steps, -0.024543692590668797, a)
+  ) - steps * 8.939357358849336e-20;
+}
+
+@inline fn turns_nearest(a: float64, k_out: int64*) -> float64 {
+  var k: int64 = (int64)__mtl_fma(a, 128.0, 0.5);
+  *k_out = k;
+  return __mtl_fma((float64)k, -0.0078125, a) * 3.141592653589793;
+}
+
+@inline fn sign_turned(y: float64, x: float64) -> float64 {
+  return __mtl_f64_from_bits(
+    __mtl_f64_bits(y) ^ (__mtl_f64_bits(x) & (int64)0x8000000000000000)
+  );
+}
+
+@inline fn sign_with(x: float64, magnitude: int64) -> float64 {
+  return __mtl_f64_from_bits((__mtl_f64_bits(x) & (int64)0x8000000000000000) | magnitude);
+}
+
+@noinline fn sin_slow(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  if (fabs(wide) < 1048576.0) {
+    var k: int64 = 0;
+    var r: float64 = steps_nearest(fabs(wide), &k);
+    var y: float64 = sign_turned(trig_stages.sine_steps_coarse(k, r), wide);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return sin_settled(x);
+}
+
+@noinline fn sin_settled(x: float32) -> float32 {
+  if (fabs((float64)x) < 1647099.0) {
+    var found: bool = false;
+    var y: float64 = trig_stages.sine_coarse((float64)x, 0, &found);
+    if (found) {
+      var rounded: float32 = settle(y, fabs(y) * 2.842170943040401e-14, &found);
+      if (found) { return rounded; }
+    }
+  }
+  return sin_narrowed(x);
+}
+
+@noinline fn sin_narrowed(x: float32) -> float32 {
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  if (is_inf(wide) != 0) { return not_a_number(); }
+  var low: float64 = 0.0;
+  var high: float64 = trig_stages.sine_accurate(wide, 0, &low);
+  return narrow_pair(high, low);
+}
+
+export fn f32_cos(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (size < 0x39800000) { return (float32)(1.0 - wide * wide * 0.5); }
+  if (size < 0x7F800000) {
+    var k: int64 = 0;
+    var r: float64 = 0.0;
+    if (size < 0x49800000) {
+      r = trig_stages.reduce_steps_coarse(wide, &k);
+    } else {
+      r = trig_stages.reduce_steps_far(wide, &k);
+    }
+    var y: float64 = trig_stages.sine_steps_coarse(k + 64, r);
+    var size_bits: int64 = __mtl_f64_bits(y) & 0x7FFFFFFFFFFFFFFF;
+    if (size_bits >= 0x3F80000000000000 && ((size_bits + 64) & 0x0FFFFFFF) > 128) {
+      return (float32)y;
+    }
+  }
+  return cos_slow(x);
+}
+
+@noinline fn cos_slow(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  if (fabs(wide) < 1048576.0) {
+    var k: int64 = 0;
+    var r: float64 = steps_nearest(fabs(wide), &k);
+    var y: float64 = trig_stages.sine_steps_coarse(k + 64, r);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return cos_settled(x);
+}
+
+@noinline fn cos_settled(x: float32) -> float32 {
+  if (fabs((float64)x) < 1647099.0) {
+    var found: bool = false;
+    var y: float64 = trig_stages.sine_coarse((float64)x, 1, &found);
+    if (found) {
+      var rounded: float32 = settle(y, fabs(y) * 2.842170943040401e-14, &found);
+      if (found) { return rounded; }
+    }
+  }
+  return cos_narrowed(x);
+}
+
+@noinline fn cos_narrowed(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var wide: float64 = (float64)x;
+  if (is_inf(wide) != 0) { return not_a_number(); }
+  var low: float64 = 0.0;
+  var high: float64 = trig_stages.sine_accurate(wide, 1, &low);
+  return narrow_pair(high, low);
+}
+
+export fn f32_tan(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (size < 0x39800000) {
+    if (size == 0) { return x; }
+    return (float32)(wide + wide * wide * wide * 0.3333333333333333);
+  }
+  if (size < 0x7F800000) {
+    var k: int64 = 0;
+    var r: float64 = wide;
+    var least: int64 = 0;
+    var span: int64 = 0x7FF0000000000000;
+    if (size >= 0x3C800000) {
+      if (size < 0x49800000) {
+        r = trig_stages.reduce_steps_coarse(wide, &k);
+      } else {
+        r = trig_stages.reduce_steps_far(wide, &k);
+      }
+      least = 0x3F90000000000000;
+      span = 0x00C0000000000000;
+    }
+    var y: float64 = trig_stages.sine_steps_coarse(k, r) / trig_stages.sine_steps_coarse(k + 64, r);
+    var size_bits: int64 = __mtl_f64_bits(y) & 0x7FFFFFFFFFFFFFFF;
+    if ((uint64)(size_bits - least) < (uint64)span && ((size_bits + 128) & 0x0FFFFFFF) > 256) {
+      return (float32)y;
+    }
+  }
+  return tan_slow(x);
+}
+
+@noinline fn tan_slow(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  if (fabs(wide) < 1048576.0) {
+    var k: int64 = 0;
+    var r: float64 = steps_nearest(fabs(wide), &k);
+    var y: float64 = sign_turned(
+      trig_stages.sine_steps_coarse(k, r) / trig_stages.sine_steps_coarse(k + 64, r),
+      wide
+    );
+    if (((__mtl_f64_bits(y) + 128) & 0x0FFFFFFF) > 256) { return (float32)y; }
+  }
+  return tan_settled(x);
+}
+
+@noinline fn tan_settled(x: float32) -> float32 {
+  if (fabs((float64)x) < 1647099.0) {
+    var found: bool = false;
+    var y: float64 = trig_stages.tangent_coarse((float64)x, &found);
+    if (found) {
+      var rounded: float32 = settle(y, fabs(y) * 2.842170943040401e-14, &found);
+      if (found) { return rounded; }
+    }
+  }
+  return tan_narrowed(x);
+}
+
+@noinline fn tan_narrowed(x: float32) -> float32 {
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  if (is_inf(wide) != 0) { return not_a_number(); }
+  if (fabs(wide) < 3.725290298461914e-09) {
+    return (float32)(wide + wide * wide * wide * 0.3333333333333333);
+  }
+  var low: float64 = 0.0;
+  var high: float64 = trig_stages.tangent_accurate(wide, &low);
+  return narrow_pair(high, low);
+}
+
+export fn f32_sinpi(x: float32) -> float32 {
+  var y: float64 = 0.0;
+  if (sine_pi_coarse(x, 0, &y)) { return (float32)y; }
+  return sine_pi_slow(x, 0);
+}
+
+export fn f32_cospi(x: float32) -> float32 {
+  var y: float64 = 0.0;
+  if (sine_pi_coarse(x, 64, &y)) { return (float32)y; }
+  return sine_pi_slow(x, 1);
+}
+
+@inline fn sine_pi_coarse(x: float32, turns: int64, y_out: float64*) -> bool {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  if (size - (uint32)0x01000000 >= (uint32)0x4A000000) { return false; }
+  var wide: float64 = (float64)x;
+  var k: int64 = 0;
+  var r: float64 = wide * 3.141592653589793;
+  var least: int64 = 0;
+  if (size >= 0x3C000000 || turns != 0) {
+    r = turns_reduced(wide, &k);
+    least = 0x3F80000000000000;
+  }
+  var y: float64 = trig_stages.sine_steps_coarse(k + turns, r);
+  *y_out = y;
+  var size_bits: int64 = __mtl_f64_bits(y) & 0x7FFFFFFFFFFFFFFF;
+  return size_bits >= least && ((size_bits + 64) & 0x0FFFFFFF) > 128;
+}
+
+@inline fn turns_reduced(x: float64, shifted_out: int64*) -> float64 {
+  var shifted: float64 = __mtl_fma(x, 128.0, 6755399441055744.0);
+  *shifted_out = __mtl_f64_bits(shifted);
+  return __mtl_fma(shifted - 6755399441055744.0, -0.0078125, x) * 3.141592653589793;
+}
+
+@noinline fn sine_pi_slow(x: float32, turns: int64) -> float32 {
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) - (uint32)0x01000000 < (uint32)0x4A000000) {
+    var wide: float64 = (float64)x;
+    var k: int64 = 0;
+    var r: float64 = turns_nearest(fabs(wide), &k);
+    var y: float64 = trig_stages.sine_steps_coarse(k + turns * 64, r);
+    if (turns == 0) { y = sign_turned(y, wide); }
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return sine_pi_settled(x, turns);
+}
+
+@noinline fn sine_pi_settled(x: float32, turns: int64) -> float32 {
+  var wide: float64 = if (turns == 0) sinpi((float64)x) else cospi((float64)x);
+  if (!float32_midpoint(wide)) { return (float32)wide; }
+  return sine_pi_narrowed(x, turns);
+}
+
+@noinline fn sine_pi_narrowed(x: float32, turns: int64) -> float32 {
+  var a: float64 = fabs((float64)x);
+  var whole: int64 = (int64)(2.0 * a + 0.5);
+  var f: float64 = a - (float64)whole * 0.5;
+  var quadrant: int64 = (whole + turns) & 3;
+  if ((quadrant & 1) == 0 && f < 0.0) { quadrant = (quadrant + 2) & 3; }
+  var sign: float64 = if (x < 0.0 && turns == 0) -1.0 else 1.0;
+  var low: float64 = 0.0;
+  var high: float64 = trig_stages.sine_pi_accurate(fabs(f), quadrant, &low);
+  return narrow_pair(sign * high, sign * low);
+}
+
+export fn f32_tanpi(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  if (size - (uint32)0x01000000 < (uint32)0x4A000000) {
+    var wide: float64 = (float64)x;
+    var k: int64 = 0;
+    var r: float64 = wide * 3.141592653589793;
+    var least: int64 = 0;
+    var span: int64 = 0x7FF0000000000000;
+    if (size >= 0x3C000000) {
+      r = turns_reduced(wide, &k);
+      least = 0x3F90000000000000;
+      span = 0x00C0000000000000;
+    }
+    var y: float64 = trig_stages.sine_steps_coarse(k, r) / trig_stages.sine_steps_coarse(k + 64, r);
+    var size_bits: int64 = __mtl_f64_bits(y) & 0x7FFFFFFFFFFFFFFF;
+    if ((uint64)(size_bits - least) < (uint64)span && ((size_bits + 128) & 0x0FFFFFFF) > 256) {
+      return (float32)y;
+    }
+  }
+  return tanpi_slow(x);
+}
+
+@noinline fn tanpi_slow(x: float32) -> float32 {
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) - (uint32)0x01000000 < (uint32)0x4A000000) {
+    var wide: float64 = (float64)x;
+    var k: int64 = 0;
+    var r: float64 = turns_nearest(fabs(wide), &k);
+    var y: float64 = sign_turned(
+      trig_stages.sine_steps_coarse(k, r) / trig_stages.sine_steps_coarse(k + 64, r),
+      wide
+    );
+    if (((__mtl_f64_bits(y) + 128) & 0x0FFFFFFF) > 256) { return (float32)y; }
+  }
+  return tanpi_settled(x);
+}
+
+@noinline fn tanpi_settled(x: float32) -> float32 {
+  var wide: float64 = tanpi((float64)x);
+  if (!float32_midpoint(wide)) { return (float32)wide; }
+  return tangent_pi_narrowed(x);
+}
+
+@noinline fn tangent_pi_narrowed(x: float32) -> float32 {
+  var a: float64 = fabs((float64)x);
+  var whole: int64 = (int64)(2.0 * a + 0.5);
+  var f: float64 = a - (float64)whole * 0.5;
+  var sign: float64 = if ((x < 0.0) != (f < 0.0)) -1.0 else 1.0;
+  var low: float64 = 0.0;
+  var high: float64 = trig_stages.tangent_pi_accurate(fabs(f), whole & 1, &low);
+  return narrow_pair(sign * high, sign * low);
+}
+
+export fn f32_fdim(x: float32, y: float32) -> float32 {
+  if (x != x || y != y) { return x + y; }
+  if (x > y) { return x - y; }
+  return 0.0;
+}
+
+export fn f32_nextafter(x: float32, toward: float32) -> float32 {
+  if (x != x || toward != toward) { return x + toward; }
+  if (x == toward) { return toward; }
+  if (x == 0.0) { return f32_copysign(f32_from_bits((uint32)1), toward); }
+  var bits: uint32 = bits_from_f32(x);
+  if ((x < toward) == (x > 0.0)) { return f32_from_bits(bits + (uint32)1); }
+  return f32_from_bits(bits - (uint32)1);
+}
+
+export fn f32_ilogb(x: float32) -> int32 {
+  return ilogb((float64)x);
+}
+
+export fn f32_logb(x: float32) -> float32 {
+  return (float32)logb((float64)x);
+}
+
+export fn f32_ldexp(x: float32, n: int32) -> float32 {
+  var clamped: int32 = if (n > 400) 400 else if (n < -400) -400 else n;
+  return (float32)ldexp((float64)x, clamped);
+}
+
+export fn f32_scalbn(x: float32, n: int32) -> float32 {
+  return f32_ldexp(x, n);
+}
+
+export fn f32_rint(x: float32) -> float32 {
+  if (!(f32_abs(x) < 8388608.0)) { return x; }
+  var shifted: float32 = 0.0;
+  if (x > 0.0) {
+    shifted = (x + 8388608.0) - 8388608.0;
+  } else {
+    shifted = (x - 8388608.0) + 8388608.0;
+  }
+  return f32_copysign(shifted, x);
+}
+
+export fn f32_nearbyint(x: float32) -> float32 {
+  return f32_rint(x);
+}
+
+export fn f32_lrint(x: float32) -> int64 {
+  return lrint((float64)f32_rint(x));
+}
+
+export fn f32_lround(x: float32) -> int64 {
+  return lround((float64)x);
+}
+
+export fn f32_modf(x: float32, whole_out: float32*) -> float32 {
+  var whole: float64 = 0.0;
+  var fraction: float64 = modf((float64)x, &whole);
+  *whole_out = (float32)whole;
+  return (float32)fraction;
+}
+
+export fn f32_fmod(x: float32, y: float32) -> float32 {
+  return (float32)fmod((float64)x, (float64)y);
+}
+
+export fn f32_remquo(x: float32, y: float32, quotient_out: int32*) -> float32 {
+  return (float32)remquo((float64)x, (float64)y, quotient_out);
+}
+
+export fn f32_remainder(x: float32, y: float32) -> float32 {
+  return (float32)remainder((float64)x, (float64)y);
+}
+
+export fn f32_asin(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (size < 0x39800000) {
+    if (size == 0) { return x; }
+    return (float32)(wide + wide * wide * wide * 0.16666666666666666);
+  }
+  if (size < 0x3F800000) {
+    var y: float64 = arc_stages.asin_coarse(fabs(wide)) * sign_with(wide, 0x3FF0000000000000);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return asin_slow(x);
+}
+
+@noinline fn asin_slow(x: float32) -> float32 {
+  var a: float64 = fabs((float64)x);
+  if (a < 1.0) {
+    var y: float64 = copysign(arc_stages.atan_coarse(a, __mtl_sqrt(1.0 - a * a)), (float64)x);
+    var found: bool = false;
+    var rounded: float32 = settle(y, fabs(y) * 2.842170943040401e-14, &found);
+    if (found) { return rounded; }
+  }
+  return asin_narrowed(x);
+}
+
+@noinline fn asin_narrowed(x: float32) -> float32 {
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (a > 1.0) { return not_a_number(); }
+  var sign: float64 = copysign(1.0, wide);
+  if (a == 1.0) {
+    return (float32)double_double.signed_sum(sign, 1.5707963267948966, 6.123233995736766e-17);
+  }
+  if (a < 3.725290298461914e-09) {
+    return (float32)(wide + wide * wide * wide * 0.16666666666666666);
+  }
+  var root_low: float64 = 0.0;
+  var root: float64 = arc_stages.complement_root(a, &root_low);
+  var angle_low: float64 = 0.0;
+  var angle: float64 = arc_stages.atan_ratio_accurate(a, 0.0, root, root_low, &angle_low);
+  return narrow_pair(sign * angle, sign * angle_low);
+}
+
+export fn f32_acos(x: float32) -> float32 {
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) < 0x3F800000) {
+    var y: float64 = arc_stages.acos_coarse((float64)x);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return acos_slow(x);
+}
+
+@noinline fn acos_slow(x: float32) -> float32 {
+  var a: float64 = fabs((float64)x);
+  if (a < 1.0) {
+    var y: float64 = arc_stages.atan_coarse(__mtl_sqrt(1.0 - a * a), a);
+    if (x < 0.0) { y = 3.141592653589793 - y; }
+    var found: bool = false;
+    var rounded: float32 = settle(y, y * 2.842170943040401e-14, &found);
+    if (found) { return rounded; }
+  }
+  return acos_narrowed(x);
+}
+
+@noinline fn acos_narrowed(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (a > 1.0) { return not_a_number(); }
+  if (wide == 1.0) { return 0.0; }
+  if (wide == -1.0) {
+    return (float32)double_double.signed_sum(1.0, 3.141592653589793, 1.2246467991473532e-16);
+  }
+  if (a == 0.0) {
+    return (float32)double_double.signed_sum(1.0, 1.5707963267948966, 6.123233995736766e-17);
+  }
+  var root_low: float64 = 0.0;
+  var root: float64 = arc_stages.complement_root(a, &root_low);
+  var angle_low: float64 = 0.0;
+  var angle: float64 = arc_stages.atan_ratio_accurate(root, root_low, a, 0.0, &angle_low);
+  if (wide > 0.0) { return narrow_pair(angle, angle_low); }
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(3.141592653589793, -angle, &sum_error);
+  return narrow_pair(sum, sum_error + (1.2246467991473532e-16 - angle_low));
+}
+
+export fn f32_atan(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (size < 0x39800000) {
+    if (size == 0) { return x; }
+    return (float32)(wide - wide * wide * wide * 0.3333333333333333);
+  }
+  if (size < 0x7F800000) {
+    var y: float64 = arc_stages.atan_one_coarse(fabs(wide)) *
+                     sign_with(wide, 0x3FF0000000000000);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return atan_slow(x);
+}
+
+@noinline fn atan_slow(x: float32) -> float32 {
+  var a: float64 = fabs((float64)x);
+  if (a <= 3.40282347e38) {
+    var y: float64 = copysign(arc_stages.atan_coarse(a, 1.0), (float64)x);
+    var found: bool = false;
+    var rounded: float32 = settle(y, fabs(y) * 2.842170943040401e-14, &found);
+    if (found) { return rounded; }
+  }
+  return atan_narrowed(x);
+}
+
+@noinline fn atan_narrowed(x: float32) -> float32 {
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  var sign: float64 = copysign(1.0, wide);
+  if (is_inf(wide) != 0) {
+    return (float32)double_double.signed_sum(sign, 1.5707963267948966, 6.123233995736766e-17);
+  }
+  if (a < 3.725290298461914e-09) {
+    return (float32)(wide - wide * wide * wide * 0.3333333333333333);
+  }
+  var angle_low: float64 = 0.0;
+  var angle: float64 = arc_stages.atan_positive_accurate(a, &angle_low);
+  return narrow_pair(sign * angle, sign * angle_low);
+}
+
+export fn f32_asinpi(x: float32) -> float32 {
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) - (uint32)0x01800000 < (uint32)0x3E000000) {
+    var wide: float64 = (float64)x;
+    var y: float64 = arc_stages.asin_coarse(fabs(wide)) * sign_with(wide, 0x3FD45F306DC9C883);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return asinpi_slow(x);
+}
+
+@noinline fn asinpi_slow(x: float32) -> float32 {
+  var a: float64 = fabs((float64)x);
+  if (a < 1.0) {
+    var angle: float64 = arc_stages.atan_coarse(a, __mtl_sqrt(1.0 - a * a));
+    var y: float64 = copysign(angle * 0.3183098861837907, (float64)x);
+    var found: bool = false;
+    var rounded: float32 = settle(y, fabs(y) * 2.842170943040401e-14, &found);
+    if (found) { return rounded; }
+  }
+  return asinpi_narrowed(x);
+}
+
+@noinline fn asinpi_narrowed(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  var rounded: float64 = asinpi(wide);
+  if (!float32_midpoint(rounded)) { return (float32)rounded; }
+  var a: float64 = fabs(wide);
+  if (a < 3.725290298461914e-09) {
+    return narrow_turns(wide, wide * wide * wide * 0.16666666666666666, 1.0);
+  }
+  var root_low: float64 = 0.0;
+  var root: float64 = arc_stages.complement_root(a, &root_low);
+  var angle_low: float64 = 0.0;
+  var angle: float64 = arc_stages.atan_ratio_accurate(a, 0.0, root, root_low, &angle_low);
+  return narrow_turns(angle, angle_low, copysign(1.0, wide));
+}
+
+export fn f32_acospi(x: float32) -> float32 {
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) < 0x3F800000) {
+    var y: float64 = arc_stages.acos_coarse((float64)x) * 0.3183098861837907;
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return acospi_slow(x);
+}
+
+@noinline fn acospi_slow(x: float32) -> float32 {
+  var a: float64 = fabs((float64)x);
+  if (a < 1.0) {
+    var angle: float64 = arc_stages.atan_coarse(__mtl_sqrt(1.0 - a * a), a);
+    if (x < 0.0) { angle = 3.141592653589793 - angle; }
+    var y: float64 = angle * 0.3183098861837907;
+    var found: bool = false;
+    var rounded: float32 = settle(y, y * 2.842170943040401e-14, &found);
+    if (found) { return rounded; }
+  }
+  return acospi_narrowed(x);
+}
+
+@noinline fn acospi_narrowed(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  var rounded: float64 = acospi(wide);
+  if (!float32_midpoint(rounded)) { return (float32)rounded; }
+  var a: float64 = fabs(wide);
+  var root_low: float64 = 0.0;
+  var root: float64 = arc_stages.complement_root(a, &root_low);
+  var angle_low: float64 = 0.0;
+  var angle: float64 = arc_stages.atan_ratio_accurate(root, root_low, a, 0.0, &angle_low);
+  if (wide > 0.0) { return narrow_turns(angle, angle_low, 1.0); }
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(3.141592653589793, -angle, &sum_error);
+  return narrow_turns(sum, sum_error + (1.2246467991473532e-16 - angle_low), 1.0);
+}
+
+export fn f32_atanpi(x: float32) -> float32 {
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) - (uint32)0x01800000 < (uint32)0x7E000000) {
+    var wide: float64 = (float64)x;
+    var y: float64 = arc_stages.atan_one_coarse(fabs(wide)) *
+                     sign_with(wide, 0x3FD45F306DC9C883);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return atanpi_slow(x);
+}
+
+@noinline fn atanpi_slow(x: float32) -> float32 {
+  var a: float64 = fabs((float64)x);
+  if (a <= 3.40282347e38) {
+    var y: float64 = copysign(arc_stages.atan_coarse(a, 1.0) * 0.3183098861837907, (float64)x);
+    var found: bool = false;
+    var rounded: float32 = settle(y, fabs(y) * 2.842170943040401e-14, &found);
+    if (found) { return rounded; }
+  }
+  return atanpi_narrowed(x);
+}
+
+@noinline fn atanpi_narrowed(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  var rounded: float64 = atanpi(wide);
+  if (!float32_midpoint(rounded)) { return (float32)rounded; }
+  var a: float64 = fabs(wide);
+  if (a < 3.725290298461914e-09) {
+    return narrow_turns(wide, wide * wide * wide * -0.3333333333333333, 1.0);
+  }
+  var angle_low: float64 = 0.0;
+  var angle: float64 = arc_stages.atan_positive_accurate(a, &angle_low);
+  return narrow_turns(angle, angle_low, copysign(1.0, wide));
+}
+
+fn narrow_turns(high: float64, low: float64, sign: float64) -> float32 {
+  var turns_low: float64 = 0.0;
+  var turns: float64 = double_double.multiply(
+    high,
+    low,
+    0.3183098861837907,
+    -1.9678676675182486e-17,
+    &turns_low
+  );
+  return narrow_pair(sign * turns, sign * turns_low);
+}
+
+fn log1p_coarse(w: float64) -> float64 {
+  if (fabs(w) < 3.725290298461914e-09) { return w - w * w * 0.5; }
+  var u: float64 = 1.0 + w;
+  var exponent: float64 = 0.0;
+  var log_mantissa: float64 = log_parts(u, &exponent);
+  return exponent * 0.6931471805599453 + (log_mantissa + (w - (u - 1.0)) / u);
+}
+
+@inline fn settle_coarse(y: float64, found_out: bool*) -> float32 {
+  return settle(y, fabs(y) * 5.684341886080802e-14, found_out);
+}
+
+export fn f32_sinh(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (size < 0x39800000) {
+    if (size == 0) { return x; }
+    return (float32)(wide + wide * wide * wide * 0.16666666666666666);
+  }
+  if (size >= 0x42B20000) { return sinh_slow(x); }
+  var y: float64 = 0.0;
+  var slack: int64 = 64;
+  if (size < 0x3D000000) {
+    var square: float64 = wide * wide;
+    var poly: float64 = __mtl_fma(
+      square,
+      __mtl_fma(square, 1.984126984126984e-04, 0.008333333333333333),
+      0.16666666666666666
+    );
+    y = __mtl_fma(wide * square, poly, wide);
+  } else {
+    var shifted: float64 = __mtl_fma(wide, 184.6649652337873, 6755399441055744.0);
+    var steps: float64 = shifted - 6755399441055744.0;
+    var r: float64 = __mtl_fma(steps, -0.0054152123482253955, wide) +
+                     steps * 1.0082281460979481e-13;
+    var bits: int64 = __mtl_f64_bits(shifted);
+    var rise: float64 = exp_stages.exp_coarse_shifted(bits, r);
+    var fall: float64 = exp_stages.exp_coarse_shifted(
+      0x4338000000000000 - (bits - 0x4338000000000000),
+      -r
+    );
+    y = 0.5 * (rise - fall);
+    slack = 512;
+  }
+  if (((__mtl_f64_bits(y) + slack) & 0x0FFFFFFF) > 2 * slack) { return (float32)y; }
+  return sinh_slow(x);
+}
+
+@noinline fn sinh_slow(x: float32) -> float32 {
+  var a: float64 = fabs((float64)x);
+  if (a <= 100.0) {
+    var y: float64 = 0.0;
+    if (a < 0.5) {
+      var square: float64 = a * a;
+      y = a + a * square * (0.16666666666666666 + square * (0.008333333333333333 + square *
+                            (1.984126984126984e-04 + square * (2.7557319223985893e-06 + square *
+                             (2.505210838544172e-08 + square * 1.6059043836821613e-10)))));
+    } else {
+      var e: float64 = exp_stages.exp_coarse(a);
+      y = 0.5 * (e - 1.0 / e);
+    }
+    var found: bool = false;
+    var rounded: float32 = settle_coarse(copysign(y, (float64)x), &found);
+    if (found) { return rounded; }
+  }
+  return sinh_narrowed(x);
+}
+
+@noinline fn sinh_narrowed(x: float32) -> float32 {
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (a > 100.0) { return (float32)(wide * 8.98846567431158e+307); }
+  if (a < 3.725290298461914e-09) {
+    return (float32)(wide + wide * wide * wide * 0.16666666666666666);
+  }
+  var sign: float64 = copysign(1.0, wide);
+  if (a >= 22.0) { return half_exp_narrowed(a, -1.0, sign); }
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.sinh_accurate(a, sign, &low, &bound);
+  return narrow_pair(high, low);
+}
+
+export fn f32_cosh(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (size < 0x39800000) { return (float32)(1.0 + wide * wide * 0.5); }
+  if (size >= 0x42B20000) { return cosh_slow(x); }
+  var shifted: float64 = __mtl_fma(wide, 184.6649652337873, 6755399441055744.0);
+  var steps: float64 = shifted - 6755399441055744.0;
+  var r: float64 = __mtl_fma(steps, -0.0054152123482253955, wide) +
+                   steps * 1.0082281460979481e-13;
+  var bits: int64 = __mtl_f64_bits(shifted);
+  var rise: float64 = exp_stages.exp_coarse_shifted(bits, r);
+  var fall: float64 = exp_stages.exp_coarse_shifted(
+    0x4338000000000000 - (bits - 0x4338000000000000),
+    -r
+  );
+  var y: float64 = 0.5 * (rise + fall);
+  if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  return cosh_slow(x);
+}
+
+@noinline fn cosh_slow(x: float32) -> float32 {
+  var a: float64 = fabs((float64)x);
+  if (a <= 100.0) {
+    var e: float64 = exp_stages.exp_coarse(a);
+    var found: bool = false;
+    var rounded: float32 = settle_coarse(0.5 * (e + 1.0 / e), &found);
+    if (found) { return rounded; }
+  }
+  return cosh_narrowed(x);
+}
+
+@noinline fn cosh_narrowed(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var a: float64 = fabs((float64)x);
+  if (a > 100.0) { return (float32)(a * 8.98846567431158e+307); }
+  if (a < 7.450580596923828e-09) { return (float32)(1.0 + a * a * 0.5); }
+  if (a >= 22.0) { return half_exp_narrowed(a, 1.0, 1.0); }
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.cosh_accurate(a, &low, &bound);
+  return narrow_pair(high, low);
+}
+
+export fn f32_asinh(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (size < 0x39800000) {
+    if (size == 0) { return x; }
+    return (float32)(wide - wide * wide * wide * 0.16666666666666666);
+  }
+  if (size >= 0x7F800000) { return asinh_slow(x); }
+  var y: float64 = 0.0;
+  var slack: int64 = 64;
+  if (size < 0x3E000000) {
+    var z: float64 = wide * wide;
+    var square: float64 = z * z;
+    var low: float64 = __mtl_fma(
+      square,
+      __mtl_fma(z, -0.044642857142857144, 0.075),
+      z * -0.16666666666666666
+    );
+    var high: float64 = __mtl_fma(
+      square,
+      __mtl_fma(square, 0.011551800896139706, __mtl_fma(z, -0.01396484375, 0.017352764423076924)),
+      __mtl_fma(z, -0.022372159090909092, 0.030381944444444444)
+    );
+    y = __mtl_fma(wide, __mtl_fma(square * square, high, low), wide);
+  } else {
+    var a: float64 = fabs(wide);
+    y = log_stages.log_coarse(a + __mtl_sqrt(__mtl_fma(a, a, 1.0))) *
+        sign_with(wide, 0x3FF0000000000000);
+    slack = 256;
+  }
+  if (((__mtl_f64_bits(y) + slack) & 0x0FFFFFFF) > 2 * slack) { return (float32)y; }
+  return asinh_slow(x);
+}
+
+@noinline fn asinh_slow(x: float32) -> float32 {
+  var a: float64 = fabs((float64)x);
+  if (a <= 3.40282347e38) {
+    var y: float64 = 0.0;
+    if (a < 0.0625) {
+      var square: float64 = a * a;
+      y = a + a * square * (-0.16666666666666666 + square * (0.075 + square *
+                            (-0.044642857142857144 + square * (0.030381944444444444 + square *
+                             (-0.022372159090909092 + square * 0.017352764423076924)))));
+    } else {
+      var exponent: float64 = 0.0;
+      var log_mantissa: float64 = log_parts(a + __mtl_sqrt(a * a + 1.0), &exponent);
+      y = exponent * 0.6931471805599453 + log_mantissa;
+    }
+    var found: bool = false;
+    var rounded: float32 = settle_coarse(copysign(y, (float64)x), &found);
+    if (found) { return rounded; }
+  }
+  return asinh_narrowed(x);
+}
+
+@noinline fn asinh_narrowed(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  if (is_finite(wide) == 0 || x == 0.0) { return x; }
+  if (fabs(wide) < 7.450580596923828e-09) {
+    return (float32)(wide - wide * wide * wide * 0.16666666666666666);
+  }
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.asinh_accurate(wide, &low, &bound);
+  return narrow_pair(high, low);
+}
+
+export fn f32_acosh(x: float32) -> float32 {
+  var bits: uint32 = __mtl_f32_bits(x);
+  if (bits - (uint32)0x3F800000 < (uint32)0x40000000) {
+    var wide: float64 = (float64)x;
+    var root: float64 = __mtl_sqrt(__mtl_fma(wide, wide, -1.0));
+    var y: float64 = 0.0;
+    if (bits < (uint32)0x3F800100) {
+      y = log_stages.log1p_coarse_series((wide - 1.0) + root);
+    } else {
+      y = log_stages.log_coarse(wide + root);
+    }
+    if (((__mtl_f64_bits(y) + 512) & 0x0FFFFFFF) > 1024) { return (float32)y; }
+  }
+  return acosh_slow(x);
+}
+
+@noinline fn acosh_slow(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  if (wide > 1.0 && wide <= 3.40282347e38) {
+    var t: float64 = wide - 1.0;
+    var y: float64 = log1p_coarse(t + __mtl_sqrt(t * (wide + 1.0)));
+    var found: bool = false;
+    var rounded: float32 = settle_coarse(y, &found);
+    if (found) { return rounded; }
+  }
+  return acosh_narrowed(x);
+}
+
+@noinline fn acosh_narrowed(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var wide: float64 = (float64)x;
+  if (wide < 1.0) { return not_a_number(); }
+  if (wide == 1.0) { return 0.0; }
+  if (is_inf(wide) != 0) { return x; }
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.acosh_accurate(wide, &low, &bound);
+  return narrow_pair(high, low);
+}
+
+export fn f32_atanh(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (size < 0x39800000) {
+    if (size == 0) { return x; }
+    return (float32)(wide + wide * wide * wide * 0.3333333333333333);
+  }
+  if (size >= 0x3F800000) { return atanh_slow(x); }
+  var y: float64 = 0.0;
+  if (size < 0x3E000000) {
+    var z: float64 = wide * wide;
+    var square: float64 = z * z;
+    var low: float64 = __mtl_fma(
+      square,
+      __mtl_fma(z, 0.14285714285714285, 0.2),
+      z * 0.3333333333333333
+    );
+    var high: float64 = __mtl_fma(
+      square,
+      __mtl_fma(
+        square,
+        0.058823529411764705,
+        __mtl_fma(z, 0.06666666666666667, 0.07692307692307693)
+      ),
+      __mtl_fma(z, 0.09090909090909091, 0.1111111111111111)
+    );
+    y = __mtl_fma(wide, __mtl_fma(square * square, high, low), wide);
+  } else {
+    y = 0.5 * log_stages.log_coarse((1.0 + wide) / (1.0 - wide));
+  }
+  if (((__mtl_f64_bits(y) + 128) & 0x0FFFFFFF) > 256) { return (float32)y; }
+  return atanh_slow(x);
+}
+
+@noinline fn atanh_slow(x: float32) -> float32 {
+  var a: float64 = fabs((float64)x);
+  if (a < 1.0 && a > 0.0) {
+    var y: float64 = 0.5 * log1p_coarse(2.0 * a / (1.0 - a));
+    var found: bool = false;
+    var rounded: float32 = settle_coarse(copysign(y, (float64)x), &found);
+    if (found) { return rounded; }
+  }
+  return atanh_narrowed(x);
+}
+
+@noinline fn atanh_narrowed(x: float32) -> float32 {
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (a > 1.0) { return not_a_number(); }
+  if (a == 1.0) { return (float32)(wide / 0.0); }
+  if (a < 3.725290298461914e-09) {
+    return (float32)(wide + wide * wide * wide * 0.3333333333333333);
+  }
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = hyper_stages.atanh_accurate(wide, &low, &bound);
+  return narrow_pair(high, low);
+}
+
+export fn f32_expm1(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (size < 0x33000000) {
+    if (size == 0) { return x; }
+    return (float32)(wide + wide * wide * 0.5);
+  }
+  var y: float64 = 0.0;
+  var slack: int64 = 64;
+  if (size < 0x3D000000) {
+    y = minus_one_small(wide);
+  } else {
+    if (!(wide > -103.0 && wide < 88.5)) { return expm1_slow(x); }
+    var shifted: float64 = __mtl_fma(wide, 184.6649652337873, 6755399441055744.0);
+    var steps: float64 = shifted - 6755399441055744.0;
+    var r: float64 = __mtl_fma(steps, -0.0054152123482253955, wide) +
+                     steps * 1.0082281460979481e-13;
+    y = exp_stages.exp_coarse_shifted(__mtl_f64_bits(shifted), r) - 1.0;
+    slack = 512;
+  }
+  if (((__mtl_f64_bits(y) + slack) & 0x0FFFFFFF) > 2 * slack) { return (float32)y; }
+  return expm1_slow(x);
+}
+
+@inline fn minus_one_small(t: float64) -> float64 {
+  var square: float64 = t * t;
+  var low: float64 = __mtl_fma(t, 0.16666666666666666, 0.5);
+  var middle: float64 = __mtl_fma(t, 0.008333333333333333, 0.041666666666666664);
+  var high: float64 = __mtl_fma(t, 1.984126984126984e-04, 0.001388888888888889);
+  high = __mtl_fma(square, 2.48015873015873e-05, high);
+  return __mtl_fma(square, __mtl_fma(square, __mtl_fma(square, high, middle), low), t);
+}
+
+@noinline fn expm1_slow(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  if (wide > -104.0 && wide < 89.0) {
+    var y: float64 = 0.0;
+    if (fabs(wide) < 0.5) {
+      y = wide + wide * wide * (0.5 + wide * (0.16666666666666666 + wide *
+                                (0.041666666666666664 + wide * (0.008333333333333333 + wide *
+                                 (0.001388888888888889 + wide * (1.984126984126984e-04 + wide *
+                                  (2.48015873015873e-05 + wide * (2.7557319223985893e-06 + wide *
+                                   (2.755731922398589e-07 + wide * (2.505210838544172e-08 + wide *
+                                    (2.08767569878681e-09 + wide * (1.6059043836821613e-10 +
+                                     wide * 1.1470745597729725e-11))))))))))));
+    } else {
+      y = exp_stages.exp_coarse(wide) - 1.0;
+    }
+    var found: bool = false;
+    var rounded: float32 = settle_coarse(y, &found);
+    if (found) { return rounded; }
+  }
+  return expm1_narrowed(x);
+}
+
+@noinline fn expm1_narrowed(x: float32) -> float32 {
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  if (wide > 89.0) { return (float32)(wide * 8.98846567431158e+307); }
+  if (wide < -40.0) { return (float32)(if (is_inf(wide) != 0) -1.0 else -1.0 + 1.0e-30); }
+  if (fabs(wide) < 5.551115123125783e-17) { return (float32)(wide + wide * wide * 0.5); }
+  var low: float64 = 0.0;
+  var bound: float64 = 0.0;
+  var high: float64 = exp_stages.expm1_accurate(wide, &low, &bound);
+  return narrow_pair(high, low);
+}
+
+export fn f32_log1p(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (size < 0x33000000) {
+    if (size == 0) { return x; }
+    return (float32)(wide - wide * wide * 0.5);
+  }
+  var y: float64 = 0.0;
+  if (size < 0x3C000000) {
+    y = log_stages.log1p_coarse_series(wide);
+  } else {
+    if (!(wide > -1.0 && size < 0x7F800000)) { return log1p_slow(x); }
+    y = log_stages.log_coarse(1.0 + wide);
+  }
+  if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  return log1p_slow(x);
+}
+
+@noinline fn log1p_slow(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  if (wide > -1.0 && wide <= 3.40282347e38) {
+    var found: bool = false;
+    var rounded: float32 = settle_coarse(log1p_coarse(wide), &found);
+    if (found) { return rounded; }
+  }
+  return log1p_narrowed(x);
+}
+
+@noinline fn log1p_narrowed(x: float32) -> float32 {
+  if (x != x || x == 0.0) { return x; }
+  var wide: float64 = (float64)x;
+  if (wide < -1.0) { return not_a_number(); }
+  if (wide == -1.0) { return f32_from_bits((uint32)0xFF800000); }
+  if (is_inf(wide) != 0) { return x; }
+  var a: float64 = fabs(wide);
+  if (a < 5.551115123125783e-17) { return (float32)(wide - wide * wide * 0.5); }
+  var low: float64 = 0.0;
+  var high: float64 = 0.0;
+  if (a < 0.0078125) {
+    high = log_stages.log_near_one_accurate(wide, &low);
+  } else {
+    high = log_stages.log1p(wide, 0.0, &low);
+  }
+  return narrow_pair(high, low);
+}
+
+export fn f32_log2p1(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (size - (uint32)0x01000000 < (uint32)0x3B000000) {
+    var y: float64 = log_stages.log1p_coarse_series(wide) * 1.4426950408889634;
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  } else if (size >= 0x3C000000 && wide > -1.0 && size < 0x7F800000) {
+    var y: float64 = log_stages.log2_coarse(1.0 + wide);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return log_base_one_plus_slow(x, false);
+}
+
+export fn f32_log10p1(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  if (size - (uint32)0x01800000 < (uint32)0x3A800000) {
+    var y: float64 = log_stages.log1p_coarse_series(wide) * 0.4342944819032518;
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  } else if (size >= 0x3C000000 && wide > -1.0 && size < 0x7F800000) {
+    var y: float64 = log_stages.log10_coarse(1.0 + wide);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return log_base_one_plus_slow(x, true);
+}
+
+@noinline fn log_base_one_plus_slow(x: float32, ten: bool) -> float32 {
+  var wide: float64 = (float64)x;
+  if (wide > -1.0 && wide <= 3.40282347e38) {
+    var y: float64 = log1p_coarse(wide) * (if (ten) 0.4342944819032518 else 1.4426950408889634);
+    var found: bool = false;
+    var rounded: float32 = settle(y, fabs(y) * 1.1368683772161603e-13, &found);
+    if (found) { return rounded; }
+  }
+  return log_base_one_plus_narrowed(x, ten);
+}
+
+@noinline fn log_base_one_plus_narrowed(x: float32, ten: bool) -> float32 {
+  var wide: float64 = (float64)x;
+  var rounded: float64 = if (ten) log10p1(wide) else log2p1(wide);
+  if (!float32_midpoint(rounded)) { return (float32)rounded; }
+  var factor: float64 = if (ten) 0.4342944819032518 else 1.4426950408889634;
+  var factor_low: float64 = if (ten) 1.098319650216765e-17 else 2.0355273740931033e-17;
+  var a: float64 = fabs(wide);
+  var log_low: float64 = 0.0;
+  var log_high: float64 = 0.0;
+  if (a < 5.551115123125783e-17) {
+    log_high = wide;
+    log_low = wide * wide * -0.5;
+  } else if (a < 0.0078125) {
+    log_high = log_stages.log_near_one_accurate(wide, &log_low);
+  } else {
+    log_high = log_stages.log1p(wide, 0.0, &log_low);
+  }
+  var low: float64 = 0.0;
+  var high: float64 = double_double.multiply(log_high, log_low, factor, factor_low, &low);
+  return narrow_pair(high, low);
+}
+
+const CUBE_ROOTS_OF_TWO: float64[3] = [1.0, 1.2599210498948732, 1.5874010519681994];
+
+export fn f32_cbrt(x: float32) -> float32 {
+  if ((__mtl_f32_bits(x) & 0x7FFFFFFF) - (uint32)1 < (uint32)0x7F7FFFFF) {
+    var wide: float64 = (float64)x;
+    var bits: int64 = __mtl_f64_bits(wide);
+    var biased: int64 = ((bits >> 52) & 0x7FF) - 723;
+    var third: int64 = (biased * 43691) >> 17;
+    var m: float64 = __mtl_f64_from_bits((bits & 0x000FFFFFFFFFFFFF) | 0x3FF0000000000000);
+    var square: float64 = m * m;
+    var seed: float64 = __mtl_fma(
+      square,
+      __mtl_fma(
+        square,
+        __mtl_fma(m, 0.0053485475331472975, -0.05038653887685619),
+        __mtl_fma(m, 0.20277722912266863, -0.46922871925931303)
+      ),
+      __mtl_fma(m, 0.8381600333921899, 0.47333067904957077)
+    );
+    var roots: float64* = &CUBE_ROOTS_OF_TWO[0];
+    var scale: float64 = __mtl_f64_from_bits(
+      ((third + 923) << 52) | (bits & (int64)0x8000000000000000)
+    );
+    seed = seed * roots[biased - 3 * third] * scale;
+    var cube: float64 = seed * seed * seed;
+    var y: float64 = seed * __mtl_fma(2.0, wide, cube) / __mtl_fma(2.0, cube, wide);
+    if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  }
+  return cbrt_slow(x);
+}
+
+@noinline fn cbrt_slow(x: float32) -> float32 {
+  return (float32)cbrt((float64)x);
+}
+
+export fn f32_atan2(y: float32, x: float32) -> float32 {
+  var y_size: float64 = fabs((float64)y);
+  var x_size: float64 = fabs((float64)x);
+  if (y_size > 0.0 && x_size > 0.0 && y_size <= 3.40282347e38 && x_size <= 3.40282347e38 &&
+      y_size >= x_size * 1.1754943508222875e-38) {
+    var angle: float64 = 0.0;
+    if (y_size > x_size) {
+      angle = 1.5707963267948966 - arc_stages.atan_ratio_coarse(x_size, y_size);
+    } else {
+      angle = arc_stages.atan_ratio_coarse(y_size, x_size);
+    }
+    if (x < 0.0) { angle = 3.141592653589793 - angle; }
+    var result: float64 = angle * sign_with((float64)y, 0x3FF0000000000000);
+    if (((__mtl_f64_bits(result) + 64) & 0x0FFFFFFF) > 128) { return (float32)result; }
+  }
+  return atan2_slow(y, x);
+}
+
+@noinline fn atan2_slow(y: float32, x: float32) -> float32 {
+  var y_size: float64 = fabs((float64)y);
+  var x_size: float64 = fabs((float64)x);
+  if (y_size > 0.0 && x_size > 0.0 && y_size <= 3.40282347e38 && x_size <= 3.40282347e38 &&
+      y_size >= x_size * 1.1754943508222875e-38) {
+    var angle: float64 = arc_stages.atan_coarse(y_size, x_size);
+    if (x < 0.0) { angle = 3.141592653589793 - angle; }
+    var found: bool = false;
+    var rounded: float32 = settle(
+      copysign(angle, (float64)y),
+      angle * 2.842170943040401e-14,
+      &found
+    );
+    if (found) { return rounded; }
+  }
+  return atan2_narrowed(y, x);
+}
+
+@noinline fn atan2_narrowed(y: float32, x: float32) -> float32 {
+  var wide: float64 = atan2((float64)y, (float64)x);
+  if (!float32_midpoint(wide)) { return (float32)wide; }
+  return narrow_side(wide, atan2_side((float64)y, (float64)x, fabs(wide)));
+}
+
+@noinline fn atan2_side(y: float64, x: float64, size: float64) -> int32 {
+  var y_size: float64 = fabs(y);
+  var x_size: float64 = fabs(x);
+  if (!(x < 0.0) && y_size < x_size * 3.725290298461914e-09) {
+    var product_error: float64 = 0.0;
+    var product: float64 = double_double.exact_product(size, x_size, &product_error);
+    var remainder: float64 = (y_size - product) - product_error;
+    return if (remainder > 0.0) 1 else -1;
+  }
+  var guess_low: float64 = 0.0;
+  var guess: float64 = arc_stages.atan_ratio_accurate(y_size, 0.0, x_size, 0.0, &guess_low);
+  return arc_stages.atan_ratio_side(y_size, x_size, guess, guess_low, x < 0.0, size);
+}
+
+export fn f32_atan2pi(y: float32, x: float32) -> float32 {
+  var y_size: float64 = fabs((float64)y);
+  var x_size: float64 = fabs((float64)x);
+  if (y_size > 0.0 && x_size > 0.0 && y_size <= 3.40282347e38 && x_size <= 3.40282347e38 &&
+      y_size >= x_size * 4.70197740328915e-38) {
+    var angle: float64 = 0.0;
+    if (y_size > x_size) {
+      angle = 1.5707963267948966 - arc_stages.atan_ratio_coarse(x_size, y_size);
+    } else {
+      angle = arc_stages.atan_ratio_coarse(y_size, x_size);
+    }
+    if (x < 0.0) { angle = 3.141592653589793 - angle; }
+    var result: float64 = angle * sign_with((float64)y, 0x3FD45F306DC9C883);
+    if (((__mtl_f64_bits(result) + 64) & 0x0FFFFFFF) > 128) { return (float32)result; }
+  }
+  return atan2pi_slow(y, x);
+}
+
+@noinline fn atan2pi_slow(y: float32, x: float32) -> float32 {
+  var y_size: float64 = fabs((float64)y);
+  var x_size: float64 = fabs((float64)x);
+  if (y_size > 0.0 && x_size > 0.0 && y_size <= 3.40282347e38 && x_size <= 3.40282347e38 &&
+      y_size >= x_size * 1.1754943508222875e-38) {
+    var angle: float64 = arc_stages.atan_coarse(y_size, x_size);
+    if (x < 0.0) { angle = 3.141592653589793 - angle; }
+    var turns: float64 = angle * 0.3183098861837907;
+    var found: bool = false;
+    var rounded: float32 = settle(
+      copysign(turns, (float64)y),
+      turns * 2.842170943040401e-14,
+      &found
+    );
+    if (found) { return rounded; }
+  }
+  return atan2pi_narrowed(y, x);
+}
+
+@noinline fn atan2pi_narrowed(y: float32, x: float32) -> float32 {
+  var rounded: float64 = atan2pi((float64)y, (float64)x);
+  if (!float32_midpoint(rounded)) { return (float32)rounded; }
+  var y_size: float64 = fabs((float64)y);
+  var x_size: float64 = fabs((float64)x);
+  var sign: float64 = copysign(1.0, (float64)y);
+  if (!(x < 0.0) && y_size < x_size * 3.725290298461914e-09) {
+    var ratio: float64 = y_size / x_size;
+    var rest: float64 = __mtl_fma(-ratio, x_size, y_size) / x_size;
+    return narrow_turns(ratio, rest - ratio * ratio * ratio * 0.3333333333333333, sign);
+  }
+  var angle_low: float64 = 0.0;
+  var angle: float64 = arc_stages.atan_ratio_accurate(y_size, 0.0, x_size, 0.0, &angle_low);
+  if (!(x < 0.0)) { return narrow_turns(angle, angle_low, sign); }
+  var sum_error: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(3.141592653589793, -angle, &sum_error);
+  return narrow_turns(sum, sum_error + (1.2246467991473532e-16 - angle_low), sign);
+}
+
+export fn f32_hypot(x: float32, y: float32) -> float32 {
+  var first: float64 = (float64)x;
+  var second: float64 = (float64)y;
+  var h: float64 = __mtl_sqrt(__mtl_fma(first, first, second * second));
+  if (h >= 1.1754943508222875e-38 && ((__mtl_f64_bits(h) + 64) & 0x0FFFFFFF) > 128) {
+    return (float32)h;
+  }
+  return hypot_slow(x, y);
+}
+
+@noinline fn hypot_slow(x: float32, y: float32) -> float32 {
+  var wide: float64 = hypot((float64)x, (float64)y);
+  if (!float32_midpoint(wide)) { return (float32)wide; }
+  var first: float64 = (float64)x * (float64)x;
+  var second: float64 = (float64)y * (float64)y;
+  var low: float64 = 0.0;
+  var sum: float64 = double_double.two_sum(first, second, &low);
+  var difference: float64 = (sum - wide * wide) + low;
+  return narrow_side(wide, if (difference > 0.0) 1 else if (difference < 0.0) -1 else 0);
+}
+
+@inline fn lgamma_stirling(x: float64) -> float64 {
+  var w: float64 = 1.0 / x;
+  var square: float64 = w * w;
+  var series: float64 = __mtl_fma(square, -0.0019175269175269176, 8.417508417508417e-04);
+  series = __mtl_fma(square, series, -5.952380952380953e-04);
+  series = __mtl_fma(square, series, 7.936507936507937e-04);
+  series = __mtl_fma(square, series, -0.002777777777777778);
+  series = w * __mtl_fma(square, series, 0.08333333333333333);
+  return __mtl_fma(x - 0.5, log_stages.log_coarse(x), -x) + (0.9189385332046728 + series);
+}
+
+@inline fn lgamma_right(x: float64) -> float64 {
+  if (x < 12.0) { return gamma_stages.lgamma_cell_coarse(x); }
+  return lgamma_stirling(x);
+}
+
+export fn f32_lgamma(x: float32) -> float32 {
+  var size: uint32 = __mtl_f32_bits(x) & 0x7FFFFFFF;
+  var wide: float64 = (float64)x;
+  var y: float64 = 0.0;
+  if (wide >= 0.5) {
+    if (size >= 0x7C000000) { return lgamma_slow(x); }
+    y = lgamma_right(wide);
+  } else if (wide > -0.5) {
+    if (size == 0) { return lgamma_slow(x); }
+    y = gamma_stages.lgamma_one_plus_coarse(wide) - log_stages.log_coarse(fabs(wide));
+  } else {
+    if (!(wide > -8388608.0)) { return lgamma_slow(x); }
+    var fraction: float64 = wide - (float64)(int64)wide;
+    if (fraction == 0.0) { return lgamma_slow(x); }
+    var f: float64 = if (fraction < -0.5) 1.0 + fraction else -fraction;
+    var k: int64 = 0;
+    var r: float64 = f * 3.141592653589793;
+    if (f >= 0.0078125) { r = turns_reduced(f, &k); }
+    var sine: float64 = trig_stages.sine_steps_coarse(k, r);
+    var log_sine: float64 = if (sine > 0.9921875) log_stages.log1p_coarse_series(sine - 1.0) else
+    log_stages.log_coarse(sine);
+    var other: float64 = lgamma_right(1.0 - wide);
+    y = 1.1447298858494002 - (log_sine + other);
+    if (fabs(y) * 8.0 < fabs(log_sine) + fabs(other) + 1.15) { return lgamma_slow(x); }
+  }
+  if (((__mtl_f64_bits(y) + 64) & 0x0FFFFFFF) > 128) { return (float32)y; }
+  return lgamma_slow(x);
+}
+
+@noinline fn lgamma_slow(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (a <= 3.40282347e38 && a != 0.0 && wide != 1.0 && wide != 2.0 &&
+      (wide > 0.0 || (a < 8388608.0 && wide != (float64)(int64)wide))) {
+    var low: float64 = 0.0;
+    var bound: float64 = 0.0;
+    var high: float64 = gamma_stages.lgamma_fast(wide, &low, &bound);
+    var y: float64 = high + low;
+    var found: bool = false;
+    var rounded: float32 = settle(y, bound + fabs(y) * 2.220446049250313e-16, &found);
+    if (found) { return rounded; }
+  }
+  return lgamma_narrowed(x);
+}
+
+@noinline fn lgamma_narrowed(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (a > 3.40282347e38 || a == 0.0) { return f32_from_bits((uint32)0x7F800000); }
+  if (wide == 1.0 || wide == 2.0) { return 0.0; }
+  if (wide < 0.0 && (a >= 8388608.0 || wide == (float64)(int64)wide)) {
+    return f32_from_bits((uint32)0x7F800000);
+  }
+  var low: float64 = 0.0;
+  var high: float64 = 0.0;
+  if (a < 7.888609052210118e-31) {
+    high = -log_stages.log(a, &low);
+    low = -low - 0.5772156649015329 * wide;
+  } else {
+    var bound: float64 = 0.0;
+    high = gamma_stages.lgamma_accurate(wide, &low, &bound);
+  }
+  return narrow_pair(high, low);
+}
+
+export fn f32_tgamma(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  if (wide > -33.0 && wide < 35.0 && (__mtl_f32_bits(x) & 0x7FFFFFFF) >= 0x00800000) {
+    var whole: int64 = (int64)wide;
+    if ((float64)whole > wide) { whole = whole - 1; }
+    var z: float64 = wide - (float64)whole + 2.0;
+    var count: int64 = whole - 2;
+    var factor: float64 = z;
+    var steps: int64 = count;
+    if (count < 0) {
+      factor = wide;
+      steps = -count;
+    }
+    var product: float64 = 1.0;
+    var other: float64 = 1.0;
+    while (steps >= 2) {
+      product = product * factor;
+      other = other * (factor + 1.0);
+      factor = factor + 2.0;
+      steps = steps - 2;
+    }
+    if (steps == 1) { product = product * factor; }
+    product = product * other;
+    var g: float64 = gamma_stages.gamma_cell_coarse(z);
+    var y: float64 = if (count >= 0) g * product else g / product;
+    if (((__mtl_f64_bits(y) + 256) & 0x0FFFFFFF) > 512) { return (float32)y; }
+  }
+  return tgamma_slow(x);
+}
+
+@noinline fn tgamma_slow(x: float32) -> float32 {
+  var wide: float64 = (float64)x;
+  var a: float64 = fabs(wide);
+  if (a >= 1.925929944387236e-34 && wide < 171.6243769563027 && wide > -184.0 &&
+      (wide > 0.0 || (a < 8388608.0 && wide != (float64)(int64)wide))) {
+    var low: float64 = 0.0;
+    var bound: float64 = 0.0;
+    var exponent: int32 = 0;
+    var high: float64 = 0.0;
+    if (a < 0.25) {
+      high = gamma_stages.tgamma_small(wide, &low, &bound);
+    } else {
+      high = gamma_stages.tgamma_fast(wide, &low, &bound, &exponent);
+    }
+    var scale: float64 = ldexp(1.0, exponent);
+    var y: float64 = (high + low) * scale;
+    var found: bool = false;
+    var rounded: float32 = settle(
+      y,
+      (bound + fabs(high + low) * 2.220446049250313e-16) * scale,
+      &found
+    );
+    if (found) { return rounded; }
+  }
+  return tgamma_narrowed(x);
+}
+
+@noinline fn tgamma_narrowed(x: float32) -> float32 {
+  if (x != x) { return x; }
+  var wide: float64 = (float64)x;
+  if (x == 0.0) { return (float32)(1.0 / wide); }
+  if (is_inf(wide) != 0) { return if (wide > 0.0) x else not_a_number(); }
+  var a: float64 = fabs(wide);
+  var whole: bool = a >= 8388608.0 || wide == (float64)(int64)wide;
+  if (wide < 0.0 && whole) { return not_a_number(); }
+  if (wide >= 171.6243769563027) { return (float32)(wide * 8.98846567431158e+307); }
+  if (whole && wide <= 23.0) {
+    var factorial: float64 = 1.0;
+    var k: float64 = 2.0;
+    while (k < wide) {
+      factorial = factorial * k;
+      k = k + 1.0;
+    }
+    return (float32)factorial;
+  }
+  if (wide <= -184.0) {
+    var floor_odd: bool = (((int64)wide - 1) & 1) != 0;
+    return (float32)((if (floor_odd) -1.0 else 1.0) * f64_from_bits(1) * 0.25);
+  }
+  if (a < 8.673617379884035e-19) {
+    return (float32)(1.0 / wide + (0.9890559953279725 * wide - 0.5772156649015329));
+  }
+  var low: float64 = 0.0;
+  var exponent: int32 = 0;
+  var sign: float64 = 1.0;
+  var bound: float64 = 0.0;
+  var fraction: float64 = gamma_stages.tgamma_accurate_parts(wide, &low, &exponent, &sign, &bound);
+  if (exponent < -1000) { return (float32)(sign * f64_from_bits(1) * 0.25); }
+  if (exponent > 200) { return (float32)(sign * 1.0e300); }
+  return narrow_scaled(fraction, low, exponent, sign);
+}
