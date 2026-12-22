@@ -6665,6 +6665,11 @@ static int ii_gpu_check_pointer_claim(IRInterpMachine *machine,
   return 1;
 }
 
+static int ii_is_kernel_lookup(const IRInstruction *insn) {
+  return insn->op == IR_OP_CALL && insn->text &&
+         strcmp(insn->text, "mtlc_gpu_kernel_handle") == 0;
+}
+
 static const char *ii_gpu_launch_kernel_name(IIFrame *frame,
                                              const IRInstruction *insn,
                                              size_t index) {
@@ -6678,9 +6683,7 @@ static const char *ii_gpu_launch_kernel_name(IIFrame *frame,
     const IRInstruction *producer = &frame->fn->instructions[i - 1];
     if (!producer->dest.name || strcmp(producer->dest.name, insn->lhs.name) != 0)
       continue;
-    if (producer->op == IR_OP_CALL && producer->text &&
-        strcmp(producer->text, "mtlc_gpu_kernel_handle") == 0 &&
-        producer->argument_count == 1 &&
+    if (ii_is_kernel_lookup(producer) && producer->argument_count == 1 &&
         producer->arguments[0].kind == IR_OPERAND_STRING)
       return producer->arguments[0].name;
     return NULL;
@@ -6954,8 +6957,7 @@ static int ii_call_extern(IRInterpMachine *machine, const IRInstruction *insn,
   if (machine->fuel != fuel_before) {
     buffers_before = machine->buffer_count;
   }
-  if (machine->num && handled == 0 && machine->status == IR_INTERP_OK &&
-      strcmp(insn->text, "mtlc_gpu_kernel_handle") != 0) {
+  if (machine->num && handled == 0 && machine->status == IR_INTERP_OK) {
     ii_misuse();
   }
   if (strncmp(insn->text, "mettle_string_", 14) != 0) {
@@ -6982,6 +6984,10 @@ static int ii_op_call(IRInterpMachine *machine, IIFrame *frame,
   if (strcmp(insn->text, "__mettle_prove") == 0 ||
       strcmp(insn->text, "__mettle_invariant") == 0) {
     return ii_check_prove(machine, frame, insn);
+  }
+  if (ii_is_kernel_lookup(insn)) {
+    IRInterpValue handle = ii_int_value(1);
+    return ii_store_dest(machine, frame, &insn->dest, &handle);
   }
   IRInterpValue call_args[32];
   size_t call_arg_count = insn->argument_count;
