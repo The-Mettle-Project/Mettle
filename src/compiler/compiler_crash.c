@@ -322,6 +322,9 @@ const char *mettle_compiler_ice_bundle_dir(void) {
       continue;
     }
     if (mettle_make_directory(g_ice_bundle_dir) != 0) {
+      if (mettle_path_exists(g_ice_bundle_dir)) {
+        continue;
+      }
       return NULL;
     }
     g_ice_bundle_state = 1;
