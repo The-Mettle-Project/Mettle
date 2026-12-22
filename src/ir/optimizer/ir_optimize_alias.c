@@ -42,13 +42,13 @@ typedef struct {
 
 static IRAliasFacts g_alias;
 
-static int alias_root_key(char *key, size_t size, const char *owner,
-                          const char *what) {
+static int alias_root_key(char *key, size_t size, const char *owner, const char *what) {
   size_t owner_length = strlen(owner);
   size_t what_length = strlen(what);
   if (owner_length + what_length + 1 >= size) {
     return 0;
   }
+
   memcpy(key, owner, owner_length);
   key[owner_length] = '#';
   memcpy(key + owner_length + 1, what, what_length + 1);
@@ -56,43 +56,50 @@ static int alias_root_key(char *key, size_t size, const char *owner,
 }
 
 static size_t alias_root_hash(const char *key) {
-  size_t hash = 2166136261u;
-  for (const unsigned char *p = (const unsigned char *)key; *p; p++) {
-    hash ^= *p;
-    hash *= 16777619u;
+  size_t hash = METTLE_FNV1A32_OFFSET_BASIS;
+  for (const unsigned char *cursor = (const unsigned char *)key; *cursor; cursor++) {
+    hash ^= *cursor;
+    hash *= METTLE_FNV1A32_PRIME;
   }
+
   return hash;
 }
 
 static int alias_root_find(const IRAliasFacts *facts, const char *key) {
   size_t mask = facts->root_slot_count - 1;
-  size_t at = 0;
+  size_t slot = 0;
+
   if (!facts->root_slots) {
-    for (size_t i = 0; i < facts->root_count; i++) {
-      if (strcmp(facts->root_names[i], key) == 0) {
-        return (int)i;
+    for (size_t root = 0; root < facts->root_count; root++) {
+      if (strcmp(facts->root_names[root], key) == 0) {
+        return (int)root;
       }
     }
+
     return -1;
   }
-  at = alias_root_hash(key) & mask;
-  while (facts->root_slots[at]) {
-    size_t i = facts->root_slots[at] - 1u;
-    if (strcmp(facts->root_names[i], key) == 0) {
-      return (int)i;
+
+  slot = alias_root_hash(key) & mask;
+  while (facts->root_slots[slot]) {
+    size_t root = facts->root_slots[slot] - 1u;
+    if (strcmp(facts->root_names[root], key) == 0) {
+      return (int)root;
     }
-    at = (at + 1) & mask;
+
+    slot = (slot + 1) & mask;
   }
+
   return -1;
 }
 
 static void alias_root_place(IRAliasFacts *facts, size_t root) {
   size_t mask = facts->root_slot_count - 1;
-  size_t at = alias_root_hash(facts->root_names[root]) & mask;
-  while (facts->root_slots[at]) {
-    at = (at + 1) & mask;
+  size_t slot = alias_root_hash(facts->root_names[root]) & mask;
+  while (facts->root_slots[slot]) {
+    slot = (slot + 1) & mask;
   }
-  facts->root_slots[at] = (uint32_t)(root + 1);
+
+  facts->root_slots[slot] = (uint32_t)(root + 1);
 }
 
 static void alias_root_index(IRAliasFacts *facts) {
@@ -101,18 +108,21 @@ static void alias_root_index(IRAliasFacts *facts) {
     alias_root_place(facts, root);
     return;
   }
+
   free(facts->root_slots);
   facts->root_slot_count = facts->root_slot_count ? facts->root_slot_count : 64;
   while (facts->root_count * 2 > facts->root_slot_count) {
     facts->root_slot_count *= 2;
   }
+
   facts->root_slots = calloc(facts->root_slot_count, sizeof(uint32_t));
   if (!facts->root_slots) {
     facts->root_slot_count = 0;
     return;
   }
-  for (size_t i = 0; i < facts->root_count; i++) {
-    alias_root_place(facts, i);
+
+  for (size_t placed = 0; placed < facts->root_count; placed++) {
+    alias_root_place(facts, placed);
   }
 }
 
@@ -123,9 +133,11 @@ static int alias_root_intern(IRAliasFacts *facts, const char *owner,
   if (!owner || !what) {
     return -1;
   }
+
   if (!alias_root_key(key, sizeof(key), owner, what)) {
     return -1;
   }
+
   found = alias_root_find(facts, key);
   if (found >= 0) {
     return found;
@@ -143,6 +155,7 @@ static int alias_root_intern(IRAliasFacts *facts, const char *owner,
   if (!facts->root_names[facts->root_count]) {
     return -1;
   }
+
   facts->root_count++;
   alias_root_index(facts);
   return (int)facts->root_count - 1;
@@ -1158,10 +1171,10 @@ static int alias_base_root_set(const IRFunction *function, const char *base,
   if (base[0] == '&') {
     int root = -1;
     char key[256];
-    if (!alias_root_key(key, sizeof(key),
-                        alias_symbol_owner(function, base + 1), base + 1)) {
+    if (!alias_root_key(key, sizeof(key), alias_symbol_owner(function, base + 1), base + 1)) {
       return 0;
     }
+
     root = alias_root_find(&g_alias, key);
     out->unknown = 0;
     out->count = 0;

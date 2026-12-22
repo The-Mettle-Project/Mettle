@@ -7,9 +7,9 @@
 static long long ir_prefetch_distance_override(void) {
   static MTLC_THREAD_LOCAL long long cached = -1;
   if (cached < 0) {
-    const char *env = getenv("METTLE_PREFETCH_DIST");
-    long long v = env && *env ? atoll(env) : 0;
-    cached = v >= 1 && v <= 4096 ? v : 0;
+    const char *setting = getenv("METTLE_PREFETCH_DIST");
+    long long distance = setting && *setting ? atoll(setting) : 0;
+    cached = distance >= 1 && distance <= 4096 ? distance : 0;
   }
   return cached > 0 ? cached : -1;
 }
@@ -142,10 +142,10 @@ static int ir_prefetch_interior_load_uses_iv(const IRFunction *function,
 }
 
 static char *ir_prefetch_temp_name(void) {
-  char buf[128];
+  char name[128];
   char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
-  snprintf(buf, sizeof(buf), ".pf%s", mettle_function_job_tag(tag));
-  return mettle_strdup(buf);
+  snprintf(name, sizeof(name), ".pf%s", mettle_function_job_tag(tag));
+  return mettle_strdup(name);
 }
 
 static const char *ir_prefetch_emit_clone(IRInstructionVector *vec,
@@ -355,8 +355,7 @@ static int ir_prefetch_plan_loop(const IRFunction *function,
   distance = ir_prefetch_distance_for_loop(function, loc);
   ahead = ir_prefetch_temp_name();
   cond = ir_prefetch_temp_name();
-  snprintf(skip_label, sizeof(skip_label), "ir_pf_skip_%s",
-           mettle_function_job_tag(tag));
+  snprintf(skip_label, sizeof(skip_label), "ir_pf_skip_%s", mettle_function_job_tag(tag));
   ok = ahead && cond &&
        ir_pf_emit_ahead(seq, loc, ahead, loop.iv, distance) &&
        ir_pf_emit_in_range(seq, loc, cond, ahead, compare) &&

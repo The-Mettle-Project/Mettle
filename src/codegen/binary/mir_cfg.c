@@ -883,10 +883,12 @@ int mir_cfg_build_shape(MirCfg *cfg, const MirFunction *fn) {
   if (fn->insn_count == 0 || fn->vreg_count == 0) {
     return 0;
   }
+
   if (!mir_cfg_split_blocks(cfg) || !mir_cfg_build_edges(cfg)) {
     mir_cfg_free(cfg);
     return 0;
   }
+
   return 1;
 }
 

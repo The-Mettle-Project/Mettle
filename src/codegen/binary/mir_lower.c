@@ -1803,8 +1803,8 @@ int mir_route_global_call_results(CodeGenerator *generator,
     if (!global || !global->type || !global->type->name) {
       continue;
     }
-    snprintf(local_name, sizeof(local_name), "__global_ret_%s",
-             mettle_function_job_tag(tag));
+
+    snprintf(local_name, sizeof(local_name), "__global_ret_%s", mettle_function_job_tag(tag));
     assign.op = IR_OP_ASSIGN;
     assign.location = in->location;
     assign.dest = ir_operand_symbol(in->dest.name);
@@ -12716,6 +12716,7 @@ static size_t mir_loop_reg_pressure(const MirFunction *fn, size_t lo,
 static size_t mir_const_hoist_pressure_cap(MirRegClass rclass) {
   static MTLC_THREAD_LOCAL long gp = -2;
   static MTLC_THREAD_LOCAL long xmm = -2;
+
   if (gp == -2) {
     const char *spec = getenv("METTLE_CONST_HOIST_GP");
     gp = spec ? atol(spec) : 8;

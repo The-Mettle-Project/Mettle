@@ -34,8 +34,10 @@ typedef ptrdiff_t ssize_t;
 #define MTLC_THREAD_LOCAL __thread
 #endif
 
-#define METTLE_FNV1A_OFFSET_BASIS ((size_t)1469598103934665603ULL)
-#define METTLE_FNV1A_PRIME        ((size_t)1099511628211ULL)
+#define METTLE_FNV1A_OFFSET_BASIS   ((size_t)1469598103934665603ULL)
+#define METTLE_FNV1A_PRIME          ((size_t)1099511628211ULL)
+#define METTLE_FNV1A32_OFFSET_BASIS 2166136261u
+#define METTLE_FNV1A32_PRIME        16777619u
 
 typedef struct {
   int read;

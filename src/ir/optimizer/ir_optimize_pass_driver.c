@@ -152,6 +152,7 @@ static int ir_pass_trace_enabled(void) {
 static const char *ir_dump_passes_function(void) {
   static MTLC_THREAD_LOCAL int fetched = 0;
   static MTLC_THREAD_LOCAL const char *spec = NULL;
+
   if (!fetched) {
     const char *raw = getenv("METTLE_DUMP_IR_PASSES");
     spec = (raw && raw[0] != '\0') ? raw : NULL;
@@ -438,12 +439,13 @@ int ir_pass_is_skipped(IROptPassId pass_id) {
 }
 
 static int ir_no_simd_enabled(void) {
-  static MTLC_THREAD_LOCAL int v = -1;
-  if (v < 0) {
-    const char *e = getenv("METTLE_NO_SIMD");
-    v = (e && e[0] && !(e[0] == '0' && e[1] == '\0')) ? 1 : 0;
+  static MTLC_THREAD_LOCAL int cached = -1;
+  if (cached < 0) {
+    const char *setting = getenv("METTLE_NO_SIMD");
+    cached = (setting && setting[0] && !(setting[0] == '0' && setting[1] == '\0')) ? 1 : 0;
   }
-  return v;
+
+  return cached;
 }
 
 static int ir_pass_is_vectorizer(const char *name) {
@@ -461,12 +463,13 @@ static int ir_pass_rewrites_whole_loop(const char *name) {
 }
 
 static int ir_no_slp_enabled(void) {
-  static MTLC_THREAD_LOCAL int v = -1;
-  if (v < 0) {
-    const char *e = getenv("NO_SLP");
-    v = (e && e[0] && !(e[0] == '0' && e[1] == '\0')) ? 1 : 0;
+  static MTLC_THREAD_LOCAL int cached = -1;
+  if (cached < 0) {
+    const char *setting = getenv("NO_SLP");
+    cached = (setting && setting[0] && !(setting[0] == '0' && setting[1] == '\0')) ? 1 : 0;
   }
-  return v;
+
+  return cached;
 }
 
 static int ir_pass_is_slp(const char *name) {
@@ -524,6 +527,7 @@ static int ir_run_named_pass(IRFunction *function, const IROptNamedPass *pass,
   if (!pass || !pass->name || !pass->run) {
     return 0;
   }
+
   mettle_function_jobs_checkpoint();
 
   if (ir_no_simd_enabled() && ir_pass_is_vectorizer(pass->name)) {

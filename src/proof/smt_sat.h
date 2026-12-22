@@ -29,7 +29,7 @@ typedef struct {
 
 void sat_freeze(SatSolver *s, uint32_t var);
 void sat_set_preprocess(SatSolver *s, int enabled);
-void sat_set_lazy_collect(SatSolver *s, int enabled);
+void sat_set_lazy_collect(SatSolver *solver, int enabled);
 void sat_set_propagation_limit(SatSolver *s, uint64_t limit);
 int sat_propagation_limit_reached(const SatSolver *s);
 

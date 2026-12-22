@@ -1288,30 +1288,33 @@ static uint32_t mir_ra_insn_busy_mask(const MirInst *in) {
   if (in->op == MIR_INLINE_ASM) {
     return 0xffffu;
   }
-  uint32_t m = 0;
+
+  uint32_t mask = 0;
   const MirOperand *fixed[3] = {&in->dst, &in->a, &in->b};
-  for (int f = 0; f < 3; f++) {
-    if (fixed[f]->kind == MIR_OPK_PHYS && fixed[f]->rclass == MIR_RC_GP &&
-        fixed[f]->phys >= 0 && fixed[f]->phys < 16) {
-      m |= 1u << (unsigned)fixed[f]->phys;
+  for (int index = 0; index < 3; index++) {
+    if (fixed[index]->kind == MIR_OPK_PHYS && fixed[index]->rclass == MIR_RC_GP &&
+        fixed[index]->phys >= 0 && fixed[index]->phys < 16) {
+      mask |= 1u << (unsigned)fixed[index]->phys;
     }
   }
+
   if (in->op == MIR_IR_KERNEL) {
     const MirKernelAux *aux = (const MirKernelAux *)in->aux;
-    const MirIrKernel *kernel = aux ? mir_ir_kernel_at(aux->kernel_index)
-                                    : NULL;
+    const MirIrKernel *kernel = aux ? mir_ir_kernel_at(aux->kernel_index) : NULL;
     if (kernel) {
-      m |= kernel->gp_clobbers & 0xffffu;
+      mask |= kernel->gp_clobbers & 0xffffu;
     }
   }
-  for (int r = 0; r < 16; r++) {
-    uint32_t bit = 1u << (unsigned)r;
-    if (!(m & bit) && mir_reg_is_pinned((BinaryGpRegister)r) &&
-        mir_inst_pins_reg(in, (BinaryGpRegister)r)) {
-      m |= bit;
+
+  for (int reg = 0; reg < 16; reg++) {
+    uint32_t bit = 1u << (unsigned)reg;
+    if (!(mask & bit) && mir_reg_is_pinned((BinaryGpRegister)reg) &&
+        mir_inst_pins_reg(in, (BinaryGpRegister)reg)) {
+      mask |= bit;
     }
   }
-  return m;
+
+  return mask;
 }
 
 static void mir_ra_facts_free(MirRaFacts *facts) {
@@ -1493,6 +1496,7 @@ static int mir_ra_facts_build(MirRaFacts *facts, MirFunction *fn) {
   MirCfgCursor cur;
   MirRaScan scan;
   static MTLC_THREAD_LOCAL int interval_only = -1;
+
   memset(facts, 0, sizeof(*facts));
   if (interval_only < 0) {
     interval_only = mettle_env_flag("METTLE_INTERVAL_INTERFERENCE");

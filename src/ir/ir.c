@@ -953,9 +953,8 @@ MTLC_THREAD_LOCAL uint64_t g_ir_operand_writes = 1;
 static uint64_t g_ir_operand_write_threads;
 
 void ir_operand_writes_enter_thread(void) {
-  uint64_t number =
-      __atomic_add_fetch(&g_ir_operand_write_threads, 1u, __ATOMIC_RELAXED);
-  g_ir_operand_writes = (number << 40) + 1u;
+  uint64_t thread_number = __atomic_add_fetch(&g_ir_operand_write_threads, 1u, __ATOMIC_RELAXED);
+  g_ir_operand_writes = (thread_number << 40) + 1u;
 }
 
 void ir_operand_writes_leave_stage(void) {
@@ -2324,9 +2323,10 @@ void ir_program_destroy(IRProgram *program) {
   }
   ir_symbol_index_invalidate(program);
   ir_type_index_invalidate(program);
-  for (size_t k = 0; k < program->dead_function_count; k++) {
-    ir_function_destroy(program->dead_functions[k]);
+  for (size_t index = 0; index < program->dead_function_count; index++) {
+    ir_function_destroy(program->dead_functions[index]);
   }
+
   free(program->dead_functions);
   for (size_t k = 0; k < program->alias_global_count; k++) {
     mettle_free_string((char *)program->alias_globals[k]);
@@ -7358,10 +7358,11 @@ static MTLC_THREAD_LOCAL size_t g_ir_declaration_map_next;
 void ir_thread_caches_release(void) {
   ir_type_index_reset();
   ir_symbol_index_reset();
-  for (size_t i = 0; i < IR_DECLARATION_MAP_SLOTS; i++) {
-    free(g_ir_declaration_maps[i].buckets);
-    memset(&g_ir_declaration_maps[i], 0, sizeof(g_ir_declaration_maps[i]));
+  for (size_t index = 0; index < IR_DECLARATION_MAP_SLOTS; index++) {
+    free(g_ir_declaration_maps[index].buckets);
+    memset(&g_ir_declaration_maps[index], 0, sizeof(g_ir_declaration_maps[index]));
   }
+
   g_ir_declaration_map_next = 0;
 }
 
@@ -7675,11 +7676,9 @@ int ir_program_embed_device_image(IRProgram *program, const char *image,
   return 1;
 }
 
-static void ir_program_keep_dead_function(IRProgram *program,
-                                          IRFunction *function) {
+static void ir_program_keep_dead_function(IRProgram *program, IRFunction *function) {
   IRFunction **grown =
-      realloc(program->dead_functions,
-              (program->dead_function_count + 1u) * sizeof(IRFunction *));
+      realloc(program->dead_functions, (program->dead_function_count + 1u) * sizeof(IRFunction *));
   if (grown) {
     program->dead_functions = grown;
     program->dead_functions[program->dead_function_count++] = function;

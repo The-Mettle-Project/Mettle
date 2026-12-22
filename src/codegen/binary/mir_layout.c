@@ -175,20 +175,22 @@ static int mir_succ_edges(const MirCfg *cfg, int b) {
   return n;
 }
 
-static int mir_layout_edge_probabilities(MirLayout *l) {
-  const MirCfg *cfg = l->cfg;
+static int mir_layout_edge_probabilities(MirLayout *layout) {
+  const MirCfg *cfg = layout->cfg;
   size_t total = cfg->edge_count ? cfg->edge_count : 1u;
-  l->edge_probability = (double *)malloc(total * sizeof(double));
-  if (!l->edge_probability) {
+  layout->edge_probability = (double *)malloc(total * sizeof(double));
+  if (!layout->edge_probability) {
     return 0;
   }
-  for (size_t b = 0; b < cfg->block_count; b++) {
-    int n = mir_succ_edges(cfg, (int)b);
-    for (int e = cfg->blocks[b].succ_head; e >= 0; e = cfg->edge_next[e]) {
-      l->edge_probability[e] =
-          mir_edge_probability(l, (int)b, cfg->edge_to[e], n);
+
+  for (size_t block = 0; block < cfg->block_count; block++) {
+    int successor_count = mir_succ_edges(cfg, (int)block);
+    for (int edge = cfg->blocks[block].succ_head; edge >= 0; edge = cfg->edge_next[edge]) {
+      layout->edge_probability[edge] =
+          mir_edge_probability(layout, (int)block, cfg->edge_to[edge], successor_count);
     }
   }
+
   return 1;
 }
 
@@ -342,6 +344,8 @@ static int mir_layout_order_chains(MirLayout *l) {
   return 1;
 }
 
+#define MIR_BLOCK_LABEL_SIZE 128
+
 static const char *mir_layout_label_of(MirLayout *l, MirFunction *fn, int b) {
   char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
   const MirInst *first = &fn->insns[l->cfg->blocks[b].start];
@@ -352,11 +356,13 @@ static const char *mir_layout_label_of(MirLayout *l, MirFunction *fn, int b) {
   if (l->labels[b]) {
     return l->labels[b];
   }
-  name = (char *)malloc(128);
+
+  name = (char *)malloc(MIR_BLOCK_LABEL_SIZE);
   if (!name) {
     return NULL;
   }
-  snprintf(name, 128, ".mir_block_%s", mettle_function_job_tag(tag));
+
+  snprintf(name, MIR_BLOCK_LABEL_SIZE, ".mir_block_%s", mettle_function_job_tag(tag));
   if (!mir_function_own_aux(fn, name)) {
     return NULL;
   }
@@ -575,6 +581,7 @@ void mir_place_blocks(MirFunction *fn) {
     mir_layout_probabilities(&l);
     ok = mir_layout_edge_probabilities(&l);
   }
+
   if (ok) {
     mir_layout_frequencies(&l);
     ok = mir_layout_collect_edges(&l);

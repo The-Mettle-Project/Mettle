@@ -84,9 +84,8 @@ static int ir_name_map_find(const IRNameMap *map, const char *from) {
     size_t b = mettle_fnv1a_hash(from) & (map->bucket_count - 1);
     while (map->buckets[b]) {
       size_t i = map->buckets[b] - 1;
-      if (map->items[i].from == from ||
-          (map->items[i].from && map->items[i].from[0] == from[0] &&
-           strcmp(map->items[i].from, from) == 0)) {
+      if (map->items[i].from == from || (map->items[i].from && map->items[i].from[0] == from[0] &&
+                                         strcmp(map->items[i].from, from) == 0)) {
         return (int)i;
       }
       b = (b + 1) & (map->bucket_count - 1);
@@ -202,17 +201,18 @@ char *ir_make_inline_name(const char *prefix, const char *kind,
   size_t kind_length = strlen(kind);
   size_t base_length = strlen(base);
   char *name = malloc(prefix_length + kind_length + base_length + 3);
-  char *at = name;
+  char *cursor = name;
   if (!name) {
     return NULL;
   }
-  memcpy(at, prefix, prefix_length);
-  at += prefix_length;
-  *at++ = '_';
-  memcpy(at, kind, kind_length);
-  at += kind_length;
-  *at++ = '_';
-  memcpy(at, base, base_length + 1);
+
+  memcpy(cursor, prefix, prefix_length);
+  cursor += prefix_length;
+  *cursor++ = '_';
+  memcpy(cursor, kind, kind_length);
+  cursor += kind_length;
+  *cursor++ = '_';
+  memcpy(cursor, base, base_length + 1);
   return name;
 }
 
@@ -235,6 +235,7 @@ const char *ir_name_map_get_or_create(IRNameMap *map, const char *from,
   if (!ok) {
     return NULL;
   }
+
   if (map->count == before + 1) {
     return map->items[before].to;
   }
@@ -975,23 +976,30 @@ IRProgram *ir_optimize_get_program(void) {
   return g_ir_optimize_program;
 }
 
-static int ir_tvm_fill_empty(IRTempValueMap *map, const char **names,
-                             size_t count, const IROperand *value) {
+static int ir_tvm_fill_empty(
+    IRTempValueMap *map,
+    const char **names,
+    size_t count,
+    const IROperand *value
+) {
   if (map->capacity < count) {
     size_t new_capacity = map->capacity == 0 ? 16 : map->capacity;
     IRTempValueEntry *new_items = NULL;
     while (new_capacity < count) {
       new_capacity *= 2;
     }
+
     new_items = realloc(map->items, new_capacity * sizeof(IRTempValueEntry));
     if (!new_items) {
       return 0;
     }
+
     map->items = new_items;
     map->capacity = new_capacity;
   }
-  for (size_t i = 0; i < count; i++) {
-    char *name_copy = ir_name_share(names[i]);
+
+  for (size_t index = 0; index < count; index++) {
+    char *name_copy = ir_name_share(names[index]);
     IROperand cloned = ir_operand_none();
     if (!name_copy || !ir_operand_clone(value, &cloned)) {
       mettle_free_string(name_copy);
@@ -999,11 +1007,13 @@ static int ir_tvm_fill_empty(IRTempValueMap *map, const char **names,
       ir_temp_value_map_reindex(map);
       return 0;
     }
-    map->items[i].name = name_copy;
-    map->items[i].value = cloned;
-    map->count = i + 1;
-    ir_tvm_vsym_note_value(map, &map->items[i].value, 1);
+
+    map->items[index].name = name_copy;
+    map->items[index].value = cloned;
+    map->count = index + 1;
+    ir_tvm_vsym_note_value(map, &map->items[index].value, 1);
   }
+
   ir_temp_value_map_reindex(map);
   return 1;
 }
@@ -1018,6 +1028,7 @@ static int ir_addr_taken_seed_module_globals(IRTempValueMap *set,
   if (set->count == 0 && p->alias_global_count > 0) {
     return ir_tvm_fill_empty(set, p->alias_globals, p->alias_global_count, one);
   }
+
   for (size_t k = 0; k < p->alias_global_count; k++) {
     if (!ir_temp_value_map_set(set, p->alias_globals[k], one)) {
       return 0;
@@ -1196,19 +1207,23 @@ int ir_temp_value_map_clone(IRTempValueMap *dest,
   if (src->count == 0) {
     return 1;
   }
+
   if (dest->capacity < src->count) {
     size_t new_capacity = dest->capacity == 0 ? 16 : dest->capacity;
     IRTempValueEntry *new_items = NULL;
     while (new_capacity < src->count) {
       new_capacity *= 2;
     }
+
     new_items = realloc(dest->items, new_capacity * sizeof(IRTempValueEntry));
     if (!new_items) {
       return 0;
     }
+
     dest->items = new_items;
     dest->capacity = new_capacity;
   }
+
   for (size_t i = 0; i < src->count; i++) {
     char *name_copy = ir_name_share(src->items[i].name);
     IROperand cloned = ir_operand_none();
@@ -1218,17 +1233,18 @@ int ir_temp_value_map_clone(IRTempValueMap *dest,
       ir_temp_value_map_reindex(dest);
       return 0;
     }
+
     dest->items[i].name = name_copy;
     dest->items[i].value = cloned;
     dest->count = i + 1;
     ir_tvm_vsym_note_value(dest, &dest->items[i].value, 1);
   }
+
   ir_temp_value_map_reindex(dest);
   return 1;
 }
 
-int ir_temp_value_map_intersect(IRTempValueMap *dest,
-                                const IRTempValueMap *other, int *changed) {
+int ir_temp_value_map_intersect(IRTempValueMap *dest, const IRTempValueMap *other, int *changed) {
   if (!dest || !other) {
     return 0;
   }

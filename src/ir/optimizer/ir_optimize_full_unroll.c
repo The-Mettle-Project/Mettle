@@ -36,7 +36,9 @@ static MTLC_THREAD_LOCAL int g_device_code;
 
 void ir_optimize_set_device_code(int enabled) { g_device_code = enabled; }
 
-int ir_optimize_device_code(void) { return g_device_code; }
+int ir_optimize_device_code(void) {
+  return g_device_code;
+}
 
 static int ir_fu_is_branch(const IRInstruction *in) {
   return in->op == IR_OP_JUMP || in->op == IR_OP_BRANCH_ZERO ||
@@ -705,8 +707,7 @@ static const char *ir_fu_copy_declares(const IRInstruction *in,
   return in->dest.name;
 }
 
-static char *ir_fu_suffixed(const char *name, const char *serial,
-                            long long copy) {
+static char *ir_fu_suffixed(const char *name, const char *serial, long long copy) {
   size_t len = strlen(name) + METTLE_FUNCTION_JOB_TAG_SIZE + 32;
   char *out = (char *)malloc(len);
   if (out) {

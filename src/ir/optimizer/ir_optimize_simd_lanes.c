@@ -82,9 +82,10 @@ static MTLC_THREAD_LOCAL size_t g_lane_verdict_count;
 static MTLC_THREAD_LOCAL size_t g_lane_verdict_capacity;
 
 void ir_simd_lane_verdicts_release(void) {
-  for (size_t i = 0; i < g_lane_verdict_count; i++) {
-    free(g_lane_verdicts[i].fn);
+  for (size_t index = 0; index < g_lane_verdict_count; index++) {
+    free(g_lane_verdicts[index].fn);
   }
+
   free(g_lane_verdicts);
   g_lane_verdicts = NULL;
   g_lane_verdict_count = 0;

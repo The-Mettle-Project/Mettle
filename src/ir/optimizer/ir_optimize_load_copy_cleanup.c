@@ -74,9 +74,11 @@ static int ir_cleanup_label_is_loop_header(const char *label) {
   if (!label) {
     return 0;
   }
+
   if (mettle_text_find(label, "ir_for_cond_") != NULL) {
     return 1;
   }
+
   return mettle_text_find(label, "ir_while_") != NULL &&
          mettle_text_find(label, "ir_while_end_") == NULL;
 }
@@ -803,8 +805,8 @@ int ir_hoist_column_bases_pass(IRFunction *function, int *changed) {
         if (!ptr_type) {
           continue;
         }
-        snprintf(base_name, sizeof(base_name), "__cbase_%s",
-                 mettle_function_job_tag(tag));
+
+        snprintf(base_name, sizeof(base_name), "__cbase_%s", mettle_function_job_tag(tag));
         decl.op = IR_OP_DECLARE_LOCAL;
         decl.dest = ir_operand_symbol(base_name);
         decl.text = mettle_strdup(ptr_type);
@@ -905,8 +907,9 @@ int ir_hoist_load_bases_pass(IRFunction *function, int *changed) {
         }
         continue;
       }
-      if (snprintf(base_name, sizeof(base_name), "__lbase_%s",
-                   mettle_function_job_tag(tag)) >= (int)sizeof(base_name)) {
+
+      if (snprintf(base_name, sizeof(base_name), "__lbase_%s", mettle_function_job_tag(tag)) >=
+          (int)sizeof(base_name)) {
         continue;
       }
       decl.op = IR_OP_DECLARE_LOCAL;
@@ -2179,10 +2182,14 @@ static int ir_row_emit_row_add(IRRowPass *pass, size_t *at, size_t *inserted,
                        add.text && add.dest.name && add.lhs.name);
 }
 
-static int ir_row_emit_declarations(IRRowPass *pass, size_t *at,
-                                    size_t *inserted, size_t count,
-                                    char row_names[][128],
-                                    char ptr_types[][64]) {
+static int ir_row_emit_declarations(
+    IRRowPass *pass,
+    size_t *at,
+    size_t *inserted,
+    size_t count,
+    char row_names[][128],
+    char ptr_types[][64]
+) {
   for (size_t c = 0; c < count; c++) {
     IRInstruction decl = {0};
 
@@ -2567,6 +2574,7 @@ static int ir_row_merge_rewrite_use(IRFunction *function, size_t at,
   if (displacement == 0) {
     return use->lhs.name != NULL;
   }
+
   snprintf(raw, sizeof(raw), "__rowraw_%s", mettle_function_job_tag(tag));
   shift.op = IR_OP_BINARY;
   shift.location = use->location;
@@ -3130,8 +3138,7 @@ static int ir_accum_match_arm(const IRFunction *function, size_t header,
   return 1;
 }
 
-static int ir_accum_scale_addend(IRFunction *function, const IRAccumArm *arm,
-                                 const char *cond) {
+static int ir_accum_scale_addend(IRFunction *function, const IRAccumArm *arm, const char *cond) {
   IRInstruction *add = &function->instructions[arm->add_index];
   char product[128];
   char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
@@ -3164,9 +3171,14 @@ static int ir_accum_scale_addend(IRFunction *function, const IRAccumArm *arm,
   return 1;
 }
 
-static int ir_accum_rewrite_arm(IRFunction *function, size_t branch_index,
-                                const IRAccumArm *arm, const char *cond,
-                                size_t rematerialize_at, int *changed) {
+static int ir_accum_rewrite_arm(
+    IRFunction *function,
+    size_t branch_index,
+    const IRAccumArm *arm,
+    const char *cond,
+    size_t rematerialize_at,
+    int *changed
+) {
   IRInstruction *add = &function->instructions[arm->add_index];
   int addend_is_one =
       add->rhs.kind == IR_OPERAND_INT && add->rhs.int_value == 1;
@@ -3264,8 +3276,8 @@ int ir_if_convert_accumulate_pass(IRFunction *function, int *changed) {
       if (!ir_accum_match_arm(function, header, latch, i, &arm)) {
         continue;
       }
-      if (!ir_accum_rewrite_arm(function, i, &arm, cond, rematerialize_at,
-                                changed)) {
+
+      if (!ir_accum_rewrite_arm(function, i, &arm, cond, rematerialize_at, changed)) {
         return 0;
       }
       i = arm.end_label;
@@ -4071,8 +4083,8 @@ int ir_guard_loop_and_hoist_load_pass(IRFunction *function, int *changed) {
     if (pick == (size_t)-1) {
       continue;
     }
-    snprintf(guard_name, sizeof(guard_name), "__lguard_%s",
-             mettle_function_job_tag(tag));
+
+    snprintf(guard_name, sizeof(guard_name), "__lguard_%s", mettle_function_job_tag(tag));
     if (!ir_guard_emit(function, header, pick, guard_name)) {
       return 0;
     }

@@ -12,7 +12,7 @@
 
 struct BinaryDeferred;
 
-typedef struct CodeGenerator {
+typedef struct {
   DebugInfo *debug_info;
   int current_label_id;
   char *current_function_name;

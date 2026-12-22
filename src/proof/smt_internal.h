@@ -219,8 +219,7 @@ void smt_model_init(SmtModel *m);
 void smt_model_free(SmtModel *m);
 void smt_model_set(SmtModel *m, SmtTerm var, const SmtBits *value);
 const SmtBits *smt_model_get(const SmtModel *m, SmtTerm var);
-SmtResult smt_interval_check(SmtCtx *ctx, SmtTerm formula, int refute,
-                             SmtModel *witness);
+SmtResult smt_interval_check(SmtCtx *ctx, SmtTerm formula, int refute, SmtModel *witness);
 SmtArrayModel *smt_model_array(SmtModel *m, SmtTerm var);
 SmtFuncModel *smt_model_func(SmtModel *m, SmtFunc f);
 void smt_model_array_put(SmtArrayModel *a, const SmtBits *index,

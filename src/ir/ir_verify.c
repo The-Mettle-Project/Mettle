@@ -1869,27 +1869,37 @@ IRVerifyRewriteVerdict ir_verify_check_rewrite_guarded(
 }
 
 static IRVerifyRewriteVerdict irv_check_rewrite_probed(
-    IRProgram *program, IRFunction *function, const IRVerifySnapshot *snapshot,
-    IRFunction *guard, int *guard_hits, const long long *probes,
-    int probe_count, char *why, size_t why_capacity, char *counterexample,
-    size_t cex_capacity, char *skip_reason, size_t skip_capacity);
+    IRProgram *program,
+    IRFunction *function,
+    const IRVerifySnapshot *snapshot,
+    IRFunction *guard,
+    int *guard_hits,
+    const long long *probes,
+    int probe_count,
+    char *why,
+    size_t why_capacity,
+    char *counterexample,
+    size_t cex_capacity,
+    char *skip_reason,
+    size_t skip_capacity
+);
 
 static int irv_calls_in(const IRInstruction *instructions, size_t count) {
-  for (size_t i = 0; i < count; i++) {
-    IROpcode op = instructions[i].op;
-    if (op == IR_OP_CALL || op == IR_OP_CALL_INDIRECT ||
-        op == IR_OP_GPU_LAUNCH) {
+  for (size_t index = 0; index < count; index++) {
+    IROpcode opcode = instructions[index].op;
+    if (opcode == IR_OP_CALL || opcode == IR_OP_CALL_INDIRECT || opcode == IR_OP_GPU_LAUNCH) {
       return 1;
     }
   }
+
   return 0;
 }
 
-static int irv_calls_out(const IRFunction *function,
-                         const IRVerifySnapshot *snapshot) {
+static int irv_calls_out(const IRFunction *function, const IRVerifySnapshot *snapshot) {
   if (!function || !snapshot) {
     return 1;
   }
+
   return irv_calls_in(function->instructions, function->instruction_count) ||
          irv_calls_in(snapshot->instructions, snapshot->instruction_count);
 }
@@ -1904,20 +1914,44 @@ IRVerifyRewriteVerdict ir_verify_check_rewrite_probed(
   if (alone) {
     mettle_function_jobs_exclusive_begin();
   }
+
   verdict = irv_check_rewrite_probed(
-      program, function, snapshot, guard, guard_hits, probes, probe_count, why,
-      why_capacity, counterexample, cex_capacity, skip_reason, skip_capacity);
+      program,
+      function,
+      snapshot,
+      guard,
+      guard_hits,
+      probes,
+      probe_count,
+      why,
+      why_capacity,
+      counterexample,
+      cex_capacity,
+      skip_reason,
+      skip_capacity
+  );
   if (alone) {
     mettle_function_jobs_exclusive_end();
   }
+
   return verdict;
 }
 
 static IRVerifyRewriteVerdict irv_check_rewrite_probed(
-    IRProgram *program, IRFunction *function, const IRVerifySnapshot *snapshot,
-    IRFunction *guard, int *guard_hits, const long long *probes,
-    int probe_count, char *why, size_t why_capacity, char *counterexample,
-    size_t cex_capacity, char *skip_reason, size_t skip_capacity) {
+    IRProgram *program,
+    IRFunction *function,
+    const IRVerifySnapshot *snapshot,
+    IRFunction *guard,
+    int *guard_hits,
+    const long long *probes,
+    int probe_count,
+    char *why,
+    size_t why_capacity,
+    char *counterexample,
+    size_t cex_capacity,
+    char *skip_reason,
+    size_t skip_capacity
+) {
   if (guard_hits) {
     *guard_hits = 0;
   }

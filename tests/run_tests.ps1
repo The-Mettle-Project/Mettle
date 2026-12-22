@@ -23746,38 +23746,57 @@ else {
 $total++
 try {
   if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+
   $jobRuns = @(
     @{ name = "in order"; set = @{ METTLE_JOBS = "1" } },
     @{ name = "shuffled"; set = @{ METTLE_JOBS = "1"; METTLE_JOB_ORDER = "shuffle:7" } },
     @{ name = "three threads"; set = @{ METTLE_JOBS = "3"; METTLE_JOBS_MIN_WORK = "0" } }
   )
+  $jobSources = @(
+    "tests/_mid.mettle",
+    "tests/test_std_websocket.mettle",
+    "tests/test_std_http_stream.mettle"
+  )
   $jobFlags = @(@("--release"), @("--release", "-s"), @("-s"))
-  foreach ($src in @("tests/_mid.mettle", "tests/test_std_websocket.mettle",
-                         "tests/test_std_http_stream.mettle")) {
-    $obj = Join-Path $tmpDir "function_jobs.o"
+  $jobObject = Join-Path $tmpDir "function_jobs.o"
+
+  foreach ($source in $jobSources) {
     foreach ($flags in $jobFlags) {
+      $label = "$source ($($flags -join ' '))"
       $wantHash = $null
       $wantText = $null
+
       foreach ($run in $jobRuns) {
-        foreach ($key in $run.set.Keys) { Set-Item -Path ("Env:" + $key) -Value $run.set[$key] }
-        $text = & $CompilerPath @flags --emit-obj $src -o $obj 2>&1 | Out-String
+        foreach ($key in $run.set.Keys) {
+          Set-Item -Path ("Env:" + $key) -Value $run.set[$key]
+        }
+
+        $text = & $CompilerPath @flags --emit-obj $source -o $jobObject 2>&1 | Out-String
         $code = $LASTEXITCODE
-        foreach ($key in $run.set.Keys) { Remove-Item -Path ("Env:" + $key) -ErrorAction SilentlyContinue }
-        if ($code -ne 0) { throw "$src ($($flags -join ' '), $($run.name)) failed: $text" }
-        $hash = (Get-FileHash -Algorithm SHA256 -Path $obj).Hash
+
+        foreach ($key in $run.set.Keys) {
+          Remove-Item -Path ("Env:" + $key) -ErrorAction SilentlyContinue
+        }
+
+        if ($code -ne 0) {
+          throw "${label}: the build run $($run.name) failed: $text"
+        }
+
+        $hash = (Get-FileHash -Algorithm SHA256 -Path $jobObject).Hash
         if ($null -eq $wantHash) {
           $wantHash = $hash
           $wantText = $text
         }
         elseif ($hash -ne $wantHash) {
-          throw "$src ($($flags -join ' ')): the object built $($run.name) differs from the one built in order"
+          throw "${label}: the object built $($run.name) differs from the one built in order"
         }
         elseif ($text -ne $wantText) {
-          throw "$src ($($flags -join ' ')): the messages printed $($run.name) differ from the ones printed in order"
+          throw "${label}: the messages printed $($run.name) differ from the ones in order"
         }
       }
     }
   }
+
   Write-CaseResult -Name "function_jobs_same_output" -Passed $true
 }
 catch {

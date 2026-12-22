@@ -4,7 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-struct CodeGenerator;
+#define BINARY_JOB_LABEL_MARK '\001'
+#define BINARY_JOB_LABEL_SIZE 96
 
 typedef enum {
   BINARY_DEFERRED_EXTERNAL,
@@ -36,16 +37,10 @@ typedef struct BinaryDeferred {
   size_t capacity;
 } BinaryDeferred;
 
-#define BINARY_JOB_LABEL_MARK '\001'
-#define BINARY_JOB_LABEL_SIZE 96
-
-BinaryDeferredItem *binary_deferred_add(BinaryDeferred *deferred,
-                                        BinaryDeferredKind kind);
+BinaryDeferredItem *binary_deferred_add(BinaryDeferred *deferred, BinaryDeferredKind kind);
 int binary_deferred_set(char **slot, const char *text);
-int binary_deferred_set_bytes(BinaryDeferredItem *item, const char *bytes,
-                              size_t byte_count);
+int binary_deferred_set_bytes(BinaryDeferredItem *item, const char *bytes, size_t byte_count);
 void binary_deferred_destroy(BinaryDeferred *deferred);
-const char *binary_job_label_resolve(const char *name, int base, char *buffer,
-                                     size_t buffer_size);
+const char *binary_job_label_resolve(const char *name, int base, char *buffer, size_t buffer_size);
 
 #endif

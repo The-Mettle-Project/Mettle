@@ -43,7 +43,9 @@ static MTLC_THREAD_LOCAL IRProgram *g_explain_program = NULL;
 
 void ir_explain_set_program(IRProgram *program) { g_explain_program = program; }
 
-IRProgram *ir_explain_program(void) { return g_explain_program; }
+IRProgram *ir_explain_program(void) {
+  return g_explain_program;
+}
 
 void ir_explain_forget_program(const IRProgram *program) {
   if (g_explain_program == program) {

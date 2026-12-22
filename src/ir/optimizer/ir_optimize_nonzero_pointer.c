@@ -8,7 +8,9 @@ static MTLC_THREAD_LOCAL int g_ir_nonzero_pointers = 0;
 
 void ir_optimize_set_nonzero_pointers(int on) { g_ir_nonzero_pointers = on; }
 
-int ir_optimize_nonzero_pointers(void) { return g_ir_nonzero_pointers; }
+int ir_optimize_nonzero_pointers(void) {
+  return g_ir_nonzero_pointers;
+}
 
 static int ir_nz_named(const IROperand *op) {
   return (op->kind == IR_OPERAND_TEMP || op->kind == IR_OPERAND_SYMBOL) &&

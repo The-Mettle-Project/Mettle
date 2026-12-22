@@ -3988,8 +3988,8 @@ static __thread MtHeapKept mt_heap_kept[MT_HEAP_KEPT];
 static __thread mt_u32 mt_heap_kept_next;
 static __thread mt_u32 mt_heap_allocs_local;
 static __thread mt_u32 mt_heap_frees_local;
-static const mt_u16 mt_heap_batch_size[MT_HEAP_CACHED] = {
-    256, 256, 128, 128, 64, 32, 16, 8, 8, 4, 4, 2, 2, 2, 2, 2};
+static const mt_u16 mt_heap_batch_size[MT_HEAP_CACHED] =
+    {256, 256, 128, 128, 64, 32, 16, 8, 8, 4, 4, 2, 2, 2, 2, 2};
 #else
 #define MT_HEAP_CACHED 9
 typedef struct MtHeapBin {
@@ -4428,9 +4428,10 @@ static void mt_heap_flush_bins(void) {
       bin->count = 0;
     }
   }
+
 #if defined(MT_HEAP_KEPT)
-  for (int i = 0; i < MT_HEAP_KEPT; i++) {
-    MtHeapKept *kept = &mt_heap_kept[i];
+  for (int index = 0; index < MT_HEAP_KEPT; index++) {
+    MtHeapKept *kept = &mt_heap_kept[index];
     if (kept->base) {
       mt_heap_unmap(kept->base, kept->bytes);
       kept->base = MT_NULL;
@@ -4444,14 +4445,14 @@ static void mt_heap_flush_bins(void) {
 #if defined(MT_HEAP_KEPT)
 static void *mt_heap_large_reuse(mt_size bytes) {
   MtHeapKept *best = MT_NULL;
-  for (int i = 0; i < MT_HEAP_KEPT; i++) {
-    MtHeapKept *kept = &mt_heap_kept[i];
-    if (kept->base && kept->bytes >= bytes &&
-        kept->bytes - bytes <= bytes / 2 &&
+  for (int index = 0; index < MT_HEAP_KEPT; index++) {
+    MtHeapKept *kept = &mt_heap_kept[index];
+    if (kept->base && kept->bytes >= bytes && kept->bytes - bytes <= bytes / 2 &&
         (!best || kept->bytes < best->bytes)) {
       best = kept;
     }
   }
+
   if (best) {
     char *base = best->base;
     int owned;
@@ -4464,6 +4465,7 @@ static void *mt_heap_large_reuse(mt_size bytes) {
       return base;
     }
   }
+
   return MT_NULL;
 }
 
@@ -4472,14 +4474,16 @@ static void mt_heap_large_release(void *memory, mt_size bytes) {
     MtHeapKept *slot = MT_NULL;
     char *evicted;
     mt_size evicted_bytes;
-    for (int i = 0; i < MT_HEAP_KEPT && !slot; i++) {
-      if (!mt_heap_kept[i].base) {
-        slot = &mt_heap_kept[i];
+    for (int index = 0; index < MT_HEAP_KEPT && !slot; index++) {
+      if (!mt_heap_kept[index].base) {
+        slot = &mt_heap_kept[index];
       }
     }
+
     if (!slot) {
       slot = &mt_heap_kept[mt_heap_kept_next++ % MT_HEAP_KEPT];
     }
+
     evicted = slot->base;
     evicted_bytes = slot->bytes;
     slot->base = (char *)memory;
@@ -4487,9 +4491,11 @@ static void mt_heap_large_release(void *memory, mt_size bytes) {
     if (!evicted) {
       return;
     }
+
     memory = evicted;
     bytes = evicted_bytes;
   }
+
   mt_heap_unmap(memory, bytes);
 }
 #endif
@@ -4612,6 +4618,7 @@ static void *mt_heap_large_kept(mt_size size, int *reused) {
       return kept;
     }
   }
+
   return mt_heap_large(size);
 }
 #endif
@@ -4646,6 +4653,7 @@ void *calloc(mt_size count, mt_size size) {
     if (large && reused) {
       memset(large, 0, total);
     }
+
     return large;
 #else
     return mt_heap_large(total);
@@ -6316,6 +6324,8 @@ typedef struct {
   mt_size capacity;
 } MtlcHostCapture;
 
+#define MT_CAPTURE_HEADER_BYTES 5u
+
 static __thread MtlcHostCapture *mt_capture;
 
 static int mt_capture_take(MtFile *file, const void *buffer, mt_size bytes) {
@@ -6326,29 +6336,32 @@ static int mt_capture_take(MtFile *file, const void *buffer, mt_size bytes) {
   if (!capture || (file != &mt_stdout_file && file != &mt_stderr_file)) {
     return 0;
   }
-  need = capture->size + bytes + 5u;
+
+  need = capture->size + bytes + MT_CAPTURE_HEADER_BYTES;
   if (need > capture->capacity) {
     mt_size capacity = capture->capacity ? capture->capacity * 2u : 256u;
     char *grown;
     if (capacity < need) {
       capacity = need;
     }
+
     grown = (char *)realloc(capture->data, capacity);
     if (!grown) {
       return 0;
     }
+
     capture->data = grown;
     capture->capacity = capacity;
   }
+
   capture->data[capture->size] = file == &mt_stdout_file ? 1 : 2;
   memcpy(capture->data + capture->size + 1u, &length, 4u);
-  memcpy(capture->data + capture->size + 5u, buffer, bytes);
+  memcpy(capture->data + capture->size + MT_CAPTURE_HEADER_BYTES, buffer, bytes);
   capture->size = need;
   return 1;
 }
 
-static mt_ssize mt_stream_write(MtFile *file, const void *buffer,
-                                mt_size bytes);
+static mt_ssize mt_stream_write(MtFile *file, const void *buffer, mt_size bytes);
 
 void mtlc_host_capture_begin(MtlcHostCapture *capture) {
   mt_capture = capture;
@@ -6359,23 +6372,25 @@ void mtlc_host_capture_end(void) {
 }
 
 void mtlc_host_capture_replay(MtlcHostCapture *capture) {
-  mt_size at = 0;
+  mt_size offset = 0;
   MtlcHostCapture *held = mt_capture;
 
   mt_capture = MT_NULL;
-  while (capture && at + 5u <= capture->size) {
+  while (capture && offset + MT_CAPTURE_HEADER_BYTES <= capture->size) {
     mt_u32 length = 0;
-    MtFile *file = capture->data[at] == 1 ? &mt_stdout_file : &mt_stderr_file;
-    memcpy(&length, capture->data + at + 1u, 4u);
-    (void)mt_stream_write(file, capture->data + at + 5u, length);
-    at += 5u + length;
+    MtFile *file = capture->data[offset] == 1 ? &mt_stdout_file : &mt_stderr_file;
+    memcpy(&length, capture->data + offset + 1u, 4u);
+    (void)mt_stream_write(file, capture->data + offset + MT_CAPTURE_HEADER_BYTES, length);
+    offset += MT_CAPTURE_HEADER_BYTES + length;
   }
+
   if (capture) {
     free(capture->data);
     capture->data = MT_NULL;
     capture->size = 0;
     capture->capacity = 0;
   }
+
   mt_capture = held == capture ? MT_NULL : held;
 }
 
@@ -6560,8 +6575,8 @@ char *fgets(char *buffer, int size, void *stream) {
 
 int fflush(void *stream) {
 #if defined(MTLC_HOST_PREFIX_H) && !defined(_WIN32) && !defined(MT_HOSTED)
-  if (mt_capture && (!stream || stream == (void *)&mt_stdout_file ||
-                     stream == (void *)&mt_stderr_file)) {
+  if (mt_capture &&
+      (!stream || stream == (void *)&mt_stdout_file || stream == (void *)&mt_stderr_file)) {
     return 0;
   }
 #endif

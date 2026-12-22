@@ -246,6 +246,7 @@ static int elf_order_relocations(
   if (emitter->relocation_count == 0) {
     return 1;
   }
+
   size_t *start = calloc(content_count + 1u, sizeof(size_t));
   size_t *order = malloc(emitter->relocation_count * sizeof(size_t));
   *out_start = start;
@@ -254,16 +255,20 @@ static int elf_order_relocations(
     binary_emitter_record_error(emitter, "Out of memory preparing ELF tables");
     return 0;
   }
-  for (size_t i = 0; i < content_count; i++) {
-    start[i + 1u] = start[i] + reloc_counts[i];
+
+  for (size_t section = 0; section < content_count; section++) {
+    start[section + 1u] = start[section] + reloc_counts[section];
   }
-  for (size_t r = 0; r < emitter->relocation_count; r++) {
-    size_t section = emitter->relocations[r].section_index;
-    order[start[section]++] = r;
+
+  for (size_t index = 0; index < emitter->relocation_count; index++) {
+    size_t section = emitter->relocations[index].section_index;
+    order[start[section]++] = index;
   }
-  for (size_t i = content_count; i > 0; i--) {
-    start[i] = start[i - 1u];
+
+  for (size_t section = content_count; section > 0; section--) {
+    start[section] = start[section - 1u];
   }
+
   start[0] = 0;
   return 1;
 }
@@ -331,12 +336,7 @@ int binary_emitter_write_elf_object_file(BinaryEmitter *emitter,
     reloc_counts[reloc->section_index]++;
   }
 
-  if (!elf_order_relocations(
-          emitter,
-          reloc_counts,
-          &reloc_start,
-          &reloc_order
-      )) {
+  if (!elf_order_relocations(emitter, reloc_counts, &reloc_start, &reloc_order)) {
     goto cleanup;
   }
 
@@ -660,8 +660,9 @@ int binary_emitter_write_elf_object_file(BinaryEmitter *emitter,
       goto write_error;
     }
     written = header->offset;
-    for (size_t k = reloc_start[i]; k < reloc_start[i] + reloc_counts[i]; k++) {
-      const BinaryRelocation *reloc = &emitter->relocations[reloc_order[k]];
+    for (size_t position = reloc_start[i]; position < reloc_start[i] + reloc_counts[i];
+         position++) {
+      const BinaryRelocation *reloc = &emitter->relocations[reloc_order[position]];
       uint32_t type = 0;
       int64_t implicit_addend = 0;
       if (!elf_map_relocation(emitter->target_format, reloc->kind, &type,

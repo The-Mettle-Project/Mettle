@@ -536,9 +536,11 @@ int code_generator_binary_collect_symbol_aliases( CodeGenerator *generator, Bina
 int code_generator_binary_context_add_saved_register( BinaryFunctionContext *context, BinaryGpRegister reg);
 int code_generator_binary_context_add_saved_xmm_register( BinaryFunctionContext *context, BinaryXmmRegister reg);
 int code_generator_binary_declare_external_symbol( CodeGenerator *generator, const char *symbol_name);
-int code_generator_binary_replay_deferred(CodeGenerator *generator,
-                                          const BinaryDeferred *deferred,
-                                          int label_base);
+int code_generator_binary_replay_deferred(
+    CodeGenerator *generator,
+    const BinaryDeferred *deferred,
+    int label_base
+);
 int code_generator_binary_emit_count_word_starts( CodeGenerator *generator, BinaryFunctionContext *context, const IRInstruction *instruction);
 int code_generator_binary_emit_cstring_literal_address( CodeGenerator *generator, BinaryFunctionContext *context, const char *value, BinaryGpRegister target_register);
 int code_generator_binary_emit_destination_store( CodeGenerator *generator, BinaryFunctionContext *context, const IROperand *destination, BinaryGpRegister source_register);
@@ -574,9 +576,13 @@ int code_generator_binary_emit_runtime_location_marker(
 int code_generator_binary_record_debug_label_export(
     BinaryFunctionContext *context, const char *name, size_t offset);
 int code_generator_binary_export_debug_symbols(
-    CodeGenerator *generator, BinaryFunctionContext *context,
-    size_t text_section, size_t function_offset, size_t end_offset,
-    int label_base);
+    CodeGenerator *generator,
+    BinaryFunctionContext *context,
+    size_t text_section,
+    size_t function_offset,
+    size_t end_offset,
+    int label_base
+);
 int code_generator_binary_emit_rep_movsb( CodeGenerator *generator, BinaryFunctionContext *context, BinaryGpRegister src_addr_reg, BinaryGpRegister dst_addr_reg, size_t size);
 int code_generator_binary_emit_rep_movsq( CodeGenerator *generator, BinaryFunctionContext *context, BinaryGpRegister src_addr_reg, BinaryGpRegister dst_addr_reg, size_t qword_count);
 int code_generator_binary_emit_runtime_trap_call( CodeGenerator *generator, BinaryFunctionContext *context, const IRInstruction *instruction);

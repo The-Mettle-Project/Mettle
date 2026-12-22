@@ -2198,6 +2198,7 @@ static IROperand msf_temp(IRFunction *function, MsfGuard *g) {
   IROperand out = ir_operand_none();
   char name[128];
   char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
+
   (void)function;
   snprintf(name, sizeof(name), ".ovl%s", mettle_function_job_tag(tag));
   out = ir_operand_temp(name);

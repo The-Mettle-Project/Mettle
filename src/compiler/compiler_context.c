@@ -67,22 +67,23 @@ static void mettle_compiler_context_unlock(void) {
   __atomic_store_n(&g_compiler_context_lock, 0, __ATOMIC_RELEASE);
 }
 
-static MTLC_THREAD_LOCAL MettleCompilerContext *g_compiler_context_mine;
+static MTLC_THREAD_LOCAL MettleCompilerContext *g_compiler_thread_context;
 
 static MettleCompilerContext *mettle_compiler_ctx_storage(void) {
   unsigned long thread_id = 0;
   MettleCompilerContextSlot *free_slot = NULL;
 
-  if (g_compiler_context_mine) {
-    return g_compiler_context_mine;
+  if (g_compiler_thread_context) {
+    return g_compiler_thread_context;
   }
+
   thread_id = (unsigned long)mettle_thread_current_id();
   mettle_compiler_context_lock();
   for (size_t i = 0; i < METTLE_COMPILER_CONTEXT_SLOT_COUNT; i++) {
     MettleCompilerContextSlot *slot = &g_compiler_context_slots[i];
     if (slot->used && slot->thread_id == thread_id) {
       mettle_compiler_context_unlock();
-      g_compiler_context_mine = &slot->context;
+      g_compiler_thread_context = &slot->context;
       return &slot->context;
     }
     if (!slot->used && !free_slot) {
@@ -100,7 +101,7 @@ static MettleCompilerContext *mettle_compiler_ctx_storage(void) {
   free_slot->context.phase = METTLE_COMPILER_PHASE_UNKNOWN;
   free_slot->context.ir_instruction_index = IR_INSTRUCTION_INDEX_NONE;
   mettle_compiler_context_unlock();
-  g_compiler_context_mine = &free_slot->context;
+  g_compiler_thread_context = &free_slot->context;
   return &free_slot->context;
 }
 #endif
@@ -108,14 +109,15 @@ static MettleCompilerContext *mettle_compiler_ctx_storage(void) {
 void mettle_compiler_ctx_release(void) {
 #if !defined(_WIN32) && !defined(_WIN64)
   mettle_compiler_context_lock();
-  for (size_t i = 0; i < METTLE_COMPILER_CONTEXT_SLOT_COUNT; i++) {
-    MettleCompilerContextSlot *slot = &g_compiler_context_slots[i];
-    if (slot->used && &slot->context == g_compiler_context_mine) {
+  for (size_t index = 0; index < METTLE_COMPILER_CONTEXT_SLOT_COUNT; index++) {
+    MettleCompilerContextSlot *slot = &g_compiler_context_slots[index];
+    if (slot->used && &slot->context == g_compiler_thread_context) {
       slot->used = 0;
     }
   }
+
   mettle_compiler_context_unlock();
-  g_compiler_context_mine = NULL;
+  g_compiler_thread_context = NULL;
 #endif
 }
 

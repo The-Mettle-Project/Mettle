@@ -1020,6 +1020,7 @@ static int ir_sroa_round(IRFunction *function, int *changed,
     }
     ir_sroa_sort_slots(recs[r].slots, recs[r].slot_count);
   }
+
   static MTLC_THREAD_LOCAL int sroa_debug = -1;
   if (sroa_debug < 0) {
     sroa_debug = mettle_env_flag("METTLE_SROA_DEBUG");

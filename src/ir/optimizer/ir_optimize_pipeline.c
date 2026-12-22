@@ -72,6 +72,7 @@ static int ir_or_chain_library_pass(IRFunction *function, int *changed) {
   if (run < 3) {
     return 1;
   }
+
   mettle_function_jobs_lock_parked(&g_ir_builtin_library_lock);
   int ok = g_ir_builtin_library("or_chain_bitset", function, changed);
   mettle_function_jobs_unlock(&g_ir_builtin_library_lock);
@@ -1058,12 +1059,12 @@ static void ir_stage_job_run(void *context, size_t index) {
   if (function && function->rewrite_role) {
     return;
   }
+
   ir_set_current_function_context(function);
   mettle_function_job_enter(jobs->stage, index);
   IRVerifySnapshot *snapshot = ir_verify_stage_begin(function);
   int ok = jobs->run(function);
-  ok = ir_verify_stage_end(function, snapshot, "optimizer stage", jobs->run) &&
-       ok;
+  ok = ir_verify_stage_end(function, snapshot, "optimizer stage", jobs->run) && ok;
   mettle_function_job_leave();
   jobs->ok[index] = ok ? 1 : 0;
   if (jobs->report) {
@@ -1104,6 +1105,7 @@ void *ir_optimize_ambient_snapshot(void) {
   if (ambient) {
     ir_stage_ambient_capture(ambient);
   }
+
   return ambient;
 }
 
@@ -1113,7 +1115,7 @@ void ir_optimize_ambient_adopt(const void *snapshot) {
   }
 }
 
-static void ir_stage_job_thread(void *context) {
+static void ir_stage_job_enter(void *context) {
   IRStageJobs *jobs = context;
   ir_stage_ambient_apply(&jobs->ambient);
   ir_operand_writes_enter_thread();
@@ -1133,22 +1135,30 @@ static void ir_stage_job_leave(void *context) {
 
 static int ir_stage_checks_requested(void) {
   static const char *const names[] = {
-      "METTLE_ANALYSIS_STATS", "METTLE_SSA_STATS",   "METTLE_VALUE_IDS",
-      "METTLE_IR_STRUCT",      "METTLE_CACHE_AUDIT", "METTLE_CFG_AUDIT",
-      "METTLE_PHI_AUDIT",      "METTLE_VERIFY_FACTS"};
-  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
-    const char *value = getenv(names[i]);
+      "METTLE_ANALYSIS_STATS",
+      "METTLE_SSA_STATS",
+      "METTLE_VALUE_IDS",
+      "METTLE_IR_STRUCT",
+      "METTLE_CACHE_AUDIT",
+      "METTLE_CFG_AUDIT",
+      "METTLE_PHI_AUDIT",
+      "METTLE_VERIFY_FACTS"
+  };
+
+  for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+    const char *value = getenv(names[index]);
     if (value && value[0] != '\0') {
       return 1;
     }
   }
+
   return 0;
 }
 
 static int ir_stage_needs_order(void) {
   return ir_explain_enabled() || ir_verify_enabled() || ir_pgo_enabled() ||
-         ir_time_functions_enabled() || ir_pass_driver_needs_order() ||
-         ir_user_rewrite_active() || ir_stage_checks_requested();
+         ir_time_functions_enabled() || ir_pass_driver_needs_order() || ir_user_rewrite_active() ||
+         ir_stage_checks_requested();
 }
 
 static void ir_stage_report(const IRStageJobs *jobs, size_t count) {
@@ -1158,27 +1168,36 @@ static void ir_stage_report(const IRStageJobs *jobs, size_t count) {
   size_t tiny_count = 0;
   const char *slowest_name = NULL;
 
-  for (size_t i = 0; i < count; i++) {
-    const IRFunction *function = jobs->program->functions[i];
-    double took = jobs->took[i];
+  for (size_t index = 0; index < count; index++) {
+    const IRFunction *function = jobs->program->functions[index];
+    double took = jobs->took[index];
     if (!function || function->rewrite_role) {
       continue;
     }
+
     total += took;
     if (function->instruction_count < 64) {
       tiny_ms += took;
       tiny_count++;
     }
+
     if (took > slowest) {
       slowest = took;
       slowest_name = function->name;
     }
   }
-  fprintf(stderr,
-          "-- stage over %zu functions: %.1f ms total, slowest %.1f ms (%s); "
-          "%zu under 64 instructions cost %.1f ms --\n",
-          jobs->program->function_count, total, slowest,
-          slowest_name ? slowest_name : "?", tiny_count, tiny_ms);
+
+  fprintf(
+      stderr,
+      "-- stage over %zu functions: %.1f ms total, slowest %.1f ms (%s); "
+      "%zu under 64 instructions cost %.1f ms --\n",
+      jobs->program->function_count,
+      total,
+      slowest,
+      slowest_name ? slowest_name : "?",
+      tiny_count,
+      tiny_ms
+  );
 }
 
 static void ir_stage_fill_lazy_tables(IRProgram *program) {
@@ -1186,7 +1205,9 @@ static void ir_stage_fill_lazy_tables(IRProgram *program) {
 }
 
 static int ir_run_program_stage_for_each_function(
-    IRProgram *program, int (*run)(IRFunction *function)) {
+    IRProgram *program,
+    int (*run)(IRFunction *function)
+) {
   size_t count = program->function_count;
   IRStageJobs stage = {0};
   MettleFunctionJobs jobs = {0};
@@ -1201,15 +1222,16 @@ static int ir_run_program_stage_for_each_function(
   stage.ok = calloc(count + 1u, 1);
   stage.took = calloc(count + 1u, sizeof(double));
   if (sizes && stage.ok && stage.took) {
-    for (size_t i = 0; i < count; i++) {
-      const IRFunction *function = program->functions[i];
-      sizes[i] = function ? function->instruction_count : 0u;
+    for (size_t index = 0; index < count; index++) {
+      const IRFunction *function = program->functions[index];
+      sizes[index] = function ? function->instruction_count : 0u;
     }
+
     jobs.count = count;
     jobs.sizes = sizes;
     jobs.run = ir_stage_job_run;
     jobs.finish = ir_stage_job_finish;
-    jobs.enter_thread = ir_stage_job_thread;
+    jobs.enter_thread = ir_stage_job_enter;
     jobs.leave_thread = ir_stage_job_leave;
     jobs.context = &stage;
     jobs.in_order = ir_stage_needs_order();
@@ -1219,10 +1241,12 @@ static int ir_run_program_stage_for_each_function(
     if (program->function_count != count) {
       mettle_compiler_ice("the function list changed inside a function stage");
     }
+
     if (ok && stage.report) {
       ir_stage_report(&stage, count);
     }
   }
+
   free(stage.took);
   free(stage.ok);
   free(sizes);

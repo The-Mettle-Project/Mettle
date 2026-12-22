@@ -87,11 +87,11 @@ static void string_intern_unlock(void) {
 
 static StringInternTable *string_intern_table_create(size_t bucket_count) {
   StringInternTable *table =
-      calloc(1, sizeof(StringInternTable) +
-                    bucket_count * sizeof(StringInternEntry *));
+      calloc(1, sizeof(StringInternTable) + bucket_count * sizeof(StringInternEntry *));
   if (table) {
     table->bucket_count = bucket_count;
   }
+
   return table;
 }
 
@@ -104,6 +104,7 @@ static int string_intern_init(void) {
   if (g_string_intern_table) {
     return 1;
   }
+
   table = string_intern_table_create(STRING_INTERN_INITIAL_BUCKETS);
   if (!table) {
     return 0;
@@ -118,19 +119,19 @@ static size_t string_intern_range_slot(uintptr_t key) {
          (STRING_INTERN_RANGE_SLOTS - 1u);
 }
 
-static int string_intern_range_add(uintptr_t key, uintptr_t base,
-                                   uintptr_t end) {
-  size_t at = string_intern_range_slot(key);
+static int string_intern_range_add(uintptr_t key, uintptr_t base, uintptr_t end) {
+  size_t slot = string_intern_range_slot(key);
   if (g_string_intern_range_count * 2u >= STRING_INTERN_RANGE_SLOTS) {
     return 0;
   }
-  while (g_string_intern_ranges[at].key) {
-    at = (at + 1u) & (STRING_INTERN_RANGE_SLOTS - 1u);
+
+  while (g_string_intern_ranges[slot].key) {
+    slot = (slot + 1u) & (STRING_INTERN_RANGE_SLOTS - 1u);
   }
-  g_string_intern_ranges[at].base = base;
-  g_string_intern_ranges[at].end = end;
-  __atomic_store_n(&g_string_intern_ranges[at].key, key + 1u,
-                   __ATOMIC_RELEASE);
+
+  g_string_intern_ranges[slot].base = base;
+  g_string_intern_ranges[slot].end = end;
+  __atomic_store_n(&g_string_intern_ranges[slot].key, key + 1u, __ATOMIC_RELEASE);
   g_string_intern_range_count++;
   return 1;
 }
@@ -140,6 +141,7 @@ static int string_intern_add_slab(size_t need) {
   uintptr_t first = 0;
   uintptr_t last = 0;
   char *base = NULL;
+
   if (g_string_intern_slab_count == g_string_intern_slab_capacity) {
     size_t grown = g_string_intern_slab_capacity ? g_string_intern_slab_capacity * 2 : 16;
     char **slabs = realloc(g_string_intern_slabs, grown * sizeof(char *));
@@ -149,18 +151,20 @@ static int string_intern_add_slab(size_t need) {
     g_string_intern_slabs = slabs;
     g_string_intern_slab_capacity = grown;
   }
+
   base = malloc(capacity);
   if (!base) {
     return 0;
   }
+
   first = (uintptr_t)base >> STRING_INTERN_RANGE_SHIFT;
   last = ((uintptr_t)base + capacity - 1u) >> STRING_INTERN_RANGE_SHIFT;
   for (uintptr_t key = first; key <= last; key++) {
-    if (!string_intern_range_add(key, (uintptr_t)base,
-                                 (uintptr_t)base + capacity)) {
+    if (!string_intern_range_add(key, (uintptr_t)base, (uintptr_t)base + capacity)) {
       return 0;
     }
   }
+
   g_string_intern_slabs[g_string_intern_slab_count++] = base;
   g_string_intern_cursor = base;
   g_string_intern_room = capacity;
@@ -188,55 +192,67 @@ static size_t string_intern_hash_bytes(const char *value, size_t length) {
 }
 
 static void string_intern_maybe_grow(void) {
-  StringInternTable *old = g_string_intern_table;
+  StringInternTable *current = g_string_intern_table;
   StringInternTable *grown = NULL;
   StringInternTable **retired = NULL;
-  if (g_string_intern_entry_count <= (old->bucket_count * 3) / 4) {
+
+  if (g_string_intern_entry_count <= (current->bucket_count * 3) / 4) {
     return;
   }
-  grown = string_intern_table_create(old->bucket_count * 2);
-  retired = realloc(g_string_intern_retired,
-                    (g_string_intern_retired_count + 1u) *
-                        sizeof(StringInternTable *));
+
+  grown = string_intern_table_create(current->bucket_count * 2);
+  retired = realloc(
+      g_string_intern_retired,
+      (g_string_intern_retired_count + 1u) * sizeof(StringInternTable *)
+  );
   if (!grown || !retired) {
     free(grown);
     if (retired) {
       g_string_intern_retired = retired;
     }
+
     return;
   }
+
   g_string_intern_retired = retired;
-  for (size_t i = 0; i < old->bucket_count; i++) {
-    const StringInternEntry *entry = old->buckets[i];
+  for (size_t index = 0; index < current->bucket_count; index++) {
+    const StringInternEntry *entry = current->buckets[index];
     while (entry) {
       StringInternEntry *copy = string_intern_alloc(sizeof(StringInternEntry));
-      size_t cb = entry->hash & (grown->bucket_count - 1);
+      size_t bucket = entry->hash & (grown->bucket_count - 1);
       if (!copy) {
         free(grown);
         return;
       }
+
       *copy = *entry;
-      copy->next = grown->buckets[cb];
-      grown->buckets[cb] = copy;
+      copy->next = grown->buckets[bucket];
+      grown->buckets[bucket] = copy;
       entry = entry->next;
     }
   }
-  g_string_intern_retired[g_string_intern_retired_count++] = old;
+
+  g_string_intern_retired[g_string_intern_retired_count++] = current;
   __atomic_store_n(&g_string_intern_table, grown, __ATOMIC_RELEASE);
 }
 
-static const char *string_intern_find(const StringInternTable *table,
-                                      const char *value, size_t length,
-                                      size_t hash) {
-  const StringInternEntry *entry = __atomic_load_n(
-      &table->buckets[hash & (table->bucket_count - 1)], __ATOMIC_ACQUIRE);
+static const char *string_intern_find(
+    const StringInternTable *table,
+    const char *value,
+    size_t length,
+    size_t hash
+) {
+  const StringInternEntry *entry =
+      __atomic_load_n(&table->buckets[hash & (table->bucket_count - 1)], __ATOMIC_ACQUIRE);
   while (entry) {
     if (entry->hash == hash && entry->length == length &&
         memcmp(entry->value, value, length) == 0) {
       return entry->value;
     }
+
     entry = entry->next;
   }
+
   return NULL;
 }
 
@@ -251,6 +267,7 @@ const char *string_intern_n(const char *value, size_t length) {
   if (!value) {
     return NULL;
   }
+
   hash = string_intern_hash_bytes(value, length);
   table = string_intern_table();
   found = table ? string_intern_find(table, value, length, hash) : NULL;
@@ -263,6 +280,7 @@ const char *string_intern_n(const char *value, size_t length) {
     string_intern_unlock();
     return NULL;
   }
+
   table = g_string_intern_table;
   found = string_intern_find(table, value, length, hash);
   if (found) {
@@ -302,22 +320,25 @@ const char *string_intern(const char *value) {
 int string_is_interned(const char *value) {
   uintptr_t address = (uintptr_t)value;
   uintptr_t key = (address >> STRING_INTERN_RANGE_SHIFT) + 1u;
-  size_t at = 0;
+  size_t slot = 0;
+
   if (!value) {
     return 0;
   }
-  at = string_intern_range_slot(key - 1u);
+
+  slot = string_intern_range_slot(key - 1u);
   for (;;) {
-    uintptr_t held =
-        __atomic_load_n(&g_string_intern_ranges[at].key, __ATOMIC_ACQUIRE);
+    uintptr_t held = __atomic_load_n(&g_string_intern_ranges[slot].key, __ATOMIC_ACQUIRE);
     if (!held) {
       return 0;
     }
-    if (held == key && address >= g_string_intern_ranges[at].base &&
-        address < g_string_intern_ranges[at].end) {
+
+    if (held == key && address >= g_string_intern_ranges[slot].base &&
+        address < g_string_intern_ranges[slot].end) {
       return 1;
     }
-    at = (at + 1u) & (STRING_INTERN_RANGE_SLOTS - 1u);
+
+    slot = (slot + 1u) & (STRING_INTERN_RANGE_SLOTS - 1u);
   }
 }
 
@@ -330,8 +351,9 @@ void string_intern_clear(void) {
   for (size_t i = 0; i < g_string_intern_slab_count; i++) {
     free(g_string_intern_slabs[i]);
   }
-  for (size_t i = 0; i < g_string_intern_retired_count; i++) {
-    free(g_string_intern_retired[i]);
+
+  for (size_t index = 0; index < g_string_intern_retired_count; index++) {
+    free(g_string_intern_retired[index]);
   }
   free(g_string_intern_slabs);
   free(g_string_intern_retired);
@@ -1163,6 +1185,7 @@ static Token lexer_lex_string_literal(Lexer *lexer) {
       buffer = exact;
     }
   }
+
   token.type = TOKEN_STRING;
   token.value = buffer;
   token_set_lexeme(&token, token.value, buffer_pos);

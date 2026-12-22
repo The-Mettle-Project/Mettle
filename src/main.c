@@ -9212,6 +9212,7 @@ static void compile_session_close(CompileContext *ctx) {
     type_checker_destroy(ctx->type_checker);
     symbol_table_destroy(ctx->symbol_table);
   }
+
   ir_optimize_thread_caches_release();
   free(ctx->ir_error_message);
   ir_effect_results_free(ctx->effect_results);

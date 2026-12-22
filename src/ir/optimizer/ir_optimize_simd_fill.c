@@ -1137,6 +1137,7 @@ static int ir_copy_install(IRFunction *function, size_t header_index,
     }
     always = 1;
   }
+
   mettle_function_job_tag(tag);
   snprintf(kernel_label, sizeof(kernel_label), "ir_copy_k_%s", tag);
   snprintf(scalar_label, sizeof(scalar_label), "ir_copy_s_%s", tag);

@@ -328,8 +328,7 @@ int ir_eliminate_congruent_ivs_pass(IRFunction *function, int *changed) {
       int d = hit >= 0 ? hit : hit_rhs;
       char tmpname[128];
       char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
-      snprintf(tmpname, sizeof(tmpname), "__civ%s",
-               mettle_function_job_tag(tag));
+      snprintf(tmpname, sizeof(tmpname), "__civ%s", mettle_function_job_tag(tag));
 
       IRInstruction recompute;
       memset(&recompute, 0, sizeof(recompute));

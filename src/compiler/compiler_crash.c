@@ -461,6 +461,7 @@ void mettle_compiler_ice_report(const char *reason, const char *detail) {
   if (g_compiler_ice_output_hook) {
     g_compiler_ice_output_hook();
   }
+
   mettle_compiler_ctx_write_snapshot();
   mettle_compiler_ctx_write_report(stderr, reason, detail);
   bundle = mettle_ice_bundle_begin(reason, detail);

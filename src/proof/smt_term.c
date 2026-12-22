@@ -1606,15 +1606,16 @@ typedef struct {
   unsigned bound_count;
   unsigned bound_cap;
   SmtMap added;
-  SmtMap top;
+  SmtMap outer_seen;
 } SmtFreeVars;
 
 static void smt_free_vars_rec(SmtCtx *ctx, SmtTerm t, SmtFreeVars *fv) {
   const SmtNode *n = &ctx->nodes[t];
-  SmtMap *seen = fv->bound_count ? &fv->seen[fv->bound_count - 1u] : &fv->top;
+  SmtMap *seen = fv->bound_count ? &fv->seen[fv->bound_count - 1u] : &fv->outer_seen;
   if (smt_map_get(seen, t)) {
     return;
   }
+
   smt_map_put(seen, t, 1);
   if (n->kind == SMT_K_VAR) {
     for (unsigned i = 0; i < fv->bound_count; i++) {
@@ -1662,12 +1663,12 @@ unsigned smt_term_free_vars(SmtCtx *ctx, SmtTerm t, SmtTerm *out,
   fv.bound_count = 0;
   fv.bound_cap = 0;
   smt_map_init(&fv.added);
-  smt_map_init(&fv.top);
+  smt_map_init(&fv.outer_seen);
   smt_free_vars_rec(ctx, t, &fv);
   free(fv.bound);
   free(fv.seen);
   smt_map_free(&fv.added);
-  smt_map_free(&fv.top);
+  smt_map_free(&fv.outer_seen);
   return fv.count;
 }
 

@@ -2254,6 +2254,7 @@ void type_checker_movement_changed(TypeChecker *checker) {
   if (!checker) {
     return;
   }
+
   type_checker_movement_index_drop(checker);
   checker->movement_epoch++;
 }
@@ -2622,8 +2623,8 @@ static Symbol *movement_of(TypeChecker *checker, const char *name) {
   if (!symbol) {
     return NULL;
   }
-  if (symbol->move_computed &&
-      symbol->move_epoch == checker->movement_epoch) {
+
+  if (symbol->move_computed && symbol->move_epoch == checker->movement_epoch) {
     return symbol;
   }
   symbol->move_computed = 1;

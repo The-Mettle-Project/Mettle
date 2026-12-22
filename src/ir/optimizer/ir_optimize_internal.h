@@ -695,12 +695,12 @@ int ir_optimize_had_user_error(void);
 void ir_optimize_note_user_error(void);
 int ir_inline_enforce_contracts(IRProgram *program);
 int ir_enforce_noalloc_contracts(IRProgram *program);
+
 typedef struct {
   IRProgram *program;
   IRProgram *devirtualize_program;
   IRProgram *explain_program;
-  int (*vector_gate)(const IRFunction *function,
-                     const IRInstruction *instruction);
+  int (*vector_gate)(const IRFunction *function, const IRInstruction *instruction);
   const char *(*vector_why)(void);
   int scalar_target;
   int compact_target;
@@ -970,8 +970,7 @@ int ir_temp_use_map_init(IRTempUseMap *map);
 void ir_temp_value_map_clear(IRTempValueMap *map);
 int ir_temp_value_map_clone(IRTempValueMap *dest,
                                    const IRTempValueMap *src);
-int ir_temp_value_map_intersect(IRTempValueMap *dest,
-                                const IRTempValueMap *other, int *changed);
+int ir_temp_value_map_intersect(IRTempValueMap *dest, const IRTempValueMap *other, int *changed);
 void ir_temp_value_map_destroy(IRTempValueMap *map);
 int ir_temp_value_map_init(IRTempValueMap *map);
 

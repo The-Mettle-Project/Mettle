@@ -1012,6 +1012,7 @@ static int rw_apply(IRFunction *fn, const RwRule *rule, size_t root_index,
   if (!rw_collect_needed(&rule->to, rule->to.root, needed, &needed_count)) {
     return 0;
   }
+
   char tag[METTLE_FUNCTION_JOB_TAG_SIZE];
   mettle_function_job_tag(tag);
   for (size_t i = 0; i < rule->to.fn->instruction_count && ok; i++) {
@@ -1026,9 +1027,9 @@ static int rw_apply(IRFunction *fn, const RwRule *rule, size_t root_index,
     if (!wanted) {
       continue;
     }
+
     char fresh[192];
-    snprintf(fresh, sizeof(fresh), "rw%s_%s", tag,
-             src->dest.name ? src->dest.name : "v");
+    snprintf(fresh, sizeof(fresh), "rw%s_%s", tag, src->dest.name ? src->dest.name : "v");
     names[name_count].source = src;
     names[name_count].fresh_dest = mettle_strdup(fresh);
     if (!names[name_count].fresh_dest) {
