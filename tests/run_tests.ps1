@@ -7245,18 +7245,15 @@ catch {
   Write-CaseResult -Name "isa_described_in_mettle" -Passed $false -Reason $_.Exception.Message
 }
 
-# The RV32IM written from the manual against a CPU nobody here wrote. Enforce:
-# QEMU's decoder prints every word of the corpus as the description prints
-# it, and the hand-assembled program prints the same text and stops with the
-# same code on QEMU's virt board as on the emulator compiled from the
-# description. Where QEMU is not installed the case says so and is skipped.
 $total++
 try {
-  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
   $qemu = Find-Qemu "qemu-system-riscv32"
   if (-not $qemu) {
     Write-Host "[SKIP] isa_rv32im_against_qemu (qemu-system-riscv32 not found)"
     $total--
+  }
+  elseif (-not (Test-CaseIsMine)) {
+    throw $script:ShardSkip
   }
   else {
     $isa = "examples/isa/rv32im.mettle"
