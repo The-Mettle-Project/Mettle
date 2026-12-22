@@ -157,6 +157,17 @@ MetaDecorator *ast_clone_meta_decorators(const MetaDecorator *decorators,
     copy[i].arg_count = decorators[i].arg_count;
     copy[i].args = ast_copy_string_array(decorators[i].args,
                                          decorators[i].arg_count);
+    if (decorators[i].arg_names) {
+      copy[i].arg_names = ast_copy_string_array(decorators[i].arg_names,
+                                                decorators[i].arg_count);
+    }
+    if (decorators[i].arg_quoted && decorators[i].arg_count > 0) {
+      copy[i].arg_quoted = malloc(decorators[i].arg_count);
+      if (copy[i].arg_quoted) {
+        memcpy(copy[i].arg_quoted, decorators[i].arg_quoted,
+               decorators[i].arg_count);
+      }
+    }
     copy[i].location = decorators[i].location;
   }
   return copy;

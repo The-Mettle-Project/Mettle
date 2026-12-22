@@ -2,6 +2,7 @@
 #include "error/error_reporter.h"
 #include "ir/ir.h"
 #include "string_intern.h"
+#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -1292,7 +1293,13 @@ static int parser_parse_meta_decorator(Parser *parser, ParsedDecorators *out) {
   }
   parser_advance(parser);
   while (parser->current_token.type != TOKEN_RPAREN) {
-    if (parser->current_token.type != TOKEN_STRING &&
+    char *label = NULL;
+    int named = parser->current_token.type != TOKEN_STRING &&
+                parser->current_token.type != TOKEN_NUMBER &&
+                parser->current_token.value &&
+                isalpha((unsigned char)parser->current_token.value[0]) &&
+                parser->peek_token.type == TOKEN_COLON;
+    if (!named && parser->current_token.type != TOKEN_STRING &&
         parser->current_token.type != TOKEN_NUMBER &&
         !parser_is_identifier_like(parser->current_token.type)) {
       parser_set_error(parser, "A decorator's arguments are names, numbers and "
@@ -1300,12 +1307,43 @@ static int parser_parse_meta_decorator(Parser *parser, ParsedDecorators *out) {
                                "program has types");
       return 0;
     }
+    if (named) {
+      label = strdup(parser->current_token.value);
+      parser_advance(parser);
+      parser_advance(parser);
+      if (parser->current_token.type != TOKEN_STRING &&
+          parser->current_token.type != TOKEN_NUMBER &&
+          !parser_is_identifier_like(parser->current_token.type)) {
+        free(label);
+        parser_set_error(parser, "A named decorator argument is `name: value`, "
+                                 "and the value is a name, a number or a "
+                                 "string");
+        return 0;
+      }
+    }
     char **args =
         realloc(entry->args, (entry->arg_count + 1) * sizeof(char *));
     if (!args) {
+      free(label);
       return 0;
     }
     entry->args = args;
+    char **names =
+        realloc(entry->arg_names, (entry->arg_count + 1) * sizeof(char *));
+    if (!names) {
+      free(label);
+      return 0;
+    }
+    entry->arg_names = names;
+    unsigned char *quoted = realloc(entry->arg_quoted, entry->arg_count + 1);
+    if (!quoted) {
+      free(label);
+      return 0;
+    }
+    entry->arg_quoted = quoted;
+    entry->arg_names[entry->arg_count] = label;
+    entry->arg_quoted[entry->arg_count] =
+        parser->current_token.type == TOKEN_STRING;
     entry->args[entry->arg_count++] = strdup(parser->current_token.value);
     parser_advance(parser);
     if (parser->current_token.type == TOKEN_COMMA) {

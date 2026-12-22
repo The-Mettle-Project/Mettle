@@ -34,6 +34,11 @@ which that flag traps by design.
 All three scripts exit nonzero when any program fails, so CI can gate on them.
 A seed the generator itself declines is reported and does not count.
 
+An optimized build may add a float sum lane by lane, so its rounding can differ
+from the model's. `gen2.py` and the generators built on it pass every float they
+compute inside a loop through a `@noinline` identity function, which keeps the
+additions in order.
+
 Reduce a failing seed (the reducer re-runs the model after every edit, so the
 expected values stay right):
 

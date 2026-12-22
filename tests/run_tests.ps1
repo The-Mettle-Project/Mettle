@@ -2444,6 +2444,9 @@ $cases = @(
   # lives in, so a constant held in an address-taken local outlived a store
   # through that address and was reused as a stale read.
   @{ Name = "cse_value_through_alias"; Path = "tests/test_cse_value_through_alias.mettle"; ShouldSucceed = $true },
+  @{ Name = "cse_narrow_symbol_O"; Path = "tests/test_cse_narrow_symbol.mettle"; ShouldSucceed = $true; Args = @("-O") },
+  @{ Name = "cse_narrow_symbol_release"; Path = "tests/test_cse_narrow_symbol.mettle"; ShouldSucceed = $true; Args = @("--release") },
+  @{ Name = "float_global_store_kept"; Path = "tests/test_float_global_store_kept.mettle"; ShouldSucceed = $true; Args = @("--release") },
   # A struct at or below 8 bytes moves by word-sized load/store, because the
   # backend keeps it in a register. The compile-time interpreter modelled every
   # aggregate as an address, so it stored the low bytes of one and trapped
@@ -5432,6 +5435,7 @@ $kernelCases = @(
   @{ Name = "kernel_extern_result_aarch64"; Source = "tests/test_kernel_aarch64_extern_result.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_extern.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 extern result", "compare sees negative", "widens to -1", "stored -1") },
   @{ Name = "kernel_float16_calls_aarch64"; Source = "tests/test_kernel_aarch64_float16_calls.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_f16.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 float16", "arg ok", "return ok", "round trip ok", "mixed ok") },
   @{ Name = "kernel_struct_abi_aarch64"; Source = "tests/test_kernel_aarch64_struct_abi.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_abi.elf"; Qemu = "qemu-system-aarch64"; Expect = @("hfa2 arg ok", "hfa3d arg ok", "trio arg ok", "pair return ok", "hfa2 return ok", "trio return ok", "mixed ok") },
+  @{ Name = "kernel_exported_struct_abi_aarch64"; Source = "tests/test_kernel_aarch64_exported_struct_abi.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_export_abi.elf"; Qemu = "qemu-system-aarch64"; Expect = @("pair ok", "one text ok", "text args ok", "hfa1d ok", "hfa2 ok", "hfa3 ok", "hfa4d ok", "small ok", "big ok", "mixed ok", "stack args ok", "spilled aggregate ok", "internal calls ok", "registers ok") },
   @{ Name = "kernel_float_aarch64"; Source = "tests/test_kernel_aarch64_float.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_float.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 float casts", "float casts ok") },
   @{ Name = "kernel_interrupts_aarch64"; Source = "tests/test_kernel_aarch64_interrupts.mettle"; Target = "aarch64-none"; Emit = "--emit-elf"; Base = "0x40080000"; File = "kernel_irq.elf"; Qemu = "qemu-system-aarch64"; Expect = @("mettle aarch64 interrupts", "page aligned", "exception handled", "timer interrupt handled") },
   @{ Name = "uefi_app_x86_64"; Source = "tests/test_uefi_app.mettle"; Target = "x86_64-uefi"; Emit = "--emit-efi"; Base = $null; File = "BOOTX64.EFI"; Qemu = "qemu-system-x86_64"; Expect = @("mettle uefi", "memory map ok", "acpi found", "pages at 0x") },
@@ -7176,6 +7180,133 @@ try {
 catch {
   $failed++
   Write-CaseResult -Name "machine_described_as_data" -Passed $false -Reason $_.Exception.Message
+}
+
+# Instruction sets declared in Mettle. Enforce: `mettle isa check` reads the
+# three example machines and the solver finds what each instruction reads and
+# writes; every instruction of each machine encodes, decodes back, prints and
+# assembles to the same bytes; each hand-assembled program runs on the
+# emulator compiled from its machine and prints and exits as it should; and
+# each malformed description is refused with its own code.
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $effects = @{
+    "rv32im" = @("lui\s+reads nothing; writes rd", "add\s+reads rs1, rs2; writes rd",
+                 "jalr\s+reads rs1, pc; writes rd; always branches",
+                 "beq\s+reads rs1, rs2; writes nothing; branches on a condition",
+                 "sw\s+reads rs1, rs2; writes nothing; stores", "lw\s+reads rs1; writes rd; loads",
+                 "ecall\s+reads nothing; writes nothing; can trap");
+    "little" = @("callr\s+reads ra, pc; writes lr; always branches", "movt\s+reads rd; writes rd",
+                 "mov\s+reads ra; writes rd", "cmp\s+reads ra, rb; writes z, n, c, v",
+                 "b\s+reads z, n, c, v; writes nothing; branches on a condition");
+    "acc8"   = @("pop\s+reads sp; writes a, sp, z, n; loads", "adc\s+reads a, c; writes a, z, c, n",
+                 "jsr\s+reads sp, pc; writes sp; always branches; stores", "tai\s+reads a; writes i, z, n")
+  }
+  $programs = @{
+    "rv32im" = @{ Out = "hello from rv32im`n5050`n10`n"; Code = 55 };
+    "little" = @{ Out = "hello from little`n000013ba`n"; Code = 55 };
+    "acc8"   = @{ Out = "hello from acc8`n55`n"; Code = 55 }
+  }
+  foreach ($machine in @("rv32im", "little", "acc8")) {
+    $isa = "examples/isa/$machine.mettle"
+    $out = & $CompilerPath isa check $isa 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "$machine was not read: $out" }
+    if ($out -match "undecided") { throw "the solver left a question about $machine undecided: $out" }
+    foreach ($want in $effects[$machine]) {
+      if ($out -notmatch $want) { throw "$machine does not say '$want': $out" }
+    }
+    $corpus = Join-Path $tmpDir "isa_corpus_$machine"
+    $out = & $CompilerPath isa corpus $isa -o $corpus --count 24 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0 -or $out -notmatch "each decodes back to itself") { throw "the $machine corpus did not round-trip: $out" }
+    $image = Join-Path $tmpDir "isa_$machine.bin"
+    $out = & $CompilerPath isa asm $isa "examples/isa/programs/${machine}_hello.asm" -o $image 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "the $machine program did not assemble: $out" }
+    $listing = & $CompilerPath isa disasm $isa $image 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0 -or $listing -notmatch "0x[0-9a-f]+:") { throw "the $machine image did not disassemble: $listing" }
+    $printed = & $CompilerPath emulate $isa $image 2>$null | Out-String
+    $code = $LASTEXITCODE
+    $printed = $printed -replace ([string][char]13), ""
+    if ($code -ne $programs[$machine].Code) { throw "$machine exited $code, not $($programs[$machine].Code): $printed" }
+    if (-not $printed.StartsWith($programs[$machine].Out)) { throw "$machine printed '$printed'" }
+  }
+  $refusals = @{ "test_isa_trap" = "N0112"; "test_isa_minimum" = "N0113"; "test_isa_overlap" = "N0106"; "test_isa_field_type" = "N0104"; "test_isa_alias" = "N0109"; "test_isa_device" = "N0105" }
+  foreach ($name in $refusals.Keys) {
+    $out = & $CompilerPath isa check "tests/$name.mettle" 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0) { throw "tests/$name.mettle was accepted" }
+    if ($out -notmatch "error\[$($refusals[$name])\]") { throw "tests/$name.mettle was not refused with $($refusals[$name]): $out" }
+  }
+  $out = & $CompilerPath explain N0112 2>&1 | Out-String
+  if ($out -notmatch "defined for every operand it can encode") { throw "explain N0112 says nothing: $out" }
+  Write-CaseResult -Name "isa_described_in_mettle" -Passed $true
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "isa_described_in_mettle" -Passed $false -Reason $_.Exception.Message
+}
+
+# The RV32IM written from the manual against a CPU nobody here wrote. Enforce:
+# QEMU's decoder prints every word of the corpus as the description prints
+# it, and the hand-assembled program prints the same text and stops with the
+# same code on QEMU's virt board as on the emulator compiled from the
+# description. Where QEMU is not installed the case says so and is skipped.
+$total++
+try {
+  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
+  $qemu = Find-Qemu "qemu-system-riscv32"
+  if (-not $qemu) {
+    Write-Host "[SKIP] isa_rv32im_against_qemu (qemu-system-riscv32 not found)"
+    $total--
+  }
+  else {
+    $isa = "examples/isa/rv32im.mettle"
+    $corpus = Join-Path $tmpDir "isa_qemu_corpus"
+    $out = & $CompilerPath isa corpus $isa -o $corpus --count 48 --base 0x80000000 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "the corpus did not build: $out" }
+    $mine = @(Get-Content (Join-Path $corpus "corpus.txt") | ForEach-Object { ($_ -replace ", ", ",").TrimEnd() })
+    $monitor = "`nxp/$($mine.Count)i 0x80000000`nquit`n"
+    $raw = $monitor | & $qemu -M virt -cpu rv32 -bios none -S -display none -serial none -monitor stdio -device "loader,file=$(Join-Path $corpus 'corpus.bin'),addr=0x80000000,force-raw=on" 2>$null | Out-String
+    $escape = [string][char]27
+    $theirs = @()
+    foreach ($line in ($raw -split "`n")) {
+      $clean = ($line -replace ($escape + '\[[0-9;]*[A-Za-z]'), "") -replace ([string][char]13), ""
+      if ($clean -match '^0x[0-9a-f]+:\s+([0-9a-f]{8})\s+(.*)$') {
+        $text = ($Matches[2] -replace '\s+#\s+0x[0-9a-f]+\s*$', "") -replace '\s+', " "
+        $theirs += ("$($Matches[1]) $text").TrimEnd()
+      }
+    }
+    if ($theirs.Count -ne $mine.Count) { throw "QEMU printed $($theirs.Count) of $($mine.Count) instructions" }
+    $bad = 0
+    $first = ""
+    for ($i = 0; $i -lt $mine.Count; $i++) {
+      if ($mine[$i] -ne $theirs[$i]) {
+        $bad++
+        if (-not $first) { $first = "Mettle '$($mine[$i])', QEMU '$($theirs[$i])'" }
+      }
+    }
+    if ($bad) { throw "$bad of $($mine.Count) instructions disagree with QEMU; first: $first" }
+
+    $image = Join-Path $tmpDir "isa_qemu_rv32im.bin"
+    $out = & $CompilerPath isa asm $isa "examples/isa/programs/rv32im_hello.asm" -o $image 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "the program did not assemble: $out" }
+    $log = Join-Path $tmpDir "isa_qemu_rv32im.log"
+    if (Test-Path $log) { Remove-Item $log -Force }
+    $start = @{ FilePath = $qemu; ArgumentList = @("-M", "virt", "-bios", "none", "-display", "none", "-monitor", "none", "-serial", "file:$log", "-kernel", $image); PassThru = $true }
+    if (-not ($IsLinux -or $IsMacOS)) { $start.WindowStyle = "Hidden" }
+    $process = Start-Process @start
+    if (-not $process.WaitForExit(60000)) { $process.Kill(); throw "the program was still running on QEMU after 60 seconds" }
+    $qemuOut = (Get-Content $log -Raw) -replace ([string][char]13), ""
+    $emuOut = (& $CompilerPath emulate $isa $image 2>$null | Out-String) -replace ([string][char]13), ""
+    $emuCode = $LASTEXITCODE
+    if ($process.ExitCode -ne $emuCode) { throw "QEMU stopped with $($process.ExitCode), the emulator with $emuCode" }
+    if ($qemuOut.TrimEnd() -ne $emuOut.TrimEnd()) { throw "QEMU printed '$qemuOut', the emulator '$emuOut'" }
+    if ($emuCode -ne 55) { throw "both stopped with $emuCode, not 55" }
+    Write-CaseResult -Name "isa_rv32im_against_qemu" -Passed $true
+  }
+}
+catch {
+  $failed++
+  Write-CaseResult -Name "isa_rv32im_against_qemu" -Passed $false -Reason $_.Exception.Message
 }
 
 # The job system with a frame around it, and every claim in one file. Enforce:

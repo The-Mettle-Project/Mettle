@@ -189,6 +189,10 @@ static void emit_lea_local(Arm64Emit *e, Arm64Reg rd, int off);
 static void emit_slot_ldr(Arm64Emit *e, Arm64Reg rt, int off);
 static void emit_slot_str(Arm64Emit *e, Arm64Reg rt, int off);
 static size_t data_reserve(Arm64Data *d, size_t n, size_t align);
+#define BODY_SYMBOL_CAPACITY 1024
+static const char *function_body_symbol(const IRProgram *prog,
+                                        const IRModuleSymbol *symbol,
+                                        char *buffer);
 static int io_stub_intrinsic(const char *name, int *with_newline,
                              int *is_string);
 static const IRModuleSymbol *module_function(const IRProgram *program,
@@ -1125,8 +1129,10 @@ static void emit_function_address(Arm64Emit *e, SlotMap *s, Arm64Reg rd,
                                   const char *name) {
   if (s->object) {
     const IRModuleSymbol *symbol = module_function(s->program, name);
-    emit_symbol_address(e, s->object, rd,
-                        symbol ? module_link_name(symbol) : name);
+    char body[BODY_SYMBOL_CAPACITY];
+    emit_symbol_address(
+        e, s->object, rd,
+        symbol ? function_body_symbol(s->program, symbol, body) : name);
     return;
   }
   arm64_emit_label_address(e, rd, label_for(e, s->fns, name));
@@ -2402,30 +2408,28 @@ typedef struct {
   size_t size;
 } AapcsArg;
 
-static int emit_aapcs_external_arguments(Arm64Emit *e, SlotMap *slots,
-                                         const IRProgram *prog,
-                                         const StrSet *fs,
-                                         const IRInstruction *in) {
-  int count = (int)in->argument_count;
+#define AAPCS_MAX_ARGS 16
+
+typedef struct {
+  const MtlcType *type;
+  int is_float;
+  int is_double;
+} AapcsParam;
+
+static int aapcs_plan_arguments(const AapcsParam *params, int count,
+                                AapcsArg *plan) {
   int ngrn = 0;
   int nsrn = 0;
   int composite = 0;
-  if (count <= 0 || count > 16) {
-    return -1;
-  }
-  AapcsArg plan[16];
-  memset(plan, 0, sizeof(plan));
   for (int k = 0; k < count; k++) {
-    const MtlcType *t = call_arg_type(prog, in, (size_t)k);
+    const MtlcType *t = params[k].type;
     AapcsArg *a = &plan[k];
+    memset(a, 0, sizeof(*a));
     if (t && type_is_aggregate(t)) {
       a->size = mtlc_type_size(t);
-      if (in->arguments[k].kind != IR_OPERAND_SYMBOL) {
-        return -1;
-      }
       if (aapcs_hfa(t, &a->is_double, &a->count, a->offsets)) {
         if (nsrn + a->count > 8) {
-          return -1;
+          return 0;
         }
         a->kind = AAPCS_HFA;
         a->reg = nsrn;
@@ -2435,7 +2439,7 @@ static int emit_aapcs_external_arguments(Arm64Emit *e, SlotMap *slots,
       }
       if (a->size > 8 && a->size <= 16) {
         if (ngrn + 2 > 8) {
-          return -1;
+          return 0;
         }
         a->kind = AAPCS_GP_PAIR;
         a->reg = ngrn;
@@ -2443,22 +2447,49 @@ static int emit_aapcs_external_arguments(Arm64Emit *e, SlotMap *slots,
         composite = 1;
         continue;
       }
-    } else if (call_arg_is_float(prog, in, (size_t)k, fs)) {
+    } else if (params[k].is_float) {
       if (nsrn >= 8) {
-        return -1;
+        return 0;
       }
       a->kind = AAPCS_VEC;
       a->reg = nsrn++;
-      a->is_double = call_arg_float_bits(prog, in, (size_t)k) != 32;
+      a->is_double = params[k].is_double;
       continue;
     }
     if (ngrn >= 8) {
-      return -1;
+      return 0;
     }
     a->kind = AAPCS_GP;
     a->reg = ngrn++;
   }
-  if (!composite) {
+  return composite;
+}
+
+static void emit_external_aggregate_address(Arm64Emit *e, SlotMap *slots,
+                                            const IROperand *arg) {
+  if (arg->kind == IR_OPERAND_SYMBOL) {
+    aggregate_address(e, slots, arg, R_RHS);
+  } else {
+    load_into(e, slots, arg, R_RHS);
+  }
+}
+
+static int emit_aapcs_external_arguments(Arm64Emit *e, SlotMap *slots,
+                                         const IRProgram *prog,
+                                         const StrSet *fs,
+                                         const IRInstruction *in) {
+  int count = (int)in->argument_count;
+  AapcsParam params[AAPCS_MAX_ARGS];
+  AapcsArg plan[AAPCS_MAX_ARGS];
+  if (count <= 0 || count > AAPCS_MAX_ARGS) {
+    return -1;
+  }
+  for (int k = 0; k < count; k++) {
+    params[k].type = call_arg_type(prog, in, (size_t)k);
+    params[k].is_float = call_arg_is_float(prog, in, (size_t)k, fs);
+    params[k].is_double = call_arg_float_bits(prog, in, (size_t)k) != 32;
+  }
+  if (!aapcs_plan_arguments(params, count, plan)) {
     return -1;
   }
   for (int k = 0; k < count && !e->error; k++) {
@@ -2469,7 +2500,7 @@ static int emit_aapcs_external_arguments(Arm64Emit *e, SlotMap *slots,
       load_float_operand(e, slots, fs, arg, a->is_double, a->reg, R_LHS);
       break;
     case AAPCS_GP_PAIR:
-      aggregate_address(e, slots, arg, R_RHS);
+      emit_external_aggregate_address(e, slots, arg);
       arm64_emit_word(e, arm64_ldr_imm(1, (Arm64Reg)(ARM64_X0 + a->reg),
                                        R_RHS, 0));
       arm64_emit_word(e, arm64_ldr_imm(1, (Arm64Reg)(ARM64_X0 + a->reg + 1),
@@ -2477,7 +2508,7 @@ static int emit_aapcs_external_arguments(Arm64Emit *e, SlotMap *slots,
       break;
     case AAPCS_HFA:
       if (a->size > 8) {
-        aggregate_address(e, slots, arg, R_RHS);
+        emit_external_aggregate_address(e, slots, arg);
         for (int i = 0; i < a->count; i++) {
           arm64_emit_word(e, arm64_ldr_fp(a->is_double, a->reg + i, R_RHS,
                                           (int)a->offsets[i]));
@@ -2504,10 +2535,7 @@ static int emit_aapcs_external_arguments(Arm64Emit *e, SlotMap *slots,
   return e->error ? 0 : 1;
 }
 
-static int aapcs_external_return_in_registers(const IRProgram *prog,
-                                              const IRInstruction *in) {
-  const IRModuleSymbol *callee = module_function(prog, in->text);
-  const MtlcType *t = callee ? callee->return_type : NULL;
+static int aapcs_returns_in_registers(const MtlcType *t) {
   int is_double = 0;
   int count = 0;
   size_t offsets[4];
@@ -2516,6 +2544,229 @@ static int aapcs_external_return_in_registers(const IRProgram *prog,
   }
   return aapcs_hfa(t, &is_double, &count, offsets) ||
          (mtlc_type_size(t) > 8 && mtlc_type_size(t) <= 16);
+}
+
+static int aapcs_external_return_in_registers(const IRProgram *prog,
+                                              const IRInstruction *in) {
+  const IRModuleSymbol *callee = module_function(prog, in->text);
+  return callee && aapcs_returns_in_registers(callee->return_type);
+}
+
+static int aapcs_plan_entry(const IRProgram *prog, const IRFunction *fn,
+                            AapcsArg *plan) {
+  const IRModuleSymbol *self = module_function(prog, fn->name);
+  size_t count = fn->parameter_count;
+  AapcsParam params[AAPCS_MAX_ARGS];
+  if (!self || count == 0 || count > AAPCS_MAX_ARGS ||
+      self->param_count != count || !self->param_types) {
+    return 0;
+  }
+  for (size_t k = 0; k < count; k++) {
+    const char *text = fn->parameter_types ? fn->parameter_types[k] : NULL;
+    params[k].type = self->param_types[k];
+    params[k].is_float = param_text_is_float(text);
+    params[k].is_double = param_text_float_bits(text) == 64;
+  }
+  return aapcs_plan_arguments(params, (int)count, plan);
+}
+
+static int function_needs_c_entry(const IRProgram *prog, const IRFunction *fn) {
+  AapcsArg plan[AAPCS_MAX_ARGS];
+  const IRModuleSymbol *self =
+      prog && fn ? module_function(prog, fn->name) : NULL;
+  if (!self || !fn->is_exported || fn->is_naked || fn->is_interrupt ||
+      fn->is_kernel) {
+    return 0;
+  }
+  return aapcs_returns_in_registers(self->return_type) ||
+         aapcs_plan_entry(prog, fn, plan);
+}
+
+static const char *function_body_symbol(const IRProgram *prog,
+                                        const IRModuleSymbol *symbol,
+                                        char *buffer) {
+  const char *link_name = module_link_name(symbol);
+  int index = symbol && symbol->kind == IR_MODSYM_FUNCTION && !symbol->is_extern
+                  ? prog_fn_index(prog, symbol->name)
+                  : -1;
+  if (index < 0 || !link_name ||
+      !function_needs_c_entry(prog, prog->functions[index])) {
+    return link_name;
+  }
+  snprintf(buffer, BODY_SYMBOL_CAPACITY, "%s.body", link_name);
+  return buffer;
+}
+
+typedef struct {
+  int outgoing;
+  int gp;
+  int vec;
+  int packed;
+  int result;
+  int bytes;
+} CEntryFrame;
+
+static void save_c_entry_argument(Arm64Emit *e, const CEntryFrame *frame,
+                                  const AapcsArg *a) {
+  int in_vectors = a->kind == AAPCS_VEC || a->kind == AAPCS_HFA;
+  int registers = a->kind == AAPCS_HFA       ? a->count
+                  : a->kind == AAPCS_GP_PAIR ? 2
+                                             : 1;
+  for (int r = a->reg; r < a->reg + registers; r++) {
+    arm64_emit_word(
+        e, in_vectors
+               ? arm64_str_fp(1, r, ARM64_SP, frame->vec + 8 * r)
+               : arm64_str_imm(1, (Arm64Reg)(ARM64_X0 + r), ARM64_SP,
+                               frame->gp + 8 * r));
+  }
+}
+
+static void emit_c_entry_argument(Arm64Emit *e, const CEntryFrame *frame,
+                                  const AapcsArg *a, int index,
+                                  const Arm64ArgLocation *to, int stack_size) {
+  int packed = frame->packed + 16 * index;
+  Arm64Reg reg = to->kind == ARM64_ARG_IN_GP_REGISTER ? to->reg : R_LHS;
+  switch (a->kind) {
+  case AAPCS_VEC:
+    if (to->kind == ARM64_ARG_IN_VEC_REGISTER) {
+      arm64_emit_word(e, arm64_ldr_fp(1, (int)to->reg, ARM64_SP,
+                                      frame->vec + 8 * a->reg));
+      return;
+    }
+    arm64_emit_word(e, arm64_ldr_imm(1, reg, ARM64_SP,
+                                     frame->vec + 8 * a->reg));
+    break;
+  case AAPCS_GP_PAIR:
+    arm64_emit_word(e, arm64_add_imm(1, reg, ARM64_SP,
+                                     (uint32_t)(frame->gp + 8 * a->reg), 0));
+    break;
+  case AAPCS_HFA:
+    if (a->is_double) {
+      packed = frame->vec + 8 * a->reg;
+    } else {
+      for (int i = 0; i < a->count; i++) {
+        arm64_emit_word(e, arm64_ldr_imm(0, R_RHS, ARM64_SP,
+                                         frame->vec + 8 * (a->reg + i)));
+        arm64_emit_word(e, arm64_str_imm(0, R_RHS, ARM64_SP,
+                                         packed + (int)a->offsets[i]));
+      }
+    }
+    if (a->size > 8) {
+      arm64_emit_word(e,
+                      arm64_add_imm(1, reg, ARM64_SP, (uint32_t)packed, 0));
+    } else {
+      arm64_emit_word(e, arm64_ldr_imm(a->size > 4, reg, ARM64_SP, packed));
+    }
+    break;
+  default:
+    arm64_emit_word(e,
+                    arm64_ldr_imm(1, reg, ARM64_SP, frame->gp + 8 * a->reg));
+    break;
+  }
+  if (to->kind == ARM64_ARG_ON_STACK) {
+    arm64_emit_word(e, stack_store_of_size(stack_size, reg, to->stack_offset));
+  }
+}
+
+static void emit_c_entry_result(Arm64Emit *e, const CEntryFrame *frame,
+                                const MtlcType *type) {
+  int is_double = 0;
+  int count = 0;
+  size_t offsets[4];
+  size_t size = mtlc_type_size(type);
+  if (size <= 8) {
+    arm64_emit_word(e, arm64_str_imm(1, ARM64_X0, ARM64_SP, frame->result));
+  }
+  if (aapcs_hfa(type, &is_double, &count, offsets)) {
+    for (int i = 0; i < count; i++) {
+      arm64_emit_word(e, arm64_ldr_fp(is_double, i, ARM64_SP,
+                                      frame->result + (int)offsets[i]));
+    }
+    return;
+  }
+  arm64_emit_word(e, arm64_ldr_imm(1, ARM64_X0, ARM64_SP, frame->result));
+  arm64_emit_word(e, arm64_ldr_imm(1, ARM64_X1, ARM64_SP, frame->result + 8));
+}
+
+static int emit_c_entry(Arm64Emit *e, const IRProgram *prog,
+                        const IRFunction *fn, LblMap *fns) {
+  const IRModuleSymbol *self = module_function(prog, fn->name);
+  int returns = aapcs_returns_in_registers(self->return_type);
+  AapcsArg plan[AAPCS_MAX_ARGS];
+  int planned = aapcs_plan_entry(prog, fn, plan);
+  int count = (int)fn->parameter_count;
+  CEntryFrame frame = {0};
+  size_t slots = count ? (size_t)count : 1;
+  int *is_float = calloc(slots, sizeof(*is_float));
+  int *stack_sizes = calloc(slots, sizeof(*stack_sizes));
+  Arm64ArgLocation *to = calloc(slots, sizeof(*to));
+  if (!is_float || !stack_sizes || !to) {
+    arm64_fail(e, "out of memory building the C entry of '%s'", fn->name);
+    goto done;
+  }
+  for (int i = 0; i < count; i++) {
+    const char *text = fn->parameter_types ? fn->parameter_types[i] : NULL;
+    is_float[i] = param_text_is_float(text);
+    stack_sizes[i] = stack_size_of_type_text(text);
+  }
+  if (!arm64_compute_arg_layout_packed(is_float, stack_sizes, count, to,
+                                       &frame.outgoing)) {
+    arm64_fail(e, "cannot lay out the %d parameters of '%s' under AAPCS64",
+               count, fn->name);
+    goto done;
+  }
+  frame.gp = (frame.outgoing + 15) & ~15;
+  frame.vec = frame.gp + (planned ? 64 : 0);
+  frame.packed = frame.vec + (planned ? 64 : 0);
+  frame.result = frame.packed + (planned ? 16 * count : 0);
+  frame.bytes = frame.result + 32;
+  arm64_emit_prologue(e, frame.bytes, NULL, 0);
+  if (planned) {
+    for (int i = 0; i < count; i++) {
+      save_c_entry_argument(e, &frame, &plan[i]);
+    }
+    for (int i = 0; i < count; i++) {
+      emit_c_entry_argument(e, &frame, &plan[i], i, &to[i], stack_sizes[i]);
+    }
+  } else {
+    for (int at = 0; at < frame.outgoing; at += 8) {
+      arm64_emit_word(e, arm64_ldr_imm(1, R_LHS, ARM64_X29, 16 + at));
+      arm64_emit_word(e, arm64_str_imm(1, R_LHS, ARM64_SP, at));
+    }
+  }
+  if (returns && mtlc_type_size(self->return_type) > 8) {
+    arm64_emit_word(e, arm64_add_imm(1, ARM64_X8, ARM64_SP,
+                                     (uint32_t)frame.result, 0));
+  }
+  arm64_emit_bl(e, label_for(e, fns, fn->name));
+  if (returns) {
+    emit_c_entry_result(e, &frame, self->return_type);
+  }
+  arm64_emit_epilogue(e, frame.bytes, NULL, 0);
+
+done:
+  free(is_float);
+  free(stack_sizes);
+  free(to);
+  return !e->error;
+}
+
+static size_t place_c_entry(Arm64Emit *e, Arm64ObjectContext *object,
+                            const IRFunction *fn, LblMap *fns, size_t start) {
+  const IRModuleSymbol *symbol = module_function(object->program, fn->name);
+  char body[BODY_SYMBOL_CAPACITY];
+  size_t entry = arm64_here(e);
+  if (!function_needs_c_entry(object->program, fn)) {
+    return start;
+  }
+  if (!binary_emitter_define_symbol(
+          object->emitter, function_body_symbol(object->program, symbol, body),
+          BINARY_SYMBOL_LOCAL, object->text_section, start, entry - start)) {
+    arm64_fail(e, "could not define the body symbol for '%s'", fn->name);
+    return start;
+  }
+  emit_c_entry(e, object->program, fn, fns);
+  return entry;
 }
 
 static void emit_aapcs_external_return(Arm64Emit *e, SlotMap *slots,
@@ -3642,10 +3893,11 @@ static int asm_object_fixup(Arm64Emit *e, Arm64ObjectContext *object,
                             const Arm64AsmFixup *f) {
   size_t at = base + f->offset;
   const char *link;
+  char body[BODY_SYMBOL_CAPACITY];
   int64_t addend = f->addend;
   if (!f->symbol) {
     const IRModuleSymbol *self = prog ? module_function(prog, fn->name) : NULL;
-    link = self ? module_link_name(self) : fn->name;
+    link = self ? function_body_symbol(prog, self, body) : fn->name;
     addend = (int64_t)(base - fn_start) + f->addend;
   } else {
     const IRModuleSymbol *symbol =
@@ -3662,7 +3914,7 @@ static int asm_object_fixup(Arm64Emit *e, Arm64ObjectContext *object,
                     prog->functions[prog_fn_index(prog, f->symbol)]->name),
           ARM64_FIX_B26, 0, 0);
     }
-    link = symbol ? module_link_name(symbol) : f->symbol;
+    link = symbol ? function_body_symbol(prog, symbol, body) : f->symbol;
     if (!link) link = f->symbol;
     if (!local_function &&
         !binary_emitter_find_symbol(object->emitter, link) &&
@@ -5939,6 +6191,7 @@ static int arm64_object_emit_aggregate(Arm64ObjectContext *object,
     const IRInitReloc *reloc = &symbol->init_relocs[i];
     const char *target = reloc->symbol;
     char chars_symbol[64];
+    char body[BODY_SYMBOL_CAPACITY];
 
     if (!target) {
       size_t chars_offset = 0;
@@ -5970,7 +6223,7 @@ static int arm64_object_emit_aggregate(Arm64ObjectContext *object,
           object->program ? ir_program_lookup_symbol(object->program, target)
                           : NULL;
       if (referenced) {
-        target = module_link_name(referenced);
+        target = function_body_symbol(object->program, referenced, body);
       }
     }
 
@@ -6078,12 +6331,13 @@ static int arm64_object_emit_global(Arm64ObjectContext *object,
         object->program ? ir_program_lookup_symbol(object->program, target)
                         : NULL;
     size_t slot = 0;
+    char body[BODY_SYMBOL_CAPACITY];
     if (symbol->type->kind != MTLC_TYPE_POINTER &&
         symbol->type->kind != MTLC_TYPE_FUNCTION_POINTER) {
       return 0;
     }
     if (referenced) {
-      target = module_link_name(referenced);
+      target = function_body_symbol(object->program, referenced, body);
     }
     if (!binary_emitter_align_section(emitter, data_section, 8, 0) ||
         !binary_emitter_append_zeros(emitter, data_section, 8, &slot) ||
@@ -6290,6 +6544,7 @@ static int arm64_ir_write_image(const IRProgram *prog, const char *path,
       break;
     }
     const char *link_name = symbol ? module_link_name(symbol) : function->name;
+    start = place_c_entry(&code, &object, function, &functions, start);
     if (!binary_emitter_define_symbol(
             emitter, link_name, BINARY_SYMBOL_GLOBAL, object.text_section,
             start, arm64_here(&code) - start)) {

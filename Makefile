@@ -117,7 +117,8 @@ DEBUG_SOURCES = $(SRCDIR)/debug/debug_info.c
 COMPILER_SOURCES = $(SRCDIR)/compiler/compiler_context.c $(SRCDIR)/compiler/compiler_crash.c $(SRCDIR)/compiler/compiler_self_profile.c $(SRCDIR)/compiler/compiler_stack.c $(SRCDIR)/compiler/function_jobs.c
 COMMON_SOURCES = $(SRCDIR)/common.c
 TRANSLATE_SOURCES = $(wildcard $(SRCDIR)/translate/*.c)
-MAIN_SOURCES = $(SRCDIR)/main.c $(SRCDIR)/tune.c $(SRCDIR)/live_driver.c $(SRCDIR)/pkg.c $(SRCDIR)/run.c $(SRCDIR)/docs_embed.c $(SRCDIR)/explain/explain_json.c $(SRCDIR)/explain/explain_term.c $(SRCDIR)/explain/explain_model.c $(SRCDIR)/explain/explain_tui.c $(SRCDIR)/explain/explain_command.c $(TRANSLATE_SOURCES)
+ISA_SOURCES = $(SRCDIR)/isa/isa_desc.c $(SRCDIR)/isa/isa_text.c $(SRCDIR)/isa/isa_emulator.c $(SRCDIR)/isa/isa_effects.c $(SRCDIR)/isa/isa_command.c
+MAIN_SOURCES = $(ISA_SOURCES) $(SRCDIR)/main.c $(SRCDIR)/tune.c $(SRCDIR)/live_driver.c $(SRCDIR)/pkg.c $(SRCDIR)/run.c $(SRCDIR)/docs_embed.c $(SRCDIR)/explain/explain_json.c $(SRCDIR)/explain/explain_term.c $(SRCDIR)/explain/explain_model.c $(SRCDIR)/explain/explain_tui.c $(SRCDIR)/explain/explain_command.c $(TRANSLATE_SOURCES)
 
 # libmtlc: the standalone, frontend-agnostic backend (IR core, optimizer + GNN,
 # code generators, native linker, public API).

@@ -1,0 +1,212 @@
+import "std/io";
+import "std/isa";
+
+type Cond = uint8;
+
+struct Little {
+  r: uint32[16];
+  pc: uint32;
+  z: bool;
+  n: bool;
+  c: bool;
+  v: bool;
+  mem: Memory;
+}
+
+const LITTLE: IsaDesc = {
+  name: "little",
+  word_bits: 32,
+  endian: ENDIAN_LITTLE,
+  pc: "pc",
+  registers: [
+    { type_name: "Reg", field: "r", count: 16,
+      names: ["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7",
+              "r8", "r9", "r10", "r11", "r12", "r13", "lr", "sp"] },
+  ],
+  operand_names: [
+    { type_name: "Cond",
+      names: ["eq", "ne", "lt", "ge", "lo", "hs", "gt", "le",
+              "hi", "ls", "mi", "pl", "", "", "", ""] },
+  ],
+  stack_pointer: "sp",
+  link_register: "lr",
+  int_args: ["r0", "r1", "r2", "r3"],
+  int_results: ["r0", "r1"],
+  callee_saved: ["r8", "r9", "r10", "r11", "r12", "r13"],
+  stack_alignment: 8,
+  ram_base: 0,
+  ram_bytes: 0x100000,
+  load_address: 0x1000,
+  reset: 0x1000,
+  elf_machine: 0x9026,
+};
+
+fn holds(m: Little*, cond: Cond) -> bool {
+  switch ((int32)cond) {
+    case 0: { return m->z; }
+    case 1: { return !m->z; }
+    case 2: { return m->n != m->v; }
+    case 3: { return m->n == m->v; }
+    case 4: { return !m->c; }
+    case 5: { return m->c; }
+    case 6: { return !m->z && m->n == m->v; }
+    case 7: { return m->z || m->n != m->v; }
+    case 8: { return m->c && !m->z; }
+    case 9: { return !m->c || m->z; }
+    case 10: { return m->n; }
+    default: { return !m->n; }
+  }
+}
+
+fn set_flags(m: Little*, a: uint32, b: uint32) {
+  var d: uint32 = a - b;
+  m->z = d == 0;
+  m->n = (d >> 31) != 0;
+  m->c = a >= b;
+  m->v = (((a ^ b) & (a ^ d)) >> 31) != 0;
+}
+
+@insn("0001 rd:4 ra:4 rb:4")
+fn add(m: Little*, rd: Reg, ra: Reg, rb: Reg) {
+  m->r[rd] = m->r[ra] + m->r[rb];
+}
+
+@insn("0010 rd:4 ra:4 rb:4")
+fn sub(m: Little*, rd: Reg, ra: Reg, rb: Reg) {
+  m->r[rd] = m->r[ra] - m->r[rb];
+}
+
+@insn("0011 rd:4 ra:4 rb:4", name: "and")
+fn op_and(m: Little*, rd: Reg, ra: Reg, rb: Reg) {
+  m->r[rd] = m->r[ra] & m->r[rb];
+}
+
+@insn("0100 rd:4 ra:4 rb:4", name: "or")
+fn op_or(m: Little*, rd: Reg, ra: Reg, rb: Reg) {
+  m->r[rd] = m->r[ra] | m->r[rb];
+}
+
+@insn("0101 rd:4 ra:4 rb:4", name: "xor")
+fn op_xor(m: Little*, rd: Reg, ra: Reg, rb: Reg) {
+  m->r[rd] = m->r[ra] ^ m->r[rb];
+}
+
+@insn("0110 rd:4 imm:8")
+fn addi(m: Little*, rd: Reg, imm: int8) {
+  m->r[rd] = m->r[rd] + (uint32)(int32)imm;
+}
+
+@insn("0111 rd:4 imm:8")
+fn movi(m: Little*, rd: Reg, imm: int8) {
+  m->r[rd] = (uint32)(int32)imm;
+}
+
+@insn("1000 rd:4 0000 0001 | imm:16")
+fn movw(m: Little*, rd: Reg, imm: uint16) {
+  m->r[rd] = (uint32)imm;
+}
+
+@insn("1000 rd:4 0000 0010 | imm:16")
+fn movt(m: Little*, rd: Reg, imm: uint16) {
+  m->r[rd] = (m->r[rd] & 0xffff) | ((uint32)imm << 16);
+}
+
+@insn("1001 rd:4 ra:4 0000 | off:16", asm: "{rd}, [{ra}, {off}]", cycles: 2)
+fn ldw(m: Little*, rd: Reg, ra: Reg, off: int16) {
+  m->r[rd] = m->mem.load32((uint64)(m->r[ra] + (uint32)(int32)off));
+}
+
+@insn("1001 rd:4 ra:4 0001 | off:16", asm: "{rd}, [{ra}, {off}]", cycles: 2)
+fn ldb(m: Little*, rd: Reg, ra: Reg, off: int16) {
+  m->r[rd] = (uint32)m->mem.load8((uint64)(m->r[ra] + (uint32)(int32)off));
+}
+
+@insn("1010 rd:4 ra:4 0000 | off:16", asm: "{rd}, [{ra}, {off}]", cycles: 2)
+fn stw(m: Little*, rd: Reg, ra: Reg, off: int16) {
+  m->mem.store32((uint64)(m->r[ra] + (uint32)(int32)off), m->r[rd]);
+}
+
+@insn("1010 rd:4 ra:4 0001 | off:16", asm: "{rd}, [{ra}, {off}]", cycles: 2)
+fn stb(m: Little*, rd: Reg, ra: Reg, off: int16) {
+  m->mem.store8((uint64)(m->r[ra] + (uint32)(int32)off), (uint8)(m->r[rd] & 255));
+}
+
+@insn("1011 0000 ra:4 rb:4")
+fn cmp(m: Little*, ra: Reg, rb: Reg) {
+  set_flags(m, m->r[ra], m->r[rb]);
+}
+
+@insn("1011 0001 rd:4 ra:4", cycles: 3)
+fn mul(m: Little*, rd: Reg, ra: Reg) {
+  m->r[rd] = m->r[rd] * m->r[ra];
+}
+
+@insn("1011 0010 rd:4 ra:4")
+@alias("nop", "r0, r0")
+fn mov(m: Little*, rd: Reg, ra: Reg) {
+  m->r[rd] = m->r[ra];
+}
+
+@insn("1011 0011 rd:4 ra:4")
+fn shl(m: Little*, rd: Reg, ra: Reg) {
+  m->r[rd] = m->r[rd] << (m->r[ra] & 31);
+}
+
+@insn("1011 0100 rd:4 ra:4")
+fn shr(m: Little*, rd: Reg, ra: Reg) {
+  m->r[rd] = m->r[rd] >> (m->r[ra] & 31);
+}
+
+@insn("1011 0101 rd:4 ra:4")
+fn sar(m: Little*, rd: Reg, ra: Reg) {
+  m->r[rd] = (uint32)((int32)m->r[rd] >> (int32)(m->r[ra] & 31));
+}
+
+@insn("1011 0110 ra:4 imm:4")
+fn cmpi(m: Little*, ra: Reg, imm: uint8) {
+  set_flags(m, m->r[ra], (uint32)imm);
+}
+
+@insn("1100 cond:4 off[8:1]", cycles: 2)
+fn b(m: Little*, cond: Cond, off: Pcrel) {
+  if (holds(m, cond)) {
+    m->pc = (uint32)off;
+  }
+}
+
+@insn("1101 off[12:1]", delay: 1, cycles: 2)
+fn jmp(m: Little*, off: Pcrel) {
+  m->pc = (uint32)off;
+}
+
+@insn("1110 0000 ra:4 0000", delay: 1, cycles: 2)
+@alias("ret", "lr")
+fn jr(m: Little*, ra: Reg) {
+  m->pc = m->r[ra];
+}
+
+@insn("1110 0001 ra:4 0000", delay: 1, cycles: 2)
+fn callr(m: Little*, ra: Reg) {
+  var target: uint32 = m->r[ra];
+  m->r[14] = m->pc + 2;
+  m->pc = target;
+}
+
+@insn("1110 0010 0000 0000 | off[16:1]", delay: 1, cycles: 2)
+fn call(m: Little*, off: Pcrel) {
+  m->r[14] = m->pc + 2;
+  m->pc = (uint32)off;
+}
+
+@device(0x00f00000, 8)
+fn console(offset: uint64, width: int64, value: uint64, store: bool) -> uint64 {
+  if (store && offset == 0) {
+    putchar((int32)(value & 255));
+    return 0;
+  }
+  if (store && offset == 4) {
+    isa_halt((int64)value);
+    return 0;
+  }
+  return 0;
+}

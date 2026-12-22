@@ -3538,7 +3538,8 @@ int ir_eliminate_single_use_float_symbol_copies_pass(IRFunction *function,
     size_t only_read_index = (size_t)-1;
     if (ir_symbol_read_count_after_until_write_or_control(
             function, i + 1, instruction->dest.name, &only_read_index) != 1 ||
-        only_read_index == (size_t)-1) {
+        only_read_index == (size_t)-1 ||
+        !ir_symbol_is_function_local(function, instruction->dest.name)) {
       continue;
     }
 

@@ -395,11 +395,17 @@ static int check_one_decorator_known(MetaStage *stage, const Program *program,
   if (find_any_metafunction(program, decorator->name)) {
     return 1;
   }
+  if (strcmp(decorator->name, "insn") == 0 ||
+      strcmp(decorator->name, "alias") == 0 ||
+      strcmp(decorator->name, "device") == 0) {
+    return 1;
+  }
   snprintf(message, sizeof(message),
            "Unknown decorator after '@': no '@layout' or '@generate' function "
            "is named '%s', and it is not one of 'inline', 'noinline', 'pure', "
            "'noalloc', 'test', 'rule', 'naked', 'interrupt', 'swappable', "
-           "'simd', 'parallel', 'numerics' or 'unroll'",
+           "'simd', 'parallel', 'numerics', 'unroll', 'insn', 'alias' or "
+           "'device'",
            decorator->name);
   report_at(stage, decorator->location, "L0001", message, NULL);
   return 0;

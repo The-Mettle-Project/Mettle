@@ -1623,6 +1623,46 @@ static void irs_call_uf(IrsEnc *e, const IRInstruction *insn) {
   irs_after_call_memory(e, callee);
 }
 
+static void irs_call_opaque(IrsEnc *e, const IRInstruction *insn) {
+  SmtCtx *ctx = e->ctx;
+  const IRFunction *callee = irs_find_function(e->frame->program, insn->text);
+  SmtTerm args[16];
+  size_t used = 0;
+  IRSmtFrame *f = e->frame;
+  if (insn->argument_count > 16u) {
+    irs_fail(e, "a call passes more than 16 arguments to", insn->text);
+    return;
+  }
+  for (size_t i = 0; i < insn->argument_count; i++) {
+    int size = 8, is_unsigned = 0;
+    const char *type = callee && i < callee->parameter_count &&
+                               callee->parameter_types
+                           ? callee->parameter_types[i]
+                           : NULL;
+    if (type && !irs_parse_scalar(type, &size, &is_unsigned)) {
+      continue;
+    }
+    args[used++] = ir_smt_narrow(ctx, irs_read(e, &insn->arguments[i]), size,
+                                 is_unsigned);
+  }
+  if (e->failed) {
+    return;
+  }
+  if (f->call_count == f->call_cap) {
+    f->call_cap = f->call_cap ? f->call_cap * 2u : 16u;
+    f->calls = realloc(f->calls, f->call_cap * sizeof(IRSmtCallSite));
+  }
+  IRSmtCallSite *site = &f->calls[f->call_count++];
+  site->callee = insn->text;
+  site->arg_count = used;
+  memcpy(site->args, args, used * sizeof(SmtTerm));
+  site->reach = smt_and(ctx, e->reach, smt_not(ctx, e->trap));
+  if (insn->dest.kind != IR_OPERAND_NONE) {
+    SmtFunc vf = ir_smt_value_func(ctx, insn->text, used);
+    irs_write(e, &insn->dest, smt_apply(ctx, vf, (unsigned)used, args));
+  }
+}
+
 static void irs_record_site(IrsEnc *e, SmtTerm reach, SmtTerm cond,
                             const SourceLocation *at, int kind) {
   IRSmtFrame *f = e->frame;
@@ -1765,6 +1805,11 @@ static void irs_call(IrsEnc *e, const IRInstruction *insn) {
   if (irs_is_trap_call(insn->text)) {
     irs_trap(e, smt_true(ctx));
     e->reach = smt_false(ctx);
+    return;
+  }
+  if (e->frame->opaque &&
+      e->frame->opaque(e->frame->opaque_context, insn->text)) {
+    irs_call_opaque(e, insn);
     return;
   }
   if (e->frame->uf_calls) {

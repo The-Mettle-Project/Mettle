@@ -56,6 +56,8 @@ frontend can drive instead. The documentation is organized the same way.
   `@interrupt`, cross-compilation, a described calling convention, a described
   instruction set, a chosen link address, 16-bit code, and one table of what
   was proven on which machine.
+- [Instruction sets](isa.md): a machine declared in Mettle, checked by the
+  solver, assembled, disassembled, and run on an emulator compiled from it.
 - [UEFI](uefi.md): programs firmware starts, the standard library there,
   files, the display, firmware tables, devices, processors, and a loader that
   hands a kernel the machine.

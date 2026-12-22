@@ -135,7 +135,12 @@ static void print_meta_decorators(AstPrinter *printer,
     if (decorators[d].arg_count > 0) {
       fputc('(', printer->out);
       for (size_t a = 0; a < decorators[d].arg_count; a++) {
-        fprintf(printer->out, "%s%s", a ? ", " : "", decorators[d].args[a]);
+        const char *label =
+            decorators[d].arg_names ? decorators[d].arg_names[a] : NULL;
+        int quoted = decorators[d].arg_quoted && decorators[d].arg_quoted[a];
+        fprintf(printer->out, "%s%s%s%s%s%s", a ? ", " : "",
+                label ? label : "", label ? ": " : "", quoted ? "\"" : "",
+                decorators[d].args[a], quoted ? "\"" : "");
       }
       fputc(')', printer->out);
     }
