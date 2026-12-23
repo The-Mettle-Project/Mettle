@@ -1,0 +1,6 @@
+name = cryptex
+version = 0.3.2
+description = Misuse-resistant crypto in pure Mettle: hashes, MACs, Argon2id, AEAD, X25519, Ed25519, ECDSA, RSA, TOTP
+license = Apache-2.0
+source = https://github.com/Lex-Dellimere/Cryptex
+compiler = 0.18.0

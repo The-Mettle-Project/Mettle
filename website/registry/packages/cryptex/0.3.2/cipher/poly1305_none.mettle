@@ -1,0 +1,11 @@
+// stand-ins for the x86-64 base 2^64 Poly1305 core on aarch64 and riscv64: x64 is 0.
+
+export fn crx_poly1305_x64() -> uint32 {
+  return 0;
+}
+
+export fn crx_poly1305_x64_blocks(st: uint64*, m: uint8*, nblocks: int64, padbit: uint64) {
+}
+
+export fn crx_poly1305_x64_emit(st: uint64*, s: uint8*, tag: uint8*) {
+}

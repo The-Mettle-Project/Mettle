@@ -1,0 +1,9 @@
+// linux system call numbers of the table aarch64 and riscv64 share, and memory-region hooks.
+
+export const CRX_SYS_GETRANDOM: int64 = 278;
+export const CRX_SYS_MMAP: int64 = 222;
+export const CRX_SYS_MUNMAP: int64 = 215;
+
+/// these builds have no memory-safety runtime, so there is nothing to record.
+export fn crx_region_begin(p: uint8*, n: int64) { }
+export fn crx_region_end(p: uint8*) { }

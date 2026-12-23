@@ -1,0 +1,14 @@
+// stand-ins for the x86-64 SIMD ChaCha20 path on aarch64 and riscv64: the level is 0.
+
+export fn crx_chacha_hw_level() -> uint32 {
+  return 0;
+}
+
+export fn crx_chacha_avx2x8_blocks(st: uint32*, src: uint8*, dst: uint8*, nblocks: int64) {
+}
+
+export fn crx_chacha_avx2_blocks(st: uint32*, src: uint8*, dst: uint8*, nblocks: int64) {
+}
+
+export fn crx_chacha_ssse3_blocks(st: uint32*, src: uint8*, dst: uint8*, nblocks: int64) {
+}

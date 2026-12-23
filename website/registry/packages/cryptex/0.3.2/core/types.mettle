@@ -1,0 +1,94 @@
+// fixed-size value types: one field b of raw bytes, addressed as &v.b[0].
+// callers wipe secret types with cr_wipe.
+
+/// CrKey32: a 32-byte symmetric secret key for XChaCha20-Poly1305 and the cr_kx_* session keys.
+/// secret, wipe with cr_wipe(&k.b[0], 32) when done.
+export struct CrKey32 {
+  b: uint8[32];
+}
+
+/// CrNonce24: a 24-byte XChaCha20-Poly1305 nonce. safe to generate at random per message.
+export struct CrNonce24 {
+  b: uint8[24];
+}
+
+/// CrNonce12: a 12-byte IETF ChaCha20-Poly1305 nonce (RFC 8439). never reuse a key and nonce pair.
+/// for random nonces use CrNonce24.
+export struct CrNonce12 {
+  b: uint8[12];
+}
+
+/// CrSha256: a SHA-256 digest.
+export struct CrSha256 {
+  b: uint8[32];
+}
+
+/// CrSha384: a SHA-384 digest.
+export struct CrSha384 {
+  b: uint8[48];
+}
+
+/// CrSha512: a SHA-512 digest.
+export struct CrSha512 {
+  b: uint8[64];
+}
+
+/// CrHmacSha256: an HMAC-SHA256 tag.
+export struct CrHmacSha256 {
+  b: uint8[32];
+}
+
+/// CrHmacSha384: an HMAC-SHA384 tag.
+export struct CrHmacSha384 {
+  b: uint8[48];
+}
+
+/// CrHmacSha512: an HMAC-SHA512 tag.
+export struct CrHmacSha512 {
+  b: uint8[64];
+}
+
+/// CrX25519Public: an X25519 (Curve25519 Diffie-Hellman) public key, also the key type of cr_kx_*.
+export struct CrX25519Public {
+  b: uint8[32];
+}
+
+/// CrX25519Secret: an X25519 secret scalar, also the key type of cr_kx_*.
+/// secret, wipe with cr_wipe(&sk.b[0], 32) when done.
+export struct CrX25519Secret {
+  b: uint8[32];
+}
+
+/// CrX25519Shared: a raw X25519 shared point, hash it with both public keys or use cr_kx_*.
+/// secret, wipe with cr_wipe(&s.b[0], 32) when done.
+export struct CrX25519Shared {
+  b: uint8[32];
+}
+
+/// CrEd25519Public: an Ed25519 public (verification) key.
+export struct CrEd25519Public {
+  b: uint8[32];
+}
+
+/// CrEd25519Secret: an Ed25519 secret key, the 32-byte seed then the 32-byte public key (RFC 8032).
+/// secret, wipe with cr_wipe(&sk.b[0], 64) when done.
+export struct CrEd25519Secret {
+  b: uint8[64];
+}
+
+/// CrSeed32: a 32-byte seed for cr_ed25519_seed_keypair, equal to the RFC 8032 private key.
+/// secret, wipe with cr_wipe(&s.b[0], 32) when done.
+export struct CrSeed32 {
+  b: uint8[32];
+}
+
+/// CrEd25519Sig: a detached Ed25519 signature.
+export struct CrEd25519Sig {
+  b: uint8[64];
+}
+
+/// CrPwHash: an Argon2id password hash as a nul-terminated PHC string with salt and costs.
+/// store cr_pwhash_text(&h), not secret but sensitive: it allows offline guessing.
+export struct CrPwHash {
+  b: uint8[128];
+}
