@@ -7251,15 +7251,14 @@ catch {
 # it, and the hand-assembled program prints the same text and stops with the
 # same code on QEMU's virt board as on the emulator compiled from the
 # description. Where QEMU is not installed the case says so and is skipped.
-$total++
-try {
-  if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
-  $qemu = Find-Qemu "qemu-system-riscv32"
-  if (-not $qemu) {
-    Write-Host "[SKIP] isa_rv32im_against_qemu (qemu-system-riscv32 not found)"
-    $total--
-  }
-  else {
+$qemu = Find-Qemu "qemu-system-riscv32"
+if (-not $qemu) {
+  Write-Host "[SKIP] isa_rv32im_against_qemu (qemu-system-riscv32 not found)"
+}
+else {
+  $total++
+  try {
+    if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
     $isa = "examples/isa/rv32im.mettle"
     $corpus = Join-Path $tmpDir "isa_qemu_corpus"
     $out = & $CompilerPath isa corpus $isa -o $corpus --count 48 --base 0x80000000 2>&1 | Out-String
@@ -7304,10 +7303,10 @@ try {
     if ($emuCode -ne 55) { throw "both stopped with $emuCode, not 55" }
     Write-CaseResult -Name "isa_rv32im_against_qemu" -Passed $true
   }
-}
-catch {
-  $failed++
-  Write-CaseResult -Name "isa_rv32im_against_qemu" -Passed $false -Reason $_.Exception.Message
+  catch {
+    $failed++
+    Write-CaseResult -Name "isa_rv32im_against_qemu" -Passed $false -Reason $_.Exception.Message
+  }
 }
 
 # The job system with a frame around it, and every claim in one file. Enforce:
