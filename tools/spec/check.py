@@ -337,6 +337,8 @@ def corpus_problems(rules):
     problems = []
     for folder in CORPUS:
         for path in sorted((ROOT / folder).rglob("*.mettle")):
+            if not path.is_file():
+                continue
             reason = grammar_parser.recognize(
                 rules, path.read_text(encoding="utf-8"))
             if reason:
