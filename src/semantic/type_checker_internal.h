@@ -428,9 +428,15 @@ int type_checker_settle_declaration(TypeChecker *checker, ASTNode *decl);
 int type_checker_process_tagged_enum(TypeChecker *checker,
                                             ASTNode *enum_decl_node);
 
+size_t type_checker_split_type_args(const char *text, char ***out);
+
 Type *type_checker_instantiate_generic_enum(TypeChecker *checker,
                                                     const char *generic_name,
                                                     const char *type_arg_str);
+
+int type_checker_report_generic_enum_owner(TypeChecker *checker,
+                                           const ASTNode *object,
+                                           const char *variant);
 
 int type_checker_check_match_statement(TypeChecker *checker,
                                                ASTNode *statement);

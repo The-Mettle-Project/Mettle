@@ -46,6 +46,10 @@ const char *import_resolver_method_name(const char *expected,
                                         int expected_exists,
                                         const char **hidden_in);
 
+const char *import_resolver_alias_holding(const char *file, const char *name);
+const char *import_resolver_alias_module(const char *file, const char *alias);
+int import_resolver_file_imports(const char *file, const char *module);
+
 void import_resolver_strip_check_only(ASTNode *program);
 
 const char *import_resolver_module_for_file(const char *resolved_path);

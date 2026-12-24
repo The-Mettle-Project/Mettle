@@ -1,0 +1,9 @@
+import { print } from "std/io";
+
+fn main() -> int32 {
+  var a: Option<int32> = None;
+  var b: Vec<int32>;
+  println("x");
+  printf("x");
+  return 0;
+}

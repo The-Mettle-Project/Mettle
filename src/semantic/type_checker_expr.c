@@ -4851,6 +4851,10 @@ static Type *type_checker_infer_call(TypeChecker *checker,
       Identifier *recv_id = (Identifier *)call->object->data;
       if (recv_id && recv_id->name) {
         Symbol *recv_sym = type_checker_resolve_identifier(checker, recv_id);
+        if (!recv_sym && type_checker_report_generic_enum_owner(
+                             checker, call->object, call->function_name)) {
+          return NULL;
+        }
         if (recv_sym && recv_sym->kind == SYMBOL_ENUM) {
           const char *enum_name =
               recv_sym->type && recv_sym->type->name ? recv_sym->type->name
@@ -5031,6 +5035,10 @@ static Type *type_checker_infer_enum_member(TypeChecker *checker,
                                               member->member);
           return NULL;
         }
+      }
+      if (!enum_sym && type_checker_report_generic_enum_owner(
+                           checker, member->object, member->member)) {
+        return NULL;
       }
     }
   }

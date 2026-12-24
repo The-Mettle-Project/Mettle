@@ -1,0 +1,14 @@
+import "std/io" as io;
+import "std/core" as core;
+import "std/mem" as mem;
+import "shapes" as s;
+
+fn main() -> int32 {
+  var a: core.Option<int32> = core.Option.None;
+  var b: Option<int32> = core.None;
+  var c: Box;
+  var d: int32* = alloc<int32>(3);
+  println("x");
+  printf("x");
+  return doubled(3) + hidden(1);
+}

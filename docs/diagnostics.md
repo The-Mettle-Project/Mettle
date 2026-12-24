@@ -76,7 +76,13 @@ error[E0003]: Undefined function 'malloc'
 ```
 
 The import suggestion comes from reading the standard library on disk, so it
-stays right as the library changes.
+stays right as the library changes. When the file already imports the module
+under an alias, the help gives the name to write:
+
+```text
+error[E0003]: Undefined function 'println'
+  help: write `io.println`: this file imports std/io as `io`
+```
 
 ## Severities
 

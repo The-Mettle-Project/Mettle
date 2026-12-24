@@ -1,4 +1,5 @@
 #include "type_checker_internal.h"
+#include "import_resolver.h"
 #include "ownership.h"
 #include "../runtime/owned.h"
 
@@ -1330,16 +1331,6 @@ static const ForeignSpelling g_foreign_values[] = {
     {"length", "arrays, slices and strings carry their length: write `xs.length`"},
     {"self", "a method is a function named `Type_name` whose first parameter "
              "is the receiver: `fn Point_sum(p: Point) -> int32 { return p.x; }`"},
-    {"printf", "`println(\"x = {x}\");` prints any value through "
-               "interpolation; it comes from std/io: add `import \"std/io\";`"},
-    {"puts", "`println(\"text\");` prints a line; it comes from std/io: add "
-             "`import \"std/io\";`"},
-    {"console", "`println(\"x = {x}\");` prints a line; it comes from std/io: "
-                "add `import \"std/io\";`"},
-    {"cout", "`println(\"x = {x}\");` prints a line; it comes from std/io: add "
-             "`import \"std/io\";`"},
-    {"fmt", "`println(\"x = {x}\");` prints a line; it comes from std/io: add "
-            "`import \"std/io\";`"},
     {"range", "a range is written with `..`: `for i in 0..10 { ... }`, and "
               "`0..=10` includes the end"},
     {"and", "the logical operators are `&&`, `||` and `!`"},
@@ -1364,52 +1355,112 @@ static const ForeignSpelling g_foreign_types[] = {
     {"Bool", "write `bool`"},
     {"String", "write `string`"}, {"str", "write `string`"},
     {"Integer", "write `int32` or `int64`"},
-    {"Vec", "a growable list is `List<T>` from std/collections "
-            "(`list_init`, `list_push`); add `import \"std/collections\";`"},
-    {"vector", "a growable list is `List<T>` from std/collections "
-               "(`list_init`, `list_push`); add `import \"std/collections\";`"},
-    {"ArrayList", "a growable list is `List<T>` from std/collections "
-                  "(`list_init`, `list_push`); add `import \"std/collections\";`"},
-    {"Map", "a hash map is `HashMap<K, V>` from std/collections; add "
-            "`import \"std/collections\";`"},
-    {"Dict", "a hash map is `HashMap<K, V>` from std/collections; add "
-             "`import \"std/collections\";`"},
-    {"dict", "a hash map is `HashMap<K, V>` from std/collections; add "
-             "`import \"std/collections\";`"},
     {NULL, NULL}};
+
+typedef struct {
+  const char *name;
+  const char *help;
+  const char *lead;
+  const char *module;
+  const char *needs;
+  int is_type;
+} LibrarySpelling;
+
+static const LibrarySpelling g_library_spellings[] = {
+    {"printf", "`println(\"x = {x}\");` prints any value through interpolation",
+     "it comes from std/io: ", "std/io", "println", 0},
+    {"puts", "`println(\"text\");` prints a line", "it comes from std/io: ",
+     "std/io", "println", 0},
+    {"console", "`println(\"x = {x}\");` prints a line",
+     "it comes from std/io: ", "std/io", "println", 0},
+    {"cout", "`println(\"x = {x}\");` prints a line", "it comes from std/io: ",
+     "std/io", "println", 0},
+    {"fmt", "`println(\"x = {x}\");` prints a line", "it comes from std/io: ",
+     "std/io", "println", 0},
+    {"Vec", "a growable list is `List<T>` from std/collections "
+            "(`list_init`, `list_push`)", "", "std/collections", "List", 1},
+    {"vector", "a growable list is `List<T>` from std/collections "
+               "(`list_init`, `list_push`)", "", "std/collections", "List", 1},
+    {"ArrayList", "a growable list is `List<T>` from std/collections "
+                  "(`list_init`, `list_push`)", "", "std/collections", "List",
+     1},
+    {"Map", "a hash map is `HashMap<K, V>` from std/collections", "",
+     "std/collections", "HashMap", 1},
+    {"Dict", "a hash map is `HashMap<K, V>` from std/collections", "",
+     "std/collections", "HashMap", 1},
+    {"dict", "a hash map is `HashMap<K, V>` from std/collections", "",
+     "std/collections", "HashMap", 1}};
+
+static int spelling_matches(const char *spelling, const char *name) {
+  size_t base = strcspn(name, "<");
+  return strlen(spelling) == base && strncmp(spelling, name, base) == 0;
+}
 
 static const char *foreign_spelling_help(const char *name,
                                          const char *symbol_type) {
   const ForeignSpelling *table =
       strcmp(symbol_type, "type") == 0 ? g_foreign_types : g_foreign_values;
-  size_t base = strcspn(name, "<");
   for (size_t i = 0; table[i].name; i++) {
-    if (strlen(table[i].name) == base &&
-        strncmp(table[i].name, name, base) == 0) {
+    if (spelling_matches(table[i].name, name)) {
       return table[i].help;
     }
   }
   return NULL;
 }
 
-void type_checker_report_missing_variant(TypeChecker *checker,
-                                         SourceLocation location,
-                                         const Type *enum_type,
-                                         const char *enum_name,
-                                         const char *variant) {
-  const char *const *names = NULL;
-  size_t count = 0;
+static int library_spelling_help(const char *name, const char *symbol_type,
+                                 const char *file, char *out, size_t size) {
+  size_t count = sizeof(g_library_spellings) / sizeof(g_library_spellings[0]);
+  int is_type = strcmp(symbol_type, "type") == 0;
+  const LibrarySpelling *found = NULL;
+  const char *alias;
+  for (size_t i = 0; i < count && !found; i++) {
+    if (g_library_spellings[i].is_type == is_type &&
+        spelling_matches(g_library_spellings[i].name, name)) {
+      found = &g_library_spellings[i];
+    }
+  }
+  if (!found) {
+    return 0;
+  }
+  if (import_resolver_file_imports(file, found->module)) {
+    snprintf(out, size, "%s", found->help);
+    return 1;
+  }
+  alias = import_resolver_alias_holding(file, found->needs);
+  if (alias) {
+    snprintf(out, size, "%s; this file imports %s as `%s`: write `%s.%s`",
+             found->help, found->module, alias, alias, found->needs);
+    return 1;
+  }
+  snprintf(out, size, "%s; %sadd `import \"%s\";`", found->help, found->lead,
+           found->module);
+  return 1;
+}
+
+static const EnumDeclaration *
+type_checker_generic_enum_named(const TypeChecker *checker, const char *name) {
+  size_t base = strcspn(name, "<");
+  for (size_t i = 0; i < checker->generic_enum_template_count; i++) {
+    const ASTNode *node = checker->generic_enum_templates[i];
+    const EnumDeclaration *decl =
+        node ? (const EnumDeclaration *)node->data : NULL;
+    if (decl && decl->name && strlen(decl->name) == base &&
+        strncmp(decl->name, name, base) == 0) {
+      return decl;
+    }
+  }
+  return NULL;
+}
+
+static void type_checker_report_variant_names(
+    TypeChecker *checker, SourceLocation location, const char *const *names,
+    size_t count, const char *enum_name, const char *owner,
+    const char *variant) {
   char message[512];
   char help[512];
   char listed[320];
   size_t used = 0;
-  if (enum_type && enum_type->kind == TYPE_TAGGED_ENUM) {
-    names = (const char *const *)enum_type->tagged_variant_names;
-    count = enum_type->tagged_variant_count;
-  } else if (enum_type && enum_type->kind == TYPE_ENUM) {
-    names = (const char *const *)enum_type->enum_member_names;
-    count = enum_type->enum_member_count;
-  }
   listed[0] = '\0';
   for (size_t i = 0; names && i < count && used + 4 < sizeof(listed); i++) {
     if (!names[i])
@@ -1427,14 +1478,81 @@ void type_checker_report_missing_variant(TypeChecker *checker,
   snprintf(message, sizeof(message), "Enum '%s' has no variant '%s'",
            enum_name, variant);
   if (closest) {
-    snprintf(help, sizeof(help), "did you mean '%s.%s'? Its variants are %s",
-             enum_name, closest, listed);
+    snprintf(help, sizeof(help), "did you mean '%s%s%s'? Its variants are %s",
+             owner, owner[0] ? "." : "", closest, listed);
   } else {
     snprintf(help, sizeof(help), "its variants are %s", listed);
   }
   type_checker_error_help(checker, location, variant, message,
                           closest ? "no such variant" : "not a variant", help);
   free(closest);
+}
+
+void type_checker_report_missing_variant(TypeChecker *checker,
+                                         SourceLocation location,
+                                         const Type *enum_type,
+                                         const char *enum_name,
+                                         const char *variant) {
+  const char *const *names = NULL;
+  size_t count = 0;
+  if (enum_type && enum_type->kind == TYPE_TAGGED_ENUM) {
+    names = (const char *const *)enum_type->tagged_variant_names;
+    count = enum_type->tagged_variant_count;
+  } else if (enum_type && enum_type->kind == TYPE_ENUM) {
+    names = (const char *const *)enum_type->enum_member_names;
+    count = enum_type->enum_member_count;
+  }
+  type_checker_report_variant_names(checker, location, names, count, enum_name,
+                                    enum_name, variant);
+}
+
+static void type_checker_report_unknown_generic_variant(
+    TypeChecker *checker, SourceLocation location, const EnumDeclaration *decl,
+    const char *variant) {
+  const char **names =
+      calloc(decl->variant_count + 1, sizeof(const char *));
+  for (size_t i = 0; names && i < decl->variant_count; i++) {
+    names[i] = decl->variants[i].name;
+  }
+  type_checker_report_variant_names(checker, location, names,
+                                    decl->variant_count, decl->name, "",
+                                    variant);
+  free((void *)names);
+}
+
+int type_checker_report_generic_enum_owner(TypeChecker *checker,
+                                           const ASTNode *object,
+                                           const char *variant) {
+  const Identifier *owner = object && object->type == AST_IDENTIFIER
+                                ? (const Identifier *)object->data
+                                : NULL;
+  const EnumDeclaration *decl =
+      owner && owner->name && variant
+          ? type_checker_generic_enum_named(checker, owner->name)
+          : NULL;
+  char message[512];
+  char help[512];
+  if (!decl) {
+    return 0;
+  }
+  for (size_t i = 0; i < decl->variant_count; i++) {
+    const EnumVariant *found = &decl->variants[i];
+    if (!found->name || strcmp(found->name, variant) != 0) {
+      continue;
+    }
+    snprintf(message, sizeof(message),
+             "'%s' is a generic enum, and its variants are written without "
+             "its name",
+             decl->name);
+    snprintf(help, sizeof(help), "write `%s%s`", found->bare_name,
+             found->payload_type ? "(...)" : "");
+    type_checker_error_help(checker, object->location, decl->name, message,
+                            "drop this name", help);
+    return 1;
+  }
+  type_checker_report_unknown_generic_variant(checker, object->location, decl,
+                                              variant);
+  return 1;
 }
 
 static int type_checker_private_elsewhere(TypeChecker *checker,
@@ -1467,6 +1585,184 @@ static int type_checker_private_elsewhere(TypeChecker *checker,
     return 1;
   }
   return 0;
+}
+
+static void type_checker_undefined_help(TypeChecker *checker, const char *file,
+                                        const char *name,
+                                        const char *symbol_type, char *out,
+                                        size_t size);
+
+static size_t type_checker_written_type_args(const char *name, char ***out) {
+  size_t base = strcspn(name, "<");
+  size_t length = strlen(name);
+  size_t count = 0;
+  char *inner;
+  *out = NULL;
+  if (name[base] != '<' || name[length - 1] != '>') {
+    return 0;
+  }
+  inner = mettle_strdup(name + base + 1);
+  if (inner) {
+    inner[length - base - 2] = '\0';
+    count = type_checker_split_type_args(inner, out);
+    free(inner);
+  }
+  return count;
+}
+
+static int type_checker_core_arity_help(const char *name, size_t given,
+                                        char *out, size_t size) {
+  if (spelling_matches("Result", name) && given != 2) {
+    snprintf(out, size,
+             "Result takes two type arguments, the value and the error: "
+             "`Result<int32, string>`");
+    return 1;
+  }
+  if (spelling_matches("Option", name) && given != 1) {
+    snprintf(out, size, "Option takes one type argument: `Option<int32>`");
+    return 1;
+  }
+  return 0;
+}
+
+static void type_checker_generic_arity_help(const EnumDeclaration *decl,
+                                            char *out, size_t size) {
+  size_t used = (size_t)snprintf(
+      out, size, "'%s' takes %llu type argument%s, as in `%s<", decl->name,
+      (unsigned long long)decl->type_param_count,
+      decl->type_param_count == 1 ? "" : "s", decl->name);
+  for (size_t i = 0; i < decl->type_param_count && used < size; i++) {
+    used += (size_t)snprintf(out + used, size - used, "%sint32",
+                             i ? ", " : "");
+  }
+  if (used < size) {
+    snprintf(out + used, size - used, ">`");
+  }
+}
+
+static int type_checker_generic_enum_help(TypeChecker *checker,
+                                          const char *file, const char *name,
+                                          char *out, size_t size) {
+  const EnumDeclaration *decl = type_checker_generic_enum_named(checker, name);
+  char **args = NULL;
+  size_t count;
+  if (!decl) {
+    return 0;
+  }
+  count = type_checker_written_type_args(name, &args);
+  if (count == decl->type_param_count) {
+    snprintf(out, size, "declare '%s' before using it", name);
+    for (size_t i = 0; i < count; i++) {
+      if (!type_checker_get_type_by_name(checker, args[i])) {
+        type_checker_undefined_help(checker, file, args[i], "type", out, size);
+        break;
+      }
+    }
+  } else if (!type_checker_core_arity_help(name, count, out, size)) {
+    type_checker_generic_arity_help(decl, out, size);
+  }
+  for (size_t i = 0; i < count; i++) {
+    free(args[i]);
+  }
+  free(args);
+  return 1;
+}
+
+static int type_checker_alias_help(const char *file, const char *name,
+                                   char *out, size_t size) {
+  size_t base = strcspn(name, "<");
+  char bare[128];
+  const char *alias;
+  const char *module;
+  if (base == 0 || base >= sizeof(bare)) {
+    return 0;
+  }
+  memcpy(bare, name, base);
+  bare[base] = '\0';
+  alias = import_resolver_alias_holding(file, bare);
+  if (!alias) {
+    return 0;
+  }
+  module = import_resolver_alias_module(file, alias);
+  snprintf(out, size, "write `%s.%s`: this file imports %s as `%s`", alias,
+           name, module ? module : "its module", alias);
+  return 1;
+}
+
+static int type_checker_core_help(const char *name, char *out, size_t size) {
+  static const char *const names[] = {"Result", "Option", "Ok",
+                                      "Err",    "Some",   "None"};
+  char **args = NULL;
+  size_t given = type_checker_written_type_args(name, &args);
+  int from_core = 0;
+  for (size_t i = 0; i < given; i++) {
+    free(args[i]);
+  }
+  free(args);
+  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+    from_core |= spelling_matches(names[i], name);
+  }
+  if (strchr(name, '<') &&
+      type_checker_core_arity_help(name, given, out, size)) {
+    return 1;
+  }
+  if (from_core) {
+    snprintf(out, size, "'%s' comes from std/core: add `import \"std/core\";`",
+             name);
+  }
+  return from_core;
+}
+
+static char *type_checker_closest_name(TypeChecker *checker, const char *name,
+                                       const char *symbol_type) {
+  static const char *const builtin_types[] = {
+      "int8",   "int16",   "int32",   "int64",   "uint8",
+      "uint16", "uint32",  "uint64",  "float32", "float64",
+      "bool",   "char",    "string",  "cstring", "rawptr"};
+  char *closest =
+      symbol_table_suggest_similar(checker->symbol_table, name, NULL, 0);
+  if (!closest && strcmp(symbol_type, "type") == 0) {
+    closest = error_reporter_closest_candidate(
+        name, builtin_types, sizeof(builtin_types) / sizeof(builtin_types[0]));
+  }
+  return closest;
+}
+
+static void type_checker_undefined_help(TypeChecker *checker, const char *file,
+                                        const char *name,
+                                        const char *symbol_type, char *out,
+                                        size_t size) {
+  const char *foreign = foreign_spelling_help(name, symbol_type);
+  char *closest;
+  if (type_checker_generic_enum_help(checker, file, name, out, size) ||
+      type_checker_alias_help(file, name, out, size) ||
+      type_checker_core_help(name, out, size)) {
+    return;
+  }
+  if (strncmp(name, "mettle_board_", 13) == 0) {
+    snprintf(out, size,
+             "'%s' is a board function: the board named with --board "
+             "does not provide it, or no board was named",
+             name);
+    return;
+  }
+  if (foreign) {
+    snprintf(out, size, "%s", foreign);
+    return;
+  }
+  if (library_spelling_help(name, symbol_type, file, out, size) ||
+      type_checker_stdlib_import_hint(name, out, size) ||
+      type_checker_private_elsewhere(checker, name, out, size)) {
+    return;
+  }
+  closest = type_checker_closest_name(checker, name, symbol_type);
+  if (closest) {
+    snprintf(out, size, "did you mean '%s'? (or declare '%s' before using it)",
+             closest, name);
+  } else {
+    snprintf(out, size, "declare '%s' before using it", name);
+  }
+  free(closest);
 }
 
 void type_checker_report_undefined_symbol(TypeChecker *checker,
@@ -1505,70 +1801,9 @@ void type_checker_report_undefined_symbol(TypeChecker *checker,
   }
 
   if (checker->error_reporter) {
-    char suggestion[256];
-    char *closest = symbol_table_suggest_similar(checker->symbol_table,
-                                                 symbol_name, NULL, 0);
-    if (!closest && strcmp(symbol_type, "type") == 0) {
-      static const char *const builtin_types[] = {
-          "int8",    "int16",   "int32",  "int64",   "uint8",  "uint16",
-          "uint32",  "uint64",  "float32", "float64", "bool",   "char",
-          "string",  "cstring", "rawptr"};
-      closest = error_reporter_closest_candidate(
-          symbol_name, builtin_types,
-          sizeof(builtin_types) / sizeof(builtin_types[0]));
-    }
-    int from_core = strncmp(symbol_name, "Result<", 7) == 0 ||
-                    strncmp(symbol_name, "Option<", 7) == 0 ||
-                    strcmp(symbol_name, "Result") == 0 ||
-                    strcmp(symbol_name, "Option") == 0 ||
-                    strcmp(symbol_name, "Ok") == 0 ||
-                    strcmp(symbol_name, "Err") == 0 ||
-                    strcmp(symbol_name, "Some") == 0 ||
-                    strcmp(symbol_name, "None") == 0;
-    const char *foreign = foreign_spelling_help(symbol_name, symbol_type);
-    int commas = 0;
-    for (const char *c = symbol_name; *c; c++) {
-      commas += *c == ',';
-    }
-    if (strncmp(symbol_name, "Result<", 7) == 0 && commas != 1) {
-      free(closest);
-      snprintf(suggestion, sizeof(suggestion),
-               "Result takes two type arguments, the value and the error: "
-               "`Result<int32, string>`");
-    } else if (strncmp(symbol_name, "Option<", 7) == 0 && commas != 0) {
-      free(closest);
-      snprintf(suggestion, sizeof(suggestion),
-               "Option takes one type argument: `Option<int32>`");
-    } else if (from_core) {
-      free(closest);
-      snprintf(suggestion, sizeof(suggestion),
-               "'%s' comes from std/core: add `import \"std/core\";`",
-               symbol_name);
-    } else if (strncmp(symbol_name, "mettle_board_", 13) == 0) {
-      free(closest);
-      snprintf(suggestion, sizeof(suggestion),
-               "'%s' is a board function: the board named with --board "
-               "does not provide it, or no board was named",
-               symbol_name);
-    } else if (foreign) {
-      free(closest);
-      snprintf(suggestion, sizeof(suggestion), "%s", foreign);
-    } else if (type_checker_stdlib_import_hint(symbol_name, suggestion,
-                                               sizeof(suggestion))) {
-      free(closest);
-    } else if (type_checker_private_elsewhere(checker, symbol_name,
-                                              suggestion,
-                                              sizeof(suggestion))) {
-      free(closest);
-    } else if (closest) {
-      snprintf(suggestion, sizeof(suggestion),
-               "did you mean '%s'? (or declare '%s' before using it)", closest,
-               symbol_name);
-      free(closest);
-    } else {
-      snprintf(suggestion, sizeof(suggestion), "declare '%s' before using it",
-               symbol_name);
-    }
+    char suggestion[512];
+    type_checker_undefined_help(checker, location.filename, symbol_name,
+                                symbol_type, suggestion, sizeof(suggestion));
     SourceSpan span = source_span_from_location(location, strlen(symbol_name));
     span = error_reporter_span_snap_to_token(checker->error_reporter, span,
                                              symbol_name);

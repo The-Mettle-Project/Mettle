@@ -778,7 +778,7 @@ int type_checker_register_variant_constructor(TypeChecker *checker, Type *te,
   return 1;
 }
 
-static size_t type_checker_split_type_args(const char *text, char ***out) {
+size_t type_checker_split_type_args(const char *text, char ***out) {
   size_t count = 0;
   size_t depth = 0;
   const char *start = text;

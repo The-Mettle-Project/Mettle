@@ -1,0 +1,9 @@
+export struct Box { width: int32; }
+
+export fn doubled(x: int32) -> int32 {
+  return x * 2;
+}
+
+fn hidden(x: int32) -> int32 {
+  return x + 1;
+}

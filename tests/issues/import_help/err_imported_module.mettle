@@ -1,0 +1,8 @@
+import "std/io";
+import "std/collections";
+
+fn main() -> int32 {
+  var a: Vec<int32>;
+  printf("x");
+  return 0;
+}

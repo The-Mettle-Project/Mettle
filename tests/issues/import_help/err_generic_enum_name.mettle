@@ -1,0 +1,13 @@
+import "std/core";
+
+enum Maybe<T> { Nothing, Just(T) }
+
+fn main() -> int32 {
+  var a: Option<int32> = Option.None;
+  var b: Option<int32> = Option.Some(3);
+  var c: Maybe<int32> = Maybe.Nothin;
+  var d: Option = None;
+  var e: Option<Shape> = None;
+  var f: Result<int32> = Ok(1);
+  return 0;
+}

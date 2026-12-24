@@ -1054,6 +1054,64 @@ static void free_namespace_bindings(NamespaceBinding *bindings,
   free(bindings);
 }
 
+typedef struct {
+  const char *file;
+  NamespaceBinding *bindings;
+  size_t count;
+} FileAliases;
+
+static FileAliases *g_file_aliases = NULL;
+static size_t g_file_alias_count = 0;
+
+static void forget_file_aliases(void) {
+  for (size_t i = 0; i < g_file_alias_count; i++) {
+    free_namespace_bindings(g_file_aliases[i].bindings,
+                            g_file_aliases[i].count);
+  }
+  free(g_file_aliases);
+  g_file_aliases = NULL;
+  g_file_alias_count = 0;
+}
+
+static void keep_file_aliases(const char *file, NamespaceBinding *bindings,
+                              size_t count) {
+  FileAliases *grown;
+  if (count == 0) {
+    free_namespace_bindings(bindings, count);
+    return;
+  }
+  grown = realloc(g_file_aliases,
+                  (g_file_alias_count + 1) * sizeof(FileAliases));
+  if (!grown) {
+    free_namespace_bindings(bindings, count);
+    return;
+  }
+  g_file_aliases = grown;
+  g_file_aliases[g_file_alias_count].file = file ? string_intern(file) : "";
+  g_file_aliases[g_file_alias_count].bindings = bindings;
+  g_file_aliases[g_file_alias_count++].count = count;
+}
+
+const char *import_resolver_alias_holding(const char *file, const char *name) {
+  if (!name) {
+    return NULL;
+  }
+  for (size_t i = 0; i < g_file_alias_count; i++) {
+    const FileAliases *held = &g_file_aliases[i];
+    if (strcmp(held->file, file ? file : "") != 0) {
+      continue;
+    }
+    for (size_t b = 0; b < held->count; b++) {
+      const char *alias = held->bindings[b].alias;
+      if (namespace_binding_allows_member(held->bindings, held->count, alias,
+                                          name)) {
+        return alias;
+      }
+    }
+  }
+  return NULL;
+}
+
 static int scope_contains_current(const RewriteScope *scope, const char *name) {
   if (!scope || !name) {
     return 0;
@@ -3143,8 +3201,10 @@ static void record_module_origins(const Program *program, const char *path,
 typedef struct {
   const char *importer;
   const char *module;
+  const char *written;
   const char **selected;
   size_t selected_count;
+  const char *alias;
 } ImportLink;
 
 static ImportLink *g_import_links = NULL;
@@ -3162,6 +3222,10 @@ static void record_import_link(const char *importer, const char *module,
   link = &g_import_links[g_import_link_count++];
   link->importer = string_intern(importer ? importer : "");
   link->module = string_intern(module);
+  link->written = string_intern(import_decl->module_name);
+  link->alias = import_decl->namespace_alias
+                    ? string_intern(import_decl->namespace_alias)
+                    : NULL;
   link->selected_count = import_decl->selected_count;
   link->selected = calloc(import_decl->selected_count + 1, sizeof(char *));
   for (size_t i = 0; link->selected && i < import_decl->selected_count; i++) {
@@ -3206,6 +3270,36 @@ typedef struct {
 static MethodName *g_method_names = NULL;
 static size_t g_method_name_count = 0;
 static const char *g_root_module = NULL;
+
+int import_resolver_file_imports(const char *file, const char *module) {
+  const char *from = file ? file : g_root_module;
+  for (size_t i = 0; from && module && i < g_import_link_count; i++) {
+    const ImportLink *link = &g_import_links[i];
+    if (!link->alias && link->selected_count == 0 &&
+        strcmp(link->importer, from) == 0 &&
+        strcmp(link->written, module) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+const char *import_resolver_alias_module(const char *file, const char *alias) {
+  const char *from = file ? file : g_root_module;
+  const char *module = NULL;
+  for (size_t i = 0; from && alias && i < g_import_link_count; i++) {
+    const ImportLink *link = &g_import_links[i];
+    if (!link->alias || strcmp(link->alias, alias) != 0 ||
+        strcmp(link->importer, from) != 0) {
+      continue;
+    }
+    if (module && strcmp(module, link->written) != 0) {
+      return NULL;
+    }
+    module = link->written;
+  }
+  return module;
+}
 
 static int method_name_visible(const MethodName *method, const char *from) {
   unsigned char *walked;
@@ -3261,6 +3355,7 @@ static size_t g_shown_slots = 0;
 static size_t g_shown_count = 0;
 
 static void forget_import_identities(void) {
+  forget_file_aliases();
   free(g_alias_prefixes);
   g_alias_prefixes = NULL;
   g_alias_prefix_count = 0;
@@ -4930,6 +5025,7 @@ static ASTNode *process_imports_recursive(ImportContext *ctx, ASTNode *program,
   NamespaceBinding *namespace_bindings = NULL;
   size_t namespace_binding_count = 0;
   size_t namespace_binding_capacity = 0;
+  const char *alias_file = NULL;
   NameRewrite *importer_rewrites = NULL;
   size_t importer_rewrite_count = 0;
   size_t importer_rewrite_capacity = 0;
@@ -5408,6 +5504,7 @@ static ASTNode *process_imports_recursive(ImportContext *ctx, ASTNode *program,
                                      namespace_binding_count,
                                      import_decl->namespace_alias)
                   ->prefix = prefix;
+              alias_file = decl->location.filename;
             }
           }
 
@@ -5524,7 +5621,7 @@ process_imports_cleanup:
     *had_error = 1;
   }
 
-  free_namespace_bindings(namespace_bindings, namespace_binding_count);
+  keep_file_aliases(alias_file, namespace_bindings, namespace_binding_count);
 
   importer_rewrite_count = drop_declared_rewrites(prog_data, importer_rewrites,
                                                   importer_rewrite_count);
