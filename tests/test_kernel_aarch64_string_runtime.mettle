@@ -1,0 +1,82 @@
+var stack: uint64[2048];
+var digits: uint8[32];
+var freed: uint8* = 0;
+
+@naked fn _start() {
+    asm {
+        adrp x9, __mettle_bss_end
+        add x9, x9, :lo12:__mettle_bss_end
+        mov sp, x9
+        movz x0, #0x30, lsl #16
+        msr cpacr_el1, x0
+        isb
+        bl kernel_main
+    park:
+        wfe
+        b park
+    }
+}
+
+export fn mettle_string_from_int(value: int64) -> string {
+  digits[0] = (uint8)(48 + value / 10);
+  digits[1] = (uint8)(48 + value % 10);
+  var s: string;
+  s.chars = &digits[0];
+  s.length = 2;
+  return s;
+}
+
+export fn mettle_string_from_bool(value: int64) -> string {
+  if (value != 0) { return "true"; }
+  return "false";
+}
+
+export fn mettle_string_eq(a: string, b: string) -> int32 {
+  if (a.length != b.length) { return 0; }
+  for i in 0..a.length {
+    if (a.chars[i] != b.chars[i]) { return 0; }
+  }
+  return 1;
+}
+
+export fn mettle_string_free(s: string) -> int32 {
+  freed = s.chars;
+  return (int32)s.length;
+}
+
+extern fn from_int(value: int64) -> string = "mettle_string_from_int";
+extern fn from_bool(value: int64) -> string = "mettle_string_from_bool";
+extern fn text_eq(a: string, b: string) -> int32 = "mettle_string_eq";
+extern fn text_free(s: string) -> int32 = "mettle_string_free";
+
+fn putc(c: uint8) {
+  var uart: volatile uint32* = (volatile uint32*)0x09000000;
+  *uart = (uint32)c;
+}
+
+fn puts(s: string) {
+  for c in s { putc(c); }
+}
+
+fn power_off() {
+  asm {
+    movz x0, #0x0008
+    movk x0, #0x8400, lsl #16
+    hvc #0
+  }
+}
+
+fn kernel_main() {
+  puts("mettle aarch64 string runtime\n");
+  var n = from_int(42);
+  if (n.length == 2 && n.chars == &digits[0]) { puts("int text ok\n"); }
+  puts(n); puts(" printed ok\n");
+  var t = from_bool(1);
+  if (t.length == 4) { puts("bool text ok\n"); }
+  var word = "forty two";
+  var same = "forty two";
+  if (text_eq(word, same) == 1 && text_eq(word, n) == 0) { puts("equality ok\n"); }
+  if (text_free(n) == 2 && freed == &digits[0]) { puts("free ok\n"); }
+  puts("done\n");
+  power_off();
+}

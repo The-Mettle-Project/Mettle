@@ -3495,8 +3495,7 @@ static int encode_call_instruction(const Arm64Scope *scope,
       break;
     }
 
-    int foreign = object && prog_fn_index(prog, in->text) < 0 &&
-                  call_stub_index(prog, in->text) < 0;
+    int foreign = object && prog_fn_index(prog, in->text) < 0;
     int planned = foreign
                       ? emit_aapcs_external_arguments(e, slots, prog, fs, in)
                       : -1;
