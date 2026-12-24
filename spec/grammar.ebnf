@@ -74,7 +74,7 @@ item = function-declaration | kernel-declaration | variable-declaration
      | extern-declaration | rewrite-declaration | theorem-declaration
      | comptime-for ;
 decorator = "@" name [ "!" ] [ "(" [ decorator-argument { "," decorator-argument } ] ")" ] ;
-decorator-argument = name | number | string-literal ;
+decorator-argument = [ member-word ":" ] ( name | number | string-literal ) ;
 
 variable-declaration = ( "var" | "const" ) declared-name [ ":" type ] [ "=" expression ] end ;
 declared-name = composed-name | name ;
