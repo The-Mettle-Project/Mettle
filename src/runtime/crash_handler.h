@@ -90,6 +90,7 @@ void mettle_crash_trap_ex(uint32_t kind, const char *message,
                           const void *frame_pointer, uint64_t arg0,
                           uint64_t arg1);
 void mettle_crash_panic(const char *message, uint64_t length);
+void mettle_crash_abort(const char *message);
 void mettle_crash_write_stderr_bytes(const char *text, size_t length);
 void mettle_crash_write_stderr(const char *text);
 

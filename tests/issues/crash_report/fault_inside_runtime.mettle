@@ -1,0 +1,13 @@
+import "std/io";
+
+@noinline fn show(address: int64) -> int32 {
+  var text: string = "hello";
+  var raw: int64* = (int64*)&text;
+  raw[0] = address;
+  println("got {text}");
+  return 0;
+}
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  return show((int64)argc + 45);
+}

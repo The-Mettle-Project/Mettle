@@ -263,6 +263,11 @@ Stack trace:
 Lines above are where each function is declared; rebuild with -s for the exact statement.
 ```
 
+On x86-64 a failed bounds check, a failed null check and `panic` print the same
+trace. A call through a null or bad function pointer names the function that
+made the call. A frame in code with no debug record, such as the runtime or a
+linked C object, prints as `<unknown>` with its address.
+
 That costs one debug record per function plus the handler, about 8 KB, and
 nothing in code quality: the register-allocating backend is unaffected.
 `--no-crash-report` removes it. A bare object (`--emit-obj` with no `--build`)

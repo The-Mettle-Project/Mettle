@@ -9962,9 +9962,7 @@ catch {
 # A trap raised from a runtime helper reports the caller's address as the
 # program counter and the helper's own frame as the frame pointer, so the first
 # link in the chain was the return into that same caller: every report the
-# safety path made printed its innermost frame twice, one byte apart. And a
-# build without -s carries no line table, so its whole report was one line with
-# nothing saying where the rest lives.
+# safety path made printed its innermost frame twice, one byte apart.
 $total++
 try {
   if (-not (Test-CaseIsMine)) { throw $script:ShardSkip }
@@ -9988,15 +9986,15 @@ try {
     }
   }
 
-  # A default build names neither file nor line, and has to say so. A separate
-  # fixture, because that report only appears where the compiler injected the
-  # check itself rather than where the hardware faulted.
   $plainExe = Join-Path $tmpDir "crash_report_plain.exe"
   $plainBuild = & $CompilerPath --build "tests/test_crash_report_plain.mettle" -o $plainExe 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) { throw "the plain crash fixture did not build: $plainBuild" }
   $plainOut = & $plainExe 2>&1 | Out-String
   if ($plainOut -notmatch "rebuild with -s") {
     throw "a default build reported a crash without saying how to locate it:`n$plainOut"
+  }
+  if ($plainOut -notmatch "#0 main at") {
+    throw "a default build did not name the function whose check failed:`n$plainOut"
   }
 
   # One spelling, whichever path reported it.
@@ -25532,7 +25530,16 @@ $issueRegressions = @(
   @{ Name = "where_on_next_line"; Command = @("prove", "tests/issues/critique/where_on_next_line.mettle"); Expect = @("theorem half_fits: proved") },
   @{ Name = "unknown_command_is_named"; Command = @("fmt", "x.mettle"); Expect = @("unknown command 'fmt'") },
   @{ Name = "no_implicit_fused_multiply_add"; Entry = "tests/issues/critique/no_implicit_fused_multiply_add.mettle"; Args = @(); Expect = @("axpy 6053501836271624425 67496354448307577", "affine 7230170788135500932") },
-  @{ Name = "no_implicit_fused_multiply_add_release"; Entry = "tests/issues/critique/no_implicit_fused_multiply_add.mettle"; Args = @("-O"); Expect = @("axpy 6053501836271624425 67496354448307577", "affine 7230170788135500932") }
+  @{ Name = "no_implicit_fused_multiply_add_release"; Entry = "tests/issues/critique/no_implicit_fused_multiply_add.mettle"; Args = @("-O"); Expect = @("axpy 6053501836271624425 67496354448307577", "affine 7230170788135500932") },
+  @{ Name = "crash_in_runtime_names_the_caller"; Entry = "tests/issues/crash_report/fault_inside_runtime.mettle"; Args = @("-s"); Expect = @("#0 <unknown>", "#1 show at", "fault_inside_runtime.mettle:7:11"); Refuse = @("#0 show", "fault_inside_runtime.mettle:6:") },
+  @{ Name = "crash_in_runtime_names_the_caller_release"; Entry = "tests/issues/crash_report/fault_inside_runtime.mettle"; Args = @("--release", "-s"); Expect = @("#0 <unknown>", "#1 show at", "fault_inside_runtime.mettle:7:11"); Refuse = @("#0 show", "fault_inside_runtime.mettle:8:") },
+  @{ Name = "null_function_call_names_the_caller"; Entry = "tests/issues/crash_report/null_function_call.mettle"; Args = @(); Expect = @("This is a call through a null function pointer", "#0 <unknown>", "#1 call_slot at", "#2 main at") },
+  @{ Name = "null_function_call_names_the_caller_release"; Entry = "tests/issues/crash_report/null_function_call.mettle"; Args = @("--release"); Expect = @("This is a call through a null function pointer", "#0 <unknown>", "#1 call_slot at", "#2 main at") },
+  @{ Name = "null_function_call_names_the_statement"; Entry = "tests/issues/crash_report/null_function_call.mettle"; Args = @("-s"); Expect = @("This is a call through a null function pointer", "null_function_call.mettle:5:17") },
+  @{ Name = "overwritten_return_address_is_not_a_field_access"; Entry = "tests/issues/crash_report/overwritten_return_address.mettle"; Args = @(); Expect = @("The program jumped to this address"); Refuse = @("a field or array access", "This is a call through") },
+  @{ Name = "bounds_trap_prints_the_trace"; Entry = "tests/issues/crash_report/bounds_trap.mettle"; Args = @(); Expect = @("before", "Fatal error: Slice index out of bounds", "#0 pick at", "#1 total at", "#2 main at") },
+  @{ Name = "bounds_trap_prints_the_trace_release"; Entry = "tests/issues/crash_report/bounds_trap.mettle"; Args = @("--release"); Expect = @("before", "Fatal error: Slice index out of bounds", "#0 pick at", "#1 total at", "#2 main at") },
+  @{ Name = "bounds_trap_without_a_crash_report"; Entry = "tests/issues/crash_report/bounds_trap.mettle"; Args = @("--no-crash-report"); Expect = @("Fatal error: Slice index out of bounds", "rebuild with -s"); Refuse = @("Stack trace:") }
 )
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
   $issueRegressions += @{ Name = "cuda_narrow_integers_wrap"; Entry = "tests/issues/critique/cuda_narrow_integers.mettle"; Args = @("-O"); Expect = @("cast8u 0 cast8s 0 cast16u 0 mul8s 0 add8u 0 mul16s 0") }

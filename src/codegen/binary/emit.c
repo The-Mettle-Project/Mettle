@@ -1361,6 +1361,30 @@ static int binary_emit_trap_puts(BinaryFunctionContext *context, int shadow) {
          binary_emit_add_rsp_imm32(&context->code, shadow);
 }
 
+static int binary_emit_trap_report(CodeGenerator *generator,
+                                   BinaryFunctionContext *context,
+                                   const IROperand *message) {
+  const BinaryAbi *abi = code_generator_binary_active_abi();
+  int shadow = abi->shadow_space_size;
+  size_t displacement_offset = 0;
+
+  if (!code_generator_binary_declare_external_symbol(generator,
+                                                     "mettle_crash_abort") ||
+      !binary_emit_trap_message_address(generator, context, message,
+                                        abi->int_param_registers[0])) {
+    return 0;
+  }
+  if (!binary_emit_sub_rsp_imm32(&context->code, shadow) ||
+      !binary_emit_call_placeholder(&context->code, &displacement_offset) ||
+      !binary_call_relocation_table_add(&context->call_relocations,
+                                        "mettle_crash_abort",
+                                        displacement_offset) ||
+      !binary_emit_add_rsp_imm32(&context->code, shadow)) {
+    return binary_trap_out_of_memory(generator, context);
+  }
+  return 1;
+}
+
 static int binary_emit_trap_abort(CodeGenerator *generator,
                                   BinaryFunctionContext *context,
                                   const IROperand *message) {
@@ -1369,6 +1393,9 @@ static int binary_emit_trap_abort(CodeGenerator *generator,
   int shadow = abi->shadow_space_size;
   size_t displacement_offset = 0;
 
+  if (generator->generate_crash_report) {
+    return binary_emit_trap_report(generator, context, message);
+  }
   if (!code_generator_binary_declare_external_symbol(generator, "puts") ||
       !code_generator_binary_declare_external_symbol(generator, "exit")) {
     return 0;

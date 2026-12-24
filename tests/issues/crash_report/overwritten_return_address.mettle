@@ -1,0 +1,17 @@
+import "std/io";
+
+@noinline fn smash(count: int64) -> int64 {
+  var cells: int64[4];
+  var at: int64* = &cells[0];
+  var i: int64 = 0;
+  while (i < count) {
+    at[i] = 0x2e;
+    i = i + 1;
+  }
+  return cells[1];
+}
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  println("{smash((int64)argc * 40)}");
+  return 0;
+}

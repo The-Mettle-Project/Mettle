@@ -419,8 +419,8 @@ void mettle_crash_register_extra_code(const MettleCrashFunctionInfo *functions,
 }
 
 static const MettleCrashLocationInfo *
-mettle_crash_find_location(uintptr_t program_counter,
-                           const MettleCrashFunctionInfo *function_info) {
+mettle_crash_nearest_location(uintptr_t program_counter,
+                              const MettleCrashFunctionInfo *function_info) {
   const MettleCrashLocationInfo *locations = g_runtime_sorted_locations
                                                  ? g_runtime_sorted_locations
                                                  : g_runtime_debug_locations;
@@ -482,6 +482,21 @@ mettle_crash_find_location(uintptr_t program_counter,
     }
   }
   return best;
+}
+
+static const MettleCrashLocationInfo *
+mettle_crash_find_location(uintptr_t program_counter,
+                           const MettleCrashFunctionInfo *function_info) {
+  const MettleCrashLocationInfo *nearest =
+      mettle_crash_nearest_location(program_counter, function_info);
+  if (nearest && !function_info) {
+    uintptr_t address = (uintptr_t)nearest->address;
+    if (mettle_crash_find_function(address) ||
+        mettle_crash_find_function(address - 1u)) {
+      return NULL;
+    }
+  }
+  return nearest;
 }
 
 static const MettleCrashTrapSiteInfo *
@@ -686,7 +701,37 @@ static void mettle_crash_write_precision_hint(void) {
   mettle_crash_write_newline();
 }
 
+static uintptr_t mettle_crash_jump_caller(uintptr_t return_address,
+                                          uintptr_t stack_pointer,
+                                          uintptr_t frame_pointer) {
+  if (return_address == 0 || frame_pointer < stack_pointer ||
+      !mettle_crash_address_is_readable((const void *)frame_pointer,
+                                        sizeof(uintptr_t) * 2) ||
+      !mettle_crash_address_is_readable((const void *)(return_address - 1u),
+                                        1)) {
+    return 0;
+  }
+  if (g_runtime_debug_function_count > 0 &&
+      !mettle_crash_find_function(return_address - 1u)) {
+    return 0;
+  }
+  return return_address - 1u;
+}
+
+static void mettle_crash_classify_jump(uintptr_t target, uintptr_t caller) {
+  mettle_crash_write_stderr(caller
+                                ? "This is a call through a "
+                                : "The program jumped to this address: a call "
+                                  "through a ");
+  mettle_crash_write_stderr(target == 0 ? "null" : "bad");
+  mettle_crash_write_stderr(
+      caller ? " function pointer"
+             : " function pointer, or an overwritten return address");
+  mettle_crash_write_newline();
+}
+
 static void mettle_crash_print_trace_from_frame(uintptr_t program_counter,
+                                                uintptr_t caller,
                                                 uintptr_t frame_pointer) {
   mettle_crash_write_stderr("Stack trace:");
   mettle_crash_write_newline();
@@ -694,6 +739,9 @@ static void mettle_crash_print_trace_from_frame(uintptr_t program_counter,
 
   uintptr_t current_frame = frame_pointer;
   size_t index = 1;
+  if (caller) {
+    mettle_crash_print_frame(index++, caller);
+  }
   while (index < 32) {
     uintptr_t next_frame = 0;
     uintptr_t return_address = 0;
@@ -770,6 +818,71 @@ static int mettle_crash_win_try_resume(EXCEPTION_POINTERS *exception_info) {
   return 0;
 }
 
+static int mettle_crash_win_is_bad_jump(const EXCEPTION_RECORD *record) {
+  return record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+         record->NumberParameters >= 2 &&
+         record->ExceptionInformation[0] == 8u &&
+         record->ExceptionInformation[1] ==
+             (ULONG_PTR)record->ExceptionAddress;
+}
+
+static uintptr_t mettle_crash_win_jump_caller(const EXCEPTION_RECORD *record,
+                                              const CONTEXT *context) {
+  if (!context || !mettle_crash_win_is_bad_jump(record) ||
+      !mettle_crash_address_is_readable((const void *)context->Rsp,
+                                        sizeof(uintptr_t))) {
+    return 0;
+  }
+  return mettle_crash_jump_caller(*(const uintptr_t *)context->Rsp,
+                                  (uintptr_t)context->Rsp,
+                                  (uintptr_t)context->Rbp);
+}
+
+static void mettle_crash_win_write_access(const EXCEPTION_RECORD *record,
+                                          uintptr_t caller) {
+  const char *operation = "read";
+  uintptr_t fault_address = (uintptr_t)record->ExceptionInformation[1];
+  NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+
+  if (record->ExceptionInformation[0] == 1u) {
+    operation = "write";
+  } else if (record->ExceptionInformation[0] == 8u) {
+    operation = "execute";
+  }
+  mettle_crash_write_stderr("Attempted to ");
+  mettle_crash_write_stderr(operation);
+  mettle_crash_write_stderr(" inaccessible memory at ");
+  mettle_crash_write_pointer((void *)fault_address);
+  if (fault_address == 0) {
+    mettle_crash_write_stderr(" (null pointer)");
+  }
+  mettle_crash_write_newline();
+  if (mettle_crash_win_is_bad_jump(record)) {
+    mettle_crash_classify_jump(fault_address, caller);
+    return;
+  }
+  mettle_crash_classify_fault_address(fault_address,
+                                      tib ? (uintptr_t)tib->StackLimit : 0,
+                                      tib ? (uintptr_t)tib->StackBase : 0);
+}
+
+static void mettle_crash_write_fault_location(uintptr_t program_counter) {
+  const MettleCrashFunctionInfo *function_info =
+      mettle_crash_find_function(program_counter);
+  const MettleCrashLocationInfo *location_info =
+      mettle_crash_find_location(program_counter, function_info);
+  if (location_info && location_info->filename && location_info->line > 0) {
+    mettle_crash_write_location_arrow(
+        location_info->function_name, location_info->filename,
+        location_info->line, location_info->column);
+  } else if (function_info && function_info->filename &&
+             function_info->line > 0) {
+    mettle_crash_write_location_arrow(
+        function_info->function_name, function_info->filename,
+        function_info->line, function_info->column);
+  }
+}
+
 static LONG WINAPI
 mettle_crash_unhandled_exception_filter(EXCEPTION_POINTERS *exception_info) {
   if (!exception_info || !exception_info->ExceptionRecord) {
@@ -801,6 +914,7 @@ mettle_crash_unhandled_exception_filter(EXCEPTION_POINTERS *exception_info) {
   const CONTEXT *context = exception_info->ContextRecord;
   uintptr_t program_counter = (uintptr_t)record->ExceptionAddress;
   uintptr_t frame_pointer = context ? (uintptr_t)context->Rbp : 0;
+  uintptr_t caller = mettle_crash_win_jump_caller(record, context);
   const MettleCrashTrapSiteInfo *trap_site =
       mettle_crash_find_trap_site(program_counter);
 
@@ -814,28 +928,7 @@ mettle_crash_unhandled_exception_filter(EXCEPTION_POINTERS *exception_info) {
 
   if (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
       record->NumberParameters >= 2) {
-    const char *operation = "read";
-    uintptr_t fault_address =
-        (uintptr_t)record->ExceptionInformation[1];
-    if (record->ExceptionInformation[0] == 1u) {
-      operation = "write";
-    } else if (record->ExceptionInformation[0] == 8u) {
-      operation = "execute";
-    }
-    mettle_crash_write_stderr("Attempted to ");
-    mettle_crash_write_stderr(operation);
-    mettle_crash_write_stderr(" inaccessible memory at ");
-    mettle_crash_write_pointer((void *)fault_address);
-    if (fault_address == 0) {
-      mettle_crash_write_stderr(" (null pointer)");
-    }
-    mettle_crash_write_newline();
-    {
-      NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
-      mettle_crash_classify_fault_address(
-          fault_address, tib ? (uintptr_t)tib->StackLimit : 0,
-          tib ? (uintptr_t)tib->StackBase : 0);
-    }
+    mettle_crash_win_write_access(record, caller);
   } else {
     mettle_crash_write_stderr("Exception address: ");
     mettle_crash_write_pointer((void *)program_counter);
@@ -848,26 +941,10 @@ mettle_crash_unhandled_exception_filter(EXCEPTION_POINTERS *exception_info) {
                                       trap_site->column);
     mettle_crash_write_source_snippet(trap_site, 0, 0);
   } else {
-    const MettleCrashFunctionInfo *function_info =
-        mettle_crash_find_function(program_counter);
-    const MettleCrashLocationInfo *location_info =
-        mettle_crash_find_location(program_counter, function_info);
-    if (location_info && location_info->filename &&
-        location_info->line > 0) {
-      mettle_crash_write_location_arrow(location_info->function_name,
-                                        location_info->filename,
-                                        location_info->line,
-                                        location_info->column);
-    } else if (function_info && function_info->filename &&
-               function_info->line > 0) {
-      mettle_crash_write_location_arrow(function_info->function_name,
-                                        function_info->filename,
-                                        function_info->line,
-                                        function_info->column);
-    }
+    mettle_crash_write_fault_location(caller ? caller : program_counter);
   }
 
-  mettle_crash_print_trace_from_frame(program_counter, frame_pointer);
+  mettle_crash_print_trace_from_frame(program_counter, caller, frame_pointer);
   if (!tried_resume && mettle_crash_win_try_resume(exception_info)) {
     mettle_crash_handler_leave();
     return EXCEPTION_CONTINUE_EXECUTION;
@@ -1084,6 +1161,72 @@ static int mettle_crash_posix_try_resume(void *ucontext_raw) {
 }
 #endif
 
+#if defined(__x86_64__)
+static uintptr_t mettle_crash_stacked_return(uintptr_t stack_pointer) {
+  return mettle_crash_address_is_readable((const void *)stack_pointer,
+                                          sizeof(uintptr_t))
+             ? *(const uintptr_t *)stack_pointer
+             : 0;
+}
+#endif
+
+static uintptr_t mettle_crash_posix_jump_caller(void *ucontext_raw,
+                                                uintptr_t frame_pointer) {
+  uintptr_t stack_pointer = 0;
+  uintptr_t return_address = 0;
+#if defined(__linux__) && defined(__x86_64__)
+  ucontext_t *uc = (ucontext_t *)ucontext_raw;
+  if (uc) {
+    stack_pointer = (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
+    return_address = mettle_crash_stacked_return(stack_pointer);
+  }
+#elif defined(__APPLE__) && defined(__x86_64__)
+  ucontext_t *uc = (ucontext_t *)ucontext_raw;
+  if (uc && uc->uc_mcontext) {
+    stack_pointer = (uintptr_t)uc->uc_mcontext->__ss.__rsp;
+    return_address = mettle_crash_stacked_return(stack_pointer);
+  }
+#elif defined(__linux__) && defined(__aarch64__)
+  ucontext_t *uc = (ucontext_t *)ucontext_raw;
+  if (uc) {
+    stack_pointer = (uintptr_t)uc->uc_mcontext.sp;
+    return_address = (uintptr_t)uc->uc_mcontext.regs[30];
+  }
+#elif defined(__APPLE__) && defined(__aarch64__)
+  ucontext_t *uc = (ucontext_t *)ucontext_raw;
+  if (uc && uc->uc_mcontext) {
+#if defined(__darwin_arm_thread_state64_get_lr)
+    stack_pointer =
+        (uintptr_t)__darwin_arm_thread_state64_get_sp(uc->uc_mcontext->__ss);
+    return_address =
+        (uintptr_t)__darwin_arm_thread_state64_get_lr(uc->uc_mcontext->__ss);
+#else
+    stack_pointer = (uintptr_t)uc->uc_mcontext->__ss.__sp;
+    return_address = (uintptr_t)uc->uc_mcontext->__ss.__lr;
+#endif
+  }
+#else
+  (void)ucontext_raw;
+#endif
+  return mettle_crash_jump_caller(return_address, stack_pointer, frame_pointer);
+}
+
+static void mettle_crash_posix_write_access(uintptr_t fault_address,
+                                            int bad_jump, uintptr_t caller) {
+  mettle_crash_write_stderr("Faulting address: ");
+  mettle_crash_write_pointer((void *)fault_address);
+  if (fault_address == 0) {
+    mettle_crash_write_stderr(bad_jump ? "  (null pointer)"
+                                       : "  (null pointer dereference)");
+  }
+  mettle_crash_write_stderr("\n");
+  if (bad_jump) {
+    mettle_crash_classify_jump(fault_address, caller);
+  } else {
+    mettle_crash_classify_fault_address(fault_address, 0, 0);
+  }
+}
+
 static int mettle_crash_is_divide_trap(int signo, void *ucontext_raw) {
 #if defined(__aarch64__)
   uintptr_t pc = 0;
@@ -1128,25 +1271,25 @@ static void mettle_crash_crash_signal_handler(int signo, siginfo_t *info,
                                 : mettle_crash_signal_name(signo));
   mettle_crash_write_stderr(")\n");
 
-  if (info && (signo == SIGSEGV || signo == SIGBUS)) {
-    mettle_crash_write_stderr("Faulting address: ");
-    mettle_crash_write_pointer(info->si_addr);
-    if (info->si_addr == NULL) {
-      mettle_crash_write_stderr("  (null pointer dereference)");
-    }
-    mettle_crash_write_stderr("\n");
-    mettle_crash_classify_fault_address((uintptr_t)info->si_addr, 0, 0);
-  }
-
   uintptr_t program_counter = 0;
   uintptr_t frame_pointer = 0;
+  uintptr_t caller = 0;
   mettle_crash_extract_fault_context(ucontext_raw, &program_counter,
                                      &frame_pointer);
-  if (program_counter != 0) {
+  if (info && (signo == SIGSEGV || signo == SIGBUS)) {
+    int bad_jump = frame_pointer != 0 &&
+                   (uintptr_t)info->si_addr == program_counter;
+    if (bad_jump) {
+      caller = mettle_crash_posix_jump_caller(ucontext_raw, frame_pointer);
+    }
+    mettle_crash_posix_write_access((uintptr_t)info->si_addr, bad_jump, caller);
+  }
+
+  if (program_counter != 0 || caller != 0) {
     mettle_crash_write_stderr("Fault instruction: ");
     mettle_crash_write_pointer((void *)program_counter);
     mettle_crash_write_stderr("\n");
-    mettle_crash_print_trace_from_frame(program_counter, frame_pointer);
+    mettle_crash_print_trace_from_frame(program_counter, caller, frame_pointer);
   } else {
     mettle_crash_write_stderr(
         "Stack trace unavailable (no machine context for this platform)\n");
@@ -1269,7 +1412,7 @@ static void mettle_crash_trap_impl(uint32_t kind, const char *message,
   mettle_crash_write_trap_report((uintptr_t)program_counter, kind, message, arg0,
                                  arg1);
   if (program_counter || frame_pointer) {
-    mettle_crash_print_trace_from_frame((uintptr_t)program_counter,
+    mettle_crash_print_trace_from_frame((uintptr_t)program_counter, 0,
                                         (uintptr_t)frame_pointer);
   }
   if (!tried_resume && g_live_resume_jump) {
@@ -1298,6 +1441,13 @@ __attribute__((noinline)) void mettle_crash_panic(const char *message,
       METTLE_CRASH_TRAP_PANIC, message,
       (const char *)__builtin_return_address(0) - 1, frame ? frame[0] : NULL,
       length, 0);
+}
+
+__attribute__((noinline)) void mettle_crash_abort(const char *message) {
+  void *const *frame = (void *const *)__builtin_frame_address(0);
+  mettle_crash_trap_impl(METTLE_CRASH_TRAP_UNKNOWN, message,
+                         (const char *)__builtin_return_address(0) - 1,
+                         frame ? frame[0] : NULL, 0, 0);
 }
 
 void mettle_crash_trap(const char *message, const void *program_counter,

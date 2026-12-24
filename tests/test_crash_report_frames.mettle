@@ -5,11 +5,6 @@
 // report the safety path made: the trap reports the caller's address as the
 // program counter and the helper's own frame as the frame pointer, so the
 // first link in the chain is the return into that same caller.
-//
-// The array has a size the compiler can see, so the bounds check is injected
-// in an ordinary build too. That half checks the other half of the report: a
-// build without -s carries no line table, so its whole report is the headline,
-// and it has to say where the rest lives.
 import "std/io";
 
 @noinline fn level_four(a: int32*, at: int32) -> int32 { return a[at]; }

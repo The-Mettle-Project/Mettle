@@ -4217,6 +4217,22 @@ static int mir_encode_literal_address(MirEncodeState *st, const MirInst *in) {
   return ok;
 }
 
+static int mir_encode_reported_trap(MirFunction *fn, const char *message) {
+  BinaryFunctionContext *ctx = fn->context;
+  const BinaryAbi *abi = code_generator_binary_active_abi();
+  size_t off = 0;
+  if (!code_generator_binary_declare_external_symbol(fn->generator,
+                                                     "mettle_crash_abort") ||
+      !code_generator_binary_emit_cstring_literal_address(
+          fn->generator, ctx, message, abi->int_param_registers[0]) ||
+      !binary_emit_call_placeholder(&ctx->code, &off) ||
+      !binary_call_relocation_table_add(&ctx->call_relocations,
+                                        "mettle_crash_abort", off)) {
+    return enc_err(fn, "out of memory emitting a reported trap");
+  }
+  return 1;
+}
+
 static int mir_encode_trap(MirEncodeState *st, const MirInst *in) {
   MirFunction *fn = st->fn;
   BinaryFunctionContext *ctx = fn->context;
@@ -4238,6 +4254,10 @@ static int mir_encode_trap(MirEncodeState *st, const MirInst *in) {
       BinaryGpRegister arg0 = abi->int_param_registers[0];
       const char *msg = in->a.sym ? in->a.sym : "";
       size_t off = 0;
+      if (fn->generator->generate_crash_report) {
+        ok = mir_encode_reported_trap(fn, msg);
+        break;
+      }
       if (!code_generator_binary_declare_external_symbol(fn->generator, "puts") ||
           !code_generator_binary_declare_external_symbol(fn->generator, "exit")) {
         ok = enc_err(fn, "out of memory declaring trap externals");

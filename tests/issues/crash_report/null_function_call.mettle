@@ -1,0 +1,11 @@
+import "std/io";
+
+@noinline fn call_slot(slot: int64) -> int32 {
+  var handler: fn(int32) -> int32 = (fn(int32) -> int32)slot;
+  return handler(3) + 1;
+}
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  println("{call_slot((int64)argc - 1)}");
+  return 0;
+}

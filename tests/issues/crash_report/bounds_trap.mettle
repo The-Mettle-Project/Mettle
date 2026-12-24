@@ -1,0 +1,16 @@
+import "std/io";
+
+@noinline fn pick(values: int32[], at: int64) -> int32 {
+  return values[at];
+}
+
+@noinline fn total(values: int32[], at: int64) -> int32 {
+  return pick(values, at) + pick(values, 0);
+}
+
+fn main(argc: int32, argv: cstring*) -> int32 {
+  var values: int32[4] = [1, 2, 3, 4];
+  println("before");
+  println("{total(values, (int64)argc * 40 + 1)}");
+  return 0;
+}

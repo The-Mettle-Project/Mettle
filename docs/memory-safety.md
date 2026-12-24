@@ -670,7 +670,21 @@ and an allocation over 16 MiB returns null.
 A release build keeps a check on every array, slice and string index that the
 solver cannot prove inside its bounds. An index that goes out of bounds stops
 the program with `Fatal error: array index out of bounds` or
-`Fatal error: Slice index out of bounds`. `--no-bounds-checks` drops the
+`Fatal error: Slice index out of bounds`. On x86-64 the report then names the
+function and walks the stack, as it does for
+[a fault](compilation.md#when-a-program-faults):
+
+```text
+Fatal error: Slice index out of bounds
+  --> table.mettle:3:11 in pick
+Stack trace:
+  #0 pick at table.mettle:3:11 (0x000000014000440B)
+  #1 main at table.mettle:7:1 (0x000000014000444A)
+Lines above are where each function is declared; rebuild with -s for the exact statement.
+```
+
+With `-s` the report names the statement, the index and the length.
+`--no-crash-report` leaves the first line alone. `--no-bounds-checks` drops the
 checks the solver could not prove.
 
 A release build also checks a pointer for null where the access lies past the
