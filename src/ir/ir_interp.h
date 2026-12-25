@@ -181,6 +181,7 @@ void ir_interp_set_value_hook(IRInterpMachine *machine, IRInterpValueHook hook,
 
 void ir_interp_recheck_inferred_purity(IRInterpMachine *machine, int on);
 void ir_interp_echo_output(IRInterpMachine *machine, int on);
+void ir_interp_run_kernels(IRInterpMachine *machine, int on);
 void ir_interp_set_deadline(IRInterpMachine *machine, double seconds,
                             long long refill);
 void ir_interp_set_purity_fault(int on);

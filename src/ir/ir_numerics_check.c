@@ -766,6 +766,7 @@ int ir_numerics_check(IRProgram *program, IRNumericsFailure *failure,
       }
       ir_interp_enable_numerics(machine, session.store, nc_claim, &session);
       ir_interp_set_launch_hook(machine, nc_launch, &session);
+      ir_interp_run_kernels(machine, 1);
       memset(&result, 0, sizeof(result));
       status = ir_interp_run(machine, fn, NULL, 0, &result, NC_FUEL);
       terms += num_term_count(session.store);

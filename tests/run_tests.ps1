@@ -3432,6 +3432,36 @@ $cases = @(
      SkipBinaryCheck = $true
      OutputMustMatch = @("3 passed")
      OutputMustNotMatch = @("failed") },
+  @{ Name = "gpu_kernel_test_beside_host_library"
+     Path = "tests/gpu/kernel_test_beside_host_library.mettle"; ShouldSucceed = $true
+     Args = @("test")
+     SkipBinaryCheck = $true
+     OutputMustMatch = @("1 passed")
+     OutputMustNotMatch = @("GPU module", "failed", "skipped") },
+  @{ Name = "err_gpu_kernel_wrong_answer"
+     Path = "tests/err_gpu_kernel_wrong_answer.mettle"; ShouldSucceed = $false
+     Args = @("test")
+     SkipBinaryCheck = $true
+     Pattern = "0 passed, 1 failed"
+     OutputMustNotMatch = @("GPU module", "skipped") },
+  @{ Name = "err_gpu_kernel_wrong_answer_alone"
+     Path = "tests/err_gpu_kernel_wrong_answer_alone.mettle"; ShouldSucceed = $false
+     Args = @("test")
+     SkipBinaryCheck = $true
+     Pattern = "0 passed, 1 failed"
+     OutputMustNotMatch = @("skipped") },
+  @{ Name = "gpu_kernel_lookup_unknown_name"
+     Path = "tests/gpu/kernel_lookup_unknown_name.mettle"; ShouldSucceed = $true
+     Args = @("test")
+     SkipBinaryCheck = $true
+     OutputMustMatch = @("1 passed")
+     OutputMustNotMatch = @("failed", "skipped") },
+  @{ Name = "err_gpu_kernel_lookup_in_initializer"
+     Path = "tests/err_gpu_kernel_lookup_in_initializer.mettle"; ShouldSucceed = $false
+     Pattern = "error\[E0003\]: the initializer of global 'g_handle' could not be computed" },
+  @{ Name = "err_gpu_dispatch_in_initializer"
+     Path = "tests/err_gpu_dispatch_in_initializer.mettle"; ShouldSucceed = $false
+     Pattern = "error\[E0003\]: the initializer of global 'g_filled' could not be computed" },
   @{ Name = "err_gpu_runtime_space_claim"; Path = "tests/err_gpu_runtime_space_claim.mettle"; ShouldSucceed = $false
      Args = @("test")
      SkipBinaryCheck = $true
